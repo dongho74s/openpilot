@@ -36,7 +36,8 @@ def fresh_switch(monkeypatch):
 
 
 def procs(started, params):
-  """One manager loop: every predicate that asks rc2_drive, in managed_processes order."""
+  """One manager loop: rc2_drive.update(), then every predicate that reads it, in managed_processes order."""
+  pc.rc2_drive.update(started, params, CAR)
   return {
     "controlsd": pc.not_joystick(started, params, CAR),
     "joystickd": pc.joystick(started, params, CAR),
@@ -300,3 +301,44 @@ def test_always_lateral_steering_holds_the_swap_until_it_stops(monkeypatch):
   procs(True, params)
   clock.t += PREPARE
   assert procs(True, params) == RC2
+
+
+def test_a_slow_flag_write_never_splits_one_ensure_running(monkeypatch):
+  # Codex review: the predicates used to advance the switch themselves, so a 250 ms Params write between the controlsd
+  # and joystickd predicates could keep controlsd and start joystickd in the same loop
+  from openpilot.system.manager import process
+  switch, clock = fresh_switch(monkeypatch)
+
+  class SlowParams(FakeParams):
+    def put_bool(self, key, value):
+      clock.t += 0.25
+      super().put_bool(key, value)
+
+  class Worker:
+    enabled, restart_if_crash = True, False
+    def __init__(self, name, predicate, running):
+      self.name, self.should_run = name, predicate
+      self.proc = SimpleNamespace(exitcode=None, is_alive=lambda: True) if running else None
+    def start(self):
+      trace.append(("start", self.name))
+    def stop(self, **kw):
+      trace.append(("stop", self.name))
+
+  monkeypatch.setattr(process, "flush_crash_reports", lambda: None)
+  params = SlowParams()
+  switch.note_engaged(False)
+  switch.update(True, params, CAR)
+  for want, before in ((True, "controlsd"), (False, "joystickd")):
+    params.values["Rc2RemoteControl"] = want
+    clock.t += 1.1
+    for _ in range(4):  # prepare, then swap on a later loop
+      trace = []
+      switch.update(True, params, CAR)
+      workers = [Worker("controlsd", pc.not_joystick, before == "controlsd"),
+                 Worker("joystickd", pc.joystick, before == "joystickd")]
+      running = process.ensure_running(workers, True, params=params, CP=CAR)
+      assert len(running) == 1, trace  # exactly one controls process wanted in every loop
+      clock.t += 0.5
+    switch.note_controls(True, want)
+    switch.update(True, params, CAR)
+    assert switch.value == want and not swapping(params)

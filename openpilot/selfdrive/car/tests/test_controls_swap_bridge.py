@@ -167,10 +167,11 @@ def test_steering_asked_again_after_manager_checked_is_not_applied_and_the_gap_i
   c = make_car()
   drive(c, monkeypatch, 1.0, 0.0)
   c.flags['Rc2ControlsSwap'] = True
-  c.sm.data['carControl'] = cc_msg(lat=True, long=True)
+  c.sm.data['carControl'] = cc_msg(enabled=True, lat=True, long=True, cancel=True)  # re-engaged meanwhile
   drive(c, monkeypatch, 0.1, 1.0)
-  assert not any(cc.latActive or cc.longActive for cc in c.applied[-10:])
-  assert all(cc.actuators.torque == 0 and cc.actuators.accel == 0 for cc in c.applied[-10:])
+  # exactly what the gap bridge sends: enabled off too, since GM sets its ACC active bit from CC.enabled
+  expected = inactive_control(c.sm['carControl'], 2.0).to_dict()
+  assert all(cc.to_dict() == expected for cc in c.applied[-10:])
   c.sm.alive['carControl'] = c.sm.alive['controlsState'] = False
   assert drive(c, monkeypatch, 3.0, 1.1) == 300
 

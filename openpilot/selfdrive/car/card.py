@@ -445,15 +445,11 @@ class Car:
         CC.actuators.steeringAngleDeg = CS.steeringAngleDeg
         CC.cruiseControl.resume = False
         CC = CC.as_reader()
-      # The same while an RC 2 controls swap is prepared or under way, so the process manager stops is not actuating
-      # the car, also if it asked to again between manager's last check and the stop.
-      if controls_swapping and (CC.latActive or CC.longActive or CC.cruiseControl.resume):
-        CC = CC.as_builder()
-        CC.latActive = CC.longActive = False
-        CC.actuators = car.CarControl.Actuators.new_message()
-        CC.actuators.steeringAngleDeg = CS.steeringAngleDeg
-        CC.cruiseControl.resume = False
-        CC = CC.as_reader()
+      # While an RC 2 controls swap is prepared or under way, send exactly what the gap bridge sends, enabled off too
+      # (GM sets its ACC active bit from CC.enabled), so the process manager stops is not driving the car, also if it
+      # was re-engaged between manager's last check and the stop. manager cancels the swap on that engagement.
+      if controls_swapping:
+        CC = inactive_control(CC, CS.steeringAngleDeg)
       # Independently confirm startup once at the final application boundary.
       # Later input failures do not rearm this process-lifetime latch.
       lateral_ready = self.lateral_startup.update(self.sm, CS, 'carControl')

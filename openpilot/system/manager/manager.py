@@ -215,6 +215,7 @@ def manager_thread(update_status: UpdateStatus) -> None:
     rc2_drive.note_engaged(started and controls_engaged(sm))
     rc2_drive.note_controls(sm.alive['controlsState'] and sm.alive['carControl'],
                             sm['controlsState'].lateralControlState.which() == 'debugState')
+    rc2_drive.update(started, params, sm['carParams'])
 
     if started and not started_prev:
       params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)

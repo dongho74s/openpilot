@@ -58,18 +58,20 @@ class _SwitchWhenDisengaged:
   """Follows a param, but onroad only changes once openpilot has been disengaged, with nothing actuated
   (controls_engaged), for SETTLE_S, so a switch flipped mid-drive (e.g. from Carrot web) never swaps controlsd and
   joystickd under a car openpilot controls. While engaged the change waits until the driver disengages. manager
-  reports engagement with note_engaged(); without it a mid-drive change waits for the next ignition.
+  reports engagement with note_engaged(); without it a mid-drive change waits for the next ignition. manager calls
+  update() once per loop, before ensure_running(), so every process predicate in that loop reads the same state.
 
   A mid-drive swap is a handshake with card through swap_key (2026-11-29, route 0000027a: the swap left card without
   carControl and the GM ECM faulted cruise and LKAS within 0.54 s):
   1. prepare: set swap_key. card then actuates nothing and keeps the car's frames going (controls_swap_bridge.py).
-  2. after PREPARE_S, if still settled, take the new value: manager stops the old process and spawns the new one
+  2. on a later loop, at least PREPARE_S after the flag was written, if still settled, take the new value: manager
+     stops the old process and spawns the new one
      (switched_onroad; forking the live manager mid-drive left it spinning in the kernel with no child, as in the
      Kona and Xiaoge cases). Re-engaging or flipping back during prepare cancels.
   3. clear swap_key once a controls process answers in the new mode (note_controls), or after SWAP_TIMEOUT_S.
   selfdrived refuses to engage on its own while controlsState/carControl are missing."""
   SETTLE_S = 1.0
-  PREPARE_S = 0.2       # card reads swap_key every frame; manager loops at 2 Hz, so this is one loop
+  PREPARE_S = 0.2       # card reads swap_key every frame; manager loops at 2 Hz
   SWAP_TIMEOUT_S = 20.0
 
   def __init__(self, key: str, swap_key: str | None = None, clock=time.monotonic):
@@ -100,28 +102,34 @@ class _SwitchWhenDisengaged:
     # with the gamepad joystick mode, or on a comma body, joystickd runs either way
     return not (CP.notCar or params.get_bool("JoystickDebugMode"))
 
-  def __call__(self, started: bool, params: Params, CP: car.CarParams) -> bool:
+  def update(self, started: bool, params: Params, CP: car.CarParams) -> None:
+    """Once per manager loop, after note_engaged()/note_controls() and before ensure_running()."""
     want = params.get_bool(self.key)
-    now = self.clock()
     if not started:
       self.value = want
       self.switched_onroad = False
       self.prepare_at = self.swap_at = None
-    else:
-      settled = self.disengaged_since is not None and now - self.disengaged_since >= self.SETTLE_S
-      if want == self.value or not settled:
-        self.prepare_at = None  # nothing to do, flipped back, or engaged/actuating again
-      elif not self.swaps_controls(params, CP):
-        self.value, self.switched_onroad = want, True
-      elif self.prepare_at is None:
-        self.prepare_at = now   # card first; the swap happens on a later call
-      elif now - self.prepare_at >= self.PREPARE_S:
-        self.value, self.switched_onroad = want, True
-        self.prepare_at, self.swap_at = None, now
-      if self.swap_at is not None and (now - self.swap_at >= self.SWAP_TIMEOUT_S or
-                                       (self.controls_alive and self.controls_joystick == self.value)):
-        self.swap_at = None     # the new process answers (the old one ran the other mode)
+      self._set_flag(params, False)
+      return
+    now = self.clock()
+    settled = self.disengaged_since is not None and now - self.disengaged_since >= self.SETTLE_S
+    if want == self.value or not settled:
+      self.prepare_at = None    # nothing to do, flipped back, or engaged/actuating again
+    elif not self.swaps_controls(params, CP):
+      self.value, self.switched_onroad = want, True
+    elif self.prepare_at is None:
+      self._set_flag(params, True)
+      self.prepare_at = self.clock()  # after the write; the swap happens on a later loop
+    elif now - self.prepare_at >= self.PREPARE_S:
+      self.value, self.switched_onroad = want, True
+      self.prepare_at, self.swap_at = None, now
+    if self.swap_at is not None and (now - self.swap_at >= self.SWAP_TIMEOUT_S or
+                                     (self.controls_alive and self.controls_joystick == self.value)):
+      self.swap_at = None       # the new process answers (the old one ran the other mode)
     self._set_flag(params, self.prepare_at is not None or self.swap_at is not None)
+
+  def __call__(self, started: bool, params: Params, CP: car.CarParams) -> bool:
+    # a process predicate: reads only, so one ensure_running() never sees two states
     return started and self.value
 
   def _set_flag(self, params: Params, on: bool) -> None:

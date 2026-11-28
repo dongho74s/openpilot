@@ -33,9 +33,10 @@ The mid-drive switch (e9d02691) had only been tried offroad, where it starts jus
 - A spawned process needs seconds before its first message (parked comma 4: joystickd import 2.0 s, controlsd 4.5 s),
   far longer than the ~0.5 s the GM ECM tolerates. The swap is now a handshake with card through the
   `Rc2ControlsSwap` param, owned by manager (`process_config._SwitchWhenDisengaged`):
-  1. Once openpilot has been disengaged with nothing actuated for 1 s, manager sets the flag. card then actuates
-     nothing (same guard as a live model switch).
-  2. One manager loop later (>= 0.2 s), if still settled, manager stops the old process and spawns the new one.
+  1. Once openpilot has been disengaged with nothing actuated for 1 s, manager sets the flag. card then sends
+     exactly the bridge's inactive carControl, enabled off too (GM sets its ACC active bit from CC.enabled).
+  2. On a later manager loop (>= 0.2 s after the write), if still settled, manager stops the old process and spawns
+     the new one. The state advances once per loop (`rc2_drive.update`); process predicates only read it.
      Re-engaging, AlwaysLateral steering again, or flipping the switch back meanwhile cancels.
   3. manager clears the flag when a controls process answers in the new mode (controlsState debugState), or after
      20 s. Flipping back during the gap starts the reverse swap with the flag still set.
@@ -47,7 +48,8 @@ The mid-drive switch (e9d02691) had only been tried offroad, where it starts jus
 
 A first version keyed card on the raw switch value; Codex review found it could miss a swap flipped back within
 carControl's 0.1 s liveness, bridge a crash while manager was still waiting, and race steering resuming between
-manager's check and the stop. The flag handshake replaces it.
+manager's check and the stop. The flag handshake replaces it. A second review found the swap guard kept
+CC.enabled (GM GasRegenCmdActive stayed 1) and that predicates advancing the state could split one loop; both fixed.
 
 Replaying segment 32 through the bridge (flag assumed set one loop before the stop at 03:16:20.29): card sends
 every frame through 03:16:29, bridging from 03:16:20.38, where the old code stopped.
