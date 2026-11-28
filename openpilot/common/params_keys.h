@@ -421,6 +421,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BoltPedalLongMode", {PERSISTENT, INT, "1"}},
     {"CarrotVisionEnabled", {PERSISTENT, BOOL, "0"}},
     {"Rc2RemoteControl", {CLEAR_ON_MANAGER_START, BOOL, "0"}},
+    {"Rc2ControlsSwap", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_IGNITION_ON, BOOL}},
     {"MuteDoor", {PERSISTENT, INT, "0"}},
     {"MuteSeatbelt", {PERSISTENT, INT, "0"}},
 

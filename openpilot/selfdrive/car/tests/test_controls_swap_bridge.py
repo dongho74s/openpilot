@@ -28,67 +28,34 @@ def cc_msg(enabled=False, lat=False, long=False, cancel=False, set_speed=27.0):
 
 # ---- the decision on its own
 
-def run(bridge, frames, **kw):
-  return [bridge.update(t, **{**kw, **f}) for t, f in frames]
-
-
-def test_turning_rc2_on_bridges_from_controlsd_until_joystickd_answers():
+def test_bridges_while_manager_flags_a_swap_until_the_new_process_answers():
   b = ControlsSwapBridge()
   last = cc_msg()
-  # controlsd running, switch still off
-  assert not b.update(0.0, True, True, False, False, last)
-  # switch on, controlsd stopped by manager: carControl and controlsState gone
-  assert b.update(1.0, False, False, False, True, last)
-  assert b.update(6.0, False, False, False, True, last)
-  # joystickd's first carControl
-  assert not b.update(6.5, True, True, True, True, last)
+  assert not b.update(0.0, True, True, last)    # flagged, old process still publishing
+  assert b.update(0.2, False, True, last)       # stopped: gap
+  assert b.update(6.0, False, True, last)
+  assert not b.update(6.5, True, True, last)    # new process answers
+  assert not b.update(7.0, True, False, last)   # manager clears the flag
 
 
-def test_turning_rc2_off_bridges_from_joystickd_to_controlsd():
+def test_a_controls_process_that_stops_without_a_flagged_swap_is_left_as_before():
+  # also while manager is still waiting out the settle time: the switch alone does not flag anything
   b = ControlsSwapBridge()
-  last = cc_msg()
-  assert not b.update(0.0, True, True, True, True, last)
-  assert b.update(1.0, False, False, False, False, last)
-  assert b.update(10.0, False, False, False, False, last)
-
-
-def test_a_controls_process_that_stops_on_its_own_is_left_as_before():
-  b = ControlsSwapBridge()
-  last = cc_msg()
-  b.update(0.0, True, True, False, False, last)
-  assert not any(b.update(t, False, False, False, False, last) for t in (0.1, 1.0, 5.0))
+  assert not any(b.update(t, False, False, cc_msg()) for t in (0.1, 1.0, 5.0))
 
 
 @pytest.mark.parametrize('last', [cc_msg(enabled=True, lat=True, long=True), cc_msg(lat=True), cc_msg(long=True)])
-def test_never_stands_in_for_a_controls_process_lost_while_actuating(last):
+def test_never_stands_in_after_card_applied_actuation(last):
   b = ControlsSwapBridge()
-  b.update(0.0, True, True, False, False, last)
-  assert not b.update(0.1, False, False, False, True, last)
-
-
-def test_the_start_of_a_drive_is_not_a_swap():
-  b = ControlsSwapBridge()
-  assert not b.update(0.0, False, False, False, True, cc_msg())  # no controls process seen yet
-
-
-def test_the_switch_read_after_the_gap_began_still_counts_and_holds():
-  b = ControlsSwapBridge()
-  last = cc_msg()
-  b.update(0.0, True, True, False, False, last)
-  assert not b.update(0.05, False, False, False, False, last)   # card has not read the new switch yet
-  assert b.update(0.10, False, False, False, True, last)
-  # switched back before joystickd came up: manager swaps again, keep bridging until carControl returns
-  assert b.update(2.0, False, False, False, False, last)
-  assert not b.update(7.0, True, True, False, False, last)
+  assert not b.update(0.1, False, True, last)
 
 
 def test_bounded_gap():
   b = ControlsSwapBridge()
   last = cc_msg()
-  b.update(0.0, True, True, False, False, last)
-  assert b.update(1.0, False, False, False, True, last)
-  assert b.update(1.0 + MAX_GAP_S, False, False, False, True, last)
-  assert not b.update(1.1 + MAX_GAP_S, False, False, False, True, last)
+  assert b.update(1.0, False, True, last)
+  assert b.update(1.0 + MAX_GAP_S, False, True, last)
+  assert not b.update(1.1 + MAX_GAP_S, False, True, last)
 
 
 @pytest.mark.parametrize('builder', [False, True])
@@ -133,7 +100,8 @@ class FakeSM:
 def make_car():
   c = card.Car.__new__(card.Car)
   c.sm = FakeSM()
-  c.params = SimpleNamespace(get_bool=lambda k: False, put_bool_nonblocking=lambda k, v: None)
+  c.flags = {}
+  c.params = SimpleNamespace(get_bool=lambda k: c.flags.get(k, False), put_bool_nonblocking=lambda k, v: None)
   c.applied = []
   c.sent = []
 
@@ -145,7 +113,6 @@ def make_car():
   c.initialized_prev = True
   c.lateral_startup = SimpleNamespace(update=lambda *a: True)  # latched long ago
   c.controls_swap_bridge = ControlsSwapBridge()
-  c.joystick_wanted = False
   c.CC_prev = car.CarControl.new_message()
   c.card_diag_recv_ns = 0
   for k in ('frames', 'loop_max_us', 'process_max_us', 'slow_loop', 'slow_process', 'can_timeouts'):
@@ -179,33 +146,46 @@ def drive(c, monkeypatch, seconds, t0):
 def test_card_keeps_sending_inactive_frames_through_an_rc2_swap(monkeypatch):
   c = make_car()
   assert drive(c, monkeypatch, 1.0, 0.0) == 100
-  # switch on: manager stops controlsd; joystickd is still importing
-  c.joystick_wanted = True
-  c.sm.alive['carControl'] = c.sm.alive['controlsState'] = False
-  assert drive(c, monkeypatch, 5.0, 1.0) == 500
+  c.flags['Rc2ControlsSwap'] = True             # manager prepares the swap
+  assert drive(c, monkeypatch, 0.5, 1.0) == 50
+  c.sm.alive['carControl'] = c.sm.alive['controlsState'] = False   # controlsd stopped; joystickd importing
+  assert drive(c, monkeypatch, 5.0, 1.5) == 500
   bridged = c.applied[-1]
   assert not (bridged.enabled or bridged.latActive or bridged.longActive or bridged.cruiseControl.cancel)
   assert bridged.actuators.steeringAngleDeg == 2.0
   # joystickd answers
   c.sm.alive['carControl'] = c.sm.alive['controlsState'] = True
   c.sm.data['controlsState'] = FakeSM.controls(True)
-  joystick_cc = cc_msg(set_speed=11.0)
-  c.sm.data['carControl'] = joystick_cc
-  assert drive(c, monkeypatch, 1.0, 6.0) == 100
+  c.sm.data['carControl'] = cc_msg(set_speed=11.0)
+  c.flags['Rc2ControlsSwap'] = False
+  assert drive(c, monkeypatch, 1.0, 6.5) == 100
   assert c.applied[-1].hudControl.setSpeed == 11.0 and c.CI.CC.joystick_mode
 
 
-def test_card_goes_quiet_as_before_when_controlsd_dies_without_a_swap(monkeypatch):
+def test_steering_asked_again_after_manager_checked_is_not_applied_and_the_gap_is_bridged(monkeypatch):
+  # Codex review: AlwaysLateral steering can come back between manager's last check and the stop
+  c = make_car()
+  drive(c, monkeypatch, 1.0, 0.0)
+  c.flags['Rc2ControlsSwap'] = True
+  c.sm.data['carControl'] = cc_msg(lat=True, long=True)
+  drive(c, monkeypatch, 0.1, 1.0)
+  assert not any(cc.latActive or cc.longActive for cc in c.applied[-10:])
+  assert all(cc.actuators.torque == 0 and cc.actuators.accel == 0 for cc in c.applied[-10:])
+  c.sm.alive['carControl'] = c.sm.alive['controlsState'] = False
+  assert drive(c, monkeypatch, 3.0, 1.1) == 300
+
+
+def test_card_goes_quiet_as_before_when_controlsd_dies_without_a_flagged_swap(monkeypatch):
   c = make_car()
   drive(c, monkeypatch, 1.0, 0.0)
   c.sm.alive['carControl'] = c.sm.alive['controlsState'] = False
   assert drive(c, monkeypatch, 2.0, 1.0) == 0
 
 
-def test_card_goes_quiet_as_before_when_lost_while_steering(monkeypatch):
+def test_card_goes_quiet_as_before_when_it_was_steering_before_the_flag(monkeypatch):
   c = make_car()
-  c.sm.data['carControl'] = cc_msg(lat=True)  # AlwaysLateral
+  c.sm.data['carControl'] = cc_msg(lat=True)  # applied steering, then the process died
   drive(c, monkeypatch, 1.0, 0.0)
-  c.joystick_wanted = True
   c.sm.alive['carControl'] = c.sm.alive['controlsState'] = False
+  c.flags['Rc2ControlsSwap'] = True
   assert drive(c, monkeypatch, 2.0, 1.0) == 0

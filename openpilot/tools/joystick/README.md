@@ -58,9 +58,11 @@ Turn on **System → Remote Controller → DJI RC 2 remote control** (`Rc2Remote
 manager runs `rc2_receiver` (also offroad), and a drive started with it on runs `joystickd` instead of `controlsd`.
 Onroad the switch takes effect once openpilot has been disengaged, with nothing actuated (AlwaysLateral steering
 counts), for 1 s (manager reports `process_config.controls_engaged` to `process_config.rc2_drive`), so controlsd and
-joystickd never swap under a car openpilot controls; a reboot turns it off. The swapped-in process is spawned, not
-forked from the live manager (that hung the manager on 2026-11-29), and card keeps sending inactive frames until it
-answers (`selfdrive/car/controls_swap_bridge.py`), since GM faults cruise and LKAS within about 0.5 s without them.
+joystickd never swap under a car openpilot controls; a reboot turns it off. manager first sets `Rc2ControlsSwap`,
+on which card actuates nothing, stops the old process a loop later and clears the flag when the new one answers;
+card keeps sending inactive frames through the gap (`selfdrive/car/controls_swap_bridge.py`), since GM faults cruise
+and LKAS within about 0.5 s without them. The swapped-in process is spawned, not forked from the live manager (that
+hung the manager on 2026-11-29).
 
 - The RC 2 app (`rc2-openpilot-joystick`, outside this repo) reads the sticks from the DJI input stream on
   `127.0.0.1:40007`, finds the comma by broadcasting on its network (falling back to the last known address and a /24

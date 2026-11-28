@@ -56,23 +56,34 @@ def ublox(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 class _SwitchWhenDisengaged:
   """Follows a param, but onroad only changes once openpilot has been disengaged, with nothing actuated
-  (controls_engaged), for SETTLE_S, so a switch
-  flipped mid-drive (e.g. from Carrot web) never swaps controlsd and joystickd under an engaged car. While
-  engaged the change waits until the driver disengages. manager reports engagement with note_engaged(); without
-  it a mid-drive change waits for the next ignition. During the swap selfdrived refuses to engage on its own,
-  since controlsState/carControl go missing and the new process is not running yet; card keeps the car's
-  control frames going meanwhile (selfdrive/car/controls_swap_bridge.py).
+  (controls_engaged), for SETTLE_S, so a switch flipped mid-drive (e.g. from Carrot web) never swaps controlsd and
+  joystickd under a car openpilot controls. While engaged the change waits until the driver disengages. manager
+  reports engagement with note_engaged(); without it a mid-drive change waits for the next ignition.
 
-  switched_onroad tells the swapped-in processes to spawn rather than fork: forking the live manager mid-drive
-  left it spinning in the kernel with no child (2026-11-29, route 0000027a), as in the Kona and Xiaoge cases."""
+  A mid-drive swap is a handshake with card through swap_key (2026-11-29, route 0000027a: the swap left card without
+  carControl and the GM ECM faulted cruise and LKAS within 0.54 s):
+  1. prepare: set swap_key. card then actuates nothing and keeps the car's frames going (controls_swap_bridge.py).
+  2. after PREPARE_S, if still settled, take the new value: manager stops the old process and spawns the new one
+     (switched_onroad; forking the live manager mid-drive left it spinning in the kernel with no child, as in the
+     Kona and Xiaoge cases). Re-engaging or flipping back during prepare cancels.
+  3. clear swap_key once a controls process answers in the new mode (note_controls), or after SWAP_TIMEOUT_S.
+  selfdrived refuses to engage on its own while controlsState/carControl are missing."""
   SETTLE_S = 1.0
+  PREPARE_S = 0.2       # card reads swap_key every frame; manager loops at 2 Hz, so this is one loop
+  SWAP_TIMEOUT_S = 20.0
 
-  def __init__(self, key: str, clock=time.monotonic):
+  def __init__(self, key: str, swap_key: str | None = None, clock=time.monotonic):
     self.key = key
+    self.swap_key = swap_key
     self.clock = clock
     self.value = False
     self.disengaged_since: float | None = None
     self.switched_onroad = False  # changed during this drive; cleared offroad
+    self.prepare_at: float | None = None
+    self.swap_at: float | None = None
+    self.controls_alive = False
+    self.controls_joystick = False
+    self.flag: bool | None = None  # last value written to swap_key
 
   def note_engaged(self, engaged: bool) -> None:
     if engaged:
@@ -80,24 +91,51 @@ class _SwitchWhenDisengaged:
     elif self.disengaged_since is None:
       self.disengaged_since = self.clock()
 
+  def note_controls(self, alive: bool, joystick: bool) -> None:
+    """A controls process is publishing, and whether it is joystickd (controlsState.debugState)."""
+    self.controls_alive, self.controls_joystick = alive, joystick
+
+  @staticmethod
+  def swaps_controls(params: Params, CP: car.CarParams) -> bool:
+    # with the gamepad joystick mode, or on a comma body, joystickd runs either way
+    return not (CP.notCar or params.get_bool("JoystickDebugMode"))
+
   def __call__(self, started: bool, params: Params, CP: car.CarParams) -> bool:
     want = params.get_bool(self.key)
+    now = self.clock()
     if not started:
+      self.value = want
       self.switched_onroad = False
-    if want != self.value:
-      settled = self.disengaged_since is not None and self.clock() - self.disengaged_since >= self.SETTLE_S
-      if not started or settled:
-        self.value = want
-        self.switched_onroad = started
+      self.prepare_at = self.swap_at = None
+    else:
+      settled = self.disengaged_since is not None and now - self.disengaged_since >= self.SETTLE_S
+      if want == self.value or not settled:
+        self.prepare_at = None  # nothing to do, flipped back, or engaged/actuating again
+      elif not self.swaps_controls(params, CP):
+        self.value, self.switched_onroad = want, True
+      elif self.prepare_at is None:
+        self.prepare_at = now   # card first; the swap happens on a later call
+      elif now - self.prepare_at >= self.PREPARE_S:
+        self.value, self.switched_onroad = want, True
+        self.prepare_at, self.swap_at = None, now
+      if self.swap_at is not None and (now - self.swap_at >= self.SWAP_TIMEOUT_S or
+                                       (self.controls_alive and self.controls_joystick == self.value)):
+        self.swap_at = None     # the new process answers (the old one ran the other mode)
+    self._set_flag(params, self.prepare_at is not None or self.swap_at is not None)
     return started and self.value
 
+  def _set_flag(self, params: Params, on: bool) -> None:
+    if self.swap_key is not None and on != self.flag:
+      params.put_bool(self.swap_key, on)
+      self.flag = on
+
 # Carrot web switch: drives take their sticks from a DJI RC 2 on the same network; onroad it switches only while disengaged
-rc2_drive = _SwitchWhenDisengaged("Rc2RemoteControl")
+rc2_drive = _SwitchWhenDisengaged("Rc2RemoteControl", swap_key="Rc2ControlsSwap")
 
 def controls_engaged(sm) -> bool:
-  """What manager reports to rc2_drive. Engaged also covers a controls process that actuates anything with openpilot
-  disengaged (AlwaysLateral steers in a driving gear), and selfdrived not being up yet. card only bridges a swap that
-  starts from a fully inactive carControl, so a swap under steering would fault the car."""
+  """What manager reports to rc2_drive: openpilot engaged, the controls process asking to actuate anything with
+  openpilot disengaged (AlwaysLateral steers in a driving gear; carControl is the request, before card's guards), or
+  selfdrived not being up yet. A stale carControl, the swap gap itself, does not count."""
   cc = sm['carControl']
   actuating = sm.alive['carControl'] and (cc.enabled or cc.latActive or cc.longActive)
   return sm['selfdriveState'].enabled or actuating or not sm.alive['selfdriveState']

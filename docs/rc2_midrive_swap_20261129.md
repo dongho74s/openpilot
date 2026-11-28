@@ -31,15 +31,26 @@ The mid-drive switch (e9d02691) had only been tried offroad, where it starts jus
 - `controlsd` spawns when it is started after an RC 2 switch in the same drive (`rc2_drive.switched_onroad`); the
   ignition start still forks as before. `joystickd` and `rc2_joystick` always spawn.
 - A spawned process needs seconds before its first message (parked comma 4: joystickd import 2.0 s, controlsd 4.5 s),
-  far longer than the ~0.5 s the GM ECM tolerates. card therefore keeps sending an inactive carControl
-  (`selfdrive/car/controls_swap_bridge.py`) while a swap is under way: the switch asks for the other mode than the last
-  live controls process ran, and the last real carControl was fully inactive. At most 20 s. A controls process that
-  stops on its own, or stops while actuating, still leaves card quiet as before.
-- The switch now also waits while the controls process actuates with openpilot disengaged (AlwaysLateral steering in a
-  driving gear; this car has AlwaysLateral=1), so it never swaps under steering.
+  far longer than the ~0.5 s the GM ECM tolerates. The swap is now a handshake with card through the
+  `Rc2ControlsSwap` param, owned by manager (`process_config._SwitchWhenDisengaged`):
+  1. Once openpilot has been disengaged with nothing actuated for 1 s, manager sets the flag. card then actuates
+     nothing (same guard as a live model switch).
+  2. One manager loop later (>= 0.2 s), if still settled, manager stops the old process and spawns the new one.
+     Re-engaging, AlwaysLateral steering again, or flipping the switch back meanwhile cancels.
+  3. manager clears the flag when a controls process answers in the new mode (controlsState debugState), or after
+     20 s. Flipping back during the gap starts the reverse swap with the flag still set.
+  While the flag is set and carControl is missing, card sends the last applied carControl made inactive
+  (`selfdrive/car/controls_swap_bridge.py`), at most 20 s. Without the flag nothing changes: a controls process that
+  stops on its own, also while manager is still waiting out the settle time, leaves card quiet as before.
+- "Actuated" includes AlwaysLateral steering with openpilot disengaged (this car has AlwaysLateral=1): manager reads
+  the controls process's own carControl request, so the switch waits until steering stops (usually park).
 
-Replaying segment 32 through the bridge: card would have sent all 1,100 frames from 03:16:18 to 03:16:29 instead of
-328, bridging from 03:16:20.38.
+A first version keyed card on the raw switch value; Codex review found it could miss a swap flipped back within
+carControl's 0.1 s liveness, bridge a crash while manager was still waiting, and race steering resuming between
+manager's check and the stop. The flag handshake replaces it.
+
+Replaying segment 32 through the bridge (flag assumed set one loop before the stop at 03:16:20.29): card sends
+every frame through 03:16:29, bridging from 03:16:20.38, where the old code stopped.
 
 ## Not verified
 

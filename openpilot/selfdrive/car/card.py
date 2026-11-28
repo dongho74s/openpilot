@@ -97,7 +97,6 @@ class Car:
     self.CS_prev = car.CarState.new_message()
     self.initialized_prev = False
     self.controls_swap_bridge = ControlsSwapBridge()
-    self.joystick_wanted = False  # params_thread: the RC 2 / joystick switch asks for joystickd
     self.lateral_startup = LateralStartupGate()
     self.cruise_main_toggle = CruiseMainOpenpilotToggle(ButtonType.mainCruise)
 
@@ -419,14 +418,12 @@ class Car:
       # signal pandad to switch to car safety mode
       self.params.put_bool_nonblocking("ControlsReady", True)
 
-    # An RC 2 switch swaps controlsd/joystickd while disengaged and the new process takes seconds to come up; keep
-    # sending inactive frames meanwhile, or GM faults cruise and LKAS until the car is restarted.
+    # An RC 2 switch mid-drive: manager flags the controlsd/joystickd swap before stopping the old process and until
+    # the new one answers (process_config._SwitchWhenDisengaged). Nothing actuates meanwhile, and card keeps sending
+    # inactive frames through the gap, or GM faults cruise and LKAS until the car is restarted.
+    controls_swapping = self.params.get_bool("Rc2ControlsSwap")
     cc_alive = self.sm.all_alive(['carControl'])
-    controls_alive = self.sm.alive['controlsState']
-    swap_bridge = self.controls_swap_bridge.update(
-      time.monotonic(), cc_alive, controls_alive,
-      controls_alive and self.sm['controlsState'].lateralControlState.which() == 'debugState',
-      self.joystick_wanted, self.CC_prev)
+    swap_bridge = self.controls_swap_bridge.update(time.monotonic(), cc_alive, controls_swapping, self.CC_prev)
     if swap_bridge:
       CC = inactive_control(self.CC_prev, CS.steeringAngleDeg)
 
@@ -442,6 +439,15 @@ class Car:
       # A live driving model switch (modeld.LiveSwitch): nothing actuates, also for a command controlsd computed
       # before it read the flag and this process applies late. CC.enabled and cancel are left to their own logic.
       if self.params.get_bool("InternalModelSwitching") and (CC.latActive or CC.longActive or CC.cruiseControl.resume):
+        CC = CC.as_builder()
+        CC.latActive = CC.longActive = False
+        CC.actuators = car.CarControl.Actuators.new_message()
+        CC.actuators.steeringAngleDeg = CS.steeringAngleDeg
+        CC.cruiseControl.resume = False
+        CC = CC.as_reader()
+      # The same while an RC 2 controls swap is prepared or under way, so the process manager stops is not actuating
+      # the car, also if it asked to again between manager's last check and the stop.
+      if controls_swapping and (CC.latActive or CC.longActive or CC.cruiseControl.resume):
         CC = CC.as_builder()
         CC.latActive = CC.longActive = False
         CC.actuators = car.CarControl.Actuators.new_message()
@@ -553,9 +559,6 @@ class Car:
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
-      # which controls process manager is meant to run (process_config.joystick, notcar)
-      self.joystick_wanted = (self.CP.notCar or self.params.get_bool("Rc2RemoteControl") or
-                              self.params.get_bool("JoystickDebugMode"))
       time.sleep(0.1)
 
   def card_thread(self):

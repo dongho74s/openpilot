@@ -193,7 +193,7 @@ def manager_thread(update_status: UpdateStatus) -> None:
     params.put_bool("RecordAudio", False)
 
   sm = messaging.SubMaster(['deviceState', 'carParams', 'pandaStates', 'peripheralState', 'selfdriveState', 'modelV2', 'carState',
-                            'carControl'], poll='deviceState')
+                            'carControl', 'controlsState'], poll='deviceState')
   pm = messaging.PubMaster(['managerState'])
   xiaoge_startup = XiaogeStartupGate()
 
@@ -213,6 +213,8 @@ def manager_thread(update_status: UpdateStatus) -> None:
     # lets the RC 2 switch swap controlsd/joystickd only while nothing is engaged or actuated (AlwaysLateral steers
     # disengaged); unknown (selfdrived not up) counts as engaged
     rc2_drive.note_engaged(started and controls_engaged(sm))
+    rc2_drive.note_controls(sm.alive['controlsState'] and sm.alive['carControl'],
+                            sm['controlsState'].lateralControlState.which() == 'debugState')
 
     if started and not started_prev:
       params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)
