@@ -40,12 +40,32 @@ def test_start_uses_selected_context_and_does_not_duplicate_child(factories, spa
     ns['get_context'].assert_not_called()
 
 
-def test_deferred_and_restart_sensitive_services_select_spawn():
+@pytest.mark.parametrize('late', [False, True])
+def test_a_callable_spawn_is_asked_at_each_start(factories, late):
+  ns, default, spawned = factories
+  process = ns['PythonProcess']('worker', 'worker.module', lambda *_: True, spawn=lambda: late)
+  process.start()
+  selected, unused = (spawned, default) if late else (default, spawned)
+  selected.assert_called_once_with(name='worker', target=ns['launcher'], args=('worker.module', 'worker'))
+  unused.assert_not_called()
+
+
+def spawn_keywords():
   path = Path(__file__).parents[1] / 'process_config.py'
   calls = [n for n in ast.walk(ast.parse(path.read_text(encoding='utf-8')))
            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'PythonProcess']
-  selected = [n.args[0].value for n in calls if any(k.arg == 'spawn' and ast.literal_eval(k.value) for k in n.keywords)]
-  assert selected == ['signalcolord', 'carrot_man', 'xiaoge_data']
+  return {n.args[0].value: k.value for n in calls for k in n.keywords if k.arg == 'spawn'}
+
+
+def test_deferred_and_restart_sensitive_services_select_spawn():
+  always = {name for name, value in spawn_keywords().items() if isinstance(value, ast.Constant) and value.value is True}
+  # joystickd and rc2_joystick start when the RC 2 switch is flipped, also in the middle of a drive
+  assert {'signalcolord', 'carrot_man', 'xiaoge_data', 'joystickd', 'rc2_joystick'} <= always
+
+
+def test_controlsd_spawns_only_after_an_rc2_switch_mid_drive():
+  value = spawn_keywords()['controlsd']
+  assert isinstance(value, ast.Lambda) and ast.unparse(value.body) == 'rc2_drive.switched_onroad'
 
 
 @pytest.mark.parametrize('legacy_fork', [False, True])

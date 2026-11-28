@@ -24,6 +24,7 @@ from opendbc.car.interfaces import CarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.alternative_experience import get_alternative_experience
 from openpilot.selfdrive.car.card_diagnostics import should_log_card_diagnostics
+from openpilot.selfdrive.car.controls_swap_bridge import ControlsSwapBridge, inactive_control
 from openpilot.selfdrive.car.cruise import VCruiseCarrot
 from openpilot.selfdrive.car.car_specific import MockCarState
 from openpilot.selfdrive.car.openpilot_toggle import CruiseMainOpenpilotToggle
@@ -95,6 +96,8 @@ class Car:
     self.CC_prev = car.CarControl.new_message()
     self.CS_prev = car.CarState.new_message()
     self.initialized_prev = False
+    self.controls_swap_bridge = ControlsSwapBridge()
+    self.joystick_wanted = False  # params_thread: the RC 2 / joystick switch asks for joystickd
     self.lateral_startup = LateralStartupGate()
     self.cruise_main_toggle = CruiseMainOpenpilotToggle(ButtonType.mainCruise)
 
@@ -416,7 +419,18 @@ class Car:
       # signal pandad to switch to car safety mode
       self.params.put_bool_nonblocking("ControlsReady", True)
 
-    if self.sm.all_alive(['carControl']):
+    # An RC 2 switch swaps controlsd/joystickd while disengaged and the new process takes seconds to come up; keep
+    # sending inactive frames meanwhile, or GM faults cruise and LKAS until the car is restarted.
+    cc_alive = self.sm.all_alive(['carControl'])
+    controls_alive = self.sm.alive['controlsState']
+    swap_bridge = self.controls_swap_bridge.update(
+      time.monotonic(), cc_alive, controls_alive,
+      controls_alive and self.sm['controlsState'].lateralControlState.which() == 'debugState',
+      self.joystick_wanted, self.CC_prev)
+    if swap_bridge:
+      CC = inactive_control(self.CC_prev, CS.steeringAngleDeg)
+
+    if cc_alive or swap_bridge:
       # Guard the final application boundary, including a queued pre-reboot CC.
       if self.params.get_bool("ImpactDashcamReboot"):
         CC = CC.as_builder()
@@ -539,6 +553,9 @@ class Car:
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
+      # which controls process manager is meant to run (process_config.joystick, notcar)
+      self.joystick_wanted = (self.CP.notCar or self.params.get_bool("Rc2RemoteControl") or
+                              self.params.get_bool("JoystickDebugMode"))
       time.sleep(0.1)
 
   def card_thread(self):

@@ -55,11 +55,16 @@ def ublox(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and use_ublox
 
 class _SwitchWhenDisengaged:
-  """Follows a param, but onroad only changes once openpilot has been disengaged for SETTLE_S, so a switch
+  """Follows a param, but onroad only changes once openpilot has been disengaged, with nothing actuated
+  (controls_engaged), for SETTLE_S, so a switch
   flipped mid-drive (e.g. from Carrot web) never swaps controlsd and joystickd under an engaged car. While
   engaged the change waits until the driver disengages. manager reports engagement with note_engaged(); without
   it a mid-drive change waits for the next ignition. During the swap selfdrived refuses to engage on its own,
-  since controlsState/carControl go missing and the new process is not running yet."""
+  since controlsState/carControl go missing and the new process is not running yet; card keeps the car's
+  control frames going meanwhile (selfdrive/car/controls_swap_bridge.py).
+
+  switched_onroad tells the swapped-in processes to spawn rather than fork: forking the live manager mid-drive
+  left it spinning in the kernel with no child (2026-11-29, route 0000027a), as in the Kona and Xiaoge cases."""
   SETTLE_S = 1.0
 
   def __init__(self, key: str, clock=time.monotonic):
@@ -67,6 +72,7 @@ class _SwitchWhenDisengaged:
     self.clock = clock
     self.value = False
     self.disengaged_since: float | None = None
+    self.switched_onroad = False  # changed during this drive; cleared offroad
 
   def note_engaged(self, engaged: bool) -> None:
     if engaged:
@@ -76,14 +82,25 @@ class _SwitchWhenDisengaged:
 
   def __call__(self, started: bool, params: Params, CP: car.CarParams) -> bool:
     want = params.get_bool(self.key)
+    if not started:
+      self.switched_onroad = False
     if want != self.value:
       settled = self.disengaged_since is not None and self.clock() - self.disengaged_since >= self.SETTLE_S
       if not started or settled:
         self.value = want
+        self.switched_onroad = started
     return started and self.value
 
 # Carrot web switch: drives take their sticks from a DJI RC 2 on the same network; onroad it switches only while disengaged
 rc2_drive = _SwitchWhenDisengaged("Rc2RemoteControl")
+
+def controls_engaged(sm) -> bool:
+  """What manager reports to rc2_drive. Engaged also covers a controls process that actuates anything with openpilot
+  disengaged (AlwaysLateral steers in a driving gear), and selfdrived not being up yet. card only bridges a swap that
+  starts from a fully inactive carControl, so a swap under steering would fault the car."""
+  cc = sm['carControl']
+  actuating = sm.alive['carControl'] and (cc.enabled or cc.latActive or cc.longActive)
+  return sm['selfdriveState'].enabled or actuating or not sm.alive['selfdriveState']
 
 def joystick(started: bool, params: Params, CP: car.CarParams) -> bool:
   rc2 = rc2_drive(started, params, CP)
@@ -210,8 +227,10 @@ procs = [
   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
   PythonProcess("calibrationd", "openpilot.selfdrive.locationd.calibrationd", only_onroad),
   PythonProcess("torqued", "openpilot.selfdrive.locationd.torqued", only_onroad),
-  PythonProcess("controlsd", "openpilot.selfdrive.controls.controlsd", and_(not_joystick, iscar)),
-  PythonProcess("joystickd", "openpilot.tools.joystick.joystickd", or_(joystick, notcar)),
+  # an RC 2 switch mid-drive starts these under a running drive, where forking the manager has hung it (rc2_drive)
+  PythonProcess("controlsd", "openpilot.selfdrive.controls.controlsd", and_(not_joystick, iscar),
+                spawn=lambda: rc2_drive.switched_onroad),
+  PythonProcess("joystickd", "openpilot.tools.joystick.joystickd", or_(joystick, notcar), spawn=True),
   PythonProcess("selfdrived", "openpilot.selfdrive.selfdrived.selfdrived", only_onroad),
   PythonProcess("card", "openpilot.selfdrive.car.card", only_onroad),
   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
@@ -243,7 +262,7 @@ procs = [
   PythonProcess("carrot_webrtcd", "openpilot.system.webrtc.carrot_webrtcd", and_(iscar, enable_webrtc)),
   PythonProcess("webjoystick", "openpilot.tools.bodyteleop.web", notcar, enabled=BODYTELEOP_AVAILABLE),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(gamepad_joystick, iscar)),
-  PythonProcess("rc2_joystick", "openpilot.tools.joystick.rc2_receiver", rc2_receiver),
+  PythonProcess("rc2_joystick", "openpilot.tools.joystick.rc2_receiver", rc2_receiver, spawn=True),  # starts whenever the switch is flipped
 
   # Recovery happens after manager's IPC threads are running. Do not fork that
   # live interpreter: a blocked restart also stops managerState publication.
