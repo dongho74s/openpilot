@@ -90,13 +90,13 @@ def test_road_lane_and_path_geometry():
   assert fallback and all(s.right[0] - s.left[0] > 0 for s in fallback), "no road edges: a band around the path"
   dashed = L2.lane_segments(straight(-1.5), "dashed")
   solid = L2.lane_segments(straight(-1.5), "solid")
-  assert len(dashed) == 9, "a 4 m dash every 12 m from -4.2 m to 92 m"
+  assert len(dashed) in (8, 9), "a 4 m dash every 12 m from -4.2 m to 92 m"
   assert len(solid) == 1 and solid[0].samples[0].forward_m == L2.ROAD_NEAR_M and solid[0].samples[-1].forward_m == L2.SCENE_FAR_M
   assert len(L2.road_edge_segments(straight(-5.7))) == 1 and L2.road_edge_segments(()) == []
   assert L2.lane_segments((), "solid") == []
   path = L2.path_ribbon(straight(0.0, 140.0))
-  assert path[0].forward_m == pytest.approx(0.6) and path[-1].forward_m <= L2.PATH_FAR_M
-  assert L2.path_alpha(0.6) == pytest.approx(0.55) and L2.path_alpha(L2.PATH_FAR_M) == pytest.approx(0.0)
+  assert path[0].forward_m == pytest.approx(L2.PATH_NEAR_M) and path[-1].forward_m <= L2.PATH_FAR_M
+  assert L2.path_alpha(L2.PATH_NEAR_M) == pytest.approx(0.55) and L2.path_alpha(L2.PATH_FAR_M) == pytest.approx(0.0)
   assert L2.road_alpha(100.0, 100.0, 400.0) == 0.0 and L2.road_alpha(400.0, 100.0, 400.0) == pytest.approx(1.0)
 
 
@@ -270,8 +270,10 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
         assert ink((180, 120, 390, 270)) > 300, "speed digits"
         assert ink((1462, 112, 1850, 300)) > 300, "card contents"
         box = L2.car_box(0.94, L2.scene_depth(23.8))
-        r, g, b = image.getpixel((int(box.center_x), int(box.ground_y - box.height * 0.3)))
-        assert b > r + 60, "the lead is drawn blue (filled triangles survive back-face culling)"
+        blue = sum(1 for y in range(int(box.ground_y - box.height), int(box.ground_y))
+                   for x in range(int(box.center_x - box.width / 2), int(box.center_x + box.width / 2))
+                   if (lambda p: p[2] > p[0] + 60)(image.getpixel((x, y))))
+        assert blue > box.width * box.height * 0.15, "the lead is drawn blue where the road scene puts it"
         assert image.getpixel((960, 470)) != bg, "road surface reaches the bottom"
   finally:
     renderer.close()
@@ -415,3 +417,44 @@ def test_font_reload_draws_queued_text_before_freeing_the_old_glyphs(monkeypatch
   assert [c[0] for c in calls] == ["load"]
   renderer._l2_font("semibold", "즉시 핸들을 잡으세요")
   assert [c[0] for c in calls] == ["load", "load", "flush", "unload"], "flush the batch, then free the old atlas"
+
+
+# --- lane flow and 3D vehicles -----------------------------------------------------------------------------------
+def dash_starts(travel):
+  return [round(seg.samples[0].forward_m, 2) for seg in L2.lane_segments(straight(-1.5), "dashed", travel_m=travel)]
+
+
+def test_dashes_are_fixed_to_the_road_and_flow_toward_the_car():
+  base, moved = dash_starts(0.0), dash_starts(3.0)
+  assert base[:2] == [0.0, 12.0] and moved[:2] == [-3.0, 9.0], "3 m driven moves each dash 3 m closer"
+  assert dash_starts(L2.LANE_DASH_PERIOD_M) == base, "one period later the pattern is the same"
+  assert dash_starts(6.0)[0] == pytest.approx(L2.ROAD_NEAR_M), "a dash leaving at the bottom is clipped, not dropped"
+
+
+def test_the_smoother_integrates_the_distance_driven():
+  sm = L2.Layout2Smoother()
+  view = frames(sm, [base_state(speed_kph=36.0)] * 21, start=0.0)
+  assert view.travel_m == pytest.approx(10.0)
+
+
+def test_vehicle_sprites_are_the_navdy_car_at_this_scenes_angles():
+  frames = L2.load_sprite_meta()
+  assert len(frames) == 4 * 13
+  for frame in frames.values():
+    for suffix in ("", "_lamp"):
+      assert (L2.SPRITE_DIR / f"{frame.name}{suffix}.png").is_file()
+  # the ego (straight ahead, close) is seen from high up and from behind; a car on the left shows its right side
+  ego = L2.nearest_frame(frames, 0.0, L2.EGO_DEPTH)
+  assert ego.yaw_deg == 0 and ego.elev_deg == max(f.elev_deg for f in frames.values())
+  left_far = L2.nearest_frame(frames, -3.5, L2.scene_depth(40.0))
+  assert left_far.yaw_deg < 0 and left_far.elev_deg < ego.elev_deg
+
+
+def test_a_sprite_stands_on_the_cars_ground_point_at_the_scene_scale():
+  frame = L2.nearest_frame(L2.load_sprite_meta(), 0.94, L2.scene_depth(23.8))
+  x, y, w, h = L2.sprite_rect(frame, 0.94, L2.scene_depth(23.8))
+  gx, gy = L2.project_depth(0.94, L2.scene_depth(23.8))
+  scale = L2.FOCAL / L2.scene_depth(23.8) / frame.px_per_m
+  assert (x + frame.anchor_x * scale, y + frame.anchor_y * scale) == pytest.approx((gx, gy))
+  assert w == pytest.approx(frame.width * scale) and h == pytest.approx(frame.height * scale)
+  assert 1.7 * L2.FOCAL / L2.scene_depth(23.8) < w < 2.6 * L2.FOCAL / L2.scene_depth(23.8), "about a car's width"

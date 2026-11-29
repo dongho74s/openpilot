@@ -232,6 +232,21 @@ class Layout2DrawMixin:
   def _l2_rect(self, x, y, w, h, color) -> None:
     self._l2_strip([(x, y), (x, y + h)], [(x + w, y), (x + w, y + h)], [color, color], [color, color])
 
+  def _l2_pill(self, x, y, w, h, fill=None, line=None, line_width: float = 1.0) -> None:
+    r = h * 0.5
+    left, right = rl.Vector2(x + r, y + r), rl.Vector2(x + w - r, y + r)
+    if fill is not None:
+      c = rl.Color(*fill)
+      rl.draw_circle_sector(left, r, 90.0, 270.0, 32, c)
+      rl.draw_circle_sector(right, r, -90.0, 90.0, 32, c)
+      rl.draw_rectangle_rec(rl.Rectangle(x + r, y, max(0.0, w - 2 * r), h), c)
+    if line is not None:
+      c = rl.Color(*line)
+      rl.draw_ring(left, r - line_width, r, 90.0, 270.0, 32, c)
+      rl.draw_ring(right, r - line_width, r, -90.0, 90.0, 32, c)
+      rl.draw_rectangle_rec(rl.Rectangle(x + r, y, max(0.0, w - 2 * r), line_width), c)
+      rl.draw_rectangle_rec(rl.Rectangle(x + r, y + h - line_width, max(0.0, w - 2 * r), line_width), c)
+
   def _l2_rounded(self, x, y, w, h, radius, fill=None, line=None, line_width: float = 1.0) -> None:
     rect = rl.Rectangle(x, y, w, h)
     roundness = min(1.0, 2.0 * radius / max(1.0, min(w, h)))
@@ -256,12 +271,14 @@ class Layout2DrawMixin:
     sx = self.width / L2_DESIGN_WIDTH
     sy = self.height / L2_DESIGN_HEIGHT
     rl.clear_background(rl.Color(*pal.bg0))
+    self._l2_sprites_now = self._l2_vehicle_sprites()
     rl.rl_push_matrix()
     rl.rl_scalef(sx, sy, 1.0)
     try:
       for name, fn in (("l2.background", self._l2_background), ("l2.scene", self._l2_scene),
-                       ("l2.left", self._l2_left), ("l2.chip", self._l2_chip), ("l2.road_info", self._l2_road_info),
-                       ("l2.status", self._l2_status), ("l2.card", self._l2_card), ("l2.alert", self._l2_alert)):
+                       ("l2.lead_label", self._l2_lead_label), ("l2.left", self._l2_left), ("l2.chip", self._l2_chip),
+                       ("l2.road_info", self._l2_road_info), ("l2.status", self._l2_status), ("l2.card", self._l2_card),
+                       ("l2.alert", self._l2_alert)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, pal))
     finally:
       rl.rl_pop_matrix()
@@ -319,7 +336,7 @@ class Layout2DrawMixin:
     bars_w = 4 * 7.0 + 3 * 4.0
     x0, y0, h = 272.0, 378.0, 44.0
     width = 14.0 + 22.0 + 10.0 + value_w + 10.0 + unit_w + 10.0 + 6.0 + bars_w + 18.0
-    self._l2_rounded(x0, y0, width, h, 22.0, line=accent, line_width=1.5)
+    self._l2_pill(x0, y0, width, h, line=accent, line_width=1.6)
     cy = y0 + h * 0.5
     self._l2_cruise_icon(x0 + 14.0 + 11.0, cy, accent)
     x = x0 + 14.0 + 22.0 + 10.0
@@ -354,7 +371,7 @@ class Layout2DrawMixin:
       extra_w = 12.0 + 1.0 + 12.0 + self._l2_measure("차간", 18.0, "medium") + 12.0 + self._l2_measure(gap_text, 18.0, "semibold")
     width = 18.0 + 10.0 + 12.0 + main_w + extra_w + 18.0
     x0 = 960.0 - width * 0.5
-    self._l2_rounded(x0, 26.0, width, 40.0, 20.0, fill=pal.card, line=pal.card_line)
+    self._l2_pill(x0, 26.0, width, 40.0, fill=pal.card, line=pal.card_line)
     cy = 46.0
     dot = pal.accent if engaged else pal.fg3
     if engaged:
@@ -386,7 +403,7 @@ class Layout2DrawMixin:
     widths = [self._l2_measure(t, s, w) for t, s, _c, w in runs]
     width = sum(widths) + 14.0 * (len(runs) - 1) + 32.0
     x0, y0 = 960.0 - width * 0.5, 434.0
-    self._l2_rounded(x0, y0, width, 34.0, 17.0, fill=pal.pill, line=pal.card_line)
+    self._l2_pill(x0, y0, width, 34.0, fill=pal.pill, line=pal.card_line)
     self._l2_runs(runs, x0 + 16.0, y0 + 17.0, gap=14.0)
 
   def _l2_scene(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
@@ -411,7 +428,7 @@ class Layout2DrawMixin:
         self._l2_strip(lefts, rights, cl, cr)
 
     for points, style, opacity in view.lanes:
-      draw_segments(L2.lane_segments(points, style), pal.lane, opacity)
+      draw_segments(L2.lane_segments(points, style, travel_m=view.travel_m), pal.lane, opacity)
     for points, opacity in view.edges:
       draw_segments(L2.road_edge_segments(points), pal.lane, opacity)
 
@@ -423,7 +440,6 @@ class Layout2DrawMixin:
         self._l2_strip([s.left for s in path], [s.right for s in path],
                        [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
 
-    label = None
     for car in view.cars:
       box = L2.car_box(car.lateral_m, car.depth)
       fade = L2.side_fade(box.center_x) * car.opacity
@@ -432,19 +448,38 @@ class Layout2DrawMixin:
       body = pal.lead if car.lead else pal.car
       ring = pal.lead if car.lead else (pal.bsm if car.glow > 0.0 else None)
       ring_alpha = 1.0 if car.lead else car.glow
-      self._l2_car(box, body, pal.car_top, pal, ring=ring, ring_alpha=ring_alpha, glow=car.glow,
-                   oncoming=car.oncoming, opacity=(0.55 if car.oncoming else 1.0) * fade)
-      if car.lead and view.lead is not None:
-        label = (box, fade)
-    if label is not None:
-      box, fade = label
-      self._l2_text(f"{view.lead.forward_m:.1f} m", box.center_x, box.ground_y - box.height - 12.0 - 9.0, 24.0,
-                    _with_alpha(pal.fg, fade), "semibold", anchor="center")
+      opacity = (0.55 if car.oncoming else 1.0) * fade
+      self._l2_car_decals(box, pal, ring=ring, ring_alpha=ring_alpha, glow=car.glow, opacity=opacity)
+      paint = pal.lead if car.lead else L2.body_tone(car.key, self._layout2_is_dark())
+      if not self._l2_sprite(car.lateral_m, car.depth, paint, opacity, lamps=not car.oncoming):
+        self._l2_car(box, body, pal.car_top, pal, oncoming=car.oncoming, opacity=opacity)
     ego = L2.car_box(0.0, L2.EGO_DEPTH)
-    self._l2_car(ego, pal.ego, pal.ego_top, pal, lights=EGO_TAIL_LIGHT)
+    self._l2_car_decals(ego, pal)
+    if not self._l2_sprite(0.0, L2.EGO_DEPTH, pal.ego, 1.0, lamps=True):
+      self._l2_car(ego, pal.ego, pal.ego_top, pal, lights=EGO_TAIL_LIGHT)
 
-  def _l2_car(self, box: L2.CarBox, body, top, pal: L2.Layout2Palette, *, ring=None, ring_alpha: float = 1.0,
-              glow: float = 0.0, oncoming: bool = False, opacity: float = 1.0, lights=TAIL_LIGHT) -> None:
+  def _l2_lead_label(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    view = self._l2_view
+    for car in view.cars:
+      if not car.lead or view.lead is None:
+        continue
+      x, ground = L2.project_depth(car.lateral_m, car.depth)
+      fade = L2.side_fade(x) * car.opacity
+      if fade <= 0.0:
+        return
+      sprites = self._l2_sprites_now
+      if sprites:
+        frame = L2.nearest_frame(sprites[0], car.lateral_m, car.depth)
+        top = L2.sprite_rect(frame, car.lateral_m, car.depth)[1] + 4.0
+      else:
+        top = ground - L2.CAR_HEIGHT_M * L2.FOCAL / car.depth
+      self._l2_text(f"{view.lead.forward_m:.1f} m", x, top - 21.0, 24.0, _with_alpha(pal.fg, fade), "semibold",
+                    anchor="center")
+      return
+
+  def _l2_car_decals(self, box: L2.CarBox, pal: L2.Layout2Palette, *, ring=None, ring_alpha: float = 1.0,
+                     glow: float = 0.0, opacity: float = 1.0) -> None:
+    """What a car leaves on the road: soft shadow, blind-spot glow and the lead's underline."""
     w, h, gy = box.width, box.height, box.ground_y
     left = box.center_x - w * 0.5
     segments = max(12, min(40, int(w / 4.0)))
@@ -458,6 +493,23 @@ class Layout2DrawMixin:
     shadow = (0, 0, 0, 255)
     self._l2_ellipse_gradient(box.center_x, gy + 1.0, w * 0.6 + 6.0, max(3.0, w * 0.08) + 5.0,
                               A(shadow, pal.shadow_alpha), A(shadow, 0.0), segments)
+    if ring is not None:
+      y = gy + max(5.0, box.scale * 0.1)
+      thick = max(2.5, box.scale * 0.06)
+      ring_color = rl.Color(*A(ring, 0.95 * ring_alpha))
+      rl.draw_line_ex(rl.Vector2(left + w * 0.04, y), rl.Vector2(left + w * 0.96, y), thick, ring_color)
+      for x in (left + w * 0.04, left + w * 0.96):
+        rl.draw_circle_v(rl.Vector2(x, y), thick * 0.5, ring_color)
+
+  def _l2_car(self, box: L2.CarBox, body, top, pal: L2.Layout2Palette, *, oncoming: bool = False,
+              opacity: float = 1.0, lights=TAIL_LIGHT) -> None:
+    """The flat 2D car of the design mock: only used when the 3D models cannot be loaded."""
+    w, h, gy = box.width, box.height, box.ground_y
+    left = box.center_x - w * 0.5
+
+    def A(color, a=1.0):
+      return _with_alpha(color, a * opacity)
+
     for fx in (0.07, 0.77):
       self._l2_rounded(left + w * fx, gy - h * 0.12, w * 0.16, h * 0.14, h * 0.03, fill=A(WHEEL))
 
@@ -482,13 +534,70 @@ class Layout2DrawMixin:
       self._l2_rounded(left + w * 0.05, gy - h * 0.49, w * 0.9, max(1.2, h * 0.045), h * 0.02, fill=A(lights, 0.9))
       for fx in (0.05, 0.75):
         self._l2_rounded(left + w * fx, gy - h * 0.5, w * 0.2, max(2.0, h * 0.08), h * 0.03, fill=A(lights))
-    if ring is not None:
-      y = gy + max(5.0, box.scale * 0.1)
-      thick = max(2.5, box.scale * 0.06)
-      ring_color = rl.Color(*A(ring, 0.95 * ring_alpha))
-      rl.draw_line_ex(rl.Vector2(left + w * 0.04, y), rl.Vector2(left + w * 0.96, y), thick, ring_color)
-      for x in (left + w * 0.04, left + w * 0.96):
-        rl.draw_circle_v(rl.Vector2(x, y), thick * 0.5, ring_color)
+
+  # --- vehicle sprites (the Navdy HUD's car) ---------------------------------------------------------------------
+  def _l2_vehicle_sprites(self):
+    """(frames, {name: (body texture, lamp texture)}); None when they cannot be loaded (the flat 2D car is drawn)."""
+    sprites = self.__dict__.get("_l2_sprites")
+    if sprites is not None or self.__dict__.get("_l2_sprites_failed"):
+      return sprites
+    textures = {}
+    try:
+      frames = L2.load_sprite_meta()
+      for frame in frames.values():
+        pair = []
+        for suffix in ("", "_lamp"):
+          texture = rl.load_texture(str(L2.SPRITE_DIR / f"{frame.name}{suffix}.png"))
+          if texture.id <= 0:
+            raise RuntimeError(f"{frame.name}{suffix}.png did not load")
+          try:
+            rl.gen_texture_mipmaps(rl.ffi.addressof(texture))
+            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+          except Exception:
+            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+          pair.append(texture)
+        textures[frame.name] = tuple(pair)
+      self.__dict__["_l2_sprites"] = (frames, textures)
+      return self.__dict__["_l2_sprites"]
+    except Exception as exc:
+      print(f"Layout 2 vehicle sprites unavailable, drawing flat cars: {exc}")
+      for pair in textures.values():
+        for texture in pair:
+          rl.unload_texture(texture)
+      self.__dict__["_l2_sprites_failed"] = True
+      return None
+
+  def _close_layout2_sprites(self) -> None:
+    sprites = self.__dict__.get("_l2_sprites")
+    for pair in (sprites[1].values() if sprites else ()):
+      for texture in pair:
+        try:
+          rl.unload_texture(texture)
+        except Exception:
+          pass
+    self.__dict__["_l2_sprites"] = None
+    self.__dict__["_l2_sprites_failed"] = False
+
+  def _close_layout2_resources(self) -> None:
+    self._close_layout2_fonts()
+    self._close_layout2_sprites()
+
+  def _l2_sprite(self, lateral_m: float, depth: float, paint, opacity: float, *, lamps: bool) -> bool:
+    sprites = self.__dict__.get("_l2_sprites_now")
+    if not sprites or opacity <= 0.0:
+      return bool(sprites)
+    frames, textures = sprites
+    frame = L2.nearest_frame(frames, lateral_m, depth)
+    body, lamp = textures[frame.name]
+    x, y, w, h = L2.sprite_rect(frame, lateral_m, depth)
+    src = rl.Rectangle(0.0, 0.0, float(frame.width), float(frame.height))
+    dst = rl.Rectangle(x, y, w, h)
+    a = int(round(255 * opacity))
+    rl.draw_texture_pro(body, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(paint[0], paint[1], paint[2], a))
+    if lamps:
+      r, g, b, _ = TAIL_LIGHT
+      rl.draw_texture_pro(lamp, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, int(round(a * 0.85))))
+    return True
 
   # --- right: status row and card ----------------------------------------------------------------------------------
   def _l2_status(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
@@ -514,20 +623,33 @@ class Layout2DrawMixin:
         self._l2_fuel_icon(x + 10.0, cy, pal.fg2)
       x -= 22.0
 
-  def _l2_thermo_icon(self, cx: float, cy: float, color) -> None:
+  def _l2_stroke(self, points, width: float, color) -> None:
+    """A polyline with round joins and caps."""
     c = rl.Color(*color)
-    self._draw_rounded_rect_lines_safe(rl.Rectangle(cx - 2.0, cy - 9.0, 4.0, 12.0), 1.0, 8, 1.8, c)
-    rl.draw_ring(rl.Vector2(cx, cy + 5.0), 2.6, 4.3, 0.0, 360.0, 24, c)
-    rl.draw_circle_v(rl.Vector2(cx, cy + 5.0), 2.0, c)
+    for a, b in zip(points, points[1:], strict=False):
+      rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), width, c)
+    for p in points:
+      rl.draw_circle_v(rl.Vector2(*p), width * 0.5, c)
+
+  def _l2_thermo_icon(self, cx: float, cy: float, color) -> None:
+    # outlined stem with a filled bulb (the mock's 18x20 thermometer)
+    w, top, bulb_y, r = 1.6, cy - 9.0, cy + 4.6, 4.2
+    self._l2_stroke([(cx - 2.0, bulb_y - 2.6), (cx - 2.0, top + 2.0)], w, color)
+    self._l2_stroke([(cx + 2.0, bulb_y - 2.6), (cx + 2.0, top + 2.0)], w, color)
+    rl.draw_ring(rl.Vector2(cx, top + 2.0), 2.0 - w * 0.5, 2.0 + w * 0.5, 180.0, 360.0, 16, rl.Color(*color))
+    rl.draw_ring(rl.Vector2(cx, bulb_y), r - w, r, -55.0, 235.0, 24, rl.Color(*color))
+    rl.draw_circle_v(rl.Vector2(cx, bulb_y), 2.1, rl.Color(*color))
+    self._l2_rect(cx - 0.8, top + 4.5, 1.6, bulb_y - top - 5.0, color)
 
   def _l2_fuel_icon(self, cx: float, cy: float, color) -> None:
-    c = rl.Color(*color)
-    self._draw_rounded_rect_lines_safe(rl.Rectangle(cx - 7.0, cy - 8.0, 10.0, 16.0), 0.3, 8, 1.7, c)
-    self._l2_rect(cx - 5.0, cy - 5.5, 6.0, 4.0, color)
-    rl.draw_line_ex(rl.Vector2(cx - 8.0, cy + 8.0), rl.Vector2(cx + 4.0, cy + 8.0), 1.7, c)
-    rl.draw_line_ex(rl.Vector2(cx + 3.0, cy - 3.0), rl.Vector2(cx + 6.0, cy - 3.0), 1.7, c)
-    rl.draw_line_ex(rl.Vector2(cx + 6.0, cy - 3.0), rl.Vector2(cx + 7.0, cy + 4.0), 1.7, c)
-    rl.draw_line_ex(rl.Vector2(cx + 7.0, cy + 4.0), rl.Vector2(cx + 9.0, cy - 6.0), 1.7, c)
+    # pump body with a window and a hose to the nozzle (the mock's 20x20 fuel icon)
+    w = 1.6
+    x0, x1, y0, y1 = cx - 8.0, cx + 2.0, cy - 8.0, cy + 8.0
+    self._l2_stroke([(x0, y1), (x0, y0 + 1.5), (x0 + 1.5, y0), (x1 - 1.5, y0), (x1, y0 + 1.5), (x1, y1)], w, color)
+    self._l2_stroke([(x0 - 1.5, y1), (x1 + 1.5, y1)], w, color)
+    self._l2_rounded(x0 + 2.2, y0 + 2.4, x1 - x0 - 4.4, 4.2, 1.0, fill=color)
+    self._l2_stroke([(x1, cy - 3.0), (cx + 4.5, cy - 3.0), (cx + 5.5, cy - 2.0), (cx + 5.5, cy + 4.0),
+                     (cx + 7.0, cy + 5.5), (cx + 8.5, cy + 4.0), (cx + 8.5, cy - 4.5), (cx + 6.0, cy - 7.0)], w, color)
 
   def _l2_card(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
     x0, y0, w, h = 1432.0, 84.0, 448.0, 352.0

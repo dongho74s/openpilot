@@ -1797,7 +1797,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self._profile_add("render.alert", profile_stage)
 
     def _close_ambient_resources(self) -> None:
-        self._close_layout2_fonts()
+        self._close_layout2_resources()
         for name in ("_phone_media_art_texture", "_ambient_reference_texture",
                      "_ambient_cruise_icon_texture", "_ambient_lane_assist_icon_texture"):
             texture = getattr(self, name)

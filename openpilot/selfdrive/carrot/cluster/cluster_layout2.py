@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import math
 import time
+import zlib
 from dataclasses import dataclass
+from pathlib import Path
 
 try:
   from cluster_models import ClusterUiState, DetectedVehicle, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, TripReportState
@@ -93,6 +95,7 @@ Z_SCALE = 0.3
 ROAD_NEAR_M = -4.2
 SCENE_FAR_M = 92.0
 PATH_FAR_M = 70.0
+PATH_NEAR_M = 1.5   # starts under the ego's rear, so it does not show between the ego's wheels
 LINE_FADE_M = 95.0
 SIDE_FADE_FRACTION = 0.16
 CAR_WIDTH_M = 1.86
@@ -230,19 +233,24 @@ class LaneSegment:
   alpha: float
 
 
-def lane_segments(points: tuple[ModelPathPoint, ...], style: str, shift_m: float = 0.0) -> list[LaneSegment]:
-  """A solid line is one ribbon to SCENE_FAR_M; a dashed line is 4 m dashes every 12 m."""
+def lane_segments(points: tuple[ModelPathPoint, ...], style: str, shift_m: float = 0.0,
+                  travel_m: float = 0.0) -> list[LaneSegment]:
+  """A solid line is one ribbon to SCENE_FAR_M; a dashed line is 4 m dashes every 12 m, fixed to the road: after
+  driving travel_m metres they have moved travel_m toward the car (like the carrot web 3D view's dashes)."""
   shifted = tuple(ModelPathPoint(p.forward_m, p.lateral_m + shift_m) for p in points) if shift_m else points
   if style not in ("dashed", "dash", "broken"):
     samples = ribbon(shifted, ROAD_NEAR_M, SCENE_FAR_M, LANE_WIDTH_SOLID_M * 0.5, step_floor=0.5, step_scale=0.04)
     return [LaneSegment(samples, 1.0)] if samples else []
   out: list[LaneSegment] = []
-  x = ROAD_NEAR_M
-  while x < SCENE_FAR_M:
-    samples = ribbon(shifted, x, x + LANE_DASH_LENGTH_M, LANE_WIDTH_DASHED_M * 0.5)
-    if samples and distance_fade(x) > 0.0:
-      out.append(LaneSegment(samples, 1.0))
-    x += LANE_DASH_PERIOD_M
+  phase = travel_m % LANE_DASH_PERIOD_M
+  start = math.floor((ROAD_NEAR_M + phase - LANE_DASH_LENGTH_M) / LANE_DASH_PERIOD_M) * LANE_DASH_PERIOD_M - phase
+  while start < SCENE_FAR_M:
+    a, b = max(start, ROAD_NEAR_M), min(start + LANE_DASH_LENGTH_M, SCENE_FAR_M)
+    if b - a > 0.05 and distance_fade(a) > 0.0:
+      samples = ribbon(shifted, a, b, LANE_WIDTH_DASHED_M * 0.5)
+      if samples:
+        out.append(LaneSegment(samples, 1.0))
+    start += LANE_DASH_PERIOD_M
   return out
 
 
@@ -255,7 +263,7 @@ def path_ribbon(model_path: tuple[ModelPathPoint, ...]) -> list[StripSample]:
   if len(model_path) < 2:
     return []
   out = []
-  x = 0.6
+  x = PATH_NEAR_M
   while x <= PATH_FAR_M + 1e-6:
     lat = lateral_at(model_path, x)
     if lat is None:
@@ -268,7 +276,7 @@ def path_ribbon(model_path: tuple[ModelPathPoint, ...]) -> list[StripSample]:
 
 def path_alpha(forward_m: float) -> float:
   """Accent gradient along the path: 55 % at the car, 14 % at 70 % of its length, gone at the end."""
-  t = max(0.0, min(1.0, (forward_m - 0.6) / (PATH_FAR_M - 0.6)))
+  t = max(0.0, min(1.0, (forward_m - PATH_NEAR_M) / (PATH_FAR_M - PATH_NEAR_M)))
   return 0.55 + (0.14 - 0.55) * t / 0.7 if t < 0.7 else 0.14 * (1.0 - (t - 0.7) / 0.3)
 
 
@@ -283,6 +291,7 @@ class SceneCar:
   blindspot: bool = False
   opacity: float = 1.0
   glow: float = 0.0
+  key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,6 +483,7 @@ class Layout2View:
   accel_mps2: float = 0.0
   alert: object | None = None
   alert_opacity: float = 0.0
+  travel_m: float = 0.0
 
 
 def lane_keys(lanes) -> dict[str, tuple[tuple[ModelPathPoint, ...], str]]:
@@ -501,6 +511,7 @@ class Layout2Smoother:
     self.accel = 0.0
     self.alert: SmoothAlert | None = None
     self.lead_radar = False
+    self.travel_m = 0.0
 
   def update(self, state: ClusterUiState, now: float) -> Layout2View:
     dt = 0.0 if self.last_t is None else now - self.last_t
@@ -511,6 +522,7 @@ class Layout2Smoother:
       self.alert = None
       dt = 0.0
     self.last_t = now
+    self.travel_m += max(0.0, float(state.speed_kph or 0.0)) / 3.6 * min(dt, 0.2)
 
     _chip, engaged = status_chip(state)
     targets = {key: (pts, style) for key, (pts, style) in lane_keys(state.lanes).items()}
@@ -603,11 +615,11 @@ class Layout2Smoother:
     right = grid_points(self.lines["ER"].lateral) if "ER" in self.lines else ()
     path_line = self.lines.get("P")
     cars, lead = [], None
-    for car in self.cars.values():
+    for key, car in self.cars.items():
       if car.opacity <= 0.0:
         continue
       cars.append(SceneCar(car.lateral, car.forward, car_depth(car.forward, car.lateral), lead=car.lead, oncoming=car.oncoming,
-                           blindspot=car.glow > 0.5, opacity=car.opacity, glow=car.glow))
+                           blindspot=car.glow > 0.5, opacity=car.opacity, glow=car.glow, key=key))
       if car.lead:
         lead = LeadView(car.forward, car.lateral, car.speed * 3.6, self.lead_radar, car.opacity)
     cars.sort(key=lambda car: car.depth, reverse=True)
@@ -618,7 +630,69 @@ class Layout2Smoother:
       cars=tuple(cars), lead=lead, accel_mps2=self.accel,
       alert=self.alert.alert if self.alert is not None else None,
       alert_opacity=self.alert.opacity if self.alert is not None else 0.0,
+      travel_m=self.travel_m,
     )
+
+
+# --- vehicle sprites -----------------------------------------------------------------------------------------------
+# The Navdy HUD's car (its SDF renderer, tools/navdy_vehicle_render.py) rendered for this scene: 4 elevations x 13
+# yaws in assets/layout2_vehicles (tools/gen_layout2_vehicle_sprites.py). Grey, painted by the draw tint; the lamp
+# masks are tinted separately. Each frame is placed by the ground point under the car's rear centre.
+SPRITE_DIR = Path(__file__).resolve().parent / "assets" / "layout2_vehicles"
+SPRITE_EYE_DROP_M = 3.2   # the camera height above a car's mid-height, for the viewing elevation
+BODY_TONES = {  # neutral paints only, so the blue lead stays the one colour on the road
+  True: ((214, 219, 225, 255), (168, 174, 182, 255), (128, 134, 142, 255)),
+  False: ((150, 157, 166, 255), (118, 125, 134, 255), (92, 98, 107, 255)),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SpriteFrame:
+  name: str
+  elev_deg: float
+  yaw_deg: float
+  width: int
+  height: int
+  anchor_x: float
+  anchor_y: float
+  px_per_m: float
+
+
+def load_sprite_meta(directory: Path = SPRITE_DIR) -> dict[tuple[int, int], SpriteFrame]:
+  frames = {}
+  with open(directory / "meta.txt", encoding="utf-8") as f:
+    for line in f:
+      if not line.strip() or line.startswith("#"):
+        continue
+      ei, elev, yi, yaw, w, h, ax, ay, ppm = line.split()
+      key = (int(ei), int(yi))
+      frames[key] = SpriteFrame(f"car_e{ei}_y{int(yi):02d}", float(elev), float(yaw), int(w), int(h), float(ax),
+                                float(ay), float(ppm))
+  return frames
+
+
+def sprite_angles(lateral_m: float, depth: float) -> tuple[float, float]:
+  """(elevation, yaw) in degrees at which the scene camera sees a car: from above, and from its side when it is
+  off to one side (negative yaw = the car is on our left, as in the Navdy payload)."""
+  return math.degrees(math.atan2(SPRITE_EYE_DROP_M, depth)), math.degrees(math.atan2(lateral_m, depth))
+
+
+def nearest_frame(frames: dict[tuple[int, int], SpriteFrame], lateral_m: float, depth: float) -> SpriteFrame:
+  elev, yaw = sprite_angles(lateral_m, depth)
+  return min(frames.values(), key=lambda fr: (abs(fr.elev_deg - elev) / 7.0) ** 2 + (abs(fr.yaw_deg - yaw) / 4.0) ** 2)
+
+
+def sprite_rect(frame: SpriteFrame, lateral_m: float, depth: float) -> tuple[float, float, float, float]:
+  """(x, y, width, height) in design pixels: the frame's rear ground point on the car's ground point, at the scene's
+  scale for that depth."""
+  scale = FOCAL / depth / frame.px_per_m
+  gx, gy = project_depth(lateral_m, depth)
+  return gx - frame.anchor_x * scale, gy - frame.anchor_y * scale, frame.width * scale, frame.height * scale
+
+
+def body_tone(key: str, is_dark: bool) -> Color:
+  tones = BODY_TONES[bool(is_dark)]
+  return tones[(zlib.crc32(key.encode()) >> 4) % len(tones)]
 
 
 # --- text ----------------------------------------------------------------------------------------------------------
