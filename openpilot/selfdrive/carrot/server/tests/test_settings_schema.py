@@ -528,6 +528,7 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
     "ClusterHudOrientation",
   ]
   assert screen["params"] == [
+    "ClusterHudDisplayMode",
     "ClusterHudEncoder",
     "ClusterHudScreenMode",
     "ClusterHudPanelLayout",
@@ -543,6 +544,9 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   assert '{"ClusterHudBrightness", {PERSISTENT, INT, "0"}}' in params_keys
   assert '{"ClusterHudOrientation", {PERSISTENT, INT, "0"}}' in params_keys
   assert '{"ClusterHudPanelLayout", {PERSISTENT, INT, "0"}}' in params_keys
+  assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "1"}}' in params_keys
+  display_mode = by_name["ClusterHudDisplayMode"]
+  assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (0, 6, 1, "select")
 
 
 def test_cluster_camera_preference_is_in_brightness_and_view(settings, params):

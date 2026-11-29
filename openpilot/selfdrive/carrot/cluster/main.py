@@ -14,6 +14,8 @@ from cluster_config import (
     CLUSTER_BRIGHTNESS_PARAM,
     CLUSTER_CAMERA_VIEW_MODE_PARAM,
     CLUSTER_CAMERA_VIEW_MODE_ROAD_CAMERA,
+    CLUSTER_DISPLAY_MODE_OFF,
+    CLUSTER_DISPLAY_MODE_PARAM,
     CLUSTER_ENCODER_AUTO,
     CLUSTER_ENCODER_HARDWARE,
     CLUSTER_ENCODER_JPEG,
@@ -43,6 +45,7 @@ from cluster_config import (
     cluster_camera_view_is_road_camera,
     normalize_cluster_camera_view_mode,
     normalize_cluster_encoder_mode,
+    normalize_cluster_display_mode,
     normalize_cluster_panel_layout,
     normalize_cluster_radar_display_mode,
     normalize_cluster_radar_info_mode,
@@ -516,6 +519,16 @@ class ClusterHudModeParamReader:
             return None
 
 
+def read_cluster_display_mode(params) -> int:
+    """ClusterHudDisplayMode (0-6, default 1); the default when Params is not there (a Mac run) or cannot be read."""
+    if params is None:
+        return normalize_cluster_display_mode(None)
+    try:
+        return normalize_cluster_display_mode(params.get_int(CLUSTER_DISPLAY_MODE_PARAM))
+    except Exception:
+        return normalize_cluster_display_mode(None)
+
+
 class ClusterHudOutputGateParamReader:
     def __init__(self) -> None:
         self._params = None
@@ -534,10 +547,21 @@ class ClusterHudOutputGateParamReader:
         except Exception:
             return 0
 
+    def display_off(self) -> bool:
+        """ClusterHudDisplayMode 0: the HUD shows nothing and the panel stays dark."""
+        return read_cluster_display_mode(self._params) == CLUSTER_DISPLAY_MODE_OFF
+
+    def off_reason(self) -> str:
+        if self.display_off():
+            return f"{CLUSTER_DISPLAY_MODE_PARAM}=0"
+        return f"{CLUSTER_HUD_DEBUG_PARAM}=0 and IsOnroad=0"
+
     def allowed(self) -> bool:
         if self._params is None:
             return True
         try:
+            if self.display_off():
+                return False
             return self.read_mode() >= 1 or bool(self._params.get_bool("IsOnroad"))
         except Exception:
             return False
@@ -1021,7 +1045,7 @@ def run_demo(
     try:
         if hud_output_gate_param_reader is not None and not hud_output_gate_param_reader.allowed():
             print(
-                f"{CLUSTER_HUD_DEBUG_PARAM}=0 and IsOnroad=0; "
+                f"{hud_output_gate_param_reader.off_reason()}; "
                 "cluster HUD output remains off",
                 flush=True,
             )
@@ -1153,7 +1177,7 @@ def run_demo(
             ):
                 if not hud_output_gate_param_reader.allowed():
                     print(
-                        f"{CLUSTER_HUD_DEBUG_PARAM}=0 and IsOnroad=0; "
+                        f"{hud_output_gate_param_reader.off_reason()}; "
                         "exiting to turn off cluster HUD output",
                         flush=True,
                     )
