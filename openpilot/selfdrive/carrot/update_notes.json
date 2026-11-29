@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["ff16ad41", "ae999d1d", "c8a39cfa", "11a95e13", "3b9fa6d7"],
+      "ko": "원격 접속을 추가했습니다(기본은 꺼짐). 설정 › 기기 › 원격 접속에서 같은 망일 때 원격 비밀번호를 정하고 켜면, 테일스케일이나 핫스팟 없이 https://<동글아이디>.hyuklee.cc 로 어디서든 당근웹을 열 수 있습니다. 원격에서는 설정 보기와 블랙박스 보기가 되고, 설정 바꾸기는 시동이 꺼져 있을 때만 됩니다. 터미널·업데이트·재부팅·RC 원격제어 같은 위험한 기능과 실시간 카메라 영상은 원격에서 막혀 있습니다. 같은 칸의 '공지 알림 받기'로 운영자 공지를 폰 알림으로 받을 수 있습니다(업데이트 알림은 없음).",
+      "en": "Remote access (off by default): set a remote password under Settings > Device > Remote access on the same network and turn it on, and Carrot Web opens from anywhere at https://<dongle_id>.hyuklee.cc without Tailscale or a hotspot. Remotely you can view settings and the dashcam; settings change only with the car off; terminals, updates, reboot, RC remote control and live camera video stay local. 'Get announcement notifications' in the same panel sends operator announcements to the phone (no update notices)."
+    },
+    {
       "commits": ["91e7466a", "2db90336", "54f7ef67"],
       "ko": "주행 중 당근웹에서 RC 2 원격제어를 켜거나 끄면 크루즈 오류·LKAS 오류가 나고 콤마를 재부팅해야 풀리던 문제를 고쳤습니다. 이제 디스인게이지하고 조향도 멈춘 상태(보통 P단)로 1초가 지나면 바뀌고, 바뀌는 몇 초 동안 콤마가 차에 '제어 안 함' 신호를 계속 보냅니다. 실차 확인은 아직입니다.",
       "en": "Switching RC 2 remote control on or off while driving no longer faults the cruise and LKAS until a comma reboot. The switch now applies once openpilot has been disengaged and not steering for 1 s (usually in park), and the comma keeps sending no-control frames to the car for the few seconds the switch takes. Not yet confirmed in the car."
