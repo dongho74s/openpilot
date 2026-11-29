@@ -3,6 +3,21 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["60767b26"],
+      "ko": "원격 접속 보안을 다듬었습니다. 상시 조향·오토인게이지·저속조향제한해제, 운전자 감시 관련 설정, 크루즈버튼·FCW 시험, 레이더·하드웨어·CAN 직접 송신 설정은 원격에서 바꿀 수 없습니다. 주행 성향은 0~3 밖의 값을 저장하지 않습니다(같은 망에서도). 원격으로 본 로그 전송 결과에는 업로드 주소와 기기 시리얼이 나오지 않습니다.",
+      "en": "Remote access hardening: always-on steering, auto engage, the low-speed steering limit, driver monitoring settings, cruise button and FCW tests, and radar, hardware and direct CAN settings cannot be changed remotely. Driving personality never stores a value outside 0-3 (local pages too). Remote log upload results leave out the upload address and the device serial."
+    },
+    {
+      "commits": ["3ace05d1"],
+      "ko": "원격 접속에서 기기 설정 화면의 값이 제대로 보이고, 모델·비전 상태 표시가 막히지 않습니다. 원격에서 막힌 요청은 종류별로 1분에 한 줄만 기록합니다.",
+      "en": "Remote access: the device settings page shows its values, and model and Vision status no longer get refused. Refused remote requests log one line per kind at most once a minute."
+    },
+    {
+      "commits": ["e424fd4b"],
+      "ko": "원격 접속 안내가 '당근비전 실시간 화면과 주행 리플레이만 원격에서 볼 수 없습니다.' 한 줄로 바뀌었습니다.",
+      "en": "The remote access notice is now one line: only live Carrot Vision and drive replay are unavailable remotely."
+    },
+    {
       "commits": ["dda1c91c"],
       "ko": "원격 접속에서 블랙박스 영상을 주행 중에도 볼 수 있고, 로그 전송(당근웹에 저장된 서버로만), 웹 화면 설정과 기기 토글(실험 모드, 주행 성향, 차선 이탈 경고, 녹화, 단위, 언어) 변경도 됩니다. SSH·ADB, 업로드 주소·원격 지원·자동 업데이트 설정, RC·조이스틱은 원격에서 계속 막힙니다.",
       "en": "Remote access now plays dashcam videos while driving too, sends logs (only to the server saved in Carrot Web), and changes web settings and device toggles (experimental mode, personality, LDW, recording, units, language). SSH/ADB, upload address, remote support, auto update, RC and joystick stay local."
