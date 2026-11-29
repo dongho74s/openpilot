@@ -93,6 +93,22 @@ class TestTrailblazerLongitudinalIntegrity:
     msg = create_gas_regen_command(packer, 0, throttle, counter, enabled, False, CAR.CHEVROLET_MALIBU_ASCM)
     assert msg[1].hex() == expected_payload
 
+  @parameterized.expand(
+    [
+      # The Traverse's stock bus 2 frames (2026-09-11..11-04 rlogs). In all 205,712 of them the byte-wise sum
+      # differs only at byte3 = 0 with counter 0 (178 frames); the first three are such frames
+      # (0000015d--68, 0000015e--12, 00000162--41), the last one has no carry (0000015d--68).
+      ("active_counter_0_low_byte_zero", 2906, 0, True, "01431b0000bce500"),
+      ("active_counter_0_low_byte_zero_mid_torque", 1050, 0, True, "0142e10000bd1f00"),
+      ("active_counter_0_low_byte_zero_near_zero", -6, 0, True, "0142c00000bd4000"),
+      ("counter_3_no_carry", 3945, 3, True, "c1433b7800bcc485"),
+    ]
+  )
+  def test_traverse_gas_regen_checksum_matches_stock(self, _, throttle, counter, enabled, expected_payload):
+    packer = CANPacker("gm_global_a_powertrain_volt")
+    msg = create_gas_regen_command(packer, 0, throttle, counter, enabled, False, CAR.CHEVROLET_TRAVERSE)
+    assert msg[1].hex() == expected_payload
+
   @parameterized.expand([
     ("counter_0_low_byte_zero", 346, 0, True, "0142cb0000bd3400"),
     ("counter_3_low_byte_overflow", 249.75, 3, True, "c142c7fe00bd38ff"),

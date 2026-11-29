@@ -143,8 +143,11 @@ def create_adas_keepalive(bus):
 # are byte3 = 0 at counter 0, where the 24-bit sum carries into byte2). On that Malibu the ECM ignored openpilot's
 # byte-wise frames there (831 of 133,571 active frames): 50 ms after a command step over 3 Nm, before the next frame
 # can act, the requested axle torque (0x1C5) was nearer the new command after 1 % of them (3/270), against 96 % after
-# a valid frame (30,701/31,944).
-GAS_REGEN_24BIT_CHECKSUM_CARS = {CAR.CHEVROLET_TRAILBLAZER, CAR.CHEVROLET_MALIBU_ASCM}
+# a valid frame (30,701/31,944). The Traverse (SDGM) is the same: its stock bus 2 0x2CB matches the 24-bit sum in all
+# 205,712 frames of 127 segments (2026-09-11..11-04; 178 where the byte-wise sum differs), openpilot's byte-wise
+# checksum was wrong in 220 of 63,468 active frames, and the same 50 ms test gave 1 % (1/145) against 94 %
+# (15,861/16,836).
+GAS_REGEN_24BIT_CHECKSUM_CARS = {CAR.CHEVROLET_TRAILBLAZER, CAR.CHEVROLET_MALIBU_ASCM, CAR.CHEVROLET_TRAVERSE}
 
 
 def create_gas_regen_command(packer, bus, throttle, idx, enabled, at_full_stop, car_fingerprint=None):
