@@ -77,6 +77,22 @@ class TestTrailblazerLongitudinalIntegrity:
     msg = create_gas_regen_command(packer, 0, throttle, counter, enabled, False, CAR.CHEVROLET_TRAILBLAZER)
     assert msg[1].hex() == expected_payload
 
+  @parameterized.expand(
+    [
+      # The Malibu ASCM harness car's own ASCM frames (bus 2 of the friend's rlogs). In all 253,332 of them the
+      # byte-wise sum differs only at byte3 = 0 with counter 0 (57 frames), where the 24-bit sum carries into byte2;
+      # the first three are such frames (00000023--4 3.04 s stock ACC, 00000074--10 1.63 s, 00000074--40 6.76 s).
+      ("active_counter_0_low_byte_zero", -38, 0, True, "0142bf0000bd4100"),
+      ("active_counter_0_low_byte_zero_high_torque", 2010, 0, True, "0142ff0000bd0100"),
+      ("inactive_counter_0_low_byte_zero", 1210, 0, False, "0042e60001bd1a00"),
+      ("counter_3_no_carry", 2551, 3, True, "c1430fe800bcf015"),
+    ]
+  )
+  def test_malibu_ascm_gas_regen_checksum_matches_its_ascm(self, _, throttle, counter, enabled, expected_payload):
+    packer = CANPacker("gm_global_a_powertrain_volt")
+    msg = create_gas_regen_command(packer, 0, throttle, counter, enabled, False, CAR.CHEVROLET_MALIBU_ASCM)
+    assert msg[1].hex() == expected_payload
+
   @parameterized.expand([
     ("counter_0_low_byte_zero", 346, 0, True, "0142cb0000bd3400"),
     ("counter_3_low_byte_overflow", 249.75, 3, True, "c142c7fe00bd38ff"),

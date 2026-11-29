@@ -138,8 +138,17 @@ def create_adas_keepalive(bus):
   return [CanData(0x409, dat, bus), CanData(0x40a, dat, bus)]
 
 
+# Cars whose stock 0x2CB frames prove the 24-bit checksum. Captured 2021-22 Trailblazer frames, and the Malibu ASCM
+# harness's own ASCM (all 253,332 frames in 179 logged segments, 2026-11-16..29; the 57 where the byte-wise sum differs
+# are byte3 = 0 at counter 0, where the 24-bit sum carries into byte2). On that Malibu the ECM ignored openpilot's
+# byte-wise frames there (831 of 133,571 active frames): 50 ms after a command step over 3 Nm, before the next frame
+# can act, the requested axle torque (0x1C5) was nearer the new command after 1 % of them (3/270), against 96 % after
+# a valid frame (30,701/31,944).
+GAS_REGEN_24BIT_CHECKSUM_CARS = {CAR.CHEVROLET_TRAILBLAZER, CAR.CHEVROLET_MALIBU_ASCM}
+
+
 def create_gas_regen_command(packer, bus, throttle, idx, enabled, at_full_stop, car_fingerprint=None):
-  """Create 0x2CB, selecting the stock-verified checksum only for Trailblazer."""
+  """Create 0x2CB, selecting the stock-verified checksum for the cars in GAS_REGEN_24BIT_CHECKSUM_CARS."""
   values = {
     "GasRegenCmdActive": enabled,
     "RollingCounter": idx,
@@ -149,10 +158,9 @@ def create_gas_regen_command(packer, bus, throttle, idx, enabled, at_full_stop, 
   }
 
   dat = packer.make_can_msg("ASCMGasRegenCmd", bus, values)[1]
-  if car_fingerprint == CAR.CHEVROLET_TRAILBLAZER:
-    # Captured 2021-22 Trailblazer frames use one 24-bit subtraction, with
-    # carry/borrow across bytes. Other GM platforms retain the established
-    # byte-wise checksum until their stock frames prove the same requirement.
+  if car_fingerprint in GAS_REGEN_24BIT_CHECKSUM_CARS:
+    # One 24-bit subtraction, with carry/borrow across bytes. Other GM platforms retain the established byte-wise
+    # checksum until their stock frames prove the same requirement.
     checksum = (0x1000000 - int.from_bytes(dat[1:4], "big") - idx) & 0xFFFFFF
   else:
     checksum = (((0xff - dat[1]) & 0xff) << 16) | \
