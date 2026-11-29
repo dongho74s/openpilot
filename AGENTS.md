@@ -1,5 +1,55 @@
 # Repository memory
 
+- 2026-11-29: Restore Mapbox TBT/geometry with Waze speed-only input. Separate
+  external speed connection from Carrot route ownership across CarrotServ,
+  route selection and navd via appended CarrotMan.externalRouteActive. Carrot
+  7713/7714 retain priority even without guidance/geometry; ignore Waze while
+  connected and require new Waze input after disconnect. Clear unavailable
+  Mapbox turns and old next-TBT; preserve stock-navigation exclusion. Four
+  targeted cases fail on34932eb, corrected navigation suite121 passes locally
+  with real cereal and isolated Params/IPC. KO/EN guides and ATC Wiki updated;
+  Wiki25 tests pass. Native Linux CI follows push. No vehicle writes or road
+  validation. Private scratch work/check_waze_baseline.txt and navigation runner.
+
+- 2026-11-29: Issue552: backport ARS510 nominal object velocity/0xB4 ego
+  calibration, six-bit ACC target IDs, CRC-derived lateral wrap and reserved-bit
+  summary rejection from ds-sebastian/ars510-radar. Keep Carrot's fused control
+  profile,60-cycle age gate and receiver/fault/display contracts; upstream ACC
+  one-point profile needs separate Carrot integration evidence. Nine protocol
+  cases expose six baseline failures; related receiver/Toyota suite134 passes.
+  Four uploaded RAV4 segments produce4009 reports with unchanged report timing
+  and errors; moving B4/vEgo medians0.9870..0.9878 support the correction.
+  Published point observations3480->3483, so do not claim identical selection
+  or solved stationary pickup. Native CI and automatic NAS replay deployment
+  follow publication. No live vehicle writes or closed-loop validation.
+
+- 2026-11-29: Issue586: distinguish fixed km/h settings from cruise presets,
+  button increments and thresholds already interpreted in the selected speed
+  unit. Web display/edit follows IsMetric; never migrate profiles, raw history
+  or existing stored values. Convert fixed units at the editor boundary only,
+  preserve no-op entry and special -1, round to existing integer precision.
+  Distance uses ft/mi. Long physical/HID/swipe speed steps snap to10mph in
+  imperial mode, retaining10km/h in metric mode. KO/EN guides and settings Wiki
+  explain the distinction. Local250web/180cruise/58schema/25Wiki checks pass;
+  native CI follows publication. No vehicle writes or driving validation.
+
+- 2026-11-29: Latest1231 native short outputs115/335/129ms end healthy with
+  source continuation false; sampled video confirms boundary reassignment during
+  lane moves. Bound existing manual near-pair retreat by250ms, preserve timer
+  across threshold jitter, confirm paired translation before normal completion.
+  Keep native2s first-submission minimum; rearm from confirmed crossing, retaining
+  dark/fresh intent and steering isolation. External completion avoids following
+  next approach.518segments/66routes/580105inputs: native461->459, delayed460->458,
+  external462->460, no added requests. One removed is merged continuous same-side;
+  one195ms old right disappears before earlier left, video unavailable. Latest14
+  starts retained, four short holds reach~2s. TBT return15->20deg:82starts unchanged,
+  70ends mean131ms earlier; approach/stop/opposite-zero unchanged. Hold manual-turn
+  15deg:18/20 produced next-left suppression under fixed historical lamp feedback.
+  1374localpass/62platformskip,25Wiki pass; native CI follows.27rlogs+27qcamera
+  recovered after interrupted read-only fetch; source hashes unavailable, two older
+  segments missing. No vehicle writes/physical proof. See replay doc and private
+  scratch2026-11-29-indicator-fixes/INDEX.md.
+
 - 2026-11-27: Review PR588..591 before applying to carrot-wip. Preserve first
   interrupted-build cutoff, reject failed clean/sync and clock rollback, and only
   certify unchanged build inputs. Share observed CAN-FD brake bit50, SI yaw,
@@ -1498,7 +1548,7 @@
   CAN actuation, Jetson runtime change or road acceptance. Both retired remote
   branches carrot-nav and carrot-nav-blink deleted with exact-tip leases after
   ancestor and vehicle checks. Do not recreate them. Local historic worktrees remain.
-  CI40466713725 passes1728/56skip+232/62/94/119/11/11 and Windows; signal
+  CI40466713745 passes1728/56skip+232/62/94/119/11/11 and Windows; signal
   40466713799 passes1275/40skip/362subtests; eGPU/native/startup checks pass.
   NAS automatic updater SOURCE3c025cb4f5 and actual1196-frame served replay hash
   verified; Wiki068c7f6 published manual regions, auto-sync40467192717 passes.
