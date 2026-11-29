@@ -67,7 +67,7 @@ function fakeCf({ failAt, delayMs = 0 } = {}) {
         return ok(state.tunnels.filter((t) => t.name === u.searchParams.get("name")));
       case "create_tunnel": {
         assert.equal(body.config_src, "local", "tunnels are locally managed");
-        const t = { id: `tid${++n}`, name: body.name, remote_config: false, created_at: new Date(T0 + n).toISOString() };
+        const t = { id: `tid${++n}`, name: body.name, config_src: body.config_src, created_at: new Date(T0 + n).toISOString() };
         state.tunnels.push(t);
         return ok(t);
       }
@@ -173,7 +173,7 @@ test("a partial failure resumes on retry without a second tunnel", async () => {
 test("a crash after creating the tunnel adopts exactly this operation's tunnel; others are never adopted", async () => {
   const s = setup();
   s.ctx.m.set(`dev:${DONGLE}`, { secret_sha256: await sha256Hex(SECRET), created: T0, state: "claimed", op: "abcdef012345" });
-  s.cf.state.tunnels.push({ id: "crashed", name: `carrot-${DONGLE}-abcdef012345`, remote_config: false });
+  s.cf.state.tunnels.push({ id: "crashed", name: `carrot-${DONGLE}-abcdef012345`, config_src: "local" });
   assert.equal((await reg(s)).status, 200);
   assert.equal(s.cf.state.tunnels.length, 1, "no second tunnel");
   assert.equal(s.cf.state.dns[0].content, "crashed.cfargotunnel.com");
@@ -185,6 +185,19 @@ test("a crash after creating the tunnel adopts exactly this operation's tunnel; 
   assert.equal(res.status, 200);
   assert.notEqual((await res.json()).tunnel_token, "token-for-other");
   assert.equal(s2.cf.state.tunnels.length, 2);
+
+  // The operation's own name but remotely managed (current config_src, or no field at all): refused.
+  for (const fields of [{ config_src: "cloudflare" }, {}, { config_src: "cloudflare", remote_config: false }]) {
+    const sx = setup();
+    sx.ctx.m.set(`dev:${DONGLE}`, { secret_sha256: await sha256Hex(SECRET), created: T0, state: "claimed", op: "abcdef012345" });
+    sx.cf.state.tunnels.push({ id: "managed", name: `carrot-${DONGLE}-abcdef012345`, ...fields });
+    const rx = await reg(sx);
+    assert.equal(rx.status, 409, JSON.stringify(fields));
+  }
+  const sl = setup();
+  sl.ctx.m.set(`dev:${DONGLE}`, { secret_sha256: await sha256Hex(SECRET), created: T0, state: "claimed", op: "abcdef012345" });
+  sl.cf.state.tunnels.push({ id: "local", name: `carrot-${DONGLE}-abcdef012345`, config_src: "local" });
+  assert.equal((await reg(sl)).status, 200, "config_src local is adopted");
 
   // The operation's own name but remotely managed: refused.
   const s3 = setup();

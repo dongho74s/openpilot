@@ -497,14 +497,14 @@ def test_login_checked_before_a_revoke_gets_no_session(tmp_path, monkeypatch):
   async def body():
     async with server(tmp_path, monkeypatch, remote=True) as (c, store, _):
       started, release = threading.Event(), threading.Event()
-      real_verify = store.verify_password
+      real_check = store.check_password
 
-      def paused_verify(pw):
-        ok = real_verify(pw)
+      def paused_check(rec, pw):
+        ok = real_check(rec, pw)
         started.set()
         release.wait(5)
         return ok
-      monkeypatch.setattr(store, "verify_password", paused_verify)
+      monkeypatch.setattr(store, "check_password", paused_check)
       pending = asyncio.ensure_future(login(c))
       await asyncio.to_thread(started.wait, 5)
       store.revoke_all_sessions()
@@ -559,3 +559,31 @@ def test_index_bootstrap_is_trimmed_for_remote(monkeypatch):
   assert remote["webSettings"] == {"theme": "dark"}
   assert "u:p@" not in json.dumps(remote)
   assert local["webSettings"]["web_upload_url"] == "https://u:p@up"
+
+
+def test_login_during_a_password_change_never_pairs_new_generation_with_old_password(tmp_path, monkeypatch):
+  import threading
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, store, _):
+      in_write, release = threading.Event(), threading.Event()
+      real_write = store._write
+
+      def paused_write(name, data):
+        if name == "password.json":
+          in_write.set()
+          release.wait(5)
+        return real_write(name, data)
+      monkeypatch.setattr(store, "_write", paused_write)
+      changer = threading.Thread(target=store.set_password, args=("brand new password",))
+      changer.start()
+      await asyncio.to_thread(in_write.wait, 5)   # generation already bumped, old password still on disk
+      pending = asyncio.ensure_future(login(c))   # old password
+      await asyncio.sleep(0.3)
+      release.set()
+      changer.join(5)
+      r = await pending
+      assert r.status in (401, 409), r.status
+      assert "Set-Cookie" not in r.headers
+      assert store.session_count() == 0
+      assert (await login(c, password="brand new password")).status == 200
+  run(body())

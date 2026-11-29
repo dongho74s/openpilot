@@ -435,14 +435,16 @@ async def handle_login(request: web.Request) -> web.Response:
     return _deny(401, "wrong_password")
   if rt["login_waiters"] >= LOGIN_WAITERS_MAX:
     return _deny(429, "busy", retry_after=5)
-  generation = store.auth_generation()
   rt["login_waiters"] += 1
   try:
     async with rt["login_slot"]:
       wait = limiter.retry_after(client)
       if wait > 0:
         return _deny(429, "locked", retry_after=round(wait))
-      ok = await asyncio.to_thread(store.verify_password, password)
+      # Generation and password from one consistent read; the session is issued only if that generation is still
+      # current, so a password change that lands during the check leaves this login without a session.
+      generation, record = await asyncio.to_thread(store.password_snapshot)
+      ok = await asyncio.to_thread(store.check_password, record, password)
   finally:
     rt["login_waiters"] -= 1
   if not ok:

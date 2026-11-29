@@ -29,7 +29,7 @@ no device, no real tunnel yet. Off by default on every device.
 - First registration: claim (store `sha256(secret)` and a random operation id), create tunnel
   `carrot-<id>-<op>` with `config_src: local`, create the proxied CNAME, mark ready. Later registrations need the
   same secret (constant-time compare) and only fetch the token. A retry after a crash finds only the tunnel with this
-  operation's name (and refuses it if it is remotely managed); any other tunnel is never adopted, and a DNS record
+  operation's name and adopts it only if it is explicitly locally managed (`config_src: local`); any other tunnel is never adopted, and a DNS record
   that points anywhere else is a 409 conflict, never overwritten.
 - `GET /<dongle_id>` 302s to the device only when ready. No listing, no public admin route.
 - The API token (Tunnel Edit on the account, DNS Edit on the zone) is a Worker secret only.
@@ -47,14 +47,15 @@ no device, no real tunnel yet. Off by default on every device.
   5 minutes, 20 overall lock 10 minutes. Cookie `__Host-carrot_remote` (Secure, HttpOnly, SameSite=Strict, Path=/,
   no Domain), 30 days, stored hashed with the auth generation they were issued under. Changing the password, "log
   out all" and turning remote off bump the generation, so sessions end for good (an old sessions file put back, or a
-  login whose password check started before, gets nothing), and requests already running are cancelled within about
+  login whose password check started before, gets nothing; a login reads generation and password together under the
+  lock the change holds), and requests already running are cancelled within about
   a second, including files aiohttp sends after the handler returned (their prepare() is watched). Login bodies are
   read whole however they are split.
 - With a session: `REMOTE_ROUTES` only, matched on aiohttp's resolved route. Writes need the exact Origin. Settings:
   `/api/params_bulk` reads only catalog settings plus a short list of device fields (no serial, no keys);
   `/api/param_set` writes only catalog settings, never `Rc2RemoteControl`, `JoystickDebugMode`,
-  `LongitudinalManeuverMode`, and only while offroad ("offroad" means IsOffroad=1 and IsOnroad not 1; missing or
-  odd values count as driving). Snapshot, web settings and the index page bootstrap are trimmed the same way
+  `LongitudinalManeuverMode`, and only while offroad ("offroad" means IsOffroad is exactly 1 and IsOnroad is 0 or
+  absent; anything else counts as driving). Snapshot, web settings and the index page bootstrap are trimmed the same way
   (`services/remote_filters.py`: network, SSH, profiles, upload/support/map URLs). Live state: `/ws/compact_state`
   only; the camera video uses WebRTC (`POST /stream`), which stays local, so no live video remotely. Dashcam: lists,
   thumbnails and video (heavy ones offroad only). Raw rlog/qlog downloads are refused: initData carries Params values.

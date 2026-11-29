@@ -119,8 +119,18 @@ class RemoteStore:
         "salt": salt.hex(), "hash": digest.hex(), "set_at": int(self._clock()),
       })
 
+  def password_snapshot(self) -> tuple[int, dict | None]:
+    """The auth generation and the password record, read together under the lock that set_password holds while it
+    changes both, so a login never pairs a new generation with the old password."""
+    with self._lock:
+      rec = self._read_json("password.json", None)
+      return self.auth_generation(), rec if isinstance(rec, dict) else None
+
   def verify_password(self, password: str) -> bool:
-    rec = self._read_json("password.json", None)
+    return self.check_password(self.password_snapshot()[1], password)
+
+  @staticmethod
+  def check_password(rec: dict | None, password: str) -> bool:
     if not isinstance(rec, dict) or rec.get("alg") != "scrypt" or not isinstance(password, str):
       return False
     if len(password) > PASSWORD_MAX_LEN:

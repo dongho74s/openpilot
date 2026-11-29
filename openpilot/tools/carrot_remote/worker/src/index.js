@@ -107,7 +107,11 @@ async function findOrCreateTunnel(api, env, dongle, rec) {
   const found = await api("find_tunnel", "GET", `/accounts/${acc}/cfd_tunnel?name=${name}&is_deleted=false`);
   if (Array.isArray(found) && found.length > 1) throw new Conflict("duplicate_tunnels");
   if (Array.isArray(found) && found.length === 1) {
-    if (found[0].remote_config === true || found[0].name !== name) throw new Conflict("foreign_tunnel");
+    // Only a tunnel that is explicitly locally managed: config_src "local", or (older answers without config_src)
+    // remote_config explicitly false. Anything else could take its ingress from the account.
+    const t = found[0];
+    const local = t.config_src === "local" || (t.config_src === undefined && t.remote_config === false);
+    if (!local || t.name !== name) throw new Conflict("foreign_tunnel");
     return found[0].id;
   }
   const created = await api("create_tunnel", "POST", `/accounts/${acc}/cfd_tunnel`, { name, config_src: "local" });
