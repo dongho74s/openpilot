@@ -3,6 +3,16 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["c243606c", "ed3d1993", "8687fb70", "a28bf1c3", "cdec8f83"],
+      "ko": "외부 HUD(9.2인치)에 새 화면 '레이아웃 2'를 넣었습니다. 당근웹 외부 HUD 표시 모드를 2로 바꾸면 나옵니다. 왼쪽은 속도·제한속도·기어·설정 속도와 차간, 가운데는 차선·경로와 주변 차(나브디와 같은 차 모양, 앞차는 파랑)로 이루어진 도로 장면, 오른쪽은 내비 안내 중이면 다음 회전·도착 시각·남은 거리, 아니면 이번 주행 기록과 차 상태(연료·오일·배터리)입니다. 차선과 차는 당근웹 3D 뷰처럼 흔들림 없이 부드럽게 움직이고 점선은 달리는 속도만큼 흐릅니다. 경고는 화면 위쪽 카드로 뜹니다. 기존 화면(1)은 그대로입니다.",
+      "en": "New external HUD (9.2-inch) screen, layout 2: set the external HUD display mode to 2 on the carrot web. Speed, speed limit, gear, set speed and gap on the left; a road scene with lanes, the path and nearby cars (the Navdy car shape, the lead in blue) in the middle; the next turn, arrival and remaining distance while navigating, otherwise this drive's record and car status (fuel, oil, battery) on the right. Lanes and cars move smoothly like the carrot web 3D view and dashed lines flow with the speed. Alerts appear as a card at the top. Layout 1 is unchanged."
+    },
+    {
+      "commits": ["9ad45b9d"],
+      "ko": "당근웹 외부 HUD 설정에 '표시 모드'(0~6)를 넣었습니다. 0은 화면 끄기, 1은 지금 화면(기본), 2는 새 레이아웃입니다. 3~6은 앞으로 넣을 화면 자리라 지금은 1과 같습니다.",
+      "en": "External HUD display mode (0-6) on the carrot web: 0 turns the screen off, 1 is the current screen (default), 2 the new layout; 3-6 are kept for later screens and show 1 for now."
+    },
+    {
       "commits": ["af12ce56"],
       "ko": "원격 접속에서 바꿀 수 없는 설정을 더 늘렸습니다: 자동 크루즈·취소 후 소프트홀드, 문·안전벨트 경고 끄기, 카메라 SCC·CAN 버스·LDWS·페달 롱 설정, CAN 디버그, 오토스톱 시험, 광각 카메라, 주행 중 모델 전환. 원격 화면의 eGPU·모델·비전 상태 표시에는 오류 원문과 젯슨 주소가 나오지 않습니다.",
       "en": "More settings stay local under remote access: auto cruise and soft hold after cancel, door and seatbelt mutes, camera SCC, CAN bus, LDWS and pedal long setup, CAN debug, the auto-stop test, the wide camera and live model switching. Remote eGPU, model and Vision status leave out raw errors and Jetson addresses."
