@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["91e7466a", "2db90336", "54f7ef67"],
+      "ko": "주행 중 당근웹에서 RC 2 원격제어를 켜거나 끄면 크루즈 오류·LKAS 오류가 나고 콤마를 재부팅해야 풀리던 문제를 고쳤습니다. 이제 디스인게이지하고 조향도 멈춘 상태(보통 P단)로 1초가 지나면 바뀌고, 바뀌는 몇 초 동안 콤마가 차에 '제어 안 함' 신호를 계속 보냅니다. 실차 확인은 아직입니다.",
+      "en": "Switching RC 2 remote control on or off while driving no longer faults the cruise and LKAS until a comma reboot. The switch now applies once openpilot has been disengaged and not steering for 1 s (usually in park), and the comma keeps sending no-control frames to the car for the few seconds the switch takes. Not yet confirmed in the car."
+    },
+    {
       "commits": ["ca3a40ea"],
       "ko": "당근웹 도구 › 업데이트: 받을 업데이트가 있으면 그 아래에 무엇이 바뀌는지 한국어 설명이 나옵니다. 설명이 없는 커밋은 '설명 없는 변경'을 누르면 커밋 제목으로 볼 수 있습니다.",
       "en": "Carrot Web Tools > Update: a waiting update now lists what it changes in plain language; commits without a note are listed by their subject under a fold."
