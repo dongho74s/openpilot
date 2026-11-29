@@ -378,8 +378,11 @@ document.getElementById('f').addEventListener('submit', async (e) => {
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: document.getElementById('pw').value})});
     const d = await r.json().catch(() => ({}));
     if (r.ok) { location.replace('/'); return; }
+    const why = {401: '비밀번호가 맞지 않습니다.', 403: '이 주소에서는 로그인할 수 없습니다. 주소창의 주소를 확인하세요.',
+      409: '그사이 원격 접속 설정이 바뀌었습니다. 다시 로그인하세요.', 413: '요청이 너무 크거나 늦게 도착했습니다. 다시 시도하세요.',
+      404: '원격 접속이 꺼져 있습니다.'};
     if (r.status === 429) msg.textContent = '잠시 뒤에 다시 하세요. (' + Math.ceil(d.retry_after || 60) + '초)';
-    else msg.textContent = '비밀번호가 맞지 않습니다.';
+    else msg.textContent = (why[r.status] || '로그인하지 못했습니다.') + ' [' + r.status + (d.error ? ' ' + d.error : '') + ']';
   } catch (_) { msg.textContent = '기기에 연결하지 못했습니다.'; }
 });
 </script></body></html>"""
@@ -411,20 +414,26 @@ async def _read_limited(request: web.Request, limit: int, timeout_s: float = 5.0
   return bytes(buf) if complete else None
 
 
+def _login_result(client: str, status: int, error: str, **extra) -> web.Response:
+  # One line per attempt in the server log: outcome and client only, never the password.
+  print(f"[carrot_remote] login {status} {error} client={client}", flush=True)
+  return _deny(status, error, **extra)
+
+
 async def handle_login(request: web.Request) -> web.Response:
   store: RemoteStore = request.app[STORE_KEY]
   limiter: LoginLimiter = request.app[LIMITER_KEY]
   rt = _runtime(request.app)
   host = _expected_host(request.app, store)
-  if host is None or not _origin_ok(request, host) or request.content_type != "application/json":
-    return _deny(403, "bad_origin")
   client = _client_id(request)
+  if host is None or not _origin_ok(request, host) or request.content_type != "application/json":
+    return _login_result(client, 403, "bad_origin")
   wait = limiter.retry_after(client)
   if wait > 0:
-    return _deny(429, "locked", retry_after=round(wait))
+    return _login_result(client, 429, "locked", retry_after=round(wait))
   raw = await _read_limited(request, LOGIN_MAX_BODY)
   if raw is None:
-    return _deny(413, "too_large")
+    return _login_result(client, 413, "too_large")
   try:
     body = json.loads(raw)
     password = body.get("password") if isinstance(body, dict) else None
@@ -432,31 +441,32 @@ async def handle_login(request: web.Request) -> web.Response:
     password = None
   if not isinstance(password, str) or not password or len(password) > PASSWORD_MAX_LEN:
     limiter.failure(client)
-    return _deny(401, "wrong_password")
+    return _login_result(client, 401, "wrong_password")
   if rt["login_waiters"] >= LOGIN_WAITERS_MAX:
-    return _deny(429, "busy", retry_after=5)
+    return _login_result(client, 429, "busy", retry_after=5)
   arrived_generation = store.auth_generation()  # a turn-off or "log out all" while this waits voids it
   rt["login_waiters"] += 1
   try:
     async with rt["login_slot"]:
       wait = limiter.retry_after(client)
       if wait > 0:
-        return _deny(429, "locked", retry_after=round(wait))
+        return _login_result(client, 429, "locked", retry_after=round(wait))
       # Generation and password from one consistent read; the session is issued only if that generation is still
       # current, so a password change that lands during the check leaves this login without a session.
       generation, record = await asyncio.to_thread(store.password_snapshot)
       if generation != arrived_generation:
-        return _deny(409, "auth_changed")
+        return _login_result(client, 409, "auth_changed")
       ok = await asyncio.to_thread(store.check_password, record, password)
   finally:
     rt["login_waiters"] -= 1
   if not ok:
     limiter.failure(client)
-    return _deny(401, "wrong_password")
+    return _login_result(client, 401, "wrong_password")
   limiter.success(client)
   token = store.create_session(generation, require_enabled=True)
   if token is None:  # password changed, logged out all or turned off while this login was being checked
-    return _deny(409, "auth_changed")
+    return _login_result(client, 409, "auth_changed")
+  print(f"[carrot_remote] login 200 ok client={client}", flush=True)
   resp = web.json_response({"ok": True})
   resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL_S, path="/", secure=True, httponly=True, samesite="Strict")
   return resp
