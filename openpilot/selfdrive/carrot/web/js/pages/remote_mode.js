@@ -43,7 +43,7 @@ function carrotRemoteMountNotices() {
       "background:rgba(20,18,16,.9)", "box-shadow:0 6px 24px rgba(0,0,0,.25)",
     ].join(";");
     const text = document.createElement("span");
-    text.textContent = "원격 접속 중입니다. 설정·블랙박스 영상·로그 전송은 되고, 당근비전 실시간 화면과 주행 리플레이만 원격에서 볼 수 없습니다.";
+    text.textContent = "당근비전 실시간 화면과 주행 리플레이만 원격에서 볼 수 없습니다.";
     const close = document.createElement("button");
     close.type = "button";
     close.textContent = "닫기";
