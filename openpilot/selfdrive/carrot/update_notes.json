@@ -9,8 +9,8 @@
     },
     {
       "commits": ["1c2d8669"],
-      "ko": "원격 접속에서도 주행 중에 설정을 바꿀 수 있습니다(같은 망의 당근웹과 같음). RC 원격제어·조이스틱처럼 제어 경로를 바꾸는 설정은 원격에서 계속 막히고, 블랙박스 영상·썸네일은 시동이 꺼져 있을 때만 됩니다.",
-      "en": "Remote access can change settings while driving too, like the local page. Settings that switch control paths (RC remote control, joystick) stay blocked remotely; dashcam videos and thumbnails remain offroad only."
+      "ko": "원격 접속에서도 주행 중에 설정을 바꿀 수 있습니다(같은 망의 당근웹과 같음). RC 원격제어·조이스틱처럼 제어 경로를 바꾸는 설정은 원격에서 계속 막힙니다.",
+      "en": "Remote access can change settings while driving too, like the local page. Settings that switch control paths (RC remote control, joystick) stay blocked remotely."
     },
     {
       "commits": ["441bc973"],
@@ -24,8 +24,8 @@
     },
     {
       "commits": ["ff16ad41", "ae999d1d", "c8a39cfa", "11a95e13", "3b9fa6d7"],
-      "ko": "원격 접속을 추가했습니다(기본은 꺼짐). 설정 › 기기 › 원격 접속에서 같은 망일 때 원격 비밀번호를 정하고 켜면, 테일스케일이나 핫스팟 없이 https://<동글아이디>.hyuklee.cc 로 어디서든 당근웹을 열 수 있습니다. 원격에서는 설정 보기와 블랙박스 보기가 되고, 설정 바꾸기는 시동이 꺼져 있을 때만 됩니다. 터미널·업데이트·재부팅·RC 원격제어 같은 위험한 기능과 실시간 카메라 영상은 원격에서 막혀 있습니다. 같은 칸의 '공지 알림 받기'로 운영자 공지를 폰 알림으로 받을 수 있습니다(업데이트 알림은 없음).",
-      "en": "Remote access (off by default): set a remote password under Settings > Device > Remote access on the same network and turn it on, and Carrot Web opens from anywhere at https://<dongle_id>.hyuklee.cc without Tailscale or a hotspot. Remotely you can view settings and the dashcam; settings change only with the car off; terminals, updates, reboot, RC remote control and live camera video stay local. 'Get announcement notifications' in the same panel sends operator announcements to the phone (no update notices)."
+      "ko": "원격 접속을 추가했습니다(기본은 꺼짐). 설정 › 기기 › 원격 접속에서 같은 망일 때 원격 비밀번호를 정하고 켜면, 테일스케일이나 핫스팟 없이 https://<동글아이디>.hyuklee.cc 로 어디서든 당근웹을 열 수 있습니다. 원격에서는 설정 보기·바꾸기와 블랙박스 영상 보기가 됩니다. 터미널·업데이트·재부팅·RC 원격제어 같은 위험한 기능과 당근비전 실시간 화면·주행 리플레이는 원격에서 막혀 있습니다. 같은 칸의 '공지 알림 받기'로 운영자 공지를 폰 알림으로 받을 수 있습니다(업데이트 알림은 없음).",
+      "en": "Remote access (off by default): set a remote password under Settings > Device > Remote access on the same network and turn it on, and Carrot Web opens from anywhere at https://<dongle_id>.hyuklee.cc without Tailscale or a hotspot. Remotely you can view and change settings and watch the dashcam; terminals, updates, reboot, RC remote control, live Carrot Vision and drive replay stay local. 'Get announcement notifications' in the same panel sends operator announcements to the phone (no update notices)."
     },
     {
       "commits": ["91e7466a", "2db90336", "54f7ef67"],
