@@ -1,11 +1,11 @@
 // Provisioning Worker for Carrot web remote access. Deploy steps: README.md next to this file.
-// Fill account_id and ACCOUNT_ID/ZONE_ID for the Cloudflare account that owns hyuklee.cc.
+// Account and zone of hyuklee.cc (not secrets).
 // CF_API_TOKEN is a Worker secret (wrangler secret put CF_API_TOKEN), never written here.
 {
   "name": "carrot-remote",
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
-  "account_id": "<account id that owns hyuklee.cc>",
+  "account_id": "710362da401843b94cd3b0a35cd400e9",
   "workers_dev": false,
   "routes": [{ "pattern": "hyuklee.cc", "custom_domain": true }],
   "durable_objects": {
@@ -16,8 +16,8 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Registry", "Announcements"] }],
   "vars": {
-    "ACCOUNT_ID": "<account id that owns hyuklee.cc>",
-    "ZONE_ID": "<zone id of hyuklee.cc>",
+    "ACCOUNT_ID": "710362da401843b94cd3b0a35cd400e9",
+    "ZONE_ID": "b1e6a427fda1f8f63535ac4b44b2f29d",
     "ZONE_NAME": "hyuklee.cc",
     "MAX_DEVICES": "150",
     "MAX_NEW_PER_DAY": "30",
