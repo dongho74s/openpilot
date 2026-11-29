@@ -150,21 +150,28 @@ def _wants_html(request: web.Request) -> bool:
   return request.method in ("GET", "HEAD") and "text/html" in request.headers.get("Accept", "")
 
 
-def _raw_param(params, key: str) -> str | None:
+def _flag(params, key: str) -> bool | None:
+  """A boolean Param as True/False; None when missing or unreadable. The device's Params returns bool for BOOL keys,
+  older or test ones bytes/str ("1"/"0")."""
   value = params.get(key)
+  if isinstance(value, bool):
+    return value
   if isinstance(value, bytes):
     value = value.decode("utf-8", "ignore")
-  return value.strip() if isinstance(value, str) else None
+  if isinstance(value, str):
+    value = value.strip()
+    return True if value == "1" else False if value == "0" else None
+  return None
 
 
 def _is_onroad(request: web.Request) -> bool:
-  """Offroad only when hardwared says so explicitly (IsOffroad=1, IsOnroad not 1); anything missing or odd is
+  """Offroad only when hardwared says so explicitly (IsOffroad true, IsOnroad not true); anything missing or odd is
   treated as driving."""
   params = request.app.get("params")
   if params is None:
     return True
   try:
-    return not (_raw_param(params, "IsOffroad") == "1" and _raw_param(params, "IsOnroad") in ("0", None))
+    return not (_flag(params, "IsOffroad") is True and _flag(params, "IsOnroad") is not True)
   except Exception:
     return True
 

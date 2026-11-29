@@ -557,6 +557,7 @@ def test_index_bootstrap_is_trimmed_for_remote(monkeypatch):
   except Exception as exc:
     pytest.skip(f"bootstrap needs device modules here: {exc}")
   assert remote["webSettings"] == {"theme": "dark"}
+  assert remote["remoteAccess"] is True and local["remoteAccess"] is False
   assert "u:p@" not in json.dumps(remote)
   assert local["webSettings"]["web_upload_url"] == "https://u:p@up"
 
@@ -620,3 +621,24 @@ def test_a_login_waiting_in_line_is_void_after_turn_off_or_log_out_all(tmp_path,
         assert store.session_count() == 0
         store.set_enabled(True)
   run(body())
+
+
+@pytest.mark.parametrize("values, onroad", [
+  ({"IsOffroad": True, "IsOnroad": False}, False),       # device Params: bool for BOOL keys
+  ({"IsOffroad": True, "IsOnroad": None}, False),
+  ({"IsOffroad": b"1", "IsOnroad": b"0"}, False),
+  ({"IsOffroad": "1", "IsOnroad": "0"}, False),
+  ({"IsOffroad": False, "IsOnroad": True}, True),
+  ({"IsOffroad": True, "IsOnroad": True}, True),
+  ({"IsOffroad": None, "IsOnroad": False}, True),
+  ({"IsOffroad": "yes", "IsOnroad": "0"}, True),
+  ({"IsOffroad": 1, "IsOnroad": 0}, True),               # unknown type counts as driving
+])
+def test_offroad_flag_forms(values, onroad):
+  class P:
+    def get(self, key):
+      return values.get(key)
+
+  class Req:
+    app = {"params": P()}
+  assert remote_gate._is_onroad(Req()) is onroad

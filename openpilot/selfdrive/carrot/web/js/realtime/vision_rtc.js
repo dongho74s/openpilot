@@ -1300,6 +1300,10 @@ let RTC_CONNECTING_TRANSACTION = null;
 async function rtcConnectOnce(options = {}) {
   const force = Boolean(options.force);
   const takeover = options.takeover === true;
+  if (rtcRemoteBlocked()) {
+    rtcStatusSet("원격 접속에서는 볼 수 없음");
+    return;
+  }
   if (!shouldRunCarrotVisionRealtime()) return;
   if (rtcOwnershipBlocked() && !takeover) return;
   if ((_rtcConnecting || RTC_PENDING_PC) && !force) return;
@@ -1645,8 +1649,14 @@ function checkCarrotVisionHealth() {
 }
 
 
+function rtcRemoteBlocked() {
+  // Remote access pages cannot carry WebRTC media through the tunnel (js/pages/remote_mode.js says so on screen).
+  return typeof carrotRemoteVisionBlocked === "function" && carrotRemoteVisionBlocked();
+}
+
 function rtcShouldConnect() {
-  return shouldRunCarrotVisionRealtime()
+  return !rtcRemoteBlocked()
+    && shouldRunCarrotVisionRealtime()
     && !rtcOwnershipBlocked()
     && !_rtcConnecting
     && (!RTC_PC || !rtcHasLiveTrack());

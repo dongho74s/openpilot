@@ -145,6 +145,8 @@ def _build_bootstrap_payload(remote: bool = False) -> dict:  # noqa: DICT_OK - s
     "soundLanguage": sound_language,
     "deviceLanguages": _load_device_languages(),
     "intro": intro,
+    # Remote access pages: live Carrot Vision and drive replay are not offered there (web/js/pages/remote_mode.js).
+    "remoteAccess": bool(remote),
   }
 
 
