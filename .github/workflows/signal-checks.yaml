@@ -40,10 +40,14 @@ jobs:
           python tools/signal_validation/run.py \
             openpilot/selfdrive/car/tests/test_camera_scc_steering_intent.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_carstate_buttons.py \
+            opendbc_repo/opendbc/car/hyundai/tests/test_hda2_scc_topology.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_pedal_interceptor.py \
             opendbc_repo/opendbc/safety/tests/test_pedal_interceptor.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_alt2_adas_buttons.py \
             opendbc_repo/opendbc/safety/tests/test_hyundai_canfd_alt_buttons.py \
+            opendbc_repo/opendbc/safety/tests/test_hyundai_canfd_fwd_timer.py \
+            opendbc_repo/opendbc/safety/tests/test_hyundai_canfd_cluster.py \
+            opendbc_repo/opendbc/safety/tests/test_hyundai_canfd_bfwd_trim.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_spas.py \
             opendbc_repo/opendbc/safety/tests/test_hyundai_spas.py \
             openpilot/selfdrive/car/tests/test_hyundai_spas.py \
@@ -79,10 +83,12 @@ jobs:
             tools/jetlink/test_boundary_recent_intent.py \
             tools/jetlink/test_manual_turn_indicator.py \
             tools/jetlink/test_indicator_reconstruction.py \
+            tools/jetlink/test_indicator_continuity.py \
             openpilot/selfdrive/car/tests/test_card_diagnostics.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_aprk_blinkers.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_camera_set_speed_sync.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_ccnc_cluster.py \
+            opendbc_repo/opendbc/car/hyundai/tests/test_pv5_stock_cluster_lanes.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_stock_cruise_adopt.py \
             opendbc_repo/opendbc/safety/tests/test_hyundai_canfd_spas_piggyback.py \
             openpilot/selfdrive/carrot/tests/test_radar_moving_lead_shield.py \

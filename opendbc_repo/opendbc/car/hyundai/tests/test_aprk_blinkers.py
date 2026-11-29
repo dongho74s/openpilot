@@ -6,7 +6,7 @@ from opendbc.can.parser import get_raw_value
 from opendbc.car import structs
 from opendbc.car.hyundai import carcontroller
 from opendbc.car.hyundai.carcontroller import CarController
-from opendbc.car.hyundai.values import CAR, KICK_CARS, HyundaiSafetyFlags
+from opendbc.car.hyundai.values import CAR, HyundaiSafetyFlags
 
 D, P = structs.CarState.GearShifter.drive, structs.CarState.GearShifter.park
 EXT, QUIET, DEFAULT = carcontroller.APRK_EXT_SESSION, carcontroller.APRK_COM_DISABLE, carcontroller.APRK_DEFAULT_SESSION
@@ -35,7 +35,7 @@ class Ecu:
 
 def make_cc(ecu=None, mode=1):
   return SimpleNamespace(blinker_control=True, kick_output_ready=True, kick_direction=0,
-    kick_request_id=None, aprk_request_id=None,
+    kick_request_id=None, aprk_request_id=None, aprk_no_reply_at=0,
     blinker_kick_mode=mode, aprk_state=0, aprk_frame=0, aprk_nanos=0, aprk_acked=False,
     blinker_side=0, frame=0, CAN=SimpleNamespace(ECAN=0, ACAN=1),
     packer=CANPacker('hyundai_canfd_generated'), aprk_buses=(), ecu=ecu or Ecu())
@@ -104,6 +104,78 @@ def test_no_answer_uses_existing_piggyback_after_wait():
   assert uds(step(cc, 1)) == [(DEFAULT, 0), (DEFAULT, 1)]
 
 
+def cached_piggyback():
+  cc = make_cc(ecu=Ecu(answers=False))
+  assert spas2(cc, step(cc, 50, 3, request='first'))
+  assert cc.aprk_no_reply_at > 0
+  step(cc, 1)
+  step(cc, 100)
+  return cc
+
+
+def test_recent_unanswered_probe_reuses_stock_following_without_new_uds():
+  cc = cached_piggyback()
+  failed_at = cc.aprk_no_reply_at
+  sent = step(cc, 2, 4, request='second')
+  assert set(spas2(cc, sent)) == {4}
+  assert uds(sent) == []
+  assert cc.aprk_no_reply_at == failed_at  # Reuse never extends the cache.
+  assert not cc.aprk_acked
+  assert not step(cc, 1)  # No UDS session was opened to restore.
+
+
+@pytest.mark.parametrize('fault', ['owner', 'setting', 'ack', 'stock', 'mode', 'expiry', 'clock'])
+def test_probe_cache_is_discarded_on_changed_or_unverified_contract(fault):
+  cc = cached_piggyback()
+  if fault == 'owner':
+    cc.kick_output_ready = False
+    step(cc, 1)
+    cc.kick_output_ready = True
+  elif fault == 'setting':
+    cc.blinker_control = False
+    step(cc, 1)
+    cc.blinker_control = True
+  elif fault == 'ack':
+    cc.ecu.ack = (cc.frame+1)*TICK
+  elif fault == 'stock':
+    cc.ecu.quiet = True
+    step(cc, 20)
+    cc.ecu.quiet = False
+  elif fault == 'mode':
+    cc.blinker_kick_mode = 0
+    step(cc, 1)
+    cc.blinker_kick_mode = 1
+  elif fault == 'expiry':
+    cc.frame += carcontroller.APRK_NO_REPLY_CACHE_NANOS // TICK
+  elif fault == 'clock':
+    cc.frame = 0
+  sent = step(cc, 2, 4, request='second')
+  assert not spas2(cc, sent)
+  assert uds(sent)[:2] == [(EXT, 0), (EXT, 1)]
+  assert cc.aprk_no_reply_at == 0
+
+
+@pytest.mark.parametrize('guard', ['owner', 'setting', 'park', 'opposite'])
+def test_cached_piggyback_keeps_immediate_output_guards(guard):
+  cc = cached_piggyback()
+  assert spas2(cc, step(cc, 2, 3, request='second'))
+  cc.kick_output_ready = guard != 'owner'
+  cc.blinker_control = guard != 'setting'
+  assert not spas2(cc, step(cc, 1, 3, request='second', gear=P if guard == 'park' else D, right=guard == 'opposite'))
+
+
+def test_controller_clears_idle_probe_cache_when_output_is_disabled(monkeypatch):
+  from opendbc.car.hyundai.tests.test_steering_handover_controller import setup_controller, step as control_step
+
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.aprk_no_reply_at = 100_000_000
+  controller.frame = 50
+  _, sent = control_step(controller, cs, cc)
+  assert not controller.blinker_control
+  assert controller.aprk_no_reply_at == 0
+  assert all(message[0] not in (0x165, 0x16A, carcontroller.APRK_ADDR) for message in sent)
+
+
 def test_ack_only_mode_does_not_retry_a_continuing_request():
   cc = make_cc(ecu=Ecu(answers=False), mode=0)
   sent = step(cc, 200, 3)
@@ -148,8 +220,9 @@ def test_direction_change_releases_previous_session_first():
 
 @pytest.mark.parametrize("camera_scc", [0, 2])
 @pytest.mark.parametrize("car", [CAR.HYUNDAI_IONIQ_5_PE, CAR.KIA_EV6])
-def test_kick_is_limited_to_kick_cars(monkeypatch, car, camera_scc):
-  # values.KICK_CARS on the camera-SCC harness only: anything else ignores CanfdBlinkerKick, at fingerprint (panda
+@pytest.mark.parametrize("contract", [False, True])
+def test_kick_requires_protocol_not_model(monkeypatch, car, camera_scc, contract):
+  # values.verified SPAS/stalk protocol on the camera-SCC harness only: anything else ignores CanfdBlinkerKick, at fingerprint (panda
   # flag CANFD_BLINKER_KICK) and in carcontroller, which follows that flag
   from unittest.mock import patch
   from opendbc.car import gen_empty_fingerprint
@@ -167,8 +240,11 @@ def test_kick_is_limited_to_kick_cars(monkeypatch, car, camera_scc):
       return {"HyundaiCameraSCC": camera_scc, "MaxAngleFrames": 89}.get(key, 0)
 
   with patch("opendbc.car.hyundai.interface.Params", Settings):
-    CP = CarInterface.get_params(car, gen_empty_fingerprint(), [], False, False, False)
-  active = car in KICK_CARS and camera_scc > 0
+    fingerprint = gen_empty_fingerprint()
+    if contract:
+      fingerprint[0].update({0x165: 24, 0x16A: 32, 0x3C1: 8})
+    CP = CarInterface.get_params(car, fingerprint, [], False, False, False)
+  active = contract and camera_scc > 0
   assert bool(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CANFD_BLINKER_KICK) == active
 
   controller, cs, cc, _ = setup_controller(monkeypatch)
