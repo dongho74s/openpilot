@@ -51,6 +51,8 @@ class Layout2Palette:
   shadow_alpha: float
   body_bottom_alpha: float
   glass_bottom_alpha: float
+  alert_bg: Color
+  alert_icon_text: Color
 
 
 def _a(rgb: int, alpha: float = 1.0) -> Color:
@@ -63,6 +65,7 @@ DARK = Layout2Palette(
   accent=_a(0x36D7BF), accent_soft=_a(0x7CF0DD), lead=_a(0x58A8FF), warn=_a(0xFFB547), bsm=_a(0xFF9858),
   red=_a(0xFF4D4F), road=_a(0x141B25), lane=_a(0xC4D0DE, .62), car=_a(0x5F6B7B), car_top=_a(0x2A323D),
   ego=_a(0xE9EEF3), ego_top=_a(0x9AA6B3), shadow_alpha=.55, body_bottom_alpha=.62, glass_bottom_alpha=.9,
+  alert_bg=_a(0x111821, .94), alert_icon_text=_a(0x07090D),
 )
 LIGHT = Layout2Palette(
   bg0=_a(0xE9EDF2), bg1=_a(0xF8F9FB), fg=_a(0x0E141B), fg2=_a(0x5D6876), fg3=_a(0x9AA3AF),
@@ -70,6 +73,7 @@ LIGHT = Layout2Palette(
   accent=_a(0x10A892), accent_soft=_a(0x7CF0DD), lead=_a(0x2F7FE6), warn=_a(0xE08A00), bsm=_a(0xE8711E),
   red=_a(0xE5383B), road=_a(0xD9DEE5), lane=_a(0x465262, .55), car=_a(0x9AA4B1), car_top=_a(0xC9D0D8),
   ego=_a(0xFFFFFF), ego_top=_a(0xB8C2CD), shadow_alpha=.2, body_bottom_alpha=.82, glass_bottom_alpha=.55,
+  alert_bg=_a(0xFFFFFF, .95), alert_icon_text=_a(0xFFFFFF),
 )
 
 
@@ -95,6 +99,10 @@ CAR_WIDTH_M = 1.86
 CAR_HEIGHT_M = 1.44
 EGO_DEPTH = Z_NEAR - 0.1
 STATIONARY_MPS = 2.0
+# A car closer than this in our own lane would be drawn inside the ego car (distance is compressed); it is placed
+# just ahead of the ego instead, partly behind its roof. Labels keep the real distance.
+NEAR_DRAW_FORWARD_M = 7.0
+NEAR_DRAW_LATERAL_M = 2.2
 TRACK_MAX_FORWARD_M = 90.0
 TRACK_MAX_LATERAL_M = 9.0
 LEAD_MATCH_SCORE = 4.0
@@ -106,10 +114,20 @@ ROAD_EDGE_WIDTH_M = 0.12
 ROAD_EDGE_ALPHA = 0.45
 PATH_HALF_WIDTH_M = 0.85
 FALLBACK_ROAD_HALF_WIDTH_M = 5.4
+# Alert banner (replaces the layout-1 stroked text): a card under the status chip.
+ALERT_TOP_Y = 82.0
+ALERT_MIN_W = 320.0
+ALERT_MAX_TEXT_W = 700.0
 
 
 def scene_depth(forward_m: float) -> float:
   return Z_NEAR + forward_m * Z_SCALE
+
+
+def car_depth(forward_m: float, lateral_m: float) -> float:
+  if abs(lateral_m) < NEAR_DRAW_LATERAL_M:
+    forward_m = max(forward_m, NEAR_DRAW_FORWARD_M)
+  return scene_depth(forward_m)
 
 
 def project_depth(lateral_m: float, depth: float) -> tuple[float, float]:
@@ -263,6 +281,8 @@ class SceneCar:
   lead: bool = False
   oncoming: bool = False
   blindspot: bool = False
+  opacity: float = 1.0
+  glow: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,11 +312,22 @@ def lead_is_radar(vehicle: DetectedVehicle) -> bool:
   return vehicle.radar_track_id is not None and vehicle.radar_track_id >= 0
 
 
-def scene_cars(state: ClusterUiState) -> list[SceneCar]:
-  """Moving radar tracks plus the first lead, far to near (draw order). Stationary returns are left out."""
+@dataclass(frozen=True, slots=True)
+class CarCandidate:
+  key: str
+  forward_m: float
+  lateral_m: float
+  speed_mps: float
+  lead: bool = False
+  blindspot: bool = False
+
+
+def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
+  """Every radar track in range with its ground speed, plus the first lead (key "L1"). The track that is the lead
+  is left out so the lead is drawn once, at the lead's own position; nothing is filtered by speed here."""
   lead = lead_one(state)
   ego_mps = max(0.0, (state.speed_kph or 0.0) / 3.6)
-  candidates = []
+  tracks = []
   for point in state.radar_points:
     if not 0.0 < point.longitudinal_m < TRACK_MAX_FORWARD_M or abs(point.lateral_m) >= TRACK_MAX_LATERAL_M:
       continue
@@ -306,32 +337,288 @@ def scene_cars(state: ClusterUiState) -> list[SceneCar]:
       speed_mps = ego_mps + point.relative_speed_mps
     else:
       continue
-    if abs(speed_mps) < STATIONARY_MPS:
-      continue
-    candidates.append((point, speed_mps))
+    tracks.append((point, speed_mps))
 
   lead_index = -1
   if lead is not None:
     best = LEAD_MATCH_SCORE
-    for index, (point, _speed) in enumerate(candidates):
+    for index, (point, _speed) in enumerate(tracks):
       score = abs(point.longitudinal_m - lead.longitudinal_m) + abs(point.lateral_m - lead.lateral_m) * 3.0
       if score < best:
         best, lead_index = score, index
 
-  cars = []
-  for index, (point, speed_mps) in enumerate(candidates):
-    is_lead = index == lead_index
+  out = []
+  for index, (point, speed_mps) in enumerate(tracks):
+    if index == lead_index:
+      continue
     blindspot = point.longitudinal_m < 8.0 and (
       (state.left_blindspot and point.lateral_m < -1.5) or (state.right_blindspot and point.lateral_m > 1.5))
-    # The lead keeps the lead's own position so its label and box agree with the distance shown.
-    forward = lead.longitudinal_m if is_lead and lead is not None else point.longitudinal_m
-    lateral = lead.lateral_m if is_lead and lead is not None else point.lateral_m
-    cars.append(SceneCar(lateral, forward, scene_depth(forward), lead=is_lead, oncoming=speed_mps < 0.0 and not is_lead,
-                         blindspot=blindspot))
-  if lead is not None and lead_index < 0:
-    cars.append(SceneCar(lead.lateral_m, lead.longitudinal_m, scene_depth(lead.longitudinal_m), lead=True))
+    out.append(CarCandidate(point.label, point.longitudinal_m, point.lateral_m, speed_mps, blindspot=blindspot))
+  if lead is not None:
+    speed = lead_speed_kph(lead, state.speed_kph)
+    out.append(CarCandidate("L1", lead.longitudinal_m, lead.lateral_m, (speed or 0.0) / 3.6, lead=True))
+  return out
+
+
+def scene_cars(state: ClusterUiState) -> list[SceneCar]:
+  """One frame on its own (no smoothing): moving tracks and the lead, far to near. Stationary returns left out."""
+  cars = [SceneCar(c.lateral_m, c.forward_m, car_depth(c.forward_m, c.lateral_m), lead=c.lead,
+                   oncoming=c.speed_mps < 0.0 and not c.lead, blindspot=c.blindspot)
+          for c in car_candidates(state) if c.lead or abs(c.speed_mps) >= STATIONARY_MPS]
   cars.sort(key=lambda car: car.depth, reverse=True)
   return cars
+
+
+# --- smoothing over time -------------------------------------------------------------------------------------------
+# The model and the radar update at 20 Hz with centimetre-to-decimetre noise; drawn raw, lines shimmer and boxes
+# twitch. Each line is kept on a fixed forward grid and eased toward the newest model line; each vehicle is eased
+# by its radar track id. Things that appear fade in, things that go away fade out where they were last seen.
+LINE_GRID_M = tuple([float(x) for x in range(20)] + [20.0 + 2.5 * i for i in range(33)])
+LINE_TAU_NEAR_S = 0.18
+LINE_TAU_FAR_S = 0.32
+LINE_FADE_S = 0.3
+LINE_SNAP_M = 1.6
+CAR_TAU_FORWARD_S = 0.12
+CAR_TAU_LATERAL_S = 0.22
+CAR_TAU_SPEED_S = 0.3
+CAR_FADE_IN_S = 0.25
+CAR_FADE_OUT_S = 0.4
+CAR_SNAP_FORWARD_M = 8.0
+CAR_SNAP_LATERAL_M = 2.5
+# The lead may hop between the radar and the camera estimate of the same car (tens of metres apart far away):
+# it glides there instead of jumping.
+LEAD_SNAP_FORWARD_M = 60.0
+LEAD_SNAP_LATERAL_M = 4.0
+MOVING_SHOW_MPS = 2.5
+MOVING_HIDE_MPS = 1.2
+ONCOMING_MPS = 1.0
+GLOW_FADE_S = 0.35
+ACCEL_TAU_S = 0.2
+ALERT_FADE_IN_S = 0.18
+ALERT_FADE_OUT_S = 0.3
+RESET_GAP_S = 1.0
+
+
+def ease(dt: float, tau: float) -> float:
+  """Fraction of the way to the target after dt with time constant tau (exponential smoothing)."""
+  if dt <= 0.0:
+    return 0.0
+  return 1.0 if tau <= 0.0 else 1.0 - math.exp(-dt / tau)
+
+
+def approach(value: float, target: float, dt: float, seconds: float) -> float:
+  """Linear fade toward target, covering 0..1 in `seconds`."""
+  if seconds <= 0.0:
+    return target
+  step = max(0.0, dt) / seconds
+  return min(target, value + step) if target > value else max(target, value - step)
+
+
+def line_on_grid(points: tuple[ModelPathPoint, ...]) -> list[float] | None:
+  if not points:
+    return None
+  return [lateral_at(points, x) for x in LINE_GRID_M]
+
+
+def grid_points(lateral: list[float]) -> tuple[ModelPathPoint, ...]:
+  return tuple(ModelPathPoint(x, y) for x, y in zip(LINE_GRID_M, lateral, strict=True))
+
+
+@dataclass
+class SmoothLine:
+  lateral: list[float]
+  opacity: float
+  style: str = "solid"
+  present: bool = True
+
+
+@dataclass
+class SmoothCar:
+  forward: float
+  lateral: float
+  speed: float
+  opacity: float
+  moving: bool
+  oncoming: bool
+  glow: float
+  lead: bool
+  present: bool = True
+
+
+@dataclass
+class SmoothAlert:
+  alert: object
+  opacity: float
+  present: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class LeadView:
+  forward_m: float
+  lateral_m: float
+  speed_kph: float | None
+  radar: bool
+  opacity: float
+
+
+@dataclass(frozen=True, slots=True)
+class Layout2View:
+  lanes: tuple[tuple[tuple[ModelPathPoint, ...], str, float], ...] = ()
+  edges: tuple[tuple[tuple[ModelPathPoint, ...], float], ...] = ()
+  left_edge: tuple[ModelPathPoint, ...] = ()
+  right_edge: tuple[ModelPathPoint, ...] = ()
+  path: tuple[ModelPathPoint, ...] = ()
+  path_opacity: float = 0.0
+  cars: tuple[SceneCar, ...] = ()
+  lead: LeadView | None = None
+  accel_mps2: float = 0.0
+  alert: object | None = None
+  alert_opacity: float = 0.0
+
+
+def lane_keys(lanes) -> dict[str, tuple[tuple[ModelPathPoint, ...], str]]:
+  """Visible lane lines keyed by their place around the car at 10 m: L1 nearest on the left, R1 on the right..."""
+  placed = []
+  for lane in lanes:
+    if lane.visible and lane.model_points:
+      lat = lateral_at(lane.model_points, 10.0)
+      if lat is not None:
+        placed.append((lat, lane.model_points, lane.style))
+  left = sorted((p for p in placed if p[0] < 0.0), key=lambda p: -p[0])
+  right = sorted((p for p in placed if p[0] >= 0.0), key=lambda p: p[0])
+  out = {f"L{i + 1}": (pts, style) for i, (_lat, pts, style) in enumerate(left)}
+  out.update({f"R{i + 1}": (pts, style) for i, (_lat, pts, style) in enumerate(right)})
+  return out
+
+
+class Layout2Smoother:
+  """Display-only easing for layout 2; call update() once per drawn frame with a monotonic time in seconds."""
+
+  def __init__(self) -> None:
+    self.last_t: float | None = None
+    self.lines: dict[str, SmoothLine] = {}
+    self.cars: dict[str, SmoothCar] = {}
+    self.accel = 0.0
+    self.alert: SmoothAlert | None = None
+    self.lead_radar = False
+
+  def update(self, state: ClusterUiState, now: float) -> Layout2View:
+    dt = 0.0 if self.last_t is None else now - self.last_t
+    snap = self.last_t is None or dt < 0.0 or dt > RESET_GAP_S
+    if snap:
+      self.lines.clear()
+      self.cars.clear()
+      self.alert = None
+      dt = 0.0
+    self.last_t = now
+
+    _chip, engaged = status_chip(state)
+    targets = {key: (pts, style) for key, (pts, style) in lane_keys(state.lanes).items()}
+    targets["EL"] = (state.left_road_edge_points, "solid")
+    targets["ER"] = (state.right_road_edge_points, "solid")
+    targets["P"] = (state.model_path if engaged and len(state.model_path) >= 2 else (), "solid")
+    self._update_lines(targets, dt, snap)
+    lead = lead_one(state)
+    if lead is not None:
+      self.lead_radar = lead_is_radar(lead)
+    self._update_cars(car_candidates(state), dt, snap)
+    self.accel += (float(state.accel_mps2 or 0.0) - self.accel) * (1.0 if snap else ease(dt, ACCEL_TAU_S))
+    self._update_alert(getattr(state, "alert", None), dt, snap)
+    return self._view()
+
+  def _update_lines(self, targets, dt: float, snap: bool) -> None:
+    for key, (points, style) in targets.items():
+      grid = line_on_grid(points)
+      line = self.lines.get(key)
+      if grid is None:
+        if line is not None:
+          line.present = False
+        continue
+      if line is None or not line.present and line.opacity <= 0.0 or abs(grid[10] - line.lateral[10]) > LINE_SNAP_M:
+        # New, fully faded, or a different line taking this place (a lane change): start from the new line.
+        fresh = SmoothLine(grid, 1.0 if snap else (line.opacity if line is not None and line.present else 0.0), style)
+        self.lines[key] = fresh
+        continue
+      for i, x in enumerate(LINE_GRID_M):
+        tau = LINE_TAU_NEAR_S + (LINE_TAU_FAR_S - LINE_TAU_NEAR_S) * min(1.0, x / 100.0)
+        line.lateral[i] += (grid[i] - line.lateral[i]) * ease(dt, tau)
+      line.style, line.present = style, True
+    for key, line in list(self.lines.items()):
+      if key not in targets:
+        line.present = False
+      line.opacity = approach(line.opacity, 1.0 if line.present else 0.0, dt, LINE_FADE_S)
+      if not line.present and line.opacity <= 0.0:
+        del self.lines[key]
+
+  def _update_cars(self, candidates: list[CarCandidate], dt: float, snap: bool) -> None:
+    seen = set()
+    for c in candidates:
+      seen.add(c.key)
+      car = self.cars.get(c.key)
+      fast = abs(c.speed_mps)
+      snap_forward, snap_lateral = (LEAD_SNAP_FORWARD_M, LEAD_SNAP_LATERAL_M) if c.lead else (CAR_SNAP_FORWARD_M, CAR_SNAP_LATERAL_M)
+      if car is None or abs(c.forward_m - car.forward) > snap_forward or abs(c.lateral_m - car.lateral) > snap_lateral:
+        moving = c.lead or fast >= MOVING_SHOW_MPS
+        self.cars[c.key] = SmoothCar(c.forward_m, c.lateral_m, c.speed_mps, 1.0 if snap and moving else 0.0, moving,
+                                     c.speed_mps < -ONCOMING_MPS and not c.lead, 1.0 if c.blindspot else 0.0, c.lead)
+        continue
+      car.forward += (c.forward_m - car.forward) * ease(dt, CAR_TAU_FORWARD_S)
+      car.lateral += (c.lateral_m - car.lateral) * ease(dt, CAR_TAU_LATERAL_S)
+      car.speed += (c.speed_mps - car.speed) * ease(dt, CAR_TAU_SPEED_S)
+      car.moving = c.lead or fast >= (MOVING_HIDE_MPS if car.moving else MOVING_SHOW_MPS)
+      if c.speed_mps < -ONCOMING_MPS:
+        car.oncoming = not c.lead
+      elif c.speed_mps > ONCOMING_MPS:
+        car.oncoming = False
+      car.glow = approach(car.glow, 1.0 if c.blindspot else 0.0, dt, GLOW_FADE_S)
+      car.lead, car.present = c.lead, True
+    for key, car in list(self.cars.items()):
+      if key not in seen:
+        car.present = False
+      visible = car.present and car.moving
+      car.opacity = approach(car.opacity, 1.0 if visible else 0.0, dt, CAR_FADE_IN_S if visible else CAR_FADE_OUT_S)
+      if not car.present and car.opacity <= 0.0:
+        del self.cars[key]
+
+  def _update_alert(self, alert, dt: float, snap: bool) -> None:
+    showing = alert is not None and getattr(alert, "size", 0) > 0 and bool(alert.text1 or alert.text2)
+    if showing:
+      if self.alert is None:
+        self.alert = SmoothAlert(alert, 1.0 if snap else 0.0)
+      self.alert.alert, self.alert.present = alert, True
+    elif self.alert is not None:
+      self.alert.present = False
+    if self.alert is not None:
+      target = 1.0 if self.alert.present else 0.0
+      self.alert.opacity = approach(self.alert.opacity, target, dt, ALERT_FADE_IN_S if self.alert.present else ALERT_FADE_OUT_S)
+      if not self.alert.present and self.alert.opacity <= 0.0:
+        self.alert = None
+
+  def _view(self) -> Layout2View:
+    lanes = tuple((grid_points(line.lateral), line.style, line.opacity)
+                  for key, line in self.lines.items() if key[0] in "LR" and line.opacity > 0.0)
+    edges = tuple((grid_points(self.lines[key].lateral), self.lines[key].opacity)
+                  for key in ("EL", "ER") if key in self.lines and self.lines[key].opacity > 0.0)
+    left = grid_points(self.lines["EL"].lateral) if "EL" in self.lines else ()
+    right = grid_points(self.lines["ER"].lateral) if "ER" in self.lines else ()
+    path_line = self.lines.get("P")
+    cars, lead = [], None
+    for car in self.cars.values():
+      if car.opacity <= 0.0:
+        continue
+      cars.append(SceneCar(car.lateral, car.forward, car_depth(car.forward, car.lateral), lead=car.lead, oncoming=car.oncoming,
+                           blindspot=car.glow > 0.5, opacity=car.opacity, glow=car.glow))
+      if car.lead:
+        lead = LeadView(car.forward, car.lateral, car.speed * 3.6, self.lead_radar, car.opacity)
+    cars.sort(key=lambda car: car.depth, reverse=True)
+    return Layout2View(
+      lanes=lanes, edges=edges, left_edge=left, right_edge=right,
+      path=grid_points(path_line.lateral) if path_line is not None else (),
+      path_opacity=path_line.opacity if path_line is not None else 0.0,
+      cars=tuple(cars), lead=lead, accel_mps2=self.accel,
+      alert=self.alert.alert if self.alert is not None else None,
+      alert_opacity=self.alert.opacity if self.alert is not None else 0.0,
+    )
 
 
 # --- text ----------------------------------------------------------------------------------------------------------

@@ -7,6 +7,7 @@ screen-space cross product), so back-face culling on the comma GPU cannot drop t
 from __future__ import annotations
 
 import math
+import time
 from pathlib import Path
 
 import pyray as rl
@@ -137,6 +138,11 @@ class Layout2DrawMixin:
       print(f"Layout 2 font load failed for {path.name}: {exc}")
       return self._ambient_font(weight)
     if entry is not None:
+      # Text already queued this frame still points at the old glyph texture: draw it before freeing the texture,
+      # or those glyphs come out garbled (or from whatever texture reuses the id).
+      flush = getattr(rl, "rl_draw_render_batch_active", None)
+      if flush is not None:
+        flush()
       rl.unload_font(entry[1])
     fonts[weight] = (frozenset(ordered), font)
     self._text_measure_cache.clear()
@@ -238,7 +244,14 @@ class Layout2DrawMixin:
   def _layout2_is_dark(self) -> bool:
     return bool(self._current_theme().is_dark)
 
+  def _l2_now(self) -> float:
+    return time.monotonic()
+
   def _draw_layout2(self, state: ClusterUiState) -> None:
+    smoother = self.__dict__.get("_l2_smoother")
+    if smoother is None:
+      smoother = self.__dict__["_l2_smoother"] = L2.Layout2Smoother()
+    self._l2_view = smoother.update(state, self._l2_now())
     pal = L2.layout2_palette(self._layout2_is_dark())
     sx = self.width / L2_DESIGN_WIDTH
     sy = self.height / L2_DESIGN_HEIGHT
@@ -248,7 +261,7 @@ class Layout2DrawMixin:
     try:
       for name, fn in (("l2.background", self._l2_background), ("l2.scene", self._l2_scene),
                        ("l2.left", self._l2_left), ("l2.chip", self._l2_chip), ("l2.road_info", self._l2_road_info),
-                       ("l2.status", self._l2_status), ("l2.card", self._l2_card)):
+                       ("l2.status", self._l2_status), ("l2.card", self._l2_card), ("l2.alert", self._l2_alert)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, pal))
     finally:
       rl.rl_pop_matrix()
@@ -279,7 +292,7 @@ class Layout2DrawMixin:
 
     # acceleration bar around its centre tick
     self._l2_rounded(102.0, 446.0, 396.0, 4.0, 2.0, fill=pal.line)
-    start, width = L2.accel_bar(state.accel_mps2)
+    start, width = L2.accel_bar(self._l2_view.accel_mps2)
     if width >= 1.0:
       left = 300.0 + start
       if start >= 0.0:
@@ -357,16 +370,16 @@ class Layout2DrawMixin:
 
   def _l2_road_info(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
     guidance = state.route_guidance
-    lead = L2.lead_one(state)
+    lead = self._l2_view.lead
     runs = []
     if L2.guidance_visible(guidance) and guidance.main_text:
       runs.append((f"{guidance.main_text} 방면", 17.0, pal.fg, "semibold"))
-    if lead is not None:
-      lead_runs = [(f"앞차 {lead.longitudinal_m:.1f} m", 17.0, pal.fg2 if runs else pal.fg, "medium" if runs else "semibold")]
-      speed = L2.lead_speed_kph(lead, state.speed_kph)
-      if speed is not None:
-        lead_runs.append((f"{L2.display_speed(speed, self.is_metric)} {L2.speed_unit(self.is_metric)}", 17.0, pal.fg2, "medium"))
-      lead_runs.append(("레이더" if L2.lead_is_radar(lead) else "카메라", 17.0, pal.fg2, "medium"))
+    if lead is not None and lead.opacity >= 0.5:
+      lead_runs = [(f"앞차 {lead.forward_m:.1f} m", 17.0, pal.fg2 if runs else pal.fg, "medium" if runs else "semibold")]
+      if lead.speed_kph is not None:
+        lead_runs.append((f"{L2.display_speed(lead.speed_kph, self.is_metric)} {L2.speed_unit(self.is_metric)}", 17.0,
+                          pal.fg2, "medium"))
+      lead_runs.append(("레이더" if lead.radar else "카메라", 17.0, pal.fg2, "medium"))
       runs.extend(lead_runs)
     else:
       runs.append(("앞차 없음", 17.0, pal.fg2, "medium"))
@@ -377,8 +390,8 @@ class Layout2DrawMixin:
     self._l2_runs(runs, x0 + 16.0, y0 + 17.0, gap=14.0)
 
   def _l2_scene(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
-    left_edge, right_edge = state.left_road_edge_points, state.right_road_edge_points
-    surface = L2.road_surface(left_edge, right_edge, state.model_path)
+    view = self._l2_view
+    surface = L2.road_surface(view.left_edge, view.right_edge, view.path or state.model_path)
     if surface:
       top = min(s.left[1] for s in surface)
       bottom = max(s.left[1] for s in surface)
@@ -388,53 +401,50 @@ class Layout2DrawMixin:
       self._l2_strip([s.left for s in surface], [s.right for s in surface],
                      [road_color(s.left) for s in surface], [road_color(s.right) for s in surface])
 
-    def draw_segments(segments, base_color):
+    def draw_segments(segments, base_color, opacity):
       for seg in segments:
         lefts = [s.left for s in seg.samples]
         rights = [s.right for s in seg.samples]
-        fades = [seg.alpha * L2.distance_fade(s.forward_m) for s in seg.samples]
+        fades = [opacity * seg.alpha * L2.distance_fade(s.forward_m) for s in seg.samples]
         cl = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(lefts, fades, strict=True)]
         cr = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(rights, fades, strict=True)]
         self._l2_strip(lefts, rights, cl, cr)
 
-    for lane in state.lanes:
-      if lane.visible and lane.model_points:
-        draw_segments(L2.lane_segments(lane.model_points, lane.style), pal.lane)
-    for edge in (left_edge, right_edge):
-      if edge:
-        draw_segments(L2.road_edge_segments(edge), pal.lane)
+    for points, style, opacity in view.lanes:
+      draw_segments(L2.lane_segments(points, style), pal.lane, opacity)
+    for points, opacity in view.edges:
+      draw_segments(L2.road_edge_segments(points), pal.lane, opacity)
 
-    _chip_text, engaged = L2.status_chip(state)
-    if engaged:
-      path = L2.path_ribbon(state.model_path)
+    if view.path_opacity > 0.0:
+      path = L2.path_ribbon(view.path)
       if path:
         def path_color(p, fwd):
-          return _with_alpha(pal.accent, L2.path_alpha(fwd) * L2.side_fade(p[0]))
+          return _with_alpha(pal.accent, view.path_opacity * L2.path_alpha(fwd) * L2.side_fade(p[0]))
         self._l2_strip([s.left for s in path], [s.right for s in path],
                        [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
 
-    lead = L2.lead_one(state)
     label = None
-    for car in L2.scene_cars(state):
+    for car in view.cars:
       box = L2.car_box(car.lateral_m, car.depth)
-      fade = L2.side_fade(box.center_x)
+      fade = L2.side_fade(box.center_x) * car.opacity
       if fade <= 0.0:
         continue
       body = pal.lead if car.lead else pal.car
-      ring = pal.lead if car.lead else (pal.bsm if car.blindspot else None)
-      self._l2_car(box, body, pal.car_top, pal, ring=ring, glow=car.blindspot, oncoming=car.oncoming,
-                   opacity=(0.55 if car.oncoming else 1.0) * fade)
-      if car.lead and lead is not None:
+      ring = pal.lead if car.lead else (pal.bsm if car.glow > 0.0 else None)
+      ring_alpha = 1.0 if car.lead else car.glow
+      self._l2_car(box, body, pal.car_top, pal, ring=ring, ring_alpha=ring_alpha, glow=car.glow,
+                   oncoming=car.oncoming, opacity=(0.55 if car.oncoming else 1.0) * fade)
+      if car.lead and view.lead is not None:
         label = (box, fade)
-    if label is not None and lead is not None:
+    if label is not None:
       box, fade = label
-      self._l2_text(f"{lead.longitudinal_m:.1f} m", box.center_x, box.ground_y - box.height - 12.0 - 9.0, 24.0,
+      self._l2_text(f"{view.lead.forward_m:.1f} m", box.center_x, box.ground_y - box.height - 12.0 - 9.0, 24.0,
                     _with_alpha(pal.fg, fade), "semibold", anchor="center")
     ego = L2.car_box(0.0, L2.EGO_DEPTH)
     self._l2_car(ego, pal.ego, pal.ego_top, pal, lights=EGO_TAIL_LIGHT)
 
-  def _l2_car(self, box: L2.CarBox, body, top, pal: L2.Layout2Palette, *, ring=None, glow: bool = False,
-              oncoming: bool = False, opacity: float = 1.0, lights=TAIL_LIGHT) -> None:
+  def _l2_car(self, box: L2.CarBox, body, top, pal: L2.Layout2Palette, *, ring=None, ring_alpha: float = 1.0,
+              glow: float = 0.0, oncoming: bool = False, opacity: float = 1.0, lights=TAIL_LIGHT) -> None:
     w, h, gy = box.width, box.height, box.ground_y
     left = box.center_x - w * 0.5
     segments = max(12, min(40, int(w / 4.0)))
@@ -442,8 +452,8 @@ class Layout2DrawMixin:
     def A(color, a=1.0):
       return _with_alpha(color, a * opacity)
 
-    if glow:
-      self._l2_ellipse_gradient(box.center_x, gy - h * 0.2, w * 0.95, h * 0.75, A(pal.bsm, 0.55), A(pal.bsm, 0.0),
+    if glow > 0.0:
+      self._l2_ellipse_gradient(box.center_x, gy - h * 0.2, w * 0.95, h * 0.75, A(pal.bsm, 0.55 * glow), A(pal.bsm, 0.0),
                                 segments)
     shadow = (0, 0, 0, 255)
     self._l2_ellipse_gradient(box.center_x, gy + 1.0, w * 0.6 + 6.0, max(3.0, w * 0.08) + 5.0,
@@ -475,9 +485,10 @@ class Layout2DrawMixin:
     if ring is not None:
       y = gy + max(5.0, box.scale * 0.1)
       thick = max(2.5, box.scale * 0.06)
-      rl.draw_line_ex(rl.Vector2(left + w * 0.04, y), rl.Vector2(left + w * 0.96, y), thick, rl.Color(*A(ring, 0.95)))
+      ring_color = rl.Color(*A(ring, 0.95 * ring_alpha))
+      rl.draw_line_ex(rl.Vector2(left + w * 0.04, y), rl.Vector2(left + w * 0.96, y), thick, ring_color)
       for x in (left + w * 0.04, left + w * 0.96):
-        rl.draw_circle_v(rl.Vector2(x, y), thick * 0.5, rl.Color(*A(ring, 0.95)))
+        rl.draw_circle_v(rl.Vector2(x, y), thick * 0.5, ring_color)
 
   # --- right: status row and card ----------------------------------------------------------------------------------
   def _l2_status(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
@@ -575,6 +586,45 @@ class Layout2DrawMixin:
       self._l2_text(label, x, y + 9.0, 15.0, pal.fg2, "regular")
       vw = self._l2_text(value, x, y + 40.0, 28.0, pal.fg, "semibold")
       self._l2_text(unit, x + vw + 2.0, y + 45.0, 15.0, pal.fg2, "medium")
+
+  # --- alert banner: a card under the status chip, in the layout's own type and colours -----------------------------
+  def _l2_alert(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    view = self._l2_view
+    alert, a = view.alert, view.alert_opacity
+    if alert is None or a <= 0.0:
+      return
+    title, detail = self._cluster_alert_text(alert)
+    if not title and detail:
+      title, detail = detail, ""
+    status = int(getattr(alert, "status", 0) or 0)
+    tone = pal.red if status >= 2 else (pal.warn if status == 1 else pal.accent)
+    big = int(getattr(alert, "size", 1) or 1) >= 2
+    title_size, detail_size = (28.0, 19.0) if big else (24.0, 18.0)
+    max_text = L2.ALERT_MAX_TEXT_W
+    while title_size > 20.0 and self._l2_measure(title, title_size, "semibold") > max_text:
+      title_size -= 1.0
+    title = self._l2_ellipsize(title, title_size, "semibold", max_text)
+    detail = self._l2_ellipsize(detail, detail_size, "regular", max_text) if detail else ""
+    text_w = max(self._l2_measure(title, title_size, "semibold"), self._l2_measure(detail, detail_size, "regular"))
+    icon = 38.0 if big else 32.0
+    w = max(L2.ALERT_MIN_W, 22.0 + icon + 16.0 + text_w + 28.0)
+    h = (84.0 if big else 76.0) if detail else (62.0 if big else 56.0)
+    x0 = 960.0 - w * 0.5
+    y0 = L2.ALERT_TOP_Y - 10.0 * (1.0 - a)  # settles down into place as it fades in
+    if status >= 2:
+      self._l2_ellipse_gradient(960.0, y0 + h * 0.5, w * 0.62, h * 1.1, _with_alpha(tone, 0.28 * a), _with_alpha(tone, 0.0), 48)
+    self._l2_rounded(x0, y0, w, h, 22.0, fill=_with_alpha(pal.alert_bg, a))
+    self._l2_rounded(x0, y0, w, h, 22.0, line=_with_alpha(tone, (0.75 if status >= 1 else 0.45) * a),
+                     line_width=2.0 if status >= 2 else 1.5)
+    cx, cy = x0 + 22.0 + icon * 0.5, y0 + h * 0.5
+    rl.draw_circle_v(rl.Vector2(cx, cy), icon * 0.5, rl.Color(*_with_alpha(tone, a)))
+    self._l2_text("!" if status >= 1 else "i", cx, cy, icon * 0.66, _with_alpha(pal.alert_icon_text, a), "bold", anchor="center")
+    tx = x0 + 22.0 + icon + 16.0
+    if detail:
+      self._l2_text(title, tx, cy - h * 0.18, title_size, _with_alpha(pal.fg, a), "semibold")
+      self._l2_text(detail, tx, cy + h * 0.22, detail_size, _with_alpha(pal.fg2, a), "regular")
+    else:
+      self._l2_text(title, tx, cy, title_size, _with_alpha(pal.fg, a), "semibold")
 
   def _l2_ellipsize(self, text: str, size: float, weight: str, max_width: float) -> str:
     if self._l2_measure(text, size, weight) <= max_width:

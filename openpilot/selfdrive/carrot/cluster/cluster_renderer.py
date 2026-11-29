@@ -1773,12 +1773,9 @@ class ClusterUiRenderer(Layout2DrawMixin):
             signal_lights = self._turn_signal_lights(state)
         profile_stage = self._profile_start()
         if self._layout2_active():
+            # Layout 2 draws its own alert banner (cluster_layout2_draw._l2_alert).
             self._draw_layout2(state)
             self._profile_add("render.layout2", profile_stage)
-            profile_stage = self._profile_start()
-            # Over the road scene (x 520-1400) instead of the layout-1 driving panel.
-            self._draw_alert_overlay(getattr(state, "alert", None), panel_x=520.0, panel_w=880.0)
-            self._profile_add("render.alert", profile_stage)
             return
         if self.screen_mode in (CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_DEBUG,
                                 CLUSTER_SCREEN_MODE_DEBUG_SYSTEM, CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
@@ -4283,12 +4280,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
             rl.rl_pop_matrix()
             self._profile_add("hud.pop_matrix", profile_stage)
 
-    def _draw_alert_overlay(
-        self,
-        alert: ClusterAlert | None,
-        panel_x: float | None = None,
-        panel_w: float | None = None,
-    ) -> None:
+    def _draw_alert_overlay(self, alert: ClusterAlert | None) -> None:
         if alert is None or alert.size <= 0 or not (alert.text1 or alert.text2):
             return
 
@@ -4297,8 +4289,8 @@ class ClusterUiRenderer(Layout2DrawMixin):
         rl.rl_push_matrix()
         rl.rl_scalef(sx, sy, 1.0)
         try:
-            panel_x = self._driving_panel_offset_design_x() if panel_x is None else panel_x
-            panel_w = CAMERA_BACKGROUND_W if panel_w is None else panel_w
+            panel_x = self._driving_panel_offset_design_x()
+            panel_w = CAMERA_BACKGROUND_W
             panel_center_x = panel_x + panel_w * 0.5
 
             if alert.size >= CLUSTER_ALERT_SIZE_FULL:

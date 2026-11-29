@@ -10,8 +10,8 @@ CARROT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CARROT_DIR / "cluster"))
 
 import cluster_layout2 as L2
-from cluster_models import (DetectedVehicle, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, RadarPoint,
-                            SimulatorInput, TripReportState)
+from cluster_models import (ClusterAlert, DetectedVehicle, HudRouteGuidance, HudVehicleInfo, LaneMarking, ModelPathPoint,
+                            RadarPoint, SimulatorInput, TripReportState)
 from cluster_simulator import ClusterSimulator
 
 
@@ -219,14 +219,14 @@ def test_render_uses_layout2_except_on_debug_screens(renderer_class, screen_mode
   renderer._profile_start = lambda: 0.0
   renderer._profile_add = lambda *args: None
   renderer._draw_layout2 = lambda state: calls.append("layout2")
-  renderer._draw_alert_overlay = lambda alert, **kw: calls.append(("alert", kw.get("panel_x")))
+  renderer._draw_alert_overlay = lambda alert, **kw: calls.append("alert")
   renderer._clear_ambient_dashboard = lambda: calls.append("ambient")
   renderer._draw_ambient_dashboard = lambda state: calls.append("ambient")
   renderer._render_world = lambda state, lights: calls.append("world")
   renderer._draw_hud = lambda state, lights: calls.append("hud")
   renderer.render(base_state())
   if expect_layout2:
-    assert calls == ["layout2", ("alert", 520.0)], "alerts sit over the layout-2 road scene"
+    assert calls == ["layout2"], "layout 2 draws its own alert banner"
   else:
     assert "layout2" not in calls
   renderer.set_display_layout(1)
@@ -251,6 +251,8 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
   card = replace(navi, route_guidance=None, trip_report=TripReportState(duration_s=228.0))
   renderer = renderer_class()
   renderer.set_display_layout(2)
+  clock = iter(range(0, 10_000, 2))
+  renderer._l2_now = lambda: float(next(clock))  # 2 s apart: every frame starts fresh, no easing between cases
   try:
     renderer.open(hidden=True)
     for theme in ("dark", "light"):
@@ -273,3 +275,143 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
         assert image.getpixel((960, 470)) != bg, "road surface reaches the bottom"
   finally:
     renderer.close()
+
+
+# --- smoothing over time -----------------------------------------------------------------------------------------
+def lane(lateral, style="dashed", visible=True):
+  return LaneMarking(offset=0.0, style=style, visible=visible, model_points=straight(lateral))
+
+
+def frames(smoother, states, start=100.0, dt=0.05):
+  view = None
+  for i, state in enumerate(states):
+    view = smoother.update(state, start + i * dt)
+  return view
+
+
+def lane_lat(view, near=10.0):
+  return sorted(round(L2.lateral_at(points, near), 3) for points, _style, _opacity in view.lanes)
+
+
+def test_lines_ease_toward_the_model_instead_of_jumping():
+  sm = L2.Layout2Smoother()
+  a, b = base_state(lanes=(lane(-1.5),)), base_state(lanes=(lane(-1.2),))
+  assert lane_lat(sm.update(a, 0.0)) == [-1.5], "the first frame shows the model as is"
+  moved = lane_lat(sm.update(b, 0.05))[0]
+  assert -1.5 < moved < -1.3, "one 50 ms frame moves only part of the way"
+  assert lane_lat(frames(sm, [b] * 40, start=0.1)) == [-1.2], "and it settles on the model line"
+
+
+def test_lane_lines_fade_in_and_out_instead_of_blinking():
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(lanes=()), 0.0)
+  view = sm.update(base_state(lanes=(lane(1.8),)), 0.05)
+  assert [round(o, 3) for _p, _s, o in view.lanes] == [round(0.05 / L2.LINE_FADE_S, 3)], "a new line fades in"
+  view = frames(sm, [base_state(lanes=(lane(1.8),))] * 10, start=0.1)
+  assert view.lanes[0][2] == 1.0
+  view = sm.update(base_state(lanes=(lane(1.8, visible=False),)), 0.65)
+  assert 0.0 < view.lanes[0][2] < 1.0, "a line the model drops fades out where it was"
+  view = frames(sm, [base_state(lanes=())] * 10, start=0.7)
+  assert view.lanes == () and "R1" not in sm.lines
+
+
+def test_a_lane_change_restarts_the_line_instead_of_sweeping_it_across():
+  sm = L2.Layout2Smoother()
+  frames(sm, [base_state(lanes=(lane(-0.3),))] * 5)
+  view = sm.update(base_state(lanes=(lane(-3.6),)), 100.3)
+  assert lane_lat(view) == [-3.6]
+
+
+def test_cars_fade_in_ease_and_fade_out_at_their_last_place():
+  sm = L2.Layout2Smoother()
+  empty = base_state(speed_kph=60.0)
+  sm.update(empty, 0.0)
+  near = base_state(speed_kph=60.0, radar_points=(track("T7", 30.0, 3.5, 70.0),))
+  view = sm.update(near, 0.05)
+  assert [round(c.opacity, 3) for c in view.cars] == [round(0.05 / L2.CAR_FADE_IN_S, 3)]
+  moved = base_state(speed_kph=60.0, radar_points=(track("T7", 31.0, 3.5, 70.0),))
+  view = sm.update(moved, 0.1)
+  assert 30.0 < view.cars[0].forward_m < 31.0
+  view = frames(sm, [moved] * 20, start=0.15)
+  assert view.cars[0].forward_m == pytest.approx(31.0, abs=0.01) and view.cars[0].opacity == 1.0
+  view = sm.update(empty, 1.2)
+  assert view.cars and view.cars[0].forward_m == pytest.approx(31.0, abs=0.01) and view.cars[0].opacity < 1.0
+  assert frames(sm, [empty] * 10, start=1.25).cars == ()
+
+
+def test_stationary_hysteresis_stops_slow_cars_from_flickering():
+  sm = L2.Layout2Smoother()
+  slow = lambda kph: base_state(speed_kph=30.0, radar_points=(track("T1", 20.0, 0.0, kph),))  # noqa: E731
+  assert sm.update(slow(7.2), 0.0).cars == (), "2.0 m/s is not enough to appear"
+  frames(sm, [slow(20.0)] * 10, start=0.05)
+  view = frames(sm, [slow(5.4)] * 10, start=0.6)
+  assert view.cars and view.cars[0].opacity == 1.0, "1.5 m/s keeps a car that is already shown"
+  assert frames(sm, [slow(2.0)] * 20, start=1.1).cars == (), "below 1.2 m/s it fades away"
+
+
+def test_lead_is_eased_and_keeps_its_source():
+  sm = L2.Layout2Smoother()
+  lead = DetectedVehicle("L1", 23.8, 0.94, source="radarState", primary=True, absolute_speed_kph=33.6, radar_track_id=39)
+  view = sm.update(base_state(detected_vehicles=(lead,)), 0.0)
+  assert view.lead == L2.LeadView(23.8, 0.94, pytest.approx(33.6), True, 1.0)
+  view = sm.update(base_state(detected_vehicles=(replace(lead, longitudinal_m=24.8),)), 0.05)
+  assert 23.8 < view.lead.forward_m < 24.8
+
+
+def test_long_gaps_reset_instead_of_easing_from_stale_state():
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(lanes=(lane(-1.5),)), 0.0)
+  assert lane_lat(sm.update(base_state(lanes=(lane(-1.0),)), 5.0)) == [-1.0]
+
+
+def test_alert_banner_fades_in_and_out_with_its_last_text():
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(alert=None), 0.0)
+  alert = ClusterAlert("정지합니다", "전방 신호 감지됨", size=2, status=1)
+  view = sm.update(base_state(alert=alert), 0.06)
+  assert view.alert == alert and view.alert_opacity == pytest.approx(0.06 / L2.ALERT_FADE_IN_S)
+  view = frames(sm, [base_state(alert=alert)] * 5, start=0.1)
+  assert view.alert_opacity == 1.0
+  view = sm.update(base_state(alert=None), 0.4)
+  assert view.alert == alert and 0.0 < view.alert_opacity < 1.0, "the text stays while it fades out"
+  assert frames(sm, [base_state(alert=None)] * 10, start=0.45).alert is None
+
+
+def test_accel_bar_is_eased():
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(accel_mps2=0.0), 0.0)
+  assert 0.0 < sm.update(base_state(accel_mps2=2.0), 0.05).accel_mps2 < 1.0
+
+
+def test_a_very_close_lead_is_placed_just_ahead_of_the_ego_not_inside_it():
+  ego = L2.car_box(0.0, L2.EGO_DEPTH)
+  close = L2.car_box(0.3, L2.car_depth(3.7, 0.3))
+  assert close.ground_y < ego.ground_y - ego.height * 0.6, "most of the lead stays visible above the ego roof"
+  assert L2.car_depth(3.7, 3.5) == L2.scene_depth(3.7), "a car beside us keeps its own place"
+  assert L2.car_depth(30.0, 0.0) == L2.scene_depth(30.0)
+
+
+def test_font_reload_draws_queued_text_before_freeing_the_old_glyphs(monkeypatch, renderer_class):
+  import cluster_layout2_draw as D
+  calls = []
+
+  class Font:
+    def __init__(self, n):
+      self.texture = types.SimpleNamespace(id=n)
+
+  fake = types.SimpleNamespace(
+    ffi=types.SimpleNamespace(new=lambda kind, values: list(values), cast=lambda kind, buf: buf),
+    load_font_ex=lambda path, size, cps, n: (calls.append(("load", n)), Font(len(calls)))[1],
+    unload_font=lambda font: calls.append(("unload", font.texture.id)),
+    rl_draw_render_batch_active=lambda: calls.append(("flush",)),
+    set_texture_filter=lambda *a: None, TextureFilter=types.SimpleNamespace(TEXTURE_FILTER_BILINEAR=1),
+  )
+  monkeypatch.setattr(D, "rl", fake)
+  renderer = object.__new__(renderer_class)
+  renderer._text_measure_cache = {}
+  renderer._ambient_fonts = {}
+  renderer._l2_font("semibold", "자동 조향")
+  renderer._l2_font("semibold", "자동 조향")  # every glyph already there: no reload
+  assert [c[0] for c in calls] == ["load"]
+  renderer._l2_font("semibold", "즉시 핸들을 잡으세요")
+  assert [c[0] for c in calls] == ["load", "load", "flush", "unload"], "flush the batch, then free the old atlas"
