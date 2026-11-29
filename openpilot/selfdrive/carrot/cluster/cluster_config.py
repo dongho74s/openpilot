@@ -87,15 +87,17 @@ CLUSTER_SCREEN_MODE_TRIP_REPORT = 5
 CLUSTER_SCREEN_MODE_NAVI = 6
 CLUSTER_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
 # ClusterHudDisplayMode (same name and range as huni6 cluster_egpu): which external HUD layout to show. 0 off (the
-# panel stays dark, as with ignition off), 1 the current layout (default); 2-6 are kept for the new 9.2-inch layouts
-# and show layout 1 until they exist.
+# panel stays dark, as with ignition off), 1 the current layout (default), 2 the 9.2-inch speed / road scene /
+# navigation-or-vehicle card layout (cluster_layout2.py); 3-6 are kept for later layouts and show layout 1 until
+# they exist.
 CLUSTER_DISPLAY_MODE_PARAM = "ClusterHudDisplayMode"
 CLUSTER_DISPLAY_MODE_OFF = 0
 CLUSTER_DISPLAY_MODE_CURRENT = 1
+CLUSTER_DISPLAY_MODE_LAYOUT2 = 2
 CLUSTER_DISPLAY_MODE_MAX = 6
 CLUSTER_DISPLAY_MODE_DEFAULT = CLUSTER_DISPLAY_MODE_CURRENT
 # Display modes that have their own layout so far; the others fall back to CLUSTER_DISPLAY_MODE_CURRENT.
-CLUSTER_DISPLAY_LAYOUTS = frozenset({CLUSTER_DISPLAY_MODE_CURRENT})
+CLUSTER_DISPLAY_LAYOUTS = frozenset({CLUSTER_DISPLAY_MODE_CURRENT, CLUSTER_DISPLAY_MODE_LAYOUT2})
 CLUSTER_RADAR_INFO_NONE = 0
 CLUSTER_RADAR_INFO_VEHICLE_SPEED = 1
 CLUSTER_RADAR_INFO_VEHICLE_SPEED_DISTANCE = 2

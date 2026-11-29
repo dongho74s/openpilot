@@ -46,6 +46,7 @@ from cluster_config import (
     normalize_cluster_camera_view_mode,
     normalize_cluster_encoder_mode,
     normalize_cluster_display_mode,
+    cluster_display_layout,
     normalize_cluster_panel_layout,
     normalize_cluster_radar_display_mode,
     normalize_cluster_radar_info_mode,
@@ -102,6 +103,7 @@ CLOCK_VISIBILITY_PARAM_POLL_SECONDS = 1.0
 FPS_PARAM_POLL_SECONDS = 1.0
 BRIGHTNESS_PARAM_POLL_SECONDS = 0.1
 SCREEN_MODE_PARAM_POLL_SECONDS = 1.0
+DISPLAY_LAYOUT_PARAM_POLL_SECONDS = 0.5
 CAMERA_VIEW_PARAM_POLL_SECONDS = 1.0
 PANEL_LAYOUT_PARAM_POLL_SECONDS = 1.0
 RADAR_PARAM_POLL_SECONDS = 1.0
@@ -529,6 +531,24 @@ def read_cluster_display_mode(params) -> int:
         return normalize_cluster_display_mode(None)
 
 
+class ClusterDisplayLayoutParamReader:
+    """The layout ClusterHudDisplayMode draws (cluster_display_layout). CLUSTER_DISPLAY_MODE overrides it on a PC/Mac."""
+
+    def __init__(self) -> None:
+        self._params = None
+        try:
+            from openpilot.common.params import Params
+
+            self._params = Params()
+        except Exception:
+            pass
+
+    def read(self) -> int:
+        override = os.environ.get("CLUSTER_DISPLAY_MODE", "").strip()
+        mode = normalize_cluster_display_mode(override) if override else read_cluster_display_mode(self._params)
+        return cluster_display_layout(mode)
+
+
 class ClusterHudOutputGateParamReader:
     def __init__(self) -> None:
         self._params = None
@@ -883,6 +903,9 @@ def run_demo(
         f"Display preferences initial: language={active_language} units={'metric' if active_is_metric else 'imperial'}",
         flush=True,
     )
+    display_layout_param_reader = ClusterDisplayLayoutParamReader()
+    renderer.set_display_layout(display_layout_param_reader.read())
+    print(f"{CLUSTER_DISPLAY_MODE_PARAM} layout initial: {renderer.display_layout}", flush=True)
     print(f"ShowDateTime external HUD clock: {'on' if active_clock_visible else 'off'}", flush=True)
     print(f"{CLUSTER_SCREEN_MODE_PARAM} initial: {active_screen_mode}", flush=True)
     print(f"{CLUSTER_CAMERA_VIEW_MODE_PARAM} initial: {active_camera_view_mode}", flush=True)
@@ -978,6 +1001,7 @@ def run_demo(
     next_fps_param_read = start_time + FPS_PARAM_POLL_SECONDS
     next_brightness_param_read = start_time
     next_screen_mode_param_read = start_time
+    next_display_layout_param_read = start_time + DISPLAY_LAYOUT_PARAM_POLL_SECONDS
     next_camera_view_param_read = start_time
     next_panel_layout_param_read = start_time
     next_radar_param_read = start_time
@@ -1243,6 +1267,15 @@ def run_demo(
                             navi_debug=False,
                         )
                 next_screen_mode_param_read = now + SCREEN_MODE_PARAM_POLL_SECONDS
+            if now >= next_display_layout_param_read:
+                next_display_layout = display_layout_param_reader.read()
+                if next_display_layout != renderer.display_layout:
+                    print(
+                        f"{CLUSTER_DISPLAY_MODE_PARAM} layout updated: {renderer.display_layout} -> {next_display_layout}",
+                        flush=True,
+                    )
+                    renderer.set_display_layout(next_display_layout)
+                next_display_layout_param_read = now + DISPLAY_LAYOUT_PARAM_POLL_SECONDS
             if now >= next_camera_view_param_read:
                 if camera_view_param_reader is not None:
                     next_camera_view_mode = camera_view_param_reader.read()

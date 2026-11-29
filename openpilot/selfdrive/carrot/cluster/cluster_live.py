@@ -22,6 +22,7 @@ from cluster_models import (
     NaviTrafficLightInfo,
     PhoneMediaInfo,
 )
+from cluster_layout2 import route_guidance_from_carrot_man, vehicle_info_from_car_state
 from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit
 from cluster_navi_source import NaviIpcMediaSource
 from cluster_phone_media import PhoneMediaReader, PHONE_MEDIA_DEFAULT_PATHS
@@ -446,6 +447,9 @@ class OpenpilotLiveSource:
             else None
         )
         vehicle_navi_available = bool(safe_get(carrot_man, "vehicleNaviAvailable", False))
+        # Layout 2 only: the car's display readings and the next maneuver (both None when not reported).
+        vehicle_info = vehicle_info_from_car_state(car_state) if self._service_alive("carState") else None
+        route_guidance = route_guidance_from_carrot_man(carrot_man) if self._service_alive("carrotMan") else None
         if state.cruise_kph is not None and state.cruise_display_state != "off":
             # Keep this priority and the thresholds in sync with mici's SetSpeedOverride.
             longitudinal_plan = self._service_data("longitudinalPlan")
@@ -482,6 +486,8 @@ class OpenpilotLiveSource:
             cruise_override_kph=cruise_override_kph,
             cruise_override_label=cruise_override_label,
             cruise_override_color_mode=cruise_override_color_mode,
+            vehicle_info=vehicle_info,
+            route_guidance=route_guidance,
         )
 
     def _live_cluster_alert(self, current_alert: ClusterAlert | None, onroad: bool) -> ClusterAlert | None:

@@ -46,6 +46,8 @@ from cluster_config import (
     CLUSTER_RADAR_INFO_VEHICLE_SPEED,
     CLUSTER_RADAR_INFO_VEHICLE_SPEED_DISTANCE,
     CLUSTER_RADAR_SOURCE_COLOR_BY_SOURCE,
+    CLUSTER_DISPLAY_MODE_CURRENT,
+    CLUSTER_DISPLAY_MODE_LAYOUT2,
     CLUSTER_SCREEN_MODE_DEBUG,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
@@ -77,6 +79,7 @@ from cluster_config import (
     normalize_cluster_panel_layout,
     normalize_cluster_theme_mode,
 )
+from cluster_layout2_draw import Layout2DrawMixin
 from cluster_models import (
     ClusterAlert,
     ClusterUiState,
@@ -1120,12 +1123,14 @@ def format_duration_ms(value: int | None) -> str:
     return f"{minutes:02d}:{seconds:02d}"
 
 
-class ClusterUiRenderer:
+class ClusterUiRenderer(Layout2DrawMixin):
     # Class defaults also keep lightweight object.__new__ render probes on the
     # original Korean/metric presentation without running the GPU-heavy init.
     language = CLUSTER_LANGUAGE_KO
     is_metric = True
     panel_layout = CLUSTER_PANEL_LAYOUT_DRIVING_LEFT
+    # ClusterHudDisplayMode layout (cluster_display_layout): 1 the layouts below, 2 cluster_layout2_draw.py.
+    display_layout = CLUSTER_DISPLAY_MODE_CURRENT
 
     def __init__(
         self,
@@ -1283,6 +1288,20 @@ class ClusterUiRenderer:
     def set_screen_mode(self, screen_mode: int) -> None:
         self.screen_mode = normalize_cluster_screen_mode(screen_mode)
         self._invalidate_trip_report_cache()
+
+    def set_display_layout(self, display_layout: int) -> None:
+        self.display_layout = display_layout
+
+    def _layout2_active(self) -> bool:
+        # The developer screens (debug panels, plots) keep their own layout so they stay reachable.
+        return self.display_layout == CLUSTER_DISPLAY_MODE_LAYOUT2 and getattr(
+            self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT
+        ) not in (
+            CLUSTER_SCREEN_MODE_DEBUG,
+            CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
+            CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
+            CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
+        )
 
     def set_panel_layout(self, panel_layout: int) -> None:
         self.panel_layout = normalize_cluster_panel_layout(panel_layout)
@@ -1753,6 +1772,14 @@ class ClusterUiRenderer:
         if signal_lights is None:
             signal_lights = self._turn_signal_lights(state)
         profile_stage = self._profile_start()
+        if self._layout2_active():
+            self._draw_layout2(state)
+            self._profile_add("render.layout2", profile_stage)
+            profile_stage = self._profile_start()
+            # Over the road scene (x 520-1400) instead of the layout-1 driving panel.
+            self._draw_alert_overlay(getattr(state, "alert", None), panel_x=520.0, panel_w=880.0)
+            self._profile_add("render.alert", profile_stage)
+            return
         if self.screen_mode in (CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_DEBUG,
                                 CLUSTER_SCREEN_MODE_DEBUG_SYSTEM, CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
                                 CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT):
@@ -1773,6 +1800,7 @@ class ClusterUiRenderer:
         self._profile_add("render.alert", profile_stage)
 
     def _close_ambient_resources(self) -> None:
+        self._close_layout2_fonts()
         for name in ("_phone_media_art_texture", "_ambient_reference_texture",
                      "_ambient_cruise_icon_texture", "_ambient_lane_assist_icon_texture"):
             texture = getattr(self, name)
@@ -4255,7 +4283,12 @@ class ClusterUiRenderer:
             rl.rl_pop_matrix()
             self._profile_add("hud.pop_matrix", profile_stage)
 
-    def _draw_alert_overlay(self, alert: ClusterAlert | None) -> None:
+    def _draw_alert_overlay(
+        self,
+        alert: ClusterAlert | None,
+        panel_x: float | None = None,
+        panel_w: float | None = None,
+    ) -> None:
         if alert is None or alert.size <= 0 or not (alert.text1 or alert.text2):
             return
 
@@ -4264,8 +4297,8 @@ class ClusterUiRenderer:
         rl.rl_push_matrix()
         rl.rl_scalef(sx, sy, 1.0)
         try:
-            panel_x = self._driving_panel_offset_design_x()
-            panel_w = CAMERA_BACKGROUND_W
+            panel_x = self._driving_panel_offset_design_x() if panel_x is None else panel_x
+            panel_w = CAMERA_BACKGROUND_W if panel_w is None else panel_w
             panel_center_x = panel_x + panel_w * 0.5
 
             if alert.size >= CLUSTER_ALERT_SIZE_FULL:

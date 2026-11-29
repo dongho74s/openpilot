@@ -1,0 +1,275 @@
+"""HUD layout 2 (ClusterHudDisplayMode 2): geometry, which vehicles are drawn, card contents and live inputs."""
+import sys
+import types
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+CARROT_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CARROT_DIR / "cluster"))
+
+import cluster_layout2 as L2
+from cluster_models import (DetectedVehicle, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, RadarPoint,
+                            SimulatorInput, TripReportState)
+from cluster_simulator import ClusterSimulator
+
+
+def base_state(**changes):
+  return replace(ClusterSimulator().update(SimulatorInput(), 0.05), **changes)
+
+
+def track(label, forward, lateral, speed_kph):
+  return RadarPoint(label, forward, lateral, "liveTracks", absolute_speed_kph=speed_kph)
+
+
+def straight(lateral, far=95.0):
+  return tuple(ModelPathPoint(float(x), lateral) for x in range(0, int(far) + 1, 5))
+
+
+def test_projection_matches_the_design_scene():
+  x, y = L2.project(0.0, 0.0)
+  assert x == pytest.approx(960.0)
+  assert y == pytest.approx(L2.HORIZON_Y + L2.FOCAL * L2.CAMERA_HEIGHT_M / L2.Z_NEAR)
+  near, far = L2.project(1.5, 10.0), L2.project(1.5, 60.0)
+  assert near[1] > far[1] > L2.HORIZON_Y, "farther is higher on screen, never above the horizon"
+  assert near[0] > far[0] > 960.0, "a right-positive lateral is right of centre and converges with distance"
+  assert L2.side_fade(L2.SCENE_LEFT) == 0.0 == L2.side_fade(L2.SCENE_LEFT + L2.SCENE_WIDTH)
+  assert L2.side_fade(960.0) == 1.0
+
+
+def test_lead_box_lands_where_the_design_draws_it():
+  # Traverse snapshot: lead 23.8 m, yRel -0.94 (right of centre).
+  box = L2.car_box(0.94, L2.scene_depth(23.8))
+  assert (box.center_x, box.ground_y) == pytest.approx((996.6, 226.0), abs=0.1)
+  assert box.width == pytest.approx(L2.CAR_WIDTH_M * L2.FOCAL / L2.scene_depth(23.8))
+
+
+def test_scene_draws_moving_tracks_and_the_lead_once():
+  lead = DetectedVehicle("L1", 23.8, 0.94, source="radarState", primary=True, absolute_speed_kph=33.6, radar_track_id=39)
+  state = base_state(
+    speed_kph=21.7, detected_vehicles=(lead,),
+    radar_points=(
+      track("T39", 24.1, 0.95, 34.3),      # the lead's own track
+      track("T26", 15.1, 3.98, 28.9),      # same direction, right lane
+      track("T49", 49.8, -1.41, -41.3),    # oncoming
+      track("T50", 30.0, -4.0, 3.0),       # stationary (|v| < 2 m/s)
+      track("T60", 95.0, 0.0, 50.0),       # beyond the scene
+    ),
+  )
+  cars = L2.scene_cars(state)
+  assert [round(c.forward_m, 1) for c in cars] == [49.8, 23.8, 15.1], "far to near, stationary/out of range dropped"
+  assert [c.lead for c in cars] == [False, True, False]
+  assert [c.oncoming for c in cars] == [True, False, False]
+  lead_car = cars[1]
+  assert (lead_car.forward_m, lead_car.lateral_m) == (23.8, 0.94), "the lead keeps the lead's position"
+
+
+def test_vision_only_lead_is_still_drawn_and_named_as_camera():
+  lead = DetectedVehicle("L1", 40.0, 0.0, source="radarState", primary=True, absolute_speed_kph=50.0, radar_track_id=-1)
+  state = base_state(detected_vehicles=(lead,), radar_points=())
+  cars = L2.scene_cars(state)
+  assert len(cars) == 1 and cars[0].lead
+  assert not L2.lead_is_radar(lead)
+  assert L2.lead_one(base_state(detected_vehicles=(replace(lead, label="L2"),))) is None
+
+
+def test_blindspot_marks_only_close_side_cars():
+  state = base_state(speed_kph=80.0, left_blindspot=True,
+                     radar_points=(track("A", 5.0, -3.5, 82.0), track("B", 5.0, 3.5, 82.0), track("C", 20.0, -3.5, 82.0)))
+  flags = sorted((c.forward_m, c.lateral_m, c.blindspot) for c in L2.scene_cars(state))
+  assert flags == [(5.0, -3.5, True), (5.0, 3.5, False), (20.0, -3.5, False)], "left side, within 8 m only"
+
+
+def test_road_lane_and_path_geometry():
+  left, right = straight(-5.7), straight(6.4)
+  surface = L2.road_surface(left, right, ())
+  assert surface[0].forward_m == L2.ROAD_NEAR_M and surface[-1].forward_m == L2.SCENE_FAR_M
+  assert all(s.left[0] < s.right[0] for s in surface)
+  fallback = L2.road_surface((), (), ())
+  assert fallback and all(s.right[0] - s.left[0] > 0 for s in fallback), "no road edges: a band around the path"
+  dashed = L2.lane_segments(straight(-1.5), "dashed")
+  solid = L2.lane_segments(straight(-1.5), "solid")
+  assert len(dashed) == 9, "a 4 m dash every 12 m from -4.2 m to 92 m"
+  assert len(solid) == 1 and solid[0].samples[0].forward_m == L2.ROAD_NEAR_M and solid[0].samples[-1].forward_m == L2.SCENE_FAR_M
+  assert len(L2.road_edge_segments(straight(-5.7))) == 1 and L2.road_edge_segments(()) == []
+  assert L2.lane_segments((), "solid") == []
+  path = L2.path_ribbon(straight(0.0, 140.0))
+  assert path[0].forward_m == pytest.approx(0.6) and path[-1].forward_m <= L2.PATH_FAR_M
+  assert L2.path_alpha(0.6) == pytest.approx(0.55) and L2.path_alpha(L2.PATH_FAR_M) == pytest.approx(0.0)
+  assert L2.road_alpha(100.0, 100.0, 400.0) == 0.0 and L2.road_alpha(400.0, 100.0, 400.0) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("meters, metric, expected", [
+  (1013, True, ("1.0", "km")), (350, True, ("350", "m")), (996, True, ("1.0", "km")), (994, True, ("990", "m")),
+  (3218, False, ("2.0", "mi")), (100, False, ("330", "ft")),
+])
+def test_turn_distance_text(meters, metric, expected):
+  assert L2.format_turn_distance(meters, metric) == expected
+
+
+def test_turn_icons_and_labels_follow_carrot_turn_info():
+  assert [L2.turn_icon(i) for i in (1, 2, 3, 4, 5, 7, 8, 0, -1)] == \
+    ["left", "right", "left", "right", "straight", "uturn", "straight", "straight", "straight"]
+  assert [L2.turn_label(i) for i in (1, 2, 7, 8, -1)] == ["좌회전", "우회전", "유턴", "도착", "직진"]
+
+
+def test_times_round_like_the_car_and_use_the_cluster_clock_form():
+  assert L2.display_speed(60.5, True) == 61 and L2.display_speed(100.0, False) == 62
+  assert L2.remaining_minutes_text(1777) == "30분" and L2.remaining_minutes_text(3900) == "1시간 5분"
+  # 2026-11-21 09:03:51 KST plus 1777 s -> 9:33; 13:09 KST shows as 1:09 like kst_clock_text_12h.
+  assert L2.arrival_text(1777, 1795219431.9) == "9:33"
+  assert L2.kst_clock_12h(1795925391.6) == "1:09"
+
+
+def test_status_chip():
+  assert L2.status_chip(base_state(cruise_display_state="engaged", lfa_active=True)) == ("자동 조향 · 차간 유지", True)
+  assert L2.status_chip(base_state(cruise_display_state="paused", lfa_active=True)) == ("자동 조향", True)
+  assert L2.status_chip(base_state(cruise_display_state="engaged", lfa_active=False)) == ("차간 유지", True)
+  assert L2.status_chip(base_state(cruise_display_state="off", lfa_active=False)) == ("수동 운전", False)
+
+
+def test_vehicle_card_shows_only_reported_values_then_this_drive():
+  trip = TripReportState(duration_s=228.0, moving_time_s=228.3, distance_m=3425.7, average_speed_kph=54.0)
+  traverse = HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5, oil_life_percent=84.7, battery_voltage=13.6)
+  assert L2.vehicle_card_cells(traverse, trip) == [
+    ("배터리", "13.6", "V"), ("오일 수명", "85", "%"), ("연료", "35", "%"),
+    ("주행 시간", "3", "분"), ("주행 거리", "3.4", "km"), ("평균 속도", "54", "km/h"),
+  ]
+  assert L2.vehicle_card_cells(None, trip) == [("주행 시간", "3", "분"), ("주행 거리", "3.4", "km"), ("평균 속도", "54", "km/h")]
+  assert L2.vehicle_card_cells(None, TripReportState()) == [("주행 시간", "0", "분")]
+  full = HudVehicleInfo(coolant_temp_c=94.0, battery_voltage=12.0, oil_life_percent=91.0, engine_rpm=1412.0, fuel_percent=50.0)
+  assert len(L2.vehicle_card_cells(full, trip)) == 6
+  assert L2.vehicle_card_cells(full, trip)[3] == ("엔진 회전", "1,412", "rpm")
+
+
+def test_accel_bar_and_gear():
+  assert L2.accel_bar(0.97) == pytest.approx((0.0, 95.06))
+  assert L2.accel_bar(-5.0) == pytest.approx((-196.0, 196.0))
+  assert L2.accel_bar(float("nan")) == (0.0, 0.0)
+  assert [L2.gear_letter(g) for g in ("drive", "D", " p ", None, "S")] == ["D", "D", "P", "", "S"]
+
+
+def ns(**fields):
+  return types.SimpleNamespace(**fields)
+
+
+def test_vehicle_info_from_car_state_uses_only_valid_groups():
+  car_state = ns(outsideAirTemp=ns(valid=True, celsius=4.5),
+                 vehicleCare=ns(fuelLevelValid=True, fuelLevel=0.345, engineValid=True, oilLifePercent=84.7,
+                                batteryValid=False, batteryVoltage=99.0),
+                 fuelGauge=0.0, engineRpm=0.0)
+  info = L2.vehicle_info_from_car_state(car_state)
+  assert info == HudVehicleInfo(outside_temp_c=4.5, fuel_percent=pytest.approx(34.5), oil_life_percent=84.7)
+  malibu = ns(outsideAirTemp=ns(valid=False, celsius=0.0),
+              vehicleCare=ns(fuelLevelValid=False, fuelLevel=0.0, engineValid=False, oilLifePercent=0.0,
+                             batteryValid=False, batteryVoltage=0.0), fuelGauge=0.0, engineRpm=0.0)
+  assert L2.vehicle_info_from_car_state(malibu) is None, "nothing reported, no card values"
+  assert L2.vehicle_info_from_car_state(replace_ns(malibu, fuelGauge=0.5, engineRpm=1400.0)) == \
+    HudVehicleInfo(fuel_percent=50.0, engine_rpm=1400.0)
+  assert L2.vehicle_info_from_car_state(None) is None
+
+
+def replace_ns(obj, **fields):
+  return types.SimpleNamespace(**{**vars(obj), **fields})
+
+
+def test_route_guidance_only_while_a_route_runs():
+  navdy = ns(externalNavigationActive=True, activeCarrot=2, xDistToTurn=1013, xTurnInfo=1, szTBTMainText=" 국제여객터미널 ",
+             nGoPosDist=19921, nGoPosTime=1777, externalNavigationSource="navdy")
+  assert L2.route_guidance_from_carrot_man(navdy) == HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy")
+  assert L2.route_guidance_from_carrot_man(replace_ns(navdy, externalNavigationActive=False, activeCarrot=0)) is None
+  assert L2.route_guidance_from_carrot_man(replace_ns(navdy, xDistToTurn=-3378)) is None
+  assert L2.route_guidance_from_carrot_man(None) is None
+  assert L2.guidance_visible(HudRouteGuidance(1, 1)) and not L2.guidance_visible(None)
+
+
+def test_fixed_glyphs_cover_every_fixed_label():
+  needed = {ord(ch) for text in ("자동 조향 · 차간 유지", "남은 시간", "현재 제한속도", "평균 속도", "°C", *L2.TURN_LABELS.values())
+            for ch in text if ord(ch) >= 0x80}
+  assert needed <= L2.fixed_codepoints()
+
+
+# --- renderer wiring ---------------------------------------------------------------------------------------------
+import os
+
+from cluster_config import (CLUSTER_SCREEN_MODE_DEBUG, CLUSTER_SCREEN_MODE_DEFAULT,
+                            CLUSTER_SCREEN_MODE_FULLSCREEN_3D)
+
+
+@pytest.fixture
+def renderer_class():
+  pytest.importorskip("pyray")
+  try:
+    from cluster_renderer import ClusterUiRenderer
+  except Exception as exc:  # the renderer needs openpilot's transformations and native helpers
+    pytest.skip(f"renderer import unavailable: {exc}")
+  return ClusterUiRenderer
+
+
+@pytest.mark.parametrize("screen_mode, expect_layout2", [
+  (CLUSTER_SCREEN_MODE_DEFAULT, True), (CLUSTER_SCREEN_MODE_FULLSCREEN_3D, True), (CLUSTER_SCREEN_MODE_DEBUG, False),
+])
+def test_render_uses_layout2_except_on_debug_screens(renderer_class, screen_mode, expect_layout2):
+  renderer = object.__new__(renderer_class)
+  renderer.screen_mode = screen_mode
+  renderer.set_display_layout(2)
+  calls = []
+  renderer._turn_signal_lights = lambda state: (False, False)
+  renderer._profile_start = lambda: 0.0
+  renderer._profile_add = lambda *args: None
+  renderer._draw_layout2 = lambda state: calls.append("layout2")
+  renderer._draw_alert_overlay = lambda alert, **kw: calls.append(("alert", kw.get("panel_x")))
+  renderer._clear_ambient_dashboard = lambda: calls.append("ambient")
+  renderer._draw_ambient_dashboard = lambda state: calls.append("ambient")
+  renderer._render_world = lambda state, lights: calls.append("world")
+  renderer._draw_hud = lambda state, lights: calls.append("hud")
+  renderer.render(base_state())
+  if expect_layout2:
+    assert calls == ["layout2", ("alert", 520.0)], "alerts sit over the layout-2 road scene"
+  else:
+    assert "layout2" not in calls
+  renderer.set_display_layout(1)
+  calls.clear()
+  renderer.render(base_state())
+  assert "layout2" not in calls
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+def test_layout2_draws_every_section_in_both_themes(renderer_class):
+  """Real raylib frames (Mac/Linux desktop): no section fails, and the speed, lead, road and card show up."""
+  from PIL import Image
+  import io
+  lead = DetectedVehicle("L1", 23.8, 0.94, source="radarState", primary=True, absolute_speed_kph=33.6, radar_track_id=39)
+  navi = base_state(
+    speed_kph=21.7, display_speed_kph=21.7, cruise_kph=47, cruise_display_state="engaged", lfa_active=True, cruise_gap=2,
+    speed_limit_kph=40, gear_text="D", detected_vehicles=(lead,), radar_points=(track("T39", 24.1, 0.95, 34.3),),
+    left_road_edge_points=straight(-5.7), right_road_edge_points=straight(6.4), model_path=straight(0.0, 140.0),
+    vehicle_info=HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5), center_clock_text="9:03",
+    route_guidance=HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy"), alert=None,
+  )
+  card = replace(navi, route_guidance=None, trip_report=TripReportState(duration_s=228.0))
+  renderer = renderer_class()
+  renderer.set_display_layout(2)
+  try:
+    renderer.open(hidden=True)
+    for theme in ("dark", "light"):
+      renderer.set_theme_mode(theme)
+      for state in (navi, card):
+        renderer.render_to_png_bytes(state)
+        image = Image.open(io.BytesIO(renderer.render_to_png_bytes(state))).convert("RGB")
+        assert renderer._ambient_step_errors_logged == set()
+        bg = image.getpixel((10, 10))
+
+        def ink(box, image=image, bg=bg):
+          x0, y0, x1, y1 = box
+          return sum(1 for y in range(y0, y1, 2) for x in range(x0, x1, 2)
+                     if sum(abs(a - b) for a, b in zip(image.getpixel((x, y)), bg, strict=True)) > 120)
+        assert ink((180, 120, 390, 270)) > 300, "speed digits"
+        assert ink((1462, 112, 1850, 300)) > 300, "card contents"
+        box = L2.car_box(0.94, L2.scene_depth(23.8))
+        r, g, b = image.getpixel((int(box.center_x), int(box.ground_y - box.height * 0.3)))
+        assert b > r + 60, "the lead is drawn blue (filled triangles survive back-face culling)"
+        assert image.getpixel((960, 470)) != bg, "road surface reaches the bottom"
+  finally:
+    renderer.close()
