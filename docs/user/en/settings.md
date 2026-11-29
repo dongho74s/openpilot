@@ -47,9 +47,9 @@ With **Settings → Device → Remote access** on, this device's Carrot Web open
 
 1. Open Carrot Web on the same network as the device (Wi-Fi or Tailscale) and set a remote password (8+ characters) under **Settings → Device → Remote access**. The password can only be set or changed on the same network, and changing it ends every remote login.
 2. Press **Turn on remote access**. The first time, the device gets its own address from the registration server and downloads the connector (cloudflared, about 38 MB); on LTE alone this is slow, so turn it on over Wi-Fi.
-3. Open the address shown; it asks for the remote password. Five wrong tries lock that client out for 5 minutes.
+3. Open the address shown; it asks for the remote password. Five wrong tries lock that client out for 5 minutes. Turning remote access off, changing the password or "Log out all remote sessions" closes every remote page, and turning it on again needs a fresh login.
 
-A remote page can view settings, the live view (road camera) and the dashcam list and videos. Changing settings and watching videos or thumbnails work only while the car is off. Terminals, tools, updates and branches, reboot and power off, SSH keys, settings restore and backup download, profiles, change history, Mapbox keys, raw drive logs (rlog/qlog) and replay, and RC remote control are blocked remotely because they are risky or can carry secrets; use them on the same network.
+A remote page can view settings and the dashcam list and videos. The live camera video does not play remotely (only on the same network). Changing settings and watching videos or thumbnails work only while the car is off. Terminals, tools, updates and branches, reboot and power off, SSH keys, settings restore and backup download, profiles, change history, Mapbox keys, raw drive logs (rlog/qlog) and replay, and RC remote control are blocked remotely because they are risky or can carry secrets; use them on the same network.
 
 - While remote access is on, the device keeps the connector running. Turning it off stops it at once; the address stays registered, so turning it on again reuses it.
 - Remote pages still travel over the device's own internet (LTE and so on), so a slow device link means a slow page. Images and scripts are served by Cloudflare after the first load.

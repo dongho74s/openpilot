@@ -112,8 +112,10 @@ def test_enable_needs_password_then_registers_downloads_and_flags(tmp_path, pinn
 
   assert (tmp_path / "cloudflared.sha256").read_text() == rt.CLOUDFLARED_ARM64_SHA256
 
+  token = store.create_session()
   rt.disable(store)
   assert not store.enabled()
+  assert not store.session_valid(token), "turning off ends remote sessions"
   rt.enable(store, DONGLE, opener=opener, machine="aarch64", should_enable=lambda: False)
   assert not store.enabled(), "turned off while enabling stays off"
 

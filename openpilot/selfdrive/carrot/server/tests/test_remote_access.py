@@ -143,3 +143,44 @@ def test_limiter_success_clears_client_failures():
   lim.success("a")
   lim.failure("a")
   assert lim.retry_after("a") == 0
+
+
+def test_old_sessions_file_put_back_does_not_revive_sessions(tmp_path):
+  store = RemoteStore(str(tmp_path))
+  store.set_password("first password")
+  token = store.create_session()
+  saved = (tmp_path / "sessions.json").read_bytes()
+  store.set_password("second password")
+  (tmp_path / "sessions.json").write_bytes(saved)
+  assert not store.session_valid(token)
+
+
+def test_session_issue_refused_after_generation_moves(tmp_path):
+  store = RemoteStore(str(tmp_path))
+  store.set_password("first password")
+  gen = store.auth_generation()
+  store.revoke_all_sessions()
+  assert store.create_session(gen) is None
+  assert store.session_count() == 0
+  assert store.create_session(store.auth_generation()) is not None
+
+
+def test_disable_ends_sessions_and_enable_if_respects_the_lock(tmp_path):
+  store = RemoteStore(str(tmp_path))
+  store.set_password("first password")
+  token = store.create_session()
+  store.set_enabled(True)
+  bumped = []
+  store.disable(before=lambda: bumped.append(1))
+  assert bumped == [1] and not store.enabled() and not store.session_valid(token)
+  assert store.enable_if(lambda: False) is False and not store.enabled()
+  assert store.enable_if(lambda: True) is True and store.enabled()
+
+
+def test_unreadable_generation_fails_closed(tmp_path):
+  store = RemoteStore(str(tmp_path))
+  store.set_password("first password")
+  token = store.create_session()
+  (tmp_path / "auth_gen").write_text("garbage")
+  assert not store.session_valid(token)
+  assert store.create_session() is None

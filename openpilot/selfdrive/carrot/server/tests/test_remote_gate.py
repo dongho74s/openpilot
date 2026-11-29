@@ -21,14 +21,19 @@ CATALOG = frozenset({"LatSmoothSec", "Rc2RemoteControl", "CustomSteerRatio"})
 class FakeParams:
   def __init__(self):
     self.onroad = False
+    self.state_missing = False
     self.dongle = DONGLE
 
-  def get_bool(self, key):
-    assert key == "IsOnroad"
-    return self.onroad
-
   def get(self, key):
-    return self.dongle.encode() if key == "DongleId" else None
+    if key == "DongleId":
+      return self.dongle.encode()
+    if self.state_missing and key in ("IsOnroad", "IsOffroad"):
+      return None
+    if key == "IsOnroad":
+      return b"1" if self.onroad else b"0"
+    if key == "IsOffroad":
+      return b"0" if self.onroad else b"1"
+    return None
 
 
 async def ok(request):
@@ -47,6 +52,20 @@ async def ws_handler(request):
   async for _ in ws:
     pass
   return ws
+
+
+class SlowSendResponse(web.StreamResponse):
+  """Like FileResponse: the handler returns it unsent and the body goes out inside prepare()."""
+  async def prepare(self, request):
+    writer = await super().prepare(request)
+    for _ in range(100):
+      await self.write(b"y" * 10)
+      await asyncio.sleep(0.05)
+    return writer
+
+
+async def file_like(request):
+  return SlowSendResponse(headers={"Cache-Control": "public, max-age=99"})
 
 
 async def slow_stream(request):
@@ -88,6 +107,7 @@ def build_app(tmp_path, store):
   app.router.add_post("/api/ssh_keys", ok)
   app.router.add_get("/download/params_backup.json", ok)
   app.router.add_get("/api/dashcam/video/{segment}", slow_stream)
+  app.router.add_get("/api/screenrecord/video/{file_id}", file_like)
   app.router.add_get("/api/dashcam/download/{segment}/{kind}", ok)
   app.router.add_get("/api/param_fingerprint", ok)
   app.router.add_post("/api/setting_profiles/apply", ok)
@@ -260,10 +280,10 @@ def test_session_allows_only_listed_routes(tmp_path, monkeypatch):
                            ("POST", "/api/setting_profiles/apply"), ("GET", "/api/nope")):
         r = await c.request(method, path, headers=rh({"Origin": ORIGIN}, cookie=token))
         assert r.status == 403, (method, path, r.status)
-      for path in ("/ws/terminal", "/ws/raw/carState", "/ws/camera/driver"):
+      for path in ("/ws/terminal", "/ws/raw/carState", "/ws/camera/driver", "/ws/camera/road"):
         with pytest.raises(WSServerHandshakeError):
           await c.ws_connect(path, headers=rh({"Origin": ORIGIN}, cookie=token))
-      ws = await c.ws_connect("/ws/camera/road", headers=rh({"Origin": ORIGIN}, cookie=token))
+      ws = await c.ws_connect("/ws/compact_state", headers=rh({"Origin": ORIGIN}, cookie=token))
       assert (await ws.receive_str()) == "hello"
       await ws.close()
       with pytest.raises(WSServerHandshakeError):
@@ -304,6 +324,9 @@ def test_param_writes_need_origin_offroad_and_catalog_name(tmp_path, monkeypatch
       app["params"].onroad = True
       assert (await post("LatSmoothSec")).status == 409
       assert (await c.get("/api/dashcam/video/x--0", headers=rh(cookie=token))).status == 409
+      app["params"].onroad = False
+      app["params"].state_missing = True
+      assert (await post("LatSmoothSec")).status == 409, "unknown car state counts as driving"
   run(body())
 
 
@@ -443,3 +466,96 @@ def test_remote_answers_are_trimmed(tmp_path, monkeypatch):
       data = await (await c.get("/api/settings/snapshot")).json()
       assert data["device_network"] == {"ip": "192.168.0.25"}, "local answers are not trimmed"
   run(body())
+
+
+def test_file_like_send_is_cancelled_when_access_ends(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, store, _):
+      for revoke in (store.revoke_all_sessions, lambda: store.set_password("new password 9")):
+        token, _ = await session_cookie(c)
+        r = await c.get("/api/screenrecord/video/a", headers=rh(cookie=token))
+        assert r.status == 200 and r.headers["Cache-Control"] == "no-store, private"
+        await r.content.read(10)
+        revoke()
+        with pytest.raises(aiohttp.ClientError):
+          await asyncio.wait_for(r.content.read(), timeout=3)
+  run(body())
+
+
+def test_turning_off_ends_sessions_for_good(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, store, _):
+      token, _ = await session_cookie(c)
+      store.disable()
+      store.set_enabled(True)
+      assert (await c.get("/api/settings", headers=rh(cookie=token))).status == 401
+  run(body())
+
+
+def test_login_checked_before_a_revoke_gets_no_session(tmp_path, monkeypatch):
+  import threading
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, store, _):
+      started, release = threading.Event(), threading.Event()
+      real_verify = store.verify_password
+
+      def paused_verify(pw):
+        ok = real_verify(pw)
+        started.set()
+        release.wait(5)
+        return ok
+      monkeypatch.setattr(store, "verify_password", paused_verify)
+      pending = asyncio.ensure_future(login(c))
+      await asyncio.to_thread(started.wait, 5)
+      store.revoke_all_sessions()
+      release.set()
+      r = await pending
+      assert r.status == 409
+      assert "Set-Cookie" not in r.headers
+      assert store.session_count() == 0
+  run(body())
+
+
+def test_login_body_split_into_pieces_still_works(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      async def pieces():
+        data = json.dumps({"password": PASSWORD}).encode()
+        for i in range(0, len(data), 5):
+          yield data[i:i + 5]
+          await asyncio.sleep(0.05)
+      r = await c.post("/remote/api/login", data=pieces(),
+                       headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}))
+      assert r.status == 200
+
+      async def slow_forever():
+        yield b'{"password":'
+        await asyncio.sleep(1.5)
+      monkeypatch.setattr(remote_gate, "_read_limited", _fast_timeout(remote_gate._read_limited))
+      r = await c.post("/remote/api/login", data=slow_forever(),
+                       headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}))
+      assert r.status == 413
+  run(body())
+
+
+def _fast_timeout(fn):
+  async def wrapped(request, limit, timeout_s=5.0):
+    return await fn(request, limit, timeout_s=0.3)
+  return wrapped
+
+
+def test_index_bootstrap_is_trimmed_for_remote(monkeypatch):
+  try:
+    from openpilot.selfdrive.carrot.server.features import static
+  except ModuleNotFoundError as exc:
+    pytest.skip(f"features.static needs device modules here: {exc}")
+  monkeypatch.setattr(static, "read_web_settings", lambda: {"theme": "dark", "web_upload_url": "https://u:p@up",
+                                                            "kmap_url": "https://k/tok", "support_ttl_seconds": 9})
+  try:
+    remote = static._build_bootstrap_payload(remote=True)
+    local = static._build_bootstrap_payload(remote=False)
+  except Exception as exc:
+    pytest.skip(f"bootstrap needs device modules here: {exc}")
+  assert remote["webSettings"] == {"theme": "dark"}
+  assert "u:p@" not in json.dumps(remote)
+  assert local["webSettings"]["web_upload_url"] == "https://u:p@up"

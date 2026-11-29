@@ -160,13 +160,13 @@ def enable(store: RemoteStore, dongle_id: str, opener=urllib.request.urlopen, ma
   except RemoteError as exc:
     store.update_state(error=exc.code)
     raise
-  if should_enable():
-    store.set_enabled(True)
+  store.enable_if(should_enable)
   return status(store, dongle_id)
 
 
-def disable(store: RemoteStore) -> None:
-  store.set_enabled(False)
+def disable(store: RemoteStore, before=None) -> None:
+  """Off, and every remote session ends with it (turning it on again needs a new login)."""
+  store.disable(before=before)
 
 
 def status(store: RemoteStore, dongle_id: str | None) -> dict:

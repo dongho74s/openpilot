@@ -113,11 +113,11 @@ class RemoteStore:
     digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P,
                             dklen=_SCRYPT_DKLEN, maxmem=64 * 1024 * 1024)
     with self._lock:
+      self.revoke_all_sessions()  # first: a crash after this leaves every old session invalid
       self._write_json("password.json", {
         "alg": "scrypt", "n": _SCRYPT_N, "r": _SCRYPT_R, "p": _SCRYPT_P,
         "salt": salt.hex(), "hash": digest.hex(), "set_at": int(self._clock()),
       })
-      self.revoke_all_sessions()
 
   def verify_password(self, password: str) -> bool:
     rec = self._read_json("password.json", None)
@@ -135,19 +135,41 @@ class RemoteStore:
     return hmac.compare_digest(digest, expected)
 
   # ----- sessions -----
+  # Every password change, "log out all" and turning remote off bumps the auth generation. Sessions are stored
+  # with the generation they were issued under and count only while it is current, so an old sessions.json put
+  # back, or a login whose password check started before the change, cannot yield a valid session.
+  def auth_generation(self) -> int:
+    raw = self._read("auth_gen")
+    try:
+      return int(raw.decode("ascii").strip()) if raw else 0
+    except (ValueError, UnicodeDecodeError):
+      return -1  # unreadable: matches no session
+
   def _sessions(self) -> dict[str, float]:
     data = self._read_json("sessions.json", {})
+    if not isinstance(data, dict) or data.get("gen") != self.auth_generation() or self.auth_generation() < 0:
+      return {}
+    entries = data.get("sessions")
     now = self._clock()
-    return {k: float(v) for k, v in data.items() if isinstance(v, (int, float)) and v > now} if isinstance(data, dict) else {}
+    if not isinstance(entries, dict):
+      return {}
+    return {k: float(v) for k, v in entries.items() if isinstance(v, (int, float)) and v > now}
 
-  def create_session(self) -> str:
+  def _write_sessions(self, sessions: dict[str, float]) -> None:
+    self._write_json("sessions.json", {"gen": self.auth_generation(), "sessions": sessions})
+
+  def create_session(self, generation: int | None = None) -> str | None:
+    """Issue a session, unless the auth generation moved since `generation` was read (then None)."""
     token = secrets.token_urlsafe(32)
     with self._lock:
+      current = self.auth_generation()
+      if current < 0 or (generation is not None and generation != current):
+        return None
       sessions = self._sessions()
       sessions[_sha256(token)] = self._clock() + SESSION_TTL_S
       if len(sessions) > MAX_SESSIONS:
         sessions = dict(sorted(sessions.items(), key=lambda kv: kv[1])[-MAX_SESSIONS:])
-      self._write_json("sessions.json", sessions)
+      self._write_sessions(sessions)
     return token
 
   def session_valid(self, token: str | None) -> bool:
@@ -164,11 +186,12 @@ class RemoteStore:
     with self._lock:
       sessions = self._sessions()
       if sessions.pop(_sha256(token), None) is not None:
-        self._write_json("sessions.json", sessions)
+        self._write_sessions(sessions)
 
   def revoke_all_sessions(self) -> None:
     with self._lock:
-      self._write_json("sessions.json", {})
+      self._write("auth_gen", str(max(self.auth_generation(), 0) + 1).encode("ascii"))
+      self._write_sessions({})
 
   def session_count(self) -> int:
     with self._lock:
@@ -201,10 +224,27 @@ class RemoteStore:
     return os.path.exists(self._path("enabled"))
 
   def set_enabled(self, on: bool) -> None:
-    if on:
+    with self._lock:
+      if on:
+        self._write("enabled", b"1")
+      else:
+        self._remove("enabled")
+
+  def enable_if(self, still_wanted) -> bool:
+    """Turn on only if still wanted, checked and written under the same lock that turning off takes."""
+    with self._lock:
+      if not still_wanted():
+        return False
       self._write("enabled", b"1")
-    else:
+      return True
+
+  def disable(self, before=None) -> None:
+    """Turn off and end every remote session; `before` runs under the lock first (e.g. bump an enable generation)."""
+    with self._lock:
+      if before is not None:
+        before()
       self._remove("enabled")
+      self.revoke_all_sessions()
 
   def state(self) -> dict:
     data = self._read_json("state.json", {})

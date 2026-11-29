@@ -62,14 +62,28 @@ binary_verified() {
   [ "$have" = "$want" ]
 }
 
+rotate_log() {
+  if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)" -gt "$LOG_MAX_BYTES" ]; then
+    tail -c 262144 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv -f "$LOG_FILE.tmp" "$LOG_FILE"
+  fi
+}
+
+# The connector writes into a pipe read here, and every line reopens the log, so rotation always holds (a child
+# writing straight into the file would keep filling the unlinked old inode after a rotation).
+bounded_log() {
+  local line
+  while IFS= read -r line; do
+    rotate_log
+    printf '%s\n' "$line" >> "$LOG_FILE"
+  done
+}
+
 token_mtime() {
   stat -c %Y "$REMOTE_DIR/tunnel_token" 2>/dev/null || stat -f %m "$REMOTE_DIR/tunnel_token" 2>/dev/null || echo ""
 }
 
 while true; do
-  if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)" -gt "$LOG_MAX_BYTES" ]; then
-    tail -c 262144 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv -f "$LOG_FILE.tmp" "$LOG_FILE"
-  fi
+  rotate_log
 
   if [ -f "$REMOTE_DIR/enabled" ] && [ -s "$REMOTE_DIR/tunnel_token" ] && [ -s "$REMOTE_DIR/config.yml" ] && [ -x "$BIN" ]; then
     mtime="$(token_mtime)"
@@ -94,7 +108,7 @@ while true; do
       fi
       child_token_mtime="$mtime"
       TUNNEL_TOKEN="$(cat "$REMOTE_DIR/tunnel_token")" nice -n 10 "$BIN" tunnel --no-autoupdate --loglevel warn \
-        --config "$REMOTE_DIR/config.yml" run >> "$LOG_FILE" 2>&1 < /dev/null &
+        --config "$REMOTE_DIR/config.yml" run > >(bounded_log) 2>&1 < /dev/null &
       child=$!
       started_at=$(date +%s)
       echo "[carrot_remote] connector started pid ${child}" >> "$LOG_FILE"

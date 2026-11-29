@@ -11,13 +11,13 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import re
 import time
 
 from aiohttp import web
 from aiohttp.web_urldispatcher import StaticResource
 
 from .services import remote_tunnel
+from .services.remote_filters import REMOTE_EXTRA_READ_PARAMS, filter_settings_snapshot, filter_web_settings_answer
 from .services.remote_access import (PASSWORD_MAX_LEN, REMOTE_PORT, SESSION_COOKIE, SESSION_TTL_S, LoginLimiter,
                                      RemoteStore)
 
@@ -57,51 +57,18 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/screenrecord/video/{file_id}"): READ,
   ("GET", "/api/screenrecord/download/{file_id}"): READ,
   ("GET", "/ws/compact_state"): WRITE,
-  ("GET", "/ws/camera/{camera}"): WRITE,
   ("POST", "/remote/api/logout"): WRITE,
 }
 # Route parameters that are further limited remotely.
-REMOTE_ROUTE_PARAMS: dict[str, dict[str, frozenset[str]]] = {
-  "/ws/camera/{camera}": {"camera": frozenset({"road"})},
-}
+REMOTE_ROUTE_PARAMS: dict[str, dict[str, frozenset[str]]] = {}
 
-# JSON answers that carry more than a remote page needs are trimmed on the way out.
-_WEB_SETTINGS_PRIVATE = re.compile(r"url|support_|upload|auto_update", re.IGNORECASE)
-
-
-def _filter_settings_snapshot(payload: dict) -> dict:
-  payload = dict(payload)
-  payload["device_network"] = {}
-  payload["device_ssh"] = {}
-  payload["profiles"] = []
-  values = payload.get("device_values")
-  if isinstance(values, dict):
-    payload["device_values"] = {k: v for k, v in values.items() if k in REMOTE_EXTRA_READ_PARAMS}
-  return payload
-
-
-def _filter_web_settings(payload: dict) -> dict:
-  payload = dict(payload)
-  settings = payload.get("settings")
-  if isinstance(settings, dict):
-    payload["settings"] = {k: v for k, v in settings.items() if not _WEB_SETTINGS_PRIVATE.search(k)}
-  return payload
-
-
+# JSON answers that carry more than a remote page needs are trimmed on the way out (the index page bootstrap
+# uses the same filter in features/static.py).
 REMOTE_RESPONSE_FILTERS = {
-  "/api/settings/snapshot": _filter_settings_snapshot,
-  "/api/web_settings": _filter_web_settings,
+  "/api/settings/snapshot": filter_settings_snapshot,
+  "/api/web_settings": filter_web_settings_answer,
 }
 
-# Params a remote session may read besides catalog settings: what the device page shows. No secrets, no serial.
-REMOTE_EXTRA_READ_PARAMS = frozenset({
-  "DeviceType", "DongleId", "LanguageSetting", "SoftwareMenu", "IsMetric", "IsOnroad", "IsOffroad",
-  "UpdateAvailable", "UpdateFailedCount", "UpdaterAvailableBranches", "UpdaterCurrentDescription",
-  "UpdaterFetchAvailable", "UpdaterNewDescription", "UpdaterState", "UpdaterTargetBranch", "LastUpdateTime",
-  "GitBranch", "ExperimentalMode", "ExperimentalModeConfirmed", "OpenpilotEnabledToggle", "IsLdwEnabled",
-  "DisengageOnAccelerator", "AlwaysOnDM", "RecordFront", "RecordAudio", "AlphaLongitudinalEnabled",
-  "LongitudinalManeuverMode", "JoystickDebugMode", "AdbEnabled", "SshEnabled", "CarrotVisionEnabled", "ClusterHud",
-})
 # Catalog settings a remote session may still not write: they start control paths.
 REMOTE_DENY_WRITE_PARAMS = frozenset({"Rc2RemoteControl", "JoystickDebugMode", "LongitudinalManeuverMode"})
 
@@ -183,12 +150,21 @@ def _wants_html(request: web.Request) -> bool:
   return request.method in ("GET", "HEAD") and "text/html" in request.headers.get("Accept", "")
 
 
+def _raw_param(params, key: str) -> str | None:
+  value = params.get(key)
+  if isinstance(value, bytes):
+    value = value.decode("utf-8", "ignore")
+  return value.strip() if isinstance(value, str) else None
+
+
 def _is_onroad(request: web.Request) -> bool:
+  """Offroad only when hardwared says so explicitly (IsOffroad=1, IsOnroad not 1); anything missing or odd is
+  treated as driving."""
   params = request.app.get("params")
   if params is None:
-    return True  # unknown: treat as driving
+    return True
   try:
-    return bool(params.get_bool("IsOnroad"))
+    return not (_raw_param(params, "IsOffroad") == "1" and _raw_param(params, "IsOnroad") in ("0", None))
   except Exception:
     return True
 
@@ -249,14 +225,29 @@ def _immutable_ok(request: web.Request) -> bool:
     return False
 
 
-async def _run_revocable(request: web.Request, handler, store: RemoteStore, token: str | None):
-  """Run a remote handler, cancelling it when remote access is turned off or the session ends meanwhile."""
+def _still_allowed(store: RemoteStore, token: str | None) -> bool:
+  return store.enabled() and store.session_valid(token)
+
+
+async def _close_when_revoked(request: web.Request, store: RemoteStore, token: str | None) -> None:
+  while True:
+    await asyncio.sleep(REVOKE_CHECK_S)
+    if not _still_allowed(store, token):
+      if request.transport is not None:
+        request.transport.close()
+      return
+
+
+async def _run_revocable(request: web.Request, handler, store: RemoteStore, token: str | None, send: bool):
+  """Run a remote handler, cancelling it when remote access is turned off or the session ends meanwhile. When
+  `send`, the answer's own sending is watched too: aiohttp sends a FileResponse only at prepare(), after this
+  middleware returned, so prepare() is wrapped to close the connection once access ends."""
   task = asyncio.ensure_future(handler(request))
   while True:
     done, _ = await asyncio.wait({task}, timeout=REVOKE_CHECK_S)
     if done:
-      return task.result()
-    if not (store.enabled() and store.session_valid(token)):
+      break
+    if not _still_allowed(store, token):
       task.cancel()
       try:
         await task
@@ -265,6 +256,22 @@ async def _run_revocable(request: web.Request, handler, store: RemoteStore, toke
       if request.transport is not None:
         request.transport.close()
       return _deny(401, "session_ended")
+  resp = task.result()
+  if send and isinstance(resp, web.StreamResponse) and not resp.prepared:
+    original_prepare = resp.prepare
+
+    async def watched_prepare(req):
+      if not _still_allowed(store, token):
+        if req.transport is not None:
+          req.transport.close()
+        raise ConnectionResetError("remote access ended")
+      watcher = asyncio.ensure_future(_close_when_revoked(req, store, token))
+      try:
+        return await original_prepare(req)
+      finally:
+        watcher.cancel()
+    resp.prepare = watched_prepare
+  return resp
 
 
 @web.middleware
@@ -317,8 +324,9 @@ async def remote_gate_mw(request: web.Request, handler):
   error = await _route_params_allowed(request, canonical)
   if error:
     return _deny(403 if error != "bad_request" else 400, error)
-  resp = await _run_revocable(request, handler, store, token)
   trim = REMOTE_RESPONSE_FILTERS.get(canonical)
+  # Logout ends its own session, so its answer is the one send that must not be cut off.
+  resp = await _run_revocable(request, handler, store, token, send=trim is None and canonical != "/remote/api/logout")
   if trim is not None and isinstance(resp, web.Response) and not resp.prepared:
     try:
       payload = json.loads(resp.body) if resp.body else None
@@ -381,14 +389,26 @@ async def handle_login_page(request: web.Request) -> web.Response:
   return web.Response(text=LOGIN_PAGE, content_type="text/html")
 
 
-async def _read_limited(request: web.Request, limit: int) -> bytes | None:
+async def _read_limited(request: web.Request, limit: int, timeout_s: float = 5.0) -> bytes | None:
+  """The whole body up to `limit` bytes within `timeout_s`, however it is split; None when larger or late."""
   if (request.content_length or 0) > limit:
     return None
+  buf = bytearray()
+
+  async def read_all() -> bool:
+    while True:
+      chunk = await request.content.read(4096)
+      if not chunk:
+        return True
+      buf.extend(chunk)
+      if len(buf) > limit:
+        return False
+
   try:
-    data = await asyncio.wait_for(request.content.read(limit + 1), timeout=5.0)
+    complete = await asyncio.wait_for(read_all(), timeout=timeout_s)
   except (TimeoutError, OSError):
     return None
-  return data if len(data) <= limit else None
+  return bytes(buf) if complete else None
 
 
 async def handle_login(request: web.Request) -> web.Response:
@@ -415,6 +435,7 @@ async def handle_login(request: web.Request) -> web.Response:
     return _deny(401, "wrong_password")
   if rt["login_waiters"] >= LOGIN_WAITERS_MAX:
     return _deny(429, "busy", retry_after=5)
+  generation = store.auth_generation()
   rt["login_waiters"] += 1
   try:
     async with rt["login_slot"]:
@@ -428,7 +449,9 @@ async def handle_login(request: web.Request) -> web.Response:
     limiter.failure(client)
     return _deny(401, "wrong_password")
   limiter.success(client)
-  token = store.create_session()
+  token = store.create_session(generation)
+  if token is None:  # password changed, logged out all or turned off while this login was being checked
+    return _deny(409, "auth_changed")
   resp = web.json_response({"ok": True})
   resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL_S, path="/", secure=True, httponly=True, samesite="Strict")
   return resp
@@ -532,8 +555,10 @@ async def api_remote_disable(request: web.Request) -> web.Response:
   if not _local_ok(request, write=True):
     return _deny(403, "local_only")
   rt = _runtime(request.app)
-  rt["generation"] = rt.get("generation", 0) + 1  # an enable still running will not turn it back on
-  remote_tunnel.disable(request.app[STORE_KEY])
+
+  def bump():  # under the store lock, so an enable still running cannot turn it back on afterwards
+    rt["generation"] = rt.get("generation", 0) + 1
+  remote_tunnel.disable(request.app[STORE_KEY], before=bump)
   return web.json_response({"ok": True, **_status(request)})
 
 

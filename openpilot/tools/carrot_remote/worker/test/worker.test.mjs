@@ -67,7 +67,7 @@ function fakeCf({ failAt, delayMs = 0 } = {}) {
         return ok(state.tunnels.filter((t) => t.name === u.searchParams.get("name")));
       case "create_tunnel": {
         assert.equal(body.config_src, "local", "tunnels are locally managed");
-        const t = { id: `tid${++n}`, name: body.name, created_at: new Date(T0 + n).toISOString() };
+        const t = { id: `tid${++n}`, name: body.name, remote_config: false, created_at: new Date(T0 + n).toISOString() };
         state.tunnels.push(t);
         return ok(t);
       }
@@ -119,7 +119,9 @@ test("first registration creates a locally managed tunnel and CNAME and returns 
   assert.equal(body.hostname, `${DONGLE}.hyuklee.cc`);
   assert.equal(body.tunnel_token, "token-for-tid1");
   assert.equal(s.cf.state.tunnels.length, 1);
-  assert.equal(s.cf.state.tunnels[0].name, `carrot-${DONGLE}`);
+  const op = s.ctx.m.get(`dev:${DONGLE}`).op;
+  assert.match(op, /^[0-9a-f]{12}$/);
+  assert.equal(s.cf.state.tunnels[0].name, `carrot-${DONGLE}-${op}`);
   assert.ok(!s.cf.state.calls.some((c) => c.includes("/configurations")), "no remote ingress is ever written");
   assert.equal(s.cf.state.dns.length, 1);
   assert.equal(s.cf.state.dns[0].content, "tid1.cfargotunnel.com");
@@ -168,19 +170,29 @@ test("a partial failure resumes on retry without a second tunnel", async () => {
   assert.equal(s.cf.state.dns.length, 1);
 });
 
-test("a tunnel created after the claim but not recorded is adopted; an older same-named one is not", async () => {
+test("a crash after creating the tunnel adopts exactly this operation's tunnel; others are never adopted", async () => {
   const s = setup();
-  s.ctx.m.set(`dev:${DONGLE}`, { secret_sha256: await sha256Hex(SECRET), created: T0, state: "claimed", creating: true });
-  s.cf.state.tunnels.push({ id: "crashed", name: `carrot-${DONGLE}`, created_at: new Date(T0 + 1000).toISOString() });
+  s.ctx.m.set(`dev:${DONGLE}`, { secret_sha256: await sha256Hex(SECRET), created: T0, state: "claimed", op: "abcdef012345" });
+  s.cf.state.tunnels.push({ id: "crashed", name: `carrot-${DONGLE}-abcdef012345`, remote_config: false });
   assert.equal((await reg(s)).status, 200);
+  assert.equal(s.cf.state.tunnels.length, 1, "no second tunnel");
   assert.equal(s.cf.state.dns[0].content, "crashed.cfargotunnel.com");
 
+  // A tunnel that already existed (any age, any naming of this dongle) is not this operation's: never handed out.
   const s2 = setup();
-  s2.cf.state.tunnels.push({ id: "old", name: `carrot-${DONGLE}`, created_at: new Date(T0 - 86400000).toISOString() });
+  s2.cf.state.tunnels.push({ id: "other", name: `carrot-${DONGLE}`, remote_config: true, created_at: new Date(T0 - 30000).toISOString() });
   const res = await reg(s2);
-  assert.equal(res.status, 409);
-  assert.equal((await res.json()).step, "foreign_tunnel");
-  assert.equal(s2.cf.state.dns.length, 0);
+  assert.equal(res.status, 200);
+  assert.notEqual((await res.json()).tunnel_token, "token-for-other");
+  assert.equal(s2.cf.state.tunnels.length, 2);
+
+  // The operation's own name but remotely managed: refused.
+  const s3 = setup();
+  s3.ctx.m.set(`dev:${DONGLE}`, { secret_sha256: await sha256Hex(SECRET), created: T0, state: "claimed", op: "abcdef012345" });
+  s3.cf.state.tunnels.push({ id: "managed", name: `carrot-${DONGLE}-abcdef012345`, remote_config: true });
+  const r3 = await reg(s3);
+  assert.equal(r3.status, 409);
+  assert.equal((await r3.json()).step, "foreign_tunnel");
 });
 
 test("an existing DNS record pointing elsewhere is never overwritten", async () => {

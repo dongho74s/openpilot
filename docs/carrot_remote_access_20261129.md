@@ -26,10 +26,11 @@ no device, no real tunnel yet. Off by default on every device.
 - `POST /api/v1/register` with exactly `{dongle_id, secret}` (16 lowercase hex; 64 hex generated once on the
   device). Everything is decided inside one SQLite-backed Durable Object under `blockConcurrencyWhile`, so
   concurrent first registrations end with exactly one owner, and the daily/per-IP/total caps are exact.
-- First registration: claim (store `sha256(secret)`), create tunnel `carrot-<id>` with `config_src: local`, create
-  the proxied CNAME, mark ready. Later registrations need the same secret (constant-time compare) and only fetch the
-  token. A retry resumes after a partial failure; a same-named tunnel older than the claim, or a DNS record that
-  points anywhere else, is a 409 conflict and is never adopted or overwritten.
+- First registration: claim (store `sha256(secret)` and a random operation id), create tunnel
+  `carrot-<id>-<op>` with `config_src: local`, create the proxied CNAME, mark ready. Later registrations need the
+  same secret (constant-time compare) and only fetch the token. A retry after a crash finds only the tunnel with this
+  operation's name (and refuses it if it is remotely managed); any other tunnel is never adopted, and a DNS record
+  that points anywhere else is a 409 conflict, never overwritten.
 - `GET /<dongle_id>` 302s to the device only when ready. No listing, no public admin route.
 - The API token (Tunnel Edit on the account, DNS Edit on the zone) is a Worker secret only.
 
@@ -44,20 +45,25 @@ no device, no real tunnel yet. Off by default on every device.
   the file's real fingerprint.
 - Login: scrypt, one hash at a time with at most 8 waiting, 4 KiB body, exact Origin, 5 failures per client lock
   5 minutes, 20 overall lock 10 minutes. Cookie `__Host-carrot_remote` (Secure, HttpOnly, SameSite=Strict, Path=/,
-  no Domain), 30 days, stored hashed. Changing the password, "log out all" or turning remote off ends sessions, and
-  requests already running (WebSockets, video) are cancelled within about a second.
+  no Domain), 30 days, stored hashed with the auth generation they were issued under. Changing the password, "log
+  out all" and turning remote off bump the generation, so sessions end for good (an old sessions file put back, or a
+  login whose password check started before, gets nothing), and requests already running are cancelled within about
+  a second, including files aiohttp sends after the handler returned (their prepare() is watched). Login bodies are
+  read whole however they are split.
 - With a session: `REMOTE_ROUTES` only, matched on aiohttp's resolved route. Writes need the exact Origin. Settings:
   `/api/params_bulk` reads only catalog settings plus a short list of device fields (no serial, no keys);
   `/api/param_set` writes only catalog settings, never `Rc2RemoteControl`, `JoystickDebugMode`,
-  `LongitudinalManeuverMode`, and only while offroad. Snapshot and web settings answers are trimmed (network, SSH,
-  profiles, upload/support URLs). Live view: `/ws/compact_state` and `/ws/camera/road`. Dashcam: lists, thumbnails
-  and video (heavy ones offroad only). Raw rlog/qlog downloads are refused: initData carries Params values.
+  `LongitudinalManeuverMode`, and only while offroad ("offroad" means IsOffroad=1 and IsOnroad not 1; missing or
+  odd values count as driving). Snapshot, web settings and the index page bootstrap are trimmed the same way
+  (`services/remote_filters.py`: network, SSH, profiles, upload/support/map URLs). Live state: `/ws/compact_state`
+  only; the camera video uses WebRTC (`POST /stream`), which stays local, so no live video remotely. Dashcam: lists,
+  thumbnails and video (heavy ones offroad only). Raw rlog/qlog downloads are refused: initData carries Params values.
   Everything else (terminals, tools, update, reboot, SSH keys, restore, Mapbox keys, uploads, raw WebSockets,
   profiles, history, Navi state) is refused remotely. Every private answer is `no-store, private`, set when headers
   go out, so streams are covered too.
 - Management (password, on/off, log out all) is local only: private peer address, a Host that is an IP, a single
   label, `localhost` or `*.ts.net` (so a DNS-rebinding page fails), JSON, and an Origin equal to that Host. A
-  disable while an enable is still running wins.
+  disable while an enable is still running wins: the final "turn on" and "turn off" take the same lock.
 - State lives in `/data/carrot/remote/` (0700, files 0600), not in Params, so it never reaches params backups, QR
   backups, history or the settings snapshot.
 
@@ -67,6 +73,7 @@ no device, no real tunnel yet. Off by default on every device.
   mid-drive hangs on this kernel, `docs/rc2_midrive_swap_20261129.md`). It runs cloudflared only while `enabled`,
   the token, `config.yml` and the binary are present and the binary's sha256 matches the recorded pin; restarts with
   backoff; restarts on a new token; stops it when remote is turned off. The token goes in `TUNNEL_TOKEN`, not argv.
+  The connector writes into a pipe that appends line by line to a size-capped log, so rotation really bounds it.
 - `config.yml` (written by Carrot web) is the tunnel's only ingress: `<host> -> http://127.0.0.1:7001`, then 404.
   The tunnel is locally managed, so the Cloudflare account cannot point it at 7000 through the API.
 - cloudflared 2026.11.0 linux-arm64 is pinned by URL and sha256 and stored as `/data/carrot/remote/cloudflared`,

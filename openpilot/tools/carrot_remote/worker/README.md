@@ -30,7 +30,7 @@ the only Worker requests; the registry is one SQLite-backed Durable Object.
 Needed when a dongle id was registered by someone else first, or a device lost `/data/carrot/remote/device_secret`
 (factory reset, new storage). There is no public reset route. In the dashboard, for dongle `<id>`:
 
-1. Zero Trust → Networks → Tunnels: delete `carrot-<id>` (this also ends its connectors).
+1. Zero Trust → Networks → Tunnels: delete `carrot-<id>-<op>` (this also ends its connectors).
 2. DNS: delete the `<id>` CNAME record.
 3. The registry record `dev:<id>` in the Durable Object. There is no tool for this yet (follow-up: an operator-only
    path that is not a public route); until then a reset is not possible without a code change.

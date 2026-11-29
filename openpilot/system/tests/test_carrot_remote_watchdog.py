@@ -9,6 +9,8 @@ from openpilot.common.basedir import BASEDIR
 
 FAKE_CLOUDFLARED = """#!/usr/bin/env bash
 echo "$$ args=$* token=${TUNNEL_TOKEN:-}" >> "$FAKE_LOG"
+if [ -p /dev/stdout ]; then echo "$$ stdout=pipe" >> "$FAKE_LOG"; else echo "$$ stdout=file" >> "$FAKE_LOG"; fi
+if [ -n "${FAKE_SPAM:-}" ]; then head -c 3000000 /dev/zero | tr '\\0' 'x' | fold -w 200; fi
 trap 'echo "$$ stopped" >> "$FAKE_LOG"; exit 0' TERM
 while true; do sleep 0.1; done
 """
@@ -107,6 +109,40 @@ def test_connector_with_wrong_digest_never_starts(tmp_path):
   try:
     assert wait_for(lambda: "digest mismatch" in (tmp_path / "wd.log").read_text() if (tmp_path / "wd.log").exists() else False)
     assert lines(fake_log) == []
+  finally:
+    os.killpg(proc.pid, signal.SIGTERM)
+    proc.wait(timeout=10)
+
+
+def test_connector_output_goes_through_a_bounded_pipe(tmp_path):
+  remote = tmp_path / "remote"
+  remote.mkdir()
+  fake = remote / "cloudflared"
+  fake.write_text(FAKE_CLOUDFLARED)
+  fake.chmod(0o755)
+  fake_log = tmp_path / "fake.log"
+  log = tmp_path / "wd.log"
+  (remote / "config.yml").write_text("ingress: []\n")
+  (remote / "cloudflared.sha256").write_text(hashlib.sha256(FAKE_CLOUDFLARED.encode()).hexdigest())
+  (remote / "tunnel_token").write_text("tok")
+  (remote / "enabled").write_text("1")
+  env = {
+    **os.environ,
+    "CARROT_REMOTE_DIR": str(remote),
+    "CARROT_REMOTE_PID_FILE": str(tmp_path / "wd.pid"),
+    "CARROT_REMOTE_LOCK_FILE": str(tmp_path / "wd.lock"),
+    "CARROT_REMOTE_LOG_FILE": str(log),
+    "CARROT_REMOTE_POLL_S": "0.1",
+    "FAKE_LOG": str(fake_log),
+    "FAKE_SPAM": "1",
+  }
+  script = Path(BASEDIR) / "scripts" / "carrot_remote_watchdog.sh"
+  proc = subprocess.Popen(["bash", str(script)], env=env, start_new_session=True)
+  try:
+    assert wait_for(lambda: any("stdout=" in ln for ln in lines(fake_log)))
+    assert any(ln.endswith("stdout=pipe") for ln in lines(fake_log)), "connector never writes the log file directly"
+    time.sleep(8)
+    assert log.stat().st_size <= 1048576 + 4096
   finally:
     os.killpg(proc.pid, signal.SIGTERM)
     proc.wait(timeout=10)

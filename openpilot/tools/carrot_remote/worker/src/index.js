@@ -90,19 +90,16 @@ function makeApi(env, fetchImpl) {
   };
 }
 
+// The tunnel name carries this binding's own operation id, so a retry after a crash finds exactly the tunnel this
+// registration created and nothing else: a pre-existing or foreign tunnel never has that name.
 async function findOrCreateTunnel(api, env, dongle, rec) {
   const acc = env.ACCOUNT_ID;
-  const name = `carrot-${dongle}`;
   if (rec.tunnel_id) return rec.tunnel_id;
+  const name = `carrot-${dongle}-${rec.op}`;
   const found = await api("find_tunnel", "GET", `/accounts/${acc}/cfd_tunnel?name=${name}&is_deleted=false`);
   if (Array.isArray(found) && found.length > 1) throw new Conflict("duplicate_tunnels");
   if (Array.isArray(found) && found.length === 1) {
-    // Adopt a same-named tunnel only when it was created after this binding was claimed: a crash between
-    // creating it and recording its id. An older one belongs to someone else (e.g. a reset left it behind).
-    const createdAt = Date.parse(found[0].created_at || "");
-    if (!rec.creating || !Number.isFinite(createdAt) || createdAt < rec.created - 60_000) {
-      throw new Conflict("foreign_tunnel");
-    }
+    if (found[0].remote_config === true || found[0].name !== name) throw new Conflict("foreign_tunnel");
     return found[0].id;
   }
   const created = await api("create_tunnel", "POST", `/accounts/${acc}/cfd_tunnel`, { name, config_src: "local" });
@@ -170,7 +167,8 @@ export class Registry {
       if (dayCount >= intVar(env, "MAX_NEW_PER_DAY", 30)) return { status: 429, body: { error: "busy_today" } };
       const ipCount = (await storage.get(`ip:${day}:${ip}`)) || 0;
       if (ipCount >= intVar(env, "MAX_NEW_PER_IP_DAY", 5)) return { status: 429, body: { error: "busy_ip" } };
-      rec = { secret_sha256: secretHash, created: now, state: "claimed", creating: true };
+      const op = hex(crypto.getRandomValues(new Uint8Array(6)));
+      rec = { secret_sha256: secretHash, created: now, state: "claimed", op };
       await storage.put({
         [key]: rec,
         "meta:devices": total + 1,
@@ -189,7 +187,7 @@ export class Registry {
           await storage.put(key, rec);
         }
         await ensureDns(api, env, tunnelId, hostname);
-        rec = { ...rec, state: "ready", ready_at: now, creating: false };
+        rec = { ...rec, state: "ready", ready_at: now };
         await storage.put(key, rec);
       }
       const token = await api("get_token", "GET", `/accounts/${env.ACCOUNT_ID}/cfd_tunnel/${rec.tunnel_id}/token`);
