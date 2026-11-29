@@ -53,17 +53,27 @@ no device, no real tunnel yet. Off by default on every device.
   read whole however they are split.
 - With a session: `REMOTE_ROUTES` only, matched on aiohttp's resolved route. Writes need the exact Origin. Settings:
   `/api/params_bulk` reads only catalog settings plus a short list of device fields (no serial, no keys);
-  `/api/param_set` writes only catalog settings, never `Rc2RemoteControl`, `JoystickDebugMode`,
-  `LongitudinalManeuverMode`; also while driving, like the local page (owner's choice, 2026-11-29). Heavy media
+  `/api/param_set` writes only catalog settings, also while driving, like the local page (owner's choice,
+  2026-11-29), but never `REMOTE_DENY_WRITE_PARAMS`: keys that start or widen control (`AlwaysLateral`, `AutoEngage`,
+  `DisableMinSteerSpeed`, RC 2/joystick/maneuver, alpha long), loosen driver monitoring (`DriverMonitoringEnabled`,
+  `DriverMonitoringMode`, `SimulationIgnorePhoneDM`), inject test CAN or alerts (`CruiseButtonTest1-3`,
+  `FcwWarningTest`) or change radar/hardware/CAN setup (Codex review4 R2). Heavy media
   (thumbnails, previews, videos) is offroad only: IsOffroad true and IsOnroad not true (the device's Params returns
   bool; "1"/"0" also read), anything else counts as driving. Snapshot, web settings and the index page bootstrap are trimmed the same way
   (`services/remote_filters.py`: network, SSH, profiles, upload/support/map URLs). Live state: `/ws/compact_state`
   only; the camera video uses WebRTC (`POST /stream`), which stays local, so no live video remotely. Dashcam: lists,
   thumbnails and video (a remux of qcamera, no re-encode) also while driving; previews (re-encode) offroad only. Log
   upload goes only to the server saved in web settings, and remote pages cannot change upload/support/auto-update
-  web settings; the upload test answer drops the URL. Device page toggles (experimental mode, personality, LDW,
-  recording, units, language) are writable too; SSH/ADB and control-path keys are not. Every refused remote request
-  logs one line (method, route pattern, reason). Raw rlog/qlog downloads are refused: initData carries Params values.
+  web settings. Every upload answer (upload, start, job, cancel, summary, test) goes through an allow-list of fields
+  (`filter_upload_answer`): job progress, counts and per-segment outcome stay; the saved URL in `remoteBasePath`,
+  `remotePath`, `shareText`, the job log, `meta` (serial) and webComplete/Discord answers go, and errors other than the
+  routes' own fixed messages become `upload_failed` / `upload_test_failed` (review4 R3). Device page toggles
+  (experimental mode, personality, LDW, recording, units, language) are writable too, each only with a value of its
+  own type and range (`REMOTE_EXTRA_WRITE_VALUES`: 0/1, personality 0-3, a code from languages.json; else 400
+  `bad_value`); `api_param_set` itself refuses a personality outside 0-3 for local pages too, since selfdrived looks it
+  up without a range check (review4 R1). SSH/ADB and control-path keys are not writable. Every refused remote request,
+  including the early ones (no session, remote off or wrong Host, bad path), logs one line (status, reason, method,
+  route pattern; at most once a minute per kind). Raw rlog/qlog downloads are refused: initData carries Params values.
   Everything else (terminals, tools, update, reboot, SSH keys, restore, Mapbox keys, uploads, raw WebSockets,
   profiles, history, Navi state) is refused remotely. Every private answer is `no-store, private`, set when headers
   go out, so streams are covered too.

@@ -7,6 +7,7 @@ import aiohttp
 import pytest
 from aiohttp import WSMsgType, WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
+from yarl import URL
 
 from openpilot.selfdrive.carrot.server import remote_gate
 from openpilot.selfdrive.carrot.server.services.remote_access import SESSION_COOKIE, LoginLimiter, RemoteStore
@@ -128,6 +129,10 @@ def build_app(tmp_path, store):
   app.router.add_get("/api/dashcam/preview/{segment}", ok)
   app.router.add_post("/api/dashcam/upload/start", ok)
   app.router.add_post("/api/dashcam/upload/test", upload_test)
+  app.router.add_get("/api/dashcam/upload/job", upload_job)
+  app.router.add_post("/api/dashcam/upload/cancel", upload_job)
+  app.router.add_post("/api/dashcam/upload", upload_direct)
+  app.router.add_post("/api/dashcam/upload/summary", upload_summary)
   app.router.add_get("/ws/compact_state", ws_handler)
   app.router.add_get("/ws/terminal", ws_handler)
   app.router.add_get("/ws/raw/{service}", ws_handler)
@@ -699,3 +704,173 @@ def test_refusal_log_is_rate_limited(tmp_path, monkeypatch, capsys):
   run(body())
   out = capsys.readouterr().out
   assert out.count("[carrot_remote] deny 403 not_available_remotely POST /api/reboot") == 1
+
+
+def _post_param(c, token, name, value):
+  return c.post("/api/param_set", data=json.dumps({"name": name, "value": value}),
+                headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}, cookie=token))
+
+
+def test_device_params_outside_the_catalog_need_their_own_type_and_range(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      token, _ = await session_cookie(c)
+      for value in (0, 1, 2, 3, "0", "3"):
+        assert (await _post_param(c, token, "LongitudinalPersonality", value)).status == 200, value
+      for value in (4, -1, "4", 1.5, True, None, "relaxed", [1], {"v": 1}):
+        r = await _post_param(c, token, "LongitudinalPersonality", value)
+        assert r.status == 400 and (await r.json())["error"] == "bad_value", value
+      for value in (0, 1, True, False, "0", "1"):
+        assert (await _post_param(c, token, "ExperimentalMode", value)).status == 200, value
+      for value in (2, -1, "2", "true", 0.5, None):
+        assert (await _post_param(c, token, "ExperimentalMode", value)).status == 400, value
+      for value in ("ko", "main_ko", "en", "main_zh-CHS"):
+        assert (await _post_param(c, token, "LanguageSetting", value)).status == 200, value
+      for value in ("xx", "main_", "", 1, None, "ko; rm"):
+        assert (await _post_param(c, token, "LanguageSetting", value)).status == 400, value
+  run(body())
+
+
+CONTROL_AND_MONITORING_KEYS = (
+  "AlwaysLateral", "AutoEngage", "DisableMinSteerSpeed", "DriverMonitoringEnabled", "DriverMonitoringMode",
+  "SimulationIgnorePhoneDM", "CruiseButtonTest1", "CruiseButtonTest2", "CruiseButtonTest3", "FcwWarningTest",
+  "EnableRadarTracks", "EnableCornerRadar", "RadarTrackFlip", "HardwareC3xLite", "HyundaiCanfdClusterDirectTx",
+  "Rc2RemoteControl", "JoystickDebugMode", "LongitudinalManeuverMode", "AlphaLongitudinalEnabled",
+)
+
+
+def test_control_and_monitoring_keys_stay_local_even_when_in_the_catalog(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, app):
+      monkeypatch.setattr(remote_gate, "_catalog_names", lambda: CATALOG | set(CONTROL_AND_MONITORING_KEYS))
+      token, _ = await session_cookie(c)
+      for onroad in (False, True):
+        app["params"].onroad = onroad
+        for name in CONTROL_AND_MONITORING_KEYS:
+          r = await _post_param(c, token, name, 1)
+          assert r.status == 403 and (await r.json())["error"] == "param_not_available_remotely", (name, onroad)
+        assert (await _post_param(c, token, "LatSmoothSec", 1)).status == 200, "tuning values stay writable"
+  run(body())
+
+
+def test_refused_names_are_real_settings_or_device_params():
+  root = remote_gate.Path(remote_gate.__file__).resolve().parents[3]
+  catalog = set()
+
+  def walk(x):
+    if isinstance(x, dict):
+      if "name" in x and "default" in x:
+        catalog.add(x["name"])
+      for v in x.values():
+        walk(v)
+    elif isinstance(x, list):
+      for v in x:
+        walk(v)
+  walk(json.loads((root / "selfdrive" / "carrot_settings.json").read_text(encoding="utf-8")))
+  keys = (root / "common" / "params_keys.h").read_text(encoding="utf-8")
+  for name in remote_gate.REMOTE_DENY_WRITE_PARAMS | set(CONTROL_AND_MONITORING_KEYS):
+    assert name in catalog or f'"{name}"' in keys, f"{name} renamed? the remote refusal would silently stop applying"
+  assert set(CONTROL_AND_MONITORING_KEYS) <= remote_gate.REMOTE_DENY_WRITE_PARAMS
+  for name in remote_gate.REMOTE_EXTRA_WRITE_PARAMS:
+    assert f'"{name}"' in keys and name in remote_gate.REMOTE_EXTRA_WRITE_VALUES, name
+
+
+SECRET = "https://user:hunter2@up.example/k/s3cr3t"
+
+
+def _secret_job():
+  segment = "00000012--0a1b2c3d4e--3"
+  files = [{"kind": "rlog", "name": "rlog.zst", "size": 10, "sizeLabel": "10 B", "path": "/data/media/0/x"}]
+  result = {
+    "ok": False, "uploaded": 1, "total": 2, "uploadedAt": "2026-11-29 10:00:00", "target": "web",
+    "deviceId": "SERIAL123", "remoteBasePath": f"{SECRET}/routes/car SERIAL123/",
+    "meta": {"serial": "SERIAL123", "dongleId": DONGLE},
+    "results": [
+      {"segment": segment, "route": "00000012--0a1b2c3d4e", "segmentIndex": 3, "ok": True,
+       "remotePath": f"{SECRET}/routes/{segment}", "files": files},
+      {"segment": segment, "route": "00000012--0a1b2c3d4e", "segmentIndex": 4, "ok": False,
+       "remotePath": f"{SECRET}/routes/x", "files": files, "error": f"Cannot connect to host {SECRET}"},
+    ],
+    "message": f"Upload failed: {SECRET}", "shareText": f"logs at {SECRET}",
+    "webComplete": {"ok": False, "error": SECRET}, "discord": {"ok": False, "error": SECRET},
+    "error": f"ClientConnectorError {SECRET}",
+  }
+  return {
+    "ok": True, "id": "job1", "action": "upload", "includeAllFiles": False, "status": "failed", "done": True,
+    "cancel_requested": False, "log": f"[2/2] {segment} FAILED: {SECRET}", "progress": 50, "revision": 7,
+    "phase": "failed", "message": f"Uploaded 1/2 {SECRET}", "step_current": 2, "step_total": 2,
+    "phase_current": 1, "phase_total": 1, "bytes_current": 10, "bytes_total": 20, "bytes_per_second": 5,
+    "error": f"ClientConnectorError {SECRET}", "created_at": 1, "updated_at": 2, "result": result,
+  }
+
+
+async def upload_job(request):
+  return web.json_response(_secret_job())
+
+
+async def upload_direct(request):
+  return web.json_response(_secret_job()["result"])
+
+
+async def upload_summary(request):
+  return web.json_response({"ok": True, "summaries": [{"segment": "s--1", "route": "s", "segmentIndex": 1,
+                            "files": [{"kind": "rlog", "name": "rlog.zst", "size": 1, "sizeLabel": "1 B",
+                                       "path": "/data/media/0/realdata/s--1/rlog.zst"}],
+                            "totalSize": 1, "totalSizeLabel": "1 B"}]})
+
+
+def test_upload_answers_never_carry_the_saved_url_or_serial(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      token, _ = await session_cookie(c)
+      hdr = rh({"Origin": ORIGIN, "Content-Type": "application/json"}, cookie=token)
+      job = await (await c.get("/api/dashcam/upload/job?id=job1", headers=rh(cookie=token))).json()
+      cancel = await (await c.post("/api/dashcam/upload/cancel", data="{}", headers=hdr)).json()
+      direct = await (await c.post("/api/dashcam/upload", data="{}", headers=hdr)).json()
+      summary = await (await c.post("/api/dashcam/upload/summary", data="{}", headers=hdr)).json()
+      for answer in (job, cancel, direct, summary):
+        text = json.dumps(answer)
+        for leak in ("hunter2", "up.example", "s3cr3t", "SERIAL123", "/data/media", "remotePath", "shareText"):
+          assert leak not in text, (leak, text)
+      # What the dashcam page needs is still there.
+      assert job["status"] == "failed" and job["done"] and job["progress"] == 50 and job["phase"] == "failed"
+      assert job["error"] == "upload_failed" and job["message"] == ""
+      res = job["result"]
+      assert (res["uploaded"], res["total"], res["message"]) == (1, 2, "1/2 uploaded")
+      assert [r["ok"] for r in res["results"]] == [True, False]
+      assert res["results"][0]["files"] == [{"kind": "rlog", "name": "rlog.zst", "size": 10, "sizeLabel": "10 B"}]
+      assert res["results"][1]["error"] == "upload_failed"
+      assert direct["uploaded"] == 1 and len(direct["results"]) == 2
+      assert summary["summaries"][0]["totalSize"] == 1 and summary["summaries"][0]["files"][0]["name"] == "rlog.zst"
+    async with server(tmp_path, monkeypatch, remote=False) as (c, _, _):
+      local = await (await c.get("/api/dashcam/upload/job?id=job1")).json()
+      assert "hunter2" in json.dumps(local), "local answers keep every field"
+  run(body())
+
+
+def test_upload_start_conflict_and_test_errors_are_generic(tmp_path, monkeypatch):
+  from openpilot.selfdrive.carrot.server.services import remote_filters as rf
+  busy = rf.filter_upload_answer({"ok": False, "error": "upload already running", "job_id": "job1", "job": _secret_job()})
+  assert busy["error"] == "upload already running" and busy["job_id"] == "job1" and busy["job"]["status"] == "failed"
+  assert "hunter2" not in json.dumps(busy)
+  t = rf.filter_upload_test_answer({"ok": False, "target": "web", "url": SECRET, "error": f"bad port {SECRET}",
+                                    "status": 502, "elapsed_ms": 3})
+  assert t == {"ok": False, "target": "web", "status": 502, "elapsed_ms": 3, "error": "upload_test_failed"}
+  assert rf.filter_upload_answer({"ok": False, "error": "segment is still recording or incomplete: 0000001a--b--2"})[
+    "error"] == "segment is still recording or incomplete: 0000001a--b--2"
+  assert rf.filter_upload_answer({"ok": False, "error": f"segment is still recording or incomplete: {SECRET}"})[
+    "error"] == "upload_failed"
+
+
+def test_early_refusals_are_logged_too(tmp_path, monkeypatch, capsys):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      assert (await c.post("/api/reboot", headers=rh())).status == 401
+      assert (await c.get("/api/settings", headers={"Host": "evil.example"})).status == 404
+      assert (await c.get(URL("/js/%00x", encoded=True), headers=rh())).status == 400
+  run(body())
+  out = capsys.readouterr().out
+  assert "[carrot_remote] deny 401 login_required POST /api/reboot" in out
+  assert "[carrot_remote] deny 404 remote_off GET /api/settings" in out
+  assert "[carrot_remote] deny 400 bad_path GET" in out
+

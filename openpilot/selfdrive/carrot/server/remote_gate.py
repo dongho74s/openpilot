@@ -12,12 +12,14 @@ import asyncio
 import ipaddress
 import json
 import time
+from pathlib import Path
 
 from aiohttp import web
 from aiohttp.web_urldispatcher import StaticResource
 
 from .services import remote_tunnel
-from .services.remote_filters import (REMOTE_EXTRA_READ_PARAMS, filter_settings_snapshot, filter_upload_test_answer,
+from .services.remote_filters import (REMOTE_EXTRA_READ_PARAMS, filter_settings_snapshot, filter_upload_answer,
+                                      filter_upload_summary_answer, filter_upload_test_answer,
                                       filter_web_settings_answer, is_private_web_setting)
 from .services.remote_access import (PASSWORD_MAX_LEN, REMOTE_PORT, SESSION_COOKIE, SESSION_TTL_S, LoginLimiter,
                                      RemoteStore)
@@ -86,18 +88,63 @@ REMOTE_ROUTE_PARAMS: dict[str, dict[str, frozenset[str]]] = {}
 REMOTE_RESPONSE_FILTERS = {
   "/api/settings/snapshot": filter_settings_snapshot,
   "/api/web_settings": filter_web_settings_answer,
+  "/api/dashcam/upload": filter_upload_answer,
+  "/api/dashcam/upload/start": filter_upload_answer,
+  "/api/dashcam/upload/job": filter_upload_answer,
+  "/api/dashcam/upload/cancel": filter_upload_answer,
+  "/api/dashcam/upload/summary": filter_upload_summary_answer,
   "/api/dashcam/upload/test": filter_upload_test_answer,
 }
 
-# Catalog settings a remote session may still not write: they start control paths.
-REMOTE_DENY_WRITE_PARAMS = frozenset({"Rc2RemoteControl", "JoystickDebugMode", "LongitudinalManeuverMode",
-                                      "AlphaLongitudinalEnabled"})
+# Settings a remote session may still not write, even though they are in the catalog: they start or widen control
+# (steering without engagement, auto engage, low-speed steering, remote/joystick/maneuver control, alpha long),
+# loosen driver monitoring, inject test CAN traffic or alerts, or change radar/hardware/CAN setup. Tuning values stay
+# writable (owner's choice). tests/test_remote_gate.py checks every name is still in the catalog or device params.
+REMOTE_DENY_WRITE_PARAMS = frozenset({
+  "Rc2RemoteControl", "JoystickDebugMode", "LongitudinalManeuverMode", "AlphaLongitudinalEnabled",
+  "AlwaysLateral", "AutoEngage", "DisableMinSteerSpeed",
+  "DriverMonitoringEnabled", "DriverMonitoringMode", "SimulationIgnorePhoneDM",
+  "CruiseButtonTest1", "CruiseButtonTest2", "CruiseButtonTest3", "FcwWarningTest",
+  "EnableRadarTracks", "EnableCornerRadar", "RadarTrackFlip", "HardwareC3xLite", "HyundaiCanfdClusterDirectTx",
+})
 # Device page toggles (not in the settings catalog) a remote session may write. SSH/ADB and the control-path keys
 # above stay local.
 REMOTE_EXTRA_WRITE_PARAMS = frozenset({
   "ExperimentalMode", "ExperimentalModeConfirmed", "IsLdwEnabled", "DisengageOnAccelerator", "AlwaysOnDM",
   "RecordFront", "RecordAudio", "IsMetric", "LanguageSetting", "OpenpilotEnabledToggle", "LongitudinalPersonality",
 })
+
+
+
+def _bool_value(value) -> bool:
+  return type(value) is bool or (type(value) is int and value in (0, 1)) or (type(value) is str and value in ("0", "1"))
+
+
+def _personality_value(value) -> bool:
+  # log.capnp LongitudinalPersonality: aggressive 0, standard 1, relaxed 2, moreRelaxed 3. selfdrived looks the value
+  # up in a map without a range check, so anything else must never be stored.
+  return (type(value) is int and 0 <= value <= 3) or (type(value) is str and value in ("0", "1", "2", "3"))
+
+
+def _language_codes() -> frozenset[str]:
+  # The device UI's language list (selfdrive/ui/translations/languages.json); read directly, since importing the
+  # UI's multilang module loads translations and Params as a side effect.
+  try:
+    with open(Path(__file__).resolve().parents[2] / "ui" / "translations" / "languages.json", encoding="utf-8") as f:
+      return frozenset(str(v) for v in json.load(f).values())
+  except Exception:
+    return frozenset({"en", "de", "fr", "pt-BR", "es", "tr", "uk", "th", "zh-CHT", "zh-CHS", "ko", "ja"})
+
+
+def _language_value(value) -> bool:
+  return type(value) is str and value.removeprefix("main_") in _language_codes()
+
+
+# Device params outside the catalog have no min/max there, so a remote write must carry a value of the param's own
+# type and range (anything else is refused before it is stored).
+REMOTE_EXTRA_WRITE_VALUES = dict.fromkeys(REMOTE_EXTRA_WRITE_PARAMS, _bool_value)
+REMOTE_EXTRA_WRITE_VALUES["LongitudinalPersonality"] = _personality_value
+REMOTE_EXTRA_WRITE_VALUES["LanguageSetting"] = _language_value
 
 PUBLIC_STATIC_EXT = (".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff",
                      ".woff2", ".ttf", ".otf", ".glb", ".gltf", ".bin", ".wasm", ".mp3", ".wav", ".ogg", ".json")
@@ -258,6 +305,9 @@ async def _route_params_allowed(request: web.Request, canonical: str) -> str | N
     writable = isinstance(name, str) and (name in _catalog_names() or name in REMOTE_EXTRA_WRITE_PARAMS)
     if not writable or name in REMOTE_DENY_WRITE_PARAMS:
       return "param_not_available_remotely"
+    check = REMOTE_EXTRA_WRITE_VALUES.get(name)
+    if check is not None and not check(body.get("value")):
+      return "bad_value"
   elif canonical == "/api/web_settings" and request.method == "POST":
     if request.content_type != "application/json" or (request.content_length or 0) > 65536:
       return "bad_request"
@@ -350,11 +400,11 @@ async def remote_gate_mw(request: web.Request, handler):
   store: RemoteStore = request.app[STORE_KEY]
   host = _expected_host(request.app, store)
   if not store.enabled() or host is None or not store.has_password() or request.host.lower() != host:
-    return _deny(404, "remote_off")
+    return _remote_deny(request, 404, "remote_off")
   raw = request.rel_url.raw_path
   low = raw.lower()
   if ".." in raw or "//" in raw or "\\" in raw or "%2e" in low or "%2f" in low or "%5c" in low or "%00" in low:
-    return _deny(400, "bad_path")
+    return _remote_deny(request, 400, "bad_path")
 
   method = "GET" if request.method == "HEAD" else request.method
   route = request.match_info.route
@@ -376,7 +426,7 @@ async def remote_gate_mw(request: web.Request, handler):
   if not store.session_valid(token):
     if _wants_html(request):
       raise web.HTTPFound("/remote/login")
-    return _deny(401, "login_required")
+    return _remote_deny(request, 401, "login_required")
   policy = REMOTE_ROUTES.get((method, canonical))
   if isinstance(resource, StaticResource) and method == "GET" and request.path.endswith(".html"):
     policy = READ  # other app pages of the static tree; directory listings stay refused
@@ -388,7 +438,7 @@ async def remote_gate_mw(request: web.Request, handler):
     return _remote_deny(request, 409, "offroad_only")
   error = await _route_params_allowed(request, canonical)
   if error:
-    return _remote_deny(request, 403 if error != "bad_request" else 400, error)
+    return _remote_deny(request, 400 if error in ("bad_request", "bad_value") else 403, error)
   trim = REMOTE_RESPONSE_FILTERS.get(canonical)
   if canonical == "/api/params_bulk":
     # Answer the allowed names and leave the others out, instead of failing the whole read (the device page asks
