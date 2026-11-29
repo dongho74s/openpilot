@@ -18,7 +18,7 @@ from aiohttp import ClientSession, web
 from openpilot.cereal import messaging
 
 from ..realtime.transports import CameraWsHub, RawWsHub
-from . import features
+from . import features, remote_gate
 from .config import SELFDRIVE_ASSETS_DIR, WEB_DIR, migrate_legacy_carrot_state
 from .live_runtime.broker import RealtimeBroker
 from .services.auto_update import auto_update_loop
@@ -235,13 +235,15 @@ def make_app() -> web.Application:
   # keep their settings instead of seeing defaults once.
   migrate_legacy_carrot_state()
   app = web.Application(
-    middlewares=[log_mw, create_static_cache_middleware(str(WEB_DIR))],
+    # remote_gate_mw first: requests from the remote access tunnel are checked before anything else runs.
+    middlewares=[remote_gate.remote_gate_mw, log_mw, create_static_cache_middleware(str(WEB_DIR))],
     client_max_size=VISION_DIAG_UPLOAD_MAX_BYTES,
   )
   app.on_startup.append(on_startup)
   app.on_cleanup.append(on_cleanup)
 
   features.register_all(app)
+  remote_gate.register(app)
 
   # Cluster and web HUDs consume one canonical set of icons/fonts. Register the
   # shared tree before the web-root fallback so the URL cannot be shadowed.

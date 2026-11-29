@@ -1,0 +1,445 @@
+import asyncio
+import json
+import re
+from contextlib import asynccontextmanager
+
+import aiohttp
+import pytest
+from aiohttp import WSMsgType, WSServerHandshakeError, web
+from aiohttp.test_utils import TestClient, TestServer
+
+from openpilot.selfdrive.carrot.server import remote_gate
+from openpilot.selfdrive.carrot.server.services.remote_access import SESSION_COOKIE, LoginLimiter, RemoteStore
+
+DONGLE = "3e07889d79b48064"
+HOST = f"{DONGLE}.hyuklee.cc"
+ORIGIN = f"https://{HOST}"
+PASSWORD = "correct horse"
+CATALOG = frozenset({"LatSmoothSec", "Rc2RemoteControl", "CustomSteerRatio"})
+
+
+class FakeParams:
+  def __init__(self):
+    self.onroad = False
+    self.dongle = DONGLE
+
+  def get_bool(self, key):
+    assert key == "IsOnroad"
+    return self.onroad
+
+  def get(self, key):
+    return self.dongle.encode() if key == "DongleId" else None
+
+
+async def ok(request):
+  return web.json_response({"ok": True, "path": request.path}, headers={"Cache-Control": "public, max-age=600"})
+
+
+async def param_set(request):
+  body = await request.json()
+  return web.json_response({"ok": True, "name": body.get("name")})
+
+
+async def ws_handler(request):
+  ws = web.WebSocketResponse()
+  await ws.prepare(request)
+  await ws.send_str("hello")
+  async for _ in ws:
+    pass
+  return ws
+
+
+async def slow_stream(request):
+  resp = web.StreamResponse(headers={"Cache-Control": "public, max-age=99"})
+  await resp.prepare(request)
+  for _ in range(100):
+    await resp.write(b"x" * 10)
+    await asyncio.sleep(0.05)
+  return resp
+
+
+async def snapshot(request):
+  resp = web.json_response({"ok": True, "values": {"LatSmoothSec": 13}, "device_network": {"ip": "192.168.0.25"},
+                            "device_ssh": {"has_keys": True}, "profiles": [{"meta": {"remote": "https://u:p@x"}}],
+                            "device_values": {"DongleId": DONGLE, "HardwareSerial": "SERIAL123"}})
+  resp.enable_compression()
+  return resp
+
+
+async def web_settings(request):
+  return web.json_response({"ok": True, "settings": {"theme": "dark", "web_upload_url": "https://u:p@up",
+                            "support_permission_mode": 2, "auto_update_reboot": True}, "capabilities": {}})
+
+
+def build_app(tmp_path, store):
+  static_dir = tmp_path / "web"
+  (static_dir / "js").mkdir(parents=True, exist_ok=True)
+  (static_dir / "js" / "app.js").write_text("console.log(1)")
+  (static_dir / "js" / "app.js.map").write_text("{}")
+  (static_dir / "index.html").write_text("<html>app</html>")
+  app = web.Application(middlewares=[remote_gate.remote_gate_mw])
+  app["params"] = FakeParams()
+  app.router.add_get("/", ok)
+  app.router.add_get("/api/settings", ok)
+  app.router.add_get("/api/params_bulk", ok)
+  app.router.add_post("/api/param_set", param_set)
+  app.router.add_post("/api/reboot", ok)
+  app.router.add_get("/api/ssh_keys", ok)
+  app.router.add_post("/api/ssh_keys", ok)
+  app.router.add_get("/download/params_backup.json", ok)
+  app.router.add_get("/api/dashcam/video/{segment}", slow_stream)
+  app.router.add_get("/api/dashcam/download/{segment}/{kind}", ok)
+  app.router.add_get("/api/param_fingerprint", ok)
+  app.router.add_post("/api/setting_profiles/apply", ok)
+  app.router.add_get("/health", ok)
+  app.router.add_get("/api/settings/snapshot", snapshot)
+  app.router.add_get("/api/web_settings", web_settings)
+  app.router.add_get("/ws/compact_state", ws_handler)
+  app.router.add_get("/ws/terminal", ws_handler)
+  app.router.add_get("/ws/raw/{service}", ws_handler)
+  app.router.add_get("/ws/camera/{camera}", ws_handler)
+  remote_gate.register(app, store=store, limiter=LoginLimiter())
+  app.router.add_static("/", str(static_dir), show_index=True)
+  return app
+
+
+@asynccontextmanager
+async def server(tmp_path, monkeypatch, *, remote, enabled=True):
+  store = RemoteStore(str(tmp_path / "remote"))
+  store.set_password(PASSWORD)
+  store.update_state(hostname=HOST, dongle_id=DONGLE)
+  store.set_enabled(enabled)
+  app = build_app(tmp_path, store)
+  monkeypatch.setattr(remote_gate, "_catalog_names", lambda: CATALOG)
+  monkeypatch.setattr(remote_gate, "REVOKE_CHECK_S", 0.2)
+  srv = TestServer(app, host="127.0.0.1")
+  client = TestClient(srv)
+  await client.start_server()
+  monkeypatch.setattr(remote_gate, "REMOTE_PORT", srv.port if remote else 1)
+  try:
+    yield client, store, app
+  finally:
+    await client.close()
+
+
+def rh(extra=None, cookie=None):
+  h = {"Host": HOST, "CF-Connecting-IP": "9.9.9.9"}
+  if cookie:
+    h["Cookie"] = f"{SESSION_COOKIE}={cookie}"
+  h.update(extra or {})
+  return h
+
+
+async def login(client, password=PASSWORD, origin=ORIGIN, ip="9.9.9.9"):
+  return await client.post("/remote/api/login", data=json.dumps({"password": password}),
+                           headers=rh({"Origin": origin, "Content-Type": "application/json", "CF-Connecting-IP": ip}))
+
+
+async def session_cookie(client):
+  r = await login(client)
+  assert r.status == 200
+  sc = r.headers["Set-Cookie"]
+  return re.search(rf"{re.escape(SESSION_COOKIE)}=([^;]+)", sc).group(1), sc
+
+
+def run(coro):
+  return asyncio.run(coro)
+
+
+def test_local_port_is_unchanged(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=False) as (c, _, _):
+      for path in ("/api/settings", "/download/params_backup.json", "/api/ssh_keys"):
+        r = await c.get(path)
+        assert r.status == 200
+        assert r.headers["Cache-Control"] == "public, max-age=600", "local cache headers untouched"
+      assert (await c.post("/api/reboot")).status == 200
+      assert (await c.get("/remote/login")).status == 404
+  run(body())
+
+
+def test_unreadable_socket_counts_as_remote():
+  class T:
+    def get_extra_info(self, _):
+      return None
+
+  class R:
+    transport = T()
+  assert remote_gate.is_remote(R())
+  R.transport = None
+  assert remote_gate.is_remote(R())
+
+
+def test_remote_off_wrong_host_or_cloned_identity_answers_nothing(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True, enabled=False) as (c, _, _):
+      assert (await c.get("/api/settings", headers=rh())).status == 404
+      assert (await c.get("/js/app.js", headers=rh())).status == 404
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, app):
+      assert (await c.get("/js/app.js", headers={"Host": "evil.example.com"})).status == 404
+      assert (await c.get("/js/app.js", headers={"Host": f"{'0' * 16}.hyuklee.cc"})).status == 404
+      app["params"].dongle = "f" * 16
+      app[remote_gate.STATE_KEY]["dongle_at"] = -1e9
+      assert (await c.get("/js/app.js", headers=rh())).status == 404, "a copied /data on another device stays closed"
+  run(body())
+
+
+def test_static_public_only_for_assets_and_cache_needs_real_version(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      r = await c.get("/js/app.js?v=abc", headers=rh())
+      assert r.status == 200 and r.headers["Cache-Control"] == "no-store, private", "unknown version is not cached"
+      monkeypatch.setattr(remote_gate, "_immutable_ok", lambda request: True)
+      r = await c.get("/js/app.js?v=abc", headers=rh())
+      assert r.headers["Cache-Control"] == "public, max-age=31536000, immutable"
+      assert (await c.get("/js/app.js.map", headers=rh())).status == 401
+      r = await c.get("/index.html", headers=rh({"Accept": "text/html"}), allow_redirects=False)
+      assert r.status == 302 and r.headers["Location"] == "/remote/login"
+      token, _ = await session_cookie(c)
+      assert (await c.get("/index.html", headers=rh(cookie=token))).status == 200
+      assert (await c.get("/js/", headers=rh(cookie=token))).status == 403, "no directory listing remotely"
+  run(body())
+
+
+def test_without_session_html_redirects_and_api_is_401(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      r = await c.get("/", headers=rh({"Accept": "text/html"}), allow_redirects=False)
+      assert r.status == 302 and r.headers["Location"] == "/remote/login"
+      assert (await c.get("/api/settings", headers=rh())).status == 401
+      r = await c.get("/remote/login", headers=rh())
+      assert r.status == 200 and r.headers["X-Frame-Options"] == "DENY"
+      assert (await c.get("/health", headers=rh())).status == 200
+      with pytest.raises(WSServerHandshakeError):
+        await c.ws_connect("/ws/compact_state", headers=rh({"Origin": ORIGIN}))
+  run(body())
+
+
+def test_login_rules_and_cookie_flags(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      assert (await login(c, origin="https://evil.example.com")).status == 403
+      assert (await login(c, origin=f"https://{'1' * 16}.hyuklee.cc")).status == 403, "sibling device origin refused"
+      r = await c.post("/remote/api/login", data="password=correct+horse",
+                       headers=rh({"Origin": ORIGIN, "Content-Type": "application/x-www-form-urlencoded"}))
+      assert r.status == 403
+      r = await c.post("/remote/api/login", data=json.dumps({"password": "x" * 5000}),
+                       headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}))
+      assert r.status == 413
+      assert (await login(c, password="wrong password")).status == 401
+      _, set_cookie = await session_cookie(c)
+      assert set_cookie.startswith("__Host-carrot_remote=")
+      low = set_cookie.lower()
+      assert "httponly" in low and "secure" in low and "samesite=strict" in low and "path=/" in low
+      assert "domain=" not in low
+  run(body())
+
+
+def test_login_lockout(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      for _ in range(5):
+        assert (await login(c, password="wrong password")).status == 401
+      r = await login(c)
+      assert r.status == 429
+      assert (await r.json())["retry_after"] > 0
+      assert (await login(c, ip="8.8.8.8")).status == 200, "another client is not locked"
+  run(body())
+
+
+def test_session_allows_only_listed_routes(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      token, _ = await session_cookie(c)
+      r = await c.get("/api/settings", headers=rh(cookie=token))
+      assert r.status == 200
+      assert r.headers["Cache-Control"] == "no-store, private", "private answers never cacheable remotely"
+      for method, path in (("POST", "/api/reboot"), ("GET", "/api/ssh_keys"), ("POST", "/api/ssh_keys"),
+                           ("GET", "/download/params_backup.json"), ("GET", "/api/remote_access/status"),
+                           ("GET", "/api/dashcam/download/abc--0/rlog"), ("GET", "/api/param_fingerprint"),
+                           ("POST", "/api/setting_profiles/apply"), ("GET", "/api/nope")):
+        r = await c.request(method, path, headers=rh({"Origin": ORIGIN}, cookie=token))
+        assert r.status == 403, (method, path, r.status)
+      for path in ("/ws/terminal", "/ws/raw/carState", "/ws/camera/driver"):
+        with pytest.raises(WSServerHandshakeError):
+          await c.ws_connect(path, headers=rh({"Origin": ORIGIN}, cookie=token))
+      ws = await c.ws_connect("/ws/camera/road", headers=rh({"Origin": ORIGIN}, cookie=token))
+      assert (await ws.receive_str()) == "hello"
+      await ws.close()
+      with pytest.raises(WSServerHandshakeError):
+        await c.ws_connect("/ws/compact_state", headers=rh({"Origin": "https://evil.example.com"}, cookie=token))
+      with pytest.raises(WSServerHandshakeError):
+        await c.ws_connect("/ws/compact_state", headers=rh(cookie=token))
+  run(body())
+
+
+def test_params_bulk_reads_only_catalog_and_device_keys(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      token, _ = await session_cookie(c)
+      ok_r = await c.get("/api/params_bulk?names=LatSmoothSec,DongleId,IsOnroad", headers=rh(cookie=token))
+      assert ok_r.status == 200
+      for names in ("AccessToken", "LatSmoothSec,MapboxSecretKey", "GithubSshKeys", "HardwareSerial", ""):
+        r = await c.get(f"/api/params_bulk?names={names}", headers=rh(cookie=token))
+        assert r.status == 403, names
+  run(body())
+
+
+def test_param_writes_need_origin_offroad_and_catalog_name(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, app):
+      token, _ = await session_cookie(c)
+
+      def post(name, origin=ORIGIN):
+        hdr = {"Content-Type": "application/json"}
+        if origin:
+          hdr["Origin"] = origin
+        return c.post("/api/param_set", data=json.dumps({"name": name, "value": 1, "source": "local"}),
+                      headers=rh(hdr, cookie=token))
+      assert (await post("LatSmoothSec", origin=None)).status == 403
+      r = await post("LatSmoothSec")
+      assert r.status == 200 and (await r.json())["name"] == "LatSmoothSec"
+      for name in ("Rc2RemoteControl", "JoystickDebugMode", "SshEnabled", "GithubSshKeys", "DoReboot", "NotAKey"):
+        assert (await post(name)).status == 403, name
+      app["params"].onroad = True
+      assert (await post("LatSmoothSec")).status == 409
+      assert (await c.get("/api/dashcam/video/x--0", headers=rh(cookie=token))).status == 409
+  run(body())
+
+
+def test_path_tricks_are_refused(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      for path in ("/js/%2e%2e/api/reboot", "/js/..%2Fapi%2Freboot", "/js//app.js", "/js/%5c..%5capi", "/js/%00x"):
+        r = await c.get(path, headers=rh())
+        assert r.status in (400, 401, 403, 404), (path, r.status)
+  run(body())
+
+
+def test_open_streams_end_when_access_is_revoked(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, store, _):
+      token, _ = await session_cookie(c)
+      ws = await c.ws_connect("/ws/compact_state", headers=rh({"Origin": ORIGIN}, cookie=token))
+      assert (await ws.receive_str()) == "hello"
+      store.revoke_all_sessions()
+      msg = await asyncio.wait_for(ws.receive(), timeout=3)
+      assert msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR)
+
+      token, _ = await session_cookie(c)
+      r = await c.get("/api/dashcam/video/x--0", headers=rh(cookie=token))
+      assert r.status == 200 and r.headers["Cache-Control"] == "no-store, private"
+      await r.content.read(10)
+      store.set_enabled(False)
+      with pytest.raises(aiohttp.ClientError):
+        await asyncio.wait_for(r.content.read(), timeout=3)
+  run(body())
+
+
+def test_password_change_logs_out_remote_sessions(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, store, _):
+      token, _ = await session_cookie(c)
+      assert (await c.get("/api/settings", headers=rh(cookie=token))).status == 200
+      store.set_password("another password")
+      assert (await c.get("/api/settings", headers=rh(cookie=token))).status == 401
+  run(body())
+
+
+def test_logout(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      token, _ = await session_cookie(c)
+      r = await c.post("/remote/api/logout", headers=rh({"Origin": ORIGIN}, cookie=token))
+      assert r.status == 200
+      assert (await c.get("/api/settings", headers=rh(cookie=token))).status == 401
+  run(body())
+
+
+def lh(extra=None):
+  h = {"Content-Type": "application/json", "Host": "192.168.0.25:7000", "Origin": "http://192.168.0.25:7000"}
+  h.update(extra or {})
+  return h
+
+
+def test_local_management_refuses_cross_site_and_rebinding(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=False) as (c, store, _):
+      st = await (await c.get("/api/remote_access/status", headers={"Host": "192.168.0.25:7000"})).json()
+      assert st["has_password"] and st["url"] == f"https://{HOST}/"
+      assert "tunnel_token" not in json.dumps(st)
+      pw = '{"password":"new password 1"}'
+      bad = [
+        lh({"Content-Type": "text/plain"}),
+        lh({"Origin": "http://evil.example.com"}),
+        {k: v for k, v in lh().items() if k != "Origin"},
+        lh({"Origin": "null"}),
+        lh({"Host": "evil.example.com:7000", "Origin": "http://evil.example.com:7000"}),
+      ]
+      for headers in bad:
+        assert (await c.post("/api/remote_access/password", data=pw, headers=headers)).status == 403, headers
+      assert not store.verify_password("new password 1")
+      for host in ("comma-db5ce68d.tail815b6e.ts.net:7000", "comma-db5ce68d:7000", "localhost:7000"):
+        r = await c.post("/api/remote_access/password", data=pw, headers=lh({"Host": host, "Origin": f"http://{host}"}))
+        assert r.status == 200, host
+      assert store.verify_password("new password 1")
+      assert (await c.post("/api/remote_access/password", data='{"password":"short"}', headers=lh())).status == 400
+      r = await c.post("/api/remote_access/disable", data="{}", headers=lh())
+      assert r.status == 200 and not store.enabled()
+  run(body())
+
+
+def test_management_is_not_reachable_remotely(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      token, _ = await session_cookie(c)
+      for path in ("/api/remote_access/password", "/api/remote_access/enable", "/api/remote_access/disable"):
+        r = await c.post(path, data='{"password":"evil password"}',
+                         headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}, cookie=token))
+        assert r.status == 403, path
+  run(body())
+
+
+def test_disable_during_enable_wins(tmp_path, monkeypatch):
+  import threading
+  import time
+  from openpilot.selfdrive.carrot.server.services import remote_tunnel
+  gate = threading.Event()
+
+  def slow_enable(store, dongle, should_enable=lambda: True, **_):
+    deadline = time.monotonic() + 5
+    while not gate.is_set() and time.monotonic() < deadline:
+      time.sleep(0.02)
+    if should_enable():
+      store.set_enabled(True)
+
+  monkeypatch.setattr(remote_tunnel, "enable", slow_enable)
+
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=False, enabled=False) as (c, store, app):
+      assert (await c.post("/api/remote_access/enable", data="{}", headers=lh())).status == 202
+      assert (await c.post("/api/remote_access/disable", data="{}", headers=lh())).status == 200
+      gate.set()
+      await app[remote_gate.STATE_KEY]["enable_task"]
+      assert not store.enabled()
+  run(body())
+
+
+def test_remote_answers_are_trimmed(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      token, _ = await session_cookie(c)
+      r = await c.get("/api/settings/snapshot", headers=rh({"Accept-Encoding": "gzip"}, cookie=token))
+      assert r.status == 200
+      data = await r.json()
+      assert data["values"] == {"LatSmoothSec": 13}
+      assert data["device_network"] == {} and data["device_ssh"] == {} and data["profiles"] == []
+      assert data["device_values"] == {"DongleId": DONGLE}
+      text = json.dumps(data)
+      assert "SERIAL123" not in text and "192.168.0.25" not in text and "u:p@" not in text
+      ws = await (await c.get("/api/web_settings", headers=rh(cookie=token))).json()
+      assert ws["settings"] == {"theme": "dark"}
+    async with server(tmp_path, monkeypatch, remote=False) as (c, _, _):
+      data = await (await c.get("/api/settings/snapshot")).json()
+      assert data["device_network"] == {"ip": "192.168.0.25"}, "local answers are not trimmed"
+  run(body())

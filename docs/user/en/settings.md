@@ -41,6 +41,22 @@ For example, if the device IP is `192.168.0.25`, open:
 
 See [Carrot Web](https://github.com/ajouatom/openpilot/wiki/Guide-Carrot-Web) for connection troubleshooting and an overview of the other screens.
 
+### Remote access (open from anywhere)
+
+With **Settings → Device → Remote access** on, this device's Carrot Web opens from any network at `https://<dongle_id>.hyuklee.cc` (short form `hyuklee.cc/<dongle_id>`), without Tailscale or a phone hotspot.
+
+1. Open Carrot Web on the same network as the device (Wi-Fi or Tailscale) and set a remote password (8+ characters) under **Settings → Device → Remote access**. The password can only be set or changed on the same network, and changing it ends every remote login.
+2. Press **Turn on remote access**. The first time, the device gets its own address from the registration server and downloads the connector (cloudflared, about 38 MB); on LTE alone this is slow, so turn it on over Wi-Fi.
+3. Open the address shown; it asks for the remote password. Five wrong tries lock that client out for 5 minutes.
+
+A remote page can view settings, the live view (road camera) and the dashcam list and videos. Changing settings and watching videos or thumbnails work only while the car is off. Terminals, tools, updates and branches, reboot and power off, SSH keys, settings restore and backup download, profiles, change history, Mapbox keys, raw drive logs (rlog/qlog) and replay, and RC remote control are blocked remotely because they are risky or can carry secrets; use them on the same network.
+
+- While remote access is on, the device keeps the connector running. Turning it off stops it at once; the address stays registered, so turning it on again reuses it.
+- Remote pages still travel over the device's own internet (LTE and so on), so a slow device link means a slow page. Images and scripts are served by Cloudflare after the first load.
+- Remote access passes through the Cloudflare account of whoever runs hyuklee.cc, who can see the traffic (passwords included), change what the address shows or stop the service. Turn it on only if you trust that person, and do not reuse a password from elsewhere.
+- A dongle ID is not secret and registration is first come, first served. "Dongle already registered" means someone registered your ID first; do not type your password at that address, and tell the hyuklee.cc operator.
+- After a device reset that wipes `/data/carrot/remote`, getting the same address back needs a reset by the operator.
+
 ### Web layout defaults
 
 On a fresh install, `Tools > Web Settings > Layout` starts with **Area 1 full screen** in both orientations: Area 1 is **Carrot Vision** and Area 2 is **Carrot Navi**. **Default** restores both orientations to Area 1 full screen with Carrot Vision in Area 1 and Carrot Navi in Area 2. Each area can hold **Carrot Vision**, **Carrot Navi**, **Drive Insights**, or **3D View** (a 3D drive view, live only). See [Carrot Web layout](carrot-web.md#layout) for the per-screen details.

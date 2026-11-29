@@ -285,6 +285,22 @@ function start_carrot_web {
   fi
 }
 
+function start_carrot_remote {
+  # Remote access connector (docs/carrot_remote_access_20261129.md). The watchdog idles until remote access is
+  # turned on in Carrot web; it runs outside manager like the Carrot web watchdog.
+  [ "$CARROT_WEB_EXTERNAL" = "1" ] || return
+  local watchdog_script="$DIR/scripts/carrot_remote_watchdog.sh"
+  [ -f "$watchdog_script" ] || return
+  if command -v pgrep >/dev/null 2>&1 && pgrep -f '[c]arrot_remote_watchdog[.]sh' >/dev/null 2>&1; then
+    return
+  fi
+  if command -v setsid >/dev/null 2>&1; then
+    setsid bash "$watchdog_script" >> /tmp/carrot_remote.log 2>&1 &
+  else
+    bash "$watchdog_script" >> /tmp/carrot_remote.log 2>&1 &
+  fi
+}
+
 function big_model_artifact_ready {
   python3 -c 'from openpilot.selfdrive.modeld.helpers import active_usbgpu_compiled_path; raise SystemExit(0 if active_usbgpu_compiled_path() is not None else 1)' 2>/dev/null
 }
@@ -662,6 +678,7 @@ function launch {
     exec 9>&-
     unset CARROT_BOOT_LOCK_FD
     start_carrot_web
+    start_carrot_remote
   )
 
 
