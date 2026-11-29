@@ -53,8 +53,8 @@ if(!supported){on.disabled=true;say(isIOS&&!standalone?'홈 화면에 추가한 
 try{const c=await current();const subscribed=!!(c&&c.sub);on.hidden=subscribed;off.hidden=!subscribed;if(subscribed)say('이 폰은 공지 알림을 받고 있습니다.',true)}catch(e){say('준비하지 못했습니다: '+e.message)}}
 on.addEventListener('click',async()=>{on.disabled=true;say('');try{const perm=await Notification.requestPermission();if(perm!=='granted'){say('알림이 허용되지 않았습니다. 브라우저 설정에서 이 사이트 알림을 허용해 주세요.');return}
 const k=await (await fetch('/api/v1/push/vapid')).json();const c=await current();const sub=c.sub||await c.reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:u8(k.key)});
-const dongle=new URLSearchParams(location.search).get('d')||'';const r=await fetch('/api/v1/push/subscribe',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({subscription:sub.toJSON(),dongle_id:/^[0-9a-f]{16}$/.test(dongle)?dongle:undefined})});
-if(!r.ok)throw new Error((await r.json().catch(()=>({}))).error||r.status);say('공지 알림을 켰습니다.',true)}catch(e){say('켜지 못했습니다: '+e.message)}finally{on.disabled=false;refresh()}});
+const dongle=new URLSearchParams(location.search).get('d')||'';let r=null;try{r=await fetch('/api/v1/push/subscribe',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({subscription:sub.toJSON(),dongle_id:/^[0-9a-f]{16}$/.test(dongle)?dongle:undefined})})}catch(e){r=null}
+if(!r||!r.ok){const err=r?((await r.json().catch(()=>({}))).error||r.status):'network';await sub.unsubscribe().catch(()=>{});throw new Error(err)}say('공지 알림을 켰습니다.',true)}catch(e){say('켜지 못했습니다: '+e.message)}finally{on.disabled=false;refresh()}});
 off.addEventListener('click',async()=>{off.disabled=true;try{const c=await current();if(c&&c.sub){await fetch('/api/v1/push/unsubscribe',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({endpoint:c.sub.endpoint})});await c.sub.unsubscribe()}say('공지 알림을 껐습니다.',true)}catch(e){say('끄지 못했습니다: '+e.message)}finally{off.disabled=false;refresh()}});
 refresh();loadList();`;
   return htmlPage("당근 공지 알림", body, script);

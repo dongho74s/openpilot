@@ -14,6 +14,7 @@ const API = "https://api.cloudflare.com/client/v4";
 const PUSH_SUBJECT = "https://hyuklee.cc";
 const PUSH_BATCH = 40;  // stays under the free plan's 50 subrequests per invocation
 const MAX_ANNOUNCEMENTS = 20;
+const MAX_PUSH_ROUNDS = 3;
 const DONGLE_RE = /^[0-9a-f]{16}$/;
 const SECRET_RE = /^[0-9a-f]{64}$/;
 const MAX_BODY = 1024;
@@ -322,32 +323,57 @@ export class Announcements {
     return { status: 200, body: { subscribers: (await this.ctx.storage.get("meta:subs")) || 0, sending: !!send } };
   }
 
-  // One batch per alarm, so each run stays within the per-invocation subrequest limit.
+  // One batch per alarm, so each run stays within the per-invocation subrequest limit. Runs under
+  // blockConcurrencyWhile, so a new announcement cannot interleave with a batch and lose its send job. Pushes that
+  // fail for a while (429, 5xx, network) are tried again up to MAX_PUSH_ROUNDS times, a minute or more apart.
   async alarm() {
+    return this.ctx.blockConcurrencyWhile(() => this._alarm());
+  }
+
+  async _alarm() {
     const storage = this.ctx.storage;
-    const send = await storage.get("send");
-    if (!send) return;
+    const job = await storage.get("send");
+    if (!job) return;
     const vapid = await loadOrCreateVapid(storage);
-    const opts = { prefix: "sub:", limit: PUSH_BATCH };
-    if (send.cursor) opts.startAfter = send.cursor;
-    const batch = await storage.list(opts);
-    let last = send.cursor;
-    for (const [key, rec] of batch) {
-      last = key;
-      let outcome = "retry";
+    const failed = Array.isArray(job.failed) ? [...job.failed] : [];
+    let keys;
+    let next = { ...job };
+    if (!job.pending) {
+      const opts = { prefix: "sub:", limit: PUSH_BATCH };
+      if (job.cursor) opts.startAfter = job.cursor;
+      keys = [...(await storage.list(opts)).keys()];
+      next.cursor = keys.length ? keys[keys.length - 1] : job.cursor;
+      next.done_listing = keys.length < PUSH_BATCH;
+    } else {
+      keys = job.pending.slice(0, PUSH_BATCH);
+      next.pending = job.pending.slice(PUSH_BATCH);
+    }
+    for (const key of keys) {
+      const rec = await storage.get(key);
+      if (!rec) continue;
+      let outcome;
       try {
         outcome = await sendPush(this.fetchImpl, vapid, rec.endpoint, Date.now(), PUSH_SUBJECT);
       } catch {
         outcome = "retry";
       }
       if (outcome === "gone") await this._remove(key);
+      else if (outcome === "retry" && failed.length < 5000) failed.push(key);
     }
-    if (batch.size < PUSH_BATCH) {
-      await storage.delete("send");
-    } else {
-      await storage.put("send", { ...send, cursor: last });
+    next.failed = failed;
+    const passDone = job.pending ? next.pending.length === 0 : next.done_listing;
+    if (!passDone) {
+      await storage.put("send", next);
       await storage.setAlarm(Date.now() + 1000);
+      return;
     }
+    const round = (job.round || 0) + 1;
+    if (failed.length && round < MAX_PUSH_ROUNDS) {
+      await storage.put("send", { ann: job.ann, round, pending: failed, failed: [] });
+      await storage.setAlarm(Date.now() + 60_000 * round);
+      return;
+    }
+    await storage.delete("send");
   }
 }
 
@@ -368,13 +394,38 @@ function announcements(env) {
   };
 }
 
-async function readJson(request, limit) {
-  if (!(request.headers.get("content-type") || "").toLowerCase().startsWith("application/json")) return null;
+// Reads at most `limit` bytes and stops as soon as the body is larger, instead of buffering it whole first.
+async function readLimited(request, limit) {
   const len = Number.parseInt(request.headers.get("content-length") || "0", 10);
   if (len > limit) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const parts = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    bytes.set(p, off);
+    off += p.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function readJson(request, limit) {
+  if (!(request.headers.get("content-type") || "").toLowerCase().startsWith("application/json")) return null;
   try {
-    const text = await request.text();
-    if (text.length > limit) return null;
+    const text = await readLimited(request, limit);
+    if (text === null) return null;
     const body = JSON.parse(text);
     return body && typeof body === "object" && !Array.isArray(body) ? body : null;
   } catch {
@@ -452,12 +503,10 @@ async function register(request, env, deps) {
   if (!(request.headers.get("content-type") || "").toLowerCase().startsWith("application/json")) {
     return json({ error: "bad_request" }, 400);
   }
-  const len = Number.parseInt(request.headers.get("content-length") || "0", 10);
-  if (len > MAX_BODY) return json({ error: "too_large" }, 413);
   let body;
   try {
-    const text = await request.text();
-    if (text.length > MAX_BODY) return json({ error: "too_large" }, 413);
+    const text = await readLimited(request, MAX_BODY);
+    if (text === null) return json({ error: "too_large" }, 413);
     body = JSON.parse(text);
   } catch {
     return json({ error: "bad_json" }, 400);

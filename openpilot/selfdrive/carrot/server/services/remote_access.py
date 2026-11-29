@@ -168,12 +168,15 @@ class RemoteStore:
   def _write_sessions(self, sessions: dict[str, float]) -> None:
     self._write_json("sessions.json", {"gen": self.auth_generation(), "sessions": sessions})
 
-  def create_session(self, generation: int | None = None) -> str | None:
-    """Issue a session, unless the auth generation moved since `generation` was read (then None)."""
+  def create_session(self, generation: int | None = None, require_enabled: bool = False) -> str | None:
+    """Issue a session, unless the auth generation moved since `generation` was read, or (require_enabled) remote
+    access is off; then None."""
     token = secrets.token_urlsafe(32)
     with self._lock:
       current = self.auth_generation()
       if current < 0 or (generation is not None and generation != current):
+        return None
+      if require_enabled and not self.enabled():
         return None
       sessions = self._sessions()
       sessions[_sha256(token)] = self._clock() + SESSION_TTL_S

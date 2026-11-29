@@ -587,3 +587,36 @@ def test_login_during_a_password_change_never_pairs_new_generation_with_old_pass
       assert store.session_count() == 0
       assert (await login(c, password="brand new password")).status == 200
   run(body())
+
+
+def test_a_login_waiting_in_line_is_void_after_turn_off_or_log_out_all(tmp_path, monkeypatch):
+  import threading
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, store, app):
+      for revoke in ("logout_all", "disable"):
+        started, release = threading.Event(), threading.Event()
+        real_check = store.check_password
+
+        def paused_check(rec, pw, real=real_check, started=started, release=release):
+          ok = real(rec, pw)
+          started.set()
+          release.wait(5)
+          return ok
+        monkeypatch.setattr(store, "check_password", paused_check)
+        first = asyncio.ensure_future(login(c))          # holds the login slot
+        await asyncio.to_thread(started.wait, 5)
+        monkeypatch.setattr(store, "check_password", real_check)
+        queued = asyncio.ensure_future(login(c))         # waits for the slot
+        await asyncio.sleep(0.2)
+        if revoke == "logout_all":
+          store.revoke_all_sessions()
+        else:
+          store.disable()
+        release.set()
+        assert (await first).status == 409
+        r = await queued
+        assert r.status in (404, 409), (revoke, r.status)
+        assert "Set-Cookie" not in r.headers
+        assert store.session_count() == 0
+        store.set_enabled(True)
+  run(body())

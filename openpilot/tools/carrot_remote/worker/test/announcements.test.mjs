@@ -245,3 +245,57 @@ test("admin needs a valid Cloudflare Access login for the admin email", async ()
   const off = routeSetup({ ACCESS_AUD: "" });
   assert.equal((await handle(new Request(`${ORIGIN}/admin`, { headers: { "cf-access-jwt-assertion": tok } }), off.e, { ...off.deps, fetch: a.fetchImpl })).status, 403, "admin is off without config");
 });
+
+
+test("pushes that fail for a while are tried again in later rounds, then given up", async () => {
+  const ctx = fakeCtx();
+  let calls = 0;
+  const push = pushFake((url) => {
+    calls++;
+    if (url.endsWith("abc1")) return calls <= 2 ? 503 : 201;   // recovers on the second round
+    if (url.endsWith("abc2")) return 429;                       // never recovers
+    return 201;
+  });
+  const ann = new Announcements(ctx, env(), push.fetchImpl);
+  for (let i = 0; i < 3; i++) await ann.subscribe(sub(i), undefined, "1.1.1.1", T0);
+  await ann.announce("t", "b", T0, "op");
+  await runAlarms(ann, ctx);
+  const per = (n) => push.sent.filter((x) => x.url.endsWith(`abc${n}`)).length;
+  assert.equal(per(0), 1);
+  assert.equal(per(1), 2, "retried once, then delivered");
+  assert.equal(per(2), 3, "three rounds, then given up");
+  assert.equal((await ann.stats()).body.sending, false);
+  assert.equal((await ann.stats()).body.subscribers, 3, "temporary failures do not unsubscribe");
+});
+
+test("an announcement posted during a sending batch keeps its own send job", async () => {
+  const ctx = fakeCtx();
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let first = true;
+  const ann = new Announcements(ctx, env(), async () => {
+    if (first) { first = false; await gate; }
+    return new Response(null, { status: 201 });
+  });
+  await ann.subscribe(sub(0), undefined, "1.1.1.1", T0);
+  await ann.announce("A", "a", T0, "op");
+  ctx.alarm = null;
+  const running = ann.alarm();                 // holds the first push
+  const posting = ann.announce("B", "b", T0 + 1, "op");
+  await new Promise((r) => setTimeout(r, 20));
+  release();
+  await running;
+  await posting;
+  const latest = (await ann.latest()).body;
+  assert.equal(latest.title, "B");
+  assert.equal(ctx.m.get("send")?.ann, latest.id, "B's send job survived A's batch");
+});
+
+test("oversized JSON bodies are refused", async () => {
+  const { e, deps } = routeSetup();
+  const big = JSON.stringify({ subscription: sub(1), pad: "x".repeat(8000) });
+  const r = await handle(new Request(`${ORIGIN}/api/v1/push/subscribe`, {
+    method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: big,
+  }), e, deps);
+  assert.equal(r.status, 400);
+});
