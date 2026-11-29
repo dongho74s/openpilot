@@ -129,18 +129,32 @@ def test_status_chip():
   assert L2.status_chip(base_state(cruise_display_state="off", lfa_active=False)) == ("수동 운전", False)
 
 
-def test_vehicle_card_shows_only_reported_values_then_this_drive():
-  trip = TripReportState(duration_s=228.0, moving_time_s=228.3, distance_m=3425.7, average_speed_kph=54.0)
-  traverse = HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5, oil_life_percent=84.7, battery_voltage=13.6)
-  assert L2.vehicle_card_cells(traverse, trip) == [
-    ("배터리", "13.6", "V"), ("오일 수명", "85", "%"), ("연료", "35", "%"),
-    ("주행 시간", "3", "분"), ("주행 거리", "3.4", "km"), ("평균 속도", "54", "km/h"),
-  ]
-  assert L2.vehicle_card_cells(None, trip) == [("주행 시간", "3", "분"), ("주행 거리", "3.4", "km"), ("평균 속도", "54", "km/h")]
-  assert L2.vehicle_card_cells(None, TripReportState()) == [("주행 시간", "0", "분")]
-  full = HudVehicleInfo(coolant_temp_c=94.0, battery_voltage=12.0, oil_life_percent=91.0, engine_rpm=1412.0, fuel_percent=50.0)
-  assert len(L2.vehicle_card_cells(full, trip)) == 6
-  assert L2.vehicle_card_cells(full, trip)[3] == ("엔진 회전", "1,412", "rpm")
+def test_trip_card_numbers():
+  trip = TripReportState(duration_s=228.0, moving_time_s=227.9, distance_m=3420.6, average_speed_kph=54.0,
+                         max_speed_kph=67.3, auto_ratio_percent=29.47, hard_accel_count=0, hard_brake_count=1)
+  assert L2.trip_headline(trip) == [("주행 거리", "3.4", "km"), ("주행 시간", "3", "분"), ("평균 속도", "54", "km/h")]
+  assert L2.trip_headline(replace(trip, duration_s=3900.0))[1] == ("주행 시간", "1:05", "")
+  assert L2.trip_headline(None)[0] == ("주행 거리", "--", "km")
+  assert L2.trip_auto_ratio(trip) == pytest.approx(29.47) and L2.trip_auto_ratio(TripReportState()) is None
+  assert L2.trip_extras(trip) == [("최고 속도", "67", "km/h", None), ("급가속", "0", "회", None), ("급제동", "1", "회", None)]
+
+
+def test_vehicle_readings_show_only_what_the_car_reports_with_gauges():
+  traverse = HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5, oil_life_percent=84.7, battery_voltage=13.9)
+  rows = L2.vehicle_readings(traverse)
+  assert [(k, v, u) for k, v, u, _g in rows] == [("연료", "35", "%"), ("오일 수명", "85", "%"), ("배터리", "13.9", "V")]
+  assert rows[0][3] == pytest.approx(0.345) and 0.0 < rows[2][3] < 1.0
+  assert L2.vehicle_readings(None) == [] and L2.vehicle_readings(HudVehicleInfo(outside_temp_c=5.0)) == []
+
+
+def test_turn_progress_fills_as_the_maneuver_gets_closer():
+  sm = L2.Layout2Smoother()
+  guide = lambda d, text="국제여객터미널": HudRouteGuidance(d, 1, text, 19921, 1777, "navdy")  # noqa: E731
+  assert sm.update(base_state(route_guidance=guide(1000)), 0.0).turn_progress == 0.0
+  view = frames(sm, [base_state(route_guidance=guide(500))] * 40, start=0.05)
+  assert view.turn_progress == pytest.approx(0.5, abs=0.01)
+  assert sm.update(base_state(route_guidance=guide(800, "다른 길")), 2.1).turn_progress == 0.0, "a new maneuver starts over"
+  assert sm.update(base_state(route_guidance=None), 2.15).turn_progress is None
 
 
 def test_accel_bar_and_gear():

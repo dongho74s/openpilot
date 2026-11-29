@@ -674,9 +674,25 @@ class Layout2DrawMixin:
     else:
       self._l2_vehicle_card(state, pal, x0, y0, w, h)
 
+  def _l2_bar(self, x, y, w, h, fraction, track, fill) -> None:
+    self._l2_rounded(x, y, w, h, h * 0.5, fill=track)
+    if fraction is not None and fraction > 0.0:
+      self._l2_rounded(x, y, max(h, w * min(1.0, fraction)), h, h * 0.5, fill=fill)
+
+  def _l2_stat_row(self, cells, x, y, w, pal, value_size: float, columns: int = 3) -> None:
+    """Label over value + unit, in equal columns."""
+    col_w = w / columns
+    for i, cell in enumerate(cells[:columns]):
+      label, value, unit = cell[:3]
+      cx = x + i * col_w
+      self._l2_text(label, cx, y, 15.0, pal.fg2, "regular")
+      vw = self._l2_text(value, cx, y + value_size * 0.5 + 17.0, value_size, pal.fg, "semibold", spacing=-0.5)
+      if unit:
+        self._l2_text(unit, cx + vw + 3.0, y + value_size * 0.5 + 17.0 + value_size * 0.18, 15.0, pal.fg2, "medium")
+
   def _l2_navi_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
     g = state.route_guidance
-    cx0, cy0 = x0 + 30.0, y0 + 28.0
+    cx0, cy0, inner = x0 + 30.0, y0 + 28.0, w - 60.0
     self._l2_rounded(cx0, cy0, 98.0, 98.0, 24.0, fill=pal.fg)
     self._l2_turn_arrow(L2.turn_icon(g.turn_info), cx0 + 49.0, cy0 + 49.0, 0.62, pal.bg0)
     value, unit = L2.format_turn_distance(g.turn_distance_m, self.is_metric)
@@ -686,39 +702,52 @@ class Layout2DrawMixin:
     road = " · ".join(part for part in (g.main_text, L2.turn_label(g.turn_info)) if part)
     road = self._l2_ellipsize(road, 24.0, "medium", x0 + w - 30.0 - tx)
     self._l2_text(road, tx, cy0 + 84.0, 24.0, pal.fg2, "medium")
-
-    mid = [("남은 시간 ", 17.0, pal.fg2, "regular"), (L2.remaining_minutes_text(g.goal_time_s), 17.0, pal.fg, "semibold")]
-    source = L2.SOURCE_LABELS.get(g.source)
-    if source:
-      mid.append((f" · {source}", 17.0, pal.fg2, "regular"))
-    if g.goal_time_s > 0:
-      self._l2_runs(mid, cx0, y0 + 170.0 + 12.0)
-
+    # how far along to the turn
+    progress = self._l2_view.turn_progress
+    self._l2_bar(cx0, y0 + 148.0, inner, 6.0, progress, pal.line, pal.accent)
+    # the trip remainder, in big numbers
+    remaining = L2.remaining_minutes_text(g.goal_time_s)
+    minutes = remaining[:-1] if remaining.endswith("분") and "시간" not in remaining else remaining
+    cells = [("도착", L2.arrival_text(g.goal_time_s) if g.goal_time_s > 0 else "--", ""),
+             ("남은 거리", L2.format_goal_distance(g.goal_distance_m, self.is_metric).split(" ")[0] if g.goal_distance_m > 0 else "--",
+              "km" if self.is_metric else "mi"),
+             ("남은 시간", minutes if g.goal_time_s > 0 else "--", "분" if remaining.endswith("분") and "시간" not in remaining else "")]
+    self._l2_stat_row(cells, cx0, y0 + 182.0, inner, pal, 32.0)
+    # footer: the limit here and where the guidance comes from
     foot_top = y0 + h - 26.0 - 34.0 - 18.0
-    self._l2_rect(cx0, foot_top, w - 60.0, 1.0, pal.card_line)
+    self._l2_rect(cx0, foot_top, inner, 1.0, pal.card_line)
     fy = foot_top + 18.0 + 17.0
     limit = state.speed_limit_kph
     if limit is not None and limit > 0:
       self._l2_limit_sign(cx0 + 17.0, fy, 17.0, 4.0, str(L2.display_speed(limit, self.is_metric)), 13.0, pal.red)
       self._l2_text("현재 제한속도", cx0 + 34.0 + 10.0, fy, 19.0, pal.fg2, "regular")
-    if g.goal_distance_m > 0 or g.goal_time_s > 0:
-      self._l2_runs([(L2.arrival_text(g.goal_time_s), 19.0, pal.fg, "semibold"),
-                     (f" 도착 · {L2.format_goal_distance(g.goal_distance_m, self.is_metric)}", 19.0, pal.fg2, "regular")],
-                    x0 + w - 30.0, fy, anchor="right")
+    source = L2.SOURCE_LABELS.get(g.source)
+    if source:
+      self._l2_text(source, x0 + w - 30.0, fy, 17.0, pal.fg2, "regular", anchor="right")
 
   def _l2_vehicle_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
-    cx0, cy0 = x0 + 30.0, y0 + 28.0
-    self._l2_text("차량 상태", cx0, cy0 + 11.0, 18.0, pal.fg2, "semibold", spacing=0.5)
-    self._l2_text("CAN 실측 값", x0 + w - 30.0, cy0 + 18.0, 15.0, pal.fg2, "regular", anchor="right")
-    cells = L2.vehicle_card_cells(state.vehicle_info, state.trip_report, self.is_metric)
-    col_w = (w - 60.0 - 16.0) / 3.0
-    for index, (label, value, unit) in enumerate(cells):
-      col, row = index % 3, index // 3
-      x = cx0 + col * (col_w + 8.0)
-      y = cy0 + 22.0 + 14.0 + 10.0 + row * 70.0
-      self._l2_text(label, x, y + 9.0, 15.0, pal.fg2, "regular")
-      vw = self._l2_text(value, x, y + 40.0, 28.0, pal.fg, "semibold")
-      self._l2_text(unit, x + vw + 2.0, y + 45.0, 15.0, pal.fg2, "medium")
+    cx0, cy0, inner = x0 + 30.0, y0 + 28.0, w - 60.0
+    trip = state.trip_report
+    self._l2_text("이번 주행", cx0, cy0 + 11.0, 18.0, pal.fg2, "semibold", spacing=0.5)
+    self._l2_stat_row(L2.trip_headline(trip, self.is_metric), cx0, cy0 + 46.0, inner, pal, 34.0)
+    ratio = L2.trip_auto_ratio(trip)
+    ry = cy0 + 128.0
+    self._l2_text("자동 주행", cx0, ry, 15.0, pal.fg2, "regular")
+    self._l2_text("--" if ratio is None else f"{L2.round_half_up(ratio)}%", x0 + w - 30.0, ry, 17.0, pal.fg, "semibold",
+                  anchor="right")
+    self._l2_bar(cx0, ry + 16.0, inner, 6.0, None if ratio is None else ratio / 100.0, pal.line, pal.accent)
+    # what the car reports (fuel, oil life, battery), or this drive's extremes when it reports nothing
+    readings = L2.vehicle_readings(state.vehicle_info)
+    title = "차량" if readings else "이번 주행 기록"
+    rows = readings or L2.trip_extras(trip, self.is_metric)
+    div_y = ry + 44.0
+    self._l2_rect(cx0, div_y, inner, 1.0, pal.card_line)
+    self._l2_text(title, cx0, div_y + 22.0, 15.0, pal.fg3, "semibold")
+    self._l2_stat_row(rows, cx0, div_y + 50.0, inner, pal, 26.0)
+    col_w = inner / 3.0
+    for i, (_label, _value, _unit, gauge) in enumerate(rows[:3]):
+      if gauge is not None:
+        self._l2_bar(cx0 + i * col_w, div_y + 108.0, col_w - 22.0, 4.0, gauge, pal.line, pal.fg2)
 
   # --- alert banner: a card under the status chip, in the layout's own type and colours -----------------------------
   def _l2_alert(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:

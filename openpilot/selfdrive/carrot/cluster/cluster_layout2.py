@@ -513,6 +513,7 @@ class Layout2View:
   alert: object | None = None
   alert_opacity: float = 0.0
   travel_m: float = 0.0
+  turn_progress: float | None = None
 
 
 def lane_keys(lanes) -> dict[str, tuple[tuple[ModelPathPoint, ...], str]]:
@@ -544,6 +545,9 @@ class Layout2Smoother:
     self.alert: SmoothAlert | None = None
     self.lead_radar = False
     self.travel_m = 0.0
+    self.turn_key: tuple | None = None
+    self.turn_start_m = 0.0
+    self.turn_progress = 0.0
 
   def update(self, state: ClusterUiState, now: float) -> Layout2View:
     dt = 0.0 if self.last_t is None else now - self.last_t
@@ -570,7 +574,21 @@ class Layout2Smoother:
     self._update_cars(car_candidates(state), dt, snap)
     self.accel += (float(state.accel_mps2 or 0.0) - self.accel) * (1.0 if snap else ease(dt, ACCEL_TAU_S))
     self._update_alert(getattr(state, "alert", None), dt, snap)
+    self._update_turn(getattr(state, "route_guidance", None), dt, snap)
     return self._view()
+
+  def _update_turn(self, guidance, dt: float, snap: bool) -> None:
+    """How far along the way to the next maneuver we are, from the distance it had when it was first announced."""
+    if not guidance_visible(guidance):
+      self.turn_key = None
+      return
+    key = (guidance.turn_info, guidance.main_text)
+    if key != self.turn_key or guidance.turn_distance_m > self.turn_start_m + 50.0:
+      self.turn_key, self.turn_start_m = key, float(guidance.turn_distance_m)
+      self.turn_progress = 0.0
+    target = 1.0 - guidance.turn_distance_m / max(1.0, self.turn_start_m)
+    target = max(0.0, min(1.0, target))
+    self.turn_progress += (target - self.turn_progress) * (1.0 if snap else ease(dt, 0.3))
 
   def _update_lines(self, targets, dt: float, snap: bool) -> None:
     for key, (points, style) in targets.items():
@@ -699,6 +717,7 @@ class Layout2Smoother:
       alert=self.alert.alert if self.alert is not None else None,
       alert_opacity=self.alert.opacity if self.alert is not None else 0.0,
       travel_m=self.travel_m,
+      turn_progress=self.turn_progress if self.turn_key is not None else None,
     )
 
 
@@ -806,7 +825,8 @@ SOURCE_LABELS = {"navdy": "나브디 경유 안내"}
 
 FIXED_TEXT = (
   "자동 조향 · 차간 유지 수동 운전 차간 단계 앞차 없음 레이더 카메라 방면 남은 시간 분 도착 현재 제한속도 차량 상태",
-  "CAN 실측 값 냉각수 배터리 오일 수명 엔진 회전 연료 주행 거리 평균 속도 직진 °C",
+  "CAN 실측 값 냉각수 배터리 오일 수명 엔진 회전 연료 주행 거리 평균 속도 직진 °C 이번 주행 자동 차량 최고 급가속 급제동 회",
+  "도착 남은 거리 안내 다음",
   *TURN_LABELS.values(), *SOURCE_LABELS.values(),
 )
 
@@ -906,30 +926,55 @@ def lead_speed_kph(vehicle: DetectedVehicle, ego_kph: float) -> float | None:
   return None
 
 
-def vehicle_card_cells(info: HudVehicleInfo | None, trip: TripReportState | None,
-                       is_metric: bool = True) -> list[tuple[str, str, str]]:
-  """Up to six (label, value, unit) cells for the right card when no route is running: what the car reports, then
-  this drive (time, distance, average speed)."""
-  cells: list[tuple[str, str, str]] = []
-  if info is not None:
-    if info.coolant_temp_c is not None:
-      cells.append(("냉각수", f"{round_half_up(info.coolant_temp_c):d}", "°C"))
-    if info.battery_voltage is not None:
-      cells.append(("배터리", f"{info.battery_voltage:.1f}", "V"))
-    if info.oil_life_percent is not None:
-      cells.append(("오일 수명", f"{round_half_up(info.oil_life_percent):d}", "%"))
-    if info.engine_rpm is not None:
-      cells.append(("엔진 회전", f"{round_half_up(info.engine_rpm):,d}", "rpm"))
-    if info.fuel_percent is not None:
-      cells.append(("연료", f"{round_half_up(info.fuel_percent):d}", "%"))
-  if trip is not None:
-    cells.append(("주행 시간", f"{int(max(0.0, trip.duration_s) // 60):d}", "분"))
-    if trip.distance_m > 0.0:
-      distance = trip.distance_m / 1000.0 if is_metric else trip.distance_m / 1609.344
-      cells.append(("주행 거리", f"{distance:.1f}", "km" if is_metric else "mi"))
-    if trip.moving_time_s > 0.0 and trip.average_speed_kph > 0.0:
-      cells.append(("평균 속도", f"{display_speed(trip.average_speed_kph, is_metric):d}", speed_unit(is_metric)))
-  return cells[:6]
+def _duration_text(seconds: float) -> tuple[str, str]:
+  minutes = int(max(0.0, seconds) // 60)
+  return (f"{minutes // 60}:{minutes % 60:02d}", "") if minutes >= 60 else (f"{minutes}", "분")
+
+
+def trip_headline(trip: TripReportState | None, is_metric: bool = True) -> list[tuple[str, str, str]]:
+  """The trip card's three big numbers: distance, time, average speed ("--" until known)."""
+  unit_d, unit_v = ("km" if is_metric else "mi"), speed_unit(is_metric)
+  if trip is None:
+    return [("주행 거리", "--", unit_d), ("주행 시간", "--", ""), ("평균 속도", "--", unit_v)]
+  distance = "--" if trip.distance_m <= 0.0 else f"{trip.distance_m / (1000.0 if is_metric else 1609.344):.1f}"
+  average = (f"{display_speed(trip.average_speed_kph, is_metric):d}"
+             if trip.moving_time_s > 0.0 and trip.average_speed_kph > 0.0 else "--")
+  time_value, time_unit = _duration_text(trip.duration_s)
+  return [("주행 거리", distance, unit_d), ("주행 시간", time_value, time_unit), ("평균 속도", average, unit_v)]
+
+
+def trip_auto_ratio(trip: TripReportState | None) -> float | None:
+  """Share of this drive's moving time with openpilot driving (0..100), once the car has moved."""
+  if trip is None or trip.moving_time_s <= 0.0:
+    return None
+  return max(0.0, min(100.0, float(trip.auto_ratio_percent)))
+
+
+def vehicle_readings(info: HudVehicleInfo | None) -> list[tuple[str, str, str, float | None]]:
+  """Up to three (label, value, unit, gauge 0..1 or None) readings the car reports, fuel first."""
+  out: list[tuple[str, str, str, float | None]] = []
+  if info is None:
+    return out
+  if info.fuel_percent is not None:
+    out.append(("연료", f"{round_half_up(info.fuel_percent):d}", "%", info.fuel_percent / 100.0))
+  if info.oil_life_percent is not None:
+    out.append(("오일 수명", f"{round_half_up(info.oil_life_percent):d}", "%", info.oil_life_percent / 100.0))
+  if info.battery_voltage is not None:
+    out.append(("배터리", f"{info.battery_voltage:.1f}", "V", (info.battery_voltage - 11.5) / (14.8 - 11.5)))
+  if info.coolant_temp_c is not None:
+    out.append(("냉각수", f"{round_half_up(info.coolant_temp_c):d}", "°C", None))
+  if info.engine_rpm is not None:
+    out.append(("엔진 회전", f"{round_half_up(info.engine_rpm):,d}", "rpm", None))
+  return [(k, v, u, None if g is None else max(0.0, min(1.0, g))) for k, v, u, g in out[:3]]
+
+
+def trip_extras(trip: TripReportState | None, is_metric: bool = True) -> list[tuple[str, str, str, float | None]]:
+  """For a car that reports no readings: this drive's top speed and its hard accelerations and brakes."""
+  if trip is None:
+    return []
+  top = f"{display_speed(trip.max_speed_kph, is_metric):d}" if trip.max_speed_kph > 0.0 else "--"
+  return [("최고 속도", top, speed_unit(is_metric), None), ("급가속", f"{int(trip.hard_accel_count)}", "회", None),
+          ("급제동", f"{int(trip.hard_brake_count)}", "회", None)]
 
 
 def gear_letter(gear_text: str | None) -> str:
