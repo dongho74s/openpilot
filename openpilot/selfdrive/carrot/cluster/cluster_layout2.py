@@ -380,20 +380,23 @@ def scene_cars(state: ClusterUiState) -> list[SceneCar]:
 
 # --- smoothing over time -------------------------------------------------------------------------------------------
 # The model and the radar update at 20 Hz with centimetre-to-decimetre noise; drawn raw, lines shimmer and boxes
-# twitch. Each line is kept on a fixed forward grid and eased toward the newest model line; each vehicle is eased
-# by its radar track id. Things that appear fade in, things that go away fade out where they were last seen.
+# twitch. The filters are the carrot web 3D view's (web/src/features/drive/contents/traverse_live lanes.js
+# LaneFilter and tracker.js Tracker): each line on a fixed forward grid eased toward the newest model line, slower far
+# away; each vehicle eased by track, faded in over 0.5 s and out over 0.8 s on a smoothstep, coasting forward at its
+# fitted speed while it fades, and handed over to a new sensor id instead of blinking out and back in.
 LINE_GRID_M = tuple([float(x) for x in range(20)] + [20.0 + 2.5 * i for i in range(33)])
-LINE_TAU_NEAR_S = 0.18
-LINE_TAU_FAR_S = 0.32
-LINE_FADE_S = 0.3
-LINE_SNAP_M = 1.6
-CAR_TAU_FORWARD_S = 0.12
-CAR_TAU_LATERAL_S = 0.22
+LINE_TAU_NEAR_S = 0.20
+LINE_TAU_FAR_S = 0.75          # reached at LINE_TAU_FAR_AT_M and beyond
+LINE_TAU_FAR_AT_M = 80.0
+LINE_FADE_TAU_S = 0.4          # visibility eases like the web view's line probability
+LINE_SNAP_M = 1.2              # measured at 5 m: a different line took this place
+LINE_SNAP_AT_M = 5.0
+CAR_TAU_FORWARD_S = 0.16
+CAR_TAU_LATERAL_S = 0.28
 CAR_TAU_SPEED_S = 0.3
-CAR_FADE_IN_S = 0.25
-CAR_FADE_OUT_S = 0.4
-CAR_SNAP_FORWARD_M = 8.0
-CAR_SNAP_LATERAL_M = 2.5
+CAR_FADE_IN_S = 0.5
+CAR_FADE_OUT_S = 0.8
+COAST_WINDOW_S = 0.6
 # The lead may hop between the radar and the camera estimate of the same car (tens of metres apart far away):
 # it glides there instead of jumping.
 LEAD_SNAP_FORWARD_M = 60.0
@@ -446,12 +449,38 @@ class SmoothCar:
   forward: float
   lateral: float
   speed: float
-  opacity: float
+  vis: float               # 0..1, linear in time; drawn through a smoothstep
   moving: bool
   oncoming: bool
   glow: float
   lead: bool
+  uid: int = 0
   present: bool = True
+  last_t: float = 0.0
+  coast: float | None = None
+  hist: list = None        # (t, forward) of the last COAST_WINDOW_S while seen
+
+  @property
+  def opacity(self) -> float:
+    v = max(0.0, min(1.0, self.vis))
+    return v * v * (3.0 - 2.0 * v)
+
+
+def coast_speed(hist) -> float:
+  """Forward speed (m/s, relative to us) fitted to a track's last positions, for coasting while it fades
+  (tracker.js coastV): 0 without at least 4 samples over 0.25 s."""
+  if not hist or len(hist) < 4 or hist[-1][0] - hist[0][0] < 0.25:
+    return 0.0
+  t0 = hist[0][0]
+  n = len(hist)
+  st = sum(t - t0 for t, _ in hist)
+  sx = sum(x for _, x in hist)
+  stt = sum((t - t0) ** 2 for t, _ in hist)
+  stx = sum((t - t0) * x for t, x in hist)
+  den = n * stt - st * st
+  if abs(den) < 1e-9:
+    return 0.0
+  return max(-35.0, min(35.0, (n * stx - st * sx) / den))
 
 
 @dataclass
@@ -508,6 +537,9 @@ class Layout2Smoother:
     self.last_t: float | None = None
     self.lines: dict[str, SmoothLine] = {}
     self.cars: dict[str, SmoothCar] = {}
+    self.alias: dict[str, str] = {}
+    self.uid = 0
+    self.now = 0.0
     self.accel = 0.0
     self.alert: SmoothAlert | None = None
     self.lead_radar = False
@@ -519,9 +551,11 @@ class Layout2Smoother:
     if snap:
       self.lines.clear()
       self.cars.clear()
+      self.alias.clear()
       self.alert = None
       dt = 0.0
     self.last_t = now
+    self.now = now
     self.travel_m += max(0.0, float(state.speed_kph or 0.0)) / 3.6 * min(dt, 0.2)
 
     _chip, engaged = status_chip(state)
@@ -546,51 +580,85 @@ class Layout2Smoother:
         if line is not None:
           line.present = False
         continue
-      if line is None or not line.present and line.opacity <= 0.0 or abs(grid[10] - line.lateral[10]) > LINE_SNAP_M:
+      i5 = LINE_GRID_M.index(LINE_SNAP_AT_M)
+      if line is None or not line.present and line.opacity <= 0.0 or abs(grid[i5] - line.lateral[i5]) > LINE_SNAP_M:
         # New, fully faded, or a different line taking this place (a lane change): start from the new line.
         fresh = SmoothLine(grid, 1.0 if snap else (line.opacity if line is not None and line.present else 0.0), style)
         self.lines[key] = fresh
         continue
       for i, x in enumerate(LINE_GRID_M):
-        tau = LINE_TAU_NEAR_S + (LINE_TAU_FAR_S - LINE_TAU_NEAR_S) * min(1.0, x / 100.0)
+        tau = LINE_TAU_NEAR_S + (LINE_TAU_FAR_S - LINE_TAU_NEAR_S) * min(1.0, max(0.0, x) / LINE_TAU_FAR_AT_M)
         line.lateral[i] += (grid[i] - line.lateral[i]) * ease(dt, tau)
       line.style, line.present = style, True
     for key, line in list(self.lines.items()):
       if key not in targets:
         line.present = False
-      line.opacity = approach(line.opacity, 1.0 if line.present else 0.0, dt, LINE_FADE_S)
-      if not line.present and line.opacity <= 0.0:
+      line.opacity += ((1.0 if line.present else 0.0) - line.opacity) * ease(dt, LINE_FADE_TAU_S)
+      if not line.present and line.opacity < 0.02:
         del self.lines[key]
 
   def _update_cars(self, candidates: list[CarCandidate], dt: float, snap: bool) -> None:
-    seen = set()
+    now, seen = self.now, set()
     for c in candidates:
-      seen.add(c.key)
-      car = self.cars.get(c.key)
+      k = self.alias.get(c.key, c.key)
+      car = self.cars.get(k)
+      if car is not None:
+        far_x = max(4.0, 0.15 * abs(c.forward_m)) if not c.lead else LEAD_SNAP_FORWARD_M
+        far_y = 1.5 + 0.02 * abs(c.forward_m) if not c.lead else LEAD_SNAP_LATERAL_M
+        if abs(car.forward - c.forward_m) > far_x or abs(car.lateral - c.lateral_m) > far_y:
+          # the sensor re-used this id for something else: the old car fades where it is, a new one starts
+          self.cars[f"old{car.uid}"] = car
+          del self.cars[k]
+          self.alias = {a: b for a, b in self.alias.items() if b != k}
+          k, car = c.key, None
+      if car is None:
+        # a car the sensor just gave a new id (or radar <-> camera): take over the nearby fading track
+        best = None
+        for kk, o in self.cars.items():
+          if kk in seen or o.last_t >= now or o.lead != c.lead:
+            continue
+          dx, dy = abs(o.forward - c.forward_m), abs(o.lateral - c.lateral_m)
+          if dx < max(3.0, 0.12 * abs(c.forward_m)) and dy < 1.3 and (best is None or dx + dy < best[0]):
+            best = (dx + dy, kk)
+        if best is not None:
+          k = best[1]
+          self.alias[c.key] = k
+          car = self.cars[k]
+          car.hist = []
       fast = abs(c.speed_mps)
-      snap_forward, snap_lateral = (LEAD_SNAP_FORWARD_M, LEAD_SNAP_LATERAL_M) if c.lead else (CAR_SNAP_FORWARD_M, CAR_SNAP_LATERAL_M)
-      if car is None or abs(c.forward_m - car.forward) > snap_forward or abs(c.lateral_m - car.lateral) > snap_lateral:
+      if car is None:
+        self.uid += 1
         moving = c.lead or fast >= MOVING_SHOW_MPS
-        self.cars[c.key] = SmoothCar(c.forward_m, c.lateral_m, c.speed_mps, 1.0 if snap and moving else 0.0, moving,
-                                     c.speed_mps < -ONCOMING_MPS and not c.lead, 1.0 if c.blindspot else 0.0, c.lead)
-        continue
-      car.forward += (c.forward_m - car.forward) * ease(dt, CAR_TAU_FORWARD_S)
-      car.lateral += (c.lateral_m - car.lateral) * ease(dt, CAR_TAU_LATERAL_S)
-      car.speed += (c.speed_mps - car.speed) * ease(dt, CAR_TAU_SPEED_S)
-      car.moving = c.lead or fast >= (MOVING_HIDE_MPS if car.moving else MOVING_SHOW_MPS)
-      if c.speed_mps < -ONCOMING_MPS:
-        car.oncoming = not c.lead
-      elif c.speed_mps > ONCOMING_MPS:
-        car.oncoming = False
-      car.glow = approach(car.glow, 1.0 if c.blindspot else 0.0, dt, GLOW_FADE_S)
-      car.lead, car.present = c.lead, True
+        car = SmoothCar(c.forward_m, c.lateral_m, c.speed_mps, 1.0 if snap and moving else 0.0, moving,
+                        c.speed_mps < -ONCOMING_MPS and not c.lead, 1.0 if c.blindspot else 0.0, c.lead, uid=self.uid,
+                        hist=[])
+      else:
+        car.forward += (c.forward_m - car.forward) * ease(dt, CAR_TAU_FORWARD_S)
+        car.lateral += (c.lateral_m - car.lateral) * ease(dt, CAR_TAU_LATERAL_S)
+        car.speed += (c.speed_mps - car.speed) * ease(dt, CAR_TAU_SPEED_S)
+        car.moving = c.lead or fast >= (MOVING_HIDE_MPS if car.moving else MOVING_SHOW_MPS)
+        if c.speed_mps < -ONCOMING_MPS:
+          car.oncoming = not c.lead
+        elif c.speed_mps > ONCOMING_MPS:
+          car.oncoming = False
+        car.glow = approach(car.glow, 1.0 if c.blindspot else 0.0, dt, GLOW_FADE_S)
+      car.lead, car.present, car.last_t, car.coast = c.lead, True, now, None
+      car.hist = [h for h in (car.hist or []) if now - h[0] <= COAST_WINDOW_S] + [(now, c.forward_m)]
+      self.cars[k] = car
+      seen.add(k)
     for key, car in list(self.cars.items()):
+      if key in seen and car.moving:
+        car.vis = min(1.0, car.vis + dt / CAR_FADE_IN_S)
+        continue
       if key not in seen:
         car.present = False
-      visible = car.present and car.moving
-      car.opacity = approach(car.opacity, 1.0 if visible else 0.0, dt, CAR_FADE_IN_S if visible else CAR_FADE_OUT_S)
-      if not car.present and car.opacity <= 0.0:
+        if car.coast is None:
+          car.coast = coast_speed(car.hist)
+        car.forward += car.coast * dt  # keeps going the way it went; never sideways
+      car.vis = max(0.0, car.vis - dt / CAR_FADE_OUT_S)
+      if key not in seen and car.vis <= 0.0:
         del self.cars[key]
+    self.alias = {a: b for a, b in self.alias.items() if b in self.cars}
 
   def _update_alert(self, alert, dt: float, snap: bool) -> None:
     showing = alert is not None and getattr(alert, "size", 0) > 0 and bool(alert.text1 or alert.text2)
@@ -680,6 +748,39 @@ def sprite_angles(lateral_m: float, depth: float) -> tuple[float, float]:
 def nearest_frame(frames: dict[tuple[int, int], SpriteFrame], lateral_m: float, depth: float) -> SpriteFrame:
   elev, yaw = sprite_angles(lateral_m, depth)
   return min(frames.values(), key=lambda fr: (abs(fr.elev_deg - elev) / 7.0) ** 2 + (abs(fr.yaw_deg - yaw) / 4.0) ** 2)
+
+
+def _bracket(values: list[float], v: float) -> tuple[int, int, float]:
+  """Indices of the two values around v and how far v is from the first (0..1), clamped at the ends."""
+  if v <= values[0]:
+    return 0, 0, 0.0
+  for i in range(len(values) - 1):
+    if v <= values[i + 1]:
+      return i, i + 1, (v - values[i]) / (values[i + 1] - values[i])
+  return len(values) - 1, len(values) - 1, 0.0
+
+
+def sprite_blend(frames: dict[tuple[int, int], SpriteFrame], lateral_m: float,
+                 depth: float) -> list[tuple[SpriteFrame, float]]:
+  """The up to four frames around the car's viewing angles with bilinear weights, heaviest first: cross-fading them
+  turns a car smoothly instead of snapping from one 4-degree frame to the next."""
+  elevs = sorted({f.elev_deg for f in frames.values()})
+  yaws = sorted({f.yaw_deg for f in frames.values()})
+  by_angle = {(f.elev_deg, f.yaw_deg): f for f in frames.values()}
+  elev, yaw = sprite_angles(lateral_m, depth)
+  e0, e1, fe = _bracket(elevs, elev)
+  y0, y1, fy = _bracket(yaws, yaw)
+  weights: dict[str, list] = {}
+  for ei, we in ((e0, 1.0 - fe), (e1, fe)):
+    for yi, wy in ((y0, 1.0 - fy), (y1, fy)):
+      w = we * wy
+      if w <= 1e-3:
+        continue
+      frame = by_angle[(elevs[ei], yaws[yi])]
+      weights.setdefault(frame.name, [frame, 0.0])[1] += w
+  out = sorted(((f, w) for f, w in weights.values()), key=lambda fw: -fw[1])
+  total = sum(w for _, w in out)
+  return [(f, w / total) for f, w in out]
 
 
 def sprite_rect(frame: SpriteFrame, lateral_m: float, depth: float) -> tuple[float, float, float, float]:

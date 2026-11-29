@@ -587,16 +587,27 @@ class Layout2DrawMixin:
     if not sprites or opacity <= 0.0:
       return bool(sprites)
     frames, textures = sprites
-    frame = L2.nearest_frame(frames, lateral_m, depth)
-    body, lamp = textures[frame.name]
-    x, y, w, h = L2.sprite_rect(frame, lateral_m, depth)
-    src = rl.Rectangle(0.0, 0.0, float(frame.width), float(frame.height))
-    dst = rl.Rectangle(x, y, w, h)
-    a = int(round(255 * opacity))
-    rl.draw_texture_pro(body, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(paint[0], paint[1], paint[2], a))
-    if lamps:
-      r, g, b, _ = TAIL_LIGHT
-      rl.draw_texture_pro(lamp, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, int(round(a * 0.85))))
+    # Cross-fade the frames around the viewing angle: frame k is drawn over the ones before it with alpha
+    # w_k / (w_1 + .. + w_k), which composes to the weighted mix where they overlap.
+    layers = []
+    cumulative = 0.0
+    for frame, weight in L2.sprite_blend(frames, lateral_m, depth):
+      cumulative += weight
+      layers.append((frame, weight / cumulative))
+    r, g, b, _ = TAIL_LIGHT
+    for draw_lamps in (False, True):
+      if draw_lamps and not lamps:
+        break
+      for frame, mix in layers:
+        body, lamp = textures[frame.name]
+        x, y, w, h = L2.sprite_rect(frame, lateral_m, depth)
+        src = rl.Rectangle(0.0, 0.0, float(frame.width), float(frame.height))
+        dst = rl.Rectangle(x, y, w, h)
+        a = int(round(255 * opacity * mix))
+        if draw_lamps:
+          rl.draw_texture_pro(lamp, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, int(round(a * 0.85))))
+        else:
+          rl.draw_texture_pro(body, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(paint[0], paint[1], paint[2], a))
     return True
 
   # --- right: status row and card ----------------------------------------------------------------------------------

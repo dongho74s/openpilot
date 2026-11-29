@@ -308,12 +308,12 @@ def test_lane_lines_fade_in_and_out_instead_of_blinking():
   sm = L2.Layout2Smoother()
   sm.update(base_state(lanes=()), 0.0)
   view = sm.update(base_state(lanes=(lane(1.8),)), 0.05)
-  assert [round(o, 3) for _p, _s, o in view.lanes] == [round(0.05 / L2.LINE_FADE_S, 3)], "a new line fades in"
-  view = frames(sm, [base_state(lanes=(lane(1.8),))] * 10, start=0.1)
-  assert view.lanes[0][2] == 1.0
-  view = sm.update(base_state(lanes=(lane(1.8, visible=False),)), 0.65)
+  assert [round(o, 3) for _p, _s, o in view.lanes] == [round(L2.ease(0.05, L2.LINE_FADE_TAU_S), 3)], "a new line fades in"
+  view = frames(sm, [base_state(lanes=(lane(1.8),))] * 60, start=0.1)
+  assert view.lanes[0][2] > 0.99
+  view = sm.update(base_state(lanes=(lane(1.8, visible=False),)), 3.1)
   assert 0.0 < view.lanes[0][2] < 1.0, "a line the model drops fades out where it was"
-  view = frames(sm, [base_state(lanes=())] * 10, start=0.7)
+  view = frames(sm, [base_state(lanes=())] * 40, start=3.15)
   assert view.lanes == () and "R1" not in sm.lines
 
 
@@ -330,7 +330,8 @@ def test_cars_fade_in_ease_and_fade_out_at_their_last_place():
   sm.update(empty, 0.0)
   near = base_state(speed_kph=60.0, radar_points=(track("T7", 30.0, 3.5, 70.0),))
   view = sm.update(near, 0.05)
-  assert [round(c.opacity, 3) for c in view.cars] == [round(0.05 / L2.CAR_FADE_IN_S, 3)]
+  v = 0.05 / L2.CAR_FADE_IN_S
+  assert [round(c.opacity, 3) for c in view.cars] == [round(v * v * (3 - 2 * v), 3)], "smoothstep fade-in"
   moved = base_state(speed_kph=60.0, radar_points=(track("T7", 31.0, 3.5, 70.0),))
   view = sm.update(moved, 0.1)
   assert 30.0 < view.cars[0].forward_m < 31.0
@@ -338,7 +339,7 @@ def test_cars_fade_in_ease_and_fade_out_at_their_last_place():
   assert view.cars[0].forward_m == pytest.approx(31.0, abs=0.01) and view.cars[0].opacity == 1.0
   view = sm.update(empty, 1.2)
   assert view.cars and view.cars[0].forward_m == pytest.approx(31.0, abs=0.01) and view.cars[0].opacity < 1.0
-  assert frames(sm, [empty] * 10, start=1.25).cars == ()
+  assert frames(sm, [empty] * 20, start=1.25).cars == ()
 
 
 def test_stationary_hysteresis_stops_slow_cars_from_flickering():
@@ -458,3 +459,28 @@ def test_a_sprite_stands_on_the_cars_ground_point_at_the_scene_scale():
   assert (x + frame.anchor_x * scale, y + frame.anchor_y * scale) == pytest.approx((gx, gy))
   assert w == pytest.approx(frame.width * scale) and h == pytest.approx(frame.height * scale)
   assert 1.7 * L2.FOCAL / L2.scene_depth(23.8) < w < 2.6 * L2.FOCAL / L2.scene_depth(23.8), "about a car's width"
+
+
+def test_a_fading_car_coasts_at_its_own_speed_and_never_sideways():
+  sm = L2.Layout2Smoother()
+  closing = [base_state(speed_kph=60.0, radar_points=(track("T3", 40.0 - 0.5 * i, 3.5, 50.0),)) for i in range(20)]
+  seen = frames(sm, closing, start=0.0).cars[0]  # 10 m/s closer every second, 0.5 m per 50 ms frame
+  car = sm.update(base_state(speed_kph=60.0), 1.0).cars[0]
+  assert car.forward_m == pytest.approx(seen.forward_m - 0.5, abs=0.05), "keeps closing in at 10 m/s"
+  assert car.lateral_m == pytest.approx(seen.lateral_m), "never sideways"
+
+
+def test_a_new_sensor_id_takes_over_the_nearby_track_instead_of_blinking():
+  sm = L2.Layout2Smoother()
+  frames(sm, [base_state(speed_kph=60.0, radar_points=(track("T3", 30.0, 3.5, 70.0),))] * 20, start=0.0)
+  view = sm.update(base_state(speed_kph=60.0, radar_points=(track("T9", 30.3, 3.4, 70.0),)), 1.0)
+  assert len(view.cars) == 1 and view.cars[0].opacity == 1.0, "same car, new id: no fade-out/fade-in"
+
+
+def test_sprite_frames_cross_fade_between_angles():
+  frames_ = L2.load_sprite_meta()
+  blend = L2.sprite_blend(frames_, 1.0, L2.scene_depth(20.0))
+  assert 1 < len(blend) <= 4 and sum(w for _, w in blend) == pytest.approx(1.0)
+  assert blend == sorted(blend, key=lambda fw: -fw[1])
+  straight = L2.sprite_blend(frames_, 0.0, L2.EGO_DEPTH)
+  assert straight[0][0].yaw_deg == 0
