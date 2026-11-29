@@ -26,7 +26,7 @@ const REMOTE_ACCESS_ERRORS = {
 function renderRemoteAccessPanel() {
   return `<section id="remoteAccessPanel" class="remote-support" aria-label="원격 접속">
     <div class="remote-support__heading"><h3>원격 접속</h3><span id="remoteAccessState" role="status">확인 중</span></div>
-    <p class="remote-support__message">켜 두면 테일스케일이나 핫스팟 없이 어디서든 아래 주소로 이 기기의 당근웹을 열 수 있습니다. 원격으로 열면 원격 비밀번호를 물어보고, 터미널·업데이트·재부팅·RC 원격제어처럼 위험한 기능은 막힙니다. 설정 바꾸기는 시동이 꺼져 있을 때만 됩니다.</p>
+    <p class="remote-support__message">켜 두면 테일스케일이나 핫스팟 없이 어디서든 아래 주소로 이 기기의 당근웹을 열 수 있습니다. 원격으로 열면 원격 비밀번호를 물어보고, 터미널·업데이트·재부팅·RC 원격제어처럼 위험한 기능은 막힙니다. 설정은 주행 중에도 바꿀 수 있으니, 운전자가 모르는 변경이 없게 조심하세요.</p>
     <dl class="remote-support__details">
       <div><dt>주소</dt><dd id="remoteAccessShortUrl">-</dd></div>
       <div><dt>로그인 중</dt><dd id="remoteAccessSessions">-</dd></div>

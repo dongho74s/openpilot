@@ -305,7 +305,7 @@ def test_params_bulk_reads_only_catalog_and_device_keys(tmp_path, monkeypatch):
   run(body())
 
 
-def test_param_writes_need_origin_offroad_and_catalog_name(tmp_path, monkeypatch):
+def test_param_writes_need_origin_and_catalog_name_and_work_while_driving(tmp_path, monkeypatch):
   async def body():
     async with server(tmp_path, monkeypatch, remote=True) as (c, _, app):
       token, _ = await session_cookie(c)
@@ -322,11 +322,12 @@ def test_param_writes_need_origin_offroad_and_catalog_name(tmp_path, monkeypatch
       for name in ("Rc2RemoteControl", "JoystickDebugMode", "SshEnabled", "GithubSshKeys", "DoReboot", "NotAKey"):
         assert (await post(name)).status == 403, name
       app["params"].onroad = True
-      assert (await post("LatSmoothSec")).status == 409
-      assert (await c.get("/api/dashcam/video/x--0", headers=rh(cookie=token))).status == 409
+      assert (await post("LatSmoothSec")).status == 200, "settings change while driving too"
+      assert (await post("Rc2RemoteControl")).status == 403, "control-path keys stay refused while driving"
+      assert (await c.get("/api/dashcam/video/x--0", headers=rh(cookie=token))).status == 409, "heavy media stays offroad"
       app["params"].onroad = False
       app["params"].state_missing = True
-      assert (await post("LatSmoothSec")).status == 409, "unknown car state counts as driving"
+      assert (await c.get("/api/dashcam/video/x--0", headers=rh(cookie=token))).status == 409, "unknown state counts as driving"
   run(body())
 
 

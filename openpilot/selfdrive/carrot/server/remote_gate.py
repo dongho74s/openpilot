@@ -36,9 +36,11 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/settings/snapshot"): READ,
   ("GET", "/api/setting_unit_index"): READ,
   ("GET", "/api/setting_favorites"): READ,
-  ("POST", "/api/setting_favorites"): OFFROAD,
+  ("POST", "/api/setting_favorites"): WRITE,
   ("GET", "/api/params_bulk"): READ,
-  ("POST", "/api/param_set"): OFFROAD,
+  # Catalog settings may change while driving too, as on the local page (owner's choice, 2026-11-29); the keys that
+  # start control paths stay refused below.
+  ("POST", "/api/param_set"): WRITE,
   ("GET", "/api/web_settings"): READ,
   ("GET", "/api/cars"): READ,
   ("GET", "/api/calibration_status"): READ,

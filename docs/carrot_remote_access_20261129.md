@@ -54,8 +54,9 @@ no device, no real tunnel yet. Off by default on every device.
 - With a session: `REMOTE_ROUTES` only, matched on aiohttp's resolved route. Writes need the exact Origin. Settings:
   `/api/params_bulk` reads only catalog settings plus a short list of device fields (no serial, no keys);
   `/api/param_set` writes only catalog settings, never `Rc2RemoteControl`, `JoystickDebugMode`,
-  `LongitudinalManeuverMode`, and only while offroad ("offroad" means IsOffroad is exactly 1 and IsOnroad is 0 or
-  absent; anything else counts as driving). Snapshot, web settings and the index page bootstrap are trimmed the same way
+  `LongitudinalManeuverMode`; also while driving, like the local page (owner's choice, 2026-11-29). Heavy media
+  (thumbnails, previews, videos) is offroad only: IsOffroad true and IsOnroad not true (the device's Params returns
+  bool; "1"/"0" also read), anything else counts as driving. Snapshot, web settings and the index page bootstrap are trimmed the same way
   (`services/remote_filters.py`: network, SSH, profiles, upload/support/map URLs). Live state: `/ws/compact_state`
   only; the camera video uses WebRTC (`POST /stream`), which stays local, so no live video remotely. Dashcam: lists,
   thumbnails and video (heavy ones offroad only). Raw rlog/qlog downloads are refused: initData carries Params values.
@@ -103,7 +104,7 @@ no device, no real tunnel yet. Off by default on every device.
   owner and could put up a fake login page. Device identity proof is a follow-up.
 - `tunnel_token` lets its holder run a connector for that hostname (impersonation). `device_secret` lets its holder
   fetch the token again. Both are only on the device, readable by its own user and root.
-- Remote login holders see settings, live view and dashcam, and change catalog settings offroad.
+- Remote login holders see settings and dashcam, and change catalog settings, also while driving (owner's choice, 2026-11-29; control-path keys stay refused).
 
 ## Not done
 
