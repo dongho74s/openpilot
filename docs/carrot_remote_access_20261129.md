@@ -59,7 +59,11 @@ no device, no real tunnel yet. Off by default on every device.
   bool; "1"/"0" also read), anything else counts as driving. Snapshot, web settings and the index page bootstrap are trimmed the same way
   (`services/remote_filters.py`: network, SSH, profiles, upload/support/map URLs). Live state: `/ws/compact_state`
   only; the camera video uses WebRTC (`POST /stream`), which stays local, so no live video remotely. Dashcam: lists,
-  thumbnails and video (heavy ones offroad only). Raw rlog/qlog downloads are refused: initData carries Params values.
+  thumbnails and video (a remux of qcamera, no re-encode) also while driving; previews (re-encode) offroad only. Log
+  upload goes only to the server saved in web settings, and remote pages cannot change upload/support/auto-update
+  web settings; the upload test answer drops the URL. Device page toggles (experimental mode, personality, LDW,
+  recording, units, language) are writable too; SSH/ADB and control-path keys are not. Every refused remote request
+  logs one line (method, route pattern, reason). Raw rlog/qlog downloads are refused: initData carries Params values.
   Everything else (terminals, tools, update, reboot, SSH keys, restore, Mapbox keys, uploads, raw WebSockets,
   profiles, history, Navi state) is refused remotely. Every private answer is `no-store, private`, set when headers
   go out, so streams are covered too.

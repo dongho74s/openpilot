@@ -15,10 +15,22 @@ REMOTE_EXTRA_READ_PARAMS = frozenset({
   "GitBranch", "ExperimentalMode", "ExperimentalModeConfirmed", "OpenpilotEnabledToggle", "IsLdwEnabled",
   "DisengageOnAccelerator", "AlwaysOnDM", "RecordFront", "RecordAudio", "AlphaLongitudinalEnabled",
   "LongitudinalManeuverMode", "JoystickDebugMode", "AdbEnabled", "SshEnabled", "CarrotVisionEnabled", "ClusterHud",
+  "LongitudinalPersonality",
 })
 
 # Web settings that hold upload/map URLs (which may embed credentials), support access or auto update.
 _WEB_SETTINGS_PRIVATE = re.compile(r"url|support_|upload|auto_update", re.IGNORECASE)
+
+
+def is_private_web_setting(key) -> bool:
+  return bool(_WEB_SETTINGS_PRIVATE.search(str(key)))
+
+
+def filter_upload_test_answer(payload: dict) -> dict:
+  """The upload test reports the saved upload URL, which may carry credentials; a remote page gets the outcome only."""
+  payload = dict(payload)
+  payload.pop("url", None)
+  return payload
 
 
 def filter_web_settings(settings):

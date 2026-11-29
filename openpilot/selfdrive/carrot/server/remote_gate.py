@@ -17,7 +17,8 @@ from aiohttp import web
 from aiohttp.web_urldispatcher import StaticResource
 
 from .services import remote_tunnel
-from .services.remote_filters import REMOTE_EXTRA_READ_PARAMS, filter_settings_snapshot, filter_web_settings_answer
+from .services.remote_filters import (REMOTE_EXTRA_READ_PARAMS, filter_settings_snapshot, filter_upload_test_answer,
+                                      filter_web_settings_answer, is_private_web_setting)
 from .services.remote_access import (PASSWORD_MAX_LEN, REMOTE_PORT, SESSION_COOKIE, SESSION_TTL_S, LoginLimiter,
                                      RemoteStore)
 
@@ -35,6 +36,7 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/settings"): READ,
   ("GET", "/api/settings/snapshot"): READ,
   ("GET", "/api/setting_unit_index"): READ,
+  ("POST", "/api/setting_unit_index"): WRITE,
   ("GET", "/api/setting_favorites"): READ,
   ("POST", "/api/setting_favorites"): WRITE,
   ("GET", "/api/params_bulk"): READ,
@@ -42,6 +44,7 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   # start control paths stay refused below.
   ("POST", "/api/param_set"): WRITE,
   ("GET", "/api/web_settings"): READ,
+  ("POST", "/api/web_settings"): WRITE,
   ("GET", "/api/cars"): READ,
   ("GET", "/api/calibration_status"): READ,
   ("GET", "/api/intro/state"): READ,
@@ -49,13 +52,23 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/dashcam/routes"): READ,
   ("GET", "/api/dashcam/recent"): READ,
   ("GET", "/api/dashcam/segments/{route}"): READ,
-  ("GET", "/api/dashcam/thumbnail/{segment}"): READ_OFFROAD,
+  # Video is a remux of the small qcamera file (no re-encode) and thumbnails a single frame: fine while driving.
+  # Previews re-encode (360p, 4 fps), so they stay offroad.
+  ("GET", "/api/dashcam/thumbnail/{segment}"): READ,
   ("GET", "/api/dashcam/preview/{segment}"): READ_OFFROAD,
-  ("GET", "/api/dashcam/video/{segment}"): READ_OFFROAD,
+  ("GET", "/api/dashcam/video/{segment}"): READ,
   ("GET", "/api/dashcam/read-state"): READ,
+  ("POST", "/api/dashcam/read-state"): WRITE,
+  # Log upload goes only to the server saved in web settings, which remote pages cannot change.
+  ("GET", "/api/dashcam/upload/job"): READ,
+  ("POST", "/api/dashcam/upload"): WRITE,
+  ("POST", "/api/dashcam/upload/start"): WRITE,
+  ("POST", "/api/dashcam/upload/cancel"): WRITE,
+  ("POST", "/api/dashcam/upload/summary"): WRITE,
+  ("POST", "/api/dashcam/upload/test"): WRITE,
   ("GET", "/api/screenrecord/videos"): READ,
-  ("GET", "/api/screenrecord/info/{file_id}"): READ_OFFROAD,
-  ("GET", "/api/screenrecord/thumbnail/{file_id}"): READ_OFFROAD,
+  ("GET", "/api/screenrecord/info/{file_id}"): READ,
+  ("GET", "/api/screenrecord/thumbnail/{file_id}"): READ,
   ("GET", "/api/screenrecord/video/{file_id}"): READ,
   ("GET", "/api/screenrecord/download/{file_id}"): READ,
   ("GET", "/ws/compact_state"): WRITE,
@@ -69,10 +82,18 @@ REMOTE_ROUTE_PARAMS: dict[str, dict[str, frozenset[str]]] = {}
 REMOTE_RESPONSE_FILTERS = {
   "/api/settings/snapshot": filter_settings_snapshot,
   "/api/web_settings": filter_web_settings_answer,
+  "/api/dashcam/upload/test": filter_upload_test_answer,
 }
 
 # Catalog settings a remote session may still not write: they start control paths.
-REMOTE_DENY_WRITE_PARAMS = frozenset({"Rc2RemoteControl", "JoystickDebugMode", "LongitudinalManeuverMode"})
+REMOTE_DENY_WRITE_PARAMS = frozenset({"Rc2RemoteControl", "JoystickDebugMode", "LongitudinalManeuverMode",
+                                      "AlphaLongitudinalEnabled"})
+# Device page toggles (not in the settings catalog) a remote session may write. SSH/ADB and the control-path keys
+# above stay local.
+REMOTE_EXTRA_WRITE_PARAMS = frozenset({
+  "ExperimentalMode", "ExperimentalModeConfirmed", "IsLdwEnabled", "DisengageOnAccelerator", "AlwaysOnDM",
+  "RecordFront", "RecordAudio", "IsMetric", "LanguageSetting", "OpenpilotEnabledToggle", "LongitudinalPersonality",
+})
 
 PUBLIC_STATIC_EXT = (".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff",
                      ".woff2", ".ttf", ".otf", ".glb", ".gltf", ".bin", ".wasm", ".mp3", ".wav", ".ogg", ".json")
@@ -144,6 +165,14 @@ def _client_id(request: web.Request) -> str:
     return "unknown"
 
 
+def _remote_deny(request: web.Request, status: int, error: str) -> web.Response:
+  # One line per refused remote request: method, route pattern and reason only (no query, body or cookie).
+  route = request.match_info.route
+  pattern = route.resource.canonical if route is not None and route.resource is not None else "?"
+  print(f"[carrot_remote] deny {status} {error} {request.method} {pattern}", flush=True)
+  return _deny(status, error)
+
+
 def _deny(status: int, error: str, **extra) -> web.Response:
   return web.json_response({"ok": False, "error": error, **extra}, status=status, headers={"Cache-Control": "no-store"})
 
@@ -209,8 +238,18 @@ async def _route_params_allowed(request: web.Request, canonical: str) -> str | N
     except Exception:
       return "bad_request"
     name = body.get("name") if isinstance(body, dict) else None
-    if not isinstance(name, str) or name not in _catalog_names() or name in REMOTE_DENY_WRITE_PARAMS:
+    writable = isinstance(name, str) and (name in _catalog_names() or name in REMOTE_EXTRA_WRITE_PARAMS)
+    if not writable or name in REMOTE_DENY_WRITE_PARAMS:
       return "param_not_available_remotely"
+  elif canonical == "/api/web_settings" and request.method == "POST":
+    if request.content_type != "application/json" or (request.content_length or 0) > 65536:
+      return "bad_request"
+    try:
+      body = json.loads(await request.read())
+    except Exception:
+      return "bad_request"
+    if not isinstance(body, dict) or any(is_private_web_setting(k) for k in body):
+      return "setting_not_available_remotely"
   return None
 
 
@@ -325,14 +364,14 @@ async def remote_gate_mw(request: web.Request, handler):
   if isinstance(resource, StaticResource) and method == "GET" and request.path.endswith(".html"):
     policy = READ  # other app pages of the static tree; directory listings stay refused
   if policy is None:
-    return _deny(403, "not_available_remotely")
+    return _remote_deny(request, 403, "not_available_remotely")
   if policy in (WRITE, OFFROAD) and not _origin_ok(request, host):
-    return _deny(403, "bad_origin")
+    return _remote_deny(request, 403, "bad_origin")
   if policy in (OFFROAD, READ_OFFROAD) and _is_onroad(request):
-    return _deny(409, "offroad_only")
+    return _remote_deny(request, 409, "offroad_only")
   error = await _route_params_allowed(request, canonical)
   if error:
-    return _deny(403 if error != "bad_request" else 400, error)
+    return _remote_deny(request, 403 if error != "bad_request" else 400, error)
   trim = REMOTE_RESPONSE_FILTERS.get(canonical)
   # Logout ends its own session, so its answer is the one send that must not be cut off.
   resp = await _run_revocable(request, handler, store, token, send=trim is None and canonical != "/remote/api/logout")

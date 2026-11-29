@@ -85,6 +85,15 @@ async def snapshot(request):
   return resp
 
 
+async def web_settings_post(request):
+  body = await request.json()
+  return web.json_response({"ok": True, "settings": {**body, "web_upload_url": "https://u:p@up"}, "capabilities": {}})
+
+
+async def upload_test(request):
+  return web.json_response({"ok": True, "target": "web", "url": "https://u:p@up"})
+
+
 async def web_settings(request):
   return web.json_response({"ok": True, "settings": {"theme": "dark", "web_upload_url": "https://u:p@up",
                             "support_permission_mode": 2, "auto_update_reboot": True}, "capabilities": {}})
@@ -114,6 +123,10 @@ def build_app(tmp_path, store):
   app.router.add_get("/health", ok)
   app.router.add_get("/api/settings/snapshot", snapshot)
   app.router.add_get("/api/web_settings", web_settings)
+  app.router.add_post("/api/web_settings", web_settings_post)
+  app.router.add_get("/api/dashcam/preview/{segment}", ok)
+  app.router.add_post("/api/dashcam/upload/start", ok)
+  app.router.add_post("/api/dashcam/upload/test", upload_test)
   app.router.add_get("/ws/compact_state", ws_handler)
   app.router.add_get("/ws/terminal", ws_handler)
   app.router.add_get("/ws/raw/{service}", ws_handler)
@@ -321,13 +334,20 @@ def test_param_writes_need_origin_and_catalog_name_and_work_while_driving(tmp_pa
       assert r.status == 200 and (await r.json())["name"] == "LatSmoothSec"
       for name in ("Rc2RemoteControl", "JoystickDebugMode", "SshEnabled", "GithubSshKeys", "DoReboot", "NotAKey"):
         assert (await post(name)).status == 403, name
+      for name in ("ExperimentalMode", "LongitudinalPersonality", "IsLdwEnabled"):
+        assert (await post(name)).status == 200, name
+      for name in ("AdbEnabled", "AlphaLongitudinalEnabled"):
+        assert (await post(name)).status == 403, name
       app["params"].onroad = True
       assert (await post("LatSmoothSec")).status == 200, "settings change while driving too"
       assert (await post("Rc2RemoteControl")).status == 403, "control-path keys stay refused while driving"
-      assert (await c.get("/api/dashcam/video/x--0", headers=rh(cookie=token))).status == 409, "heavy media stays offroad"
+      assert (await c.get("/api/dashcam/preview/x--0", headers=rh(cookie=token))).status == 409, "re-encoding stays offroad"
+      r = await c.get("/api/dashcam/video/x--0", headers=rh(cookie=token))
+      assert r.status == 200, "video (remux) plays while driving"
+      r.close()
       app["params"].onroad = False
       app["params"].state_missing = True
-      assert (await c.get("/api/dashcam/video/x--0", headers=rh(cookie=token))).status == 409, "unknown state counts as driving"
+      assert (await c.get("/api/dashcam/preview/x--0", headers=rh(cookie=token))).status == 409, "unknown state counts as driving"
   run(body())
 
 
@@ -643,3 +663,24 @@ def test_offroad_flag_forms(values, onroad):
   class Req:
     app = {"params": P()}
   assert remote_gate._is_onroad(Req()) is onroad
+
+
+def test_web_settings_upload_and_deny_log(tmp_path, monkeypatch, capsys):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      token, _ = await session_cookie(c)
+      hdr = rh({"Origin": ORIGIN, "Content-Type": "application/json"}, cookie=token)
+      r = await c.post("/api/web_settings", data=json.dumps({"theme": "light"}), headers=hdr)
+      assert r.status == 200
+      assert (await r.json())["settings"] == {"theme": "light"}, "answer trimmed"
+      for key in ("web_upload_url", "kmap_url", "support_permission_mode", "auto_update_reboot"):
+        r = await c.post("/api/web_settings", data=json.dumps({key: "x"}), headers=hdr)
+        assert r.status == 403, key
+      assert (await c.post("/api/dashcam/upload/start", data="{}", headers=hdr)).status == 200
+      t = await (await c.post("/api/dashcam/upload/test", data="{}", headers=hdr)).json()
+      assert t == {"ok": True, "target": "web"}, "upload URL never shown remotely"
+      assert (await c.post("/api/reboot", headers=hdr)).status == 403
+  run(body())
+  out = capsys.readouterr().out
+  assert "[carrot_remote] deny 403 not_available_remotely POST /api/reboot" in out
+  assert "u:p@" not in out
