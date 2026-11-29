@@ -4,6 +4,11 @@ Registers each comma's remote access tunnel on `hyuklee.cc` (design and threat n
 `docs/carrot_remote_access_20261129.md`). Device traffic never runs this Worker; only `POST /api/v1/register`
 and the `GET /<dongle_id>` redirect do.
 
+It also sends operator announcements to phones (Web Push; never update notices): phones subscribe at
+`https://hyuklee.cc/notify` (iPhone: add to Home Screen first, iOS 16.4+), the operator posts at
+`https://hyuklee.cc/admin`. Pushes carry no payload; the service worker fetches the latest announcement. The VAPID
+key pair is created by the Worker on first use and stays in Durable Object storage.
+
 ## Test
 
 ```bash
@@ -21,6 +26,17 @@ node --test test/worker.test.mjs
    and is never written to a file, KV, logs or the device.
 4. Check: `curl -s https://hyuklee.cc/` shows the landing page; `curl -s -X POST https://hyuklee.cc/api/v1/register`
    answers 400.
+
+### Operator page (announcements)
+
+1. Zero Trust (free) → Access → Applications → Add → Self-hosted. Domain `hyuklee.cc`, paths `admin` and
+   `api/v1/admin/*`. Policy: Allow, Include → Emails → the operator's email. Login method: one-time PIN.
+2. Copy the application's AUD tag and the team domain (`<team>.cloudflareaccess.com`) into `ACCESS_AUD` and
+   `ACCESS_TEAM_DOMAIN`, the operator's email into `ADMIN_EMAIL`, and deploy again. Neither is a secret.
+3. Open `https://hyuklee.cc/admin`, log in with the emailed code, write the announcement, press send twice.
+
+The Worker checks the Access login itself (signature, AUD, issuer, expiry, email), so a missing or wrong Access
+policy leaves /admin closed rather than open.
 
 Limits on the free plan: MAX_DEVICES (150) stays below the zone's 200 DNS records; registrations and redirects are
 the only Worker requests; the registry is one SQLite-backed Durable Object.

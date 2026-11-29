@@ -5,7 +5,15 @@
 // device's own config file names the only origin (127.0.0.1:7001), so this account cannot repoint it.
 // See docs/carrot_remote_access_20261129.md.
 
+import { accessIdentity } from "./access.js";
+import { ICON_180, ICON_192, ICON_512 } from "./icons.js";
+import { MANIFEST, SERVICE_WORKER, adminPage, htmlPage, notifyPage } from "./pages.js";
+import { loadOrCreateVapid, sendPush, validSubscription } from "./push.js";
+
 const API = "https://api.cloudflare.com/client/v4";
+const PUSH_SUBJECT = "https://hyuklee.cc";
+const PUSH_BATCH = 40;  // stays under the free plan's 50 subrequests per invocation
+const MAX_ANNOUNCEMENTS = 20;
 const DONGLE_RE = /^[0-9a-f]{16}$/;
 const SECRET_RE = /^[0-9a-f]{64}$/;
 const MAX_BODY = 1024;
@@ -202,6 +210,227 @@ export class Registry {
   }
 }
 
+// Operator announcements and the phones subscribed to them, in their own Durable Object ("global").
+export class Announcements {
+  constructor(ctx, env, fetchImpl) {
+    this.ctx = ctx;
+    this.env = env;
+    this.fetchImpl = fetchImpl || ((...args) => fetch(...args));
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const body = request.method === "POST" ? await request.json() : {};
+    const routes = {
+      "/vapid": () => this.vapid(),
+      "/subscribe": () => this.subscribe(body.subscription, body.dongle, body.ip, body.now),
+      "/unsubscribe": () => this.unsubscribe(body.endpoint),
+      "/recent": () => this.recent(body.limit),
+      "/latest": () => this.latest(),
+      "/announce": () => this.announce(body.title, body.text, body.now, body.by),
+      "/stats": () => this.stats(),
+    };
+    const fn = routes[url.pathname];
+    return fn ? Response.json(await fn()) : new Response("not found", { status: 404 });
+  }
+
+  async vapid() {
+    const v = await this.ctx.blockConcurrencyWhile(() => loadOrCreateVapid(this.ctx.storage));
+    return { key: v.publicRaw };
+  }
+
+  async subscribe(sub, dongle, ip, now) {
+    if (!validSubscription(sub)) return { status: 400, body: { error: "bad_subscription" } };
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const storage = this.ctx.storage;
+      const key = `sub:${await sha256Hex(sub.endpoint)}`;
+      const existing = await storage.get(key);
+      const record = { endpoint: sub.endpoint, created: existing ? existing.created : now };
+      if (typeof dongle === "string" && DONGLE_RE.test(dongle)) record.dongle = dongle;
+      if (existing) {
+        await storage.put(key, record);
+        return { status: 200, body: { ok: true } };
+      }
+      const day = utcDay(now);
+      const total = (await storage.get("meta:subs")) || 0;
+      if (total >= intVar(this.env, "MAX_SUBSCRIBERS", 2000)) return { status: 503, body: { error: "full" } };
+      const ipCount = (await storage.get(`subip:${day}:${ip}`)) || 0;
+      if (ipCount >= intVar(this.env, "MAX_SUBSCRIBE_PER_IP_DAY", 20)) return { status: 429, body: { error: "busy_ip" } };
+      await storage.put({ [key]: record, "meta:subs": total + 1, [`subip:${day}:${ip}`]: ipCount + 1 });
+      return { status: 200, body: { ok: true } };
+    });
+  }
+
+  async unsubscribe(endpoint) {
+    if (typeof endpoint !== "string" || endpoint.length > 1024) return { status: 400, body: { error: "bad_request" } };
+    return this.ctx.blockConcurrencyWhile(async () => {
+      await this._remove(`sub:${await sha256Hex(endpoint)}`);
+      return { status: 200, body: { ok: true } };
+    });
+  }
+
+  async _remove(key) {
+    const storage = this.ctx.storage;
+    if (await storage.get(key)) {
+      await storage.delete(key);
+      await storage.put("meta:subs", Math.max(((await storage.get("meta:subs")) || 1) - 1, 0));
+    }
+  }
+
+  async recent(limit) {
+    const ids = (await this.ctx.storage.get("ann:index")) || [];
+    const n = Math.min(Math.max(Number.parseInt(limit, 10) || 10, 1), MAX_ANNOUNCEMENTS);
+    const items = [];
+    for (const id of ids.slice(0, n)) {
+      const a = await this.ctx.storage.get(`ann:${id}`);
+      if (a) items.push({ id, title: a.title, body: a.body, created: a.created });
+    }
+    return { status: 200, body: { items } };
+  }
+
+  async latest() {
+    const ids = (await this.ctx.storage.get("ann:index")) || [];
+    const a = ids.length ? await this.ctx.storage.get(`ann:${ids[0]}`) : null;
+    if (!a) return { status: 404, body: { error: "none" } };
+    return { status: 200, body: { id: ids[0], title: a.title, body: a.body, created: a.created } };
+  }
+
+  async announce(title, text, now, by) {
+    if (typeof title !== "string" || typeof text !== "string") return { status: 400, body: { error: "bad_request" } };
+    title = title.trim();
+    text = text.trim();
+    if (!title || !text || title.length > 80 || text.length > 1000) return { status: 400, body: { error: "bad_request" } };
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const storage = this.ctx.storage;
+      await loadOrCreateVapid(storage);
+      const id = `${now.toString(36)}${hex(crypto.getRandomValues(new Uint8Array(3)))}`;
+      const ids = (await storage.get("ann:index")) || [];
+      const keep = [id, ...ids].slice(0, MAX_ANNOUNCEMENTS);
+      await storage.put({ [`ann:${id}`]: { title, body: text, created: now, by }, "ann:index": keep, send: { ann: id, cursor: null } });
+      for (const old of ids.slice(MAX_ANNOUNCEMENTS - 1)) await storage.delete(`ann:${old}`);
+      await storage.setAlarm(now);
+      return { status: 200, body: { ok: true, id, recipients: (await storage.get("meta:subs")) || 0 } };
+    });
+  }
+
+  async stats() {
+    const send = await this.ctx.storage.get("send");
+    return { status: 200, body: { subscribers: (await this.ctx.storage.get("meta:subs")) || 0, sending: !!send } };
+  }
+
+  // One batch per alarm, so each run stays within the per-invocation subrequest limit.
+  async alarm() {
+    const storage = this.ctx.storage;
+    const send = await storage.get("send");
+    if (!send) return;
+    const vapid = await loadOrCreateVapid(storage);
+    const opts = { prefix: "sub:", limit: PUSH_BATCH };
+    if (send.cursor) opts.startAfter = send.cursor;
+    const batch = await storage.list(opts);
+    let last = send.cursor;
+    for (const [key, rec] of batch) {
+      last = key;
+      let outcome = "retry";
+      try {
+        outcome = await sendPush(this.fetchImpl, vapid, rec.endpoint, Date.now(), PUSH_SUBJECT);
+      } catch {
+        outcome = "retry";
+      }
+      if (outcome === "gone") await this._remove(key);
+    }
+    if (batch.size < PUSH_BATCH) {
+      await storage.delete("send");
+    } else {
+      await storage.put("send", { ...send, cursor: last });
+      await storage.setAlarm(Date.now() + 1000);
+    }
+  }
+}
+
+function announcements(env) {
+  const stub = env.ANNOUNCEMENTS.get(env.ANNOUNCEMENTS.idFromName("global"));
+  const call = async (path, payload) => {
+    const res = await stub.fetch(`https://announcements${path}`, { method: "POST", body: JSON.stringify(payload || {}) });
+    return res.json();
+  };
+  return {
+    vapid: () => call("/vapid"),
+    subscribe: (subscription, dongle, ip, now) => call("/subscribe", { subscription, dongle, ip, now }),
+    unsubscribe: (endpoint) => call("/unsubscribe", { endpoint }),
+    recent: (limit) => call("/recent", { limit }),
+    latest: () => call("/latest"),
+    announce: (title, text, now, by) => call("/announce", { title, text, now, by }),
+    stats: () => call("/stats"),
+  };
+}
+
+async function readJson(request, limit) {
+  if (!(request.headers.get("content-type") || "").toLowerCase().startsWith("application/json")) return null;
+  const len = Number.parseInt(request.headers.get("content-length") || "0", 10);
+  if (len > limit) return null;
+  try {
+    const text = await request.text();
+    if (text.length > limit) return null;
+    const body = JSON.parse(text);
+    return body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+function sameOrigin(request, env) {
+  return request.headers.get("origin") === `https://${env.ZONE_NAME}`;
+}
+
+const ASSETS = {
+  "/sw.js": () => new Response(SERVICE_WORKER, { headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "no-cache" } }),
+  "/manifest.webmanifest": () => new Response(MANIFEST, { headers: { "content-type": "application/manifest+json", "cache-control": "max-age=3600" } }),
+  "/icon-192.png": () => png(ICON_192),
+  "/icon-512.png": () => png(ICON_512),
+  "/apple-touch-icon.png": () => png(ICON_180),
+};
+
+function png(b64) {
+  return new Response(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), { headers: { "content-type": "image/png", "cache-control": "max-age=86400" } });
+}
+
+async function handleAnnouncements(request, env, deps, url, now) {
+  const ann = () => deps.announcements || announcements(env);  // only touched for these routes
+  const path = url.pathname;
+  const get = request.method === "GET" || request.method === "HEAD";
+  if (get && path === "/notify") return notifyPage();
+  if (get && ASSETS[path]) return ASSETS[path]();
+  if (get && path === "/api/v1/push/vapid") return json(await ann().vapid());
+  if (get && path === "/api/v1/announcements") return relay(await ann().recent(10));
+  if (get && path === "/api/v1/announcements/latest") return relay(await ann().latest());
+  if (request.method === "POST" && (path === "/api/v1/push/subscribe" || path === "/api/v1/push/unsubscribe")) {
+    if (!sameOrigin(request, env)) return json({ error: "bad_origin" }, 403);
+    const body = await readJson(request, 4096);
+    if (!body) return json({ error: "bad_request" }, 400);
+    if (path.endsWith("/unsubscribe")) return relay(await ann().unsubscribe(body.endpoint));
+    const ip = (request.headers.get("cf-connecting-ip") || "unknown").slice(0, 64);
+    return relay(await ann().subscribe(body.subscription, body.dongle_id, ip, now));
+  }
+  if (path === "/admin" || path.startsWith("/api/v1/admin/")) {
+    const who = await accessIdentity(request, env, deps.fetch || fetch, now);
+    if (!who) return htmlPage("권한 없음", "<main><h1>권한 없음</h1><p>운영자 로그인이 필요합니다.</p></main>", "", 403);
+    if (get && path === "/admin") return adminPage();
+    if (get && path === "/api/v1/admin/stats") return relay(await ann().stats());
+    if (request.method === "POST" && path === "/api/v1/admin/announce") {
+      if (!sameOrigin(request, env)) return json({ error: "bad_origin" }, 403);
+      const body = await readJson(request, 8192);
+      if (!body) return json({ error: "bad_request" }, 400);
+      return relay(await ann().announce(body.title, body.body, now, who.email));
+    }
+    return json({ error: "not_found" }, 404);
+  }
+  return null;
+}
+
+function relay(result) {
+  return json(result.body, result.status);
+}
+
 function registry(env) {
   const stub = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
   const call = async (path, payload) => {
@@ -243,6 +472,8 @@ async function register(request, env, deps) {
 
 export async function handle(request, env, deps = {}) {
   const url = new URL(request.url);
+  const announced = await handleAnnouncements(request, env, deps, url, deps.now ? deps.now() : Date.now());
+  if (announced) return announced;
   if (url.pathname === "/api/v1/register") {
     if (request.method !== "POST") return json({ error: "method" }, 405, { allow: "POST" });
     return register(request, env, deps);

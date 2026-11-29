@@ -180,6 +180,7 @@ def status(store: RemoteStore, dongle_id: str | None) -> dict:
     "hostname": hostname,
     "url": f"https://{hostname}/" if hostname else None,
     "short_url": f"https://{ZONE_NAME}/{dongle_id}" if dongle_id else None,
+    "notify_url": f"https://{ZONE_NAME}/notify?d={dongle_id}" if dongle_id else f"https://{ZONE_NAME}/notify",
     "error": state.get("error"),
     "sessions": store.session_count(),
   }

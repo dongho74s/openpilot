@@ -45,6 +45,11 @@ function renderRemoteAccessPanel() {
     </div>
     <p id="remoteAccessMessage" class="remote-support__message" role="status" aria-live="polite"></p>
     <p id="remoteAccessError" class="remote-support__error" role="alert"></p>
+    <div class="remote-support__heading"><h3>공지 알림</h3></div>
+    <p class="remote-support__message">운영자가 올리는 공지를 폰 알림으로 받습니다. 업데이트 알림은 오지 않습니다. 아이폰은 열린 페이지를 Safari에서 홈 화면에 추가한 뒤 그 아이콘으로 열어서 켜세요.</p>
+    <div class="remote-support__actions">
+      <a class="smallBtn" id="remoteAccessNotify" href="https://hyuklee.cc/notify" target="_blank" rel="noopener noreferrer">공지 알림 받기</a>
+    </div>
     <p class="remote-support__message">처음 켤 때 연결 프로그램(약 38 MB)을 내려받습니다. LTE만 연결돼 있으면 오래 걸리니 와이파이에서 켜세요. 원격 접속은 hyuklee.cc를 운영하는 사람의 클라우드플레어 계정을 거치므로, 그 사람을 믿을 때만 켜세요.</p>
   </section>`;
 }
@@ -86,6 +91,10 @@ function updateRemoteAccessPanel(status) {
   remoteAccessSetLink("remoteAccessUrl", status.url);
   remoteAccessSetLink("remoteAccessShortUrl", status.short_url);
   remoteAccessSetText("remoteAccessSessions", `${status.sessions || 0}개`);
+  const notify = document.getElementById("remoteAccessNotify");
+  if (notify && typeof status.notify_url === "string" && status.notify_url.startsWith("https://hyuklee.cc/notify")) {
+    notify.href = status.notify_url;
+  }
   const toggle = document.getElementById("remoteAccessToggle");
   if (toggle) {
     toggle.disabled = Boolean(status.busy) || !status.has_password;

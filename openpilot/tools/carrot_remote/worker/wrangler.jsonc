@@ -8,15 +8,27 @@
   "account_id": "<account id that owns hyuklee.cc>",
   "workers_dev": false,
   "routes": [{ "pattern": "hyuklee.cc", "custom_domain": true }],
-  "durable_objects": { "bindings": [{ "name": "REGISTRY", "class_name": "Registry" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Registry"] }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "REGISTRY", "class_name": "Registry" },
+      { "name": "ANNOUNCEMENTS", "class_name": "Announcements" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Registry", "Announcements"] }],
   "vars": {
     "ACCOUNT_ID": "<account id that owns hyuklee.cc>",
     "ZONE_ID": "<zone id of hyuklee.cc>",
     "ZONE_NAME": "hyuklee.cc",
     "MAX_DEVICES": "150",
     "MAX_NEW_PER_DAY": "30",
-    "MAX_NEW_PER_IP_DAY": "5"
+    "MAX_NEW_PER_IP_DAY": "5",
+    "MAX_SUBSCRIBERS": "2000",
+    "MAX_SUBSCRIBE_PER_IP_DAY": "20",
+    // Operator page /admin: Cloudflare Access (Zero Trust) application in front of hyuklee.cc/admin and
+    // hyuklee.cc/api/v1/admin. Leave any of these empty and /admin stays closed.
+    "ACCESS_TEAM_DOMAIN": "<team>.cloudflareaccess.com",
+    "ACCESS_AUD": "<Access application AUD tag>",
+    "ADMIN_EMAIL": "<operator email>"
   },
   "observability": { "enabled": true }
 }

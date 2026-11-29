@@ -57,6 +57,14 @@ A remote page can view settings and the dashcam list and videos. The live camera
 - A dongle ID is not secret and registration is first come, first served. "Dongle already registered" means someone registered your ID first; do not type your password at that address, and tell the hyuklee.cc operator.
 - After a device reset that wipes `/data/carrot/remote`, getting the same address back needs a reset by the operator.
 
+### Announcement notifications
+
+Press **Get announcement notifications** under **Settings → Device → Remote access**, or open `https://hyuklee.cc/notify` on the phone and press the button: the phone then gets a notification whenever the operator posts an announcement. Update notices are not sent. Remote access does not need to be on.
+
+- Android: works in Chrome directly.
+- iPhone (iOS 16.4+): add the page to the Home Screen first (Safari **Share → Add to Home Screen**), open it from that icon and turn it on there.
+- To stop, press **Turn off** on the same page or turn off the site's notifications in the phone settings.
+
 ### Web layout defaults
 
 On a fresh install, `Tools > Web Settings > Layout` starts with **Area 1 full screen** in both orientations: Area 1 is **Carrot Vision** and Area 2 is **Carrot Navi**. **Default** restores both orientations to Area 1 full screen with Carrot Vision in Area 1 and Carrot Navi in Area 2. Each area can hold **Carrot Vision**, **Carrot Navi**, **Drive Insights**, or **3D View** (a 3D drive view, live only). See [Carrot Web layout](carrot-web.md#layout) for the per-screen details.
