@@ -28,8 +28,7 @@ function renderRemoteAccessPanel() {
     <div class="remote-support__heading"><h3>원격 접속</h3><span id="remoteAccessState" role="status">확인 중</span></div>
     <p class="remote-support__message">켜 두면 테일스케일이나 핫스팟 없이 어디서든 아래 주소로 이 기기의 당근웹을 열 수 있습니다. 원격으로 열면 원격 비밀번호를 물어보고, 터미널·업데이트·재부팅·RC 원격제어처럼 위험한 기능은 막힙니다. 설정 바꾸기는 시동이 꺼져 있을 때만 됩니다.</p>
     <dl class="remote-support__details">
-      <div><dt>주소</dt><dd id="remoteAccessUrl">-</dd></div>
-      <div><dt>짧은 주소</dt><dd id="remoteAccessShortUrl">-</dd></div>
+      <div><dt>주소</dt><dd id="remoteAccessShortUrl">-</dd></div>
       <div><dt>로그인 중</dt><dd id="remoteAccessSessions">-</dd></div>
     </dl>
     <div id="remoteAccessLocal">
@@ -88,7 +87,6 @@ function updateRemoteAccessPanel(status) {
   else if (status.enabled) state = "켜짐";
   else if (!status.has_password) state = "비밀번호 필요";
   remoteAccessSetText("remoteAccessState", state);
-  remoteAccessSetLink("remoteAccessUrl", status.url);
   remoteAccessSetLink("remoteAccessShortUrl", status.short_url);
   remoteAccessSetText("remoteAccessSessions", `${status.sessions || 0}개`);
   const notify = document.getElementById("remoteAccessNotify");
