@@ -736,6 +736,10 @@ CONTROL_AND_MONITORING_KEYS = (
   "SimulationIgnorePhoneDM", "CruiseButtonTest1", "CruiseButtonTest2", "CruiseButtonTest3", "FcwWarningTest",
   "EnableRadarTracks", "EnableCornerRadar", "RadarTrackFlip", "HardwareC3xLite", "HyundaiCanfdClusterDirectTx",
   "Rc2RemoteControl", "JoystickDebugMode", "LongitudinalManeuverMode", "AlphaLongitudinalEnabled",
+  # Codex review5: auto cruise and soft hold re-engage, door/seatbelt no-entry checks, camera SCC / CAN bus / LDWS
+  # / pedal long setup, cluster fault hiding, auto-stop button presses, camera and live model switching.
+  "AutoCruiseControl", "SoftHoldOnCancel", "MuteDoor", "MuteSeatbelt", "HyundaiCameraSCC", "CanfdHDA2", "IsLdwsCar",
+  "CanfdDebug", "BoltPedalLongMode", "UseWideCamera", "AutoStopOff", "InternalModelLiveSwitch",
 )
 
 
@@ -874,3 +878,44 @@ def test_early_refusals_are_logged_too(tmp_path, monkeypatch, capsys):
   assert "[carrot_remote] deny 404 remote_off GET /api/settings" in out
   assert "[carrot_remote] deny 400 bad_path GET" in out
 
+
+def test_polled_status_reads_keep_states_and_drop_free_text():
+  from openpilot.selfdrive.carrot.server.services import remote_filters as rf
+  secret = "https://user:hunter2@models.example/manifest.json"
+  egpu = rf.filter_egpu_status({
+    "ok": True, "available": True, "state": "error", "model_id": "n16", "sha256": "ab", "downloaded_bytes": 1,
+    "total_bytes": 2, "progress": 50.0, "detail": f"URL can't contain control characters. {secret}",
+    "error_code": "download", "retry_count": 1, "retry_in_seconds": 30, "active": False, "compiled": False,
+    "engaged": False, "can_restart": True, "recovery": {"state": "waiting", "log": secret},
+    "jetlink": {"label": "jetSON", "severity": "error", "reason": f"connect {secret} 192.168.55.1",
+                "addresses": ["192.168.55.1"], "temp_c": 51, "fresh": True, "model": "n16", "sha256": "ab"},
+  })
+  text = json.dumps(egpu)
+  assert "hunter2" not in text and "192.168" not in text and "addresses" not in text
+  assert egpu["state"] == "error" and egpu["error_code"] == "download" and egpu["detail"] is None
+  assert egpu["progress"] == 50.0 and egpu["can_restart"] is True and egpu["recovery"] == {"state": "waiting"}
+  assert egpu["jetlink"] == {"label": "jetSON", "severity": "error", "temp_c": 51, "fresh": True, "model": "n16",
+                             "sha256": "ab"}
+  im = rf.filter_internal_model_status({
+    "ok": True, "models": [{"id": "n16", "name": "N16", "size": 1, "stock": False, "recommended": True,
+                            "experimental": False, "url": secret}],
+    "requested": "n16", "phase": "error", "error_code": "download", "detail": secret, "fallback_reason": "crashed",
+    "active": "stock", "in_use": True, "onroad": False, "engaged": False, "live_switch": False, "can_select": True,
+  })
+  assert "hunter2" not in json.dumps(im) and im["detail"] is None and im["fallback_reason"] == "crashed"
+  assert im["models"][0] == {"id": "n16", "name": "N16", "size": 1, "stock": False, "recommended": True,
+                             "experimental": False}
+  vt = rf.filter_vision_test_status({
+    "ok": True, "status": "error", "error": f"spawn failed {secret}", "runner_pid": 77, "runner_alive": False,
+    "children": {"webrtcd": {"pid": 9, "alive": True}}, "vipc_streams": [0, 2], "webrtcd_port_open": True,
+    "log_path": "/data/tmp/vision_test.log", "cmdline": secret,
+    "device": {"carrot_vision_enabled": 1, "is_offroad": True, "is_onroad": False},
+  })
+  assert "hunter2" not in json.dumps(vt) and "/data/tmp" not in json.dumps(vt) and "runner_pid" not in vt
+  assert vt["children"] == {"webrtcd": {"alive": True}} and vt["vipc_streams"] == [0, 2]
+  assert vt["device"] == {"carrot_vision_enabled": 1, "is_offroad": True, "is_onroad": False}
+  assert vt["error"] == "vision_test_error" and vt["status"] == "error"
+  fixed = rf.filter_egpu_status({"ok": True, "jetlink": {"label": "jetSON", "reason": "Host not connected"}})
+  assert fixed["jetlink"]["reason"] == "Host not connected", "the card's translated reasons stay"
+  for path in ("/api/vision_test/status", "/api/egpu/model", "/api/internal_model"):
+    assert path in remote_gate.REMOTE_RESPONSE_FILTERS, path

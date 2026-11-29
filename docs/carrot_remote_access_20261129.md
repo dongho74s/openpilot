@@ -55,9 +55,12 @@ no device, no real tunnel yet. Off by default on every device.
   `/api/params_bulk` reads only catalog settings plus a short list of device fields (no serial, no keys);
   `/api/param_set` writes only catalog settings, also while driving, like the local page (owner's choice,
   2026-11-29), but never `REMOTE_DENY_WRITE_PARAMS`: keys that start or widen control (`AlwaysLateral`, `AutoEngage`,
-  `DisableMinSteerSpeed`, RC 2/joystick/maneuver, alpha long), loosen driver monitoring (`DriverMonitoringEnabled`,
-  `DriverMonitoringMode`, `SimulationIgnorePhoneDM`), inject test CAN or alerts (`CruiseButtonTest1-3`,
-  `FcwWarningTest`) or change radar/hardware/CAN setup (Codex review4 R2). Heavy media
+  `AutoCruiseControl`, `SoftHoldOnCancel`, `DisableMinSteerSpeed`, RC 2/joystick/maneuver, alpha, camera-SCC and
+  pedal long), loosen driver monitoring or the door/seatbelt no-entry checks (`DriverMonitoringEnabled`,
+  `DriverMonitoringMode`, `SimulationIgnorePhoneDM`, `MuteDoor`, `MuteSeatbelt`), inject test CAN, alerts or
+  auto-stop presses or hide cluster faults (`CruiseButtonTest1-3`, `FcwWarningTest`, `AutoStopOff`, `CanfdDebug`),
+  or change radar/hardware/CAN bus or camera/model setup (`UseWideCamera`, `InternalModelLiveSwitch`, ...; Codex
+  review4 R2, review5 #1). Heavy media
   (thumbnails, previews, videos) is offroad only: IsOffroad true and IsOnroad not true (the device's Params returns
   bool; "1"/"0" also read), anything else counts as driving. Snapshot, web settings and the index page bootstrap are trimmed the same way
   (`services/remote_filters.py`: network, SSH, profiles, upload/support/map URLs). Live state: `/ws/compact_state`
@@ -67,7 +70,10 @@ no device, no real tunnel yet. Off by default on every device.
   web settings. Every upload answer (upload, start, job, cancel, summary, test) goes through an allow-list of fields
   (`filter_upload_answer`): job progress, counts and per-segment outcome stay; the saved URL in `remoteBasePath`,
   `remotePath`, `shareText`, the job log, `meta` (serial) and webComplete/Discord answers go, and errors other than the
-  routes' own fixed messages become `upload_failed` / `upload_test_failed` (review4 R3). Device page toggles
+  routes' own fixed messages become `upload_failed` / `upload_test_failed` (review4 R3). The polled status reads
+  (`/api/vision_test/status`, `/api/egpu/model`, `/api/internal_model`) are trimmed the same way: states, codes,
+  progress and model names stay; download error details (a custom manifest URL can carry credentials), Jetson
+  errors and addresses, log paths and pids go (review5 #2). Device page toggles
   (experimental mode, personality, LDW, recording, units, language) are writable too, each only with a value of its
   own type and range (`REMOTE_EXTRA_WRITE_VALUES`: 0/1, personality 0-3, a code from languages.json; else 400
   `bad_value`); `api_param_set` itself refuses a personality outside 0-3 for local pages too, since selfdrived looks it

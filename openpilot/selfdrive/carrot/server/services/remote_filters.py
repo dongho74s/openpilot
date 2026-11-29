@@ -156,3 +156,75 @@ def filter_settings_snapshot(payload: dict) -> dict:
     {k: v for k, v in values.items() if k in REMOTE_EXTRA_READ_PARAMS} if isinstance(values, dict) else {}
   )
   return payload
+
+
+# Status reads the remote page polls (Carrot Vision test, eGPU model, internal model). Their free-form fields (error
+# details from model downloads, which can quote a custom manifest URL with credentials; Jetson connection errors and
+# addresses; state-file extras, log paths, pids) are left out; states, codes, progress and model names stay.
+_CODE_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
+def _code(value):
+  return value if isinstance(value, str) and _CODE_RE.fullmatch(value) else None
+
+
+def filter_vision_test_status(payload: dict) -> dict:
+  out = _pick(payload, ("ok", "status", "runner_alive", "webrtcd_port_open"))
+  children = payload.get("children")
+  if isinstance(children, dict):
+    out["children"] = {str(k): {"alive": v.get("alive") is True} for k, v in children.items()
+                       if isinstance(v, dict) and _CODE_RE.fullmatch(str(k))}
+  streams = payload.get("vipc_streams")
+  if isinstance(streams, list):
+    out["vipc_streams"] = [v for v in streams if type(v) is int]
+  out["device"] = _pick(payload.get("device"), ("carrot_vision_enabled", "is_offroad", "is_onroad"))
+  if "error" in payload:
+    out["error"] = "vision_test_error" if payload.get("error") else ""
+  return out
+
+
+_EGPU_FIELDS = ("ok", "available", "state", "model_id", "sha256", "display_name", "downloaded_bytes", "total_bytes",
+                "progress", "retry_count", "retry_in_seconds", "active", "started_at", "updated_at", "compiled",
+                "engaged", "can_restart")
+_JETLINK_FIELDS = ("label", "state", "severity", "fresh", "active", "temp_c", "model", "sha256")
+# The fixed reasons the eGPU card translates (web/src/features/tools/egpu_model.js); other reasons are raw errors.
+_JETLINK_REASONS = frozenset({"Host not connected", "Host connection unavailable", "Host health unavailable"})
+
+
+def filter_egpu_status(payload: dict) -> dict:
+  out = _pick(payload, _EGPU_FIELDS)
+  if "error_code" in payload:
+    out["error_code"] = _code(payload.get("error_code"))
+  if "detail" in payload:
+    out["detail"] = None
+  recovery = payload.get("recovery")
+  if isinstance(recovery, dict):
+    out["recovery"] = {"state": _code(recovery.get("state"))} if recovery else {}
+  if "jetlink" in payload:
+    host = payload.get("jetlink")
+    out["jetlink"] = _pick(host, _JETLINK_FIELDS) if isinstance(host, dict) else None
+    if isinstance(host, dict) and host.get("reason") in _JETLINK_REASONS:
+      out["jetlink"]["reason"] = host["reason"]
+  if "error" in payload:
+    out["error"] = "egpu_status_error" if payload.get("error") else None
+  return out
+
+
+_INTERNAL_MODEL_FIELDS = ("ok", "requested", "phase", "downloaded_bytes", "total_bytes", "progress", "started_at",
+                          "updated_at", "active", "in_use", "onroad", "engaged", "live_switch", "can_select")
+_INTERNAL_MODEL_ENTRY_FIELDS = ("id", "name", "size", "stock", "recommended", "experimental")
+
+
+def filter_internal_model_status(payload: dict) -> dict:
+  out = _pick(payload, _INTERNAL_MODEL_FIELDS)
+  models = payload.get("models")
+  if isinstance(models, list):
+    out["models"] = [_pick(m, _INTERNAL_MODEL_ENTRY_FIELDS) for m in models if isinstance(m, dict)]
+  for key in ("error_code", "fallback_reason"):
+    if key in payload:
+      out[key] = _code(payload.get(key))
+  if "detail" in payload:
+    out["detail"] = None
+  if "error" in payload:
+    out["error"] = "internal_model_status_error" if payload.get("error") else None
+  return out

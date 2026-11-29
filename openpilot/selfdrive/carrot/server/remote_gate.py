@@ -18,8 +18,9 @@ from aiohttp import web
 from aiohttp.web_urldispatcher import StaticResource
 
 from .services import remote_tunnel
-from .services.remote_filters import (REMOTE_EXTRA_READ_PARAMS, filter_settings_snapshot, filter_upload_answer,
-                                      filter_upload_summary_answer, filter_upload_test_answer,
+from .services.remote_filters import (REMOTE_EXTRA_READ_PARAMS, filter_egpu_status, filter_internal_model_status,
+                                      filter_settings_snapshot, filter_upload_answer, filter_upload_summary_answer,
+                                      filter_upload_test_answer, filter_vision_test_status,
                                       filter_web_settings_answer, is_private_web_setting)
 from .services.remote_access import (PASSWORD_MAX_LEN, REMOTE_PORT, SESSION_COOKIE, SESSION_TTL_S, LoginLimiter,
                                      RemoteStore)
@@ -94,18 +95,24 @@ REMOTE_RESPONSE_FILTERS = {
   "/api/dashcam/upload/cancel": filter_upload_answer,
   "/api/dashcam/upload/summary": filter_upload_summary_answer,
   "/api/dashcam/upload/test": filter_upload_test_answer,
+  "/api/vision_test/status": filter_vision_test_status,
+  "/api/egpu/model": filter_egpu_status,
+  "/api/internal_model": filter_internal_model_status,
 }
 
 # Settings a remote session may still not write, even though they are in the catalog: they start or widen control
-# (steering without engagement, auto engage, low-speed steering, remote/joystick/maneuver control, alpha long),
-# loosen driver monitoring, inject test CAN traffic or alerts, or change radar/hardware/CAN setup. Tuning values stay
-# writable (owner's choice). tests/test_remote_gate.py checks every name is still in the catalog or device params.
+# (steering without engagement, auto engage or auto cruise, soft hold re-engage, low-speed steering,
+# remote/joystick/maneuver control, alpha or camera-SCC or pedal long), loosen driver monitoring or the door/seatbelt
+# no-entry checks, inject test CAN traffic, alerts or auto-stop button presses, hide cluster faults, or change
+# radar/hardware/CAN bus or camera/model setup. Tuning values stay writable (owner's choice; Codex review4 R2,
+# review5 #1). tests/test_remote_gate.py keeps its own expected list and checks every name is still a real param.
 REMOTE_DENY_WRITE_PARAMS = frozenset({
   "Rc2RemoteControl", "JoystickDebugMode", "LongitudinalManeuverMode", "AlphaLongitudinalEnabled",
-  "AlwaysLateral", "AutoEngage", "DisableMinSteerSpeed",
-  "DriverMonitoringEnabled", "DriverMonitoringMode", "SimulationIgnorePhoneDM",
-  "CruiseButtonTest1", "CruiseButtonTest2", "CruiseButtonTest3", "FcwWarningTest",
+  "AlwaysLateral", "AutoEngage", "DisableMinSteerSpeed", "AutoCruiseControl", "SoftHoldOnCancel",
+  "DriverMonitoringEnabled", "DriverMonitoringMode", "SimulationIgnorePhoneDM", "MuteDoor", "MuteSeatbelt",
+  "CruiseButtonTest1", "CruiseButtonTest2", "CruiseButtonTest3", "FcwWarningTest", "AutoStopOff", "CanfdDebug",
   "EnableRadarTracks", "EnableCornerRadar", "RadarTrackFlip", "HardwareC3xLite", "HyundaiCanfdClusterDirectTx",
+  "HyundaiCameraSCC", "CanfdHDA2", "IsLdwsCar", "BoltPedalLongMode", "UseWideCamera", "InternalModelLiveSwitch",
 })
 # Device page toggles (not in the settings catalog) a remote session may write. SSH/ADB and the control-path keys
 # above stay local.
