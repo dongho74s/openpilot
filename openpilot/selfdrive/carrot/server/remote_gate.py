@@ -49,6 +49,10 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/calibration_status"): READ,
   ("GET", "/api/intro/state"): READ,
   ("GET", "/api/carrot_navi/capabilities"): READ,
+  # Status reads the remote page polls: process and model names only, no side effects.
+  ("GET", "/api/vision_test/status"): READ,
+  ("GET", "/api/egpu/model"): READ,
+  ("GET", "/api/internal_model"): READ,
   ("GET", "/api/dashcam/routes"): READ,
   ("GET", "/api/dashcam/recent"): READ,
   ("GET", "/api/dashcam/segments/{route}"): READ,
@@ -165,11 +169,24 @@ def _client_id(request: web.Request) -> str:
     return "unknown"
 
 
+DENY_LOG_INTERVAL_S = 60.0
+
+
 def _remote_deny(request: web.Request, status: int, error: str) -> web.Response:
-  # One line per refused remote request: method, route pattern and reason only (no query, body or cookie).
+  # A line per refused remote request kind (method, route pattern, reason; no query, body or cookie), at most once a
+  # minute each, with how many were held back, so a page polling a refused route cannot flood the log.
   route = request.match_info.route
   pattern = route.resource.canonical if route is not None and route.resource is not None else "?"
-  print(f"[carrot_remote] deny {status} {error} {request.method} {pattern}", flush=True)
+  key = f"{status} {error} {request.method} {pattern}"
+  seen = _runtime(request.app).setdefault("deny_log", {})
+  now = time.monotonic()
+  last, held = seen.get(key, (None, 0))
+  if last is None or now - last >= DENY_LOG_INTERVAL_S:
+    extra = f" (+{held} more)" if held else ""
+    print(f"[carrot_remote] deny {key}{extra}", flush=True)
+    seen[key] = (now, 0)
+  else:
+    seen[key] = (last, held + 1)
   return _deny(status, error)
 
 
@@ -228,7 +245,7 @@ async def _route_params_allowed(request: web.Request, canonical: str) -> str | N
   if canonical == "/api/params_bulk":
     names = [n for n in request.query.get("names", "").split(",") if n]
     catalog = _catalog_names()
-    if not names or any(not _param_read_allowed(n, catalog) for n in names):
+    if not names or not any(_param_read_allowed(n, catalog) for n in names):
       return "param_not_available_remotely"
   elif canonical == "/api/param_set":
     if request.content_type != "application/json" or (request.content_length or 0) > 65536:
@@ -373,6 +390,12 @@ async def remote_gate_mw(request: web.Request, handler):
   if error:
     return _remote_deny(request, 403 if error != "bad_request" else 400, error)
   trim = REMOTE_RESPONSE_FILTERS.get(canonical)
+  if canonical == "/api/params_bulk":
+    # Answer the allowed names and leave the others out, instead of failing the whole read (the device page asks
+    # for the serial among its fields).
+    catalog = _catalog_names()
+    names = [n for n in request.query.get("names", "").split(",") if n and _param_read_allowed(n, catalog)]
+    request = request.clone(rel_url=request.rel_url.with_query({"names": ",".join(names)}))
   # Logout ends its own session, so its answer is the one send that must not be cut off.
   resp = await _run_revocable(request, handler, store, token, send=trim is None and canonical != "/remote/api/logout")
   if trim is not None and isinstance(resp, web.Response) and not resp.prepared:

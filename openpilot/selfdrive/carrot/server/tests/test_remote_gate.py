@@ -37,7 +37,8 @@ class FakeParams:
 
 
 async def ok(request):
-  return web.json_response({"ok": True, "path": request.path}, headers={"Cache-Control": "public, max-age=600"})
+  return web.json_response({"ok": True, "path": request.path, "names": request.query.get("names")},
+                           headers={"Cache-Control": "public, max-age=600"})
 
 
 async def param_set(request):
@@ -312,9 +313,12 @@ def test_params_bulk_reads_only_catalog_and_device_keys(tmp_path, monkeypatch):
       token, _ = await session_cookie(c)
       ok_r = await c.get("/api/params_bulk?names=LatSmoothSec,DongleId,IsOnroad", headers=rh(cookie=token))
       assert ok_r.status == 200
-      for names in ("AccessToken", "LatSmoothSec,MapboxSecretKey", "GithubSshKeys", "HardwareSerial", ""):
+      for names in ("AccessToken", "GithubSshKeys", "HardwareSerial", "AccessToken,MapboxSecretKey", ""):
         r = await c.get(f"/api/params_bulk?names={names}", headers=rh(cookie=token))
         assert r.status == 403, names
+      r = await c.get("/api/params_bulk?names=LatSmoothSec,MapboxSecretKey,DongleId,HardwareSerial", headers=rh(cookie=token))
+      assert r.status == 200
+      assert (await r.json())["names"] == "LatSmoothSec,DongleId", "refused names are left out, the rest answered"
   run(body())
 
 
@@ -684,3 +688,14 @@ def test_web_settings_upload_and_deny_log(tmp_path, monkeypatch, capsys):
   out = capsys.readouterr().out
   assert "[carrot_remote] deny 403 not_available_remotely POST /api/reboot" in out
   assert "u:p@" not in out
+
+
+def test_refusal_log_is_rate_limited(tmp_path, monkeypatch, capsys):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      token, _ = await session_cookie(c)
+      for _ in range(5):
+        assert (await c.post("/api/reboot", headers=rh({"Origin": ORIGIN}, cookie=token))).status == 403
+  run(body())
+  out = capsys.readouterr().out
+  assert out.count("[carrot_remote] deny 403 not_available_remotely POST /api/reboot") == 1
