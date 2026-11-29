@@ -1,0 +1,927 @@
+// Pretty mode (이쁘니 모드): the external HUD's layout 2 (speed, road scene with the Navdy cars, navigation or trip
+// card) drawn with Canvas 2D by the viewing device, from the same /ws/viz stream as the 3D view. The comma only streams
+// data; nothing is rendered there. Drawing follows cluster_layout2_draw.py; geometry and text live in pretty_model.js.
+import { LiveState, detections, laneTypes } from './state.js';
+import { LaneFilter } from './lanes.js';
+import { TraverseLiveLink } from './link.js';
+import * as M from './pretty_model.js';
+
+export const PRETTY_STYLE_ID = 'carrot-traverse-pretty-style';
+export const PRETTY_ASSETS = '/assets/pretty/';
+const THEME_KEY = 'carrot.pretty.theme';
+const TRIP_KEY = 'carrot.pretty.trip';
+const TRIP_RESET_GAP_MS = 10 * 60 * 1000;     // car off this long: the next drive starts a new trip
+const FAMILY = '"Wanted Sans Variable","Pretendard","Noto Sans KR","Apple SD Gothic Neo",system-ui,sans-serif';
+const DIGITS = `"CarrotPrettyDigits",${FAMILY}`;
+const WEIGHTS = { extralight: 200, light: 400, regular: 400, medium: 500, semibold: 600, bold: 700 };
+const TAIL_LIGHT = [255, 59, 59];
+const LIMIT_TEXT = [17, 17, 17, 1];
+const WHITE = [255, 255, 255, 1];
+const SHADOW = [0, 0, 0, 1];
+
+export const PRETTY_CSS = `
+.ctp-view{position:absolute;inset:0;overflow:hidden;background:#07090d;touch-action:manipulation;
+  -webkit-user-select:none;user-select:none;font-family:${FAMILY}}
+.ctp-view.is-light{background:#e9edf2}
+.ctp-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.ctp-view [hidden]{display:none!important}
+.ctp-idle{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 22px;border-radius:18px;text-align:center;
+  font-size:15px;line-height:1.6;color:#97a2b0;background:rgba(7,9,13,.78);pointer-events:none}
+.ctp-view.is-light .ctp-idle{color:#5d6876;background:rgba(248,249,251,.86)}
+.ctp-idle b{color:#f3f6f9;font-weight:600}.ctp-view.is-light .ctp-idle b{color:#0e141b}
+.ctp-conn{position:absolute;right:12px;bottom:8px;font-size:11px;color:rgba(151,162,176,.85);pointer-events:none;white-space:nowrap;
+  display:flex;align-items:center;gap:6px;padding:3px 9px;border-radius:99px;background:rgba(7,9,13,.6);opacity:0;transition:opacity .2s}
+.ctp-view.is-light .ctp-conn{background:rgba(255,255,255,.75);color:#5d6876}
+.ctp-view.show-controls .ctp-conn,.ctp-conn:not(.is-live){opacity:1}
+.ctp-conn::before{content:"";width:6px;height:6px;border-radius:50%;background:#a05a1e}
+.ctp-conn.is-live::before{background:#36d7bf}.ctp-conn.is-idle::before{background:#58a8ff}
+.ctp-theme{position:absolute;left:10px;bottom:8px;z-index:2;width:34px;height:34px;padding:0;border-radius:50%;
+  border:1px solid rgba(151,162,176,.35);background:rgba(7,9,13,.7);color:#c4cdd8;font:inherit;font-size:16px;line-height:1;cursor:pointer;
+  opacity:0;pointer-events:none;transition:opacity .2s}
+.ctp-view.show-controls .ctp-theme{opacity:1;pointer-events:auto}
+.ctp-view.is-light .ctp-theme{background:rgba(255,255,255,.7);color:#5d6876;border-color:rgba(10,20,30,.15)}
+.ctp-theme:focus-visible{outline:2px solid #36d7bf;outline-offset:2px}
+`;
+
+const TEXT = {
+  ko: { connecting: '연결 중…', receiving: '수신 중', open: '연결됨 · 시동을 켜면 표시', idleTitle: '콤마에 연결됨',
+    idleBody: '시동을 켜면 주행 화면이 나옵니다', theme: '밝게·어둡게 바꾸기' },
+  en: { connecting: 'Connecting…', receiving: 'Receiving', open: 'Connected · shows when the car is on', idleTitle: 'Connected to the comma',
+    idleBody: 'The drive view appears when the car is on', theme: 'Switch light / dark' },
+  zh: { connecting: '正在连接…', receiving: '接收中', open: '已连接 · 车辆启动后显示', idleTitle: '已连接 comma',
+    idleBody: '车辆启动后显示行驶画面', theme: '切换明暗' },
+};
+const viewText = (doc) => TEXT[String(doc.documentElement?.lang || 'ko').toLowerCase().split(/[-_]/)[0]] || TEXT.en;
+
+export function injectPrettyStyle(doc) {
+  if (!doc || doc.getElementById(PRETTY_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = PRETTY_STYLE_ID;
+  style.textContent = PRETTY_CSS;
+  (doc.head || doc.documentElement).appendChild(style);
+}
+
+function storage(target) {
+  try { return target.localStorage || null; } catch (_) { return null; }
+}
+function readJson(target, key) {
+  try { return JSON.parse(storage(target)?.getItem(key) || 'null'); } catch (_) { return null; }
+}
+function writeJson(target, key, value) {
+  try { storage(target)?.setItem(key, JSON.stringify(value)); } catch (_) { /* private mode */ }
+}
+
+// ---------- live state -> smoother input ----------
+const LANE_PROB_MIN = 0.4;
+function modelLine(xy) {
+  if (!xy || !xy[0] || !xy[1]) return [];
+  const out = [];
+  for (let i = 0; i < xy[0].length; i++) {
+    const x = Number(xy[0][i]), y = Number(xy[1][i]);
+    if (Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x <= 110) out.push([x, y]);
+  }
+  return out;
+}
+
+/** The smoother's input from the live state at time t (seconds): model lines, nearby cars and the lead, alert, route. */
+export function prettyInput(st, t, types, nowMs = Date.now()) {
+  const cs = st.cs, sd = st.sd, cc = st.cc, md = st.md;
+  const live = t - st.rx.model < 1.5;
+  const longActive = !!cc.lon || (!!cs.cen && !!sd.en);
+  const latActive = !!cc.lat;
+  const input = {
+    speedKph: ((cs.vc ?? cs.v) || 0) * 3.6, engaged: live && (longActive || latActive), longActive, latActive,
+    lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: !!st.rs.radar, accel: cs.a || 0,
+    alert: null, guidance: null,
+  };
+  if (live && md) {
+    const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
+    input.leftEdge = left; input.rightEdge = right; input.path = modelLine(md.path);
+    const l10 = M.lateralAt(left, 10), r10 = M.lateralAt(right, 10);
+    for (let i = 0; i < 4; i++) {
+      const points = modelLine(md.ll[i]);
+      if (points.length < 2 || (md.lp[i] ?? 0) < LANE_PROB_MIN) continue;
+      const lat = M.lateralAt(points, 10);
+      if (l10 !== null && r10 !== null && r10 - l10 > 2 && (lat < l10 - 0.3 || lat > r10 + 0.3)) continue;   // outside the road
+      const typ = types?.[i] ?? 0;
+      input.lanes.push({ points, style: typ === 1 || typ === 6 ? 'solid' : 'dashed' });
+    }
+  }
+  if (live) {
+    const v = cs.v || 0;
+    const rs = st.rs;
+    const lead = rs.st && rs.d > 0 ? { forward: rs.d, lateral: -(rs.y || 0) } : null;
+    let leadIndex = -1, best = 4.0;
+    const dets = detections(st, t).map((o) => ({ ...o, lateral: -o.y }));
+    if (lead) {
+      dets.forEach((o, i) => {
+        const score = Math.abs(o.x - lead.forward) + Math.abs(o.lateral - lead.lateral) * 3;
+        if (score < best || (o.cipv && best >= 4.0)) { best = Math.min(best, score); leadIndex = i; }
+      });
+    }
+    dets.forEach((o, i) => {
+      if (i === leadIndex || !(o.x > 0 && o.x < 90) || Math.abs(o.lateral) >= 9) return;
+      if (o.type === 4) return;   // pedestrians are not drawn as cars
+      const blindspot = o.x < 8 && ((cs.lbs && o.lateral < -1.5) || (cs.rbs && o.lateral > 1.5));
+      // the camera gives no speeds: oncoming cars count as moving toward us, the rest as moving with traffic
+      input.cars.push({ key: o.key, forward: o.x, lateral: o.lateral, speed: o.oncoming ? -10 : Math.max(10, v), blindspot });
+    });
+    if (lead) {
+      const speed = Number.isFinite(rs.vl) ? rs.vl : v + (rs.vr || 0);
+      input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed, lead: true });
+    }
+    if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
+  }
+  const cm = st.cm;
+  if (cm && t - st.rx.carrotMan < 4.0) {
+    const active = !!cm.externalNavigationActive || Number(cm.activeCarrot) >= 2;
+    const dist = Math.trunc(Number(cm.xDistToTurn) || 0);
+    if (active && dist > 0) {
+      input.guidance = { turnDistance: dist, turnInfo: Math.trunc(Number(cm.xTurnInfo) || -1), mainText: String(cm.szTBTMainText || '').trim(),
+        goalDistance: Math.max(0, Math.trunc(Number(cm.nGoPosDist) || 0)), goalTime: Math.max(0, Math.trunc(Number(cm.nGoPosTime) || 0)),
+        source: String(cm.externalNavigationSource || '').trim().toLowerCase() };
+    }
+    const limit = Number(cm.nRoadLimitSpeed);
+    input.limitKph = limit > 0 && limit < 200 ? Math.round(limit) : null;
+  }
+  input.nowMs = nowMs;
+  return input;
+}
+
+// ---------- drawing ----------
+class Painter {
+  constructor(ctx) { this.ctx = ctx; this.measures = new Map(); this.spacing = 'letterSpacing' in ctx; }
+  font(size, weight) {
+    const family = weight === 'extralight' ? DIGITS : FAMILY;
+    return `${WEIGHTS[weight] || 500} ${size}px ${family}`;
+  }
+  measure(text, size, weight = 'medium', spacing = 0) {
+    if (!text) return 0;
+    const key = `${size}|${weight}|${spacing}|${text}`;
+    let w = this.measures.get(key);
+    if (w === undefined) {
+      const ctx = this.ctx;
+      ctx.font = this.font(size, weight);
+      if (this.spacing) ctx.letterSpacing = `${spacing}px`;
+      w = ctx.measureText(text).width + (this.spacing ? 0 : spacing * text.length);
+      if (this.measures.size > 3000) this.measures.clear();
+      this.measures.set(key, w);
+    }
+    return w;
+  }
+  /** Text vertically centred on y; returns its width. */
+  text(text, x, y, size, color, weight = 'medium', anchor = 'left', spacing = 0, alpha = 1) {
+    if (!text) return 0;
+    const ctx = this.ctx, w = this.measure(text, size, weight, spacing);
+    ctx.font = this.font(size, weight);
+    if (this.spacing) ctx.letterSpacing = `${spacing}px`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = M.css(color, alpha);
+    ctx.fillText(text, anchor === 'center' ? x - w / 2 : anchor === 'right' ? x - w : x, y);
+    return w;
+  }
+  runs(runs, x, y, anchor = 'left', gap = 0) {
+    const widths = runs.map(([t, s, , w]) => this.measure(t, s, w));
+    const total = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, runs.length - 1);
+    let cursor = anchor === 'center' ? x - total / 2 : anchor === 'right' ? x - total : x;
+    runs.forEach(([t, s, c, w], i) => { this.text(t, cursor, y, s, c, w); cursor += widths[i] + gap; });
+    return total;
+  }
+  ellipsize(text, size, weight, maxWidth) {
+    if (this.measure(text, size, weight) <= maxWidth) return text;
+    let lo = 0, hi = text.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (this.measure(text.slice(0, mid) + '…', size, weight) <= maxWidth) lo = mid; else hi = mid - 1;
+    }
+    return text.slice(0, lo) + '…';
+  }
+  rounded(x, y, w, h, r, fill = null, line = null, lineWidth = 1) {
+    const ctx = this.ctx;
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+    else {
+      ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+    }
+    if (fill) { ctx.fillStyle = typeof fill === 'string' ? fill : M.css(fill); ctx.fill(); }
+    if (line) {
+      ctx.lineWidth = lineWidth; ctx.strokeStyle = typeof line === 'string' ? line : M.css(line);
+      // the stroke sits inside the shape, as raylib's rounded-rectangle lines do
+      ctx.beginPath();
+      const i = lineWidth / 2, rr = Math.max(0, r - i);
+      if (ctx.roundRect) ctx.roundRect(x + i, y + i, w - 2 * i, h - 2 * i, rr);
+      else ctx.rect(x + i, y + i, w - 2 * i, h - 2 * i);
+      ctx.stroke();
+    }
+  }
+  pill(x, y, w, h, fill = null, line = null, lineWidth = 1) { this.rounded(x, y, w, h, h / 2, fill, line, lineWidth); }
+  rect(x, y, w, h, color) { this.ctx.fillStyle = M.css(color); this.ctx.fillRect(x, y, w, h); }
+  circle(cx, cy, r, color) {
+    const ctx = this.ctx;
+    ctx.beginPath(); ctx.arc(cx, cy, Math.max(0, r), 0, Math.PI * 2); ctx.fillStyle = M.css(color); ctx.fill();
+  }
+  ellipseGradient(cx, cy, rx, ry, inner, outer) {
+    if (rx <= 0 || ry <= 0) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(cx, cy); ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+    g.addColorStop(0, typeof inner === 'string' ? inner : M.css(inner));
+    g.addColorStop(1, typeof outer === 'string' ? outer : M.css(outer));
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, rx, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+  ribbonPath(samples) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    samples.forEach((s, i) => (i ? ctx.lineTo(s.l[0], s.l[1]) : ctx.moveTo(s.l[0], s.l[1])));
+    for (let i = samples.length - 1; i >= 0; i--) ctx.lineTo(samples[i].r[0], samples[i].r[1]);
+    ctx.closePath();
+  }
+  stroke(points, width, color) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    points.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+    ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = M.css(color); ctx.stroke();
+  }
+}
+
+/** The Navdy car frames, painted per colour on demand (a small cache: a car at one angle in one paint is one canvas). */
+class Sprites {
+  constructor(doc, meta, body, lamp) {
+    this.doc = doc; this.index = M.indexSprites(meta); this.body = body; this.lamp = lamp; this.cache = new Map();
+  }
+  painted(frame, rgb, lampMask) {
+    const key = `${lampMask ? 'L' : 'B'}${frame.x},${frame.y}|${rgb.join(',')}`;
+    let c = this.cache.get(key);
+    if (c) { this.cache.delete(key); this.cache.set(key, c); return c; }
+    c = this.doc.createElement('canvas');
+    c.width = frame.w; c.height = frame.h;
+    const g = c.getContext('2d');
+    const src = lampMask ? this.lamp : this.body;
+    g.drawImage(src, frame.x, frame.y, frame.w, frame.h, 0, 0, frame.w, frame.h);
+    g.globalCompositeOperation = 'multiply';
+    g.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+    g.fillRect(0, 0, frame.w, frame.h);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(src, frame.x, frame.y, frame.w, frame.h, 0, 0, frame.w, frame.h);
+    this.cache.set(key, c);
+    while (this.cache.size > 140) this.cache.delete(this.cache.keys().next().value);
+    return c;
+  }
+}
+
+function loadImage(doc, src) {
+  return new Promise((resolve, reject) => {
+    const img = new (doc.defaultView?.Image || globalThis.Image)();
+    img.decoding = 'async';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`image ${src}`));
+    img.src = src;
+  });
+}
+
+export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
+  const doc = target.document;
+  const font = (async () => {
+    try {
+      if (!target.FontFace || !doc.fonts) return false;
+      const face = new target.FontFace('CarrotPrettyDigits', `url(${base}PrettyDigits-ExtraLight.woff2)`, { weight: '200' });
+      doc.fonts.add(await face.load());
+      return true;
+    } catch (_) { return false; }
+  })();
+  const response = await target.fetch(`${base}sprites.json`);
+  if (!response.ok) throw new Error(`sprites ${response.status}`);
+  const meta = await response.json();
+  const [body, lamp] = await Promise.all([loadImage(doc, base + meta.body), loadImage(doc, base + meta.lamp)]);
+  await font;
+  return new Sprites(doc, meta, body, lamp);
+}
+
+export class PrettyRenderer {
+  constructor(canvas, options = {}) {
+    this.canvas = canvas; this.doc = canvas.ownerDocument; this.ctx = canvas.getContext('2d');
+    this.layer = this.doc.createElement('canvas'); this.lctx = this.layer.getContext('2d');
+    this.p = new Painter(this.ctx); this.lp = new Painter(this.lctx);
+    this.sprites = options.sprites || null; this.dpr = 1; this.cssW = 1; this.cssH = 1; this.layout = M.prettyLayout(1, 1);
+    this.insetTopRight = Math.max(0, Number(options.insetTopRight) || 0);   // CSS px kept free for a host button
+  }
+  resize(w, h, dpr) {
+    this.cssW = Math.max(1, w); this.cssH = Math.max(1, h); this.dpr = dpr;
+    const pw = Math.max(1, Math.round(w * dpr)), ph = Math.max(1, Math.round(h * dpr));
+    if (this.canvas.width !== pw || this.canvas.height !== ph) { this.canvas.width = pw; this.canvas.height = ph; }
+    if (this.layer.width !== pw || this.layer.height !== ph) { this.layer.width = pw; this.layer.height = ph; }
+    this.layout = M.prettyLayout(this.cssW, this.cssH);
+    this.p.measures.clear(); this.lp.measures.clear();
+  }
+  base(ctx) {
+    const L = this.layout, s = L.scale * this.dpr;
+    // centre the design canvas (it is sized to the viewport aspect, so this only absorbs rounding)
+    const ox = (this.cssW - L.W * L.scale) / 2 * this.dpr, oy = (this.cssH - L.H * L.scale) / 2 * this.dpr;
+    ctx.setTransform(s, 0, 0, s, ox, oy);
+  }
+
+  draw(view, data, pal) {
+    const ctx = this.ctx, L = this.layout;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = M.css(pal.bg0);
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    this.base(ctx);
+    // radial-gradient(1200x520 at 50% 115%, bg1, bg0 70%), centred under the road
+    this.p.ellipseGradient(L.scene.cx, L.H + 72, Math.max(840, L.W * 0.44), 364 * Math.max(1, L.H / 480), pal.bg1, pal.bg0);
+    this.drawScene(view, pal);
+    this.drawCars(view, pal);
+    this.drawLeadLabel(view, pal);
+    this.group(L.speed, () => this.drawSpeed(view, data, pal));
+    this.group(L.card, () => this.drawCard(view, data, pal));
+    this.drawChipAndStatus(data, pal);
+    this.drawRoadInfo(view, data, pal);
+    this.drawAlert(view, pal);
+  }
+  group(g, fn) {
+    const ctx = this.ctx;
+    ctx.save(); ctx.translate(g.tx, g.ty); ctx.scale(g.k, g.k);
+    try { fn(); } finally { ctx.restore(); }
+  }
+
+  // --- road scene: drawn on a layer, faded at its left and right edges as one ---
+  drawScene(view, pal) {
+    const vp = this.layout.scene, ctx = this.lctx, p = this.lp;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, this.layer.width, this.layer.height);
+    this.base(ctx);
+    const surface = M.roadSurface(vp, view.leftEdge, view.rightEdge, view.path);
+    if (surface.length) {
+      let top = Infinity, bottom = -Infinity;
+      for (const s of surface) { top = Math.min(top, s.l[1]); bottom = Math.max(bottom, s.l[1]); }
+      const g = ctx.createLinearGradient(0, top, 0, Math.max(top + 1, bottom));
+      g.addColorStop(0, M.css(pal.road, 0)); g.addColorStop(0.45, M.css(pal.road, 0.75)); g.addColorStop(1, M.css(pal.road, 1));
+      p.ribbonPath(surface); ctx.fillStyle = g; ctx.fill();
+    }
+    // lane lines and road edges: one colour, faded with distance (a vertical gradient: distance only depends on y)
+    const yNear = M.project(vp, 0, M.ROAD_NEAR_M)[1], yFar = M.project(vp, 0, 104.5)[1];
+    const lane = ctx.createLinearGradient(0, yNear, 0, yFar);
+    for (const f of [M.ROAD_NEAR_M, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 104.5]) {
+      const y = M.project(vp, 0, f)[1];
+      lane.addColorStop(Math.max(0, Math.min(1, (y - yNear) / (yFar - yNear))), M.css(pal.lane, M.distanceFade(f)));
+    }
+    ctx.fillStyle = lane;
+    const fill = (segments, opacity) => {
+      for (const seg of segments) {
+        ctx.globalAlpha = Math.max(0, Math.min(1, opacity * seg.alpha));
+        p.ribbonPath(seg.samples); ctx.fill();
+      }
+    };
+    for (const l of view.lanes) fill(M.laneSegments(vp, l.points, l.style, view.travel), l.opacity);
+    for (const e of view.edges) fill(M.roadEdgeSegments(vp, e.points), e.opacity);
+    ctx.globalAlpha = 1;
+    if (view.pathOpacity > 0) {
+      const path = M.pathRibbon(vp, view.path);
+      const y0 = path.length ? path[0].l[1] : 0, y1 = path.length ? path[path.length - 1].l[1] : 0;
+      if (path.length && y0 - y1 > 1) {
+        const g = ctx.createLinearGradient(0, y0, 0, y1);
+        for (const f of [M.PATH_NEAR_M, 8, 16, 26, 36, 46, 50.55, 56, 62, M.PATH_FAR_M]) {
+          const y = M.project(vp, 0, f)[1];
+          g.addColorStop(Math.max(0, Math.min(1, (y - y0) / (y1 - y0))), M.css(pal.accent, view.pathOpacity * M.pathAlpha(f)));
+        }
+        p.ribbonPath(path); ctx.fillStyle = g; ctx.fill();
+      }
+    }
+    // side fade: the scene dissolves into the background at its left and right ends
+    ctx.globalCompositeOperation = 'destination-in';
+    const side = ctx.createLinearGradient(vp.x, 0, vp.x + vp.w, 0);
+    side.addColorStop(0, 'rgba(0,0,0,0)'); side.addColorStop(M.SIDE_FADE_FRACTION, 'rgba(0,0,0,1)');
+    side.addColorStop(1 - M.SIDE_FADE_FRACTION, 'rgba(0,0,0,1)'); side.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = side;
+    ctx.fillRect(-10000, -10000, 30000, 30000);
+    if (vp.y + vp.h < this.layout.H - 1) {
+      // the road ends above the panels: fade its near end out instead of cutting it straight
+      const bottom = ctx.createLinearGradient(0, vp.y + vp.h - 56, 0, vp.y + vp.h + 4);
+      bottom.addColorStop(0, 'rgba(0,0,0,1)'); bottom.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = bottom;
+      ctx.fillRect(-10000, -10000, 30000, 30000);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    const main = this.ctx;
+    main.save(); main.setTransform(1, 0, 0, 1, 0, 0); main.drawImage(this.layer, 0, 0); main.restore();
+  }
+
+  drawCars(view, pal) {
+    const vp = this.layout.scene;
+    for (const car of view.cars) {
+      const box = M.carBox(vp, car.lateral, car.depth);
+      const fade = M.sideFade(vp, box.cx) * car.opacity;
+      if (fade <= 0) continue;
+      const ring = car.lead ? pal.lead : (car.glow > 0 ? pal.bsm : null);
+      const opacity = (car.oncoming ? 0.55 : 1) * fade;
+      this.decals(box, pal, ring, car.lead ? 1 : car.glow, car.glow, opacity);
+      const paint = car.lead ? pal.lead : M.bodyTone(car.key, pal.dark);
+      this.sprite(car.lateral, car.depth, paint, opacity, !car.oncoming, box);
+    }
+    const ego = M.carBox(vp, 0, M.EGO_DEPTH);
+    this.decals(ego, pal, null, 1, 0, 1);
+    this.sprite(0, M.EGO_DEPTH, pal.ego, 1, true, ego);
+  }
+
+  decals(box, pal, ring, ringAlpha, glow, opacity) {
+    const p = this.p, { w, h, gy } = box;
+    if (glow > 0) p.ellipseGradient(box.cx, gy - h * 0.2, w * 0.95, h * 0.75, M.css(pal.bsm, 0.55 * glow * opacity), M.css(pal.bsm, 0));
+    p.ellipseGradient(box.cx, gy + 1, w * 0.6 + 6, Math.max(3, w * 0.08) + 5, M.css(SHADOW, pal.shadowAlpha * opacity), M.css(SHADOW, 0));
+    if (ring) {
+      const y = gy + Math.max(5, box.scale * 0.1), thick = Math.max(2.5, box.scale * 0.06), left = box.cx - w / 2;
+      p.stroke([[left + w * 0.04, y], [left + w * 0.96, y]], thick, [ring[0], ring[1], ring[2], 0.95 * ringAlpha * opacity]);
+    }
+  }
+
+  sprite(lateral, depth, paint, opacity, lamps, box) {
+    const ctx = this.ctx, vp = this.layout.scene;
+    if (opacity <= 0) return;
+    if (!this.sprites) {
+      // assets still loading: a plain rounded body
+      this.p.rounded(box.cx - box.w / 2, box.gy - box.h * 0.6, box.w, box.h * 0.6, box.h * 0.12, M.css(paint, opacity));
+      return;
+    }
+    // cross-fade the frames around the viewing angle: frame k over the ones before it with alpha w_k / (w_1 + .. + w_k)
+    let cumulative = 0;
+    const layers = M.spriteBlend(this.sprites.index, vp, lateral, depth).map(([frame, w]) => { cumulative += w; return [frame, w / cumulative]; });
+    for (const lamp of [false, true]) {
+      if (lamp && !lamps) break;
+      for (const [frame, mix] of layers) {
+        const [x, y, w, h] = M.spriteRect(vp, frame, lateral, depth);
+        ctx.globalAlpha = Math.max(0, Math.min(1, opacity * mix * (lamp ? 0.85 : 1)));
+        ctx.drawImage(this.sprites.painted(frame, lamp ? TAIL_LIGHT : paint, lamp), x, y, w, h);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  drawLeadLabel(view, pal) {
+    const vp = this.layout.scene;
+    const car = view.cars.find((c) => c.lead);
+    if (!car || !view.lead) return;
+    const [x, ground] = M.projectDepth(vp, car.lateral, car.depth);
+    const fade = M.sideFade(vp, x) * car.opacity;
+    if (fade <= 0) return;
+    let top = ground - M.CAR_HEIGHT_M * vp.focal / car.depth;
+    if (this.sprites) {
+      const [frame] = M.spriteBlend(this.sprites.index, vp, car.lateral, car.depth)[0];
+      top = M.spriteRect(vp, frame, car.lateral, car.depth)[1] + 4;
+    }
+    this.p.text(`${view.lead.forward.toFixed(1)} m`, x, top - 21, 24, pal.fg, 'semibold', 'center', 0, fade);
+  }
+
+  // --- left: speed, limit, gears, set speed, acceleration (the HUD's left panel) ---
+  drawSpeed(view, data, pal) {
+    const p = this.p;
+    p.text(String(M.displaySpeed(data.speedKph)), 395, 194, 196, pal.fg, 'extralight', 'right', -5);
+    p.text('km/h', 384, 317, 22, pal.fg2, 'medium', 'right', 1);
+    if (data.limitKph) this.limitSign(458, 162, 40, 9, String(data.limitKph), 31, pal.red);
+    const gear = M.gearLetter(data.gear);
+    let x = 102;
+    for (const letter of ['P', 'R', 'N', gear && !'PRN'.includes(gear) ? gear : 'D']) {
+      x += p.text(letter, x, 400, 26, letter === gear ? pal.fg : pal.fg3, 'semibold') + 18;
+    }
+    this.setSpeedPill(data, pal);
+    p.rounded(102, 446, 396, 4, 2, pal.line);
+    const [start, width] = M.accelBar(view.accel);
+    if (width >= 1) {
+      const left = 300 + start, ctx = this.ctx;
+      const g = ctx.createLinearGradient(left, 0, left + width, 0);
+      if (start >= 0) { g.addColorStop(0, M.css(pal.accent)); g.addColorStop(1, M.css(pal.accentSoft)); }
+      else { g.addColorStop(0, 'rgb(255,181,71)'); g.addColorStop(1, M.css(pal.warn)); }
+      ctx.fillStyle = g; ctx.fillRect(left, 446, width, 4);
+    }
+    p.rect(299, 442, 2, 12, pal.fg3);
+  }
+  limitSign(cx, cy, r, ring, text, size, red) {
+    this.p.circle(cx, cy, r, red);
+    this.p.circle(cx, cy, r - ring, WHITE);
+    this.p.text(text, cx, cy, size, LIMIT_TEXT, 'bold', 'center', -1);
+  }
+  setSpeedPill(data, pal) {
+    const p = this.p;
+    const alpha = data.cruiseOn ? 1 : 0.45;
+    const accent = [pal.accent[0], pal.accent[1], pal.accent[2], alpha];
+    const setText = data.cruiseKph ? String(M.displaySpeed(data.cruiseKph)) : '--';
+    const vw = p.measure(setText, 24, 'semibold'), uw = p.measure('km/h', 15, 'medium');
+    const x0 = 272, y0 = 378, h = 44;
+    const width = 14 + 22 + 10 + vw + 10 + uw + 10 + 6 + (4 * 7 + 3 * 4) + 18;
+    p.pill(x0, y0, width, h, null, accent, 1.6);
+    const cy = y0 + h / 2;
+    this.cruiseIcon(x0 + 25, cy, accent);
+    let x = x0 + 46;
+    p.text(setText, x, cy, 24, accent, 'semibold');
+    x += vw + 10;
+    p.text('km/h', x, cy + 1, 15, accent, 'medium', 'left', 0, 0.8);
+    x += uw + 16;
+    for (let i = 1; i <= 4; i++) {
+      const bx = x + (i - 1) * 11;
+      if (i <= data.gap) p.rounded(bx, cy - 8, 7, 16, 2, accent);
+      else p.rounded(bx, cy - 8, 7, 16, 2, null, [accent[0], accent[1], accent[2], accent[3] * 0.5], 1.5);
+    }
+  }
+  cruiseIcon(cx, cy, color) {
+    const ctx = this.ctx;
+    ctx.beginPath(); ctx.arc(cx, cy + 2, 7.9, Math.PI, Math.PI * 2);
+    ctx.lineWidth = 2.2; ctx.strokeStyle = M.css(color); ctx.lineCap = 'butt'; ctx.stroke();
+    this.p.stroke([[cx - 0.5, cy + 2], [cx + 4, cy - 3]], 1.8, color);
+    this.p.circle(cx, cy + 2, 1.6, color);
+  }
+
+  // --- top: status chip, temperature and clock ---
+  chipSize(data) {
+    const p = this.p;
+    const [text, engaged] = M.statusChip(data.longActive, data.latActive);
+    const gapText = engaged && data.gap && data.longActive ? `${data.gap}단계` : null;
+    const main = p.measure(text, 18, 'semibold');
+    const extra = gapText ? 25 + p.measure('차간', 18, 'medium') + 12 + p.measure(gapText, 18, 'semibold') : 0;
+    return { text, engaged, gapText, main, width: 46 + main + extra };
+  }
+  statusItems(data) {
+    const items = [];
+    if (data.outsideC !== null && data.outsideC !== undefined) items.push(['thermo', `${data.outsideC.toFixed(1)}°C`]);
+    return items;
+  }
+  statusWidth(items, clock) {
+    const p = this.p;
+    let w = clock ? p.measure(clock, 30, 'regular', 0.5) + 22 : 0;
+    for (const [, text] of items) w += p.measure(text, 20, 'medium') + 48;
+    return w;
+  }
+  drawChipAndStatus(data, pal) {
+    const p = this.p, L = this.layout;
+    const chip = this.chipSize(data);
+    let items = this.statusItems(data);
+    const clock = data.clock;
+    let chipX = L.chip.anchor === 'center' ? L.chip.x - chip.width / 2 : L.chip.x;
+    let chipY = L.chip.y;
+    const statusLeft = () => L.status.x - this.insetTopRight / L.scale - this.statusWidth(items, clock);
+    if (chipX + chip.width + 16 > statusLeft()) items = [];
+    if (chipX + chip.width + 16 > statusLeft()) {
+      if (L.chip.anchor === 'center') chipY += 54; else chipY += 50;   // no room beside the clock: one row lower
+    }
+    // status (right), left of any host button in the top-right corner
+    let x = L.status.x - this.insetTopRight / L.scale;
+    const cy = L.status.y;
+    if (clock) x -= p.text(clock, x, cy, 30, pal.fg, 'regular', 'right', 0.5) + 22;
+    for (const [icon, text] of [...items].reverse()) {
+      x -= p.text(text, x, cy, 20, pal.fg2, 'medium', 'right');
+      x -= 26;
+      if (icon === 'thermo') this.thermoIcon(x + 10, cy, pal.fg2);
+      x -= 22;
+    }
+    // chip
+    p.pill(chipX, chipY, chip.width, 40, pal.card, pal.cardLine);
+    const ccy = chipY + 20, dot = chip.engaged ? pal.accent : pal.fg3;
+    if (chip.engaged) p.ellipseGradient(chipX + 23, ccy, 12, 12, M.css(dot, 0.45), M.css(dot, 0));
+    p.circle(chipX + 23, ccy, 5, dot);
+    let tx = chipX + 40;
+    p.text(chip.text, tx, ccy, 18, pal.fg, 'semibold');
+    if (chip.gapText) {
+      tx += chip.main + 12;
+      p.rect(tx, ccy - 9, 1, 18, pal.cardLine);
+      tx += 13;
+      p.runs([['차간', 18, pal.fg2, 'medium'], [chip.gapText, 18, pal.fg, 'semibold']], tx, ccy, 'left', 12);
+    }
+    this.chipBottom = chipY + 40;
+  }
+  thermoIcon(cx, cy, color) {
+    const p = this.p, ctx = this.ctx, w = 1.6, top = cy - 9, bulbY = cy + 4.6, r = 4.2;
+    p.stroke([[cx - 2, bulbY - 2.6], [cx - 2, top + 2]], w, color);
+    p.stroke([[cx + 2, bulbY - 2.6], [cx + 2, top + 2]], w, color);
+    ctx.lineWidth = w; ctx.strokeStyle = M.css(color);
+    ctx.beginPath(); ctx.arc(cx, top + 2, 2, Math.PI, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, bulbY, r - w / 2, -Math.PI * 0.2, Math.PI * 1.2); ctx.stroke();
+    p.circle(cx, bulbY, 2.1, color);
+    p.rect(cx - 0.8, top + 4.5, 1.6, bulbY - top - 5, color);
+  }
+
+  // --- bottom of the road: where the road goes and what is ahead ---
+  drawRoadInfo(view, data, pal) {
+    const p = this.p, L = this.layout, g = data.guidance, lead = view.lead;
+    const runs = [];
+    if (M.guidanceVisible(g) && g.mainText) runs.push([`${g.mainText} 방면`, 17, pal.fg, 'semibold']);
+    if (lead && lead.opacity >= 0.5) {
+      runs.push([`앞차 ${lead.forward.toFixed(1)} m`, 17, runs.length ? pal.fg2 : pal.fg, runs.length ? 'medium' : 'semibold']);
+      if (Number.isFinite(lead.speedKph)) runs.push([`${M.displaySpeed(lead.speedKph)} km/h`, 17, pal.fg2, 'medium']);
+      runs.push([lead.radar ? '레이더' : '카메라', 17, pal.fg2, 'medium']);
+    } else runs.push(['앞차 없음', 17, pal.fg2, 'medium']);
+    const width = runs.reduce((s, [t, sz, , w]) => s + p.measure(t, sz, w), 0) + 14 * (runs.length - 1) + 32;
+    const x0 = Math.max(12, Math.min(L.W - 12 - width, L.info.x - width / 2));
+    p.pill(x0, L.info.y, width, 34, pal.pill, pal.cardLine);
+    p.runs(runs, x0 + 16, L.info.y + 17, 'left', 14);
+  }
+
+  // --- right: navigation or this drive (the HUD's card, at 1432..1880 x 84..436) ---
+  drawCard(view, data, pal) {
+    const p = this.p, x0 = 1432, y0 = 84, w = 448, h = 352;
+    if (!pal.dark) for (const [grow, a] of [[18, 3], [10, 4], [4, 5]]) {
+      p.rounded(x0 - grow, y0 + 10 - grow * 0.4, w + grow * 2, h + grow * 0.8, 30 + grow, `rgba(20,30,45,${a / 255})`);
+    }
+    p.rounded(x0, y0, w, h, 30, pal.card, pal.cardLine);
+    if (M.guidanceVisible(data.guidance)) this.naviCard(view, data, pal, x0, y0, w, h);
+    else this.tripCard(data, pal, x0, y0, w, h);
+  }
+  bar(x, y, w, h, fraction, track, fill) {
+    this.p.rounded(x, y, w, h, h / 2, track);
+    if (fraction !== null && fraction > 0) this.p.rounded(x, y, Math.max(h, w * Math.min(1, fraction)), h, h / 2, fill);
+  }
+  statRow(cells, x, y, w, pal, valueSize, columns = 3) {
+    const p = this.p, colW = w / columns;
+    cells.slice(0, columns).forEach(([label, value, unit], i) => {
+      const cx = x + i * colW;
+      p.text(label, cx, y, 15, pal.fg2, 'regular');
+      const vw = p.text(value, cx, y + valueSize / 2 + 17, valueSize, pal.fg, 'semibold', 'left', -0.5);
+      if (unit) p.text(unit, cx + vw + 3, y + valueSize / 2 + 17 + valueSize * 0.18, 15, pal.fg2, 'medium');
+    });
+  }
+  naviCard(view, data, pal, x0, y0, w, h) {
+    const p = this.p, g = data.guidance, cx0 = x0 + 30, cy0 = y0 + 28, inner = w - 60;
+    p.rounded(cx0, cy0, 98, 98, 24, pal.fg);
+    this.turnArrow(M.turnIcon(g.turnInfo), cx0 + 49, cy0 + 49, 0.62, pal.bg0);
+    const [value, unit] = M.formatTurnDistance(g.turnDistance);
+    const tx = cx0 + 120;
+    const vw = p.text(value, tx, cy0 + 30, 58, pal.fg, 'semibold', 'left', -1);
+    p.text(unit, tx + vw + 4, cy0 + 40, 26, pal.fg2, 'medium');
+    const road = p.ellipsize([g.mainText, M.turnLabel(g.turnInfo)].filter(Boolean).join(' · '), 24, 'medium', x0 + w - 30 - tx);
+    p.text(road, tx, cy0 + 84, 24, pal.fg2, 'medium');
+    this.bar(cx0, y0 + 148, inner, 6, view.turnProgress, pal.line, pal.accent);
+    const [minutes, minUnit] = M.remainingMinutes(g.goalTime);
+    const arrival = g.goalTime > 0 ? M.clock12(new Date(data.nowMs + g.goalTime * 1000)) : '--';
+    this.statRow([['도착', arrival, ''], ['남은 거리', g.goalDistance > 0 ? (g.goalDistance / 1000).toFixed(1) : '--', 'km'],
+      ['남은 시간', g.goalTime > 0 ? minutes : '--', g.goalTime > 0 ? minUnit : '']], cx0, y0 + 182, inner, pal, 32);
+    const footTop = y0 + h - 78;
+    p.rect(cx0, footTop, inner, 1, pal.cardLine);
+    const fy = footTop + 35;
+    if (data.limitKph) {
+      this.limitSign(cx0 + 17, fy, 17, 4, String(data.limitKph), 13, pal.red);
+      p.text('현재 제한속도', cx0 + 44, fy, 19, pal.fg2, 'regular');
+    }
+    if (g.source === 'navdy') p.text('나브디 경유 안내', x0 + w - 30, fy, 17, pal.fg2, 'regular', 'right');
+  }
+  tripCard(data, pal, x0, y0, w, h) {
+    const p = this.p, cx0 = x0 + 30, cy0 = y0 + 28, inner = w - 60, trip = data.trip;
+    p.text('이번 주행', cx0, cy0 + 11, 18, pal.fg2, 'semibold', 'left', 0.5);
+    this.statRow(M.tripHeadline(trip), cx0, cy0 + 46, inner, pal, 34);
+    const ratio = M.tripAutoRatio(trip), ry = cy0 + 128;
+    p.text('자동 주행', cx0, ry, 15, pal.fg2, 'regular');
+    p.text(ratio === null ? '--' : `${M.roundHalfUp(ratio)}%`, x0 + w - 30, ry, 17, pal.fg, 'semibold', 'right');
+    this.bar(cx0, ry + 16, inner, 6, ratio === null ? null : ratio / 100, pal.line, pal.accent);
+    const divY = ry + 44;
+    p.rect(cx0, divY, inner, 1, pal.cardLine);
+    p.text('이번 주행 기록', cx0, divY + 22, 15, pal.fg3, 'semibold');
+    this.statRow(M.tripExtras(trip), cx0, divY + 50, inner, pal, 26);
+  }
+  turnArrow(kind, cx, cy, scale, color) {
+    const ctx = this.ctx;
+    const T = ([x, y]) => [cx + ((kind === 'left' ? 100 - x : x) - 50) * scale, cy + (y - 50) * scale];
+    const poly = (pts) => { ctx.beginPath(); pts.map(T).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); ctx.fill(); };
+    const cubic = (p0, p1, p2, p3, n) => Array.from({ length: n }, (_, i) => {
+      const t = (i + 1) / n, u = 1 - t;
+      return [u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+        u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]];
+    });
+    ctx.fillStyle = M.css(color);
+    if (kind === 'left' || kind === 'right') {
+      const outer = [[34, 94], [34, 50], ...cubic([34, 50], [34, 35], [44, 26], [59, 26], 10), [68, 26]];
+      const inner = [[51, 94], [51, 52], ...cubic([51, 52], [51, 47], [54, 44], [59, 44], 10), [68, 44]];
+      poly([...outer, ...inner.reverse()]);
+      poly([[68, 10], [94, 36], [68, 62]]);
+    } else if (kind === 'uturn') {
+      const arc = (r) => Array.from({ length: 17 }, (_, i) => [50 + r * Math.cos(Math.PI * i / 16), 42 - r * Math.sin(Math.PI * i / 16)]);
+      const outer = [[74, 94], ...arc(24), [26, 60]], inner = [[58, 94], ...arc(8), [42, 60]];
+      poly([...outer, ...inner.reverse()]);
+      poly([[14, 58], [54, 58], [34, 86]]);
+    } else {
+      poly([[42, 94], [42, 40], [58, 40], [58, 94]]);
+      poly([[22, 44], [50, 8], [78, 44]]);
+    }
+  }
+
+  // --- alert banner: a card under the chip, in the layout's own type and colours ---
+  drawAlert(view, pal) {
+    const alert = view.alert, a = view.alertOpacity, p = this.p, L = this.layout;
+    if (!alert || a <= 0) return;
+    let title = String(alert.text1 || ''), detail = String(alert.text2 || '');
+    if (!title && detail) { title = detail; detail = ''; }
+    const status = alert.status || 0;
+    const tone = status >= 2 ? pal.red : status === 1 ? pal.warn : pal.accent;
+    const big = (alert.size || 1) >= 2;
+    let titleSize = big ? 28 : 24;
+    const detailSize = big ? 19 : 18;
+    const maxText = Math.min(700, L.W - 140);
+    while (titleSize > 20 && p.measure(title, titleSize, 'semibold') > maxText) titleSize -= 1;
+    title = p.ellipsize(title, titleSize, 'semibold', maxText);
+    detail = detail ? p.ellipsize(detail, detailSize, 'regular', maxText) : '';
+    const textW = Math.max(p.measure(title, titleSize, 'semibold'), p.measure(detail, detailSize, 'regular'));
+    const icon = big ? 38 : 32;
+    const w = Math.min(L.W - 24, Math.max(320, 22 + icon + 16 + textW + 28));
+    const h = detail ? (big ? 84 : 76) : (big ? 62 : 56);
+    const cxBanner = L.kind === 'portrait' ? L.W / 2 : L.scene.cx;
+    const x0 = Math.max(12, Math.min(L.W - 12 - w, cxBanner - w / 2));
+    const y0 = (this.chipBottom || 66) + 16 - 10 * (1 - a);
+    if (status >= 2) p.ellipseGradient(x0 + w / 2, y0 + h / 2, w * 0.62, h * 1.1, M.css(tone, 0.28 * a), M.css(tone, 0));
+    p.rounded(x0, y0, w, h, 22, M.css(pal.alertBg, a));
+    p.rounded(x0, y0, w, h, 22, null, M.css(tone, (status >= 1 ? 0.75 : 0.45) * a), status >= 2 ? 2 : 1.5);
+    const cx = x0 + 22 + icon / 2, cy = y0 + h / 2;
+    p.circle(cx, cy, icon / 2, [tone[0], tone[1], tone[2], a]);
+    p.text(status >= 1 ? '!' : 'i', cx, cy, icon * 0.66, pal.alertIconText, 'bold', 'center', 0, a);
+    const tx = x0 + 22 + icon + 16;
+    if (detail) {
+      p.text(title, tx, cy - h * 0.18, titleSize, pal.fg, 'semibold', 'left', 0, a);
+      p.text(detail, tx, cy + h * 0.22, detailSize, pal.fg2, 'regular', 'left', 0, a);
+    } else p.text(title, tx, cy, titleSize, pal.fg, 'semibold', 'left', 0, a);
+  }
+}
+
+// ---------- the view ----------
+export function createPrettyView(options = {}) {
+  const root = options.root;
+  if (!root) throw new TypeError('Pretty mode needs a root element');
+  const doc = root.ownerDocument;
+  const target = options.target || doc.defaultView || globalThis;
+  injectPrettyStyle(doc);
+  const maxFps = Number(options.maxFps) > 0 ? Number(options.maxFps) : 60;
+
+  const view = doc.createElement('div'); view.className = 'ctp-view';
+  const canvas = doc.createElement('canvas'); canvas.className = 'ctp-canvas';
+  const idle = doc.createElement('div'); idle.className = 'ctp-idle'; idle.hidden = true;
+  const idleTitle = doc.createElement('b'), idleBody = doc.createElement('span');
+  idle.append(idleTitle, doc.createElement('br'), idleBody);
+  const conn = doc.createElement('div'); conn.className = 'ctp-conn';
+  const themeButton = doc.createElement('button'); themeButton.type = 'button'; themeButton.className = 'ctp-theme'; themeButton.textContent = '◐';
+  view.append(canvas, idle, conn, themeButton);
+  root.append(view);
+
+  const st = new LiveState(), LF = new LaneFilter(), smoother = new M.PrettySmoother();
+  const renderer = new PrettyRenderer(canvas, { insetTopRight: options.insetTopRight });
+  let theme = (() => { try { return storage(target)?.getItem(THEME_KEY) || 'auto'; } catch (_) { return 'auto'; } })();
+  const savedTrip = readJson(target, TRIP_KEY);
+  const trip = new M.TripTracker(savedTrip && Date.now() - Number(savedTrip.savedAt) < TRIP_RESET_GAP_MS ? savedTrip.trip : null);
+  let lastCarState = 0, lastTripSave = 0;
+
+  const link = new TraverseLiveLink({
+    raw(svc, d, t) {
+      if (svc === 'carState') {
+        st.onCarState(d, t);
+        const nowMs = Date.now();
+        if (lastCarState && nowMs - lastCarState > TRIP_RESET_GAP_MS) trip.reset();
+        lastCarState = nowMs;
+        trip.update(t, st.cs.v, st.cs.a, !!st.sd.en);
+        if (nowMs - lastTripSave > 5000) { lastTripSave = nowMs; writeJson(target, TRIP_KEY, { savedAt: nowMs, trip: trip.s }); }
+      } else if (svc === 'selfdriveState') st.onSelfdrive(d);
+      else if (svc === 'carControl') st.onCarControl(d);
+      else if (svc === 'modelV2') st.onModel(d, t);
+      else if (svc === 'radarState') st.onRadar(d);
+      else if (svc === 'carrotMan') st.onCarrotMan(d, t);
+    },
+    can(frames, t) { st.onCanFrames(frames, t); },
+    status() { renderStatus(); },
+  }, { base: options.socketBase, decoder: options.decoder });
+
+  if (options.sprites) renderer.sprites = options.sprites;
+  else loadPrettyAssets(target, options.assetsBase).then((sprites) => { renderer.sprites = sprites; renderer.p.measures.clear(); })
+    .catch((error) => target.console?.warn?.('[pretty mode] vehicle images unavailable', error));
+
+  function isDark() {
+    if (theme === 'dark') return true;
+    if (theme === 'light') return false;
+    const attr = doc.documentElement?.getAttribute?.('data-theme');
+    if (attr === 'light' || attr === 'dark') return attr === 'dark';
+    try { return !target.matchMedia?.('(prefers-color-scheme: light)')?.matches; } catch (_) { return true; }
+  }
+
+  let rafId = 0, running = false, destroyed = false, lastDraw = 0, frames = 0, fpsT = 0, fps = 0;
+  const perf = { ms: 0, n: 0, text: '' };
+  let size = { w: 0, h: 0 }, lastView = null;
+
+  function resize() {
+    const rect = view.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width)), h = Math.max(1, Math.round(rect.height));
+    if (w === size.w && h === size.h) return false;
+    size = { w, h };
+    renderer.resize(w, h, Math.min(target.devicePixelRatio || 1, 2));
+    return true;
+  }
+  const resizeObserver = typeof target.ResizeObserver === 'function' ? new target.ResizeObserver(() => { if (resize() && !running) frame(performance.now()); }) : null;
+  resizeObserver?.observe(view);
+
+  function renderStatus() {
+    const T = viewText(doc), t = performance.now() / 1000;
+    const live = t - st.rx.model < 1.5, open = link.isOpen();
+    conn.textContent = `${live ? T.receiving : (open ? T.open : T.connecting)}${running ? `  ·  ${fps.toFixed(0)} fps${perf.text}` : ''}`;
+    conn.className = live ? 'ctp-conn is-live' : (open ? 'ctp-conn is-idle' : 'ctp-conn');
+    idleTitle.textContent = T.idleTitle; idleBody.textContent = T.idleBody;
+    idle.hidden = !(open && !live);
+    themeButton.title = T.theme; themeButton.setAttribute('aria-label', T.theme);
+  }
+
+  function frame(nowMs) {
+    const t = performance.now() / 1000;
+    st.advance(t);
+    const c0 = performance.now();
+    const types = laneTypes(st, t).map((x, i) => LF.stableType(i, x, t));
+    const input = prettyInput(st, t, types);
+    const sview = smoother.update(input, t);
+    lastView = sview;
+    const d3fc = st.frame(0, 0x3FC, t, 2.0);
+    const live = t - st.rx.model < 1.5;
+    const data = {
+      speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', limitKph: input.limitKph ?? null,
+      cruiseOn: live && (!!st.cs.cen || !!st.sd.en), cruiseKph: live && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
+      gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
+      longActive: live && input.longActive, latActive: live && input.latActive,
+      guidance: input.guidance, trip: trip.snapshot(), clock: M.clock12(new Date()), nowMs: Date.now(),
+      outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
+    };
+    const dark = isDark();
+    view.classList.toggle('is-light', !dark);
+    renderer.draw(sview, data, M.palette(dark));
+    perf.ms += performance.now() - c0; perf.n++;
+    frames++;
+    if (!fpsT) fpsT = nowMs;
+    if (nowMs - fpsT > 1000) {
+      fps = frames * 1000 / (nowMs - fpsT); frames = 0; fpsT = nowMs;
+      perf.text = perf.n ? `  ·  js ${(perf.ms / perf.n).toFixed(1)} ms` : '';
+      perf.ms = perf.n = 0;
+      renderStatus();
+    }
+  }
+
+  function loop(nowMs) {
+    rafId = 0;
+    if (!running || destroyed) return;
+    rafId = target.requestAnimationFrame(loop);
+    if (nowMs - lastDraw < 1000 / maxFps - 2) return;
+    lastDraw = nowMs;
+    resize();
+    frame(nowMs);
+  }
+
+  // the theme button and the connection line stay out of the picture until the view is tapped
+  let controlsTimer = 0;
+  function showControls() {
+    view.classList.add('show-controls');
+    if (controlsTimer) target.clearTimeout(controlsTimer);
+    controlsTimer = target.setTimeout(() => { controlsTimer = 0; view.classList.remove('show-controls'); }, 3500);
+  }
+  view.addEventListener('pointerdown', showControls);
+
+  function onTheme(e) {
+    e.stopPropagation();
+    showControls();
+    theme = isDark() ? 'light' : 'dark';
+    try { storage(target)?.setItem(THEME_KEY, theme); } catch (_) { /* private mode */ }
+    if (!running) frame(performance.now());
+  }
+  themeButton.addEventListener('click', onTheme);
+
+  function start() {
+    if (destroyed || running) return false;
+    running = true;
+    link.start();
+    resize();
+    renderStatus();
+    rafId = target.requestAnimationFrame(loop);
+    return true;
+  }
+  function stop() {
+    if (!running) return false;
+    running = false;
+    link.stop();
+    if (rafId) target.cancelAnimationFrame(rafId);
+    rafId = 0;
+    writeJson(target, TRIP_KEY, { savedAt: Date.now(), trip: trip.s });
+    renderStatus();
+    return true;
+  }
+  function destroy() {
+    if (destroyed) return false;
+    stop();
+    destroyed = true;
+    resizeObserver?.disconnect();
+    if (controlsTimer) target.clearTimeout(controlsTimer);
+    view.removeEventListener('pointerdown', showControls);
+    themeButton.removeEventListener('click', onTheme);
+    view.remove();
+    return true;
+  }
+  function status() {
+    const t = performance.now() / 1000;
+    return Object.freeze({
+      mode: 'pretty', running, destroyed, socket: { ...link.stat }, legacy: link.legacy, bytes: link.bytes,
+      receiving: t - st.rx.model < 1.5, canReceiving: t - st.rx.can < 1.5, carrotMan: t - st.rx.carrotMan < 4,
+      fps: Math.round(fps), size: { ...size }, layout: renderer.layout.kind, dark: isDark(), sprites: !!renderer.sprites,
+      cars: lastView ? lastView.cars.length : 0, lanes: lastView ? lastView.lanes.length : 0,
+    });
+  }
+
+  return Object.freeze({ root: view, start, stop, destroy, resize, status, state: st, renderer });
+}

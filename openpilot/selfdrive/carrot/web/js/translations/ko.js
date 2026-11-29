@@ -1056,6 +1056,8 @@ window.CarrotTranslations.register("ko", {
     traverse_live_loading: "불러오는 중…",
     traverse_live_load_failed: "3D 뷰를 불러오지 못했습니다.",
     traverse_live_desc: "도로·차선·주변 차량·보행자·브레이크등·깜빡이를 3D로 보여 줍니다. 두 손가락으로 확대·축소하고, 끌어서 둘러보고, 두 번 탭하면 기본 시점으로 돌아갑니다. 그리기는 이 기기가 하고 콤마는 데이터만 보냅니다.",
+    start_traverse_pretty: "이쁘니 모드",
+    traverse_pretty_load_failed: "이쁘니 모드를 불러오지 못했습니다.",
     start_vision_hint: "가운데 버튼을 눌러 시작하세요.",
     waiting_road_stream: "카메라 대기 중",
     waiting_server: "연결 대기 중",

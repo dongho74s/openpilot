@@ -11,11 +11,11 @@ export function signed(v, bits) { return (v & (1 << (bits - 1))) ? v - (1 << bit
 
 export class LiveState {
   constructor() {
-    this.cs = {}; this.sd = {}; this.cc = {}; this.md = null; this.rs = {};
+    this.cs = {}; this.sd = {}; this.cc = {}; this.md = null; this.rs = {}; this.cm = null;
     this.can = new Map();                 // (bus << 16 | addr) -> { t, d }
     this.turnSeen = [0, -99];             // [code, t] last 0x427 turn code >= 2
     this.dist = 0; this.lastT = null;
-    this.rx = { raw: -99, can: -99, model: -99 };
+    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99 };
   }
   onCarState(c, t) {
     if (!c) return;
@@ -29,6 +29,9 @@ export class LiveState {
       gas: !!c.gasPressed, steerPressed: !!c.steeringPressed, standstill: !!c.standstill,
       // stock camera own-lane markings as card publishes them for Navdy: [left, right], -1 unknown / 0 dashed / 1 solid
       slm: c.stockLaneMarkings?.supported ? [c.stockLaneMarkings.left, c.stockLaneMarkings.right] : null,
+      // pretty mode: the cluster speed and the car's own follow-gap setting (1..4, 0 unknown)
+      vc: Number.isFinite(Number(c.vEgoCluster)) && Number(c.vEgoCluster) > 0 ? Number(c.vEgoCluster) : null,
+      gap: Number(c.pcmCruiseGap) >= 1 && Number(c.pcmCruiseGap) <= 4 ? Number(c.pcmCruiseGap) : 0,
     };
     this.rx.raw = t;
   }
@@ -36,9 +39,11 @@ export class LiveState {
     if (!s) return;
     const personality = Number.isFinite(Number(s.personality)) ? Number(s.personality) : null;
     this.sd = { a1: s.alertText1 || '', a2: s.alertText2 || '', en: !!s.enabled, state: String(s.state || ''),
-      exp: !!s.experimentalMode, personality, alertStatus: Number(s.alertStatus) || 0 };
+      exp: !!s.experimentalMode, personality, alertStatus: Number(s.alertStatus) || 0, alertSize: Number(s.alertSize) || 0 };
   }
   onCarControl(c) { if (c) this.cc = { lat: !!c.latActive, lon: !!c.longActive }; }
+  // navigation from carrotMan (next turn, road speed limit, arrival); only the pretty mode draws it
+  onCarrotMan(c, t) { if (c) { this.cm = c; this.rx.carrotMan = t; } }
   onRadar(r) {
     const l = r?.leadOne;
     this.rs = l ? { st: !!l.status, d: l.dRel ?? 0, vr: l.vRel ?? 0, vl: Number.isFinite(l.vLead) ? l.vLead : null, radar: !!l.radar,

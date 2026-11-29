@@ -175,6 +175,9 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         carrotCmdIndex: { kind: "int32", offset: 11 },
         carrotCmd: { kind: "text", offset: 5 },
         carrotArg: { kind: "text", offset: 6 },
+        // @37/@38, slot offsets from pycapnp (2026-11-30): navigation from the phone or Navdy (pretty mode)
+        externalNavigationSource: { kind: "text", offset: 10 },
+        externalNavigationActive: { kind: "bool", offset: 644 },
       },
     },
     selfdriveState: {

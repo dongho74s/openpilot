@@ -114,6 +114,7 @@ def test_viz_hub_multiplexes_services_and_can_at_fixed_cadence():
   assert 'radarState' not in names and 4 <= names.count('carState') <= 6 and 1 <= names.count('selfdriveState') <= 2
   # a silent service is still read only at its own cadence (no fast retry loop)
   assert fake.socks['radarState'].reads <= 0.45 / SERVICE_INTERVALS['radarState'] + 1
+  assert 1 <= names.count('carrotMan') <= 0.45 / SERVICE_INTERVALS['carrotMan'] + 1
   assert mux('carState', b'xy') == b'\x08carStatexy'
 
 

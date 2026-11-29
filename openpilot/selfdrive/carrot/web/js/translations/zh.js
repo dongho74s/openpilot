@@ -1016,6 +1016,8 @@ window.CarrotTranslations.register("zh", {
     traverse_live_loading: "正在加载…",
     traverse_live_load_failed: "无法加载 3D 视图。",
     traverse_live_desc: "以 3D 显示道路、车道、周围车辆、行人、刹车灯和转向灯。双指缩放，拖动查看四周，双击恢复默认视角。由本设备绘制，comma 只发送数据。",
+    start_traverse_pretty: "精致模式",
+    traverse_pretty_load_failed: "无法加载精致模式。",
     start_vision_hint: "点击中间按钮开始。",
     waiting_road_stream: "等待摄像头",
     waiting_server: "等待连接",

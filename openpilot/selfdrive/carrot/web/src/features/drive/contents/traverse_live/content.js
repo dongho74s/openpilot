@@ -1,4 +1,6 @@
 /* Drive tab content "traverse_live", shown as "3D 뷰" / "3D View": the Traverse Live phone app's driving scene in a drive slot.
+ * The same content also runs pretty mode ("이쁘니 모드"): the external HUD's layout 2 drawn with Canvas 2D
+ * (js/generated/traverse-pretty.js, no three.js), from the same /ws/viz stream.
  *
  * This module is part of the always-loaded drive bundle and stays small: the
  * three.js scene, HUD and socket live in js/generated/traverse-live.js and are
@@ -11,9 +13,12 @@ export const TRAVERSE_LIVE_SUPPORTED_SLOTS = Object.freeze(["primary", "secondar
 export const TRAVERSE_LIVE_SUPPORTED_SOURCES = Object.freeze(["live"]);
 export const TRAVERSE_LIVE_BUNDLE_ID = "drive.traverse-live";
 export const TRAVERSE_LIVE_MODELS_URL = "/assets/traverse_live/models_kenney.json";
-// Workers pin older copies with their own ?v=; this key carries carState.stockLaneMarkings.
-export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-1";
+// Workers pin older copies with their own ?v=; this key carries carState.stockLaneMarkings and carrotMan navigation.
+export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-2";
 export const TRAVERSE_LIVE_START_BUTTON_ID = "btnStartTraverseLive";
+export const TRAVERSE_PRETTY_BUNDLE_ID = "drive.traverse-pretty";
+export const TRAVERSE_PRETTY_START_BUTTON_ID = "btnStartTraversePretty";
+export const TRAVERSE_LIVE_MODES = Object.freeze(["3d", "pretty"]);
 
 const STYLE_ID = "carrot-traverse-live-content-style";
 const CSS = `
@@ -27,6 +32,8 @@ const CSS = `
 .ctl-panel__desc{max-width:420px;font-size:.92rem;line-height:1.5;color:#8a929a}
 .ctl-panel__message{min-height:1.4em;font-size:.88rem;color:#d8a24a}
 .ctl-panel .btn{font-size:1.1rem;padding:14px 30px;border-radius:99px}
+.ctl-panel .ctl-panel__alt{font-size:1rem;padding:11px 26px;border:1px solid rgba(255,255,255,.24);background:rgba(16,19,22,.72);
+  color:#eef1f4;font-weight:700;box-shadow:none}
 .ctl-close{position:absolute;top:10px;right:10px;z-index:3;padding:6px 14px;border-radius:99px;border:1px solid rgba(255,255,255,.18);
   background:rgba(20,23,26,.78);color:#eef1f4;font:inherit;font-size:.85rem;cursor:pointer}
 .ctl-close:focus-visible{outline:2px solid #3088ff;outline-offset:2px}
@@ -39,7 +46,8 @@ const CSS = `
 const contentSingletons = new WeakMap();
 const scriptLoads = new Map();
 let modelsLoad = null;
-let pendingAutoStart = false;
+let pendingAutoStart = null;   // the mode to start when the content next activates ("3d" | "pretty")
+const normalizeMode = (mode) => (mode === "pretty" ? "pretty" : "3d");
 
 function uiText(target, key, fallback) {
   try {
@@ -77,12 +85,20 @@ function loadScript(doc, src) {
   return promise;
 }
 
-export function resolveTraverseLiveBundleUrl(target = globalThis) {
+function resolveBundleUrl(target, id, fallback) {
   try {
-    const url = target.CarrotAssetUrl?.resolve?.(TRAVERSE_LIVE_BUNDLE_ID);
+    const url = target.CarrotAssetUrl?.resolve?.(id);
     if (url) return String(url);
   } catch (_) {}
-  return "/js/generated/traverse-live.js";
+  return fallback;
+}
+
+export function resolveTraverseLiveBundleUrl(target = globalThis) {
+  return resolveBundleUrl(target, TRAVERSE_LIVE_BUNDLE_ID, "/js/generated/traverse-live.js");
+}
+
+export function resolveTraversePrettyBundleUrl(target = globalThis) {
+  return resolveBundleUrl(target, TRAVERSE_PRETTY_BUNDLE_ID, "/js/generated/traverse-pretty.js");
 }
 
 async function loadModels(target) {
@@ -110,21 +126,31 @@ export async function loadTraverseLiveRuntime(target = globalThis) {
   return { runtime: target.CarrotTraverseLive, models };
 }
 
+export async function loadTraversePrettyRuntime(target = globalThis) {
+  const doc = target.document;
+  const loads = [];
+  if (!target.CarrotRawCapnp) loads.push(loadScript(doc, TRAVERSE_LIVE_DECODER_URL));
+  if (!target.CarrotTraversePretty) loads.push(loadScript(doc, resolveTraversePrettyBundleUrl(target)));
+  await Promise.all(loads);
+  if (!target.CarrotTraversePretty?.createView || !target.CarrotRawCapnp) throw new Error("pretty mode runtime is unavailable");
+  return { runtime: target.CarrotTraversePretty, models: null };
+}
+
 // The workspace shows the 3D view where Carrot Vision was, and back again.
 function workspaceRuntime(target) {
   return target.DriveWorkspaceRuntime || null;
 }
 
-export function requestTraverseLiveInPlaceOfVision(target = globalThis) {
+export function requestTraverseLiveInPlaceOfVision(target = globalThis, mode = "3d") {
   const runtime = workspaceRuntime(target);
   const existing = contentSingletons.get(target);
   if (existing && runtime?.slotForContent?.(TRAVERSE_LIVE_CONTENT_ID)) {
-    existing.requestStart();
+    existing.requestStart(normalizeMode(mode));
     return true;
   }
-  pendingAutoStart = true;
+  pendingAutoStart = normalizeMode(mode);
   if (!runtime?.replaceContent?.("vision", TRAVERSE_LIVE_CONTENT_ID)) {
-    pendingAutoStart = false;
+    pendingAutoStart = null;
     return false;
   }
   return true;
@@ -152,10 +178,13 @@ export function createTraverseLiveContent(options = {}) {
   const startButton = doc.createElement("button");
   startButton.type = "button";
   startButton.className = "btn btn--filled";
+  const prettyButton = doc.createElement("button");
+  prettyButton.type = "button";
+  prettyButton.className = "btn ctl-panel__alt";
   const message = doc.createElement("div");
   message.className = "ctl-panel__message";
   message.setAttribute("aria-live", "polite");
-  panel.append(title, desc, startButton, message);
+  panel.append(title, desc, startButton, prettyButton, message);
   const closeButton = doc.createElement("button");
   closeButton.type = "button";
   closeButton.className = "ctl-close";
@@ -163,6 +192,7 @@ export function createTraverseLiveContent(options = {}) {
   root.append(host, panel, closeButton);
 
   let active = false;
+  let mode = "3d";
   let loading = false;
   let error = "";
   let view = null;
@@ -173,32 +203,42 @@ export function createTraverseLiveContent(options = {}) {
     title.textContent = uiText(target, "traverse_live_title", "3D View");
     desc.textContent = uiText(target, "traverse_live_desc",
       "Road, lanes and nearby cars in 3D. This device draws it; the comma only sends data.");
-    startButton.textContent = loading
+    startButton.textContent = loading && mode === "3d"
       ? uiText(target, "traverse_live_loading", "Loading…")
       : `▶ ${uiText(target, "start_traverse_live", "3D View")}`;
+    prettyButton.textContent = loading && mode === "pretty"
+      ? uiText(target, "traverse_live_loading", "Loading…")
+      : `▶ ${uiText(target, "start_traverse_pretty", "Pretty mode")}`;
     startButton.disabled = loading;
+    prettyButton.disabled = loading;
     message.textContent = error;
     closeButton.textContent = uiText(target, "traverse_live_close", "Close");
     panel.hidden = Boolean(view);
     closeButton.hidden = !view;
   }
 
-  async function start() {
+  async function start(nextMode = mode) {
+    nextMode = normalizeMode(nextMode);
+    if (view && nextMode !== mode) stop();
     if (view || loading) return false;
+    mode = nextMode;
     const token = ++startToken;
     loading = true;
     error = "";
     render();
     try {
-      const { runtime, models } = await loadTraverseLiveRuntime(target);
+      const { runtime, models } = mode === "pretty" ? await loadTraversePrettyRuntime(target) : await loadTraverseLiveRuntime(target);
       if (token !== startToken || !active) return false;
       // Same origin by default; CarrotTraverseLiveSocketBase (e.g. "ws://127.0.0.1:8790") is for a local preview / mock comma.
       const socketBase = typeof target.CarrotTraverseLiveSocketBase === "string" ? target.CarrotTraverseLiveSocketBase : undefined;
-      view = runtime.createView({ root: host, models, target, socketBase });
+      // pretty mode keeps its clock clear of the close button in the top-right corner
+      view = runtime.createView({ root: host, models, target, socketBase, insetTopRight: mode === "pretty" ? 78 : 0 });
       view.start();
       return true;
     } catch (caught) {
-      error = uiText(target, "traverse_live_load_failed", "Could not load the 3D view.");
+      error = mode === "pretty"
+        ? uiText(target, "traverse_pretty_load_failed", "Could not load pretty mode.")
+        : uiText(target, "traverse_live_load_failed", "Could not load the 3D view.");
       target.console?.warn?.("[traverse live] start failed", caught);
       return false;
     } finally {
@@ -217,13 +257,14 @@ export function createTraverseLiveContent(options = {}) {
     render();
   }
 
-  function requestStart() {
-    if (active) return start();
-    pendingAutoStart = true;
+  function requestStart(nextMode = "3d") {
+    if (active) return start(nextMode);
+    pendingAutoStart = normalizeMode(nextMode);
     return false;
   }
 
-  startButton.addEventListener("click", () => { start(); });
+  startButton.addEventListener("click", () => { start("3d"); });
+  prettyButton.addEventListener("click", () => { start("pretty"); });
   closeButton.addEventListener("click", () => {
     stop();
     // Opened from the vision start screen: give the slot back to Carrot Vision.
@@ -244,8 +285,9 @@ export function createTraverseLiveContent(options = {}) {
     activate() {
       active = true;
       if (pendingAutoStart) {
-        pendingAutoStart = false;
-        start();
+        const nextMode = pendingAutoStart;
+        pendingAutoStart = null;
+        start(nextMode);
       }
       return true;
     },
@@ -262,6 +304,7 @@ export function createTraverseLiveContent(options = {}) {
     status() {
       return {
         mountedHostId: String(mountedHost?.id || ""),
+        mode,
         loading,
         error,
         view: view?.status?.() || null,
@@ -299,7 +342,7 @@ export function installTraverseLiveContentGlobal(target = globalThis, content = 
   return content;
 }
 
-/* The "3D 뷰 시작" (3D View) button next to "Carrot Vision" on the drive start screen. */
+/* The "3D 뷰 시작" (3D View) and "이쁘니 모드" (pretty mode) buttons under "Carrot Vision" on the drive start screen. */
 export function installTraverseLiveLauncher(target = globalThis) {
   const doc = target.document;
   if (!doc || target.__carrotTraverseLiveLauncher) return false;
@@ -308,12 +351,15 @@ export function installTraverseLiveLauncher(target = globalThis) {
   const label = () => {
     const button = doc.getElementById(TRAVERSE_LIVE_START_BUTTON_ID);
     if (button) button.textContent = `▶ ${uiText(target, "start_traverse_live", "3D View")}`;
+    const pretty = doc.getElementById(TRAVERSE_PRETTY_START_BUTTON_ID);
+    if (pretty) pretty.textContent = `▶ ${uiText(target, "start_traverse_pretty", "Pretty mode")}`;
   };
   doc.addEventListener("click", (event) => {
-    const button = event.target?.closest?.(`#${TRAVERSE_LIVE_START_BUTTON_ID}`);
+    const pretty = event.target?.closest?.(`#${TRAVERSE_PRETTY_START_BUTTON_ID}`);
+    const button = pretty || event.target?.closest?.(`#${TRAVERSE_LIVE_START_BUTTON_ID}`);
     if (!button) return;
     event.preventDefault();
-    requestTraverseLiveInPlaceOfVision(target);
+    requestTraverseLiveInPlaceOfVision(target, pretty ? "pretty" : "3d");
   });
   target.addEventListener?.("carrot:languagechange", label);
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", label, { once: true });

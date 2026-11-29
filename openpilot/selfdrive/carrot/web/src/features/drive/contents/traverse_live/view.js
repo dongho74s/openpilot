@@ -179,6 +179,7 @@ export function createTraverseLiveView(options = {}) {
       else if (svc === 'carControl') st.onCarControl(d);
       else if (svc === 'modelV2') st.onModel(d, t);
       else if (svc === 'radarState') st.onRadar(d);
+      else if (svc === 'carrotMan') st.onCarrotMan(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },

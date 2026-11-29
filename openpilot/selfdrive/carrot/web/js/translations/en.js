@@ -1058,6 +1058,8 @@ window.CarrotTranslations.register("en", {
     traverse_live_loading: "Loading…",
     traverse_live_load_failed: "Could not load the 3D view.",
     traverse_live_desc: "Road, lanes, nearby cars, pedestrians, brake lights and turn signals in 3D. Pinch to zoom, drag to look around, double tap to reset the view. This device draws it; the comma only sends data.",
+    start_traverse_pretty: "Pretty mode",
+    traverse_pretty_load_failed: "Could not load pretty mode.",
     start_vision_hint: "Tap the center button to start.",
     waiting_road_stream: "Waiting for camera",
     waiting_server: "Waiting to connect",
