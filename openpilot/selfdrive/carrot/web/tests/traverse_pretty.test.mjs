@@ -338,12 +338,17 @@ test("the map is cropped around our position marker, found in the picture; witho
   // a tall card shows the frame's full height and a slice of its width centred on the marker
   const c = M.mapCrop(960, 540, 270, 380, { x: 0.673, y: 0.867 });
   assert.ok(near(c.sh, 540) && near(c.sx + c.sw / 2, 0.673 * 960, 1e-6), JSON.stringify(c));
-  // a wide band zooms in a little so the marker is in the middle across, and as high as the frame allows
+  // a wide band shows the frame's whole width at its own scale (no zoom), cut low enough to keep the marker
   const b = M.mapCrop(960, 540, 552, 186, { x: 0.673, y: 0.867 });
-  assert.ok(near(b.sx + b.sw / 2, 0.673 * 960, 1e-6) && b.sw < 960 && b.sw > 960 / 1.6 - 1e-6, JSON.stringify(b));
-  assert.ok(near(b.sy + b.sh, 540) && near(b.sw / b.sh, 552 / 186, 1e-6));
-  // a marker hard against the side: zoom stops at 1.6x, the crop stays inside the frame
-  const e = M.mapCrop(960, 540, 552, 186, { x: 0.97, y: 0.5 });
+  assert.ok(near(b.sx, 0) && near(b.sw, 960) && near(b.sy + b.sh, 540) && near(b.sw / b.sh, 552 / 186, 1e-6), JSON.stringify(b));
+  // the card from the 2026-11-30 report (about 820x491 under the turn): nothing past covering, so the map is
+  // drawn at 0.91x of the phone's frame instead of the 1.3x the centring zoom gave
+  const r = M.mapCrop(960, 540, 820, 491, { x: 0.673, y: 0.867 });
+  assert.ok(near(r.sh, 540) && near(820 / r.sw, 491 / 540, 1e-6) && r.sx >= 0 && r.sx + r.sw <= 960, JSON.stringify(r));
+  // a caller can still ask for the centring zoom: it stops at maxZoom and the crop stays inside the frame
+  const z = M.mapCrop(960, 540, 552, 186, { x: 0.673, y: 0.867 }, 1.6);
+  assert.ok(near(z.sx + z.sw / 2, 0.673 * 960, 1e-6) && z.sw < 960 && z.sw > 960 / 1.6 - 1e-6, JSON.stringify(z));
+  const e = M.mapCrop(960, 540, 552, 186, { x: 0.97, y: 0.5 }, 1.6);
   assert.ok(near(e.sw, 960 / 1.6, 1e-6) && near(e.sx + e.sw, 960, 1e-6));
   // the default stays inside the frame
   const d = M.mapCrop(960, 540, 300, 300);

@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["03344d53"],
+      "ko": "당근웹 이쁘니 모드: 내비 지도가 너무 크게 확대돼 나오던 것을 고쳤습니다. 폰(티맵 브릿지)이 보낸 지도를 카드를 채우는 만큼만 맞추고 더 확대하지 않아, 지도 화면이 거의 그대로 다 보입니다. 내 위치 화살표는 네이버·티맵이 그리는 자리(오른쪽 아래 쪽)에 나옵니다.",
+      "en": "Carrot web pretty mode: the navigation map is no longer zoomed in far too much. The map from the phone (TMAP Bridge) is only scaled to fill the card, so almost all of it shows; our arrow stays where Naver or TMAP draws it (low, toward the right)."
+    },
+    {
       "commits": ["1cbf9ab1"],
       "ko": "당근웹 이쁘니 모드: 회전 안내, 남은 거리·시간, 방면, 도로 제한속도를 개조 티맵(무나브디판)과 티맵 브릿지가 콤마로 보내는 길안내에서 먼저 받습니다. 개조 네이버(무나브디판)만 쓸 때처럼 그 길안내가 없으면 예전처럼 콤마 내비 입력(carrotMan) 값을 씁니다. 화면 표시만 바뀌고 주행 제어는 그대로입니다.",
       "en": "Carrot web pretty mode: turn guidance, remaining distance and time, direction and the road speed limit now come first from the guidance the modified TMAP (no-Navdy build) and the TMAP Bridge send to the comma. When that is missing, as with the modified Naver Map alone, it uses the comma's navigation input (carrotMan) as before. Display only; driving control is unchanged."
