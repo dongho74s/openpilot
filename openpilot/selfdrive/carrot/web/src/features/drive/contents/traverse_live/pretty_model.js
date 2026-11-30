@@ -58,10 +58,10 @@ export const HUD_SCENE = Object.freeze({ x: 520, y: 0, w: 880, h: 480, cx: 960, 
 /** The HUD's projection fitted to any viewport: the road keeps its size relative to the viewport (never zoomed past
  * the HUD's own 880 x 480 proportions), and a taller viewport raises the camera (a steeper, more top-down view) so the
  * road still fills it from the horizon to the bottom edge. */
-export function sceneViewport(x, y, w, h) {
+export function sceneViewport(x, y, w, h, maxCamH = 9.5) {
   const focal = 520 * Math.min(w / 880, h / 480);
   const want = NEAR_DEPTH * (h * (406 / 480) + 5) / focal;
-  const camH = Math.max(2.6, Math.min(9.5, want));
+  const camH = Math.max(2.6, Math.min(maxCamH, want));
   const bottom = y + h + 5;
   const horizon = bottom - focal * camH / NEAR_DEPTH;
   return { x, y, w, h, cx: x + w / 2, horizon, focal, camH };
@@ -578,10 +578,11 @@ export function fitBox(kind, variant, rect, { kMax = 1.25, alignX = 0.5, alignY 
   return { variant, box, tx, ty, k };
 }
 
-export const LAYOUT_BANDS = Object.freeze({ wide: 2.9, landscape: 1.9, side: 1.3, tablet: 0.7 });
+export const LAYOUT_BANDS = Object.freeze({ wide: 2.9, landscape: 1.3, tablet: 0.7 });
 
-/** Design canvas size and where each part goes, for a viewport of w x h CSS pixels.
- * Returns { kind, W, H, scale, speed, card, scene, chip:{x,y,anchor}, status:{x,y}, info:{x,y}, alert:{cx, top|null} }. */
+/** Design canvas size and where each part goes, for a viewport of w x h CSS pixels. Speed is always on the left and
+ * navigation (or this drive) on the right, as on the HUD; ui scales the chip, clock, road line, alert and labels.
+ * Returns { kind, W, H, scale, ui, speed, card, scene, chip:{x,y,anchor}, status:{x,y}, info:{x,y}, alert:{cx, top|null} }. */
 export function prettyLayout(w, h) {
   w = Math.max(1, w); h = Math.max(1, h);
   const aspect = w / h;
@@ -589,7 +590,7 @@ export function prettyLayout(w, h) {
     // the HUD itself: 480 tall, the road widens or narrows between the two panels
     const H = 480, W = 480 * aspect, inner = Math.min(W, 2400), ox = (W - inner) / 2;
     return {
-      kind: 'wide', W, H, scale: h / H,
+      kind: 'wide', W, H, scale: h / H, ui: 1,
       speed: { variant: 'hud', box: COMPONENT_BOX.speed.hud, tx: ox, ty: 0, k: 1 },
       card: { variant: 'hud', box: COMPONENT_BOX.card.hud, tx: ox + inner - 1920, ty: 0, k: 1 },
       scene: sceneViewport(ox + 520, 0, inner - 1040, 480),
@@ -598,56 +599,43 @@ export function prettyLayout(w, h) {
     };
   }
   if (aspect >= LAYOUT_BANDS.landscape) {
-    // a phone on its side: compact speed | road | compact card, one row
+    // landscape screens (4:3 .. 2.9:1: tablets, head units such as 1920 x 1280, phones on their side):
+    // compact speed | road | compact navigation card, small panels so the road leads
     const H = 480, W = 480 * aspect;
-    const left = 0.27 * W, right = 0.33 * W;
-    const scene = sceneViewport(16 + left, 0, W - 32 - left - right, H);
+    const left = Math.max(150, 0.21 * W), right = Math.max(180, 0.27 * W);
+    const scene = sceneViewport(12 + left, 0, W - 24 - left - right, H);
     return {
-      kind: 'landscape', W, H, scale: h / H,
-      speed: fitBox('speed', 'compact', { x: 16, y: 70, w: left, h: 390 }, { alignX: 0.4 }),
-      card: fitBox('card', 'compact', { x: W - 16 - right, y: 72, w: right, h: 380 }),
-      scene, chip: { x: scene.cx, y: 18, anchor: 'center' }, status: { x: W - 26, y: 38 }, info: { x: scene.cx, y: H - 48 },
-      alert: { cx: scene.cx, top: null },
-    };
-  }
-  if (aspect >= LAYOUT_BANDS.side) {
-    // tablets and head units (4:3 .. 16:9): speed over the card in a left column, a big road on the right
-    const H = 480, W = 480 * aspect;
-    const col = Math.max(230, 0.36 * W);
-    const scene = sceneViewport(14 + col + 6, 0, W - (14 + col + 6), H);
-    return {
-      kind: 'side', W, H, scale: h / H,
-      // the clock heads the left column: the road's top row only has room for the chip
-      speed: fitBox('speed', 'compact', { x: 14, y: 44, w: col, h: 0.47 * H - 34 }, { alignY: 0.3 }),
-      card: fitBox('card', 'compact', { x: 14, y: 0.5 * H, w: col, h: 0.5 * H - 12 }, { alignY: 0.4 }),
-      scene, chip: { x: scene.cx, y: 16, anchor: 'center' }, status: { x: 14 + col - 6, y: 26 }, info: { x: scene.cx, y: H - 48 },
+      kind: 'landscape', W, H, scale: h / H, ui: 0.8,
+      speed: fitBox('speed', 'compact', { x: 12, y: 96, w: left, h: 300 }, { kMax: 0.8 }),
+      card: fitBox('card', 'compact', { x: W - 12 - right, y: 96, w: right, h: 300 }, { kMax: 0.8 }),
+      scene, chip: { x: scene.cx, y: 16, anchor: 'center' }, status: { x: W - 22, y: 34 }, info: { x: scene.cx, y: H - 42 },
       alert: { cx: scene.cx, top: null },
     };
   }
   if (aspect >= LAYOUT_BANDS.tablet) {
-    // squarish: speed and card side by side on top, the road below
+    // squarish: speed on the left and navigation on the right in one row on top, the road below
     const W = 800, H = 800 / aspect;
-    const rowTop = 66, rowH = Math.min(320, 0.42 * H);
-    const sceneTop = rowTop + rowH + 2;
+    const rowTop = 62, rowH = Math.min(230, 0.32 * H);
+    const sceneTop = rowTop + rowH + 4;
     const scene = sceneViewport(0, sceneTop, W, H - sceneTop);
     return {
-      kind: 'tablet', W, H, scale: w / W,
-      speed: fitBox('speed', 'compact', { x: 20, y: rowTop, w: 370, h: rowH }, { kMax: 1.1 }),
-      card: fitBox('card', 'compact', { x: 410, y: rowTop, w: 370, h: rowH }, { kMax: 1.1 }),
-      scene, chip: { x: 18, y: 14, anchor: 'left' }, status: { x: W - 20, y: 34 }, info: { x: W / 2, y: H - 50 },
-      alert: { cx: W / 2, top: sceneTop + 10 },
+      kind: 'tablet', W, H, scale: w / W, ui: 0.85,
+      speed: fitBox('speed', 'compact', { x: 24, y: rowTop, w: 360, h: rowH }, { kMax: 0.75 }),
+      card: fitBox('card', 'compact', { x: 416, y: rowTop, w: 360, h: rowH }, { kMax: 0.75 }),
+      scene, chip: { x: 18, y: 14, anchor: 'left' }, status: { x: W - 20, y: 32 }, info: { x: W / 2, y: H - 46 },
+      alert: { cx: W / 2, top: sceneTop + 8 },
     };
   }
-  // a phone held upright: big speed on top, the road, a wide card at the bottom
+  // a phone held upright: the same row (speed left, navigation right) on top, a tall road below with a steeper view
   const W = 600, H = 600 / aspect;
-  const speedTop = 64, speedH = 290, cardH = 236;
-  const sceneTop = speedTop + speedH + 4, sceneBottom = H - cardH - 14;
-  const scene = sceneViewport(0, sceneTop, W, Math.max(160, sceneBottom - sceneTop));
+  const rowTop = 58, rowH = Math.min(210, 0.26 * H);
+  const sceneTop = rowTop + rowH + 4;
+  const scene = sceneViewport(0, sceneTop, W, H - sceneTop, 13);
   return {
-    kind: 'portrait', W, H, scale: w / W,
-    speed: fitBox('speed', 'compact', { x: 40, y: speedTop, w: 520, h: speedH }, { kMax: 1.15, alignX: 0.42 }),
-    card: fitBox('card', 'wide', { x: 20, y: H - cardH - 8, w: 560, h: cardH }, { kMax: 1 }),
-    scene, chip: { x: 18, y: 14, anchor: 'left' }, status: { x: W - 18, y: 34 }, info: { x: W / 2, y: scene.y + scene.h - 46 },
-    alert: { cx: W / 2, top: sceneTop + 10 },
+    kind: 'portrait', W, H, scale: w / W, ui: 0.85,
+    speed: fitBox('speed', 'compact', { x: 12, y: rowTop, w: 280, h: rowH }, { kMax: 0.75 }),
+    card: fitBox('card', 'compact', { x: 304, y: rowTop, w: 284, h: rowH }, { kMax: 0.75 }),
+    scene, chip: { x: 16, y: 12, anchor: 'left' }, status: { x: W - 16, y: 30 }, info: { x: W / 2, y: H - 46 },
+    alert: { cx: W / 2, top: sceneTop + 8 },
   };
 }

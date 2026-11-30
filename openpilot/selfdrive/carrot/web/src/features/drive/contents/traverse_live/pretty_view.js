@@ -363,9 +363,23 @@ export class PrettyRenderer {
       else if (L.card.variant === 'wide') this.drawCardWide(view, data, pal);
       else this.drawCardCompact(view, data, pal);
     });
-    this.drawChipAndStatus(data, pal);
-    this.drawRoadInfo(view, data, pal);
-    this.drawAlert(view, pal);
+    this.withUi(() => {
+      this.drawChipAndStatus(data, pal);
+      this.drawRoadInfo(view, data, pal);
+      this.drawAlert(view, pal);
+    });
+  }
+  /** Draw at the layout's ui scale: everything in fn is that much smaller, at the same places on the screen. */
+  withUi(fn) {
+    const L = this.layout, u = L.ui || 1;
+    if (u === 1) return fn();
+    const div = (o) => (o ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? v / u : v])) : o);
+    const Lu = { ...L, W: L.W / u, H: L.H / u, scale: L.scale * u, chip: div(L.chip), status: div(L.status), info: div(L.info),
+      alert: L.alert && { cx: L.alert.cx / u, top: L.alert.top == null ? null : L.alert.top / u }, scene: div(L.scene) };
+    const ctx = this.ctx;
+    ctx.save(); ctx.scale(u, u);
+    this.layout = Lu;
+    try { return fn(); } finally { this.layout = L; ctx.restore(); }
   }
   group(g, fn) {
     const ctx = this.ctx;
@@ -497,7 +511,8 @@ export class PrettyRenderer {
       const [frame] = M.spriteBlend(this.sprites.index, vp, car.lateral, car.depth)[0];
       top = M.spriteRect(vp, frame, car.lateral, car.depth)[1] + 4;
     }
-    this.p.text(`${view.lead.forward.toFixed(1)} m`, x, top - 21, 24, pal.fg, 'semibold', 'center', 0, fade);
+    const u = this.layout.ui || 1;
+    this.p.text(`${view.lead.forward.toFixed(1)} m`, x, top - 21 * u, 24 * u, pal.fg, 'semibold', 'center', 0, fade);
   }
 
   // --- left: speed, limit, gears, set speed, acceleration (the HUD's left panel) ---
@@ -848,7 +863,7 @@ export class PrettyRenderer {
     const big = (alert.size || 1) >= 2;
     let titleSize = big ? 28 : 24;
     const detailSize = big ? 19 : 18;
-    const maxText = Math.min(700, L.W - 140, L.kind === 'side' ? L.scene.w - 110 : Infinity);
+    const maxText = Math.min(700, L.W - 140, L.kind === 'landscape' ? L.scene.w - 60 : Infinity);
     while (titleSize > 20 && p.measure(title, titleSize, 'semibold') > maxText) titleSize -= 1;
     title = p.ellipsize(title, titleSize, 'semibold', maxText);
     detail = detail ? p.ellipsize(detail, detailSize, 'regular', maxText) : '';

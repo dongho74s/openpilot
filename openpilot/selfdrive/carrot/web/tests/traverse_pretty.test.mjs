@@ -28,31 +28,28 @@ test("the HUD's own scene is the viewport fit for its 880 x 480 panel", () => {
   assert.ok(near(M.sceneViewport(0, 0, 600, 252).focal, 520 * 252 / 480));
 });
 
-test("each screen shape gets its own screen: HUD, phone on its side, head unit / tablet, squarish, upright phone", () => {
+test("speed stays on the left and navigation on the right, small panels, for every screen shape", () => {
   const kind = (w, h) => M.prettyLayout(w, h).kind;
   assert.equal(kind(1920, 480), "wide");
-  assert.equal(kind(2340, 1080), "landscape");          // phone on its side, fullscreen
-  assert.equal(kind(1920, 1280), "side");               // 3:2 head unit / tablet
-  assert.equal(kind(1280, 720), "side");
-  assert.equal(kind(1024, 768), "side");
+  for (const [w, h] of [[2340, 1080], [1920, 1280], [1280, 720], [1024, 768]]) assert.equal(kind(w, h), "landscape", `${w}x${h}`);
   assert.equal(kind(800, 800), "tablet");
   assert.equal(kind(375, 363), "tablet");               // the drive slot on a phone
   assert.equal(kind(390, 844), "portrait");
   const wide = M.prettyLayout(1920, 480);
   assert.deepEqual([wide.W, wide.H, wide.scene.x, wide.scene.w, wide.speed.variant, wide.card.variant], [1920, 480, 520, 880, "hud", "hud"]);
-  assert.equal(M.prettyLayout(390, 844).card.variant, "wide");
-  // every component stays inside the design canvas at a readable scale, and the road keeps a fair share
   for (const [w, h] of [[1920, 480], [2400, 600], [2340, 1080], [1920, 1280], [1280, 720], [1024, 768], [900, 600], [800, 800],
     [375, 363], [390, 844], [360, 800], [700, 300], [1080, 2340]]) {
     const L = M.prettyLayout(w, h);
-    for (const g of [L.speed, L.card]) {
-      const b = g.box;
-      const x0 = g.tx + b.x * g.k, x1 = g.tx + (b.x + b.w) * g.k, y0 = g.ty + b.y * g.k, y1 = g.ty + (b.y + b.h) * g.k;
-      assert.ok(x0 >= -1 && x1 <= L.W + 1 && y0 >= -1 && y1 <= L.H + 1, `${w}x${h} ${L.kind} ${JSON.stringify({ x0, x1, y0, y1 })}`);
-      assert.ok(g.k > 0.55, `${w}x${h} ${L.kind} too small: ${g.k}`);
+    const rect = (g) => ({ x0: g.tx + g.box.x * g.k, x1: g.tx + (g.box.x + g.box.w) * g.k, y0: g.ty + g.box.y * g.k, y1: g.ty + (g.box.y + g.box.h) * g.k });
+    const sp = rect(L.speed), cd = rect(L.card);
+    for (const r of [sp, cd]) assert.ok(r.x0 >= -1 && r.x1 <= L.W + 1 && r.y0 >= -1 && r.y1 <= L.H + 1, `${w}x${h} ${L.kind} ${JSON.stringify(r)}`);
+    assert.ok(sp.x1 <= cd.x0 + 1, `${w}x${h}: speed left of the card`);
+    if (L.kind !== "wide") {
+      assert.ok(L.speed.k >= 0.4 && L.speed.k <= 0.8 && L.card.k >= 0.4 && L.card.k <= 0.8, `${w}x${h} ${L.kind} k ${L.speed.k} ${L.card.k}`);
+      assert.ok(L.ui < 1);
     }
     const area = (L.scene.w * L.scene.h) / (L.W * L.H);
-    assert.ok(area >= 0.3, `${w}x${h} ${L.kind} road area ${area.toFixed(2)}`);
+    assert.ok(area >= 0.4, `${w}x${h} ${L.kind} road area ${area.toFixed(2)}`);
     assert.ok(near(L.W / L.H, w / h, 1e-9));
   }
 });
