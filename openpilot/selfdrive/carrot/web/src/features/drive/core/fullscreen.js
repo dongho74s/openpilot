@@ -161,3 +161,36 @@ export function installDriveFullscreen(target = globalThis) {
   });
   return true;
 }
+
+/** Tells a tap from a drag, a pinch or a double tap. down/move/up take pointer events; onTap runs for a single
+ * short tap that stayed in place, after waitForDoubleMs when a second tap would mean something else (the 3D view
+ * resets its camera on a double tap). */
+export function createTapDetector({ onTap, waitForDoubleMs = 0, maxMs = 350, slopPx = 10,
+  now = () => globalThis.performance?.now?.() ?? Date.now(), setTimer = (fn, ms) => setTimeout(fn, ms),
+  clearTimer = (id) => clearTimeout(id) } = {}) {
+  const pointers = new Set();
+  let downAt = null, timer = 0, lastTap = -1e9;
+  const isButton = (e) => Boolean(e?.target?.closest?.("button, a, input, select, textarea, label"));
+  return {
+    down(e) {
+      pointers.add(e.pointerId);
+      downAt = pointers.size > 1 || isButton(e) ? null : { x: e.clientX, y: e.clientY, at: now() };
+    },
+    move(e) {
+      if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > slopPx) downAt = null;
+    },
+    up(e) {
+      pointers.delete(e.pointerId);
+      const start = downAt;
+      downAt = null;
+      if (!start || e.type !== "pointerup" || now() - start.at > maxMs) return false;
+      if (!waitForDoubleMs) { onTap?.(); return true; }
+      const t = now();
+      if (timer && t - lastTap < waitForDoubleMs) { clearTimer(timer); timer = 0; lastTap = -1e9; return false; }
+      lastTap = t;
+      timer = setTimer(() => { timer = 0; onTap?.(); }, waitForDoubleMs);
+      return true;
+    },
+    cancel() { if (timer) clearTimer(timer); timer = 0; downAt = null; pointers.clear(); },
+  };
+}

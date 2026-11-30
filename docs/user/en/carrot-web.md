@@ -65,7 +65,7 @@ On the Drive start screen, `3D View` (under `Carrot Vision`) replaces Carrot Vis
 - The viewing device (phone or PC) draws it; the comma only streams data on `/ws/viz`, about 205 KiB/s per viewer.
 - With the car off it shows `Connected to the comma · The drive view appears when the car is on`.
 - `Close` (top right) disconnects and returns to the Carrot Vision start screen. Leaving the Drive tab also disconnects.
-- The fullscreen button left of `Close` (four corners) makes the 3D view fill the screen; press it again to go back. Carrot Vision (in its bottom-right button row) and pretty mode have the same button. Where the browser refuses fullscreen (iPhone and others) it covers the whole page and the address bar stays.
+- `3D View` starts in fullscreen, and each tap on the view switches between fullscreen and its area (dragging, pinching and the double-tap reset work as before). The button left of `Close` (four corners) switches too. Carrot Vision (in its bottom-right button row) and pretty mode have the same button. Where the browser refuses fullscreen (iPhone and others) it covers the whole page and the address bar stays.
 - **3D View** can also be chosen as the area 1 or area 2 content in `Tools > Web Settings > Layout`; start it with that area's `3D View` button.
 - The renderer (three.js) and vehicle models (Kenney CC0, about 1.8 MB) are downloaded from the comma once, on first start; no internet is needed.
 
@@ -79,7 +79,7 @@ On the Drive start screen, `Pretty mode` (under `3D View`) replaces Carrot Visio
 - This drive's report (distance, time, average speed, share driven by openpilot, top speed, hard accelerations and brakes) counts what the viewing device received while pretty mode was on; opened mid-drive, it counts from then. After the car has been off for more than 10 minutes the next drive starts a new report, so it can differ from the HUD's own report.
 - Navigation and the speed limit appear only while carrotMan has a route. Nearby cars and the outside temperature need the GM camera and radar CAN (the Traverse and similar); other cars show only the lead.
 - The viewing device draws it with Canvas 2D; the comma only streams data on the same `/ws/viz` as the 3D view (now with carrotMan navigation every 0.5 s). Without three.js it is lighter than the 3D view. The renderer (about 50 KB) and vehicle images (about 420 KB) are downloaded from the comma once, on first start.
-- `Close` (top right) disconnects and returns to the Carrot Vision start screen. The fullscreen button left of it fills the screen, and the layout follows the new shape.
+- `Close` (top right) disconnects and returns to the Carrot Vision start screen. `Pretty mode` starts in fullscreen and each tap switches between fullscreen and its area (the button left of `Close` too); the layout follows the shape.
 - Opened over remote access no drive data comes through; the view says so. Open it on the comma's network (hotspot or Wi-Fi).
 
 ### AR display and diagnostics

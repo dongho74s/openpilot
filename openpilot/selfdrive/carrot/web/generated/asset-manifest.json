@@ -13,7 +13,7 @@
       "kind": "bundle",
       "source": "src/entries/drive.js",
       "path": "js/generated/drive.js",
-      "hash": "339a576728a72fe7ac7e29d12033ddd1537b25422a90e2aa419334b7d0c04885"
+      "hash": "8f836c6ef6bc3bbe159831270358a0a424fdc1c7634db660fab17920608a8e6c"
     },
     {
       "id": "drive.traverse-live",

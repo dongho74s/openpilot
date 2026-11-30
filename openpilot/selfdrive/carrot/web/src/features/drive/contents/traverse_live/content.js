@@ -8,7 +8,10 @@
  * raw capnp decoder and the vehicle models. The comma only streams /ws/viz while
  * the view runs; the viewing device does all the drawing. */
 
-import { DRIVE_FULLSCREEN_ATTR, driveSlotFor, exitSlotFullscreen, syncDriveFullscreenButtons } from "../../core/fullscreen.js";
+import {
+  DRIVE_FULLSCREEN_ATTR, createTapDetector, driveSlotFor, enterSlotFullscreen, exitSlotFullscreen, syncDriveFullscreenButtons,
+  toggleSlotFullscreen,
+} from "../../core/fullscreen.js";
 
 export const TRAVERSE_LIVE_CONTENT_ID = "traverse_live";
 export const TRAVERSE_LIVE_SUPPORTED_SLOTS = Object.freeze(["primary", "secondary"]);
@@ -264,6 +267,7 @@ export function createTraverseLiveContent(options = {}) {
   function stop() {
     startToken += 1;
     loading = false;
+    taps["3d"].cancel(); taps.pretty.cancel();
     const slot = driveSlotFor(root);
     if (slot) exitSlotFullscreen(slot, target);
     if (view) {
@@ -279,8 +283,29 @@ export function createTraverseLiveContent(options = {}) {
     return false;
   }
 
-  startButton.addEventListener("click", () => { start("3d"); });
-  prettyButton.addEventListener("click", () => { start("pretty"); });
+  // Starting fills the screen at once (inside the tap, where the browser allows fullscreen).
+  const fullscreenSlot = () => {
+    const slot = driveSlotFor(root);
+    if (slot) Promise.resolve(enterSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
+  };
+  startButton.addEventListener("click", () => { fullscreenSlot(); start("3d"); });
+  prettyButton.addEventListener("click", () => { fullscreenSlot(); start("pretty"); });
+
+  // A tap on the running view switches between fullscreen and the slot. The 3D view keeps its double tap (camera
+  // reset), drag (look around) and pinch (zoom); capture-phase listeners see taps before the view stops them.
+  const toggleTap = () => {
+    const slot = driveSlotFor(root);
+    if (view && slot) Promise.resolve(toggleSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
+  };
+  const taps = { "3d": createTapDetector({ onTap: toggleTap, waitForDoubleMs: 330 }), pretty: createTapDetector({ onTap: toggleTap }) };
+  const tapFor = () => taps[mode] || taps.pretty;
+  const onTapDown = (e) => { if (view) tapFor().down(e); };
+  const onTapMove = (e) => tapFor().move(e);
+  const onTapUp = (e) => tapFor().up(e);
+  host.addEventListener("pointerdown", onTapDown, true);
+  host.addEventListener("pointermove", onTapMove, true);
+  host.addEventListener("pointerup", onTapUp, true);
+  host.addEventListener("pointercancel", onTapUp, true);
   closeButton.addEventListener("click", () => {
     stop();
     // Opened from the vision start screen: give the slot back to Carrot Vision.
@@ -375,6 +400,9 @@ export function installTraverseLiveLauncher(target = globalThis) {
     const button = pretty || event.target?.closest?.(`#${TRAVERSE_LIVE_START_BUTTON_ID}`);
     if (!button) return;
     event.preventDefault();
+    // fill the screen with the slot the view is about to take (inside the tap, where fullscreen is allowed)
+    const slot = driveSlotFor(button);
+    if (slot) Promise.resolve(enterSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
     requestTraverseLiveInPlaceOfVision(target, pretty ? "pretty" : "3d");
   });
   target.addEventListener?.("carrot:languagechange", label);

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  createTapDetector,
   PSEUDO_FULLSCREEN_CLASS,
   ROOT_FULLSCREEN_CLASS,
   enterSlotFullscreen,
@@ -77,4 +78,27 @@ test("a fullscreen request that never answers falls back to pinning the slot", a
   hung.target.setTimeout = (fn) => setTimeout(fn, 5);
   await enterSlotFullscreen(hung.slot, hung.target);
   assert.ok(hung.slot.classList.contains(PSEUDO_FULLSCREEN_CLASS));
+});
+
+test("a tap toggles; a drag, a pinch, a long press or a button does not; the 3D view keeps its double tap", () => {
+  let clock = 0, taps = 0;
+  const timers = [];
+  const opts = { onTap: () => { taps += 1; }, now: () => clock, setTimer: (fn, ms) => { timers.push({ fn, at: clock + ms }); return timers.length; },
+    clearTimer: (id) => { timers[id - 1].fn = null; } };
+  const run = () => { for (const t of timers) if (t.fn && t.at <= clock) { const fn = t.fn; t.fn = null; fn(); } };
+  const ev = (type, x = 0, y = 0, id = 1, target = null) => ({ type, clientX: x, clientY: y, pointerId: id, target });
+  const tap = (d, x = 0) => { d.down(ev("pointerdown", x)); clock += 80; d.up(ev("pointerup", x)); };
+
+  const pretty = createTapDetector(opts);
+  tap(pretty); assert.equal(taps, 1);
+  pretty.down(ev("pointerdown")); pretty.move(ev("pointermove", 40)); pretty.up(ev("pointerup", 40)); assert.equal(taps, 1, "drag");
+  pretty.down(ev("pointerdown")); clock += 600; pretty.up(ev("pointerup")); assert.equal(taps, 1, "long press");
+  pretty.down(ev("pointerdown", 0, 0, 1)); pretty.down(ev("pointerdown", 50, 0, 2)); pretty.up(ev("pointerup", 0, 0, 2)); pretty.up(ev("pointerup", 0, 0, 1));
+  assert.equal(taps, 1, "pinch");
+  const button = { closest: () => ({}) };
+  pretty.down(ev("pointerdown", 0, 0, 1, button)); clock += 50; pretty.up(ev("pointerup", 0, 0, 1, button)); assert.equal(taps, 1, "button");
+
+  const three = createTapDetector({ ...opts, waitForDoubleMs: 330 });
+  tap(three); clock += 340; run(); assert.equal(taps, 2, "single tap after the double-tap window");
+  tap(three); clock += 100; tap(three); clock += 400; run(); assert.equal(taps, 2, "double tap resets the camera instead");
 });
