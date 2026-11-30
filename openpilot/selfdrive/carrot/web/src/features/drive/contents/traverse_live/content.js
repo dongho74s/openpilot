@@ -8,6 +8,11 @@
  * raw capnp decoder and the vehicle models. The comma only streams /ws/viz while
  * the view runs; the viewing device does all the drawing. */
 
+import {
+  DRIVE_FULLSCREEN_ATTR, createTapDetector, driveSlotFor, enterSlotFullscreen, exitSlotFullscreen, syncDriveFullscreenButtons,
+  toggleSlotFullscreen,
+} from "../../core/fullscreen.js";
+
 export const TRAVERSE_LIVE_CONTENT_ID = "traverse_live";
 export const TRAVERSE_LIVE_SUPPORTED_SLOTS = Object.freeze(["primary", "secondary"]);
 export const TRAVERSE_LIVE_SUPPORTED_SOURCES = Object.freeze(["live"]);
@@ -23,7 +28,7 @@ export const TRAVERSE_LIVE_MODES = Object.freeze(["3d", "pretty"]);
 const STYLE_ID = "carrot-traverse-live-content-style";
 const CSS = `
 .ctl-content{position:relative;width:100%;height:100%;min-height:0;overflow:hidden;background:#06080a;color:#eef1f4;
-  --ctl-tr-gap:64px}
+  --ctl-tr-gap:108px}
 .ctl-content[hidden],.ctl-content [hidden]{display:none!important}
 .ctl-host{position:absolute;inset:0}
 .ctl-panel{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
@@ -34,9 +39,12 @@ const CSS = `
 .ctl-panel .btn{font-size:1.1rem;padding:14px 30px;border-radius:99px}
 .ctl-panel .ctl-panel__alt{font-size:1rem;padding:11px 26px;border:1px solid rgba(255,255,255,.24);background:rgba(16,19,22,.72);
   color:#eef1f4;font-weight:700;box-shadow:none}
-.ctl-close{position:absolute;top:10px;right:10px;z-index:3;padding:6px 14px;border-radius:99px;border:1px solid rgba(255,255,255,.18);
+.ctl-actions{position:absolute;top:10px;right:10px;z-index:3;display:flex;align-items:center;gap:8px}
+.ctl-close{padding:6px 14px;border-radius:99px;border:1px solid rgba(255,255,255,.18);
   background:rgba(20,23,26,.78);color:#eef1f4;font:inherit;font-size:.85rem;cursor:pointer}
-.ctl-close:focus-visible{outline:2px solid #3088ff;outline-offset:2px}
+.ctl-fs{display:inline-grid;place-items:center;width:34px;height:31px;padding:0;border-radius:99px;border:1px solid rgba(255,255,255,.18);
+  background:rgba(20,23,26,.78);color:#eef1f4;cursor:pointer}
+.ctl-close:focus-visible,.ctl-fs:focus-visible{outline:2px solid #3088ff;outline-offset:2px}
 .vision-start-overlay .vision-start-overlay__alt{border:1px solid rgba(255,255,255,.24);background:rgba(16,19,22,.72);color:#eef1f4;
   font-weight:700;box-shadow:none}
 .vision-start-overlay .vision-start-overlay__alt:hover{background:rgba(40,45,50,.86)}
@@ -188,8 +196,16 @@ export function createTraverseLiveContent(options = {}) {
   const closeButton = doc.createElement("button");
   closeButton.type = "button";
   closeButton.className = "ctl-close";
-  closeButton.hidden = true;
-  root.append(host, panel, closeButton);
+  // fills the screen with this slot (core/fullscreen.js handles every data-drive-fullscreen button)
+  const fullscreenButton = doc.createElement("button");
+  fullscreenButton.type = "button";
+  fullscreenButton.className = "ctl-fs";
+  fullscreenButton.setAttribute(DRIVE_FULLSCREEN_ATTR, "");
+  const actions = doc.createElement("div");
+  actions.className = "ctl-actions";
+  actions.hidden = true;
+  actions.append(fullscreenButton, closeButton);
+  root.append(host, panel, actions);
 
   let active = false;
   let mode = "3d";
@@ -214,7 +230,8 @@ export function createTraverseLiveContent(options = {}) {
     message.textContent = error;
     closeButton.textContent = uiText(target, "traverse_live_close", "Close");
     panel.hidden = Boolean(view);
-    closeButton.hidden = !view;
+    actions.hidden = !view;
+    syncDriveFullscreenButtons(target);
   }
 
   async function start(nextMode = mode) {
@@ -232,7 +249,7 @@ export function createTraverseLiveContent(options = {}) {
       // Same origin by default; CarrotTraverseLiveSocketBase (e.g. "ws://127.0.0.1:8790") is for a local preview / mock comma.
       const socketBase = typeof target.CarrotTraverseLiveSocketBase === "string" ? target.CarrotTraverseLiveSocketBase : undefined;
       // pretty mode keeps its clock clear of the close button in the top-right corner
-      view = runtime.createView({ root: host, models, target, socketBase, insetTopRight: mode === "pretty" ? 78 : 0 });
+      view = runtime.createView({ root: host, models, target, socketBase, insetTopRight: mode === "pretty" ? 124 : 0 });
       view.start();
       return true;
     } catch (caught) {
@@ -250,6 +267,9 @@ export function createTraverseLiveContent(options = {}) {
   function stop() {
     startToken += 1;
     loading = false;
+    taps["3d"].cancel(); taps.pretty.cancel();
+    const slot = driveSlotFor(root);
+    if (slot) exitSlotFullscreen(slot, target);
     if (view) {
       try { view.destroy(); } catch (caught) { target.console?.warn?.("[traverse live] stop failed", caught); }
       view = null;
@@ -263,8 +283,29 @@ export function createTraverseLiveContent(options = {}) {
     return false;
   }
 
-  startButton.addEventListener("click", () => { start("3d"); });
-  prettyButton.addEventListener("click", () => { start("pretty"); });
+  // Starting fills the screen at once (inside the tap, where the browser allows fullscreen).
+  const fullscreenSlot = () => {
+    const slot = driveSlotFor(root);
+    if (slot) Promise.resolve(enterSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
+  };
+  startButton.addEventListener("click", () => { fullscreenSlot(); start("3d"); });
+  prettyButton.addEventListener("click", () => { fullscreenSlot(); start("pretty"); });
+
+  // A tap on the running view switches between fullscreen and the slot. The 3D view keeps its double tap (camera
+  // reset), drag (look around) and pinch (zoom); capture-phase listeners see taps before the view stops them.
+  const toggleTap = () => {
+    const slot = driveSlotFor(root);
+    if (view && slot) Promise.resolve(toggleSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
+  };
+  const taps = { "3d": createTapDetector({ onTap: toggleTap, waitForDoubleMs: 330 }), pretty: createTapDetector({ onTap: toggleTap }) };
+  const tapFor = () => taps[mode] || taps.pretty;
+  const onTapDown = (e) => { if (view) tapFor().down(e); };
+  const onTapMove = (e) => tapFor().move(e);
+  const onTapUp = (e) => tapFor().up(e);
+  host.addEventListener("pointerdown", onTapDown, true);
+  host.addEventListener("pointermove", onTapMove, true);
+  host.addEventListener("pointerup", onTapUp, true);
+  host.addEventListener("pointercancel", onTapUp, true);
   closeButton.addEventListener("click", () => {
     stop();
     // Opened from the vision start screen: give the slot back to Carrot Vision.
@@ -359,6 +400,9 @@ export function installTraverseLiveLauncher(target = globalThis) {
     const button = pretty || event.target?.closest?.(`#${TRAVERSE_LIVE_START_BUTTON_ID}`);
     if (!button) return;
     event.preventDefault();
+    // fill the screen with the slot the view is about to take (inside the tap, where fullscreen is allowed)
+    const slot = driveSlotFor(button);
+    if (slot) Promise.resolve(enterSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
     requestTraverseLiveInPlaceOfVision(target, pretty ? "pretty" : "3d");
   });
   target.addEventListener?.("carrot:languagechange", label);

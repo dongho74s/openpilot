@@ -65,6 +65,7 @@ On the Drive start screen, `3D View` (under `Carrot Vision`) replaces Carrot Vis
 - The viewing device (phone or PC) draws it; the comma only streams data on `/ws/viz`, about 205 KiB/s per viewer.
 - With the car off it shows `Connected to the comma · The drive view appears when the car is on`.
 - `Close` (top right) disconnects and returns to the Carrot Vision start screen. Leaving the Drive tab also disconnects.
+- `3D View` starts in fullscreen, and each tap on the view switches between fullscreen and its area (dragging, pinching and the double-tap reset work as before). The button left of `Close` (four corners) switches too. Carrot Vision (in its bottom-right button row) and pretty mode have the same button. Where the browser refuses fullscreen (iPhone and others) it covers the whole page and the address bar stays.
 - **3D View** can also be chosen as the area 1 or area 2 content in `Tools > Web Settings > Layout`; start it with that area's `3D View` button.
 - The renderer (three.js) and vehicle models (Kenney CC0, about 1.8 MB) are downloaded from the comma once, on first start; no internet is needed.
 
@@ -73,12 +74,13 @@ On the Drive start screen, `3D View` (under `Carrot Vision`) replaces Carrot Vis
 On the Drive start screen, `Pretty mode` (under `3D View`) replaces Carrot Vision with the external HUD's layout 2.
 
 - Left: speed, speed limit, gear, set speed with the following-gap step, and an acceleration bar. Middle: the driving state, the model's lanes, road edges and planned path, nearby cars (the Navdy car, the lead in blue) with the lead distance, and alerts. Right: the next turn, remaining distance and arrival time while navigating; otherwise this drive's report.
-- The layout follows the screen shape: a very wide screen shows the HUD as is, a landscape screen puts speed, road and card in three columns, and a portrait or square screen puts the road on top with speed and the card below.
+- Each screen shape gets its own screen: a very wide one (2.9:1 and up) shows the HUD as is; a phone on its side (1.9-2.9) a compact speed panel, the road and a card in one row; tablets and head units (4:3 to 16:9, such as 1920x1280) a left column with the clock, speed and card beside a big road; a squarish screen speed and card on top with the road below; an upright phone a big speed on top, the road in the middle and a wide guidance card at the bottom.
 - Tap the view once to show `◐` (switch light / dark) at the bottom left and the connection line at the bottom right for a few seconds. It starts with the device's light or dark setting and remembers your choice on that device.
 - This drive's report (distance, time, average speed, share driven by openpilot, top speed, hard accelerations and brakes) counts what the viewing device received while pretty mode was on; opened mid-drive, it counts from then. After the car has been off for more than 10 minutes the next drive starts a new report, so it can differ from the HUD's own report.
 - Navigation and the speed limit appear only while carrotMan has a route. Nearby cars and the outside temperature need the GM camera and radar CAN (the Traverse and similar); other cars show only the lead.
 - The viewing device draws it with Canvas 2D; the comma only streams data on the same `/ws/viz` as the 3D view (now with carrotMan navigation every 0.5 s). Without three.js it is lighter than the 3D view. The renderer (about 50 KB) and vehicle images (about 420 KB) are downloaded from the comma once, on first start.
-- `Close` (top right) disconnects and returns to the Carrot Vision start screen.
+- `Close` (top right) disconnects and returns to the Carrot Vision start screen. `Pretty mode` starts in fullscreen and each tap switches between fullscreen and its area (the button left of `Close` too); the layout follows the shape.
+- Opened over remote access no drive data comes through; the view says so. Open it on the comma's network (hotspot or Wi-Fi).
 
 ### AR display and diagnostics
 

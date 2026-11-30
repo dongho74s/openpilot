@@ -19,10 +19,12 @@ from pathlib import Path
 
 try:
   from cluster_models import ClusterUiState, DetectedVehicle, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, TripReportState
+  import cluster_config as _cfg
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster.cluster_models import (
     ClusterUiState, DetectedVehicle, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, TripReportState,
   )
+  from openpilot.selfdrive.carrot.cluster import cluster_config as _cfg
 
 Color = tuple[int, int, int, int]
 
@@ -950,22 +952,102 @@ def trip_auto_ratio(trip: TripReportState | None) -> float | None:
   return max(0.0, min(100.0, float(trip.auto_ratio_percent)))
 
 
-def vehicle_readings(info: HudVehicleInfo | None) -> list[tuple[str, str, str, float | None]]:
-  """Up to three (label, value, unit, gauge 0..1 or None) readings the car reports, fuel first."""
-  out: list[tuple[str, str, str, float | None]] = []
-  if info is None:
-    return out
-  if info.fuel_percent is not None:
-    out.append(("연료", f"{round_half_up(info.fuel_percent):d}", "%", info.fuel_percent / 100.0))
-  if info.oil_life_percent is not None:
-    out.append(("오일 수명", f"{round_half_up(info.oil_life_percent):d}", "%", info.oil_life_percent / 100.0))
-  if info.battery_voltage is not None:
-    out.append(("배터리", f"{info.battery_voltage:.1f}", "V", (info.battery_voltage - 11.5) / (14.8 - 11.5)))
-  if info.coolant_temp_c is not None:
-    out.append(("냉각수", f"{round_half_up(info.coolant_temp_c):d}", "°C", None))
-  if info.engine_rpm is not None:
-    out.append(("엔진 회전", f"{round_half_up(info.engine_rpm):,d}", "rpm", None))
-  return [(k, v, u, None if g is None else max(0.0, min(1.0, g))) for k, v, u, g in out[:3]]
+VEHICLE_READINGS_MAX = 4
+Reading = tuple[str, str, str, float | None]  # (label, value, unit, gauge 0..1 or None)
+
+
+def _clamp_gauge(gauge: float | None) -> float | None:
+  return None if gauge is None else max(0.0, min(1.0, gauge))
+
+
+def _car_reading(item: int, info: HudVehicleInfo | None) -> tuple[str, str | None, str, float | None]:
+  """(label, value or None when the car does not report it, unit, gauge) for one ClusterHudVehicleSlot car item."""
+  def pick(name: str) -> float | None:
+    return None if info is None else getattr(info, name)
+  if item == _cfg.VEHICLE_SLOT_FUEL:
+    v = pick("fuel_percent")
+    return "연료", None if v is None else f"{round_half_up(v):d}", "%", None if v is None else v / 100.0
+  if item == _cfg.VEHICLE_SLOT_OIL_LIFE:
+    v = pick("oil_life_percent")
+    return "오일 수명", None if v is None else f"{round_half_up(v):d}", "%", None if v is None else v / 100.0
+  if item == _cfg.VEHICLE_SLOT_BATTERY:
+    v = pick("battery_voltage")
+    return "배터리", None if v is None else f"{v:.1f}", "V", None if v is None else (v - 11.5) / (14.8 - 11.5)
+  if item == _cfg.VEHICLE_SLOT_COOLANT:
+    v = pick("coolant_temp_c")
+    return "냉각수", None if v is None else f"{round_half_up(v):d}", "°C", None
+  if item == _cfg.VEHICLE_SLOT_INTAKE:
+    v = pick("intake_temp_c")
+    return "흡기", None if v is None else f"{round_half_up(v):d}", "°C", None
+  if item == _cfg.VEHICLE_SLOT_GENERATOR:
+    v = pick("generator_load_percent")
+    return "발전기", None if v is None else f"{round_half_up(v):d}", "%", None if v is None else v / 100.0
+  if item == _cfg.VEHICLE_SLOT_OUTSIDE:
+    v = pick("outside_temp_c")
+    return "바깥", None if v is None else f"{round_half_up(v):d}", "°C", None
+  if item == _cfg.VEHICLE_SLOT_RPM:
+    v = pick("engine_rpm")
+    return "엔진 회전", None if v is None else f"{round_half_up(v):,d}", "rpm", None
+  raise ValueError(f"not a car reading: {item}")
+
+
+# What an all-Auto card shows, in this order (the outside temperature has its own place in the status line).
+AUTO_READING_ORDER = (_cfg.VEHICLE_SLOT_FUEL, _cfg.VEHICLE_SLOT_OIL_LIFE, _cfg.VEHICLE_SLOT_BATTERY, _cfg.VEHICLE_SLOT_COOLANT,
+                      _cfg.VEHICLE_SLOT_INTAKE, _cfg.VEHICLE_SLOT_GENERATOR, _cfg.VEHICLE_SLOT_RPM)
+TRIP_ITEMS = (_cfg.VEHICLE_SLOT_TOP_SPEED, _cfg.VEHICLE_SLOT_HARD_ACCEL, _cfg.VEHICLE_SLOT_HARD_BRAKE)
+
+
+def vehicle_readings(info: HudVehicleInfo | None) -> list[Reading]:
+  """Up to four readings the car reports, fuel first. The Traverse reports fuel, oil life and battery; the Malibu
+  battery (system voltage), coolant, intake air and generator load."""
+  out: list[Reading] = []
+  for item in AUTO_READING_ORDER:
+    label, value, unit, gauge = _car_reading(item, info)
+    if value is not None:
+      out.append((label, value, unit, _clamp_gauge(gauge)))
+  return out[:VEHICLE_READINGS_MAX]
+
+
+VEHICLE_SLOTS_AUTO = _cfg.VEHICLE_SLOTS_AUTO
+
+
+def normalize_vehicle_slots(slots) -> tuple[int, ...]:
+  """Four slot values (missing ones Auto), each through cluster_config.normalize_vehicle_slot."""
+  values = list(slots or ())[:VEHICLE_READINGS_MAX]
+  values += [_cfg.VEHICLE_SLOT_AUTO] * (VEHICLE_READINGS_MAX - len(values))
+  return tuple(_cfg.normalize_vehicle_slot(v) for v in values)
+
+
+def vehicle_card_cells(info: HudVehicleInfo | None, trip: TripReportState | None, slots=_cfg.VEHICLE_SLOTS_AUTO,
+                       is_metric: bool = True) -> tuple[str, list[Reading]]:
+  """(title, cells) for the vehicle card under ClusterHudVehicleSlot1..4. All Auto: what the car reports, or this
+  drive's extremes when it reports nothing. Otherwise cell by cell: a picked value (\"--\" when the car does not
+  report it), Empty leaves the cell out, Auto takes the next reported value no other cell picked."""
+  slots = normalize_vehicle_slots(slots)
+  if all(s == _cfg.VEHICLE_SLOT_AUTO for s in slots):
+    readings = vehicle_readings(info)
+    return ("차량", readings) if readings else ("이번 주행 기록", trip_extras(trip, is_metric))
+  trip_cells = dict(zip(TRIP_ITEMS, trip_extras(trip, is_metric) if trip is not None else
+                        [("최고 속도", "--", speed_unit(is_metric), None), ("급가속", "--", "회", None), ("급제동", "--", "회", None)],
+                        strict=True))
+  picked = set(slots)
+  auto_pool = [item for item in AUTO_READING_ORDER if item not in picked and _car_reading(item, info)[1] is not None]
+  cells: list[Reading] = []
+  car_cell = False
+  for slot in slots:
+    if slot == _cfg.VEHICLE_SLOT_EMPTY:
+      continue
+    if slot == _cfg.VEHICLE_SLOT_AUTO:
+      if not auto_pool:
+        continue
+      slot = auto_pool.pop(0)
+    if slot in trip_cells:
+      cells.append(trip_cells[slot])
+      continue
+    label, value, unit, gauge = _car_reading(slot, info)
+    cells.append((label, "--" if value is None else value, unit, _clamp_gauge(gauge)))
+    car_cell = True
+  return ("차량" if car_cell or not cells else "이번 주행 기록"), cells
 
 
 def trip_extras(trip: TripReportState | None, is_metric: bool = True) -> list[tuple[str, str, str, float | None]]:
@@ -1012,14 +1094,15 @@ def _field(obj, name: str, default=None):
 
 
 def vehicle_info_from_car_state(car_state) -> HudVehicleInfo | None:
-  """carState display-only readings (Traverse: outsideAirTemp, vehicleCare; any car: fuelGauge, engineRpm)."""
+  """carState display-only readings (Traverse: outsideAirTemp, vehicleCare fuel/oil/battery; Malibu: vehicleCare
+  system voltage, coolant, intake air and generator load; any car: fuelGauge, engineRpm)."""
   if car_state is None:
     return None
   outside = None
   oat = _field(car_state, "outsideAirTemp")
   if oat is not None and bool(_field(oat, "valid", False)):
     outside = _finite(_field(oat, "celsius"))
-  fuel = oil = battery = None
+  fuel = oil = battery = coolant = intake = generator = None
   care = _field(car_state, "vehicleCare")
   if care is not None:
     if bool(_field(care, "fuelLevelValid", False)):
@@ -1029,6 +1112,13 @@ def vehicle_info_from_car_state(car_state) -> HudVehicleInfo | None:
       oil = _finite(_field(care, "oilLifePercent"))
     if bool(_field(care, "batteryValid", False)):
       battery = _finite(_field(care, "batteryVoltage"))
+    if battery is None and bool(_field(care, "systemVoltageValid", False)):
+      battery = _finite(_field(care, "systemVoltage"))  # Malibu: the body module's voltage, no battery sensor
+    if bool(_field(care, "engineTempValid", False)):
+      coolant = _finite(_field(care, "coolantTempC"))
+      intake = _finite(_field(care, "intakeAirTempC"))
+    if bool(_field(care, "generatorLoadValid", False)):
+      generator = _finite(_field(care, "generatorLoadPercent"))
   if fuel is None:
     gauge = _finite(_field(car_state, "fuelGauge"))
     if gauge is not None and 0.0 < gauge <= 1.0:
@@ -1037,7 +1127,7 @@ def vehicle_info_from_car_state(car_state) -> HudVehicleInfo | None:
   if rpm is not None and rpm <= 0.0:
     rpm = None
   info = HudVehicleInfo(outside_temp_c=outside, fuel_percent=fuel, oil_life_percent=oil, battery_voltage=battery,
-                        engine_rpm=rpm)
+                        coolant_temp_c=coolant, engine_rpm=rpm, intake_temp_c=intake, generator_load_percent=generator)
   return None if info == HudVehicleInfo() else info
 
 

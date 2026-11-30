@@ -31,7 +31,7 @@ from openpilot.selfdrive.car.openpilot_toggle import CruiseMainOpenpilotToggle
 from openpilot.selfdrive.car.stock_lane_markings import TraverseStockLaneMarkings, UNKNOWN_LANES, lane_boottime_ns
 from openpilot.selfdrive.car.outside_air_temp import TraverseOutsideAirTemp
 from openpilot.selfdrive.car.ambient_light import TraverseAmbientLight, TraverseCameraLights
-from openpilot.selfdrive.car.vehicle_care import TraverseVehicleCare, clear_vehicle_care, fill_vehicle_care
+from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TraverseVehicleCare, clear_vehicle_care, fill_vehicle_care
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate
 from openpilot.selfdrive.carrot.xiaoge.xiaoge_vision import (
   XiaogeVisionResult,
@@ -195,10 +195,12 @@ class Car:
     self.card_diag_can_timeouts = 0
     self.xiaoge_vision_result: XiaogeVisionResult | None = None
     self.stock_lane_markings = TraverseStockLaneMarkings() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
-    self.outside_air_temp = TraverseOutsideAirTemp() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
+    self.outside_air_temp = TraverseOutsideAirTemp() if self.CP.carFingerprint in \
+      (GM_CAR.CHEVROLET_TRAVERSE, GM_CAR.CHEVROLET_MALIBU_ASCM) else None
     self.ambient_light = TraverseAmbientLight() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.camera_lights = TraverseCameraLights() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
-    self.vehicle_care = TraverseVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
+    self.vehicle_care = TraverseVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else \
+      MalibuVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_MALIBU_ASCM else None
     self.xiaoge_blindspot_sources = (False, False, False, False)
     self.xiaoge_blindspot_sources_published = None
     self.xiaoge_blindspot_sources_published_ns = 0

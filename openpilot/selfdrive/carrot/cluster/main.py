@@ -37,6 +37,7 @@ from cluster_config import (
     CLUSTER_SCREEN_MODE_NAVI,
     CLUSTER_SCREEN_MODE_PARAM,
     CLUSTER_THEME_PARAM,
+    CLUSTER_VEHICLE_SLOT_PARAMS,
     DESIGN_HEIGHT,
     DESIGN_WIDTH,
     normalize_cluster_brightness_percent,
@@ -53,6 +54,7 @@ from cluster_config import (
     normalize_cluster_radar_source_color_mode,
     normalize_cluster_screen_mode,
     normalize_cluster_theme_mode,
+    normalize_vehicle_slot,
     resolved_usb_h264_bitrate,
 )
 from cluster_gamepad import DualSenseSimulator
@@ -549,6 +551,31 @@ class ClusterDisplayLayoutParamReader:
         return cluster_display_layout(mode)
 
 
+class ClusterVehicleSlotsParamReader:
+    """ClusterHudVehicleSlot1..4: what each cell of layout 2's vehicle card shows; unreadable cells are Auto."""
+
+    def __init__(self) -> None:
+        self._params = None
+        try:
+            from openpilot.common.params import Params
+
+            self._params = Params()
+        except Exception:
+            pass
+
+    def read(self) -> tuple[int, ...]:
+        slots = []
+        for key in CLUSTER_VEHICLE_SLOT_PARAMS:
+            value = None
+            if self._params is not None:
+                try:
+                    value = self._params.get(key)
+                except Exception:
+                    value = None
+            slots.append(normalize_vehicle_slot(value))
+        return tuple(slots)
+
+
 class ClusterHudOutputGateParamReader:
     def __init__(self) -> None:
         self._params = None
@@ -906,6 +933,9 @@ def run_demo(
     display_layout_param_reader = ClusterDisplayLayoutParamReader()
     renderer.set_display_layout(display_layout_param_reader.read())
     print(f"{CLUSTER_DISPLAY_MODE_PARAM} layout initial: {renderer.display_layout}", flush=True)
+    vehicle_slots_param_reader = ClusterVehicleSlotsParamReader()
+    renderer.set_vehicle_slots(vehicle_slots_param_reader.read())
+    print(f"ClusterHudVehicleSlot1..4 initial: {renderer.vehicle_slots}", flush=True)
     print(f"ShowDateTime external HUD clock: {'on' if active_clock_visible else 'off'}", flush=True)
     print(f"{CLUSTER_SCREEN_MODE_PARAM} initial: {active_screen_mode}", flush=True)
     print(f"{CLUSTER_CAMERA_VIEW_MODE_PARAM} initial: {active_camera_view_mode}", flush=True)
@@ -1275,6 +1305,10 @@ def run_demo(
                         flush=True,
                     )
                     renderer.set_display_layout(next_display_layout)
+                next_vehicle_slots = vehicle_slots_param_reader.read()
+                if next_vehicle_slots != renderer.vehicle_slots:
+                    print(f"ClusterHudVehicleSlot1..4 updated: {renderer.vehicle_slots} -> {next_vehicle_slots}", flush=True)
+                    renderer.set_vehicle_slots(next_vehicle_slots)
                 next_display_layout_param_read = now + DISPLAY_LAYOUT_PARAM_POLL_SECONDS
             if now >= next_camera_view_param_read:
                 if camera_view_param_reader is not None:

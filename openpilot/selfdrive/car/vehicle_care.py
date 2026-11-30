@@ -1,4 +1,6 @@
-"""Receive-only Traverse maintenance readings for display and per-trip fuel reports.
+"""Receive-only Traverse and Malibu maintenance readings for display and per-trip fuel reports.
+
+The Malibu decoders and sources sit below the Traverse ones (MALIBU_SOURCES).
 
 All frames are ones the comma already receives on bus0. Grades come from the Traverse CAN
 reverse-engineering record (2026-11-05/06, TRAVERSE_CAN_MAP.md sections 6 and 19-21):
@@ -65,32 +67,72 @@ def decode_battery_soc(data: bytes) -> float | None:
   return data[1] * 100.0 / 255.0
 
 
+# Malibu (CHEVROLET_MALIBU_ASCM) readings, from the friend's 179 logged segments (2026-11-16..29,
+# MALIBU_CAN_MAP.md 5.5). The car has no battery current sensor (no 0x3F3/0x4EB/0x4EF on any bus).
+ENGINE_TEMP_KEY = "engine_temp"
+SYSTEM_VOLTAGE_KEY = "system_voltage"
+GENERATOR_KEY = "generator"
+
+
+def decode_engine_temps(data: bytes) -> tuple[float, float] | None:
+  """ECM 0x4C1: (coolant C, intake air C). byte2 = DBC EngineCoolantTemp, raw - 40 (a cold start read 35 C and
+  warmed to 96..109 C); byte3 = intake air, raw - 40 (near the outside air while driving, 36..41 C at a warm idle).
+  Raw 0 (-40 C) is taken as not ready."""
+  if len(data) != 8 or not 0 < data[2] <= 180 or not 0 < data[3] <= 180:
+    return None
+  return data[2] - 40.0, data[3] - 40.0
+
+
+def decode_system_voltage(data: bytes) -> float | None:
+  """BCM 0x12A byte3: system voltage, 0.125 V (11.9..14.5 V logged; GM regulated-voltage steps: ~12.0 V fuel
+  economy, 13.5..13.6 V headlamps, 14.0..14.5 V charge mode after a start). About 1.4 V above the comma 3X panda."""
+  if len(data) != 8:
+    return None
+  voltage = data[3] * 0.125
+  return voltage if 6.0 <= voltage <= 18.0 else None
+
+
+def decode_generator_load(data: bytes) -> float | None:
+  """ECM 0x3F9 byte7: generator load in % (likely the field duty). 17..100 in 42,220 frames, never above 100;
+  larger at low rpm (idle 57, 1,000-2,500 rpm 28-31), with a higher regulated voltage (idle 36 at 12.0 V, 63 at
+  13.5 V), headlamps (37 -> 63) and the A/C (19 -> 28); 100 right after a start, then 72..84 within a minute."""
+  if len(data) != 8 or data[7] > 100:
+    return None
+  return float(data[7])
+
+
 ENGINE_MAX_AGE_NS = 2_000_000_000  # 0x3F9 is 4 Hz; its last value stays valid this long
 
 # (address, bus) -> (key, decoder, max age ns). Ages allow a few missed frames at each rate.
-_SOURCES = {
+TRAVERSE_SOURCES = {
   (0x4D1, 0): (FUEL_LEVEL_KEY, decode_fuel_level, 3_000_000_000),  # 2 Hz
   (0x3F9, 0): (ENGINE_KEY, decode_engine, ENGINE_MAX_AGE_NS),      # 4 Hz
   (0x120, 0): (ODOMETER_KEY, decode_odometer, 3_000_000_000),      # 1 Hz
   (0x3F3, 0): (BATTERY_KEY, decode_battery, 2_000_000_000),        # 4 Hz
   (0x4EF, 0): (BATTERY_SOC_KEY, decode_battery_soc, 3_000_000_000),  # 1 Hz
 }
-_MAX_AGE_NS = {key: age for key, _, age in _SOURCES.values()}
-_LONGEST_AGE_NS = max(_MAX_AGE_NS.values())
+MALIBU_SOURCES = {
+  (0x4C1, 0): (ENGINE_TEMP_KEY, decode_engine_temps, 3_000_000_000),  # 2 Hz
+  (0x12A, 0): (SYSTEM_VOLTAGE_KEY, decode_system_voltage, 1_000_000_000),  # 10 Hz
+  (0x3F9, 0): (GENERATOR_KEY, decode_generator_load, ENGINE_MAX_AGE_NS),  # 4 Hz
+}
 
 
-class TraverseVehicleCare:
+class VehicleCare:
   """Latest fresh decoded value per source, from one pass over each CAN batch."""
 
-  def __init__(self):
+  def __init__(self, sources: dict):
+    self._sources = sources
+    self._max_age_ns = {key: age for key, _, age in sources.values()}
+    self._longest_age_ns = max(self._max_age_ns.values())
     self._latest: dict[str, tuple[int, object]] = {}
 
   def update(self, can_packets, now_ns: int) -> dict:
     for sample_ns, frames in can_packets:
-      if sample_ns > now_ns or now_ns - sample_ns > _LONGEST_AGE_NS:
+      if sample_ns > now_ns or now_ns - sample_ns > self._longest_age_ns:
         continue
       for address, data, bus in frames:
-        source = _SOURCES.get((address, bus))
+        source = self._sources.get((address, bus))
         if source is None:
           continue
         key, decode, _ = source
@@ -101,7 +143,17 @@ class TraverseVehicleCare:
         if value is not None:
           self._latest[key] = (sample_ns, value)
     return {key: value for key, (sample_ns, value) in self._latest.items()
-            if 0 <= now_ns - sample_ns <= _MAX_AGE_NS[key]}
+            if 0 <= now_ns - sample_ns <= self._max_age_ns[key]}
+
+
+class TraverseVehicleCare(VehicleCare):
+  def __init__(self):
+    super().__init__(TRAVERSE_SOURCES)
+
+
+class MalibuVehicleCare(VehicleCare):
+  def __init__(self):
+    super().__init__(MALIBU_SOURCES)
 
 
 def fill_vehicle_care(care, values: dict, can_ok: bool) -> None:
@@ -122,6 +174,15 @@ def fill_vehicle_care(care, values: dict, can_ok: bool) -> None:
   soc = values.get(BATTERY_SOC_KEY)
   care.batterySocValid = soc is not None
   care.batterySocPercent = soc if soc is not None else 0.0
+  temps = values.get(ENGINE_TEMP_KEY)
+  care.engineTempValid = temps is not None
+  care.coolantTempC, care.intakeAirTempC = temps if temps is not None else (0.0, 0.0)
+  voltage = values.get(SYSTEM_VOLTAGE_KEY)
+  care.systemVoltageValid = voltage is not None
+  care.systemVoltage = voltage if voltage is not None else 0.0
+  load = values.get(GENERATOR_KEY)
+  care.generatorLoadValid = load is not None
+  care.generatorLoadPercent = load if load is not None else 0.0
 
 
 def clear_vehicle_care(care) -> None:

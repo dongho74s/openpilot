@@ -99,6 +99,39 @@ CLUSTER_DISPLAY_MODE_MAX = 6
 CLUSTER_DISPLAY_MODE_DEFAULT = CLUSTER_DISPLAY_MODE_CURRENT
 # Display modes that have their own layout so far; the others fall back to CLUSTER_DISPLAY_MODE_CURRENT.
 CLUSTER_DISPLAY_LAYOUTS = frozenset({CLUSTER_DISPLAY_MODE_CURRENT, CLUSTER_DISPLAY_MODE_LAYOUT2})
+# ClusterHudVehicleSlot1..4: what each cell of layout 2's vehicle card shows (cluster_layout2.vehicle_card_cells).
+# The numbers are the carrot web options; all four at AUTO keep the card as the car reports it.
+CLUSTER_VEHICLE_SLOT_PARAMS = tuple(f"ClusterHudVehicleSlot{n}" for n in range(1, 5))
+VEHICLE_SLOT_AUTO = 0
+VEHICLE_SLOT_EMPTY = 1
+VEHICLE_SLOT_BATTERY = 2
+VEHICLE_SLOT_COOLANT = 3
+VEHICLE_SLOT_INTAKE = 4
+VEHICLE_SLOT_GENERATOR = 5
+VEHICLE_SLOT_FUEL = 6
+VEHICLE_SLOT_OIL_LIFE = 7
+VEHICLE_SLOT_OUTSIDE = 8
+VEHICLE_SLOT_RPM = 9
+VEHICLE_SLOT_TOP_SPEED = 10
+VEHICLE_SLOT_HARD_ACCEL = 11
+VEHICLE_SLOT_HARD_BRAKE = 12
+VEHICLE_SLOT_MAX = VEHICLE_SLOT_HARD_BRAKE
+VEHICLE_SLOTS_AUTO = (VEHICLE_SLOT_AUTO,) * len(CLUSTER_VEHICLE_SLOT_PARAMS)
+
+
+def normalize_vehicle_slot(value: object) -> int:
+    """One ClusterHudVehicleSlot value as an int 0-12; anything else (missing, unreadable, out of range) is AUTO."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "ignore")
+    if isinstance(value, bool):
+        return VEHICLE_SLOT_AUTO
+    try:
+        slot = int(value.strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        return VEHICLE_SLOT_AUTO
+    return slot if VEHICLE_SLOT_AUTO <= slot <= VEHICLE_SLOT_MAX else VEHICLE_SLOT_AUTO
+
+
 CLUSTER_RADAR_INFO_NONE = 0
 CLUSTER_RADAR_INFO_VEHICLE_SPEED = 1
 CLUSTER_RADAR_INFO_VEHICLE_SPEED_DISTANCE = 2

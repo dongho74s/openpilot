@@ -382,6 +382,8 @@ class HudVehicleInfo:
     battery_voltage: float | None = None
     coolant_temp_c: float | None = None
     engine_rpm: float | None = None
+    intake_temp_c: float | None = None
+    generator_load_percent: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

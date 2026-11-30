@@ -340,7 +340,7 @@ def test_native_no_acceleration_permission(safety, runtime):
   inputs(safety)
   packer = runtime.CANPacker(DBC[CAR.CHEVROLET_TRAVERSE][Bus.pt])
   for amount, active in [(-500, False), (-500, True), (0, False), (100, True)]:
-    addr, data, bus = gmcan.create_gas_regen_command(packer, 0, amount, 0, active, False)
+    addr, data, bus = gmcan.create_gas_regen_command(packer, 0, amount, 0, active, False, CAR.CHEVROLET_TRAVERSE)
     assert bool(safety.gm_test_frame(1, addr, bus, data, len(data))) == (amount == -500 and not active)
     assert not safety.get_controls_allowed()
 

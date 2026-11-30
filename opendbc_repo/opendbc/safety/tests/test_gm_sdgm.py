@@ -54,7 +54,13 @@ def brake(amount, bus=2, length=5):
 
 
 def gas(amount, active=True):
-  return gmcan.create_gas_regen_command(CANPacker(DBC[CAR.CHEVROLET_TRAVERSE][Bus.pt]), 0, amount, 0, active, False)
+  return gmcan.create_gas_regen_command(CANPacker(DBC[CAR.CHEVROLET_TRAVERSE][Bus.pt]), 0, amount, 0, active, False,
+                                       CAR.CHEVROLET_TRAVERSE)
+
+
+def test_gas_helper_uses_the_traverse_checksum():
+  # Stock Traverse frame (0000015d--68): -6 Nm at counter 0 puts 0 in byte3, where the 24-bit checksum carries.
+  assert gas(-6)[1].hex() == "0142c00000bd4000"
 
 
 @pytest.mark.parametrize('enabled', [False, True])

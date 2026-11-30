@@ -19,6 +19,7 @@ import {
   installDriveVisionLeafFacades,
 } from "../features/drive/contents/vision/index.js";
 import { installTraverseLiveLauncher } from "../features/drive/contents/traverse_live/content.js";
+import { installDriveFullscreen } from "../features/drive/core/fullscreen.js";
 
 const target = globalThis;
 const catalog = validateDriveContentCatalog(contentCatalogSource);
@@ -42,6 +43,7 @@ installDriveLayoutSpecFacade(layoutSpec, target);
 installDriveVisionLeafFacades(target);
 installCarrotNaviModuleGlobals(target);
 installTraverseLiveLauncher(target);
+installDriveFullscreen(target);
 
 let finalized = false;
 let workspaceRuntime = null;

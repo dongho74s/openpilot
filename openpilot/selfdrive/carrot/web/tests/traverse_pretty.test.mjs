@@ -28,22 +28,31 @@ test("the HUD's own scene is the viewport fit for its 880 x 480 panel", () => {
   assert.ok(near(M.sceneViewport(0, 0, 600, 252).focal, 520 * 252 / 480));
 });
 
-test("layout follows the viewport: the HUD when wide, three columns, then the road on top", () => {
-  assert.equal(M.prettyLayout(1920, 480).kind, "wide");
+test("each screen shape gets its own screen: HUD, phone on its side, head unit / tablet, squarish, upright phone", () => {
+  const kind = (w, h) => M.prettyLayout(w, h).kind;
+  assert.equal(kind(1920, 480), "wide");
+  assert.equal(kind(2340, 1080), "landscape");          // phone on its side, fullscreen
+  assert.equal(kind(1920, 1280), "side");               // 3:2 head unit / tablet
+  assert.equal(kind(1280, 720), "side");
+  assert.equal(kind(1024, 768), "side");
+  assert.equal(kind(800, 800), "tablet");
+  assert.equal(kind(375, 363), "tablet");               // the drive slot on a phone
+  assert.equal(kind(390, 844), "portrait");
   const wide = M.prettyLayout(1920, 480);
-  assert.deepEqual([wide.W, wide.H, wide.scene.x, wide.scene.w], [1920, 480, 520, 880]);
-  assert.equal(wide.card.tx, 0);
-  assert.equal(M.prettyLayout(1600, 900).kind, "columns");
-  assert.equal(M.prettyLayout(390, 700).kind, "portrait");
-  // every group stays inside the design canvas, and the road keeps a fair share of a landscape screen
-  for (const [w, h] of [[1920, 480], [2400, 600], [1280, 720], [900, 600], [800, 800], [390, 700], [360, 800], [700, 300]]) {
+  assert.deepEqual([wide.W, wide.H, wide.scene.x, wide.scene.w, wide.speed.variant, wide.card.variant], [1920, 480, 520, 880, "hud", "hud"]);
+  assert.equal(M.prettyLayout(390, 844).card.variant, "wide");
+  // every component stays inside the design canvas at a readable scale, and the road keeps a fair share
+  for (const [w, h] of [[1920, 480], [2400, 600], [2340, 1080], [1920, 1280], [1280, 720], [1024, 768], [900, 600], [800, 800],
+    [375, 363], [390, 844], [360, 800], [700, 300], [1080, 2340]]) {
     const L = M.prettyLayout(w, h);
-    for (const [g, box] of [[L.speed, M.SPEED_GROUP], [L.card, M.CARD_GROUP]]) {
-      const x0 = g.tx + box.x * g.k, x1 = g.tx + (box.x + box.w) * g.k, y0 = g.ty + box.y * g.k, y1 = g.ty + (box.y + box.h) * g.k;
-      assert.ok(x0 >= -1 && x1 <= L.W + 1 && y0 >= -1 && y1 <= L.H + 1, `${w}x${h} ${JSON.stringify(g)}`);
-      assert.ok(g.k > 0.3, `${w}x${h} too small: ${g.k}`);
+    for (const g of [L.speed, L.card]) {
+      const b = g.box;
+      const x0 = g.tx + b.x * g.k, x1 = g.tx + (b.x + b.w) * g.k, y0 = g.ty + b.y * g.k, y1 = g.ty + (b.y + b.h) * g.k;
+      assert.ok(x0 >= -1 && x1 <= L.W + 1 && y0 >= -1 && y1 <= L.H + 1, `${w}x${h} ${L.kind} ${JSON.stringify({ x0, x1, y0, y1 })}`);
+      assert.ok(g.k > 0.55, `${w}x${h} ${L.kind} too small: ${g.k}`);
     }
-    if (L.kind !== "portrait") assert.ok(L.scene.w >= 0.33 * L.W || L.scene.w >= 400, `${w}x${h} road ${L.scene.w}`);
+    const area = (L.scene.w * L.scene.h) / (L.W * L.H);
+    assert.ok(area >= 0.3, `${w}x${h} ${L.kind} road area ${area.toFixed(2)}`);
     assert.ok(near(L.W / L.H, w / h, 1e-9));
   }
 });

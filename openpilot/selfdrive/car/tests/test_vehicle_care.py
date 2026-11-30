@@ -3,8 +3,9 @@ from types import SimpleNamespace as NS
 import pytest
 
 from openpilot.selfdrive.car.vehicle_care import (
-  BATTERY_KEY, BATTERY_SOC_KEY, ENGINE_KEY, FUEL_LEVEL_KEY, ODOMETER_KEY, TraverseVehicleCare,
-  clear_vehicle_care, decode_battery, decode_battery_soc, decode_engine, decode_fuel_level, decode_odometer,
+  BATTERY_KEY, BATTERY_SOC_KEY, ENGINE_KEY, ENGINE_TEMP_KEY, FUEL_LEVEL_KEY, GENERATOR_KEY, ODOMETER_KEY,
+  SYSTEM_VOLTAGE_KEY, MalibuVehicleCare, TraverseVehicleCare, clear_vehicle_care, decode_battery, decode_battery_soc,
+  decode_engine, decode_engine_temps, decode_fuel_level, decode_generator_load, decode_odometer, decode_system_voltage,
   fill_vehicle_care, vehicle_care_snapshot,
 )
 
@@ -119,3 +120,70 @@ def test_carstate_schema_has_vehicle_care():
     assert restored.vehicleCare.fuelUsedCounter == 1234
     assert restored.vehicleCare.odometerKm == 61000.5
     assert vehicle_care_snapshot(restored)["batterySocPercent"] == 82
+
+
+# Real Malibu ASCM frames (bus0): 00000074--980e7ecddc--30 at about 10 s (warm, daytime driving) and
+# 0000007f--1dc6d45f62--0 at about 15 s (just after a start, charge mode).
+M_TEMPS = bytes.fromhex("10ca893363088000")       # coolant 137-40 = 97 C, intake 51-40 = 11 C
+M_VOLTAGE = bytes.fromhex("10f0705f000020a5")     # 95 x 0.125 = 11.875 V
+M_ENGINE = bytes.fromhex("00fd063d8726e81c")      # generator load 28 %
+M_START_TEMPS = bytes.fromhex("10cb834c59088000")  # 91 C, 36 C at idle
+M_START_VOLTAGE = bytes.fromhex("10e0706f000000a5")  # 13.875 V
+M_START_ENGINE = bytes.fromhex("00016b8e7b5be563")  # 99 %
+
+
+def test_malibu_decoders_read_real_frames():
+  assert decode_engine_temps(M_TEMPS) == (97.0, 11.0)
+  assert decode_engine_temps(M_START_TEMPS) == (91.0, 36.0)
+  assert decode_system_voltage(M_VOLTAGE) == pytest.approx(11.875)
+  assert decode_system_voltage(M_START_VOLTAGE) == pytest.approx(13.875)
+  assert decode_generator_load(M_ENGINE) == 28.0 and decode_generator_load(M_START_ENGINE) == 99.0
+
+
+@pytest.mark.parametrize("decoder,data", [
+  (decode_engine_temps, M_TEMPS[:7]), (decode_engine_temps, M_TEMPS[:2] + bytes([0, 0x33]) + M_TEMPS[4:]),
+  (decode_engine_temps, M_TEMPS[:3] + bytes([0]) + M_TEMPS[4:]),
+  (decode_system_voltage, M_VOLTAGE[:7]), (decode_system_voltage, M_VOLTAGE[:3] + bytes([0]) + M_VOLTAGE[4:]),
+  (decode_generator_load, M_ENGINE[:7]), (decode_generator_load, M_ENGINE[:7] + bytes([101])),
+])
+def test_malibu_decoders_reject_wrong_shapes_and_not_ready_values(decoder, data):
+  assert decoder(data) is None
+
+
+def test_malibu_and_traverse_each_read_only_their_own_sources():
+  now = 5_000_000_000
+  frames = [(0x4C1, M_TEMPS, 0), (0x12A, M_VOLTAGE, 0), (0x3F9, M_ENGINE, 0), (0x3F3, BATTERY, 0), (0x4D1, FUEL, 0),
+            (0x4C1, bytes(8), 2), (0x12A, bytes(8), 1)]
+  malibu = MalibuVehicleCare().update([(now, frames)], now)
+  assert malibu == {ENGINE_TEMP_KEY: (97.0, 11.0), SYSTEM_VOLTAGE_KEY: pytest.approx(11.875), GENERATOR_KEY: 28.0}
+  traverse = TraverseVehicleCare().update([(now, frames)], now)
+  assert set(traverse) == {ENGINE_KEY, BATTERY_KEY, FUEL_LEVEL_KEY}, "0x3F9 is the Traverse's fuel/oil record"
+  # 0x12A (10 Hz) expires after 1 s, 0x4C1 (2 Hz) after 3 s.
+  care = MalibuVehicleCare()
+  care.update([(now, frames)], now)
+  values = care.update([], now + 1_500_000_000)
+  assert SYSTEM_VOLTAGE_KEY not in values and ENGINE_TEMP_KEY in values and GENERATOR_KEY in values
+
+
+def test_fill_writes_malibu_values_and_leaves_the_traverse_ones_invalid():
+  care = builder()
+  fill_vehicle_care(care, {ENGINE_TEMP_KEY: (95.0, 21.0), SYSTEM_VOLTAGE_KEY: 13.625, GENERATOR_KEY: 63.0}, True)
+  assert care.engineTempValid and care.coolantTempC == 95.0 and care.intakeAirTempC == 21.0
+  assert care.systemVoltageValid and care.systemVoltage == 13.625
+  assert care.generatorLoadValid and care.generatorLoadPercent == 63.0
+  assert not any([care.fuelLevelValid, care.engineValid, care.odometerValid, care.batteryValid, care.batterySocValid])
+  fill_vehicle_care(care, all_values(), True)
+  assert not any([care.engineTempValid, care.systemVoltageValid, care.generatorLoadValid])
+  fill_vehicle_care(care, {SYSTEM_VOLTAGE_KEY: 12.0}, False)
+  assert not care.systemVoltageValid and care.systemVoltage == 0.0
+
+
+def test_carstate_schema_has_the_malibu_readings():
+  car = pytest.importorskip("openpilot.cereal").car
+  cs = car.CarState.new_message()
+  fill_vehicle_care(cs.vehicleCare, {ENGINE_TEMP_KEY: (95.0, 21.0), SYSTEM_VOLTAGE_KEY: 13.625, GENERATOR_KEY: 63.0}, True)
+  with car.CarState.from_bytes(cs.to_bytes()) as restored:
+    care = restored.vehicleCare
+    assert care.engineTempValid and care.coolantTempC == 95.0 and care.intakeAirTempC == 21.0
+    assert care.systemVoltageValid and care.systemVoltage == 13.625
+    assert care.generatorLoadValid and care.generatorLoadPercent == 63.0

@@ -3,6 +3,8 @@
 ECM 0x3FC byte4 is the filtered value the cluster shows (raw * 0.5 - 40 C): it can
 fall at any time but only rises while moving. byte7 mirrors byte4 on every observed
 frame, and the radar-bus 0x303 outside-air value matched it on 8576/8596 frames.
+The Malibu (CHEVROLET_MALIBU_ASCM) sends the same frame at 4 Hz on bus0; byte4 == byte7 on
+all its logged frames (MALIBU_CAN_MAP.md 5.5), so TraverseOutsideAirTemp serves both cars.
 """
 
 TRAVERSE_OAT_ADDRESS = 0x3FC
