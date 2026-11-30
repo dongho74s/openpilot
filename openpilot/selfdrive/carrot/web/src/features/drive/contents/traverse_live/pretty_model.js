@@ -797,11 +797,13 @@ export function findPositionMarker(rgba, w, h) {
 }
 
 /** The part of a vw x vh frame to draw into a rw x rh card: it covers the card, and the anchor (fractions of the
- * frame) is as close to the card's centre as the frame's edges allow. A wide card would show the frame's whole
- * width with the marker off to one side, so it zooms in (at most maxZoom) until the marker can sit in the middle
- * across. Upward there is little room (apps draw our car near the bottom), so the marker stays as high as it
- * gets without more zoom. Returns the source rectangle. */
-export function mapCrop(vw, vh, rw, rh, anchor = MAP_ANCHOR_DEFAULT, maxZoom = 1.6) {
+ * frame) is as close to the card's centre as the frame's edges allow. By default it never zooms past covering:
+ * the phone's map (960x540 from TMAP Bridge, its labels and signs drawn for a car screen) already reads large, and
+ * zooming in to centre our marker made it far too big (2026-11-30). With maxZoom > 1 a wide card zooms in until
+ * the marker can sit in the middle across. Upward there is little room (apps draw our car near the bottom), so
+ * the marker stays as high as it gets. Returns the source rectangle. */
+export const MAP_MAX_ZOOM = 1;
+export function mapCrop(vw, vh, rw, rh, anchor = MAP_ANCHOR_DEFAULT, maxZoom = MAP_MAX_ZOOM) {
   const k = Math.max(rw / vw, rh / vh), fw = Math.min(vw, rw / k), fh = Math.min(vh, rh / k);
   const room = 2 * Math.min(anchor.x, 1 - anchor.x) * vw;
   const z = clamp(room > 0 ? fw / room : maxZoom, 1, maxZoom), sw = fw / z, sh = fh / z;
