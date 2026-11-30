@@ -81,3 +81,20 @@ def test_art_diagnostics_rejects_invalid_base64():
 
   assert diagnostics["artStatus"].startswith("invalid-base64:")
   assert diagnostics["artBytes"] == 0
+
+
+def test_pollers_can_leave_the_picture_out(monkeypatch):
+  import asyncio
+  import json
+  from aiohttp.test_utils import make_mocked_request
+  from openpilot.selfdrive.carrot.server.features import phone_media
+  stored = media(artBase64="/9j/picture", artMime="image/jpeg", artHash="h1", isPlaying=True)
+  monkeypatch.setattr(phone_media, "_read_latest_phone_media", lambda: dict(stored))
+
+  def answer(path):
+    resp = asyncio.run(phone_media.get_phone_media(make_mocked_request("GET", path)))
+    return json.loads(resp.body)["media"]
+
+  light = answer("/phone/media?art=0")
+  assert "artBase64" not in light and light["artHash"] == "h1" and light["title"] == "테스트 곡"
+  assert answer("/phone/media")["artBase64"] == "/9j/picture"

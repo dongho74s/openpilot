@@ -5,6 +5,7 @@ import { LiveState, detections, laneTypes } from './state.js';
 import { LaneFilter } from './lanes.js';
 import { TraverseLiveLink } from './link.js';
 import * as M from './pretty_model.js';
+import { createMapFeed, createMusicFeed } from './pretty_feeds.js';
 
 export const PRETTY_STYLE_ID = 'carrot-traverse-pretty-style';
 export const PRETTY_ASSETS = '/assets/pretty/';
@@ -363,6 +364,7 @@ export class PrettyRenderer {
       else if (L.card.variant === 'wide') this.drawCardWide(view, data, pal);
       else this.drawCardCompact(view, data, pal);
     });
+    if (L.music && data.music) this.group(L.music, () => this.drawMusic(L.music.variant, data.music, pal));
     this.withUi(() => {
       this.drawChipAndStatus(data, pal);
       this.drawRoadInfo(view, data, pal);
@@ -698,6 +700,7 @@ export class PrettyRenderer {
       p.rounded(x0 - grow, y0 + 10 - grow * 0.4, w + grow * 2, h + grow * 0.8, 30 + grow, `rgba(20,30,45,${a / 255})`);
     }
     p.rounded(x0, y0, w, h, 30, pal.card, pal.cardLine);
+    if (data.map) { this.mapCard(view, data, pal, x0, y0, w, h, 30); return; }
     if (M.guidanceVisible(data.guidance)) this.naviCard(view, data, pal, x0, y0, w, h);
     else this.tripCard(data, pal, x0, y0, w, h);
   }
@@ -745,6 +748,7 @@ export class PrettyRenderer {
   drawCardCompact(view, data, pal) {
     const p = this.p, w = 380, h = 300, inner = w - 44;
     this.cardShell(pal, w, h, 26);
+    if (data.map) { this.mapCard(view, data, pal, 0, 0, w, h, 26); return; }
     const g = data.guidance;
     if (M.guidanceVisible(g)) {
       this.turnHeader(data, pal, 22, 22, 84, 48, 19, w - 22);
@@ -773,6 +777,7 @@ export class PrettyRenderer {
   drawCardWide(view, data, pal) {
     const p = this.p, w = 560, h = 228, inner = w - 44;
     this.cardShell(pal, w, h, 26);
+    if (data.map) { this.mapCard(view, data, pal, 0, 0, w, h, 26); return; }
     const g = data.guidance;
     if (M.guidanceVisible(g)) {
       if (g.source === 'navdy') p.text('나브디 경유', w - 22, 30, 13, pal.fg3, 'regular', 'right');
@@ -826,6 +831,65 @@ export class PrettyRenderer {
     p.text('이번 주행 기록', cx0, divY + 22, 15, pal.fg3, 'semibold');
     this.statRow(M.tripExtras(trip), cx0, divY + 50, inner, pal, 26);
   }
+  // --- the navigation map (Carrot Navi video) filling a card, the turn on top and the trip remainder below ---
+  mapCard(view, data, pal, x0, y0, w, h, r) {
+    const ctx = this.ctx, p = this.p, src = data.map;
+    const vw = src.videoWidth || src.width || 16, vh = src.videoHeight || src.height || 9;
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x0, y0, w, h, r); else ctx.rect(x0, y0, w, h);
+    ctx.clip();
+    // cover the card; the map keeps our car low in the picture, so the crop leans toward the bottom
+    const k = Math.max(w / vw, h / vh), dw = vw * k, dh = vh * k;
+    try { ctx.drawImage(src, x0 + (w - dw) / 2, y0 + (h - dh) * 0.62, dw, dh); } catch (_) { /* frame not ready */ }
+    const g = data.guidance;
+    if (M.guidanceVisible(g)) {
+      // the text sits on bands of the card colour (the map is light by day): solid behind the text, fading into the map
+      const box = Math.min(84, h * 0.24), headBottom = 16 + box + 10, fade = h * 0.14;
+      const top = ctx.createLinearGradient(0, y0, 0, y0 + headBottom + fade);
+      top.addColorStop(0, M.css(pal.bg0, 0.94)); top.addColorStop(headBottom / (headBottom + fade), M.css(pal.bg0, 0.86));
+      top.addColorStop(1, M.css(pal.bg0, 0));
+      ctx.fillStyle = top; ctx.fillRect(x0, y0, w, headBottom + fade);
+      this.turnHeader(data, pal, x0 + 18, y0 + 16, box, box * 0.56, Math.max(13, box * 0.22), x0 + w - 18);
+      const value = Math.max(16, Math.min(26, h * 0.075));
+      const statsTop = y0 + h - value - 34 - 12;
+      const bottom = ctx.createLinearGradient(0, statsTop - fade, 0, y0 + h);
+      bottom.addColorStop(0, M.css(pal.bg0, 0)); bottom.addColorStop(fade / (y0 + h - statsTop + fade), M.css(pal.bg0, 0.86));
+      bottom.addColorStop(1, M.css(pal.bg0, 0.94));
+      ctx.fillStyle = bottom; ctx.fillRect(x0, statsTop - fade, w, y0 + h - statsTop + fade);
+      this.statRow(this.naviStats(view, data), x0 + 18, y0 + h - value - 34, w - 36, pal, value, { labelSize: 12, unitSize: 12, gap: 13 });
+    }
+    ctx.restore();
+    p.rounded(x0, y0, w, h, r, null, pal.cardLine);
+  }
+
+  // --- what the phone is playing (TMAP Bridge -> /phone/media): compact 320 x 84, wide 560 x 72 ---
+  drawMusic(variant, m, pal) {
+    const p = this.p, ctx = this.ctx;
+    const wide = variant === 'wide';
+    const w = wide ? 560 : 320, h = wide ? 72 : 84, pad = wide ? 10 : 12, art = h - pad * 2;
+    ctx.save();
+    if (!m.playing) ctx.globalAlpha = 0.6;
+    p.rounded(0, 0, w, h, 18, pal.card, pal.cardLine);
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(pad, pad, art, art, 10); else ctx.rect(pad, pad, art, art);
+    ctx.clip();
+    if (m.art) {
+      const iw = m.art.naturalWidth || art, ih = m.art.naturalHeight || art, k = Math.max(art / iw, art / ih);
+      ctx.drawImage(m.art, pad + (art - iw * k) / 2, pad + (art - ih * k) / 2, iw * k, ih * k);
+    } else {
+      ctx.fillStyle = M.css(pal.line, 2.5); ctx.fillRect(pad, pad, art, art);
+      p.text('♪', pad + art / 2, pad + art / 2, art * 0.46, pal.fg3, 'semibold', 'center');
+    }
+    ctx.restore();
+    const tx = pad + art + 12, maxW = w - tx - 14;
+    p.text(p.ellipsize(m.title, 17, 'semibold', maxW), tx, h * (wide ? 0.34 : 0.34), 17, pal.fg, 'semibold');
+    if (m.artist) p.text(p.ellipsize(m.artist, 14, 'regular', maxW), tx, h * (wide ? 0.63 : 0.6), 14, pal.fg2, 'regular');
+    if (m.progress !== null && m.progress !== undefined) this.bar(tx, h - pad - 3, maxW, 3, m.progress, pal.line, pal.accent);
+    ctx.restore();
+  }
+
   turnArrow(kind, cx, cy, scale, color) {
     const ctx = this.ctx;
     const T = ([x, y]) => [cx + ((kind === 'left' ? 100 - x : x) - 50) * scale, cy + (y - 50) * scale];
@@ -909,6 +973,8 @@ export function createPrettyView(options = {}) {
   root.append(view);
 
   const st = new LiveState(), LF = new LaneFilter(), smoother = new M.PrettySmoother();
+  const musicFeed = options.musicFeed || createMusicFeed(target);
+  const mapFeed = options.mapFeed || createMapFeed(target, { host: view });
   const renderer = new PrettyRenderer(canvas, { insetTopRight: options.insetTopRight });
   let theme = (() => { try { return storage(target)?.getItem(THEME_KEY) || 'auto'; } catch (_) { return 'auto'; } })();
   const savedTrip = readJson(target, TRIP_KEY);
@@ -991,6 +1057,7 @@ export function createPrettyView(options = {}) {
       gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
       longActive: live && input.longActive, latActive: live && input.latActive,
       guidance: input.guidance, trip: trip.snapshot(), clock: M.clock12(new Date()), nowMs: Date.now(),
+      music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
     };
     const dark = isDark();
@@ -1040,6 +1107,7 @@ export function createPrettyView(options = {}) {
     running = true;
     startedAt = performance.now(); everOpen = false;
     link.start();
+    musicFeed.start(); mapFeed.start();
     resize();
     renderStatus();
     rafId = target.requestAnimationFrame(loop);
@@ -1049,6 +1117,7 @@ export function createPrettyView(options = {}) {
     if (!running) return false;
     running = false;
     link.stop();
+    musicFeed.stop(); mapFeed.stop();
     if (rafId) target.cancelAnimationFrame(rafId);
     rafId = 0;
     writeJson(target, TRIP_KEY, { savedAt: Date.now(), trip: trip.s });

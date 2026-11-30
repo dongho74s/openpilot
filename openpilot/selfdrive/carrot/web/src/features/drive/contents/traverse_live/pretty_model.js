@@ -564,6 +564,8 @@ export const COMPONENT_BOX = Object.freeze({
   speed: Object.freeze({ hud: { x: 90, y: 96, w: 420, h: 362 }, compact: { x: 0, y: 0, w: 320, h: 300 } }),
   card: Object.freeze({ hud: { x: 1412, y: 64, w: 488, h: 392 }, compact: { x: 0, y: 0, w: 380, h: 300 },
     wide: { x: 0, y: 0, w: 560, h: 228 } }),
+  // what the phone is playing: album art, title, artist, progress
+  music: Object.freeze({ compact: { x: 0, y: 0, w: 320, h: 84 }, wide: { x: 0, y: 0, w: 560, h: 72 } }),
 });
 // kept for callers of the first version
 export const SPEED_GROUP = COMPONENT_BOX.speed.hud;
@@ -593,6 +595,7 @@ export function prettyLayout(w, h) {
       kind: 'wide', W, H, scale: h / H, ui: 1,
       speed: { variant: 'hud', box: COMPONENT_BOX.speed.hud, tx: ox, ty: 0, k: 1 },
       card: { variant: 'hud', box: COMPONENT_BOX.card.hud, tx: ox + inner - 1920, ty: 0, k: 1 },
+      music: fitBox('music', 'compact', { x: ox + 100, y: 12, w: 400, h: 68 }, { kMax: 0.8, alignX: 0 }),
       scene: sceneViewport(ox + 520, 0, inner - 1040, 480),
       chip: { x: ox + inner / 2, y: 26, anchor: 'center' }, status: { x: ox + inner - 44, y: 44 }, info: { x: ox + inner / 2, y: 434 },
       alert: { cx: ox + inner / 2, top: null },
@@ -606,8 +609,9 @@ export function prettyLayout(w, h) {
     const scene = sceneViewport(12 + left, 0, W - 24 - left - right, H);
     return {
       kind: 'landscape', W, H, scale: h / H, ui: 0.8,
-      speed: fitBox('speed', 'compact', { x: 12, y: 96, w: left, h: 300 }, { kMax: 0.8 }),
+      speed: fitBox('speed', 'compact', { x: 12, y: 64, w: left, h: 290 }, { kMax: 0.8 }),
       card: fitBox('card', 'compact', { x: W - 12 - right, y: 96, w: right, h: 300 }, { kMax: 0.8 }),
+      music: fitBox('music', 'compact', { x: 12, y: H - 110, w: left, h: 96 }, { kMax: 0.8, alignY: 1 }),
       scene, chip: { x: scene.cx, y: 16, anchor: 'center' }, status: { x: W - 22, y: 34 }, info: { x: scene.cx, y: H - 42 },
       alert: { cx: scene.cx, top: null },
     };
@@ -615,27 +619,29 @@ export function prettyLayout(w, h) {
   if (aspect >= LAYOUT_BANDS.tablet) {
     // squarish: speed on the left and navigation on the right in one row on top, the road below
     const W = 800, H = 800 / aspect;
-    const rowTop = 62, rowH = Math.min(230, 0.32 * H);
+    const rowTop = 62, rowH = Math.min(230, 0.32 * H), strip = 80;
     const sceneTop = rowTop + rowH + 4;
-    const scene = sceneViewport(0, sceneTop, W, H - sceneTop);
+    const scene = sceneViewport(0, sceneTop, W, H - sceneTop - strip);
     return {
       kind: 'tablet', W, H, scale: w / W, ui: 0.85,
       speed: fitBox('speed', 'compact', { x: 24, y: rowTop, w: 360, h: rowH }, { kMax: 0.75 }),
       card: fitBox('card', 'compact', { x: 416, y: rowTop, w: 360, h: rowH }, { kMax: 0.75 }),
-      scene, chip: { x: 18, y: 14, anchor: 'left' }, status: { x: W - 20, y: 32 }, info: { x: W / 2, y: H - 46 },
+      music: fitBox('music', 'wide', { x: 20, y: H - strip + 2, w: W - 40, h: strip - 10 }, { kMax: 1 }),
+      scene, chip: { x: 18, y: 14, anchor: 'left' }, status: { x: W - 20, y: 32 }, info: { x: W / 2, y: H - strip - 44 },
       alert: { cx: W / 2, top: sceneTop + 8 },
     };
   }
   // a phone held upright: the same row (speed left, navigation right) on top, a tall road below with a steeper view
   const W = 600, H = 600 / aspect;
-  const rowTop = 58, rowH = Math.min(210, 0.26 * H);
+  const rowTop = 58, rowH = Math.min(210, 0.26 * H), strip = 84;
   const sceneTop = rowTop + rowH + 4;
-  const scene = sceneViewport(0, sceneTop, W, H - sceneTop, 13);
+  const scene = sceneViewport(0, sceneTop, W, H - sceneTop - strip, 13);
   return {
     kind: 'portrait', W, H, scale: w / W, ui: 0.85,
     speed: fitBox('speed', 'compact', { x: 12, y: rowTop, w: 280, h: rowH }, { kMax: 0.75 }),
     card: fitBox('card', 'compact', { x: 304, y: rowTop, w: 284, h: rowH }, { kMax: 0.75 }),
-    scene, chip: { x: 16, y: 12, anchor: 'left' }, status: { x: W - 16, y: 30 }, info: { x: W / 2, y: H - 46 },
+    music: fitBox('music', 'wide', { x: 20, y: H - strip + 4, w: W - 40, h: strip - 12 }, { kMax: 1 }),
+    scene, chip: { x: 16, y: 12, anchor: 'left' }, status: { x: W - 16, y: 30 }, info: { x: W / 2, y: H - strip - 44 },
     alert: { cx: W / 2, top: sceneTop + 8 },
   };
 }

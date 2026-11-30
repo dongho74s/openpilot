@@ -42,7 +42,8 @@ test("speed stays on the left and navigation on the right, small panels, for eve
     const L = M.prettyLayout(w, h);
     const rect = (g) => ({ x0: g.tx + g.box.x * g.k, x1: g.tx + (g.box.x + g.box.w) * g.k, y0: g.ty + g.box.y * g.k, y1: g.ty + (g.box.y + g.box.h) * g.k });
     const sp = rect(L.speed), cd = rect(L.card);
-    for (const r of [sp, cd]) assert.ok(r.x0 >= -1 && r.x1 <= L.W + 1 && r.y0 >= -1 && r.y1 <= L.H + 1, `${w}x${h} ${L.kind} ${JSON.stringify(r)}`);
+    assert.ok(L.music, `${w}x${h} has a place for music`);
+    for (const r of [sp, cd, rect(L.music)]) assert.ok(r.x0 >= -1 && r.x1 <= L.W + 1 && r.y0 >= -1 && r.y1 <= L.H + 1, `${w}x${h} ${L.kind} ${JSON.stringify(r)}`);
     assert.ok(sp.x1 <= cd.x0 + 1, `${w}x${h}: speed left of the card`);
     if (L.kind !== "wide") {
       assert.ok(L.speed.k >= 0.4 && L.speed.k <= 0.8 && L.card.k >= 0.4 && L.card.k <= 0.8, `${w}x${h} ${L.kind} k ${L.speed.k} ${L.card.k}`);
@@ -193,4 +194,35 @@ test("without a radar lead the model's own lead is drawn, with hysteresis and a 
   assert.equal(pickLead(st, 3.0, memo), null);
   model(0.3);                                   // below the 0.35 needed to switch on again
   assert.equal(pickLead(st, 3.1, memo), null);
+});
+
+test("music comes from the phone's media answer, judged by the comma's clock, the picture fetched once per track", async () => {
+  const { musicView, createMusicFeed } = await import("../src/features/drive/contents/traverse_live/pretty_feeds.js");
+  const now = 1_700_000_000_000;
+  const media = { title: "밤양갱", artist: "비비", isPlaying: true, durationMs: 146000, positionMs: 30000, receivedAtMs: now - 4000, artHash: "a1" };
+  const v = musicView(media, now);
+  assert.deepEqual([v.title, v.artist, v.playing, v.age], ["밤양갱", "비비", true, 4000]);
+  assert.equal(musicView({ ...media, receivedAtMs: now - 40000 }, now), null, "the bridge stopped sending");
+  assert.ok(musicView({ ...media, isPlaying: false, receivedAtMs: now - 40000 }, now), "paused stays a while");
+  assert.equal(musicView({ ...media, title: " " }, now), null);
+
+  const calls = [];
+  const target = {
+    performance: { now: () => 0 }, setTimeout: () => 1, clearTimeout: () => {},
+    document: { defaultView: { Image: class { decode() { return Promise.resolve(); } } } },
+    fetch: async (url) => {
+      calls.push(url);
+      const body = url.includes("art=0") ? { media } : { media: { ...media, artBase64: "AAAA", artMime: "image/jpeg" } };
+      return { ok: true, headers: { get: () => new Date(now).toUTCString() }, json: async () => body };
+    },
+  };
+  const feed = createMusicFeed(target);
+  feed.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(calls, ["/phone/media?art=0", "/phone/media"]);
+  const cur = feed.current();
+  assert.equal(cur.title, "밤양갱");
+  assert.ok(cur.progress > 0.2 && cur.progress < 0.25);
+  assert.ok(cur.art, "album art decoded");
+  feed.stop();
 });
