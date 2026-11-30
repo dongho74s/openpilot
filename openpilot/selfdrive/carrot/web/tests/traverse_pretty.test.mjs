@@ -28,32 +28,30 @@ test("the HUD's own scene is the viewport fit for its 880 x 480 panel", () => {
   assert.ok(near(M.sceneViewport(0, 0, 600, 252).focal, 520 * 252 / 480));
 });
 
-test("speed stays on the left and navigation on the right, small panels, for every screen shape", () => {
+test("one reading order on every shape: this car on the left (or top left), the road, the way on the right", () => {
   const kind = (w, h) => M.prettyLayout(w, h).kind;
-  assert.equal(kind(1920, 480), "wide");
-  assert.equal(kind(2340, 1080), "landscape");          // a phone on its side
-  for (const [w, h] of [[1920, 1280], [1280, 720], [1024, 768]]) assert.equal(kind(w, h), "headunit", `${w}x${h}`);
-  assert.equal(M.prettyLayout(1920, 1280).card.variant, "tall");
+  assert.equal(kind(1920, 480), "wide");                 // the external HUD keeps its own design
+  for (const [w, h] of [[2340, 1080], [1920, 1280], [1280, 720]]) assert.equal(kind(w, h), "row", `${w}x${h}`);
+  assert.equal(kind(1024, 768), "tablet");              // 4:3 has too little width for three columns
   assert.equal(kind(800, 800), "tablet");
   assert.equal(kind(375, 363), "tablet");               // the drive slot on a phone
   assert.equal(kind(390, 844), "portrait");
   const wide = M.prettyLayout(1920, 480);
   assert.deepEqual([wide.W, wide.H, wide.scene.x, wide.scene.w, wide.speed.variant, wide.card.variant], [1920, 480, 520, 880, "hud", "hud"]);
-  for (const [w, h] of [[1920, 480], [2400, 600], [2340, 1080], [1920, 1280], [1280, 720], [1024, 768], [900, 600], [800, 800],
+  const inside = (L, r) => r.x >= -1 && r.y >= -1 && r.x + r.w <= L.W + 1 && r.y + (r.h || 0) <= L.H + 1;
+  for (const [w, h] of [[2340, 1080], [1920, 1280], [1280, 720], [1024, 768], [900, 600], [800, 800],
     [375, 363], [390, 844], [360, 800], [700, 300], [1080, 2340]]) {
-    const L = M.prettyLayout(w, h);
-    const rect = (g) => ({ x0: g.tx + g.box.x * g.k, x1: g.tx + (g.box.x + g.box.w) * g.k, y0: g.ty + g.box.y * g.k, y1: g.ty + (g.box.y + g.box.h) * g.k });
-    const sp = rect(L.speed), cd = rect(L.card);
-    assert.ok(L.music, `${w}x${h} has a place for music`);
-    for (const r of [sp, cd, rect(L.music)]) assert.ok(r.x0 >= -1 && r.x1 <= L.W + 1 && r.y0 >= -1 && r.y1 <= L.H + 1, `${w}x${h} ${L.kind} ${JSON.stringify(r)}`);
-    assert.ok(sp.x1 <= cd.x0 + 1, `${w}x${h}: speed left of the card`);
-    if (L.kind !== "wide") {
-      assert.ok(L.speed.k >= 0.4 && L.speed.k <= 0.8 && L.card.k >= 0.4 && L.card.k <= 0.8, `${w}x${h} ${L.kind} k ${L.speed.k} ${L.card.k}`);
-      assert.ok(L.ui < 1);
+    for (const map of [false, true]) {
+      const L = M.prettyLayout(w, h, { map });
+      assert.ok(inside(L, L.a) && inside(L, L.c) && inside(L, L.music), `${w}x${h} ${L.kind} zones inside`);
+      assert.ok(L.a.x + L.a.w <= L.c.x, `${w}x${h}: this car left of the way`);
+      if (L.kind === "row") assert.ok(L.a.x + L.a.w <= L.scene.x && L.scene.x + L.scene.w <= L.c.x, `${w}x${h}: road between`);
+      else assert.ok(L.scene.y >= L.a.y + L.a.h - 10, `${w}x${h}: road below`);
+      if (L.kind === "portrait") assert.equal(Boolean(L.mapRect), map);
+      const area = (L.scene.w * L.scene.h) / (L.W * L.H);
+      assert.ok(area >= 0.3, `${w}x${h} ${L.kind} road area ${area.toFixed(2)}`);
+      assert.ok(near(L.W / L.H, w / h, 1e-9));
     }
-    const area = (L.scene.w * L.scene.h) / (L.W * L.H);
-    assert.ok(area >= 0.35, `${w}x${h} ${L.kind} road area ${area.toFixed(2)}`);
-    assert.ok(near(L.W / L.H, w / h, 1e-9));
   }
 });
 

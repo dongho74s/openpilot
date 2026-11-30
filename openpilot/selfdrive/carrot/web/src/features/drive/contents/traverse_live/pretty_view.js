@@ -336,6 +336,7 @@ export class PrettyRenderer {
     const pw = Math.max(1, Math.round(w * dpr)), ph = Math.max(1, Math.round(h * dpr));
     if (this.canvas.width !== pw || this.canvas.height !== ph) { this.canvas.width = pw; this.canvas.height = ph; }
     if (this.layer.width !== pw || this.layer.height !== ph) { this.layer.width = pw; this.layer.height = ph; }
+    this.layoutMap = false;
     this.layout = M.prettyLayout(this.cssW, this.cssH);
     this.p.measures.clear(); this.lp.measures.clear();
   }
@@ -347,6 +348,10 @@ export class PrettyRenderer {
   }
 
   draw(view, data, pal) {
+    if (this.layoutMap !== Boolean(data.map)) {   // an upright phone gives a showing map its own band
+      this.layoutMap = Boolean(data.map);
+      this.layout = M.prettyLayout(this.cssW, this.cssH, { map: this.layoutMap });
+    }
     const ctx = this.ctx, L = this.layout;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
@@ -358,15 +363,10 @@ export class PrettyRenderer {
     this.drawScene(view, pal);
     this.drawCars(view, pal);
     this.drawLeadLabel(view, pal);
-    this.group(L.speed, () => (L.speed.variant === 'hud' ? this.drawSpeed(view, data, pal) : this.drawSpeedCompact(view, data, pal)));
-    this.group(L.card, () => {
-      if (L.card.variant === 'hud') this.drawCard(view, data, pal);
-      else if (L.card.variant === 'wide') this.drawCardWide(view, data, pal);
-      else if (L.card.variant === 'tall') this.drawCardTall(view, data, pal);
-      else this.drawCardCompact(view, data, pal);
-    });
+    if (L.kind !== 'wide') { this.drawDashboard(view, data, pal); return; }
+    this.group(L.speed, () => this.drawSpeed(view, data, pal));
+    this.group(L.card, () => this.drawCard(view, data, pal));
     if (L.music && data.music) this.group(L.music, () => this.drawMusic(L.music.variant, data.music, pal));
-    if (L.lead) this.group(L.lead, () => this.drawLeadCard(view, pal));
     this.withUi(() => {
       this.drawChipAndStatus(data, pal);
       this.drawRoadInfo(view, data, pal);
@@ -594,21 +594,6 @@ export class PrettyRenderer {
     p.rect(mid - 1, y - 4, 2, 12, pal.fg3);
   }
 
-  // --- compact speed panel (320 x 300): tablets, phones on their side and upright ---
-  drawSpeedCompact(view, data, pal) {
-    const p = this.p;
-    p.text(String(M.displaySpeed(data.speedKph)), 226, 88, 150, pal.fg, 'extralight', 'right', -4);
-    p.text('km/h', 220, 178, 20, pal.fg2, 'medium', 'right', 1);
-    if (data.limitKph) this.limitSign(278, 62, 32, 7, String(data.limitKph), 25, pal.red);
-    const gear = M.gearLetter(data.gear);
-    let x = 14;
-    for (const letter of ['P', 'R', 'N', gear && !'PRN'.includes(gear) ? gear : 'D']) {
-      x += p.text(letter, x, 232, 22, letter === gear ? pal.fg : pal.fg3, 'semibold') + 13;
-    }
-    this.setSpeedPill(data, pal, 312, 212, 0.9, 'right');
-    this.accelBar(view, pal, 14, 280, 292);
-  }
-
   // --- top: status chip, temperature and clock ---
   chipSize(data) {
     const p = this.p;
@@ -684,9 +669,7 @@ export class PrettyRenderer {
     const p = this.p, L = this.layout, g = data.guidance, lead = view.lead;
     const runs = [];
     if (M.guidanceVisible(g) && g.mainText) runs.push([`${g.mainText} 방면`, 17, pal.fg, 'semibold']);
-    if (L.lead) {
-      if (!runs.length) return;   // the lead has its own card on this layout
-    } else if (lead && lead.opacity >= 0.5) {
+    if (lead && lead.opacity >= 0.5) {
       runs.push([`앞차 ${lead.forward.toFixed(1)} m`, 17, runs.length ? pal.fg2 : pal.fg, runs.length ? 'medium' : 'semibold']);
       if (Number.isFinite(lead.speedKph)) runs.push([`${M.displaySpeed(lead.speedKph)} km/h`, 17, pal.fg2, 'medium']);
       runs.push([lead.radar ? '레이더' : '카메라', 17, pal.fg2, 'medium']);
@@ -746,157 +729,6 @@ export class PrettyRenderer {
     p.text(unit, tx + vw + 4, y + box * 0.3 + valueSize * 0.18, valueSize * 0.45, pal.fg2, 'medium');
     const road = p.ellipsize([g.mainText, M.turnLabel(g.turnInfo)].filter(Boolean).join(' · '), roadSize, 'medium', maxRight - tx);
     p.text(road, tx, y + box * 0.84, roadSize, pal.fg2, 'medium');
-  }
-
-  // --- compact card (380 x 300) ---
-  drawCardCompact(view, data, pal) {
-    const p = this.p, w = 380, h = 300, inner = w - 44;
-    this.cardShell(pal, w, h, 26);
-    if (data.map) { this.mapCard(view, data, pal, 0, 0, w, h, 26); return; }
-    const g = data.guidance;
-    if (M.guidanceVisible(g)) {
-      this.turnHeader(data, pal, 22, 22, 84, 48, 19, w - 22);
-      this.bar(22, 126, inner, 5, view.turnProgress, pal.line, pal.accent);
-      this.statRow(this.naviStats(view, data), 22, 150, inner, pal, 27, { labelSize: 13, unitSize: 13, gap: 15 });
-      p.rect(22, 230, inner, 1, pal.cardLine);
-      if (data.limitKph) {
-        this.limitSign(37, 262, 15, 3.5, String(data.limitKph), 12, pal.red);
-        p.text('현재 제한속도', 60, 262, 15, pal.fg2, 'regular');
-      }
-      if (g.source === 'navdy') p.text('나브디 경유 안내', w - 22, 262, 14, pal.fg2, 'regular', 'right');
-      return;
-    }
-    const trip = data.trip, ratio = M.tripAutoRatio(trip);
-    p.text('이번 주행', 22, 32, 16, pal.fg2, 'semibold', 'left', 0.5);
-    this.statRow(M.tripHeadline(trip), 22, 60, inner, pal, 30, { labelSize: 13, unitSize: 13, gap: 15 });
-    p.text('자동 주행', 22, 150, 13, pal.fg2, 'regular');
-    p.text(ratio === null ? '--' : `${M.roundHalfUp(ratio)}%`, w - 22, 150, 15, pal.fg, 'semibold', 'right');
-    this.bar(22, 164, inner, 5, ratio === null ? null : ratio / 100, pal.line, pal.accent);
-    p.rect(22, 190, inner, 1, pal.cardLine);
-    p.text('이번 주행 기록', 22, 210, 13, pal.fg3, 'semibold');
-    this.statRow(M.tripExtras(trip), 22, 232, inner, pal, 22, { labelSize: 13, unitSize: 12, gap: 14 });
-  }
-
-  // --- wide card (560 x 228): the bottom of an upright phone ---
-  drawCardWide(view, data, pal) {
-    const p = this.p, w = 560, h = 228, inner = w - 44;
-    this.cardShell(pal, w, h, 26);
-    if (data.map) { this.mapCard(view, data, pal, 0, 0, w, h, 26); return; }
-    const g = data.guidance;
-    if (M.guidanceVisible(g)) {
-      if (g.source === 'navdy') p.text('나브디 경유', w - 22, 30, 13, pal.fg3, 'regular', 'right');
-      this.turnHeader(data, pal, 22, 22, 88, 52, 20, w - 22);
-      this.bar(22, 128, inner, 5, view.turnProgress, pal.line, pal.accent);
-      this.statRow(this.naviStats(view, data), 22, 152, inner, pal, 28, { labelSize: 13, unitSize: 13, gap: 15 });
-      return;
-    }
-    const trip = data.trip, ratio = M.tripAutoRatio(trip);
-    p.text('이번 주행', 22, 30, 16, pal.fg2, 'semibold', 'left', 0.5);
-    p.runs([['자동 주행', 14, pal.fg2, 'regular'], [ratio === null ? '--' : `${M.roundHalfUp(ratio)}%`, 15, pal.fg, 'semibold']],
-      w - 22, 30, 'right', 8);
-    this.statRow(M.tripHeadline(trip), 22, 56, inner, pal, 30, { labelSize: 13, unitSize: 13, gap: 15 });
-    this.bar(22, 126, inner, 5, ratio === null ? null : ratio / 100, pal.line, pal.accent);
-    this.statRow(M.tripExtras(trip), 22, 152, inner, pal, 22, { labelSize: 13, unitSize: 12, gap: 14 });
-  }
-  naviCard(view, data, pal, x0, y0, w, h) {
-    const p = this.p, g = data.guidance, cx0 = x0 + 30, cy0 = y0 + 28, inner = w - 60;
-    p.rounded(cx0, cy0, 98, 98, 24, pal.fg);
-    this.turnArrow(M.turnIcon(g.turnInfo), cx0 + 49, cy0 + 49, 0.62, pal.bg0);
-    const [value, unit] = M.formatTurnDistance(g.turnDistance);
-    const tx = cx0 + 120;
-    const vw = p.text(value, tx, cy0 + 30, 58, pal.fg, 'semibold', 'left', -1);
-    p.text(unit, tx + vw + 4, cy0 + 40, 26, pal.fg2, 'medium');
-    const road = p.ellipsize([g.mainText, M.turnLabel(g.turnInfo)].filter(Boolean).join(' · '), 24, 'medium', x0 + w - 30 - tx);
-    p.text(road, tx, cy0 + 84, 24, pal.fg2, 'medium');
-    this.bar(cx0, y0 + 148, inner, 6, view.turnProgress, pal.line, pal.accent);
-    const [minutes, minUnit] = M.remainingMinutes(g.goalTime);
-    const arrival = g.goalTime > 0 ? M.clock12(new Date(data.nowMs + g.goalTime * 1000)) : '--';
-    this.statRow([['도착', arrival, ''], ['남은 거리', g.goalDistance > 0 ? (g.goalDistance / 1000).toFixed(1) : '--', 'km'],
-      ['남은 시간', g.goalTime > 0 ? minutes : '--', g.goalTime > 0 ? minUnit : '']], cx0, y0 + 182, inner, pal, 32);
-    const footTop = y0 + h - 78;
-    p.rect(cx0, footTop, inner, 1, pal.cardLine);
-    const fy = footTop + 35;
-    if (data.limitKph) {
-      this.limitSign(cx0 + 17, fy, 17, 4, String(data.limitKph), 13, pal.red);
-      p.text('현재 제한속도', cx0 + 44, fy, 19, pal.fg2, 'regular');
-    }
-    if (g.source === 'navdy') p.text('나브디 경유 안내', x0 + w - 30, fy, 17, pal.fg2, 'regular', 'right');
-  }
-  tripCard(data, pal, x0, y0, w, h) {
-    const p = this.p, cx0 = x0 + 30, cy0 = y0 + 28, inner = w - 60, trip = data.trip;
-    p.text('이번 주행', cx0, cy0 + 11, 18, pal.fg2, 'semibold', 'left', 0.5);
-    this.statRow(M.tripHeadline(trip), cx0, cy0 + 46, inner, pal, 34);
-    const ratio = M.tripAutoRatio(trip), ry = cy0 + 128;
-    p.text('자동 주행', cx0, ry, 15, pal.fg2, 'regular');
-    p.text(ratio === null ? '--' : `${M.roundHalfUp(ratio)}%`, x0 + w - 30, ry, 17, pal.fg, 'semibold', 'right');
-    this.bar(cx0, ry + 16, inner, 6, ratio === null ? null : ratio / 100, pal.line, pal.accent);
-    const divY = ry + 44;
-    p.rect(cx0, divY, inner, 1, pal.cardLine);
-    p.text('이번 주행 기록', cx0, divY + 22, 15, pal.fg3, 'semibold');
-    this.statRow(M.tripExtras(trip), cx0, divY + 50, inner, pal, 26);
-  }
-  // --- tall card (380 x 640): head units; the map with the turn and remainder, or the turn above this drive ---
-  drawCardTall(view, data, pal) {
-    const p = this.p, w = 380, h = 640, inner = w - 44;
-    this.cardShell(pal, w, h, 28);
-    if (data.map) {
-      this.mapCard(view, data, pal, 0, 0, w, h, 28);
-      return;
-    }
-    const g = data.guidance;
-    let y = 24;
-    if (M.guidanceVisible(g)) {
-      this.turnHeader(data, pal, 22, y, 92, 54, 20, w - 22);
-      y += 92 + 26;
-      this.bar(22, y, inner, 6, view.turnProgress, pal.line, pal.accent);
-      this.statRow(this.naviStats(view, data), 22, y + 28, inner, pal, 30, { labelSize: 14, unitSize: 14, gap: 16 });
-      y += 28 + 80;
-      if (data.limitKph) {
-        this.limitSign(39, y + 6, 17, 4, String(data.limitKph), 13, pal.red);
-        p.text('현재 제한속도', 64, y + 6, 17, pal.fg2, 'regular');
-        if (g.source === 'navdy') p.text('나브디 경유', w - 22, y + 6, 15, pal.fg3, 'regular', 'right');
-        y += 34;
-      }
-      p.rect(22, y, inner, 1, pal.cardLine);
-      y += 24;
-    }
-    // this drive as a list, one reading per row, spread over the room that is left
-    const trip = data.trip, ratio = M.tripAutoRatio(trip);
-    const head = M.tripHeadline(trip), extras = M.tripExtras(trip);
-    const rows = [head[0], head[1], head[2], ['자동 주행', ratio === null ? '--' : String(M.roundHalfUp(ratio)), ratio === null ? '' : '%'],
-      ...(M.guidanceVisible(g) ? [] : extras)];
-    p.text('이번 주행', 22, y + 10, 17, pal.fg2, 'semibold', 'left', 0.5);
-    y += 34;
-    const rowH = Math.max(46, Math.min(78, (h - 20 - y) / rows.length));
-    const value = Math.min(36, rowH * 0.5);
-    rows.forEach(([label, v, unit], i) => {
-      const cy = y + rowH * (i + 0.5);
-      if (i) p.rect(22, y + rowH * i, inner, 1, pal.cardLine);
-      p.text(label, 22, cy, 16, pal.fg2, 'regular');
-      const uw = unit ? p.measure(unit, 15, 'medium') + 4 : 0;
-      p.text(v, w - 22 - uw, cy, value, pal.fg, 'semibold', 'right', -0.5);
-      if (unit) p.text(unit, w - 22, cy + value * 0.18, 15, pal.fg2, 'medium', 'right');
-      if (label === '자동 주행' && ratio !== null) this.bar(22, cy + rowH * 0.3, inner * 0.45, 4, ratio / 100, pal.line, pal.accent);
-    });
-  }
-
-  // --- the car ahead (320 x 112): distance, its speed and where the reading comes from ---
-  drawLeadCard(view, pal) {
-    const p = this.p, w = 320, h = 112, lead = view.lead;
-    p.rounded(0, 0, w, h, 20, pal.card, pal.cardLine);
-    p.text('앞차', 18, 26, 15, pal.fg2, 'semibold');
-    if (!lead || lead.opacity < 0.5) {
-      p.text('없음', 18, 72, 26, pal.fg3, 'medium');
-      return;
-    }
-    p.text(lead.radar ? '레이더' : '카메라', w - 18, 26, 14, pal.fg3, 'regular', 'right');
-    const dw = p.text(lead.forward.toFixed(1), 18, 72, 40, pal.fg, 'semibold', 'left', -1);
-    p.text('m', 18 + dw + 4, 80, 18, pal.fg2, 'medium');
-    if (Number.isFinite(lead.speedKph)) {
-      const unitW = p.measure('km/h', 15, 'medium');
-      p.text('km/h', w - 18, 80, 15, pal.fg2, 'medium', 'right');
-      p.text(String(M.displaySpeed(lead.speedKph)), w - 18 - unitW - 5, 74, 28, pal.fg, 'semibold', 'right');
-    }
   }
 
   // --- the navigation map (Carrot Navi video) filling a card, the turn on top and the trip remainder below ---
@@ -984,6 +816,166 @@ export class PrettyRenderer {
     }
   }
 
+  // ---------- dashboard: every shape but the HUD, read in one order, almost no boxes ----------
+  // Accent means openpilot is acting, red means a limit or an alert; the rest is quiet type.
+  drawDashboard(view, data, pal) {
+    const L = this.layout;
+    this.zoneCar(L.a, view, data, pal, L.t);
+    this.zoneWay(L.c, view, data, pal, L.t);
+    if (L.mapRect && data.map) this.mapPanel(L.mapRect, data.map, pal, L.t);
+    if (L.music && data.music) this.musicLine(L.music, data.music, pal, L.t);
+    this.chipBottom = 0;
+    this.withUi(() => this.drawAlert(view, pal));
+  }
+
+  /** Left: what openpilot does, the speed and its limit, then set speed, gap, gears and acceleration. */
+  zoneCar(a, view, data, pal, t) {
+    const p = this.p, x = a.x;
+    const [state, engaged] = M.statusChip(data.longActive, data.latActive);
+    const sy = a.y + 38 * t;
+    if (engaged) p.ellipseGradient(x + 6 * t, sy, 13 * t, 13 * t, M.css(pal.accent, 0.4), M.css(pal.accent, 0));
+    p.circle(x + 6 * t, sy, 5 * t, engaged ? pal.accent : pal.fg3);
+    p.text(state, x + 20 * t, sy, 15 * t, engaged ? pal.accent : pal.fg2, 'semibold');
+    // the one big number, sized for three digits so it never jumps; the limit sits at the end of the unit line
+    const speed = String(M.displaySpeed(data.speedKph));
+    // the rest of the zone needs about 185 t below the state line: unit, set speed, gears, acceleration
+    const size = Math.max(48 * t, Math.min(160 * t, a.w / 1.6, a.h - 185 * t));
+    const ny = sy + 20 * t + size * 0.52;
+    p.text(speed, x - size * 0.05, ny, size, pal.fg, 'extralight', 'left', -size * 0.03);
+    const uy = ny + size * 0.5 + 12 * t;
+    const unitW = p.text('km/h', x, uy, 16 * t, pal.fg2, 'medium');
+    if (data.limitKph) {
+      const r = 23 * t;
+      this.limitSign(x + unitW + 16 * t + r, uy - 2 * t, r, 5.5 * t, String(data.limitKph), 18 * t, pal.red);
+    }
+    // the quieter readings
+    let y = uy + 44 * t;
+    this.cruiseLine(data, pal, x, y, t);
+    y += 34 * t;
+    const gear = M.gearLetter(data.gear);
+    let gx = x;
+    for (const letter of ['P', 'R', 'N', gear && !'PRN'.includes(gear) ? gear : 'D']) {
+      gx += p.text(letter, gx, y, 15 * t, letter === gear ? pal.fg : pal.fg3, 'semibold') + 11 * t;
+    }
+    if (y + 26 * t < a.y + a.h) this.accelBar(view, pal, x, y + 24 * t, Math.min(a.w - 4 * t, 230 * t));
+  }
+  cruiseLine(data, pal, x, y, t) {
+    const p = this.p, c = [pal.accent[0], pal.accent[1], pal.accent[2], data.cruiseOn ? 1 : 0.45];
+    this.cruiseIcon(x + 8 * t, y - 1 * t, c, 0.9 * t);
+    let cx = x + 22 * t;
+    cx += p.text(data.cruiseKph ? String(M.displaySpeed(data.cruiseKph)) : '--', cx, y, 22 * t, c, 'semibold') + 4 * t;
+    cx += p.text('km/h', cx, y + 1 * t, 13 * t, c, 'medium', 'left', 0, 0.8) + 14 * t;
+    for (let i = 1; i <= 4; i++) {
+      const bx = cx + (i - 1) * 10 * t;
+      if (i <= data.gap) p.rounded(bx, y - 7 * t, 6 * t, 14 * t, 2 * t, c);
+      else p.rounded(bx, y - 7 * t, 6 * t, 14 * t, 2 * t, null, [c[0], c[1], c[2], c[3] * 0.5], 1.3 * t);
+    }
+  }
+
+  /** Right: the time, then the next turn, the map and the remainder, or this drive. */
+  zoneWay(c, view, data, pal, t) {
+    const p = this.p, L = this.layout, right = c.x + c.w;
+    // time and outside temperature, quiet, level with the state line on the left (clear of the host's corner buttons)
+    let x = right - (this.insetTopRight / L.scale);
+    const ty = c.y + 38 * t;
+    if (data.clock) x -= p.text(data.clock, x, ty, 22 * t, pal.fg, 'regular', 'right', 0.3) + 14 * t;
+    if (data.outsideC !== null && data.outsideC !== undefined && x - 70 * t > c.x) p.text(`${data.outsideC.toFixed(1)}°C`, x, ty, 15 * t, pal.fg2, 'medium', 'right');
+    const g = data.guidance, nav = M.guidanceVisible(g);
+    const map = data.map && !L.mapRect ? data.map : null;   // an upright phone draws the map in its own band
+    let y = c.y + 74 * t;
+    if (nav) {
+      const tile = 58 * t;
+      p.rounded(c.x, y, tile, tile, tile * 0.24, pal.fg);
+      this.turnArrow(M.turnIcon(g.turnInfo), c.x + tile / 2, y + tile / 2, tile * 0.0063, pal.bg0);
+      const [value, unit] = M.formatTurnDistance(g.turnDistance);
+      const tx = c.x + tile + 14 * t;
+      const vw = p.text(value, tx, y + tile * 0.32, 40 * t, pal.fg, 'semibold', 'left', -1);
+      p.text(unit, tx + vw + 4 * t, y + tile * 0.32 + 7 * t, 18 * t, pal.fg2, 'medium');
+      const road = [g.mainText, M.turnLabel(g.turnInfo)].filter(Boolean).join(' · ');
+      p.text(p.ellipsize(road, 15 * t, 'medium', right - tx), tx, y + tile * 0.86, 15 * t, pal.fg2, 'medium');
+      y += tile + 14 * t;
+      this.bar(c.x, y, c.w, 4 * t, view.turnProgress, pal.line, pal.accent);
+      y += 18 * t;
+    }
+    const lineY = c.y + c.h - 34 * t;
+    const remainder = nav ? this.naviStats(view, data) : null;
+    const trip = data.trip, ratio = M.tripAutoRatio(trip), head = M.tripHeadline(trip);
+    const tripCells = [head[0], head[1], ['자동 주행', ratio === null ? '--' : String(M.roundHalfUp(ratio)), ratio === null ? '' : '%']];
+    if (map && lineY - 30 * t - y > 80 * t) {
+      this.mapPanel({ x: c.x, y, w: c.w, h: lineY - 30 * t - y }, map, pal, t);
+      this.summaryRow(remainder || tripCells, c.x, lineY, c.w, pal, t);
+    } else if (nav) {
+      this.listRows(remainder, c.x, y + 4 * t, c.w, c.y + c.h - 8 * t, pal, t);
+    } else {
+      p.text('이번 주행', c.x, y + 4 * t, 14 * t, pal.fg3, 'semibold');
+      this.listRows([...head, tripCells[2]], c.x, y + 20 * t, c.w, c.y + c.h - 8 * t, pal, t);
+    }
+  }
+  /** Label-value rows down the zone, frameless, spread over the room there is. */
+  listRows(rows, x, y, w, bottom, pal, t) {
+    // quieter than the next turn above them: smaller numbers, rows no taller than they need
+    const p = this.p, rh = Math.max(36 * t, Math.min(52 * t, (bottom - y) / rows.length));
+    const value = Math.min(24 * t, rh * 0.46);
+    rows.forEach(([label, v, unit], i) => {
+      const cy = y + rh * (i + 0.5);
+      if (i) p.rect(x, y + rh * i, w, 1, pal.line);
+      p.text(label, x, cy, 14 * t, pal.fg2, 'regular');
+      const uw = unit ? p.measure(unit, 13 * t, 'medium') + 4 * t : 0;
+      p.text(v, x + w - uw, cy, value, pal.fg, 'semibold', 'right', -0.5);
+      if (unit) p.text(unit, x + w, cy + value * 0.18, 13 * t, pal.fg2, 'medium', 'right');
+    });
+  }
+  /** Three small label-over-value cells in one line (under the map). */
+  summaryRow(cells, x, y, w, pal, t) {
+    const p = this.p, col = w / 3;
+    cells.slice(0, 3).forEach(([label, v, unit], i) => {
+      const cx = x + col * i;
+      p.text(label, cx, y - 12 * t, 12 * t, pal.fg3, 'regular');
+      const vw = p.text(v, cx, y + 9 * t, 20 * t, pal.fg, 'semibold', 'left', -0.3);
+      if (unit) p.text(unit, cx + vw + 3 * t, y + 12 * t, 12 * t, pal.fg2, 'medium');
+    });
+  }
+  /** The navigation map, cover-cropped in a rounded frame, nothing written over it. */
+  mapPanel(r, src, pal, t) {
+    const ctx = this.ctx, vw = src.videoWidth || src.width || 16, vh = src.videoHeight || src.height || 9;
+    const rad = 16 * t;
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(r.x, r.y, r.w, r.h, rad); else ctx.rect(r.x, r.y, r.w, r.h);
+    ctx.clip();
+    const k = Math.max(r.w / vw, r.h / vh), dw = vw * k, dh = vh * k;
+    try { ctx.drawImage(src, r.x + (r.w - dw) / 2, r.y + (r.h - dh) * 0.62, dw, dh); } catch (_) { /* frame not ready */ }
+    ctx.restore();
+    this.p.rounded(r.x, r.y, r.w, r.h, rad, null, pal.cardLine);
+  }
+  /** What the phone is playing, one quiet line: album art, title and artist, a hairline of progress. */
+  musicLine(r, m, pal, t) {
+    const p = this.p, ctx = this.ctx, art = 34 * t, y = r.y;
+    ctx.save();
+    if (!m.playing) ctx.globalAlpha = 0.55;
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(r.x, y - art / 2, art, art, 7 * t); else ctx.rect(r.x, y - art / 2, art, art);
+    ctx.clip();
+    if (m.art) {
+      const iw = m.art.naturalWidth || art, ih = m.art.naturalHeight || art, k = Math.max(art / iw, art / ih);
+      ctx.drawImage(m.art, r.x + (art - iw * k) / 2, y - art / 2 + (art - ih * k) / 2, iw * k, ih * k);
+    } else {
+      ctx.fillStyle = M.css(pal.line, 2.5); ctx.fillRect(r.x, y - art / 2, art, art);
+      p.text('♪', r.x + art / 2, y, art * 0.5, pal.fg3, 'semibold', 'center');
+    }
+    ctx.restore();
+    const tx = r.x + art + 10 * t, maxW = r.w - art - 10 * t;
+    const title = p.ellipsize(m.title, 14 * t, 'semibold', maxW);
+    const tw = p.text(title, tx, y - 7 * t, 14 * t, pal.fg, 'semibold');
+    if (m.artist) p.text(p.ellipsize(m.artist, 12 * t, 'regular', maxW), tx, y + 10 * t, 12 * t, pal.fg2, 'regular');
+    if (m.progress !== null && m.progress !== undefined) {
+      const bw = Math.max(tw, Math.min(maxW, 160 * t));
+      this.bar(tx, y + 21 * t, bw, 2 * t, m.progress, pal.line, pal.accent);
+    }
+    ctx.restore();
+  }
+
   // --- alert banner: a card under the chip, in the layout's own type and colours ---
   drawAlert(view, pal) {
     const alert = view.alert, a = view.alertOpacity, p = this.p, L = this.layout;
@@ -995,16 +987,17 @@ export class PrettyRenderer {
     const big = (alert.size || 1) >= 2;
     let titleSize = big ? 28 : 24;
     const detailSize = big ? 19 : 18;
-    const maxText = Math.min(700, L.W - 140, L.kind === 'landscape' ? L.scene.w - 60 : Infinity);
+    const maxText = Math.min(700, L.W - 140, L.kind === 'row' ? L.scene.w - 120 : Infinity);
     while (titleSize > 20 && p.measure(title, titleSize, 'semibold') > maxText) titleSize -= 1;
     title = p.ellipsize(title, titleSize, 'semibold', maxText);
     detail = detail ? p.ellipsize(detail, detailSize, 'regular', maxText) : '';
     const textW = Math.max(p.measure(title, titleSize, 'semibold'), p.measure(detail, detailSize, 'regular'));
     const icon = big ? 38 : 32;
-    const w = Math.min(L.W - 24, Math.max(320, 22 + icon + 16 + textW + 28));
+    const w = Math.min(L.kind === 'row' ? L.scene.w : L.W - 24, Math.max(320, 22 + icon + 16 + textW + 28));
     const h = detail ? (big ? 84 : 76) : (big ? 62 : 56);
     const cxBanner = L.alert?.cx ?? L.scene.cx;
-    const x0 = Math.max(12, Math.min(L.W - 12 - w, cxBanner - w / 2));
+    const lo = L.kind === 'row' ? L.scene.x : 12, hi = L.kind === 'row' ? L.scene.x + L.scene.w : L.W - 12;
+    const x0 = Math.max(lo, Math.min(hi - w, cxBanner - w / 2));
     const top = Math.max(L.alert?.top ?? 0, (this.chipBottom || 66) + 16);
     const y0 = top - 10 * (1 - a);
     if (status >= 2) p.ellipseGradient(x0 + w / 2, y0 + h / 2, w * 0.62, h * 1.1, M.css(tone, 0.28 * a), M.css(tone, 0));
