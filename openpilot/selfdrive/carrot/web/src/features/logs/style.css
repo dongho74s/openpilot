@@ -1596,8 +1596,8 @@
 
 .logs-live__side-video {
   width: 100%;
-  aspect-ratio: 4 / 3;
-  object-fit: cover;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
   background: #000;
   border-radius: 12px;
   display: block;
