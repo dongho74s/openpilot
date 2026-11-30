@@ -51,8 +51,8 @@ def test_one_pass_picks_bus0_sources_and_ignores_copies_on_other_buses():
   frames = [(0x3F9, ENGINE, 0), (0x4D1, FUEL, 0), (0x3F3, BATTERY, 0), (0x4EF, SOC, 0), (0x120, ODOMETER, 0),
             (0x3F9, bytes(8), 2), (0x4D1, bytes(8), 2), (0x140, bytes(4), 0)]
   values = care.update([(now, frames)], now)
-  assert set(values) == {ENGINE_KEY, FUEL_LEVEL_KEY, BATTERY_KEY, BATTERY_SOC_KEY, ODOMETER_KEY}
-  assert values[ENGINE_KEY][0] == 10163
+  assert set(values) == {ENGINE_KEY, GENERATOR_KEY, FUEL_LEVEL_KEY, BATTERY_KEY, BATTERY_SOC_KEY, ODOMETER_KEY}
+  assert values[ENGINE_KEY][0] == 10163 and values[GENERATOR_KEY] == 31.0
 
 
 def test_each_source_expires_on_its_own_age_and_late_frames_do_not_win():
@@ -150,14 +150,17 @@ def test_malibu_decoders_reject_wrong_shapes_and_not_ready_values(decoder, data)
   assert decoder(data) is None
 
 
-def test_malibu_and_traverse_each_read_only_their_own_sources():
+def test_malibu_and_traverse_each_read_their_own_sources():
   now = 5_000_000_000
   frames = [(0x4C1, M_TEMPS, 0), (0x12A, M_VOLTAGE, 0), (0x3F9, M_ENGINE, 0), (0x3F3, BATTERY, 0), (0x4D1, FUEL, 0),
             (0x4C1, bytes(8), 2), (0x12A, bytes(8), 1)]
   malibu = MalibuVehicleCare().update([(now, frames)], now)
   assert malibu == {ENGINE_TEMP_KEY: (97.0, 11.0), SYSTEM_VOLTAGE_KEY: pytest.approx(11.875), GENERATOR_KEY: 28.0}
   traverse = TraverseVehicleCare().update([(now, frames)], now)
-  assert set(traverse) == {ENGINE_KEY, BATTERY_KEY, FUEL_LEVEL_KEY}, "0x3F9 is the Traverse's fuel/oil record"
+  # the Traverse reads 0x3F9 as its fuel/oil record and its generator load, and 0x4C1 like the Malibu; 0x12A it
+  # leaves to its battery sensor (0x3F3)
+  assert set(traverse) == {ENGINE_KEY, GENERATOR_KEY, ENGINE_TEMP_KEY, BATTERY_KEY, FUEL_LEVEL_KEY}
+  assert traverse[GENERATOR_KEY] == 28.0 and traverse[ENGINE_TEMP_KEY] == (97.0, 11.0)
   # 0x12A (10 Hz) expires after 1 s, 0x4C1 (2 Hz) after 3 s.
   care = MalibuVehicleCare()
   care.update([(now, frames)], now)
@@ -187,3 +190,13 @@ def test_carstate_schema_has_the_malibu_readings():
     assert care.engineTempValid and care.coolantTempC == 95.0 and care.intakeAirTempC == 21.0
     assert care.systemVoltageValid and care.systemVoltage == 13.625
     assert care.generatorLoadValid and care.generatorLoadPercent == 63.0
+
+
+def test_traverse_reads_coolant_intake_and_generator_load_from_its_own_frames():
+  # Traverse 3e07889d79b48064 segment 0000023b--21 (warm idle): 0x4C1 and 0x3F9 as logged
+  now = 5_000_000_000
+  values = TraverseVehicleCare().update([(now, [(0x4C1, bytes.fromhex("10ca7a3f5d180000"), 0),
+                                                (0x3F9, bytes.fromhex("00552a7e6904da34"), 0)])], now)
+  assert values[ENGINE_TEMP_KEY] == (82.0, 23.0)
+  assert values[GENERATOR_KEY] == 52.0
+  assert values[ENGINE_KEY][1] == pytest.approx(218 * 100.0 / 255.0)

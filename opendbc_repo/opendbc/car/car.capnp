@@ -325,7 +325,7 @@ struct CarState {
     batteryCurrent @9 :Float32;  # amps, positive = charging
     batterySocValid @10 :Bool;
     batterySocPercent @11 :Float32;
-    # Malibu (ECM/BCM frames on bus0; the Traverse leaves these invalid)
+    # ECM/BCM frames on bus0: coolant/intake and generator load on the Malibu and the Traverse, systemVoltage Malibu only
     engineTempValid @12 :Bool;      # ECM 0x4C1
     coolantTempC @13 :Float32;
     intakeAirTempC @14 :Float32;
