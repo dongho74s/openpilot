@@ -162,3 +162,29 @@ test("pretty mode starts from the vision start screen like the 3D view, with its
     assert.ok(source.includes(`start_traverse_pretty: "${label}"`), lang);
   }
 });
+
+test("without a radar lead the model's own lead is drawn, with hysteresis and a short hold", async () => {
+  const { pickLead } = await import("../src/features/drive/contents/traverse_live/pretty_view.js");
+  const st = new LiveState();
+  st.onCarState({ vEgo: 10 }, 0);
+  const model = (prob, x = 21.5, y = 0.3) => st.onModel({ laneLines: [0, 1, 2, 3].map(() => ({ x: [0, 50], y: [0, 0] })), laneLineProbs: [0, 0, 0, 0],
+    roadEdges: [], position: { x: [0, 50], y: [0, 0] }, leadsV3: [{ prob, x: [x], y: [y], v: [8] }] }, 0);
+  const memo = {};
+  // radarState has a lead: it wins (yRel left-positive -> lateral right-positive)
+  st.onRadar({ leadOne: { status: true, dRel: 30, vRel: -1, vLead: 9, yRel: 0.5, radar: true } });
+  model(0.9);
+  assert.deepEqual(pickLead(st, 1, memo), { forward: 30, lateral: -0.5, speed: 9, radar: true });
+  // radarless car below radarState's 0.5: the model lead (x from the camera, y right-positive)
+  st.onRadar({ leadOne: { status: false } });
+  model(0.4);
+  const lead = pickLead(st, 2, memo);
+  assert.ok(near(lead.forward, 21.5 - 1.52) && near(lead.lateral, 0.3) && lead.speed === 8 && lead.radar === false);
+  model(0.3);                                   // between off (0.25) and on (0.35): stays on
+  assert.ok(pickLead(st, 2.1, memo));
+  model(0.2);                                   // off, but held for 0.8 s where it was heading
+  const held = pickLead(st, 2.5, memo);
+  assert.ok(held && near(held.forward, 21.5 - 1.52 + (8 - 10) * 0.4, 1e-6));
+  assert.equal(pickLead(st, 3.0, memo), null);
+  model(0.3);                                   // below the 0.35 needed to switch on again
+  assert.equal(pickLead(st, 3.1, memo), null);
+});

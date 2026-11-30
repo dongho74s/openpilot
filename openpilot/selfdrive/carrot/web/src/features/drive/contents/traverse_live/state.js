@@ -7,6 +7,11 @@ const GEAR = { park: 'P', drive: 'D', reverse: 'R', neutral: 'N', sport: 'D', lo
 // The comma forwards CAN in 100 ms batches: a frame can be up to one batch older when it is drawn than on the car.
 const CAN_BATCH_SLACK = 0.12;
 
+function modelLead(l) {
+  const x = Number(l?.x?.[0]), y = Number(l?.y?.[0]), v = Number(l?.v?.[0]), prob = Number(l?.prob);
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(prob) ? { prob, x, y, v: Number.isFinite(v) ? v : null } : null;
+}
+
 export function signed(v, bits) { return (v & (1 << (bits - 1))) ? v - (1 << bits) : v; }
 
 export class LiveState {
@@ -55,6 +60,8 @@ export class LiveState {
     this.md = {
       ll: m.laneLines.map(xy), lp: Array.from(m.laneLineProbs || [0, 0, 0, 0]),
       re: (m.roadEdges || []).map(xy), path: xy(m.position),
+      // the model's own first lead (x from the camera, y right-positive), for cars without a radar lead
+      lead: modelLead(m.leadsV3?.[0]),
     };
     this.rx.model = t;
   }

@@ -26,7 +26,7 @@ export const PRETTY_CSS = `
 .ctp-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 .ctp-view [hidden]{display:none!important}
 .ctp-idle{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 22px;border-radius:18px;text-align:center;
-  font-size:15px;line-height:1.6;color:#97a2b0;background:rgba(7,9,13,.78);pointer-events:none}
+  font-size:15px;line-height:1.6;color:#97a2b0;background:rgba(7,9,13,.78);pointer-events:none;max-width:86%;box-sizing:border-box}
 .ctp-view.is-light .ctp-idle{color:#5d6876;background:rgba(248,249,251,.86)}
 .ctp-idle b{color:#f3f6f9;font-weight:600}.ctp-view.is-light .ctp-idle b{color:#0e141b}
 .ctp-conn{position:absolute;right:12px;bottom:8px;font-size:11px;color:rgba(151,162,176,.85);pointer-events:none;white-space:nowrap;
@@ -45,11 +45,14 @@ export const PRETTY_CSS = `
 
 const TEXT = {
   ko: { connecting: '연결 중…', receiving: '수신 중', open: '연결됨 · 시동을 켜면 표시', idleTitle: '콤마에 연결됨',
-    idleBody: '시동을 켜면 주행 화면이 나옵니다', theme: '밝게·어둡게 바꾸기' },
+    idleBody: '시동을 켜면 주행 화면이 나옵니다', theme: '밝게·어둡게 바꾸기', failTitle: '주행 데이터에 연결하지 못했습니다',
+    failBody: '원격 접속에서는 볼 수 없습니다. 콤마와 같은 망(핫스팟·와이파이)에서 열어 주세요.' },
   en: { connecting: 'Connecting…', receiving: 'Receiving', open: 'Connected · shows when the car is on', idleTitle: 'Connected to the comma',
-    idleBody: 'The drive view appears when the car is on', theme: 'Switch light / dark' },
+    idleBody: 'The drive view appears when the car is on', theme: 'Switch light / dark', failTitle: 'Cannot reach the drive data',
+    failBody: 'Not available over remote access. Open it on the same network as the comma (hotspot or Wi-Fi).' },
   zh: { connecting: '正在连接…', receiving: '接收中', open: '已连接 · 车辆启动后显示', idleTitle: '已连接 comma',
-    idleBody: '车辆启动后显示行驶画面', theme: '切换明暗' },
+    idleBody: '车辆启动后显示行驶画面', theme: '切换明暗', failTitle: '无法连接行驶数据',
+    failBody: '远程访问时不可用。请在与 comma 相同的网络（热点或 Wi-Fi）中打开。' },
 };
 const viewText = (doc) => TEXT[String(doc.documentElement?.lang || 'ko').toLowerCase().split(/[-_]/)[0]] || TEXT.en;
 
@@ -83,8 +86,27 @@ function modelLine(xy) {
   return out;
 }
 
+// The lead: radarState's when it has one; otherwise the model's own first lead (cars without a radar flicker around
+// radarState's 0.5 cut-off), switched on at 0.35 and kept to 0.25; a lead that drops out briefly is held 0.8 s.
+const RADAR_TO_CAMERA_M = 1.52;
+const MODEL_LEAD_ON = 0.35, MODEL_LEAD_OFF = 0.25, LEAD_HOLD_S = 0.8;
+export function pickLead(st, t, memo = {}) {
+  const rs = st.rs, ml = st.md?.lead, v = st.cs.v || 0;
+  memo.modelOn = !!ml && ml.x > 2 && ml.prob >= (memo.modelOn ? MODEL_LEAD_OFF : MODEL_LEAD_ON);
+  let lead = null;
+  if (rs.st && rs.d > 0) {
+    lead = { forward: rs.d, lateral: -(rs.y || 0), speed: Number.isFinite(rs.vl) ? rs.vl : v + (rs.vr || 0), radar: !!rs.radar };
+  } else if (memo.modelOn) {
+    lead = { forward: ml.x - RADAR_TO_CAMERA_M, lateral: ml.y, speed: Number.isFinite(ml.v) ? ml.v : v, radar: false };
+  }
+  if (lead) { memo.last = { ...lead, t }; return lead; }
+  const last = memo.last;
+  if (last && t - last.t < LEAD_HOLD_S) return { ...last, forward: Math.max(0.5, last.forward + (last.speed - v) * Math.max(0, t - last.t)) };
+  return null;
+}
+
 /** The smoother's input from the live state at time t (seconds): model lines, nearby cars and the lead, alert, route. */
-export function prettyInput(st, t, types, nowMs = Date.now()) {
+export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
   const cs = st.cs, sd = st.sd, cc = st.cc, md = st.md;
   const live = t - st.rx.model < 1.5;
   const longActive = !!cc.lon || (!!cs.cen && !!sd.en);
@@ -109,8 +131,8 @@ export function prettyInput(st, t, types, nowMs = Date.now()) {
   }
   if (live) {
     const v = cs.v || 0;
-    const rs = st.rs;
-    const lead = rs.st && rs.d > 0 ? { forward: rs.d, lateral: -(rs.y || 0) } : null;
+    const lead = pickLead(st, t, leadMemo);
+    if (lead) input.leadRadar = lead.radar;
     let leadIndex = -1, best = 4.0;
     const dets = detections(st, t).map((o) => ({ ...o, lateral: -o.y }));
     if (lead) {
@@ -126,10 +148,7 @@ export function prettyInput(st, t, types, nowMs = Date.now()) {
       // the camera gives no speeds: oncoming cars count as moving toward us, the rest as moving with traffic
       input.cars.push({ key: o.key, forward: o.x, lateral: o.lateral, speed: o.oncoming ? -10 : Math.max(10, v), blindspot });
     });
-    if (lead) {
-      const speed = Number.isFinite(rs.vl) ? rs.vl : v + (rs.vr || 0);
-      input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed, lead: true });
-    }
+    if (lead) input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true });
     if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
   }
   const cm = st.cm;
@@ -765,7 +784,8 @@ export function createPrettyView(options = {}) {
   let theme = (() => { try { return storage(target)?.getItem(THEME_KEY) || 'auto'; } catch (_) { return 'auto'; } })();
   const savedTrip = readJson(target, TRIP_KEY);
   const trip = new M.TripTracker(savedTrip && Date.now() - Number(savedTrip.savedAt) < TRIP_RESET_GAP_MS ? savedTrip.trip : null);
-  let lastCarState = 0, lastTripSave = 0;
+  let lastCarState = 0, lastTripSave = 0, startedAt = 0, everOpen = false;
+  const leadMemo = {};
 
   const link = new TraverseLiveLink({
     raw(svc, d, t) {
@@ -818,8 +838,11 @@ export function createPrettyView(options = {}) {
     const live = t - st.rx.model < 1.5, open = link.isOpen();
     conn.textContent = `${live ? T.receiving : (open ? T.open : T.connecting)}${running ? `  ·  ${fps.toFixed(0)} fps${perf.text}` : ''}`;
     conn.className = live ? 'ctp-conn is-live' : (open ? 'ctp-conn is-idle' : 'ctp-conn');
-    idleTitle.textContent = T.idleTitle; idleBody.textContent = T.idleBody;
-    idle.hidden = !(open && !live);
+    // never connected after a few seconds: most often remote access, which does not carry /ws/viz
+    const failed = running && !open && !everOpen && performance.now() - startedAt > 5000;
+    idleTitle.textContent = failed ? T.failTitle : T.idleTitle; idleBody.textContent = failed ? T.failBody : T.idleBody;
+    if (open) everOpen = true;
+    idle.hidden = !((open && !live) || failed);
     themeButton.title = T.theme; themeButton.setAttribute('aria-label', T.theme);
   }
 
@@ -828,7 +851,7 @@ export function createPrettyView(options = {}) {
     st.advance(t);
     const c0 = performance.now();
     const types = laneTypes(st, t).map((x, i) => LF.stableType(i, x, t));
-    const input = prettyInput(st, t, types);
+    const input = prettyInput(st, t, types, Date.now(), leadMemo);
     const sview = smoother.update(input, t);
     lastView = sview;
     const d3fc = st.frame(0, 0x3FC, t, 2.0);
@@ -886,6 +909,7 @@ export function createPrettyView(options = {}) {
   function start() {
     if (destroyed || running) return false;
     running = true;
+    startedAt = performance.now(); everOpen = false;
     link.start();
     resize();
     renderStatus();
