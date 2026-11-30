@@ -357,8 +357,12 @@ export class PrettyRenderer {
     this.drawScene(view, pal);
     this.drawCars(view, pal);
     this.drawLeadLabel(view, pal);
-    this.group(L.speed, () => this.drawSpeed(view, data, pal));
-    this.group(L.card, () => this.drawCard(view, data, pal));
+    this.group(L.speed, () => (L.speed.variant === 'hud' ? this.drawSpeed(view, data, pal) : this.drawSpeedCompact(view, data, pal)));
+    this.group(L.card, () => {
+      if (L.card.variant === 'hud') this.drawCard(view, data, pal);
+      else if (L.card.variant === 'wide') this.drawCardWide(view, data, pal);
+      else this.drawCardCompact(view, data, pal);
+    });
     this.drawChipAndStatus(data, pal);
     this.drawRoadInfo(view, data, pal);
     this.drawAlert(view, pal);
@@ -524,34 +528,66 @@ export class PrettyRenderer {
     this.p.circle(cx, cy, r - ring, WHITE);
     this.p.text(text, cx, cy, size, LIMIT_TEXT, 'bold', 'center', -1);
   }
-  setSpeedPill(data, pal) {
+  /** The set-speed pill (cruise icon, set speed, follow-gap bars). Left edge at x0, or right edge at x0 when
+   * anchor is 'right'; s scales it. Returns its width. */
+  setSpeedPill(data, pal, x0 = 272, y0 = 378, s = 1, anchor = 'left') {
     const p = this.p;
     const alpha = data.cruiseOn ? 1 : 0.45;
     const accent = [pal.accent[0], pal.accent[1], pal.accent[2], alpha];
     const setText = data.cruiseKph ? String(M.displaySpeed(data.cruiseKph)) : '--';
-    const vw = p.measure(setText, 24, 'semibold'), uw = p.measure('km/h', 15, 'medium');
-    const x0 = 272, y0 = 378, h = 44;
-    const width = 14 + 22 + 10 + vw + 10 + uw + 10 + 6 + (4 * 7 + 3 * 4) + 18;
-    p.pill(x0, y0, width, h, null, accent, 1.6);
+    const vw = p.measure(setText, 24 * s, 'semibold'), uw = p.measure('km/h', 15 * s, 'medium');
+    const h = 44 * s;
+    const width = (14 + 22 + 10) * s + vw + 10 * s + uw + 16 * s + (4 * 7 + 3 * 4) * s + 18 * s;
+    if (anchor === 'right') x0 -= width;
+    p.pill(x0, y0, width, h, null, accent, 1.6 * s);
     const cy = y0 + h / 2;
-    this.cruiseIcon(x0 + 25, cy, accent);
-    let x = x0 + 46;
-    p.text(setText, x, cy, 24, accent, 'semibold');
-    x += vw + 10;
-    p.text('km/h', x, cy + 1, 15, accent, 'medium', 'left', 0, 0.8);
-    x += uw + 16;
+    this.cruiseIcon(x0 + 25 * s, cy, accent, s);
+    let x = x0 + 46 * s;
+    p.text(setText, x, cy, 24 * s, accent, 'semibold');
+    x += vw + 10 * s;
+    p.text('km/h', x, cy + s, 15 * s, accent, 'medium', 'left', 0, 0.8);
+    x += uw + 16 * s;
     for (let i = 1; i <= 4; i++) {
-      const bx = x + (i - 1) * 11;
-      if (i <= data.gap) p.rounded(bx, cy - 8, 7, 16, 2, accent);
-      else p.rounded(bx, cy - 8, 7, 16, 2, null, [accent[0], accent[1], accent[2], accent[3] * 0.5], 1.5);
+      const bx = x + (i - 1) * 11 * s;
+      if (i <= data.gap) p.rounded(bx, cy - 8 * s, 7 * s, 16 * s, 2 * s, accent);
+      else p.rounded(bx, cy - 8 * s, 7 * s, 16 * s, 2 * s, null, [accent[0], accent[1], accent[2], accent[3] * 0.5], 1.5 * s);
     }
+    return width;
   }
-  cruiseIcon(cx, cy, color) {
+  cruiseIcon(cx, cy, color, s = 1) {
     const ctx = this.ctx;
-    ctx.beginPath(); ctx.arc(cx, cy + 2, 7.9, Math.PI, Math.PI * 2);
-    ctx.lineWidth = 2.2; ctx.strokeStyle = M.css(color); ctx.lineCap = 'butt'; ctx.stroke();
-    this.p.stroke([[cx - 0.5, cy + 2], [cx + 4, cy - 3]], 1.8, color);
-    this.p.circle(cx, cy + 2, 1.6, color);
+    ctx.beginPath(); ctx.arc(cx, cy + 2 * s, 7.9 * s, Math.PI, Math.PI * 2);
+    ctx.lineWidth = 2.2 * s; ctx.strokeStyle = M.css(color); ctx.lineCap = 'butt'; ctx.stroke();
+    this.p.stroke([[cx - 0.5 * s, cy + 2 * s], [cx + 4 * s, cy - 3 * s]], 1.8 * s, color);
+    this.p.circle(cx, cy + 2 * s, 1.6 * s, color);
+  }
+  accelBar(view, pal, x, y, w) {
+    const p = this.p, mid = x + w / 2;
+    p.rounded(x, y, w, 4, 2, pal.line);
+    const [start, width] = M.accelBar(view.accel).map((v) => v * (w / 2) / 196);
+    if (width >= 1) {
+      const left = mid + start, ctx = this.ctx;
+      const g = ctx.createLinearGradient(left, 0, left + width, 0);
+      if (start >= 0) { g.addColorStop(0, M.css(pal.accent)); g.addColorStop(1, M.css(pal.accentSoft)); }
+      else { g.addColorStop(0, 'rgb(255,181,71)'); g.addColorStop(1, M.css(pal.warn)); }
+      ctx.fillStyle = g; ctx.fillRect(left, y, width, 4);
+    }
+    p.rect(mid - 1, y - 4, 2, 12, pal.fg3);
+  }
+
+  // --- compact speed panel (320 x 300): tablets, phones on their side and upright ---
+  drawSpeedCompact(view, data, pal) {
+    const p = this.p;
+    p.text(String(M.displaySpeed(data.speedKph)), 226, 88, 150, pal.fg, 'extralight', 'right', -4);
+    p.text('km/h', 220, 178, 20, pal.fg2, 'medium', 'right', 1);
+    if (data.limitKph) this.limitSign(278, 62, 32, 7, String(data.limitKph), 25, pal.red);
+    const gear = M.gearLetter(data.gear);
+    let x = 14;
+    for (const letter of ['P', 'R', 'N', gear && !'PRN'.includes(gear) ? gear : 'D']) {
+      x += p.text(letter, x, 232, 22, letter === gear ? pal.fg : pal.fg3, 'semibold') + 13;
+    }
+    this.setSpeedPill(data, pal, 312, 212, 0.9, 'right');
+    this.accelBar(view, pal, 14, 280, 292);
   }
 
   // --- top: status chip, temperature and clock ---
@@ -579,15 +615,17 @@ export class PrettyRenderer {
     const chip = this.chipSize(data);
     let items = this.statusItems(data);
     const clock = data.clock;
+    // the host's buttons (close, fullscreen) sit in the top-right corner: keep what is drawn there clear of them
+    const inset = this.insetTopRight / L.scale;
+    const statusRight = L.status.x - (L.status.x > L.W * 0.8 ? inset : 0);
     let chipX = L.chip.anchor === 'center' ? L.chip.x - chip.width / 2 : L.chip.x;
+    if (L.chip.anchor === 'center') chipX = Math.max(8, Math.min(chipX, L.W - inset - 10 - chip.width));
     let chipY = L.chip.y;
-    const statusLeft = () => L.status.x - this.insetTopRight / L.scale - this.statusWidth(items, clock);
-    if (chipX + chip.width + 16 > statusLeft()) items = [];
-    if (chipX + chip.width + 16 > statusLeft()) {
-      if (L.chip.anchor === 'center') chipY += 54; else chipY += 50;   // no room beside the clock: one row lower
-    }
-    // status (right), left of any host button in the top-right corner
-    let x = L.status.x - this.insetTopRight / L.scale;
+    const overlaps = () => chipX < statusRight + 16 && chipX + chip.width + 16 > statusRight - this.statusWidth(items, clock);
+    if (overlaps()) items = [];
+    if (overlaps()) chipY += L.chip.anchor === 'center' ? 54 : 50;   // no room beside the clock: one row lower
+    // status
+    let x = statusRight;
     const cy = L.status.y;
     if (clock) x -= p.text(clock, x, cy, 30, pal.fg, 'regular', 'right', 0.5) + 22;
     for (const [icon, text] of [...items].reverse()) {
@@ -652,14 +690,89 @@ export class PrettyRenderer {
     this.p.rounded(x, y, w, h, h / 2, track);
     if (fraction !== null && fraction > 0) this.p.rounded(x, y, Math.max(h, w * Math.min(1, fraction)), h, h / 2, fill);
   }
-  statRow(cells, x, y, w, pal, valueSize, columns = 3) {
+  statRow(cells, x, y, w, pal, valueSize, { columns = 3, labelSize = 15, unitSize = 15, gap = 17 } = {}) {
     const p = this.p, colW = w / columns;
     cells.slice(0, columns).forEach(([label, value, unit], i) => {
       const cx = x + i * colW;
-      p.text(label, cx, y, 15, pal.fg2, 'regular');
-      const vw = p.text(value, cx, y + valueSize / 2 + 17, valueSize, pal.fg, 'semibold', 'left', -0.5);
-      if (unit) p.text(unit, cx + vw + 3, y + valueSize / 2 + 17 + valueSize * 0.18, 15, pal.fg2, 'medium');
+      p.text(label, cx, y, labelSize, pal.fg2, 'regular');
+      const vw = p.text(value, cx, y + valueSize / 2 + gap, valueSize, pal.fg, 'semibold', 'left', -0.5);
+      if (unit) p.text(unit, cx + vw + 3, y + valueSize / 2 + gap + valueSize * 0.18, unitSize, pal.fg2, 'medium');
     });
+  }
+  cardShell(pal, w, h, r) {
+    const p = this.p;
+    if (!pal.dark) for (const [grow, a] of [[14, 3], [8, 4], [3, 5]]) {
+      p.rounded(-grow, 8 - grow * 0.4, w + grow * 2, h + grow * 0.8, r + grow, `rgba(20,30,45,${a / 255})`);
+    }
+    p.rounded(0, 0, w, h, r, pal.card, pal.cardLine);
+  }
+  naviStats(view, data) {
+    const g = data.guidance;
+    const [minutes, minUnit] = M.remainingMinutes(g.goalTime);
+    const arrival = g.goalTime > 0 ? M.clock12(new Date(data.nowMs + g.goalTime * 1000)) : '--';
+    return [['도착', arrival, ''], ['남은 거리', g.goalDistance > 0 ? (g.goalDistance / 1000).toFixed(1) : '--', 'km'],
+      ['남은 시간', g.goalTime > 0 ? minutes : '--', g.goalTime > 0 ? minUnit : '']];
+  }
+  turnHeader(data, pal, x, y, box, valueSize, roadSize, maxRight) {
+    // maneuver tile, distance and road (the navigation card's head), box px square tile at (x, y)
+    const p = this.p, g = data.guidance;
+    p.rounded(x, y, box, box, box * 0.24, pal.fg);
+    this.turnArrow(M.turnIcon(g.turnInfo), x + box / 2, y + box / 2, box * 0.0063, pal.bg0);
+    const [value, unit] = M.formatTurnDistance(g.turnDistance);
+    const tx = x + box + box * 0.42;
+    const vw = p.text(value, tx, y + box * 0.3, valueSize, pal.fg, 'semibold', 'left', -1);
+    p.text(unit, tx + vw + 4, y + box * 0.3 + valueSize * 0.18, valueSize * 0.45, pal.fg2, 'medium');
+    const road = p.ellipsize([g.mainText, M.turnLabel(g.turnInfo)].filter(Boolean).join(' · '), roadSize, 'medium', maxRight - tx);
+    p.text(road, tx, y + box * 0.84, roadSize, pal.fg2, 'medium');
+  }
+
+  // --- compact card (380 x 300) ---
+  drawCardCompact(view, data, pal) {
+    const p = this.p, w = 380, h = 300, inner = w - 44;
+    this.cardShell(pal, w, h, 26);
+    const g = data.guidance;
+    if (M.guidanceVisible(g)) {
+      this.turnHeader(data, pal, 22, 22, 84, 48, 19, w - 22);
+      this.bar(22, 126, inner, 5, view.turnProgress, pal.line, pal.accent);
+      this.statRow(this.naviStats(view, data), 22, 150, inner, pal, 27, { labelSize: 13, unitSize: 13, gap: 15 });
+      p.rect(22, 230, inner, 1, pal.cardLine);
+      if (data.limitKph) {
+        this.limitSign(37, 262, 15, 3.5, String(data.limitKph), 12, pal.red);
+        p.text('현재 제한속도', 60, 262, 15, pal.fg2, 'regular');
+      }
+      if (g.source === 'navdy') p.text('나브디 경유 안내', w - 22, 262, 14, pal.fg2, 'regular', 'right');
+      return;
+    }
+    const trip = data.trip, ratio = M.tripAutoRatio(trip);
+    p.text('이번 주행', 22, 32, 16, pal.fg2, 'semibold', 'left', 0.5);
+    this.statRow(M.tripHeadline(trip), 22, 60, inner, pal, 30, { labelSize: 13, unitSize: 13, gap: 15 });
+    p.text('자동 주행', 22, 150, 13, pal.fg2, 'regular');
+    p.text(ratio === null ? '--' : `${M.roundHalfUp(ratio)}%`, w - 22, 150, 15, pal.fg, 'semibold', 'right');
+    this.bar(22, 164, inner, 5, ratio === null ? null : ratio / 100, pal.line, pal.accent);
+    p.rect(22, 190, inner, 1, pal.cardLine);
+    p.text('이번 주행 기록', 22, 210, 13, pal.fg3, 'semibold');
+    this.statRow(M.tripExtras(trip), 22, 232, inner, pal, 22, { labelSize: 13, unitSize: 12, gap: 14 });
+  }
+
+  // --- wide card (560 x 228): the bottom of an upright phone ---
+  drawCardWide(view, data, pal) {
+    const p = this.p, w = 560, h = 228, inner = w - 44;
+    this.cardShell(pal, w, h, 26);
+    const g = data.guidance;
+    if (M.guidanceVisible(g)) {
+      if (g.source === 'navdy') p.text('나브디 경유', w - 22, 30, 13, pal.fg3, 'regular', 'right');
+      this.turnHeader(data, pal, 22, 22, 88, 52, 20, w - 22);
+      this.bar(22, 128, inner, 5, view.turnProgress, pal.line, pal.accent);
+      this.statRow(this.naviStats(view, data), 22, 152, inner, pal, 28, { labelSize: 13, unitSize: 13, gap: 15 });
+      return;
+    }
+    const trip = data.trip, ratio = M.tripAutoRatio(trip);
+    p.text('이번 주행', 22, 30, 16, pal.fg2, 'semibold', 'left', 0.5);
+    p.runs([['자동 주행', 14, pal.fg2, 'regular'], [ratio === null ? '--' : `${M.roundHalfUp(ratio)}%`, 15, pal.fg, 'semibold']],
+      w - 22, 30, 'right', 8);
+    this.statRow(M.tripHeadline(trip), 22, 56, inner, pal, 30, { labelSize: 13, unitSize: 13, gap: 15 });
+    this.bar(22, 126, inner, 5, ratio === null ? null : ratio / 100, pal.line, pal.accent);
+    this.statRow(M.tripExtras(trip), 22, 152, inner, pal, 22, { labelSize: 13, unitSize: 12, gap: 14 });
   }
   naviCard(view, data, pal, x0, y0, w, h) {
     const p = this.p, g = data.guidance, cx0 = x0 + 30, cy0 = y0 + 28, inner = w - 60;
@@ -735,7 +848,7 @@ export class PrettyRenderer {
     const big = (alert.size || 1) >= 2;
     let titleSize = big ? 28 : 24;
     const detailSize = big ? 19 : 18;
-    const maxText = Math.min(700, L.W - 140);
+    const maxText = Math.min(700, L.W - 140, L.kind === 'side' ? L.scene.w - 110 : Infinity);
     while (titleSize > 20 && p.measure(title, titleSize, 'semibold') > maxText) titleSize -= 1;
     title = p.ellipsize(title, titleSize, 'semibold', maxText);
     detail = detail ? p.ellipsize(detail, detailSize, 'regular', maxText) : '';
@@ -743,9 +856,10 @@ export class PrettyRenderer {
     const icon = big ? 38 : 32;
     const w = Math.min(L.W - 24, Math.max(320, 22 + icon + 16 + textW + 28));
     const h = detail ? (big ? 84 : 76) : (big ? 62 : 56);
-    const cxBanner = L.kind === 'portrait' ? L.W / 2 : L.scene.cx;
+    const cxBanner = L.alert?.cx ?? L.scene.cx;
     const x0 = Math.max(12, Math.min(L.W - 12 - w, cxBanner - w / 2));
-    const y0 = (this.chipBottom || 66) + 16 - 10 * (1 - a);
+    const top = Math.max(L.alert?.top ?? 0, (this.chipBottom || 66) + 16);
+    const y0 = top - 10 * (1 - a);
     if (status >= 2) p.ellipseGradient(x0 + w / 2, y0 + h / 2, w * 0.62, h * 1.1, M.css(tone, 0.28 * a), M.css(tone, 0));
     p.rounded(x0, y0, w, h, 22, M.css(pal.alertBg, a));
     p.rounded(x0, y0, w, h, 22, null, M.css(tone, (status >= 1 ? 0.75 : 0.45) * a), status >= 2 ? 2 : 1.5);

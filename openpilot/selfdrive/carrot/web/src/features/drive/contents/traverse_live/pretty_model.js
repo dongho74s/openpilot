@@ -553,65 +553,101 @@ export function tripExtras(trip) {
     ['급가속', String(trip.hardAccel | 0), '회'], ['급제동', String(trip.hardBrake | 0), '회']];
 }
 
-// ---------- layout: the HUD design (1920 x 480) arranged for any viewport aspect ----------
-// Groups keep the HUD's own geometry inside: the speed group is the HUD's left panel (x 90..510, y 96..456), the card
-// group its right card (448 x 352 with room for the shadow). Only how groups are placed and scaled changes.
-export const SPEED_GROUP = Object.freeze({ x: 90, y: 96, w: 420, h: 362 });
-export const CARD_GROUP = Object.freeze({ x: 1412, y: 64, w: 488, h: 392 });
+// ---------- layout: a screen designed for each viewport shape ----------
+// Components keep their own local geometry and are placed by a translate + scale (tx, ty, k):
+//   speed 'hud'     the HUD's left panel (x 90..510, y 96..458 of the 1920 x 480 design)
+//   speed 'compact' big speed, unit and limit, gears with the set-speed pill, acceleration bar (320 x 300)
+//   card  'hud'     the HUD's right card (448 x 352 at 1432, 84, with room for its shadow)
+//   card  'compact' navigation or this drive in 380 x 300
+//   card  'wide'    the same in one wide band, 560 x 228 (portrait screens)
+export const COMPONENT_BOX = Object.freeze({
+  speed: Object.freeze({ hud: { x: 90, y: 96, w: 420, h: 362 }, compact: { x: 0, y: 0, w: 320, h: 300 } }),
+  card: Object.freeze({ hud: { x: 1412, y: 64, w: 488, h: 392 }, compact: { x: 0, y: 0, w: 380, h: 300 },
+    wide: { x: 0, y: 0, w: 560, h: 228 } }),
+});
+// kept for callers of the first version
+export const SPEED_GROUP = COMPONENT_BOX.speed.hud;
+export const CARD_GROUP = COMPONENT_BOX.card.hud;
+
+/** Place a component box inside rect (x, y, w, h), scaled to fit (at most kMax) and aligned. */
+export function fitBox(kind, variant, rect, { kMax = 1.25, alignX = 0.5, alignY = 0.5 } = {}) {
+  const box = COMPONENT_BOX[kind][variant];
+  const k = Math.max(0.05, Math.min(kMax, rect.w / box.w, rect.h / box.h));
+  const tx = rect.x + (rect.w - box.w * k) * alignX - box.x * k;
+  const ty = rect.y + (rect.h - box.h * k) * alignY - box.y * k;
+  return { variant, box, tx, ty, k };
+}
+
+export const LAYOUT_BANDS = Object.freeze({ wide: 2.9, landscape: 1.9, side: 1.3, tablet: 0.7 });
 
 /** Design canvas size and where each part goes, for a viewport of w x h CSS pixels.
- * Returns { kind, W, H, scale, speed:{tx,ty,k}, card:{tx,ty,k}, scene, chip:{x,y,anchor}, status:{x,y}, info:{x,y} }. */
+ * Returns { kind, W, H, scale, speed, card, scene, chip:{x,y,anchor}, status:{x,y}, info:{x,y}, alert:{cx, top|null} }. */
 export function prettyLayout(w, h) {
   w = Math.max(1, w); h = Math.max(1, h);
   const aspect = w / h;
-  if (aspect >= 2.9) {
+  if (aspect >= LAYOUT_BANDS.wide) {
     // the HUD itself: 480 tall, the road widens or narrows between the two panels
     const H = 480, W = 480 * aspect, inner = Math.min(W, 2400), ox = (W - inner) / 2;
     return {
       kind: 'wide', W, H, scale: h / H,
-      speed: { tx: ox, ty: 0, k: 1 }, card: { tx: ox + inner - 1920, ty: 0, k: 1 },
+      speed: { variant: 'hud', box: COMPONENT_BOX.speed.hud, tx: ox, ty: 0, k: 1 },
+      card: { variant: 'hud', box: COMPONENT_BOX.card.hud, tx: ox + inner - 1920, ty: 0, k: 1 },
       scene: sceneViewport(ox + 520, 0, inner - 1040, 480),
       chip: { x: ox + inner / 2, y: 26, anchor: 'center' }, status: { x: ox + inner - 44, y: 44 }, info: { x: ox + inner / 2, y: 434 },
+      alert: { cx: ox + inner / 2, top: null },
     };
   }
-  if (aspect >= 1.25) {
-    // three columns: the road gets at least 36 % of the width, the panels shrink together to fit beside it
-    const H = 600, W = 600 * aspect;
-    const sceneMin = Math.max(0.36 * W, 320);
-    const k = Math.min(1, (W - sceneMin - 48) / (SPEED_GROUP.w + CARD_GROUP.w), (H - 96) / Math.max(SPEED_GROUP.h, CARD_GROUP.h));
-    const sw = SPEED_GROUP.w * k, cw = CARD_GROUP.w * k;
-    const top = 88, mid = top + (H - top) / 2;
-    const left = 16 + sw, right = W - 16 - cw;
+  if (aspect >= LAYOUT_BANDS.landscape) {
+    // a phone on its side: compact speed | road | compact card, one row
+    const H = 480, W = 480 * aspect;
+    const left = 0.27 * W, right = 0.33 * W;
+    const scene = sceneViewport(16 + left, 0, W - 32 - left - right, H);
     return {
-      kind: 'columns', W, H, scale: h / H,
-      speed: { tx: 16 - SPEED_GROUP.x * k, ty: mid - (SPEED_GROUP.y + SPEED_GROUP.h / 2) * k, k },
-      card: { tx: W - 16 - (CARD_GROUP.x + CARD_GROUP.w) * k, ty: mid - (CARD_GROUP.y + CARD_GROUP.h / 2) * k, k },
-      scene: sceneViewport(left, top - 10, right - left, H - top + 10),
-      chip: { x: W / 2, y: 22, anchor: 'center' }, status: { x: W - 28, y: 42 }, info: { x: (left + right) / 2, y: H - 50 },
+      kind: 'landscape', W, H, scale: h / H,
+      speed: fitBox('speed', 'compact', { x: 16, y: 70, w: left, h: 390 }, { alignX: 0.4 }),
+      card: fitBox('card', 'compact', { x: W - 16 - right, y: 72, w: right, h: 380 }),
+      scene, chip: { x: scene.cx, y: 18, anchor: 'center' }, status: { x: W - 26, y: 38 }, info: { x: scene.cx, y: H - 48 },
+      alert: { cx: scene.cx, top: null },
     };
   }
-  // portrait: the road on top, the panels below (side by side, or stacked when that makes them bigger)
-  const W = 600, H = 600 / aspect;
-  const top = 76;
-  const sceneH = Math.max(250, Math.min(520, 0.42 * H));
-  const rest = H - top - sceneH - 12;
-  const kRow = Math.min(1, (W - 36) / (SPEED_GROUP.w + CARD_GROUP.w), rest / Math.max(SPEED_GROUP.h, CARD_GROUP.h));
-  const kStack = Math.min(1, (W - 24) / Math.max(SPEED_GROUP.w, CARD_GROUP.w), rest / (SPEED_GROUP.h + CARD_GROUP.h + 8));
-  const sceneY = top - 6, below = sceneY + sceneH + 12;
-  let speed, card;
-  if (kStack > kRow) {
-    const k = kStack, used = (SPEED_GROUP.h + CARD_GROUP.h + 8) * k, y0 = below + (rest - used) / 2;
-    speed = { tx: W / 2 - (SPEED_GROUP.x + SPEED_GROUP.w / 2) * k, ty: y0 - SPEED_GROUP.y * k, k };
-    card = { tx: W / 2 - (CARD_GROUP.x + CARD_GROUP.w / 2) * k, ty: y0 + (SPEED_GROUP.h + 8) * k - CARD_GROUP.y * k, k };
-  } else {
-    const k = kRow, mid = below + rest / 2;
-    const gap = (W - (SPEED_GROUP.w + CARD_GROUP.w) * k) / 3;
-    speed = { tx: gap - SPEED_GROUP.x * k, ty: mid - (SPEED_GROUP.y + SPEED_GROUP.h / 2) * k, k };
-    card = { tx: W - gap - (CARD_GROUP.x + CARD_GROUP.w) * k, ty: mid - (CARD_GROUP.y + CARD_GROUP.h / 2) * k, k };
+  if (aspect >= LAYOUT_BANDS.side) {
+    // tablets and head units (4:3 .. 16:9): speed over the card in a left column, a big road on the right
+    const H = 480, W = 480 * aspect;
+    const col = Math.max(230, 0.36 * W);
+    const scene = sceneViewport(14 + col + 6, 0, W - (14 + col + 6), H);
+    return {
+      kind: 'side', W, H, scale: h / H,
+      // the clock heads the left column: the road's top row only has room for the chip
+      speed: fitBox('speed', 'compact', { x: 14, y: 44, w: col, h: 0.47 * H - 34 }, { alignY: 0.3 }),
+      card: fitBox('card', 'compact', { x: 14, y: 0.5 * H, w: col, h: 0.5 * H - 12 }, { alignY: 0.4 }),
+      scene, chip: { x: scene.cx, y: 16, anchor: 'center' }, status: { x: 14 + col - 6, y: 26 }, info: { x: scene.cx, y: H - 48 },
+      alert: { cx: scene.cx, top: null },
+    };
   }
+  if (aspect >= LAYOUT_BANDS.tablet) {
+    // squarish: speed and card side by side on top, the road below
+    const W = 800, H = 800 / aspect;
+    const rowTop = 66, rowH = Math.min(320, 0.42 * H);
+    const sceneTop = rowTop + rowH + 2;
+    const scene = sceneViewport(0, sceneTop, W, H - sceneTop);
+    return {
+      kind: 'tablet', W, H, scale: w / W,
+      speed: fitBox('speed', 'compact', { x: 20, y: rowTop, w: 370, h: rowH }, { kMax: 1.1 }),
+      card: fitBox('card', 'compact', { x: 410, y: rowTop, w: 370, h: rowH }, { kMax: 1.1 }),
+      scene, chip: { x: 18, y: 14, anchor: 'left' }, status: { x: W - 20, y: 34 }, info: { x: W / 2, y: H - 50 },
+      alert: { cx: W / 2, top: sceneTop + 10 },
+    };
+  }
+  // a phone held upright: big speed on top, the road, a wide card at the bottom
+  const W = 600, H = 600 / aspect;
+  const speedTop = 64, speedH = 290, cardH = 236;
+  const sceneTop = speedTop + speedH + 4, sceneBottom = H - cardH - 14;
+  const scene = sceneViewport(0, sceneTop, W, Math.max(160, sceneBottom - sceneTop));
   return {
-    kind: 'portrait', W, H, scale: w / W, speed, card,
-    scene: sceneViewport(0, sceneY, W, sceneH),
-    chip: { x: 18, y: 18, anchor: 'left' }, status: { x: W - 18, y: 38 }, info: { x: W / 2, y: sceneY + sceneH - 44 },
+    kind: 'portrait', W, H, scale: w / W,
+    speed: fitBox('speed', 'compact', { x: 40, y: speedTop, w: 520, h: speedH }, { kMax: 1.15, alignX: 0.42 }),
+    card: fitBox('card', 'wide', { x: 20, y: H - cardH - 8, w: 560, h: cardH }, { kMax: 1 }),
+    scene, chip: { x: 18, y: 14, anchor: 'left' }, status: { x: W - 18, y: 34 }, info: { x: W / 2, y: scene.y + scene.h - 46 },
+    alert: { cx: W / 2, top: sceneTop + 10 },
   };
 }
