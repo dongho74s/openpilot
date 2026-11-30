@@ -23,7 +23,7 @@ from cluster_display import (
   speed_unit,
 )
 from cluster_renderer import ClusterUiRenderer
-from main import ClusterClockVisibilityParamReader, ClusterDisplayPreferencesParamReader
+from main import ClusterClockVisibilityParamReader, ClusterDisplayPreferencesParamReader, ClusterVehicleSlotsParamReader
 
 
 @pytest.mark.parametrize(
@@ -106,6 +106,25 @@ def test_cluster_clock_visibility_fails_visible():
 
   assert reader.read() is True
 
+
+
+def test_vehicle_slots_read_all_four_params_and_fall_back_to_auto():
+  class FakeParams:
+    def __init__(self, values):
+      self.values = values
+
+    def get(self, name):
+      value = self.values.get(name)
+      if isinstance(value, Exception):
+        raise value
+      return value
+
+  reader = object.__new__(ClusterVehicleSlotsParamReader)
+  reader._params = FakeParams({"ClusterHudVehicleSlot1": 3, "ClusterHudVehicleSlot2": b"10",
+                               "ClusterHudVehicleSlot3": RuntimeError("read failed"), "ClusterHudVehicleSlot4": 13})
+  assert reader.read() == (3, 10, 0, 0)
+  reader._params = None
+  assert reader.read() == (0, 0, 0, 0), "no Params (PC/Mac): all Auto"
 
 def test_trip_report_draws_english_imperial_labels(monkeypatch):
   renderer = object.__new__(ClusterUiRenderer)

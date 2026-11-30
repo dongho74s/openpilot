@@ -106,6 +106,11 @@ CAR_GLASS = _unit_shape(_unit_roof(0.19, 0.58, 0.23, 0.24, 0.28, 0.10, 0.08))
 
 class Layout2DrawMixin:
   display_layout = 1
+  # ClusterHudVehicleSlot1..4 (cluster_config.VEHICLE_SLOT_*): what each cell of the vehicle card shows.
+  vehicle_slots = L2.VEHICLE_SLOTS_AUTO
+
+  def set_vehicle_slots(self, slots) -> None:
+    self.vehicle_slots = L2.normalize_vehicle_slots(slots)
 
   # --- fonts -------------------------------------------------------------------------------------------------------
   def _l2_font(self, weight: str, text: str):
@@ -736,16 +741,16 @@ class Layout2DrawMixin:
     self._l2_text("--" if ratio is None else f"{L2.round_half_up(ratio)}%", x0 + w - 30.0, ry, 17.0, pal.fg, "semibold",
                   anchor="right")
     self._l2_bar(cx0, ry + 16.0, inner, 6.0, None if ratio is None else ratio / 100.0, pal.line, pal.accent)
-    # what the car reports (fuel, oil life, battery), or this drive's extremes when it reports nothing
-    readings = L2.vehicle_readings(state.vehicle_info)
-    title = "차량" if readings else "이번 주행 기록"
-    rows = readings or L2.trip_extras(trip, self.is_metric)
+    # ClusterHudVehicleSlot1..4; all Auto shows what the car reports (fuel, oil life, battery; Malibu: battery,
+    # coolant, intake, generator), or this drive's extremes when it reports nothing. Four cells get four columns.
+    title, rows = L2.vehicle_card_cells(state.vehicle_info, trip, self.vehicle_slots, self.is_metric)
+    columns = 4 if len(rows) >= 4 else 3
     div_y = ry + 44.0
     self._l2_rect(cx0, div_y, inner, 1.0, pal.card_line)
     self._l2_text(title, cx0, div_y + 22.0, 15.0, pal.fg3, "semibold")
-    self._l2_stat_row(rows, cx0, div_y + 50.0, inner, pal, 26.0)
-    col_w = inner / 3.0
-    for i, (_label, _value, _unit, gauge) in enumerate(rows[:3]):
+    self._l2_stat_row(rows, cx0, div_y + 50.0, inner, pal, 26.0, columns)
+    col_w = inner / columns
+    for i, (_label, _value, _unit, gauge) in enumerate(rows[:columns]):
       if gauge is not None:
         self._l2_bar(cx0 + i * col_w, div_y + 108.0, col_w - 22.0, 4.0, gauge, pal.line, pal.fg2)
 

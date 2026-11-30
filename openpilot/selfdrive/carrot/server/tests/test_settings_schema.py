@@ -549,6 +549,26 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (0, 6, 1, "select")
 
 
+
+def test_vehicle_card_slots_are_registered_selects_in_their_own_hud_group(settings, params):
+  by_name = {param["name"]: param for param in params}
+  names = [f"ClusterHudVehicleSlot{n}" for n in range(1, 5)]
+  display = next(category for category in settings["menu"] if category["id"] == "DISPLAY")
+  hud = next(group for group in display["groups"] if group["id"] == "DISP_HUD")
+  group_ids = [group["id"] for group in hud["groups"]]
+  assert group_ids.index("HUD_VEHICLE") == group_ids.index("HUD_SCREEN") + 1
+  assert next(group for group in hud["groups"] if group["id"] == "HUD_VEHICLE")["params"] == names
+  params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  for name in names:
+    assert f'{{"{name}", {{PERSISTENT, INT, "0"}}}}' in params_keys
+    slot = by_name[name]
+    assert (slot["min"], slot["max"], slot["default"], slot["control"]) == (0, 12, 0, "select")
+    for lang in ("ko", "en", "zh"):
+      assert len(slot["options"][lang]) == 13, (name, lang)
+    assert slot["options"]["ko"][:4] == ["자동", "비움", "배터리 전압", "냉각수 온도"]
+    assert slot["options"]["en"][0] == "Auto"
+  assert by_name["ClusterHudVehicleSlot1"]["options"] == by_name["ClusterHudVehicleSlot4"]["options"]
+
 def test_cluster_camera_preference_is_in_brightness_and_view(settings, params):
   by_name = {p["name"]: p for p in params}
   camera = by_name["ShowCameraWithCluster"]

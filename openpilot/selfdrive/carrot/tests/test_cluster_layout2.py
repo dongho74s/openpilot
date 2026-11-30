@@ -147,6 +147,85 @@ def test_vehicle_readings_show_only_what_the_car_reports_with_gauges():
   assert L2.vehicle_readings(None) == [] and L2.vehicle_readings(HudVehicleInfo(outside_temp_c=5.0)) == []
 
 
+def test_malibu_readings_fill_four_columns():
+  malibu = HudVehicleInfo(battery_voltage=13.625, coolant_temp_c=95.0, intake_temp_c=21.0, generator_load_percent=63.0)
+  rows = L2.vehicle_readings(malibu)
+  assert [(k, v, u) for k, v, u, _g in rows] == [("배터리", "13.6", "V"), ("냉각수", "95", "°C"), ("흡기", "21", "°C"),
+                                                ("발전기", "63", "%")]
+  assert rows[1][3] is None and rows[2][3] is None and rows[3][3] == pytest.approx(0.63)
+
+
+
+# --- ClusterHudVehicleSlot1..4 ---------------------------------------------------------------------------------------
+import cluster_config as CFG
+
+MALIBU = HudVehicleInfo(outside_temp_c=4.5, battery_voltage=13.625, coolant_temp_c=95.0, intake_temp_c=21.0,
+                        generator_load_percent=63.0, engine_rpm=1400.0)
+TRAVERSE = HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5, oil_life_percent=84.7, battery_voltage=13.9)
+TRIP = TripReportState(max_speed_kph=67.4, hard_accel_count=2, hard_brake_count=1)
+
+
+def cells(info, slots, trip=TRIP):
+  title, rows = L2.vehicle_card_cells(info, trip, slots)
+  return title, [(k, v, u) for k, v, u, _g in rows]
+
+
+def test_all_auto_slots_keep_the_card_as_the_car_reports_it():
+  for info in (MALIBU, TRAVERSE, HudVehicleInfo(), None):
+    readings = L2.vehicle_readings(info)
+    title, rows = L2.vehicle_card_cells(info, TRIP, CFG.VEHICLE_SLOTS_AUTO)
+    assert (title, rows) == (("차량", readings) if readings else ("이번 주행 기록", L2.trip_extras(TRIP)))
+  assert L2.vehicle_card_cells(None, None, (0, 0, 0, 0)) == ("이번 주행 기록", [])
+
+
+def test_picked_slots_show_their_value_in_order():
+  S = CFG
+  assert cells(MALIBU, (S.VEHICLE_SLOT_RPM, S.VEHICLE_SLOT_OUTSIDE, S.VEHICLE_SLOT_COOLANT, S.VEHICLE_SLOT_TOP_SPEED)) == \
+    ("차량", [("엔진 회전", "1,400", "rpm"), ("바깥", "5", "°C"), ("냉각수", "95", "°C"), ("최고 속도", "67", "km/h")])
+  assert cells(TRAVERSE, (S.VEHICLE_SLOT_HARD_ACCEL, S.VEHICLE_SLOT_HARD_BRAKE, S.VEHICLE_SLOT_EMPTY, S.VEHICLE_SLOT_EMPTY)) \
+    == ("이번 주행 기록", [("급가속", "2", "회"), ("급제동", "1", "회")])
+
+
+def test_a_value_the_car_does_not_send_shows_dashes_with_no_gauge():
+  title, rows = L2.vehicle_card_cells(TRAVERSE, TRIP, (CFG.VEHICLE_SLOT_COOLANT, CFG.VEHICLE_SLOT_GENERATOR, 1, 1))
+  assert title == "차량" and rows == [("냉각수", "--", "°C", None), ("발전기", "--", "%", None)]
+  _title, rows = L2.vehicle_card_cells(MALIBU, None, (CFG.VEHICLE_SLOT_TOP_SPEED, 1, 1, 1))
+  assert rows == [("최고 속도", "--", "km/h", None)], "no drive yet"
+
+
+def test_auto_cells_fill_with_reported_values_no_other_cell_picked():
+  S = CFG
+  # the Malibu reports battery, coolant, intake, generator and rpm: Auto skips the picked coolant and battery
+  assert cells(MALIBU, (S.VEHICLE_SLOT_COOLANT, S.VEHICLE_SLOT_AUTO, S.VEHICLE_SLOT_BATTERY, S.VEHICLE_SLOT_AUTO)) == \
+    ("차량", [("냉각수", "95", "°C"), ("흡기", "21", "°C"), ("배터리", "13.6", "V"), ("발전기", "63", "%")])
+  # nothing left to fill: the Auto cell is left out instead of showing dashes
+  assert cells(TRAVERSE, (S.VEHICLE_SLOT_AUTO,) * 3 + (S.VEHICLE_SLOT_OUTSIDE,)) == \
+    ("차량", [("연료", "35", "%"), ("오일 수명", "85", "%"), ("배터리", "13.9", "V"), ("바깥", "5", "°C")])
+  assert cells(HudVehicleInfo(), (S.VEHICLE_SLOT_AUTO, S.VEHICLE_SLOT_TOP_SPEED, S.VEHICLE_SLOT_AUTO, 1)) == \
+    ("이번 주행 기록", [("최고 속도", "67", "km/h")])
+
+
+def test_gauges_stay_on_their_readings():
+  _title, rows = L2.vehicle_card_cells(MALIBU, TRIP, (CFG.VEHICLE_SLOT_GENERATOR, CFG.VEHICLE_SLOT_BATTERY, 1, 1))
+  assert rows[0][3] == pytest.approx(0.63) and 0.0 < rows[1][3] < 1.0
+  high = HudVehicleInfo(battery_voltage=16.0)
+  assert L2.vehicle_card_cells(high, None, (CFG.VEHICLE_SLOT_BATTERY, 1, 1, 1))[1][0][3] == 1.0, "clamped"
+
+
+@pytest.mark.parametrize("slots, expected", [
+  ((), (0, 0, 0, 0)), (None, (0, 0, 0, 0)), ((3,), (3, 0, 0, 0)), ((1, 2, 3, 4, 5), (1, 2, 3, 4)),
+  ((b"9", "12", " 5 ", 13), (9, 12, 5, 0)), ((-1, None, "x", True), (0, 0, 0, 0)),
+])
+def test_slot_values_are_normalised_to_four_known_items(slots, expected):
+  assert L2.normalize_vehicle_slots(slots) == expected
+  assert L2.vehicle_card_cells(MALIBU, TRIP, slots) == L2.vehicle_card_cells(MALIBU, TRIP, expected)
+
+
+def test_every_slot_item_has_a_cell():
+  for item in range(CFG.VEHICLE_SLOT_BATTERY, CFG.VEHICLE_SLOT_MAX + 1):
+    _title, rows = L2.vehicle_card_cells(HudVehicleInfo(), TRIP, (item, 1, 1, 1))
+    assert len(rows) == 1 and rows[0][0], item
+
 def test_turn_progress_fills_as_the_maneuver_gets_closer():
   sm = L2.Layout2Smoother()
   guide = lambda d, text="국제여객터미널": HudRouteGuidance(d, 1, text, 19921, 1777, "navdy")  # noqa: E731
@@ -182,6 +261,13 @@ def test_vehicle_info_from_car_state_uses_only_valid_groups():
   assert L2.vehicle_info_from_car_state(replace_ns(malibu, fuelGauge=0.5, engineRpm=1400.0)) == \
     HudVehicleInfo(fuel_percent=50.0, engine_rpm=1400.0)
   assert L2.vehicle_info_from_car_state(None) is None
+  reporting = replace_ns(malibu, vehicleCare=replace_ns(malibu.vehicleCare, engineTempValid=True, coolantTempC=95.0,
+                                                         intakeAirTempC=21.0, systemVoltageValid=True, systemVoltage=13.625,
+                                                         generatorLoadValid=True, generatorLoadPercent=63.0))
+  assert L2.vehicle_info_from_car_state(reporting) == HudVehicleInfo(battery_voltage=13.625, coolant_temp_c=95.0,
+                                                                     intake_temp_c=21.0, generator_load_percent=63.0)
+  invalid = replace_ns(malibu, vehicleCare=replace_ns(reporting.vehicleCare, engineTempValid=False, generatorLoadValid=False))
+  assert L2.vehicle_info_from_car_state(invalid) == HudVehicleInfo(battery_voltage=13.625)
 
 
 def replace_ns(obj, **fields):
@@ -289,8 +375,20 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
                    if (lambda p: p[2] > p[0] + 60)(image.getpixel((x, y))))
         assert blue > box.width * box.height * 0.15, "the lead is drawn blue where the road scene puts it"
         assert image.getpixel((960, 470)) != bg, "road surface reaches the bottom"
+    # picked cells: a dashed cell, a trip value and an Auto fill draw without a failing section
+    renderer.set_vehicle_slots((CFG.VEHICLE_SLOT_COOLANT, CFG.VEHICLE_SLOT_TOP_SPEED, CFG.VEHICLE_SLOT_EMPTY,
+                                CFG.VEHICLE_SLOT_AUTO))
+    renderer.render_to_png_bytes(card)
+    assert renderer._ambient_step_errors_logged == set()
   finally:
     renderer.close()
+
+
+def test_the_renderer_keeps_normalised_vehicle_slots(renderer_class):
+  renderer = object.__new__(renderer_class)
+  assert renderer.vehicle_slots == CFG.VEHICLE_SLOTS_AUTO
+  renderer.set_vehicle_slots(("3", 99, CFG.VEHICLE_SLOT_EMPTY))
+  assert renderer.vehicle_slots == (3, 0, 1, 0)
 
 
 # --- smoothing over time -----------------------------------------------------------------------------------------

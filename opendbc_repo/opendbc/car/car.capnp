@@ -325,6 +325,14 @@ struct CarState {
     batteryCurrent @9 :Float32;  # amps, positive = charging
     batterySocValid @10 :Bool;
     batterySocPercent @11 :Float32;
+    # Malibu (ECM/BCM frames on bus0; the Traverse leaves these invalid)
+    engineTempValid @12 :Bool;      # ECM 0x4C1
+    coolantTempC @13 :Float32;
+    intakeAirTempC @14 :Float32;
+    systemVoltageValid @15 :Bool;   # BCM 0x12A byte3; no battery current sensor on this car
+    systemVoltage @16 :Float32;
+    generatorLoadValid @17 :Bool;   # ECM 0x3F9 byte7: generator (alternator) load, how hard it is charging
+    generatorLoadPercent @18 :Float32;
   }
 
   # GM Malibu ASCM harness on openpilot longitudinal: the ASCM has marked its own speed and yaw rate for the radar invalid
