@@ -1013,12 +1013,60 @@ export class PrettyRenderer {
       if (nav) this.turnBanner(card.x + 10 * t, card.y + 10 * t, Math.min(card.w - 20 * t, 400 * t), view, g, pal, t);
       this.summaryRow(remainder || [head[0], head[1], auto], c.x, lineY, c.w, pal, t);
     } else {
-      // no map: the HUD's own navigation (or trip) card, at its own proportions, not stretched to the panel
-      // (its visible card is 448 x 352 at 1432, 84 of the HUD; edge to edge with the panel, a little above centre)
-      const room = floor - top - 8 * t, k = Math.min(1.1, c.w / 448, room / 352);
-      this.group({ tx: c.x - 1432 * k, ty: top + (room - 352 * k) * 0.3 - 84 * k, k }, () => this.drawCard(view, data, pal));
+      // no map: a compact card (the next turn and the remainder, or this drive) and the car's state at the bottom
+      const cardBottom = nav ? this.compactNavCard(c.x, top, c.w, view, data, pal, t) : this.compactTripCard(c.x, top, c.w, data, pal, t);
+      if (data.vehicle) this.vehicleStatus(c.x, cardBottom + 18 * t, c.w, floor - 6 * t, data.vehicle, pal, t);
     }
     if (music) this.musicLine({ x: c.x, y: musicY, w: Math.min(c.w, 360 * t) }, music, pal, t);
+  }
+  /** The next turn and the remainder in a short card. Returns its bottom. */
+  compactNavCard(x, y, w, view, data, pal, t) {
+    const pad = 18 * t, h = 160 * t;
+    this.p.rounded(x, y, w, h, 18 * t, pal.card, pal.cardLine);
+    const by = this.turnBlock(x + pad, y + pad, w - pad * 2, view, data.guidance, pal, t, 56 * t, 36 * t);
+    this.summaryRow(this.naviStats(view, data), x + pad, by + 20 * t, w - pad * 2, pal, t);
+    return y + h;
+  }
+  /** This drive in a short card: distance, time, average speed, and how much of it openpilot drove. Returns its bottom. */
+  compactTripCard(x, y, w, data, pal, t) {
+    const p = this.p, pad = 18 * t, h = 150 * t, iw = w - pad * 2, trip = data.trip, ratio = M.tripAutoRatio(trip);
+    p.rounded(x, y, w, h, 18 * t, pal.card, pal.cardLine);
+    p.text('이번 주행', x + pad, y + 26 * t, 14 * t, pal.fg3, 'semibold');
+    this.summaryRow(M.tripHeadline(trip), x + pad, y + 72 * t, iw, pal, t);
+    const ry = y + h - 26 * t;
+    p.text('자동 주행', x + pad, ry - 14 * t, 12 * t, pal.fg3, 'regular');
+    p.text(ratio === null ? '--' : `${M.roundHalfUp(ratio)}%`, x + w - pad, ry - 14 * t, 14 * t, pal.fg, 'semibold', 'right');
+    this.bar(x + pad, ry, iw, 4 * t, ratio === null ? null : ratio / 100, pal.line, pal.accent);
+    return y + h;
+  }
+  /** The car's state in small tiles, sitting on the bottom of the room it is given: doors, seat belt, parking brake
+   * or auto hold, steering angle. Red when something needs the driver (a door open, a belt off). */
+  vehicleStatus(x, top, w, bottom, v, pal, t) {
+    const p = this.p, sa = Number(v.steer) || 0, deg = Math.round(Math.abs(sa));
+    const tiles = [
+      [v.door ? 'car.top.door.front.left.and.front.right.and.rear.left.and.rear.right.open' : 'car.side', '문', v.door ? '열림' : '닫힘', v.door ? pal.red : null],
+      ['figure.seated.seatbelt', '안전벨트', v.belt ? '미착용' : '착용', v.belt ? pal.red : null],
+      v.pbrake ? ['parkingsign.brakesignal', '브레이크', '주차 브레이크', pal.warn]
+        : v.hold ? ['auto.brakesignal', '브레이크', '오토홀드', pal.accent] : ['brakesignal', '브레이크', '해제', null],
+      ['steeringwheel', '조향각', deg < 1 ? '0°' : `${sa > 0 ? '좌' : '우'} ${deg}°`, null],
+    ];
+    const gap = 10 * t, th = 64 * t, title = 28 * t;
+    const two = bottom - top >= title + th * 2 + gap;   // two rows of two with a title, or one row of four
+    if (!two && bottom - top < th) return;
+    const cols = two ? 2 : 4, rows = two ? 2 : 1, tw = (w - gap * (cols - 1)) / cols;
+    let y = bottom - rows * th - (rows - 1) * gap;
+    if (two) p.text('차량 상태', x, y - 16 * t, 14 * t, pal.fg3, 'semibold');
+    tiles.forEach(([icon, label, value, tone], i) => {
+      const tx = x + (i % cols) * (tw + gap), ty = y + Math.floor(i / cols) * (th + gap);
+      p.rounded(tx, ty, tw, th, 14 * t, pal.card, tone ? M.css(tone, 0.6) : pal.cardLine);
+      const color = tone || pal.fg;
+      this.icon(icon, tx + 30 * t, ty + th / 2, 26 * t, tone || pal.fg2);
+      const lx = tx + 54 * t, maxW = tw - 54 * t - 10 * t;
+      if (two) {
+        p.text(label, lx, ty + 22 * t, 12 * t, pal.fg3, 'regular');
+        p.text(p.ellipsize(value, 17 * t, 'semibold', maxW), lx, ty + 43 * t, 17 * t, color, 'semibold');
+      } else p.text(p.ellipsize(value, 15 * t, 'semibold', maxW), lx, ty + th / 2, 15 * t, color, 'semibold');
+    });
   }
   /** The next turn: a tile with the arrow, the distance, the road; a thin progress line under it. Returns the y below. */
   turnBlock(x, y, w, view, g, pal, t, tile, valueSize) {
@@ -1334,6 +1382,7 @@ export function createPrettyView(options = {}) {
       guidance: input.guidance, trip: trip.snapshot(), clock: M.clock12(new Date()), nowMs: Date.now(),
       music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
+      vehicle: t - st.rx.raw < 1.5 ? { door: st.cs.door, belt: st.cs.belt, pbrake: st.cs.pbrake, hold: st.cs.hold, steer: st.cs.sa } : null,
     };
     const dark = isDark();
     view.classList.toggle('is-light', !dark);

@@ -8,6 +8,8 @@ let names = [
   "exclamationmark.triangle.fill", "info.circle.fill",
   "arrow.turn.up.left", "arrow.turn.up.right", "arrow.up.left", "arrow.up.right", "arrow.up",
   "arrow.uturn.left", "arrow.trianglehead.counterclockwise", "flag.checkered",
+  "car.side", "car.top.door.front.left.and.front.right.and.rear.left.and.rear.right.open", "figure.seated.seatbelt",
+  "parkingsign.brakesignal", "auto.brakesignal", "brakesignal",
 ]
 let cell = 96, pad = 6, cols = 6
 let rows = (names.count + cols - 1) / cols

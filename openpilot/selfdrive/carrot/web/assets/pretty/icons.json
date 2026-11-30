@@ -29,9 +29,29 @@
       480,
       96
     ],
+    "auto.brakesignal" : [
+      0,
+      288
+    ],
+    "brakesignal" : [
+      96,
+      288
+    ],
+    "car.side" : [
+      192,
+      192
+    ],
+    "car.top.door.front.left.and.front.right.and.rear.left.and.rear.right.open" : [
+      288,
+      192
+    ],
     "exclamationmark.triangle.fill" : [
       384,
       0
+    ],
+    "figure.seated.seatbelt" : [
+      384,
+      192
     ],
     "flag.checkered" : [
       96,
@@ -48,6 +68,10 @@
     "music.note" : [
       288,
       0
+    ],
+    "parkingsign.brakesignal" : [
+      480,
+      192
     ],
     "steeringwheel" : [
       0,
