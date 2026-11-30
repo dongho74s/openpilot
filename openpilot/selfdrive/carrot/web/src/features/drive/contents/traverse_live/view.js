@@ -69,17 +69,20 @@ export const CSS = `
 .ctl-conn::before{content:"";width:7px;height:7px;border-radius:50%;background:#a05a1e}
 .ctl-conn.is-live::before{background:#2fae5a}.ctl-conn.is-idle::before{background:#3088ff}
 .ctl-idle{position:absolute;left:50%;top:24%;transform:translate(-50%,-50%);text-align:center;color:#8a929a;
-  font-size:calc(17 * var(--ctl-u));line-height:1.6;pointer-events:none}
+  font-size:calc(17 * var(--ctl-u));line-height:1.6;pointer-events:none;max-width:86%}
 .ctl-idle b{color:#eef1f4;font-weight:600}
 `;
 
 const TEXT = {
   ko: { reset: '↺ 기본 시점', connecting: '연결 중…', receiving: '수신 중', open: '연결됨 · 시동을 켜면 표시', noCan: ' (CAN 없음)',
-    idleTitle: '콤마에 연결됨', idleBody: '시동을 켜면 주행 화면이 나옵니다' },
+    idleTitle: '콤마에 연결됨', idleBody: '시동을 켜면 주행 화면이 나옵니다', failTitle: '주행 데이터에 연결하지 못했습니다',
+    failBody: '원격 접속에서는 볼 수 없습니다. 콤마와 같은 망(핫스팟·와이파이)에서 열어 주세요.' },
   en: { reset: '↺ Reset view', connecting: 'Connecting…', receiving: 'Receiving', open: 'Connected · shows when the car is on', noCan: ' (no CAN)',
-    idleTitle: 'Connected to the comma', idleBody: 'The drive view appears when the car is on' },
+    idleTitle: 'Connected to the comma', idleBody: 'The drive view appears when the car is on', failTitle: 'Cannot reach the drive data',
+    failBody: 'Not available over remote access. Open it on the same network as the comma (hotspot or Wi-Fi).' },
   zh: { reset: '↺ 默认视角', connecting: '正在连接…', receiving: '接收中', open: '已连接 · 车辆启动后显示', noCan: '（无 CAN）',
-    idleTitle: '已连接 comma', idleBody: '车辆启动后显示行驶画面' },
+    idleTitle: '已连接 comma', idleBody: '车辆启动后显示行驶画面', failTitle: '无法连接行驶数据',
+    failBody: '远程访问时不可用。请在与 comma 相同的网络（热点或 Wi-Fi）中打开。' },
 };
 
 function viewText(doc) {
@@ -185,7 +188,7 @@ export function createTraverseLiveView(options = {}) {
     status() { renderStatus(); },
   }, { base: options.socketBase, decoder: options.decoder });
 
-  let rafId = 0, running = false, destroyed = false;
+  let rafId = 0, running = false, destroyed = false, startedAt = 0, everOpen = false;
   let lastHud = 0, frames = 0, fpsT = 0, fps = 0, lastDraw = 0;
   const perf = { build: 0, draw: 0, n: 0, text: '' };
   let size = { w: 0, h: 0 };
@@ -211,8 +214,11 @@ export function createTraverseLiveView(options = {}) {
     conn.textContent = `${live ? T.receiving : (open ? T.open : T.connecting)}${live && !canLive ? T.noCan : ''}`
       + `${running ? `  ·  ${fps.toFixed(0)} fps${perf.text}` : ''}`;
     conn.className = live ? 'ctl-conn is-live' : (open ? 'ctl-conn is-idle' : 'ctl-conn');
-    idleTitle.textContent = T.idleTitle; idleBody.textContent = T.idleBody;
-    idle.hidden = !(open && !live);
+    // never connected after a few seconds: most often remote access, which does not carry /ws/viz
+    const failed = running && !open && !everOpen && performance.now() - startedAt > 5000;
+    if (open) everOpen = true;
+    idleTitle.textContent = failed ? T.failTitle : T.idleTitle; idleBody.textContent = failed ? T.failBody : T.idleBody;
+    idle.hidden = !((open && !live) || failed);
   }
 
   function loop(nowMs) {
@@ -330,6 +336,7 @@ export function createTraverseLiveView(options = {}) {
   function start() {
     if (destroyed || running) return false;
     running = true;
+    startedAt = performance.now(); everOpen = false;
     link.start();
     resize();
     renderStatus();

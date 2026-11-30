@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["b936b29e"],
+      "ko": "이쁘니 모드: 레이더가 없는 차(볼트 등)에서도 앞차가 끊기지 않게, 오픈파일럿이 앞차로 치기 전 단계의 카메라 앞차까지 함께 보여 줍니다. 원격 접속 주소로 열면 주행 데이터가 들어오지 않아 화면이 움직이지 않는데, 이제 이 경우 '원격 접속에서는 볼 수 없습니다. 콤마와 같은 망에서 열어 주세요'라고 알려 줍니다(3D 뷰도 같음).",
+      "en": "Pretty mode: on cars without a radar (Bolt and others) the lead no longer drops out, as the camera's lead is shown a little before openpilot counts it. Opened over remote access, where no drive data comes through, pretty mode and the 3D view now say so and ask to open the page on the comma's network."
+    },
+    {
       "commits": ["34f2126d"],
       "ko": "당근웹 주행 탭 시작 화면의 '3D 뷰 시작' 아래에 '이쁘니 모드' 버튼을 넣었습니다. 누르면 당근비전 자리에 외부 HUD 레이아웃 2와 같은 화면(속도·제한속도·기어·설정 속도, 차선과 주변 차, 내비 안내 또는 이번 주행 기록)이 나옵니다. 화면 비율에 맞춰 배치가 바뀌고(넓으면 계기판 그대로, 가로는 세 칸, 세로는 도로 위·카드 아래), 화면을 한 번 탭하면 밝게·어둡게 버튼이 나옵니다. 그리기는 폰이 하고 콤마는 데이터만 보내며, 3D 뷰보다 가볍습니다.",
       "en": "Pretty mode on the carrot web: a button under '3D View' on the Drive start screen shows the external HUD's layout 2 (speed, limit, gear, set speed, lanes and nearby cars, navigation or this drive's record) in Carrot Vision's place. The layout follows the screen shape (the HUD as is when wide, three columns in landscape, road on top in portrait); tap once for the light/dark button. The phone draws it and the comma only sends data; it is lighter than the 3D view."
