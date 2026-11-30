@@ -3,6 +3,21 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["ffa7046a"],
+      "ko": "외부 HUD 표시 모드 2의 오른쪽 차량 카드에서 네 칸에 띄울 값을 직접 고를 수 있습니다(당근웹 › 화면 › 외부 HUD › 차량 카드 › 칸 1~4). 배터리 전압, 냉각수·흡기 온도, 발전기 부하, 연료, 오일 수명, 바깥 온도, 엔진 회전수, 이번 주행 최고 속도·급가속·급제동 중에서 고르고, 비움을 고르면 그 칸을 뺍니다. 네 칸 모두 자동(기본)이면 지금과 같습니다. 차가 보내지 않는 값은 '--'로 나옵니다. 말리부 ASCM은 이제 냉각수·흡기 온도, 배터리 전압, 발전기 부하(충전을 얼마나 세게 하는지), 바깥 온도를 HUD에 보여 줍니다(배터리 전류 센서가 없는 차라 충전 전류는 없음).",
+      "en": "External HUD display mode 2: pick the value of each of the four vehicle card cells (Carrot Web > Display > External HUD > Vehicle Card > Cell 1-4) from battery voltage, coolant and intake air temperature, generator load, fuel, oil life, outside temperature, engine rpm and this drive's top speed, hard accelerations and hard brakes; Empty leaves a cell out. All four on Auto (default) keeps the card as before, and a value the car does not report shows '--'. The Malibu ASCM now shows coolant and intake air temperature, battery voltage, generator load and the outside temperature on the HUD (it has no battery current sensor, so no charging current)."
+    },
+    {
+      "commits": ["bab5dea6"],
+      "ko": "트래버스: 오픈파일럿이 보내는 가속·회생 명령(0x2CB)의 체크섬을 순정 모듈과 같은 방식으로 고쳤습니다. 예전 계산은 약 0.35%의 프레임(로그 63,468개 중 220개)에서 틀려 엔진 쪽이 그 명령을 무시했습니다. 판다 펌웨어는 바뀌지 않습니다.",
+      "en": "Traverse: openpilot's gas/regen command (0x2CB) now uses the stock module's checksum. The old sum was wrong on about 0.35% of frames (220 of 63,468 logged) and the ECM ignored those commands. No panda firmware change."
+    },
+    {
+      "commits": ["e5f3c47f"],
+      "ko": "말리부 ASCM: 오픈파일럿이 보내는 가속·회생 명령(0x2CB)의 체크섬을 차의 ASCM과 같은 방식으로 고쳤습니다. 예전 계산은 약 0.6%의 프레임(로그 133,571개 중 831개)에서 틀려 엔진 쪽이 그 명령을 무시했습니다. 판다 펌웨어는 바뀌지 않습니다.",
+      "en": "Malibu ASCM: openpilot's gas/regen command (0x2CB) now uses the car's own ASCM checksum. The old sum was wrong on about 0.6% of frames (831 of 133,571 logged) and the ECM ignored those commands. No panda firmware change."
+    },
+    {
       "commits": ["945f52e8", "dfecabe1", "8ab3d8eb"],
       "ko": "당근비전·이쁘니 모드·3D 뷰에 전체화면을 넣었습니다. 이쁘니 모드와 3D 뷰는 시작 버튼을 누르면 바로 전체화면이 되고, 화면을 한 번 탭할 때마다 전체화면과 원래 크기가 바뀝니다(3D 뷰의 끌기·확대·두 번 탭은 그대로). 당근비전은 오른쪽 아래 버튼 줄의 전체화면 버튼을 쓰면 됩니다. 이쁘니 모드는 화면 모양마다 따로 만든 화면이 나옵니다: 아주 넓으면 계기판 그대로, 눕힌 폰은 한 줄, 태블릿·헤드유닛(1920×1280 등)은 왼쪽 칸에 속도·카드와 오른쪽에 큰 도로, 정사각형은 위에 속도·카드와 아래 도로, 세로 폰은 위 속도·가운데 도로·아래 안내 카드.",
       "en": "Fullscreen for Carrot Vision, pretty mode and the 3D view. Pretty mode and the 3D view start in fullscreen and each tap switches between fullscreen and their area (dragging, zooming and the double tap in the 3D view are unchanged); Carrot Vision has a fullscreen button in its bottom-right row. Pretty mode now has a screen for each shape: the HUD when very wide, one row on a phone on its side, a left column with speed and card beside a big road on tablets and head units (1920x1280 and similar), speed and card over the road when squarish, and speed, road and a guidance card stacked on an upright phone."
