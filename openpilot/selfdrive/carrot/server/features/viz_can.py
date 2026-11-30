@@ -3,7 +3,8 @@
 /ws/viz      one socket with everything the app needs, multiplexed like /ws/raw_multiplex:
              [len(name)][name utf-8][payload]
              - cereal services as raw Event capnp, read from conflated sockets once per 100 ms tick
-               (carState/modelV2/radarState 10 Hz, carControl 5 Hz, selfdriveState 2.5 Hz; the app smooths lanes).
+               (carState/modelV2/radarState 10 Hz, carControl 5 Hz, selfdriveState 2.5 Hz, carrotMan 2 Hz,
+               carrotNavi 1 Hz; the app smooths lanes).
              - name "vizCan": the CAN batch below.
 /ws/viz_can  the CAN batch alone.
 
@@ -40,9 +41,15 @@ INTERVAL_S = 0.1                 # CAN batch period = tick; camera objects come 
 TICK_S = 0.1
 IDLE_TICK_S = 0.5
 IDLE_AFTER_S = 2.0
-# carrotMan (navigation: next turn, speed limit, arrival) feeds the web's pretty mode; it changes about once a second.
+# Navigation for the web's pretty mode (next turn, distance, road speed limit, arrival):
+#   carrotNavi  the Carrot Navi receiver (navigation apps without Navdy sending V2, TMAP Bridge relaying Android Auto).
+#               Every message carries the whole route polyline (up to 4,096 points, ~64 KB), so once a second, and
+#               only to clients that ask for it with /ws/viz?navi=1 (the pretty mode; not the 3D view or the phone app).
+#   carrotMan   the fallback (Navdy, or a navigation app posting to carrot_man's 7713 with network input selected).
 SERVICE_INTERVALS = {'carState': 0.1, 'modelV2': 0.1, 'radarState': 0.1, 'carControl': 0.2, 'selfdriveState': 0.4,
-                     'carrotMan': 0.5}
+                     'carrotMan': 0.5, 'carrotNavi': 1.0}
+OPT_IN_SERVICES = frozenset({'carrotNavi'})
+VIZ_KINDS = ('viz', 'viz+navi')
 CAN_NAME = 'vizCan'
 MAX_FRAMES = 4000
 WANTED: dict[int, frozenset[int]] = {
@@ -222,7 +229,8 @@ class VizHub:
   """One poll loop shared by all live-view clients; it exists only while a client is connected."""
 
   def __init__(self, messaging: Any = None, log_module: Any = None) -> None:
-    self.clients: dict[Any, str] = {}            # ws -> 'viz' (services + CAN) | 'can' (CAN batch only)
+    # ws -> 'viz' (services + CAN) | 'viz+navi' (the same plus carrotNavi) | 'can' (CAN batch only)
+    self.clients: dict[Any, str] = {}
     self.task: asyncio.Task | None = None
     self._messaging, self._log = messaging, log_module
 
@@ -234,9 +242,9 @@ class VizHub:
   def unregister(self, ws: Any) -> None:
     self.clients.pop(ws, None)
 
-  async def _send(self, kind: str, data: bytes) -> None:
+  async def _send(self, kinds: tuple[str, ...], data: bytes) -> None:
     for ws, k in list(self.clients.items()):
-      if k != kind:
+      if k not in kinds:
         continue
       if ws.closed:
         self.clients.pop(ws, None)
@@ -261,10 +269,13 @@ class VizHub:
         now = time.monotonic()
         idle = now - last_data > IDLE_AFTER_S
         got = False
-        want_services = any(k == 'viz' for k in self.clients.values())
+        want_services = any(k in VIZ_KINDS for k in self.clients.values())
+        want_navi = any(k == 'viz+navi' for k in self.clients.values())
         for svc, interval in SERVICE_INTERVALS.items():
           # car off: only the latest carState is checked (cheap, conflated) to notice the car starting
           if (not want_services and svc != 'carState') or (idle and svc != 'carState') or now < next_read.get(svc, 0.0):
+            continue
+          if svc in OPT_IN_SERVICES and not want_navi:
             continue
           next_read[svc] = now + interval - 0.02       # fixed cadence even when the service is silent
           sock = socks.get(svc)
@@ -274,7 +285,7 @@ class VizHub:
           if payload:
             got = True
             if want_services:
-              await self._send('viz', mux(svc, payload))
+              await self._send(('viz+navi',) if svc in OPT_IN_SERVICES else VIZ_KINDS, mux(svc, payload))
         if idle and not got:
           if can_sock is not None:                     # stop reading CAN entirely while the car is off
             _release(can_sock); can_sock = None
@@ -285,8 +296,8 @@ class VizHub:
           payload = pack_raw(raws, log, time.monotonic_ns()) if raws else None
           if payload:
             got = True
-            await self._send('can', payload)
-            await self._send('viz', mux(CAN_NAME, payload))
+            await self._send(('can',), payload)
+            await self._send(VIZ_KINDS, mux(CAN_NAME, payload))
         if got:
           last_data = now
         tick = IDLE_TICK_S if now - last_data > IDLE_AFTER_S else TICK_S
@@ -314,8 +325,11 @@ async def _serve(request: web.Request, kind: str, hello: dict) -> web.WebSocketR
 
 
 async def ws_viz(request: web.Request) -> web.WebSocketResponse:
-  return await _serve(request, 'viz', {'type': 'hello', 'stream': 'viz', 'version': 1, 'services': SERVICE_INTERVALS,
-                                       'can': CAN_NAME, 'canVersion': VERSION, 'canIntervalMs': int(INTERVAL_S * 1000)})
+  navi = request.query.get('navi') == '1'
+  services = {k: v for k, v in SERVICE_INTERVALS.items() if navi or k not in OPT_IN_SERVICES}
+  return await _serve(request, 'viz+navi' if navi else 'viz', {'type': 'hello', 'stream': 'viz', 'version': 1, 'services': services,
+                                                              'can': CAN_NAME, 'canVersion': VERSION,
+                                                              'canIntervalMs': int(INTERVAL_S * 1000)})
 
 
 async def ws_viz_can(request: web.Request) -> web.WebSocketResponse:

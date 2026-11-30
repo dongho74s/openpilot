@@ -16,11 +16,11 @@ export function signed(v, bits) { return (v & (1 << (bits - 1))) ? v - (1 << bit
 
 export class LiveState {
   constructor() {
-    this.cs = {}; this.sd = {}; this.cc = {}; this.md = null; this.rs = {}; this.cm = null;
+    this.cs = {}; this.sd = {}; this.cc = {}; this.md = null; this.rs = {}; this.cm = null; this.cn = null;
     this.can = new Map();                 // (bus << 16 | addr) -> { t, d }
     this.turnSeen = [0, -99];             // [code, t] last 0x427 turn code >= 2
     this.dist = 0; this.lastT = null;
-    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99 };
+    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99 };
   }
   onCarState(c, t) {
     if (!c) return;
@@ -49,7 +49,10 @@ export class LiveState {
       exp: !!s.experimentalMode, personality, alertStatus: Number(s.alertStatus) || 0, alertSize: Number(s.alertSize) || 0 };
   }
   onCarControl(c) { if (c) this.cc = { lat: !!c.latActive, lon: !!c.longActive }; }
-  // navigation from carrotMan (next turn, road speed limit, arrival); only the pretty mode draws it
+  // navigation (next turn, road speed limit, arrival); only the pretty mode draws it.
+  // carrotNavi: the Carrot Navi receiver (navigation apps without Navdy, TMAP Bridge relaying Android Auto), preferred;
+  // carrotMan: the fallback (Navdy, or an app posting to carrot_man with network input selected)
+  onCarrotNavi(c, t) { if (c) { this.cn = c; this.rx.carrotNavi = t; } }
   onCarrotMan(c, t) { if (c) { this.cm = c; this.rx.carrotMan = t; } }
   onRadar(r) {
     const l = r?.leadOne;
