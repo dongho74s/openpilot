@@ -14,9 +14,11 @@ import pyray as rl
 
 try:
   import cluster_layout2 as L2
+  from cluster_config import CLUSTER_DISPLAY_MODE_LAYOUT2_MAP
   from cluster_models import ClusterUiState
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
+  from openpilot.selfdrive.carrot.cluster.cluster_config import CLUSTER_DISPLAY_MODE_LAYOUT2_MAP
   from openpilot.selfdrive.carrot.cluster.cluster_models import ClusterUiState
 
 FONT_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
@@ -675,7 +677,8 @@ class Layout2DrawMixin:
                          fill=(20, 30, 45, alpha))
     self._l2_rounded(x0, y0, w, h, 30.0, fill=pal.card, line=pal.card_line)
     if L2.guidance_visible(state.route_guidance):
-      map_frame = self._l2_map_frame(state)
+      # display mode 3 puts the map in the card; mode 2 keeps it to the numbers and the car's readings
+      map_frame = self._l2_map_frame(state) if getattr(self, "display_layout", None) == CLUSTER_DISPLAY_MODE_LAYOUT2_MAP else None
       if map_frame is not None:
         self._l2_map_card(state, pal, x0, y0, w, h, map_frame)
       else:

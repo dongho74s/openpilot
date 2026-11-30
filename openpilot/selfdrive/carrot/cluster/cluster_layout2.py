@@ -991,15 +991,16 @@ def _car_reading(item: int, info: HudVehicleInfo | None) -> tuple[str, str | Non
   raise ValueError(f"not a car reading: {item}")
 
 
-# What an all-Auto card shows, in this order (the outside temperature has its own place in the status line).
-AUTO_READING_ORDER = (_cfg.VEHICLE_SLOT_FUEL, _cfg.VEHICLE_SLOT_OIL_LIFE, _cfg.VEHICLE_SLOT_BATTERY, _cfg.VEHICLE_SLOT_COOLANT,
-                      _cfg.VEHICLE_SLOT_INTAKE, _cfg.VEHICLE_SLOT_GENERATOR, _cfg.VEHICLE_SLOT_RPM)
+# What an all-Auto card shows, in this order: the engine and charging readings first (the outside temperature and the
+# fuel have their own place in the status line), then fuel and oil life for a car that reports fewer.
+AUTO_READING_ORDER = (_cfg.VEHICLE_SLOT_BATTERY, _cfg.VEHICLE_SLOT_COOLANT, _cfg.VEHICLE_SLOT_INTAKE, _cfg.VEHICLE_SLOT_GENERATOR,
+                      _cfg.VEHICLE_SLOT_FUEL, _cfg.VEHICLE_SLOT_OIL_LIFE, _cfg.VEHICLE_SLOT_RPM)
 TRIP_ITEMS = (_cfg.VEHICLE_SLOT_TOP_SPEED, _cfg.VEHICLE_SLOT_HARD_ACCEL, _cfg.VEHICLE_SLOT_HARD_BRAKE)
 
 
 def vehicle_readings(info: HudVehicleInfo | None) -> list[Reading]:
-  """Up to four readings the car reports, fuel first. The Traverse reports fuel, oil life and battery; the Malibu
-  battery (system voltage), coolant, intake air and generator load."""
+  """Up to four readings the car reports, battery first. The Traverse and the Malibu report battery (the Malibu's is the
+  body module's voltage), coolant, intake air and generator load; the Traverse also fuel and oil life."""
   out: list[Reading] = []
   for item in AUTO_READING_ORDER:
     label, value, unit, gauge = _car_reading(item, info)

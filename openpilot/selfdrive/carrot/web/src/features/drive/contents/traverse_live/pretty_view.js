@@ -617,6 +617,7 @@ export class PrettyRenderer {
   statusItems(data) {
     const items = [];
     if (data.outsideC !== null && data.outsideC !== undefined) items.push(['thermo', `${data.outsideC.toFixed(1)}°C`]);
+    if (data.fuelPct !== null && data.fuelPct !== undefined) items.push(['fuel', `연료 ${M.roundHalfUp(data.fuelPct)}%`]);
     return items;
   }
   statusWidth(items, clock) {
@@ -664,6 +665,7 @@ export class PrettyRenderer {
       x -= p.text(text, x, cy, 20, pal.fg2, 'medium', 'right');
       x -= 26;
       if (icon === 'thermo' && !this.icon('thermometer.medium', x + 10, cy, 22, pal.fg2)) this.thermoIcon(x + 10, cy, pal.fg2);
+      if (icon === 'fuel') this.icon('fuelpump.fill', x + 10, cy, 20, pal.fg2);
       x -= 22;
     }
   }
@@ -1431,6 +1433,7 @@ export function createPrettyView(options = {}) {
     const sview = smoother.update(input, t);
     lastView = sview;
     const d3fc = st.frame(0, 0x3FC, t, 2.0), tripNow = trip.snapshot();
+    const carInfo = M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null);
     const live = t - st.rx.model < 1.5;
     const data = {
       speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', limitKph: input.limitKph ?? null,
@@ -1440,7 +1443,7 @@ export function createPrettyView(options = {}) {
       guidance: input.guidance, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
       music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
-      vehicleCard: M.vehicleCardCells(M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null), tripNow, vehicleSlots),
+      vehicleCard: M.vehicleCardCells(carInfo, tripNow, vehicleSlots), fuelPct: carInfo?.fuel ?? null,
     };
     const dark = isDark();
     view.classList.toggle('is-light', !dark);

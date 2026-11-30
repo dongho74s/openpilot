@@ -140,10 +140,14 @@ def test_trip_card_numbers():
 
 
 def test_vehicle_readings_show_only_what_the_car_reports_with_gauges():
+  # battery and the engine readings first; fuel (also in the status line) and oil life after them
   traverse = HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5, oil_life_percent=84.7, battery_voltage=13.9)
   rows = L2.vehicle_readings(traverse)
-  assert [(k, v, u) for k, v, u, _g in rows] == [("연료", "35", "%"), ("오일 수명", "85", "%"), ("배터리", "13.9", "V")]
-  assert rows[0][3] == pytest.approx(0.345) and 0.0 < rows[2][3] < 1.0
+  assert [(k, v, u) for k, v, u, _g in rows] == [("배터리", "13.9", "V"), ("연료", "35", "%"), ("오일 수명", "85", "%")]
+  assert rows[1][3] == pytest.approx(0.345) and 0.0 < rows[0][3] < 1.0
+  # a Traverse now reporting its coolant, intake air and generator load too fills the card with those
+  full = replace(traverse, coolant_temp_c=82.0, intake_temp_c=23.0, generator_load_percent=52.0)
+  assert [k for k, _v, _u, _g in L2.vehicle_readings(full)] == ["배터리", "냉각수", "흡기", "발전기"]
   assert L2.vehicle_readings(None) == [] and L2.vehicle_readings(HudVehicleInfo(outside_temp_c=5.0)) == []
 
 
@@ -200,7 +204,7 @@ def test_auto_cells_fill_with_reported_values_no_other_cell_picked():
     ("차량", [("냉각수", "95", "°C"), ("흡기", "21", "°C"), ("배터리", "13.6", "V"), ("발전기", "63", "%")])
   # nothing left to fill: the Auto cell is left out instead of showing dashes
   assert cells(TRAVERSE, (S.VEHICLE_SLOT_AUTO,) * 3 + (S.VEHICLE_SLOT_OUTSIDE,)) == \
-    ("차량", [("연료", "35", "%"), ("오일 수명", "85", "%"), ("배터리", "13.9", "V"), ("바깥", "5", "°C")])
+    ("차량", [("배터리", "13.9", "V"), ("연료", "35", "%"), ("오일 수명", "85", "%"), ("바깥", "5", "°C")])
   assert cells(HudVehicleInfo(), (S.VEHICLE_SLOT_AUTO, S.VEHICLE_SLOT_TOP_SPEED, S.VEHICLE_SLOT_AUTO, 1)) == \
     ("이번 주행 기록", [("최고 속도", "67", "km/h")])
 

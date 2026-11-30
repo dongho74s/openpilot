@@ -602,8 +602,9 @@ export function carReading(item, info) {
   if (item === S.RPM) { const x = v('rpm'); return ['엔진 회전', x === null ? null : roundHalfUp(x).toLocaleString('en-US'), 'rpm', null]; }
   throw new Error(`not a car reading: ${item}`);
 }
-export const AUTO_READING_ORDER = Object.freeze([VEHICLE_SLOT.FUEL, VEHICLE_SLOT.OIL_LIFE, VEHICLE_SLOT.BATTERY, VEHICLE_SLOT.COOLANT,
-  VEHICLE_SLOT.INTAKE, VEHICLE_SLOT.GENERATOR, VEHICLE_SLOT.RPM]);
+// battery and the engine readings first (fuel also has its place in the status line), as on the external HUD
+export const AUTO_READING_ORDER = Object.freeze([VEHICLE_SLOT.BATTERY, VEHICLE_SLOT.COOLANT, VEHICLE_SLOT.INTAKE,
+  VEHICLE_SLOT.GENERATOR, VEHICLE_SLOT.FUEL, VEHICLE_SLOT.OIL_LIFE, VEHICLE_SLOT.RPM]);
 const TRIP_ITEMS = [VEHICLE_SLOT.TOP_SPEED, VEHICLE_SLOT.HARD_ACCEL, VEHICLE_SLOT.HARD_BRAKE];
 export function normalizeVehicleSlots(slots) {
   const values = Array.from({ length: 4 }, (_, i) => Number((slots || [])[i]));
@@ -611,7 +612,7 @@ export function normalizeVehicleSlots(slots) {
 }
 
 /** { title, cells: [{ item, label, value, unit, gauge }] } under the four slots, by the HUD's rules. All Auto: what
- * the car reports (fuel first, up to four), or this drive's extremes when it reports nothing. Otherwise cell by cell:
+ * the car reports (battery first, up to four), or this drive's extremes when it reports nothing. Otherwise cell by cell:
  * a picked value ("--" when the car does not report it), Empty leaves the cell out, Auto takes the next reported
  * value no other cell picked. */
 export function vehicleCardCells(info, trip, slots) {

@@ -48,6 +48,7 @@ from cluster_config import (
     CLUSTER_RADAR_SOURCE_COLOR_BY_SOURCE,
     CLUSTER_DISPLAY_MODE_CURRENT,
     CLUSTER_DISPLAY_MODE_LAYOUT2,
+    CLUSTER_DISPLAY_MODE_LAYOUT2_MAP,
     CLUSTER_SCREEN_MODE_DEBUG,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
@@ -1294,7 +1295,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
 
     def _layout2_active(self) -> bool:
         # The developer screens (debug panels, plots) keep their own layout so they stay reachable.
-        return self.display_layout == CLUSTER_DISPLAY_MODE_LAYOUT2 and getattr(
+        return self.display_layout in (CLUSTER_DISPLAY_MODE_LAYOUT2, CLUSTER_DISPLAY_MODE_LAYOUT2_MAP) and getattr(
             self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT
         ) not in (
             CLUSTER_SCREEN_MODE_DEBUG,

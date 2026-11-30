@@ -273,8 +273,13 @@ test("the vehicle card follows the external HUD's slots: Auto, Empty, a picked r
   assert.deepEqual(traverse, { outside: 3.4, fuel: 62.4, oil: 81, battery: 12.64, coolant: null, intake: null, generator: null, rpm: null });
   const auto = M.vehicleCardCells(traverse, null, [0, 0, 0, 0]);
   assert.equal(auto.title, "차량");
-  assert.deepEqual(auto.cells.map((c) => [c.label, c.value, c.unit]), [["연료", "62", "%"], ["오일 수명", "81", "%"], ["배터리", "12.6", "V"]]);
-  assert.ok(Math.abs(auto.cells[2].gauge - (12.64 - 11.5) / 3.3) < 1e-9);
+  assert.deepEqual(auto.cells.map((c) => [c.label, c.value, c.unit]), [["배터리", "12.6", "V"], ["연료", "62", "%"], ["오일 수명", "81", "%"]]);
+  assert.ok(Math.abs(auto.cells[0].gauge - (12.64 - 11.5) / 3.3) < 1e-9);
+  // with its coolant, intake air and generator load the Traverse fills the card like the Malibu (fuel stays top right)
+  const full = M.vehicleInfo({ care: { fuelLevelValid: true, fuelLevel: 0.624, engineValid: true, oilLifePercent: 81, batteryValid: true,
+    batteryVoltage: 12.64, engineTempValid: true, coolantTempC: 82, intakeAirTempC: 23, generatorLoadValid: true, generatorLoadPercent: 52 },
+    oat: null, fuelGauge: 0, rpm: 0 });
+  assert.deepEqual(M.vehicleCardCells(full, null, [0, 0, 0, 0]).cells.map((c) => c.label), ["배터리", "냉각수", "흡기", "발전기"]);
   // the Malibu: the body module's voltage stands in for the battery; coolant, intake, generator load
   const malibu = M.vehicleInfo({ care: { systemVoltageValid: true, systemVoltage: 14.1, engineTempValid: true, coolantTempC: 88,
     intakeAirTempC: 21, generatorLoadValid: true, generatorLoadPercent: 37 }, oat: null, fuelGauge: NaN, rpm: 1650 });
@@ -289,7 +294,7 @@ test("the vehicle card follows the external HUD's slots: Auto, Empty, a picked r
   // picked cell by cell: coolant (not reported -> "--"), Empty dropped, Auto takes the next unpicked reading, top speed
   const picked = M.vehicleCardCells(traverse, trip, [S.COOLANT, S.EMPTY, S.AUTO, S.TOP_SPEED]);
   assert.equal(picked.title, "차량");
-  assert.deepEqual(picked.cells.map((c) => [c.label, c.value]), [["냉각수", "--"], ["연료", "62"], ["최고 속도", "98"]]);
+  assert.deepEqual(picked.cells.map((c) => [c.label, c.value]), [["냉각수", "--"], ["배터리", "12.6"], ["최고 속도", "98"]]);
   // unreadable slot values count as Auto
   assert.deepEqual(M.normalizeVehicleSlots([3, "x", 99, -1]), [3, 0, 0, 0]);
   assert.equal(M.vehicleCardCells(traverse, trip, [S.TOP_SPEED, S.HARD_BRAKE, S.EMPTY, S.EMPTY]).title, "이번 주행 기록");
