@@ -123,6 +123,33 @@ test("live state becomes the HUD's input: lead from radarState, cars from the GM
   assert.equal(prettyInput(st, t + 5, [], 0).guidance, null);
 });
 
+test("the ego car's lamps follow the live car state: blinkers blink ~1 Hz, brake is steady, hazard is both", () => {
+  const st = new LiveState();
+  const t = 100;
+  const car = (over = {}) => ({ vEgo: 10, aEgo: 0, gearShifter: "drive", leftBlinker: false, rightBlinker: false,
+    brakePressed: false, hazardLights: false, ...over });
+  // left blinker on, brake pressed: left lit in the blink-on half, brake steady in both halves
+  st.onCarState(car({ leftBlinker: true, brakePressed: true }), t);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 100).egoLamps, { left: true, right: false, brake: true });
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 600).egoLamps, { left: false, right: false, brake: true });
+  // right blinker only
+  st.onCarState(car({ rightBlinker: true }), t);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 100).egoLamps, { left: false, right: true, brake: false });
+  // hazard (carState.hazardLights) lights both sides together; both blinkers on is the same fallback
+  st.onCarState(car({ hazardLights: true }), t);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 100).egoLamps, { left: true, right: true, brake: false });
+  st.onCarState(car({ leftBlinker: true, rightBlinker: true }), t);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 100).egoLamps, { left: true, right: true, brake: false });
+  // nothing on
+  st.onCarState(car(), t);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 100).egoLamps, { left: false, right: false, brake: false });
+  // the smoother passes the lamps through to the view unmodified
+  const s = new M.PrettySmoother();
+  st.onCarState(car({ leftBlinker: true, brakePressed: true }), t);
+  const v = s.update(prettyInput(st, t + 0.05, [], 100), t + 0.05);
+  assert.deepEqual(v.egoLamps, { left: true, right: false, brake: true });
+});
+
 test("Carrot Navi turn types map to the comma's turn codes exactly as carrot_serv does", () => {
   const source = readFileSync(new URL("../../carrot_serv.py", import.meta.url), "utf8");
   const body = source.slice(source.indexOf("def _update_tbt"), source.indexOf("if self.nTBTTurnType in turn_type_mapping"));

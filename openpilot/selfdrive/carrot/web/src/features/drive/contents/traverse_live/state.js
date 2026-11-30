@@ -25,7 +25,7 @@ export class LiveState {
   onCarState(c, t) {
     if (!c) return;
     this.cs = {
-      v: c.vEgo ?? 0, a: c.aEgo ?? 0, lb: !!c.leftBlinker, rb: !!c.rightBlinker,
+      v: c.vEgo ?? 0, a: c.aEgo ?? 0, lb: !!c.leftBlinker, rb: !!c.rightBlinker, hz: !!c.hazardLights,
       lbs: !!c.leftBlindspot, rbs: !!c.rightBlindspot, brake: !!c.brakePressed,
       gear: GEAR[String(c.gearShifter || '').toLowerCase()] || '-',
       cen: !!c.cruiseState?.enabled, cspdKph: Number(c.vCruiseCluster) || 0,

@@ -118,6 +118,10 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
     lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: !!st.rs.radar, accel: cs.a || 0,
     alert: null, guidance: null,
   };
+  // the ego car's own lamps: blinkers blink ~1 Hz (hazard = both sides, like the cluster), brake is steady
+  const hazard = !!cs.hz || (!!cs.lb && !!cs.rb);
+  const blinkOn = (nowMs % 1000) < 500;
+  input.egoLamps = { left: blinkOn && (hazard || !!cs.lb), right: blinkOn && (hazard || !!cs.rb), brake: !!cs.brake };
   if (live && md) {
     const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
     input.leftEdge = left; input.rightEdge = right; input.path = modelLine(md.path);
@@ -334,9 +338,22 @@ export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
     } catch (_) { return null; }
   })();
   const [body, lamp] = await Promise.all([loadImage(doc, base + meta.body), loadImage(doc, base + meta.lamp)]);
+  // the owner's Trailblazer photo for the ego car, plus its lamp overlays; optional — the sprite stays the fallback
+  const trailblazer = (async () => {
+    try {
+      const [car, left, right, brake] = await Promise.all([
+        loadImage(doc, `${base}trailblazer.png`),
+        loadImage(doc, `${base}trailblazer_lamp_left.png`),
+        loadImage(doc, `${base}trailblazer_lamp_right.png`),
+        loadImage(doc, `${base}trailblazer_lamp_brake.png`),
+      ]);
+      return { car, left, right, brake };
+    } catch (_) { return null; }
+  })();
   await font;
   const sprites = new Sprites(doc, meta, body, lamp);
   sprites.icons = await icons;
+  sprites.trailblazer = await trailblazer;
   return sprites;
 }
 
@@ -486,7 +503,29 @@ export class PrettyRenderer {
     }
     const ego = M.carBox(vp, 0, M.EGO_DEPTH);
     this.decals(ego, pal, null, 1, 0, 1);
-    this.sprite(0, M.EGO_DEPTH, pal.ego, 1, true, ego);
+    this.drawEgoTrailblazer(ego, view.egoLamps, pal);
+  }
+
+  /** The ego car is the owner's Trailblazer photo, not a 3D sprite: the base photo plus the lamp overlays for
+   * the left/right blinkers and the brake, lit from the live car state. Falls back to the sprite while the
+   * photo is still loading or if it failed to load. */
+  drawEgoTrailblazer(box, lamps, pal) {
+    const tb = this.sprites?.trailblazer;
+    if (!tb) { this.sprite(0, M.EGO_DEPTH, pal.ego, 1, true, box); return; }
+    const ctx = this.ctx;
+    // fit the photo's width to the car box; its ground point sits on the box's ground, so the roof rises above
+    // the box (the photo is a high rear angle, unlike the low sprite) — the car reads at the right width on the road
+    const ratio = tb.car.naturalWidth > 0 ? tb.car.naturalHeight / tb.car.naturalWidth : 1081 / 899;
+    const w = box.w, h = w * ratio;
+    const x = box.cx - w / 2, y = box.gy - h;
+    ctx.globalAlpha = 1;
+    ctx.drawImage(tb.car, x, y, w, h);
+    const overlays = [];
+    if (lamps?.brake) overlays.push(tb.brake);
+    if (lamps?.left) overlays.push(tb.left);
+    if (lamps?.right) overlays.push(tb.right);
+    // the cluster draws the lamp overlays twice at full alpha so the colours stay saturated over the bright photo
+    for (let pass = 0; pass < 2; pass++) for (const img of overlays) ctx.drawImage(img, x, y, w, h);
   }
 
   decals(box, pal, ring, ringAlpha, glow, opacity) {

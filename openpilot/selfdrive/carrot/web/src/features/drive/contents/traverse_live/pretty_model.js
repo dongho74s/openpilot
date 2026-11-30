@@ -302,7 +302,7 @@ export function laneKeys(lanes) {
 export class PrettySmoother {
   constructor() {
     this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
-    this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0;
+    this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0; this.egoLamps = null;
     this.turnKey = null; this.turnStart = 0; this.turnProgress = 0;
   }
 
@@ -311,6 +311,7 @@ export class PrettySmoother {
     const snap = this.lastT === null || dt < 0 || dt > RESET_GAP_S;
     if (snap) { this.lines.clear(); this.cars.clear(); this.alias.clear(); this.alert = null; dt = 0; }
     this.lastT = now; this.now = now;
+    this.egoLamps = input.egoLamps ?? null;   // the ego car's lamps are a direct passthrough, not smoothed
     this.travel += Math.max(0, input.speedKph || 0) / 3.6 * Math.min(dt, 0.2);
     const targets = new Map(Object.entries(laneKeys(input.lanes || [])));
     targets.set('EL', [input.leftEdge || [], 'solid']);
@@ -455,7 +456,7 @@ export class PrettySmoother {
       lanes, edges, leftEdge: el ? gridPoints(el.lateral) : [], rightEdge: er ? gridPoints(er.lateral) : [],
       path: p ? gridPoints(p.lateral) : [], pathOpacity: p ? p.opacity : 0, cars, lead, accel: this.accel,
       alert: this.alert ? this.alert.alert : null, alertOpacity: this.alert ? this.alert.opacity : 0,
-      travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null,
+      travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null, egoLamps: this.egoLamps,
     };
   }
 }
