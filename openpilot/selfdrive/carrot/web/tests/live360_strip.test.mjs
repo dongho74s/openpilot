@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  live360CameraKindForTrack,
   live360SliceForRay,
   live360ViewForAngle,
 } from "../src/features/logs/live360.js";
@@ -58,4 +59,15 @@ test("360 view label switches at the seam between front and cabin", () => {
   assert.equal(live360ViewForAngle(181), "road");
   assert.equal(live360ViewForAngle(239), "road");
   assert.equal(live360ViewForAngle(240), "road");
+});
+
+test("front camera tracks map by transceiver mid: wide, narrow, driver", () => {
+  assert.equal(live360CameraKindForTrack("0", 0), "wide");
+  assert.equal(live360CameraKindForTrack("1", 1), "narrow");
+  assert.equal(live360CameraKindForTrack("2", 2), "driver");
+  // Missing mid falls back to arrival order.
+  assert.equal(live360CameraKindForTrack("", 0), "wide");
+  assert.equal(live360CameraKindForTrack("", 1), "narrow");
+  assert.equal(live360CameraKindForTrack("", 2), "driver");
+  assert.equal(live360CameraKindForTrack(null, 1), "narrow");
 });

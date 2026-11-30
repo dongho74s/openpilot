@@ -3,12 +3,19 @@
 // 360 live view for the Log section (Logs > Live).
 //
 // One rotatable panoramic viewer over a single WebRTC session (cameras:
-// ["wideRoad", "driver"]), with the previous side-by-side front + indoor
-// windows kept below it. The server sends one video track per camera; the
-// track order follows the cameras list, so transceiver mid "0" is the wide
-// road camera and "1" is driver. Both the panoramic viewer and the
-// side-by-side windows show the same tracks, so both layouts are live at
-// the same time with no second WebRTC session.
+// ["wideRoad", "road", "driver"]), with the previous side-by-side front +
+// indoor windows kept below it. The server sends one video track per
+// camera; the track order follows the cameras list, so transceiver mid
+// "0" is the wide road camera, "1" is the narrow road camera and "2" is
+// driver. Both the panoramic viewer and the side-by-side windows show
+// the same tracks, so both layouts are live at the same time with no
+// second WebRTC session.
+//
+// The front window below the panorama can switch between the two front
+// cameras: 광각 (wide road, about 120 deg) and 망원 (narrow road, about
+// 40 deg). The panorama itself always uses the wide road camera — its
+// strip is built on the wide camera's 120-degree field of view, and the
+// narrow camera cannot show the A-pillars at all.
 //
 // The viewer is a real panorama, not a crossfade: the two camera feeds are
 // laid out as one circular strip and drawn onto a canvas with a cylindrical
@@ -48,7 +55,9 @@
 // road on the left, driver on the right. Dragging and the compass stops
 // only apply to the rotating view.
 
-const LIVE360_CAMERAS = Object.freeze(["wideRoad", "driver"]);
+const LIVE360_CAMERAS = Object.freeze(["wideRoad", "road", "driver"]);
+// localStorage key for the front window's camera choice ("wide" or "narrow").
+const LIVE360_FRONT_CAMERA_KEY = "live360FrontCamera";
 const LIVE360_BUSY_CODE = "carrot_vision_busy";
 const LIVE360_ICE_TIMEOUT_MS = 1500;
 const LIVE360_FETCH_TIMEOUT_MS = 10000;
@@ -84,9 +93,13 @@ const LIVE360_HINT_FLAT = "전체 보기: 왼쪽 전방 · 오른쪽 실내를 �
 
 const live360Els = {
   roadVideo: null,
+  narrowVideo: null,
   driverVideo: null,
   sideRoadVideo: null,
   sideDriverVideo: null,
+  sideRoadCaption: null,
+  frontWideBtn: null,
+  frontNarrowBtn: null,
   canvas: null,
   status: null,
   toggle: null,
@@ -105,6 +118,17 @@ let live360Generation = 0;
 let live360Started = false;
 let live360Starting = false;
 let live360TrackCount = 0;
+// The two front camera tracks, keyed "wide" (wideRoad) and "narrow"
+// (road). The front window below the panorama shows one of them.
+let live360FrontTracks = { wide: null, narrow: null };
+// Which front camera the front window shows ("wide" or "narrow").
+// Restored from localStorage so the choice survives a reload.
+let live360FrontCamera = "wide";
+try {
+  if (window.localStorage?.getItem(LIVE360_FRONT_CAMERA_KEY) === "narrow") {
+    live360FrontCamera = "narrow";
+  }
+} catch (_) {}
 
 // Pan angle in degrees: 0 = front (road), 120 = indoor (driver), and it
 // wraps at 240 (the strip length) so you can keep rotating in either
@@ -173,6 +197,46 @@ export function live360ViewForAngle(angle) {
   const norm = ((angle % LIVE360_STRIP_DEG) + LIVE360_STRIP_DEG) % LIVE360_STRIP_DEG;
   const distFront = Math.min(norm, LIVE360_STRIP_DEG - norm);
   return distFront > LIVE360_ROAD_FOV_DEG / 2 ? "driver" : "road";
+}
+
+// Pure track mapping (exported for tests): which camera a WebRTC track
+// belongs to, from its transceiver mid. The mids follow the cameras
+// list order: "0" wide road, "1" narrow road, "2" driver. When the mid
+// is missing, fall back to arrival order.
+export function live360CameraKindForTrack(mid, arrivalIndex) {
+  const byMid = { 0: "wide", 1: "narrow", 2: "driver" };
+  const parsed = mid === "" || mid == null ? NaN : Number(mid);
+  if (Number.isInteger(parsed) && byMid[parsed]) return byMid[parsed];
+  return ["wide", "narrow", "driver"][arrivalIndex] || "driver";
+}
+
+// Show the selected front camera in the front window below the panorama.
+// The panorama itself always keeps the wide road camera.
+function live360ShowFrontCamera() {
+  const video = live360Els.sideRoadVideo;
+  if (!video) return;
+  const track = live360FrontCamera === "narrow" ? live360FrontTracks.narrow : live360FrontTracks.wide;
+  if (track) {
+    video.srcObject = new MediaStream([track]);
+    video.play().catch(() => {});
+  }
+  if (live360Els.sideRoadCaption) {
+    live360Els.sideRoadCaption.textContent = live360FrontCamera === "narrow" ? "전방 · 망원" : "전방 · 광각";
+  }
+  for (const [btn, kind] of [[live360Els.frontWideBtn, "wide"], [live360Els.frontNarrowBtn, "narrow"]]) {
+    if (!btn) continue;
+    btn.classList.toggle("is-active", live360FrontCamera === kind);
+    btn.setAttribute("aria-pressed", live360FrontCamera === kind ? "true" : "false");
+  }
+}
+
+// Switch the front window between the wide and narrow road cameras and
+// remember the choice for the next visit.
+function live360SetFrontCamera(kind) {
+  if (kind !== "wide" && kind !== "narrow") return;
+  live360FrontCamera = kind;
+  try { window.localStorage?.setItem(LIVE360_FRONT_CAMERA_KEY, kind); } catch (_) {}
+  live360ShowFrontCamera();
 }
 
 // Draw the panorama viewport onto the canvas with a cylindrical
@@ -445,7 +509,7 @@ function live360ClearVideos() {
   // side-by-side window for that camera, so collect the tracks first and
   // stop each one only once.
   const tracks = new Set();
-  for (const video of [live360Els.roadVideo, live360Els.driverVideo, live360Els.sideRoadVideo, live360Els.sideDriverVideo]) {
+  for (const video of [live360Els.roadVideo, live360Els.narrowVideo, live360Els.driverVideo, live360Els.sideRoadVideo, live360Els.sideDriverVideo]) {
     if (!video) continue;
     try {
       const stream = video.srcObject;
@@ -483,12 +547,22 @@ function live360AttachVideo(video, track) {
 }
 
 function live360AttachTrack(track, mid) {
-  const isDriver = mid === "1" || (mid !== "0" && live360TrackCount >= 1);
+  const kind = live360CameraKindForTrack(mid, live360TrackCount);
   live360TrackCount += 1;
-  // The same track feeds both the panoramic viewer source and the
-  // side-by-side window for this camera, so both layouts are live at once.
-  live360AttachVideo(isDriver ? live360Els.driverVideo : live360Els.roadVideo, track);
-  live360AttachVideo(isDriver ? live360Els.sideDriverVideo : live360Els.sideRoadVideo, track);
+  if (kind === "driver") {
+    // The same track feeds both the panoramic viewer source and the
+    // side-by-side window for that camera, so both layouts are live at once.
+    live360AttachVideo(live360Els.driverVideo, track);
+    live360AttachVideo(live360Els.sideDriverVideo, track);
+  } else if (kind === "narrow") {
+    live360FrontTracks.narrow = track;
+    live360AttachVideo(live360Els.narrowVideo, track);
+    if (live360FrontCamera === "narrow") live360ShowFrontCamera();
+  } else {
+    live360FrontTracks.wide = track;
+    live360AttachVideo(live360Els.roadVideo, track);
+    if (live360FrontCamera === "wide") live360ShowFrontCamera();
+  }
   live360SetStatus("라이브 연결됨");
   live360ShowRetry(false);
 }
@@ -512,6 +586,7 @@ async function live360Connect(generation) {
   live360Pc = pc;
   live360TrackCount = 0;
 
+  pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("video", { direction: "recvonly" });
 
@@ -619,6 +694,7 @@ export function stopLive360() {
   live360Starting = false;
   live360Drag = null;
   live360Angle = 0;
+  live360FrontTracks = { wide: null, narrow: null };
   if (live360Tween) {
     cancelAnimationFrame(live360Tween);
     live360Tween = 0;
@@ -659,9 +735,13 @@ async function live360OnToggleChange(event) {
 
 export function initLive360() {
   live360Els.roadVideo = document.getElementById("live360RoadVideo");
+  live360Els.narrowVideo = document.getElementById("live360NarrowVideo");
   live360Els.driverVideo = document.getElementById("live360DriverVideo");
   live360Els.sideRoadVideo = document.getElementById("live360SideRoadVideo");
   live360Els.sideDriverVideo = document.getElementById("live360SideDriverVideo");
+  live360Els.sideRoadCaption = document.getElementById("live360SideRoadCaption");
+  live360Els.frontWideBtn = document.getElementById("live360FrontWideBtn");
+  live360Els.frontNarrowBtn = document.getElementById("live360FrontNarrowBtn");
   live360Els.canvas = document.getElementById("live360Canvas");
   live360Els.status = document.getElementById("live360Status");
   live360Els.toggle = document.getElementById("live360ParkedToggle");
@@ -687,7 +767,10 @@ export function initLive360() {
     stop.addEventListener("click", live360OnCompassClick);
   }
   live360Els.flatBtn?.addEventListener("click", () => live360SetFlat(!live360Flat));
+  live360Els.frontWideBtn?.addEventListener("click", () => live360SetFrontCamera("wide"));
+  live360Els.frontNarrowBtn?.addEventListener("click", () => live360SetFrontCamera("narrow"));
   live360Angle = 0;
+  live360ShowFrontCamera();
   live360SetFlat(live360Flat);
   return true;
 }

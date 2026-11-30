@@ -551,6 +551,7 @@
               <div class="logs-live__stage" id="live360Stage">
                 <canvas id="live360Canvas" class="logs-live__canvas"></canvas>
                 <video id="live360RoadVideo" class="logs-live__video logs-live__video--source" autoplay playsinline muted disablepictureinpicture></video>
+                <video id="live360NarrowVideo" class="logs-live__video logs-live__video--source" autoplay playsinline muted disablepictureinpicture></video>
                 <video id="live360DriverVideo" class="logs-live__video logs-live__video--source" autoplay playsinline muted disablepictureinpicture></video>
                 <div class="logs-live__viewlabel" id="live360ViewLabel">전방 · 광각</div>
               </div>
@@ -565,7 +566,11 @@
             <div class="logs-live__grid">
               <figure class="logs-live__cell">
                 <video id="live360SideRoadVideo" class="logs-live__side-video" autoplay playsinline muted disablepictureinpicture></video>
-                <figcaption class="logs-live__caption">전방 · 광각</figcaption>
+                <div class="logs-live__front-switch" role="group" aria-label="전방 카메라 선택">
+                  <button type="button" id="live360FrontWideBtn" class="logs-live__front-btn is-active" aria-pressed="true">광각</button>
+                  <button type="button" id="live360FrontNarrowBtn" class="logs-live__front-btn" aria-pressed="false">망원</button>
+                </div>
+                <figcaption class="logs-live__caption" id="live360SideRoadCaption">전방 · 광각</figcaption>
               </figure>
               <figure class="logs-live__cell">
                 <video id="live360SideDriverVideo" class="logs-live__side-video" autoplay playsinline muted disablepictureinpicture></video>
