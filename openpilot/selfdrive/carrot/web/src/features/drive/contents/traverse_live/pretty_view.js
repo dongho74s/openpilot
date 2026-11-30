@@ -1000,66 +1000,119 @@ export class PrettyRenderer {
    * laid over it and the remainder in one line under it; without a map, the turn and the remainder (or this drive)
    * in a card of the same size. What is playing closes the panel. */
   wayPanel(c, view, data, pal, t) {
-    const g = data.guidance, nav = M.guidanceVisible(g);
-    const music = data.music, musicY = c.y + c.h - 22 * t;
-    const top = c.y + 72 * t, floor = music ? musicY - 34 * t : c.y + c.h;
+    const g = data.guidance, nav = M.guidanceVisible(g), gap = 14 * t;
+    const top = c.y + 72 * t, musicH = 76 * t, musicY = c.y + c.h - musicH;
+    const floor = data.music ? musicY - gap : c.y + c.h;
     if (data.map) {
       const remainder = nav ? this.naviStats(view, data) : null;
       const trip = data.trip, ratio = M.tripAutoRatio(trip), head = M.tripHeadline(trip);
       const auto = ['자동 주행', ratio === null ? '--' : String(M.roundHalfUp(ratio)), ratio === null ? '' : '%'];
-      const lineY = floor - 26 * t;
-      const card = { x: c.x, y: top, w: c.w, h: lineY - 34 * t - top };
+      const lineY = floor - 24 * t;
+      const card = { x: c.x, y: top, w: c.w, h: lineY - 36 * t - top };
       this.mapPanel(card, data.map, pal, t);
       if (nav) this.turnBanner(card.x + 10 * t, card.y + 10 * t, Math.min(card.w - 20 * t, 400 * t), view, g, pal, t);
-      this.summaryRow(remainder || [head[0], head[1], auto], c.x, lineY, c.w, pal, t);
+      this.summaryRow(remainder || [head[0], head[1], auto], c.x + 4 * t, lineY, c.w - 8 * t, pal, t);
     } else {
-      // no map: a compact card (the next turn and the remainder, or this drive) and the car's state at the bottom
-      const cardBottom = nav ? this.compactNavCard(c.x, top, c.w, view, data, pal, t) : this.compactTripCard(c.x, top, c.w, data, pal, t);
-      if (data.vehicleCard?.cells.length) this.vehicleCard(c.x, cardBottom + 18 * t, c.w, floor - 6 * t, data.vehicleCard, pal, t);
+      // no map: one column of cards in one style, the next turn (or this drive) first, then the car
+      // the vehicle card when it holds a car reading; a car that reports none gets this drive's extremes in the trip card
+      const vc = data.vehicleCard?.cells.length && data.vehicleCard.title === '차량' ? data.vehicleCard : null;
+      let y = nav ? this.compactNavCard(c.x, top, c.w, view, data, pal, t)
+        : this.compactTripCard(c.x, top, c.w, data, pal, t, floor - top - (vc ? 138 * t + gap : 0) >= 226 * t);
+      if (vc && floor - (y + gap) >= 138 * t) y = this.vehicleCardBox(c.x, y + gap, c.w, vc, pal, t);
+      // with the next turn on top, this drive in one line fills the room a map would have taken
+      if (nav && floor - (y + gap) >= 104 * t) this.tripLineCard(c.x, y + gap, c.w, data, pal, t);
     }
-    if (music) this.musicLine({ x: c.x, y: musicY, w: Math.min(c.w, 360 * t) }, music, pal, t);
+    if (data.music) this.musicCard(c.x, musicY, c.w, musicH, data.music, pal, t);
+  }
+  /** A card in the panel's one style: a soft surface, a hairline edge, a faint shadow on the light theme. */
+  softCard(x, y, w, h, pal, t) {
+    const p = this.p, r = 18 * t;
+    if (!pal.dark) for (const [grow, a] of [[10, 3], [5, 4], [2, 5]]) {
+      p.rounded(x - grow * t, y + (4 - grow * 0.3) * t, w + grow * 2 * t, h + grow * 0.6 * t, r + grow * t, `rgba(20,30,45,${a / 255})`);
+    }
+    p.rounded(x, y, w, h, r, pal.card, pal.cardLine);
   }
   /** The next turn and the remainder in a short card. Returns its bottom. */
   compactNavCard(x, y, w, view, data, pal, t) {
     const pad = 18 * t, h = 160 * t;
-    this.p.rounded(x, y, w, h, 18 * t, pal.card, pal.cardLine);
+    this.softCard(x, y, w, h, pal, t);
     const by = this.turnBlock(x + pad, y + pad, w - pad * 2, view, data.guidance, pal, t, 56 * t, 36 * t);
     this.summaryRow(this.naviStats(view, data), x + pad, by + 20 * t, w - pad * 2, pal, t);
     return y + h;
   }
-  /** This drive in a short card: distance, time, average speed, and how much of it openpilot drove. Returns its bottom. */
-  compactTripCard(x, y, w, data, pal, t) {
-    const p = this.p, pad = 18 * t, h = 150 * t, iw = w - pad * 2, trip = data.trip, ratio = M.tripAutoRatio(trip);
-    p.rounded(x, y, w, h, 18 * t, pal.card, pal.cardLine);
+  /** This drive in a short card: distance, time, average speed, how much of it openpilot drove, and (with room)
+   * its top speed and hard accelerations and brakes. Returns its bottom. */
+  compactTripCard(x, y, w, data, pal, t, extras = false) {
+    const p = this.p, pad = 18 * t, h = (extras ? 226 : 150) * t, iw = w - pad * 2, trip = data.trip, ratio = M.tripAutoRatio(trip);
+    this.softCard(x, y, w, h, pal, t);
     p.text('이번 주행', x + pad, y + 26 * t, 14 * t, pal.fg3, 'semibold');
     this.summaryRow(M.tripHeadline(trip), x + pad, y + 72 * t, iw, pal, t);
-    const ry = y + h - 26 * t;
+    let ry = y + 124 * t;
+    if (extras) {
+      p.rect(x + pad, y + 102 * t, iw, 1, pal.line);
+      this.summaryRow(M.tripExtras(trip), x + pad, y + 140 * t, iw, pal, t);
+      ry = y + h - 26 * t;
+    }
     p.text('자동 주행', x + pad, ry - 14 * t, 12 * t, pal.fg3, 'regular');
     p.text(ratio === null ? '--' : `${M.roundHalfUp(ratio)}%`, x + w - pad, ry - 14 * t, 14 * t, pal.fg, 'semibold', 'right');
     this.bar(x + pad, ry, iw, 4 * t, ratio === null ? null : ratio / 100, pal.line, pal.accent);
     return y + h;
   }
-  /** The external HUD's vehicle card as tiles on the bottom of the room it is given: the readings picked in
-   * ClusterHudVehicleSlot1..4 (Auto: what the car reports over CAN, fuel first; this drive's extremes when it reports
-   * nothing). Each tile: the item's SF Symbol, its name, the value and unit, a thin gauge where the value has one. */
-  vehicleCard(x, top, w, bottom, card, pal, t) {
-    const p = this.p, cells = card.cells.slice(0, 4), gap = 10 * t, th = 66 * t, title = 28 * t;
-    const two = cells.length > 2 && bottom - top >= title + th * 2 + gap;   // two rows of two, or one row
-    if (!two && bottom - top < th + title) return;
-    const cols = two ? 2 : cells.length, rows = two ? Math.ceil(cells.length / 2) : 1, tw = (w - gap * (cols - 1)) / cols;
-    const y = bottom - rows * th - (rows - 1) * gap;
-    p.text(card.title, x, y - 16 * t, 14 * t, pal.fg3, 'semibold');
+  /** This drive in one line of four under the next turn: distance, time, average speed, openpilot's share. */
+  tripLineCard(x, y, w, data, pal, t) {
+    const p = this.p, pad = 18 * t, trip = data.trip, ratio = M.tripAutoRatio(trip);
+    this.softCard(x, y, w, 104 * t, pal, t);
+    p.text('이번 주행', x + pad, y + 24 * t, 13 * t, pal.fg3, 'semibold');
+    const cells = [...M.tripHeadline(trip), ['자동 주행', ratio === null ? '--' : String(M.roundHalfUp(ratio)), ratio === null ? '' : '%']];
+    this.summaryRow(cells, x + pad, y + 68 * t, w - pad * 2, pal, t, 4);
+    return y + 104 * t;
+  }
+  /** The external HUD's vehicle card in the panel's card style: a small heading, then the readings picked in
+   * ClusterHudVehicleSlot1..4 side by side with hairlines between them. Each: the item's SF Symbol and name, the value
+   * and unit, a thin gauge where the value has one. Returns its bottom. */
+  vehicleCardBox(x, y, w, card, pal, t) {
+    const p = this.p, pad = 18 * t, cells = card.cells.slice(0, 4), h = 138 * t;
+    this.softCard(x, y, w, h, pal, t);
+    const hy = y + 26 * t;
+    const hx = this.icon('car.fill', x + pad + 9 * t, hy, 17 * t, pal.fg3) ? x + pad + 26 * t : x + pad;
+    p.text(card.title, hx, hy, 13 * t, pal.fg3, 'semibold');
+    const iw = w - pad * 2, colW = iw / Math.max(1, cells.length), cy = y + 52 * t;
     cells.forEach((cell, i) => {
-      const tx = x + (i % cols) * (tw + gap), ty = y + Math.floor(i / cols) * (th + gap);
-      p.rounded(tx, ty, tw, th, 14 * t, pal.card, pal.cardLine);
-      const known = cell.value !== '--';
-      this.icon(M.VEHICLE_ICONS[cell.item], tx + 28 * t, ty + th / 2, 24 * t, known ? pal.fg2 : pal.fg3);
-      const lx = tx + 52 * t, maxW = tw - 52 * t - 12 * t;
-      p.text(p.ellipsize(cell.label, 12 * t, 'regular', maxW), lx, ty + 22 * t, 12 * t, pal.fg3, 'regular');
-      const vw = p.text(cell.value, lx, ty + 44 * t, 19 * t, known ? pal.fg : pal.fg3, 'semibold', 'left', -0.3);
-      if (cell.unit && vw + 4 * t < maxW) p.text(cell.unit, lx + vw + 3 * t, ty + 46 * t, 12 * t, pal.fg2, 'medium');
-      if (cell.gauge !== null && cell.gauge !== undefined) this.bar(lx, ty + th - 10 * t, Math.min(maxW, 120 * t), 3 * t, cell.gauge, pal.line, pal.fg2);
+      const cx = x + pad + i * colW, maxW = colW - 14 * t, known = cell.value !== '--';
+      if (i) p.rect(cx - 7 * t, cy + 4 * t, 1, 62 * t, pal.line);
+      const lx = this.icon(M.VEHICLE_ICONS[cell.item], cx + 9 * t, cy + 9 * t, 17 * t, known ? pal.accent : pal.fg3) ? cx + 24 * t : cx;
+      p.text(p.ellipsize(cell.label, 12 * t, 'regular', cx + maxW - lx), lx, cy + 9 * t, 12 * t, pal.fg2, 'regular');
+      const vw = p.text(cell.value, cx, cy + 40 * t, 24 * t, known ? pal.fg : pal.fg3, 'semibold', 'left', -0.4);
+      if (cell.unit && vw + 22 * t < maxW) p.text(cell.unit, cx + vw + 3 * t, cy + 44 * t, 12 * t, pal.fg2, 'medium');
+      if (cell.gauge !== null && cell.gauge !== undefined) this.bar(cx, cy + 64 * t, Math.min(maxW, 110 * t), 3 * t, cell.gauge, pal.line, pal.accent);
     });
+    return y + h;
+  }
+  /** What the phone is playing, in the panel's card style: the album art, title and artist, a play state and a
+   * progress line along the bottom. */
+  musicCard(x, y, w, h, m, pal, t) {
+    const p = this.p, ctx = this.ctx, pad = 14 * t, art = h - pad * 2;
+    this.softCard(x, y, w, h, pal, t);
+    ctx.save();
+    if (!m.playing) ctx.globalAlpha = 0.6;
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x + pad, y + pad, art, art, 10 * t); else ctx.rect(x + pad, y + pad, art, art);
+    ctx.clip();
+    if (m.art) {
+      const iw = m.art.naturalWidth || art, ih = m.art.naturalHeight || art, k = Math.max(art / iw, art / ih);
+      ctx.drawImage(m.art, x + pad + (art - iw * k) / 2, y + pad + (art - ih * k) / 2, iw * k, ih * k);
+    } else {
+      ctx.fillStyle = M.css(pal.line, 2.5); ctx.fillRect(x + pad, y + pad, art, art);
+      if (!this.icon('music.note', x + pad + art / 2, y + pad + art / 2, art * 0.5, pal.fg3)) p.text('♪', x + pad + art / 2, y + pad + art / 2, art * 0.5, pal.fg3, 'semibold', 'center');
+    }
+    ctx.restore();
+    const tx = x + pad + art + 14 * t, right = x + w - pad, iconW = 22 * t, maxW = right - iconW - 10 * t - tx;
+    p.text(p.ellipsize(m.title, 15 * t, 'semibold', maxW), tx, y + h * 0.36, 15 * t, pal.fg, 'semibold');
+    if (m.artist) p.text(p.ellipsize(m.artist, 12.5 * t, 'regular', maxW), tx, y + h * 0.36 + 19 * t, 12.5 * t, pal.fg2, 'regular');
+    this.icon(m.playing ? 'waveform' : 'pause.fill', right - iconW / 2, y + h * 0.42, iconW, m.playing ? pal.accent : pal.fg3);
+    if (m.progress !== null && m.progress !== undefined) this.bar(tx, y + h - pad - 2 * t, right - tx, 3 * t, m.progress, pal.line, pal.accent);
+    ctx.restore();
   }
   /** The next turn: a tile with the arrow, the distance, the road; a thin progress line under it. Returns the y below. */
   turnBlock(x, y, w, view, g, pal, t, tile, valueSize) {
@@ -1181,9 +1234,9 @@ export class PrettyRenderer {
     });
   }
   /** Three small label-over-value cells in one line (under the map). */
-  summaryRow(cells, x, y, w, pal, t) {
-    const p = this.p, col = w / 3;
-    cells.slice(0, 3).forEach(([label, v, unit], i) => {
+  summaryRow(cells, x, y, w, pal, t, columns = 3) {
+    const p = this.p, col = w / columns;
+    cells.slice(0, columns).forEach(([label, v, unit], i) => {
       const cx = x + col * i;
       p.text(label, cx, y - 12 * t, 12 * t, pal.fg3, 'regular');
       const vw = p.text(v, cx, y + 9 * t, 20 * t, pal.fg, 'semibold', 'left', -0.3);

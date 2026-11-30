@@ -12,6 +12,7 @@ let names = [
   "fuelpump.fill", "oilcan.fill", "minus.plus.batteryblock.fill", "thermometer.variable", "wind", "bolt.car.fill",
   "thermometer.sun.fill", "gauge.with.needle.fill", "gauge.with.dots.needle.100percent", "arrow.up.forward",
   "exclamationmark.brakesignal",
+  "car.fill", "waveform", "pause.fill",
 ]
 let cell = 96, pad = 6, cols = 6
 let rows = (names.count + cols - 1) / cols

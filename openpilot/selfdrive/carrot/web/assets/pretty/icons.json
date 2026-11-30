@@ -37,6 +37,10 @@
       96,
       288
     ],
+    "car.fill" : [
+      96,
+      384
+    ],
     "exclamationmark.brakesignal" : [
       0,
       384
@@ -81,6 +85,10 @@
       288,
       192
     ],
+    "pause.fill" : [
+      288,
+      384
+    ],
     "steeringwheel" : [
       0,
       0
@@ -96,6 +104,10 @@
     "thermometer.variable" : [
       480,
       192
+    ],
+    "waveform" : [
+      192,
+      384
     ],
     "wind" : [
       0,
