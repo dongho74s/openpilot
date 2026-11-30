@@ -37,6 +37,8 @@ export class LiveState {
       // pretty mode: the cluster speed and the car's own follow-gap setting (1..4, 0 unknown)
       vc: Number.isFinite(Number(c.vEgoCluster)) && Number(c.vEgoCluster) > 0 ? Number(c.vEgoCluster) : null,
       gap: Number(c.pcmCruiseGap) >= 1 && Number(c.pcmCruiseGap) <= 4 ? Number(c.pcmCruiseGap) : 0,
+      // pretty mode's vehicle card: the display-only readings the HUD's vehicle card shows
+      care: c.vehicleCare || null, oat: c.outsideAirTemp || null, fuelGauge: Number(c.fuelGauge), rpm: Number(c.engineRpm),
     };
     this.rx.raw = t;
   }

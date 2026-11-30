@@ -71,6 +71,27 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
             sampleMonoTime: { kind: "uint64", offset: 1 },
           } },
         },
+        // display-only vehicle readings for pretty mode's vehicle card (offsets from pycapnp on car.capnp @ ffa7046a)
+        fuelGauge: { kind: "float32", offset: 13 },        // @  32-bit slot 13
+        engineRpm: { kind: "float32", offset: 15 },        // 32-bit slot 15
+        outsideAirTemp: {
+          kind: "struct",
+          offset: 12,
+          schema: { fields: { valid: { kind: "bool", offset: 0 }, celsius: { kind: "float32", offset: 1 } } },
+        },
+        vehicleCare: {
+          kind: "struct",
+          offset: 14,
+          schema: { fields: {
+            fuelLevelValid: { kind: "bool", offset: 0 }, fuelLevel: { kind: "float32", offset: 1 },
+            engineValid: { kind: "bool", offset: 1 }, oilLifePercent: { kind: "float32", offset: 2 },
+            batteryValid: { kind: "bool", offset: 3 }, batteryVoltage: { kind: "float32", offset: 3 },
+            engineTempValid: { kind: "bool", offset: 5 }, coolantTempC: { kind: "float32", offset: 8 },
+            intakeAirTempC: { kind: "float32", offset: 9 },
+            systemVoltageValid: { kind: "bool", offset: 6 }, systemVoltage: { kind: "float32", offset: 10 },
+            generatorLoadValid: { kind: "bool", offset: 7 }, generatorLoadPercent: { kind: "float32", offset: 11 },
+          } },
+        },
         leftBlindspot: { kind: "bool", offset: 352 },
         rightBlindspot: { kind: "bool", offset: 353 },
         steerFaultTemporary: { kind: "bool", offset: 354 },

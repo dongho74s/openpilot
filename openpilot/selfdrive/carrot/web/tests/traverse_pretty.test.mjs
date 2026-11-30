@@ -28,32 +28,30 @@ test("the HUD's own scene is the viewport fit for its 880 x 480 panel", () => {
   assert.ok(near(M.sceneViewport(0, 0, 600, 252).focal, 520 * 252 / 480));
 });
 
-test("each screen shape gets its own screen: HUD, phone on its side, head unit / tablet, squarish, upright phone", () => {
+test("one reading order on every shape: this car and the road on the left (or top left), the way on the right", () => {
   const kind = (w, h) => M.prettyLayout(w, h).kind;
-  assert.equal(kind(1920, 480), "wide");
-  assert.equal(kind(2340, 1080), "landscape");          // phone on its side, fullscreen
-  assert.equal(kind(1920, 1280), "side");               // 3:2 head unit / tablet
-  assert.equal(kind(1280, 720), "side");
-  assert.equal(kind(1024, 768), "side");
+  assert.equal(kind(1920, 480), "wide");                 // the external HUD keeps its own design
+  for (const [w, h] of [[2340, 1080], [1920, 1280], [1280, 720]]) assert.equal(kind(w, h), "row", `${w}x${h}`);
+  assert.equal(kind(1024, 768), "tablet");              // 4:3 has too little width for three columns
   assert.equal(kind(800, 800), "tablet");
   assert.equal(kind(375, 363), "tablet");               // the drive slot on a phone
   assert.equal(kind(390, 844), "portrait");
   const wide = M.prettyLayout(1920, 480);
   assert.deepEqual([wide.W, wide.H, wide.scene.x, wide.scene.w, wide.speed.variant, wide.card.variant], [1920, 480, 520, 880, "hud", "hud"]);
-  assert.equal(M.prettyLayout(390, 844).card.variant, "wide");
-  // every component stays inside the design canvas at a readable scale, and the road keeps a fair share
-  for (const [w, h] of [[1920, 480], [2400, 600], [2340, 1080], [1920, 1280], [1280, 720], [1024, 768], [900, 600], [800, 800],
+  const inside = (L, r) => r.x >= -1 && r.y >= -1 && r.x + r.w <= L.W + 1 && r.y + (r.h || 0) <= L.H + 1;
+  for (const [w, h] of [[2340, 1080], [1920, 1280], [1280, 720], [1024, 768], [900, 600], [800, 800],
     [375, 363], [390, 844], [360, 800], [700, 300], [1080, 2340]]) {
-    const L = M.prettyLayout(w, h);
-    for (const g of [L.speed, L.card]) {
-      const b = g.box;
-      const x0 = g.tx + b.x * g.k, x1 = g.tx + (b.x + b.w) * g.k, y0 = g.ty + b.y * g.k, y1 = g.ty + (b.y + b.h) * g.k;
-      assert.ok(x0 >= -1 && x1 <= L.W + 1 && y0 >= -1 && y1 <= L.H + 1, `${w}x${h} ${L.kind} ${JSON.stringify({ x0, x1, y0, y1 })}`);
-      assert.ok(g.k > 0.55, `${w}x${h} ${L.kind} too small: ${g.k}`);
+    for (const map of [false, true]) {
+      const L = M.prettyLayout(w, h, { map });
+      assert.ok(inside(L, L.a) && inside(L, L.c) && inside(L, L.music), `${w}x${h} ${L.kind} zones inside`);
+      assert.ok(L.a.x + L.a.w <= L.c.x, `${w}x${h}: this car left of the way`);
+      if (L.kind === "row") assert.ok(L.scene.x + L.scene.w <= L.c.x && L.scene.y >= L.a.y + L.a.h - 70 && L.scene.horizon >= L.a.y + L.a.h - 20, `${w}x${h}: road under the strip, left of the way`);
+      else assert.ok(L.scene.y >= L.a.y + L.a.h - 10, `${w}x${h}: road below`);
+      if (L.kind === "portrait") assert.equal(Boolean(L.mapRect), map);
+      const area = (L.scene.w * L.scene.h) / (L.W * L.H);
+      assert.ok(area >= 0.3, `${w}x${h} ${L.kind} road area ${area.toFixed(2)}`);
+      assert.ok(near(L.W / L.H, w / h, 1e-9));
     }
-    const area = (L.scene.w * L.scene.h) / (L.W * L.H);
-    assert.ok(area >= 0.3, `${w}x${h} ${L.kind} road area ${area.toFixed(2)}`);
-    assert.ok(near(L.W / L.H, w / h, 1e-9));
   }
 });
 
@@ -196,4 +194,154 @@ test("without a radar lead the model's own lead is drawn, with hysteresis and a 
   assert.equal(pickLead(st, 3.0, memo), null);
   model(0.3);                                   // below the 0.35 needed to switch on again
   assert.equal(pickLead(st, 3.1, memo), null);
+});
+
+test("music comes from the phone's media answer, judged by the comma's clock, the picture fetched once per track", async () => {
+  const { musicView, createMusicFeed } = await import("../src/features/drive/contents/traverse_live/pretty_feeds.js");
+  const now = 1_700_000_000_000;
+  const media = { title: "밤양갱", artist: "비비", isPlaying: true, durationMs: 146000, positionMs: 30000, receivedAtMs: now - 4000, artHash: "a1" };
+  const v = musicView(media, now);
+  assert.deepEqual([v.title, v.artist, v.playing, v.age], ["밤양갱", "비비", true, 4000]);
+  assert.equal(musicView({ ...media, receivedAtMs: now - 40000 }, now), null, "the bridge stopped sending");
+  assert.ok(musicView({ ...media, isPlaying: false, receivedAtMs: now - 40000 }, now), "paused stays a while");
+  assert.equal(musicView({ ...media, title: " " }, now), null);
+
+  const calls = [];
+  const target = {
+    performance: { now: () => 0 }, setTimeout: () => 1, clearTimeout: () => {},
+    document: { defaultView: { Image: class { decode() { return Promise.resolve(); } } } },
+    fetch: async (url) => {
+      calls.push(url);
+      const body = url.includes("art=0") ? { media } : { media: { ...media, artBase64: "AAAA", artMime: "image/jpeg" } };
+      return { ok: true, headers: { get: () => new Date(now).toUTCString() }, json: async () => body };
+    },
+  };
+  const feed = createMusicFeed(target);
+  feed.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(calls, ["/phone/media?art=0", "/phone/media"]);
+  const cur = feed.current();
+  assert.equal(cur.title, "밤양갱");
+  assert.ok(cur.progress > 0.2 && cur.progress < 0.25);
+  assert.ok(cur.art, "album art decoded");
+  feed.stop();
+});
+
+test("the map is cropped around our position marker, found in the picture; without one it stays central", () => {
+  // a 240 x 135 copy of a Naver frame: light map, light-blue water, a small blue POI dot, our marker low right
+  const w = 240, h = 135, px = new Uint8ClampedArray(w * h * 4);
+  const paint = (fn) => { for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = fn(x, y); if (c) px.set([...c, 255], (y * w + x) * 4); } };
+  paint(() => [238, 238, 236]);
+  paint((x, y) => (y > 40 && y < 50 ? [170, 205, 245] : null));                       // water: blue but pale
+  paint((x, y) => (x > 10 && x < 70 && y > 70 && y < 95 ? [10, 96, 200] : null));     // a wide blue card: not a marker
+  paint((x, y) => (Math.hypot(x - 60, y - 30) <= 2 ? [40, 125, 240] : null));         // a POI icon: blue but tiny
+  const mx = 161, my = 117;
+  paint((x, y) => { const d = Math.hypot(x - mx, y - my); return d <= 5.5 ? (d <= 2.2 ? [255, 255, 255] : [45, 130, 244]) : null; });
+  const found = M.findPositionMarker(px, w, h);
+  assert.ok(found && near(found.x, (mx + 0.5) / w, 0.02) && near(found.y, (my + 0.5) / h, 0.02), JSON.stringify(found));
+
+  paint((x, y) => (Math.hypot(x - mx, y - my) <= 6 ? [238, 238, 236] : null));
+  assert.equal(M.findPositionMarker(px, w, h), null, "no marker (TMAP's arrow, a dark frame): nothing found");
+
+  // a tall card shows the frame's full height and a slice of its width centred on the marker
+  const c = M.mapCrop(960, 540, 270, 380, { x: 0.673, y: 0.867 });
+  assert.ok(near(c.sh, 540) && near(c.sx + c.sw / 2, 0.673 * 960, 1e-6), JSON.stringify(c));
+  // a wide band zooms in a little so the marker is in the middle across, and as high as the frame allows
+  const b = M.mapCrop(960, 540, 552, 186, { x: 0.673, y: 0.867 });
+  assert.ok(near(b.sx + b.sw / 2, 0.673 * 960, 1e-6) && b.sw < 960 && b.sw > 960 / 1.6 - 1e-6, JSON.stringify(b));
+  assert.ok(near(b.sy + b.sh, 540) && near(b.sw / b.sh, 552 / 186, 1e-6));
+  // a marker hard against the side: zoom stops at 1.6x, the crop stays inside the frame
+  const e = M.mapCrop(960, 540, 552, 186, { x: 0.97, y: 0.5 });
+  assert.ok(near(e.sw, 960 / 1.6, 1e-6) && near(e.sx + e.sw, 960, 1e-6));
+  // the default stays inside the frame
+  const d = M.mapCrop(960, 540, 300, 300);
+  assert.ok(d.sx >= 0 && d.sx + d.sw <= 960 && d.sy >= 0 && d.sy + d.sh <= 540);
+});
+
+test("every drawing method the renderer calls exists (a missing one blanks the rest of the frame)", () => {
+  const src = readFileSync(new URL("../src/features/drive/contents/traverse_live/pretty_view.js", import.meta.url), "utf8");
+  const called = new Set([...src.matchAll(/\bthis\.([A-Za-z_]\w*)\(/g)].map((m) => m[1]));
+  const defined = new Set([...src.matchAll(/^ {2}(?:async\s+)?([A-Za-z_]\w*)\s*\([^)]*\)\s*\{/gm)].map((m) => m[1]));
+  assert.deepEqual([...called].filter((name) => !defined.has(name)), []);
+});
+
+test("the vehicle card follows the external HUD's slots: Auto, Empty, a picked reading or this drive", () => {
+  const S = M.VEHICLE_SLOT;
+  // the Traverse: fuel, oil life and battery from vehicleCare; the outside temperature from carState
+  const traverse = M.vehicleInfo({ care: { fuelLevelValid: true, fuelLevel: 0.624, engineValid: true, oilLifePercent: 81,
+    batteryValid: true, batteryVoltage: 12.64 }, oat: { valid: true, celsius: 3.4 }, fuelGauge: 0, rpm: 0 });
+  assert.deepEqual(traverse, { outside: 3.4, fuel: 62.4, oil: 81, battery: 12.64, coolant: null, intake: null, generator: null, rpm: null });
+  const auto = M.vehicleCardCells(traverse, null, [0, 0, 0, 0]);
+  assert.equal(auto.title, "차량");
+  assert.deepEqual(auto.cells.map((c) => [c.label, c.value, c.unit]), [["배터리", "12.6", "V"], ["연료", "62", "%"], ["오일 수명", "81", "%"]]);
+  assert.ok(Math.abs(auto.cells[0].gauge - (12.64 - 11.5) / 3.3) < 1e-9);
+  // with its coolant, intake air and generator load the Traverse fills the card like the Malibu (fuel stays top right)
+  const full = M.vehicleInfo({ care: { fuelLevelValid: true, fuelLevel: 0.624, engineValid: true, oilLifePercent: 81, batteryValid: true,
+    batteryVoltage: 12.64, engineTempValid: true, coolantTempC: 82, intakeAirTempC: 23, generatorLoadValid: true, generatorLoadPercent: 52 },
+    oat: null, fuelGauge: 0, rpm: 0 });
+  assert.deepEqual(M.vehicleCardCells(full, null, [0, 0, 0, 0]).cells.map((c) => c.label), ["배터리", "냉각수", "흡기", "발전기"]);
+  // the Malibu: the body module's voltage stands in for the battery; coolant, intake, generator load
+  const malibu = M.vehicleInfo({ care: { systemVoltageValid: true, systemVoltage: 14.1, engineTempValid: true, coolantTempC: 88,
+    intakeAirTempC: 21, generatorLoadValid: true, generatorLoadPercent: 37 }, oat: null, fuelGauge: NaN, rpm: 1650 });
+  assert.deepEqual(M.vehicleCardCells(malibu, null, [0, 0, 0, 0]).cells.map((c) => c.label), ["배터리", "냉각수", "흡기", "발전기"]);
+  // a car that reports nothing: this drive's extremes
+  const trip = { maxKph: 98.4, hardAccel: 2, hardBrake: 1 };
+  assert.equal(M.vehicleInfo({ care: null, oat: null, fuelGauge: NaN, rpm: NaN }), null);
+  assert.deepEqual(M.vehicleCardCells(null, trip, [0, 0, 0, 0]), { title: "이번 주행 기록", auto: true, cells: [
+    { item: S.TOP_SPEED, label: "최고 속도", value: "98", unit: "km/h", gauge: null },
+    { item: S.HARD_ACCEL, label: "급가속", value: "2", unit: "회", gauge: null },
+    { item: S.HARD_BRAKE, label: "급제동", value: "1", unit: "회", gauge: null }] });
+  // picked cell by cell: coolant (not reported -> "--"), Empty dropped, Auto takes the next unpicked reading, top speed
+  const picked = M.vehicleCardCells(traverse, trip, [S.COOLANT, S.EMPTY, S.AUTO, S.TOP_SPEED]);
+  assert.equal(picked.title, "차량");
+  assert.deepEqual(picked.cells.map((c) => [c.label, c.value]), [["냉각수", "--"], ["배터리", "12.6"], ["최고 속도", "98"]]);
+  // unreadable slot values count as Auto
+  assert.deepEqual(M.normalizeVehicleSlots([3, "x", 99, -1]), [3, 0, 0, 0]);
+  assert.equal(M.vehicleCardCells(traverse, trip, [S.TOP_SPEED, S.HARD_BRAKE, S.EMPTY, S.EMPTY]).title, "이번 주행 기록");
+});
+
+
+test("a map status answer that arrives after the view closed opens no stream", async () => {
+  const { createMapFeed } = await import("../src/features/drive/contents/traverse_live/pretty_feeds.js");
+  const videos = [], sockets = [], answers = [];
+  const host = { appendChild(v) { videos.push(v); } };
+  class Socket { static OPEN = 1; constructor(url) { this.url = url; this.closed = false; sockets.push(this); } addEventListener() {} close() { this.closed = true; } }
+  const target = {
+    document: { getElementById() { return null; }, body: host,
+      createElement() { return { style: {}, setAttribute() {}, addEventListener() {}, removeAttribute() {}, pause() {}, load() {}, remove() { this.removed = true; } }; } },
+    MediaSource: class { static isTypeSupported() { return true; } },
+    WebSocket: Socket, URL, location: { href: "http://comma.local/", protocol: "http:" },
+    fetch() { return new Promise((resolve) => answers.push(resolve)); },
+    setTimeout() { return 1; }, clearTimeout() {},
+  };
+  globalThis.CarrotAssetUrl = globalThis.CarrotAssetUrl || { resolve: () => "/worker.js" };
+  const allowed = { ok: true, json: async () => ({ streamAllowed: true }) };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const feed = createMapFeed(target, { host });
+  feed.start(); feed.stop();
+  answers.shift()(allowed); await settle();
+  assert.equal(videos.filter((v) => !v.removed).length, 0, "closed: no hidden video");
+  assert.equal(sockets.filter((s) => !s.closed).length, 0, "closed: no socket taking the stream over");
+  // closed and opened again while the first answer was out: only the new view's answer counts
+  feed.start(); feed.stop(); feed.start();
+  answers.shift()(allowed); await settle();
+  assert.equal(videos.filter((v) => !v.removed).length, 0, "the stale answer does nothing");
+  answers.shift()(allowed); await settle();
+  assert.equal(videos.filter((v) => !v.removed).length, 1, "the live answer starts the stream");
+  feed.stop();
+});
+
+test("cells the driver picks are drawn as picked, this drive's records included", async () => {
+  const { PrettyRenderer } = await import("../src/features/drive/contents/traverse_live/pretty_view.js");
+  const draw = (slots) => {
+    const text = [];
+    const r = Object.create(PrettyRenderer.prototype);
+    r.p = { text(v) { text.push(String(v)); return 30; }, rounded() {}, rect() {}, measure() { return 30; }, ellipsize: (v) => v };
+    r.bar = () => {}; r.icon = () => false; r.softCard = () => {};
+    const trip = { distance: 12000, duration: 900, moving: 800, auto: 400, maxKph: 98, hardAccel: 2, hardBrake: 1 };
+    r.wayPanel(M.prettyLayout(1920, 1280).c, {}, { trip, vehicleCard: M.vehicleCardCells(null, trip, slots), map: null, music: null }, M.palette(true), 1);
+    return text.filter((v) => ["최고 속도", "급가속", "급제동"].includes(v));
+  };
+  assert.deepEqual(draw([10, 1, 1, 1]), ["최고 속도"], "only the top speed the driver picked");
+  assert.deepEqual(draw([0, 0, 0, 0]), ["최고 속도", "급가속", "급제동"], "all Auto and nothing reported: this drive's extremes");
 });

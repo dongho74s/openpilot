@@ -210,6 +210,9 @@ async def get_phone_media(request: web.Request) -> web.Response:
     media = {}
   except Exception as exc:
     return web.json_response({"ok": False, "error": str(exc)}, status=500)
+  if request.query.get("art") == "0" and isinstance(media, dict):
+    # pollers (the web's pretty mode) fetch the picture only when artHash changes
+    media = {k: v for k, v in media.items() if k != "artBase64"}
   return web.json_response({"ok": True, "media": media})
 
 

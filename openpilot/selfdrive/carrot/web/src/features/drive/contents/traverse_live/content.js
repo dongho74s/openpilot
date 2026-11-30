@@ -19,7 +19,7 @@ export const TRAVERSE_LIVE_SUPPORTED_SOURCES = Object.freeze(["live"]);
 export const TRAVERSE_LIVE_BUNDLE_ID = "drive.traverse-live";
 export const TRAVERSE_LIVE_MODELS_URL = "/assets/traverse_live/models_kenney.json";
 // Workers pin older copies with their own ?v=; this key carries carState.stockLaneMarkings and carrotMan navigation.
-export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-2";
+export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-3";
 export const TRAVERSE_LIVE_START_BUTTON_ID = "btnStartTraverseLive";
 export const TRAVERSE_PRETTY_BUNDLE_ID = "drive.traverse-pretty";
 export const TRAVERSE_PRETTY_START_BUTTON_ID = "btnStartTraversePretty";
@@ -45,6 +45,8 @@ const CSS = `
 .ctl-fs{display:inline-grid;place-items:center;width:34px;height:31px;padding:0;border-radius:99px;border:1px solid rgba(255,255,255,.18);
   background:rgba(20,23,26,.78);color:#eef1f4;cursor:pointer}
 .ctl-close:focus-visible,.ctl-fs:focus-visible{outline:2px solid #3088ff;outline-offset:2px}
+.ctl-actions--auto{opacity:0;pointer-events:none;transition:opacity .2s}
+.ctl-actions--auto.is-shown,.ctl-actions--auto:focus-within{opacity:1;pointer-events:auto}
 .vision-start-overlay .vision-start-overlay__alt{border:1px solid rgba(255,255,255,.24);background:rgba(16,19,22,.72);color:#eef1f4;
   font-weight:700;box-shadow:none}
 .vision-start-overlay .vision-start-overlay__alt:hover{background:rgba(40,45,50,.86)}
@@ -206,6 +208,14 @@ export function createTraverseLiveContent(options = {}) {
   actions.hidden = true;
   actions.append(fullscreenButton, closeButton);
   root.append(host, panel, actions);
+  // pretty mode draws its clock in the top-right corner: the buttons there show for a few seconds after a tap
+  let actionsTimer = 0;
+  root.addEventListener("pointerdown", () => {
+    if (!actions.classList.contains("ctl-actions--auto")) return;
+    actions.classList.add("is-shown");
+    if (actionsTimer) (target.clearTimeout || clearTimeout)(actionsTimer);
+    actionsTimer = (target.setTimeout || setTimeout)(() => { actionsTimer = 0; actions.classList.remove("is-shown"); }, 3500);
+  }, true);
 
   let active = false;
   let mode = "3d";
@@ -231,6 +241,7 @@ export function createTraverseLiveContent(options = {}) {
     closeButton.textContent = uiText(target, "traverse_live_close", "Close");
     panel.hidden = Boolean(view);
     actions.hidden = !view;
+    actions.classList.toggle("ctl-actions--auto", Boolean(view) && mode === "pretty");
     syncDriveFullscreenButtons(target);
   }
 
@@ -248,8 +259,8 @@ export function createTraverseLiveContent(options = {}) {
       if (token !== startToken || !active) return false;
       // Same origin by default; CarrotTraverseLiveSocketBase (e.g. "ws://127.0.0.1:8790") is for a local preview / mock comma.
       const socketBase = typeof target.CarrotTraverseLiveSocketBase === "string" ? target.CarrotTraverseLiveSocketBase : undefined;
-      // pretty mode keeps its clock clear of the close button in the top-right corner
-      view = runtime.createView({ root: host, models, target, socketBase, insetTopRight: mode === "pretty" ? 124 : 0 });
+      // pretty mode's clock sits in the top-right corner; its buttons there show only after a tap (ctl-actions--auto)
+      view = runtime.createView({ root: host, models, target, socketBase, insetTopRight: 0 });
       view.start();
       return true;
     } catch (caught) {

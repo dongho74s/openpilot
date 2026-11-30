@@ -1,0 +1,118 @@
+{
+  "cell" : 96,
+  "icons" : {
+    "arrow.trianglehead.counterclockwise" : [
+      0,
+      192
+    ],
+    "arrow.turn.up.left" : [
+      0,
+      96
+    ],
+    "arrow.turn.up.right" : [
+      96,
+      96
+    ],
+    "arrow.up" : [
+      384,
+      96
+    ],
+    "arrow.up.forward" : [
+      480,
+      288
+    ],
+    "arrow.up.left" : [
+      192,
+      96
+    ],
+    "arrow.up.right" : [
+      288,
+      96
+    ],
+    "arrow.uturn.left" : [
+      480,
+      96
+    ],
+    "bolt.car.fill" : [
+      96,
+      288
+    ],
+    "car.fill" : [
+      96,
+      384
+    ],
+    "exclamationmark.brakesignal" : [
+      0,
+      384
+    ],
+    "exclamationmark.triangle.fill" : [
+      384,
+      0
+    ],
+    "flag.checkered" : [
+      96,
+      192
+    ],
+    "fuelpump.fill" : [
+      192,
+      192
+    ],
+    "gauge.with.dots.needle.67percent" : [
+      96,
+      0
+    ],
+    "gauge.with.dots.needle.100percent" : [
+      384,
+      288
+    ],
+    "gauge.with.needle.fill" : [
+      288,
+      288
+    ],
+    "info.circle.fill" : [
+      480,
+      0
+    ],
+    "minus.plus.batteryblock.fill" : [
+      384,
+      192
+    ],
+    "music.note" : [
+      288,
+      0
+    ],
+    "oilcan.fill" : [
+      288,
+      192
+    ],
+    "pause.fill" : [
+      288,
+      384
+    ],
+    "steeringwheel" : [
+      0,
+      0
+    ],
+    "thermometer.medium" : [
+      192,
+      0
+    ],
+    "thermometer.sun.fill" : [
+      192,
+      288
+    ],
+    "thermometer.variable" : [
+      480,
+      192
+    ],
+    "waveform" : [
+      192,
+      384
+    ],
+    "wind" : [
+      0,
+      288
+    ]
+  },
+  "image" : "icons.png"
+}

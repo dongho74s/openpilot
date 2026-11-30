@@ -3,6 +3,26 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["8397a8b1"],
+      "ko": "트래버스: 냉각수 온도, 흡기 온도, 발전기 부하(충전을 얼마나 세게 하는지)를 CAN에서 읽어 외부 HUD와 당근웹 이쁘니 모드의 차량 칸에 보여 줍니다. 말리부에서 찾은 것과 같은 엔진 제어기 메시지를 트래버스도 보내서 그대로 읽습니다. 화면 표시에만 쓰고 주행 제어에는 쓰지 않습니다.",
+      "en": "Traverse: coolant temperature, intake air temperature and generator load (how hard it is charging) are read from CAN and shown in the vehicle cells of the external HUD and the carrot web pretty mode. The Traverse's engine module sends the same frames found on the Malibu. Display only; driving control does not use them."
+    },
+    {
+      "commits": ["a3bb6a40", "90d49562"],
+      "ko": "외부 HUD(9.2인치): 표시 모드 2는 내비 안내 중에 회전 안내·도착·남은 거리·시간과 함께 카드 아래 줄에 차량 값(배터리·냉각수·흡기·발전기 등)을 보여 줍니다. 새로 생긴 표시 모드 3은 같은 화면에 당근내비 지도 영상(당근내비 앱, 또는 TMAP 브릿지가 보내는 네이버·티맵 지도)을 카드에 깔고 회전 안내와 남은 거리를 얹습니다. 차량 칸을 자동으로 두면 배터리·냉각수·흡기·발전기가 먼저 나옵니다(연료는 오른쪽 위에 있음). 당근웹 › 화면 › 외부 HUD › 표시 모드에서 2나 3을 고르면 바로 바뀝니다.",
+      "en": "External HUD (9.2 inch): display mode 2 now shows the car's readings (battery, coolant, intake air, generator load and so on) under the turn, arrival and remaining distance while navigating. The new display mode 3 is the same screen with the Carrot Navi map video (the CarrotNavi app, or Naver / TMAP maps relayed by TMAP Bridge) in the card, the turn and remainder laid over it. With the vehicle cells on Auto, battery, coolant, intake air and generator load come first (fuel is top right). Pick 2 or 3 in Carrot Web > Display > External HUD > Display mode."
+    },
+    {
+      "commits": ["e2b52009", "eacb37ee", "6e31ea86", "83eff38f", "80dc71a3", "b3d836c3", "b3488e24", "05ace2dd", "eec7b096"],
+      "ko": "당근웹 이쁘니 모드 화면을 다시 짰습니다. 1920×1280 헤드유닛·16:9·눕힌 폰 같은 가로 화면은 차에 달린 화면처럼 왼쪽 주행 판(속도·제한속도·설정 속도·기어 위, 넓은 도로 아래)과 오른쪽 길 판(지도 위 회전 안내, 도착·남은 거리·시간, 노래 카드)으로 나뉩니다. 지도가 없으면 회전 안내(또는 이번 주행)와 외부 HUD와 같은 차량 칸 카드가 나옵니다. 지도는 내 위치(네이버 파란 원)를 찾아 가로 가운데에 맞춥니다. 시계·바깥 온도·연료는 오른쪽 위 끝에 있고, 전체화면·닫기 버튼은 화면을 탭하면 몇 초 나타납니다. 아이콘은 SF Symbols입니다.",
+      "en": "The carrot web pretty mode is redesigned. Landscape screens (1920x1280 head units, 16:9, phones on their side) split into a driving panel on the left (speed, limit, set speed and gears over a wide road) and a way panel on the right (the map with the turn over it, arrival / distance / time, a music card), like a car's own screen. Without a map: the turn (or this drive) and a vehicle card with the external HUD's cells. The map is cropped so our position (Naver's blue disc) sits in the middle across. Clock, outside temperature and fuel sit in the top-right corner; the fullscreen and close buttons appear for a few seconds after a tap. Icons are SF Symbols."
+    },
+    {
+      "commits": ["6d706850", "2eb29005", "d6bf883b"],
+      "ko": "당근웹 이쁘니 모드에 내비 지도와 노래 정보가 나옵니다. 당근내비 지도 영상(당근내비 앱, 또는 TMAP 브릿지가 보내는 네이버·티맵 지도)이 들어오면 지도를 보여 주고, TMAP 브릿지가 보내는 곡 정보(제목·가수·앨범 그림·재생 위치)를 띄웁니다. 화면 비율마다 배치가 맞춰집니다.",
+      "en": "The carrot web pretty mode shows the navigation map and what the phone is playing: the Carrot Navi map video (the CarrotNavi app, or Naver / TMAP maps relayed by TMAP Bridge) and the track TMAP Bridge reports (title, artist, album art, position). The layout follows the screen's shape."
+    },
+    {
       "commits": ["ffa7046a"],
       "ko": "외부 HUD 표시 모드 2의 오른쪽 차량 카드에서 네 칸에 띄울 값을 직접 고를 수 있습니다(당근웹 › 화면 › 외부 HUD › 차량 카드 › 칸 1~4). 배터리 전압, 냉각수·흡기 온도, 발전기 부하, 연료, 오일 수명, 바깥 온도, 엔진 회전수, 이번 주행 최고 속도·급가속·급제동 중에서 고르고, 비움을 고르면 그 칸을 뺍니다. 네 칸 모두 자동(기본)이면 지금과 같습니다. 차가 보내지 않는 값은 '--'로 나옵니다. 말리부 ASCM은 이제 냉각수·흡기 온도, 배터리 전압, 발전기 부하(충전을 얼마나 세게 하는지), 바깥 온도를 HUD에 보여 줍니다(배터리 전류 센서가 없는 차라 충전 전류는 없음).",
       "en": "External HUD display mode 2: pick the value of each of the four vehicle card cells (Carrot Web > Display > External HUD > Vehicle Card > Cell 1-4) from battery voltage, coolant and intake air temperature, generator load, fuel, oil life, outside temperature, engine rpm and this drive's top speed, hard accelerations and hard brakes; Empty leaves a cell out. All four on Auto (default) keeps the card as before, and a value the car does not report shows '--'. The Malibu ASCM now shows coolant and intake air temperature, battery voltage, generator load and the outside temperature on the HUD (it has no battery current sensor, so no charging current)."

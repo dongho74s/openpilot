@@ -58,10 +58,10 @@ export const HUD_SCENE = Object.freeze({ x: 520, y: 0, w: 880, h: 480, cx: 960, 
 /** The HUD's projection fitted to any viewport: the road keeps its size relative to the viewport (never zoomed past
  * the HUD's own 880 x 480 proportions), and a taller viewport raises the camera (a steeper, more top-down view) so the
  * road still fills it from the horizon to the bottom edge. */
-export function sceneViewport(x, y, w, h) {
+export function sceneViewport(x, y, w, h, maxCamH = 9.5) {
   const focal = 520 * Math.min(w / 880, h / 480);
   const want = NEAR_DEPTH * (h * (406 / 480) + 5) / focal;
-  const camH = Math.max(2.6, Math.min(9.5, want));
+  const camH = Math.max(2.6, Math.min(maxCamH, want));
   const bottom = y + h + 5;
   const horizon = bottom - focal * camH / NEAR_DEPTH;
   return { x, y, w, h, cx: x + w / 2, horizon, focal, camH };
@@ -496,6 +496,10 @@ const TURN_LEFT = [1, 3], TURN_RIGHT = [2, 4], TURN_UTURN = 7;
 export const TURN_LABELS = { 1: '좌회전', 2: '우회전', 3: '왼쪽 방향', 4: '오른쪽 방향', 5: '회전교차로', 7: '유턴', 8: '도착' };
 export const turnIcon = (info) => (TURN_LEFT.includes(info) ? 'left' : TURN_RIGHT.includes(info) ? 'right' : info === TURN_UTURN ? 'uturn' : 'straight');
 export const turnLabel = (info) => TURN_LABELS[info] || '직진';
+/** The SF Symbol for a turn (the icon atlas is drawn from SF Symbols). */
+export const TURN_SYMBOLS = Object.freeze({ 1: 'arrow.turn.up.left', 2: 'arrow.turn.up.right', 3: 'arrow.up.left', 4: 'arrow.up.right',
+  5: 'arrow.trianglehead.counterclockwise', 7: 'arrow.uturn.left', 8: 'flag.checkered' });
+export const turnSymbol = (info) => TURN_SYMBOLS[info] || 'arrow.up';
 export const roundHalfUp = (v) => Math.floor(v + 0.5);
 export const displaySpeed = (kph) => roundHalfUp(Math.max(0, Number(kph) || 0));
 
@@ -553,19 +557,102 @@ export function tripExtras(trip) {
     ['급가속', String(trip.hardAccel | 0), '회'], ['급제동', String(trip.hardBrake | 0), '회']];
 }
 
-// ---------- layout: a screen designed for each viewport shape ----------
-// Components keep their own local geometry and are placed by a translate + scale (tx, ty, k):
-//   speed 'hud'     the HUD's left panel (x 90..510, y 96..458 of the 1920 x 480 design)
-//   speed 'compact' big speed, unit and limit, gears with the set-speed pill, acceleration bar (320 x 300)
-//   card  'hud'     the HUD's right card (448 x 352 at 1432, 84, with room for its shadow)
-//   card  'compact' navigation or this drive in 380 x 300
-//   card  'wide'    the same in one wide band, 560 x 228 (portrait screens)
+// ---------- vehicle card: the external HUD's ClusterHudVehicleSlot1..4 (cluster_layout2.vehicle_card_cells) ----------
+export const VEHICLE_SLOT = Object.freeze({ AUTO: 0, EMPTY: 1, BATTERY: 2, COOLANT: 3, INTAKE: 4, GENERATOR: 5, FUEL: 6,
+  OIL_LIFE: 7, OUTSIDE: 8, RPM: 9, TOP_SPEED: 10, HARD_ACCEL: 11, HARD_BRAKE: 12 });
+export const VEHICLE_SLOT_PARAMS = Object.freeze(['ClusterHudVehicleSlot1', 'ClusterHudVehicleSlot2', 'ClusterHudVehicleSlot3', 'ClusterHudVehicleSlot4']);
+export const VEHICLE_ICONS = Object.freeze({ 2: 'minus.plus.batteryblock.fill', 3: 'thermometer.variable', 4: 'wind', 5: 'bolt.car.fill',
+  6: 'fuelpump.fill', 7: 'oilcan.fill', 8: 'thermometer.sun.fill', 9: 'gauge.with.needle.fill', 10: 'gauge.with.dots.needle.100percent',
+  11: 'arrow.up.forward', 12: 'exclamationmark.brakesignal' });
+const finite = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+/** carState's display-only readings, as the HUD reads them (cluster_layout2.vehicle_info_from_car_state). cs is
+ * LiveState.cs (care = vehicleCare, oat = outsideAirTemp, fuelGauge, rpm); canOutsideC fills a missing outside reading. */
+export function vehicleInfo(cs, canOutsideC = null) {
+  if (!cs) return null;
+  const care = cs.care || {}, oat = cs.oat || {};
+  let outside = oat.valid ? finite(oat.celsius) : null;
+  if (outside === null) outside = finite(canOutsideC);
+  let fuel = null, oil = null, battery = null, coolant = null, intake = null, generator = null;
+  if (care.fuelLevelValid) { const l = finite(care.fuelLevel); fuel = l === null ? null : clampNum(l * 100, 0, 100); }
+  if (care.engineValid) oil = finite(care.oilLifePercent);
+  if (care.batteryValid) battery = finite(care.batteryVoltage);
+  if (battery === null && care.systemVoltageValid) battery = finite(care.systemVoltage);
+  if (care.engineTempValid) { coolant = finite(care.coolantTempC); intake = finite(care.intakeAirTempC); }
+  if (care.generatorLoadValid) generator = finite(care.generatorLoadPercent);
+  if (fuel === null) { const g = finite(cs.fuelGauge); if (g !== null && g > 0 && g <= 1) fuel = g * 100; }
+  let rpm = finite(cs.rpm);
+  if (rpm !== null && rpm <= 0) rpm = null;
+  const info = { outside, fuel, oil, battery, coolant, intake, generator, rpm };
+  return Object.values(info).every((v) => v === null) ? null : info;
+}
+const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const gaugeOf = (g) => (g === null ? null : clampNum(g, 0, 1));
+
+/** [label, value or null when the car does not report it, unit, gauge 0..1 or null] for one car item. */
+export function carReading(item, info) {
+  const v = (k) => (info ? info[k] ?? null : null), S = VEHICLE_SLOT;
+  if (item === S.FUEL) { const x = v('fuel'); return ['연료', x === null ? null : String(roundHalfUp(x)), '%', x === null ? null : x / 100]; }
+  if (item === S.OIL_LIFE) { const x = v('oil'); return ['오일 수명', x === null ? null : String(roundHalfUp(x)), '%', x === null ? null : x / 100]; }
+  if (item === S.BATTERY) { const x = v('battery'); return ['배터리', x === null ? null : x.toFixed(1), 'V', x === null ? null : (x - 11.5) / (14.8 - 11.5)]; }
+  if (item === S.COOLANT) { const x = v('coolant'); return ['냉각수', x === null ? null : String(roundHalfUp(x)), '°C', null]; }
+  if (item === S.INTAKE) { const x = v('intake'); return ['흡기', x === null ? null : String(roundHalfUp(x)), '°C', null]; }
+  if (item === S.GENERATOR) { const x = v('generator'); return ['발전기', x === null ? null : String(roundHalfUp(x)), '%', x === null ? null : x / 100]; }
+  if (item === S.OUTSIDE) { const x = v('outside'); return ['바깥', x === null ? null : String(roundHalfUp(x)), '°C', null]; }
+  if (item === S.RPM) { const x = v('rpm'); return ['엔진 회전', x === null ? null : roundHalfUp(x).toLocaleString('en-US'), 'rpm', null]; }
+  throw new Error(`not a car reading: ${item}`);
+}
+// battery and the engine readings first (fuel also has its place in the status line), as on the external HUD
+export const AUTO_READING_ORDER = Object.freeze([VEHICLE_SLOT.BATTERY, VEHICLE_SLOT.COOLANT, VEHICLE_SLOT.INTAKE,
+  VEHICLE_SLOT.GENERATOR, VEHICLE_SLOT.FUEL, VEHICLE_SLOT.OIL_LIFE, VEHICLE_SLOT.RPM]);
+const TRIP_ITEMS = [VEHICLE_SLOT.TOP_SPEED, VEHICLE_SLOT.HARD_ACCEL, VEHICLE_SLOT.HARD_BRAKE];
+export function normalizeVehicleSlots(slots) {
+  const values = Array.from({ length: 4 }, (_, i) => Number((slots || [])[i]));
+  return values.map((v) => (Number.isInteger(v) && v >= 0 && v <= 12 ? v : VEHICLE_SLOT.AUTO));
+}
+
+/** { title, cells: [{ item, label, value, unit, gauge }], auto } under the four slots, by the HUD's rules (auto: every
+ * slot is Auto, so the cells are the car's choice, not the driver's). All Auto: what
+ * the car reports (battery first, up to four), or this drive's extremes when it reports nothing. Otherwise cell by cell:
+ * a picked value ("--" when the car does not report it), Empty leaves the cell out, Auto takes the next reported
+ * value no other cell picked. */
+export function vehicleCardCells(info, trip, slots) {
+  const S = VEHICLE_SLOT, picks = normalizeVehicleSlots(slots);
+  const cell = (item, [label, value, unit, gauge]) => ({ item, label, value, unit, gauge: gaugeOf(gauge) });
+  const tripCells = (() => {
+    const extras = trip ? tripExtras(trip) : [['최고 속도', '--', 'km/h'], ['급가속', '--', '회'], ['급제동', '--', '회']];
+    return Object.fromEntries(TRIP_ITEMS.map((item, i) => [item, cell(item, [...extras[i], null])]));
+  })();
+  if (picks.every((p) => p === S.AUTO)) {
+    const readings = AUTO_READING_ORDER.map((item) => cell(item, carReading(item, info))).filter((c) => c.value !== null).slice(0, 4);
+    if (readings.length) return { title: '차량', cells: readings, auto: true };
+    return { title: '이번 주행 기록', cells: trip ? TRIP_ITEMS.map((item) => tripCells[item]) : [], auto: true };
+  }
+  const picked = new Set(picks);
+  const pool = AUTO_READING_ORDER.filter((item) => !picked.has(item) && carReading(item, info)[1] !== null);
+  const cells = [];
+  let carCell = false;
+  for (let slot of picks) {
+    if (slot === S.EMPTY) continue;
+    if (slot === S.AUTO) { if (!pool.length) continue; slot = pool.shift(); }
+    if (tripCells[slot]) { cells.push(tripCells[slot]); continue; }
+    const c = cell(slot, carReading(slot, info));
+    cells.push({ ...c, value: c.value === null ? '--' : c.value });
+    carCell = true;
+  }
+  return { title: carCell || !cells.length ? '차량' : '이번 주행 기록', cells, auto: false };
+}
+
+// ---------- layout ----------
+// The HUD's own 1920 x 480 design is kept for very wide screens (the external HUD itself). Every other shape is a
+// dashboard read in one order: left = this car (what openpilot does, speed and limit, set speed and gap, music at the
+// bottom), middle = the road, right = the way (time, the next turn, the map, the remainder) or this drive.
+// Zones carry no boxes; t scales the type.
 export const COMPONENT_BOX = Object.freeze({
-  speed: Object.freeze({ hud: { x: 90, y: 96, w: 420, h: 362 }, compact: { x: 0, y: 0, w: 320, h: 300 } }),
-  card: Object.freeze({ hud: { x: 1412, y: 64, w: 488, h: 392 }, compact: { x: 0, y: 0, w: 380, h: 300 },
-    wide: { x: 0, y: 0, w: 560, h: 228 } }),
+  speed: Object.freeze({ hud: { x: 90, y: 96, w: 420, h: 362 } }),
+  card: Object.freeze({ hud: { x: 1412, y: 64, w: 488, h: 392 } }),
+  music: Object.freeze({ compact: { x: 0, y: 0, w: 320, h: 84 } }),
 });
-// kept for callers of the first version
 export const SPEED_GROUP = COMPONENT_BOX.speed.hud;
 export const CARD_GROUP = COMPONENT_BOX.card.hud;
 
@@ -578,76 +665,112 @@ export function fitBox(kind, variant, rect, { kMax = 1.25, alignX = 0.5, alignY 
   return { variant, box, tx, ty, k };
 }
 
-export const LAYOUT_BANDS = Object.freeze({ wide: 2.9, landscape: 1.9, side: 1.3, tablet: 0.7 });
+export const LAYOUT_BANDS = Object.freeze({ wide: 2.9, row: 1.5, tablet: 0.7 });
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-/** Design canvas size and where each part goes, for a viewport of w x h CSS pixels.
- * Returns { kind, W, H, scale, speed, card, scene, chip:{x,y,anchor}, status:{x,y}, info:{x,y}, alert:{cx, top|null} }. */
-export function prettyLayout(w, h) {
+/** Design canvas size and where each part goes, for a viewport of w x h CSS pixels. map: whether a navigation map
+ * is showing (an upright phone then gives it a band above the music line). */
+export function prettyLayout(w, h, { map = false } = {}) {
   w = Math.max(1, w); h = Math.max(1, h);
   const aspect = w / h;
   if (aspect >= LAYOUT_BANDS.wide) {
     // the HUD itself: 480 tall, the road widens or narrows between the two panels
     const H = 480, W = 480 * aspect, inner = Math.min(W, 2400), ox = (W - inner) / 2;
     return {
-      kind: 'wide', W, H, scale: h / H,
+      kind: 'wide', W, H, scale: h / H, ui: 1,
       speed: { variant: 'hud', box: COMPONENT_BOX.speed.hud, tx: ox, ty: 0, k: 1 },
       card: { variant: 'hud', box: COMPONENT_BOX.card.hud, tx: ox + inner - 1920, ty: 0, k: 1 },
+      music: fitBox('music', 'compact', { x: ox + 100, y: 12, w: 400, h: 68 }, { kMax: 0.8, alignX: 0 }),
       scene: sceneViewport(ox + 520, 0, inner - 1040, 480),
       chip: { x: ox + inner / 2, y: 26, anchor: 'center' }, status: { x: ox + inner - 44, y: 44 }, info: { x: ox + inner / 2, y: 434 },
       alert: { cx: ox + inner / 2, top: null },
     };
   }
-  if (aspect >= LAYOUT_BANDS.landscape) {
-    // a phone on its side: compact speed | road | compact card, one row
-    const H = 480, W = 480 * aspect;
-    const left = 0.27 * W, right = 0.33 * W;
-    const scene = sceneViewport(16 + left, 0, W - 32 - left - right, H);
-    return {
-      kind: 'landscape', W, H, scale: h / H,
-      speed: fitBox('speed', 'compact', { x: 16, y: 70, w: left, h: 390 }, { alignX: 0.4 }),
-      card: fitBox('card', 'compact', { x: W - 16 - right, y: 72, w: right, h: 380 }),
-      scene, chip: { x: scene.cx, y: 18, anchor: 'center' }, status: { x: W - 26, y: 38 }, info: { x: scene.cx, y: H - 48 },
-      alert: { cx: scene.cx, top: null },
-    };
-  }
-  if (aspect >= LAYOUT_BANDS.side) {
-    // tablets and head units (4:3 .. 16:9): speed over the card in a left column, a big road on the right
-    const H = 480, W = 480 * aspect;
-    const col = Math.max(230, 0.36 * W);
-    const scene = sceneViewport(14 + col + 6, 0, W - (14 + col + 6), H);
-    return {
-      kind: 'side', W, H, scale: h / H,
-      // the clock heads the left column: the road's top row only has room for the chip
-      speed: fitBox('speed', 'compact', { x: 14, y: 44, w: col, h: 0.47 * H - 34 }, { alignY: 0.3 }),
-      card: fitBox('card', 'compact', { x: 14, y: 0.5 * H, w: col, h: 0.5 * H - 12 }, { alignY: 0.4 }),
-      scene, chip: { x: scene.cx, y: 16, anchor: 'center' }, status: { x: 14 + col - 6, y: 26 }, info: { x: scene.cx, y: H - 48 },
-      alert: { cx: scene.cx, top: null },
-    };
+  if (aspect >= LAYOUT_BANDS.row) {
+    // landscape (3:2 .. 2.9:1: head units such as 1920 x 1280, 16:9 screens, phones on their side): two panels, as
+    // on a car's own screen. Left, driving: an instrument strip (state, speed and limit, set speed, gap, gears) over
+    // a wide road. Right, the way: the clock, the map with the next turn laid over it, the remainder, the music.
+    // A taller screen gets a taller drawing (480 on a phone on its side, up to 640 at 3:2), so type and cars stay
+    // the size they are on a phone and the room goes to space.
+    const H = Math.round(clamp(480 + (2.2 - aspect) * 230, 480, 640)), W = H * aspect;
+    const m = clamp(0.035 * W, 24, 40), gap = clamp(0.03 * W, 20, 36), lw = Math.round(W * 0.48);
+    const stripH = Math.round(clamp(0.37 * H, 180, 236));
+    const a = { x: m, y: 0, w: lw - m - 12, h: stripH }, c = { x: lw + gap, y: 0, w: W - lw - gap - m, h: H - 8 };
+    // the road's own sky starts under the speed, so its horizon sits just below the strip
+    const scene = sceneViewport(0, stripH - 60, lw, H - stripH + 60, 13);
+    return { kind: 'row', W, H, scale: h / H, ui: 0.85, t: 1, a, c, scene, music: { x: c.x, y: H - 30, w: c.w },
+      status: { x: W - m, y: 44 }, alert: { cx: lw / 2, top: stripH + 2 } };   // status: the HUD's clock corner
   }
   if (aspect >= LAYOUT_BANDS.tablet) {
-    // squarish: speed and card side by side on top, the road below
-    const W = 800, H = 800 / aspect;
-    const rowTop = 66, rowH = Math.min(320, 0.42 * H);
-    const sceneTop = rowTop + rowH + 2;
-    const scene = sceneViewport(0, sceneTop, W, H - sceneTop);
-    return {
-      kind: 'tablet', W, H, scale: w / W,
-      speed: fitBox('speed', 'compact', { x: 20, y: rowTop, w: 370, h: rowH }, { kMax: 1.1 }),
-      card: fitBox('card', 'compact', { x: 410, y: rowTop, w: 370, h: rowH }, { kMax: 1.1 }),
-      scene, chip: { x: 18, y: 14, anchor: 'left' }, status: { x: W - 20, y: 34 }, info: { x: W / 2, y: H - 50 },
-      alert: { cx: W / 2, top: sceneTop + 10 },
-    };
+    // squarish: this car and the way side by side on top, the road below, music along the bottom
+    const W = 800, H = 800 / aspect, top = clamp(0.4 * H, 270, 340);
+    const scene = sceneViewport(0, top - 8, W, H - top + 8 - 56);
+    return { kind: 'tablet', W, H, scale: w / W, ui: 0.85, t: 1, a: { x: 32, y: 0, w: 340, h: top }, c: { x: 420, y: 0, w: 348, h: top },
+      scene, music: { x: 32, y: H - 30, w: W - 64 }, alert: { cx: W / 2, top: top + 8 } };
   }
-  // a phone held upright: big speed on top, the road, a wide card at the bottom
-  const W = 600, H = 600 / aspect;
-  const speedTop = 64, speedH = 290, cardH = 236;
-  const sceneTop = speedTop + speedH + 4, sceneBottom = H - cardH - 14;
-  const scene = sceneViewport(0, sceneTop, W, Math.max(160, sceneBottom - sceneTop));
-  return {
-    kind: 'portrait', W, H, scale: w / W,
-    speed: fitBox('speed', 'compact', { x: 40, y: speedTop, w: 520, h: speedH }, { kMax: 1.15, alignX: 0.42 }),
-    card: fitBox('card', 'wide', { x: 20, y: H - cardH - 8, w: 560, h: cardH }, { kMax: 1 }),
-    scene, chip: { x: 18, y: 14, anchor: 'left' }, status: { x: W - 18, y: 34 }, info: { x: W / 2, y: scene.y + scene.h - 46 },
-    alert: { cx: W / 2, top: sceneTop + 10 },
+  // a phone held upright: this car and the next turn on top, the road, the map (when there is one) and music below
+  const W = 600, H = 600 / aspect, top = 268;
+  const mapH = map ? clamp(0.22 * H, 170, 320) : 0;
+  const bottom = H - 50 - (mapH ? mapH + 14 : 0);
+  const scene = sceneViewport(0, top - 8, W, bottom - top + 8, 13);
+  return { kind: 'portrait', W, H, scale: w / W, ui: 0.85, t: 1, a: { x: 24, y: 0, w: 290, h: top }, c: { x: 330, y: 0, w: 246, h: top },
+    scene, mapRect: mapH ? { x: 24, y: bottom + 10, w: W - 48, h: mapH } : null, music: { x: 24, y: H - 28, w: W - 48 },
+    alert: { cx: W / 2, top: top + 8 } };
+}
+
+// ---------- navigation map: where our car is in the picture ----------
+// Navigation apps draw our position in the middle of the area they think is visible, and Android Auto keeps the
+// left of the screen for its route card, so in the relayed picture the marker sits right of centre and low
+// (Naver: about 67 % across, 87 % down). Naver's marker is a solid blue disc with a white arrow: find it, and
+// crop the map around it. Without one (TMAP draws a small dim arrow near the picture's middle) the crop stays central.
+export const MAP_ANCHOR_DEFAULT = Object.freeze({ x: 0.5, y: 0.62 });
+export const MARKER_SAMPLE_W = 320;
+
+const markerBlue = (r, g, b) => b >= 180 && r <= 120 && g >= 70 && g <= 175 && b - r >= 100 && b - g >= 50;
+
+/** The position marker's centre as fractions of the frame, or null. rgba is a w x h RGBA byte array (a small copy
+ * of the frame, about MARKER_SAMPLE_W wide). Shrunk that far the marker's white arrow and rim break its blue into
+ * bits, so it is found as the square (7.5 % of the height) holding the most saturated blue: at least 15 % of it,
+ * and alone (a wide blue area, such as a blue card, is not a marker). Pale blue (water) does not count. */
+export function findPositionMarker(rgba, w, h) {
+  const s = Math.max(5, Math.round(0.075 * h)), W = w + 1;
+  const I = new Int32Array(W * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (markerBlue(rgba[i], rgba[i + 1], rgba[i + 2])) row += 1;
+      I[(y + 1) * W + x + 1] = I[y * W + x + 1] + row;
+    }
+  }
+  const sum = (x0, y0, x1, y1) => {
+    x0 = clamp(Math.round(x0), 0, w); x1 = clamp(Math.round(x1), 0, w); y0 = clamp(Math.round(y0), 0, h); y1 = clamp(Math.round(y1), 0, h);
+    return I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0];
   };
+  let best = 0, bx = 0, by = 0;
+  const least = Math.max(1, 0.15 * s * s);
+  for (let y = 0; y + s <= h; y++) for (let x = 0; x + s <= w; x++) {
+    const c = sum(x, y, x + s, y + s);
+    if (c >= least && c > best && sum(x - s / 2, y - s / 2, x + s * 1.5, y + s * 1.5) <= 1.6 * c) { best = c; bx = x; by = y; }
+  }
+  if (!best) return null;
+  let cx = 0, cy = 0, n = 0;
+  for (let y = by; y < by + s; y++) for (let x = bx; x < bx + s; x++) {
+    const i = (y * w + x) * 4;
+    if (markerBlue(rgba[i], rgba[i + 1], rgba[i + 2])) { cx += x + 0.5; cy += y + 0.5; n += 1; }
+  }
+  return { x: cx / n / w, y: cy / n / h };
+}
+
+/** The part of a vw x vh frame to draw into a rw x rh card: it covers the card, and the anchor (fractions of the
+ * frame) is as close to the card's centre as the frame's edges allow. A wide card would show the frame's whole
+ * width with the marker off to one side, so it zooms in (at most maxZoom) until the marker can sit in the middle
+ * across. Upward there is little room (apps draw our car near the bottom), so the marker stays as high as it
+ * gets without more zoom. Returns the source rectangle. */
+export function mapCrop(vw, vh, rw, rh, anchor = MAP_ANCHOR_DEFAULT, maxZoom = 1.6) {
+  const k = Math.max(rw / vw, rh / vh), fw = Math.min(vw, rw / k), fh = Math.min(vh, rh / k);
+  const room = 2 * Math.min(anchor.x, 1 - anchor.x) * vw;
+  const z = clamp(room > 0 ? fw / room : maxZoom, 1, maxZoom), sw = fw / z, sh = fh / z;
+  const sx = clamp(anchor.x * vw - sw / 2, 0, vw - sw), sy = clamp(anchor.y * vh - sh / 2, 0, vh - sh);
+  return { sx, sy, sw, sh };
 }

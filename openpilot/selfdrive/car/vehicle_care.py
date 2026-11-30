@@ -103,18 +103,23 @@ def decode_generator_load(data: bytes) -> float | None:
 
 ENGINE_MAX_AGE_NS = 2_000_000_000  # 0x3F9 is 4 Hz; its last value stays valid this long
 
-# (address, bus) -> (key, decoder, max age ns). Ages allow a few missed frames at each rate.
+# (address, bus) -> ((key, decoder, max age ns), ...). Ages allow a few missed frames at each rate.
+# The Traverse's ECM sends the same 0x4C1 and 0x3F9 byte7 as the Malibu's (2026-11-30, its logged segments: coolant
+# 24 -> 33 C after a cold start and 82 C warm, intake 9..23 C, generator load 21..60 % at idle and 16..17 % driving).
+ENGINE_TEMP_SOURCE = (ENGINE_TEMP_KEY, decode_engine_temps, 3_000_000_000)  # 2 Hz
+GENERATOR_SOURCE = (GENERATOR_KEY, decode_generator_load, ENGINE_MAX_AGE_NS)  # 4 Hz
 TRAVERSE_SOURCES = {
-  (0x4D1, 0): (FUEL_LEVEL_KEY, decode_fuel_level, 3_000_000_000),  # 2 Hz
-  (0x3F9, 0): (ENGINE_KEY, decode_engine, ENGINE_MAX_AGE_NS),      # 4 Hz
-  (0x120, 0): (ODOMETER_KEY, decode_odometer, 3_000_000_000),      # 1 Hz
-  (0x3F3, 0): (BATTERY_KEY, decode_battery, 2_000_000_000),        # 4 Hz
-  (0x4EF, 0): (BATTERY_SOC_KEY, decode_battery_soc, 3_000_000_000),  # 1 Hz
+  (0x4D1, 0): ((FUEL_LEVEL_KEY, decode_fuel_level, 3_000_000_000),),  # 2 Hz
+  (0x3F9, 0): ((ENGINE_KEY, decode_engine, ENGINE_MAX_AGE_NS), GENERATOR_SOURCE),  # 4 Hz
+  (0x120, 0): ((ODOMETER_KEY, decode_odometer, 3_000_000_000),),  # 1 Hz
+  (0x3F3, 0): ((BATTERY_KEY, decode_battery, 2_000_000_000),),  # 4 Hz
+  (0x4EF, 0): ((BATTERY_SOC_KEY, decode_battery_soc, 3_000_000_000),),  # 1 Hz
+  (0x4C1, 0): (ENGINE_TEMP_SOURCE,),
 }
 MALIBU_SOURCES = {
-  (0x4C1, 0): (ENGINE_TEMP_KEY, decode_engine_temps, 3_000_000_000),  # 2 Hz
-  (0x12A, 0): (SYSTEM_VOLTAGE_KEY, decode_system_voltage, 1_000_000_000),  # 10 Hz
-  (0x3F9, 0): (GENERATOR_KEY, decode_generator_load, ENGINE_MAX_AGE_NS),  # 4 Hz
+  (0x4C1, 0): (ENGINE_TEMP_SOURCE,),
+  (0x12A, 0): ((SYSTEM_VOLTAGE_KEY, decode_system_voltage, 1_000_000_000),),  # 10 Hz
+  (0x3F9, 0): (GENERATOR_SOURCE,),
 }
 
 
@@ -123,7 +128,7 @@ class VehicleCare:
 
   def __init__(self, sources: dict):
     self._sources = sources
-    self._max_age_ns = {key: age for key, _, age in sources.values()}
+    self._max_age_ns = {key: age for entries in sources.values() for key, _, age in entries}
     self._longest_age_ns = max(self._max_age_ns.values())
     self._latest: dict[str, tuple[int, object]] = {}
 
@@ -132,16 +137,13 @@ class VehicleCare:
       if sample_ns > now_ns or now_ns - sample_ns > self._longest_age_ns:
         continue
       for address, data, bus in frames:
-        source = self._sources.get((address, bus))
-        if source is None:
-          continue
-        key, decode, _ = source
-        previous = self._latest.get(key)
-        if previous is not None and sample_ns < previous[0]:
-          continue
-        value = decode(data)
-        if value is not None:
-          self._latest[key] = (sample_ns, value)
+        for key, decode, _ in self._sources.get((address, bus), ()):
+          previous = self._latest.get(key)
+          if previous is not None and sample_ns < previous[0]:
+            continue
+          value = decode(data)
+          if value is not None:
+            self._latest[key] = (sample_ns, value)
     return {key: value for key, (sample_ns, value) in self._latest.items()
             if 0 <= now_ns - sample_ns <= self._max_age_ns[key]}
 
