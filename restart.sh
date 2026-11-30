@@ -40,6 +40,9 @@ pkill -f "[o]penpilot.selfdrive.carrot.carrot_server" 2>/dev/null || true
 wait_for_carrot_web_process_exit "[c]arrot_web_watchdog[.]sh" "Carrot Web watchdog"
 wait_for_carrot_web_process_exit "[o]penpilot.selfdrive.carrot.carrot_server" "Carrot Web server"
 rm -f /tmp/carrot_web_watchdog.pid
+# The remote access watchdog stops its connector on TERM; launch_chffrplus starts the new one.
+pkill -f "[c]arrot_remote_watchdog[.]sh" 2>/dev/null || true
+rm -f /tmp/carrot_remote_watchdog.pid
 
 # restart.sh is normally launched from the running comma tmux session, which
 # can still carry the previous branch's AGNOS_VERSION. Let the newly pulled

@@ -1,0 +1,839 @@
+"""Raylib drawing for HUD layout 2 (ClusterHudDisplayMode 2), mixed into ClusterUiRenderer.
+
+Geometry, colours and text choices live in cluster_layout2.py; this file only turns them into raylib calls.
+Filled shapes go through rlgl triangles that are always wound the way raylib draws its own 2D shapes (negative
+screen-space cross product), so back-face culling on the comma GPU cannot drop them after a batch flush.
+"""
+from __future__ import annotations
+
+import math
+import time
+from pathlib import Path
+
+import pyray as rl
+
+try:
+  import cluster_layout2 as L2
+  from cluster_models import ClusterUiState
+except ModuleNotFoundError:
+  from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
+  from openpilot.selfdrive.carrot.cluster.cluster_models import ClusterUiState
+
+FONT_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
+L2_FONT_FILES = {
+  "extralight": "Pretendard-ExtraLight.ttf", "light": "Pretendard-Light.ttf", "regular": "Pretendard-Regular.ttf",
+  "medium": "Pretendard-Medium.ttf", "semibold": "Pretendard-SemiBold.ttf", "bold": "Pretendard-Bold.ttf",
+}
+L2_FONT_BASE_SIZE = 72
+L2_DIGIT_FONT_BASE_SIZE = 220
+L2_FONT_MAX_CODEPOINTS = 1200
+# raylib sizes a font so ascent+descent fills the size; CSS (the design) sizes the em. Pretendard: (1950+494)/2048.
+L2_EM_TO_RAYLIB = (1950 + 494) / 2048
+ASCII_CODEPOINTS = frozenset(range(0x20, 0x7F))
+TAIL_LIGHT = (255, 59, 59, 255)
+EGO_TAIL_LIGHT = (255, 90, 90, 255)
+HEAD_LIGHT = (244, 247, 251, 255)
+WHEEL = (11, 14, 18, 255)
+GLASS_BOTTOM = (5, 7, 10)
+LIMIT_TEXT = (17, 17, 17, 255)
+WHITE4 = (255, 255, 255, 255)
+
+# The raw cffi rlgl calls: pyray's Python wrappers cost ~1 us per call, and a frame emits ~5k vertices.
+_RL_RAW = getattr(rl, "rl", None)
+_COLOR4UB = getattr(_RL_RAW, "rlColor4ub", None) or rl.rl_color4ub
+_VERTEX2F = getattr(_RL_RAW, "rlVertex2f", None) or rl.rl_vertex2f
+
+
+def _emit_tri(p1, p2, p3, c1, c2, c3) -> None:
+  """One filled triangle, wound like raylib's own 2D shapes (negative cross product in y-down screen space) so
+  back-face culling never drops it; degenerate triangles are skipped."""
+  cross = (p2[0] - p1[0]) * (p3[1] - p1[1]) - (p2[1] - p1[1]) * (p3[0] - p1[0])
+  if cross > 0.0:
+    p2, p3, c2, c3 = p3, p2, c3, c2
+  elif cross == 0.0:
+    return
+  _COLOR4UB(c1[0], c1[1], c1[2], c1[3])
+  _VERTEX2F(p1[0], p1[1])
+  _COLOR4UB(c2[0], c2[1], c2[2], c2[3])
+  _VERTEX2F(p2[0], p2[1])
+  _COLOR4UB(c3[0], c3[1], c3[2], c3[3])
+  _VERTEX2F(p3[0], p3[1])
+
+
+def _with_alpha(color, alpha: float):
+  return color[0], color[1], color[2], max(0, min(255, int(round(color[3] * alpha))))
+
+
+def _mix(a, b, t: float):
+  return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(4))
+
+
+def _cubic(p0, p1, p2, p3, steps: int):
+  out = []
+  for i in range(1, steps + 1):
+    t = i / steps
+    u = 1.0 - t
+    out.append((u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+                u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]))
+  return out
+
+
+def _unit_roof(fx0, fy0, cx1, cy1, cx2, cy2, top_y):
+  """Roof/glass outline in car units: x as a fraction of the width, y as a fraction of the height above ground."""
+  def up(cy):
+    return 1.0 - cy
+  pts = [(fx0, fy0)]
+  pts += _cubic((fx0, fy0), (cx1, up(cy1)), (cx2, up(cy2)), (0.5, up(top_y)), 8)
+  pts += _cubic((0.5, up(top_y)), (1 - cx2, up(cy2)), (1 - cx1, up(cy1)), (1 - fx0, fy0), 8)
+  return pts
+
+
+def _unit_shape(points):
+  """(points, gradient position 0 at the top .. 1 at the bottom, centre) of an outline in car units."""
+  top, bottom = max(p[1] for p in points), min(p[1] for p in points)
+  span = max(1e-6, top - bottom)
+  cx = sum(p[0] for p in points) / len(points)
+  cy = sum(p[1] for p in points) / len(points)
+  return tuple(points), tuple((top - p[1]) / span for p in points), (cx, cy), (top - cy) / span
+
+
+# The mock's car outlines, sampled once.
+CAR_BODY = _unit_shape([(0.03, 0.11), *_cubic((0.03, 0.11), (-0.01, 0.30), (0.01, 0.46), (0.08, 0.56), 8),
+                        (0.92, 0.56), *_cubic((0.92, 0.56), (0.99, 0.46), (1.01, 0.30), (0.97, 0.11), 8)])
+CAR_ROOF = _unit_shape(_unit_roof(0.11, 0.55, 0.17, 0.20, 0.22, 0.03, 0.0))
+CAR_GLASS = _unit_shape(_unit_roof(0.19, 0.58, 0.23, 0.24, 0.28, 0.10, 0.08))
+
+
+class Layout2DrawMixin:
+  display_layout = 1
+
+  # --- fonts -------------------------------------------------------------------------------------------------------
+  def _l2_font(self, weight: str, text: str):
+    """Pretendard of a weight that holds every glyph of text; reloaded with a wider glyph set when new ones appear."""
+    codepoints = {ord(ch) for ch in text}
+    fonts = self.__dict__.setdefault("_l2_fonts", {})
+    entry = fonts.get(weight)
+    if entry is not None and codepoints <= entry[0]:
+      return entry[1]
+    if codepoints <= ASCII_CODEPOINTS and weight != "extralight" and weight in getattr(self, "_ambient_fonts", {}):
+      return self._ambient_font(weight)
+    path = FONT_DIR / L2_FONT_FILES.get(weight, L2_FONT_FILES["medium"])
+    if not path.exists():
+      return self._ambient_font(weight)
+    wanted = set(ASCII_CODEPOINTS) | codepoints
+    if weight != "extralight":
+      wanted |= L2.fixed_codepoints()
+    if entry is not None and len(entry[0]) + len(wanted) <= L2_FONT_MAX_CODEPOINTS:
+      wanted |= entry[0]
+    ordered = sorted(cp for cp in wanted if cp >= 0x20)
+    try:
+      buffer = rl.ffi.new("int[]", ordered)
+      base = L2_DIGIT_FONT_BASE_SIZE if weight == "extralight" else L2_FONT_BASE_SIZE
+      font = rl.load_font_ex(str(path), base, rl.ffi.cast("int *", buffer), len(ordered))
+      if font.texture.id <= 0:
+        rl.unload_font(font)
+        return self._ambient_font(weight)
+      rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+    except Exception as exc:
+      print(f"Layout 2 font load failed for {path.name}: {exc}")
+      return self._ambient_font(weight)
+    if entry is not None:
+      # Text already queued this frame still points at the old glyph texture: draw it before freeing the texture,
+      # or those glyphs come out garbled (or from whatever texture reuses the id).
+      flush = getattr(rl, "rl_draw_render_batch_active", None)
+      if flush is not None:
+        flush()
+      rl.unload_font(entry[1])
+    fonts[weight] = (frozenset(ordered), font)
+    self._text_measure_cache.clear()
+    return font
+
+  def _close_layout2_fonts(self) -> None:
+    fonts = self.__dict__.get("_l2_fonts") or {}
+    for _codepoints, font in fonts.values():
+      try:
+        rl.unload_font(font)
+      except Exception:
+        pass
+    fonts.clear()
+
+  def _l2_measure(self, text: str, size: float, weight: str, spacing: float = 0.0) -> float:
+    if not text:
+      return 0.0
+    return self._measure_text_with_font(self._l2_font(weight, text), text, size * L2_EM_TO_RAYLIB, spacing)[0]
+
+  def _l2_text(self, text: str, x: float, y: float, size: float, color, weight: str = "medium",
+               anchor: str = "left", spacing: float = 0.0) -> float:
+    """Draw text vertically centred on y; returns its width."""
+    if not text:
+      return 0.0
+    font = self._l2_font(weight, text)
+    size *= L2_EM_TO_RAYLIB
+    width, height = self._measure_text_with_font(font, text, size, spacing)
+    draw_x = x - width * 0.5 if anchor == "center" else (x - width if anchor == "right" else x)
+    rl.draw_text_ex(font, text, rl.Vector2(draw_x, y - height * 0.5), size, spacing, rl.Color(*color))
+    return width
+
+  def _l2_runs(self, runs, x: float, y: float, anchor: str = "left", gap: float = 0.0) -> float:
+    """Draw (text, size, color, weight) runs on one line; returns the total width."""
+    widths = [self._l2_measure(text, size, weight) for text, size, _color, weight in runs]
+    total = sum(widths) + gap * max(0, len(runs) - 1)
+    cursor = x - total * 0.5 if anchor == "center" else (x - total if anchor == "right" else x)
+    for (text, size, color, weight), width in zip(runs, widths, strict=True):
+      self._l2_text(text, cursor, y, size, color, weight)
+      cursor += width + gap
+    return total
+
+  # --- filled shapes -----------------------------------------------------------------------------------------------
+  @staticmethod
+  def _l2_tri(p1, p2, p3, c1, c2, c3) -> None:
+    _emit_tri(p1, p2, p3, c1, c2, c3)
+
+  def _l2_begin(self, triangles: int) -> None:
+    rl.rl_check_render_batch_limit(triangles * 3)
+    rl.rl_begin(rl.RL_TRIANGLES)
+
+  def _l2_strip(self, lefts, rights, colors_l, colors_r) -> None:
+    """Quads between two point lists (a projected ribbon) with per-vertex colours."""
+    count = min(len(lefts), len(rights))
+    if count < 2:
+      return
+    self._l2_begin((count - 1) * 2)
+    for i in range(count - 1):
+      _emit_tri(lefts[i], rights[i], rights[i + 1], colors_l[i], colors_r[i], colors_r[i + 1])
+      _emit_tri(lefts[i], rights[i + 1], lefts[i + 1], colors_l[i], colors_r[i + 1], colors_l[i + 1])
+    rl.rl_end()
+
+  def _l2_fan(self, center, points, center_color, edge_colors) -> None:
+    """A convex (or star-shaped around center) polygon as a triangle fan."""
+    n = len(points)
+    if n < 2:
+      return
+    self._l2_begin(n)
+    for i in range(n):
+      j = (i + 1) % n
+      _emit_tri(center, points[i], points[j], center_color, edge_colors[i], edge_colors[j])
+    rl.rl_end()
+
+  def _l2_polygon_vertical_gradient(self, points, top_color, bottom_color) -> None:
+    ys = [p[1] for p in points]
+    top, bottom = min(ys), max(ys)
+    span = max(1e-3, bottom - top)
+    cx = sum(p[0] for p in points) / len(points)
+    cy = sum(ys) / len(points)
+    colors = [_mix(top_color, bottom_color, (p[1] - top) / span) for p in points]
+    self._l2_fan((cx, cy), points, _mix(top_color, bottom_color, (cy - top) / span), colors)
+
+  def _l2_ellipse_gradient(self, cx, cy, rx, ry, inner, outer, segments: int = 40) -> None:
+    pts = [(cx + rx * math.cos(2 * math.pi * i / segments), cy + ry * math.sin(2 * math.pi * i / segments))
+           for i in range(segments)]
+    self._l2_fan((cx, cy), pts, inner, [outer] * segments)
+
+  def _l2_rect(self, x, y, w, h, color) -> None:
+    self._l2_strip([(x, y), (x, y + h)], [(x + w, y), (x + w, y + h)], [color, color], [color, color])
+
+  def _l2_pill(self, x, y, w, h, fill=None, line=None, line_width: float = 1.0) -> None:
+    r = h * 0.5
+    left, right = rl.Vector2(x + r, y + r), rl.Vector2(x + w - r, y + r)
+    if fill is not None:
+      c = rl.Color(*fill)
+      rl.draw_circle_sector(left, r, 90.0, 270.0, 32, c)
+      rl.draw_circle_sector(right, r, -90.0, 90.0, 32, c)
+      rl.draw_rectangle_rec(rl.Rectangle(x + r, y, max(0.0, w - 2 * r), h), c)
+    if line is not None:
+      c = rl.Color(*line)
+      rl.draw_ring(left, r - line_width, r, 90.0, 270.0, 32, c)
+      rl.draw_ring(right, r - line_width, r, -90.0, 90.0, 32, c)
+      rl.draw_rectangle_rec(rl.Rectangle(x + r, y, max(0.0, w - 2 * r), line_width), c)
+      rl.draw_rectangle_rec(rl.Rectangle(x + r, y + h - line_width, max(0.0, w - 2 * r), line_width), c)
+
+  def _l2_rounded(self, x, y, w, h, radius, fill=None, line=None, line_width: float = 1.0) -> None:
+    rect = rl.Rectangle(x, y, w, h)
+    roundness = min(1.0, 2.0 * radius / max(1.0, min(w, h)))
+    if fill is not None:
+      self._draw_rounded_rect_safe(rect, roundness, 24, rl.Color(*fill))
+    if line is not None:
+      self._draw_rounded_rect_lines_safe(rect, roundness, 24, line_width, rl.Color(*line))
+
+  # --- frame -------------------------------------------------------------------------------------------------------
+  def _layout2_is_dark(self) -> bool:
+    return bool(self._current_theme().is_dark)
+
+  def _l2_now(self) -> float:
+    return time.monotonic()
+
+  def _draw_layout2(self, state: ClusterUiState) -> None:
+    smoother = self.__dict__.get("_l2_smoother")
+    if smoother is None:
+      smoother = self.__dict__["_l2_smoother"] = L2.Layout2Smoother()
+    self._l2_view = smoother.update(state, self._l2_now())
+    pal = L2.layout2_palette(self._layout2_is_dark())
+    sx = self.width / L2_DESIGN_WIDTH
+    sy = self.height / L2_DESIGN_HEIGHT
+    rl.clear_background(rl.Color(*pal.bg0))
+    self._l2_sprites_now = self._l2_vehicle_sprites()
+    rl.rl_push_matrix()
+    rl.rl_scalef(sx, sy, 1.0)
+    try:
+      for name, fn in (("l2.background", self._l2_background), ("l2.scene", self._l2_scene),
+                       ("l2.lead_label", self._l2_lead_label), ("l2.left", self._l2_left), ("l2.chip", self._l2_chip),
+                       ("l2.road_info", self._l2_road_info), ("l2.status", self._l2_status), ("l2.card", self._l2_card),
+                       ("l2.alert", self._l2_alert)):
+        self._draw_ambient_step(name, lambda fn=fn: fn(state, pal))
+    finally:
+      rl.rl_pop_matrix()
+
+  def _l2_background(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    # radial-gradient(1200x520 at 50% 115%, bg1, bg0 70%)
+    self._l2_ellipse_gradient(960.0, 552.0, 840.0, 364.0, pal.bg1, pal.bg0, 64)
+
+  # --- left: speed -------------------------------------------------------------------------------------------------
+  def _l2_left(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    speed_kph = state.display_speed_kph if state.display_speed_kph is not None else state.speed_kph
+    speed = str(L2.display_speed(speed_kph, self.is_metric))
+    self._l2_text(speed, 395.0, 194.0, 196.0, pal.fg, "extralight", anchor="right", spacing=-5.0)
+    self._l2_text(L2.speed_unit(self.is_metric), 384.0, 317.0, 22.0, pal.fg2, "medium", anchor="right", spacing=1.0)
+    limit = state.speed_limit_kph
+    if limit is not None and limit > 0:
+      self._l2_limit_sign(458.0, 162.0, 40.0, 9.0, str(L2.display_speed(limit, self.is_metric)), 31.0, pal.red)
+
+    gear = L2.gear_letter(state.gear_text)
+    letters = ["P", "R", "N", gear if gear and gear not in "PRN" else "D"]
+    x = 102.0
+    for letter in letters:
+      on = letter == gear
+      width = self._l2_text(letter, x, 400.0, 26.0, pal.fg if on else pal.fg3, "semibold")
+      x += width + 18.0
+
+    self._l2_set_speed_pill(state, pal)
+
+    # acceleration bar around its centre tick
+    self._l2_rounded(102.0, 446.0, 396.0, 4.0, 2.0, fill=pal.line)
+    start, width = L2.accel_bar(self._l2_view.accel_mps2)
+    if width >= 1.0:
+      left = 300.0 + start
+      if start >= 0.0:
+        self._l2_strip([(left, 446.0), (left, 450.0)], [(left + width, 446.0), (left + width, 450.0)],
+                       [pal.accent, pal.accent], [pal.accent_soft, pal.accent_soft])
+      else:
+        self._l2_strip([(left, 446.0), (left, 450.0)], [(left + width, 446.0), (left + width, 450.0)],
+                       [_a(0xFFB547), _a(0xFFB547)], [pal.warn, pal.warn])
+    self._l2_rect(299.0, 442.0, 2.0, 12.0, pal.fg3)
+
+  def _l2_limit_sign(self, cx: float, cy: float, radius: float, ring: float, text: str, size: float, red) -> None:
+    rl.draw_circle_v(rl.Vector2(cx, cy), radius, rl.Color(*red))
+    rl.draw_circle_v(rl.Vector2(cx, cy), radius - ring, rl.Color(*WHITE4))
+    self._l2_text(text, cx, cy, size, LIMIT_TEXT, "bold", anchor="center", spacing=-1.0)
+
+  def _l2_set_speed_pill(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    visible = state.cruise_kph is not None and state.cruise_display_state != "off"
+    alpha = 1.0 if visible else 0.45
+    accent = _with_alpha(pal.accent, alpha)
+    set_text = str(L2.display_speed(state.cruise_kph, self.is_metric)) if state.cruise_kph is not None else "--"
+    unit = L2.speed_unit(self.is_metric)
+    value_w = self._l2_measure(set_text, 24.0, "semibold")
+    unit_w = self._l2_measure(unit, 15.0, "medium")
+    bars_w = 4 * 7.0 + 3 * 4.0
+    x0, y0, h = 272.0, 378.0, 44.0
+    width = 14.0 + 22.0 + 10.0 + value_w + 10.0 + unit_w + 10.0 + 6.0 + bars_w + 18.0
+    self._l2_pill(x0, y0, width, h, line=accent, line_width=1.6)
+    cy = y0 + h * 0.5
+    self._l2_cruise_icon(x0 + 14.0 + 11.0, cy, accent)
+    x = x0 + 14.0 + 22.0 + 10.0
+    self._l2_text(set_text, x, cy, 24.0, accent, "semibold")
+    x += value_w + 10.0
+    self._l2_text(unit, x, cy + 1.0, 15.0, _with_alpha(accent, 0.8), "medium")
+    x += unit_w + 10.0 + 6.0
+    gap = state.cruise_gap or 0
+    for i in range(1, 5):
+      bx = x + (i - 1) * 11.0
+      if i <= gap:
+        self._l2_rounded(bx, cy - 8.0, 7.0, 16.0, 2.0, fill=accent)
+      else:
+        self._l2_rounded(bx, cy - 8.0, 7.0, 16.0, 2.0, line=_with_alpha(accent, 0.5), line_width=1.5)
+
+  def _l2_cruise_icon(self, cx: float, cy: float, color) -> None:
+    # gauge arc with a needle (the mock's 24px icon, scaled to 22px)
+    rl.draw_ring(rl.Vector2(cx, cy + 2.0), 6.8, 9.0, 180.0, 360.0, 24, rl.Color(*color))
+    rl.draw_line_ex(rl.Vector2(cx - 0.5, cy + 2.0), rl.Vector2(cx + 4.0, cy - 3.0), 1.8, rl.Color(*color))
+    rl.draw_circle(int(round(cx)), int(round(cy + 2.0)), 1.6, rl.Color(*color))
+
+  # --- centre: chip, scene, road info ------------------------------------------------------------------------------
+  def _l2_chip(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    text, engaged = L2.status_chip(state)
+    runs = [(text, 18.0, pal.fg, "semibold")]
+    gap_text = None
+    if engaged and state.cruise_gap and state.cruise_display_state == "engaged":
+      gap_text = f"{state.cruise_gap}단계"
+    main_w = self._l2_measure(text, 18.0, "semibold")
+    extra_w = 0.0
+    if gap_text:
+      extra_w = 12.0 + 1.0 + 12.0 + self._l2_measure("차간", 18.0, "medium") + 12.0 + self._l2_measure(gap_text, 18.0, "semibold")
+    width = 18.0 + 10.0 + 12.0 + main_w + extra_w + 18.0
+    x0 = 960.0 - width * 0.5
+    self._l2_pill(x0, 26.0, width, 40.0, fill=pal.card, line=pal.card_line)
+    cy = 46.0
+    dot = pal.accent if engaged else pal.fg3
+    if engaged:
+      self._l2_ellipse_gradient(x0 + 23.0, cy, 12.0, 12.0, _with_alpha(dot, 0.45), _with_alpha(dot, 0.0), 24)
+    rl.draw_circle(int(round(x0 + 23.0)), int(round(cy)), 5.0, rl.Color(*dot))
+    x = x0 + 18.0 + 10.0 + 12.0
+    self._l2_runs(runs, x, cy)
+    if gap_text:
+      x += main_w + 12.0
+      self._l2_rect(x, cy - 9.0, 1.0, 18.0, pal.card_line)
+      x += 1.0 + 12.0
+      self._l2_runs([("차간", 18.0, pal.fg2, "medium"), (gap_text, 18.0, pal.fg, "semibold")], x, cy, gap=12.0)
+
+  def _l2_road_info(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    guidance = state.route_guidance
+    lead = self._l2_view.lead
+    runs = []
+    if L2.guidance_visible(guidance) and guidance.main_text:
+      runs.append((f"{guidance.main_text} 방면", 17.0, pal.fg, "semibold"))
+    if lead is not None and lead.opacity >= 0.5:
+      lead_runs = [(f"앞차 {lead.forward_m:.1f} m", 17.0, pal.fg2 if runs else pal.fg, "medium" if runs else "semibold")]
+      if lead.speed_kph is not None:
+        lead_runs.append((f"{L2.display_speed(lead.speed_kph, self.is_metric)} {L2.speed_unit(self.is_metric)}", 17.0,
+                          pal.fg2, "medium"))
+      lead_runs.append(("레이더" if lead.radar else "카메라", 17.0, pal.fg2, "medium"))
+      runs.extend(lead_runs)
+    else:
+      runs.append(("앞차 없음", 17.0, pal.fg2, "medium"))
+    widths = [self._l2_measure(t, s, w) for t, s, _c, w in runs]
+    width = sum(widths) + 14.0 * (len(runs) - 1) + 32.0
+    x0, y0 = 960.0 - width * 0.5, 434.0
+    self._l2_pill(x0, y0, width, 34.0, fill=pal.pill, line=pal.card_line)
+    self._l2_runs(runs, x0 + 16.0, y0 + 17.0, gap=14.0)
+
+  def _l2_scene(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    view = self._l2_view
+    surface = L2.road_surface(view.left_edge, view.right_edge, view.path or state.model_path)
+    if surface:
+      top = min(s.left[1] for s in surface)
+      bottom = max(s.left[1] for s in surface)
+
+      def road_color(p):
+        return _with_alpha(pal.road, L2.road_alpha(p[1], top, bottom) * L2.side_fade(p[0]))
+      self._l2_strip([s.left for s in surface], [s.right for s in surface],
+                     [road_color(s.left) for s in surface], [road_color(s.right) for s in surface])
+
+    def draw_segments(segments, base_color, opacity):
+      for seg in segments:
+        lefts = [s.left for s in seg.samples]
+        rights = [s.right for s in seg.samples]
+        fades = [opacity * seg.alpha * L2.distance_fade(s.forward_m) for s in seg.samples]
+        cl = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(lefts, fades, strict=True)]
+        cr = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(rights, fades, strict=True)]
+        self._l2_strip(lefts, rights, cl, cr)
+
+    for points, style, opacity in view.lanes:
+      draw_segments(L2.lane_segments(points, style, travel_m=view.travel_m), pal.lane, opacity)
+    for points, opacity in view.edges:
+      draw_segments(L2.road_edge_segments(points), pal.lane, opacity)
+
+    if view.path_opacity > 0.0:
+      path = L2.path_ribbon(view.path)
+      if path:
+        def path_color(p, fwd):
+          return _with_alpha(pal.accent, view.path_opacity * L2.path_alpha(fwd) * L2.side_fade(p[0]))
+        self._l2_strip([s.left for s in path], [s.right for s in path],
+                       [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
+
+    for car in view.cars:
+      box = L2.car_box(car.lateral_m, car.depth)
+      fade = L2.side_fade(box.center_x) * car.opacity
+      if fade <= 0.0:
+        continue
+      body = pal.lead if car.lead else pal.car
+      ring = pal.lead if car.lead else (pal.bsm if car.glow > 0.0 else None)
+      ring_alpha = 1.0 if car.lead else car.glow
+      opacity = (0.55 if car.oncoming else 1.0) * fade
+      self._l2_car_decals(box, pal, ring=ring, ring_alpha=ring_alpha, glow=car.glow, opacity=opacity)
+      paint = pal.lead if car.lead else L2.body_tone(car.key, self._layout2_is_dark())
+      if not self._l2_sprite(car.lateral_m, car.depth, paint, opacity, lamps=not car.oncoming):
+        self._l2_car(box, body, pal.car_top, pal, oncoming=car.oncoming, opacity=opacity)
+    ego = L2.car_box(0.0, L2.EGO_DEPTH)
+    self._l2_car_decals(ego, pal)
+    if not self._l2_sprite(0.0, L2.EGO_DEPTH, pal.ego, 1.0, lamps=True):
+      self._l2_car(ego, pal.ego, pal.ego_top, pal, lights=EGO_TAIL_LIGHT)
+
+  def _l2_lead_label(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    view = self._l2_view
+    for car in view.cars:
+      if not car.lead or view.lead is None:
+        continue
+      x, ground = L2.project_depth(car.lateral_m, car.depth)
+      fade = L2.side_fade(x) * car.opacity
+      if fade <= 0.0:
+        return
+      sprites = self._l2_sprites_now
+      if sprites:
+        frame = L2.nearest_frame(sprites[0], car.lateral_m, car.depth)
+        top = L2.sprite_rect(frame, car.lateral_m, car.depth)[1] + 4.0
+      else:
+        top = ground - L2.CAR_HEIGHT_M * L2.FOCAL / car.depth
+      self._l2_text(f"{view.lead.forward_m:.1f} m", x, top - 21.0, 24.0, _with_alpha(pal.fg, fade), "semibold",
+                    anchor="center")
+      return
+
+  def _l2_car_decals(self, box: L2.CarBox, pal: L2.Layout2Palette, *, ring=None, ring_alpha: float = 1.0,
+                     glow: float = 0.0, opacity: float = 1.0) -> None:
+    """What a car leaves on the road: soft shadow, blind-spot glow and the lead's underline."""
+    w, h, gy = box.width, box.height, box.ground_y
+    left = box.center_x - w * 0.5
+    segments = max(12, min(40, int(w / 4.0)))
+
+    def A(color, a=1.0):
+      return _with_alpha(color, a * opacity)
+
+    if glow > 0.0:
+      self._l2_ellipse_gradient(box.center_x, gy - h * 0.2, w * 0.95, h * 0.75, A(pal.bsm, 0.55 * glow), A(pal.bsm, 0.0),
+                                segments)
+    shadow = (0, 0, 0, 255)
+    self._l2_ellipse_gradient(box.center_x, gy + 1.0, w * 0.6 + 6.0, max(3.0, w * 0.08) + 5.0,
+                              A(shadow, pal.shadow_alpha), A(shadow, 0.0), segments)
+    if ring is not None:
+      y = gy + max(5.0, box.scale * 0.1)
+      thick = max(2.5, box.scale * 0.06)
+      ring_color = rl.Color(*A(ring, 0.95 * ring_alpha))
+      rl.draw_line_ex(rl.Vector2(left + w * 0.04, y), rl.Vector2(left + w * 0.96, y), thick, ring_color)
+      for x in (left + w * 0.04, left + w * 0.96):
+        rl.draw_circle_v(rl.Vector2(x, y), thick * 0.5, ring_color)
+
+  def _l2_car(self, box: L2.CarBox, body, top, pal: L2.Layout2Palette, *, oncoming: bool = False,
+              opacity: float = 1.0, lights=TAIL_LIGHT) -> None:
+    """The flat 2D car of the design mock: only used when the 3D models cannot be loaded."""
+    w, h, gy = box.width, box.height, box.ground_y
+    left = box.center_x - w * 0.5
+
+    def A(color, a=1.0):
+      return _with_alpha(color, a * opacity)
+
+    for fx in (0.07, 0.77):
+      self._l2_rounded(left + w * fx, gy - h * 0.12, w * 0.16, h * 0.14, h * 0.03, fill=A(WHEEL))
+
+    def shape(unit, top_color, bottom_color):
+      points, ts, (ux, uy), tc = unit
+      pts = [(left + w * fx, gy - h * fy) for fx, fy in points]
+      if top_color == bottom_color:
+        colors = [top_color] * len(pts)
+        center_color = top_color
+      else:
+        colors = [_mix(top_color, bottom_color, t_) for t_ in ts]
+        center_color = _mix(top_color, bottom_color, tc)
+      self._l2_fan((left + w * ux, gy - h * uy), pts, center_color, colors)
+
+    shape(CAR_BODY, A(body), A(body, pal.body_bottom_alpha))
+    shape(CAR_ROOF, A(body, 0.9), A(body, 0.9))
+    shape(CAR_GLASS, A(top, 0.95), A((*GLASS_BOTTOM, 255), pal.glass_bottom_alpha))
+    if oncoming:
+      for fx in (0.06, 0.72):
+        self._l2_rounded(left + w * fx, gy - h * 0.48, w * 0.22, max(2.0, h * 0.08), h * 0.03, fill=A(HEAD_LIGHT))
+    else:
+      self._l2_rounded(left + w * 0.05, gy - h * 0.49, w * 0.9, max(1.2, h * 0.045), h * 0.02, fill=A(lights, 0.9))
+      for fx in (0.05, 0.75):
+        self._l2_rounded(left + w * fx, gy - h * 0.5, w * 0.2, max(2.0, h * 0.08), h * 0.03, fill=A(lights))
+
+  # --- vehicle sprites (the Navdy HUD's car) ---------------------------------------------------------------------
+  def _l2_vehicle_sprites(self):
+    """(frames, {name: (body texture, lamp texture)}); None when they cannot be loaded (the flat 2D car is drawn)."""
+    sprites = self.__dict__.get("_l2_sprites")
+    if sprites is not None or self.__dict__.get("_l2_sprites_failed"):
+      return sprites
+    textures = {}
+    try:
+      frames = L2.load_sprite_meta()
+      for frame in frames.values():
+        pair = []
+        for suffix in ("", "_lamp"):
+          texture = rl.load_texture(str(L2.SPRITE_DIR / f"{frame.name}{suffix}.png"))
+          if texture.id <= 0:
+            raise RuntimeError(f"{frame.name}{suffix}.png did not load")
+          try:
+            rl.gen_texture_mipmaps(rl.ffi.addressof(texture))
+            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+          except Exception:
+            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+          pair.append(texture)
+        textures[frame.name] = tuple(pair)
+      self.__dict__["_l2_sprites"] = (frames, textures)
+      return self.__dict__["_l2_sprites"]
+    except Exception as exc:
+      print(f"Layout 2 vehicle sprites unavailable, drawing flat cars: {exc}")
+      for pair in textures.values():
+        for texture in pair:
+          rl.unload_texture(texture)
+      self.__dict__["_l2_sprites_failed"] = True
+      return None
+
+  def _close_layout2_sprites(self) -> None:
+    sprites = self.__dict__.get("_l2_sprites")
+    for pair in (sprites[1].values() if sprites else ()):
+      for texture in pair:
+        try:
+          rl.unload_texture(texture)
+        except Exception:
+          pass
+    self.__dict__["_l2_sprites"] = None
+    self.__dict__["_l2_sprites_failed"] = False
+
+  def _close_layout2_resources(self) -> None:
+    self._close_layout2_fonts()
+    self._close_layout2_sprites()
+
+  def _l2_sprite(self, lateral_m: float, depth: float, paint, opacity: float, *, lamps: bool) -> bool:
+    sprites = self.__dict__.get("_l2_sprites_now")
+    if not sprites or opacity <= 0.0:
+      return bool(sprites)
+    frames, textures = sprites
+    # Cross-fade the frames around the viewing angle: frame k is drawn over the ones before it with alpha
+    # w_k / (w_1 + .. + w_k), which composes to the weighted mix where they overlap.
+    layers = []
+    cumulative = 0.0
+    for frame, weight in L2.sprite_blend(frames, lateral_m, depth):
+      cumulative += weight
+      layers.append((frame, weight / cumulative))
+    r, g, b, _ = TAIL_LIGHT
+    for draw_lamps in (False, True):
+      if draw_lamps and not lamps:
+        break
+      for frame, mix in layers:
+        body, lamp = textures[frame.name]
+        x, y, w, h = L2.sprite_rect(frame, lateral_m, depth)
+        src = rl.Rectangle(0.0, 0.0, float(frame.width), float(frame.height))
+        dst = rl.Rectangle(x, y, w, h)
+        a = int(round(255 * opacity * mix))
+        if draw_lamps:
+          rl.draw_texture_pro(lamp, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, int(round(a * 0.85))))
+        else:
+          rl.draw_texture_pro(body, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(paint[0], paint[1], paint[2], a))
+    return True
+
+  # --- right: status row and card ----------------------------------------------------------------------------------
+  def _l2_status(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    info = state.vehicle_info
+    items = []
+    if info is not None and info.outside_temp_c is not None:
+      items.append(("thermo", f"{info.outside_temp_c:.1f}°C"))
+    fuel = info.fuel_percent if info is not None else None
+    if fuel is None and state.fuel_gauge is not None:
+      fuel = state.fuel_gauge * 100.0
+    if fuel is not None:
+      items.append(("fuel", f"연료 {L2.round_half_up(fuel):d}%"))
+    x = 1876.0
+    cy = 44.0
+    if state.center_clock_text:
+      x -= self._l2_text(state.center_clock_text, x, cy, 30.0, pal.fg, "regular", anchor="right", spacing=0.5) + 22.0
+    for icon, text in reversed(items):
+      x -= self._l2_text(text, x, cy, 20.0, pal.fg2, "medium", anchor="right")
+      x -= 6.0 + 20.0
+      if icon == "thermo":
+        self._l2_thermo_icon(x + 10.0, cy, pal.fg2)
+      else:
+        self._l2_fuel_icon(x + 10.0, cy, pal.fg2)
+      x -= 22.0
+
+  def _l2_stroke(self, points, width: float, color) -> None:
+    """A polyline with round joins and caps."""
+    c = rl.Color(*color)
+    for a, b in zip(points, points[1:], strict=False):
+      rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), width, c)
+    for p in points:
+      rl.draw_circle_v(rl.Vector2(*p), width * 0.5, c)
+
+  def _l2_thermo_icon(self, cx: float, cy: float, color) -> None:
+    # outlined stem with a filled bulb (the mock's 18x20 thermometer)
+    w, top, bulb_y, r = 1.6, cy - 9.0, cy + 4.6, 4.2
+    self._l2_stroke([(cx - 2.0, bulb_y - 2.6), (cx - 2.0, top + 2.0)], w, color)
+    self._l2_stroke([(cx + 2.0, bulb_y - 2.6), (cx + 2.0, top + 2.0)], w, color)
+    rl.draw_ring(rl.Vector2(cx, top + 2.0), 2.0 - w * 0.5, 2.0 + w * 0.5, 180.0, 360.0, 16, rl.Color(*color))
+    rl.draw_ring(rl.Vector2(cx, bulb_y), r - w, r, -55.0, 235.0, 24, rl.Color(*color))
+    rl.draw_circle_v(rl.Vector2(cx, bulb_y), 2.1, rl.Color(*color))
+    self._l2_rect(cx - 0.8, top + 4.5, 1.6, bulb_y - top - 5.0, color)
+
+  def _l2_fuel_icon(self, cx: float, cy: float, color) -> None:
+    # pump body with a window and a hose to the nozzle (the mock's 20x20 fuel icon)
+    w = 1.6
+    x0, x1, y0, y1 = cx - 8.0, cx + 2.0, cy - 8.0, cy + 8.0
+    self._l2_stroke([(x0, y1), (x0, y0 + 1.5), (x0 + 1.5, y0), (x1 - 1.5, y0), (x1, y0 + 1.5), (x1, y1)], w, color)
+    self._l2_stroke([(x0 - 1.5, y1), (x1 + 1.5, y1)], w, color)
+    self._l2_rounded(x0 + 2.2, y0 + 2.4, x1 - x0 - 4.4, 4.2, 1.0, fill=color)
+    self._l2_stroke([(x1, cy - 3.0), (cx + 4.5, cy - 3.0), (cx + 5.5, cy - 2.0), (cx + 5.5, cy + 4.0),
+                     (cx + 7.0, cy + 5.5), (cx + 8.5, cy + 4.0), (cx + 8.5, cy - 4.5), (cx + 6.0, cy - 7.0)], w, color)
+
+  def _l2_card(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    x0, y0, w, h = 1432.0, 84.0, 448.0, 352.0
+    if not self._layout2_is_dark():
+      for grow, alpha in ((18.0, 3), (10.0, 4), (4.0, 5)):
+        self._l2_rounded(x0 - grow, y0 + 10.0 - grow * 0.4, w + grow * 2, h + grow * 0.8, 30.0 + grow,
+                         fill=(20, 30, 45, alpha))
+    self._l2_rounded(x0, y0, w, h, 30.0, fill=pal.card, line=pal.card_line)
+    if L2.guidance_visible(state.route_guidance):
+      self._l2_navi_card(state, pal, x0, y0, w, h)
+    else:
+      self._l2_vehicle_card(state, pal, x0, y0, w, h)
+
+  def _l2_bar(self, x, y, w, h, fraction, track, fill) -> None:
+    self._l2_rounded(x, y, w, h, h * 0.5, fill=track)
+    if fraction is not None and fraction > 0.0:
+      self._l2_rounded(x, y, max(h, w * min(1.0, fraction)), h, h * 0.5, fill=fill)
+
+  def _l2_stat_row(self, cells, x, y, w, pal, value_size: float, columns: int = 3) -> None:
+    """Label over value + unit, in equal columns."""
+    col_w = w / columns
+    for i, cell in enumerate(cells[:columns]):
+      label, value, unit = cell[:3]
+      cx = x + i * col_w
+      self._l2_text(label, cx, y, 15.0, pal.fg2, "regular")
+      vw = self._l2_text(value, cx, y + value_size * 0.5 + 17.0, value_size, pal.fg, "semibold", spacing=-0.5)
+      if unit:
+        self._l2_text(unit, cx + vw + 3.0, y + value_size * 0.5 + 17.0 + value_size * 0.18, 15.0, pal.fg2, "medium")
+
+  def _l2_navi_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
+    g = state.route_guidance
+    cx0, cy0, inner = x0 + 30.0, y0 + 28.0, w - 60.0
+    self._l2_rounded(cx0, cy0, 98.0, 98.0, 24.0, fill=pal.fg)
+    self._l2_turn_arrow(L2.turn_icon(g.turn_info), cx0 + 49.0, cy0 + 49.0, 0.62, pal.bg0)
+    value, unit = L2.format_turn_distance(g.turn_distance_m, self.is_metric)
+    tx = cx0 + 98.0 + 22.0
+    vw = self._l2_text(value, tx, cy0 + 30.0, 58.0, pal.fg, "semibold", spacing=-1.0)
+    self._l2_text(unit, tx + vw + 4.0, cy0 + 40.0, 26.0, pal.fg2, "medium")
+    road = " · ".join(part for part in (g.main_text, L2.turn_label(g.turn_info)) if part)
+    road = self._l2_ellipsize(road, 24.0, "medium", x0 + w - 30.0 - tx)
+    self._l2_text(road, tx, cy0 + 84.0, 24.0, pal.fg2, "medium")
+    # how far along to the turn
+    progress = self._l2_view.turn_progress
+    self._l2_bar(cx0, y0 + 148.0, inner, 6.0, progress, pal.line, pal.accent)
+    # the trip remainder, in big numbers
+    remaining = L2.remaining_minutes_text(g.goal_time_s)
+    minutes = remaining[:-1] if remaining.endswith("분") and "시간" not in remaining else remaining
+    cells = [("도착", L2.arrival_text(g.goal_time_s) if g.goal_time_s > 0 else "--", ""),
+             ("남은 거리", L2.format_goal_distance(g.goal_distance_m, self.is_metric).split(" ")[0] if g.goal_distance_m > 0 else "--",
+              "km" if self.is_metric else "mi"),
+             ("남은 시간", minutes if g.goal_time_s > 0 else "--", "분" if remaining.endswith("분") and "시간" not in remaining else "")]
+    self._l2_stat_row(cells, cx0, y0 + 182.0, inner, pal, 32.0)
+    # footer: the limit here and where the guidance comes from
+    foot_top = y0 + h - 26.0 - 34.0 - 18.0
+    self._l2_rect(cx0, foot_top, inner, 1.0, pal.card_line)
+    fy = foot_top + 18.0 + 17.0
+    limit = state.speed_limit_kph
+    if limit is not None and limit > 0:
+      self._l2_limit_sign(cx0 + 17.0, fy, 17.0, 4.0, str(L2.display_speed(limit, self.is_metric)), 13.0, pal.red)
+      self._l2_text("현재 제한속도", cx0 + 34.0 + 10.0, fy, 19.0, pal.fg2, "regular")
+    source = L2.SOURCE_LABELS.get(g.source)
+    if source:
+      self._l2_text(source, x0 + w - 30.0, fy, 17.0, pal.fg2, "regular", anchor="right")
+
+  def _l2_vehicle_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
+    cx0, cy0, inner = x0 + 30.0, y0 + 28.0, w - 60.0
+    trip = state.trip_report
+    self._l2_text("이번 주행", cx0, cy0 + 11.0, 18.0, pal.fg2, "semibold", spacing=0.5)
+    self._l2_stat_row(L2.trip_headline(trip, self.is_metric), cx0, cy0 + 46.0, inner, pal, 34.0)
+    ratio = L2.trip_auto_ratio(trip)
+    ry = cy0 + 128.0
+    self._l2_text("자동 주행", cx0, ry, 15.0, pal.fg2, "regular")
+    self._l2_text("--" if ratio is None else f"{L2.round_half_up(ratio)}%", x0 + w - 30.0, ry, 17.0, pal.fg, "semibold",
+                  anchor="right")
+    self._l2_bar(cx0, ry + 16.0, inner, 6.0, None if ratio is None else ratio / 100.0, pal.line, pal.accent)
+    # what the car reports (fuel, oil life, battery), or this drive's extremes when it reports nothing
+    readings = L2.vehicle_readings(state.vehicle_info)
+    title = "차량" if readings else "이번 주행 기록"
+    rows = readings or L2.trip_extras(trip, self.is_metric)
+    div_y = ry + 44.0
+    self._l2_rect(cx0, div_y, inner, 1.0, pal.card_line)
+    self._l2_text(title, cx0, div_y + 22.0, 15.0, pal.fg3, "semibold")
+    self._l2_stat_row(rows, cx0, div_y + 50.0, inner, pal, 26.0)
+    col_w = inner / 3.0
+    for i, (_label, _value, _unit, gauge) in enumerate(rows[:3]):
+      if gauge is not None:
+        self._l2_bar(cx0 + i * col_w, div_y + 108.0, col_w - 22.0, 4.0, gauge, pal.line, pal.fg2)
+
+  # --- alert banner: a card under the status chip, in the layout's own type and colours -----------------------------
+  def _l2_alert(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    view = self._l2_view
+    alert, a = view.alert, view.alert_opacity
+    if alert is None or a <= 0.0:
+      return
+    title, detail = self._cluster_alert_text(alert)
+    if not title and detail:
+      title, detail = detail, ""
+    status = int(getattr(alert, "status", 0) or 0)
+    tone = pal.red if status >= 2 else (pal.warn if status == 1 else pal.accent)
+    big = int(getattr(alert, "size", 1) or 1) >= 2
+    title_size, detail_size = (28.0, 19.0) if big else (24.0, 18.0)
+    max_text = L2.ALERT_MAX_TEXT_W
+    while title_size > 20.0 and self._l2_measure(title, title_size, "semibold") > max_text:
+      title_size -= 1.0
+    title = self._l2_ellipsize(title, title_size, "semibold", max_text)
+    detail = self._l2_ellipsize(detail, detail_size, "regular", max_text) if detail else ""
+    text_w = max(self._l2_measure(title, title_size, "semibold"), self._l2_measure(detail, detail_size, "regular"))
+    icon = 38.0 if big else 32.0
+    w = max(L2.ALERT_MIN_W, 22.0 + icon + 16.0 + text_w + 28.0)
+    h = (84.0 if big else 76.0) if detail else (62.0 if big else 56.0)
+    x0 = 960.0 - w * 0.5
+    y0 = L2.ALERT_TOP_Y - 10.0 * (1.0 - a)  # settles down into place as it fades in
+    if status >= 2:
+      self._l2_ellipse_gradient(960.0, y0 + h * 0.5, w * 0.62, h * 1.1, _with_alpha(tone, 0.28 * a), _with_alpha(tone, 0.0), 48)
+    self._l2_rounded(x0, y0, w, h, 22.0, fill=_with_alpha(pal.alert_bg, a))
+    self._l2_rounded(x0, y0, w, h, 22.0, line=_with_alpha(tone, (0.75 if status >= 1 else 0.45) * a),
+                     line_width=2.0 if status >= 2 else 1.5)
+    cx, cy = x0 + 22.0 + icon * 0.5, y0 + h * 0.5
+    rl.draw_circle_v(rl.Vector2(cx, cy), icon * 0.5, rl.Color(*_with_alpha(tone, a)))
+    self._l2_text("!" if status >= 1 else "i", cx, cy, icon * 0.66, _with_alpha(pal.alert_icon_text, a), "bold", anchor="center")
+    tx = x0 + 22.0 + icon + 16.0
+    if detail:
+      self._l2_text(title, tx, cy - h * 0.18, title_size, _with_alpha(pal.fg, a), "semibold")
+      self._l2_text(detail, tx, cy + h * 0.22, detail_size, _with_alpha(pal.fg2, a), "regular")
+    else:
+      self._l2_text(title, tx, cy, title_size, _with_alpha(pal.fg, a), "semibold")
+
+  def _l2_ellipsize(self, text: str, size: float, weight: str, max_width: float) -> str:
+    if self._l2_measure(text, size, weight) <= max_width:
+      return text
+    low, high = 0, len(text)
+    while low < high:
+      mid = (low + high + 1) // 2
+      if self._l2_measure(text[:mid] + "…", size, weight) <= max_width:
+        low = mid
+      else:
+        high = mid - 1
+    return text[:low] + "…"
+
+  # --- maneuver icons (the mock's 100x100 SVG paths) ---------------------------------------------------------------
+  def _l2_turn_arrow(self, kind: str, cx: float, cy: float, scale: float, color) -> None:
+    def T(p):
+      x, y = p
+      if kind == "left":
+        x = 100.0 - x
+      return cx + (x - 50.0) * scale, cy + (y - 50.0) * scale
+
+    if kind in ("left", "right"):
+      outer = [(34.0, 94.0), (34.0, 50.0)] + _cubic((34.0, 50.0), (34.0, 35.0), (44.0, 26.0), (59.0, 26.0), 10) + [(68.0, 26.0)]
+      inner = [(51.0, 94.0), (51.0, 52.0)] + _cubic((51.0, 52.0), (51.0, 47.0), (54.0, 44.0), (59.0, 44.0), 10) + [(68.0, 44.0)]
+      self._l2_strip([T(p) for p in outer], [T(p) for p in inner], [color] * len(outer), [color] * len(inner))
+      self._l2_begin(1)
+      self._l2_tri(T((68.0, 10.0)), T((94.0, 36.0)), T((68.0, 62.0)), color, color, color)
+      rl.rl_end()
+    elif kind == "uturn":
+      arc_o = [(74.0 - 24.0 + 24.0 * math.cos(math.pi * i / 16), 42.0 - 24.0 * math.sin(math.pi * i / 16)) for i in range(17)]
+      arc_i = [(74.0 - 24.0 + 8.0 * math.cos(math.pi * i / 16), 42.0 - 8.0 * math.sin(math.pi * i / 16)) for i in range(17)]
+      outer = [(74.0, 94.0)] + arc_o + [(26.0, 60.0)]
+      inner = [(58.0, 94.0)] + arc_i + [(42.0, 60.0)]
+      self._l2_strip([T(p) for p in outer], [T(p) for p in inner], [color] * len(outer), [color] * len(inner))
+      self._l2_begin(1)
+      self._l2_tri(T((14.0, 58.0)), T((54.0, 58.0)), T((34.0, 86.0)), color, color, color)
+      rl.rl_end()
+    else:
+      self._l2_strip([T((42.0, 94.0)), T((42.0, 40.0))], [T((58.0, 94.0)), T((58.0, 40.0))], [color] * 2, [color] * 2)
+      self._l2_begin(1)
+      self._l2_tri(T((22.0, 44.0)), T((50.0, 8.0)), T((78.0, 44.0)), color, color, color)
+      rl.rl_end()
+
+
+L2_DESIGN_WIDTH = 1920.0
+L2_DESIGN_HEIGHT = 480.0
+
+
+def _a(rgb: int, alpha: float = 1.0):
+  return L2._a(rgb, alpha)

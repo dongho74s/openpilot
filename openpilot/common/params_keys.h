@@ -212,6 +212,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ClusterNaviMapTheme", {PERSISTENT, INT, "1"}},
     {"ClusterNaviMapType", {PERSISTENT, INT, "0"}},
     {"ClusterNaviMapFps", {PERSISTENT, INT, "1"}},
+    {"ClusterHudDisplayMode", {PERSISTENT, INT, "1"}},
     {"ClusterHudScreenMode", {PERSISTENT, INT, "0"}},
     {"ClusterHudPanelLayout", {PERSISTENT, INT, "0"}},
     {"ClusterHudCameraViewMode", {PERSISTENT, INT, "0"}},
@@ -425,6 +426,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CarrotVisionEnabled", {PERSISTENT, BOOL, "0"}},
     {"CarrotVisionParkedEnabled", {PERSISTENT, BOOL, "0"}},
     {"Rc2RemoteControl", {CLEAR_ON_MANAGER_START, BOOL, "0"}},
+    {"Rc2ControlsSwap", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_IGNITION_ON, BOOL}},
     {"MuteDoor", {PERSISTENT, INT, "0"}},
     {"MuteSeatbelt", {PERSISTENT, INT, "0"}},
 

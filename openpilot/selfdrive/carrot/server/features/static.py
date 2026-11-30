@@ -17,6 +17,7 @@ from ..services.asset_manifest import (
   inject_asset_manifest,
 )
 from ..services.params import get_param_values
+from ..services.remote_filters import filter_web_settings
 from ..services.static_assets import fingerprint_static_asset
 from ..services.web_capabilities import resolve_web_capabilities, web_capability_client_spec
 from ..services.web_settings import read_web_settings, web_settings_client_spec
@@ -114,7 +115,7 @@ def _load_device_languages() -> list:
     return []
 
 
-def _build_bootstrap_payload() -> dict:  # noqa: DICT_OK - serialized mixed-shape client bootstrap
+def _build_bootstrap_payload(remote: bool = False) -> dict:  # noqa: DICT_OK - serialized mixed-shape client bootstrap
   try:
     device_values = get_param_values(
       ["LanguageSetting", "SoundLanguageSetting"],
@@ -134,8 +135,9 @@ def _build_bootstrap_payload() -> dict:  # noqa: DICT_OK - serialized mixed-shap
     intro = {"shouldShow": False, "reason": "bootstrap_error"}
 
   web_settings = read_web_settings()
+  shown_settings = filter_web_settings(web_settings) if remote else web_settings
   return {
-    "webSettings": web_settings,
+    "webSettings": shown_settings,
     "webSettingsSpec": web_settings_client_spec(),
     "webCapabilities": resolve_web_capabilities(web_settings),
     "webCapabilitiesSpec": web_capability_client_spec(),
@@ -143,11 +145,13 @@ def _build_bootstrap_payload() -> dict:  # noqa: DICT_OK - serialized mixed-shap
     "soundLanguage": sound_language,
     "deviceLanguages": _load_device_languages(),
     "intro": intro,
+    # Remote access pages: live Carrot Vision and drive replay are not offered there (web/js/pages/remote_mode.js).
+    "remoteAccess": bool(remote),
   }
 
 
-def _inject_bootstrap(html: str) -> str:
-  payload = json.dumps(_build_bootstrap_payload(), ensure_ascii=False).replace("</", "<\\/")
+def _inject_bootstrap(html: str, remote: bool = False) -> str:
+  payload = json.dumps(_build_bootstrap_payload(remote), ensure_ascii=False).replace("</", "<\\/")
   script = f'<script id="carrotBootstrap">window.__CARROT_BOOTSTRAP__ = {payload};</script>\n'
   marker = "<head>"
   if marker in html:
@@ -304,7 +308,8 @@ async def handle_index(request: web.Request) -> web.Response:
     response.headers["X-Carrot-Asset-Status"] = "recovering"
     return response
   html, manifest_degraded = loaded
-  html = _inject_bootstrap(html)
+  # A page opened through remote access gets the same trimmed web settings as /api/web_settings there.
+  html = _inject_bootstrap(html, remote=bool(request is not None and request.get("carrot_remote")))
   response = web.Response(text=html, content_type="text/html")
   response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
   response.headers["Pragma"] = "no-cache"

@@ -3,8 +3,8 @@
 //   /ws/viz                      services at the app's cadence + CAN batches ("vizCan") on one socket (default)
 //   /ws/raw_multiplex + /ws/viz_can   older comma builds without /ws/viz
 // Payloads are decoded with the carrot web's own raw capnp decoder (globalThis.CarrotRawCapnp).
-export const RAW_SERVICES = ['carState', 'selfdriveState', 'carControl', 'modelV2', 'radarState'];
-const HUD = new Set(['carState', 'selfdriveState']);
+export const RAW_SERVICES = ['carState', 'selfdriveState', 'carControl', 'modelV2', 'radarState', 'carrotMan'];
+const HUD = new Set(['carState', 'selfdriveState', 'carrotMan']);
 const td = new TextDecoder();
 
 export function sameOriginSocketBase(location = globalThis.location) {

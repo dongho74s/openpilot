@@ -3,6 +3,71 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["34f2126d"],
+      "ko": "당근웹 주행 탭 시작 화면의 '3D 뷰 시작' 아래에 '이쁘니 모드' 버튼을 넣었습니다. 누르면 당근비전 자리에 외부 HUD 레이아웃 2와 같은 화면(속도·제한속도·기어·설정 속도, 차선과 주변 차, 내비 안내 또는 이번 주행 기록)이 나옵니다. 화면 비율에 맞춰 배치가 바뀌고(넓으면 계기판 그대로, 가로는 세 칸, 세로는 도로 위·카드 아래), 화면을 한 번 탭하면 밝게·어둡게 버튼이 나옵니다. 그리기는 폰이 하고 콤마는 데이터만 보내며, 3D 뷰보다 가볍습니다.",
+      "en": "Pretty mode on the carrot web: a button under '3D View' on the Drive start screen shows the external HUD's layout 2 (speed, limit, gear, set speed, lanes and nearby cars, navigation or this drive's record) in Carrot Vision's place. The layout follows the screen shape (the HUD as is when wide, three columns in landscape, road on top in portrait); tap once for the light/dark button. The phone draws it and the comma only sends data; it is lighter than the 3D view."
+    },
+    {
+      "commits": ["c243606c", "ed3d1993", "8687fb70", "a28bf1c3", "cdec8f83"],
+      "ko": "외부 HUD(9.2인치)에 새 화면 '레이아웃 2'를 넣었습니다. 당근웹 외부 HUD 표시 모드를 2로 바꾸면 나옵니다. 왼쪽은 속도·제한속도·기어·설정 속도와 차간, 가운데는 차선·경로와 주변 차(나브디와 같은 차 모양, 앞차는 파랑)로 이루어진 도로 장면, 오른쪽은 내비 안내 중이면 다음 회전·도착 시각·남은 거리, 아니면 이번 주행 기록과 차 상태(연료·오일·배터리)입니다. 차선과 차는 당근웹 3D 뷰처럼 흔들림 없이 부드럽게 움직이고 점선은 달리는 속도만큼 흐릅니다. 경고는 화면 위쪽 카드로 뜹니다. 기존 화면(1)은 그대로입니다.",
+      "en": "New external HUD (9.2-inch) screen, layout 2: set the external HUD display mode to 2 on the carrot web. Speed, speed limit, gear, set speed and gap on the left; a road scene with lanes, the path and nearby cars (the Navdy car shape, the lead in blue) in the middle; the next turn, arrival and remaining distance while navigating, otherwise this drive's record and car status (fuel, oil, battery) on the right. Lanes and cars move smoothly like the carrot web 3D view and dashed lines flow with the speed. Alerts appear as a card at the top. Layout 1 is unchanged."
+    },
+    {
+      "commits": ["9ad45b9d"],
+      "ko": "당근웹 외부 HUD 설정에 '표시 모드'(0~6)를 넣었습니다. 0은 화면 끄기, 1은 지금 화면(기본), 2는 새 레이아웃입니다. 3~6은 앞으로 넣을 화면 자리라 지금은 1과 같습니다.",
+      "en": "External HUD display mode (0-6) on the carrot web: 0 turns the screen off, 1 is the current screen (default), 2 the new layout; 3-6 are kept for later screens and show 1 for now."
+    },
+    {
+      "commits": ["af12ce56"],
+      "ko": "원격 접속에서 바꿀 수 없는 설정을 더 늘렸습니다: 자동 크루즈·취소 후 소프트홀드, 문·안전벨트 경고 끄기, 카메라 SCC·CAN 버스·LDWS·페달 롱 설정, CAN 디버그, 오토스톱 시험, 광각 카메라, 주행 중 모델 전환. 원격 화면의 eGPU·모델·비전 상태 표시에는 오류 원문과 젯슨 주소가 나오지 않습니다.",
+      "en": "More settings stay local under remote access: auto cruise and soft hold after cancel, door and seatbelt mutes, camera SCC, CAN bus, LDWS and pedal long setup, CAN debug, the auto-stop test, the wide camera and live model switching. Remote eGPU, model and Vision status leave out raw errors and Jetson addresses."
+    },
+    {
+      "commits": ["60767b26"],
+      "ko": "원격 접속 보안을 다듬었습니다. 상시 조향·오토인게이지·저속조향제한해제, 운전자 감시 관련 설정, 크루즈버튼·FCW 시험, 레이더·하드웨어·CAN 직접 송신 설정은 원격에서 바꿀 수 없습니다. 주행 성향은 0~3 밖의 값을 저장하지 않습니다(같은 망에서도). 원격으로 본 로그 전송 결과에는 업로드 주소와 기기 시리얼이 나오지 않습니다.",
+      "en": "Remote access hardening: always-on steering, auto engage, the low-speed steering limit, driver monitoring settings, cruise button and FCW tests, and radar, hardware and direct CAN settings cannot be changed remotely. Driving personality never stores a value outside 0-3 (local pages too). Remote log upload results leave out the upload address and the device serial."
+    },
+    {
+      "commits": ["3ace05d1"],
+      "ko": "원격 접속에서 기기 설정 화면의 값이 제대로 보이고, 모델·비전 상태 표시가 막히지 않습니다. 원격에서 막힌 요청은 종류별로 1분에 한 줄만 기록합니다.",
+      "en": "Remote access: the device settings page shows its values, and model and Vision status no longer get refused. Refused remote requests log one line per kind at most once a minute."
+    },
+    {
+      "commits": ["e424fd4b"],
+      "ko": "원격 접속 안내가 '당근비전 실시간 화면과 주행 리플레이만 원격에서 볼 수 없습니다.' 한 줄로 바뀌었습니다.",
+      "en": "The remote access notice is now one line: only live Carrot Vision and drive replay are unavailable remotely."
+    },
+    {
+      "commits": ["dda1c91c"],
+      "ko": "원격 접속에서 블랙박스 영상을 주행 중에도 볼 수 있고, 로그 전송(당근웹에 저장된 서버로만), 웹 화면 설정과 기기 토글(실험 모드, 주행 성향, 차선 이탈 경고, 녹화, 단위, 언어) 변경도 됩니다. SSH·ADB, 업로드 주소·원격 지원·자동 업데이트 설정, RC·조이스틱은 원격에서 계속 막힙니다.",
+      "en": "Remote access now plays dashcam videos while driving too, sends logs (only to the server saved in Carrot Web), and changes web settings and device toggles (experimental mode, personality, LDW, recording, units, language). SSH/ADB, upload address, remote support, auto update, RC and joystick stay local."
+    },
+    {
+      "commits": ["1c2d8669"],
+      "ko": "원격 접속에서도 주행 중에 설정을 바꿀 수 있습니다(같은 망의 당근웹과 같음). RC 원격제어·조이스틱처럼 제어 경로를 바꾸는 설정은 원격에서 계속 막힙니다.",
+      "en": "Remote access can change settings while driving too, like the local page. Settings that switch control paths (RC remote control, joystick) stay blocked remotely."
+    },
+    {
+      "commits": ["441bc973"],
+      "ko": "원격 접속에서 시동이 꺼져 있는데도 설정이 안 바뀌던 문제를 고쳤습니다. 원격으로 열면 당근비전 실시간 화면과 주행 리플레이 자리에 '원격에서는 볼 수 없음' 안내가 나옵니다.",
+      "en": "Remote access: settings now change while the car is off (they were refused before). Remote pages say that live Carrot Vision and drive replay are not available remotely."
+    },
+    {
+      "commits": ["ccd992d7", "9007aacc"],
+      "ko": "원격 접속 칸에 짧은 주소(hyuklee.cc/동글아이디)만 보이게 했고, 원격 로그인이 실패하면 이유(비밀번호 불일치, 주소 불일치 등)를 구분해서 보여 줍니다.",
+      "en": "The remote access panel shows only the short address (hyuklee.cc/<dongle_id>), and a failed remote login says why (wrong password, wrong address and so on)."
+    },
+    {
+      "commits": ["ff16ad41", "ae999d1d", "c8a39cfa", "11a95e13", "3b9fa6d7"],
+      "ko": "원격 접속을 추가했습니다(기본은 꺼짐). 설정 › 기기 › 원격 접속에서 같은 망일 때 원격 비밀번호를 정하고 켜면, 테일스케일이나 핫스팟 없이 https://<동글아이디>.hyuklee.cc 로 어디서든 당근웹을 열 수 있습니다. 원격에서는 설정 보기·바꾸기와 블랙박스 영상 보기가 됩니다. 터미널·업데이트·재부팅·RC 원격제어 같은 위험한 기능과 당근비전 실시간 화면·주행 리플레이는 원격에서 막혀 있습니다. 같은 칸의 '공지 알림 받기'로 운영자 공지를 폰 알림으로 받을 수 있습니다(업데이트 알림은 없음).",
+      "en": "Remote access (off by default): set a remote password under Settings > Device > Remote access on the same network and turn it on, and Carrot Web opens from anywhere at https://<dongle_id>.hyuklee.cc without Tailscale or a hotspot. Remotely you can view and change settings and watch the dashcam; terminals, updates, reboot, RC remote control, live Carrot Vision and drive replay stay local. 'Get announcement notifications' in the same panel sends operator announcements to the phone (no update notices)."
+    },
+    {
+      "commits": ["91e7466a", "2db90336", "54f7ef67"],
+      "ko": "주행 중 당근웹에서 RC 2 원격제어를 켜거나 끄면 크루즈 오류·LKAS 오류가 나고 콤마를 재부팅해야 풀리던 문제를 고쳤습니다. 이제 디스인게이지하고 조향도 멈춘 상태(보통 P단)로 1초가 지나면 바뀌고, 바뀌는 몇 초 동안 콤마가 차에 '제어 안 함' 신호를 계속 보냅니다. 실차 확인은 아직입니다.",
+      "en": "Switching RC 2 remote control on or off while driving no longer faults the cruise and LKAS until a comma reboot. The switch now applies once openpilot has been disengaged and not steering for 1 s (usually in park), and the comma keeps sending no-control frames to the car for the few seconds the switch takes. Not yet confirmed in the car."
+    },
+    {
       "commits": ["ca3a40ea"],
       "ko": "당근웹 도구 › 업데이트: 받을 업데이트가 있으면 그 아래에 무엇이 바뀌는지 한국어 설명이 나옵니다. 설명이 없는 커밋은 '설명 없는 변경'을 누르면 커밋 제목으로 볼 수 있습니다.",
       "en": "Carrot Web Tools > Update: a waiting update now lists what it changes in plain language; commits without a note are listed by their subject under a fold."

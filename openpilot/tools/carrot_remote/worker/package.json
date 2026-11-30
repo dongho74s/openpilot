@@ -1,0 +1,5 @@
+{
+  "name": "carrot-remote-worker",
+  "private": true,
+  "type": "module"
+}

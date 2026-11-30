@@ -1,0 +1,617 @@
+// Pretty mode (이쁘니 모드): the external HUD's layout 2 drawn by the viewing device. Pure geometry, smoothing and text,
+// ported from openpilot/selfdrive/carrot/cluster/cluster_layout2.py (2026-11-30); keep the two in step.
+//
+// Units follow the HUD: lateral metres right-positive, forward metres from the comma camera. The web's live state
+// keeps y left-positive (state.js), so callers negate y before it gets here. Screen positions are design pixels of the
+// scene viewport (see sceneViewport): the HUD's own panel is the 880 x 480 viewport at x 520.
+
+// ---------- palettes ----------
+const rgba = (hex, a = 1) => [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255, a];
+export const DARK = Object.freeze({
+  dark: true,
+  bg0: rgba(0x07090D), bg1: rgba(0x0D1219), fg: rgba(0xF3F6F9), fg2: rgba(0x97A2B0), fg3: rgba(0x5B6575),
+  line: rgba(0xFFFFFF, 0.07), card: rgba(0xFFFFFF, 0.035), cardLine: rgba(0xFFFFFF, 0.08), pill: rgba(0x07090D, 0.86),
+  accent: rgba(0x36D7BF), accentSoft: rgba(0x7CF0DD), lead: rgba(0x58A8FF), warn: rgba(0xFFB547), bsm: rgba(0xFF9858),
+  red: rgba(0xFF4D4F), road: rgba(0x141B25), lane: rgba(0xC4D0DE, 0.62), car: rgba(0x5F6B7B), carTop: rgba(0x2A323D),
+  ego: rgba(0xE9EEF3), egoTop: rgba(0x9AA6B3), shadowAlpha: 0.55, alertBg: rgba(0x111821, 0.94), alertIconText: rgba(0x07090D),
+});
+export const LIGHT = Object.freeze({
+  dark: false,
+  bg0: rgba(0xE9EDF2), bg1: rgba(0xF8F9FB), fg: rgba(0x0E141B), fg2: rgba(0x5D6876), fg3: rgba(0x9AA3AF),
+  line: rgba(0x0A141E, 0.08), card: rgba(0xFFFFFF, 0.72), cardLine: rgba(0x0A141E, 0.08), pill: rgba(0xE9EDF2, 0.9),
+  accent: rgba(0x10A892), accentSoft: rgba(0x7CF0DD), lead: rgba(0x2F7FE6), warn: rgba(0xE08A00), bsm: rgba(0xE8711E),
+  red: rgba(0xE5383B), road: rgba(0xD9DEE5), lane: rgba(0x465262, 0.55), car: rgba(0x9AA4B1), carTop: rgba(0xC9D0D8),
+  ego: rgba(0xFFFFFF), egoTop: rgba(0xB8C2CD), shadowAlpha: 0.2, alertBg: rgba(0xFFFFFF, 0.95), alertIconText: rgba(0xFFFFFF),
+});
+export const palette = (dark) => (dark ? DARK : LIGHT);
+export function css(c, alpha = 1) {
+  const a = Math.max(0, Math.min(1, c[3] * alpha));
+  return `rgba(${c[0]},${c[1]},${c[2]},${Math.round(a * 1000) / 1000})`;
+}
+
+// ---------- scene projection ----------
+export const Z_NEAR = 6.2;
+export const Z_SCALE = 0.3;
+export const ROAD_NEAR_M = -4.2;
+export const SCENE_FAR_M = 92.0;
+export const PATH_FAR_M = 70.0;
+export const PATH_NEAR_M = 1.5;
+export const LINE_FADE_M = 95.0;
+export const SIDE_FADE_FRACTION = 0.16;
+export const CAR_WIDTH_M = 1.86;
+export const CAR_HEIGHT_M = 1.44;
+export const EGO_DEPTH = Z_NEAR - 0.1;
+export const NEAR_DRAW_FORWARD_M = 7.0;
+export const NEAR_DRAW_LATERAL_M = 2.2;
+export const LANE_DASH_PERIOD_M = 12.0;
+export const LANE_DASH_LENGTH_M = 4.0;
+export const LANE_WIDTH_SOLID_M = 0.16;
+export const LANE_WIDTH_DASHED_M = 0.15;
+export const ROAD_EDGE_WIDTH_M = 0.12;
+export const ROAD_EDGE_ALPHA = 0.45;
+export const PATH_HALF_WIDTH_M = 0.85;
+export const FALLBACK_ROAD_HALF_WIDTH_M = 5.4;
+const NEAR_DEPTH = Z_NEAR + ROAD_NEAR_M * Z_SCALE;      // 4.94: the bottom edge of the road
+
+export const HUD_SCENE = Object.freeze({ x: 520, y: 0, w: 880, h: 480, cx: 960, horizon: 74, focal: 520, camH: 3.9 });
+
+/** The HUD's projection fitted to any viewport: the road keeps its size relative to the viewport (never zoomed past
+ * the HUD's own 880 x 480 proportions), and a taller viewport raises the camera (a steeper, more top-down view) so the
+ * road still fills it from the horizon to the bottom edge. */
+export function sceneViewport(x, y, w, h) {
+  const focal = 520 * Math.min(w / 880, h / 480);
+  const want = NEAR_DEPTH * (h * (406 / 480) + 5) / focal;
+  const camH = Math.max(2.6, Math.min(9.5, want));
+  const bottom = y + h + 5;
+  const horizon = bottom - focal * camH / NEAR_DEPTH;
+  return { x, y, w, h, cx: x + w / 2, horizon, focal, camH };
+}
+
+export const sceneDepth = (forward) => Z_NEAR + forward * Z_SCALE;
+export function carDepth(forward, lateral) {
+  if (Math.abs(lateral) < NEAR_DRAW_LATERAL_M) forward = Math.max(forward, NEAR_DRAW_FORWARD_M);
+  return sceneDepth(forward);
+}
+export const projectDepth = (vp, lateral, depth) => [vp.cx + vp.focal * lateral / depth, vp.horizon + vp.focal * vp.camH / depth];
+export const project = (vp, lateral, forward) => projectDepth(vp, lateral, sceneDepth(forward));
+export function sideFade(vp, x) {
+  const t = (x - vp.x) / vp.w;
+  if (t <= 0 || t >= 1) return 0;
+  return Math.min(1, Math.min(t, 1 - t) / SIDE_FADE_FRACTION);
+}
+export const distanceFade = (forward) => Math.max(0, Math.min(1, 1.1 - forward / LINE_FADE_M));
+/** Forward distance seen at a screen y (the inverse of the projection), for the vertical fades. */
+export const forwardAtY = (vp, y) => ((vp.focal * vp.camH / Math.max(1e-3, y - vp.horizon)) - Z_NEAR) / Z_SCALE;
+
+// A model line is [[forward, lateral], ...] with forward ascending.
+export function lateralAt(points, forward, shift = 0) {
+  if (!points || !points.length) return null;
+  if (forward <= points[0][0]) return points[0][1] + shift;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    if (b[0] >= forward) {
+      const span = b[0] - a[0];
+      const t = span <= 1e-6 ? 0 : (forward - a[0]) / span;
+      return a[1] + (b[1] - a[1]) * t + shift;
+    }
+  }
+  return points[points.length - 1][1] + shift;
+}
+
+export function forwardSamples(start, end, stepFloor = 0.5, stepScale = 0.04) {
+  const xs = [];
+  let x = start;
+  while (x <= end + 1e-6) { xs.push(x); x += Math.max(stepFloor, (x + 2) * stepScale); }
+  if (xs[xs.length - 1] < end) xs.push(end);
+  return xs;
+}
+
+/** [{l:[x,y], r:[x,y], f}] of a constant-width ribbon along a model line. */
+export function ribbon(vp, points, start, end, halfWidth, stepFloor = 0.3, stepScale = 0.03) {
+  const out = [];
+  for (const x of forwardSamples(start, end, stepFloor, stepScale)) {
+    const lat = lateralAt(points, Math.max(0, x));
+    if (lat === null) return [];
+    const depth = sceneDepth(x);
+    out.push({ l: projectDepth(vp, lat - halfWidth, depth), r: projectDepth(vp, lat + halfWidth, depth), f: x });
+  }
+  return out;
+}
+
+export function roadSurface(vp, leftEdge, rightEdge, center) {
+  const out = [];
+  for (const x of forwardSamples(ROAD_NEAR_M, SCENE_FAR_M)) {
+    const fx = Math.max(0, x);
+    let left = lateralAt(leftEdge, fx), right = lateralAt(rightEdge, fx);
+    if (left === null || right === null || right - left < 2) {
+      const mid = lateralAt(center, fx) ?? 0;
+      left = mid - FALLBACK_ROAD_HALF_WIDTH_M; right = mid + FALLBACK_ROAD_HALF_WIDTH_M;
+    }
+    const depth = sceneDepth(x);
+    out.push({ l: projectDepth(vp, left - 0.3, depth), r: projectDepth(vp, right + 0.3, depth), f: x });
+  }
+  return out;
+}
+
+/** The HUD's vertical road gradient: clear at the far end, 75 % at 45 % of the way down, opaque near the car. */
+export function roadAlpha(t) {
+  t = Math.max(0, Math.min(1, t));
+  return t < 0.45 ? t / 0.45 * 0.75 : 0.75 + (t - 0.45) / 0.55 * 0.25;
+}
+
+/** Solid: one ribbon. Dashed: 4 m dashes every 12 m fixed to the road, moved travel metres toward the car. */
+export function laneSegments(vp, points, style, travel = 0) {
+  if (style !== 'dashed') {
+    const s = ribbon(vp, points, ROAD_NEAR_M, SCENE_FAR_M, LANE_WIDTH_SOLID_M / 2, 0.5, 0.04);
+    return s.length ? [{ samples: s, alpha: 1 }] : [];
+  }
+  const out = [];
+  const phase = ((travel % LANE_DASH_PERIOD_M) + LANE_DASH_PERIOD_M) % LANE_DASH_PERIOD_M;
+  let start = Math.floor((ROAD_NEAR_M + phase - LANE_DASH_LENGTH_M) / LANE_DASH_PERIOD_M) * LANE_DASH_PERIOD_M - phase;
+  while (start < SCENE_FAR_M) {
+    const a = Math.max(start, ROAD_NEAR_M), b = Math.min(start + LANE_DASH_LENGTH_M, SCENE_FAR_M);
+    if (b - a > 0.05 && distanceFade(a) > 0) {
+      const s = ribbon(vp, points, a, b, LANE_WIDTH_DASHED_M / 2);
+      if (s.length) out.push({ samples: s, alpha: 1 });
+    }
+    start += LANE_DASH_PERIOD_M;
+  }
+  return out;
+}
+
+export function roadEdgeSegments(vp, points) {
+  const s = ribbon(vp, points, ROAD_NEAR_M, SCENE_FAR_M, ROAD_EDGE_WIDTH_M / 2, 0.5, 0.04);
+  return s.length ? [{ samples: s, alpha: ROAD_EDGE_ALPHA }] : [];
+}
+
+export function pathRibbon(vp, path) {
+  if (!path || path.length < 2) return [];
+  const out = [];
+  for (let x = PATH_NEAR_M; x <= PATH_FAR_M + 1e-6; x += Math.max(0.3, x * 0.04)) {
+    const lat = lateralAt(path, x);
+    const depth = sceneDepth(x);
+    out.push({ l: projectDepth(vp, lat - PATH_HALF_WIDTH_M, depth), r: projectDepth(vp, lat + PATH_HALF_WIDTH_M, depth), f: x });
+  }
+  return out;
+}
+
+/** Accent along the path: 55 % at the car, 14 % at 70 % of its length, gone at the end. */
+export function pathAlpha(forward) {
+  const t = Math.max(0, Math.min(1, (forward - PATH_NEAR_M) / (PATH_FAR_M - PATH_NEAR_M)));
+  return t < 0.7 ? 0.55 + (0.14 - 0.55) * t / 0.7 : 0.14 * (1 - (t - 0.7) / 0.3);
+}
+
+export function carBox(vp, lateral, depth) {
+  const k = vp.focal / depth;
+  const [x, y] = projectDepth(vp, lateral, depth);
+  return { cx: x, gy: y, w: CAR_WIDTH_M * k, h: CAR_HEIGHT_M * k, scale: k };
+}
+
+// ---------- vehicle sprites (the Navdy HUD's car, assets/pretty/sprites.json) ----------
+const SPRITE_EYE_DROP_M = 0.7;   // the car's mid-height below the camera: eye drop = camera height - 0.7 m
+export function spriteAngles(vp, lateral, depth) {
+  const drop = Math.max(0.5, vp.camH - SPRITE_EYE_DROP_M);
+  return [Math.atan2(drop, depth) * 180 / Math.PI, Math.atan2(lateral, depth) * 180 / Math.PI];
+}
+
+export function indexSprites(meta) {
+  const elevs = [...new Set(meta.frames.map((f) => f.elev))].sort((a, b) => a - b);
+  const yaws = [...new Set(meta.frames.map((f) => f.yaw))].sort((a, b) => a - b);
+  const byAngle = new Map(meta.frames.map((f) => [`${f.elev}|${f.yaw}`, f]));
+  return { meta, elevs, yaws, byAngle };
+}
+
+function bracket(values, v) {
+  if (v <= values[0]) return [0, 0, 0];
+  for (let i = 0; i < values.length - 1; i++) if (v <= values[i + 1]) return [i, i + 1, (v - values[i]) / (values[i + 1] - values[i])];
+  return [values.length - 1, values.length - 1, 0];
+}
+
+/** Up to four frames around the viewing angles with bilinear weights, heaviest first (summing to 1). */
+export function spriteBlend(index, vp, lateral, depth) {
+  const [elev, yaw] = spriteAngles(vp, lateral, depth);
+  const [e0, e1, fe] = bracket(index.elevs, elev);
+  const [y0, y1, fy] = bracket(index.yaws, yaw);
+  const weights = new Map();
+  for (const [ei, we] of [[e0, 1 - fe], [e1, fe]]) {
+    for (const [yi, wy] of [[y0, 1 - fy], [y1, fy]]) {
+      const w = we * wy;
+      if (w <= 1e-3) continue;
+      const frame = index.byAngle.get(`${index.elevs[ei]}|${index.yaws[yi]}`);
+      weights.set(frame, (weights.get(frame) || 0) + w);
+    }
+  }
+  const out = [...weights.entries()].sort((a, b) => b[1] - a[1]);
+  const total = out.reduce((s, [, w]) => s + w, 0) || 1;
+  return out.map(([f, w]) => [f, w / total]);
+}
+
+/** [x, y, w, h]: the frame's rear ground point on the car's ground point, at the scene's scale for that depth. */
+export function spriteRect(vp, frame, lateral, depth) {
+  const scale = vp.focal / depth / frame.ppm;
+  const [gx, gy] = projectDepth(vp, lateral, depth);
+  return [gx - frame.ax * scale, gy - frame.ay * scale, frame.w * scale, frame.h * scale];
+}
+
+const BODY_TONES = {
+  dark: [[214, 219, 225, 1], [168, 174, 182, 1], [128, 134, 142, 1]],
+  light: [[150, 157, 166, 1], [118, 125, 134, 1], [92, 98, 107, 1]],
+};
+export function crc32(text) {
+  let c = ~0;
+  for (const byte of new TextEncoder().encode(text)) {
+    c ^= byte;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+  }
+  return (~c) >>> 0;
+}
+/** Neutral paints only, so the blue lead stays the one colour on the road; a car keeps its paint by its key. */
+export function bodyTone(key, dark) {
+  const tones = BODY_TONES[dark ? 'dark' : 'light'];
+  return tones[(crc32(String(key)) >>> 4) % tones.length];
+}
+
+// ---------- smoothing over time (cluster_layout2.Layout2Smoother) ----------
+export const LINE_GRID_M = Object.freeze([...Array.from({ length: 20 }, (_, i) => i), ...Array.from({ length: 33 }, (_, i) => 20 + 2.5 * i)]);
+const I5 = LINE_GRID_M.indexOf(5);
+const LINE_TAU_NEAR_S = 0.20, LINE_TAU_FAR_S = 0.75, LINE_TAU_FAR_AT_M = 80, LINE_FADE_TAU_S = 0.4, LINE_SNAP_M = 1.2;
+const CAR_TAU_FORWARD_S = 0.16, CAR_TAU_LATERAL_S = 0.28, CAR_TAU_SPEED_S = 0.3, CAR_FADE_IN_S = 0.5, CAR_FADE_OUT_S = 0.8;
+const COAST_WINDOW_S = 0.6, LEAD_SNAP_FORWARD_M = 60, LEAD_SNAP_LATERAL_M = 4;
+const MOVING_SHOW_MPS = 2.5, MOVING_HIDE_MPS = 1.2, ONCOMING_MPS = 1.0, GLOW_FADE_S = 0.35, ACCEL_TAU_S = 0.2;
+const ALERT_FADE_IN_S = 0.18, ALERT_FADE_OUT_S = 0.3, RESET_GAP_S = 1.0;
+
+export const ease = (dt, tau) => (dt <= 0 ? 0 : (tau <= 0 ? 1 : 1 - Math.exp(-dt / tau)));
+export function approach(value, target, dt, seconds) {
+  if (seconds <= 0) return target;
+  const step = Math.max(0, dt) / seconds;
+  return target > value ? Math.min(target, value + step) : Math.max(target, value - step);
+}
+const lineOnGrid = (points) => (points && points.length ? LINE_GRID_M.map((x) => lateralAt(points, x)) : null);
+export const gridPoints = (lateral) => LINE_GRID_M.map((x, i) => [x, lateral[i]]);
+
+export function coastSpeed(hist) {
+  if (!hist || hist.length < 4 || hist[hist.length - 1][0] - hist[0][0] < 0.25) return 0;
+  const t0 = hist[0][0], n = hist.length;
+  let st = 0, sx = 0, stt = 0, stx = 0;
+  for (const [t, x] of hist) { const u = t - t0; st += u; sx += x; stt += u * u; stx += u * x; }
+  const den = n * stt - st * st;
+  if (Math.abs(den) < 1e-9) return 0;
+  return Math.max(-35, Math.min(35, (n * stx - st * sx) / den));
+}
+const smoothstep = (v) => { v = Math.max(0, Math.min(1, v)); return v * v * (3 - 2 * v); };
+
+/** Lane lines keyed by their place around the car at 10 m: L1 nearest on the left, R1 on the right... */
+export function laneKeys(lanes) {
+  const placed = [];
+  for (const lane of lanes) {
+    if (!lane.points || !lane.points.length) continue;
+    const lat = lateralAt(lane.points, 10);
+    if (lat !== null) placed.push([lat, lane.points, lane.style]);
+  }
+  const left = placed.filter((p) => p[0] < 0).sort((a, b) => b[0] - a[0]);
+  const right = placed.filter((p) => p[0] >= 0).sort((a, b) => a[0] - b[0]);
+  const out = {};
+  left.forEach((p, i) => { out[`L${i + 1}`] = [p[1], p[2]]; });
+  right.forEach((p, i) => { out[`R${i + 1}`] = [p[1], p[2]]; });
+  return out;
+}
+
+/** Display-only easing; update() once per drawn frame with a monotonic time in seconds.
+ * input: { speedKph, engaged, lanes:[{points, style}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
+ *   speed, lead, blindspot}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null } */
+export class PrettySmoother {
+  constructor() {
+    this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
+    this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0;
+    this.turnKey = null; this.turnStart = 0; this.turnProgress = 0;
+  }
+
+  update(input, now) {
+    let dt = this.lastT === null ? 0 : now - this.lastT;
+    const snap = this.lastT === null || dt < 0 || dt > RESET_GAP_S;
+    if (snap) { this.lines.clear(); this.cars.clear(); this.alias.clear(); this.alert = null; dt = 0; }
+    this.lastT = now; this.now = now;
+    this.travel += Math.max(0, input.speedKph || 0) / 3.6 * Math.min(dt, 0.2);
+    const targets = new Map(Object.entries(laneKeys(input.lanes || [])));
+    targets.set('EL', [input.leftEdge || [], 'solid']);
+    targets.set('ER', [input.rightEdge || [], 'solid']);
+    targets.set('P', [input.engaged && input.path && input.path.length >= 2 ? input.path : [], 'solid']);
+    this.updateLines(targets, dt, snap);
+    if (input.leadRadar !== undefined && input.cars?.some((c) => c.lead)) this.leadRadar = !!input.leadRadar;
+    this.updateCars(input.cars || [], dt, snap);
+    this.accel += ((input.accel || 0) - this.accel) * (snap ? 1 : ease(dt, ACCEL_TAU_S));
+    this.updateAlert(input.alert, dt, snap);
+    this.updateTurn(input.guidance, dt, snap);
+    return this.view();
+  }
+
+  updateTurn(g, dt, snap) {
+    if (!g || !(g.turnDistance > 0)) { this.turnKey = null; return; }
+    const key = `${g.turnInfo}|${g.mainText}`;
+    if (key !== this.turnKey || g.turnDistance > this.turnStart + 50) {
+      this.turnKey = key; this.turnStart = g.turnDistance; this.turnProgress = 0;
+    }
+    const target = Math.max(0, Math.min(1, 1 - g.turnDistance / Math.max(1, this.turnStart)));
+    this.turnProgress += (target - this.turnProgress) * (snap ? 1 : ease(dt, 0.3));
+  }
+
+  updateLines(targets, dt, snap) {
+    for (const [key, [points, style]] of targets) {
+      const grid = lineOnGrid(points);
+      const line = this.lines.get(key);
+      if (!grid) { if (line) line.present = false; continue; }
+      if (!line || (!line.present && line.opacity <= 0) || Math.abs(grid[I5] - line.lateral[I5]) > LINE_SNAP_M) {
+        // new, fully faded, or a different line taking this place (a lane change): start from the new line
+        this.lines.set(key, { lateral: grid, opacity: snap ? 1 : (line && line.present ? line.opacity : 0), style, present: true });
+        continue;
+      }
+      for (let i = 0; i < LINE_GRID_M.length; i++) {
+        const tau = LINE_TAU_NEAR_S + (LINE_TAU_FAR_S - LINE_TAU_NEAR_S) * Math.min(1, Math.max(0, LINE_GRID_M[i]) / LINE_TAU_FAR_AT_M);
+        line.lateral[i] += (grid[i] - line.lateral[i]) * ease(dt, tau);
+      }
+      line.style = style; line.present = true;
+    }
+    for (const [key, line] of [...this.lines]) {
+      if (!targets.has(key)) line.present = false;
+      line.opacity += ((line.present ? 1 : 0) - line.opacity) * ease(dt, LINE_FADE_TAU_S);
+      if (!line.present && line.opacity < 0.02) this.lines.delete(key);
+    }
+  }
+
+  updateCars(candidates, dt, snap) {
+    const now = this.now, seen = new Set();
+    for (const c of candidates) {
+      let k = this.alias.get(c.key) ?? c.key;
+      let car = this.cars.get(k);
+      if (car) {
+        const farX = c.lead ? LEAD_SNAP_FORWARD_M : Math.max(4, 0.15 * Math.abs(c.forward));
+        const farY = c.lead ? LEAD_SNAP_LATERAL_M : 1.5 + 0.02 * Math.abs(c.forward);
+        if (Math.abs(car.forward - c.forward) > farX || Math.abs(car.lateral - c.lateral) > farY) {
+          // the sensor re-used this id for something else: the old car fades where it is, a new one starts
+          this.cars.set(`old${car.uid}`, car); this.cars.delete(k);
+          for (const [a, b] of [...this.alias]) if (b === k) this.alias.delete(a);
+          k = c.key; car = null;
+        }
+      }
+      if (!car) {
+        // a car the sensor just gave a new id (or radar <-> camera): take over the nearby fading track
+        let best = null;
+        for (const [kk, o] of this.cars) {
+          if (seen.has(kk) || o.lastT >= now || o.lead !== !!c.lead) continue;
+          const dx = Math.abs(o.forward - c.forward), dy = Math.abs(o.lateral - c.lateral);
+          if (dx < Math.max(3, 0.12 * Math.abs(c.forward)) && dy < 1.3 && (!best || dx + dy < best[0])) best = [dx + dy, kk];
+        }
+        if (best) { k = best[1]; this.alias.set(c.key, k); car = this.cars.get(k); car.hist = []; }
+      }
+      const fast = Math.abs(c.speed);
+      if (!car) {
+        this.uid += 1;
+        const moving = !!c.lead || fast >= MOVING_SHOW_MPS;
+        car = { forward: c.forward, lateral: c.lateral, speed: c.speed, vis: snap && moving ? 1 : 0, moving,
+          oncoming: c.speed < -ONCOMING_MPS && !c.lead, glow: c.blindspot ? 1 : 0, lead: !!c.lead, uid: this.uid,
+          present: true, lastT: now, coast: null, hist: [] };
+      } else {
+        car.forward += (c.forward - car.forward) * ease(dt, CAR_TAU_FORWARD_S);
+        car.lateral += (c.lateral - car.lateral) * ease(dt, CAR_TAU_LATERAL_S);
+        car.speed += (c.speed - car.speed) * ease(dt, CAR_TAU_SPEED_S);
+        car.moving = !!c.lead || fast >= (car.moving ? MOVING_HIDE_MPS : MOVING_SHOW_MPS);
+        if (c.speed < -ONCOMING_MPS) car.oncoming = !c.lead;
+        else if (c.speed > ONCOMING_MPS) car.oncoming = false;
+        car.glow = approach(car.glow, c.blindspot ? 1 : 0, dt, GLOW_FADE_S);
+      }
+      car.lead = !!c.lead; car.present = true; car.lastT = now; car.coast = null;
+      car.hist = (car.hist || []).filter((h) => now - h[0] <= COAST_WINDOW_S);
+      car.hist.push([now, c.forward]);
+      this.cars.set(k, car); seen.add(k);
+    }
+    for (const [key, car] of [...this.cars]) {
+      if (seen.has(key) && car.moving) { car.vis = Math.min(1, car.vis + dt / CAR_FADE_IN_S); continue; }
+      if (!seen.has(key)) {
+        car.present = false;
+        if (car.coast === null) car.coast = coastSpeed(car.hist);
+        car.forward += car.coast * dt;   // keeps going the way it went; never sideways
+      }
+      car.vis = Math.max(0, car.vis - dt / CAR_FADE_OUT_S);
+      if (!seen.has(key) && car.vis <= 0) this.cars.delete(key);
+    }
+    for (const [a, b] of [...this.alias]) if (!this.cars.has(b)) this.alias.delete(a);
+  }
+
+  updateAlert(alert, dt, snap) {
+    const showing = !!alert && (alert.size || 0) > 0 && !!(alert.text1 || alert.text2);
+    if (showing) {
+      if (!this.alert) this.alert = { alert, opacity: snap ? 1 : 0, present: true };
+      this.alert.alert = alert; this.alert.present = true;
+    } else if (this.alert) this.alert.present = false;
+    if (this.alert) {
+      const target = this.alert.present ? 1 : 0;
+      this.alert.opacity = approach(this.alert.opacity, target, dt, this.alert.present ? ALERT_FADE_IN_S : ALERT_FADE_OUT_S);
+      if (!this.alert.present && this.alert.opacity <= 0) this.alert = null;
+    }
+  }
+
+  view() {
+    const lanes = [], edges = [];
+    for (const [key, line] of this.lines) {
+      if (line.opacity <= 0) continue;
+      if (key[0] === 'L' || key[0] === 'R') lanes.push({ points: gridPoints(line.lateral), style: line.style, opacity: line.opacity });
+    }
+    for (const key of ['EL', 'ER']) {
+      const line = this.lines.get(key);
+      if (line && line.opacity > 0) edges.push({ points: gridPoints(line.lateral), opacity: line.opacity });
+    }
+    const el = this.lines.get('EL'), er = this.lines.get('ER'), p = this.lines.get('P');
+    const cars = [];
+    let lead = null;
+    for (const [key, car] of this.cars) {
+      const opacity = smoothstep(car.vis);
+      if (opacity <= 0) continue;
+      cars.push({ key, lateral: car.lateral, forward: car.forward, depth: carDepth(car.forward, car.lateral), lead: car.lead,
+        oncoming: car.oncoming, glow: car.glow, opacity });
+      if (car.lead) lead = { forward: car.forward, lateral: car.lateral, speedKph: car.speed * 3.6, radar: this.leadRadar, opacity };
+    }
+    cars.sort((a, b) => b.depth - a.depth);
+    return {
+      lanes, edges, leftEdge: el ? gridPoints(el.lateral) : [], rightEdge: er ? gridPoints(er.lateral) : [],
+      path: p ? gridPoints(p.lateral) : [], pathOpacity: p ? p.opacity : 0, cars, lead, accel: this.accel,
+      alert: this.alert ? this.alert.alert : null, alertOpacity: this.alert ? this.alert.opacity : 0,
+      travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null,
+    };
+  }
+}
+
+// ---------- trip report (cluster_trip_report.TripReportTracker, without corners) ----------
+const TRIP_MOVING_MPS = 0.3, TRIP_MAX_DT_S = 0.5, TRIP_HARD_ACCEL = 2.5, TRIP_HARD_BRAKE = -3.0, TRIP_EVENT_GAP_S = 1.5;
+export class TripTracker {
+  constructor(saved = null) { this.reset(); if (saved && typeof saved === 'object') Object.assign(this.s, saved); }
+  reset() {
+    this.s = { duration: 0, moving: 0, distance: 0, auto: 0, maxKph: 0, hardAccel: 0, hardBrake: 0 };
+    this.lastT = null; this.accelOn = false; this.brakeOn = false; this.lastAccelT = -1e9; this.lastBrakeT = -1e9;
+  }
+  update(t, speed, accel, enabled) {
+    if (!Number.isFinite(t)) return;
+    speed = Math.max(0, Number.isFinite(speed) ? speed : 0);
+    accel = Number.isFinite(accel) ? accel : 0;
+    if (this.lastT === null || t <= this.lastT) { this.lastT = t; return; }
+    const dt = Math.min(t - this.lastT, TRIP_MAX_DT_S); this.lastT = t;
+    const s = this.s;
+    s.duration += dt;
+    s.distance += speed * dt;
+    if (speed >= TRIP_MOVING_MPS) { s.moving += dt; if (enabled) s.auto += speed * dt; }
+    s.maxKph = Math.max(s.maxKph, speed * 3.6);
+    // an event counts once when it starts, ends below 80 % of the threshold, and is at least 1.5 s after the last one
+    if (!this.accelOn && accel >= TRIP_HARD_ACCEL && t - this.lastAccelT >= TRIP_EVENT_GAP_S) { s.hardAccel += 1; this.accelOn = true; this.lastAccelT = t; }
+    else if (this.accelOn && accel < TRIP_HARD_ACCEL * 0.8) this.accelOn = false;
+    if (!this.brakeOn && accel <= TRIP_HARD_BRAKE && t - this.lastBrakeT >= TRIP_EVENT_GAP_S) { s.hardBrake += 1; this.brakeOn = true; this.lastBrakeT = t; }
+    else if (this.brakeOn && accel > TRIP_HARD_BRAKE * 0.8) this.brakeOn = false;
+  }
+  snapshot() {
+    const s = this.s;
+    return { ...s, avgKph: s.moving > 0 ? s.distance / s.moving * 3.6 : 0, autoRatio: s.distance > 1 ? s.auto / s.distance * 100 : 0 };
+  }
+}
+
+// ---------- text ----------
+const TURN_LEFT = [1, 3], TURN_RIGHT = [2, 4], TURN_UTURN = 7;
+export const TURN_LABELS = { 1: '좌회전', 2: '우회전', 3: '왼쪽 방향', 4: '오른쪽 방향', 5: '회전교차로', 7: '유턴', 8: '도착' };
+export const turnIcon = (info) => (TURN_LEFT.includes(info) ? 'left' : TURN_RIGHT.includes(info) ? 'right' : info === TURN_UTURN ? 'uturn' : 'straight');
+export const turnLabel = (info) => TURN_LABELS[info] || '직진';
+export const roundHalfUp = (v) => Math.floor(v + 0.5);
+export const displaySpeed = (kph) => roundHalfUp(Math.max(0, Number(kph) || 0));
+
+export function formatTurnDistance(m) {
+  m = Math.max(0, Math.trunc(m));
+  const meters = roundHalfUp(m / 10) * 10;
+  return meters >= 1000 ? [(m / 1000).toFixed(1), 'km'] : [String(meters), 'm'];
+}
+/** 12-hour clock without AM/PM, like the HUD clock. */
+export function clock12(date) {
+  const h = date.getHours() % 12 || 12;
+  return `${h}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+export function remainingMinutes(goalTimeS) {
+  const minutes = roundHalfUp(Math.max(0, goalTimeS) / 60);
+  return minutes >= 60 ? [`${Math.floor(minutes / 60)}시간 ${minutes % 60}`, '분'] : [String(minutes), '분'];
+}
+export const guidanceVisible = (g) => !!g && g.turnDistance > 0;
+
+/** The top chip: what openpilot is doing right now, and whether it is engaged. */
+export function statusChip(longActive, latActive) {
+  if (longActive && latActive) return ['자동 조향 · 차간 유지', true];
+  if (latActive) return ['자동 조향', true];
+  if (longActive) return ['차간 유지', true];
+  return ['수동 운전', false];
+}
+
+export function gearLetter(gear) {
+  const g = String(gear || '').trim().toUpperCase();
+  return g && g !== '-' ? g[0] : '';
+}
+
+/** [start offset, width] of the acceleration bar around its centre; +-2 m/s^2 fills each 196 px half. */
+export function accelBar(accel) {
+  const v = Number.isFinite(Number(accel)) ? Number(accel) : 0;
+  const span = Math.max(-2, Math.min(2, v)) / 2 * 196;
+  return span >= 0 ? [0, span] : [span, -span];
+}
+
+function durationText(seconds) {
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
+  return minutes >= 60 ? [`${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`, ''] : [String(minutes), '분'];
+}
+export function tripHeadline(trip) {
+  if (!trip) return [['주행 거리', '--', 'km'], ['주행 시간', '--', ''], ['평균 속도', '--', 'km/h']];
+  const distance = trip.distance <= 0 ? '--' : (trip.distance / 1000).toFixed(1);
+  const average = trip.moving > 0 && trip.avgKph > 0 ? String(displaySpeed(trip.avgKph)) : '--';
+  const [tv, tu] = durationText(trip.duration);
+  return [['주행 거리', distance, 'km'], ['주행 시간', tv, tu], ['평균 속도', average, 'km/h']];
+}
+export const tripAutoRatio = (trip) => (!trip || trip.moving <= 0 ? null : Math.max(0, Math.min(100, trip.autoRatio)));
+export function tripExtras(trip) {
+  if (!trip) return [];
+  return [['최고 속도', trip.maxKph > 0 ? String(displaySpeed(trip.maxKph)) : '--', 'km/h'],
+    ['급가속', String(trip.hardAccel | 0), '회'], ['급제동', String(trip.hardBrake | 0), '회']];
+}
+
+// ---------- layout: the HUD design (1920 x 480) arranged for any viewport aspect ----------
+// Groups keep the HUD's own geometry inside: the speed group is the HUD's left panel (x 90..510, y 96..456), the card
+// group its right card (448 x 352 with room for the shadow). Only how groups are placed and scaled changes.
+export const SPEED_GROUP = Object.freeze({ x: 90, y: 96, w: 420, h: 362 });
+export const CARD_GROUP = Object.freeze({ x: 1412, y: 64, w: 488, h: 392 });
+
+/** Design canvas size and where each part goes, for a viewport of w x h CSS pixels.
+ * Returns { kind, W, H, scale, speed:{tx,ty,k}, card:{tx,ty,k}, scene, chip:{x,y,anchor}, status:{x,y}, info:{x,y} }. */
+export function prettyLayout(w, h) {
+  w = Math.max(1, w); h = Math.max(1, h);
+  const aspect = w / h;
+  if (aspect >= 2.9) {
+    // the HUD itself: 480 tall, the road widens or narrows between the two panels
+    const H = 480, W = 480 * aspect, inner = Math.min(W, 2400), ox = (W - inner) / 2;
+    return {
+      kind: 'wide', W, H, scale: h / H,
+      speed: { tx: ox, ty: 0, k: 1 }, card: { tx: ox + inner - 1920, ty: 0, k: 1 },
+      scene: sceneViewport(ox + 520, 0, inner - 1040, 480),
+      chip: { x: ox + inner / 2, y: 26, anchor: 'center' }, status: { x: ox + inner - 44, y: 44 }, info: { x: ox + inner / 2, y: 434 },
+    };
+  }
+  if (aspect >= 1.25) {
+    // three columns: the road gets at least 36 % of the width, the panels shrink together to fit beside it
+    const H = 600, W = 600 * aspect;
+    const sceneMin = Math.max(0.36 * W, 320);
+    const k = Math.min(1, (W - sceneMin - 48) / (SPEED_GROUP.w + CARD_GROUP.w), (H - 96) / Math.max(SPEED_GROUP.h, CARD_GROUP.h));
+    const sw = SPEED_GROUP.w * k, cw = CARD_GROUP.w * k;
+    const top = 88, mid = top + (H - top) / 2;
+    const left = 16 + sw, right = W - 16 - cw;
+    return {
+      kind: 'columns', W, H, scale: h / H,
+      speed: { tx: 16 - SPEED_GROUP.x * k, ty: mid - (SPEED_GROUP.y + SPEED_GROUP.h / 2) * k, k },
+      card: { tx: W - 16 - (CARD_GROUP.x + CARD_GROUP.w) * k, ty: mid - (CARD_GROUP.y + CARD_GROUP.h / 2) * k, k },
+      scene: sceneViewport(left, top - 10, right - left, H - top + 10),
+      chip: { x: W / 2, y: 22, anchor: 'center' }, status: { x: W - 28, y: 42 }, info: { x: (left + right) / 2, y: H - 50 },
+    };
+  }
+  // portrait: the road on top, the panels below (side by side, or stacked when that makes them bigger)
+  const W = 600, H = 600 / aspect;
+  const top = 76;
+  const sceneH = Math.max(250, Math.min(520, 0.42 * H));
+  const rest = H - top - sceneH - 12;
+  const kRow = Math.min(1, (W - 36) / (SPEED_GROUP.w + CARD_GROUP.w), rest / Math.max(SPEED_GROUP.h, CARD_GROUP.h));
+  const kStack = Math.min(1, (W - 24) / Math.max(SPEED_GROUP.w, CARD_GROUP.w), rest / (SPEED_GROUP.h + CARD_GROUP.h + 8));
+  const sceneY = top - 6, below = sceneY + sceneH + 12;
+  let speed, card;
+  if (kStack > kRow) {
+    const k = kStack, used = (SPEED_GROUP.h + CARD_GROUP.h + 8) * k, y0 = below + (rest - used) / 2;
+    speed = { tx: W / 2 - (SPEED_GROUP.x + SPEED_GROUP.w / 2) * k, ty: y0 - SPEED_GROUP.y * k, k };
+    card = { tx: W / 2 - (CARD_GROUP.x + CARD_GROUP.w / 2) * k, ty: y0 + (SPEED_GROUP.h + 8) * k - CARD_GROUP.y * k, k };
+  } else {
+    const k = kRow, mid = below + rest / 2;
+    const gap = (W - (SPEED_GROUP.w + CARD_GROUP.w) * k) / 3;
+    speed = { tx: gap - SPEED_GROUP.x * k, ty: mid - (SPEED_GROUP.y + SPEED_GROUP.h / 2) * k, k };
+    card = { tx: W - gap - (CARD_GROUP.x + CARD_GROUP.w) * k, ty: mid - (CARD_GROUP.y + CARD_GROUP.h / 2) * k, k };
+  }
+  return {
+    kind: 'portrait', W, H, scale: w / W, speed, card,
+    scene: sceneViewport(0, sceneY, W, sceneH),
+    chip: { x: 18, y: 18, anchor: 'left' }, status: { x: W - 18, y: 38 }, info: { x: W / 2, y: sceneY + sceneH - 44 },
+  };
+}

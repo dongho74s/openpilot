@@ -46,6 +46,8 @@ from cluster_config import (
     CLUSTER_RADAR_INFO_VEHICLE_SPEED,
     CLUSTER_RADAR_INFO_VEHICLE_SPEED_DISTANCE,
     CLUSTER_RADAR_SOURCE_COLOR_BY_SOURCE,
+    CLUSTER_DISPLAY_MODE_CURRENT,
+    CLUSTER_DISPLAY_MODE_LAYOUT2,
     CLUSTER_SCREEN_MODE_DEBUG,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
@@ -79,6 +81,7 @@ from cluster_config import (
     normalize_cluster_panel_layout,
     normalize_cluster_theme_mode,
 )
+from cluster_layout2_draw import Layout2DrawMixin
 from cluster_models import (
     ClusterAlert,
     ClusterUiState,
@@ -1138,12 +1141,14 @@ def format_duration_ms(value: int | None) -> str:
     return f"{minutes:02d}:{seconds:02d}"
 
 
-class ClusterUiRenderer:
+class ClusterUiRenderer(Layout2DrawMixin):
     # Class defaults also keep lightweight object.__new__ render probes on the
     # original Korean/metric presentation without running the GPU-heavy init.
     language = CLUSTER_LANGUAGE_KO
     is_metric = True
     panel_layout = CLUSTER_PANEL_LAYOUT_DRIVING_LEFT
+    # ClusterHudDisplayMode layout (cluster_display_layout): 1 the layouts below, 2 cluster_layout2_draw.py.
+    display_layout = CLUSTER_DISPLAY_MODE_CURRENT
 
     def __init__(
         self,
@@ -1306,6 +1311,20 @@ class ClusterUiRenderer:
     def set_screen_mode(self, screen_mode: int) -> None:
         self.screen_mode = normalize_cluster_screen_mode(screen_mode)
         self._invalidate_trip_report_cache()
+
+    def set_display_layout(self, display_layout: int) -> None:
+        self.display_layout = display_layout
+
+    def _layout2_active(self) -> bool:
+        # The developer screens (debug panels, plots) keep their own layout so they stay reachable.
+        return self.display_layout == CLUSTER_DISPLAY_MODE_LAYOUT2 and getattr(
+            self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT
+        ) not in (
+            CLUSTER_SCREEN_MODE_DEBUG,
+            CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
+            CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
+            CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
+        )
 
     def set_panel_layout(self, panel_layout: int) -> None:
         self.panel_layout = normalize_cluster_panel_layout(panel_layout)
@@ -1777,6 +1796,11 @@ class ClusterUiRenderer:
         if signal_lights is None:
             signal_lights = self._turn_signal_lights(state)
         profile_stage = self._profile_start()
+        if self._layout2_active():
+            # Layout 2 draws its own alert banner (cluster_layout2_draw._l2_alert).
+            self._draw_layout2(state)
+            self._profile_add("render.layout2", profile_stage)
+            return
         if self.screen_mode in (CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_DEBUG,
                                 CLUSTER_SCREEN_MODE_DEBUG_SYSTEM, CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
                                 CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT):
@@ -1843,6 +1867,7 @@ class ClusterUiRenderer:
         rl.draw_line_ex(rl.Vector2(x + w * 0.71, y + height * 0.333), rl.Vector2(x + w * 0.29, y + height * 0.667), thick, color)
 
     def _close_ambient_resources(self) -> None:
+        self._close_layout2_resources()
         for name in ("_phone_media_art_texture", "_ambient_reference_texture",
                      "_ambient_cruise_icon_texture", "_ambient_lane_assist_icon_texture"):
             texture = getattr(self, name)

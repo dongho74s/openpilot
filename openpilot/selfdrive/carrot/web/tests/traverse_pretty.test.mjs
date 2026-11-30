@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import * as M from "../src/features/drive/contents/traverse_live/pretty_model.js";
+import { prettyInput } from "../src/features/drive/contents/traverse_live/pretty_view.js";
+import { LiveState } from "../src/features/drive/contents/traverse_live/state.js";
+import { RAW_SERVICES } from "../src/features/drive/contents/traverse_live/link.js";
+import {
+  TRAVERSE_PRETTY_BUNDLE_ID,
+  TRAVERSE_PRETTY_START_BUTTON_ID,
+  requestTraverseLiveInPlaceOfVision,
+  resolveTraversePrettyBundleUrl,
+} from "../src/features/drive/contents/traverse_live/content.js";
+
+const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
+
+test("the HUD's own scene is the viewport fit for its 880 x 480 panel", () => {
+  const vp = M.sceneViewport(520, 0, 880, 480);
+  assert.ok(near(vp.focal, 520) && near(vp.camH, 3.9, 0.01) && near(vp.horizon, 74, 0.6) && near(vp.cx, 960));
+  // the road ends at the bottom edge and the projection matches the HUD's numbers
+  assert.ok(near(M.project(vp, 0, M.ROAD_NEAR_M)[1], 485, 0.6));
+  assert.ok(near(M.forwardAtY(vp, M.project(vp, 1, 37)[1]), 37, 1e-6));
+  // a tall narrow viewport raises the camera so the road still reaches the top; a short wide one keeps the HUD camera
+  assert.ok(M.sceneViewport(0, 0, 400, 600).camH > 6);
+  assert.ok(near(M.sceneViewport(0, 0, 1400, 200).camH, 3.9, 0.15));
+  // a short wide viewport keeps the HUD proportions instead of zooming the road in
+  assert.ok(near(M.sceneViewport(0, 0, 600, 252).focal, 520 * 252 / 480));
+});
+
+test("layout follows the viewport: the HUD when wide, three columns, then the road on top", () => {
+  assert.equal(M.prettyLayout(1920, 480).kind, "wide");
+  const wide = M.prettyLayout(1920, 480);
+  assert.deepEqual([wide.W, wide.H, wide.scene.x, wide.scene.w], [1920, 480, 520, 880]);
+  assert.equal(wide.card.tx, 0);
+  assert.equal(M.prettyLayout(1600, 900).kind, "columns");
+  assert.equal(M.prettyLayout(390, 700).kind, "portrait");
+  // every group stays inside the design canvas, and the road keeps a fair share of a landscape screen
+  for (const [w, h] of [[1920, 480], [2400, 600], [1280, 720], [900, 600], [800, 800], [390, 700], [360, 800], [700, 300]]) {
+    const L = M.prettyLayout(w, h);
+    for (const [g, box] of [[L.speed, M.SPEED_GROUP], [L.card, M.CARD_GROUP]]) {
+      const x0 = g.tx + box.x * g.k, x1 = g.tx + (box.x + box.w) * g.k, y0 = g.ty + box.y * g.k, y1 = g.ty + (box.y + box.h) * g.k;
+      assert.ok(x0 >= -1 && x1 <= L.W + 1 && y0 >= -1 && y1 <= L.H + 1, `${w}x${h} ${JSON.stringify(g)}`);
+      assert.ok(g.k > 0.3, `${w}x${h} too small: ${g.k}`);
+    }
+    if (L.kind !== "portrait") assert.ok(L.scene.w >= 0.33 * L.W || L.scene.w >= 400, `${w}x${h} road ${L.scene.w}`);
+    assert.ok(near(L.W / L.H, w / h, 1e-9));
+  }
+});
+
+test("dashes stay on the road: after driving one dash period they are back where they were", () => {
+  const vp = M.sceneViewport(520, 0, 880, 480);
+  const line = [[0, -1.8], [100, -1.8]];
+  const at = (travel) => M.laneSegments(vp, line, "dashed", travel).map((s) => s.samples[0].f.toFixed(3)).join(",");
+  assert.equal(at(0), at(M.LANE_DASH_PERIOD_M));
+  assert.notEqual(at(0), at(3));
+  assert.equal(M.laneSegments(vp, line, "solid").length, 1);
+});
+
+test("the lead glides between the radar and camera estimates instead of blinking", () => {
+  const s = new M.PrettySmoother();
+  const base = { speedKph: 72, engaged: true, lanes: [], accel: 0 };
+  s.update({ ...base, cars: [{ key: "L1", forward: 40, lateral: 0, speed: 18, lead: true }] }, 0);
+  let v = s.update({ ...base, cars: [{ key: "L1", forward: 40, lateral: 0, speed: 18, lead: true }] }, 0.05);
+  assert.equal(v.cars.length, 1);
+  v = s.update({ ...base, cars: [{ key: "L1", forward: 70, lateral: 0.5, speed: 18, lead: true }] }, 0.1);
+  assert.equal(v.cars.length, 1, "no second copy left fading");
+  assert.ok(v.lead.forward > 40 && v.lead.forward < 70, `eased, not snapped: ${v.lead.forward}`);
+  // another car whose sensor id jumps 30 m is a different car: the old one fades where it was
+  s.update({ ...base, cars: [{ key: "v3", forward: 20, lateral: 3.5, speed: 20 }] }, 0.15);
+  v = s.update({ ...base, cars: [{ key: "v3", forward: 50, lateral: 3.5, speed: 20 }] }, 0.2);
+  assert.ok([...s.cars.keys()].some((k) => k.startsWith("old")));
+  // gone cars coast on and fade out within the fade time
+  for (let t = 0.25; t < 1.2; t += 0.05) v = s.update({ ...base, cars: [] }, t);
+  assert.equal(v.cars.length, 0);
+});
+
+test("lane lines ease toward the model and a lane change starts the line afresh", () => {
+  const s = new M.PrettySmoother();
+  const line = (y) => [[0, y], [100, y]];
+  const input = (yl, yr) => ({ speedKph: 0, engaged: false, accel: 0, cars: [], lanes: [{ points: line(yl), style: "dashed" }, { points: line(yr), style: "solid" }] });
+  s.update(input(-1.8, 1.8), 0);
+  let v = s.update(input(-1.6, 1.8), 0.05);
+  const left = v.lanes.find((l) => l.style === "dashed").points[5][1];
+  assert.ok(left < -1.6 && left > -1.8, `eased: ${left}`);
+  v = s.update(input(-3.5, 0.2), 0.1);   // a different line now sits nearest on the left
+  assert.ok(near(v.lanes.find((l) => l.style === "dashed").points[5][1], -3.5));
+});
+
+test("live state becomes the HUD's input: lead from radarState, cars from the GM camera, route from carrotMan", () => {
+  const st = new LiveState();
+  const t = 100;
+  st.onCarState({ vEgo: 20, aEgo: -0.5, gearShifter: "drive", vEgoCluster: 20.2, pcmCruiseGap: 3, cruiseState: { enabled: true } }, t);
+  st.onCarControl({ latActive: true, longActive: true });
+  st.onSelfdrive({ enabled: true, alertText1: "핸들을 잡으세요", alertText2: "", alertStatus: 1, alertSize: 1 });
+  st.onRadar({ leadOne: { status: true, dRel: 32, vRel: -2, vLead: 18, yRel: 0.6, radar: true } });
+  const xs = Array.from({ length: 33 }, (_, i) => i * 3);
+  const flat = (y) => ({ x: xs, y: xs.map(() => y) });
+  st.onModel({ laneLines: [flat(-5.4), flat(-1.8), flat(1.8), flat(5.4)], laneLineProbs: [0.2, 0.9, 0.9, 0.6],
+    roadEdges: [flat(-7), flat(7)], position: flat(0) }, t);
+  st.onCarrotMan({ activeCarrot: 3, xDistToTurn: 420, xTurnInfo: 1, szTBTMainText: "판교IC", nGoPosDist: 12300, nGoPosTime: 900, nRoadLimitSpeed: 80 }, t);
+  const input = prettyInput(st, t + 0.05, [0, 2, 1, 0], 0);
+  assert.ok(near(input.speedKph, 20.2 * 3.6));
+  assert.equal(input.engaged, true);
+  const lead = input.cars.find((c) => c.lead);
+  assert.deepEqual([lead.forward, lead.lateral, lead.speed], [32, -0.6, 18]);   // yRel is left-positive
+  assert.deepEqual(input.lanes.map((l) => l.style), ["dashed", "solid", "dashed"]);   // the 0.2 line is left out
+  assert.equal(input.alert.text1, "핸들을 잡으세요");
+  assert.deepEqual([input.guidance.turnDistance, input.guidance.mainText, input.limitKph], [420, "판교IC", 80]);
+  // no route without active navigation, and nothing from a stale carrotMan
+  st.onCarrotMan({ activeCarrot: 1, xDistToTurn: 420 }, t);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).guidance, null);
+  st.onCarrotMan({ activeCarrot: 0, externalNavigationActive: true, xDistToTurn: 300, xTurnInfo: 2 }, t);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).guidance.turnDistance, 300);
+  assert.equal(prettyInput(st, t + 5, [], 0).guidance, null);
+});
+
+test("trip report: distance, auto share and hard brakes counted once", () => {
+  const trip = new M.TripTracker();
+  for (let i = 0; i <= 100; i++) trip.update(i * 0.1, 20, i === 50 || i === 51 ? -3.5 : 0, i <= 50);
+  const s = trip.snapshot();
+  assert.ok(near(s.distance, 200, 1e-6) && near(s.duration, 10, 1e-9));
+  assert.ok(near(s.autoRatio, 50, 1e-6));
+  assert.equal(s.hardBrake, 1);
+  assert.deepEqual(M.tripHeadline(s).map((c) => c[1]), ["0.2", "0", "72"]);
+});
+
+test("text helpers match the HUD", () => {
+  assert.deepEqual(M.formatTurnDistance(1013), ["1.0", "km"]);
+  assert.deepEqual(M.formatTurnDistance(345), ["350", "m"]);
+  assert.equal(M.displaySpeed(60.5 / 1), 61);
+  assert.deepEqual(M.statusChip(true, true), ["자동 조향 · 차간 유지", true]);
+  assert.deepEqual(M.statusChip(false, false), ["수동 운전", false]);
+  assert.equal(M.clock12(new Date(2026, 10, 30, 14, 5)), "2:05");
+  assert.deepEqual(M.remainingMinutes(5400), ["1시간 30", "분"]);
+  assert.equal(M.crc32("123456789"), 0xCBF43926);
+});
+
+test("the vehicle atlas covers every elevation and yaw the HUD draws", () => {
+  const meta = JSON.parse(readFileSync(new URL("../assets/pretty/sprites.json", import.meta.url), "utf8"));
+  const index = M.indexSprites(meta);
+  assert.deepEqual(index.elevs, [5, 11, 18, 27]);
+  assert.equal(index.yaws.length, 13);
+  for (const f of meta.frames) assert.ok(f.x + f.w <= meta.width && f.y + f.h <= meta.height);
+  const vp = M.sceneViewport(520, 0, 880, 480);
+  const blend = M.spriteBlend(index, vp, -1.2, M.carDepth(25, -1.2));
+  assert.ok(near(blend.reduce((a, [, w]) => a + w, 0), 1));
+});
+
+test("pretty mode starts from the vision start screen like the 3D view, with its own bundle and button", () => {
+  assert.ok(RAW_SERVICES.includes("carrotMan"));
+  assert.equal(resolveTraversePrettyBundleUrl({}), "/js/generated/traverse-pretty.js");
+  assert.equal(resolveTraversePrettyBundleUrl({ CarrotAssetUrl: { resolve: (id) => `/x/${id}` } }), `/x/${TRAVERSE_PRETTY_BUNDLE_ID}`);
+  const calls = [];
+  const target = { DriveWorkspaceRuntime: { replaceContent: (from, to) => { calls.push([from, to]); return true; }, slotForContent: () => null } };
+  assert.equal(requestTraverseLiveInPlaceOfVision(target, "pretty"), true);
+  assert.deepEqual(calls, [["vision", "traverse_live"]]);
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.ok(html.indexOf(`id="${TRAVERSE_PRETTY_START_BUTTON_ID}"`) > html.indexOf('id="btnStartTraverseLive"'));
+  for (const [lang, label] of [["ko", "이쁘니 모드"], ["en", "Pretty mode"], ["zh", "精致模式"]]) {
+    const source = readFileSync(new URL(`../js/translations/${lang}.js`, import.meta.url), "utf8");
+    assert.ok(source.includes(`start_traverse_pretty: "${label}"`), lang);
+  }
+});

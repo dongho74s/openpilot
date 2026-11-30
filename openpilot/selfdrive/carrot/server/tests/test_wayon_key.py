@@ -160,7 +160,7 @@ def test_carrot_web_main_page_refuses_to_be_framed_by_other_sites(feature, monke
     return "<!doctype html><title>t</title>", False
 
   monkeypatch.setattr(static, "_load_index_after_update", loaded)
-  monkeypatch.setattr(static, "_inject_bootstrap", lambda html: html)
+  monkeypatch.setattr(static, "_inject_bootstrap", lambda html, **_kw: html)
   response = asyncio.run(static.handle_index(None))
   assert response.headers["Content-Security-Policy"] == "frame-ancestors 'self'"
   assert response.headers["X-Frame-Options"] == "SAMEORIGIN"
@@ -173,7 +173,7 @@ def test_the_index_html_alias_gets_the_same_frame_guard(feature, monkeypatch, tm
     return "<!doctype html><title>t</title>", False
 
   monkeypatch.setattr(static, "_load_index_after_update", loaded)
-  monkeypatch.setattr(static, "_inject_bootstrap", lambda html: html)
+  monkeypatch.setattr(static, "_inject_bootstrap", lambda html, **_kw: html)
   (tmp_path / "index.html").write_text("<!doctype html><title>t</title>")
   (tmp_path / "app.js").write_text("void 0;")
   app = web.Application()

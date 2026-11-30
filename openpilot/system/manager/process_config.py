@@ -55,18 +55,37 @@ def ublox(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and use_ublox
 
 class _SwitchWhenDisengaged:
-  """Follows a param, but onroad only changes once openpilot has been disengaged for SETTLE_S, so a switch
-  flipped mid-drive (e.g. from Carrot web) never swaps controlsd and joystickd under an engaged car. While
-  engaged the change waits until the driver disengages. manager reports engagement with note_engaged(); without
-  it a mid-drive change waits for the next ignition. During the swap selfdrived refuses to engage on its own,
-  since controlsState/carControl go missing and the new process is not running yet."""
-  SETTLE_S = 1.0
+  """Follows a param, but onroad only changes once openpilot has been disengaged, with nothing actuated
+  (controls_engaged), for SETTLE_S, so a switch flipped mid-drive (e.g. from Carrot web) never swaps controlsd and
+  joystickd under a car openpilot controls. While engaged the change waits until the driver disengages. manager
+  reports engagement with note_engaged(); without it a mid-drive change waits for the next ignition. manager calls
+  update() once per loop, before ensure_running(), so every process predicate in that loop reads the same state.
 
-  def __init__(self, key: str, clock=time.monotonic):
+  A mid-drive swap is a handshake with card through swap_key (2026-11-29, route 0000027a: the swap left card without
+  carControl and the GM ECM faulted cruise and LKAS within 0.54 s):
+  1. prepare: set swap_key. card then actuates nothing and keeps the car's frames going (controls_swap_bridge.py).
+  2. on a later loop, at least PREPARE_S after the flag was written, if still settled, take the new value: manager
+     stops the old process and spawns the new one
+     (switched_onroad; forking the live manager mid-drive left it spinning in the kernel with no child, as in the
+     Kona and Xiaoge cases). Re-engaging or flipping back during prepare cancels.
+  3. clear swap_key once a controls process answers in the new mode (note_controls), or after SWAP_TIMEOUT_S.
+  selfdrived refuses to engage on its own while controlsState/carControl are missing."""
+  SETTLE_S = 1.0
+  PREPARE_S = 0.2       # card reads swap_key every frame; manager loops at 2 Hz
+  SWAP_TIMEOUT_S = 20.0
+
+  def __init__(self, key: str, swap_key: str | None = None, clock=time.monotonic):
     self.key = key
+    self.swap_key = swap_key
     self.clock = clock
     self.value = False
     self.disengaged_since: float | None = None
+    self.switched_onroad = False  # changed during this drive; cleared offroad
+    self.prepare_at: float | None = None
+    self.swap_at: float | None = None
+    self.controls_alive = False
+    self.controls_joystick = False
+    self.flag: bool | None = None  # last value written to swap_key
 
   def note_engaged(self, engaged: bool) -> None:
     if engaged:
@@ -74,16 +93,60 @@ class _SwitchWhenDisengaged:
     elif self.disengaged_since is None:
       self.disengaged_since = self.clock()
 
-  def __call__(self, started: bool, params: Params, CP: car.CarParams) -> bool:
+  def note_controls(self, alive: bool, joystick: bool) -> None:
+    """A controls process is publishing, and whether it is joystickd (controlsState.debugState)."""
+    self.controls_alive, self.controls_joystick = alive, joystick
+
+  @staticmethod
+  def swaps_controls(params: Params, CP: car.CarParams) -> bool:
+    # with the gamepad joystick mode, or on a comma body, joystickd runs either way
+    return not (CP.notCar or params.get_bool("JoystickDebugMode"))
+
+  def update(self, started: bool, params: Params, CP: car.CarParams) -> None:
+    """Once per manager loop, after note_engaged()/note_controls() and before ensure_running()."""
     want = params.get_bool(self.key)
-    if want != self.value:
-      settled = self.disengaged_since is not None and self.clock() - self.disengaged_since >= self.SETTLE_S
-      if not started or settled:
-        self.value = want
+    if not started:
+      self.value = want
+      self.switched_onroad = False
+      self.prepare_at = self.swap_at = None
+      self._set_flag(params, False)
+      return
+    now = self.clock()
+    settled = self.disengaged_since is not None and now - self.disengaged_since >= self.SETTLE_S
+    if want == self.value or not settled:
+      self.prepare_at = None    # nothing to do, flipped back, or engaged/actuating again
+    elif not self.swaps_controls(params, CP):
+      self.value, self.switched_onroad = want, True
+    elif self.prepare_at is None:
+      self._set_flag(params, True)
+      self.prepare_at = self.clock()  # after the write; the swap happens on a later loop
+    elif now - self.prepare_at >= self.PREPARE_S:
+      self.value, self.switched_onroad = want, True
+      self.prepare_at, self.swap_at = None, now
+    if self.swap_at is not None and (now - self.swap_at >= self.SWAP_TIMEOUT_S or
+                                     (self.controls_alive and self.controls_joystick == self.value)):
+      self.swap_at = None       # the new process answers (the old one ran the other mode)
+    self._set_flag(params, self.prepare_at is not None or self.swap_at is not None)
+
+  def __call__(self, started: bool, params: Params, CP: car.CarParams) -> bool:
+    # a process predicate: reads only, so one ensure_running() never sees two states
     return started and self.value
 
+  def _set_flag(self, params: Params, on: bool) -> None:
+    if self.swap_key is not None and on != self.flag:
+      params.put_bool(self.swap_key, on)
+      self.flag = on
+
 # Carrot web switch: drives take their sticks from a DJI RC 2 on the same network; onroad it switches only while disengaged
-rc2_drive = _SwitchWhenDisengaged("Rc2RemoteControl")
+rc2_drive = _SwitchWhenDisengaged("Rc2RemoteControl", swap_key="Rc2ControlsSwap")
+
+def controls_engaged(sm) -> bool:
+  """What manager reports to rc2_drive: openpilot engaged, the controls process asking to actuate anything with
+  openpilot disengaged (AlwaysLateral steers in a driving gear; carControl is the request, before card's guards), or
+  selfdrived not being up yet. A stale carControl, the swap gap itself, does not count."""
+  cc = sm['carControl']
+  actuating = sm.alive['carControl'] and (cc.enabled or cc.latActive or cc.longActive)
+  return sm['selfdriveState'].enabled or actuating or not sm.alive['selfdriveState']
 
 def joystick(started: bool, params: Params, CP: car.CarParams) -> bool:
   rc2 = rc2_drive(started, params, CP)
@@ -217,8 +280,10 @@ procs = [
   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
   PythonProcess("calibrationd", "openpilot.selfdrive.locationd.calibrationd", only_onroad),
   PythonProcess("torqued", "openpilot.selfdrive.locationd.torqued", only_onroad),
-  PythonProcess("controlsd", "openpilot.selfdrive.controls.controlsd", and_(not_joystick, iscar)),
-  PythonProcess("joystickd", "openpilot.tools.joystick.joystickd", or_(joystick, notcar)),
+  # an RC 2 switch mid-drive starts these under a running drive, where forking the manager has hung it (rc2_drive)
+  PythonProcess("controlsd", "openpilot.selfdrive.controls.controlsd", and_(not_joystick, iscar),
+                spawn=lambda: rc2_drive.switched_onroad),
+  PythonProcess("joystickd", "openpilot.tools.joystick.joystickd", or_(joystick, notcar), spawn=True),
   PythonProcess("selfdrived", "openpilot.selfdrive.selfdrived.selfdrived", only_onroad),
   PythonProcess("card", "openpilot.selfdrive.car.card", only_onroad),
   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
@@ -250,7 +315,7 @@ procs = [
   PythonProcess("carrot_webrtcd", "openpilot.system.webrtc.carrot_webrtcd", and_(or_(iscar, enable_parked_vision), enable_webrtc)),
   PythonProcess("webjoystick", "openpilot.tools.bodyteleop.web", notcar, enabled=BODYTELEOP_AVAILABLE),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(gamepad_joystick, iscar)),
-  PythonProcess("rc2_joystick", "openpilot.tools.joystick.rc2_receiver", rc2_receiver),
+  PythonProcess("rc2_joystick", "openpilot.tools.joystick.rc2_receiver", rc2_receiver, spawn=True),  # starts whenever the switch is flipped
 
   # Recovery happens after manager's IPC threads are running. Do not fork that
   # live interpreter: a blocked restart also stops managerState publication.

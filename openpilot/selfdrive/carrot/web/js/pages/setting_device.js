@@ -401,7 +401,7 @@ async function refreshDeviceSshPanel() {
 }
 
 async function getDeviceGroupValues(groupId) {
-  if (groupId === "RemoteSupport" || groupId === "Jetson" || groupId === "WayonKey") return {};
+  if (groupId === "RemoteSupport" || groupId === "RemoteAccess" || groupId === "Jetson" || groupId === "WayonKey") return {};
   if (groupId === "Network") {
     await loadDeviceNetwork(true);
     return deviceParamValues;
@@ -512,6 +512,7 @@ function renderDeviceGroupItems(groupId, values) {
 
   if (groupId === "Network") return renderNetworkPanel(deviceNetworkInfo || {});
   if (groupId === "RemoteSupport") return renderRemoteSupportPanel();
+  if (groupId === "RemoteAccess") return renderRemoteAccessPanel();
   if (groupId === "WayonKey") return renderWayonKeyPanel();
   if (groupId === "Jetson") return renderJetsonPanel();
   if (groupId === "Toggles") return renderDeviceToggleItems(data);

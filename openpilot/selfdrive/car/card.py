@@ -24,6 +24,7 @@ from opendbc.car.interfaces import CarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.alternative_experience import get_alternative_experience
 from openpilot.selfdrive.car.card_diagnostics import should_log_card_diagnostics
+from openpilot.selfdrive.car.controls_swap_bridge import ControlsSwapBridge, inactive_control
 from openpilot.selfdrive.car.cruise import VCruiseCarrot
 from openpilot.selfdrive.car.car_specific import MockCarState
 from openpilot.selfdrive.car.openpilot_toggle import CruiseMainOpenpilotToggle
@@ -95,6 +96,7 @@ class Car:
     self.CC_prev = car.CarControl.new_message()
     self.CS_prev = car.CarState.new_message()
     self.initialized_prev = False
+    self.controls_swap_bridge = ControlsSwapBridge()
     self.lateral_startup = LateralStartupGate()
     self.cruise_main_toggle = CruiseMainOpenpilotToggle(ButtonType.mainCruise)
 
@@ -416,7 +418,16 @@ class Car:
       # signal pandad to switch to car safety mode
       self.params.put_bool_nonblocking("ControlsReady", True)
 
-    if self.sm.all_alive(['carControl']):
+    # An RC 2 switch mid-drive: manager flags the controlsd/joystickd swap before stopping the old process and until
+    # the new one answers (process_config._SwitchWhenDisengaged). Nothing actuates meanwhile, and card keeps sending
+    # inactive frames through the gap, or GM faults cruise and LKAS until the car is restarted.
+    controls_swapping = self.params.get_bool("Rc2ControlsSwap")
+    cc_alive = self.sm.all_alive(['carControl'])
+    swap_bridge = self.controls_swap_bridge.update(time.monotonic(), cc_alive, controls_swapping, self.CC_prev)
+    if swap_bridge:
+      CC = inactive_control(self.CC_prev, CS.steeringAngleDeg)
+
+    if cc_alive or swap_bridge:
       # Guard the final application boundary, including a queued pre-reboot CC.
       if self.params.get_bool("ImpactDashcamReboot"):
         CC = CC.as_builder()
@@ -434,6 +445,11 @@ class Car:
         CC.actuators.steeringAngleDeg = CS.steeringAngleDeg
         CC.cruiseControl.resume = False
         CC = CC.as_reader()
+      # While an RC 2 controls swap is prepared or under way, send exactly what the gap bridge sends, enabled off too
+      # (GM sets its ACC active bit from CC.enabled), so the process manager stops is not driving the car, also if it
+      # was re-engaged between manager's last check and the stop. manager cancels the swap on that engagement.
+      if controls_swapping:
+        CC = inactive_control(CC, CS.steeringAngleDeg)
       # Independently confirm startup once at the final application boundary.
       # Later input failures do not rearm this process-lifetime latch.
       lateral_ready = self.lateral_startup.update(self.sm, CS, 'carControl')

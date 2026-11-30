@@ -87,6 +87,18 @@ CLUSTER_SCREEN_MODE_TRIP_REPORT = 5
 CLUSTER_SCREEN_MODE_NAVI = 6
 CLUSTER_SCREEN_MODE_NAV_MODEL = 7
 CLUSTER_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
+# ClusterHudDisplayMode (same name and range as huni6 cluster_egpu): which external HUD layout to show. 0 off (the
+# panel stays dark, as with ignition off), 1 the current layout (default), 2 the 9.2-inch speed / road scene /
+# navigation-or-vehicle card layout (cluster_layout2.py); 3-6 are kept for later layouts and show layout 1 until
+# they exist.
+CLUSTER_DISPLAY_MODE_PARAM = "ClusterHudDisplayMode"
+CLUSTER_DISPLAY_MODE_OFF = 0
+CLUSTER_DISPLAY_MODE_CURRENT = 1
+CLUSTER_DISPLAY_MODE_LAYOUT2 = 2
+CLUSTER_DISPLAY_MODE_MAX = 6
+CLUSTER_DISPLAY_MODE_DEFAULT = CLUSTER_DISPLAY_MODE_CURRENT
+# Display modes that have their own layout so far; the others fall back to CLUSTER_DISPLAY_MODE_CURRENT.
+CLUSTER_DISPLAY_LAYOUTS = frozenset({CLUSTER_DISPLAY_MODE_CURRENT, CLUSTER_DISPLAY_MODE_LAYOUT2})
 CLUSTER_RADAR_INFO_NONE = 0
 CLUSTER_RADAR_INFO_VEHICLE_SPEED = 1
 CLUSTER_RADAR_INFO_VEHICLE_SPEED_DISTANCE = 2
@@ -320,6 +332,29 @@ def cluster_wide_camera_zoom_factor(speed_kph: float) -> float:
     return CLUSTER_WIDE_CAMERA_ZOOM_MIN + smooth * (
         CLUSTER_WIDE_CAMERA_ZOOM_MAX - CLUSTER_WIDE_CAMERA_ZOOM_MIN
     )
+
+
+def normalize_cluster_display_mode(value: object) -> int:
+    """ClusterHudDisplayMode as an int 0-6; anything else (missing, unreadable, out of range) is the default, 1."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "ignore")
+    if isinstance(value, bool):
+        return CLUSTER_DISPLAY_MODE_DEFAULT
+    try:
+        mode = int(value.strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        return CLUSTER_DISPLAY_MODE_DEFAULT
+    if CLUSTER_DISPLAY_MODE_OFF <= mode <= CLUSTER_DISPLAY_MODE_MAX:
+        return mode
+    return CLUSTER_DISPLAY_MODE_DEFAULT
+
+
+def cluster_display_layout(mode: object) -> int:
+    """The layout a display mode draws: its own once it exists, layout 1 until then (0, off, draws nothing)."""
+    mode = normalize_cluster_display_mode(mode)
+    if mode == CLUSTER_DISPLAY_MODE_OFF:
+        return CLUSTER_DISPLAY_MODE_OFF
+    return mode if mode in CLUSTER_DISPLAY_LAYOUTS else CLUSTER_DISPLAY_MODE_CURRENT
 
 
 def normalize_cluster_panel_layout(value: object) -> int:

@@ -171,6 +171,7 @@ def test_registration_wakes_usb_wait_without_device_event(tmp_path, monkeypatch,
     return False
   scope = dict(Params=object, time=SimpleNamespace(monotonic=lambda: clock[0]),
                _read_hud_mode=lambda params: 1, _hud_output_allowed=lambda params: allowed or clock[0] == 0,
+               _hud_output_off_reason=lambda params: 'ClusterHudDebug=0 and IsOnroad=0',
                _open_usb_uevent_socket=lambda: SimpleNamespace(close=lambda: closed.append(True)),
                _wait_for_usb_uevent=wait, USB_FALLBACK_SCAN_INTERVAL_S=30, HUD_CHECK_INTERVAL_S=1,
                HUD_PARAM='ClusterHud', HUD_DEBUG_PARAM='ClusterHudDebug', IS_ONROAD_PARAM='IsOnroad')

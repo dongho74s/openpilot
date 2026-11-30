@@ -40,7 +40,9 @@ INTERVAL_S = 0.1                 # CAN batch period = tick; camera objects come 
 TICK_S = 0.1
 IDLE_TICK_S = 0.5
 IDLE_AFTER_S = 2.0
-SERVICE_INTERVALS = {'carState': 0.1, 'modelV2': 0.1, 'radarState': 0.1, 'carControl': 0.2, 'selfdriveState': 0.4}
+# carrotMan (navigation: next turn, speed limit, arrival) feeds the web's pretty mode; it changes about once a second.
+SERVICE_INTERVALS = {'carState': 0.1, 'modelV2': 0.1, 'radarState': 0.1, 'carControl': 0.2, 'selfdriveState': 0.4,
+                     'carrotMan': 0.5}
 CAN_NAME = 'vizCan'
 MAX_FRAMES = 4000
 WANTED: dict[int, frozenset[int]] = {
