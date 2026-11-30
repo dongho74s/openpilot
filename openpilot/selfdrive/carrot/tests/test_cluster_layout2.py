@@ -596,3 +596,16 @@ def test_sprite_frames_cross_fade_between_angles():
   assert blend == sorted(blend, key=lambda fw: -fw[1])
   straight = L2.sprite_blend(frames_, 0.0, L2.EGO_DEPTH)
   assert straight[0][0].yaw_deg == 0
+
+
+def test_layout2_card_takes_the_live_carrot_navi_map_and_nothing_else():
+  from cluster_layout2_draw import Layout2DrawMixin
+  from cluster_models import NaviDashboardState, NaviMediaFrame
+  pick = lambda dash: Layout2DrawMixin._l2_map_frame(types.SimpleNamespace(navi_dashboard=dash))
+  map_frame = NaviMediaFrame(key="render:map_main", sequence=3, present=True, mime="image/rgba", width=2, height=2, data=bytes(16))
+  other = NaviMediaFrame(key="image:tbt_current_full", sequence=3, present=True)
+  live = NaviDashboardState(connected=True, endpoint="test", media=(other, map_frame))
+  assert pick(None) is None
+  assert pick(live) is map_frame
+  assert pick(replace(live, map_stream_stalled=True)) is None, "a stalled stream shows the plain turn card"
+  assert pick(replace(live, media=(other, replace(map_frame, present=False)))) is None

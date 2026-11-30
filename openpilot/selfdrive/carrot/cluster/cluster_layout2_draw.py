@@ -675,9 +675,79 @@ class Layout2DrawMixin:
                          fill=(20, 30, 45, alpha))
     self._l2_rounded(x0, y0, w, h, 30.0, fill=pal.card, line=pal.card_line)
     if L2.guidance_visible(state.route_guidance):
-      self._l2_navi_card(state, pal, x0, y0, w, h)
+      map_frame = self._l2_map_frame(state)
+      if map_frame is not None:
+        self._l2_map_card(state, pal, x0, y0, w, h, map_frame)
+      else:
+        self._l2_navi_card(state, pal, x0, y0, w, h)
     else:
       self._l2_vehicle_card(state, pal, x0, y0, w, h)
+
+  @staticmethod
+  def _l2_map_frame(state: ClusterUiState):
+    """The Carrot Navi map picture (CarrotNavi app, or TMAP Bridge relaying Naver / TMAP) while it is live."""
+    dashboard = state.navi_dashboard
+    if dashboard is None or dashboard.map_stream_stalled:
+      return None
+    for frame in dashboard.media:
+      if frame.key == "render:map_main" and frame.present:
+        return frame
+    return None
+
+  def _l2_map_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h, frame) -> None:
+    """The map filling the card, the next turn on a band of the card colour above it and the trip remainder below
+    (the carrot web pretty mode draws the same card). The map covers the part between the two, cropped low: the
+    navigation app draws our position near the bottom of its picture."""
+    g = state.route_guidance
+    box = min(84.0, h * 0.24)
+    head_bottom = 16.0 + box + 10.0
+    fade = h * 0.14
+    value = max(16.0, min(26.0, h * 0.075))
+    stats_top = y0 + h - value - 34.0 - 12.0
+    map_top = y0 + head_bottom * 0.7
+    rect = rl.Rectangle(x0, map_top, w, stats_top - map_top)
+    sx, sy = self.width / L2_DESIGN_WIDTH, self.height / L2_DESIGN_HEIGHT
+    rl.begin_scissor_mode(int(round(x0 * sx)), int(round(map_top * sy)), int(round(w * sx)), int(round(rect.height * sy)))
+    try:
+      self._draw_navi_media(frame, rect, cover=True, align_x=0.5, align_y=0.85)
+    finally:
+      rl.end_scissor_mode()
+
+    def band(color, alpha):
+      return (color[0], color[1], color[2], int(round(255 * alpha)))
+
+    # the turn: solid behind the text, fading into the map
+    top_end = y0 + head_bottom + fade
+    self._l2_polygon_vertical_gradient([(x0, map_top), (x0 + w, map_top), (x0 + w, y0 + head_bottom), (x0, y0 + head_bottom)],
+                                       band(pal.bg0, 0.94), band(pal.bg0, 0.86))
+    self._l2_polygon_vertical_gradient([(x0, y0 + head_bottom), (x0 + w, y0 + head_bottom), (x0 + w, top_end), (x0, top_end)],
+                                       band(pal.bg0, 0.86), band(pal.bg0, 0.0))
+    cx0, cy0 = x0 + 18.0, y0 + 16.0
+    self._l2_rounded(cx0, cy0, box, box, box * 0.24, fill=pal.fg)
+    self._l2_turn_arrow(L2.turn_icon(g.turn_info), cx0 + box / 2, cy0 + box / 2, 0.62 * box / 98.0, pal.bg0)
+    distance, unit = L2.format_turn_distance(g.turn_distance_m, self.is_metric)
+    tx = cx0 + box + 18.0
+    vw = self._l2_text(distance, tx, cy0 + box * 0.3, box * 0.56, pal.fg, "semibold", spacing=-1.0)
+    self._l2_text(unit, tx + vw + 4.0, cy0 + box * 0.3 + box * 0.56 * 0.18, box * 0.56 * 0.45, pal.fg2, "medium")
+    road = " · ".join(part for part in (g.main_text, L2.turn_label(g.turn_info)) if part)
+    road_size = max(13.0, box * 0.22)
+    self._l2_text(self._l2_ellipsize(road, road_size, "medium", x0 + w - 18.0 - tx), tx, cy0 + box * 0.84, road_size, pal.fg2, "medium")
+
+    # the remainder: fading in from the map, solid behind the numbers
+    bottom_start = stats_top - fade
+    self._l2_polygon_vertical_gradient([(x0, bottom_start), (x0 + w, bottom_start), (x0 + w, stats_top), (x0, stats_top)],
+                                       band(pal.bg0, 0.0), band(pal.bg0, 0.86))
+    self._l2_polygon_vertical_gradient([(x0, stats_top), (x0 + w, stats_top), (x0 + w, y0 + h - 30.0), (x0, y0 + h - 30.0)],
+                                       band(pal.bg0, 0.86), band(pal.bg0, 0.94))
+    remaining = L2.remaining_minutes_text(g.goal_time_s)
+    minutes = remaining[:-1] if remaining.endswith("분") and "시간" not in remaining else remaining
+    cells = [("도착", L2.arrival_text(g.goal_time_s) if g.goal_time_s > 0 else "--", ""),
+             ("남은 거리", L2.format_goal_distance(g.goal_distance_m, self.is_metric).split(" ")[0] if g.goal_distance_m > 0 else "--",
+              "km" if self.is_metric else "mi"),
+             ("남은 시간", minutes if g.goal_time_s > 0 else "--", "분" if remaining.endswith("분") and "시간" not in remaining else "")]
+    self._l2_stat_row(cells, x0 + 18.0, y0 + h - value - 34.0, w - 36.0, pal, value)
+    # the card's own edge over the map
+    self._l2_rounded(x0, y0, w, h, 30.0, line=pal.card_line)
 
   def _l2_bar(self, x, y, w, h, fraction, track, fill) -> None:
     self._l2_rounded(x, y, w, h, h * 0.5, fill=track)
@@ -718,9 +788,14 @@ class Layout2DrawMixin:
               "km" if self.is_metric else "mi"),
              ("남은 시간", minutes if g.goal_time_s > 0 else "--", "분" if remaining.endswith("분") and "시간" not in remaining else "")]
     self._l2_stat_row(cells, cx0, y0 + 182.0, inner, pal, 32.0)
-    # footer: the limit here and where the guidance comes from
+    # footer: the car's own readings (ClusterHudVehicleSlot1..4) when it reports any; otherwise the limit here and
+    # where the guidance comes from (the limit is also on the left)
     foot_top = y0 + h - 26.0 - 34.0 - 18.0
     self._l2_rect(cx0, foot_top, inner, 1.0, pal.card_line)
+    title, rows = L2.vehicle_card_cells(state.vehicle_info, state.trip_report, self.vehicle_slots, self.is_metric)
+    if title == "차량" and rows:
+      self._l2_stat_row(rows, cx0, foot_top + 16.0, inner, pal, 22.0, max(3, min(4, len(rows))))
+      return
     fy = foot_top + 18.0 + 17.0
     limit = state.speed_limit_kph
     if limit is not None and limit > 0:
