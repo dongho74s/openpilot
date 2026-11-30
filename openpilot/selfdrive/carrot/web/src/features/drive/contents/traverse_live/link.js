@@ -4,6 +4,9 @@
 //   /ws/raw_multiplex + /ws/viz_can   older comma builds without /ws/viz
 // Payloads are decoded with the carrot web's own raw capnp decoder (globalThis.CarrotRawCapnp).
 export const RAW_SERVICES = ['carState', 'selfdriveState', 'carControl', 'modelV2', 'radarState', 'carrotMan'];
+// Asked for only by views that draw the route (options.navi, the pretty mode): carrotNavi carries the whole route
+// polyline, so /ws/viz sends it once a second and only on ?navi=1.
+export const NAVI_SERVICES = ['carrotNavi'];
 const HUD = new Set(['carState', 'selfdriveState', 'carrotMan']);
 const td = new TextDecoder();
 
@@ -30,6 +33,7 @@ export class TraverseLiveLink {
     this.h = handlers; this.base = options.base || sameOriginSocketBase(); this.sockets = []; this.running = false;
     this.stat = { viz: 'idle' }; this.bytes = 0; this.legacy = false;
     this.decoder = options.decoder || (() => globalThis.CarrotRawCapnp);
+    this.navi = !!options.navi;
     this.WebSocketCtor = options.WebSocket || globalThis.WebSocket;
     this.timers = new Set();
   }
@@ -43,9 +47,14 @@ export class TraverseLiveLink {
     for (const s of this.sockets) { s.onclose = null; s.onmessage = null; try { s.close(); } catch (_) { /* ignore */ } }
     this.sockets = [];
   }
+  path(kind) {
+    if (kind === 'viz') return this.navi ? '/ws/viz?navi=1' : '/ws/viz';
+    if (kind === 'raw') return `/ws/raw_multiplex?services=${(this.navi ? [...RAW_SERVICES, ...NAVI_SERVICES] : RAW_SERVICES).join(',')}`;
+    return '/ws/viz_can';
+  }
   open(kind) {
     if (!this.running) return;
-    const path = kind === 'viz' ? '/ws/viz' : kind === 'raw' ? `/ws/raw_multiplex?services=${RAW_SERVICES.join(',')}` : '/ws/viz_can';
+    const path = this.path(kind);
     let opened = false;
     const ws = new this.WebSocketCtor(`${this.base}${path}`);
     ws.binaryType = 'arraybuffer';
@@ -78,7 +87,11 @@ export class TraverseLiveLink {
     const C = this.decoder();
     if (!C) return;
     let d = null;
-    try { d = HUD.has(svc) ? C.decodeHudEvent(svc, payload) : C.decodeOverlayEvent(svc, payload); } catch (e) { return; }
+    try {
+      // carrotNavi's schema lives in the replay set (items' meta.present comes back as .present)
+      if (svc === 'carrotNavi') d = C.decodeReplayEvent?.(payload, 'carrotNavi')?.decoded ?? null;
+      else d = HUD.has(svc) ? C.decodeHudEvent(svc, payload) : C.decodeOverlayEvent(svc, payload);
+    } catch (e) { return; }
     this.h.raw?.(svc, d, t);
   }
   onCan(u8, t) {

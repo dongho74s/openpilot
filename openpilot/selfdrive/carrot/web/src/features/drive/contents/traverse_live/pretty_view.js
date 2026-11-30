@@ -77,6 +77,7 @@ function writeJson(target, key, value) {
 
 // ---------- live state -> smoother input ----------
 const LANE_PROB_MIN = 0.4;
+const NAVI_FRESH_S = 4.0;   // carrotNavi comes once a second, carrotMan twice; older than this is gone
 function modelLine(xy) {
   if (!xy || !xy[0] || !xy[1]) return [];
   const out = [];
@@ -152,11 +153,16 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
     if (lead) input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true });
     if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
   }
+  // Carrot Navi first (navigation apps without Navdy, TMAP Bridge relaying Android Auto); carrotMan when it has
+  // nothing (Navdy, or an app posting to carrot_man's 7713 with network input selected)
+  const cn = st.cn && t - st.rx.carrotNavi < NAVI_FRESH_S ? st.cn : null;
+  input.guidance = M.guidanceFromCarrotNavi(cn);
+  const naviLimit = M.roadLimitFromCarrotNavi(cn);
   const cm = st.cm;
-  if (cm && t - st.rx.carrotMan < 4.0) {
+  if (cm && t - st.rx.carrotMan < NAVI_FRESH_S) {
     const active = !!cm.externalNavigationActive || Number(cm.activeCarrot) >= 2;
     const dist = Math.trunc(Number(cm.xDistToTurn) || 0);
-    if (active && dist > 0) {
+    if (!input.guidance && active && dist > 0) {
       input.guidance = { turnDistance: dist, turnInfo: Math.trunc(Number(cm.xTurnInfo) || -1), mainText: String(cm.szTBTMainText || '').trim(),
         goalDistance: Math.max(0, Math.trunc(Number(cm.nGoPosDist) || 0)), goalTime: Math.max(0, Math.trunc(Number(cm.nGoPosTime) || 0)),
         source: String(cm.externalNavigationSource || '').trim().toLowerCase() };
@@ -164,6 +170,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
     const limit = Number(cm.nRoadLimitSpeed);
     input.limitKph = limit > 0 && limit < 200 ? Math.round(limit) : null;
   }
+  if (naviLimit !== null) input.limitKph = naviLimit;
   input.nowMs = nowMs;
   return input;
 }
@@ -1383,10 +1390,11 @@ export function createPrettyView(options = {}) {
       else if (svc === 'modelV2') st.onModel(d, t);
       else if (svc === 'radarState') st.onRadar(d);
       else if (svc === 'carrotMan') st.onCarrotMan(d, t);
+      else if (svc === 'carrotNavi') st.onCarrotNavi(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },
-  }, { base: options.socketBase, decoder: options.decoder });
+  }, { base: options.socketBase, decoder: options.decoder, navi: true });
 
   if (options.sprites) renderer.sprites = options.sprites;
   else loadPrettyAssets(target, options.assetsBase).then((sprites) => { renderer.sprites = sprites; renderer.p.measures.clear(); })
@@ -1531,6 +1539,7 @@ export function createPrettyView(options = {}) {
     return Object.freeze({
       mode: 'pretty', running, destroyed, socket: { ...link.stat }, legacy: link.legacy, bytes: link.bytes,
       receiving: t - st.rx.model < 1.5, canReceiving: t - st.rx.can < 1.5, carrotMan: t - st.rx.carrotMan < 4,
+      carrotNavi: t - st.rx.carrotNavi < NAVI_FRESH_S,
       fps: Math.round(fps), size: { ...size }, layout: renderer.layout.kind, dark: isDark(), sprites: !!renderer.sprites,
       cars: lastView ? lastView.cars.length : 0, lanes: lastView ? lastView.lanes.length : 0,
     });

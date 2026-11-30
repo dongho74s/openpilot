@@ -500,6 +500,40 @@ export const turnLabel = (info) => TURN_LABELS[info] || '직진';
 export const TURN_SYMBOLS = Object.freeze({ 1: 'arrow.turn.up.left', 2: 'arrow.turn.up.right', 3: 'arrow.up.left', 4: 'arrow.up.right',
   5: 'arrow.trianglehead.counterclockwise', 7: 'arrow.uturn.left', 8: 'flag.checkered' });
 export const turnSymbol = (info) => TURN_SYMBOLS[info] || 'arrow.up';
+/** TMAP turn types (what Carrot Navi carries) to the comma's turn codes (carrotMan.xTurnInfo), exactly as
+ * carrot_serv._update_tbt maps them: 1 left, 2 right, 3 left side (exit, fork), 4 right side, 5 roundabout,
+ * 6 toll gate, 7 U-turn, 8 arrival, 0 notice; anything else -1. */
+const TMAP_TURN_GROUPS = [
+  [1, [12, 16]], [2, [13, 19]],
+  [3, [102, 105, 112, 115, 7, 44, 17, 75, 76, 118]], [4, [101, 104, 111, 114, 6, 43, 73, 74, 123, 124, 117]],
+  [5, [131, 132, 140, 141, 133, 134, 135, 136, 137, 138, 139, 142]],
+  [7, [14]], [8, [201]], [0, [51, 52, 53, 54, 55]], [6, [153, 154, 249]],
+];
+export const TMAP_TURN_INFO = Object.freeze(Object.fromEntries(TMAP_TURN_GROUPS.flatMap(([info, types]) => types.map((type) => [type, info]))));
+export const tmapTurnInfo = (type) => TMAP_TURN_INFO[Math.trunc(Number(type))] ?? -1;
+
+/** The next maneuver from a decoded carrotNavi state (the Carrot Navi receiver: navigation apps without Navdy, or
+ * TMAP Bridge relaying Android Auto), in the same shape as the carrotMan one; null without an active route. */
+export function guidanceFromCarrotNavi(cn) {
+  if (!cn?.connected) return null;
+  const g = cn.guidanceCurrent, status = cn.navigationStatus || {};
+  if (!g?.present || !(status.guidanceActive || status.routePresent)) return null;
+  const turnDistance = Math.trunc(Number(g.distanceM) || 0);
+  if (turnDistance <= 0) return null;
+  const route = cn.route?.present ? cn.route : null;
+  return {
+    turnDistance, turnInfo: tmapTurnInfo(g.turnType),
+    mainText: String(g.mainText || '').trim() || String(g.roadName || '').trim(),
+    goalDistance: Math.max(0, Math.trunc(Number(route?.remainingDistanceM) || 0)),
+    goalTime: Math.max(0, Math.trunc(Number(route?.remainingTimeSec) || 0)),
+    source: 'carrotnavi',
+  };
+}
+/** The road speed limit a connected Carrot Navi reports, or null. */
+export function roadLimitFromCarrotNavi(cn) {
+  const speed = cn?.connected ? cn.speed : null, kph = Number(speed?.roadLimitKph);
+  return speed?.roadLimitValid && kph > 0 && kph < 200 ? Math.round(kph) : null;
+}
 export const roundHalfUp = (v) => Math.floor(v + 0.5);
 export const displaySpeed = (kph) => roundHalfUp(Math.max(0, Number(kph) || 0));
 

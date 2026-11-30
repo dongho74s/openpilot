@@ -5,7 +5,8 @@ import test from "node:test";
 import * as M from "../src/features/drive/contents/traverse_live/pretty_model.js";
 import { prettyInput } from "../src/features/drive/contents/traverse_live/pretty_view.js";
 import { LiveState } from "../src/features/drive/contents/traverse_live/state.js";
-import { RAW_SERVICES } from "../src/features/drive/contents/traverse_live/link.js";
+import { NAVI_SERVICES, RAW_SERVICES, TraverseLiveLink } from "../src/features/drive/contents/traverse_live/link.js";
+import "../js/realtime/raw_capnp.js";
 import {
   TRAVERSE_PRETTY_BUNDLE_ID,
   TRAVERSE_PRETTY_START_BUTTON_ID,
@@ -122,6 +123,66 @@ test("live state becomes the HUD's input: lead from radarState, cars from the GM
   assert.equal(prettyInput(st, t + 5, [], 0).guidance, null);
 });
 
+test("Carrot Navi turn types map to the comma's turn codes exactly as carrot_serv does", () => {
+  const source = readFileSync(new URL("../../carrot_serv.py", import.meta.url), "utf8");
+  const body = source.slice(source.indexOf("def _update_tbt"), source.indexOf("if self.nTBTTurnType in turn_type_mapping"));
+  const python = Object.fromEntries([...body.matchAll(/(\d+):\s*\("[^"]*",\s*"[^"]*",\s*(\d+)\)/g)].map((m) => [m[1], Number(m[2])]));
+  assert.ok(Object.keys(python).length >= 40);
+  assert.deepEqual({ ...M.TMAP_TURN_INFO }, python);
+  assert.deepEqual([M.tmapTurnInfo(12), M.tmapTurnInfo(13), M.tmapTurnInfo(14), M.tmapTurnInfo(201), M.tmapTurnInfo(999)], [1, 2, 7, 8, -1]);
+});
+
+test("route from Carrot Navi first (apps without Navdy, TMAP Bridge), carrotMan only when it has nothing", () => {
+  const st = new LiveState();
+  const t = 100;
+  const navi = (over = {}) => ({
+    connected: true, navigationStatus: { guidanceActive: true, routePresent: true },
+    guidanceCurrent: { present: true, distanceM: 640, turnType: 13, mainText: "", roadName: "강남대로" },
+    route: { present: true, remainingDistanceM: 8800, remainingTimeSec: 720 },
+    speed: { roadLimitValid: true, roadLimitKph: 60 }, ...over,
+  });
+  st.onCarrotMan({ activeCarrot: 3, xDistToTurn: 420, xTurnInfo: 1, szTBTMainText: "판교IC", nGoPosDist: 12300, nGoPosTime: 900, nRoadLimitSpeed: 80 }, t);
+  st.onCarrotNavi(navi(), t);
+  let input = prettyInput(st, t + 0.05, [], 0);
+  assert.deepEqual(input.guidance, { turnDistance: 640, turnInfo: 2, mainText: "강남대로", goalDistance: 8800, goalTime: 720, source: "carrotnavi" });
+  assert.equal(input.limitKph, 60);
+  // Carrot Navi without a route, without the current maneuver, or disconnected: carrotMan's route and limit
+  for (const over of [{ navigationStatus: { guidanceActive: false, routePresent: false } },
+    { guidanceCurrent: { present: false, distanceM: 640, turnType: 13 } }, { connected: false }]) {
+    st.onCarrotNavi(navi(over), t);
+    input = prettyInput(st, t + 0.05, [], 0);
+    assert.equal(input.guidance.mainText, "판교IC", JSON.stringify(over));
+  }
+  st.onCarrotNavi(navi({ connected: false }), t);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).limitKph, 80);
+  // a stale Carrot Navi is gone; the main text wins over the road name when there is one
+  st.onCarrotNavi(navi({ guidanceCurrent: { present: true, distanceM: 90, turnType: 12, mainText: "역삼역", roadName: "테헤란로" } }), t - 5);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).guidance.mainText, "판교IC");
+  st.onCarrotNavi(navi({ guidanceCurrent: { present: true, distanceM: 90, turnType: 12, mainText: "역삼역", roadName: "테헤란로" } }), t);
+  assert.deepEqual([prettyInput(st, t + 0.05, [], 0).guidance.mainText, prettyInput(st, t + 0.05, [], 0).guidance.turnInfo], ["역삼역", 1]);
+  // Carrot Navi alone (no carrotMan at all) is enough
+  const alone = new LiveState();
+  alone.onCarrotNavi(navi(), t);
+  assert.equal(prettyInput(alone, t + 0.05, [], 0).guidance.turnDistance, 640);
+});
+
+test("the live link decodes a real carrotNavi event and hands it to the pretty mode", () => {
+  const fixture = readFileSync(new URL("./raw_capnp_carrot_navi.test.mjs", import.meta.url), "utf8").match(/"([A-Za-z0-9+/=]{200,})"/)[1];
+  const payload = Uint8Array.from(Buffer.from(fixture, "base64"));
+  const name = new TextEncoder().encode("carrotNavi");
+  const frame = new Uint8Array(1 + name.length + payload.length);
+  frame[0] = name.length; frame.set(name, 1); frame.set(payload, 1 + name.length);
+  const got = [];
+  const link = new TraverseLiveLink({ raw: (svc, d, t) => got.push([svc, d, t]) }, { decoder: () => globalThis.CarrotRawCapnp });
+  link.onRaw(frame, 7);
+  assert.equal(got.length, 1);
+  assert.equal(got[0][0], "carrotNavi");
+  const st = new LiveState();
+  st.onCarrotNavi(got[0][1], 7);
+  const g = prettyInput(st, 7.1, [], 0).guidance;
+  assert.deepEqual([g.turnDistance, g.turnInfo, g.mainText, g.source], [197, 2, "turn-right", "carrotnavi"]);
+});
+
 test("trip report: distance, auto share and hard brakes counted once", () => {
   const trip = new M.TripTracker();
   for (let i = 0; i <= 100; i++) trip.update(i * 0.1, 20, i === 50 || i === 51 ? -3.5 : 0, i <= 50);
@@ -155,7 +216,11 @@ test("the vehicle atlas covers every elevation and yaw the HUD draws", () => {
 });
 
 test("pretty mode starts from the vision start screen like the 3D view, with its own bundle and button", () => {
-  assert.ok(RAW_SERVICES.includes("carrotMan"));
+  assert.ok(RAW_SERVICES.includes("carrotMan") && NAVI_SERVICES.includes("carrotNavi") && !RAW_SERVICES.includes("carrotNavi"));
+  // only a view that draws the route asks for carrotNavi (it carries the whole polyline); the 3D view does not
+  const pretty = new TraverseLiveLink({}, { navi: true }), plain = new TraverseLiveLink({});
+  assert.deepEqual([pretty.path("viz"), plain.path("viz")], ["/ws/viz?navi=1", "/ws/viz"]);
+  assert.ok(pretty.path("raw").endsWith(",carrotMan,carrotNavi") && plain.path("raw").endsWith(",carrotMan"));
   assert.equal(resolveTraversePrettyBundleUrl({}), "/js/generated/traverse-pretty.js");
   assert.equal(resolveTraversePrettyBundleUrl({ CarrotAssetUrl: { resolve: (id) => `/x/${id}` } }), `/x/${TRAVERSE_PRETTY_BUNDLE_ID}`);
   const calls = [];
