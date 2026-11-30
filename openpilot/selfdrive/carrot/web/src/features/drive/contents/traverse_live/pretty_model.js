@@ -496,6 +496,10 @@ const TURN_LEFT = [1, 3], TURN_RIGHT = [2, 4], TURN_UTURN = 7;
 export const TURN_LABELS = { 1: '좌회전', 2: '우회전', 3: '왼쪽 방향', 4: '오른쪽 방향', 5: '회전교차로', 7: '유턴', 8: '도착' };
 export const turnIcon = (info) => (TURN_LEFT.includes(info) ? 'left' : TURN_RIGHT.includes(info) ? 'right' : info === TURN_UTURN ? 'uturn' : 'straight');
 export const turnLabel = (info) => TURN_LABELS[info] || '직진';
+/** The SF Symbol for a turn (the icon atlas is drawn from SF Symbols). */
+export const TURN_SYMBOLS = Object.freeze({ 1: 'arrow.turn.up.left', 2: 'arrow.turn.up.right', 3: 'arrow.up.left', 4: 'arrow.up.right',
+  5: 'arrow.trianglehead.counterclockwise', 7: 'arrow.uturn.left', 8: 'flag.checkered' });
+export const turnSymbol = (info) => TURN_SYMBOLS[info] || 'arrow.up';
 export const roundHalfUp = (v) => Math.floor(v + 0.5);
 export const displaySpeed = (kph) => roundHalfUp(Math.max(0, Number(kph) || 0));
 
@@ -597,17 +601,19 @@ export function prettyLayout(w, h, { map = false } = {}) {
     };
   }
   if (aspect >= LAYOUT_BANDS.row) {
-    // landscape (3:2 .. 2.9:1: head units such as 1920 x 1280, 16:9 screens, phones on their side): this car | road | the way
-    // A taller screen gets a taller drawing (480 on a phone on its side, up to 640 at 3:2), so type and the
-    // car stay the size they are on a phone instead of growing with the screen, and the room goes to space.
+    // landscape (3:2 .. 2.9:1: head units such as 1920 x 1280, 16:9 screens, phones on their side): two panels, as
+    // on a car's own screen. Left, driving: an instrument strip (state, speed and limit, set speed, gap, gears) over
+    // a wide road. Right, the way: the clock, the map with the next turn laid over it, the remainder, the music.
+    // A taller screen gets a taller drawing (480 on a phone on its side, up to 640 at 3:2), so type and cars stay
+    // the size they are on a phone and the room goes to space.
     const H = Math.round(clamp(480 + (2.2 - aspect) * 230, 480, 640)), W = H * aspect;
-    const m = clamp(0.04 * W, 28, 44), top = Math.round((H - 480) * 0.12), gap = 24;
-    const aw = clamp(0.23 * W, 180, 300), cw = clamp(0.28 * W, 220, 340);
-    const a = { x: m, y: top, w: aw, h: H - 56 - top }, c = { x: W - m - cw, y: top, w: cw, h: H - 14 - 2 * top };
-    // a narrow, full-height road: a higher camera lifts the horizon so the road fills the column, not just its foot
-    const sx = a.x + aw + gap, scene = sceneViewport(sx, 0, c.x - gap - sx, H, 13);
-    return { kind: 'row', W, H, scale: h / H, ui: 0.85, t: 1, a, c, scene, music: { x: m, y: H - 34 - top, w: aw },
-      alert: { cx: scene.cx, top: top + 74 } };   // level with the big speed and the next turn
+    const m = clamp(0.035 * W, 24, 40), gap = clamp(0.03 * W, 20, 36), lw = Math.round(W * 0.48);
+    const stripH = Math.round(clamp(0.37 * H, 180, 236));
+    const a = { x: m, y: 0, w: lw - m - 12, h: stripH }, c = { x: lw + gap, y: 0, w: W - lw - gap - m, h: H - 8 };
+    // the road's own sky starts under the speed, so its horizon sits just below the strip
+    const scene = sceneViewport(0, stripH - 60, lw, H - stripH + 60, 13);
+    return { kind: 'row', W, H, scale: h / H, ui: 0.85, t: 1, a, c, scene, music: { x: c.x, y: H - 30, w: c.w },
+      alert: { cx: lw / 2, top: stripH + 2 } };
   }
   if (aspect >= LAYOUT_BANDS.tablet) {
     // squarish: this car and the way side by side on top, the road below, music along the bottom

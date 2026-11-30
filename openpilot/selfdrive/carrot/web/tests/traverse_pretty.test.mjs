@@ -28,7 +28,7 @@ test("the HUD's own scene is the viewport fit for its 880 x 480 panel", () => {
   assert.ok(near(M.sceneViewport(0, 0, 600, 252).focal, 520 * 252 / 480));
 });
 
-test("one reading order on every shape: this car on the left (or top left), the road, the way on the right", () => {
+test("one reading order on every shape: this car and the road on the left (or top left), the way on the right", () => {
   const kind = (w, h) => M.prettyLayout(w, h).kind;
   assert.equal(kind(1920, 480), "wide");                 // the external HUD keeps its own design
   for (const [w, h] of [[2340, 1080], [1920, 1280], [1280, 720]]) assert.equal(kind(w, h), "row", `${w}x${h}`);
@@ -45,7 +45,7 @@ test("one reading order on every shape: this car on the left (or top left), the 
       const L = M.prettyLayout(w, h, { map });
       assert.ok(inside(L, L.a) && inside(L, L.c) && inside(L, L.music), `${w}x${h} ${L.kind} zones inside`);
       assert.ok(L.a.x + L.a.w <= L.c.x, `${w}x${h}: this car left of the way`);
-      if (L.kind === "row") assert.ok(L.a.x + L.a.w <= L.scene.x && L.scene.x + L.scene.w <= L.c.x, `${w}x${h}: road between`);
+      if (L.kind === "row") assert.ok(L.scene.x + L.scene.w <= L.c.x && L.scene.y >= L.a.y + L.a.h - 70 && L.scene.horizon >= L.a.y + L.a.h - 20, `${w}x${h}: road under the strip, left of the way`);
       else assert.ok(L.scene.y >= L.a.y + L.a.h - 10, `${w}x${h}: road below`);
       if (L.kind === "portrait") assert.equal(Boolean(L.mapRect), map);
       const area = (L.scene.w * L.scene.h) / (L.W * L.H);

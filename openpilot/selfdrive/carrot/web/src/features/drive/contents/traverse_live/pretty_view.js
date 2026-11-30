@@ -318,9 +318,19 @@ export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
   const response = await target.fetch(`${base}sprites.json`);
   if (!response.ok) throw new Error(`sprites ${response.status}`);
   const meta = await response.json();
+  const icons = (async () => {   // SF Symbols, white; optional (shapes are drawn without them)
+    try {
+      const r = await target.fetch(`${base}icons.json`);
+      if (!r.ok) return null;
+      const info = await r.json();
+      return { cell: info.cell, map: info.icons || {}, image: await loadImage(doc, base + info.image) };
+    } catch (_) { return null; }
+  })();
   const [body, lamp] = await Promise.all([loadImage(doc, base + meta.body), loadImage(doc, base + meta.lamp)]);
   await font;
-  return new Sprites(doc, meta, body, lamp);
+  const sprites = new Sprites(doc, meta, body, lamp);
+  sprites.icons = await icons;
+  return sprites;
 }
 
 export class PrettyRenderer {
@@ -353,6 +363,7 @@ export class PrettyRenderer {
       this.layout = M.prettyLayout(this.cssW, this.cssH, { map: this.layoutMap });
     }
     const ctx = this.ctx, L = this.layout;
+    this.dark = pal === M.DARK;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = M.css(pal.bg0);
@@ -722,7 +733,7 @@ export class PrettyRenderer {
     // maneuver tile, distance and road (the navigation card's head), box px square tile at (x, y)
     const p = this.p, g = data.guidance;
     p.rounded(x, y, box, box, box * 0.24, pal.fg);
-    this.turnArrow(M.turnIcon(g.turnInfo), x + box / 2, y + box / 2, box * 0.0063, pal.bg0);
+    this.turnGlyph(g.turnInfo, x + box / 2, y + box / 2, box, pal.bg0);
     const [value, unit] = M.formatTurnDistance(g.turnDistance);
     const tx = x + box + box * 0.42;
     const vw = p.text(value, tx, y + box * 0.3, valueSize, pal.fg, 'semibold', 'left', -1);
@@ -819,8 +830,11 @@ export class PrettyRenderer {
   /** The map, cover-cropped so our position marker sits as close to the middle as the picture allows. */
   drawMapImage(src, x, y, w, h) {
     const vw = src.videoWidth || src.naturalWidth || src.width || 16, vh = src.videoHeight || src.naturalHeight || src.height || 9;
-    const c = M.mapCrop(vw, vh, w, h, this.mapAnchor(src, vw, vh));
-    try { this.ctx.drawImage(src, c.sx, c.sy, c.sw, c.sh, x, y, w, h); } catch (_) { /* frame not ready */ }
+    const c = M.mapCrop(vw, vh, w, h, this.mapAnchor(src, vw, vh)), ctx = this.ctx;
+    const dim = this.dark && 'filter' in ctx;   // a day map is the brightest thing on a dark screen: take the edge off
+    if (dim) { ctx.save(); ctx.filter = 'brightness(0.86)'; }
+    try { ctx.drawImage(src, c.sx, c.sy, c.sw, c.sh, x, y, w, h); } catch (_) { /* frame not ready */ }
+    if (dim) ctx.restore();
   }
   /** Where the marker is (looked for about once a second on a small copy), eased so the map glides, not jumps;
    * after 4 s without one the crop drifts back to the middle. */
@@ -849,12 +863,159 @@ export class PrettyRenderer {
   // Accent means openpilot is acting, red means a limit or an alert; the rest is quiet type.
   drawDashboard(view, data, pal) {
     const L = this.layout;
+    if (L.kind === 'row') {
+      this.instrumentStrip(L.a, view, data, pal, L.t);
+      this.wayPanel(L.c, view, data, pal, L.t);
+      this.chipBottom = 0;
+      this.withUi(() => this.drawAlert(view, pal));
+      return;
+    }
     this.zoneCar(L.a, view, data, pal, L.t);
     this.zoneWay(L.c, view, data, pal, L.t);
     if (L.mapRect && data.map) this.mapPanel(L.mapRect, data.map, pal, L.t);
     if (L.music && data.music) this.musicLine(L.music, data.music, pal, L.t);
     this.chipBottom = 0;
     this.withUi(() => this.drawAlert(view, pal));
+  }
+
+  // ---------- SF Symbols ----------
+  /** Draws an SF Symbol from the icon atlas, size tall/wide, centred, in color. False when there is no such icon. */
+  icon(name, cx, cy, size, color) {
+    const icons = this.sprites?.icons, at = icons?.map?.[name];
+    if (!at) return false;
+    const ctx = this.ctx, k = Math.abs(ctx.getTransform().a) || 1, px = Math.max(8, Math.min(256, Math.ceil(size * k)));
+    const key = `${name}|${px}|${color.join(',')}`;
+    const cache = this.iconCache || (this.iconCache = new Map());
+    let tile = cache.get(key);
+    if (!tile) {
+      tile = this.doc.createElement('canvas'); tile.width = px; tile.height = px;
+      const tc = tile.getContext('2d');
+      tc.imageSmoothingQuality = 'high';
+      tc.drawImage(icons.image, at[0], at[1], icons.cell, icons.cell, 0, 0, px, px);
+      tc.globalCompositeOperation = 'source-in';
+      tc.fillStyle = M.css(color); tc.fillRect(0, 0, px, px);
+      if (cache.size > 200) cache.clear();
+      cache.set(key, tile);
+    }
+    ctx.drawImage(tile, cx - size / 2, cy - size / 2, size, size);
+    return true;
+  }
+  turnGlyph(info, cx, cy, tile, color) {
+    if (!this.icon(M.turnSymbol(info), cx, cy, tile * 0.7, color)) this.turnArrow(M.turnIcon(info), cx, cy, tile * 0.0063, color);
+  }
+
+  // ---------- landscape: a driving panel and a way panel ----------
+  /** The strip over the road, laid out like a car's own driving panel: the state (an icon for what openpilot holds)
+   * on top; the big speed with km/h under it; beside it, stacked tight, the limit, the set speed with the gap, the
+   * gears and the acceleration. The column sits after two digits and steps out only for three. */
+  instrumentStrip(a, view, data, pal, t) {
+    const p = this.p, x = a.x, right = a.x + a.w;
+    this.stateLine(data, pal, x, a.y + 38 * t, t);
+    const size = Math.max(48 * t, Math.min(124 * t, a.h - 100 * t, a.w * 0.34));
+    const top = a.y + 62 * t, ny = top + size * 0.5, speed = String(M.displaySpeed(data.speedKph));
+    p.text(speed, x - size * 0.05, ny, size, pal.fg, 'extralight', 'left', -size * 0.03);
+    const uy = top + size + 14 * t;
+    p.text('km/h', x, uy, 16 * t, pal.fg2, 'medium');
+    // the column beside the number
+    const cx = x + p.measure(speed.length >= 3 ? '188' : '88', size, 'extralight') + 30 * t, cw = Math.max(90 * t, right - cx);
+    const r = 23 * t, span = uy - top + 8 * t;
+    let rows = [];
+    if (data.limitKph) rows.push(['limit', r * 2 + 4 * t]);
+    rows.push(['cruise', 28 * t], ['gears', 20 * t], ['accel', 12 * t]);
+    const sum = () => rows.reduce((total, [, h]) => total + h, 0);
+    if (sum() + 6 * t * (rows.length - 1) > span) rows = rows.filter(([kind]) => kind !== 'accel');
+    const space = Math.max(4 * t, Math.min(16 * t, (span - sum()) / Math.max(1, rows.length - 1)));
+    let y = top + Math.max(0, (span - sum() - space * (rows.length - 1)) / 2);
+    const gear = M.gearLetter(data.gear);
+    for (const [kind, h] of rows) {
+      const mid = y + h / 2;
+      if (kind === 'limit') this.limitSign(cx + r, mid, r, 5.5 * t, String(data.limitKph), 18 * t, pal.red);
+      else if (kind === 'cruise') this.cruiseLine(data, pal, cx, mid, t);
+      else if (kind === 'gears') {
+        let gx = cx;
+        for (const letter of ['P', 'R', 'N', gear && !'PRN'.includes(gear) ? gear : 'D']) {
+          gx += p.text(letter, gx, mid, 15 * t, letter === gear ? pal.fg : pal.fg3, 'semibold') + 12 * t;
+        }
+      } else this.accelBar(view, pal, cx, mid, Math.min(cw, 190 * t));
+      y += h + space;
+    }
+  }
+  /** What openpilot holds: a steering wheel while it steers, the cruise gauge while it only keeps the gap, a grey
+   * dot when it waits; the words beside it. */
+  stateLine(data, pal, x, y, t) {
+    const p = this.p, [state, engaged] = M.statusChip(data.longActive, data.latActive);
+    const name = data.latActive ? 'steeringwheel' : data.longActive ? 'gauge.with.dots.needle.67percent' : null;
+    if (!(name && this.icon(name, x + 9 * t, y, 19 * t, pal.accent))) {
+      if (engaged) p.ellipseGradient(x + 6 * t, y, 13 * t, 13 * t, M.css(pal.accent, 0.4), M.css(pal.accent, 0));
+      p.circle(x + 6 * t, y, 5 * t, engaged ? pal.accent : pal.fg3);
+    }
+    p.text(state, x + 24 * t, y, 15 * t, engaged ? pal.accent : pal.fg2, 'semibold');
+  }
+  /** The way: the clock on top (the right corner belongs to the host's buttons), then the map with the next turn
+   * laid over it and the remainder in one line under it; without a map, the turn and the remainder (or this drive)
+   * in a card of the same size. What is playing closes the panel. */
+  wayPanel(c, view, data, pal, t) {
+    const p = this.p, g = data.guidance, nav = M.guidanceVisible(g);
+    const hy = c.y + 38 * t;
+    let hx = c.x;
+    if (data.clock) hx += p.text(data.clock, hx, hy, 22 * t, pal.fg, 'regular', 'left', 0.3) + 12 * t;
+    if (data.outsideC !== null && data.outsideC !== undefined) {
+      if (this.icon('thermometer.medium', hx + 7 * t, hy, 16 * t, pal.fg2)) hx += 16 * t;
+      p.text(`${data.outsideC.toFixed(1)}°C`, hx, hy + 1 * t, 15 * t, pal.fg2, 'medium');
+    }
+    const music = data.music, musicY = c.y + c.h - 22 * t;
+    const remainder = nav ? this.naviStats(view, data) : null;
+    const trip = data.trip, ratio = M.tripAutoRatio(trip), head = M.tripHeadline(trip);
+    const auto = ['자동 주행', ratio === null ? '--' : String(M.roundHalfUp(ratio)), ratio === null ? '' : '%'];
+    const top = c.y + 68 * t, floor = music ? musicY - 34 * t : c.y + c.h;
+    if (data.map) {
+      const lineY = floor - 26 * t;
+      const card = { x: c.x, y: top, w: c.w, h: lineY - 34 * t - top };
+      this.mapPanel(card, data.map, pal, t);
+      if (nav) this.turnBanner(card.x + 10 * t, card.y + 10 * t, Math.min(card.w - 20 * t, 400 * t), view, g, pal, t);
+      this.summaryRow(remainder || [head[0], head[1], auto], c.x, lineY, c.w, pal, t);
+    } else {
+      const card = { x: c.x, y: top, w: c.w, h: floor - top };
+      p.rounded(card.x, card.y, card.w, card.h, 18 * t, pal.card, pal.cardLine);
+      const ix = card.x + 20 * t, iw = card.w - 40 * t;
+      let y = card.y + 20 * t;
+      const bottom = card.y + card.h - 14 * t;
+      if (nav) {
+        // the next turn, what is left of the route, then this drive below (the room a map would have taken)
+        y = this.turnBlock(ix, y, iw, view, g, pal, t, 58 * t, 40 * t);
+        const half = Math.min(bottom, y + 3 * 52 * t + 8 * t);
+        this.listRows(remainder, ix, y + 4 * t, iw, half, pal, t);
+        if (bottom - half > 120 * t) {
+          p.text('이번 주행', ix, half + 26 * t, 14 * t, pal.fg3, 'semibold');
+          this.listRows([...head, auto], ix, half + 42 * t, iw, bottom, pal, t);
+        }
+      } else {
+        p.text('이번 주행', ix, y + 10 * t, 14 * t, pal.fg3, 'semibold');
+        this.listRows([...head, auto], ix, y + 28 * t, iw, bottom, pal, t);
+      }
+    }
+    if (music) this.musicLine({ x: c.x, y: musicY, w: Math.min(c.w, 360 * t) }, music, pal, t);
+  }
+  /** The next turn: a tile with the arrow, the distance, the road; a thin progress line under it. Returns the y below. */
+  turnBlock(x, y, w, view, g, pal, t, tile, valueSize) {
+    const p = this.p;
+    p.rounded(x, y, tile, tile, tile * 0.24, pal.fg);
+    this.turnGlyph(g.turnInfo, x + tile / 2, y + tile / 2, tile, pal.bg0);
+    const [value, unit] = M.formatTurnDistance(g.turnDistance);
+    const tx = x + tile + 14 * t;
+    const vw = p.text(value, tx, y + tile * 0.32, valueSize, pal.fg, 'semibold', 'left', -1);
+    p.text(unit, tx + vw + 4 * t, y + tile * 0.32 + valueSize * 0.18, valueSize * 0.45, pal.fg2, 'medium');
+    const road = [g.mainText, M.turnLabel(g.turnInfo)].filter(Boolean).join(' · ');
+    p.text(p.ellipsize(road, 15 * t, 'medium', x + w - tx), tx, y + tile * 0.86, 15 * t, pal.fg2, 'medium');
+    y += tile + 14 * t;
+    this.bar(x, y, w, 4 * t, view.turnProgress, pal.line, pal.accent);
+    return y + 18 * t;
+  }
+  /** The next turn on a solid banner over the top of the map. */
+  turnBanner(x, y, w, view, g, pal, t) {
+    const h = 90 * t;
+    this.p.rounded(x, y, w, h, 14 * t, pal.alertBg, pal.cardLine);
+    this.turnBlock(x + 12 * t, y + 12 * t, w - 24 * t, view, g, pal, t, 50 * t, 34 * t);
   }
 
   /** Left: what openpilot does, the speed and its limit, then set speed, gap, gears and acceleration. */
@@ -890,7 +1051,7 @@ export class PrettyRenderer {
   }
   cruiseLine(data, pal, x, y, t) {
     const p = this.p, c = [pal.accent[0], pal.accent[1], pal.accent[2], data.cruiseOn ? 1 : 0.45];
-    this.cruiseIcon(x + 8 * t, y - 1 * t, c, 0.9 * t);
+    if (!this.icon('gauge.with.dots.needle.67percent', x + 9 * t, y, 20 * t, c)) this.cruiseIcon(x + 8 * t, y - 1 * t, c, 0.9 * t);
     let cx = x + 22 * t;
     cx += p.text(data.cruiseKph ? String(M.displaySpeed(data.cruiseKph)) : '--', cx, y, 22 * t, c, 'semibold') + 4 * t;
     cx += p.text('km/h', cx, y + 1 * t, 13 * t, c, 'medium', 'left', 0, 0.8) + 14 * t;
@@ -915,7 +1076,7 @@ export class PrettyRenderer {
     if (nav) {
       const tile = 58 * t;
       p.rounded(c.x, y, tile, tile, tile * 0.24, pal.fg);
-      this.turnArrow(M.turnIcon(g.turnInfo), c.x + tile / 2, y + tile / 2, tile * 0.0063, pal.bg0);
+      this.turnGlyph(g.turnInfo, c.x + tile / 2, y + tile / 2, tile, pal.bg0);
       const [value, unit] = M.formatTurnDistance(g.turnDistance);
       const tx = c.x + tile + 14 * t;
       const vw = p.text(value, tx, y + tile * 0.32, 40 * t, pal.fg, 'semibold', 'left', -1);
@@ -1031,8 +1192,10 @@ export class PrettyRenderer {
     p.rounded(x0, y0, w, h, 22, M.css(pal.alertBg, a));
     p.rounded(x0, y0, w, h, 22, null, M.css(tone, (status >= 1 ? 0.75 : 0.45) * a), status >= 2 ? 2 : 1.5);
     const cx = x0 + 22 + icon / 2, cy = y0 + h / 2;
-    p.circle(cx, cy, icon / 2, [tone[0], tone[1], tone[2], a]);
-    p.text(status >= 1 ? '!' : 'i', cx, cy, icon * 0.66, pal.alertIconText, 'bold', 'center', 0, a);
+    if (!this.icon(status >= 1 ? 'exclamationmark.triangle.fill' : 'info.circle.fill', cx, cy, icon * 1.05, [tone[0], tone[1], tone[2], a])) {
+      p.circle(cx, cy, icon / 2, [tone[0], tone[1], tone[2], a]);
+      p.text(status >= 1 ? '!' : 'i', cx, cy, icon * 0.66, pal.alertIconText, 'bold', 'center', 0, a);
+    }
     const tx = x0 + 22 + icon + 16;
     if (detail) {
       p.text(title, tx, cy - h * 0.18, titleSize, pal.fg, 'semibold', 'left', 0, a);

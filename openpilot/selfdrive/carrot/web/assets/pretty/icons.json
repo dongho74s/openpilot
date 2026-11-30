@@ -1,0 +1,62 @@
+{
+  "cell" : 96,
+  "icons" : {
+    "arrow.trianglehead.counterclockwise" : [
+      0,
+      192
+    ],
+    "arrow.turn.up.left" : [
+      0,
+      96
+    ],
+    "arrow.turn.up.right" : [
+      96,
+      96
+    ],
+    "arrow.up" : [
+      384,
+      96
+    ],
+    "arrow.up.left" : [
+      192,
+      96
+    ],
+    "arrow.up.right" : [
+      288,
+      96
+    ],
+    "arrow.uturn.left" : [
+      480,
+      96
+    ],
+    "exclamationmark.triangle.fill" : [
+      384,
+      0
+    ],
+    "flag.checkered" : [
+      96,
+      192
+    ],
+    "gauge.with.dots.needle.67percent" : [
+      96,
+      0
+    ],
+    "info.circle.fill" : [
+      480,
+      0
+    ],
+    "music.note" : [
+      288,
+      0
+    ],
+    "steeringwheel" : [
+      0,
+      0
+    ],
+    "thermometer.medium" : [
+      192,
+      0
+    ]
+  },
+  "image" : "icons.png"
+}
