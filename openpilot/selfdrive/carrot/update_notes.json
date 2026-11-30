@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["34f2126d"],
+      "ko": "당근웹 주행 탭 시작 화면의 '3D 뷰 시작' 아래에 '이쁘니 모드' 버튼을 넣었습니다. 누르면 당근비전 자리에 외부 HUD 레이아웃 2와 같은 화면(속도·제한속도·기어·설정 속도, 차선과 주변 차, 내비 안내 또는 이번 주행 기록)이 나옵니다. 화면 비율에 맞춰 배치가 바뀌고(넓으면 계기판 그대로, 가로는 세 칸, 세로는 도로 위·카드 아래), 화면을 한 번 탭하면 밝게·어둡게 버튼이 나옵니다. 그리기는 폰이 하고 콤마는 데이터만 보내며, 3D 뷰보다 가볍습니다.",
+      "en": "Pretty mode on the carrot web: a button under '3D View' on the Drive start screen shows the external HUD's layout 2 (speed, limit, gear, set speed, lanes and nearby cars, navigation or this drive's record) in Carrot Vision's place. The layout follows the screen shape (the HUD as is when wide, three columns in landscape, road on top in portrait); tap once for the light/dark button. The phone draws it and the comma only sends data; it is lighter than the 3D view."
+    },
+    {
       "commits": ["c243606c", "ed3d1993", "8687fb70", "a28bf1c3", "cdec8f83"],
       "ko": "외부 HUD(9.2인치)에 새 화면 '레이아웃 2'를 넣었습니다. 당근웹 외부 HUD 표시 모드를 2로 바꾸면 나옵니다. 왼쪽은 속도·제한속도·기어·설정 속도와 차간, 가운데는 차선·경로와 주변 차(나브디와 같은 차 모양, 앞차는 파랑)로 이루어진 도로 장면, 오른쪽은 내비 안내 중이면 다음 회전·도착 시각·남은 거리, 아니면 이번 주행 기록과 차 상태(연료·오일·배터리)입니다. 차선과 차는 당근웹 3D 뷰처럼 흔들림 없이 부드럽게 움직이고 점선은 달리는 속도만큼 흐릅니다. 경고는 화면 위쪽 카드로 뜹니다. 기존 화면(1)은 그대로입니다.",
       "en": "New external HUD (9.2-inch) screen, layout 2: set the external HUD display mode to 2 on the carrot web. Speed, speed limit, gear, set speed and gap on the left; a road scene with lanes, the path and nearby cars (the Navdy car shape, the lead in blue) in the middle; the next turn, arrival and remaining distance while navigating, otherwise this drive's record and car status (fuel, oil, battery) on the right. Lanes and cars move smoothly like the carrot web 3D view and dashed lines flow with the speed. Alerts appear as a card at the top. Layout 1 is unchanged."
