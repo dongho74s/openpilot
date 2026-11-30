@@ -611,7 +611,8 @@ export function normalizeVehicleSlots(slots) {
   return values.map((v) => (Number.isInteger(v) && v >= 0 && v <= 12 ? v : VEHICLE_SLOT.AUTO));
 }
 
-/** { title, cells: [{ item, label, value, unit, gauge }] } under the four slots, by the HUD's rules. All Auto: what
+/** { title, cells: [{ item, label, value, unit, gauge }], auto } under the four slots, by the HUD's rules (auto: every
+ * slot is Auto, so the cells are the car's choice, not the driver's). All Auto: what
  * the car reports (battery first, up to four), or this drive's extremes when it reports nothing. Otherwise cell by cell:
  * a picked value ("--" when the car does not report it), Empty leaves the cell out, Auto takes the next reported
  * value no other cell picked. */
@@ -624,8 +625,8 @@ export function vehicleCardCells(info, trip, slots) {
   })();
   if (picks.every((p) => p === S.AUTO)) {
     const readings = AUTO_READING_ORDER.map((item) => cell(item, carReading(item, info))).filter((c) => c.value !== null).slice(0, 4);
-    if (readings.length) return { title: '차량', cells: readings };
-    return { title: '이번 주행 기록', cells: trip ? TRIP_ITEMS.map((item) => tripCells[item]) : [] };
+    if (readings.length) return { title: '차량', cells: readings, auto: true };
+    return { title: '이번 주행 기록', cells: trip ? TRIP_ITEMS.map((item) => tripCells[item]) : [], auto: true };
   }
   const picked = new Set(picks);
   const pool = AUTO_READING_ORDER.filter((item) => !picked.has(item) && carReading(item, info)[1] !== null);
@@ -639,7 +640,7 @@ export function vehicleCardCells(info, trip, slots) {
     cells.push({ ...c, value: c.value === null ? '--' : c.value });
     carCell = true;
   }
-  return { title: carCell || !cells.length ? '차량' : '이번 주행 기록', cells };
+  return { title: carCell || !cells.length ? '차량' : '이번 주행 기록', cells, auto: false };
 }
 
 // ---------- layout ----------

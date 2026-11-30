@@ -1016,10 +1016,13 @@ export class PrettyRenderer {
       this.summaryRow(remainder || [head[0], head[1], auto], c.x + 4 * t, lineY, c.w - 8 * t, pal, t);
     } else {
       // no map: one column of cards in one style, the next turn (or this drive) first, then the car
-      // the vehicle card when it holds a car reading; a car that reports none gets this drive's extremes in the trip card
-      const vc = data.vehicleCard?.cells.length && data.vehicleCard.title === '차량' ? data.vehicleCard : null;
+      // the vehicle card when it holds a car reading or cells the driver picked; with every cell on Auto and nothing
+      // reported, this drive's extremes go into the trip card instead
+      const card = data.vehicleCard, vc = card?.cells.length && (card.title === '차량' || !card.auto) ? card : null;
+      // this drive's extremes go into the trip card only when no vehicle cell already shows one of them
+      const extrasShown = vc?.cells.some((cell) => cell.item >= M.VEHICLE_SLOT.TOP_SPEED);
       let y = nav ? this.compactNavCard(c.x, top, c.w, view, data, pal, t)
-        : this.compactTripCard(c.x, top, c.w, data, pal, t, floor - top - (vc ? 138 * t + gap : 0) >= 226 * t);
+        : this.compactTripCard(c.x, top, c.w, data, pal, t, !extrasShown && floor - top - (vc ? 138 * t + gap : 0) >= 226 * t);
       if (vc && floor - (y + gap) >= 138 * t) y = this.vehicleCardBox(c.x, y + gap, c.w, vc, pal, t);
       // with the next turn on top, this drive in one line fills the room a map would have taken
       if (nav && floor - (y + gap) >= 104 * t) this.tripLineCard(c.x, y + gap, c.w, data, pal, t);
@@ -1347,15 +1350,16 @@ export function createPrettyView(options = {}) {
   const musicFeed = options.musicFeed || createMusicFeed(target);
   // what each cell of the vehicle card shows: the external HUD's own ClusterHudVehicleSlot1..4 (carrot web Display >
   // External HUD > Vehicle Card), read every 5 s so a change shows here too
-  let vehicleSlots = [0, 0, 0, 0], slotTimer = 0, slotsOn = false;
+  let vehicleSlots = [0, 0, 0, 0], slotTimer = 0, slotsOn = false, slotGeneration = 0;
   async function pollSlots() {
     slotTimer = 0;
+    const mine = slotGeneration;
     try {
       const r = await target.fetch(`/api/params_bulk?names=${M.VEHICLE_SLOT_PARAMS.join(',')}`, { cache: 'no-store' });
       const j = r.ok ? await r.json() : null;
       if (j?.ok && j.values) vehicleSlots = M.VEHICLE_SLOT_PARAMS.map((name) => Number(j.values[name]));
     } catch (_) { /* keep the last slots */ }
-    if (slotsOn) slotTimer = target.setTimeout(pollSlots, 5000);
+    if (slotsOn && mine === slotGeneration) slotTimer = target.setTimeout(pollSlots, 5000);   // one loop per start
   }
   const mapFeed = options.mapFeed || createMapFeed(target, { host: view });
   const renderer = new PrettyRenderer(canvas, { insetTopRight: options.insetTopRight });
@@ -1493,7 +1497,7 @@ export function createPrettyView(options = {}) {
     startedAt = performance.now(); everOpen = false;
     link.start();
     musicFeed.start(); mapFeed.start();
-    if (!slotsOn) { slotsOn = true; void pollSlots(); }
+    if (!slotsOn) { slotsOn = true; slotGeneration += 1; void pollSlots(); }
     resize();
     renderStatus();
     rafId = target.requestAnimationFrame(loop);
@@ -1504,7 +1508,7 @@ export function createPrettyView(options = {}) {
     running = false;
     link.stop();
     musicFeed.stop(); mapFeed.stop();
-    slotsOn = false; if (slotTimer) target.clearTimeout(slotTimer); slotTimer = 0;
+    slotsOn = false; slotGeneration += 1; if (slotTimer) target.clearTimeout(slotTimer); slotTimer = 0;
     if (rafId) target.cancelAnimationFrame(rafId);
     rafId = 0;
     writeJson(target, TRIP_KEY, { savedAt: Date.now(), trip: trip.s });

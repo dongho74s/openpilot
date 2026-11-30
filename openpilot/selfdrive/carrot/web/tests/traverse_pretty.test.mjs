@@ -287,7 +287,7 @@ test("the vehicle card follows the external HUD's slots: Auto, Empty, a picked r
   // a car that reports nothing: this drive's extremes
   const trip = { maxKph: 98.4, hardAccel: 2, hardBrake: 1 };
   assert.equal(M.vehicleInfo({ care: null, oat: null, fuelGauge: NaN, rpm: NaN }), null);
-  assert.deepEqual(M.vehicleCardCells(null, trip, [0, 0, 0, 0]), { title: "이번 주행 기록", cells: [
+  assert.deepEqual(M.vehicleCardCells(null, trip, [0, 0, 0, 0]), { title: "이번 주행 기록", auto: true, cells: [
     { item: S.TOP_SPEED, label: "최고 속도", value: "98", unit: "km/h", gauge: null },
     { item: S.HARD_ACCEL, label: "급가속", value: "2", unit: "회", gauge: null },
     { item: S.HARD_BRAKE, label: "급제동", value: "1", unit: "회", gauge: null }] });
@@ -298,4 +298,50 @@ test("the vehicle card follows the external HUD's slots: Auto, Empty, a picked r
   // unreadable slot values count as Auto
   assert.deepEqual(M.normalizeVehicleSlots([3, "x", 99, -1]), [3, 0, 0, 0]);
   assert.equal(M.vehicleCardCells(traverse, trip, [S.TOP_SPEED, S.HARD_BRAKE, S.EMPTY, S.EMPTY]).title, "이번 주행 기록");
+});
+
+
+test("a map status answer that arrives after the view closed opens no stream", async () => {
+  const { createMapFeed } = await import("../src/features/drive/contents/traverse_live/pretty_feeds.js");
+  const videos = [], sockets = [], answers = [];
+  const host = { appendChild(v) { videos.push(v); } };
+  class Socket { static OPEN = 1; constructor(url) { this.url = url; this.closed = false; sockets.push(this); } addEventListener() {} close() { this.closed = true; } }
+  const target = {
+    document: { getElementById() { return null; }, body: host,
+      createElement() { return { style: {}, setAttribute() {}, addEventListener() {}, removeAttribute() {}, pause() {}, load() {}, remove() { this.removed = true; } }; } },
+    MediaSource: class { static isTypeSupported() { return true; } },
+    WebSocket: Socket, URL, location: { href: "http://comma.local/", protocol: "http:" },
+    fetch() { return new Promise((resolve) => answers.push(resolve)); },
+    setTimeout() { return 1; }, clearTimeout() {},
+  };
+  globalThis.CarrotAssetUrl = globalThis.CarrotAssetUrl || { resolve: () => "/worker.js" };
+  const allowed = { ok: true, json: async () => ({ streamAllowed: true }) };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const feed = createMapFeed(target, { host });
+  feed.start(); feed.stop();
+  answers.shift()(allowed); await settle();
+  assert.equal(videos.filter((v) => !v.removed).length, 0, "closed: no hidden video");
+  assert.equal(sockets.filter((s) => !s.closed).length, 0, "closed: no socket taking the stream over");
+  // closed and opened again while the first answer was out: only the new view's answer counts
+  feed.start(); feed.stop(); feed.start();
+  answers.shift()(allowed); await settle();
+  assert.equal(videos.filter((v) => !v.removed).length, 0, "the stale answer does nothing");
+  answers.shift()(allowed); await settle();
+  assert.equal(videos.filter((v) => !v.removed).length, 1, "the live answer starts the stream");
+  feed.stop();
+});
+
+test("cells the driver picks are drawn as picked, this drive's records included", async () => {
+  const { PrettyRenderer } = await import("../src/features/drive/contents/traverse_live/pretty_view.js");
+  const draw = (slots) => {
+    const text = [];
+    const r = Object.create(PrettyRenderer.prototype);
+    r.p = { text(v) { text.push(String(v)); return 30; }, rounded() {}, rect() {}, measure() { return 30; }, ellipsize: (v) => v };
+    r.bar = () => {}; r.icon = () => false; r.softCard = () => {};
+    const trip = { distance: 12000, duration: 900, moving: 800, auto: 400, maxKph: 98, hardAccel: 2, hardBrake: 1 };
+    r.wayPanel(M.prettyLayout(1920, 1280).c, {}, { trip, vehicleCard: M.vehicleCardCells(null, trip, slots), map: null, music: null }, M.palette(true), 1);
+    return text.filter((v) => ["최고 속도", "급가속", "급제동"].includes(v));
+  };
+  assert.deepEqual(draw([10, 1, 1, 1]), ["최고 속도"], "only the top speed the driver picked");
+  assert.deepEqual(draw([0, 0, 0, 0]), ["최고 속도", "급가속", "급제동"], "all Auto and nothing reported: this drive's extremes");
 });

@@ -796,7 +796,8 @@ class Layout2DrawMixin:
     foot_top = y0 + h - 26.0 - 34.0 - 18.0
     self._l2_rect(cx0, foot_top, inner, 1.0, pal.card_line)
     title, rows = L2.vehicle_card_cells(state.vehicle_info, state.trip_report, self.vehicle_slots, self.is_metric)
-    if title == "차량" and rows:
+    picked = L2.normalize_vehicle_slots(self.vehicle_slots) != L2.VEHICLE_SLOTS_AUTO
+    if rows and (title == "차량" or picked):   # the car's readings, or whatever the driver picked for the cells
       self._l2_stat_row(rows, cx0, foot_top + 16.0, inner, pal, 22.0, max(3, min(4, len(rows))))
       return
     fy = foot_top + 18.0 + 17.0

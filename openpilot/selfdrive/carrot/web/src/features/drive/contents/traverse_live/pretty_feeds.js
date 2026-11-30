@@ -23,7 +23,7 @@ export function musicView(media, serverNowMs) {
 
 /** Polls /phone/media without the picture; fetches the picture only when its hash changes. */
 export function createMusicFeed(target, { pollMs = MUSIC_POLL_MS } = {}) {
-  let timer = 0, running = false, view = null, art = null, artHash = '', localAt = 0;
+  let timer = 0, running = false, view = null, art = null, artHash = '', localAt = 0, generation = 0;
   const doc = target.document;
   async function loadArt(hash) {
     try {
@@ -38,6 +38,7 @@ export function createMusicFeed(target, { pollMs = MUSIC_POLL_MS } = {}) {
   }
   async function poll() {
     timer = 0;
+    const mine = generation;
     try {
       const r = await target.fetch('/phone/media?art=0', { cache: 'no-store' });
       if (r.ok) {
@@ -48,11 +49,11 @@ export function createMusicFeed(target, { pollMs = MUSIC_POLL_MS } = {}) {
         if (hash !== artHash) { artHash = hash; art = null; if (hash) void loadArt(hash); }
       } else view = null;
     } catch (_) { view = null; }
-    if (running) timer = target.setTimeout(poll, pollMs);
+    if (running && mine === generation) timer = target.setTimeout(poll, pollMs);
   }
   return {
-    start() { if (running) return; running = true; void poll(); },
-    stop() { running = false; if (timer) target.clearTimeout(timer); timer = 0; },
+    start() { if (running) return; running = true; generation += 1; void poll(); },
+    stop() { running = false; generation += 1; if (timer) target.clearTimeout(timer); timer = 0; },
     /** { title, artist, playing, progress 0..1|null, art } or null */
     current() {
       if (!view) return null;
@@ -67,7 +68,7 @@ export function createMusicFeed(target, { pollMs = MUSIC_POLL_MS } = {}) {
  * would take the single stream from each other), otherwise our own stream into a hidden video. */
 export function createMapFeed(target, { host, gateMs = 3000 } = {}) {
   const doc = target.document;
-  let running = false, gateTimer = 0, own = null, ownVideo = null;
+  let running = false, gateTimer = 0, own = null, ownVideo = null, generation = 0;
   const progress = new WeakMap();   // video -> [currentTime, when it last moved]
   const now = () => target.performance?.now?.() ?? Date.now();
 
@@ -117,6 +118,7 @@ export function createMapFeed(target, { host, gateMs = 3000 } = {}) {
   async function gate() {
     gateTimer = 0;
     if (!running) return;
+    const mine = generation;
     let allowed = false;
     if (!paneVideo()) {
       try {
@@ -124,12 +126,15 @@ export function createMapFeed(target, { host, gateMs = 3000 } = {}) {
         allowed = r.ok && (await r.json())?.streamAllowed === true;
       } catch (_) { allowed = false; }
     }
+    // stopped (or stopped and started again) while asking: this answer belongs to a view that is gone, and opening
+    // the stream now would take it from whoever has it
+    if (!running || mine !== generation) return;
     if (allowed) startOwn(); else stopOwn();
-    if (running) gateTimer = target.setTimeout(gate, gateMs);
+    gateTimer = target.setTimeout(gate, gateMs);
   }
   return {
-    start() { if (running) return; running = true; void gate(); },
-    stop() { running = false; if (gateTimer) target.clearTimeout(gateTimer); gateTimer = 0; stopOwn(); },
+    start() { if (running) return; running = true; generation += 1; void gate(); },
+    stop() { running = false; generation += 1; if (gateTimer) target.clearTimeout(gateTimer); gateTimer = 0; stopOwn(); },
     /** a video showing the map, or null */
     source() { return paneVideo() || (ownVideo && playing(ownVideo) ? ownVideo : null); },
   };
