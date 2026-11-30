@@ -49,9 +49,10 @@ OVERTAKE_SIGNAL_STOP_LEAD_GAP_M = 2.0
 # once the overtaken car is confirmed passed. The pass is an ESTIMATE, not a
 # measurement: this car has no rear-side sensor — no stock BSM 0x142 on the
 # high-speed bus, no radar side leads, and the model only sees forward — so
-# "passed" is judged by three overlapping signals (A: no slow lead ahead,
-# B: the model right zone has been clear, C: dead-reckoned relative advance
-# past the latched lead position) and the return is conservative by default:
+# "passed" is judged by two overlapping signals (B: the model right zone has
+# been clear, C: dead-reckoned relative advance past the latched lead
+# position) plus a minimum time in the left lane (D), and the return is
+# conservative by default:
 # any doubt keeps the car in the left lane.
 #
 # Rear-side check (user request: keep the code in place even though the
@@ -73,15 +74,15 @@ OVERTAKE_SIGNAL_STOP_LEAD_GAP_M = 2.0
 # difference. If the measured relative speed is <= 0 (the lead is not being
 # closed on at all) nothing is accumulated, so a lead that speeds up to
 # match ego stalls the pass instead of faking it.
-OVERTAKE_RETURN_ANNOUNCE_S = 2.0
+OVERTAKE_RETURN_ANNOUNCE_S = 5.0
 OVERTAKE_RETURN_ARMED_TIMEOUT_S = 3.0
-OVERTAKE_RETURN_MIN_LEFT_LANE_S = 3.0
+OVERTAKE_RETURN_MIN_LEFT_LANE_S = 5.0
 OVERTAKE_RETURN_TIMEOUT_S = 30.0
-OVERTAKE_RETURN_COOLDOWN_S = 15.0
-OVERTAKE_RETURN_ZONE_CLEAR_S = 1.0
+OVERTAKE_RETURN_COOLDOWN_S = 30.0
+OVERTAKE_RETURN_ZONE_CLEAR_S = 3.0
 OVERTAKE_RETURN_ZONE_MAX_M = 50.0
 OVERTAKE_RETURN_ZONE_MIN_PROB = 0.5
-OVERTAKE_RETURN_CLEARANCE_M = 8.0
+OVERTAKE_RETURN_CLEARANCE_M = 10.0
 OVERTAKE_RETURN_MIN_VREL_MS = 5.0
 OVERTAKE_RETURN_LEAD_FAST_MARGIN_MS = 2.0
 
@@ -713,27 +714,22 @@ class DesireHelper:
             not self.right.side_object_detected)
 
   def _return_pass_confirmed(self, carstate, radarState):
-    """Three overlapping signals that the overtaken car has been passed.
+    """Two overlapping signals that the overtaken car has been passed, plus
+    the minimum time in the left lane.
 
-    A. The lead ahead is no longer the overtaken car (it is gone, or a
-       faster lead than the latched one — it outran the overtaken car).
     B. The model right zone has been clear for OVERTAKE_RETURN_ZONE_CLEAR_S.
     C. Dead-reckoned relative advance past the latched lead position by
        OVERTAKE_RETURN_CLEARANCE_M (one car length + margin).
     D. At least OVERTAKE_RETURN_MIN_LEFT_LANE_S spent in the left lane.
-    All four must hold; any doubt keeps the car in the left lane.
+    All three must hold; any doubt keeps the car in the left lane.
+    (The old A check — the lead ahead is no longer the overtaken car — was
+    removed 2026-12-01: it rarely blocked a legitimate return and B/C/D
+    already cover the pass.)
     """
-    lead = getattr(radarState, "leadOne", None)
-    lead_ok = bool(lead is not None and getattr(lead, "status", False))
-    if lead_ok:
-      v_lead = float(getattr(lead, "vLead", 0.0) or 0.0)
-      a_ok = v_lead >= self._return_lead_v0 + OVERTAKE_RETURN_LEAD_FAST_MARGIN_MS
-    else:
-      a_ok = True
     b_ok = self._return_zone_clear_timer >= OVERTAKE_RETURN_ZONE_CLEAR_S
     c_ok = self._return_rel_advance >= self._return_lead_d0 + OVERTAKE_RETURN_CLEARANCE_M
     d_ok = self._return_left_lane_timer >= OVERTAKE_RETURN_MIN_LEFT_LANE_S
-    return a_ok and b_ok and c_ok and d_ok
+    return b_ok and c_ok and d_ok
 
   def _update_overtake_return(self, carstate, modeldata, radarState, lateral_active, carrotMan):
     """Return to the original (right) lane after an automatic overtake.
