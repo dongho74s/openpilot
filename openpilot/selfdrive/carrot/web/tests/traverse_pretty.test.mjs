@@ -257,3 +257,10 @@ test("the map is cropped around our position marker, found in the picture; witho
   const d = M.mapCrop(960, 540, 300, 300);
   assert.ok(d.sx >= 0 && d.sx + d.sw <= 960 && d.sy >= 0 && d.sy + d.sh <= 540);
 });
+
+test("every drawing method the renderer calls exists (a missing one blanks the rest of the frame)", () => {
+  const src = readFileSync(new URL("../src/features/drive/contents/traverse_live/pretty_view.js", import.meta.url), "utf8");
+  const called = new Set([...src.matchAll(/\bthis\.([A-Za-z_]\w*)\(/g)].map((m) => m[1]));
+  const defined = new Set([...src.matchAll(/^ {2}(?:async\s+)?([A-Za-z_]\w*)\s*\([^)]*\)\s*\{/gm)].map((m) => m[1]));
+  assert.deepEqual([...called].filter((name) => !defined.has(name)), []);
+});

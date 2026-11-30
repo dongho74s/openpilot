@@ -639,16 +639,7 @@ export class PrettyRenderer {
     const overlaps = () => chipX < statusRight + 16 && chipX + chip.width + 16 > statusRight - this.statusWidth(items, clock);
     if (overlaps()) items = [];
     if (overlaps()) chipY += L.chip.anchor === 'center' ? 54 : 50;   // no room beside the clock: one row lower
-    // status
-    let x = statusRight;
-    const cy = L.status.y;
-    if (clock) x -= p.text(clock, x, cy, 30, pal.fg, 'regular', 'right', 0.5) + 22;
-    for (const [icon, text] of [...items].reverse()) {
-      x -= p.text(text, x, cy, 20, pal.fg2, 'medium', 'right');
-      x -= 26;
-      if (icon === 'thermo') this.thermoIcon(x + 10, cy, pal.fg2);
-      x -= 22;
-    }
+    this.statusLine(items, clock, statusRight, L.status.y, pal);
     // chip
     p.pill(chipX, chipY, chip.width, 40, pal.card, pal.cardLine);
     const ccy = chipY + 20, dot = chip.engaged ? pal.accent : pal.fg3;
@@ -663,6 +654,18 @@ export class PrettyRenderer {
       p.runs([['차간', 18, pal.fg2, 'medium'], [chip.gapText, 18, pal.fg, 'semibold']], tx, ccy, 'left', 12);
     }
     this.chipBottom = chipY + 40;
+  }
+  /** The HUD's top-right status: the outside temperature with its thermometer, then the clock, right-aligned. */
+  statusLine(items, clock, right, cy, pal) {
+    const p = this.p;
+    let x = right;
+    if (clock) x -= p.text(clock, x, cy, 30, pal.fg, 'regular', 'right', 0.5) + 22;
+    for (const [icon, text] of [...items].reverse()) {
+      x -= p.text(text, x, cy, 20, pal.fg2, 'medium', 'right');
+      x -= 26;
+      if (icon === 'thermo' && !this.icon('thermometer.medium', x + 10, cy, 22, pal.fg2)) this.thermoIcon(x + 10, cy, pal.fg2);
+      x -= 22;
+    }
   }
   thermoIcon(cx, cy, color) {
     const p = this.p, ctx = this.ctx, w = 1.6, top = cy - 9, bulbY = cy + 4.6, r = 4.2;
@@ -701,6 +704,44 @@ export class PrettyRenderer {
     if (data.map) { this.mapCard(view, data, pal, x0, y0, w, h, 30); return; }
     if (M.guidanceVisible(data.guidance)) this.naviCard(view, data, pal, x0, y0, w, h);
     else this.tripCard(data, pal, x0, y0, w, h);
+  }
+  // the HUD card's two faces without a map: the next turn and the remainder, or this drive
+  naviCard(view, data, pal, x0, y0, w, h) {
+    const p = this.p, g = data.guidance, cx0 = x0 + 30, cy0 = y0 + 28, inner = w - 60;
+    p.rounded(cx0, cy0, 98, 98, 24, pal.fg);
+    this.turnGlyph(g.turnInfo, cx0 + 49, cy0 + 49, 98, pal.bg0);
+    const [value, unit] = M.formatTurnDistance(g.turnDistance);
+    const tx = cx0 + 120;
+    const vw = p.text(value, tx, cy0 + 30, 58, pal.fg, 'semibold', 'left', -1);
+    p.text(unit, tx + vw + 4, cy0 + 40, 26, pal.fg2, 'medium');
+    const road = p.ellipsize([g.mainText, M.turnLabel(g.turnInfo)].filter(Boolean).join(' · '), 24, 'medium', x0 + w - 30 - tx);
+    p.text(road, tx, cy0 + 84, 24, pal.fg2, 'medium');
+    this.bar(cx0, y0 + 148, inner, 6, view.turnProgress, pal.line, pal.accent);
+    const [minutes, minUnit] = M.remainingMinutes(g.goalTime);
+    const arrival = g.goalTime > 0 ? M.clock12(new Date(data.nowMs + g.goalTime * 1000)) : '--';
+    this.statRow([['도착', arrival, ''], ['남은 거리', g.goalDistance > 0 ? (g.goalDistance / 1000).toFixed(1) : '--', 'km'],
+      ['남은 시간', g.goalTime > 0 ? minutes : '--', g.goalTime > 0 ? minUnit : '']], cx0, y0 + 182, inner, pal, 32);
+    const footTop = y0 + h - 78;
+    p.rect(cx0, footTop, inner, 1, pal.cardLine);
+    const fy = footTop + 35;
+    if (data.limitKph) {
+      this.limitSign(cx0 + 17, fy, 17, 4, String(data.limitKph), 13, pal.red);
+      p.text('현재 제한속도', cx0 + 44, fy, 19, pal.fg2, 'regular');
+    }
+    if (g.source === 'navdy') p.text('나브디 경유 안내', x0 + w - 30, fy, 17, pal.fg2, 'regular', 'right');
+  }
+  tripCard(data, pal, x0, y0, w, h) {
+    const p = this.p, cx0 = x0 + 30, cy0 = y0 + 28, inner = w - 60, trip = data.trip;
+    p.text('이번 주행', cx0, cy0 + 11, 18, pal.fg2, 'semibold', 'left', 0.5);
+    this.statRow(M.tripHeadline(trip), cx0, cy0 + 46, inner, pal, 34);
+    const ratio = M.tripAutoRatio(trip), ry = cy0 + 128;
+    p.text('자동 주행', cx0, ry, 15, pal.fg2, 'regular');
+    p.text(ratio === null ? '--' : `${M.roundHalfUp(ratio)}%`, x0 + w - 30, ry, 17, pal.fg, 'semibold', 'right');
+    this.bar(cx0, ry + 16, inner, 6, ratio === null ? null : ratio / 100, pal.line, pal.accent);
+    const divY = ry + 44;
+    p.rect(cx0, divY, inner, 1, pal.cardLine);
+    p.text('이번 주행 기록', cx0, divY + 22, 15, pal.fg3, 'semibold');
+    this.statRow(M.tripExtras(trip), cx0, divY + 50, inner, pal, 26);
   }
   bar(x, y, w, h, fraction, track, fill) {
     this.p.rounded(x, y, w, h, h / 2, track);
@@ -867,7 +908,11 @@ export class PrettyRenderer {
       this.instrumentStrip(L.a, view, data, pal, L.t);
       this.wayPanel(L.c, view, data, pal, L.t);
       this.chipBottom = 0;
-      this.withUi(() => this.drawAlert(view, pal));
+      this.withUi(() => {
+        const Lu = this.layout;
+        this.statusLine(this.statusItems(data), data.clock, Lu.status.x - this.insetTopRight / Lu.scale, Lu.status.y, pal);
+        this.drawAlert(view, pal);
+      });
       return;
     }
     this.zoneCar(L.a, view, data, pal, L.t);
@@ -955,44 +1000,23 @@ export class PrettyRenderer {
    * laid over it and the remainder in one line under it; without a map, the turn and the remainder (or this drive)
    * in a card of the same size. What is playing closes the panel. */
   wayPanel(c, view, data, pal, t) {
-    const p = this.p, g = data.guidance, nav = M.guidanceVisible(g);
-    const hy = c.y + 38 * t;
-    let hx = c.x;
-    if (data.clock) hx += p.text(data.clock, hx, hy, 22 * t, pal.fg, 'regular', 'left', 0.3) + 12 * t;
-    if (data.outsideC !== null && data.outsideC !== undefined) {
-      if (this.icon('thermometer.medium', hx + 7 * t, hy, 16 * t, pal.fg2)) hx += 16 * t;
-      p.text(`${data.outsideC.toFixed(1)}°C`, hx, hy + 1 * t, 15 * t, pal.fg2, 'medium');
-    }
+    const g = data.guidance, nav = M.guidanceVisible(g);
     const music = data.music, musicY = c.y + c.h - 22 * t;
-    const remainder = nav ? this.naviStats(view, data) : null;
-    const trip = data.trip, ratio = M.tripAutoRatio(trip), head = M.tripHeadline(trip);
-    const auto = ['자동 주행', ratio === null ? '--' : String(M.roundHalfUp(ratio)), ratio === null ? '' : '%'];
-    const top = c.y + 68 * t, floor = music ? musicY - 34 * t : c.y + c.h;
+    const top = c.y + 72 * t, floor = music ? musicY - 34 * t : c.y + c.h;
     if (data.map) {
+      const remainder = nav ? this.naviStats(view, data) : null;
+      const trip = data.trip, ratio = M.tripAutoRatio(trip), head = M.tripHeadline(trip);
+      const auto = ['자동 주행', ratio === null ? '--' : String(M.roundHalfUp(ratio)), ratio === null ? '' : '%'];
       const lineY = floor - 26 * t;
       const card = { x: c.x, y: top, w: c.w, h: lineY - 34 * t - top };
       this.mapPanel(card, data.map, pal, t);
       if (nav) this.turnBanner(card.x + 10 * t, card.y + 10 * t, Math.min(card.w - 20 * t, 400 * t), view, g, pal, t);
       this.summaryRow(remainder || [head[0], head[1], auto], c.x, lineY, c.w, pal, t);
     } else {
-      const card = { x: c.x, y: top, w: c.w, h: floor - top };
-      p.rounded(card.x, card.y, card.w, card.h, 18 * t, pal.card, pal.cardLine);
-      const ix = card.x + 20 * t, iw = card.w - 40 * t;
-      let y = card.y + 20 * t;
-      const bottom = card.y + card.h - 14 * t;
-      if (nav) {
-        // the next turn, what is left of the route, then this drive below (the room a map would have taken)
-        y = this.turnBlock(ix, y, iw, view, g, pal, t, 58 * t, 40 * t);
-        const half = Math.min(bottom, y + 3 * 52 * t + 8 * t);
-        this.listRows(remainder, ix, y + 4 * t, iw, half, pal, t);
-        if (bottom - half > 120 * t) {
-          p.text('이번 주행', ix, half + 26 * t, 14 * t, pal.fg3, 'semibold');
-          this.listRows([...head, auto], ix, half + 42 * t, iw, bottom, pal, t);
-        }
-      } else {
-        p.text('이번 주행', ix, y + 10 * t, 14 * t, pal.fg3, 'semibold');
-        this.listRows([...head, auto], ix, y + 28 * t, iw, bottom, pal, t);
-      }
+      // no map: the HUD's own navigation (or trip) card, at its own proportions, not stretched to the panel
+      // (its visible card is 448 x 352 at 1432, 84 of the HUD; edge to edge with the panel, a little above centre)
+      const room = floor - top - 8 * t, k = Math.min(1.1, c.w / 448, room / 352);
+      this.group({ tx: c.x - 1432 * k, ty: top + (room - 352 * k) * 0.3 - 84 * k, k }, () => this.drawCard(view, data, pal));
     }
     if (music) this.musicLine({ x: c.x, y: musicY, w: Math.min(c.w, 360 * t) }, music, pal, t);
   }

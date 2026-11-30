@@ -613,7 +613,7 @@ export function prettyLayout(w, h, { map = false } = {}) {
     // the road's own sky starts under the speed, so its horizon sits just below the strip
     const scene = sceneViewport(0, stripH - 60, lw, H - stripH + 60, 13);
     return { kind: 'row', W, H, scale: h / H, ui: 0.85, t: 1, a, c, scene, music: { x: c.x, y: H - 30, w: c.w },
-      alert: { cx: lw / 2, top: stripH + 2 } };
+      status: { x: W - m, y: 44 }, alert: { cx: lw / 2, top: stripH + 2 } };   // status: the HUD's clock corner
   }
   if (aspect >= LAYOUT_BANDS.tablet) {
     // squarish: this car and the way side by side on top, the road below, music along the bottom
