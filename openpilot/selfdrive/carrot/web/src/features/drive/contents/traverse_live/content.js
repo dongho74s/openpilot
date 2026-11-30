@@ -19,7 +19,7 @@ export const TRAVERSE_LIVE_SUPPORTED_SOURCES = Object.freeze(["live"]);
 export const TRAVERSE_LIVE_BUNDLE_ID = "drive.traverse-live";
 export const TRAVERSE_LIVE_MODELS_URL = "/assets/traverse_live/models_kenney.json";
 // Workers pin older copies with their own ?v=; this key carries carState.stockLaneMarkings and carrotMan navigation.
-export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-2";
+export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-3";
 export const TRAVERSE_LIVE_START_BUTTON_ID = "btnStartTraverseLive";
 export const TRAVERSE_PRETTY_BUNDLE_ID = "drive.traverse-pretty";
 export const TRAVERSE_PRETTY_START_BUTTON_ID = "btnStartTraversePretty";

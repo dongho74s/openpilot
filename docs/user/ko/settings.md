@@ -524,7 +524,7 @@ Jetson HUD에는 `jetSON` 아래에 Jetson 내부 센서의 최고 온도가 표
 | 밝기·주행화면 | `ShowCustomBrightness`, `ShowModelView`, `ShowCameraWithCluster` | 주행 중 밝기, 카메라·모델 표시 조합과 외부 HUD 연결 중 본체 카메라 표시 |
 | 외부 HUD·기본 | `ClusterHud`, `ClusterHudBrightness`, `ClusterHudOrientation`, `ClusterHudMirror`, `ClusterHudTheme`, `ClusterNaviMapTheme`, `ClusterNaviMapType`, `ClusterNaviMapFps`, `NavdyAmbientDarkOff` | TURZX 외부 HUD, 밝기, 화면 회전, 미러링과 지도 테마, 불빛 없는 어두운 길에서 Navdy 앰비언트 끄기 |
 | 외부 HUD·화면·카메라 | `ClusterHudDisplayMode`, `ClusterHudEncoder`, `ClusterHudScreenMode`, `ClusterHudPanelLayout`, `ClusterHudCameraViewMode` | 표시 모드(레이아웃), 인코더와 화면·카메라·좌우 패널 구성 |
-| 외부 HUD·차량 카드 | `ClusterHudVehicleSlot1`~`ClusterHudVehicleSlot4` | 표시 모드 2 오른쪽 차량 카드의 칸별 표시 값 |
+| 외부 HUD·차량 카드 | `ClusterHudVehicleSlot1`~`ClusterHudVehicleSlot4` | 표시 모드 2 오른쪽 차량 카드의 칸별 표시 값. 당근웹 이쁘니 모드의 차량 칸도 같은 값을 씁니다(5초마다 읽음) |
 | 외부 HUD·레이더 표시 | `ClusterHudRadarInfo`, `ClusterHudRadarDisplay`, `ClusterHudRadarSourceColor` | 외부 HUD의 레이더 정보와 색상 |
 | 외부 HUD·디버그 | `ClusterHudDebug` | 진단 정보 |
 

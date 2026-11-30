@@ -264,3 +264,33 @@ test("every drawing method the renderer calls exists (a missing one blanks the r
   const defined = new Set([...src.matchAll(/^ {2}(?:async\s+)?([A-Za-z_]\w*)\s*\([^)]*\)\s*\{/gm)].map((m) => m[1]));
   assert.deepEqual([...called].filter((name) => !defined.has(name)), []);
 });
+
+test("the vehicle card follows the external HUD's slots: Auto, Empty, a picked reading or this drive", () => {
+  const S = M.VEHICLE_SLOT;
+  // the Traverse: fuel, oil life and battery from vehicleCare; the outside temperature from carState
+  const traverse = M.vehicleInfo({ care: { fuelLevelValid: true, fuelLevel: 0.624, engineValid: true, oilLifePercent: 81,
+    batteryValid: true, batteryVoltage: 12.64 }, oat: { valid: true, celsius: 3.4 }, fuelGauge: 0, rpm: 0 });
+  assert.deepEqual(traverse, { outside: 3.4, fuel: 62.4, oil: 81, battery: 12.64, coolant: null, intake: null, generator: null, rpm: null });
+  const auto = M.vehicleCardCells(traverse, null, [0, 0, 0, 0]);
+  assert.equal(auto.title, "차량");
+  assert.deepEqual(auto.cells.map((c) => [c.label, c.value, c.unit]), [["연료", "62", "%"], ["오일 수명", "81", "%"], ["배터리", "12.6", "V"]]);
+  assert.ok(Math.abs(auto.cells[2].gauge - (12.64 - 11.5) / 3.3) < 1e-9);
+  // the Malibu: the body module's voltage stands in for the battery; coolant, intake, generator load
+  const malibu = M.vehicleInfo({ care: { systemVoltageValid: true, systemVoltage: 14.1, engineTempValid: true, coolantTempC: 88,
+    intakeAirTempC: 21, generatorLoadValid: true, generatorLoadPercent: 37 }, oat: null, fuelGauge: NaN, rpm: 1650 });
+  assert.deepEqual(M.vehicleCardCells(malibu, null, [0, 0, 0, 0]).cells.map((c) => c.label), ["배터리", "냉각수", "흡기", "발전기"]);
+  // a car that reports nothing: this drive's extremes
+  const trip = { maxKph: 98.4, hardAccel: 2, hardBrake: 1 };
+  assert.equal(M.vehicleInfo({ care: null, oat: null, fuelGauge: NaN, rpm: NaN }), null);
+  assert.deepEqual(M.vehicleCardCells(null, trip, [0, 0, 0, 0]), { title: "이번 주행 기록", cells: [
+    { item: S.TOP_SPEED, label: "최고 속도", value: "98", unit: "km/h", gauge: null },
+    { item: S.HARD_ACCEL, label: "급가속", value: "2", unit: "회", gauge: null },
+    { item: S.HARD_BRAKE, label: "급제동", value: "1", unit: "회", gauge: null }] });
+  // picked cell by cell: coolant (not reported -> "--"), Empty dropped, Auto takes the next unpicked reading, top speed
+  const picked = M.vehicleCardCells(traverse, trip, [S.COOLANT, S.EMPTY, S.AUTO, S.TOP_SPEED]);
+  assert.equal(picked.title, "차량");
+  assert.deepEqual(picked.cells.map((c) => [c.label, c.value]), [["냉각수", "--"], ["연료", "62"], ["최고 속도", "98"]]);
+  // unreadable slot values count as Auto
+  assert.deepEqual(M.normalizeVehicleSlots([3, "x", 99, -1]), [3, 0, 0, 0]);
+  assert.equal(M.vehicleCardCells(traverse, trip, [S.TOP_SPEED, S.HARD_BRAKE, S.EMPTY, S.EMPTY]).title, "이번 주행 기록");
+});

@@ -1015,7 +1015,7 @@ export class PrettyRenderer {
     } else {
       // no map: a compact card (the next turn and the remainder, or this drive) and the car's state at the bottom
       const cardBottom = nav ? this.compactNavCard(c.x, top, c.w, view, data, pal, t) : this.compactTripCard(c.x, top, c.w, data, pal, t);
-      if (data.vehicle) this.vehicleStatus(c.x, cardBottom + 18 * t, c.w, floor - 6 * t, data.vehicle, pal, t);
+      if (data.vehicleCard?.cells.length) this.vehicleCard(c.x, cardBottom + 18 * t, c.w, floor - 6 * t, data.vehicleCard, pal, t);
     }
     if (music) this.musicLine({ x: c.x, y: musicY, w: Math.min(c.w, 360 * t) }, music, pal, t);
   }
@@ -1039,33 +1039,26 @@ export class PrettyRenderer {
     this.bar(x + pad, ry, iw, 4 * t, ratio === null ? null : ratio / 100, pal.line, pal.accent);
     return y + h;
   }
-  /** The car's state in small tiles, sitting on the bottom of the room it is given: doors, seat belt, parking brake
-   * or auto hold, steering angle. Red when something needs the driver (a door open, a belt off). */
-  vehicleStatus(x, top, w, bottom, v, pal, t) {
-    const p = this.p, sa = Number(v.steer) || 0, deg = Math.round(Math.abs(sa));
-    const tiles = [
-      [v.door ? 'car.top.door.front.left.and.front.right.and.rear.left.and.rear.right.open' : 'car.side', '문', v.door ? '열림' : '닫힘', v.door ? pal.red : null],
-      ['figure.seated.seatbelt', '안전벨트', v.belt ? '미착용' : '착용', v.belt ? pal.red : null],
-      v.pbrake ? ['parkingsign.brakesignal', '브레이크', '주차 브레이크', pal.warn]
-        : v.hold ? ['auto.brakesignal', '브레이크', '오토홀드', pal.accent] : ['brakesignal', '브레이크', '해제', null],
-      ['steeringwheel', '조향각', deg < 1 ? '0°' : `${sa > 0 ? '좌' : '우'} ${deg}°`, null],
-    ];
-    const gap = 10 * t, th = 64 * t, title = 28 * t;
-    const two = bottom - top >= title + th * 2 + gap;   // two rows of two with a title, or one row of four
-    if (!two && bottom - top < th) return;
-    const cols = two ? 2 : 4, rows = two ? 2 : 1, tw = (w - gap * (cols - 1)) / cols;
-    let y = bottom - rows * th - (rows - 1) * gap;
-    if (two) p.text('차량 상태', x, y - 16 * t, 14 * t, pal.fg3, 'semibold');
-    tiles.forEach(([icon, label, value, tone], i) => {
+  /** The external HUD's vehicle card as tiles on the bottom of the room it is given: the readings picked in
+   * ClusterHudVehicleSlot1..4 (Auto: what the car reports over CAN, fuel first; this drive's extremes when it reports
+   * nothing). Each tile: the item's SF Symbol, its name, the value and unit, a thin gauge where the value has one. */
+  vehicleCard(x, top, w, bottom, card, pal, t) {
+    const p = this.p, cells = card.cells.slice(0, 4), gap = 10 * t, th = 66 * t, title = 28 * t;
+    const two = cells.length > 2 && bottom - top >= title + th * 2 + gap;   // two rows of two, or one row
+    if (!two && bottom - top < th + title) return;
+    const cols = two ? 2 : cells.length, rows = two ? Math.ceil(cells.length / 2) : 1, tw = (w - gap * (cols - 1)) / cols;
+    const y = bottom - rows * th - (rows - 1) * gap;
+    p.text(card.title, x, y - 16 * t, 14 * t, pal.fg3, 'semibold');
+    cells.forEach((cell, i) => {
       const tx = x + (i % cols) * (tw + gap), ty = y + Math.floor(i / cols) * (th + gap);
-      p.rounded(tx, ty, tw, th, 14 * t, pal.card, tone ? M.css(tone, 0.6) : pal.cardLine);
-      const color = tone || pal.fg;
-      this.icon(icon, tx + 30 * t, ty + th / 2, 26 * t, tone || pal.fg2);
-      const lx = tx + 54 * t, maxW = tw - 54 * t - 10 * t;
-      if (two) {
-        p.text(label, lx, ty + 22 * t, 12 * t, pal.fg3, 'regular');
-        p.text(p.ellipsize(value, 17 * t, 'semibold', maxW), lx, ty + 43 * t, 17 * t, color, 'semibold');
-      } else p.text(p.ellipsize(value, 15 * t, 'semibold', maxW), lx, ty + th / 2, 15 * t, color, 'semibold');
+      p.rounded(tx, ty, tw, th, 14 * t, pal.card, pal.cardLine);
+      const known = cell.value !== '--';
+      this.icon(M.VEHICLE_ICONS[cell.item], tx + 28 * t, ty + th / 2, 24 * t, known ? pal.fg2 : pal.fg3);
+      const lx = tx + 52 * t, maxW = tw - 52 * t - 12 * t;
+      p.text(p.ellipsize(cell.label, 12 * t, 'regular', maxW), lx, ty + 22 * t, 12 * t, pal.fg3, 'regular');
+      const vw = p.text(cell.value, lx, ty + 44 * t, 19 * t, known ? pal.fg : pal.fg3, 'semibold', 'left', -0.3);
+      if (cell.unit && vw + 4 * t < maxW) p.text(cell.unit, lx + vw + 3 * t, ty + 46 * t, 12 * t, pal.fg2, 'medium');
+      if (cell.gauge !== null && cell.gauge !== undefined) this.bar(lx, ty + th - 10 * t, Math.min(maxW, 120 * t), 3 * t, cell.gauge, pal.line, pal.fg2);
     });
   }
   /** The next turn: a tile with the arrow, the distance, the road; a thin progress line under it. Returns the y below. */
@@ -1297,6 +1290,18 @@ export function createPrettyView(options = {}) {
 
   const st = new LiveState(), LF = new LaneFilter(), smoother = new M.PrettySmoother();
   const musicFeed = options.musicFeed || createMusicFeed(target);
+  // what each cell of the vehicle card shows: the external HUD's own ClusterHudVehicleSlot1..4 (carrot web Display >
+  // External HUD > Vehicle Card), read every 5 s so a change shows here too
+  let vehicleSlots = [0, 0, 0, 0], slotTimer = 0, slotsOn = false;
+  async function pollSlots() {
+    slotTimer = 0;
+    try {
+      const r = await target.fetch(`/api/params_bulk?names=${M.VEHICLE_SLOT_PARAMS.join(',')}`, { cache: 'no-store' });
+      const j = r.ok ? await r.json() : null;
+      if (j?.ok && j.values) vehicleSlots = M.VEHICLE_SLOT_PARAMS.map((name) => Number(j.values[name]));
+    } catch (_) { /* keep the last slots */ }
+    if (slotsOn) slotTimer = target.setTimeout(pollSlots, 5000);
+  }
   const mapFeed = options.mapFeed || createMapFeed(target, { host: view });
   const renderer = new PrettyRenderer(canvas, { insetTopRight: options.insetTopRight });
   let theme = (() => { try { return storage(target)?.getItem(THEME_KEY) || 'auto'; } catch (_) { return 'auto'; } })();
@@ -1372,17 +1377,17 @@ export function createPrettyView(options = {}) {
     const input = prettyInput(st, t, types, Date.now(), leadMemo);
     const sview = smoother.update(input, t);
     lastView = sview;
-    const d3fc = st.frame(0, 0x3FC, t, 2.0);
+    const d3fc = st.frame(0, 0x3FC, t, 2.0), tripNow = trip.snapshot();
     const live = t - st.rx.model < 1.5;
     const data = {
       speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', limitKph: input.limitKph ?? null,
       cruiseOn: live && (!!st.cs.cen || !!st.sd.en), cruiseKph: live && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
       gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
       longActive: live && input.longActive, latActive: live && input.latActive,
-      guidance: input.guidance, trip: trip.snapshot(), clock: M.clock12(new Date()), nowMs: Date.now(),
+      guidance: input.guidance, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
       music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
-      vehicle: t - st.rx.raw < 1.5 ? { door: st.cs.door, belt: st.cs.belt, pbrake: st.cs.pbrake, hold: st.cs.hold, steer: st.cs.sa } : null,
+      vehicleCard: M.vehicleCardCells(M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null), tripNow, vehicleSlots),
     };
     const dark = isDark();
     view.classList.toggle('is-light', !dark);
@@ -1432,6 +1437,7 @@ export function createPrettyView(options = {}) {
     startedAt = performance.now(); everOpen = false;
     link.start();
     musicFeed.start(); mapFeed.start();
+    if (!slotsOn) { slotsOn = true; void pollSlots(); }
     resize();
     renderStatus();
     rafId = target.requestAnimationFrame(loop);
@@ -1442,6 +1448,7 @@ export function createPrettyView(options = {}) {
     running = false;
     link.stop();
     musicFeed.stop(); mapFeed.stop();
+    slotsOn = false; if (slotTimer) target.clearTimeout(slotTimer); slotTimer = 0;
     if (rafId) target.cancelAnimationFrame(rafId);
     rafId = 0;
     writeJson(target, TRIP_KEY, { savedAt: Date.now(), trip: trip.s });

@@ -557,6 +557,90 @@ export function tripExtras(trip) {
     ['급가속', String(trip.hardAccel | 0), '회'], ['급제동', String(trip.hardBrake | 0), '회']];
 }
 
+// ---------- vehicle card: the external HUD's ClusterHudVehicleSlot1..4 (cluster_layout2.vehicle_card_cells) ----------
+export const VEHICLE_SLOT = Object.freeze({ AUTO: 0, EMPTY: 1, BATTERY: 2, COOLANT: 3, INTAKE: 4, GENERATOR: 5, FUEL: 6,
+  OIL_LIFE: 7, OUTSIDE: 8, RPM: 9, TOP_SPEED: 10, HARD_ACCEL: 11, HARD_BRAKE: 12 });
+export const VEHICLE_SLOT_PARAMS = Object.freeze(['ClusterHudVehicleSlot1', 'ClusterHudVehicleSlot2', 'ClusterHudVehicleSlot3', 'ClusterHudVehicleSlot4']);
+export const VEHICLE_ICONS = Object.freeze({ 2: 'minus.plus.batteryblock.fill', 3: 'thermometer.variable', 4: 'wind', 5: 'bolt.car.fill',
+  6: 'fuelpump.fill', 7: 'oilcan.fill', 8: 'thermometer.sun.fill', 9: 'gauge.with.needle.fill', 10: 'gauge.with.dots.needle.100percent',
+  11: 'arrow.up.forward', 12: 'exclamationmark.brakesignal' });
+const finite = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+/** carState's display-only readings, as the HUD reads them (cluster_layout2.vehicle_info_from_car_state). cs is
+ * LiveState.cs (care = vehicleCare, oat = outsideAirTemp, fuelGauge, rpm); canOutsideC fills a missing outside reading. */
+export function vehicleInfo(cs, canOutsideC = null) {
+  if (!cs) return null;
+  const care = cs.care || {}, oat = cs.oat || {};
+  let outside = oat.valid ? finite(oat.celsius) : null;
+  if (outside === null) outside = finite(canOutsideC);
+  let fuel = null, oil = null, battery = null, coolant = null, intake = null, generator = null;
+  if (care.fuelLevelValid) { const l = finite(care.fuelLevel); fuel = l === null ? null : clampNum(l * 100, 0, 100); }
+  if (care.engineValid) oil = finite(care.oilLifePercent);
+  if (care.batteryValid) battery = finite(care.batteryVoltage);
+  if (battery === null && care.systemVoltageValid) battery = finite(care.systemVoltage);
+  if (care.engineTempValid) { coolant = finite(care.coolantTempC); intake = finite(care.intakeAirTempC); }
+  if (care.generatorLoadValid) generator = finite(care.generatorLoadPercent);
+  if (fuel === null) { const g = finite(cs.fuelGauge); if (g !== null && g > 0 && g <= 1) fuel = g * 100; }
+  let rpm = finite(cs.rpm);
+  if (rpm !== null && rpm <= 0) rpm = null;
+  const info = { outside, fuel, oil, battery, coolant, intake, generator, rpm };
+  return Object.values(info).every((v) => v === null) ? null : info;
+}
+const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const gaugeOf = (g) => (g === null ? null : clampNum(g, 0, 1));
+
+/** [label, value or null when the car does not report it, unit, gauge 0..1 or null] for one car item. */
+export function carReading(item, info) {
+  const v = (k) => (info ? info[k] ?? null : null), S = VEHICLE_SLOT;
+  if (item === S.FUEL) { const x = v('fuel'); return ['연료', x === null ? null : String(roundHalfUp(x)), '%', x === null ? null : x / 100]; }
+  if (item === S.OIL_LIFE) { const x = v('oil'); return ['오일 수명', x === null ? null : String(roundHalfUp(x)), '%', x === null ? null : x / 100]; }
+  if (item === S.BATTERY) { const x = v('battery'); return ['배터리', x === null ? null : x.toFixed(1), 'V', x === null ? null : (x - 11.5) / (14.8 - 11.5)]; }
+  if (item === S.COOLANT) { const x = v('coolant'); return ['냉각수', x === null ? null : String(roundHalfUp(x)), '°C', null]; }
+  if (item === S.INTAKE) { const x = v('intake'); return ['흡기', x === null ? null : String(roundHalfUp(x)), '°C', null]; }
+  if (item === S.GENERATOR) { const x = v('generator'); return ['발전기', x === null ? null : String(roundHalfUp(x)), '%', x === null ? null : x / 100]; }
+  if (item === S.OUTSIDE) { const x = v('outside'); return ['바깥', x === null ? null : String(roundHalfUp(x)), '°C', null]; }
+  if (item === S.RPM) { const x = v('rpm'); return ['엔진 회전', x === null ? null : roundHalfUp(x).toLocaleString('en-US'), 'rpm', null]; }
+  throw new Error(`not a car reading: ${item}`);
+}
+export const AUTO_READING_ORDER = Object.freeze([VEHICLE_SLOT.FUEL, VEHICLE_SLOT.OIL_LIFE, VEHICLE_SLOT.BATTERY, VEHICLE_SLOT.COOLANT,
+  VEHICLE_SLOT.INTAKE, VEHICLE_SLOT.GENERATOR, VEHICLE_SLOT.RPM]);
+const TRIP_ITEMS = [VEHICLE_SLOT.TOP_SPEED, VEHICLE_SLOT.HARD_ACCEL, VEHICLE_SLOT.HARD_BRAKE];
+export function normalizeVehicleSlots(slots) {
+  const values = Array.from({ length: 4 }, (_, i) => Number((slots || [])[i]));
+  return values.map((v) => (Number.isInteger(v) && v >= 0 && v <= 12 ? v : VEHICLE_SLOT.AUTO));
+}
+
+/** { title, cells: [{ item, label, value, unit, gauge }] } under the four slots, by the HUD's rules. All Auto: what
+ * the car reports (fuel first, up to four), or this drive's extremes when it reports nothing. Otherwise cell by cell:
+ * a picked value ("--" when the car does not report it), Empty leaves the cell out, Auto takes the next reported
+ * value no other cell picked. */
+export function vehicleCardCells(info, trip, slots) {
+  const S = VEHICLE_SLOT, picks = normalizeVehicleSlots(slots);
+  const cell = (item, [label, value, unit, gauge]) => ({ item, label, value, unit, gauge: gaugeOf(gauge) });
+  const tripCells = (() => {
+    const extras = trip ? tripExtras(trip) : [['최고 속도', '--', 'km/h'], ['급가속', '--', '회'], ['급제동', '--', '회']];
+    return Object.fromEntries(TRIP_ITEMS.map((item, i) => [item, cell(item, [...extras[i], null])]));
+  })();
+  if (picks.every((p) => p === S.AUTO)) {
+    const readings = AUTO_READING_ORDER.map((item) => cell(item, carReading(item, info))).filter((c) => c.value !== null).slice(0, 4);
+    if (readings.length) return { title: '차량', cells: readings };
+    return { title: '이번 주행 기록', cells: trip ? TRIP_ITEMS.map((item) => tripCells[item]) : [] };
+  }
+  const picked = new Set(picks);
+  const pool = AUTO_READING_ORDER.filter((item) => !picked.has(item) && carReading(item, info)[1] !== null);
+  const cells = [];
+  let carCell = false;
+  for (let slot of picks) {
+    if (slot === S.EMPTY) continue;
+    if (slot === S.AUTO) { if (!pool.length) continue; slot = pool.shift(); }
+    if (tripCells[slot]) { cells.push(tripCells[slot]); continue; }
+    const c = cell(slot, carReading(slot, info));
+    cells.push({ ...c, value: c.value === null ? '--' : c.value });
+    carCell = true;
+  }
+  return { title: carCell || !cells.length ? '차량' : '이번 주행 기록', cells };
+}
+
 // ---------- layout ----------
 // The HUD's own 1920 x 480 design is kept for very wide screens (the external HUD itself). Every other shape is a
 // dashboard read in one order: left = this car (what openpilot does, speed and limit, set speed and gap, music at the
