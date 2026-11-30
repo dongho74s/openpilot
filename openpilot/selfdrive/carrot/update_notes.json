@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["945f52e8", "dfecabe1", "8ab3d8eb"],
+      "ko": "당근비전·이쁘니 모드·3D 뷰에 전체화면을 넣었습니다. 이쁘니 모드와 3D 뷰는 시작 버튼을 누르면 바로 전체화면이 되고, 화면을 한 번 탭할 때마다 전체화면과 원래 크기가 바뀝니다(3D 뷰의 끌기·확대·두 번 탭은 그대로). 당근비전은 오른쪽 아래 버튼 줄의 전체화면 버튼을 쓰면 됩니다. 이쁘니 모드는 화면 모양마다 따로 만든 화면이 나옵니다: 아주 넓으면 계기판 그대로, 눕힌 폰은 한 줄, 태블릿·헤드유닛(1920×1280 등)은 왼쪽 칸에 속도·카드와 오른쪽에 큰 도로, 정사각형은 위에 속도·카드와 아래 도로, 세로 폰은 위 속도·가운데 도로·아래 안내 카드.",
+      "en": "Fullscreen for Carrot Vision, pretty mode and the 3D view. Pretty mode and the 3D view start in fullscreen and each tap switches between fullscreen and their area (dragging, zooming and the double tap in the 3D view are unchanged); Carrot Vision has a fullscreen button in its bottom-right row. Pretty mode now has a screen for each shape: the HUD when very wide, one row on a phone on its side, a left column with speed and card beside a big road on tablets and head units (1920x1280 and similar), speed and card over the road when squarish, and speed, road and a guidance card stacked on an upright phone."
+    },
+    {
       "commits": ["b936b29e"],
       "ko": "이쁘니 모드: 레이더가 없는 차(볼트 등)에서도 앞차가 끊기지 않게, 오픈파일럿이 앞차로 치기 전 단계의 카메라 앞차까지 함께 보여 줍니다. 원격 접속 주소로 열면 주행 데이터가 들어오지 않아 화면이 움직이지 않는데, 이제 이 경우 '원격 접속에서는 볼 수 없습니다. 콤마와 같은 망에서 열어 주세요'라고 알려 줍니다(3D 뷰도 같음).",
       "en": "Pretty mode: on cars without a radar (Bolt and others) the lead no longer drops out, as the camera's lead is shown a little before openpilot counts it. Opened over remote access, where no drive data comes through, pretty mode and the 3D view now say so and ask to open the page on the comma's network."
