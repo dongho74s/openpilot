@@ -563,9 +563,11 @@ export function tripExtras(trip) {
 export const COMPONENT_BOX = Object.freeze({
   speed: Object.freeze({ hud: { x: 90, y: 96, w: 420, h: 362 }, compact: { x: 0, y: 0, w: 320, h: 300 } }),
   card: Object.freeze({ hud: { x: 1412, y: 64, w: 488, h: 392 }, compact: { x: 0, y: 0, w: 380, h: 300 },
-    wide: { x: 0, y: 0, w: 560, h: 228 } }),
+    wide: { x: 0, y: 0, w: 560, h: 228 }, tall: { x: 0, y: 0, w: 380, h: 640 } }),
   // what the phone is playing: album art, title, artist, progress
   music: Object.freeze({ compact: { x: 0, y: 0, w: 320, h: 84 }, wide: { x: 0, y: 0, w: 560, h: 72 } }),
+  // the car ahead: distance, its speed, radar or camera (head units, in the left column)
+  lead: Object.freeze({ compact: { x: 0, y: 0, w: 320, h: 112 } }),
 });
 // kept for callers of the first version
 export const SPEED_GROUP = COMPONENT_BOX.speed.hud;
@@ -580,7 +582,7 @@ export function fitBox(kind, variant, rect, { kMax = 1.25, alignX = 0.5, alignY 
   return { variant, box, tx, ty, k };
 }
 
-export const LAYOUT_BANDS = Object.freeze({ wide: 2.9, landscape: 1.3, tablet: 0.7 });
+export const LAYOUT_BANDS = Object.freeze({ wide: 2.9, landscape: 1.9, headunit: 1.3, tablet: 0.7 });
 
 /** Design canvas size and where each part goes, for a viewport of w x h CSS pixels. Speed is always on the left and
  * navigation (or this drive) on the right, as on the HUD; ui scales the chip, clock, road line, alert and labels.
@@ -602,8 +604,7 @@ export function prettyLayout(w, h) {
     };
   }
   if (aspect >= LAYOUT_BANDS.landscape) {
-    // landscape screens (4:3 .. 2.9:1: tablets, head units such as 1920 x 1280, phones on their side):
-    // compact speed | road | compact navigation card, small panels so the road leads
+    // a phone on its side (1.9 .. 2.9:1): compact speed | road | compact navigation card, small panels
     const H = 480, W = 480 * aspect;
     const left = Math.max(150, 0.21 * W), right = Math.max(180, 0.27 * W);
     const scene = sceneViewport(12 + left, 0, W - 24 - left - right, H);
@@ -613,6 +614,25 @@ export function prettyLayout(w, h) {
       card: fitBox('card', 'compact', { x: W - 12 - right, y: 96, w: right, h: 300 }, { kMax: 0.8 }),
       music: fitBox('music', 'compact', { x: 12, y: H - 110, w: left, h: 96 }, { kMax: 0.8, alignY: 1 }),
       scene, chip: { x: scene.cx, y: 16, anchor: 'center' }, status: { x: W - 22, y: 34 }, info: { x: scene.cx, y: H - 42 },
+      alert: { cx: scene.cx, top: null },
+    };
+  }
+  if (aspect >= LAYOUT_BANDS.headunit) {
+    // head units and tablets on their side (4:3 .. 1.9:1, such as 1920 x 1280): the full height is used.
+    // Left: speed at the top, music at the bottom. Right: a tall card (the map with the turn and remainder, or the
+    // turn with this drive below it). The road in between.
+    const H = 480, W = 480 * aspect;
+    const left = 0.26 * W, right = 0.31 * W;
+    const scene = sceneViewport(12 + left, 0, W - 24 - left - right, H);
+    const speed = fitBox('speed', 'compact', { x: 10, y: 54, w: left, h: 250 }, { kMax: 0.85, alignY: 0 });
+    const speedBottom = speed.ty + speed.box.h * speed.k;
+    const music = fitBox('music', 'compact', { x: 12, y: H - 106, w: left, h: 94 }, { kMax: 0.85, alignY: 1 });
+    return {
+      kind: 'headunit', W, H, scale: h / H, ui: 0.8, speed, music,
+      card: fitBox('card', 'tall', { x: W - 12 - right, y: 58, w: right, h: H - 70 }, { kMax: 0.85, alignY: 0.5 }),
+      // the car ahead fills the gap between speed and music (the road line then only says where the road goes)
+      lead: fitBox('lead', 'compact', { x: 12, y: speedBottom + 10, w: left, h: music.ty - speedBottom - 20 }, { kMax: 0.85 }),
+      scene, chip: { x: scene.cx, y: 16, anchor: 'center' }, status: { x: W - 22, y: 32 }, info: { x: scene.cx, y: H - 42 },
       alert: { cx: scene.cx, top: null },
     };
   }

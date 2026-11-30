@@ -362,9 +362,11 @@ export class PrettyRenderer {
     this.group(L.card, () => {
       if (L.card.variant === 'hud') this.drawCard(view, data, pal);
       else if (L.card.variant === 'wide') this.drawCardWide(view, data, pal);
+      else if (L.card.variant === 'tall') this.drawCardTall(view, data, pal);
       else this.drawCardCompact(view, data, pal);
     });
     if (L.music && data.music) this.group(L.music, () => this.drawMusic(L.music.variant, data.music, pal));
+    if (L.lead) this.group(L.lead, () => this.drawLeadCard(view, pal));
     this.withUi(() => {
       this.drawChipAndStatus(data, pal);
       this.drawRoadInfo(view, data, pal);
@@ -682,7 +684,9 @@ export class PrettyRenderer {
     const p = this.p, L = this.layout, g = data.guidance, lead = view.lead;
     const runs = [];
     if (M.guidanceVisible(g) && g.mainText) runs.push([`${g.mainText} 방면`, 17, pal.fg, 'semibold']);
-    if (lead && lead.opacity >= 0.5) {
+    if (L.lead) {
+      if (!runs.length) return;   // the lead has its own card on this layout
+    } else if (lead && lead.opacity >= 0.5) {
       runs.push([`앞차 ${lead.forward.toFixed(1)} m`, 17, runs.length ? pal.fg2 : pal.fg, runs.length ? 'medium' : 'semibold']);
       if (Number.isFinite(lead.speedKph)) runs.push([`${M.displaySpeed(lead.speedKph)} km/h`, 17, pal.fg2, 'medium']);
       runs.push([lead.radar ? '레이더' : '카메라', 17, pal.fg2, 'medium']);
@@ -831,6 +835,70 @@ export class PrettyRenderer {
     p.text('이번 주행 기록', cx0, divY + 22, 15, pal.fg3, 'semibold');
     this.statRow(M.tripExtras(trip), cx0, divY + 50, inner, pal, 26);
   }
+  // --- tall card (380 x 640): head units; the map with the turn and remainder, or the turn above this drive ---
+  drawCardTall(view, data, pal) {
+    const p = this.p, w = 380, h = 640, inner = w - 44;
+    this.cardShell(pal, w, h, 28);
+    if (data.map) {
+      this.mapCard(view, data, pal, 0, 0, w, h, 28);
+      return;
+    }
+    const g = data.guidance;
+    let y = 24;
+    if (M.guidanceVisible(g)) {
+      this.turnHeader(data, pal, 22, y, 92, 54, 20, w - 22);
+      y += 92 + 26;
+      this.bar(22, y, inner, 6, view.turnProgress, pal.line, pal.accent);
+      this.statRow(this.naviStats(view, data), 22, y + 28, inner, pal, 30, { labelSize: 14, unitSize: 14, gap: 16 });
+      y += 28 + 80;
+      if (data.limitKph) {
+        this.limitSign(39, y + 6, 17, 4, String(data.limitKph), 13, pal.red);
+        p.text('현재 제한속도', 64, y + 6, 17, pal.fg2, 'regular');
+        if (g.source === 'navdy') p.text('나브디 경유', w - 22, y + 6, 15, pal.fg3, 'regular', 'right');
+        y += 34;
+      }
+      p.rect(22, y, inner, 1, pal.cardLine);
+      y += 24;
+    }
+    // this drive as a list, one reading per row, spread over the room that is left
+    const trip = data.trip, ratio = M.tripAutoRatio(trip);
+    const head = M.tripHeadline(trip), extras = M.tripExtras(trip);
+    const rows = [head[0], head[1], head[2], ['자동 주행', ratio === null ? '--' : String(M.roundHalfUp(ratio)), ratio === null ? '' : '%'],
+      ...(M.guidanceVisible(g) ? [] : extras)];
+    p.text('이번 주행', 22, y + 10, 17, pal.fg2, 'semibold', 'left', 0.5);
+    y += 34;
+    const rowH = Math.max(46, Math.min(78, (h - 20 - y) / rows.length));
+    const value = Math.min(36, rowH * 0.5);
+    rows.forEach(([label, v, unit], i) => {
+      const cy = y + rowH * (i + 0.5);
+      if (i) p.rect(22, y + rowH * i, inner, 1, pal.cardLine);
+      p.text(label, 22, cy, 16, pal.fg2, 'regular');
+      const uw = unit ? p.measure(unit, 15, 'medium') + 4 : 0;
+      p.text(v, w - 22 - uw, cy, value, pal.fg, 'semibold', 'right', -0.5);
+      if (unit) p.text(unit, w - 22, cy + value * 0.18, 15, pal.fg2, 'medium', 'right');
+      if (label === '자동 주행' && ratio !== null) this.bar(22, cy + rowH * 0.3, inner * 0.45, 4, ratio / 100, pal.line, pal.accent);
+    });
+  }
+
+  // --- the car ahead (320 x 112): distance, its speed and where the reading comes from ---
+  drawLeadCard(view, pal) {
+    const p = this.p, w = 320, h = 112, lead = view.lead;
+    p.rounded(0, 0, w, h, 20, pal.card, pal.cardLine);
+    p.text('앞차', 18, 26, 15, pal.fg2, 'semibold');
+    if (!lead || lead.opacity < 0.5) {
+      p.text('없음', 18, 72, 26, pal.fg3, 'medium');
+      return;
+    }
+    p.text(lead.radar ? '레이더' : '카메라', w - 18, 26, 14, pal.fg3, 'regular', 'right');
+    const dw = p.text(lead.forward.toFixed(1), 18, 72, 40, pal.fg, 'semibold', 'left', -1);
+    p.text('m', 18 + dw + 4, 80, 18, pal.fg2, 'medium');
+    if (Number.isFinite(lead.speedKph)) {
+      const unitW = p.measure('km/h', 15, 'medium');
+      p.text('km/h', w - 18, 80, 15, pal.fg2, 'medium', 'right');
+      p.text(String(M.displaySpeed(lead.speedKph)), w - 18 - unitW - 5, 74, 28, pal.fg, 'semibold', 'right');
+    }
+  }
+
   // --- the navigation map (Carrot Navi video) filling a card, the turn on top and the trip remainder below ---
   mapCard(view, data, pal, x0, y0, w, h, r) {
     const ctx = this.ctx, p = this.p, src = data.map;

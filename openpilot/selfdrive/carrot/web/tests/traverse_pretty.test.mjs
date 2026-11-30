@@ -31,7 +31,9 @@ test("the HUD's own scene is the viewport fit for its 880 x 480 panel", () => {
 test("speed stays on the left and navigation on the right, small panels, for every screen shape", () => {
   const kind = (w, h) => M.prettyLayout(w, h).kind;
   assert.equal(kind(1920, 480), "wide");
-  for (const [w, h] of [[2340, 1080], [1920, 1280], [1280, 720], [1024, 768]]) assert.equal(kind(w, h), "landscape", `${w}x${h}`);
+  assert.equal(kind(2340, 1080), "landscape");          // a phone on its side
+  for (const [w, h] of [[1920, 1280], [1280, 720], [1024, 768]]) assert.equal(kind(w, h), "headunit", `${w}x${h}`);
+  assert.equal(M.prettyLayout(1920, 1280).card.variant, "tall");
   assert.equal(kind(800, 800), "tablet");
   assert.equal(kind(375, 363), "tablet");               // the drive slot on a phone
   assert.equal(kind(390, 844), "portrait");
@@ -50,7 +52,7 @@ test("speed stays on the left and navigation on the right, small panels, for eve
       assert.ok(L.ui < 1);
     }
     const area = (L.scene.w * L.scene.h) / (L.W * L.H);
-    assert.ok(area >= 0.4, `${w}x${h} ${L.kind} road area ${area.toFixed(2)}`);
+    assert.ok(area >= 0.35, `${w}x${h} ${L.kind} road area ${area.toFixed(2)}`);
     assert.ok(near(L.W / L.H, w / h, 1e-9));
   }
 });
