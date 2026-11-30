@@ -242,26 +242,6 @@ class NaviGuidanceImage:
 
 
 @dataclass(frozen=True, slots=True)
-class PhoneMediaInfo:
-    title: str = ""
-    artist: str = ""
-    package_name: str = ""
-    is_playing: bool = False
-    duration_ms: int | None = None
-    position_ms: int | None = None
-    art_base64: str = ""
-    art_mime: str = ""
-    art_hash: str = ""
-    art_source: str = ""
-    art_input_chars: int | None = None
-    art_bytes: int | None = None
-    art_format: str = ""
-    art_status: str = ""
-    updated_at_ms: int | None = None
-    received_at_ms: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class NaviMediaFrame:
     key: str
     sequence: int
@@ -374,30 +354,6 @@ class TpmsInfo:
 
 
 @dataclass(frozen=True, slots=True)
-class HudVehicleInfo:
-    """Display-only car readings for HUD layout 2; None means the car does not report it (or not right now)."""
-    outside_temp_c: float | None = None
-    fuel_percent: float | None = None
-    oil_life_percent: float | None = None
-    battery_voltage: float | None = None
-    coolant_temp_c: float | None = None
-    engine_rpm: float | None = None
-    intake_temp_c: float | None = None
-    generator_load_percent: float | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class HudRouteGuidance:
-    """The next maneuver and the trip remainder from carrotMan (phone or Navdy navigation), for HUD layout 2."""
-    turn_distance_m: int
-    turn_info: int = -1
-    main_text: str = ""
-    goal_distance_m: int = 0
-    goal_time_s: int = 0
-    source: str = ""
-
-
-@dataclass(frozen=True, slots=True)
 class ClusterAlert:
     text1: str
     text2: str = ""
@@ -420,6 +376,7 @@ class ClusterUiState:
     lfa_active: bool | None
     left_signal: bool
     right_signal: bool
+    hazard_signal: bool
     left_blindspot: bool
     right_blindspot: bool
     lane_change: str | None
@@ -437,6 +394,7 @@ class ClusterUiState:
     surround_view_active: bool
     lanes: tuple[LaneMarking, ...]
     onroad: bool = False
+    car_fingerprint: str = ""
     active_lane_line: bool | None = None
     camera_view_mode: int = 0
     extra_left_lane_visible: bool = False
@@ -449,6 +407,7 @@ class ClusterUiState:
     right_road_edge_lateral_shift_m: float = 0.0
     throttle: float = 0.0
     brake: float = 0.0
+    brake_pressed: bool = False
     model_path: tuple[ModelPathPoint, ...] = ()
     detected_vehicles: tuple[DetectedVehicle, ...] = ()
     radar_points: tuple[RadarPoint, ...] = ()
@@ -462,7 +421,6 @@ class ClusterUiState:
     debug_plot: DebugPlotSnapshot | None = None
     trip_report: TripReportState | None = None
     navi_debug: NaviDebugInfo | None = None
-    phone_media: PhoneMediaInfo | None = None
     navi_live: NaviLiveState | None = None
     navi_dashboard: NaviDashboardState | None = None
     debug_ui_visible: bool = False
@@ -530,6 +488,7 @@ class ClusterUiState:
     traffic_state: int = 0
     driving_mode: int | None = None
     git_status: GitBranchStatus | None = None
+    cellular_data_text: str | None = None
     actual_fps: float | None = None
     cluster_core_usage_text: str | None = None
     cpu_usage_percent: float | None = None
@@ -553,11 +512,12 @@ class ClusterUiState:
     cruise_override_kph: float | None = None
     cruise_override_label: str | None = None
     cruise_override_color_mode: int = 0
+    vehicle_navi_curve_speed_kph: float | None = None
+    vehicle_navi_curve_is_ramp: bool = False
+    vehicle_navi_junction_badge: str = ""
     recorded_cutin_active: bool = False
     recorded_cutin_sound: bool = False
     alert: ClusterAlert | None = None
-    vehicle_info: HudVehicleInfo | None = None
-    route_guidance: HudRouteGuidance | None = None
 
 
 @dataclass(frozen=True, slots=True)

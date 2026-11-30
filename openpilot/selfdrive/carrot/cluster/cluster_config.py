@@ -5,7 +5,6 @@ from dataclasses import dataclass
 
 DESIGN_WIDTH = 1920
 DESIGN_HEIGHT = 480
-KST_OFFSET_SECONDS = 9 * 60 * 60
 
 Color3 = tuple[int, int, int]
 Color4 = tuple[int, int, int, int]
@@ -48,8 +47,6 @@ class ClusterTheme:
 CLUSTER_THEME_AUTO = 0
 CLUSTER_THEME_DARK = 1
 CLUSTER_THEME_LIGHT = 2
-CLUSTER_DARK_BRIGHTNESS_PERCENT = 20
-CLUSTER_LIGHT_BRIGHTNESS_PERCENT = 60
 CLUSTER_ENCODER_AUTO = 0
 CLUSTER_ENCODER_JPEG = 1
 CLUSTER_ENCODER_HARDWARE = 2
@@ -87,52 +84,6 @@ CLUSTER_SCREEN_MODE_TRIP_REPORT = 5
 CLUSTER_SCREEN_MODE_NAVI = 6
 CLUSTER_SCREEN_MODE_NAV_MODEL = 7
 CLUSTER_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
-# ClusterHudDisplayMode (same name and range as huni6 cluster_egpu): which external HUD layout to show. 0 off (the
-# panel stays dark, as with ignition off), 1 the current layout (default), 2 the 9.2-inch speed / road scene /
-# navigation-or-vehicle card layout (cluster_layout2.py); 3-6 are kept for later layouts and show layout 1 until
-# they exist.
-CLUSTER_DISPLAY_MODE_PARAM = "ClusterHudDisplayMode"
-CLUSTER_DISPLAY_MODE_OFF = 0
-CLUSTER_DISPLAY_MODE_CURRENT = 1
-CLUSTER_DISPLAY_MODE_LAYOUT2 = 2
-CLUSTER_DISPLAY_MODE_LAYOUT2_MAP = 3  # layout 2 with the Carrot Navi map in its card while navigating
-CLUSTER_DISPLAY_MODE_MAX = 6
-CLUSTER_DISPLAY_MODE_DEFAULT = CLUSTER_DISPLAY_MODE_CURRENT
-# Display modes that have their own layout so far; the others fall back to CLUSTER_DISPLAY_MODE_CURRENT.
-CLUSTER_DISPLAY_LAYOUTS = frozenset({CLUSTER_DISPLAY_MODE_CURRENT, CLUSTER_DISPLAY_MODE_LAYOUT2, CLUSTER_DISPLAY_MODE_LAYOUT2_MAP})
-# ClusterHudVehicleSlot1..4: what each cell of layout 2's vehicle card shows (cluster_layout2.vehicle_card_cells).
-# The numbers are the carrot web options; all four at AUTO keep the card as the car reports it.
-CLUSTER_VEHICLE_SLOT_PARAMS = tuple(f"ClusterHudVehicleSlot{n}" for n in range(1, 5))
-VEHICLE_SLOT_AUTO = 0
-VEHICLE_SLOT_EMPTY = 1
-VEHICLE_SLOT_BATTERY = 2
-VEHICLE_SLOT_COOLANT = 3
-VEHICLE_SLOT_INTAKE = 4
-VEHICLE_SLOT_GENERATOR = 5
-VEHICLE_SLOT_FUEL = 6
-VEHICLE_SLOT_OIL_LIFE = 7
-VEHICLE_SLOT_OUTSIDE = 8
-VEHICLE_SLOT_RPM = 9
-VEHICLE_SLOT_TOP_SPEED = 10
-VEHICLE_SLOT_HARD_ACCEL = 11
-VEHICLE_SLOT_HARD_BRAKE = 12
-VEHICLE_SLOT_MAX = VEHICLE_SLOT_HARD_BRAKE
-VEHICLE_SLOTS_AUTO = (VEHICLE_SLOT_AUTO,) * len(CLUSTER_VEHICLE_SLOT_PARAMS)
-
-
-def normalize_vehicle_slot(value: object) -> int:
-    """One ClusterHudVehicleSlot value as an int 0-12; anything else (missing, unreadable, out of range) is AUTO."""
-    if isinstance(value, bytes):
-        value = value.decode("utf-8", "ignore")
-    if isinstance(value, bool):
-        return VEHICLE_SLOT_AUTO
-    try:
-        slot = int(value.strip()) if isinstance(value, str) else int(value)
-    except (TypeError, ValueError):
-        return VEHICLE_SLOT_AUTO
-    return slot if VEHICLE_SLOT_AUTO <= slot <= VEHICLE_SLOT_MAX else VEHICLE_SLOT_AUTO
-
-
 CLUSTER_RADAR_INFO_NONE = 0
 CLUSTER_RADAR_INFO_VEHICLE_SPEED = 1
 CLUSTER_RADAR_INFO_VEHICLE_SPEED_DISTANCE = 2
@@ -368,29 +319,6 @@ def cluster_wide_camera_zoom_factor(speed_kph: float) -> float:
     )
 
 
-def normalize_cluster_display_mode(value: object) -> int:
-    """ClusterHudDisplayMode as an int 0-6; anything else (missing, unreadable, out of range) is the default, 1."""
-    if isinstance(value, bytes):
-        value = value.decode("utf-8", "ignore")
-    if isinstance(value, bool):
-        return CLUSTER_DISPLAY_MODE_DEFAULT
-    try:
-        mode = int(value.strip()) if isinstance(value, str) else int(value)
-    except (TypeError, ValueError):
-        return CLUSTER_DISPLAY_MODE_DEFAULT
-    if CLUSTER_DISPLAY_MODE_OFF <= mode <= CLUSTER_DISPLAY_MODE_MAX:
-        return mode
-    return CLUSTER_DISPLAY_MODE_DEFAULT
-
-
-def cluster_display_layout(mode: object) -> int:
-    """The layout a display mode draws: its own once it exists, layout 1 until then (0, off, draws nothing)."""
-    mode = normalize_cluster_display_mode(mode)
-    if mode == CLUSTER_DISPLAY_MODE_OFF:
-        return CLUSTER_DISPLAY_MODE_OFF
-    return mode if mode in CLUSTER_DISPLAY_LAYOUTS else CLUSTER_DISPLAY_MODE_CURRENT
-
-
 def normalize_cluster_panel_layout(value: object) -> int:
     if isinstance(value, str):
         normalized = value.strip().lower()
@@ -572,24 +500,6 @@ def normalize_cluster_radar_source_color_mode(value: object) -> int:
     return CLUSTER_RADAR_SOURCE_COLOR_DEFAULT
 
 
-def kst_clock_text(*, include_seconds: bool = False, now: float | None = None) -> str:
-    timestamp = time.time() if now is None else float(now)
-    fmt = "%H:%M:%S" if include_seconds else "%H:%M"
-    return time.strftime(fmt, time.gmtime(timestamp + KST_OFFSET_SECONDS))
-
-
-def kst_time_tuple(now: float | None = None) -> time.struct_time:
-    timestamp = time.time() if now is None else float(now)
-    return time.gmtime(timestamp + KST_OFFSET_SECONDS)
-
-
-def kst_clock_text_12h(*, include_seconds: bool = False, now: float | None = None) -> str:
-    local_time = kst_time_tuple(now)
-    hour = local_time.tm_hour % 12 or 12
-    seconds = f":{local_time.tm_sec:02d}" if include_seconds else ""
-    return f"{hour}:{local_time.tm_min:02d}{seconds}"
-
-
 def current_cluster_theme(mode: object = "auto", now: float | None = None) -> ClusterTheme:
     normalized = normalize_cluster_theme_mode(mode)
     if normalized == "dark":
@@ -597,15 +507,10 @@ def current_cluster_theme(mode: object = "auto", now: float | None = None) -> Cl
     if normalized == "light":
         return LIGHT_CLUSTER_THEME
 
-    local_hour = kst_time_tuple(now).tm_hour
+    local_hour = time.localtime(now).tm_hour if now is not None else time.localtime().tm_hour
     if local_hour >= AUTO_DARK_START_HOUR or local_hour < AUTO_LIGHT_START_HOUR:
         return DARK_CLUSTER_THEME
     return LIGHT_CLUSTER_THEME
-
-
-def cluster_theme_brightness_percent(mode: object = "auto", now: float | None = None) -> int:
-    theme = current_cluster_theme(mode, now)
-    return CLUSTER_DARK_BRIGHTNESS_PERCENT if theme.is_dark else CLUSTER_LIGHT_BRIGHTNESS_PERCENT
 
 
 BG = LIGHT_CLUSTER_THEME.bg
@@ -630,9 +535,6 @@ CAR_DARK = LIGHT_CLUSTER_THEME.default_vehicle
 
 MAX_SPEED_KPH = 260.0
 MAX_ACCEL_MPS2 = 5.0
-AMBIENT_MAX_ACCEL_MPS2 = 5.0
-AMBIENT_ACCEL_DEADBAND_MPS2 = 0.08
-AMBIENT_ACCEL_SMOOTH_TAU_SECONDS = 0.30
 CONTROLLER_ACCEL_MPS2 = 3.2
 CONTROLLER_BRAKE_MPS2 = 5.0
 COAST_DECEL_MPS2 = 0.18

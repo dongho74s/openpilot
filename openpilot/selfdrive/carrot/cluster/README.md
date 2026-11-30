@@ -1,26 +1,8 @@
 # Carrot Cluster
 
-Standalone raylib cluster UI bundle for openpilot devices. Modes 0 through 4
-use the custom 1920x480 ambient dashboard with Pretendard fonts, 700-weight
-phone music text, cover art and a one-way leftward title marquee. The KST clock
-uses 12-hour time without AM/PM at design x=1875. Blind-spot edges are 210px
-wide and fade over 0.35s: light RGB(255,152,88), dark RGB(204,88,0).
-Fullscreen 3D, trip report and the current navigation dashboard remain available
-as modes -1, 5 and 6. The latest alert overlay is drawn after every layout.
-
-Phone metadata is read from the CarrotLink sidecar by `cluster_phone_media.py`.
-Jetlink keeps the `carrot_hud_v1` cereal snapshot and its separate navigation
-media transport. Optional phone metadata and at most 8KiB of cover base64 are
-included per snapshot, within the existing 96KiB publisher bound. A cover is
-limited to 512KiB of base64, assembled atomically by SHA256, and shown only for
-the matching metadata key. Repeated fragment cycles recover dropped snapshots;
-stale telemetry clears the phone display. Sender/receiver wall-clock offsets
-do not distort playback progress.
-
-The latest graphics ownership, GBM/native cleanup, GC lifecycle and USB/NV12
-capture paths remain in place; the added fonts/textures are released by that
-same close path. Host verification does not validate comma/Jetson GPU drivers,
-physical panel output, long-duration memory stability or inference timing.
+Standalone raylib cluster UI bundle for openpilot devices. The normal and road
+camera HUDs show available tire pressures around a fixed vehicle diagram beside
+the navigation panel; pressures below 31 psi are highlighted in red.
 
 ## Code and rendering flow
 
@@ -59,7 +41,57 @@ existing stopped/slow-speed suppression remains in effect. In 3D, important
 lead distance labels retain their existing visibility even with radar info
 off; camera overlays retain their separate existing visibility rules.
 
-### Tests and synthetic pre-rendering
+### P/R-only selection on `thftgr/carrot-wip-cluster`
+
+Based on `carrot-wip` `612881c4d9`, this branch selectively applies the display
+work from `thftgr/carrot-wip` commit `939464082f`. Only onroad P and R select
+the imported parking/reversing screens. Other gears (including N, L and unknown)
+and offroad retain the selected upstream screen mode. Alerts and the shared
+indicator status remain drawn over both special screens.
+
+The imported clean driving layout, path rails, badges and surrounding-model
+code is retained for future review. `cluster_scene.clean_ui_enabled()` is
+unconditionally false: neither `EV6_HUD_CLEAN` nor an old device flag can enable
+it. P/R selection is independent of that function. Normal driving retains the
+upstream Cybertruck, materials, path and labels, including the enlarged distant
+L1 metrics. Device UI sleep changes were excluded.
+
+P/R model resources are loaded only when a special screen is first prepared,
+use separate handles from the driving model, and are released before the GL
+context closes. CarParams identity selects the P/R image with an EV6 fallback;
+it does not alter the driving scene. Reverse lines remain an illustrative EV6
+wheelbase/steering-ratio reference, not camera video or measured free space.
+The device files `/data/ev6_park_screen_off` and `/data/ev6_reverse_screen_off`
+disable the respective screen. `/data/ev6_weather_off` disables the imported
+parking-weather fetcher; previews disable network fetching.
+
+Linux validation and pre-rendering (from the repository root):
+
+```bash
+PYTHONPATH=. .venv/bin/python -m pytest -c /dev/null -p no:cacheprovider --confcutdir=openpilot/selfdrive/carrot/tests openpilot/selfdrive/carrot/tests/test_cluster_ev6_hud.py openpilot/selfdrive/carrot/tests/test_cluster_scene.py openpilot/selfdrive/carrot/tests/test_cluster_display.py openpilot/selfdrive/carrot/tests/test_cluster_vehicle_shader_gles.py
+PYTHONPATH=. .venv/bin/python openpilot/selfdrive/carrot/cluster/render_gear_screens.py --output build/cluster_gear_screens --baseline-ref 612881c4d9
+```
+
+The preview uses the production raylib path on Linux, writes P/R views in both
+themes, and compares D/N frames before and after P/R against the specified Git
+baseline. It uses synthetic data without vehicle services or weather requests.
+Desktop GL images and GLES shader checks cannot establish comma GPU, USB or
+physical-device performance.
+
+2026-11-05 validation: 173 focused cases passed in the Linux environment,
+including a real surfaceless EGL/GLES shader compile/link check. This total
+counts unique cases across the initial run, the corrected missing-onroad-state
+cases and the normalized battery-value regression; reruns are not added twice.
+The existing `fuelGauge` fraction is converted to percent on P just as in the
+upstream driving gauge. Twelve P/R previews (both themes, alternate model,
+steering/BSD and alert overlay) and two context-reopen captures were rendered.
+Visual review covered P/R in both themes, the alternate car, alerts and D.
+All 12 D/N comparisons, before and after P/R, matched `612881c4d9` with zero
+changed pixels. The 13 Wiki generator tests, two local manual pages and user-docs
+mapping passed. Full builds, the full test suite and physical comma validation
+were intentionally not run. Neither code nor Wiki content was pushed.
+
+### Lead-label tests and synthetic pre-rendering
 
 From this repository checkout's root, using its Linux Python environment:
 
@@ -390,13 +422,13 @@ worker also explicitly selects `SCHED_OTHER` before `ls-remote`/`fetch`.
 Native H.264 callback output is queued as complete access units. The bounded
 queue retains the latest codec config, keyframe, and frame without waiting for
 USB; stale access units are dropped and reported instead of failing the run.
-Ambient USB brightness follows the selected theme: dark 20%, light 60%.
-Auto uses KST, light from 06:00 through 17:59 and dark otherwise. Legacy manual
-brightness arguments/Params and live exposure do not override these levels.
-Output gating still turns the panel off. `ClusterHudOrientation` supports `0`
+When `--usb-brightness` is omitted, USB launches follow `ClusterHudBrightness`:
+`0` auto follows live `wideRoadCameraState.exposureValPercent` after samples are
+available, falling back to `deviceState.screenBrightnessPercent`; `1` through
+`100` are fixed brightness percentages. `ClusterHudOrientation` supports `0`
 (0 degrees) and `2` (180 degrees); values `1` and `3` are ignored. The existing
 web settings UI stores both Params without a custom slider path. The running
-HUD checks theme-derived brightness and stored orientation every 100 ms. Brightness
+HUD checks the stored brightness and orientation every 100 ms. Brightness
 applies without restarting. A managed H.264 orientation change exits cleanly
 and autorun relaunches immediately. The new stream uses the captured
 `10, 111, 112, 13, 14, 52, 102, 15, 17` setup sequence, including the selected
@@ -451,14 +483,14 @@ Turn-signal arrows are hidden while off and only draw during their blink-on
 phase. The top HUD also uses `carState.gearShifter`, `gearStep`, `pcmCruiseGap`,
 `selfdriveState.personality`, and `carControl.latActive` to show gear
 (`P/R/N/D/1-8`) in a smaller transparent rounded-square outline, front gap bars,
-centered cruise set speed, and the LFA active icon. This top
+cruise set speed, and the LFA active icon. This top
 drive-status row uses the same top margin as the road speed-limit sign while
 bottom-aligning gear, gap, cruise set, and LFA elements to the measured
-bottom of the cruise-set text. Gear text and outline are black in the light
-theme and white in the dark theme for every gear value. The gap display now
-draws only the four bars, keeps them close together, and right-aligns them in
-the space between gear and the centered cruise set speed while inactive bars
-are gray and active bars use the same blue as the cruise set speed. Cruise set
+bottom of the cruise-set text. The gap vehicle uses
+`selfdrive/assets/icons_mici/carrot_cruse_gap_trimmed.png` at its source aspect
+ratio and is taller than before while the gap bars keep their own size/spacing;
+all four gap bars stay visible, sit close together, and bottom-align to the
+vehicle while inactive bars are gray and active bars use `#bb3d91`. Cruise set
 speed and `km/h` use the same font size and color; paused cruise keeps the set
 speed but draws it gray, and inactive cruise draws gray `--- km/h`. The
 deceleration override keeps the selected `carrotMan.desiredSource` control
@@ -631,8 +663,6 @@ vehicles such as front-center `radarState` leads; `1` leaves raw points
 unmerged for detail checks, including radar vehicle candidate boxes and
 radar-to-detected-vehicle speed merges. Vehicle/radar metric labels sit closer
 to the point/box top so speed and distance are less high above the vehicle.
-Detected vehicle markers use a smooth rounded vehicle-like blob instead of a
-plain cube, and vehicle ground shadows are not drawn.
 `LR`/`RR` rear-corner detections render as normal vehicle boxes at their actual
 detected positions. The older fixed rear-tire-depth 2D arrow/label is removed.
 The default drive camera sits closer to the ego roof, lower than the earlier

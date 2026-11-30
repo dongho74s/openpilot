@@ -106,6 +106,14 @@ class DbcSignalSpec:
 
 
 MODEL_LEAD_MIN_PROB = 0.50
+# Vision blind-spot display zone (FrogPilot-style red lane marking): a model
+# lead in the adjacent lane within this forward window lights the lane red.
+# Lateral is right-positive; the band is one lane beyond the ego lane lines
+# when the model reports them, else a fixed band. The hold bridges brief
+# model dropouts so the marking does not flicker.
+BSD_MODEL_ZONE_MAX_M = 50.0
+BSD_MODEL_ZONE_HOLD_S = 0.5
+BSD_MODEL_ZONE_FALLBACK_EDGE_M = 1.8
 RADAR_POINT_STALE_S = 0.25
 CORNER_DETECTION_STALE_S = 0.8
 RADAR_MIN_LONGITUDINAL_M = 0.0
@@ -217,8 +225,6 @@ LANE_CHANGE_MODEL_DIRECT_ONLY = True
 ROUTE_REPLAY_USE_LANE_CHANGE_ANIMATION = True
 LANE_LINE_PROBABILITY_MIN = 0.4
 MODEL_DIRECT_LANE_SETTLE_MIN_PROGRESS = 0.65
-MODEL_LANE_LINE_TEMPORAL_SMOOTH_ALPHA = 0.35
-MODEL_LANE_LINE_TEMPORAL_RESET_DELTA_M = 1.8
 LONGITUDINAL_PERSONALITY_GAPS = {
     "aggressive": 1,
     "standard": 2,
@@ -497,6 +503,7 @@ class RouteReplayFrame:
     active_lane_line: bool | None
     left_signal: bool
     right_signal: bool
+    hazard_signal: bool
     left_blindspot: bool
     right_blindspot: bool
     lane_width_m: float
@@ -530,6 +537,7 @@ class RouteReplayFrame:
     brake: float
     detected_vehicles: tuple[DetectedVehicle, ...]
     radar_points: tuple[RadarPoint, ...] = ()
+    brake_pressed: bool = False
     corner_radar_supported: bool = False
     tpms: TpmsInfo = TpmsInfo()
     ev_mode_valid: bool = False
@@ -605,6 +613,7 @@ class RouteReplayFrame:
     memory_used_percent: float | None = None
     disk_used_percent: float | None = None
     alert: ClusterAlert | None = None
+    car_fingerprint: str = ""
 
 
 @dataclass
@@ -1497,6 +1506,7 @@ class RouteLogParser:
         self.steer_ratio = 15.0
         self.trip_report_tracker = TripReportTracker()
         self.lane_width_m = DEFAULT_LANE_WIDTH_M
+        self._smoothed_display_steering: float | None = None
         self.left_lane_y_m: float | None = None
         self.right_lane_y_m: float | None = None
         self.outer_left_lane_y_m: float | None = None
@@ -1610,6 +1620,7 @@ class RouteLogParser:
         self.adrv_lane_changing_t = -999.0
         self.corner_radar_supported = False
         self.car_brand = ""
+        self.car_fingerprint = ""
         self.corner_radar_tracks_seen = False
         self.raw_corner_tracker = StableCornerObjectTracker()
         self.raw_corner_objects: dict[tuple[str, int], RawCornerObject] = {}
@@ -1618,6 +1629,14 @@ class RouteLogParser:
         self.live_track_radar_t = -999.0
         self.radar_detections: tuple[DetectedVehicle, ...] = ()
         self.radar_detection_t = -999.0
+        # Vision-based blind-spot display (FrogPilot-style red lane).
+        # The car's own BSM signal (0x142) never arrives on this car's tapped
+        # bus, so the red lane marking would never light from carState alone.
+        # The Trailblazer has no front radar either: radarState side leads
+        # never appear in its logs, so the display reads the driving model's
+        # adjacent-lane leads (self.model_detections) instead. Per-side hold
+        # timestamps bridge brief model dropouts.
+        self._bsd_model_until: dict[str, float] = {"left": -999.0, "right": -999.0}
         self.current_speed_kph = 0.0
         self.v_ego_cluster_seen = False
 
@@ -1692,6 +1711,17 @@ class RouteLogParser:
                 -1.0,
                 1.0,
             )
+        # Display-only temporal smoothing for the cluster lane curve:
+        # raw model curvature jitters frame to frame and the lane curve
+        # grows with forward_m squared, so far lanes shake the most.
+        # EMA (0.35 new) damps that jitter; driving control is untouched.
+        if self._smoothed_display_steering is None:
+            self._smoothed_display_steering = steering
+        else:
+            self._smoothed_display_steering = (
+                0.65 * self._smoothed_display_steering + 0.35 * steering
+            )
+        steering = self._smoothed_display_steering
 
         self.cruise_kph = self._cruise_kph_from_car_state(car_state)
         cruise_display_state = self._cruise_display_state_from_car_state(car_state, self.cruise_kph)
@@ -1717,8 +1747,15 @@ class RouteLogParser:
         lane_values = self._lane_values()
         left_signal = bool(safe_get(car_state, "leftBlinker", False))
         right_signal = bool(safe_get(car_state, "rightBlinker", False))
-        left_blindspot = bool(safe_get(car_state, "leftBlindspot", False))
-        right_blindspot = bool(safe_get(car_state, "rightBlindspot", False))
+        hazard_signal = bool(safe_get(car_state, "hazardLights", False))
+        left_bsm = bool(safe_get(car_state, "leftBlindspot", False))
+        right_bsm = bool(safe_get(car_state, "rightBlindspot", False))
+        # Red lane marking: the car's own BSM signal OR the vision side
+        # detection from the driving model. The model only sees ahead, so a
+        # car directly beside or behind the B-pillar stays invisible, same
+        # as FrogPilot's vision BSD.
+        left_blindspot = left_bsm or event_t < self._bsd_model_until["left"]
+        right_blindspot = right_bsm or event_t < self._bsd_model_until["right"]
         observed_ego_lane_offset = 0.0
         if lane_values["center"] is not None:
             observed_ego_lane_offset = clamp(-lane_values["center"] / lane_values["width"], -1.25, 1.25)
@@ -1763,6 +1800,7 @@ class RouteLogParser:
         )
 
         return RouteReplayFrame(
+            car_fingerprint=self.car_fingerprint,
             t=event_t,
             speed_kph=speed_kph,
             accel_mps2=accel_mps2,
@@ -1778,6 +1816,7 @@ class RouteLogParser:
             active_lane_line=self.active_lane_line,
             left_signal=left_signal,
             right_signal=right_signal,
+            hazard_signal=hazard_signal,
             left_blindspot=left_blindspot,
             right_blindspot=right_blindspot,
             lane_width_m=lane_values["width"],
@@ -1809,6 +1848,7 @@ class RouteLogParser:
             lane_change_continuation=lane_change_continuation,
             throttle=clamp(safe_float(car_state, "gas", 0.0), 0.0, 1.0),
             brake=clamp(safe_float(car_state, "brake", 0.0), 0.0, 1.0),
+            brake_pressed=bool(safe_float(car_state, "brakePressed", 0.0)),
             detected_vehicles=detected_vehicles,
             radar_points=radar_points,
             corner_radar_supported=self.corner_radar_active_for_display(),
@@ -1930,8 +1970,7 @@ class RouteLogParser:
         lane_lines = safe_get(model, "laneLines")
         lane_probs = safe_get(model, "laneLineProbs")
         if lane_lines is not None:
-            raw_model_lane_lines = tuple(model_line_points(lane_lines[index]) for index in range(len(lane_lines)))
-            self.model_lane_lines = smooth_temporal_model_lane_lines(self.model_lane_lines, raw_model_lane_lines)
+            self.model_lane_lines = tuple(model_line_points(lane_lines[index]) for index in range(len(lane_lines)))
         if lane_lines is not None and len(lane_lines) >= 3:
             self.cutin_lane_xs = tuple(float(value) for value in safe_get(lane_lines[1], "x", ()))
             self.cutin_left_ys = tuple(float(value) for value in safe_get(lane_lines[1], "y", ()))
@@ -1989,6 +2028,23 @@ class RouteLogParser:
             self._update_lane_change_meta(meta, "modelV2")
             self._update_model_lane_change_values(meta)
             self._update_model_meta_values(meta, model)
+        self._update_model_bsd_zone(event_t)
+
+    def _update_model_bsd_zone(self, event_t: float) -> None:
+        lane_width = self.lane_width_m or DEFAULT_LANE_WIDTH_M
+        left_edge = self.left_lane_y_m if self.left_lane_y_m is not None else -BSD_MODEL_ZONE_FALLBACK_EDGE_M
+        right_edge = self.right_lane_y_m if self.right_lane_y_m is not None else BSD_MODEL_ZONE_FALLBACK_EDGE_M
+        for vehicle in self.model_detections:
+            if vehicle.source != "modelV2.leadsV3":
+                continue
+            lon = vehicle.longitudinal_m
+            if not 0.2 < lon < BSD_MODEL_ZONE_MAX_M:
+                continue
+            lat = vehicle.lateral_m
+            if left_edge - lane_width <= lat <= left_edge:
+                self._bsd_model_until["left"] = event_t + BSD_MODEL_ZONE_HOLD_S
+            elif right_edge <= lat <= right_edge + lane_width:
+                self._bsd_model_until["right"] = event_t + BSD_MODEL_ZONE_HOLD_S
 
     def _update_lateral_plan(self, lateral_plan: Any) -> None:
         lane_width = safe_optional_float(lateral_plan, "laneWidth")
@@ -2217,6 +2273,7 @@ class RouteLogParser:
 
     def _update_car_params(self, car_params: Any) -> None:
         self.car_brand = str(safe_get(car_params, "brand", "") or "").lower()
+        self.car_fingerprint = str(safe_get(car_params, "carFingerprint", "") or "")
         wheelbase_m = safe_optional_float(car_params, "wheelbase")
         if wheelbase_m is not None and 1.5 <= wheelbase_m <= 5.0:
             self.wheelbase_m = wheelbase_m
@@ -3743,6 +3800,7 @@ def frame_to_state(frame: RouteReplayFrame) -> ClusterUiState:
     )
 
     return ClusterUiState(
+        car_fingerprint=frame.car_fingerprint,
         speed_kph=frame.speed_kph,
         accel_mps2=frame.accel_mps2,
         steering=frame.steering,
@@ -3756,6 +3814,7 @@ def frame_to_state(frame: RouteReplayFrame) -> ClusterUiState:
         active_lane_line=frame.active_lane_line,
         left_signal=frame.left_signal,
         right_signal=frame.right_signal,
+        hazard_signal=frame.hazard_signal,
         left_blindspot=frame.left_blindspot,
         right_blindspot=frame.right_blindspot,
         lane_change=frame.lane_change,
@@ -3782,6 +3841,7 @@ def frame_to_state(frame: RouteReplayFrame) -> ClusterUiState:
         right_road_edge_lateral_shift_m=right_road_edge_lateral_shift_m,
         throttle=frame.throttle,
         brake=frame.brake,
+        brake_pressed=frame.brake_pressed,
         model_path=frame.model_path,
         detected_vehicles=frame.detected_vehicles,
         radar_points=frame.radar_points,
@@ -3948,6 +4008,7 @@ def blend_frames(left: RouteReplayFrame, right: RouteReplayFrame, amount: float)
     else:
         lane_change_progress = discrete.lane_change_progress
     return RouteReplayFrame(
+        car_fingerprint=discrete.car_fingerprint,
         t=lerp(left.t, right.t),
         speed_kph=lerp(left.speed_kph, right.speed_kph),
         display_speed_kph=lerp_optional(left.display_speed_kph, right.display_speed_kph),
@@ -3966,6 +4027,7 @@ def blend_frames(left: RouteReplayFrame, right: RouteReplayFrame, amount: float)
         active_lane_line=discrete.active_lane_line,
         left_signal=discrete.left_signal,
         right_signal=discrete.right_signal,
+        hazard_signal=discrete.hazard_signal,
         left_blindspot=discrete.left_blindspot,
         right_blindspot=discrete.right_blindspot,
         lane_width_m=lerp(left.lane_width_m, right.lane_width_m),
@@ -3997,6 +4059,7 @@ def blend_frames(left: RouteReplayFrame, right: RouteReplayFrame, amount: float)
         lane_change_continuation=discrete.lane_change_continuation,
         throttle=lerp(left.throttle, right.throttle),
         brake=lerp(left.brake, right.brake),
+        brake_pressed=discrete.brake_pressed,
         detected_vehicles=discrete.detected_vehicles,
         radar_points=discrete.radar_points,
         corner_radar_supported=discrete.corner_radar_supported,
@@ -4370,58 +4433,22 @@ def model_line_points(line: Any) -> tuple[ModelPathPoint, ...]:
             continue
         points.append(ModelPathPoint(forward_m=forward_m, lateral_m=lateral_m))
         previous_forward_m = forward_m
+    # Display-only spatial smoothing: one 0.25/0.5/0.25 pass over lateral
+    # values removes point-to-point zigzag in raw model lane/edge lines
+    # without shifting the curve (endpoints unchanged). This does not
+    # touch driving control, only the cluster picture.
+    if len(points) >= 3:
+        smoothed = [points[0]]
+        for index in range(1, len(points) - 1):
+            lateral = (
+                0.25 * points[index - 1].lateral_m
+                + 0.5 * points[index].lateral_m
+                + 0.25 * points[index + 1].lateral_m
+            )
+            smoothed.append(ModelPathPoint(forward_m=points[index].forward_m, lateral_m=lateral))
+        smoothed.append(points[-1])
+        points = smoothed
     return tuple(points)
-
-
-def model_line_lateral_at_forward(points: tuple[ModelPathPoint, ...], forward_m: float) -> float | None:
-    if not points:
-        return None
-    previous = points[0]
-    if forward_m <= previous.forward_m:
-        return previous.lateral_m
-    for point in points[1:]:
-        if forward_m <= point.forward_m:
-            span = max(0.001, point.forward_m - previous.forward_m)
-            amount = clamp((forward_m - previous.forward_m) / span, 0.0, 1.0)
-            return previous.lateral_m + (point.lateral_m - previous.lateral_m) * amount
-        previous = point
-    return None
-
-
-def smooth_temporal_model_line_points(
-    previous_points: tuple[ModelPathPoint, ...],
-    current_points: tuple[ModelPathPoint, ...],
-) -> tuple[ModelPathPoint, ...]:
-    if len(previous_points) < 2 or len(current_points) < 2:
-        return current_points
-
-    smoothed: list[ModelPathPoint] = []
-    changed = False
-    for point in current_points:
-        previous_lateral_m = model_line_lateral_at_forward(previous_points, point.forward_m)
-        if previous_lateral_m is None:
-            smoothed.append(point)
-            continue
-        lateral_delta_m = point.lateral_m - previous_lateral_m
-        if abs(lateral_delta_m) > MODEL_LANE_LINE_TEMPORAL_RESET_DELTA_M:
-            return current_points
-        lateral_m = previous_lateral_m + lateral_delta_m * MODEL_LANE_LINE_TEMPORAL_SMOOTH_ALPHA
-        changed = changed or abs(lateral_m - point.lateral_m) > 0.001
-        smoothed.append(replace(point, lateral_m=lateral_m))
-
-    return tuple(smoothed) if changed else current_points
-
-
-def smooth_temporal_model_lane_lines(
-    previous_lines: tuple[tuple[ModelPathPoint, ...], ...],
-    current_lines: tuple[tuple[ModelPathPoint, ...], ...],
-) -> tuple[tuple[ModelPathPoint, ...], ...]:
-    if len(previous_lines) != len(current_lines):
-        return current_lines
-    return tuple(
-        smooth_temporal_model_line_points(previous_points, current_points)
-        for previous_points, current_points in zip(previous_lines, current_lines)
-    )
 
 
 def model_path_points_from_model_v2(model: Any) -> tuple[ModelPathPoint, ...]:

@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import replace
 import json
 import math
-import os
 import sys
 import time
 from pathlib import Path
@@ -20,12 +19,9 @@ from cluster_models import (
     NaviDebugInfo,
     NaviGuidanceImage,
     NaviTrafficLightInfo,
-    PhoneMediaInfo,
 )
-from cluster_layout2 import route_guidance_from_carrot_man, vehicle_info_from_car_state
 from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit
 from cluster_navi_source import NaviIpcMediaSource
-from cluster_phone_media import PhoneMediaReader, PHONE_MEDIA_DEFAULT_PATHS
 from cluster_route_replay import RouteLogParser, finite_float, frame_to_state, safe_get, safe_optional_float
 from cluster_utils import clamp
 
@@ -44,7 +40,12 @@ OPENPILOT_ROOT = find_openpilot_root(Path(__file__).resolve().parent)
 if OPENPILOT_ROOT is not None:
     sys.path.insert(0, str(OPENPILOT_ROOT))
 
-from openpilot.selfdrive.carrot.deceleration_source import deceleration_source_presentation, external_navigation_connected
+from openpilot.selfdrive.carrot.deceleration_source import (
+    deceleration_source_presentation,
+    external_navigation_connected,
+    format_vehicle_navi_junction,
+)
+VEHICLE_NAVI_CURVE_SPEED_MAX_KPH = 250.0
 
 LIVE_NAV_ROUTE_MAX_POINTS = 4096
 LIVE_NAVI_IMAGE_BASE64_MAX_CHARS = 2 * 1024 * 1024
@@ -179,7 +180,6 @@ class OpenpilotLiveSource:
             print(f"Carrot navigation media IPC unavailable: {exc}", flush=True)
             self._carrot_navi_media = None
         self._standby_state = standby_state()
-        self._phone_media_reader = PhoneMediaReader()
         self.profile_enabled = False
         self._profile_samples: list[tuple[str, float]] = []
         try:
@@ -320,7 +320,7 @@ class OpenpilotLiveSource:
             state = frame_to_state(frame)
             self._profile_add("source.live.frame_to_state", profile_stage)
 
-            self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
+            self.last_state = self._with_live_hud_state(self._with_debug_state(state))
             self.frames += 1
             return self.last_state
 
@@ -328,7 +328,7 @@ class OpenpilotLiveSource:
         state = self._standby_state
         self._profile_add("source.live.standby_state", profile_stage)
 
-        self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
+        self.last_state = self._with_live_hud_state(self._with_debug_state(state))
         return self.last_state
 
     def _with_live_hud_state(self, state: ClusterUiState) -> ClusterUiState:
@@ -447,9 +447,19 @@ class OpenpilotLiveSource:
             else None
         )
         vehicle_navi_available = bool(safe_get(carrot_man, "vehicleNaviAvailable", False))
-        # Layout 2 only: the car's display readings and the next maneuver (both None when not reported).
-        vehicle_info = vehicle_info_from_car_state(car_state) if self._service_alive("carState") else None
-        route_guidance = route_guidance_from_carrot_man(carrot_man) if self._service_alive("carrotMan") else None
+        raw_curve_speed = safe_optional_float(carrot_man, "vehicleNaviCurveCurrentSpeed")
+        if raw_curve_speed is None or raw_curve_speed <= 0.0 or raw_curve_speed >= VEHICLE_NAVI_CURVE_SPEED_MAX_KPH or external_nav_active:
+            vehicle_navi_curve_speed_kph = None
+        else:
+            vehicle_navi_curve_speed_kph = min(raw_curve_speed, VEHICLE_NAVI_CURVE_SPEED_MAX_KPH)
+        vehicle_navi_curve_is_ramp = bool(vehicle_navi_curve_speed_kph is not None and safe_get(carrot_man, "vehicleNaviCurveIsRamp", False))
+        vehicle_navi_junction_badge = ""
+        if not external_nav_active:
+            vehicle_navi_junction_badge = format_vehicle_navi_junction(
+                int(safe_get(carrot_man, "vehicleNaviJunctionType", 0) or 0),
+                int(safe_get(carrot_man, "vehicleNaviJunctionSide", 0) or 0),
+                float(safe_get(carrot_man, "vehicleNaviJunctionDistance", 0) or 0),
+            )
         if state.cruise_kph is not None and state.cruise_display_state != "off":
             # Keep this priority and the thresholds in sync with mici's SetSpeedOverride.
             longitudinal_plan = self._service_data("longitudinalPlan")
@@ -486,8 +496,9 @@ class OpenpilotLiveSource:
             cruise_override_kph=cruise_override_kph,
             cruise_override_label=cruise_override_label,
             cruise_override_color_mode=cruise_override_color_mode,
-            vehicle_info=vehicle_info,
-            route_guidance=route_guidance,
+            vehicle_navi_curve_speed_kph=vehicle_navi_curve_speed_kph,
+            vehicle_navi_curve_is_ramp=vehicle_navi_curve_is_ramp,
+            vehicle_navi_junction_badge=vehicle_navi_junction_badge,
         )
 
     def _live_cluster_alert(self, current_alert: ClusterAlert | None, onroad: bool) -> ClusterAlert | None:
@@ -610,27 +621,6 @@ class OpenpilotLiveSource:
         if self._carrot_navi_media is not None:
             self._carrot_navi_media.close()
         return None
-
-    @staticmethod
-    def _resolve_phone_media_paths() -> tuple[Path, ...]:
-        paths: list[Path] = []
-        env_path = str(os.environ.get("CARROTLINK_PHONE_MEDIA_PATH", "")).strip()
-        if env_path:
-            paths.append(Path(env_path))
-        for value in PHONE_MEDIA_DEFAULT_PATHS:
-            candidate = Path(value)
-            if candidate not in paths:
-                paths.append(candidate)
-        return tuple(paths)
-
-    def _with_phone_media(self, state: ClusterUiState) -> ClusterUiState:
-        media = self._read_phone_media_info()
-        if media == state.phone_media:
-            return state
-        return replace(state, phone_media=media)
-
-    def _read_phone_media_info(self) -> PhoneMediaInfo | None:
-        return self._phone_media_reader.read()
 
     def _apply_service_update(self, service: str, event_t: float) -> None:
         data = self.sm[service]
@@ -1350,6 +1340,7 @@ def standby_state() -> ClusterUiState:
         lfa_active=None,
         left_signal=False,
         right_signal=False,
+        hazard_signal=False,
         left_blindspot=False,
         right_blindspot=False,
         lane_change=None,

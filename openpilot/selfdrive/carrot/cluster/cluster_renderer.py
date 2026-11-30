@@ -5,13 +5,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from io import BytesIO
 import base64
-import binascii
+import json  # EV6 HUD patch v17
 import math
+import threading  # EV6 HUD patch v17
 import os
 import time
-import traceback
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +21,7 @@ from openpilot.common.transformations.camera import DEVICE_CAMERAS, view_frame_f
 from openpilot.common.transformations.orientation import rot_from_euler
 from openpilot.selfdrive.carrot.deceleration_source import navigation_status_presentation
 from openpilot.selfdrive.carrot.signal_display import SignalDisplayReader, project_box
+from openpilot.selfdrive.carrot.lead_brake_lights import BrakeDisplayReader
 
 from cluster_gles_dmabuf import DirectNv12DmabufError, create_tici_nv12_dmabuf_pool
 from cluster_gles_readback import DirectNv12ReadbackError, create_tici_direct_readback
@@ -46,9 +47,6 @@ from cluster_config import (
     CLUSTER_RADAR_INFO_VEHICLE_SPEED,
     CLUSTER_RADAR_INFO_VEHICLE_SPEED_DISTANCE,
     CLUSTER_RADAR_SOURCE_COLOR_BY_SOURCE,
-    CLUSTER_DISPLAY_MODE_CURRENT,
-    CLUSTER_DISPLAY_MODE_LAYOUT2,
-    CLUSTER_DISPLAY_MODE_LAYOUT2_MAP,
     CLUSTER_SCREEN_MODE_DEBUG,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
@@ -76,13 +74,10 @@ from cluster_config import (
     cluster_camera_view_prefers_wide,
     cluster_wide_camera_zoom_factor,
     current_cluster_theme,
-    kst_clock_text,
-    kst_clock_text_12h,
     normalize_cluster_screen_mode,
     normalize_cluster_panel_layout,
     normalize_cluster_theme_mode,
 )
-from cluster_layout2_draw import Layout2DrawMixin
 from cluster_models import (
     ClusterAlert,
     ClusterUiState,
@@ -95,13 +90,8 @@ from cluster_models import (
     NaviLaneInfo,
     NaviLiveState,
     NaviTrafficLightInfo,
-    PhoneMediaInfo,
     RouteOverlay,
     TripReportState,
-)
-from cluster_layout import (
-    ambient_bsm_edges, ambient_power_gauge, extrapolated_media_position_ms,
-    fitted_text_size, leftward_loop_marquee_offset, smooth_bsm_opacity, smooth_ambient_accel,
 )
 from cluster_scene import (
     ClusterScene,
@@ -111,9 +101,11 @@ from cluster_scene import (
     Vec3,
     VehicleBox,
     build_cluster_scene,
+    clean_ui_enabled,
     cluster_scene_state_key,
 )
 from cluster_system_monitor import SystemStats, SystemStatsSampler
+from cluster_vehicle_models import ego_model_name
 from cluster_utils import blink_visible, clamp
 
 
@@ -124,7 +116,36 @@ OPENPILOT_ADDON_FONT_DIR = SELFDRIVE_DIR / "assets" / "addon" / "font"
 KAIGEN_GOTHIC_KR_BOLD_FONT_PATH = OPENPILOT_FONT_DIR / "KaiGenGothicKR-Bold.ttf"
 JETBRAINS_MONO_FONT_PATH = OPENPILOT_FONT_DIR / "JetBrainsMono-Medium.ttf"
 VEHICLE_MODEL_PATH = CLUSTER_DIR / "assets" / "models" / "cybertruck" / "cybertruck_cluster.obj"
+PARK_VEHICLE_MODEL_PATH = CLUSTER_DIR / "assets" / "models" / "ev6" / "ev6_cluster.obj"
+OTHER_VEHICLE_MODELS_DIR = CLUSTER_DIR / "assets" / "models" / "others"
+OTHER_VEHICLE_MODEL_PATH = CLUSTER_DIR / "assets" / "models" / "generic" / "generic_car_cluster.obj"
 TPMS_CAR_ICON_PATH = CLUSTER_DIR / "assets" / "images" / "tpms_toy_car.png"
+# 2D Trailblazer artwork (owner request, 2026-10-22): replaces the OBJ model in
+# the 3D scene with a photo-based billboard; lamp and side-mirror flash overlays
+# mirror the ego turn signals / brake on the ego vehicle.
+VEHICLE_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "trailblazer_vehicle.png"
+# Parked (P) screen photo for the Trailblazer (owner request, 2026-11-10):
+# front 3/4 photo on a dark floor, plate blurred, transparent background.
+# Shown instead of the EV6 3D model on the parked screen for this car.
+TRAILBLAZER_PARK_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "trailblazer_park.png"
+TRAILBLAZER_FINGERPRINT = "CHEVROLET_TRAILBLAZER"
+TRAILBLAZER_REVERSE_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "trailblazer_reverse.png"
+# Light positions in trailblazer_reverse.png, as (x, y) fractions of the photo.
+# Measured from the user's rear photo: the reverse lamps sit low in each cluster,
+# the turn-signal lens sits on the main lamp above them.
+TRAILBLAZER_REVERSE_LIGHTS = {
+    "reverse": ((95 / 885.0, 350 / 735.0), (790 / 885.0, 350 / 735.0)),
+    "hazard": ((85 / 885.0, 273 / 735.0), (795 / 885.0, 273 / 735.0)),
+}
+VEHICLE_LAMP_LEFT_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "trailblazer_lamp_left.png"
+VEHICLE_LAMP_RIGHT_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "trailblazer_lamp_right.png"
+VEHICLE_LAMP_BRAKE_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "trailblazer_lamp_brake.png"
+VEHICLE_MIRROR_LEFT_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "trailblazer_mirror_left.png"
+VEHICLE_MIRROR_RIGHT_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "trailblazer_mirror_right.png"
+VEHICLE_IMAGE_ASPECT = 1081 / 899  # artwork height / width (alpha-cropped, 2026-10-27 owner photo)
+BOLT_VEHICLE_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "bolt_vehicle.png"
+BOLT_VEHICLE_IMAGE_ASPECT = 1000 / 900  # owner-supplied Bolt photo, cropped 900x1000
+VEHICLE_IMAGE_HEIGHT_SCALE = 1.55  # billboard height vs the vehicle box height
 SPEED_BG_PATH = SELFDRIVE_DIR / "assets" / "images" / "speed_bg.png"
 TRAFFIC_RED_ICON_PATH = SELFDRIVE_DIR / "assets" / "images" / "traffic_red.png"
 TRAFFIC_GREEN_ICON_PATH = SELFDRIVE_DIR / "assets" / "images" / "traffic_green.png"
@@ -247,7 +268,7 @@ FOLLOW_GAP_ICON_W = FOLLOW_GAP_ICON_H * FOLLOW_GAP_ICON_ASPECT
 TOP_CRUISE_CENTER_X = FOLLOW_STATUS_CENTER_X + 202
 TOP_CRUISE_FONT_SIZE = 27.0 * DRIVE_STATUS_SCALE
 TOP_CRUISE_UNIT_FONT_SIZE = TOP_CRUISE_FONT_SIZE
-WIFI_STATUS_CENTER_X = 160
+WIFI_STATUS_CENTER_X = 70
 WIFI_STATUS_ICON_SIZE = 48.0
 # Connectivity pair anchor (layout rearranged 2026-11-18): Wi-Fi moved
 # here from the top-left, Bluetooth moved up from the bottom status line.
@@ -273,12 +294,11 @@ NAV_STATUS_CENTER_X = WIFI_STATUS_CENTER_X - 22.0
 NAV_STATUS_CENTER_Y = 99.0
 NAV_STATUS_FONT_SIZE = 22.0
 LFA_STATUS_CENTER_X = 70  # Top-left end (moved from the top-right, 2026-11-18).
-
 LFA_STATUS_ICON_SIZE = 34.0 * DRIVE_STATUS_SCALE
 LFA_LANE_ICON_WIDTH_SCALE = 2.0
 LFA_LANE_ICON_TOP_OFFSET = 3.0
 TOP_STATUS_CENTER_Y = 55.0
-TOP_CLOCK_CENTER_X = 315.0
+TOP_CLOCK_CENTER_X = 240.0
 TOP_ICON_SIZE = 34.0 * DRIVE_STATUS_SCALE
 DRIVE_STATUS_BOX_RADIUS = 8.0 * DRIVE_STATUS_SCALE
 SPEED_HUD_SCALE = 0.8
@@ -297,6 +317,14 @@ CRUISE_OVERRIDE_SPEED_CENTER_Y = SPEED_PANEL_Y + 30 * SPEED_HUD_SCALE
 CRUISE_OVERRIDE_LABEL_CENTER_Y = SPEED_PANEL_Y - 4 * SPEED_HUD_SCALE
 CRUISE_OVERRIDE_LABEL_FONT_SIZE = 25 * SPEED_HUD_SCALE
 CRUISE_OVERRIDE_SPEED_FONT_SIZE = 52 * SPEED_HUD_SCALE
+VEHICLE_CURVE_SPEED_CENTER_X = CRUISE_OVERRIDE_SPEED_CENTER_X + 100.0
+VEHICLE_CURVE_SPEED_CENTER_Y = CRUISE_OVERRIDE_SPEED_CENTER_Y
+VEHICLE_CURVE_LABEL_CENTER_Y = CRUISE_OVERRIDE_LABEL_CENTER_Y
+VEHICLE_CURVE_LABEL_FONT_SIZE = 22 * SPEED_HUD_SCALE
+VEHICLE_CURVE_SPEED_FONT_SIZE = 45 * SPEED_HUD_SCALE
+VEHICLE_JUNCTION_CENTER_X = CRUISE_OVERRIDE_SPEED_CENTER_X + 46.0
+VEHICLE_JUNCTION_CENTER_Y = CRUISE_OVERRIDE_SPEED_CENTER_Y + 46.0 * SPEED_HUD_SCALE
+VEHICLE_JUNCTION_FONT_SIZE = 20 * SPEED_HUD_SCALE
 # Center the gap number in the hollow of speed_bg.png's right curl.
 SPEED_GAP_CENTER_X = SPEED_PANEL_X + SPEED_PANEL_W * 0.92
 SPEED_GAP_CENTER_Y = SPEED_PANEL_Y + SPEED_PANEL_H * 0.835
@@ -337,6 +365,30 @@ SIDE_GAUGE_VALUE_Y = 64
 SIDE_GAUGE_LABEL_OFFSET = 15
 SIDE_GAUGE_LEFT_CENTER_X = 968
 SIDE_GAUGE_COLUMN_GAP = 78
+# Bottom-right horizontal gauges (driving HUD): label left, bar middle,
+# value right. Fuel is always the bottom row.
+BOTTOM_GAUGE_RIGHT_X = 1892
+BOTTOM_GAUGE_WIDTH = 422
+BOTTOM_GAUGE_HEIGHT = 20
+BOTTOM_GAUGE_ROW_GAP = 32
+BOTTOM_GAUGE_BOTTOM_Y = 468
+# Centre gauges (owner request 2026-10-30, moved 2026-10-31): steering
+# as a curved arc and accel as a straight round bar, same width,
+# aligned left/right edges, fully at the bottom edge (1920x480
+# design, accel bar ends at y 478). 2026-10-31 16:12: the gauges
+# still covered the ego bumper, so they shrink: width 422 -> 320
+# (centred at 960), height 22 -> 16, arc sag 14 -> 10.
+# 2026-10-31 16:47: thinner and narrower again, pushed to the floor:
+# width 320 -> 280 (centred at 960), height 16 -> 13, arc sag 10 -> 8,
+# arc widths 20/14/12 -> 17/12/10, knob 7 -> 6, accel bar 456 -> 464
+# (ends at y 477, 3 px from the 480 bottom edge).
+CENTER_GAUGE_LEFT_X = 820
+CENTER_GAUGE_RIGHT_X = 1100
+CENTER_GAUGE_WIDTH = 280
+CENTER_GAUGE_HEIGHT = 13
+CENTER_STEER_ARC_Y = 445
+CENTER_STEER_ARC_SAG = 8
+CENTER_ACCEL_Y = 464
 SIDE_GAUGE_OUTLINE = (240, 244, 248, 190)
 SPEED_LIMIT_SIGN_CENTER_X = 80
 SPEED_LIMIT_SIGN_CENTER_Y = 160
@@ -431,6 +483,7 @@ GIT_STATUS_BOTTOM_MARGIN = 12
 GIT_STATUS_DOT_RADIUS = 7
 GIT_STATUS_DOT_TEXT_GAP = 6
 GIT_STATUS_MAX_TEXT_W = 610
+CELLULAR_DATA_GAP = 18
 FPS_STATUS_MARGIN = 4
 FPS_STATUS_DOT_RADIUS = 7
 FPS_STATUS_DOT_TEXT_GAP = 6
@@ -464,8 +517,122 @@ VEHICLE_MATERIAL_COLORS: dict[str, tuple[int, int, int, int]] = {
     "Material.004": (18, 20, 22, 255),
     "Material.005": (18, 20, 22, 255),
     "Material.006": (18, 20, 22, 255),
+    "other_body": (128, 136, 146, 255),  # EV6 HUD patch v4: generic fallback car (gunmetal)
+    "cabin": (24, 27, 31, 255),
 }
 DEFAULT_VEHICLE_MATERIAL_COLOR = (142, 150, 156, 255)
+VEHICLE_OTHER_TINT = (172, 178, 184)  # EV6 HUD patch v3: fallback grey
+CLEAN_SPEED_OVER_RED_KPH = 10.0  # EV6 HUD patch v6: speed turns amber above the limit, red 10+ above
+CLEAN_GHOST_TINT = (112, 118, 126)  # EV6 HUD patch v6: low-confidence side vehicles (dimmed)
+CLEAN_CUTIN_HOLD_S = 1.5  # EV6 HUD patch v6: keep a cut-in car orange this long after the flag drops
+CLEAN_CUTIN_MODEL_HOLD_S = 6.0  # ...and keep showing it with the same car model this long
+CLEAN_TTC_AMBER_S = 4.0  # EV6 HUD patch v6: lead label turns amber / red while closing in
+CLEAN_TTC_RED_S = 2.5
+# EV6 HUD patch v8: clean planned path, see cluster_scene.clean_planned_path_strips
+# The imported driving layout stays dormant; device-display sleep is not selected.
+# EV6 HUD patch v10: upstream H.264 bitrate, no navigation turn card
+# EV6 HUD patch v13: parked screen, see ClusterUiRenderer._ev6_draw_park_screen
+# EV6 HUD patch v14: ego EV6 at real size, see cluster_scene.EV6_EGO_LENGTH_M
+# EV6 HUD patch v16: parked screen polish (dark shadow, top-view car for the tyre pressures)
+# EV6 HUD patch v17: parked-screen weather, see Ev6Weather
+# EV6 HUD patch v19: weather falls back to the last known position
+# EV6 HUD patch v21: v12 freeze watchdog removed
+# EV6 HUD patch v22: signal assist chip, see ClusterUiRenderer._ev6_draw_signal_assist_chip
+CLEAN_CAMERA_SHOW_M = 1000  # speed camera chip appears this far before the camera
+CLEAN_SLOWDOWN_LABELS_KO = {
+    "turn": "커브", "vturn": "커브", "atc": "커브", "atc2": "커브", "cam": "카메라", "section": "구간단속",
+    "bump": "방지턱", "school": "어린이", "police": "경찰", "road": "도로제한", "route": "경로",
+    "model": "모델", "gas": "가속", "eco": "에코", "apply": "감속", "waze": "waze",
+}
+VEHICLE_CUTIN_TINT = (255, 150, 30)  # EV6 HUD patch v4: cut-in vehicle paint
+GROUND_DARK_RGB = (40, 43, 48)  # EV6 HUD patch v5: charcoal grey road (dark theme)
+GROUND_LIGHT_RGB = (200, 205, 211)  # EV6 HUD patch v5: silver grey road (light theme)
+GROUND_HALF_WIDTH_M = 160.0
+GROUND_Z_M = -0.03
+GROUND_ROWS_M = (-60.0, 0.0, 20.0, 40.0, 55.0, 70.0, 82.0, 92.0)
+GROUND_FADE = (0.0, 0.0, 0.0, 0.18, 0.42, 0.70, 0.90, 1.0)
+OTHER_VEHICLE_PAINT_RGB = (128, 136, 146)  # EV6 HUD patch v4: gunmetal grey body (assets/models/others)
+SIDE_VEHICLE_MODEL_SOURCES = ("liveTracks", "cornerRadar")
+SIDE_VEHICLE_MODEL_MIN_CONFIDENCE = 0.80  # below this the original small marker box is kept
+SIDE_VEHICLE_MODEL_SCALE = 0.94
+
+
+def vehicle_material_color(name: str) -> tuple[int, int, int, int]:
+    if name == "body":
+        return (238, 239, 235, 255)  # P/R EV6: Snow White Pearl
+    color = VEHICLE_MATERIAL_COLORS.get(name)
+    if color is not None:
+        return color
+    if name.startswith("rgb_") and len(name) == 10:
+        try:
+            return int(name[4:6], 16), int(name[6:8], 16), int(name[8:10], 16), 255
+        except ValueError:
+            pass
+    return DEFAULT_VEHICLE_MATERIAL_COLOR
+# EV6 HUD patch: simple Lambert + Blinn-Phong + fresnel shading for the 3D vehicle model.
+VEHICLE_LIGHT_DIR = (-0.35, -0.45, 0.82)  # towards the light (x=right, y=forward, z=up)
+VEHICLE_SHADER_VS_BODY = """
+IN vec3 vertexPosition;
+IN vec3 vertexNormal;
+IN vec4 vertexColor;
+uniform mat4 mvp;
+uniform mat4 matModel;
+uniform mat4 matNormal;
+OUT vec3 fragPos;
+OUT vec3 fragNormal;
+OUT vec4 fragColor;
+void main() {
+    fragPos = vec3(matModel * vec4(vertexPosition, 1.0));
+    fragNormal = vec3(matNormal * vec4(vertexNormal, 0.0));
+    fragColor = vertexColor;
+    gl_Position = mvp * vec4(vertexPosition, 1.0);
+}
+"""
+VEHICLE_SHADER_FS_BODY = """
+IN vec3 fragPos;
+IN vec3 fragNormal;
+IN vec4 fragColor;
+uniform vec4 colDiffuse;
+uniform vec3 lightDir;
+uniform vec3 viewPos;
+uniform vec4 paintKey;
+uniform vec4 paintOverride;
+void main() {
+    vec4 src = fragColor;
+    if (paintOverride.a > 0.5 && all(lessThan(abs(src.rgb - paintKey.rgb), vec3(0.012)))) {
+        src.rgb = paintOverride.rgb;  // warning colour replaces the body paint only
+    }
+    vec4 base = src * colDiffuse;
+    vec3 n = normalize(fragNormal);
+    vec3 v = normalize(viewPos - fragPos);
+    if (dot(n, v) < 0.0) n = -n;
+    vec3 l = normalize(lightDir);
+    float diff = max(dot(n, l), 0.0);
+    float fill = max(dot(n, normalize(vec3(0.6, 0.2, 0.4))), 0.0);
+    vec3 h = normalize(l + v);
+    float spec = pow(max(dot(n, h), 0.0), 40.0);
+    float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    float lum = dot(base.rgb, vec3(0.299, 0.587, 0.114));
+    vec3 col = base.rgb * (0.46 + 0.50 * diff + 0.12 * fill);
+    col += vec3(1.0, 0.99, 0.97) * spec * (0.10 + 0.30 * lum);
+    col += vec3(0.96, 0.97, 1.0) * fres * 0.10 * lum;
+    OUTCOLOR = vec4(min(col, vec3(1.0)), base.a);
+}
+"""
+
+
+def vehicle_shader_sources(gl_version: int) -> tuple[str, str]:
+    if gl_version in (getattr(rl, "RL_OPENGL_33", 3), getattr(rl, "RL_OPENGL_43", 4)):
+        vs = "#version 330\n#define IN in\n#define OUT out\n" + VEHICLE_SHADER_VS_BODY
+        fs = ("#version 330\n#define IN in\nout vec4 finalColor;\n#define OUTCOLOR finalColor\n"
+              + VEHICLE_SHADER_FS_BODY)
+    else:
+        vs = "#define IN attribute\n#define OUT varying\n" + VEHICLE_SHADER_VS_BODY
+        fs = ("#ifdef GL_ES\nprecision mediump float;\n#endif\n#define IN varying\n#define OUTCOLOR gl_FragColor\n"
+              + VEHICLE_SHADER_FS_BODY)
+    return vs, fs
+
+
 NV12_PACK_VERTEX_SHADER = """
 attribute vec3 vertexPosition;
 attribute vec2 vertexTexCoord;
@@ -924,232 +1091,205 @@ def label_rect_inside_bounds(
     return x >= left and y >= top and x + width <= right and y + height <= bottom
 
 
-PRETENDARD_LIGHT_FONT_PATH = OPENPILOT_FONT_DIR / "Pretendard-Light.ttf"
-
-PRETENDARD_REGULAR_FONT_PATH = OPENPILOT_FONT_DIR / "Pretendard-Regular.ttf"
-
-PRETENDARD_MEDIUM_FONT_PATH = OPENPILOT_FONT_DIR / "Pretendard-Medium.ttf"
-
-PRETENDARD_SEMIBOLD_FONT_PATH = OPENPILOT_FONT_DIR / "Pretendard-SemiBold.ttf"
-
-PRETENDARD_BOLD_FONT_PATH = OPENPILOT_FONT_DIR / "Pretendard-Bold.ttf"
-
-PHONE_MEDIA_UNICODE_FONT_PATH = PRETENDARD_BOLD_FONT_PATH
-
-AMBIENT_CRUISE_ICON_PATH = CLUSTER_DIR / "assets" / "ambient" / "cruise-set-icon.png"
-
-AMBIENT_LANE_ASSIST_ICON_PATH = CLUSTER_DIR / "assets" / "ambient" / "lane-assist-icon.png"
-
-AMBIENT_DIAG_LOG_PATHS = tuple(
-    Path(path)
-    for path in (
-        os.environ.get("CLUSTER_AMBIENT_DIAG_LOG", "").strip(),
-        "/data/media/0/cluster_ambient_diag.log",
-        "/data/media/cluster_ambient_diag.log",
-        "/tmp/cluster_ambient_diag.log",
-    )
-    if path
-)
-
-AMBIENT_DIAG_LOG_MAX_BYTES = 64 * 1024
-
-BLACK = (0, 0, 0)
-
-AMBIENT_BODY_BG = (3, 7, 18)
-
-AMBIENT_BG_EDGE = (3, 5, 10)
-
-AMBIENT_BG_CENTER = (7, 13, 26)
-
-AMBIENT_BORDER = (255, 255, 255, 51)
-
-AMBIENT_SPEED_CENTER_X = 360.0
-
-AMBIENT_SPEED_CENTER_Y = 226.5
-
-AMBIENT_SPEED_SIZE = 230.0
-
-AMBIENT_SPEED_UNIT_X = 360.0
-
-AMBIENT_SPEED_UNIT_Y = 340.0
-
-AMBIENT_SPEED_UNIT_SIZE = 32.0
-
-AMBIENT_POWER_CENTER_X = 125.0
-
-AMBIENT_POWER_FILL_X = 112.0
-
-AMBIENT_POWER_FILL_Y = 130.0
-
-AMBIENT_POWER_FILL_W = 26.0
-
-AMBIENT_POWER_FILL_H = 220.0
-
-AMBIENT_POWER_HANDLE_W = 40.0
-
-AMBIENT_POWER_HANDLE_H = 6.0
-
-AMBIENT_TOP_ROW_Y = 92.5
-
-AMBIENT_SPEED_LIMIT_CENTER_X = 666.0
-
-AMBIENT_SPEED_LIMIT_RADIUS = 36.0
-
-AMBIENT_SPEED_LIMIT_INNER_RADIUS = 29.0
-
-AMBIENT_SPEED_LIMIT_TEXT_SIZE = 32.0
-
-AMBIENT_GEAR_X = 760.8
-
-AMBIENT_GEAR_SIZE = 52.0
-
-AMBIENT_DIVIDER_H = 42.0
-
-AMBIENT_CRUISE_ICON_X = 866.6
-
-AMBIENT_CRUISE_SPEED_X = 902.6
-
-AMBIENT_CRUISE_UNIT_X = 992.7
-
-AMBIENT_CRUISE_SPEED_SIZE = 56.0
-
-AMBIENT_CRUISE_UNIT_SIZE = 25.0
-
-AMBIENT_LFA_CENTER_X = 1142.0
-
-AMBIENT_GAP_X = 884.0
-
-AMBIENT_GAP_Y = 142.0
-
-AMBIENT_GAP_BAR_W = 30.0
-
-AMBIENT_GAP_BAR_H = 12.0
-
-AMBIENT_GAP_BAR_GAP = 10.0
-
-AMBIENT_CLOCK_RIGHT_X = 1875.0
-
-AMBIENT_CLOCK_Y = 62.5
-
-AMBIENT_CLOCK_SIZE = 50.0
-
-AMBIENT_BSM_W = 210.0
-
-AMBIENT_BSM_DARK_COLOR = (204, 88, 0)
-
-AMBIENT_BSM_LIGHT_COLOR = (255, 152, 88)
-
-AMBIENT_BSM_DARK_EDGE_ALPHA = 190.0
-
-AMBIENT_BSM_DARK_CORE_ALPHA = 90.0
-
-AMBIENT_BSM_LIGHT_EDGE_ALPHA = 235.0
-
-AMBIENT_BSM_LIGHT_CORE_ALPHA = 125.0
-
-AMBIENT_BSM_FADE_SECONDS = 0.35
-
-AMBIENT_LFA_ACTIVE_COLOR = (46, 192, 79)
-
-AMBIENT_LFA_INACTIVE_COLOR = (126, 135, 148)
-
-AMBIENT_TEXT_EDGE_BOOST_ALPHA = int(os.environ.get("CLUSTER_AMBIENT_TEXT_EDGE_BOOST_ALPHA", "80"))
-
-PHONE_MEDIA_X = 1379.0
-
-PHONE_MEDIA_Y = 139.0
-
-PHONE_MEDIA_W = 440.0
-
-PHONE_MEDIA_ART_SIZE = 142.0
-
-PHONE_MEDIA_ART_CONTENT_SIZE = 140.0
-
-PHONE_MEDIA_TEXT_X = PHONE_MEDIA_X + PHONE_MEDIA_ART_SIZE + 24.0
-
-PHONE_MEDIA_TITLE_Y = 189.5
-
-PHONE_MEDIA_ARTIST_Y = 240.5
-
-PHONE_MEDIA_PROGRESS_Y = 306.0
-
-PHONE_MEDIA_TITLE_SIZE = 49.0
-
-PHONE_MEDIA_TITLE_MIN_SIZE = 34.0
-
-PHONE_MEDIA_ARTIST_SIZE = 30.0
-
-PHONE_MEDIA_TIME_SIZE = 15.0
-
-PHONE_MEDIA_PROGRESS_H = 4.0
-
-PHONE_MEDIA_UNICODE_FONT_BASE_SIZE = 160
-
-PHONE_MEDIA_TITLE_MARQUEE_SPEED = 30.0
-
-PHONE_MEDIA_TITLE_MARQUEE_HOLD_SECONDS = 1.5
-
-PHONE_MEDIA_TITLE_MARQUEE_GAP = 72.0
-
-def decode_phone_media_art_base64(value: str) -> bytes:
-    payload = value.split(",", 1)[1] if "," in value[:96] else value
-    compact = "".join(payload.split())
-    if not compact:
-        return b""
-    compact += "=" * (-len(compact) % 4)
-    return base64.b64decode(compact, altchars=b"-_", validate=True)
-
-def phone_media_image_extensions(data: bytes, mime: str) -> tuple[str, ...]:
-    detected = ""
-    if data.startswith(b"\xff\xd8\xff"):
-        detected = ".jpg"
-    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
-        detected = ".png"
-    elif data.startswith((b"GIF87a", b"GIF89a")):
-        detected = ".gif"
-    elif data.startswith(b"BM"):
-        detected = ".bmp"
-    elif len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        detected = ".webp"
-
-    mime_lower = mime.lower()
-    mime_extension = ""
-    if "jpeg" in mime_lower or "jpg" in mime_lower:
-        mime_extension = ".jpg"
-    elif "png" in mime_lower:
-        mime_extension = ".png"
-    elif "webp" in mime_lower:
-        mime_extension = ".webp"
-    elif "gif" in mime_lower:
-        mime_extension = ".gif"
-    elif "bmp" in mime_lower:
-        mime_extension = ".bmp"
-
-    extensions: list[str] = []
-    for extension in (detected, mime_extension, ".png", ".jpg"):
-        if extension and extension not in extensions:
-            extensions.append(extension)
-    return tuple(extensions)
-
-def format_duration_ms(value: int | None) -> str:
-    if value is None or value < 0:
-        return "--:--"
-    total_seconds = int(round(value / 1000.0))
-    minutes, seconds = divmod(total_seconds, 60)
-    if minutes >= 60:
-        hours, minutes = divmod(minutes, 60)
-        return f"{hours:d}:{minutes:02d}:{seconds:02d}"
-    return f"{minutes:02d}:{seconds:02d}"
-
-
-class ClusterUiRenderer(Layout2DrawMixin):
+# EV6 HUD patch v13: parked screen (gear P). The car photo stays on the device, it is not part of the patch.
+EV6_PARK_CAR_IMAGE = "/data/ev6_park_car.png"
+EV6_PARK_SCREEN_OFF_FLAG = "/data/ev6_park_screen_off"
+EV6_PARK_IMAGE_RETRY_S = 5.0
+EV6_PARK_DARK_SHADOW_FROM = 0.72  # dark theme: drop translucent pixels below this share of the photo height (ground shadow)
+EV6_PARK_WEEKDAYS_KO = ("월", "화", "수", "목", "금", "토", "일")
+EV6_PARK_COLORS_LIGHT = {"bg_top": (246, 247, 249), "bg_bot": (222, 225, 230), "text": (28, 31, 36), "muted": (118, 124, 133),
+                         "card": (255, 255, 255), "line": (214, 218, 224), "accent": (0, 122, 255)}
+EV6_PARK_COLORS_DARK = {"bg_top": (30, 33, 38), "bg_bot": (10, 11, 13), "text": (236, 238, 241), "muted": (140, 146, 155),
+                        "card": (30, 33, 38), "line": (54, 58, 65), "accent": (80, 160, 255)}
+
+# EV6 HUD patch v15: reverse screen (gear R). Kia EV6: wheelbase 2.90 m, steer ratio 16 (opendbc CarSpecs),
+# rear axle 1.44 m and rear bumper 2.34 m behind the body centre.
+EV6_REVERSE_SCREEN_OFF_FLAG = "/data/ev6_reverse_screen_off"
+EV6_REVERSE_CAR_IMAGE = "/data/ev6_reverse_car.png"  # optional replacement for the generated car image (same angle)
+EV6_REVERSE_SPRITE_SUPERSAMPLE = 2
+EV6_REVERSE_STEER_RATIO = 16.0
+EV6_REVERSE_WHEELBASE_M = 2.90
+EV6_REVERSE_REAR_AXLE_Y_M = -1.44
+EV6_REVERSE_REAR_BUMPER_Y_M = -2.34
+EV6_REVERSE_HALF_WIDTH_M = 0.95
+# Trailblazer reverse guide (2026-11-11, owner: "주차라인이 폭이 좁아 보여 차폭으로 넓혀줘"):
+# the rear-photo sprite is sized by car length (4.36 m, front +2.18 to rear -2.18)
+# with the photo's aspect (885x735), so the car reads 5.25 m wide on screen and
+# the EV6 1.90 m guide looks narrow against it. The guide half-width matches the
+# displayed photo width: 4.36 * 885 / 735 / 2 = 2.62 m.
+TRAILBLAZER_REVERSE_HALF_WIDTH_M = 4.36 * 885.0 / 735.0 / 2.0
+EV6_REVERSE_PATH_LENGTH_M = 5.0
+EV6_REVERSE_PATH_STEPS = 60
+EV6_REVERSE_MARKS = ((1.0, (255, 59, 48)), (2.0, (255, 159, 10)), (3.0, (52, 199, 89)))
+EV6_REVERSE_WARN = (255, 149, 0)
+
+# EV6 HUD patch v17: weather on the parked screen from Open-Meteo (free, no API key). A daemon thread fetches while the
+# parked screen is in use (at most every 10 min), never in the render loop; the last result is cached in /data so it
+# survives restarts and garages without signal. Location: openpilot's LastGPSPosition, rounded to ~1 km.
+EV6_WEATHER_OFF_FLAG = "/data/ev6_weather_off"
+EV6_WEATHER_CACHE = "/data/ev6_weather_cache.json"
+EV6_WEATHER_REFRESH_S = 600.0
+EV6_WEATHER_RETRY_S = 120.0
+EV6_WEATHER_MAX_AGE_S = 3600.0
+EV6_WEATHER_IDLE_S = 900.0  # stop fetching this long after the parked screen was last shown
+EV6_DUST_GRADES = (("좋음", (38, 166, 91)), ("보통", (255, 159, 10)), ("나쁨", (255, 59, 48)), ("매우나쁨", (175, 82, 222)))
+
+
+def ev6_weather_kind(code: int) -> tuple[str, str]:
+    # WMO weather codes -> (icon, Korean label)
+    if code == 0:
+        return "clear", "맑음"
+    if code in (1, 2):
+        return "partly", "구름조금"
+    if code in (45, 48):
+        return "cloudy", "안개"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow", "눈"
+    if 51 <= code <= 67 or 80 <= code <= 82:
+        return "rain", "비"
+    if code >= 95:
+        return "rain", "뇌우"
+    return "cloudy", "흐림"
+
+
+def ev6_dust_grade(pm10: float | None, pm25: float | None) -> int | None:
+    # Korean grades (Ministry of Environment): the worse of PM10 and PM2.5
+    grades = []
+    if pm10 is not None:
+        grades.append(0 if pm10 <= 30 else 1 if pm10 <= 80 else 2 if pm10 <= 150 else 3)
+    if pm25 is not None:
+        grades.append(0 if pm25 <= 15 else 1 if pm25 <= 35 else 2 if pm25 <= 75 else 3)
+    return max(grades) if grades else None
+
+
+def ev6_weather_from_response(forecast: dict, air: dict | None) -> dict:
+    current, daily = forecast.get("current", {}), forecast.get("daily", {})
+    kind, label = ev6_weather_kind(int(current.get("weather_code", 3)))
+    first = lambda key: (daily.get(key) or [None])[0]  # noqa: E731
+    day_kind, day_label = ev6_weather_kind(int(first("weather_code") or 0))
+    chance = first("precipitation_probability_max")
+    # rain / snow chance only when it is raining or snowing, or forecast for today
+    if kind in ("rain", "snow") and chance is not None:
+        label = f"{label} {chance:.0f}%"
+    elif day_kind in ("rain", "snow") and chance is not None and chance >= 30:
+        label = f"오늘 {day_label} {chance:.0f}%"  # the icon still shows the current sky
+    air_now = (air or {}).get("current", {})
+    return {"kind": kind, "label": label, "temp": float(current.get("temperature_2m", 0.0)), "max": first("temperature_2m_max"),
+            "min": first("temperature_2m_min"), "dust": ev6_dust_grade(air_now.get("pm10"), air_now.get("pm2_5"))}
+
+
+class Ev6Weather:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._data: dict | None = None
+        self._data_time = 0.0  # unix time of the last successful fetch
+        self._wanted_until = 0.0
+        self._thread = None
+        self._loaded_cache = False
+
+    def snapshot(self) -> dict | None:
+        if os.path.exists(EV6_WEATHER_OFF_FLAG):
+            return None
+        self._wanted_until = time.monotonic() + EV6_WEATHER_IDLE_S
+        if not self._loaded_cache:
+            self._loaded_cache = True
+            self._load_cache()
+        if self._thread is None and not os.environ.get("EV6_WEATHER_NO_FETCH"):
+            self._thread = threading.Thread(target=self._run, name="ev6-weather", daemon=True)
+            self._thread.start()
+        with self._lock:
+            if self._data is None or time.time() - self._data_time > EV6_WEATHER_MAX_AGE_S:  # noqa: TID251 - persisted cache spans reboots
+                return None
+            return self._data
+
+    def set(self, data: dict, data_time: float | None = None) -> None:
+        with self._lock:
+            self._data, self._data_time = data, time.time() if data_time is None else data_time  # noqa: TID251 - persisted UTC time
+
+    def _load_cache(self) -> None:
+        try:
+            with open(EV6_WEATHER_CACHE, encoding="utf-8") as f:
+                cached = json.load(f)
+            if cached.get("pos"):
+                self._last_pos = tuple(cached["pos"])  # EV6 HUD patch v19
+            self.set(cached["data"], float(cached["time"]))
+        except Exception:
+            pass
+
+    def _position(self) -> tuple[float, float] | None:
+        # LastGPSPosition lives in /dev/shm: it is cleared at boot and only set once GPS has a fix, so in a garage
+        # right after starting the car there is none. The car has not moved since the last fix, so fall back to the
+        # last known position (kept in the weather cache across restarts). EV6 HUD patch v19
+        try:
+            from openpilot.common.params import Params
+            for params in (Params("/dev/shm/params"), Params()):
+                raw = params.get("LastGPSPosition")
+                if raw:
+                    pos = json.loads(raw)
+                    self._last_pos = (round(float(pos["latitude"]), 2), round(float(pos["longitude"]), 2))
+                    break
+        except Exception:
+            pass
+        return getattr(self, "_last_pos", None)
+
+    @staticmethod
+    def _get_json(url: str) -> dict:
+        import urllib.request
+        with urllib.request.urlopen(url, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def _run(self) -> None:
+        next_fetch = 0.0
+        while True:
+            time.sleep(5.0)
+            now = time.monotonic()
+            if now > self._wanted_until or now < next_fetch or os.path.exists(EV6_WEATHER_OFF_FLAG):
+                continue
+            position = self._position()
+            if position is None:
+                if now >= getattr(self, "_no_pos_log_t", 0.0):
+                    self._no_pos_log_t = now + 600.0
+                    print("EV6 weather: no GPS position yet", flush=True)
+                next_fetch = now + 30.0
+                continue
+            lat, lon = position
+            try:
+                forecast = self._get_json(
+                    "https://api.open-meteo.com/v1/forecast" +
+                    f"?latitude={lat}&longitude={lon}&timezone=auto&forecast_days=1" +
+                    "&current=temperature_2m,weather_code" +
+                    "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max")
+                try:
+                    air = self._get_json("https://air-quality-api.open-meteo.com/v1/air-quality" +
+                                         f"?latitude={lat}&longitude={lon}&current=pm10,pm2_5")
+                except Exception:
+                    air = None
+                data = ev6_weather_from_response(forecast, air)
+                self.set(data)
+                try:
+                    with open(EV6_WEATHER_CACHE, "w", encoding="utf-8") as f:
+                        json.dump({"time": time.time(), "pos": [lat, lon], "data": data}, f)  # noqa: TID251 - persisted UTC time
+                except OSError:
+                    pass
+                next_fetch = now + EV6_WEATHER_REFRESH_S
+            except Exception as exc:
+                print(f"EV6 weather: fetch failed: {exc}", flush=True)
+                next_fetch = now + EV6_WEATHER_RETRY_S
+
+
+EV6_WEATHER = Ev6Weather()
+
+class ClusterUiRenderer:
     # Class defaults also keep lightweight object.__new__ render probes on the
     # original Korean/metric presentation without running the GPU-heavy init.
     language = CLUSTER_LANGUAGE_KO
     is_metric = True
+    _other_vehicle_models = ()
+    _other_vehicle_names = ()
+    _other_vehicle_paint = ()
+    _vehicle_shaders = ()
+    _cutin_hold = None
     panel_layout = CLUSTER_PANEL_LAYOUT_DRIVING_LEFT
-    # ClusterHudDisplayMode layout (cluster_display_layout): 1 the layouts below, 2 cluster_layout2_draw.py.
-    display_layout = CLUSTER_DISPLAY_MODE_CURRENT
 
     def __init__(
         self,
@@ -1178,7 +1318,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self._auto_overtake_checked = 0.
         self._bluetooth_connected = None
         self._bluetooth_checked = 0.
-
         self._window_open = False
         self._font = None
         self._owns_font = False
@@ -1208,6 +1347,25 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self._nv12_dmabuf_pool_disabled = False
         self._vehicle_model = None
         self._vehicle_model_load_attempted = False
+        self._vehicle_image_textures = None
+        self._vehicle_image_load_attempted = False
+        self._frame_signal_lights = (False, False)
+        self._frame_brake_lit = False
+        self._park_vehicle_model = None
+        self._park_vehicle_models_loaded = False
+        self._other_vehicle_models: list[object] = []
+        self._other_vehicle_names: list[str] = []
+        self._park_model_texture = None
+        self._park_model_key = None
+        self._trailblazer_park_tex = None
+        self._trailblazer_park_load_attempted = False
+        self._ev6_reverse_sprite = None
+        self._ev6_reverse_sprite_key = None
+        self._ev6_park_textures = None
+        self._ev6_park_retry_t = 0.0
+        self._cutin_hold: list[float] | None = None  # EV6 HUD patch v6: [colour until, x, long_m, model idx, model until]
+        self._other_vehicle_paint: list[tuple[object, int] | None] = []
+        self._vehicle_shaders: list[tuple[object, int]] = []
         self._scene_cache_key: tuple[object, ...] | None = None
         self._scene_cache: ClusterScene | None = None
         self._speed_bg_texture = None
@@ -1233,6 +1391,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self._live_road_camera = None
         self._live_road_camera_failed = False
         self._signal_display_reader = SignalDisplayReader()
+        self._brake_display_reader = BrakeDisplayReader()
         self._camera_overlay_wide = False
         self._left_turn_signal_started_at: float | None = None
         self._right_turn_signal_started_at: float | None = None
@@ -1277,29 +1436,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self.route_camera_tuning_visible = os.environ.get("CLUSTER_ROUTE_CAMERA_TUNING") == "1"
         self.profile_enabled = os.environ.get("CLUSTER_PROFILE_RENDER") == "1"
         self._profile_samples: list[tuple[str, float]] = []
-        self._ambient_fonts: dict[str, object] = {}
-        self._owned_ambient_fonts: set[str] = set()
-        self._accel_text_width = 0.0
-        self._ambient_accel_display = 0.0
-        self._ambient_accel_updated_at: float | None = None
-        self._ambient_bsm_left_opacity = 0.0
-        self._ambient_bsm_right_opacity = 0.0
-        self._ambient_bsm_updated_at: float | None = None
-        self._ambient_cruise_icon_texture = None
-        self._ambient_lane_assist_icon_texture = None
-        self._phone_media_art_texture = None
-        self._phone_media_art_hash = ""
-        self._phone_media_art_size: tuple[int, int] | None = None
-        self._phone_media_art_failed_hash = ""
-        self._phone_media_art_failures_logged: set[str] = set()
-        self._phone_media_unicode_font = None
-        self._phone_media_unicode_codepoints: tuple[int, ...] = ()
-        self._phone_media_title_key = ""
-        self._phone_media_title_started_at = 0.0
-        self._ambient_reference_texture = None
-        self._ambient_reference_texture_path = ""
-        self._ambient_render_error_logged = False
-        self._ambient_step_errors_logged: set[str] = set()
 
     def set_profile_enabled(self, enabled: bool) -> None:
         self.profile_enabled = enabled
@@ -1312,20 +1448,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
     def set_screen_mode(self, screen_mode: int) -> None:
         self.screen_mode = normalize_cluster_screen_mode(screen_mode)
         self._invalidate_trip_report_cache()
-
-    def set_display_layout(self, display_layout: int) -> None:
-        self.display_layout = display_layout
-
-    def _layout2_active(self) -> bool:
-        # The developer screens (debug panels, plots) keep their own layout so they stay reachable.
-        return self.display_layout in (CLUSTER_DISPLAY_MODE_LAYOUT2, CLUSTER_DISPLAY_MODE_LAYOUT2_MAP) and getattr(
-            self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT
-        ) not in (
-            CLUSTER_SCREEN_MODE_DEBUG,
-            CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
-            CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
-            CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
-        )
 
     def set_panel_layout(self, panel_layout: int) -> None:
         self.panel_layout = normalize_cluster_panel_layout(panel_layout)
@@ -1509,7 +1631,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
         profile_stage = self._profile_start()
         self._font = self._load_font()
         self._korean_font = self._load_korean_font()
-        self._load_ambient_fonts()
         self._profile_add("renderer.open.load_font", profile_stage)
         profile_stage = self._profile_start()
         self._load_vehicle_model()
@@ -1519,7 +1640,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self._profile_add("renderer.open.load_follow_vehicle_texture", profile_stage)
         profile_stage = self._profile_start()
         self._load_drive_status_textures()
-        self._load_ambient_icon_textures()
         self._profile_add("renderer.open.load_drive_status_textures", profile_stage)
         self._window_open = True
         self._profile_add("renderer.open.total", profile_total)
@@ -1538,7 +1658,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self._system_stats.close()
         if not self._window_open:
             return
-        self._close_ambient_resources()
+        self._close_park_textures()
         if self._direct_nv12_readback is not None:
             self._direct_nv12_readback.close()
             self._direct_nv12_readback = None
@@ -1612,6 +1732,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
         if self._tpms_car_texture is not None:
             rl.unload_texture(self._tpms_car_texture)
             self._tpms_car_texture = None
+        self._unload_vehicle_image_textures()
         if self._navi_guidance_texture is not None:
             rl.unload_texture(self._navi_guidance_texture)
             self._navi_guidance_texture = None
@@ -1644,7 +1765,19 @@ class ClusterUiRenderer(Layout2DrawMixin):
         if self._vehicle_model is not None:
             rl.unload_model(self._vehicle_model)
             self._vehicle_model = None
+        if self._park_vehicle_model is not None:
+            rl.unload_model(self._park_vehicle_model)
+            self._park_vehicle_model = None
+        self._park_vehicle_models_loaded = False
+        for other_model in self._other_vehicle_models:
+            rl.unload_model(other_model)
+        self._other_vehicle_models = []
+        self._other_vehicle_names = []
+        self._other_vehicle_paint = []
+        self._vehicle_shaders = []
+        self._cutin_hold = None
         self._vehicle_model_load_attempted = False
+        self._unload_vehicle_image_textures()
         self._scene_cache_key = None
         self._scene_cache = None
         self._camera_overlay_strip_points = None
@@ -1794,22 +1927,17 @@ class ClusterUiRenderer(Layout2DrawMixin):
 
     def render(self, state: ClusterUiState, signal_lights: tuple[bool, bool] | None = None) -> None:
         """Draw one frame into the currently active raylib render target."""
-        if signal_lights is None:
-            signal_lights = self._turn_signal_lights(state)
-        profile_stage = self._profile_start()
-        if self._layout2_active():
-            # Layout 2 draws its own alert banner (cluster_layout2_draw._l2_alert).
-            self._draw_layout2(state)
-            self._profile_add("render.layout2", profile_stage)
-            return
-        if self.screen_mode in (CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_DEBUG,
-                                CLUSTER_SCREEN_MODE_DEBUG_SYSTEM, CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
-                                CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT):
-            self._clear_ambient_dashboard()
-            self._draw_ambient_dashboard(state)
-            self._profile_add("render.ambient", profile_stage)
+        if self._ev6_park_screen_active(state):  # EV6 HUD patch v13: parked screen replaces the road view in P
+            self._ev6_draw_park_screen(state)
+        elif self._ev6_reverse_screen_active(state):
+            self._ev6_draw_reverse_screen(state)
         else:
-            if self.screen_mode == CLUSTER_SCREEN_MODE_NAVI:
+            if signal_lights is None:
+                signal_lights = self._turn_signal_lights(state)
+            self._frame_signal_lights = signal_lights
+            self._frame_brake_lit = bool(state.brake_pressed)
+            profile_stage = self._profile_start()
+            if self.screen_mode in (CLUSTER_SCREEN_MODE_DEBUG_GRAPH, CLUSTER_SCREEN_MODE_NAVI):
                 self._clear_world()
             else:
                 self._render_world(state, signal_lights)
@@ -1818,6 +1946,8 @@ class ClusterUiRenderer(Layout2DrawMixin):
             self._draw_hud(state, signal_lights)
             self._profile_add("render.hud", profile_stage)
         profile_stage = self._profile_start()
+        from openpilot.common.indicator_display import draw as draw_indicator
+        draw_indicator(530, 78, 460, self._korean_font or self._font, 24)
         self._draw_alert_overlay(getattr(state, "alert", None))
         self._profile_add("render.alert", profile_stage)
 
@@ -1867,31 +1997,637 @@ class ClusterUiRenderer(Layout2DrawMixin):
         rl.draw_line_ex(rl.Vector2(x + w * 0.29, y + height * 0.333), rl.Vector2(x + w * 0.71, y + height * 0.667), thick, color)
         rl.draw_line_ex(rl.Vector2(x + w * 0.71, y + height * 0.333), rl.Vector2(x + w * 0.29, y + height * 0.667), thick, color)
 
-    def _close_ambient_resources(self) -> None:
-        self._close_layout2_resources()
-        for name in ("_phone_media_art_texture", "_ambient_reference_texture",
-                     "_ambient_cruise_icon_texture", "_ambient_lane_assist_icon_texture"):
-            texture = getattr(self, name)
+    def _ego_model(self, name: str):
+        names = getattr(self, "_other_vehicle_names", ())
+        if name in names:
+            index = names.index(name)
+            self._set_other_paint(index, None)
+            return self._other_vehicle_models[index], name
+        return self._park_vehicle_model, "ev6"
 
+    def _close_park_textures(self) -> None:
+        textures = list(self._ev6_park_textures or ())
+        if self._park_model_texture is not None:
+            textures.append(self._park_model_texture)
+        if self._ev6_reverse_sprite:
+            textures.append(self._ev6_reverse_sprite[0])
+        self._ev6_reverse_sprite = None
+        self._ev6_reverse_sprite_key = None
+        # Detach handles first: close is idempotent, including after an interrupted unload.
+        self._ev6_park_textures = None
+        self._ev6_park_retry_t = 0.0
+        self._park_model_texture = None
+        self._park_model_key = None
+        self._park_model_retry_t = 0.0
+        failure = None
+        for texture in textures:
+            try:
+                rl.unload_texture(texture)
+            except BaseException as exc:
+                failure = failure or exc
+        if failure is not None:
+            raise failure
+
+    def _prepare_park_model_texture(self, state: ClusterUiState) -> None:
+        """Cache the selected car before binding the main frame's render target."""
+        if not self._ev6_park_screen_active(state):
+            return
+        model, key = self._ego_model(ego_model_name(state.car_fingerprint))
+        if model is None or key == self._park_model_key:
+            return
+        now = time.monotonic()
+        if now < getattr(self, "_park_model_retry_t", 0.0):
+            return
+        self._park_model_retry_t = now + EV6_PARK_IMAGE_RETRY_S
+        if self._park_model_texture is not None:
+            rl.unload_texture(self._park_model_texture)
+            self._park_model_texture = None
+        self._park_model_key = None
+        target = image = texture = None
+        try:
+            from cluster_scene import EV6_EGO_HEIGHT_M, EV6_EGO_LENGTH_M, EV6_EGO_WIDTH_M
+
+            camera = rl.Camera3D(rl.Vector3(-6.5, 7.5, 4.0), rl.Vector3(0.0, 0.0, 0.75),
+                                 rl.Vector3(0.0, 0.0, 1.0), 32.0, rl.CameraProjection.CAMERA_PERSPECTIVE)
+            view = rl.ffi.new("float[]", [camera.position.x, camera.position.y, camera.position.z])
+            for shader, loc in self._vehicle_shaders:
+                if loc >= 0:
+                    rl.set_shader_value(shader, loc, view, rl.ShaderUniformDataType.SHADER_UNIFORM_VEC3)
+            scale = ((EV6_EGO_WIDTH_M, EV6_EGO_LENGTH_M, EV6_EGO_HEIGHT_M) if key == "ev6"
+                     else (1.82, 4.35, 1.35))
+            target = rl.load_render_texture(800, 480)
+            rl.begin_texture_mode(target)
+            try:
+                rl.clear_background(rl.BLANK)
+                rl.begin_mode_3d(camera)
+                try:
+                    rl.rl_disable_backface_culling()
+                    rl.draw_model_ex(model, rl.Vector3(0.0, 0.0, 0.0), rl.Vector3(0.0, 0.0, 1.0),
+                                     0.0, rl.Vector3(*scale), rl.WHITE)
+                finally:
+                    rl.rl_enable_backface_culling()
+                    rl.end_mode_3d()
+            finally:
+                rl.end_texture_mode()
+            image = rl.load_image_from_texture(target.texture)
+            rl.image_flip_vertical(image)
+            if not self._crop_car_image(image):
+                return
+            texture = rl.load_texture_from_image(image)
+            rl.gen_texture_mipmaps(texture)
+            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+            self._park_model_texture, texture = texture, None
+            self._park_model_key = key
+            self._park_model_retry_t = 0.0
+        except Exception as exc:
+            print(f"Parked car preview unavailable: {exc}", flush=True)
+        finally:
             if texture is not None:
                 rl.unload_texture(texture)
-                setattr(self, name, None)
-        if self._phone_media_unicode_font is not None:
-            rl.unload_font(self._phone_media_unicode_font)
-            self._phone_media_unicode_font = None
-        for name in self._owned_ambient_fonts:
-            rl.unload_font(self._ambient_fonts[name])
-        self._ambient_fonts.clear()
-        self._owned_ambient_fonts.clear()
-        self._phone_media_unicode_codepoints = ()
-        self._phone_media_art_hash = self._phone_media_art_failed_hash = ""
-        self._phone_media_art_size = None
-        self._phone_media_art_failures_logged.clear()
-        self._ambient_reference_texture_path = ""
-        self._text_measure_cache.clear()
+            if image is not None:
+                rl.unload_image(image)
+            if target is not None:
+                rl.unload_render_texture(target)
+
+    @staticmethod
+    def _crop_car_image(image) -> bool:
+        rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+        alpha = np.frombuffer(rl.ffi.buffer(image.data, image.width * image.height * 4),
+                              dtype=np.uint8).reshape(image.height, image.width, 4)[..., 3]
+        rows, cols = np.nonzero(alpha.max(axis=1))[0], np.nonzero(alpha.max(axis=0))[0]
+        if not len(rows):
+            return False
+        rl.image_crop(image, rl.Rectangle(int(cols[0]), int(rows[0]),
+                                         int(cols[-1] - cols[0] + 1), int(rows[-1] - rows[0] + 1)))
+        return True
+
+    # ---- EV6 HUD patch v13: parked screen ----
+    def _ev6_park_screen_active(self, state: ClusterUiState) -> bool:
+        if not getattr(state, "onroad", False):
+            return False
+        if str(getattr(state, "gear_text", "") or "").strip().upper() != "P":
+            return False
+        now = time.monotonic()
+        if now >= getattr(self, "_ev6_park_flag_check_t", 0.0):
+            self._ev6_park_flag_check_t = now + 1.0
+            self._ev6_park_off = os.path.exists(EV6_PARK_SCREEN_OFF_FLAG)
+        return not self._ev6_park_off
+
+    def _trailblazer_park_texture(self):
+        # Parked-screen Trailblazer photo, bundled with the repo (2026-11-10).
+        # Loaded once and cached; a failed load resets the flag so the next
+        # frame retries, e.g. after a pull finishes or the GPU context is ready.
+        if self._trailblazer_park_load_attempted:
+            return self._trailblazer_park_tex
+        self._trailblazer_park_load_attempted = True
+        texture = self._load_icon_texture(TRAILBLAZER_PARK_IMAGE_PATH, "Trailblazer park")
+        if texture is None:
+            self._trailblazer_park_load_attempted = False
+            return None
+        self._trailblazer_park_tex = texture
+        return texture
+
+    def _ev6_park_car_texture(self, dark: bool):
+        # Loaded lazily from the device; a missing file is retried every few seconds so a copied photo shows up
+        # without restarting the HUD. Dark theme drops the photo's grey ground shadow (it reads as a haze on black).
+        textures = getattr(self, "_ev6_park_textures", None)
+        if textures is None:
+            now = time.monotonic()
+            if now < getattr(self, "_ev6_park_retry_t", 0.0):
+                return None
+            self._ev6_park_retry_t = now + EV6_PARK_IMAGE_RETRY_S
+            path = os.environ.get("EV6_PARK_CAR_IMAGE", EV6_PARK_CAR_IMAGE)
+            if not os.path.isfile(path):
+                return None
+            image = dark_image = None
+            textures = []
+            try:
+                image = rl.load_image(path)
+                if image.width <= 0 or image.height <= 0:
+                    return None
+                rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+                dark_image = rl.image_copy(image)
+                pixels = np.frombuffer(rl.ffi.buffer(dark_image.data, dark_image.width * dark_image.height * 4),
+                                       dtype=np.uint8).reshape(dark_image.height, dark_image.width, 4)
+                # EV6 HUD patch v16: keep the photo's ground shadow but make it black (grey reads as haze on black)
+                floor = pixels[int(dark_image.height * EV6_PARK_DARK_SHADOW_FROM):]
+                shadow = floor[..., 3] < 250
+                floor[shadow, :3] = 0
+                floor[shadow, 3] = (floor[shadow, 3] * 0.85).astype(np.uint8)
+                for img in (image, dark_image):
+                    texture = rl.load_texture_from_image(img)
+                    textures.append(texture)
+                    rl.gen_texture_mipmaps(texture)
+                    rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+                self._ev6_park_textures = textures
+            except Exception as exc:
+                print(f"EV6 parked screen: could not load {path}: {exc}", flush=True)
+                return None
+            finally:
+                if image is not None:
+                    rl.unload_image(image)
+                if dark_image is not None:
+                    rl.unload_image(dark_image)
+                if self._ev6_park_textures is None:
+                    for texture in textures:
+                        rl.unload_texture(texture)
+        return textures[1 if dark else 0]
+
+    def _ev6_draw_top_view_car(self, cx: float, cy: float, dark: bool, colors: dict) -> None:
+        # EV6 HUD patch v16: small top-view car (front up) for the tyre pressures, instead of a plain box
+        tyre = rl_color((88, 92, 100) if dark else (70, 74, 82))
+        glass = rl_color((70, 76, 86) if dark else (92, 100, 112))
+        body = rl_color(colors["card"])
+        for sx in (-1, 1):
+            for sy in (-1, 1):  # wheels peek out at the four corners, next to their pressure value
+                rl.draw_rectangle_rounded(rl.Rectangle(cx + sx * 25 - 5, cy + sy * 31 - 11, 10, 22), 0.6, 6, tyre)
+            rl.draw_ellipse(int(cx + sx * 27), int(cy - 15), 5, 3, body)  # mirrors
+        self._rounded_rect(cx - 24, cy - 54, 48, 108, 22, colors["card"], colors["line"], 2)
+        # windscreen, roof and rear window
+        rl.draw_triangle(rl.Vector2(cx - 18, cy - 24), rl.Vector2(cx - 15, cy - 9), rl.Vector2(cx + 18, cy - 24), glass)
+        rl.draw_triangle(rl.Vector2(cx + 18, cy - 24), rl.Vector2(cx - 15, cy - 9), rl.Vector2(cx + 15, cy - 9), glass)
+        rl.draw_rectangle_rounded(rl.Rectangle(cx - 15, cy - 6, 30, 30), 0.25, 6, rl_color(colors["line"]))
+        rl.draw_triangle(rl.Vector2(cx - 15, cy + 27), rl.Vector2(cx - 17, cy + 37), rl.Vector2(cx + 15, cy + 27), glass)
+        rl.draw_triangle(rl.Vector2(cx + 15, cy + 27), rl.Vector2(cx - 17, cy + 37), rl.Vector2(cx + 17, cy + 37), glass)
+
+    def _ev6_draw_weather(self, weather: dict, colors: dict, dark: bool, text) -> None:
+        # EV6 HUD patch v17: [icon] 18°  맑음 / 최고 21°  최저 12°  ● 미세먼지 좋음
+        self._ev6_draw_weather_icon(weather["kind"], 100, 272, 62, dark)
+        text(f"{weather['temp']:.0f}°", 150, 272, 52, "text")
+        text(weather["label"], 262, 276, 30, "text")
+        line = []
+        if weather.get("max") is not None and weather.get("min") is not None:
+            line.append(f"최고 {weather['max']:.0f}°  최저 {weather['min']:.0f}°")
+        text("  ".join(line), 70, 330, 22, "muted")
+        if weather.get("dust") is not None:
+            label, color = EV6_DUST_GRADES[weather["dust"]]
+            rl.draw_circle(262, 330, 7, rl_color(color))
+            text(f"미세먼지 {label}", 278, 330, 22, "muted")
+
+    @staticmethod
+    def _ev6_draw_weather_icon(kind: str, cx: float, cy: float, s: float, dark: bool) -> None:
+        sun = rl.Color(255, 184, 0, 255)
+        cloud = rl.Color(*((208, 213, 220) if dark else (176, 184, 194)), 255)
+        cloud_hi = rl.Color(*((236, 238, 241) if dark else (214, 219, 226)), 255)
+
+        def cloud_at(x, y, k, color):
+            rl.draw_circle(int(x - 0.30 * k), int(y + 0.05 * k), 0.26 * k, color)
+            rl.draw_circle(int(x + 0.02 * k), int(y - 0.12 * k), 0.34 * k, color)
+            rl.draw_circle(int(x + 0.34 * k), int(y + 0.06 * k), 0.24 * k, color)
+            rl.draw_rectangle_rounded(rl.Rectangle(x - 0.56 * k, y + 0.02 * k, 1.14 * k, 0.30 * k), 1.0, 8, color)
+
+        if kind in ("clear", "partly"):
+            sx, sy, r = (cx, cy, 0.36 * s) if kind == "clear" else (cx - 0.18 * s, cy - 0.16 * s, 0.26 * s)
+            for i in range(8):
+                a = i * math.pi / 4
+                rl.draw_line_ex(rl.Vector2(sx + math.cos(a) * r * 1.35, sy + math.sin(a) * r * 1.35),
+                                rl.Vector2(sx + math.cos(a) * r * 1.75, sy + math.sin(a) * r * 1.75), 0.07 * s, sun)
+            rl.draw_circle(int(sx), int(sy), r, sun)
+            if kind == "partly":
+                cloud_at(cx + 0.10 * s, cy + 0.12 * s, s * 0.85, cloud_hi)
+            return
+        cloud_at(cx, cy - 0.08 * s, s, cloud)
+        if kind == "rain":
+            for i in range(3):
+                x = cx - 0.30 * s + i * 0.30 * s
+                rl.draw_line_ex(rl.Vector2(x + 0.06 * s, cy + 0.36 * s), rl.Vector2(x - 0.04 * s, cy + 0.56 * s), 0.07 * s,
+                                rl.Color(64, 156, 255, 255))
+        elif kind == "snow":
+            for i in range(3):
+                rl.draw_circle(int(cx - 0.30 * s + i * 0.30 * s), int(cy + 0.48 * s), 0.07 * s, rl.Color(170, 205, 255, 255))
+
+    def _ev6_draw_battery(self, soc: float, x: float, cy: float, colors: dict, text) -> None:
+        # ClusterUiState uses the existing carState.fuelGauge fraction (0..1).
+        level = clamp(soc, 0.0, 1.0) * 100.0
+        color = (255, 59, 48) if level < 15 else (255, 159, 10) if level < 30 else (52, 199, 89)
+        w, h = 50.0, 24.0
+        self._rounded_rect(x, cy - h / 2, w, h, 6, colors["card"], colors["muted"], 2)
+        rl.draw_rectangle_rounded(rl.Rectangle(x + w + 1, cy - 5, 4, 10), 0.5, 4, rl_color(colors["muted"]))
+        if level > 0:
+            rl.draw_rectangle_rounded(rl.Rectangle(x + 4, cy - h / 2 + 4, max(3.0, (w - 8) * level / 100.0), h - 8), 0.3, 4,
+                                      rl_color(color))
+        text(f"{int(level)}%", x + w + 16, cy, 34, "text")
+
+    @staticmethod
+    def _ev6_park_duration_text(seconds: float, korean: bool = True) -> str:
+        minutes = int(round(max(0.0, seconds) / 60.0))
+        if korean:
+            return f"{minutes // 60}시간 {minutes % 60:02d}분" if minutes >= 60 else f"{minutes}분"
+        return f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+    def _ev6_draw_park_screen(self, state: ClusterUiState) -> None:
+        theme = self._current_theme()
+        korean = self.language == CLUSTER_LANGUAGE_KO
+        colors = EV6_PARK_COLORS_DARK if theme.is_dark else EV6_PARK_COLORS_LIGHT
+        rl.clear_background(rl_color(colors["bg_bot"]))
+        rl.rl_push_matrix()
+        rl.rl_scalef(self.width / DESIGN_WIDTH, self.height / DESIGN_HEIGHT, 1.0)
+        try:
+            rl.draw_rectangle_gradient_v(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT, rl_color(colors["bg_top"]),
+                                         rl_color(colors["bg_bot"]))
+
+            def text(value, x, y, size, color, anchor="left"):
+                self._draw_text(value, x, y, size, colors[color], anchor)
+
+            # left: date, clock, gear
+            now = time.localtime()
+            if self.language == CLUSTER_LANGUAGE_KO:
+                date_text = f"{now.tm_mon}월 {now.tm_mday}일 {EV6_PARK_WEEKDAYS_KO[now.tm_wday]}요일"
+            else:
+                date_text = time.strftime("%a, %b %d", now)
+            text(date_text, 70, 92, 34, "muted")
+            text(time.strftime("%H:%M", now), 64, 170, 108, "text")
+            weather = EV6_WEATHER.snapshot()  # EV6 HUD patch v17: Open-Meteo weather, fetched in the background
+            gear_y = 300
+            if weather is not None:
+                self._ev6_draw_weather(weather, colors, theme.is_dark, text)
+                gear_y = 400
+            text("P", 70, gear_y, 64, "accent")
+            text("주차" if self.language == CLUSTER_LANGUAGE_KO else "Park", 130, gear_y + 4, 30, "muted")
+            # Use the existing vehicle decoder, never infer EV6 CAN layout from the fallback picture.
+            soc = state.fuel_gauge if state.energy_gauge_label == "battery" else None
+            if soc is not None:
+                self._ev6_draw_battery(soc, 236, gear_y + 2, colors, text)
+
+            # centre: car photo on a soft floor shadow
+            car_cx, car_bottom, car_h = 790.0, 412.0, 350.0
+            for i in range(12):
+                k = 1.0 - i * 0.045
+                rl.draw_ellipse(int(car_cx), int(car_bottom - 10), int(330 * k), int(30 * k),
+                                rl.Color(0, 0, 0, 8 if theme.is_dark else 7))
+            texture = self._park_model_texture
+            if state.car_fingerprint == TRAILBLAZER_FINGERPRINT:
+                # Trailblazer: owner's photo instead of the EV6 3D model.
+                texture = self._trailblazer_park_texture() or texture
+            elif ego_model_name(state.car_fingerprint) == "ev6":
+                texture = self._ev6_park_car_texture(theme.is_dark) or texture
+            if texture is not None:
+                car_w = car_h * texture.width / max(1, texture.height)
+                rl.draw_texture_pro(texture, rl.Rectangle(0, 0, texture.width, texture.height),
+                                    rl.Rectangle(car_cx - car_w / 2, car_bottom - car_h, car_w, car_h),
+                                    rl.Vector2(0, 0), 0.0, rl.WHITE)
+
+            # tyre pressures, top view
+            tpms = getattr(state, "tpms", None)
+            cx, cy = 1290, 290
+            self._ev6_draw_top_view_car(cx, cy, theme.is_dark, colors)
+            for key, dx, dy in (("fl", -70, -34), ("fr", 70, -34), ("rl", -70, 34), ("rr", 70, 34)):
+                value = getattr(tpms, key, None) if tpms is not None else None
+                text("--" if value is None or value <= 0 else f"{value:.0f}", cx + dx, cy + dy, 30, "text", "center")
+            text("공기압 (psi)" if korean else "Tyres (psi)", cx, cy + 86, 22, "muted", "center")
+
+            # right: this trip
+            trip = getattr(state, "trip_report", None)
+            x0, x1 = 1420, 1860
+            text("이번 주행" if korean else "This trip", x0, 70, 30, "muted")
+            rows = (
+                ("거리" if korean else "Distance", format_trip_distance(trip.distance_m, self.is_metric) if trip else "--"),
+                ("시간" if korean else "Time", self._ev6_park_duration_text(trip.duration_s, korean) if trip else "--"),
+                ("평균" if korean else "Average",
+                 f"{display_speed(trip.average_speed_kph, self.is_metric):.1f} {speed_unit(self.is_metric)}" if trip else "--"),
+                ("자동주행" if korean else "Automatic", f"{trip.auto_ratio_percent:.0f} %" if trip else "--"),
+            )
+            for i, (label, value) in enumerate(rows):
+                y = 135 + i * 78
+                text(label, x0, y, 28, "muted")
+                text(value, x1, y, 40, "text", "right")
+                if i < len(rows) - 1:
+                    rl.draw_line_ex(rl.Vector2(x0, y + 39), rl.Vector2(x1, y + 39), 2, rl_color(colors["line"]))
+            if trip:
+                summary = (f"급가속 {trip.hard_accel_count} · 급감속 {trip.hard_brake_count} · 급코너 {trip.hard_corner_count}" if korean
+                           else f"Hard accel {trip.hard_accel_count} · brake {trip.hard_brake_count} · corner {trip.hard_corner_count}")
+                text(summary, x0, 445, 24, "muted")
+        finally:
+            rl.rl_pop_matrix()
+
+    # ---- EV6 HUD patch v15: reverse screen ----
+    def _ev6_reverse_screen_active(self, state: ClusterUiState) -> bool:
+        if not getattr(state, "onroad", False):
+            return False
+        if str(getattr(state, "gear_text", "") or "").strip().upper() != "R":
+            return False
+        now = time.monotonic()
+        if now >= getattr(self, "_ev6_reverse_flag_check_t", 0.0):
+            self._ev6_reverse_flag_check_t = now + 1.0
+            self._ev6_reverse_off = os.path.exists(EV6_REVERSE_SCREEN_OFF_FLAG)
+        return not self._ev6_reverse_off
+
+    @staticmethod
+    def ev6_reverse_path(steering_angle_deg: float) -> list[tuple[float, float, float]]:
+        # Rear-axle path while reversing (kinematic bicycle model): x right, y forward, heading clockwise from +y.
+        # Positive steering angle = wheel turned left, which swings the rear to the car's left.
+        curvature = math.tan(math.radians(steering_angle_deg / EV6_REVERSE_STEER_RATIO)) / EV6_REVERSE_WHEELBASE_M
+        step = EV6_REVERSE_PATH_LENGTH_M / EV6_REVERSE_PATH_STEPS
+        x, y, heading = 0.0, EV6_REVERSE_REAR_AXLE_Y_M, 0.0
+        points = []
+        for _ in range(EV6_REVERSE_PATH_STEPS + 1):
+            points.append((x, y, heading))
+            x -= math.sin(heading) * step
+            y -= math.cos(heading) * step
+            heading += curvature * step
+        return points
+
+    def _ev6_reverse_camera(self, vertical=False):
+        if vertical:
+            # vertical view, car front up: screen up = the car's front (+Y), so the
+            # reverse path runs down the screen. Higher camera so the car + 3 m of
+            # guide fit in the 480 px height.
+            camera = rl.Camera3D(rl.Vector3(0.0, -1.5, 16.0), rl.Vector3(0.0, -1.5, 0.0), rl.Vector3(0.0, 1.0, 0.0),
+                                 27.0, rl.CameraProjection.CAMERA_PERSPECTIVE)
+        else:
+            # top view, car front to the left: screen up = the car's right side
+            camera = rl.Camera3D(rl.Vector3(-2.6, -3.3, 12.5), rl.Vector3(0.0, -3.3, 0.0), rl.Vector3(1.0, 0.0, 0.0),
+                                 27.0, rl.CameraProjection.CAMERA_PERSPECTIVE)
+        if self._vehicle_shaders:
+            view_pos = rl.ffi.new("float[]", [camera.position.x, camera.position.y, camera.position.z])
+            for vehicle_shader, view_loc in self._vehicle_shaders:
+                if view_loc >= 0:
+                    rl.set_shader_value(vehicle_shader, view_loc, view_pos, rl.ShaderUniformDataType.SHADER_UNIFORM_VEC3)
+        return camera
+
+    def _ev6_draw_reverse_car_model(self, state: ClusterUiState) -> None:
+        from cluster_scene import EV6_EGO_HEIGHT_M, EV6_EGO_LENGTH_M, EV6_EGO_WIDTH_M
+
+        model, key = self._ego_model(ego_model_name(state.car_fingerprint))
+        if model is None:
+            return
+        scale = ((EV6_EGO_WIDTH_M, EV6_EGO_LENGTH_M, EV6_EGO_HEIGHT_M) if key == "ev6" else (1.82, 4.35, 1.35))
+        rl.rl_disable_backface_culling()
+        try:
+            rl.draw_model_ex(model, rl.Vector3(0.0, 0.0, 0.035), rl.Vector3(0.0, 0.0, 1.0), 0.0,
+                             rl.Vector3(*scale), rl.WHITE)
+        finally:
+            rl.rl_enable_backface_culling()
+
+    def _ev6_prepare_reverse_sprite(self, state: ClusterUiState) -> None:
+        """Build the selected car sprite outside the frame target; own every temporary GPU object."""
+        if not self._ev6_reverse_screen_active(state):
+            return
+        if state.car_fingerprint == TRAILBLAZER_FINGERPRINT:
+            # Trailblazer: use the bundled rear photo instead of the 3D model
+            # (2026-11-11, owner approved the vertical reverse-screen simulation).
+            key = ("trailblazer_reverse", self.width, self.height)
+            if self._ev6_reverse_sprite_key == key:
+                return
+            if self._ev6_reverse_sprite:
+                rl.unload_texture(self._ev6_reverse_sprite[0])
+            self._ev6_reverse_sprite_key = key
+            self._ev6_reverse_sprite = False
+            texture = self._load_icon_texture(TRAILBLAZER_REVERSE_IMAGE_PATH, "Trailblazer reverse")
+            if texture is None:
+                return
+            camera = self._ev6_reverse_camera(vertical=True)
+            centre = world_to_screen_label_anchor(rl.Vector3(0.0, 0.0, 0.0), camera, int(self.width), int(self.height))
+            front = world_to_screen_label_anchor(rl.Vector3(0.0, 2.18, 0.0), camera, int(self.width), int(self.height))
+            rear = world_to_screen_label_anchor(rl.Vector3(0.0, -2.18, 0.0), camera, int(self.width), int(self.height))
+            if centre is None or front is None or rear is None:
+                rl.unload_texture(texture)
+                return
+            car_h = abs(front.y - rear.y)
+            if car_h <= 0:
+                rl.unload_texture(texture)
+                return
+            car_w = car_h * texture.width / texture.height
+            self._ev6_reverse_sprite = (texture, (centre.x - car_w / 2, centre.y - car_h / 2, car_w, car_h))
+            return
+        model, name = self._ego_model(ego_model_name(state.car_fingerprint))
+        key = (name, self.width, self.height)
+        if model is None or self._ev6_reverse_sprite_key == key:
+            return
+        if self._ev6_reverse_sprite:
+            rl.unload_texture(self._ev6_reverse_sprite[0])
+        self._ev6_reverse_sprite_key = key
+        self._ev6_reverse_sprite = False  # Failure falls back to the live 3D model until the next context/model.
+        target = image = texture = None
+        try:
+            scale = EV6_REVERSE_SPRITE_SUPERSAMPLE
+            width, height = int(self.width * scale), int(self.height * scale)
+            target = rl.load_render_texture(width, height)
+            rl.begin_texture_mode(target)
+            try:
+                rl.clear_background(rl.Color(214, 216, 220, 0))
+                rl.begin_mode_3d(self._ev6_reverse_camera())
+                try:
+                    self._ev6_draw_reverse_car_model(state)
+                finally:
+                    rl.end_mode_3d()
+            finally:
+                rl.end_texture_mode()
+            image = rl.load_image_from_texture(target.texture)
+            rl.image_flip_vertical(image)
+            rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+            alpha = np.frombuffer(rl.ffi.buffer(image.data, image.width * image.height * 4),
+                                  dtype=np.uint8).reshape(image.height, image.width, 4)[..., 3]
+            rows = np.nonzero(alpha.max(axis=1))[0]
+            cols = np.nonzero(alpha.max(axis=0))[0]
+            if len(rows) == 0:
+                return
+            x0, y0 = int(cols[0]), int(rows[0])
+            crop_w, crop_h = int(cols[-1]) - x0 + 1, int(rows[-1]) - y0 + 1
+            rl.image_crop(image, rl.Rectangle(x0, y0, crop_w, crop_h))
+            if name == "ev6" and os.path.isfile(EV6_REVERSE_CAR_IMAGE):
+                rl.unload_image(image)
+                image = None
+                image = rl.load_image(EV6_REVERSE_CAR_IMAGE)
+            texture = rl.load_texture_from_image(image)
+            rl.gen_texture_mipmaps(texture)
+            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+            self._ev6_reverse_sprite = (texture, (x0 / scale, y0 / scale, crop_w / scale, crop_h / scale))
+            texture = None
+        except Exception as exc:
+            print(f"Reverse car preview unavailable, using the 3D model: {exc}", flush=True)
+        finally:
+            if texture is not None:
+                rl.unload_texture(texture)
+            if image is not None:
+                rl.unload_image(image)
+            if target is not None:
+                rl.unload_render_texture(target)
+
+    def _draw_trailblazer_reverse_lights(self, state: ClusterUiState, sprite) -> None:
+        """Bright reverse lamps (always on in R) and blinking turn/hazard lamps
+        on the Trailblazer rear photo. Positions are fractions of the photo."""
+        _texture, (car_x, car_y, car_w, car_h) = sprite
+
+        def glow(x, y, radius, color):
+            # concentric circles, fading outward, so the lamp reads as lit
+            for factor, alpha in ((1.0, 45), (0.68, 110), (0.42, 185), (0.22, 255)):
+                rl.draw_circle(int(x), int(y), max(1, int(radius * factor)), rl.Color(*color, alpha))
+
+        radius = max(6.0, car_w * 0.075)
+        for fx, fy in TRAILBLAZER_REVERSE_LIGHTS["reverse"]:
+            glow(car_x + fx * car_w, car_y + fy * car_h, radius, (255, 255, 255))
+        # Turn signals / hazards blink ~1 Hz while the lamp state is on.
+        # hazard_signal (both lamps) comes from carState.hazardLights: GM reports
+        # hazards as TurnSignals == 3, which sets neither left nor right blinker.
+        hazard = bool(getattr(state, "hazard_signal", False))
+        if time.monotonic() % 1.0 < 0.5:
+            for (fx, fy), active in zip(TRAILBLAZER_REVERSE_LIGHTS["hazard"],
+                                       (state.left_signal or hazard, state.right_signal or hazard)):
+                if active:
+                    glow(car_x + fx * car_w, car_y + fy * car_h, radius * 1.6, (255, 170, 0))
+
+    def _ev6_draw_reverse_screen(self, state: ClusterUiState) -> None:
+        theme = self._current_theme()
+        dark = theme.is_dark
+        colors = EV6_PARK_COLORS_DARK if dark else EV6_PARK_COLORS_LIGHT
+        rl.clear_background(rl_color(colors["bg_bot"]))
+        sx = self.width / DESIGN_WIDTH
+        sy = self.height / DESIGN_HEIGHT
+        rl.rl_push_matrix()
+        rl.rl_scalef(sx, sy, 1.0)
+        rl.draw_rectangle_gradient_v(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT, rl_color(colors["bg_top"]), rl_color(colors["bg_bot"]))
+        rl.rl_pop_matrix()
+
+        steering_deg = float(getattr(state, "steering_angle_deg", None) or 0.0)
+        left_bsd = bool(getattr(state, "left_blindspot", False))
+        right_bsd = bool(getattr(state, "right_blindspot", False))
+        points = self.ev6_reverse_path(steering_deg)
+        accent = colors["accent"]
+        warn = EV6_REVERSE_WARN
+
+        is_trailblazer = state.car_fingerprint == TRAILBLAZER_FINGERPRINT
+        camera = self._ev6_reverse_camera(vertical=is_trailblazer)
+        sprite = getattr(self, "_ev6_reverse_sprite", None)
+
+        def side(point, offset, z):
+            px, py, heading = point
+            return rl.Vector3(px + math.cos(heading) * offset, py - math.sin(heading) * offset, z)
+
+        def quad(a, b, c, d, color):
+            for tri in ((a, b, c), (a, c, d), (a, c, b), (a, d, c)):  # both windings: no culling surprises
+                rl.draw_triangle_3d(*tri, color)
+
+        half_w = TRAILBLAZER_REVERSE_HALF_WIDTH_M if is_trailblazer else EV6_REVERSE_HALF_WIDTH_M
+        rl.begin_mode_3d(camera)
+        try:
+            fill = rl.Color(*accent, 46 if dark else 34)
+            for a, b in zip(points, points[1:], strict=False):
+                quad(side(a, -half_w, 0.01), side(a, half_w, 0.01), side(b, half_w, 0.01), side(b, -half_w, 0.01), fill)
+            line = rl.Color(*accent, 230)
+            for offset in (-half_w, half_w):
+                for a, b in zip(points, points[1:], strict=False):
+                    quad(side(a, offset - 0.07, 0.02), side(a, offset + 0.07, 0.02),
+                         side(b, offset + 0.07, 0.02), side(b, offset - 0.07, 0.02), line)
+            for distance_m, color in EV6_REVERSE_MARKS:
+                point = points[self._ev6_reverse_mark_index(distance_m)]
+                ahead_x, ahead_y = -math.sin(point[2]) * 0.12, -math.cos(point[2]) * 0.12
+                a, b = side(point, -half_w - 0.05, 0.03), side(point, half_w + 0.05, 0.03)
+                quad(a, b, rl.Vector3(b.x + ahead_x, b.y + ahead_y, 0.03), rl.Vector3(a.x + ahead_x, a.y + ahead_y, 0.03),
+                     rl.Color(*color, 235))
+            for active, sign in ((right_bsd, 1.0), (left_bsd, -1.0)):
+                if not active:
+                    continue
+                for i in range(6):  # amber band fading outward along that side of the car
+                    inner = sign * (1.15 + i * 0.12)
+                    outer = sign * (1.27 + i * 0.12)
+                    quad(rl.Vector3(inner, 2.2, 0.01), rl.Vector3(outer, 2.2, 0.01), rl.Vector3(outer, -2.5, 0.01),
+                         rl.Vector3(inner, -2.5, 0.01), rl.Color(*warn, int(170 * (1 - i / 6))))
+            if not sprite:
+                self._ev6_draw_reverse_car_model(state)  # fallback until the car image exists
+        finally:
+            rl.end_mode_3d()
+        if sprite:
+            texture, (car_x, car_y, car_w, car_h) = sprite
+            rl.draw_texture_pro(texture, rl.Rectangle(0, 0, texture.width, texture.height),
+                                rl.Rectangle(car_x, car_y, car_w, car_h), rl.Vector2(0, 0), 0.0, rl.WHITE)
+        if sprite and is_trailblazer:
+            self._draw_trailblazer_reverse_lights(state, sprite)
+
+        mark_labels = []
+        for distance_m, _color in EV6_REVERSE_MARKS:
+            point = points[self._ev6_reverse_mark_index(distance_m)]
+            screen = rl.get_world_to_screen_ex(side(point, -half_w - 0.45, 0.0), camera, int(self.width), int(self.height))
+            mark_labels.append((f"{distance_m:.0f}m", screen.x / sx, screen.y / sy))
+
+        rl.rl_push_matrix()
+        rl.rl_scalef(sx, sy, 1.0)
+        try:
+            def text(value, x, y, size, color, anchor="left"):
+                self._draw_text(value, x, y, size, colors[color] if isinstance(color, str) else color, anchor)
+
+            for label, x, y in mark_labels:
+                text(label, x, y, 24, "muted", "center")
+            korean = self.language == CLUSTER_LANGUAGE_KO
+            text("R", 70, 150, 140, "text")
+            text("후진" if korean else "Reverse", 190, 180, 34, "muted")
+            speed = display_speed(abs(state.speed_kph), self.is_metric)
+            text(f"{speed:.0f}", 70, 330, 84, "text")
+            text(speed_unit(self.is_metric), 150 if speed < 9.5 else 190, 350, 30, "muted")
+
+            x0, x1 = 1500, 1860
+            if abs(steering_deg) < 5.0:
+                steer_text = "가운데" if korean else "Centre"
+            elif korean:
+                steer_text = f"{'왼쪽' if steering_deg > 0 else '오른쪽'} {abs(steering_deg):.0f}°"
+            else:
+                steer_text = f"{'Left' if steering_deg > 0 else 'Right'} {abs(steering_deg):.0f}°"
+            text("핸들" if korean else "Wheel", x0, 110, 28, "muted")
+            text(steer_text, x1, 110, 40, "text", "right")
+            rl.draw_line_ex(rl.Vector2(x0, 150), rl.Vector2(x1, 150), 2, rl_color(colors["line"]))
+            text("후측방" if korean else "Blind spot", x0, 200, 28, "muted")
+            for i, (label, active) in enumerate((("좌" if korean else "L", left_bsd), ("우" if korean else "R", right_bsd))):
+                cx = 1700 + i * 130
+                rl.draw_circle(cx, 200, 14, rl_color(warn if active else colors["line"]))
+                text(label, cx + 26, 200, 28, "text" if active else "muted")
+            text("후방 카메라와 주변을 함께 확인하세요" if korean else "Check the rear camera and surroundings",
+                 x0, 420, 24, "muted")
+        finally:
+            rl.rl_pop_matrix()
+
+    @staticmethod
+    def _ev6_reverse_mark_index(distance_m: float) -> int:
+        travelled = distance_m + EV6_REVERSE_REAR_AXLE_Y_M - EV6_REVERSE_REAR_BUMPER_Y_M  # metres behind the bumper
+        return max(0, min(EV6_REVERSE_PATH_STEPS, int(round(travelled / EV6_REVERSE_PATH_LENGTH_M * EV6_REVERSE_PATH_STEPS))))
 
     def _prepare_trip_report_cache(self, state: ClusterUiState, now: float | None = None) -> None:
         """Refresh the expensive trip-report panel outside the active frame target."""
+        if self._ev6_park_screen_active(state) or self._ev6_reverse_screen_active(state):
+            self._load_park_vehicle_models()
+            self._prepare_park_model_texture(state)
+            self._ev6_prepare_reverse_sprite(state)
+            self._trip_report_cache_visible = False
+            return
         if self._effective_screen_mode(state) != CLUSTER_SCREEN_MODE_TRIP_REPORT:
             self._trip_report_cache_visible = False
             return
@@ -1984,7 +2720,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
         highlight_lane_lit: bool,
         theme: ClusterTheme,
     ) -> ClusterScene:
-        cache_key = (*cluster_scene_state_key(state), highlight_lane_lit, theme)
+        cache_key = (*cluster_scene_state_key(state), highlight_lane_lit, theme, clean_ui_enabled())
         if self._scene_cache is not None and cache_key == self._scene_cache_key:
             return self._scene_cache
         scene = build_cluster_scene(
@@ -2046,6 +2782,16 @@ class ClusterUiRenderer(Layout2DrawMixin):
             rl.end_scissor_mode()
 
     def _draw_signal_detections(self, projection, live_camera) -> None:
+        brake = self._brake_display_reader.read(live_camera.display_frame)
+        if brake is not None:
+            video = projection.video_dest
+            if brake.get('box') is not None:
+                x, y, w, h = project_box(brake['box'], (video.x, video.y, video.width, video.height))
+                color = (255, 100, 40) if brake['state'] == 'candidate' else (180, 180, 180)
+                rl.draw_rectangle_lines_ex(rl.Rectangle(x-2, y-2, w+4, h+4), 2., rl_color(color))
+                label = 'BRAKE?' if brake['state'] == 'candidate' else 'BRK?'
+                self._draw_text_with_stroke(label, x, max(projection.dest.y+20, y-15),
+                                            max(14., self.height / DESIGN_HEIGHT * 17.), color, (0, 0, 0), 2)
         reader = self._signal_display_reader
         tracks = reader.read(live_camera.display_frame)
         if not reader.enabled:
@@ -2083,6 +2829,8 @@ class ClusterUiRenderer(Layout2DrawMixin):
         result = ('?', 'R', 'G', 'R+G')[color]
         status = ('이전 판독' if held else '판독 중' if online else '입력 대기') if self.language == CLUSTER_LANGUAGE_KO else ('PREVIOUS' if held else 'LIVE' if online else 'WAITING')
         caption += f' | {result} {status}'
+        if brake is not None:
+            caption += ' | BRAKE?' if brake['state'] == 'candidate' else ' | BRK ?'
         self._draw_text_with_stroke(caption, dest.x+12, dest.y+font_size, font_size,
                                     (230, 230, 230), (0, 0, 0), 2)
         reader.record_draw(live_camera.display_frame, visible)
@@ -3242,6 +3990,103 @@ class ClusterUiRenderer(Layout2DrawMixin):
             print(f"Cybertruck vehicle model load failed: {exc}")
             self._vehicle_model = None
 
+    def _load_park_vehicle_models(self) -> None:
+        """P/R resources never replace the normal driving model or its material."""
+        if self._park_vehicle_models_loaded:
+            return
+        self._park_vehicle_models_loaded = True
+        if PARK_VEHICLE_MODEL_PATH.exists():
+            try:
+                mesh = self._load_obj_mesh(PARK_VEHICLE_MODEL_PATH, park_materials=True)
+                rl.upload_mesh(rl.ffi.addressof(mesh), False)
+                model = rl.load_model_from_mesh(mesh)
+                if rl.is_model_valid(model):
+                    self._park_vehicle_model = model
+                    self._attach_vehicle_shader(model)
+                else:
+                    rl.unload_model(model)
+            except Exception as exc:
+                print(f"Parked EV6 fallback model load failed: {exc}")
+        self._other_vehicle_models = self._load_other_vehicle_models()
+
+    def _load_other_vehicle_models(self) -> list[object]:
+        # Lead / cut-in / confident side vehicles: every OBJ in assets/models/others (sorted), else the
+        # generic car. Any file that fails is skipped; with none loaded the original marker boxes stay.
+        paths = sorted(OTHER_VEHICLE_MODELS_DIR.glob("*.obj")) if OTHER_VEHICLE_MODELS_DIR.is_dir() else []
+        if not paths and OTHER_VEHICLE_MODEL_PATH.exists():
+            paths = [OTHER_VEHICLE_MODEL_PATH]
+        models = []
+        self._other_vehicle_paint = []
+        self._other_vehicle_names = []
+        for path in paths:
+            try:
+                mesh = self._load_obj_mesh(path, park_materials=True)
+                rl.upload_mesh(rl.ffi.addressof(mesh), False)
+                model = rl.load_model_from_mesh(mesh)
+                if not rl.is_model_valid(model):
+                    rl.unload_model(model)
+                    continue
+                shader = self._attach_vehicle_shader(model)
+                paint = None
+                if shader is not None:
+                    key = rl.ffi.new("float[]", [c / 255.0 for c in OTHER_VEHICLE_PAINT_RGB] + [1.0])
+                    rl.set_shader_value(shader, rl.get_shader_location(shader, "paintKey"), key,
+                                        rl.ShaderUniformDataType.SHADER_UNIFORM_VEC4)
+                    override_loc = rl.get_shader_location(shader, "paintOverride")
+                    if override_loc >= 0:
+                        paint = (shader, override_loc)
+                models.append(model)
+                self._other_vehicle_names.append(path.stem.removesuffix("_cluster"))
+                self._other_vehicle_paint.append(paint)
+            except Exception as exc:
+                print(f"Other vehicle model {path.name} load failed: {exc}")
+        if models:
+            print(f"Other vehicle models loaded: {len(models)}")
+        return models
+
+    def _other_model_index(self, vehicle: VehicleBox) -> int:
+        key = vehicle.model_key if vehicle.model_key >= 0 else zlib.crc32((vehicle.label or vehicle.source).encode())
+        return int(key) % len(self._other_vehicle_models)
+
+    def _set_other_paint(self, index: int, color) -> bool:
+        paint = self._other_vehicle_paint[index] if index < len(self._other_vehicle_paint) else None
+        if paint is None:
+            return False
+        shader, loc = paint
+        value = [0.0, 0.0, 0.0, 0.0] if color is None else [c / 255.0 for c in color[:3]] + [1.0]
+        rl.set_shader_value(shader, loc, rl.ffi.new("float[]", value), rl.ShaderUniformDataType.SHADER_UNIFORM_VEC4)
+        return True
+
+    def _uses_other_model(self, vehicle: VehicleBox) -> bool:
+        if not clean_ui_enabled():
+            return False
+        if not self._other_vehicle_models or vehicle.source == "radarPoint":
+            return False
+        if vehicle.primary or vehicle.cut_in:
+            return True
+        if clean_ui_enabled() and (vehicle.source in SIDE_VEHICLE_MODEL_SOURCES or vehicle.source == "carState"):
+            return True  # EV6 HUD patch v6 (carState = blind-spot car reported by the car itself)
+        return vehicle.source in SIDE_VEHICLE_MODEL_SOURCES and vehicle.confidence >= SIDE_VEHICLE_MODEL_MIN_CONFIDENCE
+
+    def _attach_vehicle_shader(self, model):
+        # One shader instance per model (UnloadModel frees its material shader).
+        # Any failure keeps raylib's default (unlit) shader, i.e. the original look.
+        try:
+            vs, fs = vehicle_shader_sources(int(rl.rl_get_version()))
+            shader = rl.load_shader_from_memory(vs, fs)
+            if not rl.is_shader_valid(shader):
+                return None
+            light = rl.ffi.new("float[]", list(VEHICLE_LIGHT_DIR))
+            rl.set_shader_value(shader, rl.get_shader_location(shader, "lightDir"), light,
+                                rl.ShaderUniformDataType.SHADER_UNIFORM_VEC3)
+            for index in range(int(model.materialCount)):
+                model.materials[index].shader = shader
+            self._vehicle_shaders.append((shader, rl.get_shader_location(shader, "viewPos")))
+            return shader
+        except Exception as exc:
+            print(f"Vehicle shader setup failed, using unlit model: {exc}")
+            return None
+
     def _load_follow_vehicle_texture(self) -> None:
         if self._follow_vehicle_texture is not None:
             return
@@ -3363,7 +4208,110 @@ class ClusterUiRenderer(Layout2DrawMixin):
             if image is not None and rl.is_image_valid(image):
                 rl.unload_image(image)
 
-    def _load_obj_mesh(self, path: Path):
+    def _load_vehicle_image_textures(self) -> None:
+        if self._vehicle_image_load_attempted:
+            return
+        self._vehicle_image_load_attempted = True
+        base = self._load_icon_texture(VEHICLE_IMAGE_PATH, "Trailblazer vehicle")
+        if base is None:
+            # 2026-10-31 fix: a single failed load used to poison the
+            # whole session (attempted stayed True, textures stayed
+            # None), so every car fell back to marker/box forever.
+            # Reset so the next frame retries, e.g. after a pull
+            # finishes or the GPU context becomes ready.
+            self._vehicle_image_load_attempted = False
+            return
+        self._vehicle_image_textures = {
+            "base": base,
+            "bolt_base": self._load_icon_texture(BOLT_VEHICLE_IMAGE_PATH, "Bolt vehicle"),
+            "left": self._load_icon_texture(VEHICLE_LAMP_LEFT_IMAGE_PATH, "Trailblazer left lamp"),
+            "right": self._load_icon_texture(VEHICLE_LAMP_RIGHT_IMAGE_PATH, "Trailblazer right lamp"),
+            "brake": self._load_icon_texture(VEHICLE_LAMP_BRAKE_IMAGE_PATH, "Trailblazer brake lamp"),
+            "mirror_left": self._load_icon_texture(VEHICLE_MIRROR_LEFT_IMAGE_PATH, "Trailblazer left mirror flash"),
+            "mirror_right": self._load_icon_texture(VEHICLE_MIRROR_RIGHT_IMAGE_PATH, "Trailblazer right mirror flash"),
+        }
+
+    def _unload_vehicle_image_textures(self) -> None:
+        if self._vehicle_image_textures:
+            for texture in self._vehicle_image_textures.values():
+                if texture is not None:
+                    rl.unload_texture(texture)
+            self._vehicle_image_textures = None
+        self._vehicle_image_load_attempted = False
+
+    def _vehicle_image_ready(self) -> bool:
+        self._load_vehicle_image_textures()
+        return bool(self._vehicle_image_textures)
+
+    def _draw_vehicle_image(self, vehicle: VehicleBox, camera) -> bool:
+        """Draw the 2D vehicle billboard for a scene vehicle.
+
+        Ego uses the Trailblazer photo; every other vehicle (lead and
+        side-lane cars) uses the owner-supplied Bolt photo. Lamp
+        overlays mirror the ego turn signals and brake (frame state
+        stashed by render()) on the ego vehicle only.
+        """
+        textures = self._vehicle_image_textures
+        if not textures:
+            return False
+        if vehicle.ego or textures.get("bolt_base") is None:
+            base = textures["base"]
+            aspect = VEHICLE_IMAGE_ASPECT
+        else:
+            base = textures["bolt_base"]
+            aspect = BOLT_VEHICLE_IMAGE_ASPECT
+        height_m = max(0.6, vehicle.height_m * VEHICLE_IMAGE_HEIGHT_SCALE)
+        width_m = height_m / aspect
+        # draw_billboard_pro anchors the quad's bottom-left corner at
+        # `position` (raylib 5.5/6.0 semantics, checked against the C
+        # source), so origin.x = width/2 centers it on the vehicle and z
+        # stays at ground level: the artwork stands on the road.
+        position = rl.Vector3(vehicle.center.x, vehicle.center.y, 0.02)
+        alpha = int(92 + 163 * clamp(vehicle.confidence, 0.0, 1.0))
+        tint = rl_color(WHITE, alpha)
+        up = rl.Vector3(0.0, 0.0, 1.0)
+        size = rl.Vector2(width_m, height_m)
+        origin = rl.Vector2(width_m * 0.5, 0.0)
+        rl.draw_billboard_pro(
+            camera, base, rl.Rectangle(0, 0, base.width, base.height),
+            position, up, size, origin, 0.0, tint,
+        )
+        if vehicle.ego:
+            left_lit, right_lit = self._frame_signal_lights
+            overlays = []
+            # Layer order: brake at the bottom, turn signals (and their
+            # side-mirror flashes) on top, so a blinking turn stays visible
+            # over the lit brake band where they overlap.
+            if self._frame_brake_lit and textures.get("brake") is not None:
+                overlays.append(textures["brake"])
+            if left_lit and textures.get("left") is not None:
+                overlays.append(textures["left"])
+            if right_lit and textures.get("right") is not None:
+                overlays.append(textures["right"])
+            if left_lit and textures.get("mirror_left") is not None:
+                overlays.append(textures["mirror_left"])
+            if right_lit and textures.get("mirror_right") is not None:
+                overlays.append(textures["mirror_right"])
+            if overlays:
+                # 2026-10-31: owner asked for brighter blinkers/brake.
+                # Draw overlays at full alpha (not the vehicle-confidence
+                # tint) and twice, so the lamp colours stay saturated
+                # over the bright ego photo instead of washing out.
+                overlay_tint = rl_color(WHITE, 255)
+                rl.rl_disable_depth_test()
+                try:
+                    for _pass in range(2):
+                        for texture in overlays:
+                            rl.draw_billboard_pro(
+                                camera, texture,
+                                rl.Rectangle(0, 0, texture.width, texture.height),
+                                position, up, size, origin, 0.0, overlay_tint,
+                            )
+                finally:
+                    rl.rl_enable_depth_test()
+        return True
+
+    def _load_obj_mesh(self, path: Path, *, park_materials: bool = False):
         vertices: list[tuple[float, float, float]] = []
         normals: list[tuple[float, float, float]] = []
         mesh_vertices: list[float] = []
@@ -3409,7 +4357,8 @@ class ClusterUiRenderer(Layout2DrawMixin):
             elif tag == "vn" and len(parts) >= 4:
                 normals.append((float(parts[1]), float(parts[2]), float(parts[3])))
             elif tag == "usemtl" and len(parts) >= 2:
-                material_color = VEHICLE_MATERIAL_COLORS.get(parts[1], DEFAULT_VEHICLE_MATERIAL_COLOR)
+                material_color = (vehicle_material_color(parts[1]) if park_materials
+                                  else VEHICLE_MATERIAL_COLORS.get(parts[1], DEFAULT_VEHICLE_MATERIAL_COLOR))
             elif tag == "f" and len(parts) >= 4:
                 face = [parse_face_token(token) for token in parts[1:]]
                 for index in range(1, len(face) - 1):
@@ -3436,15 +4385,15 @@ class ClusterUiRenderer(Layout2DrawMixin):
         return mesh
 
     def _alloc_float_array(self, values: list[float]):
-        data = rl.ffi.cast("float *", rl.mem_alloc(len(values) * rl.ffi.sizeof("float")))
-        for index, value in enumerate(values):
-            data[index] = value
+        raw = np.asarray(values, dtype=np.float32).tobytes()
+        data = rl.ffi.cast("float *", rl.mem_alloc(len(raw)))
+        rl.ffi.memmove(data, raw, len(raw))
         return data
 
     def _alloc_uchar_array(self, values: list[int]):
-        data = rl.ffi.cast("unsigned char *", rl.mem_alloc(len(values) * rl.ffi.sizeof("unsigned char")))
-        for index, value in enumerate(values):
-            data[index] = int(value)
+        raw = np.asarray(values, dtype=np.uint8).tobytes()
+        data = rl.ffi.cast("unsigned char *", rl.mem_alloc(len(raw)))
+        rl.ffi.memmove(data, raw, len(raw))
         return data
 
     def _draw_scene(self, scene: ClusterScene, state: ClusterUiState) -> None:
@@ -3462,6 +4411,11 @@ class ClusterUiRenderer(Layout2DrawMixin):
         scene_offset_x = driving_offset_x - view_shift_x
         if abs(scene_offset_x) > 0.001:
             rl.rl_viewport(int(round(scene_offset_x)), 0, self.width, self.height)
+        if clean_ui_enabled() and self._vehicle_shaders:
+            view_pos = rl.ffi.new("float[]", [float(camera.position.x), float(camera.position.y), float(camera.position.z)])
+            for vehicle_shader, view_loc in self._vehicle_shaders:
+                if view_loc >= 0:
+                    rl.set_shader_value(vehicle_shader, view_loc, view_pos, rl.ShaderUniformDataType.SHADER_UNIFORM_VEC3)
         profile_stage = self._profile_start()
         rl.begin_mode_3d(camera)
         self._profile_add("draw_scene.begin_mode_3d", profile_stage)
@@ -3469,6 +4423,8 @@ class ClusterUiRenderer(Layout2DrawMixin):
         if abs(scene.scene_shift_x_m) > 0.0001:
             rl.rl_translatef(scene.scene_shift_x_m, 0.0, 0.0)
         try:
+            if clean_ui_enabled():
+                self._draw_ground()  # EV6 HUD patch v5
             profile_stage = self._profile_start()
             for strip in scene.highlight_lanes:
                 self._draw_strip(strip)
@@ -3482,16 +4438,23 @@ class ClusterUiRenderer(Layout2DrawMixin):
                 self._draw_strip(strip)
             self._profile_add("draw_scene.lane_markings", profile_stage)
             profile_stage = self._profile_start()
+            path_grey = clean_ui_enabled() and state.lfa_active is False  # EV6 HUD patch v6
             for strip in scene.planned_path:
+                if path_grey:
+                    r, g, b = strip.color[:3]
+                    lum = int(0.30 * r + 0.59 * g + 0.11 * b)
+                    lum = int(lum * 0.55 + 70)
+                    strip = replace(strip, color=(lum, lum, lum, strip.color[3] if len(strip.color) > 3 else 255))
                 self._draw_strip(strip)
             self._profile_add("draw_scene.planned_path", profile_stage)
             profile_stage = self._profile_start()
-            for point in scene.radar_points:
-                self._draw_radar_point(point)
+            if not clean_ui_enabled():  # EV6 HUD patch v6
+                for point in scene.radar_points:
+                    self._draw_radar_point(point)
             self._profile_add("draw_scene.radar_points", profile_stage)
             profile_stage = self._profile_start()
             for vehicle in scene.vehicles:
-                self._draw_vehicle(vehicle)
+                self._draw_vehicle(vehicle, camera)
             self._profile_add("draw_scene.vehicles", profile_stage)
         finally:
             rl.rl_pop_matrix()
@@ -3505,7 +4468,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
         try:
             profile_stage = self._profile_start()
             self._draw_radar_point_labels(
-                scene.radar_points,
+                () if clean_ui_enabled() else scene.radar_points,  # EV6 HUD patch v6
                 camera,
                 scene.scene_shift_x_m,
                 state.radar_info_mode,
@@ -3523,6 +4486,23 @@ class ClusterUiRenderer(Layout2DrawMixin):
         finally:
             if abs(scene_offset_x) > 0.001:
                 rl.rl_pop_matrix()
+
+    def _draw_ground(self) -> None:
+        # Flat ground plane that fades into the background colour towards the horizon.
+        theme = self._current_theme()
+        near = GROUND_DARK_RGB if theme.is_dark else GROUND_LIGHT_RGB
+        far = tuple(theme.bg[:3])
+        half_w = GROUND_HALF_WIDTH_M
+        rl.rl_begin(rl.RL_TRIANGLES)
+        for index in range(len(GROUND_ROWS_M) - 1):
+            y0, y1 = GROUND_ROWS_M[index], GROUND_ROWS_M[index + 1]
+            c0 = [int(round(n + (f - n) * GROUND_FADE[index])) for n, f in zip(near, far, strict=True)]
+            c1 = [int(round(n + (f - n) * GROUND_FADE[index + 1])) for n, f in zip(near, far, strict=True)]
+            for x, y, c in ((-half_w, y0, c0), (half_w, y0, c0), (half_w, y1, c1),
+                            (-half_w, y0, c0), (half_w, y1, c1), (-half_w, y1, c1)):
+                rl.rl_color4ub(c[0], c[1], c[2], 255)
+                rl.rl_vertex3f(x, y, GROUND_Z_M)
+        rl.rl_end()
 
     def _world_view_shift_x(self, state: ClusterUiState) -> float:
         screen_mode = self._effective_screen_mode(state)
@@ -3567,6 +4547,9 @@ class ClusterUiRenderer(Layout2DrawMixin):
         return -view_shift_x
 
     def _draw_tpms_status(self, state: ClusterUiState) -> None:
+        if clean_ui_enabled():
+            self._draw_clean_tpms(state)  # EV6 HUD patch v6
+            return
         tpms = state.tpms
         pressures = (tpms.fl, tpms.fr, tpms.rl, tpms.rr)
         if not any(value is not None for value in pressures):
@@ -3777,14 +4760,29 @@ class ClusterUiRenderer(Layout2DrawMixin):
             self._triangle_strip_point_cache.popitem(last=False)
         return points, point_count
 
-    def _draw_vehicle(self, vehicle: VehicleBox) -> None:
+    def _draw_vehicle(self, vehicle: VehicleBox, camera=None) -> None:
         source_marker = vehicle.source.startswith("modelV2") or vehicle.source in ("radarState", "radarPoint", "cornerRadar")
+        # Ego uses the Trailblazer photo; lead and side-lane cars use
+        # the owner-supplied Bolt photo (see _draw_vehicle_image).
+        # Lamp overlays stay ego-only, so other cars never show the
+        # ego signals.
+        # 2026-10-31 fix: a front car seen only by radar (primary False,
+        # e.g. a radar-vehicle box) used to fall through to the flat
+        # marker/square, so it never showed as a Bolt photo. Every
+        # scene vehicle is already a gated vehicle candidate, so draw
+        # the photo first for all of them, regardless of primary /
+        # source, and only fall back to model/marker/box when the
+        # photo textures are not ready.
+        if camera is not None and self._vehicle_image_ready():
+            self._draw_vehicle_shadow(vehicle)
+            self._draw_vehicle_image(vehicle, camera)
+            return
         use_model = (
             self._vehicle_model is not None
             and not source_marker
             and (not vehicle.source or vehicle.primary or vehicle.cut_in)
         )
-        if use_model:
+        if use_model or self._uses_other_model(vehicle):  # EV6 HUD patch v3: realistic 3D cars
             self._draw_vehicle_shadow(vehicle)
             self._draw_vehicle_model(vehicle)
             return
@@ -3968,11 +4966,56 @@ class ClusterUiRenderer(Layout2DrawMixin):
         position = rl.Vector3(vehicle.center.x, vehicle.center.y, 0.035)
         rotation_axis = rl.Vector3(0.0, 0.0, 1.0)
         scale = rl.Vector3(vehicle.width_m, vehicle.length_m, vehicle.height_m)
+        is_ego = not vehicle.source and not vehicle.primary and not vehicle.cut_in
+        if not is_ego and not vehicle.primary and not vehicle.cut_in and self._uses_other_model(vehicle):
+            # side-lane vehicles: slightly smaller than lead vehicles (radar-only position)
+            scale = rl.Vector3(vehicle.width_m * SIDE_VEHICLE_MODEL_SCALE, vehicle.length_m * SIDE_VEHICLE_MODEL_SCALE,
+                               vehicle.height_m * SIDE_VEHICLE_MODEL_SCALE)
         try:
             rl.rl_disable_backface_culling()
             alpha = int(92 + 163 * clamp(vehicle.confidence, 0.0, 1.0))
-            tint = rl_color(vehicle.body_color) if vehicle.source == "radarPoint" else rl_color(WHITE, alpha)
-            rl.draw_model_ex(self._vehicle_model, position, rotation_axis, yaw_deg, scale, tint)
+            model = self._vehicle_model
+            if not clean_ui_enabled():
+                tint = rl_color(vehicle.body_color) if vehicle.source == "radarPoint" else rl_color(WHITE, alpha)
+            elif vehicle.source == "radarPoint":
+                tint = rl_color(vehicle.body_color)
+            elif is_ego:
+                model, _ = self._ego_model(vehicle.model_name)
+                tint = rl_color(WHITE, alpha)
+            elif self._uses_other_model(vehicle):
+                index = self._other_model_index(vehicle)
+                held = False
+                if clean_ui_enabled():
+                    # The cut-in flag often lasts only a few frames and the same car then comes back under a
+                    # different track id: follow it by position for CLEAN_CUTIN_HOLD_S (colour and model).
+                    now = time.monotonic()
+                    hold = self._cutin_hold
+                    if vehicle.cut_in:
+                        if hold is not None and hold[4] > now and abs(hold[1] - vehicle.center.x) < 1.6:
+                            index = int(hold[3]) % len(self._other_vehicle_models)
+                        self._cutin_hold = [now + CLEAN_CUTIN_HOLD_S, vehicle.center.x, vehicle.longitudinal_m, index,
+                                            now + CLEAN_CUTIN_MODEL_HOLD_S]
+                    elif (hold is not None and hold[4] > now and (vehicle.primary or vehicle.longitudinal_m > 0.0)
+                          and abs(hold[1] - vehicle.center.x) < 1.6 and abs(hold[2] - vehicle.longitudinal_m) < 4.0):
+                        index = int(hold[3]) % len(self._other_vehicle_models)
+                        hold[1], hold[2] = vehicle.center.x, vehicle.longitudinal_m
+                        held = hold[0] > now
+                model = self._other_vehicle_models[index]
+                body_rgb = tuple(vehicle.body_color[:3])
+                warning = VEHICLE_CUTIN_TINT if held else None
+                if vehicle.cut_in:
+                    warning = VEHICLE_CUTIN_TINT
+                elif body_rgb in (tuple(RED), tuple(AMBER)):
+                    warning = body_rgb  # oncoming / crossing traffic keeps its warning colour
+                ghost = (warning is None and not vehicle.primary and not vehicle.cut_in
+                         and vehicle.confidence < SIDE_VEHICLE_MODEL_MIN_CONFIDENCE)
+                if self._set_other_paint(index, warning) or warning is None:
+                    tint = rl_color(CLEAN_GHOST_TINT if ghost else WHITE)  # warning colour repaints the body in the shader
+                else:
+                    tint = rl_color(warning)  # unlit fallback: multiply
+            else:
+                tint = rl_color(VEHICLE_OTHER_TINT, alpha)
+            rl.draw_model_ex(model, position, rotation_axis, yaw_deg, scale, tint)
         finally:
             rl.rl_enable_backface_culling()
 
@@ -3984,6 +5027,9 @@ class ClusterUiRenderer(Layout2DrawMixin):
         radar_info_mode: int = CLUSTER_RADAR_INFO_ALL_SPEED_DISTANCE,
         radar_source_color_mode: int = 0,
     ) -> None:
+        clean = clean_ui_enabled()
+        if clean:  # EV6 HUD patch v6: only the lead (L1) and cut-in vehicles get a label
+            vehicles = tuple(v for v in vehicles if v.cut_in or vehicle_has_lead_one_metrics(v))
         show_vehicle_info = radar_info_shows_vehicle(radar_info_mode)
         if not show_vehicle_info and not any(vehicle.primary or vehicle.cut_in for vehicle in vehicles):
             return
@@ -4056,6 +5102,15 @@ class ClusterUiRenderer(Layout2DrawMixin):
                 distance_y = screen.y - distance_size * 0.5
             center_x = screen.x
             text_color = vehicle_metric_color(vehicle, theme, radar_source_color_mode)
+            if clean:
+                text = "  ".join(part for part in (distance, speed) if part)
+                text_color = AMBER if vehicle.cut_in else (WHITE if theme.is_dark else (26, 30, 36))
+                closing = vehicle.relative_speed_mps is not None and vehicle.relative_speed_mps < -0.5
+                if closing and vehicle.ttc_s is not None and 0.0 < vehicle.ttc_s < CLEAN_TTC_AMBER_S:
+                    text_color = RED if vehicle.ttc_s < CLEAN_TTC_RED_S else AMBER
+                metric_labels.append(VehicleMetricLabel(
+                    vehicle, (VehicleMetricLine(text, center_x, screen.y - 16.0, 20.0),), text_color, 0.0))
+                continue
             lines = []
             if distance:
                 lines.append(VehicleMetricLine(distance, center_x, distance_y, distance_size))
@@ -4107,6 +5162,13 @@ class ClusterUiRenderer(Layout2DrawMixin):
         if lead is not None:
             visible.append(lead)
         shadow = self._current_theme().world_label_shadow if any(label.shadow_offset for label in visible) else None
+        if clean_ui_enabled():  # EV6 HUD patch v6: chip behind the label
+            dark = self._current_theme().is_dark
+            for label in visible:
+                x, y, width, height = self._vehicle_metric_label_rect(label)
+                self._rounded_rect(x - 10.0, y - 4.0, width + 20.0, height + 8.0, (height + 8.0) * 0.5,
+                                   (12, 14, 18, 175) if dark else (255, 255, 255, 215),
+                                   (*label.color[:3], 120), 1.5)
         for label in visible:
             for line in label.lines:
                 if label.shadow_offset:
@@ -4272,7 +5334,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
                 # road view is widened (separate layout change).
                 self._draw_status_footer(state)
                 return
-
             if screen_mode == CLUSTER_SCREEN_MODE_NAVI:
                 self._draw_navi_dashboard(state)
                 self._draw_status_footer(state)
@@ -4340,7 +5401,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
                 # not covered; the re-draw is kept for the clock.)
                 self._draw_center_clock(state, center_x=TOP_CLOCK_CENTER_X)
                 self._draw_network_status(state, TOP_STATUS_CENTER_Y + WIFI_STATUS_ICON_SIZE * 0.5)
-
             if screen_mode == CLUSTER_SCREEN_MODE_TRIP_REPORT:
                 profile_stage = self._profile_start()
                 self._draw_trip_report_panel(state)
@@ -4460,18 +5520,14 @@ class ClusterUiRenderer(Layout2DrawMixin):
             profile_stage = self._profile_start()
             self._draw_speed_block(state, tpms_offset_x=tpms_offset_x)
             self._profile_add("hud.speed_block", profile_stage)
-            side_gauges_translated = abs(side_gauge_offset_x) > 0.001
-            if side_gauges_translated:
-                rl.rl_push_matrix()
-                rl.rl_translatef(side_gauge_offset_x, 0.0, 0.0)
-            try:
-                profile_stage = self._profile_start()
-                self._draw_accel_block(state)
-                self._profile_add("hud.accel_block", profile_stage)
-                self._draw_steering_output_block(state)
-            finally:
-                if side_gauges_translated:
-                    rl.rl_pop_matrix()
+            # Driving HUD: fuel/DEF stay bottom-right; steer (curved
+            # arc) and accel (straight round bar) live centred at the
+            # very bottom, same width and aligned edges. Debug-graph
+            # mode still uses _draw_accel_block/_draw_steering_output_block.
+            profile_stage = self._profile_start()
+            self._draw_bottom_right_horizontal_gauges(state)
+            self._draw_bottom_center_gauges(state)
+            self._profile_add("hud.bottom_right_gauges", profile_stage)
             profile_stage = self._profile_start()
             self._draw_turn_signal(
                 "left",
@@ -4554,6 +5610,8 @@ class ClusterUiRenderer(Layout2DrawMixin):
         *,
         include_core_usage: bool = True,
     ) -> None:
+        if clean_ui_enabled():
+            return  # EV6 HUD patch v6
         profile_stage = self._profile_start()
         screen_mode = self._effective_screen_mode(state)
         offset_x = self._driving_hud_offset_design_x(screen_mode)
@@ -4564,12 +5622,11 @@ class ClusterUiRenderer(Layout2DrawMixin):
             rl.rl_push_matrix()
             try:
                 rl.rl_translatef(offset_x, 0.0, 0.0)
-                self._draw_git_status(state.git_status, state.network_address, state.actual_fps, status_right_x)
+                self._draw_git_status(state.git_status, state.network_address, state.actual_fps, state.cellular_data_text, status_right_x)
             finally:
                 rl.rl_pop_matrix()
         else:
-            self._draw_git_status(state.git_status, state.network_address, state.actual_fps, status_right_x)
-
+            self._draw_git_status(state.git_status, state.network_address, state.actual_fps, state.cellular_data_text, status_right_x)
         self._profile_add("hud.git_status", profile_stage)
         if include_core_usage:
             profile_stage = self._profile_start()
@@ -7268,12 +8325,11 @@ class ClusterUiRenderer(Layout2DrawMixin):
         status: GitBranchStatus | None,
         network_address: str | None = None,
         actual_fps: float | None = None,
+        cellular_data_text: str | None = None,
         right_x: float = DESIGN_WIDTH,
-
     ) -> None:
         overtake = self._auto_overtake_enabled()
-        if status is None and network_address is None and overtake is None:
-
+        if status is None and network_address is None and not cellular_data_text and overtake is None:
             return
 
         theme = self._current_theme()
@@ -7292,7 +8348,13 @@ class ClusterUiRenderer(Layout2DrawMixin):
             rl.draw_circle_v(rl.Vector2(dot_center_x, center_y), GIT_STATUS_DOT_RADIUS, rl_color(color))
             self._draw_text_with_stroke(text, text_x, center_y, text_size, WHITE, (5, 9, 12), 2, cache=True)
             branch_width, _ = self._measure_text(text, text_size, spacing)
-            data_x = text_x + branch_width + 18
+            data_x = text_x + branch_width + CELLULAR_DATA_GAP
+        if cellular_data_text:
+            max_w = DESIGN_WIDTH - data_x - GIT_STATUS_MARGIN
+            data_text = self._ellipsize_text(cellular_data_text, text_size, max_w)
+            self._draw_text_with_stroke(data_text, data_x, center_y, text_size, WHITE, (5, 9, 12), 2)
+            data_width, _ = self._measure_text(data_text, text_size, spacing)
+            data_x += data_width + CELLULAR_DATA_GAP
         if overtake is not None:
             # Bottom end of the status line, right-aligned to the road
             # view's right edge (the screen's far right, or just left of
@@ -7312,7 +8374,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
                     2,
                     anchor="right",
                 )
-
         if network_address:
             network_text = self._ellipsize_text(network_address, text_size, GIT_STATUS_MAX_TEXT_W)
             network_y = center_y - row_h - 4.0
@@ -7365,6 +8426,8 @@ class ClusterUiRenderer(Layout2DrawMixin):
         return theme.muted
 
     def _draw_drive_status(self, state: ClusterUiState) -> None:
+        if clean_ui_enabled():
+            return  # EV6 HUD patch v6
         gear_text = (state.gear_text or "").strip().upper()
         if (
             not state.debug_ui_visible
@@ -7620,6 +8683,17 @@ class ClusterUiRenderer(Layout2DrawMixin):
         speed_value = int(round(display_speed(clamp(display_speed_kph, 0.0, MAX_SPEED_KPH), self.is_metric)))
         speed_text = str(speed_value)
         speed_font_size = SPEED_VALUE_FONT_SIZE if len(speed_text) <= 2 else SPEED_VALUE_FONT_SIZE * 0.86
+        if clean_ui_enabled():
+            self._draw_clean_speed(state, speed_value, theme)  # EV6 HUD patch v6
+            if tpms_offset_x:
+                rl.rl_push_matrix()
+                rl.rl_translatef(tpms_offset_x, 0.0, 0.0)
+            try:
+                self._draw_tpms_status(state)
+            finally:
+                if tpms_offset_x:
+                    rl.rl_pop_matrix()
+            return
         self._draw_speed_panel_bg()
         self._draw_text_with_stroke(
             speed_text,
@@ -7698,6 +8772,42 @@ class ClusterUiRenderer(Layout2DrawMixin):
                 anchor="center",
             )
 
+        if state.vehicle_navi_curve_speed_kph is not None and 0.0 < state.vehicle_navi_curve_speed_kph < 250.0:
+            curve_label = "ramp" if state.vehicle_navi_curve_is_ramp else "curve"
+            curve_speed_text = str(int(round(display_speed(state.vehicle_navi_curve_speed_kph, self.is_metric))))
+            self._draw_text_with_stroke(
+                curve_label,
+                VEHICLE_CURVE_SPEED_CENTER_X,
+                VEHICLE_CURVE_LABEL_CENTER_Y,
+                VEHICLE_CURVE_LABEL_FONT_SIZE,
+                VEHICLE_NAVI,
+                (0, 0, 0),
+                2,
+                anchor="center",
+            )
+            self._draw_text_with_stroke(
+                curve_speed_text,
+                VEHICLE_CURVE_SPEED_CENTER_X,
+                VEHICLE_CURVE_SPEED_CENTER_Y,
+                VEHICLE_CURVE_SPEED_FONT_SIZE,
+                VEHICLE_NAVI,
+                (0, 0, 0),
+                2,
+                anchor="center",
+            )
+
+        if state.vehicle_navi_junction_badge:
+            self._draw_text_with_stroke(
+                state.vehicle_navi_junction_badge,
+                VEHICLE_JUNCTION_CENTER_X,
+                VEHICLE_JUNCTION_CENTER_Y,
+                VEHICLE_JUNCTION_FONT_SIZE,
+                VEHICLE_NAVI,
+                (0, 0, 0),
+                2,
+                anchor="center",
+            )
+
         if state.speed_limit_kph is not None or state.navi_debug is not None:
             center = rl.Vector2(SPEED_LIMIT_SIGN_CENTER_X, SPEED_LIMIT_SIGN_CENTER_Y)
             rl.draw_circle_v(center, SPEED_LIMIT_SIGN_RADIUS, rl_color(RED))
@@ -7716,6 +8826,219 @@ class ClusterUiRenderer(Layout2DrawMixin):
                 TEXT,
                 anchor="center",
             )
+
+    # ---- EV6 HUD patch v6: clean layout -------------------------------------------------
+    def _clean_text_colors(self, theme):
+        if theme.is_dark:
+            return WHITE, (0, 0, 0), (150, 160, 172)
+        return (26, 30, 36), (246, 247, 249), (92, 100, 110)
+
+    def _draw_clean_speed(self, state: ClusterUiState, speed_value: int, theme) -> None:
+        text_color, stroke, muted = self._clean_text_colors(theme)
+        limit_value = None
+        if state.speed_limit_kph is not None:
+            limit_value = int(round(display_speed(state.speed_limit_kph, self.is_metric)))
+            center = rl.Vector2(82.0, 128.0)
+            rl.draw_circle_v(center, 38.0, rl_color(RED))
+            rl.draw_circle_v(center, 32.0, rl_color(WHITE))
+            limit_text = str(limit_value)
+            self._draw_text(limit_text, 82.0, 129.0, 38.0 if len(limit_text) <= 2 else 31.0, (20, 22, 26), anchor="center")
+        if self._cruise_set_visible(state):
+            color = self._cruise_set_color(state, theme)
+            x, y, w, h = 140.0, 102.0, 156.0, 52.0
+            fill = (0, 0, 0, 110) if theme.is_dark else (255, 255, 255, 200)
+            self._rounded_rect(x, y, w, h, h * 0.5, fill, (*color[:3], 160), 2.0)
+            self._draw_text("SET", x + 22.0, y + h * 0.5, 18, muted, anchor="left")
+            self._draw_text_with_stroke(self._cruise_set_speed_text(state), x + w - 22.0, y + h * 0.5, 34, color,
+                                        stroke, 2, anchor="right")
+        chip_x = self._draw_clean_slowdown_badge(state, theme) or 140.0
+        self._draw_clean_safety_chip(state, theme, chip_x)  # EV6 HUD patch v7
+        if state.traffic_state in (1, 2):
+            texture = self._traffic_red_texture if state.traffic_state == 1 else self._traffic_green_texture
+            if texture is not None:
+                size = 44.0
+                source = rl.Rectangle(0.0, 0.0, float(texture.width), float(texture.height))
+                dest = rl.Rectangle(338.0 - size * 0.5, 128.0 - size * 0.5, size, size)
+                rl.draw_texture_pro(texture, source, dest, rl.Vector2(0.0, 0.0), 0.0, rl_color(WHITE))
+        self._ev6_draw_signal_assist_chip(theme)  # EV6 HUD patch v22
+        speed_color = text_color
+        if limit_value is not None and limit_value > 0 and speed_value > limit_value:
+            speed_color = RED if speed_value >= limit_value + display_speed(CLEAN_SPEED_OVER_RED_KPH, self.is_metric) else AMBER
+        self._draw_text_with_stroke(str(speed_value), 175.0, 300.0, 160, speed_color, stroke, 3, anchor="center")
+        self._draw_text("km/h" if self.is_metric else "mph", 175.0, 384.0, 24, muted, anchor="center")
+
+    def _ev6_draw_signal_assist_chip(self, theme) -> None:
+        # EV6 HUD patch v22: what the signal assist (SignalAssistMode 1/2) currently sees, as a two-lamp signal head:
+        # red lamp lit = red seen, green lamp lit = green seen, both = both; dimmed while it holds a previous reading.
+        # Nothing is drawn while the mode is 0 or nothing is recognised.
+        try:
+            from openpilot.selfdrive.carrot.signal_display import display_requested, signal_display_status
+
+            if not display_requested():
+                return
+            color, held, _ = signal_display_status()
+        except Exception:
+            return
+        if color not in (1, 2, 3):
+            return
+        x, y, w, h = 372.0, 106.0, 86.0, 44.0
+        fill = (0, 0, 0, 150) if theme.is_dark else (255, 255, 255, 215)
+        edge = (90, 98, 108, 200) if theme.is_dark else (170, 176, 184, 220)
+        self._rounded_rect(x, y, w, h, h * 0.5, fill, edge, 2.0)
+        lamp_off = (58, 62, 68) if theme.is_dark else (210, 213, 218)
+        for i, (bit, lit) in enumerate(((1, (255, 70, 70)), (2, (60, 230, 120)))):
+            cx, cy = x + 25.0 + i * 36.0, y + h * 0.5
+            on = bool(color & bit)
+            lamp = tuple(int(c * 0.45) for c in lit) if on and held else lit if on else lamp_off
+            rl.draw_circle_v(rl.Vector2(cx, cy), 13.0, rl_color(lamp))
+            if on and not held:
+                rl.draw_circle_lines(int(cx), int(cy), 16.0, rl_color((*lit, 120)))
+
+    def _draw_clean_slowdown_badge(self, state: ClusterUiState, theme) -> float | None:
+        # why openpilot is slowing down (carrotMan desiredSource) or a planned stop
+        _, stroke, muted = self._clean_text_colors(theme)
+        label = None
+        value = None
+        color = AMBER
+        if self._cruise_set_visible(state) and state.cruise_override_kph is not None:
+            source = (state.cruise_override_label or "").strip().lower()
+            label = CLEAN_SLOWDOWN_LABELS_KO.get(source, source[:6]) if self.language == CLUSTER_LANGUAGE_KO else source[:8]
+            value = str(int(round(display_speed(state.cruise_override_kph, self.is_metric))))
+            color = GREEN if state.cruise_override_color_mode == 1 else (196, 160, 255) if state.cruise_override_color_mode == 3 else AMBER
+        elif state.longitudinal_plan_should_stop and state.speed_kph > 3.0:
+            label = "정지 예정" if self.language == CLUSTER_LANGUAGE_KO else "STOP"
+        if not label:
+            return
+        x, y, h = 140.0, 168.0, 40.0
+        label_w, _ = self._measure_text(label, 18, 1.0)
+        value_w = 0.0 if value is None else self._measure_text(value, 26, 1.0)[0] + 12.0
+        w = max(96.0, label_w + value_w + 32.0)
+        fill = (0, 0, 0, 110) if theme.is_dark else (255, 255, 255, 200)
+        self._rounded_rect(x, y, w, h, h * 0.5, fill, (*color[:3], 170), 2.0)
+        self._draw_text(label, x + 16.0, y + h * 0.5, 18, color, anchor="left")
+        if value is not None:
+            self._draw_text_with_stroke(value, x + w - 16.0, y + h * 0.5, 26, color, stroke, 2, anchor="right")
+        return x + w + 10.0
+
+    @staticmethod
+    def _clean_distance_text(distance_m: float) -> str:
+        if distance_m >= 10000:
+            return f"{distance_m / 1000.0:.0f} km"
+        if distance_m >= 1000:
+            return f"{distance_m / 1000.0:.1f} km"
+        return f"{int(round(distance_m / 10.0) * 10)} m"
+
+    def _draw_clean_progress(self, x: float, y: float, w: float, progress: float, color, muted) -> None:
+        self._rounded_rect(x, y, w, 3.0, 1.5, (*muted[:3], 70))
+        if progress > 0.01:
+            self._rounded_rect(x, y, w * min(1.0, progress), 3.0, 1.5, (*color[:3], 230))
+
+    def _draw_clean_safety_chip(self, state: ClusterUiState, theme, x: float) -> None:
+        # EV6 HUD patch v7: speed camera distance, otherwise section control remaining distance + average speed
+        navi = state.navi_live
+        speed = navi.speed if navi is not None else None
+        if speed is None:
+            return
+        text_color, stroke, muted = self._clean_text_colors(theme)
+        sub = None
+        camera_m = speed.sdi_distance_m
+        if camera_m is not None and 0 < camera_m <= CLEAN_CAMERA_SHOW_M and (speed.sdi_speed_limit_kph or 0) > 0:
+            over = state.speed_kph - speed.sdi_speed_limit_kph
+            label = "카메라" if self.language == CLUSTER_LANGUAGE_KO else "CAM"
+            value = self._clean_distance_text(camera_m)
+            color = RED if over >= CLEAN_SPEED_OVER_RED_KPH else AMBER if over > 0 else BLUE
+            progress = 1.0 - camera_m / CLEAN_CAMERA_SHOW_M
+        elif speed.section_active and (speed.section_remaining_distance_m or 0) > 0:
+            limit = speed.section_speed_limit_kph or 0
+            average = speed.section_average_kph or 0.0
+            label = "구간" if self.language == CLUSTER_LANGUAGE_KO else "SECTION"
+            value = self._clean_distance_text(speed.section_remaining_distance_m)
+            if average > 0.0:
+                sub = f"평균 {average:.0f}" if self.language == CLUSTER_LANGUAGE_KO else f"avg {average:.0f}"
+            color = RED if limit and average >= limit + CLEAN_SPEED_OVER_RED_KPH else AMBER if limit and average > limit else None
+            progress = speed.section_progress or 0.0
+        else:
+            return
+        y, h = 168.0, 40.0
+        label_w, _ = self._measure_text(label, 18, 1.0)
+        value_w, _ = self._measure_text(value, 24, 1.0)
+        sub_w = self._measure_text(sub, 20, 1.0)[0] + 22.0 if sub else 0.0
+        w = 42.0 + label_w + value_w + sub_w + 16.0
+        edge = muted if color is None else color
+        fill = (0, 0, 0, 110) if theme.is_dark else (255, 255, 255, 200)
+        self._rounded_rect(x, y, w, h, h * 0.5, fill, (*edge[:3], 170), 2.0)
+        self._draw_text(label, x + 16.0, y + h * 0.5, 18, muted, anchor="left")
+        self._draw_text_with_stroke(value, x + 26.0 + label_w, y + h * 0.5, 24, text_color, stroke, 2, anchor="left")
+        if sub:
+            sx = x + 36.0 + label_w + value_w
+            rl.draw_line_ex(rl.Vector2(sx, y + 11.0), rl.Vector2(sx, y + h - 11.0), 1.5, rl_color(muted, 140))
+            self._draw_text_with_stroke(sub, sx + 12.0, y + h * 0.5, 20, text_color if color is None else color,
+                                        stroke, 2, anchor="left")
+        self._draw_clean_progress(x + 18.0, y + h - 5.0, w - 36.0, progress, edge, muted)
+
+    def _draw_clean_bar(self, center_x: float, value: float, color, value_text: str, label: str) -> None:
+        theme = self._current_theme()
+        _, stroke, muted = self._clean_text_colors(theme)
+        top, bottom, width = SIDE_GAUGE_TOP + 4.0, SIDE_GAUGE_BOTTOM - 4.0, 14.0
+        mid = (top + bottom) * 0.5
+        track = (255, 255, 255, 34) if theme.is_dark else (0, 0, 0, 30)
+        self._rounded_rect(center_x - width * 0.5, top, width, bottom - top, width * 0.5, track)
+        rl.draw_line_ex(rl.Vector2(center_x - 13.0, mid), rl.Vector2(center_x + 13.0, mid), 2.0, rl_color(muted))
+        span = abs(clamp(value, -1.0, 1.0)) * (mid - top)
+        if span >= 1.0:
+            y = mid - span if value > 0.0 else mid
+            self._rounded_rect(center_x - width * 0.5, y, width, span, width * 0.5, color)
+        active = span >= 1.0
+        self._draw_text_with_stroke(value_text, center_x, SIDE_GAUGE_VALUE_Y + 4.0, 18, color if active else muted,
+                                    stroke, 2, anchor="center")
+        self._draw_text(label, center_x, bottom + 20.0, 16, muted, anchor="center")
+
+    def _draw_clean_side_gauges(self, state: ClusterUiState) -> None:
+        theme = self._current_theme()
+        ko = self.language == CLUSTER_LANGUAGE_KO
+        accel = 0.0 if abs(state.accel_mps2) < 0.005 else state.accel_mps2
+        accel_color = GREEN if accel > 0 else RED if accel < 0 else theme.muted
+        self._draw_clean_bar(SIDE_GAUGE_LEFT_CENTER_X, accel / MAX_ACCEL_MPS2, accel_color, f"{accel:+.2f}",
+                             "가속" if ko else "ACCEL")
+        if (
+            state.steering_output is not None
+            and state.steering_output_normalized is not None
+            and state.steering_output_kind is not None
+        ):
+            value = float(state.steering_output)
+            normalized = clamp(float(state.steering_output_normalized), -1.0, 1.0)
+            if state.steering_output_kind == "angle":
+                value_text = f"{value:+.0f}%"
+            else:
+                value_text = f"{normalized * 100.0:+.0f}%" if abs(value) > 999.0 else f"{value:+.0f}"
+            color = BLUE if normalized > 0 else AMBER if normalized < 0 else theme.muted
+            self._draw_clean_bar(SIDE_GAUGE_LEFT_CENTER_X + SIDE_GAUGE_COLUMN_GAP, normalized, color, value_text,
+                                 "조향" if ko else "STEER")
+
+    def _draw_clean_tpms(self, state: ClusterUiState) -> None:
+        tpms = state.tpms
+        pressures = (tpms.fl, tpms.fr, tpms.rl, tpms.rr)
+        if not any(value is not None for value in pressures):
+            return
+        theme = self._current_theme()
+        text_color, stroke, muted = self._clean_text_colors(theme)
+        cx, cy = TPMS_STATUS_CENTER_X, TPMS_STATUS_CAR_CENTER_Y
+        body_w, body_h = 26.0, 52.0
+        outline = (*muted[:3], 230)
+        self._rounded_rect(cx - body_w * 0.5, cy - body_h * 0.5, body_w, body_h, 9.0, (0, 0, 0, 0), outline, 2.0)
+        rl.draw_line_ex(rl.Vector2(cx - body_w * 0.5 + 4.0, cy - 9.0), rl.Vector2(cx + body_w * 0.5 - 4.0, cy - 9.0),
+                        2.0, rl_color(outline))
+        for index, pressure in enumerate(pressures):
+            sx = -1.0 if index in (0, 2) else 1.0
+            sy = -1.0 if index in (0, 1) else 1.0
+            wheel_x = cx + sx * (body_w * 0.5 + 3.0)
+            wheel_y = cy + sy * 15.0
+            low = pressure is not None and pressure < TPMS_LOW_PRESSURE_PSI
+            wheel_color = RED if low else outline
+            rl.draw_line_ex(rl.Vector2(wheel_x, wheel_y - 7.0), rl.Vector2(wheel_x, wheel_y + 7.0), 4.0, rl_color(wheel_color))
+            value_text = "--" if pressure is None else f"{pressure:.0f}"
+            value_color = RED if low else (text_color if pressure is not None else muted)
+            self._draw_text_with_stroke(value_text, cx + sx * 44.0, wheel_y, 19, value_color, stroke, 2, anchor="center")
 
     def _draw_driving_mode_indicator(self, state: ClusterUiState) -> None:
         style = SPEED_DRIVING_MODE_STYLES.get(state.driving_mode)
@@ -7851,6 +9174,9 @@ class ClusterUiRenderer(Layout2DrawMixin):
         return GREEN
 
     def _draw_accel_block(self, state: ClusterUiState) -> None:
+        if clean_ui_enabled():
+            self._draw_clean_side_gauges(state)  # EV6 HUD patch v6
+            return
         theme = self._current_theme()
         top = SIDE_GAUGE_TOP
         bottom = SIDE_GAUGE_BOTTOM
@@ -7916,6 +9242,8 @@ class ClusterUiRenderer(Layout2DrawMixin):
             )
 
     def _draw_steering_output_block(self, state: ClusterUiState) -> None:
+        if clean_ui_enabled():
+            return  # EV6 HUD patch v6: drawn by _draw_clean_side_gauges
         theme = self._current_theme()
         gauge_center_x = SIDE_GAUGE_LEFT_CENTER_X + SIDE_GAUGE_COLUMN_GAP
         top = SIDE_GAUGE_TOP
@@ -7927,9 +9255,11 @@ class ClusterUiRenderer(Layout2DrawMixin):
             and state.steering_output_normalized is not None
             and state.steering_output_kind is not None
         ):
-            value = float(state.steering_output)
+            # 2026-10-31: display sign inverted, same as the centre arc
+            # (owner confirmed the steering gauge moves opposite).
+            value = -float(state.steering_output)
             output_kind = state.steering_output_kind
-            normalized = clamp(float(state.steering_output_normalized), -1.0, 1.0)
+            normalized = -clamp(float(state.steering_output_normalized), -1.0, 1.0)
             if output_kind == "angle":
                 value_text = f"{value:+.0f}%"
             else:
@@ -8031,9 +9361,150 @@ class ClusterUiRenderer(Layout2DrawMixin):
             cache=True,
         )
 
+    def _draw_horizontal_level_gauge(
+        self, x: float, y: float, width: float, height: float, value: float, color, outline
+    ) -> None:
+        self._rounded_rect(x, y, width, height, 10, (0, 0, 0, 0), outline, 2)
+        fill_width = value * (width - 16)
+        if fill_width > 0.0:
+            self._rounded_rect(x + 8, y + 4, fill_width, height - 8, 8, color)
+
+    def _draw_horizontal_bipolar_gauge(
+        self, x: float, y: float, width: float, height: float, normalized: float, color, outline, theme
+    ) -> None:
+        self._rounded_rect(x, y, width, height, 10, (0, 0, 0, 0), outline, 2)
+        center_x = x + width * 0.5
+        rl.draw_line_ex(
+            rl.Vector2(center_x, y),
+            rl.Vector2(center_x, y + height),
+            3,
+            rl_color(theme.gauge_midline),
+        )
+        fill_width = abs(normalized) * (width * 0.5 - 8)
+        if fill_width <= 0.0:
+            return
+        # Positive values fill center -> right, negative center -> left.
+        fill_x = center_x if normalized > 0.0 else center_x - fill_width
+        self._rounded_rect(fill_x, y + 4, fill_width, height - 8, 8, color)
+
+    def _draw_curved_bipolar_gauge(
+        self, x0: float, x1: float, base_y: float, sag: float, normalized: float, color
+    ) -> None:
+        """Curved arc gauge: white border, dark track, yellow-style fill
+        from the centre to the current value, with a white knob dot at
+        the fill end (photo reference 2026-10-30)."""
+        cx = (x0 + x1) / 2.0
+        half = (x1 - x0) / 2.0
+        points: list[tuple[float, float]] = []
+        for i in range(41):
+            x = x0 + (x1 - x0) * i / 40.0
+            t = (x - cx) / half
+            points.append((x, base_y - sag * (1.0 - t * t)))
+        for width, col in ((17.0, WHITE), (12.0, (60, 65, 70))):
+            for a, b in zip(points, points[1:]):
+                rl.draw_line_ex(rl.Vector2(a[0], a[1]), rl.Vector2(b[0], b[1]), width, rl_color(col))
+        if abs(normalized) < 0.005:
+            return
+        fill_end_x = cx + normalized * half
+        fill_points = [p for p in points if (cx <= p[0] <= fill_end_x if normalized > 0 else fill_end_x <= p[0] <= cx)]
+        for a, b in zip(fill_points, fill_points[1:]):
+            rl.draw_line_ex(rl.Vector2(a[0], a[1]), rl.Vector2(b[0], b[1]), 10.0, rl_color(color))
+        if fill_points:
+            knob = fill_points[-1]
+            rl.draw_circle_v(rl.Vector2(knob[0], knob[1]), 6.0, rl_color(WHITE))
+
+    def _draw_bottom_center_gauges(self, state: ClusterUiState) -> None:
+        theme = self._current_theme()
+        outline = self._side_gauge_outline(state)
+        # 2026-10-31: keep the gauges under the ego car. The 3D world
+        # view shifts left in debug-graph-right (and similar) modes, so
+        # the car no longer sits at screen centre; without this offset
+        # the gauges stay at screen centre, i.e. to the right of the car
+        # (owner report 2026-10-31, photo 04:57). The previous change
+        # only moved them vertically, which did not close the
+        # horizontal gap.
+        shift_x = self._world_view_shift_design_x(state)
+        left_x = CENTER_GAUGE_LEFT_X - shift_x
+        right_x = CENTER_GAUGE_RIGHT_X - shift_x
+        # 2026-10-31: always draw the steering arc track, even when
+        # steering_output is None (previously the whole gauge vanished
+        # in that case, which is what the owner reported as "no gauge").
+        # The approved 2026-10-30 design is unchanged: curved arc,
+        # white border, yellow fill, white knob, same width/position
+        # as the accel bar below it.
+        if (
+            state.steering_output is not None
+            and state.steering_output_normalized is not None
+            and state.steering_output_kind is not None
+        ):
+            # 2026-10-31: owner confirmed the steering gauge moves
+            # opposite to the wheel. Display sign is inverted here
+            # (renderer only; live state values stay as reported), so
+            # a right turn fills the arc to the right.
+            normalized = -clamp(float(state.steering_output_normalized), -1.0, 1.0)
+            value = -float(state.steering_output)
+            if state.steering_output_kind == "angle":
+                steer_text = f"{value:+.0f}%"
+            else:
+                steer_text = f"{normalized * 100.0:+.0f}%" if abs(value) > 999.0 else f"{value:+.0f}"
+        else:
+            normalized = 0.0
+            steer_text = "+0%"
+        self._draw_curved_bipolar_gauge(
+            left_x, right_x, CENTER_STEER_ARC_Y, CENTER_STEER_ARC_SAG, normalized, (255, 210, 0)
+        )
+        self._draw_text_with_stroke("steer", left_x - 12, CENTER_STEER_ARC_Y + 2, 17, WHITE, (5, 9, 12), 2, anchor="right", cache=True)
+        self._draw_text_with_stroke(steer_text, right_x + 12, CENTER_STEER_ARC_Y + 2, 17, (255, 210, 0), (5, 9, 12), 2, anchor="left", cache=False)
+        accel_mps2 = 0.0 if state.accel_mps2 is None else float(state.accel_mps2)
+        accel_value = 0.0 if abs(accel_mps2) < 0.005 else accel_mps2
+        normalized = clamp(accel_mps2, -MAX_ACCEL_MPS2, MAX_ACCEL_MPS2) / MAX_ACCEL_MPS2
+        color = GREEN if normalized > 0 else RED if normalized < 0 else theme.muted
+        self._draw_horizontal_bipolar_gauge(
+            left_x, CENTER_ACCEL_Y, CENTER_GAUGE_WIDTH, CENTER_GAUGE_HEIGHT, normalized, color, outline, theme
+        )
+        self._draw_text_with_stroke("accel", left_x - 12, CENTER_ACCEL_Y + CENTER_GAUGE_HEIGHT * 0.5, 17, WHITE, (5, 9, 12), 2, anchor="right", cache=True)
+        self._draw_text_with_stroke(f"{accel_value:+05.2f}", right_x + 12, CENTER_ACCEL_Y + CENTER_GAUGE_HEIGHT * 0.5, 17, color, (5, 9, 12), 2, anchor="left", cache=False)
+
+    def _draw_bottom_right_horizontal_gauges(self, state: ClusterUiState) -> None:
+        theme = self._current_theme()
+        outline = self._side_gauge_outline(state)
+        right_x = BOTTOM_GAUGE_RIGHT_X
+        left_x = right_x - BOTTOM_GAUGE_WIDTH
+        label_w = 68
+        value_w = 74
+        bar_x = left_x + label_w
+        bar_w = BOTTOM_GAUGE_WIDTH - label_w - value_w
+        bar_h = BOTTOM_GAUGE_HEIGHT
+        rows: list[tuple[str, str, str]] = []
+        # Steer/accel now live in the centre bottom gauges; only
+        # fuel/DEF stay at the bottom right.
+        if state.urea_gauge is not None:
+            rows.append(("DEF", "level", f"{clamp(state.urea_gauge, 0.0, 1.0) * 100:.0f}%"))
+        if state.fuel_gauge is not None:
+            rows.append(("fuel", "level", f"{clamp(state.fuel_gauge, 0.0, 1.0) * 100:.0f}%"))
+        if not rows:
+            return
+        bottom_y = BOTTOM_GAUGE_BOTTOM_Y
+        for index, (label, kind, value_text) in enumerate(rows):
+            y = bottom_y - (len(rows) - index) * BOTTOM_GAUGE_ROW_GAP
+            if label == "fuel":
+                value = clamp(state.fuel_gauge, 0.0, 1.0)
+                color = GREEN if value > 0.15 else RED
+                self._draw_horizontal_level_gauge(bar_x, y, bar_w, bar_h, value, color, outline)
+            elif label == "DEF":
+                value = clamp(state.urea_gauge, 0.0, 1.0)
+                color = AMBER if value <= 0.15 else BLUE
+                self._draw_horizontal_level_gauge(bar_x, y, bar_w, bar_h, value, color, outline)
+            else:
+                color = theme.muted
+            self._draw_text_with_stroke(label, left_x, y + bar_h * 0.5, 17, WHITE, (5, 9, 12), 2, anchor="left", cache=True)
+            self._draw_text_with_stroke(value_text, right_x, y + bar_h * 0.5, 17, color, (5, 9, 12), 2, anchor="right", cache=False)
+
     def _turn_signal_lights(self, state: ClusterUiState) -> tuple[bool, bool]:
         now = time.perf_counter()
-        if state.left_signal and state.right_signal:
+        # Hazard: carState.hazardLights (GM TurnSignals == 3). Fall back to both
+        # blinkers on, which is how other ports report hazards.
+        if bool(getattr(state, "hazard_signal", False)) or (state.left_signal and state.right_signal):
             if self._hazard_signal_started_at is None:
                 self._hazard_signal_started_at = now
                 self._left_turn_signal_started_at = None
@@ -8060,7 +9531,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
             signal_lit = left_signal_lit if side == "left" else right_signal_lit
             signal_started_at = (
                 self._hazard_signal_started_at
-                if state.left_signal and state.right_signal
+                if bool(getattr(state, "hazard_signal", False)) or (state.left_signal and state.right_signal)
                 else self._left_turn_signal_started_at
                 if side == "left"
                 else self._right_turn_signal_started_at
@@ -8184,11 +9655,10 @@ class ClusterUiRenderer(Layout2DrawMixin):
         size: float,
         color: tuple[int, int, int],
         anchor: str = "left",
-        font_override=None,
     ) -> None:
         if not text:
             return
-        font = font_override or self._font_for_text(text)
+        font = self._font_for_text(text)
         spacing = max(1.0, size * 0.02)
         text_width, text_height = self._measure_text(text, size, spacing, font)
         draw_x = x
@@ -8623,9 +10093,9 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self._text_measure_cache[key] = measured
         return measured
 
-    def _ellipsize_text(self, text: str, size: float, max_width: float, font_override=None) -> str:
+    def _ellipsize_text(self, text: str, size: float, max_width: float) -> str:
         spacing = max(1.0, size * 0.02)
-        if self._measure_text(text, size, spacing, font_override)[0] <= max_width:
+        if self._measure_text(text, size, spacing)[0] <= max_width:
             return text
         ellipsis = "..."
         low = 0
@@ -8633,1009 +10103,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
         while low < high:
             mid = (low + high + 1) // 2
             candidate = text[:mid] + ellipsis
-            if self._measure_text(candidate, size, spacing, font_override)[0] <= max_width:
-                low = mid
-            else:
-                high = mid - 1
-        return text[:low] + ellipsis
-
-    def _append_ambient_diag(self, event: str, exc: Exception | None = None) -> None:
-        lines = [
-            f"[{kst_clock_text(include_seconds=True)} KST] {event}",
-            f"screen_mode={self.screen_mode} theme_mode={self.theme_mode} size={self.width}x{self.height} target_fps={self.target_fps}",
-        ]
-        if exc is not None:
-            lines.append(f"{type(exc).__name__}: {exc}")
-            tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__, limit=8)).strip()
-            if tb:
-                lines.append(tb)
-        payload = ("\n".join(lines).rstrip() + "\n\n").encode("utf-8", "replace")
-        for path in AMBIENT_DIAG_LOG_PATHS:
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                previous = path.read_bytes() if path.exists() else b""
-                path.write_bytes((previous + payload)[-AMBIENT_DIAG_LOG_MAX_BYTES:])
-                return
-            except Exception:
-                continue
-
-    def _draw_ambient_step(self, name: str, draw_fn) -> None:
-        try:
-            draw_fn()
-        except Exception as exc:
-            if name not in self._ambient_step_errors_logged:
-                self._append_ambient_diag(f"ambient section failed: {name}", exc)
-                self._ambient_step_errors_logged.add(name)
-
-    def _load_ambient_fonts(self) -> None:
-        self._ambient_fonts.clear()
-        self._owned_ambient_fonts.clear()
-        for name, path in (
-            ("light", PRETENDARD_LIGHT_FONT_PATH),
-            ("regular", PRETENDARD_REGULAR_FONT_PATH),
-            ("medium", PRETENDARD_MEDIUM_FONT_PATH),
-            ("semibold", PRETENDARD_SEMIBOLD_FONT_PATH),
-            ("bold", PRETENDARD_BOLD_FONT_PATH),
-        ):
-            if not path.exists():
-                continue
-            try:
-                font = rl.load_font_ex(str(path), 220, None, 0)
-                if font.texture.id <= 0:
-                    rl.unload_font(font)
-                    continue
-                self._ambient_fonts[name] = font
-                self._owned_ambient_fonts.add(name)
-                rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-            except Exception as exc:
-                print(f"Ambient font load failed for {path}: {exc}")
-
-    def _ambient_font(self, weight: str):
-        return self._ambient_fonts.get(weight) or self._font or rl.get_font_default()
-
-    @staticmethod
-    def _phone_media_codepoints(text: str) -> tuple[int, ...]:
-        codepoints = {
-            ord(char)
-            for char in text
-            if ord(char) >= 32 and not 0xD800 <= ord(char) <= 0xDFFF
-        }
-        if not any(codepoint > 126 for codepoint in codepoints):
-            return ()
-        codepoints.update((ord(" "), ord("."), ord("?")))
-        return tuple(sorted(codepoints))
-
-    def _phone_media_font_for(self, text: str):
-        codepoints = self._phone_media_codepoints(text)
-        if not codepoints:
-            if self._phone_media_unicode_font is not None:
-                rl.unload_font(self._phone_media_unicode_font)
-                self._phone_media_unicode_font = None
-                self._phone_media_unicode_codepoints = ()
-            return None
-        if codepoints == self._phone_media_unicode_codepoints:
-            return self._phone_media_unicode_font
-        if self._phone_media_unicode_font is not None:
-            rl.unload_font(self._phone_media_unicode_font)
-            self._phone_media_unicode_font = None
-            self._phone_media_unicode_codepoints = ()
-        if not PHONE_MEDIA_UNICODE_FONT_PATH.exists():
-            self._phone_media_unicode_codepoints = codepoints
-            return None
-        try:
-            codepoint_array = rl.ffi.new("int[]", codepoints)
-            font = rl.load_font_ex(
-                str(PHONE_MEDIA_UNICODE_FONT_PATH),
-                PHONE_MEDIA_UNICODE_FONT_BASE_SIZE,
-                rl.ffi.cast("int *", codepoint_array),
-                len(codepoints),
-            )
-            if font.texture.id <= 0:
-                rl.unload_font(font)
-                self._phone_media_unicode_codepoints = codepoints
-                return None
-            self._phone_media_unicode_font = font
-            self._phone_media_unicode_codepoints = codepoints
-            self._text_measure_cache.clear()
-            rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-            return font
-        except Exception as exc:
-            self._phone_media_unicode_codepoints = codepoints
-            print(f"Phone media Unicode font load failed: {exc}")
-            return None
-
-    def _load_ambient_icon_textures(self) -> None:
-        if self._ambient_cruise_icon_texture is None:
-            self._ambient_cruise_icon_texture = self._load_recolored_icon_texture(AMBIENT_CRUISE_ICON_PATH, WHITE, "Ambient cruise")
-        if self._ambient_lane_assist_icon_texture is None:
-            self._ambient_lane_assist_icon_texture = self._load_recolored_icon_texture(AMBIENT_LANE_ASSIST_ICON_PATH, WHITE, "Ambient lane assist")
-
-    @staticmethod
-    def _is_image_valid(image) -> bool:
-        if image is None:
-            return False
-        validator = getattr(rl, "is_image_valid", None)
-        if validator is not None:
-            try:
-                return bool(validator(image))
-            except Exception:
-                return False
-        return int(getattr(image, "width", 0) or 0) > 0 and int(getattr(image, "height", 0) or 0) > 0 and getattr(image, "data", None) is not None
-
-    @staticmethod
-    def _is_texture_valid(texture) -> bool:
-        if texture is None:
-            return False
-        validator = getattr(rl, "is_texture_valid", None)
-        if validator is not None:
-            try:
-                return bool(validator(texture))
-            except Exception:
-                return False
-        return int(getattr(texture, "id", 0) or 0) > 0
-
-    def _load_recolored_icon_texture(self, path: Path, color: tuple[int, int, int], label: str):
-        if not path.exists():
-            return None
-        image = None
-        texture = None
-        transferred = False
-        try:
-            image = rl.load_image(str(path))
-            if not self._is_image_valid(image):
-                return None
-            if image.format != rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8:
-                rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
-            data = rl.ffi.cast("unsigned char *", image.data)
-            byte_count = image.width * image.height * 4
-            r, g, b = color
-            for offset in range(0, byte_count, 4):
-                if int(data[offset + 3]) == 0:
-                    continue
-                data[offset] = r
-                data[offset + 1] = g
-                data[offset + 2] = b
-            texture = rl.load_texture_from_image(image)
-            if texture.id <= 0:
-                return None
-            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-            transferred = True
-            return texture
-        except Exception as exc:
-            print(f"{label} icon recolor failed: {exc}")
-            return None
-        finally:
-            if texture is not None and not transferred:
-                rl.unload_texture(texture)
-            if self._is_image_valid(image):
-                rl.unload_image(image)
-
-    def _clear_ambient_dashboard(self) -> None:
-        rl.clear_background(rl_color(AMBIENT_BODY_BG))
-
-    def _draw_ambient_dashboard(self, state: ClusterUiState) -> None:
-        sx = self.width / DESIGN_WIDTH
-        sy = self.height / DESIGN_HEIGHT
-        rl.rl_push_matrix()
-        rl.rl_scalef(sx, sy, 1.0)
-        try:
-            try:
-                if self._draw_ambient_reference_image():
-                    return
-            except Exception as exc:
-                self._append_ambient_diag("ambient reference image failed", exc)
-            self._draw_ambient_step("background", self._draw_ambient_background)
-            self._draw_ambient_step("power_meter", lambda: self._draw_ambient_power_meter(state))
-            self._draw_ambient_step("speed", lambda: self._draw_ambient_speed(state))
-            self._draw_ambient_step("drive_status", lambda: self._draw_ambient_drive_status(state))
-            self._draw_ambient_step("clock", lambda: self._draw_ambient_clock(state))
-            self._draw_ambient_step("phone_media", lambda: self._draw_phone_media_panel(state.phone_media, ambient=True))
-            self._draw_ambient_step("bsm_edges", lambda: self._draw_ambient_bsm_edges(state))
-        finally:
-            rl.rl_pop_matrix()
-
-    def _draw_ambient_reference_image(self) -> bool:
-        texture = self._ambient_reference_texture_for_env()
-        if texture is None or texture.width <= 0 or texture.height <= 0:
-            return False
-        source = rl.Rectangle(0.0, 0.0, float(texture.width), float(texture.height))
-        dest = rl.Rectangle(0.0, 0.0, float(DESIGN_WIDTH), float(DESIGN_HEIGHT))
-        rl.draw_texture_pro(texture, source, dest, rl.Vector2(0.0, 0.0), 0.0, rl_color(WHITE))
-        return True
-
-    def _ambient_reference_texture_for_env(self):
-        path = os.environ.get("CLUSTER_AMBIENT_REFERENCE_IMAGE", "").strip()
-        if not path:
-            if self._ambient_reference_texture is not None:
-                rl.unload_texture(self._ambient_reference_texture)
-                self._ambient_reference_texture = None
-                self._ambient_reference_texture_path = ""
-            return None
-        if self._ambient_reference_texture is not None and path == self._ambient_reference_texture_path:
-            return self._ambient_reference_texture
-        if self._ambient_reference_texture is not None:
-            rl.unload_texture(self._ambient_reference_texture)
-            self._ambient_reference_texture = None
-            self._ambient_reference_texture_path = ""
-        image_path = Path(path)
-        if not image_path.exists():
-            return None
-        texture = self._load_icon_texture(image_path, "Ambient reference")
-        if texture is None:
-            return None
-        self._ambient_reference_texture = texture
-        self._ambient_reference_texture_path = path
-        return texture
-
-    def _draw_ambient_background(self) -> None:
-        radius = math.hypot(DESIGN_WIDTH * 0.5, DESIGN_HEIGHT * 0.5)
-        gradient_drawn = False
-        draw_circle_gradient = getattr(rl, "draw_circle_gradient", None)
-        if draw_circle_gradient is not None:
-            try:
-                draw_circle_gradient(
-                    int(DESIGN_WIDTH * 0.5),
-                    int(DESIGN_HEIGHT * 0.5),
-                    radius,
-                    rl_color(AMBIENT_BG_CENTER),
-                    rl_color(AMBIENT_BG_EDGE),
-                )
-                gradient_drawn = True
-            except Exception:
-                gradient_drawn = False
-        if not gradient_drawn:
-            rl.clear_background(rl_color(AMBIENT_BG_CENTER))
-        rect = rl.Rectangle(0.0, 0.0, float(DESIGN_WIDTH), float(DESIGN_HEIGHT))
-        self._draw_rounded_rect_lines_safe(rect, 16.0 / DESIGN_HEIGHT, 24, 1.0, rl_color(AMBIENT_BORDER))
-
-    def _draw_ambient_minimal_dashboard(self, state: ClusterUiState) -> None:
-        sx = self.width / DESIGN_WIDTH
-        sy = self.height / DESIGN_HEIGHT
-        rl.rl_push_matrix()
-        rl.rl_scalef(sx, sy, 1.0)
-        try:
-            rl.clear_background(rl_color(AMBIENT_BG_CENTER))
-            speed = state.display_speed_kph if state.display_speed_kph is not None else state.speed_kph
-            speed_text = str(int(round(clamp(speed, 0.0, MAX_SPEED_KPH))))
-            gear_text = (state.gear_text or "-").strip().upper()[:2] or "-"
-            self._draw_plain_text(speed_text, AMBIENT_SPEED_CENTER_X, AMBIENT_SPEED_CENTER_Y, AMBIENT_SPEED_SIZE, WHITE, anchor="center")
-            self._draw_plain_text("km/h", AMBIENT_SPEED_UNIT_X, AMBIENT_SPEED_UNIT_Y, AMBIENT_SPEED_UNIT_SIZE, (107, 114, 128), anchor="center")
-            self._draw_ambient_speed_limit(state)
-            self._draw_plain_text(gear_text, AMBIENT_GEAR_X, AMBIENT_TOP_ROW_Y, AMBIENT_GEAR_SIZE, WHITE, anchor="center")
-            self._draw_plain_text(self._cruise_set_speed_text(state), AMBIENT_CRUISE_SPEED_X, AMBIENT_TOP_ROW_Y, AMBIENT_CRUISE_SPEED_SIZE, WHITE)
-            self._draw_plain_text(kst_clock_text_12h(), AMBIENT_CLOCK_RIGHT_X, AMBIENT_CLOCK_Y, AMBIENT_CLOCK_SIZE, (229, 231, 235), anchor="right")
-        finally:
-            rl.rl_pop_matrix()
-
-    def _draw_ambient_bsm_edges(self, state: ClusterUiState) -> None:
-        left_active, right_active = ambient_bsm_edges(state.left_blindspot, state.right_blindspot)
-        if self._current_theme().is_dark:
-            color = AMBIENT_BSM_DARK_COLOR
-            edge_alpha = AMBIENT_BSM_DARK_EDGE_ALPHA
-            core_alpha = AMBIENT_BSM_DARK_CORE_ALPHA
-        else:
-            color = AMBIENT_BSM_LIGHT_COLOR
-            edge_alpha = AMBIENT_BSM_LIGHT_EDGE_ALPHA
-            core_alpha = AMBIENT_BSM_LIGHT_CORE_ALPHA
-        now = time.monotonic()
-        elapsed = 1.0 / 30.0 if self._ambient_bsm_updated_at is None else now - self._ambient_bsm_updated_at
-        self._ambient_bsm_updated_at = now
-        self._ambient_bsm_left_opacity = smooth_bsm_opacity(
-            self._ambient_bsm_left_opacity, left_active, elapsed, AMBIENT_BSM_FADE_SECONDS
-        )
-        self._ambient_bsm_right_opacity = smooth_bsm_opacity(
-            self._ambient_bsm_right_opacity, right_active, elapsed, AMBIENT_BSM_FADE_SECONDS
-        )
-        if self._ambient_bsm_left_opacity > 0.0:
-            self._draw_ambient_bsm_edge(
-                "left", self._ambient_bsm_left_opacity, color, edge_alpha, core_alpha
-            )
-        if self._ambient_bsm_right_opacity > 0.0:
-            self._draw_ambient_bsm_edge(
-                "right", self._ambient_bsm_right_opacity, color, edge_alpha, core_alpha
-            )
-
-    def _draw_ambient_bsm_edge(
-        self,
-        side: str,
-        opacity: float,
-        color: tuple[int, int, int],
-        edge_alpha: float,
-        core_alpha: float,
-    ) -> None:
-        steps = max(1, int(round(AMBIENT_BSM_W / 3.0)))
-        step_w = AMBIENT_BSM_W / float(steps)
-        for index in range(steps):
-            t0 = index / float(steps)
-            t1 = (index + 1) / float(steps)
-            t = (t0 + t1) * 0.5
-            if t <= 0.25:
-                alpha = edge_alpha - (t / 0.25) * (edge_alpha - core_alpha)
-            else:
-                alpha = core_alpha * pow(max(0.0, 1.0 - (t - 0.25) / 0.75), 0.9)
-            alpha *= opacity
-            if alpha <= 0.0:
-                continue
-            x = index * step_w if side == "left" else DESIGN_WIDTH - (index + 1) * step_w
-            rl.draw_rectangle(
-                int(round(x)),
-                0,
-                int(math.ceil(step_w)),
-                DESIGN_HEIGHT,
-                rl_color(color, int(round(alpha))),
-            )
-
-    def _draw_ambient_power_meter(self, state: ClusterUiState) -> None:
-        now = time.monotonic()
-        elapsed = 1.0 / 30.0 if self._ambient_accel_updated_at is None else now - self._ambient_accel_updated_at
-        self._ambient_accel_updated_at = now
-        self._ambient_accel_display = smooth_ambient_accel(self._ambient_accel_display, state.accel_mps2, elapsed)
-        direction, amount = ambient_power_gauge(self._ambient_accel_display)
-        fill_y = AMBIENT_POWER_FILL_Y
-        fill_h = AMBIENT_POWER_FILL_H
-        mid_y = fill_y + fill_h * 0.5 + AMBIENT_POWER_HANDLE_H * 0.5
-        top_h = fill_h * 0.5
-        bottom_h = fill_h * 0.5
-
-        self._draw_ambient_text("+", AMBIENT_POWER_CENTER_X, 85.0, 32.0, (96, 165, 250), weight="regular", anchor="center")
-        self._draw_ambient_text("-", AMBIENT_POWER_CENTER_X, 394.0, 32.0, (248, 113, 113), weight="regular", anchor="center")
-        self._draw_power_gradient()
-
-        if amount > 0.0:
-            if direction == "power":
-                active_h = max(0.0, top_h * amount)
-                handle_y = mid_y - active_h
-            elif direction == "brake":
-                active_h = max(0.0, bottom_h * amount)
-                handle_y = mid_y + active_h
-            else:
-                handle_y = mid_y
-        else:
-            handle_y = mid_y
-
-        handle_y = clamp(handle_y, fill_y + AMBIENT_POWER_HANDLE_H * 0.5, fill_y + fill_h + AMBIENT_POWER_HANDLE_H * 0.5)
-        self._rounded_rect(
-            AMBIENT_POWER_CENTER_X - AMBIENT_POWER_HANDLE_W * 0.5,
-            handle_y - AMBIENT_POWER_HANDLE_H * 0.5,
-            AMBIENT_POWER_HANDLE_W,
-            AMBIENT_POWER_HANDLE_H,
-            3.0,
-            WHITE,
-            None,
-            0.0,
-        )
-
-    def _draw_power_gradient(self) -> None:
-        fill_x = AMBIENT_POWER_FILL_X
-        fill_y = AMBIENT_POWER_FILL_Y
-        fill_w = AMBIENT_POWER_FILL_W
-        fill_h = AMBIENT_POWER_FILL_H
-        center_x = fill_x + fill_w * 0.5
-        radius = fill_w * 0.5
-        row_count = max(1, int(round(fill_h)))
-
-        def mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
-            ratio = clamp(t, 0.0, 1.0)
-            return tuple(int(round(a[index] + (b[index] - a[index]) * ratio)) for index in range(3))
-
-        for row in range(row_count):
-            y = fill_y + row
-            t = (row + 0.5) / float(row_count)
-            if t <= 0.5:
-                color = mix((0, 122, 255), (125, 176, 227), t / 0.5)
-            else:
-                color = mix((227, 130, 130), (255, 59, 48), (t - 0.5) / 0.5)
-            y_center = y + 0.5
-            if y_center < fill_y + radius:
-                dy = fill_y + radius - y_center
-                half_w = math.sqrt(max(0.0, radius * radius - dy * dy))
-            elif y_center > fill_y + fill_h - radius:
-                dy = y_center - (fill_y + fill_h - radius)
-                half_w = math.sqrt(max(0.0, radius * radius - dy * dy))
-            else:
-                half_w = radius
-            x0 = int(round(center_x - half_w))
-            x1 = int(round(center_x + half_w))
-            rl.draw_rectangle(x0, int(round(y)), max(1, x1 - x0), 1, rl_color(color))
-
-    def _draw_ambient_speed(self, state: ClusterUiState) -> None:
-        display_speed_kph = state.display_speed_kph if state.display_speed_kph is not None else state.speed_kph
-        speed_value = int(round(clamp(display_speed_kph, 0.0, MAX_SPEED_KPH)))
-        self._draw_ambient_text_with_stroke(
-            str(speed_value),
-            AMBIENT_SPEED_CENTER_X,
-            AMBIENT_SPEED_CENTER_Y,
-            AMBIENT_SPEED_SIZE,
-            WHITE,
-            BLACK,
-            0,
-            weight="medium",
-            anchor="center",
-        )
-        self._draw_ambient_text("km/h", AMBIENT_SPEED_UNIT_X, AMBIENT_SPEED_UNIT_Y, AMBIENT_SPEED_UNIT_SIZE, (107, 114, 128), weight="regular", anchor="center")
-
-    def _draw_ambient_drive_status(self, state: ClusterUiState) -> None:
-        gear_text = (state.gear_text or "-").strip().upper()[:2] or "-"
-        self._draw_ambient_speed_limit(state)
-        self._draw_ambient_text(
-            gear_text,
-            AMBIENT_GEAR_X,
-            AMBIENT_TOP_ROW_Y,
-            AMBIENT_GEAR_SIZE,
-            WHITE,
-            weight="medium",
-            anchor="center",
-        )
-        self._draw_ambient_divider(810.0)
-        self._draw_ambient_cruise_set(state)
-        self._draw_ambient_divider(1076.0)
-        self._draw_ambient_lfa_icon(state)
-        self._draw_ambient_gap_bars(state)
-
-    def _draw_ambient_speed_limit(self, state: ClusterUiState) -> None:
-        if state.speed_limit_kph is None and state.navi_debug is None:
-            return
-        center = rl.Vector2(AMBIENT_SPEED_LIMIT_CENTER_X, AMBIENT_TOP_ROW_Y)
-        rl.draw_circle_v(center, AMBIENT_SPEED_LIMIT_RADIUS, rl_color(RED))
-        rl.draw_circle_v(center, AMBIENT_SPEED_LIMIT_INNER_RADIUS, rl_color(WHITE))
-        limit_text = "--" if state.speed_limit_kph is None else str(int(state.speed_limit_kph))
-        self._draw_ambient_text(
-            limit_text,
-            AMBIENT_SPEED_LIMIT_CENTER_X,
-            AMBIENT_TOP_ROW_Y,
-            AMBIENT_SPEED_LIMIT_TEXT_SIZE,
-            TEXT,
-            weight="bold",
-            anchor="center",
-        )
-
-    def _draw_ambient_divider(self, x: float) -> None:
-        y0 = AMBIENT_TOP_ROW_Y - AMBIENT_DIVIDER_H * 0.5
-        rl.draw_line_ex(
-            rl.Vector2(x, y0),
-            rl.Vector2(x, y0 + AMBIENT_DIVIDER_H),
-            2.0,
-            rl_color((255, 255, 255), 48),
-        )
-
-    def _draw_ambient_cruise_set(self, state: ClusterUiState) -> None:
-        speed_text = self._cruise_set_speed_text(state)
-        speed_color = WHITE if self._cruise_set_visible(state) else (156, 163, 175)
-        icon_color = WHITE if self._cruise_set_visible(state) else (156, 163, 175)
-        self._draw_ambient_cruise_icon(AMBIENT_CRUISE_ICON_X, AMBIENT_TOP_ROW_Y, icon_color)
-
-        self._draw_ambient_text(speed_text, AMBIENT_CRUISE_SPEED_X, AMBIENT_TOP_ROW_Y, AMBIENT_CRUISE_SPEED_SIZE, speed_color, weight="regular")
-        self._draw_ambient_text("km/h", AMBIENT_CRUISE_UNIT_X, AMBIENT_TOP_ROW_Y + 1.0, AMBIENT_CRUISE_UNIT_SIZE, (156, 163, 175), weight="regular")
-
-    def _draw_ambient_cruise_icon(self, center_x: float, center_y: float, color: tuple[int, int, int]) -> None:
-        if self._ambient_cruise_icon_texture is not None and self._ambient_cruise_icon_texture.width > 0:
-            source = rl.Rectangle(0.0, 0.0, float(self._ambient_cruise_icon_texture.width), float(self._ambient_cruise_icon_texture.height))
-            dest = rl.Rectangle(center_x - 26.0, center_y - 25.0, 52.0, 50.0)
-            rl.draw_texture_pro(self._ambient_cruise_icon_texture, source, dest, rl.Vector2(0.0, 0.0), 0.0, rl_color(color, 235))
-            return
-        arc_points = (
-            rl.Vector2(center_x - 26.0, center_y + 10.0),
-            rl.Vector2(center_x - 18.0, center_y - 10.0),
-            rl.Vector2(center_x, center_y - 20.0),
-            rl.Vector2(center_x + 18.0, center_y - 10.0),
-            rl.Vector2(center_x + 26.0, center_y + 10.0),
-        )
-        for index in range(len(arc_points) - 1):
-            rl.draw_line_ex(arc_points[index], arc_points[index + 1], 4.0, rl_color(color, 220))
-        rl.draw_line_ex(
-            rl.Vector2(center_x, center_y + 8.0),
-            rl.Vector2(center_x + 15.0, center_y - 7.0),
-            4.0,
-            rl_color(color, 230),
-        )
-        rl.draw_circle_v(rl.Vector2(center_x, center_y + 8.0), 4.0, rl_color(color, 230))
-
-    def _draw_ambient_lfa_icon(self, state: ClusterUiState) -> None:
-        active = bool(state.lfa_active)
-        tint = AMBIENT_LFA_ACTIVE_COLOR if active else AMBIENT_LFA_INACTIVE_COLOR
-        if self._ambient_lane_assist_icon_texture is not None and self._ambient_lane_assist_icon_texture.width > 0:
-            source = rl.Rectangle(0.0, 0.0, float(self._ambient_lane_assist_icon_texture.width), float(self._ambient_lane_assist_icon_texture.height))
-            dest = rl.Rectangle(AMBIENT_LFA_CENTER_X - 36.0, AMBIENT_TOP_ROW_Y - 23.0, 72.0, 46.0)
-            rl.draw_texture_pro(
-                self._ambient_lane_assist_icon_texture,
-                source,
-                dest,
-                rl.Vector2(0.0, 0.0),
-                0.0,
-                rl_color(tint, 255 if active else 130),
-            )
-            return
-        texture = self._lfa_active_texture if active and self._lfa_active_texture is not None else self._lfa_texture
-        if texture is not None and texture.width > 0 and texture.height > 0:
-            icon_w = 72.0
-            icon_h = 46.0
-            source = rl.Rectangle(0.0, 0.0, float(texture.width), float(texture.height))
-            dest = rl.Rectangle(
-                AMBIENT_LFA_CENTER_X - icon_w * 0.5,
-                AMBIENT_TOP_ROW_Y - icon_h * 0.5,
-                icon_w,
-                icon_h,
-            )
-            rl.draw_texture_pro(texture, source, dest, rl.Vector2(0.0, 0.0), 0.0, rl_color(tint, 255 if active else 185))
-            self._draw_ambient_lfa_wheel(tint)
-            return
-
-        self._draw_ambient_lfa_shape(tint, 185)
-
-    def _draw_ambient_lfa_shape(self, color: tuple[int, int, int], alpha: int) -> None:
-        left_x = AMBIENT_LFA_CENTER_X - 34.0
-        right_x = AMBIENT_LFA_CENTER_X + 34.0
-        y0 = AMBIENT_TOP_ROW_Y + 24.0
-        y1 = AMBIENT_TOP_ROW_Y - 24.0
-        draw_alpha = int(clamp(alpha, 0, 255))
-        rl.draw_line_ex(rl.Vector2(left_x, y0), rl.Vector2(left_x + 12.0, y1), 5.0, rl_color(color, draw_alpha))
-        rl.draw_line_ex(rl.Vector2(right_x, y0), rl.Vector2(right_x - 12.0, y1), 5.0, rl_color(color, draw_alpha))
-        self._draw_ambient_lfa_wheel(color, draw_alpha)
-
-    def _draw_ambient_lfa_wheel(self, color: tuple[int, int, int], alpha: int = 220) -> None:
-        draw_alpha = int(clamp(alpha, 0, 255))
-        rl.draw_circle_lines(int(AMBIENT_LFA_CENTER_X), int(AMBIENT_TOP_ROW_Y), 17.0, rl_color(color, draw_alpha))
-        rl.draw_circle_lines(int(AMBIENT_LFA_CENTER_X), int(AMBIENT_TOP_ROW_Y + 1.0), 8.0, rl_color(color, draw_alpha))
-        rl.draw_line_ex(
-            rl.Vector2(AMBIENT_LFA_CENTER_X - 10.0, AMBIENT_TOP_ROW_Y + 7.0),
-            rl.Vector2(AMBIENT_LFA_CENTER_X + 10.0, AMBIENT_TOP_ROW_Y + 7.0),
-            3.0,
-            rl_color(color, draw_alpha),
-        )
-        rl.draw_line_ex(
-            rl.Vector2(AMBIENT_LFA_CENTER_X, AMBIENT_TOP_ROW_Y + 7.0),
-            rl.Vector2(AMBIENT_LFA_CENTER_X, AMBIENT_TOP_ROW_Y + 17.0),
-            3.0,
-            rl_color(color, draw_alpha),
-        )
-
-    def _draw_ambient_gap_bars(self, state: ClusterUiState) -> None:
-        gap_count = 0 if state.cruise_gap is None else int(clamp(float(state.cruise_gap), 1.0, float(FOLLOW_STATUS_GAP_BARS)))
-        start_x = AMBIENT_GAP_X
-        for index in range(FOLLOW_STATUS_GAP_BARS):
-            active = index < gap_count
-            x = start_x + index * (AMBIENT_GAP_BAR_W + AMBIENT_GAP_BAR_GAP)
-            self._rounded_rect(
-                x,
-                AMBIENT_GAP_Y,
-                AMBIENT_GAP_BAR_W,
-                AMBIENT_GAP_BAR_H,
-                2.0,
-                (16, 185, 129) if active else (0, 0, 0, 0),
-                (16, 185, 129) if active else (255, 255, 255, 51),
-                1.0,
-            )
-
-    def _draw_ambient_clock(self, state: ClusterUiState) -> None:
-        text = kst_clock_text_12h()
-        self._draw_ambient_text(text, AMBIENT_CLOCK_RIGHT_X, AMBIENT_CLOCK_Y, AMBIENT_CLOCK_SIZE, (229, 231, 235), weight="light", anchor="right")
-
-    def _draw_phone_media_panel(self, media: PhoneMediaInfo | None, ambient: bool = False) -> bool:
-        if media is None or not (media.title or media.artist or media.art_base64):
-            if self._phone_media_art_texture is not None:
-                rl.unload_texture(self._phone_media_art_texture)
-                self._phone_media_art_texture = None
-                self._phone_media_art_hash = ""
-                self._phone_media_art_size = None
-            if self._phone_media_unicode_font is not None:
-                rl.unload_font(self._phone_media_unicode_font)
-                self._phone_media_unicode_font = None
-                self._phone_media_unicode_codepoints = ()
-            self._phone_media_title_key = ""
-            self._phone_media_title_started_at = 0.0
-            return False
-
-        theme = current_cluster_theme("dark") if ambient else self._current_theme()
-        text_w = PHONE_MEDIA_W - PHONE_MEDIA_ART_SIZE - 24.0
-        raw_title = media.title or "Now playing"
-        media_font = self._phone_media_font_for(
-            f"{raw_title}\n{media.artist or ('Paused' if not media.is_playing else '')}"
-        )
-        if ambient:
-            artist = self._ellipsize_ambient_text(
-                media.artist or "", PHONE_MEDIA_ARTIST_SIZE, text_w, "bold", media_font
-            )
-            title_font = media_font or self._ambient_font("bold")
-            title_spacing = 0.0
-        else:
-            artist = self._ellipsize_text(media.artist or "", PHONE_MEDIA_ARTIST_SIZE, text_w, media_font)
-            title_font = media_font or self._font or rl.get_font_default()
-            title_spacing = max(1.0, PHONE_MEDIA_TITLE_SIZE * 0.02)
-
-        title_width, _ = self._measure_text_with_font(
-            title_font,
-            raw_title,
-            PHONE_MEDIA_TITLE_SIZE,
-            title_spacing,
-        )
-        title_size = fitted_text_size(
-            title_width,
-            text_w,
-            PHONE_MEDIA_TITLE_SIZE,
-            PHONE_MEDIA_TITLE_MIN_SIZE,
-        )
-        title_spacing = 0.0 if ambient else max(1.0, title_size * 0.02)
-        rendered_title_width, _ = self._measure_text_with_font(
-            title_font,
-            raw_title,
-            title_size,
-            title_spacing,
-        )
-        title_overflow = max(0.0, rendered_title_width - text_w)
-        if raw_title != self._phone_media_title_key:
-            self._phone_media_title_key = raw_title
-            self._phone_media_title_started_at = time.monotonic()
-        title_loop_distance = rendered_title_width + PHONE_MEDIA_TITLE_MARQUEE_GAP if title_overflow > 0.0 else 0.0
-        title_offset = leftward_loop_marquee_offset(
-            time.monotonic() - self._phone_media_title_started_at,
-            title_loop_distance,
-            PHONE_MEDIA_TITLE_MARQUEE_SPEED,
-            PHONE_MEDIA_TITLE_MARQUEE_HOLD_SECONDS,
-        )
-        texture = self._phone_media_art_texture_for(media)
-
-        if texture is not None and texture.width > 0 and texture.height > 0:
-            source = rl.Rectangle(0.0, 0.0, float(texture.width), float(texture.height))
-            if ambient:
-                dest = rl.Rectangle(PHONE_MEDIA_X + 1.0, PHONE_MEDIA_Y + 1.0, PHONE_MEDIA_ART_CONTENT_SIZE, PHONE_MEDIA_ART_CONTENT_SIZE)
-                border_dest = rl.Rectangle(PHONE_MEDIA_X, PHONE_MEDIA_Y, PHONE_MEDIA_ART_SIZE, PHONE_MEDIA_ART_SIZE)
-            else:
-                dest = rl.Rectangle(PHONE_MEDIA_X, PHONE_MEDIA_Y, PHONE_MEDIA_ART_SIZE, PHONE_MEDIA_ART_SIZE)
-                border_dest = dest
-            rl.draw_texture_pro(texture, source, dest, rl.Vector2(0.0, 0.0), 0.0, rl_color(WHITE))
-            self._draw_rounded_rect_lines_safe(border_dest, 12.0 / PHONE_MEDIA_ART_SIZE, 10, 1.0, rl_color((255, 255, 255), 13 if ambient else 110))
-        else:
-            self._rounded_rect(PHONE_MEDIA_X, PHONE_MEDIA_Y, PHONE_MEDIA_ART_SIZE, PHONE_MEDIA_ART_SIZE, 18.0, theme.panel_bg, theme.faint, 2.0)
-
-        title_clip_y = int(math.floor(PHONE_MEDIA_TITLE_Y - PHONE_MEDIA_TITLE_SIZE * 0.62))
-        title_clip_h = int(math.ceil(PHONE_MEDIA_TITLE_SIZE * 1.24))
-        sx, sy = self.width / DESIGN_WIDTH, self.height / DESIGN_HEIGHT
-        rl.begin_scissor_mode(
-            int(PHONE_MEDIA_TEXT_X * sx),
-            int(title_clip_y * sy),
-            int(math.ceil(text_w * sx)),
-            int(math.ceil(title_clip_h * sy)),
-        )
-        try:
-            title_positions = [PHONE_MEDIA_TEXT_X + title_offset]
-            if title_loop_distance > 0.0:
-                title_positions.append(PHONE_MEDIA_TEXT_X + title_offset + title_loop_distance)
-            for title_x in title_positions:
-                if ambient:
-                    self._draw_ambient_text(
-                        raw_title, title_x, PHONE_MEDIA_TITLE_Y, title_size, WHITE,
-                        weight="bold", font_override=media_font,
-                    )
-                else:
-                    self._draw_text(
-                        raw_title, title_x, PHONE_MEDIA_TITLE_Y, title_size, theme.text,
-                        font_override=media_font,
-                    )
-        finally:
-            rl.end_scissor_mode()
-        if artist:
-            if ambient:
-                self._draw_ambient_text(
-                    artist, PHONE_MEDIA_TEXT_X, PHONE_MEDIA_ARTIST_Y, PHONE_MEDIA_ARTIST_SIZE, (209, 213, 219),
-                    weight="bold", font_override=media_font,
-                )
-            else:
-                self._draw_text(
-                    artist, PHONE_MEDIA_TEXT_X, PHONE_MEDIA_ARTIST_Y, PHONE_MEDIA_ARTIST_SIZE, theme.muted,
-                    font_override=media_font,
-                )
-        elif not media.is_playing:
-            if ambient:
-                self._draw_ambient_text("Paused", PHONE_MEDIA_TEXT_X, PHONE_MEDIA_ARTIST_Y, PHONE_MEDIA_ARTIST_SIZE, (209, 213, 219), weight="regular")
-            else:
-                self._draw_text("Paused", PHONE_MEDIA_TEXT_X, PHONE_MEDIA_ARTIST_Y, PHONE_MEDIA_ARTIST_SIZE, theme.muted)
-
-        position_ms = extrapolated_media_position_ms(
-            media.position_ms,
-            media.duration_ms,
-            media.is_playing,
-            media.received_at_ms,
-            int(time.time() * 1000.0),
-        )
-        if media.duration_ms is not None and media.duration_ms > 0 and position_ms is not None:
-            progress = clamp(position_ms / max(1.0, float(media.duration_ms)), 0.0, 1.0)
-            bg_rect = rl.Rectangle(PHONE_MEDIA_X, PHONE_MEDIA_PROGRESS_Y, PHONE_MEDIA_W, PHONE_MEDIA_PROGRESS_H)
-            fg_rect = rl.Rectangle(PHONE_MEDIA_X, PHONE_MEDIA_PROGRESS_Y, PHONE_MEDIA_W * progress, PHONE_MEDIA_PROGRESS_H)
-            bg_color = (255, 255, 255, 26) if ambient else (*theme.faint, 120)
-            fg_color = (59, 130, 246) if ambient else BLUE
-            self._draw_rounded_rect_safe(bg_rect, 0.5, 8, rl_color(bg_color))
-            self._draw_rounded_rect_safe(fg_rect, 0.5, 8, rl_color(fg_color))
-            if ambient:
-                thumb_x = PHONE_MEDIA_X + PHONE_MEDIA_W * progress
-                thumb_y = PHONE_MEDIA_PROGRESS_Y + PHONE_MEDIA_PROGRESS_H * 0.5
-                rl.draw_circle_v(rl.Vector2(thumb_x, thumb_y), 7.0, rl_color(WHITE))
-                time_y = PHONE_MEDIA_PROGRESS_Y + 25.5
-                self._draw_ambient_text(format_duration_ms(position_ms), PHONE_MEDIA_X, time_y, PHONE_MEDIA_TIME_SIZE, (156, 163, 175), weight="regular")
-                self._draw_ambient_text(format_duration_ms(media.duration_ms), PHONE_MEDIA_X + PHONE_MEDIA_W, time_y, PHONE_MEDIA_TIME_SIZE, (156, 163, 175), weight="regular", anchor="right")
-            else:
-                time_y = PHONE_MEDIA_PROGRESS_Y + 22.0
-                self._draw_text(format_duration_ms(position_ms), PHONE_MEDIA_X, time_y, PHONE_MEDIA_TIME_SIZE, theme.muted)
-                self._draw_text(format_duration_ms(media.duration_ms), PHONE_MEDIA_X + PHONE_MEDIA_W, time_y, PHONE_MEDIA_TIME_SIZE, theme.muted, anchor="right")
-        return True
-
-    def _phone_media_art_texture_for(self, media: PhoneMediaInfo | None):
-        art_base64 = media.art_base64 if media is not None else ""
-        art_hash = media.art_hash if media is not None else ""
-        if not art_hash and art_base64:
-            art_hash = str(hash(art_base64))
-        if not art_base64:
-            if self._phone_media_art_texture is not None:
-                rl.unload_texture(self._phone_media_art_texture)
-                self._phone_media_art_texture = None
-                self._phone_media_art_hash = ""
-                self._phone_media_art_size = None
-            self._phone_media_art_failed_hash = ""
-            return None
-        if self._phone_media_art_texture is not None and art_hash == self._phone_media_art_hash:
-            return self._phone_media_art_texture
-        if self._phone_media_art_texture is None and art_hash == self._phone_media_art_failed_hash:
-            return None
-        if self._phone_media_art_texture is not None:
-            rl.unload_texture(self._phone_media_art_texture)
-            self._phone_media_art_texture = None
-            self._phone_media_art_hash = ""
-            self._phone_media_art_size = None
-        try:
-            image_bytes = decode_phone_media_art_base64(art_base64)
-        except (binascii.Error, ValueError, UnicodeEncodeError) as exc:
-            self._phone_media_art_failed(art_hash, "base64", len(art_base64), b"", media, exc)
-            return None
-        if not image_bytes:
-            self._phone_media_art_failed(art_hash, "decoded-empty", len(art_base64), image_bytes, media)
-            return None
-
-        loaded_image, decode_error = self._load_phone_media_art_image(image_bytes, media.art_mime if media is not None else "")
-        if not self._is_image_valid(loaded_image):
-            self._phone_media_art_failed(art_hash, "image-decode", len(art_base64), image_bytes, media, decode_error)
-            return None
-        try:
-            if loaded_image.width != int(PHONE_MEDIA_ART_CONTENT_SIZE) or loaded_image.height != int(PHONE_MEDIA_ART_CONTENT_SIZE):
-                rl.image_resize(loaded_image, int(PHONE_MEDIA_ART_CONTENT_SIZE), int(PHONE_MEDIA_ART_CONTENT_SIZE))
-            self._apply_rounded_image_alpha(loaded_image, 12)
-            texture = rl.load_texture_from_image(loaded_image)
-            if not self._is_texture_valid(texture):
-                rl.unload_texture(texture)
-                self._phone_media_art_failed(art_hash, "texture-upload", len(art_base64), image_bytes, media)
-                return None
-            self._phone_media_art_texture = texture
-            self._phone_media_art_hash = art_hash
-            self._phone_media_art_size = (int(texture.width), int(texture.height))
-            self._phone_media_art_failed_hash = ""
-            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-            return self._phone_media_art_texture
-        except Exception as exc:
-            self._phone_media_art_failed(art_hash, "image-process", len(art_base64), image_bytes, media, exc)
-            return None
-        finally:
-            if self._is_image_valid(loaded_image):
-                rl.unload_image(loaded_image)
-
-    def _load_phone_media_art_image(self, image_bytes: bytes, art_mime: str):
-        for extension in phone_media_image_extensions(image_bytes, art_mime):
-            try:
-                image = rl.load_image_from_memory(extension, image_bytes, len(image_bytes))
-            except Exception:
-                continue
-            if self._is_image_valid(image):
-                return image, None
-
-        try:
-            from PIL import Image as PillowImage
-
-            with PillowImage.open(BytesIO(image_bytes)) as source:
-                source.load()
-                converted = source.convert("RGBA")
-                converted.thumbnail((1024, 1024))
-                png_buffer = BytesIO()
-                converted.save(png_buffer, format="PNG")
-            png_bytes = png_buffer.getvalue()
-            image = rl.load_image_from_memory(".png", png_bytes, len(png_bytes))
-            if self._is_image_valid(image):
-                return image, None
-            return None, RuntimeError("Pillow conversion succeeded but raylib PNG decode failed")
-        except Exception as exc:
-            return None, exc
-
-    def _phone_media_art_failed(
-        self,
-        art_hash: str,
-        stage: str,
-        base64_chars: int,
-        image_bytes: bytes,
-        media: PhoneMediaInfo | None,
-        exc: Exception | None = None,
-    ) -> None:
-        self._phone_media_art_failed_hash = art_hash
-        log_key = f"{art_hash}:{stage}"
-        if log_key in self._phone_media_art_failures_logged:
-            return
-        if len(self._phone_media_art_failures_logged) >= 32:
-            self._phone_media_art_failures_logged.clear()
-        self._phone_media_art_failures_logged.add(log_key)
-        mime = media.art_mime if media is not None else ""
-        source = getattr(media, "art_source", "") if media is not None else ""
-        detail = " ".join((
-            f"phone media art failed stage={stage} hash={art_hash[:48]}",
-            f"base64_chars={base64_chars} decoded_bytes={len(image_bytes)}",
-            f"magic={image_bytes[:12].hex()} mime={mime!r} source={source!r}",
-        ))
-        self._append_ambient_diag(detail, exc)
-
-    @staticmethod
-    def _apply_rounded_image_alpha(image, radius_px: int) -> None:
-        if radius_px <= 0 or image.width <= 0 or image.height <= 0:
-            return
-        if image.format != rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8:
-            rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
-        width = int(image.width)
-        height = int(image.height)
-        radius = float(min(radius_px, width // 2, height // 2))
-        if radius <= 0.0:
-            return
-        data = rl.ffi.cast("unsigned char *", image.data)
-        corner_centers = (
-            (radius - 0.5, radius - 0.5, 0, 0),
-            (width - radius - 0.5, radius - 0.5, width - radius, 0),
-            (radius - 0.5, height - radius - 0.5, 0, height - radius),
-            (width - radius - 0.5, height - radius - 0.5, width - radius, height - radius),
-        )
-        radius_sq = radius * radius
-        for center_x, center_y, start_x, start_y in corner_centers:
-            for y in range(int(start_y), int(start_y + radius)):
-                for x in range(int(start_x), int(start_x + radius)):
-                    dx = float(x) - center_x
-                    dy = float(y) - center_y
-                    if dx * dx + dy * dy <= radius_sq:
-                        continue
-                    data[(y * width + x) * 4 + 3] = 0
-
-    @staticmethod
-    def _draw_rounded_rect_safe(rect, roundness: float, segments: int, color) -> None:
-        draw_rounded = getattr(rl, "draw_rectangle_rounded", None)
-        if draw_rounded is not None:
-            try:
-                draw_rounded(rect, roundness, segments, color)
-                return
-            except Exception:
-                pass
-        draw_rec = getattr(rl, "draw_rectangle_rec", None)
-        if draw_rec is not None:
-            try:
-                draw_rec(rect, color)
-                return
-            except Exception:
-                pass
-        rl.draw_rectangle(int(rect.x), int(rect.y), int(rect.width), int(rect.height), color)
-
-    @staticmethod
-    def _draw_rounded_rect_lines_safe(rect, roundness: float, segments: int, line_thick: float, color) -> None:
-        draw_rounded_lines = getattr(rl, "draw_rectangle_rounded_lines_ex", None)
-        if draw_rounded_lines is not None:
-            try:
-                draw_rounded_lines(rect, roundness, segments, line_thick, color)
-                return
-            except Exception:
-                pass
-        draw_lines_ex = getattr(rl, "draw_rectangle_lines_ex", None)
-        if draw_lines_ex is not None:
-            try:
-                draw_lines_ex(rect, line_thick, color)
-                return
-            except Exception:
-                pass
-        rl.draw_rectangle_lines(int(rect.x), int(rect.y), int(rect.width), int(rect.height), color)
-
-    def _draw_plain_text(
-        self,
-        text: str,
-        x: float,
-        y: float,
-        size: float,
-        color: tuple[int, int, int],
-        anchor: str = "left",
-    ) -> None:
-        approx_width = len(text) * size * 0.56
-        approx_height = size
-        draw_x = x
-        draw_y = y - approx_height * 0.5
-        if anchor == "center":
-            draw_x = x - approx_width * 0.5
-        elif anchor == "right":
-            draw_x = x - approx_width
-        draw_text = getattr(rl, "draw_text", None)
-        if draw_text is not None:
-            draw_text(text, int(draw_x), int(draw_y), int(size), rl_color(color))
-            return
-        font = self._font or rl.get_font_default()
-        rl.draw_text_ex(font, text, rl.Vector2(draw_x, draw_y), size, max(1.0, size * 0.02), rl_color(color))
-
-    def _draw_ambient_text(
-        self,
-        text: str,
-        x: float,
-        y: float,
-        size: float,
-        color: tuple[int, int, int],
-        weight: str = "regular",
-        anchor: str = "left",
-        spacing: float = 0.0,
-        font_override=None,
-    ) -> None:
-        try:
-            font = font_override or self._ambient_font(weight)
-            text_width, text_height = self._measure_text_with_font(font, text, size, spacing)
-            draw_x = x
-            draw_y = y
-            if anchor == "center":
-                draw_x = x - text_width * 0.5
-                draw_y = y - text_height * 0.5
-            elif anchor == "left":
-                draw_y = y - text_height * 0.5
-            elif anchor == "right":
-                draw_x = x - text_width
-                draw_y = y - text_height * 0.5
-            rl.draw_text_ex(font, text, rl.Vector2(draw_x, draw_y), size, spacing, rl_color(color))
-            r, g, b, a = rgba_key(color)
-            if a > 0 and AMBIENT_TEXT_EDGE_BOOST_ALPHA > 0:
-                boost_alpha = int(min(AMBIENT_TEXT_EDGE_BOOST_ALPHA, a * 0.32))
-                rl.draw_text_ex(font, text, rl.Vector2(draw_x, draw_y), size, spacing, rl_color((r, g, b, boost_alpha)))
-        except Exception:
-            self._draw_plain_text(text, x, y, size, color, anchor)
-
-    def _draw_ambient_text_with_stroke(
-        self,
-        text: str,
-        x: float,
-        y: float,
-        size: float,
-        color: tuple[int, int, int],
-        stroke_color: tuple[int, int, int],
-        stroke_width: int,
-        weight: str = "regular",
-        anchor: str = "left",
-    ) -> None:
-        if stroke_width > 0:
-            for dx, dy in (
-                (-stroke_width, 0),
-                (stroke_width, 0),
-                (0, -stroke_width),
-                (0, stroke_width),
-            ):
-                self._draw_ambient_text(text, x + dx, y + dy, size, stroke_color, weight, anchor)
-        self._draw_ambient_text(text, x, y, size, color, weight, anchor)
-
-    def _measure_text_with_font(self, font, text: str, size: float, spacing: float) -> tuple[float, float]:
-        if len(self._text_measure_cache) >= TEXT_MEASURE_CACHE_LIMIT:
-            self._text_measure_cache.clear()
-        key = (id(font), text, float(size), float(spacing))
-        measured = self._text_measure_cache.get(key)
-        if measured is not None:
-            return measured
-        try:
-            text_size = rl.measure_text_ex(font, text, size, spacing)
-            measured = (float(text_size.x), float(text_size.y))
-        except Exception:
-            measured = (float(len(text)) * float(size) * 0.56, float(size))
-        self._text_measure_cache[key] = measured
-        return measured
-
-    def _ellipsize_ambient_text(self, text: str, size: float, max_width: float, weight: str, font_override=None) -> str:
-        font = font_override or self._ambient_font(weight)
-        spacing = 0.0
-        if self._measure_text_with_font(font, text, size, spacing)[0] <= max_width:
-            return text
-        ellipsis = "..."
-        low = 0
-        high = len(text)
-        while low < high:
-            mid = (low + high + 1) // 2
-            candidate = text[:mid] + ellipsis
-            if self._measure_text_with_font(font, candidate, size, spacing)[0] <= max_width:
+            if self._measure_text(candidate, size, spacing)[0] <= max_width:
                 low = mid
             else:
                 high = mid - 1
