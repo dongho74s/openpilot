@@ -226,3 +226,34 @@ test("music comes from the phone's media answer, judged by the comma's clock, th
   assert.ok(cur.art, "album art decoded");
   feed.stop();
 });
+
+test("the map is cropped around our position marker, found in the picture; without one it stays central", () => {
+  // a 240 x 135 copy of a Naver frame: light map, light-blue water, a small blue POI dot, our marker low right
+  const w = 240, h = 135, px = new Uint8ClampedArray(w * h * 4);
+  const paint = (fn) => { for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = fn(x, y); if (c) px.set([...c, 255], (y * w + x) * 4); } };
+  paint(() => [238, 238, 236]);
+  paint((x, y) => (y > 40 && y < 50 ? [170, 205, 245] : null));                       // water: blue but pale
+  paint((x, y) => (x > 10 && x < 70 && y > 70 && y < 95 ? [10, 96, 200] : null));     // a wide blue card: not a marker
+  paint((x, y) => (Math.hypot(x - 60, y - 30) <= 2 ? [40, 125, 240] : null));         // a POI icon: blue but tiny
+  const mx = 161, my = 117;
+  paint((x, y) => { const d = Math.hypot(x - mx, y - my); return d <= 5.5 ? (d <= 2.2 ? [255, 255, 255] : [45, 130, 244]) : null; });
+  const found = M.findPositionMarker(px, w, h);
+  assert.ok(found && near(found.x, (mx + 0.5) / w, 0.02) && near(found.y, (my + 0.5) / h, 0.02), JSON.stringify(found));
+
+  paint((x, y) => (Math.hypot(x - mx, y - my) <= 6 ? [238, 238, 236] : null));
+  assert.equal(M.findPositionMarker(px, w, h), null, "no marker (TMAP's arrow, a dark frame): nothing found");
+
+  // a tall card shows the frame's full height and a slice of its width centred on the marker
+  const c = M.mapCrop(960, 540, 270, 380, { x: 0.673, y: 0.867 });
+  assert.ok(near(c.sh, 540) && near(c.sx + c.sw / 2, 0.673 * 960, 1e-6), JSON.stringify(c));
+  // a wide band zooms in a little so the marker is in the middle across, and as high as the frame allows
+  const b = M.mapCrop(960, 540, 552, 186, { x: 0.673, y: 0.867 });
+  assert.ok(near(b.sx + b.sw / 2, 0.673 * 960, 1e-6) && b.sw < 960 && b.sw > 960 / 1.6 - 1e-6, JSON.stringify(b));
+  assert.ok(near(b.sy + b.sh, 540) && near(b.sw / b.sh, 552 / 186, 1e-6));
+  // a marker hard against the side: zoom stops at 1.6x, the crop stays inside the frame
+  const e = M.mapCrop(960, 540, 552, 186, { x: 0.97, y: 0.5 });
+  assert.ok(near(e.sw, 960 / 1.6, 1e-6) && near(e.sx + e.sw, 960, 1e-6));
+  // the default stays inside the frame
+  const d = M.mapCrop(960, 540, 300, 300);
+  assert.ok(d.sx >= 0 && d.sx + d.sw <= 960 && d.sy >= 0 && d.sy + d.sh <= 540);
+});

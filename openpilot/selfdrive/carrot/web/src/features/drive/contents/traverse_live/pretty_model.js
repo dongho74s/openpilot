@@ -598,13 +598,16 @@ export function prettyLayout(w, h, { map = false } = {}) {
   }
   if (aspect >= LAYOUT_BANDS.row) {
     // landscape (3:2 .. 2.9:1: head units such as 1920 x 1280, 16:9 screens, phones on their side): this car | road | the way
-    const H = 480, W = 480 * aspect, m = 28;
-    const aw = clamp(0.25 * W, 180, 320), cw = clamp(0.3 * W, 220, 400);
-    const a = { x: m, y: 0, w: aw, h: H - 52 }, c = { x: W - m - cw, y: 0, w: cw, h: H - 6 };
+    // A taller screen gets a taller drawing (480 on a phone on its side, up to 640 at 3:2), so type and the
+    // car stay the size they are on a phone instead of growing with the screen, and the room goes to space.
+    const H = Math.round(clamp(480 + (2.2 - aspect) * 230, 480, 640)), W = H * aspect;
+    const m = clamp(0.04 * W, 28, 44), top = Math.round((H - 480) * 0.12), gap = 24;
+    const aw = clamp(0.23 * W, 180, 300), cw = clamp(0.28 * W, 220, 340);
+    const a = { x: m, y: top, w: aw, h: H - 56 - top }, c = { x: W - m - cw, y: top, w: cw, h: H - 14 - 2 * top };
     // a narrow, full-height road: a higher camera lifts the horizon so the road fills the column, not just its foot
-    const sx = a.x + aw + 12, scene = sceneViewport(sx, 0, c.x - 12 - sx, H, 13);
-    return { kind: 'row', W, H, scale: h / H, ui: 0.85, t: 1, a, c, scene, music: { x: m, y: H - 32, w: aw },
-      alert: { cx: scene.cx, top: 22 } };
+    const sx = a.x + aw + gap, scene = sceneViewport(sx, 0, c.x - gap - sx, H, 13);
+    return { kind: 'row', W, H, scale: h / H, ui: 0.85, t: 1, a, c, scene, music: { x: m, y: H - 34 - top, w: aw },
+      alert: { cx: scene.cx, top: top + 74 } };   // level with the big speed and the next turn
   }
   if (aspect >= LAYOUT_BANDS.tablet) {
     // squarish: this car and the way side by side on top, the road below, music along the bottom
@@ -621,4 +624,61 @@ export function prettyLayout(w, h, { map = false } = {}) {
   return { kind: 'portrait', W, H, scale: w / W, ui: 0.85, t: 1, a: { x: 24, y: 0, w: 290, h: top }, c: { x: 330, y: 0, w: 246, h: top },
     scene, mapRect: mapH ? { x: 24, y: bottom + 10, w: W - 48, h: mapH } : null, music: { x: 24, y: H - 28, w: W - 48 },
     alert: { cx: W / 2, top: top + 8 } };
+}
+
+// ---------- navigation map: where our car is in the picture ----------
+// Navigation apps draw our position in the middle of the area they think is visible, and Android Auto keeps the
+// left of the screen for its route card, so in the relayed picture the marker sits right of centre and low
+// (Naver: about 67 % across, 87 % down). Naver's marker is a solid blue disc with a white arrow: find it, and
+// crop the map around it. Without one (TMAP draws a small dim arrow near the picture's middle) the crop stays central.
+export const MAP_ANCHOR_DEFAULT = Object.freeze({ x: 0.5, y: 0.62 });
+export const MARKER_SAMPLE_W = 320;
+
+const markerBlue = (r, g, b) => b >= 180 && r <= 120 && g >= 70 && g <= 175 && b - r >= 100 && b - g >= 50;
+
+/** The position marker's centre as fractions of the frame, or null. rgba is a w x h RGBA byte array (a small copy
+ * of the frame, about MARKER_SAMPLE_W wide). Shrunk that far the marker's white arrow and rim break its blue into
+ * bits, so it is found as the square (7.5 % of the height) holding the most saturated blue: at least 15 % of it,
+ * and alone (a wide blue area, such as a blue card, is not a marker). Pale blue (water) does not count. */
+export function findPositionMarker(rgba, w, h) {
+  const s = Math.max(5, Math.round(0.075 * h)), W = w + 1;
+  const I = new Int32Array(W * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (markerBlue(rgba[i], rgba[i + 1], rgba[i + 2])) row += 1;
+      I[(y + 1) * W + x + 1] = I[y * W + x + 1] + row;
+    }
+  }
+  const sum = (x0, y0, x1, y1) => {
+    x0 = clamp(Math.round(x0), 0, w); x1 = clamp(Math.round(x1), 0, w); y0 = clamp(Math.round(y0), 0, h); y1 = clamp(Math.round(y1), 0, h);
+    return I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0];
+  };
+  let best = 0, bx = 0, by = 0;
+  const least = Math.max(1, 0.15 * s * s);
+  for (let y = 0; y + s <= h; y++) for (let x = 0; x + s <= w; x++) {
+    const c = sum(x, y, x + s, y + s);
+    if (c >= least && c > best && sum(x - s / 2, y - s / 2, x + s * 1.5, y + s * 1.5) <= 1.6 * c) { best = c; bx = x; by = y; }
+  }
+  if (!best) return null;
+  let cx = 0, cy = 0, n = 0;
+  for (let y = by; y < by + s; y++) for (let x = bx; x < bx + s; x++) {
+    const i = (y * w + x) * 4;
+    if (markerBlue(rgba[i], rgba[i + 1], rgba[i + 2])) { cx += x + 0.5; cy += y + 0.5; n += 1; }
+  }
+  return { x: cx / n / w, y: cy / n / h };
+}
+
+/** The part of a vw x vh frame to draw into a rw x rh card: it covers the card, and the anchor (fractions of the
+ * frame) is as close to the card's centre as the frame's edges allow. A wide card would show the frame's whole
+ * width with the marker off to one side, so it zooms in (at most maxZoom) until the marker can sit in the middle
+ * across. Upward there is little room (apps draw our car near the bottom), so the marker stays as high as it
+ * gets without more zoom. Returns the source rectangle. */
+export function mapCrop(vw, vh, rw, rh, anchor = MAP_ANCHOR_DEFAULT, maxZoom = 1.6) {
+  const k = Math.max(rw / vw, rh / vh), fw = Math.min(vw, rw / k), fh = Math.min(vh, rh / k);
+  const room = 2 * Math.min(anchor.x, 1 - anchor.x) * vw;
+  const z = clamp(room > 0 ? fw / room : maxZoom, 1, maxZoom), sw = fw / z, sh = fh / z;
+  const sx = clamp(anchor.x * vw - sw / 2, 0, vw - sw), sy = clamp(anchor.y * vh - sh / 2, 0, vh - sh);
+  return { sx, sy, sw, sh };
 }

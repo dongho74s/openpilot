@@ -734,25 +734,24 @@ export class PrettyRenderer {
   // --- the navigation map (Carrot Navi video) filling a card, the turn on top and the trip remainder below ---
   mapCard(view, data, pal, x0, y0, w, h, r) {
     const ctx = this.ctx, p = this.p, src = data.map;
-    const vw = src.videoWidth || src.width || 16, vh = src.videoHeight || src.height || 9;
     ctx.save();
     ctx.beginPath();
     if (ctx.roundRect) ctx.roundRect(x0, y0, w, h, r); else ctx.rect(x0, y0, w, h);
     ctx.clip();
-    // cover the card; the map keeps our car low in the picture, so the crop leans toward the bottom
-    const k = Math.max(w / vw, h / vh), dw = vw * k, dh = vh * k;
-    try { ctx.drawImage(src, x0 + (w - dw) / 2, y0 + (h - dh) * 0.62, dw, dh); } catch (_) { /* frame not ready */ }
-    const g = data.guidance;
-    if (M.guidanceVisible(g)) {
+    const g = data.guidance, nav = M.guidanceVisible(g);
+    const box = Math.min(84, h * 0.24), headBottom = 16 + box + 10, fade = h * 0.14;
+    const value = Math.max(16, Math.min(26, h * 0.075)), statsTop = y0 + h - value - 34 - 12;
+    // with the turn and the remainder written over it, the map fills the part between them, so our position
+    // (low in the picture) is not under the remainder
+    if (nav) this.drawMapImage(src, x0, y0 + headBottom * 0.7, w, statsTop - y0 - headBottom * 0.7);
+    else this.drawMapImage(src, x0, y0, w, h);
+    if (nav) {
       // the text sits on bands of the card colour (the map is light by day): solid behind the text, fading into the map
-      const box = Math.min(84, h * 0.24), headBottom = 16 + box + 10, fade = h * 0.14;
       const top = ctx.createLinearGradient(0, y0, 0, y0 + headBottom + fade);
       top.addColorStop(0, M.css(pal.bg0, 0.94)); top.addColorStop(headBottom / (headBottom + fade), M.css(pal.bg0, 0.86));
       top.addColorStop(1, M.css(pal.bg0, 0));
       ctx.fillStyle = top; ctx.fillRect(x0, y0, w, headBottom + fade);
       this.turnHeader(data, pal, x0 + 18, y0 + 16, box, box * 0.56, Math.max(13, box * 0.22), x0 + w - 18);
-      const value = Math.max(16, Math.min(26, h * 0.075));
-      const statsTop = y0 + h - value - 34 - 12;
       const bottom = ctx.createLinearGradient(0, statsTop - fade, 0, y0 + h);
       bottom.addColorStop(0, M.css(pal.bg0, 0)); bottom.addColorStop(fade / (y0 + h - statsTop + fade), M.css(pal.bg0, 0.86));
       bottom.addColorStop(1, M.css(pal.bg0, 0.94));
@@ -816,6 +815,36 @@ export class PrettyRenderer {
     }
   }
 
+  // ---------- the navigation map, centred on our position ----------
+  /** The map, cover-cropped so our position marker sits as close to the middle as the picture allows. */
+  drawMapImage(src, x, y, w, h) {
+    const vw = src.videoWidth || src.naturalWidth || src.width || 16, vh = src.videoHeight || src.naturalHeight || src.height || 9;
+    const c = M.mapCrop(vw, vh, w, h, this.mapAnchor(src, vw, vh));
+    try { this.ctx.drawImage(src, c.sx, c.sy, c.sw, c.sh, x, y, w, h); } catch (_) { /* frame not ready */ }
+  }
+  /** Where the marker is (looked for about once a second on a small copy), eased so the map glides, not jumps;
+   * after 4 s without one the crop drifts back to the middle. */
+  mapAnchor(src, vw, vh) {
+    const now = this.doc.defaultView?.performance?.now?.() ?? Date.now(), D = M.MAP_ANCHOR_DEFAULT;
+    const st = this.mapState || (this.mapState = { src: null, looked: -1e9, seen: -1e9, last: now, target: D, x: D.x, y: D.y, snap: true });
+    if (st.src !== src) Object.assign(st, { src, looked: -1e9, seen: -1e9, snap: true });
+    if (now - st.looked > 900) {
+      st.looked = now;
+      const found = this.locateMarker(src, vw, vh);
+      if (found) { if (now - st.seen > 4000) st.snap = true; st.target = found; st.seen = now; } else if (now - st.seen > 4000) st.target = D;
+    }
+    const a = st.snap ? 1 : M.ease(Math.min(0.5, (now - st.last) / 1000), 0.4);
+    st.x += (st.target.x - st.x) * a; st.y += (st.target.y - st.y) * a; st.last = now; st.snap = false;
+    return { x: st.x, y: st.y };
+  }
+  locateMarker(src, vw, vh) {
+    const w = M.MARKER_SAMPLE_W, h = Math.max(1, Math.round(w * vh / vw));
+    const c = this.markerCanvas || (this.markerCanvas = this.doc.createElement('canvas'));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; this.markerCtx = null; }
+    const ctx = this.markerCtx || (this.markerCtx = c.getContext('2d', { willReadFrequently: true }));
+    try { ctx.drawImage(src, 0, 0, w, h); return M.findPositionMarker(ctx.getImageData(0, 0, w, h).data, w, h); } catch (_) { return null; }
+  }
+
   // ---------- dashboard: every shape but the HUD, read in one order, almost no boxes ----------
   // Accent means openpilot is acting, red means a limit or an alert; the rest is quiet type.
   drawDashboard(view, data, pal) {
@@ -839,7 +868,7 @@ export class PrettyRenderer {
     // the one big number, sized for three digits so it never jumps; the limit sits at the end of the unit line
     const speed = String(M.displaySpeed(data.speedKph));
     // the rest of the zone needs about 185 t below the state line: unit, set speed, gears, acceleration
-    const size = Math.max(48 * t, Math.min(160 * t, a.w / 1.6, a.h - 185 * t));
+    const size = Math.max(48 * t, Math.min(132 * t, a.w / 1.75, a.h - 185 * t));
     const ny = sy + 20 * t + size * 0.52;
     p.text(speed, x - size * 0.05, ny, size, pal.fg, 'extralight', 'left', -size * 0.03);
     const uy = ny + size * 0.5 + 12 * t;
@@ -935,16 +964,14 @@ export class PrettyRenderer {
       if (unit) p.text(unit, cx + vw + 3 * t, y + 12 * t, 12 * t, pal.fg2, 'medium');
     });
   }
-  /** The navigation map, cover-cropped in a rounded frame, nothing written over it. */
+  /** The navigation map, cropped around our position in a rounded frame, nothing written over it. */
   mapPanel(r, src, pal, t) {
-    const ctx = this.ctx, vw = src.videoWidth || src.width || 16, vh = src.videoHeight || src.height || 9;
-    const rad = 16 * t;
+    const ctx = this.ctx, rad = 16 * t;
     ctx.save();
     ctx.beginPath();
     if (ctx.roundRect) ctx.roundRect(r.x, r.y, r.w, r.h, rad); else ctx.rect(r.x, r.y, r.w, r.h);
     ctx.clip();
-    const k = Math.max(r.w / vw, r.h / vh), dw = vw * k, dh = vh * k;
-    try { ctx.drawImage(src, r.x + (r.w - dw) / 2, r.y + (r.h - dh) * 0.62, dw, dh); } catch (_) { /* frame not ready */ }
+    this.drawMapImage(src, r.x, r.y, r.w, r.h);
     ctx.restore();
     this.p.rounded(r.x, r.y, r.w, r.h, rad, null, pal.cardLine);
   }
@@ -987,18 +1014,18 @@ export class PrettyRenderer {
     const big = (alert.size || 1) >= 2;
     let titleSize = big ? 28 : 24;
     const detailSize = big ? 19 : 18;
-    const maxText = Math.min(700, L.W - 140, L.kind === 'row' ? L.scene.w - 120 : Infinity);
+    const maxText = Math.min(700, L.W - 140, L.kind === 'row' ? L.scene.w - 150 : Infinity);
     while (titleSize > 20 && p.measure(title, titleSize, 'semibold') > maxText) titleSize -= 1;
     title = p.ellipsize(title, titleSize, 'semibold', maxText);
     detail = detail ? p.ellipsize(detail, detailSize, 'regular', maxText) : '';
     const textW = Math.max(p.measure(title, titleSize, 'semibold'), p.measure(detail, detailSize, 'regular'));
     const icon = big ? 38 : 32;
-    const w = Math.min(L.kind === 'row' ? L.scene.w : L.W - 24, Math.max(320, 22 + icon + 16 + textW + 28));
+    const w = Math.min(L.kind === 'row' ? L.scene.w - 24 : L.W - 24, Math.max(320, 22 + icon + 16 + textW + 28));
     const h = detail ? (big ? 84 : 76) : (big ? 62 : 56);
     const cxBanner = L.alert?.cx ?? L.scene.cx;
     const lo = L.kind === 'row' ? L.scene.x : 12, hi = L.kind === 'row' ? L.scene.x + L.scene.w : L.W - 12;
     const x0 = Math.max(lo, Math.min(hi - w, cxBanner - w / 2));
-    const top = Math.max(L.alert?.top ?? 0, (this.chipBottom || 66) + 16);
+    const top = Math.max(L.alert?.top ?? 0, (this.chipBottom ?? 66) + 16);   // the dashboard has no chip (0)
     const y0 = top - 10 * (1 - a);
     if (status >= 2) p.ellipseGradient(x0 + w / 2, y0 + h / 2, w * 0.62, h * 1.1, M.css(tone, 0.28 * a), M.css(tone, 0));
     p.rounded(x0, y0, w, h, 22, M.css(pal.alertBg, a));
