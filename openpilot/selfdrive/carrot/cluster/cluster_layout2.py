@@ -118,6 +118,12 @@ CAMERA_MATCH_FORWARD_M = 5.0
 CAMERA_MATCH_LATERAL_M = 1.8
 CAMERA_ONLY_SPEED_MPS = 10.0   # the camera gives no speed: moving with traffic (oncoming: toward us), as in the web
 KIND_HOLD_S = 0.6              # a drawn object changes kind only once the camera keeps the new class this long
+# A front-radar track the camera does not confirm is drawn only once it has been tracked this long without a break.
+# Barriers, tunnel walls and median strips return points for 0.1-0.5 s, sometimes with a moving speed, and each one
+# flashed a car (user report 2026-12-02). Traverse logs (4 drives, 125 min, ego > 8 m/s): radar points within 60 m the
+# camera never confirmed lasted 0.24 s at the median; with this hold the ones drawn under a second fell from 221 to 4
+# while every camera-confirmed car is still drawn at once (pretty mode's RADAR_HOLD_S is the same).
+RADAR_HOLD_S = 0.8
 # [width, height] in metres of each kind's sprite, for the shadow, the lead ring and the flat stand-in
 KIND_SIZE_M = {"car": (CAR_WIDTH_M, CAR_HEIGHT_M), "truck": (2.45, 3.3), "moto": (0.8, 1.75), "ped": (0.6, 1.75)}
 KIND_FAMILY = {"car": "vehicle", "truck": "vehicle", "moto": "moto", "ped": "ped"}
@@ -344,6 +350,7 @@ class CarCandidate:
   lead: bool = False
   blindspot: bool = False
   kind: str = "car"
+  confirmed: bool = True    # False: a radar track the camera does not cover, drawn after RADAR_HOLD_S
 
 
 def camera_kind_at(objects, forward_m: float, lateral_m: float) -> tuple[int, str] | None:
@@ -386,10 +393,10 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
   objects = tuple(getattr(state, "camera_objects", ()) or ())
   matched: set[int] = set()
 
-  def kind_at(forward_m: float, lateral_m: float) -> str:
+  def kind_at(forward_m: float, lateral_m: float) -> str | None:
     hit = camera_kind_at(objects, forward_m, lateral_m)
     if hit is None:
-      return "car"
+      return None
     matched.add(hit[0])
     return hit[1]
 
@@ -400,11 +407,14 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
     kind = kind_at(point.longitudinal_m, point.lateral_m)
     blindspot = kind != "ped" and point.longitudinal_m < 8.0 and (
       (state.left_blindspot and point.lateral_m < -1.5) or (state.right_blindspot and point.lateral_m > 1.5))
-    out.append(CarCandidate(point.label, point.longitudinal_m, point.lateral_m, speed_mps, blindspot=blindspot, kind=kind))
+    # corner radars confirm their own objects; a front-radar track needs the camera or RADAR_HOLD_S
+    confirmed = kind is not None or point.source != "liveTracks"
+    out.append(CarCandidate(point.label, point.longitudinal_m, point.lateral_m, speed_mps, blindspot=blindspot,
+                            kind=kind or "car", confirmed=confirmed))
   if lead is not None:
     speed = lead_speed_kph(lead, state.speed_kph)
     out.append(CarCandidate("L1", lead.longitudinal_m, lead.lateral_m, (speed or 0.0) / 3.6, lead=True,
-                            kind=kind_at(lead.longitudinal_m, lead.lateral_m)))
+                            kind=kind_at(lead.longitudinal_m, lead.lateral_m) or "car"))
   for index, obj in enumerate(objects):
     if index in matched or not 0.0 < obj.forward_m < TRACK_MAX_FORWARD_M or abs(obj.lateral_m) >= TRACK_MAX_LATERAL_M:
       continue
@@ -510,6 +520,8 @@ class SmoothCar:
   kind: str = "car"        # drawn as; kind_cand must hold KIND_HOLD_S before it replaces kind
   kind_cand: str = "car"
   kind_since: float = 0.0
+  born: float = 0.0        # when this track started; an unconfirmed one fades in only after RADAR_HOLD_S
+  confirmed: bool = True
 
   @property
   def opacity(self) -> float:
@@ -702,7 +714,10 @@ class Layout2Smoother:
         moving = c.lead or fast >= MOVING_SHOW_MPS
         car = SmoothCar(c.forward_m, c.lateral_m, c.speed_mps, 1.0 if snap and moving else 0.0, moving,
                         c.speed_mps < -ONCOMING_MPS and not c.lead, 1.0 if c.blindspot else 0.0, c.lead, uid=self.uid,
-                        hist=[], kind=c.kind, kind_cand=c.kind, kind_since=now)
+                        hist=[], kind=c.kind, kind_cand=c.kind, kind_since=now, born=now,
+                        confirmed=c.confirmed or c.lead)
+        if not car.confirmed:
+          car.vis = 0.0
       else:
         car.forward += (c.forward_m - car.forward) * ease(dt, CAR_TAU_FORWARD_S)
         car.lateral += (c.lateral_m - car.lateral) * ease(dt, CAR_TAU_LATERAL_S)
@@ -717,13 +732,16 @@ class Layout2Smoother:
           car.kind_cand, car.kind_since = c.kind, now
         if car.kind_cand != car.kind and now - car.kind_since >= KIND_HOLD_S:
           car.kind = car.kind_cand
+      if c.confirmed or c.lead or now - car.born >= RADAR_HOLD_S:
+        car.confirmed = True
       car.lead, car.present, car.last_t, car.coast = c.lead, True, now, None
       car.hist = [h for h in (car.hist or []) if now - h[0] <= COAST_WINDOW_S] + [(now, c.forward_m)]
       self.cars[k] = car
       seen.add(k)
     for key, car in list(self.cars.items()):
       if key in seen and car.moving:
-        car.vis = min(1.0, car.vis + dt / CAR_FADE_IN_S)
+        if car.confirmed:  # an unconfirmed radar track waits RADAR_HOLD_S
+          car.vis = min(1.0, car.vis + dt / CAR_FADE_IN_S)
         continue
       if key not in seen:
         car.present = False

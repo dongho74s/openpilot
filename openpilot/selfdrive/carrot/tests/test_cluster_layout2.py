@@ -444,11 +444,12 @@ def test_cars_fade_in_ease_and_fade_out_at_their_last_place():
   sm = L2.Layout2Smoother()
   empty = base_state(speed_kph=60.0)
   sm.update(empty, 0.0)
-  near = base_state(speed_kph=60.0, radar_points=(track("T7", 30.0, 3.5, 70.0),))
+  seen = (cam(1, "car", 30.5, 3.5),)   # the camera confirms it: drawn at once (radar alone waits RADAR_HOLD_S)
+  near = base_state(speed_kph=60.0, radar_points=(track("T7", 30.0, 3.5, 70.0),), camera_objects=seen)
   view = sm.update(near, 0.05)
   v = 0.05 / L2.CAR_FADE_IN_S
   assert [round(c.opacity, 3) for c in view.cars] == [round(v * v * (3 - 2 * v), 3)], "smoothstep fade-in"
-  moved = base_state(speed_kph=60.0, radar_points=(track("T7", 31.0, 3.5, 70.0),))
+  moved = base_state(speed_kph=60.0, radar_points=(track("T7", 31.0, 3.5, 70.0),), camera_objects=seen)
   view = sm.update(moved, 0.1)
   assert 30.0 < view.cars[0].forward_m < 31.0
   view = frames(sm, [moved] * 20, start=0.15)
@@ -460,7 +461,8 @@ def test_cars_fade_in_ease_and_fade_out_at_their_last_place():
 
 def test_stationary_hysteresis_stops_slow_cars_from_flickering():
   sm = L2.Layout2Smoother()
-  slow = lambda kph: base_state(speed_kph=30.0, radar_points=(track("T1", 20.0, 0.0, kph),))  # noqa: E731
+  slow = lambda kph: base_state(speed_kph=30.0, radar_points=(track("T1", 20.0, 0.0, kph),),  # noqa: E731
+                                camera_objects=(cam(1, "car", 20.5, 0.0),))
   assert sm.update(slow(7.2), 0.0).cars == (), "2.0 m/s is not enough to appear"
   frames(sm, [slow(20.0)] * 10, start=0.05)
   view = frames(sm, [slow(5.4)] * 10, start=0.6)
@@ -588,8 +590,8 @@ def test_a_fading_car_coasts_at_its_own_speed_and_never_sideways():
 
 def test_a_new_sensor_id_takes_over_the_nearby_track_instead_of_blinking():
   sm = L2.Layout2Smoother()
-  frames(sm, [base_state(speed_kph=60.0, radar_points=(track("T3", 30.0, 3.5, 70.0),))] * 20, start=0.0)
-  view = sm.update(base_state(speed_kph=60.0, radar_points=(track("T9", 30.3, 3.4, 70.0),)), 1.0)
+  frames(sm, [base_state(speed_kph=60.0, radar_points=(track("T3", 30.0, 3.5, 70.0),))] * 40, start=0.0)
+  view = sm.update(base_state(speed_kph=60.0, radar_points=(track("T9", 30.3, 3.4, 70.0),)), 2.0)
   assert len(view.cars) == 1 and view.cars[0].opacity == 1.0, "same car, new id: no fade-out/fade-in"
 
 
@@ -737,3 +739,35 @@ def test_the_raw_can_picker_reads_capnp_bytes_like_pycapnp():
   assert fast == picker.pick_capnp(raws, log)
   assert fast == [(1, 0x421, 10, b"\x01" * 8), (1, 0x426, 30, b"\x04" * 8), (1, 0x422, 30, b"\x06" * 3)]
   assert picker.pick_fast([raws[0][:-8]]) is None, "a truncated message falls back to pycapnp"
+
+
+def test_a_radar_track_the_camera_does_not_confirm_waits_before_it_is_drawn():
+  """Barrier and tunnel-wall returns last 0.1-0.5 s: never drawn. A track the radar keeps is drawn after 0.8 s."""
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(speed_kph=100.0), 0.0)
+  barrier = base_state(speed_kph=100.0, radar_points=(track("T5", 18.0, -2.8, 12.0),))
+  assert all(not view.cars for view in (sm.update(barrier, 0.05 * i) for i in range(1, 8)))
+  sm.update(base_state(speed_kph=100.0), 0.4)
+  assert not sm.cars, "a flash leaves nothing behind"
+  car = base_state(speed_kph=100.0, radar_points=(track("T6", 45.0, 0.3, 95.0),))
+  assert not frames(sm, [car] * 15, start=0.45).cars, "0.7 s: still waiting"
+  view = frames(sm, [car] * 10, start=1.2)
+  assert view.cars and 0.0 < view.cars[0].opacity < 1.0, "then it fades in"
+  # the camera or the lead is drawn at once
+  sm2 = L2.Layout2Smoother()
+  sm2.update(base_state(speed_kph=100.0), 0.0)
+  seen = base_state(speed_kph=100.0, radar_points=(track("T6", 45.0, 0.3, 95.0),), camera_objects=(cam(2, "car", 45.5, 0.3),))
+  assert sm2.update(seen, 0.05).cars[0].opacity > 0.0
+
+
+def test_gm_radar_speed_is_corrected_from_the_line_of_sight():
+  from cluster_route_replay import live_track_to_radar_point
+  barrier = types.SimpleNamespace(trackId=4, dRel=5.0, yRel=2.6, vRel=-28.7 * 5.0 / (5.0 ** 2 + 2.6 ** 2) ** 0.5,
+                                  vLead=float("nan"), yvRel=0.0, aRel=float("nan"), measured=True)
+  plain = live_track_to_radar_point(barrier, 0, 28.7 * 3.6)
+  gm = live_track_to_radar_point(barrier, 0, 28.7 * 3.6, radial_range_rate=True)
+  assert abs(plain.absolute_speed_kph) > 2.5 * 3.6, "read as a car moving at ~3.2 m/s"
+  assert abs(gm.absolute_speed_kph) < 0.1, "a stationary barrier stands still"
+  car = types.SimpleNamespace(trackId=5, dRel=40.0, yRel=0.3, vRel=-3.0, vLead=float("nan"), yvRel=0.0,
+                              aRel=float("nan"), measured=True)
+  assert live_track_to_radar_point(car, 0, 100.0, radial_range_rate=True).absolute_speed_kph == pytest.approx(89.2, abs=0.1)

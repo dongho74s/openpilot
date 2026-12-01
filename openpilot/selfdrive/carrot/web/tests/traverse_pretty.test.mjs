@@ -565,3 +565,42 @@ test("the atlases are fetched under the stamp of the frame table that places the
   assert.deepEqual(fetched.find(([u]) => u.endsWith("sprites.json")), ["/p/sprites.json", "no-cache"]);
   assert.deepEqual(images.sort(), ["/p/vehicles.png?v=abc123", "/p/vehicles_lamp.png?v=abc123"]);
 });
+
+test("a radar target the camera does not confirm is drawn only after it has been tracked 0.8 s without a break", () => {
+  const s = new M.PrettySmoother();
+  const radar = (key, forward = 20) => ({ key, forward, lateral: -2.8, speed: 15, confirmed: false });
+  const opacity = (cars, key) => cars.find((c) => c.key === key)?.opacity ?? 0;
+  s.update({ cars: [] }, 0);
+  // a median-strip return for 0.3 s: never drawn
+  for (let t = 0.05; t <= 0.3; t += 0.05) assert.equal(opacity(s.update({ cars: [radar("r7")] }, t).cars, "r7"), 0);
+  s.update({ cars: [] }, 0.35);
+  assert.equal(s.cars.size, 0, "gone without a trace");
+  // a car the radar keeps: drawn once it has lasted 0.8 s, then fades in as usual
+  let v;
+  for (let t = 0.4; t < 1.15; t += 0.05) v = s.update({ cars: [radar("r9", 30)] }, t);
+  assert.equal(opacity(v.cars, "r9"), 0);
+  v = s.update({ cars: [radar("r9", 30)] }, 1.3);
+  assert.ok(opacity(v.cars, "r9") > 0);
+  // what the camera sees (or the lead) is drawn at once
+  const t2 = new M.PrettySmoother();
+  t2.update({ cars: [] }, 0);
+  const cars = t2.update({ cars: [{ key: "v3", forward: 15, lateral: 3.5, speed: 15 }, { key: "L1", forward: 25, lateral: 0, speed: 14, lead: true }] }, 0.1).cars;
+  assert.ok(opacity(cars, "v3") > 0 && opacity(cars, "L1") > 0);
+});
+
+test("radar-only targets are marked unconfirmed, camera objects confirmed", () => {
+  const st = new LiveState();
+  const t = 70;
+  st.onCarState({ vEgo: 25 }, t);
+  const xs = Array.from({ length: 33 }, (_, i) => i * 3);
+  const flat = (y) => ({ x: xs, y: xs.map(() => y) });
+  st.onModel({ laneLines: [flat(-5.4), flat(-1.8), flat(1.8), flat(5.4)], laneLineProbs: [0.9, 0.9, 0.9, 0.9],
+    roadEdges: [flat(-7), flat(7)], position: flat(0) }, t);
+  // raw radar target 0x461: measured, moving (dyn 3), confidence 3, 30 m, 5 deg left, object 12
+  const rng = Math.round(30 / 0.125), az = Math.round(5 / 0.125) & 0xFFF;
+  const radar = new Uint8Array([(1 << 6) | (rng >> 5), (rng & 0x1F) << 3, 0, 0, (3 << 4) | (az >> 8), az & 0xFF, 3, 12]);
+  st.onCanFrames([{ bus: 1, addr: 0x461, age: 0, d: radar }, { bus: 1, addr: 0x422, age: 0, d: visionFrame(5, 1, 15, -10, 1.8) }], t);
+  const cars = prettyInput(st, t + 0.05, [], 0).cars;
+  assert.equal(cars.find((c) => c.key === "r12")?.confirmed, false);
+  assert.equal(cars.find((c) => c.key === "v5")?.confirmed, true);
+});

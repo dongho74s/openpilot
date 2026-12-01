@@ -542,3 +542,34 @@ def test_a_reused_track_id_does_not_inherit_the_old_objects_lane():
   assert render(overlay, data([point(25, 40., 8.)]), timestamp=100.38)['navVehicles'] == []
   assert 25 not in overlay.lanes
   assert render(overlay, data([point(25, 40., 8.)]), timestamp=100.5)['navVehicles'] == []
+
+
+def test_a_point_the_camera_does_not_confirm_waits_until_it_has_been_tracked_for_the_hold():
+  """User report 2026-12-02: median barriers and tunnel walls flashed as cars for a fraction of a second."""
+  from openpilot.selfdrive.navdy.vehicles import RADAR_HOLD
+
+  def draw(overlay, radar, t, objects):
+    m = model()
+    result = payload(model=m)
+    overlay.update(result, m, radar, timestamp=t, now=t, camera_objects=objects)
+    return [car['trackId'] for car in result['navVehicles']]
+  radar = data([point(7, 25., -3.4, -1.)])
+  overlay = VehicleOverlay()
+  ticks = [100. + 0.2 * i for i in range(int(RADAR_HOLD / 0.2) + 2)]
+  shown = [draw(overlay, radar, t, []) for t in ticks]
+  assert shown[1] == [] and shown[int(RADAR_HOLD / 0.2) - 1] == [], "two samples are not enough without the camera"
+  assert shown[-1] == [7]
+  # the camera sees it: drawn after two samples as before
+  overlay = VehicleOverlay()
+  seen = [{'distance': 25.5, 'lateral': 3.3, 'id': 3, 'kind': 'car'}]   # yRel -3.4 is 3.4 m right
+  assert draw(overlay, radar, 100., seen) == [] and draw(overlay, radar, 100.2, seen) == [7]
+
+
+def test_a_standing_point_is_not_a_car_while_we_drive():
+  def stationary(ego, ground):
+    return NS(trackId=8, dRel=18., yRel=2.8, vRel=ground - ego, vLead=ground, measured=True)
+  barrier = confirmed(radar=data([stationary(28.7, 0.3)]))['navVehicles']
+  assert barrier == [], "a median barrier at 103 km/h"
+  assert [car['trackId'] for car in confirmed(radar=data([stationary(28.7, 25.0)]))['navVehicles']] == [8]
+  # stopped in traffic ourselves: a stopped car beside us stays
+  assert [car['trackId'] for car in confirmed(radar=data([stationary(0.5, 0.0)]))['navVehicles']] == [8]

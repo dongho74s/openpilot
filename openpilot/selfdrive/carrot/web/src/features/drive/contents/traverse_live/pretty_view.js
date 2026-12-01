@@ -150,7 +150,9 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
       const blindspot = kind !== 'ped' && o.x < 8 && ((cs.lbs && o.lateral < -1.5) || (cs.rbs && o.lateral > 1.5));
       // the camera gives no speeds: oncoming cars count as moving toward us, the rest (and people) as moving with traffic
       const oncoming = o.oncoming && kind !== 'ped';
-      input.cars.push({ key: o.key, forward: o.x, lateral: o.lateral, speed: oncoming ? -10 : Math.max(10, v), blindspot, kind });
+      // a radar target the camera does not cover waits RADAR_HOLD_S before it is drawn (barrier and wall returns)
+      input.cars.push({ key: o.key, forward: o.x, lateral: o.lateral, speed: oncoming ? -10 : Math.max(10, v), blindspot, kind,
+        confirmed: o.src !== 'r' });
     });
     if (lead) {
       const match = leadIndex >= 0 ? dets[leadIndex] : null;

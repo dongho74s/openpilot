@@ -345,6 +345,12 @@ const CAR_TAU_FORWARD_S = 0.16, CAR_TAU_LATERAL_S = 0.28, CAR_TAU_SPEED_S = 0.3,
 const COAST_WINDOW_S = 0.6, LEAD_SNAP_FORWARD_M = 60, LEAD_SNAP_LATERAL_M = 4;
 const MOVING_SHOW_MPS = 2.5, MOVING_HIDE_MPS = 1.2, ONCOMING_MPS = 1.0, GLOW_FADE_S = 0.35, ACCEL_TAU_S = 0.2;
 const KIND_HOLD_S = 0.6;   // the camera's class must hold this long before a drawn object changes kind (tracker.js)
+// A radar target the camera does not confirm is drawn only once it has been tracked this long without a break. Barriers,
+// tunnel walls and median strips return radar points for 0.1-0.5 s that the radar may call moving, and each one flashed a
+// car in (user report 2026-12-02). Traverse logs (4 drives, 125 minutes, ego > 8 m/s): of radar points within 60 m the
+// camera never confirmed, half lasted 0.24 s; with this hold the ones drawn for under a second fell from 190 to 5,
+// while every camera-confirmed car is still drawn at once.
+export const RADAR_HOLD_S = 0.8;
 const ALERT_FADE_IN_S = 0.18, ALERT_FADE_OUT_S = 0.3, RESET_GAP_S = 1.0;
 
 export const ease = (dt, tau) => (dt <= 0 ? 0 : (tau <= 0 ? 1 : 1 - Math.exp(-dt / tau)));
@@ -385,8 +391,8 @@ export function laneKeys(lanes) {
 
 /** Display-only easing; update() once per drawn frame with a monotonic time in seconds.
  * input: { speedKph, engaged, lanes:[{points, style}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
- *   speed, lead, blindspot, kind}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null,
- *   bsm:[left, right] } */
+ *   speed, lead, blindspot, kind, confirmed}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null,
+ *   bsm:[left, right] }; a car with confirmed false (a radar-only target) is drawn after RADAR_HOLD_S. */
 export class PrettySmoother {
   constructor() {
     this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
@@ -481,7 +487,9 @@ export class PrettySmoother {
         const moving = !!c.lead || fast >= MOVING_SHOW_MPS;
         car = { forward: c.forward, lateral: c.lateral, speed: c.speed, vis: snap && moving ? 1 : 0, moving,
           oncoming: c.speed < -ONCOMING_MPS && !c.lead, glow: c.blindspot ? 1 : 0, lead: !!c.lead, uid: this.uid,
-          present: true, lastT: now, coast: null, hist: [], kind: c.kind || 'car', kindCand: c.kind || 'car', kindSince: now };
+          present: true, lastT: now, coast: null, hist: [], kind: c.kind || 'car', kindCand: c.kind || 'car', kindSince: now,
+          born: now, confirmed: c.confirmed !== false || !!c.lead };
+        if (!car.confirmed) car.vis = 0;
       } else {
         car.forward += (c.forward - car.forward) * ease(dt, CAR_TAU_FORWARD_S);
         car.lateral += (c.lateral - car.lateral) * ease(dt, CAR_TAU_LATERAL_S);
@@ -494,13 +502,17 @@ export class PrettySmoother {
         if (kind !== car.kindCand) { car.kindCand = kind; car.kindSince = now; }
         if (car.kindCand !== car.kind && now - car.kindSince >= KIND_HOLD_S) car.kind = car.kindCand;
       }
+      if (c.confirmed !== false || c.lead || now - (car.born ?? now) >= RADAR_HOLD_S) car.confirmed = true;
       car.lead = !!c.lead; car.present = true; car.lastT = now; car.coast = null;
       car.hist = (car.hist || []).filter((h) => now - h[0] <= COAST_WINDOW_S);
       car.hist.push([now, c.forward]);
       this.cars.set(k, car); seen.add(k);
     }
     for (const [key, car] of [...this.cars]) {
-      if (seen.has(key) && car.moving) { car.vis = Math.min(1, car.vis + dt / CAR_FADE_IN_S); continue; }
+      if (seen.has(key) && car.moving) {
+        if (car.confirmed !== false) car.vis = Math.min(1, car.vis + dt / CAR_FADE_IN_S);   // an unconfirmed radar target waits
+        continue;
+      }
       if (!seen.has(key)) {
         car.present = false;
         if (car.coast === null) car.coast = coastSpeed(car.hist);

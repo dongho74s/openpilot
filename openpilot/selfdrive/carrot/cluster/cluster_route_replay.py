@@ -2444,6 +2444,7 @@ class RouteLogParser:
                 index,
                 self.current_speed_kph,
                 allow_legacy_corner_ids=self.car_brand == "hyundai",
+                radial_range_rate=self.car_brand == "gm",
             )
             if point is not None and not (self.front_radar_only and point.source == CORNER_OBJECT_SOURCE):
                 points[point.label] = point
@@ -4719,7 +4720,11 @@ def live_track_to_radar_point(
     index: int,
     ego_speed_kph: float,
     allow_legacy_corner_ids: bool = False,
+    radial_range_rate: bool = False,
 ) -> RadarPoint | None:
+    """radial_range_rate (GM): vRel is the range rate along the line of sight, so a stationary barrier beside us reads
+    -v_ego * cos(azimuth) and looked 2-3 m/s "moving" within ~10 m (Traverse logs 2026-12-02: 42 of 1,367 stationary
+    returns passed the HUD's 2.5 m/s test). Its ground speed along the road is v_ego + vRel * range / dRel."""
     d_rel = safe_optional_float(track, "dRel")
     if d_rel is None or not RADAR_MIN_LONGITUDINAL_M <= d_rel <= RADAR_FRONT_MAX_LONGITUDINAL_M:
         return None
@@ -4747,7 +4752,9 @@ def live_track_to_radar_point(
     if lat_speed_mps is not None:
         lat_speed_mps = renderer_lateral_from_openpilot_yrel(lat_speed_mps)
     absolute_speed_kph = None
-    if lead_speed_mps is not None:
+    if radial_range_rate and rel_speed_mps is not None and d_rel >= 1.0:
+        absolute_speed_kph = ego_speed_kph + rel_speed_mps * math.hypot(d_rel, lateral_m) / d_rel * 3.6
+    elif lead_speed_mps is not None:
         absolute_speed_kph = lead_speed_mps * 3.6
     elif rel_speed_mps is not None:
         absolute_speed_kph = ego_speed_kph + rel_speed_mps * 3.6

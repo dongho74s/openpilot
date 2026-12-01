@@ -31,6 +31,16 @@ LANE_HOLD = 0.35
 # of 67 camera-only stretches that returned to the same radar point, 65 did so within 1.6 s.
 LEAD_TRACK_MEMORY = 1.5
 MAX_DISTANCE = 80.0
+# Radar points the stock camera does not confirm (user report 2026-12-02: median barriers and tunnel walls flashed as
+# cars). Traverse logs, 4 drives / 125 min at > 8 m/s: of points within 60 m the camera never saw, 536 of 632 that
+# lasted under 0.6 s were ones the radar itself calls stationary (a median strip 2.8 m left, every 0.1 s at 103 km/h),
+# and half of all of them lasted 0.24 s. Such a point is drawn only once it has been tracked RADAR_HOLD (radar time)
+# without a break, and not at all while it stands still and we move: brief unconfirmed points drawn fell from 440 to 1,
+# every camera-confirmed vehicle is still drawn as before. The hold applies when the camera feed is there to confirm
+# (the bridge always passes its list); the stationary test needs the point's vLead (vRel + v_ego, GM and most radars).
+RADAR_HOLD = 0.8
+STATIONARY_MPS = 2.0
+STATIONARY_EGO_MPS = 5.0
 
 
 def vehicle_lane(model, distance, lateral):
@@ -167,6 +177,7 @@ class VehicleOverlay:
         distance = finite_float(getattr(point, 'dRel', None), math.nan)
         lateral = finite_float(getattr(point, 'yRel', None), math.nan)
         speed = finite_float(getattr(point, 'vRel', None), math.nan)
+        ground = finite_float(getattr(point, 'vLead', None), math.nan)   # vRel + v_ego
         if (not math.isfinite(ident) or not 0 <= ident <= 2**53 - 1 or ident != int(ident)
             or not 2.0 <= distance <= MAX_DISTANCE or not abs(lateral) <= 15.0 or not abs(speed) <= 100.0):
           continue
@@ -180,17 +191,20 @@ class VehicleOverlay:
         if radar_alignment is not None:
           lateral = radar_alignment.right(distance, lateral)
         values = {'dRel': distance, 'yRel': lateral, 'vRel': speed}
+        ego = ground - speed if math.isfinite(ground) else math.nan
         gap = timestamp - previous['time'] if previous else math.inf
         coasted = previous['dRel'] + previous['vRel'] * gap if previous else math.nan
         if (gap <= TRACK_MEMORY and abs(coasted - distance) <= max(8.0, distance * 0.35)
             and abs(previous['yRel'] - lateral) <= 2.5):
           base = dict(previous, dRel=coasted) if gap > TRACK_MAX_AGE else previous   # back after missing snapshots
           values = {key: base[key] + 0.55 * (value - base[key]) for key, value in values.items()}
+          if math.isfinite(ground) and math.isfinite(previous.get('vLead', math.nan)):
+            ground = previous['vLead'] + 0.55 * (ground - previous['vLead'])
           samples, since = min(2, previous['samples'] + 1), previous['since']
         else:
           samples, since = 1, timestamp
           self.lanes.pop(ident, None)   # a new object under a reused id inherits nothing (Codex review 2026-11-16, R3)
-        current[ident] = dict(values, time=timestamp, samples=samples, since=since)
+        current[ident] = dict(values, time=timestamp, samples=samples, since=since, vLead=ground, ego=ego)
       # A fresh snapshot removes unconfirmed targets at once; a confirmed one is remembered for TRACK_MEMORY after its
       # last sighting and drawn for TRACK_HOLD (its time is not refreshed, so neither extends itself).
       for ident, track in self.tracks.items():
@@ -209,6 +223,12 @@ class VehicleOverlay:
       distance = track['dRel'] + track['vRel'] * (self.timestamp - track['time'])  # held: coast to this snapshot
       if not 2.0 <= distance <= MAX_DISTANCE:
         continue
+      if not _camera_covers(camera_objects, distance, lateral):
+        if camera_objects is not None and self.timestamp - track['since'] < RADAR_HOLD:
+          continue
+        ground, ego = track.get('vLead', math.nan), track.get('ego', math.nan)
+        if math.isfinite(ground) and math.isfinite(ego) and ego >= STATIONARY_EGO_MPS and abs(ground) < STATIONARY_MPS:
+          continue
       lane = vehicle_lane(model, distance, lateral)
       if lane:
         self.lanes[ident] = (lane, self.timestamp)
@@ -280,6 +300,12 @@ class VehicleOverlay:
 
 CAMERA_GATE_DISTANCE = 5.0  # metres, same gates as the phone live view
 CAMERA_GATE_LATERAL = 1.8
+
+
+def _camera_covers(objects, distance, lateral):
+  """A stock camera object within the live view's gates of this radar position."""
+  return any(abs(obj['distance'] - distance) < CAMERA_GATE_DISTANCE and abs(obj['lateral'] - lateral) < CAMERA_GATE_LATERAL
+             for obj in objects or ())
 
 
 def _camera_sees_another_object(objects, lead, candidate):
