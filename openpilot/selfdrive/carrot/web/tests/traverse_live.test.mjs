@@ -206,3 +206,25 @@ test("the 3D view name is what the drive tab shows", () => {
     assert.ok(!source.includes("Traverse Live"), lang);
   }
 });
+
+test("3D view: a raw radar target is shown only after 0.8 s without a break, camera objects at once", () => {
+  const trk = new Tracker();
+  const radar = (key, x = 20, y = 2.8) => ({ key, src: "r", type: 0, x, y, w: 1.8, cipv: false, oncoming: false });
+  const camera = (key, x = 15, y = -3.5) => ({ key, src: "v", type: 1, x, y, w: 1.8, cipv: false, oncoming: false });
+  // a median-strip return for 0.3 s, then gone: never output
+  for (let t = 0; t <= 0.3; t += 0.05) assert.deepEqual(trk.update(t, [radar("r7")]), []);
+  assert.deepEqual(trk.update(0.35, []), []);
+  assert.equal(trk.tr.size, 0);
+  // a target the radar keeps: hidden for 0.8 s, then fades in
+  let out = [];
+  for (let t = 0.4; t < 1.15; t += 0.05) out = trk.update(t, [radar("r9", 35, 0.2)]);
+  assert.deepEqual(out, []);
+  out = trk.update(1.3, [radar("r9", 35, 0.2)]);
+  assert.equal(out.length, 1);
+  assert.ok(out[0].alpha > 0);
+  // the camera is drawn at once, and a camera object taking over a waiting radar target shows it at once
+  const t2 = new Tracker();
+  t2.update(0, [radar("r3", 20, 0.2)]);
+  out = t2.update(0.05, [camera("v4", 20.5, 0.3), camera("v5")]);
+  assert.equal(out.length, 2);
+});
