@@ -25,7 +25,18 @@ import numpy as np
 CASES = ('carrot-engaged', 'carrot-disengaged',
          'nui-engaged', 'nui-disengaged', 'nui-lateral-only', 'nui-override', 'nui-lane-change', 'nui-blindspot',
          'nui-steer-limit', 'nui-fcw', 'nui-ldw', 'nui-mid-alert', 'nui-small-alert', 'nui-autohold', 'nui-lead-departed',
-         'nui-parked', 'nui-sidebar', 'nui-mph', 'nui-experimental', 'nui-lane-mode', 'nui-newui2')
+         'nui-parked', 'nui-sidebar', 'nui-mph', 'nui-experimental', 'nui-lane-mode', 'nui-newui2',
+         'nui-decel-route', 'nui-decel-vturn', 'nui-decel-cam', 'nui-decel-cam-waiting', 'nui-decel-done',
+         'nui-nav', 'nui-nav-event')
+
+# (desiredSource, desiredSpeed, candidate source, cap, final target, distance m) for the deceleration badge cases
+DECEL_CASES = {
+  'nui-decel-route': ('route', 60, 'route', 60, 45, 180),          # navigation route curve, being applied
+  'nui-decel-vturn': ('vturn', 55, 'vturn', 55, 45, 60),           # vision curve, being applied
+  'nui-decel-cam': ('cam', 70, 'cam', 70, 60, 250),                # speed camera, being applied
+  'nui-decel-cam-waiting': ('road', 110, 'cam', 120, 60, 600),     # camera ahead, not applied yet
+  'nui-decel-done': ('route', 45, 'route', 45, 45, 0),             # route curve speed reached
+}
 
 
 class FakeClock:
@@ -245,6 +256,20 @@ def apply_case(case: str, sm, ui, log, car):
     ss.experimentalMode = True
   elif case == 'nui-lane-mode':
     sm['controlsState'].activeLaneLine = True
+  elif case in ('nui-nav', 'nui-nav-event'):
+    sm['carrotMan'].activeCarrot = 3 if case == 'nui-nav-event' else 1   # connected; 3 = a navigation speed event
+  elif case in DECEL_CASES:
+    selected, desired, source, cap, final, distance = DECEL_CASES[case]
+    ss.enabled = True
+    cc.longActive = cc.latActive = True
+    cs.vCruise = cs.vCruiseCluster = 100.0
+    cs.gasPressed = cs.brakePressed = False
+    cm = sm['carrotMan']
+    cm.desiredSpeed, cm.desiredSource = desired, selected
+    candidates = cm.init('decelerationCandidates', 1)
+    candidates[0].source, candidates[0].speedKph, candidates[0].targetKph, candidates[0].distanceM = source, cap, final, distance
+    sm['longitudinalPlan'].cruiseTarget = desired
+    ui.status = status.ENGAGED
   if ss.state == 'overriding' and case != 'nui-override':
     ss.state = 'enabled'
 

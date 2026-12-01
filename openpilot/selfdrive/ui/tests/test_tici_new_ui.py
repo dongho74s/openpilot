@@ -158,6 +158,56 @@ def test_blinks():
   assert s.blindspot_blink_visible(0) and not s.blindspot_blink_visible(120)
 
 
+def test_gap_change_highlight_is_on_or_off():
+  assert not s.gap_change_active(-0.1) and s.gap_change_active(0.0) and s.gap_change_active(1.9)
+  assert not s.gap_change_active(s.GAP_HIGHLIGHT_S)
+
+
+def test_hud_gap_icon_grows_on_a_change_without_covering_nav(nui):
+  H = nui.m["hud"]
+  hud = H.NuiHud(nui.params)
+  sm = make_sm()
+  sm['carrotMan'].activeCarrot = 1
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.0)      # first value: normal size
+  hud.draw(nui.rect)
+  gap = [c for c in nui.calls if c[0] == "draw_texture_pro" and c[1].path.endswith("gap2.png")][-1]
+  gx, gy, gw, gh = gap[3]
+  assert (gw, gh) == (H.GAP_ICON_WIDTH, H.GAP_ICON_HEIGHT)
+  sm['selfdriveState'].personality = "relaxed"                 # the driver changes the distance
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 101.0)
+  for now, big in ((101.0, True), (102.9, True), (103.1, False)):   # big at once, back at once after 2 s
+    nui.calls.clear()
+    hud.update(sm, STARTED, s.STATUS_ENGAGED, True, now)
+    hud.draw(nui.rect)
+    icons = [i for i, c in enumerate(nui.calls) if c[0] == "draw_texture_pro" and c[1].path.endswith("gap3.png")]
+    icon = nui.calls[icons[-1]][3]
+    assert (icon[2], icon[3]) == (H.GAP_POP_TEXTURE if big else (H.GAP_ICON_WIDTH, H.GAP_ICON_HEIGHT))
+    if big:
+      assert icon[1] == gy and icon[0] + icon[2] == gx + gw            # top and right edges stay put
+      nav = [c for c in nui.calls if c[0] == "draw_rectangle_rounded" and c[1].width == H.NAV_BADGE_WIDTH][-1][1]
+      assert nav.y + nav.height <= icon[1]                             # NAV stays clear above it
+      nav_text = [i for i, c in enumerate(nui.calls) if c[0] == "draw_text_ex" and c[2] == "NAV"][-1]
+      assert nav_text > icons[-1]                                      # NAV drawn on top of the halo
+
+
+def test_nav_badge_colour():
+  assert s.nav_badge_color(1) == s.NAV_BLUE and s.nav_badge_color(3) == s.NAV_GREEN
+
+def test_deceleration_badge_text_and_colours():
+  # the C4 label of the reason (ROUTE navigation route, VTURN vision curve, CAM speed camera) and its target speed
+  assert s.decel_badge_text("ROUTE", 45.0, True) == "ROUTE 45"
+  assert s.decel_badge_text("VTURN", 54.6, True) == "VTURN 55"
+  assert s.decel_badge_text("CAM", 60.0, False) == "CAM 37"          # mph on a car that shows miles
+  assert s.decel_badge_text("ROUTE", float("nan"), True) == "ROUTE"  # no target: the reason alone
+  # white while waiting, white/orange each second while slowing, green once reached (curves confirm 0.3 s first)
+  assert s.decel_badge_color("waiting", "cam", 5.0) == s.DECEL_WHITE
+  assert s.decel_badge_color("decelerating", "cam", 0.2) == s.DECEL_ORANGE
+  assert s.decel_badge_color("decelerating", "cam", 0.7) == s.DECEL_WHITE
+  assert s.decel_badge_color("complete", "route", 0.1) == s.DECEL_ORANGE
+  assert s.decel_badge_color("complete", "route", 0.4) == s.DECEL_GREEN
+  assert s.decel_badge_color("complete", "cam", 0.0) == s.DECEL_GREEN
+
+
 # ---------- drawing code with a recording raylib ----------
 
 class SM(dict):
@@ -169,6 +219,7 @@ class SM(dict):
     self.updated = dict.fromkeys(names, True)
     self.alive = dict.fromkeys(names, True)
     self.valid = dict.fromkeys(names, True)
+    self.seen = dict.fromkeys(names, True)
     self.recv_time = dict.fromkeys(names, 50.0)
     self.logMonoTime = dict.fromkeys(names, int(50.0 * 1e9))
 
@@ -300,6 +351,60 @@ def test_hud_engaged_layout(nui):
   wheel = [c for c in nui.calls if c[0] == "draw_texture_pro"][-1]
   assert wheel[3] == (2160 - 104 - 78, 1080 - 96 - 78, 150, 150) and wheel[5] == -12.0
   assert not any(c[0] == "rl_begin" for c in nui.calls)  # glows are baked textures, not per-frame triangles
+
+
+def decel_sm(desired_source, desired, source, cap, final, distance):
+  import time
+  sm = make_sm()
+  sm['carState'].vCruise = 100.0
+  cm = sm['carrotMan']
+  cm.desiredSpeed, cm.desiredSource = desired, desired_source
+  cand = cm.init('decelerationCandidates', 1)
+  cand[0].source, cand[0].speedKph, cand[0].targetKph, cand[0].distanceM = source, cap, final, distance
+  sm['longitudinalPlan'].cruiseTarget = desired
+  sm.recv_time['carrotMan'] = time.monotonic()
+  return sm
+
+
+def test_hud_nav_badge_is_a_plain_badge_with_an_arrow(nui):
+  H = nui.m["hud"]
+  hud = H.NuiHud(nui.params)
+  sm = make_sm()
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.0)      # not connected: no NAV badge
+  hud.draw(nui.rect)
+  assert "NAV" not in texts(nui.calls)
+  sm['carrotMan'].activeCarrot = 1
+  for now in (100.3, 100.6, 104.0):                            # connected: the same badge every frame, no glow
+    nui.calls.clear()
+    hud.update(sm, STARTED, s.STATUS_ENGAGED, True, now)
+    hud.draw(nui.rect)
+    assert "NAV" in texts(nui.calls) and "nav_arrow.png" in textures(nui.calls)
+    assert textures(nui.calls).count("baked:glow") == 1                # only the LFA icon's own v10-nui glow
+    assert not any(c[0] == "draw_rectangle_rounded_lines_ex" for c in nui.calls)
+    badge = [c[1] for c in nui.calls if c[0] == "draw_rectangle_rounded" and c[1].height == H.CARROT_BADGE_HEIGHT]
+    assert badge and all(b.width == H.NAV_BADGE_WIDTH for b in badge)
+
+def test_hud_deceleration_badge_shows_reason_and_target(nui):
+  hud = nui.m["hud"].NuiHud(nui.params)
+  hud.update(decel_sm('route', 60, 'route', 60, 45, 180), STARTED, s.STATUS_ENGAGED, True, 100.0)
+  assert hud.deceleration.state.source == 'route' and hud.deceleration.state.phase == 'decelerating'
+  hud.draw(nui.rect)
+  assert "ROUTE 45" in texts(nui.calls)
+  # a camera ahead that is not applied yet: white, with the camera speed
+  nui.calls.clear()
+  hud.update(decel_sm('road', 110, 'cam', 120, 60, 600), STARTED, s.STATUS_ENGAGED, True, 101.0)
+  assert hud.deceleration.state.phase == 'waiting'
+  hud.draw(nui.rect)
+  assert "CAM 60" in texts(nui.calls)
+  # disengaged, or a stale navigation cap: no badge
+  sm = decel_sm('vturn', 55, 'vturn', 55, 45, 60)
+  sm['selfdriveState'].enabled = False
+  hud.update(sm, STARTED, s.STATUS_DISENGAGED, True, 102.0)
+  assert hud.deceleration is None
+  sm = decel_sm('vturn', 55, 'vturn', 55, 45, 60)
+  sm.recv_time['carrotMan'] = 0.0
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 103.0)
+  assert hud.deceleration is None
 
 
 def test_hud_stale_car_state_and_parked_timer(nui):

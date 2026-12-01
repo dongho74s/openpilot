@@ -4,18 +4,29 @@ import math
 import pyray as rl
 
 from openpilot.cereal import car, log
+from openpilot.selfdrive.carrot.carrot_man_input import get_carrot_man
+from openpilot.selfdrive.carrot.deceleration_display import DecelerationPick, deceleration_pick
 from openpilot.selfdrive.ui.onroad.v10_nui import draw as d
 from openpilot.selfdrive.ui.onroad.v10_nui import state as s
 from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 STEERING_ICON_SIZE = 156
 STEERING_ICON_WARNING_SIZE = 188
 LFA_ICON_SIZE = 104
 GAP_ICON_WIDTH = 124
 GAP_ICON_HEIGHT = 84
+GAP_POP_TEXTURE = (186, 126)  # the icon for a moment after a distance change (1.5x), loaded sharp at that size
 CARROT_BADGE_WIDTH = 112
 CARROT_BADGE_HEIGHT = 52
 CARROT_BADGE_GAP = 18
+NAV_BADGE_WIDTH = 150         # arrow icon + "NAV"
+NAV_ICON_SIZE = 30
+DECEL_BADGE_HEIGHT = 52       # same row and height as the NAV badge, centred over SET
+DECEL_BADGE_MIN_WIDTH = 112
+DECEL_BADGE_PAD = 24
+DECEL_BADGE_FONT = 30
+DECEL_SERVICES = ('carState', 'selfdriveState', 'carrotMan', 'carControl', 'longitudinalPlan')
 TURN_SIGNAL_ICON_SIZE = 72
 TURN_SIGNAL_GAP = 28
 WARNING_ICON_SIZE = 76
@@ -99,6 +110,12 @@ class NuiHud:
     self.standstill_seconds = 0
     self._v_ego_cluster_seen = False
     self._standstill.reset()
+    self.deceleration: DecelerationPick | None = None
+    self._gap_prev = 0
+    self._gap_changed_at = -1e9
+    self._decel_key = None
+    self._decel_since = 0.0
+    self._now = 0.0
 
   def close(self) -> None:
     self._turn_left.close()
@@ -112,6 +129,8 @@ class NuiHud:
               lambda: d.texture("steeringwheel", 178, 178, keep_aspect=True), self._turn_left.get, self._turn_right.get,
               lambda: d.bake_radial_glow(*warning_glow())]
     steps += [lambda c=c: d.bake_radial_glow(*lfa_glow(c)) for c in (s.ENGAGED_GREEN, s.LATERAL_ONLY_MINT, s.OVERRIDE_BLUE)]
+    steps += [lambda n=n: d.texture(f"gap{n}", *GAP_POP_TEXTURE) for n in range(1, 5)]
+    steps += [lambda: d.texture("nav_arrow", NAV_ICON_SIZE * 2, NAV_ICON_SIZE * 2)]
     return steps
 
   def _fallback_personality(self, now: float) -> int:
@@ -138,7 +157,11 @@ class NuiHud:
     self.steer_limit_warning = s.alert_kind(alert_type) == s.ALERT_STEER_SATURATED
     personality = int(ss.personality.raw) if sm.recv_frame['selfdriveState'] > 0 else None
     self.gap_level = s.gap_level(personality, self._fallback_personality(now) if personality is None else 0)
+    if 1 <= self._gap_prev <= 4 and self.gap_level != self._gap_prev:
+      self._gap_changed_at = now   # the driver changed the following distance: the icon pops for a moment
+    self._gap_prev = self.gap_level
     self.carrot_level = int(sm['carrotMan'].activeCarrot) if sm.recv_frame['carrotMan'] > 0 else 0
+    self._update_deceleration(sm, started_frame, now)
     self.long_override = self.lat_override = self.lateral_only = False
     self.torque = 0.0
     self.steering_angle = 0.0
@@ -176,17 +199,32 @@ class NuiHud:
     v_ego = v_ego_cluster if self._v_ego_cluster_seen else float(cs.vEgo)
     self.speed = max(0.0, v_ego * (s.MS_TO_KPH if is_metric else s.MS_TO_MPH))
 
+  def _update_deceleration(self, sm, started_frame: int, now: float) -> None:
+    """Why openpilot is slowing (vision curve, camera, navigation route ...) and to what speed: the C4 badge's
+    verdict plus its target, display only."""
+    self._now = now
+    pick = None
+    if self.enabled and all(sm.valid[n] and sm.alive[n] and 0 < sm.recv_frame[n] and sm.recv_frame[n] >= started_frame
+                            for n in DECEL_SERVICES):
+      pick = deceleration_pick(sm['carState'], sm['selfdriveState'], sm['carControl'], sm['longitudinalPlan'],
+                               get_carrot_man(sm))
+    self.deceleration = pick
+    key = (pick.state.source, pick.state.phase) if pick is not None else None
+    if key != self._decel_key or now < self._decel_since:
+      self._decel_key, self._decel_since = key, now
+
   def draw(self, rect: rl.Rectangle) -> None:
     x0, y0, w, h = rect.x, rect.y, rect.width, rect.height
     if self.is_cruise_available:
       self._draw_set_speed(x0, y0, w, h)
+      self._draw_deceleration_badge(x0, y0, w, h)
     if self.standstill_seconds == 0:
       self._draw_current_speed(x0, y0, w, h)
     else:
       self._draw_standstill_timer(x0, y0, w, h)
     self._draw_turn_signals(x0, y0, w, h)
-    self._draw_carrot_badge(x0, y0, w, h)
     self._draw_gap_icon(x0, y0, w, h)
+    self._draw_carrot_badge(x0, y0, w, h)   # after the gap icon, so the NAV badge is always on top
     self._draw_lfa_icon(x0, y0, w, h)
     self._draw_steer_limit_warning(x0, y0, w, h)
     self._draw_steering_wheel(x0, y0, w, h)
@@ -229,21 +267,49 @@ class NuiHud:
   def _draw_gap_icon(self, x0, y0, w, h) -> None:
     if not 1 <= self.gap_level <= 4:
       return
-    tex = d.texture(f"gap{self.gap_level}", GAP_ICON_WIDTH, GAP_ICON_HEIGHT)
     gx, gy, gw, gh = gap_rect(x0, y0, w, h)
-    d.draw_texture_rect(tex, gx, gy + 4, gw, gh, d.color((0, 0, 0, 0x74)))
-    d.draw_texture_rect(tex, gx, gy, gw, gh, d.color(s.gap_tint(self.status)))
+    if not s.gap_change_active(self._now - self._gap_changed_at):
+      tex = d.texture(f"gap{self.gap_level}", GAP_ICON_WIDTH, GAP_ICON_HEIGHT)
+      d.draw_texture_rect(tex, gx, gy + 4, gw, gh, d.color((0, 0, 0, 0x74)))
+      d.draw_texture_rect(tex, gx, gy, gw, gh, d.color(s.gap_tint(self.status)))
+      return
+    # the distance was just changed: bigger for a moment (no animation, no glow). Top and right edges stay
+    # where they are, so it grows away from the NAV badge above and the SET text to the right.
+    sw, sh = GAP_POP_TEXTURE
+    px, py = gx + gw - sw, gy
+    tex = d.texture(f"gap{self.gap_level}", sw, sh)
+    d.draw_texture_rect(tex, px, py + 4, sw, sh, d.color((0, 0, 0, 0x74)))
+    d.draw_texture_rect(tex, px, py, sw, sh, d.color(s.gap_tint(self.status)))
 
   def _draw_carrot_badge(self, x0, y0, w, h) -> None:
     if self.carrot_level < 1:
       return
     gx, gy, gw, _ = gap_rect(x0, y0, w, h)
-    bx = gx + (gw - CARROT_BADGE_WIDTH) // 2
-    by = gy - CARROT_BADGE_HEIGHT - CARROT_BADGE_GAP
-    badge = (0x2F, 0xC8, 0x67, 0xF2) if self.carrot_level >= 2 else (0x4F, 0x8D, 0xFF, 0xEC)
-    d.draw_rounded_rect(bx, by + 4, CARROT_BADGE_WIDTH, CARROT_BADGE_HEIGHT, 18, (0, 0, 0, 0x56))
-    d.draw_rounded_rect(bx, by, CARROT_BADGE_WIDTH, CARROT_BADGE_HEIGHT, 18, badge)
-    d.draw_text(self._font_bold, "APN", 28, (bx, by, CARROT_BADGE_WIDTH, CARROT_BADGE_HEIGHT), WHITE, d.CENTER, d.CENTER)
+    bw, bh = NAV_BADGE_WIDTH, CARROT_BADGE_HEIGHT
+    bx, by = gx + (gw - bw) / 2, gy - CARROT_BADGE_GAP - bh
+    d.draw_rounded_rect(bx, by + 4, bw, bh, 18, (0, 0, 0, 0x56))
+    d.draw_rounded_rect(bx, by, bw, bh, 18, s.nav_badge_color(self.carrot_level))
+    ix = bx + 18
+    d.draw_texture_rect(d.texture("nav_arrow", NAV_ICON_SIZE * 2, NAV_ICON_SIZE * 2), ix, by + (bh - NAV_ICON_SIZE) / 2,
+                        NAV_ICON_SIZE, NAV_ICON_SIZE, d.color(WHITE))
+    tx = ix + NAV_ICON_SIZE + 6
+    d.draw_text(self._font_bold, "NAV", 30, (tx, by, bx + bw - 14 - tx, bh), WHITE, d.CENTER, d.CENTER)
+
+  def _draw_deceleration_badge(self, x0, y0, w, h) -> None:
+    pick = self.deceleration
+    if pick is None:
+      return
+    state = pick.state
+    label = s.decel_badge_text(state.label, pick.target_kph, self.is_metric)
+    fill = s.decel_badge_color(state.phase, state.source, self._now - self._decel_since)
+    sx, _, sw, _ = set_speed_rect(x0, y0, w, h)
+    _, gy, _, _ = gap_rect(x0, y0, w, h)
+    bw = max(DECEL_BADGE_MIN_WIDTH, measure_text_cached(self._font_bold, label, DECEL_BADGE_FONT).x + 2 * DECEL_BADGE_PAD)
+    bx = sx + (sw - bw) / 2
+    by = gy - DECEL_BADGE_HEIGHT - CARROT_BADGE_GAP
+    d.draw_rounded_rect(bx, by + 4, bw, DECEL_BADGE_HEIGHT, 18, (0, 0, 0, 0x56))
+    d.draw_rounded_rect(bx, by, bw, DECEL_BADGE_HEIGHT, 18, fill)
+    d.draw_text(self._font_bold, label, DECEL_BADGE_FONT, (bx, by, bw, DECEL_BADGE_HEIGHT), s.DECEL_TEXT, d.CENTER, d.CENTER)
 
   def _draw_lfa_icon(self, x0, y0, w, h) -> None:
     rx, ry, rw, _ = speed_rect(x0, y0, w, h)

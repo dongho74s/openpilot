@@ -25,7 +25,18 @@ def _number(value):
     return math.nan
 
 
+class DecelerationPick(NamedTuple):
+  state: DecelerationState
+  target_kph: float   # where this slowdown ends (the curve/camera speed), else its current cap
+
+
 def deceleration_state(car, selfdrive, control, plan, carrot) -> DecelerationState | None:
+  pick = deceleration_pick(car, selfdrive, control, plan, carrot)
+  return pick.state if pick is not None else None
+
+
+def deceleration_pick(car, selfdrive, control, plan, carrot) -> DecelerationPick | None:
+  """deceleration_state plus the target speed of the chosen candidate (C3/C3X NewUi 1 writes it next to the reason)."""
   if any(message is None for message in (car, selfdrive, control, plan, carrot)):
     return None
   if not getattr(selfdrive, 'enabled', False) or not getattr(control, 'longActive', False):
@@ -82,4 +93,5 @@ def deceleration_state(car, selfdrive, control, plan, carrot) -> DecelerationSta
     phase = 'complete'
   elif applied:
     phase = 'decelerating'
-  return DecelerationState(DECELERATION_SOURCE_LABELS[source].upper(), phase, source)
+  return DecelerationPick(DecelerationState(DECELERATION_SOURCE_LABELS[source].upper(), phase, source),
+                          final if final > 0 else cap)

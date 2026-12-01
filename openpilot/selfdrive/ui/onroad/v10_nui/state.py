@@ -36,6 +36,60 @@ LANE_CHANGE_MINT: RGBA = (0x53, 0xEE, 0xB6, 255)
 OVERRIDE_BLUE: RGBA = (0x4F, 0x8D, 0xFF, 255)
 ENGAGED_GREEN: RGBA = (0x49, 0xD2, 0x83, 255)
 
+# Following-distance change (added 2026-12-01): when the driver changes the distance, the gap icon is drawn at
+# GAP_POP_SCALE for GAP_HIGHLIGHT_S, then at the v10-nui size again. No animation and no glow (driver request):
+# it switches size at once, and grows only down and to the left so it never covers the NAV badge or SET.
+GAP_POP_SCALE = 1.5
+GAP_HIGHLIGHT_S = 2.0
+
+
+def gap_change_active(age: float) -> bool:
+  """True while the icon is shown big, `age` seconds after the distance changed."""
+  return 0.0 <= age < GAP_HIGHLIGHT_S
+
+
+# NAV badge (carrotMan.activeCarrot >= 1: a navigation app is connected; >= 2 a navigation speed event such as a
+# camera is active). Added 2026-12-01: an arrow icon in front of "NAV" so a connected navigation is noticed.
+# No glow and no animation (driver request).
+NAV_BLUE: RGBA = (0x4F, 0x8D, 0xFF, 0xEC)
+NAV_GREEN: RGBA = (0x2F, 0xC8, 0x67, 0xF2)
+
+
+def nav_badge_color(level: int) -> RGBA:
+  return NAV_GREEN if level >= 2 else NAV_BLUE
+
+
+# Deceleration reason badge (not in v10-nui; added 2026-12-01). The verdict and its English label are the C4
+# badge's (selfdrive/carrot/deceleration_display.py, display only: ROUTE = navigation route curve, VTURN = vision
+# curve, CAM = speed camera ...), followed by the speed the slowdown ends at. Colours and timing follow the C4
+# badge (selfdrive/ui/mici/onroad/deceleration_badge.py): white while a slowdown waits, white/orange while the
+# cap is being applied, green once the target speed is reached.
+DECEL_WHITE: RGBA = (255, 255, 255, 255)
+DECEL_ORANGE: RGBA = (255, 149, 0, 255)
+DECEL_GREEN: RGBA = (32, 216, 106, 255)
+DECEL_TEXT: RGBA = (8, 24, 14, 255)
+DECEL_BLINK_PERIOD_S = 1.0
+DECEL_BLINK_ORANGE_S = 0.6
+DECEL_CURVE_CONFIRM_S = 0.3   # curve caps can flicker at entry and exit: confirm green briefly, as on C4
+
+
+def decel_badge_text(label: str, target_kph: float, is_metric: bool) -> str:
+  """The reason and the speed it slows to, e.g. "ROUTE 45" (mph when the car shows miles)."""
+  if not (math.isfinite(target_kph) and 0 < target_kph < 250):
+    return label
+  return f"{label} {int(round(target_kph if is_metric else target_kph * KM_TO_MILE))}"
+
+
+def decel_badge_color(phase: str, source: str, active_for: float) -> RGBA:
+  """active_for: seconds since this (source, phase) pair began."""
+  if phase == "complete" and source in ("route", "vturn") and active_for < DECEL_CURVE_CONFIRM_S:
+    phase = "decelerating"
+  if phase == "complete":
+    return DECEL_GREEN
+  if phase == "decelerating" and active_for % DECEL_BLINK_PERIOD_S < DECEL_BLINK_ORANGE_S:
+    return DECEL_ORANGE
+  return DECEL_WHITE
+
 
 def clamp(value: float, lo: float, hi: float) -> float:
   return lo if value < lo else hi if value > hi else value
