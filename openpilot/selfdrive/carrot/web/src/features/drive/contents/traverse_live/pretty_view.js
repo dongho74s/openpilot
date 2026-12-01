@@ -3,6 +3,7 @@
 // data; nothing is rendered there. Drawing follows cluster_layout2_draw.py; geometry and text live in pretty_model.js.
 import { LiveState, detections, laneTypes } from './state.js';
 import { LaneFilter } from './lanes.js';
+import { BSM_ADDR, BSM_BUS, BsmCars, sideLaneY, withHistory } from './bsm_cars.js';
 import { TraverseLiveLink } from './link.js';
 import * as M from './pretty_model.js';
 import { createMapFeed, createMusicFeed } from './pretty_feeds.js';
@@ -107,8 +108,10 @@ export function pickLead(st, t, memo = {}) {
   return null;
 }
 
-/** The smoother's input from the live state at time t (seconds): model lines, nearby cars and the lead, alert, route. */
-export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
+/** The smoother's input from the live state at time t (seconds): model lines, nearby cars and the lead, alert, route.
+ * bsmMemo ({cars: BsmCars, hist: Map}, optional): cars beside and behind us estimated from the blind spot message
+ * (bsm_cars.js, as in the 3D view), added to the cars and listed in input.bsmCars for their speed labels. */
+export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsmMemo = null) {
   const cs = st.cs, sd = st.sd, cc = st.cc, md = st.md;
   const live = t - st.rx.model < 1.5;
   const longActive = !!cc.lon || (!!cs.cen && !!sd.en);
@@ -158,6 +161,22 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
       input.cars.push({ key: o.key, forward: o.x, lateral: o.lateral, speed: oncoming ? -10 : Math.max(10, v), blindspot, kind,
         confirmed: o.src !== 'r' });
     });
+    if (bsmMemo) {
+      // only what this view draws can take the estimate over (the 3D view draws from 6 m behind, this one ahead)
+      const drawn = dets.filter((o) => o.x > 0 && o.x < 90 && Math.abs(o.lateral) < 9 && o.type !== 4);
+      const lines = md ? [0, 1, 2, 3].map((i) => ({ pts: modelLine(md.ll[i]).map(([f, l]) => [f, -l]), prob: md.lp[i] ?? 0 })) : [];
+      const est = bsmMemo.cars.update(t, st.frame(BSM_BUS, BSM_ADDR, t, 0.5), [sideLaneY(lines, 0), sideLaneY(lines, 1)],
+        withHistory(bsmMemo.hist, t, drawn));
+      input.bsmCars = [];
+      for (const g of est) {
+        if (g.alpha < 0.3) continue;   // fading: the smoother fades it out
+        input.bsmCars.push({ key: g.key, side: g.side, kph: g.kph, forward: g.x, lateral: -g.y });
+        if (g.x > -8) {
+          input.cars.push({ key: g.key, forward: g.x, lateral: -g.y, speed: Math.max(10, v + (g.kph ?? 0) / 3.6), blindspot: true,
+            kind: 'car' });
+        }
+      }
+    }
     if (lead) {
       const match = leadIndex >= 0 ? dets[leadIndex] : null;
       input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true,
@@ -413,6 +432,7 @@ export class PrettyRenderer {
     this.drawScene(view, pal);
     this.drawCars(view, pal);
     this.drawLeadLabel(view, pal);
+    this.drawBsmLabels(view, data, pal);
     if (L.kind !== 'wide') { this.drawDashboard(view, data, pal); return; }
     this.group(L.speed, () => this.drawSpeed(view, data, pal));
     this.group(L.card, () => this.drawCard(view, data, pal));
@@ -606,6 +626,33 @@ export class PrettyRenderer {
     }
     const u = this.layout.ui || 1;
     this.p.text(`${view.lead.forward.toFixed(1)} m`, x, top - 21 * u, 24 * u, pal.fg, 'semibold', 'center', 0, fade);
+  }
+
+  // How much faster a car beside / behind us goes (blind spot message): over it, or on its side at the road's near end
+  // while it is still behind the view.
+  drawBsmLabels(view, data, pal) {
+    const vp = this.layout.scene, u = this.layout.ui || 1, p = this.p;
+    for (const b of data.bsmCars || []) {
+      if (b.kph === null || b.kph === undefined) continue;
+      const car = view.cars.find((c) => c.key === b.key);
+      let x, y = Infinity, alpha = 1;
+      if (car && car.opacity > 0.3) {
+        const [cx, ground] = M.projectDepth(vp, car.lateral, car.depth);
+        x = cx; y = ground - M.carBox(vp, car.lateral, car.depth, car.kind).h - 22 * u; alpha = Math.max(0.6, M.sideFade(vp, cx)) * car.opacity;
+      }
+      if (!(y < vp.y + vp.h - 40 * u)) {   // the car (or its top) not in view yet
+        x = M.projectDepth(vp, b.lateral, M.sceneDepth(M.ROAD_NEAR_M))[0];
+        y = vp.y + vp.h - 34 * u; alpha = 1;
+      }
+      x = Math.min(vp.x + vp.w * 0.78, Math.max(vp.x + vp.w * 0.22, x));
+      if (!(alpha > 0)) continue;
+      const text = `${b.kph > 0 ? '+' : ''}${b.kph} km/h`;
+      const h = 34 * u, w = p.measure(text, 20 * u, 'semibold') + 24 * u;
+      this.ctx.globalAlpha = alpha;
+      p.pill(x - w / 2, y - h / 2, w, h, M.css(pal.bsm, 0.92));
+      p.text(text, x, y, 20 * u, [255, 255, 255, 1], 'semibold', 'center');
+      this.ctx.globalAlpha = 1;
+    }
   }
 
   // --- left: speed, limit, gears, set speed, acceleration (the HUD's left panel) ---
@@ -1446,6 +1493,7 @@ export function createPrettyView(options = {}) {
   const trip = new M.TripTracker(savedTrip && Date.now() - Number(savedTrip.savedAt) < TRIP_RESET_GAP_MS ? savedTrip.trip : null);
   let lastCarState = 0, lastTripSave = 0, startedAt = 0, everOpen = false;
   const leadMemo = {};
+  const bsmMemo = { cars: new BsmCars(), hist: new Map() };
 
   const link = new TraverseLiveLink({
     raw(svc, d, t) {
@@ -1512,7 +1560,7 @@ export function createPrettyView(options = {}) {
     st.advance(t);
     const c0 = performance.now();
     const types = laneTypes(st, t).map((x, i) => LF.stableType(i, x, t));
-    const input = prettyInput(st, t, types, Date.now(), leadMemo);
+    const input = prettyInput(st, t, types, Date.now(), leadMemo, bsmMemo);
     const sview = smoother.update(input, t);
     lastView = sview;
     const d3fc = st.frame(0, 0x3FC, t, 2.0), tripNow = trip.snapshot();
@@ -1528,6 +1576,7 @@ export function createPrettyView(options = {}) {
       music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
       vehicleCard: M.vehicleCardCells(carInfo, tripNow, vehicleSlots), fuelPct: carInfo?.fuel ?? null,
+      bsmCars: live ? input.bsmCars || [] : [],
     };
     const dark = isDark();
     view.classList.toggle('is-light', !dark);
