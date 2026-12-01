@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["2a39fa9b"],
+      "ko": "3D 화면·이쁘니 모드: 사각지대 경고(BSM)가 켜지면 그쪽 옆 차로의 차를 그립니다. 트래버스의 사각지대 신호에는 켜짐뿐 아니라 그 차가 우리보다 몇 km/h 빠른지가 들어 있어, 뒤에서 다가오는 차는 그 속도로 다가오고 차 위에 `+23 km/h`처럼 표시합니다(아직 화면 뒤에 있으면 그쪽 아래에). 우리가 추월한 차는 뒤로 처지고, 속도 없이 '옆에 있음'만 오면 내 차 옆에 그립니다. 거리는 신호에 없어 위치는 추정이라 3D 화면에서는 조금 투명하게 그립니다. 앞 카메라·레이더가 그 차를 잡으면 추정 차는 사라집니다. 나브디는 HUD 앱을 고쳐야 해서 이번에는 바뀌지 않았습니다.",
+      "en": "3D view and pretty mode: while the blind spot alert is on, a car is drawn in that neighbouring lane. The Traverse's blind spot message carries, besides on/off, how many km/h faster that car goes, so a car coming from behind moves up at that speed with `+23 km/h` over it (at the bottom on that side while it is still behind the view). A car we passed falls back, and a plain 'beside' with no speed is drawn next to us. The message has no distance, so the position is an estimate, drawn slightly see-through in the 3D view; once the front camera or radar has the car, the estimate goes. Navdy needs a HUD app change and is not part of this one."
+    },
+    {
       "commits": ["2fe9f564"],
       "ko": "당근웹 주행 평가: 큰 숫자를 옆의 커브·직선 막대와 같은 기준(조향한 시간 중 요구와 실제 횡가속 차이가 허용 범위 안이었던 시간 비율)으로 바꿨습니다. 예전 숫자는 직선이 많은 짧은 주행에서 아주 작은 흔들림까지 크게 쳐서 지나치게 낮게 나왔습니다(지난 주행 76.5 → 99.4).",
       "en": "Carrot web drive evaluation: the big number now uses the same measure as the curve and straight bars beside it (the share of steering time the actual lateral accel stayed within tolerance of the request). The old number counted tiny wobbles on straights heavily and read far too low on short, mostly straight drives (the last drive: 76.5 → 99.4)."
