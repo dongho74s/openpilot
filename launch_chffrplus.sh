@@ -685,6 +685,10 @@ function launch {
   FORCE_REBUILD=0
   # A reset before the Params build must still force the full build below.
   [ "$BUILD_STATE_RESET" = "1" ] && FORCE_REBUILD=1
+  # Accept the eGPU model chosen on the carrot web once per real boot, before delivery and modeld (carrot-wip does the
+  # same). A failure keeps the catalog default (N16) instead of stopping openpilot from starting.
+  flock /tmp/big_model_selection.lock python3 -m openpilot.common.big_model_catalog \
+    || echo "eGPU model selection could not be frozen for this boot; the catalog default is used"
   prepare_big_model_if_needed
   invalidate_modeld_build_if_needed
   invalidate_native_build_if_needed

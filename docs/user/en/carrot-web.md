@@ -274,6 +274,16 @@ The **Tools → Tuning from the last drive card** shows a steering-tuning sugges
 - **Not enough data:** under 3 minutes of steering, fewer than 3 curves steered without the driver, or only slow city streets (no steady steering to fit the car's response): no suggestion, with the reason shown. The simulation covers GM torque steering only; other cars get the match and the drive figures.
 - The simulation has no driver and no model reaction in the loop. A suggestion is "worth trying on the next drive"; a real drive confirms it.
 
+### Choosing the eGPU driving model
+
+**Tools → eGPU driving model** picks the model the eGPU runs: N16 Nav (default, uses navigation route inputs), Flip Flop, Light speed or Light speed 2.
+The choice applies from the next reboot. Reboot the comma while parked with ignition off and internet available; it downloads and verifies the model,
+then runs it on the eGPU without internet. Jetson (N16) is separate and not affected. Without a ready eGPU the internal model drives.
+
+- Hardware: AMD RX 9060 / 9060 XT (gfx1200), an ASM2464 USB bridge with tinygrad firmware (USB ID `ADD1:0001` or `3801:0001`), a 5 Gbps or faster link, separate 12 V GPU power, AGNOS 19.8-carrot-bt1.
+- Jetson and eGPU cannot share the USB port at the same time.
+- eGPU files of the retired MD v3 are removed while offroad (a running or selected model is never removed).
+
 ### Jetson connection, IP and temperature
 
 After Jetson integration, the **Tools → eGPU status card** in `carrot-wip` also
