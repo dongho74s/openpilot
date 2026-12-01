@@ -183,3 +183,11 @@ test("a torque limit flipped back within a second says it is unknown whether it 
   assert.match(note, /^A GM torque limit was changed and set back within a second/);
   assert.doesNotMatch(note, /kept at/);
 });
+
+test("the big number is the time within tolerance, the same measure as the curve and straight bars", async () => {
+  const { headlineMatch } = await import("../src/features/tools/tuning_advice.js");
+  // 12/1 0000028d: 3.4 minutes, 91 % straight; the magnitude-weighted average read 76.5 although 99.4 % of the time matched
+  assert.equal(headlineMatch({ match_pct: 76.5, match_all_pct: 99.4, match_curve_pct: 92.7, match_straight_pct: 99.6 }), 99.4);
+  assert.equal(headlineMatch({ match_pct: 80.0, match_all_pct: null }), null);
+  assert.equal(headlineMatch(null), null);
+});
