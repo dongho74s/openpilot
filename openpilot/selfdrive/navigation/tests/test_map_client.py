@@ -335,15 +335,20 @@ def test_native_receive_latency_is_included_in_freshness(setup, delay):
     assert result['navigation'].any()
 
 
-@pytest.mark.parametrize('kind', ['internal', 'cinque', 'egpu', 'inactive_n16', 'unknown_nav', 'modified_n16', 'wrong_shape', 'partial'])
+@pytest.mark.parametrize('kind', ['internal', 'cinque', 'egpu_no_nav', 'egpu_wrong_shape', 'inactive_n16', 'unknown_nav',
+                                  'modified_n16', 'wrong_shape', 'partial'])
 def test_every_non_n16_path_has_no_ipc_or_model_input_changes(setup, monkeypatch, kind):
   _, _, _, model, reader = setup
   if kind == 'internal':
     model.views = {}
   elif kind == 'cinque':
     model.spec = DEFAULT_SPEC
-  elif kind == 'egpu':
+  elif kind == 'egpu_no_nav':   # Flip Flop, Light speed, Light speed 2 on the eGPU take no navigation input
     model.usbgpu = True
+    model.views = {}
+  elif kind == 'egpu_wrong_shape':
+    model.usbgpu = True
+    model.views['navigation'].shape = (2, 47)
   elif kind == 'inactive_n16':
     model.active = False
   elif kind == 'unknown_nav':
@@ -433,3 +438,23 @@ def test_modeld_navigation_is_connected_and_preserves_fault_validity():
   for name in ('fill_model_msg', 'fill_pose_msg'):
     call = next(node for node in calls if ast.unparse(node.func) == name)
     assert ast.unparse(call.args[-1]) == 'model_output_valid'
+
+
+@pytest.mark.parametrize('navigation_shape', [(47,), (1, 47)])
+def test_egpu_n16_gets_the_same_map_and_navigation_as_the_jetson(setup, navigation_shape):
+  """N16 on the eGPU (PrecompiledModelState: usbgpu, never 'active', no Jetson spec) takes the same inputs as the
+  Jetson N16 in test_upstream_stream_context_timestamps_and_pixel_scale; the original export has 47 commands, the RL
+  one (1, 47)."""
+  _, context, client, _jetson, reader = setup
+  egpu = NS(usbgpu=True, views={'nav_map': NS(shape=MAP_SHAPE), 'navigation': NS(shape=navigation_shape)})
+  result = reader.update(egpu, 10.)
+  np.testing.assert_array_equal(result['nav_map'].ravel(), np.arange(65536, dtype=np.uint8))
+  assert result['navigation'][0, 15] == 1
+  assert result['navigation'][0, -1] == pytest.approx(1.17)
+  assert reader.status['nav_input_supported'] and reader.status['nav_map_available']
+  # what the eGPU runner does with them: copy into its own views (byte map, flat or batched commands)
+  views = {'nav_map': np.zeros(MAP_SHAPE, np.uint8), 'navigation': np.zeros(navigation_shape, np.float32)}
+  for name in ('nav_map', 'navigation'):
+    views[name][:] = result[name]
+  np.testing.assert_array_equal(views['nav_map'].ravel(), np.arange(65536, dtype=np.uint8))
+  assert views['navigation'].reshape(-1)[15] == 1

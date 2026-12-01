@@ -13,18 +13,29 @@
   Light speed·Light speed 2에서 고른다. MD v3는 원본처럼 은퇴(오프로드에서 eGPU 파일만 정리, 사용 중·선택 모델은 보호, 저장 폴더 밖 경로 거부).
 - 당근웹: 도구에 'eGPU 주행 모델' 고르기(`model_library.js`, 대화상자 안에 기존 eGPU 카드), 서버 `/api/egpu/model/library`,
   원본이 더한 eGPU 화면 번역 키 27개(USB 넘겨받기 사유 등).
+- eGPU 워커가 쓰는 `generic_model_runtime.py`·`local_gpu_warp.py`(내비 입력 규약, 런타임별 전송, 상태 복구)와 `common/runtime_diagnostics.py`(선택 인자만 추가).
+  처음 커밋에 빠져 워커가 import부터 실패했다(후속 커밋 `16b33dc3`).
 - 시작 스크립트: 부팅마다 한 번 고른 모델을 고정(`python3 -m openpilot.common.big_model_catalog`). 원본은 실패하면 오픈파일럿을 안 띄우지만,
-  여기서는 실패해도 기본값(N16)으로 계속 뜬다.
+  여기서는 실패해도 기본값(N16)으로 계속 뜬다. 당근웹 서버보다 먼저 한다: `big_model`은 기본 매니페스트를 import 때 읽어서, 웹이 먼저 뜨면
+  그 부팅 내내 고른 모델을 '컴파일 안 됨'으로 보여 줄 수 있었다(Codex 검토).
 
 ## 가져오지 않은 것과 이유
 
 - `modeld.py`: 원본 변경은 eGPU와 무관(경계 관찰, 테슬라 방향지시, 카메라 간격 기록 등). eGPU 연결부(`PrecompiledModelState`, `EgpuRecovery`)는
-  양쪽이 같다. 우리 `modeld`는 이미 eGPU 실행부에 지도·내비 입력을 넣는다(N16 내비 입력 동작).
+  양쪽이 같다. 지도·내비 입력은 `navigation/map_client.py`가 만드는데, 우리 판은 젯슨 N16 전용이라 eGPU를 막고 있었다(처음 커밋에서 eGPU N16이
+  0을 받음, Codex 검토로 확인). eGPU 분기를 따로 두어, 워커가 이미 받아들인 자기 입력(`nav_map` (1,1,256,256), `navigation` (47,) 또는 (1,47))이
+  있으면 젯슨과 같은 값을 넣는다. 젯슨 규칙은 그대로다.
 - 젯슨(`modeld/jetlink/`, `common/jetson_model.py`): 원본은 eGPU와 젯슨이 한 선택을 공유하지만, 우리 젯슨은 트래버스의 N16 전용 엄격 선택
   (`jetson_selection.py`)이라 그대로 둔다. 그래서 화면 문구를 "eGPU 전용, 젯슨은 별개로 N16"으로 고쳤다.
 - 내장 모델 변경(Cheddar, CD210 고정), 신호 비교 실험, SPAS, 내비 렌더러 등: eGPU와 무관하고 eGPU 없는 차의 주행이 바뀐다.
 - cluster_egpu의 AMD 펌웨어 고정(`egpu_firmware.py`): AGNOS 18.4 대비책이다. WIP-FR은 AGNOS 19.8-carrot-bt1을 요구하고, 19.8의
   `/lib/firmware/amdgpu`에는 런타임이 고정한 RX 9060 XT 펌웨어 8개가 해시까지 같다(cluster_egpu 문서). 트래버스(19.8)에도 같은 8개 파일이 있다.
+
+## Codex 교차검토 (2026-12-02, 세션 01a23253, 대상 406c7fdf)
+
+- P1 워커 의존성 누락: 확인됨 → `16b33dc3`에서 해결(재현 코드로 import·생성자·내비 메타데이터 통과 확인).
+- P1 eGPU N16 지도·내비 입력 0: 확인됨 → `map_client._supports` eGPU 분기.
+- P2 웹 서버가 선택 고정보다 먼저 import: 가능성 있음 → 고정을 웹 시작 앞으로.
 
 ## 검증
 

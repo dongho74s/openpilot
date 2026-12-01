@@ -670,6 +670,13 @@ function launch {
     show_startup_failure "Params registry build failed"
   fi
 
+  # Accept the eGPU model chosen on the carrot web once per real boot (carrot-wip does the same), before the web server
+  # and delivery/modeld import big_model: its default manifest is read at import, so a web server started first kept
+  # the catalog default for the whole boot and showed the chosen, installed model as not compiled (Codex review
+  # 2026-12-02). A failure keeps the default (N16) instead of stopping openpilot from starting.
+  flock /tmp/big_model_selection.lock python3 -m openpilot.common.big_model_catalog \
+    || echo "eGPU model selection could not be frozen for this boot; the catalog default is used"
+
   # Export in the parent so manager also knows the external watchdog owns the
   # web server. An export inside the subshell never reaches manager and causes
   # a second carrot_server to crash repeatedly on the occupied port 7000.
@@ -685,10 +692,6 @@ function launch {
   FORCE_REBUILD=0
   # A reset before the Params build must still force the full build below.
   [ "$BUILD_STATE_RESET" = "1" ] && FORCE_REBUILD=1
-  # Accept the eGPU model chosen on the carrot web once per real boot, before delivery and modeld (carrot-wip does the
-  # same). A failure keeps the catalog default (N16) instead of stopping openpilot from starting.
-  flock /tmp/big_model_selection.lock python3 -m openpilot.common.big_model_catalog \
-    || echo "eGPU model selection could not be frozen for this boot; the catalog default is used"
   prepare_big_model_if_needed
   invalidate_modeld_build_if_needed
   invalidate_native_build_if_needed
