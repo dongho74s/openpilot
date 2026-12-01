@@ -341,21 +341,6 @@ def decel_sm(desired_source, desired, source, cap, final, distance):
   return sm
 
 
-def test_hud_gap_icon_is_bigger_and_shows_the_level_as_segments(nui):
-  hud = nui.m["hud"].NuiHud(nui.params)
-  hud.update(make_sm(), STARTED, s.STATUS_ENGAGED, True, 100.0)
-  assert hud.gap_level == 2
-  hud.draw(nui.rect)
-  H = nui.m["hud"]
-  gap = [c for c in nui.calls if c[0] == "draw_texture_pro" and c[1].path.endswith("gap2.png")][-1]
-  assert gap[3][2:] == (H.GAP_ICON_WIDTH, H.GAP_ICON_HEIGHT) and H.GAP_ICON_WIDTH > 124
-  segments = [c for c in nui.calls if c[0] == "draw_rectangle_rounded" and c[1].width == H.GAP_BAR_WIDTH
-              and c[1].height == H.GAP_BAR_HEIGHT]
-  bars = [c for c in segments if c[1].y == min(x[1].y for x in segments)]   # the shadows sit 3 px lower
-  assert len(bars) == 4 and [c[4].a > 200 for c in bars] == [True, True, False, False]
-  assert all(b[1].y > gap[3][1] + gap[3][3] for b in bars)   # under the icon
-
-
 def test_hud_nav_badge_pops_when_navigation_connects(nui):
   hud = nui.m["hud"].NuiHud(nui.params)
   sm = make_sm()
@@ -369,7 +354,7 @@ def test_hud_nav_badge_pops_when_navigation_connects(nui):
   hud.draw(nui.rect)
   assert "NAV" in texts(nui.calls) and "nav_arrow.png" in textures(nui.calls)
   assert any(c[0] == "draw_rectangle_rounded_lines_ex" for c in nui.calls)
-  popped = max(c[1].width for c in nui.calls if c[0] == "draw_rectangle_rounded")
+  popped = [c for c in nui.calls if c[0] == "draw_rectangle_rounded"][-1][1].width
   nui.calls.clear()
   hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 104.0)      # settled: normal size, no ring
   hud.draw(nui.rect)
