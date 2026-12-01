@@ -107,6 +107,10 @@ def main():
         sm['carrotMan'].desiredSource = 'route'
         sm['carrotMan'].desiredSpeed = 180 if case == 'route-idle' else 60
         sm['longitudinalPlan'].cruiseTarget = 35 if case == 'route-idle' else 60
+      # The badge needs the published candidate since a7d35461 (cap now, target at the end of the slowdown)
+      cm = sm['carrotMan']
+      cm.decelerationCandidates = [NS(source=cm.desiredSource, speedKph=cm.desiredSpeed,
+                                      targetKph=45 if cm.desiredSource == 'route' else 50, distanceM=200)]
       frames = 1 if case == 'bsm-fade-in' else 41 if case in ('bsm-fade-out', 'bsm-stale') else 60 if case == 'bsm-cleared' else 40
       for frame in range(frames):
         if frame >= 40:
