@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["5a62b48c", "31124967"],
+      "ko": "당근웹 이쁘니 모드: 옆 차선 차가 비스듬히 끼어들거나 한쪽 바퀴가 들린 것처럼 보이던 것을 고쳐, 범퍼는 수평으로 차선을 따라 똑바로 서 있게 했습니다. 커브에서는 앞차가 길을 따라 돌아가 보입니다. 사각지대(BSM)에 차가 감지되면 3D 화면처럼 그쪽 옆 차선이 빨갛게 빛납니다. 내비가 알려 준 과속카메라(구간단속) 속도보다 빠르면 큰 속도 숫자가 빨간색이 됩니다.",
+      "en": "Carrot web pretty mode: cars in the next lanes no longer look like they are cutting in or lifted on one side; they sit straight along their lanes with the bumper level, and on a bend the car ahead turns with the road. When the blind spot monitor sees a car, that side's lane glows red as in the 3D view. The big speed turns red while above the camera (or section) speed the navigation reports."
+    },
+    {
       "commits": ["a6293243"],
       "ko": "C3·C3X 새 화면(NewUi 1): SET 속도 위에 지금 왜 감속하는지와 목표 속도가 뜹니다. ROUTE는 내비 경로 커브, VTURN은 비전 커브, CAM은 과속카메라이고 뒤의 숫자는 줄여 갈 속도입니다(예: ROUTE 45). 흰색은 앞에 있지만 아직 줄이기 전, 주황/흰색 깜빡임은 줄이는 중, 초록은 목표 속도 도달입니다. C4 화면의 감속 배지와 같은 판정입니다. 왼쪽 APN 글자는 NAV로 바뀌었습니다.",
       "en": "C3/C3X new screen (NewUi 1): above the set speed it now shows why openpilot is slowing and to what speed. ROUTE is a navigation route curve, VTURN a vision curve, CAM a speed camera, followed by the speed it slows to (e.g. ROUTE 45). White means ahead but not slowing yet, white/orange blinking means slowing, green means reached. Same verdict as the C4 badge. The APN badge on the left now reads NAV."
