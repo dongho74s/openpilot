@@ -19,6 +19,8 @@ GAP_ICON_HEIGHT = 84
 CARROT_BADGE_WIDTH = 112
 CARROT_BADGE_HEIGHT = 52
 CARROT_BADGE_GAP = 18
+NAV_BADGE_WIDTH = 150         # arrow icon + "NAV"
+NAV_ICON_SIZE = 30
 DECEL_BADGE_HEIGHT = 52       # same row and height as the NAV badge, centred over SET
 DECEL_BADGE_MIN_WIDTH = 112
 DECEL_BADGE_PAD = 24
@@ -61,6 +63,12 @@ def lfa_glow(glow: s.RGBA) -> tuple[int, int, float, tuple]:
   """(width, height, radius, stops) of the LFA glow (icon rect adjusted by -26, -22, 26, 24)."""
   w, h = LFA_ICON_SIZE + 52, LFA_ICON_SIZE + 46
   return w, h, w * 0.55, d.glow_stops(glow, 76, 34)
+
+
+def nav_glow(fill: s.RGBA) -> tuple[int, int, float, tuple]:
+  """(width, height, radius, stops) of the NAV badge halo, baked once per colour and faded through the tint."""
+  w, h = NAV_BADGE_WIDTH + 96, CARROT_BADGE_HEIGHT + 76
+  return w, h, w * 0.5, d.glow_stops(fill, 150, 64)
 
 
 def warning_glow() -> tuple[int, int, float, tuple]:
@@ -108,6 +116,8 @@ class NuiHud:
     self._v_ego_cluster_seen = False
     self._standstill.reset()
     self.deceleration: DecelerationPick | None = None
+    self._nav_since = -1e9
+    self._nav_level_prev = 0
     self._decel_key = None
     self._decel_since = 0.0
     self._now = 0.0
@@ -124,6 +134,8 @@ class NuiHud:
               lambda: d.texture("steeringwheel", 178, 178, keep_aspect=True), self._turn_left.get, self._turn_right.get,
               lambda: d.bake_radial_glow(*warning_glow())]
     steps += [lambda c=c: d.bake_radial_glow(*lfa_glow(c)) for c in (s.ENGAGED_GREEN, s.LATERAL_ONLY_MINT, s.OVERRIDE_BLUE)]
+    steps += [lambda c=c: d.bake_radial_glow(*nav_glow(c)) for c in (s.NAV_BLUE, s.NAV_GREEN)]
+    steps += [lambda: d.texture("nav_arrow", NAV_ICON_SIZE * 2, NAV_ICON_SIZE * 2)]
     return steps
 
   def _fallback_personality(self, now: float) -> int:
@@ -151,6 +163,9 @@ class NuiHud:
     personality = int(ss.personality.raw) if sm.recv_frame['selfdriveState'] > 0 else None
     self.gap_level = s.gap_level(personality, self._fallback_personality(now) if personality is None else 0)
     self.carrot_level = int(sm['carrotMan'].activeCarrot) if sm.recv_frame['carrotMan'] > 0 else 0
+    if self.carrot_level >= 1 and self._nav_level_prev < 1:
+      self._nav_since = now   # the navigation just connected: the NAV badge pops for two seconds
+    self._nav_level_prev = self.carrot_level
     self._update_deceleration(sm, started_frame, now)
     self.long_override = self.lat_override = self.lateral_only = False
     self.torque = 0.0
@@ -266,12 +281,28 @@ class NuiHud:
     if self.carrot_level < 1:
       return
     gx, gy, gw, _ = gap_rect(x0, y0, w, h)
-    bx = gx + (gw - CARROT_BADGE_WIDTH) // 2
-    by = gy - CARROT_BADGE_HEIGHT - CARROT_BADGE_GAP
-    badge = (0x2F, 0xC8, 0x67, 0xF2) if self.carrot_level >= 2 else (0x4F, 0x8D, 0xFF, 0xEC)
-    d.draw_rounded_rect(bx, by + 4, CARROT_BADGE_WIDTH, CARROT_BADGE_HEIGHT, 18, (0, 0, 0, 0x56))
-    d.draw_rounded_rect(bx, by, CARROT_BADGE_WIDTH, CARROT_BADGE_HEIGHT, 18, badge)
-    d.draw_text(self._font_bold, "NAV", 28, (bx, by, CARROT_BADGE_WIDTH, CARROT_BADGE_HEIGHT), WHITE, d.CENTER, d.CENTER)
+    fill = s.nav_badge_color(self.carrot_level)
+    scale, glow_alpha, ring = s.nav_connect_pulse(self._now - self._nav_since)
+    cx, cy = gx + gw / 2, gy - CARROT_BADGE_GAP - CARROT_BADGE_HEIGHT / 2
+    gw2, gh2, radius, stops = nav_glow(fill)
+    halo = d.bake_radial_glow(gw2, gh2, radius, stops)
+    if halo is not None:
+      d.draw_texture_rect(halo, cx - gw2 * scale / 2, cy - gh2 * scale / 2, gw2 * scale, gh2 * scale,
+                          d.color(WHITE, glow_alpha / 255))
+    if ring is not None:
+      rw, rh = NAV_BADGE_WIDTH * (1 + 0.5 * ring), CARROT_BADGE_HEIGHT * (1 + 1.1 * ring)
+      rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(cx - rw / 2, cy - rh / 2, rw, rh), 1.0, 16, 4,
+                                         d.color(fill, 1.0 - ring))
+    bw, bh = NAV_BADGE_WIDTH * scale, CARROT_BADGE_HEIGHT * scale
+    bx, by = cx - bw / 2, cy - bh / 2
+    d.draw_rounded_rect(bx, by + 4, bw, bh, 18 * scale, (0, 0, 0, 0x56))
+    d.draw_rounded_rect(bx, by, bw, bh, 18 * scale, fill)
+    icon = NAV_ICON_SIZE * scale
+    ix = bx + 18 * scale
+    d.draw_texture_rect(d.texture("nav_arrow", NAV_ICON_SIZE * 2, NAV_ICON_SIZE * 2), ix, cy - icon / 2, icon, icon,
+                        d.color(WHITE))
+    tx = ix + icon + 6 * scale
+    d.draw_text(self._font_bold, "NAV", 30 * scale, (tx, by, bx + bw - 14 * scale - tx, bh), WHITE, d.CENTER, d.CENTER)
 
   def _draw_deceleration_badge(self, x0, y0, w, h) -> None:
     pick = self.deceleration

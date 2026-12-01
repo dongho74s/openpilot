@@ -158,6 +158,16 @@ def test_blinks():
   assert s.blindspot_blink_visible(0) and not s.blindspot_blink_visible(120)
 
 
+def test_nav_badge_colour_and_connect_pulse():
+  assert s.nav_badge_color(1) == s.NAV_BLUE and s.nav_badge_color(3) == s.NAV_GREEN
+  scale, glow, ring = s.nav_connect_pulse(0.3)                 # mid-pop: bigger, brighter, ring spreading
+  assert scale == pytest.approx(1 + s.NAV_POP_SCALE) and glow > s.NAV_GLOW_ALPHA and ring == pytest.approx(0.25)
+  scale, glow, ring = s.nav_connect_pulse(1.5)                 # settling: normal size, halo fading back, ring gone
+  assert scale == 1.0 and s.NAV_GLOW_ALPHA < glow < 255 and ring is None
+  assert s.nav_connect_pulse(5.0) == (1.0, float(s.NAV_GLOW_ALPHA), None)
+  assert s.nav_connect_pulse(-1.0) == (1.0, float(s.NAV_GLOW_ALPHA), None)
+
+
 def test_deceleration_badge_text_and_colours():
   # the C4 label of the reason (ROUTE navigation route, VTURN vision curve, CAM speed camera) and its target speed
   assert s.decel_badge_text("ROUTE", 45.0, True) == "ROUTE 45"
@@ -329,6 +339,28 @@ def decel_sm(desired_source, desired, source, cap, final, distance):
   sm['longitudinalPlan'].cruiseTarget = desired
   sm.recv_time['carrotMan'] = time.monotonic()
   return sm
+
+
+def test_hud_nav_badge_pops_when_navigation_connects(nui):
+  hud = nui.m["hud"].NuiHud(nui.params)
+  sm = make_sm()
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.0)      # not connected: no NAV badge
+  hud.draw(nui.rect)
+  assert "NAV" not in texts(nui.calls)
+  sm['carrotMan'].activeCarrot = 1
+  nui.calls.clear()
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.3)      # connects here
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.6)      # 0.3 s later: arrow, halo, ring, bigger badge
+  hud.draw(nui.rect)
+  assert "NAV" in texts(nui.calls) and "nav_arrow.png" in textures(nui.calls)
+  assert any(c[0] == "draw_rectangle_rounded_lines_ex" for c in nui.calls)
+  popped = [c for c in nui.calls if c[0] == "draw_rectangle_rounded"][-1][1].width
+  nui.calls.clear()
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 104.0)      # settled: normal size, no ring
+  hud.draw(nui.rect)
+  rested = [c for c in nui.calls if c[0] == "draw_rectangle_rounded"]
+  assert not any(c[0] == "draw_rectangle_rounded_lines_ex" for c in nui.calls)
+  assert popped > nui.m["hud"].NAV_BADGE_WIDTH and any(c[1].width == nui.m["hud"].NAV_BADGE_WIDTH for c in rested)
 
 
 def test_hud_deceleration_badge_shows_reason_and_target(nui):

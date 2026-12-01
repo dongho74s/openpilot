@@ -36,6 +36,31 @@ LANE_CHANGE_MINT: RGBA = (0x53, 0xEE, 0xB6, 255)
 OVERRIDE_BLUE: RGBA = (0x4F, 0x8D, 0xFF, 255)
 ENGAGED_GREEN: RGBA = (0x49, 0xD2, 0x83, 255)
 
+# NAV badge (carrotMan.activeCarrot >= 1: a navigation app is connected; >= 2 a navigation speed event such as a
+# camera is active). Added 2026-12-01 so a connected navigation stands out: an arrow icon, a soft halo in the
+# badge colour, and a two-second pop (bigger badge, brighter halo, one expanding ring) when it connects.
+NAV_BLUE: RGBA = (0x4F, 0x8D, 0xFF, 0xEC)
+NAV_GREEN: RGBA = (0x2F, 0xC8, 0x67, 0xF2)
+NAV_GLOW_ALPHA = 200          # resting halo strength (0-255)
+NAV_PULSE_S = 2.0
+NAV_POP_S = 0.6
+NAV_POP_SCALE = 0.16
+NAV_RING_S = 1.2
+
+
+def nav_badge_color(level: int) -> RGBA:
+  return NAV_GREEN if level >= 2 else NAV_BLUE
+
+
+def nav_connect_pulse(age: float) -> tuple[float, float, float | None]:
+  """(badge scale, halo alpha 0-255, ring progress 0..1 or None) `age` seconds after the navigation connected."""
+  if not (0.0 <= age < NAV_PULSE_S):
+    return 1.0, float(NAV_GLOW_ALPHA), None
+  scale = 1.0 + NAV_POP_SCALE * math.sin(math.pi * age / NAV_POP_S) if age < NAV_POP_S else 1.0
+  glow = NAV_GLOW_ALPHA + (255 - NAV_GLOW_ALPHA) * (1.0 - age / NAV_PULSE_S)
+  return scale, glow, (age / NAV_RING_S if age < NAV_RING_S else None)
+
+
 # Deceleration reason badge (not in v10-nui; added 2026-12-01). The verdict and its English label are the C4
 # badge's (selfdrive/carrot/deceleration_display.py, display only: ROUTE = navigation route curve, VTURN = vision
 # curve, CAM = speed camera ...), followed by the speed the slowdown ends at. Colours and timing follow the C4

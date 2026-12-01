@@ -26,7 +26,8 @@ CASES = ('carrot-engaged', 'carrot-disengaged',
          'nui-engaged', 'nui-disengaged', 'nui-lateral-only', 'nui-override', 'nui-lane-change', 'nui-blindspot',
          'nui-steer-limit', 'nui-fcw', 'nui-ldw', 'nui-mid-alert', 'nui-small-alert', 'nui-autohold', 'nui-lead-departed',
          'nui-parked', 'nui-sidebar', 'nui-mph', 'nui-experimental', 'nui-lane-mode', 'nui-newui2',
-         'nui-decel-route', 'nui-decel-vturn', 'nui-decel-cam', 'nui-decel-cam-waiting', 'nui-decel-done')
+         'nui-decel-route', 'nui-decel-vturn', 'nui-decel-cam', 'nui-decel-cam-waiting', 'nui-decel-done',
+         'nui-nav', 'nui-nav-event', 'nui-nav-connect')
 
 # (desiredSource, desiredSpeed, candidate source, cap, final target, distance m) for the deceleration badge cases
 DECEL_CASES = {
@@ -255,6 +256,8 @@ def apply_case(case: str, sm, ui, log, car):
     ss.experimentalMode = True
   elif case == 'nui-lane-mode':
     sm['controlsState'].activeLaneLine = True
+  elif case in ('nui-nav', 'nui-nav-event', 'nui-nav-connect'):
+    sm['carrotMan'].activeCarrot = 3 if case == 'nui-nav-event' else 1   # connected; 3 = a navigation speed event
   elif case in DECEL_CASES:
     selected, desired, source, cap, final, distance = DECEL_CASES[case]
     ss.enabled = True
@@ -350,6 +353,8 @@ def main():
       if frame == 1 and getattr(view, "_nui", None) is not None:
         # Long stops and auto-hold timers start in the past so the preview shows them running.
         view._nui.hud._standstill._since = clock.monotonic() - 75
+        if case != 'nui-nav-connect':   # the NAV pop belongs to the moment of connecting; elsewhere show it at rest
+          view._nui.hud._nav_since = -1e9
         view._nui.alerts._resume_timer._since = clock.monotonic() - 42
       rl.begin_drawing()
       rl.clear_background(rl.Color(0, 0, 0, 255))
