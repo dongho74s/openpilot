@@ -415,3 +415,58 @@ test("cells the driver picks are drawn as picked, this drive's records included"
   assert.deepEqual(draw([10, 1, 1, 1]), ["최고 속도"], "only the top speed the driver picked");
   assert.deepEqual(draw([0, 0, 0, 0]), ["최고 속도", "급가속", "급제동"], "all Auto and nothing reported: this drive's extremes");
 });
+
+test("cars turn with the road on a bend, and beside us their long edge follows the lane lines", () => {
+  const vp = M.sceneViewport(0, 0, 1000, 600, 0);
+  // a road bending right: lane lines whose lateral grows with forward
+  const bend = (off) => M.LINE_GRID_M.map((x) => [x, off + 0.004 * x * x]);
+  const slope = M.roadSlopeAt([bend(-1.8), bend(1.8)], 30);
+  assert.ok(near(slope, 0.24, 0.01), String(slope));
+  const h = M.sceneHeading(slope);
+  assert.ok(h > 0.6, String(h));                       // the scene compresses depth, so the bend reads bigger
+  // a car ahead on that bend is seen less from its left side than a car straight ahead at the same place
+  const depth = M.sceneDepth(30), lat = 1.8 + 0.004 * 900;
+  assert.ok(M.spriteAngles(vp, lat, depth, h)[1] < M.spriteAngles(vp, lat, depth, 0)[1]);
+  assert.equal(M.roadSlopeAt([], 10), 0);
+  // straight ahead: nothing to lay along; beside us: sheared so the sprite's long axis runs along the road
+  assert.equal(M.spriteShear(vp, 0, M.sceneDepth(10), 0), 0);
+  for (const [l, f] of [[3.5, 4], [-3.5, 4], [3.5, 15]]) {
+    const d = M.sceneDepth(f), k = M.spriteShear(vp, l, d, 0);
+    const [e, y] = M.spriteAngles(vp, l, d, 0).map((v) => v * Math.PI / 180);
+    const sdx = -Math.sin(y), sdy = -Math.cos(y) * Math.sin(e);
+    const [x0, y0] = M.projectDepth(vp, l, d), [x1, y1] = M.projectDepth(vp, l, d + 0.5);
+    assert.ok(Math.abs(k) > 0.01 && near((sdy + k * sdx) / sdx, (y1 - y0) / (x1 - x0), 1e-6), `${l} ${f} ${k}`);
+  }
+});
+
+test("blind spot: the neighbouring lane glows on that side, fading in and out", () => {
+  const vp = M.sceneViewport(0, 0, 1000, 600, 0);
+  const lanes = [{ points: M.LINE_GRID_M.map((x) => [x, -1.7]) }, { points: M.LINE_GRID_M.map((x) => [x, 1.9]) },
+    { points: M.LINE_GRID_M.map((x) => [x, 5.3]) }];
+  const right = M.bsmZone(vp, lanes, 1), left = M.bsmZone(vp, lanes, -1);
+  const at = (zone, f) => zone.reduce((a, b) => (Math.abs(b.f - f) < Math.abs(a.f - f) ? b : a));
+  const r5 = at(right, 5), d5 = M.sceneDepth(r5.f);
+  assert.ok(near(r5.l[0], M.projectDepth(vp, 1.9, d5)[0]) && near(r5.r[0], M.projectDepth(vp, 1.9 + M.BSM_LANE_WIDTH_M, d5)[0]));
+  const l5 = at(left, 5);
+  assert.ok(near(l5.r[0], M.projectDepth(vp, -1.7, d5)[0]) && l5.l[0] < l5.r[0]);
+  assert.ok(near(at(M.bsmZone(vp, [], 1), 5).l[0], M.projectDepth(vp, M.BSM_DEFAULT_LINE_M, d5)[0]));   // no lines
+  const s = new M.PrettySmoother();
+  s.update({ speedKph: 50, bsm: [false, false] }, 0);
+  assert.deepEqual(s.update({ speedKph: 50, bsm: [false, true] }, 0.1).bsm.map((v) => v > 0 && v < 1), [false, true]);
+  assert.equal(s.update({ speedKph: 50, bsm: [false, true] }, 1.0).bsm[1], 1);
+  assert.equal(s.update({ speedKph: 50, bsm: [false, false] }, 2.0).bsm[1], 0);
+});
+
+test("the speed turns red above the camera speed the navigation reports", () => {
+  const pal = M.palette(true);
+  const cn = { connected: true, speed: { sdiPresent: true, sdiDistanceM: 300, sdiSpeedLimitKph: 60 } };
+  assert.equal(M.cameraLimitFromCarrotNavi(cn), 60);
+  assert.equal(M.cameraLimitFromCarrotNavi({ ...cn, connected: false }), null);
+  assert.equal(M.cameraLimitFromCarrotNavi({ connected: true, speed: { sdiPresent: true, sdiDistanceM: 0, sdiSpeedLimitKph: 60 } }), null);
+  assert.equal(M.cameraLimitFromCarrotNavi({ connected: true, speed: { sectionActive: true, sectionSpeedLimitKph: 80 } }), 80);
+  assert.equal(M.cameraLimitFromCarrotMan({ xSpdLimit: 50, xSpdDist: 120 }), 50);
+  assert.equal(M.cameraLimitFromCarrotMan({ xSpdLimit: 50, xSpdDist: 0 }), null);
+  assert.equal(M.speedColor({ speedKph: 64.6, camLimitKph: 60 }, pal), pal.red);
+  assert.equal(M.speedColor({ speedKph: 60.2, camLimitKph: 60 }, pal), pal.fg);     // shown 60: not above
+  assert.equal(M.speedColor({ speedKph: 90, camLimitKph: null }, pal), pal.fg);
+});

@@ -116,7 +116,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
   const input = {
     speedKph: ((cs.vc ?? cs.v) || 0) * 3.6, engaged: live && (longActive || latActive), longActive, latActive,
     lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: !!st.rs.radar, accel: cs.a || 0,
-    alert: null, guidance: null,
+    alert: null, guidance: null, bsm: live ? [!!cs.lbs, !!cs.rbs] : [false, false], camLimitKph: null,
   };
   if (live && md) {
     const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
@@ -171,6 +171,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
     input.limitKph = limit > 0 && limit < 200 ? Math.round(limit) : null;
   }
   if (naviLimit !== null) input.limitKph = naviLimit;
+  input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? (cm && t - st.rx.carrotMan < NAVI_FRESH_S ? M.cameraLimitFromCarrotMan(cm) : null);
   input.nowMs = nowMs;
   return input;
 }
@@ -438,6 +439,16 @@ export class PrettyRenderer {
         p.ribbonPath(seg.samples); ctx.fill();
       }
     };
+    // blind spot: the neighbouring lane glows red beside us, as in the 3D view
+    (view.bsm || []).forEach((a, i) => {
+      if (!(a > 0.01)) return;
+      const zone = M.bsmZone(vp, view.lanes, i === 0 ? -1 : 1);
+      const y0 = zone[0].l[1], y1 = zone[zone.length - 1].l[1];
+      const g = ctx.createLinearGradient(0, y0, 0, Math.min(y0 - 1, y1));
+      g.addColorStop(0, M.css(pal.red, 0.5 * a)); g.addColorStop(0.55, M.css(pal.red, 0.3 * a)); g.addColorStop(1, M.css(pal.red, 0));
+      ctx.globalAlpha = 1; p.ribbonPath(zone); ctx.fillStyle = g; ctx.fill();
+      ctx.fillStyle = lane;
+    });
     for (const l of view.lanes) fill(M.laneSegments(vp, l.points, l.style, view.travel), l.opacity);
     for (const e of view.edges) fill(M.roadEdgeSegments(vp, e.points), e.opacity);
     ctx.globalAlpha = 1;
@@ -482,7 +493,7 @@ export class PrettyRenderer {
       const opacity = (car.oncoming ? 0.55 : 1) * fade;
       this.decals(box, pal, ring, car.lead ? 1 : car.glow, car.glow, opacity);
       const paint = car.lead ? pal.lead : M.bodyTone(car.key, pal.dark);
-      this.sprite(car.lateral, car.depth, paint, opacity, !car.oncoming, box);
+      this.sprite(car.lateral, car.depth, paint, opacity, !car.oncoming, box, car.heading || 0);
     }
     const ego = M.carBox(vp, 0, M.EGO_DEPTH);
     this.decals(ego, pal, null, 1, 0, 1);
@@ -499,7 +510,7 @@ export class PrettyRenderer {
     }
   }
 
-  sprite(lateral, depth, paint, opacity, lamps, box) {
+  sprite(lateral, depth, paint, opacity, lamps, box, heading = 0) {
     const ctx = this.ctx, vp = this.layout.scene;
     if (opacity <= 0) return;
     if (!this.sprites) {
@@ -509,7 +520,14 @@ export class PrettyRenderer {
     }
     // cross-fade the frames around the viewing angle: frame k over the ones before it with alpha w_k / (w_1 + .. + w_k)
     let cumulative = 0;
-    const layers = M.spriteBlend(this.sprites.index, vp, lateral, depth).map(([frame, w]) => { cumulative += w; return [frame, w / cumulative]; });
+    const layers = M.spriteBlend(this.sprites.index, vp, lateral, depth, heading)
+      .map(([frame, w]) => { cumulative += w; return [frame, w / cumulative]; });
+    // lay the car's long edge along its lane on screen (the frames have no perspective of their own)
+    const shear = M.spriteShear(vp, lateral, depth, heading);
+    if (shear) {
+      const [gx, gy] = M.projectDepth(vp, lateral, depth);
+      ctx.save(); ctx.translate(gx, gy); ctx.transform(1, shear, 0, 1, 0, 0); ctx.translate(-gx, -gy);
+    }
     for (const lamp of [false, true]) {
       if (lamp && !lamps) break;
       for (const [frame, mix] of layers) {
@@ -518,6 +536,7 @@ export class PrettyRenderer {
         ctx.drawImage(this.sprites.painted(frame, lamp ? TAIL_LIGHT : paint, lamp), x, y, w, h);
       }
     }
+    if (shear) ctx.restore();
     ctx.globalAlpha = 1;
   }
 
@@ -530,7 +549,7 @@ export class PrettyRenderer {
     if (fade <= 0) return;
     let top = ground - M.CAR_HEIGHT_M * vp.focal / car.depth;
     if (this.sprites) {
-      const [frame] = M.spriteBlend(this.sprites.index, vp, car.lateral, car.depth)[0];
+      const [frame] = M.spriteBlend(this.sprites.index, vp, car.lateral, car.depth, car.heading || 0)[0];
       top = M.spriteRect(vp, frame, car.lateral, car.depth)[1] + 4;
     }
     const u = this.layout.ui || 1;
@@ -540,7 +559,7 @@ export class PrettyRenderer {
   // --- left: speed, limit, gears, set speed, acceleration (the HUD's left panel) ---
   drawSpeed(view, data, pal) {
     const p = this.p;
-    p.text(String(M.displaySpeed(data.speedKph)), 395, 194, 196, pal.fg, 'extralight', 'right', -5);
+    p.text(String(M.displaySpeed(data.speedKph)), 395, 194, 196, M.speedColor(data, pal), 'extralight', 'right', -5);
     p.text('km/h', 384, 317, 22, pal.fg2, 'medium', 'right', 1);
     if (data.limitKph) this.limitSign(458, 162, 40, 9, String(data.limitKph), 31, pal.red);
     const gear = M.gearLetter(data.gear);
@@ -967,7 +986,7 @@ export class PrettyRenderer {
     this.stateLine(data, pal, x, a.y + 38 * t, t);
     const size = Math.max(48 * t, Math.min(124 * t, a.h - 100 * t, a.w * 0.34));
     const top = a.y + 62 * t, ny = top + size * 0.5, speed = String(M.displaySpeed(data.speedKph));
-    p.text(speed, x - size * 0.05, ny, size, pal.fg, 'extralight', 'left', -size * 0.03);
+    p.text(speed, x - size * 0.05, ny, size, M.speedColor(data, pal), 'extralight', 'left', -size * 0.03);
     const uy = top + size + 14 * t;
     p.text('km/h', x, uy, 16 * t, pal.fg2, 'medium');
     // the column beside the number
@@ -1161,7 +1180,7 @@ export class PrettyRenderer {
     // the rest of the zone needs about 185 t below the state line: unit, set speed, gears, acceleration
     const size = Math.max(48 * t, Math.min(132 * t, a.w / 1.75, a.h - 185 * t));
     const ny = sy + 20 * t + size * 0.52;
-    p.text(speed, x - size * 0.05, ny, size, pal.fg, 'extralight', 'left', -size * 0.03);
+    p.text(speed, x - size * 0.05, ny, size, M.speedColor(data, pal), 'extralight', 'left', -size * 0.03);
     const uy = ny + size * 0.5 + 12 * t;
     const unitW = p.text('km/h', x, uy, 16 * t, pal.fg2, 'medium');
     if (data.limitKph) {
@@ -1449,6 +1468,7 @@ export function createPrettyView(options = {}) {
     const live = t - st.rx.model < 1.5;
     const data = {
       speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', limitKph: input.limitKph ?? null,
+      camLimitKph: input.camLimitKph ?? null,
       cruiseOn: live && (!!st.cs.cen || !!st.sd.en), cruiseKph: live && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
       gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
       longActive: live && input.longActive, latActive: live && input.latActive,
