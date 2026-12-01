@@ -522,21 +522,19 @@ export class PrettyRenderer {
     let cumulative = 0;
     const layers = M.spriteBlend(this.sprites.index, vp, lateral, depth, heading)
       .map(([frame, w]) => { cumulative += w; return [frame, w / cumulative]; });
-    // lay the car's long edge along its lane on screen (the frames have no perspective of their own)
-    const shear = M.spriteShear(vp, lateral, depth, heading);
-    if (shear) {
-      const [gx, gy] = M.projectDepth(vp, lateral, depth);
-      ctx.save(); ctx.translate(gx, gy); ctx.transform(1, shear, 0, 1, 0, 0); ctx.translate(-gx, -gy);
-    }
+    const [gx, gy] = M.projectDepth(vp, lateral, depth);
     for (const lamp of [false, true]) {
       if (lamp && !lamps) break;
       for (const [frame, mix] of layers) {
         const [x, y, w, h] = M.spriteRect(vp, frame, lateral, depth);
+        // the frame has no perspective: level its bumper and keep it upright, as the scene would draw the car
+        const [a, b] = M.spriteAffine(frame.yaw, frame.elev);
+        ctx.save(); ctx.translate(gx, gy); ctx.transform(a, b, 0, 1, 0, 0); ctx.translate(-gx, -gy);
         ctx.globalAlpha = Math.max(0, Math.min(1, opacity * mix * (lamp ? 0.85 : 1)));
         ctx.drawImage(this.sprites.painted(frame, lamp ? TAIL_LIGHT : paint, lamp), x, y, w, h);
+        ctx.restore();
       }
     }
-    if (shear) ctx.restore();
     ctx.globalAlpha = 1;
   }
 

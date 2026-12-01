@@ -416,27 +416,32 @@ test("cells the driver picks are drawn as picked, this drive's records included"
   assert.deepEqual(draw([0, 0, 0, 0]), ["최고 속도", "급가속", "급제동"], "all Auto and nothing reported: this drive's extremes");
 });
 
-test("cars turn with the road on a bend, and beside us their long edge follows the lane lines", () => {
+test("cars are drawn bumper level and upright, their long axis along their lane, turned on a bend", () => {
   const vp = M.sceneViewport(0, 0, 1000, 600, 0);
-  // a road bending right: lane lines whose lateral grows with forward
   const bend = (off) => M.LINE_GRID_M.map((x) => [x, off + 0.004 * x * x]);
   const slope = M.roadSlopeAt([bend(-1.8), bend(1.8)], 30);
   assert.ok(near(slope, 0.24, 0.01), String(slope));
-  const h = M.sceneHeading(slope);
-  assert.ok(h > 0.6, String(h));                       // the scene compresses depth, so the bend reads bigger
-  // a car ahead on that bend is seen less from its left side than a car straight ahead at the same place
-  const depth = M.sceneDepth(30), lat = 1.8 + 0.004 * 900;
-  assert.ok(M.spriteAngles(vp, lat, depth, h)[1] < M.spriteAngles(vp, lat, depth, 0)[1]);
   assert.equal(M.roadSlopeAt([], 10), 0);
-  // straight ahead: nothing to lay along; beside us: sheared so the sprite's long axis runs along the road
-  assert.equal(M.spriteShear(vp, 0, M.sceneDepth(10), 0), 0);
-  for (const [l, f] of [[3.5, 4], [-3.5, 4], [3.5, 15]]) {
-    const d = M.sceneDepth(f), k = M.spriteShear(vp, l, d, 0);
-    const [e, y] = M.spriteAngles(vp, l, d, 0).map((v) => v * Math.PI / 180);
-    const sdx = -Math.sin(y), sdy = -Math.cos(y) * Math.sin(e);
-    const [x0, y0] = M.projectDepth(vp, l, d), [x1, y1] = M.projectDepth(vp, l, d + 0.5);
-    assert.ok(Math.abs(k) > 0.01 && near((sdy + k * sdx) / sdx, (y1 - y0) / (x1 - x0), 1e-6), `${l} ${f} ${k}`);
-  }
+  // straight ahead on a straight road: seen square from behind, nothing transformed
+  assert.ok(near(M.spriteAngles(vp, 0, M.sceneDepth(20), 0)[1], 0));
+  assert.deepEqual(M.spriteAffine(0, 18), [1, 0]);
+  const check = (lateral, forward, heading) => {
+    const depth = M.sceneDepth(forward), [elevDeg, yawDeg] = M.spriteAngles(vp, lateral, depth, heading);
+    const [a, b] = M.spriteAffine(yawDeg, elevDeg), y = yawDeg * Math.PI / 180, e = elevDeg * Math.PI / 180;
+    const t = ([x, v]) => [a * x, b * x + v];                       // the canvas transform on a sprite direction
+    const lat = t([Math.cos(y), -Math.sin(y) * Math.sin(e)]), fwd = t([-Math.sin(y), -Math.cos(y) * Math.sin(e)]);
+    const [x0, y0] = M.projectDepth(vp, lateral, depth);
+    const [x1, y1] = M.projectDepth(vp, lateral + Math.sin(heading) * 0.5, depth + Math.cos(heading) * 0.5);
+    assert.ok(near(lat[1], 0, 1e-9), `bumper level ${lat}`);
+    assert.ok(near(fwd[1] / fwd[0], (y1 - y0) / (x1 - x0), 1e-6) || Math.abs(x1 - x0) < 1e-9, `along the lane ${fwd}`);
+    return yawDeg;
+  };
+  // beside us: turned less than the angle we see the car from (which looked lifted / cutting in), the right way
+  const right = check(3.6, 2, 0), left = check(-3.6, 2, 0);
+  assert.ok(right > 0 && left < 0 && right < Math.atan2(3.6, M.sceneDepth(2)) * 180 / Math.PI, `${right} ${left}`);
+  // a car ahead on a right bend faces along it: we see its right side
+  const h = M.sceneHeading(slope);
+  assert.ok(check(0.004 * 900, 30, h) < 0);
 });
 
 test("blind spot: the neighbouring lane glows on that side, fading in and out", () => {

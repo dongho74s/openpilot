@@ -210,12 +210,30 @@ export function carBox(vp, lateral, depth) {
 
 // ---------- vehicle sprites (the Navdy HUD's car, assets/pretty/sprites.json) ----------
 const SPRITE_EYE_DROP_M = 0.7;   // the car's mid-height below the camera: eye drop = camera height - 0.7 m
-const SPRITE_SHEAR_MAX = 0.35;   // beyond this a very near car leans more than it reads as following its lane
-/** [elevation, yaw] in degrees of the camera as the car sees it. `heading` (scene radians, + to the right) is the
- * road's direction at the car: on a bend the car is turned with the road, not with us (2026-12-01). */
+const SPRITE_MAX_YAW = 70 * Math.PI / 180;
+/** [elevation, yaw] in degrees of the sprite to draw for a car at (lateral, depth) on a road heading `heading`
+ * (scene radians, + to the right).
+ * The sprites are flat (no perspective). In the scene's perspective a car keeps its rear bumper level and its body
+ * upright, and only its long axis runs off toward the vanishing point (along the bend on a curve). spriteAffine
+ * levels the bumper and keeps the body upright; with that, the long axis lands on the lane's screen direction only
+ * for one yaw, which is this one. The old choice, the angle we see the car from, turned cars beside us so far they
+ * looked lifted or cutting in, and ignored bends (2026-12-01). */
 export function spriteAngles(vp, lateral, depth, heading = 0) {
   const drop = Math.max(0.5, vp.camH - SPRITE_EYE_DROP_M);
-  return [Math.atan2(drop, depth) * 180 / Math.PI, (Math.atan2(lateral, depth) - heading) * 180 / Math.PI];
+  const elev = Math.atan2(drop, depth);
+  const [x0, y0] = projectDepth(vp, lateral, depth);
+  const [x1, y1] = projectDepth(vp, lateral + Math.sin(heading) * 0.5, depth + Math.cos(heading) * 0.5);
+  const rdx = x1 - x0, rdy = y1 - y0, lim = Math.sin(SPRITE_MAX_YAW);
+  // after spriteAffine the long axis is (-tan yaw, -sin elev / cos yaw): parallel to (rdx, rdy) when
+  // sin yaw = sin elev * rdx / rdy
+  const s = rdy < -1e-9 ? Math.sin(elev) * rdx / rdy : Math.sign(rdx || lateral) * lim;
+  return [elev * 180 / Math.PI, Math.asin(Math.max(-lim, Math.min(lim, s))) * 180 / Math.PI];
+}
+/** [a, b] of the canvas transform (x' = a x, y' = b x + y about the car's ground point) that draws a sprite frame
+ * taken at (yaw, elevation) degrees with its rear bumper level and its body upright. */
+export function spriteAffine(yawDeg, elevDeg) {
+  const yaw = yawDeg * Math.PI / 180, elev = elevDeg * Math.PI / 180;
+  return [1 / Math.cos(yaw), Math.tan(yaw) * Math.sin(elev)];
 }
 
 /** The road's slope (d lateral / d forward) around `forward`, from lines that run along it (lane lines; the path
@@ -234,18 +252,6 @@ export function roadSlopeAt(lines, forward) {
  * screen than on the road, and a car on it is drawn turned as much as its lane lines. */
 export const sceneHeading = (slope) => Math.atan2(slope, Z_SCALE);
 
-/** Vertical shear (canvas `b`) about the car's ground point that lays the sprite's long edge along the road on
- * screen. The sprites are drawn without perspective, so beside us their bottom edge would cross the converging
- * lane lines and the car looks lifted on one side (2026-12-01). */
-export function spriteShear(vp, lateral, depth, heading = 0) {
-  const [elev, yaw] = spriteAngles(vp, lateral, depth, heading).map((deg) => deg * Math.PI / 180);
-  const sdx = -Math.sin(yaw), sdy = -Math.cos(yaw) * Math.sin(elev);   // the car's long axis in the sprite (y down)
-  if (Math.abs(sdx) < 0.08) return 0;                                  // seen from behind: nothing to lay along
-  const [x0, y0] = projectDepth(vp, lateral, depth);
-  const [x1, y1] = projectDepth(vp, lateral + Math.sin(heading) * 0.5, depth + Math.cos(heading) * 0.5);
-  if (Math.abs(x1 - x0) < 1e-6) return 0;
-  return Math.max(-SPRITE_SHEAR_MAX, Math.min(SPRITE_SHEAR_MAX, (y1 - y0) / (x1 - x0) - sdy / sdx));
-}
 
 export function indexSprites(meta) {
   const elevs = [...new Set(meta.frames.map((f) => f.elev))].sort((a, b) => a - b);
