@@ -158,44 +158,40 @@ def test_blinks():
   assert s.blindspot_blink_visible(0) and not s.blindspot_blink_visible(120)
 
 
-def test_gap_change_pulse_rises_holds_and_settles():
-  assert s.gap_change_pulse(-0.1) == 0.0 and s.gap_change_pulse(10.0) == 0.0
-  assert 0.5 < s.gap_change_pulse(0.06) < 1.0 and s.gap_change_pulse(0.5) == 1.0
-  assert 0.0 < s.gap_change_pulse(s.GAP_POP_IN_S + s.GAP_POP_HOLD_S + 0.25) < 1.0
-  assert s.gap_glow_color(s.STATUS_ENGAGED) == s.ENGAGED_GREEN and s.gap_glow_color(s.STATUS_OVERRIDE) == s.OVERRIDE_BLUE
+def test_gap_change_highlight_is_on_or_off():
+  assert not s.gap_change_active(-0.1) and s.gap_change_active(0.0) and s.gap_change_active(1.9)
+  assert not s.gap_change_active(s.GAP_HIGHLIGHT_S)
 
 
-def test_hud_gap_icon_pops_only_when_the_distance_changes(nui):
+def test_hud_gap_icon_grows_on_a_change_without_covering_nav(nui):
   H = nui.m["hud"]
   hud = H.NuiHud(nui.params)
   sm = make_sm()
-  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.0)      # first value: no pop
+  sm['carrotMan'].activeCarrot = 1
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.0)      # first value: normal size
   hud.draw(nui.rect)
   gap = [c for c in nui.calls if c[0] == "draw_texture_pro" and c[1].path.endswith("gap2.png")][-1]
-  assert gap[3][2:] == (H.GAP_ICON_WIDTH, H.GAP_ICON_HEIGHT)
+  gx, gy, gw, gh = gap[3]
+  assert (gw, gh) == (H.GAP_ICON_WIDTH, H.GAP_ICON_HEIGHT)
   sm['selfdriveState'].personality = "relaxed"                 # the driver changes the distance
   hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 101.0)
-  nui.calls.clear()
-  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 101.5)
-  hud.draw(nui.rect)
-  gap = [c for c in nui.calls if c[0] == "draw_texture_pro" and c[1].path.endswith("gap3.png")][-1]
-  assert gap[3][2] == pytest.approx(H.GAP_ICON_WIDTH * s.GAP_POP_SCALE) and "baked:glow" in textures(nui.calls)
-  nui.calls.clear()
-  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 104.0)      # settled back
-  hud.draw(nui.rect)
-  gap = [c for c in nui.calls if c[0] == "draw_texture_pro" and c[1].path.endswith("gap3.png")][-1]
-  assert gap[3][2:] == (H.GAP_ICON_WIDTH, H.GAP_ICON_HEIGHT)
+  for now, big in ((101.0, True), (102.9, True), (103.1, False)):   # big at once, back at once after 2 s
+    nui.calls.clear()
+    hud.update(sm, STARTED, s.STATUS_ENGAGED, True, now)
+    hud.draw(nui.rect)
+    icons = [i for i, c in enumerate(nui.calls) if c[0] == "draw_texture_pro" and c[1].path.endswith("gap3.png")]
+    icon = nui.calls[icons[-1]][3]
+    assert (icon[2], icon[3]) == (H.GAP_POP_TEXTURE if big else (H.GAP_ICON_WIDTH, H.GAP_ICON_HEIGHT))
+    if big:
+      assert icon[1] == gy and icon[0] + icon[2] == gx + gw            # top and right edges stay put
+      nav = [c for c in nui.calls if c[0] == "draw_rectangle_rounded" and c[1].width == H.NAV_BADGE_WIDTH][-1][1]
+      assert nav.y + nav.height <= icon[1]                             # NAV stays clear above it
+      nav_text = [i for i, c in enumerate(nui.calls) if c[0] == "draw_text_ex" and c[2] == "NAV"][-1]
+      assert nav_text > icons[-1]                                      # NAV drawn on top of the halo
 
 
-def test_nav_badge_colour_and_connect_pulse():
+def test_nav_badge_colour():
   assert s.nav_badge_color(1) == s.NAV_BLUE and s.nav_badge_color(3) == s.NAV_GREEN
-  scale, glow, ring = s.nav_connect_pulse(0.3)                 # mid-pop: bigger, brighter, ring spreading
-  assert scale == pytest.approx(1 + s.NAV_POP_SCALE) and glow > s.NAV_GLOW_ALPHA and ring == pytest.approx(0.25)
-  scale, glow, ring = s.nav_connect_pulse(1.5)                 # settling: normal size, halo fading back, ring gone
-  assert scale == 1.0 and s.NAV_GLOW_ALPHA < glow < 255 and ring is None
-  assert s.nav_connect_pulse(5.0) == (1.0, float(s.NAV_GLOW_ALPHA), None)
-  assert s.nav_connect_pulse(-1.0) == (1.0, float(s.NAV_GLOW_ALPHA), None)
-
 
 def test_deceleration_badge_text_and_colours():
   # the C4 label of the reason (ROUTE navigation route, VTURN vision curve, CAM speed camera) and its target speed
@@ -370,27 +366,23 @@ def decel_sm(desired_source, desired, source, cap, final, distance):
   return sm
 
 
-def test_hud_nav_badge_pops_when_navigation_connects(nui):
-  hud = nui.m["hud"].NuiHud(nui.params)
+def test_hud_nav_badge_is_a_plain_badge_with_an_arrow(nui):
+  H = nui.m["hud"]
+  hud = H.NuiHud(nui.params)
   sm = make_sm()
   hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.0)      # not connected: no NAV badge
   hud.draw(nui.rect)
   assert "NAV" not in texts(nui.calls)
   sm['carrotMan'].activeCarrot = 1
-  nui.calls.clear()
-  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.3)      # connects here
-  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.6)      # 0.3 s later: arrow, halo, ring, bigger badge
-  hud.draw(nui.rect)
-  assert "NAV" in texts(nui.calls) and "nav_arrow.png" in textures(nui.calls)
-  assert any(c[0] == "draw_rectangle_rounded_lines_ex" for c in nui.calls)
-  popped = [c for c in nui.calls if c[0] == "draw_rectangle_rounded"][-1][1].width
-  nui.calls.clear()
-  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 104.0)      # settled: normal size, no ring
-  hud.draw(nui.rect)
-  rested = [c for c in nui.calls if c[0] == "draw_rectangle_rounded"]
-  assert not any(c[0] == "draw_rectangle_rounded_lines_ex" for c in nui.calls)
-  assert popped > nui.m["hud"].NAV_BADGE_WIDTH and any(c[1].width == nui.m["hud"].NAV_BADGE_WIDTH for c in rested)
-
+  for now in (100.3, 100.6, 104.0):                            # connected: the same badge every frame, no glow
+    nui.calls.clear()
+    hud.update(sm, STARTED, s.STATUS_ENGAGED, True, now)
+    hud.draw(nui.rect)
+    assert "NAV" in texts(nui.calls) and "nav_arrow.png" in textures(nui.calls)
+    assert textures(nui.calls).count("baked:glow") == 1                # only the LFA icon's own v10-nui glow
+    assert not any(c[0] == "draw_rectangle_rounded_lines_ex" for c in nui.calls)
+    badge = [c[1] for c in nui.calls if c[0] == "draw_rectangle_rounded" and c[1].height == H.CARROT_BADGE_HEIGHT]
+    assert badge and all(b.width == H.NAV_BADGE_WIDTH for b in badge)
 
 def test_hud_deceleration_badge_shows_reason_and_target(nui):
   hud = nui.m["hud"].NuiHud(nui.params)

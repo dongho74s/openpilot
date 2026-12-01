@@ -36,57 +36,27 @@ LANE_CHANGE_MINT: RGBA = (0x53, 0xEE, 0xB6, 255)
 OVERRIDE_BLUE: RGBA = (0x4F, 0x8D, 0xFF, 255)
 ENGAGED_GREEN: RGBA = (0x49, 0xD2, 0x83, 255)
 
-# Following-distance change (added 2026-12-01): when the driver changes the distance, the gap icon pops to
-# GAP_POP_SCALE with a halo for about two seconds, so the new level (the number of lines in the icon) is read at a
-# glance; at rest it keeps the v10-nui size.
+# Following-distance change (added 2026-12-01): when the driver changes the distance, the gap icon is drawn at
+# GAP_POP_SCALE for GAP_HIGHLIGHT_S, then at the v10-nui size again. No animation and no glow (driver request):
+# it switches size at once, and grows only down and to the left so it never covers the NAV badge or SET.
 GAP_POP_SCALE = 1.5
-GAP_POP_IN_S = 0.18
-GAP_POP_HOLD_S = 1.5
-GAP_POP_OUT_S = 0.5
-GAP_GLOW_ALPHA = 230
+GAP_HIGHLIGHT_S = 2.0
 
 
-def gap_change_pulse(age: float) -> float:
-  """0..1 envelope `age` seconds after the distance changed: quick rise, hold, smooth fall."""
-  if not (0.0 <= age < GAP_POP_IN_S + GAP_POP_HOLD_S + GAP_POP_OUT_S):
-    return 0.0
-  if age < GAP_POP_IN_S:
-    return 1.0 - (1.0 - age / GAP_POP_IN_S) ** 3
-  if age < GAP_POP_IN_S + GAP_POP_HOLD_S:
-    return 1.0
-  x = (age - GAP_POP_IN_S - GAP_POP_HOLD_S) / GAP_POP_OUT_S
-  return 1.0 - x * x * (3.0 - 2.0 * x)
-
-
-def gap_glow_color(status: str) -> RGBA:
-  if status == STATUS_DISENGAGED:
-    return 0xF6, 0xF8, 0xFB, 255
-  return OVERRIDE_BLUE if status == STATUS_OVERRIDE else ENGAGED_GREEN
+def gap_change_active(age: float) -> bool:
+  """True while the icon is shown big, `age` seconds after the distance changed."""
+  return 0.0 <= age < GAP_HIGHLIGHT_S
 
 
 # NAV badge (carrotMan.activeCarrot >= 1: a navigation app is connected; >= 2 a navigation speed event such as a
-# camera is active). Added 2026-12-01 so a connected navigation stands out: an arrow icon, a soft halo in the
-# badge colour, and a two-second pop (bigger badge, brighter halo, one expanding ring) when it connects.
+# camera is active). Added 2026-12-01: an arrow icon in front of "NAV" so a connected navigation is noticed.
+# No glow and no animation (driver request).
 NAV_BLUE: RGBA = (0x4F, 0x8D, 0xFF, 0xEC)
 NAV_GREEN: RGBA = (0x2F, 0xC8, 0x67, 0xF2)
-NAV_GLOW_ALPHA = 200          # resting halo strength (0-255)
-NAV_PULSE_S = 2.0
-NAV_POP_S = 0.6
-NAV_POP_SCALE = 0.16
-NAV_RING_S = 1.2
 
 
 def nav_badge_color(level: int) -> RGBA:
   return NAV_GREEN if level >= 2 else NAV_BLUE
-
-
-def nav_connect_pulse(age: float) -> tuple[float, float, float | None]:
-  """(badge scale, halo alpha 0-255, ring progress 0..1 or None) `age` seconds after the navigation connected."""
-  if not (0.0 <= age < NAV_PULSE_S):
-    return 1.0, float(NAV_GLOW_ALPHA), None
-  scale = 1.0 + NAV_POP_SCALE * math.sin(math.pi * age / NAV_POP_S) if age < NAV_POP_S else 1.0
-  glow = NAV_GLOW_ALPHA + (255 - NAV_GLOW_ALPHA) * (1.0 - age / NAV_PULSE_S)
-  return scale, glow, (age / NAV_RING_S if age < NAV_RING_S else None)
 
 
 # Deceleration reason badge (not in v10-nui; added 2026-12-01). The verdict and its English label are the C4
