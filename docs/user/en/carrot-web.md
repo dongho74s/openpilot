@@ -253,8 +253,9 @@ The **Tools → Tuning from the last drive card** shows a steering-tuning sugges
   - While it runs, the card shows the percentage and a progress bar, e.g. `37% done · reading the logs (8/22 segments)` (updated every 3 seconds). The steps are: finding the last drive → reading the logs → replaying the same curves.
   - **Analyse again** on the card reruns it at any time.
 - **Model intent vs actual:** how closely the two lines of debug plot 6 (green = the lateral accel the controller requested, yellow = the measured one) agreed.
-  - Average match = 1 − Σ|actual − requested| / Σ max(|actual|, |requested|): the average share of the requested turn the car achieved.
-  - Curve and straight match = the share of time the difference stayed within the tolerance (0.3 m/s² or 20 % of the request, whichever is larger) in curves (request above 1.0 m/s²) and on straights (below 0.5 m/s²).
+  - The big number (match by time) = the share of steering time the difference stayed within the tolerance (0.3 m/s² or 20 % of the request, whichever is larger).
+  - Curve and straight match = the same, counted only in curves (request above 1.0 m/s²) and on straights (below 0.5 m/s²).
+  - The former big number, the average match (1 − Σ|actual − requested| / Σ max(|actual|, |requested|)), read far too low on short, mostly straight drives and was replaced (2026-12-02): on straights the request is about 0.03 m/s², so a 0.02 m/s² wobble counts as most of it. A 3.4-minute drive, 91 % straight, read 76.5 by the average and 99.4 by time.
   - Time with the driver on the wheel and below 8 km/h is left out.
 - **Reading the card:** the one line at the top is what to do: `Keep your current settings`, or `Change one value: Lateral accel limit 35 → 40 (3.5 → 4.0 m/s²)`.
   - Below it, **Settings checked** lists each setting on one row: its name, its key (e.g. `LateralTorqueKiV`), the value the drive used, **Keep/Change** and a short reason (`Changing it makes no difference`, …). Values are the numbers you type in the settings page; the brackets give their meaning (e.g. `70 (0.70)`).
@@ -273,6 +274,16 @@ The **Tools → Tuning from the last drive card** shows a steering-tuning sugges
 - **Last change:** when this drive and the drive analysed before it differ in exactly one tuning value (switching custom torque tuning on or off counts as one), the card puts their match, takeovers, torque let-go and tracking error side by side and says better / worse / unclear. Different roads give different figures, so treat it as a hint.
 - **Not enough data:** under 3 minutes of steering, fewer than 3 curves steered without the driver, or only slow city streets (no steady steering to fit the car's response): no suggestion, with the reason shown. The simulation covers GM torque steering only; other cars get the match and the drive figures.
 - The simulation has no driver and no model reaction in the loop. A suggestion is "worth trying on the next drive"; a real drive confirms it.
+
+### Choosing the eGPU driving model
+
+**Tools → eGPU driving model** picks the model the eGPU runs: N16 Nav (default, uses navigation route inputs), Flip Flop, Light speed or Light speed 2.
+The choice applies from the next reboot. Reboot the comma while parked with ignition off and internet available; it downloads and verifies the model,
+then runs it on the eGPU without internet. Jetson (N16) is separate and not affected. Without a ready eGPU the internal model drives.
+
+- Hardware: AMD RX 9060 / 9060 XT (gfx1200), an ASM2464 USB bridge with tinygrad firmware (USB ID `ADD1:0001` or `3801:0001`), a 5 Gbps or faster link, separate 12 V GPU power, AGNOS 19.8-carrot-bt1.
+- Jetson and eGPU cannot share the USB port at the same time.
+- eGPU files of the retired MD v3 are removed while offroad (a running or selected model is never removed).
 
 ### Jetson connection, IP and temperature
 

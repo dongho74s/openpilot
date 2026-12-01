@@ -36,6 +36,7 @@ from cluster_config import (
     cluster_camera_view_prefers_wide,
 )
 from cluster_models import (
+    CameraObject,
     ClusterAlert,
     ClusterUiState,
     CruiseDisplayState,
@@ -50,6 +51,7 @@ from cluster_models import (
     TripReportState,
     radar_position_is_zero,
 )
+from cluster_gm_camera import GM_CAMERA_BUS, GM_CAMERA_OBJECT_ADDRS, GmCameraObjects
 from cluster_trip_report import TripReportTracker
 from cluster_utils import clamp, smoothstep
 from openpilot.selfdrive.controls.lib.cutin_helpers import (
@@ -538,6 +540,7 @@ class RouteReplayFrame:
     detected_vehicles: tuple[DetectedVehicle, ...]
     radar_points: tuple[RadarPoint, ...] = ()
     brake_pressed: bool = False
+    camera_objects: tuple[CameraObject, ...] = ()
     corner_radar_supported: bool = False
     tpms: TpmsInfo = TpmsInfo()
     ev_mode_valid: bool = False
@@ -1621,6 +1624,7 @@ class RouteLogParser:
         self.corner_radar_supported = False
         self.car_brand = ""
         self.car_fingerprint = ""
+        self.gm_camera = GmCameraObjects()
         self.corner_radar_tracks_seen = False
         self.raw_corner_tracker = StableCornerObjectTracker()
         self.raw_corner_objects: dict[tuple[str, int], RawCornerObject] = {}
@@ -1851,6 +1855,7 @@ class RouteLogParser:
             brake_pressed=bool(safe_float(car_state, "brakePressed", 0.0)),
             detected_vehicles=detected_vehicles,
             radar_points=radar_points,
+            camera_objects=self.gm_camera.at(event_t) if self.car_brand == "gm" else (),
             corner_radar_supported=self.corner_radar_active_for_display(),
             tpms=tpms,
             ev_mode_valid=ev_mode_valid,
@@ -2435,6 +2440,13 @@ class RouteLogParser:
                     self.cutin_debug_text = "LOG CUT-IN: NO"
 
     def _update_can_detections(self, can_messages: Any, event_t: float, source_service: str = "can") -> None:
+        if source_service == "can" and self.car_brand == "gm":
+            # what the GM front camera says each object is (HUD layout 2 draws people and motorcycles as such)
+            for can_message in can_messages:
+                if int(safe_get(can_message, "src", -1)) == GM_CAMERA_BUS:
+                    address = int(safe_get(can_message, "address", -1))
+                    if address in GM_CAMERA_OBJECT_ADDRS:
+                        self.gm_camera.feed(address, bytes(safe_get(can_message, "dat", b"")), event_t)
         if self.front_radar_only:
             return
         for can_message in can_messages:
@@ -2489,6 +2501,7 @@ class RouteLogParser:
                 index,
                 self.current_speed_kph,
                 allow_legacy_corner_ids=self.car_brand == "hyundai",
+                radial_range_rate=self.car_brand == "gm",
             )
             if point is not None and not (self.front_radar_only and point.source == CORNER_OBJECT_SOURCE):
                 points[point.label] = point
@@ -3845,6 +3858,7 @@ def frame_to_state(frame: RouteReplayFrame) -> ClusterUiState:
         model_path=frame.model_path,
         detected_vehicles=frame.detected_vehicles,
         radar_points=frame.radar_points,
+        camera_objects=frame.camera_objects,
         corner_radar_supported=frame.corner_radar_supported,
         tpms=frame.tpms,
         ev_mode_valid=frame.ev_mode_valid,
@@ -4062,6 +4076,7 @@ def blend_frames(left: RouteReplayFrame, right: RouteReplayFrame, amount: float)
         brake_pressed=discrete.brake_pressed,
         detected_vehicles=discrete.detected_vehicles,
         radar_points=discrete.radar_points,
+        camera_objects=discrete.camera_objects,
         corner_radar_supported=discrete.corner_radar_supported,
         tpms=discrete.tpms,
         ev_mode_valid=discrete.ev_mode_valid,
@@ -4732,7 +4747,11 @@ def live_track_to_radar_point(
     index: int,
     ego_speed_kph: float,
     allow_legacy_corner_ids: bool = False,
+    radial_range_rate: bool = False,
 ) -> RadarPoint | None:
+    """radial_range_rate (GM): vRel is the range rate along the line of sight, so a stationary barrier beside us reads
+    -v_ego * cos(azimuth) and looked 2-3 m/s "moving" within ~10 m (Traverse logs 2026-12-02: 42 of 1,367 stationary
+    returns passed the HUD's 2.5 m/s test). Its ground speed along the road is v_ego + vRel * range / dRel."""
     d_rel = safe_optional_float(track, "dRel")
     if d_rel is None or not RADAR_MIN_LONGITUDINAL_M <= d_rel <= RADAR_FRONT_MAX_LONGITUDINAL_M:
         return None
@@ -4760,7 +4779,9 @@ def live_track_to_radar_point(
     if lat_speed_mps is not None:
         lat_speed_mps = renderer_lateral_from_openpilot_yrel(lat_speed_mps)
     absolute_speed_kph = None
-    if lead_speed_mps is not None:
+    if radial_range_rate and rel_speed_mps is not None and d_rel >= 1.0:
+        absolute_speed_kph = ego_speed_kph + rel_speed_mps * math.hypot(d_rel, lateral_m) / d_rel * 3.6
+    elif lead_speed_mps is not None:
         absolute_speed_kph = lead_speed_mps * 3.6
     elif rel_speed_mps is not None:
         absolute_speed_kph = ego_speed_kph + rel_speed_mps * 3.6

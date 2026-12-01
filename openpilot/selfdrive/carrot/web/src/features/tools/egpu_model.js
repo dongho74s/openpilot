@@ -148,6 +148,11 @@ function modelDisplayTitle(status, fallbackTitle = t("title")) {
   return name ? `${name} · eGPU` : fallbackTitle;
 }
 
+function hostModelTitle(host) {
+  const name = host.fresh === true && typeof host.model === "string" ? host.model.trim() : "";
+  return `${host.label} · ${name || t("checking")}`;
+}
+
 function render(status = lastStatus) {
   renderStatus(status);
   renderLibrary(status?.library);
@@ -214,7 +219,7 @@ function renderStatus(status) {
     card.hidden = false;
     card.dataset.state = host.severity === "error" ? "error" : "compiled";
     card.classList.remove("is-running");
-    document.getElementById("egpuModelTitle").textContent = `${host.label} · ${status.library?.models?.find(m => m.id === status.library.effective)?.name || "Jetson"}`;
+    document.getElementById("egpuModelTitle").textContent = hostModelTitle(host);
     stateEl.textContent = usbBlocked ? t("host_usb_error") : t(`host_${host.severity || "unknown"}`);
     detailEl.textContent = "";
     progressEl.hidden = true;

@@ -3,6 +3,26 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["2fe9f564"],
+      "ko": "당근웹 주행 평가: 큰 숫자를 옆의 커브·직선 막대와 같은 기준(조향한 시간 중 요구와 실제 횡가속 차이가 허용 범위 안이었던 시간 비율)으로 바꿨습니다. 예전 숫자는 직선이 많은 짧은 주행에서 아주 작은 흔들림까지 크게 쳐서 지나치게 낮게 나왔습니다(지난 주행 76.5 → 99.4).",
+      "en": "Carrot web drive evaluation: the big number now uses the same measure as the curve and straight bars beside it (the share of steering time the actual lateral accel stayed within tolerance of the request). The old number counted tiny wobbles on straights heavily and read far too low on short, mostly straight drives (the last drive: 76.5 → 99.4)."
+    },
+    {
+      "commits": ["406c7fdf", "16b33dc3", "5c9680ab", "2dca5537"],
+      "ko": "eGPU: 당근 원본(carrot-wip) 최신 eGPU 지원으로 맞췄습니다. 당근웹 도구 › eGPU 주행 모델에서 eGPU로 돌릴 모델(N16 Nav 기본, Flip Flop, Light speed, Light speed 2)을 고르면 다음 재부팅부터 적용됩니다. N16은 eGPU에서도 내비 지도·안내 입력을 받습니다. USB 전송 오류·시간 초과 뒤 복구도 원본처럼 좋아졌습니다. 젯슨(N16)과 eGPU가 없는 차의 주행은 바뀌지 않습니다. MD v3는 목록에서 빠지고 남은 eGPU 파일은 시동을 끈 뒤 정리됩니다. 실제 eGPU에서는 아직 시험하지 않았습니다.",
+      "en": "eGPU: brought up to carrot-wip's latest eGPU support. Carrot web Tools > eGPU driving model picks the model the eGPU runs (N16 Nav by default, Flip Flop, Light speed, Light speed 2), applied from the next reboot. N16 on the eGPU now gets the navigation map and route inputs, and recovery from USB transfer errors and timeouts follows upstream. Jetson (N16) and cars without an eGPU drive as before. MD v3 leaves the list and its eGPU files are removed while offroad. Not yet tested on a real eGPU."
+    },
+    {
+      "commits": ["cc3a8a80", "7b252c65"],
+      "ko": "주변 차량 오탐: 중앙분리대·바리케이드·터널 벽에 맞은 레이더 반사가 잠깐씩 차로 뜨던 것을 줄였습니다. 카메라가 확인하지 않은 레이더 물체는 0.8초 넘게 계속 잡혀야 그립니다(카메라가 보는 차와 앞차는 바로 나옴). 이쁘니 모드, 9.2인치 HUD, 나브디, 3D 화면에 모두 적용했고, 9.2인치는 가까운 옆 구조물이 움직이는 것처럼 보이던 속도 계산도 고쳤습니다. 나브디는 내가 달릴 때 서 있는 레이더 물체를 차로 그리지 않습니다.",
+      "en": "Nearby car false alarms: radar returns from median strips, barriers and tunnel walls no longer flash a car. A radar object the camera does not confirm is drawn only after it has been tracked for 0.8 s (cars the camera sees and the lead appear at once). Applies to pretty mode, the 9.2-inch HUD, Navdy and the 3D view; the 9.2-inch HUD also stops reading a close roadside structure as moving, and Navdy no longer draws standing radar objects while you drive."
+    },
+    {
+      "commits": ["5d2f3e4d", "844b5ca2"],
+      "ko": "이쁘니 모드·9.2인치 HUD: 3D 화면처럼 사람은 사람, 오토바이는 오토바이, 트럭은 트럭 모양으로 그립니다(GM 전방 카메라가 알려 주는 종류). 이쁘니 모드는 전에 사람을 아예 그리지 않았습니다. 가까운 큰 트럭의 거리 숫자는 위쪽 상태 표시와 겹치지 않습니다.",
+      "en": "Pretty mode and the 9.2-inch HUD: people, motorcycles and trucks are drawn as such, as in the 3D view (the kind the GM front camera reports). Pretty mode used to leave people out. A close truck's distance label stays clear of the status chip."
+    },
+    {
       "commits": ["5a62b48c", "31124967"],
       "ko": "당근웹 이쁘니 모드: 옆 차선 차가 비스듬히 끼어들거나 한쪽 바퀴가 들린 것처럼 보이던 것을 고쳐, 범퍼는 수평으로 차선을 따라 똑바로 서 있게 했습니다. 커브에서는 앞차가 길을 따라 돌아가 보입니다. 사각지대(BSM)에 차가 감지되면 3D 화면처럼 그쪽 옆 차선이 빨갛게 빛납니다. 내비가 알려 준 과속카메라(구간단속) 속도보다 빠르면 큰 속도 숫자가 빨간색이 됩니다.",
       "en": "Carrot web pretty mode: cars in the next lanes no longer look like they are cutting in or lifted on one side; they sit straight along their lanes with the bumper level, and on a bend the car ahead turns with the road. When the blind spot monitor sees a car, that side's lane glows red as in the 3D view. The big speed turns red while above the camera (or section) speed the navigation reports."

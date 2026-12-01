@@ -4,8 +4,13 @@
 // - while unseen: only longitudinal coasting at the relative speed fitted to this sensor ID's raw detections; never sideways
 // - a nearby fading track is inherited when the sensor hands the same object a new ID (or radar <-> camera)
 // - if the sensor re-uses an ID for a far-away object, the old track fades where it is and a new track starts
+// - a raw radar target ('r') the camera has not taken over is shown only once tracked RADAR_HOLD_S without a break:
+//   barrier, median-strip and tunnel-wall returns last 0.1-0.5 s and flashed a car (user report 2026-12-02; Traverse
+//   logs, 125 min above 8 m/s: unconfirmed points within 60 m lasted 0.24 s at the median). Same rule as the carrot
+//   web's pretty mode, HUD layout 2 and Navdy.
 
 const fam = (t) => ([0, 1, 2].includes(t) ? 'veh' : 'vru');
+export const RADAR_HOLD_S = 0.8;
 
 function coastV(h) {
   if (h.length < 4 || h[h.length - 1][0] - h[0][0] < 0.25) return 0;
@@ -42,19 +47,22 @@ export class Tracker {
       }
       if (!tr) {
         this.n += 1;
-        tr = { x: d.x, y: d.y, w: d.w ?? 1.8, type: d.type, cand: d.type, since: t, last: t, vis: 0, uid: this.n, h: [] };
+        tr = { x: d.x, y: d.y, w: d.w ?? 1.8, type: d.type, cand: d.type, since: t, last: t, vis: 0, uid: this.n, h: [],
+          born: t, held: d.src === 'r' };
       } else {
         tr.x += ax * (d.x - tr.x); tr.y += ay * (d.y - tr.y);
         tr.w += ay * ((d.w || tr.w) - tr.w);
         if (d.type !== tr.cand) { tr.cand = d.type; tr.since = t; }
         if (tr.cand !== tr.type && t - tr.since >= 0.6) tr.type = tr.cand;
       }
+      if (tr.held && (d.src !== 'r' || t - tr.born >= RADAR_HOLD_S)) tr.held = false;
       tr.last = t; tr.cipv = d.cipv; tr.oncoming = d.oncoming; tr.src = d.src; tr.coast = null;
       tr.h = tr.h.filter((p) => t - p[0] <= 0.6); tr.h.push([t, d.x, d.y]);
       this.tr.set(k, tr); seen.add(k);
     }
     const out = [];
     for (const [k, tr] of this.tr) {
+      if (seen.has(k) && tr.held) continue;   // a radar-only target still waiting: not drawn
       if (seen.has(k)) tr.vis = Math.min(1, tr.vis + dt / FADE_IN);
       else {
         if (tr.coast === null || tr.coast === undefined) tr.coast = coastV(tr.h);

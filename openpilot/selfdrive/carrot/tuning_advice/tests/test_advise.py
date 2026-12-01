@@ -80,6 +80,7 @@ def test_change_review_compares_the_drive_before_a_single_change():
   r = A.change_review(after, [before])
   assert r["comparable"] and r["param"] == "LateralTorqueKpV" and (r["before"], r["after"]) == (150, 160)
   assert r["verdict"] == "better"
+  assert set(r["rows"]) >= {"match_all_pct", "match_pct", "match_curve_pct"}, "the card's time match is compared too"
   worse = dict(after, metrics=dict(after["metrics"], err=0.2, takeovers_per_min=4.5, match_curve_pct=70))
   assert A.change_review(worse, [before])["verdict"] == "worse"
   two = dict(before, settings=dict(SETTINGS, LateralTorqueKpV=150, LateralAccelLimit=30))

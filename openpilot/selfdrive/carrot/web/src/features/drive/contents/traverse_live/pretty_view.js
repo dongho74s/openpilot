@@ -149,12 +149,20 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}) {
     }
     dets.forEach((o, i) => {
       if (i === leadIndex || !(o.x > 0 && o.x < 90) || Math.abs(o.lateral) >= 9) return;
-      if (o.type === 4) return;   // pedestrians are not drawn as cars
-      const blindspot = o.x < 8 && ((cs.lbs && o.lateral < -1.5) || (cs.rbs && o.lateral > 1.5));
-      // the camera gives no speeds: oncoming cars count as moving toward us, the rest as moving with traffic
-      input.cars.push({ key: o.key, forward: o.x, lateral: o.lateral, speed: o.oncoming ? -10 : Math.max(10, v), blindspot });
+      // drawn as what the camera says it is, as in the 3D view: car, truck, motorcycle, pedestrian
+      const kind = M.objectKind(o.type, o.w);
+      const blindspot = kind !== 'ped' && o.x < 8 && ((cs.lbs && o.lateral < -1.5) || (cs.rbs && o.lateral > 1.5));
+      // the camera gives no speeds: oncoming cars count as moving toward us, the rest (and people) as moving with traffic
+      const oncoming = o.oncoming && kind !== 'ped';
+      // a radar target the camera does not cover waits RADAR_HOLD_S before it is drawn (barrier and wall returns)
+      input.cars.push({ key: o.key, forward: o.x, lateral: o.lateral, speed: oncoming ? -10 : Math.max(10, v), blindspot, kind,
+        confirmed: o.src !== 'r' });
     });
-    if (lead) input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true });
+    if (lead) {
+      const match = leadIndex >= 0 ? dets[leadIndex] : null;
+      input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true,
+        kind: match ? M.objectKind(match.type, match.w) : 'car' });
+    }
     if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
   }
   // Carrot Navi first (navigation apps without Navdy, TMAP Bridge relaying Android Auto); carrotMan when it has
@@ -282,7 +290,9 @@ class Painter {
   }
 }
 
-/** The Navdy car frames, painted per colour on demand (a small cache: a car at one angle in one paint is one canvas). */
+/** The Navdy vehicle frames, painted per colour on demand (a small cache: one frame in one paint is one canvas). A
+ * frame's lamp mask sits in the lamp atlas cut to its own box (`lamp`: x, y, w, h, offset in the frame); an atlas from
+ * before 2026-12-01 has full-frame masks at the frame's own place. */
 class Sprites {
   constructor(doc, meta, body, lamp) {
     this.doc = doc; this.index = M.indexSprites(meta); this.body = body; this.lamp = lamp; this.cache = new Map();
@@ -295,12 +305,13 @@ class Sprites {
     c.width = frame.w; c.height = frame.h;
     const g = c.getContext('2d');
     const src = lampMask ? this.lamp : this.body;
-    g.drawImage(src, frame.x, frame.y, frame.w, frame.h, 0, 0, frame.w, frame.h);
+    const [sx, sy, sw, sh, dx, dy] = lampMask && frame.lamp ? frame.lamp : [frame.x, frame.y, frame.w, frame.h, 0, 0];
+    g.drawImage(src, sx, sy, sw, sh, dx, dy, sw, sh);
     g.globalCompositeOperation = 'multiply';
     g.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
     g.fillRect(0, 0, frame.w, frame.h);
     g.globalCompositeOperation = 'destination-in';
-    g.drawImage(src, frame.x, frame.y, frame.w, frame.h, 0, 0, frame.w, frame.h);
+    g.drawImage(src, sx, sy, sw, sh, dx, dy, sw, sh);
     this.cache.set(key, c);
     while (this.cache.size > 140) this.cache.delete(this.cache.keys().next().value);
     return c;
@@ -327,7 +338,9 @@ export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
       return true;
     } catch (_) { return false; }
   })();
-  const response = await target.fetch(`${base}sprites.json`);
+  // revalidated every time; the atlases carry its stamp, so an atlas the browser kept from an older version is never
+  // drawn with this version's frame places
+  const response = await target.fetch(`${base}sprites.json`, { cache: 'no-cache' });
   if (!response.ok) throw new Error(`sprites ${response.status}`);
   const meta = await response.json();
   const icons = (async () => {   // SF Symbols, white; optional (shapes are drawn without them)
@@ -338,7 +351,8 @@ export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
       return { cell: info.cell, map: info.icons || {}, image: await loadImage(doc, base + info.image) };
     } catch (_) { return null; }
   })();
-  const [body, lamp] = await Promise.all([loadImage(doc, base + meta.body), loadImage(doc, base + meta.lamp)]);
+  const stamp = meta.stamp ? `?v=${encodeURIComponent(meta.stamp)}` : '';
+  const [body, lamp] = await Promise.all([loadImage(doc, base + meta.body + stamp), loadImage(doc, base + meta.lamp + stamp)]);
   // the owner's Trailblazer photo for the ego car, plus its lamp overlays; optional — the sprite stays the fallback
   const trailblazer = (async () => {
     try {
@@ -503,14 +517,14 @@ export class PrettyRenderer {
   drawCars(view, pal) {
     const vp = this.layout.scene;
     for (const car of view.cars) {
-      const box = M.carBox(vp, car.lateral, car.depth);
+      const box = M.carBox(vp, car.lateral, car.depth, car.kind);
       const fade = M.sideFade(vp, box.cx) * car.opacity;
       if (fade <= 0) continue;
       const ring = car.lead ? pal.lead : (car.glow > 0 ? pal.bsm : null);
       const opacity = (car.oncoming ? 0.55 : 1) * fade;
       this.decals(box, pal, ring, car.lead ? 1 : car.glow, car.glow, opacity);
       const paint = car.lead ? pal.lead : M.bodyTone(car.key, pal.dark);
-      this.sprite(car.lateral, car.depth, paint, opacity, !car.oncoming, box, car.heading || 0);
+      this.sprite(car.lateral, car.depth, paint, opacity, !car.oncoming, box, car.heading || 0, car.kind);
     }
     const ego = M.carBox(vp, 0, M.EGO_DEPTH);
     this.decals(ego, pal, null, 1, 0, 1);
@@ -549,7 +563,7 @@ export class PrettyRenderer {
     }
   }
 
-  sprite(lateral, depth, paint, opacity, lamps, box, heading = 0) {
+  sprite(lateral, depth, paint, opacity, lamps, box, heading = 0, kind = 'car') {
     const ctx = this.ctx, vp = this.layout.scene;
     if (opacity <= 0) return;
     if (!this.sprites) {
@@ -559,12 +573,13 @@ export class PrettyRenderer {
     }
     // cross-fade the frames around the viewing angle: frame k over the ones before it with alpha w_k / (w_1 + .. + w_k)
     let cumulative = 0;
-    const layers = M.spriteBlend(this.sprites.index, vp, lateral, depth, heading)
+    const layers = M.spriteBlend(this.sprites.index, vp, lateral, depth, heading, kind)
       .map(([frame, w]) => { cumulative += w; return [frame, w / cumulative]; });
     const [gx, gy] = M.projectDepth(vp, lateral, depth);
     for (const lamp of [false, true]) {
       if (lamp && !lamps) break;
       for (const [frame, mix] of layers) {
+        if (lamp && this.sprites.index.meta.version >= 2 && !frame.lamp) continue;   // a pedestrian has no lamps
         const [x, y, w, h] = M.spriteRect(vp, frame, lateral, depth);
         // the frame has no perspective: level its bumper and keep it upright, as the scene would draw the car
         const [a, b] = M.spriteAffine(frame.yaw, frame.elev);
@@ -584,9 +599,9 @@ export class PrettyRenderer {
     const [x, ground] = M.projectDepth(vp, car.lateral, car.depth);
     const fade = M.sideFade(vp, x) * car.opacity;
     if (fade <= 0) return;
-    let top = ground - M.CAR_HEIGHT_M * vp.focal / car.depth;
+    let top = ground - M.carBox(vp, car.lateral, car.depth, car.kind).h;
     if (this.sprites) {
-      const [frame] = M.spriteBlend(this.sprites.index, vp, car.lateral, car.depth, car.heading || 0)[0];
+      const [frame] = M.spriteBlend(this.sprites.index, vp, car.lateral, car.depth, car.heading || 0, car.kind)[0];
       top = M.spriteRect(vp, frame, car.lateral, car.depth)[1] + 4;
     }
     const u = this.layout.ui || 1;

@@ -25,8 +25,8 @@ const FALLBACK_STRINGS = {
   changed_unsure: "A GM torque limit was changed and set back within a second during this drive ({changes}), so it is unknown whether it was used; only the part before the change was analysed.",
   changed_before: "Settings were changed during this drive ({changes}) with too little steering afterwards, so only the part before the change was analysed.",
   changed_after: "Settings were changed during this drive ({changes}), so only the part after the change was analysed.",
-  match_title: "Model intent vs actual",
-  match_value: "{pct}% match",
+  match_title: "Model intent vs actual (time)",
+  match_value: "{pct}% of the time within tolerance",
   match_detail: "Curves {curve} · straights {straight} (debug plot 6: green = requested, yellow = actual lateral accel)",
   match_none: "Not enough steering to compare.",
   rec_change: "Change one value: {name} {change}",
@@ -124,10 +124,11 @@ const FALLBACK_STRINGS = {
   rec_no_simulation_mismatch: "The drive's steering requests include something the replay does not reproduce (lane mode, the minimum-distance clamp), so nothing was compared.",
   stale_note: "This result is from the {when} drive; the newest drive is not analysed yet.",
   r_match_pct: "Match",
+  r_match_all_pct: "Match (time)",
   r_match_curve_pct: "Curve match",
   match_curve: "Curves",
   match_straight: "Straights",
-  match_note: "Debug plot 6: green = requested, yellow = actual lateral accel",
+  match_note: "Debug plot 6: green = requested, yellow = actual lateral accel · time with the difference within 0.3 m/s² or 20 % of the request",
   r_takeovers_per_min: "Takeovers/min",
   r_release_per_min: "Let-go/min",
   r_err: "Tracking error",
@@ -236,6 +237,15 @@ function learnedRows(result) {
       values: { learned: Number(delay.learned).toFixed(2), setting: Number(delay.setting).toFixed(2) } });
   }
   return rows;
+}
+
+/** The card's big number: the share of steering time the car stayed within tolerance of the request, the same measure as
+ * the curve and straight bars. The magnitude-weighted average (match_pct) read 76.5 on a 3-minute, 91 % straight drive
+ * whose time match was 99.4 %: on straights the request is ~0.03 m/s², so a 0.02 m/s² wobble counts as most of it
+ * (2026-12-02). null when there was too little steering. */
+function headlineMatch(metrics) {
+  const value = metrics?.match_all_pct;
+  return value === null || value === undefined || !Number.isFinite(Number(value)) ? null : Number(value);
 }
 
 function pct(value) {
@@ -432,15 +442,16 @@ function render(payload = lastPayload) {
   if (m) {
     const box = el("div", "tuning-advice__match");
     box.append(el("span", "tuning-advice__match-label", t("match_title")));
-    if (m.match_pct === null || m.match_pct === undefined) {
+    const headline = headlineMatch(m);
+    if (headline === null) {
       box.append(el("span", "tuning-advice__match-detail", t("match_none")));
     } else {
       // The headline number, with curves and straights as two small bars beside it.
       box.classList.add("tuning-advice__match--split");
       const main = el("div", "tuning-advice__match-main");
-      const value = el("strong", "tuning-advice__match-value", Number(m.match_pct).toFixed(1));
+      const value = el("strong", "tuning-advice__match-value", headline.toFixed(1));
       value.append(el("small", "tuning-advice__match-unit", "%"));
-      value.setAttribute("aria-label", t("match_value", { pct: Number(m.match_pct).toFixed(1) }));
+      value.setAttribute("aria-label", t("match_value", { pct: headline.toFixed(1) }));
       main.append(value, box.querySelector(".tuning-advice__match-label"));
       const bars = el("div", "tuning-advice__match-bars");
       [["match_curve", m.match_curve_pct], ["match_straight", m.match_straight_pct]].forEach(([key, raw]) => {
@@ -505,7 +516,7 @@ function render(payload = lastPayload) {
       box.append(el("p", "egpu-model-card__detail", t(`review_${review.verdict || "unclear"}`)));
       if (review.missing_keys?.length) box.append(el("p", "egpu-model-card__detail", t("review_missing", { n: review.missing_keys.length })));
       const list = el("ul", "tuning-advice__list");
-      for (const key of ["match_pct", "match_curve_pct", "takeovers_per_min", "release_per_min", "err"]) {
+      for (const key of ["match_all_pct", "match_curve_pct", "takeovers_per_min", "release_per_min", "err"]) {
         const row = review.rows?.[key];
         if (!row || (row.before === null && row.after === null)) continue;
         const unit = key.startsWith("match_") ? "%" : "";
@@ -628,5 +639,5 @@ globalThis.CarrotTuningAdvice = CarrotTuningAdvice;
 
 export {
   CarrotTuningAdvice, FALLBACK_STRINGS, applyState, changedNote, describe, formatChange, formatValue, learnedRows, metricLines, rawChange,
-  recommendationText, settingRows, statusNotes, valueText,
+  recommendationText, settingRows, statusNotes, valueText, headlineMatch,
 };

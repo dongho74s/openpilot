@@ -216,7 +216,7 @@ def change_review(current: dict, history: list[dict]) -> dict | None:
     key = diff[0]
     a, b = prev.get("metrics") or {}, current.get("metrics") or {}
     rows = {}
-    for m in ("match_pct", "match_curve_pct", "err", "ratio_low", "ratio_high", "curve_outward_cm", "takeovers_per_min",
+    for m in ("match_all_pct", "match_pct", "match_curve_pct", "err", "ratio_low", "ratio_high", "curve_outward_cm", "takeovers_per_min",
               "release_per_min", "overshoot_per_min", "wobble_pct", "sat_pct"):
       rows[m] = {"before": a.get(m), "after": b.get(m)}
     better = worse = 0

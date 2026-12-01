@@ -304,6 +304,18 @@ class DetectedVehicle:
 
 
 @dataclass(frozen=True, slots=True)
+class CameraObject:
+    """An object the GM front camera tracks and classifies (cluster_gm_camera.py): forward from the radar like
+    radarState dRel, lateral right-positive like RadarPoint; kind is car, truck, moto or ped."""
+    object_id: int
+    forward_m: float
+    lateral_m: float
+    width_m: float
+    kind: str
+    oncoming: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class RadarPoint:
     label: str
     longitudinal_m: float
@@ -411,6 +423,7 @@ class ClusterUiState:
     model_path: tuple[ModelPathPoint, ...] = ()
     detected_vehicles: tuple[DetectedVehicle, ...] = ()
     radar_points: tuple[RadarPoint, ...] = ()
+    camera_objects: tuple[CameraObject, ...] = ()
     corner_radar_supported: bool = False
     tpms: TpmsInfo = TpmsInfo()
     radar_info_mode: int = 4

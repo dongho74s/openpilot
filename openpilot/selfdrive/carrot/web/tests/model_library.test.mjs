@@ -33,8 +33,8 @@ test('model choice distinguishes current/pending/NOO and preserves in-flight cho
   const select = editor.querySelector('select');
   assert.equal(select.value, 'flip-flop');
   assert.deepEqual(select.children.map(x => x.value), ['n16', 'flip-flop']);
-  assert.match(select.children[0].textContent, /NOO supported/);
-  assert.match(select.children[1].textContent, /NOO not supported/);
+  assert.match(select.children[0].textContent, /Navigation input/);
+  assert.match(select.children[1].textContent, /No navigation input/);
   assert.match(root.querySelector('p').textContent, /This boot N16/);
   assert.equal(root.querySelector('strong').textContent, 'Flip Flop');
   assert.equal(root.querySelector('select'), undefined);

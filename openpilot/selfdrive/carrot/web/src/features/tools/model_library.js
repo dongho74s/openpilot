@@ -1,11 +1,10 @@
 ﻿"use strict";
 const EN = {
-  title: "External driving model", internal: "Internal model: CD210 (fixed)",
-  help: "One choice for eGPU and Jetson. Choosing saves the next-boot selection. Reboot comma and Jetson while parked with ignition off and internet available. First use downloads files; Jetson also prepares its engine.",
+  title: "eGPU driving model", internal: "No eGPU \u00b7 internal model",
+  help: "Choose the model the eGPU runs. Jetson keeps using N16 regardless of this choice. The choice applies from the next reboot. Reboot comma while parked with ignition off and internet available; a model used for the first time is downloaded.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
-  current: "This boot", next: "Next boot", saved: "Saved. Reboot comma and Jetson to apply.",
-  noo: "NOO supported", no_noo: "NOO not supported", shared: "N16 supports navigation inputs. Flip Flop, Light speed and Light speed 2 do not.",
-
+  current: "This boot", next: "Next boot", saved: "Saved. Reboot comma to apply.", select: "Select model",
+  noo: "Navigation input", no_noo: "No navigation input", shared: "N16 uses navigation route inputs. Flip Flop, Light speed and Light speed 2 do not.",
 };
 function t(key) { return typeof getUIText === "function" ? getUIText(`model_library_${key}`, EN[key]) : EN[key]; }
 function text(tag, value) { const e = document.createElement(tag); e.textContent = value; return e; }
