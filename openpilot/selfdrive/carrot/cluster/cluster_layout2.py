@@ -111,6 +111,16 @@ NEAR_DRAW_LATERAL_M = 2.2
 TRACK_MAX_FORWARD_M = 90.0
 TRACK_MAX_LATERAL_M = 9.0
 LEAD_MATCH_SCORE = 4.0
+# What the GM front camera says an object is (cluster_gm_camera.py) goes to the radar track at its place, as in the
+# carrot web's 3D view (a raw radar target that near a camera object is that object). Camera objects no radar track
+# matches (people, often motorcycles) are drawn from the camera alone.
+CAMERA_MATCH_FORWARD_M = 5.0
+CAMERA_MATCH_LATERAL_M = 1.8
+CAMERA_ONLY_SPEED_MPS = 10.0   # the camera gives no speed: moving with traffic (oncoming: toward us), as in the web
+KIND_HOLD_S = 0.6              # a drawn object changes kind only once the camera keeps the new class this long
+# [width, height] in metres of each kind's sprite, for the shadow, the lead ring and the flat stand-in
+KIND_SIZE_M = {"car": (CAR_WIDTH_M, CAR_HEIGHT_M), "truck": (2.45, 3.3), "moto": (0.8, 1.75), "ped": (0.6, 1.75)}
+KIND_FAMILY = {"car": "vehicle", "truck": "vehicle", "moto": "moto", "ped": "ped"}
 LANE_DASH_PERIOD_M = 12.0
 LANE_DASH_LENGTH_M = 4.0
 LANE_WIDTH_SOLID_M = 0.16
@@ -294,6 +304,7 @@ class SceneCar:
   opacity: float = 1.0
   glow: float = 0.0
   key: str = ""
+  kind: str = "car"
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,10 +316,11 @@ class CarBox:
   scale: float
 
 
-def car_box(lateral_m: float, depth: float) -> CarBox:
+def car_box(lateral_m: float, depth: float, kind: str = "car") -> CarBox:
   k = FOCAL / depth
   x, y = project_depth(lateral_m, depth)
-  return CarBox(x, y, CAR_WIDTH_M * k, CAR_HEIGHT_M * k, k)
+  width, height = KIND_SIZE_M.get(kind, KIND_SIZE_M["car"])
+  return CarBox(x, y, width * k, height * k, k)
 
 
 def lead_one(state: ClusterUiState) -> DetectedVehicle | None:
@@ -331,11 +343,24 @@ class CarCandidate:
   speed_mps: float
   lead: bool = False
   blindspot: bool = False
+  kind: str = "car"
+
+
+def camera_kind_at(objects, forward_m: float, lateral_m: float) -> tuple[int, str] | None:
+  """(index, kind) of the camera object nearest (forward_m, lateral_m) within the match window, else None."""
+  best = None
+  for index, obj in enumerate(objects):
+    dx, dy = abs(obj.forward_m - forward_m), abs(obj.lateral_m - lateral_m)
+    if dx < CAMERA_MATCH_FORWARD_M and dy < CAMERA_MATCH_LATERAL_M and (best is None or dx + dy * 3.0 < best[0]):
+      best = (dx + dy * 3.0, index, obj.kind)
+  return None if best is None else (best[1], best[2])
 
 
 def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
   """Every radar track in range with its ground speed, plus the first lead (key "L1"). The track that is the lead
-  is left out so the lead is drawn once, at the lead's own position; nothing is filtered by speed here."""
+  is left out so the lead is drawn once, at the lead's own position; nothing is filtered by speed here.
+  On a GM each takes the class of the camera object at its place (car, truck, moto, ped), and camera objects no
+  track matches are added (key "c<id>")."""
   lead = lead_one(state)
   ego_mps = max(0.0, (state.speed_kph or 0.0) / 3.6)
   tracks = []
@@ -358,23 +383,44 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
       if score < best:
         best, lead_index = score, index
 
+  objects = tuple(getattr(state, "camera_objects", ()) or ())
+  matched: set[int] = set()
+
+  def kind_at(forward_m: float, lateral_m: float) -> str:
+    hit = camera_kind_at(objects, forward_m, lateral_m)
+    if hit is None:
+      return "car"
+    matched.add(hit[0])
+    return hit[1]
+
   out = []
   for index, (point, speed_mps) in enumerate(tracks):
     if index == lead_index:
       continue
-    blindspot = point.longitudinal_m < 8.0 and (
+    kind = kind_at(point.longitudinal_m, point.lateral_m)
+    blindspot = kind != "ped" and point.longitudinal_m < 8.0 and (
       (state.left_blindspot and point.lateral_m < -1.5) or (state.right_blindspot and point.lateral_m > 1.5))
-    out.append(CarCandidate(point.label, point.longitudinal_m, point.lateral_m, speed_mps, blindspot=blindspot))
+    out.append(CarCandidate(point.label, point.longitudinal_m, point.lateral_m, speed_mps, blindspot=blindspot, kind=kind))
   if lead is not None:
     speed = lead_speed_kph(lead, state.speed_kph)
-    out.append(CarCandidate("L1", lead.longitudinal_m, lead.lateral_m, (speed or 0.0) / 3.6, lead=True))
+    out.append(CarCandidate("L1", lead.longitudinal_m, lead.lateral_m, (speed or 0.0) / 3.6, lead=True,
+                            kind=kind_at(lead.longitudinal_m, lead.lateral_m)))
+  for index, obj in enumerate(objects):
+    if index in matched or not 0.0 < obj.forward_m < TRACK_MAX_FORWARD_M or abs(obj.lateral_m) >= TRACK_MAX_LATERAL_M:
+      continue
+    oncoming = obj.oncoming and obj.kind != "ped"
+    speed_mps = -CAMERA_ONLY_SPEED_MPS if oncoming else max(CAMERA_ONLY_SPEED_MPS, ego_mps)
+    blindspot = obj.kind != "ped" and obj.forward_m < 8.0 and (
+      (state.left_blindspot and obj.lateral_m < -1.5) or (state.right_blindspot and obj.lateral_m > 1.5))
+    out.append(CarCandidate(f"c{obj.object_id}", obj.forward_m, obj.lateral_m, speed_mps, blindspot=blindspot,
+                            kind=obj.kind))
   return out
 
 
 def scene_cars(state: ClusterUiState) -> list[SceneCar]:
   """One frame on its own (no smoothing): moving tracks and the lead, far to near. Stationary returns left out."""
   cars = [SceneCar(c.lateral_m, c.forward_m, car_depth(c.forward_m, c.lateral_m), lead=c.lead,
-                   oncoming=c.speed_mps < 0.0 and not c.lead, blindspot=c.blindspot)
+                   oncoming=c.speed_mps < 0.0 and not c.lead, blindspot=c.blindspot, kind=c.kind)
           for c in car_candidates(state) if c.lead or abs(c.speed_mps) >= STATIONARY_MPS]
   cars.sort(key=lambda car: car.depth, reverse=True)
   return cars
@@ -461,6 +507,9 @@ class SmoothCar:
   last_t: float = 0.0
   coast: float | None = None
   hist: list = None        # (t, forward) of the last COAST_WINDOW_S while seen
+  kind: str = "car"        # drawn as; kind_cand must hold KIND_HOLD_S before it replaces kind
+  kind_cand: str = "car"
+  kind_since: float = 0.0
 
   @property
   def opacity(self) -> float:
@@ -637,6 +686,8 @@ class Layout2Smoother:
         for kk, o in self.cars.items():
           if kk in seen or o.last_t >= now or o.lead != c.lead:
             continue
+          if not c.lead and KIND_FAMILY.get(o.kind) != KIND_FAMILY.get(c.kind):
+            continue  # a person never takes over a car's fading track
           dx, dy = abs(o.forward - c.forward_m), abs(o.lateral - c.lateral_m)
           if dx < max(3.0, 0.12 * abs(c.forward_m)) and dy < 1.3 and (best is None or dx + dy < best[0]):
             best = (dx + dy, kk)
@@ -651,7 +702,7 @@ class Layout2Smoother:
         moving = c.lead or fast >= MOVING_SHOW_MPS
         car = SmoothCar(c.forward_m, c.lateral_m, c.speed_mps, 1.0 if snap and moving else 0.0, moving,
                         c.speed_mps < -ONCOMING_MPS and not c.lead, 1.0 if c.blindspot else 0.0, c.lead, uid=self.uid,
-                        hist=[])
+                        hist=[], kind=c.kind, kind_cand=c.kind, kind_since=now)
       else:
         car.forward += (c.forward_m - car.forward) * ease(dt, CAR_TAU_FORWARD_S)
         car.lateral += (c.lateral_m - car.lateral) * ease(dt, CAR_TAU_LATERAL_S)
@@ -662,6 +713,10 @@ class Layout2Smoother:
         elif c.speed_mps > ONCOMING_MPS:
           car.oncoming = False
         car.glow = approach(car.glow, 1.0 if c.blindspot else 0.0, dt, GLOW_FADE_S)
+        if c.kind != car.kind_cand:
+          car.kind_cand, car.kind_since = c.kind, now
+        if car.kind_cand != car.kind and now - car.kind_since >= KIND_HOLD_S:
+          car.kind = car.kind_cand
       car.lead, car.present, car.last_t, car.coast = c.lead, True, now, None
       car.hist = [h for h in (car.hist or []) if now - h[0] <= COAST_WINDOW_S] + [(now, c.forward_m)]
       self.cars[k] = car
@@ -707,7 +762,7 @@ class Layout2Smoother:
       if car.opacity <= 0.0:
         continue
       cars.append(SceneCar(car.lateral, car.forward, car_depth(car.forward, car.lateral), lead=car.lead, oncoming=car.oncoming,
-                           blindspot=car.glow > 0.5, opacity=car.opacity, glow=car.glow, key=key))
+                           blindspot=car.glow > 0.5, opacity=car.opacity, glow=car.glow, key=key, kind=car.kind))
       if car.lead:
         lead = LeadView(car.forward, car.lateral, car.speed * 3.6, self.lead_radar, car.opacity)
     cars.sort(key=lambda car: car.depth, reverse=True)
@@ -727,6 +782,9 @@ class Layout2Smoother:
 # The Navdy HUD's car (its SDF renderer, tools/navdy_vehicle_render.py) rendered for this scene: 4 elevations x 13
 # yaws in assets/layout2_vehicles (tools/gen_layout2_vehicle_sprites.py). Grey, painted by the draw tint; the lamp
 # masks are tinted separately. Each frame is placed by the ground point under the car's rear centre.
+# The same renderer's truck, motorcycle and pedestrian (meta_<kind>.txt, <kind>_e*_y*.png; a person stands on its
+# feet and has no lamps) are drawn for what the GM camera classifies (2026-12-01).
+SPRITE_KINDS = ("car", "truck", "moto", "ped")
 SPRITE_DIR = Path(__file__).resolve().parent / "assets" / "layout2_vehicles"
 SPRITE_EYE_DROP_M = 3.2   # the camera height above a car's mid-height, for the viewing elevation
 BODY_TONES = {  # neutral paints only, so the blue lead stays the one colour on the road
@@ -747,15 +805,15 @@ class SpriteFrame:
   px_per_m: float
 
 
-def load_sprite_meta(directory: Path = SPRITE_DIR) -> dict[tuple[int, int], SpriteFrame]:
+def load_sprite_meta(directory: Path = SPRITE_DIR, kind: str = "car") -> dict[tuple[int, int], SpriteFrame]:
   frames = {}
-  with open(directory / "meta.txt", encoding="utf-8") as f:
+  with open(directory / ("meta.txt" if kind == "car" else f"meta_{kind}.txt"), encoding="utf-8") as f:
     for line in f:
       if not line.strip() or line.startswith("#"):
         continue
       ei, elev, yi, yaw, w, h, ax, ay, ppm = line.split()
       key = (int(ei), int(yi))
-      frames[key] = SpriteFrame(f"car_e{ei}_y{int(yi):02d}", float(elev), float(yaw), int(w), int(h), float(ax),
+      frames[key] = SpriteFrame(f"{kind}_e{ei}_y{int(yi):02d}", float(elev), float(yaw), int(w), int(h), float(ax),
                                 float(ay), float(ppm))
   return frames
 

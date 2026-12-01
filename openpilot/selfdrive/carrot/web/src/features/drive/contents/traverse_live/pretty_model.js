@@ -202,10 +202,23 @@ export function pathAlpha(forward) {
   return t < 0.7 ? 0.55 + (0.14 - 0.55) * t / 0.7 : 0.14 * (1 - (t - 0.7) / 0.3);
 }
 
-export function carBox(vp, lateral, depth) {
+/** What the camera says an object is, as the 3D view draws it (view.js vehicleModel): GM camera type 3 motorcycle,
+ * 4 pedestrian, 2 truck when wider than 2.1 m (a narrower one is a pickup, drawn as a car); radar-only is a car. */
+export function objectKind(type, width = 1.8) {
+  if (type === 3) return 'moto';
+  if (type === 4) return 'ped';
+  if (type === 2 && width > 2.1) return 'truck';
+  return 'car';
+}
+/** [width, height] in metres of each kind's sprite, for the shadow, the lead ring and the plain stand-in. */
+export const KIND_SIZE_M = Object.freeze({ car: [CAR_WIDTH_M, CAR_HEIGHT_M], truck: [2.45, 3.3], moto: [0.8, 1.75], ped: [0.6, 1.75] });
+const KIND_FAMILY = { car: 'vehicle', truck: 'vehicle', moto: 'moto', ped: 'ped' };
+
+export function carBox(vp, lateral, depth, kind = 'car') {
   const k = vp.focal / depth;
   const [x, y] = projectDepth(vp, lateral, depth);
-  return { cx: x, gy: y, w: CAR_WIDTH_M * k, h: CAR_HEIGHT_M * k, scale: k };
+  const [w, h] = KIND_SIZE_M[kind] || KIND_SIZE_M.car;
+  return { cx: x, gy: y, w: w * k, h: h * k, scale: k };
 }
 
 // ---------- vehicle sprites (the Navdy HUD's car, assets/pretty/sprites.json) ----------
@@ -253,11 +266,24 @@ export function roadSlopeAt(lines, forward) {
 export const sceneHeading = (slope) => Math.atan2(slope, Z_SCALE);
 
 
+function indexKind(frames) {
+  const elevs = [...new Set(frames.map((f) => f.elev))].sort((a, b) => a - b);
+  const yaws = [...new Set(frames.map((f) => f.yaw))].sort((a, b) => a - b);
+  const byAngle = new Map(frames.map((f) => [`${f.elev}|${f.yaw}`, f]));
+  return { elevs, yaws, byAngle };
+}
+/** Frames by kind (car, truck, moto, ped; an atlas from before 2026-12-01 has cars only, with no `kind`); the car's
+ * elevs, yaws and byAngle stay at the top for callers that only draw cars. */
 export function indexSprites(meta) {
-  const elevs = [...new Set(meta.frames.map((f) => f.elev))].sort((a, b) => a - b);
-  const yaws = [...new Set(meta.frames.map((f) => f.yaw))].sort((a, b) => a - b);
-  const byAngle = new Map(meta.frames.map((f) => [`${f.elev}|${f.yaw}`, f]));
-  return { meta, elevs, yaws, byAngle };
+  const groups = new Map();
+  for (const f of meta.frames) {
+    const kind = f.kind || 'car';
+    if (!groups.has(kind)) groups.set(kind, []);
+    groups.get(kind).push(f);
+  }
+  const kinds = {};
+  for (const [kind, frames] of groups) kinds[kind] = indexKind(frames);
+  return { meta, kinds, ...(kinds.car || indexKind(meta.frames)) };
 }
 
 function bracket(values, v) {
@@ -267,7 +293,8 @@ function bracket(values, v) {
 }
 
 /** Up to four frames around the viewing angles with bilinear weights, heaviest first (summing to 1). */
-export function spriteBlend(index, vp, lateral, depth, heading = 0) {
+export function spriteBlend(index, vp, lateral, depth, heading = 0, kind = 'car') {
+  index = index.kinds?.[kind] || index;   // a kind the atlas lacks is drawn as a car
   const [elev, yaw] = spriteAngles(vp, lateral, depth, heading);
   const [e0, e1, fe] = bracket(index.elevs, elev);
   const [y0, y1, fy] = bracket(index.yaws, yaw);
@@ -317,6 +344,7 @@ const LINE_TAU_NEAR_S = 0.20, LINE_TAU_FAR_S = 0.75, LINE_TAU_FAR_AT_M = 80, LIN
 const CAR_TAU_FORWARD_S = 0.16, CAR_TAU_LATERAL_S = 0.28, CAR_TAU_SPEED_S = 0.3, CAR_FADE_IN_S = 0.5, CAR_FADE_OUT_S = 0.8;
 const COAST_WINDOW_S = 0.6, LEAD_SNAP_FORWARD_M = 60, LEAD_SNAP_LATERAL_M = 4;
 const MOVING_SHOW_MPS = 2.5, MOVING_HIDE_MPS = 1.2, ONCOMING_MPS = 1.0, GLOW_FADE_S = 0.35, ACCEL_TAU_S = 0.2;
+const KIND_HOLD_S = 0.6;   // the camera's class must hold this long before a drawn object changes kind (tracker.js)
 const ALERT_FADE_IN_S = 0.18, ALERT_FADE_OUT_S = 0.3, RESET_GAP_S = 1.0;
 
 export const ease = (dt, tau) => (dt <= 0 ? 0 : (tau <= 0 ? 1 : 1 - Math.exp(-dt / tau)));
@@ -357,7 +385,7 @@ export function laneKeys(lanes) {
 
 /** Display-only easing; update() once per drawn frame with a monotonic time in seconds.
  * input: { speedKph, engaged, lanes:[{points, style}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
- *   speed, lead, blindspot}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null,
+ *   speed, lead, blindspot, kind}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null,
  *   bsm:[left, right] } */
 export class PrettySmoother {
   constructor() {
@@ -441,6 +469,7 @@ export class PrettySmoother {
         let best = null;
         for (const [kk, o] of this.cars) {
           if (seen.has(kk) || o.lastT >= now || o.lead !== !!c.lead) continue;
+          if (!c.lead && KIND_FAMILY[o.kind] !== KIND_FAMILY[c.kind || 'car']) continue;   // a pedestrian never takes over a car
           const dx = Math.abs(o.forward - c.forward), dy = Math.abs(o.lateral - c.lateral);
           if (dx < Math.max(3, 0.12 * Math.abs(c.forward)) && dy < 1.3 && (!best || dx + dy < best[0])) best = [dx + dy, kk];
         }
@@ -452,7 +481,7 @@ export class PrettySmoother {
         const moving = !!c.lead || fast >= MOVING_SHOW_MPS;
         car = { forward: c.forward, lateral: c.lateral, speed: c.speed, vis: snap && moving ? 1 : 0, moving,
           oncoming: c.speed < -ONCOMING_MPS && !c.lead, glow: c.blindspot ? 1 : 0, lead: !!c.lead, uid: this.uid,
-          present: true, lastT: now, coast: null, hist: [] };
+          present: true, lastT: now, coast: null, hist: [], kind: c.kind || 'car', kindCand: c.kind || 'car', kindSince: now };
       } else {
         car.forward += (c.forward - car.forward) * ease(dt, CAR_TAU_FORWARD_S);
         car.lateral += (c.lateral - car.lateral) * ease(dt, CAR_TAU_LATERAL_S);
@@ -461,6 +490,9 @@ export class PrettySmoother {
         if (c.speed < -ONCOMING_MPS) car.oncoming = !c.lead;
         else if (c.speed > ONCOMING_MPS) car.oncoming = false;
         car.glow = approach(car.glow, c.blindspot ? 1 : 0, dt, GLOW_FADE_S);
+        const kind = c.kind || 'car';
+        if (kind !== car.kindCand) { car.kindCand = kind; car.kindSince = now; }
+        if (car.kindCand !== car.kind && now - car.kindSince >= KIND_HOLD_S) car.kind = car.kindCand;
       }
       car.lead = !!c.lead; car.present = true; car.lastT = now; car.coast = null;
       car.hist = (car.hist || []).filter((h) => now - h[0] <= COAST_WINDOW_S);
@@ -512,7 +544,8 @@ export class PrettySmoother {
       const opacity = smoothstep(car.vis);
       if (opacity <= 0) continue;
       cars.push({ key, lateral: car.lateral, forward: car.forward, depth: carDepth(car.forward, car.lateral), lead: car.lead,
-        oncoming: car.oncoming, glow: car.glow, opacity, heading: sceneHeading(roadSlopeAt(along, car.forward + 2)) });
+        oncoming: car.oncoming, glow: car.glow, opacity, heading: sceneHeading(roadSlopeAt(along, car.forward + 2)),
+        kind: car.kind || 'car' });
       if (car.lead) lead = { forward: car.forward, lateral: car.lateral, speedKph: car.speed * 3.6, radar: this.leadRadar, opacity };
     }
     cars.sort((a, b) => b.depth - a.depth);

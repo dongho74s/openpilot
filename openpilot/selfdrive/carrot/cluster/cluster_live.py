@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from cluster_config import BLUE, DEFAULT_LANE_WIDTH_M, SHOW_PLOT_MODE_PARAM
+from cluster_gm_camera import GmCameraCanReader
 from cluster_models import (
     ClusterAlert,
     ClusterUiState,
@@ -312,6 +313,10 @@ class OpenpilotLiveSource:
             self.parser.trip_report_tracker.set_onroad(onroad_state)
         if self._service_alive("carState"):
             profile_stage = self._profile_start()
+            self._read_gm_camera_objects()
+            self._profile_add("source.live.gm_camera_objects", profile_stage)
+
+            profile_stage = self._profile_start()
             event_t = self._service_time("carState")
             frame = self.parser._frame_from_car_state(self.sm["carState"], event_t)
             self._profile_add("source.live.car_frame", profile_stage)
@@ -330,6 +335,16 @@ class OpenpilotLiveSource:
 
         self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
         return self.last_state
+
+    def _read_gm_camera_objects(self) -> None:
+        """On a GM, what the front camera says each nearby object is (layout 2 draws people and motorcycles as such).
+        Without the `can` subscription (the in-car default) its object frames are read from the raw socket."""
+        if "can" in self.services or self.parser.car_brand != "gm":
+            return
+        reader = self.__dict__.get("_gm_camera_reader")
+        if reader is None:
+            reader = self.__dict__["_gm_camera_reader"] = GmCameraCanReader(self.messaging, self.log, self.parser.gm_camera)
+        reader.poll()
 
     def _with_live_hud_state(self, state: ClusterUiState) -> ClusterUiState:
         now = time.monotonic()

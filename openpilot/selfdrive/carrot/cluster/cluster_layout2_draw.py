@@ -448,7 +448,7 @@ class Layout2DrawMixin:
                        [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
 
     for car in view.cars:
-      box = L2.car_box(car.lateral_m, car.depth)
+      box = L2.car_box(car.lateral_m, car.depth, car.kind)
       fade = L2.side_fade(box.center_x) * car.opacity
       if fade <= 0.0:
         continue
@@ -458,7 +458,7 @@ class Layout2DrawMixin:
       opacity = (0.55 if car.oncoming else 1.0) * fade
       self._l2_car_decals(box, pal, ring=ring, ring_alpha=ring_alpha, glow=car.glow, opacity=opacity)
       paint = pal.lead if car.lead else L2.body_tone(car.key, self._layout2_is_dark())
-      if not self._l2_sprite(car.lateral_m, car.depth, paint, opacity, lamps=not car.oncoming):
+      if not self._l2_sprite(car.lateral_m, car.depth, paint, opacity, lamps=not car.oncoming, kind=car.kind):
         self._l2_car(box, body, pal.car_top, pal, oncoming=car.oncoming, opacity=opacity)
     ego = L2.car_box(0.0, L2.EGO_DEPTH)
     self._l2_car_decals(ego, pal)
@@ -476,10 +476,12 @@ class Layout2DrawMixin:
         return
       sprites = self._l2_sprites_now
       if sprites:
-        frame = L2.nearest_frame(sprites[0], car.lateral_m, car.depth)
+        frame = L2.nearest_frame(sprites[0].get(car.kind) or sprites[0]["car"], car.lateral_m, car.depth)
         top = L2.sprite_rect(frame, car.lateral_m, car.depth)[1] + 4.0
       else:
-        top = ground - L2.CAR_HEIGHT_M * L2.FOCAL / car.depth
+        top = ground - L2.car_box(car.lateral_m, car.depth, car.kind).height
+      if abs(x - 960.0) < 260.0:
+        top = max(top, 103.0)  # a tall truck close ahead: the label stays below the status chip (26..66)
       self._l2_text(f"{view.lead.forward_m:.1f} m", x, top - 21.0, 24.0, _with_alpha(pal.fg, fade), "semibold",
                     anchor="center")
       return
@@ -544,44 +546,38 @@ class Layout2DrawMixin:
 
   # --- vehicle sprites (the Navdy HUD's car) ---------------------------------------------------------------------
   def _l2_vehicle_sprites(self):
-    """(frames, {name: (body texture, lamp texture)}); None when they cannot be loaded (the flat 2D car is drawn)."""
+    """({kind: frames}, {name: (body texture, lamp texture or None, lamp box in the frame)}); None when the car's
+    cannot be loaded (the flat 2D car is drawn). A truck, motorcycle or pedestrian that fails to load is drawn as the
+    car. Lamp masks are cut to their lit box: most of a frame has no lamp (and a person none at all)."""
     sprites = self.__dict__.get("_l2_sprites")
     if sprites is not None or self.__dict__.get("_l2_sprites_failed"):
       return sprites
-    textures = {}
-    try:
-      frames = L2.load_sprite_meta()
-      for frame in frames.values():
-        pair = []
-        for suffix in ("", "_lamp"):
-          texture = rl.load_texture(str(L2.SPRITE_DIR / f"{frame.name}{suffix}.png"))
-          if texture.id <= 0:
-            raise RuntimeError(f"{frame.name}{suffix}.png did not load")
-          try:
-            rl.gen_texture_mipmaps(rl.ffi.addressof(texture))
-            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
-          except Exception:
-            rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-          pair.append(texture)
-        textures[frame.name] = tuple(pair)
-      self.__dict__["_l2_sprites"] = (frames, textures)
-      return self.__dict__["_l2_sprites"]
-    except Exception as exc:
-      print(f"Layout 2 vehicle sprites unavailable, drawing flat cars: {exc}")
-      for pair in textures.values():
-        for texture in pair:
-          rl.unload_texture(texture)
-      self.__dict__["_l2_sprites_failed"] = True
-      return None
+    textures, kinds = {}, {}
+    for kind in L2.SPRITE_KINDS:
+      loaded = {}
+      try:
+        frames = L2.load_sprite_meta(kind=kind)
+        for frame in frames.values():
+          body = _l2_sprite_texture(rl.load_texture(str(L2.SPRITE_DIR / f"{frame.name}.png")), f"{frame.name}.png")
+          loaded[frame.name] = (body, None, (0.0, 0.0, 0.0, 0.0))
+          loaded[frame.name] = (body, *_l2_lamp_texture(L2.SPRITE_DIR / f"{frame.name}_lamp.png"))
+      except Exception as exc:
+        _unload_sprite_textures(loaded.values())
+        if kind == "car":
+          print(f"Layout 2 vehicle sprites unavailable, drawing flat cars: {exc}")
+          _unload_sprite_textures(textures.values())
+          self.__dict__["_l2_sprites_failed"] = True
+          return None
+        print(f"Layout 2 {kind} sprites unavailable, drawing it as a car: {exc}")
+        continue
+      textures.update(loaded)
+      kinds[kind] = frames
+    self.__dict__["_l2_sprites"] = (kinds, textures)
+    return self.__dict__["_l2_sprites"]
 
   def _close_layout2_sprites(self) -> None:
     sprites = self.__dict__.get("_l2_sprites")
-    for pair in (sprites[1].values() if sprites else ()):
-      for texture in pair:
-        try:
-          rl.unload_texture(texture)
-        except Exception:
-          pass
+    _unload_sprite_textures(sprites[1].values() if sprites else ())
     self.__dict__["_l2_sprites"] = None
     self.__dict__["_l2_sprites_failed"] = False
 
@@ -589,11 +585,12 @@ class Layout2DrawMixin:
     self._close_layout2_fonts()
     self._close_layout2_sprites()
 
-  def _l2_sprite(self, lateral_m: float, depth: float, paint, opacity: float, *, lamps: bool) -> bool:
+  def _l2_sprite(self, lateral_m: float, depth: float, paint, opacity: float, *, lamps: bool, kind: str = "car") -> bool:
     sprites = self.__dict__.get("_l2_sprites_now")
     if not sprites or opacity <= 0.0:
       return bool(sprites)
-    frames, textures = sprites
+    kinds, textures = sprites
+    frames = kinds.get(kind) or kinds["car"]
     # Cross-fade the frames around the viewing angle: frame k is drawn over the ones before it with alpha
     # w_k / (w_1 + .. + w_k), which composes to the weighted mix where they overlap.
     layers = []
@@ -606,15 +603,19 @@ class Layout2DrawMixin:
       if draw_lamps and not lamps:
         break
       for frame, mix in layers:
-        body, lamp = textures[frame.name]
+        body, lamp, (lx, ly, lw, lh) = textures[frame.name]
         x, y, w, h = L2.sprite_rect(frame, lateral_m, depth)
-        src = rl.Rectangle(0.0, 0.0, float(frame.width), float(frame.height))
-        dst = rl.Rectangle(x, y, w, h)
         a = int(round(255 * opacity * mix))
         if draw_lamps:
-          rl.draw_texture_pro(lamp, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, int(round(a * 0.85))))
+          if lamp is None:
+            continue
+          sx, sy = w / frame.width, h / frame.height
+          rl.draw_texture_pro(lamp, rl.Rectangle(0.0, 0.0, lw, lh), rl.Rectangle(x + lx * sx, y + ly * sy, lw * sx, lh * sy),
+                              rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, int(round(a * 0.85))))
         else:
-          rl.draw_texture_pro(body, src, dst, rl.Vector2(0.0, 0.0), 0.0, rl.Color(paint[0], paint[1], paint[2], a))
+          src = rl.Rectangle(0.0, 0.0, float(frame.width), float(frame.height))
+          rl.draw_texture_pro(body, src, rl.Rectangle(x, y, w, h), rl.Vector2(0.0, 0.0), 0.0,
+                              rl.Color(paint[0], paint[1], paint[2], a))
     return True
 
   # --- right: status row and card ----------------------------------------------------------------------------------
@@ -921,3 +922,42 @@ L2_DESIGN_HEIGHT = 480.0
 
 def _a(rgb: int, alpha: float = 1.0):
   return L2._a(rgb, alpha)
+
+
+def _l2_sprite_texture(texture, name: str):
+  """A loaded sprite texture with mipmaps and trilinear filtering (bilinear where mipmaps fail)."""
+  if texture.id <= 0:
+    raise RuntimeError(f"{name} did not load")
+  try:
+    rl.gen_texture_mipmaps(rl.ffi.addressof(texture))
+    rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+  except Exception:
+    rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+  return texture
+
+
+def _l2_lamp_texture(path: Path):
+  """(texture or None, (x, y, w, h) of the lit box in the frame): the lamp mask cut to its lit pixels."""
+  image = rl.load_image(str(path))
+  try:
+    if image.width <= 0 or image.height <= 0:
+      raise RuntimeError(f"{path.name} did not load")
+    box = rl.get_image_alpha_border(image, 0.0)
+    if box.width < 1.0 or box.height < 1.0:
+      return None, (0.0, 0.0, 0.0, 0.0)
+    rl.image_crop(rl.ffi.addressof(image), box)
+    texture = rl.load_texture_from_image(image)
+  finally:
+    rl.unload_image(image)
+  return _l2_sprite_texture(texture, path.name), (float(box.x), float(box.y), float(box.width), float(box.height))
+
+
+def _unload_sprite_textures(entries) -> None:
+  for body, lamp, _box in entries:
+    for texture in (body, lamp):
+      if texture is None:
+        continue
+      try:
+        rl.unload_texture(texture)
+      except Exception:
+        pass

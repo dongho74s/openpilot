@@ -613,3 +613,127 @@ def test_layout2_card_takes_the_live_carrot_navi_map_and_nothing_else():
   assert pick(live) is map_frame
   assert pick(replace(live, map_stream_stalled=True)) is None, "a stalled stream shows the plain turn card"
   assert pick(replace(live, media=(other, replace(map_frame, present=False)))) is None
+
+
+# --- what each object is (GM front camera classes) ----------------------------------------------------------------
+def camera_frame(object_id, obj_type, range_m, azimuth_deg, width_m, oncoming=False):
+  """One F_Vision_Obj_Track frame as the carrot web's state.js reads it."""
+  az, rng = round(azimuth_deg * 10) & 0x3FF, round(range_m * 10)
+  return bytes([object_id << 2, (0 if oncoming else 0x80) | (obj_type << 3) | (az >> 7), ((az & 0x7F) << 1) | (rng >> 11),
+                (rng >> 3) & 0xFF, (rng & 7) << 5, 0, 0, round(width_m / 0.25) & 0x3F])
+
+
+def test_gm_camera_objects_decode_like_the_web():
+  import cluster_gm_camera as G
+  person = G.decode_gm_camera_object(0x422, camera_frame(5, 4, 18.0, 8.0, 0.5, oncoming=True))
+  assert person.kind == "ped" and person.oncoming and person.object_id == 5
+  assert person.lateral_m == pytest.approx(-18.0 * __import__("math").sin(__import__("math").radians(8.0)), abs=0.01)
+  assert person.forward_m == pytest.approx(18.0 * __import__("math").cos(__import__("math").radians(8.0)) - 1.52, abs=0.01)
+  assert G.decode_gm_camera_object(0x423, camera_frame(6, 3, 30.0, -6.0, 0.75)).kind == "moto"
+  assert G.decode_gm_camera_object(0x441, camera_frame(7, 2, 45.0, 0.0, 2.5)).kind == "truck"
+  assert G.decode_gm_camera_object(0x441, camera_frame(7, 2, 45.0, 0.0, 1.75)).kind == "car"   # a pickup
+  assert G.decode_gm_camera_object(0x421, camera_frame(0, 1, 20.0, 0.0, 1.8)) is None          # empty slot
+  assert G.decode_gm_camera_object(0x460, camera_frame(3, 1, 20.0, 0.0, 1.8)) is None          # not an object frame
+  store = G.GmCameraObjects()
+  store.feed(0x422, camera_frame(5, 4, 18.0, 8.0, 0.5), 10.0)
+  assert len(store.at(10.2)) == 1 and store.at(10.3) == (), "a slot not refreshed for 0.25 s is empty"
+
+
+def cam(object_id, kind, forward, lateral, oncoming=False):
+  from cluster_models import CameraObject
+  return CameraObject(object_id, forward, lateral, 1.8, kind, oncoming)
+
+
+def test_radar_tracks_take_the_camera_class_and_camera_only_people_are_added():
+  lead = DetectedVehicle("L1", 30.0, 0.2, source="radarState", primary=True, absolute_speed_kph=60.0, radar_track_id=4)
+  state = base_state(
+    speed_kph=60.0, detected_vehicles=(lead,),
+    radar_points=(track("T4", 30.2, 0.2, 60.0), track("T8", 20.0, 3.6, 62.0), track("T9", 40.0, -3.5, 65.0)),
+    camera_objects=(cam(1, "truck", 31.0, 0.0), cam(2, "moto", 21.5, 3.2), cam(3, "ped", 15.0, 6.5, oncoming=True)),
+  )
+  by_key = {c.key: c for c in L2.car_candidates(state)}
+  assert by_key["L1"].kind == "truck", "the lead is the truck the camera sees there"
+  assert by_key["T8"].kind == "moto" and by_key["T9"].kind == "car"
+  assert by_key["c3"].kind == "ped" and by_key["c3"].speed_mps > 0, "a person is never drawn as oncoming"
+  assert "c1" not in by_key and "c2" not in by_key, "a camera object a radar track matched is not drawn twice"
+  assert {c.kind for c in L2.scene_cars(state)} == {"truck", "moto", "car", "ped"}
+  # a person beside us is never marked as a car in the blind spot
+  near = base_state(speed_kph=60.0, right_blindspot=True, camera_objects=(cam(4, "ped", 4.0, 3.0),))
+  assert not L2.car_candidates(near)[0].blindspot
+
+
+def test_a_drawn_object_changes_kind_only_once_the_camera_keeps_the_new_class():
+  sm = L2.Layout2Smoother()
+  def at(t, kind):
+    return sm.update(base_state(speed_kph=60.0, radar_points=(track("T3", 25.0, 3.5, 70.0),),
+                                camera_objects=(cam(1, kind, 25.5, 3.4),)), t).cars[0].kind
+  assert at(0.0, "car") == "car"
+  assert at(0.05, "truck") == "car" and at(0.5, "truck") == "car"
+  assert at(0.7, "truck") == "truck"
+  # the truck drops out and a person shows up at the same place under a new id: a new object, not the truck
+  sm.update(base_state(speed_kph=60.0), 0.75)
+  view = sm.update(base_state(speed_kph=60.0, camera_objects=(cam(9, "ped", 25.5, 3.6),)), 0.8)
+  assert sorted(c.kind for c in view.cars) == ["ped", "truck"]
+
+
+def test_every_kind_has_sprites_at_the_same_angles():
+  for kind in L2.SPRITE_KINDS:
+    frames = L2.load_sprite_meta(kind=kind)
+    assert len(frames) == 4 * 13, kind
+    for frame in frames.values():
+      assert frame.name.startswith(f"{kind}_")
+      for suffix in ("", "_lamp"):
+        assert (L2.SPRITE_DIR / f"{frame.name}{suffix}.png").is_file()
+  depth = L2.scene_depth(20.0)
+  height = {kind: L2.sprite_rect(L2.nearest_frame(L2.load_sprite_meta(kind=kind), 0.0, depth), 0.0, depth)[3]
+            for kind in L2.SPRITE_KINDS}
+  assert height["truck"] > 1.6 * height["car"] and height["ped"] > height["car"], "a truck and a person stand taller"
+  assert L2.car_box(0.0, depth, "ped").width < 0.4 * L2.car_box(0.0, depth).width
+
+
+def test_the_live_hud_reads_camera_objects_from_the_raw_can_socket_only_on_a_gm():
+  import cluster_gm_camera as G
+  from cluster_route_replay import RouteLogParser
+  parser = RouteLogParser(recompute_cutins=False)
+  # a route log's `can` events feed the same store (the in-car HUD has no `can` subscription; see below)
+  msg = types.SimpleNamespace(address=0x422, src=1, dat=camera_frame(5, 4, 18.0, 8.0, 0.5))
+  parser._update_can_detections([msg], 5.0)
+  assert parser.gm_camera.at(5.0) == (), "only on a GM"
+  parser.car_brand = "gm"
+  parser._update_can_detections([msg], 5.0)
+  assert [o.kind for o in parser.gm_camera.at(5.0)] == ["ped"]
+
+  drained = []
+  messaging = types.SimpleNamespace(sub_sock=lambda name, conflate: ("sock", name, conflate),
+                                    drain_sock_raw=lambda sock: drained.append(sock) or [b"raw"])
+  store = G.GmCameraObjects()
+  picked = [(1, 0x423, 6_960_000_000, camera_frame(6, 3, 30.0, -6.0, 0.75))]
+  reader = G.GmCameraCanReader(messaging, None, store, picker=types.SimpleNamespace(pick=lambda raws, log: picked))
+  clock = iter([100.0, 100.05, 100.2])
+  assert reader.poll(clock=lambda: next(clock))
+  assert drained == [("sock", "can", False)]
+  assert [o.kind for o in store.at(7.0)] == ["moto"] and store.slots[0x423][0] == pytest.approx(6.96), "at its own time"
+  assert not reader.poll(clock=lambda: next(clock)), "every 100 ms, not every frame"
+  assert reader.poll(clock=lambda: next(clock))
+
+
+def test_the_raw_can_picker_reads_capnp_bytes_like_pycapnp():
+  log = pytest.importorskip("openpilot.cereal").log
+  from cluster_raw_can import RawCanPicker
+
+  def can_event(mono, frames):
+    msg = log.Event.new_message(logMonoTime=mono, valid=True)
+    msg.init("can", len(frames))
+    for i, (addr, src, dat) in enumerate(frames):
+      msg.can[i].address = addr
+      msg.can[i].src = src
+      msg.can[i].dat = dat
+    return msg.to_bytes()
+  picker = RawCanPicker({1: range(0x421, 0x427)})
+  raws = [can_event(10, [(0x421, 1, b"\x01" * 8), (0x421, 0, b"\x02" * 8), (0x184, 1, b"\x03" * 8)]),
+          can_event(20, []),
+          can_event(30, [(0x426, 1, b"\x04" * 8), (0x427, 1, b"\x05" * 8), (0x422, 1, b"\x06" * 3)])]
+  fast = picker.pick_fast(raws)
+  assert fast == picker.pick_capnp(raws, log)
+  assert fast == [(1, 0x421, 10, b"\x01" * 8), (1, 0x426, 30, b"\x04" * 8), (1, 0x422, 30, b"\x06" * 3)]
+  assert picker.pick_fast([raws[0][:-8]]) is None, "a truncated message falls back to pycapnp"

@@ -475,3 +475,93 @@ test("the speed turns red above the camera speed the navigation reports", () => 
   assert.equal(M.speedColor({ speedKph: 60.2, camLimitKph: 60 }, pal), pal.fg);     // shown 60: not above
   assert.equal(M.speedColor({ speedKph: 90, camLimitKph: null }, pal), pal.fg);
 });
+
+// one GM camera object (F_Vision_Obj_Track) as state.js decodes it
+function visionFrame(oid, typ, rangeM, azDeg, widthM, oncoming = false) {
+  const az = Math.round(azDeg * 10) & 0x3FF, rng = Math.round(rangeM * 10);
+  return new Uint8Array([oid << 2, (oncoming ? 0 : 0x80) | (typ << 3) | (az >> 7), ((az & 0x7F) << 1) | (rng >> 11),
+    (rng >> 3) & 0xFF, (rng & 7) << 5, 0, 0, Math.round(widthM / 0.25) & 0x3F]);
+}
+
+test("the camera's class picks the sprite, as in the 3D view: car, truck, motorcycle, pedestrian", () => {
+  assert.equal(M.objectKind(1, 1.8), "car");
+  assert.equal(M.objectKind(2, 2.5), "truck");
+  assert.equal(M.objectKind(2, 1.9), "car");     // a pickup: the 3D view's pickup, a car here
+  assert.equal(M.objectKind(3, 0.8), "moto");
+  assert.equal(M.objectKind(4, 0.5), "ped");
+  assert.equal(M.objectKind(0, 1.8), "car");     // radar only
+  const st = new LiveState();
+  const t = 50;
+  st.onCarState({ vEgo: 15 }, t);
+  const xs = Array.from({ length: 33 }, (_, i) => i * 3);
+  const flat = (y) => ({ x: xs, y: xs.map(() => y) });
+  st.onModel({ laneLines: [flat(-5.4), flat(-1.8), flat(1.8), flat(5.4)], laneLineProbs: [0.9, 0.9, 0.9, 0.9],
+    roadEdges: [flat(-7), flat(7)], position: flat(0) }, t);
+  st.onCanFrames([
+    { bus: 1, addr: 0x422, age: 0, d: visionFrame(5, 4, 18, 8, 0.5, true) },    // a person ahead on the left
+    { bus: 1, addr: 0x423, age: 0, d: visionFrame(6, 3, 30, -6, 0.75) },        // a motorcycle on the right
+    { bus: 1, addr: 0x424, age: 0, d: visionFrame(7, 2, 45, 0, 2.5) },          // a truck ahead
+  ], t);
+  const cars = prettyInput(st, t + 0.05, [], 0).cars;
+  const kindAt = (lat) => cars.find((c) => Math.sign(c.lateral) === Math.sign(lat) && Math.abs(c.lateral) > 0.5)?.kind;
+  assert.equal(kindAt(-1), "ped");               // azimuth left-positive -> lateral right-positive
+  assert.equal(kindAt(1), "moto");
+  assert.equal(cars.find((c) => Math.abs(c.lateral) < 0.5).kind, "truck");
+  // the person is never drawn as oncoming (dimmed) or in a blind spot
+  assert.ok(cars.find((c) => c.kind === "ped").speed > 0);
+});
+
+test("a drawn object changes kind only once the camera keeps the new class, and a person never takes over a car", () => {
+  const s = new M.PrettySmoother();
+  const step = (t, kind, key = "v1") => s.update({ cars: [{ key, forward: 20, lateral: 0, speed: 10, kind }] }, t).cars;
+  assert.equal(step(0, "car")[0].kind, "car");
+  assert.equal(step(0.1, "truck")[0].kind, "car");           // one frame of "truck" is not enough
+  assert.equal(step(0.5, "truck")[0].kind, "car");
+  assert.equal(step(0.75, "truck")[0].kind, "truck");        // held 0.65 s
+  // the camera drops the truck and a pedestrian appears at the same place under a new id: a new object, not the truck
+  s.update({ cars: [] }, 1.0);
+  const view = s.update({ cars: [{ key: "v9", forward: 20, lateral: 0.3, speed: 10, kind: "ped" }] }, 1.1).cars;
+  assert.deepEqual(view.map((c) => c.kind).sort(), ["ped", "truck"]);
+});
+
+test("the atlas has every kind at every angle, with lamp boxes inside the lamp atlas", () => {
+  const meta = JSON.parse(readFileSync(new URL("../assets/pretty/sprites.json", import.meta.url), "utf8"));
+  const index = M.indexSprites(meta);
+  assert.deepEqual(Object.keys(index.kinds).sort(), ["car", "moto", "ped", "truck"]);
+  for (const kind of ["car", "truck", "moto", "ped"]) {
+    const k = index.kinds[kind];
+    assert.deepEqual(k.elevs, [5, 11, 18, 27], kind);
+    assert.equal(k.yaws.length, 13, kind);
+    assert.equal(k.byAngle.size, 52, kind);
+  }
+  for (const f of meta.frames) {
+    assert.ok(f.x + f.w <= meta.width && f.y + f.h <= meta.height);
+    if (!f.lamp) continue;
+    const [lx, ly, lw, lh, ox, oy] = f.lamp;
+    assert.ok(lx + lw <= meta.lampWidth && ly + lh <= meta.lampHeight && ox + lw <= f.w && oy + lh <= f.h);
+  }
+  assert.ok(meta.frames.filter((f) => f.kind === "ped").every((f) => !f.lamp));
+  assert.ok(meta.frames.filter((f) => f.kind === "truck").every((f) => f.lamp));
+  // a truck stands taller than a car and a person is narrower, at the same place
+  const vp = M.sceneViewport(520, 0, 880, 480);
+  const rect = (kind) => M.spriteRect(vp, M.spriteBlend(index, vp, 0, M.carDepth(20, 0), 0, kind)[0][0], 0, M.carDepth(20, 0));
+  assert.ok(rect("truck")[3] > rect("car")[3] * 1.6);
+  assert.ok(rect("ped")[2] < rect("car")[2] * 0.5);
+  // an old car-only atlas still draws every kind (as a car)
+  const old = M.indexSprites({ frames: meta.frames.filter((f) => f.kind === "car").map(({ kind, ...f }) => f) });
+  assert.equal(M.spriteBlend(old, vp, 0, M.carDepth(20, 0), 0, "ped")[0][0].w, rect("car")[2] / (vp.focal / M.carDepth(20, 0) / 80));
+});
+
+test("the atlases are fetched under the stamp of the frame table that places them", async () => {
+  const { loadPrettyAssets } = await import("../src/features/drive/contents/traverse_live/pretty_view.js");
+  const meta = { version: 2, body: "vehicles.png", lamp: "vehicles_lamp.png", stamp: "abc123", frames: [] };
+  const fetched = [], images = [];
+  class FakeImage { set src(v) { images.push(v); queueMicrotask(() => this.onload()); } }
+  const target = {
+    document: { defaultView: { Image: FakeImage }, createElement: () => ({}) },
+    fetch: async (url, opts) => { fetched.push([url, opts?.cache]); return url.endsWith("sprites.json") ? { ok: true, json: async () => meta } : { ok: false }; },
+  };
+  await loadPrettyAssets(target, "/p/");
+  assert.deepEqual(fetched.find(([u]) => u.endsWith("sprites.json")), ["/p/sprites.json", "no-cache"]);
+  assert.deepEqual(images.sort(), ["/p/vehicles.png?v=abc123", "/p/vehicles_lamp.png?v=abc123"]);
+});
