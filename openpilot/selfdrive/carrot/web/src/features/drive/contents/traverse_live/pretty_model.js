@@ -175,6 +175,27 @@ export function pathRibbon(vp, path) {
   return out;
 }
 
+// Blind spot zone (as the 3D view's red patch beside the car): the neighbouring lane from behind us to a little ahead.
+export const BSM_NEAR_M = ROAD_NEAR_M, BSM_FAR_M = 14, BSM_LANE_WIDTH_M = 3.4, BSM_DEFAULT_LINE_M = 1.8;
+/** Ribbon samples ({l, r, f}) of the blind spot zone on one side (-1 left, +1 right): between our lane's line on that
+ * side (the lane line nearest ±1.8 m; ±1.8 m without one) and one lane width further out. */
+export function bsmZone(vp, lanes, side) {
+  let line = null, best = Infinity;
+  for (const l of lanes || []) {
+    const lat = lateralAt(l.points, 5);
+    if (lat === null || Math.sign(lat) !== side) continue;
+    const off = Math.abs(lat - side * BSM_DEFAULT_LINE_M);
+    if (off < best && off < 1.2) { best = off; line = l.points; }
+  }
+  const out = [];
+  for (let x = BSM_NEAR_M; x <= BSM_FAR_M + 1e-6; x += 0.5) {
+    const inner = line ? lateralAt(line, Math.max(0, x)) : side * BSM_DEFAULT_LINE_M, outer = inner + side * BSM_LANE_WIDTH_M;
+    const depth = sceneDepth(x), a = projectDepth(vp, inner, depth), b = projectDepth(vp, outer, depth);
+    out.push(side < 0 ? { l: b, r: a, f: x } : { l: a, r: b, f: x });
+  }
+  return out;
+}
+
 /** Accent along the path: 55 % at the car, 14 % at 70 % of its length, gone at the end. */
 export function pathAlpha(forward) {
   const t = Math.max(0, Math.min(1, (forward - PATH_NEAR_M) / (PATH_FAR_M - PATH_NEAR_M)));
@@ -189,10 +210,48 @@ export function carBox(vp, lateral, depth) {
 
 // ---------- vehicle sprites (the Navdy HUD's car, assets/pretty/sprites.json) ----------
 const SPRITE_EYE_DROP_M = 0.7;   // the car's mid-height below the camera: eye drop = camera height - 0.7 m
-export function spriteAngles(vp, lateral, depth) {
+const SPRITE_MAX_YAW = 70 * Math.PI / 180;
+/** [elevation, yaw] in degrees of the sprite to draw for a car at (lateral, depth) on a road heading `heading`
+ * (scene radians, + to the right).
+ * The sprites are flat (no perspective). In the scene's perspective a car keeps its rear bumper level and its body
+ * upright, and only its long axis runs off toward the vanishing point (along the bend on a curve). spriteAffine
+ * levels the bumper and keeps the body upright; with that, the long axis lands on the lane's screen direction only
+ * for one yaw, which is this one. The old choice, the angle we see the car from, turned cars beside us so far they
+ * looked lifted or cutting in, and ignored bends (2026-12-01). */
+export function spriteAngles(vp, lateral, depth, heading = 0) {
   const drop = Math.max(0.5, vp.camH - SPRITE_EYE_DROP_M);
-  return [Math.atan2(drop, depth) * 180 / Math.PI, Math.atan2(lateral, depth) * 180 / Math.PI];
+  const elev = Math.atan2(drop, depth);
+  const [x0, y0] = projectDepth(vp, lateral, depth);
+  const [x1, y1] = projectDepth(vp, lateral + Math.sin(heading) * 0.5, depth + Math.cos(heading) * 0.5);
+  const rdx = x1 - x0, rdy = y1 - y0, lim = Math.sin(SPRITE_MAX_YAW);
+  // after spriteAffine the long axis is (-tan yaw, -sin elev / cos yaw): parallel to (rdx, rdy) when
+  // sin yaw = sin elev * rdx / rdy
+  const s = rdy < -1e-9 ? Math.sin(elev) * rdx / rdy : Math.sign(rdx || lateral) * lim;
+  return [elev * 180 / Math.PI, Math.asin(Math.max(-lim, Math.min(lim, s))) * 180 / Math.PI];
 }
+/** [a, b] of the canvas transform (x' = a x, y' = b x + y about the car's ground point) that draws a sprite frame
+ * taken at (yaw, elevation) degrees with its rear bumper level and its body upright. */
+export function spriteAffine(yawDeg, elevDeg) {
+  const yaw = yawDeg * Math.PI / 180, elev = elevDeg * Math.PI / 180;
+  return [1 / Math.cos(yaw), Math.tan(yaw) * Math.sin(elev)];
+}
+
+/** The road's slope (d lateral / d forward) around `forward`, from lines that run along it (lane lines; the path
+ * when there are none); 0 without any. */
+export function roadSlopeAt(lines, forward) {
+  let sum = 0, n = 0;
+  for (const pts of lines) {
+    if (!pts || pts.length < 2) continue;
+    const a = Math.max(pts[0][0], forward - 3), b = Math.min(pts[pts.length - 1][0], forward + 3);
+    if (b - a < 2) continue;
+    sum += (lateralAt(pts, b) - lateralAt(pts, a)) / (b - a); n += 1;
+  }
+  return n ? sum / n : 0;
+}
+/** The road's heading in scene space: the scene draws 1 m forward as Z_SCALE of depth, so a bend turns more on
+ * screen than on the road, and a car on it is drawn turned as much as its lane lines. */
+export const sceneHeading = (slope) => Math.atan2(slope, Z_SCALE);
+
 
 export function indexSprites(meta) {
   const elevs = [...new Set(meta.frames.map((f) => f.elev))].sort((a, b) => a - b);
@@ -208,8 +267,8 @@ function bracket(values, v) {
 }
 
 /** Up to four frames around the viewing angles with bilinear weights, heaviest first (summing to 1). */
-export function spriteBlend(index, vp, lateral, depth) {
-  const [elev, yaw] = spriteAngles(vp, lateral, depth);
+export function spriteBlend(index, vp, lateral, depth, heading = 0) {
+  const [elev, yaw] = spriteAngles(vp, lateral, depth, heading);
   const [e0, e1, fe] = bracket(index.elevs, elev);
   const [y0, y1, fy] = bracket(index.yaws, yaw);
   const weights = new Map();
@@ -298,12 +357,14 @@ export function laneKeys(lanes) {
 
 /** Display-only easing; update() once per drawn frame with a monotonic time in seconds.
  * input: { speedKph, engaged, lanes:[{points, style}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
- *   speed, lead, blindspot}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null } */
+ *   speed, lead, blindspot}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null,
+ *   bsm:[left, right] } */
 export class PrettySmoother {
   constructor() {
     this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
     this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0; this.egoLamps = null;
     this.turnKey = null; this.turnStart = 0; this.turnProgress = 0;
+    this.bsm = [0, 0];   // blind spot left, right: 0..1, faded like the side cars' glow
   }
 
   update(input, now) {
@@ -320,6 +381,8 @@ export class PrettySmoother {
     this.updateLines(targets, dt, snap);
     if (input.leadRadar !== undefined && input.cars?.some((c) => c.lead)) this.leadRadar = !!input.leadRadar;
     this.updateCars(input.cars || [], dt, snap);
+    const bsm = input.bsm || [false, false];
+    this.bsm = this.bsm.map((v, i) => (snap ? (bsm[i] ? 1 : 0) : approach(v, bsm[i] ? 1 : 0, dt, GLOW_FADE_S)));
     this.accel += ((input.accel || 0) - this.accel) * (snap ? 1 : ease(dt, ACCEL_TAU_S));
     this.updateAlert(input.alert, dt, snap);
     this.updateTurn(input.guidance, dt, snap);
@@ -444,11 +507,13 @@ export class PrettySmoother {
     const el = this.lines.get('EL'), er = this.lines.get('ER'), p = this.lines.get('P');
     const cars = [];
     let lead = null;
+    // the road's direction comes from the lane lines (they run along it), else the path
+    const along = lanes.length ? lanes.map((l) => l.points) : (p && p.opacity > 0 ? [gridPoints(p.lateral)] : []);
     for (const [key, car] of this.cars) {
       const opacity = smoothstep(car.vis);
       if (opacity <= 0) continue;
       cars.push({ key, lateral: car.lateral, forward: car.forward, depth: carDepth(car.forward, car.lateral), lead: car.lead,
-        oncoming: car.oncoming, glow: car.glow, opacity });
+        oncoming: car.oncoming, glow: car.glow, opacity, heading: sceneHeading(roadSlopeAt(along, car.forward + 2)) });
       if (car.lead) lead = { forward: car.forward, lateral: car.lateral, speedKph: car.speed * 3.6, radar: this.leadRadar, opacity };
     }
     cars.sort((a, b) => b.depth - a.depth);
@@ -456,7 +521,7 @@ export class PrettySmoother {
       lanes, edges, leftEdge: el ? gridPoints(el.lateral) : [], rightEdge: er ? gridPoints(er.lateral) : [],
       path: p ? gridPoints(p.lateral) : [], pathOpacity: p ? p.opacity : 0, cars, lead, accel: this.accel,
       alert: this.alert ? this.alert.alert : null, alertOpacity: this.alert ? this.alert.opacity : 0,
-      travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null, egoLamps: this.egoLamps,
+      travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null, egoLamps: this.egoLamps, bsm: [...this.bsm],
     };
   }
 }
@@ -530,6 +595,20 @@ export function guidanceFromCarrotNavi(cn) {
     source: 'carrotnavi',
   };
 }
+const validKph = (v) => { const n = Number(v); return n > 0 && n < 200 ? Math.round(n) : null; };
+/** The speed of the camera (or average-speed section) ahead that a connected Carrot Navi reports, or null. */
+export function cameraLimitFromCarrotNavi(cn) {
+  const sp = cn?.connected ? cn.speed : null;
+  if (!sp) return null;
+  if (sp.sectionActive) { const v = validKph(sp.sectionSpeedLimitKph); if (v !== null) return v; }
+  return sp.sdiPresent && Number(sp.sdiDistanceM) > 0 ? validKph(sp.sdiSpeedLimitKph) : null;
+}
+/** The camera speed carrotMan has ahead (navigation app or Navdy), or null. */
+export const cameraLimitFromCarrotMan = (cm) => (cm && Number(cm.xSpdDist) > 0 ? validKph(cm.xSpdLimit) : null);
+/** The big speed in red while it is above the camera speed ahead (2026-12-01), else the normal colour. */
+export const speedColor = (data, pal) =>
+  (data.camLimitKph && displaySpeed(data.speedKph) > data.camLimitKph ? pal.red : pal.fg);
+
 /** The road speed limit a connected Carrot Navi reports, or null. */
 export function roadLimitFromCarrotNavi(cn) {
   const speed = cn?.connected ? cn.speed : null, kph = Number(speed?.roadLimitKph);
