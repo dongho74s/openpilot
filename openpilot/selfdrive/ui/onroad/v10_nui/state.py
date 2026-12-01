@@ -36,6 +36,34 @@ LANE_CHANGE_MINT: RGBA = (0x53, 0xEE, 0xB6, 255)
 OVERRIDE_BLUE: RGBA = (0x4F, 0x8D, 0xFF, 255)
 ENGAGED_GREEN: RGBA = (0x49, 0xD2, 0x83, 255)
 
+# Following-distance change (added 2026-12-01): when the driver changes the distance, the gap icon pops to
+# GAP_POP_SCALE with a halo for about two seconds, so the new level (the number of lines in the icon) is read at a
+# glance; at rest it keeps the v10-nui size.
+GAP_POP_SCALE = 1.5
+GAP_POP_IN_S = 0.18
+GAP_POP_HOLD_S = 1.5
+GAP_POP_OUT_S = 0.5
+GAP_GLOW_ALPHA = 230
+
+
+def gap_change_pulse(age: float) -> float:
+  """0..1 envelope `age` seconds after the distance changed: quick rise, hold, smooth fall."""
+  if not (0.0 <= age < GAP_POP_IN_S + GAP_POP_HOLD_S + GAP_POP_OUT_S):
+    return 0.0
+  if age < GAP_POP_IN_S:
+    return 1.0 - (1.0 - age / GAP_POP_IN_S) ** 3
+  if age < GAP_POP_IN_S + GAP_POP_HOLD_S:
+    return 1.0
+  x = (age - GAP_POP_IN_S - GAP_POP_HOLD_S) / GAP_POP_OUT_S
+  return 1.0 - x * x * (3.0 - 2.0 * x)
+
+
+def gap_glow_color(status: str) -> RGBA:
+  if status == STATUS_DISENGAGED:
+    return 0xF6, 0xF8, 0xFB, 255
+  return OVERRIDE_BLUE if status == STATUS_OVERRIDE else ENGAGED_GREEN
+
+
 # NAV badge (carrotMan.activeCarrot >= 1: a navigation app is connected; >= 2 a navigation speed event such as a
 # camera is active). Added 2026-12-01 so a connected navigation stands out: an arrow icon, a soft halo in the
 # badge colour, and a two-second pop (bigger badge, brighter halo, one expanding ring) when it connects.

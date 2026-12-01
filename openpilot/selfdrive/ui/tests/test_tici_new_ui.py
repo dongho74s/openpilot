@@ -158,6 +158,35 @@ def test_blinks():
   assert s.blindspot_blink_visible(0) and not s.blindspot_blink_visible(120)
 
 
+def test_gap_change_pulse_rises_holds_and_settles():
+  assert s.gap_change_pulse(-0.1) == 0.0 and s.gap_change_pulse(10.0) == 0.0
+  assert 0.5 < s.gap_change_pulse(0.06) < 1.0 and s.gap_change_pulse(0.5) == 1.0
+  assert 0.0 < s.gap_change_pulse(s.GAP_POP_IN_S + s.GAP_POP_HOLD_S + 0.25) < 1.0
+  assert s.gap_glow_color(s.STATUS_ENGAGED) == s.ENGAGED_GREEN and s.gap_glow_color(s.STATUS_OVERRIDE) == s.OVERRIDE_BLUE
+
+
+def test_hud_gap_icon_pops_only_when_the_distance_changes(nui):
+  H = nui.m["hud"]
+  hud = H.NuiHud(nui.params)
+  sm = make_sm()
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 100.0)      # first value: no pop
+  hud.draw(nui.rect)
+  gap = [c for c in nui.calls if c[0] == "draw_texture_pro" and c[1].path.endswith("gap2.png")][-1]
+  assert gap[3][2:] == (H.GAP_ICON_WIDTH, H.GAP_ICON_HEIGHT)
+  sm['selfdriveState'].personality = "relaxed"                 # the driver changes the distance
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 101.0)
+  nui.calls.clear()
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 101.5)
+  hud.draw(nui.rect)
+  gap = [c for c in nui.calls if c[0] == "draw_texture_pro" and c[1].path.endswith("gap3.png")][-1]
+  assert gap[3][2] == pytest.approx(H.GAP_ICON_WIDTH * s.GAP_POP_SCALE) and "baked:glow" in textures(nui.calls)
+  nui.calls.clear()
+  hud.update(sm, STARTED, s.STATUS_ENGAGED, True, 104.0)      # settled back
+  hud.draw(nui.rect)
+  gap = [c for c in nui.calls if c[0] == "draw_texture_pro" and c[1].path.endswith("gap3.png")][-1]
+  assert gap[3][2:] == (H.GAP_ICON_WIDTH, H.GAP_ICON_HEIGHT)
+
+
 def test_nav_badge_colour_and_connect_pulse():
   assert s.nav_badge_color(1) == s.NAV_BLUE and s.nav_badge_color(3) == s.NAV_GREEN
   scale, glow, ring = s.nav_connect_pulse(0.3)                 # mid-pop: bigger, brighter, ring spreading

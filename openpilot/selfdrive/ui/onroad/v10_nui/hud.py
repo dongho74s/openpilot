@@ -16,6 +16,7 @@ STEERING_ICON_WARNING_SIZE = 188
 LFA_ICON_SIZE = 104
 GAP_ICON_WIDTH = 124
 GAP_ICON_HEIGHT = 84
+GAP_POP_TEXTURE = (186, 126)  # the icon while it pops after a distance change (1.5x), loaded sharp at that size
 CARROT_BADGE_WIDTH = 112
 CARROT_BADGE_HEIGHT = 52
 CARROT_BADGE_GAP = 18
@@ -63,6 +64,12 @@ def lfa_glow(glow: s.RGBA) -> tuple[int, int, float, tuple]:
   """(width, height, radius, stops) of the LFA glow (icon rect adjusted by -26, -22, 26, 24)."""
   w, h = LFA_ICON_SIZE + 52, LFA_ICON_SIZE + 46
   return w, h, w * 0.55, d.glow_stops(glow, 76, 34)
+
+
+def gap_glow(glow: s.RGBA) -> tuple[int, int, float, tuple]:
+  """(width, height, radius, stops) of the halo behind the gap icon while it pops after a distance change."""
+  w, h = GAP_ICON_WIDTH + 110, GAP_ICON_HEIGHT + 90
+  return w, h, w * 0.5, d.glow_stops(glow, 130, 56)
 
 
 def nav_glow(fill: s.RGBA) -> tuple[int, int, float, tuple]:
@@ -118,6 +125,8 @@ class NuiHud:
     self.deceleration: DecelerationPick | None = None
     self._nav_since = -1e9
     self._nav_level_prev = 0
+    self._gap_prev = 0
+    self._gap_changed_at = -1e9
     self._decel_key = None
     self._decel_since = 0.0
     self._now = 0.0
@@ -135,6 +144,9 @@ class NuiHud:
               lambda: d.bake_radial_glow(*warning_glow())]
     steps += [lambda c=c: d.bake_radial_glow(*lfa_glow(c)) for c in (s.ENGAGED_GREEN, s.LATERAL_ONLY_MINT, s.OVERRIDE_BLUE)]
     steps += [lambda c=c: d.bake_radial_glow(*nav_glow(c)) for c in (s.NAV_BLUE, s.NAV_GREEN)]
+    steps += [lambda st=st: d.bake_radial_glow(*gap_glow(s.gap_glow_color(st)))
+              for st in (s.STATUS_ENGAGED, s.STATUS_OVERRIDE, s.STATUS_DISENGAGED)]
+    steps += [lambda n=n: d.texture(f"gap{n}", *GAP_POP_TEXTURE) for n in range(1, 5)]
     steps += [lambda: d.texture("nav_arrow", NAV_ICON_SIZE * 2, NAV_ICON_SIZE * 2)]
     return steps
 
@@ -162,6 +174,9 @@ class NuiHud:
     self.steer_limit_warning = s.alert_kind(alert_type) == s.ALERT_STEER_SATURATED
     personality = int(ss.personality.raw) if sm.recv_frame['selfdriveState'] > 0 else None
     self.gap_level = s.gap_level(personality, self._fallback_personality(now) if personality is None else 0)
+    if 1 <= self._gap_prev <= 4 and self.gap_level != self._gap_prev:
+      self._gap_changed_at = now   # the driver changed the following distance: the icon pops for a moment
+    self._gap_prev = self.gap_level
     self.carrot_level = int(sm['carrotMan'].activeCarrot) if sm.recv_frame['carrotMan'] > 0 else 0
     if self.carrot_level >= 1 and self._nav_level_prev < 1:
       self._nav_since = now   # the navigation just connected: the NAV badge pops for two seconds
@@ -272,10 +287,25 @@ class NuiHud:
   def _draw_gap_icon(self, x0, y0, w, h) -> None:
     if not 1 <= self.gap_level <= 4:
       return
-    tex = d.texture(f"gap{self.gap_level}", GAP_ICON_WIDTH, GAP_ICON_HEIGHT)
     gx, gy, gw, gh = gap_rect(x0, y0, w, h)
-    d.draw_texture_rect(tex, gx, gy + 4, gw, gh, d.color((0, 0, 0, 0x74)))
-    d.draw_texture_rect(tex, gx, gy, gw, gh, d.color(s.gap_tint(self.status)))
+    pop = s.gap_change_pulse(self._now - self._gap_changed_at)
+    if pop <= 0.0:
+      tex = d.texture(f"gap{self.gap_level}", GAP_ICON_WIDTH, GAP_ICON_HEIGHT)
+      d.draw_texture_rect(tex, gx, gy + 4, gw, gh, d.color((0, 0, 0, 0x74)))
+      d.draw_texture_rect(tex, gx, gy, gw, gh, d.color(s.gap_tint(self.status)))
+      return
+    # the distance was just changed: bigger for a moment, with a halo, so the new level is read at a glance
+    scale = 1.0 + (s.GAP_POP_SCALE - 1.0) * pop
+    cx, cy = gx + gw / 2, gy + gh / 2
+    hw, hh, radius, stops = gap_glow(s.gap_glow_color(self.status))
+    halo = d.bake_radial_glow(hw, hh, radius, stops)
+    if halo is not None:
+      d.draw_texture_rect(halo, cx - hw * scale / 2, cy - hh * scale / 2, hw * scale, hh * scale,
+                          d.color(WHITE, s.GAP_GLOW_ALPHA * pop / 255))
+    tex = d.texture(f"gap{self.gap_level}", *GAP_POP_TEXTURE)
+    sw, sh = gw * scale, gh * scale
+    d.draw_texture_rect(tex, cx - sw / 2, cy - sh / 2 + 4 * scale, sw, sh, d.color((0, 0, 0, 0x74)))
+    d.draw_texture_rect(tex, cx - sw / 2, cy - sh / 2, sw, sh, d.color(s.gap_tint(self.status)))
 
   def _draw_carrot_badge(self, x0, y0, w, h) -> None:
     if self.carrot_level < 1:
