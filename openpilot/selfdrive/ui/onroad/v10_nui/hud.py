@@ -14,8 +14,13 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 STEERING_ICON_SIZE = 156
 STEERING_ICON_WARNING_SIZE = 188
 LFA_ICON_SIZE = 104
-GAP_ICON_WIDTH = 124
-GAP_ICON_HEIGHT = 84
+GAP_ICON_WIDTH = 168          # 124x84 in v10-nui; drivers could not read the distance from its thin lines (2026-12-01)
+GAP_ICON_HEIGHT = 114
+GAP_BAR_WIDTH = 34            # four thick segments under the icon, as many filled as the following distance
+GAP_BAR_HEIGHT = 13
+GAP_BAR_SPACING = 8
+GAP_BAR_TOP = 10
+GAP_BAR_EMPTY_ALPHA = 0.24
 CARROT_BADGE_WIDTH = 112
 CARROT_BADGE_HEIGHT = 52
 CARROT_BADGE_GAP = 18
@@ -274,8 +279,17 @@ class NuiHud:
       return
     tex = d.texture(f"gap{self.gap_level}", GAP_ICON_WIDTH, GAP_ICON_HEIGHT)
     gx, gy, gw, gh = gap_rect(x0, y0, w, h)
+    tint = s.gap_tint(self.status)
     d.draw_texture_rect(tex, gx, gy + 4, gw, gh, d.color((0, 0, 0, 0x74)))
-    d.draw_texture_rect(tex, gx, gy, gw, gh, d.color(s.gap_tint(self.status)))
+    d.draw_texture_rect(tex, gx, gy, gw, gh, d.color(tint))
+    # the level, readable at a glance: 1-4 of four thick segments filled
+    total = 4 * GAP_BAR_WIDTH + 3 * GAP_BAR_SPACING
+    bx, by = gx + (gw - total) / 2, gy + gh + GAP_BAR_TOP
+    for n in range(4):
+      x = bx + n * (GAP_BAR_WIDTH + GAP_BAR_SPACING)
+      d.draw_rounded_rect(x, by + 3, GAP_BAR_WIDTH, GAP_BAR_HEIGHT, GAP_BAR_HEIGHT / 2, (0, 0, 0, 0x5A))
+      fill = tint if n < self.gap_level else (tint[0], tint[1], tint[2], int(255 * GAP_BAR_EMPTY_ALPHA))
+      d.draw_rounded_rect(x, by, GAP_BAR_WIDTH, GAP_BAR_HEIGHT, GAP_BAR_HEIGHT / 2, fill)
 
   def _draw_carrot_badge(self, x0, y0, w, h) -> None:
     if self.carrot_level < 1:
