@@ -12,7 +12,7 @@
 const fam = (t) => ([0, 1, 2].includes(t) ? 'veh' : 'vru');
 export const RADAR_HOLD_S = 0.8;
 
-function coastV(h) {
+export function coastV(h) {
   if (h.length < 4 || h[h.length - 1][0] - h[0][0] < 0.25) return 0;
   const t0 = h[0][0]; let st = 0, sx = 0, stt = 0, stx = 0; const n = h.length;
   for (const [t, x] of h) { const u = t - t0; st += u; sx += x; stt += u * u; stx += u * x; }

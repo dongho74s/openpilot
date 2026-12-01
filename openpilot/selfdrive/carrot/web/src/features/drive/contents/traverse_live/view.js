@@ -6,6 +6,7 @@
 import { LiveState, detections, laneTypes, leadLights } from './state.js';
 import { LaneFilter, lineXY } from './lanes.js';
 import { Tracker } from './tracker.js';
+import { BSM_ADDR, BSM_BUS, BsmCars, sideLaneY } from './bsm_cars.js';
 import { DriveScene, clampRig } from './scene.js';
 import { Hud } from './hud.js';
 import { TraverseLiveLink } from './link.js';
@@ -47,6 +48,9 @@ export const CSS = `
 .ctl-lead-label{position:absolute;left:0;top:0;transform:translate(-50%,-100%);pointer-events:none;white-space:nowrap;
   font-size:calc(14 * var(--ctl-u));font-weight:600;padding:calc(3 * var(--ctl-u)) calc(9 * var(--ctl-u));border-radius:999px;
   background:rgba(48,136,255,.88);color:#fff;font-variant-numeric:tabular-nums;will-change:transform}
+.ctl-bsm-label{position:absolute;left:0;top:0;transform:translate(-50%,-100%);pointer-events:none;white-space:nowrap;
+  font-size:calc(14 * var(--ctl-u));font-weight:600;padding:calc(3 * var(--ctl-u)) calc(9 * var(--ctl-u));border-radius:999px;
+  background:rgba(232,113,30,.9);color:#fff;font-variant-numeric:tabular-nums;will-change:transform}
 .ctl-reset{position:absolute;right:calc(14 * var(--ctl-u));bottom:calc(34 * var(--ctl-u));z-index:2;pointer-events:auto;
   padding:calc(6 * var(--ctl-u)) calc(12 * var(--ctl-u));border-radius:999px;border:1px solid rgba(255,255,255,.18);
   background:rgba(20,23,26,.82);color:#eef1f4;font:inherit;font-size:calc(13 * var(--ctl-u));cursor:pointer}
@@ -111,7 +115,8 @@ export function vehicleModel(o) {
 }
 
 // One scene frame from the live state: drive_viz drive5.frame (the app's, with the model choice above).
-export function buildFrame(st, LF, TRK, t) {
+// BSC (BsmCars, optional): cars beside and behind us estimated from the blind spot message (bsm_cars.js).
+export function buildFrame(st, LF, TRK, t, BSC = null) {
   const cs = st.cs, md = st.md;
   const fr = { lines: [], edges: [], objs: [], dist: st.dist, bsm: [!!cs.lbs, !!cs.rbs] };
   const raw = laneTypes(st, t);
@@ -138,13 +143,23 @@ export function buildFrame(st, LF, TRK, t) {
   }
   const lights = leadLights(st, t);
   const blink = (t * 1.5) % 1.0 < 0.55;
-  for (const o of TRK.update(t, detections(st, t))) {
+  const tracks = TRK.update(t, detections(st, t));
+  for (const o of tracks) {
     if (!(o.x > -6 && o.x < 150)) continue;
     const typ = o.type, lead = !!o.cipv;
     const model = vehicleModel(o);
     fr.objs.push({ k: o.key, uid: o.uid, m: model, x: o.x, y: o.y, f: o.oncoming && [0, 1, 2].includes(typ) ? 1 : 0, a: o.alpha, lead, r: typ === 0,
       br: lead && lights.brake, tl: lead && blink && [2, 4].includes(lights.turn), tr: lead && blink && [3, 4].includes(lights.turn),
       ph: t * 6.5 + (o.uid % 7) });
+  }
+  if (BSC) {
+    const laneY = [sideLaneY(fr.lines, 0), sideLaneY(fr.lines, 1)];
+    fr.bsmCars = BSC.update(t, st.frame(BSM_BUS, BSM_ADDR, t, 0.5), laneY, tracks);
+    for (const g of fr.bsmCars) {
+      // a little see-through: its place along the lane is an estimate
+      fr.objs.push({ k: g.key, uid: g.uid, m: vehicleModel({ type: 0, w: 1.8, uid: g.uid }), x: g.x, y: g.y, f: 0, a: g.alpha * 0.85,
+        lead: false, r: false, br: false, tl: false, tr: false, ph: 0, bsm: g.side, kph: g.kph });
+    }
   }
   const eb = !!(cs.brake || (st.cc.lon && (cs.a || 0) < -0.8));
   fr.ego = { br: eb, tl: blink && !!cs.lb, tr: blink && !!cs.rb };
@@ -167,13 +182,16 @@ export function createTraverseLiveView(options = {}) {
   idle.append(idleTitle, doc.createElement('br'), idleBody);
   const conn = doc.createElement('div'); conn.className = 'ctl-conn';
   const leadLabel = doc.createElement('div'); leadLabel.className = 'ctl-lead-label'; leadLabel.hidden = true;
+  // approach speed of a car beside / behind us (blind spot), over it, or at the bottom on its side while behind the view
+  const bsmLabels = [0, 1].map(() => { const e = doc.createElement('div'); e.className = 'ctl-bsm-label'; e.hidden = true; return e; });
+  const bsmLabelText = ['', ''];
   const resetButton = doc.createElement('button'); resetButton.type = 'button'; resetButton.className = 'ctl-reset'; resetButton.hidden = true;
   view.append(canvas);
   root.append(view);
   const hud = new Hud(view, { target });
-  view.append(leadLabel, idle, conn, resetButton);
+  view.append(leadLabel, ...bsmLabels, idle, conn, resetButton);
 
-  const st = new LiveState(), LF = new LaneFilter(), TRK = new Tracker();
+  const st = new LiveState(), LF = new LaneFilter(), TRK = new Tracker(), BSC = new BsmCars();
   const scene = new DriveScene(canvas, options.models || {});
   const link = new TraverseLiveLink({
     raw(svc, d, t) {
@@ -231,10 +249,11 @@ export function createTraverseLiveView(options = {}) {
     const t = performance.now() / 1000;
     st.advance(t);
     const c0 = performance.now();
-    const { fr, lights, blink } = buildFrame(st, LF, TRK, t);
+    const { fr, lights, blink } = buildFrame(st, LF, TRK, t, BSC);
     const c1 = performance.now();
     scene.update(fr);
     placeLeadLabel(fr);
+    placeBsmLabels(fr);
     const c2 = performance.now();
     perf.build += c1 - c0; perf.draw += c2 - c1; perf.n++;
     if (t - lastHud > 0.1) { hud.update(st, t, lights, blink); lastHud = t; }
@@ -270,6 +289,24 @@ export function createTraverseLiveView(options = {}) {
     if (text !== leadLabelText) { leadLabelText = text; leadLabel.textContent = text; }
     leadLabel.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px) translate(-50%, -100%)`;
     if (leadLabel.hidden) leadLabel.hidden = false;
+  }
+
+  function placeBsmLabels(fr) {
+    for (const side of [0, 1]) {
+      const el = bsmLabels[side];
+      const g = (fr.bsmCars || []).find((c) => c.side === side && c.kph !== null && c.alpha > 0.3);
+      if (!g) { if (!el.hidden) el.hidden = true; continue; }
+      let at = scene.projectToScreen(g.x + 2.4, g.y, 2.0);
+      if (!at && size.w > 0) {
+        const u = Math.min(size.h, size.w * 9 / 16) / 720;
+        at = { x: size.w * (side === 0 ? 0.22 : 0.78), y: size.h - 64 * u };
+      }
+      if (!at) { if (!el.hidden) el.hidden = true; continue; }
+      const text = `${g.kph > 0 ? '+' : ''}${g.kph} km/h`;
+      if (text !== bsmLabelText[side]) { bsmLabelText[side] = text; el.textContent = text; }
+      el.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px) translate(-50%, -100%)`;
+      if (el.hidden) el.hidden = false;
+    }
   }
 
   function syncResetButton() {
@@ -385,6 +422,7 @@ export function createTraverseLiveView(options = {}) {
       size: { ...size },
       camera: { zoom: scene.rig.zoom, yaw: scene.rig.yaw, pitch: scene.rig.pitch, target: { ...scene.rig.target }, defaultView: scene.isDefaultView() },
       leadLabel: leadLabel.hidden ? '' : leadLabelText,
+      bsmLabels: bsmLabels.map((el, i) => (el.hidden ? '' : bsmLabelText[i])),
     });
   }
 
