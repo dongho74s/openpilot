@@ -15,9 +15,10 @@ from openpilot.selfdrive.carrot.bluetooth.model import CommandReader
 from openpilot.selfdrive.controls.lib.desire_lib.constants import (
   LaneChangeState, LaneChangeDirection, TurnDirection,
   LANE_CHANGE_SPEED_MIN, LANE_CHANGE_TIME_MAX,
-  ATC_RETRY_COOLDOWN_S, ATC_RETRY_MAX, ATC_OFF_SETTLE_S,
+  ATC_RETRY_COOLDOWN_S, ATC_RETRY_MAX, ATC_OFF_OTHER_S,
   ATC_NEW_GUIDANCE_DIST_JUMP_M, ATC_REQUEST_TYPES,
   ATC_ABANDON_S, ATC_ABANDON_RELEASE_S,
+  ATC_EVT_KEEP, ATC_EVT_TTL_S,
   BLINKER_NONE, BLINKER_LEFT, BLINKER_RIGHT,
   DESIRES, TURN_DESIRES
 )
@@ -138,14 +139,28 @@ class DesireHelper:
     self.atc_retry_count = 0
     self.atc_cooldown_timer = 0.0
     self.atc_no_retry_guidance = False  # driver cancelled: no auto retry for this guidance
-    self.atc_failure_reason = ""  # "", "timeout", "window_closed", "driver_cancel" (logging hook)
+    self.atc_failure_reason = ""  # "", "timeout", "driver_cancel" (logging hook; window_closed is log-only, never counted)
     self.atc_abandoned = False  # give-up latch: too little time left for a retry
     self.atc_remaining_s = -1.0  # xDistToTurn / max(v_ego, 5); -1 when no request
     self._atc_attempt_active = False  # an ATC lane change is in Starting/Finishing
+    self._atc_reset_during_attempt = False  # guidance reset mid-attempt; the change may still finish
+    self._trailer_blocked_prev = False  # edge-trigger for the trailer event
     self._atc_prev_x_dist_to_turn = 0.0
-    self._atc_off_pending = False  # (b) candidate: waiting for the settle
-    self._atc_off_timer = 0.0
-    self._atc_off_counted = False
+    self._atc_off_duration = 0.0  # how long the FSM has been off with the wait still active (for the "other" close)
+
+    # ATC retry logging (transition events, once per transition).
+    # desireLog is composed from the per-frame ATC status line plus a
+    # queue of recent events. Each event gets a monotonic sequence number
+    # (#n) so post-processing can dedupe the 20 Hz repeats and tell two
+    # identical events apart; the queue keeps the last 5 and expires
+    # after 5 s, so a stale event never reads as "in progress".
+    self._desire_log_atc = ""  # "ATC:RETRY=...CD=...R=...AB=...REM=..."
+    self._evt_seq = 0  # monotonic event sequence number
+    self._evt_queue = []  # [(seq, msg, t_s)] recent events
+    self._evt_clock_s = 0.0  # accumulated time for event expiry
+    self._atc_pre_active = False  # waiting in preLaneChange under an ATC-only request
+    self._atc_pre_entry_rem = -1.0  # remaining time at preLaneChange entry
+    self._atc_pre_wait_s = 0.0  # time spent waiting (preLaneChange + settle)
 
     # auto overtake (left-lane overtake when the lead is much slower than the
     # cruise set speed). States: "off" -> "announcing" (left blinker on, the
@@ -558,7 +573,7 @@ class DesireHelper:
         self.auto_lane_change_enable = True
         self._overtake_state = "armed"
         self._overtake_timer = 0.0
-        self.desireLog = "OVERTAKE:announced->armed left"
+        self._desire_log_event("OVERTAKE:announced->armed left")
     elif self._overtake_state == "armed":
       if lane_change_busy:
         # The FSM has taken over the lane change.
@@ -630,7 +645,7 @@ class DesireHelper:
     self._return_zone_clear_timer = 0.0
     self._return_left_lane_timer = 0.0
     self._return_delay_timer = 0.0
-    self.desireLog = "OVERTAKE_RETURN:armed"
+    self._desire_log_event("OVERTAKE_RETURN:armed")
 
   def _overtake_return_handover(self):
     """The FSM took over the return's right lane change: hand over and start
@@ -641,7 +656,7 @@ class DesireHelper:
     self._return_pending = False
     self._return_change_started = False
     self._return_cooldown_timer = OVERTAKE_RETURN_COOLDOWN_S
-    self.desireLog = "OVERTAKE_RETURN:started"
+    self._desire_log_event("OVERTAKE_RETURN:started")
 
   def _overtake_return_reset(self):
     """Drop the return state machine (no return for this overtake)."""
@@ -810,7 +825,7 @@ class DesireHelper:
           self._return_state = "overtaking"
           self._return_timer = 0.0
           self._return_left_lane_timer = 0.0
-          self.desireLog = "OVERTAKE_RETURN:overtaking"
+          self._desire_log_event("OVERTAKE_RETURN:overtaking")
       return
 
     # --- active states: common cancels --------------------------------------
@@ -858,7 +873,7 @@ class DesireHelper:
         self._return_state = "delay"
         self._return_delay_timer = self.laneChangeDelay
         self._return_timer = 0.0
-        self.desireLog = "OVERTAKE_RETURN:passed->delay"
+        self._desire_log_event("OVERTAKE_RETURN:passed->delay")
       return
 
     if self._return_state == "delay":
@@ -876,7 +891,7 @@ class DesireHelper:
         self._return_timer = 0.0
         self.carrot_blinker_state = BLINKER_RIGHT
         self.carrot_lane_change_count = int(OVERTAKE_RETURN_ANNOUNCE_S / DT_MDL) + 2
-        self.desireLog = "OVERTAKE_RETURN:delay->announcing_right"
+        self._desire_log_event("OVERTAKE_RETURN:delay->announcing_right")
       return
 
     if self._return_state == "announcing_right":
@@ -898,7 +913,7 @@ class DesireHelper:
         self.auto_lane_change_enable = True
         self._return_state = "armed_right"
         self._return_timer = 0.0
-        self.desireLog = "OVERTAKE_RETURN:announcing_right->armed_right"
+        self._desire_log_event("OVERTAKE_RETURN:announcing_right->armed_right")
       return
 
     if self._return_state == "armed_right":
@@ -957,9 +972,20 @@ class DesireHelper:
     self.atc_abandoned = False
     self.atc_remaining_s = -1.0
     self._atc_attempt_active = False
-    self._atc_off_pending = False
-    self._atc_off_timer = 0.0
-    self._atc_off_counted = False
+    self._atc_off_duration = 0.0
+    self._atc_pre_active = False
+    self._atc_pre_entry_rem = -1.0
+    self._atc_pre_wait_s = 0.0
+
+  def _desire_log_event(self, msg):
+    """Append one event to the recent-events queue (max 5, 5 s expiry).
+    Each event gets a monotonic sequence number (#n). Called once, on
+    the transition — never per frame. ATC, overtake, return and trailer
+    events all share this queue, so several events in one frame are all
+    preserved instead of the last one overwriting the rest."""
+    self._evt_seq += 1
+    self._evt_queue.append((self._evt_seq, msg, self._evt_clock_s))
+    self._evt_queue = self._evt_queue[-ATC_EVT_KEEP:]
 
   # ─────────────────────────────────────────────
   # main update
@@ -974,6 +1000,7 @@ class DesireHelper:
     # ATC retry cooldown ticks down like the overtake-return cooldown.
     if self.atc_cooldown_timer > 0.0:
       self.atc_cooldown_timer = max(0.0, self.atc_cooldown_timer - DT_MDL)
+    self._evt_clock_s += DT_MDL  # event expiry clock (5 s TTL)
 
     v_ego = carstate.vEgo
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
@@ -994,7 +1021,13 @@ class DesireHelper:
       self.lane_change_available_right = False
       self.auto_lane_change_enable = False
       self.next_lane_change = False
-      self.desireLog = "TRAILER:MANEUVER_BLOCKED"
+      # Edge-triggered: once per block, not once per frame. The event
+      # queue would flood at 20 Hz and push ATC events out.
+      if not self._trailer_blocked_prev:
+        self._desire_log_event("TRAILER:MANEUVER_BLOCKED")
+      self._trailer_blocked_prev = True
+    else:
+      self._trailer_blocked_prev = False
 
     # auto overtake (left-lane overtake when the lead is much slower than the
     # cruise set speed). Runs after _process_sides so the left lane's solid-line
@@ -1072,7 +1105,33 @@ class DesireHelper:
     new_dir = "left" if self.atc_type in ("fork left", "atc left") else "right" if self.atc_type in ("fork right", "atc right") else ""
     direction_changed = prev_dir != "" and new_dir != "" and prev_dir != new_dir
     if request_ended or new_guidance or direction_changed:
+      kinds = "+".join(
+        name for name, fired in (
+          ("request_ended", request_ended),
+          ("new_guidance", new_guidance),
+          ("direction_changed", direction_changed),
+        ) if fired
+      )
+      # The wait ends with the guidance: log the PRE_EXIT (entry remaining
+      # time + wait — the #1 trigger tuning data) before the reset clears
+      # the wait state. The bookkeeping at the end of the frame cannot
+      # see it: the reset already set _atc_pre_active False.
+      if self._atc_pre_active:
+        self._desire_log_event(
+          f"ATC_PRE_EXIT {kinds} REM_ENTRY={self._atc_pre_entry_rem:.0f} WAIT={self._atc_pre_wait_s:.1f}"
+        )
+      # An attempt in progress ends with the guidance too: log-only END
+      # (no count, no cooldown) so its elapsed time is not missing from
+      # the 8 s give-up calibration data. The change itself may still
+      # finish (Finishing is committed): remember it so the completion
+      # is logged as OK_AFTER_RESET, not misread from the ABORT time.
+      if self._atc_attempt_active:
+        self._desire_log_event(
+          f"ATC_END ABORT {kinds} T={self.lane_change_timer:.1f}"
+        )
+        self._atc_reset_during_attempt = True
       self._atc_retry_reset_guidance()
+      self._desire_log_event(f"ATC_RESET {kinds}")
     self._atc_prev_x_dist_to_turn = x_dist_to_turn
 
     # Give-up latch (포기 판정): retries only. Remaining time is
@@ -1132,14 +1191,17 @@ class DesireHelper:
           (not side.side_object_detected) and
           (side.bsd_hold_counter == 0)
         )
-      self.desireLog = (
-        f"{side.name}:ALC={self.auto_lane_change_enable}, "
+      self._desire_log_atc = (
+        f"ATC:{side.name}:ALC={self.auto_lane_change_enable}, "
         f"RETRY={self.atc_retry_count}/{ATC_RETRY_MAX},CD={self.atc_cooldown_timer:.0f},R={self.atc_failure_reason},AB={int(self.atc_abandoned)},REM={self.atc_remaining_s:.0f}"
         #f"L={side.lane_available},E={side.edge_available}, "
         #f"T={side.lane_available_trigger},A={side.lane_appeared}, "
         #f"OBJ={side.side_object_detected},BSD={side.bsd_hold_counter>0}"
       )
     else:
+      # No side selected (no blinker/request): keep the last status line.
+      # The old desireLog kept its previous value here too; clearing it
+      # would hide the latch/cooldown state exactly when it matters.
       self.auto_lane_change_enable = False
       self.next_lane_change = False
 
@@ -1150,8 +1212,14 @@ class DesireHelper:
       # is set only for ATC starts, so a driver change or a plain
       # disengage never counts here. Any other abort just drops the flag.
       if self.lane_change_timer > LANE_CHANGE_TIME_MAX and self._atc_attempt_active:
+        self._desire_log_event(f"ATC_END TIMEOUT T={self.lane_change_timer:.1f}")
         self._register_atc_failure("timeout")
       elif self._atc_attempt_active:
+        # Attempt aborted by disengage/trailer (not a timeout): log-only
+        # END so the elapsed-time data is not missing at the boundary.
+        # No count, no cooldown — the attempt just ends.
+        reason = "lateral" if not lateral_active else "trailer"
+        self._desire_log_event(f"ATC_END ABORT {reason} T={self.lane_change_timer:.1f}")
         self._atc_attempt_active = False
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
@@ -1335,9 +1403,16 @@ class DesireHelper:
               # change of this guidance (the cap counts consecutive
               # failures, not successes). Timeout/driver-cancel paths
               # clear the flag where they fire, so this is success only.
+              self._desire_log_event(f"ATC_END OK T={self.lane_change_timer:.1f}")
               self._atc_attempt_active = False
               self.atc_retry_count = 0
               self.atc_failure_reason = ""
+            elif self._atc_reset_during_attempt:
+              # The guidance reset mid-attempt but the change still
+              # completed: log it separately so the ABORT T= (the reset
+              # time) is not misread as the change duration.
+              self._desire_log_event(f"ATC_END OK_AFTER_RESET T={self.lane_change_timer:.1f}")
+              self._atc_reset_during_attempt = False
             if desire_enabled:
               self.lane_change_state = LaneChangeState.preLaneChange
               # Holding the blinker through the change still needs torque for the next one; a lever press
@@ -1375,6 +1450,8 @@ class DesireHelper:
         # count, no cooldown — but no auto retry for this guidance.
         # (blinker_ignore above only suppresses the lamp while the lever
         # is held; this flag lasts until the guidance changes.)
+        if self._atc_attempt_active:
+          self._desire_log_event(f"ATC_END DRIVER_CANCEL T={self.lane_change_timer:.1f}")
         self.atc_no_retry_guidance = True
         self.atc_failure_reason = "driver_cancel"
         self._atc_attempt_active = False
@@ -1383,39 +1460,107 @@ class DesireHelper:
       self.crossing = LaneCrossing()
 
     # ─ ATC retry bookkeeping (transition-based: once per state change) ─
+    # Waiting time accumulates while an ATC wait is live (preLaneChange, or
+    # off during the (b) settle).
+    if self._atc_pre_active:
+      self._atc_pre_wait_s += DT_MDL
+    # preLaneChange entry or restart: the wait starts when the FSM enters
+    # preLaneChange (off -> PRE) or when a reset clears the wait while the
+    # FSM stays in preLaneChange (new guidance, same state — otherwise the
+    # new guidance's wait is never tracked and the next ATC_START logs
+    # REM_ENTRY=-1 WAIT=0.0). A flicker re-entry (off for 1 frame during
+    # the (b) settle) keeps the first entry's REM_ENTRY/WAIT — they
+    # describe the same wait, and only a START or an END resets them.
+    if (self.lane_change_state == LaneChangeState.preLaneChange and
+        atc_lane_change_only):
+      if not self._atc_pre_active:
+        self._atc_pre_active = True
+        self._atc_pre_entry_rem = self.atc_remaining_s
+        self._atc_pre_wait_s = 0.0
+    elif self.lane_change_state == LaneChangeState.preLaneChange:
+      self._atc_pre_active = False
     # Attempt started: preLaneChange -> Starting under an ATC-only request.
     if (prev_lane_change_state == LaneChangeState.preLaneChange and
         self.lane_change_state == LaneChangeState.laneChangeStarting and
         atc_lane_change_only):
       self._atc_attempt_active = True
-    # (b) window closed while waiting: preLaneChange -> off with the ATC
-    # request still live and no driver cancel. The type-change 1-frame
-    # desire drop already flickers through off on every atc_type change,
-    # so a candidate only counts after ATC_OFF_SETTLE_S continuously off.
-    # A normal ending (request ended -> atc_lane_change_only False) clears
-    # the pending candidate below without counting. An off caused by a
-    # block (cooldown / cap / driver cancel / give-up latch) is excluded
-    # too: the suppression already zeroes atc_enabled, but the guard makes
-    # the intent explicit and covers the frames where the blinker is still
-    # on (e.g. a driver torque confirmation holding it).
+      # Entry-to-start time is trigger-tuning data: log it with the START
+      # event before clearing the wait state. If the wait was just reset
+      # (new guidance) and the change starts on the same frame, the entry
+      # was never re-recorded: use the current remaining time and a zero
+      # wait instead of the stale -1 / 0.0.
+      rem_entry = self._atc_pre_entry_rem if self._atc_pre_active else self.atc_remaining_s
+      wait = self._atc_pre_wait_s if self._atc_pre_active else 0.0
+      self._desire_log_event(
+        f"ATC_START REM={self.atc_remaining_s:.0f} V={v_ego:.0f} XDIST={x_dist_to_turn:.0f} "
+        f"REM_ENTRY={rem_entry:.0f} WAIT={wait:.1f}"
+      )
+      self._atc_pre_active = False
+    elif (prev_lane_change_state == LaneChangeState.preLaneChange and
+          self.lane_change_state == LaneChangeState.laneChangeStarting):
+      self._atc_pre_active = False
+    # preLaneChange exit without starting: preLaneChange -> off. The reason
+    # is definitive here (latch / block / driver cancel); a plain window
+    # close is left to the (b) settle below, which confirms it after 1 s
+    # and logs the END event there. request_ended is owned by the reset
+    # block above (it runs first and clears _atc_pre_active), so it never
+    # reaches this branch.
     if (prev_lane_change_state == LaneChangeState.preLaneChange and
         self.lane_change_state == LaneChangeState.off and
-        atc_lane_change_only and not steering_cancelled and
-        not self._atc_attempt_active and self.atc_lane_change_allowed):
-      self._atc_off_pending = True
-      self._atc_off_timer = 0.0
-      self._atc_off_counted = False
-    if self._atc_off_pending:
-      if (self.lane_change_state == LaneChangeState.off and atc_lane_change_only and
-          not steering_cancelled and self.atc_lane_change_allowed):
-        self._atc_off_timer += DT_MDL
-        if self._atc_off_timer >= ATC_OFF_SETTLE_S and not self._atc_off_counted:
-          self._atc_off_counted = True
-          self._register_atc_failure("window_closed")
+        self._atc_pre_active):
+      if steering_cancelled:
+        reason = "driver_cancel"
+      elif not lateral_active:
+        # Disengage while waiting: not a window failure (the (a) timeout
+        # path excludes it too). Logged as lateral so the trigger-timing
+        # data (REM_ENTRY/WAIT) is not mixed with disengagements.
+        reason = "lateral"
+      elif trailer_maneuver_blocked:
+        # Trailer block: the (a) timeout path excludes it the same way
+        # (ABORT trailer, no count). Not a window close.
+        reason = "trailer"
+      elif below_lane_change_speed:
+        # Speed too low for a lane change: the FSM's minimum-speed guard,
+        # not the nav window closing. Logged separately so traffic-jam
+        # speed drops do not pollute the trigger-tuning REM_ENTRY/WAIT
+        # distribution (the window itself may still be open).
+        reason = "slow"
+      elif self.atc_abandoned:
+        reason = "latch"
+      elif not self.atc_lane_change_allowed:
+        reason = "blocked"
       else:
-        self._atc_off_pending = False
-        self._atc_off_timer = 0.0
-        self._atc_off_counted = False
+        reason = None  # no definitive reason (e.g. a type-change flicker):
+        # keep the wait — if off persists, the "other" close below ends it.
+      if reason is not None:
+        self._desire_log_event(
+          f"ATC_PRE_EXIT {reason} REM_ENTRY={self._atc_pre_entry_rem:.0f} WAIT={self._atc_pre_wait_s:.1f}"
+        )
+        self._atc_pre_active = False
+        self._atc_pre_entry_rem = -1.0
+        self._atc_pre_wait_s = 0.0
+    # Wait abandoned: the state is off with the wait still marked active
+    # (no definitive reason was logged above — e.g. a driver blinker came
+    # in while off and made atc_lane_change_only False). Close the wait
+    # so the wait time stops accumulating and the next entry records
+    # fresh values. The close needs off to persist for ATC_OFF_OTHER_S
+    # (0.5 s): a type-change flicker is only 1 frame off and re-enters
+    # preLaneChange before that, and even a multi-frame flicker stays
+    # under 0.5 s. Window-close data is already covered by the PRE_EXIT
+    # request_ended above (REM_ENTRY/WAIT), so nothing is lost by
+    # dropping the (b) settle.
+    if self.lane_change_state == LaneChangeState.off and self._atc_pre_active:
+      self._atc_off_duration += DT_MDL
+      if self._atc_off_duration >= ATC_OFF_OTHER_S:
+        self._desire_log_event(
+          f"ATC_PRE_EXIT other REM_ENTRY={self._atc_pre_entry_rem:.0f} WAIT={self._atc_pre_wait_s:.1f}"
+        )
+        self._atc_pre_active = False
+        self._atc_pre_entry_rem = -1.0
+        self._atc_pre_wait_s = 0.0
+        self._atc_off_duration = 0.0
+    else:
+      self._atc_off_duration = 0.0
     # A queued request lives until the next change starts; waiting in preLaneChange (blocked) it gets the same
     # 5 flashes as a one-touch press, and it ends if the lamp side changes or everything goes off.
     if self.lane_change_state == LaneChangeState.preLaneChange and self.queued_lane_change != BLINKER_NONE:
@@ -1450,5 +1595,27 @@ class DesireHelper:
         self.keep_pulse_timer = 0.0
       elif self.desire in (log.Desire.keepLeft, log.Desire.keepRight):
         self.desire = log.Desire.none
+
+    # The reset-during-attempt flag is only meaningful while a change is
+    # in progress (Starting/Finishing). Once the FSM leaves those states
+    # the attempt is over — completed (the Finishing hook logs
+    # OK_AFTER_RESET and clears it) or aborted (driver cancel, lateral
+    # drop, timeout) — so clear it here, in one place. Without this, a
+    # leaked flag makes a later driver change log a fake OK_AFTER_RESET.
+    if self.lane_change_state not in (
+        LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing):
+      self._atc_reset_during_attempt = False
+
+    # Expire old events, then compose desireLog from the per-frame ATC
+    # status plus the recent-events queue (each event with its sequence
+    # number, so several events in one frame and two identical events
+    # are both distinguishable in the rlog).
+    self._evt_queue = [
+      e for e in self._evt_queue if self._evt_clock_s - e[2] < ATC_EVT_TTL_S
+    ]
+    evt_part = " | ".join(f"#{seq} {msg}" for seq, msg, _ in self._evt_queue)
+    self.desireLog = " | ".join(
+      part for part in (self._desire_log_atc, evt_part) if part
+    )
 
     return self.desire

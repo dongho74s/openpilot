@@ -13,10 +13,11 @@ LANE_CHANGE_TIME_MAX = 10.0
 # per guidance. The give-up latch (remaining-time based) is below.
 ATC_RETRY_COOLDOWN_S = 5.0
 ATC_RETRY_MAX = 2
-# A preLaneChange -> off flicker must not count: the type-change 1-frame
-# desire drop in _update_atc_blinker already flickers through off on every
-# atc_type change, so a (b) candidate only counts after 1 s continuously off.
-ATC_OFF_SETTLE_S = 1.0
+# A preLaneChange -> off flicker must not close the wait: the type-change
+# 1-frame desire drop in _update_atc_blinker already flickers through off
+# on every atc_type change, so the wait is only closed as "other" after
+# 0.5 s continuously off (a flicker re-enters preLaneChange before that).
+ATC_OFF_OTHER_S = 0.5
 # A new guidance shows up as xDistToTurn jumping up (the car drives towards
 # the turn, so the distance only shrinks within one guidance). 50 m is far
 # above GPS/phone snapshot noise.
@@ -31,6 +32,10 @@ ATC_REQUEST_TYPES = ("fork left", "fork right", "atc left", "atc right")
 # and never aborts a change already in Starting/Finishing.
 ATC_ABANDON_S = 8.0
 ATC_ABANDON_RELEASE_S = 10.0
+
+# Event queue (desireLog): keep the last 5 events, expire after 5 s.
+ATC_EVT_KEEP = 5
+ATC_EVT_TTL_S = 5.0
 
 BLINKER_NONE = 0
 BLINKER_LEFT = 1

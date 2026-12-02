@@ -14,6 +14,8 @@ from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.carrot.lane_dump import lane_dump_due
 from openpilot.common.filter_simple import MyMovingAverage
 from openpilot.system.hardware import PC, TICI
 from openpilot.selfdrive.navd.helpers import Coordinate
@@ -238,6 +240,10 @@ class CarrotServ:
     self.carrot_navi_route_sequence = -1
     self.carrot_navi_active = False
     self.carrot_navi_has_control = False
+    # laneCurrent dump (ATC #1 trigger data): whether the nav actually
+    # populates count/currentLane. Logged on change + 30 s heartbeat.
+    self._lane_dump_last = (-1, -1)
+    self._lane_dump_last_t = 0.0
     self.carrot_navi_road_limit_valid = False
     self.carrot_navi_off_route = False
     self.carrot_navi_traffic_active = False
@@ -1271,6 +1277,30 @@ class CarrotServ:
     new_session = navi.session_id != self.carrot_navi_session_id
     if navi.session_id != self.carrot_navi_session_id:
       self._reset_carrot_navi_sequences(navi.session_id)
+    # laneCurrent dump (ATC #1 trigger data): count/currentLane only tell
+    # whether the nav populates them, so log on change + a 30 s heartbeat
+    # (not every frame). The raw message carries the fields; the parsed
+    # control only keeps roadCategory.
+    try:
+      lane = sm['carrotNavi'].laneCurrent
+      lane_now = (int(lane.count), int(lane.currentLane))
+    except Exception:
+      lane_now = (-1, -1)
+    now_t = time.monotonic()
+    # Change-triggered (at most once a second) or a 30 s heartbeat.
+    # The interval decision is a pure function (lane_dump.py) so it can
+    # be tested without the message bus.
+    if lane_dump_due(lane_now, self._lane_dump_last, self._lane_dump_last_t, now_t):
+      self._lane_dump_last = lane_now
+      self._lane_dump_last_t = now_t
+      # cloudlog (not print): print only reaches the manager console,
+      # cloudlog goes to the swaglog rotating files, readable after a drive.
+      # (-1, -1) is the read-failure sentinel (count is 0..16, so -1 is
+      # never a real value): log it as unavailable, not as a count.
+      if lane_now == (-1, -1):
+        cloudlog.info('[carrotNavi laneCurrent] unavailable')
+      else:
+        cloudlog.info(f'[carrotNavi laneCurrent] count={lane_now[0]} currentLane={lane_now[1]}')
     off_route_changed = navi.off_route != self.carrot_navi_off_route
     self.carrot_navi_off_route = navi.off_route
     self.carrot_navi_road_limit_valid = navi.speed.road_limit_kph is not None
