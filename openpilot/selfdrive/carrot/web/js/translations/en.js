@@ -940,6 +940,7 @@ window.CarrotTranslations.register("en", {
     setting_filter_changed: "Changed",
     setting_sheet_close: "Close",
     setting_sheet_detail: "History",
+    setting_sheet_more: "More settings ({count})",
     setting_sheet_reset: "Back to default {value}",
     setting_sheet_step: "Step",
     tools_theme: "Theme",

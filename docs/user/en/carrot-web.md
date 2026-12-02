@@ -146,6 +146,7 @@ The large words `carrotpilot` and `Device` at the top of Settings are its two ta
 - Long-press a setting to add or remove it from Favorites.
 - Profiles save a group of values and allow selected values to be applied later.
 - A setting detail page (`History and guide`) can show popular values, recent change history, and a verified Wiki guide.
+- For a setting with its own sub-settings (ONNX lane and BSD detection, stock-navigation decel cancel) that button is an orange `More settings (N)`. It opens the same detail page with the sub-settings (and, for ONNX, the BSD detection-area editor).
 - Risky settings carry a caution mark, and some settings take effect only after reboot.
 - Resetting defaults changes many values; make a backup first.
 

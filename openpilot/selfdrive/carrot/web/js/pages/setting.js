@@ -1039,6 +1039,7 @@ function syncSettingSheet(row, value) {
 function openSettingSheet(options) {
   closeSettingSheet({ returnFocus: false });
   const { row, item, title, kicker, descr, ctrl, unitBtn, controlKind, onReset, onDetail, getStep, commitValue } = options;
+  const detailCount = Math.max(0, Number(options.detailCount) || 0);
   if (!settingSheetPopstateBound) {
     // Back, another page or another group: the sheet belongs to the list it was opened from.
     settingSheetPopstateBound = true;
@@ -1092,7 +1093,14 @@ function openSettingSheet(options) {
   const detail = document.createElement("button");
   detail.type = "button";
   detail.className = "setting-sheet__detail";
-  detail.textContent = getUIText("setting_sheet_detail", "History and guide");
+  // A setting with its own sub-settings (ONNX lane/BSD: the region editor and 6 more; stock navi decel cancel: 5)
+  // opens them on the same detail screen as its history, so say so instead of "History".
+  if (detailCount > 0) {
+    detail.classList.add("setting-sheet__detail--more");
+    detail.textContent = getUIText("setting_sheet_more", "More settings ({count})", { count: detailCount });
+  } else {
+    detail.textContent = getUIText("setting_sheet_detail", "History and guide");
+  }
   detail.onclick = () => {
     closeSettingSheet({ returnFocus: false });
     onDetail();
@@ -3853,6 +3861,7 @@ async function renderItems(group, options = {}) {
           await commitSettingValue(normalizedDefault === null ? p.default : normalizedDefault);
         },
         onDetail: openDetail,
+        detailCount: getSettingDetailEntries(group === SETTING_INLINE_SEARCH_GROUP ? group : originGroup, name).length - 1,
       });
       el.tabIndex = 0;
       if (controlKind !== "toggle") {

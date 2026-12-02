@@ -1146,6 +1146,10 @@
   display: none;
 }
 
+.setting-sheet__detail--more {
+  color: var(--set-accent);
+}
+
 .setting-sheet :is(.setting-sheet__reset, .setting-sheet__detail, .setting-sheet__close, .setting-value-arrow):active {
   background: var(--set-fill-press);
 }
