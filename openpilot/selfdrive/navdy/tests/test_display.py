@@ -51,7 +51,8 @@ class TestDisplay:
       "enabled": True, "active": True, "engaged": True, "disengaged": False,
       "engageable": True, "opAvailable": True, "onroad": True, "doorOpen": False,
       "ambientState": "onroad", "gear": "drive", "standstill": False,
-      "cruiseStandstill": False, "autoHoldActive": False, "softHoldActive": 0,
+      "cruiseStandstill": False, "autoHoldActive": False, "epbTransferred": False, "parkingBrakeActive": False,
+      "softHoldActive": 0,
       "setSpeedKph": 91.0, "actualAccSetKph": 93.6, "vEgoKph": 75.6, "speedUnit": "kph",
       "leftBlinker": True, "rightBlinker": False, "blinkers": "left",
       "leftBlindspot": False, "rightBlindspot": True, "blindspot": "right",
@@ -462,3 +463,33 @@ class TestLaneChangeIcon:
     assert lane_codes(lane_payload(onroad=False)) == (None, None)
     assert lane_codes(lane_payload({"gearShifter": "reverse"})) == (None, None)
     assert lane_codes(lane_payload({"canValid": False})) == (None, None)
+
+
+def session(**kwargs):
+  values = {"valid": True, "active": False, "elapsedS": 0.0, "expectedProgress": 0.0, "epbTransferred": False}
+  return NS(**(values | kwargs))
+
+
+class TestAutoHoldTimer:
+  def test_running_hold_sends_time_and_progress(self):
+    p = payload(car_state=car(standstill=True, vEgo=0.0, autoHoldSession=session(active=True, elapsedS=83.24,
+                                                                                  expectedProgress=83.24 / 120)))
+    assert p["autoHoldActive"] and p["autoHoldElapsedSec"] == 83.2 and p["autoHoldEpbProgress"] == 0.694
+    assert not p["epbTransferred"] and not p["parkingBrakeActive"]
+
+  def test_hand_off_keeps_the_frozen_time_and_parking_brake_starts(self):
+    p = payload(car_state=car(standstill=True, vEgo=0.0, parkingBrake=True, autoHoldSession=session(
+      epbTransferred=True, elapsedS=121.0, expectedProgress=1.0)))
+    assert p["epbTransferred"] and p["parkingBrakeActive"] and p["autoHoldElapsedSec"] == 121.0
+    assert p["autoHoldEpbProgress"] == 1.0
+
+  def test_parking_brake_while_stopped(self):
+    assert payload(car_state=car(standstill=True, vEgo=0.0, parkingBrake=True))["parkingBrakeActive"]
+    assert not payload(car_state=car(parkingBrake=True))["parkingBrakeActive"]  # moving
+    assert not payload(car_state=car(standstill=True, vEgo=0.0, parkingBrake=True), onroad=False)["parkingBrakeActive"]
+
+  def test_no_time_without_a_session_or_from_an_invalid_one(self):
+    for s in (None, session(valid=False, active=True, elapsedS=5.0, epbTransferred=True)):
+      p = payload(car_state=car(standstill=True, vEgo=0.0, autoHoldSession=s))
+      assert "autoHoldElapsedSec" not in p and "autoHoldEpbProgress" not in p
+      assert not p["epbTransferred"] and not p["parkingBrakeActive"] and not p["autoHoldActive"]

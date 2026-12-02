@@ -362,6 +362,16 @@ struct CarState {
     }
   }
 
+  autoHoldSession @111 :AutoHoldSession; # display-only hold timer and parking-brake hand-off (Traverse; Wayon tracker)
+
+  struct AutoHoldSession {
+    valid @0 :Bool;             # false: unsupported car or CAN invalid
+    active @1 :Bool;            # a hold session is running (brake hold or openpilot long stop hold, 2 s signal grace)
+    elapsedS @2 :Float32;       # its time; frozen at the hand-off while epbTransferred
+    expectedProgress @3 :Float32; # elapsedS / 120 s, the usual GM hand-off to the electric parking brake
+    epbTransferred @4 :Bool;    # the parking brake (carState.parkingBrake: the EPB state on the Traverse) closed during a session; true for 4 s
+  }
+
   struct VehicleGps {
     available @0 :Bool;
     valid @1 :Bool; # receive/continuity checks, not a decoded satellite fix flag

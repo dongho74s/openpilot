@@ -33,6 +33,7 @@ from openpilot.selfdrive.car.outside_air_temp import TraverseOutsideAirTemp
 from openpilot.selfdrive.car.ambient_light import TraverseAmbientLight, TraverseCameraLights
 from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TraverseVehicleCare, clear_vehicle_care, fill_vehicle_care
 from openpilot.selfdrive.car.blindspot_approach import TraverseBlindspotApproach, fill_blindspot_approach
+from openpilot.selfdrive.car.auto_hold_session import AutoHoldSessionTracker, fill_auto_hold_session
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate
 from openpilot.selfdrive.carrot.xiaoge.xiaoge_vision import (
   XiaogeVisionResult,
@@ -203,6 +204,7 @@ class Car:
     self.vehicle_care = TraverseVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else \
       MalibuVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_MALIBU_ASCM else None
     self.blindspot_approach = TraverseBlindspotApproach() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
+    self.auto_hold_session = AutoHoldSessionTracker() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.xiaoge_blindspot_sources = (False, False, False, False)
     self.xiaoge_blindspot_sources_published = None
     self.xiaoge_blindspot_sources_published_ns = 0
@@ -369,6 +371,30 @@ class Car:
     CS.carrotCruise = 1 if self.v_cruise_helper.carrot_cruise_active else 0
 
     self.CI.CS.softHoldActive = CS.softHoldActive
+    if self.auto_hold_session is not None:
+      try:
+        cc = self.sm['carControl']
+        GearShifter = car.CarState.GearShifter
+        long_stop_hold = bool(cc.longActive and CS.standstill and
+                              cc.actuators.longControlState == car.CarControl.Actuators.LongControlState.stopping)
+        session_now = can_list[-1][0] * 1e-9 if REPLAY and can_list else time.monotonic()
+        session = self.auto_hold_session.update(
+          session_now,
+          hold_requested=bool(CS.brakeHoldActive or CS.softHoldActive == 2 or long_stop_hold),
+          epb_closed=bool(CS.parkingBrake),
+          speed_ms=abs(CS.vEgoRaw),
+          gas_pressed=bool(CS.gasPressed),
+          drivable_gear=CS.gearShifter in (GearShifter.drive, GearShifter.low),
+        )
+        fill_auto_hold_session(CS.autoHoldSession, session, CS.canValid and not CS.canTimeout)
+      except Exception:
+        # Display-only field: never let it stop card. Log once, then stop.
+        cloudlog.exception("auto hold session failed; disabled for this card run")
+        self.auto_hold_session = None
+        try:
+          fill_auto_hold_session(CS.autoHoldSession, None, False)
+        except Exception:
+          pass
     state_done_ns = time.monotonic_ns()
     self.card_diag_stage_current = {
       'decode': (decode_done_ns - recv_ns) // 1000,

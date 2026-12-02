@@ -437,7 +437,12 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
   left_bsm = driving and bool(getattr(car_state, "leftBlindspot", False))
   right_bsm = driving and bool(getattr(car_state, "rightBlindspot", False))
   soft_hold = int(finite_float(getattr(car_state, "softHoldActive", 0))) if driving else 0
-  hold = driving and (bool(getattr(car_state, "brakeHoldActive", False)) or soft_hold == 2)
+  # Display-only hold session (card, Traverse; Wayon tracker): keeps the ring through a short hold-signal gap,
+  # times it, and marks the parking brake taking over (HUD v191 draws the time and the hand-off notice).
+  session = getattr(car_state, "autoHoldSession", None)
+  session_ok = driving and bool(getattr(session, "valid", False))
+  hold = driving and (bool(getattr(car_state, "brakeHoldActive", False)) or soft_hold == 2 or
+                      (session_ok and bool(getattr(session, "active", False))))
   standstill = driving and bool(getattr(car_state, "standstill", False))
   stop_icon = driving and (state == "preEnabled" or (standstill and (enabled or hold)))
   speed = _speed_kph(car_state, ("vEgoCluster", "vEgo"), KPH_PER_MS) if driving else 0.0
@@ -460,6 +465,9 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
     "standstill": stop_icon,
     "cruiseStandstill": stop_icon,
     "autoHoldActive": hold,
+    "epbTransferred": session_ok and bool(getattr(session, "epbTransferred", False)),
+    # Traverse: parkingBrake is the EPB state (it follows EPBStatus 0x230 EPBClosed), not only the switch.
+    "parkingBrakeActive": driving and bool(getattr(car_state, "standstill", False)) and bool(getattr(car_state, "parkingBrake", False)),
     "softHoldActive": soft_hold,
     "setSpeedKph": rounded(set_speed_kph(car_state, car_control)) if driving else 0.0,
     "actualAccSetKph": rounded(physical_acc) if driving else 0.0,
@@ -504,6 +512,10 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
     # Absent keys hide the HUD v191 lane-change icon (not driving, or an older comma).
     payload["laneChangeLeft"], payload["laneChangeRight"] = lane_change_codes(
       car_state, model, active, payload["latActive"], lane_types)
+  if session_ok and (bool(getattr(session, "active", False)) or payload["epbTransferred"]):
+    # The HUD auto-hold ring draws its arc from autoHoldEpbProgress and its timer from autoHoldElapsedSec.
+    payload["autoHoldElapsedSec"] = rounded(max(0.0, finite_float(getattr(session, "elapsedS", 0.0))), 1)
+    payload["autoHoldEpbProgress"] = rounded(min(1.0, max(0.0, finite_float(getattr(session, "expectedProgress", 0.0)))), 3)
   if payload['longActive'] and payload['alertSize'] == 'none' and payload['alertStatus'] == 'normal':
     payload['decel'] = badge_code(car_state, selfdrive_state, car_control, longitudinal_plan, carrot_man)
   # Disengaged but onroad (HUD v183): the road preview, lanes and vehicles without the path (user request
