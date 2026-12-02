@@ -377,7 +377,11 @@ class CarController(CarControllerBase):
         else:
           settle = int(np.clip(settle, 0, STOP_SETTLE_MAX_TIME))
           self.stop_settle_commands = (settle + STOP_SETTLE_TIME_PER_COMMAND // 2) // STOP_SETTLE_TIME_PER_COMMAND
-    self.long_pitch = Params().get_bool("LongPitch")
+    # The Bolt on camera long (mode 1 with the pedal, and the Bolt EUV without one) always compensates pitch, as StarPilot
+    # does for this car in mode 2 (its LongPitch defaults to on, carrot's to off) and upstream openpilot does for GM: in
+    # rlogs 0000005b--a8dd19d66c--10/--12 (2026-12-02, LongPitch off) starts on 6.7 % and 4.3 % grades stood still on
+    # gas 100-370 while the stock camera asked for 1070-1500 (user report: "slight uphill, no restart", "lurched off").
+    self.long_pitch = Params().get_bool("LongPitch") or self.bolt_camera_long
     self.use_ev_tables = Params().get_bool("EVTable")
 
     actuators = CC.actuators

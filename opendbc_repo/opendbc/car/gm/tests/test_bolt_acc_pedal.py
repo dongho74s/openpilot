@@ -244,10 +244,12 @@ HYSTERESIS_DIGESTS = {
 #   ACC main on (0 here: these drives leave canValid unset), and mode 1's LongControl start and stop; its CarState keeps
 #   the ECM's standstill (ticks 120-139, Codex review R1), which is its only CarState change.
 # With the port switched off every stream is still the frozen one (test_..._without_the_bolt_euv_port).
+# 2026-12-02: the Bolt on camera long always compensates pitch (uphill starts, rlogs 0000005b--a8dd19d66c--10/--12), so
+# without a pedal on openpilot long LongPitch 0 now sends exactly what LongPitch 1 sends (/False/True/0 == /False/True/1).
 PORT_DIGESTS = {
   "ctrl:CHEVROLET_BOLT_EUV/True/False/0": "f810624923d5d91e09d4c1361cde1228beb9bbd4be2bb52cee85192e183b8e18",
   "ctrl:CHEVROLET_BOLT_EUV/True/False/1": "33c4389972ea90a47254d00d23848971adc26a51a6ec459789722b40f42d9e74",
-  "ctrl:CHEVROLET_BOLT_EUV/False/True/0": "66e054789065faa03e95a888ed06d1acdd4453ca565ab81d6cb0fbc66b973bc7",
+  "ctrl:CHEVROLET_BOLT_EUV/False/True/0": "7c7556ce7b1f5077861cad681cc0b430d2090da235db4c478fe73abd7e5a0061",
   "ctrl:CHEVROLET_BOLT_EUV/False/True/1": "7c7556ce7b1f5077861cad681cc0b430d2090da235db4c478fe73abd7e5a0061",
   "ctrl:CHEVROLET_BOLT_EUV/False/False/0": "a30b1449f498af59fac9e218f60516184452e70851cd779b5069dae861634fe2",
   "ctrl:CHEVROLET_BOLT_EUV/False/False/1": "a30b1449f498af59fac9e218f60516184452e70851cd779b5069dae861634fe2",
@@ -257,7 +259,7 @@ PORT_DIGESTS = {
 PORT_DIGESTS_WITHOUT_HYSTERESIS = {
   "ctrl:CHEVROLET_BOLT_EUV/True/False/0": "f810624923d5d91e09d4c1361cde1228beb9bbd4be2bb52cee85192e183b8e18",
   "ctrl:CHEVROLET_BOLT_EUV/True/False/1": "1e6dab3f9e1447ff7dcc7fee52440d5bdc4247b8b970bcec43025a4ab87fd91c",
-  "ctrl:CHEVROLET_BOLT_EUV/False/True/0": "66e054789065faa03e95a888ed06d1acdd4453ca565ab81d6cb0fbc66b973bc7",
+  "ctrl:CHEVROLET_BOLT_EUV/False/True/0": "7099d857d5defc3d79ac25c34e8668567e74674ae55a052b36ce501bfb56751a",
   "ctrl:CHEVROLET_BOLT_EUV/False/True/1": "7099d857d5defc3d79ac25c34e8668567e74674ae55a052b36ce501bfb56751a",
   "ctrl:CHEVROLET_BOLT_EUV/False/False/0": "a30b1449f498af59fac9e218f60516184452e70851cd779b5069dae861634fe2",
   "ctrl:CHEVROLET_BOLT_EUV/False/False/1": "a30b1449f498af59fac9e218f60516184452e70851cd779b5069dae861634fe2",
@@ -628,13 +630,13 @@ def test_other_bolts_keep_no_gap_before_engaging(runtime, monkeypatch):
   assert cluster_gaps(runtime, monkeypatch, euv, enabled=True, available=True, bars=2) == {(2, 1)}
 
 
-def hybrid_step(controller, frame, *, accel, state, v, cruise_standstill, cruise_enabled=True, resume=False):
+def hybrid_step(controller, frame, *, accel, state, v, cruise_standstill, cruise_enabled=True, resume=False, pitch=0.0):
   cc = structs.CarControl(enabled=True, longActive=True, latActive=True)
   cc.actuators.accel = accel
   cc.actuators.longControlState = state
   cc.cruiseControl.resume = resume
   cc.hudControl.setSpeed = 20.0
-  cc.orientationNED = [0.0, 0.0, 0.0]
+  cc.orientationNED = [0.0, pitch, 0.0]
   out = structs.CarState(vEgo=v, aEgo=0.0, standstill=v < 0.05)
   out.cruiseState.available = True
   out.cruiseState.enabled = cruise_enabled
@@ -1186,3 +1188,180 @@ def test_mode_1_and_other_cars_keep_pid_into_the_ecm_standstill(runtime, monkeyp
     _, stopped = ecm_standstill_carstate(runtime, cp, pedal=pedal, cruise_state=4)
     steps = lc_from_can(runtime, monkeypatch, cp, [rolling, rolling, stopped], [(False, 0.21)] * 3)
     assert steps[-1][0] == LongCtrlState.pid, cp.carFingerprint
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Uphill starts (user report 2026-12-02 for 2efbab78, LongPitch off: "slight uphill, held and no restart", "braked twice,
+# then lurched off"). rlog 0000005b--a8dd19d66c--10: 6.7 % grade, the ECM active and gas 370 (0.55 m/s^2) for 1.8 s with
+# the wheels still until the driver's gas; --12: 4.3 %, a start behind a lead at gas 100-166 never moved, the plan stopped
+# again twice, and the third start went 0.55 -> 1.45 m/s^2 in one step into pid. The stock camera asked for 1070-1500.
+
+G = 9.81
+
+
+def gas_2cb(sends):
+  frames = [dat for addr, dat, bus in sends if addr == 0x2CB]
+  if not frames:
+    return None
+  dat = frames[0]
+  return int((((dat[1] & 7) << 16) | (dat[2] << 8) | dat[3]) * 0.125 - 22534)
+
+
+def start_gas(runtime, monkeypatch, cp, *, pitch, accel=0.55, long_pitch=0, frames=200):
+  """0x2CB gas after 2 s of starting with the ECM out of its standstill and the wheels still (the pitch filter settled)."""
+  monkeypatch.setattr(runtime.controller, "Params", memory_params(LongPitch=long_pitch))
+  controller = runtime.controller.CarController(DBC[cp.carFingerprint], cp)
+  gas = [gas_2cb(hybrid_step(controller, f, accel=accel, state="starting", v=0.0, cruise_standstill=False, pitch=pitch))
+         for f in range(frames)]
+  return [g for g in gas if g is not None][-1]
+
+
+CAMERA_LONG = [(BOLT, True, False)] + NO_PEDAL_CAMERA_LONG
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_camera_long_always_compensates_pitch(runtime, monkeypatch, key):
+  cp = bolt_cp(runtime, *key)
+  flat = start_gas(runtime, monkeypatch, cp, pitch=0.0)
+  assert flat == 370  # what --10 and --12 sent
+  for long_pitch in (0, 1):
+    uphill = start_gas(runtime, monkeypatch, cp, pitch=0.043, long_pitch=long_pitch)
+    # the start plus the road's share of gravity past the 0.01 rad deadzone, as if asked for outright
+    assert uphill == pytest.approx(start_gas(runtime, monkeypatch, cp, pitch=0.0, accel=0.55 + G * 0.033), abs=3), long_pitch
+    assert uphill > flat + 200
+    downhill = start_gas(runtime, monkeypatch, cp, pitch=-0.043, long_pitch=long_pitch)
+    assert downhill < flat
+  # the whole fixed drive is the same with either setting
+  assert controller_stream_cp(runtime, monkeypatch, cp, 0) == controller_stream_cp(runtime, monkeypatch, cp, 1)
+
+
+def test_other_gm_camera_long_keeps_the_long_pitch_setting(runtime, monkeypatch):
+  cp = runtime.interface.CarInterface.get_params(CAR.CHEVROLET_TRAVERSE, bolt_fingerprint(CAR.CHEVROLET_BOLT_EUV, False),
+                                                 [], True, True, False)
+  assert start_gas(runtime, monkeypatch, cp, pitch=0.043, long_pitch=0) == start_gas(runtime, monkeypatch, cp, pitch=0.0)
+  assert start_gas(runtime, monkeypatch, cp, pitch=0.043, long_pitch=1) > start_gas(runtime, monkeypatch, cp, pitch=0.0)
+
+
+def start_step(runtime, loc, cp, a_target=0.6, *, v=0.0, lead=False, moving=None, ecm_standstill=False, stop=False,
+               v_target=None):
+  from openpilot.cereal import car, log
+  plan = log.LongitudinalPlan.new_message(aTarget=a_target, vTargetNow=v if v_target is None else v_target,
+                                          shouldStop=stop, hasLead=lead)
+  cs = car.CarState.new_message(vEgo=v, aEgo=0.0, standstill=(v < 0.05) if moving is None else not moving)
+  cs.cruiseState.standstill = ecm_standstill
+  limits = runtime.interface.CarInterface.get_pid_accel_limits(cp, v, 0.0)
+  return float(loc.update(True, cs, plan, limits, 0.0, log.RadarState.new_message())[0])
+
+
+def camera_long_lc(runtime, monkeypatch, key, params=MemoryParams):
+  from openpilot.selfdrive.controls.lib import longcontrol
+  monkeypatch.setattr(longcontrol, "Params", params)
+  cp = bolt_cp(runtime, *key)
+  loc = longcontrol.LongControl(cp)
+  assert loc.bolt_camera_long
+  return loc, cp
+
+
+def stopped(runtime, loc, cp, **kwargs):
+  start_step(runtime, loc, cp, -0.5, stop=True, **kwargs)
+  assert loc.long_control_state == LongCtrlState.stopping
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+@pytest.mark.parametrize("lead,a_target,base", [(False, 0.6, 0.55), (True, 0.2, 0.2)])
+def test_a_start_that_does_not_move_is_raised_after_a_second(runtime, monkeypatch, key, lead, a_target, base):
+  loc, cp = camera_long_lc(runtime, monkeypatch, key)
+  stopped(runtime, loc, cp)
+  outs = [start_step(runtime, loc, cp, a_target, lead=lead) for _ in range(300)]
+  assert loc.long_control_state == LongCtrlState.starting
+  assert all(x == pytest.approx(base) for x in outs[:100])  # level starts moved 0.68-0.81 s after the ECM let go
+  assert outs[149] == pytest.approx(base + 0.25, abs=0.006)  # 0.5 m/s^2 per s
+  assert all(b >= a for a, b in zip(outs, outs[1:], strict=False))
+  assert outs[-1] == pytest.approx(base + 0.5) and outs[199] == pytest.approx(base + 0.5)  # capped
+  # the wheels turn: what was reached is kept until pid takes over, then a new stop starts from nothing again
+  rolling = [start_step(runtime, loc, cp, a_target, v=0.1, lead=lead) for _ in range(20)]
+  assert loc.long_control_state == LongCtrlState.starting
+  assert all(x == pytest.approx(base + 0.5) for x in rolling)
+  stopped(runtime, loc, cp)
+  assert start_step(runtime, loc, cp, a_target, lead=lead) == pytest.approx(base)
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_a_start_that_moves_in_time_is_not_raised(runtime, monkeypatch, key):
+  loc, cp = camera_long_lc(runtime, monkeypatch, key)
+  stopped(runtime, loc, cp)
+  outs = [start_step(runtime, loc, cp, moving=f >= 80) for f in range(250)]
+  assert all(x == pytest.approx(0.55) for x in outs)
+  # a boost stops growing the moment the wheels turn
+  stopped(runtime, loc, cp)
+  outs = [start_step(runtime, loc, cp, moving=f >= 130) for f in range(250)]
+  assert max(outs) == pytest.approx(0.55 + 0.5 * 0.3, abs=0.006) and outs[-1] == max(outs)
+
+
+def test_mode_1_raises_only_once_the_ecm_has_let_go(runtime, monkeypatch):
+  """While mode 1 still taps the ECM out of its standstill nothing has asked the wheels to turn; the second counts from
+  the ECM letting go, and an ECM back in its standstill (its hold on again) starts it over."""
+  loc, cp = camera_long_lc(runtime, monkeypatch, (BOLT, True, False))
+  stopped(runtime, loc, cp, ecm_standstill=True)
+  tapping = [start_step(runtime, loc, cp, ecm_standstill=True) for _ in range(300)]
+  assert loc.long_control_state == LongCtrlState.starting
+  assert all(x == pytest.approx(0.55) for x in tapping)
+  outs = [start_step(runtime, loc, cp) for _ in range(150)]
+  assert all(x == pytest.approx(0.55) for x in outs[:100]) and outs[-1] > 0.55 + 0.2
+  assert start_step(runtime, loc, cp, ecm_standstill=True) == pytest.approx(0.55)
+  assert all(x == pytest.approx(0.55) for x in (start_step(runtime, loc, cp) for _ in range(100)))
+
+
+TUNED = memory_params(LongTuningKpV=100, LongTuningKiV=0, LongTuningKf=100)
+
+
+def to_pid(runtime, loc, cp, a_target, v_target, frames, v=0.3):
+  return [start_step(runtime, loc, cp, a_target, v=v, v_target=v_target) for _ in range(frames)]
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_starting_to_pid_rises_at_most_one_per_second(runtime, monkeypatch, key):
+  loc, cp = camera_long_lc(runtime, monkeypatch, key, TUNED)
+  for _ in range(12):  # LongControl reads the tuning on its 10th update
+    start_step(runtime, loc, cp, -0.5, v=10.0, v_target=10.0)
+  stopped(runtime, loc, cp)
+  assert start_step(runtime, loc, cp, 0.86) == pytest.approx(0.55)
+  # --12 at 43.9 s: past vEgoStarting the plan's 0.86 plus the speed error asked for 1.45
+  outs = to_pid(runtime, loc, cp, 0.86, 0.3 + 0.59, 150)
+  assert loc.long_control_state == LongCtrlState.pid
+  assert outs[0] == pytest.approx(0.56)
+  steps = [round(b - a, 6) for a, b in zip([0.55] + outs, outs, strict=False)]
+  assert max(steps) <= 0.01, (steps[:5], outs[:5])
+  assert outs[89] == pytest.approx(1.45)  # reached after 0.9 s instead of in one step
+  assert outs[-1] == pytest.approx(1.45)
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_starting_to_pid_falls_freely_and_limits_only_for_a_second(runtime, monkeypatch, key):
+  loc, cp = camera_long_lc(runtime, monkeypatch, key, TUNED)
+  for _ in range(12):
+    start_step(runtime, loc, cp, -0.5, v=10.0, v_target=10.0)
+  stopped(runtime, loc, cp)
+  start_step(runtime, loc, cp, 0.86)
+  assert to_pid(runtime, loc, cp, -1.0, 0.3, 1)[0] == pytest.approx(-1.0)  # braking right away
+  later = to_pid(runtime, loc, cp, -1.0, 0.3, 99) + to_pid(runtime, loc, cp, 1.45, 0.3, 2)
+  assert later[-2] == pytest.approx(1.45)  # the limit is over after a second
+
+
+def test_other_cars_start_and_hand_off_as_before(runtime, monkeypatch):
+  from openpilot.selfdrive.controls.lib import longcontrol
+  monkeypatch.setattr(longcontrol, "Params", TUNED)
+  for cp in (bolt_cp(runtime, CAR.CHEVROLET_BOLT_EUV, True, False),
+             runtime.interface.CarInterface.get_params(CAR.CHEVROLET_TRAVERSE, bolt_fingerprint(CAR.CHEVROLET_BOLT_EUV, False),
+                                                       [], True, True, False)):
+    loc = longcontrol.LongControl(cp)
+    assert not loc.bolt_camera_long
+    for _ in range(12):
+      start_step(runtime, loc, cp, -0.5, v=10.0, v_target=10.0)
+    stopped(runtime, loc, cp)
+    outs = [start_step(runtime, loc, cp) for _ in range(300)]
+    assert all(x == pytest.approx(cp.startAccel) for x in outs), cp.carFingerprint
+    first_pid = to_pid(runtime, loc, cp, 0.86, 1.0 + 0.59, 1, v=1.0)[0]  # past every vEgoStarting
+    assert loc.long_control_state == LongCtrlState.pid and loc.bolt_handoff_frames == 0, cp.carFingerprint
+    if cp.startAccel < 1.0 + 1e-6:  # the Bolt EUV on pedal long (the Traverse starts at the 2.0 limit already)
+      assert first_pid == pytest.approx(1.45), cp.carFingerprint  # one step, as before
