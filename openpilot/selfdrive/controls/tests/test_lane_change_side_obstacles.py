@@ -107,9 +107,11 @@ class TestLaneChangeSideObstacles:
     side.update_obstacles(25.0, no_lead, False, False, radar_objects=(lead(6.0, 0.0, 25.0, d_path=3.6, track_id=12),))
     assert side.side_object_detected
 
-    for _ in range(10):
+    # Four more model frames (0.2 s) still blocked, clear on the fifth.
+    for _ in range(4):
       side.update_obstacles(25.0, no_lead, False, False, radar_objects=())
-
+      assert side.side_object_detected
+    side.update_obstacles(25.0, no_lead, False, False, radar_objects=())
     assert not side.side_object_detected
 
   def test_receding_close_track_releases_bsd_hold_early(self):
@@ -129,6 +131,25 @@ class TestLaneChangeSideObstacles:
     # Released as soon as the car is past the 10 m close zone, well before the 2 s hold would run out.
     assert released_at is not None
     assert SIDE_LEAD_CLOSE_DREL < released_at < SIDE_LEAD_CLOSE_DREL + 0.5
+
+  def test_receding_release_keeps_decay_of_car_that_just_left(self):
+    # A different car seen until the frame before the BSD release keeps its usual decay (Codex review 2026-12-03).
+    side = SideState("left")
+    no_lead = SimpleNamespace(status=False)
+    side.update_obstacles(25.0, no_lead, True, False)
+
+    released_frame = None
+    for frame in range(19):
+      receding = lead(4.0 + frame * 0.45, 9.0, 25.0, d_path=4.2, track_id=1661)
+      closing = lead(16.0 - (frame - 9) * 0.25, -5.0, 25.0, d_path=1.9, track_id=12) if 9 <= frame <= 13 else no_lead
+      side.update_obstacles(25.0, closing, False, False, radar_objects=(receding,))
+      if side.bsd_hold_counter == 0 and released_frame is None:
+        released_frame = frame
+      if 9 <= frame <= 17:
+        assert side.side_object_detected, frame
+
+    assert released_frame == 14
+    assert not side.side_object_detected
 
   def test_receding_release_keeps_other_side_list_car_blocking(self):
     side = SideState("left")

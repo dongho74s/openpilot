@@ -74,6 +74,7 @@ class SideState:
   # obstacles
   object_detected_count: int = 0
   side_object_detected: bool = False
+  other_object_clear_frames: int = 0
 
   # BSD hold (after detection)
   bsd_hold_counter: int = 0
@@ -145,18 +146,21 @@ class SideState:
     # beyond 5 m with |dPath| < 3.5 m): on the 2026-12-02 Traverse logs 31 % of the side objects within 15 m sat
     # at |dPath| >= 3.5 m, and the ones within 5 m were never picked, so a car just ahead beside us never blocked.
     lane_objects = tuple(obj for obj in radar_objects if self._is_side_lane_object(obj))
-    primary_object_detected = self._side_lead_is_unsafe(v_ego, radar_obj)
-    object_detected = primary_object_detected or any(
-      self._side_lead_is_unsafe(v_ego, obj) for obj in corner_objects + lane_objects
-    )
+    # Track ids of this frame's unsafe objects (-1 when the object has none).
+    unsafe_ids = [int(self._lead_float(radar_obj, "radarTrackId", -1.0))] if self._side_lead_is_unsafe(v_ego, radar_obj) else []
+    unsafe_ids += [int(self._lead_float(obj, "radarTrackId", -1.0))
+                   for obj in corner_objects + lane_objects if self._side_lead_is_unsafe(v_ego, obj)]
+    object_detected = bool(unsafe_ids)
     if object_detected:
       self.object_detected_count = max(1, self.object_detected_count + 1)
     else:
       self.object_detected_count = min(-1, self.object_detected_count - 1)
 
-    self.side_object_detected = self.object_detected_count > int(-0.3 / DT_MDL)
+    decay_frames = -int(-0.3 / DT_MDL)
+    self.side_object_detected = self.object_detected_count > -decay_frames
 
     # Hold BSD detection for a short period after it is observed.
+    released = False
     self.bsd_detected_now = bool(blindspot)
     if self.bsd_detected_now and not ignore_bsd:
       self.bsd_hold_counter = int(bsd_hold_sec / DT_MDL)
@@ -168,15 +172,21 @@ class SideState:
         and self._bsd_receding_release_ready(v_ego, corner_objects)
       ):
         self.bsd_hold_counter = 0
-        # The receding-track confirmation is stronger than the ordinary
-        # side-object decay. Allow the release immediately when every other
-        # side object (primary, corner and side-list) is also clear.
-        if not object_detected:
-          self.object_detected_count = int(-0.3 / DT_MDL)
-          self.side_object_detected = False
+        released = True
     else:
       self.bsd_hold_counter = 0
       self._reset_bsd_receding_track()
+
+    # Frames in a row with no unsafe object other than the BSD receding track.
+    receding_id = self.bsd_receding_track_id
+    other_now = any(track_id < 0 or track_id != receding_id for track_id in unsafe_ids)
+    self.other_object_clear_frames = 0 if other_now else self.other_object_clear_frames + 1
+    # The receding-track confirmation is stronger than the ordinary side-object decay, so the release also drops that
+    # track's own decay at once. Any other object keeps its full decay: one that was unsafe within the decay window
+    # still blocks, exactly as it would have without the release.
+    if released and self.other_object_clear_frames >= decay_frames:
+      self.object_detected_count = -decay_frames
+      self.side_object_detected = False
 
   def _reset_bsd_receding_track(self):
     self.bsd_receding_track_id = -1
