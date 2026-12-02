@@ -21,6 +21,7 @@ from openpilot.selfdrive.car.car_specific import CarSpecificEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.camera_config import get_camera_packets
 from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert
+from openpilot.selfdrive.selfdrived.fast_car_warning import FAST_CAR_DEFAULT_KPH, fast_car_side
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.impact_detector import ImpactDetector
@@ -115,6 +116,7 @@ class SelfdriveD:
     # read params
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
+    self.fast_car_warn_kph = self.read_fast_car_warn_param()
 
     car_recognized = self.CP.brand != 'mock'
 
@@ -397,6 +399,10 @@ class SelfdriveD:
         elif "turn" in atc_type and "turn" not in self.atc_type_last:   # fork left/right -> turn left/right
           self.events.add(EventName.audioTurn)
         self.atc_type_last = atc_type
+
+    # Blinker toward a car coming up fast from behind (GM 0x142 approach speed): alert only, engaged or not
+    if fast_car_side(CS, self.fast_car_warn_kph) is not None:
+      self.events.add(EventName.laneChangeFastCar)
 
     # Handle lane change
     if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
@@ -812,6 +818,13 @@ class SelfdriveD:
 
     self.CS_prev = CS
 
+  def read_fast_car_warn_param(self) -> int:
+    try:
+      value = self.params.get("LaneChangeFastCarWarn", return_default=True)
+      return FAST_CAR_DEFAULT_KPH if value is None else int(value)
+    except (ValueError, TypeError):
+      return FAST_CAR_DEFAULT_KPH
+
   def read_personality_param(self):
     try:
       return int(self.params.get('LongitudinalPersonality'))
@@ -823,6 +836,7 @@ class SelfdriveD:
       self.is_metric = self.params.get_bool("IsMetric")
       self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
       self.personality = self.read_personality_param()
+      self.fast_car_warn_kph = self.read_fast_car_warn_param()
       time.sleep(0.1)
 
   def run(self):

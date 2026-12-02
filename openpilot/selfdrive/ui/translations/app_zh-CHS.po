@@ -1515,3 +1515,23 @@ msgstr "请重启设备以应用更新"
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Park safely before rebooting your device"
 msgstr "请安全停车后再重启设备"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Fast Car Behind"
+msgstr "后方快速来车"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Check Before Changing Lanes"
+msgstr "变道前请确认"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Fast Car Behind on the Left"
+msgstr "左后方快速来车"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Fast Car Behind on the Right"
+msgstr "右后方快速来车"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Closing at +{speed}"
+msgstr "正以 +{speed} 接近"

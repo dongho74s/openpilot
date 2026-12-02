@@ -175,6 +175,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     steerRetryHold @136;  # carrot: GM EPS refused lateral; openpilot waits before requesting it again (shown, silent)
     ascmFault @137;  # carrot: GM Malibu ASCM harness, openpilot long: the ASCM's path data went invalid (stock FCW/AEB off), 10 s
     ascmFaultStart @138;  # carrot: the first second of ascmFault, with one prompt sound
+    laneChangeFastCar @139;  # carrot: blinker toward a lit blind-spot zone whose car came up fast (GM 0x142 approach speed), alert only
   }
 }
 

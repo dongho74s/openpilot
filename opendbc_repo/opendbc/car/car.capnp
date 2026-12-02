@@ -339,6 +339,29 @@ struct CarState {
   # (object bus 0x308) for 2 s. Its stock ACC, forward-collision alert and automatic braking are then off until restart.
   ascmPathDataInvalid @109 :Bool;
 
+  blindspotApproach @110 :BlindspotApproach; # alert/display-only GM 0x142 side-zone target speed (Traverse)
+
+  struct BlindspotApproach {
+    valid @0 :Bool; # false: unsupported car, no fresh 0x142 frame, or CAN invalid
+    left @1 :Side;
+    right @2 :Side;
+
+    struct Side {
+      lit @0 :Bool;               # the zone indicator (0x142 byte0 bit6 left / bit7 right)
+      state @1 :State;
+      approachKph @2 :Float32;    # signed closing speed (+ = coming up from behind); 0 unless approaching or receding
+      lastApproachKph @3 :Float32; # latest positive approachKph since the zone lit, kept while it stays lit; 0 when none
+    }
+
+    enum State {
+      none @0;        # zone dark
+      beside @1;      # lit, 0x80: a car in the zone without a speed (mostly right beside us)
+      approaching @2; # lit, speed > 0: coming up from behind
+      receding @3;    # lit, speed < 0: we are passing it
+      leaving @4;     # lit, speed 0: it has already left; the lamp's ~0.5 s tail
+    }
+  }
+
   struct VehicleGps {
     available @0 :Bool;
     valid @1 :Bool; # receive/continuity checks, not a decoded satellite fix flag

@@ -167,6 +167,7 @@
                 "LaneChangeNeedTorque",
                 "LaneChangeDelay",
                 "LaneChangeBsd",
+                "LaneChangeFastCarWarn",
                 "LaneLineCheck",
                 "BlinkerLatchedTurn",
                 "LaneChangeLeverWait",
@@ -2990,6 +2991,22 @@
       "max": 1,
       "default": 0,
       "unit": 1
+    },
+    {
+      "group": "조향일반",
+      "name": "LaneChangeFastCarWarn",
+      "title": "뒤 빠른 차 경고 감도",
+      "descr": "깜빡이를 켠 쪽 사각지대에 뒤에서 빠르게 다가오는 차가 있으면 경고음과 화면 경고를 냅니다. 값은 경고를 울릴 접근 속도(내 차보다 몇 km/h 빠른지)입니다. 낮출수록 민감하고, 0은 끔입니다. 기본 15.\n인게이지 여부와 관계없이 30 km/h 이상에서 동작하고, 조향·제동은 바꾸지 않습니다. 접근 속도는 트래버스 사각지대 메시지에서 읽으므로 다른 차종에서는 동작하지 않습니다. 재부팅 없이 바로 적용됩니다.",
+      "egroup": "LAT",
+      "etitle": "Fast car behind: warning sensitivity",
+      "edescr": "Sounds and shows a warning when the blind-spot zone on your blinker side has a car coming up fast from behind. The value is the closing speed (how many km/h faster than you) that sets it off. Lower is more sensitive; 0 turns it off. Default 15.\nWorks at 30 km/h and above, engaged or not, and never changes steering or braking. The closing speed comes from the Traverse blind-spot message, so other cars are not supported. Applies right away without rebooting.",
+      "cgroup": "转向",
+      "ctitle": "后方快速来车警告灵敏度",
+      "cdescr": "打开转向灯一侧的盲区里有从后方快速接近的车辆时，发出警告音并在屏幕上提示。数值是触发警告的接近速度（比本车快多少 km/h）。越低越灵敏，0 为关闭。默认 15。\n无论是否接合，在 30 km/h 以上生效，不改变转向或制动。接近速度读取自 Traverse 盲区信息，其他车型不支持。无需重启即时生效。",
+      "min": 0,
+      "max": 40,
+      "default": 15,
+      "unit": 5
     },
     {
       "group": "조향일반",

@@ -256,7 +256,7 @@ class AlertRenderer(Widget):
       icon_margin_x = 2
       icon_margin_y = 5
 
-    elif event_name == 'laneChangeBlocked':
+    elif event_name in ('laneChangeBlocked', 'laneChangeFastCar'):
       CS = ui_state.sm['carState']
       if CS.leftBlinker:
         icon_side = IconSide.left
@@ -368,7 +368,7 @@ class AlertRenderer(Widget):
       bg_height = small_alert_height
     elif event_name == 'clampSteerActive':
       bg_height = small_alert_height
-    elif event_name == 'laneChangeBlocked':
+    elif event_name in ('laneChangeBlocked', 'laneChangeFastCar'):
       bg_height = medium_alert_height
     else:
       bg_height = int(self._rect.height)

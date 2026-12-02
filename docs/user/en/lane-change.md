@@ -63,6 +63,24 @@ This setting changes only the wait **before the lane change starts**. It does no
 
 Vehicle BSD is an assistive signal. It cannot cover every fast-closing vehicle, motorcycle, object outside its sensing area, adverse condition, or sensor fault. Never interpret the absence of a BSD warning as proof that no vehicle is behind you.
 
+### `LaneChangeFastCarWarn` — fast car behind: warning sensitivity
+
+Change it in **Carrot Web → Settings → Driving → Steering → Lane Change (Auto Turn) → Fast car behind: warning sensitivity**. A saved value applies within 0.1 s without a reboot.
+
+When the blind-spot zone on your blinker side has **a car coming up fast from behind**, a red alert (for example "Fast Car Behind on the Left", "Closing at +23 km/h") shows with a repeating warning sound. The value is the closing speed that sets it off: how many km/h faster than you that car is.
+
+| Value | Behavior |
+|---:|---|
+| `0` | Off |
+| `5`–`40` (steps of 5) | Warn when that car closes at this speed or faster. Lower is more sensitive |
+| `15` (default) | In the logs, a car this fast lights the zone 20–40 m behind and reaches the front bumper 4–6 s later |
+
+- Conditions: exactly one blinker on (not hazards), that zone lit, and you driving at 30 km/h or more, engaged or not.
+- A car that came up fast keeps the warning on while it is beside you and the zone stays lit, even after its speed value disappears. A car you are passing (falling back) or one that has already left does not set it off.
+- While engaged it takes over the "Car in Blindspot" / "Changing Lanes" alert when both are up.
+- Alert only: steering, braking, and the lane-change entry gates (`LaneChangeBsd`) do not change.
+- The closing speed comes from the Traverse blind-spot message (0x142), so it works on the Traverse only. There is no distance, and the blind-spot sensor does not see a car following some way back at a similar speed, so this alert does not cover it either. It does not replace checking your mirrors and over your shoulder.
+
 ### `ShareData` — ONNX lane and BSD detection
 
 Enable **Carrot Web → Settings → Driving → Steering → ONNX Lane & BSD → ONNX Lane and BSD Detection**. This setting runs the lane-type ONNX. Camera BSD has a separate `OnnxBsdEnabled` switch in the detail screen and defaults to off; an existing saved `ShareData` value is preserved. The service starts after onroad initialization and model/CAN/Panda readiness have settled for 0.5 seconds. Engaging cruise is not required. It stops offroad and waits again at the next onroad start.
