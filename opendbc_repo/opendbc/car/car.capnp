@@ -362,6 +362,7 @@ struct CarState {
     }
   }
 
+  hazardLights @112 :Bool; # display-only BCM 0x140 byte2 bit7 hazard switch (Traverse); left/rightBlinker stay 0 during hazards
   autoHoldSession @111 :AutoHoldSession; # display-only hold timer and parking-brake hand-off (Traverse; Wayon tracker)
 
   struct AutoHoldSession {

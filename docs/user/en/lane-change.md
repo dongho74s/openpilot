@@ -93,6 +93,8 @@ In the auto-hold slot of the Navdy screen (left of the speed) an icon of two lan
 
 - Orange matches what openpilot's lane-change logic treats as a car beside you. With `LaneChangeBsd` at `-1` (ignore BSD) a car still shows orange.
 - In an auto hold the icon hides and the auto-hold ring and (A) take the slot. An auto hold is either the disengaged brake hold or openpilot holding the stop while engaged (long stop hold). A stop without an auto hold shows no (A) or ring; the lane-change icon stays (white below 30 km/h, orange with a car beside).
+- With the parking brake (EPB) on, the slot shows the comma's red (P) icon (as on the C4) instead of the auto-hold ring, (A) or the lane-change icon.
+- Hazard lights blink both Navdy turn arrows. On the Traverse the turn-signal field stays 0 during hazards, so the Navdy showed nothing before. The comma reads BCM 0x140 byte2 bit7 (the hazard switch; in the CAN study 1 in 420 of 422 s with both lamps lit, 0 in 481 s with one). Lane-change decisions and the fast-car warning do not treat hazards as a turn signal.
 - The auto-hold ring is the timer (as in Wayon sunnypilot, Navdy v191, Traverse); no text is shown.
   - A green arc fills from 12 o'clock toward 120 s, when GM usually hands a hydraulic hold to the parking brake. A hold signal back within 2 s does not restart it; gas, leaving the gear or moving ends it.
   - If the parking brake (EPB) closes during a hold, the openpilot alert `주차 브레이크로 전환됨` (Switched to Parking Brake) shows for 4 s, silently, on the C4 and in the Navdy alert banner like any other comma alert, never over a prompt or a critical alert.

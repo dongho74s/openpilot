@@ -34,6 +34,7 @@ from openpilot.selfdrive.car.ambient_light import TraverseAmbientLight, Traverse
 from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TraverseVehicleCare, clear_vehicle_care, fill_vehicle_care
 from openpilot.selfdrive.car.blindspot_approach import TraverseBlindspotApproach, fill_blindspot_approach
 from openpilot.selfdrive.car.auto_hold_session import AutoHoldSessionTracker, fill_auto_hold_session
+from openpilot.selfdrive.car.hazard_lights import TraverseHazardLights
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate
 from openpilot.selfdrive.carrot.xiaoge.xiaoge_vision import (
   XiaogeVisionResult,
@@ -205,6 +206,7 @@ class Car:
       MalibuVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_MALIBU_ASCM else None
     self.blindspot_approach = TraverseBlindspotApproach() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.auto_hold_session = AutoHoldSessionTracker() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
+    self.hazard_lights = TraverseHazardLights() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.xiaoge_blindspot_sources = (False, False, False, False)
     self.xiaoge_blindspot_sources_published = None
     self.xiaoge_blindspot_sources_published_ns = 0
@@ -309,6 +311,15 @@ class Car:
           clear_vehicle_care(CS.vehicleCare)
         except Exception:
           pass
+    if self.hazard_lights is not None:
+      try:
+        hazard_now_ns = can_list[-1][0] if REPLAY and can_list else lane_boottime_ns()
+        CS.hazardLights = bool(self.hazard_lights.update(can_list, hazard_now_ns)) and CS.canValid and not CS.canTimeout
+      except Exception:
+        # Display-only field: never let it stop card. Log once, then stop decoding.
+        cloudlog.exception("hazard lights decode failed; disabled for this card run")
+        self.hazard_lights = None
+        CS.hazardLights = False
     if self.blindspot_approach is not None:
       try:
         bsm_now_ns = can_list[-1][0] if REPLAY and can_list else lane_boottime_ns()

@@ -51,7 +51,7 @@ class TestDisplay:
       "enabled": True, "active": True, "engaged": True, "disengaged": False,
       "engageable": True, "opAvailable": True, "onroad": True, "doorOpen": False,
       "ambientState": "onroad", "gear": "drive", "standstill": False,
-      "cruiseStandstill": False, "autoHoldActive": False, "softHoldActive": 0,
+      "cruiseStandstill": False, "autoHoldActive": False, "parkingBrakeActive": False, "softHoldActive": 0,
       "setSpeedKph": 91.0, "actualAccSetKph": 93.6, "vEgoKph": 75.6, "speedUnit": "kph",
       "leftBlinker": True, "rightBlinker": False, "blinkers": "left",
       "leftBlindspot": False, "rightBlindspot": True, "blindspot": "right",
@@ -479,15 +479,34 @@ class TestAutoHoldTimer:
     assert p["autoHoldActive"] and p["standstill"] and p["cruiseStandstill"]
     assert p["autoHoldElapsedSec"] == 83.2 and p["autoHoldEpbProgress"] == 0.694
 
-  def test_no_text_keys(self):
-    # the hand-off is a selfdrived alert (autoHoldEpbTransferred), the HUD shows it like any other alert
-    p = payload(car_state=car(standstill=True, vEgo=0.0, parkingBrake=True, autoHoldSession=session(
-      epbTransferred=True, elapsedS=121.0, expectedProgress=1.0)))
-    assert "epbTransferred" not in p and "parkingBrakeActive" not in p
-    assert "autoHoldElapsedSec" not in p and not p["autoHoldActive"] and not p["standstill"]
+  def test_parking_brake_takes_the_slot(self):
+    # the hand-off itself is a selfdrived alert (autoHoldEpbTransferred); the slot then shows the red (P) icon
+    p = payload(car_state=car(standstill=True, vEgo=0.0, parkingBrake=True, brakeHoldActive=True, softHoldActive=2,
+                              autoHoldSession=session(active=True, epbTransferred=True, elapsedS=121.0, expectedProgress=1.0)))
+    assert p["parkingBrakeActive"] and "epbTransferred" not in p
+    assert not p["autoHoldActive"] and not p["standstill"] and "autoHoldElapsedSec" not in p
+    assert payload(car_state=car(parkingBrake=True))["parkingBrakeActive"]  # on is on, moving or not
+    assert not payload(car_state=car(parkingBrake=True), onroad=False)["parkingBrakeActive"]
+    assert not payload(car_state=car(parkingBrake=True, gearShifter="reverse"))["parkingBrakeActive"]
 
   def test_no_time_without_a_session_or_from_an_invalid_one(self):
     for s in (None, session(valid=False, active=True, elapsedS=5.0, epbTransferred=True)):
       p = payload(car_state=car(standstill=True, vEgo=0.0, autoHoldSession=s))
       assert "autoHoldElapsedSec" not in p and "autoHoldEpbProgress" not in p
       assert not p["autoHoldActive"] and not p["standstill"]
+
+
+class TestHazardLights:
+  def test_hazards_light_both_arrows(self):
+    p = payload(car_state=car(leftBlinker=False, rightBlinker=False, hazardLights=True))
+    assert p["leftBlinker"] and p["rightBlinker"] and p["blinkers"] == "hazard"
+
+  def test_turn_signal_alone_and_off(self):
+    p = payload(car_state=car(leftBlinker=True, rightBlinker=False, hazardLights=False))
+    assert p["leftBlinker"] and not p["rightBlinker"] and p["blinkers"] == "left"
+    p = payload(car_state=car(leftBlinker=False, rightBlinker=False))
+    assert not p["leftBlinker"] and not p["rightBlinker"] and p["blinkers"] == "off"
+
+  def test_not_while_not_driving(self):
+    p = payload(car_state=car(leftBlinker=False, hazardLights=True), onroad=False)
+    assert not p["leftBlinker"] and not p["rightBlinker"]

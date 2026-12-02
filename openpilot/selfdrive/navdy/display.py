@@ -432,8 +432,10 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
   active = enabled and bool(getattr(selfdrive_state, "active", False))
   engageable = driving and bool(getattr(selfdrive_state, "engageable", False))
   state = enum_text(getattr(selfdrive_state, "state", "unknown")) if driving else "disabled"
-  left = driving and bool(getattr(car_state, "leftBlinker", False))
-  right = driving and bool(getattr(car_state, "rightBlinker", False))
+  # Hazards (Traverse carState.hazardLights, BCM 0x140) light both HUD turn arrows; the turn-signal field stays 0 then.
+  hazard = driving and bool(getattr(car_state, "hazardLights", False))
+  left = driving and (bool(getattr(car_state, "leftBlinker", False)) or hazard)
+  right = driving and (bool(getattr(car_state, "rightBlinker", False)) or hazard)
   left_bsm = driving and bool(getattr(car_state, "leftBlindspot", False))
   right_bsm = driving and bool(getattr(car_state, "rightBlindspot", False))
   soft_hold = int(finite_float(getattr(car_state, "softHoldActive", 0))) if driving else 0
@@ -441,8 +443,11 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
   # times it (HUD v191 ring arc).
   session = getattr(car_state, "autoHoldSession", None)
   session_ok = driving and bool(getattr(session, "valid", False))
-  hold = driving and (bool(getattr(car_state, "brakeHoldActive", False)) or soft_hold == 2 or
-                      (session_ok and bool(getattr(session, "active", False))))
+  # Traverse: parkingBrake is the EPB state (it follows EPBStatus 0x230 EPBClosed), not only the switch. The HUD v191
+  # shows the comma's red (P) icon in the auto-hold slot while it is on, so a hold never shares the slot with it.
+  parking_brake = driving and bool(getattr(car_state, "parkingBrake", False))
+  hold = driving and not parking_brake and (bool(getattr(car_state, "brakeHoldActive", False)) or soft_hold == 2 or
+                                            (session_ok and bool(getattr(session, "active", False))))
   # The HUD's (A) icon follows standstill/cruiseStandstill: only an auto hold shows it (user 2026-12-02, "정차중에
   # 오토홀드 아니면 아예 오토홀드 아이콘이 안떠야지"). A plain stop or preEnabled no longer does.
   stop_icon = hold
@@ -466,6 +471,7 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
     "standstill": stop_icon,
     "cruiseStandstill": stop_icon,
     "autoHoldActive": hold,
+    "parkingBrakeActive": parking_brake,
     "softHoldActive": soft_hold,
     "setSpeedKph": rounded(set_speed_kph(car_state, car_control)) if driving else 0.0,
     "actualAccSetKph": rounded(physical_acc) if driving else 0.0,
@@ -510,7 +516,7 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
     # Absent keys hide the HUD v191 lane-change icon (not driving, or an older comma).
     payload["laneChangeLeft"], payload["laneChangeRight"] = lane_change_codes(
       car_state, model, active, payload["latActive"], lane_types)
-  if session_ok and bool(getattr(session, "active", False)):
+  if hold and session_ok and bool(getattr(session, "active", False)):
     # The HUD auto-hold ring is the timer: its arc fills from autoHoldEpbProgress (elapsed / 120 s). The hand-off to
     # the parking brake is an ordinary openpilot alert (selfdrived autoHoldEpbTransferred), shown like any other.
     payload["autoHoldElapsedSec"] = rounded(max(0.0, finite_float(getattr(session, "elapsedS", 0.0))), 1)
