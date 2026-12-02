@@ -81,6 +81,21 @@ When the blind-spot zone on your blinker side has **a car coming up fast from be
 - Alert only: steering, braking, and the lane-change entry gates (`LaneChangeBsd`) do not change.
 - The closing speed comes from the Traverse blind-spot message (0x142), so it works on the Traverse only. There is no distance, and the blind-spot sensor does not see a car following some way back at a similar speed, so this alert does not cover it either. It does not replace checking your mirrors and over your shoulder.
 
+### Navdy lane-change icon (Navdy HUD v191)
+
+In the auto-hold slot of the Navdy screen (left of the speed) an icon of two lane lines with an arrow on each side shows one colour per side.
+
+| Colour | Meaning |
+|---|---|
+| Green | openpilot can change into that lane now (steering active, 30 km/h or more, the lane-change logic says available, not a solid line) |
+| White | Not now: below 30 km/h or steering off (both sides), a solid line or no lane there (that side) |
+| Orange | A car there: vehicle BSM or ONNX vision BSD on, its 2 s hold after it goes off, or a radar side vehicle. Wins over white |
+
+- Orange matches what openpilot's lane-change logic treats as a car beside you. With `LaneChangeBsd` at `-1` (ignore BSD) a car still shows orange.
+- When stopped or in auto hold the icon hides and the auto-hold ring and (A) take the slot.
+- The auto-hold ring, (A), the steering icon and the lane-change icon sit on one line, 18 px higher than before so they clear the pedal display. The deceleration reason badge (ROUTE, CAM, ...) moved right next to the ACC set speed.
+- Display only: lane-change decisions and steering do not change. It needs Navdy v191 and a comma with this feature.
+
 ### `ShareData` — ONNX lane and BSD detection
 
 Enable **Carrot Web → Settings → Driving → Steering → ONNX Lane & BSD → ONNX Lane and BSD Detection**. Tap the row, then the orange **More settings (6)** in its sheet, to open the detail screen below (including the detection-area editor). This setting runs the lane-type ONNX. Camera BSD has a separate `OnnxBsdEnabled` switch in the detail screen and defaults to off; an existing saved `ShareData` value is preserved. The service starts after onroad initialization and model/CAN/Panda readiness have settled for 0.5 seconds. Engaging cruise is not required. It stops offroad and waits again at the next onroad start.
