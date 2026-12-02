@@ -478,6 +478,11 @@ class CarController(CarControllerBase):
       if self.gas_brake_hysteresis is not None and (not CC.longActive or CS.out.softHoldActive > 0 or
                                                     actuators.longControlState != LongCtrlState.pid):
         self.gas_brake_hysteresis.reset()
+        if self.bolt_camera_long and CC.longActive and actuators.longControlState == LongCtrlState.starting:
+          # A Bolt start sends the gas side (it never asks for regen, below), so pid takes over on that side: on a
+          # downhill its first command coasts until the request is a real brake one, instead of stepping from 0 to
+          # MAX_ACC_REGEN (Codex review 2026-12-02 R2).
+          self.gas_brake_hysteresis.gas_side = True
       if longitudinal_command_due:
         # GM: softHold
         stopping = actuators.longControlState == LongCtrlState.stopping or CS.out.softHoldActive > 0

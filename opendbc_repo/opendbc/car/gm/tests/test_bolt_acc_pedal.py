@@ -1243,7 +1243,7 @@ def test_other_gm_camera_long_keeps_the_long_pitch_setting(runtime, monkeypatch)
 
 
 def start_step(runtime, loc, cp, a_target=0.6, *, v=0.0, lead=False, moving=None, ecm_standstill=False, stop=False,
-               v_target=None, ecm_on=True, active=True):
+               v_target=None, ecm_on=True, active=True, radar=None):
   from openpilot.cereal import car, log
   plan = log.LongitudinalPlan.new_message(aTarget=a_target, vTargetNow=v if v_target is None else v_target,
                                           shouldStop=stop, hasLead=lead)
@@ -1251,7 +1251,19 @@ def start_step(runtime, loc, cp, a_target=0.6, *, v=0.0, lead=False, moving=None
   cs.cruiseState.standstill = ecm_standstill
   cs.cruiseState.enabled = ecm_on or ecm_standstill
   limits = runtime.interface.CarInterface.get_pid_accel_limits(cp, v, 0.0)
-  return float(loc.update(active, cs, plan, limits, 0.0, log.RadarState.new_message())[0])
+  radar = log.RadarState.new_message() if radar is None else radar
+  return float(loc.update(active, cs, plan, limits, 0.0, radar)[0])
+
+
+def leads(*specs):
+  """RadarState with leadOne/leadTwo given as (dRel, vLead) or None."""
+  from openpilot.cereal import log
+  radar = log.RadarState.new_message()
+  for name, spec in zip(("leadOne", "leadTwo"), specs, strict=False):
+    if spec is not None:
+      lead = getattr(radar, name)
+      lead.status, lead.dRel, lead.vLead = True, spec[0], spec[1]
+  return radar
 
 
 def camera_long_lc(runtime, monkeypatch, key, params=MemoryParams):
@@ -1398,15 +1410,47 @@ def test_starting_to_pid_has_no_step_when_the_limit_ends(runtime, monkeypatch, k
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
-def test_starting_to_pid_falls_freely_and_then_is_plain_pid(runtime, monkeypatch, key):
+def test_starting_to_pid_falls_freely_and_comes_back_to_the_ceiling(runtime, monkeypatch, key):
   loc, cp = camera_long_lc(runtime, monkeypatch, key, TUNED)
   for _ in range(12):
     start_step(runtime, loc, cp, -0.5, v=10.0, v_target=10.0)
   stopped(runtime, loc, cp)
   start_step(runtime, loc, cp, 0.86)
   assert to_pid(runtime, loc, cp, -1.0, 0.3, 1)[0] == pytest.approx(-1.0)  # braking right away
-  assert loc.bolt_handoff_frames == 0  # below the limit: nothing left to ease
-  assert to_pid(runtime, loc, cp, 1.45, 0.3, 1)[0] == pytest.approx(1.45)
+  # letting the brake go is not eased from -1.0 up: straight back to the ceiling, which went on rising
+  assert to_pid(runtime, loc, cp, 1.45, 0.3, 1)[0] == pytest.approx(0.57)
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_starting_to_pid_meeting_the_ceiling_does_not_end_it(runtime, monkeypatch, key):
+  """Codex review 2026-12-02 R2: pid equal to the last start for one 100 Hz frame had ended the limit before the first
+  25 Hz send, and a plan of 1.45 then went out at once (gas 135 -> 976 in 40 ms)."""
+  loc, cp = camera_long_lc(runtime, monkeypatch, key, TUNED)
+  for _ in range(12):
+    start_step(runtime, loc, cp, -0.5, v=10.0, v_target=10.0)
+  stopped(runtime, loc, cp)
+  assert start_step(runtime, loc, cp, 0.2, lead=True) == pytest.approx(0.2)
+  outs = to_pid(runtime, loc, cp, 0.2, 0.3, 1) + to_pid(runtime, loc, cp, 1.45, 0.3, 3)
+  assert outs == pytest.approx([0.2, 0.22, 0.23, 0.24])
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+@pytest.mark.parametrize("radar,raised", [
+  (((3.0, 0.0),), False),                # a stopped lead 3 m ahead
+  (((15.0, 0.5),), False),               # creeping, inside 20 m
+  ((None, (6.0, 0.0)), False),           # only leadTwo (the MPC may pick it; hasLead is leadOne's)
+  (((6.4, 1.5),), True),                 # --10: the lead pulling away at 5 km/h
+  (((25.0, 0.0),), True),                # far enough
+])
+def test_a_start_near_a_lead_is_raised_only_when_the_lead_moves_off(runtime, monkeypatch, key, radar, raised):
+  """Codex review 2026-12-02 R2: with a stopped lead 3 m ahead and the plan just above 0.25 (0.265 -> 0.251), or with
+  only leadTwo, the start had been raised to 1.05."""
+  loc, cp = camera_long_lc(runtime, monkeypatch, key)
+  stopped(runtime, loc, cp)
+  outs = [start_step(runtime, loc, cp, 0.265 - 0.014 * f / 300, lead=radar[0] is not None, radar=leads(*radar))
+          for f in range(300)]
+  assert loc.long_control_state == LongCtrlState.starting
+  assert outs[-1] == (pytest.approx(0.55 + 0.5) if raised else pytest.approx(0.55))
 
 
 
@@ -1432,6 +1476,27 @@ def test_a_downhill_start_coasts_instead_of_regen(runtime, monkeypatch):
     assert start_gas(runtime, monkeypatch, cp, pitch=-0.043, accel=0.2) == 0, key  # ZERO_GAS
     assert start_gas(runtime, monkeypatch, cp, pitch=-0.07, accel=0.55) == 0, key
     assert 0 < start_gas(runtime, monkeypatch, cp, pitch=-0.02, accel=0.55) < 370, key
+
+
+def test_a_downhill_start_hands_over_coasting(runtime, monkeypatch):
+  """Codex review 2026-12-02 R2: the start coasted downhill, then pid's first command with the same +0.20 request
+  (-0.12 after the pitch) stepped to MAX_ACC_REGEN. pid now takes over on the gas side, so it coasts on until the request
+  is a real brake one."""
+  for key in CAMERA_LONG:
+    cp = bolt_cp(runtime, *key)
+    monkeypatch.setattr(runtime.controller, "Params", memory_params())
+    controller = runtime.controller.CarController(DBC[cp.carFingerprint], cp)
+    gas = []
+    for f in range(200):
+      gas.append(gas_2cb(hybrid_step(controller, f, accel=0.2, state="starting", v=0.0, cruise_standstill=False, pitch=-0.043)))
+    for f in range(200, 260):
+      gas.append(gas_2cb(hybrid_step(controller, f, accel=0.2, state="pid", v=0.3, cruise_standstill=False, pitch=-0.043)))
+    sent = [g for g in gas[150:] if g is not None]  # the pitch filter has settled on the downhill by then
+    assert len(sent) > 20 and set(sent) == {0}, key  # ZERO_GAS on both sides of the hand-over, no -540
+    # a real brake request still gets regen
+    braking = [gas_2cb(hybrid_step(controller, f, accel=-0.6, state="pid", v=0.3, cruise_standstill=False, pitch=-0.043))
+               for f in range(260, 270)]
+    assert min(g for g in braking if g is not None) < -500, key
 
 
 def test_other_cars_start_and_hand_off_as_before(runtime, monkeypatch):

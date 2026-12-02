@@ -41,16 +41,20 @@ BOLT_MODE_1_PLAN_START_MIN_ACCEL = 0.15
 #   standing, up to BOLT_START_STALL_MAX on top; rolling keeps what was reached and does not count. On level ground the
 #   wheels turned 0.68-0.81 s after the ECM let go (5 starts, rlogs 00000054 and 00000028--21), so this is only a
 #   fallback for a start still short of the road: on a 6.7 % grade --10 stood 1.8 s on gas 370 (0.55 m/s^2) until the
-#   driver's gas, while the stock camera asked for 1280-1500 at the same time. Codex review 2026-12-02: the plan's slow
-#   start behind a nearly stopped lead had been raised to 0.65, and a roll followed by a stop had added the rolling
-#   time at once.
-# - from starting to pid the request rises at most BOLT_START_HANDOFF_RATE (falls freely) until it has caught up with
-#   pid, for at most BOLT_START_HANDOFF_TIME, so the end of the limit is no step either (0.15 -> the 2.0 limit takes
-#   1.85 s): --12 went 0.55 -> 1.45 m/s^2 (gas 370 -> 992) in one step and the car jumped at 1.48 m/s^2; level starts
-#   stepped 0.55 -> 0.40-0.85.
+#   driver's gas, while the stock camera asked for 1280-1500 at the same time. Never with a lead (leadOne or leadTwo)
+#   within BOLT_START_STALL_LEAD_GAP that is not moving off at BOLT_START_STALL_LEAD_AWAY or more. Codex review
+#   2026-12-02: the plan's slow start behind a nearly stopped lead had been raised to 0.65 (and to 1.05 with the plan
+#   just above 0.25, or with only leadTwo), and a roll followed by a stop had added the rolling time at once.
+# - from a start from a stop into pid the request is held under a ceiling that starts at the last starting request and
+#   rises BOLT_START_HANDOFF_RATE, until it passes the accel limit (at most BOLT_START_HANDOFF_TIME: 0.15 -> 2.0 takes
+#   1.85 s), so neither its end nor pid meeting it in between lets a step through; falls are free and a release after one
+#   goes up to the ceiling. --12 went 0.55 -> 1.45 m/s^2 (gas 370 -> 992) in one step and the car jumped at 1.48 m/s^2;
+#   level starts stepped 0.55 -> 0.40-0.85.
 BOLT_START_STALL_GRACE = 1.0  # s
 BOLT_START_STALL_RATE = 0.5  # m/s^2 per s
 BOLT_START_STALL_MAX = 0.5  # m/s^2
+BOLT_START_STALL_LEAD_GAP = 20.0  # m
+BOLT_START_STALL_LEAD_AWAY = 1.0  # m/s
 BOLT_START_HANDOFF_TIME = 2.0  # s
 BOLT_START_HANDOFF_RATE = 1.0  # m/s^3
 
@@ -140,6 +144,7 @@ class LongControl:
     self.bolt_start_frames = 0  # frames of this start with the ECM out of its standstill
     self.bolt_start_boost = 0.0  # added to this start's request (BOLT_START_STALL_*)
     self.bolt_handoff_frames = 0  # frames left of the starting -> pid rise limit
+    self.bolt_handoff_ceiling = 0.0  # the rising ceiling of that limit
     self.bolt_start_from_stop = False  # this start has had the wheels still (only such a start eases into pid)
 
   def _refresh_stopping_accel(self):
@@ -181,13 +186,15 @@ class LongControl:
     self.pid._k_i = ([0.0], [0.0])
     self.pid.k_f = 1.0
 
-  def _update_bolt_start(self, prev_state, CS, long_plan):
+  def _update_bolt_start(self, prev_state, CS, long_plan, radarState):
     """BOLT_START_STALL_* and BOLT_START_HANDOFF_* for the Bolt on camera long (see the constants)."""
     starting = self.long_control_state == LongCtrlState.starting
     follows_plan = getattr(long_plan, 'hasLead', False) and long_plan.aTarget <= BOLT_MODE_1_PLAN_START_MAX_ACCEL
-    if not starting or follows_plan or CS.cruiseState.standstill or not CS.cruiseState.enabled:
-      # not starting, a slow start behind a lead, or the ECM in its standstill (mode 1 still tapping it away, or its
-      # hold back on) or off: nothing to raise, and the stall time starts over
+    lead_close = any(lead.status and lead.dRel < BOLT_START_STALL_LEAD_GAP and lead.vLead < BOLT_START_STALL_LEAD_AWAY
+                     for lead in (radarState.leadOne, radarState.leadTwo))
+    if not starting or follows_plan or lead_close or CS.cruiseState.standstill or not CS.cruiseState.enabled:
+      # not starting, a slow start behind a lead, a lead close and not moving off, or the ECM in its standstill (mode 1
+      # still tapping it away, or its hold back on) or off: nothing to raise, and the stall time starts over
       self.bolt_start_frames = 0
       self.bolt_start_boost = 0.0
     elif CS.standstill:
@@ -199,6 +206,7 @@ class LongControl:
     if prev_state == LongCtrlState.starting and self.long_control_state == LongCtrlState.pid and self.bolt_start_from_stop:
       # only a start from a stop: engaging or the driver's gas ending at speed also passes starting (Codex review P2)
       self.bolt_handoff_frames = int(round(BOLT_START_HANDOFF_TIME / DT_CTRL))
+      self.bolt_handoff_ceiling = float(self.last_output_accel)
     elif self.long_control_state != LongCtrlState.pid:
       self.bolt_handoff_frames = 0
     if not starting:
@@ -254,7 +262,7 @@ class LongControl:
       # turn pid goes on. Mode 1 taps the pedal instead (ignore_cruise_standstill).
       self.long_control_state = LongCtrlState.stopping
     if self.bolt_camera_long:
-      self._update_bolt_start(prev_long_control_state, CS, long_plan)
+      self._update_bolt_start(prev_long_control_state, CS, long_plan, radarState)
 
     if self.long_control_state == LongCtrlState.off:
       self.reset()
@@ -312,12 +320,12 @@ class LongControl:
         self.coasting.reset()
       if self.bolt_handoff_frames > 0:
         self.bolt_handoff_frames -= 1
-        rise_limit = self.last_output_accel + BOLT_START_HANDOFF_RATE * DT_CTRL
-        if output_accel > rise_limit:
+        self.bolt_handoff_ceiling += BOLT_START_HANDOFF_RATE * DT_CTRL
+        if output_accel > self.bolt_handoff_ceiling:
           self.pid.i = previous_integral  # no wind-up on what is held back
-          output_accel = rise_limit
-        else:
-          self.bolt_handoff_frames = 0  # caught up: pid from here on
+          output_accel = self.bolt_handoff_ceiling
+        if self.bolt_handoff_ceiling >= accel_limits[1]:
+          self.bolt_handoff_frames = 0  # past anything pid may ask: plain pid from here on
 
     self.last_output_accel = np.clip(output_accel, accel_limits[0], accel_limits[1])
     return self.last_output_accel, a_target_ff, j_target_now
