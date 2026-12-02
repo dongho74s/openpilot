@@ -15,6 +15,9 @@ from openpilot.selfdrive.carrot.bluetooth.model import CommandReader
 from openpilot.selfdrive.controls.lib.desire_lib.constants import (
   LaneChangeState, LaneChangeDirection, TurnDirection,
   LANE_CHANGE_SPEED_MIN, LANE_CHANGE_TIME_MAX,
+  ATC_RETRY_COOLDOWN_S, ATC_RETRY_MAX, ATC_OFF_SETTLE_S,
+  ATC_NEW_GUIDANCE_DIST_JUMP_M, ATC_REQUEST_TYPES,
+  ATC_ABANDON_S, ATC_ABANDON_RELEASE_S,
   BLINKER_NONE, BLINKER_LEFT, BLINKER_RIGHT,
   DESIRES, TURN_DESIRES
 )
@@ -125,6 +128,24 @@ class DesireHelper:
     # auto lane change
     self.auto_lane_change_enable = False
     self.next_lane_change = False
+
+    # ATC auto lane-change retry control (3번: 실패/재시도).
+    # Cooldown (5 s) after a failure, at most 2 retries per guidance.
+    # The counter binds to one guidance: it resets when the ATC request
+    # ends (type leaves fork/atc) or a new guidance appears (xDistToTurn
+    # jumps up). The cooldown timer is NOT reset by a guidance change.
+    # Driver blinker changes never go through this gate.
+    self.atc_retry_count = 0
+    self.atc_cooldown_timer = 0.0
+    self.atc_no_retry_guidance = False  # driver cancelled: no auto retry for this guidance
+    self.atc_failure_reason = ""  # "", "timeout", "window_closed", "driver_cancel" (logging hook)
+    self.atc_abandoned = False  # give-up latch: too little time left for a retry
+    self.atc_remaining_s = -1.0  # xDistToTurn / max(v_ego, 5); -1 when no request
+    self._atc_attempt_active = False  # an ATC lane change is in Starting/Finishing
+    self._atc_prev_x_dist_to_turn = 0.0
+    self._atc_off_pending = False  # (b) candidate: waiting for the settle
+    self._atc_off_timer = 0.0
+    self._atc_off_counted = False
 
     # auto overtake (left-lane overtake when the lead is much slower than the
     # cruise set speed). States: "off" -> "announcing" (left blinker on, the
@@ -254,7 +275,7 @@ class DesireHelper:
       return BLINKER_RIGHT
     return BLINKER_NONE
 
-  def _update_atc_blinker(self, carrotMan, driver_blinker_state, remote=None):
+  def _update_atc_blinker(self, carrotMan, driver_blinker_state, remote=None, suppress_atc_blinker=False):
     atc_type = carrotMan.atcType
     atc_blinker_state = BLINKER_NONE
 
@@ -276,7 +297,10 @@ class DesireHelper:
         self.atc_active = 1
         self.blinker_ignore = False
     elif atc_type in ("fork left", "fork right", "atc left", "atc right"):
-      if self.atc_active != 2:
+      # Nav-driven ATC lane-change blinker only: suppressed while a lane
+      # change is not allowed (see update()). Remote/return blinkers above
+      # and the turn blinker are never suppressed here.
+      if self.atc_active != 2 and not suppress_atc_blinker:
         atc_blinker_state = BLINKER_LEFT if atc_type in ("fork left", "atc left") else BLINKER_RIGHT
         self.atc_active = 1
     else:
@@ -896,6 +920,47 @@ class DesireHelper:
         self._overtake_return_reset()
       return
 
+  # ─ ATC auto lane-change retry control ─────────────────────────────
+  @property
+  def atc_lane_change_allowed(self):
+    """One flag for the start gate and the ATC blinker: an ATC lane change
+    may start (and its blinker may show) only while no retry block
+    (cooldown / cap / driver cancel) and no give-up latch is active."""
+    return not self._atc_retry_blocked() and not self.atc_abandoned
+
+  def _atc_retry_blocked(self):
+    """True while an ATC auto lane change must not start: cooldown running,
+    retry cap reached, or the driver cancelled for this guidance. Driver
+    blinker changes never go through this gate.
+    atc_retry_count counts failures: the first attempt + ATC_RETRY_MAX
+    retries = ATC_RETRY_MAX + 1 attempts, so the block engages only once
+    failures exceed the retry cap."""
+    return (self.atc_cooldown_timer > 0.0 or
+            self.atc_retry_count > ATC_RETRY_MAX or
+            self.atc_no_retry_guidance)
+
+  def _register_atc_failure(self, reason):
+    """One counted failure: +1 retry, 5 s cooldown, reason kept for the
+    logging step (desireLog). Called once per failure episode, never per
+    frame — the call sites are transition-based."""
+    self.atc_retry_count += 1
+    self.atc_cooldown_timer = ATC_RETRY_COOLDOWN_S
+    self.atc_failure_reason = reason
+    self._atc_attempt_active = False
+
+  def _atc_retry_reset_guidance(self):
+    """New/ended guidance: fresh retry budget. The cooldown timer keeps
+    running (it is wall-clock, not per-guidance)."""
+    self.atc_retry_count = 0
+    self.atc_no_retry_guidance = False
+    self.atc_failure_reason = ""
+    self.atc_abandoned = False
+    self.atc_remaining_s = -1.0
+    self._atc_attempt_active = False
+    self._atc_off_pending = False
+    self._atc_off_timer = 0.0
+    self._atc_off_counted = False
+
   # ─────────────────────────────────────────────
   # main update
   # ─────────────────────────────────────────────
@@ -906,6 +971,9 @@ class DesireHelper:
     # counts
     self.carrot_lane_change_count = max(0, self.carrot_lane_change_count - 1)
     self.lane_change_delay = max(0.0, self.lane_change_delay - DT_MDL)
+    # ATC retry cooldown ticks down like the overtake-return cooldown.
+    if self.atc_cooldown_timer > 0.0:
+      self.atc_cooldown_timer = max(0.0, self.atc_cooldown_timer - DT_MDL)
 
     v_ego = carstate.vEgo
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
@@ -955,7 +1023,75 @@ class DesireHelper:
       driver_enabled = driver_changed = False  # one-touch request timed out: ignore the lamp until it goes dark
     remote = self.bluetooth_commands.read(allowed=(lateral_active and carstate.canValid and
       not below_lane_change_speed and not trailer_maneuver_blocked))
-    atc_st, atc_enabled = self._update_atc_blinker(carrotMan, driver_st, remote)
+    prev_atc_type = self.atc_type
+    # ATC blinker suppression: while a lane change is not allowed, the
+    # nav-driven ATC blinker stays off so the car shows no intent it will
+    # not act on. Uses the previous frame's latch (the latch updates below,
+    # after the blinker call); a 1-frame lag is invisible on the lamp.
+    # Never suppresses a change already in Starting/Finishing, never while
+    # the driver is pressing the wheel toward the target lane (a torque
+    # confirmation must still be able to start a change — the torque path
+    # is never gated), and never while the driver has the lever on: the
+    # driver's own start goes through start_gate via atc_driver_confirm,
+    # so suppressing the ATC blinker there would block a driver change.
+    # The torque check is directional — the same direction the FSM
+    # requires to start (left change: torque > 0, right change:
+    # torque < 0). Opposite torque is a cancel: it must not lift the
+    # suppression, or the lamp would flash every time the driver presses
+    # the wheel against the request.
+    atc_target_side = (
+      BLINKER_LEFT if carrotMan.atcType in ("fork left", "atc left")
+      else BLINKER_RIGHT if carrotMan.atcType in ("fork right", "atc right")
+      else BLINKER_NONE
+    )
+    torque_confirms = carstate.steeringPressed and (
+      (carstate.steeringTorque > 0 and atc_target_side == BLINKER_LEFT) or
+      (carstate.steeringTorque < 0 and atc_target_side == BLINKER_RIGHT)
+    )
+    suppress_atc_blinker = (
+      not self.atc_lane_change_allowed and
+      self.lane_change_state not in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing) and
+      not torque_confirms and
+      not driver_enabled
+    )
+    atc_st, atc_enabled = self._update_atc_blinker(carrotMan, driver_st, remote, suppress_atc_blinker)
+
+    # ATC retry budget binds to one guidance: reset when the request ends
+    # (fork/atc -> turn/none/straight) or a new guidance appears
+    # (xDistToTurn jumps up — within one guidance the distance only
+    # shrinks). The cooldown timer keeps running. xDistToTurn is read
+    # defensively: unit-test doubles carry only atcType (real carrotMan
+    # always has the field, default 0).
+    x_dist_to_turn = getattr(carrotMan, "xDistToTurn", 0)
+    request_ended = prev_atc_type in ATC_REQUEST_TYPES and self.atc_type not in ATC_REQUEST_TYPES
+    new_guidance = x_dist_to_turn - self._atc_prev_x_dist_to_turn > ATC_NEW_GUIDANCE_DIST_JUMP_M
+    # A direction flip (left <-> right) is a different maneuver even when
+    # the distance does not jump: "fork left" -> "atc left" keeps the
+    # direction and does not reset.
+    prev_dir = "left" if prev_atc_type in ("fork left", "atc left") else "right" if prev_atc_type in ("fork right", "atc right") else ""
+    new_dir = "left" if self.atc_type in ("fork left", "atc left") else "right" if self.atc_type in ("fork right", "atc right") else ""
+    direction_changed = prev_dir != "" and new_dir != "" and prev_dir != new_dir
+    if request_ended or new_guidance or direction_changed:
+      self._atc_retry_reset_guidance()
+    self._atc_prev_x_dist_to_turn = x_dist_to_turn
+
+    # Give-up latch (포기 판정): retries only. Remaining time is
+    # xDistToTurn / max(v_ego, 5 m/s); it only counts while the nav is still
+    # requesting a lane change and the distance is valid. Latch on below
+    # 8 s, release above 10 s (2 s hysteresis band). A first attempt is
+    # never blocked, and the latch never aborts a change already in
+    # Starting/Finishing — it only gates new starts (via
+    # atc_lane_change_allowed) and the ATC blinker. The latch never
+    # overwrites the failure reason: the reason stays the last failure
+    # cause, and the latch itself is logged separately (AB flag).
+    if self.atc_type in ATC_REQUEST_TYPES and x_dist_to_turn > 0:
+      self.atc_remaining_s = x_dist_to_turn / max(v_ego, 5.0)
+      if self.atc_retry_count >= 1 and self.atc_remaining_s < ATC_ABANDON_S:
+        self.atc_abandoned = True
+      elif self.atc_remaining_s > ATC_ABANDON_RELEASE_S:
+        self.atc_abandoned = False
+    else:
+      self.atc_remaining_s = -1.0
 
     desire_enabled = driver_enabled or atc_enabled
     blinker_state = driver_st if driver_enabled else atc_st
@@ -998,6 +1134,7 @@ class DesireHelper:
         )
       self.desireLog = (
         f"{side.name}:ALC={self.auto_lane_change_enable}, "
+        f"RETRY={self.atc_retry_count}/{ATC_RETRY_MAX},CD={self.atc_cooldown_timer:.0f},R={self.atc_failure_reason},AB={int(self.atc_abandoned)},REM={self.atc_remaining_s:.0f}"
         #f"L={side.lane_available},E={side.edge_available}, "
         #f"T={side.lane_available_trigger},A={side.lane_appeared}, "
         #f"OBJ={side.side_object_detected},BSD={side.bsd_hold_counter>0}"
@@ -1008,6 +1145,14 @@ class DesireHelper:
 
     # ───────────────────────── FSM ─────────────────────────
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or trailer_maneuver_blocked:
+      # (a) ATC lane change timed out mid-maneuver: cooldown + count.
+      # The timer only runs in Starting/Finishing, and _atc_attempt_active
+      # is set only for ATC starts, so a driver change or a plain
+      # disengage never counts here. Any other abort just drops the flag.
+      if self.lane_change_timer > LANE_CHANGE_TIME_MAX and self._atc_attempt_active:
+        self._register_atc_failure("timeout")
+      elif self._atc_attempt_active:
+        self._atc_attempt_active = False
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
       self.turn_direction = TurnDirection.none
@@ -1102,7 +1247,7 @@ class DesireHelper:
             side_clear_without_line = (side.lane_available or side.edge_available) and \
                                       (not side.side_object_detected) and (not bsd_active)
             atc_driver_confirm = atc_lane_change_requested and driver_enabled
-            atc_geometry_release = atc_lane_change_only and auto_lane_change_trigger
+            atc_geometry_release = atc_lane_change_only and auto_lane_change_trigger and self.atc_lane_change_allowed
             atc_line_release = (atc_driver_confirm or atc_geometry_release) and side_clear_without_line
 
             # Arm automatic ATC only after this side has actually become the last lane.
@@ -1153,7 +1298,11 @@ class DesireHelper:
                   if side.lane_change_available or atc_line_release:
                     self.lane_change_state = LaneChangeState.laneChangeStarting
                 else:
-                  if torque_applied or ((not atc_lane_change_manual_only) and (
+                  # The retry block gates ATC-only auto starts: a driver-,
+                  # remote- or return-initiated change (atc_lane_change_only
+                  # False) still starts through this clause. Driver torque
+                  # override above is never gated.
+                  if torque_applied or ((not atc_lane_change_manual_only) and (not (atc_lane_change_only and not self.atc_lane_change_allowed)) and (
                     auto_lane_change_trigger or side.lane_line_info_edge_detect or block_released_auto
                   )):
                     # 여기서는 시작 직전 안전성 체크
@@ -1181,6 +1330,14 @@ class DesireHelper:
           self.lane_change_ll_prob = min(self.lane_change_ll_prob + DT_MDL, 1.0)
           if self.lane_change_ll_prob > 0.99:
             self.lane_change_direction = LaneChangeDirection.none
+            if self._atc_attempt_active:
+              # ATC lane change completed: fresh retry budget for the next
+              # change of this guidance (the cap counts consecutive
+              # failures, not successes). Timeout/driver-cancel paths
+              # clear the flag where they fire, so this is success only.
+              self._atc_attempt_active = False
+              self.atc_retry_count = 0
+              self.atc_failure_reason = ""
             if desire_enabled:
               self.lane_change_state = LaneChangeState.preLaneChange
               # Holding the blinker through the change still needs torque for the next one; a lever press
@@ -1203,17 +1360,62 @@ class DesireHelper:
     self.prev_desire_enabled = desire_enabled
 
     # 반대 방향 토크로 cancel (기존 유지)
+    steering_cancelled = False
     steering_pressed_cancel = carstate.steeringPressed and (
       (carstate.steeringTorque < 0 and blinker_state == BLINKER_LEFT) or
       (carstate.steeringTorque > 0 and blinker_state == BLINKER_RIGHT)
     )
     if steering_pressed_cancel and self.lane_change_state != LaneChangeState.off:
+      steering_cancelled = True
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_state = LaneChangeState.off
       self.blinker_ignore = True
+      if atc_lane_change_only or self._atc_attempt_active:
+        # Driver cancelled an ATC change (waiting or in progress): no
+        # count, no cooldown — but no auto retry for this guidance.
+        # (blinker_ignore above only suppresses the lamp while the lever
+        # is held; this flag lasts until the guidance changes.)
+        self.atc_no_retry_guidance = True
+        self.atc_failure_reason = "driver_cancel"
+        self._atc_attempt_active = False
 
     if self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange):
       self.crossing = LaneCrossing()
+
+    # ─ ATC retry bookkeeping (transition-based: once per state change) ─
+    # Attempt started: preLaneChange -> Starting under an ATC-only request.
+    if (prev_lane_change_state == LaneChangeState.preLaneChange and
+        self.lane_change_state == LaneChangeState.laneChangeStarting and
+        atc_lane_change_only):
+      self._atc_attempt_active = True
+    # (b) window closed while waiting: preLaneChange -> off with the ATC
+    # request still live and no driver cancel. The type-change 1-frame
+    # desire drop already flickers through off on every atc_type change,
+    # so a candidate only counts after ATC_OFF_SETTLE_S continuously off.
+    # A normal ending (request ended -> atc_lane_change_only False) clears
+    # the pending candidate below without counting. An off caused by a
+    # block (cooldown / cap / driver cancel / give-up latch) is excluded
+    # too: the suppression already zeroes atc_enabled, but the guard makes
+    # the intent explicit and covers the frames where the blinker is still
+    # on (e.g. a driver torque confirmation holding it).
+    if (prev_lane_change_state == LaneChangeState.preLaneChange and
+        self.lane_change_state == LaneChangeState.off and
+        atc_lane_change_only and not steering_cancelled and
+        not self._atc_attempt_active and self.atc_lane_change_allowed):
+      self._atc_off_pending = True
+      self._atc_off_timer = 0.0
+      self._atc_off_counted = False
+    if self._atc_off_pending:
+      if (self.lane_change_state == LaneChangeState.off and atc_lane_change_only and
+          not steering_cancelled and self.atc_lane_change_allowed):
+        self._atc_off_timer += DT_MDL
+        if self._atc_off_timer >= ATC_OFF_SETTLE_S and not self._atc_off_counted:
+          self._atc_off_counted = True
+          self._register_atc_failure("window_closed")
+      else:
+        self._atc_off_pending = False
+        self._atc_off_timer = 0.0
+        self._atc_off_counted = False
     # A queued request lives until the next change starts; waiting in preLaneChange (blocked) it gets the same
     # 5 flashes as a one-touch press, and it ends if the lamp side changes or everything goes off.
     if self.lane_change_state == LaneChangeState.preLaneChange and self.queued_lane_change != BLINKER_NONE:
