@@ -16,6 +16,7 @@ from openpilot.common.realtime import Ratekeeper
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.carrot.lane_dump import lane_dump_due
+from openpilot.selfdrive.controls.lib.desire_lib.constants import ATC_MIN_SPEED_MPS, ATC_TRIGGER_TIME_S
 from openpilot.common.filter_simple import MyMovingAverage
 from openpilot.system.hardware import PC, TICI
 from openpilot.selfdrive.navd.helpers import Coordinate
@@ -1399,29 +1400,37 @@ class CarrotServ:
     turn_dist_for_speed = self.autoTurnControlTurnEnd * turn_speed / 3.6 # 5
     fork_dist_for_speed = self.autoTurnControlTurnEnd * fork_speed / 3.6 # 5
     stop_dist_for_speed = 5
-    start_fork_dist = np.interp(self.nRoadLimitSpeed, [30, 50, 100], [160, 200, 350])
     start_turn_dist = np.interp(self.nTBTNextRoadWidth, [5, 10], [43, 60])
     turn_info_mapping = {
-        1: {"type": "turn left", "speed": turn_speed, "dist": turn_dist_for_speed, "start": start_fork_dist},
-        2: {"type": "turn right", "speed": turn_speed, "dist": turn_dist_for_speed, "start": start_fork_dist},
-        5: {"type": "straight", "speed": turn_speed, "dist": turn_dist_for_speed, "start": start_turn_dist},
-        3: {"type": "fork left", "speed": fork_speed, "dist": fork_dist_for_speed, "start": start_fork_dist},
-        4: {"type": "fork right", "speed": fork_speed, "dist": fork_dist_for_speed, "start": start_fork_dist},
-        6: {"type": "straight", "speed": fork_speed, "dist": fork_dist_for_speed, "start": start_fork_dist},
-        7: {"type": "straight", "speed": stop_speed, "dist": stop_dist_for_speed, "start": 1000},
-        8: {"type": "straight", "speed": stop_speed, "dist": stop_dist_for_speed, "start": 1000},
+        1: {"type": "turn left", "speed": turn_speed, "dist": turn_dist_for_speed},
+        2: {"type": "turn right", "speed": turn_speed, "dist": turn_dist_for_speed},
+        5: {"type": "straight", "speed": turn_speed, "dist": turn_dist_for_speed},
+        3: {"type": "fork left", "speed": fork_speed, "dist": fork_dist_for_speed},
+        4: {"type": "fork right", "speed": fork_speed, "dist": fork_dist_for_speed},
+        6: {"type": "straight", "speed": fork_speed, "dist": fork_dist_for_speed},
+        7: {"type": "straight", "speed": stop_speed, "dist": stop_dist_for_speed},
+        8: {"type": "straight", "speed": stop_speed, "dist": stop_dist_for_speed},
     }
 
-    default_mapping = {"type": "none", "speed": 0, "dist": 0, "start": 1000}
+    default_mapping = {"type": "none", "speed": 0, "dist": 0}
 
     mapping = turn_info_mapping.get(x_turn_info, default_mapping)
 
     atc_type = mapping["type"]
     atc_speed = mapping["speed"]
     atc_dist = mapping["dist"]
-    atc_start_dist = mapping["start"]
+    # 1번: 시작 트리거를 고정 거리에서 남은 시간 기준으로 변경. 고정 거리
+    # (도로 제한속도별 160/200/350m)는 속도마다 의미가 다르다(100km/h면
+    # 350m가 ~12초, 30km/h면 ~42초). 차선변경 1회에 필요한 ~5~8초 + 여유
+    # 2초 = 10초 전에 시작한다. 회전 경계(start_turn_dist)는 회전 형상이라
+    # 거리 기준을 유지하고, 감속(atc_desired)도 atc_dist 기준이라 그대로다.
+    # atc_start_dist는 포크 조향 체크가 같은 시간 기준 창을 쓰도록 둔다.
+    v_ego_mps = v_ego_kph / 3.6
+    v_ego_floor_mps = max(v_ego_mps, ATC_MIN_SPEED_MPS)
+    time_to_turn_s = x_dist_to_turn / v_ego_floor_mps
+    atc_start_dist = v_ego_floor_mps * ATC_TRIGGER_TIME_S
 
-    if x_dist_to_turn > atc_start_dist:
+    if time_to_turn_s > ATC_TRIGGER_TIME_S:
       atc_type += " prepare"
       if check_steer:
         self.atc_activate_count = min(0, self.atc_activate_count - 1)

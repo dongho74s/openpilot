@@ -33,6 +33,15 @@ ATC_REQUEST_TYPES = ("fork left", "fork right", "atc left", "atc right")
 ATC_ABANDON_S = 8.0
 ATC_ABANDON_RELEASE_S = 10.0
 
+# Start trigger (1번: 시간 기준 시작). One lane change takes ~5-8 s
+# (wait + execution), so start it when the remaining time to the turn is
+# 10 s (8 s + 2 s margin). A fixed distance means very different times
+# per speed (350 m is ~12 s at 100 km/h but ~42 s at 30 km/h). The nav
+# data has no lane count, so time alone decides. Speed floor matches the
+# give-up latch above (xDistToTurn / max(v_ego, 5 m/s)).
+ATC_TRIGGER_TIME_S = 10.0
+ATC_MIN_SPEED_MPS = 5.0
+
 # Event queue (desireLog): keep the last 5 events, expire after 5 s.
 ATC_EVT_KEEP = 5
 ATC_EVT_TTL_S = 5.0
