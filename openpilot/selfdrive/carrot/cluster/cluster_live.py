@@ -11,6 +11,7 @@ from typing import Any
 from cluster_config import BLUE, DEFAULT_LANE_WIDTH_M, SHOW_PLOT_MODE_PARAM
 from cluster_gm_camera import GmCameraCanReader
 from cluster_models import (
+    AtcLaneChangeInfo,
     ClusterAlert,
     ClusterUiState,
     DebugPlotSnapshot,
@@ -59,6 +60,51 @@ SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
 
 def deceleration_source_display_label(source: str | None) -> str:
     return deceleration_source_presentation(source)[0]
+
+
+# Point-1 time trigger uses the same 5 m/s floor for the remaining time, so the
+# displayed time matches when the lane change will actually start.
+ATC_MIN_SPEED_MPS = 5.0
+ATC_TIME_DISPLAY_MAX_S = 99.0
+_ATC_LANE_CHANGE_TYPES = ("atc left", "atc right", "fork left", "fork right")
+
+
+def atc_lane_change_display(
+    atc_type: Any,
+    x_dist_to_turn_m: Any,
+    v_ego_kph: Any,
+) -> AtcLaneChangeInfo | None:
+    """Next ATC lane change for the HUD: direction + remaining time.
+
+    Returns None when no ATC lane change is pending/active: atc_type "none",
+    a plain turn ("turn left"/"turn right" without "prepare"), a canceled
+    change, or missing/invalid distance/speed. Driver/remote/return changes
+    never reach this display because they are not ATC types.
+    """
+    raw = atc_type if isinstance(atc_type, str) else ""
+    text = raw.strip()
+    if not text or text.endswith(" canceled"):
+        return None
+    prepare = text.endswith(" prepare")
+    base = text[: -len(" prepare")] if prepare else text
+    if base in _ATC_LANE_CHANGE_TYPES:
+        direction = "left" if base.endswith("left") else "right"
+    elif prepare and base in ("turn left", "turn right"):
+        direction = "left" if base == "turn left" else "right"
+    else:
+        return None
+    try:
+        distance_m = float(x_dist_to_turn_m)
+        v_kph = float(v_ego_kph)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(distance_m) and math.isfinite(v_kph)):
+        return None
+    if distance_m <= 0.0 or v_kph < 0.0:
+        return None
+    v_mps = max(v_kph / 3.6, ATC_MIN_SPEED_MPS)
+    time_s = min(distance_m / v_mps, ATC_TIME_DISPLAY_MAX_S)
+    return AtcLaneChangeInfo(direction=direction, time_s=time_s, distance_m=distance_m)
 
 
 def _limited_items(items: Any, max_items: int):
@@ -429,6 +475,11 @@ class OpenpilotLiveSource:
 
         carrot_man = self._service_data("carrotMan")
         desired_source = str(safe_get(carrot_man, "desiredSource", "") or "").strip()
+        atc_lane_change = atc_lane_change_display(
+            safe_get(carrot_man, "atcType", ""),
+            safe_optional_float(carrot_man, "xDistToTurn"),
+            state.speed_kph,
+        )
         navi_live = self._current_carrot_navi(time.monotonic())
         navi_dashboard = (
             self._carrot_navi_media.update(navi_live)
@@ -511,6 +562,7 @@ class OpenpilotLiveSource:
             cruise_override_kph=cruise_override_kph,
             cruise_override_label=cruise_override_label,
             cruise_override_color_mode=cruise_override_color_mode,
+            atc_lane_change=atc_lane_change,
             vehicle_navi_curve_speed_kph=vehicle_navi_curve_speed_kph,
             vehicle_navi_curve_is_ramp=vehicle_navi_curve_is_ramp,
             vehicle_navi_junction_badge=vehicle_navi_junction_badge,

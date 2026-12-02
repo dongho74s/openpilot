@@ -8852,7 +8852,8 @@ class ClusterUiRenderer:
             self._draw_text_with_stroke(self._cruise_set_speed_text(state), x + w - 22.0, y + h * 0.5, 34, color,
                                         stroke, 2, anchor="right")
         chip_x = self._draw_clean_slowdown_badge(state, theme) or 140.0
-        self._draw_clean_safety_chip(state, theme, chip_x)  # EV6 HUD patch v7
+        chip_x = self._draw_clean_safety_chip(state, theme, chip_x) or chip_x
+        chip_x = self._draw_clean_atc_lane_change_chip(state, theme, chip_x) or chip_x  # point 5
         if state.traffic_state in (1, 2):
             texture = self._traffic_red_texture if state.traffic_state == 1 else self._traffic_green_texture
             if texture is not None:
@@ -8975,6 +8976,31 @@ class ClusterUiRenderer:
             self._draw_text_with_stroke(sub, sx + 12.0, y + h * 0.5, 20, text_color if color is None else color,
                                         stroke, 2, anchor="left")
         self._draw_clean_progress(x + 18.0, y + h - 5.0, w - 36.0, progress, edge, muted)
+        return x + w + 10.0
+
+    def _draw_clean_atc_lane_change_chip(self, state: ClusterUiState, theme, x: float) -> float | None:
+        # Next ATC lane change: direction + remaining time (point 5). Chained
+        # after the safety chip in the same row; the cluster font has no
+        # arrow glyphs, so direction is shown as 좌/우 text.
+        info = state.atc_lane_change
+        if info is None:
+            return None
+        _, stroke, muted = self._clean_text_colors(theme)
+        if self.language == CLUSTER_LANGUAGE_KO:
+            label = "좌 차선변경" if info.direction == "left" else "우 차선변경"
+            value = f"{int(round(info.time_s))}초"
+        else:
+            label = "LEFT LANE" if info.direction == "left" else "RIGHT LANE"
+            value = f"{int(round(info.time_s))}s"
+        y, h = 168.0, 40.0
+        label_w, _ = self._measure_text(label, 18, 1.0)
+        value_w, _ = self._measure_text(value, 24, 1.0)
+        w = 42.0 + label_w + value_w + 16.0
+        fill = (0, 0, 0, 110) if theme.is_dark else (255, 255, 255, 200)
+        self._rounded_rect(x, y, w, h, h * 0.5, fill, (*BLUE[:3], 170), 2.0)
+        self._draw_text(label, x + 16.0, y + h * 0.5, 18, muted, anchor="left")
+        self._draw_text_with_stroke(value, x + 26.0 + label_w, y + h * 0.5, 24, BLUE, stroke, 2, anchor="left")
+        return x + w + 10.0
 
     def _draw_clean_bar(self, center_x: float, value: float, color, value_text: str, label: str) -> None:
         theme = self._current_theme()

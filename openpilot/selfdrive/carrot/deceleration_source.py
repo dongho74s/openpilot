@@ -78,6 +78,31 @@ def deceleration_source_presentation(source: str | None) -> tuple[str, int]:
   return DECELERATION_SOURCE_LABELS.get(normalized, normalized[:8]), 2
 
 
+def format_vehicle_navi_junction(junction_type: int, side: int, distance_m: int | float) -> str:
+  """Return compact HUD/cluster label for stock-navi fork/merge guidance, or empty string.
+
+  Ported from Carrot-custom: the monitor port (d450cf05b) brought the
+  cluster_live import of this helper but not the helper itself, so the
+  cluster live source could not be imported at all. Pure display formatter;
+  the junction fields are not published today, so it returns "" in practice.
+  """
+  jtype = int(junction_type or 0)
+  if jtype == 1:
+    kind = "FORK"
+  elif jtype == 2:
+    kind = "MERGE"
+  else:
+    return ""
+  arrow = "<- " if int(side or 0) == 1 else (" ->" if int(side or 0) == 2 else "")
+  dist = max(0, int(round(float(distance_m or 0))))
+  dist_text = "NOW" if dist == 0 else f"{dist}m"
+  if int(side or 0) == 1:
+    return f"{arrow}{kind} {dist_text}"
+  if int(side or 0) == 2:
+    return f"{kind}{arrow} {dist_text}"
+  return f"{kind} {dist_text}"
+
+
 def navigation_status_presentation(vehicle_available: bool, external_active: bool) -> tuple[str, int] | None:
   """Return the navigation availability badge, independent of speed control."""
   if external_active:

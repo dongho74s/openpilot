@@ -12,6 +12,7 @@ sys.path.insert(0, str(CLUSTER_DIR))
 from cluster_live import (
   LIVE_SERVICES_BASE,
   OpenpilotLiveSource,
+  atc_lane_change_display,
   deceleration_source_presentation,
   deceleration_source_display_label,
   live_route_parser,
@@ -270,3 +271,89 @@ def test_live_alert_reports_startup_wait_after_five_seconds(monkeypatch) -> None
     status=0,
     alert_type="clusterSelfdriveStartup",
   )
+
+
+# Point 5: next ATC lane change HUD (direction + remaining time).
+@pytest.mark.parametrize(
+  ("atc_type", "distance_m", "v_kph", "expected"),
+  (
+    ("atc left", 278, 100, ("left", 10.0, 278.0)),
+    ("atc right", 83, 30, ("right", 10.0, 83.0)),
+    ("turn left prepare", 350, 100, ("left", 12.6, 350.0)),
+    ("turn right prepare", 350, 100, ("right", 12.6, 350.0)),
+    ("fork left", 100, 60, ("left", 6.0, 100.0)),
+    ("fork right prepare", 200, 90, ("right", 8.0, 200.0)),
+    # Stopped: the 5 m/s floor from the point-1 trigger applies.
+    ("atc left", 100, 0, ("left", 20.0, 100.0)),
+    # Display time is capped so a far prepare never shows an absurd number.
+    ("atc left", 10000, 100, ("left", 99.0, 10000.0)),
+  ),
+)
+def test_atc_lane_change_display_shows_direction_and_time(atc_type, distance_m, v_kph, expected) -> None:
+  info = atc_lane_change_display(atc_type, distance_m, v_kph)
+  assert info is not None
+  direction, time_s, distance = expected
+  assert info.direction == direction
+  assert info.time_s == pytest.approx(time_s, abs=0.05)
+  assert info.distance_m == distance
+
+
+@pytest.mark.parametrize(
+  "atc_type",
+  (
+    "none",
+    "",
+    "turn left",
+    "turn right",
+    "straight",
+    "arrive",
+    "atc left canceled",
+    "fork right canceled",
+  ),
+)
+def test_atc_lane_change_display_hides_non_lane_change(atc_type) -> None:
+  assert atc_lane_change_display(atc_type, 100, 60) is None
+
+
+@pytest.mark.parametrize("distance_m", (0, -5, None, float("nan"), float("inf")))
+def test_atc_lane_change_display_hides_without_distance(distance_m) -> None:
+  assert atc_lane_change_display("atc left", distance_m, 60) is None
+
+
+def test_atc_lane_change_display_hides_without_speed() -> None:
+  assert atc_lane_change_display("atc left", 100, None) is None
+  assert atc_lane_change_display("atc left", 100, -10) is None
+
+
+def test_live_hud_plumbs_next_atc_lane_change() -> None:
+  source = object.__new__(OpenpilotLiveSource)
+  source._max_lateral_accel = 3.0
+  source._energy_gauge_label = "fuel"
+  source._carrot_navi_media = None
+  source._current_carrot_navi = lambda _now: None
+  carrot_man = SimpleNamespace(atcType="atc left", xDistToTurn=278)
+  source._service_data = lambda service: carrot_man if service == "carrotMan" else None
+  source._service_alive = lambda _service: False
+  state = replace(standby_state(), speed_kph=100.0)
+
+  decorated = source._with_live_hud_state(state)
+
+  assert decorated.atc_lane_change is not None
+  assert decorated.atc_lane_change.direction == "left"
+  assert decorated.atc_lane_change.time_s == pytest.approx(10.0, abs=0.05)
+  assert decorated.atc_lane_change.distance_m == 278.0
+
+
+def test_live_hud_clears_atc_lane_change_when_none() -> None:
+  source = object.__new__(OpenpilotLiveSource)
+  source._max_lateral_accel = 3.0
+  source._energy_gauge_label = "fuel"
+  source._carrot_navi_media = None
+  source._current_carrot_navi = lambda _now: None
+  carrot_man = SimpleNamespace(atcType="none", xDistToTurn=0)
+  source._service_data = lambda service: carrot_man if service == "carrotMan" else None
+  source._service_alive = lambda _service: False
+
+  decorated = source._with_live_hud_state(standby_state())
+
+  assert decorated.atc_lane_change is None

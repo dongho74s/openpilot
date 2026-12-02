@@ -366,6 +366,15 @@ class TpmsInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class AtcLaneChangeInfo:
+    # Next ATC lane change for the HUD (point 5): direction + remaining time
+    # to the turn. Only ATC lane changes are shown, never driver/remote/return.
+    direction: Literal["left", "right"]
+    time_s: float
+    distance_m: float
+
+
+@dataclass(frozen=True, slots=True)
 class ClusterAlert:
     text1: str
     text2: str = ""
@@ -525,6 +534,7 @@ class ClusterUiState:
     cruise_override_kph: float | None = None
     cruise_override_label: str | None = None
     cruise_override_color_mode: int = 0
+    atc_lane_change: AtcLaneChangeInfo | None = None
     vehicle_navi_curve_speed_kph: float | None = None
     vehicle_navi_curve_is_ramp: bool = False
     vehicle_navi_junction_badge: str = ""
