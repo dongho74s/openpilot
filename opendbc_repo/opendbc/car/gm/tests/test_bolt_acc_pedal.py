@@ -630,8 +630,9 @@ def test_other_bolts_keep_no_gap_before_engaging(runtime, monkeypatch):
   assert cluster_gaps(runtime, monkeypatch, euv, enabled=True, available=True, bars=2) == {(2, 1)}
 
 
-def hybrid_step(controller, frame, *, accel, state, v, cruise_standstill, cruise_enabled=True, resume=False, pitch=0.0):
-  cc = structs.CarControl(enabled=True, longActive=True, latActive=True)
+def hybrid_step(controller, frame, *, accel, state, v, cruise_standstill, cruise_enabled=True, resume=False, pitch=0.0,
+                long_active=True):
+  cc = structs.CarControl(enabled=True, longActive=long_active, latActive=True)
   cc.actuators.accel = accel
   cc.actuators.longControlState = state
   cc.cruiseControl.resume = resume
@@ -1478,25 +1479,49 @@ def test_a_downhill_start_coasts_instead_of_regen(runtime, monkeypatch):
     assert 0 < start_gas(runtime, monkeypatch, cp, pitch=-0.02, accel=0.55) < 370, key
 
 
-def test_a_downhill_start_hands_over_coasting(runtime, monkeypatch):
-  """Codex review 2026-12-02 R2: the start coasted downhill, then pid's first command with the same +0.20 request
-  (-0.12 after the pitch) stepped to MAX_ACC_REGEN. pid now takes over on the gas side, so it coasts on until the request
-  is a real brake one."""
-  for key in CAMERA_LONG:
-    cp = bolt_cp(runtime, *key)
-    monkeypatch.setattr(runtime.controller, "Params", memory_params())
-    controller = runtime.controller.CarController(DBC[cp.carFingerprint], cp)
-    gas = []
-    for f in range(200):
-      gas.append(gas_2cb(hybrid_step(controller, f, accel=0.2, state="starting", v=0.0, cruise_standstill=False, pitch=-0.043)))
-    for f in range(200, 260):
-      gas.append(gas_2cb(hybrid_step(controller, f, accel=0.2, state="pid", v=0.3, cruise_standstill=False, pitch=-0.043)))
-    sent = [g for g in gas[150:] if g is not None]  # the pitch filter has settled on the downhill by then
-    assert len(sent) > 20 and set(sent) == {0}, key  # ZERO_GAS on both sides of the hand-over, no -540
-    # a real brake request still gets regen
-    braking = [gas_2cb(hybrid_step(controller, f, accel=-0.6, state="pid", v=0.3, cruise_standstill=False, pitch=-0.043))
-               for f in range(260, 270)]
-    assert min(g for g in braking if g is not None) < -500, key
+def downhill_frames(runtime, monkeypatch, cp, steps, ev_table=False):
+  monkeypatch.setattr(runtime.controller, "Params", memory_params(EVTable=int(ev_table)))
+  controller = runtime.controller.CarController(DBC[cp.carFingerprint], cp)
+  out = []
+  for f, (accel, state, v) in enumerate(steps):
+    out.append(gas_2cb(hybrid_step(controller, f, accel=accel, state=state, v=v, cruise_standstill=False, pitch=-0.043)))
+  return out
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+@pytest.mark.parametrize("ev_table", [False, True])
+@pytest.mark.parametrize("start_frames", [200, 201, 202, 203])  # every phase of the last start frame against 25 Hz
+def test_a_downhill_start_hands_over_coasting(runtime, monkeypatch, key, ev_table, start_frames):
+  """Codex review 2026-12-02 R2/R3: the start coasted downhill, then pid's first command with the same +0.20 request
+  (-0.12 after the pitch) stepped to MAX_ACC_REGEN, in one send phase still after the first fix and always with EVTable.
+  pid now coasts on from a start from a stop until the request is a real brake one."""
+  cp = bolt_cp(runtime, *key)
+  steps = [(0.2, "starting", 0.0)] * start_frames + [(0.2, "pid", 0.3)] * 60 + [(-0.4, "pid", 0.3)] * 20
+  gas = downhill_frames(runtime, monkeypatch, cp, steps, ev_table)
+  coast = [g for g in gas[150:start_frames + 60] if g is not None]  # the pitch filter has settled on the downhill
+  assert len(coast) > 20 and set(coast) == {0}  # ZERO_GAS on both sides of the hand-over, no -540
+  # a real brake request (-0.4 - 0.32 after the pitch) gets regen within the gas/brake hysteresis' hold
+  assert min(g for g in gas[start_frames + 60:] if g is not None) < -300
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+@pytest.mark.parametrize("phase", [0, 1, 2, 3])
+@pytest.mark.parametrize("v,ask", [(15.0, -0.3), (15.0, -0.15), (3.0, -0.15)])
+def test_engaging_at_speed_brakes_at_once(runtime, monkeypatch, key, phase, v, ask):
+  """Codex review 2026-12-02 R3: forcing the hysteresis' gas side on every start had made engaging at 15 m/s with a -0.30
+  request coast for 11 commands (about 0.46 s), and -0.15 for good. A one-frame start at speed (or the driver's gas
+  ending at 3 m/s) carries nothing over."""
+  cp = bolt_cp(runtime, *key)
+  monkeypatch.setattr(runtime.controller, "Params", memory_params())
+  steps = [(0.0, "off", v)] * (8 + phase) + [(ask, "starting", v)] + [(ask, "pid", v)] * 12
+  controller = runtime.controller.CarController(DBC[cp.carFingerprint], cp)
+  gas = []
+  for f, (accel, state, v) in enumerate(steps):
+    sends = hybrid_step(controller, f, accel=accel, state=state, v=v, cruise_standstill=False, long_active=state != "off")
+    if state != "off":
+      gas.append(gas_2cb(sends))
+  sent = [g for g in gas[1:] if g is not None]  # pid's commands
+  assert sent and sent[0] < -300  # regen from the first pid command, as before
 
 
 def test_other_cars_start_and_hand_off_as_before(runtime, monkeypatch):
