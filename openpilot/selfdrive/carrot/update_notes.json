@@ -3,6 +3,31 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["1008343f"],
+      "ko": "나브디: 주차 브레이크가 걸려 있으면 오토홀드 자리에 C4와 같은 빨간 (P) 아이콘이 뜹니다. 비상등을 켜면 나브디의 좌우 방향지시 화살표가 둘 다 깜빡입니다(트래버스는 비상등일 때 방향지시 신호가 0이라 그동안 아무것도 안 떴습니다). 나브디 HUD v191이 설치돼 있어야 (P)가 보입니다.",
+      "en": "Navdy: with the parking brake on, the auto-hold slot shows the C4's red (P) icon. Hazard lights now blink both Navdy turn arrows (the Traverse reports no turn signal during hazards, so nothing showed before). The (P) needs Navdy HUD v191."
+    },
+    {
+      "commits": ["8e082964", "afaf8f5c"],
+      "ko": "나브디 오토홀드: (A) 아이콘과 링은 오토홀드일 때만 뜹니다(브레이크 홀드, 인게이지 중 정차 유지). 링이 원형 타이머가 되어 120초를 기준으로 초록 호가 차오릅니다. 오토홀드 중 주차 브레이크로 넘어가면 '주차 브레이크로 전환됨' 알림이 C4와 나브디에 4초 뜹니다(소리 없음). 그냥 정차했을 때는 (A)가 뜨지 않습니다. 원형 타이머는 나브디 HUD v191이 필요합니다.",
+      "en": "Navdy auto hold: the (A) icon and ring show only in an auto hold (brake hold, or openpilot holding the stop while engaged). The ring is now a timer, filling green toward 120 s. If the parking brake takes over during a hold, a silent 'switched to parking brake' notice shows for 4 s on the C4 and the Navdy. A plain stop no longer shows (A). The ring timer needs Navdy HUD v191."
+    },
+    {
+      "commits": ["c3b8b86f", "f3adaf5d"],
+      "ko": "나브디 차로 변경 아이콘: 오토홀드 자리(속도 왼쪽)에 차선 두 줄과 양옆 화살표 아이콘이 나옵니다. 쪽마다 초록은 지금 그쪽으로 차로 변경 가능, 흰색은 지금은 아님(30 km/h 미만·조향 꺼짐이면 양쪽, 실선이나 옆 차로가 없으면 그쪽), 주황은 그쪽에 차가 있음(BSM·ONNX 시각 BSD·레이더). 오토홀드·핸들 아이콘과 한 줄로 맞춰 조금 올렸고, 감속 사유 배지는 설정 속도 바로 오른쪽으로 옮겼습니다. 나브디 HUD v191이 필요합니다.",
+      "en": "Navdy lane-change icon: the auto-hold slot (left of the speed) shows two lane lines with an arrow each side. Per side, green means openpilot can change into it now, white not now (both sides below 30 km/h or with steering off; that side for a solid line or no lane), orange a car there (BSM, ONNX vision BSD, radar). The auto-hold and steering icons now sit on one line a little higher, and the deceleration badge moved right next to the set speed. Needs Navdy HUD v191."
+    },
+    {
+      "commits": ["c8e35f6d"],
+      "ko": "당근웹 설정: 하위 설정이 딸린 항목(ONNX 차선·BSD 인식, 순정 내비 감속 취소)은 설정 창의 버튼이 '변경 기록' 대신 주황색 '세부 설정 N개'로 나옵니다. ONNX BSD 감지 영역 편집기가 여기에 있습니다.",
+      "en": "Carrot web settings: a setting with sub-settings (ONNX lane and BSD detection, stock navigation decel cancel) shows an orange 'More settings (N)' button in its sheet instead of 'History'. The ONNX BSD detection-area editor is there."
+    },
+    {
+      "commits": ["72a8ccb9"],
+      "ko": "뒤 빠른 차 경고: 깜빡이를 켠 쪽 사각지대에 뒤에서 빠르게 다가오는 차가 있으면 빨간 경고(예: '왼쪽 뒤 빠른 차 / +23 km/h로 다가옵니다')와 반복 경고음을 냅니다. 30 km/h 이상에서 인게이지와 관계없이 동작하고 조향·제동은 바꾸지 않습니다. 감도는 당근웹 설정 › 주행 제어 › 차량 조향 › 차로 변경 › '뒤 빠른 차 경고 감도'(기본 15 km/h, 0은 끔). 트래버스만 됩니다.",
+      "en": "Fast car behind warning: signalling toward a blind-spot zone with a car coming up fast from behind gives a red alert (e.g. 'Fast Car Behind on the Left / Closing at +23 km/h') with a repeating sound. Works at 30 km/h and above, engaged or not; steering and braking are unchanged. Sensitivity: Carrot web Settings > Driving > Steering > Lane Change > 'Fast car behind: warning sensitivity' (default 15 km/h, 0 off). Traverse only."
+    },
+    {
       "commits": ["2a39fa9b"],
       "ko": "3D 화면·이쁘니 모드: 사각지대 경고(BSM)가 켜지면 그쪽 옆 차로의 차를 그립니다. 트래버스의 사각지대 신호에는 켜짐뿐 아니라 그 차가 우리보다 몇 km/h 빠른지가 들어 있어, 뒤에서 다가오는 차는 그 속도로 다가오고 차 위에 `+23 km/h`처럼 표시합니다(아직 화면 뒤에 있으면 그쪽 아래에). 우리가 추월한 차는 뒤로 처지고, 속도 없이 '옆에 있음'만 오면 내 차 옆에 그립니다. 거리는 신호에 없어 위치는 추정이라 3D 화면에서는 조금 투명하게 그립니다. 앞 카메라·레이더가 그 차를 잡으면 추정 차는 사라집니다. 나브디는 HUD 앱을 고쳐야 해서 이번에는 바뀌지 않았습니다.",
       "en": "3D view and pretty mode: while the blind spot alert is on, a car is drawn in that neighbouring lane. The Traverse's blind spot message carries, besides on/off, how many km/h faster that car goes, so a car coming from behind moves up at that speed with `+23 km/h` over it (at the bottom on that side while it is still behind the view). A car we passed falls back, and a plain 'beside' with no speed is drawn next to us. The message has no distance, so the position is an estimate, drawn slightly see-through in the 3D view; once the front camera or radar has the car, the estimate goes. Navdy needs a HUD app change and is not part of this one."

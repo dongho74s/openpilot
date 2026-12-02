@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from openpilot.selfdrive.selfdrived import alert_presentation as presentation
+from openpilot.selfdrive.selfdrived.fast_car_warning import signaled_fast_car
 
 ROOT = Path(__file__).resolve().parents[3]
 EVENTS_PATH = ROOT / "selfdrive/selfdrived/events.py"
@@ -62,7 +63,8 @@ def load_events(device="mici"):
     "HARDWARE": SimpleNamespace(get_device_type=lambda: device),
     "tr": lambda text: text, "tr_noop": lambda text: text, "trn": lambda a, b, count: a if count == 1 else b,
     "get_short_branch": lambda: "test", "Params": lambda: {"NNFFModelName": "TEST CAR"},
-    "CV": SimpleNamespace(MS_TO_KPH=3.6, MS_TO_MPH=2.236936), "alert_presentation": presentation,
+    "CV": SimpleNamespace(MS_TO_KPH=3.6, MS_TO_MPH=2.236936, KPH_TO_MS=1 / 3.6), "alert_presentation": presentation,
+    "signaled_fast_car": signaled_fast_car,
     "log": SimpleNamespace(LiveCalibrationData=SimpleNamespace(Status=SimpleNamespace(recalibrating=1))),
   }
   for name, members in {

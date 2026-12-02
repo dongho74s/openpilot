@@ -871,6 +871,7 @@ window.CarrotTranslations.register("zh", {
     setting_filter_changed: "已更改",
     setting_sheet_close: "关闭",
     setting_sheet_detail: "更改记录",
+    setting_sheet_more: "更多设置（{count}项）",
     setting_sheet_reset: "恢复默认 {value}",
     setting_sheet_step: "步长",
     tools_theme: "界面主题",

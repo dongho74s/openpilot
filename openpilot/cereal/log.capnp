@@ -175,6 +175,8 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     steerRetryHold @136;  # carrot: GM EPS refused lateral; openpilot waits before requesting it again (shown, silent)
     ascmFault @137;  # carrot: GM Malibu ASCM harness, openpilot long: the ASCM's path data went invalid (stock FCW/AEB off), 10 s
     ascmFaultStart @138;  # carrot: the first second of ascmFault, with one prompt sound
+    laneChangeFastCar @139;  # carrot: blinker toward a lit blind-spot zone whose car came up fast (GM 0x142 approach speed), alert only
+    autoHoldEpbTransferred @140;  # carrot: a hold was handed to the parking brake (carState.autoHoldSession, Traverse), 4 s notice
   }
 }
 
@@ -1115,6 +1117,8 @@ struct ModelDataV2 {
     lanelessViewOffsetDEPRECATED @24 :Float32;
     lanelessEdgeTargetDEPRECATED @25 :Float32;
     lanelessGapTargetDEPRECATED @26 :Float32;
+    laneChangeObstacleLeft @27 :Bool;   # carrot: desire_helper sees a car on that side (BSD now or in its 2 s hold, or a radar side object); display only
+    laneChangeObstacleRight @28 :Bool;
 
     deprecated :group {
       brakeDisengageProb @2 :Float32;

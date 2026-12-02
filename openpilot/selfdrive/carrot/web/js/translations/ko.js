@@ -985,6 +985,7 @@ window.CarrotTranslations.register("ko", {
     setting_filter_changed: "바꾼 것",
     setting_sheet_close: "닫기",
     setting_sheet_detail: "변경 기록",
+    setting_sheet_more: "세부 설정 {count}개",
     setting_sheet_reset: "기본값 {value}으로",
     setting_sheet_step: "한 번에",
     tools_theme: "화면 테마",

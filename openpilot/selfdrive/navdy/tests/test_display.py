@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from openpilot.selfdrive.navdy.display import (
+  LANE_CHANGE_GREEN, LANE_CHANGE_MIN_KPH, LANE_CHANGE_ORANGE, LANE_CHANGE_WHITE,
   HIDDEN_BAND, MAX_PROJECTED_POINTS, _model_points, lateral_scale, model_line_y_at_values, navdy_model_geometry,
   navdy_model_line, navdy_project_point, payload_from_messages,
 )
@@ -50,7 +51,7 @@ class TestDisplay:
       "enabled": True, "active": True, "engaged": True, "disengaged": False,
       "engageable": True, "opAvailable": True, "onroad": True, "doorOpen": False,
       "ambientState": "onroad", "gear": "drive", "standstill": False,
-      "cruiseStandstill": False, "autoHoldActive": False, "softHoldActive": 0,
+      "cruiseStandstill": False, "autoHoldActive": False, "parkingBrakeActive": False, "softHoldActive": 0,
       "setSpeedKph": 91.0, "actualAccSetKph": 93.6, "vEgoKph": 75.6, "speedUnit": "kph",
       "leftBlinker": True, "rightBlinker": False, "blinkers": "left",
       "leftBlindspot": False, "rightBlindspot": True, "blindspot": "right",
@@ -58,6 +59,7 @@ class TestDisplay:
       "alertSize": "none", "greenLightAlert": False, "leadDepartAlert": False,
       "longitudinalActuator": "none", "longitudinalActuatorLevel": 0.0,
       "latActive": False, "longActive": False, "activeLaneLine": False, "navVehicles": [], "decel": 0,
+      "laneChangeLeft": 1, "laneChangeRight": 3,
     }
 
   def test_speed_units_and_fallbacks(self):
@@ -155,9 +157,12 @@ class TestDisplay:
     assert not payload(car_state=car(softHoldActive=1))["autoHoldActive"]
     assert payload(car_state=car(brakeHoldActive=True, standstill=True),
                    selfdrive_state=selfdrive(enabled=False, active=False))["standstill"]
-    assert payload(selfdrive_state=selfdrive(state="preEnabled", active=False))["standstill"]
+    # (A) only for an auto hold (user 2026-12-02): not for preEnabled or a plain stop, engaged or not
+    assert not payload(selfdrive_state=selfdrive(state="preEnabled", active=False))["standstill"]
     assert not payload(car_state=car(standstill=True),
                        selfdrive_state=selfdrive(enabled=False, active=False))["standstill"]
+    plain_stop = payload(car_state=car(standstill=True, vEgo=0.0))
+    assert not plain_stop["standstill"] and not plain_stop["cruiseStandstill"] and not plain_stop["autoHoldActive"]
 
   def test_actuator_uses_returned_si_value_and_long_active(self):
     for accel, state, level in ((0.6, "accelerator", 0.6), (-0.8, "brake", 0.8),
@@ -403,3 +408,105 @@ class TestDisplay:
       longitudinal_plan=log.LongitudinalPlan.new_message().as_reader(),
       carrot_man=custom.CarrotMan.new_message().as_reader(), onroad=True)
     assert (result["state"], result["vEgoKph"], result["setSpeedKph"], result["ambientState"]) == ("enabled", 36.0, 80.0, "onroad")
+
+
+def lane_meta(available=(True, True), obstacle=(False, False)):
+  return NS(laneChangeAvailableLeft=available[0], laneChangeAvailableRight=available[1],
+            laneChangeObstacleLeft=obstacle[0], laneChangeObstacleRight=obstacle[1])
+
+
+def lane_payload(car_kwargs=None, meta=None, lat_active=True, **kwargs):
+  m = model()
+  m.meta = lane_meta() if meta is None else meta
+  cs = car(**({"leftBlinker": False, "rightBlindspot": False} | (car_kwargs or {})))
+  return payload(car_state=cs, model=m, car_control=NS(latActive=lat_active, longActive=False), **kwargs)
+
+
+def lane_codes(p):
+  return p.get("laneChangeLeft"), p.get("laneChangeRight")
+
+
+class TestLaneChangeIcon:
+  G, W, O = LANE_CHANGE_GREEN, LANE_CHANGE_WHITE, LANE_CHANGE_ORANGE
+
+  def test_speed_floor_matches_the_lane_change_helper(self):
+    from openpilot.selfdrive.controls.lib.desire_lib.constants import LANE_CHANGE_SPEED_MIN
+    assert LANE_CHANGE_MIN_KPH == pytest.approx(LANE_CHANGE_SPEED_MIN * 3.6)
+
+  def test_green_both_sides_when_openpilot_would_change(self):
+    assert lane_codes(lane_payload()) == (self.G, self.G)
+
+  @pytest.mark.parametrize("car_kwargs, meta, expected", [
+    ({"rightBlindspot": True}, None, ("G", "O")),                                  # vehicle BSM or ONNX vision BSD now
+    ({"leftBlindspot": True}, None, ("O", "G")),
+    ({}, lane_meta(obstacle=(False, True)), ("G", "O")),                         # helper's 2 s hold / radar side object
+    ({}, lane_meta(available=(False, True)), ("W", "G")),                        # helper says no (edge, line, ...)
+    ({"rightBlindspot": True}, lane_meta(available=(True, False)), ("G", "O")),  # a car wins over "not available"
+  ])
+  def test_per_side(self, car_kwargs, meta, expected):
+    codes = {"G": self.G, "W": self.W, "O": self.O}
+    assert lane_codes(lane_payload(car_kwargs, meta)) == tuple(codes[c] for c in expected)
+
+  def test_white_both_below_30_kph_or_without_steering_but_cars_stay_orange(self):
+    slow = LANE_CHANGE_MIN_KPH / 3.6 - 0.1
+    assert lane_codes(lane_payload({"vEgo": slow})) == (self.W, self.W)
+    assert lane_codes(lane_payload({"vEgo": LANE_CHANGE_MIN_KPH / 3.6})) == (self.G, self.G)
+    assert lane_codes(lane_payload(lat_active=False)) == (self.W, self.W)
+    assert lane_codes(lane_payload(selfdrive_state=selfdrive(active=False))) == (self.W, self.W)
+    assert lane_codes(lane_payload({"vEgo": slow, "leftBlindspot": True})) == (self.O, self.W)
+
+  def test_solid_line_whites_only_that_side(self):
+    # Hyundai-style code: type 1 = solid, 0 = dashed (model probability above 0.3)
+    p = lane_payload({"leftLaneLine": 11, "rightLaneLine": 10})
+    assert lane_codes(p) == (self.W, self.G)
+    assert (p["navLaneLeftType"], p["navLaneRightType"]) == ("solid", "dashed")
+
+  def test_absent_when_not_driving(self):
+    assert lane_codes(lane_payload(onroad=False)) == (None, None)
+    assert lane_codes(lane_payload({"gearShifter": "reverse"})) == (None, None)
+    assert lane_codes(lane_payload({"canValid": False})) == (None, None)
+
+
+def session(**kwargs):
+  values = {"valid": True, "active": False, "elapsedS": 0.0, "expectedProgress": 0.0, "epbTransferred": False}
+  return NS(**(values | kwargs))
+
+
+class TestAutoHoldTimer:
+  def test_running_hold_sends_progress_and_shows_the_a_icon(self):
+    p = payload(car_state=car(standstill=True, vEgo=0.0, autoHoldSession=session(active=True, elapsedS=83.24,
+                                                                                  expectedProgress=83.24 / 120)))
+    assert p["autoHoldActive"] and p["standstill"] and p["cruiseStandstill"]
+    assert p["autoHoldElapsedSec"] == 83.2 and p["autoHoldEpbProgress"] == 0.694
+
+  def test_parking_brake_takes_the_slot(self):
+    # the hand-off itself is a selfdrived alert (autoHoldEpbTransferred); the slot then shows the red (P) icon
+    p = payload(car_state=car(standstill=True, vEgo=0.0, parkingBrake=True, brakeHoldActive=True, softHoldActive=2,
+                              autoHoldSession=session(active=True, epbTransferred=True, elapsedS=121.0, expectedProgress=1.0)))
+    assert p["parkingBrakeActive"] and "epbTransferred" not in p
+    assert not p["autoHoldActive"] and not p["standstill"] and "autoHoldElapsedSec" not in p
+    assert payload(car_state=car(parkingBrake=True))["parkingBrakeActive"]  # on is on, moving or not
+    assert not payload(car_state=car(parkingBrake=True), onroad=False)["parkingBrakeActive"]
+    assert not payload(car_state=car(parkingBrake=True, gearShifter="reverse"))["parkingBrakeActive"]
+
+  def test_no_time_without_a_session_or_from_an_invalid_one(self):
+    for s in (None, session(valid=False, active=True, elapsedS=5.0, epbTransferred=True)):
+      p = payload(car_state=car(standstill=True, vEgo=0.0, autoHoldSession=s))
+      assert "autoHoldElapsedSec" not in p and "autoHoldEpbProgress" not in p
+      assert not p["autoHoldActive"] and not p["standstill"]
+
+
+class TestHazardLights:
+  def test_hazards_light_both_arrows(self):
+    p = payload(car_state=car(leftBlinker=False, rightBlinker=False, hazardLights=True))
+    assert p["leftBlinker"] and p["rightBlinker"] and p["blinkers"] == "hazard"
+
+  def test_turn_signal_alone_and_off(self):
+    p = payload(car_state=car(leftBlinker=True, rightBlinker=False, hazardLights=False))
+    assert p["leftBlinker"] and not p["rightBlinker"] and p["blinkers"] == "left"
+    p = payload(car_state=car(leftBlinker=False, rightBlinker=False))
+    assert not p["leftBlinker"] and not p["rightBlinker"] and p["blinkers"] == "off"
+
+  def test_not_while_not_driving(self):
+    p = payload(car_state=car(leftBlinker=False, hazardLights=True), onroad=False)
+    assert not p["leftBlinker"] and not p["rightBlinker"]

@@ -63,9 +63,49 @@ This setting changes only the wait **before the lane change starts**. It does no
 
 Vehicle BSD is an assistive signal. It cannot cover every fast-closing vehicle, motorcycle, object outside its sensing area, adverse condition, or sensor fault. Never interpret the absence of a BSD warning as proof that no vehicle is behind you.
 
+### `LaneChangeFastCarWarn` — fast car behind: warning sensitivity
+
+Change it in **Carrot Web → Settings → Driving → Steering → Lane Change (Auto Turn) → Fast car behind: warning sensitivity**. A saved value applies within 0.1 s without a reboot.
+
+When the blind-spot zone on your blinker side has **a car coming up fast from behind**, a red alert (for example "Fast Car Behind on the Left", "Closing at +23 km/h") shows with a repeating warning sound. The value is the closing speed that sets it off: how many km/h faster than you that car is.
+
+| Value | Behavior |
+|---:|---|
+| `0` | Off |
+| `5`–`40` (steps of 5) | Warn when that car closes at this speed or faster. Lower is more sensitive |
+| `15` (default) | In the logs, a car this fast lights the zone 20–40 m behind and reaches the front bumper 4–6 s later |
+
+- Conditions: exactly one blinker on (not hazards), that zone lit, and you driving at 30 km/h or more, engaged or not.
+- A car that came up fast keeps the warning on while it is beside you and the zone stays lit, even after its speed value disappears. A car you are passing (falling back) or one that has already left does not set it off.
+- While engaged it takes over the "Car in Blindspot" / "Changing Lanes" alert when both are up.
+- Alert only: steering, braking, and the lane-change entry gates (`LaneChangeBsd`) do not change.
+- The closing speed comes from the Traverse blind-spot message (0x142), so it works on the Traverse only. There is no distance, and the blind-spot sensor does not see a car following some way back at a similar speed, so this alert does not cover it either. It does not replace checking your mirrors and over your shoulder.
+
+### Navdy lane-change icon (Navdy HUD v191)
+
+In the auto-hold slot of the Navdy screen (left of the speed) an icon of two lane lines with an arrow on each side shows one colour per side.
+
+| Colour | Meaning |
+|---|---|
+| Green | openpilot can change into that lane now (steering active, 30 km/h or more, the lane-change logic says available, not a solid line) |
+| White | Not now: below 30 km/h or steering off (both sides), a solid line or no lane there (that side) |
+| Orange | A car there: vehicle BSM or ONNX vision BSD on, its 2 s hold after it goes off, or a radar side vehicle. Wins over white |
+
+- Orange matches what openpilot's lane-change logic treats as a car beside you. With `LaneChangeBsd` at `-1` (ignore BSD) a car still shows orange.
+- In an auto hold the icon hides and the auto-hold ring and (A) take the slot. An auto hold is either the disengaged brake hold or openpilot holding the stop while engaged (long stop hold). A stop without an auto hold shows no (A) or ring; the lane-change icon stays (white below 30 km/h, orange with a car beside).
+- With the parking brake (EPB) on, the slot shows the comma's red (P) icon (as on the C4) instead of the auto-hold ring, (A) or the lane-change icon.
+- Hazard lights blink both Navdy turn arrows. On the Traverse the turn-signal field stays 0 during hazards, so the Navdy showed nothing before. The comma reads BCM 0x140 byte2 bit7 (the hazard switch; in the CAN study 1 in 420 of 422 s with both lamps lit, 0 in 481 s with one). Lane-change decisions and the fast-car warning do not treat hazards as a turn signal.
+- The auto-hold ring is the timer (as in Wayon sunnypilot, Navdy v191, Traverse); no text is shown.
+  - A green arc fills from 12 o'clock toward 120 s, when GM usually hands a hydraulic hold to the parking brake. A hold signal back within 2 s does not restart it; gas, leaving the gear or moving ends it.
+  - If the parking brake (EPB) closes during a hold, the openpilot alert `주차 브레이크로 전환됨` (Switched to Parking Brake) shows for 4 s, silently, on the C4 and in the Navdy alert banner like any other comma alert, never over a prompt or a critical alert.
+  - On the Traverse `carState.parkingBrake` is the EPB state itself, not only the switch: in the comma's stored drives it changed together with EPBStatus 0x230 EPBClosed (within 0.05 s) all 11 times.
+  - Replayed over the stored stops, the hold time ran without restarts (99 s in a 100 s brake-hold stop; 99.6% of 6,448 frames over 11 engaged stops). No stored hold lasted 120 s, so the actual hand-off around 120 s is not verified yet.
+- The auto-hold ring, (A), the steering icon and the lane-change icon sit on one line, 18 px higher than before so they clear the pedal display. The deceleration reason badge (ROUTE, CAM, ...) moved right next to the ACC set speed.
+- Display only: lane-change decisions and steering do not change. It needs Navdy v191 and a comma with this feature.
+
 ### `ShareData` — ONNX lane and BSD detection
 
-Enable **Carrot Web → Settings → Driving → Steering → ONNX Lane & BSD → ONNX Lane and BSD Detection**. This setting runs the lane-type ONNX. Camera BSD has a separate `OnnxBsdEnabled` switch in the detail screen and defaults to off; an existing saved `ShareData` value is preserved. The service starts after onroad initialization and model/CAN/Panda readiness have settled for 0.5 seconds. Engaging cruise is not required. It stops offroad and waits again at the next onroad start.
+Enable **Carrot Web → Settings → Driving → Steering → ONNX Lane & BSD → ONNX Lane and BSD Detection**. Tap the row, then the orange **More settings (6)** in its sheet, to open the detail screen below (including the detection-area editor). This setting runs the lane-type ONNX. Camera BSD has a separate `OnnxBsdEnabled` switch in the detail screen and defaults to off; an existing saved `ShareData` value is preserved. The service starts after onroad initialization and model/CAN/Panda readiness have settled for 0.5 seconds. Engaging cruise is not required. It stops offroad and waits again at the next onroad start.
 
 - **`ShareData` on:** the comma device continues lane-type classification. Inference does not run on the phone.
 - **`OnnxBsdEnabled` on:** the wide-camera BSD ONNX runs in addition to lane classification. It alternates across configured sides whose model-estimated lane width is at least 2 m; speed and lane-change direction do not gate detection.

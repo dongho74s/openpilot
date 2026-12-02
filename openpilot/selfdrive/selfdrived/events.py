@@ -20,6 +20,7 @@ from openpilot.selfdrive.ui.feedback.feedbackd import FEEDBACK_MAX_DURATION
 from openpilot.system.hardware import HARDWARE
 from openpilot.system.ui.lib.multilang import tr, trn, tr_noop
 from openpilot.selfdrive.selfdrived import alert_presentation
+from openpilot.selfdrive.selfdrived.fast_car_warning import signaled_fast_car
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
@@ -289,6 +290,21 @@ def startup_master_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubM
 
 def below_engage_speed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   return NoEntryAlert(tr("Drive above {speed} to engage").format(speed=get_display_speed(CP.minEnableSpeed, metric)))
+
+
+def lane_change_fast_car_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  found = signaled_fast_car(CS)
+  if found is None:
+    title, subtitle = tr("Fast Car Behind"), tr("Check Before Changing Lanes")
+  else:
+    side, kph = found
+    title = tr("Fast Car Behind on the Left") if side == "left" else tr("Fast Car Behind on the Right")
+    subtitle = tr("Closing at +{speed}").format(speed=get_display_speed(kph * CV.KPH_TO_MS, metric))
+  return Alert(
+    title,
+    subtitle,
+    AlertStatus.critical, AlertSize.mid,
+    Priority.MID, VisualAlert.none, AudibleAlert.warningSoft, .5)
 
 
 def below_steer_speed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
@@ -701,6 +717,22 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "",
       AlertStatus.userPrompt, AlertSize.none,
       Priority.LOW, VisualAlert.none, AudibleAlert.bsdWarning, .1),
+  },
+
+  # A hold handed to the parking brake (carState.autoHoldSession.epbTransferred, 4 s; Wayon sunnypilot's notice).
+  # Informational: silent, LOWER so it never hides a prompt or a critical alert; engaged or not.
+  EventName.autoHoldEpbTransferred: {
+    ET.PERMANENT: Alert(
+      "Switched to Parking Brake",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWER, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
+  # Blinker toward a lit blind-spot zone whose car came up fast (carState.blindspotApproach, GM 0x142); engaged or not.
+  # MID so it replaces laneChangeBlocked / laneChange while both are raised. Alert only: fast_car_warning.py.
+  EventName.laneChangeFastCar: {
+    ET.PERMANENT: lane_change_fast_car_alert,
   },
 
   EventName.laneChange: {

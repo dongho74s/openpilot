@@ -339,6 +339,40 @@ struct CarState {
   # (object bus 0x308) for 2 s. Its stock ACC, forward-collision alert and automatic braking are then off until restart.
   ascmPathDataInvalid @109 :Bool;
 
+  blindspotApproach @110 :BlindspotApproach; # alert/display-only GM 0x142 side-zone target speed (Traverse)
+
+  struct BlindspotApproach {
+    valid @0 :Bool; # false: unsupported car, no fresh 0x142 frame, or CAN invalid
+    left @1 :Side;
+    right @2 :Side;
+
+    struct Side {
+      lit @0 :Bool;               # the zone indicator (0x142 byte0 bit6 left / bit7 right)
+      state @1 :State;
+      approachKph @2 :Float32;    # signed closing speed (+ = coming up from behind); 0 unless approaching or receding
+      lastApproachKph @3 :Float32; # latest positive approachKph since the zone lit, kept while it stays lit; 0 when none
+    }
+
+    enum State {
+      none @0;        # zone dark
+      beside @1;      # lit, 0x80: a car in the zone without a speed (mostly right beside us)
+      approaching @2; # lit, speed > 0: coming up from behind
+      receding @3;    # lit, speed < 0: we are passing it
+      leaving @4;     # lit, speed 0: it has already left; the lamp's ~0.5 s tail
+    }
+  }
+
+  hazardLights @112 :Bool; # display-only BCM 0x140 byte2 bit7 hazard switch (Traverse); left/rightBlinker stay 0 during hazards
+  autoHoldSession @111 :AutoHoldSession; # display-only hold timer and parking-brake hand-off (Traverse; Wayon tracker)
+
+  struct AutoHoldSession {
+    valid @0 :Bool;             # false: unsupported car or CAN invalid
+    active @1 :Bool;            # a hold session is running (brake hold or openpilot long stop hold, 2 s signal grace)
+    elapsedS @2 :Float32;       # its time; frozen at the hand-off while epbTransferred
+    expectedProgress @3 :Float32; # elapsedS / 120 s, the usual GM hand-off to the electric parking brake
+    epbTransferred @4 :Bool;    # the parking brake (carState.parkingBrake: the EPB state on the Traverse) closed during a session; true for 4 s
+  }
+
   struct VehicleGps {
     available @0 :Bool;
     valid @1 :Bool; # receive/continuity checks, not a decoded satellite fix flag
