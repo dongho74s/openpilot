@@ -63,6 +63,16 @@ This setting changes only the wait **before the lane change starts**. It does no
 
 Vehicle BSD is an assistive signal. It cannot cover every fast-closing vehicle, motorcycle, object outside its sensing area, adverse condition, or sensor fault. Never interpret the absence of a BSD warning as proof that no vehicle is behind you.
 
+### Radar side-car block (no setting)
+
+Cars the front radar sees in the next lane also block a lane change toward them. Every radar object on that side counts (1.8–5 m sideways from the planned path), not only the nearest one. The change does not start toward a side with:
+
+- a car within 10 m ahead, whatever its speed;
+- a car you are closing on fast: reached within 2–3.5 s (depending on speed), or a gap under 6–12 m 1.5 s from now;
+- a car at about your speed with a gap under 6–12 m (speed × 0.3 s, at least 6 m and at most 12 m).
+
+The block releases 0.3 s after the car leaves these limits. The front radar starts about 4 m ahead of the front bumper, so right beside and behind you only the vehicle BSM (`LaneChangeBsd` above) applies. This is the same rule that turns the Navdy lane-change icon orange. `LaneChangeBsd` does not change it. With `LaneChangeNeedTorque` at 1 or more, steering torque toward that side still starts the change regardless of this radar block, as before.
+
 ### `LaneChangeFastCarWarn` — fast car behind: warning sensitivity
 
 Change it in **Carrot Web → Settings → Driving → Steering → Lane Change (Auto Turn) → Fast car behind: warning sensitivity**. A saved value applies within 0.1 s without a reboot.

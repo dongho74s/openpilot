@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from openpilot.selfdrive.controls.lib.desire_lib.side_state import SideState
+from openpilot.selfdrive.controls.lib.desire_lib.side_state import SIDE_LEAD_CLOSE_DREL, SIDE_OBJECT_MAX_DPATH, SideState
 
 
 def lead(d_rel: float, v_rel: float, v_ego: float, d_path: float = 2.0, track_id: int = 1):
@@ -44,18 +44,103 @@ class TestLaneChangeSideObstacles:
 
     assert side.side_object_detected
 
+  def test_blocks_same_speed_side_lead_within_ten_meters(self):
+    # 9 m at 90 km/h is past the old 5 m close zone and the 7.5 m same-speed gap.
+    side = SideState("left")
+    settle_clear(side)
+
+    side.update_obstacles(25.0, lead(9.0, 2.0, 25.0), False, False)
+
+    assert side.side_object_detected
+
+  def test_allows_side_lead_pulling_away_beyond_ten_meters(self):
+    side = SideState("left")
+    settle_clear(side)
+
+    side.update_obstacles(25.0, lead(SIDE_LEAD_CLOSE_DREL + 1.0, 2.0, 25.0), False, False)
+
+    assert not side.side_object_detected
+
+  def test_blocks_side_list_car_radard_did_not_pick(self):
+    # radard's leadLeft only takes cars beyond 5 m with |dPath| < 3.5 m; both of these are left out of it.
+    no_lead = SimpleNamespace(status=False)
+    for d_rel, d_path in ((3.0, 2.6), (7.0, 4.2)):
+      side = SideState("left")
+      settle_clear(side)
+
+      side.update_obstacles(25.0, no_lead, False, False, radar_objects=(lead(d_rel, 1.0, 25.0, d_path=d_path, track_id=12),))
+
+      assert side.side_object_detected, (d_rel, d_path)
+
+  def test_side_list_car_closing_fast_blocks_by_ttc(self):
+    side = SideState("right")
+    settle_clear(side)
+
+    closing = lead(20.0, -8.0, 25.0, d_path=-3.8, track_id=37)
+    side.update_obstacles(25.0, SimpleNamespace(status=False), False, False, radar_objects=(closing,))
+
+    assert side.side_object_detected
+
+  def test_ignores_side_list_object_two_lanes_over(self):
+    side = SideState("left")
+    settle_clear(side)
+
+    far_lane = lead(6.0, 0.0, 25.0, d_path=SIDE_OBJECT_MAX_DPATH + 0.5, track_id=12)
+    side.update_obstacles(25.0, SimpleNamespace(status=False), False, False, radar_objects=(far_lane,))
+
+    assert not side.side_object_detected
+
+  def test_ignores_side_list_object_without_status(self):
+    side = SideState("left")
+    settle_clear(side)
+
+    stale = lead(6.0, 0.0, 25.0, d_path=3.0, track_id=12)
+    stale.status = False
+    side.update_obstacles(25.0, SimpleNamespace(status=False), False, False, radar_objects=(stale,))
+
+    assert not side.side_object_detected
+
+  def test_side_list_block_clears_shortly_after_car_leaves(self):
+    side = SideState("left")
+    settle_clear(side)
+    no_lead = SimpleNamespace(status=False)
+    side.update_obstacles(25.0, no_lead, False, False, radar_objects=(lead(6.0, 0.0, 25.0, d_path=3.6, track_id=12),))
+    assert side.side_object_detected
+
+    for _ in range(10):
+      side.update_obstacles(25.0, no_lead, False, False, radar_objects=())
+
+    assert not side.side_object_detected
+
   def test_receding_close_track_releases_bsd_hold_early(self):
     side = SideState("left")
     no_lead = SimpleNamespace(status=False)
     side.update_obstacles(25.0, no_lead, True, False)
 
-    for frame in range(6):
-      receding = lead(4.0 + frame * 0.45, 9.0, 25.0, track_id=1661)
+    released_at = None
+    for frame in range(20):
+      d_rel = 4.0 + frame * 0.45
+      receding = lead(d_rel, 9.0, 25.0, track_id=1661)
       side.update_obstacles(25.0, no_lead, False, False, radar_objects=(receding,))
-      if frame < 5:
-        assert side.bsd_hold_counter > 0
+      if side.bsd_hold_counter == 0 and released_at is None:
+        released_at = d_rel
+        assert not side.side_object_detected
 
-    assert side.bsd_hold_counter == 0
+    # Released as soon as the car is past the 10 m close zone, well before the 2 s hold would run out.
+    assert released_at is not None
+    assert SIDE_LEAD_CLOSE_DREL < released_at < SIDE_LEAD_CLOSE_DREL + 0.5
+
+  def test_receding_release_keeps_other_side_list_car_blocking(self):
+    side = SideState("left")
+    no_lead = SimpleNamespace(status=False)
+    side.update_obstacles(25.0, no_lead, True, False)
+
+    for frame in range(20):
+      receding = lead(4.0 + frame * 0.45, 9.0, 25.0, track_id=1661)
+      beside = lead(6.0, 0.0, 25.0, d_path=4.2, track_id=12)
+      side.update_obstacles(25.0, no_lead, False, False, radar_objects=(receding, beside))
+
+    assert side.side_object_detected
 
   def test_far_receding_track_does_not_release_bsd_hold(self):
     side = SideState("left")
