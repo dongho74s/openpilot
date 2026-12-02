@@ -51,6 +51,33 @@ def configure_side(side):
   side.lane_exist_count.counter = 0
 
 
+def make_model(yaw_rate=0.0, model_speed_kph=72.0, right_line_y=2.0):
+  """Model data with a constant-curvature near path. yaw_rate is the model
+  yaw rate (rad/s) on every node; model speed is constant. The lane lines
+  are straight (right line right_line_y out) unless a crossing is
+  simulated by varying right_line_y across frames."""
+  n = 33
+  return SimpleNamespace(
+    orientationRate=SimpleNamespace(z=[yaw_rate] * n),
+    velocity=SimpleNamespace(x=[model_speed_kph / 3.6] * n),
+    laneLines=[
+      SimpleNamespace(y=[-2.0]),
+      SimpleNamespace(y=[-2.0]),
+      SimpleNamespace(y=[right_line_y]),
+      SimpleNamespace(y=[2.0]),
+    ],
+  )
+
+
+def make_radar(lead_dist=None, lead_kph=None):
+  """Radar with a leadOne, or no lead (both None)."""
+  if lead_dist is None:
+    return SimpleNamespace()
+  return SimpleNamespace(
+    leadOne=SimpleNamespace(status=True, dRel=lead_dist, vLead=lead_kph / 3.6),
+  )
+
+
 class TestAtcRetry:
   def setup_method(self):
     self.helper = DesireHelper()
@@ -1011,3 +1038,193 @@ class _StubParams:
 
   def get_float(self, key):
     return 0.0
+
+
+class TestAtcSafety:
+  """ATC safety interlocks (4번): curvature, lead distance, low speed,
+  mid-change abort. v_ego is 72 km/h (20 m/s) unless stated: the curve
+  threshold (3.0 m/s^2) is a max curvature of 0.0075 1/m, i.e. a model
+  yaw rate of 0.15 rad/s at a 20 m/s model speed. The lead floor is
+  10 m and the TTC threshold is 3.0 s."""
+
+  def setup_method(self):
+    self.helper = DesireHelper()
+    self.helper._update_params_periodic = lambda: None
+    self.helper._process_sides = lambda car, model, radar, **kwargs: None
+    self.helper._check_desire_state = lambda model, car, maneuver: None
+    self.helper.laneChangeNeedTorque = 0
+    self.helper.laneChangeBsd = 0
+    self.helper.laneLineCheck = 0
+    self.helper._atc_prev_x_dist_to_turn = 300
+    configure_side(self.helper.right)
+    configure_side(self.helper.left)
+    self.carrot_man = SimpleNamespace(
+      atcType="fork right",
+      xDistToTurn=300,
+      carrotCmdIndex=0,
+      carrotCmd="",
+      carrotArg="",
+    )
+    self.model = make_model()
+    self.radar = make_radar()
+
+  def update(self, car=None, lateral_active=True, lane_change_prob=0.0,
+             model=None, radar=None):
+    self.helper.update(
+      car or make_car_state(),
+      model if model is not None else self.model,
+      lateral_active,
+      lane_change_prob,
+      self.carrot_man,
+      radar if radar is not None else self.radar,
+    )
+
+  def run(self, n, **kwargs):
+    for _ in range(n):
+      self.update(**kwargs)
+
+  def drive_to_pre_lane_change(self):
+    self.update()
+    self.update()
+    assert self.helper.lane_change_state == PRE
+
+  def drive_to_starting(self):
+    self.drive_to_pre_lane_change()
+    self.update()
+    assert self.helper.lane_change_state == STARTING
+    assert self.helper._atc_attempt_active
+
+  def test_sharp_curve_blocks_start_and_recovers(self):
+    # (4번 a) A sharp curve (yaw 0.3 rad/s -> 6.0 m/s^2) blocks the ATC
+    # start: the blinker is suppressed, so the FSM never enters
+    # preLaneChange. Once the road straightens, the blinker returns and
+    # the same situation starts.
+    self.model = make_model(yaw_rate=0.3)
+    self.run(5)
+    assert self.helper.lane_change_state == OFF
+    assert self.helper.atc_retry_count == 0
+    self.model = make_model(yaw_rate=0.0)
+    self.run(5)
+    assert self.helper.lane_change_state == STARTING
+    assert self.helper._atc_attempt_active
+
+  def test_curve_just_below_threshold_starts(self):
+    # (4번 a) yaw 0.14 rad/s -> 2.8 m/s^2, under the 3.0 threshold.
+    self.model = make_model(yaw_rate=0.14)
+    self.drive_to_starting()
+
+  def test_curve_just_above_threshold_blocks(self):
+    # (4번 a) yaw 0.16 rad/s -> 3.2 m/s^2, over the 3.0 threshold.
+    self.model = make_model(yaw_rate=0.16)
+    self.run(5)
+    assert self.helper.lane_change_state == OFF
+
+  def test_close_lead_blocks_start_and_recovers(self):
+    # (4번 c) A lead 8 m ahead (under the 10 m floor) blocks the start;
+    # at 12 m with the same speed it starts.
+    self.radar = make_radar(lead_dist=8.0, lead_kph=72.0)
+    self.run(5)
+    assert self.helper.lane_change_state == OFF
+    assert self.helper.atc_retry_count == 0
+    self.radar = make_radar(lead_dist=12.0, lead_kph=72.0)
+    self.run(5)
+    assert self.helper.lane_change_state == STARTING
+
+  def test_closing_lead_blocks_start(self):
+    # (4번 c) A lead 25 m ahead closing at 10 m/s (TTC 2.5 s < 3.0 s)
+    # blocks the start; at 40 m (TTC 4.0 s) it starts.
+    self.radar = make_radar(lead_dist=25.0, lead_kph=36.0)
+    self.run(5)
+    assert self.helper.lane_change_state == OFF
+    self.radar = make_radar(lead_dist=40.0, lead_kph=36.0)
+    self.run(5)
+    assert self.helper.lane_change_state == STARTING
+
+  def test_lead_pulling_away_does_not_block(self):
+    # (4번 c) A lead 12 m ahead but faster than ego (pulling away):
+    # the floor is satisfied and the TTC is negative, so it starts.
+    self.radar = make_radar(lead_dist=12.0, lead_kph=90.0)
+    self.drive_to_starting()
+
+  def test_low_speed_does_not_start(self):
+    # (4번 b) The 30 km/h lane-change minimum is already enforced by
+    # the FSM: at 20 km/h an ATC request never enters preLaneChange.
+    self.run(5, car=make_car_state(v_ego_kph=20.0))
+    assert self.helper.lane_change_state == OFF
+
+  def test_abort_before_crossing_on_curve(self):
+    # (4번 d) A sharp curve appearing mid-change aborts it before the
+    # centre crossed the line: log-only ABORT safety, no count, no
+    # cooldown, and the attempt flag is cleared.
+    self.drive_to_starting()
+    self.model = make_model(yaw_rate=0.3)
+    self.update()
+    assert self.helper.lane_change_state == OFF
+    assert "ATC_END ABORT safety" in self.helper.desireLog
+    assert self.helper.atc_retry_count == 0
+    assert self.helper.atc_cooldown_timer == 0.0
+    assert not self.helper._atc_attempt_active
+    # It waits (blinker suppressed) instead of restarting into the curve.
+    self.run(5)
+    assert self.helper.lane_change_state == OFF
+
+  def test_no_abort_after_crossing(self):
+    # (4번 d) Once the centre crossed the line, a sharp curve must NOT
+    # abort the change: completing is safer than returning. The
+    # crossing is simulated by the right line closing in (1.8 -> 0.5 m)
+    # and then jumping out (2.2 m).
+    self.drive_to_starting()
+    self.model = make_model(right_line_y=1.8)
+    self.update()
+    self.model = make_model(right_line_y=0.5)
+    self.update()
+    self.model = make_model(right_line_y=2.2)
+    self.update()
+    assert self.helper.crossing.since >= 0.0
+    self.model = make_model(yaw_rate=0.3, right_line_y=2.2)
+    self.run(5)
+    assert self.helper.lane_change_state in (STARTING, FINISHING)
+    assert self.helper._atc_attempt_active
+
+  def test_driver_change_not_blocked_by_safety(self):
+    # (4번) The safety gate is ATC-only: a driver blinker starts the
+    # change on a sharp curve (the driver is explicitly confirming).
+    self.model = make_model(yaw_rate=0.3)
+    self.update(make_car_state(right_blinker=True))
+    self.update(make_car_state(right_blinker=True))
+    assert self.helper.lane_change_state == STARTING
+    assert not self.helper._atc_attempt_active
+
+  def test_remote_change_not_blocked_by_safety(self):
+    # (4번) Same for a Bluetooth remote request: the count branch is
+    # not an ATC auto start, so a sharp curve does not block it.
+    self.model = make_model(yaw_rate=0.3)
+    self.carrot_man.atcType = "none"
+    self.helper.right.lane_change_available_geom = True
+    self.helper.bluetooth_commands = SimpleNamespace(
+        read=lambda allowed: 'laneRight' if allowed else None)
+    self.run(3)
+    assert self.helper.lane_change_state == STARTING
+    assert not self.helper._atc_attempt_active
+
+  def test_kill_switch_does_not_disable_safety(self):
+    # (4번) The retry kill switch only disables the retry control:
+    # with it on, a sharp curve still blocks the ATC start, and a
+    # straight road still starts.
+    self.helper._atc_retry_disabled = True
+    self.model = make_model(yaw_rate=0.3)
+    self.run(5)
+    assert self.helper.lane_change_state == OFF
+    self.model = make_model(yaw_rate=0.0)
+    self.run(5)
+    assert self.helper.lane_change_state == STARTING
+
+  def test_safety_wait_logs_pre_exit_safety(self):
+    # (4번) A wait ended by the safety gate logs PRE_EXIT safety (not
+    # "other"), so safety-ended waits stay out of the trigger-tuning
+    # REM_ENTRY/WAIT distribution.
+    self.drive_to_pre_lane_change()
+    self.model = make_model(yaw_rate=0.3)
+    self.update()
+    assert "ATC_PRE_EXIT safety" in self.helper.desireLog
+    assert self.helper.atc_retry_count == 0

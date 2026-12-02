@@ -52,6 +52,30 @@ ATC_MIN_SPEED_MPS = 5.0
 # and the existing retry/give-up logic (3번) takes over.
 ATC_ARRIVAL_SETTLE_S = 1.0
 
+# Safety interlocks (4번: 안전 조건). An ATC lane change must not start —
+# and aborts before crossing if it already started — when the road curves
+# too sharply or the lead is too close. The low-speed minimum is already
+# enforced by the FSM (below_lane_change_speed drops preLaneChange to off
+# and blocks entry), so it is not duplicated here. BSM (0x142) is not
+# available on this car, so it is not a condition either; the radar side
+# object (side_object_detected) is the mid-change abort signal instead.
+# Curvature: model yaw rate / model speed (same as curve_speed.py), over
+# the first ATC_CURVE_WINDOW_N path nodes (~1 s — the current road; the
+# turn itself is 10 s away at the trigger, so it does not enter the
+# window). The implied lateral accel at the car's speed must stay under
+# ATC_MAX_CURVE_LAT_ACCEL (the car's lateral limit is ~3.8 m/s^2): at
+# 100 km/h that is a ~260 m radius, at 60 km/h ~90 m — tight ramp curves
+# block, ordinary highway curves pass. Missing/invalid model data does
+# not block (fail-open: a bad model frame must not disable ATC).
+ATC_MAX_CURVE_LAT_ACCEL = 3.0
+ATC_CURVE_WINDOW_N = 10
+# Lead: the absolute gap floor, plus a time-to-collision with a closing
+# lead. A lead at the same speed only needs the floor; a much slower lead
+# close ahead blocks (braking while changing lanes). Normal following
+# (same speed, 2 s gap) passes easily. No valid lead does not block.
+ATC_MIN_LEAD_DIST_M = 10.0
+ATC_MIN_LEAD_TTC_S = 3.0
+
 # Event queue (desireLog): keep the last 5 events, expire after 5 s.
 ATC_EVT_KEEP = 5
 ATC_EVT_TTL_S = 5.0

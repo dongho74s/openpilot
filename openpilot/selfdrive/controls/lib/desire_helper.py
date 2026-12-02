@@ -19,6 +19,8 @@ from openpilot.selfdrive.controls.lib.desire_lib.constants import (
   ATC_NEW_GUIDANCE_DIST_JUMP_M, ATC_REQUEST_TYPES,
   ATC_ABANDON_S, ATC_ABANDON_RELEASE_S,
   ATC_ARRIVAL_SETTLE_S,
+  ATC_MAX_CURVE_LAT_ACCEL, ATC_CURVE_WINDOW_N,
+  ATC_MIN_LEAD_DIST_M, ATC_MIN_LEAD_TTC_S,
   ATC_EVT_KEEP, ATC_EVT_TTL_S,
   BLINKER_NONE, BLINKER_LEFT, BLINKER_RIGHT,
   DESIRES, TURN_DESIRES
@@ -1024,6 +1026,53 @@ class DesireHelper:
     self._evt_queue.append((self._evt_seq, msg, self._evt_clock_s))
     self._evt_queue = self._evt_queue[-ATC_EVT_KEEP:]
 
+  # ─ ATC safety interlocks (4번) ────────────────────────────────────
+  @staticmethod
+  def _atc_curve_blocked(modeldata, v_ego):
+    """True when the near road curves too sharply for an ATC lane change.
+
+    Curvature is the model yaw rate / model speed (same as
+    curve_speed.py), over the first ATC_CURVE_WINDOW_N path nodes
+    (~1 s — the current road; the turn itself is 10 s away at the
+    trigger, so it does not enter the window). The implied lateral
+    accel at the car's speed must stay under ATC_MAX_CURVE_LAT_ACCEL.
+    Missing/invalid model data does not block: a bad model frame must
+    not disable ATC (same fail-open rule as _model_signal_stop)."""
+    try:
+      yaw_rate = modeldata.orientationRate.z
+      velocity = modeldata.velocity.x
+      if len(yaw_rate) < ATC_CURVE_WINDOW_N or len(velocity) < ATC_CURVE_WINDOW_N:
+        return False
+      max_curve = 0.0
+      for i in range(ATC_CURVE_WINDOW_N):
+        v = float(velocity[i])
+        if v >= 3.0:  # same minimum model speed as curve_speed.py
+          max_curve = max(max_curve, abs(float(yaw_rate[i])) / v)
+    except (AttributeError, TypeError, ValueError, IndexError):
+      return False
+    return v_ego * v_ego * max_curve > ATC_MAX_CURVE_LAT_ACCEL
+
+  @staticmethod
+  def _atc_lead_blocked(radarState, v_ego):
+    """True when the lead car is too close for an ATC lane change: within
+    the absolute gap floor, or closing fast enough that the
+    time-to-collision is under ATC_MIN_LEAD_TTC_S. No valid lead (or no
+    radar data) does not block — fail-open, as with the curve check."""
+    lead = getattr(radarState, "leadOne", None)
+    if lead is None or not getattr(lead, "status", False):
+      return False
+    try:
+      d_rel = float(getattr(lead, "dRel", 0.0) or 0.0)
+      v_lead = float(getattr(lead, "vLead", 0.0) or 0.0)
+    except (TypeError, ValueError):
+      return False
+    if not math.isfinite(d_rel) or not math.isfinite(v_lead):
+      return False
+    if d_rel < ATC_MIN_LEAD_DIST_M:
+      return True
+    v_rel = v_ego - v_lead  # closing speed; <= 0 means the lead pulls away
+    return v_rel > 0.0 and d_rel / v_rel < ATC_MIN_LEAD_TTC_S
+
   # ─────────────────────────────────────────────
   # main update
   # ─────────────────────────────────────────────
@@ -1042,6 +1091,14 @@ class DesireHelper:
     v_ego = carstate.vEgo
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
     trailer_maneuver_blocked = carstate.trailerConnected
+
+    # ATC safety interlocks (4번): sharp curve or close lead blocks an
+    # ATC start (and aborts one in progress, before crossing — see the
+    # FSM abort branch). The low-speed minimum is already enforced by
+    # the FSM (below_lane_change_speed), so it is not duplicated here.
+    # A bad model/radar frame does not block (fail-open in the helpers).
+    atc_safety_ok = (not self._atc_curve_blocked(modeldata, v_ego)
+                     and not self._atc_lead_blocked(radarState, v_ego))
 
     prev_lane_change_state = self.lane_change_state
     lever_decided_turn = False
@@ -1096,14 +1153,18 @@ class DesireHelper:
     prev_atc_type = self.atc_type
     # ATC blinker suppression: while a lane change is not allowed, the
     # nav-driven ATC blinker stays off so the car shows no intent it will
-    # not act on. Uses the previous frame's latch (the latch updates below,
+    # not act on. The safety gate (4번: sharp curve / close lead)
+    # suppresses it the same way: a blocked ATC start must not keep
+    # flashing. Uses the previous frame's latch (the latch updates below,
     # after the blinker call); a 1-frame lag is invisible on the lamp.
-    # Never suppresses a change already in Starting/Finishing, never while
-    # the driver is pressing the wheel toward the target lane (a torque
-    # confirmation must still be able to start a change — the torque path
-    # is never gated), and never while the driver has the lever on: the
-    # driver's own start goes through start_gate via atc_driver_confirm,
-    # so suppressing the ATC blinker there would block a driver change.
+    # The safety value is this frame's (no latch), so the lamp follows
+    # the road immediately. Never suppresses a change already in
+    # Starting/Finishing, never while the driver is pressing the wheel
+    # toward the target lane (a torque confirmation must still be able
+    # to start a change — the torque path is never gated), and never
+    # while the driver has the lever on: the driver's own start goes
+    # through start_gate via atc_driver_confirm, so suppressing the ATC
+    # blinker there would block a driver change.
     # The torque check is directional — the same direction the FSM
     # requires to start (left change: torque > 0, right change:
     # torque < 0). Opposite torque is a cancel: it must not lift the
@@ -1119,7 +1180,7 @@ class DesireHelper:
       (carstate.steeringTorque < 0 and atc_target_side == BLINKER_RIGHT)
     )
     suppress_atc_blinker = (
-      not self.atc_lane_change_allowed and
+      (not self.atc_lane_change_allowed or not atc_safety_ok) and
       self.lane_change_state not in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing) and
       not torque_confirms and
       not driver_enabled
@@ -1204,6 +1265,13 @@ class DesireHelper:
       self.atc_type in ("fork left", "atc left")
     )
     atc_lane_change_only = atc_lane_change_requested and not driver_enabled
+    # ATC auto start needs the retry gate AND the safety gate (4번:
+    # curvature + lead). The safety gate applies even when the retry
+    # kill switch is on: the kill switch only disables the retry
+    # control, never safety. Driver/remote/return starts
+    # (atc_lane_change_only False) are unaffected — the safety gate is
+    # ATC-only.
+    atc_auto_allowed = (not atc_lane_change_only) or (self.atc_lane_change_allowed and atc_safety_ok)
     # Do not treat a blocked->available retry as permission to cross solid/unknown lines.
     # Geometry-based ATC at the last lane still works when the lane/road edge opens up.
     atc_lane_change_retry_line_blocked = (
@@ -1219,10 +1287,15 @@ class DesireHelper:
       if self.carrot_lane_change_count > 0:
         auto_lane_change_trigger = side.lane_change_available
       else:
-        # 기존 조건: edge_available + (trigger or appeared) + not side_object_detected
+        # 기존 조건: edge_available + (trigger or appeared) + not side_object_detected.
+        # ATC-only: the safety gate (4번) also applies here, so the
+        # geometry release (atc_line_release, via atc_geometry_release)
+        # cannot start an ATC change on a sharp curve or with a close
+        # lead. Non-ATC auto starts are unaffected.
         auto_lane_change_trigger = (
           self.auto_lane_change_enable and
           (not atc_lane_change_manual_only) and
+          (not atc_lane_change_only or atc_safety_ok) and
           side.edge_available and
           (side.lane_available_trigger or side.lane_appeared) and
           (not side.side_object_detected) and
@@ -1242,8 +1315,25 @@ class DesireHelper:
       self.auto_lane_change_enable = False
       self.next_lane_change = False
 
+    # Mid-change abort (4번): an ATC change already in progress returns
+    # to the original lane if the safety conditions fail (sharp curve,
+    # close lead) or a side object appears on the target side — but only
+    # before the car centre crossed the line (crossing.since < 0). After
+    # crossing, completing is safer than returning. Without lane lines
+    # the crossing never fires, so the abort stays available (the safe
+    # direction). Driver/remote/return changes are not aborted here:
+    # _atc_attempt_active is set only for ATC starts. No count, no
+    # cooldown — the attempt just ends (like a disengage abort), and the
+    # car waits in preLaneChange until it is safe again.
+    atc_abort_safety = (
+      self._atc_attempt_active and
+      self.lane_change_state in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing) and
+      self.crossing.since < 0.0 and
+      (not atc_safety_ok or (side is not None and side.side_object_detected))
+    )
+
     # ───────────────────────── FSM ─────────────────────────
-    if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or trailer_maneuver_blocked:
+    if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or trailer_maneuver_blocked or atc_abort_safety:
       # (a) ATC lane change timed out mid-maneuver: cooldown + count.
       # The timer only runs in Starting/Finishing, and _atc_attempt_active
       # is set only for ATC starts, so a driver change or a plain
@@ -1252,10 +1342,18 @@ class DesireHelper:
         self._desire_log_event(f"ATC_END TIMEOUT T={self.lane_change_timer:.1f}")
         self._register_atc_failure("timeout")
       elif self._atc_attempt_active:
-        # Attempt aborted by disengage/trailer (not a timeout): log-only
-        # END so the elapsed-time data is not missing at the boundary.
-        # No count, no cooldown — the attempt just ends.
-        reason = "lateral" if not lateral_active else "trailer"
+        # Attempt aborted by disengage/trailer/safety (not a timeout):
+        # log-only END so the elapsed-time data is not missing at the
+        # boundary. No count, no cooldown — the attempt just ends. The
+        # old ternary's fall-through would mislabel a safety abort as
+        # "trailer" (lateral is active and there is no trailer), so the
+        # reason is picked explicitly.
+        if not lateral_active:
+          reason = "lateral"
+        elif trailer_maneuver_blocked:
+          reason = "trailer"
+        else:
+          reason = "safety"
         self._desire_log_event(f"ATC_END ABORT {reason} T={self.lane_change_timer:.1f}")
         self._atc_attempt_active = False
       self.lane_change_state = LaneChangeState.off
@@ -1405,9 +1503,13 @@ class DesireHelper:
                 else:
                   # The retry block gates ATC-only auto starts: a driver-,
                   # remote- or return-initiated change (atc_lane_change_only
-                  # False) still starts through this clause. Driver torque
-                  # override above is never gated.
-                  if torque_applied or ((not atc_lane_change_manual_only) and (not (atc_lane_change_only and not self.atc_lane_change_allowed)) and (
+                  # False) still starts through this clause. The safety
+                  # gate (4번) gates ATC-only auto starts the same way
+                  # (atc_auto_allowed): a sharp curve or a close lead
+                  # must not start one through edge_detect or
+                  # block_released_auto either. Driver torque override
+                  # above is never gated.
+                  if torque_applied or ((not atc_lane_change_manual_only) and atc_auto_allowed and (
                     auto_lane_change_trigger or side.lane_line_info_edge_detect or block_released_auto
                   )):
                     # 여기서는 시작 직전 안전성 체크
@@ -1582,6 +1684,12 @@ class DesireHelper:
         reason = "latch"
       elif not self.atc_lane_change_allowed:
         reason = "blocked"
+      elif not atc_safety_ok:
+        # Sharp curve / close lead ended the wait: logged separately so
+        # safety-ended waits do not pollute the trigger-tuning
+        # REM_ENTRY/WAIT distribution (the window itself may still be
+        # open — the car just cannot use it right now).
+        reason = "safety"
       else:
         reason = None  # no definitive reason (e.g. a type-change flicker):
         # keep the wait — if off persists, the "other" close below ends it.
