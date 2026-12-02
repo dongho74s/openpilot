@@ -377,10 +377,11 @@ class CarController(CarControllerBase):
         else:
           settle = int(np.clip(settle, 0, STOP_SETTLE_MAX_TIME))
           self.stop_settle_commands = (settle + STOP_SETTLE_TIME_PER_COMMAND // 2) // STOP_SETTLE_TIME_PER_COMMAND
-    # The Bolt on camera long (mode 1 with the pedal, and the Bolt EUV without one) always compensates pitch, as StarPilot
-    # does for this car in mode 2 (its LongPitch defaults to on, carrot's to off) and upstream openpilot does for GM: in
-    # rlogs 0000005b--a8dd19d66c--10/--12 (2026-12-02, LongPitch off) starts on 6.7 % and 4.3 % grades stood still on
-    # gas 100-370 while the stock camera asked for 1070-1500 (user report: "slight uphill, no restart", "lurched off").
+    # The Bolt on camera long (mode 1 with the pedal, and the Bolt EUV without one) always takes carrot's pitch
+    # compensation: in rlogs 0000005b--a8dd19d66c--10/--12 (2026-12-02, LongPitch off) starts on 6.7 % and 4.3 % grades
+    # stood still on gas 100-370 while the stock camera asked for 1070-1500 (user report: "slight uphill, no restart",
+    # "lurched off"), and carrot's speed PID (LongTuningKiV 0 there) has no integral to make up a grade. StarPilot's mode 2
+    # runs its own acceleration PID with a narrower grade feed-forward instead.
     self.long_pitch = Params().get_bool("LongPitch") or self.bolt_camera_long
     self.use_ev_tables = Params().get_bool("EVTable")
 
@@ -488,6 +489,10 @@ class CarController(CarControllerBase):
           self.accel_g = ACCELERATION_DUE_TO_GRAVITY * apply_deadzone(self.pitch.x, PITCH_DEADZONE) # driving uphill is positive pitch
           accel += self.accel_g
           brake_accel = actuators.accel + self.accel_g * np.interp(CS.out.vEgo, BRAKE_PITCH_FACTOR_BP, BRAKE_PITCH_FACTOR_V)
+        if self.bolt_camera_long and actuators.longControlState == LongCtrlState.starting:
+          # A start never asks for regen: downhill a compensated start below 0 coasts instead of stepping to the Bolt's
+          # maximum regen, which its gas lookup does right below 0 (Codex review 2026-12-02).
+          accel = max(accel, 0.)
 
         at_full_stop = CC.longActive and CS.out.standstill
         near_stop = CC.longActive and (abs(CS.out.vEgo) < self.params.NEAR_STOP_BRAKE_PHASE)

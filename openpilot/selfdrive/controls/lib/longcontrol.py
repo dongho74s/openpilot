@@ -35,19 +35,23 @@ BOLT_MODE_1_STOP_ACCEL = -0.25
 BOLT_MODE_1_PLAN_START_MAX_ACCEL = 0.25
 BOLT_MODE_1_PLAN_START_MIN_ACCEL = 0.15
 # Uphill starts of the same cars (user report 2026-12-02, rlogs 0000005b--a8dd19d66c--10 and --12 of 2efbab78; the pitch
-# compensation now always on for them is in opendbc gm carcontroller):
-# - once the ECM is out of its standstill, a start whose wheels have not turned after BOLT_START_STALL_GRACE gets its
-#   request raised by BOLT_START_STALL_RATE per second, up to BOLT_START_STALL_MAX on top, and keeps what it reached
-#   once the wheels turn. On level ground the wheels turned 0.68-0.81 s after the ECM let go (5 starts, rlogs 00000054
-#   and 00000028--21), so this only acts when the start is short of the road: on a 6.7 % grade --10 stood 1.8 s on gas 370
-#   (0.55 m/s^2) until the driver's gas, while the stock camera asked for 1280-1500 at the same time.
-# - from starting to pid the request rises at most BOLT_START_HANDOFF_RATE for BOLT_START_HANDOFF_TIME (falls freely):
-#   --12 went 0.55 -> 1.45 m/s^2 (gas 370 -> 992) in one step and the car jumped at 1.48 m/s^2; level starts stepped
-#   0.55 -> 0.40-0.85.
+# compensation now always on for them is in opendbc gm carcontroller, which makes a start the level-road one):
+# - a start at its own request (not following a slow plan behind a lead: that one stays the plan's) whose wheels have
+#   stood BOLT_START_STALL_GRACE with the ECM active gets its request raised by BOLT_START_STALL_RATE per second of
+#   standing, up to BOLT_START_STALL_MAX on top; rolling keeps what was reached and does not count. On level ground the
+#   wheels turned 0.68-0.81 s after the ECM let go (5 starts, rlogs 00000054 and 00000028--21), so this is only a
+#   fallback for a start still short of the road: on a 6.7 % grade --10 stood 1.8 s on gas 370 (0.55 m/s^2) until the
+#   driver's gas, while the stock camera asked for 1280-1500 at the same time. Codex review 2026-12-02: the plan's slow
+#   start behind a nearly stopped lead had been raised to 0.65, and a roll followed by a stop had added the rolling
+#   time at once.
+# - from starting to pid the request rises at most BOLT_START_HANDOFF_RATE (falls freely) until it has caught up with
+#   pid, for at most BOLT_START_HANDOFF_TIME, so the end of the limit is no step either (0.15 -> the 2.0 limit takes
+#   1.85 s): --12 went 0.55 -> 1.45 m/s^2 (gas 370 -> 992) in one step and the car jumped at 1.48 m/s^2; level starts
+#   stepped 0.55 -> 0.40-0.85.
 BOLT_START_STALL_GRACE = 1.0  # s
 BOLT_START_STALL_RATE = 0.5  # m/s^2 per s
 BOLT_START_STALL_MAX = 0.5  # m/s^2
-BOLT_START_HANDOFF_TIME = 1.0  # s
+BOLT_START_HANDOFF_TIME = 2.0  # s
 BOLT_START_HANDOFF_RATE = 1.0  # m/s^3
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
@@ -136,6 +140,7 @@ class LongControl:
     self.bolt_start_frames = 0  # frames of this start with the ECM out of its standstill
     self.bolt_start_boost = 0.0  # added to this start's request (BOLT_START_STALL_*)
     self.bolt_handoff_frames = 0  # frames left of the starting -> pid rise limit
+    self.bolt_start_from_stop = False  # this start has had the wheels still (only such a start eases into pid)
 
   def _refresh_stopping_accel(self):
     try:
@@ -176,24 +181,28 @@ class LongControl:
     self.pid._k_i = ([0.0], [0.0])
     self.pid.k_f = 1.0
 
-  def _update_bolt_start(self, prev_state, CS):
+  def _update_bolt_start(self, prev_state, CS, long_plan):
     """BOLT_START_STALL_* and BOLT_START_HANDOFF_* for the Bolt on camera long (see the constants)."""
-    if self.long_control_state != LongCtrlState.starting or CS.cruiseState.standstill:
-      # not starting, or the ECM is still (or again) in its standstill with its hold: mode 1 is tapping it away, so
-      # nothing has asked the wheels to turn yet
+    starting = self.long_control_state == LongCtrlState.starting
+    follows_plan = getattr(long_plan, 'hasLead', False) and long_plan.aTarget <= BOLT_MODE_1_PLAN_START_MAX_ACCEL
+    if not starting or follows_plan or CS.cruiseState.standstill or not CS.cruiseState.enabled:
+      # not starting, a slow start behind a lead, or the ECM in its standstill (mode 1 still tapping it away, or its
+      # hold back on) or off: nothing to raise, and the stall time starts over
       self.bolt_start_frames = 0
       self.bolt_start_boost = 0.0
-    else:
-      self.bolt_start_frames += 1
-      if CS.standstill:
-        stalled = self.bolt_start_frames * DT_CTRL - BOLT_START_STALL_GRACE
-        boost = float(np.clip(stalled * BOLT_START_STALL_RATE, 0.0, BOLT_START_STALL_MAX))
-        self.bolt_start_boost = max(self.bolt_start_boost, boost)
-      # once the wheels turn the boost reached is kept until pid takes over
-    if prev_state == LongCtrlState.starting and self.long_control_state == LongCtrlState.pid:
+    elif CS.standstill:
+      self.bolt_start_frames += 1  # only time standing counts, so a roll and a stop again is no jump
+      stalled = self.bolt_start_frames * DT_CTRL - BOLT_START_STALL_GRACE
+      self.bolt_start_boost = float(np.clip(stalled * BOLT_START_STALL_RATE, 0.0, BOLT_START_STALL_MAX))
+    if starting and CS.standstill:
+      self.bolt_start_from_stop = True
+    if prev_state == LongCtrlState.starting and self.long_control_state == LongCtrlState.pid and self.bolt_start_from_stop:
+      # only a start from a stop: engaging or the driver's gas ending at speed also passes starting (Codex review P2)
       self.bolt_handoff_frames = int(round(BOLT_START_HANDOFF_TIME / DT_CTRL))
     elif self.long_control_state != LongCtrlState.pid:
       self.bolt_handoff_frames = 0
+    if not starting:
+      self.bolt_start_from_stop = False
 
   def reset(self):
     if self.bolt_acc_pedal is not None:
@@ -245,7 +254,7 @@ class LongControl:
       # turn pid goes on. Mode 1 taps the pedal instead (ignore_cruise_standstill).
       self.long_control_state = LongCtrlState.stopping
     if self.bolt_camera_long:
-      self._update_bolt_start(prev_long_control_state, CS)
+      self._update_bolt_start(prev_long_control_state, CS, long_plan)
 
     if self.long_control_state == LongCtrlState.off:
       self.reset()
@@ -307,6 +316,8 @@ class LongControl:
         if output_accel > rise_limit:
           self.pid.i = previous_integral  # no wind-up on what is held back
           output_accel = rise_limit
+        else:
+          self.bolt_handoff_frames = 0  # caught up: pid from here on
 
     self.last_output_accel = np.clip(output_accel, accel_limits[0], accel_limits[1])
     return self.last_output_accel, a_target_ff, j_target_now

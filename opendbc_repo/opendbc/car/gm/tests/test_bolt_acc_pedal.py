@@ -1243,14 +1243,15 @@ def test_other_gm_camera_long_keeps_the_long_pitch_setting(runtime, monkeypatch)
 
 
 def start_step(runtime, loc, cp, a_target=0.6, *, v=0.0, lead=False, moving=None, ecm_standstill=False, stop=False,
-               v_target=None):
+               v_target=None, ecm_on=True, active=True):
   from openpilot.cereal import car, log
   plan = log.LongitudinalPlan.new_message(aTarget=a_target, vTargetNow=v if v_target is None else v_target,
                                           shouldStop=stop, hasLead=lead)
   cs = car.CarState.new_message(vEgo=v, aEgo=0.0, standstill=(v < 0.05) if moving is None else not moving)
   cs.cruiseState.standstill = ecm_standstill
+  cs.cruiseState.enabled = ecm_on or ecm_standstill
   limits = runtime.interface.CarInterface.get_pid_accel_limits(cp, v, 0.0)
-  return float(loc.update(True, cs, plan, limits, 0.0, log.RadarState.new_message())[0])
+  return float(loc.update(active, cs, plan, limits, 0.0, log.RadarState.new_message())[0])
 
 
 def camera_long_lc(runtime, monkeypatch, key, params=MemoryParams):
@@ -1268,7 +1269,7 @@ def stopped(runtime, loc, cp, **kwargs):
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
-@pytest.mark.parametrize("lead,a_target,base", [(False, 0.6, 0.55), (True, 0.2, 0.2)])
+@pytest.mark.parametrize("lead,a_target,base", [(False, 0.6, 0.55), (False, 0.1, 0.55), (True, 0.3, 0.55)])
 def test_a_start_that_does_not_move_is_raised_after_a_second(runtime, monkeypatch, key, lead, a_target, base):
   loc, cp = camera_long_lc(runtime, monkeypatch, key)
   stopped(runtime, loc, cp)
@@ -1284,6 +1285,49 @@ def test_a_start_that_does_not_move_is_raised_after_a_second(runtime, monkeypatc
   assert all(x == pytest.approx(base + 0.5) for x in rolling)
   stopped(runtime, loc, cp)
   assert start_step(runtime, loc, cp, a_target, lead=lead) == pytest.approx(base)
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_a_slow_start_behind_a_lead_is_never_raised(runtime, monkeypatch, key):
+  """Codex review 2026-12-02 P1 (--12 34.0-35.9 s: the plan went 0.247 -> 0.151 behind a nearly stopped lead and the
+  request had risen to 0.651): a start following the plan behind a lead stays the plan's, however long it stands."""
+  loc, cp = camera_long_lc(runtime, monkeypatch, key)
+  stopped(runtime, loc, cp)
+  plans = [0.247 - 0.096 * f / 200 for f in range(200)] + [0.1] * 200
+  outs = [start_step(runtime, loc, cp, a, lead=True) for a in plans]
+  assert loc.long_control_state == LongCtrlState.starting
+  assert all(x == pytest.approx(max(a, 0.15)) for x, a in zip(outs, plans, strict=True))
+  # raised without the lead's plan, the raise goes the moment the plan follows the lead again, and starts over
+  outs = [start_step(runtime, loc, cp, 0.6) for _ in range(160)]
+  assert outs[-1] == pytest.approx(0.55 + 0.3, abs=0.006)
+  assert start_step(runtime, loc, cp, 0.2, lead=True) == pytest.approx(0.2)
+  assert all(x == pytest.approx(0.55) for x in (start_step(runtime, loc, cp, 0.6) for _ in range(100)))
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_a_roll_and_a_stop_again_is_no_jump(runtime, monkeypatch, key):
+  """Codex review 2026-12-02 P1: 0.32 s standing, 1.8 s rolling at 0.12 m/s, then standing again had added the rolling
+  time at once (0.15 -> 0.65 in 10 ms). Only time standing counts."""
+  loc, cp = camera_long_lc(runtime, monkeypatch, key)
+  stopped(runtime, loc, cp)
+  outs = [start_step(runtime, loc, cp) for _ in range(32)]
+  outs += [start_step(runtime, loc, cp, v=0.12) for _ in range(180)]
+  outs += [start_step(runtime, loc, cp) for _ in range(150)]
+  steps = [round(b - a, 6) for a, b in zip(outs, outs[1:], strict=False)]
+  assert max(steps) <= 0.005 + 1e-6
+  assert outs[32 + 180] == pytest.approx(0.55)  # 0.33 s of standing so far: still inside the grace
+  # standing 0.32 + 1.5 s: half a second past the grace
+  assert outs[-1] == pytest.approx(0.55 + 0.5 * (0.32 + 1.5 - 1.0), abs=0.006)
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_time_with_the_ecm_off_does_not_count(runtime, monkeypatch, key):
+  """Codex review 2026-12-02 P2: 2.2 s with openpilot long active and the ECM Off had raised the first Active frame
+  by the full 0.5."""
+  loc, cp = camera_long_lc(runtime, monkeypatch, key)
+  stopped(runtime, loc, cp)
+  assert all(x == pytest.approx(0.55) for x in (start_step(runtime, loc, cp, ecm_on=False) for _ in range(220)))
+  assert all(x == pytest.approx(0.55) for x in (start_step(runtime, loc, cp) for _ in range(100)))
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
@@ -1333,19 +1377,61 @@ def test_starting_to_pid_rises_at_most_one_per_second(runtime, monkeypatch, key)
   steps = [round(b - a, 6) for a, b in zip([0.55] + outs, outs, strict=False)]
   assert max(steps) <= 0.01, (steps[:5], outs[:5])
   assert outs[89] == pytest.approx(1.45)  # reached after 0.9 s instead of in one step
-  assert outs[-1] == pytest.approx(1.45)
+  assert outs[-1] == pytest.approx(1.45) and loc.bolt_handoff_frames == 0  # caught up: plain pid again
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
-def test_starting_to_pid_falls_freely_and_limits_only_for_a_second(runtime, monkeypatch, key):
+@pytest.mark.parametrize("lead,base", [(False, 0.55), (True, 0.15)])
+def test_starting_to_pid_has_no_step_when_the_limit_ends(runtime, monkeypatch, key, lead, base):
+  """A pid that wants more than a second of the rise (here the 2.0 m/s^2 limit) is followed until it is caught up, so
+  the end of the limit is not a step either."""
+  loc, cp = camera_long_lc(runtime, monkeypatch, key, TUNED)
+  for _ in range(12):
+    start_step(runtime, loc, cp, -0.5, v=10.0, v_target=10.0)
+  stopped(runtime, loc, cp)
+  assert start_step(runtime, loc, cp, 0.1 if lead else 1.2, lead=lead) == pytest.approx(base)
+  outs = [base] + to_pid(runtime, loc, cp, 1.2, 0.3 + 1.5, 250)
+  steps = [round(b - a, 6) for a, b in zip(outs, outs[1:], strict=False)]
+  assert max(steps) <= 0.01
+  n = round((2.0 - base) / 0.01)  # frames to the 2.0 limit: 145 or 185, past the old 1 s
+  assert outs[-1] == pytest.approx(2.0) and outs[n - 1] < 2.0 - 0.005 < outs[n + 1] and loc.bolt_handoff_frames == 0
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_starting_to_pid_falls_freely_and_then_is_plain_pid(runtime, monkeypatch, key):
   loc, cp = camera_long_lc(runtime, monkeypatch, key, TUNED)
   for _ in range(12):
     start_step(runtime, loc, cp, -0.5, v=10.0, v_target=10.0)
   stopped(runtime, loc, cp)
   start_step(runtime, loc, cp, 0.86)
   assert to_pid(runtime, loc, cp, -1.0, 0.3, 1)[0] == pytest.approx(-1.0)  # braking right away
-  later = to_pid(runtime, loc, cp, -1.0, 0.3, 99) + to_pid(runtime, loc, cp, 1.45, 0.3, 2)
-  assert later[-2] == pytest.approx(1.45)  # the limit is over after a second
+  assert loc.bolt_handoff_frames == 0  # below the limit: nothing left to ease
+  assert to_pid(runtime, loc, cp, 1.45, 0.3, 1)[0] == pytest.approx(1.45)
+
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_engaging_at_speed_is_not_eased(runtime, monkeypatch, key):
+  """Codex review 2026-12-02 P2: engaging (or the driver's gas ending) at speed passes starting too; only a start from
+  a stop eases into pid."""
+  loc, cp = camera_long_lc(runtime, monkeypatch, key, TUNED)
+  for _ in range(12):
+    start_step(runtime, loc, cp, -0.5, v=10.0, v_target=10.0)
+  start_step(runtime, loc, cp, 0.0, v=15.0, v_target=15.0, active=False)
+  assert loc.long_control_state == LongCtrlState.off
+  outs = [start_step(runtime, loc, cp, 1.5, v=15.0, v_target=15.0) for _ in range(3)]
+  assert loc.long_control_state == LongCtrlState.pid and loc.bolt_handoff_frames == 0
+  assert outs[-1] == pytest.approx(1.5)
+
+
+def test_a_downhill_start_coasts_instead_of_regen(runtime, monkeypatch):
+  """Codex review 2026-12-02 P2: with the pitch on a downhill a slow start went below 0 and the Bolt's gas lookup sent
+  its maximum regen (-540), stepping to +1 once the request crossed 0."""
+  for key in CAMERA_LONG:
+    cp = bolt_cp(runtime, *key)
+    assert start_gas(runtime, monkeypatch, cp, pitch=-0.043, accel=0.2) == 0, key  # ZERO_GAS
+    assert start_gas(runtime, monkeypatch, cp, pitch=-0.07, accel=0.55) == 0, key
+    assert 0 < start_gas(runtime, monkeypatch, cp, pitch=-0.02, accel=0.55) < 370, key
 
 
 def test_other_cars_start_and_hand_off_as_before(runtime, monkeypatch):
