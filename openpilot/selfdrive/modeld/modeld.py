@@ -896,6 +896,8 @@ def main(demo=False):
       modelv2_send.modelV2.meta.modelTurnSpeed = 200.0
       modelv2_send.modelV2.meta.laneChangeAvailableLeft = DH.lane_change_available_left
       modelv2_send.modelV2.meta.laneChangeAvailableRight = DH.lane_change_available_right
+      modelv2_send.modelV2.meta.laneChangeObstacleLeft = DH.lane_change_obstacle_left
+      modelv2_send.modelV2.meta.laneChangeObstacleRight = DH.lane_change_obstacle_right
 
       mt3 = time.perf_counter()
       drivingdata_send.drivingModelData.modelExecutionTime = mt3 - mt1

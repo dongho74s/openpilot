@@ -1116,6 +1116,8 @@ struct ModelDataV2 {
     lanelessViewOffsetDEPRECATED @24 :Float32;
     lanelessEdgeTargetDEPRECATED @25 :Float32;
     lanelessGapTargetDEPRECATED @26 :Float32;
+    laneChangeObstacleLeft @27 :Bool;   # carrot: desire_helper sees a car on that side (BSD now or in its 2 s hold, or a radar side object); display only
+    laneChangeObstacleRight @28 :Bool;
 
     deprecated :group {
       brakeDisengageProb @2 :Float32;

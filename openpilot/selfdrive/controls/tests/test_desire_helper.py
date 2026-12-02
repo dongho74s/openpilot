@@ -107,3 +107,42 @@ class TestDesireHelperDriverIntent:
     self.update()
     self.update()
     assert self.helper.lane_change_state != log.LaneChangeState.laneChangeStarting
+
+
+class TestLaneChangeObstacle:
+  """Display only: the Navdy lane-change icon shows a side as taken while this helper treats it so."""
+
+  @staticmethod
+  def side():
+    from openpilot.selfdrive.controls.lib.desire_lib.side_state import SideState
+    return SideState("left")
+
+  def test_bsd_now_then_its_two_second_hold(self):
+    from openpilot.common.realtime import DT_MDL
+    side = self.side()
+    clear = SimpleNamespace(status=False)
+    assert not DesireHelper._side_obstacle(side)
+    side.update_obstacles(20.0, clear, True, False)
+    assert DesireHelper._side_obstacle(side)
+    frames = 0
+    while True:
+      side.update_obstacles(20.0, clear, False, False)
+      if not DesireHelper._side_obstacle(side):
+        break
+      frames += 1
+    assert frames == int(2.0 / DT_MDL) - 1
+
+  def test_an_ignored_bsd_is_still_a_car(self):
+    side = self.side()
+    side.update_obstacles(20.0, SimpleNamespace(status=False), True, True)  # LaneChangeBsd < 0
+    assert side.bsd_hold_counter == 0
+    assert DesireHelper._side_obstacle(side)
+
+  def test_radar_side_object(self):
+    side = self.side()
+    side.update_obstacles(20.0, SimpleNamespace(status=True, dRel=3.0, vLead=20.0, vRel=0.0), False, False)
+    assert side.side_object_detected and DesireHelper._side_obstacle(side)
+
+  def test_published_defaults(self):
+    helper = DesireHelper()
+    assert helper.lane_change_obstacle_left is False and helper.lane_change_obstacle_right is False

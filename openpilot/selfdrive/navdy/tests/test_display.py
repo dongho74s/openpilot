@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from openpilot.selfdrive.navdy.display import (
+  LANE_CHANGE_GREEN, LANE_CHANGE_MIN_KPH, LANE_CHANGE_ORANGE, LANE_CHANGE_WHITE,
   HIDDEN_BAND, MAX_PROJECTED_POINTS, _model_points, lateral_scale, model_line_y_at_values, navdy_model_geometry,
   navdy_model_line, navdy_project_point, payload_from_messages,
 )
@@ -58,6 +59,7 @@ class TestDisplay:
       "alertSize": "none", "greenLightAlert": False, "leadDepartAlert": False,
       "longitudinalActuator": "none", "longitudinalActuatorLevel": 0.0,
       "latActive": False, "longActive": False, "activeLaneLine": False, "navVehicles": [], "decel": 0,
+      "laneChangeLeft": 1, "laneChangeRight": 3,
     }
 
   def test_speed_units_and_fallbacks(self):
@@ -403,3 +405,60 @@ class TestDisplay:
       longitudinal_plan=log.LongitudinalPlan.new_message().as_reader(),
       carrot_man=custom.CarrotMan.new_message().as_reader(), onroad=True)
     assert (result["state"], result["vEgoKph"], result["setSpeedKph"], result["ambientState"]) == ("enabled", 36.0, 80.0, "onroad")
+
+
+def lane_meta(available=(True, True), obstacle=(False, False)):
+  return NS(laneChangeAvailableLeft=available[0], laneChangeAvailableRight=available[1],
+            laneChangeObstacleLeft=obstacle[0], laneChangeObstacleRight=obstacle[1])
+
+
+def lane_payload(car_kwargs=None, meta=None, lat_active=True, **kwargs):
+  m = model()
+  m.meta = lane_meta() if meta is None else meta
+  cs = car(**({"leftBlinker": False, "rightBlindspot": False} | (car_kwargs or {})))
+  return payload(car_state=cs, model=m, car_control=NS(latActive=lat_active, longActive=False), **kwargs)
+
+
+def lane_codes(p):
+  return p.get("laneChangeLeft"), p.get("laneChangeRight")
+
+
+class TestLaneChangeIcon:
+  G, W, O = LANE_CHANGE_GREEN, LANE_CHANGE_WHITE, LANE_CHANGE_ORANGE
+
+  def test_speed_floor_matches_the_lane_change_helper(self):
+    from openpilot.selfdrive.controls.lib.desire_lib.constants import LANE_CHANGE_SPEED_MIN
+    assert LANE_CHANGE_MIN_KPH == pytest.approx(LANE_CHANGE_SPEED_MIN * 3.6)
+
+  def test_green_both_sides_when_openpilot_would_change(self):
+    assert lane_codes(lane_payload()) == (self.G, self.G)
+
+  @pytest.mark.parametrize("car_kwargs, meta, expected", [
+    ({"rightBlindspot": True}, None, ("G", "O")),                                  # vehicle BSM or ONNX vision BSD now
+    ({"leftBlindspot": True}, None, ("O", "G")),
+    ({}, lane_meta(obstacle=(False, True)), ("G", "O")),                         # helper's 2 s hold / radar side object
+    ({}, lane_meta(available=(False, True)), ("W", "G")),                        # helper says no (edge, line, ...)
+    ({"rightBlindspot": True}, lane_meta(available=(True, False)), ("G", "O")),  # a car wins over "not available"
+  ])
+  def test_per_side(self, car_kwargs, meta, expected):
+    codes = {"G": self.G, "W": self.W, "O": self.O}
+    assert lane_codes(lane_payload(car_kwargs, meta)) == tuple(codes[c] for c in expected)
+
+  def test_white_both_below_30_kph_or_without_steering_but_cars_stay_orange(self):
+    slow = LANE_CHANGE_MIN_KPH / 3.6 - 0.1
+    assert lane_codes(lane_payload({"vEgo": slow})) == (self.W, self.W)
+    assert lane_codes(lane_payload({"vEgo": LANE_CHANGE_MIN_KPH / 3.6})) == (self.G, self.G)
+    assert lane_codes(lane_payload(lat_active=False)) == (self.W, self.W)
+    assert lane_codes(lane_payload(selfdrive_state=selfdrive(active=False))) == (self.W, self.W)
+    assert lane_codes(lane_payload({"vEgo": slow, "leftBlindspot": True})) == (self.O, self.W)
+
+  def test_solid_line_whites_only_that_side(self):
+    # Hyundai-style code: type 1 = solid, 0 = dashed (model probability above 0.3)
+    p = lane_payload({"leftLaneLine": 11, "rightLaneLine": 10})
+    assert lane_codes(p) == (self.W, self.G)
+    assert (p["navLaneLeftType"], p["navLaneRightType"]) == ("solid", "dashed")
+
+  def test_absent_when_not_driving(self):
+    assert lane_codes(lane_payload(onroad=False)) == (None, None)
+    assert lane_codes(lane_payload({"gearShifter": "reverse"})) == (None, None)
+    assert lane_codes(lane_payload({"canValid": False})) == (None, None)

@@ -88,6 +88,8 @@ class DesireHelper:
     # externally readable flags
     self.lane_change_available_left = False
     self.lane_change_available_right = False
+    self.lane_change_obstacle_left = False
+    self.lane_change_obstacle_right = False
 
   # ─────────────────────────────────────────────
   # params/model
@@ -257,6 +259,14 @@ class DesireHelper:
     # externally readable
     self.lane_change_available_left = self.left.lane_change_available
     self.lane_change_available_right = self.right.lane_change_available
+    # Display only (Navdy lane-change icon): what this helper treats as a car on each side, before any LaneChangeBsd
+    # ignore, so a car the driver chose to ignore is still shown.
+    self.lane_change_obstacle_left = self._side_obstacle(self.left)
+    self.lane_change_obstacle_right = self._side_obstacle(self.right)
+
+  @staticmethod
+  def _side_obstacle(side: SideState) -> bool:
+    return bool(side.bsd_detected_now or side.bsd_hold_counter > 0 or side.side_object_detected)
 
   def _get_selected_side(self, blinker_state: int) -> SideState:
     return self.left if blinker_state == BLINKER_LEFT else self.right

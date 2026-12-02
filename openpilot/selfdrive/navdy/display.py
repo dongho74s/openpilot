@@ -17,6 +17,9 @@ from openpilot.selfdrive.car.stock_lane_markings import stock_lane_codes
 from openpilot.selfdrive.navdy.deceleration import badge_code
 
 KPH_PER_MS = 3.6
+# Navdy lane-change icon (HUD v191): one code per side.
+LANE_CHANGE_WHITE, LANE_CHANGE_GREEN, LANE_CHANGE_ORANGE = 1, 2, 3
+LANE_CHANGE_MIN_KPH = 30.0  # desire_lib.constants.LANE_CHANGE_SPEED_MIN; kept here so this module stays cereal-free
 MAX_MODEL_SAMPLES = 64
 MAX_PROJECTED_POINTS = 10
 MAX_DISTANCE_M = 80.0
@@ -383,6 +386,26 @@ def fuel_percent(car_state: Any) -> float | None:
   return rounded(min(level, 1.0) * 100.0, 1)
 
 
+def lane_change_codes(car_state: Any, model: Any, active: bool, lat_active: bool,
+                      lane_types: tuple[str, str]) -> tuple[int, int]:
+  """Per side: orange when openpilot sees a car there (vehicle BSM or ONNX vision BSD now, the lane-change helper's
+  2 s BSD hold, or a radar side object), else green when openpilot would change into it now (steering active,
+  30 km/h or more, the helper's own availability, not a solid line), else white."""
+  meta = getattr(model, "meta", None)
+  base_ok = active and lat_active and finite_float(getattr(car_state, "vEgo", None)) * KPH_PER_MS >= LANE_CHANGE_MIN_KPH
+  codes = []
+  for side, lane_type in (("Left", lane_types[0]), ("Right", lane_types[1])):
+    car = bool(getattr(car_state, f"{side[0].lower()}{side[1:]}Blindspot", False)) or \
+      bool(getattr(meta, f"laneChangeObstacle{side}", False))
+    if car:
+      codes.append(LANE_CHANGE_ORANGE)
+    elif base_ok and bool(getattr(meta, f"laneChangeAvailable{side}", False)) and lane_type != "solid":
+      codes.append(LANE_CHANGE_GREEN)
+    else:
+      codes.append(LANE_CHANGE_WHITE)
+  return codes[0], codes[1]
+
+
 def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
                           controls_state: Any = None, car_control: Any = None,
                           car_output: Any = None, model: Any = None,
@@ -471,6 +494,16 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
   if fuel is not None:
     # Absent key hides the HUD fuel gauge next to the clock.
     payload['fuelPercent'] = fuel
+  probs = _items(getattr(model, "laneLineProbs", None), 3)
+  left_code, right_code = (stock_lane_codes(car_state) if car_valid else None) or (
+    getattr(car_state, "leftLaneLine", None), getattr(car_state, "rightLaneLine", None),
+  )
+  lane_types = (_lane_type(left_code, probs[1] if len(probs) > 1 else None),
+                _lane_type(right_code, probs[2] if len(probs) > 2 else None))
+  if driving:
+    # Absent keys hide the HUD v191 lane-change icon (not driving, or an older comma).
+    payload["laneChangeLeft"], payload["laneChangeRight"] = lane_change_codes(
+      car_state, model, active, payload["latActive"], lane_types)
   if payload['longActive'] and payload['alertSize'] == 'none' and payload['alertStatus'] == 'normal':
     payload['decel'] = badge_code(car_state, selfdrive_state, car_control, longitudinal_plan, carrot_man)
   # Disengaged but onroad (HUD v183): the road preview, lanes and vehicles without the path (user request
@@ -484,10 +517,5 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
     payload.update(geometry)
     if geometry:
       payload.update(navdy_lead_geometry(model, radar_state, longitudinal_plan, radar_alignment))
-      probs = _items(getattr(model, "laneLineProbs", None), 3)
-      left_code, right_code = stock_lane_codes(car_state) or (
-        getattr(car_state, "leftLaneLine", None), getattr(car_state, "rightLaneLine", None),
-      )
-      for index, side, code in ((1, "Left", left_code), (2, "Right", right_code)):
-        payload[f"navLane{side}Type"] = _lane_type(code, probs[index] if index < len(probs) else None)
+      payload["navLaneLeftType"], payload["navLaneRightType"] = lane_types
   return payload
