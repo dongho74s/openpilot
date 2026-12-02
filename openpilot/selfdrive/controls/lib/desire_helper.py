@@ -18,6 +18,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.constants import (
   ATC_RETRY_COOLDOWN_S, ATC_RETRY_MAX, ATC_OFF_OTHER_S,
   ATC_NEW_GUIDANCE_DIST_JUMP_M, ATC_REQUEST_TYPES,
   ATC_ABANDON_S, ATC_ABANDON_RELEASE_S,
+  ATC_ARRIVAL_SETTLE_S,
   ATC_EVT_KEEP, ATC_EVT_TTL_S,
   BLINKER_NONE, BLINKER_LEFT, BLINKER_RIGHT,
   DESIRES, TURN_DESIRES
@@ -209,6 +210,7 @@ class DesireHelper:
     self.stalk_counts = None
     self.queued_lane_change = BLINKER_NONE
     self.finishing_timer = 0.0
+    self._arrival_settle_timer = 0.0  # (2번) time the arrival signal has held continuously in Finishing
     self.queued_wait = 0.0
     self.lever_wait = LeverRequestWait()
     self.lever_forced_turn = LeverForcedTurn()
@@ -1424,14 +1426,26 @@ class DesireHelper:
           if lane_change_prob < 0.02 and self.lane_change_ll_prob < 0.01:
             self.lane_change_state = LaneChangeState.laneChangeFinishing
             self.finishing_timer = 0.0
+            self._arrival_settle_timer = 0.0
 
         elif self.lane_change_state == LaneChangeState.laneChangeFinishing:
           self.finishing_timer += DT_MDL
           crossed = self.crossing.since >= 0.0  # the crossing was seen during laneChangeStarting
           if stalk_press != BLINKER_NONE and (crossed or self.finishing_timer >= STALK_QUEUE_GUARD_S):
             self.queued_lane_change = stalk_press
+          # Arrival settle (2번): the model must keep saying the lane
+          # change is over (lane_change_prob < 0.02, the same threshold
+          # that moved the FSM here from Starting) for
+          # ATC_ARRIVAL_SETTLE_S before the change counts as arrived. A
+          # flicker (prob back up) restarts the settle, so an unreliable
+          # model output in a bus-only lane / shoulder / ramp cannot
+          # complete the change on a single low frame.
+          if lane_change_prob < 0.02:
+            self._arrival_settle_timer += DT_MDL
+          else:
+            self._arrival_settle_timer = 0.0
           self.lane_change_ll_prob = min(self.lane_change_ll_prob + DT_MDL, 1.0)
-          if self.lane_change_ll_prob > 0.99:
+          if self.lane_change_ll_prob > 0.99 and self._arrival_settle_timer >= ATC_ARRIVAL_SETTLE_S:
             self.lane_change_direction = LaneChangeDirection.none
             if self._atc_attempt_active:
               # ATC lane change completed: fresh retry budget for the next

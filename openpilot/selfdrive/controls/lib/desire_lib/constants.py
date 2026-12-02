@@ -42,6 +42,16 @@ ATC_ABANDON_RELEASE_S = 10.0
 ATC_TRIGGER_TIME_S = 10.0
 ATC_MIN_SPEED_MPS = 5.0
 
+# Arrival determination (2번: 도착 판정). A lane change only counts as
+# arrived once the model keeps saying the change is over
+# (lane_change_prob < 0.02, the same threshold that moves the FSM from
+# Starting to Finishing) continuously for this long. A flicker restarts
+# the settle: in a bus-only lane / shoulder / ramp the model output is
+# unreliable, so one low frame must not complete the change. If arrival
+# is never confirmed the FSM stays in Finishing until the 10 s timeout,
+# and the existing retry/give-up logic (3번) takes over.
+ATC_ARRIVAL_SETTLE_S = 1.0
+
 # Event queue (desireLog): keep the last 5 events, expire after 5 s.
 ATC_EVT_KEEP = 5
 ATC_EVT_TTL_S = 5.0

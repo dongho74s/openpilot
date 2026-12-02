@@ -6,8 +6,11 @@ after a driver cancel. DT_MDL is 0.05 s, so 1 s settle = 20 frames and
 """
 from types import SimpleNamespace
 
+import pytest
+
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.controls.lib.desire_lib.constants import ATC_ARRIVAL_SETTLE_S
 
 OFF = log.LaneChangeState.off
 PRE = log.LaneChangeState.preLaneChange
@@ -212,6 +215,59 @@ class TestAtcRetry:
     assert not self.helper._atc_attempt_active
     assert self.helper.atc_retry_count == 0
     assert self.helper.atc_failure_reason == ""
+
+  def _drive_to_finishing(self):
+    """Starting -> Finishing (lane_change_prob 0.0: the model says the
+    change is over, ll_prob decays). The settle timer is 0 on entry."""
+    self.drive_to_starting()
+    for _ in range(30):
+      self.update()
+      if self.helper.lane_change_state == FINISHING:
+        break
+    assert self.helper.lane_change_state == FINISHING
+    assert self.helper._arrival_settle_timer == 0.0
+
+  def _run_to_pre(self, max_frames=40):
+    """Run until the change completes (PRE) or the frame budget ends."""
+    for _ in range(max_frames):
+      self.update()
+      if self.helper.lane_change_state == PRE:
+        break
+    return self.helper.lane_change_state
+
+  def test_arrival_short_signal_does_not_complete(self):
+    # (2번) The arrival signal true for 0.5 s (< 1.0 s settle) must not
+    # complete the change, even though the ll_prob ramp is halfway up.
+    self._drive_to_finishing()
+    self.run(10)  # 10 frames x 0.05 s = 0.5 s of steady arrival signal
+    assert self.helper.lane_change_state == FINISHING
+    assert self.helper._arrival_settle_timer == pytest.approx(0.5, abs=0.06)
+
+  def test_arrival_continuous_signal_completes(self):
+    # (2번) The arrival signal true continuously for the settle time
+    # completes the change: ~20 frames (1.0 s) from Finishing entry.
+    self._drive_to_finishing()
+    assert self._run_to_pre() == PRE
+    assert self.helper._arrival_settle_timer >= ATC_ARRIVAL_SETTLE_S
+    assert not self.helper._atc_attempt_active
+    assert self.helper.atc_retry_count == 0
+
+  def test_arrival_flicker_restarts_settle(self):
+    # (2번) 19 frames of steady signal (ll_prob ~0.95, settle ~0.95 s),
+    # then one high frame: ll_prob still ramps to 1.0, but the settle
+    # timer restarts, so the change must NOT complete on the next frame
+    # (the old code completed on ll_prob alone). Half a settle later it
+    # is still un-arrived; a full settle after the flicker completes it.
+    self._drive_to_finishing()
+    self.run(19)
+    assert self.helper.lane_change_state == FINISHING
+    self.update(lane_change_prob=0.5)
+    assert self.helper.lane_change_state == FINISHING
+    assert self.helper._arrival_settle_timer == 0.0
+    assert self.helper.lane_change_ll_prob > 0.99
+    self.run(10)  # 0.5 s after the flicker: still not settled
+    assert self.helper.lane_change_state == FINISHING
+    assert self._run_to_pre() == PRE
 
   def test_three_attempts_allowed_fourth_blocked(self):
     # Attempt 1: start -> timeout (count 1). The cooldown is cleared
