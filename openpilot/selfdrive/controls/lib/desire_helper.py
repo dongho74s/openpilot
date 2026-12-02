@@ -142,6 +142,7 @@ class DesireHelper:
     self.atc_failure_reason = ""  # "", "timeout", "driver_cancel" (logging hook; window_closed is log-only, never counted)
     self.atc_abandoned = False  # give-up latch: too little time left for a retry
     self.atc_remaining_s = -1.0  # xDistToTurn / max(v_ego, 5); -1 when no request
+    self._atc_retry_disabled = False  # kill switch (AtcRetryDisabled, Params, ~1 s read): True turns the retry control off, logging continues
     self._atc_attempt_active = False  # an ATC lane change is in Starting/Finishing
     self._atc_reset_during_attempt = False  # guidance reset mid-attempt; the change may still finish
     self._trailer_blocked_prev = False  # edge-trigger for the trailer event
@@ -246,6 +247,30 @@ class DesireHelper:
       self.blinkerLatchedTurn = self.params.get_int("BlinkerLatchedTurn") * CV.KPH_TO_MS
       self.laneChangeLeverWait = self.params.get_bool("LaneChangeLeverWait")
       self.auto_overtake_enabled = self.params.get_bool("AutoOvertake")
+    # ATC retry kill switch (AtcRetryDisabled): read at ~1 s intervals
+    # (20 frames), not every frame. Inverted name: the key missing
+    # (get_bool False) means the retry control is ON (the default);
+    # True turns the whole retry control off while logging continues.
+    # The key lives in the compiled params table: on a device where only
+    # the Python was updated (git pull, no rebuild) the key is not
+    # registered and get_bool raises — so an exception also means ON.
+    if self.frame % 20 == 0:
+      try:
+        disabled = self.params.get_bool("AtcRetryDisabled")
+      except Exception:
+        disabled = False
+      if self._atc_retry_disabled and not disabled:
+        # Switch turned back ON (Disabled True -> False): the retry
+        # control was off, so a stale cooldown / cap / ban from before
+        # could still be set — reset the retry state for a clean start.
+        # (The wait/attempt state is about the current maneuver and is
+        # left alone.)
+        self.atc_retry_count = 0
+        self.atc_cooldown_timer = 0.0
+        self.atc_no_retry_guidance = False
+        self.atc_abandoned = False
+        self.atc_failure_reason = ""
+      self._atc_retry_disabled = disabled
 
   def _check_desire_state(self, modeldata, carstate, maneuver_type):
     desire_state = modeldata.meta.desireState
@@ -940,7 +965,11 @@ class DesireHelper:
   def atc_lane_change_allowed(self):
     """One flag for the start gate and the ATC blinker: an ATC lane change
     may start (and its blinker may show) only while no retry block
-    (cooldown / cap / driver cancel) and no give-up latch is active."""
+    (cooldown / cap / driver cancel) and no give-up latch is active.
+    Kill switch (AtcRetryDisabled): always allowed, i.e. the pre-retry-
+    control behaviour — no block, no suppression."""
+    if self._atc_retry_disabled:
+      return True
     return not self._atc_retry_blocked() and not self.atc_abandoned
 
   def _atc_retry_blocked(self):
@@ -957,11 +986,17 @@ class DesireHelper:
   def _register_atc_failure(self, reason):
     """One counted failure: +1 retry, 5 s cooldown, reason kept for the
     logging step (desireLog). Called once per failure episode, never per
-    frame — the call sites are transition-based."""
+    frame — the call sites are transition-based. Kill switch
+    (AtcRetryDisabled): no count, no cooldown — the timeout is only
+    logged, as before the retry control existed. The attempt flag is
+    still cleared: without it a later driver change would log a fake
+    ATC_END OK when it completes."""
+    self._atc_attempt_active = False
+    if self._atc_retry_disabled:
+      return
     self.atc_retry_count += 1
     self.atc_cooldown_timer = ATC_RETRY_COOLDOWN_S
     self.atc_failure_reason = reason
-    self._atc_attempt_active = False
 
   def _atc_retry_reset_guidance(self):
     """New/ended guidance: fresh retry budget. The cooldown timer keeps
@@ -1145,7 +1180,7 @@ class DesireHelper:
     # cause, and the latch itself is logged separately (AB flag).
     if self.atc_type in ATC_REQUEST_TYPES and x_dist_to_turn > 0:
       self.atc_remaining_s = x_dist_to_turn / max(v_ego, 5.0)
-      if self.atc_retry_count >= 1 and self.atc_remaining_s < ATC_ABANDON_S:
+      if self.atc_retry_count >= 1 and self.atc_remaining_s < ATC_ABANDON_S and not self._atc_retry_disabled:
         self.atc_abandoned = True
       elif self.atc_remaining_s > ATC_ABANDON_RELEASE_S:
         self.atc_abandoned = False
@@ -1450,9 +1485,13 @@ class DesireHelper:
         # count, no cooldown — but no auto retry for this guidance.
         # (blinker_ignore above only suppresses the lamp while the lever
         # is held; this flag lasts until the guidance changes.)
+        # Kill switch (AtcRetryDisabled): the retry ban is part of the
+        # retry control, so it is not set — the cancel is only logged,
+        # as before the retry control existed.
         if self._atc_attempt_active:
           self._desire_log_event(f"ATC_END DRIVER_CANCEL T={self.lane_change_timer:.1f}")
-        self.atc_no_retry_guidance = True
+        if not self._atc_retry_disabled:
+          self.atc_no_retry_guidance = True
         self.atc_failure_reason = "driver_cancel"
         self._atc_attempt_active = False
 

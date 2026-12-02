@@ -774,3 +774,184 @@ class TestAtcRetry:
     self.run(25, car=make_car_state(v_ego_kph=20.0))
     assert self.helper.atc_retry_count == 0
     assert self.helper.atc_cooldown_timer == 0.0
+
+  def test_kill_switch_timeout_retries_immediately(self):
+    # Kill switch (AtcRetryDisabled): with the retry control off, a
+    # timeout is only logged — no count, no cooldown, no cap, no
+    # give-up latch, no blinker suppression, no driver-cancel retry ban.
+    # The behaviour is the pre-retry-control one: a retry starts
+    # immediately after a timeout. The switch is set directly (the real
+    # Params read is stubbed out in this harness).
+    self.helper._atc_retry_disabled = True
+    self.drive_to_starting()
+    self.helper.lane_change_timer = 10.5
+    self.update()
+    assert self.helper.lane_change_state == OFF
+    # Logged, but not counted.
+    assert "ATC_END TIMEOUT" in self.helper.desireLog
+    assert self.helper.atc_retry_count == 0
+    assert self.helper.atc_cooldown_timer == 0.0
+    assert self.helper.atc_failure_reason == ""
+    assert self.helper.atc_lane_change_allowed
+    # Cycle the request (off -> on) and a new attempt starts at once —
+    # no 5 s cooldown to wait out.
+    self.carrot_man.atcType = "none"
+    self.update()
+    self.carrot_man.atcType = "fork right"
+    self.run(5)
+    assert self.helper.lane_change_state == STARTING
+    assert self.helper.atc_retry_count == 0
+
+  def test_kill_switch_driver_cancel_does_not_ban_retry(self):
+    # Kill switch: a driver cancel is only logged, it does not ban the
+    # retry for this guidance (the ban is new with the retry control).
+    self.helper._atc_retry_disabled = True
+    self.drive_to_pre_lane_change()
+    self.update(make_car_state(steering_pressed=True, steering_torque=5.0))
+    assert self.helper.lane_change_state == OFF
+    assert "ATC_PRE_EXIT driver_cancel" in self.helper.desireLog
+    assert not self.helper.atc_no_retry_guidance
+    assert self.helper.atc_lane_change_allowed
+
+  def test_kill_switch_timeout_clears_attempt_flag(self):
+    # Fix 2: _register_atc_failure's early return must still clear the
+    # attempt flag. Without it the flag stays True after a timeout, and
+    # a later driver change logs a fake ATC_END OK when it completes.
+    self.helper._atc_retry_disabled = True
+    self.drive_to_starting()
+    self.helper.lane_change_timer = 10.5
+    self.update()
+    assert self.helper.lane_change_state == OFF
+    assert not self.helper._atc_attempt_active
+    assert self.helper.atc_retry_count == 0
+    # The driver does a lane change themselves (right blinker + a
+    # confirming torque to open the driver start gate). It completes
+    # without logging ATC_END OK: no ATC attempt is in progress.
+    self.update(car=make_car_state(right_blinker=True, steering_pressed=True, steering_torque=-5.0))
+    was_active = False
+    for _ in range(80):
+      self.update(car=make_car_state(right_blinker=True, steering_pressed=True, steering_torque=-5.0))
+      if self.helper.lane_change_state in (STARTING, FINISHING):
+        was_active = True
+      if was_active and self.helper.lane_change_state in (PRE, OFF):
+        break
+    assert was_active
+    assert "ATC_END OK " not in self.helper.desireLog
+    assert "ATC_END OK_AFTER_RESET" not in self.helper.desireLog
+
+  def test_kill_switch_unregistered_key_stays_on(self):
+    # Safety path 1: the key is not in the compiled params table (Python
+    # updated, no rebuild): get_bool raises. The switch must stay ON
+    # (disabled False) and update() must not die.
+    self.helper.params = _StubParams(raise_on_disabled=True)
+    del self.helper._update_params_periodic  # use the real one
+    self.run(20)  # frame reaches 20: the read runs
+    assert self.helper._atc_retry_disabled is False
+    self.run(20)  # another read: still False, still alive
+    assert self.helper._atc_retry_disabled is False
+
+  def test_kill_switch_reenable_resets_only_on_transition(self):
+    # Safety path 2: turning the switch back ON (Disabled True -> False)
+    # resets the retry state — but only on that transition frame. Staying
+    # ON (False -> False) must NOT reset a stale state.
+    params = _StubParams(disabled=True)
+    self.helper.params = params
+    del self.helper._update_params_periodic  # use the real one
+    # Start with the switch OFF and a stale retry state.
+    self.helper._atc_retry_disabled = True
+    self.helper.atc_retry_count = 2
+    self.helper.atc_cooldown_timer = 5.0
+    self.helper.atc_no_retry_guidance = True
+    self.helper.atc_abandoned = True
+    self.helper.atc_failure_reason = "timeout"
+    # Turn it back ON: the read frame (frame 20) resets the retry state.
+    params.disabled = False
+    self.helper.frame = 19
+    self.update()
+    assert self.helper._atc_retry_disabled is False
+    assert self.helper.atc_retry_count == 0
+    assert self.helper.atc_cooldown_timer == 0.0
+    assert self.helper.atc_no_retry_guidance is False
+    assert self.helper.atc_abandoned is False
+    assert self.helper.atc_failure_reason == ""
+    # Staying ON does NOT reset: set a stale state again and run another
+    # read frame (frame 40) — the count and cooldown must survive.
+    self.helper.atc_retry_count = 1
+    self.helper.atc_cooldown_timer = 3.0
+    self.helper.frame = 39
+    self.update()
+    assert self.helper.atc_retry_count == 1
+    assert self.helper.atc_cooldown_timer > 0.0
+
+  def test_kill_switch_read_only_every_20_frames(self):
+    # Safety path 3: the Params read runs only every 20 frames (1 s),
+    # not every frame.
+    params = _StubParams(disabled=True)
+    self.helper.params = params
+    del self.helper._update_params_periodic  # use the real one
+    for f in range(1, 20):
+      self.helper.frame = f
+      self.helper._update_params_periodic()
+    assert params.disabled_reads == 0
+    self.helper.frame = 20
+    self.helper._update_params_periodic()
+    assert params.disabled_reads == 1
+    for f in range(21, 40):
+      self.helper.frame = f
+      self.helper._update_params_periodic()
+    assert params.disabled_reads == 1
+    self.helper.frame = 40
+    self.helper._update_params_periodic()
+    assert params.disabled_reads == 2
+
+  def test_log_pre_exit_other_two_spaced_flickers_do_not_close(self):
+    # The "other" close needs 0.5 s continuously off: two short flickers
+    # (0.3 s each) spaced apart must NOT add up to 0.6 s and close the
+    # wait. The off-duration counter resets when the FSM re-enters
+    # preLaneChange.
+    self.drive_to_pre_lane_change()
+    # First flicker: 6 frames off (0.3 s), then back to preLaneChange.
+    for i in range(6):
+      self.carrot_man.atcType = "atc right" if i % 2 == 0 else "fork right"
+      self.update()
+    assert self.helper.lane_change_state == OFF
+    assert "ATC_PRE_EXIT other" not in self.helper.desireLog
+    # Back to preLaneChange: the off duration resets.
+    self.update()
+    assert self.helper.lane_change_state == PRE
+    assert self.helper._atc_pre_active
+    assert self.helper._atc_off_duration == 0.0
+    # Second flicker: another 6 frames off (0.3 s). Together they are
+    # 0.6 s of off time, but split — so "other" must still not fire.
+    for i in range(6):
+      self.carrot_man.atcType = "atc right" if i % 2 == 0 else "fork right"
+      self.update()
+    assert self.helper.lane_change_state == OFF
+    assert "ATC_PRE_EXIT other" not in self.helper.desireLog
+    assert self.helper._atc_pre_active
+
+
+class _StubParams:
+  """Controllable Params for the kill-switch read path. The harness stubs
+  _update_params_periodic out; these tests restore the real one and swap
+  in this stub so the read interval, the exception path and the
+  re-enable reset can be driven directly."""
+
+  def __init__(self, disabled=False, raise_on_disabled=False):
+    self.disabled = disabled
+    self.raise_on_disabled = raise_on_disabled
+    self.disabled_reads = 0
+
+  def get_bool(self, key):
+    if key == "AtcRetryDisabled":
+      self.disabled_reads += 1
+      if self.raise_on_disabled:
+        raise KeyError("AtcRetryDisabled")
+      return self.disabled
+    return False
+
+  def get_int(self, key):
+    return 0
+
+  def get_float(self, key):
+    return 0.0
