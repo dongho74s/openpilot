@@ -719,6 +719,16 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlert.bsdWarning, .1),
   },
 
+  # A hold handed to the parking brake (carState.autoHoldSession.epbTransferred, 4 s; Wayon sunnypilot's notice).
+  # Informational: silent, LOWER so it never hides a prompt or a critical alert; engaged or not.
+  EventName.autoHoldEpbTransferred: {
+    ET.PERMANENT: Alert(
+      "Switched to Parking Brake",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWER, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
   # Blinker toward a lit blind-spot zone whose car came up fast (carState.blindspotApproach, GM 0x142); engaged or not.
   # MID so it replaces laneChangeBlocked / laneChange while both are raised. Alert only: fast_car_warning.py.
   EventName.laneChangeFastCar: {

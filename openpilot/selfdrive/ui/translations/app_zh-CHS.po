@@ -1535,3 +1535,7 @@ msgstr "右后方快速来车"
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Closing at +{speed}"
 msgstr "正以 +{speed} 接近"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Switched to Parking Brake"
+msgstr "已切换到驻车制动"

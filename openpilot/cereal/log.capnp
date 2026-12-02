@@ -176,6 +176,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     ascmFault @137;  # carrot: GM Malibu ASCM harness, openpilot long: the ASCM's path data went invalid (stock FCW/AEB off), 10 s
     ascmFaultStart @138;  # carrot: the first second of ascmFault, with one prompt sound
     laneChangeFastCar @139;  # carrot: blinker toward a lit blind-spot zone whose car came up fast (GM 0x142 approach speed), alert only
+    autoHoldEpbTransferred @140;  # carrot: a hold was handed to the parking brake (carState.autoHoldSession, Traverse), 4 s notice
   }
 }
 

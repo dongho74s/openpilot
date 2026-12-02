@@ -1560,3 +1560,7 @@ msgstr "오른쪽 뒤 빠른 차"
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Closing at +{speed}"
 msgstr "+{speed}로 다가옵니다"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Switched to Parking Brake"
+msgstr "주차 브레이크로 전환됨"

@@ -92,13 +92,12 @@ In the auto-hold slot of the Navdy screen (left of the speed) an icon of two lan
 | Orange | A car there: vehicle BSM or ONNX vision BSD on, its 2 s hold after it goes off, or a radar side vehicle. Wins over white |
 
 - Orange matches what openpilot's lane-change logic treats as a car beside you. With `LaneChangeBsd` at `-1` (ignore BSD) a car still shows orange.
-- When stopped or in auto hold the icon hides and the auto-hold ring and (A) take the slot.
-- Stop display, as in Wayon sunnypilot (Navdy v191, Traverse):
-  - While a hold runs (brake hold, or openpilot holding the stop while engaged): the auto-hold ring fills with a green arc toward 120 s and the elapsed time shows under the road picture, for example `오토홀드 01:23`. 120 s is when GM usually hands a hydraulic hold to the parking brake. A hold signal back within 2 s does not restart the time.
-  - If the parking brake (EPB) closes during a hold, `주차 브레이크로 전환됨` (switched to the parking brake) shows for 4 s.
-  - After that, or whenever the parking brake is on while stopped, `주차 브레이크 05:12` shows the time since it closed.
+- In an auto hold the icon hides and the auto-hold ring and (A) take the slot. An auto hold is either the disengaged brake hold or openpilot holding the stop while engaged (long stop hold). A stop without an auto hold shows no (A) or ring; the lane-change icon stays (white below 30 km/h, orange with a car beside).
+- The auto-hold ring is the timer (as in Wayon sunnypilot, Navdy v191, Traverse); no text is shown.
+  - A green arc fills from 12 o'clock toward 120 s, when GM usually hands a hydraulic hold to the parking brake. A hold signal back within 2 s does not restart it; gas, leaving the gear or moving ends it.
+  - If the parking brake (EPB) closes during a hold, the openpilot alert `주차 브레이크로 전환됨` (Switched to Parking Brake) shows for 4 s, silently, on the C4 and in the Navdy alert banner like any other comma alert, never over a prompt or a critical alert.
   - On the Traverse `carState.parkingBrake` is the EPB state itself, not only the switch: in the comma's stored drives it changed together with EPBStatus 0x230 EPBClosed (within 0.05 s) all 11 times.
-  - Replayed over the 36 stored stops, the hold time ran without restarts (for example 99 s in a 100 s stop). No stored hold lasted 120 s, so the actual hand-off to the parking brake around 120 s is not verified yet.
+  - Replayed over the stored stops, the hold time ran without restarts (99 s in a 100 s brake-hold stop; 99.6% of 6,448 frames over 11 engaged stops). No stored hold lasted 120 s, so the actual hand-off around 120 s is not verified yet.
 - The auto-hold ring, (A), the steering icon and the lane-change icon sit on one line, 18 px higher than before so they clear the pedal display. The deceleration reason badge (ROUTE, CAM, ...) moved right next to the ACC set speed.
 - Display only: lane-change decisions and steering do not change. It needs Navdy v191 and a comma with this feature.
 

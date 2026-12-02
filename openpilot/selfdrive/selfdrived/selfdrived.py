@@ -400,6 +400,10 @@ class SelfdriveD:
           self.events.add(EventName.audioTurn)
         self.atc_type_last = atc_type
 
+    # A hold handed to the parking brake (display-only session from card, Traverse): a 4 s notice
+    if CS.autoHoldSession.valid and CS.autoHoldSession.epbTransferred:
+      self.events.add(EventName.autoHoldEpbTransferred)
+
     # Blinker toward a car coming up fast from behind (GM 0x142 approach speed): alert only, engaged or not
     if fast_car_side(CS, self.fast_car_warn_kph) is not None:
       self.events.add(EventName.laneChangeFastCar)
