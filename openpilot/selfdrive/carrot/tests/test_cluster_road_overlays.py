@@ -1,0 +1,312 @@
+"""Driving-screen road overlays (traffic light + stop line + speed bump) and distinct
+pedestrian/motorcycle/truck drawing, all data-gated: no nav data, no overlay; no camera
+class, no kind sprite. A crosswalk has no data source and is deliberately not drawn."""
+import sys
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+CLUSTER_DIR = Path(__file__).resolve().parents[1] / "cluster"
+sys.path.insert(0, str(CLUSTER_DIR))
+
+from cluster_config import LIGHT_CLUSTER_THEME
+from cluster_models import (
+  CameraObject,
+  ClusterUiState,
+  DetectedVehicle,
+  LaneMarking,
+  ModelPathPoint,
+  NaviItemMeta,
+  NaviLiveState,
+  NaviSpeedInfo,
+  NaviTrafficLightInfo,
+)
+import cluster_renderer
+from cluster_renderer import ClusterUiRenderer, _kind_sprite_frame
+import cluster_scene
+from cluster_scene import (
+  TrafficLightSign,
+  Vec3,
+  VehicleBox,
+  build_cluster_scene,
+  detected_vehicles_with_camera_kinds,
+  render_scene_forward_m,
+  vehicle_box,
+)
+
+
+def _state(**changes) -> ClusterUiState:
+  state = ClusterUiState(
+    speed_kph=60.0,
+    accel_mps2=0.0,
+    steering=0.0,
+    speed_limit_kph=None,
+    speed_limit_source=None,
+    cruise_kph=None,
+    cruise_display_state="off",
+    gear_text=None,
+    cruise_gap=None,
+    lfa_active=None,
+    left_signal=False,
+    right_signal=False,
+    hazard_signal=False,
+    left_blindspot=False,
+    right_blindspot=False,
+    lane_change=None,
+    lane_change_phase="off",
+    lane_change_progress=0.0,
+    highlight_lane=None,
+    highlight_lane_offset=None,
+    ego_lane_offset=0.0,
+    road_view_lane_position=0.0,
+    camera_lane_center_offset_m=None,
+    lane_width_m=3.6,
+    steering_angle_deg=0.0,
+    surround_yaw_deg=0.0,
+    surround_pitch_deg=0.0,
+    surround_view_active=False,
+    lanes=(LaneMarking(-1.8), LaneMarking(1.8)),
+  )
+  return replace(state, **changes)
+
+
+def _model_path() -> tuple[ModelPathPoint, ...]:
+  return tuple(ModelPathPoint(forward_m=float(m), lateral_m=0.0) for m in range(0, 73, 4))
+
+
+def _navi_meta() -> NaviItemMeta:
+  return NaviItemMeta(sequence=1, source_timestamp_ms=0, received_mono_s=0.0)
+
+
+def _navi_live(*, traffic_light=None, speed=None) -> NaviLiveState:
+  return NaviLiveState(generation=1, session_id="test", traffic_light=traffic_light, speed=speed)
+
+
+# --- camera kinds -------------------------------------------------------------------------------
+
+def test_radar_car_takes_pedestrian_class_at_its_place() -> None:
+  car = DetectedVehicle("L1", longitudinal_m=30.0, lateral_m=0.0, source="radarState", primary=True)
+  ped = CameraObject(object_id=3, forward_m=30.5, lateral_m=0.3, width_m=0.6, kind="ped")
+  merged = detected_vehicles_with_camera_kinds((car,), (ped,))
+  assert len(merged) == 1
+  assert merged[0].kind == "ped"
+  assert merged[0].label == "L1"
+
+
+def test_far_camera_object_does_not_change_a_radar_car() -> None:
+  car = DetectedVehicle("L1", longitudinal_m=30.0, lateral_m=0.0, source="radarState", primary=True)
+  ped = CameraObject(object_id=3, forward_m=45.0, lateral_m=0.3, width_m=0.6, kind="ped")
+  assert detected_vehicles_with_camera_kinds((car,), (ped,))[0].kind == "car"
+
+
+def test_camera_car_does_not_change_a_radar_car() -> None:
+  car = DetectedVehicle("L1", longitudinal_m=30.0, lateral_m=0.0, source="radarState", primary=True)
+  other_car = CameraObject(object_id=3, forward_m=30.2, lateral_m=0.1, width_m=1.8, kind="car")
+  merged = detected_vehicles_with_camera_kinds((car,), (other_car,))
+  assert len(merged) == 1
+  assert merged[0].kind == "car"
+
+
+def test_unmatched_motorcycle_is_added_as_its_own_vehicle() -> None:
+  moto = CameraObject(object_id=4, forward_m=50.0, lateral_m=-2.0, width_m=0.8, kind="moto")
+  merged = detected_vehicles_with_camera_kinds((), (moto,))
+  assert len(merged) == 1
+  assert merged[0].kind == "moto"
+  assert merged[0].label == "CAM"
+  assert merged[0].source == "camera"
+  assert merged[0].longitudinal_m == 50.0
+  assert merged[0].lateral_m == -2.0
+
+
+def test_oncoming_camera_objects_are_skipped() -> None:
+  ped = CameraObject(object_id=5, forward_m=20.0, lateral_m=1.5, width_m=0.6, kind="ped", oncoming=True)
+  assert detected_vehicles_with_camera_kinds((), (ped,)) == ()
+  car = DetectedVehicle("L1", longitudinal_m=20.0, lateral_m=1.5, source="radarState", primary=True)
+  assert detected_vehicles_with_camera_kinds((car,), (ped,))[0].kind == "car"
+
+
+def test_no_camera_objects_returns_the_same_vehicles() -> None:
+  car = DetectedVehicle("L1", longitudinal_m=30.0, lateral_m=0.0, source="radarState", primary=True)
+  assert detected_vehicles_with_camera_kinds((car,), ()) == (car,)
+
+
+def test_scene_vehicle_box_carries_the_camera_kind() -> None:
+  car = DetectedVehicle("L1", longitudinal_m=30.0, lateral_m=0.0, source="radarState", primary=True)
+  ped = CameraObject(object_id=3, forward_m=30.5, lateral_m=0.3, width_m=0.6, kind="ped")
+  state = _state(model_path=_model_path(), detected_vehicles=(car,), camera_objects=(ped,))
+  scene = build_cluster_scene(state)
+  box = next(box for box in scene.vehicles if box.label == "L1")
+  assert box.kind == "ped"
+
+
+# --- road overlays ------------------------------------------------------------------------------
+
+def test_traffic_light_draws_stop_line_and_sign_on_red() -> None:
+  traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
+  state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
+  scene = build_cluster_scene(state)
+  assert len(scene.road_overlays) == 1
+  strip = scene.road_overlays[0]
+  assert strip.color[:3] == (255, 255, 255)
+  stop_y = render_scene_forward_m(38.0, state)  # the light minus the 2 m stop-line offset
+  assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(stop_y - 0.25)
+  assert max(point.y for point in (*strip.left, *strip.right)) == pytest.approx(stop_y + 0.25)
+  assert scene.traffic_light_sign is not None
+  assert scene.traffic_light_sign.red_on is True
+  assert scene.traffic_light_sign.green_on is False
+  assert scene.traffic_light_sign.position.y == pytest.approx(render_scene_forward_m(40.0, state))
+  assert scene.traffic_light_sign.position.x == pytest.approx(3.6 * 0.75)
+
+
+def test_traffic_light_sign_lights_green_on_straight() -> None:
+  traffic = NaviTrafficLightInfo(distance_m=55, red_on=False, straight_on=True, meta=_navi_meta())
+  state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
+  scene = build_cluster_scene(state)
+  assert scene.traffic_light_sign is not None
+  assert scene.traffic_light_sign.red_on is False
+  assert scene.traffic_light_sign.green_on is True
+
+
+def test_speed_bump_draws_an_amber_strip_not_a_sign() -> None:
+  speed = NaviSpeedInfo(meta=_navi_meta(), current_kph=60.0, sdi_type=22, sdi_distance_m=60)
+  state = _state(model_path=_model_path(), navi_live=_navi_live(speed=speed))
+  scene = build_cluster_scene(state)
+  assert len(scene.road_overlays) == 1
+  strip = scene.road_overlays[0]
+  assert strip.color[:3] == (244, 172, 54)  # amber band across the road, never a speed-limit sign
+  bump_y = render_scene_forward_m(60.0, state)
+  assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y - 0.6)
+  assert max(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y + 0.6)
+  assert max(point.x for point in (*strip.left, *strip.right)) - min(
+    point.x for point in (*strip.left, *strip.right)
+  ) == pytest.approx(3.6 * 3.0)
+
+
+def test_secondary_sdi_speed_bump_is_used_when_primary_is_not_a_bump() -> None:
+  speed = NaviSpeedInfo(
+    meta=_navi_meta(), current_kph=60.0, sdi_type=26, sdi_distance_m=80,
+    secondary_sdi_type=22, secondary_sdi_distance_m=45,
+  )
+  state = _state(model_path=_model_path(), navi_live=_navi_live(speed=speed))
+  scene = build_cluster_scene(state)
+  assert len(scene.road_overlays) == 1
+  bump_y = render_scene_forward_m(45.0, state)
+  strip = scene.road_overlays[0]
+  assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y - 0.6)
+
+
+def test_no_navi_data_draws_no_overlays_and_no_sign() -> None:
+  state = _state(model_path=_model_path())
+  scene = build_cluster_scene(state)
+  assert scene.road_overlays == ()
+  assert scene.traffic_light_sign is None
+
+
+def test_traffic_light_beyond_the_model_path_is_not_drawn() -> None:
+  traffic = NaviTrafficLightInfo(distance_m=200, red_on=True, meta=_navi_meta())
+  state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
+  scene = build_cluster_scene(state)
+  assert scene.road_overlays == ()
+  assert scene.traffic_light_sign is None
+
+
+def test_overlays_need_a_model_path_to_place_them_on() -> None:
+  traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
+  state = _state(navi_live=_navi_live(traffic_light=traffic))
+  scene = build_cluster_scene(state)
+  assert scene.road_overlays == ()
+  assert scene.traffic_light_sign is None
+
+
+# --- kind sprites -------------------------------------------------------------------------------
+
+def test_kind_sprite_frames_are_real_world_sizes() -> None:
+  width_m, height_m, ground_m = _kind_sprite_frame("ped")
+  assert (width_m, height_m) == pytest.approx((0.725, 1.8))
+  assert ground_m == pytest.approx(0.03125)
+  width_m, height_m, _ = _kind_sprite_frame("moto")
+  assert (width_m, height_m) == pytest.approx((0.725, 1.8625))
+  width_m, height_m, ground_m = _kind_sprite_frame("truck")
+  assert (width_m, height_m) == pytest.approx((2.5, 3.4375))
+  assert ground_m == 0.0
+
+
+def test_kind_sprite_frame_missing_raises() -> None:
+  with pytest.raises(RuntimeError):
+    _kind_sprite_frame("bicycle")  # the GM camera has no bicycle class
+
+
+def test_kind_vehicle_billboard_is_drawn_at_its_real_size(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  texture = SimpleNamespace(width=58, height=144)
+  monkeypatch.setattr(renderer, "_kind_vehicle_sprites", lambda: {"ped": (texture, 0.725, 1.8, 0.03125)})
+  calls = []
+  monkeypatch.setattr(cluster_renderer.rl, "draw_billboard_pro", lambda *args: calls.append(args))
+  box = vehicle_box(0.0, 30.0, 0.0, 3.6, (200, 200, 200), False, kind="ped")
+  camera = SimpleNamespace()
+  assert renderer._draw_kind_vehicle(box, camera) is True
+  assert len(calls) == 1
+  _cam, _tex, _src, _pos, _up, size, origin, _rot, _tint = calls[0]
+  assert (size.x, size.y) == pytest.approx((0.725, 1.8))
+  assert (origin.x, origin.y) == pytest.approx((0.3625, 0.03125))
+
+
+def test_kind_vehicle_without_sprites_falls_back_to_the_car(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  monkeypatch.setattr(renderer, "_kind_vehicle_sprites", lambda: None)
+  monkeypatch.setattr(renderer, "_vehicle_image_ready", lambda: False)
+  monkeypatch.setattr(renderer, "_vehicle_model", None, raising=False)
+  monkeypatch.setattr(renderer, "_uses_other_model", lambda _vehicle: False)
+  drawn = []
+  monkeypatch.setattr(renderer, "_draw_vehicle_marker", lambda vehicle: drawn.append(vehicle))
+  box = vehicle_box(0.0, 30.0, 0.0, 3.6, (200, 200, 200), False, source="camera", kind="ped")
+  renderer._draw_vehicle(box, SimpleNamespace())
+  assert drawn == [box]
+
+
+def test_traffic_light_sign_lights_only_the_red_lamp_on_red(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  cubes = []
+  spheres = []
+  monkeypatch.setattr(cluster_renderer.rl, "draw_cube_v", lambda center, size, color: cubes.append((center, size, color)))
+  monkeypatch.setattr(cluster_renderer.rl, "draw_sphere", lambda center, radius, color: spheres.append((center, radius, color)))
+  sign = TrafficLightSign(position=Vec3(2.7, 24.0, 0.0), red_on=True, green_on=False)
+  renderer._draw_traffic_light_sign(sign)
+  assert len(cubes) == 2  # pole + housing
+  assert len(spheres) == 2  # red lamp above the green lamp
+  assert spheres[0][0].z > spheres[1][0].z
+  assert (spheres[0][2].r, spheres[0][2].g, spheres[0][2].b) == (255, 40, 40)
+  assert (spheres[1][2].r, spheres[1][2].g, spheres[1][2].b) == (60, 60, 60)
+
+
+def test_draw_scene_draws_overlays_and_sign(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  renderer.profile_enabled = False
+  traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
+  state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
+  scene = build_cluster_scene(state)
+  strips = []
+  monkeypatch.setattr(renderer, "_draw_strip", lambda strip: strips.append(strip))
+  monkeypatch.setattr(renderer, "_draw_vehicle", lambda *_args: None)
+  monkeypatch.setattr(renderer, "_draw_traffic_light_sign", lambda sign: strips.append(sign))
+  monkeypatch.setattr(renderer, "_draw_radar_point", lambda *_args: None)
+  monkeypatch.setattr(renderer, "_world_view_shift_x", lambda _state: 0.0)
+  monkeypatch.setattr(renderer, "_profile_start", lambda: None)
+  monkeypatch.setattr(renderer, "_profile_add", lambda *_args: None)
+  monkeypatch.setattr(cluster_renderer.rl, "Camera3D", lambda *args: SimpleNamespace())
+  monkeypatch.setattr(cluster_renderer.rl, "Vector3", lambda x, y, z: SimpleNamespace(x=x, y=y, z=z))
+  monkeypatch.setattr(cluster_renderer.rl, "CameraProjection", SimpleNamespace(CAMERA_PERSPECTIVE=0))
+  monkeypatch.setattr(cluster_renderer.rl, "begin_mode_3d", lambda _cam: None)
+  monkeypatch.setattr(cluster_renderer.rl, "end_mode_3d", lambda: None)
+  monkeypatch.setattr(cluster_renderer.rl, "rl_push_matrix", lambda: None)
+  monkeypatch.setattr(cluster_renderer.rl, "rl_pop_matrix", lambda: None)
+  monkeypatch.setattr(cluster_renderer.rl, "rl_translatef", lambda *_args: None)
+  monkeypatch.setattr(cluster_renderer.rl, "rl_viewport", lambda *_args: None)
+  monkeypatch.setattr(cluster_renderer, "clean_ui_enabled", lambda: False)
+  monkeypatch.setattr(renderer, "_draw_radar_point_labels", lambda *_args: None)
+  monkeypatch.setattr(renderer, "_draw_vehicle_badges", lambda *_args: None)
+  renderer._draw_scene(scene, state)
+  assert scene.road_overlays[0] in strips
+  assert scene.traffic_light_sign in strips

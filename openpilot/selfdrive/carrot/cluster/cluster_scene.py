@@ -43,6 +43,7 @@ from cluster_config import (
     VEHICLE_LANE_CHANGE_SLOPE,
     VEHICLE_LENGTH_M,
     VEHICLE_WIDTH_M,
+    WHITE,
     cluster_camera_view_is_road_camera,
 )
 from cluster_models import (
@@ -50,6 +51,7 @@ from cluster_models import (
     DetectedVehicle,
     LaneMarking,
     ModelPathPoint,
+    NaviTrafficLightInfo,
     RadarPoint,
     RADAR_CROSS_TRAFFIC_MIN_LATERAL_SPEED_MPS,
     RADAR_MOVING_VEHICLE_MIN_SPEED_KPH,
@@ -250,6 +252,7 @@ class VehicleBox:
     ego: bool = False
     model_key: int = -1  # Radar track id (stable surrounding model choice)
     model_name: str = "cybertruck"
+    kind: str = "car"  # GM front-camera class (cluster_gm_camera.py): car, truck, moto or ped
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,6 +337,16 @@ _MERGED_MESH_STRIP_CACHE: OrderedDict[
 
 
 @dataclass(frozen=True, slots=True)
+class TrafficLightSign:
+    """A nav traffic light standing on the road ahead: the pole base in scene
+    coordinates, and which lamps the phone nav says are lit. Yellow is not in
+    the nav data, so the sign only ever lights red or green."""
+    position: Vec3
+    red_on: bool
+    green_on: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ClusterScene:
     camera: CameraSpec
     scene_shift_x_m: float
@@ -344,6 +357,8 @@ class ClusterScene:
     planned_path: tuple[MeshStrip, ...]
     radar_points: tuple[RadarPointMarker, ...]
     vehicles: tuple[VehicleBox, ...]
+    road_overlays: tuple[MeshStrip, ...] = ()
+    traffic_light_sign: TrafficLightSign | None = None
 
 
 def vec3_with_x_offset(vec: Vec3, x_offset_m: float) -> Vec3:
@@ -1680,6 +1695,154 @@ def cruise_follow_distance_marker_m(state: ClusterUiState) -> float | None:
     return FOLLOW_DISTANCE_STOP_DISTANCE_M + speed_mps * t_follow
 
 
+TRAFFIC_LIGHT_MIN_DISTANCE_M = 3.0
+TRAFFIC_LIGHT_STOP_LINE_OFFSET_M = 2.0  # the stop line sits this far before the light itself
+SPEED_BUMP_SDI_TYPE = 22
+ROAD_OVERLAY_LAYER_M = PATH_HEIGHT_M + 0.117  # just above the planned-path ribbon, like the follow marker
+STOP_LINE_HALF_DEPTH_M = 0.25
+SPEED_BUMP_HALF_DEPTH_M = 0.6
+SPEED_BUMP_ROAD_WIDTH_LANES = 3.0
+
+
+def traffic_light_for_road_overlay(state: ClusterUiState) -> NaviTrafficLightInfo | None:
+    """The nav traffic light for the road overlay: the fresh carrotNavi service value first, then the held
+    carrot_man value the NAVI receiver shows. None when the phone nav is off or has no light ahead."""
+    navi = state.navi_live
+    traffic = navi.traffic_light if navi is not None else None
+    if traffic is not None and traffic.distance_m is not None:
+        return traffic
+    debug = state.navi_debug
+    traffic = debug.traffic_light if debug is not None else None
+    if traffic is not None and traffic.distance_m is not None:
+        return traffic
+    return None
+
+
+def cross_road_strip(
+    points: tuple[Vec3, ...],
+    forward_m: float,
+    width_m: float,
+    color: Color,
+    half_depth_m: float,
+    height_m: float,
+) -> MeshStrip | None:
+    """One band across the road at `forward_m` (scene metres), perpendicular to the road direction there.
+    None when the distance is outside the drawn centerline."""
+    if len(points) < 2:
+        return None
+    if forward_m <= points[0].y or forward_m >= points[-1].y:
+        return None
+    previous = points[0]
+    segment_end: Vec3 | None = None
+    for point in points[1:]:
+        if forward_m <= point.y:
+            segment_end = point
+            break
+        previous = point
+    if segment_end is None:
+        return None
+    tangent_x, tangent_y = normalize2(segment_end.x - previous.x, segment_end.y - previous.y)
+    normal_x, normal_y = tangent_y, -tangent_x
+    center_x = centerline_x_at_forward(points, forward_m)
+    if center_x is None:
+        return None
+    half_width = width_m * 0.5
+    left = (
+        Vec3(
+            center_x - normal_x * half_width - tangent_x * half_depth_m,
+            forward_m - tangent_y * half_depth_m,
+            height_m,
+        ),
+        Vec3(
+            center_x - normal_x * half_width + tangent_x * half_depth_m,
+            forward_m + tangent_y * half_depth_m,
+            height_m,
+        ),
+    )
+    right = (
+        Vec3(
+            center_x + normal_x * half_width - tangent_x * half_depth_m,
+            forward_m - tangent_y * half_depth_m,
+            height_m,
+        ),
+        Vec3(
+            center_x + normal_x * half_width + tangent_x * half_depth_m,
+            forward_m + tangent_y * half_depth_m,
+            height_m,
+        ),
+    )
+    return MeshStrip(left=left, right=right, color=color)
+
+
+def road_overlay_strips(
+    state: ClusterUiState,
+    lane_width_m: float,
+    points: tuple[Vec3, ...],
+) -> tuple[MeshStrip, ...]:
+    """Stop line + speed-bump bands laid across the road at their nav distances. Only when the phone nav
+    says so: a crosswalk has no data source, so none is drawn here (it stays a proposed display in the
+    simulation only)."""
+    strips: list[MeshStrip] = []
+    traffic = traffic_light_for_road_overlay(state)
+    if traffic is not None and traffic.distance_m is not None and traffic.distance_m >= TRAFFIC_LIGHT_MIN_DISTANCE_M:
+        stop_forward_m = render_scene_forward_m(
+            max(0.0, traffic.distance_m - TRAFFIC_LIGHT_STOP_LINE_OFFSET_M), state
+        )
+        strip = cross_road_strip(
+            points, stop_forward_m, lane_width_m, rgba(WHITE, 235), STOP_LINE_HALF_DEPTH_M, ROAD_OVERLAY_LAYER_M
+        )
+        if strip is not None:
+            strips.append(strip)
+    speed = state.navi_live.speed if state.navi_live is not None else None
+    bump_distance_m: int | None = None
+    if speed is not None:
+        for sdi_type, sdi_distance_m in (
+            (speed.sdi_type, speed.sdi_distance_m),
+            (speed.secondary_sdi_type, speed.secondary_sdi_distance_m),
+        ):
+            if sdi_type == SPEED_BUMP_SDI_TYPE and sdi_distance_m is not None:
+                if bump_distance_m is None or sdi_distance_m < bump_distance_m:
+                    bump_distance_m = sdi_distance_m
+    if bump_distance_m is not None and bump_distance_m >= TRAFFIC_LIGHT_MIN_DISTANCE_M:
+        bump_forward_m = render_scene_forward_m(bump_distance_m, state)
+        strip = cross_road_strip(
+            points,
+            bump_forward_m,
+            lane_width_m * SPEED_BUMP_ROAD_WIDTH_LANES,
+            rgba(AMBER, 235),
+            SPEED_BUMP_HALF_DEPTH_M,
+            ROAD_OVERLAY_LAYER_M,
+        )
+        if strip is not None:
+            strips.append(strip)
+    return tuple(strips)
+
+
+def traffic_light_sign_for_state(
+    state: ClusterUiState,
+    lane_width_m: float,
+    points: tuple[Vec3, ...],
+) -> TrafficLightSign | None:
+    """The traffic-light pole for the road overlay, at the right edge of the ego lane at the light's distance.
+    None when there is no nav light, or it is beyond the drawn road."""
+    traffic = traffic_light_for_road_overlay(state)
+    if traffic is None or traffic.distance_m is None or traffic.distance_m < TRAFFIC_LIGHT_MIN_DISTANCE_M:
+        return None
+    forward_m = render_scene_forward_m(traffic.distance_m, state)
+    if len(points) < 2 or forward_m <= points[0].y or forward_m >= points[-1].y:
+        return None
+    center_x = centerline_x_at_forward(points, forward_m)
+    if center_x is None:
+        return None
+    red_on = traffic.red_on if traffic.red_on is not None else traffic.red_s is not None
+    green_on = traffic.straight_on if traffic.straight_on is not None else traffic.straight_s is not None
+    return TrafficLightSign(
+        position=Vec3(center_x + lane_width_m * 0.75, forward_m, 0.0),
+        red_on=bool(red_on),
+        green_on=bool(green_on),
+    )
+
+
 def centerline_x_at_forward(points: tuple[Vec3, ...], forward_m: float) -> float | None:
     if not points:
         return None
@@ -2133,6 +2296,65 @@ def detected_vehicles_for_display(
         else:
             selected[match_index] = merge_detected_vehicle_for_display(selected[match_index], vehicle)
     return tuple(sorted(selected, key=lambda vehicle: vehicle.longitudinal_m))
+
+
+CAMERA_KIND_MATCH_FORWARD_M = 2.0
+CAMERA_KIND_MATCH_LATERAL_M = 1.0
+CAMERA_KIND_DRAWN_KINDS = ("ped", "moto", "truck")
+
+
+def detected_vehicles_with_camera_kinds(
+    vehicles: tuple[DetectedVehicle, ...],
+    camera_objects: tuple,
+) -> tuple[DetectedVehicle, ...]:
+    """Give radar/model vehicles the GM front camera's class at their place, and add camera-only people,
+    motorcycles and trucks the radar drew as cars or missed entirely (the kind views of 5d2f3e4d3, whose
+    layout-2 consumer was removed with the pretty mode, now reused by the driving screen).
+
+    A radar track takes the class of the nearest camera object at its place; an unmatched camera car adds
+    nothing the radar does not already draw, so only ped/moto/truck objects are added. Oncoming camera
+    objects are skipped, like the kind views that introduced them: the camera cannot tell which lane an
+    oncoming object is in."""
+    if not camera_objects:
+        return vehicles
+    objects = tuple(
+        obj for obj in camera_objects
+        if not obj.oncoming and obj.kind in CAMERA_KIND_DRAWN_KINDS
+    )
+    if not objects:
+        return vehicles
+    used: set[int] = set()
+    merged: list[DetectedVehicle] = []
+    for vehicle in vehicles:
+        best_index: int | None = None
+        best_distance: float | None = None
+        for index, obj in enumerate(objects):
+            if index in used:
+                continue
+            forward_gap = abs(obj.forward_m - vehicle.longitudinal_m)
+            lateral_gap = abs(obj.lateral_m - vehicle.lateral_m)
+            if forward_gap > CAMERA_KIND_MATCH_FORWARD_M or lateral_gap > CAMERA_KIND_MATCH_LATERAL_M:
+                continue
+            distance = forward_gap + lateral_gap
+            if best_distance is None or distance < best_distance:
+                best_index, best_distance = index, distance
+        if best_index is None:
+            merged.append(vehicle)
+            continue
+        used.add(best_index)
+        merged.append(replace(vehicle, kind=objects[best_index].kind))
+    for index, obj in enumerate(objects):
+        if index in used:
+            continue
+        merged.append(DetectedVehicle(
+            label="CAM",
+            longitudinal_m=obj.forward_m,
+            lateral_m=obj.lateral_m,
+            source="camera",
+            probability=1.0,
+            kind=obj.kind,
+        ))
+    return tuple(sorted(merged, key=lambda vehicle: vehicle.longitudinal_m))
 
 
 def detected_vehicle_display_priority(vehicle: DetectedVehicle) -> tuple[int, float, float]:
@@ -2876,6 +3098,7 @@ def vehicle_box(
     center_x_m_override: float | None = None,
     center_z_m_offset: float = 0.0,
     model_key: int = -1,
+    kind: str = "car",
 ) -> VehicleBox:
     confidence = clamp(confidence, 0.0, 1.0)
     alpha = int(92 + 163 * confidence)
@@ -2933,6 +3156,7 @@ def vehicle_box(
         annotate=annotate,
         ego=ego,
         model_key=model_key,
+        kind=kind,
     )
 
 
@@ -3634,6 +3858,9 @@ SCENE_STATE_FIELDS = (
     "route_overlay",
     "detected_vehicles",
     "radar_points",
+    "camera_objects",
+    "navi_live",
+    "navi_debug",
     "radar_display_mode",
     "radar_source_color_mode",
     "left_road_edge_offset",
@@ -3854,6 +4081,7 @@ def build_cluster_scene(
             )
             merged_detected_vehicles = detected_vehicles_for_display(merged_detected_vehicles, state)
         render_detected_vehicles = merged_detected_vehicles
+        render_detected_vehicles = detected_vehicles_with_camera_kinds(render_detected_vehicles, state.camera_objects)
         merged_radar_labels = frozenset(
             label
             for label in (merged_radar_point_label(vehicle) for vehicle in render_detected_vehicles)
@@ -3888,6 +4116,7 @@ def build_cluster_scene(
                 center_x_m_override=detected.lateral_m + relative_scene_x_offset_m,
                 center_z_m_offset=DETECTED_VEHICLE_DISPLAY_HEIGHT_OFFSET_M,
                 model_key=detected.radar_track_id if detected.radar_track_id is not None else -1,
+                kind=detected.kind,
             )
             for detected in render_detected_vehicles
         )
@@ -3949,6 +4178,12 @@ def build_cluster_scene(
     profile_scene_add(profile_add, "scene.build.planned_path", profile_stage)
 
     profile_stage = profile_scene_start(profile_add)
+    overlay_points = model_path_centerline(state, lane_width_m, ())
+    road_overlays = road_overlay_strips(state, lane_width_m, overlay_points)
+    traffic_light_sign = traffic_light_sign_for_state(state, lane_width_m, overlay_points)
+    profile_scene_add(profile_add, "scene.build.road_overlays", profile_stage)
+
+    profile_stage = profile_scene_start(profile_add)
     if raw_corner_active:
         radar_points = radar_point_markers(
             state,
@@ -3983,6 +4218,8 @@ def build_cluster_scene(
         planned_path=tuple(planned_path),
         radar_points=tuple(radar_points),
         vehicles=tuple(vehicles),
+        road_overlays=tuple(road_overlays),
+        traffic_light_sign=traffic_light_sign,
     )
     profile_scene_add(profile_add, "scene.build.pack", profile_stage)
     return scene

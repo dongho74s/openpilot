@@ -98,6 +98,7 @@ from cluster_scene import (
     MeshStrip,
     RADAR_STATIC_OBJECT_SPEED_KPH,
     RadarPointMarker,
+    TrafficLightSign,
     Vec3,
     VehicleBox,
     build_cluster_scene,
@@ -146,6 +147,19 @@ VEHICLE_IMAGE_ASPECT = 1081 / 899  # artwork height / width (alpha-cropped, 2026
 BOLT_VEHICLE_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "bolt_vehicle.png"
 BOLT_VEHICLE_IMAGE_ASPECT = 1000 / 900  # owner-supplied Bolt photo, cropped 900x1000
 VEHICLE_IMAGE_HEIGHT_SCALE = 1.55  # billboard height vs the vehicle box height
+# Kind sprites for the driving screen (5d2f3e4d3): the Navdy renderer's person,
+# motorcycle and truck at layout 2's rear view (elev 0, yaw 6), drawn as
+# billboards like the Bolt photo so a person is never a car. Only the rear
+# frame is used: objects ahead are seen from behind.
+KIND_VEHICLE_SPRITE_DIR = CLUSTER_DIR / "assets" / "layout2_vehicles"
+KIND_VEHICLE_KINDS = ("ped", "moto", "truck")
+KIND_VEHICLE_SPRITE_FRAME = "e0_y06"
+# Traffic-light sign on the road (nav distance): a pole at the road edge with a
+# two-lamp housing. Yellow is not in the nav data, so only red/green ever light.
+TRAFFIC_LIGHT_POLE_HEIGHT_M = 2.6
+TRAFFIC_LIGHT_HOUSING_CENTER_Z_M = 2.9
+TRAFFIC_LIGHT_LAMP_RADIUS_M = 0.11
+TRAFFIC_LIGHT_LAMP_OFFSET_Z_M = 0.28
 SPEED_BG_PATH = SELFDRIVE_DIR / "assets" / "images" / "speed_bg.png"
 TRAFFIC_RED_ICON_PATH = SELFDRIVE_DIR / "assets" / "images" / "traffic_red.png"
 TRAFFIC_GREEN_ICON_PATH = SELFDRIVE_DIR / "assets" / "images" / "traffic_green.png"
@@ -555,6 +569,30 @@ OTHER_VEHICLE_PAINT_RGB = (128, 136, 146)  # EV6 HUD patch v4: gunmetal grey bod
 SIDE_VEHICLE_MODEL_SOURCES = ("liveTracks", "cornerRadar")
 SIDE_VEHICLE_MODEL_MIN_CONFIDENCE = 0.80  # below this the original small marker box is kept
 SIDE_VEHICLE_MODEL_SCALE = 0.94
+
+
+def _kind_sprite_frame(kind: str) -> tuple[float, float, float]:
+    """(width_m, height_m, ground offset_m) of a kind sprite's rear frame, from its layout-2 meta file:
+    the frame's pixel size at pxPerMetre, and the ground point's height above the frame's bottom edge
+    (anchorY is measured from the top)."""
+    meta_path = KIND_VEHICLE_SPRITE_DIR / f"meta_{kind}.txt"
+    try:
+        lines = meta_path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise RuntimeError(f"{meta_path.name} missing") from exc
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 9 or parts[0].startswith("#"):
+            continue
+        if int(parts[0]) == 0 and int(parts[2]) == 6:  # elev 0 (rear, low), yaw 6 (straight back)
+            width_px, height_px = int(parts[4]), int(parts[5])
+            anchor_y_px, px_per_m = float(parts[7]), float(parts[8])
+            return (
+                width_px / px_per_m,
+                height_px / px_per_m,
+                max(0.0, (height_px - anchor_y_px) / px_per_m),
+            )
+    raise RuntimeError(f"{meta_path.name} has no rear frame ({KIND_VEHICLE_SPRITE_FRAME})")
 
 
 def vehicle_material_color(name: str) -> tuple[int, int, int, int]:
@@ -1733,6 +1771,7 @@ class ClusterUiRenderer:
             rl.unload_texture(self._tpms_car_texture)
             self._tpms_car_texture = None
         self._unload_vehicle_image_textures()
+        self._close_kind_vehicle_sprites()
         if self._navi_guidance_texture is not None:
             rl.unload_texture(self._navi_guidance_texture)
             self._navi_guidance_texture = None
@@ -1778,6 +1817,7 @@ class ClusterUiRenderer:
         self._cutin_hold = None
         self._vehicle_model_load_attempted = False
         self._unload_vehicle_image_textures()
+        self._close_kind_vehicle_sprites()
         self._scene_cache_key = None
         self._scene_cache = None
         self._camera_overlay_strip_points = None
@@ -4311,6 +4351,88 @@ class ClusterUiRenderer:
                     rl.rl_enable_depth_test()
         return True
 
+    def _draw_kind_vehicle(self, vehicle: VehicleBox, camera) -> bool:
+        """Draw a person, motorcycle or truck with its own sprite billboard, at its real-world size, standing on
+        the road like the Bolt photo. False when the sprites did not load (the caller falls back to the car)."""
+        sprites = self._kind_vehicle_sprites()
+        if not sprites or vehicle.kind not in sprites:
+            return False
+        texture, width_m, height_m, ground_offset_m = sprites[vehicle.kind]
+        position = rl.Vector3(vehicle.center.x, vehicle.center.y, 0.02)
+        alpha = int(92 + 163 * clamp(vehicle.confidence, 0.0, 1.0))
+        size = rl.Vector2(width_m, height_m)
+        origin = rl.Vector2(width_m * 0.5, ground_offset_m)
+        rl.draw_billboard_pro(
+            camera, texture, rl.Rectangle(0, 0, texture.width, texture.height),
+            position, rl.Vector3(0.0, 0.0, 1.0), size, origin, 0.0, rl_color(WHITE, alpha),
+        )
+        return True
+
+    def _kind_vehicle_sprites(self):
+        """{kind: (body texture, width_m, height_m, ground offset_m)}; None when they cannot be loaded.
+        A kind that fails to load is drawn as a car; only a total failure disables the sprites."""
+        sprites = self.__dict__.get("_kind_vehicle_sprites")
+        if sprites is not None or self.__dict__.get("_kind_vehicle_sprites_failed"):
+            return sprites
+        loaded = {}
+        try:
+            for kind in KIND_VEHICLE_KINDS:
+                texture = self._load_icon_texture(
+                    KIND_VEHICLE_SPRITE_DIR / f"{kind}_{KIND_VEHICLE_SPRITE_FRAME}.png", f"{kind} vehicle"
+                )
+                if texture is None:
+                    raise RuntimeError(f"{kind}_{KIND_VEHICLE_SPRITE_FRAME}.png did not load")
+                loaded[kind] = (texture, *_kind_sprite_frame(kind))
+        except Exception as exc:
+            print(f"Kind vehicle sprites unavailable, drawing them as cars: {exc}")
+            for texture, *_ in loaded.values():
+                try:
+                    rl.unload_texture(texture)
+                except Exception:
+                    pass
+            self.__dict__["_kind_vehicle_sprites_failed"] = True
+            return None
+        self.__dict__["_kind_vehicle_sprites"] = loaded
+        return loaded
+
+    def _close_kind_vehicle_sprites(self) -> None:
+        sprites = self.__dict__.get("_kind_vehicle_sprites")
+        for texture, *_ in (sprites.values() if sprites else ()):
+            try:
+                rl.unload_texture(texture)
+            except Exception:
+                pass
+        self.__dict__["_kind_vehicle_sprites"] = None
+        self.__dict__["_kind_vehicle_sprites_failed"] = False
+
+    def _draw_traffic_light_sign(self, sign: TrafficLightSign) -> None:
+        """A nav traffic light standing on the road ahead: a pole at the road edge with a two-lamp housing.
+        The lamps face the ego (the -y side of the housing). Only the lamp the nav says is lit is bright."""
+        x, y = sign.position.x, sign.position.y
+        pole_color = rl_color((45, 45, 45))
+        housing_color = rl_color((30, 30, 30))
+        rl.draw_cube_v(
+            rl.Vector3(x, y, TRAFFIC_LIGHT_POLE_HEIGHT_M * 0.5),
+            rl.Vector3(0.09, 0.09, TRAFFIC_LIGHT_POLE_HEIGHT_M),
+            pole_color,
+        )
+        rl.draw_cube_v(
+            rl.Vector3(x, y, TRAFFIC_LIGHT_HOUSING_CENTER_Z_M),
+            rl.Vector3(0.4, 0.28, 1.0),
+            housing_color,
+        )
+        lamp_y = y - 0.16
+        red = (255, 40, 40) if sign.red_on else (60, 60, 60)
+        green = (40, 220, 80) if sign.green_on else (60, 60, 60)
+        rl.draw_sphere(
+            rl.Vector3(x, lamp_y, TRAFFIC_LIGHT_HOUSING_CENTER_Z_M + TRAFFIC_LIGHT_LAMP_OFFSET_Z_M),
+            TRAFFIC_LIGHT_LAMP_RADIUS_M, rl_color(red),
+        )
+        rl.draw_sphere(
+            rl.Vector3(x, lamp_y, TRAFFIC_LIGHT_HOUSING_CENTER_Z_M - TRAFFIC_LIGHT_LAMP_OFFSET_Z_M),
+            TRAFFIC_LIGHT_LAMP_RADIUS_M, rl_color(green),
+        )
+
     def _load_obj_mesh(self, path: Path, *, park_materials: bool = False):
         vertices: list[tuple[float, float, float]] = []
         normals: list[tuple[float, float, float]] = []
@@ -4448,6 +4570,10 @@ class ClusterUiRenderer:
                 self._draw_strip(strip)
             self._profile_add("draw_scene.planned_path", profile_stage)
             profile_stage = self._profile_start()
+            for strip in scene.road_overlays:
+                self._draw_strip(strip)
+            self._profile_add("draw_scene.road_overlays", profile_stage)
+            profile_stage = self._profile_start()
             if not clean_ui_enabled():  # EV6 HUD patch v6
                 for point in scene.radar_points:
                     self._draw_radar_point(point)
@@ -4456,6 +4582,10 @@ class ClusterUiRenderer:
             for vehicle in scene.vehicles:
                 self._draw_vehicle(vehicle, camera)
             self._profile_add("draw_scene.vehicles", profile_stage)
+            profile_stage = self._profile_start()
+            if scene.traffic_light_sign is not None:
+                self._draw_traffic_light_sign(scene.traffic_light_sign)
+            self._profile_add("draw_scene.traffic_light_sign", profile_stage)
         finally:
             rl.rl_pop_matrix()
         profile_stage = self._profile_start()
@@ -4761,6 +4891,11 @@ class ClusterUiRenderer:
         return points, point_count
 
     def _draw_vehicle(self, vehicle: VehicleBox, camera=None) -> None:
+        # People, motorcycles and trucks draw as themselves, never as the Bolt
+        # car photo: the GM front camera classifies them (cluster_gm_camera.py).
+        if vehicle.kind in ("ped", "moto", "truck") and camera is not None:
+            if self._draw_kind_vehicle(vehicle, camera):
+                return
         source_marker = vehicle.source.startswith("modelV2") or vehicle.source in ("radarState", "radarPoint", "cornerRadar")
         # Ego uses the Trailblazer photo; lead and side-lane cars use
         # the owner-supplied Bolt photo (see _draw_vehicle_image).

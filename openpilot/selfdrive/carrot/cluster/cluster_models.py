@@ -301,6 +301,7 @@ class DetectedVehicle:
     x_std_m: float | None = None
     y_std_m: float | None = None
     radar_track_id: int | None = None
+    kind: str = "car"  # GM front-camera class at this place (cluster_gm_camera.py): car, truck, moto or ped
 
 
 @dataclass(frozen=True, slots=True)
