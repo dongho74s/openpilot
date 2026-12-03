@@ -388,15 +388,18 @@ def fuel_percent(car_state: Any) -> float | None:
 
 def lane_change_codes(car_state: Any, model: Any, active: bool, lat_active: bool,
                       lane_types: tuple[str, str]) -> tuple[int, int]:
-  """Per side: orange when openpilot sees a car there (vehicle BSM or ONNX vision BSD now, the lane-change helper's
-  2 s BSD hold, or a radar side object), else green when openpilot would change into it now (steering active,
-  30 km/h or more, the helper's own availability, not a solid line), else white."""
+  """Per side: orange when openpilot sees a car there (vehicle BSM or ONNX vision BSD now at any speed; the
+  lane-change helper's 2 s BSD hold or a radar side object from 30 km/h), else green when openpilot would change into
+  it now (steering active, 30 km/h or more, the helper's own availability, not a solid line), else white."""
   meta = getattr(model, "meta", None)
-  base_ok = active and lat_active and finite_float(getattr(car_state, "vEgo", None)) * KPH_PER_MS >= LANE_CHANGE_MIN_KPH
+  fast = finite_float(getattr(car_state, "vEgo", None)) * KPH_PER_MS >= LANE_CHANGE_MIN_KPH
+  base_ok = active and lat_active and fast
   codes = []
   for side, lane_type in (("Left", lane_types[0]), ("Right", lane_types[1])):
+    # Below the lane change speed no change can start, and the helper's flag there is mostly parked cars 3-10 m
+    # beside a slow car: the 2026-12-03 city drive turned orange on 8.8 times a minute at 1-20 km/h (user: hide it).
     car = bool(getattr(car_state, f"{side[0].lower()}{side[1:]}Blindspot", False)) or \
-      bool(getattr(meta, f"laneChangeObstacle{side}", False))
+      (fast and bool(getattr(meta, f"laneChangeObstacle{side}", False)))
     if car:
       codes.append(LANE_CHANGE_ORANGE)
     elif base_ok and bool(getattr(meta, f"laneChangeAvailable{side}", False)) and lane_type != "solid":

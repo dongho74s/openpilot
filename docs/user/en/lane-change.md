@@ -71,7 +71,7 @@ Cars the front radar sees in the next lane also block a lane change toward them.
 - a car you are closing on fast: a gap under the minimum gap (below) 1.5 s from now, or, while it is near (within the larger of speed × 1.2 s and the minimum gap + 6 m), reached within 2–3.5 s (depending on speed);
 - a car at about your speed with a gap under the minimum gap of 6–12 m (speed × 0.3 s, at least 6 m and at most 12 m).
 
-The block releases about 0.25 s after the car leaves these limits. The front radar starts about 4 m ahead of the front bumper, so right beside and behind you only the vehicle BSM (`LaneChangeBsd` above) applies. This is the same rule that turns the Navdy lane-change icon orange. `LaneChangeBsd` does not change it. With `LaneChangeNeedTorque` at 1 or more, steering torque toward that side still starts the change regardless of this radar block, as before.
+The block releases about 0.25 s after the car leaves these limits. The front radar starts about 4 m ahead of the front bumper, so right beside and behind you only the vehicle BSM (`LaneChangeBsd` above) applies. This is the same rule that turns the Navdy lane-change icon orange (from 30 km/h). `LaneChangeBsd` does not change it. With `LaneChangeNeedTorque` at 1 or more, steering torque toward that side still starts the change regardless of this radar block, as before.
 
 ### `LaneChangeFastCarWarn` — fast car behind: warning sensitivity
 
@@ -99,10 +99,11 @@ In the auto-hold slot of the Navdy screen (left of the speed) an icon of two lan
 |---|---|
 | Green | openpilot can change into that lane now (steering active, 30 km/h or more, the lane-change logic says available, not a solid line) |
 | White | Not now: below 30 km/h or steering off (both sides), a solid line or no lane there (that side) |
-| Orange | A car there: vehicle BSM or ONNX vision BSD on, its 2 s hold after it goes off, or a radar side vehicle. Wins over white |
+| Orange | A car there: vehicle BSM or ONNX vision BSD on (any speed), or from 30 km/h its 2 s hold after it goes off or a radar side vehicle. Wins over white |
 
 - Orange matches what openpilot's lane-change logic treats as a car beside you. With `LaneChangeBsd` at `-1` (ignore BSD) a car still shows orange.
-- In an auto hold the icon hides and the auto-hold ring and (A) take the slot. An auto hold is either the disengaged brake hold or openpilot holding the stop while engaged (long stop hold). A stop without an auto hold shows no (A) or ring; the lane-change icon stays (white below 30 km/h, orange with a car beside).
+- Below 30 km/h no lane change can start, so a radar side vehicle or the 2 s BSM hold does not turn it orange there. This stops parked cars 3–10 m beside you from flickering it in town. A lit vehicle BSM lamp still shows orange at any speed.
+- In an auto hold the icon hides and the auto-hold ring and (A) take the slot. An auto hold is either the disengaged brake hold or openpilot holding the stop while engaged (long stop hold). A stop without an auto hold shows no (A) or ring; the lane-change icon stays (white below 30 km/h, orange while the BSM lamp is on).
 - With the parking brake (EPB) on, the slot shows the comma's red (P) icon (as on the C4) instead of the auto-hold ring, (A) or the lane-change icon.
 - Hazard lights blink both Navdy turn arrows. On the Traverse the turn-signal field stays 0 during hazards, so the Navdy showed nothing before. The comma reads BCM 0x140 byte2 bit7 (the hazard switch; in the CAN study 1 in 420 of 422 s with both lamps lit, 0 in 481 s with one). Lane-change decisions and the fast-car warning do not treat hazards as a turn signal.
 - The auto-hold ring is the timer (as in Wayon sunnypilot, Navdy v191, Traverse); no text is shown.
