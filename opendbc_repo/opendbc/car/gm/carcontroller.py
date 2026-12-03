@@ -600,8 +600,13 @@ class CarController(CarControllerBase):
                      CS.out.cruiseState.standstill and actuators.accel > 0. and
                      actuators.longControlState == LongCtrlState.starting and abs(CS.out.vEgo) <= self.CP.vEgoStarting)
         if self.bolt_camera_long and CC.longActive and actuators.longControlState == LongCtrlState.starting:
-          # what this start sent: its own gas side from a stop (not a pedal tap, not a one-frame start at speed)
-          self.bolt_start_coast = not sng_tap and abs(CS.out.vEgo) < self.CP.vEgoStarting
+          # what this start sent: its own gas side from a stop (not a pedal tap, not a one-frame start at speed). A start
+          # is still one at exactly vEgoStarting (LongControl leaves it above), and a send at speed keeps what an
+          # earlier one of this start set (Codex review 2026-12-02 R4: 0.25 m/s had cleared it before pid).
+          if sng_tap:
+            self.bolt_start_coast = False
+          elif abs(CS.out.vEgo) <= self.CP.vEgoStarting:
+            self.bolt_start_coast = True
         if sng_tap:
           # "Tap" the accelerator pedal to re-engage ACC
           interceptor_gas_cmd = self.params.SNG_INTERCEPTOR_GAS

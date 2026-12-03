@@ -1505,6 +1505,19 @@ def test_a_downhill_start_hands_over_coasting(runtime, monkeypatch, key, ev_tabl
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+@pytest.mark.parametrize("last_v", [0.2, 0.25, 0.26])
+@pytest.mark.parametrize("phase", [0, 1, 2, 3])
+def test_a_downhill_start_coasts_on_up_to_vego_starting(runtime, monkeypatch, key, last_v, phase):
+  """Codex review 2026-12-02 R4: LongControl is still starting at exactly vEgoStarting (0.25 m/s), and a send there had
+  cleared what the start had set, so pid's next command was -540. The last start frames roll from 0 up to last_v."""
+  cp = bolt_cp(runtime, *key)
+  steps = [(0.2, "starting", 0.0)] * (200 + phase) + [(0.2, "starting", last_v)] * 4 + [(0.2, "pid", 0.3)] * 40
+  gas = downhill_frames(runtime, monkeypatch, cp, steps)
+  coast = [g for g in gas[150:] if g is not None]
+  assert len(coast) > 20 and set(coast) == {0}
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
 @pytest.mark.parametrize("phase", [0, 1, 2, 3])
 @pytest.mark.parametrize("v,ask", [(15.0, -0.3), (15.0, -0.15), (3.0, -0.15)])
 def test_engaging_at_speed_brakes_at_once(runtime, monkeypatch, key, phase, v, ask):
