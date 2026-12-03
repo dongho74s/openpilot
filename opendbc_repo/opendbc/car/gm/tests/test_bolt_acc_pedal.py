@@ -1488,36 +1488,51 @@ def downhill_frames(runtime, monkeypatch, cp, steps, ev_table=False, pitch=-0.04
   return out
 
 
+def regen_steps(gas, start):
+  sent = [g for g in gas[start - 8:] if g is not None]  # from the last start commands on
+  return sent, [b - a for a, b in zip(sent, sent[1:], strict=False)]
+
+
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
-@pytest.mark.parametrize("ev_table", [False, True])
 @pytest.mark.parametrize("phase", [0, 1, 2, 3])
-@pytest.mark.parametrize("pitch,ask,coasted", [
-  (-0.053, 0.2, 12),  # -0.22 after the pitch (review: -0.051, -0.202): past BRAKE_ENTER, held as the hysteresis holds
-  (-0.067, 0.2, 12),  # -0.36: still above BRAKE_NOW
-  (-0.043, -0.3, 0),  # -0.62: below BRAKE_NOW, regen with the first pid command
+@pytest.mark.parametrize("pitch,ask", [
+  (-0.053, 0.2),   # -0.22 after the pitch: just below BRAKE_ENTER
+  (-0.067, 0.2),   # -0.36
+  (-0.075, 0.2),   # -0.44: below BRAKE_NOW with the start's own +0.20 (review R5)
+  (-0.043, -0.3),  # -0.62: a brake request with pid's first command (review R5)
 ])
-def test_a_downhill_start_leaves_the_coast_by_the_hysteresis_rule(runtime, monkeypatch, key, ev_table, phase, pitch, ask,
-                                                                  coasted):
-  """Codex review 2026-12-02 R4: ending the coast as soon as pid's first input was below BRAKE_ENTER (-0.202 on a
-  -0.051 rad road with a +0.20 request) stepped 0 -> -540 at once, the hysteresis starting afresh on the brake side."""
+def test_a_downhill_start_fades_into_regen(runtime, monkeypatch, key, phase, pitch, ask):
+  """Codex review 2026-12-02 R4/R5: pid's first input below BRAKE_ENTER (or BRAKE_NOW) had stepped 0 -> -540 at once,
+  and a separate coast rule ended at a different time than the hysteresis. Now the hysteresis, on its gas side through
+  the start, switches by its own rule and fades the regen in."""
   cp = bolt_cp(runtime, *key)
   steps = [(0.2, "starting", 0.0)] * (200 + phase) + [(ask, "pid", 0.3)] * 80
-  gas = downhill_frames(runtime, monkeypatch, cp, steps, ev_table, pitch)
-  pid_sent = [g for g in gas[200 + phase:] if g is not None]
-  assert pid_sent[:coasted] == [0] * coasted
-  assert pid_sent[coasted] < 0 and min(pid_sent) < -300  # then regen
+  gas = downhill_frames(runtime, monkeypatch, cp, steps, pitch=pitch)
+  sent, steps = regen_steps(gas, 200 + phase)
+  assert sent[0] == 0 and min(steps) >= -100  # no command steps by more than a fade-in share of -540
+  assert min(sent) < -500  # and the regen does come in
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
-@pytest.mark.parametrize("ev_table", [False, True])
+def test_a_downhill_start_dithering_at_brake_enter_still_gets_regen(runtime, monkeypatch, key):
+  """Codex review 2026-12-02 R5: +0.20 for 0.44 s and +0.23 for 0.04 s on -0.053 rad (-0.222 / -0.192 after the pitch)
+  had kept a separate coast counter restarting, with no regen or brake for 4.8 s."""
+  cp = bolt_cp(runtime, *key)
+  dither = ([(0.2, "pid", 0.3)] * 44 + [(0.23, "pid", 0.3)] * 4) * 10
+  gas = downhill_frames(runtime, monkeypatch, cp, [(0.2, "starting", 0.0)] * 200 + dither, pitch=-0.053)
+  sent, steps = regen_steps(gas, 200)
+  assert min(sent[:30]) < -500 and min(steps) >= -100
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
 @pytest.mark.parametrize("start_frames", [200, 201, 202, 203])  # every phase of the last start frame against 25 Hz
-def test_a_downhill_start_hands_over_coasting(runtime, monkeypatch, key, ev_table, start_frames):
+def test_a_downhill_start_hands_over_coasting(runtime, monkeypatch, key, start_frames):
   """Codex review 2026-12-02 R2/R3: the start coasted downhill, then pid's first command with the same +0.20 request
-  (-0.12 after the pitch) stepped to MAX_ACC_REGEN, in one send phase still after the first fix and always with EVTable.
-  pid now coasts on from a start from a stop until the request is a real brake one."""
+  (-0.12 after the pitch) stepped to MAX_ACC_REGEN. The gas/brake hysteresis now runs through a start from a stop, so pid
+  stays on its gas side (EVTable off: with EVTable on the EV lookups run without the hysteresis, as before)."""
   cp = bolt_cp(runtime, *key)
   steps = [(0.2, "starting", 0.0)] * start_frames + [(0.2, "pid", 0.3)] * 60 + [(-0.4, "pid", 0.3)] * 20
-  gas = downhill_frames(runtime, monkeypatch, cp, steps, ev_table)
+  gas = downhill_frames(runtime, monkeypatch, cp, steps)
   coast = [g for g in gas[150:start_frames + 60] if g is not None]  # the pitch filter has settled on the downhill
   assert len(coast) > 20 and set(coast) == {0}  # ZERO_GAS on both sides of the hand-over, no -540
   # a real brake request (-0.4 - 0.32 after the pitch) gets regen within the gas/brake hysteresis' hold

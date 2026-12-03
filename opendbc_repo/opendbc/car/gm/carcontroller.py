@@ -17,7 +17,7 @@ from opendbc.car.gm.values import ASCM_INT_CAR, MALIBU_CLUSTER_CAR
 from opendbc.car.gm.stock_fcw import stock_fcw_replay_supported
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
 from opendbc.car.gm.bolt_acc_pedal import BoltAccPedalLongController, supports_bolt_acc_pedal_friction_experiment
-from opendbc.car.gm.gas_brake_hysteresis import BRAKE_ENTER, BRAKE_NOW, HOLD_FRAMES, GasBrakeHysteresis, has_gas_brake_step
+from opendbc.car.gm.gas_brake_hysteresis import GasBrakeHysteresis, has_gas_brake_step
 from opendbc.car.gm.values import DBC, CanBus, CarControllerParams, CruiseButtons, GMFlags, GMSafetyFlags, CC_ONLY_CAR, EV_CAR, AccState, CC_REGEN_PADDLE_CAR, CAR, \
   CAMERA_ACC_CAR, SDGM_CAR, is_bolt_camera_long
 from opendbc.car.interfaces import CarControllerBase
@@ -39,7 +39,6 @@ MIN_STEER_MSG_INTERVAL_MS = 15
 PITCH_DEADZONE = 0.01 # [radians] 0.01 ? 1% grade
 BRAKE_PITCH_FACTOR_BP = [5., 10.] # [m/s] smoothly revert to planned accel at low speeds
 BRAKE_PITCH_FACTOR_V = [0., 1.] # [unitless in [0,1]]; don't touch
-BOLT_START_COAST_MAX_SPEED = 5.0  # m/s: where the brake side's pitch compensation begins (BRAKE_PITCH_FACTOR_BP)
 
 
 def cluster_take_steering_requested(mode, hud_control):
@@ -205,8 +204,7 @@ class CarController(CarControllerBase):
     # Mode 1 and the same car on camera long without a pedal (values.is_bolt_camera_long): one ECM, so they share its
     # stop hold, apply through a resume and the standby gap; only the pedal tap is mode 1's (user request 2026-11-28).
     self.bolt_camera_long = is_bolt_camera_long(CP)
-    self.bolt_start_coast = False  # this start from a stop sent its gas side: pid coasts on from it (see update)
-    self.bolt_start_coast_brake = 0  # 0x2CB commands of that coast with a brake request below BRAKE_ENTER
+    self.bolt_start_from_stop = False  # this start sent its own gas side from a stop: the hysteresis runs through it
     # Bolt ACC with pedal, BoltPedalLongMode 2: StarPilot's whole longitudinal flow replaces the carrot one below (none of
     # carrot's SET/RES button features, 0x2CB, 0x2CD or 0x3D1), and stock ACC is cancelled toward the camera.
     self.bolt_acc_pedal = BoltAccPedalLongController(CP, self.packer_pt, self.packer_ch) \
@@ -478,12 +476,18 @@ class CarController(CarControllerBase):
       longitudinal_command_due, idx = gmcan.get_longitudinal_command_timing(self.CP, CS, self.frame)
       # Every frame, not only those that send: an inactive or non-pid frame between two commands still ends the side
       # (Codex review 2026-11-20 R3).
+      if self.bolt_camera_long and (not CC.longActive or actuators.longControlState != LongCtrlState.starting):
+        self.bolt_start_from_stop = False
+      # A Bolt start from a stop runs the gas/brake hysteresis through starting (on its gas side, as a start never asks
+      # for regen, below), so pid takes over from that side under the hysteresis' own hold and fade-in rules: on a
+      # downhill the pitch can take pid's first input below 0, which a fresh hysteresis sent straight to MAX_ACC_REGEN
+      # (Codex review 2026-12-02 R2-R5; a separate coast rule had differed from the hysteresis at its edges). Not for the
+      # one-frame start of engaging at speed, which would otherwise hold a brake request on the gas side (R3).
+      hysteresis_starting = self.bolt_start_from_stop and actuators.longControlState == LongCtrlState.starting
       if self.gas_brake_hysteresis is not None and (not CC.longActive or CS.out.softHoldActive > 0 or
-                                                    actuators.longControlState != LongCtrlState.pid):
+                                                    (actuators.longControlState != LongCtrlState.pid and
+                                                     not hysteresis_starting)):
         self.gas_brake_hysteresis.reset()
-      if self.bolt_camera_long and (not CC.longActive or
-                                    actuators.longControlState not in (LongCtrlState.starting, LongCtrlState.pid)):
-        self.bolt_start_coast = False
       if longitudinal_command_due:
         # GM: softHold
         stopping = actuators.longControlState == LongCtrlState.stopping or CS.out.softHoldActive > 0
@@ -495,22 +499,10 @@ class CarController(CarControllerBase):
           self.accel_g = ACCELERATION_DUE_TO_GRAVITY * apply_deadzone(self.pitch.x, PITCH_DEADZONE) # driving uphill is positive pitch
           accel += self.accel_g
           brake_accel = actuators.accel + self.accel_g * np.interp(CS.out.vEgo, BRAKE_PITCH_FACTOR_BP, BRAKE_PITCH_FACTOR_V)
-        if self.bolt_camera_long:
+        if self.bolt_camera_long and actuators.longControlState == LongCtrlState.starting:
           # A start never asks for regen: downhill a compensated start below 0 coasts instead of stepping to the Bolt's
-          # maximum regen, which its gas lookup does right below 0 (Codex review 2026-12-02). pid carries that on after a
-          # start from a stop that sent it, so its first command is no step to MAX_ACC_REGEN either, with or without
-          # EVTable, until the car is past BOLT_START_COAST_MAX_SPEED or the request is a brake one by the gas/brake
-          # hysteresis' own rule: below BRAKE_NOW at once, below BRAKE_ENTER for HOLD_FRAMES (Codex review R2-R4: forcing
-          # the hysteresis' side had also delayed a brake request after engaging at speed and was undone when the last
-          # start frame sent; ending the coast at BRAKE_ENTER stepped to -540 when pid's first input was just below it).
-          if actuators.longControlState == LongCtrlState.pid and self.bolt_start_coast:
-            brake_request = min(accel, brake_accel)
-            self.bolt_start_coast_brake = self.bolt_start_coast_brake + 1 if brake_request < BRAKE_ENTER else 0
-            if CS.out.vEgo > BOLT_START_COAST_MAX_SPEED or brake_request < BRAKE_NOW or \
-               self.bolt_start_coast_brake > HOLD_FRAMES:
-              self.bolt_start_coast = False
-          if actuators.longControlState == LongCtrlState.starting or self.bolt_start_coast:
-            accel = max(accel, 0.)
+          # maximum regen, which its gas lookup does right below 0 (Codex review 2026-12-02).
+          accel = max(accel, 0.)
 
         at_full_stop = CC.longActive and CS.out.standstill
         near_stop = CC.longActive and (abs(CS.out.vEgo) < self.params.NEAR_STOP_BRAKE_PHASE)
@@ -558,7 +550,8 @@ class CarController(CarControllerBase):
           else:
             self.apply_gas = int(round(np.interp(accel if self.long_pitch else actuators.accel, self.params.GAS_LOOKUP_BP, self.params.GAS_LOOKUP_V)))
             self.apply_brake = int(round(np.interp(brake_accel if self.long_pitch else actuators.accel, self.params.BRAKE_LOOKUP_BP, self.params.BRAKE_LOOKUP_V)))
-            if self.gas_brake_hysteresis is not None and not stopping and actuators.longControlState == LongCtrlState.pid:
+            if self.gas_brake_hysteresis is not None and not stopping and \
+               (actuators.longControlState == LongCtrlState.pid or hysteresis_starting):
               self.apply_gas, self.apply_brake = self.gas_brake_hysteresis.update(
                 accel if self.long_pitch else actuators.accel, brake_accel if self.long_pitch else actuators.accel,
                 self.apply_gas, self.apply_brake, self.params.ZERO_GAS, self.params.MAX_ACC_REGEN)
@@ -609,10 +602,9 @@ class CarController(CarControllerBase):
           # is still one at exactly vEgoStarting (LongControl leaves it above), and a send at speed keeps what an
           # earlier one of this start set (Codex review 2026-12-02 R4: 0.25 m/s had cleared it before pid).
           if sng_tap:
-            self.bolt_start_coast = False
+            self.bolt_start_from_stop = False
           elif abs(CS.out.vEgo) <= self.CP.vEgoStarting:
-            self.bolt_start_coast = True
-          self.bolt_start_coast_brake = 0
+            self.bolt_start_from_stop = True
         if sng_tap:
           # "Tap" the accelerator pedal to re-engage ACC
           interceptor_gas_cmd = self.params.SNG_INTERCEPTOR_GAS
