@@ -1483,9 +1483,43 @@ def downhill_frames(runtime, monkeypatch, cp, steps, ev_table=False, pitch=-0.04
   monkeypatch.setattr(runtime.controller, "Params", memory_params(EVTable=int(ev_table)))
   controller = runtime.controller.CarController(DBC[cp.carFingerprint], cp)
   out = []
-  for f, (accel, state, v) in enumerate(steps):
-    out.append(gas_2cb(hybrid_step(controller, f, accel=accel, state=state, v=v, cruise_standstill=False, pitch=pitch)))
+  for f, (accel, state, v, *ecm) in enumerate(steps):
+    out.append(gas_2cb(hybrid_step(controller, f, accel=accel, state=state, v=v, cruise_standstill=bool(ecm and ecm[0]),
+                                   pitch=pitch)))
   return out
+
+
+def held_at_the_ecm_standstill(key, frames=200):
+  """Mode 1 taps the pedal while starting in the ECM's standstill; without a pedal LongControl stops and holds."""
+  return [(0.2, "starting", 0.0, True)] * frames if key[1] else [(-0.25, "stopping", 0.0, True)] * frames
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+@pytest.mark.parametrize("own", [1, 2, 3, 4, 5, 8])  # frames of the start's own command once the ECM let go
+def test_a_short_start_hands_over_coasting(runtime, monkeypatch, key, own):
+  """Codex review 2026-12-02 R6: a start whose own command went out only once (the ECM letting go at 0.25 m/s) was not
+  in the hysteresis yet, and pid's first command went 0 -> -540 with the same +0.20 on a -0.043 rad road."""
+  cp = bolt_cp(runtime, *key)
+  steps = held_at_the_ecm_standstill(key) + [(0.2, "starting", 0.25)] * own + [(0.2, "pid", 0.26)] * 40
+  gas = downhill_frames(runtime, monkeypatch, cp, steps)
+  pid_sent = [g for g in gas[200 + own:] if g is not None]
+  assert pid_sent and set(pid_sent) == {0}
+
+
+@pytest.mark.parametrize("between", [0, 1, 2, 3])
+def test_the_last_tap_hands_over_as_sent(runtime, monkeypatch, between):
+  """Codex review 2026-12-02 R6: when the last start command was a pedal tap (the ECM back in its standstill, gas -500),
+  pid's first command had depended on whether a non-send start frame came between (0 or -540). The tap's frame now ends
+  the start's hysteresis in that frame, so pid starts afresh from what was sent, in every phase."""
+  cp = bolt_cp(runtime, BOLT, True, False)
+  steps = [(0.2, "starting", 0.0)] * 200 + [(0.2, "starting", 0.25, True)] * 4
+  gas = downhill_frames(runtime, monkeypatch, cp, steps)
+  last_tap = max(i for i, g in enumerate(gas) if g is not None)
+  assert gas[last_tap] == -500  # INACTIVE_REGEN with the tap
+  steps = steps[:last_tap + 1] + [(0.2, "starting", 0.25, True)] * between + [(0.2, "pid", 0.26)] * 20
+  gas = downhill_frames(runtime, monkeypatch, cp, steps)
+  pid_sent = [g for g in gas[last_tap + 1 + between:] if g is not None]
+  assert pid_sent[0] == -540
 
 
 def regen_steps(gas, start):

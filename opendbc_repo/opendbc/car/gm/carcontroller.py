@@ -476,8 +476,15 @@ class CarController(CarControllerBase):
       longitudinal_command_due, idx = gmcan.get_longitudinal_command_timing(self.CP, CS, self.frame)
       # Every frame, not only those that send: an inactive or non-pid frame between two commands still ends the side
       # (Codex review 2026-11-20 R3).
-      if self.bolt_camera_long and (not CC.longActive or actuators.longControlState != LongCtrlState.starting):
-        self.bolt_start_from_stop = False
+      if self.bolt_camera_long:
+        # Decided before this frame's hysteresis reset and update, so the first start command of its own is in it and a
+        # pedal tap's frame (ECM standstill: the tap replaces the start's gas) is out of it in the same frame (Codex
+        # review 2026-12-02 R6). Up to twice vEgoStarting, as LongControl decided starting on the carState before; the
+        # one-frame start of engaging at speed stays out.
+        if not CC.longActive or actuators.longControlState != LongCtrlState.starting or CS.out.cruiseState.standstill:
+          self.bolt_start_from_stop = False
+        elif abs(CS.out.vEgo) <= 2. * self.CP.vEgoStarting:
+          self.bolt_start_from_stop = True
       # A Bolt start from a stop runs the gas/brake hysteresis through starting (on its gas side, as a start never asks
       # for regen, below), so pid takes over from that side under the hysteresis' own hold and fade-in rules: on a
       # downhill the pitch can take pid's first input below 0, which a fresh hysteresis sent straight to MAX_ACC_REGEN
@@ -597,14 +604,6 @@ class CarController(CarControllerBase):
           sng_tap = (self.CP.enableGasInterceptorDEPRECATED and CC.longActive and not stopping and
                      CS.out.cruiseState.standstill and actuators.accel > 0. and
                      actuators.longControlState == LongCtrlState.starting and abs(CS.out.vEgo) <= self.CP.vEgoStarting)
-        if self.bolt_camera_long and CC.longActive and actuators.longControlState == LongCtrlState.starting:
-          # what this start sent: its own gas side from a stop (not a pedal tap, not a one-frame start at speed). A start
-          # is still one at exactly vEgoStarting (LongControl leaves it above), and a send at speed keeps what an
-          # earlier one of this start set (Codex review 2026-12-02 R4: 0.25 m/s had cleared it before pid).
-          if sng_tap:
-            self.bolt_start_from_stop = False
-          elif abs(CS.out.vEgo) <= self.CP.vEgoStarting:
-            self.bolt_start_from_stop = True
         if sng_tap:
           # "Tap" the accelerator pedal to re-engage ACC
           interceptor_gas_cmd = self.params.SNG_INTERCEPTOR_GAS
