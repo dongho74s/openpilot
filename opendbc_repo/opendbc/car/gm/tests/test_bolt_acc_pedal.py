@@ -1506,6 +1506,17 @@ def test_a_short_start_hands_over_coasting(runtime, monkeypatch, key, own):
   assert pid_sent and set(pid_sent) == {0}
 
 
+@pytest.mark.parametrize("phase", [0, 1, 2, 3])
+def test_an_ecm_standstill_without_a_tap_keeps_the_start(runtime, monkeypatch, phase):
+  """Codex review 2026-12-02 R7: the ECM's standstill coming in on the last start frame with the car already past
+  vEgoStarting (no tap: the start's own gas 0 goes out) had cleared the start's hysteresis, and pid stepped 0 -> -540."""
+  cp = bolt_cp(runtime, BOLT, True, False)
+  steps = [(0.2, "starting", 0.0)] * (200 + phase) + [(0.2, "starting", 0.26, True)] + [(0.2, "pid", 0.27)] * 40
+  gas = downhill_frames(runtime, monkeypatch, cp, steps)
+  sent = [g for g in gas[150:] if g is not None]
+  assert sent and set(sent) == {0}
+
+
 @pytest.mark.parametrize("between", [0, 1, 2, 3])
 def test_the_last_tap_hands_over_as_sent(runtime, monkeypatch, between):
   """Codex review 2026-12-02 R6: when the last start command was a pedal tap (the ECM back in its standstill, gas -500),
@@ -1588,7 +1599,8 @@ def test_a_downhill_start_coasts_on_up_to_vego_starting(runtime, monkeypatch, ke
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
 @pytest.mark.parametrize("phase", [0, 1, 2, 3])
-@pytest.mark.parametrize("v,ask", [(15.0, -0.3), (15.0, -0.15), (3.0, -0.15)])
+@pytest.mark.parametrize("v,ask", [(15.0, -0.3), (15.0, -0.15), (3.0, -0.15),
+                                   (0.26, -0.15), (0.3, -0.15), (0.3, -0.3), (0.5, -0.15)])  # review R7: rolling slowly
 def test_engaging_at_speed_brakes_at_once(runtime, monkeypatch, key, phase, v, ask):
   """Codex review 2026-12-02 R3: forcing the hysteresis' gas side on every start had made engaging at 15 m/s with a -0.30
   request coast for 11 commands (about 0.46 s), and -0.15 for good. A one-frame start at speed (or the driver's gas

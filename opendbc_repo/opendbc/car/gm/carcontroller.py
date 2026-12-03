@@ -205,6 +205,8 @@ class CarController(CarControllerBase):
     # stop hold, apply through a resume and the standby gap; only the pedal tap is mode 1's (user request 2026-11-28).
     self.bolt_camera_long = is_bolt_camera_long(CP)
     self.bolt_start_from_stop = False  # this start sent its own gas side from a stop: the hysteresis runs through it
+    self.bolt_start_seen_stop = False  # this start came out of stopping or has had the wheels still
+    self.bolt_last_long_state = LongCtrlState.off  # LongControl's state in the frame before
     # Bolt ACC with pedal, BoltPedalLongMode 2: StarPilot's whole longitudinal flow replaces the carrot one below (none of
     # carrot's SET/RES button features, 0x2CB, 0x2CD or 0x3D1), and stock ACC is cancelled toward the camera.
     self.bolt_acc_pedal = BoltAccPedalLongController(CP, self.packer_pt, self.packer_ch) \
@@ -239,6 +241,12 @@ class CarController(CarControllerBase):
       ####for safety. end.
 
     return pedal_gas, press_regen_paddle
+
+  def bolt_pedal_tap(self, CC, CS, actuators, stopping) -> bool:
+    """Mode 1's pedal tap out of the ECM's standstill (see update)."""
+    return bool(self.bolt_acc_pedal_sng and self.CP.enableGasInterceptorDEPRECATED and CC.longActive and not stopping and
+                CS.out.cruiseState.standstill and actuators.accel > 0. and
+                actuators.longControlState == LongCtrlState.starting and abs(CS.out.vEgo) <= self.CP.vEgoStarting)
 
   def ease_stop_brake(self, CC, CS, stopping):
     """Ease the brake off just before the stop, like a driver (StopBrakeEase, user request 2026-11-26): from
@@ -478,13 +486,22 @@ class CarController(CarControllerBase):
       # (Codex review 2026-11-20 R3).
       if self.bolt_camera_long:
         # Decided before this frame's hysteresis reset and update, so the first start command of its own is in it and a
-        # pedal tap's frame (ECM standstill: the tap replaces the start's gas) is out of it in the same frame (Codex
-        # review 2026-12-02 R6). Up to twice vEgoStarting, as LongControl decided starting on the carState before; the
-        # one-frame start of engaging at speed stays out.
-        if not CC.longActive or actuators.longControlState != LongCtrlState.starting or CS.out.cruiseState.standstill:
+        # pedal tap's frame (the tap replaces the start's gas: the same condition as the tap below) is out of it in the
+        # same frame (Codex review 2026-12-02 R6/R7). Only a start that came out of stopping or has had the wheels still:
+        # engaging (or the driver's gas ending) while rolling, even slowly, is no start from a stop (R3/R7). Up to twice
+        # vEgoStarting, as LongControl decided starting on the carState before.
+        starting = CC.longActive and actuators.longControlState == LongCtrlState.starting
+        if not starting:
+          self.bolt_start_seen_stop = False
           self.bolt_start_from_stop = False
-        elif abs(CS.out.vEgo) <= 2. * self.CP.vEgoStarting:
-          self.bolt_start_from_stop = True
+        else:
+          if CS.out.standstill or self.bolt_last_long_state == LongCtrlState.stopping:
+            self.bolt_start_seen_stop = True
+          if self.bolt_pedal_tap(CC, CS, actuators, CS.out.softHoldActive > 0):
+            self.bolt_start_from_stop = False
+          elif self.bolt_start_seen_stop and abs(CS.out.vEgo) <= 2. * self.CP.vEgoStarting:
+            self.bolt_start_from_stop = True
+        self.bolt_last_long_state = actuators.longControlState if CC.longActive else LongCtrlState.off
       # A Bolt start from a stop runs the gas/brake hysteresis through starting (on its gas side, as a start never asks
       # for regen, below), so pid takes over from that side under the hysteresis' own hold and fade-in rules: on a
       # downhill the pitch can take pid's first input below 0, which a fresh hysteresis sent straight to MAX_ACC_REGEN
@@ -601,9 +618,7 @@ class CarController(CarControllerBase):
           # request decides, not the pitch-compensated gas: this car's start can be as low as 0.15 m/s^2, which a
           # downhill turns into regen, and the ECM then never left its standstill (Codex review 2026-11-20 R2). Inactive
           # and soft hold frames keep blocking it, as INACTIVE_REGEN did before (Codex review 2026-11-20 N1).
-          sng_tap = (self.CP.enableGasInterceptorDEPRECATED and CC.longActive and not stopping and
-                     CS.out.cruiseState.standstill and actuators.accel > 0. and
-                     actuators.longControlState == LongCtrlState.starting and abs(CS.out.vEgo) <= self.CP.vEgoStarting)
+          sng_tap = self.bolt_pedal_tap(CC, CS, actuators, stopping)
         if sng_tap:
           # "Tap" the accelerator pedal to re-engage ACC
           interceptor_gas_cmd = self.params.SNG_INTERCEPTOR_GAS
