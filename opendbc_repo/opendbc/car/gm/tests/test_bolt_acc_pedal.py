@@ -1479,13 +1479,33 @@ def test_a_downhill_start_coasts_instead_of_regen(runtime, monkeypatch):
     assert 0 < start_gas(runtime, monkeypatch, cp, pitch=-0.02, accel=0.55) < 370, key
 
 
-def downhill_frames(runtime, monkeypatch, cp, steps, ev_table=False):
+def downhill_frames(runtime, monkeypatch, cp, steps, ev_table=False, pitch=-0.043):
   monkeypatch.setattr(runtime.controller, "Params", memory_params(EVTable=int(ev_table)))
   controller = runtime.controller.CarController(DBC[cp.carFingerprint], cp)
   out = []
   for f, (accel, state, v) in enumerate(steps):
-    out.append(gas_2cb(hybrid_step(controller, f, accel=accel, state=state, v=v, cruise_standstill=False, pitch=-0.043)))
+    out.append(gas_2cb(hybrid_step(controller, f, accel=accel, state=state, v=v, cruise_standstill=False, pitch=pitch)))
   return out
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+@pytest.mark.parametrize("ev_table", [False, True])
+@pytest.mark.parametrize("phase", [0, 1, 2, 3])
+@pytest.mark.parametrize("pitch,ask,coasted", [
+  (-0.053, 0.2, 12),  # -0.22 after the pitch (review: -0.051, -0.202): past BRAKE_ENTER, held as the hysteresis holds
+  (-0.067, 0.2, 12),  # -0.36: still above BRAKE_NOW
+  (-0.043, -0.3, 0),  # -0.62: below BRAKE_NOW, regen with the first pid command
+])
+def test_a_downhill_start_leaves_the_coast_by_the_hysteresis_rule(runtime, monkeypatch, key, ev_table, phase, pitch, ask,
+                                                                  coasted):
+  """Codex review 2026-12-02 R4: ending the coast as soon as pid's first input was below BRAKE_ENTER (-0.202 on a
+  -0.051 rad road with a +0.20 request) stepped 0 -> -540 at once, the hysteresis starting afresh on the brake side."""
+  cp = bolt_cp(runtime, *key)
+  steps = [(0.2, "starting", 0.0)] * (200 + phase) + [(ask, "pid", 0.3)] * 80
+  gas = downhill_frames(runtime, monkeypatch, cp, steps, ev_table, pitch)
+  pid_sent = [g for g in gas[200 + phase:] if g is not None]
+  assert pid_sent[:coasted] == [0] * coasted
+  assert pid_sent[coasted] < 0 and min(pid_sent) < -300  # then regen
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))

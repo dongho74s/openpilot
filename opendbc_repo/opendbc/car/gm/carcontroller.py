@@ -17,7 +17,7 @@ from opendbc.car.gm.values import ASCM_INT_CAR, MALIBU_CLUSTER_CAR
 from opendbc.car.gm.stock_fcw import stock_fcw_replay_supported
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
 from opendbc.car.gm.bolt_acc_pedal import BoltAccPedalLongController, supports_bolt_acc_pedal_friction_experiment
-from opendbc.car.gm.gas_brake_hysteresis import BRAKE_ENTER, GasBrakeHysteresis, has_gas_brake_step
+from opendbc.car.gm.gas_brake_hysteresis import BRAKE_ENTER, BRAKE_NOW, HOLD_FRAMES, GasBrakeHysteresis, has_gas_brake_step
 from opendbc.car.gm.values import DBC, CanBus, CarControllerParams, CruiseButtons, GMFlags, GMSafetyFlags, CC_ONLY_CAR, EV_CAR, AccState, CC_REGEN_PADDLE_CAR, CAR, \
   CAMERA_ACC_CAR, SDGM_CAR, is_bolt_camera_long
 from opendbc.car.interfaces import CarControllerBase
@@ -206,6 +206,7 @@ class CarController(CarControllerBase):
     # stop hold, apply through a resume and the standby gap; only the pedal tap is mode 1's (user request 2026-11-28).
     self.bolt_camera_long = is_bolt_camera_long(CP)
     self.bolt_start_coast = False  # this start from a stop sent its gas side: pid coasts on from it (see update)
+    self.bolt_start_coast_brake = 0  # 0x2CB commands of that coast with a brake request below BRAKE_ENTER
     # Bolt ACC with pedal, BoltPedalLongMode 2: StarPilot's whole longitudinal flow replaces the carrot one below (none of
     # carrot's SET/RES button features, 0x2CB, 0x2CD or 0x3D1), and stock ACC is cancelled toward the camera.
     self.bolt_acc_pedal = BoltAccPedalLongController(CP, self.packer_pt, self.packer_ch) \
@@ -497,13 +498,17 @@ class CarController(CarControllerBase):
         if self.bolt_camera_long:
           # A start never asks for regen: downhill a compensated start below 0 coasts instead of stepping to the Bolt's
           # maximum regen, which its gas lookup does right below 0 (Codex review 2026-12-02). pid carries that on after a
-          # start from a stop that sent it, until its request is a real brake one (below the gas/brake hysteresis'
-          # BRAKE_ENTER) or the car is past BOLT_START_COAST_MAX_SPEED, so its first command is no step to MAX_ACC_REGEN
-          # either, with or without EVTable (Codex review R2/R3: forcing the hysteresis' side had also delayed a brake
-          # request after engaging at speed, and was undone when the last start frame sent).
-          if actuators.longControlState == LongCtrlState.pid and \
-             (accel < BRAKE_ENTER or CS.out.vEgo > BOLT_START_COAST_MAX_SPEED):
-            self.bolt_start_coast = False
+          # start from a stop that sent it, so its first command is no step to MAX_ACC_REGEN either, with or without
+          # EVTable, until the car is past BOLT_START_COAST_MAX_SPEED or the request is a brake one by the gas/brake
+          # hysteresis' own rule: below BRAKE_NOW at once, below BRAKE_ENTER for HOLD_FRAMES (Codex review R2-R4: forcing
+          # the hysteresis' side had also delayed a brake request after engaging at speed and was undone when the last
+          # start frame sent; ending the coast at BRAKE_ENTER stepped to -540 when pid's first input was just below it).
+          if actuators.longControlState == LongCtrlState.pid and self.bolt_start_coast:
+            brake_request = min(accel, brake_accel)
+            self.bolt_start_coast_brake = self.bolt_start_coast_brake + 1 if brake_request < BRAKE_ENTER else 0
+            if CS.out.vEgo > BOLT_START_COAST_MAX_SPEED or brake_request < BRAKE_NOW or \
+               self.bolt_start_coast_brake > HOLD_FRAMES:
+              self.bolt_start_coast = False
           if actuators.longControlState == LongCtrlState.starting or self.bolt_start_coast:
             accel = max(accel, 0.)
 
@@ -607,6 +612,7 @@ class CarController(CarControllerBase):
             self.bolt_start_coast = False
           elif abs(CS.out.vEgo) <= self.CP.vEgoStarting:
             self.bolt_start_coast = True
+          self.bolt_start_coast_brake = 0
         if sng_tap:
           # "Tap" the accelerator pedal to re-engage ACC
           interceptor_gas_cmd = self.params.SNG_INTERCEPTOR_GAS
