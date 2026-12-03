@@ -455,6 +455,17 @@ class TestLaneChangeIcon:
     assert lane_codes(lane_payload(selfdrive_state=selfdrive(active=False))) == (self.W, self.W)
     assert lane_codes(lane_payload({"vEgo": slow, "leftBlindspot": True})) == (self.O, self.W)
 
+  def test_helper_obstacle_orange_only_from_lane_change_speed(self):
+    # Radar side object or the helper's 2 s BSD hold: hidden below 30 km/h; the BSM lamp itself still shows there.
+    slow, floor = LANE_CHANGE_MIN_KPH / 3.6 - 0.1, LANE_CHANGE_MIN_KPH / 3.6
+    left_car = lane_meta(obstacle=(True, False))
+    assert lane_codes(lane_payload({"vEgo": slow}, left_car)) == (self.W, self.W)
+    assert lane_codes(lane_payload({"vEgo": 0.0}, left_car)) == (self.W, self.W)
+    assert lane_codes(lane_payload({"vEgo": floor}, left_car)) == (self.O, self.G)
+    assert lane_codes(lane_payload({"vEgo": slow, "rightBlindspot": True}, left_car)) == (self.W, self.O)
+    # Not engaged but fast: still orange (a car is a car), the other side white.
+    assert lane_codes(lane_payload({"vEgo": floor}, left_car, lat_active=False)) == (self.O, self.W)
+
   def test_solid_line_whites_only_that_side(self):
     # Hyundai-style code: type 1 = solid, 0 = dashed (model probability above 0.3)
     p = lane_payload({"leftLaneLine": 11, "rightLaneLine": 10})
