@@ -3,9 +3,14 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["048c8151"],
+      "ko": "나브디 먼 정차 차 표시를 넓혔습니다. 레이더가 '움직이다 선 차'로 본 차가 우리 경로 60~150 m 앞에 있으면 브레이크등 켠 차로 보여 줍니다(77 m 안쪽은 제자리, 더 멀면 도로 그림 끝). 경로 옆 허용 폭을 2.0 m로 넓히고, 레이더가 잠깐 놓쳐도 1초 더 보여 줍니다. 처음 기준으로는 거의 뜨지 않았습니다.",
+      "en": "Navdy far stopped car cue widened: a vehicle the radar calls stopped (was moving) 60-150 m ahead in our path shows with brake lamps (where it is up to 77 m, at the end of the drawn road beyond), within 2.0 m of the path, kept 1 s after the radar loses it. The first rule almost never showed."
+    },
+    {
       "commits": ["d773e8de", "8661f75b"],
-      "ko": "나브디: 레이더로 아는 것을 차 그림에 더 보여 줍니다. 우리 차로로 끼어드는 차는 노란색, 앞차가 차로를 빠져나가는 중이면 앞차가 회색으로 바뀝니다. 앞차의 앞차가 세게 감속하면 그 차 브레이크등이 켜집니다(보통 앞차보다 1초쯤 먼저). 80~150 m 앞에 멈춰 선 차가 있으면 도로 그림 끝에 브레이크등 켠 차로 보여 줍니다. 마주 오는 차는 전조등 켠 앞모습으로 그립니다. 레이더가 가려지면 오토홀드 자리에 주황 레이더 아이콘이 뜹니다. 노란색·앞모습·레이더 아이콘은 나브디 HUD v192가 있어야 보입니다. 표시만 바뀌고 주행 제어는 그대로입니다.",
-      "en": "Navdy: more of what the radar knows on the vehicle drawing. A car cutting into our lane turns yellow; the lead turns grey while it leaves our lane; the car ahead of the lead gets brake lamps when it brakes hard (typically about 1 s before the lead does); a stopped car 80-150 m ahead shows at the end of the drawn road with brake lamps; oncoming cars are drawn from the front with headlights on; a blocked radar shows an orange radar icon in the auto-hold slot. Yellow, front views and the radar icon need Navdy HUD v192. Display only; driving control is unchanged."
+      "ko": "나브디: 레이더로 아는 것을 차 그림에 더 보여 줍니다. 우리 차로로 끼어드는 차는 코랄 주황, 앞차가 차로를 빠져나가는 중이면 앞차가 회색으로 바뀝니다. 앞차의 앞차가 세게 감속하면 그 차 브레이크등이 켜집니다(보통 앞차보다 1초쯤 먼저). 80~150 m 앞에 멈춰 선 차가 있으면 도로 그림 끝에 브레이크등 켠 차로 보여 줍니다. 마주 오는 차는 전조등 켠 앞모습으로 그립니다. 레이더가 가려지면 오토홀드 자리에 주황 레이더 아이콘이 뜹니다. 코랄 주황·앞모습·레이더 아이콘은 나브디 HUD v192가 있어야 보입니다. 표시만 바뀌고 주행 제어는 그대로입니다.",
+      "en": "Navdy: more of what the radar knows on the vehicle drawing. A car cutting into our lane turns coral orange; the lead turns grey while it leaves our lane; the car ahead of the lead gets brake lamps when it brakes hard (typically about 1 s before the lead does); a stopped car 80-150 m ahead shows at the end of the drawn road with brake lamps; oncoming cars are drawn from the front with headlights on; a blocked radar shows an orange radar icon in the auto-hold slot. Coral, front views and the radar icon need Navdy HUD v192. Display only; driving control is unchanged."
     },
     {
       "commits": ["484dc574", "4d768a9d", "98bf4e52", "52752656", "2cb7c56b", "21e5bb49", "8ed65a0c", "1de32f23", "ec664558"],
