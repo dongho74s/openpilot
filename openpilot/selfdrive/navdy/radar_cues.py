@@ -14,7 +14,7 @@ Runs after the vehicle overlay and the camera annotation, before settle_overlaps
    the HUD road reaches, is drawn at the road's far end with its brake lamps lit: 4 of 5 such sightings at 43 km/h or
    more were real queues we then stopped in;
  - radarBlocked is sent while the radar's sensor-blocked bit has been set RADAR_BLOCKED_HOLD (never seen in the logs).
-Oncoming vehicles are dropped earlier, in VehicleOverlay.update.
+Oncoming vehicles get facing 'front' earlier, in VehicleOverlay.update (HUD v192 draws them from the front, headlights on).
 """
 from __future__ import annotations
 
