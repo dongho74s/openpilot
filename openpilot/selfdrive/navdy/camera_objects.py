@@ -29,7 +29,15 @@ TUNNEL_MAX_AGE = 1.0  # about a dozen bursts; this feed parses only the newest e
 def boottime_seconds() -> float:
   """The clock of the CAN events' logMonoTime (pandad nanos_since_boot); time.monotonic() lags it after a suspend."""
   return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
-WANTED = frozenset(TRACK_ADDRESSES + (LAMP_ADDRESS, TUNNEL_ADDRESS))
+# Front radar object list (same bus, one 13.5 Hz burst 0x460..0x47F sharing a 2-bit burst id): slots 1..20, slot 1 the
+# nearest in-path target (Nov 2026 CAN map, TRAVERSE_CAN_BITMAP_APPENDIX). DynProp 1 stationary / 2 stopped (was moving)
+# / 3 same direction / 4 oncoming. 0x475 byte1 bits7-2 = slot 1's cut-out potential, 0.02 per bit. 0x460 byte5 bit5 =
+# FLRRSnsrBlckd (sensor blocked). Display only (radar_cues.py).
+RADAR_TRACK_ADDRESSES = tuple(range(0x461, 0x475))
+RADAR_INFO1_ADDRESS = 0x475
+RADAR_MAX_AGE = 0.3          # about four bursts
+RADAR_BLOCKED_HOLD = 2.0     # the blocked bit must stay set this long before the HUD is told
+WANTED = frozenset(TRACK_ADDRESSES + (LAMP_ADDRESS, TUNNEL_ADDRESS, RADAR_INFO1_ADDRESS) + RADAR_TRACK_ADDRESSES)
 KINDS = {1: 'car', 2: 'truck', 3: 'moto', 4: 'ped'}
 OBJECT_MAX_AGE = 0.25  # tracks arrive at 25 Hz
 TURN_HOLD = 1.2  # the code drops between flashes; keep the side while it keeps coming back
@@ -59,6 +67,19 @@ def decode_track(data: bytes) -> dict | None:
           'lateral': -rng * math.sin(azimuth), 'width': (data[7] & 0x3F) * 0.25}
 
 
+def decode_radar_track(data: bytes) -> dict | None:
+  """One F_LRR_Obj_Track frame -> {'id', 'distance' (radar dRel), 'lateral' (right-positive), 'rangeRate', 'dyn'}."""
+  if len(data) != 8 or (data[0] >> 6) == 0:
+    return None
+  rng = (((data[0] & 0x3F) << 5) | (data[1] >> 3)) * 0.125
+  if rng > 255.0:
+    return None
+  range_rate = _signed(((data[1] & 7) << 8) | data[2], 11) * 0.125
+  azimuth = math.radians(_signed(((data[4] & 0xF) << 8) | data[5], 12) * 0.125)   # left-positive
+  return {'id': data[7] & 0x3F, 'distance': rng * math.cos(azimuth), 'lateral': -rng * math.sin(azimuth),
+          'rangeRate': range_rate, 'dyn': (data[4] >> 4) & 7}
+
+
 def decode_lamps(data: bytes) -> tuple[bool, int] | None:
   if len(data) != 8:
     return None
@@ -74,6 +95,9 @@ class CameraObjects:
     self.lamps = None                      # (time, brake, turn code, object id) from a B paired with A
     self.turn_seen = (0, -math.inf, 0)     # (code, time, object id) of the last left/right observation
     self.tunnel_seen = (-math.inf, False)  # (time, tunnel bit) of the newest radar header
+    self.radar_header = (-math.inf, -1)    # (time, burst id) of the newest radar header
+    self.radar_frames: dict[int, tuple[float, bytes]] = {}   # radar object slots and 0x475, newest frame each
+    self.blocked_since = None              # radar time the blocked bit was first seen set, None while clear
 
   def clear(self):
     with self.lock:
@@ -82,6 +106,9 @@ class CameraObjects:
       self.lamps = None
       self.turn_seen = (0, -math.inf, 0)
       self.tunnel_seen = (-math.inf, False)
+      self.radar_header = (-math.inf, -1)
+      self.radar_frames.clear()
+      self.blocked_since = None
 
   def feed(self, frames, now: float) -> None:
     """frames: iterable of (address, data, src)."""
@@ -93,6 +120,14 @@ class CameraObjects:
         if address == TUNNEL_ADDRESS:
           if now >= self.tunnel_seen[0]:
             self.tunnel_seen = (now, bool(data[3] & 0x08))
+            self.radar_header = (now, data[0] >> 6)
+            if not data[5] & 0x20:
+              self.blocked_since = None
+            elif self.blocked_since is None:
+              self.blocked_since = now
+          continue
+        if address == RADAR_INFO1_ADDRESS or address in RADAR_TRACK_ADDRESSES:
+          self.radar_frames[address] = (now, data)
           continue
         if address == LAMP_ADDRESS:
           self._lamp_frame(data, now)
@@ -140,6 +175,37 @@ class CameraObjects:
     if now is None:
       now = boottime_seconds()
     return value if 0 <= now - seen <= TUNNEL_MAX_AGE else None
+
+  def radar(self, now: float | None = None) -> dict | None:
+    """The newest radar burst: {'tracks': [...], 'cutOut1': slot 1's cut-out potential or None, 'slot1': its id or None,
+    'blocked': sensor-blocked bit set for RADAR_BLOCKED_HOLD}, or None without a fresh header. Only frames carrying
+    the header's burst id are used. Same clock rule as tunnel()."""
+    with self.lock:
+      seen, burst = self.radar_header
+      frames = dict(self.radar_frames)
+      blocked_since = self.blocked_since
+    if now is None:
+      now = boottime_seconds()
+    if not 0 <= now - seen <= RADAR_MAX_AGE:
+      return None
+
+    def current(address, burst_of):
+      entry = frames.get(address)
+      return entry[1] if entry is not None and burst_of(entry[1]) == burst and 0 <= now - entry[0] <= RADAR_MAX_AGE else None
+
+    tracks, slot1 = [], None
+    for slot, address in enumerate(RADAR_TRACK_ADDRESSES, start=1):
+      data = current(address, lambda d: d[7] >> 6)
+      track = decode_radar_track(data) if data is not None else None
+      if track is not None:
+        track['slot'] = slot
+        tracks.append(track)
+        if slot == 1:
+          slot1 = track['id']
+    info = current(RADAR_INFO1_ADDRESS, lambda d: d[0] & 3)
+    cut_out = (info[1] >> 2) * 0.02 if info is not None and slot1 is not None else None
+    blocked = blocked_since is not None and now - blocked_since >= RADAR_BLOCKED_HOLD
+    return {'tracks': tracks, 'cutOut1': cut_out, 'slot1': slot1, 'blocked': blocked}
 
   def snapshot(self, now: float) -> tuple[list[dict], dict | None]:
     """Objects and track-1 lamps from one consistent state (one lock), lamps tagged with their object id."""

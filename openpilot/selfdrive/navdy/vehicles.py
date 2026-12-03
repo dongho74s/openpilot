@@ -41,6 +41,12 @@ MAX_DISTANCE = 80.0
 RADAR_HOLD = 0.8
 STATIONARY_MPS = 2.0
 STATIONARY_EGO_MPS = 5.0
+# A radar point moving toward us this fast (vLead = vRel + v_ego, ground speed) while we drive is an oncoming lane's
+# vehicle. Its entry gets facing 'front': HUD v192 draws it from the front with its headlights on (user request
+# 2026-12-03: "마주 오는 차는 라이트가 들어오게"), older HUDs from behind as before. Traverse logs 11/30-12/3: the radar's own
+# 'oncoming' class (DynProp 4) was present in 12 % of moving frames, mostly 3-15 m left; liveTracks points with
+# vLead < -3 m/s in 10 %.
+ONCOMING_MPS = 3.0
 
 
 def vehicle_lane(model, distance, lateral):
@@ -214,6 +220,7 @@ class VehicleOverlay:
 
     leads = payload['navVehicles']
     candidates = []  # (ident, distance, lateral, lane, vRel) of confirmed points in a lane
+    oncoming = set()  # idents of candidates moving toward us
     for ident, track in self.tracks.items():
       # Drawn only within TRACK_HOLD of its last sighting, also when no new snapshot has come since (Codex review
       # 2026-11-16, N3): the snapshot's own age alone would let a remembered point outlive the hold.
@@ -223,6 +230,9 @@ class VehicleOverlay:
       distance = track['dRel'] + track['vRel'] * (self.timestamp - track['time'])  # held: coast to this snapshot
       if not 2.0 <= distance <= MAX_DISTANCE:
         continue
+      ground, ego = track.get('vLead', math.nan), track.get('ego', math.nan)
+      if math.isfinite(ground) and math.isfinite(ego) and ego >= STATIONARY_EGO_MPS and ground <= -ONCOMING_MPS:
+        oncoming.add(ident)
       if not _camera_covers(camera_objects, distance, lateral):
         if camera_objects is not None and self.timestamp - track['since'] < RADAR_HOLD:
           continue
@@ -293,6 +303,8 @@ class VehicleOverlay:
         'relativeSpeedMps': rounded(speed), 'lateralM': rounded(lateral, 2),
         'lane': lane, 'source': 'radar', 'longitudinalLead': False, 'confidence': 0.65, 'colorRole': 0,
       })
+      if ident in oncoming:
+        surrounding[-1]['facing'] = 'front'
     surrounding.sort(key=lambda vehicle: vehicle['distanceM'])
     selected = leads + surrounding[:max(0, MAX_VEHICLES - len(leads))]
     payload['navVehicles'] = sorted(selected, key=lambda vehicle: vehicle['distanceM'], reverse=True)

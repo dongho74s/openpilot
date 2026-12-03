@@ -29,6 +29,7 @@ from openpilot.selfdrive.navdy.diagnostics import LinkDiagnostics, public_error
 from openpilot.selfdrive.navdy.feedback import is_no_observation
 from openpilot.selfdrive.navdy.journal import CONNECT_TIMINGS, LocalJournal, sanitize
 from openpilot.selfdrive.navdy.camera_objects import CameraObjects
+from openpilot.selfdrive.navdy.radar_cues import RadarCues
 from openpilot.selfdrive.navdy.vehicles import VehicleOverlay, annotate_camera
 from openpilot.selfdrive.navdy.sprite_overlap import settle_overlaps
 from openpilot.selfdrive.navdy.policy import read_transport_mode, transport_policy
@@ -215,7 +216,7 @@ def trip_inputs(sm, sources=None) -> dict:
 
 
 def live_payload(sm, sequence, *, sources=None, door_open=False, ambient_override=None, vehicles=None, dark_ambient=None,
-                 camera=None, tunnel=None, trip=None, radar_alignment=None):
+                 camera=None, tunnel=None, trip=None, radar_alignment=None, cues=None):
   from openpilot.selfdrive.navdy.display import payload_from_messages, resolve_operating_state
   sources = display_sources(sm) if sources is None else sources
 
@@ -247,6 +248,14 @@ def live_payload(sm, sequence, *, sources=None, door_open=False, ambient_overrid
   if camera is not None:
     annotate_camera(payload, recent('modelV2'), objects, lamps,
                     lanes=None if vehicles is None else vehicles.camera_lanes, now=camera_now)
+  if vehicles is not None and cues is not None:
+    try:
+      cues.apply(payload, recent('radarState'), camera.radar() if camera is not None else None, recent('modelV2'),
+                 now=time.monotonic(), v_ego=float(car_state.vEgo) if car_state is not None else math.nan,
+                 radar_alignment=radar_alignment)
+    except Exception:
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.exception('navdy radar cues failed; drawing vehicles without them')
   if vehicles is not None:
     try:
       settle_overlaps(payload, recent('modelV2'))  # last: needs every entry's kind, yaw and sprite scale
@@ -320,6 +329,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     model_route_path = feedback.with_name(feedback.stem + '-model-route.json')
     model_route_cache = ModelRouteCache(model_route_path, atomic_json)
     vehicles = VehicleOverlay()
+    cues = RadarCues()
     camera = CameraObjects()
     doors = DoorMonitor(camera=camera)
     dark_ambient = DarkAmbient()
@@ -490,7 +500,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           camera_on = doors.gm and device is not None and bool(device.started)
           payload = live_payload(sm, sequence, sources=sources, door_open=doors.door_open,
                                  ambient_override=read_override(), vehicles=vehicles, dark_ambient=dark_ambient,
-                                 camera=camera if camera_on else None, tunnel=camera.tunnel(),
+                                 camera=camera if camera_on else None, tunnel=camera.tunnel(), cues=cues,
                                  trip=trip if observe_trip else None, radar_alignment=radar_alignment)
           payload['modelRoute'] = model_navigation.request(time.monotonic())
           car_state = sm['carState']
