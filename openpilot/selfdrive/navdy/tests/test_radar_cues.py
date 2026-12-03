@@ -78,20 +78,57 @@ def stopped(distance=110.0, lateral=0.3, dyn=2, ident=3):
   return {'id': ident, 'distance': distance, 'lateral': lateral, 'rangeRate': -20.0, 'dyn': dyn, 'slot': 7}
 
 
-def test_a_stopped_car_beyond_the_road_is_drawn_at_its_end_with_brake_lamps_after_half_a_second():
+def test_a_stopped_car_beyond_the_road_is_drawn_at_its_end_with_brake_lamps_once_confirmed():
   cues = rc.RadarCues()
   assert run(cues, [], radar_state(), raw([stopped()]))['navVehicles'] == []
-  out = run(cues, [entry(5, 30.0, role=1)], radar_state(), raw([stopped()]), now=100.0 + rc.STOPPED_CONFIRM_S)
+  out = run(cues, [entry(5, 30.0, role=1)], radar_state(), raw([stopped()]), now=100.35)
   far = by_id(out)[rc.STOPPED_TRACK_ID_BASE + 3]
   assert far['brakeLight'] and far['distanceM'] == 110.0 and far['kind'] == 'car' and far['colorRole'] == 0
   assert out['navVehicles'][0] is far   # drawn first (farthest)
-  # gone for one frame: the half second starts over
-  run(cues, [], radar_state(), raw([]), now=100.6)
-  assert run(cues, [], radar_state(), raw([stopped()]), now=100.7)['navVehicles'] == []
+  # radar loses it: still drawn for the hold, closing in at our speed (20 m/s), then gone
+  held = by_id(run(cues, [], radar_state(), raw([]), now=100.85))[rc.STOPPED_TRACK_ID_BASE + 3]
+  assert held['distanceM'] == pytest.approx(110.0 - 0.5 * 20.0)
+  assert run(cues, [], radar_state(), raw([]), now=100.35 + rc.STOPPED_HOLD_S + 0.05)['navVehicles'] == []
+
+
+def test_short_radar_gaps_do_not_restart_the_confirmation_but_long_ones_do():
+  cues = rc.RadarCues()
+  run(cues, [], radar_state(), raw([stopped()]), now=100.0)
+  run(cues, [], radar_state(), raw([]), now=100.2)                       # one missed frame
+  assert run(cues, [], radar_state(), raw([stopped()]), now=100.35)['navVehicles'] != []
+  cues = rc.RadarCues()
+  run(cues, [], radar_state(), raw([stopped()]), now=100.0)
+  run(cues, [], radar_state(), raw([]), now=100.0 + rc.STOPPED_GAP_S + 0.1)  # unconfirmed and gone too long
+  assert run(cues, [], radar_state(), raw([stopped()]), now=100.8)['navVehicles'] == []
+
+
+def test_a_stopped_car_inside_the_drawn_road_is_drawn_where_it_is():
+  cues = rc.RadarCues()
+  run(cues, [], radar_state(), raw([stopped(distance=70.0)]))
+  far = run(cues, [], radar_state(), raw([stopped(distance=70.0)]), now=100.4)['navVehicles'][0]
+  view = rc.navdy_vehicle_view(model(), 70.0, 0.3)
+  assert far['distanceM'] == 70.0 and (far['screenX'], far['screenY']) == (view['screenX'], view['screenY'])
+
+
+def test_an_already_drawn_stopped_car_gets_the_lamps_instead_of_a_second_entry():
+  cues = rc.RadarCues()
+  run(cues, [entry(900004, 70.5, 0.2, source='vision')], radar_state(), raw([stopped(distance=70.0)]))
+  out = run(cues, [entry(900004, 70.5, 0.2, source='vision')], radar_state(), raw([stopped(distance=70.0)]), now=100.4)
+  assert len(out['navVehicles']) == 1 and out['navVehicles'][0]['brakeLight'] is True
+
+
+def test_a_confirmed_stopped_car_is_kept_a_little_wider_than_it_is_started():
+  cues = rc.RadarCues()
+  run(cues, [], radar_state(), raw([stopped(lateral=1.5)]))
+  assert run(cues, [], radar_state(), raw([stopped(lateral=1.5)]), now=100.4)['navVehicles'] != []
+  assert run(cues, [], radar_state(), raw([stopped(lateral=2.3)]), now=100.6)['navVehicles'] != []
+  fresh = rc.RadarCues()
+  run(fresh, [], radar_state(), raw([stopped(lateral=2.3)]))
+  assert run(fresh, [], radar_state(), raw([stopped(lateral=2.3)]), now=100.4)['navVehicles'] == []
 
 
 @pytest.mark.parametrize("track, v_ego", [
-  (stopped(lateral=3.0), 20.0), (stopped(dyn=3), 20.0), (stopped(dyn=1), 20.0), (stopped(distance=60.0), 20.0),
+  (stopped(lateral=3.0), 20.0), (stopped(dyn=3), 20.0), (stopped(dyn=1), 20.0), (stopped(distance=55.0), 20.0),
   (stopped(distance=160.0), 20.0), (stopped(), 10.0),
 ])
 def test_no_far_stopped_car_outside_its_conditions(track, v_ego):
