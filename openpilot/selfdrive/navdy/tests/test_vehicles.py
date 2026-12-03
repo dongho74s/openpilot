@@ -573,3 +573,14 @@ def test_a_standing_point_is_not_a_car_while_we_drive():
   assert [car['trackId'] for car in confirmed(radar=data([stationary(28.7, 25.0)]))['navVehicles']] == [8]
   # stopped in traffic ourselves: a stopped car beside us stays
   assert [car['trackId'] for car in confirmed(radar=data([stationary(0.5, 0.0)]))['navVehicles']] == [8]
+
+
+def test_oncoming_radar_points_are_not_drawn_while_we_drive():
+  oncoming = NS(trackId=1, dRel=30., yRel=3.6, vRel=-30., vLead=-10., measured=True)
+  same_way = NS(trackId=2, dRel=40., yRel=3.6, vRel=-22., vLead=-2., measured=True)
+  result = confirmed(radar=data([oncoming, same_way]))
+  assert [v['trackId'] for v in result['navVehicles'] if v['source'] == 'radar' and v['colorRole'] == 0] == [2]
+  # Standing still, a car passing the other way is not told apart from one ahead: no ego speed, nothing dropped.
+  parked = NS(trackId=3, dRel=30., yRel=3.6, vRel=-4., vLead=-4., measured=True)
+  result = confirmed(radar=data([parked]))
+  assert 3 in [v['trackId'] for v in result['navVehicles']]

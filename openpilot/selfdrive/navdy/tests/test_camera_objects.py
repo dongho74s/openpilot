@@ -394,3 +394,65 @@ def test_camera_lane_memory_needs_the_same_place_and_is_optional():
   assert _camera_only(_outside_right(model()), [obj(4, 'car', 25.0, 5.4)], lanes, 10.1) == []   # moved sideways
   assert _camera_only(_outside_right(model()), [obj(4, 'car', 25.0, 3.6)], None, None) == []   # no memory given
   assert _camera_only(_outside_right(model()), [obj(4, 'car', 25.0, 3.6)], lanes, 9.9) == []   # clock went back
+
+
+def radar_frame(ident, range_m, az_deg=0.0, range_rate=0.0, dyn=3, burst=0, meas=3):
+  r, a, q = round(range_m / 0.125), round(az_deg / 0.125) & 0xFFF, round(range_rate / 0.125) & 0x7FF
+  data = bytearray(8)
+  data[0] = (meas << 6) | (r >> 5)
+  data[1] = ((r & 0x1F) << 3) | (q >> 8)
+  data[2] = q & 0xFF
+  data[4] = (dyn << 4) | (a >> 8)
+  data[5] = a & 0xFF
+  data[7] = (burst << 6) | ident
+  return bytes(data)
+
+
+def radar_burst_header(burst=0, blocked=False):
+  data = bytearray(8)
+  data[0] = burst << 6
+  data[5] = 0x21 if blocked else 0x01   # bit0 FLRRInitDiagCmplt is always set on the Traverse
+  return bytes(data)
+
+
+def radar_info1(burst, potential_raw):
+  data = bytearray(8)
+  data[0] = burst & 3
+  data[1] = potential_raw << 2
+  return bytes(data)
+
+
+def test_radar_tracks_and_slot_one_cut_out_come_only_from_the_header_burst():
+  camera = co.CameraObjects()
+  assert camera.radar(10.0) is None
+  camera.feed([(0x460, radar_burst_header(1), 1), (0x461, radar_frame(12, 40.0, 2.0, -1.5, dyn=3, burst=1), 1),
+               (0x462, radar_frame(13, 80.0, burst=0), 1), (0x475, radar_info1(1, 15), 1),
+               (0x463, radar_frame(14, 20.0, burst=1), 0)], 10.0)
+  radar = camera.radar(10.05)
+  assert [(t['slot'], t['id']) for t in radar['tracks']] == [(1, 12)]   # other burst and other bus left out
+  track = radar['tracks'][0]
+  assert track['distance'] == pytest.approx(40.0 * math.cos(math.radians(2.0)), abs=0.01)
+  assert track['lateral'] == pytest.approx(-40.0 * math.sin(math.radians(2.0)), abs=0.01)   # left azimuth -> right-negative
+  assert track['rangeRate'] == -1.5 and track['dyn'] == 3
+  assert radar['slot1'] == 12 and radar['cutOut1'] == pytest.approx(0.3)
+  assert not radar['blocked']
+  assert camera.radar(10.0 + co.RADAR_MAX_AGE + 0.01) is None
+  camera.feed([(0x460, radar_burst_header(2), 1), (0x461, radar_frame(12, 39.0, burst=2), 1)], 10.1)
+  assert camera.radar(10.1)['cutOut1'] is None   # 0x475 is from the previous burst
+
+
+def test_radar_blocked_bit_must_stay_set_for_the_hold():
+  camera = co.CameraObjects()
+  for t in (10.0, 11.0, 11.9):
+    camera.feed([(0x460, radar_burst_header(0, blocked=True), 1)], t)
+  assert not camera.radar(11.9)['blocked']
+  camera.feed([(0x460, radar_burst_header(0, blocked=True), 1)], 10.0 + co.RADAR_BLOCKED_HOLD)
+  assert camera.radar(10.0 + co.RADAR_BLOCKED_HOLD)['blocked']
+  camera.feed([(0x460, radar_burst_header(0), 1)], 12.1)
+  assert not camera.radar(12.1)['blocked']
+  camera.feed([(0x460, radar_burst_header(0, blocked=True), 1)], 12.2)
+  assert not camera.radar(12.2)['blocked']   # the hold starts over
+
+
+def test_radar_frames_are_wanted_from_the_can_feed():
+  assert {0x461, 0x474, 0x475}.issubset(co.WANTED)

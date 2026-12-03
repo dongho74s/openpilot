@@ -235,3 +235,18 @@ When ego changes lanes, the separate [Lane Change Response](cruise-gap.md#dynami
 The normally selected leadOne/leadTwo at lane-change entry form the reference pair. If either selected lead changes or disappears, additional acceleration relief stops for the rest of that maneuver. Braking uses only the currently selected leads; side radar candidates and stored entry vehicles never become additional braking obstacles.
 
 A confirmed moving front lead that is leaving the path can receive bounded future following-distance relief in ACC for `EnableRadarTracks=1`, `2`, or `3`. This requires earlier vision confirmation, a confident visual switch to a farther vehicle, continuous outward radar motion, and enough remaining distance through predicted body clearance. Radar distance, speed and L1 selection stay intact; the adjustment begins only after predicted clearance plus 0.30 seconds and is capped at half the configured time gap, 0.50 seconds, and 8 m. It cancels when the evidence fails and does not apply to SCC-only leads, strong turns, stationary leads, hard-braking leads, or blended mode.
+
+## Navdy radar cues (GM Traverse, no setting)
+
+The Navdy HUD's vehicle drawing shows a few more things the radar knows. Display only; steering and braking do not use them.
+
+| What | How it looks on the Navdy | Rule |
+|---|---|---|
+| A car cutting into our lane | That car turns yellow | A car radard lists as a cut-in candidate (`leadsCutIn`). A lead's or second lead's colour stays. Yellow needs Navdy HUD v192; older HUDs draw it grey |
+| The lead leaving our lane | The lead's sky blue turns grey | The radar rates the lead's (track 1) cut-out potential 0.2 or more, and its track 1 is radard's lead |
+| The car ahead of the lead braking hard | That car's brake lamps light | A radar car of our lane (within 1.8 m of the path) at least 3 m beyond the lead decelerating at −2.0 m/s² or harder; kept 1 s longer. Not drawn when the lead hides more than 70 % of it |
+| A stopped car far ahead | A car with brake lamps at the drawn road's end (about 77 m) | The radar classes it as stopped (was moving), 80–150 m ahead in our path for more than 0.5 s, at 43 km/h or more. The Navdy road reaches 80 m, so it goes at the end |
+| Oncoming vehicles | Not drawn | Radar points moving toward us faster than 3 m/s over the ground while we drive at 5 m/s or more |
+| Radar blocked | An orange radar icon in the auto-hold slot | The radar's sensor-blocked bit set for more than 2 s. Priority: auto hold > parking brake (P) > radar blocked > lane-change icon. Needs HUD v192 |
+
+Basis (Traverse drives 11/30–12/3, 140 min moving): 51 of 66 cut-in candidates became the lead within 6 s, typically 0.55 s after the flag; 189 of 241 lead cut-out moments ended with another lead, typically 0.4 s later; 17 of 26 hard braking moments of the car ahead of the lead (0.24 per minute) were followed by the lead braking within 4 s, typically 1 s later; 4 of 5 far stopped cars were real queues we then stopped in. The blocked bit was never set in this period.

@@ -41,6 +41,10 @@ MAX_DISTANCE = 80.0
 RADAR_HOLD = 0.8
 STATIONARY_MPS = 2.0
 STATIONARY_EGO_MPS = 5.0
+# A radar point moving toward us this fast (vLead = vRel + v_ego, ground speed) while we drive is an oncoming lane's
+# vehicle and is not drawn (user request 2026-12-03). Traverse logs 11/30-12/3: the radar's own 'oncoming' class (DynProp
+# 4) was present in 12 % of moving frames, mostly 3-15 m left; liveTracks points with vLead < -3 m/s in 10 %.
+ONCOMING_MPS = 3.0
 
 
 def vehicle_lane(model, distance, lateral):
@@ -223,6 +227,9 @@ class VehicleOverlay:
       distance = track['dRel'] + track['vRel'] * (self.timestamp - track['time'])  # held: coast to this snapshot
       if not 2.0 <= distance <= MAX_DISTANCE:
         continue
+      ground, ego = track.get('vLead', math.nan), track.get('ego', math.nan)
+      if math.isfinite(ground) and math.isfinite(ego) and ego >= STATIONARY_EGO_MPS and ground <= -ONCOMING_MPS:
+        continue   # coming toward us: an oncoming lane's car, not one we drive with (user request 2026-12-03)
       if not _camera_covers(camera_objects, distance, lateral):
         if camera_objects is not None and self.timestamp - track['since'] < RADAR_HOLD:
           continue
