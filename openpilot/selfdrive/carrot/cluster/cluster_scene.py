@@ -1702,6 +1702,11 @@ ROAD_OVERLAY_LAYER_M = PATH_HEIGHT_M + 0.117  # just above the planned-path ribb
 STOP_LINE_HALF_DEPTH_M = 0.25
 SPEED_BUMP_HALF_DEPTH_M = 0.6
 SPEED_BUMP_ROAD_WIDTH_LANES = 3.0
+CROSSWALK_GAP_AFTER_STOP_M = 0.35  # the crosswalk starts just past the stop line
+CROSSWALK_END_BEFORE_LIGHT_M = 0.15  # ... and ends just before the light itself
+CROSSWALK_STRIPE_WIDTH_M = 0.5
+CROSSWALK_STRIPE_PITCH_M = 1.0
+CROSSWALK_ROAD_WIDTH_LANES = 3.0  # same 3-lane span as the speed-bump band
 
 
 def traffic_light_for_road_overlay(state: ClusterUiState) -> NaviTrafficLightInfo | None:
@@ -1774,14 +1779,85 @@ def cross_road_strip(
     return MeshStrip(left=left, right=right, color=color)
 
 
+def crosswalk_stripes(
+    points: tuple[Vec3, ...],
+    near_forward_m: float,
+    far_forward_m: float,
+    width_m: float,
+    color: Color,
+    height_m: float,
+) -> tuple[MeshStrip, ...]:
+    """Zebra stripes for a crosswalk band: narrow bands along the road direction, spaced across the road
+    (one stripe per pitch, each stripe_width_m wide, centred on the road). Empty when the band is outside
+    the drawn centerline."""
+    if len(points) < 2 or far_forward_m <= near_forward_m:
+        return ()
+    if near_forward_m < points[0].y or far_forward_m > points[-1].y:
+        return ()
+    middle_m = (near_forward_m + far_forward_m) * 0.5
+    previous = points[0]
+    segment_end: Vec3 | None = None
+    for point in points[1:]:
+        if middle_m <= point.y:
+            segment_end = point
+            break
+        previous = point
+    if segment_end is None:
+        return ()
+    tangent_x, tangent_y = normalize2(segment_end.x - previous.x, segment_end.y - previous.y)
+    normal_x, normal_y = tangent_y, -tangent_x
+    near_center_x = centerline_x_at_forward(points, near_forward_m)
+    far_center_x = centerline_x_at_forward(points, far_forward_m)
+    if near_center_x is None or far_center_x is None:
+        return ()
+    stripe_count = max(
+        0, int((width_m - CROSSWALK_STRIPE_WIDTH_M) / CROSSWALK_STRIPE_PITCH_M) + 1
+    )
+    if stripe_count == 0:
+        return ()
+    half_stripe = CROSSWALK_STRIPE_WIDTH_M * 0.5
+    start = -(stripe_count - 1) * CROSSWALK_STRIPE_PITCH_M * 0.5
+    stripes: list[MeshStrip] = []
+    for index in range(stripe_count):
+        offset = start + index * CROSSWALK_STRIPE_PITCH_M
+        left = (
+            Vec3(
+                near_center_x + normal_x * (offset - half_stripe),
+                near_forward_m + normal_y * (offset - half_stripe),
+                height_m,
+            ),
+            Vec3(
+                far_center_x + normal_x * (offset - half_stripe),
+                far_forward_m + normal_y * (offset - half_stripe),
+                height_m,
+            ),
+        )
+        right = (
+            Vec3(
+                near_center_x + normal_x * (offset + half_stripe),
+                near_forward_m + normal_y * (offset + half_stripe),
+                height_m,
+            ),
+            Vec3(
+                far_center_x + normal_x * (offset + half_stripe),
+                far_forward_m + normal_y * (offset + half_stripe),
+                height_m,
+            ),
+        )
+        stripes.append(MeshStrip(left=left, right=right, color=color))
+    return tuple(stripes)
+
+
 def road_overlay_strips(
     state: ClusterUiState,
     lane_width_m: float,
     points: tuple[Vec3, ...],
 ) -> tuple[MeshStrip, ...]:
-    """Stop line + speed-bump bands laid across the road at their nav distances. Only when the phone nav
-    says so: a crosswalk has no data source, so none is drawn here (it stays a proposed display in the
-    simulation only)."""
+    """Stop line + crosswalk + speed-bump bands laid across the road at their nav distances. Only when the
+    phone nav says so. A crosswalk has no data source of its own: it is drawn from the traffic-light
+    position, as one set with the stop line — zebra stripes just past the stop line, ending before the
+    light, so it only ever appears where a light (and almost always a crosswalk) is. No light, no
+    crosswalk."""
     strips: list[MeshStrip] = []
     traffic = traffic_light_for_road_overlay(state)
     if traffic is not None and traffic.distance_m is not None and traffic.distance_m >= TRAFFIC_LIGHT_MIN_DISTANCE_M:
@@ -1793,6 +1869,23 @@ def road_overlay_strips(
         )
         if strip is not None:
             strips.append(strip)
+        cross_near_m = render_scene_forward_m(
+            max(0.0, traffic.distance_m - TRAFFIC_LIGHT_STOP_LINE_OFFSET_M + CROSSWALK_GAP_AFTER_STOP_M),
+            state,
+        )
+        cross_far_m = render_scene_forward_m(
+            max(0.0, traffic.distance_m - CROSSWALK_END_BEFORE_LIGHT_M), state
+        )
+        strips.extend(
+            crosswalk_stripes(
+                points,
+                cross_near_m,
+                cross_far_m,
+                lane_width_m * CROSSWALK_ROAD_WIDTH_LANES,
+                rgba(WHITE, 235),
+                ROAD_OVERLAY_LAYER_M,
+            )
+        )
     speed = state.navi_live.speed if state.navi_live is not None else None
     bump_distance_m: int | None = None
     if speed is not None:

@@ -1,6 +1,7 @@
-"""Driving-screen road overlays (traffic light + stop line + speed bump) and distinct
+"""Driving-screen road overlays (traffic light + stop line + crosswalk + speed bump) and distinct
 pedestrian/motorcycle/truck drawing, all data-gated: no nav data, no overlay; no camera
-class, no kind sprite. A crosswalk has no data source and is deliberately not drawn."""
+class, no kind sprite. A crosswalk has no data source of its own, so it is drawn from the
+traffic-light position, as one set with the stop line — never without a light."""
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -147,7 +148,7 @@ def test_traffic_light_draws_stop_line_and_sign_on_red() -> None:
   traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
   state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
   scene = build_cluster_scene(state)
-  assert len(scene.road_overlays) == 1
+  assert len(scene.road_overlays) == 12  # 1 stop line + 11 crosswalk stripes
   strip = scene.road_overlays[0]
   assert strip.color[:3] == (255, 255, 255)
   stop_y = render_scene_forward_m(38.0, state)  # the light minus the 2 m stop-line offset
@@ -158,6 +159,52 @@ def test_traffic_light_draws_stop_line_and_sign_on_red() -> None:
   assert scene.traffic_light_sign.green_on is False
   assert scene.traffic_light_sign.position.y == pytest.approx(render_scene_forward_m(40.0, state))
   assert scene.traffic_light_sign.position.x == pytest.approx(3.6 * 0.75)
+
+
+def test_traffic_light_draws_crosswalk_with_the_stop_line() -> None:
+  traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
+  state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
+  scene = build_cluster_scene(state)
+  stop_y = render_scene_forward_m(38.0, state)
+  cross_near_y = render_scene_forward_m(38.35, state)  # stop line + 0.35 m gap
+  cross_far_y = render_scene_forward_m(39.85, state)  # the light minus 0.15 m
+  stripes = scene.road_overlays[1:]
+  assert len(stripes) == 11
+  for stripe in stripes:
+    assert stripe.color[:3] == (255, 255, 255)
+    # each stripe runs along the road: ~0.5 m wide across, ~1.5 m deep along it
+    assert max(point.y for point in (*stripe.left, *stripe.right)) == pytest.approx(cross_far_y)
+    assert min(point.y for point in (*stripe.left, *stripe.right)) == pytest.approx(cross_near_y)
+    assert max(point.x for point in (*stripe.left, *stripe.right)) - min(
+      point.x for point in (*stripe.left, *stripe.right)
+    ) == pytest.approx(0.5)
+  # the stripes span the same 3-lane width as the speed-bump band, starting just past the stop line
+  assert min(point.y for stripe in stripes for point in (*stripe.left, *stripe.right)) > stop_y
+  assert max(point.x for stripe in stripes for point in (*stripe.left, *stripe.right)) == pytest.approx(5.25)
+  assert min(point.x for stripe in stripes for point in (*stripe.left, *stripe.right)) == pytest.approx(-5.25)
+
+
+def test_crosswalk_moves_with_the_stop_line() -> None:
+  near = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
+  near_state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=near))
+  near_scene = build_cluster_scene(near_state)
+  far = NaviTrafficLightInfo(distance_m=55, red_on=True, meta=_navi_meta())
+  far_state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=far))
+  far_scene = build_cluster_scene(far_state)
+  shift = render_scene_forward_m(55.0, far_state) - render_scene_forward_m(40.0, near_state)
+  assert len(near_scene.road_overlays) == len(far_scene.road_overlays) == 12
+  for near_strip, far_strip in zip(near_scene.road_overlays, far_scene.road_overlays):
+    assert max(point.y for point in (*far_strip.left, *far_strip.right)) == pytest.approx(
+      max(point.y for point in (*near_strip.left, *near_strip.right)) + shift
+    )
+
+
+def test_speed_bump_alone_draws_no_crosswalk() -> None:
+  speed = NaviSpeedInfo(meta=_navi_meta(), current_kph=60.0, sdi_type=22, sdi_distance_m=60)
+  state = _state(model_path=_model_path(), navi_live=_navi_live(speed=speed))
+  scene = build_cluster_scene(state)
+  assert len(scene.road_overlays) == 1  # only the amber bump band; the crosswalk needs a light
+  assert scene.road_overlays[0].color[:3] == (244, 172, 54)
 
 
 def test_traffic_light_sign_lights_green_on_straight() -> None:
