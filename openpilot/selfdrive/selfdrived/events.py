@@ -1212,14 +1212,10 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   EventName.audioTurn: {
      ET.WARNING: EngagementAlert(AudibleAlert.audioTurn),
   },
-  EventName.trafficSignGreen: {
-    ET.WARNING: EngagementAlert(AudibleAlert.trafficSignGreen),
-    #ET.WARNING: Alert(
-    #  "출발합니다.",
-    #  "",
-    #  AlertStatus.normal, AlertSize.small,
-    #  Priority.LOW, VisualAlert.none, AudibleAlert.trafficSignGreen, 3.),
-  },
+  # Silent: the high beep came with nothing on screen, mostly while slowing for a light that
+  # turned green, and drivers could not tell what it was. Kept for logs; the start/stop
+  # decision in carrot_functions does not depend on this alert.
+  EventName.trafficSignGreen: {},
   EventName.trafficSignChanged: {
     ET.WARNING: Alert(
       "신호가바뀌었어요.",
