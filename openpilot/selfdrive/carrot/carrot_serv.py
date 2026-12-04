@@ -1422,8 +1422,9 @@ class CarrotServ:
     # 1번: 시작 트리거를 고정 거리에서 남은 시간 기준으로 변경. 고정 거리
     # (도로 제한속도별 160/200/350m)는 속도마다 의미가 다르다(100km/h면
     # 350m가 ~12초, 30km/h면 ~42초). 차선변경 1회에 필요한 ~5~8초 + 여유
-    # 2초 = 10초 전에 시작한다. 회전 경계(start_turn_dist)는 회전 형상이라
-    # 거리 기준을 유지하고, 감속(atc_desired)도 atc_dist 기준이라 그대로다.
+    # 7초 = 15초 전에 시작한다(2026-12-04 사용자 요청: 차선 사라질 때 더 일찍).
+    # 회전 경계(start_turn_dist)는 회전 형상이라 거리 기준을 유지하고,
+    # 감속(atc_desired)도 atc_dist 기준이라 그대로다.
     # atc_start_dist는 포크 조향 체크가 같은 시간 기준 창을 쓰도록 둔다.
     v_ego_mps = v_ego_kph / 3.6
     v_ego_floor_mps = max(v_ego_mps, ATC_MIN_SPEED_MPS)
