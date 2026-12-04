@@ -943,6 +943,8 @@ def test_upload_reason_meta_validates_every_part():
   assert upload.upload_reason_meta({"text": "a\u061cb\ud800c\u200dd\u2066e"}, [NOTE_SEGMENT]) == {"reason": "a b c d e"}
   assert upload.upload_reason_meta({"at": {"segment": NOTE_SEGMENT, "offset": 3, "epoch": 12}}, [NOTE_SEGMENT]) == {
     "reasonSegment": NOTE_SEGMENT, "reasonOffset": "3"}
+  assert upload.upload_reason_meta({"at": {"segment": NOTE_SEGMENT, "offset": 3, "epoch": None}}, [NOTE_SEGMENT]) == {
+    "reasonSegment": NOTE_SEGMENT, "reasonOffset": "3"}   # null epoch: the time is not known
   assert len(upload.upload_reason_meta({"text": "x" * 5000}, [NOTE_SEGMENT])["reason"]) == upload.UPLOAD_REASON_TEXT_MAX
 
 

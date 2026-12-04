@@ -86,6 +86,7 @@ export function uploadReasonFormHtml({ at = null, escapeHtml, getUIText, formatC
       <span>${escapeHtml(t("upload_reason_at", "Include the moment I stopped at: {time}", { time: when }))}</span>
     </label>`;
   }
+  // maxlength counts UTF-16 units, so the box never takes more than the 300 characters the server keeps.
   return `<section class="app-dialog__reason" data-upload-reason aria-label="${escapeHtml(t("upload_reason_title", "What went wrong? (optional)"))}">
     <div class="app-dialog__reasonTitle">${escapeHtml(t("upload_reason_title", "What went wrong? (optional)"))}</div>
     <div class="app-dialog__reasonTags" role="group">${chips}</div>

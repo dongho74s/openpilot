@@ -183,7 +183,7 @@ def upload_reason_meta(reason: Any, segments: list[str]) -> dict[str, str]:
 
   reason: {"tags": [ids], "text": one line, "at": {"segment": one of segments, "offset": s, "epoch": unix s}}.
   A wrong type anywhere is the caller's error (ValueError, a 400); unknown tags, a moment outside the chosen
-  segments and numbers out of range are dropped."""
+  segments and numbers out of range are dropped. A missing or null epoch means the time is not known."""
   if reason is None:
     return {}
   if not isinstance(reason, dict):
