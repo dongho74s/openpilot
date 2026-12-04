@@ -265,7 +265,7 @@ def test_a_swap_in_the_frame_the_plan_comes_back_inside_lets_go_at_once():
 
 @pytest.mark.parametrize("inward", [True, False])
 @pytest.mark.parametrize("pre", [0.25, 3.0])
-def test_a_swap_never_holds_a_correction_longer_than_the_same_plan_without_one(inward, pre):
+def test_a_swap_as_the_plan_comes_back_inside_both_bounds_lets_go_no_later_than_no_swap(inward, pre):
   # Codex review 6: the left road edge (bound -0.81) swapped for the left line (-0.40), or the other way, in the same
   # frame the plan comes back inside both. 255498f4 moved the history in by the bound's 41 cm and held 430 ms.
   v, s1 = 8.3, mdc.ClampSettings(gain=1.0)

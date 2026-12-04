@@ -172,8 +172,9 @@ class ClampSteerCorrector:
   the bound it was kept off is gone or broken. When that bound is swapped between line and road edge the history moves
   with it, by as much as the bound moved, and goes if that takes it to 0 or past: it filters where the plan is, not
   the jump between two bounds (a line lost one frame in five against the edge behind it lets go a little in those
-  frames, at most RELEASE_RATE for one model frame); moving in, it grows no further than the current frame shows, so a
-  swap never holds a correction longer than the same frames without one. A valid bound the plan crosses the other way for a frame
+  frames, at most RELEASE_RATE for one model frame); moving in, it grows no further than it was or the current frame
+  shows, so the swap itself adds nothing (afterwards a tighter new bound is filtered like any other, and a plan just
+  inside its 10 cm can take a little longer to let go than against the looser one). A valid bound the plan crosses the other way for a frame
   or two keeps it all: that is what the filter is for. It grows at most SLEW_RATE and lets go at
   most RELEASE_RATE, unless the current frame asks the other way (then SLEW_RATE). A protective stop is immediate
   instead: a lane change or a turn signal (and LANE_CHANGE_HOLDOFF_S after), the clamp switched off
@@ -222,9 +223,9 @@ class ClampSteerCorrector:
         # the bound its history was kept off (+ left, - right) is gone, broken or swapped line <-> edge. Swapped, the
         # history moves with the bound, by as much as the bound moved (it keeps filtering where the plan is, not the
         # jump between the two bounds), and goes if that takes it to 0 or past it; gone or broken, it goes. Moving in,
-        # it grows no further than this frame now shows (or it had): a swap never holds a correction longer than the
-        # same frames without one would. A valid bound the plan only briefly crosses the other way keeps it all: the
-        # filter is for that.
+        # it grows no further than it was or this frame now shows, so the swap itself adds nothing; from then on it
+        # filters the new bound's violation like any other. A valid bound the plan only briefly crosses the other way
+        # keeps it all: the filter is for that.
         side = 0 if self.violation > 0.0 else 1
         if before_bounds is None or before_bounds[side] is None or bounds[side] is None:
           self.violation = 0.0
