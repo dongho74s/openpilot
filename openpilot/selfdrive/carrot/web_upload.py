@@ -137,7 +137,10 @@ async def create_web_upload_session(
 ) -> str:
   timeout = ClientTimeout(total=12)
   async with ClientSession(timeout=timeout) as session:
-    async with session.post(api_url(base_url, "session"), json=_session_payload(metadata, purpose)) as resp:
+    # The WIP-FR receiver never redirects; following one could carry the uploader's note (session metadata) to
+    # another server, which aiohttp does for 307/308 even across origins (Codex review 2026-12-04).
+    async with session.post(api_url(base_url, "session"), json=_session_payload(metadata, purpose),
+                            allow_redirects=not reason_supported(base_url)) as resp:
       text = await resp.text()
       try:
         body = json.loads(text)
@@ -324,6 +327,7 @@ async def send_web_upload_complete(base_url: str, token: str, payload: dict[str,
         api_url(base_url, "complete"),
         json=payload,
         headers={"Authorization": f"Bearer {token}"},
+        allow_redirects=not reason_supported(base_url),   # as in create_web_upload_session
       ) as resp:
         text = await resp.text()
         if 200 <= resp.status < 300:

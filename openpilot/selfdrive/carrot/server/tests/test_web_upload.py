@@ -557,8 +557,8 @@ def test_async_session_is_issued_automatically(monkeypatch):
     async def __aexit__(self, exc_type, exc, tb):
       return False
 
-    def post(self, url, *, json):
-      captured.update({"url": url, "json": json})
+    def post(self, url, *, json, allow_redirects=True):
+      captured.update({"url": url, "json": json, "allow_redirects": allow_redirects})
       return Context()
 
   monkeypatch.setattr(web_upload, "ClientSession", Session)
@@ -568,6 +568,7 @@ def test_async_session_is_issued_automatically(monkeypatch):
   assert token == "dashcam-session"
   assert captured["json"]["deviceId"] == "0123456789abcdef"
   assert captured["json"]["purpose"] == "dashcam"
+  assert captured["allow_redirects"] is True   # not the WIP-FR receiver: unchanged
 
 
 def test_tmux_web_post_sends_multipart_and_closes_files(tmp_path: Path):
@@ -936,15 +937,22 @@ def test_upload_reason_meta_validates_every_part():
   assert upload.upload_reason_meta(None, [NOTE_SEGMENT]) == {}
   assert upload.upload_reason_meta({}, [NOTE_SEGMENT]) == {}
   for at in ({"segment": "other--1", "offset": 5}, {"segment": NOTE_SEGMENT, "offset": -1},
-             {"segment": NOTE_SEGMENT, "offset": 3601}, {"segment": NOTE_SEGMENT, "offset": True},
-             {"segment": NOTE_SEGMENT, "offset": float("nan")}, {"segment": NOTE_SEGMENT, "offset": "12"}):
+             {"segment": NOTE_SEGMENT, "offset": 3601}):
     assert upload.upload_reason_meta({"at": at}, [NOTE_SEGMENT]) == {}, at
+  # bidi marks of every kind (U+061C too) and lone surrogates leave the line
+  assert upload.upload_reason_meta({"text": "a\u061cb\ud800c\u200dd\u2066e"}, [NOTE_SEGMENT]) == {"reason": "a b c d e"}
   assert upload.upload_reason_meta({"at": {"segment": NOTE_SEGMENT, "offset": 3, "epoch": 12}}, [NOTE_SEGMENT]) == {
     "reasonSegment": NOTE_SEGMENT, "reasonOffset": "3"}
   assert len(upload.upload_reason_meta({"text": "x" * 5000}, [NOTE_SEGMENT])["reason"]) == upload.UPLOAD_REASON_TEXT_MAX
 
 
-@pytest.mark.parametrize("reason", ["text", ["brake"], {"tags": "brake"}, {"text": 5}, {"at": "0:10"}])
+@pytest.mark.parametrize("reason", [
+  "text", ["brake"], {"tags": "brake"}, {"text": 5}, {"at": "0:10"},
+  {"tags": [1]}, {"tags": ["brake"] * 21}, {"at": {"segment": 5, "offset": 1}},
+  {"at": {"segment": NOTE_SEGMENT, "offset": "12"}}, {"at": {"segment": NOTE_SEGMENT, "offset": True}},
+  {"at": {"segment": NOTE_SEGMENT, "offset": float("nan")}}, {"at": {"segment": NOTE_SEGMENT}},
+  {"at": {"segment": NOTE_SEGMENT, "offset": 10 ** 400}}, {"at": {"segment": NOTE_SEGMENT, "offset": 1, "epoch": "x"}},
+])
 def test_upload_reason_meta_rejects_wrong_shapes(reason):
   with pytest.raises(ValueError):
     upload.upload_reason_meta(reason, [NOTE_SEGMENT])
@@ -1033,3 +1041,41 @@ def test_the_note_reaches_only_the_wip_fr_receiver(monkeypatch, tmp_path, base_u
   finally:
     upload_jobs.jobs().clear()
 
+
+
+@pytest.mark.parametrize("base_url, follows", [(RECEIVER, False), ("https://upload.shind0.synology.me", True)])
+def test_the_receivers_session_and_complete_never_follow_a_redirect(monkeypatch, base_url, follows):
+  # A 307/308 from the receiver's address would carry the note elsewhere (Codex review 2026-12-04).
+  calls = []
+
+  class Response:
+    status = 200
+
+    async def text(self):
+      return '{"ok":true,"token":"t"}'
+
+  class Context:
+    async def __aenter__(self):
+      return Response()
+
+    async def __aexit__(self, exc_type, exc, tb):
+      return False
+
+  class Session:
+    def __init__(self, *args, **kwargs):
+      pass
+
+    async def __aenter__(self):
+      return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+      return False
+
+    def post(self, url, *, json, headers=None, allow_redirects=True):
+      calls.append((url.rsplit("/", 1)[-1], allow_redirects))
+      return Context()
+
+  monkeypatch.setattr(web_upload, "ClientSession", Session)
+  asyncio.run(web_upload.create_web_upload_session(base_url, {"dongleId": "0123456789abcdef", "reason": "x"}))
+  asyncio.run(web_upload.send_web_upload_complete(base_url, "t", {"meta": {"reason": "x"}}))
+  assert calls == [("session", follows), ("complete", follows)]

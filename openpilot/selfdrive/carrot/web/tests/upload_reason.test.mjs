@@ -29,6 +29,10 @@ test("an empty note is no note, and every part is checked", () => {
   assert.equal(normalizeUploadReason({ includeAt: false, at }), null);   // unticked: the moment stays home
   assert.equal(cleanUploadReasonText("가".repeat(500)).length, 300);
   assert.equal(cleanUploadReasonText("a\u202eb\u2028c\u0000d"), "a b c d");
+  assert.equal(cleanUploadReasonText("a\u061cb\ud800c\u200dd\u2066e"), "a b c d e");   // every bidi mark, lone surrogates
+  const emoji = cleanUploadReasonText("가".repeat(299) + "🚗🚗");
+  assert.equal(Array.from(emoji).length, 300);
+  assert.ok(emoji.endsWith("🚗"));                                                           // never half an emoji
   assert.deepEqual(UPLOAD_REASON_TAGS.map((tag) => tag.id), ["steer", "brake", "accel", "disengage", "navdy", "screen", "other"]);
 });
 

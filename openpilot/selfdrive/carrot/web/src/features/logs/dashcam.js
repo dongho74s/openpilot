@@ -1180,6 +1180,12 @@ function openDashcamPlayer(route, segment) {
   const time = dashcamSegmentTime(entry, segment);
   const endEpoch = Number(time?.endEpoch || 0);
   const initialSubtitle = formatDashcamTimeRange(time?.startEpoch, endEpoch);
+  // The route list can be replaced while the player is open (segments loaded later): take a segment's time from the
+  // newest entry for the route, then from the one the player opened with (Codex review 2026-12-04).
+  const sendSegmentTime = (target) => {
+    const latest = (dashcamState.routes || []).find((item) => item.route === route);
+    return (latest && dashcamSegmentTime(latest, target)) || dashcamSegmentTime(entry, target);
+  };
   const playerController = openLogsVideoPlayer(
     `${dashcamRouteTitle(route)} · ${getUIText("segment_label", "Segment")} ${dashcamSegmentIndex(segment)}`,
     dashcamApiPath("video", segment),
@@ -1202,7 +1208,7 @@ function openDashcamPlayer(route, segment) {
         showProgress: true,
         showResult: true,
         showSuccessToast: false,
-        problemAt: uploadProblemAt(target, currentTime, duration, dashcamSegmentTime(entry, target)),
+        problemAt: uploadProblemAt(target, currentTime, duration, sendSegmentTime(target)),
       }),
       onSegmentMenu: (target, { close } = {}) => {
         return showDashcamSegmentMenu(route, target, { activePlayerClose: close });

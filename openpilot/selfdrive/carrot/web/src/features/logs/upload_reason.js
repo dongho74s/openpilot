@@ -46,13 +46,14 @@ export function formatProblemOffset(offset) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-// One tidy line: control and invisible formatting characters become spaces, runs of space collapse.
+// One tidy line: control, format (bidi marks, zero-width), lone surrogate and line/paragraph separator characters
+// become spaces, runs of space collapse (the server and the receiver do the same).
 export function cleanUploadReasonText(value) {
-  return String(value ?? "")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
+  const line = String(value ?? "")
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, UPLOAD_REASON_TEXT_MAX);
+    .trim();
+  return Array.from(line).slice(0, UPLOAD_REASON_TEXT_MAX).join("").trim();   // by character: never half an emoji
 }
 
 // The request body's "reason" ({tags, text, at}) or null when the viewer left everything empty.
