@@ -163,10 +163,20 @@ class TestAlertPresentation(unittest.TestCase):
       alert = m.EVENTS[event][m.ET.PERMANENT]
       self.assertGreater(alert.priority, stopping.priority)
       self.assertEqual(alert.audible_alert, m.AudibleAlert.stopStop)
-    for event, sound in ((m.EventName.trafficSignGreen, m.AudibleAlert.trafficSignGreen),
-                         (m.EventName.trafficSignChanged, m.AudibleAlert.trafficSignChanged),
+    for event, sound in ((m.EventName.trafficSignChanged, m.AudibleAlert.trafficSignChanged),
                          (m.EventName.stopStop, m.AudibleAlert.stopStop)):
       self.assertEqual(m.EVENTS[event][m.ET.WARNING].audible_alert, sound)
+
+  def test_green_light_is_silent(self):
+    # 2026-12-05: the high beep on green played with nothing on screen; drivers asked to drop it.
+    for device in ("mici", "tici"):
+      with self.subTest(device=device):
+        m = load_events(device)
+        self.assertEqual(m.EVENTS[m.EventName.trafficSignGreen], {})
+        ev = m.Events()
+        ev.add(m.EventName.trafficSignGreen)
+        self.assertIn(m.EventName.trafficSignGreen, ev.names)   # still logged
+        self.assertEqual(ev.create_alerts([m.ET.WARNING, m.ET.PERMANENT], callback_args()), [])
 
   def test_cutin_notice_has_text_and_original_sound_without_control_events(self):
     for device in ("mici", "tici"):
