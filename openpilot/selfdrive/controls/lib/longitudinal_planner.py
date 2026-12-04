@@ -10,6 +10,9 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longcontrol_bolt_acc_pedal import bolt_acc_pedal_long_actuator_delay
+from opendbc.car.gm.bolt_low_speed_brake import BOLT_LOW_SPEED_BRAKE_EARLY, BOLT_LOW_SPEED_BRAKE_DEFAULT, \
+  early_brake_target, read_low_speed_brake_mode
+from opendbc.car.gm.values import is_bolt_camera_long
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, N
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, is_volkswagen_meb
@@ -59,6 +62,11 @@ class LongitudinalPlanner:
     self.is_vw_meb = is_volkswagen_meb(CP)
     # Bolt ACC with pedal: StarPilot's 0.6 s from CarParams, not the LongActuatorDelay Param (None for other cars)
     self.fixed_long_actuator_delay = bolt_acc_pedal_long_actuator_delay(CP)
+    # Bolt on camera long (mode 1 with the pedal, the Bolt EUV without one): BoltLowSpeedBrake 1-2 brakes earlier at low
+    # speed (bolt_low_speed_brake.py EARLY, user request 2026-12-04); read about once a second
+    self.bolt_camera_long = is_bolt_camera_long(CP)
+    self.bolt_low_speed_brake = BOLT_LOW_SPEED_BRAKE_DEFAULT
+    self.bolt_low_speed_brake_count = 0
     self.dt = dt
     self.allow_throttle = True
 
@@ -377,6 +385,21 @@ class LongitudinalPlanner:
                          force_slow_decel, coasting_turn_blocked, cutin_predecel_limit)
     self.apply_signal_stop_prepare(sm, carrot, reset_state)
     self.apply_signal_start_guard(carrot)
+    if self.bolt_camera_long:
+      if self.bolt_low_speed_brake_count % 20 == 0:
+        self.bolt_low_speed_brake = read_low_speed_brake_mode(self.params)
+      self.bolt_low_speed_brake_count += 1
+      if self.bolt_low_speed_brake >= BOLT_LOW_SPEED_BRAKE_EARLY and not self.output_should_stop:
+        # The Bolt's friction brake bites 0.5-0.8 s late below about 10 km/h: brake as the plan will a little later,
+        # braking side only, faded out as the plan nears its stop (bolt_low_speed_brake.py EARLY). Last, so that no
+        # stop from the MPC, the model or the signal start guard gets it (LongControl's stopping keeps what pid had
+        # reached), the lead preview's and the signal prepare's limits stay measured from the plan's target, and
+        # vTargetNow, aTargetBase and the MPC's next start are unchanged; the stronger of it and the target so far
+        # (Codex review R1, R2).
+        early = early_brake_target(self.output_a_target_base, self.v_desired_trajectory, self.a_desired_trajectory,
+                                   CONTROL_N_T_IDX, action_t, sm['carState'].vEgo)
+        if early < self.output_a_target_base:
+          self.output_a_target = min(self.output_a_target, early)
 
   def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):
     from openpilot.selfdrive.carrot.signal_stop_prepare import prepare_lead_blocked

@@ -366,6 +366,7 @@
                 "StopBrakeEaseSpeed",
                 "StopBrakeSettleTime",
                 "StopCreepBrake",
+                "BoltLowSpeedBrake",
                 "VEgoStopping",
                 "AChangeCostStarting",
                 "ResumeDelay",
@@ -4123,6 +4124,25 @@
       "unit": 1,
       "control": "select",
       "options": {"ko": ["0 끔", "1 켬"], "en": ["0 Off", "1 On"], "zh": ["0 关闭", "1 开启"]}
+    },
+    {
+      "group": "주행튜닝",
+      "name": "BoltLowSpeedBrake",
+      "title": "볼트 저속 브레이크 일찍 걸기(2)",
+      "descr": "쉐보레 볼트(볼트 EUV, 또는 페달 1번 방식인 볼트 ACC w Pedal)에서 시속 약 15km 아래로 기어가다 앞차 때문에 설 때 브레이크가 늦게 들어 갑자기 세게 밟히는 것을 줄입니다. 이 속도에서는 회생 제동이 거의 안 들고, 마찰 브레이크는 명령 후 0.5~0.8초 늦게 듭니다.\n0: 사용 안 함.\n1: 감속 계획을 조금 앞당겨 읽어 브레이크를 일찍 겁니다(시속 8km 이하에서 0.6초, 15km에서 0.3초, 25km부터 0). 서기 직전에는 쓰지 않습니다.\n2: 1에 더해, 감속을 요청하는 동안 마찰 브레이크를 아주 약하게(최대 약 -0.2m/s² 만큼) 미리 걸어 둡니다. 가속 중에는 걸지 않습니다.\n다른 차는 바뀌지 않습니다. 실차 확인 전입니다.",
+      "egroup": "LONG",
+      "etitle": "Bolt low-speed early braking(2)",
+      "edescr": "On a Chevrolet Bolt (the Bolt EUV, or the Bolt ACC w Pedal in pedal mode 1), reduces the late, then sudden, braking when crawling below about 15 km/h and stopping behind a car. At these speeds regen barely slows the car and the friction brake bites 0.5-0.8 s after it is asked for.\n0: Off.\n1: Reads the braking plan a little ahead so the brake comes on sooner (0.6 s at 8 km/h and below, 0.3 s at 15 km/h, none from 25 km/h). Not just before a stop.\n2: As 1, and while braking is asked for, keeps a very light friction brake applied (up to about -0.2 m/s^2) so the brake that follows starts from it. Never while accelerating.\nOther cars are unchanged. Not yet checked in a real car.",
+      "cgroup": "纵向控制",
+      "ctitle": "Bolt 低速提前制动(2)",
+      "cdescr": "在雪佛兰 Bolt（Bolt EUV，或踏板方式 1 的 Bolt ACC w Pedal）上，低于约 15 km/h 缓行并跟前车停车时，减少制动来得晚、随后突然变重的情况。此速度下能量回收几乎不起作用，摩擦制动在指令后 0.5~0.8 秒才起效。\n0：关闭。\n1：稍微提前读取减速计划，让制动更早介入（8 km/h 及以下提前 0.6 秒，15 km/h 时 0.3 秒，25 km/h 起为 0）。即将停车时不使用。\n2：在 1 的基础上，请求减速期间预先施加很轻的摩擦制动（最多约 -0.2 m/s²），之后的制动从这里开始。加速时不施加。\n其他车型不受影响。尚未实车验证。",
+      "hidden_brands": ["body", "chrysler", "ford", "honda", "hyundai", "mazda", "nissan", "psa", "rivian", "subaru", "tesla", "toyota", "volkswagen"],
+      "min": 0,
+      "max": 2,
+      "default": 2,
+      "unit": 1,
+      "control": "select",
+      "options": {"ko": ["0 사용 안 함", "1 일찍 걸기", "2 일찍 걸기 + 예압"], "en": ["0 Off", "1 Brake earlier", "2 Brake earlier + prefill"], "zh": ["0 关闭", "1 提前制动", "2 提前制动 + 预压"]}
     },
     {
       "group": "가속설정",

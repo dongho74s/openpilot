@@ -7,9 +7,10 @@ from opendbc.car import Bus, DT_CTRL, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.gm import gmcan
 from opendbc.car.gm.ascm_fault import AscmPathDataWatch
-from opendbc.car.gm.cluster_speed import gm_cluster_cruise_speed_from_raw_ms, gm_malibu_cluster_speed_from_raw_ms, \
+from opendbc.car.gm.cluster_speed import gm_bolt_cluster_ratio, gm_bolt_cluster_speed_from_raw_ms, \
+  gm_cluster_cruise_speed_from_raw_ms, gm_malibu_cluster_speed_from_raw_ms, \
   MALIBU_CLUSTER_RATIO
-from opendbc.car.gm.values import MALIBU_CLUSTER_CAR
+from opendbc.car.gm.values import BOLT_CLUSTER_CAR, MALIBU_CLUSTER_CAR
 from opendbc.car.gm.manual_auto_hold import ManualAutoHold, manual_hold_supported
 from opendbc.car.gm.stock_fcw import StockFcw, stock_fcw_replay_supported, stock_fcw_supported
 from opendbc.car.gm.values import DBC, AccState, CruiseButtons, STEER_THRESHOLD, CAR, DBC, CanBus, GMFlags, CAMERA_ACC_CAR, \
@@ -401,8 +402,10 @@ class CarState(CarStateBase):
     self.pcm_acc_status = pt_cp.vl["AcceleratorPedal2"]["CruiseState"]
     if self.CP.carFingerprint in (CAR.CHEVROLET_TRAX, CAR.CHEVROLET_TRAILBLAZER, CAR.CHEVROLET_TRAILBLAZER_CC): 
       ret.vCluRatio = 0.96
-    elif self.CP.flags & GMFlags.SPEED_RELATED_MSG.value:
+    elif self.CP.flags & GMFlags.SPEED_RELATED_MSG.value and self.CP.carFingerprint not in BOLT_CLUSTER_CAR:
       # kans: use cluster speed & vCluRatio(longitudialPlanner)
+      # Not on the Bolts, which take the measured table below in every direction: reading 0x260 would also make it a
+      # required message, so a Bolt that stopped sending it would lose canValid for a speed it no longer uses (Codex R2).
       self.is_metric = Params().get_bool("IsMetric")
       speed_conv = CV.MPH_TO_MS if self.is_metric else CV.KPH_TO_MS
       cluSpeed = pt_cp.vl["SPEED_RELATED"]["ClusterSpeed"]
@@ -430,6 +433,19 @@ class CarState(CarStateBase):
         ret.vCluRatio = 1.0 / MALIBU_CLUSTER_RATIO
       if ret.cruiseState.speed > 0.0:
         ret.cruiseState.speedCluster = gm_malibu_cluster_speed_from_raw_ms(ret.cruiseState.speed)
+
+    if self.CP.carFingerprint in BOLT_CLUSTER_CAR:
+      # The Malibu's way with the user's measured Bolt table (user request 2026-12-04: cluster ACC set speed 100 when the
+      # comma showed 95): the comma shows the cluster's numbers, and vCluRatio (raw / cluster at the current speed) turns a
+      # set speed in cluster numbers back into wheel speed for the planner, so SET keeps the speed and a steady set speed N
+      # settles where the cluster reads N. Wheel speeds, vEgo and aEgo are untouched. Also with the SPEED_RELATED message
+      # (0x260, in the stored Bolt fingerprints though not on the two Bolts' logs), which the Bolts don't read at all (above):
+      # its fixed 0.96 for the planner would disagree with the table the 0x370 set speed goes through (Codex review R1).
+      if ret.vEgo > 0.0:
+        ret.vEgoCluster = gm_bolt_cluster_speed_from_raw_ms(ret.vEgo)
+      ret.vCluRatio = gm_bolt_cluster_ratio(ret.vEgo)
+      if ret.cruiseState.speed > 0.0:
+        ret.cruiseState.speedCluster = gm_bolt_cluster_speed_from_raw_ms(ret.cruiseState.speed)
 
     # Don't add event if transitioning from INIT, unless it's to an actual button
     if self.cruise_buttons != CruiseButtons.UNPRESS or prev_cruise_buttons != CruiseButtons.INIT:

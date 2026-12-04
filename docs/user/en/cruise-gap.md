@@ -153,6 +153,20 @@ The wheel speed reads 0 below about 0.75 km/h, so the car still rolls 0.4 to 0.5
 
 Changes apply within about one second, including while driving. Not yet checked in a real car. For the same cars' joined-up brake at the end of a stop, see the paragraph under `StoppingAccel` in [Settings](settings.md).
 
+<a id="bolt-low-speed-brake"></a>
+### `BoltLowSpeedBrake` · Bolt low-speed early braking
+
+Only on a Bolt that runs openpilot longitudinal control through the factory camera ACC (the Bolt EUV/EV without a pedal, or the `ACC w Pedal` with `BoltPedalLongMode` `1`). Pedal longitudinal setups (mode `2` and others), the Volt and other cars are unaffected (user request 2026-12-04).
+
+- Default `2`, choices `0`, `1`, `2`.
+- `0`: off (as before).
+- `1` brake earlier: while slowing, the planner gives the longitudinal controller the plan's acceleration a little further ahead in time instead of its usual target. The look-ahead is 0.6 s at 8 km/h and below, 0.3 s at 15 km/h and none from 25 km/h; below 2 km/h the stopping state owns the stop and nothing is added. It is used only when it brakes harder than the current target, and never when the target accelerates. Not just before a stop: it fades out as the plan's speed at that time falls from 3.6 to 1.8 km/h, and it is not used once a stop is decided (by the plan, the driving model or the signal start guard), because the stopping state keeps the strongest braking reached before it, so stronger braking just before the stop would carry into the end of the stop (Codex review). It is the planner's last step: only the stronger of it and the deceleration target so far (after the lead preview, the driving model and the signal-stop preparation) is used. The stop decision, the target speed and the next plan's starting point are unchanged.
+- `2` brake earlier + prefill: as `1`, and below 15 km/h, while the controller asks to slow down, a very light friction brake is kept on. At 10 km/h and below with a request stronger than -0.25 m/s² it is brake 20 (about -0.2 m/s²); it falls to 0 for a request weaker than -0.05 m/s² and towards 15 km/h. Never while gas is sent, in the stopping state or at standstill. It is applied even while the gas/brake hysteresis coasts or fades the brake in, and the brake that follows rises from it.
+
+Why: in Bolt ACC w Pedal logs of 2026-12-04 (00000065--2eb3873d9b--91 and 92, 00000054--3178139cec--92) the friction brake bit 0.5-0.8 s after the command at 4-7 km/h (about 0.4 s at 12 km/h), and regen barely slowed the car below 10 km/h. The planner looks ahead only `LongActuatorDelay` (0.2 s), so with a lead slowing from 6 to 1.5 km/h the request rose to -0.77, the brake bit 0.7 s late, and the controller output piled up to -1.1. The car then stopped from 5 km/h at -0.9 to -1.0 m/s², 1.7 m behind the lead (driver report "the brake went on strangely at low speed").
+
+Recomputed on five decelerations of the same logs (without the controller's own response), `1` makes the deceleration target reach the same values usually 0.1-0.2 s earlier (0.6 s at most), with the strongest deceleration and the end of the stop unchanged. With the prefill of `2` the friction brake reaches 10 0.2-0.6 s earlier and 20 0-0.2 s earlier. Changes apply within about one second, including while driving. Not yet checked in a real car; in particular, whether the light prefill actually shortens the brake's bite has not been shown in a log.
+
 <a id="canfd-stopping"></a>
 ### CANFD stopping control
 

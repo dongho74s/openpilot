@@ -134,6 +134,81 @@ def gm_malibu_raw_display_kph_from_cluster_display_kph(cluster_display_kph: floa
   return cluster_display_kph / MALIBU_CLUSTER_RATIO if cluster_display_kph > 0.0 else cluster_display_kph
 
 
+# Bolt EUV/EV (user request 2026-12-04): measured by the user on a Bolt with the factory ACC under openpilot long, the
+# cluster's ACC set speed against the set speed shown on the comma, which is what openpilot sent in 0x370 (no conversion
+# then). Each tuple is (cluster_display_kph, openpilot_raw_display_kph). The current speed is taken to read the same way;
+# not checked against the cluster. The Bolt's ECMVehicleSpeed (0x3E9) reads 5.1-5.2% above vEgo at 10-90 km/h on two
+# Bolts (rlogs 0000005b--a8dd19d66c--12, 0000003b--00c7855270--11/12); this table is 4.2-8.1% above at 20-90 km/h.
+# Nearly the Traverse's table above (55 -> 51 and 160 -> 153 differ by 1).
+_BOLT_CLUSTER_TO_RAW_DISPLAY_TABLE = (
+  (5.0, 5.0),
+  (10.0, 10.0),
+  (21.0, 20.0),
+  (25.0, 24.0),
+  (32.0, 30.0),
+  (35.0, 33.0),
+  (40.0, 37.0),
+  (45.0, 42.0),
+  (50.0, 47.0),
+  (55.0, 51.0),
+  (60.0, 56.0),
+  (65.0, 61.0),
+  (70.0, 66.0),
+  (75.0, 71.0),
+  (80.0, 76.0),
+  (85.0, 81.0),
+  (90.0, 86.0),
+  (95.0, 90.0),
+  (100.0, 95.0),
+  (105.0, 100.0),
+  (110.0, 105.0),
+  (115.0, 110.0),
+  (120.0, 115.0),
+  (125.0, 120.0),
+  (130.0, 124.0),
+  (135.0, 129.0),
+  (140.0, 134.0),
+  (145.0, 139.0),
+  (150.0, 144.0),
+  (155.0, 149.0),
+  (160.0, 153.0),
+  (165.0, 158.0),
+  (168.0, 161.0),
+)
+_BOLT_CLUSTER_X = tuple(point[0] for point in _BOLT_CLUSTER_TO_RAW_DISPLAY_TABLE)
+_BOLT_RAW_X = tuple(point[1] for point in _BOLT_CLUSTER_TO_RAW_DISPLAY_TABLE)
+
+
+def gm_bolt_cluster_display_kph_from_raw_display_kph(raw_display_kph: float) -> float:
+  if not raw_display_kph > 0.0:  # 0, reverse and NaN pass through
+    return raw_display_kph
+  return _interp_with_extrapolation(_BOLT_RAW_X, _BOLT_CLUSTER_X, raw_display_kph)
+
+
+def gm_bolt_raw_display_kph_from_cluster_display_kph(cluster_display_kph: float) -> float:
+  if not cluster_display_kph > 0.0:  # 0, reverse and NaN pass through
+    return cluster_display_kph
+  return _interp_with_extrapolation(_BOLT_CLUSTER_X, _BOLT_RAW_X, cluster_display_kph)
+
+
+def gm_bolt_cluster_speed_from_raw_ms(raw_speed_ms: float) -> float:
+  if not raw_speed_ms > 0.0:  # 0, reverse and NaN pass through
+    return raw_speed_ms
+  return gm_bolt_cluster_display_kph_from_raw_display_kph(raw_speed_ms * CV.MS_TO_KPH) * CV.KPH_TO_MS
+
+
+def gm_bolt_cluster_ratio(raw_speed_ms: float) -> float:
+  """raw / cluster at this speed: vCluRatio, which turns a set speed in cluster numbers into the speed openpilot drives.
+  Taken at the current speed (as the Hyundai's from its cluster speed), so at a steady set speed N the car settles where
+  the cluster reads N. 1.0 up to 1 km/h, standing still or in reverse (the table is 1:1 up to 10 km/h anyway): a vEgo of
+  1e-16 m/s just after a stop interpolates to a cluster speed of exactly 0 (rlog 0000005b--a8dd19d66c--12 replay)."""
+  raw_display_kph = raw_speed_ms * CV.MS_TO_KPH
+  if not raw_display_kph > 1.0:
+    return 1.0
+  cluster_display_kph = gm_bolt_cluster_display_kph_from_raw_display_kph(raw_display_kph)
+  return raw_display_kph / cluster_display_kph if cluster_display_kph > 0.0 else 1.0
+
+
 def gm_raw_cruise_speed_from_cluster_ms(cluster_speed_ms: float) -> float:
   if cluster_speed_ms <= 0.0:
     return cluster_speed_ms

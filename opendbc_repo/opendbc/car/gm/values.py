@@ -484,6 +484,9 @@ CAMERA_ACC_CAR.update({CAR.CHEVROLET_VOLT_CC, CAR.CHEVROLET_BOLT_CC, CAR.CHEVROL
 ASCM_INT_CAR = {CAR.CHEVROLET_MALIBU_ASCM}
 # Speeds shown on the comma follow the Malibu cluster, as the Traverse's do (cluster_speed.MALIBU_CLUSTER_RATIO)
 MALIBU_CLUSTER_CAR = {CAR.CHEVROLET_MALIBU, CAR.CHEVROLET_MALIBU_CC, CAR.CHEVROLET_MALIBU_ASCM}
+# Speeds shown on the comma follow the Bolt cluster through the user's measured table (cluster_speed, 2026-12-04). Measured
+# on a Bolt EUV/EV 2022-23 with the factory ACC; the No-ACC fingerprint also covers the Bolt EV 2017-21, not checked there.
+BOLT_CLUSTER_CAR = {CAR.CHEVROLET_BOLT_EUV, CAR.CHEVROLET_BOLT_ACC_PEDAL, CAR.CHEVROLET_BOLT_CC}
 # Alt ASCMActiveCruiseControlStatus
 ALT_ACCS = {CAR.GMC_YUKON}
 
