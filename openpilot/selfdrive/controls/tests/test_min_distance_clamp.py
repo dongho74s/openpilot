@@ -233,18 +233,64 @@ def test_the_side_it_pushed_off_breaking_lets_go_at_once_when_the_other_side_is_
 
 
 @pytest.mark.parametrize("edge_y", [-1.80, -1.86])   # the plan 11 cm / 5 cm past the edge's bound
-def test_a_line_flickering_against_the_road_edge_behind_it_keeps_the_lines_correction(edge_y):
-  # Codex reviews 3 and 4 (2026-12-04): the left line (prob 0.9) is lost for one model frame in five (0.2) and the sure
+@pytest.mark.parametrize("gain", [1.0, 0.2])
+def test_a_line_flickering_against_the_road_edge_behind_it_keeps_the_lines_correction(edge_y, gain):
+  # Codex reviews 3-5 (2026-12-04): the left line (prob 0.9) is lost for one model frame in five (0.2) and the sure
   # road edge just behind it takes over. The plan is 20 cm past the line's bound four frames in five, so the swaps must
-  # neither wipe the filter (f9775d70: 0 throughout) nor cut it to the edge's smaller violation (most of it gone).
-  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  # neither wipe the filter (f9775d70: 0 throughout) nor cut it to the edge's smaller violation (most of it gone). In
+  # the edge's frames it may let go a little: at most RELEASE_RATE for one model frame.
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=gain)
+  line_only = gain * pursuit(0.20 - mdc.DEADZONE, v)
   outs = []
   for i in range(200):
     md = model(path_y=-0.60, left_edge=edge_y, edge_std=0.4, l_prob=0.2 if i % 5 == 4 else 0.9)
     out, clock = run(c, md, v, 0.05, settings=s1, clock=clock)
     if i >= 40:
       outs.append(out)
-  assert min(outs) > 0.8 * pursuit(0.20 - mdc.DEADZONE, v)
+  assert min(outs) >= 0.98 * line_only - mdc.RELEASE_RATE * 0.05
+  assert max(outs) <= line_only + 1e-9
+
+
+def test_a_swap_in_the_frame_the_plan_comes_back_inside_lets_go_at_once():
+  # Codex review 5: the line's bound swapped for the road edge's in the same frame the plan comes back inside both.
+  # The line's history moves out with the bound (41 cm), past 0, so it goes (48beb16a held it 160 ms).
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  before, clock = run(c, model(path_y=-0.90, left_edge=-2.04, edge_std=0.2), v, 0.25, settings=s1, clock=clock)
+  assert before > 0
+  back = model(path_y=-0.35, left_edge=-2.04, edge_std=0.2, l_prob=0.2)
+  out = c.update(back, v, False, s1, now=clock())
+  assert before - out == pytest.approx(mdc.RELEASE_RATE * 0.01)
+  assert c.violation < mdc.DEADZONE
+
+
+def test_a_swap_with_no_bound_on_the_other_side_stays_a_number():
+  # Codex review 5: no bound on the right (line unseen, edge unsure), the left line swapped for the sure left edge.
+  # 48beb16a filled the missing right bound with -inf and the filter became NaN for good.
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+
+  def md(l_prob, path_y=-0.90):
+    m = model(path_y=path_y, left_edge=-2.04, l_prob=l_prob, r_prob=0.2)
+    m.roadEdgeStds = [0.2, 0.9]
+    return m
+  before, clock = run(c, md(0.9), v, 0.25, settings=s1, clock=clock)
+  assert before > 0
+  last = before
+  for _ in range(100):
+    out = c.update(md(0.2), v, False, s1, now=clock())
+    assert np.isfinite(out) and np.isfinite(c.violation) and out <= last + 1e-12
+    last = out
+  out, clock = run(c, md(0.9), v, 3.0, settings=s1, clock=clock)
+  assert np.isfinite(out) and out == pytest.approx(pursuit(0.50 - mdc.DEADZONE, v), rel=1e-3)
+
+
+def test_a_number_that_is_not_one_resets_it():
+  c, clock = mdc.ClampSteerCorrector(), Clock()
+  run(c, model(path_y=-1.75 + 0.85), 25.0, 1.0, clock=clock)
+  c.violation = float('nan')
+  out = c.update(model(path_y=-1.75 + 0.85), 25.0, False, mdc.ClampSettings(), now=clock())
+  assert out == 0.0 and c.violation == 0.0
+  out, clock = run(c, model(path_y=-1.75 + 0.85), 25.0, 3.0, clock=clock)
+  assert out > 0
 
 
 def test_a_line_that_fades_to_a_road_edge_the_plan_is_inside_lets_go_at_once():
