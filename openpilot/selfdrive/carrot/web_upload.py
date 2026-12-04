@@ -17,6 +17,11 @@ from aiohttp import ClientSession, ClientTimeout
 DEFAULT_WEB_UPLOAD_URL = "https://hyuklee-server.tail815b6e.ts.net/carrot-upload"
 CARROT_WEB_UPLOAD_URL = "https://upload.shind0.synology.me"
 DEFAULT_TMUX_WEB_UPLOAD_URL = "https://tmux.carrotpilot.app/upload"
+# Receivers that read the uploader's note (reason, reasonTags, reasonSegment, reasonOffset, reasonEpoch in the
+# session metadata): the WIP-FR receiver's public door and its tailnet address. Other servers get no note.
+REASON_RECEIVER_URLS = (DEFAULT_WEB_UPLOAD_URL, "http://100.96.131.126:8771")
+SESSION_META_MAX = 160
+SESSION_REASON_MAX = 400
 
 
 def normalize_base_url(value: Any, default: str = "") -> str:
@@ -101,8 +106,18 @@ def upload_device_id(metadata: Mapping[str, Any]) -> str:
   return "unknown"
 
 
+def reason_supported(base_url: Any) -> bool:
+  """Whether this upload server reads the uploader's note (only the WIP-FR log receiver does)."""
+  try:
+    url = normalize_base_url(base_url).casefold()
+  except ValueError:
+    return False
+  return bool(url) and url in {normalize_base_url(item).casefold() for item in REASON_RECEIVER_URLS}
+
+
 def _session_payload(metadata: Mapping[str, Any], purpose: str) -> dict[str, str]:
-  payload = {str(key): str(value or "")[:160] for key, value in metadata.items()}
+  payload = {str(key): str(value or "")[:SESSION_REASON_MAX if str(key) == "reason" else SESSION_META_MAX]
+             for key, value in metadata.items()}
   payload["deviceId"] = upload_device_id(metadata)
   payload["purpose"] = purpose
   return payload
@@ -122,7 +137,10 @@ async def create_web_upload_session(
 ) -> str:
   timeout = ClientTimeout(total=12)
   async with ClientSession(timeout=timeout) as session:
-    async with session.post(api_url(base_url, "session"), json=_session_payload(metadata, purpose)) as resp:
+    # The WIP-FR receiver never redirects; following one could carry the uploader's note (session metadata) to
+    # another server, which aiohttp does for 307/308 even across origins (Codex review 2026-12-04).
+    async with session.post(api_url(base_url, "session"), json=_session_payload(metadata, purpose),
+                            allow_redirects=not reason_supported(base_url)) as resp:
       text = await resp.text()
       try:
         body = json.loads(text)
@@ -309,6 +327,7 @@ async def send_web_upload_complete(base_url: str, token: str, payload: dict[str,
         api_url(base_url, "complete"),
         json=payload,
         headers={"Authorization": f"Bearer {token}"},
+        allow_redirects=not reason_supported(base_url),   # as in create_web_upload_session
       ) as resp:
         text = await resp.text()
         if 200 <= resp.status < 300:

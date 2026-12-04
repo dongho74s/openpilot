@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from aiohttp import web
 
+from openpilot.selfdrive.carrot import web_upload
 from openpilot.selfdrive.carrot.web_upload import check_web_upload_health, create_web_upload_session
 
 from ...config import DASHCAM_ROOT
@@ -104,6 +105,20 @@ async def request_upload_segments(request: web.Request) -> tuple[list[str], bool
   if incomplete:
     raise web.HTTPConflict(text=f"segment is still recording or incomplete: {incomplete[0]}")
   return segments, include_all_files
+
+
+async def request_upload_reason(request: web.Request, segments: list[str]) -> dict[str, str]:
+  """The uploader's note (Upload Logs dialog) as session metadata; {} when absent."""
+  try:
+    body = await request.json()
+  except Exception:
+    body = {}
+  if not isinstance(body, dict):
+    return {}
+  try:
+    return upload.upload_reason_meta(body.get("reason"), segments)
+  except ValueError as e:
+    raise web.HTTPBadRequest(text=str(e)) from e
 
 
 def _realdata_signature() -> tuple | None:
@@ -485,7 +500,11 @@ async def api_dashcam_upload_summary(request: web.Request) -> web.Response:
         "totalSize": total_size,
         "totalSizeLabel": file_size_label(total_size),
       })
-    return web.json_response({"ok": True, "summaries": summaries})
+    try:
+      reason_supported = web_upload.reason_supported(upload.upload_target_settings()[0])
+    except Exception:
+      reason_supported = False
+    return web.json_response({"ok": True, "summaries": summaries, "reasonSupported": reason_supported})
   except web.HTTPException as e:
     return web.json_response({"ok": False, "error": e.text or e.reason}, status=e.status)
   except Exception as e:
@@ -495,7 +514,9 @@ async def api_dashcam_upload_summary(request: web.Request) -> web.Response:
 async def api_dashcam_upload(request: web.Request) -> web.Response:
   try:
     segments, include_all_files = await request_upload_segments(request)
-    return web.json_response(await upload_jobs.run_upload_segments(segments, include_all_files=include_all_files))
+    reason_meta = await request_upload_reason(request, segments)
+    return web.json_response(await upload_jobs.run_upload_segments(
+      segments, include_all_files=include_all_files, reason_meta=reason_meta))
   except web.HTTPException as e:
     return web.json_response({"ok": False, "error": e.text or e.reason}, status=e.status)
   except Exception as e:
@@ -505,6 +526,7 @@ async def api_dashcam_upload(request: web.Request) -> web.Response:
 async def api_dashcam_upload_start(request: web.Request) -> web.Response:
   try:
     segments, include_all_files = await request_upload_segments(request)
+    reason_meta = await request_upload_reason(request, segments)
     running = upload_jobs.running_job()
     if running:
       return web.json_response({
@@ -513,7 +535,7 @@ async def api_dashcam_upload_start(request: web.Request) -> web.Response:
         "job_id": running.get("id"),
         "job": upload_jobs.snapshot(running),
       }, status=409)
-    job = upload_jobs.create_job(segments, include_all_files=include_all_files)
+    job = upload_jobs.create_job(segments, include_all_files=include_all_files, reason_meta=reason_meta)
     upload_jobs.start_job(job)
     return web.json_response({"ok": True, "job_id": job["id"], "status": job["status"]})
   except web.HTTPException as e:

@@ -64,6 +64,16 @@ Dashcam logs are shown as drive cards containing segments of about one minute ea
 
 A segment that is still recording or has not been finalized cannot be uploaded. If a newly completed segment is not visible, wait briefly. While the Logs page is active, it silently checks for updates about every 10 seconds.
 
+## Say what went wrong in the upload dialog
+
+When the upload server is the WIP-FR default (the branch maintainer's receiver), the confirmation dialog shows a `What went wrong? (optional)` section. You may leave it empty.
+
+- Problem buttons: press any of `Steering`, `Braking`, `Acceleration`, `Disengage / alert`, `Navdy`, `Screen`, `Other`. You can pick several; press again to unpick.
+- One line: up to 300 characters, for example `braked late at low speed`.
+- Problem moment: if you pause a segment's video and press the player's upload button, `Send the paused moment as when it happened` is ticked. The paused moment's clock time and its place in the clip (for example `19:48:12 (0:12 into the clip)`) are sent along. Untick it to leave it out.
+
+The note travels with the logs to the maintainer's receiver only and appears in its upload notice. When uploading to the Carrot server or another server you set yourself, the section is not shown and nothing is sent. Do not write personal details or contact information.
+
 ## Verify the result and request analysis
 
 If the completion screen shows the same `uploaded/total` number, all selected files were uploaded. If an entry shows `FAILED` or the successful count is lower, retry the failed segment.

@@ -10,6 +10,7 @@ from typing import Any
 
 from openpilot.selfdrive.carrot.web_upload import (
   create_web_upload_session,
+  reason_supported,
   send_web_upload_complete,
   upload_device_id,
   upload_folder_to_web,
@@ -281,7 +282,9 @@ def prune() -> None:
     _jobs.pop(old["id"], None)
 
 
-def create_job(segments: list[str], *, include_all_files: bool = False) -> dict[str, Any]:
+def create_job(
+  segments: list[str], *, include_all_files: bool = False, reason_meta: dict[str, str] | None = None,
+) -> dict[str, Any]:
   job_id = uuid.uuid4().hex[:12]
   now = time.time()  # noqa: TID251
   job = {
@@ -289,6 +292,7 @@ def create_job(segments: list[str], *, include_all_files: bool = False) -> dict[
     "action": "dashcam_upload",
     "segments": list(segments),
     "include_all_files": include_all_files,
+    "reason_meta": dict(reason_meta or {}),
     "status": "running",
     "log": "",
     "progress": 0,
@@ -336,10 +340,13 @@ def start_job(job: dict[str, Any]) -> asyncio.Task:
 
 async def run_upload_segments(
   segments: list[str], job: dict[str, Any] | None = None, *, include_all_files: bool = False,
+  reason_meta: dict[str, str] | None = None,
 ) -> dict[str, Any]:
   params = Params() if HAS_PARAMS else None
   base_url, token = upload.upload_target_settings()
   meta = upload.upload_metadata(params)
+  if reason_meta and reason_supported(base_url):   # only the WIP-FR receiver reads the uploader's note
+    meta = {**meta, **reason_meta}
   device_id = upload_device_id(meta)
   car_selected = meta.get("carName") or "none"
   storage_directory = f"{car_selected} {device_id}".strip()
@@ -631,6 +638,7 @@ async def run_job(job: dict[str, Any]) -> None:
   try:
     result = await run_upload_segments(
       list(job.get("segments") or []), job, include_all_files=bool(job.get("include_all_files")),
+      reason_meta=job.get("reason_meta") or None,
     )
     finish(job, ok=bool(result.get("ok")), result=result)
   except UploadCanceled as exc:

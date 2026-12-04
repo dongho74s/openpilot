@@ -1,6 +1,8 @@
 import base64
+import math
 import os
 import subprocess
+import unicodedata
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout
@@ -152,6 +154,70 @@ async def send_discord_webhook(url: str, payload: dict[str, Any]) -> dict[str, A
         return {"configured": True, "ok": False, "status": resp.status, "error": text[:500]}
   except Exception as e:
     return {"configured": True, "ok": False, "error": str(e)}
+
+
+UPLOAD_REASON_TAGS = ("steer", "brake", "accel", "disengage", "navdy", "screen", "other")
+UPLOAD_REASON_TEXT_MAX = 300
+# Control, format (bidi marks such as U+061C and U+202E, zero-width) and surrogate characters, and line/paragraph
+# separators: none belongs in one line of a note (Codex review 2026-12-04).
+_REASON_UNPRINTABLE_CATEGORIES = frozenset(("Cc", "Cf", "Cs", "Zl", "Zp"))
+
+
+def _reason_line(text: str) -> str:
+  text = "".join(" " if unicodedata.category(ch) in _REASON_UNPRINTABLE_CATEGORIES else ch for ch in text[:4000])
+  return " ".join(text.split())[:UPLOAD_REASON_TEXT_MAX]
+
+
+def _finite(value: Any) -> float | None:
+  if isinstance(value, bool) or not isinstance(value, (int, float)):
+    return None
+  try:
+    number = float(value)
+  except OverflowError:   # a JSON integer beyond a float
+    return None
+  return number if math.isfinite(number) else None
+
+
+def upload_reason_meta(reason: Any, segments: list[str]) -> dict[str, str]:
+  """The uploader's note from the Upload Logs dialog as session metadata for the WIP-FR receiver.
+
+  reason: {"tags": [ids], "text": one line, "at": {"segment": one of segments, "offset": s, "epoch": unix s}}.
+  A wrong type anywhere is the caller's error (ValueError, a 400); unknown tags, a moment outside the chosen
+  segments and numbers out of range are dropped. A missing or null epoch means the time is not known."""
+  if reason is None:
+    return {}
+  if not isinstance(reason, dict):
+    raise ValueError("reason must be an object")
+  meta: dict[str, str] = {}
+  tags = reason.get("tags", [])
+  if not isinstance(tags, list) or len(tags) > 20 or not all(isinstance(tag, str) for tag in tags):
+    raise ValueError("reason.tags must be a list of up to 20 strings")
+  picked = [tag for tag in dict.fromkeys(tags) if tag in UPLOAD_REASON_TAGS]
+  if picked:
+    meta["reasonTags"] = ",".join(picked)
+  text = reason.get("text", "")
+  if not isinstance(text, str):
+    raise ValueError("reason.text must be a string")
+  text = _reason_line(text)
+  if text:
+    meta["reason"] = text
+  at = reason.get("at")
+  if at is not None:
+    if not isinstance(at, dict):
+      raise ValueError("reason.at must be an object")
+    segment, offset, epoch = at.get("segment"), at.get("offset"), at.get("epoch")
+    if not isinstance(segment, str):
+      raise ValueError("reason.at.segment must be a string")
+    if _finite(offset) is None or (epoch is not None and _finite(epoch) is None):
+      raise ValueError("reason.at.offset and reason.at.epoch must be finite numbers")
+    offset = _finite(offset)
+    if segment in segments and 0 <= offset <= 3600:
+      meta["reasonSegment"] = segment
+      meta["reasonOffset"] = str(int(offset))
+      epoch = _finite(epoch) if epoch is not None else None
+      if epoch is not None and 1_500_000_000 <= epoch <= 4_102_444_800:
+        meta["reasonEpoch"] = str(int(epoch))
+  return meta
 
 
 def upload_target_settings() -> tuple[str, str]:
