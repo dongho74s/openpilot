@@ -52,16 +52,16 @@ def test_centred_in_the_lane_changes_nothing():
 
 def test_too_close_to_the_left_line_steers_right_and_eases_in():
   c = mdc.ClampSteerCorrector()
-  md = model(path_y=-1.75 + 0.95)            # 95 cm from the left line, 40 cm inside the 1.35 m bound
+  md = model(path_y=-1.75 + 0.85)            # 85 cm from the left line, 50 cm inside the 1.35 m bound
   clock = Clock()
   first = c.update(md, 25.0, False, mdc.ClampSettings(), now=clock())
   assert first == 0.0                        # starts from zero ...
   out, _ = run(c, md, 25.0, 0.1, clock=clock)
-  assert 0 < out < 0.002                     # ... and eases in (slew limit) ...
-  out, _ = run(c, md, 25.0, 1.5, clock=clock)
+  assert 0 < out < 0.002                     # ... and eases in (filter and slew limit) ...
+  out, _ = run(c, md, 25.0, 3.0, clock=clock)
   ahead = 25.0 * mdc.LOOKAHEAD_TIME
-  expected = min(2 * 0.40 / ahead ** 2, mdc.MAX_LAT_ACCEL / 25.0 ** 2)
-  assert out == pytest.approx(expected, rel=1e-3)   # + = right, away from the left line (pure pursuit, capped)
+  expected = min(2 * (0.50 - mdc.DEADZONE) / ahead ** 2, mdc.MAX_LAT_ACCEL / 25.0 ** 2)
+  assert out == pytest.approx(expected, rel=1e-3)   # + = right, away from the left line (pure pursuit on the excess)
   assert c.alert_active
 
 
@@ -71,16 +71,66 @@ def test_too_close_to_the_right_line_steers_left():
   assert out < 0
 
 
-def test_deadband_ignores_small_violations_until_twenty_centimetres():
+def pursuit(excess, v=25.0):
+  return 2 * excess / (v * mdc.LOOKAHEAD_TIME) ** 2
+
+
+def test_only_the_part_beyond_ten_centimetres_is_corrected_and_in_proportion():
   c = mdc.ClampSteerCorrector()
-  out, clock = run(c, model(path_y=-1.75 + 1.35 - 0.15), 25.0, 2.0)   # 15 cm inside the bound
-  assert out == 0.0
-  out, clock = run(c, model(path_y=-1.75 + 1.35 - 0.25), 25.0, 2.0, clock=clock)   # 25 cm: on
-  assert out > 0
-  out, clock = run(c, model(path_y=-1.75 + 1.35 - 0.12), 25.0, 0.05, clock=clock)  # 12 cm: still on (hysteresis)
-  assert c.correcting
-  out, clock = run(c, model(path_y=-1.75 + 1.35 - 0.05), 25.0, 2.0, clock=clock)   # under 10 cm: off, eased out
-  assert not c.correcting and out == 0.0
+  bound = -1.75 + 1.35
+  out, clock = run(c, model(path_y=bound - 0.08), 25.0, 3.0)               # 8 cm past the bound: nothing
+  assert out == 0.0 and not c.correcting
+  out, clock = run(c, model(path_y=bound - 0.15), 25.0, 3.0, clock=clock)  # 15 cm: 5 cm worth
+  assert out == pytest.approx(pursuit(0.05), rel=1e-2)
+  out, clock = run(c, model(path_y=bound - 0.25), 25.0, 3.0, clock=clock)  # 25 cm: 15 cm worth, three times as much
+  assert out == pytest.approx(pursuit(0.15), rel=1e-2)
+  out, clock = run(c, model(path_y=bound - 0.12), 25.0, 3.0, clock=clock)  # back to 12 cm: 2 cm worth, not held at 15
+  assert out == pytest.approx(pursuit(0.02), rel=1e-2) and c.correcting
+  out, clock = run(c, model(path_y=bound - 0.05), 25.0, 3.0, clock=clock)  # under 10 cm: eased out to 0
+  assert out == 0.0 and not c.correcting
+
+
+def test_a_plan_flickering_around_the_old_thresholds_gives_a_steady_correction():
+  # 2026-11-30 Traverse: the plan went past 20 cm, the correction switched on, the plan fell under 10 cm within
+  # 0.2-0.5 s and it switched off again, 9 times in 32 s. Here the plan flips between 8 and 22 cm every 0.25 s: the
+  # correction settles on the average excess and ripples only a little, instead of going between 0 and full.
+  c = mdc.ClampSteerCorrector()
+  bound, clock, outs = -1.75 + 1.35, Clock(), []
+  for i in range(40):                                                       # 10 s
+    out, clock = run(c, model(path_y=bound - (0.22 if i % 2 else 0.08)), 25.0, 0.25, clock=clock)
+    if i >= 20:
+      outs.append(out)
+  mean = pursuit(0.15 - mdc.DEADZONE)                                        # the average violation is 15 cm
+  assert min(outs) > 0.4 * mean and max(outs) < 1.6 * mean
+
+
+def test_a_single_frame_spike_barely_moves_it():
+  c = mdc.ClampSteerCorrector()
+  bound = -1.75 + 1.35
+  _, clock = run(c, model(), 25.0, 1.0)
+  out, clock = run(c, model(path_y=bound - 0.60), 25.0, 0.05, clock=clock)   # one 20 Hz model frame 60 cm past
+  peak = out
+  for _ in range(100):
+    peak = max(peak, run(c, model(), 25.0, 0.01, clock=clock)[0])
+  assert peak < 0.2 * pursuit(0.60 - mdc.DEADZONE)
+
+
+def test_it_lets_go_more_slowly_than_it_takes_hold():
+  # at 30 km/h a correction is big enough for the rate limits to show: it grows at most SLEW_RATE, shrinks at most
+  # RELEASE_RATE, so letting go of a full correction takes longer than taking hold of it
+  c, clock, v = mdc.ClampSteerCorrector(), Clock(), 8.3
+  far = model(path_y=-1.75 + 0.85)                                            # 50 cm past the bound
+  full = min(pursuit(0.50 - mdc.DEADZONE, v), mdc.curvature_cap(v))
+  last, t_hold = 0.0, 0.0
+  while (out := c.update(far, v, False, mdc.ClampSettings(), now=clock())) < 0.9 * full:
+    assert out - last <= mdc.SLEW_RATE * 0.01 + 1e-12
+    last, t_hold = out, t_hold + 0.01
+  last = run(c, far, v, 3.0, clock=clock)[0]
+  t_release = 0.0
+  while (out := c.update(model(), v, False, mdc.ClampSettings(), now=clock())) > 0.1 * full:
+    assert last - out <= mdc.RELEASE_RATE * 0.01 + 1e-12
+    last, t_release = out, t_release + 0.01
+  assert t_release > 1.5 * t_hold
 
 
 def test_lane_change_and_turn_signal_hold_it_off_for_two_seconds_after():
