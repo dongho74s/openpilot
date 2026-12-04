@@ -93,21 +93,30 @@ class CarControllerParams:
   # decel from the 0x34C accelerometer 0.3 s later, MAX_ACC_REGEN held, brake <= 3): about -0.03 at 11-22 km/h, -0.13
   # to -0.16 at 22-43, -0.22 to -0.34 at 43-76, -0.25 to -0.34 at 76-119 km/h. Brake counts of 10-30 added only
   # 0..-0.09 m/s^2 on top of that from 43 km/h up (more at lower speed). Below the speed's threshold the friction brake
-  # stays off; from threshold - COAST_BRAKE_RAMP down the brake is the normal lookup again, so a stronger request gets
-  # exactly the brake it got before. 4 m/s and below the table is 0 (the normal lookup), leaving stops and the creep
-  # brake as they are.
+  # stays off; from threshold - COAST_BRAKE_RAMP down the brake is the normal lookup again, so a stronger request looks
+  # up exactly the brake it did before. What is sent can still differ for a moment: the gas/brake hysteresis fades a new
+  # brake side in from the brake actually sent last (and with LongPitch the gas side may send a weak brake), so after a
+  # coast its fade-in (up to BLEND_FRAMES, 0.4 s) can start a few counts lower (Codex review 2026-12-04: 7/10/13 vs
+  # 3/7/10 on an 8 m/s uphill). Which 0x2CB side a weak request is on (ZERO_GAS, gas, or MAX_ACC_REGEN) stays the
+  # hysteresis' choice. 4 m/s and below the table is 0 (the normal lookup), leaving stops and the creep brake as they
+  # are.
   COAST_BRAKE_THRESHOLD_BP = [4., 8., 12., 15., 20., 25., 30.]  # [m/s]
   COAST_BRAKE_THRESHOLD_V = [0., -0.05, -0.12, -0.18, -0.2, -0.25, -0.3]  # [m/s^2]
   COAST_BRAKE_RAMP = 0.1  # [m/s^2] the brake goes from 0 at the threshold to the normal lookup this much below it
 
-  def coast_brake_lookup(self, v_ego):
-    """BRAKE_LOOKUP_BP / _V with the friction brake held off above the speed's coast threshold (see above)."""
+  def coast_brake(self, v_ego, request):
+    """The friction brake for a pid request with the coast table (see above). From threshold - COAST_BRAKE_RAMP down it
+    is the normal lookup's own value (the same float, so the same rounding; Codex review 2026-12-04: a re-derived line
+    rounded 62.5 to 63), so is a speed the table cannot read (NaN)."""
+    brake = np.interp(request, self.BRAKE_LOOKUP_BP, self.BRAKE_LOOKUP_V)
     threshold = float(np.interp(v_ego, self.COAST_BRAKE_THRESHOLD_BP, self.COAST_BRAKE_THRESHOLD_V))
-    if threshold >= self.BRAKE_LOOKUP_BP[-1]:
-      return self.BRAKE_LOOKUP_BP, self.BRAKE_LOOKUP_V
+    if not threshold < self.BRAKE_LOOKUP_BP[-1]:
+      return brake
     join = threshold - self.COAST_BRAKE_RAMP
+    if not request > join:
+      return brake
     join_brake = float(np.interp(join, self.BRAKE_LOOKUP_BP, self.BRAKE_LOOKUP_V))
-    return [self.BRAKE_LOOKUP_BP[0], join, threshold], [self.BRAKE_LOOKUP_V[0], join_brake, 0.]
+    return float(np.interp(request, [join, threshold], [join_brake, 0.]))
 
   # determined by letting Volt regen to a stop in L gear from 89mph,
   # and by letting off gas and allowing car to creep, for determining

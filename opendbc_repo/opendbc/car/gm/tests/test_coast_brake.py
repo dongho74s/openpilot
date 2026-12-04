@@ -22,25 +22,41 @@ def brakes(pairs):
   return [b for _, b in pairs]
 
 
-def test_the_table_is_the_normal_lookup_at_low_speed(runtime):
+def lookup(p, request):
+  return np.interp(request, p.BRAKE_LOOKUP_BP, p.BRAKE_LOOKUP_V)
+
+
+def test_the_table_is_the_normal_lookup_at_low_speed_and_for_an_unreadable_speed(runtime):
   p = traverse_params(runtime)
-  for v in (0., 1., 3., 4.):
-    assert p.coast_brake_lookup(v) == (p.BRAKE_LOOKUP_BP, p.BRAKE_LOOKUP_V)
+  for v in (0., 1., 3., 4., float("nan")):
+    for request in np.linspace(p.ACCEL_MIN, 0.3, 87):
+      assert p.coast_brake(v, request) == lookup(p, request)  # NaN speed: Codex review 2026-12-04 (round() raised)
 
 
 @pytest.mark.parametrize("v", [5., 8., 12., 15., 20., 25., 30., 40.])
 def test_the_table_only_changes_requests_weaker_than_threshold_minus_ramp(runtime, v):
   p = traverse_params(runtime)
-  bp, bv = p.coast_brake_lookup(v)
   threshold = float(np.interp(v, p.COAST_BRAKE_THRESHOLD_BP, p.COAST_BRAKE_THRESHOLD_V))
-  assert bp == [p.ACCEL_MIN, threshold - p.COAST_BRAKE_RAMP, threshold] and bv[0] == p.MAX_BRAKE
   requests = np.linspace(p.ACCEL_MIN, 0.3, 431)
-  new = np.interp(requests, bp, bv)
-  old = np.interp(requests, p.BRAKE_LOOKUP_BP, p.BRAKE_LOOKUP_V)
+  new = np.array([p.coast_brake(v, r) for r in requests])
+  old = lookup(p, requests)
   strong = requests <= threshold - p.COAST_BRAKE_RAMP
-  assert np.allclose(new[strong], old[strong])  # the same brake from threshold - ramp down
+  assert np.array_equal(new[strong], old[strong])  # the very same values from threshold - ramp down
   assert np.all(new[requests >= threshold] == 0.)  # no friction brake above the threshold
   assert np.all(new <= old + 1e-9) and np.all(np.diff(new) <= 1e-9)  # never more brake, still monotonic
+  assert p.coast_brake(v, threshold - p.COAST_BRAKE_RAMP / 2) == pytest.approx(lookup(p, threshold - p.COAST_BRAKE_RAMP) / 2)
+
+
+def test_strong_requests_round_exactly_as_the_normal_lookup(runtime):
+  """Codex review 2026-12-04: a table re-derived through the ramp's join point turned 62.5 into 62.50000000000005, so
+  0x315 went 62 -> 63 (and 38 -> 37) at these float32 inputs."""
+  p = traverse_params(runtime)
+  for v, request in ((15.0067606, -0.625), (15.0275621, -0.375)):
+    v, request = float(np.float32(v)), float(np.float32(request))
+    assert int(round(p.coast_brake(v, request))) == int(round(lookup(p, request)))
+  rng = np.random.default_rng(4)
+  for v, request in zip(rng.uniform(4., 40., 20000), rng.uniform(-4., -0.4, 20000)):
+    assert p.coast_brake(v, request) == lookup(p, request)
 
 
 def test_the_thresholds_stay_inside_what_engine_braking_gave_in_the_logs(runtime):
@@ -140,3 +156,34 @@ def test_turning_it_on_or_off_applies_within_half_a_second(runtime, monkeypatch)
   assert set(d.run(-0.15, 0.6, v=20.)[1:]) == {(-540, 0)}
   shared["TraverseCoastBrake"] = 0
   assert d.run(-0.15, 0.6, v=20.)[-1] == (-540, 15)
+
+
+def test_an_unreadable_speed_sends_the_normal_brake(runtime, monkeypatch):
+  """Codex review 2026-12-04: vEgo NaN made the table NaN and round() raised, so update() sent nothing."""
+  runs = []
+  for params in (OFF, ON):
+    d = Drive(runtime, monkeypatch, build_cp(runtime, CAR.CHEVROLET_TRAVERSE, True), **params)
+    d.run(-0.6, 1.0, v=20.)
+    runs.append(d.run(-0.35, 0.5, v=float("nan")))
+  assert runs[0] == runs[1] and runs[1][-1] == (-540, 35)
+
+
+def test_after_a_coast_the_brake_fade_in_may_start_lower_then_matches(runtime, monkeypatch):
+  """Codex review 2026-12-04 (kept by design): with LongPitch on an 8 m/s uphill the gas side sends a weak brake that
+  the coast table removes, and the hysteresis fades the next brake side in from the brake actually sent. Only that
+  fade-in (BLEND_FRAMES commands) can be lower, by a few counts; then the commands are the same."""
+  cp = build_cp(runtime, CAR.CHEVROLET_TRAVERSE, True)
+  runs = []
+  for params in (OFF, ON):
+    d = Drive(runtime, monkeypatch, cp, LongPitch=True, **params)
+    seq = []
+    for accel in (0.3, -0.213, -0.52):
+      seq.append(d.run(accel, 1.0, v=8., pitch=0.04))
+    runs.append(seq)
+  off, on = runs
+  assert off[0] == on[0]
+  assert all(g_off == g_on for (g_off, _), (g_on, _) in zip(off[2], on[2]))  # 0x2CB is the same throughout
+  fade = gbh.BLEND_FRAMES
+  assert off[2][fade:] == on[2][fade:]
+  diffs = [b_off - b_on for (_, b_off), (_, b_on) in zip(off[2][:fade], on[2][:fade])]
+  assert all(0 <= x <= 5 for x in diffs) and any(x > 0 for x in diffs)

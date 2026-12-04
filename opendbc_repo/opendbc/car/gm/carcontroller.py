@@ -189,7 +189,7 @@ class CarController(CarControllerBase):
     self.cluster_take_steering_mode = 0
     self.cluster_take_steering_supported = self.traverse_sdgm_long
     # TraverseCoastBrake (default 0, read every 0.5 s): weak pid braking requests get no friction brake
-    # (CarControllerParams.coast_brake_lookup). Only on the Traverse SDGM openpilot-long setup its table was fitted on.
+    # (CarControllerParams.coast_brake). Only on the Traverse SDGM openpilot-long setup its table was fitted on.
     self.coast_brake_supported = self.traverse_sdgm_long
     self.coast_brake = False
 
@@ -579,11 +579,12 @@ class CarController(CarControllerBase):
             self.apply_gas = int(round(np.interp(accel if self.long_pitch else actuators.accel, self.params.EV_GAS_LOOKUP_BP, self.params.GAS_LOOKUP_V)))
             self.apply_brake = int(round(np.interp(brake_accel if self.long_pitch else actuators.accel, self.params.EV_BRAKE_LOOKUP_BP, self.params.BRAKE_LOOKUP_V)))
           else:
-            brake_bp, brake_v = self.params.BRAKE_LOOKUP_BP, self.params.BRAKE_LOOKUP_V
-            if self.coast_brake and not stopping and actuators.longControlState == LongCtrlState.pid:
-              brake_bp, brake_v = self.params.coast_brake_lookup(CS.out.vEgo)
+            brake_request = brake_accel if self.long_pitch else actuators.accel
             self.apply_gas = int(round(np.interp(accel if self.long_pitch else actuators.accel, self.params.GAS_LOOKUP_BP, self.params.GAS_LOOKUP_V)))
-            self.apply_brake = int(round(np.interp(brake_accel if self.long_pitch else actuators.accel, brake_bp, brake_v)))
+            if self.coast_brake and not stopping and actuators.longControlState == LongCtrlState.pid:
+              self.apply_brake = int(round(self.params.coast_brake(CS.out.vEgo, brake_request)))
+            else:
+              self.apply_brake = int(round(np.interp(brake_request, self.params.BRAKE_LOOKUP_BP, self.params.BRAKE_LOOKUP_V)))
             if self.gas_brake_hysteresis is not None and not stopping and \
                (actuators.longControlState == LongCtrlState.pid or hysteresis_starting):
               self.apply_gas, self.apply_brake = self.gas_brake_hysteresis.update(
