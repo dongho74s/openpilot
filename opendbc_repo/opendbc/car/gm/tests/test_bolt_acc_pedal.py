@@ -11,7 +11,7 @@ import pytest
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.gm import gmcan
 from opendbc.car.gm.fingerprints import FINGERPRINTS
-from opendbc.car.gm.values import CAR, DBC, CanBus, CruiseButtons, GMFlags, GMSafetyFlags
+from opendbc.car.gm.values import BOLT_CLUSTER_CAR, CAR, DBC, CanBus, CruiseButtons, GMFlags, GMSafetyFlags
 from opendbc.car.gm.tests.test_display_speed import MemoryParams, runtime  # noqa: F401
 
 PEDAL_MSG = 0x201
@@ -270,6 +270,15 @@ def digest(stream):
   return hashlib.sha256(json.dumps(stream).encode()).hexdigest()
 
 
+def without_the_bolt_cluster_speed(runtime, monkeypatch):
+  """0x370 as before the Bolt cluster speed table (2026-12-04): the HUD set speed sent unconverted. The table changes
+  nothing else in these streams (test_bolt_cluster_speed_changes_only_the_0x370_set_speed), so the frozen digests below
+  keep checking every other byte."""
+  converted = runtime.controller.get_acc_dashboard_speed_kph
+  monkeypatch.setattr(runtime.controller, "get_acc_dashboard_speed_kph",
+                      lambda CP, kph: kph if CP.carFingerprint in BOLT_CLUSTER_CAR else converted(CP, kph))
+
+
 def without_the_bolt_euv_port(runtime, monkeypatch):
   """The code as it was before the Bolt EUV port: its 25 Hz steering, mode 1's fixes for the pedal car only."""
   from opendbc.car.gm import values
@@ -290,6 +299,7 @@ def pre_port_cp(runtime, *key):
 
 @pytest.mark.parametrize("key", BASELINE_CASES, ids=lambda k: "/".join(map(str, k)))
 def test_other_bolt_controller_streams_unchanged(runtime, monkeypatch, key):
+  without_the_bolt_cluster_speed(runtime, monkeypatch)
   name = "ctrl:" + "/".join(map(str, key))
   expected = PORT_DIGESTS.get(name, HYSTERESIS_DIGESTS.get(name, BASELINE_DIGESTS[name]))
   assert digest(controller_stream(runtime, monkeypatch, *key)) == expected
@@ -297,6 +307,7 @@ def test_other_bolt_controller_streams_unchanged(runtime, monkeypatch, key):
 
 @pytest.mark.parametrize("key", BASELINE_CASES, ids=lambda k: "/".join(map(str, k)))
 def test_other_bolt_controller_streams_unchanged_without_the_gas_brake_hysteresis(runtime, monkeypatch, key):
+  without_the_bolt_cluster_speed(runtime, monkeypatch)
   monkeypatch.setattr(runtime.controller, "has_gas_brake_step", lambda params: False)
   name = "ctrl:" + "/".join(map(str, key))
   assert digest(controller_stream(runtime, monkeypatch, *key)) == PORT_DIGESTS_WITHOUT_HYSTERESIS.get(name, BASELINE_DIGESTS[name])
@@ -304,9 +315,44 @@ def test_other_bolt_controller_streams_unchanged_without_the_gas_brake_hysteresi
 
 @pytest.mark.parametrize("key", BASELINE_CASES, ids=lambda k: "/".join(map(str, k)))
 def test_other_bolt_controller_streams_unchanged_without_the_bolt_euv_port(runtime, monkeypatch, key):
+  without_the_bolt_cluster_speed(runtime, monkeypatch)
   without_the_bolt_euv_port(runtime, monkeypatch)
   name = "ctrl:" + "/".join(map(str, key))
   assert digest(controller_stream(runtime, monkeypatch, *key)) == HYSTERESIS_DIGESTS.get(name, BASELINE_DIGESTS[name])
+
+
+def acc_set_speed_kph(dat):
+  """ACCSpeedSetpoint (0x370 19|12@0+, 1/16 km/h): byte 2 bits 3-0 and byte 3."""
+  return (((dat[2] & 0x0F) << 8) | dat[3]) * 0.0625
+
+
+def without_acc_set_speed(dat):
+  dat = bytearray(dat)
+  dat[2] &= 0xF0
+  dat[3] = 0
+  return bytes(dat)
+
+
+@pytest.mark.parametrize("key", BASELINE_CASES, ids=lambda k: "/".join(map(str, k)))
+def test_bolt_cluster_speed_changes_only_the_0x370_set_speed(runtime, monkeypatch, key):
+  # The HUD set speed (25 m/s = 90 km/h on the cluster, then 80 m/s, which the controller sends as 0) goes out through the
+  # measured table: 90 -> 86. Every other byte and every output is the same as without the table.
+  ported = controller_stream(runtime, monkeypatch, *key)
+  without_the_bolt_cluster_speed(runtime, monkeypatch)
+  before = controller_stream(runtime, monkeypatch, *key)
+  dashboards = 0
+  for tick, (new, old) in enumerate(zip(ported, before)):
+    assert new[1:] == old[1:]
+    assert [m for m in new[0] if m[0] != 0x370] == [m for m in old[0] if m[0] != 0x370]
+    new_370 = [(bytes.fromhex(d), b) for a, d, b in new[0] if a == 0x370]
+    old_370 = [(bytes.fromhex(d), b) for a, d, b in old[0] if a == 0x370]
+    assert [(without_acc_set_speed(d), b) for d, b in new_370] == [(without_acc_set_speed(d), b) for d, b in old_370]
+    for (d, _), (o, _) in zip(new_370, old_370):
+      dashboards += 1
+      assert acc_set_speed_kph(o) == (90.0 if tick < 300 else 0.0)
+      assert acc_set_speed_kph(d) == (86.0 if tick < 300 else 0.0)
+  # the Bolt EUV sends 0x370 on openpilot long (camera long, or with a pedal); the No-ACC (CC-only) and stock long do not
+  assert (dashboards > 0) == (key[0] == CAR.CHEVROLET_BOLT_EUV and (key[1] or key[2]))
 
 
 @pytest.mark.parametrize("key", CARSTATE_BASELINE_CASES, ids=lambda k: "/".join(map(str, k)))

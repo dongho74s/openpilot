@@ -12,8 +12,8 @@ from opendbc.car.gm.auto_stop_off import AutoStopOff, BUTTON_MAX_AGE_NS, LATCH_M
 from openpilot.common.swaglog import cloudlog
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.gm.cluster_speed import gm_raw_display_kph_from_cluster_display_kph, \
-  gm_malibu_raw_display_kph_from_cluster_display_kph
-from opendbc.car.gm.values import ASCM_INT_CAR, MALIBU_CLUSTER_CAR
+  gm_malibu_raw_display_kph_from_cluster_display_kph, gm_bolt_raw_display_kph_from_cluster_display_kph
+from opendbc.car.gm.values import ASCM_INT_CAR, BOLT_CLUSTER_CAR, MALIBU_CLUSTER_CAR
 from opendbc.car.gm.stock_fcw import stock_fcw_replay_supported
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
 from opendbc.car.gm.bolt_acc_pedal import BoltAccPedalLongController, supports_bolt_acc_pedal_friction_experiment
@@ -55,6 +55,8 @@ def get_acc_dashboard_speed_kph(CP, cluster_target_kph):
     return gm_raw_display_kph_from_cluster_display_kph(cluster_target_kph)
   if CP.carFingerprint in MALIBU_CLUSTER_CAR:
     return gm_malibu_raw_display_kph_from_cluster_display_kph(cluster_target_kph)
+  if CP.carFingerprint in BOLT_CLUSTER_CAR:  # the cluster shows the set speed through the measured table (2026-12-04)
+    return gm_bolt_raw_display_kph_from_cluster_display_kph(cluster_target_kph)
   return cluster_target_kph
 
 
