@@ -310,15 +310,6 @@ class LongitudinalPlanner:
       action_t=action_t,
       vEgoStopping=vEgoStopping,
     )
-    if self.bolt_camera_long:
-      if self.bolt_low_speed_brake_count % 20 == 0:
-        self.bolt_low_speed_brake = read_low_speed_brake_mode(self.params)
-      self.bolt_low_speed_brake_count += 1
-      if self.bolt_low_speed_brake >= BOLT_LOW_SPEED_BRAKE_EARLY:
-        # The Bolt's friction brake bites 0.5-0.8 s late below about 10 km/h: brake as the plan will a little later,
-        # braking side only (bolt_low_speed_brake.py EARLY). shouldStop and vTargetNow stay the plan's.
-        output_a_target_base = early_brake_target(output_a_target_base, self.a_desired_trajectory, CONTROL_N_T_IDX,
-                                                  action_t, sm['carState'].vEgo)
 
     lead_index = 1 if self.mpc.source == 'lead1' else 0
     leads = (sm['radarState'].leadOne, sm['radarState'].leadTwo)
@@ -368,6 +359,19 @@ class LongitudinalPlanner:
       output_a_target_preview,
       carrot.myDrivingMode,
     ) if preview_enabled else output_a_target_base
+    if self.bolt_camera_long:
+      if self.bolt_low_speed_brake_count % 20 == 0:
+        self.bolt_low_speed_brake = read_low_speed_brake_mode(self.params)
+      self.bolt_low_speed_brake_count += 1
+      if self.bolt_low_speed_brake >= BOLT_LOW_SPEED_BRAKE_EARLY and not output_should_stop_mpc:
+        # The Bolt's friction brake bites 0.5-0.8 s late below about 10 km/h: brake as the plan will a little later,
+        # braking side only, faded out as the plan nears its stop (bolt_low_speed_brake.py EARLY). The stronger of it
+        # and the lead preview's target, so the preview's limit stays measured from the plan's (Codex review R1);
+        # aTargetBase, shouldStop and the plan's vTargetNow are unchanged.
+        early = early_brake_target(output_a_target_base, self.v_desired_trajectory, self.a_desired_trajectory,
+                                   CONTROL_N_T_IDX, action_t, sm['carState'].vEgo)
+        if early < output_a_target_base:
+          output_a_target_mpc = min(output_a_target_mpc, early)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     output_v_target_now_e2e = sm['modelV2'].action.desiredVelocity

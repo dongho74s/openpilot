@@ -65,39 +65,69 @@ def plan(fn):
   return [fn(t) for t in T_IDXS]
 
 
+def speeds_of(accels, v0):
+  """A plan's speeds consistent with its accelerations (trapezoids on the grid), never below 0."""
+  a = np.array(accels)
+  v = v0 + np.concatenate([[0.], np.cumsum(np.diff(T_IDXS) * (a[1:] + a[:-1]) / 2)])
+  return list(np.maximum(v, 0.))
+
+
+BUILDING = plan(lambda t: float(np.interp(t, [0., 1.5], [-0.1, -0.9])))  # braking that builds up
+
+
+def early(a_target, v, accels=BUILDING, speeds=None, v_plan=None):
+  speeds = speeds_of(accels, v if v_plan is None else v_plan) if speeds is None else speeds
+  return lsb.early_brake_target(a_target, speeds, accels, T_IDXS, ACTION_T, v)
+
+
 def test_early_takes_the_plans_stronger_braking_ahead():
-  accels = plan(lambda t: float(np.interp(t, [0., 1.5], [-0.1, -0.9])))  # braking that builds up
   a_target = -0.2
-  got = lsb.early_brake_target(a_target, accels, T_IDXS, ACTION_T, 5 * KPH)
-  assert got == pytest.approx(float(np.interp(ACTION_T + 0.6, T_IDXS, accels)))
+  got = early(a_target, 5 * KPH)
+  assert got == pytest.approx(float(np.interp(ACTION_T + 0.6, T_IDXS, BUILDING)))
   assert got < a_target
   # less look-ahead at 15 km/h, none from 25 km/h
-  assert lsb.early_brake_target(a_target, accels, T_IDXS, ACTION_T, 15 * KPH) == \
-         pytest.approx(float(np.interp(ACTION_T + 0.3, T_IDXS, accels)))
-  assert lsb.early_brake_target(a_target, accels, T_IDXS, ACTION_T, 25 * KPH) == a_target
+  assert early(a_target, 15 * KPH) == pytest.approx(float(np.interp(ACTION_T + 0.3, T_IDXS, BUILDING)))
+  assert early(a_target, 25 * KPH) == a_target
   # below 2 km/h the stopping state owns the stop
-  assert lsb.early_brake_target(a_target, accels, T_IDXS, ACTION_T, 1.5 * KPH) == a_target
+  assert early(a_target, 1.5 * KPH) == a_target
 
 
-def test_early_never_brakes_harder_at_the_end_of_a_stop():
-  """A plan that reaches its stop within the window: its acceleration there is about 0, so the target is kept."""
-  accels = plan(lambda t: -0.8 if t < 0.5 else 0.)
-  assert lsb.early_brake_target(-0.6, accels, T_IDXS, ACTION_T, 4 * KPH) == -0.6
+def test_early_fades_out_as_the_plan_nears_its_stop():
+  """By the plan's own speed at the look-ahead time: none at 0.5 m/s, all from 1.0 m/s (Codex review R1)."""
+  accels = plan(lambda t: -0.5)
+  a_ahead = -0.5
+  for v_plan, share in ((2.0, 1.), (1.0 + 0.85 * 0.5, 1.), (0.75 + 0.85 * 0.5, 0.5), (0.5 + 0.85 * 0.5, 0.),
+                        (0.3 + 0.85 * 0.5, 0.)):
+    got = early(-0.2, 5 * KPH, accels, v_plan=v_plan)
+    assert got == pytest.approx(-0.2 + share * (a_ahead + 0.2), abs=1e-6), v_plan
+
+
+def test_early_does_not_brake_the_end_of_a_stop_harder():
+  """Codex review R1: a stop ending at 0.84 s, between the grid points around it, still interpolates a strong
+  deceleration at 0.85 s; the plan's speed there (about 0) keeps the target."""
+  stop_t = 0.84
+  accels = plan(lambda t: -0.7 if t < stop_t else 0.)
+  speeds = plan(lambda t: max(0., 0.7 * (stop_t - t)))
+  assert float(np.interp(ACTION_T + 0.6, T_IDXS, accels)) < -0.3  # the interpolation that misled the first version
+  assert early(-0.3, 4 * KPH, accels, speeds=speeds) == -0.3
 
 
 def test_early_never_turns_a_start_or_a_pull_away_into_braking():
   accels = plan(lambda t: -1.0)
   for a_target in (0.01, 0.3, 1.0):
-    assert lsb.early_brake_target(a_target, accels, T_IDXS, ACTION_T, 5 * KPH) == a_target
+    assert early(a_target, 5 * KPH, accels, v_plan=3.) == a_target
 
 
 def test_early_ignores_bad_inputs():
   accels = plan(lambda t: -1.0)
-  assert lsb.early_brake_target(-0.2, accels[:-1], T_IDXS, ACTION_T, 5 * KPH) == -0.2  # length mismatch
-  assert math.isnan(lsb.early_brake_target(float("nan"), accels, T_IDXS, ACTION_T, 5 * KPH))
+  speeds = speeds_of(accels, 3.)
+  assert lsb.early_brake_target(-0.2, speeds, accels[:-1], T_IDXS, ACTION_T, 5 * KPH) == -0.2  # length mismatch
+  assert lsb.early_brake_target(-0.2, speeds[:-1], accels, T_IDXS, ACTION_T, 5 * KPH) == -0.2
+  assert math.isnan(lsb.early_brake_target(float("nan"), speeds, accels, T_IDXS, ACTION_T, 5 * KPH))
   nan_plan = plan(lambda t: float("nan"))
-  assert lsb.early_brake_target(-0.2, nan_plan, T_IDXS, ACTION_T, 5 * KPH) == -0.2
-  assert lsb.early_brake_target(-0.2, accels, T_IDXS, ACTION_T, float("nan")) == -0.2
+  assert lsb.early_brake_target(-0.2, speeds, nan_plan, T_IDXS, ACTION_T, 5 * KPH) == -0.2
+  assert lsb.early_brake_target(-0.2, nan_plan, accels, T_IDXS, ACTION_T, 5 * KPH) == -0.2
+  assert lsb.early_brake_target(-0.2, speeds, accels, T_IDXS, ACTION_T, float("nan")) == -0.2
 
 
 @pytest.mark.parametrize("kph,ask,counts", [

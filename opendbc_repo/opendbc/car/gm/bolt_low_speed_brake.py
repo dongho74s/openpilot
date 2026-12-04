@@ -11,11 +11,14 @@ behind the lead (the driver's "the brake went on strangely at low speed").
 
 Two parts, both only on that car and only at low speed:
 - EARLY (planner): the aTarget published for LongControl may take the plan's own acceleration EARLY_BRAKE_V seconds
-  further ahead than the action time, when that is a deceleration stronger than the aTarget, and only while the aTarget
-  itself is not accelerating. The plan's acceleration at that time is used, not get_accel_from_plan's average over it: a
-  plan that reaches its stop within the window makes that average stronger than the plan ever brakes (its formula
-  assumes the speed keeps falling at a linear rate past the stop), while the plan's own acceleration there is about 0.
-  So a stop's end is not braked harder, and a start or a pull-away is never turned into braking.
+  further ahead than the action time, when that is a deceleration stronger than the plan's aTarget, and only while that
+  aTarget itself is not accelerating. The plan's acceleration at that time is used, not get_accel_from_plan's average
+  over it: a plan that reaches its stop within the window makes that average stronger than the plan ever brakes (its
+  formula assumes the speed keeps falling at a linear rate past the stop). Near the stop it fades out by the plan's own
+  speed at that time (none at EARLY_FADE_SPEED_BP[0], full from EARLY_FADE_SPEED_BP[1]), and the planner skips it once
+  the plan says stop: LongControl's stopping keeps whatever stronger braking pid had reached, so a stronger request just
+  before it would carry into the stop (the plan's acceleration interpolated across the grid points around its stop can
+  still be strongly negative; Codex review R1). A start or a pull-away is never turned into braking.
 - PREFILL (CarController): while pid asks for any deceleration past PREFILL_REQUEST_BP[-1], the friction brake gets at
   least a small share of it (up to PREFILL_MAX_BRAKE counts, as BRAKE_LOOKUP would give for about -0.2 m/s^2), even where
   the gas/brake hysteresis coasts on its gas side or fades its brake side in. That is about what the request asks for
@@ -37,6 +40,7 @@ BOLT_LOW_SPEED_BRAKE_DEFAULT = BOLT_LOW_SPEED_BRAKE_PREFILL
 EARLY_BRAKE_BP = [8. / 3.6, 15. / 3.6, 25. / 3.6]
 EARLY_BRAKE_V = [0.6, 0.3, 0.0]
 EARLY_BRAKE_MIN_SPEED = 2. / 3.6  # m/s: below this LongControl's stopping owns the stop
+EARLY_FADE_SPEED_BP = [0.5, 1.0]  # m/s: the plan's speed at the look-ahead time for none .. all of EARLY
 
 PREFILL_SPEED_BP = [10. / 3.6, 15. / 3.6]  # m/s: full share up to 10 km/h, none from 15 km/h
 PREFILL_REQUEST_BP = [-0.25, -0.05]  # m/s^2: brake request (pitch-compensated brake input) for the full share .. none
@@ -69,16 +73,20 @@ def early_brake_extra_time(v_ego: float) -> float:
   return float(np.interp(v_ego, EARLY_BRAKE_BP, EARLY_BRAKE_V))
 
 
-def early_brake_target(a_target: float, plan_accels, t_idxs, action_t: float, v_ego: float) -> float:
-  """a_target, or the plan's acceleration early_brake_extra_time(v_ego) beyond action_t when that brakes harder. Never
-  when a_target accelerates or is not finite."""
+def early_brake_target(a_target: float, plan_speeds, plan_accels, t_idxs, action_t: float, v_ego: float) -> float:
+  """a_target, or towards the plan's acceleration early_brake_extra_time(v_ego) beyond action_t when that brakes harder,
+  faded out by the plan's speed at that time. Never when a_target accelerates or is not finite."""
   extra = early_brake_extra_time(v_ego)
-  if extra <= 0. or not math.isfinite(a_target) or a_target > 0. or len(plan_accels) != len(t_idxs):
+  if extra <= 0. or not math.isfinite(a_target) or a_target > 0. or \
+     not (len(plan_accels) == len(plan_speeds) == len(t_idxs)):
     return a_target
-  a_ahead = float(np.interp(action_t + extra, t_idxs, plan_accels))
-  if not math.isfinite(a_ahead) or a_ahead >= a_target:
+  t_ahead = action_t + extra
+  a_ahead = float(np.interp(t_ahead, t_idxs, plan_accels))
+  v_ahead = float(np.interp(t_ahead, t_idxs, plan_speeds))
+  if not (math.isfinite(a_ahead) and math.isfinite(v_ahead)) or a_ahead >= a_target:
     return a_target
-  return a_ahead
+  share = float(np.interp(v_ahead, EARLY_FADE_SPEED_BP, [0., 1.]))
+  return a_target + share * (a_ahead - a_target)
 
 
 def brake_prefill(v_ego: float, brake_request: float) -> int:
