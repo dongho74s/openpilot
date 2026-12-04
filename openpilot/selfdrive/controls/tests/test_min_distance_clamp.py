@@ -165,6 +165,73 @@ def test_losing_every_boundary_lets_go_and_never_pushes_harder():
   assert out == 0.0
 
 
+def test_one_frame_past_the_other_bound_does_not_wipe_a_steady_correction():
+  # Codex review 2 (2026-12-04): both lines valid, a steady 50 cm push off the left bound, then one 20 Hz model frame
+  # 11 cm past the right bound. The filter is there for such a frame; it must not throw the left history away.
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 25.0, mdc.ClampSettings(gain=1.0)
+  left = model(path_y=-1.75 + 0.85)
+  steady, clock = run(c, left, v, 3.0, settings=s1, clock=clock)
+  assert steady == pytest.approx(pursuit(0.50 - mdc.DEADZONE, v), rel=1e-3)
+  lowest, clock = run(c, model(path_y=1.75 - 1.35 + 0.11), v, 0.05, settings=s1, clock=clock)
+  back = None
+  for i in range(200):
+    out = c.update(left, v, False, s1, now=clock())
+    lowest = min(lowest, out)
+    if back is None and out >= 0.9 * steady:
+      back = (i + 1) * 0.01
+  assert lowest > 0.6 * steady                                                # 1e97e3eb: 0.16
+  assert back is not None and back < 0.5                                      # 1e97e3eb: 0.83 s
+
+
+def test_a_plan_now_and_then_one_frame_the_other_way_still_gets_corrected():
+  # Codex review 2: four frames 20 cm past the left bound, one 11 cm past the right, over and over
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 25.0, mdc.ClampSettings(gain=1.0)
+  outs = []
+  for i in range(200):
+    path = 1.75 - 1.35 + 0.11 if i % 5 == 4 else -1.75 + 1.35 - 0.20
+    out, clock = run(c, model(path_y=path), v, 0.05, settings=s1, clock=clock)
+    if i >= 40:
+      outs.append(out)
+  assert min(outs) > 0                                                        # 1e97e3eb: 0 throughout
+
+
+def test_it_never_crosses_zero_on_a_filter_that_the_current_frame_does_not_back():
+  # Codex review 2: a left push, then the plan past the right bound long enough to bring the output nearly to 0, then
+  # back to the middle of the lane. Nothing asks for a right-hand correction any more, so none may start.
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  out, clock = run(c, model(path_y=-1.75 + 0.85), v, 3.0, settings=s1, clock=clock)
+  assert out > 0
+  step = mdc.SLEW_RATE * 0.05
+  for _ in range(200):                                                        # one model frame at a time
+    out, clock = run(c, model(path_y=1.75 - 1.35 + 0.50), v, 0.05, settings=s1, clock=clock)
+    if 0 < out <= step + 1e-12:
+      break
+  assert 0 < out <= step + 1e-12
+  last = out
+  for _ in range(200):
+    out = c.update(model(), v, False, s1, now=clock())
+    assert 0.0 <= out <= last + 1e-12                                         # 1e97e3eb: -8.7e-5 for 470 ms
+    last = out
+  assert out == 0.0
+
+
+def test_the_side_it_pushed_off_breaking_lets_go_at_once_when_the_other_side_is_fine():
+  # Codex review 2: the left line it was pushing off breaks, the right line is fine and the plan is inside it. The
+  # left history must go with the left line: it starts letting go in the very next cycle (1e97e3eb held 160 ms).
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  before, clock = run(c, model(path_y=-1.75 + 0.85, edge_std=0.9), v, 0.25, settings=s1, clock=clock)
+  assert before > 0
+  broken = model(path_y=-1.75 + 0.85, edge_std=0.9)
+  broken.laneLines[1].x = []
+  last, t = before, 0.0
+  while last > 0.0:
+    out = c.update(broken, v, False, s1, now=clock())
+    assert out < last                                                         # every cycle a little less
+    assert last - out <= mdc.RELEASE_RATE * 0.01 + 1e-12                      # at the letting-go rate
+    last, t = out, t + 0.01
+  assert t <= before / mdc.RELEASE_RATE + 0.02
+
+
 def test_lane_change_and_turn_signal_hold_it_off_for_two_seconds_after():
   c = mdc.ClampSteerCorrector()
   md = model(path_y=-1.75 + 0.9)
