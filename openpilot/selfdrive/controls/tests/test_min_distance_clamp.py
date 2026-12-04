@@ -232,18 +232,19 @@ def test_the_side_it_pushed_off_breaking_lets_go_at_once_when_the_other_side_is_
   assert t <= before / mdc.RELEASE_RATE + 0.02
 
 
-def test_a_line_flickering_against_the_road_edge_behind_it_still_gets_corrected():
-  # Codex review 3 (2026-12-04): the left line (prob 0.9) is lost for one model frame in five (0.2) and the sure road
-  # edge just behind it takes over. Both bounds are broken the same way (20 and 11 cm), so the swap must not keep
-  # wiping the filter (f9775d70: 0 throughout).
+@pytest.mark.parametrize("edge_y", [-1.80, -1.86])   # the plan 11 cm / 5 cm past the edge's bound
+def test_a_line_flickering_against_the_road_edge_behind_it_keeps_the_lines_correction(edge_y):
+  # Codex reviews 3 and 4 (2026-12-04): the left line (prob 0.9) is lost for one model frame in five (0.2) and the sure
+  # road edge just behind it takes over. The plan is 20 cm past the line's bound four frames in five, so the swaps must
+  # neither wipe the filter (f9775d70: 0 throughout) nor cut it to the edge's smaller violation (most of it gone).
   c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
   outs = []
   for i in range(200):
-    md = model(path_y=-0.60, left_edge=-1.80, edge_std=0.4, l_prob=0.2 if i % 5 == 4 else 0.9)
+    md = model(path_y=-0.60, left_edge=edge_y, edge_std=0.4, l_prob=0.2 if i % 5 == 4 else 0.9)
     out, clock = run(c, md, v, 0.05, settings=s1, clock=clock)
     if i >= 40:
       outs.append(out)
-  assert min(outs) > 0
+  assert min(outs) > 0.8 * pursuit(0.20 - mdc.DEADZONE, v)
 
 
 def test_a_line_that_fades_to_a_road_edge_the_plan_is_inside_lets_go_at_once():
@@ -255,16 +256,45 @@ def test_a_line_that_fades_to_a_road_edge_the_plan_is_inside_lets_go_at_once():
   assert before - out == pytest.approx(mdc.RELEASE_RATE * 0.01)
 
 
-def test_both_sure_road_edges_breaking_stops_at_once():
-  # Codex review 3: no lines, steering off sure road edges, then both edges' x arrays empty (their y still full). That
-  # is broken data, a protective stop, not an edge that is no longer seen (which eases out over seconds).
+def test_a_line_swapped_for_a_road_edge_the_plan_breaks_by_less_than_ten_cm_lets_go_at_once():
+  # Codex review 4: 50 cm past the left line's bound, then the line fades and the sure road edge takes over; the plan
+  # is 9 cm past that, which asks for nothing. The line's history must not hold the correction (9dfd2717: 280 ms).
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  before, clock = run(c, model(path_y=-0.90, left_edge=-2.04, edge_std=0.2), v, 0.25, settings=s1, clock=clock)
+  assert before > 0
+  swapped = model(path_y=-0.90, left_edge=-2.04, edge_std=0.2, l_prob=0.2)
+  last = before
+  while last > 0.0:
+    out = c.update(swapped, v, False, s1, now=clock())
+    assert last - out == pytest.approx(min(mdc.RELEASE_RATE * 0.01, last))
+    last = out
+
+
+def broken_edges_both_x_empty(md):
+  md.roadEdges[0].x = md.roadEdges[1].x = []
+
+
+def broken_edges_one_point(md):
+  for e in md.roadEdges:
+    e.x, e.y = [], e.y[:1]
+
+
+def broken_edges_only_the_left_one_left(md):
+  md.roadEdges = [md.roadEdges[0]]
+  md.roadEdges[0].x, md.roadEdges[0].y = [], md.roadEdges[0].y[:2]
+
+
+@pytest.mark.parametrize("breakage", [broken_edges_both_x_empty, broken_edges_one_point,
+                                      broken_edges_only_the_left_one_left])
+def test_sure_road_edges_breaking_stops_at_once(breakage):
+  # Codex reviews 3 and 4: no lines, steering off sure road edges, then their arrays stop fitting together. That is
+  # broken data, a protective stop, not an edge that is no longer seen (which eases out over seconds).
   c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
   edges_only = dict(l_prob=0.2, r_prob=0.2, edge_std=0.2)
   out, clock = run(c, model(path_y=-2.80, **edges_only), v, 3.0, settings=s1, clock=clock)
   assert out > 0.005 and c.alert_active
   md = model(path_y=-2.80, **edges_only)
-  md.roadEdges[0].x = []
-  md.roadEdges[1].x = []
+  breakage(md)
   assert c.update(md, v, False, s1, now=clock()) == 0.0
   assert not c.alert_active
 
