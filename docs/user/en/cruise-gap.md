@@ -205,6 +205,23 @@ Volkswagen MEB vehicles, including ID.4, use a single base Ki point of zero, so 
 
 On other brands, tune delay first only if acceleration and braking are both consistently late, in 0.05-second steps. Then consider Kf, Kp, and finally Ki. Restore the saved profile immediately if oscillation appears.
 
+### `TraverseCoastBrake` · Weak braking on engine braking only (Traverse)
+
+Default `0` (off), `1` (on). Test feature; it works only on a Traverse (SDGM camera harness) with openpilot longitudinal control. On other cars or with stock cruise the saved value changes nothing. It applies within about 0.5 s without a reboot.
+
+On the camera-ACC GM cars, any deceleration request below 0 applies the friction brake. The engine is already at its minimum torque (engine braking) then, and that alone covers a weak request. With this on, a request weaker than the speed's threshold gets no friction brake.
+
+| Speed | 14 km/h and below | 29 km/h | 43 km/h | 54 km/h | 72 km/h | 90 km/h | 108 km/h and above |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Threshold (m/s²) | 0 | −0.05 | −0.12 | −0.18 | −0.2 | −0.25 | −0.3 |
+
+- From 0.1 m/s² stronger than the threshold the brake is exactly what it is with the setting off. In that 0.1 m/s² band the brake runs from 0 up to the normal value. At 72 km/h, for example, −0.15 gets brake 0, −0.25 gets 15, and from −0.3 the brake is the normal 30 and up.
+- Stronger braking, such as closing on a car ahead or stopping, stopping and soft hold, and everything below 14 km/h do not change.
+- The thresholds come from Traverse logs of 2026-11-30 to 12-03 (88 km of openpilot longitudinal). Engine braking alone slowed the car by about −0.22 to −0.34 m/s² from 43 km/h up, and a weak friction brake of 10-30 counts added only 0 to −0.09 m/s² on top. The thresholds sit below that engine-braking deceleration.
+- Replayed on the same logs, about 17% of the friction brake command time becomes 0 and about 24% of brake events disappear entirely. The brake removed is 9 counts at the median and 33 at most.
+- Fuel barely changes (estimated around 1% or less), because the weak friction brake did not add much deceleration in the first place.
+- Not yet verified on the road. If the car slows less on a downhill, openpilot's request grows until it passes the threshold and the brake comes back.
+
 <a id="following-gap"></a>
 ## 5. Following gap
 

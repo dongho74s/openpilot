@@ -188,8 +188,12 @@ class CarController(CarControllerBase):
     self.use_ev_tables = False
     self.cluster_take_steering_mode = 0
     self.cluster_take_steering_supported = self.traverse_sdgm_long
+    # TraverseCoastBrake (default 0, read every 0.5 s): weak pid braking requests get no friction brake
+    # (CarControllerParams.coast_brake_lookup). Only on the Traverse SDGM openpilot-long setup its table was fitted on.
+    self.coast_brake_supported = self.traverse_sdgm_long
+    self.coast_brake = False
 
-    self.pitch = FirstOrderFilter(0., 0.09 * 4, DT_CTRL * 4)  # runs at 25 Hz
+    self.pitch =FirstOrderFilter(0., 0.09 * 4, DT_CTRL * 4)  # runs at 25 Hz
     self.accel_g = 0.0
     # GM: AutoResume
     self.activateCruise_after_brake = False
@@ -371,6 +375,9 @@ class CarController(CarControllerBase):
       if steerDeltaDown > 0:
         self.params.STEER_DELTA_DOWN = min(steerDeltaDown, self.params.PANDA_MAX_RATE_DOWN)
       self.cluster_take_steering_mode = params.get_int("GmClusterTakeSteering")
+      if self.coast_brake_supported:
+        coast = read_int_param(params, "TraverseCoastBrake")  # an unreadable value keeps it off
+        self.coast_brake = coast == 1
       if self.smooth_stop:
         # Params.get casts in Python and gives None for a value it cannot read; get_int's C++ parse would terminate
         # the process on such a value (Codex review R3). An unreadable StopBrakeEase turns easing off.
@@ -572,8 +579,11 @@ class CarController(CarControllerBase):
             self.apply_gas = int(round(np.interp(accel if self.long_pitch else actuators.accel, self.params.EV_GAS_LOOKUP_BP, self.params.GAS_LOOKUP_V)))
             self.apply_brake = int(round(np.interp(brake_accel if self.long_pitch else actuators.accel, self.params.EV_BRAKE_LOOKUP_BP, self.params.BRAKE_LOOKUP_V)))
           else:
+            brake_bp, brake_v = self.params.BRAKE_LOOKUP_BP, self.params.BRAKE_LOOKUP_V
+            if self.coast_brake and not stopping and actuators.longControlState == LongCtrlState.pid:
+              brake_bp, brake_v = self.params.coast_brake_lookup(CS.out.vEgo)
             self.apply_gas = int(round(np.interp(accel if self.long_pitch else actuators.accel, self.params.GAS_LOOKUP_BP, self.params.GAS_LOOKUP_V)))
-            self.apply_brake = int(round(np.interp(brake_accel if self.long_pitch else actuators.accel, self.params.BRAKE_LOOKUP_BP, self.params.BRAKE_LOOKUP_V)))
+            self.apply_brake = int(round(np.interp(brake_accel if self.long_pitch else actuators.accel, brake_bp, brake_v)))
             if self.gas_brake_hysteresis is not None and not stopping and \
                (actuators.longControlState == LongCtrlState.pid or hysteresis_starting):
               self.apply_gas, self.apply_brake = self.gas_brake_hysteresis.update(

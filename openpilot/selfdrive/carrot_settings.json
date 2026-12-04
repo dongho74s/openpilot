@@ -379,7 +379,8 @@
                 "LongTuningKpV",
                 "LongTuningKiV",
                 "LongTuningKf",
-                "LongActuatorDelay"
+                "LongActuatorDelay",
+                "TraverseCoastBrake"
               ]
             },
             {
@@ -3963,6 +3964,25 @@
       "max": 300,
       "default": 100,
       "unit": 10
+    },
+    {
+      "group": "주행튜닝",
+      "name": "TraverseCoastBrake",
+      "title": "약한 감속은 엔진 브레이크만 (트래버스)",
+      "descr": "트래버스(SDGM 카메라 하네스)에서 오픈파일럿이 가감속을 맡을 때만 동작하는 시험 기능입니다. 켜면 약한 감속 요청에는 마찰 브레이크를 걸지 않고 엔진 브레이크와 주행 저항으로만 줄입니다. 경계는 시속 14km 아래 0(지금과 같음), 43km −0.12, 72km −0.2, 108km 이상 −0.3 m/s²입니다. 경계보다 0.1 m/s² 더 센 요청부터는 지금과 똑같이 브레이크를 겁니다. 앞차에 다가가거나 서는 것처럼 센 감속은 바뀌지 않습니다. 실차 주행으로는 아직 확인하지 않았습니다. 재부팅 없이 약 0.5초 안에 적용됩니다.",
+      "egroup": "LONG",
+      "etitle": "Weak braking on engine braking only (Traverse)",
+      "edescr": "Test feature; works only on a Traverse (SDGM camera harness) with openpilot longitudinal. When on, weak deceleration requests get no friction brake and slow the car with engine braking and road drag only. The threshold is 0 below 14 km/h (unchanged), -0.12 m/s² at 43 km/h, -0.2 at 72 km/h and -0.3 from 108 km/h. From 0.1 m/s² stronger than the threshold the brake is exactly as before. Stronger braking, such as closing on a car ahead or stopping, does not change. Not yet verified on the road. Applies within about 0.5 s without a reboot.",
+      "cgroup": "纵向控制",
+      "ctitle": "弱减速仅用发动机制动（Traverse）",
+      "cdescr": "测试功能；仅在 Traverse（SDGM 摄像头线束）由 openpilot 控制纵向时有效。开启后，较弱的减速请求不使用摩擦制动，只靠发动机制动和行驶阻力减速。阈值：14 km/h 以下为 0（不变），43 km/h 为 -0.12 m/s²，72 km/h 为 -0.2，108 km/h 以上为 -0.3。比阈值再强 0.1 m/s² 起，制动与原来完全相同。接近前车或停车等较强制动不变。尚未实车验证。无需重启，约 0.5 秒内生效。",
+      "hidden_brands": ["body", "chrysler", "ford", "honda", "hyundai", "mazda", "nissan", "psa", "rivian", "subaru", "tesla", "toyota", "volkswagen"],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "select",
+      "options": {"ko": ["0 끔", "1 켬"], "en": ["0 Off", "1 On"], "zh": ["0 关闭", "1 开启"]}
     },
     {
       "group": "가속설정",
