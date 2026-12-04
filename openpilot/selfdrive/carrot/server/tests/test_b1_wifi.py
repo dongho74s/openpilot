@@ -1,0 +1,107 @@
+"""B1 WiFi endpoints: GET /api/b1/intent, POST /api/b1/bsm.
+
+Minimal port of the carrot-nnff test. The full B1 Monitor
+(bluetooth/b1_monitor.py + tools/jetlink blink subsystem) is not ported
+yet, so the intent tests use a FakeMonitor and the no-monitor case
+expects 503; the blind-spot POST path is fully live.
+
+The features package __init__ pulls in carrot_navi (needs compiled
+msgq, absent in this VM), so the feature module is loaded through a
+stubbed parent package like test_fcw_warning_api.py does.
+"""
+import asyncio
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from openpilot.selfdrive.carrot.bluetooth import model as b1_model
+
+
+@pytest.fixture
+def b1_wifi(monkeypatch):
+  root = Path(__file__).resolve().parents[4]
+  package = ModuleType("openpilot.selfdrive.carrot.server.features")
+  package.__path__ = [str(root / "selfdrive/carrot/server/features")]
+  monkeypatch.setitem(sys.modules, package.__name__, package)
+  from openpilot.selfdrive.carrot.server.features import b1_wifi
+  return b1_wifi
+
+
+class FakeMonitor:
+  def __init__(self, result=None):
+    self.result = result if result is not None else {'op': 0, 'seq': 1, 'ttl_ms': 350, 'stamp': 0.0}
+    self.acks = []
+
+  def wifi_intent(self, ack):
+    self.acks.append(ack)
+    return dict(self.result)
+
+
+def _app(b1_wifi, monitor=None):
+  app = web.Application()
+  if monitor is not None:
+    app[b1_wifi.B1] = monitor
+  b1_wifi.register(app)
+  return app
+
+
+def test_bsm_post_writes_state(b1_wifi, monkeypatch, tmp_path):
+  state_path = tmp_path / 'carrot-b1-bsm.json'
+  monkeypatch.setattr(b1_model, 'B1_BSM_PATH', state_path)
+
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      response = await client.post('/api/b1/bsm', json={'left': True, 'right': False})
+      assert response.status == 200
+      assert (await response.json()) == {'ok': True}
+      assert json.loads(state_path.read_text())['left'] is True
+      assert json.loads(state_path.read_text())['right'] is False
+  asyncio.run(run())
+
+
+def test_bsm_post_rejects_bad_body(b1_wifi):
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      assert (await client.post('/api/b1/bsm', json={'left': 1, 'right': False})).status == 400
+      assert (await client.post('/api/b1/bsm', data='not json')).status == 400
+      assert (await client.post('/api/b1/bsm', data='x' * 2000)).status == 413
+  asyncio.run(run())
+
+
+def test_bsm_freshness_window(monkeypatch, tmp_path):
+  state_path = tmp_path / 'carrot-b1-bsm.json'
+  monkeypatch.setattr(b1_model, 'B1_BSM_PATH', state_path)
+  b1_model.write_b1_bsm(True, False, now=100.0)
+  assert b1_model.read_b1_bsm(now=101.5) == (True, False)
+  assert b1_model.read_b1_bsm(now=102.5) == (False, False)
+  assert b1_model.read_b1_bsm(now=99.0) == (False, False)
+
+
+def test_intent_returns_monitor_result_and_validates_ack(b1_wifi):
+  monitor = FakeMonitor({'op': 1, 'seq': 9, 'ttl_ms': 200, 'stamp': 12.5})
+
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi, monitor))) as client:
+      response = await client.get('/api/b1/intent?ack=7')
+      assert response.status == 200
+      assert (await response.json()) == {'op': 1, 'seq': 9, 'ttl_ms': 200, 'stamp': 12.5}
+      assert monitor.acks == [7]
+      response = await client.get('/api/b1/intent')
+      assert response.status == 200
+      assert monitor.acks == [7, 0]
+      assert (await client.get('/api/b1/intent?ack=abc')).status == 400
+      assert (await client.get('/api/b1/intent?ack=-1')).status == 400
+      assert (await client.get('/api/b1/intent?ack=70000')).status == 400
+  asyncio.run(run())
+
+
+def test_intent_without_monitor_is_unavailable(b1_wifi):
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      assert (await client.get('/api/b1/intent')).status == 503
+  asyncio.run(run())

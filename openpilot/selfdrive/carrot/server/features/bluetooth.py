@@ -9,6 +9,11 @@ from openpilot.selfdrive.carrot.bluetooth.bluez import Bluez
 from openpilot.selfdrive.carrot.bluetooth.model import CONFIG_PATH, RUNTIME, ACTIONS, DEFAULT_MAPPING, address, atomic_json, config, read_json, validate_config
 
 CLIENT = web.AppKey('bluetooth', Bluez)
+# B1 board monitor slot. Placeholder until the full B1 Monitor
+# (bluetooth/b1_monitor.py + tools/jetlink blink subsystem) is ported:
+# nothing sets app[B1] yet, so GET /api/b1/intent answers 503 while
+# POST /api/b1/bsm (blind-spot state) already works via b1_wifi.
+B1 = web.AppKey('b1_monitor', object)
 LOCK = web.AppKey('bluetooth_lock', asyncio.Lock)
 
 RECONNECT_INTERVAL_S = 15.0
