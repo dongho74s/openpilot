@@ -521,3 +521,23 @@ class TestHazardLights:
   def test_not_while_not_driving(self):
     p = payload(car_state=car(leftBlinker=False, hazardLights=True), onroad=False)
     assert not p["leftBlinker"] and not p["rightBlinker"]
+
+
+class TestBrakeLights:
+  def test_sent_only_while_the_car_reports_it(self):
+    assert "brakeLights" not in payload()                                            # other cars: HUD keeps red
+    assert "brakeLights" not in payload(car_state=car(brakeLights=True))              # a car's own guess is not the lamp
+    assert "brakeLights" not in payload(car_state=car(brakeLights=True, brakeLightsValid=False))
+    assert payload(car_state=car(brakeLights=True, brakeLightsValid=True))["brakeLights"] is True
+    assert payload(car_state=car(brakeLights=False, brakeLightsValid=True))["brakeLights"] is False
+
+  def test_not_sent_when_not_driving(self):
+    lamp = {"brakeLights": False, "brakeLightsValid": True}
+    assert "brakeLights" not in payload(car_state=car(canValid=False, **lamp))
+    assert "brakeLights" not in payload(car_state=car(gearShifter="reverse", **lamp))
+    assert "brakeLights" not in payload(car_state=car(**lamp), onroad=False)
+
+  def test_independent_of_the_actuator(self):
+    # The HUD picks the colour; the comma reports the lamp as it is, braking or not.
+    p = payload(car_state=car(brakeLights=False, brakeLightsValid=True), selfdrive_state=selfdrive(enabled=False, active=False))
+    assert p["brakeLights"] is False and p["longitudinalActuator"] == "none"

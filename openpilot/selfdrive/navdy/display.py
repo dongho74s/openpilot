@@ -505,6 +505,10 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
   if outside_c is not None:
     # Absent key keeps the HUD on its own OBD 0x46 reading.
     payload['outsideTempC'] = rounded(outside_c, 1)
+  if driving and bool(getattr(car_state, "brakeLightsValid", False)):
+    # HUD v193: a "brake" dot is orange while this is false (slowing without the brake lamp: engine braking, coasting
+    # or a brake too light to light it) and red while it is true. Absent key keeps the HUD's red.
+    payload['brakeLights'] = bool(getattr(car_state, "brakeLights", False))
   fuel = fuel_percent(car_state) if car_valid else None
   if fuel is not None:
     # Absent key hides the HUD fuel gauge next to the clock.

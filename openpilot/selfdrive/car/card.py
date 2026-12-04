@@ -314,12 +314,19 @@ class Car:
     if self.hazard_lights is not None:
       try:
         hazard_now_ns = can_list[-1][0] if REPLAY and can_list else lane_boottime_ns()
-        CS.hazardLights = bool(self.hazard_lights.update(can_list, hazard_now_ns)) and CS.canValid and not CS.canTimeout
+        can_ok = CS.canValid and not CS.canTimeout
+        CS.hazardLights = bool(self.hazard_lights.update(can_list, hazard_now_ns)) and can_ok
+        # Brake lamp from the same 0x140 frame (display only: Navdy deceleration dot colour, web live view).
+        brake_lights = self.hazard_lights.brake_lights if can_ok else None
+        CS.brakeLightsValid = brake_lights is not None
+        CS.brakeLights = bool(brake_lights)
       except Exception:
         # Display-only field: never let it stop card. Log once, then stop decoding.
         cloudlog.exception("hazard lights decode failed; disabled for this card run")
         self.hazard_lights = None
         CS.hazardLights = False
+        CS.brakeLightsValid = False
+        CS.brakeLights = False
     if self.blindspot_approach is not None:
       try:
         bsm_now_ns = can_list[-1][0] if REPLAY and can_list else lane_boottime_ns()
