@@ -709,7 +709,7 @@ class SelfdriveD:
       return
     if self.params.get("NNFFModelName") is None:
       return
-    # Called after this frame's alert selection and readiness chime, so neither
+    # Called after this frame's alert selection and readiness marker, so neither
     # an existing warning nor a new warning can consume the one-shot notice.
     self.events.add(EventName.torqueNNLoad)
     self.update_alerts(CS)

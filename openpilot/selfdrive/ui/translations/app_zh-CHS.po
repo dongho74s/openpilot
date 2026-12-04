@@ -1539,3 +1539,15 @@ msgstr "正以 +{speed} 接近"
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Switched to Parking Brake"
 msgstr "已切换到驻车制动"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "NNFF Active"
+msgstr "NNFF已启用"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "NNFF Unavailable"
+msgstr "NNFF不可用"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "No model for this car yet"
+msgstr "暂无适用于此车型的模型"

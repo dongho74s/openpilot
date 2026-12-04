@@ -51,8 +51,10 @@ def test_initialization_later_than_old_trigger_still_notifies_once(session):
   assert state.nnff_alerted
   alert = state.AM.current_alert
   assert alert.alert_type == 'torqueNNLoad/permanent'
-  assert alert.alert_text_1 == 'NNFF Torque Controller loaded'
-  assert alert.alert_text_2 == 'TEST CAR'
+  assert alert.alert_text_1 == 'NNFF Active'
+  assert alert.alert_text_2 == 'Test CAR'
+  assert alert.alert_status == events.AlertStatus.normal
+  assert alert.alert_size == events.AlertSize.mid
   assert alert.duration == 500
   assert alert.audible_alert == events.AudibleAlert.prompt
   tick(state, cs, 1450)
@@ -125,10 +127,28 @@ def test_empty_model_name_keeps_existing_unavailable_notice(session):
   state, cs = session
   state.params['NNFFModelName'] = ''
   tick(state, cs, 900)
-  assert state.AM.current_alert.alert_text_1 == 'NNFF Torque Controller not available'
+  assert state.AM.current_alert.alert_text_1 == 'NNFF Unavailable'
+  assert state.AM.current_alert.alert_text_2 == 'No model for this car yet'
 
 
-def test_actual_step_schedules_ready_chime_before_nnff(session):
+@pytest.mark.parametrize('model_name,car', [
+  ('CHEVROLET VOLT (selected)', 'Chevrolet Volt'),
+  ('CHEVROLET TRAILBLAZER (selected)', 'Chevrolet Trailblazer'),
+  ('HYUNDAI IONIQ 5 PE (substitute)', 'Hyundai Ioniq 5 PE'),
+  ('KIA EV6', 'KIA EV6'),
+  ('TOYOTA RAV4 TSS2', 'Toyota RAV4 TSS2'),
+])
+def test_second_line_is_just_the_car(session, model_name, car):
+  # interfaces.get_params writes capitals and underscores-as-spaces, sometimes with a (selected)/(substitute) tag.
+  # 2026-12-05 the owner asked for "NNFF 활성화됨" over the car alone, the car in English.
+  state, cs = session
+  state.params['NNFFModelName'] = model_name
+  tick(state, cs, 900)
+  assert state.AM.current_alert.alert_text_1 == 'NNFF Active'
+  assert state.AM.current_alert.alert_text_2 == car
+
+
+def test_actual_step_ready_marker_is_silent_and_nnff_is_the_only_notice(session):
   state, cs = session
   state.system_ready_since = 850
   state.sm.frame = 900
@@ -143,10 +163,16 @@ def test_actual_step_schedules_ready_chime_before_nnff(session):
   published = []
   state.publish_selfdriveState = lambda cs: published.append(state.AM.current_alert.alert_type)
   step(state)
+  # The readiness marker leaves no alert behind, so the NNFF notice is not held back and nothing sounds before it.
   assert state.system_ready_alerted
-  assert not state.nnff_alerted
-  assert published == ['systemReady/permanent']
-  state.sm.frame = 950
-  step(state)
   assert state.nnff_alerted
-  assert published[-1] == 'torqueNNLoad/permanent'
+  assert published == ['torqueNNLoad/permanent']
+
+
+def test_korean_wording():
+  from pathlib import Path
+  from openpilot.selfdrive.ui.translations.potools import parse_po
+  _, entries = parse_po(Path(__file__).resolve().parents[2] / 'ui/translations/app_ko.po')
+  ko = {entry.msgid: entry.msgstr for entry in entries}
+  assert ko['NNFF Active'] == 'NNFF 활성화됨'
+  assert 'Chevrolet Volt' not in ko   # the car stays in English

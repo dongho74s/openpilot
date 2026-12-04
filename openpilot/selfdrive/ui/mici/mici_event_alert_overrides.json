@@ -801,6 +801,12 @@
       "subtitle": "이번 세션에서 활성화 불가능",
       "subtitleFontPx": 37
     },
+    "EVENTS.torqueNNLoad.PERMANENT": {
+      "eventName": "torqueNNLoad",
+      "eventType": "PERMANENT",
+      "source": "EVENTS",
+      "titleFontPx": 72
+    },
     "STARPILOT_EVENTS.greenLight.PERMANENT": {
       "eventName": "greenLight",
       "eventType": "PERMANENT",
