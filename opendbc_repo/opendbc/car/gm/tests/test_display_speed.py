@@ -594,6 +594,25 @@ def test_a_bolt_with_the_cluster_speed_message_still_takes_the_table(runtime):
 
 
 @pytest.mark.parametrize("candidate", BOLTS)
+def test_bolts_never_read_the_cluster_speed_message(runtime, candidate):
+  # Codex R2: reading 0x260 registers it as required (canValid drops when it stops) and its speed would come back in
+  # reverse, where the table leaves vEgoCluster alone. A Bolt with the flag behaves exactly like one without it.
+  traverse, _ = parser_state(runtime, flags=GMFlags.SPEED_RELATED_MSG)
+  assert 608 in traverse.can_parsers[Bus.pt].addresses
+  flagged, packer = bolt_parser_state(runtime, candidate, flags=GMFlags.SPEED_RELATED_MSG)
+  plain, _ = bolt_parser_state(runtime, candidate)
+  assert 608 not in flagged.can_parsers[Bus.pt].addresses
+  cluster = [packer.make_can_msg("SPEED_RELATED", 0, {"ClusterSpeed": 6.})]
+  for tick, (raw_kph, reverse) in enumerate([(.72, False), (0., False), (.72, True), (8., True), (30., False)]):
+    t = 1_000_000_000 + tick * 10_000_000
+    with_flag = flagged.update([(t, frames(packer, raw_kph, 95., reverse=reverse) + cluster)])
+    without = plain.update([(t, frames(packer, raw_kph, 95., reverse=reverse))])
+    for field in ("vEgo", "vEgoCluster", "vCluRatio"):
+      assert getattr(with_flag, field) == getattr(without, field), (tick, field)
+    assert with_flag.cruiseState.speedCluster == without.cruiseState.speedCluster
+
+
+@pytest.mark.parametrize("candidate", BOLTS)
 def test_zero_and_reverse_bolt_get_no_offset(runtime, candidate):
   ci, packer = parser_state(runtime, candidate)
   zero = ci.update([(1_000_000_000, frames(packer, 0, 0))])
