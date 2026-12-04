@@ -16,9 +16,10 @@ Two parts, both only on that car and only at low speed:
   over it: a plan that reaches its stop within the window makes that average stronger than the plan ever brakes (its
   formula assumes the speed keeps falling at a linear rate past the stop). Near the stop it fades out by the plan's own
   speed at that time (none at EARLY_FADE_SPEED_BP[0], full from EARLY_FADE_SPEED_BP[1]), and the planner skips it once
-  the plan says stop: LongControl's stopping keeps whatever stronger braking pid had reached, so a stronger request just
-  before it would carry into the stop (the plan's acceleration interpolated across the grid points around its stop can
-  still be strongly negative; Codex review R1). A start or a pull-away is never turned into braking.
+  a stop is decided (by the MPC, the model or the signal start guard: it runs last): LongControl's stopping keeps
+  whatever stronger braking pid had reached, so a stronger request just before it would carry into the stop (the plan's
+  acceleration interpolated across the grid points around its stop can still be strongly negative; Codex review R1, R2).
+  A start or a pull-away is never turned into braking.
 - PREFILL (CarController): while pid asks for any deceleration past PREFILL_REQUEST_BP[-1], the friction brake gets at
   least a small share of it (up to PREFILL_MAX_BRAKE counts, as BRAKE_LOOKUP would give for about -0.2 m/s^2), even where
   the gas/brake hysteresis coasts on its gas side or fades its brake side in. That is about what the request asks for

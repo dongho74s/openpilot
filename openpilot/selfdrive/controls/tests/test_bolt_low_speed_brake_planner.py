@@ -66,35 +66,38 @@ def planner_step():
       getattr(node.value.func, 'id', None) == 'get_accel_from_plan' and \
       any(isinstance(t, ast.Tuple) and t.elts[0].id == 'output_a_target_base' for t in node.targets)
 
-  def assigns(node, name):
-    return isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+  def calls_method(node, name):
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and \
+      isinstance(node.value.func, ast.Attribute) and node.value.func.attr == name
 
   lo = next(i for i, n in enumerate(update.body) if calls_plan(n))
-  mpc = next(i for i, n in enumerate(update.body) if assigns(n, 'output_a_target_mpc'))
-  hi = next(i for i, n in enumerate(update.body) if isinstance(n, ast.If) and
-            isinstance(n.test, ast.Attribute) and n.test.attr == 'bolt_camera_long')
-  # right after the lead preview is combined into the MPC target, before e2e blending and the published values
-  assert lo < mpc and hi == mpc + 1
-  assert next(i for i, n in enumerate(update.body) if assigns(n, 'output_a_target_e2e')) > hi
+  hook = update.body[-1]
+  # the very last step of update, after the signal start guard, the last one to set shouldStop and aTarget
+  assert isinstance(hook, ast.If) and isinstance(hook.test, ast.Attribute) and hook.test.attr == 'bolt_camera_long'
+  assert calls_method(update.body[-2], 'apply_signal_start_guard')
   file = str(LIB / 'longitudinal_planner.py')
   plan_code = compile(ast.Module(body=[update.body[lo]], type_ignores=[]), file, 'exec')
-  hook_code = compile(ast.Module(body=[update.body[hi]], type_ignores=[]), file, 'exec')
+  hook_code = compile(ast.Module(body=[hook], type_ignores=[]), file, 'exec')
 
-  def step(state, accels, *, v, speeds=None, preview=None, v_stopping=.05):
-    """-> (aTarget after the hook, aTargetBase, shouldStop, vTarget), get_accel_from_plan's own answer.
-    preview: the lead preview's target (None: no preview, the MPC target is the plan's)."""
+  def step(state, accels, *, v, speeds=None, final=None, stop=None, v_stopping=.05):
+    """-> (published aTarget, aTargetBase, shouldStop, vTargetNow), get_accel_from_plan's own answer.
+    final: aTarget before the hook (lead preview, e2e blend, signal prepare; None: the plan's); stop: the final
+    shouldStop (None: the plan's)."""
     if speeds is None:  # a plan consistent with its accelerations
       speeds = v + np.concatenate([[0.], np.cumsum(np.diff(TIMES) * (np.array(accels[1:]) + np.array(accels[:-1])) / 2)])
     state.v_desired_trajectory, state.a_desired_trajectory = np.array(speeds), np.array(accels)
     ns.update(self=state, sm={'carState': SimpleNamespace(vEgo=v)}, action_t=ACTION_T, vEgoStopping=v_stopping,
               CONTROL_N_T_IDX=TIMES)
     exec(plan_code, ns)
-    ns['output_a_target_mpc'] = ns['output_a_target_base'] if preview is None else preview
+    state.output_a_target_base = ns['output_a_target_base']
+    state.output_a_target = state.output_a_target_base if final is None else final
+    state.output_should_stop = ns['output_should_stop_mpc'] if stop is None else stop
+    state.output_v_target_now = ns['output_v_target_mpc']
     exec(hook_code, ns)
     plain = ns['get_accel_from_plan'](state.v_desired_trajectory, state.a_desired_trajectory, TIMES, action_t=ACTION_T,
                                       vEgoStopping=v_stopping)
-    return (ns['output_a_target_mpc'], ns['output_a_target_base'], ns['output_should_stop_mpc'],
-            ns['output_v_target_mpc']), plain
+    return (state.output_a_target, state.output_a_target_base, state.output_should_stop,
+            state.output_v_target_now), plain
 
   return step
 
@@ -150,16 +153,26 @@ def test_not_once_the_plan_says_stop(planner_step):
   assert not plain[1] and out[0] < plain[0]
 
 
-def test_the_stronger_of_it_and_the_lead_preview(planner_step):
-  """Codex review R1: the preview's limit is measured from the plan's target, so EARLY is not stacked on it."""
+@pytest.mark.parametrize('final', [None, -.267])
+def test_not_when_the_model_or_the_signal_guard_stops(planner_step, final):
+  """Codex review R2: the final shouldStop can also come from the model (blended) or the signal start guard (which
+  also caps aTarget at 0); the MPC's alone is not enough."""
+  out, plain = planner_step(planner(), BUILDING, v=5 / 3.6, final=final, stop=True)
+  assert not plain[1]  # the MPC's plan alone would not stop
+  assert out[0] == (plain[0] if final is None else final) and out[2]
+
+
+def test_the_stronger_of_it_and_the_target_so_far(planner_step):
+  """Codex review R1/R2: the lead preview, the e2e blend and the signal prepare work from the plan's target and only
+  their result meets EARLY, so nothing is stacked; the stronger of the two is published."""
   (early_only, *_), plain = planner_step(planner(), BUILDING, v=5 / 3.6)
   assert early_only < plain[0]
   stronger = early_only - .2
-  assert planner_step(planner(), BUILDING, v=5 / 3.6, preview=stronger)[0][0] == stronger
+  assert planner_step(planner(), BUILDING, v=5 / 3.6, final=stronger)[0][0] == stronger
   weaker = (early_only + plain[0]) / 2
-  assert planner_step(planner(), BUILDING, v=5 / 3.6, preview=weaker)[0][0] == pytest.approx(early_only)
-  # without EARLY (faster) a preview, even one easing off above the plan's target, is kept as it is
-  (a_target, *_), plain = planner_step(planner(), BUILDING, v=30 / 3.6, preview=-.05)
+  assert planner_step(planner(), BUILDING, v=5 / 3.6, final=weaker)[0][0] == pytest.approx(early_only)
+  # without EARLY (faster) a target so far, even one easing off above the plan's, is kept as it is
+  (a_target, *_), plain = planner_step(planner(), BUILDING, v=30 / 3.6, final=-.05)
   assert a_target == -.05
 
 

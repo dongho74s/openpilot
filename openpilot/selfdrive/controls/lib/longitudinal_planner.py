@@ -359,19 +359,6 @@ class LongitudinalPlanner:
       output_a_target_preview,
       carrot.myDrivingMode,
     ) if preview_enabled else output_a_target_base
-    if self.bolt_camera_long:
-      if self.bolt_low_speed_brake_count % 20 == 0:
-        self.bolt_low_speed_brake = read_low_speed_brake_mode(self.params)
-      self.bolt_low_speed_brake_count += 1
-      if self.bolt_low_speed_brake >= BOLT_LOW_SPEED_BRAKE_EARLY and not output_should_stop_mpc:
-        # The Bolt's friction brake bites 0.5-0.8 s late below about 10 km/h: brake as the plan will a little later,
-        # braking side only, faded out as the plan nears its stop (bolt_low_speed_brake.py EARLY). The stronger of it
-        # and the lead preview's target, so the preview's limit stays measured from the plan's (Codex review R1);
-        # aTargetBase, shouldStop and the plan's vTargetNow are unchanged.
-        early = early_brake_target(output_a_target_base, self.v_desired_trajectory, self.a_desired_trajectory,
-                                   CONTROL_N_T_IDX, action_t, sm['carState'].vEgo)
-        if early < output_a_target_base:
-          output_a_target_mpc = min(output_a_target_mpc, early)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     output_v_target_now_e2e = sm['modelV2'].action.desiredVelocity
@@ -398,6 +385,21 @@ class LongitudinalPlanner:
                          force_slow_decel, coasting_turn_blocked, cutin_predecel_limit)
     self.apply_signal_stop_prepare(sm, carrot, reset_state)
     self.apply_signal_start_guard(carrot)
+    if self.bolt_camera_long:
+      if self.bolt_low_speed_brake_count % 20 == 0:
+        self.bolt_low_speed_brake = read_low_speed_brake_mode(self.params)
+      self.bolt_low_speed_brake_count += 1
+      if self.bolt_low_speed_brake >= BOLT_LOW_SPEED_BRAKE_EARLY and not self.output_should_stop:
+        # The Bolt's friction brake bites 0.5-0.8 s late below about 10 km/h: brake as the plan will a little later,
+        # braking side only, faded out as the plan nears its stop (bolt_low_speed_brake.py EARLY). Last, so that no
+        # stop from the MPC, the model or the signal start guard gets it (LongControl's stopping keeps what pid had
+        # reached), the lead preview's and the signal prepare's limits stay measured from the plan's target, and
+        # vTargetNow, aTargetBase and the MPC's next start are unchanged; the stronger of it and the target so far
+        # (Codex review R1, R2).
+        early = early_brake_target(self.output_a_target_base, self.v_desired_trajectory, self.a_desired_trajectory,
+                                   CONTROL_N_T_IDX, action_t, sm['carState'].vEgo)
+        if early < self.output_a_target_base:
+          self.output_a_target = min(self.output_a_target, early)
 
   def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):
     from openpilot.selfdrive.carrot.signal_stop_prepare import prepare_lead_blocked
