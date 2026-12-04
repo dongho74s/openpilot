@@ -19,6 +19,8 @@ def session(monkeypatch):
   state.nnff_alerted = False
   state.params = {'NNFFModelName': 'TEST CAR'}
   monkeypatch.setattr(events, 'Params', lambda: state.params)
+  # Check the source wording whatever the device language is (a Korean comma shows "NNFF 활성화됨").
+  monkeypatch.setattr(events, 'tr', lambda text: text)
   state.events = events.Events()
   state.AM = AlertManager()
   state.enabled = False
