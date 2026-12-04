@@ -254,9 +254,9 @@ Laneless driving steers with the model's own curvature, so `PathOffset` (lane-mo
   - If the lane is narrower than both distances together, it goes to the lane centre.
 - In lane mode it moves the path it follows (`PathOffset` included) only where it breaks the bound, and only by as much; otherwise the path is untouched.
 - In laneless, it looks at how far the model's planned path one second ahead (5–30 m) breaks the bound, and adds to the model's curvature a small curvature for the part beyond 10 cm.
-  - The correction grows and shrinks with that distance. It is not switched on and off, so it does not wind the wheel back and forth (changed 2026-12-04; before, it switched on at 20 cm and off under 10 cm, and in curves the wheel unwound and wound back every 1–3 s).
+  - The correction grows and shrinks with that distance. Until 2026-12-04 it switched on at 20 cm and off under 10 cm, and in curves the wheel unwound and wound back every 1–3 s; with no switching step that back and forth is reduced. At higher strengths the car and the model can still push against each other and sway slowly, so check it on the road.
   - The model's path and the lane lines jitter a little from frame to frame, so the distance is filtered over about 0.3 s.
-  - The correction never exceeds 1.5 m/s² of lateral acceleration or a curvature of 0.02. It grows no faster than 0 to full in about half a second, and shrinks no faster than half that rate.
+  - The correction never exceeds 1.5 m/s² of lateral acceleration or a curvature of 0.02. It grows no faster than 0.01 of curvature per second and shrinks no faster than 0.005 per second; reaching the limit takes about 2 s at 30 km/h and about 0.2 s at 108 km/h. When the current frame breaks the other bound it also shrinks at 0.01.
   - `ClampSteerGain` (×0.1, 0–20, default 10 = 1.0×) sets how strong it is; 0 turns off only the laneless correction (the lane-mode path clamp stays).
 - In both lane mode and laneless it rests during a lane change, while a turn signal is on and for 2 s after a lane change. It is off below 5 km/h and fades in up to 10 km/h.
 - A lane change or turn signal, switching it off, low speed, or invalid or stale model data stops the laneless correction at once, not gradually. Speeding up never takes the correction past that speed's limit (1.5 m/s² of lateral acceleration).

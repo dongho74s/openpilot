@@ -133,6 +133,38 @@ def test_it_lets_go_more_slowly_than_it_takes_hold():
   assert t_release > 1.5 * t_hold
 
 
+def test_a_side_that_breaks_does_not_carry_its_push_over_to_the_other_side():
+  # Codex review 2026-12-04: the left line it was pushing away from breaks in the same frame the plan goes 30 cm past
+  # the right bound. The correction must not keep growing to the right on the left side's filtered history.
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  out, clock = run(c, model(path_y=-1.75 + 0.85, edge_std=0.9), v, 0.25, settings=s1, clock=clock)
+  assert out > 0
+  broken = model(path_y=1.75 - 1.35 + 0.30, edge_std=0.9)
+  broken.laneLines[1].x = []
+  before, crossed = out, None
+  for i in range(100):
+    out = c.update(broken, v, False, s1, now=clock())
+    assert out <= before + 1e-12                                              # never further right
+    if crossed is None and out < 0:
+      crossed = (i + 1) * 0.01
+  assert crossed is not None and crossed < 0.5                                # and soon to the left
+
+
+def test_losing_every_boundary_lets_go_and_never_pushes_harder():
+  # Codex review 2026-12-04: the lines fade (probability 0.9 -> 0.2) with unsure road edges right after a violation
+  # starts. With nothing left to measure against, the correction must not grow (nor ding) on the filtered history.
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  out, clock = run(c, model(path_y=-1.75 + 0.85, edge_std=0.9), v, 0.15, settings=s1, clock=clock)
+  assert out > 0
+  alert_before, before = c.alert_active, out
+  gone = model(path_y=-1.75 + 0.85, l_prob=0.2, r_prob=0.2, edge_std=0.9)
+  for _ in range(300):
+    out = c.update(gone, v, False, s1, now=clock())
+    assert out <= before + 1e-12
+    assert c.alert_active <= alert_before
+  assert out == 0.0
+
+
 def test_lane_change_and_turn_signal_hold_it_off_for_two_seconds_after():
   c = mdc.ClampSteerCorrector()
   md = model(path_y=-1.75 + 0.9)
