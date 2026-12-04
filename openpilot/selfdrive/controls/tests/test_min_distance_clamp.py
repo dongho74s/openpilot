@@ -232,6 +232,43 @@ def test_the_side_it_pushed_off_breaking_lets_go_at_once_when_the_other_side_is_
   assert t <= before / mdc.RELEASE_RATE + 0.02
 
 
+def test_a_line_flickering_against_the_road_edge_behind_it_still_gets_corrected():
+  # Codex review 3 (2026-12-04): the left line (prob 0.9) is lost for one model frame in five (0.2) and the sure road
+  # edge just behind it takes over. Both bounds are broken the same way (20 and 11 cm), so the swap must not keep
+  # wiping the filter (f9775d70: 0 throughout).
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  outs = []
+  for i in range(200):
+    md = model(path_y=-0.60, left_edge=-1.80, edge_std=0.4, l_prob=0.2 if i % 5 == 4 else 0.9)
+    out, clock = run(c, md, v, 0.05, settings=s1, clock=clock)
+    if i >= 40:
+      outs.append(out)
+  assert min(outs) > 0
+
+
+def test_a_line_that_fades_to_a_road_edge_the_plan_is_inside_lets_go_at_once():
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  before, clock = run(c, model(path_y=-1.75 + 0.85, edge_std=0.2), v, 0.25, settings=s1, clock=clock)
+  assert before > 0
+  faded = model(path_y=-1.75 + 0.85, l_prob=0.2, edge_std=0.2)     # the left edge (-3.5) is far: nothing to keep off
+  out = c.update(faded, v, False, s1, now=clock())
+  assert before - out == pytest.approx(mdc.RELEASE_RATE * 0.01)
+
+
+def test_both_sure_road_edges_breaking_stops_at_once():
+  # Codex review 3: no lines, steering off sure road edges, then both edges' x arrays empty (their y still full). That
+  # is broken data, a protective stop, not an edge that is no longer seen (which eases out over seconds).
+  c, clock, v, s1 = mdc.ClampSteerCorrector(), Clock(), 8.3, mdc.ClampSettings(gain=1.0)
+  edges_only = dict(l_prob=0.2, r_prob=0.2, edge_std=0.2)
+  out, clock = run(c, model(path_y=-2.80, **edges_only), v, 3.0, settings=s1, clock=clock)
+  assert out > 0.005 and c.alert_active
+  md = model(path_y=-2.80, **edges_only)
+  md.roadEdges[0].x = []
+  md.roadEdges[1].x = []
+  assert c.update(md, v, False, s1, now=clock()) == 0.0
+  assert not c.alert_active
+
+
 def test_lane_change_and_turn_signal_hold_it_off_for_two_seconds_after():
   c = mdc.ClampSteerCorrector()
   md = model(path_y=-1.75 + 0.9)

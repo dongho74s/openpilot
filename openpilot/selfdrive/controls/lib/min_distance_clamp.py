@@ -150,8 +150,9 @@ class ClampSteerCorrector:
   The filter holds history, so two rules keep stale history from steering: the correction moves away from 0 (further
   on its side, or over to the other side) only as far as the current frame on its own also asks (a filter still full
   of a violation that is gone never pushes it further, nor past 0), and the history is dropped when no boundary is seen
-  or the bound it was kept off is gone, broken or swapped between line and road edge. A valid bound the plan crosses
-  the other way for a frame or two keeps it: that is what the filter is for. It grows at most SLEW_RATE and lets go at
+  or the bound it was kept off is gone, broken or swapped between line and road edge while the current frame no longer
+  breaks a bound that way. A swap that still breaks the same way, and a valid bound the plan crosses the other way for
+  a frame or two, keep it: that is what the filter is for. It grows at most SLEW_RATE and lets go at
   most RELEASE_RATE, unless the current frame asks the other way (then SLEW_RATE). A protective stop is immediate
   instead: a lane change or a turn signal (and LANE_CHANGE_HOLDOFF_S after), the clamp switched off
   or its gain at 0, below 5 km/h, stale or invalid model input (usable=False), the laneless branch not running and bad
@@ -192,10 +193,12 @@ class ClampSteerCorrector:
       before, self._sides = self._sides, sides
       if violation is None:                      # no boundary seen: nothing to keep off, the history goes too
         violation = self.violation = 0.0
-      elif before is not None and ((self.violation > 0.0 and sides[0] != before[0]) or
-                                   (self.violation < 0.0 and sides[1] != before[1])):
-        # the bound its history was kept off (+ left, - right) is gone, broken or swapped line <-> edge: that
-        # history goes (a valid bound the plan only briefly crosses the other way keeps it; the filter is for that)
+      elif before is not None and violation * self.violation <= 0.0 and (
+          (self.violation > 0.0 and sides[0] != before[0]) or (self.violation < 0.0 and sides[1] != before[1])):
+        # the bound its history was kept off (+ left, - right) is gone, broken or swapped line <-> edge, and this frame
+        # no longer breaks a bound that way: that history goes. A swap that still breaks the same way keeps it (a line
+        # flickering against the road edge behind it), and so does a valid bound the plan only briefly crosses the
+        # other way: the filter is for that.
         self.violation = 0.0
       self.violation += (violation - self.violation) * dt / (VIOLATION_TAU + dt)
       excess = math.copysign(max(abs(self.violation) - DEADZONE, 0.0), self.violation)
@@ -284,8 +287,12 @@ class ClampSteerCorrector:
       try:
         if line_on:
           b, source = at(line) - sign * min_lane, 'line'
-        elif edges_ok and len(edges[edge_idx].x) >= 2 and len(edges[edge_idx].y) >= 2 and \
-             float(md.roadEdgeStds[edge_idx]) < EDGE_STD_MAX:
+        elif edges_ok and float(md.roadEdgeStds[edge_idx]) < EDGE_STD_MAX:
+          nx, ny = len(edges[edge_idx].x), len(edges[edge_idx].y)
+          if nx < 2 and ny < 2:              # no edge in the message
+            return None, False, None
+          if nx < 2 or ny < 2:               # a sure edge whose arrays do not fit together is broken, not missing
+            return None, True, None
           std = float(md.roadEdgeStds[edge_idx])
           b, source = at(edges[edge_idx]) - sign * std * EDGE_STD_MARGIN - sign * min_edge, 'edge'
         else:
