@@ -17,6 +17,7 @@ import numpy as np
 from opendbc.car import DT_CTRL, create_gas_interceptor_command, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.gm import gmcan
+from opendbc.car.gm.cluster_speed import gm_bolt_raw_display_kph_from_cluster_display_kph
 from opendbc.car.gm.values import CAR, CanBus, CruiseButtons, GMFlags
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
@@ -513,10 +514,12 @@ class BoltAccPedalLongController:
           self.packer_ch, CanBus.POWERTRAIN, experiment_brake, idx, bolt_acc_pedal_friction_main_on and CC.longActive,
           near_stop, at_full_stop, self.CP))
 
-      # should_send_acc_dashboard_status(): always for this car with openpilot long on the pedal
+      # should_send_acc_dashboard_status(): always for this car with openpilot long on the pedal. The set speed goes back
+      # through the Bolt cluster table, as on camera long (carcontroller.get_acc_dashboard_speed_kph, 2026-12-04).
       fcw_alert = get_acc_dashboard_fcw_alert(hud_alert, CS)
       can_sends.append(gmcan.create_starpilot_acc_dashboard_command(
-        self.packer_pt, CanBus.POWERTRAIN, CC.enabled, hud_v_cruise * CV.MS_TO_KPH, hud_control, fcw_alert, 1))
+        self.packer_pt, CanBus.POWERTRAIN, CC.enabled, gm_bolt_raw_display_kph_from_cluster_display_kph(
+          hud_v_cruise * CV.MS_TO_KPH), hud_control, fcw_alert, 1))
 
     # ADAS keepalive only without the camera (get_adas_keepalive_step)
     if self.CP.flags & GMFlags.NO_CAMERA.value and frame % self.params.CAMERA_KEEPALIVE_STEP == 0:

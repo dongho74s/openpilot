@@ -482,7 +482,8 @@ def test_sng_launch_floor_on_a_weak_request_near_a_stop(runtime, monkeypatch):
 
 
 @pytest.mark.parametrize("kwargs,expected", [
-  (dict(), dict(ACCCmdActive=1, ACCGapLevel=2, ACCLeadCar=0, FCWAlert=0, ACCSpeedSetpoint=90.0)),
+  # the HUD set speed 25 m/s (90 on the cluster) goes back through the Bolt cluster table: 86 (2026-12-04)
+  (dict(), dict(ACCCmdActive=1, ACCGapLevel=2, ACCLeadCar=0, FCWAlert=0, ACCSpeedSetpoint=86.0)),
   (dict(lead=True, bars=3, set_speed=80.0), dict(ACCCmdActive=1, ACCGapLevel=3, ACCLeadCar=1, ACCSpeedSetpoint=0.0)),
   (dict(enabled=False), dict(ACCCmdActive=0, ACCGapLevel=0)),
   (dict(alert="fcw"), dict(FCWAlert=3)),

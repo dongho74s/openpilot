@@ -184,9 +184,13 @@ def test_carrot_cruise_publishes_stock_display_without_rescaling_target(runtime,
     valid = alive
     seen = alive
   helper.update_v_cruise(cs, Messages(sm), metric)
-  stock_display = pcm and (candidate == CAR.CHEVROLET_TRAVERSE or mode == 1)
+  # The Bolt EUV on the stock ACC shows the stock set speed too since 2026-12-04 (openpilot sends it only cancel).
+  stock_display = pcm and (candidate in (CAR.CHEVROLET_TRAVERSE, CAR.CHEVROLET_BOLT_EUV) or mode == 1)
   assert helper.v_cruise_cluster_kph == pytest.approx(100 if stock_display else 80)
-  assert helper.v_cruise_kph == pytest.approx(95 if pcm and mode == 1 else 80)
+  # The Traverse's target is not rescaled. A Bolt's PCM set speed is taken in cluster numbers, which the planner's
+  # vCluRatio turns back into wheel speed (the Bolt cluster table, 2026-12-04).
+  pcm_target = 100 if candidate == CAR.CHEVROLET_BOLT_EUV else 95
+  assert helper.v_cruise_kph == pytest.approx(pcm_target if pcm and mode == 1 else 80)
 
 
 def controller_state():
@@ -477,6 +481,49 @@ def test_bolt_cars_are_the_three_bolts():
   assert not BOLT_CLUSTER_CAR & (MALIBU_CLUSTER_CAR | {CAR.CHEVROLET_TRAVERSE})
 
 
+# The user's message of 2026-12-04, as sent ("차량X 콤마Y"), kept apart from the implementation's tuple.
+BOLT_USER_MEASUREMENT = """차량5 콤마5
+차량10 콤마 10
+차량21 콤마20
+차량25 콤마24
+차량32 콤마30
+차량35 콤마33
+차량40 콤마37
+차량45 콤마42
+차량50 콤마47
+차량55 콤마51
+차량60 콤마56
+차량65 콤마61
+차량70 콤마66
+차량75 콤마 71
+차량80 콤마76
+차량85 콤마81
+차량90 콤마86
+차량95 콤마90
+차량100 콤마95
+차량105 콤마100
+차량110 콤마105
+차량115 콤마110
+차량120 콤마115
+차량125 콤마120
+차량130 콤마124
+차량135 콤마129
+차량140 콤마134
+차량145 콤마139
+차량150 콤마144
+차량155 콤마149
+차량160 콤마153
+차량165 콤마158
+차량168 콤마161"""
+
+
+def test_bolt_table_is_the_users_measurement():
+  import re
+  pairs = tuple((float(a), float(b)) for a, b in re.findall(r"차량\s*(\d+)\s*콤마\s*(\d+)", BOLT_USER_MEASUREMENT))
+  assert len(pairs) == 33
+  assert cluster_speed._BOLT_CLUSTER_TO_RAW_DISPLAY_TABLE == pairs
+
+
 @pytest.mark.parametrize("display,raw", cluster_speed._BOLT_CLUSTER_TO_RAW_DISPLAY_TABLE)
 def test_every_bolt_sample_both_ways(display, raw):
   # the user's pairs: the cluster's ACC set speed `display` when the comma sent and showed `raw`
@@ -535,10 +582,14 @@ def test_bolt_shows_cluster_speeds_without_changing_motion(runtime, candidate):
     assert ret.cruiseState.speedCluster * 3.6 == pytest.approx(100)
 
 
-def test_a_bolt_with_the_cluster_speed_message_keeps_it(runtime):
+def test_a_bolt_with_the_cluster_speed_message_still_takes_the_table(runtime):
+  # 0x260 is in the stored Bolt fingerprints: its fixed .96 would disagree with the table the 0x370 set speed goes through
   ci, packer = bolt_parser_state(runtime, CAR.CHEVROLET_BOLT_EUV, flags=GMFlags.SPEED_RELATED_MSG)
-  ret = ci.update([(1_000_000_000, frames(packer, 95., 95.))])
-  assert ret.vCluRatio == pytest.approx(.96)  # the SPEED_RELATED path, unchanged
+  ret = ci.update([(1_000_000_000, frames(packer, 95., 95.) +
+                    [packer.make_can_msg("SPEED_RELATED", 0, {"ClusterSpeed": 77.})])])
+  assert ret.vEgo * 3.6 == pytest.approx(95, abs=.0311)
+  assert ret.vEgoCluster * 3.6 == pytest.approx(100, abs=.6)
+  assert ret.vCluRatio == pytest.approx(cluster_speed.gm_bolt_cluster_ratio(ret.vEgo))
   assert ret.cruiseState.speedCluster * 3.6 == pytest.approx(100)
 
 
@@ -595,6 +646,52 @@ def test_bolt_steady_set_speed_settles_where_the_cluster_reads_it(set_kph):
       v_kph = set_kph * cluster_speed.gm_bolt_cluster_ratio(v_kph / 3.6)
     assert v_kph == pytest.approx(expected, abs=1e-6)
     assert cluster_speed.gm_bolt_cluster_display_kph_from_raw_display_kph(v_kph) == pytest.approx(set_kph, abs=1e-6)
+
+
+@pytest.mark.parametrize("band,bound", [(2., .41), (5., .82)])
+def test_bolt_target_near_the_set_speed_is_close_to_the_tables(band, bound):
+  # vCluRatio is taken at the current speed, so while the car is still away from the set speed the target is not exactly
+  # the table's inverse (Codex review R1: set 100 at 37 km/h gives 92.5, not 95). Within a few km/h of it, where the
+  # target matters, it stays close: at most 0.40 km/h off within 2 km/h and 0.81 within 5 (every set speed 20..168).
+  worst = 0.
+  for set_kph in range(20, 169):
+    exact = cluster_speed.gm_bolt_raw_display_kph_from_cluster_display_kph(set_kph)
+    for step in range(int(band * 20) + 1):
+      v_kph = exact - band + step * .1
+      worst = max(worst, abs(set_kph * cluster_speed.gm_bolt_cluster_ratio(v_kph / 3.6) - exact))
+  assert worst < bound
+
+
+@pytest.mark.parametrize("mode", [1, 2])
+def test_no_acc_bolt_on_button_long_takes_the_pcm_set_speed_in_cluster_numbers(runtime, mode):
+  # The No-ACC Bolt without a pedal runs openpilot long by pressing the ECM's cruise buttons and reports pcmCruise. With
+  # SpeedFromPCM 1 the set speed is the ECM's (0x3D1, raw); taken raw, the planner's vCluRatio would aim below it, and
+  # the buttons would then press DECEL_SET at the set speed itself, lowering it again and again (Codex review R1).
+  cp = build_cp(runtime, CAR.CHEVROLET_BOLT_CC)
+  assert cp.pcmCruise
+  helper = runtime.cruise.VCruiseCarrot(cp)
+  helper.params.values["SpeedFromPCM"] = mode
+  helper.v_cruise_kph = helper.v_cruise_cluster_kph = 80.
+  helper.cruise_state_available_last = True
+  helper._gas_pressed_count = helper._brake_pressed_count = -2
+  raw = 95 / 3.6
+  cs = structs.CarState(gearShifter="drive", vEgo=raw, vEgoCluster=cluster_speed.gm_bolt_cluster_speed_from_raw_ms(raw),
+                       cruiseState={"available": True, "enabled": True, "speed": raw,
+                                    "speedCluster": cluster_speed.gm_bolt_cluster_speed_from_raw_ms(raw)})
+  sm = {"carControl": structs.CarControl(enabled=True), "carrotMan": NS()}
+  class Messages(dict):
+    alive = dict.fromkeys(("carrotMan", "longitudinalPlan", "radarState", "drivingModelData"), False)
+    valid = alive
+    seen = alive
+  helper.update_v_cruise(cs, Messages(sm), True)
+  if mode == 1:
+    assert helper.v_cruise_kph == pytest.approx(100)
+    # the planner's target at the ECM's set speed is that set speed: no DECEL_SET from a target below it
+    assert helper.v_cruise_kph * cluster_speed.gm_bolt_cluster_ratio(raw) == pytest.approx(95)
+  else:
+    assert helper.v_cruise_kph == pytest.approx(80)  # Carrot's own target, in cluster numbers already
+  # openpilot drives this one with buttons, so its own target stays on screen (not a stock-display car)
+  assert helper.v_cruise_cluster_kph == pytest.approx(100 if mode == 1 else 80)
 
 
 @pytest.mark.parametrize("candidate", BOLTS)

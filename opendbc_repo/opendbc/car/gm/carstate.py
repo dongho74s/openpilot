@@ -436,12 +436,12 @@ class CarState(CarStateBase):
       # The Malibu's way with the user's measured Bolt table (user request 2026-12-04: cluster ACC set speed 100 when the
       # comma showed 95): the comma shows the cluster's numbers, and vCluRatio (raw / cluster at the current speed) turns a
       # set speed in cluster numbers back into wheel speed for the planner, so SET keeps the speed and a steady set speed N
-      # settles where the cluster reads N. Wheel speeds, vEgo and aEgo are untouched. A Bolt with the SPEED_RELATED cluster
-      # speed message (none seen on the Bolts' logs) keeps that message's speed and ratio, as the Malibu does.
-      if not self.CP.flags & GMFlags.SPEED_RELATED_MSG.value:
-        if ret.vEgo > 0.0:
-          ret.vEgoCluster = gm_bolt_cluster_speed_from_raw_ms(ret.vEgo)
-        ret.vCluRatio = gm_bolt_cluster_ratio(ret.vEgo)
+      # settles where the cluster reads N. Wheel speeds, vEgo and aEgo are untouched. Also with the SPEED_RELATED message
+      # (0x260, in the stored Bolt fingerprints though not on the two Bolts' logs): its fixed 0.96 for the planner would
+      # disagree with the table the 0x370 set speed goes through (Codex review R1).
+      if ret.vEgo > 0.0:
+        ret.vEgoCluster = gm_bolt_cluster_speed_from_raw_ms(ret.vEgo)
+      ret.vCluRatio = gm_bolt_cluster_ratio(ret.vEgo)
       if ret.cruiseState.speed > 0.0:
         ret.cruiseState.speedCluster = gm_bolt_cluster_speed_from_raw_ms(ret.cruiseState.speed)
 

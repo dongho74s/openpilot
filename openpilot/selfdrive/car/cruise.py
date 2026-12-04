@@ -12,7 +12,13 @@ from opendbc.car import structs
 from opendbc.car.gm.values import CAR as GM_CAR, GMFlags, is_bolt_camera_long
 # Stock-ACC cars whose cluster set speed is always shown. Not the Malibu CC: openpilot drives it with cruise buttons
 # while it reports pcmCruise, so its own target must stay on screen (Codex review 2026-11-20).
-STOCK_SET_SPEED_DISPLAY_CARS = (GM_CAR.CHEVROLET_TRAVERSE, GM_CAR.CHEVROLET_MALIBU_ASCM)
+# The Bolts with the factory ACC too (2026-12-04, Codex review R1): on the stock ACC openpilot sends it only cancel.
+STOCK_SET_SPEED_DISPLAY_CARS = (GM_CAR.CHEVROLET_TRAVERSE, GM_CAR.CHEVROLET_MALIBU_ASCM, GM_CAR.CHEVROLET_BOLT_EUV,
+                                GM_CAR.CHEVROLET_BOLT_ACC_PEDAL)
+# The planner drives a set speed in cluster numbers times vCluRatio on these (the Bolt cluster table, 2026-12-04), so
+# SpeedFromPCM 1 takes the PCM set speed in cluster numbers too; the raw one would be scaled down a second time, and a
+# No-ACC Bolt on button long would then press DECEL_SET at its own set speed, again and again (Codex review R1).
+PCM_SET_IN_CLUSTER_CARS = (GM_CAR.CHEVROLET_BOLT_EUV, GM_CAR.CHEVROLET_BOLT_ACC_PEDAL, GM_CAR.CHEVROLET_BOLT_CC)
 GearShifter = structs.CarState.GearShifter
 
 
@@ -463,7 +469,8 @@ class VCruiseCarrot:
         if self.speed_from_pcm == 1 or (self.speed_from_pcm == 3 and self.CP.brand == "toyota"):
           # Toyota reports RES/SET through the PCM set speed, not buttonEvents.
           # Its dedicated mode must not retain an unrelated Carrot set speed.
-          self.v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
+          pcm_set = CS.cruiseState.speedCluster if self.CP.carFingerprint in PCM_SET_IN_CLUSTER_CARS else CS.cruiseState.speed
+          self.v_cruise_kph = pcm_set * CV.MS_TO_KPH
           self.v_cruise_cluster_kph = CS.cruiseState.speedCluster * CV.MS_TO_KPH
         else:
           if pcm_speed is not None:
