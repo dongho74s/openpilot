@@ -3,6 +3,16 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["a04d99bb"],
+      "ko": "나브디 감속 원 색: 감속 중인데 브레이크등이 꺼져 있으면(엔진 브레이크, 타력, 등이 켜질 만큼 세지 않은 약한 브레이크) 주황, 브레이크등이 켜져 있으면 지금처럼 빨강입니다. 트래버스 차체 신호(0x140)의 실제 브레이크등을 보여 주므로 뒤차가 보는 것과 같습니다. 주황은 나브디 HUD v193이 있어야 보이고, 옛 HUD는 계속 빨강입니다. 당근웹 실시간 화면도 이제 브레이크등이 켜지면 경로 테두리를 빨갛게 강조합니다. 표시만 바뀌고 주행 제어는 그대로입니다.",
+      "en": "Navdy deceleration dot colour: orange while slowing with the brake lamp off (engine braking, coasting, or a brake too light to light it), red as before while the lamp is on. It shows the Traverse's own brake lamp (body CAN 0x140), the one the car behind sees. Orange needs Navdy HUD v193; an older HUD stays red. Carrot Web's live view now also outlines the path in red while the brake lamp is on. Display only; driving control is unchanged."
+    },
+    {
+      "commits": ["f42d4102", "7a5836cd", "fa634aeb"],
+      "ko": "트래버스 시험 설정 '약한 감속에 마찰 브레이크 안 쓰기'(TraverseCoastBrake)를 추가했습니다. 기본은 꺼짐이라 켜기 전에는 아무것도 바뀌지 않습니다. 켜면 속도별 경계(시속 43km −0.12, 72km −0.2, 108km 이상 −0.3 m/s²)보다 약한 감속은 마찰 브레이크 없이 엔진 브레이크로만 줄입니다. 그보다 센 감속은 지금과 같은 브레이크를 쓰고(넘어가는 처음 0.4초쯤은 몇 카운트 약할 수 있음), 정차와 시속 14km 아래는 그대로입니다. 지난 로그로는 마찰 브레이크 시간이 약 17% 줄고 연비는 1% 안팎 좋아질 것으로 봅니다. 실차 확인 전이니 켜면 앞차와의 간격을 보면서 써 주세요. 당근웹 설정의 주행튜닝에 있고 재부팅 없이 적용됩니다.",
+      "en": "New Traverse test setting 'No friction brake for weak braking' (TraverseCoastBrake), off by default, so nothing changes until it is turned on. When on, a deceleration weaker than the speed's threshold (-0.12 m/s² at 43 km/h, -0.2 at 72 km/h, -0.3 from 108 km/h) uses engine braking only, no friction brake. Stronger requests brake as before (the first ~0.4 s of the hand-over can be a few counts lighter); stops and everything below 14 km/h are unchanged. Replaying past logs, friction brake time drops by about 17 % and fuel use by about 1 %. Not yet checked in the car, so watch the gap to the lead when you try it. In Carrot Web settings under longitudinal tuning; applies without a reboot."
+    },
+    {
       "commits": [
         "4ca0e9cd",
         "1e97e3eb",
