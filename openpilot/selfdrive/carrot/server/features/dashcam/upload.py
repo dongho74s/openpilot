@@ -1,5 +1,7 @@
 import base64
+import math
 import os
+import re
 import subprocess
 from typing import Any
 
@@ -152,6 +154,55 @@ async def send_discord_webhook(url: str, payload: dict[str, Any]) -> dict[str, A
         return {"configured": True, "ok": False, "status": resp.status, "error": text[:500]}
   except Exception as e:
     return {"configured": True, "ok": False, "error": str(e)}
+
+
+UPLOAD_REASON_TAGS = ("steer", "brake", "accel", "disengage", "navdy", "screen", "other")
+UPLOAD_REASON_TEXT_MAX = 300
+_REASON_UNPRINTABLE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def _finite(value: Any) -> float | None:
+  if isinstance(value, bool) or not isinstance(value, (int, float)):
+    return None
+  number = float(value)
+  return number if math.isfinite(number) else None
+
+
+def upload_reason_meta(reason: Any, segments: list[str]) -> dict[str, str]:
+  """The uploader's note from the Upload Logs dialog as session metadata for the WIP-FR receiver.
+
+  reason: {"tags": [ids], "text": one line, "at": {"segment": one of segments, "offset": s, "epoch": unix s}}.
+  Unknown tags and parts that do not check out are dropped; a wrong shape is the caller's error (ValueError)."""
+  if reason is None:
+    return {}
+  if not isinstance(reason, dict):
+    raise ValueError("reason must be an object")
+  meta: dict[str, str] = {}
+  tags = reason.get("tags", [])
+  if not isinstance(tags, list):
+    raise ValueError("reason.tags must be a list")
+  picked = [tag for tag in dict.fromkeys(str(tag) for tag in tags[:20]) if tag in UPLOAD_REASON_TAGS]
+  if picked:
+    meta["reasonTags"] = ",".join(picked)
+  text = reason.get("text", "")
+  if not isinstance(text, str):
+    raise ValueError("reason.text must be a string")
+  text = " ".join(_REASON_UNPRINTABLE.sub(" ", text[:4000]).split())[:UPLOAD_REASON_TEXT_MAX]
+  if text:
+    meta["reason"] = text
+  at = reason.get("at")
+  if at is not None:
+    if not isinstance(at, dict):
+      raise ValueError("reason.at must be an object")
+    segment = str(at.get("segment") or "")
+    offset = _finite(at.get("offset"))
+    if segment in segments and offset is not None and 0 <= offset <= 3600:
+      meta["reasonSegment"] = segment
+      meta["reasonOffset"] = str(int(offset))
+      epoch = _finite(at.get("epoch"))
+      if epoch is not None and 1_500_000_000 <= epoch <= 4_102_444_800:
+        meta["reasonEpoch"] = str(int(epoch))
+  return meta
 
 
 def upload_target_settings() -> tuple[str, str]:

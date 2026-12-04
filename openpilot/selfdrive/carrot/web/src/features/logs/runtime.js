@@ -642,8 +642,11 @@ function openLogsVideoPlayer(title, src, options = {}) {
   };
   overlay.querySelector(".dashcam-player-send")?.addEventListener("click", (event) => {
     const targetSegment = activeSegmentId();
+    // Where the viewer stopped: the upload dialog offers it as the moment the problem happened.
+    const currentTime = Number(player?.currentTime ?? videoEl.currentTime);
+    const duration = Number(player?.duration ?? videoEl.duration);
     const handler = typeof options.onSegmentSend === "function"
-      ? ({ close: closePlayer } = {}) => options.onSegmentSend(targetSegment, { close: closePlayer })
+      ? ({ close: closePlayer } = {}) => options.onSegmentSend(targetSegment, { close: closePlayer, currentTime, duration })
       : options.onSend;
     pauseCurrentPlayback();
     runTopAction(event, handler, "is-action-open");

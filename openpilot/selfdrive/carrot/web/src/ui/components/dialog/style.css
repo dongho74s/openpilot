@@ -201,6 +201,68 @@
   line-height: 1.2;
 }
 
+/* Upload Logs: the uploader's note (what went wrong, the moment), WIP-FR log receiver only. */
+.app-dialog__reason {
+  display: grid;
+  gap: var(--sp-sm);
+  min-width: 0;
+  margin-top: var(--sp-sm);
+  padding-top: var(--sp-sm);
+  border-top: 1px solid var(--md-outline-var);
+}
+
+.app-dialog__reasonTitle {
+  color: var(--md-on-surface);
+  font-size: var(--fs-label-md);
+  font-weight: 800;
+}
+
+.app-dialog__reasonTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-xs);
+}
+
+.app-dialog__reasonTag {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--md-stroke-soft);
+  border-radius: 999px;
+  background: var(--popup-item-bg);
+  color: var(--md-on-surface-var);
+  font: inherit;
+  font-size: var(--fs-label-sm);
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.app-dialog__reasonTag.is-selected {
+  border-color: color-mix(in srgb, var(--md-primary) 56%, var(--md-stroke-soft));
+  background: color-mix(in srgb, var(--md-surface-cont-hh) 74%, var(--md-primary-state));
+  color: var(--md-primary);
+  font-weight: 850;
+}
+
+.app-dialog__reasonText {
+  width: 100%;
+  min-width: 0;
+}
+
+.app-dialog__reasonAt {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-xs);
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-sm);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.app-dialog__reasonAt input {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
 .app-dialog__metaResultList {
   display: flex;
   flex-direction: column;

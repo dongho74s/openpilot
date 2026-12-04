@@ -25,6 +25,7 @@ import {
   dashcamUploadProgressState,
 } from "./upload_progress.js";
 import { dashcamUploadStats } from "./upload_summary.js";
+import { bindUploadReasonForm, uploadProblemAt, uploadReasonFormHtml } from "./upload_reason.js";
 
 // Logs page — Dashcam tab.
 // Route + segment virtual listing, FFmpeg thumb/preview lazy load,
@@ -1197,10 +1198,11 @@ function openDashcamPlayer(route, segment) {
         if (!Number.isFinite(seconds) || seconds <= 0 || targetEndEpoch <= 0) return targetSubtitle;
         return formatDashcamTimeRange(targetEndEpoch - seconds, targetEndEpoch);
       },
-      onSegmentSend: (target) => uploadDashcamSegments([target], {
+      onSegmentSend: (target, { currentTime, duration } = {}) => uploadDashcamSegments([target], {
         showProgress: true,
         showResult: true,
         showSuccessToast: false,
+        problemAt: uploadProblemAt(target, currentTime, duration, dashcamSegmentTime(entry, target)),
       }),
       onSegmentMenu: (target, { close } = {}) => {
         return showDashcamSegmentMenu(route, target, { activePlayerClose: close });
@@ -1634,7 +1636,9 @@ async function uploadDashcamSegments(segments, options = {}) {
     bytes: 0,
   };
   let includeAllFiles = false;
+  let reason = null;
   if (options.confirm !== false) {
+    let reasonSupported = false;
     const scope = await openAppDialog({
       mode: "choice",
       title: getUIText("log_upload", "Upload Logs"),
@@ -1653,6 +1657,7 @@ async function uploadDashcamSegments(segments, options = {}) {
         throw new Error(getUIText("upload_summary_unavailable", "Upload information is unavailable."));
       }
       uploadStats = dashcamUploadStats(summary.summaries);
+      reasonSupported = summary.reasonSupported === true;
     } catch (error) {
       showAppToast(`${getUIText("log_upload", "Upload Logs")} ${getUIText("error", "Error")}: ${error?.message || error}`, {
         tone: "error",
@@ -1660,13 +1665,28 @@ async function uploadDashcamSegments(segments, options = {}) {
       });
       return;
     }
-    const ok = await appConfirm("", {
+    const problemAt = options.problemAt || null;
+    const reasonHtml = reasonSupported
+      ? uploadReasonFormHtml({
+        at: problemAt,
+        escapeHtml,
+        getUIText,
+        formatClock: (epoch) => dashcamDateParts(epoch)?.time || "",
+      })
+      : "";
+    const confirmed = appConfirm("", {
       title: getUIText("log_upload", "Upload Logs"),
       html: true,
-      messageHtml: dashcamUploadConfirmHtml(uploadStats),
+      messageHtml: dashcamUploadConfirmHtml(uploadStats) + reasonHtml,
       confirmLabel: getUIText("upload_send", "Send"),
     });
+    // The dialog body is filled synchronously, so the form can be wired before anyone touches it.
+    const readReason = reasonSupported
+      ? bindUploadReasonForm(document.getElementById("appDialogBody"), problemAt)
+      : () => null;
+    const ok = await confirmed;
     if (!ok) return;
+    reason = readReason();
   }
   const silentProgress = {
     setCancelHandler() {},
@@ -1713,7 +1733,11 @@ async function uploadDashcamSegments(segments, options = {}) {
       progress: null,
     }, targets.length);
     if (cancelRequested) throw makeDashcamUploadCanceledError();
-    const started = await postJson("/api/dashcam/upload/start", { segments: targets, includeAllFiles });
+    const started = await postJson("/api/dashcam/upload/start", {
+      segments: targets,
+      includeAllFiles,
+      ...(reason ? { reason } : {}),
+    });
     jobId = started.job_id;
     rememberDashcamUploadJob(jobId);
     if (cancelRequested) {

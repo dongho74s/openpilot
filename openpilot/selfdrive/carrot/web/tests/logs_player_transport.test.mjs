@@ -118,7 +118,8 @@ test("dashcam upload confirmation stays compact and uses an explicit send action
     dashcam.match(/function dashcamUploadResultHtml[\s\S]*?\n}\n/)?.[0] || "",
     /app-dialog__metaGroup|app-dialog__metaLabel/,
   );
-  assert.match(dashcam, /onSegmentSend:\s*\(target\)\s*=>\s*uploadDashcamSegments\(\[target\],\s*\{[\s\S]*?showProgress:\s*true/);
+  // The player also hands over where it stopped (currentTime, duration) for the upload note.
+  assert.match(dashcam, /onSegmentSend:\s*\(target(?:,\s*\{\s*currentTime,\s*duration\s*\}\s*=\s*\{\})?\)\s*=>\s*uploadDashcamSegments\(\[target\],\s*\{[\s\S]*?showProgress:\s*true/);
 });
 
 test("dashcam upload progress and result reuse the shared dialog components", () => {

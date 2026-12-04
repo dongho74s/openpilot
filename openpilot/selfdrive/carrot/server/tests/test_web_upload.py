@@ -60,8 +60,8 @@ def test_dashcam_upload_endpoints_preserve_scope(monkeypatch, tmp_path, include_
   assert [item["name"] for item in summary["files"]] == expected
   assert summary["totalSize"] == len(expected) * 4
 
-  async def fake_run(segments, *, include_all_files=False):
-    return {"segments": segments, "includeAllFiles": include_all_files}
+  async def fake_run(segments, *, include_all_files=False, reason_meta=None):
+    return {"segments": segments, "includeAllFiles": include_all_files, "reasonMeta": reason_meta}
 
   monkeypatch.setattr(upload_jobs, "run_upload_segments", fake_run)
   response = asyncio.run(routes.api_dashcam_upload(Request()))
@@ -898,3 +898,138 @@ def test_first_choice_on_a_device_without_settings_is_kept(monkeypatch, tmp_path
   assert web_settings.read_web_settings()["web_upload_url"] == web_upload.DEFAULT_WEB_UPLOAD_URL
   web_settings.update_web_settings({"web_upload_url": web_upload.CARROT_WEB_UPLOAD_URL})
   assert web_settings.read_web_settings()["web_upload_url"] == web_upload.CARROT_WEB_UPLOAD_URL
+
+
+# The uploader's note (Upload Logs dialog, WIP-FR 2026-12-04) ------------------------------------------------
+RECEIVER = "https://hyuklee-server.tail815b6e.ts.net/carrot-upload"
+NOTE_SEGMENT = "00000cfb--69588de3d7--10"
+
+
+@pytest.mark.parametrize("url, expected", [
+  (RECEIVER, True),
+  ("https://HYUKLEE-SERVER.tail815b6e.ts.net/carrot-upload/", True),
+  ("http://100.96.131.126:8771", True),
+  ("https://upload.shind0.synology.me", False),
+  (RECEIVER + "/x", False),
+  ("ftp://example", False),
+  ("", False),
+  (None, False),
+])
+def test_only_the_wip_fr_receiver_takes_the_uploaders_note(url, expected):
+  assert web_upload.reason_supported(url) is expected
+
+
+def test_session_payload_keeps_a_longer_note_only():
+  payload = web_upload._session_payload({"reason": "가" * 1000, "carName": "C" * 500}, "dashcam")
+  assert len(payload["reason"]) == web_upload.SESSION_REASON_MAX
+  assert len(payload["carName"]) == 160
+
+
+def test_upload_reason_meta_validates_every_part():
+  meta = upload.upload_reason_meta({
+    "tags": ["brake", "bogus", "brake", "screen"],
+    "text": " 저속에서\n브레이크\u202e가  이상 ",
+    "at": {"segment": NOTE_SEGMENT, "offset": 75.9, "epoch": 1764841692.4},
+  }, [NOTE_SEGMENT])
+  assert meta == {"reasonTags": "brake,screen", "reason": "저속에서 브레이크 가 이상", "reasonSegment": NOTE_SEGMENT,
+                  "reasonOffset": "75", "reasonEpoch": "1764841692"}
+  assert upload.upload_reason_meta(None, [NOTE_SEGMENT]) == {}
+  assert upload.upload_reason_meta({}, [NOTE_SEGMENT]) == {}
+  for at in ({"segment": "other--1", "offset": 5}, {"segment": NOTE_SEGMENT, "offset": -1},
+             {"segment": NOTE_SEGMENT, "offset": 3601}, {"segment": NOTE_SEGMENT, "offset": True},
+             {"segment": NOTE_SEGMENT, "offset": float("nan")}, {"segment": NOTE_SEGMENT, "offset": "12"}):
+    assert upload.upload_reason_meta({"at": at}, [NOTE_SEGMENT]) == {}, at
+  assert upload.upload_reason_meta({"at": {"segment": NOTE_SEGMENT, "offset": 3, "epoch": 12}}, [NOTE_SEGMENT]) == {
+    "reasonSegment": NOTE_SEGMENT, "reasonOffset": "3"}
+  assert len(upload.upload_reason_meta({"text": "x" * 5000}, [NOTE_SEGMENT])["reason"]) == upload.UPLOAD_REASON_TEXT_MAX
+
+
+@pytest.mark.parametrize("reason", ["text", ["brake"], {"tags": "brake"}, {"text": 5}, {"at": "0:10"}])
+def test_upload_reason_meta_rejects_wrong_shapes(reason):
+  with pytest.raises(ValueError):
+    upload.upload_reason_meta(reason, [NOTE_SEGMENT])
+
+
+def test_start_passes_a_good_note_and_rejects_a_malformed_one(monkeypatch):
+  body = {"segments": ["route--0"], "reason": {"tags": ["steer"], "text": "핸들", "at": {"segment": "route--0", "offset": 12}}}
+
+  class Request:
+    async def json(self):
+      return body
+
+  started = []
+  monkeypatch.setattr(routes, "segment_is_complete", lambda segment: True)
+  monkeypatch.setattr(upload_jobs, "running_job", lambda: None)
+  monkeypatch.setattr(upload_jobs, "start_job", started.append)
+  try:
+    response = asyncio.run(routes.api_dashcam_upload_start(Request()))
+    assert response.status == 200
+    assert started[0]["reason_meta"] == {"reasonTags": "steer", "reason": "핸들", "reasonSegment": "route--0",
+                                         "reasonOffset": "12"}
+    body["reason"] = {"text": ["x"]}
+    response = asyncio.run(routes.api_dashcam_upload_start(Request()))
+    assert response.status == 400
+    assert len(started) == 1
+  finally:
+    for job in started:
+      upload_jobs.jobs().pop(job["id"], None)
+
+
+@pytest.mark.parametrize("base_url, expected", [(RECEIVER, True), ("https://upload.shind0.synology.me", False)])
+def test_summary_says_whether_the_target_takes_a_note(monkeypatch, tmp_path, base_url, expected):
+  class Request:
+    async def json(self):
+      return {"segments": ["route--0"]}
+
+  (tmp_path / "rlog.zst").write_bytes(b"r")
+  monkeypatch.setattr(routes, "segment_is_complete", lambda segment: True)
+  monkeypatch.setattr(routes, "segment_dir", lambda segment: str(tmp_path))
+  monkeypatch.setattr(upload, "upload_target_settings", lambda: (base_url, ""))
+  response = asyncio.run(routes.api_dashcam_upload_summary(Request()))
+  assert response.status == 200
+  assert json.loads(response.text)["reasonSupported"] is expected
+
+
+@pytest.mark.parametrize("base_url, sent", [(RECEIVER, True), ("https://upload.shind0.synology.me", False)])
+def test_the_note_reaches_only_the_wip_fr_receiver(monkeypatch, tmp_path, base_url, sent):
+  (tmp_path / "qcamera.ts").write_bytes(b"q")
+  (tmp_path / "rlog.zst").write_bytes(b"r")
+  sessions, completes = [], []
+
+  async def fake_session(url, meta, purpose="dashcam"):
+    sessions.append(dict(meta))
+    return "session-token"
+
+  async def fake_upload_folder(*args, **kwargs):
+    return True
+
+  async def fake_complete(url, token, payload):
+    completes.append(dict(payload["meta"]))
+    return {"ok": True, "status": 200}
+
+  async def fake_discord(url, payload):
+    return {"configured": False, "ok": False, "skipped": True}
+
+  monkeypatch.setattr(upload_jobs, "HAS_PARAMS", False)
+  monkeypatch.setattr(upload, "upload_target_settings", lambda: (base_url, ""))
+  monkeypatch.setattr(upload, "upload_metadata", lambda params: {"carName": "TEST_CAR", "dongleId": "0123456789abcdef"})
+  monkeypatch.setattr(upload, "upload_share_text", lambda payload: "")
+  monkeypatch.setattr(upload, "discord_webhook_url", lambda params, base_url=None: "")
+  monkeypatch.setattr(upload, "send_discord_webhook", fake_discord)
+  monkeypatch.setattr(upload_jobs, "create_web_upload_session", fake_session)
+  monkeypatch.setattr(upload_jobs, "segment_dir", lambda value: str(tmp_path))
+  monkeypatch.setattr(upload_jobs, "upload_folder_to_web", fake_upload_folder)
+  monkeypatch.setattr(upload_jobs, "send_web_upload_complete", fake_complete)
+  upload_jobs.jobs().clear()
+  try:
+    job = upload_jobs.create_job([NOTE_SEGMENT], reason_meta={"reason": "핸들", "reasonTags": "steer"})
+    asyncio.run(upload_jobs.run_job(job))
+    assert job["result"]["ok"] is True
+    assert len(sessions) == len(completes) == 1
+    for meta in (sessions[0], completes[0]):
+      assert meta["carName"] == "TEST_CAR"
+      assert (meta.get("reason") == "핸들" and meta.get("reasonTags") == "steer") is sent
+      assert sent or not any(key.startswith("reason") for key in meta)
+  finally:
+    upload_jobs.jobs().clear()
+
