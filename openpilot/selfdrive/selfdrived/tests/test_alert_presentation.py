@@ -224,10 +224,11 @@ class TestAlertPresentation(unittest.TestCase):
     self.assertEqual(presentation.get_override("driverDistracted2", "permanent")["titleFontPx"], 60)
 
   def test_asset_counts_and_unsupported_entries_are_not_events(self):
-    self.assertEqual(len(presentation.load_overrides()), 113)
+    self.assertEqual(len(presentation.load_overrides()), 114)
     supported = supported_configs(self.module)
     self.assertIn("EVENTS.resumeBlocked.NO_ENTRY", supported)   # Traverse RES without a set speed in the ECM
     self.assertIn("EVENTS.steerRetryHold.PERMANENT", supported)  # GM EPS retry hold, one title line on the C4
+    self.assertIn("EVENTS.torqueNNLoad.PERMANENT", supported)    # "NNFF 활성화됨" on one line; size only, text from the PO
     unsupported = set(presentation.load_overrides()) - set(supported)
     self.assertTrue(all(not key.startswith("STARPILOT_EVENTS.") for key in supported))
     self.assertIn("EVENTS.laneChangeUnavailable.WARNING", unsupported)
@@ -250,7 +251,8 @@ class TestAlertPresentation(unittest.TestCase):
     self.assertEqual(values["bad camera list"], "roadCamera")
     for config in supported_configs(self.module).values():
       for key in ("title", "subtitle"):
-        self.assertNotIn("{", presentation.format_text(config[key], "original", values))
+        # A size-only entry (torqueNNLoad) has no text and keeps the alert's own.
+        self.assertNotIn("{", presentation.format_text(config.get(key), "original", values))
     self.assertEqual(presentation.format_text("{missing}", "original", {}), "original")
     self.assertEqual(presentation.format_text("{broken", "original", {}), "original")
     self.assertEqual(presentation.format_text(None, "original", {}), "original")

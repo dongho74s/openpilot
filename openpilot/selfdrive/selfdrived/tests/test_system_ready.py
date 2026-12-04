@@ -146,16 +146,15 @@ def test_real_event_and_alert_manager_delivery_and_warning_priority():
   check(state, cs)
   state.sm.frame += 50
   check(state, cs)
-  alert = state.AM.current_alert
-  assert alert.alert_type == 'systemReady/permanent'
-  assert alert.audible_alert == events.AudibleAlert.systemReady
-  assert alert.alert_size == events.AlertSize.none
-  assert alert.priority == events.Priority.LOWEST
-  assert set(events.EVENTS[log.OnroadEvent.EventName.systemReady]) == {events.ET.PERMANENT}
+  # 2026-12-05: the chime played with nothing on screen and drivers could not place it. The event stays in the
+  # log as the moment every service was healthy, but it makes no alert and no sound.
+  assert state.system_ready_alerted
+  assert state.AM.current_alert is EMPTY
+  assert events.EVENTS[log.OnroadEvent.EventName.systemReady] == {}
   event, = state.events.to_msg()
   with log.OnroadEvent.from_bytes(event.to_bytes()) as decoded:
     assert decoded.name == 'systemReady'
-    assert decoded.permanent and not decoded.noEntry and not decoded.enable
+    assert not decoded.permanent and not decoded.noEntry and not decoded.enable
   state.sm.frame += 1
   state.events.clear()
   state.events.add(log.OnroadEvent.EventName.driverDistracted3)

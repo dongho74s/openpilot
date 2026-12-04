@@ -1564,3 +1564,15 @@ msgstr "+{speed}로 다가옵니다"
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Switched to Parking Brake"
 msgstr "주차 브레이크로 전환됨"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "NNFF Active"
+msgstr "NNFF 활성화됨"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "NNFF Unavailable"
+msgstr "NNFF 사용 불가"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "No model for this car yet"
+msgstr "이 차종용 모델이 아직 없습니다"

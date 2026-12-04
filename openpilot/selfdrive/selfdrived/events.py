@@ -334,20 +334,27 @@ def audio_feedback_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubM
     priority=Priority.LOW)
 
 
+def nnff_car_name(words: str) -> str:
+  # Platform names arrive in capitals ("CHEVROLET VOLT"). The car stays in English in every language (the owner's
+  # call, 2026-12-05), in title case; short codes such as KIA, EV, PE and RAV4 keep their capitals.
+  return " ".join(w.capitalize() if w.isalpha() and len(w) > 3 else w for w in words.split())
+
+
 def torque_nn_load_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # The one startup notice with a sound now that systemReady is silent: an information box, not an orange prompt.
   model_name = Params().get("NNFFModelName")
   if model_name == "":
     return Alert(
-      "NNFF Torque Controller not available",
-      "Donate logs to Twilsonco to get it added!",
-      AlertStatus.userPrompt, AlertSize.mid,
+      "NNFF Unavailable",
+      "No model for this car yet",
+      AlertStatus.normal, AlertSize.mid,
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 6.0)
-  else:
-    return Alert(
-      "NNFF Torque Controller loaded",
-      model_name,
-      AlertStatus.userPrompt, AlertSize.mid,
-      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 5.0)
+  # interfaces.get_params writes "<CAR WORDS>", sometimes tagged " (selected)" or " (substitute)"; the driver sees the car.
+  return Alert(
+    "NNFF Active",
+    nnff_car_name(model_name.partition(" (")[0]),
+    AlertStatus.normal, AlertSize.mid,
+    Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 5.0)
 
 # *** debug alerts ***
 
@@ -622,10 +629,10 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("Rebooting into Dashcam Mode", priority=Priority.LOW),
   },
 
-  EventName.systemReady: {
-    ET.PERMANENT: Alert("", "", AlertStatus.normal, AlertSize.none, Priority.LOWEST,
-                        VisualAlert.none, AudibleAlert.systemReady, 0.2),
-  },
+  # Silent: the chime played with nothing on screen a few seconds after the NNFF notice, or minutes into a drive
+  # when the services came up late, and drivers could not tell what it was (2026-12-05). The event is still
+  # logged once per drive as the moment selfdrived saw every service healthy.
+  EventName.systemReady: {},
 
   EventName.driverDistracted1: {
     ET.PERMANENT: Alert(
