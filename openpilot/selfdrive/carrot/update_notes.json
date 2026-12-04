@@ -3,6 +3,20 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": [
+        "4ca0e9cd",
+        "1e97e3eb",
+        "f9775d70",
+        "9dfd2717",
+        "48beb16a",
+        "255498f4",
+        "a945fa56",
+        "44b82e7c"
+      ],
+      "ko": "레인리스 최소거리 보정을 켜고 끄는 방식에서, 기준을 넘은 만큼 비례해 보정하는 방식으로 바꿨습니다. 예전에는 1초 앞 경로가 차선 기준을 20 cm 넘으면 켜고 10 cm 안으로 들어오면 꺼서, 커브에서 1~3초마다 핸들이 풀렸다 감겼습니다. 이제 10 cm를 넘은 부분만큼만 보정하고(흔들림을 0.3초 걸러서), 풀 때는 잡을 때보다 천천히 풉니다. 11/30 주행 로그로 다시 돌려 보면 보정 크기와 풀렸다 감기는 횟수가 줄었습니다. 세기(ClampSteerGain)를 높이면 느린 출렁임이 남을 수 있어 실제 주행으로 확인이 필요합니다. 차선이 사라지거나 도로 경계로 바뀌는 순간의 처리도 다듬었습니다. 설정값은 바꾸지 않았습니다.",
+      "en": "Laneless minimum-distance correction is now proportional instead of switched: it used to come on when the plan one second ahead broke the line's bound by 20 cm and go off under 10 cm, so in curves the wheel unwound and wound back every 1-3 s. Now it corrects only the part beyond 10 cm (filtered over 0.3 s) and lets go more slowly than it takes hold. Replaying the 11/30 drive, the correction and the back and forth are smaller; at higher strengths (ClampSteerGain) a slow sway can remain, so check it on the road. Line loss and line/road-edge swaps are handled more carefully. Settings unchanged."
+    },
+    {
       "commits": ["048c8151"],
       "ko": "나브디 먼 정차 차 표시를 넓혔습니다. 레이더가 '움직이다 선 차'로 본 차가 우리 경로 60~150 m 앞에 있으면 브레이크등 켠 차로 보여 줍니다(77 m 안쪽은 제자리, 더 멀면 도로 그림 끝). 경로 옆 허용 폭을 2.0 m로 넓히고, 레이더가 잠깐 놓쳐도 1초 더 보여 줍니다. 처음 기준으로는 거의 뜨지 않았습니다.",
       "en": "Navdy far stopped car cue widened: a vehicle the radar calls stopped (was moving) 60-150 m ahead in our path shows with brake lamps (where it is up to 77 m, at the end of the drawn road beyond), within 2.0 m of the path, kept 1 s after the radar loses it. The first rule almost never showed."

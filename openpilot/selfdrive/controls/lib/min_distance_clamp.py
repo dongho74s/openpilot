@@ -9,7 +9,9 @@ the car by shifting what the model sees.
   follows; it only moves the path where it breaks the bound, and only by as much.
 - Laneless: steering follows the model's own curvature, so the planner's path never reaches the wheel. controlsd adds
   ClampSteerCorrector's curvature to the model's: zero unless the model's plan, one second ahead, comes closer to a
-  line than the bound (beyond a 20 cm deadband), and then a pure-pursuit nudge capped at 1.5 m/s^2 and 0.02 1/m.
+  line than the bound by more than 10 cm, and then a pure-pursuit nudge for the part beyond those 10 cm, capped at
+  1.5 m/s^2 and 0.02 1/m. It grows and shrinks with that excess; it is never switched on or off (see
+  ClampSteerCorrector for why).
 
 Settings are read by controlsd once a second and by the lateral planner with its other settings (2 Hz), never per
 control cycle (ej read eight Params files every 10 ms in controlsd). Signs (as carrot logs them, checked with GPS heading): model y is + to the right
@@ -41,8 +43,11 @@ LOOKAHEAD_TIME = 1.0                     # s: where it looks (speed x 1 s) ...
 LOOKAHEAD_MIN, LOOKAHEAD_MAX = 5.0, 30.0   # ... within these distances, m
 MAX_LAT_ACCEL = 1.5                      # m/s^2 the correction itself may add
 MAX_CURVATURE = 0.02                     # 1/m, so it never oversteers at low speed
-DEADBAND_ON, DEADBAND_OFF = 0.20, 0.10   # m: corrects once the plan is 20 cm past the bound, until it is under 10 cm
-SLEW_RATE = 0.01                         # 1/m/s: from 0 to a full correction in about half a second
+DEADZONE = 0.10                          # m: the plan may break the bound by this much; only the excess is corrected
+VIOLATION_TAU = 0.3                      # s: low-pass on the violation (the plan and the lines jitter frame to frame)
+SLEW_RATE = 0.01                         # 1/m/s: a correction grows at most this fast (0 to the cap: 2 s at 30 km/h,
+                                         # 0.2 s at 108 km/h, when the violation is big enough for this to govern) ...
+RELEASE_RATE = 0.005                     # ... and shrinks at most half as fast
 LANE_CHANGE_HOLDOFF_S = 2.0              # no correction for this long after a lane change (the car is still settling)
 GAP_RESET_S = 0.5                        # not called for this long (lane mode, not steering): start again from 0
 ALERT_ON, ALERT_OFF = 0.001, 0.0005      # 1/m: about 0.28 m/s^2 at 60 km/h, a correction the driver feels
@@ -107,6 +112,25 @@ def clamp_target(path_y, lo, hi):
   return np.where(lo > hi, (lo + hi) / 2.0, target)
 
 
+def array_state(xy) -> str:
+  """'ok' (x and y of the same length, at least 2), 'missing' (both empty) or 'broken' (anything else)."""
+  try:
+    nx, ny = len(xy.x), len(xy.y)
+  except (TypeError, AttributeError):
+    return 'broken'
+  if nx == 0 and ny == 0:
+    return 'missing'
+  return 'ok' if nx >= 2 and nx == ny else 'broken'
+
+
+def pushed_back_to(bounds, side: int) -> float:
+  """Where these bounds (lo, hi; None: none on that side) push back a plan far past `side` (0 left, 1 right): that
+  side's bound, or the middle of a lane too narrow for both."""
+  lo, hi = bounds
+  far = -1e3 if side == 0 else 1e3
+  return float(clamp_target(far, -np.inf if lo is None else lo, np.inf if hi is None else hi))
+
+
 class LineHysteresis:
   def __init__(self):
     self.left = self.right = False
@@ -133,10 +157,29 @@ def curvature_cap(v_ego: float) -> float:
 class ClampSteerCorrector:
   """The laneless half of the clamp: update() returns a curvature (1/m, + right) to add to the model's.
 
-  It follows its target at most SLEW_RATE, so a correction eases in and out while the plan comes and goes. A protective
-  stop is immediate instead: a lane change or a turn signal (and LANE_CHANGE_HOLDOFF_S after), the clamp switched off
-  or its gain at 0, below 5 km/h, stale or invalid model input (usable=False), the laneless branch not running and bad
-  model data all set the output to 0 at once (controlsd's 0.1 s filter and clip_curvature's jerk limit still smooth
+  The correction is proportional: the violation one second ahead, low-passed (VIOLATION_TAU), less DEADZONE, as a
+  pure-pursuit curvature. Until 2026-12-04 it was switched on past 20 cm and off under 10 cm. On the Traverse (11/30,
+  00000285 segment 47, 25-33 km/h right curves) that cycled 9 times in 32 s, on for 0.25 s (median): once on, the car
+  and the model's own curvature turned out of the curve and the plan one second ahead fell under 10 cm within 0.2-0.5 s,
+  so it switched off, the model cut the corner again and it switched back on, the wheel unwinding about 9 deg and
+  winding back about 13 deg each time. Lowering the gain kept the cycle, so the driver switched it off. Proportional,
+  there is no switch to cycle; at high gains the car and the model can still sway against it (a closed-loop toy swayed
+  from about gain 0.5, with a third to a half of the old rule's amplitude at 1.0).
+
+  The filter holds history, so two rules keep stale history from steering: the correction moves away from 0 (further
+  on its side, or over to the other side) only as far as the current frame on its own also asks (a filter still full
+  of a violation that is gone never pushes it further, nor past 0). The history is dropped when no boundary is seen or
+  the bound it was kept off is gone or broken. When that bound is swapped between line and road edge the history moves
+  with it, by as much as the bound moved, and goes if that takes it to 0 or past: it filters where the plan is, not
+  the jump between two bounds (a line lost one frame in five against the edge behind it lets go a little in those
+  frames, at most RELEASE_RATE for one model frame); moving in, it grows no further than it was or the current frame
+  shows, so the swap itself adds nothing (afterwards a tighter new bound is filtered like any other, and a plan just
+  inside its 10 cm can take a little longer to let go than against the looser one). A valid bound the plan crosses the other way for a frame
+  or two keeps it all: that is what the filter is for. It grows at most SLEW_RATE and lets go at
+  most RELEASE_RATE, unless the current frame asks the other way (then SLEW_RATE). A protective stop is immediate
+  instead: a lane change or a turn signal (and LANE_CHANGE_HOLDOFF_S after), the clamp switched off
+  or its gain at 0, below 5 km/h, stale or invalid model input (usable=False), the laneless branch not running, a speed
+  that is not a number and bad model data all set the output to 0 at once (controlsd's 0.1 s filter and clip_curvature's jerk limit still smooth
   the request). The output never exceeds the current speed's cap, also after the slew limit. alert_active is the ding
   (controlsState.clampSteerActive): on above ALERT_ON, off below ALERT_OFF, then quiet for ALERT_COOLDOWN_S.
 
@@ -145,48 +188,103 @@ class ClampSteerCorrector:
 
   def __init__(self):
     self.lines = LineHysteresis()
-    self.correcting = False      # past the deadband
+    self.correcting = False      # the filtered violation is past DEADZONE (the output is heading away from 0)
     self.correction = 0.0        # the last output
+    self.violation = 0.0         # the low-passed violation one second ahead (m, + = push right)
     self.alert_active = False
     self._alert_quiet_until = 0.0
     self._holdoff_until = 0.0
     self._last_t: float | None = None
     self._left_lost = self._right_lost = False   # a line it was using is broken (sticky until it is fine or gone)
+    self._sides: tuple | None = None             # last frame's bound on each side: 'line', 'edge' or None ...
+    self._bounds: tuple | None = None            # ... and where it was (m, model y; None: no bound)
 
   def update(self, md, v_ego: float, lane_changing: bool, settings: ClampSettings, now: float | None = None,
              usable: bool = True) -> float:
     now = time.monotonic() if now is None else now
-    target = self._target(md, v_ego, lane_changing, settings, now, usable)
-    if target is None:                           # a protective stop: off at once
+    measured = self._target(md, v_ego, lane_changing, settings, now, usable)
+    if measured is None:                         # a protective stop: off at once
       self.correcting = False
-      self.correction = 0.0
+      self.correction = self.violation = 0.0
+      self._sides = self._bounds = None
     elif self._last_t is None or now - self._last_t > GAP_RESET_S:
-      self.correction = 0.0                      # it was not running: start from zero
+      self.correcting = False                    # it was not running: start from zero
+      self.correction = self.violation = 0.0
+      self._sides, self._bounds = measured[2], measured[3]
     else:
-      step = SLEW_RATE * min(max(now - self._last_t, 0.0), 0.1)
-      self.correction += float(np.clip(target - self.correction, -step, step))
-    cap = curvature_cap(v_ego)
+      violation, ahead, sides, bounds, strength = measured
+      dt = min(max(now - self._last_t, 0.0), 0.1)
+      before, self._sides = self._sides, sides
+      before_bounds, self._bounds = self._bounds, bounds
+      if violation is None:                      # no boundary seen: nothing to keep off, the history goes too
+        violation = self.violation = 0.0
+      elif before is not None and ((self.violation > 0.0 and sides[0] != before[0]) or
+                                   (self.violation < 0.0 and sides[1] != before[1])):
+        # the bound its history was kept off (+ left, - right) is gone, broken or swapped line <-> edge. Swapped, the
+        # history moves with the bound, by as much as the bound moved (it keeps filtering where the plan is, not the
+        # jump between the two bounds), and goes if that takes it to 0 or past it; gone or broken, it goes. Moving in,
+        # it grows no further than it was or this frame now shows, so the swap itself adds nothing; from then on it
+        # filters the new bound's violation like any other. A valid bound the plan only briefly crosses the other way
+        # keeps it all: the filter is for that.
+        side = 0 if self.violation > 0.0 else 1
+        if before_bounds is None or before_bounds[side] is None or bounds[side] is None:
+          self.violation = 0.0
+        else:
+          sign = math.copysign(1.0, self.violation)
+          moved = sign * (self.violation + pushed_back_to(bounds, side) - pushed_back_to(before_bounds, side))
+          moved = min(moved, max(abs(self.violation), sign * violation))
+          self.violation = sign * moved if moved > 0.0 else 0.0
+      self.violation += (violation - self.violation) * dt / (VIOLATION_TAU + dt)
+      excess = math.copysign(max(abs(self.violation) - DEADZONE, 0.0), self.violation)
+      raw_excess = math.copysign(max(abs(violation) - DEADZONE, 0.0), violation)
+      self.correcting = excess != 0.0
+      cap = curvature_cap(v_ego)
+      # pure pursuit: the curvature that takes the plan back by the excess at `ahead` metres (+ y right -> + right)
+      k = 2.0 * strength * settings.gain / ahead ** 2
+      goal = float(np.clip(k * excess, -cap, cap))
+      demand = float(np.clip(k * raw_excess, -cap, cap))   # what this frame on its own asks for
+      now_c = self.correction
+      if goal * now_c < 0.0 or abs(goal) > abs(now_c):
+        # away from 0, or over to the other side of it: only as far as this frame also asks (the filter may still hold
+        # a violation that is gone); on its own side it may stay where it is
+        reach = abs(demand) if demand * goal > 0.0 else 0.0
+        hold = abs(now_c) if goal * now_c > 0.0 else 0.0
+        goal = math.copysign(min(abs(goal), max(reach, hold)), goal)
+      away = goal * now_c < 0.0 or abs(goal) > abs(now_c)
+      step = (SLEW_RATE if away or demand * now_c < 0.0 else RELEASE_RATE) * dt
+      self.correction = now_c + float(np.clip(goal - now_c, -step, step))
+    if not (math.isfinite(self.correction) and math.isfinite(self.violation)):
+      self.correcting = False                    # never steer on, or keep, a number that is not one
+      self.correction = self.violation = 0.0
+      self._sides = self._bounds = None
+    cap = curvature_cap(v_ego) if math.isfinite(v_ego) else 0.0
     self.correction = float(np.clip(self.correction, -cap, cap))   # the cap shrinks as the car speeds up
     self._last_t = now
     self._update_alert(settings, now)
     return self.correction
 
   def _target(self, md, v_ego, lane_changing, settings, now, usable):
-    """The correction to ease toward, or None for a protective stop."""
+    """_compute's answer (the violation one second ahead in m, + = push right, ...) and the fade-in, or None for a
+    protective stop."""
     if lane_changing:                            # crossing the line is the point; hold off a while after it too
       self._holdoff_until = now + LANE_CHANGE_HOLDOFF_S
-    if lane_changing or now < self._holdoff_until or not usable or not settings.enabled or settings.gain <= 0.0:
+    if lane_changing or now < self._holdoff_until or not usable or not settings.enabled or settings.gain <= 0.0 or \
+       not math.isfinite(v_ego):
       self.lines.reset()
       return None
     strength = fade_in(v_ego)
     if strength <= 0.0:
       return None
     try:
-      return self._compute(md, v_ego, settings, strength)
+      measured = self._compute(md, v_ego, settings)
     except (IndexError, ValueError, TypeError, AttributeError):
       return None
+    return None if measured is None else (*measured, strength)
 
-  def _compute(self, md, v_ego, settings, strength):
+  def _compute(self, md, v_ego, settings):
+    """(violation, ahead, (left, right), (lo, hi)): how far the plan at `ahead` is past the bounds (signed, 0 inside
+    them; None when no bound is seen at all), what each side's bound is ('line', 'edge' or None) and where (model y,
+    None: none on that side), or None when a boundary it relies on is broken."""
     lines, edges = md.laneLines, md.roadEdges
     if len(md.position.x) < 2 or len(md.position.y) < 2:
       return None
@@ -203,12 +301,9 @@ class ClampSteerCorrector:
       try:
         if len(lines) <= i or len(md.laneLineProbs) <= i:
           return 'missing'
-        nx, ny = len(lines[i].x), len(lines[i].y)
-      except (TypeError, AttributeError):
+      except TypeError:
         return 'broken'
-      if nx < 2 and ny < 2:
-        return 'missing'
-      return 'ok' if nx >= 2 and ny >= 2 and nx == ny else 'broken'
+      return array_state(lines[i])
     # each side on its own: one side's broken line never makes the other side's good line stop counting
     left_state, right_state = line_state(1), line_state(2)
     left_ok, right_ok = left_state == 'ok', right_state == 'ok'
@@ -219,43 +314,41 @@ class ClampSteerCorrector:
     self._left_lost, self._right_lost = left_lost, right_lost
     left_on, right_on = self.lines.update(float(md.laneLineProbs[1]) if left_ok else None,
                                           float(md.laneLineProbs[2]) if right_ok else None)
-    edges_ok = len(edges) >= 2 and len(md.roadEdgeStds) >= 2
+
+    def sure_edge(i):
+      """This side's road edge is in the message and the model is sure of it (each side on its own)."""
+      return len(edges) > i and len(md.roadEdgeStds) > i and float(md.roadEdgeStds[i]) < EDGE_STD_MAX
 
     def side_bound(line_on, line, edge_idx, sign, min_lane, min_edge):
       """One side's bound, on its own: a seen line first, else a sure road edge, else none. Returns (bound or None,
-      broken): broken when the boundary it chose could not be worked out (bad numbers), not when there is none."""
+      broken, 'line' / 'edge' / None): broken when the boundary it chose could not be worked out (bad numbers), not
+      when there is none."""
       try:
         if line_on:
-          b = at(line) - sign * min_lane
-        elif edges_ok and len(edges[edge_idx].x) >= 2 and len(edges[edge_idx].y) >= 2 and \
-             float(md.roadEdgeStds[edge_idx]) < EDGE_STD_MAX:
+          b, source = at(line) - sign * min_lane, 'line'
+        elif sure_edge(edge_idx):
+          state = array_state(edges[edge_idx])
+          if state != 'ok':                  # no edge points at all is no edge; arrays that do not fit are broken
+            return None, state == 'broken', None
           std = float(md.roadEdgeStds[edge_idx])
-          b = at(edges[edge_idx]) - sign * std * EDGE_STD_MARGIN - sign * min_edge
+          b, source = at(edges[edge_idx]) - sign * std * EDGE_STD_MARGIN - sign * min_edge, 'edge'
         else:
-          return None, False
+          return None, False, None
       except (IndexError, ValueError, TypeError, AttributeError):
-        return None, True
-      return (b, False) if math.isfinite(b) else (None, True)
+        return None, True, None
+      return (b, False, source) if math.isfinite(b) else (None, True, None)
 
-    lo, lo_broken = (None, True) if left_lost else side_bound(left_on, lines[1] if left_ok else None, 0, -1,
-                                                               settings.min_lane, settings.min_edge)
-    hi, hi_broken = (None, True) if right_lost else side_bound(right_on, lines[2] if right_ok else None, 1, 1,
-                                                                settings.min_lane, settings.min_edge)
+    lo, lo_broken, lo_source = (None, True, None) if left_lost else side_bound(
+      left_on, lines[1] if left_ok else None, 0, -1, settings.min_lane, settings.min_edge)
+    hi, hi_broken, hi_source = (None, True, None) if right_lost else side_bound(
+      right_on, lines[2] if right_ok else None, 1, 1, settings.min_lane, settings.min_edge)
     lo_broken = lo_broken or (lo is None and left_state == 'broken')
     hi_broken = hi_broken or (hi is None and right_state == 'broken')
     if lo is None and hi is None:
-      self.correcting = False
       # nothing left to measure against: a broken boundary is a protective stop (at once), no boundary seen eases out
-      return None if (lo_broken or hi_broken) else 0.0
+      return None if (lo_broken or hi_broken) else (None, ahead, (None, None), (None, None))
     target_y = float(clamp_target(path_y, -np.inf if lo is None else lo, np.inf if hi is None else hi))
-    violation = abs(target_y - path_y)
-    self.correcting = violation >= DEADBAND_OFF if self.correcting else violation > DEADBAND_ON
-    if not self.correcting:
-      return 0.0
-    # pure pursuit: the curvature that reaches target_y at `ahead` metres (+ y right -> + curvature right)
-    kappa = 2.0 * (target_y - path_y) * strength / ahead ** 2 * settings.gain
-    cap = curvature_cap(v_ego)
-    return float(np.clip(kappa, -cap, cap))
+    return target_y - path_y, ahead, (lo_source, hi_source), (lo, hi)
 
   def _update_alert(self, settings, now) -> None:
     if not settings.alert:
