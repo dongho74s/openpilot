@@ -338,6 +338,7 @@ GM 차량의 `CustomSteerMax`는 300을 넘겨도 300으로 제한됩니다. 트
 - 이제 약 0.4초 동안 마찰 브레이크를 직전에 보낸 값에서 요청값까지 올립니다. 요청이 깊을수록 빨리 올리고(−0.7이면 0.2초), −1.0 m/s²보다 센 감속은 예전처럼 바로 넣습니다. 올라가는 쪽만 늦추고, 줄어드는 쪽은 바로 따릅니다. 탄력 구간(−0.2까지 가스만 떼기, 0.5초 유지)은 그대로입니다.
 - 회생(0x2CB) 중간값은 전기차(볼트 EUV·볼트 ACC w Pedal)만 같이 올립니다. 이 차들은 `EVTable`에서 이미 쓰는 값이기 때문입니다. 순정 카메라는 두 끝값만 보내고 엔진차 ECM이 중간값을 어떻게 받을지 몰라서, 엔진차는 회생을 예전처럼 바로 바꾸고 마찰 브레이크만 천천히 올립니다.
 - 가스 쪽에 0.8초 이하로 다녀오면 브레이크를 뗀 곳에서 이어서 올리고, 그보다 오래 가스였으면 새로 천천히 올립니다. 그래서 가스·브레이크가 어떤 식으로 빨리 오가도 브레이크가 약하게 묶이지 않습니다. 요청이 줄어드는 쪽과, 자동 출발·수동 정지 유지가 실제로 보낸 브레이크 값도 그대로 따릅니다.
+- 순정 ACC로 카메라 종제어를 하는 볼트는 시속 15km 아래에서 감속을 요청하는 동안, 이 완충과 관계없이 `BoltLowSpeedBrake` 예압(최대 브레이크 20)만큼은 마찰 브레이크를 겁니다(2026-12-04, [볼트 저속 브레이크 일찍 걸기](cruise-gap.md#bolt-low-speed-brake)).
 - 최근 트래버스 주행 8개(전환 123번)를 다시 계산해 보면, 전환 때 브레이크가 한 번에 오르는 양은 중앙 21에서 4(0.04 m/s²)로 줄고, 덜 들어간 감속은 전환 한 번에 0.04 m/s(거리 최대 3 cm)입니다. 실차 느낌은 아직 확인하지 않았습니다.
 
 차종 선택의 `Chevrolet Malibu ASCM Harness 2017-19`(CHEVROLET_MALIBU_ASCM)는 ASCM(어댑티브 크루즈 모듈) 자리에 하네스를 끼워 ASCM과 차 사이에 콤마가 들어간 말리부를 위한 항목입니다. SASCM을 같이 단 차도 이 항목을 고릅니다. StarPilot의 같은 차종(CHEVROLET_MALIBU_ASCM, StarPilotHQ/StarPilot stable 8589b73f)을 옮겼습니다.
@@ -431,7 +432,7 @@ GM 차량의 `CustomSteerMax`는 300을 넘겨도 300으로 제한됩니다. 트
 |---|---|---|
 | [가속 성향·드라이브 모드](cruise-gap.md#driving-mode) | `MyDrivingMode`, `MyDrivingModeAuto` | 연비, 안전, 일반, 고속 모드와 자동 전환 |
 | [가속 성향·속도별 가속값](cruise-gap.md#acceleration-table) | `CruiseMaxVals0`, `CruiseMaxVals1`, `CruiseMaxVals2`, `CruiseMaxVals3`, `CruiseMaxVals4`, `CruiseMaxVals5`, `CruiseMaxVals6` | 속도 구간별 최대 가속 성향 |
-| [정차·재출발](cruise-gap.md#stop-resume) | `StopDistanceCarrot`, `StoppingAccel`, `StopBrakeEase`, `StopBrakeEaseSpeed`, `StopBrakeSettleTime`, `StopCreepBrake`, `VEgoStopping`, `AChangeCostStarting`, `ResumeDelay`, `AccelForce` | 정지 위치, 정지 진입·정차 직전 브레이크 풀기와 재출발 특성, 트래버스 자동 재출발(오토인게이지 2)의 RES 간격과 출발 힘 |
+| [정차·재출발](cruise-gap.md#stop-resume) | `StopDistanceCarrot`, `StoppingAccel`, `StopBrakeEase`, `StopBrakeEaseSpeed`, `StopBrakeSettleTime`, `StopCreepBrake`, `BoltLowSpeedBrake`, `VEgoStopping`, `AChangeCostStarting`, `ResumeDelay`, `AccelForce` | 정지 위치, 정지 진입·정차 직전 브레이크 풀기와 재출발 특성, 볼트 저속 브레이크 일찍 걸기, 트래버스 자동 재출발(오토인게이지 2)의 RES 간격과 출발 힘 |
 | [가감속 튜닝](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `LongActuatorDelay`, `TraverseCoastBrake` | 현기차 `100/0/100`, 토요타·렉서스 `0/0/100` 고정·숨김; VW MEB(ID.4 포함)는 저장 게인 적용; 트래버스는 약한 감속에 마찰 브레이크 안 씀(기본 끔) |
 | [차간거리](cruise-gap.md#following-gap) | `CruiseGapLevels`, `TFollowGap1`, `TFollowGap2`, `TFollowGap3`, `TFollowGap4`, `DynamicTFollowLC`, `SpeedTFFactor`, `TFollowDecelBoost` | 차간 단계별 시간, 정상 선택 앞차 기준 차로 변경 완화와 감속 여유(기본 0%) |
 | [추종응답성](cruise-gap.md#lead-response) | `LeadAccelResponse`, `LeadAccelResponseTF1`–`LeadAccelResponseTF4` | 모든 차간 단계의 앞차 출발·가속 추종과 접근 반응 |

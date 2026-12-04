@@ -18,6 +18,8 @@ from opendbc.car.gm.stock_fcw import stock_fcw_replay_supported
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
 from opendbc.car.gm.bolt_acc_pedal import BoltAccPedalLongController, supports_bolt_acc_pedal_friction_experiment
 from opendbc.car.gm.gas_brake_hysteresis import GasBrakeHysteresis, has_gas_brake_step
+from opendbc.car.gm.bolt_low_speed_brake import BOLT_LOW_SPEED_BRAKE_PREFILL, BOLT_LOW_SPEED_BRAKE_DEFAULT, \
+  brake_prefill, read_low_speed_brake_mode
 from opendbc.car.gm.values import DBC, CanBus, CarControllerParams, CruiseButtons, GMFlags, GMSafetyFlags, CC_ONLY_CAR, EV_CAR, AccState, CC_REGEN_PADDLE_CAR, CAR, \
   CAMERA_ACC_CAR, SDGM_CAR, is_bolt_camera_long
 from opendbc.car.interfaces import CarControllerBase
@@ -210,6 +212,9 @@ class CarController(CarControllerBase):
     # Mode 1 and the same car on camera long without a pedal (values.is_bolt_camera_long): one ECM, so they share its
     # stop hold, apply through a resume and the standby gap; only the pedal tap is mode 1's (user request 2026-11-28).
     self.bolt_camera_long = is_bolt_camera_long(CP)
+    # BoltLowSpeedBrake (bolt_low_speed_brake.py, user request 2026-12-04): 2 also keeps a small friction brake under a
+    # low-speed deceleration request (PREFILL); read every 0.5 s with the other Params below
+    self.bolt_low_speed_brake = BOLT_LOW_SPEED_BRAKE_DEFAULT
     self.bolt_start_from_stop = False  # this start sent its own gas side from a stop: the hysteresis runs through it
     self.bolt_start_seen_stop = False  # this start came out of stopping or has had the wheels still
     self.bolt_last_long_state = LongCtrlState.off  # LongControl's state in the frame before
@@ -380,6 +385,8 @@ class CarController(CarControllerBase):
       if self.coast_brake_supported:
         coast = read_int_param(params, "TraverseCoastBrake")  # an unreadable value keeps it off
         self.coast_brake = coast == 1
+      if self.bolt_camera_long:
+        self.bolt_low_speed_brake = read_low_speed_brake_mode(params)
       if self.smooth_stop:
         # Params.get casts in Python and gives None for a value it cannot read; get_int's C++ parse would terminate
         # the process on such a value (Codex review R3). An unreadable StopBrakeEase turns easing off.
@@ -598,6 +605,14 @@ class CarController(CarControllerBase):
               share = self.gas_brake_hysteresis.blend if gas_brake_hysteresis_active else 1.
               creep = self.creep_brake(CS, brake_accel if self.long_pitch else actuators.accel) * share
               self.apply_brake = int(min(self.apply_brake + round(creep), self.params.MAX_BRAKE))
+          if self.bolt_camera_long and self.bolt_low_speed_brake >= BOLT_LOW_SPEED_BRAKE_PREFILL and \
+             actuators.longControlState == LongCtrlState.pid and not stopping and not CS.out.standstill and \
+             self.apply_gas <= self.params.ZERO_GAS:
+            # Below 15 km/h the Bolt's friction brake bites 0.5-0.8 s after it is asked for and regen does next to
+            # nothing: keep a small share of a deceleration request on it even where the hysteresis coasts or fades in,
+            # so what follows rises from it (bolt_low_speed_brake.py PREFILL, user request 2026-12-04). Never with gas.
+            prefill = brake_prefill(CS.out.vEgo, brake_accel if self.long_pitch else actuators.accel)
+            self.apply_brake = int(min(max(self.apply_brake, prefill), self.params.MAX_BRAKE))
           # Don't allow any gas above inactive regen while stopping
           # FIXME: brakes aren't applied immediately when enabling at a stop
           if stopping:

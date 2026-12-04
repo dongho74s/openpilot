@@ -10,6 +10,9 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longcontrol_bolt_acc_pedal import bolt_acc_pedal_long_actuator_delay
+from opendbc.car.gm.bolt_low_speed_brake import BOLT_LOW_SPEED_BRAKE_EARLY, BOLT_LOW_SPEED_BRAKE_DEFAULT, \
+  early_brake_target, read_low_speed_brake_mode
+from opendbc.car.gm.values import is_bolt_camera_long
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, N
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, is_volkswagen_meb
@@ -59,6 +62,11 @@ class LongitudinalPlanner:
     self.is_vw_meb = is_volkswagen_meb(CP)
     # Bolt ACC with pedal: StarPilot's 0.6 s from CarParams, not the LongActuatorDelay Param (None for other cars)
     self.fixed_long_actuator_delay = bolt_acc_pedal_long_actuator_delay(CP)
+    # Bolt on camera long (mode 1 with the pedal, the Bolt EUV without one): BoltLowSpeedBrake 1-2 brakes earlier at low
+    # speed (bolt_low_speed_brake.py EARLY, user request 2026-12-04); read about once a second
+    self.bolt_camera_long = is_bolt_camera_long(CP)
+    self.bolt_low_speed_brake = BOLT_LOW_SPEED_BRAKE_DEFAULT
+    self.bolt_low_speed_brake_count = 0
     self.dt = dt
     self.allow_throttle = True
 
@@ -302,6 +310,15 @@ class LongitudinalPlanner:
       action_t=action_t,
       vEgoStopping=vEgoStopping,
     )
+    if self.bolt_camera_long:
+      if self.bolt_low_speed_brake_count % 20 == 0:
+        self.bolt_low_speed_brake = read_low_speed_brake_mode(self.params)
+      self.bolt_low_speed_brake_count += 1
+      if self.bolt_low_speed_brake >= BOLT_LOW_SPEED_BRAKE_EARLY:
+        # The Bolt's friction brake bites 0.5-0.8 s late below about 10 km/h: brake as the plan will a little later,
+        # braking side only (bolt_low_speed_brake.py EARLY). shouldStop and vTargetNow stay the plan's.
+        output_a_target_base = early_brake_target(output_a_target_base, self.a_desired_trajectory, CONTROL_N_T_IDX,
+                                                  action_t, sm['carState'].vEgo)
 
     lead_index = 1 if self.mpc.source == 'lead1' else 0
     leads = (sm['radarState'].leadOne, sm['radarState'].leadTwo)
