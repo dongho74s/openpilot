@@ -263,6 +263,34 @@ def test_a_swap_in_the_frame_the_plan_comes_back_inside_lets_go_at_once():
   assert c.violation < mdc.DEADZONE
 
 
+@pytest.mark.parametrize("inward", [True, False])
+@pytest.mark.parametrize("pre", [0.25, 3.0])
+def test_a_swap_never_holds_a_correction_longer_than_the_same_plan_without_one(inward, pre):
+  # Codex review 6: the left road edge (bound -0.81) swapped for the left line (-0.40), or the other way, in the same
+  # frame the plan comes back inside both. 255498f4 moved the history in by the bound's 41 cm and held 430 ms.
+  v, s1 = 8.3, mdc.ClampSettings(gain=1.0)
+  old_prob, new_prob = (0.2, 0.9) if inward else (0.9, 0.2)
+  far = -0.81 - 0.50 if inward else -0.40 - 0.50                    # 50 cm past the bound it starts with
+
+  def released(swap):
+    c, clock = mdc.ClampSteerCorrector(), Clock()
+    run(c, model(path_y=far, left_edge=-2.04, edge_std=0.2, l_prob=old_prob), v, pre, settings=s1, clock=clock)
+    back = model(path_y=-0.35, left_edge=-2.04, edge_std=0.2, l_prob=new_prob if swap else old_prob)
+    last, first_drop, zero = c.correction, None, None
+    assert last > 0
+    for i in range(300):
+      out = c.update(back, v, False, s1, now=clock())
+      if first_drop is None and out < last:
+        first_drop = i
+      if out == 0.0:
+        zero = i
+        break
+      last = out
+    return first_drop, zero
+  with_swap, without = released(True), released(False)
+  assert with_swap[0] <= without[0] and with_swap[1] <= without[1]
+
+
 def test_a_swap_with_no_bound_on_the_other_side_stays_a_number():
   # Codex review 5: no bound on the right (line unseen, edge unsure), the left line swapped for the sure left edge.
   # 48beb16a filled the missing right bound with -inf and the filter became NaN for good.
@@ -281,6 +309,18 @@ def test_a_swap_with_no_bound_on_the_other_side_stays_a_number():
     last = out
   out, clock = run(c, md(0.9), v, 3.0, settings=s1, clock=clock)
   assert np.isfinite(out) and out == pytest.approx(pursuit(0.50 - mdc.DEADZONE, v), rel=1e-3)
+
+
+def test_a_speed_that_is_not_a_number_is_a_protective_stop():
+  # Codex review 6: carState.vEgo NaN for one cycle made the cap NaN and the output NaN after the reset
+  c, clock = mdc.ClampSteerCorrector(), Clock()
+  out, clock = run(c, model(path_y=-1.75 + 0.85), 25.0, 3.0, clock=clock)
+  assert out > 0 and c.alert_active
+  for v in (float('nan'), float('inf')):
+    assert c.update(model(path_y=-1.75 + 0.85), v, False, mdc.ClampSettings(), now=clock()) == 0.0
+    assert c.violation == 0.0 and not c.alert_active
+  out, clock = run(c, model(path_y=-1.75 + 0.85), 25.0, 3.0, clock=clock)
+  assert out > 0
 
 
 def test_a_number_that_is_not_one_resets_it():

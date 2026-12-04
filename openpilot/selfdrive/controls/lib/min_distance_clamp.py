@@ -172,12 +172,13 @@ class ClampSteerCorrector:
   the bound it was kept off is gone or broken. When that bound is swapped between line and road edge the history moves
   with it, by as much as the bound moved, and goes if that takes it to 0 or past: it filters where the plan is, not
   the jump between two bounds (a line lost one frame in five against the edge behind it lets go a little in those
-  frames, at most RELEASE_RATE for one model frame). A valid bound the plan crosses the other way for a frame
+  frames, at most RELEASE_RATE for one model frame); moving in, it grows no further than the current frame shows, so a
+  swap never holds a correction longer than the same frames without one. A valid bound the plan crosses the other way for a frame
   or two keeps it all: that is what the filter is for. It grows at most SLEW_RATE and lets go at
   most RELEASE_RATE, unless the current frame asks the other way (then SLEW_RATE). A protective stop is immediate
   instead: a lane change or a turn signal (and LANE_CHANGE_HOLDOFF_S after), the clamp switched off
-  or its gain at 0, below 5 km/h, stale or invalid model input (usable=False), the laneless branch not running and bad
-  model data all set the output to 0 at once (controlsd's 0.1 s filter and clip_curvature's jerk limit still smooth
+  or its gain at 0, below 5 km/h, stale or invalid model input (usable=False), the laneless branch not running, a speed
+  that is not a number and bad model data all set the output to 0 at once (controlsd's 0.1 s filter and clip_curvature's jerk limit still smooth
   the request). The output never exceeds the current speed's cap, also after the slew limit. alert_active is the ding
   (controlsState.clampSteerActive): on above ALERT_ON, off below ALERT_OFF, then quiet for ALERT_COOLDOWN_S.
 
@@ -220,14 +221,18 @@ class ClampSteerCorrector:
                                    (self.violation < 0.0 and sides[1] != before[1])):
         # the bound its history was kept off (+ left, - right) is gone, broken or swapped line <-> edge. Swapped, the
         # history moves with the bound, by as much as the bound moved (it keeps filtering where the plan is, not the
-        # jump between the two bounds), and goes if that takes it to 0 or past it; gone or broken, it goes. A valid
-        # bound the plan only briefly crosses the other way keeps it all: the filter is for that.
+        # jump between the two bounds), and goes if that takes it to 0 or past it; gone or broken, it goes. Moving in,
+        # it grows no further than this frame now shows (or it had): a swap never holds a correction longer than the
+        # same frames without one would. A valid bound the plan only briefly crosses the other way keeps it all: the
+        # filter is for that.
         side = 0 if self.violation > 0.0 else 1
         if before_bounds is None or before_bounds[side] is None or bounds[side] is None:
           self.violation = 0.0
         else:
-          moved = self.violation + pushed_back_to(bounds, side) - pushed_back_to(before_bounds, side)
-          self.violation = moved if moved * self.violation > 0.0 else 0.0
+          sign = math.copysign(1.0, self.violation)
+          moved = sign * (self.violation + pushed_back_to(bounds, side) - pushed_back_to(before_bounds, side))
+          moved = min(moved, max(abs(self.violation), sign * violation))
+          self.violation = sign * moved if moved > 0.0 else 0.0
       self.violation += (violation - self.violation) * dt / (VIOLATION_TAU + dt)
       excess = math.copysign(max(abs(self.violation) - DEADZONE, 0.0), self.violation)
       raw_excess = math.copysign(max(abs(violation) - DEADZONE, 0.0), violation)
@@ -251,7 +256,7 @@ class ClampSteerCorrector:
       self.correcting = False                    # never steer on, or keep, a number that is not one
       self.correction = self.violation = 0.0
       self._sides = self._bounds = None
-    cap = curvature_cap(v_ego)
+    cap = curvature_cap(v_ego) if math.isfinite(v_ego) else 0.0
     self.correction = float(np.clip(self.correction, -cap, cap))   # the cap shrinks as the car speeds up
     self._last_t = now
     self._update_alert(settings, now)
@@ -262,7 +267,8 @@ class ClampSteerCorrector:
     protective stop."""
     if lane_changing:                            # crossing the line is the point; hold off a while after it too
       self._holdoff_until = now + LANE_CHANGE_HOLDOFF_S
-    if lane_changing or now < self._holdoff_until or not usable or not settings.enabled or settings.gain <= 0.0:
+    if lane_changing or now < self._holdoff_until or not usable or not settings.enabled or settings.gain <= 0.0 or \
+       not math.isfinite(v_ego):
       self.lines.reset()
       return None
     strength = fade_in(v_ego)
