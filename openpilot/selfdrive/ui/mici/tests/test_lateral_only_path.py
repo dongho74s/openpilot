@@ -72,10 +72,11 @@ def _update_status_from_source():
 
 
 class _SubMaster:
-  def __init__(self, alive=True, valid=True, selfdrive_updated=True):
+  def __init__(self, alive=True, valid=True, selfdrive_updated=True, recv_frame=5):
     self.updated = {'selfdriveState': selfdrive_updated}
     self.alive = {'carControl': alive}
     self.valid = {'carControl': valid}
+    self.recv_frame = {'carControl': recv_frame}
     self.frame = 5
     self._data = {'selfdriveState': SimpleNamespace(state='enabled', enabled=False),
                   'carControl': SimpleNamespace(latActive=True)}
@@ -93,7 +94,7 @@ def test_only_a_live_valid_car_control_shows_steering(alive, valid, selfdrive_up
   update_status, ui_status = _update_status_from_source()
   state = SimpleNamespace(started=True, sm=_SubMaster(alive, valid, selfdrive_updated), status=ui_status.DISENGAGED,
                           lat_active=True, engaged=False, _engaged_prev=False, _engaged_transition_callbacks=[],
-                          _started_prev=True, _offroad_transition_callbacks=[])
+                          _started_prev=True, _offroad_transition_callbacks=[], started_frame=1)
   update_status(state)
   assert state.status == ui_status.DISENGAGED
   assert state.lat_active is (alive and valid)
@@ -103,6 +104,18 @@ def test_no_steering_shown_offroad():
   update_status, ui_status = _update_status_from_source()
   state = SimpleNamespace(started=False, sm=_SubMaster(), status=ui_status.DISENGAGED, lat_active=True, engaged=False,
                           _engaged_prev=False, _engaged_transition_callbacks=[], _started_prev=False,
-                          _offroad_transition_callbacks=[])
+                          _offroad_transition_callbacks=[], started_frame=0)
   update_status(state)
   assert state.lat_active is False
+
+
+@pytest.mark.parametrize('recv_frame', [4, 5])
+def test_steering_from_before_this_drive_is_not_shown(recv_frame):
+  # Going onroad on frame 5: a carControl still alive from the previous drive (received on frame 4) does not count.
+  update_status, ui_status = _update_status_from_source()
+  state = SimpleNamespace(started=True, sm=_SubMaster(recv_frame=recv_frame), status=ui_status.DISENGAGED,
+                          lat_active=True, engaged=False, _engaged_prev=False, _engaged_transition_callbacks=[],
+                          _started_prev=False, _offroad_transition_callbacks=[], started_frame=0)
+  update_status(state)
+  assert state.started_frame == 5
+  assert state.lat_active is (recv_frame == 5)

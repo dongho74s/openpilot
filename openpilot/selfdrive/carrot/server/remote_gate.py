@@ -19,7 +19,7 @@ from aiohttp.web_urldispatcher import StaticResource
 
 from .services import remote_tunnel
 from .services.remote_filters import (REMOTE_CATALOG_MAX, REMOTE_EXTRA_READ_PARAMS, filter_egpu_status,
-                                      filter_internal_model_status, filter_settings_catalog,
+                                      filter_internal_model_status,
                                       filter_settings_snapshot, filter_upload_answer, filter_upload_summary_answer,
                                       filter_upload_test_answer, filter_vision_test_status,
                                       filter_web_settings_answer, is_private_web_setting)
@@ -88,7 +88,6 @@ REMOTE_ROUTE_PARAMS: dict[str, dict[str, frozenset[str]]] = {}
 # JSON answers that carry more than a remote page needs are trimmed on the way out (the index page bootstrap
 # uses the same filter in features/static.py).
 REMOTE_RESPONSE_FILTERS = {
-  "/api/settings": filter_settings_catalog,
   "/api/settings/snapshot": filter_settings_snapshot,
   "/api/web_settings": filter_web_settings_answer,
   "/api/dashcam/upload": filter_upload_answer,

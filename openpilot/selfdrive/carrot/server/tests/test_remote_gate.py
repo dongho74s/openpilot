@@ -935,18 +935,20 @@ def test_polled_status_reads_keep_states_and_drop_free_text():
     assert path in remote_gate.REMOTE_RESPONSE_FILTERS, path
 
 
-def test_remote_settings_catalog_offers_cancel_button_mode_only_up_to_1():
-  # The page builds its choices from min/max, so a remote page must not offer the CancelButtonMode 2 the gate refuses.
+def test_remote_settings_snapshot_offers_cancel_button_mode_only_up_to_1():
+  # The page builds its choices from min/max, so a remote page must not offer the CancelButtonMode 2 the gate refuses,
+  # but a 2 already set on the device's own network keeps its range so the page shows 2, not an off switch.
   from openpilot.selfdrive.carrot.server.services import remote_filters as rf
   cancel = {"name": "CancelButtonMode", "min": 0, "max": 2, "default": 0}
   other = {"name": "CruiseButtonLongDelay", "min": 30, "max": 100}
   catalog = {"groups": ["b"], "items_by_group": {"b": [cancel, other]}}
-  snapshot = rf.filter_settings_snapshot({"ok": True, "settings": catalog, "device_values": {}})
-  listed = rf.filter_settings_catalog({"ok": True, **catalog})
-  for out in (snapshot["settings"], listed):
-    assert out["items_by_group"]["b"] == [dict(cancel, max=1), other]
+  for current, expected_max in ((0, 1), (1, 1), ("1", 1), (2, 2), ("2", 2), (None, 1)):
+    values = {"CruiseButtonLongDelay": 40} if current is None else {"CancelButtonMode": current}
+    out = rf.filter_settings_snapshot({"ok": True, "settings": catalog, "values": values, "device_values": {}})
+    assert out["settings"]["items_by_group"]["b"] == [dict(cancel, max=expected_max), other], current
+    assert out["values"] == values
   assert cancel["max"] == 2, "the cached catalog itself is left alone"
-  assert remote_gate.REMOTE_RESPONSE_FILTERS["/api/settings"] is rf.filter_settings_catalog
+  assert "/api/settings" not in remote_gate.REMOTE_RESPONSE_FILTERS, "the legacy catalog keeps its compressed answer"
   for name, limit in rf.REMOTE_CATALOG_MAX.items():
     check = remote_gate.REMOTE_CATALOG_WRITE_VALUES[name]
     assert check(limit) and check(str(limit)) and check(0) and not check(limit + 1) and not check(str(limit + 1))

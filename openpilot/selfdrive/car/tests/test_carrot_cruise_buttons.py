@@ -1452,6 +1452,24 @@ def test_mode2_can_outage_during_the_hold_changes_nothing_even_after_recovery(al
   assert helper.params.writes == []
 
 
+@pytest.mark.parametrize('gap_ms', [40, 160])
+def test_mode2_wheel_button_frames_must_keep_arriving(gap_ms):
+  # GM: the parser still calls 0x1E1 valid for 300 ms after its last frame, so a release lost in a gap of the button
+  # frames alone (other CAN still arriving) would read as a long press. Short gaps are normal and still count.
+  helper, CS, CC = make_cancel_helper(2, False, lat_enabled=False)
+  t = 1_000_000_000
+  last_button = t
+  for frame in range(101):
+    t += 10_000_000
+    if frame % 3 == 0 and not 50 <= frame < 50 + gap_ms // 10:  # 33 Hz button frames, with one gap
+      last_button = t
+    CS.radarInput.lastCanMonoTime = t
+    helper.button_frame_ts = last_button
+    CS.buttonEvents = [{'type': 'cancel', 'pressed': True}] if frame == 0 else []
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == ([('AlwaysLateral', True)] if gap_ms == 40 else [])
+
+
 @pytest.mark.parametrize('always_lateral', [False, True])
 def test_mode2_cancel_pressed_in_park_then_shifted_changes_nothing(always_lateral):
   # A cancel pressed in P asks for shutdown; shifting out of P while still holding it must not flip the setting.

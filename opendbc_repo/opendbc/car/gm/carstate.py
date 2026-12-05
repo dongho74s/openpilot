@@ -181,6 +181,9 @@ class CarState(CarStateBase):
     self.cruise_buttons = pt_cp.vl["ASCMSteeringButton"]["ACCButtons"]
     self.distance_button = pt_cp.vl["ASCMSteeringButton"]["DistanceButton"]
     self.buttons_counter = pt_cp.vl["ASCMSteeringButton"]["RollingCounter"]
+    # Time of the newest wheel-button frame (CAN logMonoTime clock): card hands it to the cruise helper so a held
+    # button counts only while its frames keep arriving (CancelButtonMode 2 long cancel).
+    self.cruise_button_ts = pt_cp.ts_nanos["ASCMSteeringButton"]["ACCButtons"]
     if self.CP.carFingerprint == CAR.CHEVROLET_TRAVERSE:
       # AutoStopOff inputs: auto stop off latch (0x1F4 byte2 bit1) and the real 0x1E1 frame's state.
       # 0x1F4 is registered with ignore-alive in get_can_parsers, so it never affects canValid. The controller

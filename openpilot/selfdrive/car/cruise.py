@@ -49,6 +49,9 @@ CRUISE_LONG_PRESS = 50
 # CancelButtonMode 2: a short press acts as mode 0 (cruise only); a long press switches the saved AlwaysLateral
 # setting on or off instead of only turning steering off for this drive.
 CANCEL_MODE_TOGGLE_ALWAYS_LATERAL = 2
+# While a wheel button is held, its own frames must keep arriving (GM 0x1E1 is 33 Hz; Traverse logs show gaps up to
+# 43 ms): the parser calls a message valid for 10 periods, which would hide a lost release.
+BUTTON_FRAME_MAX_AGE_NS = 100_000_000
 ALWAYS_LATERAL_PARAM = "AlwaysLateral"
 # Keep automatic re-engagement out of parking/full-lock turns. Hyundai EPS
 # fault avoidance begins at 85 degrees, so leave margin below that boundary.
@@ -191,6 +194,8 @@ def has_gm_gap_menu(CP) -> bool:
 
 
 class VCruiseCarrot:
+  button_frame_ts: int | None = None  # newest wheel-button frame time, set by card each frame (GM)
+
   def __init__(self, CP):
     self.CP = CP
     self.bluetooth_commands = CommandReader('cruise')
@@ -336,10 +341,13 @@ class VCruiseCarrot:
     self._lat_enabled = always_lateral
     self._add_log("Always lateral " + ("on" if always_lateral else "off"))
 
-  @staticmethod
-  def _can_fresh(CS) -> bool:
-    """CAN arrived on this card frame (card fills radarInput.canPacketCount before the cruise update) and is valid."""
-    return bool(CS.canValid and not CS.canTimeout and CS.radarInput.canPacketCount > 0)
+  def _can_fresh(self, CS) -> bool:
+    """CAN arrived on this card frame (card fills radarInput before the cruise update) and is valid, and for brands
+    that report it (button_frame_ts, set by card), the newest wheel-button frame is recent."""
+    if not (CS.canValid and not CS.canTimeout and CS.radarInput.canPacketCount > 0):
+      return False
+    ts = self.button_frame_ts
+    return ts is None or 0 <= CS.radarInput.lastCanMonoTime - ts <= BUTTON_FRAME_MAX_AGE_NS
 
   def _current_speed_for_initial_resume(self):
     return max(self.v_ego_kph_set, self._cruise_speed_min)

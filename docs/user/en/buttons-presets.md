@@ -96,8 +96,8 @@ In mode `2`, a long cancel press (`CruiseButtonLongDelay` plus 0.3 s, about 0.7 
 - Turning it off also disengages lateral control. Press SET or RES to engage again.
 - It is the same value as the Always Lateral toggle in Carrot Web, so it carries over to the next drive.
 - Nothing changes in P, because a cancel press in P shuts the device down. A press that starts in P changes nothing even if the gear moves while it is held.
-- Nothing changes if the car's CAN signal dropped out or was invalid at any point while the button was held, so a missed release cannot turn a short press into a long one. Release and hold it again.
-- A remote Carrot Web session cannot pick `2` (only `0` and `1`), for the same reason it cannot change Always Lateral. Pick it in Carrot Web opened on the same network as the device.
+- Nothing changes if the car's CAN signal or the wheel-button frames (GM 0x1E1, more than 0.1 s apart) dropped out or were invalid at any point while the button was held, so a missed release cannot turn a short press into a long one. Release and hold it again.
+- A remote Carrot Web session cannot pick `2` (only `0` and `1`), for the same reason it cannot change Always Lateral. Pick it in Carrot Web opened on the same network as the device. A `2` already set still shows as `2` remotely and can only be changed to `0` or `1` there.
 - A Bluetooth remote's long cancel (`cancelLong`) does the same.
 
 ### `LfaButtonMode`
