@@ -1342,6 +1342,7 @@ def make_cancel_helper(mode, always_lateral, gear='drive', lat_enabled=True, act
   helper._lat_enabled = lat_enabled
   helper.params = AlwaysLateralParams(always_lateral)
   CS.gearShifter = gear
+  CS.radarInput.canPacketCount = 3  # card fills this from the CAN it just received
   return helper, CS, CC
 
 
@@ -1419,6 +1420,36 @@ def test_mode2_lost_release_while_can_is_invalid_changes_nothing(always_lateral,
     helper._update_cruise_buttons(CS, CC, 80)
   assert helper.params.writes == []
   assert helper._lat_enabled == always_lateral
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_mode2_lost_release_while_can_stopped_with_stale_flags_changes_nothing(always_lateral):
+  # CAN stops altogether: card keeps running every 20 ms on empty CAN, and the parser flags can stay at their last
+  # (valid) values. No packets on the frames the button is held means the press does not count.
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  CS.buttonEvents = [{'type': 'cancel', 'pressed': True}]
+  helper._update_cruise_buttons(CS, CC, 80)
+  CS.buttonEvents = []
+  CS.radarInput.canPacketCount = 0
+  for _ in range(150):
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == []
+  assert helper._lat_enabled == always_lateral
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+@pytest.mark.parametrize('outage', ['invalid', 'timeout', 'no_packets'])
+def test_mode2_can_outage_during_the_hold_changes_nothing_even_after_recovery(always_lateral, outage):
+  # CAN is out for a while during the hold and back (still without a release) before the long-press frame.
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  for frame in range(101):
+    out = 5 <= frame < 65
+    CS.canValid = not (out and outage == 'invalid')
+    CS.canTimeout = out and outage == 'timeout'
+    CS.radarInput.canPacketCount = 0 if out and outage == 'no_packets' else 3
+    CS.buttonEvents = [{'type': 'cancel', 'pressed': True}] if frame == 0 else []
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == []
 
 
 @pytest.mark.parametrize('always_lateral', [False, True])

@@ -18,7 +18,8 @@ from aiohttp import web
 from aiohttp.web_urldispatcher import StaticResource
 
 from .services import remote_tunnel
-from .services.remote_filters import (REMOTE_EXTRA_READ_PARAMS, filter_egpu_status, filter_internal_model_status,
+from .services.remote_filters import (REMOTE_CATALOG_MAX, REMOTE_EXTRA_READ_PARAMS, filter_egpu_status,
+                                      filter_internal_model_status, filter_settings_catalog,
                                       filter_settings_snapshot, filter_upload_answer, filter_upload_summary_answer,
                                       filter_upload_test_answer, filter_vision_test_status,
                                       filter_web_settings_answer, is_private_web_setting)
@@ -87,6 +88,7 @@ REMOTE_ROUTE_PARAMS: dict[str, dict[str, frozenset[str]]] = {}
 # JSON answers that carry more than a remote page needs are trimmed on the way out (the index page bootstrap
 # uses the same filter in features/static.py).
 REMOTE_RESPONSE_FILTERS = {
+  "/api/settings": filter_settings_catalog,
   "/api/settings/snapshot": filter_settings_snapshot,
   "/api/web_settings": filter_web_settings_answer,
   "/api/dashcam/upload": filter_upload_answer,
@@ -154,15 +156,14 @@ REMOTE_EXTRA_WRITE_VALUES["LongitudinalPersonality"] = _personality_value
 REMOTE_EXTRA_WRITE_VALUES["LanguageSetting"] = _language_value
 
 
-def _cancel_button_mode_value(value) -> bool:
-  # CancelButtonMode 2 turns the driver's long cancel press into an AlwaysLateral switch, which can start steering
-  # without engagement. AlwaysLateral itself is refused above, so a remote session keeps only the modes in which a
-  # long cancel press turns steering off.
-  return (type(value) is int and value in (0, 1)) or (type(value) is str and value in ("0", "1"))
+def _up_to(limit: int):
+  allowed = range(limit + 1)
+  texts = frozenset(str(v) for v in allowed)
+  return lambda value: (type(value) is int and value in allowed) or (type(value) is str and value in texts)
 
 
-# Catalog settings a remote session may write, but only with these values.
-REMOTE_CATALOG_WRITE_VALUES = {"CancelButtonMode": _cancel_button_mode_value}
+# Catalog settings a remote session may write only up to REMOTE_CATALOG_MAX (see remote_filters).
+REMOTE_CATALOG_WRITE_VALUES = {name: _up_to(limit) for name, limit in REMOTE_CATALOG_MAX.items()}
 
 PUBLIC_STATIC_EXT = (".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff",
                      ".woff2", ".ttf", ".otf", ".glb", ".gltf", ".bin", ".wasm", ".mp3", ".wav", ".ogg", ".json")

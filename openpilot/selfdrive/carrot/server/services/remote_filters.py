@@ -146,8 +146,32 @@ def filter_web_settings_answer(payload: dict) -> dict:
   return payload
 
 
+# Catalog settings a remote session sees and writes only up to this value (all start at 0): the higher values start a
+# control path remote sessions may not reach. CancelButtonMode 2 makes a long cancel press switch AlwaysLateral, which
+# a remote session may not write itself. remote_gate refuses the higher values; this keeps them out of the page.
+REMOTE_CATALOG_MAX = {"CancelButtonMode": 1}
+
+
+def _limit_catalog(catalog):
+  if not isinstance(catalog, dict) or not isinstance(catalog.get("items_by_group"), dict):
+    return catalog
+  limited = {}
+  for group, items in catalog["items_by_group"].items():
+    if isinstance(items, list):
+      items = [dict(item, max=min(item.get("max", REMOTE_CATALOG_MAX[item["name"]]), REMOTE_CATALOG_MAX[item["name"]]))
+               if isinstance(item, dict) and item.get("name") in REMOTE_CATALOG_MAX else item for item in items]
+    limited[group] = items
+  return {**catalog, "items_by_group": limited}
+
+
+def filter_settings_catalog(payload: dict) -> dict:
+  return _limit_catalog(dict(payload))
+
+
 def filter_settings_snapshot(payload: dict) -> dict:
   payload = dict(payload)
+  if "settings" in payload:
+    payload["settings"] = _limit_catalog(payload["settings"])
   payload["device_network"] = {}
   payload["device_ssh"] = {}
   payload["profiles"] = []

@@ -209,6 +209,7 @@ class VCruiseCarrot:
     self.button_cnt = 0
     self.button_prev = ButtonType.unknown
     self._button_press_gear = GearShifter.unknown  # gear when the held steering-wheel button was first pressed
+    self._button_press_can_ok = False  # CAN arrived valid on every frame since that press
     # A GM cluster (any GM with its camera) opens its following-gap menu on the first distance press and changes the
     # gap only on presses while that menu is up. StarPilot does the same ("Only change driving personality if the menu
     # is open (GM only)": display_timer 350 frames). Changing on every press left the comma one step ahead of the
@@ -322,17 +323,23 @@ class VCruiseCarrot:
     Turning it on also allows steering now (as SET/RES would), so it steers right away without engaging; turning it
     off also drops the steering allowance, as the other modes' long press does. Park is left alone: a cancel there
     already shuts the device down (car_specific DoShutdown), and that must not also flip a saved setting, also when
-    the button was pressed in P and the gear moved while it was held. Nothing changes while the car's CAN is not
-    valid either: the long press is only counted from the press, so a lost release would otherwise read as one.
+    the button was pressed in P and the gear moved while it was held. A wheel press also counts only if CAN arrived
+    valid on every frame it was held: the long press is counted in card frames from the press, which go on without
+    CAN, so a release lost while CAN was out would otherwise read as a long press.
     """
-    if CS.gearShifter == GearShifter.park or (remote is None and self._button_press_gear == GearShifter.park):
+    if CS.gearShifter == GearShifter.park or not self._can_fresh(CS):
       return
-    if not CS.canValid or CS.canTimeout:
+    if remote is None and (self._button_press_gear == GearShifter.park or not self._button_press_can_ok):
       return
     always_lateral = not self.params.get_bool(ALWAYS_LATERAL_PARAM)
     self.params.put_bool_nonblocking(ALWAYS_LATERAL_PARAM, always_lateral)
     self._lat_enabled = always_lateral
     self._add_log("Always lateral " + ("on" if always_lateral else "off"))
+
+  @staticmethod
+  def _can_fresh(CS) -> bool:
+    """CAN arrived on this card frame (card fills radarInput.canPacketCount before the cruise update) and is valid."""
+    return bool(CS.canValid and not CS.canTimeout and CS.radarInput.canPacketCount > 0)
 
   def _current_speed_for_initial_resume(self):
     return max(self.v_ego_kph_set, self._cruise_speed_min)
@@ -559,6 +566,7 @@ class VCruiseCarrot:
     # long press tracking
     if self.button_cnt > 0:
       self.button_cnt += 1
+      self._button_press_can_ok = self._button_press_can_ok and self._can_fresh(CS)
       # VW 쓸어올리기(2단) 래치: GRA_Tip_Stufe_2는 2단으로 밀고 있는 동안만 1이고 뗄 때는 이미 0.
       # 뗄 때 샘플하면 항상 짧은누름으로 오인되므로, 누르고 있는 동안 한 번이라도 1이면 래치.
       if self.button_prev in [ButtonType.accelCruise, ButtonType.decelCruise] and CS.cruiseSpeedBigStep:
@@ -582,6 +590,7 @@ class VCruiseCarrot:
         self.button_cnt = 1
         self.button_prev = bt
         self._button_press_gear = CS.gearShifter
+        self._button_press_can_ok = self._can_fresh(CS)
         # VW 쓸어올리기(2단): 누르기 시작 시점의 GRA_Tip_Stufe_2 샘플 (이후 유지 중 래치로 보강)
         self.button_big_step = remote is None and bt in [ButtonType.accelCruise, ButtonType.decelCruise] and CS.cruiseSpeedBigStep
         self.button_long_time = self._cruise_button_long_delay if bt in [ButtonType.accelCruise, ButtonType.decelCruise] else self._cruise_button_long_delay + 30

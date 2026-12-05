@@ -72,9 +72,10 @@ def _update_status_from_source():
 
 
 class _SubMaster:
-  def __init__(self, car_control_alive):
-    self.updated = {'selfdriveState': True}
-    self.alive = {'carControl': car_control_alive}
+  def __init__(self, alive=True, valid=True, selfdrive_updated=True):
+    self.updated = {'selfdriveState': selfdrive_updated}
+    self.alive = {'carControl': alive}
+    self.valid = {'carControl': valid}
     self.frame = 5
     self._data = {'selfdriveState': SimpleNamespace(state='enabled', enabled=False),
                   'carControl': SimpleNamespace(latActive=True)}
@@ -83,13 +84,25 @@ class _SubMaster:
     return self._data[name]
 
 
-@pytest.mark.parametrize('car_control_alive', [True, False])
-def test_a_stale_car_control_does_not_keep_the_steering_path(car_control_alive):
-  # carControl keeps its last latActive after controlsd stops publishing: only a live one may show "openpilot steers".
+@pytest.mark.parametrize('alive', [True, False])
+@pytest.mark.parametrize('valid', [True, False])
+@pytest.mark.parametrize('selfdrive_updated', [True, False])
+def test_only_a_live_valid_car_control_shows_steering(alive, valid, selfdrive_updated):
+  # carControl keeps its last latActive after controlsd stops publishing (also when selfdriveState stops with it), and a
+  # live message can be marked invalid: only a live, valid one may show "openpilot steers" (grey path).
   update_status, ui_status = _update_status_from_source()
-  state = SimpleNamespace(started=True, sm=_SubMaster(car_control_alive), status=None, lat_active=None, engaged=False,
-                          _engaged_prev=False, _engaged_transition_callbacks=[], _started_prev=True,
-                          _offroad_transition_callbacks=[])
+  state = SimpleNamespace(started=True, sm=_SubMaster(alive, valid, selfdrive_updated), status=ui_status.DISENGAGED,
+                          lat_active=True, engaged=False, _engaged_prev=False, _engaged_transition_callbacks=[],
+                          _started_prev=True, _offroad_transition_callbacks=[])
   update_status(state)
   assert state.status == ui_status.DISENGAGED
-  assert state.lat_active is car_control_alive
+  assert state.lat_active is (alive and valid)
+
+
+def test_no_steering_shown_offroad():
+  update_status, ui_status = _update_status_from_source()
+  state = SimpleNamespace(started=False, sm=_SubMaster(), status=ui_status.DISENGAGED, lat_active=True, engaged=False,
+                          _engaged_prev=False, _engaged_transition_callbacks=[], _started_prev=False,
+                          _offroad_transition_callbacks=[])
+  update_status(state)
+  assert state.lat_active is False

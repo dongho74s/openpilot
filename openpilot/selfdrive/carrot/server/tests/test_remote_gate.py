@@ -933,3 +933,20 @@ def test_polled_status_reads_keep_states_and_drop_free_text():
   assert fixed["jetlink"]["reason"] == "Host not connected", "the card's translated reasons stay"
   for path in ("/api/vision_test/status", "/api/egpu/model", "/api/internal_model"):
     assert path in remote_gate.REMOTE_RESPONSE_FILTERS, path
+
+
+def test_remote_settings_catalog_offers_cancel_button_mode_only_up_to_1():
+  # The page builds its choices from min/max, so a remote page must not offer the CancelButtonMode 2 the gate refuses.
+  from openpilot.selfdrive.carrot.server.services import remote_filters as rf
+  cancel = {"name": "CancelButtonMode", "min": 0, "max": 2, "default": 0}
+  other = {"name": "CruiseButtonLongDelay", "min": 30, "max": 100}
+  catalog = {"groups": ["b"], "items_by_group": {"b": [cancel, other]}}
+  snapshot = rf.filter_settings_snapshot({"ok": True, "settings": catalog, "device_values": {}})
+  listed = rf.filter_settings_catalog({"ok": True, **catalog})
+  for out in (snapshot["settings"], listed):
+    assert out["items_by_group"]["b"] == [dict(cancel, max=1), other]
+  assert cancel["max"] == 2, "the cached catalog itself is left alone"
+  assert remote_gate.REMOTE_RESPONSE_FILTERS["/api/settings"] is rf.filter_settings_catalog
+  for name, limit in rf.REMOTE_CATALOG_MAX.items():
+    check = remote_gate.REMOTE_CATALOG_WRITE_VALUES[name]
+    assert check(limit) and check(str(limit)) and check(0) and not check(limit + 1) and not check(str(limit + 1))
