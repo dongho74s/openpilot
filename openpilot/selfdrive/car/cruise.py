@@ -213,7 +213,6 @@ class VCruiseCarrot:
     self.long_pressed = False
     self.button_cnt = 0
     self.button_prev = ButtonType.unknown
-    self._button_press_gear = GearShifter.unknown  # gear when the held steering-wheel button was first pressed
     self._button_press_can_ok = False  # CAN arrived valid on every frame since that press
     # A GM cluster (any GM with its camera) opens its following-gap menu on the first distance press and changes the
     # gap only on presses while that menu is up. StarPilot does the same ("Only change driving personality if the menu
@@ -326,15 +325,14 @@ class VCruiseCarrot:
     """Long cancel in CancelButtonMode 2: switch the saved AlwaysLateral setting.
 
     Turning it on also allows steering now (as SET/RES would), so it steers right away without engaging; turning it
-    off also drops the steering allowance, as the other modes' long press does. Park is left alone: a cancel there
-    already shuts the device down (car_specific DoShutdown), and that must not also flip a saved setting, also when
-    the button was pressed in P and the gear moved while it was held. A wheel press also counts only if CAN arrived
-    valid on every frame it was held: the long press is counted in card frames from the press, which go on without
-    CAN, so a release lost while CAN was out would otherwise read as a long press.
+    off also drops the steering allowance, as the other modes' long press does. It works in any gear, Park included
+    (a cancel in P no longer shuts the device down, 2026-12-05). A wheel press counts only if CAN arrived valid on
+    every frame it was held: the long press is counted in card frames from the press, which go on without CAN, so a
+    release lost while CAN was out would otherwise read as a long press.
     """
-    if CS.gearShifter == GearShifter.park or not self._can_fresh(CS):
+    if not self._can_fresh(CS):
       return
-    if remote is None and (self._button_press_gear == GearShifter.park or not self._button_press_can_ok):
+    if remote is None and not self._button_press_can_ok:
       return
     always_lateral = not self.params.get_bool(ALWAYS_LATERAL_PARAM)
     self.params.put_bool_nonblocking(ALWAYS_LATERAL_PARAM, always_lateral)
@@ -597,7 +595,6 @@ class VCruiseCarrot:
       ]:
         self.button_cnt = 1
         self.button_prev = bt
-        self._button_press_gear = CS.gearShifter
         self._button_press_can_ok = self._can_fresh(CS)
         # VW 쓸어올리기(2단): 누르기 시작 시점의 GRA_Tip_Stufe_2 샘플 (이후 유지 중 래치로 보강)
         self.button_big_step = remote is None and bt in [ButtonType.accelCruise, ButtonType.decelCruise] and CS.cruiseSpeedBigStep

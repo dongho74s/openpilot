@@ -1,10 +1,12 @@
 import json
+import os
 from types import SimpleNamespace as NS
 
 import pytest
 
-from openpilot.selfdrive.navdy import bridge
+from openpilot.selfdrive.navdy import ambient_toggle, bridge
 from openpilot.selfdrive.navdy.ambient_dark import DarkAmbient
+from openpilot.selfdrive.navdy.ambient_toggle import AmbientToggle
 from openpilot.selfdrive.navdy.tests.test_display import car, model, selfdrive
 
 
@@ -38,6 +40,30 @@ def sm(monkeypatch):
 def no_hardware_door_thread(monkeypatch):
   monkeypatch.setattr(bridge, 'DoorMonitor', lambda camera=None: NS(camera_error='', start=lambda: None, close=lambda: None,
                                                      door_open=False, gm=True, error=''))
+
+
+class StubClicks:
+  """Stands in for the carState listener thread; `script` lists what take() returns, then 0."""
+  script: list = []
+
+  def __init__(self):
+    self.error = ''
+    self.started = self.closed = False
+
+  def start(self):
+    self.started = True
+
+  def close(self):
+    self.closed = True
+
+  def take(self):
+    return StubClicks.script.pop(0) if StubClicks.script else 0
+
+
+@pytest.fixture(autouse=True)
+def no_cancel_click_thread(monkeypatch):
+  StubClicks.script = []
+  monkeypatch.setattr(bridge, 'CancelClicks', StubClicks)
 
 
 @pytest.fixture(autouse=True)
@@ -323,7 +349,8 @@ def test_bad_receipt_time_is_rejected_and_diagnostics_are_json_safe(sm, received
   assert not bridge.live_payload(sm, 1, sources=sources)['active']
 
 
-def run_fake_bridge(monkeypatch, tmp_path, *, connect_delay=0, invalidate=False, engaged=True, disconnect=False):
+def run_fake_bridge(monkeypatch, tmp_path, *, connect_delay=0, invalidate=False, engaged=True, disconnect=False,
+                    started_mono=None, on_connect=None, next_drive=None, link_down=False, panda_off_after=None):
   from openpilot import cereal
 
   monkeypatch.setattr(bridge, 'read_override', lambda: None)
@@ -332,8 +359,14 @@ def run_fake_bridge(monkeypatch, tmp_path, *, connect_delay=0, invalidate=False,
   monkeypatch.setattr(bridge.time, 'sleep', lambda seconds: setattr(clock, 'now', clock.now + seconds))
   sm = Messages()
   sm.data['selfdriveState'] = selfdrive(active=engaged, enabled=engaged)
+  if started_mono is not None:
+    sm.data['deviceState'] = NS(started=True, startedMonoTime=started_mono)
 
   def update(timeout):
+    if next_drive is not None and clock.now - 100 >= next_drive[0]:
+      sm.data['deviceState'] = NS(started=True, startedMonoTime=next_drive[1])
+    if panda_off_after is not None and clock.now - 100 >= panda_off_after:
+      sm.data['pandaStates'] = [NS(ignitionLine=False, ignitionCan=False)]  # deviceState still says started
     sm.recv_time = dict.fromkeys(bridge.SERVICES, clock.now)
     sm.logMonoTime = dict.fromkeys(bridge.SERVICES, int(clock.now * 1e9))
     sm.valid['selfdriveState'] = not (invalidate and 0.19 < clock.now - 100 < 0.39)
@@ -348,6 +381,10 @@ def run_fake_bridge(monkeypatch, tmp_path, *, connect_delay=0, invalidate=False,
     def connect(self):
       connections.append(clock.now)
       clock.now += connect_delay
+      if link_down:
+        raise ConnectionError('Navdy not found')
+      if on_connect is not None:
+        on_connect(sm)
 
     def exchange(self, payload):
       sent.append(payload)
@@ -865,3 +902,476 @@ def test_pipeline_empty_polls_do_not_republish_or_rejuvenate_navigation(monkeypa
   assert len(writes) == 1
   assert writes[0]['feedback']['navigationFeedback']['sequence'] == 2
   assert writes[0]['receivedAt'] == pytest.approx(100.39)
+
+
+def toggled_off():
+  toggle = AmbientToggle()
+  toggle.observe(onroad=True, clicks=1, drive=42_000_000_000)
+  return toggle
+
+
+@pytest.mark.parametrize('dark,user', [(None, None), ({'mode': 'manual', 'id': 'carrot-dark-1'}, None),
+                                       (None, {'mode': 'manual', 'id': 'phone', 'zone1': {'enabled': True}})])
+def test_toggle_off_wins_over_dark_off_and_the_users_command(sm, dark, user):
+  payload = bridge.live_payload(sm, 1, ambient_override=user, dark_ambient=RecordingDark(dark), ambient_toggle=toggled_off())
+  assert payload['ambientOverride']['id'].startswith('carrot-quiet-')
+  assert payload['ambientOverride']['blockOverspeed'] is True
+
+
+def test_toggle_release_never_replaces_dark_off_or_the_users_command(sm):
+  dark = {'mode': 'manual', 'id': 'carrot-dark-1'}
+  assert bridge.live_payload(sm, 1, dark_ambient=RecordingDark(dark), ambient_toggle=AmbientToggle())['ambientOverride'] == dark
+  user = {'mode': 'manual', 'id': 'phone'}
+  assert bridge.live_payload(sm, 1, ambient_override=user, ambient_toggle=AmbientToggle())['ambientOverride'] == user
+  assert bridge.live_payload(sm, 1, ambient_toggle=AmbientToggle())['ambientOverride'] == {'mode': 'auto'}
+
+
+@pytest.mark.parametrize('change', ['park', 'door', 'offroad'])
+def test_toggle_off_lets_park_doors_and_ignition_off_through(sm, change):
+  if change == 'park':
+    sm.data['carState'] = car(gearShifter='park')
+  elif change == 'door':
+    sm.data['carState'] = car(doorOpen=True)
+  else:
+    sm.data['deviceState'].started = False
+  payload = bridge.live_payload(sm, 1, ambient_toggle=toggled_off())
+  assert payload['ambientOverride'] == {'mode': 'auto'}
+
+
+def refresh(sm, service, now=100.0):
+  sm.recv_time[service], sm.logMonoTime[service] = now, round(now * 1e9)
+
+
+def observe_snapshot(toggle, sm):
+  sources = bridge.display_sources(sm)
+  toggle.observe(onroad=bridge.switch_road_state(sm, sources), drive=bridge.fresh_drive_id(sm, sources))
+
+
+@pytest.mark.parametrize('missed', ['unknown_road', 'blocked_loop'])
+@pytest.mark.parametrize('no_id', ['not_started_yet', 'device_stale'])
+@pytest.mark.parametrize('car_stale', [False, True])
+def test_the_last_drives_off_waits_for_the_new_drive_id(sm, monkeypatch, missed, no_id, car_stale):
+  # Codex re-review 4: the bridge may have missed the ignition-off (an unknown road state in between, or a loop that
+  # did not run for a while), and the panda says onroad before deviceState has the new id.
+  toggle = toggled_off()
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=42_000_000_000)
+  assert bridge.live_payload(sm, 0, ambient_toggle=toggle)['ambientOverride']['blockOverspeed'] is True  # last gear D
+  now = 100.0
+  if missed == 'unknown_road':
+    sm.delay('deviceState', 2)
+    sm.delay('pandaStates', 2)
+    assert bridge.fresh_road_state(sm) is None
+    observe_snapshot(toggle, sm)
+    refresh(sm, 'pandaStates')
+  else:
+    now = 100.0 + ambient_toggle.ONROAD_GAP_S + 1.0
+    monkeypatch.setattr(bridge.time, 'monotonic', lambda: now)
+    for service in bridge.SERVICES:
+      refresh(sm, service, now)
+  sm.data['pandaStates'] = [NS(ignitionLine=True, ignitionCan=False)]
+  if no_id == 'not_started_yet':
+    sm.data['deviceState'] = NS(started=False, startedMonoTime=0)
+    refresh(sm, 'deviceState', now)
+  else:
+    sm.delay('deviceState', 2 + now - 100.0)
+  if car_stale:
+    sm.delay('carState', 2 + now - 100.0)  # gear unknown, still inside the hold
+  observe_snapshot(toggle, sm)
+  payload = bridge.live_payload(sm, 1, ambient_toggle=toggle)
+  assert payload['onroad'] and payload['ambientOverride'] == {'mode': 'auto'}
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=43_000_000_000)
+  refresh(sm, 'deviceState', now)
+  observe_snapshot(toggle, sm)
+  assert not toggle.off and bridge.live_payload(sm, 2, ambient_toggle=toggle)['ambientOverride'] == {'mode': 'auto'}
+
+
+def test_a_stale_device_state_in_the_same_drive_keeps_it_off(sm):
+  # Codex re-review 5: only deviceState stops in the middle of the drive; the panda still says onroad.
+  toggle = toggled_off()
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=42_000_000_000)
+  sm.data['pandaStates'] = [NS(ignitionLine=True, ignitionCan=False)]
+  observe_snapshot(toggle, sm)
+  assert bridge.live_payload(sm, 0, ambient_toggle=toggle)['ambientOverride']['blockOverspeed'] is True
+  sm.delay('deviceState', 2)
+  assert bridge.fresh_drive_id(sm) is None and bridge.fresh_road_state(sm) is True
+  for sequence in (1, 2, 3):
+    observe_snapshot(toggle, sm)
+    assert bridge.live_payload(sm, sequence, ambient_toggle=toggle)['ambientOverride']['blockOverspeed'] is True
+  refresh(sm, 'deviceState')
+  observe_snapshot(toggle, sm)
+  assert bridge.live_payload(sm, 4, ambient_toggle=toggle)['ambientOverride']['blockOverspeed'] is True
+
+
+def test_a_panda_ignition_off_ends_the_drive_while_device_state_still_says_started(sm, monkeypatch):
+  # Codex re-review 6: the panda reports the ignition off while the last deviceState (not 1.5 s old yet) still says
+  # started, comes back on before that sample expires, and the next drive's id is late. The road state stays True
+  # all along, yet the last drive's off must not come back in D.
+  clock = [100.0]
+  monkeypatch.setattr(bridge.time, 'monotonic', lambda: clock[0])
+  toggle = toggled_off()
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=42_000_000_000)
+  sm.data['pandaStates'] = [NS(ignitionLine=True, ignitionCan=False)]
+  observe_snapshot(toggle, sm)
+  assert bridge.live_payload(sm, 0, ambient_toggle=toggle)['ambientOverride']['blockOverspeed'] is True
+
+  def step(now, ignition, gear):
+    clock[0] = now
+    sm.data['pandaStates'] = [NS(ignitionLine=ignition, ignitionCan=False)]
+    sm.data['carState'] = car(gearShifter=gear)
+    for service in ('pandaStates', 'carState'):
+      refresh(sm, service, now)
+    observe_snapshot(toggle, sm)
+    return bridge.live_payload(sm, round(now * 10), ambient_toggle=toggle)
+
+  for now in (100.2, 100.4, 100.6, 100.8, 101.0, 101.2):
+    assert bridge.fresh_road_state(sm) is True  # the deviceState from 100.0 still says started
+    assert step(now, False, 'park')['ambientOverride'] == {'mode': 'auto'}
+    assert bridge.switch_road_state(sm) is False and not toggle.off
+  assert step(101.4, True, 'park')['ambientOverride'] == {'mode': 'auto'}
+  assert bridge.fresh_drive_id(sm) == 42_000_000_000  # the old sample, 1.4 s old
+  payload = step(101.6, True, 'park')
+  assert bridge.fresh_drive_id(sm) is None and payload['ambientOverride'] == {'mode': 'auto'}
+  payload = step(101.8, True, 'drive')
+  assert payload['onroad'] and payload['ambientOverride'] == {'mode': 'auto'}
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=43_000_000_000)
+  refresh(sm, 'deviceState', 102.4)
+  assert step(102.4, True, 'drive')['ambientOverride'] == {'mode': 'auto'} and not toggle.off
+
+
+@pytest.mark.parametrize('pandas,device,want', [
+  ([NS(ignitionLine=False, ignitionCan=False)], NS(started=True), False),
+  ([NS(ignitionLine=False, ignitionCan=False), NS(ignitionLine=False, ignitionCan=True)], NS(started=True), True),
+  ([], NS(started=True), True),
+  ([NS(ignitionLine=True, ignitionCan=False)], NS(started=False), False),  # hardwared is between drives (re-review 8)
+  ([NS(ignitionLine=False, ignitionCan=False)], None, False),
+])
+def test_switch_road_state_takes_a_fresh_panda_ignition_off_as_an_ignition_off(sm, pandas, device, want):
+  sm.data['pandaStates'] = pandas
+  if device is None:
+    sm.delay('deviceState', 2)
+  else:
+    sm.data['deviceState'] = device
+  assert bridge.switch_road_state(sm) is want
+
+
+def test_an_invalid_device_state_never_shields_a_panda_ignition_off(sm):
+  sm.data['pandaStates'] = [NS(ignitionLine=False, ignitionCan=False)]
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=sm.logMonoTime['pandaStates'] + 1)
+  assert bridge.switch_road_state(sm) is True  # a valid drive started after the sample: not its ignition-off
+  sm.valid['deviceState'] = False
+  assert bridge.switch_road_state(sm) is False
+
+
+def test_switch_road_state_ignores_a_stale_panda(sm):
+  sm.data['pandaStates'] = [NS(ignitionLine=False, ignitionCan=False)]
+  sm.delay('pandaStates', 2)
+  assert bridge.switch_road_state(sm) is True  # only the fresh deviceState counts, as in fresh_road_state
+
+
+@pytest.mark.parametrize('types', [('unknown',), ('tres',), ('unknown', 'tres'), ('tres', 'unknown'), ('cuatro', 'redPanda')])
+@pytest.mark.parametrize('ignitions', [0, 1, 2, 3])
+def test_switch_road_state_is_hardwareds_own_ignition_test(sm, types, ignitions):
+  # hardwared: ignition = any(ps.ignitionLine or ps.ignitionCan for ps in pandaStates if ps.pandaType != unknown).
+  from openpilot.cereal import log
+  pandas = log.Event.new_message().init('pandaStates', len(types))
+  for i, kind in enumerate(types):
+    pandas[i].pandaType = kind
+    pandas[i].ignitionLine = bool(ignitions >> i & 1) and i % 2 == 0
+    pandas[i].ignitionCan = bool(ignitions >> i & 1) and i % 2 == 1
+  sm.data['pandaStates'] = pandas
+  sm.data['deviceState'] = NS(started=True)
+  hardwared = any(ps.ignitionLine or ps.ignitionCan for ps in pandas if ps.pandaType != log.PandaState.PandaType.unknown)
+  assert bridge.switch_road_state(sm) is hardwared
+
+
+def test_ended_id_hold_outlasts_a_device_state_from_before_the_ignition_off():
+  # hardwared publishes deviceState at 2 Hz (and at once on an ignition edge); the bridge takes it for DEVICE_MAX_AGE.
+  assert ambient_toggle.ENDED_ID_HOLD_S > bridge.DEVICE_MAX_AGE + 0.5
+
+
+def ignition_step(sm, toggle, clock, now, ignition, gear, clicks=()):
+  clock[0] = now
+  sm.data['pandaStates'] = [NS(ignitionLine=ignition, ignitionCan=False)]
+  sm.data['carState'] = car(gearShifter=gear)
+  for service in ('pandaStates', 'carState'):
+    refresh(sm, service, now)
+  sources = bridge.display_sources(sm)
+  toggle.observe(onroad=bridge.switch_road_state(sm, sources), clicks=list(clicks), drive=bridge.fresh_drive_id(sm, sources))
+  return bridge.live_payload(sm, round(now * 10), ambient_toggle=toggle)
+
+
+def test_a_restarted_bridge_first_seeing_the_ignition_off_never_brings_the_last_off_back(sm, monkeypatch, tmp_path):
+  # Codex re-review 7: the last drive's off is stored, navdy_bridge restarts, and its first looks already have the
+  # panda's ignition-off while the last deviceState (not 1.5 s old yet) still says started. The panda is back on before
+  # that sample expires, and the car is in D before the new id.
+  clock = [100.0]
+  monkeypatch.setattr(bridge.time, 'monotonic', lambda: clock[0])
+  store = tmp_path / 'toggle.json'
+  AmbientToggle(store=str(store)).observe(onroad=True, clicks=1, drive=42_000_000_000)
+  assert json.loads(store.read_text()) == {'drive': 42_000_000_000, 'off': True}
+  toggle = AmbientToggle(store=str(store))
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=42_000_000_000)
+  for now in (100.2, 100.4):
+    assert ignition_step(sm, toggle, clock, now, False, 'park')['ambientOverride'] == {'mode': 'auto'}
+  assert not store.exists()
+  assert ignition_step(sm, toggle, clock, 101.2, True, 'park')['ambientOverride'] == {'mode': 'auto'}
+  payload = ignition_step(sm, toggle, clock, 101.4, True, 'drive')
+  assert bridge.fresh_drive_id(sm) == 42_000_000_000 and payload['ambientOverride'] == {'mode': 'auto'}
+  assert ignition_step(sm, toggle, clock, 101.8, True, 'drive')['ambientOverride'] == {'mode': 'auto'}
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=43_000_000_000)
+  refresh(sm, 'deviceState', 102.4)
+  assert ignition_step(sm, toggle, clock, 102.4, True, 'drive')['ambientOverride'] == {'mode': 'auto'}
+  assert not toggle.off and json.loads(store.read_text()) == {'drive': 43_000_000_000, 'off': False}
+
+
+def test_a_new_drives_double_click_before_its_id_is_kept(sm, monkeypatch):
+  # Codex re-review 7: after the ignition-off the panda is back on while the last deviceState still has the last
+  # drive's id; a double click of the new drive (found at 101.26 s) completes before the new id (started 100.4 s).
+  clock = [100.0]
+  monkeypatch.setattr(bridge.time, 'monotonic', lambda: clock[0])
+  toggle = AmbientToggle()
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=42_000_000_000)
+  assert ignition_step(sm, toggle, clock, 100.0, True, 'drive')['ambientOverride'] == {'mode': 'auto'}
+  ignition_step(sm, toggle, clock, 100.2, False, 'park')
+  ignition_step(sm, toggle, clock, 100.4, True, 'park')
+  payload = ignition_step(sm, toggle, clock, 101.4, True, 'drive', clicks=[101.26])
+  assert bridge.fresh_drive_id(sm) == 42_000_000_000 and payload['ambientOverride'] == {'mode': 'auto'}
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=100_400_000_000)
+  refresh(sm, 'deviceState', 101.8)
+  payload = ignition_step(sm, toggle, clock, 101.8, True, 'drive')
+  assert toggle.off and payload['ambientOverride']['blockOverspeed'] is True
+  assert ignition_step(sm, toggle, clock, 102.0, True, 'drive')['ambientOverride']['blockOverspeed'] is True
+
+
+@pytest.mark.parametrize('panda', ['still_on', 'invalid_off'])
+def test_a_device_state_between_drives_ends_the_drive_whatever_the_panda_says(sm, monkeypatch, panda):
+  # Codex re-review 8: hardwared ended the drive (deviceState says not started) on a panda sample the bridge never
+  # used: one it missed (the next one is on again) or one it drops as invalid. The new id is late; D comes first.
+  clock = [100.0]
+  monkeypatch.setattr(bridge.time, 'monotonic', lambda: clock[0])
+  toggle = AmbientToggle()
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=42_000_000_000)
+  assert ignition_step(sm, toggle, clock, 100.0, True, 'drive', clicks=[99.0])['ambientOverride']['blockOverspeed'] is True
+  sm.data['deviceState'] = NS(started=False, startedMonoTime=0)
+  refresh(sm, 'deviceState', 100.2)
+  if panda == 'still_on':
+    ignition_step(sm, toggle, clock, 100.2, True, 'park')
+  else:
+    clock[0] = 100.2
+    sm.data['pandaStates'] = [NS(pandaType='tres', ignitionLine=False, ignitionCan=False)]
+    refresh(sm, 'pandaStates', 100.2)
+    sm.valid['pandaStates'] = False
+    observe_snapshot(toggle, sm)
+    sm.valid['pandaStates'] = True
+  assert not toggle.off
+  payload = ignition_step(sm, toggle, clock, 100.6, True, 'drive')
+  assert payload['onroad'] and payload['ambientOverride'] == {'mode': 'auto'}
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=100_500_000_000)
+  refresh(sm, 'deviceState', 100.8)
+  assert ignition_step(sm, toggle, clock, 100.8, True, 'drive')['ambientOverride'] == {'mode': 'auto'}
+
+
+def test_a_panda_ignition_off_from_before_the_new_drive_never_ends_it(sm, monkeypatch):
+  # Codex re-review 8: the new drive's deviceState (started at 100.35 s) arrives while the last panda sample is still
+  # the ignition-off published at 100.2 s. That sample is older than the drive: the drive is on, its double click counts.
+  clock = [100.0]
+  monkeypatch.setattr(bridge.time, 'monotonic', lambda: clock[0])
+  toggle = AmbientToggle()
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=42_000_000_000)
+  ignition_step(sm, toggle, clock, 100.0, True, 'drive')
+  ignition_step(sm, toggle, clock, 100.2, False, 'park')
+  clock[0] = 100.4
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=100_350_000_000)
+  refresh(sm, 'deviceState', 100.4)
+  assert bridge.switch_road_state(sm) is True and bridge.fresh_drive_id(sm) == 100_350_000_000
+  observe_snapshot(toggle, sm)
+  assert toggle.drive == 100_350_000_000
+  sm.data['deviceState'].startedMonoTime = sm.logMonoTime['pandaStates']  # a drive started with that very sample
+  assert bridge.switch_road_state(sm) is False
+  sm.data['deviceState'].startedMonoTime = 100_350_000_000
+  clock[0] = 101.4
+  refresh(sm, 'deviceState', 101.4)
+  sm.data['carState'] = car(gearShifter='drive')
+  refresh(sm, 'carState', 101.4)
+  sources = bridge.display_sources(sm)
+  toggle.observe(onroad=bridge.switch_road_state(sm, sources), clicks=[100.45], drive=bridge.fresh_drive_id(sm, sources))
+  assert toggle.off and bridge.live_payload(sm, 1, ambient_toggle=toggle)['ambientOverride']['blockOverspeed'] is True
+
+
+def test_a_double_click_in_the_loop_reaches_the_hud(monkeypatch, tmp_path):
+  StubClicks.script = [1]
+  sent, statuses, _ = run_fake_bridge(monkeypatch, tmp_path, started_mono=42_000_000_000)
+  assert sent and all(payload['ambientOverride']['id'].startswith('carrot-quiet-') for payload in sent)
+  assert statuses[-1]['ambient']['toggle']['off'] is True
+  assert statuses[-1]['ambient']['clicksError'] == ''
+
+
+def test_the_loop_keeps_the_drives_choice_across_a_bridge_restart(monkeypatch, tmp_path):
+  StubClicks.script = [1]
+  _, statuses, _ = run_fake_bridge(monkeypatch, tmp_path, started_mono=42_000_000_000)
+  assert statuses[-1]['ambient']['toggle']['drive'] == 42_000_000_000
+  with open(ambient_toggle.STORE_PATH) as f:
+    assert json.load(f) == {'drive': 42_000_000_000, 'off': True}
+  # The same drive after a restart starts off without a click; another drive starts on.
+  (tmp_path / 'again').mkdir()
+  sent, statuses, _ = run_fake_bridge(monkeypatch, tmp_path / 'again', started_mono=42_000_000_000)
+  toggle = statuses[-1]['ambient']['toggle']
+  assert toggle['off'] is True and toggle['switches'] == 0
+  assert all(payload['ambientOverride']['id'].startswith('carrot-quiet-') for payload in sent)
+  (tmp_path / 'next').mkdir()
+  sent, statuses, _ = run_fake_bridge(monkeypatch, tmp_path / 'next', started_mono=43_000_000_000)
+  assert statuses[-1]['ambient']['toggle']['off'] is False
+  assert not any(payload.get('ambientOverride', {}).get('id', '').startswith('carrot-quiet-') for payload in sent)
+
+
+def test_a_new_drive_seen_in_the_loop_starts_on(monkeypatch, tmp_path):
+  # Switched off in drive 42; the bridge then sees drive 43 without an ignition-off in between (no reconnect).
+  StubClicks.script = [1]
+  sent, statuses, _ = run_fake_bridge(monkeypatch, tmp_path, started_mono=42_000_000_000,
+                                      next_drive=(0.3, 43_000_000_000))
+  assert any(payload.get('ambientOverride', {}).get('id', '').startswith('carrot-quiet-') for payload in sent)
+  toggle = statuses[-1]['ambient']['toggle']
+  assert toggle['drive'] == 43_000_000_000 and toggle['off'] is False
+  assert not sent[-1].get('ambientOverride', {}).get('id', '').startswith('carrot-quiet-')
+
+
+def test_a_drive_that_starts_while_connecting_never_gets_the_last_drives_off(monkeypatch, tmp_path):
+  # This drive was switched off (a restarted bridge finds it in the store); the car went off and on again while the
+  # link was being opened, so the first payload already belongs to the next drive.
+  with open(ambient_toggle.STORE_PATH, 'w') as f:
+    json.dump({'drive': 42_000_000_000, 'off': True}, f)
+
+  def next_drive(sm):
+    sm.data['deviceState'] = NS(started=True, startedMonoTime=43_000_000_000)
+
+  sent, statuses, _ = run_fake_bridge(monkeypatch, tmp_path, started_mono=42_000_000_000, on_connect=next_drive)
+  assert sent and statuses[-1]['ambient']['toggle']['drive'] == 43_000_000_000
+  assert not any(payload.get('ambientOverride', {}).get('id', '').startswith('carrot-quiet-') for payload in sent)
+
+
+def test_the_loop_takes_a_panda_ignition_off_as_the_end_of_the_drive(monkeypatch, tmp_path):
+  # Codex re-review 6, the loop's own observe (the link is down, so no payload phase runs): the panda reports the
+  # ignition off while deviceState still says started; the drive's off is dropped and forgotten.
+  with open(ambient_toggle.STORE_PATH, 'w') as f:
+    json.dump({'drive': 42_000_000_000, 'off': True}, f)
+  sent, _, connections = run_fake_bridge(monkeypatch, tmp_path, started_mono=42_000_000_000, link_down=True,
+                                         panda_off_after=0.2)
+  assert connections and not sent
+  assert not os.path.exists(ambient_toggle.STORE_PATH)
+
+
+def test_the_payload_phase_takes_a_panda_ignition_off_seen_while_connecting(monkeypatch, tmp_path):
+  # Codex re-review 6, the payload phase's observe: the connect itself is the first to see the panda's ignition-off
+  # (deviceState still says started), so the first payload must already be on.
+  with open(ambient_toggle.STORE_PATH, 'w') as f:
+    json.dump({'drive': 42_000_000_000, 'off': True}, f)
+
+  def ignition_off(sm):
+    sm.data['pandaStates'] = [NS(ignitionLine=False, ignitionCan=False)]
+
+  sent, statuses, _ = run_fake_bridge(monkeypatch, tmp_path, started_mono=42_000_000_000, on_connect=ignition_off)
+  assert sent and sent[0]['ambientOverride'] == {'mode': 'auto'}
+  assert not any(payload.get('ambientOverride', {}).get('id', '').startswith('carrot-quiet-') for payload in sent)
+  assert statuses[-1]['ambient']['toggle']['off'] is False
+
+
+def test_the_first_usb_payload_after_a_handover_belongs_to_the_new_drive(monkeypatch, tmp_path):
+  # Codex re-review 3: the handover's own sm.update is the first to see the next drive. The last drive was switched
+  # off (restored from the store); the first USB payload must already be the new drive's (on).
+  from openpilot import cereal
+  with open(ambient_toggle.STORE_PATH, 'w') as f:
+    json.dump({'drive': 42_000_000_000, 'off': True}, f)
+  clock = NS(now=100.0, handed_over=False)
+  sm = Messages()
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=42_000_000_000)
+  sent = []
+  monkeypatch.setattr(bridge.time, 'monotonic', lambda: clock.now)
+  monkeypatch.setattr(bridge.time, 'monotonic_ns', lambda: int(clock.now * 1e9))
+  monkeypatch.setattr(bridge.time, 'sleep', lambda seconds: setattr(clock, 'now', clock.now + seconds))
+  monkeypatch.setattr(bridge, 'read_override', lambda: None)
+
+  def update(_):
+    if clock.handed_over:
+      sm.data['deviceState'] = NS(started=True, startedMonoTime=43_000_000_000)
+    sm.recv_time = dict.fromkeys(bridge.SERVICES, clock.now)
+    sm.logMonoTime = dict.fromkeys(bridge.SERVICES, int(clock.now * 1e9))
+
+  sm.update = update
+  monkeypatch.setattr(cereal, 'messaging', NS(SubMaster=lambda _: sm), raising=False)
+  monkeypatch.setattr(bridge, 'configured_connection', lambda _: ('54:ED:A3:00:48:23', False))
+  monkeypatch.setattr(bridge, 'jetson_candidates', lambda: [])
+
+  class Usb:
+    def connect(self):
+      if not clock.handed_over:
+        raise ConnectionError('No USB')
+    def exchange(self, payload):
+      sent.append(('usb', payload))
+      return {'navigationFeedback': None}
+    def close(self):
+      pass
+
+  class Bluetooth:
+    def __init__(self, peer):
+      self.peer = peer
+    def connect(self):
+      pass
+    def exchange_batch(self, payload, *, captured_ns):
+      sent.append(('bluetooth', payload))
+      return [({'navigationFeedback': None}, clock.now, 0.)]
+    def close(self):
+      pass
+
+  class Probe:
+    def __init__(self, factory):
+      self.factory = factory
+    def poll(self, now):
+      if now < 100.3 or clock.handed_over:
+        return None
+      clock.handed_over = True  # the handover's sm.update sees the next drive
+      candidate = self.factory()
+      candidate.connect()
+      return candidate
+    def close(self):
+      pass
+
+  monkeypatch.setattr(bridge, 'AdbTransport', Usb)
+  monkeypatch.setattr(bridge, 'BluetoothTransport', Bluetooth)
+  monkeypatch.setattr(bridge, 'UsbProbe', Probe)
+  bridge.run(feedback=tmp_path / 'feedback.json', status=tmp_path / 'status.json', duration=0.8)
+  quiet = lambda payload: payload.get('ambientOverride', {}).get('id', '').startswith('carrot-quiet-')
+  wireless = [payload for name, payload in sent if name == 'bluetooth']
+  usb = [payload for name, payload in sent if name == 'usb']
+  assert wireless and usb and quiet(wireless[0])
+  assert not any(quiet(payload) for payload in usb)
+
+
+def test_a_double_click_while_the_link_is_down_is_kept_for_the_drive(monkeypatch, tmp_path):
+  # No Navdy link at all: the loop's own observe switches it (with the drive id) and stores it for this drive.
+  from openpilot import cereal
+  StubClicks.script = [1]
+  clock = NS(now=100.0)
+  sm = Messages()
+  sm.data['deviceState'] = NS(started=True, startedMonoTime=42_000_000_000)
+
+  def update(_):
+    sm.recv_time = dict.fromkeys(bridge.SERVICES, clock.now)
+    sm.logMonoTime = dict.fromkeys(bridge.SERVICES, int(clock.now * 1e9))
+
+  sm.update = update
+  monkeypatch.setattr(bridge.time, 'monotonic', lambda: clock.now)
+  monkeypatch.setattr(bridge.time, 'sleep', lambda seconds: setattr(clock, 'now', clock.now + seconds))
+  monkeypatch.setattr(cereal, 'messaging', NS(SubMaster=lambda _: sm), raising=False)
+  monkeypatch.setattr(bridge, 'configured_connection', lambda _: (None, False))
+  monkeypatch.setattr(bridge, 'jetson_candidates', lambda: [])
+
+  class MissingUsb:
+    def connect(self):
+      raise ConnectionError('No USB')
+    def close(self):
+      pass
+
+  monkeypatch.setattr(bridge, 'AdbTransport', MissingUsb)
+  bridge.run(feedback=tmp_path / 'feedback.json', status=tmp_path / 'status.json', duration=1)
+  with open(ambient_toggle.STORE_PATH) as f:
+    assert json.load(f) == {'drive': 42_000_000_000, 'off': True}
