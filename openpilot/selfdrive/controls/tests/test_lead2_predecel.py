@@ -232,6 +232,13 @@ def test_radar_tracks_gone_behind_a_valid_radar_state_block_the_lead():
   f = Feed()
   assert f.run([scene()] * 25)[-1] is not None
   assert f(scene(a_id=9), fresh=False) is None and not f.p.active and f.p.blocked_a is None
+  # Codex review 7: the first lead back in the next measurement starts its pair and braking over
+  out = f.run([scene()] * (ON + 1))
+  assert all(v is None for v in out[:ON]) and out[ON] is not None
+  # not on yet: the same
+  f = Feed()
+  f.run([scene()] * 15)
+  assert f(scene(a_id=9), fresh=False) is None and f.p.pair is None
   # the same lead in it: held as before
   f = Feed()
   need = f.run([scene()] * 25)[-1]
