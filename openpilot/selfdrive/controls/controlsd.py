@@ -20,7 +20,7 @@ from opendbc.car.volkswagen.values import MEB_CURVATURE_PID_KP, MEB_CURVATURE_PI
 
 from openpilot.selfdrive.car.voice_indicator import set_lane_change_blinkers
 from openpilot.selfdrive.controls.lib.drive_helpers import ClampSteerCorrector, clip_curvature, get_lag_adjusted_curvature, is_volkswagen_meb, \
-                                                       lateral_accel_limit, MAX_LATERAL_ACCEL_NO_ROLL
+                                                        laneless_curvature_smooth_tau, lateral_accel_limit, MAX_LATERAL_ACCEL_NO_ROLL
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl, MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
@@ -261,8 +261,12 @@ class Controls:
                        or CS.leftBlinker or CS.rightBlinker
                        or getattr(self.sm['carrotMan'], 'atc_active', False))
       clamp_kappa = self.clamp_steer_corrector.update(model_v2, CS.vEgo, lane_changing)
-      new_desired_curvature = smooth_value(
-        model_v2.action.desiredCurvature + clamp_kappa, self.desired_curvature, 0.1)
+      # 저속 와리가리 완화(상류 4e9f9869a): 30 km/h 미만 직선·완만한 곡률에서 곡률
+      # 필터 tau를 0.10초에서 최대 0.26초까지 늘려 모델 노이즈를 눌러준다.
+      # 클램프 보정을 더한 곡률을 그 tau로 평활화한다.
+      target_curvature = model_v2.action.desiredCurvature + clamp_kappa
+      laneless_tau = laneless_curvature_smooth_tau(CS.vEgo, target_curvature, self.desired_curvature)
+      new_desired_curvature = smooth_value(target_curvature, self.desired_curvature, laneless_tau)
 
     # FrogPilot keeps the lateral acceleration limit (3.0 m/s^2, LateralAccelLimit) at every speed
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll,
