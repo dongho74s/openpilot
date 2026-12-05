@@ -402,7 +402,8 @@
                 "LeadAccelResponseTF4",
                 "DynamicTFollowLC",
                 "SpeedTFFactor",
-                "TFollowDecelBoost"
+                "TFollowDecelBoost",
+                "Lead2Predecel"
               ]
             },
             {
@@ -3864,6 +3865,25 @@
       "default": 0,
       "unit": 10,
       "display_unit": "percent"
+    },
+    {
+      "group": "차량간격",
+      "name": "Lead2Predecel",
+      "title": "앞의 앞차 감속 미리 대비(0)",
+      "descr": "트래버스 순정 레이더는 앞차 밑으로 그 앞 차까지 봅니다. 앞의 앞차가 브레이크를 밟으면(-1.0m/s²보다 세게 0.4초) 앞차도 곧 밟을 수밖에 없으니, 앞차가 밟기 전에 필요한 만큼만 미리 줄입니다(최대 -1.0m/s², 천천히 들어가고 천천히 풀림). 이미 그만큼 줄이고 있으면 바뀌는 것이 없고, 가속을 더하거나 기존 브레이크를 약하게 하지 않습니다.\n시속 20km 이상, 앞차 60m 안에서만 동작하고 깜빡이·차로 변경·페달·실험 모드에서는 쉽니다. 앞차가 대형차이거나 멀면 앞의 앞차가 안 보여 동작하지 않습니다.\n트래버스(순정 레이더, 오픈파일럿 종제어)에서만 동작하고 다른 GM 차에서는 켜도 바뀌는 것이 없습니다.\n0: 끔. 1: 켬. 실차 확인 전입니다.",
+      "egroup": "FDIST",
+      "etitle": "Prepare for the car ahead of the lead (0)",
+      "edescr": "The Traverse's stock radar sees under the lead to the car ahead of it. When that car brakes (harder than -1.0 m/s² for 0.4 s) the lead will soon have to brake too, so this slows down only as much as needed before the lead brakes (at most -1.0 m/s², eased in and out). If the car is already slowing that much nothing changes; it never adds acceleration or weakens braking.\nWorks above 20 km/h with the lead within 60 m, and pauses with a turn signal, lane change, pedal or Experimental mode. Behind a truck or a far lead the car ahead of it is not seen and nothing happens.\nOnly on the Traverse (stock radar, openpilot longitudinal control); on other GM cars it changes nothing.\n0: Off. 1: On. Not yet checked in a real car.",
+      "cgroup": "跟车距离",
+      "ctitle": "预判前车的前车减速 (0)",
+      "cdescr": "Traverse 原厂雷达能从前车下方看到前车的前车。前车的前车刹车（强于 -1.0 m/s² 持续 0.4 秒）时前车很快也必须刹车，因此在前车刹车之前只按需要提前减速（最多 -1.0 m/s²，缓慢介入并缓慢退出）。若本车已在相应减速则不变；不会增加加速或减弱已有制动。\n仅在 20 km/h 以上、前车 60 m 以内时工作，打转向灯、变道、踩踏板或实验模式时暂停。前车为大型车或较远时看不到前车的前车，不工作。\n仅在 Traverse（原厂雷达、openpilot 纵向控制）上工作，其他 GM 车型开启也无变化。\n0：关闭。1：开启。尚未实车验证。",
+      "hidden_brands": ["body", "chrysler", "ford", "honda", "hyundai", "mazda", "nissan", "psa", "rivian", "subaru", "tesla", "toyota", "volkswagen"],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "select",
+      "options": {"ko": ["0 끔", "1 켬"], "en": ["0 Off", "1 On"], "zh": ["0 关闭", "1 开启"]}
     },
     {
       "group": "감속제어",

@@ -1275,6 +1275,12 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   signalDetectionSuspended @64 :Bool; # fresh vNavi motorway/urban expressway classification
   signalObservationColor @65 :UInt8; # helper current evidence: 0 unknown, 1 red, 2 green, 3 mixed
   signalAssistAction @66 :UInt8; # actual helper action: 0 none, 1 departure veto, 2 preparation, 3 confirmed green transition
+  # Lead2Predecel: how much its cap lowered aTarget this plan where it is applied (m/s^2, 0 when it did not; a later
+  # signal stop prepare may lower it further), the needed acceleration worked out (0 when none), and the car ahead of
+  # the lead's radar track id (-1 when not active)
+  lead2PredecelCut @67 :Float32;
+  lead2PredecelTarget @68 :Float32;
+  lead2PredecelTrackId @69 :Int32 = -1;
 
   solverExecutionTime @35 :Float32;
 
