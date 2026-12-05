@@ -26,6 +26,7 @@ from openpilot.selfdrive.carrot.gps_sources import GPSSources
 from openpilot.selfdrive.carrot.carrot_navi_control import CarrotNaviControl, parse_carrot_navi_control
 from openpilot.selfdrive.carrot.deceleration_source import deceleration_candidates
 from openpilot.selfdrive.navdy.navigation import NavigationReader
+from openpilot.selfdrive.carrot.lane_index import LaneIndexEstimator, fill_lane_estimate
 from openpilot.selfdrive.navigation.provenance import RoutePublication
 
 NAVI_SOURCE_NETWORK = 0
@@ -111,6 +112,7 @@ class CarrotServ:
     # otherwise mix route, camera and traffic-light data from different inputs.
     self.navi_source = self.params.get_int("CarrotNaviSource")
     self.navdy_navigation = NavigationReader()
+    self.lane_estimator = LaneIndexEstimator()  # log-only current-lane estimate
     self.model_routes = RoutePublication()
     self.model_guidance_current = self.model_guidance_next = None
 
@@ -1256,6 +1258,26 @@ class CarrotServ:
     if not next_changed:
       self.xDistToTurnNext = old_next_dist
 
+  def _publish_lane_estimate(self, carrot_man, CS, navdy_selected):
+    """Log-only current-lane estimate (lane_index.py). A failure disables it for this run, never the publish."""
+    if self.lane_estimator is None:
+      return
+    try:
+      navi = self.navdy_navigation.lane() if navdy_selected else None
+      fill_lane_estimate(carrot_man.laneEstimate, self.lane_estimator.update(time.monotonic(), CS, navi))
+    except Exception:
+      # Stop first, publish an empty estimate rather than a half-written one; neither step nor the report may raise.
+      self.lane_estimator = None
+      try:
+        carrot_man.init('laneEstimate')
+      except Exception:
+        pass
+      try:
+        print("lane estimate disabled for this run")
+        traceback.print_exc()
+      except Exception:
+        pass
+
   def _update_carrot_navi(self, sm):
     navdy_selected = self.accepts_navigation(NAVI_SOURCE_NAVDY)
     service_active = not navdy_selected and sm.alive['carrotNavi'] and sm.valid['carrotNavi']
@@ -1839,6 +1861,7 @@ class CarrotServ:
     msg.carrotMan.desiredSpeed = int(desired_speed)
     msg.carrotMan.desiredSource = source
     msg.carrotMan.decelerationCandidates = display_candidates
+    self._publish_lane_estimate(msg.carrotMan, CS, navdy_selected)
     vehicle_navi_active, vehicle_navi_speed, vehicle_navi_section_active = self._vehicle_navigation_display(CS)
     msg.carrotMan.vehicleNaviActive = vehicle_navi_active
     msg.carrotMan.vehicleNaviSpeed = vehicle_navi_speed

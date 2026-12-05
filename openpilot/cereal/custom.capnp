@@ -55,6 +55,38 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	routeTrafficSegments @40 : List(RouteTrafficSegment);
 	roadLimitSpeedValid @41 : Bool;
 	decelerationCandidates @42 : List(DecelerationCandidate);
+	laneEstimate @43 : LaneEstimate;
+
+	# Log-only current-lane estimate (selfdrive/carrot/lane_index.py); never an input to control. 0 means unknown.
+	struct LaneEstimate {
+		laneFromLeft @0 : Int8;      # 1 = leftmost lane (3 s vote)
+		laneFromRight @1 : Int8;     # 1 = rightmost lane
+		laneCount @2 : Int8;         # camera + edge when both are known, else TMAP near its lane point unless it conflicts
+		leftSource @3 : Text;        # 'camera', 'navi+edge' or ''
+		rightSource @4 : Text;       # 'edge', 'navi+camera' or ''
+		agreement @5 : Int8;         # 1 camera, edge and TMAP count agree; -1 TMAP conflicts with a sensor; 0 not comparable
+		cameraLeftLane @6 : Int8;    # this frame's camera line rule: 1, 2 or 0
+		edgeRightLanes @7 : Int8 = -1; # this frame's lanes right of ours from the radar edge: 0..2, 3 = 3 or more, -1 none
+		naviExport @8 : Bool;        # the Navdy-edition TMAP exports lanes (laneExport 1), even with no lane now
+		naviPresent @9 : Bool;       # navi holds fresh TMAP lane guidance
+		navi @10 : NaviLane;
+		naviAhead @11 : List(NaviLane);
+	}
+
+	# TMAP CarrotUiStateData lane guidance as sent (RGData nLaneCount, nLaneDist, nCurrentLane, ...).
+	struct NaviLane {
+		count @0 : Int8;
+		distanceM @1 : Int32;        # to the lane guidance point; -1 unknown
+		currentLane @2 : Int32;      # TMAP nCurrentLane as sent (meaning unverified)
+		turnCode @3 : Int32;         # -1 also when not sent
+		roadCategory @4 : Int32;     # -1 also when not sent
+		visible @5 : Bool;
+		lanePlay @6 : Bool;
+		available @7 : List(Int32); # per lane from the left
+		turnInfo @8 : List(Int32);
+		etcInfo @9 : List(Int32);
+		hasCurrentLane @10 : Bool;
+	}
 
 	# Display-only observations; never inputs to speed control.
 	struct DecelerationCandidate {

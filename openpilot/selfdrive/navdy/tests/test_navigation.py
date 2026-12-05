@@ -267,3 +267,121 @@ def test_bad_route_traffic_cannot_break_guidance(segments):
   state = tracker.snapshot(10)
   assert state.current.present
   assert state.route.traffic_segments == () and state.route.traffic_total_m == 0
+
+
+def lane_feedback(sequence=1, lane=None, age=0, valid_for=4000, active=True, session='navdy-session', ahead=None):
+  lanes = {'laneExport': 1, 'lane': lane, 'active': active}
+  if ahead is not None:
+    lanes['aheadLanes'] = ahead
+  return {'version': 1, 'session': session, 'sequence': sequence, 'ageMs': age, 'validForMs': valid_for,
+          'lanes': lanes}
+
+
+def with_lanes(value, lanes):
+  value['laneFeedback'] = lanes
+  return value
+
+
+def test_tmap_lanes_come_from_navdy_lane_feedback():
+  tracker = FeedbackTracker()
+  lane = {'count': 4, 'distanceM': 180, 'currentLane': 3, 'available': [0, 1, 1, 0]}
+  assert tracker.accept(with_lanes(packet(), lane_feedback(lane=lane, ahead=[{'count': 5, 'distanceM': 700}])), 10, 10)
+  state = tracker.lane(10.5)
+  assert (state.current.count, state.current.distance_m, state.current.current_lane) == (4, 180, 3)
+  assert state.current.available == (0, 1, 1, 0) and [item.count for item in state.ahead] == [5]
+  assert state.age_s == pytest.approx(0.5)
+  assert tracker.snapshot(10.5).current.turn_type == 12   # the guidance is untouched
+  assert tracker.lane(12) is None   # no fresh ACK
+
+
+def test_lanes_never_touch_the_guidance_observation():
+  # Navdy v194 keeps lane-only changes out of the guidance: the guidance sequence and age stay, only the lanes move.
+  tracker = FeedbackTracker()
+  assert tracker.accept(with_lanes(packet(), lane_feedback(1, {'count': 3, 'distanceM': 40})), 10, 10)
+  revision, revisions = tracker.revision, dict(tracker.revisions)
+  first = tracker.snapshot(10).current
+  assert tracker.accept(with_lanes(packet(age=1000), lane_feedback(2, {'count': 3, 'distanceM': 30})), 11, 11)
+  assert tracker.revision == revision and tracker.revisions == revisions
+  second = tracker.snapshot(11).current
+  assert second.sequence == first.sequence and second.received_mono_time_ns == 10_000_000_000
+  assert tracker.lane(11).current.distance_m == 30 and tracker.lane(11).age_s == 0
+
+
+@pytest.mark.parametrize('missing', [None, 'absent', {'version': 2}, {'version': 1, 'session': 's', 'sequence': 1}])
+def test_lanes_dropped_when_navdy_stops_sending_them(missing):
+  tracker = FeedbackTracker()
+  assert tracker.accept(with_lanes(packet(), lane_feedback(1, {'count': 3, 'distanceM': 40})), 10, 10)
+  value = packet()
+  if missing != 'absent':
+    value['laneFeedback'] = missing
+  assert tracker.accept(value, 10.2, 10.2)
+  assert tracker.lane(10.3) is None
+  assert tracker.snapshot(10.3).current.present
+
+
+def test_lanes_keep_their_own_time_and_deadline():
+  tracker = FeedbackTracker()
+  assert tracker.accept(with_lanes(packet(), lane_feedback(1, {'count': 3, 'distanceM': 40}, age=500)), 10, 10)
+  assert tracker.lane(10).age_s == pytest.approx(0.5)
+  # The guidance expires (validForMs 2500); fresh lanes do not go with it.
+  assert tracker.accept(with_lanes(packet(), lane_feedback(2, {'count': 3, 'distanceM': 20})), 12.4, 12.4)
+  assert not tracker.snapshot(12.6).current.present
+  assert tracker.lane(12.6).current.distance_m == 20
+  # A repeat of the same sequence can only shorten the deadline; a late, older sequence is ignored.
+  assert tracker.accept(with_lanes(packet(), lane_feedback(2, {'count': 3, 'distanceM': 20}, valid_for=300)), 12.8, 12.8)
+  assert tracker.lane(13.0) is not None and tracker.lane(13.2) is None
+  assert tracker.accept(with_lanes(packet(), lane_feedback(1, {'count': 3, 'distanceM': 99})), 13.3, 13.3)
+  assert tracker.lane(13.4) is None
+
+
+def test_lanes_need_active_guidance_and_take_a_new_session():
+  tracker = FeedbackTracker()
+  assert tracker.accept(with_lanes(packet(), lane_feedback(5, {'count': 2}, active=False)), 10, 10)
+  assert tracker.lane(10.1) is None
+  assert tracker.accept(with_lanes(packet(), lane_feedback(1, {'count': 2}, session='restarted')), 10.2, 10.2)
+  assert tracker.lane(10.3).current.count == 2
+  assert tracker.accept(with_lanes(packet(), lane_feedback(2, None, session='restarted')), 10.4, 10.4)
+  lane = tracker.lane(10.5)
+  assert lane is not None and lane.current is None and lane.ahead == ()
+
+
+def test_no_observation_ack_keeps_lanes():
+  tracker = FeedbackTracker()
+  assert tracker.accept(with_lanes(packet(), lane_feedback(1, {'count': 3, 'distanceM': 40})), 10, 10)
+  assert not tracker.accept({'navigationFeedback': None, 'modelNavigation': None}, 10.2, 10.2)
+  assert tracker.lane(10.3).current.count == 3
+
+
+def test_lane_gap_keeps_sequence_and_deadline():
+  # An ACK without lanes (no room, an older HUD) drops them, but a later repeat of the same HUD snapshot keeps the
+  # deadline it had already shortened to, and an older sequence still cannot come back.
+  for gap in (None, 'absent', {'version': 2}):
+    tracker = FeedbackTracker()
+    assert tracker.accept(with_lanes(packet(), lane_feedback(2, {'count': 3, 'distanceM': 40})), 10, 10)
+    assert tracker.accept(with_lanes(packet(), lane_feedback(2, {'count': 3, 'distanceM': 40}, age=500,
+                                                             valid_for=3000)), 10.5, 10.5)
+    value = packet()
+    if gap != 'absent':
+      value['laneFeedback'] = gap
+    assert tracker.accept(value, 11.2, 11.2)
+    assert tracker.lane(11.3) is None
+    assert tracker.accept(with_lanes(packet(), lane_feedback(2, {'count': 3, 'distanceM': 40}, age=1700,
+                                                             valid_for=2300)), 11.7, 11.7)
+    assert tracker.lane(13.4).age_s == pytest.approx(3.4)
+    assert tracker.lane(13.6) is None
+    assert tracker.accept(with_lanes(packet(), lane_feedback(1, {'count': 9})), 11.9, 11.9)
+    assert tracker.lane(12).current.count == 3   # the older sequence is ignored
+    assert tracker.accept(with_lanes(packet(), lane_feedback(3, {'count': 4})), 12.1, 12.1)
+    assert tracker.lane(12.2).current.count == 4
+
+
+@pytest.mark.parametrize('field, bad', [('ageMs', 10**400), ('ageMs', float('nan')), ('validForMs', 10**400),
+                                        ('sequence', 10**400), ('lanes', {'laneExport': 1, 'lane': {'count': 10**400}})])
+def test_malformed_lanes_never_break_the_guidance(field, bad):
+  tracker = FeedbackTracker()
+  lanes = lane_feedback(1, {'count': 3})
+  lanes[field] = bad
+  assert tracker.accept(with_lanes(packet(), lanes), 10, 10)
+  assert tracker.snapshot(10.1).current.turn_type == 12
+  lane = tracker.lane(10.1)
+  assert lane is None or lane.current is None

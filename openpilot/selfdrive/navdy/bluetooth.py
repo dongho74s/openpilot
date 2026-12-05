@@ -113,6 +113,16 @@ def age_feedback(value, elapsed_ms):
     remaining = component.get('validForMs')
     if type(remaining) is int:
       component['validForMs'] = max(0, remaining - math.ceil(elapsed_ms))
+  # Navdy v194 lanes get the same budget. Comparisons only (no float conversion), so a malformed lane age cannot raise:
+  # anything but a sane age and lifetime drops just the lanes.
+  lanes = value.get('laneFeedback')
+  if isinstance(lanes, dict):
+    age, remaining = lanes.get('ageMs'), lanes.get('validForMs')
+    if type(age) in (int, float) and 0 <= age <= 86_400_000 and type(remaining) is int and 0 <= remaining <= 86_400_000:
+      lanes['ageMs'] = age + elapsed_ms
+      lanes['validForMs'] = max(0, remaining - math.ceil(elapsed_ms))
+    else:
+      value['laneFeedback'] = None
   return value
 
 
