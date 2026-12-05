@@ -14,6 +14,7 @@ from openpilot.selfdrive.carrot.carrot_navi_control import (
   CarrotNaviControl, NaviGuidanceControl, NaviRouteControl, NaviSpeedControl,
   NaviTrafficControl, NaviVehicleControl,
 )
+from openpilot.selfdrive.carrot.lane_index import navi_lane_state
 from openpilot.selfdrive.navdy.model_navigation import ModelNavigationTracker
 from openpilot.selfdrive.navdy.feedback import is_no_observation
 from openpilot.selfdrive.navdy.section import SectionTracker
@@ -55,6 +56,24 @@ PREVIEW_PRODUCERS = 16
 PREVIEW_POINTS = (7, 81)
 PREVIEW_STEP_M = (3.0, 7.0)
 PREVIEW_MAX_OFFSET_M = 500.0
+
+
+def lane_packet(value):
+  """(session, sequence, lanes, ageMs, validForMs) of a valid Navdy v194 laneFeedback, else None. Only type checks and
+  comparisons, never a float conversion, so no value can raise (a 400-digit ageMs is just invalid)."""
+  if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != 1:
+    return None
+  session, sequence = value.get('session'), value.get('sequence')
+  age = value.get('ageMs')
+  if type(age) not in (int, float) or not 0 <= age <= SOURCE_TTL * 1000:   # NaN fails the comparison too
+    age = None
+  valid_for = value.get('validForMs')
+  lanes = value.get('lanes')
+  if (not isinstance(session, str) or not 1 <= len(session) <= 64 or type(sequence) is not int
+      or not 0 <= sequence <= 2**53 or age is None or type(valid_for) is not int
+      or not 0 <= valid_for <= SOURCE_TTL * 1000 or not isinstance(lanes, dict)):
+    return None
+  return session, sequence, lanes, age, valid_for
 
 
 @dataclass(frozen=True)
@@ -130,6 +149,10 @@ class FeedbackTracker:
     self.preview_observed = 0.0   # observedAtMs of the observation deciding the preview
     self.clock_synced = clock_synced
     self.clock_checked = (-math.inf, False)
+    # TMAP's lanes (Navdy v194 laneFeedback, split off the guidance by the HUD with their own sequence and age):
+    # (session, sequence, lanes, captured, deadline). Log-only; never a revision, so no consumer of the guidance,
+    # road or camera sees them.
+    self.lanes = None
 
   def _component(self, name, value, received_at):
     if value is None:
@@ -225,6 +248,10 @@ class FeedbackTracker:
       guidance = stored[0].get('guidance') if stored else None
       if stored is None or (isinstance(guidance, dict) and guidance.get('active') is False):
         self.preview = None
+    try:
+      self._accept_lanes(packet.get('laneFeedback'), received_at)
+    except Exception:   # the log-only lanes must never break the guidance, camera or model updates around them
+      self._accept_lanes(None, received_at)
     speed = packet.get('cameraSpeedKph')
     distance = camera_distance(packet.get('cameraDistance'))
     kind_value = packet.get('cameraType')
@@ -262,6 +289,35 @@ class FeedbackTracker:
     if since < 0 or arrival_age + since > PREVIEW_MAX_AGE:
       return None
     return RoutePreview(points, arrival_age + since, key, since, route)
+
+  def _accept_lanes(self, value, received_at):
+    """Navdy v194 laneFeedback: {version, session, sequence, ageMs, validForMs, lanes}. null, absent or malformed (an
+    older HUD, TMAP without lane export, a cleared HUD relay, an ACK without room) drops the lanes but keeps the last
+    session, sequence and deadline, so a later repeat of that HUD snapshot cannot count as new or stretch its
+    deadline. Same sequence rules as the guidance."""
+    packet = lane_packet(value)
+    last = self.lanes
+    if packet is None:
+      if last is not None:
+        self.lanes = last[:2] + (None,) + last[3:]
+      return
+    session, sequence, lanes, age, valid_for = packet
+    deadline = received_at + valid_for / 1000
+    if last is not None and last[0] == session and sequence <= last[1]:
+      if sequence == last[1]:
+        self.lanes = (session, sequence, lanes, last[3], min(last[4], deadline))
+      return
+    self.lanes = (session, sequence, lanes, received_at - age / 1000, deadline)
+
+  def lane(self, now):
+    """TMAP lane guidance from Navdy's laneFeedback (NaviLaneState), or None: link or lanes not fresh, guidance not
+    active, or no lane export. Log-only (carrotMan.laneEstimate)."""
+    if not 0 <= now - self.received_at < LINK_TTL or self.lanes is None:
+      return None
+    _, _, lanes, captured, deadline = self.lanes
+    if lanes is None or not (0 <= now - captured < SOURCE_TTL and now < deadline) or lanes.get('active') is not True:
+      return None
+    return navi_lane_state(lanes, now - captured)
 
   def section_end(self, now):
     """Explicit, fresh producer evidence that a section cap must end: 'stopped', 'off_route' or ''.
@@ -418,6 +474,10 @@ class NavigationReader:
   def section_end(self, now=None):
     with self.lock:
       return self.tracker.section_end(time.monotonic() if now is None else now)
+
+  def lane(self, now=None):
+    with self.lock:
+      return self.tracker.lane(time.monotonic() if now is None else now)
 
   def route_preview(self, now=None):
     with self.lock:

@@ -374,6 +374,23 @@ struct CarState {
     epbTransferred @4 :Bool;    # the parking brake (carState.parkingBrake: the EPB state on the Traverse) closed during a session; true for 4 s
   }
 
+  laneContext @114 :LaneContext; # log-only Traverse inputs for the current-lane estimate (carrotMan.laneEstimate); never control
+
+  struct LaneContext {
+    valid @0 :Bool;                 # false: unsupported car or CAN invalid
+    secondLeftType @1 :Int8 = -1;   # bus1 0x354 byte0 bits4-2: 0 none, 1 solid, 2 dashed, 6 barrier/edge (likely); -1 stale
+    secondLeftQuality @2 :UInt8;    # 0x354 byte7 bits7-1 (0, 42 or 127)
+    secondRightType @3 :Int8 = -1;  # 0x355, same coding
+    secondRightQuality @4 :UInt8;
+    leftRoadEdgeValid @5 :Bool;     # radar 0x47F has a fresh edge (byte0 bits5-2 preview > 0)
+    leftRoadEdgeM @6 :Float32;      # byte7 signed x0.1 m, left positive; saturates at 12.7
+    rightRoadEdgeValid @7 :Bool;    # radar 0x47E
+    rightRoadEdgeM @8 :Float32;     # right negative
+    secondLeftMonoTime @9 :UInt64;     # CAN receive time (boot clock) of the 0x354 frame behind secondLeft*; 0 stale
+    rightRoadEdgeMonoTime @10 :UInt64; # of the latest fresh 0x47E frame, with or without an edge; 0 stale
+    # The estimate uses the second-left line and the right edge; second-right and the left edge are logged only.
+  }
+
   struct VehicleGps {
     available @0 :Bool;
     valid @1 :Bool; # receive/continuity checks, not a decoded satellite fix flag

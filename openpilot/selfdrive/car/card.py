@@ -31,6 +31,7 @@ from openpilot.selfdrive.car.openpilot_toggle import CruiseMainOpenpilotToggle
 from openpilot.selfdrive.car.stock_lane_markings import TraverseStockLaneMarkings, UNKNOWN_LANES, lane_boottime_ns
 from openpilot.selfdrive.car.outside_air_temp import TraverseOutsideAirTemp
 from openpilot.selfdrive.car.ambient_light import TraverseAmbientLight, TraverseCameraLights
+from openpilot.selfdrive.car.lane_context import TraverseLaneContext, clear_lane_context, fill_lane_context
 from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TraverseVehicleCare, clear_vehicle_care, fill_vehicle_care
 from openpilot.selfdrive.car.blindspot_approach import TraverseBlindspotApproach, fill_blindspot_approach
 from openpilot.selfdrive.car.auto_hold_session import AutoHoldSessionTracker, fill_auto_hold_session
@@ -207,6 +208,7 @@ class Car:
     self.blindspot_approach = TraverseBlindspotApproach() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.auto_hold_session = AutoHoldSessionTracker() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.hazard_lights = TraverseHazardLights() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
+    self.lane_context = TraverseLaneContext() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.xiaoge_blindspot_sources = (False, False, False, False)
     self.xiaoge_blindspot_sources_published = None
     self.xiaoge_blindspot_sources_published_ns = 0
@@ -338,6 +340,22 @@ class Car:
         self.blindspot_approach = None
         try:
           CS.blindspotApproach.valid = False
+        except Exception:
+          pass
+    if self.lane_context is not None:
+      try:
+        context_now_ns = can_list[-1][0] if REPLAY and can_list else lane_boottime_ns()
+        values = self.lane_context.update(can_list, context_now_ns)
+        fill_lane_context(CS.laneContext, values, CS.canValid and not CS.canTimeout)
+      except Exception:
+        # Log-only field: never let it stop card. Stop decoding first; neither clearing nor logging may raise.
+        self.lane_context = None
+        try:
+          clear_lane_context(CS.laneContext)
+        except Exception:
+          pass
+        try:
+          cloudlog.exception("lane context decode failed; disabled for this card run")
         except Exception:
           pass
     #self.t1 = time.monotonic()

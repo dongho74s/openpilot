@@ -106,6 +106,21 @@ def test_navigation_source_deadline_is_never_extended():
   assert aged['roadPreview']['validForMs'] == 0
 
 
+
+def test_lane_feedback_ages_like_the_guidance():
+  # Navdy v194 laneFeedback is charged the same return-transit budget as the guidance.
+  packet = {'navigationFeedback': None,
+            'laneFeedback': {'version': 1, 'session': 's', 'sequence': 3, 'ageMs': 3900, 'validForMs': 100,
+                             'lanes': {'laneExport': 1, 'lane': {'count': 3}, 'active': True}}}
+  aged = bt.age_feedback(packet, 150)
+  assert aged['laneFeedback']['ageMs'] == 4050 and aged['laneFeedback']['validForMs'] == 0
+  assert bt.age_feedback({'laneFeedback': None}, 150) == {'laneFeedback': None}
+  for age, valid_for in ((10**400, 100), (float('nan'), 100), (float('inf'), 100), (True, 100), (10, 10**400), (10, 1.5)):
+    bad = {'navigationFeedback': {'ageMs': 5, 'validForMs': 10},
+           'laneFeedback': {'version': 1, 'ageMs': age, 'validForMs': valid_for, 'lanes': {}}}
+    aged = bt.age_feedback(bad, 150)
+    assert aged['laneFeedback'] is None and aged['navigationFeedback'] == {'ageMs': 155, 'validForMs': 0}
+
 def transaction(*, status=0, age=20000, ack_seq=0, lease=1, magic=b'NVA1', oversize=False, delay=0, corrupt=False):
   left, right = socket.socketpair()
   client = bt.BluetoothTransport(PEER)
