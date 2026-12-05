@@ -90,12 +90,14 @@ Use `CruiseButtonMode=0` first if you want predictable grid-based `+/-` behavior
 
 In modes `0` and `1`, a **long cancel press disengages lateral control**.
 
-In mode `2`, a long cancel press (about 0.7 s) cancels cruise on the press and, once it counts as a long press, flips the saved `AlwaysLateral` (Always Lateral) setting.
+In mode `2`, a long cancel press (`CruiseButtonLongDelay` plus 0.3 s, about 0.7 s at the default 40; see the table below) cancels cruise on the press and, once it counts as a long press, flips the saved `AlwaysLateral` (Always Lateral) setting.
 
 - Turning it on also allows lateral control, so openpilot steers right away without engaging (in D, above the car's minimum steering speed). The C4 screen shows the path in grey.
 - Turning it off also disengages lateral control. Press SET or RES to engage again.
 - It is the same value as the Always Lateral toggle in Carrot Web, so it carries over to the next drive.
-- Nothing changes in P, because a cancel press in P shuts the device down.
+- Nothing changes in P, because a cancel press in P shuts the device down. A press that starts in P changes nothing even if the gear moves while it is held.
+- Nothing changes while the car's CAN signal is not valid, so a missed release cannot turn a short press into a long one.
+- A remote Carrot Web session cannot pick `2` (only `0` and `1`), for the same reason it cannot change Always Lateral. Pick it in Carrot Web opened on the same network as the device.
 - A Bluetooth remote's long cancel (`cancelLong`) does the same.
 
 ### `LfaButtonMode`

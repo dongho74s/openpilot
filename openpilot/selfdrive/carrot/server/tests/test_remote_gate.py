@@ -731,6 +731,20 @@ def test_device_params_outside_the_catalog_need_their_own_type_and_range(tmp_pat
   run(body())
 
 
+
+def test_remote_cancel_button_mode_keeps_only_the_modes_that_turn_steering_off(tmp_path, monkeypatch):
+  # Mode 2 makes a long cancel press switch AlwaysLateral on, which remote sessions may not write themselves.
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      monkeypatch.setattr(remote_gate, "_catalog_names", lambda: CATALOG | {"CancelButtonMode"})
+      token, _ = await session_cookie(c)
+      for value in (0, 1, "0", "1"):
+        assert (await _post_param(c, token, "CancelButtonMode", value)).status == 200, value
+      for value in (2, "2", -1, True, 1.0, None, "mode"):
+        r = await _post_param(c, token, "CancelButtonMode", value)
+        assert r.status == 400 and (await r.json())["error"] == "bad_value", value
+  run(body())
+
 CONTROL_AND_MONITORING_KEYS = (
   "AlwaysLateral", "AutoEngage", "DisableMinSteerSpeed", "DriverMonitoringEnabled", "DriverMonitoringMode",
   "SimulationIgnorePhoneDM", "CruiseButtonTest1", "CruiseButtonTest2", "CruiseButtonTest3", "FcwWarningTest",

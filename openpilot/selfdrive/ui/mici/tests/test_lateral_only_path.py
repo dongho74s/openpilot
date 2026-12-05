@@ -52,3 +52,44 @@ def test_engaged_path_is_unchanged(path_renderer, status):
   renderer._draw_path(sm)
   assert len(calls) == 1 and calls[0][1] is not None
   assert calls[0][1].colors != module.LATERAL_ONLY_COLORS
+
+
+def _update_status_from_source():
+  """ui_state.UIState._update_status as written, without importing the UI process (no native modules on a Mac)."""
+  import ast
+  import enum
+  import time
+  from pathlib import Path
+  path = Path(__file__).resolve().parents[2] / 'ui_state.py'
+  tree = ast.parse(path.read_text())
+  ui_status = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'UIStatus')
+  ui_state_class = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'UIState')
+  update = next(n for n in ui_state_class.body if isinstance(n, ast.FunctionDef) and n.name == '_update_status')
+  openpilot_state = SimpleNamespace(preEnabled='preEnabled', overriding='overriding')
+  ns = {'Enum': enum.Enum, 'time': time, 'log': SimpleNamespace(SelfdriveState=SimpleNamespace(OpenpilotState=openpilot_state))}
+  exec(compile(ast.Module(body=[ui_status, update], type_ignores=[]), str(path), 'exec'), ns)
+  return ns['_update_status'], ns['UIStatus']
+
+
+class _SubMaster:
+  def __init__(self, car_control_alive):
+    self.updated = {'selfdriveState': True}
+    self.alive = {'carControl': car_control_alive}
+    self.frame = 5
+    self._data = {'selfdriveState': SimpleNamespace(state='enabled', enabled=False),
+                  'carControl': SimpleNamespace(latActive=True)}
+
+  def __getitem__(self, name):
+    return self._data[name]
+
+
+@pytest.mark.parametrize('car_control_alive', [True, False])
+def test_a_stale_car_control_does_not_keep_the_steering_path(car_control_alive):
+  # carControl keeps its last latActive after controlsd stops publishing: only a live one may show "openpilot steers".
+  update_status, ui_status = _update_status_from_source()
+  state = SimpleNamespace(started=True, sm=_SubMaster(car_control_alive), status=None, lat_active=None, engaged=False,
+                          _engaged_prev=False, _engaged_transition_callbacks=[], _started_prev=True,
+                          _offroad_transition_callbacks=[])
+  update_status(state)
+  assert state.status == ui_status.DISENGAGED
+  assert state.lat_active is car_control_alive

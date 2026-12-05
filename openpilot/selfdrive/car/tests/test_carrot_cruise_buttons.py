@@ -1394,8 +1394,41 @@ def test_other_modes_long_cancel_still_only_drops_lateral(mode):
   assert not helper._lat_enabled
 
 
-def test_mode2_bluetooth_long_cancel_switches_too():
+@pytest.mark.parametrize('earlier_press_gear', ['drive', 'park'])
+def test_mode2_bluetooth_long_cancel_switches_too(earlier_press_gear):
+  # A remote action has no held wheel button, so the gear of an earlier wheel press must not matter.
   helper, CS, CC = make_cancel_helper(2, False, lat_enabled=False, action='cancelLong')
+  helper._button_press_gear = earlier_press_gear
   helper._update_cruise_buttons(CS, CC, 80)
   assert helper.params.writes == [('AlwaysLateral', True)]
   assert helper._lat_enabled
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+@pytest.mark.parametrize('can_timeout', [False, True])
+def test_mode2_lost_release_while_can_is_invalid_changes_nothing(always_lateral, can_timeout):
+  # The press arrives, then CAN drops and the release is never seen: the long-press count must not turn that into a
+  # switch of the saved setting (turning steering on from a short press).
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  CS.buttonEvents = [{'type': 'cancel', 'pressed': True}]
+  helper._update_cruise_buttons(CS, CC, 80)
+  CS.canValid = False
+  CS.canTimeout = can_timeout
+  CS.buttonEvents = []
+  for _ in range(150):
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == []
+  assert helper._lat_enabled == always_lateral
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_mode2_cancel_pressed_in_park_then_shifted_changes_nothing(always_lateral):
+  # A cancel pressed in P asks for shutdown; shifting out of P while still holding it must not flip the setting.
+  helper, CS, CC = make_cancel_helper(2, always_lateral, gear='park')
+  for frame in range(101):
+    if frame == 45:
+      CS.gearShifter = 'drive'
+    CS.buttonEvents = ([{'type': 'cancel', 'pressed': True}] if frame == 0 else
+                       [{'type': 'cancel', 'pressed': False}] if frame == 100 else [])
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == []

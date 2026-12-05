@@ -208,6 +208,7 @@ class VCruiseCarrot:
     self.long_pressed = False
     self.button_cnt = 0
     self.button_prev = ButtonType.unknown
+    self._button_press_gear = GearShifter.unknown  # gear when the held steering-wheel button was first pressed
     # A GM cluster (any GM with its camera) opens its following-gap menu on the first distance press and changes the
     # gap only on presses while that menu is up. StarPilot does the same ("Only change driving personality if the menu
     # is open (GM only)": display_timer 350 frames). Changing on every press left the comma one step ahead of the
@@ -315,14 +316,18 @@ class VCruiseCarrot:
       #self.event = event
       self._log_timer = self._log_timeout
 
-  def _toggle_always_lateral(self, CS):
+  def _toggle_always_lateral(self, CS, remote=None):
     """Long cancel in CancelButtonMode 2: switch the saved AlwaysLateral setting.
 
     Turning it on also allows steering now (as SET/RES would), so it steers right away without engaging; turning it
     off also drops the steering allowance, as the other modes' long press does. Park is left alone: a cancel there
-    already shuts the device down (car_specific DoShutdown), and that must not also flip a saved setting.
+    already shuts the device down (car_specific DoShutdown), and that must not also flip a saved setting, also when
+    the button was pressed in P and the gear moved while it was held. Nothing changes while the car's CAN is not
+    valid either: the long press is only counted from the press, so a lost release would otherwise read as one.
     """
-    if CS.gearShifter == GearShifter.park:
+    if CS.gearShifter == GearShifter.park or (remote is None and self._button_press_gear == GearShifter.park):
+      return
+    if not CS.canValid or CS.canTimeout:
       return
     always_lateral = not self.params.get_bool(ALWAYS_LATERAL_PARAM)
     self.params.put_bool_nonblocking(ALWAYS_LATERAL_PARAM, always_lateral)
@@ -576,6 +581,7 @@ class VCruiseCarrot:
       ]:
         self.button_cnt = 1
         self.button_prev = bt
+        self._button_press_gear = CS.gearShifter
         # VW 쓸어올리기(2단): 누르기 시작 시점의 GRA_Tip_Stufe_2 샘플 (이후 유지 중 래치로 보강)
         self.button_big_step = remote is None and bt in [ButtonType.accelCruise, ButtonType.decelCruise] and CS.cruiseSpeedBigStep
         self.button_long_time = self._cruise_button_long_delay if bt in [ButtonType.accelCruise, ButtonType.decelCruise] else self._cruise_button_long_delay + 30
@@ -851,7 +857,7 @@ class VCruiseCarrot:
         self._cruise_cancel_state = True
         self._paddle_decel_active = False
         if self._cancel_button_mode == CANCEL_MODE_TOGGLE_ALWAYS_LATERAL:
-          self._toggle_always_lateral(CS)
+          self._toggle_always_lateral(CS, remote)
         else:
           self._lat_enabled = False
           #self.params.put_bool_nonblocking("ExperimentalMode", not self.params.get_bool("ExperimentalMode"))

@@ -153,6 +153,17 @@ REMOTE_EXTRA_WRITE_VALUES = dict.fromkeys(REMOTE_EXTRA_WRITE_PARAMS, _bool_value
 REMOTE_EXTRA_WRITE_VALUES["LongitudinalPersonality"] = _personality_value
 REMOTE_EXTRA_WRITE_VALUES["LanguageSetting"] = _language_value
 
+
+def _cancel_button_mode_value(value) -> bool:
+  # CancelButtonMode 2 turns the driver's long cancel press into an AlwaysLateral switch, which can start steering
+  # without engagement. AlwaysLateral itself is refused above, so a remote session keeps only the modes in which a
+  # long cancel press turns steering off.
+  return (type(value) is int and value in (0, 1)) or (type(value) is str and value in ("0", "1"))
+
+
+# Catalog settings a remote session may write, but only with these values.
+REMOTE_CATALOG_WRITE_VALUES = {"CancelButtonMode": _cancel_button_mode_value}
+
 PUBLIC_STATIC_EXT = (".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff",
                      ".woff2", ".ttf", ".otf", ".glb", ".gltf", ".bin", ".wasm", ".mp3", ".wav", ".ogg", ".json")
 _PUBLIC = {("GET", "/remote/login"), ("POST", "/remote/api/login"), ("GET", "/health")}
@@ -312,7 +323,7 @@ async def _route_params_allowed(request: web.Request, canonical: str) -> str | N
     writable = isinstance(name, str) and (name in _catalog_names() or name in REMOTE_EXTRA_WRITE_PARAMS)
     if not writable or name in REMOTE_DENY_WRITE_PARAMS:
       return "param_not_available_remotely"
-    check = REMOTE_EXTRA_WRITE_VALUES.get(name)
+    check = REMOTE_EXTRA_WRITE_VALUES.get(name) or REMOTE_CATALOG_WRITE_VALUES.get(name)
     if check is not None and not check(body.get("value")):
       return "bad_value"
   elif canonical == "/api/web_settings" and request.method == "POST":

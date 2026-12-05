@@ -240,7 +240,8 @@ class UIState:
       else:
         self.status = UIStatus.ENGAGED if ss.enabled else UIStatus.DISENGAGED
 
-      self.lat_active = self.sm["carControl"].latActive
+      # A stale carControl keeps its last latActive; do not keep showing "openpilot steers" (grey path) from it.
+      self.lat_active = self.sm["carControl"].latActive and self.sm.alive["carControl"]
 
     # Check for engagement state changes
     if self.engaged != self._engaged_prev:
