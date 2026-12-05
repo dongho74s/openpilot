@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["481aa47b"],
+      "ko": "현재 차로 추정 기록(로그 전용): 주행 중 지금 몇 번째 차로에 있는지를 차 카메라의 차선 종류, 레이더가 보는 도로 끝, 나브디판 티맵의 차선 안내로 계산해 주행 로그에만 남깁니다. 조향·감속·화면에는 쓰지 않습니다. 티맵 차선 안내는 나브디 HUD v194와 차선을 보내는 티맵이 있어야 들어오고, 없으면 카메라·레이더 값만 남습니다.",
+      "en": "Current-lane estimate, log only: while driving, which lane you are in is worked out from the car camera's line types, the radar's road edge and the Navdy-edition TMAP lane guidance, and written to the drive log only. Steering, braking and the display do not use it. TMAP lanes need Navdy HUD v194 and the lane-exporting TMAP; without them only the camera and radar values are logged."
+    },
+    {
       "commits": ["91398e34"],
       "ko": "준비 완료음 없앰, NNFF 알림 정리: 주행 시작 몇 초 뒤(가끔은 몇 분 뒤) 화면에 아무것도 없이 나던 \"띵\" 소리를 없앴습니다. 이제 시작 때 소리는 NNFF 알림 하나뿐이고, 알림은 주황 상자 대신 검은 정보 상자에 \"NNFF 활성화됨\"과 차종(예: Chevrolet Volt)만 보여 줍니다. 표시와 소리만 바뀌고 조향은 그대로입니다.",
       "en": "Ready chime removed, NNFF notice tidied: the chime that played a few seconds (sometimes minutes) into a drive with nothing on screen is gone. The NNFF notice is now the only startup sound, shown in the normal black box instead of orange, reading \"NNFF Active\" over the car (e.g. Chevrolet Volt). Display and sound only; steering is unchanged."
