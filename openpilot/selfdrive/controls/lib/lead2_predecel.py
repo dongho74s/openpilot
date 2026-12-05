@@ -12,8 +12,8 @@ nothing changes; on 12/01 11:46 it held -0.3 and braked at -2.7 four seconds lat
 
 This module replayed over 210 of the segments (205 min): in the 66 min under openpilot longitudinal control on 8 times,
 the lead following harder than -1.18 m/s^2 every time, braking more than the recorded plan by over 0.05 m/s^2 in 5
-(at most 0.52 m/s^2). Device closed-loop replay of 12/01 11:46 through the real MPC: lowest target -1.93 -> -1.48
-m/s^2, smallest gap 7.1 -> 9.4 m. Codex cross-review 2026-12-06, four rounds, is folded in: radarState's own clock,
+(at most 0.52 m/s^2). Device closed-loop replay of 12/01 11:46 through the real MPC: lowest target -1.93 -> -1.39
+m/s^2, smallest gap 7.1 -> 9.2 m. Codex cross-review 2026-12-06, six rounds, is folded in: radarState's own clock,
 its age and validity (an outage, or losing the lead, blocks the lead it was on for), a gap already inside its floor may close by
 GAP_SLACK, the time limits while B is missing or just back, the cap never below the need and starting from what was
 commanded, easing out at RELEASE_JERK only where it set the output, side effects only where it lowers the target.
@@ -257,6 +257,15 @@ class Lead2Predecel:
       self._clear()
       return None
     if self.t_last is not None and t_radar <= self.t_last:
+      # no new measurement, so no timer moves; but radard rebuilt this one for a new camera frame and may have lost
+      # the lead (a track too far from the camera time) or picked another (Codex review 6 #1)
+      a, _ = self._find(radar_state)
+      if a is None:
+        self._outage()
+        return None
+      if self.active and a[0] != self.pair_a:
+        self._stop()
+        return None
       return self._held(now)
     gap = None if self.t_last is None else t_radar - self.t_last
     self.t_last, self.now_last = t_radar, now
