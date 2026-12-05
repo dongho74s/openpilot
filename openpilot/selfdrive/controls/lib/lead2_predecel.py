@@ -10,7 +10,7 @@ amount is what the situation needs, not a fixed one: the constant deceleration A
 we need to keep our gap to that A, at most -1.0 m/s^2. Most of the time openpilot was already slowing that much and
 nothing changes; on 12/01 11:46 it held -0.3 and braked at -2.7 four seconds later.
 
-This module replayed over the 211 segments (206 min): in the 66 min under openpilot longitudinal control on 8 times,
+This module replayed over 210 of the segments (205 min): in the 66 min under openpilot longitudinal control on 8 times,
 the lead following harder than -1.18 m/s^2 every time, braking more than the recorded plan by over 0.05 m/s^2 in 5
 (at most 0.52 m/s^2). Device closed-loop replay of 12/01 11:46 through the real MPC: lowest target -1.93 -> -1.48
 m/s^2, smallest gap 7.1 -> 9.4 m. Codex cross-review 2026-12-06, four rounds, is folded in: radarState's own clock,
@@ -48,7 +48,7 @@ RECOVER_ACCEL = -0.3           # B counts as recovered above this ...
 RECOVER_S = 1.0                # ... for this long
 MAX_ACTIVE_S = 6.0
 B_DROPOUT_S = 0.5              # while on, B may go missing from the radar this long
-STALE_S = 0.3                  # no new radarState for this long, or one this old when read: off
+STALE_S = 0.3                  # no new radar measurement for this long, or one this old when read: off
 B_ACCEL_FLOOR = -4.0           # trust B's deceleration only this far
 CAR_LEN = 5.0                  # m, from A's radar point to B's rear
 GAP_SLACK = 2.0                # m a gap already inside its floor may still close by (a slow close the plan handles)
@@ -155,10 +155,13 @@ def ego_needed_accel(d_a: float, v_a: float, a_a: float, v_ego: float) -> float:
 
 
 class Lead2Predecel:
-  """Decides when and how much. Its timers run on radarState's own clock (t_radar, s: its logMonoTime, stamped on
-  time.monotonic() like the planner's now); a plan without a new radarState holds what it had, its time limits still
-  counted on the planner's clock (now, s). None for STALE_S, a radarState STALE_S old when read, or one the planner
-  finds invalid or not alive (radar_ok) is an outage: off, blocking the lead it was on for. So is losing the lead
+  """Decides when and how much. Its timers run on the radar measurement's own clock (t_radar, s: the logMonoTime of
+  the liveTracks radarState was built from, radarState.liveTracksMonoTime, stamped on time.monotonic() like the
+  planner's now), so a radarState radard built again from the same track sample is no new observation and the 1 s
+  and 0.4 s are measured by the radar itself (Codex review 5). A plan without a new measurement holds what it had,
+  its time limits still counted on the planner's clock (now, s). None for STALE_S, a measurement STALE_S old when
+  read, or a radarState the planner finds invalid or not alive (radar_ok) is an outage: off, blocking the lead it
+  was on for. So is losing the lead
   while on: when the radar tracks stop, radard keeps publishing valid radarStates with a camera-only lead. While on, the lead (A) is held by its track id and the car ahead of it (B) is the nearest one more
   than B_MIN_GAP past A, whatever its id: a third track flickering between A and B (12/01 11:46, +3.5 s) must not
   switch it off and on. An activation that ends before A followed, or by a radar outage, blocks that A until B has
@@ -244,8 +247,9 @@ class Lead2Predecel:
 
   def update(self, radar_state: Any, v_ego: float, allowed: bool, t_radar: float, now: float,
              radar_ok: bool = True) -> float | None:
-    """The acceleration this situation needs (LIMIT_MIN..LIMIT_DEADBAND), or None. allowed: the driving situation
-    (turn signal, lane change, ...): False lets go without blocking. radar_ok: radarState valid and alive."""
+    """The acceleration this situation needs (LIMIT_MIN..LIMIT_DEADBAND), or None. t_radar: when the radar measured
+    what radar_state holds (liveTracksMonoTime, s). allowed: the driving situation (turn signal, lane change, ...):
+    False lets go without blocking. radar_ok: radarState valid and alive."""
     if not radar_ok or not _finite(t_radar, now):
       self._outage()
       return None

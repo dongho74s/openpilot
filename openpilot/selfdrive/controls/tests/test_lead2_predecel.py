@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from openpilot.selfdrive.controls.lib import lead2_predecel as l2
@@ -32,13 +33,13 @@ def lead_only(a_lead=0.0, a_id=4):
 
 
 class Feed:
-  """Lead2Predecel fed one plan at a time: radarState's clock (t) moves only with a new radarState, the planner's
-  (now) every plan."""
+  """Lead2Predecel fed one plan at a time: the radar measurement's clock (t) moves only with a new track sample, the
+  planner's (now) every plan."""
 
   def __init__(self):
     self.p = l2.Lead2Predecel(DT)
     self.t = 1000.0
-    self.now = 1000.0  # the same clock: radarState's logMonoTime is time.monotonic()
+    self.now = 1000.0  # the same clock: liveTracks' logMonoTime is time.monotonic()
 
   def __call__(self, frame, v_ego=V, allowed=True, fresh=True, step=DT, radar_ok=True):
     self.now += step
@@ -159,6 +160,31 @@ def test_late_radar_state_is_not_used():
   assert f(scene()) is not None
   assert f(scene(), fresh=False) is not None
   assert f(scene(), fresh=False) is None and f.p.blocked_a == 4
+
+
+def track_run(decel_s, track_hz=14.0, plan_hz=20.0):
+  """B braking (-2 m/s^2) for decel_s of radar samples, after 2 s of holding the pair. Tracks come at track_hz;
+  radard builds a radarState every plan from the newest sample, as dPath does (Codex review 5 #1)."""
+  p = l2.Lead2Predecel(DT)
+  t0 = 1000.0
+  tracks = [t0 + k / track_hz for k in range(round(5 * track_hz))]
+  start = t0 + 2.0
+  out = []
+  for h in np.arange(t0, t0 + 4.0, 1 / plan_hz):
+    t = max(x for x in tracks if x <= h + 1e-9)
+    braking = start <= t + 1e-9 and t - start < decel_s - 1e-9
+    out.append(p.update(scene(b_accel=-2.0 if braking else 0.0), V, True, t, h + 0.02))
+  return out, p
+
+
+def test_the_0_4_s_is_counted_on_radar_samples():
+  # Codex review 5 #1: samples braking at 0 .. 0.357 s and recovered at 0.429 s (14 Hz); radarStates at 20 Hz keep
+  # republishing the 0.357 s sample past 0.4 s. Only new samples count: not on.
+  out, p = track_run(6 / 14 - 0.01)
+  assert all(v is None for v in out) and p.blocked_a is None
+  # braking through the 0.429 s sample: on
+  out, p = track_run(0.5)
+  assert any(v is not None for v in out)
 
 
 def test_no_need_when_the_lead_has_room():
@@ -596,7 +622,8 @@ class SM(dict):
   def __init__(self, valid=True, alive=True, **cs):
     base = dict(gasPressed=False, brakePressed=False, standstill=False, leftBlinker=False, rightBlinker=False, vEgo=V,
                 aEgo=0.3)
-    super().__init__(carState=SimpleNamespace(**(base | cs)), radarState=object())
+    super().__init__(carState=SimpleNamespace(**(base | cs)),
+                     radarState=SimpleNamespace(liveTracksMonoTime=123_400_000_000))
     self.valid = {'radarState': valid}
     self.alive = {'radarState': alive}
     self.logMonoTime = {'radarState': 123_450_000_000}
@@ -612,7 +639,8 @@ def plan(self, a=0.4):
 def test_planner_caps_the_final_target():
   step, self = planner_hook(), make_planner()
   step(self, SM())
-  assert self.lead2_predecel.calls[-1] == (True, 123.45)
+  # timed on the liveTracks radarState was built from, not radarState's own header
+  assert self.lead2_predecel.calls[-1] == (True, 123.4)
   # starts from aEgo (0.3), 1.5 m/s^3 down
   assert self.output_a_target == pytest.approx(0.3 - l2.JERK * DT)
   assert self.lead2_predecel_cut == pytest.approx(0.4 - self.output_a_target)
@@ -646,11 +674,16 @@ def test_planner_hands_radar_outages_over_as_such():
   assert before <= self.lead2_predecel.last[2] <= time.monotonic()
 
 
-def test_radar_state_is_stamped_on_the_planner_clock():
-  # the age check (now - logMonoTime) relies on this; radard_dpath publishes with messaging.new_message
+def test_radar_measurement_is_stamped_on_the_planner_clock():
+  # the age check (now - liveTracksMonoTime) relies on this: radarcan publishes liveTracks with messaging.new_message,
+  # and radard_dpath records the liveTracks each radarState was built from
   root = Path(__file__).resolve().parents[3]
   assert "'logMonoTime': int(time.monotonic() * 1e9)" in (root / 'cereal/messaging/__init__.py').read_text()
-  assert 'messaging.new_message("radarState")' in (root / 'selfdrive/carrot/radar/radard_dpath.py').read_text()
+  radarcan = (root / 'selfdrive/carrot/radar/radarcan.py').read_text()
+  assert radarcan.count("messaging.new_message('liveTracks')") == radarcan.count("pm.send('liveTracks'") >= 1
+  radard = (root / 'selfdrive/carrot/radar/radard_dpath.py').read_text()
+  assert 'self.radar_state.liveTracksMonoTime = sm.logMonoTime["liveTracks"]' in radard
+  assert 'radar_time_s = float(sm.logMonoTime["liveTracks"]) * 1e-9' in radard
 
 
 def test_planner_eases_from_the_final_output_of_the_last_plan():

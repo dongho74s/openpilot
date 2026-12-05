@@ -435,10 +435,11 @@ class LongitudinalPlanner:
     radar_ok = bool(sm.valid['radarState'] and sm.alive['radarState'])
     allowed = (self.mpc.mode == 'acc' and not cs.leftBlinker and not cs.rightBlinker
                and not force_slow_decel and not carrot.lane_change_active and not self.output_should_stop)
-    # radarState's logMonoTime is time.monotonic() at publication (messaging.new_message), so now - it is its age
+    # timed on the radar measurement radarState was built from (radard republishes a track sample until a new one
+    # comes); liveTracks is stamped on time.monotonic() at publication (messaging.new_message), so now - it is its age
     now = time.monotonic() if now is None else now
-    need = self.lead2_predecel.update(sm['radarState'], cs.vEgo, allowed, sm.logMonoTime['radarState'] * 1e-9, now,
-                                      radar_ok=radar_ok)
+    t_tracks = sm['radarState'].liveTracksMonoTime * 1e-9
+    need = self.lead2_predecel.update(sm['radarState'], cs.vEgo, allowed, t_tracks, now, radar_ok=radar_ok)
     # what was finally commanded last plan (after the signal prepare and the Bolt hook), else what the car does
     previous = cs.aEgo if self.lead2_predecel_previous is None else self.lead2_predecel_previous
     uncapped = self.output_a_target
