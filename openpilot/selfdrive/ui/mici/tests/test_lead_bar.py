@@ -146,7 +146,7 @@ def lead_renderer(mici_modules, monkeypatch):
   sm.alive = dict.fromkeys(sm, True)
   sm.recv_frame = dict.fromkeys(sm, 20)
   sm.recv_time = dict.fromkeys(sm, 99.95)
-  state = SimpleNamespace(started_frame=10, started=True, new_ui=True, show_radar_info=0, sm=sm)
+  state = SimpleNamespace(started_frame=10, started=True, new_ui=True, show_radar_info=0, lat_active=False, sm=sm)
   monkeypatch.setattr(module, 'ui_state', state)
   monkeypatch.setattr(module.time, 'monotonic', lambda: 100.0)
   return module, renderer, state, lead, calls

@@ -46,6 +46,10 @@ IMPERIAL_INCREMENT = round(CV.MPH_TO_KPH, 1)  # round here to avoid rounding err
 ButtonEvent = car.CarState.ButtonEvent
 ButtonType = car.CarState.ButtonEvent.Type
 CRUISE_LONG_PRESS = 50
+# CancelButtonMode 2: a short press acts as mode 0 (cruise only); a long press switches the saved AlwaysLateral
+# setting on or off instead of only turning steering off for this drive.
+CANCEL_MODE_TOGGLE_ALWAYS_LATERAL = 2
+ALWAYS_LATERAL_PARAM = "AlwaysLateral"
 # Keep automatic re-engagement out of parking/full-lock turns. Hyundai EPS
 # fault avoidance begins at 85 degrees, so leave margin below that boundary.
 AUTO_CRUISE_MAX_STEERING_ANGLE = 70.0
@@ -310,6 +314,20 @@ class VCruiseCarrot:
       self.log = log
       #self.event = event
       self._log_timer = self._log_timeout
+
+  def _toggle_always_lateral(self, CS):
+    """Long cancel in CancelButtonMode 2: switch the saved AlwaysLateral setting.
+
+    Turning it on also allows steering now (as SET/RES would), so it steers right away without engaging; turning it
+    off also drops the steering allowance, as the other modes' long press does. Park is left alone: a cancel there
+    already shuts the device down (car_specific DoShutdown), and that must not also flip a saved setting.
+    """
+    if CS.gearShifter == GearShifter.park:
+      return
+    always_lateral = not self.params.get_bool(ALWAYS_LATERAL_PARAM)
+    self.params.put_bool_nonblocking(ALWAYS_LATERAL_PARAM, always_lateral)
+    self._lat_enabled = always_lateral
+    self._add_log("Always lateral " + ("on" if always_lateral else "off"))
 
   def _current_speed_for_initial_resume(self):
     return max(self.v_ego_kph_set, self._cruise_speed_min)
@@ -831,10 +849,13 @@ class VCruiseCarrot:
 
       elif button_type == ButtonType.cancel:
         self._cruise_cancel_state = True
-        self._lat_enabled = False
         self._paddle_decel_active = False
-        #self.params.put_bool_nonblocking("ExperimentalMode", not self.params.get_bool("ExperimentalMode"))
-        self._add_log("Lateral " + "enabled" if self._lat_enabled else "disabled")
+        if self._cancel_button_mode == CANCEL_MODE_TOGGLE_ALWAYS_LATERAL:
+          self._toggle_always_lateral(CS)
+        else:
+          self._lat_enabled = False
+          #self.params.put_bool_nonblocking("ExperimentalMode", not self.params.get_bool("ExperimentalMode"))
+          self._add_log("Lateral " + "enabled" if self._lat_enabled else "disabled")
 
     if remote == 'carrotCruise':
       # Same acceleration-limiting mode as LFA mode 2 / paddle mode 3.

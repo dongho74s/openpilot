@@ -86,8 +86,17 @@ Use `CruiseButtonMode=0` first if you want predictable grid-based `+/-` behavior
 |---:|---|
 | `0` | Cancel cruise while retaining lateral control |
 | `1` | Cancel cruise and disengage lateral control |
+| `2` | Same as `0` |
 
-A **long cancel press always disengages lateral control**, regardless of this mode.
+In modes `0` and `1`, a **long cancel press disengages lateral control**.
+
+In mode `2`, a long cancel press (about 0.7 s) cancels cruise on the press and, once it counts as a long press, flips the saved `AlwaysLateral` (Always Lateral) setting.
+
+- Turning it on also allows lateral control, so openpilot steers right away without engaging (in D, above the car's minimum steering speed). The C4 screen shows the path in grey.
+- Turning it off also disengages lateral control. Press SET or RES to engage again.
+- It is the same value as the Always Lateral toggle in Carrot Web, so it carries over to the next drive.
+- Nothing changes in P, because a cancel press in P shuts the device down.
+- A Bluetooth remote's long cancel (`cancelLong`) does the same.
 
 ### `LfaButtonMode`
 
@@ -122,7 +131,7 @@ Vehicles that do not report paddle events will not respond. Left and right paddl
 | RES/+ or SET/- | Move repeatedly to the next or previous 10 km/h grid point |
 | Following-gap | Cycle `MyDrivingMode`: eco → safe → normal → high speed |
 | LFA | Temporarily toggle lane-mode speed application |
-| Cancel | Cancel cruise and disengage lateral control |
+| Cancel | Cancel cruise and disengage lateral control. With `CancelButtonMode=2`, switch the Always Lateral setting on or off |
 
 <a id="speed-units"></a>
 ## 2. Speed units

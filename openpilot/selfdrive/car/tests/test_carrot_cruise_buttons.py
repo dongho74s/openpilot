@@ -1320,3 +1320,82 @@ def test_gm_engaged_resume_still_raises_the_speed():
   helper, CS, CC = make_remote_helper('accelCruiseLong', enabled=True)
   helper.resume_allowed = False
   assert helper._update_cruise_buttons(CS, CC, 83) == 90
+
+
+class AlwaysLateralParams:
+  """Only what the CancelButtonMode 2 long press reads and writes."""
+  def __init__(self, always_lateral):
+    self.values = {'AlwaysLateral': always_lateral}
+    self.writes = []
+
+  def get_bool(self, key):
+    return bool(self.values.get(key))
+
+  def put_bool_nonblocking(self, key, value):
+    self.values[key] = bool(value)
+    self.writes.append((key, bool(value)))
+
+
+def make_cancel_helper(mode, always_lateral, gear='drive', lat_enabled=True, action=None):
+  helper, CS, CC = make_remote_helper(action)
+  helper._cancel_button_mode = mode
+  helper._lat_enabled = lat_enabled
+  helper.params = AlwaysLateralParams(always_lateral)
+  CS.gearShifter = gear
+  return helper, CS, CC
+
+
+def hold_cancel(helper, CS, CC, frames):
+  """Press the wheel's cancel, hold it for `frames` card frames, then release it."""
+  for frame in range(frames + 1):
+    if frame == 0:
+      CS.buttonEvents = [{'type': 'cancel', 'pressed': True}]
+    elif frame == frames:
+      CS.buttonEvents = [{'type': 'cancel', 'pressed': False}]
+    else:
+      CS.buttonEvents = []
+    helper._update_cruise_buttons(CS, CC, 80)
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+@pytest.mark.parametrize('frames', [82, 300])
+def test_mode2_long_cancel_switches_saved_always_lateral_once(always_lateral, frames):
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  hold_cancel(helper, CS, CC, frames)
+  assert helper.params.writes == [('AlwaysLateral', not always_lateral)]
+  # On: steering is allowed at once (it steers without engaging); off: the allowance goes too.
+  assert helper._lat_enabled == (not always_lateral)
+  assert helper._cruise_cancel_state
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_mode2_short_cancel_is_mode0(always_lateral):
+  helper, CS, CC = make_cancel_helper(2, always_lateral)
+  hold_cancel(helper, CS, CC, 3)
+  assert helper.params.writes == []
+  assert helper._lat_enabled
+  assert helper._cruise_cancel_state
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_mode2_long_cancel_in_park_changes_nothing(always_lateral):
+  # A cancel in P already shuts the device down (car_specific DoShutdown); it must not also flip a saved setting.
+  helper, CS, CC = make_cancel_helper(2, always_lateral, gear='park')
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.params.writes == []
+  assert helper._lat_enabled
+
+
+@pytest.mark.parametrize('mode', [0, 1])
+def test_other_modes_long_cancel_still_only_drops_lateral(mode):
+  helper, CS, CC = make_cancel_helper(mode, False)
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.params.writes == []
+  assert not helper._lat_enabled
+
+
+def test_mode2_bluetooth_long_cancel_switches_too():
+  helper, CS, CC = make_cancel_helper(2, False, lat_enabled=False, action='cancelLong')
+  helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == [('AlwaysLateral', True)]
+  assert helper._lat_enabled
