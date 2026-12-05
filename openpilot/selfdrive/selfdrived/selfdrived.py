@@ -396,12 +396,14 @@ class SelfdriveD:
     if self.sm.alive['carrotMan']:
       atc_type = self.sm['carrotMan'].atcType
       if atc_type != self.atc_type_last:
-        if "prepare" not in atc_type and "prepare" in self.atc_type_last: # fork left/right prepare -> fork left/right
-          if "fork" in atc_type:
-            self.events.add(EventName.audioLaneChange)
-        elif "prepare" in atc_type:
-          pass
-        elif "turn" in atc_type and "turn" not in self.atc_type_last:   # fork left/right -> turn left/right
+        # fork left/right -> turn left/right: ring the turn chime. The
+        # lane-change voice is not announced here anymore: it rings in
+        # update_auto_overtake_events on the desire flip, which also covers
+        # ATC changes, so a prepare -> fork transition must not announce
+        # twice. (The turn chime still only rings for a plain fork -> turn
+        # switch, not out of a "prepare" state, same as before.)
+        if "turn" in atc_type and "turn" not in self.atc_type_last and \
+           "prepare" not in atc_type and "prepare" not in self.atc_type_last:
           self.events.add(EventName.audioTurn)
         self.atc_type_last = atc_type
     self.update_auto_overtake_events(CS)
@@ -779,8 +781,8 @@ class SelfdriveD:
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 
   def update_auto_overtake_events(self, CS):
-    """Announce an automatic lane change (auto-overtake) with the
-    "차선변경 합니다" voice, once per change.
+    """Announce an automatic lane change with the "차선변경 합니다" voice,
+    once per change.
 
     modelV2.meta.desire is the DesireHelper's desire (modeld publishes
     DH.desire there). It flips to laneChangeLeft/Right when the lane-change
@@ -789,12 +791,15 @@ class SelfdriveD:
     on that one frame only (update_events clears events every frame), and
     soundd plays the voice once per alert activation.
 
-    Only automatic changes ring:
-    - The driver's own lever change is excluded: openpilot never drives
-      the physical blinker, so a lit stalk blinker means the driver.
-    - An ATC navigation change is excluded: update_atc_events already
-      rings its own audioLaneChange for the fork transition, so ringing
-      here too would double-announce.
+    Every automatic change rings, whether it comes from auto-overtake or
+    from an ATC navigation maneuver (turn, fork, or a lane disappearing):
+    the navigation only decides that a change is needed, the desire flip
+    is the change actually starting. The old fork-transition announcement
+    in update_events was removed because this covers ATC changes too —
+    keeping both would double-announce one lane change.
+
+    Only the driver's own lever change is excluded: openpilot never drives
+    the physical blinker, so a lit stalk blinker means the driver.
 
     The return (right, back to the original lane) rings too: it is also
     an automatic lane change the driver did not initiate. That bounds
@@ -808,10 +813,7 @@ class SelfdriveD:
        desire != self._desire_prev:
       # Driver's own lever change: the physical stalk blinker is on.
       driver_blinker = bool(CS.leftBlinker or CS.rightBlinker)
-      # ATC navigation change: same idle set as desire_helper's atc_live.
-      atc_live = self.sm.alive['carrotMan'] and \
-        self.sm['carrotMan'].atcType not in ("", "none", "none prepare", "straight", "straight prepare")
-      if not driver_blinker and not atc_live:
+      if not driver_blinker:
         self.events.add(EventName.audioLaneChange)
     self._desire_prev = desire
 

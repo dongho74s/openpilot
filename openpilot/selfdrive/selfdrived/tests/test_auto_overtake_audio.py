@@ -1,4 +1,4 @@
-"""Auto-overtake lane-change voice announcement.
+"""Automatic lane-change voice announcement.
 
 SelfdriveD.update_auto_overtake_events watches modelV2.meta.desire (the
 DesireHelper's desire, published by modeld). When it flips to
@@ -6,8 +6,17 @@ laneChangeLeft/Right a lane change has started; the event rings the
 "차선변경 합니다" voice (EventName.audioLaneChange -> AudibleAlert.laneChange
 -> audio_lane_change.wav) exactly once per change.
 
+Every automatic change rings, whether it comes from auto-overtake or from
+an ATC navigation maneuver (turn, fork, or a lane disappearing): the
+navigation only decides that a change is needed, the desire flip is the
+change actually starting. The old fork-transition announcement in
+update_events was removed because this covers ATC changes too — keeping
+both would double-announce one lane change.
+
 The method is exercised by AST-extracting it from selfdrived.py, the same
-way test_model_startup_events.py tests update_events without device drivers.
+way test_model_startup_events.py tests update_events without device
+drivers. The ATC type-change block of update_events is extracted the same
+way to verify the fork transition no longer announces on its own.
 """
 import ast
 from pathlib import Path
@@ -28,6 +37,20 @@ def load_method():
   ns = {'log': log, 'EventName': EventName}
   exec(compile(ast.fix_missing_locations(wrapper), '<auto overtake audio>', 'exec'), ns)
   return ns['check']
+
+
+def load_atc_block():
+  """Extract the carrotMan atcType-change block from update_events."""
+  tree = ast.parse((ROOT / 'selfdrived.py').read_text(encoding='utf8'))
+  cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'SelfdriveD')
+  method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'update_events')
+  stmt = next(n for n in method.body if isinstance(n, ast.If) and
+              ast.unparse(n.test) == "self.sm.alive['carrotMan']")
+  wrapper = ast.parse('def check_atc(self): pass')
+  wrapper.body[0].body = [stmt]
+  ns = {'EventName': EventName}
+  exec(compile(ast.fix_missing_locations(wrapper), '<atc audio>', 'exec'), ns)
+  return ns['check_atc']
 
 
 class FakeSM(dict):
@@ -54,7 +77,18 @@ def step(state, desire, *, left_blinker=False, right_blinker=False, atc_type='no
   return EventName.audioLaneChange in state.events
 
 
+def atc_step(state, atc_type):
+  """Feed one atcType change through update_events' ATC block.
+
+  Returns the set of events the block added (audioTurn or nothing)."""
+  state.sm['carrotMan'].atcType = atc_type
+  state.events.clear()
+  _ATC(state)
+  return set(state.events)
+
+
 _METHOD = load_method()
+_ATC = load_atc_block()
 
 
 def test_auto_overtake_left_rings_once():
@@ -90,15 +124,17 @@ def test_lever_lane_change_silent():
   assert step(state, log.Desire.laneChangeLeft)
 
 
-def test_atc_lane_change_silent():
+def test_atc_lane_change_rings():
   state = drive()
-  # ATC navigation change: it already rings its own audioLaneChange in
-  # update_atc_events, so this must not double-announce.
-  for atc_type in ('fork left', 'fork right', 'atc left', 'atc right', 'turn left', 'turn right'):
+  # An ATC navigation change is an automatic lane change too: the desire
+  # flip rings the voice even while nav guidance is active. This is what
+  # the driver actually hears on the road — nav on, lane disappearing
+  # or a turn coming up — and it must not be suppressed.
+  for atc_type in ('fork left', 'fork right', 'fork left prepare',
+                   'turn left', 'turn right', 'atc left', 'atc right'):
+    assert step(state, log.Desire.laneChangeLeft, atc_type=atc_type), atc_type
     assert not step(state, log.Desire.laneChangeLeft, atc_type=atc_type), atc_type
     assert not step(state, log.Desire.none, atc_type=atc_type), atc_type
-  # After the ATC maneuver ends, an automatic change rings again.
-  assert step(state, log.Desire.laneChangeLeft, atc_type='none')
 
 
 def test_modelv2_not_alive_skips_and_recovers():
@@ -109,3 +145,25 @@ def test_modelv2_not_alive_skips_and_recovers():
   # modelV2 back: the change in progress still rings (caught late, once).
   assert step(state, log.Desire.laneChangeLeft, model_alive=True)
   assert not step(state, log.Desire.laneChangeLeft, model_alive=True)
+
+
+def test_fork_transition_does_not_announce():
+  state = SimpleNamespace(sm=FakeSM(), events=set(), atc_type_last='')
+  # prepare -> fork, with no desire flip: the lane-change voice must not
+  # ring here. The desire flip in update_auto_overtake_events is the only
+  # announcement; ringing here too would double-announce one lane change.
+  assert atc_step(state, 'fork left prepare') == set()
+  assert atc_step(state, 'fork left') == set()
+  assert state.atc_type_last == 'fork left'
+
+
+def test_fork_to_turn_still_rings_turn():
+  state = SimpleNamespace(sm=FakeSM(), events=set(), atc_type_last='')
+  # The turn chime is untouched: fork -> turn still rings audioTurn.
+  assert atc_step(state, 'fork left') == set()
+  assert atc_step(state, 'turn left') == {EventName.audioTurn}
+  assert state.atc_type_last == 'turn left'
+  # And a prepare -> turn switch stays silent for the turn chime, as before.
+  assert atc_step(state, 'turn right prepare') == set()
+  assert atc_step(state, 'turn right') == set()
+  assert EventName.audioLaneChange not in state.events
