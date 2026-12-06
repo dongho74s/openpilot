@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["31634810"],
+      "ko": "현재 몇 번째 차로인지 추정하는 기록(로그 전용)을 고쳤습니다. 네이버지도 차선 안내의 차선 수에는 교차로의 좌·우회전 포켓 차로가 들어 있어 카메라·레이더와 자주 어긋났습니다. 이제 포켓 차로를 빼고, 교차로 100~300 m 앞에서만 맞춰 봅니다(12/06 주행 다시 계산: 어긋남 1937 → 570프레임). 어느 내비(네이버·티맵)가 보낸 차선인지도 기록합니다. 주행·화면 동작은 바뀌지 않습니다.",
+      "en": "Fixed the current-lane estimate log (log only). Naver Map's lane count includes the turn pockets at the intersection, so it often disagreed with the camera and radar. It now leaves the pockets out and is only compared 100-300 m before the intersection (12/06 drive replayed: conflicts 1937 -> 570 frames). It also logs which navi app (Naver or TMAP) sent the lanes. Driving and display do not change."
+    },
+    {
       "commits": ["9137c9e9"],
       "ko": "'앞의 앞차 감속 미리 대비'를 트래버스뿐 아니라 레이더가 있고 오픈파일럿이 종제어하는 모든 GM 차에서 켤 수 있습니다(게이트웨이 하네스 볼트·말리부, SASCM이 있는 말리부 등). 볼트 EUV·실버라도 같은 다른 카메라 하네스 차는 레이더를 읽지 않아 켜도 바뀌지 않고, 다른 브랜드에는 설정이 보이지 않습니다. 트래버스 동작은 그대로이고 기본값은 꺼짐입니다. 트래버스 외 차는 실차 확인 전입니다.",
       "en": "'Prepare for the car ahead of the lead' can now be turned on on every GM car with a radar under openpilot longitudinal control, not only the Traverse (gateway-harness Volt and Malibu, the Malibu with a SASCM, and so on). Other camera-harness cars such as the Bolt EUV and Silverado do not read the radar, so it changes nothing there, and other brands do not show the setting. The Traverse works as before and it stays off by default. Cars other than the Traverse are not yet checked in a real car."
