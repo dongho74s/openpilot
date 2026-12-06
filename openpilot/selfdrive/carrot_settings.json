@@ -403,7 +403,8 @@
                 "DynamicTFollowLC",
                 "SpeedTFFactor",
                 "TFollowDecelBoost",
-                "Lead2Predecel"
+                "Lead2Predecel",
+                "CutInEarlyBrake"
               ]
             },
             {
@@ -3884,6 +3885,52 @@
       "unit": 1,
       "control": "select",
       "options": {"ko": ["0 끔", "1 켬"], "en": ["0 Off", "1 On"], "zh": ["0 关闭", "1 开启"]}
+    },
+    {
+      "group": "차량간격",
+      "name": "CutInEarlyBrake",
+      "title": "가까운 끼어들기 미리 감속(0)",
+      "descr": "옆 차로 차가 가까이(7~25m) 끼어들 때, 오픈파일럿이 그 차를 앞차로 잡기 전에(보통 차가 선을 넘기 시작하고 약 1초 뒤에 잡음) 미리 조금 줄이기 시작합니다. 레이더로 그 차가 1초 동안 0.5m 넘게 꾸준히 차선 쪽으로 들어오며 선에 닿았을 때 켜지고, 시간 간격이 좁고 빨리 다가올수록 세게(-0.3~-1.2m/s², 천천히 들어가고 천천히 풀림) 줄입니다. 오픈파일럿이 그 차를 앞차로 잡으면 넘겨주고, 차가 다시 나가거나 2.5초가 지나면 풉니다. 가속을 더하거나 기존 브레이크를 약하게 하지 않습니다.\n시속 약 14km 이상에서 동작하고, 내 깜빡이·차로 변경 뒤 3초와 페달·실험 모드에서는 쉽니다. 멈춰 있거나 빨리 멀어지는 차, 7m 안쪽 옆 차는 보지 않습니다.\nGM 차 중 레이더가 있고 오픈파일럿 종제어인 차에서 동작합니다(앞의 앞차 감속 미리 대비와 같음). 다른 브랜드에서는 동작하지 않습니다. 트래버스 로그로만 재 봤고 실차 확인 전입니다.\n0: 끔. 1: 켬.",
+      "egroup": "FDIST",
+      "etitle": "Slow early for a close cut-in (0)",
+      "edescr": "When a car from the next lane cuts in close (7-25 m), this starts slowing a little before openpilot takes it as the lead (usually about 1 s after it starts crossing the line). It turns on when the radar sees the car come in steadily by more than 0.5 m over 1 s and reach the line, and slows more the shorter the time gap and the faster it closes (-0.3 to -1.2 m/s², eased in and out). It hands over once openpilot takes the car as the lead, and lets go if the car goes back out or after 2.5 s. It never adds acceleration or weakens braking.\nWorks above about 14 km/h, and pauses for 3 s after our turn signal or lane change, and with a pedal or Experimental mode. Stopped or fast-receding cars and cars within 7 m beside us are ignored.\nWorks on GM cars with a radar under openpilot longitudinal control (the same cars as Prepare for the car ahead of the lead). It does not run on other brands. Measured on Traverse logs only; not yet checked in a real car.\n0: Off. 1: On.",
+      "cgroup": "跟车距离",
+      "ctitle": "近距离加塞提前减速 (0)",
+      "cdescr": "相邻车道的车辆近距离（7~25 m）加塞时，在 openpilot 把它识别为前车之前（通常在它开始压线约 1 秒后才识别）提前少量减速。雷达看到该车在 1 秒内持续向本车道移入超过 0.5 m 并到达车道线时开启，时距越短、接近越快减速越强（-0.3~-1.2 m/s²，缓慢介入并缓慢退出）。openpilot 将其识别为前车后交接；该车重新驶出或超过 2.5 秒后解除。不会增加加速或减弱已有制动。\n约 14 km/h 以上工作；本车打转向灯或变道后 3 秒内、踩踏板或实验模式时暂停。忽略静止或快速远离的车辆，以及 7 m 以内的侧方车辆。\n在有雷达且由 openpilot 纵向控制的 GM 车辆上工作（与“预判前车的前车减速”相同）。其他品牌不工作。仅用 Traverse 记录验证，尚未实车验证。\n0：关闭。1：开启。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "select",
+      "options": {
+        "ko": [
+          "0 끔",
+          "1 켬"
+        ],
+        "en": [
+          "0 Off",
+          "1 On"
+        ],
+        "zh": [
+          "0 关闭",
+          "1 开启"
+        ]
+      }
     },
     {
       "group": "감속제어",

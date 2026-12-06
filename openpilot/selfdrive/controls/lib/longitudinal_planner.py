@@ -27,6 +27,7 @@ from openpilot.selfdrive.controls.lib.lead2_predecel import (
   PredecelCap,
   lead2_predecel_supported,
 )
+from openpilot.selfdrive.controls.lib.cutin_early_brake import CUTIN_EARLY_PARAM, CutInEarlyBrake
 from openpilot.selfdrive.controls.lib.longitudinal_preview import (
   apply_preview_target,
   clip_preview_offset,
@@ -119,6 +120,15 @@ class LongitudinalPlanner:
     self.lead2_predecel_previous = None
     self.lead2_predecel_live = False
     self.lead2_predecel_cut = 0.0
+    # CutInEarlyBrake (cutin_early_brake.py, user request 2026-12-07): slow a little before a car cutting in close is
+    # taken as the lead. The same cars as Lead2Predecel (GM radar under openpilot long), measured on the Traverse.
+    self.cutin_early = CutInEarlyBrake(dt)
+    self.cutin_early_cap = PredecelCap(dt)
+    self.cutin_early_supported = lead2_predecel_supported(CP)
+    self.cutin_early_enabled = False
+    self.cutin_early_previous = None
+    self.cutin_early_live = False
+    self.cutin_early_cut = 0.0
 
   def update_lead_tracks(self, radar_state):
     for index, lead in enumerate((radar_state.leadOne, radar_state.leadTwo)):
@@ -159,6 +169,7 @@ class LongitudinalPlanner:
       self.coasting_param_time = 0.0
       self.coasting_percent = coasting_percent(self.params.get_int('CruiseCoastingPercent'))
       self.lead2_predecel_enabled = self.lead2_predecel_supported and self.params.get_int(LEAD2_PREDECEL_PARAM) > 0
+      self.cutin_early_enabled = self.cutin_early_supported and self.params.get_int(CUTIN_EARLY_PARAM) > 0
     self.mpc.mode = 'blended' if sm['selfdriveState'].experimentalMode else 'acc'
 
     if len(sm['carControl'].orientationNED) == 3:
@@ -401,6 +412,7 @@ class LongitudinalPlanner:
     self.update_coasting(sm, carrot, v_cruise_kph, v_cruise, reset_state,
                          force_slow_decel, coasting_turn_blocked, cutin_predecel_limit)
     self.apply_lead2_predecel(sm, carrot, reset_state, force_slow_decel)
+    self.apply_cutin_early(sm, carrot, reset_state, force_slow_decel)
     self.apply_signal_stop_prepare(sm, carrot, reset_state)
     self.apply_signal_start_guard(carrot)
     if self.bolt_camera_long:
@@ -419,6 +431,7 @@ class LongitudinalPlanner:
         if early < self.output_a_target_base:
           self.output_a_target = min(self.output_a_target, early)
     self.lead2_predecel_previous = float(self.output_a_target) if self.lead2_predecel_live else None
+    self.cutin_early_previous = float(self.output_a_target) if self.cutin_early_live else None
 
   def apply_lead2_predecel(self, sm, carrot, reset_state, force_slow_decel, now=None):
     """Cap the final target when the car ahead of the lead brakes (lead2_predecel.py). After the plan, like the signal
@@ -453,6 +466,42 @@ class LongitudinalPlanner:
       self.output_v_target_now = min(self.output_v_target_now, max(0., cs.vEgo + self.output_a_target * self.dt))
       self.output_j_target_now = (self.output_a_target - previous) / self.dt
       # the MPC starts its next plan from what was commanded
+      self.a_desired = min(self.a_desired, self.output_a_target)
+
+  def apply_cutin_early(self, sm, carrot, reset_state, force_slow_decel, now=None):
+    """Cap the final target for a car cutting in close (cutin_early_brake.py), as apply_lead2_predecel does: after the
+    plan, only lowering aTarget, vTargetNow, jTargetNow and the MPC's next start following only on frames where it
+    did. After Lead2Predecel, from the same last final output, so with both on the deeper cap wins and neither eases
+    in faster than its own jerk."""
+    cs = sm['carState']
+    self.cutin_early_cut = 0.0
+    # our own turn signal or lane change: let go, and nothing turns on for 3 s after (cutin_early_brake.py), counted
+    # through a pedal press too
+    signal = bool(cs.leftBlinker or cs.rightBlinker or carrot.lane_change_active)
+    now = time.monotonic() if now is None else now
+    self.cutin_early_live = (self.cutin_early_enabled and not reset_state and not cs.gasPressed
+                             and not cs.brakePressed and not cs.standstill and math.isfinite(cs.vEgo))
+    if not self.cutin_early_live:
+      self.cutin_early.reset()
+      self.cutin_early_cap.reset()
+      if signal:
+        self.cutin_early.note_signal(now)
+      return
+    radar_ok = bool(sm.valid['radarState'] and sm.alive['radarState'])
+    allowed = self.mpc.mode == 'acc' and not force_slow_decel and not self.output_should_stop
+    t_tracks = sm['radarState'].liveTracksMonoTime * 1e-9
+    need = self.cutin_early.update(sm['radarState'], cs.vEgo, allowed, signal, t_tracks, now, radar_ok=radar_ok)
+    previous = cs.aEgo if self.cutin_early_previous is None else self.cutin_early_previous
+    uncapped = self.output_a_target
+    self.output_a_target = self.cutin_early_cap.apply(self.output_a_target, previous, need)
+    if self.output_a_target < uncapped:
+      # only where the cap wins: coasting must not cancel it downstream
+      self.coasting_target = 0.0
+      self.coasting.reset()
+      self.cutin_early_cut = float(uncapped - self.output_a_target)
+      self.output_v_target_now = min(self.output_v_target_now, max(0., cs.vEgo + self.output_a_target * self.dt))
+      self.output_j_target_now = (self.output_a_target - previous) / self.dt
+      # the MPC starts its next plan from what was commanded, so it takes the car over from there
       self.a_desired = min(self.a_desired, self.output_a_target)
 
   def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):
@@ -595,6 +644,9 @@ class LongitudinalPlanner:
     longitudinalPlan.lead2PredecelCut = float(self.lead2_predecel_cut)
     longitudinalPlan.lead2PredecelTarget = float(self.lead2_predecel.target)
     longitudinalPlan.lead2PredecelTrackId = int(self.lead2_predecel.b_track_id if self.lead2_predecel.active else -1)
+    longitudinalPlan.cutInEarlyCut = float(self.cutin_early_cut)
+    longitudinalPlan.cutInEarlyTarget = float(self.cutin_early.target)
+    longitudinalPlan.cutInEarlyTrackId = int(self.cutin_early.track_id)
     longitudinalPlan.tFollow = float(self.mpc.t_follow)
     longitudinalPlan.desiredDistance = float(self.mpc.desired_distance)
     longitudinalPlan.events = carrot.events.to_msg()

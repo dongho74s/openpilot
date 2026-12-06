@@ -801,10 +801,11 @@ def test_planner_reads_the_toggle_with_the_coasting_param():
   assert isinstance(update.body[1], ast.If)
   src = ast.unparse(update.body[1])
   assert 'coasting_param_time' in src and 'LEAD2_PREDECEL_PARAM' in src and 'lead2_predecel_supported' in src
-  ns = {'LEAD2_PREDECEL_PARAM': l2.LEAD2_PREDECEL_PARAM, 'coasting_percent': lambda v: v}
+  # CutInEarlyBrake is read in the same block (cutin_early_brake.py); its toggle is off here
+  ns = {'LEAD2_PREDECEL_PARAM': l2.LEAD2_PREDECEL_PARAM, 'CUTIN_EARLY_PARAM': 'CutInEarlyBrake', 'coasting_percent': lambda v: v}
   for supported, stored, enabled in ((True, 1, True), (True, 0, False), (False, 1, False)):
-    self = SimpleNamespace(coasting_param_time=1.0, lead2_predecel_supported=supported,
-                           params=SimpleNamespace(get_int=lambda k, s=stored: s))
+    self = SimpleNamespace(coasting_param_time=1.0, lead2_predecel_supported=supported, cutin_early_supported=supported,
+                           params=SimpleNamespace(get_int=lambda k, s=stored: s if k == l2.LEAD2_PREDECEL_PARAM else 0))
     exec(compile(ast.Module(body=[update.body[1]], type_ignores=[]), 'planner', 'exec'), ns | {'self': self})
     assert self.lead2_predecel_enabled is enabled
 
@@ -818,6 +819,8 @@ def test_planner_applies_it_after_the_plan_and_leaves_the_cutin_path():
   assert coasting < lead2 < prepare
   assert 'apply_cutin_predecel_accel_limit(accel_limits_turns[1], self.a_desired, cutin_predecel_limit)' in src
   assert 'force_slow_decel, coasting_turn_blocked, cutin_predecel_limit)' in src
-  # the final output, after the signal prepare and the Bolt hook, is what the next plan eases from
-  last = ast.unparse(update.body[-1])
+  # the final output, after the signal prepare and the Bolt hook, is what the next plan eases from (CutInEarlyBrake's
+  # previous is the same final output, set on the very last line)
+  last = ast.unparse(update.body[-2])
   assert last == 'self.lead2_predecel_previous = float(self.output_a_target) if self.lead2_predecel_live else None'
+  assert ast.unparse(update.body[-1]) == 'self.cutin_early_previous = float(self.output_a_target) if self.cutin_early_live else None'
