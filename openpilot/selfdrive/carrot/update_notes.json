@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["8771d23b", "27d94523", "f71df4f5", "3bc624ef"],
+      "ko": "새 설정 '앞의 앞차 감속 미리 대비'(차량간격, 기본 꺼짐, 트래버스만): 레이더가 앞차 앞의 차가 브레이크를 밟는 것을 보면, 앞차가 따라 밟기 전에 필요한 만큼만(최대 -1.0m/s²) 천천히 미리 줄입니다. 가속을 더하거나 기존 브레이크를 약하게 하지는 않습니다. 실차 확인 전입니다.",
+      "en": "New setting 'Ease off early when the car ahead of the lead brakes' (following gap, off by default, Traverse only): when the radar sees the car ahead of the lead braking, it slows gently by just what is needed (at most -1.0 m/s²) before the lead brakes. It never adds acceleration or weakens braking. Not yet checked in a real car."
+    },
+    {
       "commits": ["91057715"],
       "ko": "캔슬 두 번으로 나브디 앰비언트 끄기·켜기, P단 캔슬로 기기 꺼짐 없앰: 핸들 캔슬 버튼을 짧게 두 번(0.6초 안) 누르면 나브디 앰비언트 조명이 꺼지고, 다시 두 번 누르면 켜집니다. 이번 주행에만 적용되고, 다음 주행은 켜진 상태로 시작합니다. 꺼 둔 동안은 과속 경고 빨간색도 켜지지 않는데, 이것은 나브디 HUD v195가 있어야 하고 그 전 버전에서는 조명만 꺼집니다. P단에 넣거나 문을 열면 원래 조명으로 돌아오고, 시동을 끈 뒤의 하차 조명도 그대로입니다. 누를 때마다 크루즈는 평소처럼 해제되고, 두 번 누른 뒤 3초 안에 한 번 더 누르면 운전자 감시도 꺼질 수 있습니다. 그리고 P단에서 캔슬 버튼을 눌러도 이제 콤마가 꺼지지 않습니다.",
       "en": "Cancel twice to switch the Navdy ambient light, no shutdown on cancel in Park: two short presses of the wheel cancel button (within 0.6 s) turn the Navdy ambient light off, two more turn it back on. It applies to this drive only; every drive starts with the light on. While it is off the overspeed red stays off too, which needs Navdy HUD v195 (earlier versions only turn the light off). Park or an open door brings the normal light back, and the exit lighting after switching off works as before. Each press still cancels cruise, and one more press within 3 seconds can also turn driver monitoring off. Also, cancel in Park no longer shuts the comma down."
