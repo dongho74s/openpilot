@@ -7,7 +7,7 @@ import pytest
 
 from openpilot.selfdrive.carrot.lane_index import (
   LaneIndexEstimator, NaviLane, NaviLaneState, camera_left_lane, edge_right_lanes, fill_lane_estimate,
-  navi_lane_state, parse_navi_lane,
+  navi_lane_state, parse_navi_lane, through_lanes,
 )
 
 # What tmap-1184-navdy12-lane3 (LaneExport) adds to the Navdy guidance JSON.
@@ -24,6 +24,18 @@ KEYS = counter(1)
 def navi(count=3, distance=240, visible=True):
   return navi_lane_state(dict(GUIDANCE, lane=dict(GUIDANCE['lane'], count=count, distanceM=distance, visible=visible,
                                                   available=[1] * count, turnInfo=[1] * count)))
+
+
+LEFT_POCKET, RIGHT_POCKET = 1 << 12, 2 << 12
+
+
+def naver(etc_info, distance=180):
+  """What the Navdy-edition Naver Map sends (no currentLane, aheadLanes; its pockets in etcInfo)."""
+  count = len(etc_info)
+  return navi_lane_state({'active': True, 'laneExport': 1,
+                          'lane': {'count': count, 'distanceM': distance, 'turnCode': 2, 'roadCategory': 0,
+                                   'visible': True, 'lanePlay': False, 'available': [0] * count,
+                                   'turnInfo': [1] * count, 'etcInfo': list(etc_info), 'provider': 'naver'}})
 
 
 def car_state(own_left=1, second_left=(2, 127), right_edge=-6.1, valid=True, new=True):
@@ -119,16 +131,16 @@ def test_tmap_fills_the_side_the_car_cannot_see():
 
 def test_one_sensor_against_tmap_is_a_conflict():
   # Camera lane 2 from the left but TMAP says one lane: nothing is filled from TMAP, nothing counted.
-  result = run(LaneIndexEstimator(), navi(count=1, distance=30), own_left=0, second_left=(1, 127), right_edge=None)
+  result = run(LaneIndexEstimator(), navi(count=1, distance=130), own_left=0, second_left=(1, 127), right_edge=None)
   assert (result.lane_from_left, result.lane_from_right, result.lane_count, result.agreement) == (2, 0, 0, -1)
   # Two lanes to our right but TMAP says two lanes in all.
-  result = run(LaneIndexEstimator(), navi(count=2, distance=30), own_left=-1, right_edge=-8.0)
+  result = run(LaneIndexEstimator(), navi(count=2, distance=130), own_left=-1, right_edge=-8.0)
   assert (result.lane_from_left, result.lane_from_right, result.lane_count, result.agreement) == (0, 3, 0, -1)
 
 
 def test_three_or_more_lanes_right_is_a_lower_bound():
   # Camera lane 2 and "3 or more" to the right needs at least 5 lanes; TMAP's 3 conflicts and is not counted.
-  result = run(LaneIndexEstimator(), navi(count=3, distance=30), own_left=0, second_left=(1, 127), right_edge=-11.0)
+  result = run(LaneIndexEstimator(), navi(count=3, distance=130), own_left=0, second_left=(1, 127), right_edge=-11.0)
   assert (result.lane_from_left, result.lane_from_right, result.lane_count, result.agreement) == (2, 0, 0, -1)
   assert result.edge_right_lanes == 3
   result = run(LaneIndexEstimator(), navi(count=5), own_left=1, right_edge=-11.0)
@@ -136,11 +148,63 @@ def test_three_or_more_lanes_right_is_a_lower_bound():
   assert run(LaneIndexEstimator(), own_left=1, right_edge=-11.0).lane_from_right == 0   # no TMAP
 
 
-@pytest.mark.parametrize('state', [navi(distance=900), navi(visible=False)])
-def test_tmap_far_or_hidden_is_not_combined(state):
+@pytest.mark.parametrize('state', [navi(distance=900), navi(visible=False), navi(distance=99), navi(distance=0)])
+def test_tmap_far_hidden_or_too_close_is_not_combined(state):
+  # Closer than 100 m the turn pockets open and the car may be in one (12/06 drive)
   result = run(LaneIndexEstimator(), state, own_left=-1, right_edge=-5.0)
   assert (result.lane_from_left, result.lane_from_right, result.lane_count, result.agreement) == (0, 2, 0, 0)
-  assert result.navi.current.count == 3
+  assert result.navi.current.count == 3 and result.navi_through_lanes == 0
+
+
+@pytest.mark.parametrize('distance, combined', [(100, True), (300, True), (301, False)])
+def test_navi_is_combined_100_to_300_m_before_its_point(distance, combined):
+  result = run(LaneIndexEstimator(), navi(distance=distance), own_left=-1, right_edge=-5.0)
+  assert (result.left_source == 'navi+edge') == combined
+  assert result.navi_through_lanes == (3 if combined else 0)
+
+
+def test_naver_provider_and_pockets_are_read():
+  state = naver([LEFT_POCKET, 0, 0, 2 | RIGHT_POCKET])
+  assert state.current.provider == 'naver' and state.current.current_lane is None
+  assert state.current.etc_info == (LEFT_POCKET, 0, 0, 2 | RIGHT_POCKET)
+  assert navi_lane_state(GUIDANCE).current.provider == ''   # TMAP lane4 sends none
+
+
+@pytest.mark.parametrize('provider', ['NAVER', 'naver!', 'x' * 17, '', 5, None, ['naver']])
+def test_a_bad_provider_is_dropped(provider):
+  assert parse_navi_lane({'count': 2, 'provider': provider}).provider == ''
+
+
+@pytest.mark.parametrize('etc_info, through', [
+  ((0, 0, 0), 3),
+  ((LEFT_POCKET, LEFT_POCKET, 0, 0, RIGHT_POCKET), 2),   # 12/06: two left-turn pockets and a right-turn pocket
+  ((0, LEFT_POCKET, 0), 3),                             # a pocket in the middle is not taken off
+  ((RIGHT_POCKET, 0, LEFT_POCKET), 3),                  # nor one on the wrong side
+  ((2, LEFT_POCKET, 0, 0), 4),                          # a bus lane before the pocket: as sent
+  ((LEFT_POCKET, RIGHT_POCKET), 0),                     # nothing goes through: navi is not combined
+  ((LEFT_POCKET | 128, 1 | (7 << 12), 0), 2),           # other bits do not matter
+])
+def test_naver_through_lanes(etc_info, through):
+  assert through_lanes(naver(etc_info).current) == through
+
+
+def test_through_lanes_are_naver_only():
+  pockets = (LEFT_POCKET, 0, 0)
+  assert through_lanes(NaviLane(3, etc_info=pockets)) == 3                       # TMAP's etcInfo means something else
+  assert through_lanes(NaviLane(3, etc_info=pockets[:2], provider='naver')) == 3  # not one per lane
+
+
+def test_naver_pockets_are_not_lanes_the_car_is_between():
+  # 12/06 drive: camera lane 1, one lane to the right, Naver 4 lanes with a left- and a right-turn pocket at the
+  # intersection 180 m ahead. The full count conflicted with the sensors; the 2 through lanes agree.
+  result = run(LaneIndexEstimator(), naver([LEFT_POCKET, 0, 0, RIGHT_POCKET]), own_left=1, right_edge=-5.0)
+  assert (result.lane_from_left, result.lane_from_right, result.lane_count, result.agreement) == (1, 2, 2, 1)
+  assert result.navi_through_lanes == 2
+  # The side the camera cannot see is filled from the through lanes, not the full count
+  result = run(LaneIndexEstimator(), naver([LEFT_POCKET, LEFT_POCKET, 0, 0, 0]), own_left=-1, right_edge=-5.0)
+  assert (result.lane_from_left, result.left_source, result.lane_count) == (2, 'navi+edge', 3)
+  result = run(LaneIndexEstimator(), naver([LEFT_POCKET, RIGHT_POCKET]), own_left=-1, right_edge=-5.0)
+  assert (result.left_source, result.lane_count, result.navi_through_lanes) == ('', 0, 0)
 
 
 def test_vote_needs_observations_and_a_majority():
@@ -213,6 +277,13 @@ def test_fill_carrot_man(custom):
   assert (value.navi.count, value.navi.distanceM, value.navi.currentLane, value.navi.hasCurrentLane) == (3, 240, 2, True)
   assert list(value.navi.available) == [1, 1, 1] and list(value.navi.turnInfo) == [1, 1, 1]
   assert [(lane.count, lane.hasCurrentLane) for lane in value.naviAhead] == [(4, False)]
+  assert value.navi.provider == '' and value.naviThroughLanes == 3
+
+  message = custom.CarrotMan.new_message()
+  fill_lane_estimate(message.laneEstimate, run(LaneIndexEstimator(), naver([LEFT_POCKET, 0, 0]), own_left=1,
+                                               right_edge=-5.0))
+  value = message.as_reader().laneEstimate
+  assert (value.navi.provider, value.navi.count, value.naviThroughLanes, value.navi.hasCurrentLane) == ('naver', 3, 2, False)
 
   empty = custom.CarrotMan.new_message()
   fill_lane_estimate(empty.laneEstimate, run(LaneIndexEstimator(), NaviLaneState(None)))

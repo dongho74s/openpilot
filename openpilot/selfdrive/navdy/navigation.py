@@ -310,8 +310,8 @@ class FeedbackTracker:
     self.lanes = (session, sequence, lanes, received_at - age / 1000, deadline)
 
   def lane(self, now):
-    """TMAP lane guidance from Navdy's laneFeedback (NaviLaneState), or None: link or lanes not fresh, guidance not
-    active, or no lane export. Log-only (carrotMan.laneEstimate)."""
+    """Navi lane guidance (TMAP or Naver) from Navdy's laneFeedback (NaviLaneState), or None: link or lanes not fresh,
+    guidance not active, or no lane export. Log-only (carrotMan.laneEstimate)."""
     if not 0 <= now - self.received_at < LINK_TTL or self.lanes is None:
       return None
     _, _, lanes, captured, deadline = self.lanes

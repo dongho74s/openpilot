@@ -61,19 +61,21 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	struct LaneEstimate {
 		laneFromLeft @0 : Int8;      # 1 = leftmost lane (3 s vote)
 		laneFromRight @1 : Int8;     # 1 = rightmost lane
-		laneCount @2 : Int8;         # camera + edge when both are known, else TMAP near its lane point unless it conflicts
+		laneCount @2 : Int8;         # camera + edge when both are known, else the navi through lanes unless they conflict
 		leftSource @3 : Text;        # 'camera', 'navi+edge' or ''
 		rightSource @4 : Text;       # 'edge', 'navi+camera' or ''
-		agreement @5 : Int8;         # 1 camera, edge and TMAP count agree; -1 TMAP conflicts with a sensor; 0 not comparable
+		agreement @5 : Int8;         # 1 camera, edge and navi through lanes agree; -1 navi conflicts with a sensor; 0 not comparable
 		cameraLeftLane @6 : Int8;    # this frame's camera line rule: 1, 2 or 0
 		edgeRightLanes @7 : Int8 = -1; # this frame's lanes right of ours from the radar edge: 0..2, 3 = 3 or more, -1 none
-		naviExport @8 : Bool;        # the Navdy-edition TMAP exports lanes (laneExport 1), even with no lane now
-		naviPresent @9 : Bool;       # navi holds fresh TMAP lane guidance
+		naviExport @8 : Bool;        # the Navdy-edition navi app (TMAP or Naver) exports lanes (laneExport 1), even with no lane now
+		naviPresent @9 : Bool;       # navi holds fresh lane guidance
 		navi @10 : NaviLane;
 		naviAhead @11 : List(NaviLane);
+		naviThroughLanes @12 : Int8; # navi lanes checked against the sensors (100-300 m before the point, Naver pockets taken off); 0 none
 	}
 
-	# TMAP CarrotUiStateData lane guidance as sent (RGData nLaneCount, nLaneDist, nCurrentLane, ...).
+	# Navi lane guidance as sent: TMAP CarrotUiStateData (RGData nLaneCount, nLaneDist, nCurrentLane, ...) or Naver Map
+	# (no currentLane; turnInfo / etcInfo with Naver's own bits, see provider).
 	struct NaviLane {
 		count @0 : Int8;
 		distanceM @1 : Int32;        # to the lane guidance point; -1 unknown
@@ -86,6 +88,7 @@ struct CarrotMan @0x81c2f05a394cf4af {
 		turnInfo @8 : List(Int32);
 		etcInfo @9 : List(Int32);
 		hasCurrentLane @10 : Bool;
+		provider @11 : Text;         # 'naver' from the Naver Map export; '' when not sent (TMAP lane4 sends none)
 	}
 
 	# Display-only observations; never inputs to speed control.
