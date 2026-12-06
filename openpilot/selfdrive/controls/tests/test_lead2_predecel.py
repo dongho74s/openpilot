@@ -440,15 +440,53 @@ def test_cap_starts_from_the_last_output():
   assert cap.apply(0.1, math.nan, -0.5) == 0.1 and cap.cap is None
 
 
-@pytest.mark.parametrize('cp, ok', [
-  (dict(brand='gm', carFingerprint='CHEVROLET_TRAVERSE', openpilotLongitudinalControl=True, radarUnavailable=False), True),
-  (dict(brand='gm', carFingerprint='CHEVROLET_TRAVERSE', openpilotLongitudinalControl=False, radarUnavailable=False), False),
-  (dict(brand='gm', carFingerprint='CHEVROLET_TRAVERSE', openpilotLongitudinalControl=True, radarUnavailable=True), False),
-  (dict(brand='gm', carFingerprint='CHEVROLET_BOLT_EUV', openpilotLongitudinalControl=True, radarUnavailable=False), False),
-  (dict(brand='hyundai', carFingerprint='CHEVROLET_TRAVERSE', openpilotLongitudinalControl=True, radarUnavailable=False), False),
-])
-def test_supported_only_on_the_measured_setup(cp, ok):
-  assert l2.lead2_predecel_supported(SimpleNamespace(**cp)) is ok
+@pytest.mark.parametrize('brand, fingerprint', [('gm', 'CHEVROLET_TRAVERSE'), ('gm', 'CHEVROLET_VOLT'),
+                                                ('gm', 'CHEVROLET_MALIBU'), ('gm', 'CHEVROLET_MALIBU_ASCM')])
+@pytest.mark.parametrize('long, radar_unavailable, ok', [(True, False, True), (False, False, False), (True, True, False),
+                                                         (False, True, False)])
+def test_supported_on_any_gm_car_with_a_radar_under_openpilot_long(brand, fingerprint, long, radar_unavailable, ok):
+  # user request 2026-12-06: every GM car with a radar, not only the Traverse it was measured on (which GM layouts
+  # really come with a radar and openpilot long: test_lead2_predecel_gm_cars.py)
+  cp = SimpleNamespace(brand=brand, carFingerprint=fingerprint, openpilotLongitudinalControl=long,
+                       radarUnavailable=radar_unavailable)
+  assert l2.lead2_predecel_supported(cp) is ok
+
+
+@pytest.mark.parametrize('brand, fingerprint', [('hyundai', 'KIA_EV6'), ('toyota', 'TOYOTA_RAV4_TSS2'),
+                                                ('honda', 'HONDA_CIVIC_2022'), ('hyundai', 'CHEVROLET_TRAVERSE'),
+                                                ('', 'CHEVROLET_TRAVERSE')])
+def test_other_brands_are_not_supported(brand, fingerprint):
+  # user request 2026-12-06 ("gm만 적용"): their radars were never looked at
+  cp = SimpleNamespace(brand=brand, carFingerprint=fingerprint, openpilotLongitudinalControl=True, radarUnavailable=False)
+  assert not l2.lead2_predecel_supported(cp)
+
+
+def test_unknown_car_params_are_not_supported():
+  assert not l2.lead2_predecel_supported(SimpleNamespace())
+
+
+def test_the_setting_shows_only_for_gm_and_stays_off_by_default():
+  import json
+  from pathlib import Path
+  root = Path(l2.__file__).resolve().parents[2]
+
+  def find(x):
+    if isinstance(x, dict):
+      if x.get('name') == l2.LEAD2_PREDECEL_PARAM:
+        return x
+      x = list(x.values())
+    if isinstance(x, list):
+      for v in x:
+        found = find(v)
+        if found is not None:
+          return found
+    return None
+  entry = find(json.loads((root / 'carrot_settings.json').read_text(encoding='utf-8')))
+  assert entry is not None and entry['default'] == 0
+  brands = {p.name for p in (root.parents[1] / 'opendbc_repo' / 'opendbc' / 'car').iterdir()
+            if (p / 'interface.py').is_file() and p.name != 'mock'}
+  assert 'gm' in brands and len(brands) > 5
+  assert set(entry['hidden_brands']) == brands - {'gm'}
 
 
 # 12/01 11:46 (rlog 0000028c--311f4d1552--12, radarState from logMonoTime 63048.0 s - 1.5 s to + 4 s): the car ahead
