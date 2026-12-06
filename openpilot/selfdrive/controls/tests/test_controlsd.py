@@ -11,7 +11,7 @@ from openpilot.selfdrive.controls.lib.eps_fault_hold import EpsTemporaryFaultHol
 
 def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, min_speed=0.0,
                      active=True, always_lateral=False, lat_enabled=True, temporary_fault=False,
-                     permanent_fault=False, gear="drive"):
+                     permanent_fault=False, gear="drive", saved=False):
   # Execute the production state_control path through its lateral gating call,
   # without starting hardware, IPC, model inference, or actuator controllers.
   path = Path(__file__).parents[1] / "controlsd.py"
@@ -28,11 +28,13 @@ def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, 
   controls.eps_fault_hold = EpsTemporaryFaultHold(brand == "gm")
   controls.CP = SimpleNamespace(brand=brand, steerAtStandstill=supported, minSteerSpeed=min_speed,
                                lateralTuning=SimpleNamespace(which=lambda: "angle"))
-  controls.params = SimpleNamespace(get_float=lambda _key: 0.0, get_bool=lambda key: always_lateral if key == "AlwaysLateral" else False)
+  # Always Lateral comes from card in carState.alwaysLateral; the saved setting must not matter to controlsd
+  controls.params = SimpleNamespace(get_float=lambda _key: 0.0, get_bool=lambda key: saved if key == "AlwaysLateral" else False)
   controls.is_vw_meb = False
   controls.lateral_startup = SimpleNamespace(ready=True, update=lambda *_args: True)
   controls.VM = SimpleNamespace(update_params=lambda *_args: None, calc_curvature=lambda *_args: 0.0)
   state = car.CarState.new_message(vEgo=speed, standstill=stopped, gearShifter=gear, latEnabled=lat_enabled,
+                                   alwaysLateral=always_lateral,
                                    steerFaultTemporary=temporary_fault, steerFaultPermanent=permanent_fault)
   controls.sm = {
     "carState": state,
@@ -59,6 +61,16 @@ def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, 
 @pytest.mark.parametrize("active,always_lateral", [(True, False), (False, True)])
 def test_tesla_can_steer_at_true_standstill(active, always_lateral):
   assert run_lateral_gate(active=active, always_lateral=always_lateral)
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+@pytest.mark.parametrize('saved', [False, True])
+def test_always_lateral_is_what_card_sent(always_lateral, saved):
+  # card decides it (the saved AlwaysLateral, or this drive's long-cancel value; CancelButtonMode 2) and sends it in
+  # carState.alwaysLateral; controlsd does not read the saved setting (Codex review 2026-12-06 round 5)
+  kwargs = dict(brand='toyota', speed=15.0, stopped=False, saved=saved, always_lateral=always_lateral)
+  assert run_lateral_gate(**kwargs, active=False) == always_lateral
+  assert run_lateral_gate(**kwargs, active=True)
 
 
 @pytest.mark.parametrize('active,always_lateral,expected', [(False, False, False), (True, False, True), (False, True, True)])

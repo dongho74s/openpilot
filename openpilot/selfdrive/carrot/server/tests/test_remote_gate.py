@@ -733,7 +733,7 @@ def test_device_params_outside_the_catalog_need_their_own_type_and_range(tmp_pat
 
 
 def test_remote_cancel_button_mode_keeps_only_the_modes_that_turn_steering_off(tmp_path, monkeypatch):
-  # Mode 2 makes a long cancel press switch AlwaysLateral on, which remote sessions may not write themselves.
+  # Mode 2 makes a long cancel press switch Always Lateral on for the drive, which remote sessions may not write.
   async def body():
     async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
       monkeypatch.setattr(remote_gate, "_catalog_names", lambda: CATALOG | {"CancelButtonMode"})

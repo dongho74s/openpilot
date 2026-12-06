@@ -34,7 +34,7 @@ def test_pcm_set_resume_and_adjustments_replace_stale_speed(monkeypatch, brand, 
   helper._prepare_brake_gas = lambda CS, CC: None
   helper._update_cruise_buttons = lambda CS, CC, speed: speed
   helper._update_carrot_man = lambda sm: None
-  sm = {'carControl': car.CarControl(enabled=True)}
+  sm = {'carControl': car.CarControl(enabled=True), 'deviceState': SimpleNamespace(startedMonoTime=0)}
   sm = type('SM', (dict,), {'alive': {'longitudinalPlan': False, 'radarState': False, 'drivingModelData': False}})(sm)
   cs = car.CarState(gearShifter='drive', vEgo=21., vEgoCluster=21.,
                     cruiseState={'available': True, 'enabled': True})

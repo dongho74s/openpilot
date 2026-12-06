@@ -147,8 +147,8 @@ def filter_web_settings_answer(payload: dict) -> dict:
 
 
 # Catalog settings a remote session writes only up to this value (all start at 0): the higher values start a control
-# path remote sessions may not reach. CancelButtonMode 2 makes a long cancel press switch AlwaysLateral, which a remote
-# session may not write itself. remote_gate refuses the higher values; the snapshot leaves them out of the page.
+# path remote sessions may not reach. CancelButtonMode 2 makes a long cancel press switch Always Lateral for the drive,
+# which a remote session may not write itself. remote_gate refuses the higher values; the snapshot leaves them out of the page.
 REMOTE_CATALOG_MAX = {"CancelButtonMode": 1}
 
 

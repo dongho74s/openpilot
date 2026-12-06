@@ -246,6 +246,9 @@ struct CarState {
   softHoldActive @60 :Int16;    #0: not active, 1: active ready, 2: activated
   activateCruise @61 :Int16;
   latEnabled @62 :Bool;
+  # Always Lateral (steering without engagement) now, decided by card: this drive's value from a CancelButtonMode 2
+  # long cancel, else the saved AlwaysLateral; false before card knows the drive (selfdrive/car/cruise.py)
+  alwaysLateral @115 :Bool;
   pcmCruiseGap @63 :Int16;      #0: can't read, 1,2,3,4: gap setting
   speedLimit @64 :Float32;
   speedLimitDistance @65 :Float32;

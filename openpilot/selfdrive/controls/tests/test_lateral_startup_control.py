@@ -60,6 +60,7 @@ def control_fixture():
   sm.recv_frame = {'longitudinalPlan': 1}
   sm['carState'].gearShifter = 'drive'
   sm['carState'].latEnabled = True
+  sm['carState'].alwaysLateral = True  # card's Always Lateral (the saved AlwaysLateral below)
   settings = {'AlwaysLateral': True, 'SteerRatioRate': 88, 'CustomSR': 0, 'LatSmoothSec': 13}
   params = NS(get_float=lambda k: float(settings.get(k, 0)), get_int=lambda k: int(settings.get(k, 0)),
               get_bool=lambda k: bool(settings.get(k, False)))

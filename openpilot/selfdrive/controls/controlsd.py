@@ -194,7 +194,9 @@ class Controls:
     driving_gear = CS.gearShifter not in (gear.neutral, gear.park, gear.reverse, gear.unknown)
     # modeld is switching the internal model or its new history is filling (modeld.LiveSwitch); read every frame
     model_switching = self.model_switching = self.params.get_bool("InternalModelSwitching")
-    lateral_enabled = driving_gear and self.params.get_bool("AlwaysLateral") and not model_switching
+    # Always Lateral as card decided it: the saved AlwaysLateral, or this drive's value from a long cancel press
+    # (CancelButtonMode 2); false before card knows the drive (cruise.py always_lateral_now)
+    lateral_enabled = driving_gear and CS.alwaysLateral and not model_switching
     #self.soft_hold_active = CS.softHoldActive #car.OnroadEvent.EventName.softHold in [e.name for e in self.sm['onroadEvents']]
 
     # Check which actuators can be enabled

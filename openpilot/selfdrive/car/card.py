@@ -90,9 +90,11 @@ class Car:
 
   def __init__(self, CI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
+    # deviceState: card follows the drive by its start time, for this drive's Always Lateral (cruise.py _sync_always_lateral_drive)
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'carrotMan', 'longitudinalPlan',
                                    'radarState', 'modelV2', 'drivingModelData', 'customReservedRawData0',
-                                   'liveParameters', 'livePose', 'selfdriveState', 'lateralPlan', 'controlsState'])
+                                   'liveParameters', 'livePose', 'selfdriveState', 'lateralPlan', 'controlsState',
+                                   'deviceState'])
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'customReservedRawData1'])
 
     self.can_rcv_cum_timeout_counter = 0
@@ -172,6 +174,10 @@ class Car:
     if prev_cp is not None:
       self.params.put("CarParamsPrevRoute", prev_cp)
 
+    # manager clears CarParams at manager start and on the onroad transition, and card writes it below before its loop:
+    # finding it means an earlier card of this drive reached its loop (Always Lateral, cruise.py)
+    card_restarted = self.params.get("CarParams") is not None
+
     # Write CarParams for controls and radard
     cp_bytes = self.CP.to_bytes()
     self.params.put("CarParams", cp_bytes)
@@ -179,7 +185,7 @@ class Car:
     self.params.put_nonblocking("CarParamsPersistent", cp_bytes)
 
     self.mock_carstate = MockCarState()
-    self.v_cruise_helper = VCruiseCarrot(self.CP) #VCruiseHelper(self.CP)
+    self.v_cruise_helper = VCruiseCarrot(self.CP, card_restarted) #VCruiseHelper(self.CP)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.experimental_mode = self.params.get_bool("ExperimentalMode")
@@ -405,6 +411,7 @@ class Car:
     CS.softHoldActive = self.v_cruise_helper._soft_hold_active
     CS.activateCruise = self.v_cruise_helper._activate_cruise
     CS.latEnabled = self.v_cruise_helper._lat_enabled
+    CS.alwaysLateral = self.v_cruise_helper.always_lateral_now()  # controlsd's Always Lateral (cruise.py)
     CS.useLaneLineSpeed = self.v_cruise_helper.useLaneLineSpeedApply
     CS.carrotCruise = 1 if self.v_cruise_helper.carrot_cruise_active else 0
 

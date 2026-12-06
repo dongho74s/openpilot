@@ -90,11 +90,13 @@ Use `CruiseButtonMode=0` first if you want predictable grid-based `+/-` behavior
 
 In modes `0` and `1`, a **long cancel press disengages lateral control**.
 
-In mode `2`, a long cancel press (`CruiseButtonLongDelay` plus 0.3 s, about 0.7 s at the default 40; see the table below) cancels cruise on the press and, once it counts as a long press, flips the saved `AlwaysLateral` (Always Lateral) setting.
+In mode `2`, a long cancel press (`CruiseButtonLongDelay` plus 0.3 s, about 0.7 s at the default 40; see the table below) cancels cruise on the press and, once it counts as a long press, flips the Always Lateral that applies now. Each long press switches it the other way.
 
 - Turning it on also allows lateral control, so openpilot steers right away without engaging (in D, above the car's minimum steering speed). The C4 screen shows the path in grey.
 - Turning it off also disengages lateral control. Press SET or RES to engage again.
-- It is the same value as the Always Lateral toggle in Carrot Web, so it carries over to the next drive.
+- The switch lasts for this drive only. At ignition off (and when the device starts again) it goes back to the value saved in Carrot Web's Always Lateral setting (`AlwaysLateral`); a long press never changes that saved value.
+- Once switched by a long press, that value wins over the Carrot Web setting until the drive ends.
+- If openpilot's car process restarts during a drive (rare, after an error), Always Lateral stays off until the next long press, even when the saved setting is on: the restarted process cannot know what an earlier long press set. Modes `0` and `1` keep the saved setting.
 - It also works in P. A cancel press in P no longer shuts the device down (2026-12-05).
 - Nothing changes if the car's CAN signal or the wheel-button frames (GM 0x1E1, more than 0.1 s apart) dropped out or were invalid at any point while the button was held, so a missed release cannot turn a short press into a long one. Release and hold it again.
 - A remote Carrot Web session cannot pick `2` (only `0` and `1`), for the same reason it cannot change Always Lateral. Pick it in Carrot Web opened on the same network as the device. A `2` already set still shows as `2` remotely and can only be changed to `0` or `1` there.
@@ -147,7 +149,7 @@ Vehicles that do not report paddle events will not respond. Left and right paddl
 | RES/+ or SET/- | Move repeatedly to the next or previous 10 km/h grid point |
 | Following-gap | Cycle `MyDrivingMode`: eco → safe → normal → high speed |
 | LFA | Temporarily toggle lane-mode speed application |
-| Cancel | Cancel cruise and disengage lateral control. With `CancelButtonMode=2`, switch the Always Lateral setting on or off |
+| Cancel | Cancel cruise and disengage lateral control. With `CancelButtonMode=2`, switch Always Lateral on or off for this drive |
 
 <a id="speed-units"></a>
 ## 2. Speed units
