@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["75b9c6c6"],
+      "ko": "캔슬버튼작동모드 2의 상시 조향을 이번 주행만: 캔슬을 길게 누를 때마다 상시 조향이 켜짐·꺼짐을 번갈아 하고, 이번 주행에만 쓰입니다. 시동을 끄면 당근웹의 상시 조향 설정값으로 돌아가며, 길게 누르기는 그 설정값을 바꾸지 않습니다. 주행 중 차량 프로세스가 오류로 다시 시작되면 다음에 길게 누를 때까지 꺼집니다. 모드 0·1은 그대로입니다. 실차 확인 전입니다.",
+      "en": "Cancel Button Mode 2 switches Always Lateral for this drive only: each long cancel press turns it on or off for the current drive. At ignition off it goes back to the Always Lateral setting in Carrot Web, which a long press never changes. If the car process restarts after an error during a drive, it stays off until the next long press. Modes 0 and 1 are unchanged. Not yet checked in a real car."
+    },
+    {
       "commits": ["8771d23b", "27d94523", "f71df4f5", "3bc624ef"],
       "ko": "새 설정 '앞의 앞차 감속 미리 대비'(차량간격, 기본 꺼짐, 트래버스만): 레이더가 앞차 앞의 차가 브레이크를 밟는 것을 보면, 앞차가 따라 밟기 전에 필요한 만큼만(최대 -1.0m/s²) 천천히 미리 줄입니다. 가속을 더하거나 기존 브레이크를 약하게 하지는 않습니다. 실차 확인 전입니다.",
       "en": "New setting 'Ease off early when the car ahead of the lead brakes' (following gap, off by default, Traverse only): when the radar sees the car ahead of the lead braking, it slows gently by just what is needed (at most -1.0 m/s²) before the lead brakes. It never adds acceleration or weakens braking. Not yet checked in a real car."
