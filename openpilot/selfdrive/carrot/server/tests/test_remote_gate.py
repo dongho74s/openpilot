@@ -731,6 +731,20 @@ def test_device_params_outside_the_catalog_need_their_own_type_and_range(tmp_pat
   run(body())
 
 
+
+def test_remote_cancel_button_mode_keeps_only_the_modes_that_turn_steering_off(tmp_path, monkeypatch):
+  # Mode 2 makes a long cancel press switch Always Lateral on for the drive, which remote sessions may not write.
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, _):
+      monkeypatch.setattr(remote_gate, "_catalog_names", lambda: CATALOG | {"CancelButtonMode"})
+      token, _ = await session_cookie(c)
+      for value in (0, 1, "0", "1"):
+        assert (await _post_param(c, token, "CancelButtonMode", value)).status == 200, value
+      for value in (2, "2", -1, True, 1.0, None, "mode"):
+        r = await _post_param(c, token, "CancelButtonMode", value)
+        assert r.status == 400 and (await r.json())["error"] == "bad_value", value
+  run(body())
+
 CONTROL_AND_MONITORING_KEYS = (
   "AlwaysLateral", "AutoEngage", "DisableMinSteerSpeed", "DriverMonitoringEnabled", "DriverMonitoringMode",
   "SimulationIgnorePhoneDM", "CruiseButtonTest1", "CruiseButtonTest2", "CruiseButtonTest3", "FcwWarningTest",
@@ -919,3 +933,22 @@ def test_polled_status_reads_keep_states_and_drop_free_text():
   assert fixed["jetlink"]["reason"] == "Host not connected", "the card's translated reasons stay"
   for path in ("/api/vision_test/status", "/api/egpu/model", "/api/internal_model"):
     assert path in remote_gate.REMOTE_RESPONSE_FILTERS, path
+
+
+def test_remote_settings_snapshot_offers_cancel_button_mode_only_up_to_1():
+  # The page builds its choices from min/max, so a remote page must not offer the CancelButtonMode 2 the gate refuses,
+  # but a 2 already set on the device's own network keeps its range so the page shows 2, not an off switch.
+  from openpilot.selfdrive.carrot.server.services import remote_filters as rf
+  cancel = {"name": "CancelButtonMode", "min": 0, "max": 2, "default": 0}
+  other = {"name": "CruiseButtonLongDelay", "min": 30, "max": 100}
+  catalog = {"groups": ["b"], "items_by_group": {"b": [cancel, other]}}
+  for current, expected_max in ((0, 1), (1, 1), ("1", 1), (2, 2), ("2", 2), (None, 1)):
+    values = {"CruiseButtonLongDelay": 40} if current is None else {"CancelButtonMode": current}
+    out = rf.filter_settings_snapshot({"ok": True, "settings": catalog, "values": values, "device_values": {}})
+    assert out["settings"]["items_by_group"]["b"] == [dict(cancel, max=expected_max), other], current
+    assert out["values"] == values
+  assert cancel["max"] == 2, "the cached catalog itself is left alone"
+  assert "/api/settings" not in remote_gate.REMOTE_RESPONSE_FILTERS, "the legacy catalog keeps its compressed answer"
+  for name, limit in rf.REMOTE_CATALOG_MAX.items():
+    check = remote_gate.REMOTE_CATALOG_WRITE_VALUES[name]
+    assert check(limit) and check(str(limit)) and check(0) and not check(limit + 1) and not check(str(limit + 1))

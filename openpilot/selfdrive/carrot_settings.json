@@ -406,7 +406,8 @@
                 "SpeedTFFactor",
                 "TFollowDecelBoost",
                 "ComfortBrake",
-                "FollowDecelStrength"
+                "FollowDecelStrength",
+                "Lead2Predecel"
               ]
             },
             {
@@ -1819,15 +1820,15 @@
       "group": "버튼설정",
       "name": "CancelButtonMode",
       "title": "캔슬버튼작동모드(0)",
-      "descr": "크루즈 취소 버튼을 짧게 눌렀을 때 무엇을 끌지 정합니다.\n0: 속도 조절(크루즈)만 끕니다. 상시 조향이 켜져 있으면 조향은 계속됩니다.\n1: 속도 조절과 조향을 함께 끕니다.\n길게 누르면 설정과 상관없이 둘 다 끕니다. 취소한 뒤에는 + / - / SET / RES를 누를 때까지 크루즈가 자동으로 켜지지 않습니다.",
+      "descr": "크루즈 취소 버튼을 눌렀을 때 무엇을 끌지 정합니다.\n0: 짧게 누르면 속도 조절(크루즈)만 끕니다. 상시 조향이 켜져 있으면 조향은 계속됩니다. 길게 누르면 조향도 끕니다.\n1: 짧게 눌러도 속도 조절과 조향을 함께 끕니다. 길게 누르면 둘 다 끕니다.\n2: 짧게 누르면 0과 같습니다. 길게(크루즈버튼롱딜레이보다 0.3초 더, 기본 약 0.7초) 누를 때마다 이번 주행의 상시 조향을 켜고 끄기를 번갈아 합니다. 켜면 인게이지 없이 바로 조향을 돕고 화면 경로가 회색으로 보이며, 끄면 조향도 끕니다. 이번 주행에만 쓰이고, 시동을 끄면 상시 조향 설정에 저장된 값으로 돌아갑니다.\n모든 모드: 빠르게 두 번 누르면 나브디 앰비언트 조명을 끄거나 켭니다. 시동을 걸 때마다 켜짐으로 시작하고, 꺼 둔 동안은 과속 경고 빨간색도 켜지지 않습니다(나브디 HUD v195 이상). P단에 넣거나 문을 열면 잠시 원래 조명으로 돌아옵니다. P단에서 눌러도 기기는 꺼지지 않습니다.\n취소한 뒤에는 + / - / SET / RES를 누를 때까지 크루즈가 자동으로 켜지지 않습니다.",
       "egroup": "BUTN",
       "etitle": "Cancel Button Mode(0)",
-      "edescr": "Chooses what a short press of the cruise cancel button turns off.\n0: Only speed control (cruise). With Always Lateral on, steering keeps working.\n1: Both speed control and steering.\nA long press turns off both in either mode. After a cancel, cruise does not turn on automatically until you press + / - / SET / RES.",
+      "edescr": "Chooses what the cruise cancel button turns off.\n0: A short press turns off only speed control (cruise); with Always Lateral on, steering keeps working. A long press also turns off steering.\n1: Even a short press turns off both speed control and steering. A long press turns off both.\n2: A short press acts as 0. Each long press (Cruise Button Long Delay plus 0.3 s, about 0.7 s by default) switches Always Lateral on or off for this drive. On, it steers right away without engaging and the path shows in grey; off, it also stops steering. It lasts for this drive only: at ignition off it goes back to the saved Always Lateral setting.\nAll modes: two quick presses switch the Navdy ambient light off or on. Every drive starts with it on, and while it is off even the overspeed warning red stays dark (Navdy HUD v195 or later). Park or an open door brings the normal lighting back for that time. A press in P no longer turns the device off.\nAfter a cancel, cruise does not turn on automatically until you press + / - / SET / RES.",
       "cgroup": "按键设置",
       "ctitle": "取消按钮模式(0)",
-      "cdescr": "设置短按巡航取消按钮时关闭哪些功能。\n0: 只关闭速度控制（巡航）。开启“全时横向控制”时转向继续。\n1: 同时关闭速度控制和转向。\n长按时无论设置如何都会关闭两者。取消后，在按 + / - / SET / RES 之前巡航不会自动开启。",
+      "cdescr": "设置按巡航取消按钮时关闭哪些功能。\n0: 短按只关闭速度控制（巡航），开启“全时横向控制”时转向继续；长按也关闭转向。\n1: 短按也同时关闭速度控制和转向；长按关闭两者。\n2: 短按与 0 相同；每次长按（巡航按键长按延迟再加 0.3 秒，默认约 0.7 秒）在本次驾驶中开启或关闭“全时横向控制”。开启后无需激活即开始转向，路径显示为灰色；关闭后转向也停止。仅对本次驾驶有效，熄火后恢复为“全时横向控制”中保存的设置。\n所有模式：快速按两次可关闭或开启 Navdy 氛围灯。每次启动都从开启开始；关闭期间连超速警告红色也不会亮（Navdy HUD v195 及以上）。挂入 P 挡或开门时暂时恢复原来的灯光。在 P 挡按下也不会关闭设备。\n取消后，在按 + / - / SET / RES 之前巡航不会自动开启。",
       "min": 0,
-      "max": 1,
+      "max": 2,
       "default": 0,
       "unit": 1
     },
@@ -2180,13 +2181,13 @@
       "group": "시작",
       "name": "AlwaysLateral",
       "title": "상시 조향",
-      "descr": "크루즈가 꺼져 있어도 오픈파일럿이 핸들 조향을 계속 도와줍니다. 크루즈 메인 버튼을 켜거나 크루즈 버튼을 한 번 누르면(오토인게이지를 켜 두면 처음부터) 조향이 켜지고, P·N·R이 아니고 차가 조향할 수 있는 속도 이상일 때만 돕니다. 시동 후 처음 준비가 끝날 때까지는 조향하지 않습니다.",
+      "descr": "크루즈가 꺼져 있어도 오픈파일럿이 핸들 조향을 계속 도와줍니다. 크루즈 메인 버튼을 켜거나 크루즈 버튼을 한 번 누르면(오토인게이지를 켜 두면 처음부터) 조향이 켜지고, P·N·R이 아니고 차가 조향할 수 있는 속도 이상일 때만 돕니다. 시동 후 처음 준비가 끝날 때까지는 조향하지 않습니다. 인게이지 없이 조향 중이면 화면 경로가 회색으로 보입니다. 캔슬버튼작동모드가 2이면 취소 버튼을 길게 눌러 이번 주행 동안만 켜고 끌 수 있습니다(시동을 끄면 이 설정값으로 돌아갑니다).",
       "egroup": "START",
       "etitle": "Always Lateral",
-      "edescr": "openpilot keeps helping with steering even when cruise is off. Steering turns on once you switch on the cruise main button or press a cruise button (or from the start if Auto Engage is on), and it only steers when not in P, N or R and above the car's minimum steering speed. It does not steer until the system is first ready after startup.",
+      "edescr": "openpilot keeps helping with steering even when cruise is off. Steering turns on once you switch on the cruise main button or press a cruise button (or from the start if Auto Engage is on), and it only steers when not in P, N or R and above the car's minimum steering speed. It does not steer until the system is first ready after startup. While it steers without engagement, the path on screen is grey. With Cancel Button Mode 2, a long press of the cancel button switches it on or off for the current drive only (at ignition off it goes back to this setting).",
       "cgroup": "启动设置",
       "ctitle": "全时横向控制",
-      "cdescr": "即使巡航关闭，openpilot 也会继续帮助转向。打开巡航主开关或按一次巡航按钮后（开启“上路自动激活”则从一开始）启用转向，只在不是 P、N、R 挡且车速高于车辆最低转向速度时工作。启动后首次准备完成前不会转向。",
+      "cdescr": "即使巡航关闭，openpilot 也会继续帮助转向。打开巡航主开关或按一次巡航按钮后（开启“上路自动激活”则从一开始）启用转向，只在不是 P、N、R 挡且车速高于车辆最低转向速度时工作。启动后首次准备完成前不会转向。未激活而转向时，屏幕路径显示为灰色。取消按钮模式为 2 时，长按取消按钮可在本次驾驶中开启或关闭（熄火后恢复为此设置）。",
       "min": 0,
       "max": 1,
       "default": 0,
@@ -4004,6 +4005,25 @@
           "默认"
         ]
       }
+    },
+    {
+      "group": "차량간격",
+      "name": "Lead2Predecel",
+      "title": "앞의 앞차 감속 미리 대비(0)",
+      "descr": "트래버스 순정 레이더는 앞차 밑으로 그 앞 차까지 봅니다. 앞의 앞차가 브레이크를 밟으면(-1.0m/s²보다 세게 0.4초) 앞차도 곧 밟을 수밖에 없으니, 앞차가 밟기 전에 필요한 만큼만 미리 줄입니다(최대 -1.0m/s², 천천히 들어가고 천천히 풀림). 이미 그만큼 줄이고 있으면 바뀌는 것이 없고, 가속을 더하거나 기존 브레이크를 약하게 하지 않습니다.\n시속 20km 이상, 앞차 60m 안에서만 동작하고 깜빡이·차로 변경·페달·실험 모드에서는 쉽니다. 앞차가 대형차이거나 멀면 앞의 앞차가 안 보여 동작하지 않습니다.\n트래버스(순정 레이더, 오픈파일럿 종제어)에서만 동작하고 다른 GM 차에서는 켜도 바뀌는 것이 없습니다.\n0: 끔. 1: 켬. 실차 확인 전입니다.",
+      "egroup": "FDIST",
+      "etitle": "Prepare for the car ahead of the lead (0)",
+      "edescr": "The Traverse's stock radar sees under the lead to the car ahead of it. When that car brakes (harder than -1.0 m/s² for 0.4 s) the lead will soon have to brake too, so this slows down only as much as needed before the lead brakes (at most -1.0 m/s², eased in and out). If the car is already slowing that much nothing changes; it never adds acceleration or weakens braking.\nWorks above 20 km/h with the lead within 60 m, and pauses with a turn signal, lane change, pedal or Experimental mode. Behind a truck or a far lead the car ahead of it is not seen and nothing happens.\nOnly on the Traverse (stock radar, openpilot longitudinal control); on other GM cars it changes nothing.\n0: Off. 1: On. Not yet checked in a real car.",
+      "cgroup": "跟车距离",
+      "ctitle": "预判前车的前车减速 (0)",
+      "cdescr": "Traverse 原厂雷达能从前车下方看到前车的前车。前车的前车刹车（强于 -1.0 m/s² 持续 0.4 秒）时前车很快也必须刹车，因此在前车刹车之前只按需要提前减速（最多 -1.0 m/s²，缓慢介入并缓慢退出）。若本车已在相应减速则不变；不会增加加速或减弱已有制动。\n仅在 20 km/h 以上、前车 60 m 以内时工作，打转向灯、变道、踩踏板或实验模式时暂停。前车为大型车或较远时看不到前车的前车，不工作。\n仅在 Traverse（原厂雷达、openpilot 纵向控制）上工作，其他 GM 车型开启也无变化。\n0：关闭。1：开启。尚未实车验证。",
+      "hidden_brands": ["body", "chrysler", "ford", "honda", "hyundai", "mazda", "nissan", "psa", "rivian", "subaru", "tesla", "toyota", "volkswagen"],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "select",
+      "options": {"ko": ["0 끔", "1 켬"], "en": ["0 Off", "1 On"], "zh": ["0 关闭", "1 开启"]}
     },
     {
       "group": "감속제어",

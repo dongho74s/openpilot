@@ -86,8 +86,35 @@ Use `CruiseButtonMode=0` first if you want predictable grid-based `+/-` behavior
 |---:|---|
 | `0` | Cancel cruise while retaining lateral control |
 | `1` | Cancel cruise and disengage lateral control |
+| `2` | Same as `0` |
 
-A **long cancel press always disengages lateral control**, regardless of this mode.
+In modes `0` and `1`, a **long cancel press disengages lateral control**.
+
+In mode `2`, a long cancel press (`CruiseButtonLongDelay` plus 0.3 s, about 0.7 s at the default 40; see the table below) cancels cruise on the press and, once it counts as a long press, flips the Always Lateral that applies now. Each long press switches it the other way.
+
+- Turning it on also allows lateral control, so openpilot steers right away without engaging (in D, above the car's minimum steering speed). The C4 screen shows the path in grey.
+- Turning it off also disengages lateral control. Press SET or RES to engage again.
+- The switch lasts for this drive only. At ignition off (and when the device starts again) it goes back to the value saved in Carrot Web's Always Lateral setting (`AlwaysLateral`); a long press never changes that saved value.
+- Once switched by a long press, that value wins over the Carrot Web setting until the drive ends.
+- If openpilot's car process restarts during a drive (rare, after an error), Always Lateral stays off until the next long press, even when the saved setting is on: the restarted process cannot know what an earlier long press set. Modes `0` and `1` keep the saved setting.
+- It also works in P. A cancel press in P no longer shuts the device down (2026-12-05).
+- Nothing changes if the car's CAN signal or the wheel-button frames (GM 0x1E1, more than 0.1 s apart) dropped out or were invalid at any point while the button was held, so a missed release cannot turn a short press into a long one. Release and hold it again.
+- A remote Carrot Web session cannot pick `2` (only `0` and `1`), for the same reason it cannot change Always Lateral. Pick it in Carrot Web opened on the same network as the device. A `2` already set still shows as `2` remotely and can only be changed to `0` or `1` there.
+- A Bluetooth remote's long cancel (`cancelLong`) does the same.
+
+#### Cancel twice: Navdy ambient light off and on
+
+Whatever `CancelButtonMode` is set to, two quick presses of the wheel's cancel button switch the ambient light connected to the Navdy off, and two more switch it back on.
+
+- Both presses must be short (released within 0.5 s), and the second must start within 0.6 s of the first. It switches 0.6 s after the second press.
+- Three or more quick presses, a long press, or another wheel button in between switch nothing. Presses while the car's CAN signal dropped out or was invalid, and presses that overlap a cancel openpilot sends itself (cancelling the stock cruise), do not count. GM cars where openpilot controls speed, such as the Traverse, never send that cancel, so every press counts even while engaged.
+- Every press still cancels cruise as usual.
+- It applies to this drive only. Turning the car off forgets it, and the next drive starts with the light on. A restart of the Navdy link program (`navdy_bridge`) during the drive keeps this drive's choice. If the ignition state is briefly unknown, or the Navdy link program stalls for more than 1 second, the light is on until the comma confirms it is still the same drive, then goes off again. A double press made right after turning the car on, before openpilot has started the drive (usually within a second), is ignored.
+- While it is off, even the red overspeed warning blink stays dark. That needs Navdy HUD v195 or later; on earlier versions only the light goes off and the overspeed blink can still light it.
+- Park or an open door brings the normal lighting back, so the door lighting and the exit lighting after turning the car off work as before. Gear information missing for more than 1 second also brings it back. It goes off again once the doors are closed and the car leaves Park.
+- With Navdy HUD v195 or later, turning the car off while it is off (for example when the ignition-off arrives before Park) no longer skips the exit lighting. If the Navdy link drops for more than 3 seconds just before or right after the car is turned off, the exit lighting can still be skipped, as before.
+- It takes priority over `NavdyAmbientDarkOff` (dark-road off) and lighting set in the Wayon app. Switching it back on lets those apply as before. A Wayon lighting profile changed while it is off applies when it is switched back on or released by Park, an open door or turning the car off.
+- Turning driver monitoring off takes three cancel presses within 3 seconds, so the two can overlap. One more cancel within 3 seconds of the first press of a double press (including two more presses right away to switch the light back on) can also turn driver monitoring off for this drive.
 
 ### `LfaButtonMode`
 
@@ -122,7 +149,7 @@ Vehicles that do not report paddle events will not respond. Left and right paddl
 | RES/+ or SET/- | Move repeatedly to the next or previous 10 km/h grid point |
 | Following-gap | Cycle `MyDrivingMode`: eco → safe → normal → high speed |
 | LFA | Temporarily toggle lane-mode speed application |
-| Cancel | Cancel cruise and disengage lateral control |
+| Cancel | Cancel cruise and disengage lateral control. With `CancelButtonMode=2`, switch Always Lateral on or off for this drive |
 
 <a id="speed-units"></a>
 ## 2. Speed units

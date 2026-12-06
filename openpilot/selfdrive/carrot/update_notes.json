@@ -3,6 +3,26 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["75b9c6c6"],
+      "ko": "캔슬버튼작동모드 2의 상시 조향을 이번 주행만: 캔슬을 길게 누를 때마다 상시 조향이 켜짐·꺼짐을 번갈아 하고, 이번 주행에만 쓰입니다. 시동을 끄면 당근웹의 상시 조향 설정값으로 돌아가며, 길게 누르기는 그 설정값을 바꾸지 않습니다. 주행 중 차량 프로세스가 오류로 다시 시작되면 다음에 길게 누를 때까지 꺼집니다. 모드 0·1은 그대로입니다. 실차 확인 전입니다.",
+      "en": "Cancel Button Mode 2 switches Always Lateral for this drive only: each long cancel press turns it on or off for the current drive. At ignition off it goes back to the Always Lateral setting in Carrot Web, which a long press never changes. If the car process restarts after an error during a drive, it stays off until the next long press. Modes 0 and 1 are unchanged. Not yet checked in a real car."
+    },
+    {
+      "commits": ["8771d23b", "27d94523", "f71df4f5", "3bc624ef"],
+      "ko": "새 설정 '앞의 앞차 감속 미리 대비'(차량간격, 기본 꺼짐, 트래버스만): 레이더가 앞차 앞의 차가 브레이크를 밟는 것을 보면, 앞차가 따라 밟기 전에 필요한 만큼만(최대 -1.0m/s²) 천천히 미리 줄입니다. 가속을 더하거나 기존 브레이크를 약하게 하지는 않습니다. 실차 확인 전입니다.",
+      "en": "New setting 'Ease off early when the car ahead of the lead brakes' (following gap, off by default, Traverse only): when the radar sees the car ahead of the lead braking, it slows gently by just what is needed (at most -1.0 m/s²) before the lead brakes. It never adds acceleration or weakens braking. Not yet checked in a real car."
+    },
+    {
+      "commits": ["91057715"],
+      "ko": "캔슬 두 번으로 나브디 앰비언트 끄기·켜기, P단 캔슬로 기기 꺼짐 없앰: 핸들 캔슬 버튼을 짧게 두 번(0.6초 안) 누르면 나브디 앰비언트 조명이 꺼지고, 다시 두 번 누르면 켜집니다. 이번 주행에만 적용되고, 다음 주행은 켜진 상태로 시작합니다. 꺼 둔 동안은 과속 경고 빨간색도 켜지지 않는데, 이것은 나브디 HUD v195가 있어야 하고 그 전 버전에서는 조명만 꺼집니다. P단에 넣거나 문을 열면 원래 조명으로 돌아오고, 시동을 끈 뒤의 하차 조명도 그대로입니다. 누를 때마다 크루즈는 평소처럼 해제되고, 두 번 누른 뒤 3초 안에 한 번 더 누르면 운전자 감시도 꺼질 수 있습니다. 그리고 P단에서 캔슬 버튼을 눌러도 이제 콤마가 꺼지지 않습니다.",
+      "en": "Cancel twice to switch the Navdy ambient light, no shutdown on cancel in Park: two short presses of the wheel cancel button (within 0.6 s) turn the Navdy ambient light off, two more turn it back on. It applies to this drive only; every drive starts with the light on. While it is off the overspeed red stays off too, which needs Navdy HUD v195 (earlier versions only turn the light off). Park or an open door brings the normal light back, and the exit lighting after switching off works as before. Each press still cancels cruise, and one more press within 3 seconds can also turn driver monitoring off. Also, cancel in Park no longer shuts the comma down."
+    },
+    {
+      "commits": ["a1216992", "582c3355", "5e058c21", "f20f1ecb"],
+      "ko": "캔슬 길게 누르기로 상시 조향 켜기·끄기: 캔슬 버튼 모드(CancelButtonMode)를 2로 두면 짧게 누르기는 0과 같고, 길게(기본값이면 약 0.7초) 누르면 상시 조향(AlwaysLateral) 설정을 켜고 끕니다. 켜면 인게이지 없이 조향만 돕고 C4 화면의 경로가 회색으로 보이며, 끄면 조향도 해제됩니다. 바꾼 값은 당근웹의 상시 조향 설정과 같아서 다음 주행에도 이어지고, P단에서도 바뀝니다. 누르는 동안 차의 CAN이나 핸들 버튼 신호가 끊기면 바꾸지 않으니 떼었다가 다시 길게 누르세요. 원격 접속한 당근웹에서는 2를 고를 수 없습니다.",
+      "en": "Long cancel switches Always Lateral: with CancelButtonMode 2 a short cancel acts like mode 0, and a long press (about 0.7 s at the default) switches the Always Lateral setting on or off. On, it steers without engaging and the C4 path turns grey; off, steering is released too. The value is the Carrot Web Always Lateral setting, so it carries over to the next drive, and it also switches in Park. If the car's CAN or the wheel-button signal drops while you hold it, nothing changes: release and hold again. Remote Carrot Web cannot pick mode 2."
+    },
+    {
       "commits": ["481aa47b"],
       "ko": "현재 차로 추정 기록(로그 전용): 주행 중 지금 몇 번째 차로에 있는지를 차 카메라의 차선 종류, 레이더가 보는 도로 끝, 나브디판 티맵의 차선 안내로 계산해 주행 로그에만 남깁니다. 조향·감속·화면에는 쓰지 않습니다. 티맵 차선 안내는 나브디 HUD v194와 차선을 보내는 티맵이 있어야 들어오고, 없으면 카메라·레이더 값만 남습니다.",
       "en": "Current-lane estimate, log only: while driving, which lane you are in is worked out from the car camera's line types, the radar's road edge and the Navdy-edition TMAP lane guidance, and written to the drive log only. Steering, braking and the display do not use it. TMAP lanes need Navdy HUD v194 and the lane-exporting TMAP; without them only the camera and radar values are logged."

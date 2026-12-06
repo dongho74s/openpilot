@@ -37,11 +37,23 @@ NO_THROTTLE_COLORS = [
   rl.Color(242, 242, 242, 0),   # HSLF(112/360, 0.0, 0.95, 0.0)
 ]
 
+# Disengaged but steering (AlwaysLateral): the same fading path in grey, so it reads as "steering only".
+LATERAL_ONLY_COLORS = [
+  rl.Color(170, 170, 170, 115),
+  rl.Color(150, 150, 150, 95),
+  rl.Color(150, 150, 150, 0),
+]
+
 LANE_LINE_COLORS = {
   UIStatus.DISENGAGED: rl.Color(200, 200, 200, 255),
   UIStatus.OVERRIDE: rl.Color(255, 255, 255, 255),
   UIStatus.ENGAGED: rl.Color(0, 255, 64, 255),
 }
+
+
+def lateral_only_path(status, lat_active: bool) -> bool:
+  """Not engaged, but openpilot is steering (AlwaysLateral): draw the path grey instead of hiding it."""
+  return status == UIStatus.DISENGAGED and bool(lat_active)
 
 
 @dataclass
@@ -234,9 +246,9 @@ class ModelRenderer(Widget):
         
       self._transform_dirty = False
 
-    # Draw elements (hide when disengaged)
+    # Draw elements (hide when disengaged, unless openpilot still steers: grey path)
     self._draw_lane_lines()
-    if ui_state.status != UIStatus.DISENGAGED:
+    if ui_state.status != UIStatus.DISENGAGED or ui_state.lat_active:
       #self._draw_lane_lines()
       self._draw_path(sm)
 
@@ -553,6 +565,11 @@ class ModelRenderer(Widget):
 
     allow_throttle = sm['longitudinalPlan'].allowThrottle or not self._longitudinal_control
     self._display_clock.update_filter(self._blend_filter, int(allow_throttle))
+
+    if lateral_only_path(ui_state.status, ui_state.lat_active):
+      draw_polygon(self._rect, self._path.projected_points, gradient=Gradient(
+        start=(0.0, 1.0), end=(0.0, 0.0), colors=LATERAL_ONLY_COLORS, stops=[0.0, 0.5, 1.0]))
+      return
 
     if self._experimental_mode:
       # Draw with acceleration coloring

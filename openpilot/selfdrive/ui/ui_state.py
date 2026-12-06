@@ -240,8 +240,6 @@ class UIState:
       else:
         self.status = UIStatus.ENGAGED if ss.enabled else UIStatus.DISENGAGED
 
-      self.lat_active = self.sm["carControl"].latActive
-
     # Check for engagement state changes
     if self.engaged != self._engaged_prev:
       for callback in self._engaged_transition_callbacks:
@@ -259,6 +257,13 @@ class UIState:
         callback()
 
       self._started_prev = self.started
+
+    # Every frame, from a live and valid carControl of this drive only: a stale message keeps its last latActive (also
+    # one from before this drive started), and that must not keep showing "openpilot steers" (grey path, steering
+    # icon), also when selfdriveState stops with it.
+    cc_ok = (self.sm.alive["carControl"] and self.sm.valid["carControl"]
+             and self.sm.recv_frame["carControl"] >= self.started_frame)
+    self.lat_active = bool(self.started and cc_ok and self.sm["carControl"].latActive)
 
   def update_params(self) -> None:
     # For slower operations

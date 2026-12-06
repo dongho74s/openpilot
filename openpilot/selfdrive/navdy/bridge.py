@@ -22,6 +22,8 @@ from openpilot.selfdrive.navdy.bluetooth_pipeline import STALL_TOLERANCE_NS
 from openpilot.selfdrive.navdy.connection import UsbProbe
 from openpilot.selfdrive.navdy.ambient import DoorMonitor, led_gamma, read_override, road_state
 from openpilot.selfdrive.navdy.ambient_dark import DarkAmbient
+from openpilot.selfdrive.navdy import ambient_toggle as navdy_toggle
+from openpilot.selfdrive.navdy.ambient_toggle import AmbientToggle, CancelClicks
 from openpilot.selfdrive.navdy import trip_summary
 from openpilot.selfdrive.navdy.trip_summary import TripSummary
 from openpilot.selfdrive.navdy.model_navigation import ModelNavigationTracker, ModelRouteCache, age_model_feedback
@@ -207,6 +209,44 @@ def dark_ambient_inputs(sm, sources=None, tunnel=None) -> dict:
           'tunnel': tunnel if usable and tunnel in (True, False) else None}
 
 
+def fresh_road_state(sm, sources=None) -> bool | None:
+  """road_state from fresh deviceState/pandaStates only (None: unknown)."""
+  sources = display_sources(sm) if sources is None else sources
+  return road_state(sm['deviceState'] if sources['deviceState']['usable'] else None,
+                    sm['pandaStates'] if sources['pandaStates']['usable'] else None)
+
+
+def switch_road_state(sm, sources=None) -> bool | None:
+  """Road state for the ambient switch: fresh_road_state, except that two things are an ignition-off (the end of the
+  drive) even while the other input still says onroad:
+  - a fresh deviceState that says not started: hardwared is between drives, and the next one gets a new id (Codex
+    re-review 8: the panda sample that ended the drive may never reach the bridge);
+  - a fresh pandaStates in which no panda of a known type has its ignition on (hardwared's own ignition test), while
+    the last deviceState (up to DEVICE_MAX_AGE old) still says started, unless that drive started after the sample
+    was published (Codex re-review 6, 7, 8)."""
+  sources = display_sources(sm) if sources is None else sources
+  device = sm['deviceState'] if sources['deviceState']['usable'] else None
+  if device is not None and not device.started:
+    return False
+  pandas = sm['pandaStates'] if sources['pandaStates']['usable'] else None
+  if pandas is not None and len(pandas) > 0 and not any(p.ignitionLine or p.ignitionCan for p in pandas
+                                                        if str(getattr(p, 'pandaType', '')) != 'unknown'):
+    started = int(getattr(device, 'startedMonoTime', 0) or 0) if device is not None else 0
+    if started <= sm.logMonoTime['pandaStates']:
+      return False
+  return fresh_road_state(sm, sources)
+
+
+def fresh_drive_id(sm, sources=None) -> int | None:
+  """deviceState.startedMonoTime of the current drive from a fresh deviceState (None: unknown or not started)."""
+  sources = display_sources(sm) if sources is None else sources
+  if not sources['deviceState']['usable']:
+    return None
+  device = sm['deviceState']
+  started = int(getattr(device, 'startedMonoTime', 0) or 0)
+  return started if device.started and started > 0 else None
+
+
 def trip_inputs(sm, sources=None) -> dict:
   """Road state and fresh carState/selfdriveState for TripSummary."""
   sources = display_sources(sm) if sources is None else sources
@@ -216,7 +256,7 @@ def trip_inputs(sm, sources=None) -> dict:
 
 
 def live_payload(sm, sequence, *, sources=None, door_open=False, ambient_override=None, vehicles=None, dark_ambient=None,
-                 camera=None, tunnel=None, trip=None, radar_alignment=None, cues=None):
+                 camera=None, tunnel=None, trip=None, radar_alignment=None, cues=None, ambient_toggle=None):
   from openpilot.selfdrive.navdy.display import payload_from_messages, resolve_operating_state
   sources = display_sources(sm) if sources is None else sources
 
@@ -271,7 +311,7 @@ def live_payload(sm, sequence, *, sources=None, door_open=False, ambient_overrid
                                                      door_open=door_open, gear=payload['gear'] if known_road else 'unknown')
   else:
     payload['ambientState'] = 'disconnected'
-  ambient_override = led_gamma(ambient_override)
+  user_override = ambient_override = led_gamma(ambient_override)
   if dark_ambient is not None:
     light = dark_ambient_inputs(sm, sources, tunnel)
     dark_override = dark_ambient.update(now=time.monotonic(), wall=time.time(), dark=light['dark'],
@@ -280,6 +320,12 @@ def live_payload(sm, sequence, *, sources=None, door_open=False, ambient_overrid
                                         camera=light['camera'], tunnel=light['tunnel'])
     if dark_override is not None:
       ambient_override = dark_override
+  if ambient_toggle is not None:
+    # The driver's cancel double click: its off wins over everything; its release only fills an empty slot.
+    quiet = ambient_toggle.update(now=time.monotonic(), wall=time.time(), onroad=known_road, door_open=door_open,
+                                  gear=payload['gear'], user_override=user_override)
+    if quiet is not None and (ambient_toggle.active or ambient_override is None):
+      ambient_override = quiet
   if ambient_override is not None:
     payload['ambientOverride'] = ambient_override
   if trip is not None:
@@ -334,6 +380,8 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     doors = DoorMonitor(camera=camera)
     dark_ambient = DarkAmbient()
     observe_dark = True
+    ambient_toggle = AmbientToggle(store=navdy_toggle.STORE_PATH)  # a restarted bridge keeps the drive's choice
+    cancel_clicks = CancelClicks()
     trip = TripSummary(save_path=trip_summary.SAVE_PATH)  # a restarted bridge resumes the ignition's trip
     observe_trip = True
     diagnostics = LinkDiagnostics(cloudlog.event, journal=LocalJournal())
@@ -353,6 +401,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     try:
       diagnostics.record('bridge_started')
       doors.start()
+      cancel_clicks.start()
       while duration is None or time.monotonic() - start < duration:
         tick = time.monotonic()
         for _ in range(32):
@@ -370,6 +419,11 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           except Exception:
             observe_dark = False
             cloudlog.exception('navdy dark ambient observe failed; observing only with payloads')
+        try:
+          # Every loop, linked or not: a double click switches and an ignition-off or a new drive starts it on.
+          ambient_toggle.observe(onroad=switch_road_state(sm), clicks=cancel_clicks.take(), drive=fresh_drive_id(sm))
+        except Exception:
+          cloudlog.exception('navdy ambient toggle observe failed')
         if observe_trip:
           try:
             # Every loop, linked or not, so the trip covers the whole ignition cycle.
@@ -496,12 +550,19 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           diagnostics.begin_phase(phase)
           captured_ns = time.monotonic_ns()
           sources = display_sources(sm)
+          try:
+            # A connect or a USB handover may have refreshed sm with an ignition-off or a new drive since the loop's
+            # observe: settle the switch on the very snapshot (sources) this payload is built from.
+            ambient_toggle.observe(onroad=switch_road_state(sm, sources), drive=fresh_drive_id(sm, sources))
+          except Exception:
+            cloudlog.exception('navdy ambient toggle observe failed')
           device = sm['deviceState'] if sources['deviceState']['usable'] else None
           camera_on = doors.gm and device is not None and bool(device.started)
           payload = live_payload(sm, sequence, sources=sources, door_open=doors.door_open,
                                  ambient_override=read_override(), vehicles=vehicles, dark_ambient=dark_ambient,
                                  camera=camera if camera_on else None, tunnel=camera.tunnel(), cues=cues,
-                                 trip=trip if observe_trip else None, radar_alignment=radar_alignment)
+                                 trip=trip if observe_trip else None, radar_alignment=radar_alignment,
+                                 ambient_toggle=ambient_toggle)
           payload['modelRoute'] = model_navigation.request(time.monotonic())
           car_state = sm['carState']
           diagnostics.sources(sources, payload,
@@ -583,7 +644,8 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                            'radarAlignment': None if radar_alignment is None else list(radar_alignment.key())},
                                'power': payload['displayPower'],
                                'ambient': {'doorOpen': payload['doorOpen'], 'gmDoorMonitor': doors.gm, 'error': doors.error,
-                                           'darkOff': dark_ambient.state()},
+                                           'darkOff': dark_ambient.state(), 'toggle': ambient_toggle.state(),
+                                           'clicksError': cancel_clicks.error},
                                'camera': {'objects': len(camera.objects(time.monotonic())),
                                           'lamps': camera.lead_lamps(time.monotonic()) is not None,
                                           'error': doors.camera_error},
@@ -664,6 +726,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           cleanup.callback(transport.close)
         cleanup.callback(usb_probe.close)
         cleanup.callback(doors.close)
+        cleanup.callback(cancel_clicks.close)
 
 
 def main():

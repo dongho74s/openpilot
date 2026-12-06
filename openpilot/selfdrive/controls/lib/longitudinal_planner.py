@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import math
 import time
 import numpy as np
 
@@ -19,6 +20,12 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.controls.lib.cutin_predecel import (
   apply_cutin_predecel_accel_limit,
   get_cutin_predecel_accel_limit,
+)
+from openpilot.selfdrive.controls.lib.lead2_predecel import (
+  LEAD2_PREDECEL_PARAM,
+  Lead2Predecel,
+  PredecelCap,
+  lead2_predecel_supported,
 )
 from openpilot.selfdrive.controls.lib.longitudinal_preview import (
   apply_preview_target,
@@ -103,6 +110,15 @@ class LongitudinalPlanner:
     self.coasting_percent = 0
     self.coasting_param_time = 1.0
     self.coasting_target = 0.0
+    # Lead2Predecel (lead2_predecel.py, user request 2026-12-06): ease off when the car ahead of the lead brakes.
+    # Traverse radar on openpilot long only; the toggle is read with CruiseCoastingPercent, about once a second.
+    self.lead2_predecel = Lead2Predecel(dt)
+    self.lead2_predecel_cap = PredecelCap(dt)
+    self.lead2_predecel_supported = lead2_predecel_supported(CP)
+    self.lead2_predecel_enabled = False
+    self.lead2_predecel_previous = None
+    self.lead2_predecel_live = False
+    self.lead2_predecel_cut = 0.0
 
   def update_lead_tracks(self, radar_state):
     for index, lead in enumerate((radar_state.leadOne, radar_state.leadTwo)):
@@ -142,6 +158,7 @@ class LongitudinalPlanner:
     if self.coasting_param_time >= 1.0:
       self.coasting_param_time = 0.0
       self.coasting_percent = coasting_percent(self.params.get_int('CruiseCoastingPercent'))
+      self.lead2_predecel_enabled = self.lead2_predecel_supported and self.params.get_int(LEAD2_PREDECEL_PARAM) > 0
     self.mpc.mode = 'blended' if sm['selfdriveState'].experimentalMode else 'acc'
 
     if len(sm['carControl'].orientationNED) == 3:
@@ -383,6 +400,7 @@ class LongitudinalPlanner:
 
     self.update_coasting(sm, carrot, v_cruise_kph, v_cruise, reset_state,
                          force_slow_decel, coasting_turn_blocked, cutin_predecel_limit)
+    self.apply_lead2_predecel(sm, carrot, reset_state, force_slow_decel)
     self.apply_signal_stop_prepare(sm, carrot, reset_state)
     self.apply_signal_start_guard(carrot)
     if self.bolt_camera_long:
@@ -400,6 +418,42 @@ class LongitudinalPlanner:
                                    CONTROL_N_T_IDX, action_t, sm['carState'].vEgo)
         if early < self.output_a_target_base:
           self.output_a_target = min(self.output_a_target, early)
+    self.lead2_predecel_previous = float(self.output_a_target) if self.lead2_predecel_live else None
+
+  def apply_lead2_predecel(self, sm, carrot, reset_state, force_slow_decel, now=None):
+    """Cap the final target when the car ahead of the lead brakes (lead2_predecel.py). After the plan, like the signal
+    stop prepare: an MPC ceiling barely moved the plan with a lead close ahead. It only lowers aTarget; vTargetNow,
+    jTargetNow and the MPC's next start follow only on frames where it did."""
+    cs = sm['carState']
+    self.lead2_predecel_cut = 0.0
+    self.lead2_predecel_live = (self.lead2_predecel_enabled and not reset_state and not cs.gasPressed
+                                and not cs.brakePressed and not cs.standstill and math.isfinite(cs.vEgo))
+    if not self.lead2_predecel_live:
+      self.lead2_predecel.reset()
+      self.lead2_predecel_cap.reset()
+      return
+    radar_ok = bool(sm.valid['radarState'] and sm.alive['radarState'])
+    allowed = (self.mpc.mode == 'acc' and not cs.leftBlinker and not cs.rightBlinker
+               and not force_slow_decel and not carrot.lane_change_active and not self.output_should_stop)
+    # timed on the radar measurement radarState was built from (radard republishes a track sample until a new one
+    # comes); liveTracks is stamped on time.monotonic() at publication (messaging.new_message), so now - it is its age
+    now = time.monotonic() if now is None else now
+    t_tracks = sm['radarState'].liveTracksMonoTime * 1e-9
+    need = self.lead2_predecel.update(sm['radarState'], cs.vEgo, allowed, t_tracks, now, radar_ok=radar_ok)
+    # what was finally commanded last plan (after the signal prepare and the Bolt hook), else what the car does
+    previous = cs.aEgo if self.lead2_predecel_previous is None else self.lead2_predecel_previous
+    uncapped = self.output_a_target
+    self.output_a_target = self.lead2_predecel_cap.apply(self.output_a_target, previous, need)
+    if self.lead2_predecel_cap.cap is not None or need is not None:
+      # Coasting must not cancel it downstream.
+      self.coasting_target = 0.0
+      self.coasting.reset()
+    if self.output_a_target < uncapped:
+      self.lead2_predecel_cut = float(uncapped - self.output_a_target)
+      self.output_v_target_now = min(self.output_v_target_now, max(0., cs.vEgo + self.output_a_target * self.dt))
+      self.output_j_target_now = (self.output_a_target - previous) / self.dt
+      # the MPC starts its next plan from what was commanded
+      self.a_desired = min(self.a_desired, self.output_a_target)
 
   def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):
     from openpilot.selfdrive.carrot.signal_stop_prepare import prepare_lead_blocked
@@ -538,6 +592,9 @@ class LongitudinalPlanner:
     longitudinalPlan.cruiseTarget = self.v_cruise_kph
     longitudinalPlan.cruiseCoastingTarget = self.coasting_target
     longitudinalPlan.cruiseCoastingPercent = self.coasting_percent
+    longitudinalPlan.lead2PredecelCut = float(self.lead2_predecel_cut)
+    longitudinalPlan.lead2PredecelTarget = float(self.lead2_predecel.target)
+    longitudinalPlan.lead2PredecelTrackId = int(self.lead2_predecel.b_track_id if self.lead2_predecel.active else -1)
     longitudinalPlan.tFollow = float(self.mpc.t_follow)
     longitudinalPlan.desiredDistance = float(self.mpc.desired_distance)
     longitudinalPlan.events = carrot.events.to_msg()

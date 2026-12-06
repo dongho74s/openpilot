@@ -18,7 +18,8 @@ from aiohttp import web
 from aiohttp.web_urldispatcher import StaticResource
 
 from .services import remote_tunnel
-from .services.remote_filters import (REMOTE_EXTRA_READ_PARAMS, filter_egpu_status, filter_internal_model_status,
+from .services.remote_filters import (REMOTE_CATALOG_MAX, REMOTE_EXTRA_READ_PARAMS, filter_egpu_status,
+                                      filter_internal_model_status,
                                       filter_settings_snapshot, filter_upload_answer, filter_upload_summary_answer,
                                       filter_upload_test_answer, filter_vision_test_status,
                                       filter_web_settings_answer, is_private_web_setting)
@@ -152,6 +153,16 @@ def _language_value(value) -> bool:
 REMOTE_EXTRA_WRITE_VALUES = dict.fromkeys(REMOTE_EXTRA_WRITE_PARAMS, _bool_value)
 REMOTE_EXTRA_WRITE_VALUES["LongitudinalPersonality"] = _personality_value
 REMOTE_EXTRA_WRITE_VALUES["LanguageSetting"] = _language_value
+
+
+def _up_to(limit: int):
+  allowed = range(limit + 1)
+  texts = frozenset(str(v) for v in allowed)
+  return lambda value: (type(value) is int and value in allowed) or (type(value) is str and value in texts)
+
+
+# Catalog settings a remote session may write only up to REMOTE_CATALOG_MAX (see remote_filters).
+REMOTE_CATALOG_WRITE_VALUES = {name: _up_to(limit) for name, limit in REMOTE_CATALOG_MAX.items()}
 
 PUBLIC_STATIC_EXT = (".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff",
                      ".woff2", ".ttf", ".otf", ".glb", ".gltf", ".bin", ".wasm", ".mp3", ".wav", ".ogg", ".json")
@@ -312,7 +323,7 @@ async def _route_params_allowed(request: web.Request, canonical: str) -> str | N
     writable = isinstance(name, str) and (name in _catalog_names() or name in REMOTE_EXTRA_WRITE_PARAMS)
     if not writable or name in REMOTE_DENY_WRITE_PARAMS:
       return "param_not_available_remotely"
-    check = REMOTE_EXTRA_WRITE_VALUES.get(name)
+    check = REMOTE_EXTRA_WRITE_VALUES.get(name) or REMOTE_CATALOG_WRITE_VALUES.get(name)
     if check is not None and not check(body.get("value")):
       return "bad_value"
   elif canonical == "/api/web_settings" and request.method == "POST":

@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import re
+
 import pytest
 
 from openpilot.cereal import car
@@ -1389,3 +1391,394 @@ def test_gm_engaged_resume_still_raises_the_speed():
   helper, CS, CC = make_remote_helper('accelCruiseLong', enabled=True)
   helper.resume_allowed = False
   assert helper._update_cruise_buttons(CS, CC, 83) == 90
+
+
+DRIVE = 1_234_567_890_123  # deviceState.startedMonoTime of the drive in these tests
+
+
+class AlwaysLateralParams:
+  """Only what the CancelButtonMode 2 long press reads: the saved AlwaysLateral. Every write is recorded, and none is
+  expected: this drive's value lives in card only (user request 2026-12-06)."""
+  def __init__(self, always_lateral):
+    self.values = {'AlwaysLateral': always_lateral}
+    self.writes = []
+
+  def get_bool(self, key):
+    return bool(self.values.get(key))
+
+  def get_int(self, key):
+    return int(self.values.get(key, 0))
+
+  def _write(self, key, value=None):
+    self.writes.append((key, value))
+
+  put = put_bool = put_nonblocking = put_bool_nonblocking = _write
+
+  def remove(self, key):
+    self.writes.append((key, None))
+
+
+def make_cancel_helper(mode, always_lateral, gear='drive', lat_enabled=True, action=None, drive=DRIVE, restarted=False):
+  helper, CS, CC = make_remote_helper(action)
+  helper._card_restarted = restarted  # card.py: CarParams was already there when this card started
+  helper._cancel_button_mode = mode
+  helper._lat_enabled = lat_enabled
+  helper.params = AlwaysLateralParams(always_lateral)
+  helper._drive_id = drive  # card has seen this drive's deviceState
+  helper._had_drive = bool(drive)
+  helper._always_lateral_saved = always_lateral  # read with the other settings (update_params)
+  CS.gearShifter = gear
+  CS.radarInput.canPacketCount = 3  # card fills this from the CAN it just received
+  return helper, CS, CC
+
+
+def sync(helper, drive=DRIVE, frames=1):
+  """card frames with this drive's deviceState (update_v_cruise calls the sync every frame)."""
+  sm = {'deviceState': SimpleNamespace(startedMonoTime=drive)}
+  for _ in range(frames):
+    helper._sync_always_lateral_drive(sm)
+
+
+def hold_cancel(helper, CS, CC, frames):
+  """Press the wheel's cancel, hold it for `frames` card frames, then release it."""
+  for frame in range(frames + 1):
+    if frame == 0:
+      CS.buttonEvents = [{'type': 'cancel', 'pressed': True}]
+    elif frame == frames:
+      CS.buttonEvents = [{'type': 'cancel', 'pressed': False}]
+    else:
+      CS.buttonEvents = []
+    helper._update_cruise_buttons(CS, CC, 80)
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+@pytest.mark.parametrize('frames', [82, 300])
+def test_mode2_long_cancel_switches_always_lateral_for_the_drive_once(always_lateral, frames):
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  hold_cancel(helper, CS, CC, frames)
+  # this drive's value only, kept in card; the saved AlwaysLateral is never written (user request 2026-12-06)
+  assert helper.params.writes == []
+  assert helper._always_lateral_drive is (not always_lateral)
+  assert helper.always_lateral_now() is (not always_lateral)
+  # On: steering is allowed at once (it steers without engaging); off: the allowance goes too.
+  assert helper._lat_enabled == (not always_lateral)
+  assert helper._cruise_cancel_state
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_mode2_short_cancel_is_mode0(always_lateral):
+  helper, CS, CC = make_cancel_helper(2, always_lateral)
+  hold_cancel(helper, CS, CC, 3)
+  assert helper.params.writes == []
+  assert helper._lat_enabled
+  assert helper._cruise_cancel_state
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_mode2_long_cancel_in_park_switches_too(always_lateral):
+  # A cancel in P no longer shuts the device down (2026-12-05), so P is an ordinary gear for the switch.
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral, gear='park')
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.params.writes == []
+  assert helper.always_lateral_now() is (not always_lateral)
+  assert helper._lat_enabled == (not always_lateral)
+
+
+@pytest.mark.parametrize('mode', [0, 1])
+def test_other_modes_long_cancel_still_only_drops_lateral(mode):
+  helper, CS, CC = make_cancel_helper(mode, False)
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.params.writes == []
+  assert helper._always_lateral_drive is None
+  assert not helper._lat_enabled
+
+
+def test_mode2_bluetooth_long_cancel_switches_too():
+  # Bluetooth commands are read only in D (cruise.py), so this one is checked in D.
+  helper, CS, CC = make_cancel_helper(2, False, lat_enabled=False, action='cancelLong')
+  helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == [] and helper.always_lateral_now() is True
+  assert helper._lat_enabled
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+@pytest.mark.parametrize('can_timeout', [False, True])
+def test_mode2_lost_release_while_can_is_invalid_changes_nothing(always_lateral, can_timeout):
+  # The press arrives, then CAN drops and the release is never seen: the long-press count must not turn that into a
+  # switch of the saved setting (turning steering on from a short press).
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  CS.buttonEvents = [{'type': 'cancel', 'pressed': True}]
+  helper._update_cruise_buttons(CS, CC, 80)
+  CS.canValid = False
+  CS.canTimeout = can_timeout
+  CS.buttonEvents = []
+  for _ in range(150):
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == []
+  assert helper._lat_enabled == always_lateral
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_mode2_lost_release_while_can_stopped_with_stale_flags_changes_nothing(always_lateral):
+  # CAN stops altogether: card keeps running every 20 ms on empty CAN, and the parser flags can stay at their last
+  # (valid) values. No packets on the frames the button is held means the press does not count.
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  CS.buttonEvents = [{'type': 'cancel', 'pressed': True}]
+  helper._update_cruise_buttons(CS, CC, 80)
+  CS.buttonEvents = []
+  CS.radarInput.canPacketCount = 0
+  for _ in range(150):
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == []
+  assert helper._lat_enabled == always_lateral
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+@pytest.mark.parametrize('outage', ['invalid', 'timeout', 'no_packets'])
+def test_mode2_can_outage_during_the_hold_changes_nothing_even_after_recovery(always_lateral, outage):
+  # CAN is out for a while during the hold and back (still without a release) before the long-press frame.
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  for frame in range(101):
+    out = 5 <= frame < 65
+    CS.canValid = not (out and outage == 'invalid')
+    CS.canTimeout = out and outage == 'timeout'
+    CS.radarInput.canPacketCount = 0 if out and outage == 'no_packets' else 3
+    CS.buttonEvents = [{'type': 'cancel', 'pressed': True}] if frame == 0 else []
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == []
+
+
+@pytest.mark.parametrize('gap_ms', [40, 160])
+def test_mode2_wheel_button_frames_must_keep_arriving(gap_ms):
+  # GM: the parser still calls 0x1E1 valid for 300 ms after its last frame, so a release lost in a gap of the button
+  # frames alone (other CAN still arriving) would read as a long press. Short gaps are normal and still count.
+  helper, CS, CC = make_cancel_helper(2, False, lat_enabled=False)
+  t = 1_000_000_000
+  last_button = t
+  for frame in range(101):
+    t += 10_000_000
+    if frame % 3 == 0 and not 50 <= frame < 50 + gap_ms // 10:  # 33 Hz button frames, with one gap
+      last_button = t
+    CS.radarInput.lastCanMonoTime = t
+    helper.button_frame_ts = last_button
+    CS.buttonEvents = [{'type': 'cancel', 'pressed': True}] if frame == 0 else []
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper.params.writes == []
+  assert helper._always_lateral_drive is (True if gap_ms == 40 else None)
+
+
+def test_mode2_long_cancel_alternates_on_and_off_through_the_drive():
+  # user request 2026-12-06: saved 0, then each long press goes 1, 0, 1, ... for the drive; the saved value stays 0
+  helper, CS, CC = make_cancel_helper(2, False, lat_enabled=False)
+  for n in range(4):
+    hold_cancel(helper, CS, CC, 100)
+    assert helper.always_lateral_now() is (n % 2 == 0)
+    assert helper._lat_enabled == (n % 2 == 0)
+  assert helper.params.writes == [] and helper.params.values['AlwaysLateral'] is False
+
+
+@pytest.mark.parametrize('sent', [False, True])
+def test_mode2_long_cancel_flips_what_card_sends_not_a_newer_stored_setting(sent):
+  # Codex review 2026-12-06 round 6 #2: Carrot Web changed the saved setting and card has not read it yet (it reads
+  # settings every 10 frames); the press flips what card sends now, which is what the driver has
+  helper, CS, CC = make_cancel_helper(2, sent, lat_enabled=sent)
+  helper.params.values['AlwaysLateral'] = not sent
+  assert helper.always_lateral_now() is sent
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.always_lateral_now() is (not sent)
+  assert helper._lat_enabled == (not sent)
+
+
+NEXT_DRIVE = DRIVE + 600 * 10**9
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_a_new_drive_starts_from_the_saved_setting_even_without_an_ignition_off(always_lateral):
+  # Codex review 2026-12-06 round 2 #1: manager can miss the ignition-off between two drives (it reads the latest
+  # deviceState only) and keep card running; the new drive's start time ends the last drive's value
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.always_lateral_now() is (not always_lateral)
+  # card has lived through the change: a new drive, not a restart within one, also for a card that was restarted
+  helper._card_restarted = True
+  sync(helper, NEXT_DRIVE)
+  assert helper._always_lateral_drive is None
+  assert helper.always_lateral_now() is always_lateral
+  # and the first long press of the new drive flips the saved setting
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.always_lateral_now() is (not always_lateral)
+  assert helper.params.writes == []
+
+
+@pytest.mark.parametrize('saved', [False, True])
+@pytest.mark.parametrize('lat_enabled', [False, True])
+@pytest.mark.parametrize('known_late', [False, True])
+def test_a_card_restarted_within_the_drive_keeps_always_lateral_off_until_a_long_press(saved, lat_enabled, known_late):
+  # Codex review 2026-12-06 rounds 6-7: only card restarts (the ignition and manager stay on), early or late in the
+  # drive, and nothing tells it what a long cancel set before; the driver may have turned it off, so it stays off
+  # even with the saved setting on
+  helper, CS, CC = make_cancel_helper(2, saved, lat_enabled=lat_enabled, drive=0, restarted=True)
+  assert helper.always_lateral_now() is False  # nothing before the drive is known
+  if known_late:
+    sync(helper, 0, frames=100)  # deviceState slow to arrive
+  sync(helper)
+  assert helper.always_lateral_now() is False
+  assert helper._lat_enabled == lat_enabled  # the allowance as the new card started it
+  sync(helper, frames=500)
+  assert helper.always_lateral_now() is False
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.always_lateral_now() is True and helper._lat_enabled
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.always_lateral_now() is False and not helper._lat_enabled
+  assert helper.params.writes == []
+
+
+@pytest.mark.parametrize('saved', [False, True])
+def test_a_card_started_with_the_drive_sends_the_saved_setting(saved):
+  helper, _, _ = make_cancel_helper(2, saved, drive=0)
+  sync(helper)
+  assert helper._always_lateral_drive is None and helper.always_lateral_now() is saved
+
+
+@pytest.mark.parametrize('mode', [0, 1])
+@pytest.mark.parametrize('saved', [False, True])
+@pytest.mark.parametrize('restarted', [False, True])
+def test_other_modes_keep_the_saved_setting_after_a_card_restart(mode, saved, restarted):
+  # modes 0 and 1 never switch it, so a restarted card sends the saved setting as before this change
+  helper, _, _ = make_cancel_helper(mode, saved, drive=0, restarted=restarted)
+  sync(helper)
+  assert helper._always_lateral_drive is None and helper.always_lateral_now() is saved
+
+
+@pytest.mark.parametrize('mode', [0, 1])
+def test_the_restart_off_follows_the_mode(mode):
+  # Codex review 2026-12-06 round 7 #1: switched from mode 2 to 0 or 1 within the drive, the restart's off goes (those
+  # modes never switch it); back in 2 without a long press, it applies again
+  helper, CS, CC = make_cancel_helper(2, True, drive=0, restarted=True)
+  sync(helper)
+  assert helper.always_lateral_now() is False
+  helper._cancel_button_mode = mode
+  sync(helper, frames=100)
+  assert helper.always_lateral_now() is True
+  helper._cancel_button_mode = 2
+  assert helper.always_lateral_now() is False
+
+
+@pytest.mark.parametrize('mode', [0, 1])
+@pytest.mark.parametrize('saved', [False, True])
+def test_a_long_press_value_lasts_the_drive_after_a_mode_change(mode, saved):
+  # the driver's own choice for the drive stays until the drive ends (docs); the saved setting is not touched
+  helper, CS, CC = make_cancel_helper(2, saved, lat_enabled=saved)
+  hold_cancel(helper, CS, CC, 100)
+  helper._cancel_button_mode = mode
+  assert helper.always_lateral_now() is (not saved)
+  sync(helper, NEXT_DRIVE)
+  assert helper.always_lateral_now() is saved
+
+
+@pytest.mark.parametrize('auto_engage', [0, 1])
+@pytest.mark.parametrize('through_offroad', [False, True])
+def test_a_later_drive_without_a_card_restart_starts_the_allowance_as_a_new_card(auto_engage, through_offroad):
+  # round 4 #1: saved 1, the last drive's long presses left the allowance on, manager missed the ignition-off so the
+  # same card sees the next drive: it starts as a new card would (AutoEngage), not as the last drive left it
+  helper, CS, CC = make_cancel_helper(2, True, lat_enabled=True)
+  helper.params.values['AutoEngage'] = auto_engage
+  hold_cancel(helper, CS, CC, 100)
+  hold_cancel(helper, CS, CC, 100)
+  assert helper._lat_enabled and helper._always_lateral_drive is True
+  if through_offroad:
+    sync(helper, 0)
+  sync(helper, NEXT_DRIVE)
+  assert helper._always_lateral_drive is None
+  assert helper._lat_enabled == bool(auto_engage)
+
+
+def test_card_start_keeps_the_allowance_its_first_frames_gave():
+  # a new card's first deviceState is not a later drive: an allowance set before it (cruise main already on) stays
+  helper, CS, CC = make_cancel_helper(2, False, lat_enabled=True, drive=0)
+  sync(helper)
+  assert helper._lat_enabled
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_a_press_before_the_drive_is_known_changes_nothing(always_lateral):
+  # card's first frames come before the first deviceState (startedMonoTime 0): no drive to switch it for, and the
+  # press must not carry into the drive either (Codex review 2026-12-06 round 3 #1)
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral, drive=0)
+  hold_cancel(helper, CS, CC, 100)
+  bluetooth = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral, action='cancelLong', drive=0)
+  bluetooth[0]._update_cruise_buttons(bluetooth[1], bluetooth[2], 80)
+  for h in (helper, bluetooth[0]):
+    assert h._lat_enabled == always_lateral and h._always_lateral_drive is None
+    assert h._cruise_cancel_state  # still a cancel
+  assert helper.always_lateral_now() is False
+  sync(helper)
+  assert helper.always_lateral_now() is always_lateral
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.always_lateral_now() is (not always_lateral)
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+@pytest.mark.parametrize('through_offroad', [False, True])
+def test_a_cancel_held_across_the_drive_change_does_not_switch(always_lateral, through_offroad):
+  # pressed in the last drive (or card's first frames), still held when the new drive id arrives (round 3 #1)
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  for frame in range(101):
+    if frame == 20 and through_offroad:
+      sync(helper, 0)
+    if frame == 30:
+      sync(helper, NEXT_DRIVE)
+    CS.buttonEvents = ([{'type': 'cancel', 'pressed': True}] if frame == 0 else
+                       [{'type': 'cancel', 'pressed': False}] if frame == 100 else [])
+    helper._update_cruise_buttons(CS, CC, 80)
+  assert helper._always_lateral_drive is None
+  assert not helper._lat_enabled  # the new drive starts the allowance as a new card does (AutoEngage 0)
+  # the next press in the new drive works
+  hold_cancel(helper, CS, CC, 100)
+  assert helper.always_lateral_now() is (not always_lateral)
+
+
+@pytest.mark.parametrize('always_lateral', [False, True])
+def test_a_press_offroad_after_a_drive_is_not_carried_into_the_next(always_lateral):
+  # card still running after the ignition-off (deviceState startedMonoTime 0) and not restarted for the next drive
+  helper, CS, CC = make_cancel_helper(2, always_lateral, lat_enabled=always_lateral)
+  sync(helper, 0)
+  assert helper._always_lateral_drive is None
+  hold_cancel(helper, CS, CC, 100)
+  assert helper._always_lateral_drive is None and helper._lat_enabled == always_lateral
+  sync(helper, NEXT_DRIVE)
+  assert helper._always_lateral_drive is None and helper.always_lateral_now() is always_lateral
+
+
+def test_card_sends_nothing_before_the_drive_is_known_then_the_saved_setting():
+  helper, _, _ = make_cancel_helper(2, True, drive=0)
+  assert helper.always_lateral_now() is False
+  sync(helper)
+  assert helper.always_lateral_now() is True
+  helper._always_lateral_saved = False  # changed in Carrot Web
+  assert helper.always_lateral_now() is False
+  sync(helper, 0)  # offroad
+  helper._always_lateral_saved = True
+  assert helper.always_lateral_now() is False
+
+
+def test_card_syncs_the_drive_every_frame_and_subscribes_device_state():
+  import ast
+  import inspect
+  from pathlib import Path
+  from openpilot.selfdrive.car import cruise
+  update = next(n for n in ast.walk(ast.parse(inspect.getsource(cruise.VCruiseCarrot)))
+                if isinstance(n, ast.FunctionDef) and n.name == 'update_v_cruise')
+  calls = [ast.unparse(n) for n in ast.walk(update) if isinstance(n, ast.Call)]
+  assert calls.index('self.update_params(is_metric)') < calls.index('self._sync_always_lateral_drive(sm)')
+  card = (Path(cruise.__file__).parent / 'card.py').read_text(encoding='utf-8')
+  # the restart check reads CarParams before this card writes it, and hands the result to the cruise helper
+  check = card.index('card_restarted = self.params.get("CarParams") is not None')
+  assert check < card.index('self.params.put("CarParams", cp_bytes)') < card.index('VCruiseCarrot(self.CP, card_restarted)')
+  sub = re.search(r"self\.sm = messaging\.SubMaster\(\[(.*?)\]\)", card, re.S)
+  assert sub and "'deviceState'" in sub.group(1)
+  assert 'CS.alwaysLateral = self.v_cruise_helper.always_lateral_now()' in card
+  # nothing about it is stored: the saved setting is only read, and no other key is written
+  src = inspect.getsource(cruise)
+  assert not re.search(r'put\w*\(ALWAYS_LATERAL_PARAM', src)
+  assert 'AlwaysLateralDrive' not in src

@@ -46,6 +46,14 @@ IMPERIAL_INCREMENT = round(CV.MPH_TO_KPH, 1)  # round here to avoid rounding err
 ButtonEvent = car.CarState.ButtonEvent
 ButtonType = car.CarState.ButtonEvent.Type
 CRUISE_LONG_PRESS = 50
+# CancelButtonMode 2: a short press acts as mode 0 (cruise only); a long press switches Always Lateral on or off for
+# this drive (card's own value, sent in carState.alwaysLateral; the saved AlwaysLateral is not touched) instead of
+# only turning steering off.
+CANCEL_MODE_TOGGLE_ALWAYS_LATERAL = 2
+# While a wheel button is held, its own frames must keep arriving (GM 0x1E1 is 33 Hz; Traverse logs show gaps up to
+# 43 ms): the parser calls a message valid for 10 periods, which would hide a lost release.
+BUTTON_FRAME_MAX_AGE_NS = 100_000_000
+ALWAYS_LATERAL_PARAM = "AlwaysLateral"
 # Keep automatic re-engagement out of parking/full-lock turns. Hyundai EPS
 # fault avoidance begins at 85 degrees, so leave margin below that boundary.
 AUTO_CRUISE_MAX_STEERING_ANGLE = 70.0
@@ -187,8 +195,21 @@ def has_gm_gap_menu(CP) -> bool:
 
 
 class VCruiseCarrot:
-  def __init__(self, CP):
+  button_frame_ts: int | None = None  # newest wheel-button frame time, set by card each frame (GM)
+  # this drive's Always Lateral from a long cancel press (CancelButtonMode 2), None until one: card's own value, sent
+  # to controlsd in carState.alwaysLateral and never stored, so the next drive starts from the saved setting
+  _always_lateral_drive: bool | None = None
+  _always_lateral_saved = False  # the saved AlwaysLateral, read with the other settings
+  _drive_id = 0  # deviceState.startedMonoTime of the drive card is in; 0 until known and while offroad
+  _had_drive = False  # card has been in a drive (a later drive id is one card was not restarted for)
+  # card was started within a drive another card had already reached its loop in (card.py: CarParams was already
+  # there); _restart_off: the first drive it learns is that drive, so it cannot know what a long cancel set before
+  _card_restarted = False
+  _restart_off = False
+
+  def __init__(self, CP, card_restarted=False):
     self.CP = CP
+    self._card_restarted = card_restarted
     self.bluetooth_commands = CommandReader('cruise')
     self.frame = 0
     self.params_memory = Params("/dev/shm/params")
@@ -204,6 +225,7 @@ class VCruiseCarrot:
     self.long_pressed = False
     self.button_cnt = 0
     self.button_prev = ButtonType.unknown
+    self._button_press_can_ok = False  # CAN arrived valid on every frame since that press
     # A GM cluster (any GM with its camera) opens its following-gap menu on the first distance press and changes the
     # gap only on presses while that menu is up. StarPilot does the same ("Only change driving personality if the menu
     # is open (GM only)": display_timer 350 frames). Changing on every press left the comma one step ahead of the
@@ -311,6 +333,78 @@ class VCruiseCarrot:
       #self.event = event
       self._log_timer = self._log_timeout
 
+  def _sync_always_lateral_drive(self, sm):
+    """Keep this drive's Always Lateral with the drive (deviceState.startedMonoTime), every card frame.
+
+    A new drive starts from the saved setting: card keeps the long-cancel value only in memory, so nothing from an
+    earlier drive (a late or failed write, a missed ignition-off) can come back (Codex review 2026-12-06 rounds 1-6).
+    A card restarted within the drive (card.py tells it from CarParams, which manager clears on the onroad
+    transition and card writes before its loop) does not know what a long cancel set before, so in CancelButtonMode 2
+    Always Lateral stays off until the next long press, also when the saved setting is on: the driver may have turned
+    it off (rounds 6-7). A later drive this card was not restarted for (manager missed the ignition-off) starts the
+    steering allowance as a new card would, not as the last drive left it. A cancel held across the change is not
+    this drive's press (rounds 3-4)."""
+    drive_id = sm['deviceState'].startedMonoTime
+    if drive_id == self._drive_id:
+      return
+    first_drive = drive_id > 0 and not self._had_drive
+    later_drive = drive_id > 0 and self._had_drive
+    self._had_drive = self._had_drive or drive_id > 0
+    self._drive_id = drive_id
+    self._button_press_can_ok = False
+    self._always_lateral_drive = None
+    self._restart_off = first_drive and self._card_restarted
+    if self._restart_off and self._cancel_button_mode == CANCEL_MODE_TOGGLE_ALWAYS_LATERAL:
+      self._add_log("Always lateral off (restarted)")
+    if later_drive:
+      self._lat_enabled = self.params.get_int("AutoEngage") > 0  # as __init__
+
+  def always_lateral_now(self) -> bool:
+    """carState.alwaysLateral for controlsd: this drive's value from a long cancel press, else off in
+    CancelButtonMode 2 for a card restarted within the drive, else the saved setting; false before the drive is known
+    (card's first frames before deviceState) and offroad. The restart's off follows the mode: modes 0 and 1 never
+    switch it, so they keep the saved setting (Codex review 2026-12-06 round 7)."""
+    if self._drive_id <= 0:
+      return False
+    if self._always_lateral_drive is not None:
+      return self._always_lateral_drive
+    if self._restart_off and self._cancel_button_mode == CANCEL_MODE_TOGGLE_ALWAYS_LATERAL:
+      return False
+    return self._always_lateral_saved
+
+  def _toggle_always_lateral(self, CS, remote=None):
+    """Long cancel in CancelButtonMode 2: switch Always Lateral for this drive.
+
+    Each long press flips what applies now (always_lateral_now: this drive's value, else the saved AlwaysLateral as
+    card last read it, the value it sends); card sends the result to controlsd in carState.alwaysLateral. It is kept
+    for this drive only and the saved setting is never written (user request 2026-12-06).
+    Turning it on also allows steering now (as SET/RES would), so it steers right away without engaging; turning it
+    off also drops the steering allowance, as the other modes' long press does. It works in any gear, Park included
+    (a cancel in P no longer shuts the device down, 2026-12-05). A wheel press counts only if CAN arrived valid on
+    every frame it was held: the long press is counted in card frames from the press, which go on without CAN, so a
+    release lost while CAN was out would otherwise read as a long press. Nothing while the drive is not known
+    (card's first frames before deviceState, or offroad): there is no drive to switch it for, and a press from then
+    must not become the next drive's choice (Codex review 2026-12-06 round 3).
+    """
+    if not self._drive_id:
+      return
+    if not self._can_fresh(CS):
+      return
+    if remote is None and not self._button_press_can_ok:
+      return
+    always_lateral = not self.always_lateral_now()
+    self._always_lateral_drive = always_lateral
+    self._lat_enabled = always_lateral
+    self._add_log("Always lateral " + ("on" if always_lateral else "off"))
+
+  def _can_fresh(self, CS) -> bool:
+    """CAN arrived on this card frame (card fills radarInput before the cruise update) and is valid, and for brands
+    that report it (button_frame_ts, set by card), the newest wheel-button frame is recent."""
+    if not (CS.canValid and not CS.canTimeout and CS.radarInput.canPacketCount > 0):
+      return False
+    ts = self.button_frame_ts
+    return ts is None or 0 <= CS.radarInput.lastCanMonoTime - ts <= BUTTON_FRAME_MAX_AGE_NS
+
   def _current_speed_for_initial_resume(self):
     return max(self.v_ego_kph_set, self._cruise_speed_min)
 
@@ -334,6 +428,7 @@ class VCruiseCarrot:
       if getattr(self.CP, 'carFingerprint', None) == GM_CAR.CHEVROLET_TRAVERSE and getattr(self.CP, 'openpilotLongitudinalControl', False):
         self.autoCruiseControl = 0
       self.soft_hold_on_cancel = self.params.get_bool("SoftHoldOnCancel")
+      self._always_lateral_saved = self.params.get_bool(ALWAYS_LATERAL_PARAM)
       self.autoGasTokSpeed = self.params.get_int("AutoGasTokSpeed") * unit_factor
       self.autoGasCancelSpeed = self.params.get_int("AutoGasCancelSpeed") * unit_factor
       self.autoGasSyncSpeed = self.params.get_int("AutoGasSyncSpeed")
@@ -397,6 +492,7 @@ class VCruiseCarrot:
     prior_cruise_kph = self.v_cruise_kph
     self._add_log("")
     self.update_params(is_metric)
+    self._sync_always_lateral_drive(sm)
     self.frame += 1
     if CS.gearShifter != GearShifter.drive:
       self.autoCruiseControl_cancel_timer = 20 * 100  # 20 sec
@@ -536,6 +632,7 @@ class VCruiseCarrot:
     # long press tracking
     if self.button_cnt > 0:
       self.button_cnt += 1
+      self._button_press_can_ok = self._button_press_can_ok and self._can_fresh(CS)
       # VW 쓸어올리기(2단) 래치: GRA_Tip_Stufe_2는 2단으로 밀고 있는 동안만 1이고 뗄 때는 이미 0.
       # 뗄 때 샘플하면 항상 짧은누름으로 오인되므로, 누르고 있는 동안 한 번이라도 1이면 래치.
       if self.button_prev in [ButtonType.accelCruise, ButtonType.decelCruise] and CS.cruiseSpeedBigStep:
@@ -558,6 +655,7 @@ class VCruiseCarrot:
       ]:
         self.button_cnt = 1
         self.button_prev = bt
+        self._button_press_can_ok = self._can_fresh(CS)
         # VW 쓸어올리기(2단): 누르기 시작 시점의 GRA_Tip_Stufe_2 샘플 (이후 유지 중 래치로 보강)
         self.button_big_step = remote is None and bt in [ButtonType.accelCruise, ButtonType.decelCruise] and CS.cruiseSpeedBigStep
         self.button_long_time = self._cruise_button_long_delay if bt in [ButtonType.accelCruise, ButtonType.decelCruise] else self._cruise_button_long_delay + 30
@@ -831,10 +929,13 @@ class VCruiseCarrot:
 
       elif button_type == ButtonType.cancel:
         self._cruise_cancel_state = True
-        self._lat_enabled = False
         self._paddle_decel_active = False
-        #self.params.put_bool_nonblocking("ExperimentalMode", not self.params.get_bool("ExperimentalMode"))
-        self._add_log("Lateral " + "enabled" if self._lat_enabled else "disabled")
+        if self._cancel_button_mode == CANCEL_MODE_TOGGLE_ALWAYS_LATERAL:
+          self._toggle_always_lateral(CS, remote)
+        else:
+          self._lat_enabled = False
+          #self.params.put_bool_nonblocking("ExperimentalMode", not self.params.get_bool("ExperimentalMode"))
+          self._add_log("Lateral " + "enabled" if self._lat_enabled else "disabled")
 
     if remote == 'carrotCruise':
       # Same acceleration-limiting mode as LFA mode 2 / paddle mode 3.

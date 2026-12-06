@@ -60,7 +60,8 @@ class SubMaster(dict):
     event.carrotMan.desiredSpeed = speed
     event.carrotMan.desiredSource = source
     event.carrotMan.nRoadLimitSpeed = 80
-    super().__init__(carState=cs, carControl=car.CarControl(enabled=True, longActive=True), carrotMan=event.carrotMan)
+    super().__init__(carState=cs, carControl=car.CarControl(enabled=True, longActive=True), carrotMan=event.carrotMan,
+                     deviceState=log.DeviceState.new_message())
     self.alive = {"carrotMan": True, "longitudinalPlan": False, "radarState": False, "drivingModelData": False}
     self.seen = {"carrotMan": True}
     self.valid = {"carrotMan": True}

@@ -129,6 +129,7 @@ class DPathRadarD:
     self.radar_state = log.RadarState.new_message()
     self.radar_state.mdMonoTime = sm.logMonoTime["modelV2"]
     self.radar_state.carStateMonoTime = sm.logMonoTime["carState"]
+    self.radar_state.liveTracksMonoTime = sm.logMonoTime["liveTracks"]
     self.radar_state.radarErrors = rr.errors
 
     model_time_s = _model_measurement_time_s(sm)
