@@ -4,8 +4,8 @@ Inputs:
 - GM camera lines: carState.stockLaneMarkings (own left/right: 1 solid, 0 dashed, -1 unknown) and
   carState.laneContext second lines (0x354 left / 0x355 right: 0 none, 1 solid, 2 dashed, 6 barrier or edge).
 - Radar road edges: carState.laneContext (0x47E right, negative metres).
-- TMAP lane guidance from the Navdy-edition TMAP (LaneExport, guidance keys laneExport / lane / aheadLanes) that the
-  Navdy HUD passes to the comma verbatim.
+- Navi lane guidance from the Navdy-edition TMAP (LaneExport) or Naver Map (lane 'provider' "naver"), guidance keys
+  laneExport / lane / aheadLanes that the Navdy HUD passes to the comma (laneFeedback).
 
 Rules from the 2026-11-27 Traverse log study:
 - Left: own left solid + second-left dashed or barrier (quality 127) -> lane 1 from the left; own left dashed +
@@ -13,17 +13,23 @@ Rules from the 2026-11-27 Traverse log study:
   drives. Only the lines are used here, so the precision of this version has to be measured from these logs.
 - Right: lanes to the right of ours from the radar right edge: < 4 m 0, < 7.5 m 1, < 10.5 m 2, otherwise 3 or more
   (26/31). The left edge of an undivided road lies beyond the oncoming lanes, so it is not used.
-- TMAP: N lanes with R lanes to our right puts us in lane N - R from the left. TMAP's lane data describes its next
-  lane guidance point (often an intersection approach with added turn lanes), so it is only combined near that point.
+- Navi: N lanes with R lanes to our right puts us in lane N - R from the left. The lane data describes the next lane
+  guidance point (mostly an intersection), and its count includes the turn pockets there. 2026-12-06 drive (Naver,
+  28.7 min moving): the full count matched camera + edge in only 34% of the frames where all three were known; the
+  through lanes (the count less the Naver left pockets on the left and right pockets on the right, etcInfo pocket
+  << 12) matched in 74% 100-300 m before the point. Closer than 100 m the pockets open and the car may be in one
+  (51% even with the pockets taken off), so navi is only combined 100-300 m before the point, with the through lanes.
+  TMAP's etcInfo means something else, so its count is used as sent.
 Single frames flicker (several times a minute even after a 3 s vote), so each source is a 3 s majority vote with one
-vote per CAN observation, and it is unknown again 1 s after its last vote. TMAP is only used while its lane guidance
-is visible, within 300 m, and consistent with what the sensors see; a conflict is logged as agreement -1.
+vote per CAN observation, and it is unknown again 1 s after its last vote. Navi is only used while its lane guidance
+is visible, 100-300 m before the point, and consistent with what the sensors see; a conflict is logged as agreement -1.
 """
 from __future__ import annotations
 
 from collections import Counter, deque
 from dataclasses import dataclass
 import math
+import re
 
 MAX_LANES = 16
 MAX_AHEAD = 4
@@ -34,6 +40,10 @@ VOTE_MIN_SHARE = 0.6
 SECOND_LINE_QUALITY = 127
 EDGE_LANE_LIMITS_M = (4.0, 7.5, 10.5)
 NAVI_NEAR_M = 300
+NAVI_MIN_M = 100           # closer, the turn pockets open and the car may be in one: not combined
+PROVIDER_NAVER = 'naver'
+POCKET_SHIFT = 12          # Naver etcInfo: lane type bits | pocket << 12 (0 none, 1 left, 2 right, ...)
+POCKET_LEFT, POCKET_RIGHT = 1, 2
 INT32 = (-2**31, 2**31 - 1)
 
 
@@ -49,6 +59,7 @@ class NaviLane:
   available: tuple = ()
   turn_info: tuple = ()
   etc_info: tuple = ()
+  provider: str = ''                # 'naver' from the Naver Map export; TMAP lane4 sends none
 
 
 @dataclass(frozen=True)
@@ -70,10 +81,15 @@ class LaneEstimate:
   edge_right_lanes: int = -1
   navi_export: bool = False
   navi: NaviLaneState | None = None
+  navi_through_lanes: int = 0      # the navi count checked against the sensors (pockets taken off), 0 when none
 
 
 def _int(value, minimum, maximum):
   return value if type(value) is int and minimum <= value <= maximum else None
+
+
+def _provider(value) -> str:
+  return value if isinstance(value, str) and re.fullmatch(r'[a-z0-9_]{1,16}', value) else ''
 
 
 def _int_list(value, count):
@@ -96,11 +112,23 @@ def parse_navi_lane(value) -> NaviLane | None:
                   -1 if turn_code is None else turn_code, -1 if road_category is None else road_category,
                   value.get('visible') is True, value.get('lanePlay') is True,
                   _int_list(value.get('available'), count), _int_list(value.get('turnInfo'), count),
-                  _int_list(value.get('etcInfo'), count))
+                  _int_list(value.get('etcInfo'), count), _provider(value.get('provider')))
+
+
+def through_lanes(lane: NaviLane) -> int:
+  """Lanes that go on through the guidance point: Naver's count less its left pockets on the left and right pockets on
+  the right (they have not opened 100 m or more before the point). Other providers: the count as sent. 0: none."""
+  count = lane.count
+  if lane.provider != PROVIDER_NAVER or len(lane.etc_info) != count:
+    return count
+  pockets = [(info >> POCKET_SHIFT) & 7 for info in lane.etc_info]
+  left = next((index for index, pocket in enumerate(pockets) if pocket != POCKET_LEFT), count)
+  right = next((index for index, pocket in enumerate(reversed(pockets[left:])) if pocket != POCKET_RIGHT), count - left)
+  return count - left - right
 
 
 def navi_lane_state(guidance, age_s: float = 0.0) -> NaviLaneState | None:
-  """TMAP lane guidance from Navdy's laneFeedback lanes, or None when this TMAP build does not export lanes."""
+  """Navi lane guidance from Navdy's laneFeedback lanes, or None when the navi app does not export lanes."""
   if not isinstance(guidance, dict) or guidance.get('laneExport') != 1 or type(guidance.get('laneExport')) is not int:
     return None
   ahead = guidance.get('aheadLanes')
@@ -158,7 +186,7 @@ class LaneIndexEstimator:
     self.right = _Vote()
 
   def update(self, now: float, car_state, navi: NaviLaneState | None) -> LaneEstimate:
-    """navi is None when the TMAP build does not export lanes (or Navdy guidance is not fresh)."""
+    """navi is None when the navi app does not export lanes (or Navdy guidance is not fresh)."""
     markings = getattr(car_state, 'stockLaneMarkings', None)
     context = getattr(car_state, 'laneContext', None)
     if not getattr(context, 'valid', False):
@@ -175,10 +203,12 @@ class LaneIndexEstimator:
       right = self.right.add(now, context.rightRoadEdgeMonoTime, edge if edge >= 0 else None)
 
     lane = navi.current if navi is not None else None
-    count = lane.count if lane is not None and lane.visible and 0 <= lane.distance_m <= NAVI_NEAR_M else None
+    near = lane is not None and lane.visible and NAVI_MIN_M <= lane.distance_m <= NAVI_NEAR_M
+    through = through_lanes(lane) if near else 0
+    count = through if through > 0 else None
     exact_right = right is not None and right < len(EDGE_LANE_LIMITS_M)
 
-    # Each sensor alone has to fit in TMAP's count; both together have to make it (or reach it for "3 or more").
+    # Each sensor alone has to fit in the navi count; both together have to make it (or reach it for "3 or more").
     conflict = False
     if count is not None:
       conflict = (left is not None and left > count) or (right is not None and right + 1 > count)
@@ -198,7 +228,7 @@ class LaneIndexEstimator:
     else:
       total = count if navi_ok else 0
     return LaneEstimate(lane_from_left, lane_from_right, total, left_source, right_source, agreement, camera, edge,
-                        navi is not None, navi)
+                        navi is not None, navi, count or 0)
 
 
 def _fill_navi_lane(builder, lane: NaviLane) -> None:
@@ -213,6 +243,7 @@ def _fill_navi_lane(builder, lane: NaviLane) -> None:
   builder.available = list(lane.available)
   builder.turnInfo = list(lane.turn_info)
   builder.etcInfo = list(lane.etc_info)
+  builder.provider = lane.provider
 
 
 def fill_lane_estimate(builder, estimate: LaneEstimate | None) -> None:
@@ -228,6 +259,7 @@ def fill_lane_estimate(builder, estimate: LaneEstimate | None) -> None:
   builder.cameraLeftLane = estimate.camera_left_lane
   builder.edgeRightLanes = estimate.edge_right_lanes
   builder.naviExport = estimate.navi_export
+  builder.naviThroughLanes = estimate.navi_through_lanes
   navi = estimate.navi
   builder.naviPresent = navi is not None and navi.current is not None
   if navi is not None and navi.current is not None:
