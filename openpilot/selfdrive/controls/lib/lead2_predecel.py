@@ -1,8 +1,10 @@
 """Ease off early when the car ahead of the lead brakes (Lead2Predecel, user request 2026-12-06).
 
-The GM front radar sees the car ahead of the lead under it (radar slot 0x462): on 211 Traverse segments the second car
-in the path was the real car ahead of the lead, in the same lane. When that car (B) brakes, the lead (A) cannot pass
-through it, so A will have to slow down; this asks the planner for a gentle deceleration before A's brake lights do.
+Any GM car with a radar under openpilot longitudinal control may turn it on (lead2_predecel_supported); everything
+below was measured on the Traverse. The GM front radar sees the car ahead of the lead under it (radar slot 0x462): on
+211 Traverse segments the second car in the path was the real car ahead of the lead, in the same lane. When that car
+(B) brakes, the lead (A) cannot pass through it, so A will have to slow down; this asks the planner for a gentle
+deceleration before A's brake lights do.
 
 Replaying 114 min of driving (12/01-12/02): B braking harder than -1.0 m/s^2 for 0.4 s, with both cars held for 1 s,
 fired 14 times and A followed with more than -1.0 m/s^2 every time (none falsely), a median 2.5 s before A. The
@@ -379,6 +381,12 @@ class PredecelCap:
 
 
 def lead2_predecel_supported(CP: Any) -> bool:
-  """Only where it was measured: the Traverse with its stock radar on bus 1 under openpilot longitudinal control."""
-  return (getattr(CP, "brand", "") == "gm" and str(getattr(CP, "carFingerprint", "")) == "CHEVROLET_TRAVERSE"
-          and bool(getattr(CP, "openpilotLongitudinalControl", False)) and not bool(getattr(CP, "radarUnavailable", True)))
+  """Any GM car with a radar under openpilot longitudinal control (user request 2026-12-06; it was the Traverse only,
+  where it was measured). GM cars read the same front radar (radar_interface.py, slots 0x461-0x474 on bus 1); a GM
+  radar that does not see past the lead never finds the car ahead of it, and then nothing changes. The GM interface
+  decides which cars have one: the Traverse with its radar stream, gateway (ASCM replaced) cars, the ASCM_INT Malibu
+  with a SASCM and the stream; other camera-harness cars do not read it (test_lead2_predecel_gm_cars.py). Other brands
+  stay off: their radars were never looked at. Cars without openpilot longitudinal control do not use the planner's
+  target."""
+  return (getattr(CP, "brand", "") == "gm" and bool(getattr(CP, "openpilotLongitudinalControl", False))
+          and not bool(getattr(CP, "radarUnavailable", True)))
