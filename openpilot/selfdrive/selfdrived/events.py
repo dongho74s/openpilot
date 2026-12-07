@@ -736,6 +736,23 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOWER, VisualAlert.none, AudibleAlert.none, .2),
   },
 
+  # Always Lateral turned on or off (selfdrived always_lateral_change; user request 2026-12-07): raised for one frame,
+  # shown 3 s on the C4 and the Navdy banner. Informational: silent, LOWER so it never hides a prompt; engaged or not.
+  EventName.alwaysLateralOn: {
+    ET.PERMANENT: Alert(
+      "상시 조향 켜짐",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWER, VisualAlert.none, AudibleAlert.none, 3.),
+  },
+  EventName.alwaysLateralOff: {
+    ET.PERMANENT: Alert(
+      "상시 조향 꺼짐",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWER, VisualAlert.none, AudibleAlert.none, 3.),
+  },
+
   # Blinker toward a lit blind-spot zone whose car came up fast (carState.blindspotApproach, GM 0x142); engaged or not.
   # MID so it replaces laneChangeBlocked / laneChange while both are raised. Alert only: fast_car_warning.py.
   EventName.laneChangeFastCar: {

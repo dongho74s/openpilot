@@ -21,6 +21,7 @@ from openpilot.selfdrive.car.car_specific import CarSpecificEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.camera_config import get_camera_packets
 from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert
+from openpilot.selfdrive.selfdrived.always_lateral_notice import always_lateral_change
 from openpilot.selfdrive.selfdrived.fast_car_warning import FAST_CAR_DEFAULT_KPH, fast_car_side
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
@@ -166,6 +167,7 @@ class SelfdriveD:
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
     self.atc_type_last = ""
+    self.always_lateral_on: bool | None = None  # last carState Always Lateral seen (None: none yet this run)
 
 
     # Remote access, maintenance and the optional display do not supply driving data.
@@ -403,6 +405,12 @@ class SelfdriveD:
     # A hold handed to the parking brake (display-only session from card, Traverse): a 4 s notice
     if CS.autoHoldSession.valid and CS.autoHoldSession.epbTransferred:
       self.events.add(EventName.autoHoldEpbTransferred)
+
+    # Always Lateral turned on or off (a long cancel press in CancelButtonMode 2, or the steering allowance it needs):
+    # a 3 s notice on the C4 and the Navdy banner (user request 2026-12-07). The first value seen sets the baseline.
+    event, self.always_lateral_on = always_lateral_change(self.always_lateral_on, CS)
+    if event is not None:
+      self.events.add(event)
 
     # Blinker toward a car coming up fast from behind (GM 0x142 approach speed): alert only, engaged or not
     if fast_car_side(CS, self.fast_car_warn_kph) is not None:

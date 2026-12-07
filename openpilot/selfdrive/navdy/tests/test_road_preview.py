@@ -59,6 +59,47 @@ def test_disengaged_onroad_sends_the_road_without_the_path():
   assert result['navPathLeft'] == result['navPathRight'] == list(HIDDEN_BAND)
 
 
+def test_steering_only_sends_the_path_in_its_own_keys():
+  # Always Lateral steering with nothing engaged: the C4 draws the path grey, HUD v196 too (user request 2026-12-07).
+  # navPathLeft/Right stay the hidden band, so an older HUD keeps the plain preview.
+  from openpilot.selfdrive.navdy.tests.test_display import selfdrive
+  off = selfdrive(enabled=False, active=False, state='disabled')
+  steering = preview_payload(selfdrive_state=off, onroad=True, car_control=NS(latActive=True, longActive=False))
+  engaged = preview_payload(onroad=True)
+  assert steering['lateralOnly'] is True and steering['roadPreview'] is True and steering['active'] is False
+  assert steering['navPathLeft'] == steering['navPathRight'] == list(HIDDEN_BAND)
+  assert steering['navPathLeftLateral'] == engaged['navPathLeft'] != list(HIDDEN_BAND)
+  assert steering['navPathRightLateral'] == engaged['navPathRight']
+  assert steering['latActive'] is False and steering['longActive'] is False   # engaged-only fields are unchanged
+  assert steering['navLaneLeft'] == engaged['navLaneLeft'] and len(steering['navVehicles']) == 1
+
+
+def test_no_steering_only_path_without_steering_or_when_engaged():
+  from openpilot.selfdrive.navdy.tests.test_display import selfdrive
+  off = selfdrive(enabled=False, active=False, state='disabled')
+  for car_control in (None, NS(latActive=False, longActive=False)):   # stale carControl, or not steering
+    result = preview_payload(selfdrive_state=off, onroad=True, car_control=car_control)
+    assert result['roadPreview'] is True and 'lateralOnly' not in result and 'navPathLeftLateral' not in result
+  # enabled but not active (preEnabled with the brake held): the C4 does not draw grey then, nor does the HUD
+  pre = preview_payload(selfdrive_state=selfdrive(enabled=True, active=False, state='preEnabled'), onroad=True,
+                        car_control=NS(latActive=True, longActive=False))
+  assert pre['roadPreview'] is True and 'lateralOnly' not in pre
+  engaged = preview_payload(onroad=True, car_control=NS(latActive=True, longActive=True))
+  assert 'lateralOnly' not in engaged and 'navPathLeftLateral' not in engaged and 'roadPreview' not in engaged
+  offroad = preview_payload(selfdrive_state=off, onroad=False, car_control=NS(latActive=True, longActive=False))
+  assert 'lateralOnly' not in offroad and 'navPathLeft' not in offroad
+
+
+def test_no_steering_only_path_without_a_drawable_plan():
+  # One drawable sample: the path is already the hidden band, so there is nothing to draw grey
+  from openpilot.selfdrive.navdy.tests.test_display import payload, selfdrive
+  one_sample = model()
+  one_sample.position = NS(x=[0.0, 120.0], y=[0.0, 0.0])
+  result = payload(model=one_sample, selfdrive_state=selfdrive(enabled=False, active=False, state='disabled'),
+                   onroad=True, car_control=NS(latActive=True, longActive=False))
+  assert result['roadPreview'] is True and 'lateralOnly' not in result and 'navPathLeftLateral' not in result
+
+
 def test_engaged_keeps_the_path_and_offroad_sends_no_road():
   from openpilot.selfdrive.navdy.tests.test_display import selfdrive
   engaged = preview_payload(onroad=True)
