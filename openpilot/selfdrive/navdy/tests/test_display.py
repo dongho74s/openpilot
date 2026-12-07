@@ -49,7 +49,7 @@ class TestDisplay:
     assert actual == {
       "schema": "navdy.openpilot.v1", "seq": 12, "state": "enabled",
       "enabled": True, "active": True, "engaged": True, "disengaged": False,
-      "engageable": True, "opAvailable": True, "onroad": True, "doorOpen": False,
+      "engageable": True, "opAvailable": True, "steeringIcon": "active", "onroad": True, "doorOpen": False,
       "ambientState": "onroad", "gear": "drive", "standstill": False,
       "cruiseStandstill": False, "autoHoldActive": False, "parkingBrakeActive": False, "softHoldActive": 0,
       "setSpeedKph": 91.0, "actualAccSetKph": 93.6, "vEgoKph": 75.6, "speedUnit": "kph",
@@ -61,6 +61,33 @@ class TestDisplay:
       "latActive": False, "longActive": False, "activeLaneLine": False, "navVehicles": [], "decel": 0,
       "laneChangeLeft": 1, "laneChangeRight": 3,
     }
+
+  def test_steering_icon(self):
+    # HUD v197 icon right of the speed (user 2026-12-07): grey off, white could engage, green steering (engaged or
+    # Always Lateral), orange engaged but not steering (e.g. under 10 km/h).
+    def icon(cc=None, cs=None, onroad=True, **sd):
+      return payload(car_control=cc, car_state=cs or car(), selfdrive_state=selfdrive(**sd), onroad=onroad)["steeringIcon"]
+    off = {"state": "disabled", "enabled": False, "active": False}
+    assert icon(None, engageable=False, **off) == "off"
+    assert icon(NS(enabled=False, latActive=False), engageable=False, **off) == "off"
+    assert icon(NS(enabled=False, latActive=False), **off) == "ready"
+    assert icon(NS(enabled=True, latActive=True)) == "active"
+    assert icon(NS(enabled=True, latActive=False)) == "limited"            # engaged, under the minimum steer speed
+    assert icon(NS(enabled=True, latActive=False), engageable=False) == "limited"
+    assert icon(NS(enabled=False, latActive=True), **off) == "active"      # Always Lateral steers, not engaged
+    assert icon(NS(enabled=False, latActive=True), engageable=False, **off) == "active"
+    # carControl is one controlsd frame: selfdriveState a frame behind never turns the engage edge orange
+    assert icon(NS(enabled=True, latActive=True), **off) == "active"
+    assert icon(NS(enabled=False, latActive=False), state="enabled", enabled=True, active=True) == "ready"
+    # no usable carControl: selfdriveState stands in (active green, enabled orange)
+    assert icon(None) == "active"
+    assert icon(None, state="preEnabled", active=False) == "limited"
+    assert icon(None, **off) == "ready"
+    # not driving: offroad, reverse, lost CAN
+    for kwargs in ({"onroad": False}, {"cs": car(gearShifter="reverse")}, {"cs": car(canValid=False)}):
+      assert icon(NS(enabled=True, latActive=True), **kwargs) == "off"
+    assert payload(selfdrive_state=None, car_control=NS(enabled=True, latActive=True))["steeringIcon"] == "off"
+    assert payload_from_messages(seq=0, onroad=False)["steeringIcon"] == "off"
 
   def test_speed_units_and_fallbacks(self):
     for cs, cc, speed in [

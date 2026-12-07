@@ -457,6 +457,17 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
   speed = _speed_kph(car_state, ("vEgoCluster", "vEgo"), KPH_PER_MS) if driving else 0.0
   physical_acc = _speed_kph(getattr(car_state, "cruiseState", None), ("speedCluster", "speed"), KPH_PER_MS)
   actuator, actuator_level = _longitudinal_actuator(active, car_control, car_output)
+  # HUD v197 steering icon right of the speed (user request 2026-12-07): "active" (green) while openpilot steers,
+  # engaged or Always Lateral; "limited" (orange) while engaged but not steering (under the minimum steer speed, a
+  # steer fault, the brake held at engage); "ready" (white) while it could engage; "off" (grey) otherwise.
+  # carControl carries enabled and latActive from one controlsd frame, so the engage edge never flashes orange.
+  # Without a usable carControl, selfdriveState stands in as the older HUD colours did (active green).
+  if car_control is not None:
+    steering = driving and bool(getattr(car_control, "latActive", False))
+    engaged = driving and bool(getattr(car_control, "enabled", False))
+  else:
+    steering, engaged = active, enabled
+  steering_icon = "active" if steering else "limited" if engaged else "ready" if engageable else "off"
   payload = {
     "schema": "navdy.openpilot.v1",
     "seq": max(0, min(2**53 - 1, int(finite_float(seq)))),
@@ -467,6 +478,7 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
     "disengaged": not enabled,
     "engageable": engageable,
     "opAvailable": engageable,
+    "steeringIcon": steering_icon,
     "onroad": bool(onroad),
     "doorOpen": door,
     "ambientState": resolve_operating_state(connected=connected, onroad=bool(onroad), door_open=door, gear=gear),
