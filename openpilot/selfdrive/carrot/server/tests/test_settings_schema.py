@@ -137,6 +137,20 @@ def test_gap_cycle_read_matches_vehicle_limit(monkeypatch, maximum, stored, expe
   assert service.get_param_values(["CruiseGapLevels"], {"CruiseGapLevels": maximum}) == {"CruiseGapLevels": expected}
 
 
+@pytest.mark.parametrize("stored,expected", [(0, 15), (1, 20), (2, 25), (3, 30), (15, 15), (20, 20), (22, 22), (30, 30)])
+def test_comfort_brake_legacy_index_reads_as_tenths(monkeypatch, stored, expected):
+  # Devices that still hold the old select index (0-3) must show the m/s^2
+  # the planner actually uses (stored 1 = 2.0), not stored/10 (0.1).
+  from openpilot.selfdrive.carrot.server.services import params as service
+  class FakeParams:
+    def get_int(self, key):
+      return 0
+  monkeypatch.setattr(service, "HAS_PARAMS", True)
+  monkeypatch.setattr(service, "Params", FakeParams)
+  monkeypatch.setattr(service, "_read_param_value", lambda params, name, default: stored)
+  assert service.get_param_values(["ComfortBrake"], {"ComfortBrake": 20}) == {"ComfortBrake": expected}
+
+
 def test_gap_cycle_setting_is_registered_and_in_gap_menu(settings):
   assert '{"CruiseGapLevels", {PERSISTENT, INT, "4"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
   groups, by_name, _ = group_index(settings)

@@ -114,6 +114,23 @@ def clamp_numeric(value: float, p: Optional[Dict[str, Any]]) -> float:
   return value
 
 
+# Legacy ComfortBrake stored values 0-3 are the old select index; the new
+# catalog stores x10 (15-30). Translate on read so the UI shows the m/s^2
+# the planner actually uses (stored 1 means 2.0, not 0.1). The planner maps
+# the same values in comfort_brake_from_value (carrot_functions.py).
+COMFORT_BRAKE_LEGACY_STORED = (15, 20, 25, 30)
+
+
+def migrate_comfort_brake_stored_value(value: Any) -> Any:
+  try:
+    stored = int(value)
+  except (TypeError, ValueError):
+    return value
+  if 0 <= stored < len(COMFORT_BRAKE_LEGACY_STORED):
+    return COMFORT_BRAKE_LEGACY_STORED[stored]
+  return value
+
+
 def _unregistered_param_paths(params: "Params", key: str) -> tuple[str, str]:
   if not isinstance(key, str) or not key or not key.isascii() or any(not (char.isalnum() or char == "_") for char in key):
     raise ValueError(f"invalid param name: {key}")
@@ -239,6 +256,8 @@ def get_param_values(names: list[str], defaults: Optional[Dict[str, Any]] = None
     except (TypeError, ValueError):
       requested = 0
     values["CruiseGapLevels"] = cruise_gap_levels(requested, current_max_gap_levels(params))
+  if "ComfortBrake" in values:
+    values["ComfortBrake"] = migrate_comfort_brake_stored_value(values["ComfortBrake"])
   return values
 
 
