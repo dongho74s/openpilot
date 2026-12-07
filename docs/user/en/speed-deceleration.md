@@ -81,6 +81,15 @@ With Navdy navigation, phone navigation can briefly stop reporting the section a
 
 Without a comma GPS fix and without an explicit report from navigation, the limit can stay for the remaining distance even if the route leaves the section road early.
 
+Network input (`CarrotNaviSource=0`, phone TMAP) behaves the same way. When TMAP loses its position, for example in a tunnel, it drops the section and reports the end camera as a plain fixed camera; the last section limit is still kept for the remaining distance, counted down by vehicle travel. A section that disappears within 50 m of its end is not held, and a fresh section report replaces the hold. The hold ends when:
+
+- the remaining distance is used up.
+- the same time bound as above is exceeded.
+- phone navigation data stops, external navigation is turned off, or `AutoNaviSpeedCtrlMode` is `0`.
+- both of these hold at the same time: a position fix (phone, comma, or vehicle) has been continuous for more than 3 s, and navigation has reported no section for more than 3 s.
+
+Without any position fix, the limit can stay for the remaining distance and time bound even if the route leaves the section road.
+
 ### Stock-navigation CAN control
 
 When external navigation is connected, deceleration and countdowns use external navigation only. Stock cameras, bumps, sections, 30 km/h zone caps, and stock-navigation speed displays are excluded even if external navigation has no current guidance or enforcement item. After disconnection or receive timeout is detected, stock navigation becomes available again according to its settings.

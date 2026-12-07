@@ -90,10 +90,10 @@ import collections
 COUNTDOWN_NEW_TARGET_MIN_JUMP_M = 20.0
 SCHOOL_ZONE_GAS_OVERRIDE_TIMEOUT_S = 3.0
 
-# Navdy section hold. Phone navigation stops reporting a section (and the road
-# limit) when it loses GPS, e.g. in a long tunnel with section enforcement, while
-# turn guidance continues by dead reckoning. The physical section has not ended,
-# so its last limit is kept for the remaining distance measured by ego motion.
+# Section hold (Navdy and the phone navigation JSON). Phone navigation stops reporting
+# a section (and the road limit) when it loses GPS, e.g. in a long tunnel with section
+# enforcement, while turn guidance continues by dead reckoning. The physical section has
+# not ended, so its last limit is kept for the remaining distance measured by ego motion.
 SECTION_HOLD_MIN_DISTANCE_M = 50.0      # a section that had (nearly) ended is not held
 SECTION_HOLD_RELEASE_S = 3.0            # location-backed absence needed before releasing
 SECTION_HOLD_TIME_FACTOR = 1.5          # time bound (odometry-failure guard only):
@@ -251,6 +251,10 @@ class CarrotServ:
     self.navdy_section_hold = None
     self.navdy_section_release_since = None
     self.navdy_section_effective_distance = 0.0
+    self._network_section_last = None
+    self.network_section_hold = None
+    self.network_section_release_since = None
+    self.network_position_since = None
     self.device_gps_fix_since = None
     self.section_clock = time.monotonic
 
@@ -1092,6 +1096,71 @@ class CarrotServ:
     self.navdy_section_effective_distance = self.navdy_section_distance
     return 250.0
 
+  def _release_network_section_hold(self, reason):
+    if getattr(self, 'network_section_hold', None) is not None:
+      print(f'[network section] hold released: {reason}', flush=True)
+    self.network_section_hold = None
+    self.network_section_release_since = None
+
+  def _network_section_absence_confirmed(self, now):
+    """A position fix has been back for SECTION_HOLD_RELEASE_S and the phone still reports no section."""
+    since = getattr(self, 'network_position_since', None)
+    if since is None:
+      self.network_section_release_since = None
+      return False
+    if getattr(self, 'network_section_release_since', None) is None:
+      self.network_section_release_since = now
+    return (now - since >= SECTION_HOLD_RELEASE_S
+            and now - self.network_section_release_since >= SECTION_HOLD_RELEASE_S)
+
+  def _network_section_speed(self, delta_dist, live, navi_alive):
+    """Section hold for the phone navigation JSON (network source), as for the Navdy above.
+
+    TMAP drops the section block (nSdiBlockType 2/3) a few seconds after losing GPS in a
+    tunnel, while it keeps counting the end camera down as a plain fixed camera, so the
+    section cap vanished mid-section (00000055--211573c949--7, Bolt EUV, 2026-12-07).
+    live: the legacy SDI path is publishing a section (xSpdType 4) this frame.
+    """
+    delta = max(0, delta_dist)
+    now = getattr(self, 'section_clock', time.monotonic)()
+    if getattr(self, 'position_source', 'none') == 'none':
+      self.network_position_since = None
+    elif getattr(self, 'network_position_since', None) is None:
+      self.network_position_since = now
+    enabled = (self.accepts_navigation(NAVI_SOURCE_NETWORK) and self.autoNaviSpeedCtrlMode > 0
+               and self.external_navigation_active and navi_alive)
+    if enabled and live and self.xSpdLimit > 0 and self.xSpdDist > 0:
+      # A fresh section always owns the cap, including a different or new section.
+      self._release_network_section_hold('fresh section')
+      self._network_section_last = (self.xSpdLimit, self.xSpdDist)
+      return 250.0
+
+    last, self._network_section_last = getattr(self, '_network_section_last', None), None
+    hold = getattr(self, 'network_section_hold', None)
+    if not enabled:
+      self._release_network_section_hold('disabled')
+    elif hold is None and last is not None and last[1] - delta > SECTION_HOLD_MIN_DISTANCE_M:
+      held_limit, remaining = last[0], last[1] - delta
+      duration = remaining / (SECTION_HOLD_MIN_SPEED_KPH / 3.6) * SECTION_HOLD_TIME_FACTOR
+      self.network_section_hold = [held_limit, remaining, now + duration + SECTION_HOLD_TIME_MARGIN_S]
+      self.network_section_release_since = None
+      print(f'[network section] holding {held_limit:.0f} km/h for {remaining:.0f} m after the phone stopped reporting it',
+            flush=True)
+    elif hold is not None:
+      hold[1] = max(0.0, hold[1] - delta)
+
+    hold = getattr(self, 'network_section_hold', None)
+    if hold is not None:
+      if hold[1] <= 0:
+        self._release_network_section_hold('distance consumed')
+      elif now >= hold[2]:
+        self._release_network_section_hold('time bound')
+      elif self._network_section_absence_confirmed(now):
+        self._release_network_section_hold('location-backed absence')
+      else:
+        return hold[0]
+    return 250.0
+
   def _apply_carrot_navi_speed(self, navi: CarrotNaviControl, *, preserve_navdy_distance=False):
     speed = navi.speed
     navdy_selected = self.accepts_navigation(NAVI_SOURCE_NAVDY)
@@ -1607,6 +1676,7 @@ class CarrotServ:
     vehicle_school_zone_speed = 250
     vehicle_section_zone_speed = 250
     ### 과속카메라, 사고방지턱
+    navi_data_alive = self.active_carrot > 0  # before the blocks below raise active_carrot for their own sources
     legacy_sdi_active = (self.external_navigation_active and
                          self.xSpdLimit > 0 and (self.xSpdDist > 0 or self.xSpdType in [100, 101]) and
                          self.active_carrot > 0 and
@@ -1674,6 +1744,11 @@ class CarrotServ:
     if rear_camera_holding:
       self.active_carrot = 3
     section_speed = self._navdy_section_speed(delta_dist)
+    section_distance = self.navdy_section_effective_distance
+    network_section_speed = self._network_section_speed(delta_dist, legacy_sdi_active and self.xSpdType == 4,
+                                                        navi_data_alive)
+    if network_section_speed < section_speed:
+      section_speed, section_distance = network_section_speed, self.network_section_hold[1]
     section_selected = section_speed < 250 and section_speed <= sdi_speed
     if section_selected:
       self.active_carrot = 4
@@ -1740,7 +1815,7 @@ class CarrotServ:
     display_distances = {'atc': self.xDistToTurn, 'atc2': self.xDistToTurnNext,
                          sdi_source: rear_camera_remaining if rear_camera_holding else max(0.0, self.xSpdDist)}
     if section_speed < 250:
-      display_distances['section'] = self.navdy_section_effective_distance
+      display_distances['section'] = section_distance
     if CS is not None:
       display_distances.update(hda=CS.speedLimitDistance, hda_bump=CS.speedBumpDistance)
     display_candidates = deceleration_candidates(speed_n_sources, display_targets, display_distances)
@@ -1774,7 +1849,7 @@ class CarrotServ:
     speed_countdown_rearmed = False
     turn_countdown_rearmed = False
     if self.autoNaviCountDownMode > 0:
-      speed_countdown_distance = self.navdy_section_effective_distance if section_selected else self._speed_countdown_distance(CS)
+      speed_countdown_distance = section_distance if section_selected else self._speed_countdown_distance(CS)
       left_spd_sec, self.speed_countdown_distance_last, speed_countdown_rearmed = self._countdown_channel(
         speed_countdown_distance, self.speed_countdown_distance_last, self.left_spd_sec, v_ego,
       )
@@ -1809,7 +1884,7 @@ class CarrotServ:
     msg.carrotMan.routeTrafficSegments = [{'endM': end, 'status': status} for end, status in self.route_traffic_segments]
     msg.carrotMan.xSpdType = 4 if section_selected else int(self.xSpdType)
     msg.carrotMan.xSpdLimit = int(section_speed if section_selected else self.xSpdLimit)
-    msg.carrotMan.xSpdDist = int(self.navdy_section_effective_distance if section_selected else self.xSpdDist)
+    msg.carrotMan.xSpdDist = int(section_distance if section_selected else self.xSpdDist)
     msg.carrotMan.xSpdCountDown = int(left_spd_sec)
     msg.carrotMan.xTurnInfo = int(self.xTurnInfo)
     msg.carrotMan.xDistToTurn = int(self.xDistToTurn)
