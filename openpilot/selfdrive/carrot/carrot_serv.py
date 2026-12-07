@@ -1143,7 +1143,7 @@ class CarrotServ:
     section cap vanished mid-section (00000055--211573c949--7, Bolt EUV, 2026-12-07).
     The held section and its end come from network_section_report (one record per packet, carrying
     the last reported section); its remaining distance is counted from that section packet by this
-    loop's own odometer, and each section packet seeds at most one hold.
+    loop's own odometer. A hold that ends for good drops its section packet; a later one is needed.
     sdi_live: this frame's sdi_speed already caps a section, so nothing needs holding.
     navi_alive: the phone navigation itself is still being received (not Waze alone).
     """
@@ -1158,7 +1158,7 @@ class CarrotServ:
     fresh = section is not None and section[0] != getattr(self, '_network_section_seq', 0)
     if fresh:
       # A section packet not taken before. It arrived during the last interval, so this frame's motion
-      # already counts against its distance. A section packet seeds at most one hold.
+      # already counts against its distance.
       self._network_section_seq = section[0]
       self._network_section_last = (section[1], section[2], odometer - delta)
     # Legacy JSON only. 7714 has its own section suspend/off-route flags and per-item freshness
@@ -1178,10 +1178,11 @@ class CarrotServ:
       self._release_network_section_hold('live section')
       return 250.0
 
+    # The candidate stays while a hold runs: a live or fresh section only suspends the hold, and the
+    # candidate is dropped when a hold ends for good (below), when disabled, or at an explicit end.
     last = getattr(self, '_network_section_last', None)
     hold = getattr(self, 'network_section_hold', None)
     if hold is None and last is not None:
-      self._network_section_last = None
       remaining = last[1] - (odometer - last[2])
       if remaining > SECTION_HOLD_MIN_DISTANCE_M:
         held_limit = last[0]
@@ -1195,14 +1196,12 @@ class CarrotServ:
 
     hold = getattr(self, 'network_section_hold', None)
     if hold is not None:
-      if hold[1] <= 0:
-        self._release_network_section_hold('distance consumed')
-      elif now >= hold[2]:
-        self._release_network_section_hold('time bound')
-      elif self._network_section_absence_confirmed(now):
-        self._release_network_section_hold('location-backed absence')
-      else:
+      ended = ('distance consumed' if hold[1] <= 0 else 'time bound' if now >= hold[2] else
+               'location-backed absence' if self._network_section_absence_confirmed(now) else '')
+      if not ended:
         return hold[0]
+      self._release_network_section_hold(ended)
+      self._network_section_last = None  # this section packet does not seed another hold
     return 250.0
 
   def _apply_carrot_navi_speed(self, navi: CarrotNaviControl, *, preserve_navdy_distance=False):

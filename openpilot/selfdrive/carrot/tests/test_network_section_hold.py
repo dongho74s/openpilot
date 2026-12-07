@@ -465,3 +465,23 @@ def test_end_then_a_new_section_then_a_plain_packet_within_one_frame_holds_the_n
   serv.update(tmap(880, block=-1))
   result = step(serv, sm, pm, sent, clock, 101, 13)
   assert (result.desiredSource, result.desiredSpeed, result.xSpdDist) == ('section', 70, 900 - 13)
+
+
+def test_a_section_landing_mid_frame_can_still_be_held_when_it_drops_a_second_later(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1))
+  navdy_section_speed = serv._navdy_section_speed
+
+  def receiver_lands(delta_dist):
+    serv._navdy_section_speed = navdy_section_speed
+    serv.update(tmap(900, limit=70))
+    return navdy_section_speed(delta_dist)
+
+  serv._navdy_section_speed = receiver_lands
+  assert step(serv, sm, pm, sent, clock, 102, 26).desiredSpeed == 70  # a hold of the new section
+  assert step(serv, sm, pm, sent, clock, 102.05, 27).desiredSpeed == 70  # live: the hold steps aside
+  assert serv.network_section_hold is None
+  for i in range(1, 20):
+    result = step(serv, sm, pm, sent, clock, 102.05 + i * .05, 27 + i, tmap(870, block=-1) if i == 19 else None)
+  assert (result.desiredSource, result.desiredSpeed) == ('section', 70)
+  assert result.xSpdDist == 900 - (46 - 13)  # counted from before the frame it landed in
