@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["7f943595"],
+      "ko": "상시 조향(인게이지 없이 오픈파일럿이 조향) 중일 때 나브디에도 경로가 C4처럼 회색으로 보입니다. 나브디 HUD v196이 필요하고, 그 전 HUD는 지금처럼 경로 없이 도로만 보입니다. 상시 조향이 켜지거나 꺼질 때마다 C4와 나브디에 '상시 조향 켜짐'·'상시 조향 꺼짐'이 소리 없이 3초 뜹니다. 주행을 시작할 때 이미 켜져 있으면 뜨지 않습니다.",
+      "en": "While Always Lateral steers without engagement, the Navdy now draws the path in grey like the C4 (needs Navdy HUD v196; older HUDs show the road without a path, as before). Each time Always Lateral turns on or off, the C4 and the Navdy show '상시 조향 켜짐' (on) or '상시 조향 꺼짐' (off) for 3 s without a sound; not when a drive starts with it already on."
+    },
+    {
       "commits": ["8dec36e9"],
       "ko": "새 설정 '가까운 끼어들기 미리 감속'(CutInEarlyBrake, 기본 꺼짐)을 넣었습니다. 옆 차로 차가 가까이 끼어들 때 오픈파일럿은 보통 그 차가 선을 넘고 약 1초 뒤에야 앞차로 잡아 약하게 줄였습니다. 켜면 레이더로 들어오는 차를 먼저 알아보고 -0.3~-1.2m/s² 안에서 조금 미리 줄이기 시작합니다. 12/01~06 트래버스 로그 약 4시간으로 다시 계산하면 실제 끼어들기 2대를 0.9·0.75초 먼저 알아봤고 헛켜짐은 없었으며, 가장 가까울 때 간격이 1.9~2.4m 넓어졌습니다. 레이더가 있고 오픈파일럿이 종제어하는 GM 차에서만 동작하고, 실차 확인 전입니다. 자세한 조건은 당근웹 설정 설명에 있습니다.",
       "en": "New setting 'Slow early for a close cut-in' (CutInEarlyBrake, off by default). When a car from the next lane cut in close, openpilot usually took it as the lead about 1 s after it crossed the line and then slowed gently. With this on, the radar sees the car coming in and it starts slowing a little earlier, within -0.3 to -1.2 m/s². Replayed on about 4 h of Traverse logs from 12/01-06, it caught 2 real cut-ins 0.9 s and 0.75 s earlier with no false start, and the closest gap grew by 1.9-2.4 m. It works only on GM cars with a radar under openpilot longitudinal control and is not yet checked in a real car. The details are in the Carrot Web setting description."
