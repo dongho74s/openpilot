@@ -2446,6 +2446,10 @@ def detected_vehicles_for_display(
 CAMERA_KIND_MATCH_FORWARD_M = 2.0
 CAMERA_KIND_MATCH_LATERAL_M = 1.0
 CAMERA_KIND_DRAWN_KINDS = ("ped", "moto", "truck")
+# People and motorcycles are exempt from the oncoming skip below: a person
+# has no driving direction and a stopped motorcycle none either, so the
+# camera reports ObjDir=0 for both and they read as "oncoming".
+CAMERA_KIND_ONCOMING_EXEMPT_KINDS = ("ped", "moto")
 
 
 def detected_vehicles_with_camera_kinds(
@@ -2459,12 +2463,17 @@ def detected_vehicles_with_camera_kinds(
     A radar track takes the class of the nearest camera object at its place; an unmatched camera car adds
     nothing the radar does not already draw, so only ped/moto/truck objects are added. Oncoming camera
     objects are skipped, like the kind views that introduced them: the camera cannot tell which lane an
-    oncoming object is in."""
+    oncoming object is in — except people and motorcycles. A person has no driving direction and a stopped
+    motorcycle none either, so the camera reports ObjDir=0 for both and they read as "oncoming": skipping
+    them is why people never appeared on the driving screen while cars did. Their lateral is measured
+    (azimuth + range), so the drawn position is their true position. This matches the pretty view, which
+    exempts people from oncoming (pretty_view.js)."""
     if not camera_objects:
         return vehicles
     objects = tuple(
         obj for obj in camera_objects
-        if not obj.oncoming and obj.kind in CAMERA_KIND_DRAWN_KINDS
+        if obj.kind in CAMERA_KIND_DRAWN_KINDS
+        and (not obj.oncoming or obj.kind in CAMERA_KIND_ONCOMING_EXEMPT_KINDS)
     )
     if not objects:
         return vehicles
@@ -3966,10 +3975,14 @@ def lane_marking_color_for_state(
 
 
 def data_geometry_mode_for_state(state: ClusterUiState) -> bool:
+    # Camera objects count as driving data: a pedestrian alone — no radar
+    # car, no lane lines (a crosswalk) — must still switch the scene to
+    # data geometry, or the person never reaches the vehicle block below.
     return (
         state.route_overlay is not None
         or bool(state.detected_vehicles)
         or bool(state.radar_points)
+        or bool(state.camera_objects)
         or state.left_road_edge_offset is not None
         or state.right_road_edge_offset is not None
         or bool(state.left_road_edge_points)

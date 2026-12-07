@@ -119,11 +119,38 @@ def test_unmatched_motorcycle_is_added_as_its_own_vehicle() -> None:
   assert merged[0].lateral_m == -2.0
 
 
-def test_oncoming_camera_objects_are_skipped() -> None:
+def test_oncoming_pedestrian_is_still_drawn() -> None:
+  # A person has no driving direction: the camera reports ObjDir=0 for a
+  # stationary or crossing person, so every pedestrian read as "oncoming"
+  # and was dropped — that is why people never appeared while cars did.
   ped = CameraObject(object_id=5, forward_m=20.0, lateral_m=1.5, width_m=0.6, kind="ped", oncoming=True)
-  assert detected_vehicles_with_camera_kinds((), (ped,)) == ()
+  merged = detected_vehicles_with_camera_kinds((), (ped,))
+  assert len(merged) == 1
+  assert merged[0].kind == "ped"
+  assert merged[0].label == "CAM"
+  assert merged[0].longitudinal_m == 20.0
+  assert merged[0].lateral_m == 1.5
+
+
+def test_oncoming_motorcycle_is_still_drawn() -> None:
+  # Same for a stopped motorcycle: no direction, so ObjDir=0.
+  moto = CameraObject(object_id=6, forward_m=25.0, lateral_m=-1.5, width_m=0.8, kind="moto", oncoming=True)
+  merged = detected_vehicles_with_camera_kinds((), (moto,))
+  assert len(merged) == 1
+  assert merged[0].kind == "moto"
+  assert merged[0].label == "CAM"
+
+
+def test_oncoming_truck_is_still_skipped() -> None:
+  # A large vehicle's direction is meaningful, so the old skip stands.
+  truck = CameraObject(object_id=7, forward_m=30.0, lateral_m=1.5, width_m=2.5, kind="truck", oncoming=True)
+  assert detected_vehicles_with_camera_kinds((), (truck,)) == ()
+
+
+def test_oncoming_pedestrian_reclassifies_a_radar_car() -> None:
   car = DetectedVehicle("L1", longitudinal_m=20.0, lateral_m=1.5, source="radarState", primary=True)
-  assert detected_vehicles_with_camera_kinds((car,), (ped,))[0].kind == "car"
+  ped = CameraObject(object_id=5, forward_m=20.0, lateral_m=1.5, width_m=0.6, kind="ped", oncoming=True)
+  assert detected_vehicles_with_camera_kinds((car,), (ped,))[0].kind == "ped"
 
 
 def test_no_camera_objects_returns_the_same_vehicles() -> None:
@@ -138,6 +165,25 @@ def test_scene_vehicle_box_carries_the_camera_kind() -> None:
   scene = build_cluster_scene(state)
   box = next(box for box in scene.vehicles if box.label == "L1")
   assert box.kind == "ped"
+
+
+def test_scene_vehicle_box_carries_an_oncoming_pedestrian() -> None:
+  # No radar car at all: a stationary person the camera reports as
+  # oncoming still reaches the scene as her own vehicle box, at her
+  # measured distance and lateral — never pulled onto the path.
+  ped = CameraObject(object_id=5, forward_m=20.0, lateral_m=1.5, width_m=0.6, kind="ped", oncoming=True)
+  state = _state(model_path=_model_path(), detected_vehicles=(), camera_objects=(ped,))
+  scene = build_cluster_scene(state)
+  box = next(box for box in scene.vehicles if box.kind == "ped")
+  assert box.longitudinal_m == pytest.approx(20.0)
+
+
+def test_kind_vehicle_tints_make_people_and_motorcycles_stand_out() -> None:
+  from cluster_renderer import KIND_VEHICLE_TINT
+
+  assert KIND_VEHICLE_TINT["ped"] == (255, 200, 40)  # amber person
+  assert KIND_VEHICLE_TINT["moto"] == (255, 140, 40)  # orange motorcycle, not the person's amber
+  assert KIND_VEHICLE_TINT["truck"] == (255, 255, 255)  # truck as-is
 
 
 # --- road overlays ------------------------------------------------------------------------------

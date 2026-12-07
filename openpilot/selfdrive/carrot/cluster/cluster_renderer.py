@@ -156,6 +156,10 @@ EGO_VEHICLE_IMAGE_SCALE = 0.85  # the owner's Trailblazer photo overruns the lan
 KIND_VEHICLE_SPRITE_DIR = CLUSTER_DIR / "assets" / "layout2_vehicles"
 KIND_VEHICLE_KINDS = ("ped", "moto", "truck")
 KIND_VEHICLE_SPRITE_FRAME = "e0_y06"
+# The kind sprites are light grey, so a person blends into the road: tint
+# each kind so it reads at a glance, and so a person and a motorcycle are
+# not confused — amber person, orange motorcycle, truck as-is.
+KIND_VEHICLE_TINT = {"ped": (255, 200, 40), "moto": (255, 140, 40), "truck": (255, 255, 255)}
 # Big horizontal traffic light at the top centre of the driving screen
 # (owner request 2026-12-07, photo: the small pole on the road edge was too
 # small to read at a glance). Three lamps in a row — red, yellow, green —
@@ -4365,7 +4369,8 @@ class ClusterUiRenderer:
         origin = rl.Vector2(width_m * 0.5, ground_offset_m)
         rl.draw_billboard_pro(
             camera, texture, rl.Rectangle(0, 0, texture.width, texture.height),
-            position, rl.Vector3(0.0, 0.0, 1.0), size, origin, 0.0, rl_color(WHITE, alpha),
+            position, rl.Vector3(0.0, 0.0, 1.0), size, origin, 0.0,
+            rl_color(KIND_VEHICLE_TINT.get(vehicle.kind, WHITE), alpha),
         )
         return True
 
