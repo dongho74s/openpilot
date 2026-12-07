@@ -302,3 +302,57 @@ def test_an_end_block_at_zero_without_a_speed_limit_still_ends_the_hold(monkeypa
   assert step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1)).desiredSource == 'section'
   result = step(serv, sm, pm, sent, clock, 102, 26, tmap(0, block=3, limit=0))
   assert result.desiredSource != 'section' and serv.network_section_hold is None
+
+
+def test_a_control_frame_inside_the_end_packet_does_not_lose_the_end(monkeypatch):
+  # The receiver thread is between parsing the end packet and applying its SDI when a frame runs.
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  assert step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1)).desiredSource == 'section'
+  update_tbt = serv._update_tbt
+  mid = []
+
+  def frame_runs(*args):
+    serv._update_tbt = update_tbt
+    clock[0] = 101.5
+    mid.append(publish(serv, sm, pm, sent))
+    return update_tbt(*args)
+
+  serv._update_tbt = frame_runs
+  serv.update(tmap(0, block=3))
+  assert mid and mid[0].desiredSource == 'section'
+  result = step(serv, sm, pm, sent, clock, 102, 26)
+  assert result.desiredSource != 'section' and serv.network_section_hold is None
+
+
+def test_an_end_packet_landing_mid_frame_ends_the_hold_next_frame(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  assert step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1)).desiredSource == 'section'
+  hook = serv._vehicle_speed_camera_enabled
+
+  def receiver_lands(*args):
+    serv._vehicle_speed_camera_enabled = hook
+    serv.update(tmap(0, block=3))
+    return hook(*args)
+
+  serv._vehicle_speed_camera_enabled = receiver_lands
+  step(serv, sm, pm, sent, clock, 102, 26)
+  assert serv._vehicle_speed_camera_enabled == hook  # the packet landed inside that frame
+  result = step(serv, sm, pm, sent, clock, 103, 39)
+  assert result.desiredSource != 'section' and serv.network_section_hold is None
+
+
+def test_an_end_packet_landing_after_the_live_section_was_read_is_not_lost(monkeypatch):
+  # The frame already read the live section when the end packet lands; the next frame must end it.
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  calculate_current_speed = serv.calculate_current_speed
+
+  def receiver_lands(*args):
+    serv.calculate_current_speed = calculate_current_speed
+    serv.update(tmap(0, block=3))
+    return calculate_current_speed(*args)
+
+  serv.calculate_current_speed = receiver_lands
+  assert step(serv, sm, pm, sent, clock, 101, 13).desiredSource == 'section'
+  assert serv.calculate_current_speed == calculate_current_speed
+  result = step(serv, sm, pm, sent, clock, 102, 26)
+  assert result.desiredSource != 'section' and serv.network_section_hold is None

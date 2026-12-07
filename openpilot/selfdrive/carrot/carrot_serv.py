@@ -260,7 +260,8 @@ class CarrotServ:
     self.network_section_hold = None
     self.network_section_release_since = None
     self.network_position_since = None
-    self.network_section_end_reported = False
+    self.network_section_end_count = 0  # bumped by update() after the end packet's SDI is applied
+    self._network_section_end_seen = 0
     self.device_gps_fix_since = None
     self.section_clock = time.monotonic
 
@@ -1680,9 +1681,12 @@ class CarrotServ:
       self.update_nav_instruction(sm)
 
     rear_camera_speed, rear_camera_remaining = self._rear_camera_speed(CS, delta_dist)
-    # Set by update() from the raw packet; consumed once.
-    network_section_ended = getattr(self, 'network_section_end_reported', False)
-    self.network_section_end_reported = False
+    # Read before the SDI snapshot below. update() bumps the count only after applying that packet's
+    # SDI, so a frame that sees a new count also sees the end packet's state (or a later one).
+    # A count, not a flag, so an end arriving while this frame reads it is not lost.
+    network_section_end_count = getattr(self, 'network_section_end_count', 0)
+    network_section_ended = network_section_end_count != getattr(self, '_network_section_end_seen', 0)
+    self._network_section_end_seen = network_section_end_count
     if self.xSpdType < 0 or (self.xSpdType not in [100,101] and self.xSpdDist <= 0) or (self.xSpdType in [100,101] and self.xSpdDist < -250):
       self.xSpdType = -1
       self.xSpdDist = self.xSpdLimit = 0
@@ -2237,8 +2241,8 @@ class CarrotServ:
       self.nSdiBlockDist = _i(json.get("nSdiBlockDist"), 0)
       # Only an end block (endOSEPS) with an explicit distance of 0 m ends a held network section.
       # A missing distance also parses to 0 above, and the end block may carry no speed limit.
-      if self.nSdiBlockType == 3 and json.get("nSdiBlockDist") is not None and _i(json.get("nSdiBlockDist"), 1) <= 0:
-        self.network_section_end_reported = True
+      section_end_reported = (self.nSdiBlockType == 3 and json.get("nSdiBlockDist") is not None
+                              and _i(json.get("nSdiBlockDist"), 1) <= 0)
 
       self.nSdiPlusType = _i(json.get("nSdiPlusType"), -1)
       self.nSdiPlusSpeedLimit = _i(json.get("nSdiPlusSpeedLimit"), 0)
@@ -2279,6 +2283,8 @@ class CarrotServ:
       self.nPosSpeed = float(json.get("nPosSpeed", self.nPosSpeed))
       self._update_tbt()
       self._update_sdi()
+      if section_end_reported:
+        self.network_section_end_count += 1  # after the SDI above; see update_navi
       source_name = 'network-v1' if source == NAVI_SOURCE_NETWORK else 'navdy'
       observed = int(now * 1e9)
       self.model_guidance_current = (source_name, '', observed, int(json.get('nTBTTurnType', -1)),
