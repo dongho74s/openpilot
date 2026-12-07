@@ -261,14 +261,13 @@ class CarrotServ:
     self.network_section_hold = None
     self.network_section_release_since = None
     self.network_position_since = None
-    # update() writes one atomic record per legacy packet: (sequence, (limit, distance) or None,
-    # ended since the last reported section). The control loop only reads it.
+    # update() writes one atomic record per legacy packet: (packet sequence, last reported section as
+    # (its packet sequence, limit, distance), or None after an explicit end). The control loop only reads it.
     self.network_section_report = None
-    self._network_section_ended = False  # receiver-side, folded into each record
+    self._network_last_section = None  # receiver-side
     self._network_report_counter = 0
-    self._network_odometer = 0.0  # control-side distance, for distances counted from a record
-    self._network_report_seq = 0
-    self._network_report_odometer = 0.0
+    self._network_odometer = 0.0  # control-side distance, for distances counted from a section packet
+    self._network_section_seq = 0  # the section packet the control loop last took
     self.device_gps_fix_since = None
     self.section_clock = time.monotonic
 
@@ -1142,8 +1141,9 @@ class CarrotServ:
     TMAP drops the section block (nSdiBlockType 2/3) a few seconds after losing GPS in a
     tunnel, while it keeps counting the end camera down as a plain fixed camera, so the
     section cap vanished mid-section (00000055--211573c949--7, Bolt EUV, 2026-12-07).
-    The held section and its end come from network_section_report (one record per packet);
-    its remaining distance is counted from the record by this loop's own odometer.
+    The held section and its end come from network_section_report (one record per packet, carrying
+    the last reported section); its remaining distance is counted from that section packet by this
+    loop's own odometer, and each section packet seeds at most one hold.
     sdi_live: this frame's sdi_speed already caps a section, so nothing needs holding.
     navi_alive: the phone navigation itself is still being received (not Waze alone).
     """
@@ -1154,40 +1154,42 @@ class CarrotServ:
     elif getattr(self, 'network_position_since', None) is None:
       self.network_position_since = now
     odometer = self._network_odometer = getattr(self, '_network_odometer', 0.0) + delta
-    seq, section, ended = getattr(self, 'network_section_report', None) or (0, None, False)
-    fresh = seq != getattr(self, '_network_report_seq', 0)
+    _, section = getattr(self, 'network_section_report', None) or (0, None)
+    fresh = section is not None and section[0] != getattr(self, '_network_section_seq', 0)
     if fresh:
-      # The packet arrived during the last interval, so this frame's motion already counts against it.
-      self._network_report_seq, self._network_report_odometer = seq, odometer - delta
+      # A section packet not taken before. It arrived during the last interval, so this frame's motion
+      # already counts against its distance. A section packet seeds at most one hold.
+      self._network_section_seq = section[0]
+      self._network_section_last = (section[1], section[2], odometer - delta)
     # Legacy JSON only. 7714 has its own section suspend/off-route flags and per-item freshness
     # that this hold does not model, so 7714 keeps its previous behaviour.
     enabled = (self.accepts_navigation(NAVI_SOURCE_NETWORK) and self.autoNaviSpeedCtrlMode > 0
                and self.external_navigation_active and navi_alive and not self.carrot_navi_off_route
                and not getattr(self, 'carrot_navi_active', False))
-    if not enabled or ended:
+    if not enabled or section is None:
       self._network_section_last = None
       self._release_network_section_hold('section end' if enabled else
                                          'off route' if self.carrot_navi_off_route else 'disabled')
       return 250.0
-    if section is not None:
+    if fresh:
       # A fresh section always owns the cap, including a different or new section.
-      if fresh:
-        self._release_network_section_hold('fresh section')
-      self._network_section_last = (section[0], section[1], self._network_report_odometer)
+      self._release_network_section_hold('fresh section')
     if sdi_live:
       self._release_network_section_hold('live section')
       return 250.0
 
-    last, self._network_section_last = getattr(self, '_network_section_last', None), None
-    remaining = last[1] - (odometer - last[2]) if last is not None else 0.0
+    last = getattr(self, '_network_section_last', None)
     hold = getattr(self, 'network_section_hold', None)
-    if hold is None and remaining > SECTION_HOLD_MIN_DISTANCE_M:
-      held_limit = last[0]
-      duration = remaining / (SECTION_HOLD_MIN_SPEED_KPH / 3.6) * SECTION_HOLD_TIME_FACTOR
-      self.network_section_hold = [held_limit, remaining, now + duration + SECTION_HOLD_TIME_MARGIN_S]
-      self.network_section_release_since = None
-      print(f'[network section] holding {held_limit:.0f} km/h for {remaining:.0f} m after the phone stopped reporting it',
-            flush=True)
+    if hold is None and last is not None:
+      self._network_section_last = None
+      remaining = last[1] - (odometer - last[2])
+      if remaining > SECTION_HOLD_MIN_DISTANCE_M:
+        held_limit = last[0]
+        duration = remaining / (SECTION_HOLD_MIN_SPEED_KPH / 3.6) * SECTION_HOLD_TIME_FACTOR
+        self.network_section_hold = [held_limit, remaining, now + duration + SECTION_HOLD_TIME_MARGIN_S]
+        self.network_section_release_since = None
+        print(f'[network section] holding {held_limit:.0f} km/h for {remaining:.0f} m after the phone stopped reporting it',
+              flush=True)
     elif hold is not None:
       hold[1] = max(0.0, hold[1] - delta)
 
@@ -2259,15 +2261,14 @@ class CarrotServ:
       if (self.nSdiBlockType in (2, 3) and block_dist is not None and block_dist > 0 and self.nSdiSpeedLimit > 0
           and self.nSdiType in SDI_SPEED_TYPES and self.autoNaviSpeedCtrlMode > 0):  # as _update_sdi
         section = (self.nSdiSpeedLimit * self.autoNaviSpeedSafetyFactor, block_dist)
+      counter = self._network_report_counter = getattr(self, '_network_report_counter', 0) + 1
       if self.nSdiBlockType == 3 and block_dist is not None and block_dist <= 0:
         # An explicit end. A missing distance also parses to 0 above, and the end block may carry no
         # speed limit. It stands until a section is reported again, whatever packets come between.
-        self._network_section_ended = True
+        self._network_last_section = None
       elif section is not None:
-        self._network_section_ended = False
-      self._network_report_counter = getattr(self, '_network_report_counter', 0) + 1
-      self.network_section_report = (self._network_report_counter, section,
-                                     getattr(self, '_network_section_ended', False))
+        self._network_last_section = (counter, section[0], section[1])
+      self.network_section_report = (counter, getattr(self, '_network_last_section', None))
 
       self.nSdiPlusType = _i(json.get("nSdiPlusType"), -1)
       self.nSdiPlusSpeedLimit = _i(json.get("nSdiPlusSpeedLimit"), 0)

@@ -165,7 +165,7 @@ def test_speed_control_off_holds_nothing(monkeypatch):
 def test_navdy_source_does_not_use_the_network_hold(monkeypatch):
   serv, sm, pm, sent, clock = setup(monkeypatch)
   serv.navi_source = NAVI_SOURCE_NAVDY
-  serv.network_section_report = (1, (50, 2000), False)
+  serv.network_section_report = (1, (1, 50, 2000))
   assert serv._network_section_speed(0, True, True) == 250
   assert serv._network_section_speed(10, False, True) == 250
   assert serv.network_section_hold is None
@@ -435,3 +435,33 @@ def test_a_live_section_clears_a_hold_so_a_later_dropout_starts_from_its_own_dis
     assert serv.network_section_hold is None
   result = step(serv, sm, pm, sent, clock, 112, 12 * 13.0, tmap(int(2098 - 11 * 13), block=-1))
   assert (result.desiredSource, result.xSpdDist) == ('section', 2098 - 12 * 13)
+
+
+def test_a_section_is_not_revived_after_the_navigation_data_expired(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  assert step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1)).desiredSource == 'section'
+  for i in range(1, 120):  # TMAP silent until its data expires
+    step(serv, sm, pm, sent, clock, 101 + i * .05, 13 + i * .5)
+  assert serv.network_section_hold is None
+  for i in range(1, 40):  # it comes back with destination packets only
+    serv.update({'goalPosX': 127.0, 'goalPosY': 37.5, 'szGoalName': 'home'})
+    result = step(serv, sm, pm, sent, clock, 110 + i * .05, 80 + i * .5)
+    assert result.desiredSource != 'section'
+
+
+def test_a_released_hold_is_not_started_again_from_the_same_report(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch, distance=1000)
+  assert step(serv, sm, pm, sent, clock, 101, 0, tmap(1000, block=-1)).desiredSource == 'section'
+  bound = serv.network_section_hold[2]
+  for i in range(10):
+    result = step(serv, sm, pm, sent, clock, bound + .1 + i * .05, 0)
+    assert result.desiredSource != 'section' and serv.network_section_hold is None
+
+
+def test_end_then_a_new_section_then_a_plain_packet_within_one_frame_holds_the_new_one(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  serv.update(tmap(0, block=3))
+  serv.update(tmap(900, limit=70))
+  serv.update(tmap(880, block=-1))
+  result = step(serv, sm, pm, sent, clock, 101, 13)
+  assert (result.desiredSource, result.desiredSpeed, result.xSpdDist) == ('section', 70, 900 - 13)
