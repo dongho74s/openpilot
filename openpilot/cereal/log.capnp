@@ -179,6 +179,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     autoHoldEpbTransferred @140;  # carrot: a hold was handed to the parking brake (carState.autoHoldSession, Traverse), 4 s notice
     alwaysLateralOn @141;  # carrot: Always Lateral (carState.alwaysLateral and latEnabled) turned on, 3 s notice
     alwaysLateralOff @142;  # carrot: Always Lateral turned off, 3 s notice
+    steerSensorsWaiting @143;  # carrot: GM Traverse EBCM sensors not verified since ignition (carState.lateralSensorsNotReady); lateral held off (shown, silent)
   }
 }
 

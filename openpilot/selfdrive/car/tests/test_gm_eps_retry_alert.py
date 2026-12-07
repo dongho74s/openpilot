@@ -7,7 +7,7 @@ from openpilot.cereal import car, log
 from openpilot.selfdrive.car.car_specific import EPS_ACCEPTED_FRAMES, CarSpecificEvents
 from openpilot.selfdrive.controls.lib.eps_fault_hold import EpsTemporaryFaultHold
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
-from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.selfdrive.selfdrived.events import ET, Events
 from openpilot.selfdrive.selfdrived.state import StateMachine
 
 EventName = log.OnroadEvent.EventName
@@ -15,14 +15,15 @@ State = log.SelfdriveState.OpenpilotState
 PSCM_STATUS_FRAMES = 10  # PSCMStatus is 10 Hz; carState runs at 100 Hz and keeps its last value
 
 
-def car_params(brand="gm"):
+def car_params(brand="gm", min_steer_speed=0.):
   fingerprint = "CHEVROLET_TRAVERSE" if brand == "gm" else "HYUNDAI_IONIQ_5"
   return car.CarParams.new_message(brand=brand, carFingerprint=fingerprint, networkLocation="fwdCamera", pcmCruise=False,
-                                   openpilotLongitudinalControl=True)
+                                   openpilotLongitudinalControl=True, minSteerSpeed=min_steer_speed)
 
 
-def car_state(fault=False, always_lateral=True, gear="drive"):
-  CS = car.CarState.new_message(vEgo=5., gearShifter=gear, steerFaultTemporary=fault, alwaysLateral=always_lateral)
+def car_state(fault=False, always_lateral=True, gear="drive", sensors_not_ready=False, v_ego=5., lat_enabled=True):
+  CS = car.CarState.new_message(vEgo=v_ego, gearShifter=gear, steerFaultTemporary=fault, alwaysLateral=always_lateral,
+                                lateralSensorsNotReady=sensors_not_ready, standstill=v_ego < 0.01, latEnabled=lat_enabled)
   CS.cruiseState.available = True
   return CS
 
@@ -146,3 +147,131 @@ def test_a_fault_with_nothing_asking_for_lateral_shows_nothing():
 def test_other_brands_never_show_it():
   frames, _ = closed_loop(3, 1500, brand="hyundai")
   assert not any(EventName.steerRetryHold in events.names for _, _, events in frames)
+
+
+# Traverse: the EBCM has not verified its sensors since ignition (carState.lateralSensorsNotReady) and the EPS refuses
+# every request meanwhile (33 of 33, then 92 of 92 taken), so controlsd sends none and steerSensorsWaiting says why
+TRAVERSE_MIN_STEER_SPEED = 10. / 3.6
+
+
+def sensor_loop(ready_frame, frames, engaged=False, gate=True):
+  """As closed_loop, with the sensors not ready before ready_frame: the EPS refuses any request then. gate: controlsd
+  holds lateral off while not ready (controlsd.py lateral_unavailable)."""
+  hold = EpsTemporaryFaultHold(True)
+  car_events = CarSpecificEvents(car_params(min_steer_speed=TRAVERSE_MIN_STEER_SPEED))
+  prev = car.CarState.new_message()
+  status, lat_active, requested, out = 0, False, False, []
+  for frame in range(frames):
+    not_ready = frame < ready_frame
+    if frame % PSCM_STATUS_FRAMES == 0:
+      status = (2 if not_ready else 1) if requested else 0
+      requested = False
+    fault = status == 2
+    CS = car_state(fault, always_lateral=not engaged, sensors_not_ready=not_ready, v_ego=8.)
+    events = car_events.update(CS, prev, car_control(lat_active, engaged))
+    out.append((fault, lat_active, events))
+    lat_active = not hold.update(fault) and not (gate and not_ready)
+    requested |= lat_active
+  return out
+
+
+@pytest.mark.parametrize("engaged", [False, True])
+def test_sensor_wait_replaces_the_eps_refusal_alert(engaged):
+  ready = 3000  # 30 s after lateral would have started
+  frames = sensor_loop(ready, ready + 500, engaged=engaged)
+  assert not any(fault for fault, _, _ in frames)  # nothing requested, so nothing refused
+  waiting = [i for i, (_, _, events) in enumerate(frames) if EventName.steerSensorsWaiting in events.names]
+  assert waiting == list(range(ready))
+  assert not any(EventName.steerRetryHold in events.names for _, _, events in frames)
+  assert frames[ready + 1][1]  # lateral at once, no 3 s hold
+  alert = shown([events.names for _, _, events in frames], engaged=engaged)
+  assert all(a.startswith("steerSensorsWaiting") for a in alert[:ready])
+  assert not any(a.startswith("steerSensorsWaiting") for a in alert[ready + 30:])
+
+
+def test_without_the_gate_the_eps_refuses_until_the_sensors_are_ready():
+  # the behaviour the gate removes (000002bd): a refusal every 3 s and the refusal alert after the sensors are ready
+  frames = sensor_loop(3000, 3500, gate=False)
+  assert sum(1 for i, (fault, _, _) in enumerate(frames) if fault and (i == 0 or not frames[i - 1][0])) >= 8
+  assert any(EventName.steerRetryHold in events.names for _, _, events in frames[3000:])
+
+
+def sensors_events(min_speed=TRAVERSE_MIN_STEER_SPEED, brand="gm"):
+  car_events = CarSpecificEvents(car_params(brand, min_steer_speed=min_speed))
+  prev = car.CarState.new_message()
+  return lambda enabled=False, **kw: car_events.update(car_state(**kw), prev, car_control(enabled=enabled)).names
+
+
+def test_sensor_wait_starts_where_lateral_would_and_stays_through_stops():
+  update = sensors_events()
+  # stopped or below the minimum steering speed: lateral would not start yet, nothing to say
+  for v_ego in [0., 1., TRAVERSE_MIN_STEER_SPEED]:
+    assert EventName.steerSensorsWaiting not in update(sensors_not_ready=True, v_ego=v_ego)
+  assert EventName.steerSensorsWaiting in update(sensors_not_ready=True, v_ego=TRAVERSE_MIN_STEER_SPEED + 0.1)
+  # slowing down and stopping before the sensors are ready keeps it up
+  for v_ego in [5., 1., 0.]:
+    assert EventName.steerSensorsWaiting in update(sensors_not_ready=True, v_ego=v_ego)
+  assert EventName.steerSensorsWaiting not in update(v_ego=0.)
+  assert EventName.steerSensorsWaiting not in update(sensors_not_ready=True, v_ego=0.)  # flag again at ignition off
+
+
+@pytest.mark.parametrize("after", [
+  dict(always_lateral=False),
+  dict(lat_enabled=False),        # lateral turned off with the LKAS button
+  dict(gear="park"),
+  dict(gear="reverse"),
+  dict(gear="neutral"),
+])
+def test_sensor_wait_clears_at_once_when_nothing_asks_for_lateral(after):
+  update = sensors_events()
+  assert EventName.steerSensorsWaiting in update(sensors_not_ready=True, v_ego=8.)
+  assert EventName.steerSensorsWaiting not in update(sensors_not_ready=True, v_ego=8., **after)
+
+
+def test_no_sensor_wait_while_the_lkas_button_keeps_lateral_off():
+  # controlsd would not steer anyway (lateral_control_allowed needs latEnabled), so there is nothing to wait for
+  update = sensors_events()
+  assert not any(EventName.steerSensorsWaiting in update(sensors_not_ready=True, lat_enabled=False, v_ego=8.)
+                 for _ in range(100))
+
+
+def test_sensor_wait_while_engaged_without_always_lateral():
+  update = sensors_events()
+  assert EventName.steerSensorsWaiting not in update(sensors_not_ready=True, always_lateral=False, v_ego=8.)
+  assert EventName.steerSensorsWaiting in update(enabled=True, sensors_not_ready=True, always_lateral=False, v_ego=8.)
+  assert EventName.steerSensorsWaiting not in update(sensors_not_ready=True, always_lateral=False, v_ego=8.)
+
+
+def test_a_latched_refusal_alert_waits_behind_the_sensor_alert():
+  update = sensors_events()
+  assert EventName.steerRetryHold in update(fault=True, v_ego=8.)
+  names = update(sensors_not_ready=True, v_ego=8.)
+  assert EventName.steerSensorsWaiting in names and EventName.steerRetryHold not in names
+  # sensors ready but no request taken yet: the refusal alert is back until the EPS takes one
+  names = update(v_ego=8.)
+  assert EventName.steerSensorsWaiting not in names and EventName.steerRetryHold in names
+
+
+def test_sensor_wait_alert_text():
+  alert = Events()
+  alert.add(EventName.steerSensorsWaiting)
+  alerts = alert.create_alerts([ET.PERMANENT], [car_params(), car_state(), None, None, 0, None])
+  assert [(a.alert_text_1, a.alert_text_2) for a in alerts] == [("조향 보조 대기", "차량 센서 확인 중")]
+
+
+def test_other_brands_never_show_the_sensor_wait():
+  update = sensors_events(brand="hyundai")
+  assert not any(EventName.steerSensorsWaiting in update(sensors_not_ready=True, v_ego=8.) for _ in range(100))
+
+
+def test_no_request_while_the_sensors_are_not_ready_is_not_counted_as_taken():
+  # joystick: latActive stays set while the GM controller holds the command inactive, so nothing was taken
+  car_events = CarSpecificEvents(car_params(min_steer_speed=TRAVERSE_MIN_STEER_SPEED))
+  prev = car.CarState.new_message()
+  assert EventName.steerRetryHold in car_events.update(car_state(fault=True, v_ego=8.), prev, car_control(True)).names
+  for _ in range(EPS_ACCEPTED_FRAMES * 3):
+    car_events.update(car_state(sensors_not_ready=True, v_ego=8.), prev, car_control(True))
+  assert car_events.eps_retry_waiting
+  for _ in range(EPS_ACCEPTED_FRAMES - 1):
+    assert EventName.steerRetryHold in car_events.update(car_state(v_ego=8.), prev, car_control(True)).names
+  assert EventName.steerRetryHold not in car_events.update(car_state(v_ego=8.), prev, car_control(True)).names

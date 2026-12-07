@@ -1313,6 +1313,14 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("조향 보조 대기", "EPS 재요청 대기 중"),
   },
 
+  # GM Traverse: the EBCM has not verified its yaw and lateral sensors since ignition (carState.lateralSensorsNotReady,
+  # opendbc gm/lateral_sensors.py) and the EPS would refuse every request, so controlsd sends none. Shown from when
+  # lateral would have started until the sensors are ready (car_specific.py), usually within a minute of driving off.
+  # Permanent and silent like steerRetryHold, which it replaces meanwhile.
+  EventName.steerSensorsWaiting: {
+    ET.PERMANENT: NormalPermanentAlert("조향 보조 대기", "차량 센서 확인 중"),
+  },
+
   # GM Malibu ASCM harness on openpilot longitudinal: the ASCM marked its own speed and yaw rate invalid (opendbc
   # gm/ascm_fault.py). Its stock ACC, forward-collision alert and automatic braking stay off until restart while openpilot
   # keeps driving on the radar tracks. Permanent (also while not engaged), no entry or disengagement, and only for the

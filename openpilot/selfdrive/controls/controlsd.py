@@ -204,8 +204,11 @@ class Controls:
     # This Tesla engagement change must not relax other brands' speed gates.
     steer_at_standstill = self.CP.brand == "tesla" and self.CP.steerAtStandstill
     steer_fault_temporary = self.eps_fault_hold.update(CS.steerFaultTemporary)
+    # GM Traverse: the EPS refuses every request until the EBCM verified its sensors after ignition, so none is sent
+    # meanwhile. Not fed to the hold: nothing was refused, so lateral starts as soon as the sensors are ready.
+    lateral_unavailable = steer_fault_temporary or CS.lateralSensorsNotReady
     CC.latActive = lateral_control_allowed(self.sm['selfdriveState'].active, lateral_enabled, CS.latEnabled,
-                                           steer_fault_temporary, CS.steerFaultPermanent, below_min_speed,
+                                           lateral_unavailable, CS.steerFaultPermanent, below_min_speed,
                                            CS.standstill, steer_at_standstill)
     CC.latActive = self.carrot_controls.lat_suspend_control(CS, CC.latActive)
     # Wait only for the first readiness confirmation, including AlwaysLateral.
