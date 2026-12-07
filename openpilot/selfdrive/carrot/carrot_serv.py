@@ -1758,6 +1758,10 @@ class CarrotServ:
     # The phone navigation itself, not Waze, which keeps active_carrot up on its own: legacy data, or a
     # 7714 connection even while its speed item is absent and nothing else is guided (free driving).
     navi_data_alive = self.active_count > 0 or self.carrot_navi_active
+    if self.autoNaviSpeedCtrlMode <= 0 and self.xSpdType not in (100, 101):
+      # Speed control off. An SDI applied before the change stays while its source sends nothing new
+      # (an unchanged 7714 or Navdy speed item), so drop it here as _update_sdi would.
+      self.xSpdType, self.xSpdLimit, self.xSpdDist = -1, 0, 0
     # One read of the SDI the receiver thread writes, so this frame's sdi_speed and section agree.
     spd_type, spd_limit, spd_dist = self.xSpdType, self.xSpdLimit, self.xSpdDist
     legacy_sdi_active = (self.external_navigation_active and

@@ -296,3 +296,17 @@ def test_an_active_section_at_zero_or_without_a_distance_is_not_an_end(monkeypat
   assert serv.network_section_hold[1] == pytest.approx(2000 - 26)
   result = step(serv, sm, pm, sent, clock, 103, 39, v2(4))
   assert_held(result)
+
+
+@pytest.mark.parametrize('stale', ['live section', 'held section'])
+def test_turning_speed_control_off_drops_a_section_of_an_unchanged_speed_item(monkeypatch, stale):
+  serv, sm, pm, sent, clock = start(monkeypatch)
+  if stale == 'held section':
+    step(serv, sm, pm, sent, clock, 101, 13, v2(2))
+  for i in range(2, 10):  # heartbeats only: the speed item does not change
+    assert_held(step(serv, sm, pm, sent, clock, 100 + i, i * 13.0))
+  get_int = serv.params.get_int
+  monkeypatch.setattr(serv.params, 'get_int', lambda key: 0 if key == 'AutoNaviSpeedCtrlMode' else get_int(key))
+  result = step(serv, sm, pm, sent, clock, 110, 130)
+  assert_released(serv, result)
+  assert result.xSpdType == -1
