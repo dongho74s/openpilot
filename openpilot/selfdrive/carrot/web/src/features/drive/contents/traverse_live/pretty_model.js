@@ -294,8 +294,11 @@ export function roadOverlay(vp, path, signal, bump) {
  * null. Same rules as the cluster's _draw_traffic_light_hud_for_state: a lamp is on from its *On, or from a valid
  * remaining time when *On is absent; the countdown is the lit lamp's remaining seconds — left first, then the
  * straight green, then the red wait — and never falls through to another lamp when the lit lamp sends no time.
- * Nothing when the light is not visible, nearer than 3 m, or no lamp is lit. */
-export function trafficLightHud(signal) {
+ * Nothing when the light is not visible, nearer than 3 m, or no lamp is lit. Exception: a camera yellow stop
+ * preparation (yellowPrepare, longitudinalPlan.signalPrepareKind == 1) lights the yellow lamp on its own, with no
+ * nav data at all — the camera observation wins over the nav lamps while it is active, like the cluster. */
+export function trafficLightHud(signal, yellowPrepare = false) {
+  if (yellowPrepare) return { redOn: false, greenOn: false, leftOn: false, yellowOn: true, remainS: null };
   if (!signal || !signal.visible) return null;
   const d = Number(signal.distanceM);
   if (!Number.isFinite(d) || d < OVERLAY_MIN_DISTANCE_M) return null;

@@ -241,6 +241,9 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         hasLead: { kind: "bool", offset: 2 },
         fcw: { kind: "bool", offset: 3 },
         shouldStop: { kind: "bool", offset: 12 },
+        // camera signal stop preparation colour (log.capnp signalPrepareKind @73, byte offset 170,
+        // verified against pycapnp with the xState/tFollow/bool anchors): 0 none/inactive, 1 yellow, 2 red
+        signalPrepareKind: { kind: "uint8", offset: 170 },
       },
     },
   };
@@ -876,6 +879,8 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     switch (kind) {
       case "int8":
         return message.view.getInt8(base + offset);
+      case "uint8":
+        return message.view.getUint8(base + offset);
       case "int16":
         return message.view.getInt16(base + offset * 2, true);
       case "uint16":

@@ -118,6 +118,9 @@ def test_viz_hub_multiplexes_services_and_can_at_fixed_cadence():
   # carrotNavi carries the whole route polyline: once a second, and only to a client that asked for it (?navi=1)
   navi_names = [_demux(f)[0] for f in viz_navi.sent]
   assert 'carrotNavi' not in names and SERVICE_INTERVALS['carrotNavi'] >= 1.0 and navi_names.count('carrotNavi') == 1
+  # longitudinalPlan (the planner's signal stop preparation colour) is likewise pretty-mode only (?navi=1),
+  # at 5 Hz: the pretty mode's traffic-light HUD yellow lamp, with no nav data at all
+  assert 'longitudinalPlan' not in names and 1 <= navi_names.count('longitudinalPlan') <= 0.45 / SERVICE_INTERVALS['longitudinalPlan'] + 1
   assert [n for n in navi_names if n != 'carrotNavi'] == names     # everything else the same
   assert mux('carState', b'xy') == b'\x08carStatexy'
 

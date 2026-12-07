@@ -79,6 +79,7 @@ function writeJson(target, key, value) {
 // ---------- live state -> smoother input ----------
 const LANE_PROB_MIN = 0.4;
 const NAVI_FRESH_S = 4.0;   // carrotNavi comes once a second, carrotMan twice; older than this is gone
+const LP_FRESH_S = 1.0;     // longitudinalPlan comes 5x a second; older than this, the yellow preparation is gone
 function modelLine(xy) {
   if (!xy || !xy[0] || !xy[1]) return [];
   const out = [];
@@ -219,8 +220,11 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     bump: bumpM !== null ? { distanceM: bumpM } : null,
   };
   // the top-centre traffic-light HUD (the cluster's _draw_traffic_light_hud): the same lamps + countdown,
-  // drawn in screen space in draw(); kept separate from roadOverlay so its deepEqual tests stay untouched
-  input.trafficLightHud = M.trafficLightHud(sig);
+  // drawn in screen space in draw(); kept separate from roadOverlay so its deepEqual tests stay untouched.
+  // The camera's yellow stop preparation lights the yellow lamp on its own, with no nav data at all (the
+  // cluster's signal_yellow_prepare): it wins over the nav lamps while the car is decelerating for the yellow.
+  const yellowPrepare = st.lp && t - st.rx.longitudinalPlan < LP_FRESH_S && Number(st.lp.prepareKind) === 1;
+  input.trafficLightHud = M.trafficLightHud(sig, yellowPrepare);
   input.nowMs = nowMs;
   return input;
 }
@@ -603,9 +607,9 @@ export class PrettyRenderer {
   }
 
   /** The top-centre traffic-light HUD, the cluster's _draw_traffic_light_hud in screen space: a dark housing with
-   * red/yellow/left-arrow/green lamps in a row, the lit lamp bright (yellow never lights: the nav sends no yellow
-   * state), and the remaining seconds for the lit lamp just right of the housing, in that lamp's colour.
-   * Centred on the scene, below the status chip. */
+   * red/yellow/left-arrow/green lamps in a row, the lit lamp bright (yellow lights only from the camera's yellow
+   * stop preparation — the nav sends no yellow state), and the remaining seconds for the lit lamp just right of
+   * the housing, in that lamp's colour. Centred on the scene, below the status chip. */
   drawTrafficLightHud(hud, pal) {
     const p = this.p, ctx = this.ctx, scene = this.layout.scene;
     const lampR = M.TRAFFIC_LIGHT_HUD_LAMP_R, step = lampR * 2 + M.TRAFFIC_LIGHT_HUD_LAMP_GAP, pad = M.TRAFFIC_LIGHT_HUD_PAD;
@@ -614,16 +618,17 @@ export class PrettyRenderer {
     p.rounded(cx - width / 2, cy - height / 2, width, height, 10, [30, 30, 30, 1], [200, 200, 200, 1], 1);
     const off = pal.fg3;
     const red = hud.redOn ? [255, 40, 40, 1] : off;
+    const yellow = hud.yellowOn ? [255, 200, 40, 1] : off;
     const green = hud.greenOn ? [40, 220, 80, 1] : off;
     const arrow = hud.leftOn ? [40, 220, 80, 1] : off;
     const xs = [cx - step * 1.5, cx - step * 0.5, cx + step * 0.5, cx + step * 1.5];
     // a soft glow behind the lit lamps, like the cluster
-    for (const [x, color, lit] of [[xs[0], red, hud.redOn], [xs[2], arrow, hud.leftOn], [xs[3], green, hud.greenOn]]) {
+    for (const [x, color, lit] of [[xs[0], red, hud.redOn], [xs[1], yellow, hud.yellowOn], [xs[2], arrow, hud.leftOn], [xs[3], green, hud.greenOn]]) {
       if (!lit) continue;
       p.circle(x, cy, lampR + 4, [color[0], color[1], color[2], 0.28]);
     }
     p.circle(xs[0], cy, lampR, red);
-    p.circle(xs[1], cy, lampR, off);  // yellow: the nav sends no yellow state, so never lit
+    p.circle(xs[1], cy, lampR, yellow);
     p.circle(xs[3], cy, lampR, green);
     // the left-turn arrow, inside the housing between yellow and green (the cluster's _draw_left_turn_arrow, scaled)
     const ax = xs[2];
@@ -633,7 +638,7 @@ export class PrettyRenderer {
     ctx.strokeStyle = M.css(arrow); ctx.lineWidth = 5; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(ax - 1, cy); ctx.lineTo(ax + 8, cy); ctx.stroke();
     if (hud.remainS !== null && hud.remainS !== undefined) {
-      const remainColor = hud.leftOn || hud.greenOn ? [40, 220, 80, 1] : [255, 40, 40, 1];
+      const remainColor = hud.leftOn || hud.greenOn ? [40, 220, 80, 1] : hud.yellowOn ? [255, 200, 40, 1] : [255, 40, 40, 1];
       p.text(`${Math.trunc(hud.remainS)}초`, cx + width / 2 + M.TRAFFIC_LIGHT_HUD_REMAIN_GAP, cy,
         M.TRAFFIC_LIGHT_HUD_REMAIN_SIZE, remainColor, 'semibold', 'left');
     }
@@ -1615,6 +1620,7 @@ export function createPrettyView(options = {}) {
       else if (svc === 'radarState') st.onRadar(d);
       else if (svc === 'carrotMan') st.onCarrotMan(d, t);
       else if (svc === 'carrotNavi') st.onCarrotNavi(d, t);
+      else if (svc === 'longitudinalPlan') st.onLongitudinalPlan(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },

@@ -243,11 +243,11 @@ test("the vehicle atlas covers every elevation and yaw the HUD draws", () => {
 });
 
 test("pretty mode starts from the vision start screen like the 3D view, with its own bundle and button", () => {
-  assert.ok(RAW_SERVICES.includes("carrotMan") && NAVI_SERVICES.includes("carrotNavi") && !RAW_SERVICES.includes("carrotNavi"));
+  assert.ok(RAW_SERVICES.includes("carrotMan") && NAVI_SERVICES.includes("carrotNavi") && NAVI_SERVICES.includes("longitudinalPlan") && !RAW_SERVICES.includes("carrotNavi"));
   // only a view that draws the route asks for carrotNavi (it carries the whole polyline); the 3D view does not
   const pretty = new TraverseLiveLink({}, { navi: true }), plain = new TraverseLiveLink({});
   assert.deepEqual([pretty.path("viz"), plain.path("viz")], ["/ws/viz?navi=1", "/ws/viz"]);
-  assert.ok(pretty.path("raw").endsWith(",carrotMan,carrotNavi") && plain.path("raw").endsWith(",carrotMan"));
+  assert.ok(pretty.path("raw").endsWith(",carrotMan,carrotNavi,longitudinalPlan") && plain.path("raw").endsWith(",carrotMan"));
   assert.equal(resolveTraversePrettyBundleUrl({}), "/js/generated/traverse-pretty.js");
   assert.equal(resolveTraversePrettyBundleUrl({ CarrotAssetUrl: { resolve: (id) => `/x/${id}` } }), `/x/${TRAVERSE_PRETTY_BUNDLE_ID}`);
   const calls = [];
@@ -760,6 +760,38 @@ test("traffic-light HUD: the countdown is the lit lamp's remaining seconds, left
   assert.equal(M.trafficLightHud({ visible: true, distanceM: 2, redOn: true, redValid: true, redRemainSec: 5 }), null);
   assert.equal(M.trafficLightHud({ visible: true, distanceM: 40 }), null);
   assert.equal(M.trafficLightHud(null), null);
+});
+
+test("traffic-light HUD: the camera yellow preparation lights the yellow lamp alone, with no nav data", () => {
+  // no nav signal at all: the yellow lamp still lights, with no countdown
+  assert.deepEqual(M.trafficLightHud(null, true), { redOn: false, greenOn: false, leftOn: false, yellowOn: true, remainS: null });
+  // the camera wins over the nav lamps while it is active: the car is decelerating for the yellow
+  assert.deepEqual(
+    M.trafficLightHud({ visible: true, distanceM: 40, redOn: true, redValid: true, redRemainSec: 15 }, true),
+    { redOn: false, greenOn: false, leftOn: false, yellowOn: true, remainS: null });
+  // without the preparation the nav rules are unchanged
+  assert.deepEqual(
+    M.trafficLightHud({ visible: true, distanceM: 40, redOn: true, redValid: true, redRemainSec: 15 }, false),
+    { redOn: true, greenOn: false, leftOn: false, remainS: 15 });
+  assert.equal(M.trafficLightHud(null, false), null);
+});
+
+test("prettyInput lights the yellow lamp from longitudinalPlan, and only while it is fresh", () => {
+  const st = new LiveState();
+  const t = 100;
+  // a fresh yellow preparation lights the yellow lamp with no nav signal at all
+  st.onLongitudinalPlan({ signalPrepareKind: 1 }, t);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 0).trafficLightHud,
+    { redOn: false, greenOn: false, leftOn: false, yellowOn: true, remainS: null });
+  // a stale preparation (older than LP_FRESH_S) lights nothing
+  st.onLongitudinalPlan({ signalPrepareKind: 1 }, t - 5);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).trafficLightHud, null);
+  // a red preparation is not a yellow one: the nav rules apply (no nav signal, no HUD)
+  st.onLongitudinalPlan({ signalPrepareKind: 2 }, t);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).trafficLightHud, null);
+  // no preparation at all: nothing
+  st.onLongitudinalPlan({ signalPrepareKind: 0 }, t);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).trafficLightHud, null);
 });
 
 test("the smoother passes the road overlay through to the view, like the ego lamps", () => {
