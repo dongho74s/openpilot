@@ -59,6 +59,12 @@ def test_red_green_unknown_are_observations_not_permissions():
   assert visible_tracks(r, 10.2, CAMERA)[0]['state'] == 'unknown'
 
 
+def test_yellow_raw_is_shown_not_hidden_as_unknown():
+  r = record()
+  r['tracks'][0].update(raw='yellow', state='yellow')
+  assert visible_tracks(r, 10.2, CAMERA)[0]['state'] == 'yellow'
+
+
 def test_green_first_candidate_is_visible_without_claiming_confirmation():
   r = record()
   r['tracks'][0].update(raw='green', state='unknown')

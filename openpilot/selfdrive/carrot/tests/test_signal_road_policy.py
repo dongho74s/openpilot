@@ -167,6 +167,63 @@ def test_highway_ignores_external_signal_transition_but_keeps_speed_cap(monkeypa
                                       xDistToTurn=200, desiredSpeed=40.)
   result = update(p, sm)
   assert result == 40. and p.xState.name == 'e2eStopped'
+
+
+def update_yellow(p, sm, t=100., flashing=False):
+  ctx = dict(now=t, enabled=True, valid=True, drive=True)
+  obs = (observation(t, 'yellow', yellow_pattern='flashing', yellow_last_seen=t)
+         if flashing else observation(t, 'yellow'))
+  return p.update(sm, 85., 'acc', signal_context=ctx, start_context=ctx,
+    signal_observation=None, start_observation=None, prepare_observation=obs,
+    prepare_context=dict(ctx, turning=False, geometry=lambda box: (30., 70.), actuate=True))
+
+
+def cruising(sm):
+  # The default harness model plans a stop; a yellow prepare must be the
+  # only stop signal in these tests.
+  sm['modelV2'].velocity.x = [22.]*33
+  return sm
+
+
+@pytest.mark.parametrize('category', [0, 1, 8])
+def test_yellow_prepare_only_off_highway(monkeypatch, category):
+  p, _ = make_planner(monkeypatch); sm = cruising(SM(category))
+  for i in range(20): update_yellow(p, sm, 100.+i*.05)
+  assert p.signal_detection_suspended == (category in (0, 1))
+  if category in (0, 1):
+    assert p.xState.name == 'e2eCruise' and not p.prepare_control_active
+    assert p.prepare_decision.prepare_kind == 'none'
+  else:
+    assert p.xState.name == 'e2eStopPrepare' and p.prepare_control_active
+    assert p.prepare_decision.prepare_kind == 'yellow'
+
+
+@pytest.mark.parametrize('category', [0, 1, 8])
+def test_flashing_yellow_speed_cap_only_off_highway(monkeypatch, category):
+  p, _ = make_planner(monkeypatch); sm = cruising(SM(category))
+  baseline = update(p, sm)
+  base_v_cruise = p.v_cruise
+  for i in range(20): result = update_yellow(p, sm, 100.+i*.05, flashing=True)
+  assert p.signal_detection_suspended == (category in (0, 1))
+  if category in (0, 1):
+    # Highway road policy suspends the yellow logic entirely: no cap.
+    assert not p.yellow_flashing_active and result == baseline
+    assert p.xState.name == 'e2eCruise' and not p.prepare_control_active
+  else:
+    # Flashing yellow means the signal is off: never stop, only slow to
+    # 70% of the set cruise speed (85 -> 59.5 km/h here).
+    assert p.yellow_flashing_active and not p.prepare_control_active
+    assert p.xState.name == 'e2eCruise'
+    assert result == pytest.approx(0.7 * baseline)
+    assert p.v_cruise == pytest.approx(0.7 * base_v_cruise)
+
+
+def test_yellow_to_red_handover_at_planner_level(monkeypatch):
+  p, _ = make_planner(monkeypatch); sm = cruising(SM(8))
+  for i in range(20): update_yellow(p, sm, 100.+i*.05)
+  assert p.xState.name == 'e2eStopPrepare' and p.prepare_decision.prepare_kind == 'yellow'
+  for i in range(20): update(p, sm, 101.+i*.05, red=True)
+  assert p.xState.name == 'e2eStopPrepare' and p.prepare_decision.prepare_kind == 'red'
   assert p.trafficState_carrot == 0 and not p.events.events
 
 

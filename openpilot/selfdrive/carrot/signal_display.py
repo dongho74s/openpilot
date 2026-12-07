@@ -76,7 +76,7 @@ def visible_tracks(record, now, camera_frame, *, hold=False):
         continue
       # Display current color evidence independently of departure qualification.
       # A green-first track cannot satisfy the observer's red-history gate.
-      state = t['raw'] if t['raw'] in ('red', 'green') else 'unknown'
+      state = t['raw'] if t['raw'] in ('red', 'yellow', 'green') else 'unknown'
       confirmed = state != 'unknown' and t['state'] == state
       result.append(dict(id=t['id'], box=tuple(t['box']), state=state, confirmed=confirmed))
     return tuple(result)

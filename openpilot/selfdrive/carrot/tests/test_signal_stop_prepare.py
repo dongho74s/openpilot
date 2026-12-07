@@ -12,10 +12,14 @@ from tools.signal_analysis.replay_signal_assist import planner_class, REPO
 from tools.signal_analysis.test_signal_assist_planner import inputs
 
 
-def observation(t, state='red'):
-  return dict(version=1, stream='road', size=[1344, 760], timestamp=t, frame_id=round(t*1000), session='test', tracks=[
-    dict(id=1, box=[667, 260, 707, 270], age=0., state=state, observations=10,
-         evidence=dict(raw=state, source='detected', quality=.7, red_score=.8, green_score=0.))])
+def observation(t, state='red', **track_extra):
+  scores = dict(red_score=.8, green_score=0., yellow_score=0.)
+  if state == 'yellow':
+    scores = dict(red_score=0., green_score=0., yellow_score=.8)
+  track = dict(id=1, box=[667, 260, 707, 270], age=0., state=state, observations=10,
+               evidence=dict(raw=state, source='detected', quality=.7, **scores))
+  track.update(track_extra)
+  return dict(version=1, stream='road', size=[1344, 760], timestamp=t, frame_id=round(t*1000), session='test', tracks=[track])
 
 
 def context():
@@ -42,6 +46,82 @@ def test_context_cancels(field, value):
 @pytest.mark.parametrize('state', ['green', 'unknown'])
 def test_loss_or_change_cancels_without_hold(state):
   assert not confirmed().update(.8, observation(.8, state), **context()).active
+
+
+def confirmed_yellow():
+  p = SignalStopPrepare()
+  for t in np.arange(0, .701, .1):
+    d = p.update(float(t), observation(float(t), 'yellow'), **context())
+  assert d.active
+  return p
+
+
+def test_yellow_enters_prepare_like_red():
+  p = SignalStopPrepare()
+  for t in np.arange(0, .701, .1):
+    d = p.update(float(t), observation(float(t), 'yellow'), **context())
+  assert d.active and d.prepare_kind == 'yellow' and d.reason == 'yellow_prepare'
+
+
+def test_yellow_loss_cancels_without_hold():
+  assert not confirmed_yellow().update(.8, observation(.8, 'green'), **context()).active
+  assert not confirmed_yellow().update(.8, observation(.8, 'unknown'), **context()).active
+
+
+def test_yellow_to_red_handover_keeps_prepare():
+  # The stop sequence is one continuous preparation: green->yellow starts
+  # the gentle decel, and the yellow->red change hands over to the red
+  # preparation without dropping it mid-sequence.
+  p = confirmed_yellow()
+  for t in np.arange(.8, 1.51, .1):
+    d = p.update(float(t), observation(float(t), 'red'), **context())
+    assert d.active
+  assert d.prepare_kind == 'red' and d.reason == 'red_prepare'
+
+
+def test_yellow_then_model_stop_handover():
+  # When the model itself starts stopping, the preparation turns off and
+  # the model stop takes over (same as for red).
+  p = confirmed_yellow(); c = context(); c['model_stopping'] = True
+  assert not p.update(.8, observation(.8, 'yellow'), **c).active
+
+
+def test_flashing_yellow_never_prepares():
+  p = SignalStopPrepare()
+  for t in np.arange(0, .701, .1):
+    d = p.update(float(t), observation(float(t), 'yellow', yellow_pattern='flashing',
+                                      yellow_last_seen=float(t)), **context())
+  assert not d.active
+  assert d.yellow_flashing and d.yellow_flashing_track_id == 1
+
+
+def test_flashing_clears_when_light_turns_red():
+  p = SignalStopPrepare()
+  for t in np.arange(0, .701, .1):
+    d = p.update(float(t), observation(float(t), 'yellow', yellow_pattern='flashing',
+                                      yellow_last_seen=float(t)), **context())
+  assert d.yellow_flashing and not d.active
+  for t in np.arange(.8, 1.51, .1):
+    d = p.update(float(t), observation(float(t), 'red'), **context())
+  assert d.active and not d.yellow_flashing and d.prepare_kind == 'red'
+
+
+def test_steady_yellow_pattern_still_prepares():
+  p = SignalStopPrepare()
+  for t in np.arange(0, .701, .1):
+    d = p.update(float(t), observation(float(t), 'yellow', yellow_pattern='steady',
+                                      yellow_last_seen=float(t)), **context())
+  assert d.active and not d.yellow_flashing
+
+
+@pytest.mark.parametrize('yellow_score,red_score,green_score', [(.2, 0., 0.), (.8, .5, 0.), (.8, 0., .5)])
+def test_yellow_score_gate_rejects_weak_or_mixed(yellow_score, red_score, green_score):
+  p = SignalStopPrepare()
+  for t in np.arange(0, .701, .1):
+    o = observation(float(t), 'yellow')
+    o['tracks'][0]['evidence'].update(yellow_score=yellow_score, red_score=red_score, green_score=green_score)
+    d = p.update(float(t), o, **context())
+  assert not d.active
 
 
 def test_stale_duplicate_reorder_session_and_audio():

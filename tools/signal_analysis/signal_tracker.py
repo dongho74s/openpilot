@@ -75,16 +75,20 @@ def lamp_evidence(rgb, box, *, conservative_green=False):
   hsv = cv2.cvtColor(a, cv2.COLOR_RGB2HSV)
   hue, sat, val = cv2.split(hsv)
   red = ((hue <= 12) | (hue >= 170)) & (sat >= 90) & (val >= 95)
+  # Yellow sits between red and green in hue. The middle lamp of a Korean
+  # horizontal housing is at xc=.5; a lit yellow lamp must be compact and
+  # saturated, not a pale sign or a sodium streetlight smear. Real yellow
+  # LEDs are near-full saturation; a pale beige sign is not.
+  yellow = (hue >= 15) & (hue <= 35) & (sat >= 150) & (val >= 95)
   # Offline opt-in: blue-dominant sky must not contribute to a green score.
   # Hue 90 still includes cyan. This is color evidence, not proof of a housing.
   green = (hue >= 38) & (hue <= (90 if conservative_green else 105)) & (sat >= 65) & (val >= 95)
   yy, xx = np.mgrid[:h, :w]
   # Use interior lamps, excluding housing borders and bright adjacent sky.
   scores = []
-  peaks = []
   gray = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)/255.
   median = float(np.median(gray))
-  for mask, xc in [(red, .125), (green, .875)]:
+  for mask, xc in [(red, .125), (yellow, .5), (green, .875)]:
     valid = mask & (xx >= (xc-.13)*w) & (xx <= (xc+.13)*w) & (yy >= .15*h) & (yy <= .85*h)
     count, ids, stats, centroids = cv2.connectedComponentsWithStats(valid.astype(np.uint8), 8)
     best = 0.
@@ -97,11 +101,16 @@ def lamp_evidence(rgb, box, *, conservative_green=False):
       strength = small_percentile(val[ids == k], 80)/255
       best = max(best, position*strength*min(1., area/max(2., h*h*.12)))
     scores.append(best)
+  peaks = []
+  for xc in (.125, .875):
     disk = (xx+.5-xc*w)**2 + (yy+.5-.5*h)**2 <= max(1., .32*h)**2
     peaks.append(max(0., small_percentile(gray[disk], 85)-median))
-  r, g = scores
-  state = 'red' if r >= .18 and g < .12 else 'green' if g >= .18 and r < .12 else 'unknown'
-  return state, max(r, g), dict(red_score=r, green_score=g, left_brightness=peaks[0], right_brightness=peaks[1])
+  r, y, g = scores
+  state = ('red' if r >= .18 and y < .12 and g < .12 else
+           'yellow' if y >= .18 and r < .12 and g < .12 else
+           'green' if g >= .18 and r < .12 and y < .12 else 'unknown')
+  return state, max(r, y, g), dict(red_score=r, yellow_score=y, green_score=g,
+                                   left_brightness=peaks[0], right_brightness=peaks[1])
 
 
 def housing_proposals(rgb, *, forward_only=False, conservative_green=False, gray=None):
@@ -199,7 +208,14 @@ def night_proposals(rgb, *, conservative_green=False, gray=None, is_dark=None):
       xc = 0.125
     else:
       # Split a connected arrow+round green core by its largest inscribed disk.
-      distance = cv2.distanceTransform(np.pad((gray[y : y + ch, x : x + cw] > 180).astype(np.uint8), 1), cv2.DIST_L2, 5)
+      # The white centre (low saturation) is the core. A bright yellow lamp
+      # is itself above the grey threshold, so grey alone would make the
+      # whole lamp the "core" and break the halo ring test below.
+      core_hsv = cv2.cvtColor(rgb[y:y+ch, x:x+cw], cv2.COLOR_RGB2HSV)
+      white = (core_hsv[:, :, 1] < 60) & (core_hsv[:, :, 2] > 180)
+      if not np.any(white):
+        white = gray[y:y+ch, x:x+cw] > 180
+      distance = cv2.distanceTransform(np.pad(white.astype(np.uint8), 1), cv2.DIST_L2, 5)
       _, radius, _, location = cv2.minMaxLoc(distance)
       if radius < 1.5:
         continue
@@ -215,9 +231,16 @@ def night_proposals(rgb, *, conservative_green=False, gray=None, is_dark=None):
       hue, sat, val = cv2.split(cv2.cvtColor(rgb[ay:by, ax:bx], cv2.COLOR_RGB2HSV))
       green = (hue >= 38) & (hue <= (90 if conservative_green else 105)) & (sat >= 65) & (val >= 110)
       if np.count_nonzero(green & ring) < max(8, np.count_nonzero(ring) * 0.22):
-        continue
-      state = 'green'
-      xc = 0.875
+        # A yellow halo around the same core: middle lamp, same ring test.
+        # Saturation 150, not 90: a real yellow LED is near-full saturation.
+        yellow = (hue >= 15) & (hue <= 35) & (sat >= 150) & (val >= 110)
+        if np.count_nonzero(yellow & ring) < max(8, np.count_nonzero(ring) * 0.22):
+          continue
+        state = 'yellow'
+        xc = 0.5
+      else:
+        state = 'green'
+        xc = 0.875
     # Nearby white characters of a sign must not form a compact lamp core.
     if state == 'red' and np.count_nonzero((gray[ay:by, ax:bx] > 180) & (((xx - cx) ** 2 + (yy - cy) ** 2) > diam**2)) > area * 0.3:
       continue
@@ -264,8 +287,12 @@ def day_proposals(rgb, *, conservative_green=False, gray=None):
   bright = cv2.compare(cv2.morphologyEx(val, cv2.MORPH_TOPHAT, np.ones((15, 15), np.uint8)), 70, cv2.CMP_GE)
   red = cv2.bitwise_and(cv2.bitwise_or(cv2.inRange(hsv, (0, 90, 140), (12, 255, 255)),
                                      cv2.inRange(hsv, (170, 90, 140), (179, 255, 255))), bright)
+  # Middle-lamp yellow core, same brightness floor as red/green cores.
+  # Saturation 150, not 90: a real yellow LED is near-full saturation,
+  # while pale yellow signs are not.
+  yellow = cv2.bitwise_and(cv2.inRange(hsv, (15, 150, 140), (35, 255, 255)), bright)
   green = cv2.bitwise_and(cv2.inRange(hsv, (38, 65, 140), (90 if conservative_green else 105, 255, 255)), bright)
-  _, ids, stats, centers = cv2.connectedComponentsWithStats(cv2.bitwise_or(red, green), 8)
+  _, ids, stats, centers = cv2.connectedComponentsWithStats(cv2.bitwise_or(cv2.bitwise_or(red, green), yellow), 8)
   if gray is None:
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
   out = []
@@ -274,7 +301,10 @@ def day_proposals(rgb, *, conservative_green=False, gray=None):
     if not (3 <= cw <= 30 and 3 <= ch <= 25 and 5 <= area <= 400 and .55 <= cw/ch <= 1.7 and area/(cw*ch) >= .35):
       continue
     red_count = np.count_nonzero(red[y:y+ch, x:x+cw][ids[y:y+ch, x:x+cw] == k])
-    if red_count >= area*.9:
+    yellow_count = np.count_nonzero(yellow[y:y+ch, x:x+cw][ids[y:y+ch, x:x+cw] == k])
+    if yellow_count >= area*.9:
+      color = 'yellow'
+    elif red_count >= area*.9:
       color = 'red'
     elif red_count <= area*.1:
       color = 'green'
@@ -297,7 +327,7 @@ def day_proposals(rgb, *, conservative_green=False, gray=None):
     cx, cy = ccx+x, ccy+y
     diameter = max(bw, bh)
     width, height = 4*diameter, 2*diameter
-    xc = .125 if color == 'red' else .875
+    xc = .125 if color == 'red' else .5 if color == 'yellow' else .875
     box = [int(cx-width*xc), int(cy-height/2), int(cx+width*(1-xc)), int(cy+height/2)]
     x1, y1, x2, y2 = box
     if x1 < 0 or y1 < 3 or x2 > w or y2+3 > h:
@@ -331,6 +361,11 @@ class Track:
   seen_red: bool = False
   last_support: float = 0.
   evidence: dict = field(default_factory=dict)
+  # Yellow blink history: (timestamp, lamp lit) samples for flashing/steady.
+  yellow_samples: list = field(default_factory=list)
+  yellow_pattern: str = 'unknown'
+  yellow_last_seen: float = -math.inf
+  seen_yellow: bool = False
 
 
 class SignalTracker:
@@ -340,6 +375,13 @@ class SignalTracker:
   MAX_OBSERVATION_GAP = .25
   MAX_IDENTITY_GAP = .5
   MAX_VISIBLE_AGE = .125
+  # Yellow blink history. A flashing yellow (~1 Hz) has a ~0.5 s dark phase,
+  # longer than MAX_OBSERVATION_GAP, so a yellow track keeps its identity
+  # (and blink history) through one dark phase.
+  YELLOW_IDENTITY_GAP = 1.2
+  YELLOW_PATTERN_WINDOW = 4.0
+  YELLOW_OFF_GAP = .3
+  YELLOW_STEADY_HOLD = 1.5
 
   def __init__(self, *, daytime_cores=False, robust_tracking=False, conservative_green=False, verified_lamps=False):
     # Opt-ins keep the default observer unchanged. Color confirmation and final
@@ -354,6 +396,37 @@ class SignalTracker:
     self.last_timestamp = None
     self.previous_gray = None
 
+  def _yellow_pattern(self, track):
+    """Classify a yellow lamp's blink pattern from its on/off samples.
+
+    'flashing': two or more dark gaps of at least YELLOW_OFF_GAP between lit
+    samples (a ~1 Hz blink). 'steady': no dark sample in the last
+    YELLOW_STEADY_HOLD seconds and at least 1 s of lit history. Anything
+    else is 'unknown' — too early to tell, treated as steady by consumers
+    (gentle decel first, no-stop only once flashing is confirmed).
+    """
+    samples = track.yellow_samples
+    if not samples or not any(on for _, on in samples):
+      return 'unknown'
+    gaps = []
+    off_since = None
+    prev_on = None
+    for stamp, on in samples:
+      if on:
+        if off_since is not None and prev_on is not None:
+          gaps.append(stamp - off_since)
+        off_since = None
+        prev_on = stamp
+      elif off_since is None and prev_on is not None:
+        off_since = stamp
+    if sum(1 for gap in gaps if gap >= self.YELLOW_OFF_GAP) >= 2:
+      return 'flashing'
+    hold_start = samples[-1][0] - self.YELLOW_STEADY_HOLD
+    recent = [(s, on) for s, on in samples if s >= hold_start]
+    if recent and all(on for _, on in recent) and samples[-1][0] - recent[0][0] >= 1.0:
+      return 'steady'
+    return 'unknown'
+
   def update(self, timestamp, detections):
     if self.last_timestamp is not None and (timestamp <= self.last_timestamp or timestamp-self.last_timestamp > self.identity_gap):
       self.tracks = []
@@ -365,8 +438,10 @@ class SignalTracker:
         t.pending_count = 0
     self.last_timestamp = timestamp
     self.tracks = [t for t in self.tracks if timestamp-t.last_seen <= (
+      self.YELLOW_IDENTITY_GAP if any(on for _, on in t.yellow_samples) else
       self.identity_gap if t.seen_red or (self.verified_lamps and t.pending == 'red') else self.MAX_OBSERVATION_GAP)]
     used = set()
+    matched_raw = {}
     for d in detections:
       candidates = []
       for t in self.tracks:
@@ -402,6 +477,7 @@ class SignalTracker:
       gap = timestamp-t.last_seen
       t.box = d['box'];t.last_seen = timestamp;t.observations += 1;t.evidence = d
       raw = d['raw']
+      matched_raw[t.ident] = raw
       confirmation_gap = self.identity_gap if self.verified_lamps and raw == 'red' else self.MAX_OBSERVATION_GAP
       if raw == 'unknown':
         t.pending = 'unknown'
@@ -419,15 +495,30 @@ class SignalTracker:
         if timestamp-t.pending_since >= (.10 if raw == 'red' else .15)-1e-6 and t.pending_count >= 3:
           if raw == 'red':
             t.seen_red = True
-          t.state = raw if raw == 'red' or t.seen_red else 'unknown'
+          if raw == 'yellow':
+            # Yellow confirms standalone like red: it is a stop signal, not
+            # a go signal. Green still confirms only after a red (below).
+            t.seen_yellow = True
+          t.state = raw if raw in ('red', 'yellow') or t.seen_red else 'unknown'
       if raw == t.state and raw != 'unknown':
         t.last_support = timestamp
+    for t in self.tracks:
+      # Record one blink sample per frame, matched or not, so the dark phase
+      # of a flashing yellow is visible as off-samples.
+      lit = matched_raw.get(t.ident) == 'yellow'
+      t.yellow_samples.append((timestamp, lit))
+      if lit:
+        t.yellow_last_seen = timestamp
+      cutoff = timestamp - self.YELLOW_PATTERN_WINDOW
+      t.yellow_samples = [(s, on) for s, on in t.yellow_samples if s >= cutoff]
+      t.yellow_pattern = self._yellow_pattern(t)
     visible = []
     for t in self.tracks:
       age = timestamp-t.last_seen
       state = t.state if age <= self.MAX_VISIBLE_AGE else 'unknown'
       visible.append(dict(id=t.ident, box=t.box, state=state, age=age, observations=t.observations, seen_red=t.seen_red,
                           support_state=t.pending, support_since=t.pending_since, support_count=t.pending_count,
+                          yellow_pattern=t.yellow_pattern, yellow_last_seen=t.yellow_last_seen,
                           evidence=t.evidence))
     # No ego-lane claim. Conflicting visible signals cannot become a green vote.
     reliable = [t for t in visible if t['state'] != 'unknown' and t['observations'] >= 3]

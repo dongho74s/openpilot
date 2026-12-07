@@ -237,6 +237,15 @@ class PrepareDecision:
   side_green_ids: tuple = ()
   evidence_kind: str = 'housing'
   support_interval: tuple | None = None
+  # 'none' | 'red' | 'yellow': which colour the active preparation is for.
+  # The colour is informational only; the stop itself stays the model's
+  # decision, so a yellow->red transition keeps the same priority key and
+  # the preparation continues into the model's e2eStop without dropping.
+  prepare_kind: str = 'none'
+  # A flashing yellow means the signal is off: never prepare a stop for it.
+  # The planner caps cruise speed at 70% instead (see carrot_functions).
+  yellow_flashing: bool = False
+  yellow_flashing_track_id: int = -1
 
 
 PREPARE_LEAD_DISTANCE = 50.0  # metres; fixed near-lead exclusion, not a stop-line estimate
@@ -275,8 +284,10 @@ class SignalStopPrepare:
     self.last_sound = -math.inf
     self.last_night_support = -math.inf
     self.night_anchors = {}
+    self.yellow_flashing = False
+    self.yellow_flashing_track_id = -1
 
-  def reset(self, reason):
+  def reset(self, reason, keep_flashing=False):
     if reason not in ('no_red', 'too_many_red'):
       self.night_anchors.clear()
     self.histories.clear()
@@ -285,7 +296,11 @@ class SignalStopPrepare:
     self.priority_count = 0
     self.active = False
     self.last_night_support = -math.inf
-    return PrepareDecision(reason=reason)
+    if not keep_flashing:
+      self.yellow_flashing = False
+      self.yellow_flashing_track_id = -1
+    return PrepareDecision(reason=reason, yellow_flashing=self.yellow_flashing,
+                           yellow_flashing_track_id=self.yellow_flashing_track_id)
 
   def update(self, now, observation, *, enabled, valid, drive, speed, gas, brake,
              lead, turning, model_stopping, entry_allowed, geometry, alignment=None, night_geometry=None):
@@ -320,7 +335,8 @@ class SignalStopPrepare:
         if (session == self.session and frame == self.last_frame and stamp == self.last_capture
             and now-stamp <= self.MAX_GAP+self.MAX_AGE):
           self.active = False
-          return PrepareDecision(reason='awaiting_fresh')
+          return PrepareDecision(reason='awaiting_fresh', yellow_flashing=self.yellow_flashing,
+                                 yellow_flashing_track_id=self.yellow_flashing_track_id)
         return self.reset('stale')
       if session != self.session:
         self.reset('new_session')
@@ -350,17 +366,32 @@ class SignalStopPrepare:
               and 0 <= b[0] < b[2] <= 1344 and 0 <= b[1] < b[3] <= 760
               and abs(b[2]-b[0]-4*diameter) <= 2 and abs(b[3]-b[1]-2*diameter) <= 2):
             self.night_anchors[int(t['id'])] = (stamp, float(e['core_diameter']), list(t['box']))
+      # Flashing yellow: a yellow lamp blinking ~1 Hz means the signal is off.
+      # It never prepares a stop; the planner caps cruise speed at 70% instead.
+      # The scan runs on every fresh observation. A track that turned red or
+      # green is no longer flashing, so it is excluded here.
+      flashing_ids = []
+      for t in observation['tracks']:
+        if (t.get('yellow_pattern') == 'flashing'
+            and t.get('state') in ('yellow', 'unknown')
+            and math.isfinite(t.get('yellow_last_seen', -math.inf))
+            and 0 <= stamp - t['yellow_last_seen'] <= 1.0):
+          flashing_ids.append(int(t['id']))
+      self.yellow_flashing = bool(flashing_ids)
+      self.yellow_flashing_track_id = min(flashing_ids) if flashing_ids else -1
       candidates = []
       greens = []
+      yellow_ids = set()
       if night and any(t['age'] == 0 and t['evidence']['raw'] == 'green'
                        and .25*1344 <= (t['box'][0]+t['box'][2])/2 <= .8*1344
                        for t in observation['tracks']):
-        return self.reset('night_green_conflict')
+        return self.reset('night_green_conflict', keep_flashing=True)
       for t in observation['tracks']:
         e = t['evidence']
         # Night cores use a separate direction-support callback. Templates may
         # bridge a recent direct night core but never establish a new object.
-        if (t['age'] != 0 or t['state'] not in ('red', 'green') or e['raw'] != t['state']
+        if (t['age'] != 0 or t['state'] not in ('red', 'green', 'yellow') or e['raw'] != t['state']
+            or int(t['id']) in flashing_ids
             or (not night and e.get('source') != 'detected') or t['observations'] < 3
             or not .5 <= float(e.get('quality', 0)) <= 1):
           continue
@@ -369,6 +400,16 @@ class SignalStopPrepare:
           continue
         if t['state'] == 'green':
           greens.append((int(t['id']), distance, t['box']))
+        elif t['state'] == 'yellow':
+          # A yellow lamp uses the same gentle preparation as red. The night
+          # group stays red-only (night anchors are red-specific), so a
+          # yellow track cannot join a night group.
+          if (night or not (.4 <= float(e.get('yellow_score', 0)) <= 1
+                            and 0 <= float(e.get('red_score', 1)) < .12
+                            and 0 <= float(e.get('green_score', 1)) < .12)):
+            continue
+          candidates.append((int(t['id']), distance, t['box']))
+          yellow_ids.add(int(t['id']))
         elif (.4 <= float(e.get('red_score', 0)) <= 1
               and 0 <= float(e.get('green_score', 1)) < .08):
           box = t['box']
@@ -400,11 +441,12 @@ class SignalStopPrepare:
         if night and len(candidates) < 2 and stamp-self.last_night_support <= self.NIGHT_MAX_AGE:
           self.active = False
           return PrepareDecision(reason='night_waiting', evidence_kind='night_lamp_group')
-        return self.reset('no_red' if len(candidates) < (2 if night else 1) else 'too_many_red')
+        return self.reset('no_red' if len(candidates) < (2 if night else 1) else 'too_many_red',
+                          keep_flashing=True)
       ids = tuple(sorted(tid for tid, _, _ in candidates))
       distance = (max(d[0] for _, d, _ in candidates), min(d[1] for _, d, _ in candidates))
       if len(set(ids)) != len(ids) or distance[0] >= distance[1]:
-        return self.reset('incompatible_red_group')
+        return self.reset('incompatible_red_group', keep_flashing=True)
       # A common plausible distance plus a similar row/scale supports a group
       # hypothesis, NOT proof of common lane/direction. Reject overlapping boxes
       # (duplicate detections), distinct rows and very different apparent scales.
@@ -413,12 +455,12 @@ class SignalStopPrepare:
         overlaps = min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
         if (overlaps or max(aw, bw) > 2*min(aw, bw)
             or abs((a[1]+a[3]-b[1]-b[3])/2) > 2*max(a[3]-a[1], b[3]-b[1])):
-          return self.reset('incompatible_red_group')
+          return self.reset('incompatible_red_group', keep_flashing=True)
       priority = ('night_red_group' if night else 'red_only', (), ())
       if greens:
         priority = central_red_priority(candidates, greens, alignment)
         if priority is None:
-          return self.reset('mixed_colors')
+          return self.reset('mixed_colors', keep_flashing=True)
       # The same central support AND lateral green identities must maintain
       # their separation over time; a one-frame geometry jump is insufficient.
       if priority != self.priority_key:
@@ -454,9 +496,17 @@ class SignalStopPrepare:
       entered = self.active and not was_active and now-self.last_sound >= 10.
       if entered:
         self.last_sound = now
-      return PrepareDecision(self.active, entered, 'red_prepare' if self.active else 'confirming', tid,
-                             None if night else distance, ids, *priority,
-                             'night_lamp_group' if night else 'housing', distance if night else None)
+      # Which colour this preparation is for. Informational only: the stop
+      # itself stays the model's decision, and the priority key is colour-
+      # free, so a yellow->red transition keeps the preparation running into
+      # the model's e2eStop instead of dropping it mid-sequence.
+      kind = 'red' if any(tid not in yellow_ids for tid in confirmed) else 'yellow' if confirmed else 'none'
+      return PrepareDecision(self.active, entered,
+                             'yellow_prepare' if self.active and kind == 'yellow' else 'red_prepare' if self.active else 'confirming',
+                             tid, None if night else distance, ids, *priority,
+                             'night_lamp_group' if night else 'housing', distance if night else None,
+                             prepare_kind=kind, yellow_flashing=self.yellow_flashing,
+                             yellow_flashing_track_id=self.yellow_flashing_track_id)
     except (KeyError, TypeError, ValueError, OverflowError, IndexError):
       return self.reset('malformed')
 

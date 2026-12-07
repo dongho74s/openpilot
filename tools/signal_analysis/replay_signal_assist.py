@@ -59,7 +59,21 @@ def planner_class(source):
             TrafficStopModelLeadMatcher=stop.TrafficStopModelLeadMatcher,
             is_traffic_stop_entry_allowed=stop.is_traffic_stop_entry_allowed)
   ns.update({n: getattr(helpers, n) for n in dir(helpers) if not n.startswith('_')})
-  nodes = [n for n in ast.parse(source).body if isinstance(n, (ast.ClassDef, ast.FunctionDef))]
+  tree = ast.parse(source)
+  # Module-level constants (e.g. COMFORT_BRAKE_VALUES) are read by the
+  # exec'd methods; without them the comfort-brake fallback NameErrors.
+  # Only simple single-name assignments not already stubbed in ns (so the
+  # EventName/LaneChangeState stubs above survive). Each is evaluated on
+  # its own: one that references a stubbed-away name (log.OnroadEvent) is
+  # skipped instead of breaking the replay.
+  assigns = [n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+             and isinstance(n.targets[0], ast.Name) and n.targets[0].id not in ns]
+  for node in assigns:
+    try:
+      exec(compile(ast.Module([node], type_ignores=[]), 'carrot_source_replay', 'exec'), ns)
+    except (AttributeError, NameError, TypeError, ValueError):
+      continue
+  nodes = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))]
   exec(compile(ast.Module(nodes, type_ignores=[]), 'carrot_source_replay', 'exec'), ns)
   cls = ns['CarrotPlanner']
   cls._params_update = lambda self: None

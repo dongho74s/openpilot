@@ -1,11 +1,11 @@
 import unittest
 import cv2
 import numpy as np
-from signal_tracker import SignalTracker, night_proposals, day_proposals, small_percentile
+from signal_tracker import SignalTracker, night_proposals, day_proposals, lamp_evidence, small_percentile
 
 
-def detection(state, box=None):
-  return dict(raw=state, box=box or [100,100,140,110], quality=.8, source='test')
+def detection(state, box=None, source='test'):
+  return dict(raw=state, box=box or [100,100,140,110], quality=.8, source=source)
 
 
 class TestCausalState(unittest.TestCase):
@@ -13,8 +13,8 @@ class TestCausalState(unittest.TestCase):
     self.observer=SignalTracker()
     self.time=1.
 
-  def step(self, state, box=None):
-    result=self.observer.update(self.time, [] if state is None else [detection(state,box)])
+  def step(self, state, box=None, source='test'):
+    result=self.observer.update(self.time, [] if state is None else [detection(state,box,source)])
     self.time+=.05
     return result
 
@@ -99,6 +99,40 @@ class TestCausalState(unittest.TestCase):
     self.assertEqual(self.observer.update(2.4, [detection('green')])['state'], 'unknown')
     self.assertEqual(self.observer.update(2.6, [detection('green')])['state'], 'green')
 
+  def test_yellow_confirms_standalone_like_red(self):
+    # Yellow is a stop signal, not a go signal: it confirms on its own.
+    # Green still needs a prior red (see test_startup_green_is_unarmed).
+    for _ in range(5):
+      result = self.step('yellow')
+    self.assertEqual(result['state'], 'yellow')
+
+  def test_steady_yellow_pattern_after_continuous_light(self):
+    for _ in range(40):  # 2 s of continuous yellow at 20 Hz
+      result = self.step('yellow', source='detected')
+    track = result['tracks'][0]
+    self.assertEqual(track['yellow_pattern'], 'steady')
+    self.assertEqual(result['state'], 'yellow')
+
+  def test_flashing_yellow_pattern_after_two_blinks(self):
+    # ~1 Hz blink: 0.5 s on, 0.5 s off, repeated. A production source is
+    # needed: after a dark phase the track reacquires only a real housing.
+    for _ in range(10): result = self.step('yellow', source='detected')
+    for _ in range(10): result = self.step(None)
+    for _ in range(10): result = self.step('yellow', source='detected')
+    for _ in range(10): result = self.step(None)
+    for _ in range(10): result = self.step('yellow', source='detected')
+    track = result['tracks'][0]
+    self.assertEqual(track['yellow_pattern'], 'flashing')
+    self.assertEqual(result['state'], 'yellow')
+
+  def test_single_dark_gap_is_not_flashing_yet(self):
+    # One blink is not enough: the consumer must decel first and only skip
+    # the stop once flashing is confirmed.
+    for _ in range(10): result = self.step('yellow', source='detected')
+    for _ in range(10): result = self.step(None)
+    for _ in range(10): result = self.step('yellow', source='detected')
+    self.assertEqual(result['tracks'][0]['yellow_pattern'], 'unknown')
+
   def test_late_result_is_invalid_without_erasing_red_identity(self):
     from openpilot.selfdrive.modeld.signal_tracking_shadow import result_fields
     for t in [1., 1.2, 1.4]:
@@ -137,6 +171,11 @@ class TestNightProposals(unittest.TestCase):
   def test_night_extension_is_inactive_in_bright_scene(self):
     self.assertEqual(night_proposals(self.frame(background=100)), [])
 
+  def test_yellow_halo_proposes_middle_lamp(self):
+    proposals = night_proposals(self.frame(color=(255, 200, 0)))
+    self.assertEqual(len(proposals), 1)
+    self.assertEqual(proposals[0]['raw'], 'yellow')
+
   def test_night_green_does_not_grant_startup_green(self):
     proposals = night_proposals(self.frame(color=(0, 255, 0)))
     self.assertTrue(proposals)
@@ -154,9 +193,12 @@ class TestDayProposals(unittest.TestCase):
       # The dark bar joins a large background, so its outer contour is unusable.
       rgb[249:263, 620:672] = 20
       rgb[249:420, 666:1000] = 20
-    center = (633, 256) if state == 'red' else (654, 256)
-    cv2.circle(rgb, center, 3, (255, 20, 20) if state == 'red' else (20, 210, 30), -1)
+    center = (633, 256) if state == 'red' else (643, 256) if state == 'yellow' else (654, 256)
+    cv2.circle(rgb, center, 3, (255, 20, 20) if state == 'red' else (255, 200, 0) if state == 'yellow' else (20, 210, 30), -1)
     return rgb
+
+  def test_yellow_core_proposes_middle_lamp(self):
+    self.assertTrue(any(d['raw'] == 'yellow' for d in day_proposals(self.frame('yellow'))))
 
   def test_locally_supported_lamp_survives_merged_background(self):
     self.assertTrue(any(d['raw'] == 'red' for d in day_proposals(self.frame())))
@@ -192,6 +234,28 @@ class TestDayProposals(unittest.TestCase):
       for a in [raw, raw / 255.]:
         for percentile in [0, 50, 70, 80, 85, 100]:
           self.assertAlmostEqual(small_percentile(a, percentile), float(np.percentile(a, percentile)), places=12)
+
+
+class TestYellowEvidence(unittest.TestCase):
+  def test_yellow_lamp_scores_middle_lamp_only(self):
+    # Dark housing with a saturated yellow lamp in the middle position.
+    img = np.zeros((60, 240, 3), dtype=np.uint8)
+    img[10:50, 10:230] = (20, 20, 20)
+    cv2.circle(img, (120, 30), 10, (255, 200, 0), -1)
+    state, strength, evidence = lamp_evidence(img, [10, 10, 230, 50])
+    self.assertEqual(state, 'yellow')
+    self.assertGreaterEqual(evidence['yellow_score'], .18)
+    self.assertLess(evidence['red_score'], .12)
+    self.assertLess(evidence['green_score'], .12)
+    self.assertGreaterEqual(strength, .18)
+
+  def test_pale_yellow_sign_is_not_a_lamp(self):
+    # A pale, unsaturated yellow patch must not score as a lamp.
+    img = np.zeros((60, 240, 3), dtype=np.uint8)
+    img[10:50, 10:230] = (20, 20, 20)
+    cv2.circle(img, (120, 30), 10, (220, 200, 120), -1)
+    state, _, _ = lamp_evidence(img, [10, 10, 230, 50])
+    self.assertEqual(state, 'unknown')
 
 
 if __name__=='__main__':unittest.main()

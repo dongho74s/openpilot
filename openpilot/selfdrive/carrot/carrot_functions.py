@@ -160,6 +160,9 @@ class CarrotPlanner:
     self.stop_prepare = stop_prepare if stop_prepare is not None else self._prepare_runtime.prepare
     self.prepare_decision = None
     self.prepare_control_active = False
+    # A flashing yellow means the signal is off: never stop for it, only slow
+    # to 70% of the set cruise speed. Set from the prepare decision each frame.
+    self.yellow_flashing_active = False
     self.signal_detection_suspended = False
     self.signal_observation_color = 0
     self.signal_green_active = False
@@ -861,6 +864,9 @@ class CarrotPlanner:
       lead_v_std=model_lead_v_std,
     )
 
+    # Set cruise speed before the stop/flashing caps below. The flashing
+    # yellow cap is a fraction of this set speed, not of the capped value.
+    v_cruise_set = v_cruise
     if stopping_active and stop_dist < 300.0:
       stop_dist_soft = max(stop_dist - 1.0, 0.0)
       v_soft = float(np.sqrt(max(0.0, 2.0 * self.comfort_brake * stop_dist_soft)))
@@ -892,6 +898,19 @@ class CarrotPlanner:
         self.events.add(EventName.trafficSignChanged)
       if self._prepare_runtime is not None:
         self._prepare_runtime.record_prepare(self.prepare_decision)
+      # Flashing yellow: the signal is off, so never stop for it. Slow to 70%
+      # of the set cruise speed only (60 -> 42 km/h). The cap releases when
+      # the signal is passed (the flashing flag clears) or the light turns
+      # steady/red (the prepare logic takes over). The prepare update above
+      # already ran with enabled=False on a suspended road (highway) or in
+      # Mode 0/1, which clears the flag, so this cap cannot fire there.
+      self.yellow_flashing_active = bool(self.prepare_decision is not None and self.prepare_decision.yellow_flashing)
+      if self.yellow_flashing_active:
+        v_cruise = min(v_cruise, 0.7 * v_cruise_set)
+        v_cruise_kph *= 0.7
+        self.v_cruise = v_cruise
+    else:
+      self.yellow_flashing_active = False
     #return v_cruise, stop_dist, mode
 
     return v_cruise_kph
