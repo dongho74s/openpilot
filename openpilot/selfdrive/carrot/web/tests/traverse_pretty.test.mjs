@@ -634,3 +634,99 @@ test("radar-only targets are marked unconfirmed, camera objects confirmed", () =
   assert.equal(cars.find((c) => c.key === "r12")?.confirmed, false);
   assert.equal(cars.find((c) => c.key === "v5")?.confirmed, true);
 });
+
+// ---------- road overlay (stop line, crosswalk, traffic light, speed bump) ----------
+const overlayVp = () => M.sceneViewport(520, 0, 880, 480);
+const straightPath = () => { const pts = []; for (let f = 0; f <= 100; f += 5) pts.push([f, 0]); return pts; };
+// screen [x, y] back to (lateral, forward): the inverse of M.project
+const unproject = (vp, x, y) => {
+  const f = M.forwardAtY(vp, y);
+  return [(x - vp.cx) * M.sceneDepth(f) / vp.focal, f];
+};
+
+test("road overlay: a red light draws the stop line, the 3x crosswalk and the sign, a bump its own band", () => {
+  const vp = overlayVp(), path = straightPath();
+  const signal = { visible: true, distanceM: 40, redOn: true, greenOn: false };
+  const out = M.roadOverlay(vp, path, signal, null);
+  assert.equal(out.bands.filter((b) => b.kind === 'stop').length, 1);
+  assert.equal(out.bands.filter((b) => b.kind === 'crosswalk').length, 4);
+  assert.equal(out.bands.filter((b) => b.kind === 'bump').length, 0);
+  assert.equal(out.bands.length, 5);
+  const stop = out.bands.find((b) => b.kind === 'stop');
+  assert.ok(near(stop.forward, 38));
+  const stripes = out.bands.filter((b) => b.kind === 'crosswalk');
+  assert.ok(stripes.every((s) => near(s.forward, 39.1)));
+  // each stripe is 1.5 m wide across the road (the 3x crosswalk): its two edges at the same forward
+  for (const stripe of stripes) {
+    const n = stripe.points.length / 2;
+    assert.ok(Number.isInteger(n) && n >= 2);
+    const [l0, f0] = unproject(vp, stripe.points[0][0], stripe.points[0][1]);
+    const [l1, f1] = unproject(vp, stripe.points[stripe.points.length - 1][0], stripe.points[stripe.points.length - 1][1]);
+    assert.ok(near(f0, f1, 0.01), `stripe edges at the same forward: ${f0} vs ${f1}`);
+    assert.ok(near(Math.abs(l1 - l0), 1.5, 0.01), `stripe width ${Math.abs(l1 - l0)}`);
+  }
+  // the stripes span the same 3-lane width as the cluster's crosswalk
+  const allLat = stripes.flatMap((s) => s.points.map(([x, y]) => unproject(vp, x, y)[0]));
+  assert.ok(near(Math.min(...allLat), -5.25, 0.01) && near(Math.max(...allLat), 5.25, 0.01));
+  // the sign stands at the right edge of the ego lane at the light, red lit
+  assert.ok(near(out.sign.lateral, 2.7));
+  assert.equal(out.sign.forward, 40);
+  assert.equal(out.sign.redOn, true);
+  assert.equal(out.sign.greenOn, false);
+  // a speed bump at 60 m adds its own band
+  const bumped = M.roadOverlay(vp, path, signal, { distanceM: 60 });
+  assert.equal(bumped.bands.filter((b) => b.kind === 'bump').length, 1);
+  assert.ok(near(bumped.bands.find((b) => b.kind === 'bump').forward, 60));
+  assert.equal(bumped.bands.length, 6);
+});
+
+test("road overlay: nothing without a visible light in range, and nothing without a path", () => {
+  const vp = overlayVp(), path = straightPath();
+  const light = { visible: true, distanceM: 40, redOn: true, greenOn: false };
+  assert.deepEqual(M.roadOverlay(vp, path, { ...light, visible: false }, null), { bands: [], sign: null });
+  assert.deepEqual(M.roadOverlay(vp, path, { ...light, distanceM: 2 }, null), { bands: [], sign: null });
+  assert.deepEqual(M.roadOverlay(vp, path, { ...light, distanceM: 150 }, null), { bands: [], sign: null });
+  assert.deepEqual(M.roadOverlay(vp, path, null, null), { bands: [], sign: null });
+  assert.deepEqual(M.roadOverlay(vp, [], light, null), { bands: [], sign: null });
+  // a bump alone (no light) still draws, and a bump nearer than 3 m does not
+  assert.equal(M.roadOverlay(vp, path, null, { distanceM: 60 }).bands.length, 1);
+  assert.equal(M.roadOverlay(vp, path, null, { distanceM: 2 }).bands.length, 0);
+  // a green light lights the green lamp, not the red one
+  const green = M.roadOverlay(vp, path, { ...light, redOn: false, greenOn: true }, null).sign;
+  assert.ok(near(green.lateral, 2.7));
+  assert.equal(green.forward, 40);
+  assert.equal(green.redOn, false);
+  assert.equal(green.greenOn, true);
+});
+
+test("prettyInput hands the nav's traffic signal and the nearer speed bump to the overlay", () => {
+  const st = new LiveState();
+  const t = 100;
+  const navi = (over = {}) => ({
+    connected: true,
+    trafficSignal: { visible: true, distanceM: 40, redOn: true, greenOn: false },
+    speed: { sdiPresent: true, sdiType: 22, sdiDistanceM: 60, secondarySdiType: -1, secondarySdiDistanceM: 0 }, ...over,
+  });
+  st.onCarrotNavi(navi(), t);
+  let input = prettyInput(st, t + 0.05, [], 0);
+  assert.deepEqual(input.roadOverlay, { signal: { distanceM: 40, redOn: true, greenOn: false }, bump: { distanceM: 60 } });
+  // the nearer of the primary and the secondary bump wins
+  st.onCarrotNavi(navi({ speed: { sdiPresent: true, sdiType: 22, sdiDistanceM: 80, secondarySdiType: 22, secondarySdiDistanceM: 45 } }), t);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 0).roadOverlay.bump, { distanceM: 45 });
+  // no speed bump when neither SDI is one, and no signal when it is not visible
+  st.onCarrotNavi(navi({ speed: { sdiPresent: true, sdiType: 7, sdiDistanceM: 60, secondarySdiType: -1, secondarySdiDistanceM: 0 } }), t);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).roadOverlay.bump, null);
+  st.onCarrotNavi(navi({ trafficSignal: { visible: false, distanceM: 40, redOn: true, greenOn: false } }), t);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).roadOverlay.signal, null);
+  // a stale Carrot Navi draws nothing
+  st.onCarrotNavi(navi(), t - 5);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 0).roadOverlay, { signal: null, bump: null });
+});
+
+test("the smoother passes the road overlay through to the view, like the ego lamps", () => {
+  const s = new M.PrettySmoother();
+  const overlay = { signal: { distanceM: 40, redOn: true, greenOn: false }, bump: { distanceM: 60 } };
+  const base = { speedKph: 50, engaged: true, lanes: [], accel: 0, roadOverlay: overlay };
+  assert.deepEqual(s.update(base, 0).roadOverlay, overlay);
+  assert.deepEqual(s.update({ ...base, roadOverlay: null }, 0.05).roadOverlay, null);
+});

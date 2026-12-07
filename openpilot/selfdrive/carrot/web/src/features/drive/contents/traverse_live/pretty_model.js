@@ -175,6 +175,111 @@ export function pathRibbon(vp, path) {
   return out;
 }
 
+// ---------- road overlay (stop line, crosswalk, traffic light, speed bump) ----------
+// The driving screen's road overlay (cluster_scene.py road_overlay_strips + traffic_light_sign_for_state),
+// ported so pretty mode draws it too: only from the phone nav's traffic signal / speed-bump distance, laid on
+// the road ahead. A crosswalk has no data source of its own — it is drawn from the traffic-light position,
+// so it only ever appears where a light is. No light, no crosswalk.
+export const OVERLAY_MIN_DISTANCE_M = 3.0;
+export const OVERLAY_STOP_OFFSET_M = 2.0;           // the stop line sits this far before the light itself
+export const OVERLAY_STOP_HALF_DEPTH_M = 0.25;
+export const OVERLAY_BUMP_HALF_DEPTH_M = 0.6;
+export const OVERLAY_BUMP_SDI_TYPE = 22;
+export const OVERLAY_CROSSWALK_GAP_M = 0.35;        // the crosswalk starts just past the stop line
+export const OVERLAY_CROSSWALK_END_M = 0.15;        // ... and ends just before the light itself
+export const OVERLAY_CROSSWALK_STRIPE_WIDTH_M = 1.5;    // 3x the cluster's old 0.5 m (94f4cccd6)
+export const OVERLAY_CROSSWALK_STRIPE_PITCH_M = 3.0;    // 3x the cluster's old 1.0 m
+export const OVERLAY_ROAD_WIDTH_LANES = 3.0;        // the crosswalk and the bump span three lanes, like the cluster
+export const OVERLAY_LANE_WIDTH_M = 3.6;            // the cluster's DEFAULT_LANE_WIDTH_M
+export const OVERLAY_SIGN_POLE_HEIGHT_M = 2.6;
+export const OVERLAY_SIGN_HOUSING_CENTER_M = 2.9;
+export const OVERLAY_SIGN_LAMP_OFFSET_M = 0.28;
+export const OVERLAY_SIGN_LAMP_RADIUS_M = 0.11;
+export const OVERLAY_SIGN_HOUSING_WIDTH_M = 0.4;
+export const OVERLAY_SIGN_HOUSING_HEIGHT_M = 1.0;
+
+/** The path's frame at forward f: the tangent (tx, ty) and the across-road normal (nx, ny) in (lateral, forward),
+ * or null when f is outside the path. The normal points to +lateral (the right of the road). */
+function pathFrame(path, forward) {
+  const a = lateralAt(path, Math.max(0, forward - 1));
+  const b = lateralAt(path, forward + 1);
+  if (a === null || b === null) return null;
+  const slope = (b - a) / 2;
+  const len = Math.hypot(slope, 1);
+  return { tx: slope / len, ty: 1 / len, nx: 1 / len, ny: -slope / len };
+}
+
+/** A band across the road at forward f: the projected quad corners, or null when f is outside the drawn path
+ * (the cluster drops the band outside its centerline range). halfWidth is across the road, halfDepth along it. */
+export function crossBand(vp, path, forward, halfWidth, halfDepth) {
+  if (!path || path.length < 2) return null;
+  if (forward < path[0][0] || forward > path[path.length - 1][0]) return null;
+  const lat = lateralAt(path, Math.max(0, forward));
+  const frame = pathFrame(path, forward);
+  if (lat === null || !frame) return null;
+  const { tx, ty, nx, ny } = frame;
+  const corner = (w, d) => project(vp, lat + nx * w + tx * d, forward + ny * w + ty * d);
+  return [corner(-halfWidth, -halfDepth), corner(-halfWidth, halfDepth), corner(halfWidth, halfDepth), corner(halfWidth, -halfDepth)];
+}
+
+/** One crosswalk stripe along the road from nearF to farF, centred at across-road offset `offset` from the path
+ * centerline and halfWidth wide across it: the projected polygon, or null when outside the drawn path.
+ * The stripe follows the path's curve (lateralAt at each sample), the way the lane lines do. */
+export function roadStripe(vp, path, nearF, farF, offset, halfWidth) {
+  if (!path || path.length < 2 || farF <= nearF) return null;
+  if (nearF < path[0][0] || farF > path[path.length - 1][0]) return null;
+  const left = [], right = [];
+  for (const f of forwardSamples(nearF, farF, 0.5, 0.04)) {
+    const lat = lateralAt(path, Math.max(0, f));
+    if (lat === null) return null;
+    left.push(project(vp, lat + offset - halfWidth, f));
+    right.push(project(vp, lat + offset + halfWidth, f));
+  }
+  return [...left, ...right.reverse()];
+}
+
+/** The road overlay for the pretty view, from the phone nav's traffic signal and speed-bump distance:
+ * { bands: [{ points, kind, forward }], sign } — bands are projected polygons (the stop line, the crosswalk
+ * stripes, the speed-bump band) and sign is the traffic-light pole position and lamp states, or null.
+ * signal is the raw carrotNavi trafficSignal ({ visible, distanceM, redOn, greenOn }); bump is the nearer
+ * speed-bump distance ({ distanceM }) or null. Distances are raw metres from the car; the projection handles
+ * the perspective (the cluster's 0.5 longitudinal scale is its own view's, not this one's). */
+export function roadOverlay(vp, path, signal, bump) {
+  const out = { bands: [], sign: null };
+  if (!path || path.length < 2) return out;
+  const laneWidth = OVERLAY_LANE_WIDTH_M;
+  if (signal && signal.visible) {
+    const d = Number(signal.distanceM);
+    if (Number.isFinite(d) && d >= OVERLAY_MIN_DISTANCE_M) {
+      const stopF = Math.max(0, d - OVERLAY_STOP_OFFSET_M);
+      const stop = crossBand(vp, path, stopF, laneWidth / 2, OVERLAY_STOP_HALF_DEPTH_M);
+      if (stop) out.bands.push({ points: stop, kind: 'stop', forward: stopF });
+      const near = Math.max(0, d - OVERLAY_STOP_OFFSET_M + OVERLAY_CROSSWALK_GAP_M);
+      const far = Math.max(0, d - OVERLAY_CROSSWALK_END_M);
+      const width = laneWidth * OVERLAY_ROAD_WIDTH_LANES;
+      const count = Math.max(0, Math.floor((width - OVERLAY_CROSSWALK_STRIPE_WIDTH_M) / OVERLAY_CROSSWALK_STRIPE_PITCH_M) + 1);
+      const halfStripe = OVERLAY_CROSSWALK_STRIPE_WIDTH_M / 2;
+      const start = -(count - 1) * OVERLAY_CROSSWALK_STRIPE_PITCH_M / 2;
+      for (let i = 0; i < count; i++) {
+        const stripe = roadStripe(vp, path, near, far, start + i * OVERLAY_CROSSWALK_STRIPE_PITCH_M, halfStripe);
+        if (stripe) out.bands.push({ points: stripe, kind: 'crosswalk', forward: (near + far) / 2 });
+      }
+      const lat = lateralAt(path, d);
+      if (lat !== null && d >= path[0][0] && d <= path[path.length - 1][0]) {
+        out.sign = { lateral: lat + laneWidth * 0.75, forward: d, redOn: !!signal.redOn, greenOn: !!signal.greenOn };
+      }
+    }
+  }
+  if (bump) {
+    const bd = Number(bump.distanceM);
+    if (Number.isFinite(bd) && bd >= OVERLAY_MIN_DISTANCE_M) {
+      const band = crossBand(vp, path, bd, laneWidth * OVERLAY_ROAD_WIDTH_LANES / 2, OVERLAY_BUMP_HALF_DEPTH_M);
+      if (band) out.bands.push({ points: band, kind: 'bump', forward: bd });
+    }
+  }
+  return out;
+}
+
 // Blind spot zone (as the 3D view's red patch beside the car): the neighbouring lane from behind us to a little ahead.
 export const BSM_NEAR_M = ROAD_NEAR_M, BSM_FAR_M = 14, BSM_LANE_WIDTH_M = 3.4, BSM_DEFAULT_LINE_M = 1.8;
 /** Ribbon samples ({l, r, f}) of the blind spot zone on one side (-1 left, +1 right): between our lane's line on that
@@ -396,7 +501,7 @@ export function laneKeys(lanes) {
 export class PrettySmoother {
   constructor() {
     this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
-    this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0; this.egoLamps = null;
+    this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0; this.egoLamps = null; this.roadOverlay = null;
     this.turnKey = null; this.turnStart = 0; this.turnProgress = 0;
     this.bsm = [0, 0];   // blind spot left, right: 0..1, faded like the side cars' glow
   }
@@ -407,6 +512,7 @@ export class PrettySmoother {
     if (snap) { this.lines.clear(); this.cars.clear(); this.alias.clear(); this.alert = null; dt = 0; }
     this.lastT = now; this.now = now;
     this.egoLamps = input.egoLamps ?? null;   // the ego car's lamps are a direct passthrough, not smoothed
+    this.roadOverlay = input.roadOverlay ?? null;   // the nav's traffic signal / speed bump: same, drawn from the smoothed path
     this.travel += Math.max(0, input.speedKph || 0) / 3.6 * Math.min(dt, 0.2);
     const targets = new Map(Object.entries(laneKeys(input.lanes || [])));
     targets.set('EL', [input.leftEdge || [], 'solid']);
@@ -567,6 +673,7 @@ export class PrettySmoother {
       path: p ? gridPoints(p.lateral) : [], pathOpacity: p ? p.opacity : 0, cars, lead, accel: this.accel,
       alert: this.alert ? this.alert.alert : null, alertOpacity: this.alert ? this.alert.opacity : 0,
       travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null, egoLamps: this.egoLamps, bsm: [...this.bsm],
+      roadOverlay: this.roadOverlay,
     };
   }
 }

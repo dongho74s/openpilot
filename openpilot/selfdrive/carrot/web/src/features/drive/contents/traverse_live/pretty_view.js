@@ -203,6 +203,21 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   }
   if (naviLimit !== null) input.limitKph = naviLimit;
   input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? (cm && t - st.rx.carrotMan < NAVI_FRESH_S ? M.cameraLimitFromCarrotMan(cm) : null);
+  // road overlay: the phone nav's traffic signal and the nearer speed-bump distance, drawn on the road in drawScene
+  // (the cluster's road_overlay_strips + traffic_light_sign_for_state). The bump takes the nearer of the primary
+  // and the secondary SDI when either is a speed bump, like the cluster. Stale nav (cn null) draws nothing.
+  const sig = cn?.trafficSignal, spd = cn?.speed;
+  let bumpM = null;
+  if (spd) {
+    for (const [type, dist] of [[spd.sdiType, spd.sdiDistanceM], [spd.secondarySdiType, spd.secondarySdiDistanceM]]) {
+      const d = Number(dist);
+      if (Number(type) === M.OVERLAY_BUMP_SDI_TYPE && Number.isFinite(d) && d > 0 && (bumpM === null || d < bumpM)) bumpM = d;
+    }
+  }
+  input.roadOverlay = {
+    signal: sig && sig.visible ? { distanceM: Number(sig.distanceM) || 0, redOn: !!sig.redOn, greenOn: !!sig.greenOn } : null,
+    bump: bumpM !== null ? { distanceM: bumpM } : null,
+  };
   input.nowMs = nowMs;
   return input;
 }
@@ -515,6 +530,22 @@ export class PrettyRenderer {
         p.ribbonPath(path); ctx.fillStyle = g; ctx.fill();
       }
     }
+    // road overlay (stop line, crosswalk, traffic light, speed bump) from the phone nav, just above the path
+    // like the cluster's ROAD_OVERLAY_LAYER_M: the bands first, then the traffic-light sign on top of them
+    if (view.roadOverlay && view.path?.length >= 2) {
+      const overlay = M.roadOverlay(vp, view.path, view.roadOverlay.signal, view.roadOverlay.bump);
+      for (const band of overlay.bands) {
+        const fade = M.distanceFade(band.forward);
+        if (fade <= 0) continue;
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = M.css(band.kind === 'bump' ? pal.warn : pal.lane, fade);
+        ctx.beginPath();
+        band.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (overlay.sign) this.drawTrafficLightSign(overlay.sign, vp, pal);
+    }
     // side fade: the scene dissolves into the background at its left and right ends
     ctx.globalCompositeOperation = 'destination-in';
     const side = ctx.createLinearGradient(vp.x, 0, vp.x + vp.w, 0);
@@ -532,6 +563,37 @@ export class PrettyRenderer {
     ctx.globalCompositeOperation = 'source-over';
     const main = this.ctx;
     main.save(); main.setTransform(1, 0, 0, 1, 0, 0); main.drawImage(this.layer, 0, 0); main.restore();
+  }
+
+  /** The nav traffic light standing at the road edge: a pole with a two-lamp housing, the lit lamp bright.
+   * The pole and housing keep the cluster's sizes (2.6 m pole, 2.9 m housing centre); the housing and the lamps
+   * are at least 10 px / 3 px so the signal reads at a distance. Drawn on the road layer, faded with distance
+   * like the lane lines. Red is on top, green below, as the cluster draws them. */
+  drawTrafficLightSign(sign, vp, pal) {
+    const ctx = this.lctx;
+    const fade = M.distanceFade(sign.forward);
+    if (fade <= 0) return;
+    const depth = M.sceneDepth(sign.forward);
+    const k = vp.focal / depth;
+    const [gx, gy] = M.project(vp, sign.lateral, sign.forward);
+    const poleH = M.OVERLAY_SIGN_POLE_HEIGHT_M * k;
+    const houseZ = M.OVERLAY_SIGN_HOUSING_CENTER_M * k;
+    const houseW = Math.max(10, M.OVERLAY_SIGN_HOUSING_WIDTH_M * k);
+    const houseH = Math.max(20, M.OVERLAY_SIGN_HOUSING_HEIGHT_M * k);
+    const lampR = Math.max(3, M.OVERLAY_SIGN_LAMP_RADIUS_M * k);
+    const redY = gy - (houseZ + M.OVERLAY_SIGN_LAMP_OFFSET_M * k);
+    const greenY = gy - (houseZ - M.OVERLAY_SIGN_LAMP_OFFSET_M * k);
+    ctx.globalAlpha = fade;
+    const poleW = Math.max(2, 0.09 * k);
+    ctx.fillStyle = M.css([45, 45, 45, 1]);
+    ctx.fillRect(gx - poleW / 2, gy - poleH, poleW, poleH);
+    ctx.fillStyle = M.css([30, 30, 30, 1]);
+    ctx.fillRect(gx - houseW / 2, gy - houseZ - houseH / 2, houseW, houseH);
+    ctx.fillStyle = sign.redOn ? M.css(pal.red) : M.css(pal.fg3);
+    ctx.beginPath(); ctx.arc(gx, redY, lampR, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = sign.greenOn ? M.css([40, 220, 80, 1]) : M.css(pal.fg3);
+    ctx.beginPath(); ctx.arc(gx, greenY, lampR, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
   }
 
   drawCars(view, pal) {
