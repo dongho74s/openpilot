@@ -2237,16 +2237,15 @@ class CarrotServ:
       self.nSdiBlockType = _i(json.get("nSdiBlockType"), -1)
       self.nSdiBlockSpeed = _i(json.get("nSdiBlockSpeed"), 0)
       self.nSdiBlockDist = _i(json.get("nSdiBlockDist"), 0)
-      # Network section end latch, written only here and before this packet's SDI is applied.
-      # Only an end block (endOSEPS) with an explicit 0 m sets it (a missing distance also parses to
-      # 0 above, and the end block may carry no speed limit); a section reported with a distance
-      # clears it. The control loop only reads it, so a frame racing this packet cannot lose the end.
-      if self.nSdiBlockType in (2, 3) and json.get("nSdiBlockDist") is not None:
-        block_dist = _i(json.get("nSdiBlockDist"), 0)
-        if self.nSdiBlockType == 3 and block_dist <= 0:
-          self.network_section_end_latched = True
-        elif block_dist > 0:
-          self.network_section_end_latched = False
+      # Network section end latch, written only by this receiver; the control loop only reads it.
+      # Set before this packet's SDI is applied, by an end block (endOSEPS) with an explicit 0 m only
+      # (a missing distance also parses to 0 above, and the end block may carry no speed limit).
+      # Cleared after the SDI is applied, and only when this packet made a section with a distance,
+      # so no frame can read it cleared while the ended section's state is still in place.
+      block_dist = _i(json.get("nSdiBlockDist"), 0) if json.get("nSdiBlockDist") is not None else None
+      if self.nSdiBlockType == 3 and block_dist is not None and block_dist <= 0:
+        self.network_section_end_latched = True
+      section_reported = self.nSdiBlockType in (2, 3) and block_dist is not None and block_dist > 0
 
       self.nSdiPlusType = _i(json.get("nSdiPlusType"), -1)
       self.nSdiPlusSpeedLimit = _i(json.get("nSdiPlusSpeedLimit"), 0)
@@ -2287,6 +2286,8 @@ class CarrotServ:
       self.nPosSpeed = float(json.get("nPosSpeed", self.nPosSpeed))
       self._update_tbt()
       self._update_sdi()
+      if section_reported and self.xSpdType == 4:
+        self.network_section_end_latched = False
       source_name = 'network-v1' if source == NAVI_SOURCE_NETWORK else 'navdy'
       observed = int(now * 1e9)
       self.model_guidance_current = (source_name, '', observed, int(json.get('nTBTTurnType', -1)),

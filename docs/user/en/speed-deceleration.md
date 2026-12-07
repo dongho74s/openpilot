@@ -85,7 +85,7 @@ Legacy JSON network input (`CarrotNaviSource=0`, phone TMAP) behaves the same wa
 
 - the remaining distance is used up.
 - the same time bound as above is exceeded.
-- navigation sends the section end block at 0 m remaining. A section packet whose distance is missing is not treated as the end.
+- navigation sends the section end block at 0 m remaining. Nothing is held after that until navigation reports a section with a distance again. A section packet whose distance is missing is not treated as the end.
 - phone navigation data stops, external navigation is turned off, or `AutoNaviSpeedCtrlMode` is `0`. Waze data alone does not count as live phone navigation.
 - both of these hold at the same time: a satellite fix (phone GPS within 30 m accuracy, or the comma GPS) has been continuous for more than 3 s, and navigation has reported no section for more than 3 s.
 

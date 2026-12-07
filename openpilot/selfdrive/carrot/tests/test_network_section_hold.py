@@ -378,3 +378,26 @@ def test_the_next_reported_section_is_held_again_after_an_end(monkeypatch):
   assert step(serv, sm, pm, sent, clock, 102, 0, tmap(900, limit=70)).desiredSpeed == 70
   result = step(serv, sm, pm, sent, clock, 103, 13, tmap(900, block=-1))
   assert (result.desiredSource, result.desiredSpeed) == ('section', 70)
+
+
+def test_a_packet_that_is_no_section_does_not_clear_the_end(monkeypatch):
+  # A block 2 packet with a distance but no speed limit is not a section. A frame that runs while
+  # it is parsed still sees the ended section's leftover state and must not keep it.
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  serv.update(tmap(0, block=3))
+  serv.xSpdType, serv.xSpdLimit, serv.xSpdDist = 4, 50, 2097  # the lost update
+  step(serv, sm, pm, sent, clock, 100.05, .7)
+  update_tbt = serv._update_tbt
+
+  def frame_runs(*args):
+    serv._update_tbt = update_tbt
+    clock[0] = 100.1
+    publish(serv, sm, pm, sent)
+    return update_tbt(*args)
+
+  serv._update_tbt = frame_runs
+  serv.update(tmap(500, limit=0))
+  for i in range(2, 40):
+    result = step(serv, sm, pm, sent, clock, 100 + i, i * 13.0, tmap(int(2098 - i * 13), block=-1))
+    assert result.desiredSource != 'section'
+  assert serv.network_section_hold is None
