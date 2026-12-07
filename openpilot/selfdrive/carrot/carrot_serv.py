@@ -260,6 +260,7 @@ class CarrotServ:
     self.network_section_hold = None
     self.network_section_release_since = None
     self.network_position_since = None
+    self.network_section_end_reported = False
     self.device_gps_fix_since = None
     self.section_clock = time.monotonic
 
@@ -1135,7 +1136,7 @@ class CarrotServ:
     section cap vanished mid-section (00000055--211573c949--7, Bolt EUV, 2026-12-07).
     section: (limit, distance) of a section the legacy SDI path publishes this frame, else None,
       read together with that frame's sdi_speed.
-    ended: the phone reported the section end block at distance 0 this frame.
+    ended: the phone sent the section end block with an explicit 0 m since the last frame.
     navi_alive: the phone navigation itself is still being received (not Waze alone).
     """
     delta = max(0, delta_dist)
@@ -1679,9 +1680,9 @@ class CarrotServ:
       self.update_nav_instruction(sm)
 
     rear_camera_speed, rear_camera_remaining = self._rear_camera_speed(CS, delta_dist)
-    # An explicit end block (endOSEPS) at 0 m, read before the cleanup below. A block 2 packet without
-    # its distance also parses to 0 m and must not end the section.
-    network_section_ended = self.xSpdType == 4 and self.xSpdDist <= 0 and self.nSdiBlockType == 3
+    # Set by update() from the raw packet; consumed once.
+    network_section_ended = getattr(self, 'network_section_end_reported', False)
+    self.network_section_end_reported = False
     if self.xSpdType < 0 or (self.xSpdType not in [100,101] and self.xSpdDist <= 0) or (self.xSpdType in [100,101] and self.xSpdDist < -250):
       self.xSpdType = -1
       self.xSpdDist = self.xSpdLimit = 0
@@ -2234,6 +2235,10 @@ class CarrotServ:
       self.nSdiBlockType = _i(json.get("nSdiBlockType"), -1)
       self.nSdiBlockSpeed = _i(json.get("nSdiBlockSpeed"), 0)
       self.nSdiBlockDist = _i(json.get("nSdiBlockDist"), 0)
+      # Only an end block (endOSEPS) with an explicit distance of 0 m ends a held network section.
+      # A missing distance also parses to 0 above, and the end block may carry no speed limit.
+      if self.nSdiBlockType == 3 and json.get("nSdiBlockDist") is not None and _i(json.get("nSdiBlockDist"), 1) <= 0:
+        self.network_section_end_reported = True
 
       self.nSdiPlusType = _i(json.get("nSdiPlusType"), -1)
       self.nSdiPlusSpeedLimit = _i(json.get("nSdiPlusSpeedLimit"), 0)

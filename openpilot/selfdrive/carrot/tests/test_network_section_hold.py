@@ -287,3 +287,18 @@ def test_a_camera_packet_landing_mid_frame_keeps_the_new_section_cap(monkeypatch
   serv.calculate_current_speed = receiver_lands
   result = step(serv, sm, pm, sent, clock, 102, 26)
   assert result.desiredSpeed == 70
+
+
+def test_an_end_block_without_its_distance_is_not_an_end(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  packet = tmap(1800, block=3)
+  del packet['nSdiBlockDist']
+  result = step(serv, sm, pm, sent, clock, 101, 13, packet)
+  assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
+
+
+def test_an_end_block_at_zero_without_a_speed_limit_still_ends_the_hold(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  assert step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1)).desiredSource == 'section'
+  result = step(serv, sm, pm, sent, clock, 102, 26, tmap(0, block=3, limit=0))
+  assert result.desiredSource != 'section' and serv.network_section_hold is None
