@@ -224,3 +224,74 @@ def test_the_parser_reports_an_explicit_section_off_route_only():
   assert parse_carrot_navi_control(v2(1, 2000, section_off_route=True)).speed.section_off_route
   for message in (v2(1, 2000), v2(1, 2000, suspended=True), v2(1, 0, active=False), v2(1)):
     assert not parse_carrot_navi_control(message).speed.section_off_route
+
+
+def test_an_absent_speed_item_in_free_driving_keeps_the_hold(monkeypatch):
+  """TMAP without a destination: nothing else keeps the 7714 control alive once speed goes absent."""
+  serv, sm, pm, sent, clock = start(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 13, v2(2))
+  absent = {"schemaVersion": 1, "connected": True, "sessionId": "s1",
+            "speed": {"meta": {"present": False, "sequence": 3}},
+            "navigationStatus": {"meta": {"present": True, "sequence": 2}, "offRoute": False,
+                                 "guidanceActive": False}}
+  step(serv, sm, pm, sent, clock, 102, 14, absent)
+  for i in range(1, 200):  # heartbeats only, well past the control counter's 80 frames
+    result = step(serv, sm, pm, sent, clock, 102 + i * 0.05, 14 + i)
+    assert_held(result)
+  assert serv.active_count == 0 and serv.network_section_hold[1] == pytest.approx(2000 - 14 - 199)
+  result = step(serv, sm, pm, sent, clock, 115, 220, v2(4, connected=False))
+  assert_released(serv, result)
+
+
+def legacy_lands_after_the_disconnect(monkeypatch, serv, packet):
+  """The receiver thread applies a legacy packet right after this frame's 7714 disconnect cleanup."""
+  clear = serv._clear_carrot_navi_control
+
+  def clear_then_receive():
+    clear()
+    serv.update(packet)
+  monkeypatch.setattr(serv, '_clear_carrot_navi_control', clear_then_receive)
+
+
+def test_switching_from_7714_back_to_legacy_does_not_revive_an_old_legacy_section(monkeypatch):
+  serv, sm, pm, sent, clock = setup_7714(monkeypatch)
+  serv.update(tmap(2000))
+  result = step(serv, sm, pm, sent, clock, 100, 0)
+  assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
+  step(serv, sm, pm, sent, clock, 101, 13, v2(1, 3000, limit=80))  # 7714 takes over
+  for t in range(102, 130):
+    step(serv, sm, pm, sent, clock, t, (t - 100) * 13)
+  legacy_lands_after_the_disconnect(monkeypatch, serv, tmap(1500, block=-1))  # a camera, no section
+  result = step(serv, sm, pm, sent, clock, 130, 390, v2(2, connected=False))
+  assert_released(serv, result)
+  result = step(serv, sm, pm, sent, clock, 131, 403)
+  assert_released(serv, result)
+
+
+def test_a_legacy_section_reported_while_7714_owns_navigation_is_not_taken_later(monkeypatch):
+  serv, sm, pm, sent, clock = setup_7714(monkeypatch)
+  step(serv, sm, pm, sent, clock, 100, 0, v2(1))
+  serv.update(tmap(2000))  # another app, ignored by the hold while 7714 is connected
+  step(serv, sm, pm, sent, clock, 101, 13, v2(2))
+  legacy_lands_after_the_disconnect(monkeypatch, serv, tmap(1500, block=-1))
+  result = step(serv, sm, pm, sent, clock, 102, 500, v2(3, connected=False))
+  assert_released(serv, result)
+  result = step(serv, sm, pm, sent, clock, 103, 513)
+  assert_released(serv, result)
+
+
+@pytest.mark.parametrize('holding', [True, False])
+def test_an_active_section_at_zero_metres_is_its_end(monkeypatch, holding):
+  serv, sm, pm, sent, clock = start(monkeypatch)
+  if holding:
+    step(serv, sm, pm, sent, clock, 101, 13, v2(2))
+    assert serv.network_section_hold is not None
+  result = step(serv, sm, pm, sent, clock, 102, 26, v2(3, 0))
+  assert_released(serv, result)
+  result = step(serv, sm, pm, sent, clock, 103, 39, v2(4))
+  assert_released(serv, result)
+  # The next reported section is held again.
+  step(serv, sm, pm, sent, clock, 104, 52, v2(5, 1500))
+  result = step(serv, sm, pm, sent, clock, 105, 65, v2(6))
+  assert_held(result)
+  assert serv.network_section_hold[1] == pytest.approx(1500 - 26)

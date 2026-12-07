@@ -1116,9 +1116,9 @@ class CarrotServ:
     """7714 counterpart of the section record update() keeps for the legacy JSON.
 
     One record per new speed item (session, sequence); a re-application of the same item (an
-    off-route flip) is not a new report. Only an explicit section off-route ends the section:
-    suspended, inactive or absent section data are not evidence of the end (TMAP reports those
-    when it loses its position in a tunnel), as for the Navdy hold.
+    off-route flip) is not a new report. Only an explicit section off-route or an active section at
+    0 m ends the section: suspended, inactive or absent section data are not evidence of the end
+    (TMAP reports those when it loses its position in a tunnel), as for the Navdy hold.
     """
     item = (session_id, speed.sequence)
     if item == getattr(self, '_carrot_navi_section_item', None):
@@ -1126,9 +1126,10 @@ class CarrotServ:
     self._carrot_navi_section_item = item
     counter = self._carrot_navi_section_counter = getattr(self, '_carrot_navi_section_counter', 0) + 1
     key = ('7714', counter)
-    if speed.section_off_route:
+    if speed.section_off_route or (speed.section_active and speed.section_remaining_distance_m <= 0):
+      # Left the section, or reached its end (0 m, like the legacy end block at 0 m).
       self._carrot_navi_last_section = None
-    elif speed.section_active and speed.section_remaining_distance_m > 0 and self.autoNaviSpeedCtrlMode > 0:
+    elif speed.section_active and self.autoNaviSpeedCtrlMode > 0:
       self._carrot_navi_last_section = (key, speed.section_speed_limit_kph * self.autoNaviSpeedSafetyFactor,
                                         speed.section_remaining_distance_m)
     self.carrot_navi_section_report = (key, getattr(self, '_carrot_navi_last_section', None))
@@ -1178,17 +1179,24 @@ class CarrotServ:
       self.network_position_since = now
     odometer = self._network_odometer = getattr(self, '_network_odometer', 0.0) + delta
     # 7714 records come from this loop (_update_carrot_navi); legacy ones from the receiver thread.
+    # Each source has its own taken record, and the records of the source not in use are marked taken,
+    # so switching sources never revives a section reported before or meanwhile.
     carrot_navi = getattr(self, 'carrot_navi_active', False)
-    report = getattr(self, 'carrot_navi_section_report' if carrot_navi else 'network_section_report', None)
-    _, section = report or (0, None)
-    fresh = section is not None and section[0] != getattr(self, '_network_section_seq', 0)
+    legacy = (getattr(self, 'network_section_report', None) or (0, None))[1]
+    v2 = (getattr(self, 'carrot_navi_section_report', None) or (0, None))[1]
+    section, other = (v2, legacy) if carrot_navi else (legacy, v2)
+    seq_name, other_seq_name = (('_carrot_navi_section_seq', '_network_section_seq') if carrot_navi else
+                                ('_network_section_seq', '_carrot_navi_section_seq'))
+    if other is not None:
+      setattr(self, other_seq_name, other[0])
+    fresh = section is not None and section[0] != getattr(self, seq_name, 0)
     if fresh:
-      # A section packet not taken before. It arrived during the last interval, so this frame's motion
+      # A section record not taken before. It arrived during the last interval, so this frame's motion
       # already counts against its distance.
-      self._network_section_seq = section[0]
+      setattr(self, seq_name, section[0])
       self._network_section_last = (section[1], section[2], odometer - delta)
-    # Legacy JSON and 7714 alike. On 7714 navi_alive follows the connection (its heartbeat), and a
-    # speed item that stops changing is not an end, like the Navdy link loss.
+    # Legacy JSON and 7714 alike. On 7714 navi_alive follows the connection, and a speed item that
+    # stops changing or goes absent is not an end, like the Navdy link loss.
     enabled = (self.accepts_navigation(NAVI_SOURCE_NETWORK) and self.autoNaviSpeedCtrlMode > 0
                and self.external_navigation_active and navi_alive and not self.carrot_navi_off_route)
     if not enabled or section is None:
@@ -1746,8 +1754,9 @@ class CarrotServ:
     vehicle_school_zone_speed = 250
     vehicle_section_zone_speed = 250
     ### 과속카메라, 사고방지턱
-    # The phone navigation itself, not Waze, which keeps active_carrot up on its own.
-    navi_data_alive = self.active_count > 0
+    # The phone navigation itself, not Waze, which keeps active_carrot up on its own: legacy data, or a
+    # 7714 connection even while its speed item is absent and nothing else is guided (free driving).
+    navi_data_alive = self.active_count > 0 or self.carrot_navi_active
     # One read of the SDI the receiver thread writes, so this frame's sdi_speed and section agree.
     spd_type, spd_limit, spd_dist = self.xSpdType, self.xSpdLimit, self.xSpdDist
     legacy_sdi_active = (self.external_navigation_active and
