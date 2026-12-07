@@ -94,6 +94,7 @@ In mode `2`, a long cancel press (`CruiseButtonLongDelay` plus 0.3 s, about 0.7 
 
 - Turning it on also allows lateral control, so openpilot steers right away without engaging (in D, above the car's minimum steering speed). The C4 screen shows the path in grey. From Navdy HUD v196 the Navdy draws it in grey too (older HUDs show the road without a path).
 - Each time Always Lateral turns on or off, the C4 and the Navdy show "상시 조향 켜짐" (on) or "상시 조향 꺼짐" (off) for 3 s, without a sound.
+- From Navdy HUD v197 the steering wheel icon right of the speed on the Navdy shows the steering state by colour. Grey: openpilot cannot engage. White: it can engage. Green: openpilot is steering (engaged or Always Lateral). Orange: engaged but not steering (below the car's minimum steering speed, for example). Older HUDs keep the old icon and colours (green engaged, white available, grey otherwise).
 - Turning it off also disengages lateral control. Press SET or RES to engage again.
 - The switch lasts for this drive only. At ignition off (and when the device starts again) it goes back to the value saved in Carrot Web's Always Lateral setting (`AlwaysLateral`); a long press never changes that saved value.
 - Once switched by a long press, that value wins over the Carrot Web setting until the drive ends.
