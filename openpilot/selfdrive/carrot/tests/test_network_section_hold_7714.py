@@ -299,14 +299,42 @@ def test_an_active_section_at_zero_or_without_a_distance_is_not_an_end(monkeypat
 
 
 @pytest.mark.parametrize('stale', ['live section', 'held section'])
-def test_turning_speed_control_off_drops_a_section_of_an_unchanged_speed_item(monkeypatch, stale):
+def test_turning_speed_control_off_and_on_with_an_unchanged_speed_item(monkeypatch, stale):
   serv, sm, pm, sent, clock = start(monkeypatch)
   if stale == 'held section':
     step(serv, sm, pm, sent, clock, 101, 13, v2(2))
   for i in range(2, 10):  # heartbeats only: the speed item does not change
     assert_held(step(serv, sm, pm, sent, clock, 100 + i, i * 13.0))
   get_int = serv.params.get_int
-  monkeypatch.setattr(serv.params, 'get_int', lambda key: 0 if key == 'AutoNaviSpeedCtrlMode' else get_int(key))
+  mode = [0]
+  monkeypatch.setattr(serv.params, 'get_int', lambda key: mode[0] if key == 'AutoNaviSpeedCtrlMode' else get_int(key))
   result = step(serv, sm, pm, sent, clock, 110, 130)
   assert_released(serv, result)
-  assert result.xSpdType == -1
+  mode[0] = 3
+  result = step(serv, sm, pm, sent, clock, 111, 143)
+  if stale == 'live section':  # the live SDI resumes at its counted-down distance
+    assert_held(result)
+    assert result.xSpdDist == 2000 - 143
+  else:  # a released hold is not started again from the same report
+    assert_released(serv, result)
+
+
+def test_turning_speed_control_back_on_resumes_a_navdy_camera_at_its_distance(monkeypatch):
+  """Navdy keeps an unchanged hazard's counted-down distance across new sequences."""
+  serv, sm, pm, sent, clock = setup_7714(monkeypatch)
+  serv.navi_source = NAVI_SOURCE_NAVDY
+  serv.carrot_navi_active = True
+  serv.active_count = serv.active_sdi_count = 100
+  serv.nSdiType, serv.nSdiSpeedLimit, serv.nSdiDist, serv.nSdiBlockType = 1, 60, 600, -1
+  serv._update_sdi()
+  monkeypatch.setattr(serv, '_update_carrot_navi', lambda _sm: True)
+  get_int = serv.params.get_int
+  mode = [3]
+  monkeypatch.setattr(serv.params, 'get_int', lambda key: mode[0] if key == 'AutoNaviSpeedCtrlMode' else get_int(key))
+  step(serv, sm, pm, sent, clock, 100, 0)
+  mode[0] = 0
+  result = step(serv, sm, pm, sent, clock, 101, 100)
+  assert result.desiredSource != 'cam'
+  mode[0] = 3
+  result = step(serv, sm, pm, sent, clock, 102, 200)
+  assert serv.xSpdType == 1 and serv.xSpdDist == 400
