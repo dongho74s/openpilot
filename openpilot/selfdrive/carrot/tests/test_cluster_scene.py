@@ -680,6 +680,9 @@ def test_egpu_indicator_draws_only_while_active(monkeypatch, active, external, e
   renderer = object.__new__(ClusterUiRenderer)
   texts = []
   renderer._draw_text = lambda *args, **kwargs: texts.append((args, kwargs))
+  # Clock "HH:MM:SS" at size 48 measures 180 wide: the badge sits right
+  # after the clock text (owner request 2026-12-07, photo).
+  renderer._measure_text = lambda *args, **kwargs: (180.0, 48.0)
   monkeypatch.setattr(cluster_renderer.rl, "draw_rectangle_rounded", lambda *_args: None)
   monkeypatch.setattr(cluster_renderer.rl, "draw_rectangle_rounded_lines_ex", lambda *_args: None)
 
@@ -690,6 +693,34 @@ def test_egpu_indicator_draws_only_while_active(monkeypatch, active, external, e
     assert texts[0][0][0] == expected
     assert texts[0][0][4] == GREEN
     assert texts[0][1] == {"anchor": "center"}
+    width = max(76.0, len(expected) * 19.0 * 0.7 + 16)
+    assert texts[0][0][1] == pytest.approx(240.0 + 90.0 + 16.0 + width * 0.5)
+
+
+def test_auto_overtake_on_text_is_bright_and_large() -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  renderer._current_theme = lambda: LIGHT_CLUSTER_THEME
+  renderer._auto_overtake_enabled = lambda: True
+  renderer._measure_text = lambda *args, **kwargs: (100.0, 20.0)
+  renderer._ellipsize_text = lambda text, size, max_w: text
+  texts = []
+  renderer._draw_text_with_stroke = lambda *args, **kwargs: texts.append((args, kwargs))
+
+  renderer._draw_git_status(None)
+
+  assert len(texts) == 1
+  args = texts[0][0]
+  assert args[0] == "자동 추월 ON"
+  assert args[3] == 24  # bigger than the 20px status line
+  assert args[4] == cluster_renderer.NAVI_TRAFFIC_GREEN  # bright green
+
+
+def test_bottom_center_steer_accel_gauges_removed() -> None:
+  # Owner request 2026-12-07 (photo: "삭제"): the bottom-centre steer
+  # arc and accel bar are gone from the driving screen.
+  assert not hasattr(ClusterUiRenderer, "_draw_bottom_center_gauges")
+  assert not hasattr(ClusterUiRenderer, "_draw_curved_bipolar_gauge")
+  assert not hasattr(ClusterUiRenderer, "_draw_horizontal_bipolar_gauge")
 
 
 @pytest.mark.parametrize(

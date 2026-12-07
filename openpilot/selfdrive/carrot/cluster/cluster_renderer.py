@@ -98,12 +98,13 @@ from cluster_scene import (
     MeshStrip,
     RADAR_STATIC_OBJECT_SPEED_KPH,
     RadarPointMarker,
-    TrafficLightSign,
+    TRAFFIC_LIGHT_MIN_DISTANCE_M,
     Vec3,
     VehicleBox,
     build_cluster_scene,
     clean_ui_enabled,
     cluster_scene_state_key,
+    traffic_light_for_road_overlay,
 )
 from cluster_system_monitor import SystemStats, SystemStatsSampler
 from cluster_vehicle_models import ego_model_name
@@ -154,12 +155,16 @@ VEHICLE_IMAGE_HEIGHT_SCALE = 1.55  # billboard height vs the vehicle box height
 KIND_VEHICLE_SPRITE_DIR = CLUSTER_DIR / "assets" / "layout2_vehicles"
 KIND_VEHICLE_KINDS = ("ped", "moto", "truck")
 KIND_VEHICLE_SPRITE_FRAME = "e0_y06"
-# Traffic-light sign on the road (nav distance): a pole at the road edge with a
-# two-lamp housing. Yellow is not in the nav data, so only red/green ever light.
-TRAFFIC_LIGHT_POLE_HEIGHT_M = 2.6
-TRAFFIC_LIGHT_HOUSING_CENTER_Z_M = 2.9
-TRAFFIC_LIGHT_LAMP_RADIUS_M = 0.11
-TRAFFIC_LIGHT_LAMP_OFFSET_Z_M = 0.28
+# Big horizontal traffic light at the top centre of the driving screen
+# (owner request 2026-12-07, photo: the small pole on the road edge was too
+# small to read at a glance). Three lamps in a row — red, yellow, green —
+# in a dark housing. Yellow is never lit: the phone nav sends no yellow
+# state, so only red/green ever light.
+TRAFFIC_LIGHT_HUD_CENTER_Y = 132.0
+TRAFFIC_LIGHT_HUD_LAMP_R = 26.0
+TRAFFIC_LIGHT_HUD_LAMP_GAP = 18.0
+TRAFFIC_LIGHT_HUD_PAD = 16.0
+TRAFFIC_LIGHT_HUD_LAMP_OFF = (60, 60, 60)
 SPEED_BG_PATH = SELFDRIVE_DIR / "assets" / "images" / "speed_bg.png"
 TRAFFIC_RED_ICON_PATH = SELFDRIVE_DIR / "assets" / "images" / "traffic_red.png"
 TRAFFIC_GREEN_ICON_PATH = SELFDRIVE_DIR / "assets" / "images" / "traffic_green.png"
@@ -299,8 +304,11 @@ TOP_RIGHT_STATUS_MARGIN = 28.0
 # match the 48-pixel Wi-Fi icon while staying centred on the same line.
 TOP_RIGHT_BT_ICON_H = 64.0
 TOP_RIGHT_BT_GAP = 16.0
-# Keep the badge to the right of the clock, clear of its text and stroke.
-EGPU_STATUS_CENTER_X = 474.0
+# Gap between the centre clock text and the eGPU badge, which sits right
+# after the time (owner request 2026-12-07, photo: the badge belongs next
+# to the clock, not mid-screen). The badge centre is computed from the
+# measured clock width in _draw_egpu_status.
+EGPU_STATUS_CLOCK_GAP = 16.0
 EGPU_STATUS_W = 76.0
 EGPU_STATUS_H = 34.0
 EGPU_STATUS_FONT_SIZE = 19.0
@@ -386,23 +394,6 @@ BOTTOM_GAUGE_WIDTH = 422
 BOTTOM_GAUGE_HEIGHT = 20
 BOTTOM_GAUGE_ROW_GAP = 32
 BOTTOM_GAUGE_BOTTOM_Y = 468
-# Centre gauges (owner request 2026-10-30, moved 2026-10-31): steering
-# as a curved arc and accel as a straight round bar, same width,
-# aligned left/right edges, fully at the bottom edge (1920x480
-# design, accel bar ends at y 478). 2026-10-31 16:12: the gauges
-# still covered the ego bumper, so they shrink: width 422 -> 320
-# (centred at 960), height 22 -> 16, arc sag 14 -> 10.
-# 2026-10-31 16:47: thinner and narrower again, pushed to the floor:
-# width 320 -> 280 (centred at 960), height 16 -> 13, arc sag 10 -> 8,
-# arc widths 20/14/12 -> 17/12/10, knob 7 -> 6, accel bar 456 -> 464
-# (ends at y 477, 3 px from the 480 bottom edge).
-CENTER_GAUGE_LEFT_X = 820
-CENTER_GAUGE_RIGHT_X = 1100
-CENTER_GAUGE_WIDTH = 280
-CENTER_GAUGE_HEIGHT = 13
-CENTER_STEER_ARC_Y = 445
-CENTER_STEER_ARC_SAG = 8
-CENTER_ACCEL_Y = 464
 SIDE_GAUGE_OUTLINE = (240, 244, 248, 190)
 SPEED_LIMIT_SIGN_CENTER_X = 80
 SPEED_LIMIT_SIGN_CENTER_Y = 160
@@ -4405,33 +4396,51 @@ class ClusterUiRenderer:
         self.__dict__["_kind_vehicle_sprites"] = None
         self.__dict__["_kind_vehicle_sprites_failed"] = False
 
-    def _draw_traffic_light_sign(self, sign: TrafficLightSign) -> None:
-        """A nav traffic light standing on the road ahead: a pole at the road edge with a two-lamp housing.
-        The lamps face the ego (the -y side of the housing). Only the lamp the nav says is lit is bright."""
-        x, y = sign.position.x, sign.position.y
-        pole_color = rl_color((45, 45, 45))
-        housing_color = rl_color((30, 30, 30))
-        rl.draw_cube_v(
-            rl.Vector3(x, y, TRAFFIC_LIGHT_POLE_HEIGHT_M * 0.5),
-            rl.Vector3(0.09, 0.09, TRAFFIC_LIGHT_POLE_HEIGHT_M),
-            pole_color,
+    def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool) -> None:
+        """A big horizontal traffic light at the top centre of the screen: a
+        dark housing with three lamps in a row (red, yellow, green). Only
+        the lamp the nav says is lit is bright; yellow stays dim because
+        the nav sends no yellow state. Drawn in 2D screen space, so the
+        call site must be in the HUD pass, not the 3D scene pass."""
+        lamp_r = TRAFFIC_LIGHT_HUD_LAMP_R
+        step = lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_LAMP_GAP
+        width = step * 2.0 + lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_PAD * 2.0
+        height = lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_PAD * 2.0
+        center_x = DESIGN_WIDTH * 0.5
+        center_y = TRAFFIC_LIGHT_HUD_CENTER_Y
+        self._rounded_rect(
+            center_x - width * 0.5,
+            center_y - height * 0.5,
+            width,
+            height,
+            20.0,
+            (30, 30, 30),
+            (200, 200, 200),
+            2.0,
         )
-        rl.draw_cube_v(
-            rl.Vector3(x, y, TRAFFIC_LIGHT_HOUSING_CENTER_Z_M),
-            rl.Vector3(0.4, 0.28, 1.0),
-            housing_color,
+        lamps = (
+            (center_x - step, (255, 40, 40) if red_on else TRAFFIC_LIGHT_HUD_LAMP_OFF, red_on),
+            (center_x, TRAFFIC_LIGHT_HUD_LAMP_OFF, False),  # yellow: nav sends no yellow state, so never lit
+            (center_x + step, (40, 220, 80) if green_on else TRAFFIC_LIGHT_HUD_LAMP_OFF, green_on),
         )
-        lamp_y = y - 0.16
-        red = (255, 40, 40) if sign.red_on else (60, 60, 60)
-        green = (40, 220, 80) if sign.green_on else (60, 60, 60)
-        rl.draw_sphere(
-            rl.Vector3(x, lamp_y, TRAFFIC_LIGHT_HOUSING_CENTER_Z_M + TRAFFIC_LIGHT_LAMP_OFFSET_Z_M),
-            TRAFFIC_LIGHT_LAMP_RADIUS_M, rl_color(red),
-        )
-        rl.draw_sphere(
-            rl.Vector3(x, lamp_y, TRAFFIC_LIGHT_HOUSING_CENTER_Z_M - TRAFFIC_LIGHT_LAMP_OFFSET_Z_M),
-            TRAFFIC_LIGHT_LAMP_RADIUS_M, rl_color(green),
-        )
+        for lamp_x, color, lit in lamps:
+            if lit:
+                # Soft glow so the lit lamp reads at a glance.
+                rl.draw_circle_v(
+                    rl.Vector2(lamp_x, center_y), lamp_r + 9.0, rl_color(color, 70)
+                )
+            rl.draw_circle_v(rl.Vector2(lamp_x, center_y), lamp_r, rl_color(color))
+
+    def _draw_traffic_light_hud_for_state(self, state: ClusterUiState) -> None:
+        """The big top-centre traffic light, only when the phone nav reports
+        a light ahead (same gating as the road overlays: no nav light, no
+        traffic light)."""
+        traffic = traffic_light_for_road_overlay(state)
+        if traffic is None or traffic.distance_m is None or traffic.distance_m < TRAFFIC_LIGHT_MIN_DISTANCE_M:
+            return
+        red_on = traffic.red_on if traffic.red_on is not None else traffic.red_s is not None
+        green_on = traffic.straight_on if traffic.straight_on is not None else traffic.straight_s is not None
+        self._draw_traffic_light_hud(red_on=bool(red_on), green_on=bool(green_on))
 
     def _load_obj_mesh(self, path: Path, *, park_materials: bool = False):
         vertices: list[tuple[float, float, float]] = []
@@ -4582,10 +4591,6 @@ class ClusterUiRenderer:
             for vehicle in scene.vehicles:
                 self._draw_vehicle(vehicle, camera)
             self._profile_add("draw_scene.vehicles", profile_stage)
-            profile_stage = self._profile_start()
-            if scene.traffic_light_sign is not None:
-                self._draw_traffic_light_sign(scene.traffic_light_sign)
-            self._profile_add("draw_scene.traffic_light_sign", profile_stage)
         finally:
             rl.rl_pop_matrix()
         profile_stage = self._profile_start()
@@ -5655,14 +5660,17 @@ class ClusterUiRenderer:
             profile_stage = self._profile_start()
             self._draw_speed_block(state, tpms_offset_x=tpms_offset_x)
             self._profile_add("hud.speed_block", profile_stage)
-            # Driving HUD: fuel/DEF stay bottom-right; steer (curved
-            # arc) and accel (straight round bar) live centred at the
-            # very bottom, same width and aligned edges. Debug-graph
-            # mode still uses _draw_accel_block/_draw_steering_output_block.
+            # Driving HUD: fuel/DEF stay bottom-right. The centre steer
+            # (curved arc) and accel (straight round bar) gauges were
+            # removed 2026-12-07 at the owner's request (photo: "삭제").
+            # Debug-graph mode still uses
+            # _draw_accel_block/_draw_steering_output_block.
             profile_stage = self._profile_start()
             self._draw_bottom_right_horizontal_gauges(state)
-            self._draw_bottom_center_gauges(state)
             self._profile_add("hud.bottom_right_gauges", profile_stage)
+            profile_stage = self._profile_start()
+            self._draw_traffic_light_hud_for_state(state)
+            self._profile_add("hud.traffic_light", profile_stage)
             profile_stage = self._profile_start()
             self._draw_turn_signal(
                 "left",
@@ -8493,17 +8501,20 @@ class ClusterUiRenderer:
         if overtake is not None:
             # Bottom end of the status line, right-aligned to the road
             # view's right edge (the screen's far right, or just left of
-            # a right-side panel when one covers it).
+            # a right-side panel when one covers it). The ON text is
+            # drawn bigger and in bright green so it reads at a glance
+            # (owner request 2026-12-07: "자동추월 ON 글씨 더 밝게").
             overtake_text = "자동 추월 ON" if overtake else "자동 추월 OFF"
-            overtake_color = GREEN if overtake else theme.muted
+            overtake_color = NAVI_TRAFFIC_GREEN if overtake else theme.muted
+            overtake_size = 24 if overtake else text_size
             max_w = right_x - data_x - GIT_STATUS_MARGIN
             if max_w > 0:
-                overtake_text = self._ellipsize_text(overtake_text, text_size, max_w)
+                overtake_text = self._ellipsize_text(overtake_text, overtake_size, max_w)
                 self._draw_text_with_stroke(
                     overtake_text,
                     right_x - GIT_STATUS_MARGIN,
                     center_y,
-                    text_size,
+                    overtake_size,
                     overtake_color,
                     (5, 9, 12),
                     2,
@@ -8584,15 +8595,21 @@ class ClusterUiRenderer:
         if not label:
             return
         width = max(EGPU_STATUS_W, len(label) * EGPU_STATUS_FONT_SIZE * 0.7 + 16)
+        # Right after the centre clock text: the clock is always HH:MM:SS
+        # at size 48, so measure it and put the badge just past its right
+        # edge instead of at a fixed mid-screen x.
+        clock_text = state.center_clock_text or "00:00:00"
+        clock_w, _ = self._measure_text(clock_text, 48, 1.0)
+        center_x = TOP_CLOCK_CENTER_X + clock_w * 0.5 + EGPU_STATUS_CLOCK_GAP + width * 0.5
         rect = rl.Rectangle(
-            EGPU_STATUS_CENTER_X - width * 0.5,
+            center_x - width * 0.5,
             TOP_STATUS_CENTER_Y - EGPU_STATUS_H * 0.5,
             width,
             EGPU_STATUS_H,
         )
         rl.draw_rectangle_rounded(rect, 0.35, 8, rl_color((0, 0, 0), 150))
         rl.draw_rectangle_rounded_lines_ex(rect, 0.35, 8, 2.0, rl_color(GREEN))
-        self._draw_text(label, EGPU_STATUS_CENTER_X, TOP_STATUS_CENTER_Y + 1.0,
+        self._draw_text(label, center_x, TOP_STATUS_CENTER_Y + 1.0,
                         EGPU_STATUS_FONT_SIZE, GREEN, anchor="center")
 
     def _draw_drive_status_box(
@@ -9530,102 +9547,6 @@ class ClusterUiRenderer:
         if fill_width > 0.0:
             self._rounded_rect(x + 8, y + 4, fill_width, height - 8, 8, color)
 
-    def _draw_horizontal_bipolar_gauge(
-        self, x: float, y: float, width: float, height: float, normalized: float, color, outline, theme
-    ) -> None:
-        self._rounded_rect(x, y, width, height, 10, (0, 0, 0, 0), outline, 2)
-        center_x = x + width * 0.5
-        rl.draw_line_ex(
-            rl.Vector2(center_x, y),
-            rl.Vector2(center_x, y + height),
-            3,
-            rl_color(theme.gauge_midline),
-        )
-        fill_width = abs(normalized) * (width * 0.5 - 8)
-        if fill_width <= 0.0:
-            return
-        # Positive values fill center -> right, negative center -> left.
-        fill_x = center_x if normalized > 0.0 else center_x - fill_width
-        self._rounded_rect(fill_x, y + 4, fill_width, height - 8, 8, color)
-
-    def _draw_curved_bipolar_gauge(
-        self, x0: float, x1: float, base_y: float, sag: float, normalized: float, color
-    ) -> None:
-        """Curved arc gauge: white border, dark track, yellow-style fill
-        from the centre to the current value, with a white knob dot at
-        the fill end (photo reference 2026-10-30)."""
-        cx = (x0 + x1) / 2.0
-        half = (x1 - x0) / 2.0
-        points: list[tuple[float, float]] = []
-        for i in range(41):
-            x = x0 + (x1 - x0) * i / 40.0
-            t = (x - cx) / half
-            points.append((x, base_y - sag * (1.0 - t * t)))
-        for width, col in ((17.0, WHITE), (12.0, (60, 65, 70))):
-            for a, b in zip(points, points[1:]):
-                rl.draw_line_ex(rl.Vector2(a[0], a[1]), rl.Vector2(b[0], b[1]), width, rl_color(col))
-        if abs(normalized) < 0.005:
-            return
-        fill_end_x = cx + normalized * half
-        fill_points = [p for p in points if (cx <= p[0] <= fill_end_x if normalized > 0 else fill_end_x <= p[0] <= cx)]
-        for a, b in zip(fill_points, fill_points[1:]):
-            rl.draw_line_ex(rl.Vector2(a[0], a[1]), rl.Vector2(b[0], b[1]), 10.0, rl_color(color))
-        if fill_points:
-            knob = fill_points[-1]
-            rl.draw_circle_v(rl.Vector2(knob[0], knob[1]), 6.0, rl_color(WHITE))
-
-    def _draw_bottom_center_gauges(self, state: ClusterUiState) -> None:
-        theme = self._current_theme()
-        outline = self._side_gauge_outline(state)
-        # 2026-10-31: keep the gauges under the ego car. The 3D world
-        # view shifts left in debug-graph-right (and similar) modes, so
-        # the car no longer sits at screen centre; without this offset
-        # the gauges stay at screen centre, i.e. to the right of the car
-        # (owner report 2026-10-31, photo 04:57). The previous change
-        # only moved them vertically, which did not close the
-        # horizontal gap.
-        shift_x = self._world_view_shift_design_x(state)
-        left_x = CENTER_GAUGE_LEFT_X - shift_x
-        right_x = CENTER_GAUGE_RIGHT_X - shift_x
-        # 2026-10-31: always draw the steering arc track, even when
-        # steering_output is None (previously the whole gauge vanished
-        # in that case, which is what the owner reported as "no gauge").
-        # The approved 2026-10-30 design is unchanged: curved arc,
-        # white border, yellow fill, white knob, same width/position
-        # as the accel bar below it.
-        if (
-            state.steering_output is not None
-            and state.steering_output_normalized is not None
-            and state.steering_output_kind is not None
-        ):
-            # 2026-10-31: owner confirmed the steering gauge moves
-            # opposite to the wheel. Display sign is inverted here
-            # (renderer only; live state values stay as reported), so
-            # a right turn fills the arc to the right.
-            normalized = -clamp(float(state.steering_output_normalized), -1.0, 1.0)
-            value = -float(state.steering_output)
-            if state.steering_output_kind == "angle":
-                steer_text = f"{value:+.0f}%"
-            else:
-                steer_text = f"{normalized * 100.0:+.0f}%" if abs(value) > 999.0 else f"{value:+.0f}"
-        else:
-            normalized = 0.0
-            steer_text = "+0%"
-        self._draw_curved_bipolar_gauge(
-            left_x, right_x, CENTER_STEER_ARC_Y, CENTER_STEER_ARC_SAG, normalized, (255, 210, 0)
-        )
-        self._draw_text_with_stroke("steer", left_x - 12, CENTER_STEER_ARC_Y + 2, 17, WHITE, (5, 9, 12), 2, anchor="right", cache=True)
-        self._draw_text_with_stroke(steer_text, right_x + 12, CENTER_STEER_ARC_Y + 2, 17, (255, 210, 0), (5, 9, 12), 2, anchor="left", cache=False)
-        accel_mps2 = 0.0 if state.accel_mps2 is None else float(state.accel_mps2)
-        accel_value = 0.0 if abs(accel_mps2) < 0.005 else accel_mps2
-        normalized = clamp(accel_mps2, -MAX_ACCEL_MPS2, MAX_ACCEL_MPS2) / MAX_ACCEL_MPS2
-        color = GREEN if normalized > 0 else RED if normalized < 0 else theme.muted
-        self._draw_horizontal_bipolar_gauge(
-            left_x, CENTER_ACCEL_Y, CENTER_GAUGE_WIDTH, CENTER_GAUGE_HEIGHT, normalized, color, outline, theme
-        )
-        self._draw_text_with_stroke("accel", left_x - 12, CENTER_ACCEL_Y + CENTER_GAUGE_HEIGHT * 0.5, 17, WHITE, (5, 9, 12), 2, anchor="right", cache=True)
-        self._draw_text_with_stroke(f"{accel_value:+05.2f}", right_x + 12, CENTER_ACCEL_Y + CENTER_GAUGE_HEIGHT * 0.5, 17, color, (5, 9, 12), 2, anchor="left", cache=False)
-
     def _draw_bottom_right_horizontal_gauges(self, state: ClusterUiState) -> None:
         theme = self._current_theme()
         outline = self._side_gauge_outline(state)
@@ -9637,8 +9558,8 @@ class ClusterUiRenderer:
         bar_w = BOTTOM_GAUGE_WIDTH - label_w - value_w
         bar_h = BOTTOM_GAUGE_HEIGHT
         rows: list[tuple[str, str, str]] = []
-        # Steer/accel now live in the centre bottom gauges; only
-        # fuel/DEF stay at the bottom right.
+        # Only fuel/DEF stay at the bottom right (the centre steer/accel
+        # gauges were removed 2026-12-07 at the owner's request).
         if state.urea_gauge is not None:
             rows.append(("DEF", "level", f"{clamp(state.urea_gauge, 0.0, 1.0) * 100:.0f}%"))
         if state.fuel_gauge is not None:

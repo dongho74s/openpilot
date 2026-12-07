@@ -28,8 +28,6 @@ import cluster_renderer
 from cluster_renderer import ClusterUiRenderer, _kind_sprite_frame
 import cluster_scene
 from cluster_scene import (
-  TrafficLightSign,
-  Vec3,
   VehicleBox,
   build_cluster_scene,
   detected_vehicles_with_camera_kinds,
@@ -148,7 +146,7 @@ def test_traffic_light_draws_stop_line_and_sign_on_red() -> None:
   traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
   state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
   scene = build_cluster_scene(state)
-  assert len(scene.road_overlays) == 5  # 1 stop line + 4 crosswalk stripes
+  assert len(scene.road_overlays) == 8  # 1 stop line + 7 crosswalk stripes
   strip = scene.road_overlays[0]
   assert strip.color[:3] == (255, 255, 255)
   stop_y = render_scene_forward_m(38.0, state)  # the light minus the 2 m stop-line offset
@@ -169,19 +167,19 @@ def test_traffic_light_draws_crosswalk_with_the_stop_line() -> None:
   cross_near_y = render_scene_forward_m(38.35, state)  # stop line + 0.35 m gap
   cross_far_y = render_scene_forward_m(39.85, state)  # the light minus 0.15 m
   stripes = scene.road_overlays[1:]
-  assert len(stripes) == 4
+  assert len(stripes) == 7
   for stripe in stripes:
     assert stripe.color[:3] == (255, 255, 255)
-    # each stripe runs along the road: ~1.5 m wide across, ~1.5 m deep along it
+    # each stripe runs along the road: ~1.0 m wide across, ~1.5 m deep along it
     assert max(point.y for point in (*stripe.left, *stripe.right)) == pytest.approx(cross_far_y)
     assert min(point.y for point in (*stripe.left, *stripe.right)) == pytest.approx(cross_near_y)
     assert max(point.x for point in (*stripe.left, *stripe.right)) - min(
       point.x for point in (*stripe.left, *stripe.right)
-    ) == pytest.approx(1.5)
+    ) == pytest.approx(1.0)
   # the stripes span the same 3-lane width as the speed-bump band, starting just past the stop line
   assert min(point.y for stripe in stripes for point in (*stripe.left, *stripe.right)) > stop_y
-  assert max(point.x for stripe in stripes for point in (*stripe.left, *stripe.right)) == pytest.approx(5.25)
-  assert min(point.x for stripe in stripes for point in (*stripe.left, *stripe.right)) == pytest.approx(-5.25)
+  assert max(point.x for stripe in stripes for point in (*stripe.left, *stripe.right)) == pytest.approx(5.0)
+  assert min(point.x for stripe in stripes for point in (*stripe.left, *stripe.right)) == pytest.approx(-5.0)
 
 
 def test_crosswalk_moves_with_the_stop_line() -> None:
@@ -192,7 +190,7 @@ def test_crosswalk_moves_with_the_stop_line() -> None:
   far_state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=far))
   far_scene = build_cluster_scene(far_state)
   shift = render_scene_forward_m(55.0, far_state) - render_scene_forward_m(40.0, near_state)
-  assert len(near_scene.road_overlays) == len(far_scene.road_overlays) == 5
+  assert len(near_scene.road_overlays) == len(far_scene.road_overlays) == 8
   for near_strip, far_strip in zip(near_scene.road_overlays, far_scene.road_overlays):
     assert max(point.y for point in (*far_strip.left, *far_strip.right)) == pytest.approx(
       max(point.y for point in (*near_strip.left, *near_strip.right)) + shift
@@ -313,22 +311,66 @@ def test_kind_vehicle_without_sprites_falls_back_to_the_car(monkeypatch) -> None
   assert drawn == [box]
 
 
-def test_traffic_light_sign_lights_only_the_red_lamp_on_red(monkeypatch) -> None:
+def test_traffic_light_hud_hidden_without_nav_light(monkeypatch) -> None:
   renderer = object.__new__(ClusterUiRenderer)
-  cubes = []
-  spheres = []
-  monkeypatch.setattr(cluster_renderer.rl, "draw_cube_v", lambda center, size, color: cubes.append((center, size, color)))
-  monkeypatch.setattr(cluster_renderer.rl, "draw_sphere", lambda center, radius, color: spheres.append((center, radius, color)))
-  sign = TrafficLightSign(position=Vec3(2.7, 24.0, 0.0), red_on=True, green_on=False)
-  renderer._draw_traffic_light_sign(sign)
-  assert len(cubes) == 2  # pole + housing
-  assert len(spheres) == 2  # red lamp above the green lamp
-  assert spheres[0][0].z > spheres[1][0].z
-  assert (spheres[0][2].r, spheres[0][2].g, spheres[0][2].b) == (255, 40, 40)
-  assert (spheres[1][2].r, spheres[1][2].g, spheres[1][2].b) == (60, 60, 60)
+  calls = []
+  monkeypatch.setattr(renderer, "_draw_traffic_light_hud", lambda *args, **kwargs: calls.append((args, kwargs)))
+  state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=None))
+  renderer._draw_traffic_light_hud_for_state(state)
+  assert calls == []
 
 
-def test_draw_scene_draws_overlays_and_sign(monkeypatch) -> None:
+def test_traffic_light_hud_shows_red_when_nav_reports_red(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  calls = []
+  monkeypatch.setattr(renderer, "_draw_traffic_light_hud", lambda *args, **kwargs: calls.append((args, kwargs)))
+  traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
+  state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
+  renderer._draw_traffic_light_hud_for_state(state)
+  assert calls == [((), {"red_on": True, "green_on": False})]
+
+
+def test_traffic_light_hud_lights_only_the_red_lamp_on_red(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  circles = []
+  housing = []
+  monkeypatch.setattr(cluster_renderer.rl, "draw_circle_v", lambda center, radius, color: circles.append((center, radius, color)))
+  monkeypatch.setattr(renderer, "_rounded_rect", lambda *args, **kwargs: housing.append(args))
+  renderer._draw_traffic_light_hud(red_on=True, green_on=False)
+  # dark housing centred at the top centre of the screen
+  assert len(housing) == 1
+  assert housing[0][0] == pytest.approx(960.0 - 112.0)
+  assert housing[0][1] == pytest.approx(132.0 - 42.0)
+  lamps = [c for c in circles if c[1] == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R)]
+  assert len(lamps) == 3  # red, yellow, green in a row
+  assert [c[0].x for c in lamps] == [890.0, 960.0, 1030.0]
+  assert all(c[0].y == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_CENTER_Y) for c in lamps)
+  assert (lamps[0][2].r, lamps[0][2].g, lamps[0][2].b) == (255, 40, 40)
+  assert (lamps[1][2].r, lamps[1][2].g, lamps[1][2].b) == (60, 60, 60)
+  assert (lamps[2][2].r, lamps[2][2].g, lamps[2][2].b) == (60, 60, 60)
+  # one glow behind the lit red lamp
+  glows = [c for c in circles if c[1] > cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R]
+  assert len(glows) == 1
+  assert glows[0][0].x == pytest.approx(890.0)
+
+
+def test_traffic_light_hud_lights_only_the_green_lamp_on_green(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  circles = []
+  monkeypatch.setattr(cluster_renderer.rl, "draw_circle_v", lambda center, radius, color: circles.append((center, radius, color)))
+  monkeypatch.setattr(renderer, "_rounded_rect", lambda *args, **kwargs: None)
+  renderer._draw_traffic_light_hud(red_on=False, green_on=True)
+  lamps = [c for c in circles if c[1] == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R)]
+  assert len(lamps) == 3
+  assert (lamps[0][2].r, lamps[0][2].g, lamps[0][2].b) == (60, 60, 60)
+  assert (lamps[1][2].r, lamps[1][2].g, lamps[1][2].b) == (60, 60, 60)
+  assert (lamps[2][2].r, lamps[2][2].g, lamps[2][2].b) == (40, 220, 80)
+  glows = [c for c in circles if c[1] > cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R]
+  assert len(glows) == 1
+  assert glows[0][0].x == pytest.approx(1030.0)
+
+
+def test_draw_scene_draws_overlays(monkeypatch) -> None:
   renderer = object.__new__(ClusterUiRenderer)
   renderer.profile_enabled = False
   traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
@@ -337,7 +379,6 @@ def test_draw_scene_draws_overlays_and_sign(monkeypatch) -> None:
   strips = []
   monkeypatch.setattr(renderer, "_draw_strip", lambda strip: strips.append(strip))
   monkeypatch.setattr(renderer, "_draw_vehicle", lambda *_args: None)
-  monkeypatch.setattr(renderer, "_draw_traffic_light_sign", lambda sign: strips.append(sign))
   monkeypatch.setattr(renderer, "_draw_radar_point", lambda *_args: None)
   monkeypatch.setattr(renderer, "_world_view_shift_x", lambda _state: 0.0)
   monkeypatch.setattr(renderer, "_profile_start", lambda: None)
@@ -356,4 +397,3 @@ def test_draw_scene_draws_overlays_and_sign(monkeypatch) -> None:
   monkeypatch.setattr(renderer, "_draw_vehicle_badges", lambda *_args: None)
   renderer._draw_scene(scene, state)
   assert scene.road_overlays[0] in strips
-  assert scene.traffic_light_sign in strips
