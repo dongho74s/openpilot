@@ -6,6 +6,8 @@ tunnel, the phone lost its position, and 8 s later TMAP stopped sending the sect
 (nSdiType 1, 1768 m). The 49 km/h section cap vanished and the car accelerated to its 70 km/h
 set speed until the driver lowered it.
 """
+import time
+
 import pytest
 
 from openpilot.selfdrive.carrot import carrot_serv
@@ -27,17 +29,21 @@ def setup(monkeypatch, **settings):
   serv, sm, pm, sent = make_serv(monkeypatch, **settings)
   serv.navi_source = NAVI_SOURCE_NETWORK
   serv.external_navigation_active = True
-  serv.position_source = 'phone'
   clock = [100.0]
   serv.section_clock = lambda: clock[0]
   return serv, sm, pm, sent, clock
 
 
 def step(serv, sm, pm, sent, clock, t, travelled, packet=None, position='none'):
+  """position: the GPSSources entry with a fresh fix this frame ('none': no fix at all)."""
   clock[0] = t
-  serv.position_source = position
   if packet is not None:
     serv.update(packet)
+  sources = serv._gps_sources()  # after the packet: a packet without vpPosPointLat drops external_navi
+  for name in ('phone', 'device', 'vehicle', 'external_navi'):
+    sources.remove(name)
+  if position != 'none':
+    sources.put(position, 37.5, 127.0, None, 10.0, time.monotonic())
   sm['selfdriveState'].distanceTraveled = travelled
   return publish(serv, sm, pm, sent)
 
@@ -159,10 +165,9 @@ def test_speed_control_off_holds_nothing(monkeypatch):
 def test_navdy_source_does_not_use_the_network_hold(monkeypatch):
   serv, sm, pm, sent, clock = setup(monkeypatch)
   serv.navi_source = NAVI_SOURCE_NAVDY
-  assert serv._network_section_speed(0, True, True) == 250
-  serv.xSpdLimit, serv.xSpdDist = 50, 2000
+  assert serv._network_section_speed(0, (50, 2000), False, True) == 250
   serv._network_section_last = (50, 2000)
-  assert serv._network_section_speed(10, False, True) == 250
+  assert serv._network_section_speed(10, None, False, True) == 250
   assert serv.network_section_hold is None
 
 
@@ -174,3 +179,77 @@ def test_safety_factor_is_applied_once(monkeypatch):
 
 def test_constants_shared_with_the_navdy_hold():
   assert carrot_serv.SECTION_HOLD_MIN_DISTANCE_M == 50.0 and carrot_serv.SECTION_HOLD_RELEASE_S == 3.0
+
+
+@pytest.mark.parametrize('position', ['vehicle', 'external_navi'])
+def test_dead_reckoned_positions_do_not_release_the_hold(monkeypatch, position):
+  # The Hyundai head-unit position and TMAP's matched position keep moving inside a tunnel.
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1))
+  for i in range(40):
+    result = step(serv, sm, pm, sent, clock, 102 + i * .5, 13 + i * 6, tmap(int(2085 - i * 6), block=-1), position)
+    assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
+
+
+def test_comma_gps_fix_releases_like_the_phone_fix(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1))
+  sources = [step(serv, sm, pm, sent, clock, 102 + i * .5, 26 + i * 6, tmap(int(2072 - i * 6), block=-1),
+                  'device').desiredSource for i in range(12)]
+  assert sources[0] == 'section' and sources[-1] != 'section' and serv.network_section_hold is None
+
+
+def test_section_end_reported_at_zero_is_not_held(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch, distance=120)
+  result = step(serv, sm, pm, sent, clock, 101, 1, tmap(0, block=3))
+  assert result.desiredSource != 'section' and serv.network_section_hold is None
+
+
+def test_section_end_reported_at_zero_releases_an_active_hold(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  assert step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1)).desiredSource == 'section'
+  result = step(serv, sm, pm, sent, clock, 102, 26, tmap(0, block=3))
+  assert result.desiredSource != 'section' and serv.network_section_hold is None
+
+
+def test_off_route_and_a_new_navigation_session_release_the_hold(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1))
+  serv.carrot_navi_off_route = True
+  assert step(serv, sm, pm, sent, clock, 102, 26).desiredSource != 'section'
+  assert serv.network_section_hold is None
+
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1))
+  serv._reset_carrot_navi_sequences('session-b')
+  assert serv.network_section_hold is None
+  assert step(serv, sm, pm, sent, clock, 102, 26).desiredSource != 'section'
+
+
+def test_waze_alone_does_not_keep_the_tmap_hold_alive(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  assert step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1)).desiredSource == 'section'
+  sources = []
+  for i in range(1, 120):  # TMAP silent, Waze still sends its road name
+    serv.update_kisa({'kisawazeroadname': 'tunnel'})
+    sources.append(step(serv, sm, pm, sent, clock, 101 + i * .05, 13 + i * .5).desiredSource)
+  assert sources[0] == 'section' and sources[-1] != 'section'
+  assert serv.network_section_hold is None
+
+
+def test_a_section_packet_landing_mid_frame_waits_for_the_next_frame(monkeypatch):
+  # The receiver thread can apply a packet after sdi_speed was computed for the frame.
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1))
+  navdy_section_speed = serv._navdy_section_speed
+
+  def receiver_lands(delta_dist):
+    serv._navdy_section_speed = navdy_section_speed
+    serv.update(tmap(900, limit=70))
+    return navdy_section_speed(delta_dist)
+
+  serv._navdy_section_speed = receiver_lands
+  result = step(serv, sm, pm, sent, clock, 102, 26)
+  assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
+  result = step(serv, sm, pm, sent, clock, 103, 26)
+  assert (result.desiredSource, result.desiredSpeed, result.xSpdDist) == ('section', 70, 900)

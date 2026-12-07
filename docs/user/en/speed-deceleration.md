@@ -85,10 +85,11 @@ Network input (`CarrotNaviSource=0`, phone TMAP) behaves the same way. When TMAP
 
 - the remaining distance is used up.
 - the same time bound as above is exceeded.
-- phone navigation data stops, external navigation is turned off, or `AutoNaviSpeedCtrlMode` is `0`.
-- both of these hold at the same time: a position fix (phone, comma, or vehicle) has been continuous for more than 3 s, and navigation has reported no section for more than 3 s.
+- navigation reports the section end (0 m remaining) or that the route was left.
+- phone navigation data stops, external navigation is turned off, or `AutoNaviSpeedCtrlMode` is `0`. Waze data alone does not count as live phone navigation.
+- both of these hold at the same time: a satellite fix (phone GPS within 30 m accuracy, or the comma GPS) has been continuous for more than 3 s, and navigation has reported no section for more than 3 s.
 
-Without any position fix, the limit can stay for the remaining distance and time bound even if the route leaves the section road.
+TMAP's matched position and the Hyundai/Kia head-unit position can keep moving by dead reckoning inside a tunnel, so they are not used to release the hold. Without a satellite fix, the limit can stay for the remaining distance and time bound even if the route leaves the section road.
 
 ### Stock-navigation CAN control
 
