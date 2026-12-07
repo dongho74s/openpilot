@@ -2265,8 +2265,9 @@ class CarrotServ:
         self._network_section_ended = True
       elif section is not None:
         self._network_section_ended = False
-      self._network_report_counter += 1
-      self.network_section_report = (self._network_report_counter, section, self._network_section_ended)
+      self._network_report_counter = getattr(self, '_network_report_counter', 0) + 1
+      self.network_section_report = (self._network_report_counter, section,
+                                     getattr(self, '_network_section_ended', False))
 
       self.nSdiPlusType = _i(json.get("nSdiPlusType"), -1)
       self.nSdiPlusSpeedLimit = _i(json.get("nSdiPlusSpeedLimit"), 0)
