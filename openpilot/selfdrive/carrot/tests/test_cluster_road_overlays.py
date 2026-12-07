@@ -327,7 +327,7 @@ def test_traffic_light_hud_shows_red_when_nav_reports_red(monkeypatch) -> None:
   traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
   state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
   renderer._draw_traffic_light_hud_for_state(state)
-  assert calls == [((), {"red_on": True, "green_on": False, "left_on": False})]
+  assert calls == [((), {"red_on": True, "green_on": False, "left_on": False, "remain_s": None})]
 
 
 def test_traffic_light_hud_lights_only_the_red_lamp_on_red(monkeypatch) -> None:
@@ -396,7 +396,7 @@ def test_traffic_light_hud_shows_left_arrow_when_nav_reports_left(monkeypatch) -
   traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, left_on=True, meta=_navi_meta())
   state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
   renderer._draw_traffic_light_hud_for_state(state)
-  assert calls == [((), {"red_on": True, "green_on": False, "left_on": True})]
+  assert calls == [((), {"red_on": True, "green_on": False, "left_on": True, "remain_s": None})]
 
 
 def test_traffic_light_hud_shows_left_arrow_from_countdown(monkeypatch) -> None:
@@ -406,7 +406,7 @@ def test_traffic_light_hud_shows_left_arrow_from_countdown(monkeypatch) -> None:
   traffic = NaviTrafficLightInfo(distance_m=40, left_s=12, meta=_navi_meta())
   state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
   renderer._draw_traffic_light_hud_for_state(state)
-  assert calls == [((), {"red_on": False, "green_on": False, "left_on": True})]
+  assert calls == [((), {"red_on": False, "green_on": False, "left_on": True, "remain_s": 12})]
 
 
 def test_traffic_light_hud_lights_the_left_arrow_on_left(monkeypatch) -> None:
@@ -431,6 +431,85 @@ def test_traffic_light_hud_lights_the_left_arrow_on_left(monkeypatch) -> None:
   glows = [c for c in circles if c[1] > cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R]
   assert len(glows) == 2
   assert sorted(g[0].x for g in glows) == [855.0, 995.0]
+
+
+def test_traffic_light_hud_countdown_uses_the_lit_lamp_time(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  calls = []
+  monkeypatch.setattr(renderer, "_draw_traffic_light_hud", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+  def _remain(traffic):
+    calls.clear()
+    renderer._draw_traffic_light_hud_for_state(_state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic)))
+    return calls[0][1]["remain_s"]
+
+  # red only: the red wait
+  assert _remain(NaviTrafficLightInfo(distance_m=40, red_on=True, red_s=15, meta=_navi_meta())) == 15
+  # green only: the straight-green remaining time
+  assert _remain(NaviTrafficLightInfo(distance_m=40, straight_on=True, straight_s=8, meta=_navi_meta())) == 8
+  # red + left arrow: the left-turn time (the go signal), not the red wait
+  assert _remain(NaviTrafficLightInfo(distance_m=40, red_on=True, red_s=20, left_on=True, left_s=5, meta=_navi_meta())) == 5
+  # lit lamp but no remaining time: no countdown
+  assert _remain(NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())) is None
+
+
+def test_traffic_light_hud_draws_countdown_right_of_the_housing(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  texts = []
+  monkeypatch.setattr(renderer, "_rounded_rect", lambda *args, **kwargs: None)
+  monkeypatch.setattr(renderer, "_draw_left_turn_arrow", lambda *args, **kwargs: None)
+  monkeypatch.setattr(renderer, "_draw_text", lambda *args, **kwargs: texts.append((args, kwargs)))
+  monkeypatch.setattr(cluster_renderer.rl, "draw_circle_v", lambda *args: None)
+  renderer._draw_traffic_light_hud(red_on=True, green_on=False, remain_s=12)
+  assert len(texts) == 1
+  (args, kwargs) = texts[0]
+  assert args[0] == "12초"  # the number plus the unit
+  # just right of the housing (housing right edge 960 + 147), centred on the lamps
+  assert args[1] == pytest.approx(960.0 + 147.0 + cluster_renderer.TRAFFIC_LIGHT_HUD_REMAIN_GAP)
+  assert args[2] == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_CENTER_Y)
+  assert args[3] == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_REMAIN_SIZE)
+  assert (args[4][0], args[4][1], args[4][2]) == (255, 40, 40)  # red, like the lit lamp
+  assert kwargs.get("anchor") == "left"
+  # no countdown, no text
+  texts.clear()
+  renderer._draw_traffic_light_hud(red_on=True, green_on=False)
+  assert texts == []
+
+
+def test_ego_vehicle_image_is_shrunk_and_tilted_with_the_path(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  renderer._vehicle_image_textures = {
+    "base": SimpleNamespace(width=899, height=1081),
+    "bolt_base": SimpleNamespace(width=900, height=1000),
+    "left": None, "right": None, "brake": None, "mirror_left": None, "mirror_right": None,
+  }
+  renderer._frame_signal_lights = (False, False)
+  renderer._frame_brake_lit = False
+  calls = []
+  monkeypatch.setattr(cluster_renderer.rl, "draw_billboard_pro", lambda *args: calls.append(args))
+  monkeypatch.setattr(cluster_renderer.rl, "Vector3", lambda x, y, z: SimpleNamespace(x=x, y=y, z=z))
+  monkeypatch.setattr(cluster_renderer.rl, "Vector2", lambda x, y: SimpleNamespace(x=x, y=y))
+  monkeypatch.setattr(cluster_renderer.rl, "Rectangle", lambda x, y, w, h: SimpleNamespace(x=x, y=y, width=w, height=h))
+  camera = object()
+  # the ego photo is shrunk to 0.85 so its front fits inside the lane lines
+  ego = replace(
+    vehicle_box(0.0, 4.0, 0.0, 3.6, (32, 89, 179), True, None, ego=True),
+    billboard_rotation_deg=-5.0,
+  )
+  assert renderer._draw_vehicle_image(ego, camera) is True
+  assert len(calls) == 1
+  (_cam, _base, _src, _pos, _up, size, _origin, rotation, _tint) = calls[0]
+  assert size.y == pytest.approx(1.35 * cluster_renderer.VEHICLE_IMAGE_HEIGHT_SCALE * cluster_renderer.EGO_VEHICLE_IMAGE_SCALE)
+  assert size.x == pytest.approx(size.y / cluster_renderer.VEHICLE_IMAGE_ASPECT)
+  assert rotation == pytest.approx(-5.0)
+  # a surrounding car is drawn full size, upright
+  calls.clear()
+  other = vehicle_box(0.5, 20.0, 0.0, 3.6, (200, 200, 200), True, None)
+  assert renderer._draw_vehicle_image(other, camera) is True
+  assert len(calls) == 1
+  (_cam, _base, _src, _pos, _up, size, _origin, rotation, _tint) = calls[0]
+  assert size.y == pytest.approx(1.35 * cluster_renderer.VEHICLE_IMAGE_HEIGHT_SCALE)
+  assert rotation == pytest.approx(0.0)
 
 
 def test_draw_scene_draws_overlays(monkeypatch) -> None:

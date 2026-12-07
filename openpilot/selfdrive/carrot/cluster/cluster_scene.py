@@ -193,6 +193,10 @@ EGO_VEHICLE_CENTER_FORWARD_M = EGO_FORWARD_M - VEHICLE_LENGTH_M * 0.5
 # the car floating above the bottom edge. Draw the ego vehicle this far
 # rearward so the artwork's bottom edge lands at the bottom of the frame.
 EGO_VEHICLE_DRAW_REARWARD_M = 1.7
+# The ego photo tilts with the path: the road direction this far ahead of
+# the car steers the billboard, capped so the tilt stays small.
+EGO_BILLBOARD_ROTATION_LOOKAHEAD_M = 15.0
+EGO_BILLBOARD_ROTATION_MAX_DEG = 10.0
 LANE_HIGHLIGHT_COLOR = (64, 148, 255)
 LANE_HIGHLIGHT_ALPHA = 220
 LANE_HIGHLIGHT_ROUTE_ALPHA = 170
@@ -253,6 +257,7 @@ class VehicleBox:
     model_key: int = -1  # Radar track id (stable surrounding model choice)
     model_name: str = "cybertruck"
     kind: str = "car"  # GM front-camera class (cluster_gm_camera.py): car, truck, moto or ped
+    billboard_rotation_deg: float = 0.0  # photo-billboard tilt in the screen plane (ego only, from the path ahead)
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,6 +419,53 @@ def vehicle_heading(
     right_x = forward_y
     right_y = -forward_x
     return right_x, right_y, forward_x, forward_y
+
+
+def ego_billboard_rotation_deg(state: ClusterUiState, lane_width_m: float) -> float:
+    """Tilt of the ego photo in the screen plane, from the path direction
+    ahead: the road bends by road_slope at the lookahead, so the car
+    points that way. 0 on a straight road, capped small. Same yaw
+    convention as the 3D vehicle model (atan2(-forward_x, forward_y)),
+    so the photo and the model agree."""
+    ego_offset = clamp(state.ego_lane_offset, -1.25, 1.25)
+    target_offset = state.highlight_lane_offset if state.lane_change_phase == "changing" else None
+    _right_x, _right_y, forward_x, forward_y = vehicle_heading(
+        ego_offset,
+        EGO_FORWARD_M + EGO_BILLBOARD_ROTATION_LOOKAHEAD_M,
+        state.steering,
+        lane_width_m,
+        target_offset,
+    )
+    deg = math.degrees(math.atan2(-forward_x, forward_y))
+    return clamp(deg, -EGO_BILLBOARD_ROTATION_MAX_DEG, EGO_BILLBOARD_ROTATION_MAX_DEG)
+
+
+def lead_vehicle_path_x_m(state: ClusterUiState, lane_width_m: float, scene_forward_m: float, radar_lateral_m: float) -> float:
+    """World x of the lead car: the path ribbon's x at its distance, plus
+    the car's lateral offset from the path at the ego — so a car in our
+    lane rides the path when the road curves, and a car offset to one
+    side keeps that offset instead of being pulled onto the centreline.
+    The path is the nav model path when present, else the steering-curve
+    path the ribbon falls back to."""
+    path_x = model_path_world_x(state, lane_width_m, scene_forward_m)
+    if path_x is None:
+        path_x = road_world_x(
+            planned_path_lane_offset(state, scene_forward_m),
+            scene_forward_m,
+            state.steering,
+            lane_width_m,
+        )
+    ego_path_x = model_path_world_x(state, lane_width_m, EGO_FORWARD_M)
+    if ego_path_x is None:
+        ego_path_x = road_world_x(
+            planned_path_lane_offset(state, EGO_FORWARD_M),
+            EGO_FORWARD_M,
+            state.steering,
+            lane_width_m,
+        )
+    ego_offset = clamp(state.ego_lane_offset, -1.25, 1.25)
+    ego_anchor_x = road_world_x(ego_offset, EGO_FORWARD_M, state.steering, lane_width_m)
+    return path_x + (radar_lateral_m + ego_anchor_x - ego_path_x)
 
 
 def sample_range(start_m: float, end_m: float, steps: int) -> tuple[float, ...]:
@@ -4153,6 +4205,9 @@ def build_cluster_scene(
         target_offset,
         ego=True,
     )
+    # The ego photo tilts with the path ahead (billboard rotation), so
+    # the car points where the road goes instead of always straight up.
+    ego_vehicle = replace(ego_vehicle, billboard_rotation_deg=ego_billboard_rotation_deg(state, lane_width_m))
     if clean_ui_enabled():
         model_name = ego_model_name(state.car_fingerprint)
         if model_name == "ev6":
@@ -4206,7 +4261,16 @@ def build_cluster_scene(
                 cut_in=detected.cut_in,
                 primary=detected.primary,
                 annotate=vehicle_badge_has_special_info(detected),
-                center_x_m_override=detected.lateral_m + relative_scene_x_offset_m,
+                # The lead car rides the path ribbon: its lateral position
+                # comes from the path at its distance, keeping its offset
+                # from the path — so it stays on the path when the road
+                # curves, and a car offset to one side is not pulled onto
+                # the centreline. Other cars keep their radar lateral.
+                center_x_m_override=(
+                    lead_vehicle_path_x_m(state, lane_width_m, detected_vehicle_scene_forward_m(detected, state), detected.lateral_m)
+                    if detected.primary
+                    else detected.lateral_m + relative_scene_x_offset_m
+                ),
                 center_z_m_offset=DETECTED_VEHICLE_DISPLAY_HEIGHT_OFFSET_M,
                 model_key=detected.radar_track_id if detected.radar_track_id is not None else -1,
                 kind=detected.kind,

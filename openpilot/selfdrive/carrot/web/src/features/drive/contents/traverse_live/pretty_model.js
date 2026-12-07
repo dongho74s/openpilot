@@ -197,6 +197,16 @@ export const OVERLAY_SIGN_LAMP_OFFSET_M = 0.28;
 export const OVERLAY_SIGN_LAMP_RADIUS_M = 0.11;
 export const OVERLAY_SIGN_HOUSING_WIDTH_M = 0.4;
 export const OVERLAY_SIGN_HOUSING_HEIGHT_M = 1.0;
+// The top-centre traffic-light HUD (the cluster's _draw_traffic_light_hud, scaled from its 1080-tall screen to
+// this 480-tall design): a dark housing with red/yellow/left-arrow/green lamps in a row, and the remaining
+// seconds for the lit lamp just right of it. Centred on the scene, this far below the scene top so it clears
+// the status chip.
+export const TRAFFIC_LIGHT_HUD_TOP_OFFSET = 59;
+export const TRAFFIC_LIGHT_HUD_LAMP_R = 11.5;
+export const TRAFFIC_LIGHT_HUD_LAMP_GAP = 8;
+export const TRAFFIC_LIGHT_HUD_PAD = 7;
+export const TRAFFIC_LIGHT_HUD_REMAIN_SIZE = 16;
+export const TRAFFIC_LIGHT_HUD_REMAIN_GAP = 7;
 
 /** The path's frame at forward f: the tangent (tx, ty) and the across-road normal (nx, ny) in (lateral, forward),
  * or null when f is outside the path. The normal points to +lateral (the right of the road). */
@@ -278,6 +288,27 @@ export function roadOverlay(vp, path, signal, bump) {
     }
   }
   return out;
+}
+
+/** The top-centre traffic-light HUD from the raw carrotNavi trafficSignal: { redOn, greenOn, leftOn, remainS } or
+ * null. Same rules as the cluster's _draw_traffic_light_hud_for_state: a lamp is on from its *On, or from a valid
+ * remaining time when *On is absent; the countdown is the lit lamp's remaining seconds — left first, then the
+ * straight green, then the red wait — and never falls through to another lamp when the lit lamp sends no time.
+ * Nothing when the light is not visible, nearer than 3 m, or no lamp is lit. */
+export function trafficLightHud(signal) {
+  if (!signal || !signal.visible) return null;
+  const d = Number(signal.distanceM);
+  if (!Number.isFinite(d) || d < OVERLAY_MIN_DISTANCE_M) return null;
+  const redOn = signal.redOn === true || (signal.redValid === true && Number.isFinite(Number(signal.redRemainSec)));
+  const greenOn = signal.greenOn === true || (signal.greenValid === true && Number.isFinite(Number(signal.greenRemainSec)));
+  const leftOn = signal.leftOn === true || (signal.leftValid === true && Number.isFinite(Number(signal.leftRemainSec)));
+  if (!redOn && !greenOn && !leftOn) return null;
+  let remainS = null;
+  if (leftOn) remainS = signal.leftValid === true ? Number(signal.leftRemainSec) : null;
+  else if (greenOn) remainS = signal.greenValid === true ? Number(signal.greenRemainSec) : null;
+  else if (redOn) remainS = signal.redValid === true ? Number(signal.redRemainSec) : null;
+  if (!Number.isFinite(remainS) || remainS < 0) remainS = null;
+  return { redOn: !!redOn, greenOn: !!greenOn, leftOn: !!leftOn, remainS };
 }
 
 // Blind spot zone (as the 3D view's red patch beside the car): the neighbouring lane from behind us to a little ahead.
@@ -502,6 +533,7 @@ export class PrettySmoother {
   constructor() {
     this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
     this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0; this.egoLamps = null; this.roadOverlay = null;
+    this.trafficLightHud = null;   // the top-centre traffic-light HUD: a direct passthrough, like the road overlay
     this.turnKey = null; this.turnStart = 0; this.turnProgress = 0;
     this.bsm = [0, 0];   // blind spot left, right: 0..1, faded like the side cars' glow
   }
@@ -513,6 +545,7 @@ export class PrettySmoother {
     this.lastT = now; this.now = now;
     this.egoLamps = input.egoLamps ?? null;   // the ego car's lamps are a direct passthrough, not smoothed
     this.roadOverlay = input.roadOverlay ?? null;   // the nav's traffic signal / speed bump: same, drawn from the smoothed path
+    this.trafficLightHud = input.trafficLightHud ?? null;   // the top-centre traffic-light HUD: same passthrough
     this.travel += Math.max(0, input.speedKph || 0) / 3.6 * Math.min(dt, 0.2);
     const targets = new Map(Object.entries(laneKeys(input.lanes || [])));
     targets.set('EL', [input.leftEdge || [], 'solid']);
@@ -673,7 +706,7 @@ export class PrettySmoother {
       path: p ? gridPoints(p.lateral) : [], pathOpacity: p ? p.opacity : 0, cars, lead, accel: this.accel,
       alert: this.alert ? this.alert.alert : null, alertOpacity: this.alert ? this.alert.opacity : 0,
       travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null, egoLamps: this.egoLamps, bsm: [...this.bsm],
-      roadOverlay: this.roadOverlay,
+      roadOverlay: this.roadOverlay, trafficLightHud: this.trafficLightHud,
     };
   }
 }

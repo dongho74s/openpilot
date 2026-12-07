@@ -723,10 +723,52 @@ test("prettyInput hands the nav's traffic signal and the nearer speed bump to th
   assert.deepEqual(prettyInput(st, t + 0.05, [], 0).roadOverlay, { signal: null, bump: null });
 });
 
+test("prettyInput hands the nav's traffic signal to the top-centre HUD, with the countdown", () => {
+  const st = new LiveState();
+  const t = 100;
+  const navi = (signal) => ({
+    connected: true,
+    trafficSignal: signal,
+    speed: { sdiPresent: true, sdiType: 7, sdiDistanceM: 60, secondarySdiType: -1, secondarySdiDistanceM: 0 },
+  });
+  st.onCarrotNavi(navi({ visible: true, distanceM: 40, redOn: true, redValid: true, redRemainSec: 15 }), t);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 0).trafficLightHud, { redOn: true, greenOn: false, leftOn: false, remainS: 15 });
+  st.onCarrotNavi(navi({ visible: true, distanceM: 40, leftOn: true, leftValid: true, leftRemainSec: 5 }), t);
+  assert.deepEqual(prettyInput(st, t + 0.05, [], 0).trafficLightHud, { redOn: false, greenOn: false, leftOn: true, remainS: 5 });
+  // no signal, no HUD (the road overlay's signal is null too)
+  st.onCarrotNavi(navi({ visible: false, distanceM: 40, redOn: true }), t);
+  assert.equal(prettyInput(st, t + 0.05, [], 0).trafficLightHud, null);
+});
+
+test("traffic-light HUD: the countdown is the lit lamp's remaining seconds, left first", () => {
+  const red = { visible: true, distanceM: 40, redOn: true, redValid: true, redRemainSec: 15 };
+  assert.deepEqual(M.trafficLightHud(red), { redOn: true, greenOn: false, leftOn: false, remainS: 15 });
+  const green = { visible: true, distanceM: 40, greenOn: true, greenValid: true, greenRemainSec: 8 };
+  assert.deepEqual(M.trafficLightHud(green), { redOn: false, greenOn: true, leftOn: false, remainS: 8 });
+  // red + left arrow: the left-turn time (the go signal), not the red wait
+  const left = { visible: true, distanceM: 40, redOn: true, redValid: true, redRemainSec: 20, leftOn: true, leftValid: true, leftRemainSec: 5 };
+  assert.deepEqual(M.trafficLightHud(left), { redOn: true, greenOn: false, leftOn: true, remainS: 5 });
+  // a lit lamp with no remaining time: no countdown, and no fall-through to another lamp
+  assert.deepEqual(M.trafficLightHud({ visible: true, distanceM: 40, redOn: true }), { redOn: true, greenOn: false, leftOn: false, remainS: null });
+  // a lamp is on from a valid remaining time even when its *On is absent
+  assert.deepEqual(
+    M.trafficLightHud({ visible: true, distanceM: 40, redValid: true, redRemainSec: 12 }),
+    { redOn: true, greenOn: false, leftOn: false, remainS: 12 },
+  );
+  // nothing when the light is not visible, too near, or no lamp is lit
+  assert.equal(M.trafficLightHud({ visible: false, distanceM: 40, redOn: true }), null);
+  assert.equal(M.trafficLightHud({ visible: true, distanceM: 2, redOn: true, redValid: true, redRemainSec: 5 }), null);
+  assert.equal(M.trafficLightHud({ visible: true, distanceM: 40 }), null);
+  assert.equal(M.trafficLightHud(null), null);
+});
+
 test("the smoother passes the road overlay through to the view, like the ego lamps", () => {
   const s = new M.PrettySmoother();
   const overlay = { signal: { distanceM: 40, redOn: true, greenOn: false }, bump: { distanceM: 60 } };
-  const base = { speedKph: 50, engaged: true, lanes: [], accel: 0, roadOverlay: overlay };
+  const hud = { redOn: true, greenOn: false, leftOn: false, remainS: 15 };
+  const base = { speedKph: 50, engaged: true, lanes: [], accel: 0, roadOverlay: overlay, trafficLightHud: hud };
   assert.deepEqual(s.update(base, 0).roadOverlay, overlay);
+  assert.deepEqual(s.update(base, 0).trafficLightHud, hud);
   assert.deepEqual(s.update({ ...base, roadOverlay: null }, 0.05).roadOverlay, null);
+  assert.deepEqual(s.update({ ...base, trafficLightHud: null }, 0.05).trafficLightHud, null);
 });

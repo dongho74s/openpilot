@@ -218,6 +218,9 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     signal: sig && sig.visible ? { distanceM: Number(sig.distanceM) || 0, redOn: !!sig.redOn, greenOn: !!sig.greenOn } : null,
     bump: bumpM !== null ? { distanceM: bumpM } : null,
   };
+  // the top-centre traffic-light HUD (the cluster's _draw_traffic_light_hud): the same lamps + countdown,
+  // drawn in screen space in draw(); kept separate from roadOverlay so its deepEqual tests stay untouched
+  input.trafficLightHud = M.trafficLightHud(sig);
   input.nowMs = nowMs;
   return input;
 }
@@ -448,6 +451,9 @@ export class PrettyRenderer {
     this.drawCars(view, pal);
     this.drawLeadLabel(view, pal);
     this.drawBsmLabels(view, data, pal);
+    // the top-centre traffic-light HUD, in screen space over the road (all layouts: before the kind split,
+    // so the non-wide layouts get it too, like the cluster's HUD pass)
+    if (view.trafficLightHud) this.drawTrafficLightHud(view.trafficLightHud, pal);
     if (L.kind !== 'wide') { this.drawDashboard(view, data, pal); return; }
     this.group(L.speed, () => this.drawSpeed(view, data, pal));
     this.group(L.card, () => this.drawCard(view, data, pal));
@@ -594,6 +600,43 @@ export class PrettyRenderer {
     ctx.fillStyle = sign.greenOn ? M.css([40, 220, 80, 1]) : M.css(pal.fg3);
     ctx.beginPath(); ctx.arc(gx, greenY, lampR, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = 1;
+  }
+
+  /** The top-centre traffic-light HUD, the cluster's _draw_traffic_light_hud in screen space: a dark housing with
+   * red/yellow/left-arrow/green lamps in a row, the lit lamp bright (yellow never lights: the nav sends no yellow
+   * state), and the remaining seconds for the lit lamp just right of the housing, in that lamp's colour.
+   * Centred on the scene, below the status chip. */
+  drawTrafficLightHud(hud, pal) {
+    const p = this.p, ctx = this.ctx, scene = this.layout.scene;
+    const lampR = M.TRAFFIC_LIGHT_HUD_LAMP_R, step = lampR * 2 + M.TRAFFIC_LIGHT_HUD_LAMP_GAP, pad = M.TRAFFIC_LIGHT_HUD_PAD;
+    const width = step * 3 + lampR * 2 + pad * 2, height = lampR * 2 + pad * 2;
+    const cx = scene.cx, cy = scene.y + M.TRAFFIC_LIGHT_HUD_TOP_OFFSET;
+    p.rounded(cx - width / 2, cy - height / 2, width, height, 10, [30, 30, 30, 1], [200, 200, 200, 1], 1);
+    const off = pal.fg3;
+    const red = hud.redOn ? [255, 40, 40, 1] : off;
+    const green = hud.greenOn ? [40, 220, 80, 1] : off;
+    const arrow = hud.leftOn ? [40, 220, 80, 1] : off;
+    const xs = [cx - step * 1.5, cx - step * 0.5, cx + step * 0.5, cx + step * 1.5];
+    // a soft glow behind the lit lamps, like the cluster
+    for (const [x, color, lit] of [[xs[0], red, hud.redOn], [xs[2], arrow, hud.leftOn], [xs[3], green, hud.greenOn]]) {
+      if (!lit) continue;
+      p.circle(x, cy, lampR + 4, [color[0], color[1], color[2], 0.28]);
+    }
+    p.circle(xs[0], cy, lampR, red);
+    p.circle(xs[1], cy, lampR, off);  // yellow: the nav sends no yellow state, so never lit
+    p.circle(xs[3], cy, lampR, green);
+    // the left-turn arrow, inside the housing between yellow and green (the cluster's _draw_left_turn_arrow, scaled)
+    const ax = xs[2];
+    ctx.fillStyle = M.css(arrow);
+    ctx.beginPath();
+    ctx.moveTo(ax - 9, cy); ctx.lineTo(ax - 1, cy - 6); ctx.lineTo(ax - 1, cy + 6); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = M.css(arrow); ctx.lineWidth = 5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(ax - 1, cy); ctx.lineTo(ax + 8, cy); ctx.stroke();
+    if (hud.remainS !== null && hud.remainS !== undefined) {
+      const remainColor = hud.leftOn || hud.greenOn ? [40, 220, 80, 1] : [255, 40, 40, 1];
+      p.text(`${Math.trunc(hud.remainS)}초`, cx + width / 2 + M.TRAFFIC_LIGHT_HUD_REMAIN_GAP, cy,
+        M.TRAFFIC_LIGHT_HUD_REMAIN_SIZE, remainColor, 'semibold', 'left');
+    }
   }
 
   drawCars(view, pal) {

@@ -420,6 +420,7 @@ def _cluster_state(**changes) -> ClusterUiState:
     lfa_active=None,
     left_signal=False,
     right_signal=False,
+    hazard_signal=False,
     left_blindspot=False,
     right_blindspot=False,
     lane_change=None,
@@ -1204,3 +1205,64 @@ def test_corner_radar_detail_mode_still_obeys_display_budget() -> None:
 
   assert len(displayed) == cluster_scene.CORNER_RADAR_DISPLAY_POINT_LIMIT
   assert len({point.label for point in displayed}) == len(displayed)
+
+
+def test_ego_billboard_rotation_is_zero_on_a_straight_road() -> None:
+  assert cluster_scene.ego_billboard_rotation_deg(_cluster_state(steering=0.0), 3.6) == pytest.approx(0.0)
+
+
+def test_ego_billboard_rotation_tilts_with_the_path_and_is_capped() -> None:
+  # steering 1.0 bends the road right 15 m ahead: the photo tilts
+  # clockwise (negative) by the road direction there, about 9 degrees.
+  deg = cluster_scene.ego_billboard_rotation_deg(_cluster_state(steering=1.0), 3.6)
+  assert deg == pytest.approx(-9.2, abs=0.3)
+  assert abs(deg) <= cluster_scene.EGO_BILLBOARD_ROTATION_MAX_DEG
+  # the other way mirrors it
+  assert cluster_scene.ego_billboard_rotation_deg(_cluster_state(steering=-1.0), 3.6) == pytest.approx(-deg)
+
+
+def test_built_scene_ego_vehicle_carries_the_path_tilt() -> None:
+  scene = build_cluster_scene(_cluster_state(steering=1.0))
+  ego = next(box for box in scene.vehicles if box.ego)
+  assert ego.billboard_rotation_deg == pytest.approx(-9.2, abs=0.3)
+  straight = build_cluster_scene(_cluster_state(steering=0.0))
+  ego_straight = next(box for box in straight.vehicles if box.ego)
+  assert ego_straight.billboard_rotation_deg == pytest.approx(0.0)
+
+
+def test_primary_lead_car_rides_the_model_path() -> None:
+  lead = DetectedVehicle("L1", 45.0, 0.0, source="radarState", primary=True)
+  side = DetectedVehicle("M1", 20.0, 0.5, source="modelV2.leadsV3")
+  state = _cluster_state(
+    steering=0.0,
+    model_path=(ModelPathPoint(0.0, 0.0), ModelPathPoint(60.0, 2.0)),
+    detected_vehicles=(lead, side),
+  )
+  scene = build_cluster_scene(state)
+  lead_box = next(box for box in scene.vehicles if box.label == "L1")
+  expected_x = cluster_scene.model_path_world_x(
+    state, 3.6, cluster_scene.detected_vehicle_scene_forward_m(lead, state)
+  )
+  assert expected_x is not None
+  assert lead_box.center.x == pytest.approx(expected_x)
+  # the radar said lateral 0, so the path snap moved it well off 0
+  assert abs(lead_box.center.x) > 1.0
+  # a side-lane car keeps its radar lateral (0.5 from the anchor)
+  side_box = next(box for box in scene.vehicles if box.label == "M1")
+  assert side_box.center.x == pytest.approx(0.5)
+
+
+def test_primary_lead_car_keeps_its_offset_from_the_path() -> None:
+  # a lead car offset to one side (2.25 m, the next lane) stays offset
+  # when the road curves: the path moves it, it does not pull it onto
+  # the centreline. No model path here, so the steering curve is the path.
+  lead = DetectedVehicle("L1", 40.0, 2.25, source="radarState", primary=True)
+  state = _cluster_state(steering=1.0, detected_vehicles=(lead,))
+  scene = build_cluster_scene(state)
+  lead_box = next(box for box in scene.vehicles if box.label == "L1")
+  # the steering curve at the lead's distance, plus its 2.25 m offset
+  expected_x = cluster_scene.lead_vehicle_path_x_m(
+    state, 3.6, cluster_scene.detected_vehicle_scene_forward_m(lead, state), 2.25
+  )
+  assert lead_box.center.x == pytest.approx(expected_x)
+  assert lead_box.center.x == pytest.approx(2.25 + cluster_scene.road_world_x(0.0, cluster_scene.detected_vehicle_scene_forward_m(lead, state), 1.0, 3.6))

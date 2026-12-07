@@ -148,6 +148,7 @@ VEHICLE_IMAGE_ASPECT = 1081 / 899  # artwork height / width (alpha-cropped, 2026
 BOLT_VEHICLE_IMAGE_PATH = CLUSTER_DIR / "assets" / "images" / "bolt_vehicle.png"
 BOLT_VEHICLE_IMAGE_ASPECT = 1000 / 900  # owner-supplied Bolt photo, cropped 900x1000
 VEHICLE_IMAGE_HEIGHT_SCALE = 1.55  # billboard height vs the vehicle box height
+EGO_VEHICLE_IMAGE_SCALE = 0.85  # the owner's Trailblazer photo overruns the lane lines: shrink the ego billboard
 # Kind sprites for the driving screen (5d2f3e4d3): the Navdy renderer's person,
 # motorcycle and truck at layout 2's rear view (elev 0, yaw 6), drawn as
 # billboards like the Bolt photo so a person is never a car. Only the rear
@@ -165,6 +166,8 @@ TRAFFIC_LIGHT_HUD_LAMP_R = 26.0
 TRAFFIC_LIGHT_HUD_LAMP_GAP = 18.0
 TRAFFIC_LIGHT_HUD_PAD = 16.0
 TRAFFIC_LIGHT_HUD_LAMP_OFF = (60, 60, 60)
+TRAFFIC_LIGHT_HUD_REMAIN_SIZE = 36.0  # countdown digits beside the housing, smaller than a lamp
+TRAFFIC_LIGHT_HUD_REMAIN_GAP = 16.0
 SPEED_BG_PATH = SELFDRIVE_DIR / "assets" / "images" / "speed_bg.png"
 TRAFFIC_RED_ICON_PATH = SELFDRIVE_DIR / "assets" / "images" / "traffic_red.png"
 TRAFFIC_GREEN_ICON_PATH = SELFDRIVE_DIR / "assets" / "images" / "traffic_green.png"
@@ -4291,7 +4294,10 @@ class ClusterUiRenderer:
         else:
             base = textures["bolt_base"]
             aspect = BOLT_VEHICLE_IMAGE_ASPECT
-        height_m = max(0.6, vehicle.height_m * VEHICLE_IMAGE_HEIGHT_SCALE)
+        # The ego photo is shrunk (EGO_VEHICLE_IMAGE_SCALE): at full size
+        # its front overruns the lane lines, which narrow with distance.
+        image_scale = EGO_VEHICLE_IMAGE_SCALE if vehicle.ego else 1.0
+        height_m = max(0.6, vehicle.height_m * VEHICLE_IMAGE_HEIGHT_SCALE * image_scale)
         width_m = height_m / aspect
         # draw_billboard_pro anchors the quad's bottom-left corner at
         # `position` (raylib 5.5/6.0 semantics, checked against the C
@@ -4303,9 +4309,13 @@ class ClusterUiRenderer:
         up = rl.Vector3(0.0, 0.0, 1.0)
         size = rl.Vector2(width_m, height_m)
         origin = rl.Vector2(width_m * 0.5, 0.0)
+        # The billboard tilts with the path (vehicle.billboard_rotation_deg,
+        # set by the scene for the ego; 0 for everyone else), so the car
+        # points where the road goes instead of always straight up.
+        rotation = vehicle.billboard_rotation_deg
         rl.draw_billboard_pro(
             camera, base, rl.Rectangle(0, 0, base.width, base.height),
-            position, up, size, origin, 0.0, tint,
+            position, up, size, origin, rotation, tint,
         )
         if vehicle.ego:
             left_lit, right_lit = self._frame_signal_lights
@@ -4336,7 +4346,7 @@ class ClusterUiRenderer:
                             rl.draw_billboard_pro(
                                 camera, texture,
                                 rl.Rectangle(0, 0, texture.width, texture.height),
-                                position, up, size, origin, 0.0, overlay_tint,
+                                position, up, size, origin, rotation, overlay_tint,
                             )
                 finally:
                     rl.rl_enable_depth_test()
@@ -4420,13 +4430,14 @@ class ClusterUiRenderer:
             rl_color(color),
         )
 
-    def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool, left_on: bool = False) -> None:
+    def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool, left_on: bool = False, remain_s: int | None = None) -> None:
         """A big horizontal traffic light at the top centre of the screen: a
         dark housing with four lamps in a row (red, yellow, left-turn arrow,
         green), the photo's arrangement. Only the lamp the nav says is lit
         is bright; yellow stays dim because the nav sends no yellow state.
-        Drawn in 2D screen space, so the call site must be in the HUD pass,
-        not the 3D scene pass."""
+        The countdown for the lit lamp (remain_s) is drawn just right of
+        the housing, in that lamp's colour. Drawn in 2D screen space, so
+        the call site must be in the HUD pass, not the 3D scene pass."""
         lamp_r = TRAFFIC_LIGHT_HUD_LAMP_R
         step = lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_LAMP_GAP
         width = step * 3.0 + lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_PAD * 2.0
@@ -4463,6 +4474,22 @@ class ClusterUiRenderer:
                     rl.Vector2(lamp_x, center_y), lamp_r + 9.0, rl_color(color, 70)
                 )
             rl.draw_circle_v(rl.Vector2(lamp_x, center_y), lamp_r, rl_color(color))
+        if remain_s is not None:
+            # Countdown for the lit lamp, in that lamp's colour.
+            if left_on or green_on:
+                remain_color = (40, 220, 80)
+            elif red_on:
+                remain_color = (255, 40, 40)
+            else:
+                remain_color = WHITE
+            self._draw_text(
+                f"{int(remain_s)}초",
+                center_x + width * 0.5 + TRAFFIC_LIGHT_HUD_REMAIN_GAP,
+                center_y,
+                TRAFFIC_LIGHT_HUD_REMAIN_SIZE,
+                remain_color,
+                anchor="left",
+            )
 
     def _draw_traffic_light_hud_for_state(self, state: ClusterUiState) -> None:
         """The big top-centre traffic light, only when the phone nav reports
@@ -4474,7 +4501,19 @@ class ClusterUiRenderer:
         red_on = traffic.red_on if traffic.red_on is not None else traffic.red_s is not None
         green_on = traffic.straight_on if traffic.straight_on is not None else traffic.straight_s is not None
         left_on = traffic.left_on if traffic.left_on is not None else traffic.left_s is not None
-        self._draw_traffic_light_hud(red_on=bool(red_on), green_on=bool(green_on), left_on=bool(left_on))
+        # Countdown for the lit lamp: the left-turn arrow first (it is the
+        # go signal when red and the arrow are on together), then the
+        # straight green, then the red wait. None when the nav sends no
+        # remaining time for that lamp.
+        if left_on:
+            remain_s = traffic.left_s
+        elif green_on:
+            remain_s = traffic.straight_s
+        elif red_on:
+            remain_s = traffic.red_s
+        else:
+            remain_s = None
+        self._draw_traffic_light_hud(red_on=bool(red_on), green_on=bool(green_on), left_on=bool(left_on), remain_s=remain_s)
 
     def _load_obj_mesh(self, path: Path, *, park_materials: bool = False):
         vertices: list[tuple[float, float, float]] = []
