@@ -383,7 +383,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneChangeLeverWait", {PERSISTENT, BOOL, "0"}},
     {"AutoOvertake", {PERSISTENT, BOOL, "1"}},
     {"AtcRetryDisabled", {PERSISTENT, BOOL, "0"}},
-    {"ComfortBrake", {PERSISTENT, INT, "1"}},
+    {"ComfortBrake", {PERSISTENT, FLOAT, "2.0"}},
     {"FollowDecelStrength", {PERSISTENT, INT, "1"}},
     {"MaxAngleFrames", {PERSISTENT, INT, "89"}},
 

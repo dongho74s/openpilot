@@ -114,21 +114,57 @@ def clamp_numeric(value: float, p: Optional[Dict[str, Any]]) -> float:
   return value
 
 
-# Legacy ComfortBrake stored values 0-3 are the old select index; the new
-# catalog stores x10 (15-30). Translate on read so the UI shows the m/s^2
-# the planner actually uses (stored 1 means 2.0, not 0.1). The planner maps
-# the same values in comfort_brake_from_value (carrot_functions.py).
-COMFORT_BRAKE_LEGACY_STORED = (15, 20, 25, 30)
+# ComfortBrake is a FLOAT param (1.5-3.0 m/s^2) since the 0.1-step direct
+# input. Older stored values are still accepted: the legacy select index
+# 0-3 (1 -> 2.0) and the x10 direct input 15-30 (22 -> 2.2). A bare "2"
+# and "2.0" differ (index 2.5 vs float 2.0), so the raw stored string --
+# not the float the Params API returns -- decides the form. put_float
+# writes via std::to_string, so a new float always carries a ".".
+COMFORT_BRAKE_VALUES = (1.5, 2.0, 2.5, 3.0)
+
+
+def _comfort_brake_from_int(v: int) -> float:
+  if 0 <= v < len(COMFORT_BRAKE_VALUES):
+    return COMFORT_BRAKE_VALUES[v]
+  return float(min(max(v / 10.0, COMFORT_BRAKE_VALUES[0]), COMFORT_BRAKE_VALUES[-1]))
 
 
 def migrate_comfort_brake_stored_value(value: Any) -> Any:
+  """Translate a stored ComfortBrake value to the m/s^2 the UI shows."""
   try:
-    stored = int(value)
+    if isinstance(value, (bytes, bytearray)):
+      value = value.decode("utf-8", "ignore")
+    if isinstance(value, str):
+      s = value.strip()
+      if not s:
+        return value
+      if "." in s:
+        return float(min(max(float(s), COMFORT_BRAKE_VALUES[0]), COMFORT_BRAKE_VALUES[-1]))
+      return _comfort_brake_from_int(int(s))
+    if isinstance(value, bool):
+      return value
+    if isinstance(value, float):
+      if 15.0 <= value <= 30.0:
+        return float(min(max(value / 10.0, COMFORT_BRAKE_VALUES[0]), COMFORT_BRAKE_VALUES[-1]))
+      return float(min(max(value, COMFORT_BRAKE_VALUES[0]), COMFORT_BRAKE_VALUES[-1]))
+    return _comfort_brake_from_int(int(value))
   except (TypeError, ValueError):
     return value
-  if 0 <= stored < len(COMFORT_BRAKE_LEGACY_STORED):
-    return COMFORT_BRAKE_LEGACY_STORED[stored]
-  return value
+
+
+def _read_comfort_brake_raw(params: "Params") -> Optional[str]:
+  """Read the raw stored ComfortBrake string, preserving the "2" vs "2.0"
+  distinction that the typed Params API erases. Returns None when the raw
+  value cannot be read, so the caller falls back to the typed value."""
+  try:
+    path = params.get_param_path("ComfortBrake")
+  except Exception:
+    return None
+  try:
+    with open(path, "rb") as f:
+      return f.read().decode("utf-8", "ignore")
+  except Exception:
+    return None
 
 
 def _unregistered_param_paths(params: "Params", key: str) -> tuple[str, str]:
@@ -257,7 +293,8 @@ def get_param_values(names: list[str], defaults: Optional[Dict[str, Any]] = None
       requested = 0
     values["CruiseGapLevels"] = cruise_gap_levels(requested, current_max_gap_levels(params))
   if "ComfortBrake" in values:
-    values["ComfortBrake"] = migrate_comfort_brake_stored_value(values["ComfortBrake"])
+    raw = _read_comfort_brake_raw(params)
+    values["ComfortBrake"] = migrate_comfort_brake_stored_value(raw if raw is not None else values["ComfortBrake"])
   return values
 
 

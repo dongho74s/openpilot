@@ -53,10 +53,14 @@ def get_driving_mode_comfort_brake_factor(driving_mode: DrivingMode) -> float:
 # steady following distance does not change -- only when deceleration
 # starts when there is a speed difference. 2.0 is the default.
 #
-# The stored param is an int x10 (15 -> 1.5 ... 30 -> 3.0) since the
-# 0.1-step direct input. Values 0-3 are the legacy select index
-# (0 -> 1.5, 1 -> 2.0, 2 -> 2.5, 3 -> 3.0) kept for devices that still
-# hold an old stored value; they migrate to the same m/s^2.
+# The stored param is a FLOAT since the 0.1-step direct input (2.2 is stored
+# as "2.200000" by put_float/std::to_string, so it always carries a ".").
+# Two older integer forms are still accepted, told apart from the new form
+# by how they are written: values 0-3 are the legacy select index
+# (0 -> 1.5, 1 -> 2.0, 2 -> 2.5, 3 -> 3.0) and 15-30 are the x10 direct
+# input (22 -> 2.2). A bare "2" and "2.0" differ (index 2.5 vs float 2.0),
+# so readers must pass the raw stored string -- get_float erases that
+# distinction. Anything else clamps into 1.5-3.0.
 COMFORT_BRAKE_VALUES = (1.5, 2.0, 2.5, 3.0)
 COMFORT_BRAKE_DEFAULT_INDEX = 1
 COMFORT_BRAKE_MIN = 1.5
@@ -70,19 +74,44 @@ def comfort_brake_from_index(index) -> float:
     return COMFORT_BRAKE_VALUES[COMFORT_BRAKE_DEFAULT_INDEX]
 
 
-def comfort_brake_from_value(stored) -> float:
-  """Convert the stored ComfortBrake param to m/s^2.
-
-  Legacy stored values 0-3 are the old select index; values 15-30 are the
-  new direct input (stored x10). Anything else clamps into 1.5-3.0.
-  """
-  try:
-    v = int(stored)
-  except (TypeError, ValueError):
-    return COMFORT_BRAKE_VALUES[COMFORT_BRAKE_DEFAULT_INDEX]
+def _comfort_brake_from_int(v: int) -> float:
+  """Legacy integer forms: select index 0-3, or x10 direct input 15-30."""
   if 0 <= v <= len(COMFORT_BRAKE_VALUES) - 1:
     return comfort_brake_from_index(v)
   return float(np.clip(v / 10.0, COMFORT_BRAKE_MIN, COMFORT_BRAKE_MAX))
+
+
+def comfort_brake_from_value(stored) -> float:
+  """Convert the stored ComfortBrake param to m/s^2.
+
+  The form is told by how the value is written, not just its number:
+  - a decimal string like "2.2" (a "." marks the new FLOAT form) -> as-is;
+  - an integer string/int 15-30 is the x10 direct input (22 -> 2.2);
+  - an integer string/int 0-3 is the legacy select index.
+  A float input is read as the new form (2.0 -> 2.0), except 15-30 which
+  is the x10 form; callers that have the raw string should pass it so the
+  "2" vs "2.0" distinction survives. Anything else clamps into 1.5-3.0;
+  unreadable values fall back to 2.0.
+  """
+  try:
+    if isinstance(stored, (bytes, bytearray)):
+      stored = stored.decode("utf-8", "ignore")
+    if isinstance(stored, str):
+      s = stored.strip()
+      if not s:
+        raise ValueError("empty ComfortBrake value")
+      if "." in s:
+        return float(np.clip(float(s), COMFORT_BRAKE_MIN, COMFORT_BRAKE_MAX))
+      return _comfort_brake_from_int(int(s))
+    if isinstance(stored, bool):
+      raise ValueError("bool is not a ComfortBrake value")
+    if isinstance(stored, float):
+      if 15.0 <= stored <= 30.0:
+        return float(np.clip(stored / 10.0, COMFORT_BRAKE_MIN, COMFORT_BRAKE_MAX))
+      return float(np.clip(stored, COMFORT_BRAKE_MIN, COMFORT_BRAKE_MAX))
+    return _comfort_brake_from_int(int(stored))
+  except (TypeError, ValueError):
+    return COMFORT_BRAKE_VALUES[COMFORT_BRAKE_DEFAULT_INDEX]
 
 
 # FollowDecelStrength setting (select index -> MPC obstacle-cost factor).
@@ -245,8 +274,26 @@ class CarrotPlanner:
   def _read_comfort_brake(self) -> float:
     # Falls back to the default if the key is not registered yet (params table
     # not rebuilt after an update), so a missing key never breaks the planner.
+    # Read the raw stored string: the Params API converts to float and loses
+    # whether the stored form was "2" (legacy index -> 2.5) or "2.0"
+    # (new float -> 2.0). The raw string keeps that distinction, and
+    # put_float always writes a "." (std::to_string), so a new float is
+    # never mistaken for a legacy integer. A missing file means the param
+    # was never set, so the declared default (2.0) applies.
     try:
-      return comfort_brake_from_value(self.params.get_int("ComfortBrake"))
+      path = self.params.get_param_path("ComfortBrake")
+    except Exception:
+      path = None
+    if path:
+      try:
+        with open(path, "rb") as f:
+          return comfort_brake_from_value(f.read())
+      except FileNotFoundError:
+        return COMFORT_BRAKE_VALUES[COMFORT_BRAKE_DEFAULT_INDEX]
+      except Exception:
+        pass
+    try:
+      return comfort_brake_from_value(self.params.get_float("ComfortBrake"))
     except Exception:
       return COMFORT_BRAKE_VALUES[COMFORT_BRAKE_DEFAULT_INDEX]
 

@@ -137,10 +137,20 @@ def test_gap_cycle_read_matches_vehicle_limit(monkeypatch, maximum, stored, expe
   assert service.get_param_values(["CruiseGapLevels"], {"CruiseGapLevels": maximum}) == {"CruiseGapLevels": expected}
 
 
-@pytest.mark.parametrize("stored,expected", [(0, 15), (1, 20), (2, 25), (3, 30), (15, 15), (20, 20), (22, 22), (30, 30)])
-def test_comfort_brake_legacy_index_reads_as_tenths(monkeypatch, stored, expected):
-  # Devices that still hold the old select index (0-3) must show the m/s^2
-  # the planner actually uses (stored 1 = 2.0), not stored/10 (0.1).
+@pytest.mark.parametrize("stored,expected", [
+  (0, 1.5), (1, 2.0), (2, 2.5), (3, 3.0),
+  (15, 1.5), (20, 2.0), (22, 2.2), (30, 3.0),
+  ("0", 1.5), ("1", 2.0), ("2", 2.5), ("3", 3.0),
+  ("15", 1.5), ("22", 2.2),
+  ("1.5", 1.5), ("2.0", 2.0), ("2.2", 2.2), ("3.0", 3.0),
+  ("2.200000", 2.2),  # put_float stores via std::to_string
+  (1.5, 1.5), (2.0, 2.0), (2.2, 2.2),
+  (22.0, 2.2),
+])
+def test_comfort_brake_legacy_index_reads_as_float(monkeypatch, stored, expected):
+  # The UI shows the m/s^2 the planner actually uses. A bare "2" is the old
+  # select index (2.5) while "2.0" is the new float (2.0); the x10 direct
+  # input (22) reads as 2.2.
   from openpilot.selfdrive.carrot.server.services import params as service
   class FakeParams:
     def get_int(self, key):
@@ -148,7 +158,7 @@ def test_comfort_brake_legacy_index_reads_as_tenths(monkeypatch, stored, expecte
   monkeypatch.setattr(service, "HAS_PARAMS", True)
   monkeypatch.setattr(service, "Params", FakeParams)
   monkeypatch.setattr(service, "_read_param_value", lambda params, name, default: stored)
-  assert service.get_param_values(["ComfortBrake"], {"ComfortBrake": 20}) == {"ComfortBrake": expected}
+  assert service.get_param_values(["ComfortBrake"], {"ComfortBrake": 2.0}) == {"ComfortBrake": expected}
 
 
 def test_gap_cycle_setting_is_registered_and_in_gap_menu(settings):
