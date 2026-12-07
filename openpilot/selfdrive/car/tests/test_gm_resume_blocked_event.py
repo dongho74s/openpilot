@@ -3,7 +3,7 @@ through the state machine and does not engage; GM shows the EPS retry hold. Othe
 import pytest
 
 from openpilot.cereal import car, log
-from openpilot.selfdrive.car.car_specific import CarSpecificEvents
+from openpilot.selfdrive.car.car_specific import EPS_ACCEPTED_FRAMES, CarSpecificEvents
 from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.selfdrive.selfdrived.state import StateMachine
 
@@ -16,8 +16,10 @@ def car_params(fingerprint="CHEVROLET_TRAVERSE", pcm_cruise=False, brand="gm"):
                                    openpilotLongitudinalControl=not pcm_cruise)
 
 
-def car_state(button_enable=False, cruise_enabled=False, pressed=True, button=ButtonType.accelCruise, steer_fault=False):
+def car_state(button_enable=False, cruise_enabled=False, pressed=True, button=ButtonType.accelCruise, steer_fault=False,
+              always_lateral=False):
   CS = car.CarState.new_message(vEgo=15., gearShifter="drive", buttonEnable=button_enable, steerFaultTemporary=steer_fault,
+                                alwaysLateral=always_lateral,
                                 buttonEvents=[{"type": button, "pressed": pressed}] if button is not None else [])
   CS.cruiseState.available = True
   CS.cruiseState.enabled = cruise_enabled
@@ -56,12 +58,15 @@ def test_other_cases_keep_their_events(kwargs):
 def test_gm_shows_the_eps_retry_hold_engaged_or_not():
   car_events = CarSpecificEvents(car_params())
   prev = car.CarState.new_message()
-  def update(fault):
-    return car_events.update(car_state(button=None, steer_fault=fault), prev, car.CarControl.new_message())
+  def update(fault, lat_active=False):
+    return car_events.update(car_state(button=None, steer_fault=fault, always_lateral=True), prev,
+                             car.CarControl.new_message(latActive=lat_active))
   assert EventName.steerRetryHold not in update(False).names
-  update(True)                                         # the EPS refuses: the existing fault handling applies
-  held = [update(False) for _ in range(300)]
-  assert all(EventName.steerRetryHold in e.names for e in held[:299]) and EventName.steerRetryHold not in held[299].names
+  assert EventName.steerRetryHold in update(True).names  # the EPS refuses: shown from the refusal on
+  held = [update(False) for _ in range(300)]             # until the EPS takes a request (test_gm_eps_retry_alert.py)
+  assert all(EventName.steerRetryHold in e.names for e in held)
+  taken = [update(False, lat_active=True) for _ in range(EPS_ACCEPTED_FRAMES)]
+  assert EventName.steerRetryHold in taken[-2].names and EventName.steerRetryHold not in taken[-1].names
   # permanent: selected with nothing engaged (AlwaysLateral) as well as engaged, silently
   sm = StateMachine()
   enabled, _ = sm.update(held[0])

@@ -1313,7 +1313,8 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   # GM: the EPS refused lateral (PSCMStatus LKATorqueDeliveredStatus 2) and openpilot waits before requesting it again
-  # (controls/lib/eps_fault_hold.py). Permanent so it also shows with AlwaysLateral and nothing engaged; silent, and not a
+  # (controls/lib/eps_fault_hold.py). Shown from the refusal until the EPS takes a request (car_specific.py), so it stays
+  # up while the EPS keeps refusing. Permanent so it also shows with AlwaysLateral and nothing engaged; silent, and not a
   # temporary steering fault, so it neither shortens the existing fault alert's delay nor touches its soft disable.
   EventName.steerRetryHold: {
     ET.PERMANENT: NormalPermanentAlert("조향 보조 대기", "EPS 재요청 대기 중"),

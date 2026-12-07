@@ -11,7 +11,6 @@ from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.carrot.bluetooth.model import BLUETOOTH_CANCEL
 
 from openpilot.common.params import Params
-from openpilot.selfdrive.controls.lib.eps_fault_hold import EpsTemporaryFaultHold
 
 ButtonType = structs.CarState.ButtonEvent.Type
 GearShifter = structs.CarState.GearShifter
@@ -21,6 +20,11 @@ TESLA_STANDSTILL_STEER_FAULT_DEBOUNCE_FRAMES = int(2.0 / DT_CTRL)
 TESLA_STANDSTILL_STEER_FAULT_SPEED = 0.5
 ASCM_FAULT_START_FRAMES = int(1.0 / DT_CTRL)
 ASCM_FAULT_SHOWN_FRAMES = int(10.0 / DT_CTRL)
+# GM EPS refusal alert: a request the EPS took. It answers a lateral request in its next PSCMStatus frame (10 Hz), 2 to
+# refuse or 1 to take it (35 requests on 000002b6 and 000002bd: 33 refused, 2 taken, all answered 0.035-0.096 s after the
+# request), so 0.3 s of request with no fault is three frames without a refusal.
+EPS_ACCEPTED_FRAMES = int(0.3 / DT_CTRL)
+NOT_DRIVING_GEARS = (GearShifter.park, GearShifter.neutral, GearShifter.reverse, GearShifter.unknown)
 
 
 # TODO: the goal is to abstract this file into the CarState struct and make events generic
@@ -41,8 +45,9 @@ class MockCarState:
 class CarSpecificEvents:
   def __init__(self, CP: structs.CarParams):
     self.CP = CP
-    # the same GM EPS hold controlsd applies, to tell the driver why lateral stays off after the fault cleared
-    self.eps_fault_hold = EpsTemporaryFaultHold(getattr(CP, 'brand', '') == 'gm')
+    # GM: steerRetryHold from an EPS refusal until the EPS takes a request (eps_retry_waiting_update)
+    self.eps_retry_waiting = False
+    self.eps_accepted_frames = 0
 
     self.steering_unpressed = 0
     self.low_speed_alert = False
@@ -60,6 +65,22 @@ class CarSpecificEvents:
     self.tesla_lkas_button_prev = False
     self.tesla_standstill_steer_fault_frames = 0
     self.ascm_fault_frames = 0
+
+  def eps_retry_waiting_update(self, CS: car.CarState, CC: car.CarControl) -> bool:
+    """GM: true from an EPS refusal (steerFaultTemporary, PSCMStatus LKATorqueDeliveredStatus 2) until the EPS takes a
+    lateral request, so steerRetryHold stays up through the refusal frames, controlsd's hold (EpsTemporaryFaultHold) and
+    every request the EPS refuses again. Showing it only during the hold flickered it: 000002bd refused 32 requests over
+    5 minutes, 3.0 s shown and 0.2 s gone each time. Cleared as well once nothing asks for lateral (not engaged and
+    no AlwaysLateral, or out of a driving gear): no request is waiting then."""
+    lateral_wanted = (CC.enabled or CS.alwaysLateral) and CS.gearShifter not in NOT_DRIVING_GEARS
+    if CS.steerFaultTemporary and lateral_wanted:
+      self.eps_retry_waiting = True
+      self.eps_accepted_frames = 0
+    elif self.eps_retry_waiting:
+      self.eps_accepted_frames = self.eps_accepted_frames + 1 if CC.latActive and not CS.steerFaultTemporary else 0
+      if not lateral_wanted or self.eps_accepted_frames >= EPS_ACCEPTED_FRAMES:
+        self.eps_retry_waiting = False
+    return self.eps_retry_waiting
 
   def update_params(self):
     if self.frame % 100 == 0:
@@ -148,8 +169,7 @@ class CarSpecificEvents:
           not CS.buttonEnable and any(b.type == ButtonType.accelCruise and b.pressed for b in CS.buttonEvents)):
         events.add(EventName.buttonEnable)
         events.add(EventName.resumeBlocked)
-      # controlsd keeps lateral off for a while after an EPS temporary fault (EpsTemporaryFaultHold); show it meanwhile
-      if self.eps_fault_hold.update(CS.steerFaultTemporary) and not CS.steerFaultTemporary:
+      if self.eps_retry_waiting_update(CS, CC):
         events.add(EventName.steerRetryHold)
       # Malibu ASCM harness on openpilot long: the ASCM gave up its path data (opendbc gm/ascm_fault.py), so its stock
       # ACC, FCW and AEB are off until restart while openpilot keeps driving. Shown for 10 s from the start (an alert that

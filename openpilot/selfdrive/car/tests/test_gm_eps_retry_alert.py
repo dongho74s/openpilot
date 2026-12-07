@@ -1,0 +1,148 @@
+"""GM: the EPS retry alert (steerRetryHold) stays up from an EPS refusal until the EPS takes a lateral request, through
+the refusal frames, controlsd's hold (EpsTemporaryFaultHold) and every refusal after it, so it no longer flickers while
+the EPS keeps refusing. It clears at once when nothing asks for lateral. Display only: controlsd's hold is unchanged."""
+import pytest
+
+from openpilot.cereal import car, log
+from openpilot.selfdrive.car.car_specific import EPS_ACCEPTED_FRAMES, CarSpecificEvents
+from openpilot.selfdrive.controls.lib.eps_fault_hold import EpsTemporaryFaultHold
+from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.selfdrive.selfdrived.state import StateMachine
+
+EventName = log.OnroadEvent.EventName
+State = log.SelfdriveState.OpenpilotState
+PSCM_STATUS_FRAMES = 10  # PSCMStatus is 10 Hz; carState runs at 100 Hz and keeps its last value
+
+
+def car_params(brand="gm"):
+  fingerprint = "CHEVROLET_TRAVERSE" if brand == "gm" else "HYUNDAI_IONIQ_5"
+  return car.CarParams.new_message(brand=brand, carFingerprint=fingerprint, networkLocation="fwdCamera", pcmCruise=False,
+                                   openpilotLongitudinalControl=True)
+
+
+def car_state(fault=False, always_lateral=True, gear="drive"):
+  CS = car.CarState.new_message(vEgo=5., gearShifter=gear, steerFaultTemporary=fault, alwaysLateral=always_lateral)
+  CS.cruiseState.available = True
+  return CS
+
+
+def car_control(lat_active=False, enabled=False):
+  return car.CarControl.new_message(latActive=lat_active, enabled=enabled)
+
+
+def closed_loop(refusals, frames, brand="gm", engaged=False, always_lateral=True):
+  """controlsd's hold and lateral request against an EPS that refuses the first `refusals` requests and takes the next.
+  As on 000002bd: the EPS answers in its next PSCMStatus frame, 2 (refused, one frame) or 1 (taken, while requested), and
+  0 with no request. selfdrived reads the carControl controlsd made from the previous carState.
+  Returns (fault, latActive selfdrived saw, events) per frame and the frame the EPS first reported it took a request."""
+  hold = EpsTemporaryFaultHold(brand == "gm")
+  car_events = CarSpecificEvents(car_params(brand))
+  prev = car.CarState.new_message()
+  status, lat_active, requested, refused, taken_frame, out = 0, False, False, 0, None, []
+  for frame in range(frames):
+    if frame % PSCM_STATUS_FRAMES == 0:
+      if requested and refused < refusals:
+        status, refused = 2, refused + 1
+      elif requested:
+        status = 1
+        taken_frame = frame if taken_frame is None else taken_frame
+      else:
+        status = 0
+      requested = False
+    fault = status == 2
+    events = car_events.update(car_state(fault, always_lateral), prev, car_control(lat_active, engaged))
+    out.append((fault, lat_active, events))
+    lat_active = not hold.update(fault)  # controlsd: AlwaysLateral or engaged, above the minimum steering speed
+    requested |= lat_active
+  return out, taken_frame
+
+
+def shown(names_per_frame, engaged=False):
+  """Current alert type of each frame through the state machine and AlertManager, as selfdrived runs them: one Events
+  cleared every frame (it keeps the temporary steering fault warning delay) and the state machine's soft disable time."""
+  sm = StateMachine()
+  if engaged:
+    sm.state = State.enabled
+  am = AlertManager()
+  events = Events()
+  out = []
+  for frame, names in enumerate(names_per_frame):
+    events.clear()
+    for name in names:
+      events.add(name)
+    sm.update(events)
+    am.add_many(frame, events.create_alerts(sm.current_alert_types, [car_params(), car_state(), None, None,
+                                                                     sm.soft_disable_timer, None]))
+    am.process_alerts(frame, set())
+    out.append(am.current_alert.alert_type if am.current_alert is not None else "")
+  return out
+
+
+@pytest.mark.parametrize("engaged", [False, True])
+@pytest.mark.parametrize("refusals", [1, 5])
+def test_stays_up_while_the_eps_keeps_refusing_and_clears_once_it_takes_a_request(refusals, engaged):
+  frames, taken = closed_loop(refusals, 400 + refusals * 320, engaged=engaged, always_lateral=not engaged)
+  faults = [i for i, (fault, _, _) in enumerate(frames) if fault]
+  assert len(faults) == refusals * PSCM_STATUS_FRAMES and taken is not None
+  held = [i for i, (_, _, events) in enumerate(frames) if EventName.steerRetryHold in events.names]
+  # one unbroken run from the first refusal to the request the EPS took
+  assert held == list(range(faults[0], held[-1] + 1))
+  request = next(i for i in range(faults[-1], len(frames)) if frames[i][1])  # the request after the last refusal
+  assert request <= taken <= held[-1] < request + EPS_ACCEPTED_FRAMES
+  # on screen as well, with no gap, and gone once the alert's own short tail ran out
+  alert = shown([events.names for _, _, events in frames], engaged=engaged)
+  assert all(a.startswith("steerRetryHold") for a in alert[faults[0]:held[-1] + 1])
+  assert not any(a.startswith("steerRetryHold") for a in alert[held[-1] + 30:])
+
+
+def test_accepted_after_three_status_frames_without_a_refusal():
+  assert EPS_ACCEPTED_FRAMES == 3 * PSCM_STATUS_FRAMES
+
+
+def test_a_request_cut_short_without_an_answer_keeps_it_up():
+  car_events = CarSpecificEvents(car_params())
+  prev = car.CarState.new_message()
+  car_events.update(car_state(fault=True), prev, car_control())
+  for lat_active in [True] * (EPS_ACCEPTED_FRAMES - 1) + [False] * 500 + [True] * (EPS_ACCEPTED_FRAMES - 1):
+    assert EventName.steerRetryHold in car_events.update(car_state(), prev, car_control(lat_active)).names
+  assert EventName.steerRetryHold not in car_events.update(car_state(), prev, car_control(True)).names
+
+
+@pytest.mark.parametrize("after", [
+  dict(always_lateral=False),     # AlwaysLateral turned off, nothing engaged
+  dict(gear="park"),
+  dict(gear="reverse"),
+  dict(gear="neutral"),
+])
+def test_clears_at_once_when_nothing_asks_for_lateral(after):
+  car_events = CarSpecificEvents(car_params())
+  prev = car.CarState.new_message()
+  assert EventName.steerRetryHold in car_events.update(car_state(fault=True), prev, car_control()).names
+  assert EventName.steerRetryHold in car_events.update(car_state(), prev, car_control()).names
+  assert EventName.steerRetryHold not in car_events.update(car_state(**after), prev, car_control()).names
+  # and stays off back in drive until the EPS refuses again
+  assert EventName.steerRetryHold not in car_events.update(car_state(), prev, car_control()).names
+
+
+def test_engaged_without_always_lateral_keeps_it_until_disengaged():
+  car_events = CarSpecificEvents(car_params())
+  prev = car.CarState.new_message()
+  car_events.update(car_state(fault=True, always_lateral=False), prev, car_control(enabled=True))
+  for _ in range(500):
+    assert EventName.steerRetryHold in car_events.update(car_state(always_lateral=False), prev,
+                                                         car_control(enabled=True)).names
+  assert EventName.steerRetryHold not in car_events.update(car_state(always_lateral=False), prev, car_control()).names
+
+
+def test_a_fault_with_nothing_asking_for_lateral_shows_nothing():
+  car_events = CarSpecificEvents(car_params())
+  prev = car.CarState.new_message()
+  for fault in [True] * 10 + [False] * 300:
+    assert EventName.steerRetryHold not in car_events.update(car_state(fault, always_lateral=False), prev,
+                                                             car_control()).names
+
+
+def test_other_brands_never_show_it():
+  frames, _ = closed_loop(3, 1500, brand="hyundai")
+  assert not any(EventName.steerRetryHold in events.names for _, _, events in frames)

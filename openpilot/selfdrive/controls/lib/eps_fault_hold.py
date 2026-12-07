@@ -10,7 +10,8 @@ class EpsTemporaryFaultHold:
   11:35:29-35 and 00000252 12:20:20-39). After a 3.5 s or 9 s pause it accepted at once, after 1.2 s it refused again.
   Over seven drives every fault but three was such an activation refusal; the other three were at 10-24 km/h.
 
-  controlsd keeps lateral off with it; selfdrived runs its own copy on the same carState stream to show the hold."""
+  controlsd keeps lateral off with it. selfdrived shows steerRetryHold from the refusal until the EPS takes a request
+  (car_specific.py CarSpecificEvents.eps_retry_waiting_update), through this hold and any refusal after it."""
   RETRY_S = 3.0
 
   def __init__(self, enabled: bool, hold_s: float | None = None):
