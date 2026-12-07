@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["bde20669", "9d564a85", "cabde860", "74cd98c5", "a9ec6381", "1a2dfb49", "7b464874", "d0a65417", "2592d7ad", "45d7945c", "2502780b", "03e92c9a"],
+      "ko": "폰 내비(당근 앱·네이버 무나브디판처럼 7713으로 보내는 내비)에서 터널 등으로 GPS가 끊겨 내비가 구간단속 정보를 잠시 빼도, 마지막 구간 제한속도를 남은 거리 동안 유지합니다. 남은 거리는 차량 이동거리로 줄이고, 구간 끝 50m 안쪽이면 유지하지 않습니다. 남은 거리를 다 가거나, 시간 상한이 지나거나, 내비가 구간 종료를 알리거나, 내비 데이터가 끊기거나, 폰 GPS(정확도 30m 이내)나 콤마 GPS가 3초 넘게 잡혔는데도 구간 정보가 없으면 풀립니다. 7714로 받는 티맵 무나브디판·티맵 브릿지는 예전 그대로입니다.",
+      "en": "With phone navigation sent over 7713 (the Carrot app, the no-Navdy Naver), when GPS drops (for example in a tunnel) and navigation briefly stops reporting a section, the last section limit is kept for the remaining distance, counted down by vehicle travel; not within 50 m of the end. It ends when the distance is used, a time bound passes, navigation reports the section end, navigation data stops, or a phone GPS (within 30 m) or comma GPS fix has been back for 3 s with still no section. No-Navdy TMAP and TMAP Bridge over 7714 are unchanged."
+    },
+    {
       "commits": ["0834bc17"],
       "ko": "나브디 현재 속도 오른쪽의 조향 아이콘이 새 핸들 그림으로 바뀌고, 색으로 조향 상태를 알려 줍니다. 회색은 인게이지할 수 없음, 흰색은 인게이지할 수 있음, 초록은 오픈파일럿이 조향 중(인게이지했거나 상시 조향), 주황은 인게이지했지만 조향 보조를 못 하는 상태(10 km/h 아래 등)입니다. 나브디 HUD v197이 필요하고, 그 전 HUD는 예전 아이콘과 색 그대로입니다.",
       "en": "The steering icon right of the speed on the Navdy is a new wheel picture and shows the steering state by colour: grey cannot engage, white can engage, green openpilot is steering (engaged or Always Lateral), orange engaged but not steering (below 10 km/h, for example). Needs Navdy HUD v197; older HUDs keep the old icon and colours."
