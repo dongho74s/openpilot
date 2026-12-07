@@ -165,9 +165,9 @@ def test_speed_control_off_holds_nothing(monkeypatch):
 def test_navdy_source_does_not_use_the_network_hold(monkeypatch):
   serv, sm, pm, sent, clock = setup(monkeypatch)
   serv.navi_source = NAVI_SOURCE_NAVDY
-  assert serv._network_section_speed(0, (50, 2000), False, True) == 250
-  serv._network_section_last = (50, 2000)
-  assert serv._network_section_speed(10, None, False, True) == 250
+  serv.network_section_report = (1, (50, 2000), False)
+  assert serv._network_section_speed(0, True, True) == 250
+  assert serv._network_section_speed(10, False, True) == 250
   assert serv.network_section_hold is None
 
 
@@ -250,9 +250,10 @@ def test_a_section_packet_landing_mid_frame_waits_for_the_next_frame(monkeypatch
 
   serv._navdy_section_speed = receiver_lands
   result = step(serv, sm, pm, sent, clock, 102, 26)
-  assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
+  assert (result.desiredSource, result.desiredSpeed) == ('section', 70)  # never uncapped
   result = step(serv, sm, pm, sent, clock, 103, 26)
   assert (result.desiredSource, result.desiredSpeed, result.xSpdDist) == ('section', 70, 900)
+  assert serv.network_section_hold is None  # the live section owns the cap again
 
 
 def test_a_section_packet_missing_its_distance_is_not_an_end(monkeypatch):
@@ -401,3 +402,36 @@ def test_a_packet_that_is_no_section_does_not_clear_the_end(monkeypatch):
     result = step(serv, sm, pm, sent, clock, 100 + i, i * 13.0, tmap(int(2098 - i * 13), block=-1))
     assert result.desiredSource != 'section'
   assert serv.network_section_hold is None
+
+
+def test_an_end_and_a_section_consumed_within_one_frame_do_not_revive_the_old_section(monkeypatch):
+  # Between two frames TMAP ends the section and reports a new one 1 m long; the frame then moves 2 m.
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  serv.update(tmap(0, block=3))
+  serv.update(tmap(1))
+  for i in range(1, 40):
+    result = step(serv, sm, pm, sent, clock, 100 + i, 2 + (i - 1) * 13.0,
+                  tmap(int(2098 - i * 13), block=-1) if i > 1 else None)
+    assert result.desiredSource != 'section'
+  assert serv.network_section_hold is None
+
+
+def test_an_end_followed_by_another_packet_within_one_frame_still_ends(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  serv.update(tmap(0, block=3))
+  serv.update(tmap(2080, block=-1))
+  for i in range(1, 40):
+    result = step(serv, sm, pm, sent, clock, 100 + i, i * 13.0, tmap(int(2098 - i * 13), block=-1))
+    assert result.desiredSource != 'section'
+  assert serv.network_section_hold is None
+
+
+def test_a_live_section_clears_a_hold_so_a_later_dropout_starts_from_its_own_distance(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1))
+  assert serv.network_section_hold is not None
+  for i in range(2, 12):  # the section is reported again for a while
+    step(serv, sm, pm, sent, clock, 100 + i, i * 13.0, tmap(int(2098 - (i - 1) * 13)))
+    assert serv.network_section_hold is None
+  result = step(serv, sm, pm, sent, clock, 112, 12 * 13.0, tmap(int(2098 - 11 * 13), block=-1))
+  assert (result.desiredSource, result.xSpdDist) == ('section', 2098 - 12 * 13)
