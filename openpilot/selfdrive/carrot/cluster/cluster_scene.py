@@ -1704,8 +1704,8 @@ SPEED_BUMP_HALF_DEPTH_M = 0.6
 SPEED_BUMP_ROAD_WIDTH_LANES = 3.0
 CROSSWALK_GAP_AFTER_STOP_M = 0.35  # the crosswalk starts just past the stop line
 CROSSWALK_END_BEFORE_LIGHT_M = 0.15  # ... and ends just before the light itself
-CROSSWALK_STRIPE_WIDTH_M = 0.5
-CROSSWALK_STRIPE_PITCH_M = 1.0
+CROSSWALK_STRIPE_WIDTH_M = 1.5
+CROSSWALK_STRIPE_PITCH_M = 3.0
 CROSSWALK_ROAD_WIDTH_LANES = 3.0  # same 3-lane span as the speed-bump band
 
 
