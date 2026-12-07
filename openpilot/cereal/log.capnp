@@ -1284,6 +1284,9 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   lead2PredecelCut @67 :Float32;
   lead2PredecelTarget @68 :Float32;
   lead2PredecelTrackId @69 :Int32 = -1;
+  cutInEarlyCut @70 :Float32;             # m/s^2 CutInEarlyBrake lowered aTarget by this plan (0: none)
+  cutInEarlyTarget @71 :Float32;          # m/s^2 the deceleration it asks for (0: off)
+  cutInEarlyTrackId @72 :Int32 = -1;      # radar track id of the car it asks for (-1: off)
 
   solverExecutionTime @35 :Float32;
 

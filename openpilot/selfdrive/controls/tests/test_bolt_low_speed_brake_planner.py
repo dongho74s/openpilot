@@ -71,10 +71,14 @@ def planner_step():
       isinstance(node.value.func, ast.Attribute) and node.value.func.attr == name
 
   lo = next(i for i, n in enumerate(update.body) if calls_plan(n))
-  hook = update.body[-1]
-  # the very last step of update, after the signal start guard, the last one to set shouldStop and aTarget
-  assert isinstance(hook, ast.If) and isinstance(hook.test, ast.Attribute) and hook.test.attr == 'bolt_camera_long'
-  assert calls_method(update.body[-2], 'apply_signal_start_guard')
+  # the last step of update to set shouldStop and aTarget, right after the signal start guard; only the lines that
+  # remember the final output for the next plan (Lead2Predecel, CutInEarlyBrake) come after it
+  i_hook = next(i for i, n in enumerate(update.body) if isinstance(n, ast.If) and isinstance(n.test, ast.Attribute)
+                and n.test.attr == 'bolt_camera_long')
+  hook = update.body[i_hook]
+  assert calls_method(update.body[i_hook - 1], 'apply_signal_start_guard')
+  assert [ast.unparse(n).split(' = ')[0] for n in update.body[i_hook + 1:]] == ['self.lead2_predecel_previous',
+                                                                              'self.cutin_early_previous']
   file = str(LIB / 'longitudinal_planner.py')
   plan_code = compile(ast.Module(body=[update.body[lo]], type_ignores=[]), file, 'exec')
   hook_code = compile(ast.Module(body=[hook], type_ignores=[]), file, 'exec')
