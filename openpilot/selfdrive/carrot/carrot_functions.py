@@ -48,12 +48,19 @@ def get_driving_mode_comfort_brake_factor(driving_mode: DrivingMode) -> float:
   return 0.9 if driving_mode == DrivingMode.Safe else 1.0
 
 
-# ComfortBrake setting (select index -> m/s^2). The same value is used for both
-# the ego stopping term and the lead stopping term in the longitudinal MPC, so
-# the steady following distance does not change -- only when deceleration
-# starts when there is a speed difference. Index 1 (2.0) is the default.
+# ComfortBrake setting (m/s^2). The same value is used for both the ego
+# stopping term and the lead stopping term in the longitudinal MPC, so the
+# steady following distance does not change -- only when deceleration
+# starts when there is a speed difference. 2.0 is the default.
+#
+# The stored param is an int x10 (15 -> 1.5 ... 30 -> 3.0) since the
+# 0.1-step direct input. Values 0-3 are the legacy select index
+# (0 -> 1.5, 1 -> 2.0, 2 -> 2.5, 3 -> 3.0) kept for devices that still
+# hold an old stored value; they migrate to the same m/s^2.
 COMFORT_BRAKE_VALUES = (1.5, 2.0, 2.5, 3.0)
 COMFORT_BRAKE_DEFAULT_INDEX = 1
+COMFORT_BRAKE_MIN = 1.5
+COMFORT_BRAKE_MAX = 3.0
 
 
 def comfort_brake_from_index(index) -> float:
@@ -61,6 +68,21 @@ def comfort_brake_from_index(index) -> float:
     return COMFORT_BRAKE_VALUES[int(np.clip(int(index), 0, len(COMFORT_BRAKE_VALUES) - 1))]
   except (TypeError, ValueError):
     return COMFORT_BRAKE_VALUES[COMFORT_BRAKE_DEFAULT_INDEX]
+
+
+def comfort_brake_from_value(stored) -> float:
+  """Convert the stored ComfortBrake param to m/s^2.
+
+  Legacy stored values 0-3 are the old select index; values 15-30 are the
+  new direct input (stored x10). Anything else clamps into 1.5-3.0.
+  """
+  try:
+    v = int(stored)
+  except (TypeError, ValueError):
+    return COMFORT_BRAKE_VALUES[COMFORT_BRAKE_DEFAULT_INDEX]
+  if 0 <= v <= len(COMFORT_BRAKE_VALUES) - 1:
+    return comfort_brake_from_index(v)
+  return float(np.clip(v / 10.0, COMFORT_BRAKE_MIN, COMFORT_BRAKE_MAX))
 
 
 # FollowDecelStrength setting (select index -> MPC obstacle-cost factor).
@@ -224,7 +246,7 @@ class CarrotPlanner:
     # Falls back to the default if the key is not registered yet (params table
     # not rebuilt after an update), so a missing key never breaks the planner.
     try:
-      return comfort_brake_from_index(self.params.get_int("ComfortBrake"))
+      return comfort_brake_from_value(self.params.get_int("ComfortBrake"))
     except Exception:
       return COMFORT_BRAKE_VALUES[COMFORT_BRAKE_DEFAULT_INDEX]
 
