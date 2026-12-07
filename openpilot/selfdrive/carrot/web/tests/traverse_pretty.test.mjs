@@ -243,11 +243,11 @@ test("the vehicle atlas covers every elevation and yaw the HUD draws", () => {
 });
 
 test("pretty mode starts from the vision start screen like the 3D view, with its own bundle and button", () => {
-  assert.ok(RAW_SERVICES.includes("carrotMan") && NAVI_SERVICES.includes("carrotNavi") && NAVI_SERVICES.includes("longitudinalPlan") && !RAW_SERVICES.includes("carrotNavi"));
+  assert.ok(RAW_SERVICES.includes("carrotMan") && NAVI_SERVICES.includes("carrotNavi") && NAVI_SERVICES.includes("longitudinalPlan") && NAVI_SERVICES.includes("peripheralState") && !RAW_SERVICES.includes("carrotNavi"));
   // only a view that draws the route asks for carrotNavi (it carries the whole polyline); the 3D view does not
   const pretty = new TraverseLiveLink({}, { navi: true }), plain = new TraverseLiveLink({});
   assert.deepEqual([pretty.path("viz"), plain.path("viz")], ["/ws/viz?navi=1", "/ws/viz"]);
-  assert.ok(pretty.path("raw").endsWith(",carrotMan,carrotNavi,longitudinalPlan") && plain.path("raw").endsWith(",carrotMan"));
+  assert.ok(pretty.path("raw").endsWith(",carrotMan,carrotNavi,longitudinalPlan,peripheralState") && plain.path("raw").endsWith(",carrotMan"));
   assert.equal(resolveTraversePrettyBundleUrl({}), "/js/generated/traverse-pretty.js");
   assert.equal(resolveTraversePrettyBundleUrl({ CarrotAssetUrl: { resolve: (id) => `/x/${id}` } }), `/x/${TRAVERSE_PRETTY_BUNDLE_ID}`);
   const calls = [];
@@ -360,6 +360,30 @@ test("every drawing method the renderer calls exists (a missing one blanks the r
   const called = new Set([...src.matchAll(/\bthis\.([A-Za-z_]\w*)\(/g)].map((m) => m[1]));
   const defined = new Set([...src.matchAll(/^ {2}(?:async\s+)?([A-Za-z_]\w*)\s*\([^)]*\)\s*\{/gm)].map((m) => m[1]));
   assert.deepEqual([...called].filter((name) => !defined.has(name)), []);
+});
+
+test("the vehicle card shows the battery from the panda's 12 V reading when vehicleCare is empty", () => {
+  const S = M.VEHICLE_SLOT;
+  // the Trailblazer: vehicleCare is never filled (card.py gives a decoder only to the Traverse and the Malibu),
+  // so without the panda voltage the battery is "--" while the outside temperature (CAN 0x3FC) still shows
+  const empty = { care: {}, oat: null, fuelGauge: 0, rpm: 0 };
+  assert.equal(M.vehicleInfo(empty, null), null);
+  assert.deepEqual(M.vehicleInfo(empty, null, 13.1),
+    { outside: null, fuel: null, oil: null, battery: 13.1, coolant: null, intake: null, generator: null, rpm: null });
+  // the photo's slots (battery, fuel, outside, rpm): the battery now reads, fuel and rpm stay "--" — the car
+  // reports neither (no fuel signal on the high-speed bus, and the GM carstate never maps 0xC9 EngineRPM)
+  const cells = M.vehicleCardCells(M.vehicleInfo(empty, 14, 13.1), null, [S.BATTERY, S.FUEL, S.OUTSIDE, S.RPM]);
+  assert.deepEqual(cells.cells.map((c) => [c.label, c.value, c.unit]),
+    [["배터리", "13.1", "V"], ["연료", "--", "%"], ["바깥", "14", "°C"], ["엔진 회전", "--", "rpm"]]);
+  // a vehicleCare battery still wins over the panda reading, as does the Malibu's system voltage
+  assert.equal(M.vehicleInfo({ care: { batteryValid: true, batteryVoltage: 12.64 }, oat: null, fuelGauge: 0, rpm: 0 }, null, 13.1).battery, 12.64);
+  assert.equal(M.vehicleInfo({ care: { systemVoltageValid: true, systemVoltage: 14.1 }, oat: null, fuelGauge: 0, rpm: 0 }, null, 13.1).battery, 14.1);
+  // the live state converts the panda's millivolts; a missing reading is null, not zero
+  const st = new LiveState(), t = 100;
+  st.onPeripheralState({ voltage: 13112 }, t);
+  assert.ok(Math.abs(st.ps.voltageV - 13.112) < 1e-9);
+  st.onPeripheralState({ voltage: 0 }, t);
+  assert.equal(st.ps.voltageV, null);
 });
 
 test("the vehicle card follows the external HUD's slots: Auto, Empty, a picked reading or this drive", () => {

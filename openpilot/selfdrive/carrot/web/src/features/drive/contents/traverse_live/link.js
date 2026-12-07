@@ -6,10 +6,11 @@
 export const RAW_SERVICES = ['carState', 'selfdriveState', 'carControl', 'modelV2', 'radarState', 'carrotMan'];
 // Asked for only by views that draw the route (options.navi, the pretty mode): carrotNavi carries the whole route
 // polyline, so /ws/viz sends it once a second and only on ?navi=1. longitudinalPlan carries the planner's signal
-// stop preparation colour (signalPrepareKind) for the pretty mode's traffic-light HUD yellow lamp; the 3D view
-// draws no traffic-light HUD, so it stays opt-in too.
-export const NAVI_SERVICES = ['carrotNavi', 'longitudinalPlan'];
-const HUD = new Set(['carState', 'selfdriveState', 'carrotMan', 'longitudinalPlan']);
+// stop preparation colour (signalPrepareKind) for the pretty mode's traffic-light HUD yellow lamp; peripheralState
+// carries the panda's 12 V measurement for the pretty mode's vehicle-card battery. The 3D view draws neither,
+// so both stay opt-in too.
+export const NAVI_SERVICES = ['carrotNavi', 'longitudinalPlan', 'peripheralState'];
+const HUD = new Set(['carState', 'selfdriveState', 'carrotMan', 'longitudinalPlan', 'peripheralState']);
 const td = new TextDecoder();
 
 export function sameOriginSocketBase(location = globalThis.location) {

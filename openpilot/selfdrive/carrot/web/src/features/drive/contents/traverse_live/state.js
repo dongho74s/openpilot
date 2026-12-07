@@ -18,10 +18,11 @@ export class LiveState {
   constructor() {
     this.cs = {}; this.sd = {}; this.cc = {}; this.md = null; this.rs = {}; this.cm = null; this.cn = null;
     this.lp = null;                    // longitudinalPlan: { prepareKind } (signalPrepareKind, 0 none / 1 yellow / 2 red)
+    this.ps = null;                    // peripheralState: { voltageV } (the panda's 12 V measurement, for the vehicle card battery)
     this.can = new Map();                 // (bus << 16 | addr) -> { t, d }
     this.turnSeen = [0, -99];             // [code, t] last 0x427 turn code >= 2
     this.dist = 0; this.lastT = null;
-    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, longitudinalPlan: -99 };
+    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, longitudinalPlan: -99, peripheralState: -99 };
   }
   onCarState(c, t) {
     if (!c) return;
@@ -57,6 +58,13 @@ export class LiveState {
   onCarrotMan(c, t) { if (c) { this.cm = c; this.rx.carrotMan = t; } }
   // the planner's signal stop preparation colour, for the pretty mode's traffic-light HUD yellow lamp
   onLongitudinalPlan(lp, t) { if (lp) { this.lp = { prepareKind: Number(lp.signalPrepareKind) || 0 }; this.rx.longitudinalPlan = t; } }
+  // the panda's 12 V measurement (mV), for the pretty mode's vehicle-card battery
+  onPeripheralState(ps, t) {
+    if (!ps) return;
+    const mv = Number(ps.voltage);
+    this.ps = { voltageV: Number.isFinite(mv) && mv > 0 ? mv / 1000 : null };
+    this.rx.peripheralState = t;
+  }
   onRadar(r) {
     const l = r?.leadOne;
     this.rs = l ? { st: !!l.status, d: l.dRel ?? 0, vr: l.vRel ?? 0, vl: Number.isFinite(l.vLead) ? l.vLead : null, radar: !!l.radar,

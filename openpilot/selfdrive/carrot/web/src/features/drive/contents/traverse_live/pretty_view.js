@@ -80,6 +80,7 @@ function writeJson(target, key, value) {
 const LANE_PROB_MIN = 0.4;
 const NAVI_FRESH_S = 4.0;   // carrotNavi comes once a second, carrotMan twice; older than this is gone
 const LP_FRESH_S = 1.0;     // longitudinalPlan comes 5x a second; older than this, the yellow preparation is gone
+const PS_FRESH_S = 3.0;     // peripheralState comes once a second; older than this, the panda voltage is gone
 function modelLine(xy) {
   if (!xy || !xy[0] || !xy[1]) return [];
   const out = [];
@@ -1621,6 +1622,7 @@ export function createPrettyView(options = {}) {
       else if (svc === 'carrotMan') st.onCarrotMan(d, t);
       else if (svc === 'carrotNavi') st.onCarrotNavi(d, t);
       else if (svc === 'longitudinalPlan') st.onLongitudinalPlan(d, t);
+      else if (svc === 'peripheralState') st.onPeripheralState(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },
@@ -1675,7 +1677,10 @@ export function createPrettyView(options = {}) {
     const sview = smoother.update(input, t);
     lastView = sview;
     const d3fc = st.frame(0, 0x3FC, t, 2.0), tripNow = trip.snapshot();
-    const carInfo = M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null);
+    // the panda's 12 V measurement fills the vehicle card's battery: the Trailblazer's vehicleCare is empty,
+    // so without it the battery cell shows "--" while the outside temperature (CAN 0x3FC) still shows
+    const pandaVoltageV = st.ps && t - st.rx.peripheralState < PS_FRESH_S ? st.ps.voltageV : null;
+    const carInfo = M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null, pandaVoltageV);
     const live = t - st.rx.model < 1.5;
     const data = {
       speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', limitKph: input.limitKph ?? null,

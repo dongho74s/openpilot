@@ -4,7 +4,7 @@
              [len(name)][name utf-8][payload]
              - cereal services as raw Event capnp, read from conflated sockets once per 100 ms tick
                (carState/modelV2/radarState 10 Hz, carControl/longitudinalPlan 5 Hz, selfdriveState 2.5 Hz,
-               carrotMan 2 Hz, carrotNavi 1 Hz; the app smooths lanes).
+               carrotMan 2 Hz, carrotNavi/peripheralState 1 Hz; the app smooths lanes).
              - name "vizCan": the CAN batch below.
 /ws/viz_can  the CAN batch alone.
 
@@ -49,9 +49,12 @@ IDLE_AFTER_S = 2.0
 #   longitudinalPlan  the planner's signal stop preparation colour (signalPrepareKind), so the pretty mode's
 #               top-centre traffic-light HUD can light the yellow lamp from the camera observation alone, like the
 #               cluster. Also only with ?navi=1; the 3D view draws no traffic-light HUD.
+#   peripheralState  the panda's 12 V measurement (voltage, mV), so the pretty mode's vehicle card can show the
+#               battery: carState.vehicleCare is empty on cars without a Traverse/Malibu decoder (the Trailblazer).
+#               Also only with ?navi=1; the 3D view shows no battery.
 SERVICE_INTERVALS = {'carState': 0.1, 'modelV2': 0.1, 'radarState': 0.1, 'carControl': 0.2, 'selfdriveState': 0.4,
-                     'carrotMan': 0.5, 'carrotNavi': 1.0, 'longitudinalPlan': 0.2}
-OPT_IN_SERVICES = frozenset({'carrotNavi', 'longitudinalPlan'})
+                     'carrotMan': 0.5, 'carrotNavi': 1.0, 'longitudinalPlan': 0.2, 'peripheralState': 1.0}
+OPT_IN_SERVICES = frozenset({'carrotNavi', 'longitudinalPlan', 'peripheralState'})
 VIZ_KINDS = ('viz', 'viz+navi')
 CAN_NAME = 'vizCan'
 MAX_FRAMES = 4000

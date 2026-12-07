@@ -121,6 +121,9 @@ def test_viz_hub_multiplexes_services_and_can_at_fixed_cadence():
   # longitudinalPlan (the planner's signal stop preparation colour) is likewise pretty-mode only (?navi=1),
   # at 5 Hz: the pretty mode's traffic-light HUD yellow lamp, with no nav data at all
   assert 'longitudinalPlan' not in names and 1 <= navi_names.count('longitudinalPlan') <= 0.45 / SERVICE_INTERVALS['longitudinalPlan'] + 1
+  # peripheralState (the panda's 12 V measurement) is likewise pretty-mode only (?navi=1), at 1 Hz:
+  # the pretty mode's vehicle-card battery, which vehicleCare never fills on the Trailblazer
+  assert 'peripheralState' not in names and navi_names.count('peripheralState') == 1
   assert [n for n in navi_names if n != 'carrotNavi'] == names     # everything else the same
   assert mux('carState', b'xy') == b'\x08carStatexy'
 
