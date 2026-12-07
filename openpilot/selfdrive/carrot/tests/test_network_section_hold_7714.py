@@ -280,18 +280,19 @@ def test_a_legacy_section_reported_while_7714_owns_navigation_is_not_taken_later
   assert_released(serv, result)
 
 
+@pytest.mark.parametrize('distance', ['zero', 'missing'])
 @pytest.mark.parametrize('holding', [True, False])
-def test_an_active_section_at_zero_metres_is_its_end(monkeypatch, holding):
+def test_an_active_section_at_zero_or_without_a_distance_is_not_an_end(monkeypatch, holding, distance):
+  """The cereal message gives 0 for a missing distance too, so neither ends the section."""
   serv, sm, pm, sent, clock = start(monkeypatch)
   if holding:
     step(serv, sm, pm, sent, clock, 101, 13, v2(2))
     assert serv.network_section_hold is not None
-  result = step(serv, sm, pm, sent, clock, 102, 26, v2(3, 0))
-  assert_released(serv, result)
-  result = step(serv, sm, pm, sent, clock, 103, 39, v2(4))
-  assert_released(serv, result)
-  # The next reported section is held again.
-  step(serv, sm, pm, sent, clock, 104, 52, v2(5, 1500))
-  result = step(serv, sm, pm, sent, clock, 105, 65, v2(6))
+  message = v2(3, 0, camera=(1, 1961, 50))
+  if distance == 'missing':
+    del message['speed']['sectionRemainingDistanceM']
+  result = step(serv, sm, pm, sent, clock, 102, 26, message)
   assert_held(result)
-  assert serv.network_section_hold[1] == pytest.approx(1500 - 26)
+  assert serv.network_section_hold[1] == pytest.approx(2000 - 26)
+  result = step(serv, sm, pm, sent, clock, 103, 39, v2(4))
+  assert_held(result)

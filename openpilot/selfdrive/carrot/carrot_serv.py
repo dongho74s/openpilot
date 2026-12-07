@@ -1116,9 +1116,11 @@ class CarrotServ:
     """7714 counterpart of the section record update() keeps for the legacy JSON.
 
     One record per new speed item (session, sequence); a re-application of the same item (an
-    off-route flip) is not a new report. Only an explicit section off-route or an active section at
-    0 m ends the section: suspended, inactive or absent section data are not evidence of the end
-    (TMAP reports those when it loses its position in a tunnel), as for the Navdy hold.
+    off-route flip) is not a new report. Only an explicit section off-route ends the section:
+    suspended, inactive or absent section data are not evidence of the end (TMAP reports those
+    when it loses its position in a tunnel), as for the Navdy hold. Neither is an active section at
+    0 m: the cereal message gives 0 for a missing or invalid distance too, so it cannot tell them
+    apart, and a section that really ends is reported within 50 m of its end before that.
     """
     item = (session_id, speed.sequence)
     if item == getattr(self, '_carrot_navi_section_item', None):
@@ -1126,10 +1128,9 @@ class CarrotServ:
     self._carrot_navi_section_item = item
     counter = self._carrot_navi_section_counter = getattr(self, '_carrot_navi_section_counter', 0) + 1
     key = ('7714', counter)
-    if speed.section_off_route or (speed.section_active and speed.section_remaining_distance_m <= 0):
-      # Left the section, or reached its end (0 m, like the legacy end block at 0 m).
+    if speed.section_off_route:
       self._carrot_navi_last_section = None
-    elif speed.section_active and self.autoNaviSpeedCtrlMode > 0:
+    elif speed.section_active and speed.section_remaining_distance_m > 0 and self.autoNaviSpeedCtrlMode > 0:
       self._carrot_navi_last_section = (key, speed.section_speed_limit_kph * self.autoNaviSpeedSafetyFactor,
                                         speed.section_remaining_distance_m)
     self.carrot_navi_section_report = (key, getattr(self, '_carrot_navi_last_section', None))
