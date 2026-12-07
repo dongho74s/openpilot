@@ -975,6 +975,7 @@ class CarrotServ:
     self._navdy_section_hazard = None
     self._network_section_last = None
     self._release_network_section_hold('navigation session changed')
+    self.carrot_navi_section_report = self._carrot_navi_last_section = self._carrot_navi_section_item = None
     self.model_guidance_current = self.model_guidance_next = None
     self.carrot_navi_session_id = session_id
     self.carrot_navi_speed_sequence = -1
@@ -1111,6 +1112,27 @@ class CarrotServ:
     self.navdy_section_effective_distance = self.navdy_section_distance
     return 250.0
 
+  def _record_carrot_navi_section(self, session_id, speed):
+    """7714 counterpart of the section record update() keeps for the legacy JSON.
+
+    One record per new speed item (session, sequence); a re-application of the same item (an
+    off-route flip) is not a new report. Only an explicit section off-route ends the section:
+    suspended, inactive or absent section data are not evidence of the end (TMAP reports those
+    when it loses its position in a tunnel), as for the Navdy hold.
+    """
+    item = (session_id, speed.sequence)
+    if item == getattr(self, '_carrot_navi_section_item', None):
+      return
+    self._carrot_navi_section_item = item
+    counter = self._carrot_navi_section_counter = getattr(self, '_carrot_navi_section_counter', 0) + 1
+    key = ('7714', counter)
+    if speed.section_off_route:
+      self._carrot_navi_last_section = None
+    elif speed.section_active and speed.section_remaining_distance_m > 0 and self.autoNaviSpeedCtrlMode > 0:
+      self._carrot_navi_last_section = (key, speed.section_speed_limit_kph * self.autoNaviSpeedSafetyFactor,
+                                        speed.section_remaining_distance_m)
+    self.carrot_navi_section_report = (key, getattr(self, '_carrot_navi_last_section', None))
+
   def _release_network_section_hold(self, reason):
     if getattr(self, 'network_section_hold', None) is not None:
       print(f'[network section] hold released: {reason}', flush=True)
@@ -1142,8 +1164,9 @@ class CarrotServ:
     tunnel, while it keeps counting the end camera down as a plain fixed camera, so the
     section cap vanished mid-section (00000055--211573c949--7, Bolt EUV, 2026-12-07).
     The held section and its end come from network_section_report (one record per packet, carrying
-    the last reported section); its remaining distance is counted from that section packet by this
-    loop's own odometer. A hold that ends for good drops its section packet; a later one is needed.
+    the last reported section), or carrot_navi_section_report while 7714 is connected (one record per
+    speed item); its remaining distance is counted from that section record by this loop's own
+    odometer. A hold that ends for good drops its section record; a later one is needed.
     sdi_live: this frame's sdi_speed already caps a section, so nothing needs holding.
     navi_alive: the phone navigation itself is still being received (not Waze alone).
     """
@@ -1154,18 +1177,20 @@ class CarrotServ:
     elif getattr(self, 'network_position_since', None) is None:
       self.network_position_since = now
     odometer = self._network_odometer = getattr(self, '_network_odometer', 0.0) + delta
-    _, section = getattr(self, 'network_section_report', None) or (0, None)
+    # 7714 records come from this loop (_update_carrot_navi); legacy ones from the receiver thread.
+    carrot_navi = getattr(self, 'carrot_navi_active', False)
+    report = getattr(self, 'carrot_navi_section_report' if carrot_navi else 'network_section_report', None)
+    _, section = report or (0, None)
     fresh = section is not None and section[0] != getattr(self, '_network_section_seq', 0)
     if fresh:
       # A section packet not taken before. It arrived during the last interval, so this frame's motion
       # already counts against its distance.
       self._network_section_seq = section[0]
       self._network_section_last = (section[1], section[2], odometer - delta)
-    # Legacy JSON only. 7714 has its own section suspend/off-route flags and per-item freshness
-    # that this hold does not model, so 7714 keeps its previous behaviour.
+    # Legacy JSON and 7714 alike. On 7714 navi_alive follows the connection (its heartbeat), and a
+    # speed item that stops changing is not an end, like the Navdy link loss.
     enabled = (self.accepts_navigation(NAVI_SOURCE_NETWORK) and self.autoNaviSpeedCtrlMode > 0
-               and self.external_navigation_active and navi_alive and not self.carrot_navi_off_route
-               and not getattr(self, 'carrot_navi_active', False))
+               and self.external_navigation_active and navi_alive and not self.carrot_navi_off_route)
     if not enabled or section is None:
       self._network_section_last = None
       self._release_network_section_hold('section end' if enabled else
@@ -1254,6 +1279,8 @@ class CarrotServ:
       self.nSdiPlusBlockSpeed = 0
       self.nSdiPlusBlockDist = 0
     self._update_sdi()
+    if not navdy_selected:
+      self._record_carrot_navi_section(navi.session_id, speed)
 
     if self.accepts_navigation(NAVI_SOURCE_NAVDY):
       # Compare only the hazard selected by the existing SDI policy. Road-limit

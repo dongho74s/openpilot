@@ -81,13 +81,14 @@ With Navdy navigation, phone navigation can briefly stop reporting the section a
 
 Without a comma GPS fix and without an explicit report from navigation, the limit can stay for the remaining distance even if the route leaves the section road early.
 
-Legacy JSON network input (`CarrotNaviSource=0`, phone TMAP) behaves the same way. While navigation arrives over the 7714 connection, this hold is not used and the previous behaviour applies. When TMAP loses its position, for example in a tunnel, it drops the section and reports the end camera as a plain fixed camera; the last section limit is still kept for the remaining distance, counted down by vehicle travel. A section that disappears within 50 m of its end is not held, and a fresh section report replaces the hold. The hold ends when:
+Network input (`CarrotNaviSource=0`, phone TMAP) behaves the same way, over both the legacy JSON and the 7714 connection. When TMAP loses its position, for example in a tunnel, it drops the section or reports it as suspended, and reports the end camera as a plain fixed camera; the last section limit is still kept for the remaining distance, counted down by vehicle travel. A section that disappears within 50 m of its end is not held, and a fresh section report replaces the hold. The hold ends when:
 
 - the remaining distance is used up.
 - the same time bound as above is exceeded.
-- navigation sends the section end block at 0 m remaining. Nothing is held after that until navigation reports a section with a distance again. A section packet whose distance is missing is not treated as the end.
-- phone navigation data stops, external navigation is turned off, or `AutoNaviSpeedCtrlMode` is `0`. Waze data alone does not count as live phone navigation.
-- both of these hold at the same time: a satellite fix (phone GPS within 30 m accuracy, or the comma GPS) has been continuous for more than 3 s, and navigation has reported no section for more than 3 s.
+- navigation explicitly reports the end of the section: the legacy JSON section end block at 0 m remaining, or a 7714 section off-route report. Nothing is held after that until navigation reports a section with a distance again. A section packet whose distance is missing, and a suspended 7714 section, are not treated as the end.
+- over 7714, navigation reports that the route was left or a new guidance session starts.
+- phone navigation data stops (for 7714, the connection drops), external navigation is turned off, or `AutoNaviSpeedCtrlMode` is `0`. Waze data alone does not count as live phone navigation. A 7714 connection that stays up while the phone sends nothing new is not treated as the end.
+- both of these hold at the same time: a satellite fix (phone GPS within 30 m accuracy, or the comma GPS) has been continuous for more than 3 s, and navigation has reported no section for more than 3 s. 7714 does not carry a separate phone GPS fix, so only the comma GPS counts there.
 
 TMAP's matched position and the Hyundai/Kia head-unit position can keep moving by dead reckoning inside a tunnel, so they are not used to release the hold. Without a satellite fix, the limit can stay for the remaining distance and time bound even if the route leaves the section road.
 

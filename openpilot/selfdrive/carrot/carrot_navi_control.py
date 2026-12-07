@@ -60,6 +60,8 @@ class NaviSpeedControl:
   section_remaining_distance_m: int = 0
   received_mono_time_ns: int = 0
   section_session_id: str = ""
+  # The navigation says the car has left the section (an explicit end, unlike suspended or absent).
+  section_off_route: bool = False
 
 
 @dataclass(frozen=True)
@@ -288,6 +290,7 @@ def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
     section_speed_limit_kph=section_limit if section_active else 0,
     section_remaining_distance_m=section_distance if section_active else 0,
     received_mono_time_ns=max(0, _int(_get(speed_item, "meta"), "receivedMonoTimeNanos")),
+    section_off_route=section_present and bool(_get(speed_item, "sectionOffRoute", False)),
   )
 
   lane = _get(data, "laneCurrent")
