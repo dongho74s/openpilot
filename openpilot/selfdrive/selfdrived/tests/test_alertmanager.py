@@ -6,7 +6,7 @@ from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
 
 class TestAlertManager:
 
-  def test_duration(self):
+  def test_duration(self, monkeypatch):
     """
       Enforce that an alert lasts for max(alert duration, duration the alert is added)
     """
@@ -16,7 +16,8 @@ class TestAlertManager:
         event = random.choice([e for e in EVENTS.values() if len(e)])
         alert = random.choice(list(event.values()))
 
-      alert.duration = duration
+      # EVENTS is shared: put the real duration back after the test so later tests (and files) read it
+      monkeypatch.setattr(alert, "duration", duration)
 
       # check two cases:
       # - alert is added to AM for <= the alert's duration

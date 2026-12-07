@@ -92,7 +92,8 @@ In modes `0` and `1`, a **long cancel press disengages lateral control**.
 
 In mode `2`, a long cancel press (`CruiseButtonLongDelay` plus 0.3 s, about 0.7 s at the default 40; see the table below) cancels cruise on the press and, once it counts as a long press, flips the Always Lateral that applies now. Each long press switches it the other way.
 
-- Turning it on also allows lateral control, so openpilot steers right away without engaging (in D, above the car's minimum steering speed). The C4 screen shows the path in grey.
+- Turning it on also allows lateral control, so openpilot steers right away without engaging (in D, above the car's minimum steering speed). The C4 screen shows the path in grey. From Navdy HUD v196 the Navdy draws it in grey too (older HUDs show the road without a path).
+- Each time Always Lateral turns on or off, the C4 and the Navdy show "상시 조향 켜짐" (on) or "상시 조향 꺼짐" (off) for 3 s, without a sound.
 - Turning it off also disengages lateral control. Press SET or RES to engage again.
 - The switch lasts for this drive only. At ignition off (and when the device starts again) it goes back to the value saved in Carrot Web's Always Lateral setting (`AlwaysLateral`); a long press never changes that saved value.
 - Once switched by a long press, that value wins over the Carrot Web setting until the drive ends.

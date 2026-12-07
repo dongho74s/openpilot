@@ -533,9 +533,16 @@ def payload_from_messages(*, car_state: Any = None, selfdrive_state: Any = None,
   # Disengaged but onroad (HUD v183): the road preview, lanes and vehicles without the path (user request
   # 2026-11-13). The HUD draws the road only with a path, so the path becomes a zero-area band off the view.
   preview = not active and driving  # fresh, valid inputs, onroad, not reversing: as for every other driving visual
+  # Not engaged but openpilot steers (Always Lateral): the C4 draws the path grey then (mici model_renderer
+  # lateral_only_path: not enabled and carControl.latActive), so HUD v196 does too (user request 2026-12-07). The
+  # path goes in keys of its own; navPathLeft/Right stay the hidden band, so an older HUD draws the preview as before.
+  lateral_only = preview and not enabled and bool(getattr(car_control, "latActive", False))
   if active or preview:
     geometry = navdy_model_geometry(model)
     if geometry and preview:
+      if lateral_only and geometry["navPathLeft"] != list(HIDDEN_BAND):
+        payload["lateralOnly"] = True
+        geometry["navPathLeftLateral"], geometry["navPathRightLateral"] = geometry["navPathLeft"], geometry["navPathRight"]
       geometry["navPathLeft"], geometry["navPathRight"] = list(HIDDEN_BAND), list(HIDDEN_BAND)
       payload["roadPreview"] = True
     payload.update(geometry)
