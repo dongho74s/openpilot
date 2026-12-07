@@ -485,3 +485,17 @@ def test_a_section_landing_mid_frame_can_still_be_held_when_it_drops_a_second_la
     result = step(serv, sm, pm, sent, clock, 102.05 + i * .05, 27 + i, tmap(870, block=-1) if i == 19 else None)
   assert (result.desiredSource, result.desiredSpeed) == ('section', 70)
   assert result.xSpdDist == 900 - (46 - 13)  # counted from before the frame it landed in
+
+
+def test_naver_style_packets_are_held_until_the_distance_is_used(monkeypatch):
+  # The no-Navdy Naver export (legacy 7713) sends SDI 4 + block 2 while its section is active and no
+  # SDI at all (-1) once it is not; it never sends the end block 3.
+  serv, sm, pm, sent, clock = setup(monkeypatch)
+  result = step(serv, sm, pm, sent, clock, 100, 0, tmap(600, sdi_type=4), position='phone')
+  assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
+  for i in range(1, 60):
+    travelled = i * 13.0
+    result = step(serv, sm, pm, sent, clock, 100 + i, travelled, tmap(0, block=-1, sdi_type=-1, limit=0))
+    if travelled < 600:
+      assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
+  assert result.desiredSource != 'section' and serv.network_section_hold is None
