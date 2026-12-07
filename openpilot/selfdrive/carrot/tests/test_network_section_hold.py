@@ -319,7 +319,7 @@ def test_a_control_frame_inside_the_end_packet_does_not_lose_the_end(monkeypatch
 
   serv._update_tbt = frame_runs
   serv.update(tmap(0, block=3))
-  assert mid and mid[0].desiredSource == 'section'
+  assert mid  # that frame ran inside the packet
   result = step(serv, sm, pm, sent, clock, 102, 26)
   assert result.desiredSource != 'section' and serv.network_section_hold is None
 
@@ -356,3 +356,25 @@ def test_an_end_packet_landing_after_the_live_section_was_read_is_not_lost(monke
   assert serv.calculate_current_speed == calculate_current_speed
   result = step(serv, sm, pm, sent, clock, 102, 26)
   assert result.desiredSource != 'section' and serv.network_section_hold is None
+
+
+def test_an_end_overwritten_by_the_distance_decrement_is_not_held_again(monkeypatch):
+  # update_navi decrements xSpdDist in place; an end packet landing in between can be overwritten,
+  # leaving the ended section with its old distance until the next packet.
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  serv.update(tmap(0, block=3))
+  serv.xSpdType, serv.xSpdLimit, serv.xSpdDist = 4, 50, 2097  # the lost update
+  for i in range(20):  # about 1 s of frames until TMAP's next packet replaces it
+    step(serv, sm, pm, sent, clock, 100 + i * .05, i * .7)
+  for i in range(2, 60):
+    result = step(serv, sm, pm, sent, clock, 100 + i, i * 13.0, tmap(int(2098 - i * 13), block=-1))
+    assert result.desiredSource != 'section'
+  assert serv.network_section_hold is None
+
+
+def test_the_next_reported_section_is_held_again_after_an_end(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 0, tmap(0, block=3))
+  assert step(serv, sm, pm, sent, clock, 102, 0, tmap(900, limit=70)).desiredSpeed == 70
+  result = step(serv, sm, pm, sent, clock, 103, 13, tmap(900, block=-1))
+  assert (result.desiredSource, result.desiredSpeed) == ('section', 70)
