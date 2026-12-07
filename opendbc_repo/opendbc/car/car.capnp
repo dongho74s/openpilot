@@ -196,6 +196,9 @@ struct CarState {
   steeringPressed @9 :Bool;        # if the user is using the steering wheel
   steerFaultTemporary @35 :Bool;   # temporary EPS fault
   steerFaultPermanent @36 :Bool;   # permanent EPS fault
+  # GM Traverse: the EBCM marks its yaw/lateral sensors not yet verified (0x1E9 byte4 high nibble 0xA, set at every
+  # ignition, cleared once after driving off). The EPS refuses every LKA request meanwhile, so controlsd holds lateral off
+  lateralSensorsNotReady @116 :Bool;
   invalidLkasSetting @55 :Bool;    # stock LKAS is incorrectly configured (i.e. on or off)
   stockAeb @30 :Bool;
   stockFcw @31 :Bool;

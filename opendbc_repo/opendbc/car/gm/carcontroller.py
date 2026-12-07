@@ -422,8 +422,13 @@ class CarController(CarControllerBase):
     # Send CAN commands.
     can_sends = []
 
+    # Traverse: no lateral request until the EBCM verified its sensors (lateral_sensors.py), from the newest carState.
+    # controlsd already holds latActive off then; this also covers a carControl made before that carState and the
+    # joystick path. The command goes out inactive, as for any latActive off.
+    lat_active = CC.latActive and not CS.out.lateralSensorsNotReady
+
     # Steering (Active: 50Hz, inactive: 10Hz)
-    steer_step = self.params.STEER_STEP if CC.latActive else self.params.INACTIVE_STEER_STEP
+    steer_step = self.params.STEER_STEP if lat_active else self.params.INACTIVE_STEER_STEP
 
     if self.CP.networkLocation == NetworkLocation.fwdCamera:
       # Also send at 50Hz:
@@ -444,7 +449,7 @@ class CarController(CarControllerBase):
       if CS.loopback_lka_steering_cmd_ts_nanos == 0:
         self.lka_steering_cmd_counter = CS.pt_lka_steering_cmd_counter + 1
 
-      if CC.latActive:
+      if lat_active:
         new_torque = int(round(actuators.torque * self.params.STEER_MAX))
         limits = self.joystick_steer_params if self.joystick_mode else self.params
         apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, limits)
@@ -456,7 +461,7 @@ class CarController(CarControllerBase):
       self.last_steer_frame = self.frame
       self.apply_torque_last = apply_torque
       idx = self.lka_steering_cmd_counter % 4
-      can_sends.append(gmcan.create_steering_control(self.packer_pt, CanBus.POWERTRAIN, apply_torque, idx, CC.latActive))
+      can_sends.append(gmcan.create_steering_control(self.packer_pt, CanBus.POWERTRAIN, apply_torque, idx, lat_active))
 
     if self.bolt_acc_pedal is not None:
       # Pitch compensation is always on for this car: StarPilot's LongPitch defaults to on, carrot's to off.

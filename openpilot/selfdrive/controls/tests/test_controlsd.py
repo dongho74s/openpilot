@@ -11,7 +11,7 @@ from openpilot.selfdrive.controls.lib.eps_fault_hold import EpsTemporaryFaultHol
 
 def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, min_speed=0.0,
                      active=True, always_lateral=False, lat_enabled=True, temporary_fault=False,
-                     permanent_fault=False, gear="drive", saved=False):
+                     permanent_fault=False, gear="drive", saved=False, sensors_not_ready=False, hold=None):
   # Execute the production state_control path through its lateral gating call,
   # without starting hardware, IPC, model inference, or actuator controllers.
   path = Path(__file__).parents[1] / "controlsd.py"
@@ -25,7 +25,7 @@ def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, 
   }
   exec(compile(tree, str(path), "exec"), namespace)
   controls = namespace["Controls"].__new__(namespace["Controls"])
-  controls.eps_fault_hold = EpsTemporaryFaultHold(brand == "gm")
+  controls.eps_fault_hold = hold if hold is not None else EpsTemporaryFaultHold(brand == "gm")
   controls.CP = SimpleNamespace(brand=brand, steerAtStandstill=supported, minSteerSpeed=min_speed,
                                lateralTuning=SimpleNamespace(which=lambda: "angle"))
   # Always Lateral comes from card in carState.alwaysLateral; the saved setting must not matter to controlsd
@@ -34,7 +34,7 @@ def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, 
   controls.lateral_startup = SimpleNamespace(ready=True, update=lambda *_args: True)
   controls.VM = SimpleNamespace(update_params=lambda *_args: None, calc_curvature=lambda *_args: 0.0)
   state = car.CarState.new_message(vEgo=speed, standstill=stopped, gearShifter=gear, latEnabled=lat_enabled,
-                                   alwaysLateral=always_lateral,
+                                   alwaysLateral=always_lateral, lateralSensorsNotReady=sensors_not_ready,
                                    steerFaultTemporary=temporary_fault, steerFaultPermanent=permanent_fault)
   controls.sm = {
     "carState": state,
@@ -183,3 +183,20 @@ def test_hold_length_and_other_brands():
 def test_gm_temporary_fault_blocks_lateral():
   assert not run_lateral_gate(brand="gm", speed=10.0, stopped=False, temporary_fault=True)
   assert run_lateral_gate(brand="gm", speed=10.0, stopped=False)
+
+
+@pytest.mark.parametrize("active,always_lateral", [(True, False), (False, True)])
+def test_traverse_sends_no_request_until_the_ebcm_sensors_are_ready(active, always_lateral):
+  # carState.lateralSensorsNotReady (opendbc gm/lateral_sensors.py): the EPS would refuse every request meanwhile
+  moving = dict(brand="gm", speed=10.0, stopped=False, min_speed=2.8, active=active, always_lateral=always_lateral)
+  assert not run_lateral_gate(**moving, sensors_not_ready=True)
+  assert run_lateral_gate(**moving)
+
+
+def test_sensors_ready_starts_lateral_at_once_without_the_refusal_hold():
+  # Nothing was refused while the sensors were not ready, so the 3 s hold after a refusal does not apply
+  hold = EpsTemporaryFaultHold(True)
+  moving = dict(brand="gm", speed=10.0, stopped=False, min_speed=2.8, hold=hold)
+  for _ in range(500):
+    assert not run_lateral_gate(**moving, sensors_not_ready=True)
+  assert run_lateral_gate(**moving)

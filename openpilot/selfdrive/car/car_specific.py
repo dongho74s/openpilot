@@ -48,6 +48,8 @@ class CarSpecificEvents:
     # GM: steerRetryHold from an EPS refusal until the EPS takes a request (eps_retry_waiting_update)
     self.eps_retry_waiting = False
     self.eps_accepted_frames = 0
+    # GM Traverse: steerSensorsWaiting while controlsd holds lateral off for the EBCM sensors (sensors_waiting_update)
+    self.sensors_waiting = False
 
     self.steering_unpressed = 0
     self.low_speed_alert = False
@@ -72,15 +74,34 @@ class CarSpecificEvents:
     every request the EPS refuses again. Showing it only during the hold flickered it: 000002bd refused 32 requests over
     5 minutes, 3.0 s shown and 0.2 s gone each time. Cleared as well once nothing asks for lateral (not engaged and
     no AlwaysLateral, or out of a driving gear): no request is waiting then."""
-    lateral_wanted = (CC.enabled or CS.alwaysLateral) and CS.gearShifter not in NOT_DRIVING_GEARS
+    lateral_wanted = self.lateral_wanted(CS, CC)
     if CS.steerFaultTemporary and lateral_wanted:
       self.eps_retry_waiting = True
       self.eps_accepted_frames = 0
     elif self.eps_retry_waiting:
-      self.eps_accepted_frames = self.eps_accepted_frames + 1 if CC.latActive and not CS.steerFaultTemporary else 0
+      # a request only goes out with latActive while the sensors are ready (GM carcontroller holds it otherwise)
+      requested = CC.latActive and not CS.lateralSensorsNotReady
+      self.eps_accepted_frames = self.eps_accepted_frames + 1 if requested and not CS.steerFaultTemporary else 0
       if not lateral_wanted or self.eps_accepted_frames >= EPS_ACCEPTED_FRAMES:
         self.eps_retry_waiting = False
     return self.eps_retry_waiting
+
+  @staticmethod
+  def lateral_wanted(CS: car.CarState, CC: car.CarControl) -> bool:
+    """Something asks for lateral: engaged or AlwaysLateral, in a driving gear."""
+    return (CC.enabled or CS.alwaysLateral) and CS.gearShifter not in NOT_DRIVING_GEARS
+
+  def sensors_waiting_update(self, CS: car.CarState, CC: car.CarControl) -> bool:
+    """GM Traverse: true while controlsd holds lateral off because the EBCM has not verified its sensors since ignition
+    (carState.lateralSensorsNotReady; the EPS would refuse every request), from when lateral would have started (asked
+    for with lateral allowed by the LKAS button, moving above the minimum steering speed) until the sensors are ready or
+    nothing asks for lateral. Kept through slowing down and stops, so it does not come and go in traffic before the
+    sensors clear."""
+    if not (CS.lateralSensorsNotReady and CS.latEnabled and self.lateral_wanted(CS, CC)):
+      self.sensors_waiting = False
+    elif CS.vEgo > self.CP.minSteerSpeed and not CS.standstill:
+      self.sensors_waiting = True
+    return self.sensors_waiting
 
   def update_params(self):
     if self.frame % 100 == 0:
@@ -169,7 +190,12 @@ class CarSpecificEvents:
           not CS.buttonEnable and any(b.type == ButtonType.accelCruise and b.pressed for b in CS.buttonEvents)):
         events.add(EventName.buttonEnable)
         events.add(EventName.resumeBlocked)
-      if self.eps_retry_waiting_update(CS, CC):
+      # Sensors not verified yet: no request goes out, so this one alert says why instead of the EPS refusal alert. A
+      # refusal latched earlier still clears only once the EPS takes a request after the sensors are ready.
+      sensors_waiting = self.sensors_waiting_update(CS, CC)
+      if sensors_waiting:
+        events.add(EventName.steerSensorsWaiting)
+      if self.eps_retry_waiting_update(CS, CC) and not sensors_waiting:
         events.add(EventName.steerRetryHold)
       # Malibu ASCM harness on openpilot long: the ASCM gave up its path data (opendbc gm/ascm_fault.py), so its stock
       # ACC, FCW and AEB are off until restart while openpilot keeps driving. Shown for 10 s from the start (an alert that

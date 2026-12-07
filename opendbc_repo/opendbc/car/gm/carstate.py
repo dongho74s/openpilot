@@ -12,6 +12,7 @@ from opendbc.car.gm.cluster_speed import gm_bolt_cluster_ratio, gm_bolt_cluster_
   MALIBU_CLUSTER_RATIO
 from opendbc.car.gm.values import BOLT_CLUSTER_CAR, MALIBU_CLUSTER_CAR
 from opendbc.car.gm.manual_auto_hold import ManualAutoHold, manual_hold_supported
+from opendbc.car.gm.lateral_sensors import EBCM_VEHICLE_DYNAMIC_ADDR, LateralSensorsWatch
 from opendbc.car.gm.stock_fcw import StockFcw, stock_fcw_replay_supported, stock_fcw_supported
 from opendbc.car.gm.values import DBC, AccState, CruiseButtons, STEER_THRESHOLD, CAR, DBC, CanBus, GMFlags, CAMERA_ACC_CAR, \
   ASCM_INT_CAR, is_bolt_acc_pedal_starpilot, is_bolt_camera_long, is_cc_only
@@ -104,6 +105,8 @@ class CarState(CarStateBase):
     self.is_metric = False
     self.manual_auto_hold = ManualAutoHold() if manual_hold_supported(CP) else None
     self.manual_hold_controls_active = True  # Wait for an actual CarControl before arming.
+    # Traverse: the EPS refuses lateral until the EBCM verified its sensors after ignition (lateral_sensors.py)
+    self.lateral_sensors = LateralSensorsWatch() if CP.carFingerprint == CAR.CHEVROLET_TRAVERSE else None
     self.brake_pedal_position = 0.
 
     self.buttons_counter = 0
@@ -329,6 +332,12 @@ class CarState(CarStateBase):
     self.lkas_status = pt_cp.vl["PSCMStatus"]["LKATorqueDeliveredStatus"]
     ret.steerFaultTemporary = self.lkas_status == 2
     ret.steerFaultPermanent = self.lkas_status == 3
+    if self.lateral_sensors is not None:
+      # every 0x1E9 frame of this update at its own CAN time (the parser keeps one per value), not by update count
+      status = pt_cp.vl_all["EBCMVehicleDynamic"]["SensorStatus"]
+      times = list(pt_cp.message_states[EBCM_VEHICLE_DYNAMIC_ADDR].timestamps)[-len(status):] if len(status) else []
+      ret.lateralSensorsNotReady = self.lateral_sensors.update(status, times, pt_cp._last_update_nanos,
+                                                               len(pt_cp.dat.get(EBCM_VEHICLE_DYNAMIC_ADDR, b"")))
 
     # 1 - open, 0 - closed
     ret.doorOpen = (pt_cp.vl["BCMDoorBeltStatus"]["FrontLeftDoor"] == 1 or
@@ -491,6 +500,8 @@ class CarState(CarStateBase):
       # AutoStopOff feedback only; a missing 0x1F4 must not make CAN invalid (freshness is checked by the feature)
       pt_messages += [
         ("SportMode", float('nan')),
+        # EBCM sensor status (lateral_sensors.py): like 0x1F4, never part of canValid; staleness is checked by the watch
+        ("EBCMVehicleDynamic", float('nan')),
       ]
     loopback_messages = [
       ("ASCMLKASteeringCmd", float('nan')),

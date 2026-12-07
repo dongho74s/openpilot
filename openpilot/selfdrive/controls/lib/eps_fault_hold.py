@@ -9,6 +9,9 @@ class EpsTemporaryFaultHold:
   as soon as the status cleared kept it refusing: lateral toggled every 0.1 s for up to 19 s (rlog 00000251
   11:35:29-35 and 00000252 12:20:20-39). After a 3.5 s or 9 s pause it accepted at once, after 1.2 s it refused again.
   Over seven drives every fault but three was such an activation refusal; the other three were at 10-24 km/h.
+  Those refusals came while the EBCM had not verified its sensors since ignition (0x1E9; refused 33 of 33 then, took 92 of
+  92 after): on the Traverse controlsd now sends no request until they are ready (carState.lateralSensorsNotReady,
+  opendbc gm/lateral_sensors.py), and this hold is left for any refusal still coming.
 
   controlsd keeps lateral off with it. selfdrived shows steerRetryHold from the refusal until the EPS takes a request
   (car_specific.py CarSpecificEvents.eps_retry_waiting_update), through this hold and any refusal after it."""

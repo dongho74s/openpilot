@@ -723,6 +723,14 @@
       "subtitle": "EPS 재요청 대기 중",
       "titleFontPx": 54
     },
+    "EVENTS.steerSensorsWaiting.PERMANENT": {
+      "eventName": "steerSensorsWaiting",
+      "eventType": "PERMANENT",
+      "source": "EVENTS",
+      "title": "조향 보조 대기",
+      "subtitle": "차량 센서 확인 중",
+      "titleFontPx": 54
+    },
     "EVENTS.steerSaturated.WARNING": {
       "eventName": "steerSaturated",
       "eventType": "WARNING",
