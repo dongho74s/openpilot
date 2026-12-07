@@ -253,3 +253,37 @@ def test_a_section_packet_landing_mid_frame_waits_for_the_next_frame(monkeypatch
   assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
   result = step(serv, sm, pm, sent, clock, 103, 26)
   assert (result.desiredSource, result.desiredSpeed, result.xSpdDist) == ('section', 70, 900)
+
+
+def test_a_section_packet_missing_its_distance_is_not_an_end(monkeypatch):
+  # A block 2 packet whose nSdiBlockDist is missing parses to 0 m; only the end block (3) ends it.
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  packet = tmap(2085)
+  del packet['nSdiBlockDist']
+  result = step(serv, sm, pm, sent, clock, 101, 13, packet)
+  assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
+  assert serv.network_section_hold is not None
+
+
+def test_7714_navigation_keeps_its_previous_behaviour(monkeypatch):
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  serv.carrot_navi_active = True
+  result = step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1))
+  assert result.desiredSource != 'section' and serv.network_section_hold is None
+
+
+def test_a_camera_packet_landing_mid_frame_keeps_the_new_section_cap(monkeypatch):
+  # The frame read a fresh 70 km/h section; a camera packet lands while sdi_speed is computed.
+  serv, sm, pm, sent, clock = start_section(monkeypatch)
+  step(serv, sm, pm, sent, clock, 101, 13, tmap(2085, block=-1))
+  serv.update(tmap(900, limit=70))
+  calculate_current_speed = serv.calculate_current_speed
+
+  def receiver_lands(*args):
+    serv.calculate_current_speed = calculate_current_speed
+    serv.update(tmap(400, block=-1, limit=90))
+    return calculate_current_speed(*args)
+
+  serv.calculate_current_speed = receiver_lands
+  result = step(serv, sm, pm, sent, clock, 102, 26)
+  assert result.desiredSpeed == 70

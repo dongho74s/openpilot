@@ -1135,8 +1135,8 @@ class CarrotServ:
     section cap vanished mid-section (00000055--211573c949--7, Bolt EUV, 2026-12-07).
     section: (limit, distance) of a section the legacy SDI path publishes this frame, else None,
       read together with that frame's sdi_speed.
-    ended: the phone reported the section at distance 0 (its end) this frame.
-    navi_alive: the phone navigation itself (legacy JSON or 7714) is still being received.
+    ended: the phone reported the section end block at distance 0 this frame.
+    navi_alive: the phone navigation itself is still being received (not Waze alone).
     """
     delta = max(0, delta_dist)
     now = getattr(self, 'section_clock', time.monotonic)()
@@ -1144,8 +1144,11 @@ class CarrotServ:
       self.network_position_since = None
     elif getattr(self, 'network_position_since', None) is None:
       self.network_position_since = now
+    # Legacy JSON only. 7714 has its own section suspend/off-route flags and per-item freshness
+    # that this hold does not model, so 7714 keeps its previous behaviour.
     enabled = (self.accepts_navigation(NAVI_SOURCE_NETWORK) and self.autoNaviSpeedCtrlMode > 0
-               and self.external_navigation_active and navi_alive and not self.carrot_navi_off_route)
+               and self.external_navigation_active and navi_alive and not self.carrot_navi_off_route
+               and not getattr(self, 'carrot_navi_active', False))
     if enabled and section is not None:
       # A fresh section always owns the cap, including a different or new section.
       self._release_network_section_hold('fresh section')
@@ -1676,7 +1679,9 @@ class CarrotServ:
       self.update_nav_instruction(sm)
 
     rear_camera_speed, rear_camera_remaining = self._rear_camera_speed(CS, delta_dist)
-    network_section_ended = self.xSpdType == 4 and self.xSpdDist <= 0  # read before the cleanup below
+    # An explicit end block (endOSEPS) at 0 m, read before the cleanup below. A block 2 packet without
+    # its distance also parses to 0 m and must not end the section.
+    network_section_ended = self.xSpdType == 4 and self.xSpdDist <= 0 and self.nSdiBlockType == 3
     if self.xSpdType < 0 or (self.xSpdType not in [100,101] and self.xSpdDist <= 0) or (self.xSpdType in [100,101] and self.xSpdDist < -250):
       self.xSpdType = -1
       self.xSpdDist = self.xSpdLimit = 0
@@ -1695,21 +1700,22 @@ class CarrotServ:
     vehicle_school_zone_speed = 250
     vehicle_section_zone_speed = 250
     ### 과속카메라, 사고방지턱
-    # The phone navigation itself (legacy JSON or 7714), not Waze, which keeps active_carrot up on its own.
+    # The phone navigation itself, not Waze, which keeps active_carrot up on its own.
     navi_data_alive = self.active_count > 0
+    # One read of the SDI the receiver thread writes, so this frame's sdi_speed and section agree.
+    spd_type, spd_limit, spd_dist = self.xSpdType, self.xSpdLimit, self.xSpdDist
     legacy_sdi_active = (self.external_navigation_active and
-                         self.xSpdLimit > 0 and (self.xSpdDist > 0 or self.xSpdType in [100, 101]) and
+                         spd_limit > 0 and (spd_dist > 0 or spd_type in [100, 101]) and
                          self.active_carrot > 0 and
-                         (self.xSpdType != 22 or self._speed_bump_control_active(self.xSpdDist)))
-    # Read with sdi_speed so a packet the receiver thread applies meanwhile cannot split the frame.
-    network_section = (self.xSpdLimit, self.xSpdDist) if legacy_sdi_active and self.xSpdType == 4 else None
+                         (spd_type != 22 or self._speed_bump_control_active(spd_dist)))
+    network_section = (spd_limit, spd_dist) if legacy_sdi_active and spd_type == 4 else None
     if legacy_sdi_active:
-      safe_sec = self.autoNaviSpeedBumpTime if self.xSpdType == 22 else self.autoNaviSpeedCtrlEnd
+      safe_sec = self.autoNaviSpeedBumpTime if spd_type == 22 else self.autoNaviSpeedCtrlEnd
       decel = self.autoNaviSpeedDecelRate
-      sdi_speed = min(sdi_speed, self.calculate_current_speed(self.xSpdDist, self.xSpdLimit, safe_sec, decel))
-      self.active_carrot = 5 if self.xSpdType == 22 else 3
-      if self.xSpdType == 4 or (self.xSpdType in [100, 101] and self.xSpdDist <= 0):
-        sdi_speed = self.xSpdLimit
+      sdi_speed = min(sdi_speed, self.calculate_current_speed(spd_dist, spd_limit, safe_sec, decel))
+      self.active_carrot = 5 if spd_type == 22 else 3
+      if spd_type == 4 or (spd_type in [100, 101] and spd_dist <= 0):
+        sdi_speed = spd_limit
         self.active_carrot = 4
     if vehicle_speed_camera_active:
       vehicle_camera_speed = self.calculate_current_speed(CS.speedLimitDistance,
