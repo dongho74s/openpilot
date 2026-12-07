@@ -10,7 +10,39 @@ ROAD_TIMEOUT = 10.0  # v2 JSON stream's advertised stale_timeout_ms
 # (서해안고속도로) reported 0, and Guam-ro in Gunsan — part of national
 # routes 21/27 (국도 제21호선/제27호선) — reported 2. The 0/1 motorway
 # reading is also the one signal_detection_suspended already relies on.
+EXPRESSWAY_CATEGORY = 0
+URBAN_EXPRESSWAY_CATEGORY = 1
 NATIONAL_ROAD_CATEGORY = 2
+
+
+def current_road_category(sm, now=None):
+  """The current nav road class (laneCurrent.roadCategory), or None.
+
+  Same fail-open shape as the two predicates below: any missing, invalid,
+  stale or off-route input reads as "unknown", so callers keep their
+  current behaviour when the nav is off or the road class is unknown.
+  roadCategory defaults to zero in old messages and when the source
+  omits it — neither case is evidence of any road class.
+  """
+  now = time.monotonic() if now is None else now
+  try:
+    if not (sm.seen['carrotNavi'] and sm.valid['carrotNavi'] and sm.alive['carrotNavi']):
+      return None
+    if not 0 <= now - sm.recv_time['carrotNavi'] <= NAVI_TIMEOUT:
+      return None
+    navi = sm['carrotNavi']
+    lane = navi.laneCurrent
+    if navi.schemaVersion != 1 or not navi.connected or not navi.sessionId:
+      return None
+    if navi.navigationStatus.meta.present and navi.navigationStatus.offRoute:
+      return None
+    if not (lane.meta.present and lane.roadCategoryValid
+            and lane.meta.receivedMonoTimeNanos > 0
+            and 0 <= now - lane.meta.receivedMonoTimeNanos / 1e9 <= ROAD_TIMEOUT):
+      return None
+    return int(lane.roadCategory)
+  except (AttributeError, KeyError, TypeError, ValueError):
+    return None
 
 
 def on_national_road(sm, now=None):
@@ -21,44 +53,10 @@ def on_national_road(sm, now=None):
   the auto overtake keeps its current behaviour when the nav is off or
   the road class is unknown.
   """
-  now = time.monotonic() if now is None else now
-  try:
-    if not (sm.seen['carrotNavi'] and sm.valid['carrotNavi'] and sm.alive['carrotNavi']):
-      return False
-    if not 0 <= now - sm.recv_time['carrotNavi'] <= NAVI_TIMEOUT:
-      return False
-    navi = sm['carrotNavi']
-    lane = navi.laneCurrent
-    if navi.schemaVersion != 1 or not navi.connected or not navi.sessionId:
-      return False
-    if navi.navigationStatus.meta.present and navi.navigationStatus.offRoute:
-      return False
-    # roadCategory defaults to zero in old messages and when the source omits it.
-    # Neither case is evidence of a national road.
-    return bool(lane.meta.present and lane.roadCategoryValid and lane.roadCategory == NATIONAL_ROAD_CATEGORY
-                and lane.meta.receivedMonoTimeNanos > 0
-                and 0 <= now - lane.meta.receivedMonoTimeNanos / 1e9 <= ROAD_TIMEOUT)
-  except (AttributeError, KeyError, TypeError):
-    return False
+  return current_road_category(sm, now) == NATIONAL_ROAD_CATEGORY
 
 
 def signal_detection_suspended(sm, now=None):
-  now = time.monotonic() if now is None else now
-  try:
-    if not (sm.seen['carrotNavi'] and sm.valid['carrotNavi'] and sm.alive['carrotNavi']):
-      return False
-    if not 0 <= now - sm.recv_time['carrotNavi'] <= NAVI_TIMEOUT:
-      return False
-    navi = sm['carrotNavi']
-    lane = navi.laneCurrent
-    if navi.schemaVersion != 1 or not navi.connected or not navi.sessionId:
-      return False
-    if navi.navigationStatus.meta.present and navi.navigationStatus.offRoute:
-      return False
-    # roadCategory defaults to zero in old messages and when the source omits it.
-    # Neither case is evidence of a motorway.
-    return bool(lane.meta.present and lane.roadCategoryValid and lane.roadCategory in (0, 1)
-                and lane.meta.receivedMonoTimeNanos > 0
-                and 0 <= now - lane.meta.receivedMonoTimeNanos / 1e9 <= ROAD_TIMEOUT)
-  except (AttributeError, KeyError, TypeError):
-    return False
+  # Suspended only on a fresh, explicit motorway class (0, 1). An
+  # unknown class never suspends detection.
+  return current_road_category(sm, now) in (EXPRESSWAY_CATEGORY, URBAN_EXPRESSWAY_CATEGORY)

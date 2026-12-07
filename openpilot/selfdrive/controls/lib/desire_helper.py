@@ -176,6 +176,13 @@ class DesireHelper:
     self._overtake_state = "off"
     self._overtake_timer = 0.0
     self.auto_overtake_enabled = True
+    # Per-road-type auto-overtake suppression (AutoOvertakeNo* toggles).
+    # True = do not auto-overtake on that nav road class (roadCategory):
+    # 0 expressway, 1 urban expressway, 2 national road. Defaults match
+    # the registered param defaults: only the national road is suppressed.
+    self.overtake_no_expressway = False
+    self.overtake_no_urban_expressway = False
+    self.overtake_no_national_road = True
     # Overtaken lead latched at the overtake trigger (the anchor for the
     # return pass estimate; re-latched at the lane-change handoff when the
     # lead is clearly the same car).
@@ -253,6 +260,18 @@ class DesireHelper:
       self.blinkerLatchedTurn = self.params.get_int("BlinkerLatchedTurn") * CV.KPH_TO_MS
       self.laneChangeLeverWait = self.params.get_bool("LaneChangeLeverWait")
       self.auto_overtake_enabled = self.params.get_bool("AutoOvertake")
+      # Per-road-type overtake toggles. A device whose Python was pulled
+      # without a rebuild has no registered key and get_bool raises (same
+      # as AtcRetryDisabled below): keep the defaults then, i.e. suppress
+      # only on national roads, matching the behaviour before the toggles.
+      try:
+        self.overtake_no_expressway = self.params.get_bool("AutoOvertakeNoExpressway")
+        self.overtake_no_urban_expressway = self.params.get_bool("AutoOvertakeNoUrbanExpressway")
+        self.overtake_no_national_road = self.params.get_bool("AutoOvertakeNoNationalRoad")
+      except Exception:
+        self.overtake_no_expressway = False
+        self.overtake_no_urban_expressway = False
+        self.overtake_no_national_road = True
     # ATC retry kill switch (AtcRetryDisabled): read at ~1 s intervals
     # (20 frames), not every frame. Inverted name: the key missing
     # (get_bool False) means the retry control is ON (the default);
@@ -508,7 +527,20 @@ class DesireHelper:
   # ─────────────────────────────────────────────
   # auto overtake
   # ─────────────────────────────────────────────
-  def _update_auto_overtake(self, carstate, radarState, lateral_active, signal_stop=False, on_national_road=False):
+  def _overtake_suppressed_on_road(self, road_category):
+    """True when a per-road-type toggle suppresses the auto overtake on
+    the current nav road class (roadCategory): 0 expressway, 1 urban
+    expressway, 2 national road. An unknown/missing class (nav off)
+    never suppresses — fail-open, the overtake behaves as before."""
+    if road_category is None:
+      return False
+    return {
+      0: self.overtake_no_expressway,
+      1: self.overtake_no_urban_expressway,
+      2: self.overtake_no_national_road,
+    }.get(road_category, False)
+
+  def _update_auto_overtake(self, carstate, radarState, lateral_active, signal_stop=False, road_category=None):
     """Automatic left-lane overtake.
 
     Trigger: engaged, ego speed >= OVERTAKE_MIN_SPEED_KPH, a lead car is
@@ -517,9 +549,11 @@ class DesireHelper:
     solid-line check via LaneLineCheck and the left-side obstacle/BSD check).
     A model-planned signal stop (red or solid yellow light, stop line)
     blocks the trigger: a stopped car at a signal is never overtaken, while
-    a stopped car on the open road still is. A national road (국도,
-    roadCategory 2 from the nav) also blocks the trigger: the user does not
-    want auto overtakes there. On trigger, announce with the existing
+    a stopped car on the open road still is. A road class whose
+    AutoOvertakeNo* toggle is on also blocks the trigger (default: only
+    the national road, 국도, roadCategory 2 — the user does not want auto
+    overtakes there; expressway and urban expressway are allowed unless
+    their toggles are turned on). On trigger, announce with the existing
     lane-change notification (left blinker) for
     OVERTAKE_ANNOUNCE_S, then arm the normal auto-lane-change path so the
     FSM starts the change. Any loss of the trigger condition, a solid line
@@ -566,7 +600,7 @@ class DesireHelper:
     trigger = (
       lead_ok and
       not signal_stop and
-      not on_national_road and
+      not self._overtake_suppressed_on_road(road_category) and
       v_ego_kph >= OVERTAKE_MIN_SPEED_KPH and
       v_cruise_kph > 0.0 and
       (v_cruise_kph - lead_kph) >= OVERTAKE_SPEED_DIFF_KPH and
@@ -1090,7 +1124,7 @@ class DesireHelper:
   # main update
   # ─────────────────────────────────────────────
   def update(self, carstate, modeldata, lateral_active, lane_change_prob, carrotMan, radarState, *, stock_sample_fresh=False,
-             on_national_road=False):
+             road_category=None):
     self.frame += 1
     self._update_params_periodic()
 
@@ -1146,7 +1180,7 @@ class DesireHelper:
     if not trailer_maneuver_blocked:
       signal_stop = self._model_signal_stop(modeldata, carstate, radarState)
       self._update_auto_overtake(carstate, radarState, lateral_active, signal_stop=signal_stop,
-                                 on_national_road=on_national_road)
+                                 road_category=road_category)
     # The return is called unconditionally: it must cancel itself when the
     # trailer connects (or lateral control drops) instead of freezing.
     self._update_overtake_return(carstate, modeldata, radarState, lateral_active, carrotMan)

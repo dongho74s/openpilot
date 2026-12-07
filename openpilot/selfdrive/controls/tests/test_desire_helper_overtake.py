@@ -14,7 +14,9 @@ for 5 s, arms the auto-lane-change path, and hands over to the FSM. Any
 doubt — solid right line, a car seen on the right, driver input, ATC, or the
 30 s pass timeout — keeps the car in the left lane.
 """
+import json
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 # The compiled params extension is not built on this VM (pre-existing: the
@@ -245,12 +247,15 @@ class TestAutoOvertake:
     assert self.helper._overtake_state == "off"
 
 
-class TestAutoOvertakeNationalRoad:
-  """National-road gate: the auto overtake never triggers on a national road
-  (국도, nav roadCategory 2), and an announcement/arming in progress is
-  cancelled when the car enters one. Highways and ordinary roads are
-  unaffected. The gate is fail-open: without a road class (nav off) the
-  overtake behaves exactly as before."""
+class TestAutoOvertakeRoadType:
+  """Per-road-type gate: the auto overtake never triggers on a nav road
+  class (roadCategory) whose AutoOvertakeNo* toggle is on, and an
+  announcement/arming in progress is cancelled when the car enters such
+  a road. Defaults: only the national road (국도, 2) is suppressed;
+  expressway (0) and urban expressway (1) overtake unless their toggles
+  are turned on. Other classes (e.g. 8) are never suppressed. The gate
+  is fail-open: without a road class (nav off) the overtake behaves
+  exactly as before."""
 
   def setup_method(self):
     self.helper = DesireHelper()
@@ -259,31 +264,80 @@ class TestAutoOvertakeNationalRoad:
     self.helper.left.lane_change_available_geom = True
     self.helper.lane_change_state = log.LaneChangeState.off
 
-  def overtake(self, car, radar, lateral_active=True, signal_stop=False, on_national_road=False):
+  def overtake(self, car, radar, lateral_active=True, signal_stop=False, road_category=None):
     self.helper._update_auto_overtake(car, radar, lateral_active, signal_stop=signal_stop,
-                                      on_national_road=on_national_road)
+                                      road_category=road_category)
 
   def test_no_trigger_on_national_road(self):
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     radar = make_radar_state(lead_speed_kph=70.0)
-    self.overtake(car, radar, on_national_road=True)
+    self.overtake(car, radar, road_category=2)
     assert self.helper._overtake_state == "off"
     assert self.helper.auto_lane_change_enable is False
 
   def test_triggers_when_not_national_road(self):
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     radar = make_radar_state(lead_speed_kph=70.0)
-    self.overtake(car, radar, on_national_road=False)
+    self.overtake(car, radar, road_category=None)
+    assert self.helper._overtake_state == "announcing"
+
+  def test_triggers_on_national_road_when_toggle_off(self):
+    # The user turned the national-road toggle off: national roads
+    # overtake like any other road.
+    self.helper.overtake_no_national_road = False
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, road_category=2)
+    assert self.helper._overtake_state == "announcing"
+
+  def test_triggers_on_expressway_by_default(self):
+    # Expressway toggle defaults off: expressways overtake.
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, road_category=0)
+    assert self.helper._overtake_state == "announcing"
+
+  def test_no_trigger_on_expressway_when_toggle_on(self):
+    self.helper.overtake_no_expressway = True
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, road_category=0)
+    assert self.helper._overtake_state == "off"
+    assert self.helper.auto_lane_change_enable is False
+
+  def test_triggers_on_urban_expressway_by_default(self):
+    # Urban-expressway toggle defaults off: urban expressways overtake.
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, road_category=1)
+    assert self.helper._overtake_state == "announcing"
+
+  def test_no_trigger_on_urban_expressway_when_toggle_on(self):
+    self.helper.overtake_no_urban_expressway = True
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, road_category=1)
+    assert self.helper._overtake_state == "off"
+    assert self.helper.auto_lane_change_enable is False
+
+  def test_triggers_on_other_road_category_even_with_all_toggles_on(self):
+    # Classes without a toggle (e.g. 8) are never suppressed.
+    self.helper.overtake_no_expressway = True
+    self.helper.overtake_no_urban_expressway = True
+    self.helper.overtake_no_national_road = True
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, road_category=8)
     assert self.helper._overtake_state == "announcing"
 
   def test_cancels_announcement_when_entering_national_road(self):
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     radar = make_radar_state(lead_speed_kph=70.0)
-    self.overtake(car, radar, on_national_road=False)
+    self.overtake(car, radar, road_category=None)
     assert self.helper._overtake_state == "announcing"
     # The road turns into a national road mid-announcement: cancel before
     # any lane change starts.
-    self.overtake(car, radar, on_national_road=True)
+    self.overtake(car, radar, road_category=2)
     assert self.helper._overtake_state == "off"
     assert self.helper.auto_lane_change_enable is False
     assert self.helper.carrot_lane_change_count == 0
@@ -291,25 +345,90 @@ class TestAutoOvertakeNationalRoad:
   def test_cancels_armed_when_entering_national_road(self):
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     radar = make_radar_state(lead_speed_kph=70.0)
-    self.overtake(car, radar, on_national_road=False)
+    self.overtake(car, radar, road_category=None)
     frames = int(OVERTAKE_ANNOUNCE_S / DT_MDL) + 1
     for _ in range(frames):
-      self.overtake(car, radar, on_national_road=False)
+      self.overtake(car, radar, road_category=None)
     assert self.helper._overtake_state == "armed"
     assert self.helper.auto_lane_change_enable is True
     # Entering a national road withdraws the arming.
-    self.overtake(car, radar, on_national_road=True)
+    self.overtake(car, radar, road_category=2)
     assert self.helper._overtake_state == "off"
     assert self.helper.auto_lane_change_enable is False
+
+  def test_cancels_announcement_when_entering_suppressed_expressway(self):
+    self.helper.overtake_no_expressway = True
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, road_category=None)
+    assert self.helper._overtake_state == "announcing"
+    # Entering an expressway whose toggle is on cancels the announcement.
+    self.overtake(car, radar, road_category=0)
+    assert self.helper._overtake_state == "off"
+    assert self.helper.auto_lane_change_enable is False
+    assert self.helper.carrot_lane_change_count == 0
 
   def test_triggers_again_after_leaving_national_road(self):
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     radar = make_radar_state(lead_speed_kph=70.0)
-    self.overtake(car, radar, on_national_road=True)
+    self.overtake(car, radar, road_category=2)
     assert self.helper._overtake_state == "off"
     # Back on an ordinary road: the same slow lead triggers again.
-    self.overtake(car, radar, on_national_road=False)
+    self.overtake(car, radar, road_category=None)
     assert self.helper._overtake_state == "announcing"
+
+
+class TestAutoOvertakeRoadTogglesCatalogue:
+  """The three per-road-type toggles are user-facing: registered in
+  params_keys.h, listed in the STEER_LANECHANGE menu next to
+  AutoOvertake, and declared as toggles with the agreed defaults
+  (national road suppressed, expressways allowed)."""
+
+  EXPECTED = {
+    "AutoOvertakeNoExpressway": 0,
+    "AutoOvertakeNoUrbanExpressway": 0,
+    "AutoOvertakeNoNationalRoad": 1,
+  }
+
+  def _settings(self):
+    root = Path(__file__).resolve().parents[2]
+    return json.loads((root / "carrot_settings.json").read_text(encoding="utf-8"))
+
+  def _find_group(self, node, group_id):
+    if isinstance(node, dict):
+      if node.get("id") == group_id:
+        return node
+      for value in node.values():
+        found = self._find_group(value, group_id)
+        if found is not None:
+          return found
+    elif isinstance(node, list):
+      for value in node:
+        found = self._find_group(value, group_id)
+        if found is not None:
+          return found
+    return None
+
+  def test_toggles_registered_with_matching_defaults(self):
+    keys = (Path(__file__).resolve().parents[3] / "common" / "params_keys.h").read_text(encoding="utf-8")
+    for name, default in self.EXPECTED.items():
+      assert '{"%s", {PERSISTENT, BOOL, "%d"}}' % (name, default) in keys
+
+  def test_toggles_declared_as_toggles_with_matching_defaults(self):
+    by_name = {p["name"]: p for p in self._settings()["params"]}
+    for name, default in self.EXPECTED.items():
+      entry = by_name[name]
+      assert entry["default"] == default
+      assert entry["control"] == "toggle"
+      assert (entry["min"], entry["max"], entry["unit"]) == (0, 1, 1)
+
+  def test_toggles_listed_next_to_auto_overtake(self):
+    group = self._find_group(self._settings(), "STEER_LANECHANGE")
+    assert group is not None
+    params = group["params"]
+    assert params.index("AutoOvertakeNoExpressway") == params.index("AutoOvertake") + 1
+    assert params.index("AutoOvertakeNoUrbanExpressway") == params.index("AutoOvertake") + 2
+    assert params.index("AutoOvertakeNoNationalRoad") == params.index("AutoOvertake") + 3
 
 
 class TestAutoOvertakeSignalStop:
