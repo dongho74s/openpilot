@@ -508,7 +508,7 @@ class DesireHelper:
   # ─────────────────────────────────────────────
   # auto overtake
   # ─────────────────────────────────────────────
-  def _update_auto_overtake(self, carstate, radarState, lateral_active, signal_stop=False):
+  def _update_auto_overtake(self, carstate, radarState, lateral_active, signal_stop=False, on_national_road=False):
     """Automatic left-lane overtake.
 
     Trigger: engaged, ego speed >= OVERTAKE_MIN_SPEED_KPH, a lead car is
@@ -517,8 +517,10 @@ class DesireHelper:
     solid-line check via LaneLineCheck and the left-side obstacle/BSD check).
     A model-planned signal stop (red or solid yellow light, stop line)
     blocks the trigger: a stopped car at a signal is never overtaken, while
-    a stopped car on the open road still is. On trigger, announce with the
-    existing lane-change notification (left blinker) for
+    a stopped car on the open road still is. A national road (국도,
+    roadCategory 2 from the nav) also blocks the trigger: the user does not
+    want auto overtakes there. On trigger, announce with the existing
+    lane-change notification (left blinker) for
     OVERTAKE_ANNOUNCE_S, then arm the normal auto-lane-change path so the
     FSM starts the change. Any loss of the trigger condition, a solid line
     appearing, the left lane becoming blocked, or driver intervention
@@ -564,6 +566,7 @@ class DesireHelper:
     trigger = (
       lead_ok and
       not signal_stop and
+      not on_national_road and
       v_ego_kph >= OVERTAKE_MIN_SPEED_KPH and
       v_cruise_kph > 0.0 and
       (v_cruise_kph - lead_kph) >= OVERTAKE_SPEED_DIFF_KPH and
@@ -1086,7 +1089,8 @@ class DesireHelper:
   # ─────────────────────────────────────────────
   # main update
   # ─────────────────────────────────────────────
-  def update(self, carstate, modeldata, lateral_active, lane_change_prob, carrotMan, radarState, *, stock_sample_fresh=False):
+  def update(self, carstate, modeldata, lateral_active, lane_change_prob, carrotMan, radarState, *, stock_sample_fresh=False,
+             on_national_road=False):
     self.frame += 1
     self._update_params_periodic()
 
@@ -1141,7 +1145,8 @@ class DesireHelper:
     # the overtake; a stopped lead on the open road still triggers it.
     if not trailer_maneuver_blocked:
       signal_stop = self._model_signal_stop(modeldata, carstate, radarState)
-      self._update_auto_overtake(carstate, radarState, lateral_active, signal_stop=signal_stop)
+      self._update_auto_overtake(carstate, radarState, lateral_active, signal_stop=signal_stop,
+                                 on_national_road=on_national_road)
     # The return is called unconditionally: it must cancel itself when the
     # trailer connects (or lateral control drops) instead of freezing.
     self._update_overtake_return(carstate, modeldata, radarState, lateral_active, carrotMan)

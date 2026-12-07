@@ -30,6 +30,34 @@ def test_explicit_road_class(category, expected):
   assert policy.signal_detection_suspended(SM(category), 100.) is expected
 
 
+@pytest.mark.parametrize('category,expected', [(2, True), (0, False), (1, False), (8, False), (-1, False), (12, False)])
+def test_national_road_class(category, expected):
+  # roadCategory 2 = national road (국도). Log-verified 2026-11-28 route
+  # 11d: Guam-ro (국도 21/27호선) reported 2, the Seohaean Expressway 0.
+  assert policy.on_national_road(SM(category), 100.) is expected
+
+
+@pytest.mark.parametrize('bad', ['unseen', 'invalid', 'dead', 'disconnected', 'session', 'version', 'offroute',
+  'absent', 'missing_category', 'stale_message', 'future_message', 'stale_item', 'future_item', 'zero_time'])
+def test_unknown_data_never_means_national_road(bad):
+  sm = SM(2); navi = sm['carrotNavi']; lane = navi.laneCurrent
+  if bad == 'unseen': sm.seen = {'carrotNavi': False}
+  if bad == 'invalid': sm.valid = {'carrotNavi': False}
+  if bad == 'dead': sm.alive = {'carrotNavi': False}
+  if bad == 'disconnected': navi.connected = False
+  if bad == 'session': navi.sessionId = ''
+  if bad == 'version': navi.schemaVersion = 0
+  if bad == 'offroute': navi.navigationStatus.offRoute = True
+  if bad == 'absent': lane.meta.present = False
+  if bad == 'missing_category': lane.roadCategoryValid = False
+  if bad == 'stale_message': sm.recv_time['carrotNavi'] = 97.
+  if bad == 'future_message': sm.recv_time['carrotNavi'] = 101.
+  if bad == 'stale_item': lane.meta.receivedMonoTimeNanos = 89_000_000_000
+  if bad == 'future_item': lane.meta.receivedMonoTimeNanos = 101_000_000_000
+  if bad == 'zero_time': lane.meta.receivedMonoTimeNanos = 0
+  assert not policy.on_national_road(sm, 100.)
+
+
 @pytest.mark.parametrize('bad', ['unseen', 'invalid', 'dead', 'disconnected', 'session', 'version', 'offroute',
   'absent', 'missing_category', 'stale_message', 'future_message', 'stale_item', 'future_item', 'zero_time'])
 def test_unknown_data_never_means_highway(bad):

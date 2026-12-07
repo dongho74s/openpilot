@@ -243,6 +243,75 @@ class TestAutoOvertake:
     self.helper.lane_change_state = log.LaneChangeState.laneChangeStarting
     self.overtake(car, radar)
     assert self.helper._overtake_state == "off"
+
+
+class TestAutoOvertakeNationalRoad:
+  """National-road gate: the auto overtake never triggers on a national road
+  (국도, nav roadCategory 2), and an announcement/arming in progress is
+  cancelled when the car enters one. Highways and ordinary roads are
+  unaffected. The gate is fail-open: without a road class (nav off) the
+  overtake behaves exactly as before."""
+
+  def setup_method(self):
+    self.helper = DesireHelper()
+    self.helper._update_params_periodic = lambda: None
+    self.helper.left.lane_change_available = True
+    self.helper.left.lane_change_available_geom = True
+    self.helper.lane_change_state = log.LaneChangeState.off
+
+  def overtake(self, car, radar, lateral_active=True, signal_stop=False, on_national_road=False):
+    self.helper._update_auto_overtake(car, radar, lateral_active, signal_stop=signal_stop,
+                                      on_national_road=on_national_road)
+
+  def test_no_trigger_on_national_road(self):
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, on_national_road=True)
+    assert self.helper._overtake_state == "off"
+    assert self.helper.auto_lane_change_enable is False
+
+  def test_triggers_when_not_national_road(self):
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, on_national_road=False)
+    assert self.helper._overtake_state == "announcing"
+
+  def test_cancels_announcement_when_entering_national_road(self):
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, on_national_road=False)
+    assert self.helper._overtake_state == "announcing"
+    # The road turns into a national road mid-announcement: cancel before
+    # any lane change starts.
+    self.overtake(car, radar, on_national_road=True)
+    assert self.helper._overtake_state == "off"
+    assert self.helper.auto_lane_change_enable is False
+    assert self.helper.carrot_lane_change_count == 0
+
+  def test_cancels_armed_when_entering_national_road(self):
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, on_national_road=False)
+    frames = int(OVERTAKE_ANNOUNCE_S / DT_MDL) + 1
+    for _ in range(frames):
+      self.overtake(car, radar, on_national_road=False)
+    assert self.helper._overtake_state == "armed"
+    assert self.helper.auto_lane_change_enable is True
+    # Entering a national road withdraws the arming.
+    self.overtake(car, radar, on_national_road=True)
+    assert self.helper._overtake_state == "off"
+    assert self.helper.auto_lane_change_enable is False
+
+  def test_triggers_again_after_leaving_national_road(self):
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, on_national_road=True)
+    assert self.helper._overtake_state == "off"
+    # Back on an ordinary road: the same slow lead triggers again.
+    self.overtake(car, radar, on_national_road=False)
+    assert self.helper._overtake_state == "announcing"
+
+
 class TestAutoOvertakeSignalStop:
   """Signal-stop guard: a stopped car at a signal (red / solid yellow light,
   stop line) is never overtaken, while a stopped car on the open road still

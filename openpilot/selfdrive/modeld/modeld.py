@@ -24,6 +24,7 @@ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.car.stock_lane_markings import stock_lane_sample_fresh
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.carrot.signal_road_policy import on_national_road
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.controls.lib.longcontrol_bolt_acc_pedal import bolt_acc_pedal_long_actuator_delay
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -630,7 +631,7 @@ def main(demo=False):
   # messaging
   pm = PubMaster(["modelV2", "drivingModelData", "cameraOdometry"])
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl", "selfdriveState", "liveDelay", "carrotMan", "radarState",
-                  "onroadEvents"])
+                  "onroadEvents", "carrotNavi"])
 
   publish_state = PublishState()
   from openpilot.selfdrive.navigation.map_client import MapInput
@@ -877,7 +878,8 @@ def main(demo=False):
       car_state = sm['carState']
       stock_sample_fresh = sm.valid['carState'] and sm.alive['carState'] and stock_lane_sample_fresh(car_state)
       DH.update(car_state, modelv2_send.modelV2, sm['carControl'].latActive, lane_change_prob,
-                sm['carrotMan'], sm['radarState'], stock_sample_fresh=stock_sample_fresh)
+                sm['carrotMan'], sm['radarState'], stock_sample_fresh=stock_sample_fresh,
+                on_national_road=on_national_road(sm))
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       modelv2_send.modelV2.meta.desireLog = DH.desireLog #carrot
