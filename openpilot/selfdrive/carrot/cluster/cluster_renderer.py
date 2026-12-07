@@ -4396,15 +4396,40 @@ class ClusterUiRenderer:
         self.__dict__["_kind_vehicle_sprites"] = None
         self.__dict__["_kind_vehicle_sprites_failed"] = False
 
-    def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool) -> None:
+    def _draw_left_turn_arrow(self, arrow_x: float, center_y: float, color: tuple[int, int, int], lit: bool) -> None:
+        """A left-pointing arrow the size of one lamp, the Korean left-turn
+        signal: a green arrow, dim when the nav reports no left turn."""
+        lamp_r = TRAFFIC_LIGHT_HUD_LAMP_R
+        if lit:
+            # Soft glow so the lit arrow reads at a glance, like the lamps.
+            rl.draw_circle_v(
+                rl.Vector2(arrow_x, center_y), lamp_r + 9.0, rl_color(color, 70)
+            )
+        # Arrowhead: a triangle pointing left.
+        rl.draw_triangle(
+            rl.Vector2(arrow_x - 20.0, center_y),
+            rl.Vector2(arrow_x - 2.0, center_y - 14.0),
+            rl.Vector2(arrow_x - 2.0, center_y + 14.0),
+            rl_color(color),
+        )
+        # Shaft: a thick line from the head to the right edge of the lamp.
+        rl.draw_line_ex(
+            rl.Vector2(arrow_x - 2.0, center_y),
+            rl.Vector2(arrow_x + 18.0, center_y),
+            12.0,
+            rl_color(color),
+        )
+
+    def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool, left_on: bool = False) -> None:
         """A big horizontal traffic light at the top centre of the screen: a
-        dark housing with three lamps in a row (red, yellow, green). Only
-        the lamp the nav says is lit is bright; yellow stays dim because
-        the nav sends no yellow state. Drawn in 2D screen space, so the
-        call site must be in the HUD pass, not the 3D scene pass."""
+        dark housing with four lamps in a row (red, yellow, left-turn arrow,
+        green), the photo's arrangement. Only the lamp the nav says is lit
+        is bright; yellow stays dim because the nav sends no yellow state.
+        Drawn in 2D screen space, so the call site must be in the HUD pass,
+        not the 3D scene pass."""
         lamp_r = TRAFFIC_LIGHT_HUD_LAMP_R
         step = lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_LAMP_GAP
-        width = step * 2.0 + lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_PAD * 2.0
+        width = step * 3.0 + lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_PAD * 2.0
         height = lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_PAD * 2.0
         center_x = DESIGN_WIDTH * 0.5
         center_y = TRAFFIC_LIGHT_HUD_CENTER_Y
@@ -4418,10 +4443,18 @@ class ClusterUiRenderer:
             (200, 200, 200),
             2.0,
         )
+        # The left-turn arrow sits inside the housing, between the yellow
+        # and green lamps, as in the owner's photo (red, yellow, arrow, green).
+        self._draw_left_turn_arrow(
+            center_x + step * 0.5,
+            center_y,
+            (40, 220, 80) if left_on else TRAFFIC_LIGHT_HUD_LAMP_OFF,
+            left_on,
+        )
         lamps = (
-            (center_x - step, (255, 40, 40) if red_on else TRAFFIC_LIGHT_HUD_LAMP_OFF, red_on),
-            (center_x, TRAFFIC_LIGHT_HUD_LAMP_OFF, False),  # yellow: nav sends no yellow state, so never lit
-            (center_x + step, (40, 220, 80) if green_on else TRAFFIC_LIGHT_HUD_LAMP_OFF, green_on),
+            (center_x - step * 1.5, (255, 40, 40) if red_on else TRAFFIC_LIGHT_HUD_LAMP_OFF, red_on),
+            (center_x - step * 0.5, TRAFFIC_LIGHT_HUD_LAMP_OFF, False),  # yellow: nav sends no yellow state, so never lit
+            (center_x + step * 1.5, (40, 220, 80) if green_on else TRAFFIC_LIGHT_HUD_LAMP_OFF, green_on),
         )
         for lamp_x, color, lit in lamps:
             if lit:
@@ -4440,7 +4473,8 @@ class ClusterUiRenderer:
             return
         red_on = traffic.red_on if traffic.red_on is not None else traffic.red_s is not None
         green_on = traffic.straight_on if traffic.straight_on is not None else traffic.straight_s is not None
-        self._draw_traffic_light_hud(red_on=bool(red_on), green_on=bool(green_on))
+        left_on = traffic.left_on if traffic.left_on is not None else traffic.left_s is not None
+        self._draw_traffic_light_hud(red_on=bool(red_on), green_on=bool(green_on), left_on=bool(left_on))
 
     def _load_obj_mesh(self, path: Path, *, park_materials: bool = False):
         vertices: list[tuple[float, float, float]] = []
