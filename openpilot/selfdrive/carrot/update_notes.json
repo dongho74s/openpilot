@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["191d6bed"],
+      "ko": "트래버스: 시동 뒤 첫 조향이 \"EPS 재요청 대기 중\"으로 막히던 원인을 찾아 고쳤습니다. 차량 자세 제어 장치(EBCM)가 회전·옆 가속 센서 확인을 끝내기 전에는 조향 장치가 요청을 모두 거부했습니다(5일간 33번 거부, 확인 뒤 92번 모두 수락). 이제 확인이 끝날 때까지 조향을 요청하지 않고, 조향이 켜질 속도(10 km/h 초과)에서 \"조향 보조 대기 · 차량 센서 확인 중\"을 소리 없이 띄웁니다. 보통 출발 뒤 1분 안(대개 첫 가속 중)에 확인이 끝나며, 끝나면 3초 기다림 없이 바로 조향이 켜집니다. 다른 차종은 그대로입니다.",
+      "en": "Traverse: found why the first steering after ignition was refused (\"EPS 재요청 대기 중\"). The rack refused every request until the stability module (EBCM) had verified its yaw and lateral sensors (33 refused over five days, all 92 after accepted). openpilot now sends no steering request until then and, above 10 km/h, silently shows \"조향 보조 대기 · 차량 센서 확인 중\" (checking vehicle sensors). It usually finishes within a minute of pulling away, and steering then starts at once without the 3 s wait. Other cars are unchanged."
+    },
+    {
       "commits": ["3533dfb1"],
       "ko": "GM 차량에서 조향 장치(EPS)가 오픈파일럿 조향 요청을 거부할 때 뜨는 \"조향 보조 대기 · EPS 재요청 대기 중\" 안내가 이제 깜빡이지 않습니다. 예전에는 3초 떴다가 0.2초 꺼지기를 반복했는데, 이제 거부한 순간부터 계속 떠 있다가 조향 장치가 요청을 받아들이면(약 0.3초 확인 뒤) 사라집니다. 인게이지도 상시 조향도 꺼져 있거나 P·R·N에 있으면 바로 사라집니다. 조향 동작 자체는 그대로입니다.",
       "en": "GM: the \"조향 보조 대기 · EPS 재요청 대기 중\" (EPS retry pending) notice no longer flickers while the steering rack keeps refusing openpilot's steering. It stays up from the refusal until the rack accepts a request (after about 0.3 s), and clears at once when neither engaged nor Always Lateral, or in P, R or N. Steering itself is unchanged."
