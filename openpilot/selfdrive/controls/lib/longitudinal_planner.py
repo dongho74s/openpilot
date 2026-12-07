@@ -638,6 +638,12 @@ class LongitudinalPlanner:
     longitudinalPlan.signalAssistAction = (1 if carrot.start_decision and carrot.start_decision.hold else
                                           2 if carrot.prepare_control_active else
                                           3 if carrot.signal_green_active else 0)
+    # Camera signal stop preparation colour for the cluster HUD (0 none,
+    # 1 yellow, 2 red). An inactive preparation reports 0 even when the
+    # decision holds a stale kind.
+    prepare = getattr(carrot, 'prepare_decision', None)
+    longitudinalPlan.signalPrepareKind = (1 if prepare is not None and prepare.active and prepare.prepare_kind == 'yellow' else
+                                          2 if prepare is not None and prepare.active and prepare.prepare_kind == 'red' else 0)
     longitudinalPlan.cruiseTarget = self.v_cruise_kph
     longitudinalPlan.cruiseCoastingTarget = self.coasting_target
     longitudinalPlan.cruiseCoastingPercent = self.coasting_percent

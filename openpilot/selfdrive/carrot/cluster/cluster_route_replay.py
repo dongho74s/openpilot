@@ -547,6 +547,7 @@ class RouteReplayFrame:
     ev_mode_active: bool = False
     display_speed_kph: float | None = None
     traffic_state: int = 0
+    signal_prepare_kind: int = 0  # longitudinalPlan.signalPrepareKind: 0 none, 1 yellow, 2 red
     driving_mode: int | None = None
     planned_speed_kph: float | None = None
     planned_accel_mps2: float | None = None
@@ -1582,6 +1583,7 @@ class RouteLogParser:
         self.longitudinal_plan_allow_throttle: bool | None = None
         self.longitudinal_plan_allow_brake: bool | None = None
         self.traffic_state = 0
+        self.signal_prepare_kind = 0
         self.driving_mode: int | None = None
         self.longitudinal_t_follow_s: float | None = None
         self.longitudinal_desired_distance_m: float | None = None
@@ -1914,6 +1916,7 @@ class RouteLogParser:
             longitudinal_plan_jerks_mps3=self.longitudinal_plan_jerks_mps3,
             longitudinal_plan_fcw=self.longitudinal_plan_fcw,
             longitudinal_plan_should_stop=self.longitudinal_plan_should_stop,
+            signal_prepare_kind=self.signal_prepare_kind,
             longitudinal_plan_allow_throttle=self.longitudinal_plan_allow_throttle,
             longitudinal_plan_allow_brake=self.longitudinal_plan_allow_brake,
             longitudinal_t_follow_s=self.longitudinal_t_follow_s,
@@ -2114,6 +2117,9 @@ class RouteLogParser:
         )
         self.longitudinal_plan_fcw = bool(safe_get(longitudinal_plan, "fcw", self.longitudinal_plan_fcw))
         self.longitudinal_plan_should_stop = bool(safe_get(longitudinal_plan, "shouldStop", self.longitudinal_plan_should_stop))
+        prepare_kind = safe_optional_int(longitudinal_plan, "signalPrepareKind")
+        if prepare_kind in (0, 1, 2):
+            self.signal_prepare_kind = prepare_kind
         self.longitudinal_plan_allow_throttle = bool(
             safe_get(longitudinal_plan, "allowThrottle", self.longitudinal_plan_allow_throttle)
         )
@@ -3910,6 +3916,7 @@ def frame_to_state(frame: RouteReplayFrame) -> ClusterUiState:
         longitudinal_plan_jerks_mps3=frame.longitudinal_plan_jerks_mps3,
         longitudinal_plan_fcw=frame.longitudinal_plan_fcw,
         longitudinal_plan_should_stop=frame.longitudinal_plan_should_stop,
+        signal_yellow_prepare=(frame.signal_prepare_kind == 1),
         longitudinal_plan_allow_throttle=frame.longitudinal_plan_allow_throttle,
         longitudinal_plan_allow_brake=frame.longitudinal_plan_allow_brake,
         longitudinal_t_follow_s=frame.longitudinal_t_follow_s,
@@ -4036,6 +4043,7 @@ def blend_frames(left: RouteReplayFrame, right: RouteReplayFrame, amount: float)
         gear_text=discrete.gear_text,
         cruise_gap=discrete.cruise_gap,
         traffic_state=discrete.traffic_state,
+        signal_prepare_kind=discrete.signal_prepare_kind,
         driving_mode=discrete.driving_mode,
         lfa_active=discrete.lfa_active,
         active_lane_line=discrete.active_lane_line,

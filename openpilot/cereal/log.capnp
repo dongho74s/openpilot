@@ -179,6 +179,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     autoHoldEpbTransferred @140;  # carrot: a hold was handed to the parking brake (carState.autoHoldSession, Traverse), 4 s notice
     alwaysLateralOn @141;  # carrot: Always Lateral (carState.alwaysLateral and latEnabled) turned on, 3 s notice
     alwaysLateralOff @142;  # carrot: Always Lateral turned off, 3 s notice
+    audioSignalYellow @143;  # carrot: yellow-light pre-deceleration started, one voice announcement ("노란불, 감속합니다")
   }
 }
 
@@ -1280,6 +1281,7 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   signalDetectionSuspended @64 :Bool; # fresh vNavi motorway/urban expressway classification
   signalObservationColor @65 :UInt8; # helper current evidence: 0 unknown, 1 red, 2 green, 3 mixed
   signalAssistAction @66 :UInt8; # actual helper action: 0 none, 1 departure veto, 2 preparation, 3 confirmed green transition
+  signalPrepareKind @73 :UInt8; # camera signal stop preparation colour: 0 none/inactive, 1 yellow, 2 red
   # Lead2Predecel: how much its cap lowered aTarget this plan where it is applied (m/s^2, 0 when it did not; a later
   # signal stop prepare may lower it further), the needed acceleration worked out (0 when none), and the car ahead of
   # the lead's radar track id (-1 when not active)

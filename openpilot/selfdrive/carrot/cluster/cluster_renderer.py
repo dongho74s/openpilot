@@ -4435,11 +4435,13 @@ class ClusterUiRenderer:
             rl_color(color),
         )
 
-    def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool, left_on: bool = False, remain_s: int | None = None) -> None:
+    def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool, left_on: bool = False, yellow_on: bool = False, remain_s: int | None = None) -> None:
         """A big horizontal traffic light at the top centre of the screen: a
         dark housing with four lamps in a row (red, yellow, left-turn arrow,
         green), the photo's arrangement. Only the lamp the nav says is lit
-        is bright; yellow stays dim because the nav sends no yellow state.
+        is bright; yellow stays dim because the nav sends no yellow state,
+        except when the camera yellow preparation is active (yellow_on),
+        which lights the yellow lamp even with no nav data at all.
         The countdown for the lit lamp (remain_s) is drawn just right of
         the housing, in that lamp's colour. Drawn in 2D screen space, so
         the call site must be in the HUD pass, not the 3D scene pass."""
@@ -4469,7 +4471,7 @@ class ClusterUiRenderer:
         )
         lamps = (
             (center_x - step * 1.5, (255, 40, 40) if red_on else TRAFFIC_LIGHT_HUD_LAMP_OFF, red_on),
-            (center_x - step * 0.5, TRAFFIC_LIGHT_HUD_LAMP_OFF, False),  # yellow: nav sends no yellow state, so never lit
+            (center_x - step * 0.5, (255, 200, 40) if yellow_on else TRAFFIC_LIGHT_HUD_LAMP_OFF, yellow_on),
             (center_x + step * 1.5, (40, 220, 80) if green_on else TRAFFIC_LIGHT_HUD_LAMP_OFF, green_on),
         )
         for lamp_x, color, lit in lamps:
@@ -4485,6 +4487,8 @@ class ClusterUiRenderer:
                 remain_color = (40, 220, 80)
             elif red_on:
                 remain_color = (255, 40, 40)
+            elif yellow_on:
+                remain_color = (255, 200, 40)
             else:
                 remain_color = WHITE
             self._draw_text(
@@ -4499,7 +4503,15 @@ class ClusterUiRenderer:
     def _draw_traffic_light_hud_for_state(self, state: ClusterUiState) -> None:
         """The big top-centre traffic light, only when the phone nav reports
         a light ahead (same gating as the road overlays: no nav light, no
-        traffic light)."""
+        traffic light). Exception: a camera yellow preparation lights the
+        yellow lamp on its own, with no nav data at all, so the driver sees
+        why the car is slowing down. The camera observation wins over the
+        nav lamps while it is active: the car is decelerating for the
+        yellow the camera confirmed, and the HUD must explain that, not
+        the nav's possibly stale colour."""
+        if getattr(state, "signal_yellow_prepare", False):
+            self._draw_traffic_light_hud(red_on=False, green_on=False, left_on=False, yellow_on=True, remain_s=None)
+            return
         traffic = traffic_light_for_road_overlay(state)
         if traffic is None or traffic.distance_m is None or traffic.distance_m < TRAFFIC_LIGHT_MIN_DISTANCE_M:
             return

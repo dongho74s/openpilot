@@ -895,7 +895,16 @@ class CarrotPlanner:
       if self.prepare_control_active:
         self.xState = XState.e2eStopPrepare
       if self.prepare_decision.entered:
-        self.events.add(EventName.trafficSignChanged)
+        # Yellow entry gets its own voice announcement ("노란불,
+        # 감속합니다") instead of the generic signal-changed beep; red
+        # entry keeps the beep. The prepare module's entry latch (with its
+        # 10 s cooldown) fires this once per yellow event, and the
+        # yellow->red handover does not re-enter, so the voice never
+        # repeats for one stop sequence.
+        if self.prepare_decision.prepare_kind == 'yellow':
+          self.events.add(EventName.audioSignalYellow)
+        else:
+          self.events.add(EventName.trafficSignChanged)
       if self._prepare_runtime is not None:
         self._prepare_runtime.record_prepare(self.prepare_decision)
       # Flashing yellow: the signal is off, so never stop for it. Slow to 70%

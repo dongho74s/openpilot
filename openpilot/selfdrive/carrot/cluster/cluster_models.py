@@ -495,6 +495,7 @@ class ClusterUiState:
     longitudinal_plan_jerks_mps3: tuple[float, ...] = ()
     longitudinal_plan_fcw: bool = False
     longitudinal_plan_should_stop: bool = False
+    signal_yellow_prepare: bool = False  # longitudinalPlan.signalPrepareKind == 1: camera yellow stop preparation active
     longitudinal_plan_allow_throttle: bool | None = None
     longitudinal_plan_allow_brake: bool | None = None
     longitudinal_t_follow_s: float | None = None

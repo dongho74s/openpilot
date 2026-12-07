@@ -366,6 +366,48 @@ def test_traffic_light_hud_hidden_without_nav_light(monkeypatch) -> None:
   assert calls == []
 
 
+def test_traffic_light_hud_shows_yellow_without_nav_light(monkeypatch) -> None:
+  # Camera-only yellow preparation: no nav light at all, yet the HUD must
+  # show the yellow lamp so the driver sees why the car is slowing down.
+  renderer = object.__new__(ClusterUiRenderer)
+  calls = []
+  monkeypatch.setattr(renderer, "_draw_traffic_light_hud", lambda *args, **kwargs: calls.append((args, kwargs)))
+  state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=None), signal_yellow_prepare=True)
+  renderer._draw_traffic_light_hud_for_state(state)
+  assert calls == [((), {"red_on": False, "green_on": False, "left_on": False, "yellow_on": True, "remain_s": None})]
+
+
+def test_traffic_light_hud_yellow_wins_over_nav_red(monkeypatch) -> None:
+  # The car is decelerating for the yellow the camera confirmed; the HUD
+  # explains that, not the nav's possibly stale red.
+  renderer = object.__new__(ClusterUiRenderer)
+  calls = []
+  monkeypatch.setattr(renderer, "_draw_traffic_light_hud", lambda *args, **kwargs: calls.append((args, kwargs)))
+  traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
+  state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic), signal_yellow_prepare=True)
+  renderer._draw_traffic_light_hud_for_state(state)
+  assert calls == [((), {"red_on": False, "green_on": False, "left_on": False, "yellow_on": True, "remain_s": None})]
+
+
+def test_traffic_light_hud_lights_only_the_yellow_lamp(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  circles = []
+  monkeypatch.setattr(cluster_renderer.rl, "draw_circle_v", lambda center, radius, color: circles.append((center, radius, color)))
+  monkeypatch.setattr(cluster_renderer.rl, "draw_triangle", lambda v1, v2, v3, color: None)
+  monkeypatch.setattr(cluster_renderer.rl, "draw_line_ex", lambda start, end, thick, color: None)
+  monkeypatch.setattr(renderer, "_rounded_rect", lambda *args, **kwargs: None)
+  renderer._draw_traffic_light_hud(red_on=False, green_on=False, yellow_on=True)
+  lamps = [c for c in circles if c[1] == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R)]
+  assert len(lamps) == 3
+  assert [c[0].x for c in lamps] == [855.0, 925.0, 1065.0]
+  assert (lamps[0][2].r, lamps[0][2].g, lamps[0][2].b) == (60, 60, 60)
+  assert (lamps[1][2].r, lamps[1][2].g, lamps[1][2].b) == (255, 200, 40)
+  assert (lamps[2][2].r, lamps[2][2].g, lamps[2][2].b) == (60, 60, 60)
+  glows = [c for c in circles if c[1] > cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R]
+  assert len(glows) == 1
+  assert glows[0][0].x == pytest.approx(925.0)
+
+
 def test_traffic_light_hud_shows_red_when_nav_reports_red(monkeypatch) -> None:
   renderer = object.__new__(ClusterUiRenderer)
   calls = []

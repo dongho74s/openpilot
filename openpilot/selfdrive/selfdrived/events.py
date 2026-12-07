@@ -1233,6 +1233,13 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   EventName.audioLaneChange: {
      ET.WARNING: EngagementAlert(AudibleAlert.laneChange),
   },
+  # Yellow-light pre-deceleration started: one voice announcement
+  # ("노란불, 감속합니다"). Added on the prepare-entry frame only, like
+  # audioLaneChange; the prepare module's own entry latch keeps it once
+  # per yellow event, and the yellow->red handover does not re-enter.
+  EventName.audioSignalYellow: {
+     ET.WARNING: EngagementAlert(AudibleAlert.yellowSignal),
+  },
   EventName.audioTurn: {
      ET.WARNING: EngagementAlert(AudibleAlert.audioTurn),
   },
