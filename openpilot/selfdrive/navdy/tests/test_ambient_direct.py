@@ -52,6 +52,7 @@ class FakeBus:
         gate.wait(5)   # a slow connection attempt
       self.world.connected.add(path)
     elif method == 'Disconnect':
+      time.sleep(self.world.slow_cleanup)
       self.world.connected.discard(path)
       self.world.disconnects.append(path)
     elif method == 'WriteValue':
@@ -86,7 +87,7 @@ def world(**changes):
             'flags': ('read', 'write-without-response', 'write'), 'connected': set(), 'calls': [], 'writes': [],
             'buses': [], 'closed': 0, 'logs': [], 'reply': lambda value: [] if value == ACK else [ACK],
             'lookalike': False, 'resolves': True, 'drop_after_off': False, 'disconnects': [], 'connects': [],
-            'gate': None}
+            'gate': None, 'slow_cleanup': 0.0}
   values.update(changes)
   return NS(**values)
 
@@ -326,6 +327,19 @@ def test_a_nack_to_the_final_off_is_kept_as_the_reason(make):
   status = direct.status()
   assert (status['state'], status['reason'], status['shutdownOff']) == ('stopped', 'ambient_nack', 'unconfirmed')
   assert ('ambient_link_dropped', {'reason': 'ambient_nack', 'shutdownOff': 'unconfirmed'}) in w.logs
+
+
+def test_the_drop_is_logged_before_a_slow_disconnect(make):
+  w = world(slow_cleanup=3.0)   # BlueZ takes longer to disconnect than the bridge waits at exit
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF])
+  started = time.monotonic()
+  direct.close()
+  assert time.monotonic() - started < 2.9 and direct.alive(), 'close() gave up waiting; the worker still disconnects'
+  assert ('ambient_link_dropped', {'reason': 'stopped', 'shutdownOff': 'confirmed'}) in w.logs, \
+    'already queued for the bridge to record before it stops'
+  w.slow_cleanup = 0.0
 
 
 def test_an_answered_shutdown_off_stays_confirmed_when_the_link_drops_right_after(make):

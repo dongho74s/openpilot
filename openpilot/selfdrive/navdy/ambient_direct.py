@@ -524,11 +524,13 @@ class AmbientDirect:
       self.state, self.reason = ('stopped' if self._done() else 'retrying'), reason
       self.scene.set_connected(False, *self._clocks())
     if session is not None:
-      session.close()
+      # Logged before the StopNotify/Disconnect calls (up to 2 s each): at bridge exit close() may stop waiting
+      # before they return, and the bridge drains these events only once more.
       if self.closing:
         self.log('ambient_link_dropped', reason=reason, shutdownOff=self.shutdown_off or 'unconfirmed')
       else:
         self.log('ambient_link_dropped', reason=reason)
+      session.close()
 
 
 PUBLIC_REASONS = frozenset(('ambient_adapter_off', 'ambient_not_found', 'ambient_services_timeout', 'ambient_no_service',
