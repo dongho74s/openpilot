@@ -1,0 +1,481 @@
+"""The comma drives the ambient light module over BLE itself (phone direct mode: no Navdy HUD in between).
+
+AmbientScene (ambient_scene.py) decides what the lights should do, exactly as the HUD did; this file carries its packets
+to the module the way the HUD's AmbientGattSession / AmbientWriteLane (v154) did: one write at a time, a reply FF to
+every module frame, a reconnect on a negative reply (FC/F0/F3) or an unanswered final OFF, and a back-off up to 60 s
+while the module does not answer. The BLE side goes through BlueZ on the system D-Bus (jeepney), on its own thread.
+
+The module ("Pocket Link" main module, GATT service ae30) takes one central at a time: while anything else holds it
+(the original CarLED app, or a Navdy that is still powered), the comma cannot find it and keeps retrying.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import re
+import threading
+import time
+
+from openpilot.selfdrive.navdy.ambient_dark import MIN_VALID_WALL, SUN_DOWN_DEG, sun_elevation_deg
+from openpilot.selfdrive.navdy.ambient_scene import ACK, DAY_BRIGHTNESS, NIGHT_BRIGHTNESS, OFF, AmbientScene
+
+CONFIG_PATH = Path('/data/navdy/ambient.json')          # {"address": "AA:BB:..."}: written once a module answered
+PROFILE_PATH = Path('/data/navdy/ambient-profile.json')  # the last Wayon profile, which the HUD used to keep
+SERVICES = ('0000ae30-0000-1000-8000-00805f9b34fb', '0000ae00-0000-1000-8000-00805f9b34fb')
+WRITE_UUID = '0000ae01-0000-1000-8000-00805f9b34fb'
+NOTIFY_UUID = '0000ae02-0000-1000-8000-00805f9b34fb'
+NAME_HINTS = ('lamp', 'frgn', 'ambient', 'carled', 'pocket')   # AmbientLightController's module filter
+NAME_EXCLUDE = 'slave'                                          # RZ-Slave sub-modules follow the main one
+MAC = re.compile(r'(?:[0-9A-F]{2}:){5}[0-9A-F]{2}')
+DEVICE = 'org.bluez.Device1'
+ADAPTER = 'org.bluez.Adapter1'
+GATT_SERVICE = 'org.bluez.GattService1'
+GATT_CHAR = 'org.bluez.GattCharacteristic1'
+PROPERTIES = 'org.freedesktop.DBus.Properties'
+
+SCAN_S = 10.0
+CONNECT_S = 20.0
+RESOLVE_S = 10.0
+CALL_S = 5.0
+WRITE_GAP_S = 0.03            # the HUD's lane: one frame (two packets) per 66 ms
+REPLY_WAIT_S = 0.15           # a module reply usually comes within a few tens of ms; the next write waits this long
+OFF_REPLY_S = 1.5             # v154: a final OFF needs the module's reply, not only the ATT write
+TICK_S = 0.033
+CLOSE_S = 1.5
+RETRY_S = (5.0, 10.0, 20.0, 40.0, 60.0)
+NACKS = (0xfc, 0xf0, 0xf3)
+
+
+class AmbientError(ConnectionError):
+  """A failure with a short public reason (no address, path or payload)."""
+
+
+def auto_brightness(dark, wall) -> int:
+  """Zone 1 automatic brightness without the HUD's screen sensor: the car's light sensor, else the sun."""
+  if dark is True:
+    return NIGHT_BRIGHTNESS
+  if dark is False:
+    return DAY_BRIGHTNESS
+  try:
+    if math.isfinite(wall) and wall >= MIN_VALID_WALL and sun_elevation_deg(wall) <= SUN_DOWN_DEG:
+      return NIGHT_BRIGHTNESS
+  except Exception:
+    pass
+  return DAY_BRIGHTNESS
+
+
+def module_name(name) -> bool:
+  name = str(name or '').lower()
+  return any(hint in name for hint in NAME_HINTS) and NAME_EXCLUDE not in name
+
+
+def response(value: bytes):
+  """AmbientGattSession.normalizedResponse: FF alone, or one checksummed 2E frame (an FF in front is dropped)."""
+  if not value:
+    return None
+  if value == ACK:
+    return value
+  if len(value) > 1 and value[0] == 0xff:
+    value = value[1:]
+  if len(value) < 4 or value[0] != 0x2e or len(value) != value[2] + 4:
+    return None
+  return value if sum(value[1:]) & 0xff == 0xff else None
+
+
+def answers(reply: bytes, command: bytes) -> bool:
+  """Whether a module reply answers this command (stock CarLED: FF, or the same first payload byte, or type BC)."""
+  return len(reply) == 1 or (len(reply) > 4 and len(command) > 4 and (reply[3] == command[3] or reply[1] == 0xbc))
+
+
+def read_address(path=CONFIG_PATH):
+  try:
+    with path.open('rb') as stream:
+      raw = stream.read(4097)
+  except FileNotFoundError:
+    return None
+  value = json.loads(raw) if len(raw) <= 4096 else None
+  address = value.get('address') if isinstance(value, dict) else None
+  if not isinstance(address, str) or not MAC.fullmatch(address.upper()):
+    raise ValueError('ambient config needs a module address')
+  return address.upper()
+
+
+def write_json(path, value):
+  path.parent.mkdir(parents=True, exist_ok=True)
+  temp = path.with_suffix('.tmp')
+  temp.write_text(json.dumps(value, separators=(',', ':')))
+  os.replace(temp, path)
+
+
+def read_profile(path=PROFILE_PATH):
+  try:
+    with path.open('rb') as stream:
+      raw = stream.read(65537)
+    value = json.loads(raw) if len(raw) <= 65536 else None
+  except (OSError, ValueError):
+    return None
+  return value if isinstance(value, dict) else None
+
+
+class Bluez:
+  """The few BlueZ calls the module link needs, over one system bus connection (jeepney, blocking with timeouts)."""
+  def __init__(self):
+    from jeepney.io.threading import DBusRouter, open_dbus_connection
+    self.connection = open_dbus_connection(bus='SYSTEM')
+    self.router = DBusRouter(self.connection)
+
+  def call(self, path, interface, method, signature=None, body=(), timeout=CALL_S):
+    from jeepney import DBusAddress, new_method_call
+    from jeepney.wrappers import unwrap_msg
+    message = new_method_call(DBusAddress(path, bus_name='org.bluez', interface=interface), method, signature, body)
+    return unwrap_msg(self.router.send_and_get_reply(message, timeout=timeout))
+
+  def objects(self) -> dict:
+    """{path: {interface: {property: value}}} with the variants unwrapped."""
+    from jeepney import DBusAddress, new_method_call
+    from jeepney.wrappers import unwrap_msg
+    message = new_method_call(DBusAddress('/', bus_name='org.bluez', interface='org.freedesktop.DBus.ObjectManager'),
+                              'GetManagedObjects')
+    managed = unwrap_msg(self.router.send_and_get_reply(message, timeout=CALL_S))[0]
+    return {path: {iface: {key: value[1] for key, value in props.items()} for iface, props in interfaces.items()}
+            for path, interfaces in managed.items()}
+
+  def get(self, path, interface, name):
+    return self.call(path, PROPERTIES, 'Get', 'ss', (interface, name))[0][1]
+
+  def subscribe(self, device_path):
+    """A queue of PropertiesChanged signals under the device (its Connected flag and the notify value)."""
+    from jeepney.bus_messages import MatchRule, message_bus
+    rule = MatchRule(type='signal', interface=PROPERTIES, member='PropertiesChanged', path_namespace=device_path)
+    self.router.send_and_get_reply(message_bus.AddMatch(rule), timeout=CALL_S)
+    return self.router.filter(rule, queue=queue.Queue(maxsize=256))
+
+  @staticmethod
+  def signal(message):
+    """(path, interface, changed properties) of a PropertiesChanged signal."""
+    from jeepney import HeaderFields
+    interface, changed, _invalidated = message.body
+    return message.header.fields.get(HeaderFields.path), interface, {key: value[1] for key, value in changed.items()}
+
+  def close(self):
+    try:
+      self.router.close()
+    finally:
+      self.connection.close()
+
+
+class Session:
+  """One GATT connection to the module."""
+  def __init__(self, bus, device, write_path, notify_path, command_writes, handle):
+    self.bus, self.device, self.write_path, self.notify_path = bus, device, write_path, notify_path
+    self.options = {'type': ('s', 'command' if command_writes else 'request')}
+    self.handle = handle
+    self.answered = False
+
+  def write(self, packet: bytes):
+    self.bus.call(self.write_path, GATT_CHAR, 'WriteValue', 'aya{sv}', (packet, self.options), timeout=CALL_S)
+
+  def receive(self, timeout):
+    """The next module notification (raw bytes), or None. Raises when the module disconnected."""
+    try:
+      message = self.handle.queue.get(timeout=max(0., timeout))
+    except queue.Empty:
+      return None
+    path, interface, changed = self.bus.signal(message)
+    if interface == DEVICE and path == self.device and changed.get('Connected') is False:
+      raise AmbientError('ambient_disconnected')
+    if interface == GATT_CHAR and path == self.notify_path and isinstance(changed.get('Value'), (bytes, bytearray)):
+      return bytes(changed['Value'])
+    return b''   # some other property: nothing to act on
+
+  def close(self, disconnect=True):
+    try:
+      self.handle.close()
+    except Exception:
+      pass
+    for path, interface, method in ((self.notify_path, GATT_CHAR, 'StopNotify'), (self.device, DEVICE, 'Disconnect')):
+      if method == 'Disconnect' and not disconnect:
+        continue
+      try:
+        self.bus.call(path, interface, method, timeout=2.0)
+      except Exception:
+        pass
+
+
+class AmbientDirect:
+  """The ambient lights in phone direct mode: the bridge calls update() every loop, a thread does the rest."""
+  def __init__(self, *, config=CONFIG_PATH, profile_path=PROFILE_PATH, bus_factory=Bluez, monotonic=time.monotonic,
+               wall=time.time, log=None):  # noqa: TID251 -- the sun and Wayon's expiresAt need the wall clock
+    self.config = config
+    self.profile_path = profile_path
+    self.bus_factory = bus_factory
+    self.monotonic = monotonic
+    self.wall = wall
+    self.log = log or (lambda *args, **kwargs: None)
+    self.lock = threading.Lock()
+    self.scene = AmbientScene(read_profile(profile_path))
+    self.stop_event = threading.Event()
+    self.drained = threading.Event()
+    self.thread = None
+    self.bus = None
+    self.session = None
+    self.state = 'idle'
+    self.reason = ''
+    self.failures = 0
+    self.connected_at = None
+    self.writes = 0
+    self.replies = 0
+    self.unanswered = 0
+    self.unremembered = False
+
+  def _clocks(self):
+    return int(self.monotonic() * 1000), int(self.wall() * 1000)
+
+  # --- bridge side ---
+  def start(self):
+    if self.thread is None:
+      self.thread = threading.Thread(target=self._run, name='navdy-ambient-direct', daemon=True)
+      self.thread.start()
+
+  def update(self, payload: dict, *, dark, camera_limit: int):
+    """One display payload (onroad, displayPower, doorOpen, gear, ambientOverride, vEgoKph)."""
+    speed = payload.get('vEgoKph')
+    speed = int(round(speed)) if isinstance(speed, (int, float)) and math.isfinite(speed) else 0
+    with self.lock:
+      now, wall = self._clocks()
+      self.scene.feed(payload, now, wall, brightness=auto_brightness(dark, wall / 1000), speed_kph=max(0, speed),
+                      camera_limit=int(camera_limit or 0))
+      changed, self.scene.profile_changed = self.scene.profile_changed, False
+      profile = self.scene.profile if changed else None
+    if profile is not None:
+      try:
+        write_json(self.profile_path, profile)
+      except OSError:
+        pass
+
+  def close(self):
+    """Leave the lights dark (the module keeps its last state without us), then stop the thread and disconnect."""
+    with self.lock:
+      self.scene.shutdown()
+      pending = self.scene.connected and bool(self.scene.queue)
+    if pending and self.thread is not None:
+      self.drained.clear()
+      self.drained.wait(CLOSE_S)
+    self.stop_event.set()
+    if self.thread is not None:
+      self.thread.join(timeout=1.0)   # a BlueZ call in flight may outlast this; the daemon thread then ends on its own
+      self.thread = None
+
+  def status(self) -> dict:
+    with self.lock:
+      now = self.monotonic()
+      return {'state': self.state, 'reason': self.reason, 'failures': self.failures,
+              'connectedFor': round(now - self.connected_at, 1) if self.connected_at is not None else None,
+              'writes': self.writes, 'replies': self.replies, 'unanswered': self.unanswered,
+              'scene': self.scene.status()}
+
+  # --- worker ---
+  def _set_state(self, state, reason=''):
+    with self.lock:
+      self.state, self.reason = state, reason
+
+  def _run(self):
+    while not self.stop_event.is_set():
+      try:
+        if self.bus is None:
+          self.bus = self.bus_factory()
+        self._connect()
+        self._serve()
+      except Exception as error:   # BlueZ, D-Bus or module trouble: always a retry, never a dead thread
+        self.failures += 1
+        self._drop(_reason(error))
+        self._close_bus()   # the next attempt starts from a fresh bus connection
+      else:
+        self._drop('stopped')
+      if self.stop_event.is_set():
+        break
+      self.stop_event.wait(RETRY_S[min(self.failures, len(RETRY_S)) - 1] if self.failures else RETRY_S[0])
+    self._close_bus()
+    self.drained.set()
+
+  def _close_bus(self):
+    bus, self.bus = self.bus, None
+    if bus is not None:
+      try:
+        bus.close()
+      except Exception:
+        pass
+
+  @staticmethod
+  def _find(objects, address):
+    """The remembered module, or else the strongest module the name filter accepts."""
+    found = []
+    for path, interfaces in objects.items():
+      props = interfaces.get(DEVICE)
+      if props is None:
+        continue
+      if address is not None:
+        if str(props.get('Address', '')).upper() == address:
+          return path
+      elif module_name(props.get('Name') or props.get('Alias')):
+        rssi = props.get('RSSI')
+        found.append((rssi if isinstance(rssi, int) else -999, path))
+    return max(found)[1] if found else None
+
+  def _locate(self):
+    """The module's BlueZ device path, scanning LE for up to SCAN_S when BlueZ does not know it yet."""
+    address = read_address(self.config)
+    objects = self.bus.objects()
+    adapters = [path for path, interfaces in objects.items()
+                if ADAPTER in interfaces and interfaces[ADAPTER].get('Powered') is True]
+    if not adapters:
+      raise AmbientError('ambient_adapter_off')
+    path = self._find(objects, address)
+    if path is not None:
+      return path, address
+    self._set_state('scanning')
+    adapter = adapters[0]
+    try:
+      self.bus.call(adapter, ADAPTER, 'SetDiscoveryFilter', 'a{sv}', ({'Transport': ('s', 'le')},))
+      self.bus.call(adapter, ADAPTER, 'StartDiscovery')
+      deadline = self.monotonic() + SCAN_S
+      while self.monotonic() < deadline and not self.stop_event.is_set():
+        self.stop_event.wait(0.5)
+        path = self._find(self.bus.objects(), address)
+        if path is not None:
+          return path, address
+    finally:
+      try:
+        self.bus.call(adapter, ADAPTER, 'StopDiscovery')
+      except Exception:
+        pass
+    raise AmbientError('ambient_not_found')
+
+  def _connect(self):
+    self._set_state('finding')
+    device, address = self._locate()
+    self._set_state('connecting')
+    if self.bus.get(device, DEVICE, 'Connected') is not True:
+      self.bus.call(device, DEVICE, 'Connect', timeout=CONNECT_S)
+    deadline = self.monotonic() + RESOLVE_S
+    while self.bus.get(device, DEVICE, 'ServicesResolved') is not True:
+      if self.monotonic() > deadline or self.stop_event.is_set():
+        raise AmbientError('ambient_services_timeout')
+      self.stop_event.wait(0.2)
+    objects = self.bus.objects()
+    services = {path for path, interfaces in objects.items()
+                if path.startswith(device + '/') and str(interfaces.get(GATT_SERVICE, {}).get('UUID', '')).lower() in SERVICES}
+    chars = {}
+    for path, interfaces in objects.items():
+      props = interfaces.get(GATT_CHAR)
+      if props is not None and props.get('Service') in services:
+        chars[str(props.get('UUID', '')).lower()] = (path, props)
+    if WRITE_UUID not in chars or NOTIFY_UUID not in chars:
+      raise AmbientError('ambient_no_service')
+    write_path, write_props = chars[WRITE_UUID]
+    notify_path = chars[NOTIFY_UUID][0]
+    handle = self.bus.subscribe(device)
+    session = Session(self.bus, device, write_path, notify_path,
+                      'write-without-response' in (write_props.get('Flags') or []), handle)
+    try:
+      try:
+        self.bus.call(notify_path, GATT_CHAR, 'StartNotify')
+      except Exception as error:
+        if 'InProgress' not in type(error).__name__ + str(error):   # already notifying (a previous session) is fine
+          raise
+      with self.lock:
+        if self.stop_event.is_set():
+          raise AmbientError('stopped')
+        self.session = session
+        self.connected_at = self.monotonic()
+        self.state, self.reason = 'connected', ''
+        self.scene.set_connected(True, *self._clocks())   # START first, then the state the lights should be in
+    except Exception:
+      session.close()
+      raise
+    self.unremembered = address is None   # remembered once it answers, so a stranger's module never replaces it
+    self.log('ambient_link_connected')
+
+  def _serve(self):
+    session = self.session
+    while not self.stop_event.is_set():
+      while (value := session.receive(0)) is not None:   # what came after the answer: module frames get FF first
+        self._handle(session, value, None)
+      with self.lock:
+        self.scene.tick(*self._clocks())
+        packet = self.scene.take()
+        if packet is None:
+          self.drained.set()
+      if packet is None:
+        self._handle(session, session.receive(TICK_S), None)
+        continue
+      session.write(packet)
+      with self.lock:
+        self.writes += 1
+      if packet == ACK:
+        continue
+      deadline = self.monotonic() + (OFF_REPLY_S if packet == OFF else REPLY_WAIT_S)
+      answered = False
+      while not answered:
+        remaining = deadline - self.monotonic()
+        if remaining <= 0:
+          break
+        answered = self._handle(session, session.receive(remaining), packet)
+      if not answered:
+        with self.lock:
+          self.unanswered += 1
+        if packet == OFF:
+          raise AmbientError('ambient_off_unanswered')   # the next connection restores OFF
+      elif self.unremembered:
+        self.unremembered = False
+        try:
+          write_json(self.config, {'address': str(self.bus.get(session.device, DEVICE, 'Address')).upper()})
+        except Exception:
+          pass
+      self.stop_event.wait(WRITE_GAP_S)
+
+  def _handle(self, session, value, command) -> bool:
+    """React to one notification; True when it answers `command`."""
+    if not value:
+      return False
+    if len(value) == 1 and value[0] in NACKS:
+      raise AmbientError('ambient_nack')
+    reply = response(value)
+    if reply is None:
+      return False
+    with self.lock:
+      self.replies += 1
+    if reply[0] == 0x2e:
+      session.write(ACK)   # the HUD answered every module frame with FF
+    return command is not None and answers(reply, command)
+
+  def _drop(self, reason):
+    if self.stop_event.is_set():
+      reason = 'stopped'
+    with self.lock:
+      session, self.session = self.session, None
+      self.connected_at = None
+      self.state, self.reason = ('stopped' if reason == 'stopped' else 'retrying'), reason
+      self.scene.set_connected(False, *self._clocks())
+    if session is not None:
+      session.close()
+      self.log('ambient_link_dropped', reason=reason)
+
+
+PUBLIC_REASONS = frozenset(('ambient_adapter_off', 'ambient_not_found', 'ambient_services_timeout', 'ambient_no_service',
+                            'ambient_disconnected', 'ambient_nack', 'ambient_off_unanswered', 'stopped'))
+
+
+def _reason(error):
+  message = str(error)
+  if message in PUBLIC_REASONS:
+    return message
+  name = type(error).__name__
+  if name == 'DBusErrorResponse':
+    return 'ambient_bluez_error'
+  if isinstance(error, (TimeoutError, queue.Empty)):
+    return 'ambient_timeout'
+  return name

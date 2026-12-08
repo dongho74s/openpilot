@@ -22,6 +22,7 @@ from openpilot.selfdrive.navdy.bluetooth_pipeline import STALL_TOLERANCE_NS
 from openpilot.selfdrive.navdy.connection import UsbProbe
 from openpilot.selfdrive.navdy.ambient import DoorMonitor, led_gamma, read_override, road_state
 from openpilot.selfdrive.navdy.ambient_dark import DarkAmbient
+from openpilot.selfdrive.navdy.ambient_direct import AmbientDirect
 from openpilot.selfdrive.navdy import ambient_toggle as navdy_toggle
 from openpilot.selfdrive.navdy.ambient_toggle import AmbientToggle, CancelClicks
 from openpilot.selfdrive.navdy import trip_summary
@@ -403,6 +404,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     usb_probe = UsbProbe(usb_transport)
     usb_faults = UsbFaultRecorder()
     phone_link = None
+    ambient_direct = None   # phone direct mode only: the comma drives the ambient module itself (no Navdy HUD)
     phone_waiting_status = -math.inf
     try:
       diagnostics.record('bridge_started')
@@ -459,6 +461,12 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           elif policy != 'phone_direct' and phone_link is not None:
             phone_link.close()
             phone_link = None
+          if policy == 'phone_direct' and ambient_direct is None:
+            ambient_direct = AmbientDirect(log=lambda kind, **fields: record_recovery(kind, transport='ambient', **fields))
+            ambient_direct.start()
+          elif policy != 'phone_direct' and ambient_direct is not None:
+            ambient_direct.close()   # dark, then the module is free for a Navdy again
+            ambient_direct = None
           if old_policy != policy or (transport is not None and transport_name == 'bluetooth' and peer != transport.peer):
             diagnostics.record('policy_changed', transport=transport_name, bluetoothOnly=bluetooth_only)
             if transport is not None:
@@ -498,6 +506,18 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
               diagnostics.record('transport_open', transport=transport_name, connectedAt=connected_at, local_only=True)
             next_attempt, failures = 0.0, 0
             sm.update(0)
+        if ambient_direct is not None:
+          try:
+            # Every loop, phone linked or not: doors, ignition and the dark-off and switch overrides need no phone.
+            ambient_sources = display_sources(sm)
+            ambient_payload = live_payload(sm, sequence, sources=ambient_sources, door_open=doors.door_open,
+                                           ambient_override=read_override(), dark_ambient=dark_ambient,
+                                           tunnel=camera.tunnel(), ambient_toggle=ambient_toggle)
+            linked = phone_link is not None and phone_link.connected()
+            ambient_direct.update(ambient_payload, dark=dark_ambient_inputs(sm, ambient_sources, camera.tunnel())['dark'],
+                                  camera_limit=phone_link.hud.camera_limit() if linked else 0)
+          except Exception:
+            cloudlog.exception('navdy ambient direct update failed')
         diagnostics.periodic(connected=transport is not None, transport=transport_name, bluetooth_only=bluetooth_only,
                              retry_in=next_attempt - tick, wireless=getattr(transport, 'last_exchange', None))
         if transport is None and tick < next_attempt:
@@ -510,6 +530,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             atomic_json(status, {'updatedAt': tick, 'connected': False, 'transport': 'phone',
                                  'transportPolicy': policy, 'connectionMode': connection_mode,
                                  'phoneLink': phone_link.status() if phone_link is not None else None,
+                                 'ambientDirect': ambient_direct.status() if ambient_direct is not None else None,
                                  'diagnostics': diagnostics.snapshot(), 'reason': 'phone_link_waiting'})
           time.sleep(0.1)
           continue
@@ -584,11 +605,14 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             cloudlog.exception('navdy ambient toggle observe failed')
           device = sm['deviceState'] if sources['deviceState']['usable'] else None
           camera_on = doors.gm and device is not None and bool(device.started)
+          # Phone direct: the ambient inputs went to AmbientDirect at the top of this loop; the phone never reads them.
+          hud_ambient = ambient_direct is None
           payload = live_payload(sm, sequence, sources=sources, door_open=doors.door_open,
-                                 ambient_override=read_override(), vehicles=vehicles, dark_ambient=dark_ambient,
+                                 ambient_override=read_override() if hud_ambient else None, vehicles=vehicles,
+                                 dark_ambient=dark_ambient if hud_ambient else None,
                                  camera=camera if camera_on else None, tunnel=camera.tunnel(), cues=cues,
                                  trip=trip if observe_trip else None, radar_alignment=radar_alignment,
-                                 ambient_toggle=ambient_toggle)
+                                 ambient_toggle=ambient_toggle if hud_ambient else None)
           payload['modelRoute'] = model_navigation.request(time.monotonic())
           car_state = sm['carState']
           diagnostics.sources(sources, payload,
@@ -683,6 +707,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                'modelNavigation': {'routeReady': bool(model_navigation.points),
                                                    'reason': model_navigation.reason},
                                'phoneLink': phone_link.status() if phone_link is not None else None,
+                               'ambientDirect': ambient_direct.status() if ambient_direct is not None else None,
                                'diagnostics': diagnostics.snapshot(),
                                'reason': ''})
           diagnostics.end_phase()
@@ -735,6 +760,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                'retryInSeconds': retry_delay, 'wirelessConfigured': peer is not None,
                                'bluetoothConnect': bluetooth_connect,
                                'phoneLink': phone_link.status() if phone_link is not None else None,
+                               'ambientDirect': ambient_direct.status() if ambient_direct is not None else None,
                                'diagnostics': diagnostics.snapshot(),
                                'reason': public_error(error) if transport_name in ('bluetooth', 'phone') else str(error)[:200]})
           next_attempt = time.monotonic() + retry_delay
@@ -759,6 +785,8 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         cleanup.callback(cancel_clicks.close)
         if phone_link is not None:
           cleanup.callback(phone_link.close)
+        if ambient_direct is not None:
+          cleanup.callback(ambient_direct.close)   # first: the lights go dark before the bridge is gone
 
 
 def main():

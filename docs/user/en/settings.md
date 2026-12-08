@@ -27,7 +27,7 @@ The driving model (the internal model running on the comma's own GPU) is changed
 configuration, wired USB, wireless Bluetooth, or phone direct (no Navdy). Wired mode uses direct Comma USB
 or a paired Jetson's USB relay, without Bluetooth fallback. Wireless mode leaves
 USB available for diagnostics. Phone reconnection, ambient BLE and Navigation
-Input are unchanged. Change modes while parked because navigation briefly stops
+Input are unchanged (see below for phone direct). Change modes while parked because navigation briefly stops
 during handover. The first update needs a native build and fresh manager; later
 changes are checked every five seconds plus any in-progress connection attempt.
 
@@ -42,6 +42,27 @@ the address in `/data/navdy/phone.json`, `{"peer": "AA:BB:CC:DD:EE:FF"}`). Keep
 **Navigation Input** on Navdy. The phone bridge only runs while TMAP or Naver
 is open, so guidance starts a few seconds after the app does. Nothing reaches a
 HUD in this mode, and USB, Bluetooth HUD and Jetson relays are not tried.
+
+In phone direct mode the comma also drives the **ambient light** that the Navdy
+used to drive. It connects over Bluetooth LE to the ambient main module (a name
+with Pocket, Lamp, CarLED, Ambient and the like; RZ-Slave sub-modules are left
+alone) and gives the driving light, the 120-second exit light after the car is
+turned off, the door-open light, off in reverse, the overspeed blink, off on
+unlit dark roads (`NavdyAmbientDarkOff`), the cancel double-click off, and Wayon
+manual lighting and profiles by the same rules as the Navdy app. The overspeed
+warning uses fixed camera limits only, while the phone is connected. The address
+of the first module that answers is kept in `/data/navdy/ambient.json` and from
+then on only that module is used; the last Wayon profile is kept in
+`/data/navdy/ambient-profile.json`. Differences from the Navdy: automatic
+brightness of the driver-side zone (zone 1) uses the car's auto-headlamp light
+sensor instead of the Navdy screen's light sensor, with only two levels, 50% by
+day and 2% at night (the sun's height when the sensor gives no reading). The
+module takes one device at a time, so while a broken Navdy is still powered or
+the CarLED phone app holds it, the comma cannot find it and keeps retrying, at
+most a minute apart. On a normal shutdown the comma turns the light off and lets
+go of the module; if power is cut abruptly the module stays in its last state.
+Switching to another connection mode turns the light off and frees the module so
+a Navdy can connect again.
 
 1. Connect the comma device and your phone or computer to the same network.
 2. Open `http://DEVICE-IP:7000` in a browser.

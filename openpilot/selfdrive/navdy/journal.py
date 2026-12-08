@@ -31,7 +31,7 @@ RATE = 8.
 BURST = 16.
 FREE_FLOOR = 64 * 1024 * 1024
 
-TRANSPORT = frozenset(('usb', 'bluetooth', 'jetson', 'phone'))
+TRANSPORT = frozenset(('usb', 'bluetooth', 'jetson', 'phone', 'ambient'))
 POWER = frozenset(('onroad', 'offroad', 'unknown'))
 AMBIENT = frozenset(('disconnected', 'reverse', 'onroad', 'onroad_door', 'offroad', 'offroad_door'))
 REASONS = PUBLIC_ERRORS | frozenset(('Exception', 'subprocess_timeout', 'subprocess_failed')) | frozenset(
@@ -52,7 +52,7 @@ SCHEMA = {
   'kind': frozenset(('bridge_started', 'bridge_stopped', 'policy_changed', 'usb_handover', 'connect_attempt',
                      'connect_failed', 'transport_open', 'transport_closed', 'failure', 'retry_scheduled',
                      'source_baseline', 'source_changed', 'receiver_baseline', 'receiver_changed', 'periodic_status', 'usb_recovery',
-                     'phone_link_connected', 'phone_link_dropped')),
+                     'phone_link_connected', 'phone_link_dropped', 'ambient_link_connected', 'ambient_link_dropped')),
   'phase': frozenset(PHASES), 'transport': TRANSPORT, 'connected': 'bool', 'bluetoothOnly': 'bool',
   'connectedAt': 'number', 'receivedAt': 'number', 'sourceAt': 'number', 'receiverAt': 'number',
   'phaseMs': 'number', 'channel': 'number', 'roundTripMs': 'number', 'retryInSeconds': 'number', 'fastRetry': 'bool',
