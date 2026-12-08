@@ -2,6 +2,7 @@
 frames, reconnect on a negative reply or an unanswered OFF) and the name/address choice of the module."""
 import json
 import queue
+import threading
 import time
 from types import SimpleNamespace as NS
 
@@ -45,6 +46,10 @@ class FakeBus:
     if method == 'StartDiscovery':
       self.world.visible = True
     elif method == 'Connect':
+      self.world.connects.append(path)
+      gate, self.world.gate = self.world.gate, None
+      if gate is not None:
+        gate.wait(5)   # a slow connection attempt
       self.world.connected.add(path)
     elif method == 'Disconnect':
       self.world.connected.discard(path)
@@ -80,7 +85,8 @@ def world(**changes):
   values = {'powered': True, 'visible': True, 'name': 'Pocket Link CTH2-12',
             'flags': ('read', 'write-without-response', 'write'), 'connected': set(), 'calls': [], 'writes': [],
             'buses': [], 'closed': 0, 'logs': [], 'reply': lambda value: [] if value == ACK else [ACK],
-            'lookalike': False, 'resolves': True, 'drop_after_off': False, 'disconnects': []}
+            'lookalike': False, 'resolves': True, 'drop_after_off': False, 'disconnects': [], 'connects': [],
+            'gate': None}
   values.update(changes)
   return NS(**values)
 
@@ -101,6 +107,7 @@ def make(tmp_path, monkeypatch):
   made = []
 
   def build(w, **kwargs):
+    kwargs.setdefault('link_lock', threading.Lock())   # each test its own module, unless it shares one on purpose
     direct = AmbientDirect(config=tmp_path / 'ambient.json', profile_path=tmp_path / 'profile.json',
                            bus_factory=lambda: FakeBus(w), log=lambda kind, **fields: w.logs.append((kind, fields)),
                            **kwargs)
@@ -144,6 +151,7 @@ def test_connects_lights_up_and_leaves_it_dark(make, tmp_path):
   assert direct.status()['state'] == 'connected' and direct.status()['scene']['zones'] == [50, 60]
   direct.close()
   assert written(w)[-1] == OFF and 'Disconnect' in w.calls and w.closed == len(w.buses)
+  assert direct.status()['shutdownOff'] == 'confirmed'
   assert ('ambient_link_connected', {}) in w.logs and ('ambient_link_dropped', {'reason': 'stopped'}) in w.logs
 
 
@@ -255,23 +263,76 @@ def test_a_lookalike_that_fails_gives_way_to_the_real_module(make, tmp_path):
 
 
 def test_a_mode_change_does_not_wait_and_the_next_one_waits_for_the_module(make):
-  mute = []
+  mute, link = [], threading.Lock()
   w = world(reply=lambda value: [] if value == ACK or (value == OFF and mute) else [ACK])
-  old = make(w)
+  old = make(w, link_lock=link)
   old.start()
   assert wait_for(lambda: written(w)[:2] == [START, OFF])
   mute.append(True)   # the final OFF goes unanswered: the old worker waits OFF_REPLY_S before it lets go
   started = time.monotonic()
   old.close(wait=0)
   assert time.monotonic() - started < 0.1, 'the bridge loop goes on'
-  new = make(world(), after=old)
-  new.bus_factory = lambda: FakeBus(w)
+  new = make(w, link_lock=link)
   new.start()
   assert wait_for(lambda: w.calls.count('Connect') == 2)
   assert w.calls.index('Disconnect') < len(w.calls) - 1 - w.calls[::-1].index('Connect'), \
     'the old worker sent its OFF and let go before the new one connected'
   assert not old.alive() and written(w).count(OFF) >= 2
+  assert old.status()['reason'] == 'ambient_off_unanswered' and old.status()['shutdownOff'] == 'unconfirmed'
   new.close()
+
+
+def test_a_worker_never_takes_the_module_before_every_earlier_one_let_go(make):
+  link, gate = threading.Lock(), threading.Event()
+  w = world(gate=gate)   # A's connection attempt hangs
+  a = make(w, link_lock=link)
+  a.start()
+  assert wait_for(lambda: w.connects == [DEV])
+  a.close(wait=0)
+  b = make(w, link_lock=link)
+  b.start()
+  time.sleep(0.3)
+  b.close(wait=0)   # B gives up while still waiting
+  c = make(w, link_lock=link)
+  c.start()
+  time.sleep(0.5)
+  assert w.connects == [DEV] and not w.writes, 'nobody else connects while A may still hold the link'
+  gate.set()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF])
+  assert w.disconnects[:1] == [DEV] and w.connects == [DEV, DEV], 'A let go first; B never connected; then C'
+  assert not a.alive() and not b.alive()
+  c.close()
+
+
+def test_a_device_that_was_already_connected_is_left_alone(make):
+  w = world(lookalike=True)
+  w.connected.add(LOOKALIKE_DEV)   # connected for something else before mode 3 started
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF])
+  assert LOOKALIKE_DEV not in w.disconnects and LOOKALIKE_DEV in w.connected and w.connects == [DEV]
+  direct.close()
+
+
+def test_a_nack_to_the_final_off_is_kept_as_the_reason(make):
+  mute = []
+  w = world(reply=lambda value: [b'\xfc'] if value == OFF and mute else ([] if value == ACK else [ACK]))
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF])
+  mute.append(True)
+  direct.close()
+  status = direct.status()
+  assert (status['state'], status['reason'], status['shutdownOff']) == ('stopped', 'ambient_nack', 'unconfirmed')
+  assert ('ambient_link_dropped', {'reason': 'ambient_nack'}) in w.logs
+
+
+def test_any_valid_module_frame_ends_the_run_of_failures(make):
+  direct = make(world())
+  direct.failures = 3
+  sent = []
+  assert direct._handle(NS(write=sent.append), STATUS, OFF) is False
+  assert direct.failures == 0 and sent == [ACK], 'not an answer to OFF, but the module is there'
 
 
 def test_retry_delay_starts_over_after_a_good_session(make, monkeypatch):

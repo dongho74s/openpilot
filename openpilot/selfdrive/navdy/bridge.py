@@ -405,7 +405,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     usb_faults = UsbFaultRecorder()
     phone_link = None
     ambient_direct = None   # phone direct mode only: the comma drives the ambient module itself (no Navdy HUD)
-    retired_ambient = None  # the last one closed: its worker may still be sending the OFF and letting go
+    retired_ambient = []    # closed ones whose worker may still be sending the OFF and letting go of the module
     phone_waiting_status = -math.inf
     try:
       diagnostics.record('bridge_started')
@@ -463,13 +463,13 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             phone_link.close()
             phone_link = None
           if policy == 'phone_direct' and ambient_direct is None:
-            ambient_direct = AmbientDirect(log=lambda kind, **fields: record_recovery(kind, transport='ambient', **fields),
-                                           after=retired_ambient)
+            # Its worker takes the module only once every earlier worker let go of it (ambient_direct.LINK_LOCK).
+            ambient_direct = AmbientDirect(log=lambda kind, **fields: record_recovery(kind, transport='ambient', **fields))
             ambient_direct.start()
-            retired_ambient = None
           elif policy != 'phone_direct' and ambient_direct is not None:
             ambient_direct.close(wait=0)   # dark, then the module is free for a Navdy again; its worker finishes that
-            retired_ambient, ambient_direct = ambient_direct, None
+            retired_ambient = [old for old in retired_ambient if old.alive()] + [ambient_direct]
+            ambient_direct = None
           if old_policy != policy or (transport is not None and transport_name == 'bluetooth' and peer != transport.peer):
             diagnostics.record('policy_changed', transport=transport_name, bluetoothOnly=bluetooth_only)
             if transport is not None:
@@ -788,8 +788,9 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         cleanup.callback(cancel_clicks.close)
         if phone_link is not None:
           cleanup.callback(phone_link.close)
-        if retired_ambient is not None:
-          cleanup.callback(retired_ambient.close)   # still letting go after a mode change: give it the time
+        for old in retired_ambient:
+          if old.alive():
+            cleanup.callback(old.close)   # still letting go after a mode change: give it the time
         if ambient_direct is not None:
           cleanup.callback(ambient_direct.close)   # first: the lights go dark before the bridge is gone
 

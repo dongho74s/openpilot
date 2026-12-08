@@ -77,9 +77,11 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
 
   class AmbientDirect:
     """The module thread, reduced to what the bridge hands it."""
-    def __init__(self, log=None, after=None):
-      self.updates, self.started, self.closed, self.wait, self.after = [], False, None, None, after
+    def __init__(self, log=None):
+      self.updates, self.started, self.closed, self.wait = [], False, None, None
       state.ambients.append(self)
+    def alive(self):
+      return self.closed is None
     def start(self):
       self.started = True
     def update(self, payload, *, dark, camera_limit):
@@ -213,8 +215,7 @@ def test_leaving_phone_direct_hands_the_lights_back(monkeypatch, tmp_path):
   assert ambient.wait == 0, 'a mode change does not hold up the bridge loop while the module lets go'
   again = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if 104 <= now < 106 else 3)
   first, second = again.ambients
-  assert second.after is first and first.wait == 0 and second.wait is None, \
-    'the next one waits for the last worker; at exit close() takes its usual time'
+  assert first.wait == 0 and second.wait is None, 'at exit close() takes its usual time'
   back = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if now < 104 else 3)
   [late] = back.ambients
   assert late.updates[0][0] >= 104 and late.closed is not None, 'opened when the mode turns to phone direct'

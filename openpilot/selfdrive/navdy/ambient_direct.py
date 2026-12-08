@@ -45,9 +45,11 @@ REPLY_WAIT_S = 0.15           # a module reply usually comes within a few tens o
 OFF_REPLY_S = 1.5             # v154: a final OFF needs the module's reply, not only the ATT write
 TICK_S = 0.033
 CLOSE_S = 2.5               # at bridge exit: OFF_REPLY_S for the OFF's answer, then StopNotify and Disconnect
-RELEASE_S = 10.0            # a new worker waits this long for the previous one to let go of the module
 RETRY_S = (5.0, 10.0, 20.0, 40.0, 60.0)
 NACKS = (0xfc, 0xf0, 0xf3)
+
+
+LINK_LOCK = threading.Lock()   # one worker at a time drives the module: a closing one finishes its OFF and Disconnect first
 
 
 class AmbientError(ConnectionError):
@@ -209,14 +211,14 @@ class Session:
 class AmbientDirect:
   """The ambient lights in phone direct mode: the bridge calls update() every loop, a thread does the rest."""
   def __init__(self, *, config=CONFIG_PATH, profile_path=PROFILE_PATH, bus_factory=Bluez, monotonic=time.monotonic,
-               wall=time.time, log=None, after=None):  # noqa: TID251 -- the sun and Wayon's expiresAt need the wall clock
+               wall=time.time, log=None, link_lock=LINK_LOCK):  # noqa: TID251 -- the sun and Wayon's expiresAt need the wall clock
     self.config = config
     self.profile_path = profile_path
     self.bus_factory = bus_factory
     self.monotonic = monotonic
     self.wall = wall
     self.log = log or (lambda *args, **kwargs: None)
-    self.after = after                # an earlier AmbientDirect whose worker may still be letting go of the module
+    self.link_lock = link_lock        # held by the worker from before it connects until it let go of the module
     self.lock = threading.Lock()
     self.scene = AmbientScene(read_profile(profile_path))
     self.stop_event = threading.Event()
@@ -232,6 +234,7 @@ class AmbientDirect:
     self.replies = 0
     self.unanswered = 0
     self.candidate = None             # address of a module picked by name, until it answers
+    self.shutdown_off = None          # 'confirmed' or 'unconfirmed' once close() asked for the final OFF (v156)
     self.failed = {}                  # address -> when a module picked by name last failed before answering
 
   def _clocks(self):
@@ -268,8 +271,8 @@ class AmbientDirect:
     """Leave the lights dark (the module keeps its last state without us), then let go of the module.
 
     A connected worker sends the OFF, waits for its answer (at most OFF_REPLY_S) and disconnects on its own; close()
-    waits up to `wait` for that (0 for a mode change: the bridge loop goes on, and the next AmbientDirect waits for this
-    worker before it connects)."""
+    waits up to `wait` for that (0 for a mode change: the bridge loop goes on, and the next AmbientDirect's worker
+    cannot take the module before this one let go of it, see LINK_LOCK)."""
     with self.lock:
       if not self.closing:
         self.closing = True
@@ -286,7 +289,7 @@ class AmbientDirect:
       return {'state': self.state, 'reason': self.reason, 'failures': self.failures,
               'connectedFor': round(now - self.connected_at, 1) if self.connected_at is not None else None,
               'writes': self.writes, 'replies': self.replies, 'unanswered': self.unanswered,
-              'skippedModules': len(self.failed), 'scene': self.scene.status()}
+              'skippedModules': len(self.failed), 'shutdownOff': self.shutdown_off, 'scene': self.scene.status()}
 
   # --- worker ---
   def _set_state(self, state, reason=''):
@@ -296,17 +299,19 @@ class AmbientDirect:
   def _done(self):
     return self.stop_event.is_set() or self.closing
 
-  def _wait_for_previous(self):
-    after, self.after = self.after, None
-    if after is None:
-      return
-    self._set_state('waiting_previous')
-    deadline = self.monotonic() + RELEASE_S
-    while after.alive() and not self._done() and self.monotonic() < deadline:
-      after.thread.join(timeout=0.1)
-
   def _run(self):
-    self._wait_for_previous()
+    self._set_state('waiting_previous')
+    while not self.link_lock.acquire(timeout=0.2):
+      if self._done():
+        self._set_state('stopped', 'stopped')
+        return
+    try:
+      self._attempts()
+    finally:
+      self._close_bus()
+      self.link_lock.release()
+
+  def _attempts(self):
     while not self._done():
       try:
         if self.bus is None:
@@ -318,7 +323,9 @@ class AmbientDirect:
           self.failures += 1
           if self.candidate is not None:
             self.failed[self.candidate] = self.monotonic()   # next time, another module that fits the name first
-        self._drop(_reason(error))
+        elif self.shutdown_off is None and self.closing:
+          self.shutdown_off = 'unconfirmed'
+        self._drop(_reason(error))   # closing or not, the reason stays what it was (a NACK, an unanswered OFF, ...)
         self._close_bus()   # the next attempt starts from a fresh bus connection
       else:
         self._drop('stopped')
@@ -326,7 +333,6 @@ class AmbientDirect:
       if self._done():
         break
       self.stop_event.wait(RETRY_S[min(self.failures, len(RETRY_S)) - 1] if self.failures else RETRY_S[0])
-    self._close_bus()
 
   def _close_bus(self):
     bus, self.bus = self.bus, None
@@ -401,8 +407,10 @@ class AmbientDirect:
     self.candidate = mac if address is None else None
     self._set_state('connecting')
     session = None
+    opened = False   # only a link this worker opened (or tried to) is ours to take down on a failure
     try:
       if self.bus.get(device, DEVICE, 'Connected') is not True:
+        opened = True
         self.bus.call(device, DEVICE, 'Connect', timeout=CONNECT_S)
       deadline = self.monotonic() + RESOLVE_S
       while self.bus.get(device, DEVICE, 'ServicesResolved') is not True:
@@ -438,9 +446,10 @@ class AmbientDirect:
     except Exception:
       # Connect may have gone through (or still be under way) even when this failed: BlueZ would keep the link, and
       # the module takes one central at a time. Device1.Disconnect also cancels a connection attempt in progress.
+      # A device that was already connected and turned out not to be the module is left alone.
       if session is not None:
         session.close()
-      else:
+      elif opened:
         try:
           self.bus.call(device, DEVICE, 'Disconnect', timeout=2.0)
         except Exception:
@@ -459,6 +468,8 @@ class AmbientDirect:
         closing = self.closing
       if packet is None:
         if closing:
+          if self.shutdown_off is None:
+            self.shutdown_off = 'confirmed'
           return   # the OFF went out and was answered: _run disconnects
         self._handle(session, session.receive(TICK_S), None)
         continue
@@ -479,15 +490,13 @@ class AmbientDirect:
           self.unanswered += 1
         if packet == OFF:
           raise AmbientError('ambient_off_unanswered')   # the next connection restores OFF
-      else:
-        self.failures = 0   # the module answers: the next drop retries after the shortest delay again (v154)
-        if self.candidate is not None:
-          mac, self.candidate = self.candidate, None
-          self.failed.pop(mac, None)
-          try:
-            write_json(self.config, {'address': mac})   # from now on this module only
-          except OSError:
-            pass
+      elif self.candidate is not None:
+        mac, self.candidate = self.candidate, None
+        self.failed.pop(mac, None)
+        try:
+          write_json(self.config, {'address': mac})   # from now on this module only
+        except OSError:
+          pass
       self.stop_event.wait(WRITE_GAP_S)
 
   def _handle(self, session, value, command) -> bool:
@@ -501,17 +510,16 @@ class AmbientDirect:
       return False
     with self.lock:
       self.replies += 1
+      self.failures = 0   # v154: any valid module response ends the run of failures (the next retry is the shortest)
     if reply[0] == 0x2e:
       session.write(ACK)   # the HUD answered every module frame with FF
     return command is not None and answers(reply, command)
 
   def _drop(self, reason):
-    if self._done():
-      reason = 'stopped'
     with self.lock:
       session, self.session = self.session, None
       self.connected_at = None
-      self.state, self.reason = ('stopped' if reason == 'stopped' else 'retrying'), reason
+      self.state, self.reason = ('stopped' if self._done() else 'retrying'), reason
       self.scene.set_connected(False, *self._clocks())
     if session is not None:
       session.close()
