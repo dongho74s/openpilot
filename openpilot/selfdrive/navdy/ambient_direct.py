@@ -44,7 +44,8 @@ WRITE_GAP_S = 0.03            # the HUD's lane: one frame (two packets) per 66 m
 REPLY_WAIT_S = 0.15           # a module reply usually comes within a few tens of ms; the next write waits this long
 OFF_REPLY_S = 1.5             # v154: a final OFF needs the module's reply, not only the ATT write
 TICK_S = 0.033
-CLOSE_S = 1.5
+CLOSE_S = 2.5               # at bridge exit: OFF_REPLY_S for the OFF's answer, then StopNotify and Disconnect
+RELEASE_S = 10.0            # a new worker waits this long for the previous one to let go of the module
 RETRY_S = (5.0, 10.0, 20.0, 40.0, 60.0)
 NACKS = (0xfc, 0xf0, 0xf3)
 
@@ -208,17 +209,18 @@ class Session:
 class AmbientDirect:
   """The ambient lights in phone direct mode: the bridge calls update() every loop, a thread does the rest."""
   def __init__(self, *, config=CONFIG_PATH, profile_path=PROFILE_PATH, bus_factory=Bluez, monotonic=time.monotonic,
-               wall=time.time, log=None):  # noqa: TID251 -- the sun and Wayon's expiresAt need the wall clock
+               wall=time.time, log=None, after=None):  # noqa: TID251 -- the sun and Wayon's expiresAt need the wall clock
     self.config = config
     self.profile_path = profile_path
     self.bus_factory = bus_factory
     self.monotonic = monotonic
     self.wall = wall
     self.log = log or (lambda *args, **kwargs: None)
+    self.after = after                # an earlier AmbientDirect whose worker may still be letting go of the module
     self.lock = threading.Lock()
     self.scene = AmbientScene(read_profile(profile_path))
     self.stop_event = threading.Event()
-    self.drained = threading.Event()
+    self.closing = False
     self.thread = None
     self.bus = None
     self.session = None
@@ -229,7 +231,8 @@ class AmbientDirect:
     self.writes = 0
     self.replies = 0
     self.unanswered = 0
-    self.unremembered = False
+    self.candidate = None             # address of a module picked by name, until it answers
+    self.failed = {}                  # address -> when a module picked by name last failed before answering
 
   def _clocks(self):
     return int(self.monotonic() * 1000), int(self.wall() * 1000)
@@ -240,11 +243,16 @@ class AmbientDirect:
       self.thread = threading.Thread(target=self._run, name='navdy-ambient-direct', daemon=True)
       self.thread.start()
 
+  def alive(self) -> bool:
+    return self.thread is not None and self.thread.is_alive()
+
   def update(self, payload: dict, *, dark, camera_limit: int):
     """One display payload (onroad, displayPower, doorOpen, gear, ambientOverride, vEgoKph)."""
     speed = payload.get('vEgoKph')
     speed = int(round(speed)) if isinstance(speed, (int, float)) and math.isfinite(speed) else 0
     with self.lock:
+      if self.closing:
+        return
       now, wall = self._clocks()
       self.scene.feed(payload, now, wall, brightness=auto_brightness(dark, wall / 1000), speed_kph=max(0, speed),
                       camera_limit=int(camera_limit or 0))
@@ -256,18 +264,21 @@ class AmbientDirect:
       except OSError:
         pass
 
-  def close(self):
-    """Leave the lights dark (the module keeps its last state without us), then stop the thread and disconnect."""
+  def close(self, wait=CLOSE_S):
+    """Leave the lights dark (the module keeps its last state without us), then let go of the module.
+
+    A connected worker sends the OFF, waits for its answer (at most OFF_REPLY_S) and disconnects on its own; close()
+    waits up to `wait` for that (0 for a mode change: the bridge loop goes on, and the next AmbientDirect waits for this
+    worker before it connects)."""
     with self.lock:
-      self.scene.shutdown()
-      pending = self.scene.connected and bool(self.scene.queue)
-    if pending and self.thread is not None:
-      self.drained.clear()
-      self.drained.wait(CLOSE_S)
-    self.stop_event.set()
-    if self.thread is not None:
-      self.thread.join(timeout=1.0)   # a BlueZ call in flight may outlast this; the daemon thread then ends on its own
-      self.thread = None
+      if not self.closing:
+        self.closing = True
+        self.scene.shutdown()
+      connected = self.session is not None
+    if not connected:
+      self.stop_event.set()   # finding or connecting: nothing to tell the module, stop now
+    if self.thread is not None and wait > 0:
+      self.thread.join(timeout=wait)
 
   def status(self) -> dict:
     with self.lock:
@@ -275,31 +286,47 @@ class AmbientDirect:
       return {'state': self.state, 'reason': self.reason, 'failures': self.failures,
               'connectedFor': round(now - self.connected_at, 1) if self.connected_at is not None else None,
               'writes': self.writes, 'replies': self.replies, 'unanswered': self.unanswered,
-              'scene': self.scene.status()}
+              'skippedModules': len(self.failed), 'scene': self.scene.status()}
 
   # --- worker ---
   def _set_state(self, state, reason=''):
     with self.lock:
       self.state, self.reason = state, reason
 
+  def _done(self):
+    return self.stop_event.is_set() or self.closing
+
+  def _wait_for_previous(self):
+    after, self.after = self.after, None
+    if after is None:
+      return
+    self._set_state('waiting_previous')
+    deadline = self.monotonic() + RELEASE_S
+    while after.alive() and not self._done() and self.monotonic() < deadline:
+      after.thread.join(timeout=0.1)
+
   def _run(self):
-    while not self.stop_event.is_set():
+    self._wait_for_previous()
+    while not self._done():
       try:
         if self.bus is None:
           self.bus = self.bus_factory()
         self._connect()
         self._serve()
       except Exception as error:   # BlueZ, D-Bus or module trouble: always a retry, never a dead thread
-        self.failures += 1
+        if not self._done():
+          self.failures += 1
+          if self.candidate is not None:
+            self.failed[self.candidate] = self.monotonic()   # next time, another module that fits the name first
         self._drop(_reason(error))
         self._close_bus()   # the next attempt starts from a fresh bus connection
       else:
         self._drop('stopped')
-      if self.stop_event.is_set():
+      self.candidate = None
+      if self._done():
         break
       self.stop_event.wait(RETRY_S[min(self.failures, len(RETRY_S)) - 1] if self.failures else RETRY_S[0])
     self._close_bus()
-    self.drained.set()
 
   def _close_bus(self):
     bus, self.bus = self.bus, None
@@ -310,93 +337,115 @@ class AmbientDirect:
         pass
 
   @staticmethod
-  def _find(objects, address):
-    """The remembered module, or else the strongest module the name filter accepts."""
+  def _find(objects, address, failed=None):
+    """(path, address) of the remembered module, or else of the module the name filter accepts that failed least
+    recently (never failed first), strongest first; (None, None) when there is none."""
     found = []
     for path, interfaces in objects.items():
       props = interfaces.get(DEVICE)
       if props is None:
         continue
+      mac = str(props.get('Address', '')).upper()
       if address is not None:
-        if str(props.get('Address', '')).upper() == address:
-          return path
+        if mac == address:
+          return path, mac
       elif module_name(props.get('Name') or props.get('Alias')):
         rssi = props.get('RSSI')
-        found.append((rssi if isinstance(rssi, int) else -999, path))
-    return max(found)[1] if found else None
+        last = (failed or {}).get(mac)
+        found.append((last is None, -(last or 0.0), rssi if isinstance(rssi, int) else -999, path, mac))
+    if not found:
+      return None, None
+    best = max(found)
+    return best[3], best[4]
 
   def _locate(self):
-    """The module's BlueZ device path, scanning LE for up to SCAN_S when BlueZ does not know it yet."""
+    """(device path, remembered address, module address). Scans LE for up to SCAN_S when BlueZ does not know the
+    module yet, or when every module it knows by name already failed (then the one that failed longest ago)."""
     address = read_address(self.config)
     objects = self.bus.objects()
     adapters = [path for path, interfaces in objects.items()
                 if ADAPTER in interfaces and interfaces[ADAPTER].get('Powered') is True]
     if not adapters:
       raise AmbientError('ambient_adapter_off')
-    path = self._find(objects, address)
-    if path is not None:
-      return path, address
+
+    def fresh(objects):
+      path, mac = self._find(objects, address, self.failed)
+      return path is not None and (address is not None or mac not in self.failed), path, mac
+
+    ok, path, mac = fresh(objects)
+    if ok:
+      return path, address, mac
     self._set_state('scanning')
     adapter = adapters[0]
     try:
       self.bus.call(adapter, ADAPTER, 'SetDiscoveryFilter', 'a{sv}', ({'Transport': ('s', 'le')},))
       self.bus.call(adapter, ADAPTER, 'StartDiscovery')
       deadline = self.monotonic() + SCAN_S
-      while self.monotonic() < deadline and not self.stop_event.is_set():
+      while self.monotonic() < deadline and not self._done():
         self.stop_event.wait(0.5)
-        path = self._find(self.bus.objects(), address)
-        if path is not None:
-          return path, address
+        ok, path, mac = fresh(self.bus.objects())
+        if ok:
+          return path, address, mac
     finally:
       try:
         self.bus.call(adapter, ADAPTER, 'StopDiscovery')
       except Exception:
         pass
-    raise AmbientError('ambient_not_found')
+    if path is None or self._done():
+      raise AmbientError('stopped' if self._done() else 'ambient_not_found')
+    return path, address, mac
 
   def _connect(self):
     self._set_state('finding')
-    device, address = self._locate()
+    device, address, mac = self._locate()
+    self.candidate = mac if address is None else None
     self._set_state('connecting')
-    if self.bus.get(device, DEVICE, 'Connected') is not True:
-      self.bus.call(device, DEVICE, 'Connect', timeout=CONNECT_S)
-    deadline = self.monotonic() + RESOLVE_S
-    while self.bus.get(device, DEVICE, 'ServicesResolved') is not True:
-      if self.monotonic() > deadline or self.stop_event.is_set():
-        raise AmbientError('ambient_services_timeout')
-      self.stop_event.wait(0.2)
-    objects = self.bus.objects()
-    services = {path for path, interfaces in objects.items()
-                if path.startswith(device + '/') and str(interfaces.get(GATT_SERVICE, {}).get('UUID', '')).lower() in SERVICES}
-    chars = {}
-    for path, interfaces in objects.items():
-      props = interfaces.get(GATT_CHAR)
-      if props is not None and props.get('Service') in services:
-        chars[str(props.get('UUID', '')).lower()] = (path, props)
-    if WRITE_UUID not in chars or NOTIFY_UUID not in chars:
-      raise AmbientError('ambient_no_service')
-    write_path, write_props = chars[WRITE_UUID]
-    notify_path = chars[NOTIFY_UUID][0]
-    handle = self.bus.subscribe(device)
-    session = Session(self.bus, device, write_path, notify_path,
-                      'write-without-response' in (write_props.get('Flags') or []), handle)
+    session = None
     try:
+      if self.bus.get(device, DEVICE, 'Connected') is not True:
+        self.bus.call(device, DEVICE, 'Connect', timeout=CONNECT_S)
+      deadline = self.monotonic() + RESOLVE_S
+      while self.bus.get(device, DEVICE, 'ServicesResolved') is not True:
+        if self.monotonic() > deadline or self._done():
+          raise AmbientError('stopped' if self._done() else 'ambient_services_timeout')
+        self.stop_event.wait(0.2)
+      objects = self.bus.objects()
+      services = {path for path, interfaces in objects.items() if path.startswith(device + '/')
+                  and str(interfaces.get(GATT_SERVICE, {}).get('UUID', '')).lower() in SERVICES}
+      chars = {}
+      for path, interfaces in objects.items():
+        props = interfaces.get(GATT_CHAR)
+        if props is not None and props.get('Service') in services:
+          chars[str(props.get('UUID', '')).lower()] = (path, props)
+      if WRITE_UUID not in chars or NOTIFY_UUID not in chars:
+        raise AmbientError('ambient_no_service')
+      write_path, write_props = chars[WRITE_UUID]
+      notify_path = chars[NOTIFY_UUID][0]
+      session = Session(self.bus, device, write_path, notify_path,
+                        'write-without-response' in (write_props.get('Flags') or []), self.bus.subscribe(device))
       try:
         self.bus.call(notify_path, GATT_CHAR, 'StartNotify')
       except Exception as error:
         if 'InProgress' not in type(error).__name__ + str(error):   # already notifying (a previous session) is fine
           raise
       with self.lock:
-        if self.stop_event.is_set():
+        if self._done():
           raise AmbientError('stopped')
         self.session = session
         self.connected_at = self.monotonic()
         self.state, self.reason = 'connected', ''
         self.scene.set_connected(True, *self._clocks())   # START first, then the state the lights should be in
     except Exception:
-      session.close()
+      # Connect may have gone through (or still be under way) even when this failed: BlueZ would keep the link, and
+      # the module takes one central at a time. Device1.Disconnect also cancels a connection attempt in progress.
+      if session is not None:
+        session.close()
+      else:
+        try:
+          self.bus.call(device, DEVICE, 'Disconnect', timeout=2.0)
+        except Exception:
+          pass
       raise
-    self.unremembered = address is None   # remembered once it answers, so a stranger's module never replaces it
     self.log('ambient_link_connected')
 
   def _serve(self):
@@ -407,9 +456,10 @@ class AmbientDirect:
       with self.lock:
         self.scene.tick(*self._clocks())
         packet = self.scene.take()
-        if packet is None:
-          self.drained.set()
+        closing = self.closing
       if packet is None:
+        if closing:
+          return   # the OFF went out and was answered: _run disconnects
         self._handle(session, session.receive(TICK_S), None)
         continue
       session.write(packet)
@@ -429,12 +479,15 @@ class AmbientDirect:
           self.unanswered += 1
         if packet == OFF:
           raise AmbientError('ambient_off_unanswered')   # the next connection restores OFF
-      elif self.unremembered:
-        self.unremembered = False
-        try:
-          write_json(self.config, {'address': str(self.bus.get(session.device, DEVICE, 'Address')).upper()})
-        except Exception:
-          pass
+      else:
+        self.failures = 0   # the module answers: the next drop retries after the shortest delay again (v154)
+        if self.candidate is not None:
+          mac, self.candidate = self.candidate, None
+          self.failed.pop(mac, None)
+          try:
+            write_json(self.config, {'address': mac})   # from now on this module only
+          except OSError:
+            pass
       self.stop_event.wait(WRITE_GAP_S)
 
   def _handle(self, session, value, command) -> bool:
@@ -453,7 +506,7 @@ class AmbientDirect:
     return command is not None and answers(reply, command)
 
   def _drop(self, reason):
-    if self.stop_event.is_set():
+    if self._done():
       reason = 'stopped'
     with self.lock:
       session, self.session = self.session, None

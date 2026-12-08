@@ -50,9 +50,11 @@ alone) and gives the driving light, the 120-second exit light after the car is
 turned off, the door-open light, off in reverse, the overspeed blink, off on
 unlit dark roads (`NavdyAmbientDarkOff`), the cancel double-click off, and Wayon
 manual lighting and profiles by the same rules as the Navdy app. The overspeed
-warning uses fixed camera limits only, while the phone is connected. The address
-of the first module that answers is kept in `/data/navdy/ambient.json` and from
-then on only that module is used; the last Wayon profile is kept in
+warning uses fixed camera limits only, while the phone is connected. When
+several devices match the name, they are tried in turn until the main module
+answers. The address of the first module that answers is kept in
+`/data/navdy/ambient.json` and from then on only that module is used, so delete
+that file after replacing the module. The last Wayon profile is kept in
 `/data/navdy/ambient-profile.json`. Differences from the Navdy: automatic
 brightness of the driver-side zone (zone 1) uses the car's auto-headlamp light
 sensor instead of the Navdy screen's light sensor, with only two levels, 50% by

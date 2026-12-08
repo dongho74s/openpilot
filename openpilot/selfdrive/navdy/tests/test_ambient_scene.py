@@ -149,13 +149,13 @@ def test_reverse_is_dark_at_once():
   lit(rig, 50, 60)
 
 
-def test_no_vehicle_data_fades_out_after_three_seconds():
+def test_no_vehicle_data_is_dark_after_three_seconds():
   rig = driving()
   rig.mark()
   rig.run(2900, {'displayPower': 'unknown'})
   assert not rig.sent, 'an unknown power state is no data, not an instruction'
   rig.run(1300)
-  assert rig.sent[-1] == OFF and rig.scene.timed_out
+  assert rig.sent == [OFF] and rig.scene.timed_out, 'v198 blocks output once timed out: OFF at once, no fade'
   rig.feed(DRIVE)
   rig.run(1200, DRIVE)
   lit(rig, 50, 60)
@@ -275,10 +275,77 @@ def test_reconnect_restores_and_shutdown_leaves_it_dark():
   rig.mark()
   rig.scene.set_connected(True, rig.now, rig.wall())
   rig.pump()
-  assert rig.sent == [START, color_packet(ORANGE, ORANGE), brightness_packet(True, 50, 60)]
+  assert rig.sent == [START]
+  rig.run(1200, DRIVE)
+  lit(rig, 50, 60)
+  assert OFF not in rig.sent, 'the target again, faded in like the HUD (restoreActiveStateAfterConnect)'
   rig.mark()
   rig.scene.shutdown()
   rig.pump()
   assert rig.sent == [OFF]
   rig.run(5000)
   assert rig.sent == [OFF], 'no timer survives the shutdown'
+  rig.feed(DRIVE)
+  rig.run(6000, DRIVE)
+  rig.scene.set_connected(False, rig.now, rig.wall())
+  rig.scene.set_connected(True, rig.now, rig.wall())
+  rig.pump()
+  assert set(rig.sent) <= {START, OFF}, 'nothing lights up after a shutdown'
+
+
+def test_a_module_that_comes_back_after_the_data_stopped_stays_dark():
+  rig = driving()
+  rig.scene.set_connected(False, rig.now, rig.wall())
+  rig.run(4000)   # no vehicle data while the module is away
+  rig.mark()
+  rig.scene.set_connected(True, rig.now, rig.wall())
+  rig.run(2000)
+  assert rig.sent == [START, OFF], rig.levels()
+
+
+def test_reverse_during_a_warning_ends_it_and_it_can_start_again():
+  rig = driving()
+  rig.run(2500, DRIVE, speed=62, limit=60)
+  assert rig.scene.overspeed
+  rig.feed({**DRIVE, 'gear': 'reverse'}, speed=62, limit=60)
+  assert not rig.scene.overspeed and not rig.scene.requested_overspeed, 'hardAmbientOff ends the warning'
+  rig.feed(DRIVE, speed=62, limit=60)
+  rig.mark()
+  rig.run(2500, DRIVE, speed=62, limit=60)
+  assert rig.scene.overspeed and rig.last()[1] == color_packet(RED, ORANGE), 'warned again, not stuck in driving colors'
+
+
+def test_a_profile_turned_back_on_while_driving_follows_the_light_again():
+  rig = driving()
+  rig.feed({**DRIVE, 'ambientOverride': {'mode': 'profile', 'profile': {**scene_module.DEFAULT_PROFILE, 'enabled': False}}})
+  rig.run(1200, DRIVE)
+  assert rig.sent[-1] == OFF
+  rig.feed({**DRIVE, 'ambientOverride': {'mode': 'profile', 'profile': scene_module.DEFAULT_PROFILE}})
+  rig.run(1200, DRIVE)
+  lit(rig, 50, 60)
+  rig.run(6000, DRIVE, brightness=2)
+  lit(rig, 2, 60)
+
+
+def test_ignition_off_with_a_door_change_is_not_a_hidden_exit_courtesy():
+  rig = driving()
+  command = manual('wayon-door', rig.wall())
+  rig.feed({**DRIVE, 'doorOpen': True, 'ambientOverride': command})
+  rig.feed({**PARKED, 'ambientOverride': command})   # door closed and ignition off in the same sample
+  rig.run(2000, {**PARKED, 'ambientOverride': command})
+  rig.feed({**PARKED, 'ambientOverride': {'mode': 'auto'}})
+  rig.run(1500, PARKED)
+  assert not rig.scene.exit_courtesy and rig.sent[-1] == OFF
+
+
+def test_the_warning_ends_with_the_profile_fade():
+  profile = {**scene_module.DEFAULT_PROFILE, 'timing': {'fadeMilliseconds': 4000}}
+  rig = Rig(profile)
+  rig.feed(DRIVE)
+  rig.run(5000, DRIVE)
+  rig.run(2500, DRIVE, speed=62, limit=60)
+  assert rig.scene.overspeed
+  rig.run(3500, DRIVE, speed=60, limit=60)
+  assert not rig.scene.overspeed and rig.scene.fade_ms == 4000, 'beginRestoreFade uses the profile fade'
+  rig.run(5000, DRIVE, speed=60, limit=60)
+  lit(rig, 50, 60)

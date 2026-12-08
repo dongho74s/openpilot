@@ -105,6 +105,40 @@ def test_finds_the_phone_by_sdp_when_bluez_has_no_service_record(tmp_path):
                                                  other: subprocess.TimeoutExpired('sdptool', 8)}))._find()
 
 
+def test_a_stale_cached_service_does_not_hide_the_phone_that_serves_it(tmp_path):
+  other = 'AA:BB:CC:DD:EE:FF'
+  infos = {PHONE: info('Galaxy Z Fold7', navdy_uuid=False), other: info('Old phone'), NAVDY: info('Navdy-4823', icon='')}
+  listing = LISTING + f'Device {other} Old phone\n'
+  calls = []
+  sdp = {PHONE: SDP, other: SDP.replace('1992b7d7', '0000abcd')}   # the old phone listed the UUID once, not now
+  link = PhoneLink(PhoneHud(), config=tmp_path / 'phone.json', command=bluez(listing, infos, sdp=sdp, calls=calls))
+  assert link._find() == (PHONE, 17)
+  assert [c for c in calls if c[0] == 'sdptool'] == [['sdptool', 'browse', other], ['sdptool', 'browse', PHONE]], \
+    'the cached one is asked first, then the others'
+
+
+def test_no_rfcomm_attempt_once_closed_during_the_service_query(tmp_path):
+  release, asked = threading.Event(), threading.Event()
+  sockets = []
+  plain = bluez(LISTING, {PHONE: info('Galaxy Z Fold7'), NAVDY: info('Navdy-4823', icon='')})
+
+  def command(args, **kwargs):
+    if args[0] == 'sdptool':
+      asked.set()
+      release.wait(3)
+    return plain(args, **kwargs)
+  link = PhoneLink(PhoneHud(), config=tmp_path / 'phone.json', command=command,
+                   socket_factory=lambda *a: sockets.append(a))
+  link.start()
+  assert asked.wait(3)
+  thread = link.thread
+  link.stop_event.set()   # what close() does first; its join would time out while the query is held
+  link._drop('stopped')
+  release.set()
+  thread.join(3)
+  assert not thread.is_alive() and not sockets and link.status()['state'] == 'stopped'
+
+
 def test_a_configured_address_must_already_be_bonded(tmp_path):
   config = tmp_path / 'phone.json'
   config.write_text(json.dumps({'peer': PHONE}))

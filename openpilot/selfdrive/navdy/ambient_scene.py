@@ -188,6 +188,7 @@ class AmbientScene:
     self.now = 0
     self.wall = 0
     self.connected = False
+    self.shut = False                # shutdown(): the bridge let go; nothing lights up again
     self.reverse = False
     self.overspeed = False
     self.requested_overspeed = False
@@ -249,13 +250,19 @@ class AmbientScene:
     if not connected:
       self.queue.clear()
       return
-    self.queue.insert(0, START)
-    if not self.timers.pending('fade'):
-      # restoreActiveStateAfterConnect: the module keeps whatever it last got; resend the state it should be in.
-      if self.reverse or not self.active or (self.current[0] == 0 and self.current[1] == 0):
-        self._send(OFF)
-      else:
-        self._send_frame(color_packet(*self.current_rgb), brightness_packet(True, *self.current))
+    # restoreActiveStateAfterConnect (v198): the module keeps whatever it last got, so START, then the state it should
+    # be in. Reverse, no vehicle data for 3 s, or shutdown: OFF. A running warning starts over; lights fade to target.
+    self.queue = [START]
+    if self._output_blocked():
+      self._send(OFF)
+    elif self.overspeed:
+      self._start_blink(resend=True)
+    elif self.active:
+      self._fade(self.target[0], self.target[1], self._profile_fade_ms(), self.target_rgb, resend=True)
+      if self.onroad:
+        self.timers.post('brightness_sync', self.now, self._profile_fade_ms())
+    else:
+      self._send(OFF)
 
   def tick(self, now: int, wall: int):
     self.now, self.wall = max(self.now, now), wall
@@ -291,8 +298,15 @@ class AmbientScene:
   def _timing(self, name, fallback, low, high):
     return max(low, min(high, _int(self._section('timing').get(name), fallback)))
 
+  def _profile_fade_ms(self):
+    return self._timing('fadeMilliseconds', NORMAL_FADE_MS, 200, 5000)
+
   def _fade_ms(self):
-    return 0 if self.instant else self._timing('fadeMilliseconds', NORMAL_FADE_MS, 200, 5000)
+    return 0 if self.instant else self._profile_fade_ms()
+
+  def _output_blocked(self):
+    """ambientOutputBlocked (v198): shutting down, reverse, or the vehicle data timed out. Every fade is then an OFF."""
+    return self.shut or self.reverse or self.timed_out
 
   def _door_close_ms(self):
     return self._timing('doorCloseDelaySeconds', 20, 0, 120) * 1000
@@ -388,10 +402,7 @@ class AmbientScene:
     self._stop_brightness_sync()
     self._cancel_offroad()
     self.events.append('vehicle_data_timeout')
-    if self.reverse:
-      self._hard_off()
-    else:
-      self._fade(0, 0, NORMAL_FADE_MS)
+    self._fade(0, 0, NORMAL_FADE_MS)   # timed out: output is blocked, so this is the HUD's immediate OFF
 
   def _set_gear(self, gear):
     gear = normalize_gear(gear)
@@ -459,8 +470,8 @@ class AmbientScene:
         self._fade(self._offroad_door1(), self._offroad_door2(), self._fade_ms())
       return
     if self.manual:
-      if not first and onroad_changed and self._exit_wanted():
-        self.exit_skipped_at = self.now   # v195: the manual command hid the exit courtesy
+      if not first and onroad_changed and not door_changed and self._exit_wanted():
+        self.exit_skipped_at = self.now   # v195: the manual command hid the exit courtesy (not with a door change)
       self._cancel_offroad()
       self._fade(self._normal1(), self._normal2(), self._fade_ms())
       return
@@ -633,9 +644,13 @@ class AmbientScene:
     if not self._master():
       self.exit_skipped_at = 0
       self._hard_off()
-    elif not self.reverse:
-      if not (was_manual and self._restore_exit_courtesy()):
-        self._apply_targets()
+    elif self.reverse:
+      self.exit_skipped_at = 0
+    elif self.onroad and not self.timed_out:
+      self.exit_skipped_at = 0
+      self._start_brightness_sync()   # v198: driving, the brightness polling (stopped by an earlier OFF) starts again
+    elif not (was_manual and self._restore_exit_courtesy()):
+      self._apply_targets()
 
   # --- overspeed ---
   def _camera_speed(self, speed, limit):
@@ -678,14 +693,14 @@ class AmbientScene:
     else:
       self._stop_blink()
 
-  def _start_blink(self):
+  def _start_blink(self, resend=False):
     if not self.onroad or self.reverse or self.timed_out:
       return
     self._stop_blink()
     self._stop_brightness_sync()
     self.active = True
     fade = self._fade_ms()
-    self._fade(self.brightness, self._warning2(), fade, self._warning_colors())
+    self._fade(self.brightness, self._warning2(), fade, self._warning_colors(), resend=resend)
     self.timers.post('warning_start', self.now, fade)
 
   def _run_warning_start(self):
@@ -727,12 +742,13 @@ class AmbientScene:
     self.warning_started = self.low_light_warning = self.day_dimmed = False
 
   def _restore_fade(self):
+    """beginRestoreFade (v198): the profile's fade back to the driving light, then brightness polling 5 s later."""
     self.timers.cancel('blink')
     self._stop_blink()
     if not self.onroad or self.reverse or self.timed_out:
       return
-    self._start_brightness_sync()   # v151: polling resumes when the warning ends
     self._fade(self._active1(), self._active2(), self._fade_ms())
+    self.timers.post('brightness_sync', self.now, BRIGHTNESS_SYNC_MS)
 
   # --- brightness sync ---
   def _start_brightness_sync(self):
@@ -765,10 +781,13 @@ class AmbientScene:
       self._fade(brightness, zone2, NORMAL_FADE_MS)
 
   # --- fades and packets ---
-  def _fade(self, zone1, zone2, duration, colors=None):
+  def _fade(self, zone1, zone2, duration, colors=None, resend=False):
+    if self._output_blocked():
+      self._hard_off()   # startAmbientFade (v198): no fade while blocked, an OFF instead
+      return
     colors = self._active_colors() if colors is None else colors
     target, target_rgb = [_clamp(zone1, 0, 100), _clamp(zone2, 0, 100)], [tuple(colors[0]), tuple(colors[1])]
-    if target == self.target and target_rgb == self.target_rgb and (
+    if not resend and target == self.target and target_rgb == self.target_rgb and (
         self.timers.pending('fade') or (self.current == target and self.current_rgb == target_rgb)):
       # Already there or on the way. The HUD restarted the fade anyway (setVehicleState ran for every payload, so a
       # manual override while parked kept a fade running and resent frames every 66 ms); the light is the same.
@@ -785,7 +804,7 @@ class AmbientScene:
     self.timers.post('fade', self.now, min(FRAME_STEP_MS, self.fade_ms))
 
   def _run_fade(self):
-    if self.reverse:
+    if self._output_blocked():
       return
     if not self.connected:
       self.fade_started = self.now   # the fade starts over once the module is there
@@ -835,7 +854,12 @@ class AmbientScene:
     self.queue.append(data)
 
   def _hard_off(self):
-    self.timers.cancel('fade', 'blink', 'warning_start', 'overspeed', 'brightness_sync')
+    """hardAmbientOff (v198): also ends the overspeed warning (requested and active) and the brightness polling."""
+    self.timers.cancel('fade', 'overspeed')
+    self._stop_blink()
+    self._stop_brightness_sync()
+    self.requested_overspeed = self.overspeed = False
+    self.overspeed_at = 0
     self.current = [0, 0]
     self.target = [0, 0]
     self.active = False
@@ -844,6 +868,7 @@ class AmbientScene:
   def shutdown(self):
     """The bridge is leaving phone direct mode or stopping: the module keeps its last state, so leave it dark."""
     self.timers.due.clear()
+    self.shut = True
     self._hard_off()
 
   def status(self) -> dict:

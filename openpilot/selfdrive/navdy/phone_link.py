@@ -179,9 +179,9 @@ class PhoneLink:
       candidates = [configured]
     else:
       advertised, phones = phone_candidates(self.command)
-      if len(advertised) > 1:
-        raise ConnectionError('ambiguous_phone')   # two phones list the service: name one in phone.json
-      candidates = advertised or phones
+      # The cached UUIDs only order the search: they may be stale on one phone while another serves the bridge now.
+      # Every bonded phone is asked; two that serve it are refused (name one in phone.json), not guessed.
+      candidates = advertised + [peer for peer in phones if peer not in advertised]
       if not candidates:
         raise ConnectionError('no_paired_phone')
     self._set_state('sdp')
@@ -202,6 +202,8 @@ class PhoneLink:
   def _connect(self):
     self._set_state('finding_phone')
     peer, channel = self._find()
+    if self.stop_event.is_set():
+      raise ConnectionError('stopped')   # close() returned during the SDP query: no new RFCOMM attempt
     self.peer = peer
     self._set_state('connecting')
     conn = self.socket_factory(AF_BLUETOOTH, socket.SOCK_STREAM, BTPROTO_RFCOMM)

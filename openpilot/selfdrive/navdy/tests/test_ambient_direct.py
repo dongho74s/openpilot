@@ -17,6 +17,8 @@ DEV = '/org/bluez/hci0/dev_02_00_5E_10_00_AA'
 WRITE = DEV + '/service0010/char0011'
 NOTIFY = DEV + '/service0010/char0013'
 DRIVE = {'displayPower': 'onroad', 'onroad': True, 'gear': 'drive', 'doorOpen': False, 'vEgoKph': 40.0}
+LOOKALIKE = '02:00:5E:10:00:CC'   # a stronger device whose name passes the filter, without the module's service
+LOOKALIKE_DEV = '/org/bluez/hci0/dev_02_00_5E_10_00_CC'
 STATUS = packet(0x7c, [0x01, 0x00])   # a module status frame (2E 7C ...)
 
 
@@ -29,6 +31,8 @@ class FakeBus:
 
   def objects(self):
     objects = {'/org/bluez/hci0': {ADAPTER: {'Powered': self.world.powered}}}
+    if self.world.lookalike:
+      objects[LOOKALIKE_DEV] = {DEVICE: {'Address': LOOKALIKE, 'Name': 'Pocket Lamp', 'RSSI': -40}}
     if self.world.visible:
       objects[DEV] = {DEVICE: {'Address': ADDRESS, 'Name': self.world.name, 'RSSI': -60}}
       objects[DEV + '/service0010'] = {GATT_SERVICE: {'UUID': SERVICES[0]}}
@@ -41,18 +45,23 @@ class FakeBus:
     if method == 'StartDiscovery':
       self.world.visible = True
     elif method == 'Connect':
-      self.world.connected = True
+      self.world.connected.add(path)
     elif method == 'Disconnect':
-      self.world.connected = False
+      self.world.connected.discard(path)
+      self.world.disconnects.append(path)
     elif method == 'WriteValue':
       value, options = body
       self.world.writes.append((bytes(value), options['type'][1]))
       for note in self.world.reply(bytes(value)):
         self.queue.put((NOTIFY, GATT_CHAR, {'Value': note}))
+      if self.world.drop_after_off and bytes(value) == OFF:
+        self.world.connected.discard(DEV)
+        self.queue.put((DEV, DEVICE, {'Connected': False}))
     return ()
 
   def get(self, path, interface, name):
-    return {'Connected': self.world.connected, 'ServicesResolved': self.world.connected, 'Address': ADDRESS}[name]
+    connected = path in self.world.connected
+    return {'Connected': connected, 'ServicesResolved': connected and self.world.resolves}[name]
 
   def subscribe(self, device):
     assert device == DEV
@@ -69,8 +78,9 @@ class FakeBus:
 
 def world(**changes):
   values = {'powered': True, 'visible': True, 'name': 'Pocket Link CTH2-12',
-            'flags': ('read', 'write-without-response', 'write'), 'connected': False, 'calls': [], 'writes': [],
-            'buses': [], 'closed': 0, 'logs': [], 'reply': lambda value: [] if value == ACK else [ACK]}
+            'flags': ('read', 'write-without-response', 'write'), 'connected': set(), 'calls': [], 'writes': [],
+            'buses': [], 'closed': 0, 'logs': [], 'reply': lambda value: [] if value == ACK else [ACK],
+            'lookalike': False, 'resolves': True, 'drop_after_off': False, 'disconnects': []}
   values.update(changes)
   return NS(**values)
 
@@ -126,8 +136,8 @@ def test_connects_lights_up_and_leaves_it_dark(make, tmp_path):
   assert wait_for(lambda: written(w)[:2] == [START, OFF])
   assert w.calls[:2] == ['Connect', 'StartNotify'] and all(kind == 'command' for _, kind in w.writes)
   assert json.loads((tmp_path / 'ambient.json').read_text()) == {'address': ADDRESS}, 'remembered once it answered'
-  deadline = time.monotonic() + 3
-  while time.monotonic() < deadline and brightness_packet(True, 50, 60) not in written(w):
+  deadline = time.monotonic() + 8
+  while time.monotonic() < deadline and not {color_packet(ORANGE, ORANGE), brightness_packet(True, 50, 60)} <= set(written(w)):
     direct.update(DRIVE, dark=False, camera_limit=0)
     time.sleep(0.05)
   assert color_packet(ORANGE, ORANGE) in written(w) and brightness_packet(True, 50, 60) in written(w)
@@ -214,4 +224,61 @@ def test_close_without_a_module_returns_quickly(make):
   started = time.monotonic()
   direct.close()
   assert time.monotonic() - started < 1.5 and not w.writes
-  assert direct.thread is None and direct.status()['state'] == 'stopped' and 'StopDiscovery' in w.calls
+  assert not direct.alive() and direct.status()['state'] == 'stopped' and 'StopDiscovery' in w.calls
+
+
+def test_a_link_that_never_got_ready_is_disconnected(make, monkeypatch):
+  w = world(resolves=False)
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: direct.status()['state'] == 'connecting' and DEV in w.connected)
+  direct.close()
+  assert not direct.alive() and w.disconnects == [DEV], 'Connect went through: let go of the module, not only the thread'
+  monkeypatch.setattr(ambient_direct, 'RESOLVE_S', 0.1)
+  monkeypatch.setattr(ambient_direct, 'SCAN_S', 0.3)   # the one module failed: a short look for another first
+  failing = world(resolves=False)
+  retrying = make(failing)
+  retrying.start()
+  assert wait_for(lambda: failing.disconnects.count(DEV) >= 2), 'every failed attempt disconnects'
+  assert not failing.writes and retrying.status()['reason'] in ('ambient_services_timeout', '')
+
+
+def test_a_lookalike_that_fails_gives_way_to_the_real_module(make, tmp_path):
+  w = world(lookalike=True)
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF])
+  assert w.disconnects[:1] == [LOOKALIKE_DEV], 'the stronger lookalike first, then let go'
+  assert json.loads((tmp_path / 'ambient.json').read_text()) == {'address': ADDRESS}
+  assert direct.status()['skippedModules'] == 1
+  direct.close()
+
+
+def test_a_mode_change_does_not_wait_and_the_next_one_waits_for_the_module(make):
+  mute = []
+  w = world(reply=lambda value: [] if value == ACK or (value == OFF and mute) else [ACK])
+  old = make(w)
+  old.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF])
+  mute.append(True)   # the final OFF goes unanswered: the old worker waits OFF_REPLY_S before it lets go
+  started = time.monotonic()
+  old.close(wait=0)
+  assert time.monotonic() - started < 0.1, 'the bridge loop goes on'
+  new = make(world(), after=old)
+  new.bus_factory = lambda: FakeBus(w)
+  new.start()
+  assert wait_for(lambda: w.calls.count('Connect') == 2)
+  assert w.calls.index('Disconnect') < len(w.calls) - 1 - w.calls[::-1].index('Connect'), \
+    'the old worker sent its OFF and let go before the new one connected'
+  assert not old.alive() and written(w).count(OFF) >= 2
+  new.close()
+
+
+def test_retry_delay_starts_over_after_a_good_session(make, monkeypatch):
+  monkeypatch.setattr(ambient_direct, 'RETRY_S', (0.05, 30.0))
+  w = world(drop_after_off=True)   # answers START and OFF, then the link drops, again and again
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: w.calls.count('Connect') >= 4), 'each drop after answers retries after the shortest delay'
+  assert direct.status()['failures'] <= 1
+  direct.close()
