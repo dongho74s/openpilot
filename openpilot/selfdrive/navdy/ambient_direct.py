@@ -490,7 +490,9 @@ class AmbientDirect:
           self.unanswered += 1
         if packet == OFF:
           raise AmbientError('ambient_off_unanswered')   # the next connection restores OFF
-      elif self.candidate is not None:
+      elif packet == OFF and closing and self.shutdown_off is None:
+        self.shutdown_off = 'confirmed'   # now, before a disconnect notice that may already be queued behind it
+      if answered and self.candidate is not None:
         mac, self.candidate = self.candidate, None
         self.failed.pop(mac, None)
         try:
@@ -523,7 +525,10 @@ class AmbientDirect:
       self.scene.set_connected(False, *self._clocks())
     if session is not None:
       session.close()
-      self.log('ambient_link_dropped', reason=reason)
+      if self.closing:
+        self.log('ambient_link_dropped', reason=reason, shutdownOff=self.shutdown_off or 'unconfirmed')
+      else:
+        self.log('ambient_link_dropped', reason=reason)
 
 
 PUBLIC_REASONS = frozenset(('ambient_adapter_off', 'ambient_not_found', 'ambient_services_timeout', 'ambient_no_service',

@@ -68,6 +68,7 @@ SCHEMA = {
   'feedback': {kind: dict.fromkeys(('count', 'lastReceivedAt'), 'number')
                for kind in ('noObservation', 'observation', 'incomplete')},
   'journal': dict.fromkeys(('queued', 'written', 'dropped', 'storageErrors', 'disabled'), 'number'),
+  'shutdownOff': frozenset(('confirmed', 'unconfirmed')),
 }
 
 

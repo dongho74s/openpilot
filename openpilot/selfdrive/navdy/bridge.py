@@ -396,6 +396,13 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         recovery_events.put_nowait((args, kwargs))
       except queue.Full:
         pass
+    def drain_recovery():
+      for _ in range(32):
+        try:
+          args, kwargs = recovery_events.get_nowait()
+        except queue.Empty:
+          break
+        diagnostics.record(*args, **kwargs)
     usb_health = UsbHealth(status.with_suffix('.usb-recovery.json'), RecoveryGuard(), record_recovery)
     def usb_transport():
       candidate = AdbTransport()
@@ -406,6 +413,9 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     phone_link = None
     ambient_direct = None   # phone direct mode only: the comma drives the ambient module itself (no Navdy HUD)
     retired_ambient = []    # closed ones whose worker may still be sending the OFF and letting go of the module
+    def last_ambient_status():
+      last = ambient_direct if ambient_direct is not None else (retired_ambient[-1] if retired_ambient else None)
+      return last.status() if last is not None else None
     phone_waiting_status = -math.inf
     try:
       diagnostics.record('bridge_started')
@@ -413,12 +423,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
       cancel_clicks.start()
       while duration is None or time.monotonic() - start < duration:
         tick = time.monotonic()
-        for _ in range(32):
-          try:
-            args, kwargs = recovery_events.get_nowait()
-          except queue.Empty:
-            break
-          diagnostics.record(*args, **kwargs)
+        drain_recovery()
         sm.update(0)
         sequence += 1
         if observe_dark:
@@ -776,6 +781,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         cleanup.callback(diagnostics.close)
         cleanup.callback(lambda: atomic_json(status, {'updatedAt': time.monotonic(), 'connected': False, 'reason': 'bridge_stopped',
                                                       'bluetoothConnect': bluetooth_connect,
+                                                      'ambientDirect': last_ambient_status(),
                                                       'diagnostics': diagnostics.snapshot()}))
         cleanup.callback(diagnostics.record, 'bridge_stopped', timings=diagnostics.timings,
                          exchanges=diagnostics.exchanges, replies=diagnostics.replies, feedback=diagnostics.feedback_stats)
@@ -786,6 +792,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         cleanup.callback(usb_probe.close)
         cleanup.callback(doors.close)
         cleanup.callback(cancel_clicks.close)
+        cleanup.callback(drain_recovery)   # what the phone and ambient workers logged while letting go (shutdown OFF, NACK)
         if phone_link is not None:
           cleanup.callback(phone_link.close)
         for old in retired_ambient:

@@ -10,7 +10,7 @@ from openpilot.selfdrive.navdy.tests.test_bridge import Messages
 def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson=False, fault=None, duration=12,
                   phone=lambda now: True):
   from openpilot import cereal
-  state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0, phone_links=[], ambients=[])
+  state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0, phone_links=[], ambients=[], records=[])
   sm = Messages()
   feedback = tmp_path / 'feedback.json'
   config = tmp_path / 'bluetooth.json'
@@ -78,7 +78,7 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
   class AmbientDirect:
     """The module thread, reduced to what the bridge hands it."""
     def __init__(self, log=None):
-      self.updates, self.started, self.closed, self.wait = [], False, None, None
+      self.updates, self.started, self.closed, self.wait, self.log = [], False, None, None, log
       state.ambients.append(self)
     def alive(self):
       return self.closed is None
@@ -88,12 +88,19 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
       assert self.closed is None, 'no update after close'
       self.updates.append((state.now, payload, dark, camera_limit))
     def status(self):
-      return {'state': 'connected'}
+      return {'state': 'connected'} if self.closed is None else {'state': 'stopped', 'shutdownOff': 'unconfirmed'}
     def close(self, wait=None):
       if self.closed is None:
         self.closed, self.wait = state.now, wait
+        self.log('ambient_link_dropped', reason='ambient_nack', shutdownOff='unconfirmed')   # what the worker logs
 
   monkeypatch.setattr(bridge, 'AmbientDirect', AmbientDirect)
+
+  class Diagnostics(bridge.LinkDiagnostics):
+    def record(self, kind, **fields):
+      state.records.append((kind, fields))
+      return super().record(kind, **fields)
+  monkeypatch.setattr(bridge, 'LinkDiagnostics', Diagnostics)
   monkeypatch.setattr(bridge, 'UsbProbe', lambda _: NS(poll=lambda now: state.probes.append(now), close=lambda: None))
   original_write = bridge.atomic_json
 
@@ -216,6 +223,12 @@ def test_leaving_phone_direct_hands_the_lights_back(monkeypatch, tmp_path):
   again = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if 104 <= now < 106 else 3)
   first, second = again.ambients
   assert first.wait == 0 and second.wait is None, 'at exit close() takes its usual time'
+  dropped = [(fields.get('transport'), fields.get('shutdownOff')) for kind, fields in again.records
+             if kind == 'ambient_link_dropped']
+  assert dropped == [('ambient', 'unconfirmed')] * 2, 'the mode change and the bridge exit both reach the journal'
+  kinds = [kind for kind, _ in again.records]
+  assert kinds.index('ambient_link_dropped', kinds.index('ambient_link_dropped') + 1) < kinds.index('bridge_stopped')
+  assert again.statuses[-1]['reason'] == 'bridge_stopped' and again.statuses[-1]['ambientDirect']['shutdownOff'] == 'unconfirmed'
   back = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if now < 104 else 3)
   [late] = back.ambients
   assert late.updates[0][0] >= 104 and late.closed is not None, 'opened when the mode turns to phone direct'

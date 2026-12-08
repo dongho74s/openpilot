@@ -152,7 +152,8 @@ def test_connects_lights_up_and_leaves_it_dark(make, tmp_path):
   direct.close()
   assert written(w)[-1] == OFF and 'Disconnect' in w.calls and w.closed == len(w.buses)
   assert direct.status()['shutdownOff'] == 'confirmed'
-  assert ('ambient_link_connected', {}) in w.logs and ('ambient_link_dropped', {'reason': 'stopped'}) in w.logs
+  assert ('ambient_link_connected', {}) in w.logs
+  assert ('ambient_link_dropped', {'reason': 'stopped', 'shutdownOff': 'confirmed'}) in w.logs
 
 
 def test_scans_for_an_unknown_module_and_writes_with_response_when_it_must(make):
@@ -324,7 +325,19 @@ def test_a_nack_to_the_final_off_is_kept_as_the_reason(make):
   direct.close()
   status = direct.status()
   assert (status['state'], status['reason'], status['shutdownOff']) == ('stopped', 'ambient_nack', 'unconfirmed')
-  assert ('ambient_link_dropped', {'reason': 'ambient_nack'}) in w.logs
+  assert ('ambient_link_dropped', {'reason': 'ambient_nack', 'shutdownOff': 'unconfirmed'}) in w.logs
+
+
+def test_an_answered_shutdown_off_stays_confirmed_when_the_link_drops_right_after(make):
+  w = world()
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF])
+  w.drop_after_off = True   # FF to the final OFF, then Connected=False already queued behind it
+  direct.close()
+  status = direct.status()
+  assert (status['shutdownOff'], status['reason']) == ('confirmed', 'ambient_disconnected')
+  assert ('ambient_link_dropped', {'reason': 'ambient_disconnected', 'shutdownOff': 'confirmed'}) in w.logs
 
 
 def test_any_valid_module_frame_ends_the_run_of_failures(make):
