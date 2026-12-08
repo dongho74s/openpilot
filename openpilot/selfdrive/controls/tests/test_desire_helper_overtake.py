@@ -7,12 +7,12 @@ A solid centre line (left lane_change_available False) blocks the overtake
 before it is even announced.
 
 The return (TestAutoOvertakeReturn) covers the trip back to the original
-(right) lane after an overtake: once the overtaken car is judged passed
-(model right zone clear for 3 s + dead-reckoned advance of 10 m + 5 s in
-the left lane), it waits LaneChangeDelay, announces with the right blinker
-for 5 s, arms the auto-lane-change path, and hands over to the FSM. Any
-doubt — solid right line, a car seen on the right, driver input, ATC, or the
-30 s pass timeout — keeps the car in the left lane.
+(right) lane after an overtake: after 10 s in the left lane, with no car
+within 10 m ahead or behind in the right lane (model box) and no slower car
+ahead in the right lane, it announces with the right blinker for 5 s, arms
+the auto-lane-change path, and hands over to the FSM. Any doubt — solid
+right line, a car seen on the right, driver input, ATC, or the 30 s return
+timeout — keeps the car in the left lane.
 """
 import json
 import sys
@@ -39,13 +39,13 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.desire_helper import (
   DesireHelper,
   OVERTAKE_ANNOUNCE_S,
+  OVERTAKE_LEFT_BOX_M,
   OVERTAKE_RETURN_ANNOUNCE_S,
   OVERTAKE_RETURN_ARMED_TIMEOUT_S,
-  OVERTAKE_RETURN_CLEARANCE_M,
+  OVERTAKE_RETURN_BOX_M,
   OVERTAKE_RETURN_COOLDOWN_S,
-  OVERTAKE_RETURN_MIN_LEFT_LANE_S,
   OVERTAKE_RETURN_TIMEOUT_S,
-  OVERTAKE_RETURN_ZONE_CLEAR_S,
+  OVERTAKE_RETURN_WAIT_S,
 )
 from openpilot.selfdrive.controls.lib.desire_lib.constants import LaneChangeDirection
 
@@ -65,9 +65,16 @@ def make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0, left_blinker=False, righ
   )
 
 
-def make_model_data(right_zone_lead=False, lane_lines=True):
+def make_model_data(left_box_lead=False, right_box_lead=False,
+                    right_ahead_slow_lead=False, right_ahead_fast_lead=False,
+                    lane_lines=True):
   """Fake ModelDataV2: lane lines (0 left outer, 1 left current, 2 right
-  current, 3 right outer) and model leads in the right lane ahead."""
+  current, 3 right outer) and model leads in the adjacent lanes.
+
+  left/right_box_lead: a car 5 m ahead in that lane, inside the 10 m box.
+  right_ahead_slow_lead: a car 30 m ahead in the right lane at 70 km/h
+  (slower than ego 100 km/h). right_ahead_fast_lead: same spot at 110 km/h.
+  """
   if lane_lines:
     lines = [
       SimpleNamespace(y=[5.4]),    # left outer
@@ -77,10 +84,15 @@ def make_model_data(right_zone_lead=False, lane_lines=True):
     ]
   else:
     lines = []
-  if right_zone_lead:
-    leads = [SimpleNamespace(prob=0.9, x=[20.0], y=[-3.5])]
-  else:
-    leads = []
+  leads = []
+  if left_box_lead:
+    leads.append(SimpleNamespace(prob=0.9, x=[5.0], y=[3.5], v=[100.0 / 3.6]))
+  if right_box_lead:
+    leads.append(SimpleNamespace(prob=0.9, x=[5.0], y=[-3.5], v=[100.0 / 3.6]))
+  if right_ahead_slow_lead:
+    leads.append(SimpleNamespace(prob=0.9, x=[30.0], y=[-3.5], v=[70.0 / 3.6]))
+  if right_ahead_fast_lead:
+    leads.append(SimpleNamespace(prob=0.9, x=[30.0], y=[-3.5], v=[110.0 / 3.6]))
   return SimpleNamespace(laneLines=lines, leadsV3=leads)
 
 
@@ -124,8 +136,9 @@ class TestAutoOvertake:
     self.helper.left.lane_change_available_geom = True
     self.helper.lane_change_state = log.LaneChangeState.off
 
-  def overtake(self, car, radar, lateral_active=True, signal_stop=False):
-    self.helper._update_auto_overtake(car, radar, lateral_active, signal_stop=signal_stop)
+  def overtake(self, car, radar, lateral_active=True, signal_stop=False, model=None):
+    self.helper._update_auto_overtake(car, model or make_model_data(), radar,
+                                      lateral_active, signal_stop=signal_stop)
 
   def signal_stop(self, plan, car, radar):
     return self.helper._model_signal_stop(plan, car, radar)
@@ -158,6 +171,17 @@ class TestAutoOvertake:
     self.overtake(car, radar)
     assert self.helper._overtake_state == "off"
     assert self.helper.carrot_lane_change_count == 0
+
+  def test_no_trigger_when_car_in_left_box(self):
+    # A car 5 m ahead in the left lane (inside the 10 m box) blocks the
+    # overtake trigger; once the box is clear it triggers.
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0)
+    self.overtake(car, radar, model=make_model_data(left_box_lead=True))
+    assert self.helper._overtake_state == "off"
+    assert self.helper.carrot_lane_change_count == 0
+    self.overtake(car, radar)
+    assert self.helper._overtake_state == "announcing"
 
   def test_no_trigger_when_ego_too_slow(self):
     car = make_car_state(v_ego_kph=50.0, v_cruise_kph=100.0)
@@ -265,7 +289,8 @@ class TestAutoOvertakeRoadType:
     self.helper.lane_change_state = log.LaneChangeState.off
 
   def overtake(self, car, radar, lateral_active=True, signal_stop=False, road_category=None):
-    self.helper._update_auto_overtake(car, radar, lateral_active, signal_stop=signal_stop,
+    self.helper._update_auto_overtake(car, make_model_data(), radar, lateral_active,
+                                      signal_stop=signal_stop,
                                       road_category=road_category)
 
   def test_no_trigger_on_national_road(self):
@@ -445,8 +470,9 @@ class TestAutoOvertakeSignalStop:
     self.helper.left.lane_change_available_geom = True
     self.helper.lane_change_state = log.LaneChangeState.off
 
-  def overtake(self, car, radar, lateral_active=True, signal_stop=False):
-    self.helper._update_auto_overtake(car, radar, lateral_active, signal_stop=signal_stop)
+  def overtake(self, car, radar, lateral_active=True, signal_stop=False, model=None):
+    self.helper._update_auto_overtake(car, model or make_model_data(), radar,
+                                      lateral_active, signal_stop=signal_stop)
 
   def signal_stop(self, plan, car, radar):
     return self.helper._model_signal_stop(plan, car, radar)
@@ -526,23 +552,23 @@ class TestAutoOvertakeReturn:
 
     Ends in the return's "overtaking" state with the entry lane change
     finished (lane_change_state off). The overtaken lead is 70 km/h at 50 m,
-    ego 100 km/h, so the dead-reckoned advance grows at 8.33 m/s and the
-    pass needs 60 m (50 m anchor + 10 m clearance).
+    ego 100 km/h; the return waits 10 s in the left lane and then checks
+    the right lane, so the lead's speed no longer matters here.
     """
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     radar = make_radar_state(lead_speed_kph=70.0, lead_dist_m=50.0)
     model = make_model_data()
-    self.helper._update_auto_overtake(car, radar, True)
+    self.helper._update_auto_overtake(car, model, radar, True)
     assert self.helper._overtake_state == "announcing"
     frames = int(OVERTAKE_ANNOUNCE_S / DT_MDL) + 1
     for _ in range(frames):
-      self.helper._update_auto_overtake(car, radar, True)
+      self.helper._update_auto_overtake(car, model, radar, True)
     assert self.helper._overtake_state == "armed"
     # FSM starts the left lane change: the overtake hands over and the
     # return monitor arms.
     self.helper.lane_change_state = log.LaneChangeState.laneChangeStarting
     self.helper.lane_change_direction = LaneChangeDirection.left
-    self.helper._update_auto_overtake(car, radar, True)
+    self.helper._update_auto_overtake(car, model, radar, True)
     assert self.helper._overtake_state == "off"
     assert self.helper._return_pending is True
     # Centre crosses into the left lane: start watching the pass.
@@ -553,36 +579,25 @@ class TestAutoOvertakeReturn:
     self.helper.lane_change_state = log.LaneChangeState.off
     return car, radar, model
 
-  def drive_to_announcing_right(self, delay_s=0.0):
-    """drive_to_overtaking, then confirm the pass and reach "announcing_right".
+  def drive_to_announcing_right(self):
+    """drive_to_overtaking, then wait out the 10 s and reach "announcing_right".
 
-    The pass confirms once B/C/D are met (right zone clear, advance past
-    the anchor + clearance, min time in the left lane); the lead ahead no
-    longer gates it. The radar is then cleared and the delay elapses.
+    The right lane is clear (no model leads), so the return confirms once
+    the 10 s wait elapses and announces with the right blinker at once.
     """
-    self.helper.laneChangeDelay = delay_s
     car, radar, model = self.drive_to_overtaking()
-    # Accumulate the advance; the pass confirms once B/C/D are met.
-    for _ in range(150):
+    for _ in range(int(OVERTAKE_RETURN_WAIT_S / DT_MDL) + 5):
       self.helper._update_overtake_return(car, model, radar, True, self.carrot_man)
-    # Lead gone (radar clear) and delay elapses -> right-blinker announcement.
-    radar_clear = make_radar_state(lead_speed_kph=None)
-    for _ in range(int(delay_s / DT_MDL) + 10):
-      self.helper._update_overtake_return(car, model, radar_clear, True, self.carrot_man)
       if self.helper._return_state == "announcing_right":
         break
     assert self.helper._return_state == "announcing_right"
     assert self.helper.carrot_blinker_state == 2  # BLINKER_RIGHT
-    return car, radar_clear, model
+    return car, radar, model
 
-  def arm_return(self, lead_d0=50.0, lead_v0_kph=70.0):
-    """Put the helper straight into "overtaking" for pass-condition tests."""
+  def arm_return(self):
+    """Put the helper straight into "overtaking" for return-condition tests."""
     h = self.helper
     h._return_state = "overtaking"
-    h._return_lead_d0 = lead_d0
-    h._return_lead_v0 = lead_v0_kph / 3.6
-    h._return_rel_advance = 0.0
-    h._return_zone_clear_timer = 0.0
     h._return_left_lane_timer = 0.0
     h._return_pending = False
     h._return_change_started = False
@@ -602,74 +617,85 @@ class TestAutoOvertakeReturn:
     assert self.helper._return_state == "off"
     assert self.helper._return_cooldown_timer == OVERTAKE_RETURN_COOLDOWN_S
 
-  def test_delay_waits_lane_change_delay(self):
-    # LaneChangeDelay = 1 s: after the pass is confirmed the return must
-    # wait a full second before announcing the right blinker.
-    self.helper.laneChangeDelay = 1.0
+  def test_waits_10s_before_returning(self):
+    # The return must wait the full 10 s in the left lane before announcing
+    # the right blinker, even with the right lane clear.
     car, radar, model = self.drive_to_overtaking()
-    for _ in range(150):
+    for _ in range(int(9.0 / DT_MDL)):
       self.helper._update_overtake_return(car, model, radar, True, self.carrot_man)
-    radar_clear = make_radar_state(lead_speed_kph=None)
-    self.helper._update_overtake_return(car, model, radar_clear, True, self.carrot_man)
-    assert self.helper._return_state == "delay"
-    # Half the delay: still waiting, no right blinker yet.
-    for _ in range(int(0.5 / DT_MDL)):
-      self.helper._update_overtake_return(car, model, radar_clear, True, self.carrot_man)
-    assert self.helper._return_state == "delay"
+    assert self.helper._return_state == "overtaking"
     assert self.helper.carrot_blinker_state != 2
-    # Delay elapses: announcement starts.
-    for _ in range(int(0.6 / DT_MDL) + 2):
-      self.helper._update_overtake_return(car, model, radar_clear, True, self.carrot_man)
+    for _ in range(int(1.5 / DT_MDL)):
+      self.helper._update_overtake_return(car, model, radar, True, self.carrot_man)
     assert self.helper._return_state == "announcing_right"
 
-  def test_pass_ignores_lead_ahead(self):
-    # A removed (2026-12-01): the lead ahead no longer gates the pass.
-    # With B/C/D met the pass confirms even with the same slow lead ahead.
+  def test_return_ignores_radar_lead_ahead(self):
+    # The radar lead ahead no longer gates the return: with the 10 s wait
+    # met and the right lane clear, the return announces even with the same
+    # slow lead ahead.
     self.arm_return()
-    self.helper._return_rel_advance = 100.0
-    self.helper._return_zone_clear_timer = OVERTAKE_RETURN_ZONE_CLEAR_S
-    self.helper._return_left_lane_timer = OVERTAKE_RETURN_MIN_LEFT_LANE_S
+    self.helper._return_left_lane_timer = OVERTAKE_RETURN_WAIT_S
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     model = make_model_data()
     radar_slow = make_radar_state(lead_speed_kph=70.0)
     self.helper._update_overtake_return(car, model, radar_slow, True, self.carrot_man)
-    assert self.helper._return_state == "delay"
+    assert self.helper._return_state == "announcing_right"
 
-  def test_right_zone_car_blocks_pass(self):
-    # B: a car seen in the model right zone blocks the pass until the zone
-    # has been clear for OVERTAKE_RETURN_ZONE_CLEAR_S. LaneChangeDelay = 1 s
-    # so the "delay" state is observable instead of advancing to the
-    # announcement at once.
-    self.helper.laneChangeDelay = 1.0
+  def test_right_box_car_blocks_return(self):
+    # BOX: a car 5 m ahead in the right lane (inside the 10 m box) blocks
+    # the return even with the 10 s wait met.
     self.arm_return()
-    self.helper._return_rel_advance = 100.0
-    self.helper._return_left_lane_timer = 5.0
+    self.helper._return_left_lane_timer = OVERTAKE_RETURN_WAIT_S
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     radar_clear = make_radar_state(lead_speed_kph=None)
-    model_blocked = make_model_data(right_zone_lead=True)
+    model_blocked = make_model_data(right_box_lead=True)
     for _ in range(40):
       self.helper._update_overtake_return(car, model_blocked, radar_clear, True, self.carrot_man)
     assert self.helper._return_state == "overtaking"
-    assert self.helper._return_zone_clear_timer == 0.0
-    # Zone clears: after OVERTAKE_RETURN_ZONE_CLEAR_S the pass confirms.
+    # Box clears: the return announces at once (the wait is already met).
     model_clear = make_model_data()
-    for _ in range(int(OVERTAKE_RETURN_ZONE_CLEAR_S / DT_MDL) + 2):
-      self.helper._update_overtake_return(car, model_clear, radar_clear, True, self.carrot_man)
-    assert self.helper._return_state == "delay"
+    self.helper._update_overtake_return(car, model_clear, radar_clear, True, self.carrot_man)
+    assert self.helper._return_state == "announcing_right"
 
-  def test_right_zone_uses_fallback_without_lane_lines(self):
-    # Without lane lines the zone falls back to one lane width to the right.
-    model = make_model_data(right_zone_lead=True, lane_lines=False)
-    assert self.helper._return_right_zone_occupied(model) is True
+  def test_right_ahead_slow_car_blocks_return(self):
+    # AHEAD: a slower car 30 m ahead in the right lane blocks the return —
+    # returning would put us behind it and force another overtake.
+    self.arm_return()
+    self.helper._return_left_lane_timer = OVERTAKE_RETURN_WAIT_S
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar_clear = make_radar_state(lead_speed_kph=None)
+    model_slow = make_model_data(right_ahead_slow_lead=True)
+    for _ in range(40):
+      self.helper._update_overtake_return(car, model_slow, radar_clear, True, self.carrot_man)
+    assert self.helper._return_state == "overtaking"
+
+  def test_right_ahead_fast_car_allows_return(self):
+    # Same spot, but the car ahead is faster than ego: the return proceeds.
+    self.arm_return()
+    self.helper._return_left_lane_timer = OVERTAKE_RETURN_WAIT_S
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar_clear = make_radar_state(lead_speed_kph=None)
+    model_fast = make_model_data(right_ahead_fast_lead=True)
+    self.helper._update_overtake_return(car, model_fast, radar_clear, True, self.carrot_man)
+    assert self.helper._return_state == "announcing_right"
+
+  def test_box_uses_fallback_without_lane_lines(self):
+    # Without lane lines the box falls back to one lane width to the side.
+    model = make_model_data(right_box_lead=True, lane_lines=False)
+    assert self.helper._adjacent_box_occupied(model, left=False, box_m=OVERTAKE_RETURN_BOX_M) is True
     model_clear = make_model_data(lane_lines=False)
-    assert self.helper._return_right_zone_occupied(model_clear) is False
+    assert self.helper._adjacent_box_occupied(model_clear, left=False, box_m=OVERTAKE_RETURN_BOX_M) is False
+    model_left = make_model_data(left_box_lead=True, lane_lines=False)
+    assert self.helper._adjacent_box_occupied(model_left, left=True, box_m=OVERTAKE_LEFT_BOX_M) is True
 
   def test_no_return_when_pass_never_confirmed(self):
-    # 30 s without a confirmed pass: give up and stay in the left lane.
+    # 30 s without a confirmed return (a car sits in the right 10 m box
+    # the whole time): give up and stay in the left lane.
     car, radar, model = self.drive_to_overtaking()
+    model_blocked = make_model_data(right_box_lead=True)
     timed_out = False
     for _ in range(int(OVERTAKE_RETURN_TIMEOUT_S / DT_MDL) + 10):
-      self.helper._update_overtake_return(car, model, radar, True, self.carrot_man)
+      self.helper._update_overtake_return(car, model_blocked, radar, True, self.carrot_man)
       if self.helper._return_state == "off":
         timed_out = True
         break
@@ -720,7 +746,7 @@ class TestAutoOvertakeReturn:
     assert self.helper._return_state == "off"
     # And a disabled toggle never triggers a fresh overtake either.
     radar_slow = make_radar_state(lead_speed_kph=70.0)
-    self.helper._update_auto_overtake(car, radar_slow, True)
+    self.helper._update_auto_overtake(car, model, radar_slow, True)
     assert self.helper._overtake_state == "off"
 
   def test_bsm_blocks_return(self):
@@ -748,24 +774,25 @@ class TestAutoOvertakeReturn:
     self.helper._update_overtake_return(car, model, radar, True, self.carrot_man)
     assert self.helper._return_state == "off"
     # The right change finished; the same slow lead must not re-trigger an
-    # overtake during the 15 s cooldown.
+    # overtake during the 30 s cooldown.
     self.helper.lane_change_state = log.LaneChangeState.off
     radar_slow = make_radar_state(lead_speed_kph=70.0)
-    self.helper._update_auto_overtake(car, radar_slow, True)
+    self.helper._update_auto_overtake(car, model, radar_slow, True)
     assert self.helper._overtake_state == "off"
     # Cooldown elapses: the overtake may trigger again.
     for _ in range(int(OVERTAKE_RETURN_COOLDOWN_S / DT_MDL) + 5):
       self.helper._update_overtake_return(car, model, radar_slow, True, self.carrot_man)
-    self.helper._update_auto_overtake(car, radar_slow, True)
+    self.helper._update_auto_overtake(car, model, radar_slow, True)
     assert self.helper._overtake_state == "announcing"
 
   def test_no_return_for_driver_lane_change(self):
     # A left lane change the driver started themselves never arms a return.
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     radar = make_radar_state(lead_speed_kph=70.0)
+    model = make_model_data()
     self.helper.lane_change_state = log.LaneChangeState.laneChangeStarting
     self.helper.lane_change_direction = LaneChangeDirection.left
-    self.helper._update_auto_overtake(car, radar, True)
+    self.helper._update_auto_overtake(car, model, radar, True)
     assert self.helper._overtake_state == "off"
     assert self.helper._return_pending is False
 
@@ -773,16 +800,17 @@ class TestAutoOvertakeReturn:
     # An ATC navigation lane change is never followed by a return.
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
     radar = make_radar_state(lead_speed_kph=70.0)
-    self.helper._update_auto_overtake(car, radar, True)
+    model = make_model_data()
+    self.helper._update_auto_overtake(car, model, radar, True)
     assert self.helper._overtake_state == "announcing"
     frames = int(OVERTAKE_ANNOUNCE_S / DT_MDL) + 1
     for _ in range(frames):
-      self.helper._update_auto_overtake(car, radar, True)
+      self.helper._update_auto_overtake(car, model, radar, True)
     assert self.helper._overtake_state == "armed"
     self.helper.atc_type = "atc left"
     self.helper.lane_change_state = log.LaneChangeState.laneChangeStarting
     self.helper.lane_change_direction = LaneChangeDirection.left
-    self.helper._update_auto_overtake(car, radar, True)
+    self.helper._update_auto_overtake(car, model, radar, True)
     assert self.helper._overtake_state == "off"
     assert self.helper._return_pending is False
 
