@@ -281,6 +281,7 @@ class CameraState:
   """TrafficIncidentWidgetPresenter (v198): the last enforcement camera notification, cleared by "Camera Clear" /
   "No camera" and 6 s after the last camera notification."""
   EXPIRE_MS = 6000
+  NONE = {'cameraSpeedKph': 0, 'cameraSource': 'trafficNotification', 'cameraType': 'fixed', 'cameraDistance': ''}
 
   def __init__(self):
     self.note = None
@@ -295,7 +296,7 @@ class CameraState:
             or _has(note.message, 'camera', '카메라', '단속', '과속'))
 
   def accept(self, note, now: int):
-    if note.title == 'Camera Clear' or note.message == 'No camera':
+    if (note.title or '').lower() == 'camera clear' or (note.message or '').lower() == 'no camera':   # equalsIgnoreCase
       self.note = None
       return
     self.note, self.received = note, now
@@ -305,7 +306,7 @@ class CameraState:
     if note is not None and now - self.received >= self.EXPIRE_MS:
       note = self.note = None
     if note is None:
-      return {'cameraSpeedKph': 0, 'cameraSource': 'trafficNotification', 'cameraType': 'fixed', 'cameraDistance': ''}
+      return dict(self.NONE)
     speed = 0
     for text in (note.title, note.subtitle, note.message):
       match = DIGITS.search(text or '')
@@ -315,19 +316,23 @@ class CameraState:
     texts = (note.title, note.subtitle, note.message)
     kind = ('mobile' if any(_has(text, 'mobile', '이동식') for text in texts)
             else 'section' if any(_has(text, 'section', '구간') for text in texts) else 'fixed')
-    # The HUD shows "320 m" when a camera names no distance; a made-up distance would never count down, so the comma
-    # gets none and drops that camera instead.
-    distance = note.subtitle or note.message or ''
-    match = DIGITS.search(distance)
-    if 'km' not in distance.lower() and match and len(match[0]) <= 9 and int(match[0]) >= 1000:
-      distance = f'{math.floor(int(match[0]) / 100 + 0.5) / 10:.1f}km'
+    # The subtitle, or the message only when the frame has no subtitle at all (an empty one stays empty). The HUD
+    # shows "320 m" when neither is there; a made-up distance would never count down, so the comma gets none and drops
+    # that camera instead.
+    distance = note.subtitle if note.subtitle is not None else note.message if note.message is not None else ''
+    digits = re.sub(r'[^0-9]', '', distance)   # every digit, so "1,250 m" is 1250
+    if 'km' not in distance.lower() and digits and len(digits) <= 9 and int(digits) >= 1000:
+      tenths = (int(digits) + 50) // 100
+      distance = f'{tenths // 10}.{tenths % 10}km'
     return {'cameraSpeedKph': abs(speed), 'cameraSource': 'trafficNotification', 'cameraType': kind,
             'cameraDistance': distance}
 
 
 class MusicState:
-  """The HUD's MusicManager as NavigationFeedbackRelay.music() read it: null before any track, else whether it plays.
-  PLAYBACK_NONE is ignored, and so is a different track's pause while a track plays."""
+  """The HUD's MusicManager as NavigationFeedbackRelay.music() read it: whether the current track plays. The manager
+  starts with an empty PLAYBACK_NONE track, so that is "not playing" before any track too. PLAYBACK_NONE updates are
+  ignored, and so is a different track's pause while a track plays. Not ported: the HUD's special case for a PAUSED
+  update whose position equals the track's duration (end of track)."""
   NONE, PLAYING = 1, 5
 
   def __init__(self):
@@ -348,7 +353,7 @@ class MusicState:
     self.track, self.playing = track, playing
 
   def feedback(self):
-    return None if self.track is None else {'playing': self.playing}
+    return {'playing': self.playing}
 
 
 # --- model navigation (v162-model-navigation) ---
@@ -718,6 +723,11 @@ def _size(value) -> int:
   return len(_dumps(value).encode('utf-8'))
 
 
+def _fits(ack) -> bool:
+  """Within what the comma's reader takes from the HUD: one 32 KiB line, 32 levels (transport.parse_response)."""
+  return _size(ack) + 1 <= MAX_ACK and depth(ack) <= 32
+
+
 MAX_ACK = 32768
 MODEL_PREFIX = ',"modelNavigation":'
 LANE_PREFIX = ',"laneFeedback":'
@@ -730,7 +740,7 @@ class PhoneHud:
   one lock covers all of it. The clocks are read after taking the lock, so two callers can never make the monotonic
   clock look as if it ran backwards (that fails the model navigation for good, as on the HUD). time.monotonic()
   stands in for the HUD's elapsedRealtime and the comma's NTP wall clock for the HUD's wall clock."""
-  def __init__(self, monotonic=time.monotonic, wall=time.time, token=secrets.token_hex):
+  def __init__(self, monotonic=time.monotonic, wall=time.time, token=secrets.token_hex):  # noqa: TID251 -- see above
     self.lock = threading.Lock()
     self.monotonic = monotonic
     self.wall = wall
@@ -751,13 +761,12 @@ class PhoneHud:
       # A new phone connection is a new epoch for the challenges and the model route, like the HUD's pump().
       self.challenges.clear()
       self.model.disconnected()
+      # A camera carries no age in the ACK: one from before a drop must not come back with its old distance. The
+      # guidance and the road preview keep theirs; they carry their age, and the phone's resend of an unchanged
+      # guidance on connect stays a duplicate, as on the HUD (it may be older than the phone says).
+      self.camera = CameraState()
       if not connected:
         self.music = MusicState()
-      else:
-        # The phone resends its last guidance on connect. The HUD stayed up across phone reconnects and would have
-        # ignored an unchanged text; here the link is the HUD, so the resend counts as a fresh observation.
-        self.guidance.last_payload = None
-        self.guidance.last_lanes = None
 
   def receive(self, event):
     with self.lock:
@@ -772,7 +781,10 @@ class PhoneHud:
         return
       if event.type != TYPE_NOTIFICATION:
         return
-      note = event.notification()
+      try:
+        note = event.notification()
+      except ProtocolError:
+        return   # a damaged notification body is skipped like any malformed frame; the stream itself is intact
       if note is None:
         return
       source = note.source_id
@@ -801,18 +813,33 @@ class PhoneHud:
       payload = challenge_payload(nonce, self.model.route_cache())
     return [encode_notification(47104, '', payload, '', MODEL_CHALLENGE)]
 
+  def camera_limit(self) -> int:
+    """TrafficIncidentWidgetPresenter.getLastCameraSpeedLimit: the camera's limit, negative for a mobile camera (the
+    ambient overspeed warning ignores it then), 0 without a camera."""
+    with self.lock:
+      camera = self.camera.feedback(self._clocks()[0])
+    return -camera['cameraSpeedKph'] if camera['cameraType'] == 'mobile' else camera['cameraSpeedKph']
+
   def ack(self, request) -> dict:
     """The HUD's ACK for one comma display frame, as a fresh dict (consumers may change it)."""
     with self.lock:
+      if not self.connected:
+        raise ConnectionError('phone_link_down')   # dropped after PhoneTransport looked: nothing new to report
       now_ms, wall_ms = self._clocks()
       ack = self.camera.feedback(now_ms)
       ack['roadPreview'] = self.road.feedback(now_ms, wall_ms)
-      ack['navigationFeedback'] = self.guidance.feedback(now_ms)
+      guidance = ack['navigationFeedback'] = self.guidance.feedback(now_ms)
       ack['music'] = self.music.feedback()
-      if _size(ack) + 1 > MAX_ACK:
-        ack['navigationFeedback'] = None
-      if _size(ack) + 1 > MAX_ACK:
-        ack['roadPreview'] = None   # the HUD failed the whole ACK here; dropping the preview keeps the rest
+      if not _fits(ack):
+        ack['navigationFeedback'] = None   # appendFeedback: the guidance gives way
+        if not _fits(ack):
+          # The HUD failed the whole ACK here. The preview gives way instead, then the camera text (nothing else left
+          # can be this large), and the guidance comes back if it fits after that.
+          ack['roadPreview'] = None
+          if not _fits(ack):
+            ack.update(CameraState.NONE)
+          if _fits({**ack, 'navigationFeedback': guidance}):
+            ack['navigationFeedback'] = guidance
       used = _size(ack) - 1   # the open object, without its closing brace
       budget = MAX_ACK - used - len(MODEL_PREFIX) - 2
       # Never truncate old fields to fit optional data.

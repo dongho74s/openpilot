@@ -110,12 +110,13 @@ def encode_notification(notification_id: int, title: str, message: str, app_id: 
 
 @dataclass(frozen=True)
 class Notification:
+  """Text fields are None when the frame leaves them out (Wire's null), '' only when it sends an empty string."""
   id: int | None
-  title: str
-  subtitle: str
-  message: str
-  app_id: str
-  source_id: str
+  title: str | None
+  subtitle: str | None
+  message: str | None
+  app_id: str | None
+  source_id: str | None
 
 
 @dataclass(frozen=True)
@@ -146,7 +147,7 @@ def parse_notification(payload: bytes) -> Notification:
     values[field] = value
   ident = values.get(1)
   return Notification(ident if isinstance(ident, int) else None,
-                      *(_text(values[k]) if k in values else '' for k in (3, 4, 5, 6, 11)))
+                      *(_text(values[k]) if k in values else None for k in (3, 4, 5, 6, 11)))
 
 
 def parse_event(body: bytes) -> Event:

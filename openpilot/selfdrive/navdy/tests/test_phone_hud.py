@@ -10,6 +10,7 @@ import pytest
 
 from openpilot.selfdrive.navdy import phone_hud
 from openpilot.selfdrive.navdy import phone_protocol as proto
+from openpilot.selfdrive.navdy import transport
 from openpilot.selfdrive.navdy.model_navigation import ModelNavigationTracker, age_model_feedback
 from openpilot.selfdrive.navdy.navigation import FeedbackTracker
 from openpilot.selfdrive.navdy.phone_hud import MAX_ACK, ModelChallenges, PhoneHud, challenge_payload
@@ -31,7 +32,8 @@ class Clock:
 
 def make_hud(nonces=None):
   clock = Clock()
-  wall = lambda: WALL / 1000 + (clock.t - 100.0)
+  def wall():
+    return WALL / 1000 + (clock.t - 100.0)
   tokens = iter(nonces or [NONCE] + [f'{i:032x}' for i in range(1, 64)])
   hud = PhoneHud(monotonic=clock, wall=wall, token=lambda _n: next(tokens))
   hud.link_changed(True)
@@ -43,8 +45,8 @@ def feed(hud, frame):
     hud.receive(parse_event(body))
 
 
-def note(title='', subtitle='', message='', app_id='', source_id=''):
-  return Notification(1, title, subtitle, message, app_id, source_id)
+def note(title=None, subtitle=None, message=None, app_id=None, source_id=None):
+  return Notification(1, title, subtitle, message, app_id, source_id)   # None: the frame leaves the field out
 
 
 def test_phone_frames_reach_the_comma_navigation_like_the_hud_relayed_them():
@@ -112,7 +114,7 @@ def test_camera_heuristics_follow_the_hud():
 
 def test_music_follows_the_hud_music_manager():
   hud, clock = make_hud()
-  assert hud.ack({})['music'] is None
+  assert hud.ack({})['music'] == {'playing': False}, 'the HUD music manager starts with an empty, not playing track'
   feed(hud, FRAMES['music_playing'])
   assert hud.ack({})['music'] == {'playing': True}
   feed(hud, FRAMES['music_next_paused'])   # the phone pauses the old track first, then sends the next one
@@ -128,7 +130,8 @@ def test_music_follows_the_hud_music_manager():
   feed(hud, encode_event(44, 144, bytes(none)))
   assert hud.ack({})['music'] == {'playing': True}, 'PLAYBACK_NONE is ignored'
   hud.link_changed(False)
-  assert hud.ack({})['music'] is None
+  hud.link_changed(True)
+  assert hud.ack({})['music'] == {'playing': False}
 
 
 def test_road_preview_rules():
@@ -190,7 +193,7 @@ def test_model_navigation_round_trip_with_the_comma_tracker():
   [frame] = hud.outgoing()
   assert challenge_message(frame)['routeCache'] == FIXTURE['routeCache']
   assert FIXTURE['commaChallenges']['challenge_cache']['phoneRead'].endswith(
-    ',400,%d' % len(FIXTURE['polyline6'])), 'the phone parsed this cache from the comma frame'
+    f",400,{len(FIXTURE['polyline6'])}"), 'the phone parsed this cache from the comma frame'
   # The observation lives 2 s from its challenge, never from a later ACK.
   clock.t = 100.0 + 0.15 + 2.0
   assert hud.ack({})['modelNavigation'] is None
@@ -217,6 +220,7 @@ def test_model_observation_needs_a_live_challenge():
   feed(hud, model_frame(sequence=9, nonce=f'{1:032x}'))
   assert hud.ack({})['modelNavigation']['sequence'] == 9
   hud.link_changed(False)
+  hud.link_changed(True)
   assert hud.ack({})['modelNavigation'] is None, 'a dropped phone link ends the model observation'
 
 
@@ -258,7 +262,7 @@ def test_challenge_cadence_slots_and_receipts():
   issued = [challenges.issue(200 * i) for i in range(1, 8)]
   assert all(issued) and challenges.issue(1600) is None, '8 outstanding slots at most'
   assert challenges.issue(10_000) is None, 'expiry alone does not free send credit'
-  challenges.receipt('{"version":2,"kind":"receipt","nonce":"%s"}' % issued[0], 10_000)
+  challenges.receipt(json.dumps({'version': 2, 'kind': 'receipt', 'nonce': issued[0]}, separators=(',', ':')), 10_000)
   assert challenges.issue(10_200) is not None, 'a receipt plus expiry frees one slot'
   assert challenges.issue(10_400) is None
   challenges.clear()
@@ -297,15 +301,58 @@ def test_ack_stays_within_the_hud_size_limit():
                                 'WAYON_TMAP_ROAD_PREVIEW_V1'))
   ack = hud.ack({})
   assert ack['roadPreview'] is None and ack['cameraSpeedKph'] == 0
+  assert ack['navigationFeedback']['guidance']['roadName'] == 'r' * 9000, 'the guidance fits once the preview is out'
   assert len(json.dumps(ack, ensure_ascii=False, separators=(',', ':')).encode()) <= MAX_ACK
 
 
-def test_reconnect_takes_the_phones_restored_guidance_as_new():
+def test_an_oversized_or_too_deep_ack_loses_only_what_does_not_fit():
   hud, clock = make_hud()
   feed(hud, FRAMES['guidance'])
+  deep = {**json.loads(FIXTURE['roadPayload']), 'observedAtMs': WALL}
+  nested = {}
+  for _ in range(31):
+    nested = {'n': nested}
+  deep['nest'] = nested   # 32 levels in the preview itself: one more inside the ACK than the comma's reader takes
+  feed(hud, encode_notification(47102, 'Wayon Road Limit', json.dumps(deep), 'com.wayon.tmap.guidance',
+                                'WAYON_TMAP_ROAD_PREVIEW_V1'))
+  ack = hud.ack({})
+  assert ack['roadPreview'] is None and ack['navigationFeedback'] is not None
+  transport.parse_response(json.dumps(ack).encode())
+  hud.camera.accept(note(title='Camera 60', subtitle='x' * 40000), int(clock.t * 1000))
+  ack = hud.ack({})
+  assert ack['cameraSpeedKph'] == 0 and ack['cameraDistance'] == '' and ack['navigationFeedback'] is not None
+  assert len(json.dumps(ack, ensure_ascii=False, separators=(',', ':')).encode()) + 1 <= MAX_ACK
+
+
+def test_reconnect_never_revives_what_had_expired():
+  hud, clock = make_hud()
+  feed(hud, FRAMES['guidance'])
+  feed(hud, FRAMES['camera_fixed'])
   clock.t += 5
   assert hud.ack({})['navigationFeedback'] is None
   hud.link_changed(False)
+  with pytest.raises(ConnectionError, match='phone_link_down'):
+    hud.ack({})
   hud.link_changed(True)
-  feed(hud, FRAMES['guidance'])   # the phone restores its last guidance on every connect
+  feed(hud, FRAMES['guidance'])   # the phone restores its last guidance on every connect, without its age
+  assert hud.ack({})['navigationFeedback'] is None, 'an unchanged guidance stays a duplicate, as on the HUD'
+  assert hud.ack({})['cameraSpeedKph'] == 0, 'a camera from before the drop (5 s old, no age) is gone'
+  [body] = FrameReader().feed(FRAMES['guidance'])
+  changed = json.loads(parse_event(body).notification().message)
+  changed['primaryDistanceMeters'] += 10
+  feed(hud, encode_notification(47101, 'TMAP Guidance', json.dumps(changed, ensure_ascii=False),
+                                'com.wayon.tmap.guidance', 'WAYON_TMAP_GUIDANCE_V1'))
   assert hud.ack({})['navigationFeedback']['sequence'] == 2
+
+
+def test_camera_distance_and_clear_follow_the_installed_hud():
+  state = phone_hud.CameraState()
+  for fields, distance in (({'subtitle': '1,250 m'}, '1.3km'), ({'subtitle': '1249m'}, '1.2km'),
+                           ({'subtitle': '2.5km'}, '2.5km'), ({'subtitle': '', 'message': '300 m'}, ''),
+                           ({'message': '300 m'}, '300 m'), ({'subtitle': '999 m'}, '999 m')):
+    state.accept(note(title='Camera 60', **fields), 0)
+    assert state.feedback(0)['cameraDistance'] == distance, fields
+  for clear in (note(title='CAMERA CLEAR'), note(message='no Camera')):
+    state.accept(note(title='Camera 60', subtitle='300 m'), 0)
+    state.accept(clear, 0)
+    assert state.feedback(0)['cameraSpeedKph'] == 0

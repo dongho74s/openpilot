@@ -3,7 +3,7 @@
 The phone's Wayon Navdy Bridge (com.wayon.navdybridge) keeps an RFCOMM server open under the Navdy phone/display
 UUID and treats whoever connects as the HUD: it sends its device info, the clock, the latest guidance and music, then
 every guidance, road-limit, camera, section, lane and model-navigation frame TMAP and Naver give it. The comma connects
-to that server over the existing bond (never pairs on its own) and keeps the HUD's side of the conversation in
+to that server over the existing bond (never pairs on its own: an unbonded address is refused before any query) and keeps the HUD's side of the conversation in
 PhoneHud (phone_hud.py), so the bridge loop and every consumer of the Navdy feedback stay as they were.
 """
 from __future__ import annotations
@@ -52,19 +52,30 @@ def service_channel(text, uuid=NAVDY_PHONE_UUID):
   return matches[0]
 
 
-def paired_phone(command=subprocess.run):
-  """The one bonded phone that has advertised the Navdy phone service, from BlueZ's cached device records.
+def bonded(info) -> bool:
+  """BlueZ holds a link key for the device: Paired yes and, where `bluetoothctl info` reports it, Bonded yes."""
+  if not re.search(r'^\s*Paired: yes\s*$', info, re.MULTILINE):
+    return False
+  line = re.search(r'^\s*Bonded: (yes|no)\s*$', info, re.MULTILINE)
+  return line is None or line[1] == 'yes'
 
-  A Navdy display advertises other UUIDs, so it never matches. None when there is no such phone or more than one."""
+
+def phone_candidates(command=subprocess.run):
+  """Bonded devices that may run the phone bridge, as (listing the Navdy phone service, other bonded phones).
+
+  BlueZ lists the UUIDs it found in the device's last service search, which may predate the bridge app's service, so a
+  bonded phone without the UUID is still worth a fresh SDP query. The Navdy display itself never counts."""
   listing = command(['bluetoothctl', 'devices', 'Paired'], capture_output=True, text=True, timeout=3, check=True).stdout
-  found = []
-  for address in MAC_PATTERN.findall(listing):
+  advertised, phones = [], []
+  for address in sorted({address.upper() for address in MAC_PATTERN.findall(listing)}):
     info = command(['bluetoothctl', 'info', address], capture_output=True, text=True, timeout=3, check=True).stdout
-    if (re.search(r'^\s*Paired: yes\s*$', info, re.MULTILINE) and NAVDY_PHONE_UUID in info.lower()
-        and not re.search(r'^\s*Name: .*navdy', info, re.MULTILINE | re.IGNORECASE)):
-      found.append(address.upper())
-  found = sorted(set(found))
-  return found[0] if len(found) == 1 else None
+    if not bonded(info) or re.search(r'^\s*Name: .*navdy', info, re.MULTILINE | re.IGNORECASE):
+      continue
+    if NAVDY_PHONE_UUID in info.lower():
+      advertised.append(address)
+    elif re.search(r'^\s*Icon: phone\s*$', info, re.MULTILINE):
+      phones.append(address)
+  return advertised, phones
 
 
 def configured_phone(path=CONFIG_PATH):
@@ -144,6 +155,8 @@ class PhoneLink:
       except Exception as error:   # every failure (BlueZ, socket, protocol) ends in a retry, never in a dead thread
         self.failures += 1
         self._drop(_reason(error))
+      else:
+        self._drop('stopped')   # _serve only returns once close() asked it to
       if self.stop_event.is_set():
         break
       self.stop_event.wait(RETRY_DELAYS[min(self.failures, len(RETRY_DELAYS)) - 1] if self.failures else RETRY_DELAYS[0])
@@ -152,34 +165,65 @@ class PhoneLink:
     with self.lock:
       self.state, self.reason = state, reason
 
+  def _command(self, *args, timeout):
+    return self.command(list(args), capture_output=True, text=True, timeout=timeout, check=True).stdout
+
+  def _find(self):
+    """(address, RFCOMM channel) of the one bonded phone serving the Navdy phone service. Never pairs."""
+    configured = configured_phone(self.config)
+    if configured is not None:
+      # An address in phone.json still has to be bonded already: connecting with BT_SECURITY_MEDIUM to an unbonded
+      # device would start a pairing, and the socket's security option cannot tell the two apart afterwards.
+      if not bonded(self._command('bluetoothctl', 'info', configured, timeout=3)):
+        raise ConnectionError('phone_not_paired')
+      candidates = [configured]
+    else:
+      advertised, phones = phone_candidates(self.command)
+      if len(advertised) > 1:
+        raise ConnectionError('ambiguous_phone')   # two phones list the service: name one in phone.json
+      candidates = advertised or phones
+      if not candidates:
+        raise ConnectionError('no_paired_phone')
+    self._set_state('sdp')
+    found, error = [], None
+    for peer in candidates:
+      if self.stop_event.is_set():
+        raise ConnectionError('stopped')
+      try:
+        found.append((peer, service_channel(self._command('sdptool', 'browse', peer, timeout=SDP_TIMEOUT))))
+      except (subprocess.SubprocessError, ConnectionError, ValueError) as failure:
+        error = failure
+    if len(found) > 1:
+      raise ConnectionError('ambiguous_phone')
+    if not found:
+      raise error
+    return found[0]
+
   def _connect(self):
     self._set_state('finding_phone')
-    peer = configured_phone(self.config) or paired_phone(self.command)
-    if peer is None:
-      raise ConnectionError('no_paired_phone')
+    peer, channel = self._find()
     self.peer = peer
-    self._set_state('sdp')
-    sdp = self.command(['sdptool', 'browse', peer], capture_output=True, text=True, timeout=SDP_TIMEOUT, check=True).stdout
-    channel = service_channel(sdp)
     self._set_state('connecting')
     conn = self.socket_factory(AF_BLUETOOTH, socket.SOCK_STREAM, BTPROTO_RFCOMM)
     try:
-      # The bond's link key encrypts the link; an unencrypted one could be anyone claiming the phone's address.
+      # Authenticated and encrypted with the bond's link key (_find made sure there is one).
       conn.setsockopt(SOL_BLUETOOTH, BT_SECURITY, bytes([BT_SECURITY_MEDIUM, 0]))
       conn.settimeout(CONNECT_TIMEOUT)
       conn.connect((peer, channel))
       if conn.getsockopt(SOL_BLUETOOTH, BT_SECURITY, 2)[0] < BT_SECURITY_MEDIUM:
         raise ConnectionError('phone_link_not_encrypted')
       conn.setblocking(False)
+      with self.lock:
+        if self.stop_event.is_set():
+          # close() ran while this connect was in flight; it found no socket to close, so this one is ours to close.
+          raise ConnectionError('stopped')
+        self.conn = conn
+        self.connected_at = self.last_rx = self.monotonic()
+        self.state, self.reason = 'connected', ''
+        self.hud.link_changed(True)   # under the link lock, so a concurrent _drop's link_changed(False) comes after
     except Exception:
       conn.close()
       raise
-    now = self.monotonic()
-    with self.lock:
-      self.conn = conn
-      self.connected_at = self.last_rx = now
-      self.state, self.reason = 'connected', ''
-    self.hud.link_changed(True)
     self.log('phone_link_connected', channel=channel)
 
   def _serve(self):
@@ -227,17 +271,19 @@ class PhoneLink:
       conn, self.conn = self.conn, None
       self.connected_at = None
       self.state, self.reason = ('stopped' if reason == 'stopped' else 'retrying'), reason
+      if conn is not None:
+        self.hud.link_changed(False)   # first: from here on the HUD refuses ACKs (PhoneHud.ack)
     if conn is not None:
       try:
         conn.close()
       except OSError:
         pass
-      self.hud.link_changed(False)
       self.log('phone_link_dropped', reason=reason)
 
 
-PUBLIC_REASONS = {'no_paired_phone', 'phone_link_not_encrypted', 'phone_link_silent', 'phone_link_closed',
-                  'phone_link_write_timeout', 'Navdy phone service not advertised', 'Ambiguous Navdy phone service'}
+PUBLIC_REASONS = {'no_paired_phone', 'phone_not_paired', 'ambiguous_phone', 'phone_link_not_encrypted',
+                  'phone_link_silent', 'phone_link_closed', 'phone_link_write_timeout', 'phone_link_down', 'stopped',
+                  'Navdy phone service not advertised', 'Ambiguous Navdy phone service'}
 
 
 def _reason(error):

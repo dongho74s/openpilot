@@ -10,9 +10,11 @@ import uuid
 from openpilot.selfdrive.navdy.feedback import feedback_shape
 
 PUBLIC_ERRORS = frozenset((
-  'phone_link_down', 'no_paired_phone', 'phone_link_not_encrypted', 'phone_link_silent', 'phone_link_closed',
+  'phone_link_down', 'no_paired_phone', 'phone_not_paired', 'ambiguous_phone', 'phone_link_not_encrypted', 'phone_link_silent', 'phone_link_closed',
   'phone_link_write_timeout', 'Navdy phone service not advertised', 'Ambiguous Navdy phone service',
   'sdp_timeout', 'sdp_failed', 'protocol_error', 'stopped',
+  'ambient_adapter_off', 'ambient_not_found', 'ambient_services_timeout', 'ambient_no_service', 'ambient_disconnected',
+  'ambient_nack', 'ambient_off_unanswered', 'ambient_bluez_error', 'ambient_timeout',
   'Navdy Bluetooth response deadline', 'Navdy Bluetooth disconnected',
   'Navdy Bluetooth disconnected during write', 'Navdy wireless v2 response deadline',
   'Navdy wireless v2 transmit deadline', 'Navdy wireless session lease expired',

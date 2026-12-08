@@ -13,8 +13,9 @@ import pytest
 
 from openpilot.selfdrive.navdy import phone_link
 from openpilot.selfdrive.navdy.phone_hud import PhoneHud
-from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport, configured_phone, paired_phone, service_channel
-from openpilot.selfdrive.navdy.phone_protocol import FrameReader, parse_event
+from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport, configured_phone, phone_candidates, service_channel
+from openpilot.selfdrive.navdy.phone_protocol import (EXTENSION_NOTIFICATION, TYPE_NOTIFICATION, FrameReader, encode_event,
+                                                       parse_event)
 
 FIXTURE = json.loads((Path(__file__).parent / 'fixtures' / 'phone_bridge_frames.json').read_text())
 FRAMES = {name: bytes.fromhex(value) for name, value in FIXTURE['phoneFrames'].items()}
@@ -42,36 +43,80 @@ Protocol Descriptor List:
 '''
 
 
-def bluez(listing, infos, sdp=SDP):
+def bluez(listing, infos, sdp=SDP, calls=None):
   def run(args, **_kwargs):
+    if calls is not None:
+      calls.append(args[:3])
     if args[:2] == ['bluetoothctl', 'devices']:
       return NS(stdout=listing)
     if args[:2] == ['bluetoothctl', 'info']:
-      return NS(stdout=infos[args[2]])
+      return NS(stdout=infos.get(args[2], ''))
     if args[0] == 'sdptool':
-      if isinstance(sdp, Exception):
-        raise sdp
-      return NS(stdout=sdp)
+      answer = sdp.get(args[2], SDP.replace('1992b7d7', '0000abcd')) if isinstance(sdp, dict) else sdp
+      if isinstance(answer, Exception):
+        raise answer
+      return NS(stdout=answer)
     raise AssertionError(args)
   return run
 
 
-def info(name, paired='yes', navdy_uuid=True):
+def info(name, paired='yes', navdy_uuid=True, icon='phone', bonded=None):
   uuid = '\tUUID: Vendor specific           (1992b7d7-c9b9-4f4f-aa7f-9fe33d95851e)\n' if navdy_uuid else ''
-  return f'Device X\n\tName: {name}\n\tPaired: {paired}\n\tBonded: {paired}\n{uuid}\tUUID: Audio Source (0000110a-0000-1000-8000-00805f9b34fb)\n'
+  bonded = paired if bonded is None else bonded
+  audio = '\tUUID: Audio Source (0000110a-0000-1000-8000-00805f9b34fb)\n'
+  return f'Device X\n\tName: {name}\n\tIcon: {icon}\n\tPaired: {paired}\n\tBonded: {bonded}\n{uuid}{audio}'
 
 
 LISTING = f'Device {PHONE} Galaxy Z Fold7\nDevice {NAVDY} Navdy-4823\n'
 
 
-def test_finds_the_one_paired_phone_with_the_navdy_service():
-  infos = {PHONE: info('Galaxy Z Fold7'), NAVDY: info('Navdy-4823')}
-  assert paired_phone(bluez(LISTING, infos)) == PHONE, 'the Navdy display itself never counts as the phone'
-  assert paired_phone(bluez(LISTING, {**infos, PHONE: info('Galaxy Z Fold7', navdy_uuid=False)})) is None
-  assert paired_phone(bluez(LISTING, {**infos, PHONE: info('Galaxy Z Fold7', paired='no')})) is None
+def test_phone_candidates_from_bluez():
+  infos = {PHONE: info('Galaxy Z Fold7'), NAVDY: info('Navdy-4823', icon='')}
+  assert phone_candidates(bluez(LISTING, infos)) == ([PHONE], []), 'the Navdy display itself never counts'
+  # BlueZ has not seen the bridge's service yet: still a bonded phone worth a fresh SDP query.
+  assert phone_candidates(bluez(LISTING, {**infos, PHONE: info('Galaxy Z Fold7', navdy_uuid=False)})) == ([], [PHONE])
+  assert phone_candidates(bluez(LISTING, {**infos, PHONE: info('Galaxy Z Fold7', paired='no')})) == ([], [])
+  assert phone_candidates(bluez(LISTING, {**infos, PHONE: info('Galaxy Z Fold7', bonded='no')})) == ([], []), \
+    'paired without a stored key is not a bond'
+  speaker = info('Speaker', navdy_uuid=False, icon='audio-card')
+  listing = LISTING + 'Device AA:BB:CC:DD:EE:01 Speaker\n'
+  assert phone_candidates(bluez(listing, {**infos, 'AA:BB:CC:DD:EE:01': speaker})) == ([PHONE], [])
+
+
+def test_finds_the_phone_by_sdp_when_bluez_has_no_service_record(tmp_path):
   other = 'AA:BB:CC:DD:EE:FF'
-  two = LISTING + f'Device {other} Old phone\n'
-  assert paired_phone(bluez(two, {**infos, other: info('Old phone')})) is None, 'two candidates: ask for phone.json'
+  infos = {PHONE: info('Galaxy Z Fold7', navdy_uuid=False), other: info('Old phone', navdy_uuid=False),
+           NAVDY: info('Navdy-4823', icon='')}
+  listing = LISTING + f'Device {other} Old phone\n'
+  calls = []
+  sdp = {PHONE: SDP, other: subprocess.TimeoutExpired('sdptool', 8)}
+  link = PhoneLink(PhoneHud(), config=tmp_path / 'phone.json', command=bluez(listing, infos, sdp=sdp, calls=calls))
+  assert link._find() == (PHONE, 17)
+  assert ['sdptool', 'browse', PHONE] in calls and ['sdptool', 'browse', other] in calls
+  both = PhoneLink(PhoneHud(), config=tmp_path / 'phone.json', command=bluez(listing, infos, sdp={PHONE: SDP, other: SDP}))
+  with pytest.raises(ConnectionError, match='ambiguous_phone'):
+    both._find()
+  two = {**infos, PHONE: info('Galaxy Z Fold7'), other: info('Old phone')}
+  with pytest.raises(ConnectionError, match='ambiguous_phone'):
+    PhoneLink(PhoneHud(), config=tmp_path / 'phone.json', command=bluez(listing, two))._find()
+  with pytest.raises(subprocess.TimeoutExpired):
+    PhoneLink(PhoneHud(), config=tmp_path / 'phone.json',
+              command=bluez(listing, infos, sdp={PHONE: subprocess.TimeoutExpired('sdptool', 8),
+                                                 other: subprocess.TimeoutExpired('sdptool', 8)}))._find()
+
+
+def test_a_configured_address_must_already_be_bonded(tmp_path):
+  config = tmp_path / 'phone.json'
+  config.write_text(json.dumps({'peer': PHONE}))
+  calls = []
+  sockets = []
+  link = PhoneLink(PhoneHud(), config=config, socket_factory=lambda *a: sockets.append(a),
+                   command=bluez(LISTING, {PHONE: info('Galaxy Z Fold7', paired='no')}, calls=calls))
+  with pytest.raises(ConnectionError, match='phone_not_paired'):
+    link._connect()
+  assert calls == [['bluetoothctl', 'info', PHONE]] and not sockets, 'no service query and no socket for an unbonded address'
+  link.command = bluez(LISTING, {PHONE: info('Galaxy Z Fold7', navdy_uuid=False)})
+  assert link._find() == (PHONE, 17)
 
 
 def test_service_channel_from_sdptool():
@@ -207,6 +252,65 @@ def test_link_reports_a_missing_phone_without_its_address(tmp_path):
   assert not calls
   assert phone_link._reason(subprocess.TimeoutExpired(['sdptool', 'browse', PHONE], 8)) == 'sdp_timeout'
   assert phone_link._reason(OSError(errno.EHOSTUNREACH, 'x')) == os.strerror(errno.EHOSTUNREACH)
+  for reason in ('phone_not_paired', 'ambiguous_phone', 'stopped'):
+    assert phone_link._reason(ConnectionError(reason)) == reason
+
+
+def test_a_connect_that_finishes_after_close_leaves_nothing_open(tmp_path):
+  """close() returns while the connect is still in flight (its join gives up); the late socket is closed, not kept."""
+  release = threading.Event()
+  state = NS(security=None, security_level=2, address=None, phones=[], closed=[])
+
+  class SlowSocket(PairSocket):
+    def connect(self, address):
+      release.wait(3)
+      super().connect(address)
+
+    def close(self):
+      state.closed.append(True)
+      super().close()
+
+  def factory(*_args):
+    comma, phone = socket.socketpair()
+    state.phones.append(phone)
+    return SlowSocket(comma, state)
+
+  hud = PhoneHud()
+  link = PhoneLink(hud, config=tmp_path / 'phone.json', socket_factory=factory,
+                   command=bluez(LISTING, {PHONE: info('Galaxy Z Fold7'), NAVDY: info('Navdy-4823', icon='')}))
+  link.start()
+  assert wait_for(lambda: link.status()['state'] == 'connecting')
+  thread = link.thread
+  link.stop_event.set()   # what close() does first; its join would time out while the connect is held
+  link._drop('stopped')
+  release.set()
+  thread.join(3)
+  assert not thread.is_alive()
+  assert state.closed and not link.connected() and not hud.connected and link.status()['state'] == 'stopped'
+  for phone in state.phones:
+    phone.close()
+
+
+def test_no_ack_once_the_link_dropped(link_pair):
+  link, hud, state = link_pair
+  link.start()
+  assert wait_for(link.connected)
+  transport = PhoneTransport(link)
+  assert transport.exchange({})['cameraSpeedKph'] == 0
+  link._drop('phone_link_closed')
+  with pytest.raises(ConnectionError, match='phone_link_down'):
+    hud.ack({})   # what an exchange that looked just before the drop would reach
+
+
+def test_a_damaged_notification_body_keeps_the_link(link_pair):
+  link, hud, state = link_pair
+  link.start()
+  assert wait_for(link.connected)
+  # A well-framed event whose NotificationEvent (extension 126) has a text field that runs past its end.
+  frame = encode_event(TYPE_NOTIFICATION, EXTENSION_NOTIFICATION, bytes([0x2a, 0x10]) + b'short')
+  state.phones[-1].sendall(frame + FRAMES['camera_fixed'])
+  assert wait_for(lambda: hud.ack({})['cameraSpeedKph'] == 60), 'the next frame still arrives'
+  assert not any(kind == 'phone_link_dropped' for kind, _ in state.logs)
 
 
 def test_silent_phone_is_dropped(link_pair, monkeypatch):
