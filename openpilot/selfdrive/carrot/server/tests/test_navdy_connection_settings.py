@@ -60,16 +60,16 @@ def test_actual_catalog_exposes_localized_select_next_to_navigation_source(setti
       modes = [item for item in definitions if item["name"] == KEY]
       assert len(modes) == 1
       mode = modes[0]
-      assert (mode["control"], mode["min"], mode["max"], mode["default"], mode["unit"]) == ("select", 0, 2, 0, 1)
+      assert (mode["control"], mode["min"], mode["max"], mode["default"], mode["unit"]) == ("select", 0, 3, 0, 1)
       assert params.infer_type_from_setting(mode) == "int"
       assert mode["options"] == {
-        "ko": ["\uae30\uc874 \uc124\uc815", "\uc720\uc120 USB", "\ubb34\uc120 Bluetooth"],
-        "en": ["Existing configuration", "Wired USB", "Wireless Bluetooth"],
-        "zh": ["\u73b0\u6709\u914d\u7f6e", "\u6709\u7ebf USB", "\u65e0\u7ebf Bluetooth"],
+        "ko": ["\uae30\uc874 \uc124\uc815", "\uc720\uc120 USB", "\ubb34\uc120 Bluetooth", "\ud3f0 \uc9c1\uc811 (Navdy \uc5c6\uc74c)"],
+        "en": ["Existing configuration", "Wired USB", "Wireless Bluetooth", "Phone direct (no Navdy)"],
+        "zh": ["\u73b0\u6709\u914d\u7f6e", "\u6709\u7ebf USB", "\u65e0\u7ebf Bluetooth", "\u624b\u673a\u76f4\u8fde\uff08\u65e0 Navdy\uff09"],
       }
       assert all(mode[field] for field in ("title", "descr", "etitle", "edescr", "ctitle", "cdescr"))
       for field in ("descr", "edescr", "cdescr"):
-        assert all(text in mode[field] for text in ("0:", "1:", "2:", "USB", "Bluetooth", "Jetson", "5"))
+        assert all(text in mode[field] for text in ("0:", "1:", "2:", "3:", "USB", "Bluetooth", "Jetson", "5"))
       assert "briefly interrupt" in mode["edescr"] and "while parked" in mode["edescr"]
       assert "in-progress connection attempt may delay" in mode["edescr"]
       sections = [section for category in payload["categories"] for group in category["groups"]
@@ -93,7 +93,7 @@ def test_actual_catalog_exposes_localized_select_next_to_navigation_source(setti
   asyncio.run(run())
 
 
-@pytest.mark.parametrize("value", [0, 1, 2, "0", "1", "2"])
+@pytest.mark.parametrize("value", [0, 1, 2, 3, "0", "1", "2", "3"])
 def test_connection_mode_save_and_reload_preserves_navigation_source(settings_api, value):
   make_app, params, settings, _ = settings_api
   params._mem_store.update({KEY: "1", "CarrotNaviSource": "1"})
@@ -120,8 +120,8 @@ def test_connection_mode_save_and_reload_preserves_navigation_source(settings_ap
 
 
 @pytest.mark.parametrize("value", [
-  -1, 3, 100, 0.0, 1.0, 2.0, 0.5, 1.5, 2.5, True, False, None, [], {},
-  "", "Navdy", "USB", "Bluetooth", "-1", "3", "2.0", "2.5", "2e0", "nan", "inf",
+  -1, 4, 100, 0.0, 1.0, 2.0, 0.5, 1.5, 2.5, True, False, None, [], {},
+  "", "Navdy", "USB", "Bluetooth", "-1", "4", "2.0", "2.5", "2e0", "nan", "inf",
   "true", "false", "+1", "01", " 1", "1 ", "1\n", "\uff11",
 ])
 def test_invalid_connection_mode_is_rejected_without_clamping_or_writes(settings_api, value):

@@ -10,6 +10,9 @@ import uuid
 from openpilot.selfdrive.navdy.feedback import feedback_shape
 
 PUBLIC_ERRORS = frozenset((
+  'phone_link_down', 'no_paired_phone', 'phone_link_not_encrypted', 'phone_link_silent', 'phone_link_closed',
+  'phone_link_write_timeout', 'Navdy phone service not advertised', 'Ambiguous Navdy phone service',
+  'sdp_timeout', 'sdp_failed', 'protocol_error', 'stopped',
   'Navdy Bluetooth response deadline', 'Navdy Bluetooth disconnected',
   'Navdy Bluetooth disconnected during write', 'Navdy wireless v2 response deadline',
   'Navdy wireless v2 transmit deadline', 'Navdy wireless session lease expired',
@@ -56,7 +59,7 @@ def public_error(error):
 def selected(source, keys):
   if not isinstance(source, dict):
     return {}
-  enums = {'owner': ('none', 'bluetooth', 'usb', 'jetson', 'unknown'), 'state': ('onroad', 'offroad', 'unknown')}
+  enums = {'owner': ('none', 'bluetooth', 'usb', 'jetson', 'phone', 'unknown'), 'state': ('onroad', 'offroad', 'unknown')}
   return {key: value for key in keys if (value := source.get(key)) is not None
           and (type(value) in (bool, int) and abs(value) <= COUNTER_MAX
                or type(value) is float and math.isfinite(value) and abs(value) <= COUNTER_MAX

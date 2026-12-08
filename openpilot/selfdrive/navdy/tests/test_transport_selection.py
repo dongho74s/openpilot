@@ -7,9 +7,10 @@ from openpilot.selfdrive.navdy import bridge
 from openpilot.selfdrive.navdy.tests.test_bridge import Messages
 
 
-def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson=False, fault=None, duration=12):
+def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson=False, fault=None, duration=12,
+                  phone=lambda now: True):
   from openpilot import cereal
-  state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0)
+  state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0, phone_links=[])
   sm = Messages()
   feedback = tmp_path / 'feedback.json'
   config = tmp_path / 'bluetooth.json'
@@ -55,6 +56,23 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
   monkeypatch.setattr(bridge, 'AdbTransport', lambda: Link('usb'))
   monkeypatch.setattr(bridge, 'BluetoothTransport', lambda _: Link('bluetooth'))
   monkeypatch.setattr(bridge, 'SshTransport', lambda _: Link('jetson'))
+  class PhoneLink:
+    """The phone link thread, reduced to whether the phone is up now; its HUD answers like the others."""
+    def __init__(self, hud, log=None):
+      self.hud = NS(ack=lambda payload: (state.sent.append((state.now, 'phone', payload)),
+                                         {'navigationFeedback': {'fixture': 'phone'}})[1])
+      self.started = self.closed = False
+      state.phone_links.append(self)
+    def start(self):
+      self.started = True
+    def connected(self):
+      return not self.closed and phone(state.now)
+    def status(self):
+      return {'connected': self.connected()}
+    def close(self):
+      self.closed = True
+
+  monkeypatch.setattr(bridge, 'PhoneLink', PhoneLink)
   monkeypatch.setattr(bridge, 'UsbProbe', lambda _: NS(poll=lambda now: state.probes.append(now), close=lambda: None))
   original_write = bridge.atomic_json
 
@@ -126,3 +144,29 @@ def test_corrupt_mode_cannot_fall_back_or_leave_old_feedback(monkeypatch, tmp_pa
   assert [kind for _, kind in state.connects] == ['usb']
   assert all(at < 105 for at, _, _ in state.sent)
   assert state.statuses[-2]['transportPolicy'] == 'invalid'
+
+
+def test_phone_direct_mode_talks_only_to_the_phone(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 3, jetson=True)
+  assert {kind for _, kind, _ in state.sent} == {'phone'} and len(state.sent) == 60
+  assert not state.connects and not state.probes, 'no cable, Navdy peer or Jetson attempt without a HUD'
+  [link] = state.phone_links
+  assert link.started and link.closed, 'the bridge owns and closes the phone link'
+  assert {s['transportPolicy'] for s in state.statuses if 'transportPolicy' in s} == {'phone_direct'}
+
+
+def test_phone_direct_waits_quietly_for_the_phone_and_clears_feedback(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 3, phone=lambda now: not 104 <= now < 107)
+  assert state.sent and all(not 104 <= at < 107 for at, _, _ in state.sent)
+  waiting = [s for s in state.statuses if s.get('reason') == 'phone_link_waiting']
+  assert waiting and all(not s['connected'] and s['transport'] == 'phone' for s in waiting)
+  assert len(waiting) <= 4, 'about one status a second while the phone is away'
+  assert min(at for at, _, _ in state.sent if at >= 107) < 107.2, 'frames resume as soon as the phone is back'
+
+
+def test_leaving_phone_direct_closes_the_phone_link(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda now: 3 if now < 105 else 1)
+  [link] = state.phone_links
+  assert link.closed
+  assert all(kind == ('phone' if at < 105 else 'usb') for at, kind, _ in state.sent)
+  assert [kind for _, kind in state.connects] == ['usb']

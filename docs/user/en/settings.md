@@ -24,12 +24,24 @@ The driving model (the internal model running on the comma's own GPU) is changed
 ## Connecting to Carrot Web
 
 **System > Network and map > Navdy Connection Mode** selects the existing
-configuration, wired USB, or wireless Bluetooth. Wired mode uses direct Comma USB
+configuration, wired USB, wireless Bluetooth, or phone direct (no Navdy). Wired mode uses direct Comma USB
 or a paired Jetson's USB relay, without Bluetooth fallback. Wireless mode leaves
 USB available for diagnostics. Phone reconnection, ambient BLE and Navigation
 Input are unchanged. Change modes while parked because navigation briefly stops
 during handover. The first update needs a native build and fresh manager; later
 changes are checked every five seconds plus any in-progress connection attempt.
+
+**Phone direct (no Navdy)** is for a car without a working Navdy HUD. The comma
+takes the HUD's place: it connects over Bluetooth to the Navdy bridge app on the
+phone (`com.wayon.navdybridge`, the one TMAP and Naver already send to) and reads
+guidance, distances, speed limits, cameras, section enforcement, lanes and the
+navigation route for the driving model from it, exactly as it used to get them
+through the HUD. The phone must already be paired with the comma; the comma never
+pairs by itself. It finds the one paired phone that offers the Navdy service (or
+the address in `/data/navdy/phone.json`, `{"peer": "AA:BB:CC:DD:EE:FF"}`). Keep
+**Navigation Input** on Navdy. The phone bridge only runs while TMAP or Naver
+is open, so guidance starts a few seconds after the app does. Nothing reaches a
+HUD in this mode, and USB, Bluetooth HUD and Jetson relays are not tried.
 
 1. Connect the comma device and your phone or computer to the same network.
 2. Open `http://DEVICE-IP:7000` in a browser.

@@ -1,0 +1,277 @@
+"""Bluetooth link straight to the phone, standing in for the Navdy HUD (the HUD broke on 2026-12-09).
+
+The phone's Wayon Navdy Bridge (com.wayon.navdybridge) keeps an RFCOMM server open under the Navdy phone/display
+UUID and treats whoever connects as the HUD: it sends its device info, the clock, the latest guidance and music, then
+every guidance, road-limit, camera, section, lane and model-navigation frame TMAP and Naver give it. The comma connects
+to that server over the existing bond (never pairs on its own) and keeps the HUD's side of the conversation in
+PhoneHud (phone_hud.py), so the bridge loop and every consumer of the Navdy feedback stay as they were.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import select
+import socket
+import subprocess
+import threading
+import time
+
+from openpilot.selfdrive.navdy.phone_protocol import FrameReader, ProtocolError, parse_event
+
+NAVDY_PHONE_UUID = '1992b7d7-c9b9-4f4f-aa7f-9fe33d95851e'
+CONFIG_PATH = Path('/data/navdy/phone.json')
+MAC_PATTERN = re.compile(r'(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}')
+# Linux values; macOS Python has no AF_BLUETOOTH, so the Mac tests can still build the call.
+AF_BLUETOOTH = getattr(socket, 'AF_BLUETOOTH', 31)
+BTPROTO_RFCOMM = getattr(socket, 'BTPROTO_RFCOMM', 3)
+SOL_BLUETOOTH = 274
+BT_SECURITY = 4
+BT_SECURITY_MEDIUM = 2
+SDP_TIMEOUT = 8.0
+CONNECT_TIMEOUT = 8.0
+# The phone pings every 10 s (NavdyTransport heartbeat); a link that has said nothing for longer than this is gone.
+SILENCE_LIMIT = 25.0
+RETRY_DELAYS = (2.0, 4.0, 8.0, 10.0)
+RECV_SIZE = 65536
+
+
+def service_channel(text, uuid=NAVDY_PHONE_UUID):
+  """The single RFCOMM channel of the record carrying this service UUID in `sdptool browse` output, else an error."""
+  matches = []
+  for block in re.split(r'(?=Service Name:|Service RecHandle:)', text):
+    if uuid not in block.lower():
+      continue
+    channels = re.findall(r'Channel:\s*(\d+)', block)
+    if len(channels) != 1:
+      raise ValueError('Ambiguous Navdy phone service')
+    matches.append(int(channels[0]))
+  matches = sorted(set(matches))
+  if len(matches) != 1 or not 1 <= matches[0] <= 30:
+    raise ConnectionError('Navdy phone service not advertised')
+  return matches[0]
+
+
+def paired_phone(command=subprocess.run):
+  """The one bonded phone that has advertised the Navdy phone service, from BlueZ's cached device records.
+
+  A Navdy display advertises other UUIDs, so it never matches. None when there is no such phone or more than one."""
+  listing = command(['bluetoothctl', 'devices', 'Paired'], capture_output=True, text=True, timeout=3, check=True).stdout
+  found = []
+  for address in MAC_PATTERN.findall(listing):
+    info = command(['bluetoothctl', 'info', address], capture_output=True, text=True, timeout=3, check=True).stdout
+    if (re.search(r'^\s*Paired: yes\s*$', info, re.MULTILINE) and NAVDY_PHONE_UUID in info.lower()
+        and not re.search(r'^\s*Name: .*navdy', info, re.MULTILINE | re.IGNORECASE)):
+      found.append(address.upper())
+  found = sorted(set(found))
+  return found[0] if len(found) == 1 else None
+
+
+def configured_phone(path=CONFIG_PATH):
+  """An explicit phone address from /data/navdy/phone.json ({"peer": "AA:BB:..."}), else None (auto-detect)."""
+  try:
+    with path.open('rb') as stream:
+      raw = stream.read(4097)
+  except FileNotFoundError:
+    return None
+  if len(raw) > 4096:
+    raise ValueError('Navdy phone config exceeds bound')
+  value = json.loads(raw)
+  peer = value.get('peer') if isinstance(value, dict) else None
+  if not isinstance(peer, str) or not MAC_PATTERN.fullmatch(peer):
+    raise ValueError('Navdy phone config needs an exact paired address')
+  return peer.upper()
+
+
+class PhoneLink:
+  """Owns the RFCOMM socket to the phone on a background thread and feeds every received event to `hud`.
+
+  `hud` is a PhoneHud: hud.receive(event) for each frame, hud.outgoing() for frames to send back (the model
+  navigation challenge), hud.link_changed(connected) on connect and drop."""
+  def __init__(self, hud, *, config=CONFIG_PATH, command=subprocess.run, socket_factory=socket.socket,
+               monotonic=time.monotonic, log=None):
+    self.hud = hud
+    self.config = config
+    self.command = command
+    self.socket_factory = socket_factory
+    self.monotonic = monotonic
+    self.log = log or (lambda *args, **kwargs: None)
+    self.lock = threading.Lock()
+    self.stop_event = threading.Event()
+    self.thread = None
+    self.conn = None
+    self.peer = None
+    self.connected_at = None
+    self.last_rx = None
+    self.state = 'idle'
+    self.reason = ''
+    self.failures = 0
+    self.frames = 0
+    self.bytes = 0
+
+  # --- lifecycle ---
+  def start(self):
+    if self.thread is None:
+      self.thread = threading.Thread(target=self._run, name='navdy-phone-link', daemon=True)
+      self.thread.start()
+
+  def close(self):
+    self.stop_event.set()
+    self._drop('stopped')
+    if self.thread is not None:
+      self.thread.join(timeout=3)
+      self.thread = None
+
+  def connected(self):
+    with self.lock:
+      return self.conn is not None
+
+  def status(self):
+    with self.lock:
+      now = self.monotonic()
+      return {'state': self.state, 'reason': self.reason, 'connected': self.conn is not None,
+              'connectedFor': round(now - self.connected_at, 1) if self.conn is not None and self.connected_at else None,
+              'lastRxAge': round(now - self.last_rx, 2) if self.last_rx is not None else None,
+              'frames': self.frames, 'bytes': self.bytes, 'failures': self.failures}
+
+  # --- worker ---
+  def _run(self):
+    while not self.stop_event.is_set():
+      try:
+        self._connect()
+        self.failures = 0
+        self._serve()
+      except Exception as error:   # every failure (BlueZ, socket, protocol) ends in a retry, never in a dead thread
+        self.failures += 1
+        self._drop(_reason(error))
+      if self.stop_event.is_set():
+        break
+      self.stop_event.wait(RETRY_DELAYS[min(self.failures, len(RETRY_DELAYS)) - 1] if self.failures else RETRY_DELAYS[0])
+
+  def _set_state(self, state, reason=''):
+    with self.lock:
+      self.state, self.reason = state, reason
+
+  def _connect(self):
+    self._set_state('finding_phone')
+    peer = configured_phone(self.config) or paired_phone(self.command)
+    if peer is None:
+      raise ConnectionError('no_paired_phone')
+    self.peer = peer
+    self._set_state('sdp')
+    sdp = self.command(['sdptool', 'browse', peer], capture_output=True, text=True, timeout=SDP_TIMEOUT, check=True).stdout
+    channel = service_channel(sdp)
+    self._set_state('connecting')
+    conn = self.socket_factory(AF_BLUETOOTH, socket.SOCK_STREAM, BTPROTO_RFCOMM)
+    try:
+      # The bond's link key encrypts the link; an unencrypted one could be anyone claiming the phone's address.
+      conn.setsockopt(SOL_BLUETOOTH, BT_SECURITY, bytes([BT_SECURITY_MEDIUM, 0]))
+      conn.settimeout(CONNECT_TIMEOUT)
+      conn.connect((peer, channel))
+      if conn.getsockopt(SOL_BLUETOOTH, BT_SECURITY, 2)[0] < BT_SECURITY_MEDIUM:
+        raise ConnectionError('phone_link_not_encrypted')
+      conn.setblocking(False)
+    except Exception:
+      conn.close()
+      raise
+    now = self.monotonic()
+    with self.lock:
+      self.conn = conn
+      self.connected_at = self.last_rx = now
+      self.state, self.reason = 'connected', ''
+    self.hud.link_changed(True)
+    self.log('phone_link_connected', channel=channel)
+
+  def _serve(self):
+    reader = FrameReader()
+    with self.lock:
+      conn = self.conn
+    while not self.stop_event.is_set():
+      now = self.monotonic()
+      self._flush(conn)
+      if now - self.last_rx > SILENCE_LIMIT:
+        raise TimeoutError('phone_link_silent')
+      readable, _, _ = select.select([conn], [], [], 0.1)
+      if not readable:
+        continue
+      data = conn.recv(RECV_SIZE)
+      if not data:
+        raise ConnectionError('phone_link_closed')
+      now = self.monotonic()
+      self.last_rx = now
+      self.bytes += len(data)
+      for body in reader.feed(data):
+        self.frames += 1
+        try:
+          event = parse_event(body)
+        except ProtocolError:
+          continue   # one malformed frame is skipped; a broken stream (bad marker/size) already raised
+        self.hud.receive(event)
+
+  def _flush(self, conn):
+    for frame in self.hud.outgoing():
+      view = memoryview(frame)
+      deadline = self.monotonic() + 2.0
+      while view:
+        if self.monotonic() > deadline:
+          raise TimeoutError('phone_link_write_timeout')
+        _, writable, _ = select.select([], [conn], [], 0.2)
+        if writable:
+          sent = conn.send(view)
+          view = view[sent:]
+
+  def _drop(self, reason):
+    if self.stop_event.is_set():
+      reason = 'stopped'   # whatever the worker hit while closing is the close itself
+    with self.lock:
+      conn, self.conn = self.conn, None
+      self.connected_at = None
+      self.state, self.reason = ('stopped' if reason == 'stopped' else 'retrying'), reason
+    if conn is not None:
+      try:
+        conn.close()
+      except OSError:
+        pass
+      self.hud.link_changed(False)
+      self.log('phone_link_dropped', reason=reason)
+
+
+PUBLIC_REASONS = {'no_paired_phone', 'phone_link_not_encrypted', 'phone_link_silent', 'phone_link_closed',
+                  'phone_link_write_timeout', 'Navdy phone service not advertised', 'Ambiguous Navdy phone service'}
+
+
+def _reason(error):
+  """A short reason that never carries an address, a path or a payload."""
+  if isinstance(error, subprocess.TimeoutExpired):
+    return 'sdp_timeout'
+  if isinstance(error, subprocess.CalledProcessError):
+    return 'sdp_failed'
+  if isinstance(error, ProtocolError):
+    return 'protocol_error'
+  message = str(error)
+  if message in PUBLIC_REASONS:
+    return message
+  if isinstance(error, OSError) and isinstance(error.errno, int):
+    import os
+    return os.strerror(error.errno)
+  return type(error).__name__
+
+
+class PhoneTransport:
+  """The bridge's transport in phone direct mode: each display frame gets the ACK the HUD would have sent back."""
+  peer = None
+
+  def __init__(self, link):
+    self.link = link
+    self.last_exchange = None
+
+  def connect(self):
+    if self.link is None or not self.link.connected():
+      raise ConnectionError('phone_link_down')
+
+  def exchange(self, payload):
+    self.connect()
+    return self.link.hud.ack(payload)
+
+  def close(self):
+    pass   # the phone link outlives one bridge session; only a mode change or shutdown closes it

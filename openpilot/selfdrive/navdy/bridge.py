@@ -35,6 +35,8 @@ from openpilot.selfdrive.navdy.radar_cues import RadarCues
 from openpilot.selfdrive.navdy.vehicles import VehicleOverlay, annotate_camera
 from openpilot.selfdrive.navdy.sprite_overlap import settle_overlaps
 from openpilot.selfdrive.navdy.policy import read_transport_mode, transport_policy
+from openpilot.selfdrive.navdy.phone_hud import PhoneHud
+from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport
 from openpilot.selfdrive.car.radar_display_alignment import read_alignment
 from openpilot.selfdrive.navdy.usb_health import RecoveryGuard, UsbHealth, recovery_messages
 from openpilot.selfdrive.navdy.usb_faults import UsbFaultRecorder
@@ -59,6 +61,8 @@ BLUETOOTH_ACK_MAX_AGE = 2.0  # how long a received ACK may wait for the display 
 # A link may now ride out a radio stall of up to STALL_TOLERANCE_NS before it fails, so it still counts as recently
 # healthy that long after its last ACK (Codex review 2026-11-26: the 2 s bound cost the fast retry after every stall).
 BLUETOOTH_HEALTHY_RECENT = STALL_TOLERANCE_NS / 1e9 + 0.5
+# Phone direct mode (no HUD): the phone link runs on its own thread, so asking whether it is up again costs nothing.
+PHONE_RETRY = 0.5
 
 
 class BluetoothReconnect:
@@ -398,6 +402,8 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
       return candidate
     usb_probe = UsbProbe(usb_transport)
     usb_faults = UsbFaultRecorder()
+    phone_link = None
+    phone_waiting_status = -math.inf
     try:
       diagnostics.record('bridge_started')
       doors.start()
@@ -446,6 +452,13 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           except (OSError, ValueError) as error:
             connection_mode, policy, config_error = None, 'invalid', str(error)[:160]
           bluetooth_only = policy == 'bluetooth_only'
+          if policy == 'phone_direct' and phone_link is None:
+            # Its thread logs through the recovery queue, which this loop drains: diagnostics stay single-threaded.
+            phone_link = PhoneLink(PhoneHud(), log=lambda kind, **fields: record_recovery(kind, transport='phone', **fields))
+            phone_link.start()
+          elif policy != 'phone_direct' and phone_link is not None:
+            phone_link.close()
+            phone_link = None
           if old_policy != policy or (transport is not None and transport_name == 'bluetooth' and peer != transport.peer):
             diagnostics.record('policy_changed', transport=transport_name, bluetoothOnly=bluetooth_only)
             if transport is not None:
@@ -490,6 +503,16 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         if transport is None and tick < next_attempt:
           time.sleep(0.1)
           continue
+        if transport is None and policy == 'phone_direct' and (phone_link is None or not phone_link.connected()):
+          # The phone link retries on its own thread; until it is up there is nothing to attempt or to log here.
+          if tick - phone_waiting_status >= 1.0:
+            phone_waiting_status = tick
+            atomic_json(status, {'updatedAt': tick, 'connected': False, 'transport': 'phone',
+                                 'transportPolicy': policy, 'connectionMode': connection_mode,
+                                 'phoneLink': phone_link.status() if phone_link is not None else None,
+                                 'diagnostics': diagnostics.snapshot(), 'reason': 'phone_link_waiting'})
+          time.sleep(0.1)
+          continue
         phase = 'connect'
         diagnostics.begin_phase(phase)
         try:
@@ -498,10 +521,13 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             bluetooth_reconnect.reset_session()
             if policy == 'invalid':
               raise ValueError(config_error)
-            transport_name = 'bluetooth' if bluetooth_only else 'usb'
+            transport_name = 'phone' if policy == 'phone_direct' else 'bluetooth' if bluetooth_only else 'usb'
             diagnostics.record('connect_attempt', transport=transport_name)
             try:
-              if bluetooth_only:
+              if transport_name == 'phone':
+                # No HUD: the comma is the phone's HUD. Never a cable, a Navdy peer or a Jetson relay in this mode.
+                transport = PhoneTransport(phone_link)
+              elif bluetooth_only:
                 if peer is None:
                   raise ConnectionError(config_error or 'Bluetooth-only mode requires an enabled paired peer')
                 transport = BluetoothTransport(peer)
@@ -518,7 +544,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
               if transport is not None:
                 transport.close()
               transport = None
-              if bluetooth_only:
+              if bluetooth_only or transport_name == 'phone':
                 raise
               # The cable dropped just now: no Jetson relay detour (its connect waits 4 s) while the cable is retried
               # quickly; a configured Bluetooth peer is still tried as before (Codex review 2026-11-26 P2).
@@ -656,6 +682,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                'bluetoothConnect': bluetooth_connect,
                                'modelNavigation': {'routeReady': bool(model_navigation.points),
                                                    'reason': model_navigation.reason},
+                               'phoneLink': phone_link.status() if phone_link is not None else None,
                                'diagnostics': diagnostics.snapshot(),
                                'reason': ''})
           diagnostics.end_phase()
@@ -694,7 +721,9 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           quick_usb = transport_name == 'usb' and not bluetooth_only and time.monotonic() < usb_quick_until
           if not quick_usb:
             failures += 1
-          if fast_retry:
+          if transport_name == 'phone':
+            retry_delay = PHONE_RETRY
+          elif fast_retry:
             retry_delay = BLUETOOTH_FAST_RETRY
           elif quick_usb:
             retry_delay = USB_QUICK_RETRY
@@ -705,8 +734,9 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                'transportPolicy': policy, 'connectionMode': connection_mode,
                                'retryInSeconds': retry_delay, 'wirelessConfigured': peer is not None,
                                'bluetoothConnect': bluetooth_connect,
+                               'phoneLink': phone_link.status() if phone_link is not None else None,
                                'diagnostics': diagnostics.snapshot(),
-                               'reason': public_error(error) if transport_name == 'bluetooth' else str(error)[:200]})
+                               'reason': public_error(error) if transport_name in ('bluetooth', 'phone') else str(error)[:200]})
           next_attempt = time.monotonic() + retry_delay
         time.sleep(max(0, DISPLAY_INTERVAL - (time.monotonic() - tick)))
     finally:
@@ -727,6 +757,8 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         cleanup.callback(usb_probe.close)
         cleanup.callback(doors.close)
         cleanup.callback(cancel_clicks.close)
+        if phone_link is not None:
+          cleanup.callback(phone_link.close)
 
 
 def main():
