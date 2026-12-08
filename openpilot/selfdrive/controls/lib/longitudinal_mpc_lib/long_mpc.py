@@ -43,7 +43,9 @@ X_EGO_OBSTACLE_COST = 5.
 X_EGO_COST = 0.
 V_EGO_COST = 0.
 A_EGO_COST = 0.
-J_EGO_COST = 20.0
+# Back to openpilot's 5 (the 2026-10-04 trial value 20 braked too late for a vision-only lead stopping hard,
+# docs/longitudinal_jerk_cost_rollback_20261208.md).
+J_EGO_COST = 5.0
 A_CHANGE_COST = 200.
 A_CHANGE_COST_STARTING = 10. #30.
 DANGER_ZONE_COST = 100.
