@@ -56,9 +56,19 @@ answers. The address of the first module that answers is kept in
 `/data/navdy/ambient.json` and from then on only that module is used, so delete
 that file after replacing the module. The last Wayon profile is kept in
 `/data/navdy/ambient-profile.json`. Differences from the Navdy: automatic
-brightness of the driver-side zone (zone 1) uses the car's auto-headlamp light
-sensor instead of the Navdy screen's light sensor, with only two levels, 50% by
-day and 2% at night (the sun's height when the sensor gives no reading). The
+brightness of the driver-side zone (zone 1) follows the comma's wide road camera
+exposure, the input of the comma screen's own auto-brightness, instead of the
+Navdy screen's light sensor: zone 1 = 32 / exposure (%), within 1-50%, averaged
+over 2 seconds and changed only once the result is 0.8 points or more away from
+the current level (fewer 2-3% flips at night). On the Traverse's comma 4 (12/06-12/09 drives) the exposure
+read 0.4-1% in daylight, 10-12% in daylight tunnels and 8-30% at night, which
+gives 50% in sunshine, about 3% in tunnels and 2-4% on lit streets after sunset,
+close to what the Navdy logged on 12/05 after sunset (2%: 40%, 3%: 34%, 4%: 14%).
+The first 5 seconds after the camera starts are skipped (its exposure is still
+settling and reads like daylight for a second or two even at night); then, and
+after more than 10 seconds without the camera, it uses the car's auto-headlamp
+light sensor, 50% by day and 2% at night (the sun's height when that sensor
+gives no reading either). The
 module takes one device at a time, so while a broken Navdy is still powered or
 the CarLED phone app holds it, the comma cannot find it and keeps retrying, at
 most a minute apart. On a normal shutdown the comma turns the light off and lets

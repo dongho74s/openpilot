@@ -46,7 +46,8 @@ MAINTENANCE_STATE = Path('/data/hl-jetson')
 JETSON_PYTHON = '/opt/carrot-jetlink/venv/bin/python'
 JETSON_RELAY = '/opt/carrot-jetlink/current/openpilot/selfdrive/navdy/transport.py'
 SERVICES = ['deviceState', 'pandaStates', 'carState', 'selfdriveState', 'controlsState', 'carControl',
-            'carOutput', 'modelV2', 'radarState', 'liveTracks', 'longitudinalPlan', 'carrotMan']
+            'carOutput', 'modelV2', 'radarState', 'liveTracks', 'longitudinalPlan', 'carrotMan',
+            'wideRoadCameraState']   # phone direct mode: the ambient zone 1 brightness (ambient_direct.CameraBrightness)
 DISPLAY_INTERVAL = 0.2
 DISPLAY_MAX_AGE = 0.5
 DEVICE_MAX_AGE = 1.5  # deviceState is published at 2 Hz.
@@ -212,6 +213,15 @@ def dark_ambient_inputs(sm, sources=None, tunnel=None) -> dict:
   return {'onroad': known_road, 'dark': ambient_dark(car_state) if usable else None,
           'camera': camera_lights(car_state) if usable else None,
           'tunnel': tunnel if usable and tunnel in (True, False) else None}
+
+
+def road_exposure(sm, sources=None):
+  """The wide road camera's exposure % while its state is fresh (the comma screen's auto-brightness input), else None."""
+  sources = display_sources(sm) if sources is None else sources
+  if not sources['wideRoadCameraState']['usable']:
+    return None
+  value = getattr(sm['wideRoadCameraState'], 'exposureValPercent', None)
+  return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
 
 def fresh_road_state(sm, sources=None) -> bool | None:
@@ -523,7 +533,8 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                            tunnel=camera.tunnel(), ambient_toggle=ambient_toggle)
             linked = phone_link is not None and phone_link.connected()
             ambient_direct.update(ambient_payload, dark=dark_ambient_inputs(sm, ambient_sources, camera.tunnel())['dark'],
-                                  camera_limit=phone_link.hud.camera_limit() if linked else 0)
+                                  camera_limit=phone_link.hud.camera_limit() if linked else 0,
+                                  exposure=road_exposure(sm, ambient_sources))
           except Exception:
             cloudlog.exception('navdy ambient direct update failed')
         diagnostics.periodic(connected=transport is not None, transport=transport_name, bluetooth_only=bluetooth_only,

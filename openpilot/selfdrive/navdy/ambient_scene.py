@@ -6,8 +6,9 @@ timers, fades, overspeed warning and packets. Pure logic with no I/O: AmbientDir
 it and carries its packets to the module over BLE. Times are milliseconds (monotonic `now`, epoch `wall`).
 
 Two inputs only the HUD had are replaced:
-- zone 1 automatic brightness followed the HUD screen's light sensor; here it is the car's light sensor (0x140, via
-  carState.ambientLight) and, when that is unknown, the sun: DAY_BRIGHTNESS or NIGHT_BRIGHTNESS;
+- zone 1 automatic brightness followed the HUD screen's light sensor; here it follows the comma's road camera
+  exposure (ambient_direct.CameraBrightness, fitted to the HUD's logs), and without the camera the car's light sensor
+  (0x140, via carState.ambientLight) or else the sun: DAY_BRIGHTNESS or NIGHT_BRIGHTNESS;
 - the overspeed check compared the HUD's speed with the phone's camera limit; here the comma's displayed speed with
   the camera limit from the phone link (PhoneHud).
 """
@@ -69,7 +70,7 @@ DEFAULT_PROFILE = {
 }
 
 # Zone 1 automatic brightness. The HUD mapped its screen brightness to 1-50 %: 50 in daylight and 1-2 % at night
-# (v151 notes).
+# (v151 notes). Without the comma's camera (ambient_direct.CameraBrightness) these two are the fallback levels.
 DAY_BRIGHTNESS = 50
 NIGHT_BRIGHTNESS = 2
 LOW_LIGHT = 8                     # MIN_FADE_AMBIENT_BRIGHTNESS: below this the warning stays lit instead of blinking

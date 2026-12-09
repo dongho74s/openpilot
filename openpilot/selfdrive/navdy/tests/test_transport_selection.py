@@ -12,6 +12,7 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
   from openpilot import cereal
   state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0, phone_links=[], ambients=[], records=[])
   sm = Messages()
+  sm.data['wideRoadCameraState'] = NS(exposureValPercent=12.5)
   feedback = tmp_path / 'feedback.json'
   config = tmp_path / 'bluetooth.json'
   original_config = json.dumps({'enabled': peer, 'peer': '54:ED:A3:00:48:23', 'bluetooth_only': True})
@@ -79,14 +80,16 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
     """The module thread, reduced to what the bridge hands it."""
     def __init__(self, log=None):
       self.updates, self.started, self.closed, self.wait, self.log = [], False, None, None, log
+      self.exposures = []
       state.ambients.append(self)
     def alive(self):
       return self.closed is None
     def start(self):
       self.started = True
-    def update(self, payload, *, dark, camera_limit):
+    def update(self, payload, *, dark, camera_limit, exposure=None):
       assert self.closed is None, 'no update after close'
       self.updates.append((state.now, payload, dark, camera_limit))
+      self.exposures.append(exposure)
     def status(self):
       return {'state': 'connected'} if self.closed is None else {'state': 'stopped', 'shutdownOff': 'unconfirmed'}
     def close(self, wait=None):
@@ -212,6 +215,7 @@ def test_phone_direct_drives_the_ambient_lights_with_or_without_the_phone(monkey
   assert {limit for at, _, _, limit in ambient.updates if at < 103.9 or at >= 107.2} == {80}
   assert all({'onroad', 'gear', 'doorOpen', 'displayPower'} <= payload.keys() for _, payload, _, _ in ambient.updates)
   assert max(b[0] - a[0] for a, b in zip(ambient.updates, ambient.updates[1:], strict=False)) <= 0.25, 'every loop'
+  assert set(ambient.exposures) == {12.5}, 'zone 1 brightness: the road camera exposure, phone or not'
   assert any(s.get('ambientDirect') == {'state': 'connected'} for s in state.statuses)
 
 
@@ -232,3 +236,17 @@ def test_leaving_phone_direct_hands_the_lights_back(monkeypatch, tmp_path):
   back = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if now < 104 else 3)
   [late] = back.ambients
   assert late.updates[0][0] >= 104 and late.closed is not None, 'opened when the mode turns to phone direct'
+
+
+def test_road_exposure_only_while_the_camera_state_is_fresh(monkeypatch):
+  from openpilot.selfdrive.navdy.tests.test_bridge import Messages
+  monkeypatch.setattr(bridge.time, 'monotonic', lambda: 100.0)
+  sm = Messages()
+  assert bridge.road_exposure(sm) is None, 'no camera state yet'
+  sm.data['wideRoadCameraState'] = NS(exposureValPercent=0.6)
+  assert bridge.road_exposure(sm) == 0.6
+  sm.data['wideRoadCameraState'] = NS(exposureValPercent=float('nan'))
+  assert bridge.road_exposure(sm) is None
+  sm.data['wideRoadCameraState'] = NS(exposureValPercent=0.6)
+  sm.delay('wideRoadCameraState', 1.0)
+  assert bridge.road_exposure(sm) is None, 'camerad stopped: stale'

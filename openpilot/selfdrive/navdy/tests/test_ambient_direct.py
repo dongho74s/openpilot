@@ -10,7 +10,8 @@ import pytest
 
 from openpilot.selfdrive.navdy import ambient_direct
 from openpilot.selfdrive.navdy.ambient_direct import (ADAPTER, DEVICE, GATT_CHAR, GATT_SERVICE, NOTIFY_UUID, SERVICES,
-                                                      WRITE_UUID, AmbientDirect, answers, auto_brightness, response)
+                                                      WRITE_UUID, AmbientDirect, CameraBrightness, answers, auto_brightness,
+                                                      response)
 from openpilot.selfdrive.navdy.ambient_scene import ACK, OFF, ORANGE, START, brightness_packet, color_packet, packet
 
 ADDRESS = '02:00:5E:10:00:AA'   # locally administered, not a real module
@@ -135,6 +136,96 @@ def test_auto_brightness_from_the_car_then_the_sun():
   assert auto_brightness(True, noon) == 2 and auto_brightness(False, midnight) == 50
   assert auto_brightness(None, noon) == 50 and auto_brightness(None, midnight) == 2
   assert auto_brightness(None, 0) == 50, 'no clock: daylight'
+
+
+def feed(camera, exposures, start, step=0.1):
+  """Feeds (seconds, exposure) runs at `step` from `start`; returns the last value and the time after the last run."""
+  now, value = start, None
+  for seconds, exposure in exposures:
+    end = now + seconds
+    while now < end - 1e-9:
+      value = camera.update(exposure, now)
+      now = round(now + step, 6)
+  return value, now
+
+
+def test_camera_brightness_follows_the_hud_fit():
+  for exposure, zone1 in ((0.0, 50), (0.5, 50), (0.8, 40), (1.0, 32), (4.0, 8), (11.0, 3), (12.0, 3), (16.0, 2),
+                          (30.0, 1), (100.0, 1)):
+    value, _ = feed(CameraBrightness(), [(6, exposure)], 0.0)
+    assert value == zone1, (exposure, value)
+
+
+def test_camera_brightness_skips_the_exposure_settling_after_a_start():
+  camera = CameraBrightness()
+  # camerad at night: 0.02 %, 0.25 %, about 5 %, then an overshoot to the dark side (12/06-12/09 drives)
+  value, now = feed(camera, [(1, 0.02), (1, 0.25), (1, 5.0), (1, 25.0), (0.9, 40.0)], 100.0)
+  assert value is None, 'no daylight flash before the exposure settles: the car sensor or the sun decides'
+  value, now = feed(camera, [(0.2, 40.0)], now)
+  assert value == 1
+  value, now = feed(camera, [(10, 10.0)], now)
+  assert value == 3
+
+
+def test_camera_brightness_through_a_daylight_tunnel():
+  camera = CameraBrightness()
+  value, now = feed(camera, [(6, 0.6)], 0.0)
+  assert value == 50
+  seen = []
+  for _ in range(100):   # 10 s into a lit tunnel (11 %)
+    seen.append(camera.update(11.0, now))
+    now = round(now + 0.1, 6)
+  assert seen[9] > 10, 'a second in: still well above the tunnel level (2 s filter)'
+  assert seen[59] <= 4 and seen[-1] == 3, 'dim within about 6 s'
+  value, now = feed(camera, [(8, 0.6)], now)
+  assert value == 50, 'bright again after the exit'
+
+
+def test_camera_brightness_does_not_flip_on_small_changes():
+  camera = CameraBrightness()
+  value, now = feed(camera, [(10, 32 / 2.8)], 0.0)   # 2.8 -> 3
+  assert value == 3
+  value, now = feed(camera, [(10, 32 / 2.4)], now)
+  assert value == 3, 'rounds to 2 but is within 0.8 of 3'
+  value, now = feed(camera, [(10, 32 / 2.1)], now)
+  assert value == 2
+  values = set()
+  for i in range(200):   # a night street: exposure swinging 10-14 % every half second
+    values.add(camera.update(10.0 if (i // 5) % 2 else 14.0, now))
+    now = round(now + 0.1, 6)
+  assert len(values) == 1, values
+
+
+def test_camera_brightness_holds_then_gives_way_to_the_car_sensor():
+  camera = CameraBrightness()
+  value, now = feed(camera, [(10, 12.0)], 0.0)
+  assert value == 3
+  assert camera.update(None, now + 9.9) == 3, 'a short camera gap keeps the camera value'
+  assert camera.update(float('nan'), now + 9.9) == 3 and camera.update(True, now + 9.9) == 3
+  assert camera.update(None, now + 10.1) is None, 'then the car sensor or the sun'
+  # camerad back after 7 s: it settles again, and the last value bridges the first part of that
+  assert camera.update(0.02, now + 7.0) == 3
+  assert camera.update(0.02, now + 10.5) is None
+  assert camera.update(12.0, now + 12.0) == 3, 'settled: the camera again'
+
+
+def test_zone1_brightness_comes_from_the_camera_once_it_settles(make):
+  w = world()
+  clock = NS(now=1000.0)
+  direct = make(w, monotonic=lambda: clock.now)
+  for _ in range(20):   # 4 s
+    direct.update(DRIVE, dark=True, camera_limit=0, exposure=0.6)
+    clock.now += 0.2
+  assert direct.status()['brightnessSource'] == 'car' and direct.scene.brightness == 2, 'settling: the car sensor'
+  for _ in range(10):
+    direct.update(DRIVE, dark=True, camera_limit=0, exposure=0.6)
+    clock.now += 0.2
+  status = direct.status()
+  assert status['brightnessSource'] == 'camera' and direct.scene.brightness == 50 and status['cameraExposure'] == 0.6
+  for _ in range(60):
+    direct.update(DRIVE, dark=None, camera_limit=0, exposure=None)
+    clock.now += 0.2
+  assert direct.status()['brightnessSource'] == 'sun', 'no camera for 12 s and no car sensor'
 
 
 def test_connects_lights_up_and_leaves_it_dark(make, tmp_path):
