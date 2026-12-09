@@ -829,6 +829,20 @@ export function statusChip(longActive, latActive) {
   return ['수동 운전', false];
 }
 
+/** The navigation availability badge, mirroring the cluster's navigation_status_presentation: external navigation
+ * first (red NAVI), else vehicle navigation (purple vNAVI), else no label. Modes match the cluster's
+ * navi_color_mode (3 = vehicle, 4 = external). */
+export function naviStatusLabel(externalActive, vehicleAvailable) {
+  if (externalActive) return { label: 'NAVI', mode: 4 };
+  if (vehicleAvailable) return { label: 'vNAVI', mode: 3 };
+  return null;
+}
+/** Badge colours as RGBA arrays (the palette convention — M.css() reads c[3] for alpha): cluster RED (222,72,64)
+ * for external nav, cluster VEHICLE_NAVI (199,125,255) for vehicle nav — the same purple as the vision HUD's
+ * vehicleNavi token (#c77dff). */
+export const NAVI_STATUS_COLORS = { 4: [222, 72, 64, 1], 3: [199, 125, 255, 1] };
+export const naviStatusColor = (mode) => NAVI_STATUS_COLORS[mode] ?? null;
+
 export function gearLetter(gear) {
   const g = String(gear || '').trim().toUpperCase();
   return g && g !== '-' ? g[0] : '';

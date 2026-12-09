@@ -204,6 +204,11 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     input.limitKph = limit > 0 && limit < 200 ? Math.round(limit) : null;
   }
   if (naviLimit !== null) input.limitKph = naviLimit;
+  // the top-right NAVI badge (the cluster's navigation_status_presentation): a connected Carrot Navi or an
+  // active carrotMan navigation is external nav; vehicle nav is carrotMan's vehicleNaviAvailable. External wins.
+  const cmFresh = cm && t - st.rx.carrotMan < NAVI_FRESH_S;
+  const externalNav = !!(cn?.connected || (cmFresh && (!!cm.externalNavigationActive || Number(cm.activeCarrot) >= 2)));
+  input.naviStatus = M.naviStatusLabel(externalNav, !!(cmFresh && cm.vehicleNaviAvailable));
   input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? (cm && t - st.rx.carrotMan < NAVI_FRESH_S ? M.cameraLimitFromCarrotMan(cm) : null);
   // road overlay: the phone nav's traffic signal and the nearer speed-bump distance, drawn on the road in drawScene
   // (the cluster's road_overlay_strips + traffic_light_sign_for_state). The bump takes the nearer of the primary
@@ -854,12 +859,14 @@ export class PrettyRenderer {
     const items = [];
     if (data.outsideC !== null && data.outsideC !== undefined) items.push(['thermo', `${data.outsideC.toFixed(1)}°C`]);
     if (data.fuelPct !== null && data.fuelPct !== undefined) items.push(['fuel', `연료 ${M.roundHalfUp(data.fuelPct)}%`]);
+    // last (drawn first, closest to the clock): the NAVI badge — red for external nav, purple for vehicle nav
+    if (data.naviStatus) items.push(['navi', data.naviStatus.label, M.naviStatusColor(data.naviStatus.mode), 'semibold']);
     return items;
   }
   statusWidth(items, clock) {
     const p = this.p;
     let w = clock ? p.measure(clock, 30, 'regular', 0.5) + 22 : 0;
-    for (const [, text] of items) w += p.measure(text, 20, 'medium') + 48;
+    for (const [, text, , weight] of items) w += p.measure(text, 20, weight || 'medium') + 48;
     return w;
   }
   drawChipAndStatus(data, pal) {
@@ -892,13 +899,14 @@ export class PrettyRenderer {
     }
     this.chipBottom = chipY + 40;
   }
-  /** The HUD's top-right status: the outside temperature with its thermometer, then the clock, right-aligned. */
+  /** The HUD's top-right status: the outside temperature with its thermometer, then the clock, right-aligned.
+   * Items carry an optional [color, weight] (the NAVI badge's red/purple and semibold); the rest stay fg2/medium. */
   statusLine(items, clock, right, cy, pal) {
     const p = this.p;
     let x = right;
     if (clock) x -= p.text(clock, x, cy, 30, pal.fg, 'regular', 'right', 0.5) + 22;
-    for (const [icon, text] of [...items].reverse()) {
-      x -= p.text(text, x, cy, 20, pal.fg2, 'medium', 'right');
+    for (const [icon, text, color, weight] of [...items].reverse()) {
+      x -= p.text(text, x, cy, 20, color || pal.fg2, weight || 'medium', 'right');
       x -= 26;
       if (icon === 'thermo' && !this.icon('thermometer.medium', x + 10, cy, 22, pal.fg2)) this.thermoIcon(x + 10, cy, pal.fg2);
       if (icon === 'fuel') this.icon('fuelpump.fill', x + 10, cy, 20, pal.fg2);
@@ -1688,7 +1696,7 @@ export function createPrettyView(options = {}) {
       cruiseOn: live && (!!st.cs.cen || !!st.sd.en), cruiseKph: live && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
       gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
       longActive: live && input.longActive, latActive: live && input.latActive,
-      guidance: input.guidance, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
+      guidance: input.guidance, naviStatus: input.naviStatus ?? null, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
       music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
       vehicleCard: M.vehicleCardCells(carInfo, tripNow, vehicleSlots), fuelPct: carInfo?.fuel ?? null,
