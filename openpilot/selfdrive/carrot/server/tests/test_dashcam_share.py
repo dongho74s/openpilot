@@ -523,6 +523,16 @@ def test_the_sheets_end_reaches_the_plan(tmp_path, monkeypatch):
     share._number(10 ** 400)
 
 
+def test_without_the_sheets_end_the_range_stays_in_the_segment(tmp_path):
+  # The sheet did not know the player's length (it showed no next segment): only the start segment is shared.
+  root = _make_route(tmp_path, [3, 4])
+  reader = lambda p, stop: synthetic_segment(frames=60)
+  _, _, spans, _ = share.build_bundle(f"{ROUTE}--3", 1.0, 3.0, root=str(root), reader=reader)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 20, 59)]
+  with pytest.raises(share.ShareError, match="영상 길이를 확인하기 전"):
+    share.build_bundle(f"{ROUTE}--3", 1.0, 4.0, root=str(root), reader=reader)
+
+
 def test_a_frame_shown_just_before_the_sheets_end_is_in():
   # A copy played fast: 100 frames in 2 s, the last at 1.98 s. Across the end at 2.0 s it stays in.
   segs = [f"{ROUTE}--3", f"{ROUTE}--4"]

@@ -514,13 +514,13 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
                  sheet_end: float | None = None) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[SourcePiece]]:
   """Driving data for the range (gzip JSON and its meta) plus the pieces of video that hold it.
 
-  The range is on the player's clock for ``segment``: each of its frames where the player shows it, and the next
-  segment from where the share sheet drew the end of this one (``sheet_end``, the player's length; without it the
-  MP4's own length, player_timeline). With ``original`` the same camera frames go from fcamera.hevc when every
-  segment of the range has it and it lines up with the log.
+  The range is on the player's clock for ``segment``: each of its frames where the player shows it (player_timeline),
+  and the next segment from where the share sheet drew the end of this one (``sheet_end``, the player's length).
+  Without ``sheet_end`` the sheet did not know that end, showed no next segment, and the range stays in this one.
+  With ``original`` the same camera frames go from fcamera.hevc when every segment of the range has it and it
+  lines up with the log.
   """
   logs: dict[str, tuple[list[Any], list[int]]] = {}
-  start_length: list[float | None] = [None]
 
   def frame_times(name: str) -> list[float]:
     if name not in logs:
@@ -531,14 +531,13 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
       events = list(reader(rlog_path(folder), should_stop))
       logs[name] = (events, sb.frame_eofs(events))
     if name == segment:
-      times, start_length[0] = player_timeline(name, root, logs[name][1])
-      return times
+      return player_timeline(name, root, logs[name][1])[0]
     return sb.frame_times(logs[name][1])
 
   try:
     try:
       spans = sb.plan_spans(route_segments(segment, root), segment, start_s, end_s, frame_times,
-                            start_length=lambda: sheet_end if sheet_end is not None else start_length[0])
+                            start_length=lambda: sheet_end)
     except sb.ShareBundleError as exc:
       raise ShareError(_plan_message(str(exc))) from exc
     sources = [low_piece(os.path.join(root, s.name), len(logs[s.name][1]), s) for s in spans]
@@ -576,7 +575,7 @@ def _plan_message(code: str) -> str:
     "clip too long": "최대 60초까지 공유할 수 있어요.",
     "start is past the segment": "시작 위치가 구간 밖이에요.",
     "the range runs into a segment that is not on the device": "다음 구간이 기기에 없어서 그만큼 공유할 수 없어요.",
-    "the segment's end is not known": "이 구간의 끝을 확인하지 못해 다음 구간까지 이어서 공유할 수 없어요.",
+    "the segment's end is not known": "영상 길이를 확인하기 전이라 다음 구간까지 이어서 공유할 수 없어요. 영상을 조금 재생한 뒤 다시 공유해 보세요.",
     "the log does not cover the range": "주행 기록에 이 구간의 일부 프레임이 없어요. 범위를 조금 옮겨 보세요.",
     "the video restarted inside the segment": "이 구간은 녹화가 중간에 다시 시작돼서 영상과 기록을 맞출 수 없어요. 다른 구간을 골라 주세요.",
   }.get(code, "범위를 확인해 주세요.")

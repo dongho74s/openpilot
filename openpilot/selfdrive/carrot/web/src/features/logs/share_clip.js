@@ -89,6 +89,12 @@ function toast(message, tone = "") {
   if (typeof showAppToast === "function") showAppToast(message, tone ? { tone } : undefined);
 }
 
+// Only a sheet that knows where this segment ends offers to run on into the next one (the comma ends it exactly
+// there); while the player's length is not known yet, the share stays in this segment.
+export function sheetRunsOn({ nextSegment, duration }) {
+  return Boolean(nextSegment) && Number.isFinite(duration) && duration > 0;
+}
+
 // Pure window math, exported for tests: the range [start, end) in seconds from the segment's start.
 export function clipShareWindow({ center, length, segmentLength, hasNext }) {
   // The player's length, which can run past a minute (video that starts late, a copy played slower); a clip is still at most a minute.
@@ -104,8 +110,8 @@ export function clipShareWindow({ center, length, segmentLength, hasNext }) {
 
 export function openClipShareSheet(options = {}) {
   const segment = String(options.segment || "");
-  const hasNext = Boolean(options.nextSegment);
   const segmentLength = Number(options.duration);
+  const hasNext = sheetRunsOn({ nextSegment: options.nextSegment, duration: segmentLength });
   let length = DEFAULT_LENGTH;
   let center = Number.isFinite(Number(options.currentTime)) ? Number(options.currentTime) : 0;
   let range = clipShareWindow({ center, length, segmentLength, hasNext });

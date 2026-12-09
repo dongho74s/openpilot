@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { clipShareWindow } from "../src/features/logs/share_clip.js";
+import { clipShareWindow, sheetRunsOn } from "../src/features/logs/share_clip.js";
 
 test("the window centers on where the viewer stopped, in whole seconds", () => {
   assert.deepEqual(clipShareWindow({ center: 20.5, length: 20, segmentLength: 60, hasNext: false }),
@@ -44,4 +44,14 @@ test("a player video longer than a minute can be shared to its end", () => {
 test("a very short segment keeps its own length as the boundary", () => {
   const w = clipShareWindow({ center: 0.5, length: 10, segmentLength: 1, hasNext: true });
   assert.deepEqual([w.start, w.end, w.segmentLength, w.maxEnd], [0, 10, 1, 61]);
+});
+
+test("the sheet offers the next segment only once the player's length is known", () => {
+  assert.equal(sheetRunsOn({ nextSegment: "r--4", duration: 61.115 }), true);
+  assert.equal(sheetRunsOn({ nextSegment: "r--4", duration: Number.NaN }), false);
+  assert.equal(sheetRunsOn({ nextSegment: "r--4", duration: 0 }), false);
+  assert.equal(sheetRunsOn({ nextSegment: "", duration: 60 }), false);
+  // not known: the window stays inside this segment's drawn minute
+  const w = clipShareWindow({ center: 55, length: 20, segmentLength: Number.NaN, hasNext: false });
+  assert.deepEqual([w.start, w.end, w.maxEnd], [40, 60, 60]);
 });
