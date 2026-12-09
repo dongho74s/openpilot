@@ -13,7 +13,7 @@
       "en": "In phone direct mode the comma also drives the ambient light module over Bluetooth itself, with the Navdy app's rules: driving light, 120 s exit light, door light, off in reverse, overspeed blink, dark-road off, cancel double click, Wayon colors and profiles. The module takes one device at a time, so a still-powered broken Navdy or the CarLED phone app keeps the comma out (it keeps retrying). If the comma loses power abruptly the light stays in its last state. Not yet road-tested."
     },
     {
-      "commits": ["2ece4ad5", "5adabd0c"],
+      "commits": ["2ece4ad5", "5adabd0c", "90d60ace"],
       "ko": "나브디 HUD 없이 폰과 콤마를 블루투스로 바로 잇는 연결 방식을 넣었습니다(NavdyConnectionMode 3, 폰 직접). 나브디가 고장 나거나 없을 때 쓰세요. 콤마가 폰의 나브디 브릿지 앱(티맵·네이버지도)에 직접 붙어 회전 안내, 남은 거리, 제한속도, 단속 카메라, 구간단속, 차선 정보를 나브디를 거칠 때와 같은 방식으로 받아 씁니다. 폰은 콤마와 블루투스로 짝지어져 있어야 하고 브릿지 앱이 켜져 있어야 합니다. 실차 확인 전입니다.",
       "en": "New connection mode without the Navdy HUD: the comma links straight to the phone over Bluetooth (NavdyConnectionMode 3, phone direct). Use it when the Navdy is broken or absent. The comma connects to the phone's Navdy bridge app (TMAP, Naver Map) and receives turn guidance, remaining distance, speed limits, enforcement cameras, section enforcement and lanes the same way it did through the Navdy. The phone must be paired with the comma and the bridge app running. Not yet road-tested."
     },

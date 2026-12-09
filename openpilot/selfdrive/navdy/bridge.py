@@ -366,6 +366,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     transport = None
     transport_name = 'usb'
+    hud_transport_name = transport_name   # transport_name before phone direct took it over
     connected_at = 0.0
     sequence = 0
     start = time.monotonic()
@@ -490,10 +491,22 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             retired_ambient = [old for old in retired_ambient if old.alive()] + [ambient_direct]
             ambient_direct = None
           if old_policy != policy or (transport is not None and transport_name == 'bluetooth' and peer != transport.peer):
-            diagnostics.record('policy_changed', transport=transport_name, bluetoothOnly=bluetooth_only)
+            closing = transport_name if transport is not None else None
+            if policy == 'phone_direct':
+              # From here this loop only waits for the phone link (its own thread) and never makes a connect attempt
+              # that would name it: the journal (this event when nothing is open, periodic_status) names the phone,
+              # not the 'usb' start value or the last HUD link tried. An open link still closes under its own name.
+              if transport_name != 'phone':
+                hud_transport_name = transport_name
+              transport_name = 'phone'
+            elif transport_name == 'phone':
+              # Leaving it: the HUD modes' name from before, until a connect attempt names the link, so the first
+              # records and a config error's retry (backoff and message) are theirs, not the phone link's (Codex 9, 10).
+              transport_name = hud_transport_name
+            diagnostics.record('policy_changed', transport=closing or transport_name, bluetoothOnly=bluetooth_only)
             if transport is not None:
               transport.close()
-              diagnostics.record('transport_closed', transport=transport_name)
+              diagnostics.record('transport_closed', transport=closing)
             transport = None
             bluetooth_reconnect.reset_session()
             usb_probe.close()

@@ -197,6 +197,84 @@ def test_phone_direct_waits_quietly_for_the_phone_and_clears_feedback(monkeypatc
   assert min(at for at, _, _ in state.sent if at >= 107) < 107.2, 'frames resume as soon as the phone is back'
 
 
+def test_the_journal_names_the_phone_while_phone_direct_waits_for_it(monkeypatch, tmp_path):
+  """On the car (12/09) mode 3 logged policy_changed and every periodic_status as 'usb' while the phone was away."""
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 3, phone=lambda now: False)
+  named = [(kind, fields['transport']) for kind, fields in state.records if kind in ('policy_changed', 'periodic_status')]
+  assert named and named[0][0] == 'policy_changed' and sum(kind == 'periodic_status' for kind, _ in named) >= 2
+  assert {transport for _, transport in named} == {'phone'}, named
+
+
+def test_switching_to_phone_direct_closes_the_open_link_under_its_own_name(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if now < 105 else 3, phone=lambda now: False)
+  after = [(kind, fields.get('transport')) for kind, fields in state.records
+           if kind in ('policy_changed', 'transport_closed', 'periodic_status')]
+  switch = after.index(('policy_changed', 'usb'), 1)
+  assert after[switch + 1] == ('transport_closed', 'usb')
+  assert {transport for kind, transport in after[switch + 2:] if kind == 'periodic_status'} == {'phone'}, after
+
+
+def test_leaving_phone_direct_while_waiting_names_the_hud_link_again(monkeypatch, tmp_path):
+  """Codex review 9: the first records after 3 -> 1 kept the phone's name."""
+  state = run_selection(monkeypatch, tmp_path, modes=lambda now: 3 if now < 105 else 1, phone=lambda now: False)
+  named = [(kind, fields.get('transport')) for kind, fields in state.records
+           if kind in ('policy_changed', 'periodic_status', 'connect_attempt')]
+  switch = named.index(('policy_changed', 'usb'))
+  assert all(transport == 'phone' for _, transport in named[:switch]), named
+  assert 'phone' not in {transport for _, transport in named[switch:]}, named
+  assert ('connect_attempt', 'usb') in named[switch:]
+
+
+def test_back_from_phone_direct_the_records_name_the_hud_link_from_before(monkeypatch, tmp_path):
+  """Codex review 10: 2 -> 3 -> 2 with the phone away named 'usb' where the HUD link from before was Bluetooth."""
+  state = run_selection(monkeypatch, tmp_path, modes=lambda now: 3 if 105 <= now < 110 else 2, phone=lambda now: False)
+  named = [(kind, fields.get('transport')) for kind, fields in state.records
+           if kind in ('policy_changed', 'transport_closed', 'periodic_status', 'connect_attempt')]
+  changes = [i for i, (kind, _) in enumerate(named) if kind == 'policy_changed']
+  assert len(changes) == 3, named
+  assert named[changes[1]:changes[1] + 2] == [('policy_changed', 'bluetooth'), ('transport_closed', 'bluetooth')]
+  assert {transport for kind, transport in named[changes[1] + 2:changes[2]] if kind == 'periodic_status'} <= {'phone'}
+  assert set(named[changes[2]:]) <= {('policy_changed', 'bluetooth'), ('periodic_status', 'bluetooth'),
+                                     ('connect_attempt', 'bluetooth')}, named
+
+
+@pytest.mark.parametrize('leave', [1, 'invalid'])
+def test_leaving_phone_direct_after_the_phone_linked_is_like_never_entering_it(monkeypatch, tmp_path, leave):
+  """Codex review 11 asked for 'usb' here; it is what 2 -> 1 and 2 -> invalid log without phone direct in between."""
+  def run(path, middle):
+    def mode(now):
+      if now >= 110:
+        if leave == 'invalid':
+          raise ValueError('Invalid test mode')
+        return leave
+      return middle if now >= 105 else 2
+    state = run_selection(monkeypatch, path, modes=mode)
+    switch = max(i for i, (kind, _) in enumerate(state.records) if kind == 'policy_changed')
+    after = [(kind, fields.get('transport')) for kind, fields in state.records[switch + 1:]
+             if kind in ('periodic_status', 'connect_attempt', 'retry_scheduled')]
+    retry = [(s['retryInSeconds'], s['transport'], s['reason']) for s in state.statuses
+             if s.get('transportPolicy') == 'invalid' and 'retryInSeconds' in s]
+    return state, after, retry
+  (tmp_path / 'a').mkdir()
+  (tmp_path / 'b').mkdir()
+  through, after, retry = run(tmp_path / 'a', 3)
+  assert any(kind == 'phone' for _, kind, _ in through.sent), 'the phone linked in between'
+  _, direct_after, direct_retry = run(tmp_path / 'b', 2)
+  assert after == direct_after and retry == direct_retry
+
+
+def test_a_config_error_after_phone_direct_backs_off_like_the_hud_modes(monkeypatch, tmp_path):
+  """Codex review 9: it retried every 0.5 s like the phone link and lost its message."""
+  def mode(now):
+    if now >= 105:
+      raise ValueError('Invalid test mode')
+    return 3
+  state = run_selection(monkeypatch, tmp_path, modes=mode, phone=lambda now: False)
+  retries = [s for s in state.statuses if s.get('transportPolicy') == 'invalid' and 'retryInSeconds' in s]
+  assert [s['retryInSeconds'] for s in retries][:2] == [2, 4], retries
+  assert all(s['transport'] == 'usb' and s['reason'] == 'Invalid test mode' for s in retries), retries
+
+
 def test_leaving_phone_direct_closes_the_phone_link(monkeypatch, tmp_path):
   state = run_selection(monkeypatch, tmp_path, modes=lambda now: 3 if now < 105 else 1)
   [link] = state.phone_links
