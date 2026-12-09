@@ -408,6 +408,8 @@ class HudRouteGuidance:
     goal_time_s: int = 0
     source: str = ""
     turn_type: int = -1  # the TMAP code turn_info is made from (carrotMan nTBTTurnType), -1 unknown
+    next_turn_type: int = -1  # the maneuver after it: TMAP code (-1 none)
+    next_gap_m: int = 0       # and how far after the coming one it is
 
 
 @dataclass(frozen=True, slots=True)

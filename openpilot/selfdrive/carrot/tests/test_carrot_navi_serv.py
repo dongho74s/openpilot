@@ -455,14 +455,16 @@ def test_carrot_man_carries_the_tmap_turn_code(monkeypatch):
   sent = {}
   pm = SimpleNamespace(send=lambda name, message: sent.update({name: message}))
 
-  def publish(turn_type, active=True):
+  def publish(turn_type, next_type=-1, gap=0, active=True):
     serv.active_kisa_count = 5 if active else 0
     serv.active_count = 0
-    serv.nTBTTurnType = turn_type
+    serv.nTBTTurnType, serv.nTBTTurnTypeNext, serv.nTBTDistNext = turn_type, next_type, gap
     serv.update_navi('', sm, pm, 110., [], [], 70., 'gpsLocationExternal')
-    return sent['carrotMan'].carrotMan.nTBTTurnType
+    result = sent['carrotMan'].carrotMan
+    return result.nTBTTurnType, result.nTBTTurnTypeNext, result.nTBTDistNext
 
-  assert publish(133) == 133
-  assert publish(-1) == -1
-  assert publish(2**40) == -1        # nothing the Int32 field cannot hold
-  assert publish(12, active=False) == -1   # no guidance: carrot clears the code with the rest
+  assert publish(133) == (133, -1, 0)
+  assert publish(12, 13, 150) == (12, 13, 150)       # the turn after it, 150 m after this one
+  assert publish(-1) == (-1, -1, 0)
+  assert publish(2**40, 2**40, 2**40) == (-1, -1, 2**31 - 1)   # nothing the Int32 fields cannot hold
+  assert publish(12, 13, 150, active=False)[:2] == (-1, -1)   # no guidance: carrot clears the codes with the rest

@@ -131,6 +131,16 @@ def test_tmap_turn_codes_pick_their_own_icon_and_words():
   assert set(L2.TBT_LABELS) <= L2.TBT_CODES
 
 
+def test_the_turn_after_shows_like_the_navdy_then():
+  g = HudRouteGuidance(420, 1, "국제여객터미널", turn_type=12, next_turn_type=13, next_gap_m=150)
+  assert L2.next_turn(g) == (13, 150)
+  assert L2.next_turn(replace(g, next_turn_type=133, next_gap_m=1200)) == (133, 1200)
+  # nothing after it, only "keep straight on", a code without an icon, or no distance: no "then"
+  for after in ((-1, 150), (51, 3200), (11, 300), (999, 150), (13, 0)):
+    assert L2.next_turn(replace(g, next_turn_type=after[0], next_gap_m=after[1])) is None
+  assert L2.next_turn(None) is None
+
+
 def test_tmap_coarse_table_matches_carrot_serv():
   """TBT_COARSE is carrot_serv's turn_type_mapping (read from its source: it needs the comma's messaging)."""
   import re
@@ -319,9 +329,11 @@ def test_route_guidance_only_while_a_route_runs():
   navdy = ns(externalNavigationActive=True, activeCarrot=2, xDistToTurn=1013, xTurnInfo=1, szTBTMainText=" 국제여객터미널 ",
              nGoPosDist=19921, nGoPosTime=1777, externalNavigationSource="navdy")
   assert L2.route_guidance_from_carrot_man(navdy) == HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy")
-  # the TMAP code rides along when carrotMan has it (older messages: -1)
-  coded = L2.route_guidance_from_carrot_man(replace_ns(navdy, nTBTTurnType=12))
-  assert coded.turn_type == 12 and L2.route_guidance_from_carrot_man(navdy).turn_type == -1
+  # the TMAP codes ride along when carrotMan has them (older messages: none)
+  coded = L2.route_guidance_from_carrot_man(replace_ns(navdy, nTBTTurnType=12, nTBTTurnTypeNext=13, nTBTDistNext=150))
+  assert (coded.turn_type, coded.next_turn_type, coded.next_gap_m) == (12, 13, 150)
+  old = L2.route_guidance_from_carrot_man(navdy)
+  assert (old.turn_type, old.next_turn_type, old.next_gap_m) == (-1, -1, 0)
   assert L2.route_guidance_from_carrot_man(replace_ns(navdy, externalNavigationActive=False, activeCarrot=0)) is None
   assert L2.route_guidance_from_carrot_man(replace_ns(navdy, xDistToTurn=-3378)) is None
   assert L2.route_guidance_from_carrot_man(None) is None
@@ -391,7 +403,8 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
     speed_limit_kph=40, gear_text="D", detected_vehicles=(lead,), radar_points=(track("T39", 24.1, 0.95, 34.3),),
     left_road_edge_points=straight(-5.7), right_road_edge_points=straight(6.4), model_path=straight(0.0, 140.0),
     vehicle_info=HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5), center_clock_text="9:03",
-    route_guidance=HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy"), alert=None,
+    route_guidance=HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy", turn_type=12, next_turn_type=13,
+                                    next_gap_m=150), alert=None,
   )
   card = replace(navi, route_guidance=None, trip_report=TripReportState(duration_s=228.0))
   renderer = renderer_class()
@@ -414,12 +427,27 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
                      if sum(abs(a - b) for a, b in zip(image.getpixel((x, y)), bg, strict=True)) > 120)
         assert ink((180, 120, 390, 270)) > 300, "speed digits"
         assert ink((1462, 112, 1850, 300)) > 300, "card contents"
+        if state is navi:
+          assert ink((1466, 218, 1556, 242)) > 150, "the turn after it, under the turn tile"
         box = L2.car_box(0.94, L2.scene_depth(23.8))
         blue = sum(1 for y in range(int(box.ground_y - box.height), int(box.ground_y))
                    for x in range(int(box.center_x - box.width / 2), int(box.center_x + box.width / 2))
                    if (lambda p: p[2] > p[0] + 60)(image.getpixel((x, y))))
         assert blue > box.width * box.height * 0.15, "the lead is drawn blue where the road scene puts it"
         assert image.getpixel((960, 470)) != bg, "road surface reaches the bottom"
+    # display mode 3 with a live map: the map card is left out for now, the card draws as in mode 2
+    from cluster_models import NaviDashboardState, NaviMediaFrame
+
+    def no_map(*_args):
+      raise AssertionError("map card drawn")
+    renderer._l2_map_card = no_map
+    renderer.set_display_layout(CFG.CLUSTER_DISPLAY_MODE_LAYOUT2_MAP)
+    map_frame = NaviMediaFrame(key="render:map_main", sequence=3, present=True, mime="image/rgba", width=2, height=2,
+                               data=bytes(16))
+    renderer.render_to_png_bytes(replace(navi, navi_dashboard=NaviDashboardState(connected=True, endpoint="test",
+                                                                                 media=(map_frame,))))
+    assert renderer._ambient_step_errors_logged == set()
+    renderer.set_display_layout(2)
     # picked cells: a dashed cell, a trip value and an Auto fill draw without a failing section
     renderer.set_vehicle_slots((CFG.VEHICLE_SLOT_COOLANT, CFG.VEHICLE_SLOT_TOP_SPEED, CFG.VEHICLE_SLOT_EMPTY,
                                 CFG.VEHICLE_SLOT_AUTO))

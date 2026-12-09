@@ -1975,8 +1975,11 @@ class CarrotServ:
     msg.carrotMan.xSpdDist = int(section_distance if section_selected else self.xSpdDist)
     msg.carrotMan.xSpdCountDown = int(left_spd_sec)
     msg.carrotMan.xTurnInfo = int(self.xTurnInfo)
-    turn_type = int(self.nTBTTurnType)
-    msg.carrotMan.nTBTTurnType = turn_type if -1 <= turn_type < 2**31 else -1  # display only (the HUD's turn icon)
+    # display only (the external HUD's turn icons): the coming maneuver's TMAP code, the next one's and the gap
+    turn_type, next_type = int(self.nTBTTurnType), int(self.nTBTTurnTypeNext)
+    msg.carrotMan.nTBTTurnType = turn_type if -1 <= turn_type < 2**31 else -1
+    msg.carrotMan.nTBTTurnTypeNext = next_type if -1 <= next_type < 2**31 else -1
+    msg.carrotMan.nTBTDistNext = max(0, min(int(self.nTBTDistNext), 2**31 - 1))
     msg.carrotMan.xDistToTurn = int(self.xDistToTurn)
     msg.carrotMan.xTurnCountDown = int(left_tbt_sec)
     msg.carrotMan.atcType = self.atcType

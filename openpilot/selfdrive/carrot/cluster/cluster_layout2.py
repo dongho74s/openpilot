@@ -969,6 +969,18 @@ def tbt_icon(turn_type: int, turn_info: int) -> int:
   return code if code in TBT_CODES else COARSE_ICONS.get(turn_info, 51)
 
 
+TBT_STRAIGHT = frozenset((11, 51, 52, 53, 54, 55, 248))
+
+
+def next_turn(guidance) -> tuple[int, int] | None:
+  """(TMAP code, metres after the coming maneuver) of the one after it, as the Navdy HUD showed it; None when there is
+  none, it has no icon or it only says to keep straight on."""
+  if guidance is None or guidance.next_turn_type not in TBT_CODES or guidance.next_turn_type in TBT_STRAIGHT \
+     or guidance.next_gap_m <= 0:
+    return None
+  return guidance.next_turn_type, guidance.next_gap_m
+
+
 def turn_label(turn_info: int, turn_type: int = -1) -> str:
   code = tbt_code(turn_type, turn_info)
   return TBT_LABELS[code] if code in TBT_LABELS else TURN_LABELS.get(turn_info, "직진")
@@ -1271,4 +1283,6 @@ def route_guidance_from_carrot_man(carrot_man) -> HudRouteGuidance | None:
     goal_time_s=max(0, int(_field(carrot_man, "nGoPosTime", 0) or 0)),
     source=str(_field(carrot_man, "externalNavigationSource", "") or "").strip().lower(),
     turn_type=int(_field(carrot_man, "nTBTTurnType", -1)),
+    next_turn_type=int(_field(carrot_man, "nTBTTurnTypeNext", -1)),
+    next_gap_m=int(_field(carrot_man, "nTBTDistNext", 0)),
   )
