@@ -1,0 +1,931 @@
+"""HUD layout 2 (ClusterHudDisplayMode 2): geometry, which vehicles are drawn, card contents and live inputs."""
+import itertools
+import sys
+import types
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+CARROT_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CARROT_DIR / "cluster"))
+
+import cluster_layout2 as L2
+from cluster_models import (ClusterAlert, DetectedVehicle, HudRouteGuidance, HudVehicleInfo, LaneMarking, ModelPathPoint,
+                            RadarPoint, SimulatorInput, TripReportState)
+from cluster_simulator import ClusterSimulator
+
+
+def base_state(**changes):
+  return replace(ClusterSimulator().update(SimulatorInput(), 0.05), **changes)
+
+
+def track(label, forward, lateral, speed_kph):
+  return RadarPoint(label, forward, lateral, "liveTracks", absolute_speed_kph=speed_kph)
+
+
+def straight(lateral, far=95.0):
+  return tuple(ModelPathPoint(float(x), lateral) for x in range(0, int(far) + 1, 5))
+
+
+def test_projection_matches_the_design_scene():
+  x, y = L2.project(0.0, 0.0)
+  assert x == pytest.approx(960.0)
+  assert y == pytest.approx(L2.HORIZON_Y + L2.FOCAL * L2.CAMERA_HEIGHT_M / L2.Z_NEAR)
+  near, far = L2.project(1.5, 10.0), L2.project(1.5, 60.0)
+  assert near[1] > far[1] > L2.HORIZON_Y, "farther is higher on screen, never above the horizon"
+  assert near[0] > far[0] > 960.0, "a right-positive lateral is right of centre and converges with distance"
+  assert L2.side_fade(L2.SCENE_LEFT) == 0.0 == L2.side_fade(L2.SCENE_LEFT + L2.SCENE_WIDTH)
+  assert L2.side_fade(960.0) == 1.0
+
+
+def test_lead_box_lands_where_the_design_draws_it():
+  # Traverse snapshot: lead 23.8 m, yRel -0.94 (right of centre).
+  box = L2.car_box(0.94, L2.scene_depth(23.8))
+  assert (box.center_x, box.ground_y) == pytest.approx((996.6, 226.0), abs=0.1)
+  assert box.width == pytest.approx(L2.CAR_WIDTH_M * L2.FOCAL / L2.scene_depth(23.8))
+
+
+def test_scene_draws_moving_tracks_and_the_lead_once():
+  lead = DetectedVehicle("L1", 23.8, 0.94, source="radarState", primary=True, absolute_speed_kph=33.6, radar_track_id=39)
+  state = base_state(
+    speed_kph=21.7, detected_vehicles=(lead,),
+    radar_points=(
+      track("T39", 24.1, 0.95, 34.3),      # the lead's own track
+      track("T26", 15.1, 3.98, 28.9),      # same direction, right lane
+      track("T49", 49.8, -1.41, -41.3),    # oncoming
+      track("T50", 30.0, -4.0, 3.0),       # stationary (|v| < 2 m/s)
+      track("T60", 95.0, 0.0, 50.0),       # beyond the scene
+    ),
+  )
+  cars = L2.scene_cars(state)
+  assert [round(c.forward_m, 1) for c in cars] == [49.8, 23.8, 15.1], "far to near, stationary/out of range dropped"
+  assert [c.lead for c in cars] == [False, True, False]
+  assert [c.oncoming for c in cars] == [True, False, False]
+  lead_car = cars[1]
+  assert (lead_car.forward_m, lead_car.lateral_m) == (23.8, 0.94), "the lead keeps the lead's position"
+
+
+def test_vision_only_lead_is_still_drawn_and_named_as_camera():
+  lead = DetectedVehicle("L1", 40.0, 0.0, source="radarState", primary=True, absolute_speed_kph=50.0, radar_track_id=-1)
+  state = base_state(detected_vehicles=(lead,), radar_points=())
+  cars = L2.scene_cars(state)
+  assert len(cars) == 1 and cars[0].lead
+  assert not L2.lead_is_radar(lead)
+  assert L2.lead_one(base_state(detected_vehicles=(replace(lead, label="L2"),))) is None
+
+
+def test_blindspot_marks_only_close_side_cars():
+  state = base_state(speed_kph=80.0, left_blindspot=True,
+                     radar_points=(track("A", 5.0, -3.5, 82.0), track("B", 5.0, 3.5, 82.0), track("C", 20.0, -3.5, 82.0)))
+  flags = sorted((c.forward_m, c.lateral_m, c.blindspot) for c in L2.scene_cars(state))
+  assert flags == [(5.0, -3.5, True), (5.0, 3.5, False), (20.0, -3.5, False)], "left side, within 8 m only"
+
+
+def test_road_lane_and_path_geometry():
+  left, right = straight(-5.7), straight(6.4)
+  surface = L2.road_surface(left, right, ())
+  assert surface[0].forward_m == L2.ROAD_NEAR_M and surface[-1].forward_m == L2.SCENE_FAR_M
+  assert all(s.left[0] < s.right[0] for s in surface)
+  fallback = L2.road_surface((), (), ())
+  assert fallback and all(s.right[0] - s.left[0] > 0 for s in fallback), "no road edges: a band around the path"
+  dashed = L2.lane_segments(straight(-1.5), "dashed")
+  solid = L2.lane_segments(straight(-1.5), "solid")
+  assert len(dashed) in (8, 9), "a 4 m dash every 12 m from -4.2 m to 92 m"
+  assert len(solid) == 1 and solid[0].samples[0].forward_m == L2.ROAD_NEAR_M and solid[0].samples[-1].forward_m == L2.SCENE_FAR_M
+  assert len(L2.road_edge_segments(straight(-5.7))) == 1 and L2.road_edge_segments(()) == []
+  assert L2.lane_segments((), "solid") == []
+  path = L2.path_ribbon(straight(0.0, 140.0))
+  assert path[0].forward_m == pytest.approx(L2.PATH_NEAR_M) and path[-1].forward_m <= L2.PATH_FAR_M
+  assert L2.path_alpha(L2.PATH_NEAR_M) == pytest.approx(0.55) and L2.path_alpha(L2.PATH_FAR_M) == pytest.approx(0.0)
+  assert L2.road_alpha(100.0, 100.0, 400.0) == 0.0 and L2.road_alpha(400.0, 100.0, 400.0) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("meters, metric, expected", [
+  (1013, True, ("1.0", "km")), (350, True, ("350", "m")), (996, True, ("1.0", "km")), (994, True, ("990", "m")),
+  (3218, False, ("2.0", "mi")), (100, False, ("330", "ft")),
+])
+def test_turn_distance_text(meters, metric, expected):
+  assert L2.format_turn_distance(meters, metric) == expected
+
+
+def test_turn_icons_and_labels_follow_carrot_turn_info():
+  assert [L2.turn_icon(i) for i in (1, 2, 3, 4, 5, 7, 8, 0, -1)] == \
+    ["left", "right", "left", "right", "straight", "uturn", "straight", "straight", "straight"]
+  assert [L2.turn_label(i) for i in (1, 2, 7, 8, -1)] == ["좌회전", "우회전", "유턴", "도착", "직진"]
+
+
+def test_tmap_turn_codes_pick_their_own_icon_and_words():
+  # carrotMan sends the TMAP code with the coarse turn made from it: its own icon
+  assert [L2.tbt_icon(code, info) for code, info in ((12, 1), (16, 1), (101, 4), (105, 3), (133, 5), (153, 6),
+                                                     (14, 7), (201, 8), (124, 4))] == \
+    [12, 16, 101, 105, 133, 153, 14, 201, 124]
+  assert [L2.turn_label(info, code) for code, info in ((16, 1), (101, 4), (133, 5), (153, 6), (124, 4))] == \
+    ["8시 방향 좌회전", "오른쪽 고속도로 입구", "회전교차로 3시 방향", "요금소", "고가도로 옆길"]
+  # codes carrot does not turn into a coarse turn come with -1
+  assert (L2.tbt_icon(18, -1), L2.turn_label(-1, 18)) == (18, "2시 방향 우회전")
+  assert (L2.tbt_icon(187, -1), L2.turn_label(-1, 187)) == (187, "경유지 3")
+  # a code that does not match the coarse turn sent with it came from elsewhere: the coarse turn decides
+  assert (L2.tbt_icon(13, 1), L2.turn_label(1, 13)) == (12, "좌회전")
+  assert [L2.tbt_icon(-1, info) for info in (1, 2, 3, 4, 5, 6, 7, 8, 0, -1)] == [12, 13, 17, 18, 142, 153, 14, 201, 51, 51]
+  assert L2.tbt_icon(999, -1) == 51 and L2.turn_label(-1, 999) == "직진"
+  assert set(L2.TBT_LABELS) <= L2.TBT_CODES
+
+
+def test_the_turn_after_shows_like_the_navdy_then():
+  g = HudRouteGuidance(420, 1, "국제여객터미널", turn_type=12, next_turn_type=13, next_gap_m=150)
+  assert L2.next_turn(g) == (13, 150)
+  assert L2.next_turn(replace(g, next_turn_type=133, next_gap_m=1200)) == (133, 1200)
+  # nothing after it, only "keep straight on", a code without an icon, or no distance: no "then"
+  for after in ((-1, 150), (51, 3200), (11, 300), (999, 150), (13, 0)):
+    assert L2.next_turn(replace(g, next_turn_type=after[0], next_gap_m=after[1])) is None
+  assert L2.next_turn(None) is None
+
+
+def test_tmap_coarse_table_matches_carrot_serv():
+  """TBT_COARSE is carrot_serv's turn_type_mapping (read from its source: it needs the comma's messaging)."""
+  import re
+  source = (CARROT_DIR / "carrot_serv.py").read_text()
+  block = source[source.index("turn_type_mapping = {"):]
+  block = block[:block.index("}")]
+  serv = {int(code): int(info) for code, info in re.findall(r"(\d+): \([^)]*?, (-?\d+)\)", block)}
+  assert serv and serv == L2.TBT_COARSE
+
+
+def test_every_turn_icon_is_in_the_assets():
+  from PIL import Image
+  for theme in ("dark", "light"):
+    for code in L2.TBT_CODES | set(L2.COARSE_ICONS.values()):
+      image = Image.open(L2.TBT_DIR / theme / f"{code}.png")
+      assert image.size == (160, 160) and image.mode == "RGBA", (theme, code)
+      assert image.getchannel("A").getbbox() is not None, (theme, code)
+    assert {int(p.stem) for p in (L2.TBT_DIR / theme).glob("*.png")} == L2.TBT_CODES
+    # the turn after it: TMAP's small set
+    for code in L2.TBT_CODES:
+      image = Image.open(L2.TBT_NEXT_DIR / theme / f"{code}.png")
+      assert image.size == (64, 64) and image.mode == "RGBA", ("next", theme, code)
+      assert image.getchannel("A").getbbox() is not None, ("next", theme, code)
+    assert {int(p.stem) for p in (L2.TBT_NEXT_DIR / theme).glob("*.png")} == L2.TBT_CODES
+  # both sets sit bare on the card: the left turn's arrow is the palette's fg on nothing, light in the dark theme and
+  # dark in the light one
+  for (theme, pal), folder in itertools.product((("dark", L2.DARK), ("light", L2.LIGHT)), (L2.TBT_DIR, L2.TBT_NEXT_DIR)):
+    image = Image.open(folder / theme / "12.png").convert("RGBA")
+    solid = [px for y in range(image.height) for x in range(image.width) if (px := image.getpixel((x, y)))[3] == 255]
+    assert solid and all(sum(abs(a - b) for a, b in zip(px[:3], pal.fg[:3], strict=True)) < 30 for px in solid), \
+      (theme, folder.name)
+
+
+def test_the_arrival_row_reads_arrival_with_the_time_left_then_distance():
+  g = HudRouteGuidance(420, 1, "국제여객터미널", 19921, 1777, "navdy")
+  arrival, distance = L2.route_strip_parts(g, True, now_epoch_s=0.0)
+  assert arrival == [("도착", "label"), (L2.arrival_text(1777, 0.0), "value"), ("(30분)", "unit")]
+  assert distance == [("19.9", "value"), ("km", "unit")]
+  assert L2.route_strip_parts(g, False, 0.0)[1] == [("12.4", "value"), ("mi", "unit")]
+  assert L2.route_strip_parts(replace(g, goal_time_s=3900), True, 0.0)[0][2] == ("(1시간 5분)", "unit")
+  assert L2.route_strip_parts(replace(g, goal_distance_m=0, goal_time_s=0), True, 0.0) == \
+    [[("도착", "label"), ("--", "value")], [("--", "value")]]
+
+
+def test_the_road_pill_shows_the_road_then_the_destination_in_turn():
+  cm = ns(routeRoadName=" 인천대교 고속도로 ", routeDestinationName="인천국제공항  제1여객터미널")
+  assert L2.road_labels_from_carrot_man(cm) == (("", "인천대교 고속도로"), ("목적지", "인천국제공항 제1여객터미널"))
+  assert L2.road_labels_from_carrot_man(replace_ns(cm, routeRoadName="")) == (("목적지", "인천국제공항 제1여객터미널"),)
+  assert L2.road_labels_from_carrot_man(replace_ns(cm, routeDestinationName="")) == (("", "인천대교 고속도로"),)
+  assert L2.road_labels_from_carrot_man(ns()) == () and L2.road_labels_from_carrot_man(None) == ()
+  # each name for ROAD_LABEL_PERIOD_S, fading out and back in around the switch; one name stays put
+  period, fade = L2.ROAD_LABEL_PERIOD_S, L2.ROAD_LABEL_FADE_S
+  assert L2.road_label_at(2, period * 0.5) == (0, 1.0)
+  assert L2.road_label_at(2, period * 1.5) == (1, 1.0)
+  assert L2.road_label_at(2, period * 2.5) == (0, 1.0)
+  index, alpha = L2.road_label_at(2, period - fade / 2)
+  assert index == 0 and alpha == pytest.approx(0.5)
+  assert L2.road_label_at(1, period - 0.01) == (0, 1.0)
+  assert L2.road_label_at(0, 3.0) == (-1, 0.0)
+
+
+def test_the_traffic_bar_puts_the_car_where_the_remaining_distance_says():
+  g = HudRouteGuidance(420, 1, "국제여객터미널", 19921, 1777, "navdy", traffic_total_m=25000,
+                       traffic=((6000, "G"), (9000, "O"), (25000, "R")))
+  passed, sections = L2.traffic_bar(g)
+  assert passed == pytest.approx((25000 - 19921) / 25000)
+  assert sections == [(0.0, 0.24, "G"), (0.24, 0.36, "O"), (0.36, 1.0, "R")]
+  # a bar of the rest of the route only: the car at its start; no remaining distance known: the start too
+  assert L2.traffic_bar(replace(g, traffic_total_m=19921, traffic=((19921, "G"),)))[0] == 0.0
+  assert L2.traffic_bar(replace(g, goal_distance_m=0))[0] == 0.0
+  assert L2.traffic_bar(replace(g, goal_distance_m=40000))[0] == 0.0
+  assert L2.traffic_bar(replace(g, traffic_total_m=0)) is None and L2.traffic_bar(replace(g, traffic=())) is None
+
+
+def test_times_round_like_the_car_and_use_the_cluster_clock_form():
+  assert L2.display_speed(60.5, True) == 61 and L2.display_speed(100.0, False) == 62
+  assert L2.remaining_minutes_text(1777) == "30분" and L2.remaining_minutes_text(3900) == "1시간 5분"
+  # 2026-11-21 09:03:51 KST plus 1777 s -> 9:33; 13:09 KST shows as 1:09 like kst_clock_text_12h.
+  assert L2.arrival_text(1777, 1795219431.9) == "9:33"
+  assert L2.kst_clock_12h(1795925391.6) == "1:09"
+
+
+def test_status_chip():
+  assert L2.status_chip(base_state(cruise_display_state="engaged", lfa_active=True)) == ("자동 조향 · 차간 유지", True)
+  assert L2.status_chip(base_state(cruise_display_state="paused", lfa_active=True)) == ("자동 조향", True)
+  assert L2.status_chip(base_state(cruise_display_state="engaged", lfa_active=False)) == ("차간 유지", True)
+  assert L2.status_chip(base_state(cruise_display_state="off", lfa_active=False)) == ("수동 운전", False)
+
+
+def test_trip_card_numbers():
+  trip = TripReportState(duration_s=228.0, moving_time_s=227.9, distance_m=3420.6, average_speed_kph=54.0,
+                         max_speed_kph=67.3, auto_ratio_percent=29.47, hard_accel_count=0, hard_brake_count=1)
+  assert L2.trip_headline(trip) == [("주행 거리", "3.4", "km"), ("주행 시간", "3", "분"), ("평균 속도", "54", "km/h")]
+  assert L2.trip_headline(replace(trip, duration_s=3900.0))[1] == ("주행 시간", "1:05", "")
+  assert L2.trip_headline(None)[0] == ("주행 거리", "--", "km")
+  assert L2.trip_auto_ratio(trip) == pytest.approx(29.47) and L2.trip_auto_ratio(TripReportState()) is None
+  assert L2.trip_extras(trip) == [("최고 속도", "67", "km/h", None), ("급가속", "0", "회", None), ("급제동", "1", "회", None)]
+
+
+def test_vehicle_readings_show_only_what_the_car_reports_with_gauges():
+  # battery and the engine readings first; fuel (also in the status line) and oil life after them
+  traverse = HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5, oil_life_percent=84.7, battery_voltage=13.9)
+  rows = L2.vehicle_readings(traverse)
+  assert [(k, v, u) for k, v, u, _g in rows] == [("배터리", "13.9", "V"), ("연료", "35", "%"), ("오일 수명", "85", "%")]
+  assert rows[1][3] == pytest.approx(0.345) and 0.0 < rows[0][3] < 1.0
+  # a Traverse now reporting its coolant, intake air and generator load too fills the card with those
+  full = replace(traverse, coolant_temp_c=82.0, intake_temp_c=23.0, generator_load_percent=52.0)
+  assert [k for k, _v, _u, _g in L2.vehicle_readings(full)] == ["배터리", "냉각수", "흡기", "발전기"]
+  assert L2.vehicle_readings(None) == [] and L2.vehicle_readings(HudVehicleInfo(outside_temp_c=5.0)) == []
+
+
+def test_malibu_readings_fill_four_columns():
+  malibu = HudVehicleInfo(battery_voltage=13.625, coolant_temp_c=95.0, intake_temp_c=21.0, generator_load_percent=63.0)
+  rows = L2.vehicle_readings(malibu)
+  assert [(k, v, u) for k, v, u, _g in rows] == [("배터리", "13.6", "V"), ("냉각수", "95", "°C"), ("흡기", "21", "°C"),
+                                                ("발전기", "63", "%")]
+  assert rows[1][3] is None and rows[2][3] is None and rows[3][3] == pytest.approx(0.63)
+
+
+
+# --- ClusterHudVehicleSlot1..4 ---------------------------------------------------------------------------------------
+import cluster_config as CFG
+
+MALIBU = HudVehicleInfo(outside_temp_c=4.5, battery_voltage=13.625, coolant_temp_c=95.0, intake_temp_c=21.0,
+                        generator_load_percent=63.0, engine_rpm=1400.0)
+TRAVERSE = HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5, oil_life_percent=84.7, battery_voltage=13.9)
+TRIP = TripReportState(max_speed_kph=67.4, hard_accel_count=2, hard_brake_count=1)
+
+
+def cells(info, slots, trip=TRIP):
+  title, rows = L2.vehicle_card_cells(info, trip, slots)
+  return title, [(k, v, u) for k, v, u, _g in rows]
+
+
+def test_all_auto_slots_keep_the_card_as_the_car_reports_it():
+  for info in (MALIBU, TRAVERSE, HudVehicleInfo(), None):
+    readings = L2.vehicle_readings(info)
+    title, rows = L2.vehicle_card_cells(info, TRIP, CFG.VEHICLE_SLOTS_AUTO)
+    assert (title, rows) == (("차량", readings) if readings else ("이번 주행 기록", L2.trip_extras(TRIP)))
+  assert L2.vehicle_card_cells(None, None, (0, 0, 0, 0)) == ("이번 주행 기록", [])
+
+
+def test_picked_slots_show_their_value_in_order():
+  S = CFG
+  assert cells(MALIBU, (S.VEHICLE_SLOT_RPM, S.VEHICLE_SLOT_OUTSIDE, S.VEHICLE_SLOT_COOLANT, S.VEHICLE_SLOT_TOP_SPEED)) == \
+    ("차량", [("엔진 회전", "1,400", "rpm"), ("바깥", "5", "°C"), ("냉각수", "95", "°C"), ("최고 속도", "67", "km/h")])
+  assert cells(TRAVERSE, (S.VEHICLE_SLOT_HARD_ACCEL, S.VEHICLE_SLOT_HARD_BRAKE, S.VEHICLE_SLOT_EMPTY, S.VEHICLE_SLOT_EMPTY)) \
+    == ("이번 주행 기록", [("급가속", "2", "회"), ("급제동", "1", "회")])
+
+
+def test_a_value_the_car_does_not_send_shows_dashes_with_no_gauge():
+  title, rows = L2.vehicle_card_cells(TRAVERSE, TRIP, (CFG.VEHICLE_SLOT_COOLANT, CFG.VEHICLE_SLOT_GENERATOR, 1, 1))
+  assert title == "차량" and rows == [("냉각수", "--", "°C", None), ("발전기", "--", "%", None)]
+  _title, rows = L2.vehicle_card_cells(MALIBU, None, (CFG.VEHICLE_SLOT_TOP_SPEED, 1, 1, 1))
+  assert rows == [("최고 속도", "--", "km/h", None)], "no drive yet"
+
+
+def test_auto_cells_fill_with_reported_values_no_other_cell_picked():
+  S = CFG
+  # the Malibu reports battery, coolant, intake, generator and rpm: Auto skips the picked coolant and battery
+  assert cells(MALIBU, (S.VEHICLE_SLOT_COOLANT, S.VEHICLE_SLOT_AUTO, S.VEHICLE_SLOT_BATTERY, S.VEHICLE_SLOT_AUTO)) == \
+    ("차량", [("냉각수", "95", "°C"), ("흡기", "21", "°C"), ("배터리", "13.6", "V"), ("발전기", "63", "%")])
+  # nothing left to fill: the Auto cell is left out instead of showing dashes
+  assert cells(TRAVERSE, (S.VEHICLE_SLOT_AUTO,) * 3 + (S.VEHICLE_SLOT_OUTSIDE,)) == \
+    ("차량", [("배터리", "13.9", "V"), ("연료", "35", "%"), ("오일 수명", "85", "%"), ("바깥", "5", "°C")])
+  assert cells(HudVehicleInfo(), (S.VEHICLE_SLOT_AUTO, S.VEHICLE_SLOT_TOP_SPEED, S.VEHICLE_SLOT_AUTO, 1)) == \
+    ("이번 주행 기록", [("최고 속도", "67", "km/h")])
+
+
+def test_gauges_stay_on_their_readings():
+  _title, rows = L2.vehicle_card_cells(MALIBU, TRIP, (CFG.VEHICLE_SLOT_GENERATOR, CFG.VEHICLE_SLOT_BATTERY, 1, 1))
+  assert rows[0][3] == pytest.approx(0.63) and 0.0 < rows[1][3] < 1.0
+  high = HudVehicleInfo(battery_voltage=16.0)
+  assert L2.vehicle_card_cells(high, None, (CFG.VEHICLE_SLOT_BATTERY, 1, 1, 1))[1][0][3] == 1.0, "clamped"
+
+
+@pytest.mark.parametrize("slots, expected", [
+  ((), (0, 0, 0, 0)), (None, (0, 0, 0, 0)), ((3,), (3, 0, 0, 0)), ((1, 2, 3, 4, 5), (1, 2, 3, 4)),
+  ((b"9", "12", " 5 ", 13), (9, 12, 5, 0)), ((-1, None, "x", True), (0, 0, 0, 0)),
+])
+def test_slot_values_are_normalised_to_four_known_items(slots, expected):
+  assert L2.normalize_vehicle_slots(slots) == expected
+  assert L2.vehicle_card_cells(MALIBU, TRIP, slots) == L2.vehicle_card_cells(MALIBU, TRIP, expected)
+
+
+def test_every_slot_item_has_a_cell():
+  for item in range(CFG.VEHICLE_SLOT_BATTERY, CFG.VEHICLE_SLOT_MAX + 1):
+    _title, rows = L2.vehicle_card_cells(HudVehicleInfo(), TRIP, (item, 1, 1, 1))
+    assert len(rows) == 1 and rows[0][0], item
+
+def test_turn_progress_fills_as_the_maneuver_gets_closer():
+  sm = L2.Layout2Smoother()
+  guide = lambda d, text="국제여객터미널": HudRouteGuidance(d, 1, text, 19921, 1777, "navdy")  # noqa: E731
+  assert sm.update(base_state(route_guidance=guide(1000)), 0.0).turn_progress == 0.0
+  view = frames(sm, [base_state(route_guidance=guide(500))] * 40, start=0.05)
+  assert view.turn_progress == pytest.approx(0.5, abs=0.01)
+  assert sm.update(base_state(route_guidance=guide(800, "다른 길")), 2.1).turn_progress == 0.0, "a new maneuver starts over"
+  assert sm.update(base_state(route_guidance=None), 2.15).turn_progress is None
+
+
+def test_accel_bar_and_gear():
+  assert L2.accel_bar(0.97) == pytest.approx((0.0, 95.06))
+  assert L2.accel_bar(-5.0) == pytest.approx((-196.0, 196.0))
+  assert L2.accel_bar(float("nan")) == (0.0, 0.0)
+  assert [L2.gear_letter(g) for g in ("drive", "D", " p ", None, "S")] == ["D", "D", "P", "", "S"]
+
+
+def ns(**fields):
+  return types.SimpleNamespace(**fields)
+
+
+def test_vehicle_info_from_car_state_uses_only_valid_groups():
+  car_state = ns(outsideAirTemp=ns(valid=True, celsius=4.5),
+                 vehicleCare=ns(fuelLevelValid=True, fuelLevel=0.345, engineValid=True, oilLifePercent=84.7,
+                                batteryValid=False, batteryVoltage=99.0),
+                 fuelGauge=0.0, engineRpm=0.0)
+  info = L2.vehicle_info_from_car_state(car_state)
+  assert info == HudVehicleInfo(outside_temp_c=4.5, fuel_percent=pytest.approx(34.5), oil_life_percent=84.7)
+  malibu = ns(outsideAirTemp=ns(valid=False, celsius=0.0),
+              vehicleCare=ns(fuelLevelValid=False, fuelLevel=0.0, engineValid=False, oilLifePercent=0.0,
+                             batteryValid=False, batteryVoltage=0.0), fuelGauge=0.0, engineRpm=0.0)
+  assert L2.vehicle_info_from_car_state(malibu) is None, "nothing reported, no card values"
+  assert L2.vehicle_info_from_car_state(replace_ns(malibu, fuelGauge=0.5, engineRpm=1400.0)) == \
+    HudVehicleInfo(fuel_percent=50.0, engine_rpm=1400.0)
+  assert L2.vehicle_info_from_car_state(None) is None
+  reporting = replace_ns(malibu, vehicleCare=replace_ns(malibu.vehicleCare, engineTempValid=True, coolantTempC=95.0,
+                                                         intakeAirTempC=21.0, systemVoltageValid=True, systemVoltage=13.625,
+                                                         generatorLoadValid=True, generatorLoadPercent=63.0))
+  assert L2.vehicle_info_from_car_state(reporting) == HudVehicleInfo(battery_voltage=13.625, coolant_temp_c=95.0,
+                                                                     intake_temp_c=21.0, generator_load_percent=63.0)
+  invalid = replace_ns(malibu, vehicleCare=replace_ns(reporting.vehicleCare, engineTempValid=False, generatorLoadValid=False))
+  assert L2.vehicle_info_from_car_state(invalid) == HudVehicleInfo(battery_voltage=13.625)
+
+
+def replace_ns(obj, **fields):
+  return types.SimpleNamespace(**{**vars(obj), **fields})
+
+
+def test_route_guidance_only_while_a_route_runs():
+  navdy = ns(externalNavigationActive=True, activeCarrot=2, xDistToTurn=1013, xTurnInfo=1, szTBTMainText=" 국제여객터미널 ",
+             nGoPosDist=19921, nGoPosTime=1777, externalNavigationSource="navdy")
+  assert L2.route_guidance_from_carrot_man(navdy) == HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy")
+  # the TMAP codes ride along when carrotMan has them (older messages: none)
+  coded = L2.route_guidance_from_carrot_man(replace_ns(navdy, nTBTTurnType=12, nTBTTurnTypeNext=13, nTBTDistNext=150))
+  assert (coded.turn_type, coded.next_turn_type, coded.next_gap_m) == (12, 13, 150)
+  old = L2.route_guidance_from_carrot_man(navdy)
+  assert (old.turn_type, old.next_turn_type, old.next_gap_m) == (-1, -1, 0)
+  # the route's traffic bar rides along; one that does not hold together is left out whole
+  seg = lambda end, status: ns(endM=end, status=status)  # noqa: E731
+  jam = L2.route_guidance_from_carrot_man(replace_ns(navdy, routeTrafficTotalMeters=25000,
+                                                     routeTrafficSegments=[seg(6000, "G"), seg(9000, "R"), seg(25000, "O")]))
+  assert (jam.traffic_total_m, jam.traffic) == (25000, ((6000, "G"), (9000, "R"), (25000, "O")))
+  assert (old.traffic_total_m, old.traffic) == (0, ())
+  for bad in ([seg(6000, "G"), seg(6000, "R")], [seg(6000, "X")], [seg(26000, "G")], []):
+    broken = L2.route_guidance_from_carrot_man(replace_ns(navdy, routeTrafficTotalMeters=25000, routeTrafficSegments=bad))
+    assert (broken.traffic_total_m, broken.traffic) == (0, ()), bad
+  assert L2.route_guidance_from_carrot_man(replace_ns(navdy, externalNavigationActive=False, activeCarrot=0)) is None
+  assert L2.route_guidance_from_carrot_man(replace_ns(navdy, xDistToTurn=-3378)) is None
+  assert L2.route_guidance_from_carrot_man(None) is None
+  assert L2.guidance_visible(HudRouteGuidance(1, 1)) and not L2.guidance_visible(None)
+
+
+def test_fixed_glyphs_cover_every_fixed_label():
+  needed = {ord(ch) for text in ("자동 조향 · 차간 유지", "남은 시간", "현재 제한속도", "평균 속도", "°C", *L2.TURN_LABELS.values(),
+                                 *L2.TBT_LABELS.values())
+            for ch in text if ord(ch) >= 0x80}
+  assert needed <= L2.fixed_codepoints()
+
+
+# --- renderer wiring ---------------------------------------------------------------------------------------------
+import os
+
+from cluster_config import (CLUSTER_SCREEN_MODE_DEBUG, CLUSTER_SCREEN_MODE_DEFAULT,
+                            CLUSTER_SCREEN_MODE_FULLSCREEN_3D)
+
+
+@pytest.fixture
+def renderer_class():
+  pytest.importorskip("pyray")
+  try:
+    from cluster_renderer import ClusterUiRenderer
+  except Exception as exc:  # the renderer needs openpilot's transformations and native helpers
+    pytest.skip(f"renderer import unavailable: {exc}")
+  return ClusterUiRenderer
+
+
+@pytest.mark.parametrize("screen_mode, expect_layout2", [
+  (CLUSTER_SCREEN_MODE_DEFAULT, True), (CLUSTER_SCREEN_MODE_FULLSCREEN_3D, True), (CLUSTER_SCREEN_MODE_DEBUG, False),
+])
+def test_render_uses_layout2_except_on_debug_screens(renderer_class, screen_mode, expect_layout2):
+  renderer = object.__new__(renderer_class)
+  renderer.screen_mode = screen_mode
+  renderer.set_display_layout(2)
+  calls = []
+  renderer._turn_signal_lights = lambda state: (False, False)
+  renderer._profile_start = lambda: 0.0
+  renderer._profile_add = lambda *args: None
+  renderer._draw_layout2 = lambda state: calls.append("layout2")
+  renderer._draw_alert_overlay = lambda alert, **kw: calls.append("alert")
+  renderer._clear_ambient_dashboard = lambda: calls.append("ambient")
+  renderer._draw_ambient_dashboard = lambda state: calls.append("ambient")
+  renderer._render_world = lambda state, lights: calls.append("world")
+  renderer._draw_hud = lambda state, lights: calls.append("hud")
+  renderer.render(base_state())
+  if expect_layout2:
+    assert calls == ["layout2"], "layout 2 draws its own alert banner"
+  else:
+    assert "layout2" not in calls
+  renderer.set_display_layout(1)
+  calls.clear()
+  renderer.render(base_state())
+  assert "layout2" not in calls
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+def test_layout2_draws_every_section_in_both_themes(renderer_class):
+  """Real raylib frames (Mac/Linux desktop): no section fails, and the speed, lead, road and card show up."""
+  from PIL import Image
+  import io
+  lead = DetectedVehicle("L1", 23.8, 0.94, source="radarState", primary=True, absolute_speed_kph=33.6, radar_track_id=39)
+  navi = base_state(
+    speed_kph=21.7, display_speed_kph=21.7, cruise_kph=47, cruise_display_state="engaged", lfa_active=True, cruise_gap=2,
+    speed_limit_kph=40, gear_text="D", detected_vehicles=(lead,), radar_points=(track("T39", 24.1, 0.95, 34.3),),
+    left_road_edge_points=straight(-5.7), right_road_edge_points=straight(6.4), model_path=straight(0.0, 140.0),
+    vehicle_info=HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5), center_clock_text="9:03",
+    route_guidance=HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy", turn_type=12, next_turn_type=13,
+                                    next_gap_m=150, traffic_total_m=25000,
+                                    traffic=((6000, "G"), (9000, "O"), (11000, "R"), (25000, "G"))), alert=None,
+    road_labels=(("", "인천대교고속도로"), ("목적지", "인천국제공항 제1여객터미널")),
+  )
+  card = replace(navi, route_guidance=None, trip_report=TripReportState(duration_s=228.0))
+  renderer = renderer_class()
+  renderer.set_display_layout(2)
+  clock = iter(range(0, 10_000, 2))
+  # 2 s apart: every frame starts fresh, no easing between cases; half a second off the road pill's switches (fades)
+  renderer._l2_now = lambda: float(next(clock)) + 0.5
+  try:
+    renderer.open(hidden=True)
+    for theme in ("dark", "light"):
+      renderer.set_theme_mode(theme)
+      for state in (navi, card):
+        renderer.render_to_png_bytes(state)
+        image = Image.open(io.BytesIO(renderer.render_to_png_bytes(state))).convert("RGB")
+        assert renderer._ambient_step_errors_logged == set()
+        bg = image.getpixel((10, 10))
+
+        def ink(box, image=image, bg=bg):
+          x0, y0, x1, y1 = box
+          return sum(1 for y in range(y0, y1, 2) for x in range(x0, x1, 2)
+                     if sum(abs(a - b) for a, b in zip(image.getpixel((x, y)), bg, strict=True)) > 120)
+        assert ink((180, 120, 390, 270)) > 300, "speed digits"
+        assert ink((1462, 112, 1850, 300)) > 300, "card contents"
+        if state is navi:
+          assert ink((1450, 214, 1560, 250)) > 60, "the turn after it, in the tab under the turn card"
+          r, g_, b = image.getpixel((1616, 451))[:3]
+          assert r > 180 and g_ < 110 and b < 110, ("the jammed stretch of the traffic bar", (r, g_, b))
+          named = ink((880, 440, 1040, 462))
+          renderer.render_to_png_bytes(replace(state, road_labels=()))
+          bare = Image.open(io.BytesIO(renderer.render_to_png_bytes(replace(state, road_labels=())))).convert("RGB")
+          assert named > ink((880, 440, 1040, 462), image=bare) + 30, "the road name in the bottom pill, none without"
+        box = L2.car_box(0.94, L2.scene_depth(23.8))
+        blue = sum(1 for y in range(int(box.ground_y - box.height), int(box.ground_y))
+                   for x in range(int(box.center_x - box.width / 2), int(box.center_x + box.width / 2))
+                   if (lambda p: p[2] > p[0] + 60)(image.getpixel((x, y))))
+        assert blue > box.width * box.height * 0.15, "the lead is drawn blue where the road scene puts it"
+        assert image.getpixel((960, 470)) != bg, "road surface reaches the bottom"
+    # display mode 3 with a live map: the map card IS drawn (this port turns L2_MAP_CARD on; upstream left it out)
+    from cluster_models import NaviDashboardState, NaviMediaFrame
+
+    drawn = []
+
+    def record_map(*_args):
+      drawn.append(True)
+    renderer._l2_map_card = record_map
+    renderer.set_display_layout(CFG.CLUSTER_DISPLAY_MODE_LAYOUT2_MAP)
+    map_frame = NaviMediaFrame(key="render:map_main", sequence=3, present=True, mime="image/rgba", width=2, height=2,
+                               data=bytes(16))
+    renderer.render_to_png_bytes(replace(navi, navi_dashboard=NaviDashboardState(connected=True, endpoint="test",
+                                                                                 media=(map_frame,))))
+    assert drawn, "mode 3 with a live map draws the map card"
+    assert renderer._ambient_step_errors_logged == set()
+    # mode 2 with the same live map: the plain turn card, never the map card
+    renderer.set_display_layout(2)
+    drawn.clear()
+    renderer.render_to_png_bytes(replace(navi, navi_dashboard=NaviDashboardState(connected=True, endpoint="test",
+                                                                                 media=(map_frame,))))
+    assert not drawn, "mode 2 never draws the map card"
+    assert renderer._ambient_step_errors_logged == set()
+    # picked cells: a dashed cell, a trip value and an Auto fill draw without a failing section
+    renderer.set_vehicle_slots((CFG.VEHICLE_SLOT_COOLANT, CFG.VEHICLE_SLOT_TOP_SPEED, CFG.VEHICLE_SLOT_EMPTY,
+                                CFG.VEHICLE_SLOT_AUTO))
+    renderer.render_to_png_bytes(card)
+    assert renderer._ambient_step_errors_logged == set()
+  finally:
+    renderer.close()
+
+
+def test_the_renderer_keeps_normalised_vehicle_slots(renderer_class):
+  renderer = object.__new__(renderer_class)
+  assert renderer.vehicle_slots == CFG.VEHICLE_SLOTS_AUTO
+  renderer.set_vehicle_slots(("3", 99, CFG.VEHICLE_SLOT_EMPTY))
+  assert renderer.vehicle_slots == (3, 0, 1, 0)
+
+
+# --- smoothing over time -----------------------------------------------------------------------------------------
+def lane(lateral, style="dashed", visible=True):
+  return LaneMarking(offset=0.0, style=style, visible=visible, model_points=straight(lateral))
+
+
+def frames(smoother, states, start=100.0, dt=0.05):
+  view = None
+  for i, state in enumerate(states):
+    view = smoother.update(state, start + i * dt)
+  return view
+
+
+def lane_lat(view, near=10.0):
+  return sorted(round(L2.lateral_at(points, near), 3) for points, _style, _opacity in view.lanes)
+
+
+def test_lines_ease_toward_the_model_instead_of_jumping():
+  sm = L2.Layout2Smoother()
+  a, b = base_state(lanes=(lane(-1.5),)), base_state(lanes=(lane(-1.2),))
+  assert lane_lat(sm.update(a, 0.0)) == [-1.5], "the first frame shows the model as is"
+  moved = lane_lat(sm.update(b, 0.05))[0]
+  assert -1.5 < moved < -1.3, "one 50 ms frame moves only part of the way"
+  assert lane_lat(frames(sm, [b] * 40, start=0.1)) == [-1.2], "and it settles on the model line"
+
+
+def test_lane_lines_fade_in_and_out_instead_of_blinking():
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(lanes=()), 0.0)
+  view = sm.update(base_state(lanes=(lane(1.8),)), 0.05)
+  assert [round(o, 3) for _p, _s, o in view.lanes] == [round(L2.ease(0.05, L2.LINE_FADE_TAU_S), 3)], "a new line fades in"
+  view = frames(sm, [base_state(lanes=(lane(1.8),))] * 60, start=0.1)
+  assert view.lanes[0][2] > 0.99
+  view = sm.update(base_state(lanes=(lane(1.8, visible=False),)), 3.1)
+  assert 0.0 < view.lanes[0][2] < 1.0, "a line the model drops fades out where it was"
+  view = frames(sm, [base_state(lanes=())] * 40, start=3.15)
+  assert view.lanes == () and "R1" not in sm.lines
+
+
+def test_a_lane_change_restarts_the_line_instead_of_sweeping_it_across():
+  sm = L2.Layout2Smoother()
+  frames(sm, [base_state(lanes=(lane(-0.3),))] * 5)
+  view = sm.update(base_state(lanes=(lane(-3.6),)), 100.3)
+  assert lane_lat(view) == [-3.6]
+
+
+def test_cars_fade_in_ease_and_fade_out_at_their_last_place():
+  sm = L2.Layout2Smoother()
+  empty = base_state(speed_kph=60.0)
+  sm.update(empty, 0.0)
+  seen = (cam(1, "car", 30.5, 3.5),)   # the camera confirms it: drawn at once (radar alone waits RADAR_HOLD_S)
+  near = base_state(speed_kph=60.0, radar_points=(track("T7", 30.0, 3.5, 70.0),), camera_objects=seen)
+  view = sm.update(near, 0.05)
+  v = 0.05 / L2.CAR_FADE_IN_S
+  assert [round(c.opacity, 3) for c in view.cars] == [round(v * v * (3 - 2 * v), 3)], "smoothstep fade-in"
+  moved = base_state(speed_kph=60.0, radar_points=(track("T7", 31.0, 3.5, 70.0),), camera_objects=seen)
+  view = sm.update(moved, 0.1)
+  assert 30.0 < view.cars[0].forward_m < 31.0
+  view = frames(sm, [moved] * 20, start=0.15)
+  assert view.cars[0].forward_m == pytest.approx(31.0, abs=0.01) and view.cars[0].opacity == 1.0
+  view = sm.update(empty, 1.2)
+  assert view.cars and view.cars[0].forward_m == pytest.approx(31.0, abs=0.01) and view.cars[0].opacity < 1.0
+  assert frames(sm, [empty] * 20, start=1.25).cars == ()
+
+
+def test_stationary_hysteresis_stops_slow_cars_from_flickering():
+  sm = L2.Layout2Smoother()
+  slow = lambda kph: base_state(speed_kph=30.0, radar_points=(track("T1", 20.0, 0.0, kph),),  # noqa: E731
+                                camera_objects=(cam(1, "car", 20.5, 0.0),))
+  assert sm.update(slow(7.2), 0.0).cars == (), "2.0 m/s is not enough to appear"
+  frames(sm, [slow(20.0)] * 10, start=0.05)
+  view = frames(sm, [slow(5.4)] * 10, start=0.6)
+  assert view.cars and view.cars[0].opacity == 1.0, "1.5 m/s keeps a car that is already shown"
+  assert frames(sm, [slow(2.0)] * 20, start=1.1).cars == (), "below 1.2 m/s it fades away"
+
+
+def test_lead_is_eased_and_keeps_its_source():
+  sm = L2.Layout2Smoother()
+  lead = DetectedVehicle("L1", 23.8, 0.94, source="radarState", primary=True, absolute_speed_kph=33.6, radar_track_id=39)
+  view = sm.update(base_state(detected_vehicles=(lead,)), 0.0)
+  assert view.lead == L2.LeadView(23.8, 0.94, pytest.approx(33.6), True, 1.0)
+  view = sm.update(base_state(detected_vehicles=(replace(lead, longitudinal_m=24.8),)), 0.05)
+  assert 23.8 < view.lead.forward_m < 24.8
+
+
+def test_long_gaps_reset_instead_of_easing_from_stale_state():
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(lanes=(lane(-1.5),)), 0.0)
+  assert lane_lat(sm.update(base_state(lanes=(lane(-1.0),)), 5.0)) == [-1.0]
+
+
+def test_alert_banner_fades_in_and_out_with_its_last_text():
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(alert=None), 0.0)
+  alert = ClusterAlert("정지합니다", "전방 신호 감지됨", size=2, status=1)
+  view = sm.update(base_state(alert=alert), 0.06)
+  assert view.alert == alert and view.alert_opacity == pytest.approx(0.06 / L2.ALERT_FADE_IN_S)
+  view = frames(sm, [base_state(alert=alert)] * 5, start=0.1)
+  assert view.alert_opacity == 1.0
+  view = sm.update(base_state(alert=None), 0.4)
+  assert view.alert == alert and 0.0 < view.alert_opacity < 1.0, "the text stays while it fades out"
+  assert frames(sm, [base_state(alert=None)] * 10, start=0.45).alert is None
+
+
+def test_accel_bar_is_eased():
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(accel_mps2=0.0), 0.0)
+  assert 0.0 < sm.update(base_state(accel_mps2=2.0), 0.05).accel_mps2 < 1.0
+
+
+def test_a_very_close_lead_is_placed_just_ahead_of_the_ego_not_inside_it():
+  ego = L2.car_box(0.0, L2.EGO_DEPTH)
+  close = L2.car_box(0.3, L2.car_depth(3.7, 0.3))
+  assert close.ground_y < ego.ground_y - ego.height * 0.6, "most of the lead stays visible above the ego roof"
+  assert L2.car_depth(3.7, 3.5) == L2.scene_depth(3.7), "a car beside us keeps its own place"
+  assert L2.car_depth(30.0, 0.0) == L2.scene_depth(30.0)
+
+
+def test_font_reload_draws_queued_text_before_freeing_the_old_glyphs(monkeypatch, renderer_class):
+  import cluster_layout2_draw as D
+  calls = []
+
+  class Font:
+    def __init__(self, n):
+      self.texture = types.SimpleNamespace(id=n)
+
+  fake = types.SimpleNamespace(
+    ffi=types.SimpleNamespace(new=lambda kind, values: list(values), cast=lambda kind, buf: buf),
+    load_font_ex=lambda path, size, cps, n: (calls.append(("load", n)), Font(len(calls)))[1],
+    unload_font=lambda font: calls.append(("unload", font.texture.id)),
+    rl_draw_render_batch_active=lambda: calls.append(("flush",)),
+    set_texture_filter=lambda *a: None, TextureFilter=types.SimpleNamespace(TEXTURE_FILTER_BILINEAR=1),
+  )
+  monkeypatch.setattr(D, "rl", fake)
+  renderer = object.__new__(renderer_class)
+  renderer._text_measure_cache = {}
+  renderer._ambient_fonts = {}
+  renderer._l2_font("semibold", "자동 조향")
+  renderer._l2_font("semibold", "자동 조향")  # every glyph already there: no reload
+  assert [c[0] for c in calls] == ["load"]
+  renderer._l2_font("semibold", "즉시 핸들을 잡으세요")
+  assert [c[0] for c in calls] == ["load", "load", "flush", "unload"], "flush the batch, then free the old atlas"
+
+
+# --- lane flow and 3D vehicles -----------------------------------------------------------------------------------
+def dash_starts(travel):
+  return [round(seg.samples[0].forward_m, 2) for seg in L2.lane_segments(straight(-1.5), "dashed", travel_m=travel)]
+
+
+def test_dashes_are_fixed_to_the_road_and_flow_toward_the_car():
+  base, moved = dash_starts(0.0), dash_starts(3.0)
+  assert base[:2] == [0.0, 12.0] and moved[:2] == [-3.0, 9.0], "3 m driven moves each dash 3 m closer"
+  assert dash_starts(L2.LANE_DASH_PERIOD_M) == base, "one period later the pattern is the same"
+  assert dash_starts(6.0)[0] == pytest.approx(L2.ROAD_NEAR_M), "a dash leaving at the bottom is clipped, not dropped"
+
+
+def test_the_smoother_integrates_the_distance_driven():
+  sm = L2.Layout2Smoother()
+  view = frames(sm, [base_state(speed_kph=36.0)] * 21, start=0.0)
+  assert view.travel_m == pytest.approx(10.0)
+
+
+def test_vehicle_sprites_are_the_navdy_car_at_this_scenes_angles():
+  frames = L2.load_sprite_meta()
+  assert len(frames) == 4 * 13
+  for frame in frames.values():
+    for suffix in ("", "_lamp"):
+      assert (L2.SPRITE_DIR / f"{frame.name}{suffix}.png").is_file()
+  # the ego (straight ahead, close) is seen from high up and from behind; a car on the left shows its right side
+  ego = L2.nearest_frame(frames, 0.0, L2.EGO_DEPTH)
+  assert ego.yaw_deg == 0 and ego.elev_deg == max(f.elev_deg for f in frames.values())
+  left_far = L2.nearest_frame(frames, -3.5, L2.scene_depth(40.0))
+  assert left_far.yaw_deg < 0 and left_far.elev_deg < ego.elev_deg
+
+
+def test_a_sprite_stands_on_the_cars_ground_point_at_the_scene_scale():
+  frame = L2.nearest_frame(L2.load_sprite_meta(), 0.94, L2.scene_depth(23.8))
+  x, y, w, h = L2.sprite_rect(frame, 0.94, L2.scene_depth(23.8))
+  gx, gy = L2.project_depth(0.94, L2.scene_depth(23.8))
+  scale = L2.FOCAL / L2.scene_depth(23.8) / frame.px_per_m
+  assert (x + frame.anchor_x * scale, y + frame.anchor_y * scale) == pytest.approx((gx, gy))
+  assert w == pytest.approx(frame.width * scale) and h == pytest.approx(frame.height * scale)
+  assert 1.7 * L2.FOCAL / L2.scene_depth(23.8) < w < 2.6 * L2.FOCAL / L2.scene_depth(23.8), "about a car's width"
+
+
+def test_a_fading_car_coasts_at_its_own_speed_and_never_sideways():
+  sm = L2.Layout2Smoother()
+  closing = [base_state(speed_kph=60.0, radar_points=(track("T3", 40.0 - 0.5 * i, 3.5, 50.0),)) for i in range(20)]
+  seen = frames(sm, closing, start=0.0).cars[0]  # 10 m/s closer every second, 0.5 m per 50 ms frame
+  car = sm.update(base_state(speed_kph=60.0), 1.0).cars[0]
+  assert car.forward_m == pytest.approx(seen.forward_m - 0.5, abs=0.05), "keeps closing in at 10 m/s"
+  assert car.lateral_m == pytest.approx(seen.lateral_m), "never sideways"
+
+
+def test_a_new_sensor_id_takes_over_the_nearby_track_instead_of_blinking():
+  sm = L2.Layout2Smoother()
+  frames(sm, [base_state(speed_kph=60.0, radar_points=(track("T3", 30.0, 3.5, 70.0),))] * 40, start=0.0)
+  view = sm.update(base_state(speed_kph=60.0, radar_points=(track("T9", 30.3, 3.4, 70.0),)), 2.0)
+  assert len(view.cars) == 1 and view.cars[0].opacity == 1.0, "same car, new id: no fade-out/fade-in"
+
+
+def test_sprite_frames_cross_fade_between_angles():
+  frames_ = L2.load_sprite_meta()
+  blend = L2.sprite_blend(frames_, 1.0, L2.scene_depth(20.0))
+  assert 1 < len(blend) <= 4 and sum(w for _, w in blend) == pytest.approx(1.0)
+  assert blend == sorted(blend, key=lambda fw: -fw[1])
+  straight = L2.sprite_blend(frames_, 0.0, L2.EGO_DEPTH)
+  assert straight[0][0].yaw_deg == 0
+
+
+def test_layout2_card_takes_the_live_carrot_navi_map_and_nothing_else():
+  from cluster_layout2_draw import Layout2DrawMixin
+  from cluster_models import NaviDashboardState, NaviMediaFrame
+  pick = lambda dash: Layout2DrawMixin._l2_map_frame(types.SimpleNamespace(navi_dashboard=dash))
+  map_frame = NaviMediaFrame(key="render:map_main", sequence=3, present=True, mime="image/rgba", width=2, height=2, data=bytes(16))
+  other = NaviMediaFrame(key="image:tbt_current_full", sequence=3, present=True)
+  live = NaviDashboardState(connected=True, endpoint="test", media=(other, map_frame))
+  assert pick(None) is None
+  assert pick(live) is map_frame
+  assert pick(replace(live, map_stream_stalled=True)) is None, "a stalled stream shows the plain turn card"
+  assert pick(replace(live, media=(other, replace(map_frame, present=False)))) is None
+
+
+def test_mode_3_map_card_is_on_in_this_port():
+  """Upstream left the map card out (L2_MAP_CARD=False), so mode 3 drew as mode 2; this port turns it on."""
+  import cluster_layout2_draw as draw
+
+  assert draw.L2_MAP_CARD is True
+
+
+# --- what each object is (GM front camera classes) ----------------------------------------------------------------
+def camera_frame(object_id, obj_type, range_m, azimuth_deg, width_m, oncoming=False):
+  """One F_Vision_Obj_Track frame as the carrot web's state.js reads it."""
+  az, rng = round(azimuth_deg * 10) & 0x3FF, round(range_m * 10)
+  return bytes([object_id << 2, (0 if oncoming else 0x80) | (obj_type << 3) | (az >> 7), ((az & 0x7F) << 1) | (rng >> 11),
+                (rng >> 3) & 0xFF, (rng & 7) << 5, 0, 0, round(width_m / 0.25) & 0x3F])
+
+
+def test_gm_camera_objects_decode_like_the_web():
+  import cluster_gm_camera as G
+  person = G.decode_gm_camera_object(0x422, camera_frame(5, 4, 18.0, 8.0, 0.5, oncoming=True))
+  assert person.kind == "ped" and person.oncoming and person.object_id == 5
+  assert person.lateral_m == pytest.approx(-18.0 * __import__("math").sin(__import__("math").radians(8.0)), abs=0.01)
+  assert person.forward_m == pytest.approx(18.0 * __import__("math").cos(__import__("math").radians(8.0)) - 1.52, abs=0.01)
+  assert G.decode_gm_camera_object(0x423, camera_frame(6, 3, 30.0, -6.0, 0.75)).kind == "moto"
+  assert G.decode_gm_camera_object(0x441, camera_frame(7, 2, 45.0, 0.0, 2.5)).kind == "truck"
+  assert G.decode_gm_camera_object(0x441, camera_frame(7, 2, 45.0, 0.0, 1.75)).kind == "car"   # a pickup
+  assert G.decode_gm_camera_object(0x421, camera_frame(0, 1, 20.0, 0.0, 1.8)) is None          # empty slot
+  assert G.decode_gm_camera_object(0x460, camera_frame(3, 1, 20.0, 0.0, 1.8)) is None          # not an object frame
+  store = G.GmCameraObjects()
+  store.feed(0x422, camera_frame(5, 4, 18.0, 8.0, 0.5), 10.0)
+  assert len(store.at(10.2)) == 1 and store.at(10.3) == (), "a slot not refreshed for 0.25 s is empty"
+
+
+def cam(object_id, kind, forward, lateral, oncoming=False):
+  from cluster_models import CameraObject
+  return CameraObject(object_id, forward, lateral, 1.8, kind, oncoming)
+
+
+def test_radar_tracks_take_the_camera_class_and_camera_only_people_are_added():
+  lead = DetectedVehicle("L1", 30.0, 0.2, source="radarState", primary=True, absolute_speed_kph=60.0, radar_track_id=4)
+  state = base_state(
+    speed_kph=60.0, detected_vehicles=(lead,),
+    radar_points=(track("T4", 30.2, 0.2, 60.0), track("T8", 20.0, 3.6, 62.0), track("T9", 40.0, -3.5, 65.0)),
+    camera_objects=(cam(1, "truck", 31.0, 0.0), cam(2, "moto", 21.5, 3.2), cam(3, "ped", 15.0, 6.5, oncoming=True)),
+  )
+  by_key = {c.key: c for c in L2.car_candidates(state)}
+  assert by_key["L1"].kind == "truck", "the lead is the truck the camera sees there"
+  assert by_key["T8"].kind == "moto" and by_key["T9"].kind == "car"
+  assert by_key["c3"].kind == "ped" and by_key["c3"].speed_mps > 0, "a person is never drawn as oncoming"
+  assert "c1" not in by_key and "c2" not in by_key, "a camera object a radar track matched is not drawn twice"
+  assert {c.kind for c in L2.scene_cars(state)} == {"truck", "moto", "car", "ped"}
+  # a person beside us is never marked as a car in the blind spot
+  near = base_state(speed_kph=60.0, right_blindspot=True, camera_objects=(cam(4, "ped", 4.0, 3.0),))
+  assert not L2.car_candidates(near)[0].blindspot
+
+
+def test_a_drawn_object_changes_kind_only_once_the_camera_keeps_the_new_class():
+  sm = L2.Layout2Smoother()
+  def at(t, kind):
+    return sm.update(base_state(speed_kph=60.0, radar_points=(track("T3", 25.0, 3.5, 70.0),),
+                                camera_objects=(cam(1, kind, 25.5, 3.4),)), t).cars[0].kind
+  assert at(0.0, "car") == "car"
+  assert at(0.05, "truck") == "car" and at(0.5, "truck") == "car"
+  assert at(0.7, "truck") == "truck"
+  # the truck drops out and a person shows up at the same place under a new id: a new object, not the truck
+  sm.update(base_state(speed_kph=60.0), 0.75)
+  view = sm.update(base_state(speed_kph=60.0, camera_objects=(cam(9, "ped", 25.5, 3.6),)), 0.8)
+  assert sorted(c.kind for c in view.cars) == ["ped", "truck"]
+
+
+def test_every_kind_has_sprites_at_the_same_angles():
+  for kind in L2.SPRITE_KINDS:
+    frames = L2.load_sprite_meta(kind=kind)
+    assert len(frames) == 4 * 13, kind
+    for frame in frames.values():
+      assert frame.name.startswith(f"{kind}_")
+      for suffix in ("", "_lamp"):
+        assert (L2.SPRITE_DIR / f"{frame.name}{suffix}.png").is_file()
+  depth = L2.scene_depth(20.0)
+  height = {kind: L2.sprite_rect(L2.nearest_frame(L2.load_sprite_meta(kind=kind), 0.0, depth), 0.0, depth)[3]
+            for kind in L2.SPRITE_KINDS}
+  assert height["truck"] > 1.6 * height["car"] and height["ped"] > height["car"], "a truck and a person stand taller"
+  assert L2.car_box(0.0, depth, "ped").width < 0.4 * L2.car_box(0.0, depth).width
+
+
+def test_the_live_hud_reads_camera_objects_from_the_raw_can_socket_only_on_a_gm():
+  import cluster_gm_camera as G
+  from cluster_route_replay import RouteLogParser
+  parser = RouteLogParser(recompute_cutins=False)
+  # a route log's `can` events feed the same store (the in-car HUD has no `can` subscription; see below)
+  msg = types.SimpleNamespace(address=0x422, src=1, dat=camera_frame(5, 4, 18.0, 8.0, 0.5))
+  parser._update_can_detections([msg], 5.0)
+  assert parser.gm_camera.at(5.0) == (), "only on a GM"
+  parser.car_brand = "gm"
+  parser._update_can_detections([msg], 5.0)
+  assert [o.kind for o in parser.gm_camera.at(5.0)] == ["ped"]
+
+  drained = []
+  messaging = types.SimpleNamespace(sub_sock=lambda name, conflate: ("sock", name, conflate),
+                                    drain_sock_raw=lambda sock: drained.append(sock) or [b"raw"])
+  store = G.GmCameraObjects()
+  picked = [(1, 0x423, 6_960_000_000, camera_frame(6, 3, 30.0, -6.0, 0.75))]
+  reader = G.GmCameraCanReader(messaging, None, store, picker=types.SimpleNamespace(pick=lambda raws, log: picked))
+  clock = iter([100.0, 100.05, 100.2])
+  assert reader.poll(clock=lambda: next(clock))
+  assert drained == [("sock", "can", False)]
+  assert [o.kind for o in store.at(7.0)] == ["moto"] and store.slots[0x423][0] == pytest.approx(6.96), "at its own time"
+  assert not reader.poll(clock=lambda: next(clock)), "every 100 ms, not every frame"
+  assert reader.poll(clock=lambda: next(clock))
+
+
+def test_the_raw_can_picker_reads_capnp_bytes_like_pycapnp():
+  log = pytest.importorskip("openpilot.cereal").log
+  from cluster_raw_can import RawCanPicker
+
+  def can_event(mono, frames):
+    msg = log.Event.new_message(logMonoTime=mono, valid=True)
+    msg.init("can", len(frames))
+    for i, (addr, src, dat) in enumerate(frames):
+      msg.can[i].address = addr
+      msg.can[i].src = src
+      msg.can[i].dat = dat
+    return msg.to_bytes()
+  picker = RawCanPicker({1: range(0x421, 0x427)})
+  raws = [can_event(10, [(0x421, 1, b"\x01" * 8), (0x421, 0, b"\x02" * 8), (0x184, 1, b"\x03" * 8)]),
+          can_event(20, []),
+          can_event(30, [(0x426, 1, b"\x04" * 8), (0x427, 1, b"\x05" * 8), (0x422, 1, b"\x06" * 3)])]
+  fast = picker.pick_fast(raws)
+  assert fast == picker.pick_capnp(raws, log)
+  assert fast == [(1, 0x421, 10, b"\x01" * 8), (1, 0x426, 30, b"\x04" * 8), (1, 0x422, 30, b"\x06" * 3)]
+  assert picker.pick_fast([raws[0][:-8]]) is None, "a truncated message falls back to pycapnp"
+
+
+def test_a_radar_track_the_camera_does_not_confirm_waits_before_it_is_drawn():
+  """Barrier and tunnel-wall returns last 0.1-0.5 s: never drawn. A track the radar keeps is drawn after 0.8 s."""
+  sm = L2.Layout2Smoother()
+  sm.update(base_state(speed_kph=100.0), 0.0)
+  barrier = base_state(speed_kph=100.0, radar_points=(track("T5", 18.0, -2.8, 12.0),))
+  assert all(not view.cars for view in (sm.update(barrier, 0.05 * i) for i in range(1, 8)))
+  sm.update(base_state(speed_kph=100.0), 0.4)
+  assert not sm.cars, "a flash leaves nothing behind"
+  car = base_state(speed_kph=100.0, radar_points=(track("T6", 45.0, 0.3, 95.0),))
+  assert not frames(sm, [car] * 15, start=0.45).cars, "0.7 s: still waiting"
+  view = frames(sm, [car] * 10, start=1.2)
+  assert view.cars and 0.0 < view.cars[0].opacity < 1.0, "then it fades in"
+  # the camera or the lead is drawn at once
+  sm2 = L2.Layout2Smoother()
+  sm2.update(base_state(speed_kph=100.0), 0.0)
+  seen = base_state(speed_kph=100.0, radar_points=(track("T6", 45.0, 0.3, 95.0),), camera_objects=(cam(2, "car", 45.5, 0.3),))
+  assert sm2.update(seen, 0.05).cars[0].opacity > 0.0
+
+
+def test_gm_radar_speed_is_corrected_from_the_line_of_sight():
+  from cluster_route_replay import live_track_to_radar_point
+  barrier = types.SimpleNamespace(trackId=4, dRel=5.0, yRel=2.6, vRel=-28.7 * 5.0 / (5.0 ** 2 + 2.6 ** 2) ** 0.5,
+                                  vLead=float("nan"), yvRel=0.0, aRel=float("nan"), measured=True)
+  plain = live_track_to_radar_point(barrier, 0, 28.7 * 3.6)
+  gm = live_track_to_radar_point(barrier, 0, 28.7 * 3.6, radial_range_rate=True)
+  assert abs(plain.absolute_speed_kph) > 2.5 * 3.6, "read as a car moving at ~3.2 m/s"
+  assert abs(gm.absolute_speed_kph) < 0.1, "a stationary barrier stands still"
+  car = types.SimpleNamespace(trackId=5, dRel=40.0, yRel=0.3, vRel=-3.0, vLead=float("nan"), yvRel=0.0,
+                              aRel=float("nan"), measured=True)
+  assert live_track_to_radar_point(car, 0, 100.0, radial_range_rate=True).absolute_speed_kph == pytest.approx(89.2, abs=0.1)
