@@ -898,6 +898,52 @@ test("the traffic-light HUD sits below the status chip", async () => {
   assert.ok(housing.y >= 66 + 10, `HUD top ${housing.y} clears the chip`);
 });
 
+test("the left-turn arrow is a green arrow only, with no glow disc behind it", async () => {
+  const { PrettyRenderer } = await import("../src/features/drive/contents/traverse_live/pretty_view.js");
+  const circles = [];
+  const paths = [];
+  let cur = null;
+  const ctxStub = {
+    fillStyle: '', strokeStyle: '', lineWidth: 0, lineCap: '',
+    beginPath() { cur = []; },
+    moveTo(x, y) { cur.push([x, y]); },
+    lineTo(x, y) { cur.push([x, y]); },
+    closePath() {},
+    fill() { paths.push({ kind: 'fill', style: ctxStub.fillStyle, pts: cur }); cur = null; },
+    stroke() { paths.push({ kind: 'stroke', style: ctxStub.strokeStyle, width: ctxStub.lineWidth, pts: cur }); cur = null; },
+  };
+  const r = Object.create(PrettyRenderer.prototype);
+  r.layout = { scene: M.sceneViewport(520, 0, 880, 480) };
+  r.p = {
+    rounded() {},
+    circle(x, y, radius, color) { circles.push({ x, y, radius, color }); },
+    text() { return 20; },
+  };
+  r.ctx = ctxStub;
+  const pal = { fg3: [100, 100, 100, 1] };
+  r.drawTrafficLightHud({ redOn: true, greenOn: false, leftOn: true, yellowOn: false, remainS: 5 }, pal);
+  const lampR = M.TRAFFIC_LIGHT_HUD_LAMP_R;
+  const step = lampR * 2 + M.TRAFFIC_LIGHT_HUD_LAMP_GAP;
+  const cx = 960, cy = M.TRAFFIC_LIGHT_HUD_TOP_OFFSET;
+  const arrowX = cx + step * 0.5;
+  // one glow only, behind the lit red lamp — none behind the arrow
+  const glows = circles.filter((c) => c.radius > lampR);
+  assert.equal(glows.length, 1);
+  assert.ok(near(glows[0].x, cx - step * 1.5, 0.01));
+  // no disc of any size at the arrow slot: the arrow is a green arrow only
+  assert.equal(circles.filter((c) => near(c.x, arrowX, 0.01)).length, 0);
+  // the arrow head, a triangle pointing left, and the shaft, in green
+  const head = paths.find((p) => p.kind === 'fill');
+  assert.ok(head, 'the arrow head is drawn');
+  assert.equal(head.style, 'rgba(40,220,80,1)');
+  assert.deepEqual(head.pts, [[arrowX - 11, cy], [arrowX - 2, cy - 8], [arrowX - 2, cy + 8]]);
+  const shaft = paths.find((p) => p.kind === 'stroke');
+  assert.ok(shaft, 'the arrow shaft is drawn');
+  assert.equal(shaft.style, 'rgba(40,220,80,1)');
+  assert.equal(shaft.width, 6);
+  assert.deepEqual(shaft.pts, [[arrowX - 2, cy], [arrowX + 10, cy]]);
+});
+
 test("prettyInput lights the yellow lamp from longitudinalPlan, and only while it is fresh", () => {
   const st = new LiveState();
   const t = 100;

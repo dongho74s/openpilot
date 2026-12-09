@@ -446,10 +446,10 @@ def test_traffic_light_hud_lights_only_the_red_lamp_on_red(monkeypatch) -> None:
   assert glows[0][0].x == pytest.approx(855.0)
   # the left-turn arrow sits inside the housing between yellow and green, dim when off
   assert len(triangles) == 1
-  assert triangles[0][0].x == pytest.approx(975.0)  # tip points left
+  assert triangles[0][0].x == pytest.approx(971.0)  # tip points left
   assert (triangles[0][3].r, triangles[0][3].g, triangles[0][3].b) == (60, 60, 60)
   assert len(lines) == 1
-  assert lines[0][0].x == pytest.approx(993.0)
+  assert lines[0][0].x == pytest.approx(991.0)
   assert (lines[0][3].r, lines[0][3].g, lines[0][3].b) == (60, 60, 60)
 
 
@@ -507,18 +507,45 @@ def test_traffic_light_hud_lights_the_left_arrow_on_left(monkeypatch) -> None:
   monkeypatch.setattr(cluster_renderer.rl, "draw_line_ex", lambda start, end, thick, color: lines.append((start, end, thick, color)))
   monkeypatch.setattr(renderer, "_rounded_rect", lambda *args, **kwargs: None)
   renderer._draw_traffic_light_hud(red_on=True, green_on=False, left_on=True)
-  # the left-turn arrow sits inside the housing between yellow and green, lit green
+  # the left-turn arrow sits inside the housing between yellow and green, lit green:
+  # a green arrow only, no glow disc behind it
   assert len(triangles) == 1
-  assert triangles[0][0].x == pytest.approx(975.0)  # tip points left
+  assert triangles[0][0].x == pytest.approx(971.0)  # tip points left
   assert triangles[0][0].y == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_CENTER_Y)
+  assert triangles[0][1].x == pytest.approx(991.0)  # head base, right of the tip
+  assert triangles[0][1].y == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_CENTER_Y + 18.0)
+  assert triangles[0][2].y == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_CENTER_Y - 18.0)
   assert (triangles[0][3].r, triangles[0][3].g, triangles[0][3].b) == (40, 220, 80)
   assert len(lines) == 1
-  assert lines[0][0].x == pytest.approx(993.0)
+  assert lines[0][0].x == pytest.approx(991.0)
+  assert lines[0][1].x == pytest.approx(1017.0)
+  assert lines[0][2] == pytest.approx(14.0)
   assert (lines[0][3].r, lines[0][3].g, lines[0][3].b) == (40, 220, 80)
-  # two glows: the lit left-turn arrow and the lit red lamp
+  # one glow only: the lit red lamp — the arrow has no glow disc
   glows = [c for c in circles if c[1] > cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R]
-  assert len(glows) == 2
-  assert sorted(g[0].x for g in glows) == [855.0, 995.0]
+  assert len(glows) == 1
+  assert sorted(g[0].x for g in glows) == [855.0]
+
+
+def test_traffic_light_hud_left_arrow_off_is_dim_with_no_glow(monkeypatch) -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  circles = []
+  triangles = []
+  lines = []
+  monkeypatch.setattr(cluster_renderer.rl, "draw_circle_v", lambda center, radius, color: circles.append((center, radius, color)))
+  monkeypatch.setattr(cluster_renderer.rl, "draw_triangle", lambda v1, v2, v3, color: triangles.append((v1, v2, v3, color)))
+  monkeypatch.setattr(cluster_renderer.rl, "draw_line_ex", lambda start, end, thick, color: lines.append((start, end, thick, color)))
+  monkeypatch.setattr(renderer, "_rounded_rect", lambda *args, **kwargs: None)
+  renderer._draw_traffic_light_hud(red_on=True, green_on=False, left_on=False)
+  # the unlit arrow is still drawn, dim grey like an unlit lamp
+  assert len(triangles) == 1
+  assert (triangles[0][3].r, triangles[0][3].g, triangles[0][3].b) == cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_OFF
+  assert len(lines) == 1
+  assert (lines[0][3].r, lines[0][3].g, lines[0][3].b) == cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_OFF
+  # one glow only: the lit red lamp
+  glows = [c for c in circles if c[1] > cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R]
+  assert len(glows) == 1
+  assert sorted(g[0].x for g in glows) == [855.0]
 
 
 def test_traffic_light_hud_countdown_uses_the_lit_lamp_time(monkeypatch) -> None:

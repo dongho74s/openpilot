@@ -628,21 +628,24 @@ export class PrettyRenderer {
     const green = hud.greenOn ? [40, 220, 80, 1] : off;
     const arrow = hud.leftOn ? [40, 220, 80, 1] : off;
     const xs = [cx - step * 1.5, cx - step * 0.5, cx + step * 0.5, cx + step * 1.5];
-    // a soft glow behind the lit lamps, like the cluster
-    for (const [x, color, lit] of [[xs[0], red, hud.redOn], [xs[1], yellow, hud.yellowOn], [xs[2], arrow, hud.leftOn], [xs[3], green, hud.greenOn]]) {
+    // a soft glow behind the lit lamps, like the cluster — not the arrow:
+    // the arrow is a green arrow only, no disc behind it (the disc washed
+    // it out into a green circle with a short bar)
+    for (const [x, color, lit] of [[xs[0], red, hud.redOn], [xs[1], yellow, hud.yellowOn], [xs[3], green, hud.greenOn]]) {
       if (!lit) continue;
       p.circle(x, cy, lampR + 4, [color[0], color[1], color[2], 0.28]);
     }
     p.circle(xs[0], cy, lampR, red);
     p.circle(xs[1], cy, lampR, yellow);
     p.circle(xs[3], cy, lampR, green);
-    // the left-turn arrow, inside the housing between yellow and green (the cluster's _draw_left_turn_arrow, scaled)
+    // the left-turn arrow, inside the housing between yellow and green (the cluster's _draw_left_turn_arrow, scaled):
+    // a green arrow only, no disc behind it
     const ax = xs[2];
     ctx.fillStyle = M.css(arrow);
     ctx.beginPath();
-    ctx.moveTo(ax - 9, cy); ctx.lineTo(ax - 1, cy - 6); ctx.lineTo(ax - 1, cy + 6); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = M.css(arrow); ctx.lineWidth = 5; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(ax - 1, cy); ctx.lineTo(ax + 8, cy); ctx.stroke();
+    ctx.moveTo(ax - 11, cy); ctx.lineTo(ax - 2, cy - 8); ctx.lineTo(ax - 2, cy + 8); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = M.css(arrow); ctx.lineWidth = 6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(ax - 2, cy); ctx.lineTo(ax + 10, cy); ctx.stroke();
     if (hud.remainS !== null && hud.remainS !== undefined) {
       const remainColor = hud.leftOn || hud.greenOn ? [40, 220, 80, 1] : hud.yellowOn ? [255, 200, 40, 1] : [255, 40, 40, 1];
       p.text(`${Math.trunc(hud.remainS)}초`, cx + width / 2 + M.TRAFFIC_LIGHT_HUD_REMAIN_GAP, cy,

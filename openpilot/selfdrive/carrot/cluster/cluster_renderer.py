@@ -4425,25 +4425,25 @@ class ClusterUiRenderer:
 
     def _draw_left_turn_arrow(self, arrow_x: float, center_y: float, color: tuple[int, int, int], lit: bool) -> None:
         """A left-pointing arrow the size of one lamp, the Korean left-turn
-        signal: a green arrow, dim when the nav reports no left turn."""
+        signal: a green arrow, dim when the nav reports no left turn. The
+        arrow alone, no glow disc behind it: the disc washed the arrow out
+        into a green circle with a short bar."""
         lamp_r = TRAFFIC_LIGHT_HUD_LAMP_R
-        if lit:
-            # Soft glow so the lit arrow reads at a glance, like the lamps.
-            rl.draw_circle_v(
-                rl.Vector2(arrow_x, center_y), lamp_r + 9.0, rl_color(color, 70)
-            )
-        # Arrowhead: a triangle pointing left.
+        # Arrowhead: a big triangle pointing left, filling the lamp slot.
+        # Winding matters: the renderer's 2D triangles must wind the same
+        # way as the other drawn triangles (tip, bottom base, top base) —
+        # the opposite order never shows up on screen.
         rl.draw_triangle(
-            rl.Vector2(arrow_x - 20.0, center_y),
-            rl.Vector2(arrow_x - 2.0, center_y - 14.0),
-            rl.Vector2(arrow_x - 2.0, center_y + 14.0),
+            rl.Vector2(arrow_x - 24.0, center_y),
+            rl.Vector2(arrow_x - 4.0, center_y + 18.0),
+            rl.Vector2(arrow_x - 4.0, center_y - 18.0),
             rl_color(color),
         )
         # Shaft: a thick line from the head to the right edge of the lamp.
         rl.draw_line_ex(
-            rl.Vector2(arrow_x - 2.0, center_y),
-            rl.Vector2(arrow_x + 18.0, center_y),
-            12.0,
+            rl.Vector2(arrow_x - 4.0, center_y),
+            rl.Vector2(arrow_x + 22.0, center_y),
+            14.0,
             rl_color(color),
         )
 
