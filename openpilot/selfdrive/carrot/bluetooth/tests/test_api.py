@@ -71,7 +71,8 @@ def test_the_find_me_window_needs_a_boolean_and_status_names_the_phone_link(tmp_
   spec.loader.exec_module(feature)
   monkeypatch.setattr(feature, 'RUNTIME', tmp_path)
   monkeypatch.setattr(feature, 'NAVDY_STATUS', tmp_path / 'navdy-status.json')
-  atomic_json(tmp_path / 'navdy-status.json', {'phoneLink': {'state': 'connected', 'reason': '', 'connected': True, 'frames': 9}})
+  link = {'state': 'connected', 'reason': '', 'connected': True, 'peer': '02:00:00:00:00:01', 'frames': 9}
+  atomic_json(tmp_path / 'navdy-status.json', {'updatedAt': time.monotonic(), 'phoneLink': link})
   calls = []
 
   class Client:
@@ -94,11 +95,15 @@ def test_the_find_me_window_needs_a_boolean_and_status_names_the_phone_link(tmp_
     feature.register(app)
     async with TestClient(TestServer(app)) as client:
       body = await (await client.get('/api/bluetooth')).json()
-      assert body['navdy']['phoneLink'] == {'state': 'connected', 'reason': '', 'connected': True}
+      assert body['navdy']['phoneLink'] == {'state': 'connected', 'reason': '', 'connected': True, 'peer': '02:00:00:00:00:01'}
+      atomic_json(tmp_path / 'navdy-status.json', {'updatedAt': time.monotonic() - 60, 'phoneLink': link})
+      body = await (await client.get('/api/bluetooth')).json()
+      assert body['navdy']['phoneLink'] is None, 'a file left by a stopped bridge says nothing about the link now'
       assert (await client.post('/api/bluetooth/visible', json={'enabled': True})).status == 409, 'stationary only'
+      assert (await client.post('/api/bluetooth/visible', json={'enabled': False})).status == 200, 'closing is always allowed'
       atomic_json(tmp_path / 'status.json', {'time': time.monotonic(), 'stationary': True})
       assert (await client.post('/api/bluetooth/visible', json={'enabled': 'yes'})).status == 400
       assert (await client.post('/api/bluetooth/visible', json={'enabled': True})).status == 200
       assert (await client.post('/api/bluetooth/visible', json={'enabled': False})).status == 200
-      assert calls == [True, False]
+      assert calls == [False, True, False]
   asyncio.run(run())

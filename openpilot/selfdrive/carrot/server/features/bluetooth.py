@@ -10,6 +10,7 @@ from openpilot.selfdrive.carrot.bluetooth.bluez import Bluez
 from openpilot.selfdrive.carrot.bluetooth.model import CONFIG_PATH, RUNTIME, ACTIONS, DEFAULT_MAPPING, address, atomic_json, config, read_json, validate_config
 
 NAVDY_STATUS = Path('/dev/shm/navdy-status.json')
+NAVDY_STATUS_FRESH_S = 15   # the bridge rewrites it at least every second while it runs
 
 CLIENT = web.AppKey('bluetooth', Bluez)
 LOCK = web.AppKey('bluetooth_lock', asyncio.Lock)
@@ -37,14 +38,19 @@ def runtime():
   return state
 
 
-def guard(request):
+def guard(request, stationary=True):
   origin = request.headers.get('Origin')
   if (origin and urlsplit(origin).netloc != request.host) or request.headers.get('Sec-Fetch-Site') == 'cross-site':
     raise web.HTTPForbidden(text='same-origin requests only')
   if request.content_type != 'application/json':
     raise web.HTTPUnsupportedMediaType(text='application/json required')
-  if not runtime()['stationary']:
+  if stationary and not runtime()['stationary']:
     raise web.HTTPConflict(text='setup requires fresh stationary and disengaged state')
+
+
+def winds_down(operation, body):
+  """Ending the find-me window or a pairing only puts the comma back as it was, so it is allowed while moving too."""
+  return operation == 'cancel' or (operation == 'visible' and body.get('enabled') is False)
 
 
 def cancel_pending(mac):
@@ -65,8 +71,12 @@ def navdy():
   except Exception:
     mode = None
   state = read_json(NAVDY_STATUS, {})
-  link = state.get('phoneLink') if isinstance(state, dict) else None
-  return {'mode': mode, 'phoneLink': {key: link.get(key) for key in ('state', 'reason', 'connected')} if isinstance(link, dict) else None}
+  stamp = state.get('updatedAt') if isinstance(state, dict) else None
+  # A file left by a bridge that stopped says nothing about the link now.
+  fresh = isinstance(stamp, (float, int)) and 0 <= time.monotonic() - stamp < NAVDY_STATUS_FRESH_S
+  link = state.get('phoneLink') if fresh else None
+  return {'mode': mode, 'phoneLink': {key: link.get(key) for key in ('state', 'reason', 'connected', 'peer')}
+          if isinstance(link, dict) else None}
 
 
 async def status(request):
@@ -81,7 +91,7 @@ async def status(request):
 
 
 async def mutate(request):
-  guard(request)
+  guard(request, stationary=False)
   if request.content_length is not None and request.content_length > 32768:
     raise web.HTTPRequestEntityTooLarge(max_size=32768, actual_size=request.content_length)
   raw = await request.content.read(32769)
@@ -95,7 +105,7 @@ async def mutate(request):
     client = request.app[CLIENT]
     operation = request.match_info['operation']
     async with request.app[LOCK]:
-      guard(request)
+      guard(request, stationary=not winds_down(operation, body))
       if operation == 'scan':
         await client.scan()
       elif operation == 'pair':

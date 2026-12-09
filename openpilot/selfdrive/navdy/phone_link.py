@@ -141,6 +141,7 @@ class PhoneLink:
     with self.lock:
       now = self.monotonic()
       return {'state': self.state, 'reason': self.reason, 'connected': self.conn is not None,
+              'peer': self.peer if self.conn is not None else None,   # which phone, for Carrot Web's phone list
               'connectedFor': round(now - self.connected_at, 1) if self.conn is not None and self.connected_at else None,
               'lastRxAge': round(now - self.last_rx, 2) if self.last_rx is not None else None,
               'frames': self.frames, 'bytes': self.bytes, 'failures': self.failures}

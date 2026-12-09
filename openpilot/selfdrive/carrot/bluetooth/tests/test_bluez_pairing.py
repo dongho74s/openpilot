@@ -23,23 +23,28 @@ class Router:
 
 
 class Fake(bluez.Bluez):
-  def __init__(self, pairable=False, fail_pair=None):
+  def __init__(self, pairable=False, fail_pair=None, discoverable=False, bonds=True):
     super().__init__()
     self.router = Router()
     self.owner = OWNER
-    self.adapter = {'Pairable': pairable, 'Discoverable': False, 'Alias': 'comma-test', 'Address': '02:00:00:00:00:00'}
+    self.adapter = {'Pairable': pairable, 'Discoverable': discoverable, 'Alias': 'comma-test', 'Address': '02:00:00:00:00:00'}
     self.devices = {PHONE: {'Address': PHONE_MAC, 'Name': 'Test Phone', 'Icon': 'phone'},
                     REMOTE: {'Address': REMOTE_MAC, 'Name': 'Yiser-J6', 'Icon': 'input-keyboard'},
                     STRANGER: {'Address': '02:00:00:00:00:03', 'Name': 'Someone', 'Icon': 'phone'}}
     self.fail_pair = fail_pair
+    self.bonds = bonds          # whether the kernel keeps the key of a pairing (Bonded after Pair)
     self.calls = []
     self.pairable_during_pair = None
+    self.default_requests = 0
+    self.fail_set = {}          # (name, value) -> exception raised once, after the write applied (a lost reply)
+    self.hold = {}              # (path, method or Set name+value) -> event the call waits for
 
   async def ensure(self):
     pass
 
-  async def register_agent(self):
+  async def register_agent(self, default=False):
     self.agent_registered = True
+    self.default_requests += bool(default)
 
   async def objects(self):
     def wrap(values):
@@ -48,16 +53,25 @@ class Fake(bluez.Bluez):
 
   async def call(self, path, interface, method, signature=None, body=(), reply_timeout=10):
     self.calls.append((path, method, body[1] if method == 'Set' else None))
+    key = (path, f'{body[1]}={body[2][1]}' if method == 'Set' else method)
+    if key in self.hold:
+      await self.hold[key].wait()
     if method == 'GetAll':
       values = self.adapter if body[0] == bluez.ADAPTER else self.devices[path]
       return ({key: ('v', value) for key, value in values.items()},)
     if method == 'Set' and body[0] == bluez.ADAPTER:
       self.adapter[body[1]] = body[2][1]
+      error = self.fail_set.pop((body[1], body[2][1]), None)
+      if error:
+        raise error
     if method == 'Pair':
       self.pairable_during_pair = self.adapter['Pairable']
       await asyncio.sleep(0.01)
       if self.fail_pair:
         raise RuntimeError(self.fail_pair)
+      self.devices[path].update(Paired=True, Bonded=self.bonds)
+    if method == 'Disconnect':
+      self.devices[path]['Connected'] = False
     return ()
 
   def methods(self, path=None):
@@ -172,15 +186,15 @@ def test_the_window_closes_by_itself(monkeypatch):
   asyncio.run(run())
 
 
-def test_a_pairing_inside_the_window_leaves_pairable_to_the_window():
+def test_pairing_from_here_closes_the_window_first():
   async def run():
     client = Fake()
     await client.set_visible(True)
     await client.start_pair(PHONE_MAC)
+    assert client.visible_until is None and client.adapter['Discoverable'] is False
+    assert client.pairable_holders == {'pair'}
     await client.pair_task
-    assert client.adapter['Pairable'] is True, 'the window still holds it'
-    await client.end_visible()
-    assert client.adapter['Pairable'] is False
+    assert client.adapter['Pairable'] is False and client.pairable_during_pair is True
   asyncio.run(run())
 
 
@@ -213,4 +227,189 @@ def test_snapshot_reports_bonded_and_icon():
     devices = {device['address']: device for device in (await client.snapshot())['devices']}
     assert devices[PHONE_MAC]['bonded'] is False and devices[PHONE_MAC]['icon'] == 'phone'
     assert devices[REMOTE_MAC]['bonded'] is True
+    assert devices[PHONE_MAC]['phone'] is True and devices[REMOTE_MAC]['phone'] is False
+  asyncio.run(run())
+
+
+def reply_kind(client):
+  last = client.router.sent[-1]
+  return last.header.fields.get(HeaderFields.error_name) or 'ok'
+
+
+def test_the_window_makes_this_the_default_agent_and_gives_it_back():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    assert client.default_requests == 1, 'a pairing the phone starts reaches only the default agent'
+    await client.end_visible()
+    assert 'UnregisterAgent' in client.methods() and not client.agent_registered
+  asyncio.run(run())
+
+
+def test_a_prompt_from_the_window_cannot_be_answered_after_it_shuts():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    reply = asyncio.create_task(client.agent_reply(agent_call('RequestConfirmation', STRANGER, 7, signature='ou')))
+    await until(lambda: client.prompt is not None)
+    prompt_id = client.prompt['id']
+    await client.set_visible(False)
+    await reply
+    assert reply_kind(client) == 'org.bluez.Error.Rejected'
+    try:
+      client.respond(prompt_id, True)
+      raise AssertionError('answered after the window shut')
+    except ValueError:
+      pass
+  asyncio.run(run())
+
+
+def test_an_answer_that_arrives_after_the_window_expired_is_a_no(monkeypatch):
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    reply = asyncio.create_task(client.agent_reply(agent_call('RequestConfirmation', STRANGER, 7, signature='ou')))
+    await until(lambda: client.prompt is not None)
+    client.visible_until = asyncio.get_running_loop().time() - 1   # the timer has not run yet, the window is over
+    try:
+      client.respond(client.prompt['id'], True)
+      raise AssertionError('answered after the window ended')
+    except ValueError:
+      pass
+    await reply
+    assert reply_kind(client) == 'org.bluez.Error.Rejected'
+  asyncio.run(run())
+
+
+def test_starting_a_pairing_here_turns_down_a_phones_pending_prompt():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    reply = asyncio.create_task(client.agent_reply(agent_call('RequestConfirmation', STRANGER, 7, signature='ou')))
+    await until(lambda: client.prompt is not None)
+    await client.start_pair(PHONE_MAC)
+    await reply
+    assert reply_kind(client) == 'org.bluez.Error.Rejected' and client.prompt is None
+    await client.pair_task
+  asyncio.run(run())
+
+
+def test_an_old_expiry_cannot_shut_a_window_opened_meanwhile(monkeypatch):
+  monkeypatch.setattr(bluez, 'VISIBLE_S', 0.01)
+
+  async def run():
+    client = Fake()
+    lowering = client.hold[(ADAPTER, 'Discoverable=False')] = asyncio.Event()
+    await client.set_visible(True)
+    await until(lambda: (ADAPTER, 'Set', 'Discoverable') in client.calls[-1:])   # the expiry is lowering it
+    monkeypatch.setattr(bluez, 'VISIBLE_S', 30)
+    reopen = asyncio.create_task(client.set_visible(True))
+    await asyncio.sleep(0.02)
+    del client.hold[(ADAPTER, 'Discoverable=False')]
+    lowering.set()
+    await reopen
+    assert client.adapter['Discoverable'] is True and client.adapter['Pairable'] is True
+    assert client.visible_left() > 20 and client.agent_registered
+    await client.end_visible()
+  asyncio.run(run())
+
+
+def test_a_put_back_that_failed_is_retried_by_close():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    client.fail_set[('Pairable', False)] = TimeoutError()
+    client.hold[(ADAPTER, 'Pairable=False')] = asyncio.Event()   # never answers: the write is lost
+    task = asyncio.create_task(client.end_visible())
+    await asyncio.sleep(0.02)
+    task.cancel()
+    del client.hold[(ADAPTER, 'Pairable=False')]
+    client.adapter['Pairable'] = True
+    assert client.pairable_restore is not None, 'kept for a retry'
+    await client.close()
+    assert client.adapter['Pairable'] is False and client.pairable_restore is None
+  asyncio.run(run())
+
+
+def test_a_raise_whose_reply_was_lost_is_still_put_back():
+  async def run():
+    client = Fake()
+    client.fail_set[('Pairable', True)] = TimeoutError()   # applied, but the reply never came
+    try:
+      await client.set_visible(True)
+      raise AssertionError('should fail')
+    except TimeoutError:
+      pass
+    assert client.adapter['Pairable'] is False and client.adapter['Discoverable'] is False
+  asyncio.run(run())
+
+
+def test_a_window_on_an_adapter_that_was_already_discoverable_leaves_it_so():
+  async def run():
+    client = Fake(discoverable=True)
+    await client.set_visible(True)
+    await client.end_visible()
+    assert client.adapter['Discoverable'] is True and client.adapter['Pairable'] is False
+  asyncio.run(run())
+
+
+def test_cancelling_after_the_pairing_succeeded_never_sends_cancel_pairing():
+  async def run():
+    client = Fake()
+    connecting = client.hold[(REMOTE, 'Connect')] = asyncio.Event()
+    await client.start_pair(REMOTE_MAC)
+    await until(lambda: client.pair['state'] == 'paired')
+    await client.cancel_pair()
+    assert 'CancelPairing' not in client.methods(), 'on a device with no pairing in progress it removes the new bond'
+    assert client.pair['state'] == 'paired'
+    connecting.set()
+  asyncio.run(run())
+
+
+def test_a_pairing_whose_key_was_not_kept_is_reported_as_such():
+  async def run():
+    client = Fake(bonds=False)
+    await client.start_pair(PHONE_MAC)
+    await client.pair_task
+    assert client.pair['state'] == 'error' and client.pair['unbonded'] is True
+  asyncio.run(run())
+
+
+def test_pairing_again_drops_the_temporary_key_link_first(monkeypatch):
+  monkeypatch.setattr(bluez, 'REPAIR_SETTLE_S', 0)
+
+  async def run():
+    client = Fake()
+    client.devices[PHONE].update(Paired=True, Bonded=False, Connected=True)
+    await client.start_pair(PHONE_MAC)
+    await client.pair_task
+    methods = client.methods(PHONE)
+    assert methods.index('Disconnect') < methods.index('Pair') and client.pair['state'] == 'paired'
+  asyncio.run(run())
+
+
+def test_a_bonded_device_is_not_paired_again():
+  async def run():
+    client = Fake()
+    client.devices[PHONE].update(Paired=True, Bonded=True)
+    try:
+      await client.start_pair(PHONE_MAC)
+      raise AssertionError('paired again')
+    except ValueError as error:
+      assert 'already paired' in str(error)
+    assert 'Pair' not in client.methods() and client.pair_task is None
+  asyncio.run(run())
+
+
+def test_a_phone_is_known_without_an_icon():
+  assert bluez.is_phone({'UUIDs': [bluez.NAVDY_PHONE_UUID.upper()]})
+  assert bluez.is_phone({'Class': 0x5a020c})   # major class 2: phone
+  assert not bluez.is_phone({'Class': 0x002540, 'Icon': 'input-keyboard'})
+
+  async def run():
+    client = Fake()
+    client.devices[PHONE] = {'Address': PHONE_MAC, 'Name': 'No Icon', 'UUIDs': [bluez.NAVDY_PHONE_UUID]}
+    await client.start_pair(PHONE_MAC)
+    await client.pair_task
+    assert client.pair['phone'] is True and 'Connect' not in client.methods(PHONE)
   asyncio.run(run())
