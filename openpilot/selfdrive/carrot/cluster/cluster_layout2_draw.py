@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pyray as rl
@@ -686,9 +687,14 @@ class Layout2DrawMixin:
       self._l2_card_frame(x0, y0, w, h, pal)
       self._l2_map_card(state, pal, x0, y0, w, h, map_frame)
       return
-    self._l2_card_frame(x0, y0, w, L2_TBT_CARD_H, pal, 26.0)
+    after = L2.next_turn(state.route_guidance)
+    if after is None:
+      self._l2_card_frame(x0, y0, w, L2_TBT_CARD_H, pal, 26.0)
+    else:
+      self._l2_joined_frame(x0, y0, w, L2_TBT_CARD_H, L2_TBT_TAB_W, L2_TBT_TAB_H, pal, 26.0)
+      self._l2_next_turn(after, x0, y0 + L2_TBT_CARD_H, L2_TBT_TAB_W, L2_TBT_TAB_H, pal)
     self._l2_tbt_card(state, pal, x0, y0, w, L2_TBT_CARD_H)
-    y1 = y0 + L2_TBT_CARD_H + L2_CARD_GAP
+    y1 = y0 + L2_TBT_CARD_H + L2_TBT_TAB_H + L2_CARD_GAP
     self._l2_card_frame(x0, y1, w, y0 + h - y1, pal, 26.0)
     self._l2_route_card(state, pal, x0, y1, w, y0 + h - y1)
 
@@ -698,6 +704,31 @@ class Layout2DrawMixin:
         self._l2_rounded(x0 - grow, y0 + 10.0 - grow * 0.4, w + grow * 2, h + grow * 0.8, radius + grow,
                          fill=(20, 30, 45, alpha))
     self._l2_rounded(x0, y0, w, h, radius, fill=pal.card, line=pal.card_line)
+
+  @contextmanager
+  def _l2_clip(self, x, y, w, h):
+    sx, sy = self.width / L2_DESIGN_WIDTH, self.height / L2_DESIGN_HEIGHT
+    rl.begin_scissor_mode(int(round(x * sx)), int(round(y * sy)), int(round(w * sx)), int(round(h * sy)))
+    try:
+      yield
+    finally:
+      rl.end_scissor_mode()
+
+  def _l2_joined_frame(self, x0, y0, w, h, tab_w, tab_h, pal: L2.Layout2Palette, radius: float) -> None:
+    """The turn card with the turn-after tab joined under its left end, as TMAP and the Navdy HUD join their two turn
+    panels: the card's bottom-left corner and the tab's top corners square. Drawn in clipped parts so the
+    see-through fills never overlap."""
+    tab_r = min(radius * 0.6, tab_h / 2)
+    if not self._layout2_is_dark():   # the card's soft shadow; the tab sits on it
+      for grow, alpha in ((18.0, 3), (10.0, 4), (4.0, 5)):
+        self._l2_rounded(x0 - grow, y0 + 10.0 - grow * 0.4, w + grow * 2, h + grow * 0.8, radius + grow,
+                         fill=(20, 30, 45, alpha))
+    with self._l2_clip(x0, y0, tab_w, h):
+      self._l2_rounded(x0, y0, w, h + radius, radius, fill=pal.card, line=pal.card_line)
+    with self._l2_clip(x0 + tab_w, y0, w - tab_w, h):
+      self._l2_rounded(x0, y0, w, h, radius, fill=pal.card, line=pal.card_line)
+    with self._l2_clip(x0, y0 + h, tab_w, tab_h):
+      self._l2_rounded(x0, y0 + h - tab_r, tab_w, tab_h + tab_r, tab_r, fill=pal.card_tab, line=pal.card_line)
 
   @staticmethod
   def _l2_map_frame(state: ClusterUiState):
@@ -782,21 +813,19 @@ class Layout2DrawMixin:
         self._l2_text(unit, cx + vw + 3.0, y + value_size * 0.5 + 17.0 + value_size * 0.18, 15.0, pal.fg2, "medium")
 
   def _l2_tbt_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
-    """The coming turn: its tile with the turn after it underneath (as TMAP and the Navdy show it), the distance,
-    the road and how far along to the turn."""
+    """The coming turn: its tile, the distance, the road and how far along to the turn."""
     g = state.route_guidance
-    tile = 86.0
-    cx0, cy0 = x0 + 22.0, y0 + 18.0
+    tile = h - 36.0
+    cx0, cy0 = x0 + 18.0, y0 + 18.0
     self._l2_rounded(cx0, cy0, tile, tile, tile * 0.24, fill=pal.fg)
     self._l2_turn_icon(g, cx0 + tile / 2, cy0 + tile / 2, tile, pal)
-    self._l2_next_turn(g, cx0, cy0 + tile + 6.0, tile, 26.0, pal)
     value, unit = L2.format_turn_distance(g.turn_distance_m, self.is_metric)
-    tx = cx0 + tile + 20.0
-    vw = self._l2_text(value, tx, cy0 + 26.0, 54.0, pal.fg, "semibold", spacing=-1.0)
-    self._l2_text(unit, tx + vw + 4.0, cy0 + 35.0, 24.0, pal.fg2, "medium")
+    tx = cx0 + tile + 18.0
+    vw = self._l2_text(value, tx, cy0 + 20.0, 50.0, pal.fg, "semibold", spacing=-1.0)
+    self._l2_text(unit, tx + vw + 4.0, cy0 + 28.0, 22.0, pal.fg2, "medium")
     road = " · ".join(part for part in (g.main_text, L2.turn_label(g.turn_info, g.turn_type)) if part)
-    self._l2_text(self._l2_ellipsize(road, 22.0, "medium", x0 + w - 24.0 - tx), tx, cy0 + 74.0, 22.0, pal.fg2, "medium")
-    self._l2_bar(tx, cy0 + tile + 16.0, x0 + w - 24.0 - tx, 5.0, self._l2_view.turn_progress, pal.line, pal.accent)
+    self._l2_text(self._l2_ellipsize(road, 21.0, "medium", x0 + w - 22.0 - tx), tx, cy0 + 60.0, 21.0, pal.fg2, "medium")
+    self._l2_bar(tx, cy0 + tile - 5.0, x0 + w - 22.0 - tx, 5.0, self._l2_view.turn_progress, pal.line, pal.accent)
 
   def _l2_route_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
     """Arrival, remaining distance and time in big numbers; under them the car's own readings
@@ -809,13 +838,13 @@ class Layout2DrawMixin:
              ("남은 거리", L2.format_goal_distance(g.goal_distance_m, self.is_metric).split(" ")[0] if g.goal_distance_m > 0 else "--",
               "km" if self.is_metric else "mi"),
              ("남은 시간", minutes if g.goal_time_s > 0 else "--", "분" if remaining.endswith("분") and "시간" not in remaining else "")]
-    self._l2_stat_row(cells, cx0, y0 + 28.0, inner, pal, 30.0)
-    foot_top = y0 + 98.0
+    self._l2_stat_row(cells, cx0, y0 + 26.0, inner, pal, 30.0)
+    foot_top = y0 + 92.0
     self._l2_rect(cx0, foot_top, inner, 1.0, pal.card_line)
     title, rows = L2.vehicle_card_cells(state.vehicle_info, state.trip_report, self.vehicle_slots, self.is_metric)
     picked = L2.normalize_vehicle_slots(self.vehicle_slots) != L2.VEHICLE_SLOTS_AUTO
     if rows and (title == "차량" or picked):   # the car's readings, or whatever the driver picked for the cells
-      self._l2_stat_row(rows, cx0, foot_top + 22.0, inner, pal, 22.0, max(3, min(4, len(rows))))
+      self._l2_stat_row(rows, cx0, foot_top + 20.0, inner, pal, 22.0, max(3, min(4, len(rows))))
       return
     fy = foot_top + (y0 + h - foot_top) / 2
     limit = state.speed_limit_kph
@@ -902,13 +931,13 @@ class Layout2DrawMixin:
     return text[:low] + "…"
 
   # --- maneuver icons -----------------------------------------------------------------------------------------------
-  def _l2_tbt_texture(self, theme: str, code: int):
-    """A turn icon's texture (assets/tbt/<theme>/<code>.png), loaded once; None when it cannot be (the drawn arrow
-    stands in)."""
+  def _l2_tbt_texture(self, theme: str, code: int, bare: bool = False):
+    """A turn icon's texture (assets/tbt/<theme>/<code>.png, the bare turn-after ones in assets/tbt_next), loaded
+    once; None when it cannot be (the drawn arrow stands in)."""
     cache = self.__dict__.setdefault("_l2_tbt_textures", {})
-    key = (theme, code)
+    key = (theme, code, bare)
     if key not in cache:
-      path = L2.TBT_DIR / theme / f"{code}.png"
+      path = (L2.TBT_NEXT_DIR if bare else L2.TBT_DIR) / theme / f"{code}.png"
       try:
         cache[key] = _l2_sprite_texture(rl.load_texture(str(path)), path.name) if path.is_file() else None
       except Exception as exc:
@@ -925,14 +954,15 @@ class Layout2DrawMixin:
           pass
     self.__dict__["_l2_tbt_textures"] = {}
 
-  def _l2_tbt(self, code: int, cx: float, cy: float, box: float, pal: L2.Layout2Palette) -> bool:
+  def _l2_tbt(self, code: int, cx: float, cy: float, box: float, pal: L2.Layout2Palette, bare: bool = False) -> bool:
     """TMAP code's icon in a turn tile (side `box`, centred on (cx, cy), filled with pal.fg); False when it cannot be
-    loaded. The icons carry their own colours, made for each theme's tile: the dark theme's is light with dark ink."""
+    loaded. The icons carry their own colours, made for each theme's tile: the dark theme's is light with dark ink.
+    Bare: the turn-after icon straight on the card, `box` its side, the way to take in pal.fg."""
     theme = "dark" if sum(pal.bg0[:3]) < sum(pal.fg[:3]) else "light"
-    texture = self._l2_tbt_texture(theme, code)
+    texture = self._l2_tbt_texture(theme, code, bare)
     if texture is None:
       return False
-    side = box * L2_TBT_ICON_FILL
+    side = box if bare else box * L2_TBT_ICON_FILL
     rl.draw_texture_pro(texture, rl.Rectangle(0.0, 0.0, float(texture.width), float(texture.height)),
                         rl.Rectangle(cx - side / 2, cy - side / 2, side, side), rl.Vector2(0.0, 0.0), 0.0,
                         rl.Color(255, 255, 255, 255))
@@ -943,26 +973,18 @@ class Layout2DrawMixin:
     if not self._l2_tbt(L2.tbt_icon(guidance.turn_type, guidance.turn_info), cx, cy, box, pal):
       self._l2_turn_arrow(L2.turn_icon(guidance.turn_info), cx, cy, 0.62 * box / 98.0, pal.bg0)
 
-  def _l2_next_turn(self, guidance, x: float, y: float, w: float, h: float, pal: L2.Layout2Palette) -> bool:
-    """The maneuver after the coming one under its tile, as TMAP and the Navdy HUD show it: a small box of the tile's
-    colour with its icon and how far after the coming one. False when there is nothing to show."""
-    after = L2.next_turn(guidance)
-    if after is None:
-      return False
+  def _l2_next_turn(self, after: tuple[int, int], x: float, y: float, w: float, h: float,
+                    pal: L2.Layout2Palette) -> None:
+    """The turn after the coming one in its tab: TMAP's small bare icon and how far after the coming one."""
     code, gap = after
-    self._l2_rounded(x, y, w, h, h * 0.36, fill=pal.fg)
-    icon_x = x + 4.0 + h / 2
-    if not self._l2_tbt(code, icon_x, y + h / 2, h, pal):
-      self._l2_turn_arrow(L2.turn_icon(L2.TBT_COARSE.get(code, 0)), icon_x, y + h / 2, 0.62 * h / 98.0, pal.bg0)
+    side, cy = h * 0.7, y + h / 2
+    ix = x + 16.0 + side / 2
+    if not self._l2_tbt(code, ix, cy, side, pal, bare=True):
+      self._l2_turn_arrow(L2.turn_icon(L2.TBT_COARSE.get(code, 0)), ix, cy, 0.74 * side / 98.0, pal.fg)
     value, unit = L2.format_turn_distance(gap, self.is_metric)
-    text, left, right = f"{value} {unit}", x + h + 6.0, x + w - 8.0
-    size = h * 0.55
-    while size > h * 0.4 and self._l2_measure(text, size, "semibold") > right - left:
-      size -= 0.5
-    self._l2_text(text, (left + right) / 2, y + h / 2, size, pal.bg0, "semibold", anchor="center")
-    return True
-
-  # the coarse arrows (the mock's 100x100 SVG paths), when an icon cannot be loaded
+    tx = x + 16.0 + side + 10.0
+    vw = self._l2_text(value, tx, cy, 24.0, pal.fg, "semibold", spacing=-0.5)
+    self._l2_text(unit, tx + vw + 3.0, cy + 3.0, 16.0, pal.fg2, "medium")
   def _l2_turn_arrow(self, kind: str, cx: float, cy: float, scale: float, color) -> None:
     def T(p):
       x, y = p
@@ -997,7 +1019,9 @@ L2_DESIGN_WIDTH = 1920.0
 L2_DESIGN_HEIGHT = 480.0
 L2_TBT_ICON_FILL = 0.84   # the turn icon's side over the tile's
 L2_MAP_CARD = False       # display mode 3's map in the card: left out for now (2026-12-09), mode 3 draws as 2
-L2_TBT_CARD_H = 150.0     # the turn card over the route card while navigating
+L2_TBT_CARD_H = 120.0     # the turn card over the route card while navigating
+L2_TBT_TAB_W = 168.0      # the turn-after tab joined under its left end (kept clear when there is none)
+L2_TBT_TAB_H = 40.0
 L2_CARD_GAP = 14.0
 
 

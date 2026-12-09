@@ -159,6 +159,17 @@ def test_every_turn_icon_is_in_the_assets():
       assert image.size == (160, 160) and image.mode == "RGBA", (theme, code)
       assert image.getchannel("A").getbbox() is not None, (theme, code)
     assert {int(p.stem) for p in (L2.TBT_DIR / theme).glob("*.png")} == L2.TBT_CODES
+    # the turn after it: TMAP's small set, bare, the way to take in the theme's text colour
+    for code in L2.TBT_CODES:
+      image = Image.open(L2.TBT_NEXT_DIR / theme / f"{code}.png")
+      assert image.size == (64, 64) and image.mode == "RGBA", ("next", theme, code)
+      assert image.getchannel("A").getbbox() is not None, ("next", theme, code)
+    assert {int(p.stem) for p in (L2.TBT_NEXT_DIR / theme).glob("*.png")} == L2.TBT_CODES
+  # the left turn's arrow is the palette's fg on nothing: light in the dark theme, dark in the light one
+  for theme, pal in (("dark", L2.DARK), ("light", L2.LIGHT)):
+    image = Image.open(L2.TBT_NEXT_DIR / theme / "12.png").convert("RGBA")
+    solid = [px for y in range(image.height) for x in range(image.width) if (px := image.getpixel((x, y)))[3] == 255]
+    assert solid and all(sum(abs(a - b) for a, b in zip(px[:3], pal.fg[:3], strict=True)) < 30 for px in solid), theme
 
 
 def test_times_round_like_the_car_and_use_the_cluster_clock_form():
@@ -428,7 +439,7 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
         assert ink((180, 120, 390, 270)) > 300, "speed digits"
         assert ink((1462, 112, 1850, 300)) > 300, "card contents"
         if state is navi:
-          assert ink((1458, 198, 1536, 216)) > 150, "the turn after it, under the turn tile"
+          assert ink((1446, 208, 1530, 240)) > 60, "the turn after it, in the tab under the turn card"
         box = L2.car_box(0.94, L2.scene_depth(23.8))
         blue = sum(1 for y in range(int(box.ground_y - box.height), int(box.ground_y))
                    for x in range(int(box.center_x - box.width / 2), int(box.center_x + box.width / 2))

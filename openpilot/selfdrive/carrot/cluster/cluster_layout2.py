@@ -39,6 +39,7 @@ class Layout2Palette:
   line: Color
   card: Color
   card_line: Color
+  card_tab: Color   # the turn-after tab joined under the turn card (TMAP's and the Navdy's second panel)
   pill: Color
   accent: Color
   accent_soft: Color
@@ -65,7 +66,8 @@ def _a(rgb: int, alpha: float = 1.0) -> Color:
 
 DARK = Layout2Palette(
   bg0=_a(0x07090D), bg1=_a(0x0D1219), fg=_a(0xF3F6F9), fg2=_a(0x97A2B0), fg3=_a(0x5B6575),
-  line=_a(0xFFFFFF, .07), card=_a(0xFFFFFF, .035), card_line=_a(0xFFFFFF, .08), pill=_a(0x07090D, .86),
+  line=_a(0xFFFFFF, .07), card=_a(0xFFFFFF, .035), card_line=_a(0xFFFFFF, .08), card_tab=_a(0xFFFFFF, .075),
+  pill=_a(0x07090D, .86),
   accent=_a(0x36D7BF), accent_soft=_a(0x7CF0DD), lead=_a(0x58A8FF), warn=_a(0xFFB547), bsm=_a(0xFF9858),
   red=_a(0xFF4D4F), road=_a(0x141B25), lane=_a(0xC4D0DE, .62), car=_a(0x5F6B7B), car_top=_a(0x2A323D),
   ego=_a(0xE9EEF3), ego_top=_a(0x9AA6B3), shadow_alpha=.55, body_bottom_alpha=.62, glass_bottom_alpha=.9,
@@ -73,7 +75,8 @@ DARK = Layout2Palette(
 )
 LIGHT = Layout2Palette(
   bg0=_a(0xE9EDF2), bg1=_a(0xF8F9FB), fg=_a(0x0E141B), fg2=_a(0x5D6876), fg3=_a(0x9AA3AF),
-  line=_a(0x0A141E, .08), card=_a(0xFFFFFF, .72), card_line=_a(0x0A141E, .08), pill=_a(0xE9EDF2, .9),
+  line=_a(0x0A141E, .08), card=_a(0xFFFFFF, .72), card_line=_a(0x0A141E, .08), card_tab=_a(0xD3DAE3, .96),
+  pill=_a(0xE9EDF2, .9),
   accent=_a(0x10A892), accent_soft=_a(0x7CF0DD), lead=_a(0x2F7FE6), warn=_a(0xE08A00), bsm=_a(0xE8711E),
   red=_a(0xE5383B), road=_a(0xD9DEE5), lane=_a(0x465262, .55), car=_a(0x9AA4B1), car_top=_a(0xC9D0D8),
   ego=_a(0xFFFFFF), ego_top=_a(0xB8C2CD), shadow_alpha=.2, body_bottom_alpha=.82, glass_bottom_alpha=.55,
@@ -904,6 +907,7 @@ SOURCE_LABELS = {"navdy": "나브디 경유 안내"}
 # image per theme as assets/tbt/<theme>/<code>.png. carrotMan nTBTTurnType carries the code (TMAP / Naver through the
 # Navdy, the phone direct link or Carrot Navi).
 TBT_DIR = Path(__file__).resolve().parent / "assets" / "tbt"
+TBT_NEXT_DIR = TBT_DIR.parent / "tbt_next"   # the turn after it: TMAP's second-turn icons, bare on the card
 TBT_CODES = frozenset((6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 43, 44, 51, 52, 53, 54, 55, 73, 74, 75, 76,
                        101, 102, 103, 104, 105, 106, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 123, 124,
                        *range(131, 143), 151, 152, 153, 154, 175, *range(185, 190), 200, 201, 248, 249))
