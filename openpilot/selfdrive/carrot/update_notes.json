@@ -3,6 +3,21 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["8bbbad10", "567f0421"],
+      "ko": "폰 직접 연결 방식의 앰비언트 운전석 쪽(1구역) 자동 밝기를 나브디 조도 센서 대신 콤마 전방 카메라 밝기로 맞춥니다. 12/05 나브디 기록과 12/06~12/09 콤마 주행 기록에 맞춰 맑은 낮 50%, 터널 약 3%, 해 진 뒤 도심 2~4%가 되게 했습니다. 시동 직후나 카메라가 다시 켜진 뒤 5초, 카메라가 오래 끊긴 동안은 차 오토라이트 센서로 낮 50%, 밤 2%를 씁니다. 실차 확인 전입니다.",
+      "en": "Phone direct mode: the ambient driver-side zone's automatic brightness now follows the comma's front camera instead of the Navdy's light sensor, fitted to the Navdy's 12/05 log and the comma's 12/06-12/09 drives: 50% in sunshine, about 3% in tunnels, 2-4% on lit streets after sunset. For 5 s after the camera starts or restarts, and while it is out longer, it uses the car's auto-headlamp sensor (50% day, 2% night). Not yet road-tested."
+    },
+    {
+      "commits": ["8c9aa596", "ed69d12f", "b482e0d6", "14763dc9", "059e2618"],
+      "ko": "폰 직접 연결 방식에서는 앰비언트 라이트도 나브디 없이 콤마가 블루투스로 직접 켜고 끕니다. 주행 조명, 시동을 끈 뒤 하차 조명 120초, 문 열림 조명, 후진 때 끄기, 과속 경고 깜빡임, 어두운 길 끄기, 취소 버튼 두 번 끄기, Wayon 색·프로필을 나브디 앱과 같은 규칙으로 냅니다. 모듈은 한 번에 한 기기만 받으므로 고장 난 나브디에 전원이 들어와 있거나 휴대폰 CarLED 앱이 붙어 있으면 콤마가 모듈을 잡지 못하고 계속 다시 시도합니다. 콤마 전원이 갑자기 끊기면 조명은 마지막 상태로 남습니다. 실차 확인 전입니다.",
+      "en": "In phone direct mode the comma also drives the ambient light module over Bluetooth itself, with the Navdy app's rules: driving light, 120 s exit light, door light, off in reverse, overspeed blink, dark-road off, cancel double click, Wayon colors and profiles. The module takes one device at a time, so a still-powered broken Navdy or the CarLED phone app keeps the comma out (it keeps retrying). If the comma loses power abruptly the light stays in its last state. Not yet road-tested."
+    },
+    {
+      "commits": ["2ece4ad5", "5adabd0c"],
+      "ko": "나브디 HUD 없이 폰과 콤마를 블루투스로 바로 잇는 연결 방식을 넣었습니다(NavdyConnectionMode 3, 폰 직접). 나브디가 고장 나거나 없을 때 쓰세요. 콤마가 폰의 나브디 브릿지 앱(티맵·네이버지도)에 직접 붙어 회전 안내, 남은 거리, 제한속도, 단속 카메라, 구간단속, 차선 정보를 나브디를 거칠 때와 같은 방식으로 받아 씁니다. 폰은 콤마와 블루투스로 짝지어져 있어야 하고 브릿지 앱이 켜져 있어야 합니다. 실차 확인 전입니다.",
+      "en": "New connection mode without the Navdy HUD: the comma links straight to the phone over Bluetooth (NavdyConnectionMode 3, phone direct). Use it when the Navdy is broken or absent. The comma connects to the phone's Navdy bridge app (TMAP, Naver Map) and receives turn guidance, remaining distance, speed limits, enforcement cameras, section enforcement and lanes the same way it did through the Navdy. The phone must be paired with the comma and the bridge app running. Not yet road-tested."
+    },
+    {
       "commits": ["df5b8dec", "de760867"],
       "ko": "오픈파일럿이 가감속하는 모든 차: 앞차를 따라갈 때 감속이 붙는 빠르기를 원래 오픈파일럿 값으로 되돌렸습니다(급한 가감속을 억누르는 값 20 → 5). 10월에 시험용으로 올린 값이 남아 있어 앞차가 급하게 설 때 브레이크가 늦고 약하게 붙었습니다(12/8 볼트 EUV 빗길 제보). 이제 앞차가 감속하면 브레이크가 더 빨리, 더 세게 걸립니다. 대신 평소 따라갈 때 가감속이 조금 잦고 커지며, 앞차 없이 설정 속도를 크게 내리면 감속이 조금 늦게 시작해 더 세게 붙습니다. 정지·출발도 조금 빨라질 수 있습니다. 카메라로만 앞차를 보는 차는 비 오는 날 앞차의 급제동을 늦게 알아채는 한계가 그대로이니 차간 거리를 넉넉히 두세요. 실차 확인 전입니다.",
       "en": "All cars with openpilot longitudinal: the follow controller's jerk cost is back to openpilot's 5 (20 was left over from an October trial). With 20, braking built up late and softly when a lead stopped hard (Bolt EUV, rain, 12/8). Braking for a slowing lead now starts sooner and firmer. In exchange, normal following has a bit more and larger speed changes, a big set-speed drop with no lead starts later but brakes harder, and stops and starts may be quicker. Camera-only cars still notice a hard-braking lead late in rain, so keep a generous gap. Not yet road-tested."
