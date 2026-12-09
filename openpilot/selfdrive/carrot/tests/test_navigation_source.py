@@ -5,6 +5,7 @@ import collections
 import __future__
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -18,6 +19,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from openpilot.common.constants import CV
 from openpilot.selfdrive.carrot.carrot_navi_control import parse_carrot_navi_control
 from openpilot.selfdrive.carrot.gps_sources import GPSSources
+from openpilot.selfdrive.carrot.deceleration_source import deceleration_candidates
+from openpilot.selfdrive.carrot.lane_index import LaneIndexEstimator, fill_lane_estimate
 from openpilot.selfdrive.navigation.provenance import RoutePublication
 from openpilot.selfdrive.navdy.navigation import FeedbackTracker, NavigationReader
 from openpilot.selfdrive.navdy.tests.test_navigation import packet as feedback_packet
@@ -47,7 +50,7 @@ def load_class(filename, name, scope):
   tree = ast.parse((ROOT / "selfdrive/carrot" / filename).read_text())
   node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name)
   constants = [n for n in tree.body if isinstance(n, ast.Assign) and any(
-    isinstance(t, ast.Name) and t.id in ("NAVI_SOURCE_NETWORK", "NAVI_SOURCE_NAVDY", "nav_type_mapping") for t in n.targets)]
+    isinstance(t, ast.Name) and (t.id.isupper() or t.id == "nav_type_mapping") for t in n.targets)]
   code = compile(ast.Module(body=constants + [node], type_ignores=[]), filename, "exec",
                  flags=__future__.annotations.compiler_flag)
   exec(code, scope)
@@ -61,7 +64,9 @@ def services(tmp_path):
            "NavigationReader": lambda: NavigationReader(tmp_path / 'navdy-feedback.json'),
            "CV": CV, "json": json, "math": math,
            "GPSSources": GPSSources, "RoutePublication": RoutePublication,
-           "parse_carrot_navi_control": parse_carrot_navi_control}
+           "parse_carrot_navi_control": parse_carrot_navi_control,
+           "LaneIndexEstimator": LaneIndexEstimator, "fill_lane_estimate": fill_lane_estimate,
+           "deceleration_candidates": deceleration_candidates, "os": os}
   cls = load_class("carrot_serv.py", "CarrotServ", scope)
   return cls, values
 
@@ -184,7 +189,7 @@ def test_network_mode_does_not_read_navdy_cache(services):
 def manager(services):
   cls, values = services
   scope = {"Any": object, "NAVI_HTTP_PORT": 7713, "NAVI_SOURCE_NETWORK": 0, "NAVI_SOURCE_NAVDY": 1,
-           "json": json, "web": web}
+           "json": json, "web": web, "os": os}
   manager_cls = load_class("carrot_man.py", "CarrotMan", scope)
 
   def make(source):
