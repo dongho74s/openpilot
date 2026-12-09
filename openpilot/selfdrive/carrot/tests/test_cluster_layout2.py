@@ -187,6 +187,19 @@ def test_the_arrival_strip_reads_arrival_distance_and_time():
     [[("도착", "label"), ("--", "value")], [("--", "value")], [("--", "value")]]
 
 
+def test_the_traffic_bar_puts_the_car_where_the_remaining_distance_says():
+  g = HudRouteGuidance(420, 1, "국제여객터미널", 19921, 1777, "navdy", traffic_total_m=25000,
+                       traffic=((6000, "G"), (9000, "O"), (25000, "R")))
+  passed, sections = L2.traffic_bar(g)
+  assert passed == pytest.approx((25000 - 19921) / 25000)
+  assert sections == [(0.0, 0.24, "G"), (0.24, 0.36, "O"), (0.36, 1.0, "R")]
+  # a bar of the rest of the route only: the car at its start; no remaining distance known: the start too
+  assert L2.traffic_bar(replace(g, traffic_total_m=19921, traffic=((19921, "G"),)))[0] == 0.0
+  assert L2.traffic_bar(replace(g, goal_distance_m=0))[0] == 0.0
+  assert L2.traffic_bar(replace(g, goal_distance_m=40000))[0] == 0.0
+  assert L2.traffic_bar(replace(g, traffic_total_m=0)) is None and L2.traffic_bar(replace(g, traffic=())) is None
+
+
 def test_times_round_like_the_car_and_use_the_cluster_clock_form():
   assert L2.display_speed(60.5, True) == 61 and L2.display_speed(100.0, False) == 62
   assert L2.remaining_minutes_text(1777) == "30분" and L2.remaining_minutes_text(3900) == "1시간 5분"
@@ -360,6 +373,15 @@ def test_route_guidance_only_while_a_route_runs():
   assert (coded.turn_type, coded.next_turn_type, coded.next_gap_m) == (12, 13, 150)
   old = L2.route_guidance_from_carrot_man(navdy)
   assert (old.turn_type, old.next_turn_type, old.next_gap_m) == (-1, -1, 0)
+  # the route's traffic bar rides along; one that does not hold together is left out whole
+  seg = lambda end, status: ns(endM=end, status=status)  # noqa: E731
+  jam = L2.route_guidance_from_carrot_man(replace_ns(navdy, routeTrafficTotalMeters=25000,
+                                                     routeTrafficSegments=[seg(6000, "G"), seg(9000, "R"), seg(25000, "O")]))
+  assert (jam.traffic_total_m, jam.traffic) == (25000, ((6000, "G"), (9000, "R"), (25000, "O")))
+  assert (old.traffic_total_m, old.traffic) == (0, ())
+  for bad in ([seg(6000, "G"), seg(6000, "R")], [seg(6000, "X")], [seg(26000, "G")], []):
+    broken = L2.route_guidance_from_carrot_man(replace_ns(navdy, routeTrafficTotalMeters=25000, routeTrafficSegments=bad))
+    assert (broken.traffic_total_m, broken.traffic) == (0, ()), bad
   assert L2.route_guidance_from_carrot_man(replace_ns(navdy, externalNavigationActive=False, activeCarrot=0)) is None
   assert L2.route_guidance_from_carrot_man(replace_ns(navdy, xDistToTurn=-3378)) is None
   assert L2.route_guidance_from_carrot_man(None) is None
@@ -430,7 +452,8 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
     left_road_edge_points=straight(-5.7), right_road_edge_points=straight(6.4), model_path=straight(0.0, 140.0),
     vehicle_info=HudVehicleInfo(outside_temp_c=4.5, fuel_percent=34.5), center_clock_text="9:03",
     route_guidance=HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy", turn_type=12, next_turn_type=13,
-                                    next_gap_m=150), alert=None,
+                                    next_gap_m=150, traffic_total_m=25000,
+                                    traffic=((6000, "G"), (9000, "O"), (11000, "R"), (25000, "G"))), alert=None,
   )
   card = replace(navi, route_guidance=None, trip_report=TripReportState(duration_s=228.0))
   renderer = renderer_class()
@@ -455,6 +478,8 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
         assert ink((1462, 112, 1850, 300)) > 300, "card contents"
         if state is navi:
           assert ink((1450, 214, 1560, 250)) > 60, "the turn after it, in the tab under the turn card"
+          r, g_, b = image.getpixel((1616, 451))[:3]
+          assert r > 180 and g_ < 110 and b < 110, ("the jammed stretch of the traffic bar", (r, g_, b))
         box = L2.car_box(0.94, L2.scene_depth(23.8))
         blue = sum(1 for y in range(int(box.ground_y - box.height), int(box.ground_y))
                    for x in range(int(box.center_x - box.width / 2), int(box.center_x + box.width / 2))

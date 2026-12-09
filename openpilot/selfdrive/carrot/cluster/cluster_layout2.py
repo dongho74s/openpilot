@@ -40,6 +40,9 @@ class Layout2Palette:
   line: Color
   card: Color
   card_line: Color
+  traffic_free: Color   # the traffic bar's sections, as the Navdy HUD coloured them
+  traffic_slow: Color
+  traffic_jam: Color
   pill: Color
   accent: Color
   accent_soft: Color
@@ -66,7 +69,8 @@ def _a(rgb: int, alpha: float = 1.0) -> Color:
 
 DARK = Layout2Palette(
   bg0=_a(0x07090D), bg1=_a(0x0D1219), fg=_a(0xF3F6F9), fg2=_a(0x97A2B0), fg3=_a(0x5B6575),
-  line=_a(0xFFFFFF, .07), card=_a(0xFFFFFF, .035), card_line=_a(0xFFFFFF, .08), pill=_a(0x07090D, .86),
+  line=_a(0xFFFFFF, .07), card=_a(0xFFFFFF, .035), card_line=_a(0xFFFFFF, .08), traffic_free=_a(0x30D158),
+  traffic_slow=_a(0xFF9F0A), traffic_jam=_a(0xFF453A), pill=_a(0x07090D, .86),
   accent=_a(0x36D7BF), accent_soft=_a(0x7CF0DD), lead=_a(0x58A8FF), warn=_a(0xFFB547), bsm=_a(0xFF9858),
   red=_a(0xFF4D4F), road=_a(0x141B25), lane=_a(0xC4D0DE, .62), car=_a(0x5F6B7B), car_top=_a(0x2A323D),
   ego=_a(0xE9EEF3), ego_top=_a(0x9AA6B3), shadow_alpha=.55, body_bottom_alpha=.62, glass_bottom_alpha=.9,
@@ -74,7 +78,8 @@ DARK = Layout2Palette(
 )
 LIGHT = Layout2Palette(
   bg0=_a(0xE9EDF2), bg1=_a(0xF8F9FB), fg=_a(0x0E141B), fg2=_a(0x5D6876), fg3=_a(0x9AA3AF),
-  line=_a(0x0A141E, .08), card=_a(0xFFFFFF, .72), card_line=_a(0x0A141E, .08), pill=_a(0xE9EDF2, .9),
+  line=_a(0x0A141E, .08), card=_a(0xFFFFFF, .72), card_line=_a(0x0A141E, .08), traffic_free=_a(0x22A653),
+  traffic_slow=_a(0xE58A00), traffic_jam=_a(0xE5383B), pill=_a(0xE9EDF2, .9),
   accent=_a(0x10A892), accent_soft=_a(0x7CF0DD), lead=_a(0x2F7FE6), warn=_a(0xE08A00), bsm=_a(0xE8711E),
   red=_a(0xE5383B), road=_a(0xD9DEE5), lane=_a(0x465262, .55), car=_a(0x9AA4B1), car_top=_a(0xC9D0D8),
   ego=_a(0xFFFFFF), ego_top=_a(0xB8C2CD), shadow_alpha=.2, body_bottom_alpha=.82, glass_bottom_alpha=.55,
@@ -1043,6 +1048,24 @@ def route_strip_parts(guidance: HudRouteGuidance, is_metric: bool = True,
   return [arrival, distance, remaining]
 
 
+TRAFFIC_STATUSES = ("G", "O", "R")   # free, slow, jammed (what the navigation bridge sends)
+
+
+def traffic_bar(guidance: HudRouteGuidance) -> tuple[float, list[tuple[float, float, str]]] | None:
+  """The route's traffic bar: where the car is along it (0..1) and its sections as (start, end, status) fractions;
+  None without one. The car has covered what the bar's length has over the remaining distance, so this holds
+  whether the bar covers the whole route or the rest of it from when it came."""
+  total = guidance.traffic_total_m
+  if total <= 0 or not guidance.traffic:
+    return None
+  passed = min(total, max(0, total - guidance.goal_distance_m)) if guidance.goal_distance_m > 0 else 0
+  sections, start = [], 0
+  for end, status in guidance.traffic:
+    sections.append((start / total, end / total, status))
+    start = end
+  return passed / total, sections
+
+
 def guidance_visible(guidance: HudRouteGuidance | None) -> bool:
   return guidance is not None and guidance.turn_distance_m > 0
 
@@ -1304,4 +1327,22 @@ def route_guidance_from_carrot_man(carrot_man) -> HudRouteGuidance | None:
     turn_type=int(_field(carrot_man, "nTBTTurnType", -1)),
     next_turn_type=int(_field(carrot_man, "nTBTTurnTypeNext", -1)),
     next_gap_m=int(_field(carrot_man, "nTBTDistNext", 0)),
+    **dict(zip(("traffic_total_m", "traffic"), route_traffic_from_carrot_man(carrot_man), strict=True)),
   )
+
+
+def route_traffic_from_carrot_man(carrot_man) -> tuple[int, tuple[tuple[int, str], ...]]:
+  """carrotMan routeTrafficTotalMeters / routeTrafficSegments as (length, ((end m, status), ...)); (0, ()) when there
+  is none or it does not hold together (ends rising up to the length, statuses G / O / R)."""
+  try:
+    total = int(_field(carrot_man, "routeTrafficTotalMeters", 0) or 0)
+    sections, previous = [], 0
+    for item in _field(carrot_man, "routeTrafficSegments", None) or ():
+      end, status = int(_field(item, "endM", 0) or 0), str(_field(item, "status", "") or "")
+      if not previous < end <= total or status not in TRAFFIC_STATUSES:
+        return 0, ()
+      sections.append((end, status))
+      previous = end
+  except (TypeError, ValueError):
+    return 0, ()
+  return (total, tuple(sections)) if total > 0 and sections else (0, ())

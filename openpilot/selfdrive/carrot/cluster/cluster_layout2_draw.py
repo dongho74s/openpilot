@@ -699,13 +699,14 @@ class Layout2DrawMixin:
       self._l2_joined_frame(x0, y0, w, L2_TBT_CARD_H, L2_TBT_TAB_W, L2_TBT_TAB_H, pal, 26.0)
       self._l2_next_turn(after, x0, y0 + L2_TBT_CARD_H, L2_TBT_TAB_W, L2_TBT_TAB_H, pal)
     self._l2_tbt_card(state, pal, x0, y0, w, L2_TBT_CARD_H)
-    # the car's readings in the middle; arrival, distance and time small at the bottom
+    # the car's readings in the middle; arrival, distance and time small at the very bottom (level with the road
+    # info pill's), over the route's traffic bar
     y1 = y0 + L2_TBT_CARD_H + L2_TBT_TAB_H + L2_CARD_GAP
-    strip_y = y0 + h - L2_ROUTE_STRIP_H
+    strip_y = L2_ROUTE_CARD_BOTTOM - L2_ROUTE_CARD_H
     self._l2_card_frame(x0, y1, w, strip_y - L2_CARD_GAP - y1, pal, 24.0)
     self._l2_navi_car_card(state, pal, x0, y1, w, strip_y - L2_CARD_GAP - y1)
-    self._l2_card_frame(x0, strip_y, w, L2_ROUTE_STRIP_H, pal, L2_ROUTE_STRIP_H / 2)
-    self._l2_route_strip(state, pal, x0, strip_y, w, L2_ROUTE_STRIP_H)
+    self._l2_card_frame(x0, strip_y, w, L2_ROUTE_CARD_H, pal, 22.0)
+    self._l2_route_strip(state, pal, x0, strip_y, w, L2_ROUTE_CARD_H)
 
   def _l2_card_frame(self, x0, y0, w, h, pal: L2.Layout2Palette, radius: float = 30.0) -> None:
     if not self._layout2_is_dark():
@@ -855,13 +856,17 @@ class Layout2DrawMixin:
       self._l2_text(source, x0 + w - 30.0, fy, 17.0, pal.fg2, "regular", anchor="right")
 
   def _l2_route_strip(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
-    """Arrival time, remaining distance and remaining time, small in one strip: three columns, each centred."""
+    """Arrival time, remaining distance and remaining time, small in one row of three centred columns; under them the
+    route's traffic bar as the Navdy HUD drew it, when the navigation sends one."""
     sizes = {"label": (15.0, "medium", pal.fg2), "value": (20.0, "semibold", pal.fg), "unit": (15.0, "medium", pal.fg2)}
     gaps = {("label", "value"): 6.0, ("value", "unit"): 2.0, ("unit", "value"): 5.0}
-    cy, col_w = y0 + h / 2, w / 3
+    bar = L2.traffic_bar(state.route_guidance)
+    cy, col_w = (y0 + 23.0 if bar is not None else y0 + h / 2), w / 3
+    if bar is not None:
+      self._l2_traffic_bar(bar, x0 + 24.0, y0 + h - 20.0, w - 48.0, 6.0, pal)
     for i, run in enumerate(L2.route_strip_parts(state.route_guidance, self.is_metric)):
       if i:
-        self._l2_rect(x0 + i * col_w, cy - h * 0.22, 1.0, h * 0.44, pal.card_line)
+        self._l2_rect(x0 + i * col_w, cy - 10.0, 1.0, 20.0, pal.card_line)
       widths = [self._l2_measure(text, sizes[kind][0], sizes[kind][1]) for text, kind in run]
       total = sum(widths) + sum(gaps.get((a[1], b[1]), 4.0) for a, b in zip(run, run[1:], strict=False))
       x = x0 + i * col_w + (col_w - total) / 2
@@ -870,6 +875,34 @@ class Layout2DrawMixin:
         # small type sits on the value's baseline
         self._l2_text(text, x, cy + (2.0 if kind != "value" else 0.0), size, color, weight)
         x += tw + (gaps.get((kind, run[j + 1][1]), 4.0) if j + 1 < len(run) else 0.0)
+
+  def _l2_traffic_bar(self, bar, x, y, w, h, pal: L2.Layout2Palette) -> None:
+    """The route's traffic sections along a thin bar (free green, slow orange, jammed red), what is behind the car
+    faded, and the car as a dot where it is (the Navdy HUD's traffic bar)."""
+    passed, sections = bar
+    colours = {"G": pal.traffic_free, "O": pal.traffic_slow, "R": pal.traffic_jam}
+    r, cy = h / 2, y + h / 2
+    car_x = x + passed * w
+    self._l2_pill(x, y, w, h, fill=pal.line)   # stretches the bar does not cover
+
+    def piece(a, b, colour):
+      a, b = max(a, x), min(b, x + w)
+      if b - a <= 0.0:
+        return
+      left, right = max(a, x + r), min(b, x + w - r)
+      if right > left:
+        self._l2_rect(left, y, right - left, h, colour)
+      if a <= x + r:
+        rl.draw_circle_sector(rl.Vector2(x + r, cy), r, 90.0, 270.0, 12, rl.Color(*colour))
+      if b >= x + w - r:
+        rl.draw_circle_sector(rl.Vector2(x + w - r, cy), r, -90.0, 90.0, 12, rl.Color(*colour))
+
+    for start, end, status in sections:
+      a, b, colour = x + start * w, x + end * w, colours[status]
+      piece(a, min(b, car_x), _with_alpha(colour, 0.3))
+      piece(max(a, car_x), b, colour)
+    rl.draw_circle_v(rl.Vector2(car_x, cy), h * 0.5 + 3.5, rl.Color(*pal.bg0[:3], 255))
+    rl.draw_circle_v(rl.Vector2(car_x, cy), h * 0.5 + 1.5, rl.Color(*pal.fg))
 
   def _l2_vehicle_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
     cx0, cy0, inner = x0 + 30.0, y0 + 28.0, w - 60.0
@@ -1037,7 +1070,8 @@ L2_TBT_CARD_H = 120.0     # the turn card over the route card while navigating
 L2_TBT_TAB_W = 212.0      # the turn-after tab joined under its left end (kept clear when there is none);
 L2_TBT_TAB_H = 56.0       # about half the turn card, as TMAP's second panel is half its first
 L2_CARD_GAP = 12.0
-L2_ROUTE_STRIP_H = 44.0   # the small arrival / distance / time strip at the bottom while navigating
+L2_ROUTE_CARD_H = 64.0    # the small arrival / distance / time card at the bottom while navigating, with the traffic
+L2_ROUTE_CARD_BOTTOM = 468.0   # bar; its bottom level with the road info pill's
 
 
 def _a(rgb: int, alpha: float = 1.0):

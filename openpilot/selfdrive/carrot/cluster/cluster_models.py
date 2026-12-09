@@ -410,6 +410,8 @@ class HudRouteGuidance:
     turn_type: int = -1  # the TMAP code turn_info is made from (carrotMan nTBTTurnType), -1 unknown
     next_turn_type: int = -1  # the maneuver after it: TMAP code (-1 none)
     next_gap_m: int = 0       # and how far after the coming one it is
+    traffic_total_m: int = 0  # the route's traffic bar (carrotMan routeTrafficTotalMeters / Segments): its length
+    traffic: tuple[tuple[int, str], ...] = ()  # and its sections: (end m, "G" free / "O" slow / "R" jammed)
 
 
 @dataclass(frozen=True, slots=True)
