@@ -1,0 +1,332 @@
+"""구간 공유: frame-aligned driving data (share_bundle) and the comma's upload job (share)."""
+import asyncio
+import gzip
+import json
+import os
+
+import pytest
+from aiohttp import web
+
+from openpilot.cereal import log
+from openpilot.selfdrive.carrot.server.features.dashcam import share
+from openpilot.selfdrive.carrot.server.features.dashcam import share_bundle as sb
+
+ROUTE = "0000023f--ff2039c594"
+FRAME_NS = 50_000_000
+T0 = 10_000_000_000
+
+
+# ------------------------------------------------------------------------------------------ plan_spans
+def test_plan_spans_inside_one_segment():
+  spans = sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 10.0, 30.0)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 200, 599)]
+  assert spans[0].frames == 400
+
+
+def test_plan_spans_runs_into_the_next_segment():
+  segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
+  spans = sb.plan_spans(segs, f"{ROUTE}--3", 50.0, 70.0)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 1000, 1199), sb.SegmentSpan(f"{ROUTE}--4", 0, 199)]
+  assert sum(s.frames for s in spans) == 400
+
+
+@pytest.mark.parametrize("segs,start,end,message", [
+  ([f"{ROUTE}--3", f"{ROUTE}--5"], 50.0, 70.0, "not on the device"),  # 4 is missing: never skip over it
+  ([f"{ROUTE}--3"], 50.0, 70.0, "not on the device"),
+  ([f"{ROUTE}--3"], 10.0, 10.5, "too short"),
+  ([f"{ROUTE}--3"], 0.0, 60.05, "too long"),
+  ([f"{ROUTE}--3"], 60.0, 70.0, "past the segment"),
+  ([f"{ROUTE}--3"], float("nan"), 5.0, "bad range"),
+  ([f"{ROUTE}--4"], 0.0, 5.0, "not found"),
+])
+def test_plan_spans_refuses(segs, start, end, message):
+  with pytest.raises(sb.ShareBundleError, match=message):
+    sb.plan_spans(segs, f"{ROUTE}--3", start, end)
+
+
+# ------------------------------------------------------------------------------------------ synthetic log
+def _event(which, mono, **fields):
+  ev = log.Event.new_message()
+  ev.logMonoTime = mono
+  body = ev.init(which)
+  for key, value in fields.items():
+    setattr(body, key, value)
+  return ev
+
+
+def synthetic_segment(frames=60, alerts=((20, 29),), lat_from=10):
+  """One segment of ``frames`` camera frames with carState every 10 ms.
+
+  The wheel angle equals the time in centiseconds since T0, so the value a frame shows names the carState it took.
+  """
+  events = []
+  init = _event("initData", T0 - 5_000_000, gitBranch="WIP-FR", gitCommit="8e8331b0aa", wallTimeNanos=1_795_000_000 * 10**9)
+  init.initData.deviceType = "mici"
+  events.append(init)
+  cp = _event("carParams", T0 + 400_000_000)  # logged mid-segment, as on the car: the prelude must still see it
+  cp.carParams.carFingerprint = "CHEVROLET_TRAVERSE"
+  cp.carParams.wheelbase = 3.07
+  cp.carParams.steerRatio = 17.7
+  cp.carParams.centerToFront = 1.4
+  cp.carParams.mass = 2100
+  cp.carParams.rotationalInertia = 3500
+  cp.carParams.tireStiffnessFront = 200000
+  cp.carParams.tireStiffnessRear = 220000
+  events.append(cp)
+  cal = _event("liveCalibration", T0 + 1_000_000)
+  cal.liveCalibration.calStatus = "calibrated"
+  cal.liveCalibration.rpyCalib = [0.0, 0.03, -0.01]
+  cal.liveCalibration.height = [1.367]
+  events.append(cal)
+  for k in range(frames * 5 + 5):
+    mono = T0 + k * 10_000_000
+    events.append(_event("carState", mono, vEgo=10.0, steeringAngleDeg=float(k), steeringPressed=False))
+  for i in range(frames):
+    eof = T0 + i * FRAME_NS + 3_000_000
+    idx = _event("qRoadEncodeIdx", eof + 20_000_000)  # the encoder logs after the frame was taken
+    idx.qRoadEncodeIdx.segmentId = i
+    idx.qRoadEncodeIdx.timestampEof = eof
+    events.append(idx)
+    cc = _event("carControl", eof - 1_000_000, latActive=i >= lat_from)
+    cc.carControl.actuators.torque = 0.25
+    events.append(cc)
+    sd = _event("selfdriveState", eof - 1_000_000, enabled=i >= lat_from)
+    if any(a <= i <= b for a, b in alerts):
+      sd.selfdriveState.alertText1 = "전방 주의"
+      sd.selfdriveState.alertStatus = "userPrompt"
+    events.append(sd)
+    ctl = _event("controlsState", eof - 2_000_000, curvature=0.01, desiredCurvature=0.012)
+    events.append(ctl)
+  events.sort(key=lambda e: e.logMonoTime)
+  return events
+
+
+def _build(events, span):
+  builder = sb.ClipBuilder()
+  got = builder.add_segment(lambda: events, span)
+  return got, builder.bundle([span], ROUTE)
+
+
+def test_each_frame_takes_the_state_from_when_the_camera_took_it():
+  span = sb.SegmentSpan(f"{ROUTE}--3", 5, 44)
+  got, bundle = _build(synthetic_segment(), span)
+  assert got == 40 and bundle["frames"] == 40
+  for row, frame in enumerate(range(5, 45)):
+    eof = T0 + frame * FRAME_NS + 3_000_000
+    newest_car_state = (eof - T0) // 10_000_000  # carState at k*10 ms with angle k, logged at or before eof
+    assert bundle["series"]["angle"][row] == pytest.approx(newest_car_state)
+  assert bundle["series"]["t"][:3] == [0.0, 0.05, 0.1]
+
+
+def test_bundle_meta_flags_alerts_and_plan_angle():
+  span = sb.SegmentSpan(f"{ROUTE}--3", 0, 59)
+  _, bundle = _build(synthetic_segment(), span)
+  meta = bundle["meta"]
+  assert meta["car"] == "CHEVROLET_TRAVERSE"  # carParams arrives at 0.4 s, yet frame 0 already knows the car
+  assert meta["device"] == "mici" and meta["branch"] == "WIP-FR" and meta["commit"] == "8e8331b0"
+  assert meta["calib"]["height"] == pytest.approx(1.367) and "missing" not in meta["calib"]
+  assert meta["startWallMs"] is not None
+  assert not any(k in json.dumps(bundle) for k in ("latitude", "longitude", "gpsLocation"))
+  flags = bundle["series"]["flags"]
+  assert all(not f & sb.FLAG_LAT_ACTIVE for f in flags[:10]) and all(f & sb.FLAG_LAT_ACTIVE for f in flags[10:])
+  assert [e["kind"] for e in bundle["events"]][:1] == ["engage"]
+  assert bundle["alerts"] == [{"from": 20, "to": 29, "text": "전방 주의", "text2": "", "status": "userPrompt"}]
+  plan = bundle["series"]["anglePlan"]
+  assert plan[0] is not None and plan[0] < 0  # positive curvature is a left turn; the wheel angle sign follows the car
+  assert len(bundle["model"]["frames"]) == 60 and bundle["model"]["frames"][0] is None
+
+
+def test_the_same_alert_twice_is_two_spans():
+  span = sb.SegmentSpan(f"{ROUTE}--3", 0, 59)
+  _, bundle = _build(synthetic_segment(alerts=((20, 29), (40, 44))), span)
+  assert [(a["from"], a["to"]) for a in bundle["alerts"]] == [(20, 29), (40, 44)]
+  assert [e["t"] for e in bundle["events"] if e["kind"] == "alert"] == [1.0, 2.0]
+
+
+# ------------------------------------------------------------------------------------------ share job
+def _make_route(tmp_path, numbers):
+  root = tmp_path / "realdata"
+  for n in numbers:
+    seg = root / f"{ROUTE}--{n}"
+    seg.mkdir(parents=True)
+    (seg / "rlog.zst").write_bytes(b"x")
+    (seg / "qcamera.ts").write_bytes(bytes([0x47]) + bytes(187) + bytes([0x47]) + bytes(187))
+  return root
+
+
+def test_route_segments_sorted_by_number(tmp_path):
+  root = _make_route(tmp_path, [10, 2, 3])
+  (root / f"{ROUTE}--x").mkdir()
+  (root / "other--route--1").mkdir()
+  assert share.route_segments(f"{ROUTE}--3", str(root)) == [f"{ROUTE}--2", f"{ROUTE}--3", f"{ROUTE}--10"]
+
+
+def test_build_bundle_reads_each_segment_and_lists_sources(tmp_path):
+  root = _make_route(tmp_path, [3])
+  calls = []
+
+  def reader(path):
+    calls.append(path)
+    return synthetic_segment(frames=60)
+
+  bundle, spans, sources = share.build_bundle(f"{ROUTE}--3", 0.5, 2.5, root=str(root), reader=reader)
+  assert bundle["frames"] == 40 and spans == [sb.SegmentSpan(f"{ROUTE}--3", 10, 49)]
+  assert sources == [str(root / f"{ROUTE}--3" / "qcamera.ts")]
+  assert calls == [str(root / f"{ROUTE}--3" / "rlog.zst")]
+
+
+def test_build_bundle_refuses_a_range_the_log_does_not_cover(tmp_path):
+  root = _make_route(tmp_path, [3])
+  with pytest.raises(share.ShareError, match="일부 프레임"):
+    share.build_bundle(f"{ROUTE}--3", 1.0, 5.0, root=str(root), reader=lambda p: synthetic_segment(frames=60))
+
+
+def test_build_bundle_needs_the_video(tmp_path):
+  root = _make_route(tmp_path, [3])
+  os.remove(root / f"{ROUTE}--3" / "qcamera.ts")
+  with pytest.raises(share.ShareError, match="영상"):
+    share.build_bundle(f"{ROUTE}--3", 0.5, 2.5, root=str(root), reader=lambda p: synthetic_segment())
+
+
+def test_safe_link_only_takes_plain_https():
+  assert share.safe_link("https://clip.hyuklee.cc/AbCdEf1234") == "https://clip.hyuklee.cc/AbCdEf1234"
+  for bad in ("javascript:alert(1)", "http://clip.hyuklee.cc/AbCdEf1234", "https://x/<script>", "", None,
+              "https://clip.hyuklee.cc/a?b=1", "https://a@b/c"):
+    assert share.safe_link(bad) == ""
+
+
+def test_device_hash_hides_the_dongle_id():
+  class P:
+    def get(self, key):
+      return b"3e07889d79b48064" if key == "DongleId" else None
+  value = share.device_hash(P())
+  assert len(value) == 20 and "3e07889d" not in value and value == share.device_hash(P())
+
+
+class FakeClipServer:
+  """The clip server's upload API, recording what the comma sent."""
+
+  def __init__(self, status_after=1, fail=None):
+    self.calls = []
+    self.created = None
+    self.data = None
+    self.sources = {}
+    self.deleted = []
+    self.status_after = status_after
+    self.fail = fail or {}
+    self.polls = 0
+
+  def app(self):
+    app = web.Application(client_max_size=64 * 1024 ** 2)
+    app.router.add_post("/clip/api/v1/clips", self.create)
+    app.router.add_put("/clip/api/v1/clips/{id}/data", self.put_data)
+    app.router.add_put("/clip/api/v1/clips/{id}/source/{n}", self.put_source)
+    app.router.add_post("/clip/api/v1/clips/{id}/finish", self.finish)
+    app.router.add_get("/clip/api/v1/clips/{id}/status", self.status)
+    app.router.add_post("/clip/api/v1/clips/{id}/delete", self.delete)
+    return app
+
+  def _auth(self, request):
+    assert request.headers.get("Authorization") == "Bearer tok"
+
+  async def create(self, request):
+    self.calls.append("create")
+    self.created = await request.json()
+    if "create" in self.fail:
+      return web.json_response({"ok": False, "error": "busy"}, status=self.fail["create"])
+    return web.json_response({"ok": True, "id": "AbCdEf1234", "token": "tok", "deleteKey": "dk", "url": "https://clip.hyuklee.cc/AbCdEf1234"})
+
+  async def put_data(self, request):
+    self._auth(request)
+    self.calls.append("data")
+    self.data = await request.read()
+    return web.json_response({"ok": True})
+
+  async def put_source(self, request):
+    self._auth(request)
+    n = request.match_info["n"]
+    self.calls.append(f"source{n}")
+    self.sources[n] = await request.read()
+    return web.json_response({"ok": True})
+
+  async def finish(self, request):
+    self._auth(request)
+    self.calls.append("finish")
+    return web.json_response({"ok": True, "state": "processing"})
+
+  async def status(self, request):
+    self._auth(request)
+    self.polls += 1
+    return web.json_response({"ok": True, "state": "ready" if self.polls >= self.status_after else "processing"})
+
+  async def delete(self, request):
+    self.deleted.append(request.headers.get("X-Delete-Key"))
+    return web.json_response({"ok": True})
+
+
+def _run_job(tmp_path, fake, onroad=lambda: False, start=0.5, end=2.5):
+  root = _make_route(tmp_path, [3])
+  shares_path = str(tmp_path / "state" / "clip_shares.json")
+  job = {"segment": f"{ROUTE}--3", "start": start, "end": end, "title": "퇴근길", "note": "핸들이 늦어요", "device": "d" * 20}
+
+  async def main():
+    runner = web.AppRunner(fake.app())
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+      await share.run_share(job, root=str(root), server=f"http://127.0.0.1:{port}/clip",
+                            reader=lambda p: synthetic_segment(frames=60), onroad=onroad,
+                            shares_path=shares_path, poll_interval=0.01)
+    finally:
+      await runner.cleanup()
+
+  asyncio.run(main())
+  return job, shares_path
+
+
+def test_share_job_uploads_data_and_video_then_keeps_the_link(tmp_path):
+  fake = FakeClipServer(status_after=2)
+  job, shares_path = _run_job(tmp_path, fake)
+  assert job["phase"] == "ready" and job["url"] == "https://clip.hyuklee.cc/AbCdEf1234", job
+  assert fake.calls == ["create", "data", "source0", "finish"]
+  assert fake.created["sources"] == [{"first": 10, "last": 49}]
+  assert fake.created["title"] == "퇴근길" and fake.created["note"] == "핸들이 늦어요" and fake.created["car"] == "CHEVROLET_TRAVERSE"
+  assert fake.created["device"] == "d" * 20 and fake.created["route"] == ROUTE
+  data = json.loads(gzip.decompress(fake.data))
+  assert data["frames"] == 40 and data["v"] == 1
+  assert fake.sources["0"][:1] == b"\x47"
+  saved = share.load_shares(shares_path)
+  assert [s["id"] for s in saved] == ["AbCdEf1234"] and saved[0]["deleteKey"] == "dk"
+  assert "deleteKey" not in share.public_share(saved[0])
+  assert oct(os.stat(shares_path).st_mode & 0o777) == "0o600"
+
+
+def test_share_job_stops_when_the_car_turns_on_and_drops_the_half_made_clip(tmp_path):
+  fake = FakeClipServer()
+  state = {"n": 0}
+
+  def onroad():
+    state["n"] += 1
+    return state["n"] > 2  # offroad while reading, the car turns on before the video goes up
+
+  job, shares_path = _run_job(tmp_path, fake, onroad=onroad)
+  assert job["phase"] == "failed" and "주행이 시작돼서" in job["error"]
+  assert "source0" not in fake.calls and "finish" not in fake.calls
+  assert fake.deleted == ["dk"]
+  assert share.load_shares(shares_path) == []
+
+
+def test_share_job_reports_a_busy_server(tmp_path):
+  fake = FakeClipServer(fail={"create": 429})
+  job, shares_path = _run_job(tmp_path, fake)
+  assert job["phase"] == "failed" and "너무 많아요" in job["error"]
+  assert share.load_shares(shares_path) == []
+
+
+def test_share_job_refuses_a_bad_range_before_any_upload(tmp_path):
+  fake = FakeClipServer()
+  job, _ = _run_job(tmp_path, fake, start=50.0, end=70.0)
+  assert job["phase"] == "failed" and "다음 구간" in job["error"]
+  assert fake.calls == []

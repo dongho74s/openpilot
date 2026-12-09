@@ -1,0 +1,315 @@
+/* 구간 공유 sheet (share_clip.js): sits above the dashcam player and its fullscreen. */
+.clip-share {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: grid;
+  place-items: center;
+  padding: max(var(--sp-lg), env(safe-area-inset-top, 0px)) max(var(--sp-lg), env(safe-area-inset-right, 0px))
+    max(var(--sp-lg), env(safe-area-inset-bottom, 0px)) max(var(--sp-lg), env(safe-area-inset-left, 0px));
+  background: var(--c-scrim, rgba(0, 0, 0, .58));
+  opacity: 0;
+  transition: opacity var(--motion-quick) var(--ease-standard);
+}
+
+.clip-share.is-open {
+  opacity: 1;
+}
+
+.clip-share [hidden] {
+  display: none !important;
+}
+
+.clip-share__sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-md);
+  width: min(30rem, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-lg) var(--sp-lg) var(--sp-md);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  background: var(--c-sheet, var(--md-surface-cont));
+  color: var(--md-on-surface);
+  box-shadow: var(--shadow-4);
+  font-family: var(--font-sans);
+}
+
+.clip-share__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-sm);
+}
+
+.clip-share__title {
+  margin: 0;
+  font-size: var(--fs-title-md);
+  font-weight: 700;
+}
+
+.clip-share__close {
+  flex: none;
+}
+
+.clip-share__lead {
+  margin: 0;
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-body-sm);
+  line-height: 1.5;
+}
+
+.clip-share__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-sm);
+}
+
+.clip-share__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-sm);
+  flex-wrap: wrap;
+}
+
+.clip-share__label {
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-md);
+}
+
+.clip-share__chips {
+  display: flex;
+  gap: var(--sp-xs);
+}
+
+.clip-share__chip {
+  min-width: 3.25rem;
+  min-height: 36px;
+  padding: 0 var(--sp-sm);
+  border: 1px solid var(--md-stroke-soft);
+  border-radius: var(--r-round);
+  background: transparent;
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: var(--fs-label-md);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.clip-share__chip.is-on {
+  border-color: var(--md-primary);
+  background: var(--md-primary-state-soft);
+  color: var(--md-primary);
+  font-weight: 700;
+}
+
+.clip-share__chip:disabled {
+  opacity: var(--state-disabled-opacity);
+  cursor: default;
+}
+
+.clip-share__bar {
+  padding: var(--sp-sm) 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.clip-share__bar.is-disabled {
+  pointer-events: none;
+  opacity: .6;
+}
+
+.clip-share__track {
+  position: relative;
+  height: 28px;
+  border-radius: var(--r-sm);
+  background: var(--c-fill);
+}
+
+.clip-share__window {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border: 2px solid var(--md-primary);
+  border-radius: var(--r-sm);
+  background: var(--md-primary-state-soft);
+  transition: left var(--motion-quick) var(--ease-standard), width var(--motion-quick) var(--ease-standard);
+}
+
+.clip-share__now,
+.clip-share__boundary {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+}
+
+.clip-share__now {
+  background: var(--md-on-surface);
+}
+
+.clip-share__boundary {
+  background: var(--md-outline-var);
+  opacity: .7;
+}
+
+.clip-share__rangeRow {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: var(--sp-sm);
+}
+
+.clip-share__shift {
+  min-height: 36px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-share__range {
+  text-align: center;
+  font-size: var(--fs-label-lg);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-share__input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px var(--sp-md);
+  border: 1px solid var(--md-stroke-soft);
+  border-radius: var(--r-sm);
+  background: var(--md-surface-cont-l, transparent);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: var(--fs-body-sm);
+}
+
+.clip-share__input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.clip-share__note {
+  resize: vertical;
+  min-height: 3.5rem;
+}
+
+.clip-share__status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-sm);
+  padding: var(--sp-md);
+  border-radius: var(--r-md);
+  background: var(--c-fill);
+}
+
+.clip-share__statusText {
+  margin: 0;
+  font-size: var(--fs-body-sm);
+}
+
+.clip-share__statusText.is-error {
+  color: var(--md-danger);
+}
+
+.clip-share__progress {
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--r-round);
+  background: var(--md-stroke-soft);
+}
+
+.clip-share__progressFill {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--md-primary);
+  transition: width var(--motion-medium) var(--ease-standard);
+}
+
+.clip-share__linkRow {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: var(--sp-xs);
+  align-items: center;
+}
+
+.clip-share__link {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label-sm);
+}
+
+.clip-share__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-sm);
+}
+
+.clip-share__mine {
+  border-top: 1px solid var(--c-line);
+  padding-top: var(--sp-sm);
+}
+
+.clip-share__mine > summary {
+  cursor: pointer;
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-md);
+  padding: var(--sp-xs) 0;
+}
+
+.clip-share__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  margin: var(--sp-sm) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.clip-share__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  padding: var(--sp-sm);
+  border-radius: var(--r-sm);
+  background: var(--c-fill);
+}
+
+.clip-share__itemText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--fs-body-sm);
+}
+
+.clip-share__itemText > span {
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-sm);
+  overflow-wrap: anywhere;
+}
+
+.clip-share__itemActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-xs);
+  justify-content: flex-end;
+}
+
+.clip-share__itemActions .btn,
+.clip-share__linkRow .btn {
+  min-height: 34px;
+  text-decoration: none;
+}
+
+.clip-share__empty {
+  margin: var(--sp-sm) 0 0;
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-md);
+}

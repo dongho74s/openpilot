@@ -366,7 +366,7 @@ Logs has `Dashcam` and `Screen Record` tabs.
 
 - View a card and time range for each drive.
 - Expand a card to see segments of about one minute each.
-- Select a segment to play its road video.
+- Select a segment to play its road video. `Share this stretch` at the top of the video shares a chosen range (up to 60 s) with its driving data as a link.
 - The segment menu offers recorded-drive replay, log upload, and `qcamera`, `rlog`, or `qlog` download.
 - `Drive Report` summarizes assisted/manual driving time, distance, speed, hard acceleration/deceleration, interventions, and warnings.
 - Check segments and use `Upload selected`, Select all, or range selection for a multi-segment upload.

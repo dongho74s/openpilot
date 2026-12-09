@@ -26,6 +26,7 @@ import {
 } from "./upload_progress.js";
 import { dashcamUploadStats } from "./upload_summary.js";
 import { bindUploadReasonForm, uploadProblemAt, uploadReasonFormHtml } from "./upload_reason.js";
+import { openClipShareSheet } from "./share_clip.js";
 
 // Logs page — Dashcam tab.
 // Route + segment virtual listing, FFmpeg thumb/preview lazy load,
@@ -1210,6 +1211,24 @@ function openDashcamPlayer(route, segment) {
         showSuccessToast: false,
         problemAt: uploadProblemAt(target, currentTime, duration, sendSegmentTime(target)),
       }),
+      onSegmentShare: (target, { currentTime, duration } = {}) => {
+        // A range may run on into the next segment when that one is on the device and directly follows.
+        const latest = (dashcamState.routes || []).find((item) => item.route === route) || entry;
+        const known = mergeDashcamSegments(dashcamSegmentsForRoute(latest), orderedSegments, "asc");
+        const next = known.find((name) => dashcamSegmentIndex(name) === dashcamSegmentIndex(target) + 1) || "";
+        return openClipShareSheet({
+          segment: target,
+          nextSegment: next,
+          currentTime,
+          duration,
+          titleFor: (start, end) => {
+            const time = dashcamSegmentTime(latest, target) || dashcamSegmentTime(entry, target);
+            const base = Number(time?.startEpoch || 0);
+            return base > 0 ? formatDashcamTimeRange(base + start, base + end) : "";
+          },
+          host: document.fullscreenElement || document.webkitFullscreenElement || document.body,
+        });
+      },
       onSegmentMenu: (target, { close } = {}) => {
         return showDashcamSegmentMenu(route, target, { activePlayerClose: close });
       },

@@ -1,0 +1,524 @@
+"""Driving data for a shared dashcam clip.
+
+A shared clip is a run of qcamera frames from one route. For every one of those
+frames this module records what the car and openpilot were doing at the moment
+the frame was taken: speed, the steering wheel angle, the angle the model and
+the controller wanted, driver torque, the lead car, and the model's path and
+lane lines so the viewer can draw them over the video.
+
+Frames are matched to log messages through ``qRoadEncodeIdx``: its
+``segmentId`` is the frame's index inside that segment's ``qcamera.ts`` and
+its ``timestampEof`` is when the camera finished the frame. Each frame takes
+the newest value of every message logged before that instant, so the numbers
+line up with the picture rather than with the encoder's later log time.
+
+The output carries no GPS position. Wall-clock time and the car model are kept
+so a viewer knows what they are looking at.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any
+
+BUNDLE_VERSION = 1
+FPS = 20
+FRAMES_PER_SEGMENT = 60 * FPS
+MAX_CLIP_SECONDS = 60
+MAX_CLIP_FRAMES = MAX_CLIP_SECONDS * FPS
+MIN_CLIP_FRAMES = FPS  # one second
+# Every other point of the model's 33 keeps the drawn path smooth at half the size.
+MODEL_POINTS = tuple(range(0, 33, 2))
+MAX_ANGLE_DEG = 900.0
+
+# Native onroad camera profiles (selfdrive/ui, web home_drive.js).
+CAMERA_PROFILES = {
+  "os04c10": {"width": 1344, "height": 760, "focal": 1141.5},
+  "ar0231": {"width": 1928, "height": 1208, "focal": 2648.0},
+  "ox03c10": {"width": 1928, "height": 1208, "focal": 2648.0},
+}
+DEFAULT_CAMERA = CAMERA_PROFILES["ar0231"]
+DEFAULT_HEIGHT_M = 1.22
+
+FLAG_ENABLED = 1 << 0
+FLAG_LAT_ACTIVE = 1 << 1
+FLAG_LONG_ACTIVE = 1 << 2
+FLAG_STEER_PRESSED = 1 << 3
+FLAG_GAS = 1 << 4
+FLAG_BRAKE = 1 << 5
+FLAG_LEFT_BLINKER = 1 << 6
+FLAG_RIGHT_BLINKER = 1 << 7
+FLAG_STANDSTILL = 1 << 8
+FLAG_LEAD = 1 << 9
+FLAG_LEAD_RADAR = 1 << 10
+FLAG_EXPERIMENTAL = 1 << 11
+
+WANTED = frozenset((
+  "initData", "carParams", "roadCameraState", "carState", "controlsState", "carControl",
+  "selfdriveState", "modelV2", "radarState", "liveParameters", "liveCalibration",
+))
+
+
+class ShareBundleError(ValueError):
+  pass
+
+
+@dataclass(frozen=True)
+class SegmentSpan:
+  """Frames ``first``..``last`` (inclusive) of one segment's qcamera."""
+  name: str
+  first: int
+  last: int
+
+  @property
+  def frames(self) -> int:
+    return self.last - self.first + 1
+
+
+def plan_spans(route_segments: list[str], start_segment: str, start_s: float, end_s: float) -> list[SegmentSpan]:
+  """Turn a range given relative to ``start_segment`` into per-segment frame spans.
+
+  ``route_segments`` lists the route's segment folder names in order. ``end_s``
+  may run past 60 s into the following segments; it must not skip a missing one.
+  """
+  if start_segment not in route_segments:
+    raise ShareBundleError("segment not found")
+  if not (math.isfinite(start_s) and math.isfinite(end_s)):
+    raise ShareBundleError("bad range")
+  start_frame = max(0, int(math.floor(start_s * FPS)))
+  end_frame = int(math.ceil(end_s * FPS)) - 1
+  count = end_frame - start_frame + 1
+  if count < MIN_CLIP_FRAMES:
+    raise ShareBundleError("clip too short")
+  if count > MAX_CLIP_FRAMES:
+    raise ShareBundleError("clip too long")
+  if start_frame >= FRAMES_PER_SEGMENT:
+    raise ShareBundleError("start is past the segment")
+
+  base = route_segments.index(start_segment)
+  base_number = _segment_number(start_segment)
+  spans: list[SegmentSpan] = []
+  frame = start_frame
+  while frame <= end_frame:
+    offset = frame // FRAMES_PER_SEGMENT
+    idx = base + offset
+    if idx >= len(route_segments) or _segment_number(route_segments[idx]) != base_number + offset:
+      raise ShareBundleError("the range runs into a segment that is not on the device")
+    first = frame % FRAMES_PER_SEGMENT
+    last = min(FRAMES_PER_SEGMENT - 1, first + (end_frame - frame))
+    spans.append(SegmentSpan(route_segments[idx], first, last))
+    frame += last - first + 1
+  return spans
+
+
+def _segment_number(segment: str) -> int:
+  try:
+    return int(segment.rsplit("--", 1)[1])
+  except (IndexError, ValueError) as exc:
+    raise ShareBundleError("bad segment name") from exc
+
+
+def _f(value: Any, default: float = 0.0) -> float:
+  try:
+    out = float(value)
+  except (TypeError, ValueError):
+    return default
+  return out if math.isfinite(out) else default
+
+
+def _r(value: float, digits: int) -> float:
+  out = round(value, digits)
+  return 0.0 if out == 0 else out
+
+
+def _text(value: Any, limit: int = 80) -> str:
+  if isinstance(value, bytes):
+    value = value.decode("utf-8", errors="replace")
+  return " ".join(str(value or "").split())[:limit]
+
+
+def _enum_name(value: Any) -> str:
+  raw = getattr(value, "raw", value)
+  name = str(value)
+  return name if not name.isdigit() else str(raw)
+
+
+def _set_speed(cs: Any) -> float:
+  """Cruise set speed in m/s. carState.vCruiseCluster is km/h (255 = not set); cruiseState.speed is m/s."""
+  kph = _f(getattr(cs, "vCruiseCluster", 0.0))
+  if 1.0 < kph < 250.0:
+    return kph / 3.6
+  speed = _f(cs.cruiseState.speed)
+  return speed if 0.3 < speed < 70.0 else 0.0
+
+
+class _State:
+  """Newest value of every message the clip needs."""
+
+  def __init__(self) -> None:
+    self.car: dict[str, Any] = {}
+    self.controls: dict[str, Any] = {}
+    self.control: dict[str, Any] = {}
+    self.selfdrive: dict[str, Any] = {}
+    self.model: dict[str, Any] | None = None
+    self.lead: dict[str, Any] = {}
+    self.params = {"steerRatio": 0.0, "stiffnessFactor": 1.0, "angleOffsetDeg": 0.0, "roll": 0.0, "valid": False}
+    self.calib: dict[str, Any] | None = None
+    self.car_params: Any = None
+    self.sensor = ""
+    self.device_type = ""
+    self.branch = ""
+    self.commit = ""
+    self.wall_anchor: tuple[int, int] | None = None  # (logMonoTime, wallTimeNanos)
+
+  def apply(self, which: str, ev: Any) -> None:
+    if which == "carState":
+      cs = ev.carState
+      self.car = {
+        "v": _f(cs.vEgo), "a": _f(cs.aEgo), "angle": _f(cs.steeringAngleDeg), "rate": _f(cs.steeringRateDeg),
+        "torque": _f(cs.steeringTorque), "pressed": bool(cs.steeringPressed), "gas": bool(cs.gasPressed),
+        "brake": bool(cs.brakePressed), "left": bool(cs.leftBlinker), "right": bool(cs.rightBlinker),
+        "standstill": bool(cs.standstill), "vSet": _set_speed(cs),
+      }
+    elif which == "controlsState":
+      ctl = ev.controlsState
+      lat_acc_des = lat_acc_act = None
+      try:
+        if ctl.lateralControlState.which() == "torqueState":
+          ts = ctl.lateralControlState.torqueState
+          lat_acc_des, lat_acc_act = _f(ts.desiredLateralAccel), _f(ts.actualLateralAccel)
+      except Exception:
+        pass
+      self.controls = {"curv": _f(ctl.curvature), "curvPlan": _f(ctl.desiredCurvature), "latAccDes": lat_acc_des, "latAccAct": lat_acc_act}
+    elif which == "carControl":
+      cc = ev.carControl
+      self.control = {"lat": bool(cc.latActive), "long": bool(cc.longActive), "torque": _f(cc.actuators.torque), "accel": _f(cc.actuators.accel)}
+    elif which == "selfdriveState":
+      sd = ev.selfdriveState
+      self.selfdrive = {
+        "enabled": bool(sd.enabled), "active": bool(sd.active), "state": _enum_name(sd.state),
+        "text1": _text(sd.alertText1), "text2": _text(sd.alertText2), "status": _enum_name(sd.alertStatus),
+        "experimental": bool(sd.experimentalMode),
+      }
+    elif which == "modelV2":
+      self.model = _model_snapshot(ev.modelV2)
+    elif which == "radarState":
+      lead = ev.radarState.leadOne
+      self.lead = {"status": bool(lead.status), "d": _f(lead.dRel), "y": _f(lead.yRel), "v": _f(lead.vLead), "radar": bool(getattr(lead, "radar", False))}
+    elif which == "liveParameters":
+      lp = ev.liveParameters
+      self.params = {
+        "steerRatio": _f(lp.steerRatio), "stiffnessFactor": _f(lp.stiffnessFactor, 1.0) or 1.0,
+        "angleOffsetDeg": _f(lp.angleOffsetDeg), "roll": _f(getattr(lp, "roll", 0.0)), "valid": bool(lp.valid),
+      }
+    elif which == "liveCalibration":
+      lc = ev.liveCalibration
+      if _enum_name(lc.calStatus) in ("calibrated", "1"):
+        rpy = [_f(v) for v in lc.rpyCalib]
+        height = [_f(v) for v in lc.height]
+        if len(rpy) == 3:
+          self.calib = {"rpy": [_r(v, 5) for v in rpy], "height": _r(height[0], 3) if height else DEFAULT_HEIGHT_M}
+    elif which == "carParams":
+      self.car_params = ev.carParams
+    elif which == "roadCameraState":
+      if not self.sensor:
+        self.sensor = _enum_name(ev.roadCameraState.sensor)
+    elif which == "initData":
+      init = ev.initData
+      self.device_type = _enum_name(init.deviceType)
+      self.branch = _text(init.gitBranch, 40)
+      self.commit = _text(init.gitCommit, 12)[:8]
+      wall = int(getattr(init, "wallTimeNanos", 0) or 0)
+      if wall > 1_600_000_000 * 10**9:
+        self.wall_anchor = (int(ev.logMonoTime), wall)
+
+
+def _model_snapshot(m: Any) -> dict[str, Any]:
+  def pick(seq: Any) -> list[float]:
+    values = list(seq)
+    return [_f(values[i]) for i in MODEL_POINTS if i < len(values)]
+
+  lanes = [[pick(line.y), pick(line.z)] for line in list(m.laneLines)[:4]]
+  edges = [[pick(edge.y), pick(edge.z)] for edge in list(m.roadEdges)[:2]]
+  lane_x = pick(m.laneLines[0].x) if len(m.laneLines) else []
+  try:
+    lane_change = _enum_name(m.meta.laneChangeState)
+  except Exception:
+    lane_change = ""
+  try:
+    model_curv = _f(m.action.desiredCurvature)
+  except Exception:
+    model_curv = 0.0
+  return {
+    "px": pick(m.position.x), "py": pick(m.position.y), "pz": pick(m.position.z),
+    "lx": lane_x, "lanes": lanes, "probs": [_f(p) for p in list(m.laneLineProbs)[:4]], "edges": edges,
+    "curv": model_curv, "laneChange": lane_change,
+  }
+
+
+def _vehicle_model(car_params: Any) -> Any:
+  if car_params is None:
+    return None
+  try:
+    from opendbc.car.vehicle_model import VehicleModel
+    return VehicleModel(car_params)
+  except Exception:
+    return None
+
+
+def _angle_for_curvature(vm: Any, params: dict[str, Any], curvature: float, v: float) -> float | None:
+  """The wheel angle openpilot's controllers would aim for to drive ``curvature``.
+
+  Same relation as latcontrol_angle/pid/torque: angle = VM(-curvature) + offset.
+  """
+  if vm is None:
+    return None
+  try:
+    if params.get("steerRatio", 0.0) > 1.0:
+      vm.update_params(max(0.1, params.get("stiffnessFactor", 1.0)), params["steerRatio"])
+    angle = math.degrees(vm.get_steer_from_curvature(-curvature, max(0.0, v), params.get("roll", 0.0)))
+    angle += params.get("angleOffsetDeg", 0.0)
+  except Exception:
+    return None
+  if not math.isfinite(angle):
+    return None
+  return max(-MAX_ANGLE_DEG, min(MAX_ANGLE_DEG, angle))
+
+
+# Messages that barely change. The first pass applies their first value so the
+# clip's opening frames already know the car, the camera and the calibration.
+PRELUDE = frozenset(("initData", "carParams", "roadCameraState", "liveParameters", "liveCalibration"))
+
+
+def frame_times(events: Iterable[Any], span: SegmentSpan, prelude: _State | None = None) -> dict[int, int]:
+  """Map each kept frame index of a segment to its camera end-of-frame time."""
+  out: dict[int, int] = {}
+  seen: set[str] = set()
+  for ev in events:
+    which = ev.which()
+    if prelude is not None and which in PRELUDE and which not in seen:
+      prelude.apply(which, ev)
+      if which != "liveCalibration" or prelude.calib is not None:
+        seen.add(which)
+    if which != "qRoadEncodeIdx":
+      continue
+    idx = ev.qRoadEncodeIdx
+    frame = int(idx.segmentId)
+    if span.first <= frame <= span.last:
+      eof = int(idx.timestampEof) or int(ev.logMonoTime)
+      out[frame] = eof
+  return out
+
+
+class ClipBuilder:
+  """Collects per-frame rows across one or more segments of a clip."""
+
+  def __init__(self) -> None:
+    self.state = _State()
+    self.rows: list[dict[str, Any]] = []
+    self.vm = None
+    self._vm_source = None
+    self.first_mono: int | None = None
+
+  def add_segment(self, events_factory: Callable[[], Iterable[Any]], span: SegmentSpan) -> int:
+    """Read one segment twice: once for frame times, once for the state at each.
+
+    Returns how many frames of the span the log covered.
+    """
+    times = frame_times(events_factory(), span, self.state if not self.rows else None)
+    if not times:
+      return 0
+    pending = sorted(times.items(), key=lambda item: (item[1], item[0]))
+    pos = 0
+    for ev in events_factory():
+      which = ev.which()
+      if which not in WANTED:
+        continue
+      mono = int(ev.logMonoTime)
+      while pos < len(pending) and pending[pos][1] <= mono:
+        self._snapshot(pending[pos][0], pending[pos][1])
+        pos += 1
+      self.state.apply(which, ev)
+    while pos < len(pending):
+      self._snapshot(pending[pos][0], pending[pos][1])
+      pos += 1
+    return len(times)
+
+  def _snapshot(self, frame: int, mono: int) -> None:
+    st = self.state
+    if st.car_params is not None and self._vm_source is not st.car_params:
+      self.vm = _vehicle_model(st.car_params)
+      self._vm_source = st.car_params
+    if self.first_mono is None:
+      self.first_mono = mono
+    car, ctl, cc, sd, lead = st.car, st.controls, st.control, st.selfdrive, st.lead
+    v = car.get("v", 0.0)
+    flags = 0
+    flags |= FLAG_ENABLED if sd.get("enabled") else 0
+    flags |= FLAG_LAT_ACTIVE if cc.get("lat") else 0
+    flags |= FLAG_LONG_ACTIVE if cc.get("long") else 0
+    flags |= FLAG_STEER_PRESSED if car.get("pressed") else 0
+    flags |= FLAG_GAS if car.get("gas") else 0
+    flags |= FLAG_BRAKE if car.get("brake") else 0
+    flags |= FLAG_LEFT_BLINKER if car.get("left") else 0
+    flags |= FLAG_RIGHT_BLINKER if car.get("right") else 0
+    flags |= FLAG_STANDSTILL if car.get("standstill") else 0
+    flags |= FLAG_LEAD if lead.get("status") else 0
+    flags |= FLAG_LEAD_RADAR if lead.get("status") and lead.get("radar") else 0
+    flags |= FLAG_EXPERIMENTAL if sd.get("experimental") else 0
+    model = st.model or {}
+    self.rows.append({
+      "frame": frame,
+      "mono": mono,
+      "v": v,
+      "a": car.get("a", 0.0),
+      "angle": car.get("angle", 0.0),
+      "rate": car.get("rate", 0.0),
+      "angleModel": _angle_for_curvature(self.vm, st.params, model.get("curv", 0.0), v) if model else None,
+      "anglePlan": _angle_for_curvature(self.vm, st.params, ctl.get("curvPlan", 0.0), v) if ctl else None,
+      "curv": ctl.get("curv", 0.0),
+      "curvPlan": ctl.get("curvPlan", 0.0),
+      "curvModel": model.get("curv", 0.0),
+      "torqueDriver": car.get("torque", 0.0),
+      "torqueCmd": cc.get("torque", 0.0),
+      "latAccDes": ctl.get("latAccDes"),
+      "latAccAct": ctl.get("latAccAct"),
+      "accelCmd": cc.get("accel", 0.0),
+      "vSet": car.get("vSet", 0.0),
+      "leadD": lead.get("d") if lead.get("status") else None,
+      "leadY": lead.get("y") if lead.get("status") else None,
+      "leadV": lead.get("v") if lead.get("status") else None,
+      "flags": flags,
+      "state": sd.get("state", ""),
+      "alert1": sd.get("text1", ""),
+      "alert2": sd.get("text2", ""),
+      "alertStatus": sd.get("status", ""),
+      "laneChange": model.get("laneChange", ""),
+      "model": st.model,
+    })
+
+  def bundle(self, spans: list[SegmentSpan], route: str) -> dict[str, Any]:
+    if not self.rows:
+      raise ShareBundleError("no frames in the log for this range")
+    st = self.state
+    rows = self.rows
+    n = len(rows)
+
+    def series(key: str, digits: int, scale: float = 1.0) -> list[float | None]:
+      out: list[float | None] = []
+      for row in rows:
+        value = row.get(key)
+        out.append(None if value is None else _r(value * scale, digits))
+      return out
+
+    model_rows = [row["model"] for row in rows]
+    camera = CAMERA_PROFILES.get(st.sensor, DEFAULT_CAMERA)
+    cp = st.car_params
+    start_wall_ms = None
+    if st.wall_anchor and self.first_mono is not None:
+      mono0, wall0 = st.wall_anchor
+      start_wall_ms = int((wall0 + (self.first_mono - mono0)) / 1e6)
+
+    return {
+      "v": BUNDLE_VERSION,
+      "fps": FPS,
+      "frames": n,
+      "meta": {
+        "route": route,
+        "segments": [{"name": s.name, "first": s.first, "last": s.last} for s in spans],
+        "startWallMs": start_wall_ms,
+        "car": _text(getattr(cp, "carFingerprint", ""), 60) if cp is not None else "",
+        "steerControl": _enum_name(getattr(cp, "steerControlType", "")) if cp is not None else "",
+        "wheelbase": _r(_f(getattr(cp, "wheelbase", 0.0)), 3) if cp is not None else None,
+        "steerRatio": _r(_f(st.params.get("steerRatio")), 2) or (_r(_f(getattr(cp, "steerRatio", 0.0)), 2) if cp is not None else None),
+        "branch": st.branch,
+        "commit": st.commit,
+        "device": st.device_type,
+        "camera": {"sensor": st.sensor, **camera},
+        "calib": st.calib or {"rpy": [0.0, 0.0, 0.0], "height": DEFAULT_HEIGHT_M, "missing": True},
+      },
+      "series": {
+        "t": [_r(i / FPS, 2) for i in range(n)],
+        "v": series("v", 2),
+        "a": series("a", 2),
+        "angle": series("angle", 1),
+        "rate": series("rate", 1),
+        "angleModel": series("angleModel", 1),
+        "anglePlan": series("anglePlan", 1),
+        "curv": series("curv", 6),
+        "curvPlan": series("curvPlan", 6),
+        "curvModel": series("curvModel", 6),
+        "torqueDriver": series("torqueDriver", 2),
+        "torqueCmd": series("torqueCmd", 3),
+        "latAccDes": series("latAccDes", 2),
+        "latAccAct": series("latAccAct", 2),
+        "accelCmd": series("accelCmd", 2),
+        "vSet": series("vSet", 2),
+        "leadD": series("leadD", 1),
+        "leadY": series("leadY", 2),
+        "leadV": series("leadV", 2),
+        "flags": [int(row["flags"]) for row in rows],
+      },
+      "model": _pack_model(model_rows),
+      "events": _events(rows),
+      "alerts": _alert_spans(rows),
+    }
+
+
+def _pack_model(model_rows: list[dict[str, Any] | None]) -> dict[str, Any]:
+  """Model geometry per frame as integers: x in dm, y and z in cm."""
+  frames: list[Any] = []
+  for m in model_rows:
+    if not m:
+      frames.append(None)
+      continue
+    dm = lambda seq: [int(round(v * 10)) for v in seq]  # noqa: E731
+    cm = lambda seq: [int(round(v * 100)) for v in seq]  # noqa: E731
+    frames.append({
+      "p": [dm(m["px"]), cm(m["py"]), cm(m["pz"])],
+      "lx": dm(m["lx"]),
+      "l": [[cm(y), cm(z)] for y, z in m["lanes"]],
+      "pr": [_r(p, 2) for p in m["probs"]],
+      "e": [[cm(y), cm(z)] for y, z in m["edges"]],
+    })
+  return {"units": {"x": 0.1, "yz": 0.01}, "frames": frames}
+
+
+def _events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+  """Moments a viewer would want to jump to."""
+  out: list[dict[str, Any]] = []
+  prev: dict[str, Any] | None = None
+  for i, row in enumerate(rows):
+    t = _r(i / FPS, 2)
+    flags = row["flags"]
+    if prev is not None:
+      pflags = prev["flags"]
+      if flags & FLAG_ENABLED and not pflags & FLAG_ENABLED:
+        out.append({"t": t, "kind": "engage"})
+      if pflags & FLAG_ENABLED and not flags & FLAG_ENABLED:
+        out.append({"t": t, "kind": "disengage"})
+      if flags & FLAG_STEER_PRESSED and flags & FLAG_LAT_ACTIVE and not pflags & FLAG_STEER_PRESSED:
+        out.append({"t": t, "kind": "steerOverride"})
+      if flags & FLAG_BRAKE and not pflags & FLAG_BRAKE:
+        out.append({"t": t, "kind": "brake"})
+    text = row["alert1"]
+    if text and (prev is None or text != prev["alert1"]):
+      out.append({"t": t, "kind": "alert", "text": text, "text2": row["alert2"], "status": row["alertStatus"]})
+    prev = row
+  return out[:200]
+
+
+def _alert_spans(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+  """Frame spans during which openpilot showed the same alert text."""
+  out: list[dict[str, Any]] = []
+  for i, row in enumerate(rows):
+    text = row["alert1"]
+    if not text:
+      continue
+    last = out[-1] if out else None
+    if last and last["to"] == i - 1 and last["text"] == text and last["text2"] == row["alert2"]:
+      last["to"] = i
+    else:
+      out.append({"from": i, "to": i, "text": text, "text2": row["alert2"], "status": row["alertStatus"]})
+  return out[:200]
