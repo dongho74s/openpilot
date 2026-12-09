@@ -34,8 +34,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 from ...config import CARROT_STATE_DIR, DASHCAM_ROOT
 from ...services.params import HAS_PARAMS, Params
 from . import share_bundle as sb
-from .ffmpeg import browser_video
-from .paths import cache_path, route_name, safe_segment, segment_dir, segment_index
+from .paths import cache_path, route_name, safe_segment, segment_index
 
 SHARE_SERVER_URL = "https://hyuklee-server.tail815b6e.ts.net/clip"
 SHARES_PATH = os.path.join(CARROT_STATE_DIR, "clip_shares.json")
@@ -57,7 +56,7 @@ PROCESS_TIMEOUT_S = 6 * 60
 POLL_INTERVAL_S = 2.0
 ONROAD_POLL_S = 0.5
 STOPPED_MESSAGE = "주행이 시작돼서 공유를 멈췄어요."
-PLAYER_VIDEO_MESSAGE = "이 구간은 재생 중인 영상과 주행 기록을 맞출 수 없어 공유할 수 없어요."
+PLAYER_VIDEO_MESSAGE = "재생 중인 영상과 주행 기록을 맞추지 못했어요. 영상을 다시 열고 공유해 보세요."
 ID_RE = re.compile(r"^[A-Za-z0-9]{10}$")
 
 PHASE_BUILDING = "building"
@@ -281,60 +280,63 @@ def _boxes(data: bytes) -> Iterable[tuple[bytes, bytes]]:
     pos += size
 
 
-@dataclasses.dataclass(frozen=True)
-class Mp4Video:
-  start: float               # where its first frame plays, seconds after 0 (the empty edits before it)
-  frames: int                # frames in the track
-  plain: bool                # the frames play from the first one on: nothing cut off by the edit list
+def _int(table: bytes, pos: int, signed: bool = False) -> int:
+  return struct.unpack(">i" if signed else ">I", table[pos:pos + 4])[0]
 
 
-def _first_composition_offset(ctts: bytes) -> int:
-  if len(ctts) < 16 or not struct.unpack(">I", ctts[4:8])[0]:
-    return 0
-  return struct.unpack(">i" if ctts[0] else ">I", ctts[12:16])[0]
+def _pairs(table: bytes, signed: bool = False) -> Iterable[tuple[int, int]]:
+  """(count, value) entries of an stts or ctts table, each spelled out once per sample."""
+  count = _int(table, 4)
+  if count > 1_000_000 or 8 + 8 * count > len(table):
+    raise ValueError("table does not fit")
+  for i in range(count):
+    yield _int(table, 8 + 8 * i), _int(table, 12 + 8 * i, signed)
 
 
-def _read_video_trak(trak: bytes) -> tuple[bytes, list[tuple[int, int]], int, int] | None:
-  """(handler, edit list as (duration, media time), first composition offset, frames) of one track."""
-  handler, edits, shift, frames = b"", [], 0, -1
+def _video_trak(trak: bytes) -> dict[str, Any]:
+  found: dict[str, Any] = {"handler": b"", "edits": None, "deltas": None, "offsets": None, "frames": -1, "scale": 0}
   for kind, body in _boxes(trak):
     if kind == b"edts":
       for k, elst in _boxes(body):
         if k != b"elst":
           continue
-        version, count, pos = elst[0], struct.unpack(">I", elst[4:8])[0], 8
+        version, count, pos, edits = elst[0], _int(elst, 4), 8, []
         if count > 64:
-          return None
+          raise ValueError("too many edits")
         for _ in range(count):
           if version == 1:
-            duration, media_time = struct.unpack(">Qq", elst[pos:pos + 16])
+            duration, media_time, rate = struct.unpack(">QqI", elst[pos:pos + 20])
             pos += 20
           else:
-            duration, media_time = struct.unpack(">Ii", elst[pos:pos + 8])
+            duration, media_time, rate = struct.unpack(">IiI", elst[pos:pos + 12])
             pos += 12
-          edits.append((duration, media_time))
+          edits.append((duration, media_time, rate))
+        found["edits"] = edits
     elif kind == b"mdia":
       for k, mdia in _boxes(body):
         if k == b"hdlr":
-          handler = mdia[8:12]
+          found["handler"] = mdia[8:12]
+        elif k == b"mdhd":
+          found["scale"] = _int(mdia, 12 if mdia[0] == 0 else 20)
         elif k == b"minf":
           for k2, minf in _boxes(mdia):
-            if k2 != b"stbl":
-              continue
-            for k3, table in _boxes(minf):
-              if k3 == b"ctts":
-                shift = _first_composition_offset(table)
+            for k3, table in (_boxes(minf) if k2 == b"stbl" else ()):
+              if k3 == b"stts":
+                found["deltas"] = [d for n, d in _pairs(table) for _ in range(n)]
+              elif k3 == b"ctts":
+                found["offsets"] = [o for n, o in _pairs(table, signed=True) for _ in range(n)]
               elif k3 in (b"stsz", b"stz2"):
-                frames = struct.unpack(">I", table[8:12])[0]
-  return handler, edits, shift, frames
+                found["frames"] = _int(table, 8)
+  return found
 
 
-def mp4_video(path: str) -> Mp4Video | None:
-  """The first video track of an MP4 as the player shows it; None when it does not read as one.
+def mp4_frame_times(path: str) -> list[float] | None:
+  """When each video frame of an MP4 shows in a player, in seconds, in the order the frames are stored.
 
-  ffmpeg copying a qcamera.ts whose audio starts before its video (RecordAudio) gives the video track an empty
-  edit that long, and the player then shows the first frame that much after 0. A copy cut at the front keeps
-  fewer frames, or an edit that starts past the first frame.
+  From the first video track's sample times, composition offsets and edit list, the way a player places
+  them: ffmpeg copying a qcamera.ts whose audio starts first (RecordAudio) gives the video an empty edit
+  that long; a copy cut or retimed shows its frames elsewhere. None when the file does not read as an MP4
+  whose frames show one after another (one plain edit at most, rate 1, no reordered frames).
   """
   try:
     with open(path, "rb") as f:
@@ -356,55 +358,62 @@ def mp4_video(path: str) -> Mp4Video | None:
           f.seek(pos + header)
           moov = f.read(size - header)
         pos += size
-  except (OSError, struct.error):
-    return None
-  if moov is None:
-    return None
-  try:
-    timescale, track = 0, None
+    if moov is None:
+      return None
+    movie_scale, track = 0, None
     for kind, body in _boxes(moov):
       if kind == b"mvhd":
-        timescale = struct.unpack(">I", body[12:16] if body[0] == 0 else body[20:24])[0]
+        movie_scale = _int(body, 12 if body[0] == 0 else 20)
       elif kind == b"trak" and track is None:
-        got = _read_video_trak(body)
-        if got is None:
-          return None
-        if got[0] == b"vide":
+        got = _video_trak(body)
+        if got["handler"] == b"vide":
           track = got
-    if not timescale or track is None or track[3] < 0:
-      return None
-    _, edits, shift, frames = track
-    empty = 0
-    while edits and edits[0][1] == -1:
-      empty += edits.pop(0)[0]
-    plain = len(edits) <= 1 and all(media_time == shift for _, media_time in edits)
-    return Mp4Video(empty / timescale, frames, plain)
-  except (struct.error, IndexError):
+  except (OSError, struct.error, IndexError, ValueError):
     return None
+  if not movie_scale or track is None or not track["scale"] or track["deltas"] is None:
+    return None
+  frames, deltas, offsets = track["frames"], track["deltas"], track["offsets"]
+  if frames <= 0 or len(deltas) != frames or (offsets is not None and len(offsets) != frames):
+    return None
+  edits = list(track["edits"] or [])
+  empty = 0
+  while edits and edits[0][1] == -1:
+    empty += edits.pop(0)[0]
+  if len(edits) > 1 or any(rate != 1 << 16 for _, _, rate in edits):
+    return None
+  media_start = edits[0][1] if edits else 0
+  times, dts = [], 0
+  for i, delta in enumerate(deltas):
+    cts = dts + (offsets[i] if offsets else 0)
+    times.append(empty / movie_scale + (cts - media_start) / track["scale"])
+    dts += delta
+  if any(b <= a for a, b in zip(times, times[1:])):
+    return None   # reordered frames: a qcamera never has them
+  return times
 
 
-def player_video_start(segment: str, root: str = DASHCAM_ROOT, frames: int | None = None) -> float:
-  """Where the player shows a segment's first video frame, from the MP4 it plays (qcamera.mp4, or the copy of the TS).
+def player_frame_times(segment: str, root: str, eofs: list[int]) -> list[float]:
+  """When the player shows each of the segment's frames: from the MP4 it plays (qcamera.mp4, or its copy of the TS).
 
-  Raises ShareError when that cannot be told for sure: no MP4, one that does not read, or one whose frames are
-  not the log's from the first (a copy cut at the front). The share would otherwise start on another scene.
+  Raises ShareError when that cannot be told for sure: no MP4 (the player makes its copy when the segment is
+  opened), one that does not read, or one that does not hold the log's frames one for one (a copy cut at the
+  front). The share would otherwise start on another scene than the one on screen.
   """
-  def candidates() -> Iterable[str]:   # the order the player picks them in (catalog.source_video, ffmpeg.browser_video)
+  def paths() -> Iterable[str]:   # the player's order: catalog.source_video, then ffmpeg.browser_video's copy
     yield os.path.join(root, segment, "qcamera.mp4")
     yield cache_path("video", segment, ".mp4")
 
   try:
-    path = next((p for p in candidates() if os.path.isfile(p) and os.path.getsize(p) > 0), None)
-    if path is None and os.path.realpath(os.path.join(root, segment)) == os.path.realpath(segment_dir(segment)):
-      path, kind = browser_video(segment)   # the player makes it the same way when it opens the segment
-      path = path if kind == "video/mp4" else None
-  except Exception:
+    path = next((p for p in paths() if os.path.isfile(p) and os.path.getsize(p) > 0), None)
+  except OSError:
     path = None
-  video = mp4_video(path) if path else None
-  if video is None or not video.plain or not 0 <= video.start < 30 or (frames is not None and video.frames != frames):
-    print(f"[clip-share] {segment}: cannot place the player's video ({path}: {video})", flush=True)
+  times = mp4_frame_times(path) if path else None
+  visible = [t for t in times or () if t >= 0]
+  if times is None or len(times) != len(eofs) or not visible or visible[0] >= 30 or times[0] < -60:
+    print(f"[clip-share] {segment}: cannot place the player's video ({path}: "
+          f"{len(times) if times else None} frames, log {len(eofs)})", flush=True)
     raise ShareError(PLAYER_VIDEO_MESSAGE)
-  return video.start
+  return times
 
 
 def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -> list[Any]:
@@ -462,18 +471,14 @@ def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -
 def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASHCAM_ROOT,
                  reader: Callable[..., Iterable[Any]] = default_reader,
                  should_stop: Callable[[], bool] = lambda: False,
-                 original: bool = True,
-                 video_start: Callable[[str], float] | None = None) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[SourcePiece]]:
+                 original: bool = True) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[SourcePiece]]:
   """Driving data for the range (gzip JSON and its meta) plus the pieces of video that hold it.
 
-  The range is on the player's clock for ``segment``: its first frame plays ``video_start(segment)`` seconds in
-  (later when its audio starts first), the rest at their own times. With ``original`` the same camera frames go
-  from fcamera.hevc when every segment of the range has it and it lines up with the log (meta "video" says which).
+  The range is on the player's clock for ``segment``: each of its frames where the player shows it (player_frame_times),
+  and the next segments' frames on from its last one by their own times. With ``original`` the same camera
+  frames go from fcamera.hevc when every segment of the range has it and it lines up with the log (meta "video").
   """
   logs: dict[str, tuple[list[Any], list[int]]] = {}
-
-  def start_of(name: str) -> float:
-    return video_start(name) if video_start else player_video_start(name, root, len(logs[name][1]))
 
   def frame_times(name: str) -> list[float]:
     if name not in logs:
@@ -483,8 +488,9 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
       source_path(folder)
       events = list(reader(rlog_path(folder), should_stop))
       logs[name] = (events, sb.frame_eofs(events))
-    offset = start_of(name) if name == segment else 0.0   # later segments follow on from this one's last frame
-    return [offset + t for t in sb.frame_times(logs[name][1])]
+    if name == segment:
+      return player_frame_times(name, root, logs[name][1])
+    return sb.frame_times(logs[name][1])   # later segments follow on from this one's last frame
 
   try:
     try:

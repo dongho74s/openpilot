@@ -121,8 +121,6 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
     raise ShareBundleError("clip too short")
   if count > MAX_CLIP_FRAMES:
     raise ShareBundleError("clip too long")
-  if start_frame >= FRAMES_PER_SEGMENT:
-    raise ShareBundleError("start is past the segment")
 
   base = route_segments.index(start_segment)
   base_number = _segment_number(start_segment)
@@ -135,9 +133,6 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
     if not has(offset):
       raise ShareBundleError("the range runs into a segment that is not on the device")
     return route_segments[base + offset]
-
-  if end_frame >= FRAMES_PER_SEGMENT + END_SLACK_S * FPS:
-    segment_at(1)  # a range well past a full minute needs the next segment: say so before reading anything
 
   half = 0.5 / FPS
   spans: list[SegmentSpan] = []
