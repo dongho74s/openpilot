@@ -1,5 +1,83 @@
 # Repository memory
 
+- 2026-12-09: Owner125c last five rlogs read from the verified comma (not yet
+  on NAS), SHA-matched. BT Kick taps stop ~1s after first send and typically
+  show two raw lamp pulses;11/12.49..18.14 lane change outlasts lamp13.58.
+  Count three complete raw blinkerLamp cycles; extend an accepted tap through
+  its own same-side starting/finishing state, never an already-running or late
+  maneuver. Keep original short admission unless that change starts; revoke
+  it at completion even if three-flash indication is still finishing. Healthy
+  lamp-only waits cap at4s, active change at15s; driver/input/disconnect/cancel
+  interruptions take priority. ACK recovery cannot restart deadlines. Two
+  baseline regressions;1024 checks pass/2 Linux-only skips. Recorded-input
+  lifecycle replay extends11/13.28 output to18.14, with historical lamp/model
+  inputs fixed and taps isolated; it cannot prove new physical flash count.
+  No vehicle writes or firmware changes. Private .analysis/scratch/2026-12-09-bt-hold.
+
+- 2026-12-08: Owner1259/5,6 lights four remote taps but native Kick masks every
+  lamp from lane admission (FSM stays off). Bind a short steering-input permission
+  only to an accepted explicit Bluetooth tap/device; require matching real lamp,
+  fresh valid neutral lever and ordinary speed/lane/BSD/torque/FSM gates. Retain
+  persistent lamp masks for autonomous indications, low-speed holds and tails;
+  end permission on disconnect, stale source, override, replacement or tap end.
+  Four baseline regressions reproduced;999 focused checks pass (2 Linux-only
+  cases skipped locally), plus25 Wiki checks. Same-input replay admits first
+  three, keeps last-left blocked by lane
+  conditions. Raw BT journal is absent: tap provenance uses owner report and
+  accepted-output diagnostics; replay is not closed-loop/physical validation.
+  KO/EN guides, catalog and settings Wiki clarify the behavior. No vehicle
+  writes or firmware change. Private scratch .analysis/scratch/2026-12-08-bt-lane.
+
+- 2026-12-08: CarrotAssist0.2.12/code19 connects JSON backup and QR PNG downloads
+  to Android document saving, and restore inputs to the system file picker.
+  Existing HTTP web QR camera buttons delegate to the phone camera; its returned
+  full-size photo uses the existing QR decoder/preview and explicit apply flow.
+  No vehicle update, JS bridge, camera permission or broad storage access needed.
+  Keep selected-origin/endpoint restrictions, bounded PNG/HTTP data, no redirects,
+  temporary capture grants, and cancellation on navigation. Emulator file/QR41,
+  recovery/UI115, desktop152 and server backup5 checks pass. Signed18->19 upgrade
+  preserves native settings and WebView storage. Physical camera focus/OEM apps
+  remain unverified. APK checks updates at launch with6h throttle; user installs.
+
+- 2026-12-05: Owner retires duplicate CanfdBlinkerControl and its parked trials.
+  Remove catalog entries, card sender, source mode and legacy firmware TX lease;
+  preserve Panda/Kick ACK and piggyback behavior. Reserve old flag4096 and reject
+  old/mixed TX configurations. Keep old selection only as an external-output block,
+  cleared by explicit compatible Kick selection; never auto-enable a new output.
+  Non-camera legacy coverage is not automatically migrated. Kick send-mode now
+  shows explicit0/1 choices, saved values unchanged. Extract receive-only stock
+  monitor:8000 observations exact;96 synthetic source-loop comparisons/768 packets
+  exact across USB/BLE/Kick.22 baseline interface retirement failures,48 corrected
+  combinations pass;1485 related local checks/62 skips,250 web and25Wiki pass.
+  One broader Windows check lacks fcntl; native safety/build CI follows publication.
+  No vehicle writes/flash or physical validation. Private scratch2026-12-05-retire-spas.
+
+- 2026-12-05: Owner124c/7 on66a728a starts ATC at27.148s but waits after
+ completion34.299s despite clear space/BSD/front inputs. Hyundai type0 means
+ ordinary dashed, not unknown; the12/02 retry mistakenly accepted only type5.
+ Admit known white/blue type0 and5 under the same fresh/full safety gates;
+ retain geometry admission on cars without OEM marking metadata. Crossing
+ was correctly confirmed in this case. Also replace integer-key enum lookup
+ for audio direction: real cereal enums have different hashes, dropping every
+ recorded cue. Serialized-reader tests now reproduce it.22 baseline failures;
+ related1359 pass,26 native cases defer to Linux. Six SHA-matched read-only
+ rlog/video files; same-input next admission34.546s without torque versus
+ recorded39.395s with torque. No closed-loop/physical guarantee or device writes.
+ Private at/work/atc-124c; preserve previous input histories in replay comparisons.
+
+- 2026-12-02: I5PE1233/1237 miss yellow-dashed -> white-dashed ATC admission;
+ 1237 also waits for next-lane torque. Recheck right executing ATC after0.2s
+ fresh permitted dashed/geometry/front-list/BSD input, respecting torque mode,
+ driver cancellation and delay. Repeat only after observed crossing/finish;
+ keep left/manual confirmation and preparation add-on cancellation separate.
+ Announce actual ATC lane starts, not fork phase changes; finish the sentence
+ before navigation countdown, while vehicle alerts retain interruption.
+ Fifteen baseline counterexamples fail; related1291 +50playback +25Wiki pass,
+ 26 native-safety cases deferred to Linux. Nine SHA-matched read-only rlogs:
+ same-input first admission1233/6+45.991,1237/6+58.399 without driver torque;
+ 1236/4+26.645 unchanged. Subsequent model/motion stay historical, not closed
+ loop or physical validation. No vehicle writes. Private at/work/atc-1233-1237.
+
 - 2026-12-01: Review PR592 before applying its CJK navigation font and lane HUD.
   TMAP laneTurnInfo uses direction bits 1/2/4/8/16/32, not TBT maneuver codes;
   laneAvailableInfo carries direction bits and laneEtcInfo bit0x80 recommends
