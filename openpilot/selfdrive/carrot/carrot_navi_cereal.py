@@ -35,6 +35,23 @@ def _list(value: Any) -> list[Any]:
   return value if isinstance(value, list) else []
 
 
+def _field(value: Any, snake: str, camel: str, default: Any = None) -> Any:
+  """내비 JSON 필드를 snake_case 우선, camelCase 폴백으로 읽는다.
+
+  티맵 패치는 각 필드에 @JsonProperty("snake_case")를 붙여 snake_case로 보내고,
+  네이버 패치도 snake_case로 보낼 예정이라 snake_case가 기본이다. 다만
+  어노테이션이 빠진 발신자나 다른 패치 버전이 camelCase로 보내면 거리·남은
+  시간·카운터가 0으로 떨어지므로, snake_case 키가 없을 때만 camelCase 키를
+  읽는다. 양쪽 키가 다 있으면 snake_case가 이긴다.
+  """
+  mapping = _dict(value)
+  if mapping.get(snake) is not None:
+    return mapping[snake]
+  if mapping.get(camel) is not None:
+    return mapping[camel]
+  return default
+
+
 def _finite(value: Any, default: float = 0.0,
             minimum: float | None = None, maximum: float | None = None) -> float:
   try:
@@ -101,14 +118,14 @@ def _guidance(snapshot: dict[str, Any], name: str) -> dict[str, Any]:
   point_valid = point.get("lat") is not None and point.get("lon") is not None
   return {
     "meta": _meta(record),
-    "distanceM": _integer(value.get("distance_m"), minimum=0, maximum=2_000_000),
-    "timeSec": _integer(value.get("time_sec"), minimum=0, maximum=604_800),
-    "turnType": _integer(value.get("turn_type"), default=-1, minimum=-1, maximum=100_000),
-    "roadName": _text(value.get("road_name"), 96),
-    "mainText": _text(value.get("main_text"), 160),
-    "nearDirection": _text(value.get("near_direction"), 96),
-    "midDirection": _text(value.get("mid_direction"), 96),
-    "farDirection": _text(value.get("far_direction"), 96),
+    "distanceM": _integer(_field(value, "distance_m", "distanceM"), minimum=0, maximum=2_000_000),
+    "timeSec": _integer(_field(value, "time_sec", "timeSec"), minimum=0, maximum=604_800),
+    "turnType": _integer(_field(value, "turn_type", "turnType"), default=-1, minimum=-1, maximum=100_000),
+    "roadName": _text(_field(value, "road_name", "roadName"), 96),
+    "mainText": _text(_field(value, "main_text", "mainText"), 160),
+    "nearDirection": _text(_field(value, "near_direction", "nearDirection"), 96),
+    "midDirection": _text(_field(value, "mid_direction", "midDirection"), 96),
+    "farDirection": _text(_field(value, "far_direction", "farDirection"), 96),
     "pointValid": point_valid,
     "latitude": _finite(point.get("lat"), minimum=-90.0, maximum=90.0),
     "longitude": _finite(point.get("lon"), minimum=-180.0, maximum=180.0),
@@ -117,21 +134,22 @@ def _guidance(snapshot: dict[str, Any], name: str) -> dict[str, Any]:
 
 def _lane(record: dict[str, Any], value: Any) -> dict[str, Any]:
   lane = _dict(value)
+  road_category = _field(lane, "road_category", "roadCategory")
   return {
     "meta": _meta(record),
     "count": _integer(lane.get("count"), minimum=0, maximum=16),
-    "distanceM": _integer(lane.get("distance_m"), minimum=0, maximum=2_000_000),
+    "distanceM": _integer(_field(lane, "distance_m", "distanceM"), minimum=0, maximum=2_000_000),
     "visible": bool(lane.get("visible", True)),
-    "lanePlay": bool(lane.get("lane_play", False)),
-    "currentLane": _integer(lane.get("current_lane"), default=-1, minimum=-1, maximum=16),
-    "turnCode": _integer(lane.get("turn_code"), default=-1, minimum=-1, maximum=100_000),
-    "turnInfo": _int16_list(lane.get("turn_info")),
-    "etcInfo": _int16_list(lane.get("etc_info")),
+    "lanePlay": bool(_field(lane, "lane_play", "lanePlay", False)),
+    "currentLane": _integer(_field(lane, "current_lane", "currentLane"), default=-1, minimum=-1, maximum=16),
+    "turnCode": _integer(_field(lane, "turn_code", "turnCode"), default=-1, minimum=-1, maximum=100_000),
+    "turnInfo": _int16_list(_field(lane, "turn_info", "turnInfo")),
+    "etcInfo": _int16_list(_field(lane, "etc_info", "etcInfo")),
     "available": _int16_list(lane.get("available")),
-    "guideLineColor": _integer(lane.get("guide_line_color"), minimum=-32768, maximum=32767),
-    "roadCategory": _integer(lane.get("road_category"), minimum=-32768, maximum=32767),
-    "roadCategoryValid": type(lane.get("road_category")) is int and 0 <= lane["road_category"] <= 12,
-    "voiceCode": _integer(lane.get("voice_code"), minimum=-32768, maximum=32767),
+    "guideLineColor": _integer(_field(lane, "guide_line_color", "guideLineColor"), minimum=-32768, maximum=32767),
+    "roadCategory": _integer(road_category, minimum=-32768, maximum=32767),
+    "roadCategoryValid": type(road_category) is int and 0 <= road_category <= 12,
+    "voiceCode": _integer(_field(lane, "voice_code", "voiceCode"), minimum=-32768, maximum=32767),
   }
 
 
@@ -139,7 +157,7 @@ def _signal_light(value: Any) -> tuple[bool, bool, int]:
   light = _dict(value)
   if not light:
     return False, False, 0
-  return True, bool(light.get("on", False)), _integer(light.get("remain_sec"), minimum=0, maximum=999)
+  return True, bool(light.get("on", False)), _integer(_field(light, "remain_sec", "remainSec"), minimum=0, maximum=999)
 
 
 def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | None = None) -> dict[str, Any]:
@@ -154,9 +172,9 @@ def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | N
   speed_record = _record(snapshot, "speed")
   speed = _dict(speed_record.get("value")) if speed_record.get("present") else {}
   sdi = _dict(speed.get("sdi"))
-  secondary_sdi = _dict(speed.get("sdi_secondary"))
+  secondary_sdi = _dict(_field(speed, "sdi_secondary", "sdiSecondary"))
   section = _dict(speed.get("section"))
-  road_limit_kph = _valid_road_limit_kph(speed.get("road_limit_kph"))
+  road_limit_kph = _valid_road_limit_kph(_field(speed, "road_limit_kph", "roadLimitKph"))
   road_limit_valid = road_limit_kph is not None
 
   traffic_record = _record(snapshot, "traffic_signal")
@@ -167,7 +185,7 @@ def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | N
   green_valid, green_on, green_remain = _signal_light(lights.get("green"))
   right_valid, right_on, right_remain = _signal_light(lights.get("right"))
   uturn_valid, uturn_on, uturn_remain = _signal_light(lights.get("uturn"))
-  ui_counter = _dict(traffic.get("ui_counter"))
+  ui_counter = _dict(_field(traffic, "ui_counter", "uiCounter"))
 
   crossroad_record = _record(snapshot, "crossroad")
   crossroad = _dict(crossroad_record.get("value")) if crossroad_record.get("present") else {}
@@ -197,10 +215,10 @@ def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | N
       "meta": _meta(vehicle_record),
       "latitude": _finite(vehicle.get("lat"), minimum=-90.0, maximum=90.0),
       "longitude": _finite(vehicle.get("lon"), minimum=-180.0, maximum=180.0),
-      "headingDeg": _finite(vehicle.get("heading_deg"), minimum=0.0, maximum=360.0),
-      "speedKph": _finite(vehicle.get("speed_kph"), minimum=0.0, maximum=300.0),
-      "roadName": _text(vehicle.get("road_name"), 96),
-      "virtualGps": bool(vehicle.get("virtual_gps", False)),
+      "headingDeg": _finite(_field(vehicle, "heading_deg", "headingDeg"), minimum=0.0, maximum=360.0),
+      "speedKph": _finite(_field(vehicle, "speed_kph", "speedKph"), minimum=0.0, maximum=300.0),
+      "roadName": _text(_field(vehicle, "road_name", "roadName"), 96),
+      "virtualGps": bool(_field(vehicle, "virtual_gps", "virtualGps", False)),
     },
     "guidanceCurrent": _guidance(snapshot, "guidance_current"),
     "guidanceNext": _guidance(snapshot, "guidance_next"),
@@ -211,40 +229,40 @@ def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | N
     ],
     "speed": {
       "meta": _meta(speed_record),
-      "currentKph": _finite(speed.get("current_kph"), minimum=0.0, maximum=300.0),
+      "currentKph": _finite(_field(speed, "current_kph", "currentKph"), minimum=0.0, maximum=300.0),
       "roadLimitValid": road_limit_valid,
       "roadLimitKph": _integer(road_limit_kph, minimum=0, maximum=MAX_ROAD_LIMIT_KPH),
       "sdiPresent": bool(sdi),
       "sdiType": _integer(sdi.get("type"), default=-1, minimum=-1, maximum=100_000),
-      "sdiDistanceM": _integer(sdi.get("distance_m"), minimum=0, maximum=2_000_000),
-      "sdiSpeedLimitKph": _integer(sdi.get("speed_limit_kph"), minimum=0, maximum=300),
-      "sdiSectionType": _integer(sdi.get("section_type"), default=-1, minimum=-1, maximum=100_000),
-      "sdiBlockType": _integer(sdi.get("block_type"), default=-1, minimum=-1, maximum=100_000),
-      "sdiBlockSpeedKph": _integer(sdi.get("block_speed_kph"), minimum=0, maximum=300),
-      "sdiBlockDistanceM": _integer(sdi.get("block_distance_m"), minimum=0, maximum=2_000_000),
+      "sdiDistanceM": _integer(_field(sdi, "distance_m", "distanceM"), minimum=0, maximum=2_000_000),
+      "sdiSpeedLimitKph": _integer(_field(sdi, "speed_limit_kph", "speedLimitKph"), minimum=0, maximum=300),
+      "sdiSectionType": _integer(_field(sdi, "section_type", "sectionType"), default=-1, minimum=-1, maximum=100_000),
+      "sdiBlockType": _integer(_field(sdi, "block_type", "blockType"), default=-1, minimum=-1, maximum=100_000),
+      "sdiBlockSpeedKph": _integer(_field(sdi, "block_speed_kph", "blockSpeedKph"), minimum=0, maximum=300),
+      "sdiBlockDistanceM": _integer(_field(sdi, "block_distance_m", "blockDistanceM"), minimum=0, maximum=2_000_000),
       "secondarySdiPresent": bool(secondary_sdi),
       "secondarySdiType": _integer(secondary_sdi.get("type"), default=-1, minimum=-1, maximum=100_000),
-      "secondarySdiDistanceM": _integer(secondary_sdi.get("distance_m"), minimum=0, maximum=2_000_000),
-      "secondarySdiSpeedLimitKph": _integer(secondary_sdi.get("speed_limit_kph"), minimum=0, maximum=300),
-      "secondarySdiSectionType": _integer(secondary_sdi.get("section_type"), default=-1, minimum=-1, maximum=100_000),
-      "secondarySdiBlockType": _integer(secondary_sdi.get("block_type"), default=-1, minimum=-1, maximum=100_000),
-      "secondarySdiBlockSpeedKph": _integer(secondary_sdi.get("block_speed_kph"), minimum=0, maximum=300),
-      "secondarySdiBlockDistanceM": _integer(secondary_sdi.get("block_distance_m"), minimum=0, maximum=2_000_000),
+      "secondarySdiDistanceM": _integer(_field(secondary_sdi, "distance_m", "distanceM"), minimum=0, maximum=2_000_000),
+      "secondarySdiSpeedLimitKph": _integer(_field(secondary_sdi, "speed_limit_kph", "speedLimitKph"), minimum=0, maximum=300),
+      "secondarySdiSectionType": _integer(_field(secondary_sdi, "section_type", "sectionType"), default=-1, minimum=-1, maximum=100_000),
+      "secondarySdiBlockType": _integer(_field(secondary_sdi, "block_type", "blockType"), default=-1, minimum=-1, maximum=100_000),
+      "secondarySdiBlockSpeedKph": _integer(_field(secondary_sdi, "block_speed_kph", "blockSpeedKph"), minimum=0, maximum=300),
+      "secondarySdiBlockDistanceM": _integer(_field(secondary_sdi, "block_distance_m", "blockDistanceM"), minimum=0, maximum=2_000_000),
       "sectionPresent": bool(section),
       "sectionActive": bool(section.get("active", False)),
-      "sectionSpeedLimitKph": _integer(section.get("speed_limit_kph"), minimum=0, maximum=300),
-      "sectionAverageKph": _finite(section.get("average_kph"), minimum=0.0, maximum=300.0),
-      "sectionOverallAverageKph": _finite(section.get("overall_average_kph"), minimum=0.0, maximum=300.0),
-      "sectionRemainingDistanceM": _finite(section.get("remaining_distance_m"), minimum=0.0, maximum=2_000_000.0),
-      "sectionRemainingTimeSec": _integer(section.get("remaining_time_sec"), minimum=0, maximum=604_800),
+      "sectionSpeedLimitKph": _integer(_field(section, "speed_limit_kph", "speedLimitKph"), minimum=0, maximum=300),
+      "sectionAverageKph": _finite(_field(section, "average_kph", "averageKph"), minimum=0.0, maximum=300.0),
+      "sectionOverallAverageKph": _finite(_field(section, "overall_average_kph", "overallAverageKph"), minimum=0.0, maximum=300.0),
+      "sectionRemainingDistanceM": _finite(_field(section, "remaining_distance_m", "remainingDistanceM"), minimum=0.0, maximum=2_000_000.0),
+      "sectionRemainingTimeSec": _integer(_field(section, "remaining_time_sec", "remainingTimeSec"), minimum=0, maximum=604_800),
       "sectionProgress": _finite(section.get("progress"), minimum=0.0, maximum=1.0),
       "sectionSuspended": bool(section.get("suspended", False)),
-      "sectionOffRoute": bool(section.get("off_route", False)),
+      "sectionOffRoute": bool(_field(section, "off_route", "offRoute", False)),
     },
     "trafficSignal": {
       "meta": _meta(traffic_record),
       "visible": bool(traffic.get("visible", False)),
-      "distanceM": _integer(traffic.get("distance_m"), minimum=0, maximum=100_000),
+      "distanceM": _integer(_field(traffic, "distance_m", "distanceM"), minimum=0, maximum=100_000),
       "source": _text(traffic.get("source"), 32),
       "redValid": red_valid,
       "redOn": red_on,
@@ -261,31 +279,31 @@ def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | N
       "uturnValid": uturn_valid,
       "uturnOn": uturn_on,
       "uturnRemainSec": uturn_remain,
-      "uiCounterValid": ui_counter.get("remain_sec") is not None,
-      "uiCounterRemainSec": _integer(ui_counter.get("remain_sec"), minimum=0, maximum=999),
+      "uiCounterValid": _field(ui_counter, "remain_sec", "remainSec") is not None,
+      "uiCounterRemainSec": _integer(_field(ui_counter, "remain_sec", "remainSec"), minimum=0, maximum=999),
     },
     "crossroad": {
       "meta": _meta(crossroad_record),
       "visible": bool(crossroad.get("visible", False)),
-      "distanceM": _integer(crossroad.get("distance_m"), minimum=0, maximum=100_000),
-      "imageCode": _integer(crossroad.get("image_code"), minimum=0, maximum=2_147_483_647),
-      "imageUrl": _text(crossroad.get("image_url"), 512),
+      "distanceM": _integer(_field(crossroad, "distance_m", "distanceM"), minimum=0, maximum=100_000),
+      "imageCode": _integer(_field(crossroad, "image_code", "imageCode"), minimum=0, maximum=2_147_483_647),
+      "imageUrl": _text(_field(crossroad, "image_url", "imageUrl"), 512),
     },
     "route": {
       "meta": _meta(route_record),
-      "remainingDistanceM": _integer(route.get("remain_distance_m"), minimum=0, maximum=2_000_000),
-      "remainingTimeSec": _integer(route.get("remain_time_sec"), minimum=0, maximum=604_800),
-      "movedDistanceM": _integer(route.get("moved_distance_m"), minimum=0, maximum=2_000_000),
-      "movedTimeSec": _integer(route.get("moved_time_sec"), minimum=0, maximum=604_800),
-      "totalDistanceM": _integer(route.get("total_distance_m"), minimum=0, maximum=2_000_000),
+      "remainingDistanceM": _integer(_field(route, "remain_distance_m", "remainDistanceM"), minimum=0, maximum=2_000_000),
+      "remainingTimeSec": _integer(_field(route, "remain_time_sec", "remainTimeSec"), minimum=0, maximum=604_800),
+      "movedDistanceM": _integer(_field(route, "moved_distance_m", "movedDistanceM"), minimum=0, maximum=2_000_000),
+      "movedTimeSec": _integer(_field(route, "moved_time_sec", "movedTimeSec"), minimum=0, maximum=604_800),
+      "totalDistanceM": _integer(_field(route, "total_distance_m", "totalDistanceM"), minimum=0, maximum=2_000_000),
       "polyline": polyline,
     },
     "navigationStatus": {
       "meta": _meta(status_record),
       "mode": _text(status.get("mode"), 32),
-      "guidanceActive": bool(status.get("guidance_active", False)),
-      "offRoute": bool(status.get("off_route", False)),
-      "routePresent": bool(status.get("route_present", False)),
+      "guidanceActive": bool(_field(status, "guidance_active", "guidanceActive", False)),
+      "offRoute": bool(_field(status, "off_route", "offRoute", False)),
+      "routePresent": bool(_field(status, "route_present", "routePresent", False)),
     },
   }
 

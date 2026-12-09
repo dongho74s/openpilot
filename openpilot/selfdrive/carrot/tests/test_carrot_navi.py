@@ -977,3 +977,250 @@ def test_payload_rejects_encoded_or_invalid_road_limit():
   speed = speed_payload(300)
   assert speed["roadLimitValid"] is False
   assert speed["roadLimitKph"] == 0
+
+
+def _camel_traffic_signal_value():
+  return {
+    "visible": True,
+    "distanceM": 120,
+    "source": "tmap",
+    "lights": {
+      "red": {"on": True, "remainSec": 12},
+      "left": {"on": False, "remainSec": 0},
+      "green": {"on": False, "remainSec": 0},
+      "right": {"on": True, "remainSec": 8},
+      "uturn": {"on": False, "remainSec": 0},
+    },
+    "uiCounter": {"remainSec": 7},
+  }
+
+
+def _traffic_signal_snapshot(value):
+  return {
+    "generation": 1,
+    "session_id": "session",
+    "connected": True,
+    "items": {
+      "traffic_signal": {
+        "present": True,
+        "sequence": 4,
+        "source_timestamp_ms": 1234,
+        "received_mono_ns": 5678,
+        "value": value,
+      },
+    },
+  }
+
+
+def test_payload_reads_camel_case_traffic_signal():
+  # 티맵 패치가 @JsonProperty 어노테이션 없이 camelCase로 보낼 경우에도
+  # 거리·남은 시간·UI 카운터가 파싱돼야 한다.
+  payload = build_carrot_navi_payload(
+    _traffic_signal_snapshot(_camel_traffic_signal_value()), publish_mono_ns=999)
+
+  signal = payload["trafficSignal"]
+  assert signal["meta"]["present"] is True
+  assert signal["visible"] is True
+  assert signal["distanceM"] == 120
+  assert signal["redValid"] is True
+  assert signal["redOn"] is True
+  assert signal["redRemainSec"] == 12
+  assert signal["rightOn"] is True
+  assert signal["rightRemainSec"] == 8
+  assert signal["uiCounterValid"] is True
+  assert signal["uiCounterRemainSec"] == 7
+
+
+def test_payload_reads_snake_case_traffic_signal():
+  # 네이버 패치가 보낼 snake_case는 그대로 읽혀야 한다.
+  payload = build_carrot_navi_payload(_traffic_signal_snapshot({
+    "visible": True,
+    "distance_m": 120,
+    "source": "naver",
+    "lights": {
+      "red": {"on": True, "remain_sec": 12},
+      "left": {"on": False, "remain_sec": 0},
+      "green": {"on": False, "remain_sec": 0},
+      "right": {"on": True, "remain_sec": 8},
+      "uturn": {"on": False, "remain_sec": 0},
+    },
+    "ui_counter": {"remain_sec": 7},
+  }), publish_mono_ns=999)
+
+  signal = payload["trafficSignal"]
+  assert signal["distanceM"] == 120
+  assert signal["redOn"] is True
+  assert signal["redRemainSec"] == 12
+  assert signal["rightOn"] is True
+  assert signal["rightRemainSec"] == 8
+  assert signal["uiCounterValid"] is True
+  assert signal["uiCounterRemainSec"] == 7
+
+
+def test_payload_prefers_snake_case_when_both_keys_present():
+  value = _camel_traffic_signal_value()
+  value["distance_m"] = 90
+  value["lights"]["red"]["remain_sec"] = 5
+  value["uiCounter"]["remain_sec"] = 3
+  payload = build_carrot_navi_payload(_traffic_signal_snapshot(value), publish_mono_ns=999)
+
+  signal = payload["trafficSignal"]
+  assert signal["distanceM"] == 90
+  assert signal["redRemainSec"] == 5
+  assert signal["uiCounterRemainSec"] == 3
+
+  # snake_case 값이 0이어도(거짓 값) camelCase보다 우선한다.
+  value = _camel_traffic_signal_value()
+  value["distance_m"] = 0
+  payload = build_carrot_navi_payload(_traffic_signal_snapshot(value), publish_mono_ns=999)
+  assert payload["trafficSignal"]["distanceM"] == 0
+
+
+def test_payload_reads_camel_case_guidance_lane_speed_route():
+  # 신호등 외 항목도 같은 폴백을 쓴다: 안내·차선·차량·속도·교차로·경로·상태.
+  payload = build_carrot_navi_payload({
+    "generation": 1,
+    "session_id": "session",
+    "connected": True,
+    "items": {
+      "vehicle": {
+        "present": True,
+        "sequence": 1,
+        "source_timestamp_ms": 1234,
+        "received_mono_ns": 5678,
+        "value": {
+          "lat": 37.5, "lon": 127.0,
+          "headingDeg": 90, "speedKph": 60,
+          "roadName": "경인로", "virtualGps": True,
+        },
+      },
+      "guidance_current": {
+        "present": True,
+        "sequence": 2,
+        "source_timestamp_ms": 1234,
+        "received_mono_ns": 5678,
+        "value": {
+          "distanceM": 320, "timeSec": 35, "turnType": 12,
+          "roadName": "경인로", "mainText": "Turn left",
+          "nearDirection": "직진", "midDirection": "좌회전", "farDirection": "우회전",
+        },
+      },
+      "lane_current": {
+        "present": True,
+        "sequence": 3,
+        "source_timestamp_ms": 1234,
+        "received_mono_ns": 5678,
+        "value": {
+          "count": 3, "distanceM": 150, "visible": True, "lanePlay": True,
+          "currentLane": 1, "turnCode": 12, "turnInfo": [1, 2],
+          "etcInfo": [3], "guideLineColor": 5, "roadCategory": 2, "voiceCode": 7,
+        },
+      },
+      "speed": {
+        "present": True,
+        "sequence": 4,
+        "source_timestamp_ms": 1234,
+        "received_mono_ns": 5678,
+        "value": {
+          "currentKph": 60, "roadLimitKph": 50,
+          "sdi": {
+            "type": 1, "distanceM": 420, "speedLimitKph": 50,
+            "sectionType": 7, "blockType": 2,
+            "blockSpeedKph": 40, "blockDistanceM": 390,
+          },
+          "sdiSecondary": {
+            "type": 22, "distanceM": 93, "blockType": 3, "blockDistanceM": 80,
+          },
+          "section": {
+            "active": True, "speedLimitKph": 50, "averageKph": 45,
+            "overallAverageKph": 48, "remainingDistanceM": 500,
+            "remainingTimeSec": 30, "progress": 0.5,
+            "suspended": False, "offRoute": False,
+          },
+        },
+      },
+      "crossroad": {
+        "present": True,
+        "sequence": 5,
+        "source_timestamp_ms": 1234,
+        "received_mono_ns": 5678,
+        "value": {
+          "visible": True, "distanceM": 200, "imageCode": 42,
+          "imageUrl": "https://example.invalid/crossroad.png",
+        },
+      },
+      "route": {
+        "present": True,
+        "sequence": 6,
+        "source_timestamp_ms": 1234,
+        "received_mono_ns": 5678,
+        "value": {
+          "remainDistanceM": 1000, "remainTimeSec": 120,
+          "movedDistanceM": 500, "movedTimeSec": 60, "totalDistanceM": 1500,
+        },
+      },
+      "navigation_status": {
+        "present": True,
+        "sequence": 7,
+        "source_timestamp_ms": 1234,
+        "received_mono_ns": 5678,
+        "value": {
+          "mode": "navi", "guidanceActive": True,
+          "offRoute": False, "routePresent": True,
+        },
+      },
+    },
+  }, publish_mono_ns=999)
+
+  assert payload["vehicle"]["headingDeg"] == 90
+  assert payload["vehicle"]["speedKph"] == 60
+  assert payload["vehicle"]["roadName"] == "경인로"
+  assert payload["vehicle"]["virtualGps"] is True
+
+  guidance = payload["guidanceCurrent"]
+  assert (guidance["distanceM"], guidance["timeSec"], guidance["turnType"]) == (320, 35, 12)
+  assert guidance["mainText"] == "Turn left"
+  assert (guidance["nearDirection"], guidance["midDirection"], guidance["farDirection"]) == ("직진", "좌회전", "우회전")
+
+  lane = payload["laneCurrent"]
+  assert (lane["distanceM"], lane["currentLane"], lane["turnCode"]) == (150, 1, 12)
+  assert lane["lanePlay"] is True
+  assert lane["turnInfo"] == [1, 2]
+  assert lane["etcInfo"] == [3]
+  assert lane["guideLineColor"] == 5
+  assert lane["roadCategory"] == 2
+  assert lane["roadCategoryValid"] is True
+  assert lane["voiceCode"] == 7
+
+  speed = payload["speed"]
+  assert speed["currentKph"] == 60
+  assert speed["roadLimitValid"] is True
+  assert speed["roadLimitKph"] == 50
+  assert (speed["sdiDistanceM"], speed["sdiSpeedLimitKph"]) == (420, 50)
+  assert (speed["sdiSectionType"], speed["sdiBlockType"]) == (7, 2)
+  assert (speed["sdiBlockSpeedKph"], speed["sdiBlockDistanceM"]) == (40, 390)
+  assert (speed["secondarySdiType"], speed["secondarySdiDistanceM"]) == (22, 93)
+  assert (speed["secondarySdiBlockType"], speed["secondarySdiBlockDistanceM"]) == (3, 80)
+  assert speed["sectionActive"] is True
+  assert speed["sectionSpeedLimitKph"] == 50
+  assert speed["sectionAverageKph"] == 45
+  assert speed["sectionOverallAverageKph"] == 48
+  assert speed["sectionRemainingDistanceM"] == 500
+  assert speed["sectionRemainingTimeSec"] == 30
+  assert speed["sectionProgress"] == 0.5
+  assert speed["sectionOffRoute"] is False
+
+  crossroad = payload["crossroad"]
+  assert crossroad["distanceM"] == 200
+  assert crossroad["imageCode"] == 42
+  assert crossroad["imageUrl"] == "https://example.invalid/crossroad.png"
+
+  route = payload["route"]
+  assert (route["remainingDistanceM"], route["remainingTimeSec"]) == (1000, 120)
+  assert (route["movedDistanceM"], route["movedTimeSec"]) == (500, 60)
+  assert route["totalDistanceM"] == 1500
+
+  status = payload["navigationStatus"]
+  assert status["guidanceActive"] is True
+  assert status["offRoute"] is False
+  assert status["routePresent"] is True
