@@ -71,6 +71,7 @@ class Fake(bluez.Bluez):
       if self.bluez_agent:
         raise Refused('org.bluez.Error.AlreadyExists')
       self.bluez_agent = True
+      self.bluez_default = True   # BlueZ 5.72 makes the first agent the default when none is set (none here)
     if method == 'UnregisterAgent':
       if not self.bluez_agent:
         raise Refused('org.bluez.Error.DoesNotExist')
@@ -579,8 +580,8 @@ class RealAgent(Fake):
     super().__init__(**kwargs)
     self.router = Router2()
 
-  async def register_agent(self, default=False):
-    await bluez.Bluez.register_agent(self, default)
+  async def register_agent(self, default=False, again=True):
+    await bluez.Bluez.register_agent(self, default, again)
 
 
 def test_a_registration_whose_reply_was_lost_is_cleaned_up_and_the_next_window_works():
@@ -655,4 +656,57 @@ def test_an_adapter_already_discoverable_has_its_timer_restarted():
     assert client.adapter['Discoverable'] is True
     await client.end_visible()
     assert client.adapter['Discoverable'] is True, 'it was on before'
+  asyncio.run(run())
+
+
+def test_a_pairing_from_here_gives_back_the_agent_it_may_have_made_the_default():
+  async def run():
+    client = RealAgent()
+    await client.start_pair(PHONE_MAC)
+    assert client.bluez_default, 'the first agent became the default by itself'
+    await client.pair_task
+    assert not client.bluez_agent and not client.agent_registered, 'else it would turn every later request down'
+  asyncio.run(run())
+
+
+def test_a_failed_start_also_gives_back_the_agent():
+  async def run():
+    client = RealAgent()
+    client.refuse_set[('Pairable', True)] = Refused('org.bluez.Error.Failed')
+    try:
+      await client.start_pair(PHONE_MAC)
+      raise AssertionError('should fail')
+    except Refused:
+      pass
+    assert not client.bluez_agent and not client.agent_registered
+  asyncio.run(run())
+
+
+def test_a_discoverable_that_was_on_is_switched_on_again_when_the_restart_fails_halfway():
+  async def run():
+    client = Fake(discoverable=True)
+    client.refuse_set[('Discoverable', True)] = Refused('org.bluez.Error.Busy')   # the off applied, the on refused
+    try:
+      await client.set_visible(True)
+      raise AssertionError('should fail')
+    except Refused:
+      pass
+    assert client.adapter['Discoverable'] is True and client.discoverable_restore is None
+  asyncio.run(run())
+
+
+def test_a_phones_passkey_is_not_shown_once_a_pairing_with_that_phone_started_here():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    looking = client.hold[(PHONE, 'GetAll')] = asyncio.Event()
+    display = asyncio.create_task(client.agent_reply(agent_call('DisplayPasskey', PHONE, 42, 0, signature='ouq')))
+    await asyncio.sleep(0.01)
+    del client.hold[(PHONE, 'GetAll')]
+    await client.start_pair(PHONE_MAC)   # the same phone becomes the target
+    looking.set()
+    await display
+    assert reply_kind(client) == 'org.bluez.Error.Rejected'
+    assert client.prompt is None or client.prompt.get('value') != '000042'
+    await client.pair_task
   asyncio.run(run())

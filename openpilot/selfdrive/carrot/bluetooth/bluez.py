@@ -49,6 +49,7 @@ class Bluez:
     self.pairable_holders = set()
     self.pairable_restore = None       # (adapter path, value to put back) from the first raise until it is put back
     self.discoverable_restore = None   # the same for Discoverable, which only the find-me window raises
+    self.discoverable_cycled = False   # Discoverable was on and this window switched it off to restart BlueZ's timeout
     self.visible_until = None          # loop time the find-me window ends, while open
     self.visible_task = self.retry_task = None
     self.agent_default = False         # RequestDefaultAgent was sent and no UnregisterAgent has succeeded since
@@ -123,7 +124,15 @@ class Bluez:
     async with self.flags:
       await self._release_pairable(holder)
 
-  async def register_agent(self, default=False):
+  async def _end_pair(self):
+    """A pairing from here is over: Pairable back, and the agent too (it may have become the default)."""
+    async with self.flags:
+      await self._release_pairable('pair')
+      if not self.window_open():
+        await self._unregister_agent(ending_pair=True)   # called from the pairing task itself, still running
+      self._retry_if_pending()
+
+  async def register_agent(self, default=False, again=True):
     await self.ensure()
     if not self.agent_registered:
       owner_request = new_method_call(DBusAddress('/org/freedesktop/DBus', bus_name='org.freedesktop.DBus',
@@ -142,14 +151,15 @@ class Bluez:
       try:
         await self.call('/org/bluez', 'org.bluez.AgentManager1', 'RequestDefaultAgent', 'o', (AGENT,))
       except Exception as exc:
-        if getattr(exc, 'name', None) != 'org.bluez.Error.DoesNotExist':
+        if getattr(exc, 'name', None) != 'org.bluez.Error.DoesNotExist' or not again:
           raise
-        # An unregistration whose reply was lost did apply: register again, then ask once more.
+        # An unregistration whose reply was lost did apply: register again, then ask once more (only once).
         self.agent_registered = False
-        await self.register_agent(default=True)
+        await self.register_agent(default=True, again=False)
 
-  async def _unregister_agent(self):
-    if self.agent_registered and self.router is not None and not (self.pair_task and not self.pair_task.done()):
+  async def _unregister_agent(self, ending_pair=False):
+    pairing = self.pair_task is not None and not self.pair_task.done() and not ending_pair
+    if self.agent_registered and self.router is not None and not pairing:
       try:
         await self.call('/org/bluez', 'org.bluez.AgentManager1', 'UnregisterAgent', 'o', (AGENT,))
       except Exception as exc:
@@ -158,8 +168,10 @@ class Bluez:
       self.agent_registered = self.agent_default = False
 
   def put_back_pending(self):
-    """Something the find-me window raised that is not back yet (only meaningful with no window open)."""
-    return (self.discoverable_restore is not None or self.agent_default
+    """Something a window or a pairing from here left that is not back yet (only meaningful with neither running).
+    Any registration counts, not only RequestDefaultAgent: BlueZ makes the first agent the default when none is set,
+    and as the default outside a window it would turn every pairing request down."""
+    return (self.discoverable_restore is not None or self.agent_registered
             or (not self.pairable_holders and self.pairable_restore is not None))
 
   def window_open(self):
@@ -206,6 +218,7 @@ class Bluez:
         if state.get('Discoverable'):
           # Already discoverable (an earlier put-back that has not held, or set elsewhere): BlueZ would not restart its
           # timeout for a second True, so the countdown here could outlast it. Off and on again restarts it.
+          self.discoverable_cycled = True   # first: if the on is refused, the put-back must switch it on again
           await self.set_flag(adapter, ADAPTER, 'Discoverable', False)
         await self.set_flag(adapter, ADAPTER, 'Discoverable', True)
       except BaseException:
@@ -256,9 +269,10 @@ class Bluez:
     if self.discoverable_restore is not None:
       adapter, before = self.discoverable_restore
       try:
-        if not before:
-          await self.set_flag(adapter, ADAPTER, 'Discoverable', False)
+        if not before or self.discoverable_cycled:
+          await self.set_flag(adapter, ADAPTER, 'Discoverable', before)
         self.discoverable_restore = None
+        self.discoverable_cycled = False
       except Exception:
         pass
     await self._release_pairable('visible')
@@ -328,10 +342,12 @@ class Bluez:
     # connecting it would only fail and show as a pairing error. Input devices are connected as before.
     phone = is_phone(before)
     async with self.flags:
+      self.visible_generation += 1   # callbacks from before this pairing (a phone's own, from the window) are stale
       try:
         await self.register_agent()
         await self._hold_pairable(path.rsplit('/', 1)[0], 'pair')
       except BaseException:
+        await self._unregister_agent()
         self._retry_if_pending()   # the raise may have applied and its put-back failed: no pairing task will retry it
         raise
     self.drop_prompt()
@@ -381,8 +397,7 @@ class Bluez:
         self.drop_prompt()
         self.answer = None
         # Shielded: a second cancel (close() after a cancel) must not cut the put-back short.
-        await asyncio.shield(self.release_pairable('pair'))
-        self._retry_if_pending()
+        await asyncio.shield(self._end_pair())
     self.pair_task = asyncio.create_task(run())
 
   async def cancel_pair(self):
@@ -451,7 +466,7 @@ class Bluez:
         # One pairing at a time: it never covers another device's pending question, and not after the window shut
         # while the name was looked up.
         busy = self.answer is not None and not self.answer.done() and self.prompt_device != message.body[0]
-        stale = message.body[0] != self.target and generation != self.visible_generation   # a later window is open
+        stale = generation != self.visible_generation   # a later window, or a pairing started here since, owns the agent
         if busy or stale or not self.allowed(message.body[0]):
           reply = new_error(message, 'org.bluez.Error.Rejected')
         else:
