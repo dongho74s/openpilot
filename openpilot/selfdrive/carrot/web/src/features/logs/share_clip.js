@@ -92,12 +92,14 @@ function toast(message, tone = "") {
 // Pure window math, exported for tests: the range [start, end) in seconds from the segment's start.
 export function clipShareWindow({ center, length, segmentLength, hasNext }) {
   // The player's length, which can run past a minute (video that starts late, a copy played slower); a clip is still at most a minute.
-  const segLen = Number.isFinite(segmentLength) && segmentLength > 0 ? Math.min(segmentLength, MAX_PLAYER_S) : SEGMENT_S;
+  const known = Number.isFinite(segmentLength) && segmentLength > 0;
+  const segLen = known ? Math.min(segmentLength, MAX_PLAYER_S) : SEGMENT_S;
   const maxEnd = segLen + (hasNext ? SEGMENT_S : 0);
   const len = Math.min(length, maxEnd);
   const latestStart = Math.min(segLen - 1, maxEnd - len);
   const start = clamp(Math.round(center - len / 2), 0, Math.max(0, Math.floor(latestStart)));
-  return { start, end: Math.min(maxEnd, start + len), maxEnd, segmentLength: segLen };
+  // lengthKnown: segmentLength is the player's, not the minute drawn while it was not known yet
+  return { start, end: Math.min(maxEnd, start + len), maxEnd, segmentLength: segLen, lengthKnown: known };
 }
 
 export function openClipShareSheet(options = {}) {
@@ -332,8 +334,9 @@ export function openClipShareSheet(options = {}) {
           segment,
           start: range.start,
           end: range.end,
-          // where this sheet drew the segment's end: the comma starts the next segment exactly there
-          segmentLength: range.segmentLength,
+          // where this sheet drew the segment's end: the comma starts the next segment exactly there. A length
+          // the player did not give yet is not sent; the comma then reads the video's own length.
+          segmentLength: range.lengthKnown ? range.segmentLength : null,
           title: titleInput.value.trim(),
           note: noteInput.value.trim(),
           original: originalBox.checked,

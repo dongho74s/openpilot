@@ -5,7 +5,7 @@ import { clipShareWindow } from "../src/features/logs/share_clip.js";
 
 test("the window centers on where the viewer stopped, in whole seconds", () => {
   assert.deepEqual(clipShareWindow({ center: 20.5, length: 20, segmentLength: 60, hasNext: false }),
-    { start: 11, end: 31, maxEnd: 60, segmentLength: 60 });
+    { start: 11, end: 31, maxEnd: 60, segmentLength: 60, lengthKnown: true });
 });
 
 test("the window stays inside the segment when there is no next one", () => {
@@ -28,8 +28,10 @@ test("a short segment limits the length", () => {
   assert.ok(Math.abs(w.end - 12.4) < 1e-9);
 });
 
-test("an unknown duration falls back to a full minute", () => {
-  assert.equal(clipShareWindow({ center: 30, length: 60, segmentLength: Number.NaN, hasNext: false }).end, 60);
+test("an unknown duration falls back to a full minute, marked as not known", () => {
+  const w = clipShareWindow({ center: 30, length: 60, segmentLength: Number.NaN, hasNext: false });
+  assert.equal(w.end, 60);
+  assert.equal(w.lengthKnown, false);   // the share request then leaves the boundary to the comma
 });
 
 test("a player video longer than a minute can be shared to its end", () => {

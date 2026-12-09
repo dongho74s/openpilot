@@ -163,7 +163,8 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
       if start_s >= segment_end - half:
         raise ShareBundleError("start is past the segment")
     first = bisect.bisect_left(times, start_s - half)
-    last = bisect.bisect_left(times, min(end_s, segment_end) - half) - 1
+    # the range's end takes half a frame either way; the segment's end does not: a frame shown just before it is in
+    last = min(bisect.bisect_left(times, end_s - half), bisect.bisect_left(times, segment_end)) - 1
     if first <= last:
       spans.append(SegmentSpan(name, first, last))
     clock = segment_end

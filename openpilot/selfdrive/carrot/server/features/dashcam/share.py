@@ -1034,7 +1034,7 @@ async def _body(request: web.Request) -> dict[str, Any]:
 def _number(value: Any) -> float:
   try:
     out = float(value)
-  except (TypeError, ValueError) as exc:
+  except (TypeError, ValueError, OverflowError) as exc:
     raise web.HTTPBadRequest(text="bad range") from exc
   if out != out or out in (float("inf"), float("-inf")):
     raise web.HTTPBadRequest(text="bad range")
@@ -1047,7 +1047,7 @@ def _sheet_end(value: Any) -> float | None:
     return None
   try:
     out = float(value)
-  except (TypeError, ValueError):
+  except (TypeError, ValueError, OverflowError):
     return None
   return out if math.isfinite(out) and 0 < out <= MAX_PLAYER_S else None
 

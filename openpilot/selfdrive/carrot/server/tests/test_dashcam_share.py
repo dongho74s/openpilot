@@ -517,8 +517,18 @@ def test_the_sheets_end_reaches_the_plan(tmp_path, monkeypatch):
   _, _, spans, _ = share.build_bundle(f"{ROUTE}--3", 1.0, 4.0, root=str(root), sheet_end=2.0,
                                       reader=lambda p, stop: synthetic_segment(frames=60))
   assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 20, 39), sb.SegmentSpan(f"{ROUTE}--4", 0, 39)]
-  assert [share._sheet_end(v) for v in (61.1, "1.5", None, "x", float("nan"), 0, -1, 181, True)] == \
-    [61.1, 1.5, None, None, None, None, None, None, None]
+  assert [share._sheet_end(v) for v in (61.1, "1.5", None, "x", float("nan"), 0, -1, 181, True, 10 ** 400)] == \
+    [61.1, 1.5, None, None, None, None, None, None, None, None]
+  with pytest.raises(web.HTTPBadRequest):
+    share._number(10 ** 400)
+
+
+def test_a_frame_shown_just_before_the_sheets_end_is_in():
+  # A copy played fast: 100 frames in 2 s, the last at 1.98 s. Across the end at 2.0 s it stays in.
+  segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
+  times = {f"{ROUTE}--3": [i * 0.02 for i in range(100)], f"{ROUTE}--4": even(1200)}
+  spans = sb.plan_spans(segs, f"{ROUTE}--3", 0.0, 10.0, times.__getitem__, start_length=lambda: 2.0)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 0, 99), sb.SegmentSpan(f"{ROUTE}--4", 0, 159)]
 
 
 def test_a_retimed_player_video_shares_the_frames_it_shows(tmp_path, monkeypatch):
