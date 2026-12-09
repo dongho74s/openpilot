@@ -15,6 +15,11 @@ renumbering. ``timestampEof`` is when the camera finished the frame. Each frame
 takes the newest value of every message logged before that instant, so the
 numbers line up with the picture rather than with the encoder's later log time.
 
+The same camera frame is also in ``fcamera.hevc`` when the device records the
+original video (RecordRoadCam). ``roadEncodeIdx`` names its packets with the
+same ``frameId``, so share.py can send those frames in full quality while the
+data stays on the frames the driver picked in the qcamera player.
+
 The output carries no GPS position. Wall-clock time and the car model are kept
 so a viewer knows what they are looking at.
 """
@@ -62,7 +67,8 @@ WANTED = frozenset((
   "selfdriveState", "modelV2", "radarState", "liveParameters", "liveCalibration",
 ))
 # Everything a clip reads from an rlog; the reader may drop the rest as it goes.
-READ_TYPES = WANTED | {"qRoadEncodeIdx"}
+READ_TYPES = WANTED | {"qRoadEncodeIdx", "roadEncodeIdx"}
+KEYFRAME_FLAG = 0x8  # V4L2_BUF_FLAG_KEYFRAME
 STOP_CHECK_EVERY = 2000
 
 
@@ -339,8 +345,44 @@ def frame_eofs(events: Iterable[Any]) -> list[int]:
     if ev.which() != "qRoadEncodeIdx":
       continue
     idx = ev.qRoadEncodeIdx
-    by_id[int(idx.segmentId)] = int(idx.timestampEof) or int(ev.logMonoTime)
-  return [by_id[k] for k in sorted(by_id)]
+    key = int(idx.segmentId)
+    eof = int(idx.timestampEof) or int(ev.logMonoTime)
+    if by_id.get(key, eof) != eof:
+      raise ShareBundleError("the video restarted inside the segment")
+    by_id[key] = eof
+  out = [by_id[k] for k in sorted(by_id)]
+  if any(b <= a for a, b in zip(out, out[1:])):
+    raise ShareBundleError("the video restarted inside the segment")
+  return out
+
+
+@dataclass(frozen=True)
+class Packet:
+  """One encoded frame as loggerd wrote it to a segment's video file."""
+  frame_id: int
+  eof: int
+  size: int
+  key: bool
+
+
+def encode_packets(events: Iterable[Any], which: str) -> list[Packet]:
+  """The packets of one encoder (``qRoadEncodeIdx`` or ``roadEncodeIdx``) in file order."""
+  by_id: dict[int, Packet] = {}
+  for ev in events:
+    if ev.which() != which:
+      continue
+    idx = getattr(ev, which)
+    packet = Packet(int(idx.frameId), int(idx.timestampEof) or int(ev.logMonoTime), int(idx.len),
+                    bool(int(idx.flags) & KEYFRAME_FLAG))
+    key = int(idx.segmentId)
+    if by_id.get(key, packet) != packet:
+      # encoderd restarted inside one loggerd segment: the numbers repeat and the file holds both runs
+      raise ShareBundleError("the video restarted inside the segment")
+    by_id[key] = packet
+  out = [by_id[k] for k in sorted(by_id)]
+  if any(b.frame_id <= a.frame_id or b.eof <= a.eof for a, b in zip(out, out[1:])):
+    raise ShareBundleError("the video restarted inside the segment")
+  return out
 
 
 def apply_prelude(events: Iterable[Any], state: _State) -> None:

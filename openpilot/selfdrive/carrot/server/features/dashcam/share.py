@@ -1,9 +1,10 @@
 """Share a stretch of a drive as a link anyone can open (Carrot Web > dashcam player > 구간 공유).
 
 The comma reads the rlog of the chosen range into frame-aligned driving data (share_bundle), then sends that
-data and the untouched qcamera.ts files to the WIP-FR clip server on hyuklee-server. The server cuts exactly
-those frames into an MP4 and serves a viewer page at https://clip.hyuklee.cc/<id>. The comma keeps a list of its
-own shares with the key that deletes each one.
+data and the video that holds those frames to the WIP-FR clip server on hyuklee-server: the original
+fcamera.hevc when the device recorded it (RecordRoadCam), cut down to the GOPs the range needs, otherwise the
+whole qcamera.ts. The server cuts exactly those frames into an MP4 and serves a viewer page at
+https://clip.hyuklee.cc/<id>. The comma keeps a list of its own shares with the key that deletes each one.
 
 Nothing runs while the car is on: a share is refused onroad and stops if the car turns on mid-way.
 No GPS leaves the car (share_bundle carries none), and the device is named to the server only by a hash.
@@ -19,7 +20,8 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout, web
@@ -34,6 +36,13 @@ SHARES_PATH = os.path.join(CARROT_STATE_DIR, "clip_shares.json")
 SHARES_LISTED = 100  # the page lists this many; every delete key is kept regardless
 RLOG_NAMES = ("rlog.zst", "rlog", "rlog.bz2")
 SOURCE_NAME = "qcamera.ts"
+ORIGINAL_NAME = "fcamera.hevc"
+VIDEO_LOW, VIDEO_ORIGINAL = "ts", "hevc"
+ORIGINAL_MAX_BYTES = 150 * 1024 ** 2   # per segment piece; 61 s at 10 Mbps is about 77 MB
+HEADER_MAX_BYTES = 64 * 1024           # the HEVC parameter sets loggerd writes before the first frame (88 bytes seen)
+START_CODE = b"\x00\x00\x00\x01"
+UPLOAD_CHUNK = 4 * 1024 ** 2
+DEV_ENV = "CARROT_CLIP_SHARE_DEV"   # a development machine without Params may share
 TITLE_MAX = 80
 NOTE_MAX = 200
 JOB_STALE_SECONDS = 15 * 60
@@ -79,14 +88,18 @@ def _params() -> Any | None:
 
 
 def is_onroad(params: Any | None = None) -> bool:
-  """True when the car is on. On the comma, not being able to tell counts as on: sharing waits for a sure "off"."""
+  """False only when the comma says for sure that the car is off: IsOffroad set and IsOnroad not.
+
+  A missing or unreadable value counts as on, so a share never starts on a guess. Without Params at all
+  (a development machine) sharing is allowed only when CARROT_CLIP_SHARE_DEV=1.
+  """
   if params is None and not HAS_PARAMS:
-    return False  # a development machine without Params
+    return os.environ.get(DEV_ENV) != "1"
   params = params if params is not None else _params()
   if params is None:
     return True
   try:
-    return bool(params.get_bool("IsOnroad"))
+    return bool(params.get_bool("IsOnroad")) or not bool(params.get_bool("IsOffroad"))
   except Exception:
     return True
 
@@ -135,6 +148,82 @@ def source_path(segment_path: str) -> str:
   return path
 
 
+@dataclass(frozen=True)
+class SourcePiece:
+  """What to send for one segment: byte ranges of one file, and which of its decoded frames are the clip.
+
+  ``total`` is how many frames the bytes decode to, so the server can check the file against the log.
+  """
+  path: str
+  ranges: tuple[tuple[int, int], ...]
+  first: int
+  last: int
+  total: int
+
+  @property
+  def size(self) -> int:
+    return sum(end - start for start, end in self.ranges)
+
+
+class NoOriginal(Exception):
+  """The original video is missing or does not line up with the log; the qcamera goes instead."""
+
+
+def low_piece(segment_path: str, frames: int, span: sb.SegmentSpan) -> SourcePiece:
+  path = source_path(segment_path)
+  return SourcePiece(path, ((0, os.path.getsize(path)),), span.first, span.last, frames)
+
+
+def _starts_with_code(f: Any, offset: int) -> bool:
+  f.seek(offset)
+  return f.read(len(START_CODE)) == START_CODE
+
+
+def original_piece(segment_path: str, events: list[Any], span: sb.SegmentSpan) -> SourcePiece:
+  """The span's frames from fcamera.hevc: the parameter sets plus the GOPs from the keyframe before the span.
+
+  loggerd writes the file as the parameter sets followed by every packet it logs in roadEncodeIdx, in that
+  order, so packet n starts at header + the lengths of packets 0..n-1. The frames are found by camera frame id,
+  the same ids the qcamera frames of the span carry, so the data stays on the frames the driver picked.
+  """
+  path = os.path.join(segment_path, ORIGINAL_NAME)
+  try:
+    size = os.path.getsize(path)
+  except OSError as exc:
+    raise NoOriginal("no fcamera") from exc
+  try:
+    low = sb.encode_packets(events, "qRoadEncodeIdx")
+    packets = sb.encode_packets(events, "roadEncodeIdx")
+  except sb.ShareBundleError as exc:
+    raise NoOriginal(str(exc)) from exc
+  if not packets or span.last >= len(low):
+    raise NoOriginal("no index")
+  want = [p.frame_id for p in low[span.first:span.last + 1]]
+  where = {p.frame_id: n for n, p in enumerate(packets)}
+  first = where.get(want[0])
+  if first is None:
+    raise NoOriginal("frame not in the original")
+  last = first + len(want) - 1
+  if last >= len(packets) or [p.frame_id for p in packets[first:last + 1]] != want:
+    raise NoOriginal("frames differ")
+  header = size - sum(p.size for p in packets)
+  if not 0 < header <= HEADER_MAX_BYTES:
+    raise NoOriginal("the file does not match its log")
+  key = next((n for n in range(first, -1, -1) if packets[n].key), None)
+  if key is None:
+    raise NoOriginal("no keyframe")
+  offsets = [header]
+  for p in packets[:-1]:
+    offsets.append(offsets[-1] + p.size)
+  start, end = offsets[key], offsets[last] + packets[last].size
+  if end - start + header > ORIGINAL_MAX_BYTES:
+    raise NoOriginal("too big")
+  with open(path, "rb") as f:
+    if not (_starts_with_code(f, 0) and _starts_with_code(f, header) and _starts_with_code(f, start)):
+      raise NoOriginal("the file does not match its log")
+  return SourcePiece(path, ((0, header), (start, end)), first - key, last - key, last - key + 1)
+
+
 def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -> list[Any]:
   """The messages a clip needs from one rlog, sorted by time. Checks ``should_stop`` as it goes."""
   import bz2
@@ -171,12 +260,19 @@ def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -
 
 def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASHCAM_ROOT,
                  reader: Callable[..., Iterable[Any]] = default_reader,
-                 should_stop: Callable[[], bool] = lambda: False) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[str]]:
-  """Driving data for the range (gzip JSON and its meta) plus the qcamera files that hold it."""
+                 should_stop: Callable[[], bool] = lambda: False,
+                 original: bool = True) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[SourcePiece]]:
+  """Driving data for the range (gzip JSON and its meta) plus the pieces of video that hold it.
+
+  The range is in the qcamera player's frames. With ``original`` the same camera frames go from fcamera.hevc when
+  every segment of the range has it and it lines up with the log (meta "video" says which went).
+  """
   logs: dict[str, tuple[list[Any], list[int]]] = {}
 
   def frame_count(name: str) -> int:
     if name not in logs:
+      if should_stop():
+        raise sb.ShareStopped()
       folder = os.path.join(root, name)
       source_path(folder)
       events = list(reader(rlog_path(folder), should_stop))
@@ -188,7 +284,16 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
       spans = sb.plan_spans(route_segments(segment, root), segment, start_s, end_s, frame_count)
     except sb.ShareBundleError as exc:
       raise ShareError(_plan_message(str(exc))) from exc
-    sources = [source_path(os.path.join(root, span.name)) for span in spans]
+    video, sources = VIDEO_LOW, []
+    if original:
+      try:
+        sources = [original_piece(os.path.join(root, s.name), logs[s.name][0], s) for s in spans]
+        video = VIDEO_ORIGINAL
+      except NoOriginal as exc:
+        print(f"[clip-share] sending the qcamera: {exc}", flush=True)
+        sources = []
+    if not sources:
+      sources = [low_piece(os.path.join(root, s.name), len(logs[s.name][1]), s) for s in spans]
     builder = sb.ClipBuilder()
     for span in spans:
       events, eofs = logs[span.name]
@@ -202,7 +307,7 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
       raise ShareError("이 구간의 주행 기록을 읽지 못했어요.") from exc
     if should_stop():
       raise sb.ShareStopped()
-    return encode_bundle(bundle), bundle["meta"] | {"frames": bundle["frames"]}, spans, sources
+    return encode_bundle(bundle), bundle["meta"] | {"frames": bundle["frames"], "video": video}, spans, sources
   except sb.ShareStopped as exc:
     raise ShareError(STOPPED_MESSAGE) from exc
 
@@ -216,6 +321,7 @@ def _plan_message(code: str) -> str:
     "start is past the segment": "시작 위치가 구간 밖이에요.",
     "the range runs into a segment that is not on the device": "다음 구간이 기기에 없어서 그만큼 공유할 수 없어요.",
     "the log does not cover the range": "주행 기록에 이 구간의 일부 프레임이 없어요. 범위를 조금 옮겨 보세요.",
+    "the video restarted inside the segment": "이 구간은 녹화가 중간에 다시 시작돼서 영상과 기록을 맞출 수 없어요. 다른 구간을 골라 주세요.",
   }.get(code, "범위를 확인해 주세요.")
 
 
@@ -266,7 +372,8 @@ def mark_share(share_id: str, path: str = SHARES_PATH, **fields: Any) -> None:
 
 def public_share(entry: dict[str, Any]) -> dict[str, Any]:
   """What the page sees: everything but the delete key."""
-  return {k: entry.get(k) for k in ("id", "url", "title", "note", "segment", "start", "end", "durationS", "created", "state")}
+  return {k: entry.get(k) for k in ("id", "url", "title", "note", "segment", "start", "end", "durationS", "created", "state",
+                                    "video")}
 
 
 def safe_link(value: Any) -> str:
@@ -279,7 +386,7 @@ def job_snapshot(job: dict[str, Any] | None) -> dict[str, Any] | None:
   if not job:
     return None
   return {k: job.get(k) for k in ("id", "phase", "message", "percent", "url", "error", "segment", "start", "end",
-                                  "title", "started", "updated")}
+                                  "title", "started", "updated", "original", "video")}
 
 
 def current_job() -> dict[str, Any] | None:
@@ -339,20 +446,37 @@ async def _guard(awaitable: Any, onroad: Callable[[], bool]) -> Any:
   try:
     while True:
       done, _ = await asyncio.wait({task}, timeout=ONROAD_POLL_S)
-      if done:
-        return task.result()
-      if onroad():
+      if onroad():   # checked before taking a result: a step that just finished does not outrun the car
         task.cancel()
         await asyncio.wait({task})
         raise ShareError(STOPPED_MESSAGE)
+      if done:
+        return task.result()
   except asyncio.CancelledError:
     task.cancel()
     raise
 
 
-def _read_file(path: str) -> bytes:
+def _read_range(path: str, offset: int, size: int) -> bytes:
   with open(path, "rb") as f:
-    return f.read()
+    f.seek(offset)
+    data = f.read(size)
+  if len(data) != size:
+    raise ShareError("영상 파일을 끝까지 읽지 못했어요.")
+  return data
+
+
+async def _piece_body(piece: SourcePiece, check: Callable[[], None], sent: Callable[[int], None]) -> AsyncIterator[bytes]:
+  """The piece's bytes, a few MiB at a time, checking the car between reads."""
+  for start, end in piece.ranges:
+    pos = start
+    while pos < end:
+      check()
+      size = min(UPLOAD_CHUNK, end - pos)
+      chunk = await _run_in_thread(lambda pos=pos, size=size: _read_range(piece.path, pos, size))
+      pos += size
+      sent(size)
+      yield chunk
 
 
 async def run_share(job: dict[str, Any], *, root: str = DASHCAM_ROOT, server: str | None = None,
@@ -366,8 +490,10 @@ async def run_share(job: dict[str, Any], *, root: str = DASHCAM_ROOT, server: st
       raise ShareError(STOPPED_MESSAGE)
     _set(job, phase=PHASE_BUILDING, message="주행 기록을 읽는 중", percent=3)
     data, meta, spans, sources = await _guard(_run_in_thread(
-      lambda: build_bundle(job["segment"], job["start"], job["end"], root=root, reader=reader, should_stop=onroad)), onroad)
-    await _guard(_upload(job, server, data, meta, spans, sources, made, shares_path, poll_interval), onroad)
+      lambda: build_bundle(job["segment"], job["start"], job["end"], root=root, reader=reader, should_stop=onroad,
+                           original=bool(job.get("original", True)))), onroad)
+    _set(job, video=meta.get("video") or VIDEO_LOW)
+    await _guard(_upload(job, server, data, meta, spans, sources, made, shares_path, poll_interval, onroad), onroad)
   except ShareError as exc:
     _set(job, phase=PHASE_FAILED, error=str(exc), message=str(exc))
     if exc.keep:
@@ -387,13 +513,26 @@ async def run_share(job: dict[str, Any], *, root: str = DASHCAM_ROOT, server: st
 
 
 async def _upload(job: dict[str, Any], server: str, data: bytes, meta: dict[str, Any], spans: list[sb.SegmentSpan],
-                  sources: list[str], made: dict[str, str], shares_path: str, poll_interval: float) -> None:
+                  sources: list[SourcePiece], made: dict[str, str], shares_path: str, poll_interval: float,
+                  onroad: Callable[[], bool] = lambda: False) -> None:
+  stopped = False
+
+  def check() -> None:
+    """Between every step: the guard polls too, but a step that ends right as the car turns on must not go on."""
+    nonlocal stopped
+    if onroad():
+      stopped = True
+      raise ShareError(STOPPED_MESSAGE)
+
+  video = meta.get("video") or VIDEO_LOW
   timeout = ClientTimeout(total=None, connect=20, sock_read=120)
   async with ClientSession(timeout=timeout) as session:
+    check()
     _set(job, phase=PHASE_UPLOADING, message="서버에 올리는 중", percent=25)
     body = {
       "device": job.get("device") or device_hash(),
-      "sources": [{"first": s.first, "last": s.last} for s in spans],
+      "video": video,
+      "sources": [{"first": p.first, "last": p.last, "total": p.total} for p in sources],
       "startWallMs": meta.get("startWallMs"),
       "title": job.get("title") or "",
       "note": job.get("note") or "",
@@ -412,27 +551,41 @@ async def _upload(job: dict[str, Any], server: str, data: bytes, meta: dict[str,
     entry = {"id": clip_id, "url": url, "deleteKey": delete_key, "title": job.get("title") or "",
              "note": job.get("note") or "", "segment": job["segment"], "start": job["start"], "end": job["end"],
              "durationS": round(int(meta.get("frames") or 0) / sb.FPS, 1), "created": int(time.time()),
-             "state": "uploading"}
+             "state": "uploading", "video": video}
     add_share(entry, shares_path)
     made.update(id=clip_id, deleteKey=delete_key)
     headers = {"Authorization": f"Bearer {token}"}
 
-    total = len(data) + sum(os.path.getsize(p) for p in sources)
-    sent = 0
+    total = len(data) + sum(p.size for p in sources)
+    sent = len(data)
+    check()
     async with session.put(f"{server}/api/v1/clips/{clip_id}/data", data=data,
                            headers={**headers, "Content-Type": "application/gzip"}) as resp:
       if resp.status != 200:
         raise ShareError(_server_message(resp.status, await _json(resp)))
-    sent += len(data)
-    for index, path in enumerate(sources):
-      _set(job, percent=25 + int(55 * sent / max(1, total)))
-      payload = await _run_in_thread(lambda path=path: _read_file(path))
-      async with session.put(f"{server}/api/v1/clips/{clip_id}/source/{index}", data=payload,
-                             headers={**headers, "Content-Type": "video/mp2t"}) as resp:
-        if resp.status != 200:
-          raise ShareError(_server_message(resp.status, await _json(resp)))
-      sent += len(payload)
 
+    def progress(size: int) -> None:
+      nonlocal sent
+      sent += size
+      _set(job, percent=25 + int(55 * sent / max(1, total)))
+
+    content_type = "video/hevc" if video == VIDEO_ORIGINAL else "video/mp2t"
+    for index, piece in enumerate(sources):
+      check()
+      try:
+        # Content-Length up front: the server takes no chunked uploads, and a short read fails the PUT
+        async with session.put(f"{server}/api/v1/clips/{clip_id}/source/{index}", data=_piece_body(piece, check, progress),
+                               headers={**headers, "Content-Type": content_type, "Content-Length": str(piece.size)}) as resp:
+          if resp.status != 200:
+            raise ShareError(_server_message(resp.status, await _json(resp)))
+      except ShareError:
+        raise
+      except Exception:
+        if stopped:
+          raise ShareError(STOPPED_MESSAGE) from None
+        raise
+
+    check()
     _set(job, phase=PHASE_PROCESSING, message="서버에서 영상을 자르는 중", percent=82)
     async with session.post(f"{server}/api/v1/clips/{clip_id}/finish", headers=headers) as resp:
       if resp.status != 200:
@@ -440,10 +593,12 @@ async def _upload(job: dict[str, Any], server: str, data: bytes, meta: dict[str,
     deadline = time.monotonic() + PROCESS_TIMEOUT_S
     while True:
       await asyncio.sleep(poll_interval)
+      check()
       async with session.get(f"{server}/api/v1/clips/{clip_id}/status", headers=headers) as resp:
         status = await _json(resp)
       state = status.get("state")
       if state == "ready":
+        check()
         break
       if state == "failed":
         raise ShareError("서버에서 영상을 만들지 못했어요.")
@@ -462,17 +617,27 @@ async def _discard(server: str, made: dict[str, str], shares_path: str) -> None:
   """
   if not made.get("id"):
     return
-  status = 0
-  try:
-    async with ClientSession(timeout=ClientTimeout(total=10)) as session:
-      async with session.post(f"{server}/api/v1/clips/{made['id']}/delete", headers={"X-Delete-Key": made["deleteKey"]}) as resp:
-        status = resp.status
-  except Exception:
-    status = 0
-  if status in (200, 404):
+  if await _server_delete(server, made["id"], made["deleteKey"]) is None:
     remove_share(made["id"], shares_path)
   else:
     mark_share(made["id"], shares_path, state="failed")
+
+
+async def _server_delete(server: str, share_id: str, delete_key: str, timeout: float = 10) -> str | None:
+  """Ask the clip server to delete a clip. None when it is surely gone, else why not (for the driver).
+
+  Gone means the server answered for this clip id: {"deleted": id} or a 404 that says {"gone": true}. Any other
+  answer (a proxy's 404, a server error, no answer) keeps the delete key so the clip can still be removed.
+  """
+  try:
+    async with ClientSession(timeout=ClientTimeout(total=timeout)) as session:
+      async with session.post(f"{server}/api/v1/clips/{share_id}/delete", headers={"X-Delete-Key": delete_key}) as resp:
+        status, body = resp.status, await _json(resp)
+  except Exception:
+    return "공유 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."
+  if (status == 200 and body.get("deleted") == share_id) or (status == 404 and body.get("gone") is True):
+    return None
+  return f"공유 서버가 지우지 않았어요 ({status})."
 
 
 def _server_message(status: int, body: dict[str, Any]) -> str:
@@ -532,6 +697,7 @@ async def api_share_start(request: web.Request) -> web.Response:
     "id": uuid.uuid4().hex[:12], "phase": PHASE_BUILDING, "message": "준비 중", "percent": 0, "url": "", "error": "",
     "segment": segment, "start": start, "end": end, "title": one_line(body.get("title"), TITLE_MAX),
     "note": one_line(body.get("note"), NOTE_MAX), "device": device_hash(), "started": time.time(), "updated": time.time(),
+    "original": body.get("original", True) is not False, "video": "",
   }
   task = asyncio.get_running_loop().create_task(run_share(_job))
   _job["_task"] = task
@@ -555,15 +721,9 @@ async def api_share_delete(request: web.Request) -> web.Response:
   entry = next((s for s in load_shares() if s.get("id") == share_id), None)
   if entry is None:
     return web.json_response({"ok": False, "error": "목록에 없는 공유예요."}, status=404)
-  try:
-    async with ClientSession(timeout=ClientTimeout(total=15)) as session:
-      async with session.post(f"{share_server_url()}/api/v1/clips/{share_id}/delete",
-                              headers={"X-Delete-Key": str(entry.get("deleteKey") or "")}) as resp:
-        status = resp.status
-  except Exception:
-    return web.json_response({"ok": False, "error": "공유 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."}, status=502)
-  if status not in (200, 404):
-    return web.json_response({"ok": False, "error": f"공유 서버가 지우지 않았어요 ({status})."}, status=502)
+  problem = await _server_delete(share_server_url(), share_id, str(entry.get("deleteKey") or ""), timeout=15)
+  if problem:
+    return web.json_response({"ok": False, "error": problem}, status=502)
   remove_share(share_id)
   return web.json_response({"ok": True})
 

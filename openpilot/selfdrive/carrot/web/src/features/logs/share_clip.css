@@ -200,6 +200,33 @@
   min-height: 3.5rem;
 }
 
+.clip-share__check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-sm);
+  cursor: pointer;
+}
+
+.clip-share__check input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--md-primary);
+}
+
+.clip-share__checkText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.clip-share__hint {
+  color: var(--md-on-surface-var);
+  font-size: 0.8125rem;
+}
+
 .clip-share__status {
   display: flex;
   flex-direction: column;

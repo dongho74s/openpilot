@@ -66,6 +66,24 @@ function copyText(text) {
   return Promise.resolve(false);
 }
 
+const ORIGINAL_KEY = "carrot.clipShare.original";
+
+function readOriginalChoice() {
+  try {
+    return window.localStorage.getItem(ORIGINAL_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function saveOriginalChoice(on) {
+  try {
+    window.localStorage.setItem(ORIGINAL_KEY, on ? "1" : "0");
+  } catch {
+    // a private window: the choice lasts until the sheet closes
+  }
+}
+
 function toast(message, tone = "") {
   if (typeof showAppToast === "function") showAppToast(message, tone ? { tone } : undefined);
 }
@@ -166,7 +184,19 @@ export function openClipShareSheet(options = {}) {
   noteInput.rows = 2;
   noteInput.placeholder = tx("note_placeholder", "What happens here? (optional)");
   noteInput.setAttribute("aria-label", tx("note_label", "Note"));
-  form.append(lengthRow, bar, rangeRow, titleInput, noteInput);
+  // Original quality: fcamera.hevc when the device recorded it (RecordRoadCam), else the qcamera goes anyway.
+  const originalRow = el("label", "clip-share__check");
+  const originalBox = el("input");
+  originalBox.type = "checkbox";
+  originalBox.checked = readOriginalChoice();
+  originalBox.addEventListener("change", () => saveOriginalChoice(originalBox.checked));
+  const originalText = el("span", "clip-share__checkText");
+  originalText.append(
+    el("span", "", tx("original", "Original quality when the device has it")),
+    el("small", "clip-share__hint", tx("original_hint", "Uploads more: about 6–13 MB per 10 s.")),
+  );
+  originalRow.append(originalBox, originalText);
+  form.append(lengthRow, bar, rangeRow, titleInput, noteInput, originalRow);
 
   // --- progress and result
   const status = el("div", "clip-share__status");
@@ -267,7 +297,10 @@ export function openClipShareSheet(options = {}) {
     if (url) {
       linkInput.value = url;
       openLink.href = url;
-      statusText.textContent = tx("ready", "Link ready. Anyone with it can watch.");
+      const quality = job.video === "hevc"
+        ? tx("ready_original", "In original quality.")
+        : (job.original ? tx("ready_low", "No usable original video on the device, so it is in low quality.") : "");
+      statusText.textContent = [tx("ready", "Link ready. Anyone with it can watch."), quality].filter(Boolean).join(" ");
     }
     const done = TERMINAL.has(phase);
     startBtn.hidden = phase === "ready";
@@ -299,6 +332,7 @@ export function openClipShareSheet(options = {}) {
           end: range.end,
           title: titleInput.value.trim(),
           note: noteInput.value.trim(),
+          original: originalBox.checked,
         }),
       });
       showJob(job);
@@ -346,7 +380,8 @@ export function openClipShareSheet(options = {}) {
       const when = Number(share.created) > 0
         ? new Date(Number(share.created) * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
         : "";
-      const meta = [`${Math.round(Number(share.durationS) || 0)}${tx("seconds_short", "s")}`, when].filter(Boolean).join(" · ");
+      const meta = [`${Math.round(Number(share.durationS) || 0)}${tx("seconds_short", "s")}`,
+        share.video === "hevc" ? tx("quality_original", "Original") : "", when].filter(Boolean).join(" · ");
       text.appendChild(el("span", "", meta));
       if (share.note) text.appendChild(el("span", "clip-share__itemNote", share.note));
       if (share.state === "failed") {

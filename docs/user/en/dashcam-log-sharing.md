@@ -109,8 +109,10 @@ To show someone a moment from a drive, you can share a stretch of the dashcam vi
 1. Park safely with the car off (offroad) and open a segment's video in `Logs > Dashcam`.
 2. Pause at the moment to share and press `Share this stretch` at the top.
 3. Choose a length (10, 20, 30 or 60 s) and move the range by tapping the bar or with the 5 s buttons. If the next segment's video is on the device, the range can run on into it, up to 60 s.
-4. Optionally add a title and a note (200 characters), then press `Make link`.
-5. The progress shows the device reading the drive log, uploading, and the server cutting the video (these status lines are in Korean). Then the link appears; `Copy` it and send it. It usually takes about a minute.
+4. Optionally add a title and a note (200 characters). `Original quality` is on by default; turn it off to save data.
+5. Press `Make link`. The progress shows the device reading the drive log, uploading, and the server cutting the video (these status lines are in Korean). Then the link appears; `Copy` it and send it. It usually takes about a minute, longer in original quality for the larger upload.
+
+- **Original quality:** when the device kept the road camera's original video (`fcamera.hevc`), the clip is made from it. The original is kept only while the `Record RoadCam` setting (RecordRoadCam) is 1 or more, from the next drive on. Without a usable original, the clip is made from the low-quality video (`qcamera`) and the finished message says so. The original uploads about 6–13 MB per 10 s (the low-quality video is about 2 MB per one-minute segment).
 
 - Links you made stay under `My shared clips` in the same sheet, where you can copy them again or `Delete` them. A deleted clip may still open for a few minutes.
 - Sharing stops at once if the car is turned on, and does not start while driving. One share runs at a time.

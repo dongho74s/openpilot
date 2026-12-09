@@ -78,7 +78,25 @@ def _event(which, mono, **fields):
   return ev
 
 
-def synthetic_segment(frames=60, alerts=((20, 29),), lat_from=10):
+GOP = 20
+HEADER = b"\x00\x00\x00\x01\x40\x01" + bytes(82)   # 88 bytes of parameter sets, a VPS first
+
+
+def packet_size(i):
+  return 300 + (i % 7) * 11
+
+
+def packet_bytes(i):
+  return b"\x00\x00\x00\x01" + bytes([i % 256]) * (packet_size(i) - 4)
+
+
+def synthetic_segment(frames=60, alerts=((20, 29),), lat_from=10, original_skip=0):
+  """One segment of ``frames`` camera frames with carState every 10 ms.
+
+  The wheel angle equals the time in centiseconds since T0, so the value a frame shows names the carState it took.
+  The original video (roadEncodeIdx) holds the same camera frames from ``original_skip`` on: its encoder started
+  later, so its file and frame numbers differ from the qcamera's while the camera frame ids match.
+  """
   """One segment of ``frames`` camera frames with carState every 10 ms.
 
   The wheel angle equals the time in centiseconds since T0, so the value a frame shows names the carState it took.
@@ -110,7 +128,17 @@ def synthetic_segment(frames=60, alerts=((20, 29),), lat_from=10):
     idx = _event("qRoadEncodeIdx", eof + 20_000_000)  # the encoder logs after the frame was taken
     idx.qRoadEncodeIdx.segmentId = i
     idx.qRoadEncodeIdx.timestampEof = eof
+    idx.qRoadEncodeIdx.frameId = 5000 + i
     events.append(idx)
+    if i >= original_skip:
+      n = i - original_skip
+      road = _event("roadEncodeIdx", eof + 25_000_000)
+      road.roadEncodeIdx.segmentId = n
+      road.roadEncodeIdx.timestampEof = eof
+      road.roadEncodeIdx.frameId = 5000 + i
+      road.roadEncodeIdx.len = packet_size(n)
+      road.roadEncodeIdx.flags = sb.KEYFRAME_FLAG if n % GOP == 0 else 0
+      events.append(road)
     cc = _event("carControl", eof - 1_000_000, latActive=i >= lat_from)
     cc.carControl.actuators.torque = 0.25
     events.append(cc)
@@ -168,13 +196,16 @@ def test_the_same_alert_twice_is_two_spans():
 
 
 # ------------------------------------------------------------------------------------------ share job
-def _make_route(tmp_path, numbers):
+def _make_route(tmp_path, numbers, original_frames=0):
+  """Segment folders; with ``original_frames`` an fcamera.hevc laid out as loggerd writes it."""
   root = tmp_path / "realdata"
   for n in numbers:
     seg = root / f"{ROUTE}--{n}"
     seg.mkdir(parents=True)
     (seg / "rlog.zst").write_bytes(b"x")
     (seg / "qcamera.ts").write_bytes(bytes([0x47]) + bytes(187) + bytes([0x47]) + bytes(187))
+    if original_frames:
+      (seg / "fcamera.hevc").write_bytes(HEADER + b"".join(packet_bytes(i) for i in range(original_frames)))
   return root
 
 
@@ -197,8 +228,70 @@ def test_build_bundle_reads_each_segment_and_lists_sources(tmp_path):
   bundle = json.loads(gzip.decompress(data))
   assert bundle["frames"] == 40 and meta["frames"] == 40 and meta["car"] == "CHEVROLET_TRAVERSE"
   assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 10, 49)]
-  assert sources == [str(root / f"{ROUTE}--3" / "qcamera.ts")]
+  assert meta["video"] == "ts"
+  assert [(p.path, p.first, p.last, p.total) for p in sources] == [(str(root / f"{ROUTE}--3" / "qcamera.ts"), 10, 49, 60)]
   assert calls == [str(root / f"{ROUTE}--3" / "rlog.zst")]
+
+
+def _original_bytes(piece):
+  out = b""
+  with open(piece.path, "rb") as f:
+    for start, end in piece.ranges:
+      f.seek(start)
+      out += f.read(end - start)
+  return out
+
+
+def test_the_original_video_goes_when_the_device_has_it(tmp_path):
+  # The original encoder started 3 frames after the qcamera's: the same camera frames sit 3 packets earlier in its file.
+  root = _make_route(tmp_path, [3], original_frames=57)
+  data, meta, spans, sources = share.build_bundle(f"{ROUTE}--3", 1.5, 2.5, root=str(root),
+                                                  reader=lambda p, stop: synthetic_segment(frames=60, original_skip=3))
+  assert meta["video"] == "hevc" and spans == [sb.SegmentSpan(f"{ROUTE}--3", 30, 49)]
+  piece = sources[0]
+  # qcamera frames 30..49 are original packets 27..46; the piece starts at the keyframe before them (packet 20)
+  assert (piece.first, piece.last, piece.total) == (7, 26, 27)
+  expected = HEADER + b"".join(packet_bytes(i) for i in range(20, 47))
+  assert _original_bytes(piece) == expected and piece.size == len(expected)
+  bundle = json.loads(gzip.decompress(data))
+  assert bundle["frames"] == 20   # the data stays on the frames picked in the qcamera player
+
+
+def test_the_qcamera_goes_when_the_original_does_not_match_its_log(tmp_path):
+  root = _make_route(tmp_path, [3], original_frames=57)
+  with open(root / f"{ROUTE}--3" / "fcamera.hevc", "ab") as f:
+    f.write(bytes(100_000))   # more bytes than the log accounts for: offsets cannot be trusted
+  _, meta, _, sources = share.build_bundle(f"{ROUTE}--3", 1.5, 2.5, root=str(root),
+                                           reader=lambda p, stop: synthetic_segment(frames=60, original_skip=3))
+  assert meta["video"] == "ts" and sources[0].path.endswith("qcamera.ts")
+
+
+def test_the_qcamera_goes_when_the_original_lacks_a_frame(tmp_path):
+  root = _make_route(tmp_path, [3], original_frames=57)
+  events = [ev for ev in synthetic_segment(frames=60, original_skip=3)
+            if not (ev.which() == "roadEncodeIdx" and ev.roadEncodeIdx.frameId == 5040)]
+  _, meta, _, _ = share.build_bundle(f"{ROUTE}--3", 1.5, 2.5, root=str(root), reader=lambda p, stop: events)
+  assert meta["video"] == "ts"
+
+
+def test_the_qcamera_goes_when_asked(tmp_path):
+  root = _make_route(tmp_path, [3], original_frames=57)
+  _, meta, _, _ = share.build_bundle(f"{ROUTE}--3", 1.5, 2.5, root=str(root), original=False,
+                                     reader=lambda p, stop: synthetic_segment(frames=60, original_skip=3))
+  assert meta["video"] == "ts"
+
+
+def test_a_restarted_encoder_refuses_the_segment(tmp_path):
+  # encoderd restarted inside the segment: its numbers start over while the file keeps both runs
+  events = synthetic_segment(frames=60)
+  again = _event("qRoadEncodeIdx", T0 + 60 * FRAME_NS + 30_000_000)
+  again.qRoadEncodeIdx.segmentId = 5
+  again.qRoadEncodeIdx.timestampEof = T0 + 60 * FRAME_NS
+  again.qRoadEncodeIdx.frameId = 9999
+  events.append(again)
+  root = _make_route(tmp_path, [3])
+  with pytest.raises(share.ShareError, match="다시 시작"):
+    share.build_bundle(f"{ROUTE}--3", 0.5, 2.5, root=str(root), reader=lambda p, stop: events)
 
 
 def test_build_bundle_refuses_a_range_past_a_short_last_segment(tmp_path):
@@ -265,6 +358,7 @@ class FakeClipServer:
     self.created = None
     self.data = None
     self.sources = {}
+    self.source_headers = {}
     self.deleted = []
     self.status_after = status_after
     self.fail = fail or {}
@@ -302,6 +396,7 @@ class FakeClipServer:
     self._auth(request)
     n = request.match_info["n"]
     self.calls.append(f"source{n}")
+    self.source_headers[n] = dict(request.headers)
     self.sources[n] = await request.read()
     await asyncio.sleep(self.source_delay)  # a slow mobile upload
     return web.json_response({"ok": True})
@@ -318,11 +413,15 @@ class FakeClipServer:
 
   async def delete(self, request):
     self.deleted.append(request.headers.get("X-Delete-Key"))
-    return web.json_response({"ok": self.delete_status == 200}, status=self.delete_status)
+    if self.delete_status == 200:
+      return web.json_response({"ok": True, "deleted": request.match_info["id"]})
+    if self.delete_status == "gone":
+      return web.json_response({"ok": False, "gone": True}, status=404)
+    return web.json_response({"ok": False}, status=self.delete_status)
 
 
-def _run_job(tmp_path, fake, onroad=lambda: False, start=0.5, end=2.5):
-  root = _make_route(tmp_path, [3])
+def _run_job(tmp_path, fake, onroad=lambda: False, start=0.5, end=2.5, original_frames=0, original_skip=0):
+  root = _make_route(tmp_path, [3], original_frames=original_frames)
   shares_path = str(tmp_path / "state" / "clip_shares.json")
   job = {"segment": f"{ROUTE}--3", "start": start, "end": end, "title": "퇴근길", "note": "핸들이 늦어요", "device": "d" * 20}
 
@@ -334,7 +433,7 @@ def _run_job(tmp_path, fake, onroad=lambda: False, start=0.5, end=2.5):
     port = site._server.sockets[0].getsockname()[1]
     try:
       await share.run_share(job, root=str(root), server=f"http://127.0.0.1:{port}/clip",
-                            reader=lambda p, stop: synthetic_segment(frames=60), onroad=onroad,
+                            reader=lambda p, stop: synthetic_segment(frames=60, original_skip=original_skip), onroad=onroad,
                             shares_path=shares_path, poll_interval=0.01)
     finally:
       await runner.cleanup()
@@ -348,7 +447,7 @@ def test_share_job_uploads_data_and_video_then_keeps_the_link(tmp_path):
   job, shares_path = _run_job(tmp_path, fake)
   assert job["phase"] == "ready" and job["url"] == "https://clip.hyuklee.cc/AbCdEf1234", job
   assert fake.calls == ["create", "data", "source0", "finish"]
-  assert fake.created["sources"] == [{"first": 10, "last": 49}]
+  assert fake.created["sources"] == [{"first": 10, "last": 49, "total": 60}] and fake.created["video"] == "ts"
   assert fake.created["title"] == "퇴근길" and fake.created["note"] == "핸들이 늦어요" and fake.created["car"] == "CHEVROLET_TRAVERSE"
   assert fake.created["device"] == "d" * 20 and fake.created["route"] == ROUTE
   data = json.loads(gzip.decompress(fake.data))
@@ -358,6 +457,40 @@ def test_share_job_uploads_data_and_video_then_keeps_the_link(tmp_path):
   assert [s["id"] for s in saved] == ["AbCdEf1234"] and saved[0]["deleteKey"] == "dk"
   assert "deleteKey" not in share.public_share(saved[0])
   assert oct(os.stat(shares_path).st_mode & 0o777) == "0o600"
+
+
+def test_share_job_streams_the_original_with_its_length(tmp_path, monkeypatch):
+  monkeypatch.setattr(share, "UPLOAD_CHUNK", 1000)   # several reads per piece
+  fake = FakeClipServer()
+  job, shares_path = _run_job(tmp_path, fake, start=1.5, end=2.5, original_frames=57, original_skip=3)
+  assert job["phase"] == "ready" and job["video"] == "hevc", job
+  assert fake.created["video"] == "hevc" and fake.created["sources"] == [{"first": 7, "last": 26, "total": 27}]
+  expected = HEADER + b"".join(packet_bytes(i) for i in range(20, 47))
+  assert fake.sources["0"] == expected
+  headers = fake.source_headers["0"]
+  assert headers.get("Content-Length") == str(len(expected)) and "Transfer-Encoding" not in headers
+  assert share.load_shares(shares_path)[0]["video"] == "hevc"
+
+
+def test_a_step_that_ends_as_the_car_turns_on_does_not_go_on(tmp_path):
+  fake = FakeClipServer()
+  state = {"reads": 0}
+
+  def onroad():   # off for the first checks, then on: the data PUT is the last thing sent
+    state["reads"] += 1
+    return "data" in fake.calls
+
+  job, _ = _run_job(tmp_path, fake, onroad=onroad)
+  assert job["phase"] == "failed" and "주행이 시작돼서" in job["error"]
+  assert "source0" not in fake.calls and "finish" not in fake.calls
+
+
+def test_guard_checks_the_car_before_taking_a_result():
+  async def quick():
+    return "done"
+
+  with pytest.raises(share.ShareError, match="주행이 시작돼서"):
+    asyncio.run(share._guard(quick(), lambda: True))
 
 
 def test_share_job_stops_mid_upload_when_the_car_turns_on_and_drops_the_half_made_clip(tmp_path, monkeypatch):
@@ -381,6 +514,18 @@ def test_a_failed_share_keeps_its_delete_key_until_the_server_drops_it(tmp_path)
   assert share.public_share(saved[0])["state"] == "failed"
 
 
+def test_a_404_that_does_not_say_gone_keeps_the_key(tmp_path):
+  fake = FakeClipServer(fail={"data": 500}, delete_status=404)   # a proxy's 404, not the clip server's answer
+  job, shares_path = _run_job(tmp_path, fake)
+  assert [s["state"] for s in share.load_shares(shares_path)] == ["failed"]
+
+
+def test_a_clip_the_server_says_is_gone_is_forgotten(tmp_path):
+  fake = FakeClipServer(fail={"data": 500}, delete_status="gone")
+  job, shares_path = _run_job(tmp_path, fake)
+  assert share.load_shares(shares_path) == []
+
+
 def test_every_delete_key_is_kept(tmp_path):
   path = str(tmp_path / "clip_shares.json")
   for i in range(150):
@@ -395,9 +540,19 @@ def test_unknown_ignition_counts_as_on():
 
   class Off:
     def get_bool(self, key):
+      return key == "IsOffroad"
+
+  class NotSaid:   # neither value written yet (just booted, or the key is missing)
+    def get_bool(self, key):
       return False
 
+  class On:
+    def get_bool(self, key):
+      return key == "IsOnroad"
+
   assert share.is_onroad(Broken()) is True
+  assert share.is_onroad(NotSaid()) is True
+  assert share.is_onroad(On()) is True
   assert share.is_onroad(Off()) is False
 
 
