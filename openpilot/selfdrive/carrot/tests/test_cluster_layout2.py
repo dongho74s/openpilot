@@ -428,7 +428,7 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
         assert ink((180, 120, 390, 270)) > 300, "speed digits"
         assert ink((1462, 112, 1850, 300)) > 300, "card contents"
         if state is navi:
-          assert ink((1466, 218, 1556, 242)) > 150, "the turn after it, under the turn tile"
+          assert ink((1458, 198, 1536, 216)) > 150, "the turn after it, under the turn tile"
         box = L2.car_box(0.94, L2.scene_depth(23.8))
         blue = sum(1 for y in range(int(box.ground_y - box.height), int(box.ground_y))
                    for x in range(int(box.center_x - box.width / 2), int(box.center_x + box.width / 2))

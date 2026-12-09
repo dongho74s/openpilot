@@ -672,22 +672,32 @@ class Layout2DrawMixin:
                      (cx + 7.0, cy + 5.5), (cx + 8.5, cy + 4.0), (cx + 8.5, cy - 4.5), (cx + 6.0, cy - 7.0)], w, color)
 
   def _l2_card(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    """The right column: the car's card; while navigating, a small turn card (as the Navdy HUD kept the turn apart)
+    over the arrival / remaining card."""
     x0, y0, w, h = 1432.0, 84.0, 448.0, 352.0
+    if not L2.guidance_visible(state.route_guidance):
+      self._l2_card_frame(x0, y0, w, h, pal)
+      self._l2_vehicle_card(state, pal, x0, y0, w, h)
+      return
+    # display mode 3 put the map in the card; it is left out for now (L2_MAP_CARD), so 3 draws as 2
+    map_frame = self._l2_map_frame(state) \
+      if L2_MAP_CARD and getattr(self, "display_layout", None) == CLUSTER_DISPLAY_MODE_LAYOUT2_MAP else None
+    if map_frame is not None:
+      self._l2_card_frame(x0, y0, w, h, pal)
+      self._l2_map_card(state, pal, x0, y0, w, h, map_frame)
+      return
+    self._l2_card_frame(x0, y0, w, L2_TBT_CARD_H, pal, 26.0)
+    self._l2_tbt_card(state, pal, x0, y0, w, L2_TBT_CARD_H)
+    y1 = y0 + L2_TBT_CARD_H + L2_CARD_GAP
+    self._l2_card_frame(x0, y1, w, y0 + h - y1, pal, 26.0)
+    self._l2_route_card(state, pal, x0, y1, w, y0 + h - y1)
+
+  def _l2_card_frame(self, x0, y0, w, h, pal: L2.Layout2Palette, radius: float = 30.0) -> None:
     if not self._layout2_is_dark():
       for grow, alpha in ((18.0, 3), (10.0, 4), (4.0, 5)):
-        self._l2_rounded(x0 - grow, y0 + 10.0 - grow * 0.4, w + grow * 2, h + grow * 0.8, 30.0 + grow,
+        self._l2_rounded(x0 - grow, y0 + 10.0 - grow * 0.4, w + grow * 2, h + grow * 0.8, radius + grow,
                          fill=(20, 30, 45, alpha))
-    self._l2_rounded(x0, y0, w, h, 30.0, fill=pal.card, line=pal.card_line)
-    if L2.guidance_visible(state.route_guidance):
-      # display mode 3 put the map in the card; it is left out for now (L2_MAP_CARD), so 3 draws as 2
-      map_frame = self._l2_map_frame(state) \
-        if L2_MAP_CARD and getattr(self, "display_layout", None) == CLUSTER_DISPLAY_MODE_LAYOUT2_MAP else None
-      if map_frame is not None:
-        self._l2_map_card(state, pal, x0, y0, w, h, map_frame)
-      else:
-        self._l2_navi_card(state, pal, x0, y0, w, h)
-    else:
-      self._l2_vehicle_card(state, pal, x0, y0, w, h)
+    self._l2_rounded(x0, y0, w, h, radius, fill=pal.card, line=pal.card_line)
 
   @staticmethod
   def _l2_map_frame(state: ClusterUiState):
@@ -771,41 +781,43 @@ class Layout2DrawMixin:
       if unit:
         self._l2_text(unit, cx + vw + 3.0, y + value_size * 0.5 + 17.0 + value_size * 0.18, 15.0, pal.fg2, "medium")
 
-  def _l2_navi_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
+  def _l2_tbt_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
+    """The coming turn: its tile with the turn after it underneath (as TMAP and the Navdy show it), the distance,
+    the road and how far along to the turn."""
     g = state.route_guidance
-    cx0, cy0, inner = x0 + 30.0, y0 + 28.0, w - 60.0
-    self._l2_rounded(cx0, cy0, 98.0, 98.0, 24.0, fill=pal.fg)
-    self._l2_turn_icon(g, cx0 + 49.0, cy0 + 49.0, 98.0, pal)
+    tile = 86.0
+    cx0, cy0 = x0 + 22.0, y0 + 18.0
+    self._l2_rounded(cx0, cy0, tile, tile, tile * 0.24, fill=pal.fg)
+    self._l2_turn_icon(g, cx0 + tile / 2, cy0 + tile / 2, tile, pal)
+    self._l2_next_turn(g, cx0, cy0 + tile + 6.0, tile, 26.0, pal)
     value, unit = L2.format_turn_distance(g.turn_distance_m, self.is_metric)
-    tx = cx0 + 98.0 + 22.0
-    vw = self._l2_text(value, tx, cy0 + 30.0, 58.0, pal.fg, "semibold", spacing=-1.0)
-    self._l2_text(unit, tx + vw + 4.0, cy0 + 40.0, 26.0, pal.fg2, "medium")
+    tx = cx0 + tile + 20.0
+    vw = self._l2_text(value, tx, cy0 + 26.0, 54.0, pal.fg, "semibold", spacing=-1.0)
+    self._l2_text(unit, tx + vw + 4.0, cy0 + 35.0, 24.0, pal.fg2, "medium")
     road = " · ".join(part for part in (g.main_text, L2.turn_label(g.turn_info, g.turn_type)) if part)
-    road = self._l2_ellipsize(road, 24.0, "medium", x0 + w - 30.0 - tx)
-    self._l2_text(road, tx, cy0 + 84.0, 24.0, pal.fg2, "medium")
-    # the turn after it under the tile; how far along to the turn beside it (or across, without one)
-    then = self._l2_next_turn(g, cx0, cy0 + 98.0 + 6.0, 98.0, 28.0, pal)
-    progress = self._l2_view.turn_progress
-    bar_x = tx if then else cx0
-    self._l2_bar(bar_x, y0 + 148.0, cx0 + inner - bar_x, 6.0, progress, pal.line, pal.accent)
-    # the trip remainder, in big numbers
+    self._l2_text(self._l2_ellipsize(road, 22.0, "medium", x0 + w - 24.0 - tx), tx, cy0 + 74.0, 22.0, pal.fg2, "medium")
+    self._l2_bar(tx, cy0 + tile + 16.0, x0 + w - 24.0 - tx, 5.0, self._l2_view.turn_progress, pal.line, pal.accent)
+
+  def _l2_route_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
+    """Arrival, remaining distance and time in big numbers; under them the car's own readings
+    (ClusterHudVehicleSlot1..4) when it reports any, otherwise the limit here and where the guidance comes from."""
+    g = state.route_guidance
+    cx0, inner = x0 + 30.0, w - 60.0
     remaining = L2.remaining_minutes_text(g.goal_time_s)
     minutes = remaining[:-1] if remaining.endswith("분") and "시간" not in remaining else remaining
     cells = [("도착", L2.arrival_text(g.goal_time_s) if g.goal_time_s > 0 else "--", ""),
              ("남은 거리", L2.format_goal_distance(g.goal_distance_m, self.is_metric).split(" ")[0] if g.goal_distance_m > 0 else "--",
               "km" if self.is_metric else "mi"),
              ("남은 시간", minutes if g.goal_time_s > 0 else "--", "분" if remaining.endswith("분") and "시간" not in remaining else "")]
-    self._l2_stat_row(cells, cx0, y0 + 182.0, inner, pal, 32.0)
-    # footer: the car's own readings (ClusterHudVehicleSlot1..4) when it reports any; otherwise the limit here and
-    # where the guidance comes from (the limit is also on the left)
-    foot_top = y0 + h - 26.0 - 34.0 - 18.0
+    self._l2_stat_row(cells, cx0, y0 + 28.0, inner, pal, 30.0)
+    foot_top = y0 + 98.0
     self._l2_rect(cx0, foot_top, inner, 1.0, pal.card_line)
     title, rows = L2.vehicle_card_cells(state.vehicle_info, state.trip_report, self.vehicle_slots, self.is_metric)
     picked = L2.normalize_vehicle_slots(self.vehicle_slots) != L2.VEHICLE_SLOTS_AUTO
     if rows and (title == "차량" or picked):   # the car's readings, or whatever the driver picked for the cells
-      self._l2_stat_row(rows, cx0, foot_top + 16.0, inner, pal, 22.0, max(3, min(4, len(rows))))
+      self._l2_stat_row(rows, cx0, foot_top + 22.0, inner, pal, 22.0, max(3, min(4, len(rows))))
       return
-    fy = foot_top + 18.0 + 17.0
+    fy = foot_top + (y0 + h - foot_top) / 2
     limit = state.speed_limit_kph
     if limit is not None and limit > 0:
       self._l2_limit_sign(cx0 + 17.0, fy, 17.0, 4.0, str(L2.display_speed(limit, self.is_metric)), 13.0, pal.red)
@@ -985,6 +997,8 @@ L2_DESIGN_WIDTH = 1920.0
 L2_DESIGN_HEIGHT = 480.0
 L2_TBT_ICON_FILL = 0.84   # the turn icon's side over the tile's
 L2_MAP_CARD = False       # display mode 3's map in the card: left out for now (2026-12-09), mode 3 draws as 2
+L2_TBT_CARD_H = 150.0     # the turn card over the route card while navigating
+L2_CARD_GAP = 14.0
 
 
 def _a(rgb: int, alpha: float = 1.0):
