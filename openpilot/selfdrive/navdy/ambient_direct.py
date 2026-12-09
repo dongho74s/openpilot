@@ -64,11 +64,11 @@ LINK_LOCK = threading.Lock()   # one worker at a time drives the module: a closi
 CAMERA_BRIGHTNESS_K = 32.0
 CAMERA_FILTER_S = 2.0         # the comma screen's brightness filter
 CAMERA_HYSTERESIS = 0.8       # zone 1 moves once the camera's value is this far from it (2 <-> 3 every 5 s at night)
-CAMERA_GAP_S = 5.0            # a camera gap this long is a camerad (re)start: it settles again (CAMERA_WARMUP_S)
+CAMERA_GAP_S = 5.0            # a camera gap this long counts as a camerad (re)start, like a frame id that went back
 CAMERA_WARMUP_S = 5.0         # camerad's auto-exposure after a start: 0.02 %, 0.25 %, about 5 % in the first 3 s even
                               # at night (all 16 drives 12/06-12/09), which would read as sunshine; then it overshoots
-                              # on the dark side for about 10 s
-CAMERA_HOLD_S = 10.0          # without the camera this long, the last camera value stays; then the car's sensor or sun
+                              # on the dark side for about 10 s. Meanwhile the car's sensor or the sun decides.
+CAMERA_HOLD_S = 10.0          # a camera that stops (no restart seen yet) keeps its last value this long
 MIN_EXPOSURE = 0.05           # % (bright sun reads 0)
 
 
@@ -87,17 +87,25 @@ class CameraBrightness:
     self.level = None        # filtered log of the exposure %
     self.filtered_at = None  # monotonic seconds of the last exposure in the filter
     self.sample_at = None    # monotonic seconds of the last fresh exposure, warm-up included
-    self.started_at = None   # monotonic seconds of the first exposure after a camera gap
+    self.frame = None        # frame id of that exposure
+    self.started_at = None   # monotonic seconds of the first exposure of this camera session
     self.value = None        # zone 1 %
     self.value_at = None     # monotonic seconds the camera last set or confirmed the value
 
-  def update(self, exposure, now: float) -> int | None:
-    """Zone 1 % from the camera, `exposure` being its exposure % (None: no fresh camera). None when there is no camera
-    value: before the first one, during a warm-up that follows a long gap, and CAMERA_HOLD_S after the last one."""
+  def update(self, exposure, now: float, frame=None) -> int | None:
+    """Zone 1 % from the camera, `exposure` being its exposure % and `frame` its frame id (None: no fresh camera).
+    None when there is no camera value: before the first one, while a new camera session settles (a camerad start:
+    its frame ids begin again near 0, or a gap over CAMERA_GAP_S), and CAMERA_HOLD_S after the last one."""
     if _exposure_ok(exposure):
-      if self.sample_at is None or not 0 <= now - self.sample_at <= CAMERA_GAP_S:
-        self.started_at, self.level = now, None
+      frame = frame if isinstance(frame, int) and not isinstance(frame, bool) and frame >= 0 else None
+      restarted = (self.sample_at is None or not 0 <= now - self.sample_at <= CAMERA_GAP_S
+                   or (frame is not None and self.frame is not None and frame < self.frame))
+      if restarted:
+        # A new camerad session: its first seconds read like daylight, and the old session's value may be stale.
+        self.started_at, self.level, self.value, self.value_at = now, None, None, None
       self.sample_at = now
+      if frame is not None:
+        self.frame = frame
       if now - self.started_at >= CAMERA_WARMUP_S:
         level = math.log(max(float(exposure), MIN_EXPOSURE))
         fresh = self.level is None
@@ -315,16 +323,16 @@ class AmbientDirect:
   def alive(self) -> bool:
     return self.thread is not None and self.thread.is_alive()
 
-  def update(self, payload: dict, *, dark, camera_limit: int, exposure=None):
-    """One display payload (onroad, displayPower, doorOpen, gear, ambientOverride, vEgoKph); `exposure` is the road
-    camera's exposure % (wideRoadCameraState) while it is fresh, else None."""
+  def update(self, payload: dict, *, dark, camera_limit: int, exposure=None, frame=None):
+    """One display payload (onroad, displayPower, doorOpen, gear, ambientOverride, vEgoKph); `exposure` and `frame`
+    are the road camera's exposure % and frame id (wideRoadCameraState) while it is fresh, else None."""
     speed = payload.get('vEgoKph')
     speed = int(round(speed)) if isinstance(speed, (int, float)) and math.isfinite(speed) else 0
     with self.lock:
       if self.closing:
         return
       now, wall = self._clocks()
-      brightness = self.camera.update(exposure, now / 1000)
+      brightness = self.camera.update(exposure, now / 1000, frame)
       if brightness is not None:
         self.brightness_source = 'camera'
       else:

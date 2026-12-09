@@ -772,7 +772,8 @@ class AmbientScene:
       return
     brightness = self._active1()
     if self.warning_started:
-      self.last_brightness = brightness
+      # The warning's own steps send zone 1 (_run_blink) and keep last_brightness as what they sent. The HUD set it here
+      # without sending, so a change below LOW_LIGHT (3 -> 2 % at night) that this sync saw first never went out.
       return
     if not force and self.last_brightness >= 0 and abs(brightness - self.last_brightness) < BRIGHTNESS_UPDATE_DELTA:
       return

@@ -215,13 +215,17 @@ def dark_ambient_inputs(sm, sources=None, tunnel=None) -> dict:
           'tunnel': tunnel if usable and tunnel in (True, False) else None}
 
 
-def road_exposure(sm, sources=None):
-  """The wide road camera's exposure % while its state is fresh (the comma screen's auto-brightness input), else None."""
+def road_camera(sm, sources=None):
+  """(exposure %, frame id) of the wide road camera while its state is fresh (the exposure is the comma screen's
+  auto-brightness input; the frame id starts again near 0 when camerad restarts), else (None, None)."""
   sources = display_sources(sm) if sources is None else sources
   if not sources['wideRoadCameraState']['usable']:
-    return None
-  value = getattr(sm['wideRoadCameraState'], 'exposureValPercent', None)
-  return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+    return None, None
+  state = sm['wideRoadCameraState']
+  value, frame = getattr(state, 'exposureValPercent', None), getattr(state, 'frameId', None)
+  if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+    return None, None
+  return float(value), int(frame) if isinstance(frame, int) and not isinstance(frame, bool) else None
 
 
 def fresh_road_state(sm, sources=None) -> bool | None:
@@ -532,9 +536,9 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                            ambient_override=read_override(), dark_ambient=dark_ambient,
                                            tunnel=camera.tunnel(), ambient_toggle=ambient_toggle)
             linked = phone_link is not None and phone_link.connected()
+            exposure, frame = road_camera(sm, ambient_sources)
             ambient_direct.update(ambient_payload, dark=dark_ambient_inputs(sm, ambient_sources, camera.tunnel())['dark'],
-                                  camera_limit=phone_link.hud.camera_limit() if linked else 0,
-                                  exposure=road_exposure(sm, ambient_sources))
+                                  camera_limit=phone_link.hud.camera_limit() if linked else 0, exposure=exposure, frame=frame)
           except Exception:
             cloudlog.exception('navdy ambient direct update failed')
         diagnostics.periodic(connected=transport is not None, transport=transport_name, bluetooth_only=bluetooth_only,

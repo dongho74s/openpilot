@@ -203,10 +203,30 @@ def test_camera_brightness_holds_then_gives_way_to_the_car_sensor():
   assert camera.update(None, now + 9.9) == 3, 'a short camera gap keeps the camera value'
   assert camera.update(float('nan'), now + 9.9) == 3 and camera.update(True, now + 9.9) == 3
   assert camera.update(None, now + 10.1) is None, 'then the car sensor or the sun'
-  # camerad back after 7 s: it settles again, and the last value bridges the first part of that
-  assert camera.update(0.02, now + 7.0) == 3
-  assert camera.update(0.02, now + 10.5) is None
+  # camerad back after 7 s: a new session, whose first seconds and the old value are both unreliable
+  assert camera.update(0.02, now + 7.0) is None, 'settling: the car sensor, not the last camera value (Codex review 5)'
+  assert camera.update(0.02, now + 9.0) is None
   assert camera.update(12.0, now + 12.0) == 3, 'settled: the camera again'
+
+
+def test_a_quick_camerad_restart_is_caught_by_its_frame_ids():
+  """Codex review 5: camerad back within CAMERA_GAP_S (2 s) went straight on with its daylight-like first exposures."""
+  camera = CameraBrightness()
+  now, frame, value = 0.0, 0, None
+  for _ in range(100):   # 10 s at night, 20 Hz frames sampled every 100 ms
+    value = camera.update(12.0, now, frame)
+    now, frame = round(now + 0.1, 6), frame + 2
+  assert value == 3
+  assert camera.update(None, now + 1.0) == 3, 'a short stall keeps the value'
+  now, frame, seen = now + 2.0, 1, []
+  for exposure in [0.02] * 10 + [0.25] * 10 + [5.0] * 10 + [25.0] * 20 + [12.0] * 30:   # the new session settling
+    seen.append(camera.update(exposure, now, frame))
+    now, frame = round(now + 0.1, 6), frame + 2
+  assert set(seen[:50]) == {None}, 'the first 5 s of the new session: the car sensor or the sun, never 50 %'
+  assert seen[-1] in (2, 3) and max(v for v in seen if v is not None) <= 3
+  # the same session pausing for 2 s goes on where it was
+  stalled = camera.update(12.0, now + 2.0, frame + 40)
+  assert stalled in (2, 3)
 
 
 def test_zone1_brightness_comes_from_the_camera_once_it_settles(make):
@@ -217,8 +237,8 @@ def test_zone1_brightness_comes_from_the_camera_once_it_settles(make):
     direct.update(DRIVE, dark=True, camera_limit=0, exposure=0.6)
     clock.now += 0.2
   assert direct.status()['brightnessSource'] == 'car' and direct.scene.brightness == 2, 'settling: the car sensor'
-  for _ in range(10):
-    direct.update(DRIVE, dark=True, camera_limit=0, exposure=0.6)
+  for i in range(10):
+    direct.update(DRIVE, dark=True, camera_limit=0, exposure=0.6, frame=100 + i)
     clock.now += 0.2
   status = direct.status()
   assert status['brightnessSource'] == 'camera' and direct.scene.brightness == 50 and status['cameraExposure'] == 0.6

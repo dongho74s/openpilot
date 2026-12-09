@@ -349,3 +349,21 @@ def test_the_warning_ends_with_the_profile_fade():
   assert not rig.scene.overspeed and rig.scene.fade_ms == 4000, 'beginRestoreFade uses the profile fade'
   rig.run(5000, DRIVE, speed=60, limit=60)
   lit(rig, 50, 60)
+
+
+def test_a_night_brightness_change_during_a_warning_reaches_the_module():
+  """Codex review 5: the 5 s brightness sync, running between two steady-warning checks, took the new value as sent."""
+  rig = driving(brightness=3)
+  rig.run(2500, DRIVE, brightness=3, speed=70, limit=60)
+  assert rig.scene.overspeed and rig.scene.warning_started
+  due = rig.scene.timers.due
+  for _ in range(60):   # until the sync comes due right after the next feed
+    if 200 < due['brightness_sync'] - rig.now <= 400:
+      break
+    rig.run(200, DRIVE, brightness=3, speed=70, limit=60)
+  else:
+    raise AssertionError('the brightness sync never came due')
+  due['blink'] = due['brightness_sync'] + 30   # the steady check one worker tick after the sync
+  rig.mark()
+  rig.run(3000, DRIVE, brightness=2, speed=70, limit=60)
+  assert rig.levels() and rig.levels()[-1][0] == 2, rig.levels()

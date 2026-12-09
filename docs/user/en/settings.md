@@ -64,11 +64,13 @@ the current level (fewer 2-3% flips at night). On the Traverse's comma 4 (12/06-
 read 0.4-1% in daylight, 10-12% in daylight tunnels and 8-30% at night, which
 gives 50% in sunshine, about 3% in tunnels and 2-4% on lit streets after sunset,
 close to what the Navdy logged on 12/05 after sunset (2%: 40%, 3%: 34%, 4%: 14%).
-The first 5 seconds after the camera starts are skipped (its exposure is still
-settling and reads like daylight for a second or two even at night); then, and
-after more than 10 seconds without the camera, it uses the car's auto-headlamp
-light sensor, 50% by day and 2% at night (the sun's height when that sensor
-gives no reading either). The
+The first 5 seconds after the camera starts or restarts (its frame ids begin
+again, or it was gone for more than 5 seconds) are skipped, since its exposure
+is still settling and reads like daylight for a second or two even at night,
+and the previous camera value is dropped; meanwhile it uses the car's
+auto-headlamp light sensor, 50% by day and 2% at night (the sun's height when
+that sensor gives no reading either). A camera that only pauses keeps its last
+value for up to 10 seconds, then the same car sensor takes over. The
 module takes one device at a time, so while a broken Navdy is still powered or
 the CarLED phone app holds it, the comma cannot find it and keeps retrying, at
 most a minute apart. On a normal shutdown the comma turns the light off and lets
