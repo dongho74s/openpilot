@@ -1683,6 +1683,8 @@ window.CarrotTranslations.register("ko", {
     clip_share_delete_confirm: "모두에게서 지울까요?",
     clip_share_deleted: "링크를 지웠어요",
     clip_share_delete_failed: "지우지 못했어요",
+    clip_share_state_failed: "끝까지 만들지 못했어요. 지우기로 정리해 주세요.",
+    clip_share_state_pending: "다 만들어지지 않았을 수 있어요. 열어서 확인해 주세요.",
     upload_count: "업로드 {uploaded}/{total}",
     upload_complete_count: "전송 완료 {uploaded}/{total}",
     upload_canceled: "전송이 취소되었습니다.",

@@ -349,6 +349,11 @@ export function openClipShareSheet(options = {}) {
       const meta = [`${Math.round(Number(share.durationS) || 0)}${tx("seconds_short", "s")}`, when].filter(Boolean).join(" · ");
       text.appendChild(el("span", "", meta));
       if (share.note) text.appendChild(el("span", "clip-share__itemNote", share.note));
+      if (share.state === "failed") {
+        text.appendChild(el("span", "clip-share__itemState", tx("state_failed", "Not finished. Delete it to clean up.")));
+      } else if (share.state === "uploading" || share.state === "processing") {
+        text.appendChild(el("span", "clip-share__itemState", tx("state_pending", "May not be finished. Open it to check.")));
+      }
       const buttons = el("div", "clip-share__itemActions");
       if (url) {
         const copy = el("button", "btn", tx("copy", "Copy"));

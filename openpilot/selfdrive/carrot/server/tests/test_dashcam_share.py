@@ -17,17 +17,38 @@ T0 = 10_000_000_000
 
 
 # ------------------------------------------------------------------------------------------ plan_spans
+def full(name):
+  return 1200
+
+
 def test_plan_spans_inside_one_segment():
-  spans = sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 10.0, 30.0)
+  asked = []
+  spans = sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 10.0, 30.0, lambda n: asked.append(n) or 1200)
   assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 200, 599)]
   assert spans[0].frames == 400
+  assert asked == [f"{ROUTE}--3"]  # the next segment's log is not read when the range stays inside
 
 
 def test_plan_spans_runs_into_the_next_segment():
   segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
-  spans = sb.plan_spans(segs, f"{ROUTE}--3", 50.0, 70.0)
+  spans = sb.plan_spans(segs, f"{ROUTE}--3", 50.0, 70.0, full)
   assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 1000, 1199), sb.SegmentSpan(f"{ROUTE}--4", 0, 199)]
   assert sum(s.frames for s in spans) == 400
+
+
+def test_plan_spans_follows_the_segments_real_length():
+  # A 58.5 s segment (the player shows 58.5 s): 53..63 s is 110 frames here and 90 in the next.
+  segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
+  counts = {f"{ROUTE}--3": 1170, f"{ROUTE}--4": 1200}
+  spans = sb.plan_spans(segs, f"{ROUTE}--3", 53.0, 63.0, counts.__getitem__)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 1060, 1169), sb.SegmentSpan(f"{ROUTE}--4", 0, 89)]
+
+
+def test_plan_spans_refuses_a_range_past_the_end_of_the_route():
+  segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
+  counts = {f"{ROUTE}--3": 1200, f"{ROUTE}--4": 100}
+  with pytest.raises(sb.ShareBundleError, match="not on the device"):
+    sb.plan_spans(segs, f"{ROUTE}--3", 50.0, 70.0, counts.__getitem__)
 
 
 @pytest.mark.parametrize("segs,start,end,message", [
@@ -40,8 +61,11 @@ def test_plan_spans_runs_into_the_next_segment():
   ([f"{ROUTE}--4"], 0.0, 5.0, "not found"),
 ])
 def test_plan_spans_refuses(segs, start, end, message):
+  asked = []
   with pytest.raises(sb.ShareBundleError, match=message):
-    sb.plan_spans(segs, f"{ROUTE}--3", start, end)
+    sb.plan_spans(segs, f"{ROUTE}--3", start, end, lambda n: asked.append(n) or 1200)
+  if message == "not on the device" and end > 60:
+    assert asked == []  # a missing next segment is refused before any log is read
 
 
 # ------------------------------------------------------------------------------------------ synthetic log
@@ -103,7 +127,7 @@ def synthetic_segment(frames=60, alerts=((20, 29),), lat_from=10):
 
 def _build(events, span):
   builder = sb.ClipBuilder()
-  got = builder.add_segment(lambda: events, span)
+  got = builder.add_segment(events, span)
   return got, builder.bundle([span], ROUTE)
 
 
@@ -165,27 +189,55 @@ def test_build_bundle_reads_each_segment_and_lists_sources(tmp_path):
   root = _make_route(tmp_path, [3])
   calls = []
 
-  def reader(path):
+  def reader(path, should_stop):
     calls.append(path)
     return synthetic_segment(frames=60)
 
-  bundle, spans, sources = share.build_bundle(f"{ROUTE}--3", 0.5, 2.5, root=str(root), reader=reader)
-  assert bundle["frames"] == 40 and spans == [sb.SegmentSpan(f"{ROUTE}--3", 10, 49)]
+  data, meta, spans, sources = share.build_bundle(f"{ROUTE}--3", 0.5, 2.5, root=str(root), reader=reader)
+  bundle = json.loads(gzip.decompress(data))
+  assert bundle["frames"] == 40 and meta["frames"] == 40 and meta["car"] == "CHEVROLET_TRAVERSE"
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 10, 49)]
   assert sources == [str(root / f"{ROUTE}--3" / "qcamera.ts")]
   assert calls == [str(root / f"{ROUTE}--3" / "rlog.zst")]
 
 
-def test_build_bundle_refuses_a_range_the_log_does_not_cover(tmp_path):
+def test_build_bundle_refuses_a_range_past_a_short_last_segment(tmp_path):
   root = _make_route(tmp_path, [3])
-  with pytest.raises(share.ShareError, match="일부 프레임"):
-    share.build_bundle(f"{ROUTE}--3", 1.0, 5.0, root=str(root), reader=lambda p: synthetic_segment(frames=60))
+  with pytest.raises(share.ShareError, match="다음 구간"):
+    share.build_bundle(f"{ROUTE}--3", 1.0, 5.0, root=str(root), reader=lambda p, stop: synthetic_segment(frames=60))
+
+
+def test_build_bundle_stops_while_reading_when_the_car_turns_on(tmp_path):
+  root = _make_route(tmp_path, [3])
+  checks = {"n": 0}
+
+  def onroad():
+    checks["n"] += 1
+    return checks["n"] > 1
+
+  with pytest.raises(share.ShareError, match="주행이 시작돼서"):
+    share.build_bundle(f"{ROUTE}--3", 0.5, 2.5, root=str(root), reader=lambda p, stop: synthetic_segment(frames=60),
+                       should_stop=onroad)
+
+
+def test_video_frames_follow_the_logs_order_not_the_encoder_number(tmp_path):
+  # loggerd drops packets before the first keyframe from the file and the log alike, without renumbering:
+  # here the log's first frame is segmentId 4, which is the video's frame 0.
+  events = [ev for ev in synthetic_segment(frames=60)
+            if not (ev.which() == "qRoadEncodeIdx" and ev.qRoadEncodeIdx.segmentId < 4)]
+  root = _make_route(tmp_path, [3])
+  data, meta, spans, _ = share.build_bundle(f"{ROUTE}--3", 0.0, 1.0, root=str(root), reader=lambda p, stop: events)
+  bundle = json.loads(gzip.decompress(data))
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 0, 19)]
+  eof4 = T0 + 4 * FRAME_NS + 3_000_000
+  assert bundle["series"]["angle"][0] == pytest.approx((eof4 - T0) // 10_000_000)  # video frame 0 = camera frame 4
 
 
 def test_build_bundle_needs_the_video(tmp_path):
   root = _make_route(tmp_path, [3])
   os.remove(root / f"{ROUTE}--3" / "qcamera.ts")
   with pytest.raises(share.ShareError, match="영상"):
-    share.build_bundle(f"{ROUTE}--3", 0.5, 2.5, root=str(root), reader=lambda p: synthetic_segment())
+    share.build_bundle(f"{ROUTE}--3", 0.5, 2.5, root=str(root), reader=lambda p, stop: synthetic_segment())
 
 
 def test_safe_link_only_takes_plain_https():
@@ -206,7 +258,9 @@ def test_device_hash_hides_the_dongle_id():
 class FakeClipServer:
   """The clip server's upload API, recording what the comma sent."""
 
-  def __init__(self, status_after=1, fail=None):
+  def __init__(self, status_after=1, fail=None, source_delay=0.0, delete_status=200):
+    self.source_delay = source_delay
+    self.delete_status = delete_status
     self.calls = []
     self.created = None
     self.data = None
@@ -240,6 +294,8 @@ class FakeClipServer:
     self._auth(request)
     self.calls.append("data")
     self.data = await request.read()
+    if "data" in self.fail:
+      return web.json_response({"ok": False, "error": "nope"}, status=self.fail["data"])
     return web.json_response({"ok": True})
 
   async def put_source(self, request):
@@ -247,6 +303,7 @@ class FakeClipServer:
     n = request.match_info["n"]
     self.calls.append(f"source{n}")
     self.sources[n] = await request.read()
+    await asyncio.sleep(self.source_delay)  # a slow mobile upload
     return web.json_response({"ok": True})
 
   async def finish(self, request):
@@ -261,7 +318,7 @@ class FakeClipServer:
 
   async def delete(self, request):
     self.deleted.append(request.headers.get("X-Delete-Key"))
-    return web.json_response({"ok": True})
+    return web.json_response({"ok": self.delete_status == 200}, status=self.delete_status)
 
 
 def _run_job(tmp_path, fake, onroad=lambda: False, start=0.5, end=2.5):
@@ -277,7 +334,7 @@ def _run_job(tmp_path, fake, onroad=lambda: False, start=0.5, end=2.5):
     port = site._server.sockets[0].getsockname()[1]
     try:
       await share.run_share(job, root=str(root), server=f"http://127.0.0.1:{port}/clip",
-                            reader=lambda p: synthetic_segment(frames=60), onroad=onroad,
+                            reader=lambda p, stop: synthetic_segment(frames=60), onroad=onroad,
                             shares_path=shares_path, poll_interval=0.01)
     finally:
       await runner.cleanup()
@@ -303,19 +360,62 @@ def test_share_job_uploads_data_and_video_then_keeps_the_link(tmp_path):
   assert oct(os.stat(shares_path).st_mode & 0o777) == "0o600"
 
 
-def test_share_job_stops_when_the_car_turns_on_and_drops_the_half_made_clip(tmp_path):
-  fake = FakeClipServer()
-  state = {"n": 0}
-
-  def onroad():
-    state["n"] += 1
-    return state["n"] > 2  # offroad while reading, the car turns on before the video goes up
-
-  job, shares_path = _run_job(tmp_path, fake, onroad=onroad)
+def test_share_job_stops_mid_upload_when_the_car_turns_on_and_drops_the_half_made_clip(tmp_path, monkeypatch):
+  monkeypatch.setattr(share, "ONROAD_POLL_S", 0.02)
+  fake = FakeClipServer(source_delay=2.0)
+  # Offroad while reading; the car turns on while the video is still going up.
+  job, shares_path = _run_job(tmp_path, fake, onroad=lambda: "source0" in fake.calls)
   assert job["phase"] == "failed" and "주행이 시작돼서" in job["error"]
-  assert "source0" not in fake.calls and "finish" not in fake.calls
+  assert "finish" not in fake.calls
   assert fake.deleted == ["dk"]
   assert share.load_shares(shares_path) == []
+
+
+def test_a_failed_share_keeps_its_delete_key_until_the_server_drops_it(tmp_path):
+  fake = FakeClipServer(fail={"data": 500}, delete_status=503)
+  job, shares_path = _run_job(tmp_path, fake)
+  assert job["phase"] == "failed"
+  assert fake.deleted == ["dk"]
+  saved = share.load_shares(shares_path)
+  assert [(s["id"], s["deleteKey"], s["state"]) for s in saved] == [("AbCdEf1234", "dk", "failed")]
+  assert share.public_share(saved[0])["state"] == "failed"
+
+
+def test_every_delete_key_is_kept(tmp_path):
+  path = str(tmp_path / "clip_shares.json")
+  for i in range(150):
+    share.add_share({"id": f"Clip{i:06d}", "deleteKey": f"k{i}"}, path)
+  assert len(share.load_shares(path)) == 150
+
+
+def test_unknown_ignition_counts_as_on():
+  class Broken:
+    def get_bool(self, key):
+      raise OSError("params")
+
+  class Off:
+    def get_bool(self, key):
+      return False
+
+  assert share.is_onroad(Broken()) is True
+  assert share.is_onroad(Off()) is False
+
+
+@pytest.mark.parametrize("headers,ok", [
+  ({"Content-Type": "application/json", "Origin": "http://comma.local:7000"}, True),
+  ({"Content-Type": "application/json"}, True),
+  ({"Content-Type": "text/plain", "Origin": "http://comma.local:7000"}, False),
+  ({"Content-Type": "application/json", "Origin": "https://evil.example"}, False),
+  ({"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}, False),
+])
+def test_share_routes_only_take_carrot_webs_own_requests(headers, ok):
+  from aiohttp.test_utils import make_mocked_request
+  request = make_mocked_request("POST", "/api/dashcam/share/start", headers={"Host": "comma.local:7000", **headers})
+  if ok:
+    share._same_origin_json(request)
+  else:
+    with pytest.raises(web.HTTPForbidden):
+      share._same_origin_json(request)
 
 
 def test_share_job_reports_a_busy_server(tmp_path):

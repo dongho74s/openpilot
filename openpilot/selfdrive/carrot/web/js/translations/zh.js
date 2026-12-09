@@ -1553,6 +1553,8 @@ window.CarrotTranslations.register("zh", {
     clip_share_delete_confirm: "要为所有人删除吗？",
     clip_share_deleted: "已删除链接",
     clip_share_delete_failed: "删除失败",
+    clip_share_state_failed: "未完成。请删除以清理。",
+    clip_share_state_pending: "可能尚未完成。请打开查看。",
     upload_count: "上传 {uploaded}/{total}",
     upload_complete_count: "发送完成 {uploaded}/{total}",
     upload_canceled: "发送已取消。",

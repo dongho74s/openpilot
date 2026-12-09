@@ -6,11 +6,14 @@ the frame was taken: speed, the steering wheel angle, the angle the model and
 the controller wanted, driver torque, the lead car, and the model's path and
 lane lines so the viewer can draw them over the video.
 
-Frames are matched to log messages through ``qRoadEncodeIdx``: its
-``segmentId`` is the frame's index inside that segment's ``qcamera.ts`` and
-its ``timestampEof`` is when the camera finished the frame. Each frame takes
-the newest value of every message logged before that instant, so the numbers
-line up with the picture rather than with the encoder's later log time.
+Frames are matched to log messages through ``qRoadEncodeIdx``. loggerd writes
+one idx message for every packet it writes to ``qcamera.ts``, so the n-th idx
+message of a segment (in ``segmentId`` order) is the n-th frame a decoder gets
+from that file. ``segmentId`` itself is not the file position: packets dropped
+before the first keyframe are missing from both the file and the log without
+renumbering. ``timestampEof`` is when the camera finished the frame. Each frame
+takes the newest value of every message logged before that instant, so the
+numbers line up with the picture rather than with the encoder's later log time.
 
 The output carries no GPS position. Wall-clock time and the car model are kept
 so a viewer knows what they are looking at.
@@ -58,15 +61,22 @@ WANTED = frozenset((
   "initData", "carParams", "roadCameraState", "carState", "controlsState", "carControl",
   "selfdriveState", "modelV2", "radarState", "liveParameters", "liveCalibration",
 ))
+# Everything a clip reads from an rlog; the reader may drop the rest as it goes.
+READ_TYPES = WANTED | {"qRoadEncodeIdx"}
+STOP_CHECK_EVERY = 2000
 
 
 class ShareBundleError(ValueError):
   pass
 
 
+class ShareStopped(Exception):
+  """The car turned on while a clip was being built."""
+
+
 @dataclass(frozen=True)
 class SegmentSpan:
-  """Frames ``first``..``last`` (inclusive) of one segment's qcamera."""
+  """Frames ``first``..``last`` (inclusive, decoder order) of one segment's qcamera."""
   name: str
   first: int
   last: int
@@ -76,11 +86,17 @@ class SegmentSpan:
     return self.last - self.first + 1
 
 
-def plan_spans(route_segments: list[str], start_segment: str, start_s: float, end_s: float) -> list[SegmentSpan]:
+MAX_SPANS = 3
+
+
+def plan_spans(route_segments: list[str], start_segment: str, start_s: float, end_s: float,
+               frame_count: Callable[[str], int]) -> list[SegmentSpan]:
   """Turn a range given relative to ``start_segment`` into per-segment frame spans.
 
-  ``route_segments`` lists the route's segment folder names in order. ``end_s``
-  may run past 60 s into the following segments; it must not skip a missing one.
+  Times count decoded frames of the segment's video (what the player shows), so a segment holds as many
+  seconds as it has frames, not always 60. ``frame_count(name)`` says how many frames a segment's log
+  covers; it is asked only for segments the range reaches. ``route_segments`` lists the route's segment
+  folder names in order. The range may run into the following segments but never skips a missing one.
   """
   if start_segment not in route_segments:
     raise ShareBundleError("segment not found")
@@ -98,17 +114,34 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
 
   base = route_segments.index(start_segment)
   base_number = _segment_number(start_segment)
-  spans: list[SegmentSpan] = []
-  frame = start_frame
-  while frame <= end_frame:
-    offset = frame // FRAMES_PER_SEGMENT
+
+  def segment_at(offset: int) -> str:
     idx = base + offset
     if idx >= len(route_segments) or _segment_number(route_segments[idx]) != base_number + offset:
       raise ShareBundleError("the range runs into a segment that is not on the device")
-    first = frame % FRAMES_PER_SEGMENT
-    last = min(FRAMES_PER_SEGMENT - 1, first + (end_frame - frame))
-    spans.append(SegmentSpan(route_segments[idx], first, last))
-    frame += last - first + 1
+    return route_segments[idx]
+
+  if end_frame >= FRAMES_PER_SEGMENT:
+    segment_at(1)  # a range past a full minute needs the next segment: say so before reading anything
+
+  spans: list[SegmentSpan] = []
+  offset = 0
+  first = start_frame  # position inside the current segment
+  left = count
+  while left > 0:
+    if offset >= MAX_SPANS:
+      raise ShareBundleError("the log does not cover the range")
+    name = segment_at(offset)
+    have = frame_count(name)
+    if first >= have:
+      if offset == 0:
+        raise ShareBundleError("start is past the segment")
+      raise ShareBundleError("the log does not cover the range")
+    take = min(left, have - first)
+    spans.append(SegmentSpan(name, first, first + take - 1))
+    left -= take
+    offset += 1
+    first = 0
   return spans
 
 
@@ -190,7 +223,12 @@ class _State:
           lat_acc_des, lat_acc_act = _f(ts.desiredLateralAccel), _f(ts.actualLateralAccel)
       except Exception:
         pass
-      self.controls = {"curv": _f(ctl.curvature), "curvPlan": _f(ctl.desiredCurvature), "latAccDes": lat_acc_des, "latAccAct": lat_acc_act}
+      curv, curv_plan = _f(ctl.curvature), _f(ctl.desiredCurvature)
+      if lat_acc_des is None:
+        # Angle and PID cars log no lateral acceleration: use curvature x speed^2, as the torque controller does.
+        v2 = self.car.get("v", 0.0) ** 2
+        lat_acc_des, lat_acc_act = curv_plan * v2, curv * v2
+      self.controls = {"curv": curv, "curvPlan": curv_plan, "latAccDes": lat_acc_des, "latAccAct": lat_acc_act}
     elif which == "carControl":
       cc = ev.carControl
       self.control = {"lat": bool(cc.latActive), "long": bool(cc.longActive), "torque": _f(cc.actuators.torque), "accel": _f(cc.actuators.accel)}
@@ -291,24 +329,31 @@ def _angle_for_curvature(vm: Any, params: dict[str, Any], curvature: float, v: f
 PRELUDE = frozenset(("initData", "carParams", "roadCameraState", "liveParameters", "liveCalibration"))
 
 
-def frame_times(events: Iterable[Any], span: SegmentSpan, prelude: _State | None = None) -> dict[int, int]:
-  """Map each kept frame index of a segment to its camera end-of-frame time."""
-  out: dict[int, int] = {}
+def frame_eofs(events: Iterable[Any]) -> list[int]:
+  """Camera end-of-frame time of every frame in a segment's video, in decoder order.
+
+  The n-th entry belongs to the n-th frame a decoder gets from the segment's qcamera.ts.
+  """
+  by_id: dict[int, int] = {}
+  for ev in events:
+    if ev.which() != "qRoadEncodeIdx":
+      continue
+    idx = ev.qRoadEncodeIdx
+    by_id[int(idx.segmentId)] = int(idx.timestampEof) or int(ev.logMonoTime)
+  return [by_id[k] for k in sorted(by_id)]
+
+
+def apply_prelude(events: Iterable[Any], state: _State) -> None:
+  """Give ``state`` the first value of the slow messages so a clip's opening frames know the car."""
   seen: set[str] = set()
   for ev in events:
     which = ev.which()
-    if prelude is not None and which in PRELUDE and which not in seen:
-      prelude.apply(which, ev)
-      if which != "liveCalibration" or prelude.calib is not None:
+    if which in PRELUDE and which not in seen:
+      state.apply(which, ev)
+      if which != "liveCalibration" or state.calib is not None:
         seen.add(which)
-    if which != "qRoadEncodeIdx":
-      continue
-    idx = ev.qRoadEncodeIdx
-    frame = int(idx.segmentId)
-    if span.first <= frame <= span.last:
-      eof = int(idx.timestampEof) or int(ev.logMonoTime)
-      out[frame] = eof
-  return out
+      if len(seen) == len(PRELUDE):
+        return
 
 
 class ClipBuilder:
@@ -321,17 +366,24 @@ class ClipBuilder:
     self._vm_source = None
     self.first_mono: int | None = None
 
-  def add_segment(self, events_factory: Callable[[], Iterable[Any]], span: SegmentSpan) -> int:
-    """Read one segment twice: once for frame times, once for the state at each.
+  def add_segment(self, events: list[Any], span: SegmentSpan, eofs: list[int] | None = None,
+                  should_stop: Callable[[], bool] = lambda: False) -> int:
+    """Record the state at each frame of ``span``. ``events`` must be sorted by logMonoTime.
 
     Returns how many frames of the span the log covered.
     """
-    times = frame_times(events_factory(), span, self.state if not self.rows else None)
+    if eofs is None:
+      eofs = frame_eofs(events)
+    if not self.rows:
+      apply_prelude(events, self.state)
+    times = [(frame, eofs[frame]) for frame in range(span.first, span.last + 1) if frame < len(eofs)]
     if not times:
       return 0
-    pending = sorted(times.items(), key=lambda item: (item[1], item[0]))
+    pending = sorted(times, key=lambda item: (item[1], item[0]))
     pos = 0
-    for ev in events_factory():
+    for n, ev in enumerate(events):
+      if n % STOP_CHECK_EVERY == 0 and should_stop():
+        raise ShareStopped()
       which = ev.which()
       if which not in WANTED:
         continue

@@ -295,6 +295,10 @@
   overflow-wrap: anywhere;
 }
 
+.clip-share__itemText > .clip-share__itemState {
+  color: var(--md-warning);
+}
+
 .clip-share__itemActions {
   display: flex;
   flex-wrap: wrap;

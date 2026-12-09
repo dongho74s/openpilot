@@ -1685,6 +1685,8 @@ window.CarrotTranslations.register("en", {
     clip_share_delete_confirm: "Delete for everyone?",
     clip_share_deleted: "Link deleted",
     clip_share_delete_failed: "Could not delete",
+    clip_share_state_failed: "Not finished. Delete it to clean up.",
+    clip_share_state_pending: "May not be finished. Open it to check.",
     upload_count: "Upload {uploaded}/{total}",
     upload_complete_count: "Upload complete {uploaded}/{total}",
     upload_canceled: "Upload canceled.",
