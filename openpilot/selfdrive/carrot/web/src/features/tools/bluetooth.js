@@ -93,7 +93,7 @@ const isPhone = (device) => device.phone ?? device.icon === "phone";   // the se
 const hasNavdyApp = (device) => (device.uuids || []).some(uuid => String(uuid).toLowerCase() === NAVDY_PHONE_UUID);
 const DEFAULTS = { up: "accelCruise", down: "decelCruise", left: "laneLeft", right: "laneRight", center: "paddleDecel", "1": "gapAdjustCruise", "2": "none" };
 const ACTIONS = REMOTE_ACTIONS;
-let dialog, state, selected, draft, timer, listSignature, busy = false, promptId, dirty = false, visibleRequest = null;
+let dialog, state, selected, draft, timer, listSignature, busy = false, promptId, dirty = false;
 const lang = () => (typeof LANG !== "undefined" && LANG === "ko" ? "ko" : "en");
 const t = (key) => MORE[lang()][key] ?? WORDS[lang()][key] ?? key;
 const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? "");
@@ -274,6 +274,7 @@ async function refresh() {
   visible.dataset.windsDown = String(left > 0);
   findable.textContent = left > 0 ? fill(t("findOn"), { name: adapter?.name || "comma", time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` }) : t("addPhoneSub");
   findable.classList.toggle("is-on", left > 0);
+  dialog.visibleLeft = left;   // read by this sheet's own close handler
   part("scan").textContent = t(scanning ? "scanNow" : "scanBtn");
   const pair = state.pair || {};
   part("pairstate").textContent = pair.state === "pairing" ? t("pairing") : pair.state === "paired" ? t(pair.phone ? "pairedPhone" : "pairedDone")
@@ -298,8 +299,9 @@ async function refresh() {
 }
 function open() {
   if (dialog?.open) return;
-  dialog?.remove(); state = selected = draft = promptId = listSignature = visibleRequest = null; dirty = false; seenEvents = new Set();
+  dialog?.remove(); state = selected = draft = promptId = listSignature = null; dirty = false; seenEvents = new Set();
   dialog = element("dialog", null, "carrot-bt-dialog"); dialog.setAttribute("aria-label", t("title"));
+  const sheet = dialog;   // this sheet, for handlers that may run after another one opened
   const head = element("header", null, "bt-head"), titles = element("div");
   titles.append(element("h2", t("title"), "bt-title"), region("meta", "p", "bt-meta"));
   const close = element("button", null, "bt-close"); close.type = "button"; close.setAttribute("aria-label", t("close")); close.onclick = () => dialog.close();
@@ -315,7 +317,7 @@ function open() {
 
   const phonesCard = element("div", null, "bt-card bt-list"), addRow = element("div", null, "bt-row bt-row--add"), addMain = element("div", null, "bt-row__main");
   addMain.append(element("strong", t("addPhone"), "bt-row__head"), region("findable", "span", "bt-row__sub"));
-  const visible = button("allow", () => (visibleRequest = api("visible", { enabled: !(state.visible > 0) })), { kind: "ink" });
+  const visible = button("allow", () => (sheet.visibleRequest = api("visible", { enabled: !(state.visible > 0) })), { kind: "ink" });
   visible.dataset.bt = "visible";
   addRow.append(addMain, visible); phonesCard.append(region("phones", "div", "bt-rows"), addRow);
   const steps = element("ol"); for (const step of t("phoneSteps")) steps.append(element("li", step));
@@ -335,8 +337,9 @@ function open() {
     clearTimeout(timer);   // Test expiry is explicit; closing never silently re-enables commands.
     // Nobody is left to answer a phone's prompt: shut the find-me window rather than leave the comma visible, also
     // when Allow is still on its way (wait for it, so the two cannot arrive the other way round).
-    const pending = visibleRequest; visibleRequest = null;
-    if (pending || state?.visible > 0) {
+    // This sheet's own values: a newer sheet may already have reset the module state when the event runs.
+    const pending = sheet.visibleRequest; sheet.visibleRequest = null;
+    if (pending || sheet.visibleLeft > 0) {
       Promise.resolve(pending).catch(() => {}).then(() => api("visible", { enabled: false })).catch(() => {});
     }
   });

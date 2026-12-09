@@ -129,13 +129,24 @@ class Bluez:
       owner_request = new_method_call(DBusAddress('/org/freedesktop/DBus', bus_name='org.freedesktop.DBus',
         interface='org.freedesktop.DBus'), 'GetNameOwner', 's', ('org.bluez',))
       self.owner = unwrap_msg(await asyncio.wait_for(self.router.send_and_get_reply(owner_request), 5))[0]
-      await self.call('/org/bluez', 'org.bluez.AgentManager1', 'RegisterAgent', 'os', (AGENT, 'KeyboardDisplay'))
-      self.agent_registered = True
+      self.agent_registered = True   # first: a registration whose reply is lost may still have applied (cleanup unregisters)
+      try:
+        await self.call('/org/bluez', 'org.bluez.AgentManager1', 'RegisterAgent', 'os', (AGENT, 'KeyboardDisplay'))
+      except Exception as exc:
+        if getattr(exc, 'name', None) != 'org.bluez.Error.AlreadyExists':   # an earlier lost reply: it is ours
+          raise
     if default:
       # A pairing the phone starts reaches only the default agent (BlueZ asks agent_get(NULL) for it); Pair() called
       # from here uses the caller's own agent. Unregistering at the end of the window gives back any earlier default.
       self.agent_default = True   # first: a request whose reply is lost may still have applied
-      await self.call('/org/bluez', 'org.bluez.AgentManager1', 'RequestDefaultAgent', 'o', (AGENT,))
+      try:
+        await self.call('/org/bluez', 'org.bluez.AgentManager1', 'RequestDefaultAgent', 'o', (AGENT,))
+      except Exception as exc:
+        if getattr(exc, 'name', None) != 'org.bluez.Error.DoesNotExist':
+          raise
+        # An unregistration whose reply was lost did apply: register again, then ask once more.
+        self.agent_registered = False
+        await self.register_agent(default=True)
 
   async def _unregister_agent(self):
     if self.agent_registered and self.router is not None and not (self.pair_task and not self.pair_task.done()):
@@ -192,15 +203,21 @@ class Bluez:
         state = await self.props(adapter, ADAPTER)
         if self.discoverable_restore is None:
           self.discoverable_restore = (adapter, bool(state.get('Discoverable', False)))
+        if state.get('Discoverable'):
+          # Already discoverable (an earlier put-back that has not held, or set elsewhere): BlueZ would not restart its
+          # timeout for a second True, so the countdown here could outlast it. Off and on again restarts it.
+          await self.set_flag(adapter, ADAPTER, 'Discoverable', False)
         await self.set_flag(adapter, ADAPTER, 'Discoverable', True)
       except BaseException:
         await self._close_window()
         await self._unregister_agent()
         self._retry_if_pending()
         raise
-      # Never show longer than the adapter stays discoverable (its DiscoverableTimeout, 0 = none).
+      # End before the adapter's own DiscoverableTimeout (0 = none): the put-back here then always comes first. If the
+      # kernel's timer came first it would clear discoverable alone, and with BlueZ's kernel connectable control the
+      # connectable it raised with it would stay, while writing Discoverable=false here would already be a no-op.
       timeout = state.get('DiscoverableTimeout')
-      duration = min(VISIBLE_S, timeout) if isinstance(timeout, int) and timeout > 0 else VISIBLE_S
+      duration = min(VISIBLE_S, max(timeout - 10, timeout / 2)) if isinstance(timeout, int) and timeout > 0 else VISIBLE_S
       self.visible_until = asyncio.get_running_loop().time() + duration
 
     async def expire():
@@ -311,8 +328,12 @@ class Bluez:
     # connecting it would only fail and show as a pairing error. Input devices are connected as before.
     phone = is_phone(before)
     async with self.flags:
-      await self.register_agent()
-      await self._hold_pairable(path.rsplit('/', 1)[0], 'pair')
+      try:
+        await self.register_agent()
+        await self._hold_pairable(path.rsplit('/', 1)[0], 'pair')
+      except BaseException:
+        self._retry_if_pending()   # the raise may have applied and its put-back failed: no pairing task will retry it
+        raise
     self.drop_prompt()
     self.target = path
     self.pair = {'state': 'pairing', 'address': address(mac), 'phone': phone}
@@ -425,11 +446,13 @@ class Bluez:
       elif not message.body or not self.allowed(message.body[0]):
         reply = new_error(message, 'org.bluez.Error.Rejected')
       elif method in ('DisplayPinCode', 'DisplayPasskey'):
+        generation = self.visible_generation
         described = await self.describe(message.body[0])
         # One pairing at a time: it never covers another device's pending question, and not after the window shut
         # while the name was looked up.
         busy = self.answer is not None and not self.answer.done() and self.prompt_device != message.body[0]
-        if busy or not self.allowed(message.body[0]):
+        stale = message.body[0] != self.target and generation != self.visible_generation   # a later window is open
+        if busy or stale or not self.allowed(message.body[0]):
           reply = new_error(message, 'org.bluez.Error.Rejected')
         else:
           self.prompt_device = message.body[0]

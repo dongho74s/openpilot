@@ -39,6 +39,10 @@ class Fake(bluez.Bluez):
     self.fail_set = {}          # (name, value) -> exception raised once, after the write applied (a lost reply)
     self.fail_call = {}         # method -> exception raised once, before anything applied
     self.after_pair = {}        # properties a successful Pair() adds (a service search's UUIDs, say)
+    self.refuse_set = {}        # (name, value) -> exception raised once, before the write applied
+    self.lose_reply = set()     # methods that apply in BlueZ but whose reply never arrives (once each)
+    self.bluez_agent = False    # BlueZ's own view: our agent registered, and whether it is the default
+    self.bluez_default = False
     self.hold = {}              # (path, method or Set name+value) -> event the call waits for
 
   async def ensure(self):
@@ -61,6 +65,23 @@ class Fake(bluez.Bluez):
       await self.hold[key].wait()
     if method in self.fail_call:
       raise self.fail_call.pop(method)
+    if method == 'Set' and (body[1], body[2][1]) in self.refuse_set:
+      raise self.refuse_set.pop((body[1], body[2][1]))
+    if method == 'RegisterAgent':
+      if self.bluez_agent:
+        raise Refused('org.bluez.Error.AlreadyExists')
+      self.bluez_agent = True
+    if method == 'UnregisterAgent':
+      if not self.bluez_agent:
+        raise Refused('org.bluez.Error.DoesNotExist')
+      self.bluez_agent = self.bluez_default = False
+    if method == 'RequestDefaultAgent':
+      if not self.bluez_agent:
+        raise Refused('org.bluez.Error.DoesNotExist')
+      self.bluez_default = True
+    if method in self.lose_reply:
+      self.lose_reply.discard(method)
+      raise TimeoutError(method)
     if method == 'GetAll':
       values = self.adapter if body[0] == bluez.ADAPTER else self.devices[path]
       return ({key: ('v', value) for key, value in values.items()},)
@@ -483,7 +504,7 @@ def test_the_window_is_never_longer_than_the_adapters_own_timeout():
     client = Fake()
     client.adapter['DiscoverableTimeout'] = 60
     await client.set_visible(True)
-    assert 55 <= client.visible_left() <= 60
+    assert 45 <= client.visible_left() <= 50, 'ends before BlueZ does, so the put-back here comes first'
     await client.end_visible()
   asyncio.run(run())
 
@@ -543,4 +564,95 @@ def test_a_phone_known_only_after_its_service_search_is_not_connected():
     await client.start_pair(PHONE_MAC)
     await client.pair_task
     assert client.pair['phone'] is True and 'Connect' not in client.methods(PHONE)
+  asyncio.run(run())
+
+
+class Router2(Router):
+  async def send_and_get_reply(self, message):
+    from jeepney import new_method_return
+    return new_method_return(message, 's', (OWNER,))
+
+
+class RealAgent(Fake):
+  """The real register_agent against BlueZ's agent bookkeeping in Fake.call."""
+  def __init__(self, **kwargs):
+    super().__init__(**kwargs)
+    self.router = Router2()
+
+  async def register_agent(self, default=False):
+    await bluez.Bluez.register_agent(self, default)
+
+
+def test_a_registration_whose_reply_was_lost_is_cleaned_up_and_the_next_window_works():
+  async def run():
+    client = RealAgent()
+    client.lose_reply.add('RegisterAgent')
+    try:
+      await client.set_visible(True)
+      raise AssertionError('should fail')
+    except TimeoutError:
+      pass
+    assert not client.bluez_agent and not client.agent_registered, 'unregistered on the way out'
+    await client.set_visible(True)
+    assert client.bluez_agent and client.bluez_default
+    assert await client.end_visible() is True and not client.bluez_agent
+  asyncio.run(run())
+
+
+def test_an_unregistration_whose_reply_was_lost_does_not_block_the_next_window():
+  async def run():
+    client = RealAgent()
+    await client.set_visible(True)
+    client.lose_reply.add('UnregisterAgent')
+    assert await client.end_visible() is False and client.agent_registered and not client.bluez_agent
+    await client.set_visible(True)   # BlueZ says DoesNotExist to the default request: registers again
+    assert client.bluez_agent and client.bluez_default and client.visible_left() > 0
+    assert await client.end_visible() is True
+  asyncio.run(run())
+
+
+def test_a_failed_raise_for_a_pairing_from_here_is_put_back_by_retries(monkeypatch):
+  monkeypatch.setattr(bluez, 'RETRY_S', 0.01)
+
+  async def run():
+    client = Fake()
+    client.fail_set[('Pairable', True)] = TimeoutError()               # applied, reply lost
+    client.refuse_set[('Pairable', False)] = Refused('org.bluez.Error.Busy')   # the first put-back refused
+    try:
+      await client.start_pair(PHONE_MAC)
+      raise AssertionError('should fail')
+    except TimeoutError:
+      pass
+    assert client.adapter['Pairable'] is True and client.pair_task is None
+    await until(lambda: client.adapter['Pairable'] is False and client.pairable_restore is None)
+  asyncio.run(run())
+
+
+def test_a_passkey_from_an_earlier_window_is_not_shown_in_a_later_one():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    looking = client.hold[(STRANGER, 'GetAll')] = asyncio.Event()
+    display = asyncio.create_task(client.agent_reply(agent_call('DisplayPasskey', STRANGER, 42, 0, signature='ouq')))
+    await asyncio.sleep(0.01)
+    await client.end_visible()
+    del client.hold[(STRANGER, 'GetAll')]
+    await client.set_visible(True)
+    looking.set()
+    await display
+    assert client.prompt is None and reply_kind(client) == 'org.bluez.Error.Rejected'
+    await client.end_visible()
+  asyncio.run(run())
+
+
+def test_an_adapter_already_discoverable_has_its_timer_restarted():
+  async def run():
+    client = Fake(discoverable=True)
+    await client.set_visible(True)
+    writes = [value for at, method, value in client.calls if method == 'Set' and value == 'Discoverable']
+    sets = [call for call in client.calls if call[1] == 'Set' and call[2] == 'Discoverable']
+    assert len(writes) == 2 == len(sets), 'off, then on again'
+    assert client.adapter['Discoverable'] is True
+    await client.end_visible()
+    assert client.adapter['Discoverable'] is True, 'it was on before'
   asyncio.run(run())

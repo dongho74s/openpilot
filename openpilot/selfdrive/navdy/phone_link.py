@@ -62,7 +62,7 @@ def bonded(info) -> bool:
 
 def phone_class(info) -> bool:
   """The Class of Device names a phone (major class 2) even where BlueZ gives no Icon; Carrot Web uses the same test."""
-  line = re.search(r'^\s*Class: (0x[0-9a-fA-F]+)\s*$', info, re.MULTILINE)
+  line = re.search(r'^\s*Class: (0x[0-9a-fA-F]+)\b', info, re.MULTILINE)   # BlueZ 5.72: 'Class: 0x005a020c (5898764)'
   return line is not None and (int(line[1], 16) >> 8) & 0x1f == 2
 
 
