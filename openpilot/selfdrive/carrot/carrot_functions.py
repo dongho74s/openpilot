@@ -767,7 +767,17 @@ class CarrotPlanner:
       elif lead_detected and (radarstate.leadOne.dRel - stop_model_x_raw) < 2.0:
         self.xState = XState.lead
       else:
-        if self.trafficState == TrafficState.green:
+        # Rolling-stop latch (route 152 seg 45, 2026-12-09): the driving
+        # model alone must not release a red-entered stop while the car is
+        # still rolling. Near the stop line its stop/start sign flickers
+        # (model final speed > 5 m/s) and released the car at ~1.5 m/s
+        # before the full stop. Only a start-guard confirmed green -- the
+        # same red-anchored housing seen fresh for >=700 ms -- releases it
+        # here; otherwise keep decelerating to a full stop, where the
+        # existing e2eStopped 0.5 s latch takes over. Gas and a close lead
+        # still release, and a navi red->green transition still releases
+        # through _update_carrot_man.
+        if self.trafficState == TrafficState.green and self.signal_green_active:
           self.add_event(EventName.trafficSignGreen)
           self.xState = XState.e2eCruise
         else:
