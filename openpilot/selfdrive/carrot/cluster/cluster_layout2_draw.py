@@ -399,25 +399,27 @@ class Layout2DrawMixin:
       self._l2_runs([("차간", 18.0, pal.fg2, "medium"), (gap_text, 18.0, pal.fg, "semibold")], x, cy, gap=12.0)
 
   def _l2_road_info(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
-    guidance = state.route_guidance
-    lead = self._l2_view.lead
-    runs = []
-    if L2.guidance_visible(guidance) and guidance.main_text:
-      runs.append((f"{guidance.main_text} 방면", 17.0, pal.fg, "semibold"))
-    if lead is not None and lead.opacity >= 0.5:
-      lead_runs = [(f"앞차 {lead.forward_m:.1f} m", 17.0, pal.fg2 if runs else pal.fg, "medium" if runs else "semibold")]
-      if lead.speed_kph is not None:
-        lead_runs.append((f"{L2.display_speed(lead.speed_kph, self.is_metric)} {L2.speed_unit(self.is_metric)}", 17.0,
-                          pal.fg2, "medium"))
-      lead_runs.append(("레이더" if lead.radar else "카메라", 17.0, pal.fg2, "medium"))
-      runs.extend(lead_runs)
-    else:
-      runs.append(("앞차 없음", 17.0, pal.fg2, "medium"))
-    widths = [self._l2_measure(t, s, w) for t, s, _c, w in runs]
-    width = sum(widths) + 14.0 * (len(runs) - 1) + 32.0
+    """The road the car is on and the destination, in turn, in the pill at the bottom centre (nothing without them).
+    The pill keeps the width of the longer one so it does not jump when they switch."""
+    labels = state.road_labels
+    index, alpha = L2.road_label_at(len(labels), self._l2_now())
+    if index < 0:
+      return
+
+    def runs_of(label, name):
+      name = self._l2_ellipsize(name, 18.0, "semibold", L2_ROAD_PILL_MAX_TEXT_W - (
+        self._l2_measure(label, 16.0, "medium") + 10.0 if label else 0.0))
+      return ([(label, 16.0, _with_alpha(pal.fg2, alpha), "medium")] if label else []) + \
+        [(name, 18.0, _with_alpha(pal.fg, alpha), "semibold")]
+
+    def width_of(runs):
+      return sum(self._l2_measure(t, size, w) for t, size, _c, w in runs) + 10.0 * (len(runs) - 1)
+
+    width = max(width_of(runs_of(*item)) for item in labels) + 40.0
+    runs = runs_of(*labels[index])
     x0, y0 = 960.0 - width * 0.5, 434.0
     self._l2_pill(x0, y0, width, 34.0, fill=pal.pill, line=pal.card_line)
-    self._l2_runs(runs, x0 + 16.0, y0 + 17.0, gap=14.0)
+    self._l2_runs(runs, 960.0 - width_of(runs) * 0.5, y0 + 17.0, gap=10.0)
 
   def _l2_scene(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
     view = self._l2_view
@@ -856,24 +858,30 @@ class Layout2DrawMixin:
       self._l2_text(source, x0 + w - 30.0, fy, 17.0, pal.fg2, "regular", anchor="right")
 
   def _l2_route_strip(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
-    """"도착 5:47 (30분)" on the left and the remaining distance on the right, small, in line with the ends of the
-    route's traffic bar under them (the Navdy HUD's bar), when the navigation sends one."""
+    """"도착 5:47 (30분)" and the remaining distance, small, together in the middle with a thin rule between; under
+    them the route's traffic bar (the Navdy HUD's bar) when the navigation sends one."""
     sizes = {"label": (15.0, "medium", pal.fg2), "value": (20.0, "semibold", pal.fg), "unit": (15.0, "medium", pal.fg2)}
     gaps = {("label", "value"): 6.0, ("value", "unit"): 3.0}
     bar = L2.traffic_bar(state.route_guidance)
-    left, right = x0 + 24.0, x0 + w - 24.0
     cy = y0 + 23.0 if bar is not None else y0 + h / 2
     if bar is not None:
-      self._l2_traffic_bar(bar, left, y0 + h - 20.0, right - left, 6.0, pal)
-    for i, run in enumerate(L2.route_strip_parts(state.route_guidance, self.is_metric)):
+      self._l2_traffic_bar(bar, x0 + 24.0, y0 + h - 20.0, w - 48.0, 6.0, pal)
+    parts = []
+    for run in L2.route_strip_parts(state.route_guidance, self.is_metric):
       widths = [self._l2_measure(text, sizes[kind][0], sizes[kind][1]) for text, kind in run]
       steps = [gaps.get((a[1], b[1]), 4.0) for a, b in zip(run, run[1:], strict=False)] + [0.0]
-      x = left if i == 0 else right - sum(widths) - sum(steps)
+      parts.append((run, widths, steps, sum(widths) + sum(steps)))
+    between = 36.0
+    x = x0 + (w - sum(p[3] for p in parts) - between * (len(parts) - 1)) / 2
+    for i, (run, widths, steps, _total) in enumerate(parts):
+      if i:
+        self._l2_rect(x - between / 2, cy - 9.0, 1.0, 18.0, pal.card_line)
       for (text, kind), tw, step in zip(run, widths, steps, strict=True):
         size, weight, color = sizes[kind]
         # small type sits on the value's baseline
         self._l2_text(text, x, cy + (2.0 if kind != "value" else 0.0), size, color, weight)
         x += tw + step
+      x += between
 
   def _l2_traffic_bar(self, bar, x, y, w, h, pal: L2.Layout2Palette) -> None:
     """The route's traffic sections along a thin bar (free green, slow orange, jammed red), what is behind the car
@@ -1069,6 +1077,7 @@ L2_TBT_CARD_H = 120.0     # the turn card over the route card while navigating
 L2_TBT_TAB_W = 212.0      # the turn-after tab joined under its left end (kept clear when there is none);
 L2_TBT_TAB_H = 56.0       # about half the turn card, as TMAP's second panel is half its first
 L2_CARD_GAP = 12.0
+L2_ROAD_PILL_MAX_TEXT_W = 560.0   # the bottom-centre road pill's text, at most (longer names are cut with …)
 L2_ROUTE_CARD_H = 64.0    # the small arrival / distance / time card at the bottom while navigating, with the traffic
 L2_ROUTE_CARD_BOTTOM = 468.0   # bar; its bottom level with the road info pill's
 

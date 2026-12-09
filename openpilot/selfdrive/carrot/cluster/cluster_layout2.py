@@ -941,7 +941,7 @@ TBT_LABELS = {
 
 
 FIXED_TEXT = (
-  "자동 조향 · 차간 유지 수동 운전 차간 단계 앞차 없음 레이더 카메라 방면 남은 시간 분 도착 현재 제한속도 차량 상태",
+  "자동 조향 · 차간 유지 수동 운전 차간 단계 앞차 없음 레이더 카메라 방면 남은 시간 분 도착 현재 제한속도 차량 상태 목적지",
   "CAN 실측 값 냉각수 배터리 오일 수명 엔진 회전 연료 주행 거리 평균 속도 직진 °C 이번 주행 자동 차량 최고 급가속 급제동 회",
   "도착 남은 거리 안내 다음",
   *TURN_LABELS.values(), *TBT_LABELS.values(), *SOURCE_LABELS.values(),
@@ -1328,6 +1328,34 @@ def route_guidance_from_carrot_man(carrot_man) -> HudRouteGuidance | None:
     next_gap_m=int(_field(carrot_man, "nTBTDistNext", 0)),
     **dict(zip(("traffic_total_m", "traffic"), route_traffic_from_carrot_man(carrot_man), strict=True)),
   )
+
+
+ROAD_LABEL_PERIOD_S = 5.0   # how long the road pill shows each name
+ROAD_LABEL_FADE_S = 0.35    # and how long it fades between them
+
+
+def road_labels_from_carrot_man(carrot_man) -> tuple[tuple[str, str], ...]:
+  """The road pill's names from carrotMan: the road the car is on, then the destination (labelled), each when known."""
+  if carrot_man is None:
+    return ()
+  road = " ".join(str(_field(carrot_man, "routeRoadName", "") or "").split())
+  destination = " ".join(str(_field(carrot_man, "routeDestinationName", "") or "").split())
+  labels = [("", road)] if road else []
+  if destination and destination != road:
+    labels.append(("목적지", destination))
+  return tuple(labels)
+
+
+def road_label_at(count: int, now_s: float) -> tuple[int, float]:
+  """Which of count names the road pill shows at now_s and how opaque (fading out and in around each switch)."""
+  if count <= 0:
+    return -1, 0.0
+  if count == 1:
+    return 0, 1.0
+  phase = now_s % (ROAD_LABEL_PERIOD_S * count)
+  index, into = int(phase // ROAD_LABEL_PERIOD_S), phase % ROAD_LABEL_PERIOD_S
+  edge = min(into, ROAD_LABEL_PERIOD_S - into)
+  return index, min(1.0, edge / ROAD_LABEL_FADE_S)
 
 
 def route_traffic_from_carrot_man(carrot_man) -> tuple[int, tuple[tuple[int, str], ...]]:

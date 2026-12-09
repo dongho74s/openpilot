@@ -576,6 +576,8 @@ class ClusterUiState:
     alert: ClusterAlert | None = None
     vehicle_info: HudVehicleInfo | None = None
     route_guidance: HudRouteGuidance | None = None
+    # Layout 2's road pill: (label, name) pairs shown in turn, the road the car is on then the destination
+    road_labels: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

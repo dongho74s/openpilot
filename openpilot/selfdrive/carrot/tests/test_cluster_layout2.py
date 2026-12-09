@@ -186,6 +186,23 @@ def test_the_arrival_row_reads_arrival_with_the_time_left_then_distance():
     [[("도착", "label"), ("--", "value")], [("--", "value")]]
 
 
+def test_the_road_pill_shows_the_road_then_the_destination_in_turn():
+  cm = ns(routeRoadName=" 인천대교 고속도로 ", routeDestinationName="인천국제공항  제1여객터미널")
+  assert L2.road_labels_from_carrot_man(cm) == (("", "인천대교 고속도로"), ("목적지", "인천국제공항 제1여객터미널"))
+  assert L2.road_labels_from_carrot_man(replace_ns(cm, routeRoadName="")) == (("목적지", "인천국제공항 제1여객터미널"),)
+  assert L2.road_labels_from_carrot_man(replace_ns(cm, routeDestinationName="")) == (("", "인천대교 고속도로"),)
+  assert L2.road_labels_from_carrot_man(ns()) == () and L2.road_labels_from_carrot_man(None) == ()
+  # each name for ROAD_LABEL_PERIOD_S, fading out and back in around the switch; one name stays put
+  period, fade = L2.ROAD_LABEL_PERIOD_S, L2.ROAD_LABEL_FADE_S
+  assert L2.road_label_at(2, period * 0.5) == (0, 1.0)
+  assert L2.road_label_at(2, period * 1.5) == (1, 1.0)
+  assert L2.road_label_at(2, period * 2.5) == (0, 1.0)
+  index, alpha = L2.road_label_at(2, period - fade / 2)
+  assert index == 0 and alpha == pytest.approx(0.5)
+  assert L2.road_label_at(1, period - 0.01) == (0, 1.0)
+  assert L2.road_label_at(0, 3.0) == (-1, 0.0)
+
+
 def test_the_traffic_bar_puts_the_car_where_the_remaining_distance_says():
   g = HudRouteGuidance(420, 1, "국제여객터미널", 19921, 1777, "navdy", traffic_total_m=25000,
                        traffic=((6000, "G"), (9000, "O"), (25000, "R")))
@@ -453,12 +470,14 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
     route_guidance=HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy", turn_type=12, next_turn_type=13,
                                     next_gap_m=150, traffic_total_m=25000,
                                     traffic=((6000, "G"), (9000, "O"), (11000, "R"), (25000, "G"))), alert=None,
+    road_labels=(("", "인천대교고속도로"), ("목적지", "인천국제공항 제1여객터미널")),
   )
   card = replace(navi, route_guidance=None, trip_report=TripReportState(duration_s=228.0))
   renderer = renderer_class()
   renderer.set_display_layout(2)
   clock = iter(range(0, 10_000, 2))
-  renderer._l2_now = lambda: float(next(clock))  # 2 s apart: every frame starts fresh, no easing between cases
+  # 2 s apart: every frame starts fresh, no easing between cases; half a second off the road pill's switches (fades)
+  renderer._l2_now = lambda: float(next(clock)) + 0.5
   try:
     renderer.open(hidden=True)
     for theme in ("dark", "light"):
@@ -479,6 +498,10 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
           assert ink((1450, 214, 1560, 250)) > 60, "the turn after it, in the tab under the turn card"
           r, g_, b = image.getpixel((1616, 451))[:3]
           assert r > 180 and g_ < 110 and b < 110, ("the jammed stretch of the traffic bar", (r, g_, b))
+          named = ink((880, 440, 1040, 462))
+          renderer.render_to_png_bytes(replace(state, road_labels=()))
+          bare = Image.open(io.BytesIO(renderer.render_to_png_bytes(replace(state, road_labels=())))).convert("RGB")
+          assert named > ink((880, 440, 1040, 462), image=bare) + 30, "the road name in the bottom pill, none without"
         box = L2.car_box(0.94, L2.scene_depth(23.8))
         blue = sum(1 for y in range(int(box.ground_y - box.height), int(box.ground_y))
                    for x in range(int(box.center_x - box.width / 2), int(box.center_x + box.width / 2))

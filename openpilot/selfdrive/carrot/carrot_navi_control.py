@@ -74,6 +74,8 @@ class NaviRouteControl:
   received_mono_time_ns: int = 0
   traffic_total_m: int = 0
   traffic_segments: tuple[tuple[int, str], ...] = ()
+  road_name: str = ""          # the road the car is on, as the navigation app names it (display only)
+  destination_name: str = ""   # and where the route goes
 
 
 @dataclass(frozen=True)

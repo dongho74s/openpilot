@@ -156,6 +156,7 @@ class CarrotServ:
     self.nGoPosTime = 0
     self.route_traffic_total = 0
     self.route_traffic_segments = ()
+    self.route_road_name = self.route_destination_name = ""
     self.szPosRoadName = ""
     self.nSdiPlusType = -1
     self.nSdiPlusSpeedLimit = 0
@@ -1024,6 +1025,7 @@ class CarrotServ:
     self.nGoPosDist = self.nGoPosTime = 0
     self.route_traffic_total = 0
     self.route_traffic_segments = ()
+    self.route_road_name = self.route_destination_name = ""
     self.last_update_gps_time_navi = 0
     self._gps_sources().remove('external_navi')
     self.szPosRoadName = ""
@@ -1341,6 +1343,8 @@ class CarrotServ:
     self.nGoPosTime = route.remaining_time_sec if route.present else 0
     self.route_traffic_total = route.traffic_total_m if route.present else 0
     self.route_traffic_segments = route.traffic_segments if route.present else ()
+    self.route_road_name = route.road_name if route.present else ""
+    self.route_destination_name = route.destination_name if route.present else ""
 
   def _apply_carrot_navi_traffic(self, navi: CarrotNaviControl):
     traffic = navi.traffic
@@ -1970,6 +1974,11 @@ class CarrotServ:
       self.carrot_navi_active and self.carrot_navi_has_control if navdy_selected else self.external_navigation_active)
     msg.carrotMan.routeTrafficTotalMeters = self.route_traffic_total
     msg.carrotMan.routeTrafficSegments = [{'endM': end, 'status': status} for end, status in self.route_traffic_segments]
+    # the road pill's names: the phone's when it sends them, else the road (no debug text) and the goal Carrot's own
+    # navigation reported
+    goal_name = self.szGoalName if isinstance(self.szGoalName, str) and self.nGoPosDist > 0 else ""
+    msg.carrotMan.routeRoadName = self.route_road_name or str(self.szPosRoadName or "")
+    msg.carrotMan.routeDestinationName = self.route_destination_name or ("" if goal_name == "null" else goal_name)
     msg.carrotMan.xSpdType = 4 if section_selected else int(self.xSpdType)
     msg.carrotMan.xSpdLimit = int(section_speed if section_selected else self.xSpdLimit)
     msg.carrotMan.xSpdDist = int(section_distance if section_selected else self.xSpdDist)

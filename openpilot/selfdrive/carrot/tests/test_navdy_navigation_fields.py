@@ -94,6 +94,21 @@ def test_navdy_connection_flag_uses_accepted_data_not_old_remote(navigation_publ
   assert not cm.roadLimitSpeedValid
 
 
+def test_road_and_destination_names_publish_then_clear_with_guidance(navigation_publication):
+  _, _, apply = navigation_publication
+  value = packet()
+  value['navigationFeedback']['guidance'].update(currentRoadName=' 인천대교\n고속도로 ', destinationName='인천국제공항')
+  cm, _ = apply(value, 10)
+  assert (cm.routeRoadName, cm.routeDestinationName) == ('인천대교 고속도로', '인천국제공항')
+  # an app that does not send them: none (the road falls back to the debug-free szPosRoadName, empty here)
+  cm, _ = apply(packet(sequence=2), 11)
+  assert (cm.routeRoadName, cm.routeDestinationName) == ('', '')
+  value = packet(sequence=3)
+  value['navigationFeedback']['guidance'].update(currentRoadName=7, destinationName='null')
+  cm, _ = apply(value, 12)
+  assert (cm.routeRoadName, cm.routeDestinationName) == ('', '')
+
+
 def test_traffic_segments_publish_then_clear_with_guidance(navigation_publication):
   _, _, apply = navigation_publication
   value = packet()
