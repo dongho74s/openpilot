@@ -60,6 +60,12 @@ def bonded(info) -> bool:
   return line is None or line[1] == 'yes'
 
 
+def phone_class(info) -> bool:
+  """The Class of Device names a phone (major class 2) even where BlueZ gives no Icon; Carrot Web uses the same test."""
+  line = re.search(r'^\s*Class: (0x[0-9a-fA-F]+)\s*$', info, re.MULTILINE)
+  return line is not None and (int(line[1], 16) >> 8) & 0x1f == 2
+
+
 def phone_candidates(command=subprocess.run):
   """Bonded devices that may run the phone bridge, as (listing the Navdy phone service, other bonded phones).
 
@@ -73,7 +79,7 @@ def phone_candidates(command=subprocess.run):
       continue
     if NAVDY_PHONE_UUID in info.lower():
       advertised.append(address)
-    elif re.search(r'^\s*Icon: phone\s*$', info, re.MULTILINE):
+    elif re.search(r'^\s*Icon: phone\s*$', info, re.MULTILINE) or phone_class(info):
       phones.append(address)
   return advertised, phones
 

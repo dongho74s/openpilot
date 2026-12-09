@@ -31,10 +31,10 @@ def read_ambient_module(params=None) -> bool:
       params = Params()
     # As above: the file, not the native table, which can predate the key.
     with Path(params.get_param_path(AMBIENT_PARAM)).open('rb') as stream:
-      raw = stream.read(64)
+      raw = stream.read(65)
   except Exception:   # the bridge loop calls this every 5 s: never let it raise
     return False
-  return raw.strip() == b'1'   # anything longer or else (a damaged file) is off
+  return len(raw) <= 64 and raw.strip() == b'1'   # anything longer or else (a damaged file) is off
 
 
 def transport_policy(mode, legacy_bluetooth_only):

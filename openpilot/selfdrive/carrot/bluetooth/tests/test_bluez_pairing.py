@@ -37,6 +37,8 @@ class Fake(bluez.Bluez):
     self.pairable_during_pair = None
     self.default_requests = 0
     self.fail_set = {}          # (name, value) -> exception raised once, after the write applied (a lost reply)
+    self.fail_call = {}         # method -> exception raised once, before anything applied
+    self.after_pair = {}        # properties a successful Pair() adds (a service search's UUIDs, say)
     self.hold = {}              # (path, method or Set name+value) -> event the call waits for
 
   async def ensure(self):
@@ -45,6 +47,7 @@ class Fake(bluez.Bluez):
   async def register_agent(self, default=False):
     self.agent_registered = True
     self.default_requests += bool(default)
+    self.agent_default = self.agent_default or default
 
   async def objects(self):
     def wrap(values):
@@ -56,6 +59,8 @@ class Fake(bluez.Bluez):
     key = (path, f'{body[1]}={body[2][1]}' if method == 'Set' else method)
     if key in self.hold:
       await self.hold[key].wait()
+    if method in self.fail_call:
+      raise self.fail_call.pop(method)
     if method == 'GetAll':
       values = self.adapter if body[0] == bluez.ADAPTER else self.devices[path]
       return ({key: ('v', value) for key, value in values.items()},)
@@ -69,7 +74,7 @@ class Fake(bluez.Bluez):
       await asyncio.sleep(0.01)
       if self.fail_pair:
         raise RuntimeError(self.fail_pair)
-      self.devices[path].update(Paired=True, Bonded=self.bonds)
+      self.devices[path].update(Paired=True, Bonded=self.bonds, **self.after_pair)
     if method == 'Disconnect':
       self.devices[path]['Connected'] = False
     return ()
@@ -301,7 +306,7 @@ def test_an_old_expiry_cannot_shut_a_window_opened_meanwhile(monkeypatch):
     client = Fake()
     lowering = client.hold[(ADAPTER, 'Discoverable=False')] = asyncio.Event()
     await client.set_visible(True)
-    await until(lambda: (ADAPTER, 'Set', 'Discoverable') in client.calls[-1:])   # the expiry is lowering it
+    await until(lambda: client.visible_until is None)   # the expiry has started and is stuck lowering Discoverable
     monkeypatch.setattr(bluez, 'VISIBLE_S', 30)
     reopen = asyncio.create_task(client.set_visible(True))
     await asyncio.sleep(0.02)
@@ -409,6 +414,132 @@ def test_a_phone_is_known_without_an_icon():
   async def run():
     client = Fake()
     client.devices[PHONE] = {'Address': PHONE_MAC, 'Name': 'No Icon', 'UUIDs': [bluez.NAVDY_PHONE_UUID]}
+    await client.start_pair(PHONE_MAC)
+    await client.pair_task
+    assert client.pair['phone'] is True and 'Connect' not in client.methods(PHONE)
+  asyncio.run(run())
+
+
+class Refused(Exception):
+  def __init__(self, name):
+    super().__init__(name)
+    self.name = name
+
+
+def test_an_unregister_that_failed_keeps_the_agent_and_is_tried_again(monkeypatch):
+  monkeypatch.setattr(bluez, 'RETRY_S', 0.01)
+
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    client.fail_call['UnregisterAgent'] = Refused('org.bluez.Error.Failed')
+    assert await client.end_visible() is False, 'still the default agent: not reported as done'
+    assert client.agent_registered and client.agent_default
+    await until(lambda: not client.agent_default)
+    assert client.methods().count('UnregisterAgent') == 2 and not client.agent_registered
+  asyncio.run(run())
+
+
+def test_an_unregister_of_an_agent_bluez_no_longer_has_counts_as_done():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    client.fail_call['UnregisterAgent'] = Refused('org.bluez.Error.DoesNotExist')
+    assert await client.end_visible() is True and not client.agent_registered
+  asyncio.run(run())
+
+
+def test_a_put_back_the_adapter_refused_is_reported_and_retried(monkeypatch):
+  monkeypatch.setattr(bluez, 'RETRY_S', 0.01)
+
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    client.fail_call['Set'] = Refused('org.bluez.Error.Busy')   # the Discoverable=False write
+    try:
+      await client.set_visible(False)
+      raise AssertionError('reported as off')
+    except ValueError:
+      pass
+    assert client.visible_left() == 0 and client.adapter['Discoverable'] is True
+    await until(lambda: client.adapter['Discoverable'] is False and client.adapter['Pairable'] is False)
+    await until(lambda: not client.put_back_pending())
+  asyncio.run(run())
+
+
+def test_opening_an_open_window_again_keeps_its_end():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    end = client.visible_until
+    await client.set_visible(True)
+    assert client.visible_until == end and client.default_requests == 1
+    await client.end_visible()
+  asyncio.run(run())
+
+
+def test_the_window_is_never_longer_than_the_adapters_own_timeout():
+  async def run():
+    client = Fake()
+    client.adapter['DiscoverableTimeout'] = 60
+    await client.set_visible(True)
+    assert 55 <= client.visible_left() <= 60
+    await client.end_visible()
+  asyncio.run(run())
+
+
+def test_a_displayed_passkey_never_covers_another_devices_question():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    reply = asyncio.create_task(client.agent_reply(agent_call('RequestConfirmation', STRANGER, 7, signature='ou')))
+    await until(lambda: client.prompt is not None)
+    first = client.prompt
+    await client.agent_reply(agent_call('DisplayPasskey', PHONE, 123456, 0, signature='ouq'))
+    assert client.router.sent[-1].header.fields[HeaderFields.error_name] == 'org.bluez.Error.Rejected'
+    assert client.prompt == first
+    client.respond(first['id'], True)
+    await reply
+    assert reply_kind(client) == 'ok'
+    await client.end_visible()
+  asyncio.run(run())
+
+
+def test_a_passkey_whose_window_shut_during_the_name_lookup_is_not_shown():
+  async def run():
+    client = Fake()
+    await client.set_visible(True)
+    looking = client.hold[(STRANGER, 'GetAll')] = asyncio.Event()
+    display = asyncio.create_task(client.agent_reply(agent_call('DisplayPasskey', STRANGER, 42, 0, signature='ouq')))
+    await asyncio.sleep(0.01)
+    await client.end_visible()
+    looking.set()
+    await display
+    assert client.prompt is None and reply_kind(client) == 'org.bluez.Error.Rejected'
+  asyncio.run(run())
+
+
+def test_cancelling_while_the_old_link_is_dropped_sends_no_cancel_pairing(monkeypatch):
+  monkeypatch.setattr(bluez, 'REPAIR_SETTLE_S', 0)
+
+  async def run():
+    client = Fake()
+    client.devices[PHONE].update(Paired=True, Bonded=False, Connected=True)
+    dropping = client.hold[(PHONE, 'Disconnect')] = asyncio.Event()
+    await client.start_pair(PHONE_MAC)
+    await until(lambda: 'Disconnect' in client.methods(PHONE))
+    await client.cancel_pair()
+    dropping.set()
+    assert 'CancelPairing' not in client.methods() and 'Pair' not in client.methods()
+    assert client.pair['state'] == 'cancelled'
+  asyncio.run(run())
+
+
+def test_a_phone_known_only_after_its_service_search_is_not_connected():
+  async def run():
+    client = Fake()
+    client.devices[PHONE] = {'Address': PHONE_MAC, 'Name': 'Plain'}
+    client.after_pair = {'UUIDs': [bluez.NAVDY_PHONE_UUID]}
     await client.start_pair(PHONE_MAC)
     await client.pair_task
     assert client.pair['phone'] is True and 'Connect' not in client.methods(PHONE)

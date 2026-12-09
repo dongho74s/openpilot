@@ -40,7 +40,8 @@ def test_bad_persistent_value_is_rejected(tmp_path, raw):
 
 
 @pytest.mark.parametrize('raw,expected', [(None, False), (b'0', False), (b'1', True), (b'1\n', True), (b'', False),
-                                          (b'true', False), (b'2', False), (b'1' * 1000, False)])
+                                          (b'true', False), (b'2', False), (b'1' * 1000, False),
+                                          (b'1' + b' ' * 63 + b'0', False), (b'1' + b' ' * 62 + b'0', False)])
 def test_the_ambient_module_is_off_unless_set(tmp_path, raw, expected):
   def path(key):
     assert key == AMBIENT_PARAM

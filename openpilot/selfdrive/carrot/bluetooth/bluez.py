@@ -14,6 +14,8 @@ DEVICE = 'org.bluez.Device1'
 ADAPTER = 'org.bluez.Adapter1'
 PROPERTIES = 'org.freedesktop.DBus.Properties'
 VISIBLE_S = 120   # how long a phone can find the comma and pair from its own Bluetooth settings
+RETRY_S = 2         # between tries of a put-back the adapter refused (BlueZ answers Busy while a change is pending)
+RETRY_TRIES = 30
 REPAIR_SETTLE_S = 1   # after dropping a link that holds only a temporary key, before pairing again
 NAVDY_PHONE_UUID = '1992b7d7-c9b9-4f4f-aa7f-9fe33d95851e'   # the phone bridge app's service (navdy/phone_link.py)
 
@@ -48,7 +50,9 @@ class Bluez:
     self.pairable_restore = None       # (adapter path, value to put back) from the first raise until it is put back
     self.discoverable_restore = None   # the same for Discoverable, which only the find-me window raises
     self.visible_until = None          # loop time the find-me window ends, while open
-    self.visible_task = None
+    self.visible_task = self.retry_task = None
+    self.agent_default = False         # RequestDefaultAgent was sent and no UnregisterAgent has succeeded since
+    self.pair_in_flight = False        # Pair() sent and not answered yet: the only time CancelPairing is safe
     self.visible_generation = 0        # an expiry timer only closes the window it was started for
     self.prompt_device = None          # device path of the pending prompt
     # Every adapter flag change and put-back runs under this, the expiry timer and pairing tasks included: without it
@@ -130,13 +134,22 @@ class Bluez:
     if default:
       # A pairing the phone starts reaches only the default agent (BlueZ asks agent_get(NULL) for it); Pair() called
       # from here uses the caller's own agent. Unregistering at the end of the window gives back any earlier default.
+      self.agent_default = True   # first: a request whose reply is lost may still have applied
       await self.call('/org/bluez', 'org.bluez.AgentManager1', 'RequestDefaultAgent', 'o', (AGENT,))
 
   async def _unregister_agent(self):
     if self.agent_registered and self.router is not None and not (self.pair_task and not self.pair_task.done()):
-      self.agent_registered = False
-      with suppress(Exception):
+      try:
         await self.call('/org/bluez', 'org.bluez.AgentManager1', 'UnregisterAgent', 'o', (AGENT,))
+      except Exception as exc:
+        if getattr(exc, 'name', None) != 'org.bluez.Error.DoesNotExist':
+          return   # still registered (and maybe still the default): retried, and a new window reuses it
+      self.agent_registered = self.agent_default = False
+
+  def put_back_pending(self):
+    """Something the find-me window raised that is not back yet (only meaningful with no window open)."""
+    return (self.discoverable_restore is not None or self.agent_default
+            or (not self.pairable_holders and self.pairable_restore is not None))
 
   def window_open(self):
     return self.visible_until is not None and asyncio.get_running_loop().time() < self.visible_until
@@ -161,10 +174,13 @@ class Bluez:
     Every pairing prompt in it still needs the user's answer here. Discoverable implies connectable in BlueZ, and
     turning it off ends both; the adapter's DiscoverableTimeout stays as a backstop if this process dies."""
     if not enabled:
-      await self.end_visible()
+      if not await self.end_visible():
+        raise ValueError('Bluetooth did not take the change yet; trying again in the background')
       return
     if self.pair_task and not self.pair_task.done():
       raise ValueError('pairing already in progress')
+    if self.window_open():
+      return   # already open (another tab): it keeps its end, since BlueZ would not restart its own timeout either
     adapter = await self.adapter_path()
     async with self.flags:   # agent (un)registration too: an ending window must not unregister a new window's agent
       self.visible_generation += 1
@@ -173,24 +189,48 @@ class Bluez:
         await self.register_agent(default=True)
         if 'visible' not in self.pairable_holders:
           await self._hold_pairable(adapter, 'visible')
+        state = await self.props(adapter, ADAPTER)
         if self.discoverable_restore is None:
-          self.discoverable_restore = (adapter, bool((await self.props(adapter, ADAPTER)).get('Discoverable', False)))
+          self.discoverable_restore = (adapter, bool(state.get('Discoverable', False)))
         await self.set_flag(adapter, ADAPTER, 'Discoverable', True)
       except BaseException:
         await self._close_window()
         await self._unregister_agent()
+        self._retry_if_pending()
         raise
-      self.visible_until = asyncio.get_running_loop().time() + VISIBLE_S
+      # Never show longer than the adapter stays discoverable (its DiscoverableTimeout, 0 = none).
+      timeout = state.get('DiscoverableTimeout')
+      duration = min(VISIBLE_S, timeout) if isinstance(timeout, int) and timeout > 0 else VISIBLE_S
+      self.visible_until = asyncio.get_running_loop().time() + duration
 
     async def expire():
-      await asyncio.sleep(VISIBLE_S)
+      await asyncio.sleep(duration)
       async with self.flags:
         if generation == self.visible_generation and self.visible_until is not None:
           await self._close_window()
           await self._unregister_agent()
+          self._retry_if_pending()
     if self.visible_task and not self.visible_task.done():
       self.visible_task.cancel()   # it would find a newer generation anyway
     self.visible_task = asyncio.create_task(expire())
+
+  def _retry_if_pending(self):
+    """A put-back the adapter refused (Busy, a lost reply) is tried again every few seconds until it holds, instead
+    of waiting for close(); a new window or pairing takes over the flags and ends the retries."""
+    if not self.put_back_pending() or (self.retry_task and not self.retry_task.done()):
+      return
+
+    async def retry():
+      for _ in range(RETRY_TRIES):
+        await asyncio.sleep(RETRY_S)
+        async with self.flags:
+          if self.visible_until is not None or (self.pair_task and not self.pair_task.done()):
+            return
+          await self._close_window()
+          await self._unregister_agent()
+          if not self.put_back_pending():
+            return
+    self.retry_task = asyncio.create_task(retry())
 
   async def _close_window(self):
     self.visible_until = None
@@ -207,12 +247,15 @@ class Bluez:
     await self._release_pairable('visible')
 
   async def end_visible(self):
+    """Shut the find-me window; False if something could not be put back yet (it is retried in the background)."""
     task, self.visible_task = self.visible_task, None
     if task and not task.done():
       task.cancel()
     async with self.flags:
       await self._close_window()
       await self._unregister_agent()
+      self._retry_if_pending()
+      return not self.put_back_pending()
 
   async def snapshot(self):
     adapters, devices = [], []
@@ -275,18 +318,26 @@ class Bluez:
     self.pair = {'state': 'pairing', 'address': address(mac), 'phone': phone}
 
     async def run():
+      nonlocal phone
       try:
         if before.get('Paired') and before.get('Connected'):
           # Paired without a kept key: the kernel still holds this connection's temporary key and answers a new
           # pairing with "already paired" until the link is gone (it drops that key on disconnect).
           await self.call(path, DEVICE, 'Disconnect', reply_timeout=10)
           await asyncio.sleep(REPAIR_SETTLE_S)
-        await self.call(path, DEVICE, 'Pair', reply_timeout=90)
-        # Paired: from here a cancel must not reach CancelPairing, which on a device with no pairing in progress makes
-        # BlueZ remove the bond it just made.
+        self.pair_in_flight = True
+        try:
+          await self.call(path, DEVICE, 'Pair', reply_timeout=90)
+        finally:
+          # From here a cancel must not reach CancelPairing, which on a device with no pairing in progress makes BlueZ
+          # remove the device's bond (the one just made, if Pair() succeeded).
+          self.pair_in_flight = False
         self.target = None
         await self.set_flag(path, DEVICE, 'Trusted', True)
         after = await self.props(path, DEVICE)
+        if not phone and is_phone(after):   # Pair() ran a service search: the bridge app's UUID may show only now
+          phone = True
+          self.pair['phone'] = True
         if not after.get('Bonded', after.get('Paired', False)):
           # The pairing worked but the kernel kept no key (store hint off): gone after a disconnect or reboot.
           self.pair = {'state': 'error', 'address': address(mac), 'phone': phone, 'unbonded': True,
@@ -310,14 +361,15 @@ class Bluez:
         self.answer = None
         # Shielded: a second cancel (close() after a cancel) must not cut the put-back short.
         await asyncio.shield(self.release_pairable('pair'))
+        self._retry_if_pending()
     self.pair_task = asyncio.create_task(run())
 
   async def cancel_pair(self):
     pending = self.answer is not None and not self.answer.done()
     self.drop_prompt()   # turning the prompt down ends that pairing in BlueZ by itself
-    if self.target and not pending:
-      # Only while Pair() is in flight with no prompt up. (If BlueZ finishes the pairing in the instant before this
-      # arrives, CancelPairing removes the new bond: that narrow race remains.)
+    if self.pair_in_flight and self.target and not pending:
+      # Only while Pair() is in flight with no prompt up (not while a link is dropped before it). If BlueZ finishes
+      # the pairing in the instant before this arrives, CancelPairing removes the new bond: that narrow race remains.)
       with suppress(Exception):
         await self.call(self.target, DEVICE, 'CancelPairing')
     if self.pair_task and not self.pair_task.done():
@@ -373,10 +425,17 @@ class Bluez:
       elif not message.body or not self.allowed(message.body[0]):
         reply = new_error(message, 'org.bluez.Error.Rejected')
       elif method in ('DisplayPinCode', 'DisplayPasskey'):
-        self.prompt_device = message.body[0]
-        self.prompt = {'id': uuid.uuid4().hex, 'kind': method, **await self.describe(message.body[0]),
-                       'value': str(message.body[1]).zfill(6) if method == 'DisplayPasskey' else str(message.body[1])}
-        reply = new_method_return(message)
+        described = await self.describe(message.body[0])
+        # One pairing at a time: it never covers another device's pending question, and not after the window shut
+        # while the name was looked up.
+        busy = self.answer is not None and not self.answer.done() and self.prompt_device != message.body[0]
+        if busy or not self.allowed(message.body[0]):
+          reply = new_error(message, 'org.bluez.Error.Rejected')
+        else:
+          self.prompt_device = message.body[0]
+          self.prompt = {'id': uuid.uuid4().hex, 'kind': method, **described,
+                         'value': str(message.body[1]).zfill(6) if method == 'DisplayPasskey' else str(message.body[1])}
+          reply = new_method_return(message)
       elif method in ('RequestConfirmation', 'RequestAuthorization', 'AuthorizeService', 'RequestPinCode', 'RequestPasskey'):
         if self.answer and not self.answer.done():
           raise ValueError('another pairing prompt is pending')
@@ -413,11 +472,15 @@ class Bluez:
     if self.router is not None:
       timer = self.visible_task
       await self.end_visible()
-      if timer:
-        with suppress(Exception, asyncio.CancelledError):
-          await timer
+      for task in (timer, self.retry_task):
+        if task:
+          task.cancel()
+          with suppress(Exception, asyncio.CancelledError):
+            await task
       async with self.flags:
-        await self._release_pairable('pair')   # retries a put-back that failed earlier
+        await self._close_window()             # one more try of anything still not put back
+        await self._unregister_agent()
+        await self._release_pairable('pair')
     for task in (self.scan_task, self.agent_task):
       if task:
         task.cancel()

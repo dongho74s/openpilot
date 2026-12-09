@@ -93,7 +93,7 @@ const isPhone = (device) => device.phone ?? device.icon === "phone";   // the se
 const hasNavdyApp = (device) => (device.uuids || []).some(uuid => String(uuid).toLowerCase() === NAVDY_PHONE_UUID);
 const DEFAULTS = { up: "accelCruise", down: "decelCruise", left: "laneLeft", right: "laneRight", center: "paddleDecel", "1": "gapAdjustCruise", "2": "none" };
 const ACTIONS = REMOTE_ACTIONS;
-let dialog, state, selected, draft, timer, listSignature, busy = false, promptId, dirty = false;
+let dialog, state, selected, draft, timer, listSignature, busy = false, promptId, dirty = false, visibleRequest = null;
 const lang = () => (typeof LANG !== "undefined" && LANG === "ko" ? "ko" : "en");
 const t = (key) => MORE[lang()][key] ?? WORDS[lang()][key] ?? key;
 const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? "");
@@ -226,7 +226,7 @@ function deviceRow(device) {
 function renderLists() {
   const devices = [...state.devices].sort((a, b) => Number(isPhone(b)) - Number(isPhone(a)) || (a.name || "~").localeCompare(b.name || "~") || a.address.localeCompare(b.address));
   const signature = JSON.stringify({ navdy: state.navdy, grabbed: state.runtime.grabbed, config: state.config.devices,
-    devices: devices.map(d => [d.address, d.name, d.paired, d.bonded, d.connected, d.battery, d.icon, hasNavdyApp(d)]) });
+    devices: devices.map(d => [d.address, d.name, d.paired, d.bonded, d.connected, d.battery, d.icon, d.phone, hasNavdyApp(d)]) });
   if (signature === listSignature) return;
   listSignature = signature;
   const phones = devices.filter(d => d.paired && isPhone(d)), others = devices.filter(d => d.paired && !isPhone(d));
@@ -254,8 +254,9 @@ function renderPrompt() {
     input = element("input"); input.placeholder = t("pin"); input.setAttribute("aria-label", t("pin")); input.maxLength = prompt.kind === "RequestPasskey" ? 6 : 16;
     input.inputMode = prompt.kind === "RequestPasskey" ? "numeric" : "text"; box.append(input);
   }
-  const actions = element("div", null, "bt-actions");
-  actions.append(button("cancel", () => api("cancel")));
+  const actions = element("div", null, "bt-actions"), cancel = button("cancel", () => api("cancel"));
+  cancel.dataset.windsDown = "true";   // turning a pairing down stays possible while moving
+  actions.append(cancel);
   if (!prompt.kind.startsWith("Display")) actions.append(button("confirm", () => api("answer", { id: prompt.id, value: input ? input.value : true }), { kind: "ink" }));
   box.append(actions); lock();
 }
@@ -297,7 +298,7 @@ async function refresh() {
 }
 function open() {
   if (dialog?.open) return;
-  dialog?.remove(); state = selected = draft = promptId = listSignature = null; dirty = false; seenEvents = new Set();
+  dialog?.remove(); state = selected = draft = promptId = listSignature = visibleRequest = null; dirty = false; seenEvents = new Set();
   dialog = element("dialog", null, "carrot-bt-dialog"); dialog.setAttribute("aria-label", t("title"));
   const head = element("header", null, "bt-head"), titles = element("div");
   titles.append(element("h2", t("title"), "bt-title"), region("meta", "p", "bt-meta"));
@@ -314,7 +315,8 @@ function open() {
 
   const phonesCard = element("div", null, "bt-card bt-list"), addRow = element("div", null, "bt-row bt-row--add"), addMain = element("div", null, "bt-row__main");
   addMain.append(element("strong", t("addPhone"), "bt-row__head"), region("findable", "span", "bt-row__sub"));
-  const visible = button("allow", () => api("visible", { enabled: !(state.visible > 0) }), { kind: "ink" }); visible.dataset.bt = "visible";
+  const visible = button("allow", () => (visibleRequest = api("visible", { enabled: !(state.visible > 0) })), { kind: "ink" });
+  visible.dataset.bt = "visible";
   addRow.append(addMain, visible); phonesCard.append(region("phones", "div", "bt-rows"), addRow);
   const steps = element("ol"); for (const step of t("phoneSteps")) steps.append(element("li", step));
   const phones = section("phones", phonesCard, details("howTo", steps));
@@ -331,8 +333,12 @@ function open() {
   part("error").setAttribute("role", "alert"); part("status").setAttribute("role", "status");
   dialog.addEventListener("close", () => {
     clearTimeout(timer);   // Test expiry is explicit; closing never silently re-enables commands.
-    // Nobody is left to answer a phone's prompt: shut the find-me window rather than leave the comma visible.
-    if (state?.visible > 0) api("visible", { enabled: false }).catch(() => {});
+    // Nobody is left to answer a phone's prompt: shut the find-me window rather than leave the comma visible, also
+    // when Allow is still on its way (wait for it, so the two cannot arrive the other way round).
+    const pending = visibleRequest; visibleRequest = null;
+    if (pending || state?.visible > 0) {
+      Promise.resolve(pending).catch(() => {}).then(() => api("visible", { enabled: false })).catch(() => {});
+    }
   });
   dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });   // a tap on the backdrop
   document.body.append(dialog); dialog.showModal(); lock();
