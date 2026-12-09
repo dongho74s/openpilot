@@ -94,6 +94,7 @@ class SegmentSpan:
 
 
 MAX_SPANS = 3
+END_SLACK_S = 1.0   # the player's length can run past the last frame (an audio tail); the UI may end the range there
 
 
 def plan_spans(route_segments: list[str], start_segment: str, start_s: float, end_s: float,
@@ -106,7 +107,8 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
   segment's video from its first frame, in seconds; it is asked only for segments the range reaches. A frame
   is in the range when its time is within half a frame of [start, end). The next segment's first frame comes
   one frame after the last one of this segment. ``route_segments`` lists the route's segment folder names in
-  order. The range may run into the following segments but never skips a missing one.
+  order. The range may run into the following segments but never skips a missing one. Past the last segment on
+  the device, a range ending within END_SLACK_S of its last frame ends there (the player plays audio that long).
   """
   if start_segment not in route_segments:
     raise ShareBundleError("segment not found")
@@ -125,14 +127,17 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
   base = route_segments.index(start_segment)
   base_number = _segment_number(start_segment)
 
-  def segment_at(offset: int) -> str:
+  def has(offset: int) -> bool:
     idx = base + offset
-    if idx >= len(route_segments) or _segment_number(route_segments[idx]) != base_number + offset:
-      raise ShareBundleError("the range runs into a segment that is not on the device")
-    return route_segments[idx]
+    return idx < len(route_segments) and _segment_number(route_segments[idx]) == base_number + offset
 
-  if end_frame >= FRAMES_PER_SEGMENT:
-    segment_at(1)  # a range past a full minute needs the next segment: say so before reading anything
+  def segment_at(offset: int) -> str:
+    if not has(offset):
+      raise ShareBundleError("the range runs into a segment that is not on the device")
+    return route_segments[base + offset]
+
+  if end_frame >= FRAMES_PER_SEGMENT + END_SLACK_S * FPS:
+    segment_at(1)  # a range well past a full minute needs the next segment: say so before reading anything
 
   half = 0.5 / FPS
   spans: list[SegmentSpan] = []
@@ -152,7 +157,7 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
     if not times:
       raise ShareBundleError("the log does not cover the range")
     clock = times[-1] + 1.0 / FPS
-    if clock >= end_s - half:
+    if clock >= end_s - half or (not has(offset + 1) and end_s - clock <= END_SLACK_S):
       break
     offset += 1
   # The times decide which frames, but the clip is held to the frame limits: a range of exactly 60 s whose frames

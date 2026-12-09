@@ -12,19 +12,20 @@ No GPS leaves the car (share_bundle carries none), and the device is named to th
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import dataclasses
 import gzip
 import hashlib
 import io
 import json
 import os
+import queue
 import re
 import struct
 import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,7 +34,8 @@ from aiohttp import ClientSession, ClientTimeout, web
 from ...config import CARROT_STATE_DIR, DASHCAM_ROOT
 from ...services.params import HAS_PARAMS, Params
 from . import share_bundle as sb
-from .paths import cache_path, route_name, safe_segment, segment_index
+from .ffmpeg import browser_video
+from .paths import cache_path, route_name, safe_segment, segment_dir, segment_index
 
 SHARE_SERVER_URL = "https://hyuklee-server.tail815b6e.ts.net/clip"
 SHARES_PATH = os.path.join(CARROT_STATE_DIR, "clip_shares.json")
@@ -55,6 +57,7 @@ PROCESS_TIMEOUT_S = 6 * 60
 POLL_INTERVAL_S = 2.0
 ONROAD_POLL_S = 0.5
 STOPPED_MESSAGE = "주행이 시작돼서 공유를 멈췄어요."
+PLAYER_VIDEO_MESSAGE = "이 구간은 재생 중인 영상과 주행 기록을 맞출 수 없어 공유할 수 없어요."
 ID_RE = re.compile(r"^[A-Za-z0-9]{10}$")
 
 PHASE_BUILDING = "building"
@@ -278,27 +281,60 @@ def _boxes(data: bytes) -> Iterable[tuple[bytes, bytes]]:
     pos += size
 
 
-def _empty_edits(elst: bytes) -> int:
-  """The length of the empty edits at the start of an edit list, in the movie's time scale."""
-  version, count, pos, total = elst[0], struct.unpack(">I", elst[4:8])[0], 8, 0
-  for _ in range(min(count, 64)):
-    if version == 1:
-      duration, media_time = struct.unpack(">Qq", elst[pos:pos + 16])
-      pos += 20
-    else:
-      duration, media_time = struct.unpack(">Ii", elst[pos:pos + 8])
-      pos += 12
-    if media_time != -1:
-      break
-    total += duration
-  return total
+@dataclasses.dataclass(frozen=True)
+class Mp4Video:
+  start: float               # where its first frame plays, seconds after 0 (the empty edits before it)
+  frames: int                # frames in the track
+  plain: bool                # the frames play from the first one on: nothing cut off by the edit list
 
 
-def mp4_video_start(path: str) -> float | None:
-  """Where the first video frame plays in an MP4, in seconds after 0.
+def _first_composition_offset(ctts: bytes) -> int:
+  if len(ctts) < 16 or not struct.unpack(">I", ctts[4:8])[0]:
+    return 0
+  return struct.unpack(">i" if ctts[0] else ">I", ctts[12:16])[0]
+
+
+def _read_video_trak(trak: bytes) -> tuple[bytes, list[tuple[int, int]], int, int] | None:
+  """(handler, edit list as (duration, media time), first composition offset, frames) of one track."""
+  handler, edits, shift, frames = b"", [], 0, -1
+  for kind, body in _boxes(trak):
+    if kind == b"edts":
+      for k, elst in _boxes(body):
+        if k != b"elst":
+          continue
+        version, count, pos = elst[0], struct.unpack(">I", elst[4:8])[0], 8
+        if count > 64:
+          return None
+        for _ in range(count):
+          if version == 1:
+            duration, media_time = struct.unpack(">Qq", elst[pos:pos + 16])
+            pos += 20
+          else:
+            duration, media_time = struct.unpack(">Ii", elst[pos:pos + 8])
+            pos += 12
+          edits.append((duration, media_time))
+    elif kind == b"mdia":
+      for k, mdia in _boxes(body):
+        if k == b"hdlr":
+          handler = mdia[8:12]
+        elif k == b"minf":
+          for k2, minf in _boxes(mdia):
+            if k2 != b"stbl":
+              continue
+            for k3, table in _boxes(minf):
+              if k3 == b"ctts":
+                shift = _first_composition_offset(table)
+              elif k3 in (b"stsz", b"stz2"):
+                frames = struct.unpack(">I", table[8:12])[0]
+  return handler, edits, shift, frames
+
+
+def mp4_video(path: str) -> Mp4Video | None:
+  """The first video track of an MP4 as the player shows it; None when it does not read as one.
 
   ffmpeg copying a qcamera.ts whose audio starts before its video (RecordAudio) gives the video track an empty
-  edit that long, and the player then shows the first frame that much after 0. None when it does not read as an MP4.
+  edit that long, and the player then shows the first frame that much after 0. A copy cut at the front keeps
+  fewer frames, or an edit that starts past the first frame.
   """
   try:
     with open(path, "rb") as f:
@@ -307,56 +343,68 @@ def mp4_video_start(path: str) -> float | None:
         f.seek(pos)
         head = f.read(16)
         size, kind = struct.unpack(">I4s", head[:8])
+        header = 8
         if size == 1:
-          size = struct.unpack(">Q", head[8:16])[0]
+          size, header = struct.unpack(">Q", head[8:16])[0], 16
         elif size == 0:
           size = end - pos
-        if size < 8:
+        if size < header or pos + size > end:
           return None
-        if kind == b"moov" and size <= 16 * 1024 ** 2:
-          f.seek(pos)
-          moov = f.read(size)
+        if kind == b"moov":
+          if size > 16 * 1024 ** 2:
+            return None
+          f.seek(pos + header)
+          moov = f.read(size - header)
         pos += size
   except (OSError, struct.error):
     return None
   if moov is None:
     return None
   try:
-    timescale, start = 0, None
-    for kind, body in _boxes(moov[8:]):
+    timescale, track = 0, None
+    for kind, body in _boxes(moov):
       if kind == b"mvhd":
         timescale = struct.unpack(">I", body[12:16] if body[0] == 0 else body[20:24])[0]
-      elif kind == b"trak" and start is None:
-        handler, empty = b"", 0
-        for kind2, body2 in _boxes(body):
-          if kind2 == b"mdia":
-            handler = next((b[8:12] for k, b in _boxes(body2) if k == b"hdlr"), b"")
-          elif kind2 == b"edts":
-            empty = next((_empty_edits(b) for k, b in _boxes(body2) if k == b"elst"), 0)
-        if handler == b"vide":
-          start = empty
-    return start / timescale if timescale and start is not None else None
+      elif kind == b"trak" and track is None:
+        got = _read_video_trak(body)
+        if got is None:
+          return None
+        if got[0] == b"vide":
+          track = got
+    if not timescale or track is None or track[3] < 0:
+      return None
+    _, edits, shift, frames = track
+    empty = 0
+    while edits and edits[0][1] == -1:
+      empty += edits.pop(0)[0]
+    plain = len(edits) <= 1 and all(media_time == shift for _, media_time in edits)
+    return Mp4Video(empty / timescale, frames, plain)
   except (struct.error, IndexError):
     return None
 
 
-def player_video_start(segment: str, root: str = DASHCAM_ROOT) -> float:
-  """Where the player shows a segment's first video frame: the MP4 it plays (qcamera.mp4, or the copy of the TS).
+def player_video_start(segment: str, root: str = DASHCAM_ROOT, frames: int | None = None) -> float:
+  """Where the player shows a segment's first video frame, from the MP4 it plays (qcamera.mp4, or the copy of the TS).
 
-  0 when there is none to read (the player then plays the TS itself) or it does not read as expected.
+  Raises ShareError when that cannot be told for sure: no MP4, one that does not read, or one whose frames are
+  not the log's from the first (a copy cut at the front). The share would otherwise start on another scene.
   """
   def candidates() -> Iterable[str]:   # the order the player picks them in (catalog.source_video, ffmpeg.browser_video)
     yield os.path.join(root, segment, "qcamera.mp4")
     yield cache_path("video", segment, ".mp4")
 
   try:
-    for path in candidates():
-      if os.path.isfile(path) and os.path.getsize(path) > 0:
-        start = mp4_video_start(path)
-        return start if start is not None and 0 <= start < 5 else 0.0
-  except OSError:
-    pass
-  return 0.0
+    path = next((p for p in candidates() if os.path.isfile(p) and os.path.getsize(p) > 0), None)
+    if path is None and os.path.realpath(os.path.join(root, segment)) == os.path.realpath(segment_dir(segment)):
+      path, kind = browser_video(segment)   # the player makes it the same way when it opens the segment
+      path = path if kind == "video/mp4" else None
+  except Exception:
+    path = None
+  video = mp4_video(path) if path else None
+  if video is None or not video.plain or not 0 <= video.start < 30 or (frames is not None and video.frames != frames):
+    print(f"[clip-share] {segment}: cannot place the player's video ({path}: {video})", flush=True)
+    raise ShareError(PLAYER_VIDEO_MESSAGE)
+  return video.start
 
 
 def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -> list[Any]:
@@ -423,7 +471,9 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
   from fcamera.hevc when every segment of the range has it and it lines up with the log (meta "video" says which).
   """
   logs: dict[str, tuple[list[Any], list[int]]] = {}
-  start_of = video_start or (lambda name: player_video_start(name, root))
+
+  def start_of(name: str) -> float:
+    return video_start(name) if video_start else player_video_start(name, root, len(logs[name][1]))
 
   def frame_times(name: str) -> list[float]:
     if name not in logs:
@@ -647,18 +697,46 @@ def _read_at(f: Any, offset: int, size: int) -> bytes:
   return data
 
 
+class _FileThread:
+  """One low-priority daemon thread that runs calls in order: Carrot Web neither waits for it nor, on exit, joins it."""
+
+  def __init__(self) -> None:
+    self._calls: queue.SimpleQueue = queue.SimpleQueue()
+    threading.Thread(target=self._run, name="clip-share-read", daemon=True).start()
+
+  def _run(self) -> None:
+    _low_priority()
+    while (call := self._calls.get()) is not None:
+      fn, args, future = call
+      if future.set_running_or_notify_cancel():
+        try:
+          future.set_result(fn(*args))
+        except BaseException as exc:  # noqa: BLE001  (handed to the caller)
+          future.set_exception(exc)
+
+  def call(self, fn: Callable[..., Any], *args: Any) -> asyncio.Future:
+    future: concurrent.futures.Future = concurrent.futures.Future()
+    self._calls.put((fn, args, future))
+    return asyncio.wrap_future(future)
+
+  def later(self, fn: Callable[..., Any], *args: Any) -> None:
+    self._calls.put((fn, args, concurrent.futures.Future()))
+
+  def stop(self) -> None:
+    self._calls.put(None)
+
+
 async def _piece_body(piece: SourcePiece, check: Callable[[], None], sent: Callable[[int], None]) -> AsyncIterator[bytes]:
   """The piece's bytes, a few MiB at a time from one open file, checking the car before and after each read.
 
-  Opening, reading and closing all run on one low-priority thread of the piece's own, in order: a close after a
-  cancelled read waits there for the read, never on Carrot Web's event loop.
+  Opening, reading and closing all run on one low-priority daemon thread of the piece's own, in order: a close
+  after a cancelled read waits there for the read, never on Carrot Web's event loop or its exit.
   """
   check()
-  loop = asyncio.get_running_loop()
-  pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clip-share-read", initializer=_low_priority)
+  worker = _FileThread()
   try:
     try:
-      f = await loop.run_in_executor(pool, _open_piece, piece)
+      f = await worker.call(_open_piece, piece)
     except OSError as exc:
       raise VideoReadError(str(exc)) from exc
     try:
@@ -668,7 +746,7 @@ async def _piece_body(piece: SourcePiece, check: Callable[[], None], sent: Calla
           check()
           size = min(UPLOAD_CHUNK, end - pos)
           try:
-            chunk = await loop.run_in_executor(pool, _read_at, f, pos, size)
+            chunk = await worker.call(_read_at, f, pos, size)
           except OSError as exc:
             raise VideoReadError(str(exc)) from exc
           check()   # the car may have turned on during the read: this chunk does not go then
@@ -676,9 +754,9 @@ async def _piece_body(piece: SourcePiece, check: Callable[[], None], sent: Calla
           sent(size)
           yield chunk
     finally:
-      pool.submit(f.close)
+      worker.later(f.close)
   finally:
-    pool.shutdown(wait=False)
+    worker.stop()
 
 
 async def run_share(job: dict[str, Any], *, root: str = DASHCAM_ROOT, server: str | None = None,

@@ -13,6 +13,13 @@ from openpilot.selfdrive.carrot.server.features.dashcam import share
 from openpilot.selfdrive.carrot.server.features.dashcam import share_bundle as sb
 
 ROUTE = "0000023f--ff2039c594"
+REAL_PLAYER_VIDEO_START = share.player_video_start
+
+
+@pytest.fixture(autouse=True)
+def _player_starts_at_zero(monkeypatch):
+  """Synthetic segments have no player MP4: their first frame plays at 0 unless a test says otherwise."""
+  monkeypatch.setattr(share, "player_video_start", lambda segment, root=None, frames=None: 0.0)
 FRAME_NS = 50_000_000
 T0 = 10_000_000_000
 
@@ -348,47 +355,95 @@ def test_the_clip_starts_where_the_player_shows_the_first_frame_late(tmp_path):
   assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 15, 34)]
 
 
-def _box(kind, body):
+def _box(kind, body, big=False):
+  if big:
+    return struct.pack(">I4sQ", 1, kind, 16 + len(body)) + body
   return struct.pack(">I4s", 8 + len(body), kind) + body
 
 
-def _mp4(tracks, timescale=1000, version=0):
-  """A bare MP4 index: mvhd and a trak per (handler, empty edit, has edit list)."""
-  mvhd = bytes(4) + bytes(8) + struct.pack(">I", timescale) + bytes(84) if version == 0 else \
+def _trak(handler, edits=None, frames=60, shift=None, elst_version=0):
+  """One track: its handler, edit list [(duration, media time)], frame count and first composition offset."""
+  stbl = b""
+  if shift is not None:
+    stbl += _box(b"ctts", bytes(4) + struct.pack(">I", 1) + struct.pack(">II", frames, shift))
+  stbl += _box(b"stsz", bytes(4) + struct.pack(">II", 0, frames))
+  minf = _box(b"minf", _box(b"stbl", stbl))
+  mdia = _box(b"mdia", _box(b"mdhd", bytes(24)) + _box(b"hdlr", bytes(8) + handler + bytes(13)) + minf)
+  edts = b""
+  if edits is not None:
+    fmt = ">Qqi" if elst_version else ">Iii"
+    entries = b"".join(struct.pack(fmt, d, m, 1 << 16) for d, m in edits)
+    edts = _box(b"edts", _box(b"elst", bytes([elst_version]) + bytes(3) + struct.pack(">I", len(edits)) + entries))
+  return _box(b"trak", _box(b"tkhd", bytes(84)) + edts + mdia)
+
+
+def _mp4(*traks, timescale=1000, mvhd_version=0, big_moov=False):
+  mvhd = bytes(4) + bytes(8) + struct.pack(">I", timescale) + bytes(84) if mvhd_version == 0 else \
     b"\x01\x00\x00\x00" + bytes(16) + struct.pack(">I", timescale) + bytes(88)
-  traks = b""
-  for handler, empty in tracks:
-    hdlr = _box(b"hdlr", bytes(8) + handler + bytes(13))
-    mdia = _box(b"mdia", _box(b"mdhd", bytes(24)) + hdlr)
-    edts = b""
-    if empty is not None:
-      entries = struct.pack(">Iii", empty, -1, 1 << 16) if empty else b""
-      entries += struct.pack(">Iii", 4000, 0, 1 << 16)
-      edts = _box(b"edts", _box(b"elst", bytes(4) + struct.pack(">I", 2 if empty else 1) + entries))
-    traks += _box(b"trak", _box(b"tkhd", bytes(84)) + edts + mdia)
-  return _box(b"ftyp", b"isom" + bytes(4)) + _box(b"moov", _box(b"mvhd", mvhd) + traks) + _box(b"mdat", bytes(64))
+  moov = _box(b"moov", _box(b"mvhd", mvhd) + b"".join(traks), big=big_moov)
+  return _box(b"ftyp", b"isom" + bytes(4)) + moov + _box(b"mdat", bytes(64))
 
 
 def test_the_player_mp4_says_where_its_video_starts(tmp_path):
+  V = share.Mp4Video
   cases = {
-    "lead.mp4": (_mp4([(b"soun", None), (b"vide", 244)]), 0.244),     # audio first: the video waits 0.244 s
-    "even.mp4": (_mp4([(b"vide", 0), (b"soun", 0)]), 0.0),
-    "plain.mp4": (_mp4([(b"vide", None)]), 0.0),                       # no edit list at all
-    "v1.mp4": (_mp4([(b"vide", 500)], timescale=1000, version=1), 0.5),
-    "not.mp4": (bytes([0x47]) + bytes(187), None),
-    "cut.mp4": (_mp4([(b"vide", 244)])[:60], None),
+    # ffmpeg's copy of a qcamera.ts recorded with audio first: the video waits 0.244 s
+    "lead": (_mp4(_trak(b"soun", [(4343, 0)], 187), _trak(b"vide", [(244, -1), (4000, 0)], 80)), V(0.244, 80, True)),
+    "plain": (_mp4(_trak(b"vide", [(60000, 0)], 1200)), V(0.0, 1200, True)),
+    "no edits": (_mp4(_trak(b"vide", None, 1200)), V(0.0, 1200, True)),
+    "b-frames": (_mp4(_trak(b"vide", [(244, -1), (4000, 9000)], 80, shift=9000)), V(0.244, 80, True)),
+    "64-bit": (_mp4(_trak(b"vide", [(500, -1), (4000, 0)], 80, elst_version=1), mvhd_version=1), V(0.5, 80, True)),
+    "big moov": (_mp4(_trak(b"vide", [(244, -1), (4000, 0)], 80), big_moov=True), V(0.244, 80, True)),
+    "late": (_mp4(_trak(b"vide", [(5744, -1), (4000, 0)], 80)), V(5.744, 80, True)),
+    # cut at the front by an edit that starts past the first frame (ffmpeg -ss with -c copy)
+    "cut by edit": (_mp4(_trak(b"vide", [(57999, 45001)], 1170)), V(0.0, 1170, False)),
+    "two edits": (_mp4(_trak(b"vide", [(1000, 0), (1000, 9000)], 80)), V(0.0, 80, False)),
+    "TS": (bytes([0x47]) + bytes(187), None),
+    "torn": (_mp4(_trak(b"vide", [(244, -1), (4000, 0)], 80))[:60], None),
+    "audio only": (_mp4(_trak(b"soun", [(4343, 0)], 187)), None),
   }
   for name, (data, want) in cases.items():
     (tmp_path / name).write_bytes(data)
-    got = share.mp4_video_start(str(tmp_path / name))
-    assert got == (pytest.approx(want) if want is not None else None), name
+    got = share.mp4_video(str(tmp_path / name))
+    if want is None:
+      assert got is None, name
+    else:
+      assert got is not None and got.frames == want.frames and got.plain == want.plain, (name, got)
+      assert got.start == pytest.approx(want.start), name
 
 
 def test_the_player_start_comes_from_the_segments_own_mp4(tmp_path):
   root = _make_route(tmp_path, [3])
-  assert share.player_video_start(f"{ROUTE}--3", str(root)) == 0.0   # the cache is not reachable here: 0
-  (root / f"{ROUTE}--3" / "qcamera.mp4").write_bytes(_mp4([(b"soun", None), (b"vide", 300)]))
-  assert share.player_video_start(f"{ROUTE}--3", str(root)) == pytest.approx(0.3)
+  seg = f"{ROUTE}--3"
+  mp4 = root / seg / "qcamera.mp4"
+  with pytest.raises(share.ShareError, match="맞출 수 없어"):
+    REAL_PLAYER_VIDEO_START(seg, str(root), 60)   # no MP4 the player could have played: not a guess of 0
+  mp4.write_bytes(_mp4(_trak(b"soun", [(4343, 0)], 187), _trak(b"vide", [(300, -1), (4000, 0)], 60)))
+  assert REAL_PLAYER_VIDEO_START(seg, str(root), 60) == pytest.approx(0.3)
+  for bad in (_mp4(_trak(b"vide", [(300, -1), (4000, 0)], 54)),       # fewer frames than the log: cut at the front
+              _mp4(_trak(b"vide", [(3000, 4500)], 60)),               # starts on a later frame
+              _mp4(_trak(b"vide", [(40000, -1), (4000, 0)], 60)),     # a start no recording makes
+              b"not an mp4"):
+    mp4.write_bytes(bad)
+    with pytest.raises(share.ShareError, match="맞출 수 없어"):
+      REAL_PLAYER_VIDEO_START(seg, str(root), 60)
+
+
+def test_a_share_whose_player_video_does_not_match_is_refused(tmp_path, monkeypatch):
+  monkeypatch.setattr(share, "player_video_start", REAL_PLAYER_VIDEO_START)
+  root = _make_route(tmp_path, [3])
+  (root / f"{ROUTE}--3" / "qcamera.mp4").write_bytes(_mp4(_trak(b"vide", [(3000, 4500)], 60)))
+  with pytest.raises(share.ShareError, match="맞출 수 없어"):
+    share.build_bundle(f"{ROUTE}--3", 1.0, 2.0, root=str(root), reader=lambda p, stop: synthetic_segment(frames=60))
+
+
+def test_the_last_segment_can_be_shared_to_the_end_of_its_audio():
+  # Video 0.244..4.244 s, audio (and the player's length) to 4.342 s, no next segment: the UI asks for [0, 4.342).
+  times = [0.244 + i / sb.FPS for i in range(80)]
+  spans = sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 0.0, 4.342132, lambda n: times)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 0, 79)]
+  with pytest.raises(sb.ShareBundleError, match="not on the device"):
+    sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 0.0, 6.0, lambda n: times)
 
 
 def test_a_qcamera_index_whose_camera_frames_go_back_is_refused():
