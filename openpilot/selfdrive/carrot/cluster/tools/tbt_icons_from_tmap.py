@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""HUD layout 2's turn icons (assets/tbt/<theme>/<code>.png): TMAP's own turn icons, recoloured for the tile.
-With --next, the small ones of the turn after it (assets/tbt_next/<theme>/<code>.png): TMAP's second-turn set
-(ic_tbt_2_nd_<code>.xml), bare on the card as TMAP shows them, the way to take in the theme's text colour.
+"""HUD layout 2's turn icons: TMAP's own turn icons, recoloured for the theme.
 
-The shapes are TMAP's (NavigationTbtIcon.Top, the set the Navdy HUD showed), unchanged. Only the colours that assume
-TMAP's black screen move to the tile's: white (the way to take) becomes the tile's ink, and the greys of the roads sit
-between the tile and the ink by their brightness. Highway shields, road signs, pins and the rotary ring keep TMAP's
-colours. One image per theme: the tile is light with dark ink in the dark theme, and the other way round.
+assets/tbt/<theme>/<code>.png is the coming turn (TMAP's ic_tbt_1_st set, 160 px); with --next,
+assets/tbt_next/<theme>/<code>.png is the turn after it (TMAP's ic_tbt_2_nd set, 64 px). Both sit bare on the card
+as TMAP and the Navdy HUD show them. The shapes are TMAP's, unchanged. Only the colours that assume TMAP's black
+screen move to the theme's: white (the way to take) becomes the theme's text colour, and the greys of the roads sit
+between the screen and the text by their brightness. Highway shields, road signs, pins and the rotary ring keep
+TMAP's colours.
 
 Input: the SVGs the Navdy repo's exporter (preview/v129-code/export_assets.py vector_svg, theme NavigationTbtIcon.Top)
-makes from TMAP's vector drawables ic_tbt_1_st_<code>.xml, saved as <code>.svg. Rasterised with node + sharp.
+makes from TMAP's vector drawables ic_tbt_1_st_<code>.xml (or ic_tbt_2_nd_<code>.xml), saved as <code>.svg.
+Rasterised with node + sharp.
 
   python3 tbt_icons_from_tmap.py <svg dir> [--next] [--node <node>] [--node-path <node_modules with sharp>]
 """
@@ -61,7 +62,7 @@ def neutral(color):
 
 
 def toned(color, tile, ink):
-  """A neutral of TMAP's black screen, as a mix of the tile (black) and the ink (white) by its brightness."""
+  """A neutral of TMAP's black screen, as a mix of the theme's screen (black) and text (white) by its brightness."""
   r, g, b = hex_rgb(color)
   t = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
   return rgb_hex(tuple(tile[i] + (ink[i] - tile[i]) * t for i in range(3)))
@@ -127,19 +128,15 @@ def recolour(svg_text, code, tile, ink):
   return ET.tostring(root, encoding="unicode")
 
 
-def themes(bare: bool = False):
-  """{theme: (tile rgb, ink rgb)}: the turn tile is the palette's fg, its ink the bg0. Bare (the turn after it, on
-  the card): the ground is the bg0 and the way to take the fg."""
-  pals = (("dark", L2.DARK), ("light", L2.LIGHT))
-  if bare:
-    return {name: (pal.bg0[:3], pal.fg[:3]) for name, pal in pals}
-  return {name: (pal.fg[:3], pal.bg0[:3]) for name, pal in pals}
+def themes():
+  """{theme: (screen rgb, text rgb)}: the icons sit on the theme's ground (bg0) in its text colour (fg)."""
+  return {name: (pal.bg0[:3], pal.fg[:3]) for name, pal in (("dark", L2.DARK), ("light", L2.LIGHT))}
 
 
 def main():
   parser = argparse.ArgumentParser()
   parser.add_argument("svg_dir")
-  parser.add_argument("--next", action="store_true", help="the turn-after icons (TMAP's ic_tbt_2_nd set)")
+  parser.add_argument("--next", action="store_true", help="the turn-after icons (TMAP's ic_tbt_2_nd set, 64 px)")
   parser.add_argument("--out", default=None)
   parser.add_argument("--node", default="node")
   parser.add_argument("--node-path", default=os.environ.get("NODE_PATH", ""))
@@ -148,7 +145,7 @@ def main():
   size = SIZE_NEXT if args.next else SIZE
   codes = sorted(int(f[:-4]) for f in os.listdir(args.svg_dir) if re.fullmatch(r"\d+\.svg", f))
   jobs = []
-  for theme, (tile, ink) in themes(args.next).items():
+  for theme, (tile, ink) in themes().items():
     os.makedirs(os.path.join(out, theme), exist_ok=True)
     for code in codes:
       with open(os.path.join(args.svg_dir, f"{code}.svg"), encoding="utf-8") as f:

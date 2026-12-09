@@ -1,4 +1,5 @@
 """HUD layout 2 (ClusterHudDisplayMode 2): geometry, which vehicles are drawn, card contents and live inputs."""
+import itertools
 import sys
 import types
 from dataclasses import replace
@@ -159,17 +160,19 @@ def test_every_turn_icon_is_in_the_assets():
       assert image.size == (160, 160) and image.mode == "RGBA", (theme, code)
       assert image.getchannel("A").getbbox() is not None, (theme, code)
     assert {int(p.stem) for p in (L2.TBT_DIR / theme).glob("*.png")} == L2.TBT_CODES
-    # the turn after it: TMAP's small set, bare, the way to take in the theme's text colour
+    # the turn after it: TMAP's small set
     for code in L2.TBT_CODES:
       image = Image.open(L2.TBT_NEXT_DIR / theme / f"{code}.png")
       assert image.size == (64, 64) and image.mode == "RGBA", ("next", theme, code)
       assert image.getchannel("A").getbbox() is not None, ("next", theme, code)
     assert {int(p.stem) for p in (L2.TBT_NEXT_DIR / theme).glob("*.png")} == L2.TBT_CODES
-  # the left turn's arrow is the palette's fg on nothing: light in the dark theme, dark in the light one
-  for theme, pal in (("dark", L2.DARK), ("light", L2.LIGHT)):
-    image = Image.open(L2.TBT_NEXT_DIR / theme / "12.png").convert("RGBA")
+  # both sets sit bare on the card: the left turn's arrow is the palette's fg on nothing, light in the dark theme and
+  # dark in the light one
+  for (theme, pal), folder in itertools.product((("dark", L2.DARK), ("light", L2.LIGHT)), (L2.TBT_DIR, L2.TBT_NEXT_DIR)):
+    image = Image.open(folder / theme / "12.png").convert("RGBA")
     solid = [px for y in range(image.height) for x in range(image.width) if (px := image.getpixel((x, y)))[3] == 255]
-    assert solid and all(sum(abs(a - b) for a, b in zip(px[:3], pal.fg[:3], strict=True)) < 30 for px in solid), theme
+    assert solid and all(sum(abs(a - b) for a, b in zip(px[:3], pal.fg[:3], strict=True)) < 30 for px in solid), \
+      (theme, folder.name)
 
 
 def test_times_round_like_the_car_and_use_the_cluster_clock_form():
