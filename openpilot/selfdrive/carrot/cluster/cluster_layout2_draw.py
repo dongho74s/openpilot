@@ -856,25 +856,24 @@ class Layout2DrawMixin:
       self._l2_text(source, x0 + w - 30.0, fy, 17.0, pal.fg2, "regular", anchor="right")
 
   def _l2_route_strip(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
-    """Arrival time, remaining distance and remaining time, small in one row of three centred columns; under them the
-    route's traffic bar as the Navdy HUD drew it, when the navigation sends one."""
+    """"도착 5:47 (30분)" on the left and the remaining distance on the right, small, in line with the ends of the
+    route's traffic bar under them (the Navdy HUD's bar), when the navigation sends one."""
     sizes = {"label": (15.0, "medium", pal.fg2), "value": (20.0, "semibold", pal.fg), "unit": (15.0, "medium", pal.fg2)}
-    gaps = {("label", "value"): 6.0, ("value", "unit"): 2.0, ("unit", "value"): 5.0}
+    gaps = {("label", "value"): 6.0, ("value", "unit"): 3.0}
     bar = L2.traffic_bar(state.route_guidance)
-    cy, col_w = (y0 + 23.0 if bar is not None else y0 + h / 2), w / 3
+    left, right = x0 + 24.0, x0 + w - 24.0
+    cy = y0 + 23.0 if bar is not None else y0 + h / 2
     if bar is not None:
-      self._l2_traffic_bar(bar, x0 + 24.0, y0 + h - 20.0, w - 48.0, 6.0, pal)
+      self._l2_traffic_bar(bar, left, y0 + h - 20.0, right - left, 6.0, pal)
     for i, run in enumerate(L2.route_strip_parts(state.route_guidance, self.is_metric)):
-      if i:
-        self._l2_rect(x0 + i * col_w, cy - 10.0, 1.0, 20.0, pal.card_line)
       widths = [self._l2_measure(text, sizes[kind][0], sizes[kind][1]) for text, kind in run]
-      total = sum(widths) + sum(gaps.get((a[1], b[1]), 4.0) for a, b in zip(run, run[1:], strict=False))
-      x = x0 + i * col_w + (col_w - total) / 2
-      for j, ((text, kind), tw) in enumerate(zip(run, widths, strict=True)):
+      steps = [gaps.get((a[1], b[1]), 4.0) for a, b in zip(run, run[1:], strict=False)] + [0.0]
+      x = left if i == 0 else right - sum(widths) - sum(steps)
+      for (text, kind), tw, step in zip(run, widths, steps, strict=True):
         size, weight, color = sizes[kind]
         # small type sits on the value's baseline
         self._l2_text(text, x, cy + (2.0 if kind != "value" else 0.0), size, color, weight)
-        x += tw + (gaps.get((kind, run[j + 1][1]), 4.0) if j + 1 < len(run) else 0.0)
+        x += tw + step
 
   def _l2_traffic_bar(self, bar, x, y, w, h, pal: L2.Layout2Palette) -> None:
     """The route's traffic sections along a thin bar (free green, slow orange, jammed red), what is behind the car

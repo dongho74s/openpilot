@@ -12,7 +12,6 @@ same way as the 3D view: screen depth z = Z_NEAR + forward * Z_SCALE.
 from __future__ import annotations
 
 import math
-import re
 import time
 import zlib
 from dataclasses import dataclass
@@ -1033,19 +1032,19 @@ def remaining_minutes_text(goal_time_s: int) -> str:
 
 def route_strip_parts(guidance: HudRouteGuidance, is_metric: bool = True,
                       now_epoch_s: float | None = None) -> list[list[tuple[str, str]]]:
-  """The small arrival strip under the navigation cards: arrival time, remaining distance, remaining time, each a run
-  of (text, kind) with kind "label", "value" or "unit" ("--" when unknown)."""
-  timed = guidance.goal_time_s > 0
-  arrival = [("도착", "label"), (arrival_text(guidance.goal_time_s, now_epoch_s) if timed else "--", "value")]
+  """The small arrival row at the bottom while navigating: "도착 5:47 (30분)" and the remaining distance, each a run of
+  (text, kind) with kind "label", "value" or "unit" ("--" when unknown)."""
+  if guidance.goal_time_s > 0:
+    arrival = [("도착", "label"), (arrival_text(guidance.goal_time_s, now_epoch_s), "value"),
+               (f"({remaining_minutes_text(guidance.goal_time_s)})", "unit")]
+  else:
+    arrival = [("도착", "label"), ("--", "value")]
   if guidance.goal_distance_m > 0:
     value, unit = format_goal_distance(guidance.goal_distance_m, is_metric).split(" ")
     distance = [(value, "value"), (unit, "unit")]
   else:
     distance = [("--", "value")]
-  remaining = [(text, "value" if text.isdigit() else "unit")
-               for text in re.findall(r"\d+|[^\d\s]+", remaining_minutes_text(guidance.goal_time_s))] if timed \
-    else [("--", "value")]
-  return [arrival, distance, remaining]
+  return [arrival, distance]
 
 
 TRAFFIC_STATUSES = ("G", "O", "R")   # free, slow, jammed (what the navigation bridge sends)
