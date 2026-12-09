@@ -287,6 +287,6 @@ if __name__ == '__main__':
     from openpilot.selfdrive.navdy.bluetooth import configured_connection
     from openpilot.selfdrive.navdy.policy import read_transport_mode, transport_policy
     _, legacy_only = configured_connection()
-    return (transport_policy(read_transport_mode(), legacy_only) not in ('bluetooth_only', 'invalid')
+    return (transport_policy(read_transport_mode(), legacy_only) not in ('bluetooth_only', 'phone_direct', 'invalid')
             and (args.cancel_fd is None or not select.select([args.cancel_fd], [], [], 0)[0]))
   reset_verified(args.reset, args.identity, still_allowed=allowed)

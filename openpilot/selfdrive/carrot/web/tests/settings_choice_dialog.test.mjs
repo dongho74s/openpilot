@@ -45,14 +45,14 @@ test("raw numeric setting ranges keep the compact value grid", () => {
   }
 });
 
-test("Navdy connection choices preserve legacy mode and label both transports", () => {
+test("Navdy connection choices preserve legacy mode and label every transport", () => {
   const mode = settingItems(settings).get("NavdyConnectionMode");
   assert.ok(mode);
-  assert.deepEqual([mode.min, mode.max, mode.default, mode.unit], [0, 2, 0, 1]);
+  assert.deepEqual([mode.min, mode.max, mode.default, mode.unit], [0, 3, 0, 1]);
   assert.deepEqual(mode.options, {
-    ko: ["기존 설정", "유선 USB", "무선 Bluetooth"],
-    en: ["Existing configuration", "Wired USB", "Wireless Bluetooth"],
-    zh: ["现有配置", "有线 USB", "无线 Bluetooth"],
+    ko: ["기존 설정", "유선 USB", "무선 Bluetooth", "폰 직접 (Navdy 없음)"],
+    en: ["Existing configuration", "Wired USB", "Wireless Bluetooth", "Phone direct (no Navdy)"],
+    zh: ["现有配置", "有线 USB", "无线 Bluetooth", "手机直连（无 Navdy）"],
   });
   assert.equal(resolveSettingChoiceLayout(mode), "list");
 });
@@ -111,7 +111,7 @@ function navdyChoiceRenderer(language, current) {
 
 for (const language of ["ko", "en", "zh"]) {
   test(`actual Navdy choice renderer displays and commits localized options: ${language}`, async () => {
-    for (const current of [0, 1, 2, "0", "1", "2"]) {
+    for (const current of [0, 1, 2, 3, "0", "1", "2", "3"]) {
       const { context, nodes, committed, mode } = navdyChoiceRenderer(language, current);
       const completion = context.promptSettingChoice();
       const buttons = nodes.appDialogChoices.children;
@@ -119,9 +119,9 @@ for (const language of ["ko", "en", "zh"]) {
       assert.equal(nodes.appDialogChoices.className, "app-dialog__choices app-dialog__choices--list");
       assert.deepEqual(buttons.map((button) => button.textContent), mode.options[language]);
       assert.deepEqual(buttons.map((button) => button.attributes["aria-current"] === "true"),
-        [0, 1, 2].map((value) => value === Number(current)));
+        [0, 1, 2, 3].map((value) => value === Number(current)));
       assert.ok(nodes.appDialogBody.html.includes(mode.options[language][Number(current)]));
-      const next = (Number(current) + 1) % 3;
+      const next = (Number(current) + 1) % 4;
       buttons[next].listeners.click();
       await completion;
       assert.deepEqual(committed, [next]);

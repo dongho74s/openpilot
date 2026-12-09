@@ -22,6 +22,7 @@ from openpilot.selfdrive.navdy.bluetooth_pipeline import STALL_TOLERANCE_NS
 from openpilot.selfdrive.navdy.connection import UsbProbe
 from openpilot.selfdrive.navdy.ambient import DoorMonitor, led_gamma, read_override, road_state
 from openpilot.selfdrive.navdy.ambient_dark import DarkAmbient
+from openpilot.selfdrive.navdy.ambient_direct import AmbientDirect
 from openpilot.selfdrive.navdy import ambient_toggle as navdy_toggle
 from openpilot.selfdrive.navdy.ambient_toggle import AmbientToggle, CancelClicks
 from openpilot.selfdrive.navdy import trip_summary
@@ -35,6 +36,8 @@ from openpilot.selfdrive.navdy.radar_cues import RadarCues
 from openpilot.selfdrive.navdy.vehicles import VehicleOverlay, annotate_camera
 from openpilot.selfdrive.navdy.sprite_overlap import settle_overlaps
 from openpilot.selfdrive.navdy.policy import read_transport_mode, transport_policy
+from openpilot.selfdrive.navdy.phone_hud import PhoneHud
+from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport
 from openpilot.selfdrive.car.radar_display_alignment import read_alignment
 from openpilot.selfdrive.navdy.usb_health import RecoveryGuard, UsbHealth, recovery_messages
 from openpilot.selfdrive.navdy.usb_faults import UsbFaultRecorder
@@ -43,7 +46,8 @@ MAINTENANCE_STATE = Path('/data/hl-jetson')
 JETSON_PYTHON = '/opt/carrot-jetlink/venv/bin/python'
 JETSON_RELAY = '/opt/carrot-jetlink/current/openpilot/selfdrive/navdy/transport.py'
 SERVICES = ['deviceState', 'pandaStates', 'carState', 'selfdriveState', 'controlsState', 'carControl',
-            'carOutput', 'modelV2', 'radarState', 'liveTracks', 'longitudinalPlan', 'carrotMan']
+            'carOutput', 'modelV2', 'radarState', 'liveTracks', 'longitudinalPlan', 'carrotMan',
+            'wideRoadCameraState']   # phone direct mode: the ambient zone 1 brightness (ambient_direct.CameraBrightness)
 DISPLAY_INTERVAL = 0.2
 DISPLAY_MAX_AGE = 0.5
 DEVICE_MAX_AGE = 1.5  # deviceState is published at 2 Hz.
@@ -59,6 +63,8 @@ BLUETOOTH_ACK_MAX_AGE = 2.0  # how long a received ACK may wait for the display 
 # A link may now ride out a radio stall of up to STALL_TOLERANCE_NS before it fails, so it still counts as recently
 # healthy that long after its last ACK (Codex review 2026-11-26: the 2 s bound cost the fast retry after every stall).
 BLUETOOTH_HEALTHY_RECENT = STALL_TOLERANCE_NS / 1e9 + 0.5
+# Phone direct mode (no HUD): the phone link runs on its own thread, so asking whether it is up again costs nothing.
+PHONE_RETRY = 0.5
 
 
 class BluetoothReconnect:
@@ -207,6 +213,19 @@ def dark_ambient_inputs(sm, sources=None, tunnel=None) -> dict:
   return {'onroad': known_road, 'dark': ambient_dark(car_state) if usable else None,
           'camera': camera_lights(car_state) if usable else None,
           'tunnel': tunnel if usable and tunnel in (True, False) else None}
+
+
+def road_camera(sm, sources=None):
+  """(exposure %, frame id) of the wide road camera while its state is fresh (the exposure is the comma screen's
+  auto-brightness input; the frame id starts again near 0 when camerad restarts), else (None, None)."""
+  sources = display_sources(sm) if sources is None else sources
+  if not sources['wideRoadCameraState']['usable']:
+    return None, None
+  state = sm['wideRoadCameraState']
+  value, frame = getattr(state, 'exposureValPercent', None), getattr(state, 'frameId', None)
+  if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+    return None, None
+  return float(value), int(frame) if isinstance(frame, int) and not isinstance(frame, bool) else None
 
 
 def fresh_road_state(sm, sources=None) -> bool | None:
@@ -391,6 +410,13 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         recovery_events.put_nowait((args, kwargs))
       except queue.Full:
         pass
+    def drain_recovery():
+      for _ in range(32):
+        try:
+          args, kwargs = recovery_events.get_nowait()
+        except queue.Empty:
+          break
+        diagnostics.record(*args, **kwargs)
     usb_health = UsbHealth(status.with_suffix('.usb-recovery.json'), RecoveryGuard(), record_recovery)
     def usb_transport():
       candidate = AdbTransport()
@@ -398,18 +424,20 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
       return candidate
     usb_probe = UsbProbe(usb_transport)
     usb_faults = UsbFaultRecorder()
+    phone_link = None
+    ambient_direct = None   # phone direct mode only: the comma drives the ambient module itself (no Navdy HUD)
+    retired_ambient = []    # closed ones whose worker may still be sending the OFF and letting go of the module
+    def last_ambient_status():
+      last = ambient_direct if ambient_direct is not None else (retired_ambient[-1] if retired_ambient else None)
+      return last.status() if last is not None else None
+    phone_waiting_status = -math.inf
     try:
       diagnostics.record('bridge_started')
       doors.start()
       cancel_clicks.start()
       while duration is None or time.monotonic() - start < duration:
         tick = time.monotonic()
-        for _ in range(32):
-          try:
-            args, kwargs = recovery_events.get_nowait()
-          except queue.Empty:
-            break
-          diagnostics.record(*args, **kwargs)
+        drain_recovery()
         sm.update(0)
         sequence += 1
         if observe_dark:
@@ -446,6 +474,21 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           except (OSError, ValueError) as error:
             connection_mode, policy, config_error = None, 'invalid', str(error)[:160]
           bluetooth_only = policy == 'bluetooth_only'
+          if policy == 'phone_direct' and phone_link is None:
+            # Its thread logs through the recovery queue, which this loop drains: diagnostics stay single-threaded.
+            phone_link = PhoneLink(PhoneHud(), log=lambda kind, **fields: record_recovery(kind, transport='phone', **fields))
+            phone_link.start()
+          elif policy != 'phone_direct' and phone_link is not None:
+            phone_link.close()
+            phone_link = None
+          if policy == 'phone_direct' and ambient_direct is None:
+            # Its worker takes the module only once every earlier worker let go of it (ambient_direct.LINK_LOCK).
+            ambient_direct = AmbientDirect(log=lambda kind, **fields: record_recovery(kind, transport='ambient', **fields))
+            ambient_direct.start()
+          elif policy != 'phone_direct' and ambient_direct is not None:
+            ambient_direct.close(wait=0)   # dark, then the module is free for a Navdy again; its worker finishes that
+            retired_ambient = [old for old in retired_ambient if old.alive()] + [ambient_direct]
+            ambient_direct = None
           if old_policy != policy or (transport is not None and transport_name == 'bluetooth' and peer != transport.peer):
             diagnostics.record('policy_changed', transport=transport_name, bluetoothOnly=bluetooth_only)
             if transport is not None:
@@ -485,9 +528,33 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
               diagnostics.record('transport_open', transport=transport_name, connectedAt=connected_at, local_only=True)
             next_attempt, failures = 0.0, 0
             sm.update(0)
+        if ambient_direct is not None:
+          try:
+            # Every loop, phone linked or not: doors, ignition and the dark-off and switch overrides need no phone.
+            ambient_sources = display_sources(sm)
+            ambient_payload = live_payload(sm, sequence, sources=ambient_sources, door_open=doors.door_open,
+                                           ambient_override=read_override(), dark_ambient=dark_ambient,
+                                           tunnel=camera.tunnel(), ambient_toggle=ambient_toggle)
+            linked = phone_link is not None and phone_link.connected()
+            exposure, frame = road_camera(sm, ambient_sources)
+            ambient_direct.update(ambient_payload, dark=dark_ambient_inputs(sm, ambient_sources, camera.tunnel())['dark'],
+                                  camera_limit=phone_link.hud.camera_limit() if linked else 0, exposure=exposure, frame=frame)
+          except Exception:
+            cloudlog.exception('navdy ambient direct update failed')
         diagnostics.periodic(connected=transport is not None, transport=transport_name, bluetooth_only=bluetooth_only,
                              retry_in=next_attempt - tick, wireless=getattr(transport, 'last_exchange', None))
         if transport is None and tick < next_attempt:
+          time.sleep(0.1)
+          continue
+        if transport is None and policy == 'phone_direct' and (phone_link is None or not phone_link.connected()):
+          # The phone link retries on its own thread; until it is up there is nothing to attempt or to log here.
+          if tick - phone_waiting_status >= 1.0:
+            phone_waiting_status = tick
+            atomic_json(status, {'updatedAt': tick, 'connected': False, 'transport': 'phone',
+                                 'transportPolicy': policy, 'connectionMode': connection_mode,
+                                 'phoneLink': phone_link.status() if phone_link is not None else None,
+                                 'ambientDirect': ambient_direct.status() if ambient_direct is not None else None,
+                                 'diagnostics': diagnostics.snapshot(), 'reason': 'phone_link_waiting'})
           time.sleep(0.1)
           continue
         phase = 'connect'
@@ -498,10 +565,13 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             bluetooth_reconnect.reset_session()
             if policy == 'invalid':
               raise ValueError(config_error)
-            transport_name = 'bluetooth' if bluetooth_only else 'usb'
+            transport_name = 'phone' if policy == 'phone_direct' else 'bluetooth' if bluetooth_only else 'usb'
             diagnostics.record('connect_attempt', transport=transport_name)
             try:
-              if bluetooth_only:
+              if transport_name == 'phone':
+                # No HUD: the comma is the phone's HUD. Never a cable, a Navdy peer or a Jetson relay in this mode.
+                transport = PhoneTransport(phone_link)
+              elif bluetooth_only:
                 if peer is None:
                   raise ConnectionError(config_error or 'Bluetooth-only mode requires an enabled paired peer')
                 transport = BluetoothTransport(peer)
@@ -518,7 +588,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
               if transport is not None:
                 transport.close()
               transport = None
-              if bluetooth_only:
+              if bluetooth_only or transport_name == 'phone':
                 raise
               # The cable dropped just now: no Jetson relay detour (its connect waits 4 s) while the cable is retried
               # quickly; a configured Bluetooth peer is still tried as before (Codex review 2026-11-26 P2).
@@ -558,11 +628,14 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             cloudlog.exception('navdy ambient toggle observe failed')
           device = sm['deviceState'] if sources['deviceState']['usable'] else None
           camera_on = doors.gm and device is not None and bool(device.started)
+          # Phone direct: the ambient inputs went to AmbientDirect at the top of this loop; the phone never reads them.
+          hud_ambient = ambient_direct is None
           payload = live_payload(sm, sequence, sources=sources, door_open=doors.door_open,
-                                 ambient_override=read_override(), vehicles=vehicles, dark_ambient=dark_ambient,
+                                 ambient_override=read_override() if hud_ambient else None, vehicles=vehicles,
+                                 dark_ambient=dark_ambient if hud_ambient else None,
                                  camera=camera if camera_on else None, tunnel=camera.tunnel(), cues=cues,
                                  trip=trip if observe_trip else None, radar_alignment=radar_alignment,
-                                 ambient_toggle=ambient_toggle)
+                                 ambient_toggle=ambient_toggle if hud_ambient else None)
           payload['modelRoute'] = model_navigation.request(time.monotonic())
           car_state = sm['carState']
           diagnostics.sources(sources, payload,
@@ -656,6 +729,8 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                'bluetoothConnect': bluetooth_connect,
                                'modelNavigation': {'routeReady': bool(model_navigation.points),
                                                    'reason': model_navigation.reason},
+                               'phoneLink': phone_link.status() if phone_link is not None else None,
+                               'ambientDirect': ambient_direct.status() if ambient_direct is not None else None,
                                'diagnostics': diagnostics.snapshot(),
                                'reason': ''})
           diagnostics.end_phase()
@@ -694,7 +769,9 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           quick_usb = transport_name == 'usb' and not bluetooth_only and time.monotonic() < usb_quick_until
           if not quick_usb:
             failures += 1
-          if fast_retry:
+          if transport_name == 'phone':
+            retry_delay = PHONE_RETRY
+          elif fast_retry:
             retry_delay = BLUETOOTH_FAST_RETRY
           elif quick_usb:
             retry_delay = USB_QUICK_RETRY
@@ -705,8 +782,10 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                'transportPolicy': policy, 'connectionMode': connection_mode,
                                'retryInSeconds': retry_delay, 'wirelessConfigured': peer is not None,
                                'bluetoothConnect': bluetooth_connect,
+                               'phoneLink': phone_link.status() if phone_link is not None else None,
+                               'ambientDirect': ambient_direct.status() if ambient_direct is not None else None,
                                'diagnostics': diagnostics.snapshot(),
-                               'reason': public_error(error) if transport_name == 'bluetooth' else str(error)[:200]})
+                               'reason': public_error(error) if transport_name in ('bluetooth', 'phone') else str(error)[:200]})
           next_attempt = time.monotonic() + retry_delay
         time.sleep(max(0, DISPLAY_INTERVAL - (time.monotonic() - tick)))
     finally:
@@ -717,6 +796,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         cleanup.callback(diagnostics.close)
         cleanup.callback(lambda: atomic_json(status, {'updatedAt': time.monotonic(), 'connected': False, 'reason': 'bridge_stopped',
                                                       'bluetoothConnect': bluetooth_connect,
+                                                      'ambientDirect': last_ambient_status(),
                                                       'diagnostics': diagnostics.snapshot()}))
         cleanup.callback(diagnostics.record, 'bridge_stopped', timings=diagnostics.timings,
                          exchanges=diagnostics.exchanges, replies=diagnostics.replies, feedback=diagnostics.feedback_stats)
@@ -727,6 +807,14 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         cleanup.callback(usb_probe.close)
         cleanup.callback(doors.close)
         cleanup.callback(cancel_clicks.close)
+        cleanup.callback(drain_recovery)   # what the phone and ambient workers logged while letting go (shutdown OFF, NACK)
+        if phone_link is not None:
+          cleanup.callback(phone_link.close)
+        for old in retired_ambient:
+          if old.alive():
+            cleanup.callback(old.close)   # still letting go after a mode change: give it the time
+        if ambient_direct is not None:
+          cleanup.callback(ambient_direct.close)   # first: the lights go dark before the bridge is gone
 
 
 def main():

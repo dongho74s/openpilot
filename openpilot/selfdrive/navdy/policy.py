@@ -16,14 +16,17 @@ def read_transport_mode(params=None):
       raw = stream.read(17)
   except FileNotFoundError:
     return 0
-  if len(raw) > 16 or raw.strip() not in (b'0', b'1', b'2'):
-    raise ValueError('NavdyConnectionMode must be 0, 1 or 2')
+  if len(raw) > 16 or raw.strip() not in (b'0', b'1', b'2', b'3'):
+    raise ValueError('NavdyConnectionMode must be 0, 1, 2 or 3')
   return int(raw.strip())
 
 
 def transport_policy(mode, legacy_bluetooth_only):
-  if type(mode) is not int or mode not in (0, 1, 2):
+  if type(mode) is not int or mode not in (0, 1, 2, 3):
     raise ValueError('Invalid Navdy connection mode')
+  if mode == 3:
+    # No HUD at all: the comma takes the HUD's place on the phone's Bluetooth link (phone_link.py, 2026-12-09).
+    return 'phone_direct'
   if mode == 1:
     return 'usb_only'
   if mode == 2 or legacy_bluetooth_only:

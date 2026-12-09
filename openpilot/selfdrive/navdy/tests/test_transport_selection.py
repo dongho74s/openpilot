@@ -7,10 +7,12 @@ from openpilot.selfdrive.navdy import bridge
 from openpilot.selfdrive.navdy.tests.test_bridge import Messages
 
 
-def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson=False, fault=None, duration=12):
+def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson=False, fault=None, duration=12,
+                  phone=lambda now: True):
   from openpilot import cereal
-  state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0)
+  state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0, phone_links=[], ambients=[], records=[])
   sm = Messages()
+  sm.data['wideRoadCameraState'] = NS(exposureValPercent=12.5, frameId=480)
   feedback = tmp_path / 'feedback.json'
   config = tmp_path / 'bluetooth.json'
   original_config = json.dumps({'enabled': peer, 'peer': '54:ED:A3:00:48:23', 'bluetooth_only': True})
@@ -55,6 +57,53 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
   monkeypatch.setattr(bridge, 'AdbTransport', lambda: Link('usb'))
   monkeypatch.setattr(bridge, 'BluetoothTransport', lambda _: Link('bluetooth'))
   monkeypatch.setattr(bridge, 'SshTransport', lambda _: Link('jetson'))
+  class PhoneLink:
+    """The phone link thread, reduced to whether the phone is up now; its HUD answers like the others."""
+    def __init__(self, hud, log=None):
+      self.hud = NS(ack=lambda payload: (state.sent.append((state.now, 'phone', payload)),
+                                         {'navigationFeedback': {'fixture': 'phone'}})[1],
+                    camera_limit=lambda: 80)
+      self.started = self.closed = False
+      state.phone_links.append(self)
+    def start(self):
+      self.started = True
+    def connected(self):
+      return not self.closed and phone(state.now)
+    def status(self):
+      return {'connected': self.connected()}
+    def close(self):
+      self.closed = True
+
+  monkeypatch.setattr(bridge, 'PhoneLink', PhoneLink)
+
+  class AmbientDirect:
+    """The module thread, reduced to what the bridge hands it."""
+    def __init__(self, log=None):
+      self.updates, self.started, self.closed, self.wait, self.log = [], False, None, None, log
+      self.exposures = []
+      state.ambients.append(self)
+    def alive(self):
+      return self.closed is None
+    def start(self):
+      self.started = True
+    def update(self, payload, *, dark, camera_limit, exposure=None, frame=None):
+      assert self.closed is None, 'no update after close'
+      self.updates.append((state.now, payload, dark, camera_limit))
+      self.exposures.append((exposure, frame))
+    def status(self):
+      return {'state': 'connected'} if self.closed is None else {'state': 'stopped', 'shutdownOff': 'unconfirmed'}
+    def close(self, wait=None):
+      if self.closed is None:
+        self.closed, self.wait = state.now, wait
+        self.log('ambient_link_dropped', reason='ambient_nack', shutdownOff='unconfirmed')   # what the worker logs
+
+  monkeypatch.setattr(bridge, 'AmbientDirect', AmbientDirect)
+
+  class Diagnostics(bridge.LinkDiagnostics):
+    def record(self, kind, **fields):
+      state.records.append((kind, fields))
+      return super().record(kind, **fields)
+  monkeypatch.setattr(bridge, 'LinkDiagnostics', Diagnostics)
   monkeypatch.setattr(bridge, 'UsbProbe', lambda _: NS(poll=lambda now: state.probes.append(now), close=lambda: None))
   original_write = bridge.atomic_json
 
@@ -77,6 +126,7 @@ def test_selected_transport_owns_every_sent_frame(monkeypatch, tmp_path, mode, e
   assert {kind for _, kind, _ in state.sent} == {expected}
   assert len(state.sent) == 60
   assert not state.probes
+  assert not state.ambients, 'with a HUD the HUD drives the ambient lights; the comma never opens the module'
 
 
 @pytest.mark.parametrize('peer,jetson,expected', [(True, False, None), (False, False, None), (True, True, 'jetson')])
@@ -126,3 +176,77 @@ def test_corrupt_mode_cannot_fall_back_or_leave_old_feedback(monkeypatch, tmp_pa
   assert [kind for _, kind in state.connects] == ['usb']
   assert all(at < 105 for at, _, _ in state.sent)
   assert state.statuses[-2]['transportPolicy'] == 'invalid'
+
+
+def test_phone_direct_mode_talks_only_to_the_phone(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 3, jetson=True)
+  assert {kind for _, kind, _ in state.sent} == {'phone'} and len(state.sent) == 60
+  assert not state.connects and not state.probes, 'no cable, Navdy peer or Jetson attempt without a HUD'
+  assert all('ambientOverride' not in payload for _, _, payload in state.sent), 'the lights are the comma\'s now'
+  [link] = state.phone_links
+  assert link.started and link.closed, 'the bridge owns and closes the phone link'
+  assert {s['transportPolicy'] for s in state.statuses if 'transportPolicy' in s} == {'phone_direct'}
+
+
+def test_phone_direct_waits_quietly_for_the_phone_and_clears_feedback(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 3, phone=lambda now: not 104 <= now < 107)
+  assert state.sent and all(not 104 <= at < 107 for at, _, _ in state.sent)
+  waiting = [s for s in state.statuses if s.get('reason') == 'phone_link_waiting']
+  assert waiting and all(not s['connected'] and s['transport'] == 'phone' for s in waiting)
+  assert len(waiting) <= 4, 'about one status a second while the phone is away'
+  assert min(at for at, _, _ in state.sent if at >= 107) < 107.2, 'frames resume as soon as the phone is back'
+
+
+def test_leaving_phone_direct_closes_the_phone_link(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda now: 3 if now < 105 else 1)
+  [link] = state.phone_links
+  assert link.closed
+  assert all(kind == ('phone' if at < 105 else 'usb') for at, kind, _ in state.sent)
+  assert [kind for _, kind in state.connects] == ['usb']
+
+
+def test_phone_direct_drives_the_ambient_lights_with_or_without_the_phone(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 3, phone=lambda now: not 104 <= now < 107)
+  [ambient] = state.ambients
+  assert ambient.started and ambient.closed is not None
+  away = [update for update in ambient.updates if 104 <= update[0] < 107]
+  assert len(away) >= 15, 'doors, ignition and the overrides need no phone'
+  assert {limit for _, _, _, limit in away} == {0}, 'no camera limit without the phone'
+  assert {limit for at, _, _, limit in ambient.updates if at < 103.9 or at >= 107.2} == {80}
+  assert all({'onroad', 'gear', 'doorOpen', 'displayPower'} <= payload.keys() for _, payload, _, _ in ambient.updates)
+  assert max(b[0] - a[0] for a, b in zip(ambient.updates, ambient.updates[1:], strict=False)) <= 0.25, 'every loop'
+  assert set(ambient.exposures) == {(12.5, 480)}, 'zone 1 brightness: the road camera exposure, phone or not'
+  assert any(s.get('ambientDirect') == {'state': 'connected'} for s in state.statuses)
+
+
+def test_leaving_phone_direct_hands_the_lights_back(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda now: 3 if now < 105 else 1)
+  [ambient] = state.ambients
+  assert 104.8 <= ambient.closed < 105.3 and all(at < 105.3 for at, _, _, _ in ambient.updates)
+  assert ambient.wait == 0, 'a mode change does not hold up the bridge loop while the module lets go'
+  again = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if 104 <= now < 106 else 3)
+  first, second = again.ambients
+  assert first.wait == 0 and second.wait is None, 'at exit close() takes its usual time'
+  dropped = [(fields.get('transport'), fields.get('shutdownOff')) for kind, fields in again.records
+             if kind == 'ambient_link_dropped']
+  assert dropped == [('ambient', 'unconfirmed')] * 2, 'the mode change and the bridge exit both reach the journal'
+  kinds = [kind for kind, _ in again.records]
+  assert kinds.index('ambient_link_dropped', kinds.index('ambient_link_dropped') + 1) < kinds.index('bridge_stopped')
+  assert again.statuses[-1]['reason'] == 'bridge_stopped' and again.statuses[-1]['ambientDirect']['shutdownOff'] == 'unconfirmed'
+  back = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if now < 104 else 3)
+  [late] = back.ambients
+  assert late.updates[0][0] >= 104 and late.closed is not None, 'opened when the mode turns to phone direct'
+
+
+def test_road_camera_only_while_the_camera_state_is_fresh(monkeypatch):
+  from openpilot.selfdrive.navdy.tests.test_bridge import Messages
+  monkeypatch.setattr(bridge.time, 'monotonic', lambda: 100.0)
+  sm = Messages()
+  assert bridge.road_camera(sm) == (None, None), 'no camera state yet'
+  sm.data['wideRoadCameraState'] = NS(exposureValPercent=0.6, frameId=12)
+  assert bridge.road_camera(sm) == (0.6, 12)
+  sm.data['wideRoadCameraState'] = NS(exposureValPercent=float('nan'), frameId=13)
+  assert bridge.road_camera(sm) == (None, None)
+  sm.data['wideRoadCameraState'] = NS(exposureValPercent=0.6, frameId=14)
+  sm.delay('wideRoadCameraState', 1.0)
+  assert bridge.road_camera(sm) == (None, None), 'camerad stopped: stale'

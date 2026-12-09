@@ -4364,15 +4364,15 @@
       "group": "감속제어",
       "name": "NavdyConnectionMode",
       "title": "Navdy 연결 방식",
-      "descr": "Navdy HUD와 콤마를 어떻게 연결할지 고릅니다.\n0: 예전 방식 그대로(보통 USB를 먼저 쓰고, 안 되면 Bluetooth나 Jetson 경유)\n1: 유선 USB만(콤마 직접 또는 등록된 Jetson 경유), Bluetooth로 바꾸지 않음\n2: 무선 Bluetooth만\n바꾸면 연결이 잠깐 끊길 수 있으니 주차 중에 바꾸세요. 약 5초마다 확인하며, 연결 시도 중이면 늦게 적용될 수 있습니다. 내비 입력 선택은 바뀌지 않습니다.",
+      "descr": "Navdy HUD와 콤마를 어떻게 연결할지 고릅니다.\n0: 예전 방식 그대로(보통 USB를 먼저 쓰고, 안 되면 Bluetooth나 Jetson 경유)\n1: 유선 USB만(콤마 직접 또는 등록된 Jetson 경유), Bluetooth로 바꾸지 않음\n2: 무선 Bluetooth만\n3: Navdy 없이 폰 직접(Bluetooth): 콤마가 Navdy 대신 폰의 Navdy 브리지 앱에 붙어 내비 정보를 받습니다. 폰과 콤마가 Bluetooth로 페어링돼 있어야 합니다.\n바꾸면 연결이 잠깐 끊길 수 있으니 주차 중에 바꾸세요. 약 5초마다 확인하며, 연결 시도 중이면 늦게 적용될 수 있습니다. 내비 입력 선택은 바뀌지 않습니다.",
       "egroup": "SPEED",
       "etitle": "Navdy Connection Mode",
-      "edescr": "Chooses how the Navdy HUD connects to the comma.\n0: Keep the existing configuration (usually USB first, then Bluetooth or via a Jetson)\n1: Wired USB only (direct or via a paired Jetson); no Bluetooth fallback\n2: Wireless Bluetooth only\nChanging modes may briefly interrupt the connection, so change it while parked. The setting is checked about every 5 seconds, and an in-progress connection attempt may delay applying it. Navigation Input is unchanged.",
+      "edescr": "Chooses how the Navdy HUD connects to the comma.\n0: Keep the existing configuration (usually USB first, then Bluetooth or via a Jetson)\n1: Wired USB only (direct or via a paired Jetson); no Bluetooth fallback\n2: Wireless Bluetooth only\n3: Phone direct without a Navdy (Bluetooth): the comma takes the Navdy's place and connects to the phone's Navdy bridge app for navigation data. The phone must be paired with the comma over Bluetooth.\nChanging modes may briefly interrupt the connection, so change it while parked. The setting is checked about every 5 seconds, and an in-progress connection attempt may delay applying it. Navigation Input is unchanged.",
       "cgroup": "速度控制",
       "ctitle": "Navdy 连接方式",
-      "cdescr": "选择 Navdy HUD 与 comma 的连接方式。\n0: 保持原有配置（通常先用 USB，不行再通过 Bluetooth 或 Jetson）\n1: 仅有线 USB（直连或经已配对的 Jetson），不改用 Bluetooth\n2: 仅无线 Bluetooth\n更改时连接可能短暂中断，请在停车时更改。约每 5 秒检查一次设置，正在进行的连接尝试可能使生效稍有延迟。不会更改导航输入选择。",
+      "cdescr": "选择 Navdy HUD 与 comma 的连接方式。\n0: 保持原有配置（通常先用 USB，不行再通过 Bluetooth 或 Jetson）\n1: 仅有线 USB（直连或经已配对的 Jetson），不改用 Bluetooth\n2: 仅无线 Bluetooth\n3: 无 Navdy，手机直连（Bluetooth）：comma 代替 Navdy 连接手机上的 Navdy 桥接应用接收导航信息。手机须已与 comma 通过 Bluetooth 配对。\n更改时连接可能短暂中断，请在停车时更改。约每 5 秒检查一次设置，正在进行的连接尝试可能使生效稍有延迟。不会更改导航输入选择。",
       "min": 0,
-      "max": 2,
+      "max": 3,
       "default": 0,
       "unit": 1,
       "control": "select",
@@ -4380,17 +4380,20 @@
         "ko": [
           "기존 설정",
           "유선 USB",
-          "무선 Bluetooth"
+          "무선 Bluetooth",
+          "폰 직접 (Navdy 없음)"
         ],
         "en": [
           "Existing configuration",
           "Wired USB",
-          "Wireless Bluetooth"
+          "Wireless Bluetooth",
+          "Phone direct (no Navdy)"
         ],
         "zh": [
           "现有配置",
           "有线 USB",
-          "无线 Bluetooth"
+          "无线 Bluetooth",
+          "手机直连（无 Navdy）"
         ]
       }
     },
