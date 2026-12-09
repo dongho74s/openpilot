@@ -13,3 +13,9 @@
 .carrot-bt-dialog .bt-mapping-row { border: 1px solid #52647680; border-radius: 10px; margin: 12px 0; padding: 4px 12px; min-width: 0; }
 .carrot-bt-dialog .bt-mapping-row legend { font-weight: 700; padding: 0 6px; }
 .carrot-bt-dialog .bt-mapping-row select { min-width: 0; width: 65%; }
+.carrot-bt-dialog .bt-warning { color: #ffbf9c; }
+.carrot-bt-dialog .bt-phone-guide { margin: 12px 0; padding: 10px 14px; border: 1px solid #52647680; border-radius: 10px; }
+.carrot-bt-dialog .bt-phone-guide summary { cursor: pointer; font-weight: 600; }
+.carrot-bt-dialog .bt-phone-guide li { line-height: 1.6; font-size: 14px; margin: 6px 0; }
+.carrot-bt-dialog [data-bt=findable], .carrot-bt-dialog [data-bt=pairstate] { color: #a8e6c8; }
+.carrot-bt-dialog [data-bt=prompt] strong { display: block; font-size: 28px; letter-spacing: 4px; margin: 8px 0 12px; }

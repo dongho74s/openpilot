@@ -8,7 +8,7 @@ from openpilot.selfdrive.navdy.tests.test_bridge import Messages
 
 
 def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson=False, fault=None, duration=12,
-                  phone=lambda now: True):
+                  phone=lambda now: True, module=lambda now: True):
   from openpilot import cereal
   state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0, phone_links=[], ambients=[], records=[])
   sm = Messages()
@@ -21,6 +21,7 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
   monkeypatch.setattr(bridge.time, 'monotonic_ns', lambda: round(state.now * 1e9))
   monkeypatch.setattr(bridge.time, 'sleep', lambda seconds: setattr(state, 'now', round(state.now + seconds, 9)))
   monkeypatch.setattr(bridge, 'read_transport_mode', lambda: modes(state.now))
+  monkeypatch.setattr(bridge, 'read_ambient_module', lambda: module(state.now))
   monkeypatch.setattr(bridge, 'read_override', lambda: None)
   monkeypatch.setattr(bridge, 'DoorMonitor', lambda camera=None: NS(camera_error='', start=lambda: None, close=lambda: None,
                                                       door_open=False, gm=True, error=''))
@@ -295,6 +296,23 @@ def test_phone_direct_drives_the_ambient_lights_with_or_without_the_phone(monkey
   assert max(b[0] - a[0] for a, b in zip(ambient.updates, ambient.updates[1:], strict=False)) <= 0.25, 'every loop'
   assert set(ambient.exposures) == {(12.5, 480)}, 'zone 1 brightness: the road camera exposure, phone or not'
   assert any(s.get('ambientDirect') == {'state': 'connected'} for s in state.statuses)
+
+
+def test_phone_direct_without_an_ambient_module_never_looks_for_one(monkeypatch, tmp_path):
+  """NavdyAmbientModule off (the default; most cars have no module): no worker, no Bluetooth LE scan."""
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 3, module=lambda now: False)
+  assert not state.ambients
+  assert {kind for _, kind, _ in state.sent} == {'phone'}, 'the phone link is the same'
+  statuses = [s for s in state.statuses if 'ambientModule' in s]
+  assert statuses and all(s['ambientModule'] is False and s['ambientDirect'] is None for s in statuses)
+
+
+def test_the_ambient_module_setting_takes_effect_while_running(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 3, module=lambda now: 105 <= now < 110)
+  [ambient] = state.ambients
+  assert ambient.started and 104.8 <= ambient.updates[0][0] < 105.3
+  assert 109.8 <= ambient.closed < 110.3 and ambient.wait == 0, 'switched off: dark, then the module is let go'
+  assert any(s.get('ambientModule') is True and s.get('ambientDirect') == {'state': 'connected'} for s in state.statuses)
 
 
 def test_leaving_phone_direct_hands_the_lights_back(monkeypatch, tmp_path):

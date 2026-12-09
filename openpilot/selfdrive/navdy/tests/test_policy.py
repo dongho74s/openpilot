@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openpilot.selfdrive.navdy.policy import PARAM, read_transport_mode, transport_policy
+from openpilot.selfdrive.navdy.policy import AMBIENT_PARAM, PARAM, read_ambient_module, read_transport_mode, transport_policy
 
 
 @pytest.mark.parametrize('mode,legacy,expected', [
@@ -37,3 +37,20 @@ def test_bad_persistent_value_is_rejected(tmp_path, raw):
   (tmp_path / PARAM).write_bytes(raw)
   with pytest.raises(ValueError):
     read_transport_mode(SimpleNamespace(get_param_path=lambda _: str(tmp_path / PARAM)))
+
+
+@pytest.mark.parametrize('raw,expected', [(None, False), (b'0', False), (b'1', True), (b'1\n', True), (b'', False),
+                                          (b'true', False), (b'2', False), (b'1' * 1000, False)])
+def test_the_ambient_module_is_off_unless_set(tmp_path, raw, expected):
+  def path(key):
+    assert key == AMBIENT_PARAM
+    return str(tmp_path / key)
+  if raw is not None:
+    (tmp_path / AMBIENT_PARAM).write_bytes(raw)
+  assert read_ambient_module(SimpleNamespace(get_param_path=path)) is expected
+
+
+def test_an_unreadable_ambient_setting_is_off_and_never_raises():
+  def broken(_key):
+    raise RuntimeError('no native params')
+  assert read_ambient_module(SimpleNamespace(get_param_path=broken)) is False

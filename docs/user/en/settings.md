@@ -36,14 +36,36 @@ takes the HUD's place: it connects over Bluetooth to the Navdy bridge app on the
 phone (`com.wayon.navdybridge`, the one TMAP and Naver already send to) and reads
 guidance, distances, speed limits, cameras, section enforcement, lanes and the
 navigation route for the driving model from it, exactly as it used to get them
-through the HUD. The phone must already be paired with the comma; the comma never
-pairs by itself. It finds the one paired phone that offers the Navdy service (or
+through the HUD. The phone has to be paired with the comma once; the comma never
+pairs by itself. Pair it in Carrot Web under **Tools > Bluetooth remotes and
+phones** while stationary with cruise off: press `Let a phone find this comma (2 min)`
+and tap the comma's name (starting with `comma-`) under 'Pair new device' in the
+phone's Bluetooth settings, or keep that phone screen open for about 15 seconds
+while pressing `Scan devices` in Carrot Web and `Pair` the phone in the list.
+When the phone and Carrot Web show the same 6-digit number, press Pair on the
+phone and `Confirm` in Carrot Web within 30 seconds (on the same phone, answer
+the phone's window first). Being findable ends by itself after 2 minutes, and
+any other device asking to pair in that time still needs `Confirm` in Carrot
+Web. The comma's Bluetooth normally does not accept pairing, which used to turn
+a Carrot Web pairing into one that keeps no link key: after a disconnect or
+reboot the phone could not be found again. Pairing is now accepted only while
+pairing, and the key is kept. A device listed with 'The pairing was not
+stored' needs `Pair again`. A phone needs no `Connect` after pairing (the phone
+direct link connects to it by itself). It finds the one paired phone that offers the Navdy service (or
 the address in `/data/navdy/phone.json`, `{"peer": "AA:BB:CC:DD:EE:FF"}`). Keep
 **Navigation Input** on Navdy. The phone bridge only runs while TMAP or Naver
 is open, so guidance starts a few seconds after the app does. Nothing reaches a
 HUD in this mode, and USB, Bluetooth HUD and Jetson relays are not tried.
 
-In phone direct mode the comma also drives the **ambient light** that the Navdy
+**System > Network and map > Ambient module (phone direct)** (`NavdyAmbientModule`,
+`0/1`, default `0` None): set it to Installed only in a car with an ambient light
+module. Most cars have none, so the default is None: the comma then never looks
+for a module (no Bluetooth LE scan), and the phone link and navigation are
+unchanged. It takes effect within about 5 seconds without a reboot; switching to
+None turns the light off and lets go of the module. The connection modes that use
+a Navdy ignore it, since the Navdy drives the light.
+
+With Installed, in phone direct mode the comma also drives the **ambient light** that the Navdy
 used to drive. It connects over Bluetooth LE to the ambient main module (a name
 with Pocket, Lamp, CarLED, Ambient and the like; RZ-Slave sub-modules are left
 alone) and gives the driving light, the 120-second exit light after the car is
@@ -668,7 +690,7 @@ The 16 system settings cover recording, power, cameras, the driving model, netwo
 | Recording and power | `RecordRoadCam`, `MaxTimeOffroadMin` | Road-camera storage and delayed shutdown |
 | Camera | `UseWideCamera`, `CarrotVisionEnabled` | Wide road camera use (turn off only if it is broken) and Carrot Web road video |
 | Driving model | `InternalModelLiveSwitch` | Switch to a compiled driving model while disengaged, without restarting (test) |
-| Network and map | `HotspotOnBoot`, `MapboxStyle`, `CarrotNaviSource`, `NavdyConnectionMode` | Boot hotspot and map background style (neither currently changes anything), navigation input and the Navdy link |
+| Network and map | `HotspotOnBoot`, `MapboxStyle`, `CarrotNaviSource`, `NavdyConnectionMode`, `NavdyAmbientModule` | Boot hotspot and map background style (neither currently changes anything), navigation input, the Navdy link and whether phone direct mode has an ambient module |
 | Remote controller | `Rc2RemoteControl` | Joystick mode driven by the sticks of a DJI RC 2 (test, closed areas only) |
 | Sound | `SoundLanguageSetting`, `SoundVolumeAdjust`, `SoundVolumeAdjustEngage`, `AutoNaviCountDownMode`, `FcwWarningTest` | Prompt language and volume, the spoken seconds countdown to turns and cameras, and the Traverse FCW warning test |
 | Software | `SoftwareMenu` | Off stops the offroad update checker and hides the Carrot Web software menu |

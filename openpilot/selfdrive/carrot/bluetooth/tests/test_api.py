@@ -63,3 +63,42 @@ def test_stationary_origin_mapping_and_no_http_command_endpoint(tmp_path, monkey
       atomic_json(tmp_path / 'status.json', {'time': time.monotonic() - 3, 'stationary': True})
       assert (await client.post('/api/bluetooth/config', json=payload)).status == 409
   asyncio.run(run())
+
+
+def test_the_find_me_window_needs_a_boolean_and_status_names_the_phone_link(tmp_path, monkeypatch):
+  spec = importlib.util.spec_from_file_location('bluetooth_feature_visible', Path(__file__).parents[2] / 'server/features/bluetooth.py')
+  feature = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(feature)
+  monkeypatch.setattr(feature, 'RUNTIME', tmp_path)
+  monkeypatch.setattr(feature, 'NAVDY_STATUS', tmp_path / 'navdy-status.json')
+  atomic_json(tmp_path / 'navdy-status.json', {'phoneLink': {'state': 'connected', 'reason': '', 'connected': True, 'frames': 9}})
+  calls = []
+
+  class Client:
+    async def snapshot(self):
+      return {'devices': [], 'adapters': [], 'visible': 0}
+
+    async def set_visible(self, enabled):
+      calls.append(enabled)
+
+    async def close(self):
+      pass
+
+  monkeypatch.setattr(feature, 'Bluez', Client)
+  async def enabled():
+    return True
+  monkeypatch.setattr(feature, 'radio_enabled', enabled)
+
+  async def run():
+    app = web.Application()
+    feature.register(app)
+    async with TestClient(TestServer(app)) as client:
+      body = await (await client.get('/api/bluetooth')).json()
+      assert body['navdy']['phoneLink'] == {'state': 'connected', 'reason': '', 'connected': True}
+      assert (await client.post('/api/bluetooth/visible', json={'enabled': True})).status == 409, 'stationary only'
+      atomic_json(tmp_path / 'status.json', {'time': time.monotonic(), 'stationary': True})
+      assert (await client.post('/api/bluetooth/visible', json={'enabled': 'yes'})).status == 400
+      assert (await client.post('/api/bluetooth/visible', json={'enabled': True})).status == 200
+      assert (await client.post('/api/bluetooth/visible', json={'enabled': False})).status == 200
+      assert calls == [True, False]
+  asyncio.run(run())

@@ -1,5 +1,6 @@
 """Stationary-only Bluetooth setup. HTTP can configure mappings, never fire them."""
 import asyncio
+from pathlib import Path
 import time
 from urllib.parse import urlsplit
 
@@ -7,6 +8,8 @@ from aiohttp import web
 
 from openpilot.selfdrive.carrot.bluetooth.bluez import Bluez
 from openpilot.selfdrive.carrot.bluetooth.model import CONFIG_PATH, RUNTIME, ACTIONS, DEFAULT_MAPPING, address, atomic_json, config, read_json, validate_config
+
+NAVDY_STATUS = Path('/dev/shm/navdy-status.json')
 
 CLIENT = web.AppKey('bluetooth', Bluez)
 LOCK = web.AppKey('bluetooth_lock', asyncio.Lock)
@@ -54,9 +57,21 @@ def cancel_pending(mac):
   # rewriting a journal here could race a simultaneous event from another device.
 
 
+def navdy():
+  """What a paired phone is for: the Navdy connection mode (3 = phone direct) and the bridge's phone link, if any."""
+  try:
+    from openpilot.selfdrive.navdy.policy import read_transport_mode
+    mode = read_transport_mode()
+  except Exception:
+    mode = None
+  state = read_json(NAVDY_STATUS, {})
+  link = state.get('phoneLink') if isinstance(state, dict) else None
+  return {'mode': mode, 'phoneLink': {key: link.get(key) for key in ('state', 'reason', 'connected')} if isinstance(link, dict) else None}
+
+
 async def status(request):
   result = {'runtime': runtime(), 'config': config(), 'actions': ACTIONS, 'defaults': DEFAULT_MAPPING,
-            'radioEnabled': await radio_enabled()}
+            'radioEnabled': await radio_enabled(), 'navdy': navdy()}
   try:
     result.update(await request.app[CLIENT].snapshot())
     result['available'] = True
@@ -87,6 +102,10 @@ async def mutate(request):
         await client.start_pair(address(body.get('address')))
       elif operation == 'cancel':
         await client.cancel_pair()
+      elif operation == 'visible':
+        if type(body.get('enabled')) is not bool:
+          raise ValueError('enabled must be boolean')
+        await client.set_visible(body['enabled'])
       elif operation == 'answer':
         client.respond(body.get('id'), body.get('value'))
       elif operation in ('connect', 'disconnect', 'forget'):
