@@ -155,7 +155,18 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
     if clock >= end_s - half:
       break
     offset += 1
-  if not spans:
+  # The times decide which frames, but the clip is held to the frame limits: a range of exactly 60 s whose frames
+  # run a little fast can hold 1201, and one with dropped frames fewer than asked.
+  extra = sum(s.frames for s in spans) - MAX_CLIP_FRAMES
+  while extra > 0:
+    last = spans[-1]
+    cut = min(extra, last.frames)
+    if cut == last.frames:
+      spans.pop()
+    else:
+      spans[-1] = SegmentSpan(last.name, last.first, last.last - cut)
+    extra -= cut
+  if sum(s.frames for s in spans) < MIN_CLIP_FRAMES:
     raise ShareBundleError("the log does not cover the range")
   return spans
 

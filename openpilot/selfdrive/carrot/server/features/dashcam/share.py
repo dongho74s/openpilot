@@ -19,10 +19,12 @@ import io
 import json
 import os
 import re
+import struct
 import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,7 +33,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 from ...config import CARROT_STATE_DIR, DASHCAM_ROOT
 from ...services.params import HAS_PARAMS, Params
 from . import share_bundle as sb
-from .paths import route_name, safe_segment, segment_index
+from .paths import cache_path, route_name, safe_segment, segment_index
 
 SHARE_SERVER_URL = "https://hyuklee-server.tail815b6e.ts.net/clip"
 SHARES_PATH = os.path.join(CARROT_STATE_DIR, "clip_shares.json")
@@ -91,11 +93,11 @@ def _params() -> Any | None:
 
 
 def is_onroad(params: Any | None = None) -> bool:
-  """False only when the comma says for sure that the car is off: IsOffroad written 1 and IsOnroad written 0.
+  """False only when the comma says for sure that the car is off: IsOffroad written "1" and IsOnroad written "0".
 
-  The manager writes both on every change. A missing or unreadable value counts as on (``get`` gives None for a
-  missing one, where ``get_bool`` would say False), so a share never starts on a guess. Without Params at all
-  (a development machine) sharing is allowed only when CARROT_CLIP_SHARE_DEV=1.
+  The manager writes both on every change. Anything else, a missing, unreadable or malformed value, counts as on
+  (``get_bool`` would read a missing or odd value as False), so a share never starts on a guess. Without Params at
+  all (a development machine) sharing is allowed only when CARROT_CLIP_SHARE_DEV=1.
   """
   if params is None and not HAS_PARAMS:
     return os.environ.get(DEV_ENV) != "1"
@@ -103,9 +105,23 @@ def is_onroad(params: Any | None = None) -> bool:
   if params is None:
     return True
   try:
-    return not (params.get("IsOffroad") is True and params.get("IsOnroad") is False)
+    return not (_read_flag(params, "IsOffroad") is True and _read_flag(params, "IsOnroad") is False)
   except Exception:
     return True
+
+
+def _read_flag(params: Any, key: str) -> bool | None:
+  """A bool param exactly as written: True for "1", False for "0", None for anything else."""
+  path_of = getattr(params, "get_param_path", None)
+  if path_of is None:   # a stand-in without files: only real bools count
+    value = params.get(key)
+    return value if isinstance(value, bool) else None
+  try:
+    with open(path_of(key), "rb") as f:
+      raw = f.read(4)
+  except OSError:
+    return None
+  return {b"1": True, b"0": False}.get(raw)
 
 
 def device_hash(params: Any | None = None) -> str:
@@ -164,6 +180,7 @@ class SourcePiece:
   last: int
   total: int
   file_size: int = 0          # the file as planned: a file that changed since is not sent
+  file_id: tuple[int, int, int] = (0, 0, 0)   # device, inode and change time when planned
   fallback: SourcePiece | None = None   # the same span from the qcamera, if the original is refused later
 
   @property
@@ -179,10 +196,14 @@ class OriginalFailed(ShareError):
   """The original could not be sent or the server refused it: the share is tried again with the qcamera."""
 
 
+def _file_id(st: os.stat_result) -> tuple[int, int, int]:
+  return st.st_dev, st.st_ino, st.st_mtime_ns
+
+
 def low_piece(segment_path: str, frames: int, span: sb.SegmentSpan) -> SourcePiece:
   path = source_path(segment_path)
-  size = os.path.getsize(path)
-  return SourcePiece(path, ((0, size),), span.first, span.last, frames, size)
+  st = os.stat(path)
+  return SourcePiece(path, ((0, st.st_size),), span.first, span.last, frames, st.st_size, _file_id(st))
 
 
 def _starts_with_code(f: Any, offset: int) -> bool:
@@ -199,9 +220,10 @@ def original_piece(segment_path: str, events: list[Any], span: sb.SegmentSpan) -
   """
   path = os.path.join(segment_path, ORIGINAL_NAME)
   try:
-    size = os.path.getsize(path)
+    st = os.stat(path)
   except OSError as exc:
     raise NoOriginal("no fcamera") from exc
+  size = st.st_size
   if os.path.exists(f"{path}.lock"):
     raise NoOriginal("still being written")   # loggerd removes the lock when it closes the file
   try:
@@ -237,7 +259,104 @@ def original_piece(segment_path: str, events: list[Any], span: sb.SegmentSpan) -
         raise NoOriginal("the file does not match its log")
   except OSError as exc:
     raise NoOriginal("cannot read fcamera") from exc
-  return SourcePiece(path, ((0, header), (start, end)), first - key, last - key, last - key + 1, size)
+  return SourcePiece(path, ((0, header), (start, end)), first - key, last - key, last - key + 1, size, _file_id(st))
+
+
+def _boxes(data: bytes) -> Iterable[tuple[bytes, bytes]]:
+  """The boxes (type, body) one after another in ``data``; stops at the first one that does not fit."""
+  pos = 0
+  while pos + 8 <= len(data):
+    size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+    head = 8
+    if size == 1:
+      size, head = struct.unpack(">Q", data[pos + 8:pos + 16])[0], 16
+    elif size == 0:
+      size = len(data) - pos
+    if size < head or pos + size > len(data):
+      return
+    yield kind, data[pos + head:pos + size]
+    pos += size
+
+
+def _empty_edits(elst: bytes) -> int:
+  """The length of the empty edits at the start of an edit list, in the movie's time scale."""
+  version, count, pos, total = elst[0], struct.unpack(">I", elst[4:8])[0], 8, 0
+  for _ in range(min(count, 64)):
+    if version == 1:
+      duration, media_time = struct.unpack(">Qq", elst[pos:pos + 16])
+      pos += 20
+    else:
+      duration, media_time = struct.unpack(">Ii", elst[pos:pos + 8])
+      pos += 12
+    if media_time != -1:
+      break
+    total += duration
+  return total
+
+
+def mp4_video_start(path: str) -> float | None:
+  """Where the first video frame plays in an MP4, in seconds after 0.
+
+  ffmpeg copying a qcamera.ts whose audio starts before its video (RecordAudio) gives the video track an empty
+  edit that long, and the player then shows the first frame that much after 0. None when it does not read as an MP4.
+  """
+  try:
+    with open(path, "rb") as f:
+      end, pos, moov = os.fstat(f.fileno()).st_size, 0, None
+      while pos + 8 <= end and moov is None:
+        f.seek(pos)
+        head = f.read(16)
+        size, kind = struct.unpack(">I4s", head[:8])
+        if size == 1:
+          size = struct.unpack(">Q", head[8:16])[0]
+        elif size == 0:
+          size = end - pos
+        if size < 8:
+          return None
+        if kind == b"moov" and size <= 16 * 1024 ** 2:
+          f.seek(pos)
+          moov = f.read(size)
+        pos += size
+  except (OSError, struct.error):
+    return None
+  if moov is None:
+    return None
+  try:
+    timescale, start = 0, None
+    for kind, body in _boxes(moov[8:]):
+      if kind == b"mvhd":
+        timescale = struct.unpack(">I", body[12:16] if body[0] == 0 else body[20:24])[0]
+      elif kind == b"trak" and start is None:
+        handler, empty = b"", 0
+        for kind2, body2 in _boxes(body):
+          if kind2 == b"mdia":
+            handler = next((b[8:12] for k, b in _boxes(body2) if k == b"hdlr"), b"")
+          elif kind2 == b"edts":
+            empty = next((_empty_edits(b) for k, b in _boxes(body2) if k == b"elst"), 0)
+        if handler == b"vide":
+          start = empty
+    return start / timescale if timescale and start is not None else None
+  except (struct.error, IndexError):
+    return None
+
+
+def player_video_start(segment: str, root: str = DASHCAM_ROOT) -> float:
+  """Where the player shows a segment's first video frame: the MP4 it plays (qcamera.mp4, or the copy of the TS).
+
+  0 when there is none to read (the player then plays the TS itself) or it does not read as expected.
+  """
+  def candidates() -> Iterable[str]:   # the order the player picks them in (catalog.source_video, ffmpeg.browser_video)
+    yield os.path.join(root, segment, "qcamera.mp4")
+    yield cache_path("video", segment, ".mp4")
+
+  try:
+    for path in candidates():
+      if os.path.isfile(path) and os.path.getsize(path) > 0:
+        start = mp4_video_start(path)
+        return start if start is not None and 0 <= start < 5 else 0.0
+  except OSError:
+    pass
+  return 0.0
 
 
 def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -> list[Any]:
@@ -254,14 +373,14 @@ def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -
   with open(path, "rb") as f:
     head = f.read(4)
     f.seek(0)
-    if head.startswith(b"BZh9"):
-      unpack = bz2.BZ2Decompressor()
-      while block := f.read(READ_CHUNK):
-        if should_stop():
-          raise sb.ShareStopped()
-        chunks.append(unpack.decompress(block))
+    if head.startswith(b"BZh"):
+      with bz2.open(f, "rb") as stream:   # by output size, and across joined streams
+        while block := stream.read(READ_CHUNK):
+          if should_stop():
+            raise sb.ShareStopped()
+          chunks.append(block)
     elif head == b"\x28\xB5\x2F\xFD":
-      with zstd.ZstdDecompressor().stream_reader(f) as stream:
+      with zstd.ZstdDecompressor().stream_reader(f, read_across_frames=True) as stream:
         while block := stream.read(READ_CHUNK):
           if should_stop():
             raise sb.ShareStopped()
@@ -295,13 +414,16 @@ def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -
 def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASHCAM_ROOT,
                  reader: Callable[..., Iterable[Any]] = default_reader,
                  should_stop: Callable[[], bool] = lambda: False,
-                 original: bool = True) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[SourcePiece]]:
+                 original: bool = True,
+                 video_start: Callable[[str], float] | None = None) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[SourcePiece]]:
   """Driving data for the range (gzip JSON and its meta) plus the pieces of video that hold it.
 
-  The range is in the qcamera player's frames. With ``original`` the same camera frames go from fcamera.hevc when
-  every segment of the range has it and it lines up with the log (meta "video" says which went).
+  The range is on the player's clock for ``segment``: its first frame plays ``video_start(segment)`` seconds in
+  (later when its audio starts first), the rest at their own times. With ``original`` the same camera frames go
+  from fcamera.hevc when every segment of the range has it and it lines up with the log (meta "video" says which).
   """
   logs: dict[str, tuple[list[Any], list[int]]] = {}
+  start_of = video_start or (lambda name: player_video_start(name, root))
 
   def frame_times(name: str) -> list[float]:
     if name not in logs:
@@ -311,7 +433,8 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
       source_path(folder)
       events = list(reader(rlog_path(folder), should_stop))
       logs[name] = (events, sb.frame_eofs(events))
-    return sb.frame_times(logs[name][1])
+    offset = start_of(name) if name == segment else 0.0   # later segments follow on from this one's last frame
+    return [offset + t for t in sb.frame_times(logs[name][1])]
 
   try:
     try:
@@ -502,10 +625,18 @@ class VideoReadError(Exception):
 
 def _open_piece(piece: SourcePiece) -> Any:
   f = open(piece.path, "rb")
-  if piece.file_size and os.fstat(f.fileno()).st_size != piece.file_size:
+  st = os.fstat(f.fileno())
+  if piece.file_size and (st.st_size != piece.file_size or (any(piece.file_id) and _file_id(st) != piece.file_id)):
     f.close()
     raise VideoReadError("the file changed after it was planned")
   return f
+
+
+def _low_priority() -> None:
+  try:
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
+  except (AttributeError, OSError):
+    pass
 
 
 def _read_at(f: Any, offset: int, size: int) -> bytes:
@@ -517,28 +648,37 @@ def _read_at(f: Any, offset: int, size: int) -> bytes:
 
 
 async def _piece_body(piece: SourcePiece, check: Callable[[], None], sent: Callable[[int], None]) -> AsyncIterator[bytes]:
-  """The piece's bytes, a few MiB at a time from one open file, checking the car before and after each read."""
+  """The piece's bytes, a few MiB at a time from one open file, checking the car before and after each read.
+
+  Opening, reading and closing all run on one low-priority thread of the piece's own, in order: a close after a
+  cancelled read waits there for the read, never on Carrot Web's event loop.
+  """
   check()
+  loop = asyncio.get_running_loop()
+  pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clip-share-read", initializer=_low_priority)
   try:
-    f = await _run_in_thread(lambda: _open_piece(piece))
-  except OSError as exc:
-    raise VideoReadError(str(exc)) from exc
-  try:
-    for start, end in piece.ranges:
-      pos = start
-      while pos < end:
-        check()
-        size = min(UPLOAD_CHUNK, end - pos)
-        try:
-          chunk = await _run_in_thread(lambda pos=pos, size=size: _read_at(f, pos, size))
-        except OSError as exc:
-          raise VideoReadError(str(exc)) from exc
-        check()   # the car may have turned on during the read: this chunk does not go then
-        pos += size
-        sent(size)
-        yield chunk
+    try:
+      f = await loop.run_in_executor(pool, _open_piece, piece)
+    except OSError as exc:
+      raise VideoReadError(str(exc)) from exc
+    try:
+      for start, end in piece.ranges:
+        pos = start
+        while pos < end:
+          check()
+          size = min(UPLOAD_CHUNK, end - pos)
+          try:
+            chunk = await loop.run_in_executor(pool, _read_at, f, pos, size)
+          except OSError as exc:
+            raise VideoReadError(str(exc)) from exc
+          check()   # the car may have turned on during the read: this chunk does not go then
+          pos += size
+          sent(size)
+          yield chunk
+    finally:
+      pool.submit(f.close)
   finally:
-    f.close()
+    pool.shutdown(wait=False)
 
 
 async def run_share(job: dict[str, Any], *, root: str = DASHCAM_ROOT, server: str | None = None,

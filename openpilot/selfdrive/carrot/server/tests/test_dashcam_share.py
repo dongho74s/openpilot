@@ -3,6 +3,7 @@ import asyncio
 import gzip
 import json
 import os
+import struct
 
 import pytest
 from aiohttp import web
@@ -72,6 +73,20 @@ def test_plan_spans_puts_the_next_segment_one_frame_after_the_last():
   times = {f"{ROUTE}--3": [i / sb.FPS + 0.0004 * (i % 3) for i in range(1200)], f"{ROUTE}--4": even(1200)}
   spans = sb.plan_spans(segs, f"{ROUTE}--3", 55.0, 65.0, times.__getitem__)
   assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 1100, 1199), sb.SegmentSpan(f"{ROUTE}--4", 0, 99)]
+
+
+def test_plan_spans_holds_the_clip_to_60_seconds_of_frames():
+  # Frames 49.95 ms apart in the first segment: 10..70 s would hold 1201 frames by their times.
+  segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
+  times = {f"{ROUTE}--3": [i * 0.04995 for i in range(1200)], f"{ROUTE}--4": even(1200)}
+  spans = sb.plan_spans(segs, f"{ROUTE}--3", 10.0, 70.0, times.__getitem__)
+  assert sum(s.frames for s in spans) == sb.MAX_CLIP_FRAMES and spans[0].first == 200
+
+
+def test_plan_spans_refuses_a_second_that_lost_frames():
+  times = [i / sb.FPS for i in range(1200) if i not in (205, 206)]
+  with pytest.raises(sb.ShareBundleError, match="does not cover"):
+    sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 10.0, 11.0, lambda n: times)
 
 
 @pytest.mark.parametrize("segs,start,end,message", [
@@ -325,6 +340,57 @@ def test_the_clip_starts_where_the_player_was_after_dropped_frames(tmp_path):
   assert json.loads(gzip.decompress(data))["series"]["angle"][0] == pytest.approx((eof20 - T0) // 10_000_000)
 
 
+def test_the_clip_starts_where_the_player_shows_the_first_frame_late(tmp_path):
+  # Audio recorded first: the player shows the video's first frame at 0.25 s, so 1.0 s is the 15th frame.
+  root = _make_route(tmp_path, [3])
+  _, _, spans, _ = share.build_bundle(f"{ROUTE}--3", 1.0, 2.0, root=str(root), reader=lambda p, stop: synthetic_segment(frames=60),
+                                      video_start=lambda name: 0.25)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 15, 34)]
+
+
+def _box(kind, body):
+  return struct.pack(">I4s", 8 + len(body), kind) + body
+
+
+def _mp4(tracks, timescale=1000, version=0):
+  """A bare MP4 index: mvhd and a trak per (handler, empty edit, has edit list)."""
+  mvhd = bytes(4) + bytes(8) + struct.pack(">I", timescale) + bytes(84) if version == 0 else \
+    b"\x01\x00\x00\x00" + bytes(16) + struct.pack(">I", timescale) + bytes(88)
+  traks = b""
+  for handler, empty in tracks:
+    hdlr = _box(b"hdlr", bytes(8) + handler + bytes(13))
+    mdia = _box(b"mdia", _box(b"mdhd", bytes(24)) + hdlr)
+    edts = b""
+    if empty is not None:
+      entries = struct.pack(">Iii", empty, -1, 1 << 16) if empty else b""
+      entries += struct.pack(">Iii", 4000, 0, 1 << 16)
+      edts = _box(b"edts", _box(b"elst", bytes(4) + struct.pack(">I", 2 if empty else 1) + entries))
+    traks += _box(b"trak", _box(b"tkhd", bytes(84)) + edts + mdia)
+  return _box(b"ftyp", b"isom" + bytes(4)) + _box(b"moov", _box(b"mvhd", mvhd) + traks) + _box(b"mdat", bytes(64))
+
+
+def test_the_player_mp4_says_where_its_video_starts(tmp_path):
+  cases = {
+    "lead.mp4": (_mp4([(b"soun", None), (b"vide", 244)]), 0.244),     # audio first: the video waits 0.244 s
+    "even.mp4": (_mp4([(b"vide", 0), (b"soun", 0)]), 0.0),
+    "plain.mp4": (_mp4([(b"vide", None)]), 0.0),                       # no edit list at all
+    "v1.mp4": (_mp4([(b"vide", 500)], timescale=1000, version=1), 0.5),
+    "not.mp4": (bytes([0x47]) + bytes(187), None),
+    "cut.mp4": (_mp4([(b"vide", 244)])[:60], None),
+  }
+  for name, (data, want) in cases.items():
+    (tmp_path / name).write_bytes(data)
+    got = share.mp4_video_start(str(tmp_path / name))
+    assert got == (pytest.approx(want) if want is not None else None), name
+
+
+def test_the_player_start_comes_from_the_segments_own_mp4(tmp_path):
+  root = _make_route(tmp_path, [3])
+  assert share.player_video_start(f"{ROUTE}--3", str(root)) == 0.0   # the cache is not reachable here: 0
+  (root / f"{ROUTE}--3" / "qcamera.mp4").write_bytes(_mp4([(b"soun", None), (b"vide", 300)]))
+  assert share.player_video_start(f"{ROUTE}--3", str(root)) == pytest.approx(0.3)
+
+
 def test_a_qcamera_index_whose_camera_frames_go_back_is_refused():
   events = synthetic_segment(frames=60)
   for ev in events:
@@ -339,6 +405,33 @@ def test_packing_the_data_stops_when_the_car_turns_on():
   assert json.loads(gzip.decompress(share.encode_bundle(bundle))) == bundle
   with pytest.raises(sb.ShareStopped):
     share.encode_bundle(bundle, lambda: True)
+
+
+def test_an_old_bz2_rlog_reads_every_joined_stream(tmp_path):
+  import bz2
+  events = synthetic_segment(frames=60)
+  half = len(events) // 2
+  path = tmp_path / "rlog.bz2"
+  path.write_bytes(bz2.compress(b"".join(ev.to_bytes() for ev in events[:half])) +
+                   bz2.compress(b"".join(ev.to_bytes() for ev in events[half:])))
+  assert sum(ev.which() == "qRoadEncodeIdx" for ev in share.default_reader(str(path))) == 60
+
+
+def test_an_original_replaced_by_a_same_size_file_goes_as_the_qcamera(tmp_path, monkeypatch):
+  opened = share._open_piece
+
+  def swapped(piece):
+    if piece.path.endswith("fcamera.hevc"):
+      data = open(piece.path, "rb").read()
+      with open(piece.path + ".new", "wb") as f:
+        f.write(data)
+      os.replace(piece.path + ".new", piece.path)   # same bytes and size, another file
+    return opened(piece)
+
+  monkeypatch.setattr(share, "_open_piece", swapped)
+  fake = FakeClipServer()
+  job, _ = _run_job(tmp_path, fake, start=1.5, end=2.5, original_frames=57, original_skip=3)
+  assert job["phase"] == "ready" and job["video"] == "ts", job
 
 
 def test_reading_the_rlog_goes_a_piece_at_a_time(tmp_path, monkeypatch):
@@ -689,7 +782,29 @@ def test_every_delete_key_is_kept(tmp_path):
   assert len(share.load_shares(path)) == 150
 
 
-def test_unknown_ignition_counts_as_on():
+def test_unknown_ignition_counts_as_on(tmp_path):
+  class Files:
+    """Params as files, the way the comma keeps them."""
+    def __init__(self, root, **raw):
+      self.root = root
+      for key, value in raw.items():
+        (root / key).write_bytes(value)
+
+    def get_param_path(self, key=""):
+      return str(self.root / key)
+
+  for n, (raw, want) in enumerate([
+    ({"IsOffroad": b"1", "IsOnroad": b"0"}, False),
+    ({"IsOffroad": b"1", "IsOnroad": b"1"}, True),
+    ({"IsOffroad": b"1"}, True),                       # IsOnroad missing
+    ({"IsOffroad": b"1", "IsOnroad": b"x"}, True),     # malformed: get_bool would read it as off
+    ({"IsOffroad": b"1", "IsOnroad": b""}, True),
+    ({"IsOffroad": b"1 ", "IsOnroad": b"0"}, True),
+  ]):
+    folder = tmp_path / f"p{n}"
+    folder.mkdir()
+    assert share.is_onroad(Files(folder, **raw)) is want, raw
+
   class Saved:
     """Params.get: True/False for a written bool, None for a missing one (get_bool would say False)."""
     def __init__(self, **values):
