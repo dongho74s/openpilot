@@ -575,7 +575,7 @@ def _plan_message(code: str) -> str:
     "clip too long": "최대 60초까지 공유할 수 있어요.",
     "start is past the segment": "시작 위치가 구간 밖이에요.",
     "the range runs into a segment that is not on the device": "다음 구간이 기기에 없어서 그만큼 공유할 수 없어요.",
-    "the segment's end is not known": "영상 길이를 확인하기 전이라 다음 구간까지 이어서 공유할 수 없어요. 영상을 조금 재생한 뒤 다시 공유해 보세요.",
+    "the segment's end is not known": "영상 길이를 확인하기 전이라 다음 구간까지 이어서 공유할 수 없어요. 영상을 조금 재생한 뒤 공유 창을 닫고 다시 열어 주세요.",
     "the log does not cover the range": "주행 기록에 이 구간의 일부 프레임이 없어요. 범위를 조금 옮겨 보세요.",
     "the video restarted inside the segment": "이 구간은 녹화가 중간에 다시 시작돼서 영상과 기록을 맞출 수 없어요. 다른 구간을 골라 주세요.",
   }.get(code, "범위를 확인해 주세요.")

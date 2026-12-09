@@ -51,6 +51,10 @@ test("the sheet offers the next segment only once the player's length is known",
   assert.equal(sheetRunsOn({ nextSegment: "r--4", duration: Number.NaN }), false);
   assert.equal(sheetRunsOn({ nextSegment: "r--4", duration: 0 }), false);
   assert.equal(sheetRunsOn({ nextSegment: "", duration: 60 }), false);
+  // past what a share supports: drawn cut at 180 s, but that is not where the player's segment ends
+  assert.equal(sheetRunsOn({ nextSegment: "r--4", duration: 213.004 }), false);
+  const long = clipShareWindow({ center: 178, length: 10, segmentLength: 213.004, hasNext: false });
+  assert.deepEqual([long.end, long.segmentLength, long.lengthKnown], [180, 180, false]);
   // not known: the window stays inside this segment's drawn minute
   const w = clipShareWindow({ center: 55, length: 20, segmentLength: Number.NaN, hasNext: false });
   assert.deepEqual([w.start, w.end, w.maxEnd], [40, 60, 60]);

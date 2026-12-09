@@ -90,21 +90,23 @@ function toast(message, tone = "") {
 }
 
 // Only a sheet that knows where this segment ends offers to run on into the next one (the comma ends it exactly
-// there); while the player's length is not known yet, the share stays in this segment.
+// there); while the player's length is not known yet, or is past what a share supports, the share stays in this segment.
 export function sheetRunsOn({ nextSegment, duration }) {
-  return Boolean(nextSegment) && Number.isFinite(duration) && duration > 0;
+  return Boolean(nextSegment) && Number.isFinite(duration) && duration > 0 && duration <= MAX_PLAYER_S;
 }
 
 // Pure window math, exported for tests: the range [start, end) in seconds from the segment's start.
 export function clipShareWindow({ center, length, segmentLength, hasNext }) {
   // The player's length, which can run past a minute (video that starts late, a copy played slower); a clip is still at most a minute.
-  const known = Number.isFinite(segmentLength) && segmentLength > 0;
-  const segLen = known ? Math.min(segmentLength, MAX_PLAYER_S) : SEGMENT_S;
+  const given = Number.isFinite(segmentLength) && segmentLength > 0;
+  const segLen = given ? Math.min(segmentLength, MAX_PLAYER_S) : SEGMENT_S;
+  // known: the player's own length, which the comma can end the segment at (a longer one is drawn cut at MAX_PLAYER_S)
+  const known = given && segmentLength <= MAX_PLAYER_S;
   const maxEnd = segLen + (hasNext ? SEGMENT_S : 0);
   const len = Math.min(length, maxEnd);
   const latestStart = Math.min(segLen - 1, maxEnd - len);
   const start = clamp(Math.round(center - len / 2), 0, Math.max(0, Math.floor(latestStart)));
-  // lengthKnown: segmentLength is the player's, not the minute drawn while it was not known yet
+  // lengthKnown: segmentLength is the player's, not a minute drawn while it was not known yet or a cut-off length
   return { start, end: Math.min(maxEnd, start + len), maxEnd, segmentLength: segLen, lengthKnown: known };
 }
 
@@ -340,8 +342,8 @@ export function openClipShareSheet(options = {}) {
           segment,
           start: range.start,
           end: range.end,
-          // where this sheet drew the segment's end: the comma starts the next segment exactly there. A length
-          // the player did not give yet is not sent; the comma then reads the video's own length.
+          // where this sheet drew the segment's end: the comma starts the next segment exactly there. Without it
+          // (length not known yet, or past what a share supports) the comma keeps the share inside this segment.
           segmentLength: range.lengthKnown ? range.segmentLength : null,
           title: titleInput.value.trim(),
           note: noteInput.value.trim(),
