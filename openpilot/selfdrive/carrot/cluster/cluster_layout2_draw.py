@@ -584,6 +584,7 @@ class Layout2DrawMixin:
   def _close_layout2_resources(self) -> None:
     self._close_layout2_fonts()
     self._close_layout2_sprites()
+    self._close_layout2_tbt()
 
   def _l2_sprite(self, lateral_m: float, depth: float, paint, opacity: float, *, lamps: bool, kind: str = "car") -> bool:
     sprites = self.__dict__.get("_l2_sprites_now")
@@ -728,12 +729,12 @@ class Layout2DrawMixin:
                                        band(pal.bg0, 0.86), band(pal.bg0, 0.0))
     cx0, cy0 = x0 + 18.0, y0 + 16.0
     self._l2_rounded(cx0, cy0, box, box, box * 0.24, fill=pal.fg)
-    self._l2_turn_arrow(L2.turn_icon(g.turn_info), cx0 + box / 2, cy0 + box / 2, 0.62 * box / 98.0, pal.bg0)
+    self._l2_turn_icon(g, cx0 + box / 2, cy0 + box / 2, box, pal)
     distance, unit = L2.format_turn_distance(g.turn_distance_m, self.is_metric)
     tx = cx0 + box + 18.0
     vw = self._l2_text(distance, tx, cy0 + box * 0.3, box * 0.56, pal.fg, "semibold", spacing=-1.0)
     self._l2_text(unit, tx + vw + 4.0, cy0 + box * 0.3 + box * 0.56 * 0.18, box * 0.56 * 0.45, pal.fg2, "medium")
-    road = " · ".join(part for part in (g.main_text, L2.turn_label(g.turn_info)) if part)
+    road = " · ".join(part for part in (g.main_text, L2.turn_label(g.turn_info, g.turn_type)) if part)
     road_size = max(13.0, box * 0.22)
     self._l2_text(self._l2_ellipsize(road, road_size, "medium", x0 + w - 18.0 - tx), tx, cy0 + box * 0.84, road_size, pal.fg2, "medium")
 
@@ -773,12 +774,12 @@ class Layout2DrawMixin:
     g = state.route_guidance
     cx0, cy0, inner = x0 + 30.0, y0 + 28.0, w - 60.0
     self._l2_rounded(cx0, cy0, 98.0, 98.0, 24.0, fill=pal.fg)
-    self._l2_turn_arrow(L2.turn_icon(g.turn_info), cx0 + 49.0, cy0 + 49.0, 0.62, pal.bg0)
+    self._l2_turn_icon(g, cx0 + 49.0, cy0 + 49.0, 98.0, pal)
     value, unit = L2.format_turn_distance(g.turn_distance_m, self.is_metric)
     tx = cx0 + 98.0 + 22.0
     vw = self._l2_text(value, tx, cy0 + 30.0, 58.0, pal.fg, "semibold", spacing=-1.0)
     self._l2_text(unit, tx + vw + 4.0, cy0 + 40.0, 26.0, pal.fg2, "medium")
-    road = " · ".join(part for part in (g.main_text, L2.turn_label(g.turn_info)) if part)
+    road = " · ".join(part for part in (g.main_text, L2.turn_label(g.turn_info, g.turn_type)) if part)
     road = self._l2_ellipsize(road, 24.0, "medium", x0 + w - 30.0 - tx)
     self._l2_text(road, tx, cy0 + 84.0, 24.0, pal.fg2, "medium")
     # how far along to the turn
@@ -885,7 +886,44 @@ class Layout2DrawMixin:
         high = mid - 1
     return text[:low] + "…"
 
-  # --- maneuver icons (the mock's 100x100 SVG paths) ---------------------------------------------------------------
+  # --- maneuver icons -----------------------------------------------------------------------------------------------
+  def _l2_tbt_texture(self, theme: str, code: int):
+    """A turn icon's texture (assets/tbt/<theme>/<code>.png), loaded once; None when it cannot be (the drawn arrow
+    stands in)."""
+    cache = self.__dict__.setdefault("_l2_tbt", {})
+    key = (theme, code)
+    if key not in cache:
+      path = L2.TBT_DIR / theme / f"{code}.png"
+      try:
+        cache[key] = _l2_sprite_texture(rl.load_texture(str(path)), path.name) if path.is_file() else None
+      except Exception as exc:
+        print(f"Layout 2 turn icon {theme}/{code} unavailable: {exc}")
+        cache[key] = None
+    return cache[key]
+
+  def _close_layout2_tbt(self) -> None:
+    for texture in (self.__dict__.get("_l2_tbt") or {}).values():
+      if texture is not None:
+        try:
+          rl.unload_texture(texture)
+        except Exception:
+          pass
+    self.__dict__["_l2_tbt"] = {}
+
+  def _l2_turn_icon(self, guidance, cx: float, cy: float, box: float, pal: L2.Layout2Palette) -> None:
+    """The next maneuver in the turn tile (side `box`, centred on (cx, cy), filled with pal.fg). The icons carry
+    their own colours, made for the tile of each theme: the dark theme's tile is light with dark ink."""
+    theme = "dark" if sum(pal.bg0[:3]) < sum(pal.fg[:3]) else "light"
+    texture = self._l2_tbt_texture(theme, L2.tbt_icon(guidance.turn_type, guidance.turn_info))
+    if texture is None:
+      self._l2_turn_arrow(L2.turn_icon(guidance.turn_info), cx, cy, 0.62 * box / 98.0, pal.bg0)
+      return
+    side = box * L2_TBT_ICON_FILL
+    rl.draw_texture_pro(texture, rl.Rectangle(0.0, 0.0, float(texture.width), float(texture.height)),
+                        rl.Rectangle(cx - side / 2, cy - side / 2, side, side), rl.Vector2(0.0, 0.0), 0.0,
+                        rl.Color(255, 255, 255, 255))
+
+  # the coarse arrows (the mock's 100x100 SVG paths), when an icon cannot be loaded
   def _l2_turn_arrow(self, kind: str, cx: float, cy: float, scale: float, color) -> None:
     def T(p):
       x, y = p
@@ -918,6 +956,7 @@ class Layout2DrawMixin:
 
 L2_DESIGN_WIDTH = 1920.0
 L2_DESIGN_HEIGHT = 480.0
+L2_TBT_ICON_FILL = 0.84   # the turn icon's side over the tile's
 
 
 def _a(rgb: int, alpha: float = 1.0):

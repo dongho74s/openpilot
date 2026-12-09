@@ -114,6 +114,43 @@ def test_turn_icons_and_labels_follow_carrot_turn_info():
   assert [L2.turn_label(i) for i in (1, 2, 7, 8, -1)] == ["좌회전", "우회전", "유턴", "도착", "직진"]
 
 
+def test_tmap_turn_codes_pick_their_own_icon_and_words():
+  # carrotMan sends the TMAP code with the coarse turn made from it: its own icon
+  assert [L2.tbt_icon(code, info) for code, info in ((12, 1), (16, 1), (101, 4), (105, 3), (133, 5), (153, 6),
+                                                     (14, 7), (201, 8), (124, 4))] == \
+    [12, 16, 101, 105, 133, 153, 14, 201, 124]
+  assert [L2.turn_label(info, code) for code, info in ((16, 1), (101, 4), (133, 5), (153, 6), (124, 4))] == \
+    ["8시 방향 좌회전", "오른쪽 고속도로 입구", "회전교차로 3시 방향", "요금소", "고가도로 옆길"]
+  # codes carrot does not turn into a coarse turn come with -1
+  assert (L2.tbt_icon(18, -1), L2.turn_label(-1, 18)) == (18, "2시 방향 우회전")
+  assert (L2.tbt_icon(187, -1), L2.turn_label(-1, 187)) == (187, "경유지 3")
+  # a code that does not match the coarse turn sent with it came from elsewhere: the coarse turn decides
+  assert (L2.tbt_icon(13, 1), L2.turn_label(1, 13)) == (12, "좌회전")
+  assert [L2.tbt_icon(-1, info) for info in (1, 2, 3, 4, 5, 6, 7, 8, 0, -1)] == [12, 13, 17, 18, 142, 153, 14, 201, 51, 51]
+  assert L2.tbt_icon(999, -1) == 51 and L2.turn_label(-1, 999) == "직진"
+  assert set(L2.TBT_LABELS) <= L2.TBT_CODES
+
+
+def test_tmap_coarse_table_matches_carrot_serv():
+  """TBT_COARSE is carrot_serv's turn_type_mapping (read from its source: it needs the comma's messaging)."""
+  import re
+  source = (CARROT_DIR / "carrot_serv.py").read_text()
+  block = source[source.index("turn_type_mapping = {"):]
+  block = block[:block.index("}")]
+  serv = {int(code): int(info) for code, info in re.findall(r"(\d+): \([^)]*?, (-?\d+)\)", block)}
+  assert serv and serv == L2.TBT_COARSE
+
+
+def test_every_turn_icon_is_in_the_assets():
+  from PIL import Image
+  for theme in ("dark", "light"):
+    for code in L2.TBT_CODES | set(L2.COARSE_ICONS.values()):
+      image = Image.open(L2.TBT_DIR / theme / f"{code}.png")
+      assert image.size == (160, 160) and image.mode == "RGBA", (theme, code)
+      assert image.getchannel("A").getbbox() is not None, (theme, code)
+    assert {int(p.stem) for p in (L2.TBT_DIR / theme).glob("*.png")} == L2.TBT_CODES
+
+
 def test_times_round_like_the_car_and_use_the_cluster_clock_form():
   assert L2.display_speed(60.5, True) == 61 and L2.display_speed(100.0, False) == 62
   assert L2.remaining_minutes_text(1777) == "30분" and L2.remaining_minutes_text(3900) == "1시간 5분"
@@ -282,6 +319,9 @@ def test_route_guidance_only_while_a_route_runs():
   navdy = ns(externalNavigationActive=True, activeCarrot=2, xDistToTurn=1013, xTurnInfo=1, szTBTMainText=" 국제여객터미널 ",
              nGoPosDist=19921, nGoPosTime=1777, externalNavigationSource="navdy")
   assert L2.route_guidance_from_carrot_man(navdy) == HudRouteGuidance(1013, 1, "국제여객터미널", 19921, 1777, "navdy")
+  # the TMAP code rides along when carrotMan has it (older messages: -1)
+  coded = L2.route_guidance_from_carrot_man(replace_ns(navdy, nTBTTurnType=12))
+  assert coded.turn_type == 12 and L2.route_guidance_from_carrot_man(navdy).turn_type == -1
   assert L2.route_guidance_from_carrot_man(replace_ns(navdy, externalNavigationActive=False, activeCarrot=0)) is None
   assert L2.route_guidance_from_carrot_man(replace_ns(navdy, xDistToTurn=-3378)) is None
   assert L2.route_guidance_from_carrot_man(None) is None
@@ -289,7 +329,8 @@ def test_route_guidance_only_while_a_route_runs():
 
 
 def test_fixed_glyphs_cover_every_fixed_label():
-  needed = {ord(ch) for text in ("자동 조향 · 차간 유지", "남은 시간", "현재 제한속도", "평균 속도", "°C", *L2.TURN_LABELS.values())
+  needed = {ord(ch) for text in ("자동 조향 · 차간 유지", "남은 시간", "현재 제한속도", "평균 속도", "°C", *L2.TURN_LABELS.values(),
+                                 *L2.TBT_LABELS.values())
             for ch in text if ord(ch) >= 0x80}
   assert needed <= L2.fixed_codepoints()
 

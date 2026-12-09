@@ -56,6 +56,9 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	roadLimitSpeedValid @41 : Bool;
 	decelerationCandidates @42 : List(DecelerationCandidate);
 	laneEstimate @43 : LaneEstimate;
+	# TMAP turn code of the next maneuver (the one xTurnInfo is made from); display only, the external HUD's turn icon.
+	# -1 none.
+	nTBTTurnType @44 : Int32 = -1;
 
 	# Log-only current-lane estimate (selfdrive/carrot/lane_index.py); never an input to control. 0 means unknown.
 	struct LaneEstimate {

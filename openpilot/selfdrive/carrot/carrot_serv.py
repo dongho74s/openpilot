@@ -1975,6 +1975,8 @@ class CarrotServ:
     msg.carrotMan.xSpdDist = int(section_distance if section_selected else self.xSpdDist)
     msg.carrotMan.xSpdCountDown = int(left_spd_sec)
     msg.carrotMan.xTurnInfo = int(self.xTurnInfo)
+    turn_type = int(self.nTBTTurnType)
+    msg.carrotMan.nTBTTurnType = turn_type if -1 <= turn_type < 2**31 else -1  # display only (the HUD's turn icon)
     msg.carrotMan.xDistToTurn = int(self.xDistToTurn)
     msg.carrotMan.xTurnCountDown = int(left_tbt_sec)
     msg.carrotMan.atcType = self.atcType

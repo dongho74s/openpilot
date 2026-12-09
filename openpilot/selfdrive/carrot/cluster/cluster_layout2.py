@@ -900,12 +900,45 @@ TURN_UTURN = 7
 TURN_LABELS = {1: "좌회전", 2: "우회전", 3: "왼쪽 방향", 4: "오른쪽 방향", 5: "회전교차로", 7: "유턴", 8: "도착"}
 SOURCE_LABELS = {"navdy": "나브디 경유 안내"}
 
+# Turn icons: TMAP's own (the set the Navdy HUD drew), recoloured for the tile by tools/tbt_icons_from_tmap.py, one
+# image per theme as assets/tbt/<theme>/<code>.png. carrotMan nTBTTurnType carries the code (TMAP / Naver through the
+# Navdy, the phone direct link or Carrot Navi).
+TBT_DIR = Path(__file__).resolve().parent / "assets" / "tbt"
+TBT_CODES = frozenset((6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 43, 44, 51, 52, 53, 54, 55, 73, 74, 75, 76,
+                       101, 102, 103, 104, 105, 106, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 123, 124,
+                       *range(131, 143), 151, 152, 153, 154, 175, *range(185, 190), 200, 201, 248, 249))
+# carrot_serv's coarse xTurnInfo for each code (its turn_type_mapping; a code it does not map gives -1). carrotMan sends
+# both from the same guidance; a code whose coarse turn differs from xTurnInfo came from elsewhere and is not used.
+TBT_COARSE = {
+  12: 1, 16: 1, 13: 2, 19: 2,
+  102: 3, 105: 3, 112: 3, 115: 3, 7: 3, 44: 3, 17: 3, 75: 3, 76: 3, 118: 3,
+  101: 4, 104: 4, 111: 4, 114: 4, 6: 4, 43: 4, 73: 4, 74: 4, 123: 4, 124: 4, 117: 4,
+  **dict.fromkeys(range(131, 143), 5), 153: 6, 154: 6, 249: 6, 14: 7, 201: 8,
+  51: 0, 52: 0, 53: 0, 54: 0, 55: 0,
+}
+# the icon for a coarse turn sent without a code it agrees with (0 straight, 1 left, 2 right, 3/4 slight left/right,
+# 5 rotary, 6 tollgate, 7 U-turn, 8 arrival)
+COARSE_ICONS = {0: 51, 1: 12, 2: 13, 3: 17, 4: 18, 5: 142, 6: 153, 7: 14, 8: 201}
+TBT_LABELS = {
+  11: "직진", 12: "좌회전", 13: "우회전", 14: "유턴", 15: "P턴",
+  16: "8시 방향 좌회전", 17: "10시 방향 좌회전", 18: "2시 방향 우회전", 19: "4시 방향 우회전",
+  **dict.fromkeys((6, 43, 73, 74, 117), "오른쪽 방향"), **dict.fromkeys((7, 44, 75, 76, 118), "왼쪽 방향"),
+  101: "오른쪽 고속도로 입구", 102: "왼쪽 고속도로 입구", 103: "고속도로 입구",
+  104: "오른쪽 고속도로 출구", 105: "왼쪽 고속도로 출구", 106: "고속도로 출구",
+  111: "오른쪽 도시고속도로 입구", 112: "왼쪽 도시고속도로 입구", 113: "도시고속도로 입구",
+  114: "오른쪽 도시고속도로 출구", 115: "왼쪽 도시고속도로 출구", 116: "도시고속도로 출구",
+  119: "지하차도", 120: "고가도로", 121: "터널", 123: "지하차도 옆길", 124: "고가도로 옆길",
+  **{130 + k: f"회전교차로 {k}시 방향" for k in range(1, 13)},
+  151: "휴게소", 152: "휴게소", 153: "요금소", 154: "요금소", 249: "요금소", 175: "갈림길",
+  **{184 + n: f"경유지 {n}" for n in range(1, 6)}, 200: "출발", 201: "도착",
+}
+
 
 FIXED_TEXT = (
   "자동 조향 · 차간 유지 수동 운전 차간 단계 앞차 없음 레이더 카메라 방면 남은 시간 분 도착 현재 제한속도 차량 상태",
   "CAN 실측 값 냉각수 배터리 오일 수명 엔진 회전 연료 주행 거리 평균 속도 직진 °C 이번 주행 자동 차량 최고 급가속 급제동 회",
   "도착 남은 거리 안내 다음",
-  *TURN_LABELS.values(), *SOURCE_LABELS.values(),
+  *TURN_LABELS.values(), *TBT_LABELS.values(), *SOURCE_LABELS.values(),
 )
 
 
@@ -923,8 +956,22 @@ def turn_icon(turn_info: int) -> str:
   return "straight"
 
 
-def turn_label(turn_info: int) -> str:
-  return TURN_LABELS.get(turn_info, "직진")
+def tbt_code(turn_type: int, turn_info: int) -> int:
+  """The TMAP code when it agrees with the coarse turn sent with it, else -1."""
+  if turn_type is None or turn_type < 0 or TBT_COARSE.get(turn_type, -1) != turn_info:
+    return -1
+  return turn_type
+
+
+def tbt_icon(turn_type: int, turn_info: int) -> int:
+  """The TMAP code whose icon to draw (assets/tbt/<theme>/<code>.png): the code sent, else one for the coarse turn."""
+  code = tbt_code(turn_type, turn_info)
+  return code if code in TBT_CODES else COARSE_ICONS.get(turn_info, 51)
+
+
+def turn_label(turn_info: int, turn_type: int = -1) -> str:
+  code = tbt_code(turn_type, turn_info)
+  return TBT_LABELS[code] if code in TBT_LABELS else TURN_LABELS.get(turn_info, "직진")
 
 
 def format_turn_distance(distance_m: int, is_metric: bool = True) -> tuple[str, str]:
@@ -1223,4 +1270,5 @@ def route_guidance_from_carrot_man(carrot_man) -> HudRouteGuidance | None:
     goal_distance_m=max(0, int(_field(carrot_man, "nGoPosDist", 0) or 0)),
     goal_time_s=max(0, int(_field(carrot_man, "nGoPosTime", 0) or 0)),
     source=str(_field(carrot_man, "externalNavigationSource", "") or "").strip().lower(),
+    turn_type=int(_field(carrot_man, "nTBTTurnType", -1)),
   )

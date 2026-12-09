@@ -407,6 +407,7 @@ class HudRouteGuidance:
     goal_distance_m: int = 0
     goal_time_s: int = 0
     source: str = ""
+    turn_type: int = -1  # the TMAP code turn_info is made from (carrotMan nTBTTurnType), -1 unknown
 
 
 @dataclass(frozen=True, slots=True)
