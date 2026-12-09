@@ -25,6 +25,7 @@ so a viewer knows what they are looking at.
 """
 from __future__ import annotations
 
+import bisect
 import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -96,13 +97,16 @@ MAX_SPANS = 3
 
 
 def plan_spans(route_segments: list[str], start_segment: str, start_s: float, end_s: float,
-               frame_count: Callable[[str], int]) -> list[SegmentSpan]:
+               frame_times: Callable[[str], list[float]]) -> list[SegmentSpan]:
   """Turn a range given relative to ``start_segment`` into per-segment frame spans.
 
-  Times count decoded frames of the segment's video (what the player shows), so a segment holds as many
-  seconds as it has frames, not always 60. ``frame_count(name)`` says how many frames a segment's log
-  covers; it is asked only for segments the range reaches. ``route_segments`` lists the route's segment
-  folder names in order. The range may run into the following segments but never skips a missing one.
+  Times are the player's clock. The player shows qcamera.ts copied as it is, so each frame plays at its own
+  time stamp (loggerd writes the frame's end-of-frame time), not at its position / 20: a frame the camera
+  dropped leaves a gap in time, not a shift. ``frame_times(name)`` gives the time of every frame of a
+  segment's video from its first frame, in seconds; it is asked only for segments the range reaches. A frame
+  is in the range when its time is within half a frame of [start, end). The next segment's first frame comes
+  one frame after the last one of this segment. ``route_segments`` lists the route's segment folder names in
+  order. The range may run into the following segments but never skips a missing one.
   """
   if start_segment not in route_segments:
     raise ShareBundleError("segment not found")
@@ -130,24 +134,29 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
   if end_frame >= FRAMES_PER_SEGMENT:
     segment_at(1)  # a range past a full minute needs the next segment: say so before reading anything
 
+  half = 0.5 / FPS
   spans: list[SegmentSpan] = []
   offset = 0
-  first = start_frame  # position inside the current segment
-  left = count
-  while left > 0:
+  clock = 0.0  # where this segment's first frame plays on the start segment's clock
+  while True:
     if offset >= MAX_SPANS:
       raise ShareBundleError("the log does not cover the range")
     name = segment_at(offset)
-    have = frame_count(name)
-    if first >= have:
-      if offset == 0:
-        raise ShareBundleError("start is past the segment")
+    times = [clock + t for t in frame_times(name)]
+    first = bisect.bisect_left(times, start_s - half)
+    last = bisect.bisect_left(times, end_s - half) - 1
+    if offset == 0 and first >= len(times):
+      raise ShareBundleError("start is past the segment")
+    if first <= last:
+      spans.append(SegmentSpan(name, first, last))
+    if not times:
       raise ShareBundleError("the log does not cover the range")
-    take = min(left, have - first)
-    spans.append(SegmentSpan(name, first, first + take - 1))
-    left -= take
+    clock = times[-1] + 1.0 / FPS
+    if clock >= end_s - half:
+      break
     offset += 1
-    first = 0
+  if not spans:
+    raise ShareBundleError("the log does not cover the range")
   return spans
 
 
@@ -338,22 +347,15 @@ PRELUDE = frozenset(("initData", "carParams", "roadCameraState", "liveParameters
 def frame_eofs(events: Iterable[Any]) -> list[int]:
   """Camera end-of-frame time of every frame in a segment's video, in decoder order.
 
-  The n-th entry belongs to the n-th frame a decoder gets from the segment's qcamera.ts.
+  The n-th entry belongs to the n-th frame a decoder gets from the segment's qcamera.ts. The index is checked
+  as for the original (numbers, camera frame ids and times all go up), so a restarted encoder is refused.
   """
-  by_id: dict[int, int] = {}
-  for ev in events:
-    if ev.which() != "qRoadEncodeIdx":
-      continue
-    idx = ev.qRoadEncodeIdx
-    key = int(idx.segmentId)
-    eof = int(idx.timestampEof) or int(ev.logMonoTime)
-    if by_id.get(key, eof) != eof:
-      raise ShareBundleError("the video restarted inside the segment")
-    by_id[key] = eof
-  out = [by_id[k] for k in sorted(by_id)]
-  if any(b <= a for a, b in zip(out, out[1:])):
-    raise ShareBundleError("the video restarted inside the segment")
-  return out
+  return [p.eof for p in encode_packets(events, "qRoadEncodeIdx")]
+
+
+def frame_times(eofs: list[int]) -> list[float]:
+  """Seconds from the segment's first frame, the clock the player shows the qcamera on."""
+  return [(e - eofs[0]) / 1e9 for e in eofs] if eofs else []
 
 
 @dataclass(frozen=True)

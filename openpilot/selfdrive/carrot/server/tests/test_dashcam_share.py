@@ -17,13 +17,18 @@ T0 = 10_000_000_000
 
 
 # ------------------------------------------------------------------------------------------ plan_spans
+def even(frames):
+  """Frame times of a segment with no dropped frames."""
+  return [i / sb.FPS for i in range(frames)]
+
+
 def full(name):
-  return 1200
+  return even(1200)
 
 
 def test_plan_spans_inside_one_segment():
   asked = []
-  spans = sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 10.0, 30.0, lambda n: asked.append(n) or 1200)
+  spans = sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 10.0, 30.0, lambda n: asked.append(n) or even(1200))
   assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 200, 599)]
   assert spans[0].frames == 400
   assert asked == [f"{ROUTE}--3"]  # the next segment's log is not read when the range stays inside
@@ -39,16 +44,34 @@ def test_plan_spans_runs_into_the_next_segment():
 def test_plan_spans_follows_the_segments_real_length():
   # A 58.5 s segment (the player shows 58.5 s): 53..63 s is 110 frames here and 90 in the next.
   segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
-  counts = {f"{ROUTE}--3": 1170, f"{ROUTE}--4": 1200}
+  counts = {f"{ROUTE}--3": even(1170), f"{ROUTE}--4": even(1200)}
   spans = sb.plan_spans(segs, f"{ROUTE}--3", 53.0, 63.0, counts.__getitem__)
   assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 1060, 1169), sb.SegmentSpan(f"{ROUTE}--4", 0, 89)]
 
 
 def test_plan_spans_refuses_a_range_past_the_end_of_the_route():
   segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
-  counts = {f"{ROUTE}--3": 1200, f"{ROUTE}--4": 100}
+  counts = {f"{ROUTE}--3": even(1200), f"{ROUTE}--4": even(100)}
   with pytest.raises(sb.ShareBundleError, match="not on the device"):
     sb.plan_spans(segs, f"{ROUTE}--3", 50.0, 70.0, counts.__getitem__)
+
+
+def test_plan_spans_follows_the_frames_times_across_a_dropped_frame():
+  # The camera dropped frames 100 and 101: the player shows frame 102's picture at 5.1 s, so 10 s is still
+  # the frame taken at 10 s (now at position 198), not position 200.
+  times = [i / sb.FPS for i in range(1200) if i not in (100, 101)]
+  spans = sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 10.0, 20.0, lambda n: times)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 198, 397)]
+  assert times[198] == pytest.approx(10.0)
+  # A range that starts inside the gap begins with the next frame there is.
+  assert sb.plan_spans([f"{ROUTE}--3"], f"{ROUTE}--3", 5.05, 7.0, lambda n: times)[0].first == 100
+
+
+def test_plan_spans_puts_the_next_segment_one_frame_after_the_last():
+  segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
+  times = {f"{ROUTE}--3": [i / sb.FPS + 0.0004 * (i % 3) for i in range(1200)], f"{ROUTE}--4": even(1200)}
+  spans = sb.plan_spans(segs, f"{ROUTE}--3", 55.0, 65.0, times.__getitem__)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 1100, 1199), sb.SegmentSpan(f"{ROUTE}--4", 0, 99)]
 
 
 @pytest.mark.parametrize("segs,start,end,message", [
@@ -63,7 +86,7 @@ def test_plan_spans_refuses_a_range_past_the_end_of_the_route():
 def test_plan_spans_refuses(segs, start, end, message):
   asked = []
   with pytest.raises(sb.ShareBundleError, match=message):
-    sb.plan_spans(segs, f"{ROUTE}--3", start, end, lambda n: asked.append(n) or 1200)
+    sb.plan_spans(segs, f"{ROUTE}--3", start, end, lambda n: asked.append(n) or even(1200))
   if message == "not on the device" and end > 60:
     assert asked == []  # a missing next segment is refused before any log is read
 
@@ -274,6 +297,69 @@ def test_the_qcamera_goes_when_the_original_lacks_a_frame(tmp_path):
   assert meta["video"] == "ts"
 
 
+def test_the_qcamera_goes_while_the_original_is_still_being_written(tmp_path):
+  root = _make_route(tmp_path, [3], original_frames=57)
+  (root / f"{ROUTE}--3" / "fcamera.hevc.lock").write_bytes(b"")
+  _, meta, _, _ = share.build_bundle(f"{ROUTE}--3", 1.5, 2.5, root=str(root),
+                                     reader=lambda p, stop: synthetic_segment(frames=60, original_skip=3))
+  assert meta["video"] == "ts"
+
+
+def test_the_original_keeps_the_qcamera_to_fall_back_on(tmp_path):
+  root = _make_route(tmp_path, [3], original_frames=57)
+  _, meta, _, sources = share.build_bundle(f"{ROUTE}--3", 1.5, 2.5, root=str(root),
+                                           reader=lambda p, stop: synthetic_segment(frames=60, original_skip=3))
+  low = sources[0].fallback
+  assert meta["video"] == "hevc" and low.path.endswith("qcamera.ts") and (low.first, low.last, low.total) == (30, 49, 60)
+  assert sources[0].file_size == os.path.getsize(sources[0].path)
+
+
+def test_the_clip_starts_where_the_player_was_after_dropped_frames(tmp_path):
+  # The camera lost frames 10 and 11: at 1.0 s the player shows the frame taken at 1.0 s, now 18th in the file.
+  events = [ev for ev in synthetic_segment(frames=60)
+            if not (ev.which() == "qRoadEncodeIdx" and ev.qRoadEncodeIdx.segmentId in (10, 11))]
+  root = _make_route(tmp_path, [3])
+  data, _, spans, _ = share.build_bundle(f"{ROUTE}--3", 1.0, 2.0, root=str(root), reader=lambda p, stop: events)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 18, 37)]
+  eof20 = T0 + 20 * FRAME_NS + 3_000_000
+  assert json.loads(gzip.decompress(data))["series"]["angle"][0] == pytest.approx((eof20 - T0) // 10_000_000)
+
+
+def test_a_qcamera_index_whose_camera_frames_go_back_is_refused():
+  events = synthetic_segment(frames=60)
+  for ev in events:
+    if ev.which() == "qRoadEncodeIdx" and ev.qRoadEncodeIdx.segmentId == 30:
+      ev.qRoadEncodeIdx.frameId = 1
+  with pytest.raises(sb.ShareBundleError, match="restarted"):
+    sb.frame_eofs(events)
+
+
+def test_packing_the_data_stops_when_the_car_turns_on():
+  bundle = {"v": 1, "series": {"t": list(range(200_000))}}
+  assert json.loads(gzip.decompress(share.encode_bundle(bundle))) == bundle
+  with pytest.raises(sb.ShareStopped):
+    share.encode_bundle(bundle, lambda: True)
+
+
+def test_reading_the_rlog_goes_a_piece_at_a_time(tmp_path, monkeypatch):
+  zstd = pytest.importorskip("zstandard")
+  raw = b"".join(ev.to_bytes() for ev in synthetic_segment(frames=60))
+  path = tmp_path / "rlog.zst"
+  path.write_bytes(zstd.ZstdCompressor().compress(raw))
+  events = share.default_reader(str(path))
+  assert sum(ev.which() == "qRoadEncodeIdx" for ev in events) == 60
+  monkeypatch.setattr(share, "READ_CHUNK", 1000)
+  checks = {"n": 0}
+
+  def stop_on_third():
+    checks["n"] += 1
+    return checks["n"] >= 3
+
+  with pytest.raises(sb.ShareStopped):
+    share.default_reader(str(path), stop_on_third)
+  assert checks["n"] == 3   # stopped part-way through unpacking, not after it
+
+
 def test_the_qcamera_goes_when_asked(tmp_path):
   root = _make_route(tmp_path, [3], original_frames=57)
   _, meta, _, _ = share.build_bundle(f"{ROUTE}--3", 1.5, 2.5, root=str(root), original=False,
@@ -351,7 +437,11 @@ def test_device_hash_hides_the_dongle_id():
 class FakeClipServer:
   """The clip server's upload API, recording what the comma sent."""
 
-  def __init__(self, status_after=1, fail=None, source_delay=0.0, delete_status=200):
+  IDS = (("AbCdEf1234", "dk"), ("ZyXwVu9876", "dk2"))
+
+  def __init__(self, status_after=1, fail=None, source_delay=0.0, delete_status=200, refuse_original=None):
+    self.refuse_original = refuse_original   # "source": 400 on an HEVC piece; "status": the cut fails
+    self.creates = []
     self.source_delay = source_delay
     self.delete_status = delete_status
     self.calls = []
@@ -380,9 +470,11 @@ class FakeClipServer:
   async def create(self, request):
     self.calls.append("create")
     self.created = await request.json()
+    self.creates.append(self.created)
     if "create" in self.fail:
       return web.json_response({"ok": False, "error": "busy"}, status=self.fail["create"])
-    return web.json_response({"ok": True, "id": "AbCdEf1234", "token": "tok", "deleteKey": "dk", "url": "https://clip.hyuklee.cc/AbCdEf1234"})
+    clip_id, key = self.IDS[min(len(self.creates), len(self.IDS)) - 1]
+    return web.json_response({"ok": True, "id": clip_id, "token": "tok", "deleteKey": key, "url": f"https://clip.hyuklee.cc/{clip_id}"})
 
   async def put_data(self, request):
     self._auth(request)
@@ -399,6 +491,8 @@ class FakeClipServer:
     self.source_headers[n] = dict(request.headers)
     self.sources[n] = await request.read()
     await asyncio.sleep(self.source_delay)  # a slow mobile upload
+    if self.refuse_original == "source" and self.created.get("video") == "hevc":
+      return web.json_response({"ok": False, "error": "not an HEVC stream"}, status=400)
     return web.json_response({"ok": True})
 
   async def finish(self, request):
@@ -409,6 +503,8 @@ class FakeClipServer:
   async def status(self, request):
     self._auth(request)
     self.polls += 1
+    if self.refuse_original == "status" and self.created.get("video") == "hevc":
+      return web.json_response({"ok": True, "state": "failed", "error": "a source does not match its log"})
     return web.json_response({"ok": True, "state": "ready" if self.polls >= self.status_after else "processing"})
 
   async def delete(self, request):
@@ -470,6 +566,66 @@ def test_share_job_streams_the_original_with_its_length(tmp_path, monkeypatch):
   headers = fake.source_headers["0"]
   assert headers.get("Content-Length") == str(len(expected)) and "Transfer-Encoding" not in headers
   assert share.load_shares(shares_path)[0]["video"] == "hevc"
+
+
+@pytest.mark.parametrize("refuse", ["source", "status"])
+def test_an_original_the_server_refuses_goes_again_as_the_qcamera(tmp_path, refuse):
+  fake = FakeClipServer(refuse_original=refuse)
+  job, shares_path = _run_job(tmp_path, fake, start=1.5, end=2.5, original_frames=57, original_skip=3)
+  assert job["phase"] == "ready" and job["video"] == "ts" and job["url"].endswith("ZyXwVu9876"), job
+  assert [c["video"] for c in fake.creates] == ["hevc", "ts"]
+  assert fake.creates[1]["sources"] == [{"first": 30, "last": 49, "total": 60}]
+  assert fake.deleted == ["dk"]              # the refused clip is removed from the server first
+  assert fake.sources["0"][:1] == b"\x47"    # and the qcamera went the second time
+  assert [(s["id"], s["video"]) for s in share.load_shares(shares_path)] == [("ZyXwVu9876", "ts")]
+
+
+def test_an_original_that_changes_before_it_is_sent_goes_as_the_qcamera(tmp_path, monkeypatch):
+  opened = share._open_piece
+
+  def grown(piece):
+    if piece.path.endswith("fcamera.hevc"):
+      with open(piece.path, "ab") as f:
+        f.write(b"\x00")
+    return opened(piece)
+
+  monkeypatch.setattr(share, "_open_piece", grown)
+  fake = FakeClipServer()
+  job, _ = _run_job(tmp_path, fake, start=1.5, end=2.5, original_frames=57, original_skip=3)
+  assert job["phase"] == "ready" and job["video"] == "ts", job
+  assert [c["video"] for c in fake.creates] == ["hevc", "ts"] and fake.deleted == ["dk"]
+
+
+def test_a_qcamera_that_cannot_be_read_fails_plainly(tmp_path, monkeypatch):
+  def broken(piece):
+    raise share.VideoReadError("gone")
+
+  monkeypatch.setattr(share, "_open_piece", broken)
+  fake = FakeClipServer()
+  job, shares_path = _run_job(tmp_path, fake)
+  assert job["phase"] == "failed" and "영상 파일" in job["error"], job
+  assert len(fake.creates) == 1 and fake.deleted == ["dk"] and share.load_shares(shares_path) == []
+
+
+def test_a_chunk_read_as_the_car_turns_on_is_not_sent(tmp_path):
+  path = tmp_path / "qcamera.ts"
+  path.write_bytes(bytes(100))
+  piece = share.SourcePiece(str(path), ((0, 100),), 0, 0, 1, 100)
+  checks = {"n": 0}
+
+  def check():   # off before the read, on by the time it returns
+    checks["n"] += 1
+    if checks["n"] > 2:
+      raise share.ShareError(share.STOPPED_MESSAGE)
+
+  async def main():
+    sent = []
+    with pytest.raises(share.ShareError):
+      async for chunk in share._piece_body(piece, check, lambda size: None):
+        sent.append(chunk)
+    return sent
+
+  assert asyncio.run(main()) == []
 
 
 def test_a_step_that_ends_as_the_car_turns_on_does_not_go_on(tmp_path):
@@ -534,26 +690,25 @@ def test_every_delete_key_is_kept(tmp_path):
 
 
 def test_unknown_ignition_counts_as_on():
+  class Saved:
+    """Params.get: True/False for a written bool, None for a missing one (get_bool would say False)."""
+    def __init__(self, **values):
+      self.values = values
+
+    def get(self, key):
+      return self.values.get(key)
+
   class Broken:
-    def get_bool(self, key):
+    def get(self, key):
       raise OSError("params")
 
-  class Off:
-    def get_bool(self, key):
-      return key == "IsOffroad"
-
-  class NotSaid:   # neither value written yet (just booted, or the key is missing)
-    def get_bool(self, key):
-      return False
-
-  class On:
-    def get_bool(self, key):
-      return key == "IsOnroad"
-
   assert share.is_onroad(Broken()) is True
-  assert share.is_onroad(NotSaid()) is True
-  assert share.is_onroad(On()) is True
-  assert share.is_onroad(Off()) is False
+  assert share.is_onroad(Saved()) is True                                   # neither written yet
+  assert share.is_onroad(Saved(IsOffroad=True)) is True                     # IsOnroad missing: not sure
+  assert share.is_onroad(Saved(IsOnroad=False)) is True                     # IsOffroad missing
+  assert share.is_onroad(Saved(IsOffroad=True, IsOnroad=True)) is True
+  assert share.is_onroad(Saved(IsOffroad=False, IsOnroad=False)) is True
+  assert share.is_onroad(Saved(IsOffroad=True, IsOnroad=False)) is False    # both say off
 
 
 @pytest.mark.parametrize("headers,ok", [
