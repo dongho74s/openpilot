@@ -31,3 +31,10 @@ test("a short segment limits the length", () => {
 test("an unknown duration falls back to a full minute", () => {
   assert.equal(clipShareWindow({ center: 30, length: 60, segmentLength: Number.NaN, hasNext: false }).end, 60);
 });
+
+test("a player video longer than a minute can be shared to its end", () => {
+  // The video starts late or plays slower: the viewer stopped at 85 s of a 120.4 s player and there is no next segment.
+  const w = clipShareWindow({ center: 85, length: 10, segmentLength: 120.438, hasNext: false });
+  assert.deepEqual([w.start, w.end], [80, 90]);
+  assert.deepEqual(clipShareWindow({ center: 120, length: 20, segmentLength: 120.438, hasNext: false }).start, 100);
+});

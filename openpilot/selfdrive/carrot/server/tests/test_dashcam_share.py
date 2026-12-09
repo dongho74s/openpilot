@@ -397,14 +397,23 @@ def test_the_player_mp4_says_when_each_frame_shows(tmp_path):
     "late": (_mp4(_trak(b"vide", [(5744, -1), (4000, 0)], 80)), 5.744, step, 80),
     "retimed": (_mp4(_trak(b"vide", [(488, -1), (8000, 0)], 80, delta=9000)), 0.488, 2 * step, 80),   # -itsscale 2
     "offset, no edits": (_mp4(_trak(b"vide", None, 80, shifts=[9000] * 80)), 0.1, step, 80),       # -use_editlist 0
-    "cut by edit": (_mp4(_trak(b"vide", [(57999, 45001)], 1170)), -0.5, step, 1170),   # -ss with -c copy: 10 hidden
   }
   for name, (data, first, gap, frames) in cases.items():
     (tmp_path / name).write_bytes(data)
     times = share.mp4_frame_times(str(tmp_path / name))
     assert times is not None and len(times) == frames, name
     assert times[0] == pytest.approx(first, abs=1e-3) and times[1] - times[0] == pytest.approx(gap), name
+  huge = _box(b"trak", _box(b"mdia", _box(b"hdlr", bytes(8) + b"soun" + bytes(13)) + _box(b"minf", _box(b"stbl", _box(
+    b"stts", bytes(4) + struct.pack(">III", 1, 4_000_000_000, 1))))))
   refused = {
+    "cut by edit": _mp4(_trak(b"vide", [(57999, 45001)], 1170)),               # -ss with -c copy: 10 frames hidden
+    "front hidden": _mp4(_trak(b"vide", [(1500, -1), (4000, 90000)], 100)),    # 1 s hidden behind a 1.5 s wait
+    "end hidden": _mp4(_trak(b"vide", [(3000, 0)], 100)),                      # 5 s of frames, 3 s shown
+    "stts too long": _mp4(_trak(b"vide", [(4000, 0)], 80, delta=4500)[:-200] + bytes(200)),
+    "table says more": _mp4(_box(b"trak", _box(b"mdia", _box(b"mdhd", bytes(12) + struct.pack(">I", 90000) + bytes(8)) +
+                            _box(b"hdlr", bytes(8) + b"vide" + bytes(13)) + _box(b"minf", _box(b"stbl",
+                              _box(b"stts", bytes(4) + struct.pack(">III", 1, 4_000_000_000, 4500)) +
+                              _box(b"stsz", bytes(4) + struct.pack(">II", 0, 80))))))),
     "two edits": _mp4(_trak(b"vide", [(1000, 0), (1000, 9000)], 80)),
     "slow motion": _mp4(_trak(b"vide", [(4000, 0)], 80, rate=1 << 15)),
     "b-frames": _mp4(_trak(b"vide", [(4000, 9000)], 4, shifts=[9000, 18000, 0, 9000])),
@@ -415,6 +424,8 @@ def test_the_player_mp4_says_when_each_frame_shows(tmp_path):
   for name, data in refused.items():
     (tmp_path / name).write_bytes(data)
     assert share.mp4_frame_times(str(tmp_path / name)) is None, name
+  (tmp_path / "audio first").write_bytes(_mp4(huge, _trak(b"vide", [(4000, 0)], 80)))
+  assert len(share.mp4_frame_times(str(tmp_path / "audio first"))) == 80   # the audio table is never spelled out
 
 
 def test_the_player_times_come_from_the_segments_own_mp4(tmp_path):
@@ -430,6 +441,7 @@ def test_the_player_times_come_from_the_segments_own_mp4(tmp_path):
   for bad in (_mp4(_trak(b"vide", [(300, -1), (4000, 0)], 54)),       # fewer frames than the log: cut at the front
               _mp4(_trak(b"vide", [(40000, -1), (4000, 0)], 60)),     # a start no recording makes
               _mp4(_trak(b"vide", [(3000, 900000)], 60)),             # every frame hidden by the edit
+              _mp4(_trak(b"vide", [(300, -1), (2000, 0)], 60)),       # the last second hidden by the edit
               b"not an mp4"):
     mp4.write_bytes(bad)
     with pytest.raises(share.ShareError, match="맞추지 못했어요"):

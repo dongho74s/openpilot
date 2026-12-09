@@ -9,6 +9,7 @@ const LENGTHS = Object.freeze([10, 20, 30, 60]);
 const DEFAULT_LENGTH = 20;
 const SHIFT_S = 5;
 const SEGMENT_S = 60;
+const MAX_PLAYER_S = 180;
 const POLL_MS = 1000;
 const TERMINAL = new Set(["ready", "failed"]);
 
@@ -90,7 +91,8 @@ function toast(message, tone = "") {
 
 // Pure window math, exported for tests: the range [start, end) in seconds from the segment's start.
 export function clipShareWindow({ center, length, segmentLength, hasNext }) {
-  const segLen = Number.isFinite(segmentLength) && segmentLength > 1 ? Math.min(segmentLength, SEGMENT_S) : SEGMENT_S;
+  // The player's length, which can run past a minute (video that starts late, a copy played slower); a clip is still at most a minute.
+  const segLen = Number.isFinite(segmentLength) && segmentLength > 1 ? Math.min(segmentLength, MAX_PLAYER_S) : SEGMENT_S;
   const maxEnd = segLen + (hasNext ? SEGMENT_S : 0);
   const len = Math.min(length, maxEnd);
   const latestStart = Math.min(segLen - 1, maxEnd - len);

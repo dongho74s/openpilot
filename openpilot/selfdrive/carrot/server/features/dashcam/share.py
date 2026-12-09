@@ -284,17 +284,37 @@ def _int(table: bytes, pos: int, signed: bool = False) -> int:
   return struct.unpack(">i" if signed else ">I", table[pos:pos + 4])[0]
 
 
-def _pairs(table: bytes, signed: bool = False) -> Iterable[tuple[int, int]]:
-  """(count, value) entries of an stts or ctts table, each spelled out once per sample."""
+MAX_TRACK_FRAMES = 3600   # a segment's video holds 1200; a table saying more is not a qcamera
+
+
+def _pairs(table: bytes, signed: bool = False) -> list[tuple[int, int]]:
+  """(count, value) entries of an stts or ctts table, as they are stored."""
   count = _int(table, 4)
-  if count > 1_000_000 or 8 + 8 * count > len(table):
+  if count > MAX_TRACK_FRAMES or 8 + 8 * count > len(table):
     raise ValueError("table does not fit")
-  for i in range(count):
-    yield _int(table, 8 + 8 * i), _int(table, 12 + 8 * i, signed)
+  return [(_int(table, 8 + 8 * i), _int(table, 12 + 8 * i, signed)) for i in range(count)]
+
+
+def _spelled_out(pairs: list[tuple[int, int]] | None, frames: int) -> list[int] | None:
+  """One value per frame, only once the counts add up to the frames (a broken table never grows a list)."""
+  if pairs is None:
+    return None
+  if sum(n for n, _ in pairs) != frames:
+    raise ValueError("table does not match the frames")
+  return [value for n, value in pairs for _ in range(n)]
+
+
+def _handler(trak: bytes) -> bytes:
+  for kind, body in _boxes(trak):
+    if kind == b"mdia":
+      for k, mdia in _boxes(body):
+        if k == b"hdlr":
+          return mdia[8:12]
+  return b""
 
 
 def _video_trak(trak: bytes) -> dict[str, Any]:
-  found: dict[str, Any] = {"handler": b"", "edits": None, "deltas": None, "offsets": None, "frames": -1, "scale": 0}
+  found: dict[str, Any] = {"edits": None, "deltas": None, "offsets": None, "frames": -1, "scale": 0}
   for kind, body in _boxes(trak):
     if kind == b"edts":
       for k, elst in _boxes(body):
@@ -314,19 +334,22 @@ def _video_trak(trak: bytes) -> dict[str, Any]:
         found["edits"] = edits
     elif kind == b"mdia":
       for k, mdia in _boxes(body):
-        if k == b"hdlr":
-          found["handler"] = mdia[8:12]
-        elif k == b"mdhd":
+        if k == b"mdhd":
           found["scale"] = _int(mdia, 12 if mdia[0] == 0 else 20)
         elif k == b"minf":
           for k2, minf in _boxes(mdia):
             for k3, table in (_boxes(minf) if k2 == b"stbl" else ()):
               if k3 == b"stts":
-                found["deltas"] = [d for n, d in _pairs(table) for _ in range(n)]
+                found["deltas"] = _pairs(table)
               elif k3 == b"ctts":
-                found["offsets"] = [o for n, o in _pairs(table, signed=True) for _ in range(n)]
+                found["offsets"] = _pairs(table, signed=True)
               elif k3 in (b"stsz", b"stz2"):
                 found["frames"] = _int(table, 8)
+  frames = found["frames"]
+  if not 0 < frames <= MAX_TRACK_FRAMES or found["deltas"] is None:
+    raise ValueError("not a segment's video")
+  found["deltas"] = _spelled_out(found["deltas"], frames)
+  found["offsets"] = _spelled_out(found["offsets"], frames)
   return found
 
 
@@ -335,8 +358,9 @@ def mp4_frame_times(path: str) -> list[float] | None:
 
   From the first video track's sample times, composition offsets and edit list, the way a player places
   them: ffmpeg copying a qcamera.ts whose audio starts first (RecordAudio) gives the video an empty edit
-  that long; a copy cut or retimed shows its frames elsewhere. None when the file does not read as an MP4
-  whose frames show one after another (one plain edit at most, rate 1, no reordered frames).
+  that long; a copy retimed shows its frames elsewhere. None when the file does not read as an MP4 whose
+  frames all show, one after another: one plain edit at most, at rate 1, covering every frame (an edit that
+  hides frames at either end would let a share hold frames the player never showed), no reordered frames.
   """
   try:
     with open(path, "rb") as f:
@@ -364,28 +388,30 @@ def mp4_frame_times(path: str) -> list[float] | None:
     for kind, body in _boxes(moov):
       if kind == b"mvhd":
         movie_scale = _int(body, 12 if body[0] == 0 else 20)
-      elif kind == b"trak" and track is None:
-        got = _video_trak(body)
-        if got["handler"] == b"vide":
-          track = got
+      elif kind == b"trak" and track is None and _handler(body) == b"vide":
+        track = _video_trak(body)   # only the video track's tables are read
   except (OSError, struct.error, IndexError, ValueError):
     return None
-  if not movie_scale or track is None or not track["scale"] or track["deltas"] is None:
+  if not movie_scale or track is None or not track["scale"]:
     return None
-  frames, deltas, offsets = track["frames"], track["deltas"], track["offsets"]
-  if frames <= 0 or len(deltas) != frames or (offsets is not None and len(offsets) != frames):
-    return None
+  scale, deltas, offsets = track["scale"], track["deltas"], track["offsets"]
   edits = list(track["edits"] or [])
   empty = 0
   while edits and edits[0][1] == -1:
     empty += edits.pop(0)[0]
   if len(edits) > 1 or any(rate != 1 << 16 for _, _, rate in edits):
     return None
-  media_start = edits[0][1] if edits else 0
+  media_start, media_end = 0, None
+  if edits:
+    duration, media_start, _ = edits[0]
+    if duration:
+      media_end = media_start + duration * scale / movie_scale
   times, dts = [], 0
   for i, delta in enumerate(deltas):
     cts = dts + (offsets[i] if offsets else 0)
-    times.append(empty / movie_scale + (cts - media_start) / track["scale"])
+    if cts < media_start or (media_end is not None and cts >= media_end):
+      return None   # the edit hides this frame
+    times.append(empty / movie_scale + (cts - media_start) / scale)
     dts += delta
   if any(b <= a for a, b in zip(times, times[1:])):
     return None   # reordered frames: a qcamera never has them
@@ -408,8 +434,7 @@ def player_frame_times(segment: str, root: str, eofs: list[int]) -> list[float]:
   except OSError:
     path = None
   times = mp4_frame_times(path) if path else None
-  visible = [t for t in times or () if t >= 0]
-  if times is None or len(times) != len(eofs) or not visible or visible[0] >= 30 or times[0] < -60:
+  if times is None or len(times) != len(eofs) or not 0 <= times[0] < 30:
     print(f"[clip-share] {segment}: cannot place the player's video ({path}: "
           f"{len(times) if times else None} frames, log {len(eofs)})", flush=True)
     raise ShareError(PLAYER_VIDEO_MESSAGE)
