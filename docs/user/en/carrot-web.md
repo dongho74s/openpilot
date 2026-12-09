@@ -314,7 +314,7 @@ notice for physical validation limits of each installation path.
 - `Language`: change the Carrot Web language.
 - `Web Settings`: configure the Drive layout, video, HUD, AR, and other web-only display options.
 - `Info`: view and copy the device type, branch, commit, identifiers, and network information.
-- `Bluetooth remotes and phones`: Bluetooth remote mappings, and pairing a phone for the phone direct link that reads phone navigation without a Navdy. See [phone direct in the settings guide](settings.md) for the pairing steps.
+- `Bluetooth` (remotes and phones): Bluetooth remote mappings, and pairing a phone for the phone direct link that reads phone navigation without a Navdy. See [phone direct in the settings guide](settings.md) for the pairing steps.
 - `Map search`
 - `Theme`: `Automatic (follow the phone)`, `Light` or `Dark`. The choice is saved in that browser only, so a phone and a PC can differ. Drive and Terminal always stay dark.
 

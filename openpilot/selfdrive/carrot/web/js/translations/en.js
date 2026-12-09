@@ -965,7 +965,7 @@ window.CarrotTranslations.register("en", {
     tools_section_command: "Command",
     tools_device_info: "Device info",
     tools_nav_sub: "Find a destination",
-    tools_bluetooth_sub: "Remote buttons",
+    tools_bluetooth_sub: "Remotes and phones",
     tools_info_sub: "Version and network",
     tools_web_settings_sub: "Screen and start page",
     tools_car_select_sub: "Choose the car",

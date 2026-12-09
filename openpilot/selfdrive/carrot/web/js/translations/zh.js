@@ -896,7 +896,7 @@ window.CarrotTranslations.register("zh", {
     tools_section_command: "执行命令",
     tools_device_info: "设备信息",
     tools_nav_sub: "查找目的地",
-    tools_bluetooth_sub: "遥控按键",
+    tools_bluetooth_sub: "遥控器·手机",
     tools_info_sub: "版本·网络",
     tools_web_settings_sub: "画面·起始页",
     tools_car_select_sub: "选择车辆",
