@@ -98,7 +98,8 @@ END_SLACK_S = 1.0   # the player's length can run past the last frame (an audio 
 
 
 def plan_spans(route_segments: list[str], start_segment: str, start_s: float, end_s: float,
-               frame_times: Callable[[str], list[float]]) -> list[SegmentSpan]:
+               frame_times: Callable[[str], list[float]],
+               start_length: Callable[[], float | None] = lambda: None) -> list[SegmentSpan]:
   """Turn a range given relative to ``start_segment`` into per-segment frame spans.
 
   Times are the player's clock. The player shows qcamera.ts copied as it is, so each frame plays at its own
@@ -106,7 +107,9 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
   dropped leaves a gap in time, not a shift. ``frame_times(name)`` gives the time of every frame of a
   segment's video from its first frame, in seconds; it is asked only for segments the range reaches. A frame
   is in the range when its time is within half a frame of [start, end). The next segment's first frame comes
-  one frame after the last one of this segment. ``route_segments`` lists the route's segment folder names in
+  one frame after the last one of this segment, and for the start segment no sooner than ``start_length()``,
+  the player's length of it (asked after its frame times): the share sheet draws the segment's end there, and
+  audio running on past the last frame must not let the next segment's video into a range that ends before it. ``route_segments`` lists the route's segment folder names in
   order. The range may run into the following segments but never skips a missing one. Past the last segment on
   the device, a range ending within END_SLACK_S of its last frame ends there (the player plays audio that long).
   """
@@ -152,6 +155,8 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
     if not times:
       raise ShareBundleError("the log does not cover the range")
     clock = times[-1] + 1.0 / FPS
+    if offset == 0:
+      clock = max(clock, start_length() or 0.0)
     if clock >= end_s - half or (not has(offset + 1) and end_s - clock <= END_SLACK_S):
       break
     offset += 1

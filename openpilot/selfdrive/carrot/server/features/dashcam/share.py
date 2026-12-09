@@ -285,6 +285,7 @@ def _int(table: bytes, pos: int, signed: bool = False) -> int:
 
 
 MAX_TRACK_FRAMES = 3600   # a segment's video holds 1200; a table saying more is not a qcamera
+MAX_PLAYER_S = 180        # the share sheet takes a player's length up to this (share_clip.js)
 
 
 def _pairs(table: bytes, signed: bool = False) -> list[tuple[int, int]]:
@@ -354,7 +355,14 @@ def _video_trak(trak: bytes) -> dict[str, Any]:
 
 
 def mp4_frame_times(path: str) -> list[float] | None:
-  """When each video frame of an MP4 shows in a player, in seconds, in the order the frames are stored.
+  """When each video frame of an MP4 shows in a player, in seconds, in the order the frames are stored (mp4_timeline)."""
+  timeline = mp4_timeline(path)
+  return timeline[0] if timeline else None
+
+
+def mp4_timeline(path: str) -> tuple[list[float], float | None] | None:
+  """When each video frame of an MP4 shows in a player, in seconds, in the order the frames are stored, and the
+  player's length of it (the movie's duration, what the browser reports and the share sheet ends the segment at).
 
   From the first video track's sample times, composition offsets and edit list, the way a player places
   them: ffmpeg copying a qcamera.ts whose audio starts first (RecordAudio) gives the video an empty edit
@@ -384,10 +392,11 @@ def mp4_frame_times(path: str) -> list[float] | None:
         pos += size
     if moov is None:
       return None
-    movie_scale, track = 0, None
+    movie_scale, movie_length, track = 0, 0, None
     for kind, body in _boxes(moov):
       if kind == b"mvhd":
         movie_scale = _int(body, 12 if body[0] == 0 else 20)
+        movie_length = _int(body, 16) if body[0] == 0 else struct.unpack(">Q", body[24:32])[0]
       elif kind == b"trak" and track is None and _handler(body) == b"vide":
         track = _video_trak(body)   # only the video track's tables are read
   except (OSError, struct.error, IndexError, ValueError):
@@ -401,6 +410,8 @@ def mp4_frame_times(path: str) -> list[float] | None:
     empty += edits.pop(0)[0]
   if len(edits) > 1 or any(rate != 1 << 16 for _, _, rate in edits):
     return None
+  if track["edits"] is not None and not edits:
+    return None   # an edit list that only waits shows no frame at all
   media_start, media_end = 0, None
   if edits:
     duration, media_start, _ = edits[0]
@@ -415,11 +426,12 @@ def mp4_frame_times(path: str) -> list[float] | None:
     dts += delta
   if any(b <= a for a, b in zip(times, times[1:])):
     return None   # reordered frames: a qcamera never has them
-  return times
+  return times, (movie_length / movie_scale if movie_length else None)
 
 
-def player_frame_times(segment: str, root: str, eofs: list[int]) -> list[float]:
-  """When the player shows each of the segment's frames: from the MP4 it plays (qcamera.mp4, or its copy of the TS).
+def player_timeline(segment: str, root: str, eofs: list[int]) -> tuple[list[float], float | None]:
+  """When the player shows each of the segment's frames, and its length: from the MP4 it plays (qcamera.mp4, or its
+  copy of the TS). The length is where the share sheet ends the segment; a range past it goes on into the next one.
 
   Raises ShareError when that cannot be told for sure: no MP4 (the player makes its copy when the segment is
   opened), one that does not read, or one that does not hold the log's frames one for one (a copy cut at the
@@ -433,12 +445,13 @@ def player_frame_times(segment: str, root: str, eofs: list[int]) -> list[float]:
     path = next((p for p in paths() if os.path.isfile(p) and os.path.getsize(p) > 0), None)
   except OSError:
     path = None
-  times = mp4_frame_times(path) if path else None
-  if times is None or len(times) != len(eofs) or not 0 <= times[0] < 30:
+  timeline = mp4_timeline(path) if path else None
+  times, length = timeline or (None, None)
+  if times is None or len(times) != len(eofs) or not 0 <= times[0] < 30 or (length or 0) > MAX_PLAYER_S:
     print(f"[clip-share] {segment}: cannot place the player's video ({path}: "
-          f"{len(times) if times else None} frames, log {len(eofs)})", flush=True)
+          f"{len(times) if times else None} frames, log {len(eofs)}, length {length})", flush=True)
     raise ShareError(PLAYER_VIDEO_MESSAGE)
-  return times
+  return times, length
 
 
 def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -> list[Any]:
@@ -499,11 +512,12 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
                  original: bool = True) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[SourcePiece]]:
   """Driving data for the range (gzip JSON and its meta) plus the pieces of video that hold it.
 
-  The range is on the player's clock for ``segment``: each of its frames where the player shows it (player_frame_times),
-  and the next segments' frames on from its last one by their own times. With ``original`` the same camera
-  frames go from fcamera.hevc when every segment of the range has it and it lines up with the log (meta "video").
+  The range is on the player's clock for ``segment``: each of its frames where the player shows it, and the next
+  segment from the player's length of it on, as the share sheet draws it (player_timeline). With ``original`` the
+  same camera frames go from fcamera.hevc when every segment of the range has it and it lines up with the log.
   """
   logs: dict[str, tuple[list[Any], list[int]]] = {}
+  start_length: list[float | None] = [None]
 
   def frame_times(name: str) -> list[float]:
     if name not in logs:
@@ -514,12 +528,14 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
       events = list(reader(rlog_path(folder), should_stop))
       logs[name] = (events, sb.frame_eofs(events))
     if name == segment:
-      return player_frame_times(name, root, logs[name][1])
-    return sb.frame_times(logs[name][1])   # later segments follow on from this one's last frame
+      times, start_length[0] = player_timeline(name, root, logs[name][1])
+      return times
+    return sb.frame_times(logs[name][1])
 
   try:
     try:
-      spans = sb.plan_spans(route_segments(segment, root), segment, start_s, end_s, frame_times)
+      spans = sb.plan_spans(route_segments(segment, root), segment, start_s, end_s, frame_times,
+                            start_length=lambda: start_length[0])
     except sb.ShareBundleError as exc:
       raise ShareError(_plan_message(str(exc))) from exc
     sources = [low_piece(os.path.join(root, s.name), len(logs[s.name][1]), s) for s in spans]
