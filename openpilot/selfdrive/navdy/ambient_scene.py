@@ -780,7 +780,11 @@ class AmbientScene:
     if self.warning_started:
       self.last_brightness = brightness   # the HUD's reading, for the sync after the warning (see warning_sent)
       return
-    if not force and self.last_brightness >= 0 and abs(brightness - self.last_brightness) < BRIGHTNESS_UPDATE_DELTA:
+    # The HUD returned on an unchanged reading alone. A warning that ended before any sync saw a new reading faded to
+    # that new reading and left the old one here, so a reading back at the old value never moved the light again
+    # (Codex review 7): an unchanged reading only skips when the light is already there.
+    if (not force and self.last_brightness >= 0 and abs(brightness - self.last_brightness) < BRIGHTNESS_UPDATE_DELTA
+        and brightness == self.target[0]):
       return
     self.last_brightness = brightness
     zone2 = self._active2()

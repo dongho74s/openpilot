@@ -387,3 +387,17 @@ def test_the_light_follows_the_camera_again_after_a_night_warning():
   rig.mark()
   rig.run(12000, DRIVE, brightness=3, speed=55, limit=60)
   assert rig.scene.target[0] == 3 and rig.levels() and rig.levels()[-1][0] == 3, rig.levels()
+
+
+def test_the_light_follows_the_camera_again_when_a_warning_ends_before_any_check():
+  """Codex review 7: the reading fell to 2 %, the warning ended before its next check and before the next sync."""
+  rig = driving(brightness=3)
+  rig.run(2500, DRIVE, brightness=3, speed=70, limit=60)
+  assert rig.scene.warning_started
+  due = rig.scene.timers.due
+  due['blink'] = due['brightness_sync'] = rig.now + 10_000   # neither comes before the warning ends
+  rig.run(4000, DRIVE, brightness=2, speed=55, limit=60)
+  assert not rig.scene.overspeed and rig.scene.target[0] == 2, 'the restore fade went to the new reading'
+  rig.mark()
+  rig.run(12000, DRIVE, brightness=3, speed=55, limit=60)
+  assert rig.scene.target[0] == 3 and rig.levels() and rig.levels()[-1][0] == 3, rig.levels()
