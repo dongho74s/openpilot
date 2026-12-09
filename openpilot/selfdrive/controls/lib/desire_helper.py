@@ -64,8 +64,8 @@ OVERTAKE_SIGNAL_STOP_LEAD_GAP_M = 2.0
 # wait OVERTAKE_RETURN_WAIT_S in the left lane, then return when the right
 # lane is clear OVERTAKE_RETURN_BOX_M ahead and behind; if a car is inside
 # that box, stay left. The pass is NOT dead-reckoned any more (the old
-# B/C/D estimate is gone): the 10 s wait at a 20 km/h speed difference
-# already opens ~55 m to the overtaken car, so the 10 m box is a safety
+# B/C/D estimate is gone): the 7 s wait at a 20 km/h speed difference
+# already opens ~39 m to the overtaken car, so the 10 m box is a safety
 # net, not the pass measurement.
 #
 # Rear-side check (user request: keep the code in place even though the
@@ -82,7 +82,7 @@ OVERTAKE_SIGNAL_STOP_LEAD_GAP_M = 2.0
 # overtake right away — stay left instead.
 OVERTAKE_RETURN_ANNOUNCE_S = 5.0
 OVERTAKE_RETURN_ARMED_TIMEOUT_S = 3.0
-OVERTAKE_RETURN_WAIT_S = 10.0
+OVERTAKE_RETURN_WAIT_S = 7.0
 OVERTAKE_RETURN_TIMEOUT_S = 30.0
 OVERTAKE_RETURN_COOLDOWN_S = 30.0
 OVERTAKE_RETURN_BOX_M = 10.0
@@ -923,7 +923,7 @@ class DesireHelper:
         self._overtake_return_reset()
         return
       if self._return_pass_confirmed(carstate, modeldata):
-        # 10 s waited and the right lane is clear: announce the return.
+        # 7 s waited and the right lane is clear: announce the return.
         self._return_state = "announcing_right"
         self._return_timer = 0.0
         self.carrot_blinker_state = BLINKER_RIGHT

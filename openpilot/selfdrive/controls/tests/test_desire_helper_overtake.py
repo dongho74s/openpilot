@@ -7,7 +7,7 @@ A solid centre line (left lane_change_available False) blocks the overtake
 before it is even announced.
 
 The return (TestAutoOvertakeReturn) covers the trip back to the original
-(right) lane after an overtake: after 10 s in the left lane, with no car
+(right) lane after an overtake: after 7 s in the left lane, with no car
 within 10 m ahead or behind in the right lane (model box) and no slower car
 ahead in the right lane, it announces with the right blinker for 5 s, arms
 the auto-lane-change path, and hands over to the FSM. Any doubt — solid
@@ -552,7 +552,7 @@ class TestAutoOvertakeReturn:
 
     Ends in the return's "overtaking" state with the entry lane change
     finished (lane_change_state off). The overtaken lead is 70 km/h at 50 m,
-    ego 100 km/h; the return waits 10 s in the left lane and then checks
+    ego 100 km/h; the return waits 7 s in the left lane and then checks
     the right lane, so the lead's speed no longer matters here.
     """
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
@@ -580,10 +580,10 @@ class TestAutoOvertakeReturn:
     return car, radar, model
 
   def drive_to_announcing_right(self):
-    """drive_to_overtaking, then wait out the 10 s and reach "announcing_right".
+    """drive_to_overtaking, then wait out the 7 s and reach "announcing_right".
 
     The right lane is clear (no model leads), so the return confirms once
-    the 10 s wait elapses and announces with the right blinker at once.
+    the 7 s wait elapses and announces with the right blinker at once.
     """
     car, radar, model = self.drive_to_overtaking()
     for _ in range(int(OVERTAKE_RETURN_WAIT_S / DT_MDL) + 5):
@@ -617,11 +617,11 @@ class TestAutoOvertakeReturn:
     assert self.helper._return_state == "off"
     assert self.helper._return_cooldown_timer == OVERTAKE_RETURN_COOLDOWN_S
 
-  def test_waits_10s_before_returning(self):
-    # The return must wait the full 10 s in the left lane before announcing
+  def test_waits_7s_before_returning(self):
+    # The return must wait the full 7 s in the left lane before announcing
     # the right blinker, even with the right lane clear.
     car, radar, model = self.drive_to_overtaking()
-    for _ in range(int(9.0 / DT_MDL)):
+    for _ in range(int(6.0 / DT_MDL)):
       self.helper._update_overtake_return(car, model, radar, True, self.carrot_man)
     assert self.helper._return_state == "overtaking"
     assert self.helper.carrot_blinker_state != 2
@@ -630,7 +630,7 @@ class TestAutoOvertakeReturn:
     assert self.helper._return_state == "announcing_right"
 
   def test_return_ignores_radar_lead_ahead(self):
-    # The radar lead ahead no longer gates the return: with the 10 s wait
+    # The radar lead ahead no longer gates the return: with the 7 s wait
     # met and the right lane clear, the return announces even with the same
     # slow lead ahead.
     self.arm_return()
@@ -643,7 +643,7 @@ class TestAutoOvertakeReturn:
 
   def test_right_box_car_blocks_return(self):
     # BOX: a car 5 m ahead in the right lane (inside the 10 m box) blocks
-    # the return even with the 10 s wait met.
+    # the return even with the 7 s wait met.
     self.arm_return()
     self.helper._return_left_lane_timer = OVERTAKE_RETURN_WAIT_S
     car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
