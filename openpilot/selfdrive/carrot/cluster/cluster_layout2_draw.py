@@ -838,13 +838,13 @@ class Layout2DrawMixin:
              ("남은 거리", L2.format_goal_distance(g.goal_distance_m, self.is_metric).split(" ")[0] if g.goal_distance_m > 0 else "--",
               "km" if self.is_metric else "mi"),
              ("남은 시간", minutes if g.goal_time_s > 0 else "--", "분" if remaining.endswith("분") and "시간" not in remaining else "")]
-    self._l2_stat_row(cells, cx0, y0 + 26.0, inner, pal, 30.0)
-    foot_top = y0 + 92.0
+    self._l2_stat_row(cells, cx0, y0 + 24.0, inner, pal, 30.0)
+    foot_top = y0 + 86.0
     self._l2_rect(cx0, foot_top, inner, 1.0, pal.card_line)
     title, rows = L2.vehicle_card_cells(state.vehicle_info, state.trip_report, self.vehicle_slots, self.is_metric)
     picked = L2.normalize_vehicle_slots(self.vehicle_slots) != L2.VEHICLE_SLOTS_AUTO
     if rows and (title == "차량" or picked):   # the car's readings, or whatever the driver picked for the cells
-      self._l2_stat_row(rows, cx0, foot_top + 20.0, inner, pal, 22.0, max(3, min(4, len(rows))))
+      self._l2_stat_row(rows, cx0, foot_top + 19.0, inner, pal, 22.0, max(3, min(4, len(rows))))
       return
     fy = foot_top + (y0 + h - foot_top) / 2
     limit = state.speed_limit_kph
@@ -977,14 +977,14 @@ class Layout2DrawMixin:
                     pal: L2.Layout2Palette) -> None:
     """The turn after the coming one in its tab: TMAP's small bare icon and how far after the coming one."""
     code, gap = after
-    side, cy = h * 0.7, y + h / 2
-    ix = x + 16.0 + side / 2
+    side, cy = h * 0.72, y + h / 2
+    ix = x + 18.0 + side / 2
     if not self._l2_tbt(code, ix, cy, side, pal, bare=True):
       self._l2_turn_arrow(L2.turn_icon(L2.TBT_COARSE.get(code, 0)), ix, cy, 0.74 * side / 98.0, pal.fg)
     value, unit = L2.format_turn_distance(gap, self.is_metric)
-    tx = x + 16.0 + side + 10.0
-    vw = self._l2_text(value, tx, cy, 24.0, pal.fg, "semibold", spacing=-0.5)
-    self._l2_text(unit, tx + vw + 3.0, cy + 3.0, 16.0, pal.fg2, "medium")
+    tx = x + 18.0 + side + 12.0
+    vw = self._l2_text(value, tx, cy, 34.0, pal.fg, "semibold", spacing=-0.5)
+    self._l2_text(unit, tx + vw + 4.0, cy + 5.0, 20.0, pal.fg2, "medium")
   def _l2_turn_arrow(self, kind: str, cx: float, cy: float, scale: float, color) -> None:
     def T(p):
       x, y = p
@@ -1020,9 +1020,9 @@ L2_DESIGN_HEIGHT = 480.0
 L2_TBT_ICON_FILL = 0.84   # the turn icon's side over the tile's
 L2_MAP_CARD = False       # display mode 3's map in the card: left out for now (2026-12-09), mode 3 draws as 2
 L2_TBT_CARD_H = 120.0     # the turn card over the route card while navigating
-L2_TBT_TAB_W = 168.0      # the turn-after tab joined under its left end (kept clear when there is none)
-L2_TBT_TAB_H = 40.0
-L2_CARD_GAP = 14.0
+L2_TBT_TAB_W = 212.0      # the turn-after tab joined under its left end (kept clear when there is none);
+L2_TBT_TAB_H = 56.0       # about half the turn card, as TMAP's second panel is half its first
+L2_CARD_GAP = 12.0
 
 
 def _a(rgb: int, alpha: float = 1.0):
