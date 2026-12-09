@@ -164,8 +164,10 @@ KIND_VEHICLE_TINT = {"ped": (255, 200, 40), "moto": (255, 140, 40), "truck": (25
 # (owner request 2026-12-07, photo: the small pole on the road edge was too
 # small to read at a glance). Three lamps in a row — red, yellow, green —
 # in a dark housing. Yellow is never lit: the phone nav sends no yellow
-# state, so only red/green ever light.
-TRAFFIC_LIGHT_HUD_CENTER_Y = 132.0
+# state, so only red/green ever light. Lowered below the top bar (owner
+# request 2026-12-09: down a bit from the top centre, not to the screen
+# centre) so it reads at a glance without crowding the clock and status.
+TRAFFIC_LIGHT_HUD_CENTER_Y = 173.0
 TRAFFIC_LIGHT_HUD_LAMP_R = 26.0
 TRAFFIC_LIGHT_HUD_LAMP_GAP = 18.0
 TRAFFIC_LIGHT_HUD_PAD = 16.0
@@ -4446,7 +4448,7 @@ class ClusterUiRenderer:
         )
 
     def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool, left_on: bool = False, yellow_on: bool = False, remain_s: int | None = None) -> None:
-        """A big horizontal traffic light at the top centre of the screen: a
+        """A big horizontal traffic light at the top centre of the screen, lowered below the top bar: a
         dark housing with four lamps in a row (red, yellow, left-turn arrow,
         green), the photo's arrangement. Only the lamp the nav says is lit
         is bright; yellow stays dim because the nav sends no yellow state,

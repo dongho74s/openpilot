@@ -181,14 +181,14 @@ export function pathRibbon(vp, path) {
 // the road ahead. A crosswalk has no data source of its own — it is drawn from the traffic-light position,
 // so it only ever appears where a light is. No light, no crosswalk.
 export const OVERLAY_MIN_DISTANCE_M = 3.0;
-export const OVERLAY_STOP_OFFSET_M = 2.0;           // the stop line sits this far before the light itself
+export const OVERLAY_STOP_OFFSET_M = 5.0;           // the stop line sits 0.35 m before the crosswalk's near edge; the crosswalk is 4.5 m deep (세로폭 3x) ending 0.15 m before the light, so the stop line is 5.0 m before it
 export const OVERLAY_STOP_HALF_DEPTH_M = 0.25;
-export const OVERLAY_BUMP_HALF_DEPTH_M = 0.6;
+export const OVERLAY_BUMP_HALF_DEPTH_M = 1.8;       // the bump band is 3.6 m deep along the road (세로폭 3x)
 export const OVERLAY_BUMP_SDI_TYPE = 22;
 export const OVERLAY_CROSSWALK_GAP_M = 0.35;        // the crosswalk starts just past the stop line
 export const OVERLAY_CROSSWALK_END_M = 0.15;        // ... and ends just before the light itself
-export const OVERLAY_CROSSWALK_STRIPE_WIDTH_M = 1.5;    // 3x the cluster's old 0.5 m (94f4cccd6)
-export const OVERLAY_CROSSWALK_STRIPE_PITCH_M = 3.0;    // 3x the cluster's old 1.0 m
+export const OVERLAY_CROSSWALK_STRIPE_WIDTH_M = 1.0;    // the cluster's stripe width (7 stripes across the road)
+export const OVERLAY_CROSSWALK_STRIPE_PITCH_M = 1.5;    // the cluster's stripe pitch (1.0 m stripe + 0.5 m gap)
 export const OVERLAY_ROAD_WIDTH_LANES = 3.0;        // the crosswalk and the bump span three lanes, like the cluster
 export const OVERLAY_LANE_WIDTH_M = 3.6;            // the cluster's DEFAULT_LANE_WIDTH_M
 export const OVERLAY_SIGN_POLE_HEIGHT_M = 2.6;
@@ -197,11 +197,11 @@ export const OVERLAY_SIGN_LAMP_OFFSET_M = 0.28;
 export const OVERLAY_SIGN_LAMP_RADIUS_M = 0.11;
 export const OVERLAY_SIGN_HOUSING_WIDTH_M = 0.4;
 export const OVERLAY_SIGN_HOUSING_HEIGHT_M = 1.0;
-// The top-centre traffic-light HUD (the cluster's _draw_traffic_light_hud, scaled from its 1080-tall screen to
+// The top-centre traffic-light HUD (the cluster's _draw_traffic_light_hud, scaled to
 // this 480-tall design): a dark housing with red/yellow/left-arrow/green lamps in a row, and the remaining
 // seconds for the lit lamp just right of it. Centred on the scene, this far below the scene top so it clears
-// the status chip.
-export const TRAFFIC_LIGHT_HUD_TOP_OFFSET = 59;
+// the status chip (chip bottom 66 px) and reads at a glance without crowding the top bar.
+export const TRAFFIC_LIGHT_HUD_TOP_OFFSET = 100;
 export const TRAFFIC_LIGHT_HUD_LAMP_R = 11.5;
 export const TRAFFIC_LIGHT_HUD_LAMP_GAP = 8;
 export const TRAFFIC_LIGHT_HUD_PAD = 7;

@@ -739,40 +739,46 @@ const unproject = (vp, x, y) => {
   return [(x - vp.cx) * M.sceneDepth(f) / vp.focal, f];
 };
 
-test("road overlay: a red light draws the stop line, the 3x crosswalk and the sign, a bump its own band", () => {
+test("road overlay: a red light draws the stop line, the 7-stripe crosswalk and the sign, a bump its own band", () => {
   const vp = overlayVp(), path = straightPath();
   const signal = { visible: true, distanceM: 40, redOn: true, greenOn: false };
   const out = M.roadOverlay(vp, path, signal, null);
   assert.equal(out.bands.filter((b) => b.kind === 'stop').length, 1);
-  assert.equal(out.bands.filter((b) => b.kind === 'crosswalk').length, 4);
+  assert.equal(out.bands.filter((b) => b.kind === 'crosswalk').length, 7);
   assert.equal(out.bands.filter((b) => b.kind === 'bump').length, 0);
-  assert.equal(out.bands.length, 5);
+  assert.equal(out.bands.length, 8);
   const stop = out.bands.find((b) => b.kind === 'stop');
-  assert.ok(near(stop.forward, 38));
+  assert.ok(near(stop.forward, 35));  // the stop line sits ahead of the crosswalk: light - 5.0 m
   const stripes = out.bands.filter((b) => b.kind === 'crosswalk');
-  assert.ok(stripes.every((s) => near(s.forward, 39.1)));
-  // each stripe is 1.5 m wide across the road (the 3x crosswalk): its two edges at the same forward
+  assert.ok(stripes.every((s) => near(s.forward, 37.6)));  // (35.35 + 39.85) / 2
+  // each stripe is 1.0 m wide across the road and 4.5 m deep along it (세로폭 3x, like the cluster)
   for (const stripe of stripes) {
     const n = stripe.points.length / 2;
     assert.ok(Number.isInteger(n) && n >= 2);
     const [l0, f0] = unproject(vp, stripe.points[0][0], stripe.points[0][1]);
     const [l1, f1] = unproject(vp, stripe.points[stripe.points.length - 1][0], stripe.points[stripe.points.length - 1][1]);
     assert.ok(near(f0, f1, 0.01), `stripe edges at the same forward: ${f0} vs ${f1}`);
-    assert.ok(near(Math.abs(l1 - l0), 1.5, 0.01), `stripe width ${Math.abs(l1 - l0)}`);
+    assert.ok(near(Math.abs(l1 - l0), 1.0, 0.01), `stripe width ${Math.abs(l1 - l0)}`);
   }
+  // the crosswalk is 4.5 m deep along the road: its stripes run from 35.35 m to 39.85 m
+  const allFwd = stripes.flatMap((s) => s.points.map(([x, y]) => unproject(vp, x, y)[1]));
+  assert.ok(near(Math.min(...allFwd), 35.35, 0.05) && near(Math.max(...allFwd), 39.85, 0.05));
   // the stripes span the same 3-lane width as the cluster's crosswalk
   const allLat = stripes.flatMap((s) => s.points.map(([x, y]) => unproject(vp, x, y)[0]));
-  assert.ok(near(Math.min(...allLat), -5.25, 0.01) && near(Math.max(...allLat), 5.25, 0.01));
+  assert.ok(near(Math.min(...allLat), -5.0, 0.01) && near(Math.max(...allLat), 5.0, 0.01));
   // the sign stands at the right edge of the ego lane at the light, red lit
   assert.ok(near(out.sign.lateral, 2.7));
   assert.equal(out.sign.forward, 40);
   assert.equal(out.sign.redOn, true);
   assert.equal(out.sign.greenOn, false);
-  // a speed bump at 60 m adds its own band
+  // a speed bump at 60 m adds its own band, 3.6 m deep along the road (세로폭 3x)
   const bumped = M.roadOverlay(vp, path, signal, { distanceM: 60 });
   assert.equal(bumped.bands.filter((b) => b.kind === 'bump').length, 1);
   assert.ok(near(bumped.bands.find((b) => b.kind === 'bump').forward, 60));
-  assert.equal(bumped.bands.length, 6);
+  assert.equal(bumped.bands.length, 9);
+  const bump = bumped.bands.find((b) => b.kind === 'bump');
+  const bumpFwd = bump.points.map(([x, y]) => unproject(vp, x, y)[1]);
+  assert.ok(near(Math.min(...bumpFwd), 58.2, 0.05) && near(Math.max(...bumpFwd), 61.8, 0.05));
 });
 
 test("road overlay: nothing without a visible light in range, and nothing without a path", () => {
@@ -869,6 +875,27 @@ test("traffic-light HUD: the camera yellow preparation lights the yellow lamp al
     M.trafficLightHud({ visible: true, distanceM: 40, redOn: true, redValid: true, redRemainSec: 15 }, false),
     { redOn: true, greenOn: false, leftOn: false, remainS: 15 });
   assert.equal(M.trafficLightHud(null, false), null);
+});
+
+test("the traffic-light HUD sits below the status chip", async () => {
+  const { PrettyRenderer } = await import("../src/features/drive/contents/traverse_live/pretty_view.js");
+  const rects = [];
+  const r = Object.create(PrettyRenderer.prototype);
+  r.layout = { scene: M.sceneViewport(520, 0, 880, 480) };
+  r.p = {
+    rounded(x, y, w, h) { rects.push({ x, y, w, h }); },
+    circle() {},
+    text() { return 20; },
+  };
+  r.ctx = { beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {} };
+  const pal = { fg3: [100, 100, 100, 1] };
+  r.drawTrafficLightHud({ redOn: true, greenOn: false, leftOn: false, yellowOn: false, remainS: 20 }, pal);
+  assert.equal(rects.length, 1);
+  const [housing] = rects;
+  // centred on the scene, lowered below the status chip (chip bottom 66 px in the wide layout)
+  assert.ok(near(housing.x + housing.w / 2, 960, 0.01));
+  assert.ok(near(housing.y, M.TRAFFIC_LIGHT_HUD_TOP_OFFSET - (M.TRAFFIC_LIGHT_HUD_LAMP_R * 2 + M.TRAFFIC_LIGHT_HUD_PAD * 2) / 2, 0.01));
+  assert.ok(housing.y >= 66 + 10, `HUD top ${housing.y} clears the chip`);
 });
 
 test("prettyInput lights the yellow lamp from longitudinalPlan, and only while it is fresh", () => {

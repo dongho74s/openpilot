@@ -195,7 +195,7 @@ def test_traffic_light_draws_stop_line_and_sign_on_red() -> None:
   assert len(scene.road_overlays) == 8  # 1 stop line + 7 crosswalk stripes
   strip = scene.road_overlays[0]
   assert strip.color[:3] == (255, 255, 255)
-  stop_y = render_scene_forward_m(38.0, state)  # the light minus the 2 m stop-line offset
+  stop_y = render_scene_forward_m(35.0, state)  # the light minus the 5 m stop-line offset (4.5 m crosswalk + 0.35 m gap + 0.15 m end)
   assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(stop_y - 0.25)
   assert max(point.y for point in (*strip.left, *strip.right)) == pytest.approx(stop_y + 0.25)
   assert scene.traffic_light_sign is not None
@@ -209,14 +209,14 @@ def test_traffic_light_draws_crosswalk_with_the_stop_line() -> None:
   traffic = NaviTrafficLightInfo(distance_m=40, red_on=True, meta=_navi_meta())
   state = _state(model_path=_model_path(), navi_live=_navi_live(traffic_light=traffic))
   scene = build_cluster_scene(state)
-  stop_y = render_scene_forward_m(38.0, state)
-  cross_near_y = render_scene_forward_m(38.35, state)  # stop line + 0.35 m gap
+  stop_y = render_scene_forward_m(35.0, state)
+  cross_near_y = render_scene_forward_m(35.35, state)  # stop line + 0.35 m gap
   cross_far_y = render_scene_forward_m(39.85, state)  # the light minus 0.15 m
   stripes = scene.road_overlays[1:]
   assert len(stripes) == 7
   for stripe in stripes:
     assert stripe.color[:3] == (255, 255, 255)
-    # each stripe runs along the road: ~1.0 m wide across, ~1.5 m deep along it
+    # each stripe runs along the road: ~1.0 m wide across, ~4.5 m deep along it (세로폭)
     assert max(point.y for point in (*stripe.left, *stripe.right)) == pytest.approx(cross_far_y)
     assert min(point.y for point in (*stripe.left, *stripe.right)) == pytest.approx(cross_near_y)
     assert max(point.x for point in (*stripe.left, *stripe.right)) - min(
@@ -268,8 +268,8 @@ def test_speed_bump_draws_an_amber_strip_not_a_sign() -> None:
   strip = scene.road_overlays[0]
   assert strip.color[:3] == (244, 172, 54)  # amber band across the road, never a speed-limit sign
   bump_y = render_scene_forward_m(60.0, state)
-  assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y - 0.6)
-  assert max(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y + 0.6)
+  assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y - 1.8)
+  assert max(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y + 1.8)
   assert max(point.x for point in (*strip.left, *strip.right)) - min(
     point.x for point in (*strip.left, *strip.right)
   ) == pytest.approx(3.6 * 3.0)
@@ -285,7 +285,7 @@ def test_secondary_sdi_speed_bump_is_used_when_primary_is_not_a_bump() -> None:
   assert len(scene.road_overlays) == 1
   bump_y = render_scene_forward_m(45.0, state)
   strip = scene.road_overlays[0]
-  assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y - 0.6)
+  assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y - 1.8)
 
 
 def test_no_navi_data_draws_no_overlays_and_no_sign() -> None:
@@ -432,7 +432,7 @@ def test_traffic_light_hud_lights_only_the_red_lamp_on_red(monkeypatch) -> None:
   # dark housing centred at the top centre of the screen, widened for the left-turn arrow
   assert len(housing) == 1
   assert housing[0][0] == pytest.approx(960.0 - 147.0)
-  assert housing[0][1] == pytest.approx(132.0 - 42.0)
+  assert housing[0][1] == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_CENTER_Y - 42.0)
   lamps = [c for c in circles if c[1] == pytest.approx(cluster_renderer.TRAFFIC_LIGHT_HUD_LAMP_R)]
   assert len(lamps) == 3  # red, yellow, green in a row
   assert [c[0].x for c in lamps] == [855.0, 925.0, 1065.0]

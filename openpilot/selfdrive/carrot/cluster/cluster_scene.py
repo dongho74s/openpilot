@@ -1748,11 +1748,13 @@ def cruise_follow_distance_marker_m(state: ClusterUiState) -> float | None:
 
 
 TRAFFIC_LIGHT_MIN_DISTANCE_M = 3.0
-TRAFFIC_LIGHT_STOP_LINE_OFFSET_M = 2.0  # the stop line sits this far before the light itself
+# The stop line sits 0.35 m before the crosswalk's near edge. The crosswalk is 4.5 m deep along the road
+# (세로폭 3x, owner request 2026-12-09) ending 0.15 m before the light, so the stop line is 5.0 m before it.
+TRAFFIC_LIGHT_STOP_LINE_OFFSET_M = 5.0
 SPEED_BUMP_SDI_TYPE = 22
 ROAD_OVERLAY_LAYER_M = PATH_HEIGHT_M + 0.117  # just above the planned-path ribbon, like the follow marker
 STOP_LINE_HALF_DEPTH_M = 0.25
-SPEED_BUMP_HALF_DEPTH_M = 0.6
+SPEED_BUMP_HALF_DEPTH_M = 1.8  # the bump band is 3.6 m deep along the road (세로폭 3x, owner request 2026-12-09)
 SPEED_BUMP_ROAD_WIDTH_LANES = 3.0
 CROSSWALK_GAP_AFTER_STOP_M = 0.35  # the crosswalk starts just past the stop line
 CROSSWALK_END_BEFORE_LIGHT_M = 0.15  # ... and ends just before the light itself
