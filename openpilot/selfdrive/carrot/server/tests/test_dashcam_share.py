@@ -18,8 +18,12 @@ REAL_PLAYER_TIMELINE = share.player_timeline
 
 @pytest.fixture(autouse=True)
 def _player_shows_the_log_times(monkeypatch):
-  """Synthetic segments have no player MP4: the player shows their frames at the log's times from 0."""
-  monkeypatch.setattr(share, "player_timeline", lambda segment, root, eofs: (sb.frame_times(eofs), None))
+  """Synthetic segments have no player MP4: the player shows their frames at the log's times from 0, and its
+  length runs to one frame past the last (as ffmpeg's copy of a qcamera.ts without audio)."""
+  def timeline(segment, root, eofs):
+    times = sb.frame_times(eofs)
+    return times, times[-1] + 1 / sb.FPS
+  monkeypatch.setattr(share, "player_timeline", timeline)
 FRAME_NS = 50_000_000
 T0 = 10_000_000_000
 
@@ -471,6 +475,50 @@ def test_the_next_segment_starts_where_the_share_sheet_ends_this_one():
   assert inside == [sb.SegmentSpan(f"{ROUTE}--3", 1015, 1199)]   # ends before the sheet's boundary: none of --4
   across = sb.plan_spans(segs, f"{ROUTE}--3", 51.0, 62.0, times.__getitem__, start_length=lambda: 61.115)
   assert across == [sb.SegmentSpan(f"{ROUTE}--3", 1015, 1199), sb.SegmentSpan(f"{ROUTE}--4", 0, 17)]
+
+
+def test_the_sheets_end_of_a_short_segment_is_where_the_next_one_starts():
+  # A 1 s segment: the sheet draws its end at 1.0 s, so 0..10 s is its 20 frames and the next segment's first 9 s.
+  segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
+  times = {f"{ROUTE}--3": even(20), f"{ROUTE}--4": even(1200)}
+  spans = sb.plan_spans(segs, f"{ROUTE}--3", 0.0, 10.0, times.__getitem__, start_length=lambda: 1.0)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 0, 19), sb.SegmentSpan(f"{ROUTE}--4", 0, 179)]
+  # Where the segment's end is not known, the range stays in it.
+  with pytest.raises(sb.ShareBundleError, match="end is not known"):
+    sb.plan_spans(segs, f"{ROUTE}--3", 0.0, 10.0, times.__getitem__, start_length=lambda: None)
+  assert sb.plan_spans(segs, f"{ROUTE}--3", 0.0, 1.0, times.__getitem__, start_length=lambda: None) == \
+    [sb.SegmentSpan(f"{ROUTE}--3", 0, 19)]
+
+
+def test_a_range_may_start_in_the_audio_after_the_last_frame():
+  # Video to 60.244 s, the player (and the sheet) to 62.601 s: 61..71 s is the next segment's first 8.4 s.
+  segs = [f"{ROUTE}--3", f"{ROUTE}--4"]
+  times = {f"{ROUTE}--3": [0.244 + i / sb.FPS for i in range(1200)], f"{ROUTE}--4": even(1200)}
+  spans = sb.plan_spans(segs, f"{ROUTE}--3", 61.0, 71.0, times.__getitem__, start_length=lambda: 62.601)
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--4", 0, 167)]
+  with pytest.raises(sb.ShareBundleError, match="past the segment"):
+    sb.plan_spans(segs, f"{ROUTE}--3", 62.6, 72.0, times.__getitem__, start_length=lambda: 62.601)
+
+
+def test_the_last_segments_slack_counts_from_its_last_frame():
+  # Video to 60.244 s, player to 61.115 s, no next segment: the slack is 1 s past the video, not past the player.
+  times = [0.244 + i / sb.FPS for i in range(1200)]
+  seg = [f"{ROUTE}--3"]
+  assert sb.plan_spans(seg, seg[0], 51.0, 61.115, lambda n: times, start_length=lambda: 61.115) == \
+    [sb.SegmentSpan(seg[0], 1015, 1199)]
+  assert sb.plan_spans(seg, seg[0], 51.0, 61.2, lambda n: times, start_length=lambda: 61.115)[-1].last == 1199
+  with pytest.raises(sb.ShareBundleError, match="not on the device"):
+    sb.plan_spans(seg, seg[0], 51.0, 62.0, lambda n: times, start_length=lambda: 61.115)
+
+
+def test_the_sheets_end_reaches_the_plan(tmp_path, monkeypatch):
+  # The sheet drew the end at 2.0 s of a 3 s segment: 1..4 s takes 1..2 s here and the rest from the next segment.
+  root = _make_route(tmp_path, [3, 4])
+  _, _, spans, _ = share.build_bundle(f"{ROUTE}--3", 1.0, 4.0, root=str(root), sheet_end=2.0,
+                                      reader=lambda p, stop: synthetic_segment(frames=60))
+  assert spans == [sb.SegmentSpan(f"{ROUTE}--3", 20, 39), sb.SegmentSpan(f"{ROUTE}--4", 0, 39)]
+  assert [share._sheet_end(v) for v in (61.1, "1.5", None, "x", float("nan"), 0, -1, 181, True)] == \
+    [61.1, 1.5, None, None, None, None, None, None, None]
 
 
 def test_a_retimed_player_video_shares_the_frames_it_shows(tmp_path, monkeypatch):

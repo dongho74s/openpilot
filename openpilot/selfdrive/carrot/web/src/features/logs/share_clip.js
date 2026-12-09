@@ -92,7 +92,7 @@ function toast(message, tone = "") {
 // Pure window math, exported for tests: the range [start, end) in seconds from the segment's start.
 export function clipShareWindow({ center, length, segmentLength, hasNext }) {
   // The player's length, which can run past a minute (video that starts late, a copy played slower); a clip is still at most a minute.
-  const segLen = Number.isFinite(segmentLength) && segmentLength > 1 ? Math.min(segmentLength, MAX_PLAYER_S) : SEGMENT_S;
+  const segLen = Number.isFinite(segmentLength) && segmentLength > 0 ? Math.min(segmentLength, MAX_PLAYER_S) : SEGMENT_S;
   const maxEnd = segLen + (hasNext ? SEGMENT_S : 0);
   const len = Math.min(length, maxEnd);
   const latestStart = Math.min(segLen - 1, maxEnd - len);
@@ -332,6 +332,8 @@ export function openClipShareSheet(options = {}) {
           segment,
           start: range.start,
           end: range.end,
+          // where this sheet drew the segment's end: the comma starts the next segment exactly there
+          segmentLength: range.segmentLength,
           title: titleInput.value.trim(),
           note: noteInput.value.trim(),
           original: originalBox.checked,

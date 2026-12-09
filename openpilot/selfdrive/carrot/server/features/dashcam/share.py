@@ -18,6 +18,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -509,12 +510,14 @@ def default_reader(path: str, should_stop: Callable[[], bool] = lambda: False) -
 def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASHCAM_ROOT,
                  reader: Callable[..., Iterable[Any]] = default_reader,
                  should_stop: Callable[[], bool] = lambda: False,
-                 original: bool = True) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[SourcePiece]]:
+                 original: bool = True,
+                 sheet_end: float | None = None) -> tuple[bytes, dict[str, Any], list[sb.SegmentSpan], list[SourcePiece]]:
   """Driving data for the range (gzip JSON and its meta) plus the pieces of video that hold it.
 
   The range is on the player's clock for ``segment``: each of its frames where the player shows it, and the next
-  segment from the player's length of it on, as the share sheet draws it (player_timeline). With ``original`` the
-  same camera frames go from fcamera.hevc when every segment of the range has it and it lines up with the log.
+  segment from where the share sheet drew the end of this one (``sheet_end``, the player's length; without it the
+  MP4's own length, player_timeline). With ``original`` the same camera frames go from fcamera.hevc when every
+  segment of the range has it and it lines up with the log.
   """
   logs: dict[str, tuple[list[Any], list[int]]] = {}
   start_length: list[float | None] = [None]
@@ -535,7 +538,7 @@ def build_bundle(segment: str, start_s: float, end_s: float, *, root: str = DASH
   try:
     try:
       spans = sb.plan_spans(route_segments(segment, root), segment, start_s, end_s, frame_times,
-                            start_length=lambda: start_length[0])
+                            start_length=lambda: sheet_end if sheet_end is not None else start_length[0])
     except sb.ShareBundleError as exc:
       raise ShareError(_plan_message(str(exc))) from exc
     sources = [low_piece(os.path.join(root, s.name), len(logs[s.name][1]), s) for s in spans]
@@ -573,6 +576,7 @@ def _plan_message(code: str) -> str:
     "clip too long": "최대 60초까지 공유할 수 있어요.",
     "start is past the segment": "시작 위치가 구간 밖이에요.",
     "the range runs into a segment that is not on the device": "다음 구간이 기기에 없어서 그만큼 공유할 수 없어요.",
+    "the segment's end is not known": "이 구간의 끝을 확인하지 못해 다음 구간까지 이어서 공유할 수 없어요.",
     "the log does not cover the range": "주행 기록에 이 구간의 일부 프레임이 없어요. 범위를 조금 옮겨 보세요.",
     "the video restarted inside the segment": "이 구간은 녹화가 중간에 다시 시작돼서 영상과 기록을 맞출 수 없어요. 다른 구간을 골라 주세요.",
   }.get(code, "범위를 확인해 주세요.")
@@ -818,7 +822,7 @@ async def run_share(job: dict[str, Any], *, root: str = DASHCAM_ROOT, server: st
     _set(job, phase=PHASE_BUILDING, message="주행 기록을 읽는 중", percent=3)
     data, meta, spans, sources = await _guard(_run_in_thread(
       lambda: build_bundle(job["segment"], job["start"], job["end"], root=root, reader=reader, should_stop=onroad,
-                           original=bool(job.get("original", True)))), onroad)
+                           original=bool(job.get("original", True)), sheet_end=job.get("segmentLength"))), onroad)
     _set(job, video=meta.get("video") or VIDEO_LOW)
     try:
       await _guard(_upload(job, server, data, meta, spans, sources, made, shares_path, poll_interval, onroad), onroad)
@@ -1037,6 +1041,17 @@ def _number(value: Any) -> float:
   return out
 
 
+def _sheet_end(value: Any) -> float | None:
+  """Where the share sheet drew the start segment's end (the player's length), when it says so sensibly."""
+  if isinstance(value, bool):
+    return None
+  try:
+    out = float(value)
+  except (TypeError, ValueError):
+    return None
+  return out if math.isfinite(out) and 0 < out <= MAX_PLAYER_S else None
+
+
 async def api_share_start(request: web.Request) -> web.Response:
   global _job
   body = await _body(request)
@@ -1051,7 +1066,7 @@ async def api_share_start(request: web.Request) -> web.Response:
     "id": uuid.uuid4().hex[:12], "phase": PHASE_BUILDING, "message": "준비 중", "percent": 0, "url": "", "error": "",
     "segment": segment, "start": start, "end": end, "title": one_line(body.get("title"), TITLE_MAX),
     "note": one_line(body.get("note"), NOTE_MAX), "device": device_hash(), "started": time.time(), "updated": time.time(),
-    "original": body.get("original", True) is not False, "video": "",
+    "original": body.get("original", True) is not False, "video": "", "segmentLength": _sheet_end(body.get("segmentLength")),
   }
   task = asyncio.get_running_loop().create_task(run_share(_job))
   _job["_task"] = task

@@ -99,7 +99,7 @@ END_SLACK_S = 1.0   # the player's length can run past the last frame (an audio 
 
 def plan_spans(route_segments: list[str], start_segment: str, start_s: float, end_s: float,
                frame_times: Callable[[str], list[float]],
-               start_length: Callable[[], float | None] = lambda: None) -> list[SegmentSpan]:
+               start_length: Callable[[], float | None] | None = None) -> list[SegmentSpan]:
   """Turn a range given relative to ``start_segment`` into per-segment frame spans.
 
   Times are the player's clock. The player shows qcamera.ts copied as it is, so each frame plays at its own
@@ -107,9 +107,12 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
   dropped leaves a gap in time, not a shift. ``frame_times(name)`` gives the time of every frame of a
   segment's video from its first frame, in seconds; it is asked only for segments the range reaches. A frame
   is in the range when its time is within half a frame of [start, end). The next segment's first frame comes
-  one frame after the last one of this segment, and for the start segment no sooner than ``start_length()``,
-  the player's length of it (asked after its frame times): the share sheet draws the segment's end there, and
-  audio running on past the last frame must not let the next segment's video into a range that ends before it. ``route_segments`` lists the route's segment folder names in
+  one frame after the last one of this segment. The start segment ends where ``start_length()`` says (asked
+  after its frame times): where the share sheet drew its end, the player's length of it. Its frames past that
+  are not in the range, a start past it is refused, and the next segment starts there, so audio running on past
+  the last frame never lets the next segment's video into a range that ends before it on the sheet. When it says
+  None (not known) the range may not run into the next segment; without ``start_length`` the start segment ends
+  one frame after its last frame, like the others. ``route_segments`` lists the route's segment folder names in
   order. The range may run into the following segments but never skips a missing one. Past the last segment on
   the device, a range ending within END_SLACK_S of its last frame ends there (the player plays audio that long).
   """
@@ -141,24 +144,37 @@ def plan_spans(route_segments: list[str], start_segment: str, start_s: float, en
   spans: list[SegmentSpan] = []
   offset = 0
   clock = 0.0  # where this segment's first frame plays on the start segment's clock
+  known_end = True
   while True:
     if offset >= MAX_SPANS:
       raise ShareBundleError("the log does not cover the range")
     name = segment_at(offset)
     times = [clock + t for t in frame_times(name)]
-    first = bisect.bisect_left(times, start_s - half)
-    last = bisect.bisect_left(times, end_s - half) - 1
-    if offset == 0 and first >= len(times):
-      raise ShareBundleError("start is past the segment")
-    if first <= last:
-      spans.append(SegmentSpan(name, first, last))
     if not times:
       raise ShareBundleError("the log does not cover the range")
-    clock = times[-1] + 1.0 / FPS
+    video_end = times[-1] + 1.0 / FPS
+    segment_end = video_end
     if offset == 0:
-      clock = max(clock, start_length() or 0.0)
-    if clock >= end_s - half or (not has(offset + 1) and end_s - clock <= END_SLACK_S):
+      sheet_end = start_length() if start_length else video_end
+      if sheet_end is None:
+        known_end = False
+      else:
+        segment_end = sheet_end
+      if start_s >= segment_end - half:
+        raise ShareBundleError("start is past the segment")
+    first = bisect.bisect_left(times, start_s - half)
+    last = bisect.bisect_left(times, min(end_s, segment_end) - half) - 1
+    if first <= last:
+      spans.append(SegmentSpan(name, first, last))
+    clock = segment_end
+    if end_s - half <= clock:
       break
+    if not has(offset + 1):
+      if end_s - video_end <= END_SLACK_S:
+        break   # the player's audio can run on a little past the last frame of the route's last segment
+      raise ShareBundleError("the range runs into a segment that is not on the device")
+    if not known_end:
+      raise ShareBundleError("the segment's end is not known")
     offset += 1
   # The times decide which frames, but the clip is held to the frame limits: a range of exactly 60 s whose frames
   # run a little fast can hold 1201, and one with dropped frames fewer than asked.

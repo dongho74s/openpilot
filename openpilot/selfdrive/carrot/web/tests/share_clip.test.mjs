@@ -38,3 +38,8 @@ test("a player video longer than a minute can be shared to its end", () => {
   assert.deepEqual([w.start, w.end], [80, 90]);
   assert.deepEqual(clipShareWindow({ center: 120, length: 20, segmentLength: 120.438, hasNext: false }).start, 100);
 });
+
+test("a very short segment keeps its own length as the boundary", () => {
+  const w = clipShareWindow({ center: 0.5, length: 10, segmentLength: 1, hasNext: true });
+  assert.deepEqual([w.start, w.end, w.segmentLength, w.maxEnd], [0, 10, 1, 61]);
+});
