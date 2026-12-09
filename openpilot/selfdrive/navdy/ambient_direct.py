@@ -69,6 +69,9 @@ CAMERA_WARMUP_S = 5.0         # camerad's auto-exposure after a start: 0.02 %, 0
                               # at night (all 16 drives 12/06-12/09), which would read as sunshine; then it overshoots
                               # on the dark side for about 10 s. Meanwhile the car's sensor or the sun decides.
 CAMERA_HOLD_S = 10.0          # a camera that stops (no restart seen yet) keeps its last value this long
+CAMERA_FPS = 20               # wideRoadCameraState frames per second
+CAMERA_RESTART_CHECK_S = 1.0  # over a gap longer than this, a frame id that advanced less than half of CAMERA_FPS per
+                              # second is a new session too (its first ids seen may be at or past the last ones seen)
 MIN_EXPOSURE = 0.05           # % (bright sun reads 0)
 
 
@@ -95,11 +98,14 @@ class CameraBrightness:
   def update(self, exposure, now: float, frame=None) -> int | None:
     """Zone 1 % from the camera, `exposure` being its exposure % and `frame` its frame id (None: no fresh camera).
     None when there is no camera value: before the first one, while a new camera session settles (a camerad start:
-    its frame ids begin again near 0, or a gap over CAMERA_GAP_S), and CAMERA_HOLD_S after the last one."""
+    its frame ids begin again near 0, so they go back or advance too little for the time; or a gap over CAMERA_GAP_S),
+    and CAMERA_HOLD_S after the last one."""
     if _exposure_ok(exposure):
       frame = frame if isinstance(frame, int) and not isinstance(frame, bool) and frame >= 0 else None
-      restarted = (self.sample_at is None or not 0 <= now - self.sample_at <= CAMERA_GAP_S
-                   or (frame is not None and self.frame is not None and frame < self.frame))
+      gap = now - self.sample_at if self.sample_at is not None else None
+      restarted = gap is None or not 0 <= gap <= CAMERA_GAP_S
+      if not restarted and frame is not None and self.frame is not None:
+        restarted = frame < self.frame or (gap > CAMERA_RESTART_CHECK_S and frame - self.frame < gap * CAMERA_FPS / 2)
       if restarted:
         # A new camerad session: its first seconds read like daylight, and the old session's value may be stale.
         self.started_at, self.level, self.value, self.value_at = now, None, None, None

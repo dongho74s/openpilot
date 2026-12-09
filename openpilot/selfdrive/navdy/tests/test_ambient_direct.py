@@ -229,6 +229,19 @@ def test_a_quick_camerad_restart_is_caught_by_its_frame_ids():
   assert stalled in (2, 3)
 
 
+def test_a_restart_right_after_a_start_is_caught_though_its_frame_ids_do_not_go_back():
+  """Codex review 6: the bridge saw id 2 of a session that restarted at once; the new one's first id seen was 2 again."""
+  camera = CameraBrightness()
+  assert camera.update(0.02, 0.0, 2) is None
+  seen = [camera.update(0.02, 4.8, 2), camera.update(0.02, 5.0, 6), camera.update(0.25, 6.0, 26), camera.update(5.0, 7.0, 46)]
+  assert seen == [None] * 4, 'a new session settling: never 50 % at night'
+  now, frame = 7.0, 46
+  for _ in range(60):
+    now, frame = round(now + 0.1, 6), frame + 2
+    value = camera.update(12.0, now, frame)
+  assert value in (2, 3)
+
+
 def test_zone1_brightness_comes_from_the_camera_once_it_settles(make):
   w = world()
   clock = NS(now=1000.0)

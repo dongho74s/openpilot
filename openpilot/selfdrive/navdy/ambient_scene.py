@@ -210,6 +210,9 @@ class AmbientScene:
     self.fade_started = 0
     self.fade_ms = 0
     self.last_brightness = -1
+    # zone 1 of the steady low-light warning's last packet. The HUD compared with last_brightness, which the 5 s sync also
+    # sets during the warning without sending: a change it saw first (3 -> 2 % at night) never went out (Codex review 5).
+    self.warning_sent = -1
     self.last_gear = ''
     self.exit_courtesy = False
     self.exit_skipped_at = 0
@@ -721,8 +724,10 @@ class AmbientScene:
         self._send(brightness_packet(True, brightness, self._warning2()))
         self.warning_started = self.low_light_warning = True
         self.day_dimmed = False
-      elif self.last_brightness < 0 or abs(brightness - self.last_brightness) >= BRIGHTNESS_UPDATE_DELTA:
+        self.warning_sent = brightness
+      elif self.warning_sent < 0 or abs(brightness - self.warning_sent) >= BRIGHTNESS_UPDATE_DELTA:
         self._send(brightness_packet(True, brightness, self._warning2()))
+        self.warning_sent = brightness
       self.last_brightness = brightness
       self.timers.post('blink', self.now, LOW_LIGHT_CHECK_MS)
       return
@@ -741,6 +746,7 @@ class AmbientScene:
   def _stop_blink(self):
     self.timers.cancel('blink', 'warning_start')
     self.warning_started = self.low_light_warning = self.day_dimmed = False
+    self.warning_sent = -1
 
   def _restore_fade(self):
     """beginRestoreFade (v198): the profile's fade back to the driving light, then brightness polling 5 s later."""
@@ -772,8 +778,7 @@ class AmbientScene:
       return
     brightness = self._active1()
     if self.warning_started:
-      # The warning's own steps send zone 1 (_run_blink) and keep last_brightness as what they sent. The HUD set it here
-      # without sending, so a change below LOW_LIGHT (3 -> 2 % at night) that this sync saw first never went out.
+      self.last_brightness = brightness   # the HUD's reading, for the sync after the warning (see warning_sent)
       return
     if not force and self.last_brightness >= 0 and abs(brightness - self.last_brightness) < BRIGHTNESS_UPDATE_DELTA:
       return

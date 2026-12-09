@@ -367,3 +367,23 @@ def test_a_night_brightness_change_during_a_warning_reaches_the_module():
   rig.mark()
   rig.run(3000, DRIVE, brightness=2, speed=70, limit=60)
   assert rig.levels() and rig.levels()[-1][0] == 2, rig.levels()
+
+
+def test_the_light_follows_the_camera_again_after_a_night_warning():
+  """Codex review 6: a warning that ended between the sync and its next check left zone 1 at 2 % for good."""
+  rig = driving(brightness=3)
+  rig.run(2500, DRIVE, brightness=3, speed=70, limit=60)
+  due = rig.scene.timers.due
+  for _ in range(60):
+    if 200 < due['brightness_sync'] - rig.now <= 400:
+      break
+    rig.run(200, DRIVE, brightness=3, speed=70, limit=60)
+  else:
+    raise AssertionError('the brightness sync never came due')
+  due['blink'] = due['brightness_sync'] + 10_000   # no steady check before the warning ends
+  rig.run(400, DRIVE, brightness=2, speed=70, limit=60)    # the sync sees 2 % first, nothing sends it
+  rig.run(4000, DRIVE, brightness=2, speed=55, limit=60)   # the warning ends: the restore fade goes to 2 %
+  assert not rig.scene.overspeed
+  rig.mark()
+  rig.run(12000, DRIVE, brightness=3, speed=55, limit=60)
+  assert rig.scene.target[0] == 3 and rig.levels() and rig.levels()[-1][0] == 3, rig.levels()
