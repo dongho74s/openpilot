@@ -175,6 +175,18 @@ def test_every_turn_icon_is_in_the_assets():
       (theme, folder.name)
 
 
+def test_the_arrival_strip_reads_arrival_distance_and_time():
+  g = HudRouteGuidance(420, 1, "국제여객터미널", 19921, 1777, "navdy")
+  arrival, distance, remaining = L2.route_strip_parts(g, True, now_epoch_s=0.0)
+  assert arrival == [("도착", "label"), (L2.arrival_text(1777, 0.0), "value")]
+  assert distance == [("19.9", "value"), ("km", "unit")] and remaining == [("30", "value"), ("분", "unit")]
+  assert L2.route_strip_parts(g, False, 0.0)[1] == [("12.4", "value"), ("mi", "unit")]
+  assert L2.route_strip_parts(replace(g, goal_time_s=3900), True, 0.0)[2] == \
+    [("1", "value"), ("시간", "unit"), ("5", "value"), ("분", "unit")]
+  assert L2.route_strip_parts(replace(g, goal_distance_m=0, goal_time_s=0), True, 0.0) == \
+    [[("도착", "label"), ("--", "value")], [("--", "value")], [("--", "value")]]
+
+
 def test_times_round_like_the_car_and_use_the_cluster_clock_form():
   assert L2.display_speed(60.5, True) == 61 and L2.display_speed(100.0, False) == 62
   assert L2.remaining_minutes_text(1777) == "30분" and L2.remaining_minutes_text(3900) == "1시간 5분"

@@ -699,9 +699,13 @@ class Layout2DrawMixin:
       self._l2_joined_frame(x0, y0, w, L2_TBT_CARD_H, L2_TBT_TAB_W, L2_TBT_TAB_H, pal, 26.0)
       self._l2_next_turn(after, x0, y0 + L2_TBT_CARD_H, L2_TBT_TAB_W, L2_TBT_TAB_H, pal)
     self._l2_tbt_card(state, pal, x0, y0, w, L2_TBT_CARD_H)
+    # the car's readings in the middle; arrival, distance and time small at the bottom
     y1 = y0 + L2_TBT_CARD_H + L2_TBT_TAB_H + L2_CARD_GAP
-    self._l2_card_frame(x0, y1, w, y0 + h - y1, pal, 26.0)
-    self._l2_route_card(state, pal, x0, y1, w, y0 + h - y1)
+    strip_y = y0 + h - L2_ROUTE_STRIP_H
+    self._l2_card_frame(x0, y1, w, strip_y - L2_CARD_GAP - y1, pal, 24.0)
+    self._l2_navi_car_card(state, pal, x0, y1, w, strip_y - L2_CARD_GAP - y1)
+    self._l2_card_frame(x0, strip_y, w, L2_ROUTE_STRIP_H, pal, L2_ROUTE_STRIP_H / 2)
+    self._l2_route_strip(state, pal, x0, strip_y, w, L2_ROUTE_STRIP_H)
 
   def _l2_card_frame(self, x0, y0, w, h, pal: L2.Layout2Palette, radius: float = 30.0) -> None:
     if not self._layout2_is_dark():
@@ -826,33 +830,46 @@ class Layout2DrawMixin:
     self._l2_text(self._l2_ellipsize(road, 21.0, "medium", x0 + w - 22.0 - tx), tx, cy0 + 60.0, 21.0, pal.fg2, "medium")
     self._l2_bar(tx, cy0 + 79.0, x0 + w - 22.0 - tx, 5.0, self._l2_view.turn_progress, pal.line, pal.accent)
 
-  def _l2_route_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
-    """Arrival, remaining distance and time in big numbers; under them the car's own readings
-    (ClusterHudVehicleSlot1..4) when it reports any, otherwise the limit here and where the guidance comes from."""
-    g = state.route_guidance
+  def _l2_navi_car_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
+    """While navigating: the car's own readings (ClusterHudVehicleSlot1..4) when it reports any or the driver picked
+    cells, otherwise the limit here and where the guidance comes from."""
     cx0, inner = x0 + 30.0, w - 60.0
-    remaining = L2.remaining_minutes_text(g.goal_time_s)
-    minutes = remaining[:-1] if remaining.endswith("분") and "시간" not in remaining else remaining
-    cells = [("도착", L2.arrival_text(g.goal_time_s) if g.goal_time_s > 0 else "--", ""),
-             ("남은 거리", L2.format_goal_distance(g.goal_distance_m, self.is_metric).split(" ")[0] if g.goal_distance_m > 0 else "--",
-              "km" if self.is_metric else "mi"),
-             ("남은 시간", minutes if g.goal_time_s > 0 else "--", "분" if remaining.endswith("분") and "시간" not in remaining else "")]
-    self._l2_stat_row(cells, cx0, y0 + 24.0, inner, pal, 30.0)
-    foot_top = y0 + 86.0
-    self._l2_rect(cx0, foot_top, inner, 1.0, pal.card_line)
     title, rows = L2.vehicle_card_cells(state.vehicle_info, state.trip_report, self.vehicle_slots, self.is_metric)
     picked = L2.normalize_vehicle_slots(self.vehicle_slots) != L2.VEHICLE_SLOTS_AUTO
-    if rows and (title == "차량" or picked):   # the car's readings, or whatever the driver picked for the cells
-      self._l2_stat_row(rows, cx0, foot_top + 19.0, inner, pal, 22.0, max(3, min(4, len(rows))))
+    if rows and (title == "차량" or picked):
+      columns = 4 if len(rows) >= 4 else 3
+      top = y0 + (h - 58.0) / 2 + 2.0
+      self._l2_stat_row(rows, cx0, top, inner, pal, 24.0, columns)
+      col_w = inner / columns
+      for i, (_label, _value, _unit, gauge) in enumerate(rows[:columns]):
+        if gauge is not None:
+          self._l2_bar(cx0 + i * col_w, top + 54.0, col_w - 22.0, 4.0, gauge, pal.line, pal.fg2)
       return
-    fy = foot_top + (y0 + h - foot_top) / 2
+    fy = y0 + h / 2
     limit = state.speed_limit_kph
     if limit is not None and limit > 0:
       self._l2_limit_sign(cx0 + 17.0, fy, 17.0, 4.0, str(L2.display_speed(limit, self.is_metric)), 13.0, pal.red)
       self._l2_text("현재 제한속도", cx0 + 34.0 + 10.0, fy, 19.0, pal.fg2, "regular")
-    source = L2.SOURCE_LABELS.get(g.source)
+    source = L2.SOURCE_LABELS.get(state.route_guidance.source)
     if source:
       self._l2_text(source, x0 + w - 30.0, fy, 17.0, pal.fg2, "regular", anchor="right")
+
+  def _l2_route_strip(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
+    """Arrival time, remaining distance and remaining time, small in one strip: three columns, each centred."""
+    sizes = {"label": (15.0, "medium", pal.fg2), "value": (20.0, "semibold", pal.fg), "unit": (15.0, "medium", pal.fg2)}
+    gaps = {("label", "value"): 6.0, ("value", "unit"): 2.0, ("unit", "value"): 5.0}
+    cy, col_w = y0 + h / 2, w / 3
+    for i, run in enumerate(L2.route_strip_parts(state.route_guidance, self.is_metric)):
+      if i:
+        self._l2_rect(x0 + i * col_w, cy - h * 0.22, 1.0, h * 0.44, pal.card_line)
+      widths = [self._l2_measure(text, sizes[kind][0], sizes[kind][1]) for text, kind in run]
+      total = sum(widths) + sum(gaps.get((a[1], b[1]), 4.0) for a, b in zip(run, run[1:], strict=False))
+      x = x0 + i * col_w + (col_w - total) / 2
+      for j, ((text, kind), tw) in enumerate(zip(run, widths, strict=True)):
+        size, weight, color = sizes[kind]
+        # small type sits on the value's baseline
+        self._l2_text(text, x, cy + (2.0 if kind != "value" else 0.0), size, color, weight)
+        x += tw + (gaps.get((kind, run[j + 1][1]), 4.0) if j + 1 < len(run) else 0.0)
 
   def _l2_vehicle_card(self, state: ClusterUiState, pal: L2.Layout2Palette, x0, y0, w, h) -> None:
     cx0, cy0, inner = x0 + 30.0, y0 + 28.0, w - 60.0
@@ -1020,6 +1037,7 @@ L2_TBT_CARD_H = 120.0     # the turn card over the route card while navigating
 L2_TBT_TAB_W = 212.0      # the turn-after tab joined under its left end (kept clear when there is none);
 L2_TBT_TAB_H = 56.0       # about half the turn card, as TMAP's second panel is half its first
 L2_CARD_GAP = 12.0
+L2_ROUTE_STRIP_H = 44.0   # the small arrival / distance / time strip at the bottom while navigating
 
 
 def _a(rgb: int, alpha: float = 1.0):
