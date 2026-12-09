@@ -36,14 +36,39 @@ takes the HUD's place: it connects over Bluetooth to the Navdy bridge app on the
 phone (`com.wayon.navdybridge`, the one TMAP and Naver already send to) and reads
 guidance, distances, speed limits, cameras, section enforcement, lanes and the
 navigation route for the driving model from it, exactly as it used to get them
-through the HUD. The phone must already be paired with the comma; the comma never
-pairs by itself. It finds the one paired phone that offers the Navdy service (or
+through the HUD. The phone has to be paired with the comma once; the comma never
+pairs by itself. Pair it in Carrot Web under **Tools > Bluetooth** while stationary
+with cruise off: press `Allow` on the 'Add a phone' row of the Phones card and
+tap the comma's name (starting with `comma-`) under 'Pair new device' in the
+phone's Bluetooth settings, or keep that phone screen open for about 15 seconds
+while pressing `Scan` under Nearby devices in Carrot Web and `Pair` the phone in
+the list.
+When the phone and Carrot Web show the same 6-digit number, press Pair on the
+phone and `Confirm` in Carrot Web within 30 seconds (on the same phone, answer
+the phone's window first). Being findable ends by itself after 2 minutes, and
+also when the Bluetooth sheet is closed or a pairing is started from Carrot
+Web. Any other device asking to pair in that time still needs `Confirm` in
+Carrot Web, and a `Confirm` pressed after it ended counts as a no. The comma's Bluetooth normally does not accept pairing, which used to turn
+a Carrot Web pairing into one that keeps no link key: after a disconnect or
+reboot the phone could not be found again. Pairing is now accepted only while
+pairing, so the key is normally kept. If a device still does not store it,
+Carrot Web says 'The pairing was not stored': press `Pair again` (a connected
+device is disconnected first). A phone needs no `Connect` after pairing (the phone
+direct link connects to it by itself). It finds the one paired phone that offers the Navdy service (or
 the address in `/data/navdy/phone.json`, `{"peer": "AA:BB:CC:DD:EE:FF"}`). Keep
 **Navigation Input** on Navdy. The phone bridge only runs while TMAP or Naver
 is open, so guidance starts a few seconds after the app does. Nothing reaches a
 HUD in this mode, and USB, Bluetooth HUD and Jetson relays are not tried.
 
-In phone direct mode the comma also drives the **ambient light** that the Navdy
+**System > Network and map > Ambient module (phone direct)** (`NavdyAmbientModule`,
+`0/1`, default `0` None): set it to Installed only in a car with an ambient light
+module. Most cars have none, so the default is None: the comma then never looks
+for a module (no Bluetooth LE scan), and the phone link and navigation are
+unchanged. It takes effect within about 5 seconds without a reboot; switching to
+None turns the light off and lets go of the module. The connection modes that use
+a Navdy ignore it, since the Navdy drives the light.
+
+With Installed, in phone direct mode the comma also drives the **ambient light** that the Navdy
 used to drive. It connects over Bluetooth LE to the ambient main module (a name
 with Pocket, Lamp, CarLED, Ambient and the like; RZ-Slave sub-modules are left
 alone) and gives the driving light, the 120-second exit light after the car is
@@ -343,7 +368,6 @@ With `NNFF` on, the Chevrolets without an NNFF model of their own (Traverse, Mal
 
 The Trailblazer (CHEVROLET_TRAILBLAZER) differs in one point when running NNFF. Above 1 m/s² of desired lateral acceleration NNFF blends in a stronger "error response"; on the Trailblazer that blend weight is cut to 0.3x up to 55 km/h and returns to normal at 65 km/h. Trailblazer logs from 2026-11-15 showed the wheel winding and unwinding about once a second in every 33-47 km/h curve. The Traverse, running the same controller, did not do this. That the blend more than doubles the feedback in slow, sharp curves is computed; that this combines with the Trailblazer's low-speed steering response into an oscillation is a hypothesis. The `LateralTorqueKpV` and `LateralTorqueKiV` settings are unchanged, and the computation is the same as before below 1 m/s² of desired lateral acceleration (straights, gentle curves), at 65 km/h and above, and on any other car (including the Traverse, the Trailblazer CC and the other cars borrowing the Trailblazer model). An integrator built up in a preceding slow curve does not decay by itself; it stays until later errors move it. The 0.3x scale and the 55/65 km/h points are provisional values from the logs, and the effect has not been checked on the road yet.
 
-
 The car choices `Chevrolet Bolt EUV 2022-23 - ACC w Pedal` and `Chevrolet Bolt EV 2022-23 - ACC w Pedal` (CHEVROLET_BOLT_ACC_PEDAL) are for a Bolt with the factory camera ACC and a comma pedal. The `BoltPedalLongMode` setting picks the longitudinal mode (reboot after changing it): `1` (default) drives through the car's ACC and uses the pedal only to start from a stop; `2` is StarPilot's mode. The items below describe `1` unless stated.
 - Normal acceleration and braking use the Bolt EUV's camera longitudinal control: openpilot sends the ECM the gas/regen request (0x2CB), the friction brake (0x315) and the cluster ACC display (0x370) in place of the stock camera. Regen is requested from the ECM directly, so it should behave the same with One Pedal Driving on or off.
 - The longitudinal controller is carrot's, as on the other GM cars, so the Carrot Web longitudinal settings (`LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `StoppingAccel`, `LongActuatorDelay`, `CruiseCoastingPercent` and so on) apply as they are, except that this car always compensates pitch even with `LongPitch` off (see uphill starts below). Engaging, auto cruise and soft hold work as on the other carrot GM cars with camera longitudinal control.
@@ -498,7 +522,6 @@ Eco caps lead response at 2 and Safe at 3; Normal and High retain the selected v
 
 `SpeedTFFactor` applies a linear speed multiplier to the selected base TF: 10 is unchanged; 20 doubles it at 100 km/h. `LeadAccelResponseTF1`–`TF4` use the common response at -1 and a gap-specific response at 0–5. Levels 4–5 retain speed TF. The driving-screen bar shows the dynamically adjusted following target in metres.
 
-
 Deceleration preview operates independently of the response level. During active control, remaining correction releases progressively when relative acceleration eases or the lead switches between radar and vision or disappears. Accelerator or brake intervention and longitudinal control exit clear it immediately.
 
 `LongTuning*` and `LongActuatorDelay` are advanced settings that directly affect vehicles using openpilot longitudinal control. Hyundai, Kia, and Genesis fix `LongTuningKpV`, `LongTuningKiV`, and `LongTuningKf` at the safe `100/0/100` values and hide them from settings. Toyota/Lexus fix and hide common gains at `0/0/100` to avoid duplicate correction before their dedicated controller. Some parameters have no effect when stock ACC remains responsible for acceleration and braking.
@@ -579,7 +602,6 @@ S3 Wi-Fi output requires a TURZX 9.2-inch display, a powered hub, and C4/S3 on t
 
 The [NAS installer and setup guide](https://upload.shind0.synology.me/models/carrot-s3/index.html) provides the N16R8 board checklist, wiring, browser firmware installation, phone/C4 registration and firmware ZIP. S3 1.1.0 confirms and retries shutdown; updating preserves existing registration.
 
-
 The Jetson HUD shows the highest internal sensor temperature below `jetSON`, or in the upper-right corner in full-screen navigation/graph modes. If temperature data has not refreshed for three seconds, it shows `--°C`. A top-strip temperature warning starts 5°C below each sensor's configured thermal limit; reaching that limit shows an overheating warning. For example, a device configured to throttle at 99°C warns from 94°C. Check the fan and ventilation when warned. Vehicle driving alerts take precedence, and Jetson temperature remains separate from device temperature/memory statistics. This feature requires updated Jetson HUD software.
 
 With `CarrotVisionEnabled` on, the external HUD and web camera view can be used together. Simultaneous video use may increase device load. See the [Carrot Web guide](carrot-web.md).
@@ -619,7 +641,6 @@ An APN label remaining in the `ShowRouteInfo` description refers to route-input 
 `ShowModelView` (Driving Screen Layout) selects the C4 view: `0` camera + lanes/path, `1` camera only, `2` lanes/path on a black background, or `3` hide both. Lane/path graphics include lead-vehicle markers. It applies at every brightness setting, including automatic and 100%, with no additional wait after entering driving mode. Changes while driving appear within about five seconds without rebooting. Speed, alerts, and driver status stay visible; camera capture, driving decisions, and vehicle control are unchanged. This setting does not apply to C3/C3X. While an external HUD is connected, `ShowCameraWithCluster=0` hides both the on-device camera and lane/path graphics regardless of this choice.
 
 This migration branch's Ambient HUD commands **20% in dark theme and 60% in light theme**. Stored `ClusterHudBrightness` and camera exposure are ignored; manual web changes are rejected. Automatic `ClusterHudTheme=0` switching remains available. These are device commands, not measured light-output percentages. `ClusterHudOrientation` supports only `0` (0 degrees) and `2` (180 degrees). The TURZX process checks theme brightness and orientation every 100 ms; a managed H.264 orientation change restarts the HUD.
-
 
 `ClusterHudVehicleSlot1`-`ClusterHudVehicleSlot4` (External HUD Vehicle Cell 1-4, `0`-`12`, default `0`) choose the value in each of the four vehicle cells at the bottom of the right card in display modes `2` and `3`. The values are `0` Auto, `1` Empty, `2` battery voltage, `3` coolant temperature, `4` intake air temperature, `5` generator load (how hard the alternator is charging), `6` fuel, `7` oil life, `8` outside temperature, `9` engine rpm, `10` this drive's top speed, `11` this drive's hard accelerations and `12` this drive's hard brakes. With all four at `0` the card shows up to four values the car reports, in the order battery, coolant, intake, generator, fuel, oil life, engine rpm, or this drive's record when the car reports none. Once any cell is changed, each cell shows its own choice from cell 1 on. A value the car does not report shows `--`, `1` Empty leaves the cell out (three or fewer cells are drawn three to a row), and an Auto cell takes the next value the car reports that no other cell picked (or is left out when none is left). The title reads `차량` (vehicle) when any car value is shown, otherwise `이번 주행 기록` (this drive). The running HUD applies a change within about 0.5 s. The carrot web's pretty mode shows the same cells under the same rules (it reads the four values every 5 s).
 
@@ -667,7 +688,7 @@ The 16 system settings cover recording, power, cameras, the driving model, netwo
 | Recording and power | `RecordRoadCam`, `MaxTimeOffroadMin` | Road-camera storage and delayed shutdown |
 | Camera | `UseWideCamera`, `CarrotVisionEnabled` | Wide road camera use (turn off only if it is broken) and Carrot Web road video |
 | Driving model | `InternalModelLiveSwitch` | Switch to a compiled driving model while disengaged, without restarting (test) |
-| Network and map | `HotspotOnBoot`, `MapboxStyle`, `CarrotNaviSource`, `NavdyConnectionMode` | Boot hotspot and map background style (neither currently changes anything), navigation input and the Navdy link |
+| Network and map | `HotspotOnBoot`, `MapboxStyle`, `CarrotNaviSource`, `NavdyConnectionMode`, `NavdyAmbientModule` | Boot hotspot and map background style (neither currently changes anything), navigation input, the Navdy link and whether phone direct mode has an ambient module |
 | Remote controller | `Rc2RemoteControl` | Joystick mode driven by the sticks of a DJI RC 2 (test, closed areas only) |
 | Sound | `SoundLanguageSetting`, `SoundVolumeAdjust`, `SoundVolumeAdjustEngage`, `AutoNaviCountDownMode`, `FcwWarningTest` | Prompt language and volume, the spoken seconds countdown to turns and cameras, and the Traverse FCW warning test |
 | Software | `SoftwareMenu` | Off stops the offroad update checker and hides the Carrot Web software menu |

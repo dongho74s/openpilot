@@ -513,12 +513,6 @@ class OpenpilotLiveSource:
             else None
         )
         vehicle_navi_available = bool(safe_get(carrot_man, "vehicleNaviAvailable", False))
-        raw_curve_speed = safe_optional_float(carrot_man, "vehicleNaviCurveCurrentSpeed")
-        if raw_curve_speed is None or raw_curve_speed <= 0.0 or raw_curve_speed >= VEHICLE_NAVI_CURVE_SPEED_MAX_KPH or external_nav_active:
-            vehicle_navi_curve_speed_kph = None
-        else:
-            vehicle_navi_curve_speed_kph = min(raw_curve_speed, VEHICLE_NAVI_CURVE_SPEED_MAX_KPH)
-        vehicle_navi_curve_is_ramp = bool(vehicle_navi_curve_speed_kph is not None and safe_get(carrot_man, "vehicleNaviCurveIsRamp", False))
         vehicle_navi_junction_badge = ""
         if not external_nav_active:
             vehicle_navi_junction_badge = format_vehicle_navi_junction(

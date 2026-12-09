@@ -81,6 +81,11 @@ def test_phone_candidates_from_bluez():
   speaker = info('Speaker', navdy_uuid=False, icon='audio-card')
   listing = LISTING + 'Device AA:BB:CC:DD:EE:01 Speaker\n'
   assert phone_candidates(bluez(listing, {**infos, 'AA:BB:CC:DD:EE:01': speaker})) == ([PHONE], [])
+  # No Icon from BlueZ: the Class of Device still says phone (major class 2), as Carrot Web reads it too.
+  no_icon = info('Galaxy Z Fold7', navdy_uuid=False, icon='').replace('\tIcon: \n', '\tClass: 0x005a020c (5898764)\n')
+  assert phone_candidates(bluez(LISTING, {**infos, PHONE: no_icon})) == ([], [PHONE])
+  keyboard = info('Keyboard', navdy_uuid=False, icon='').replace('\tIcon: \n', '\tClass: 0x00002540 (9536)\n')
+  assert phone_candidates(bluez(LISTING, {**infos, PHONE: keyboard})) == ([], [])
 
 
 def test_finds_the_phone_by_sdp_when_bluez_has_no_service_record(tmp_path):

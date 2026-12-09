@@ -680,7 +680,8 @@
             "HotspotOnBoot",
             "MapboxStyle",
             "CarrotNaviSource",
-            "NavdyConnectionMode"
+            "NavdyConnectionMode",
+            "NavdyAmbientModule"
           ]
         },
         {
@@ -4394,6 +4395,37 @@
           "有线 USB",
           "无线 Bluetooth",
           "手机直连（无 Navdy）"
+        ]
+      }
+    },
+    {
+      "group": "감속제어",
+      "name": "NavdyAmbientModule",
+      "title": "앰비언트 모듈 (폰 직접)",
+      "descr": "Navdy 연결 방식이 '폰 직접 (Navdy 없음)'일 때 콤마가 차의 앰비언트 조명 모듈을 직접 켜고 끌지 정합니다. 앰비언트 모듈이 없는 차가 더 많아 기본은 '없음'입니다.\n없음: 앰비언트 모듈을 찾지 않습니다(Bluetooth LE 검색도 하지 않음). 폰 연결과 내비 정보는 그대로입니다.\n있음: Bluetooth LE로 앰비언트 메인 모듈을 찾아 붙고 Navdy 앱과 같은 규칙으로 조명을 냅니다.\nNavdy를 쓰는 다른 연결 방식에서는 Navdy가 조명을 맡으므로 이 설정을 쓰지 않습니다. 재부팅 없이 약 5초 안에 적용되며, '없음'으로 바꾸면 조명을 끄고 모듈을 놓습니다.",
+      "egroup": "SPEED",
+      "etitle": "Ambient module (phone direct)",
+      "edescr": "Whether the comma drives the car's ambient light module itself when Navdy Connection Mode is 'Phone direct (no Navdy)'. Most cars have no ambient module, so the default is 'None'.\nNone: no ambient module is looked for (no Bluetooth LE scan). The phone link and navigation are unchanged.\nInstalled: the comma finds the ambient main module over Bluetooth LE and drives the light by the same rules as the Navdy app.\nThe other connection modes use the Navdy, which drives the light itself, so they ignore this setting. Takes effect within about 5 seconds without a reboot; switching to 'None' turns the light off and lets go of the module.",
+      "cgroup": "速度控制",
+      "ctitle": "氛围灯模块（手机直连）",
+      "cdescr": "当 Navdy 连接方式为“手机直连（无 Navdy）”时，决定 comma 是否直接控制车上的氛围灯模块。多数车辆没有氛围灯模块，因此默认为“无”。\n无：不寻找氛围灯模块（也不进行 Bluetooth LE 扫描）。手机连接和导航信息不受影响。\n有：通过 Bluetooth LE 寻找并连接氛围灯主模块，按与 Navdy 应用相同的规则控制灯光。\n使用 Navdy 的其他连接方式由 Navdy 控制灯光，不使用此设置。无需重启，约 5 秒内生效；改为“无”时会关灯并释放模块。",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "select",
+      "options": {
+        "ko": [
+          "없음",
+          "있음"
+        ],
+        "en": [
+          "None",
+          "Installed"
+        ],
+        "zh": [
+          "无",
+          "有"
         ]
       }
     },

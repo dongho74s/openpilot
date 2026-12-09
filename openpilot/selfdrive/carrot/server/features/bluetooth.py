@@ -1,5 +1,6 @@
 """Stationary-only Bluetooth setup. HTTP can configure mappings, never fire them."""
 import asyncio
+from pathlib import Path
 import time
 from urllib.parse import urlsplit
 
@@ -7,6 +8,9 @@ from aiohttp import web
 
 from openpilot.selfdrive.carrot.bluetooth.bluez import Bluez
 from openpilot.selfdrive.carrot.bluetooth.model import CONFIG_PATH, RUNTIME, ACTIONS, DEFAULT_MAPPING, address, atomic_json, config, read_json, validate_config
+
+NAVDY_STATUS = Path('/dev/shm/navdy-status.json')
+NAVDY_STATUS_FRESH_S = 15   # the bridge rewrites it at least every second while it runs
 
 CLIENT = web.AppKey('bluetooth', Bluez)
 # B1 board monitor slot. Placeholder until the full B1 Monitor
@@ -84,14 +88,19 @@ def runtime():
   return state
 
 
-def guard(request):
+def guard(request, stationary=True):
   origin = request.headers.get('Origin')
   if (origin and urlsplit(origin).netloc != request.host) or request.headers.get('Sec-Fetch-Site') == 'cross-site':
     raise web.HTTPForbidden(text='same-origin requests only')
   if request.content_type != 'application/json':
     raise web.HTTPUnsupportedMediaType(text='application/json required')
-  if not runtime()['stationary']:
+  if stationary and not runtime()['stationary']:
     raise web.HTTPConflict(text='setup requires fresh stationary and disengaged state')
+
+
+def winds_down(operation, body):
+  """Ending the find-me window or a pairing only puts the comma back as it was, so it is allowed while moving too."""
+  return operation == 'cancel' or (operation == 'visible' and body.get('enabled') is False)
 
 
 def cancel_pending(mac):
@@ -104,9 +113,25 @@ def cancel_pending(mac):
   # rewriting a journal here could race a simultaneous event from another device.
 
 
+def navdy():
+  """What a paired phone is for: the Navdy connection mode (3 = phone direct) and the bridge's phone link, if any."""
+  try:
+    from openpilot.selfdrive.navdy.policy import read_transport_mode
+    mode = read_transport_mode()
+  except Exception:
+    mode = None
+  state = read_json(NAVDY_STATUS, {})
+  stamp = state.get('updatedAt') if isinstance(state, dict) else None
+  # A file left by a bridge that stopped says nothing about the link now.
+  fresh = isinstance(stamp, (float, int)) and 0 <= time.monotonic() - stamp < NAVDY_STATUS_FRESH_S
+  link = state.get('phoneLink') if fresh else None
+  return {'mode': mode, 'phoneLink': {key: link.get(key) for key in ('state', 'reason', 'connected', 'peer')}
+          if isinstance(link, dict) else None}
+
+
 async def status(request):
   result = {'runtime': runtime(), 'config': config(), 'actions': ACTIONS, 'defaults': DEFAULT_MAPPING,
-            'radioEnabled': await radio_enabled()}
+            'radioEnabled': await radio_enabled(), 'navdy': navdy()}
   try:
     result.update(await request.app[CLIENT].snapshot())
     result['available'] = True
@@ -116,7 +141,7 @@ async def status(request):
 
 
 async def mutate(request):
-  guard(request)
+  guard(request, stationary=False)
   if request.content_length is not None and request.content_length > 32768:
     raise web.HTTPRequestEntityTooLarge(max_size=32768, actual_size=request.content_length)
   raw = await request.content.read(32769)
@@ -130,13 +155,17 @@ async def mutate(request):
     client = request.app[CLIENT]
     operation = request.match_info['operation']
     async with request.app[LOCK]:
-      guard(request)
+      guard(request, stationary=not winds_down(operation, body))
       if operation == 'scan':
         await client.scan()
       elif operation == 'pair':
         await client.start_pair(address(body.get('address')))
       elif operation == 'cancel':
         await client.cancel_pair()
+      elif operation == 'visible':
+        if type(body.get('enabled')) is not bool:
+          raise ValueError('enabled must be boolean')
+        await client.set_visible(body['enabled'])
       elif operation == 'answer':
         client.respond(body.get('id'), body.get('value'))
       elif operation in ('connect', 'disconnect', 'forget'):

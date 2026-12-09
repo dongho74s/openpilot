@@ -1010,7 +1010,7 @@ window.CarrotTranslations.register("ko", {
     tools_section_command: "명령 실행",
     tools_device_info: "기기 정보",
     tools_nav_sub: "목적지 찾기",
-    tools_bluetooth_sub: "리모컨 버튼",
+    tools_bluetooth_sub: "리모컨·휴대폰",
     tools_info_sub: "버전·네트워크",
     tools_web_settings_sub: "화면·시작 페이지",
     tools_car_select_sub: "차량 고르기",

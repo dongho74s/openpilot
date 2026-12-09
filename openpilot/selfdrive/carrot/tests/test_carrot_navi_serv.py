@@ -417,3 +417,54 @@ def test_curve_selection_ignores_retired_model_speed(monkeypatch, mode, expected
   result = sent['carrotMan'].carrotMan
   assert result.desiredSource == expected_source
   assert result.desiredSpeed == (125 if mode == 1 else expected_speed)
+
+
+def test_carrot_man_carries_the_tmap_turn_code(monkeypatch):
+  """nTBTTurnType rides along with the coarse xTurnInfo made from it (the external HUD draws its icon)."""
+  from openpilot.selfdrive.carrot import carrot_serv
+
+  class Params:
+    def __init__(self, *_args):
+      pass
+
+    def get(self, _key):
+      return "0"
+
+    def get_int(self, key):
+      return int(self.get(key))
+
+    def get_float(self, key):
+      return float(self.get(key))
+
+    def get_bool(self, key):
+      return bool(self.get_int(key))
+
+  monkeypatch.setattr(carrot_serv, 'Params', Params)
+  serv = CarrotServ()
+  monkeypatch.setattr(serv, '_update_carrot_navi', lambda _sm: False)
+  monkeypatch.setattr(serv, '_update_gps', lambda *_args: 0.)
+  monkeypatch.setattr(serv, 'update_nav_instruction', lambda _sm: None)
+  monkeypatch.setattr(serv, 'update_auto_turn', lambda *_args: (250., 'none', 250., 0.))
+  monkeypatch.setattr(serv, '_vehicle_navigation_display', lambda _cs: (False, 0, False))
+
+  class SubMaster(dict):
+    alive = {'carState': False, 'selfdriveState': False, 'navInstruction': False}
+    updated = {'navRouteNavd': False}
+
+  sm = SubMaster(modelV2=SimpleNamespace(meta=SimpleNamespace(modelTurnSpeed=16.)))
+  sent = {}
+  pm = SimpleNamespace(send=lambda name, message: sent.update({name: message}))
+
+  def publish(turn_type, next_type=-1, gap=0, active=True):
+    serv.active_kisa_count = 5 if active else 0
+    serv.active_count = 0
+    serv.nTBTTurnType, serv.nTBTTurnTypeNext, serv.nTBTDistNext = turn_type, next_type, gap
+    serv.update_navi('', sm, pm, 110., [], [], 70., 'gpsLocationExternal')
+    result = sent['carrotMan'].carrotMan
+    return result.nTBTTurnType, result.nTBTTurnTypeNext, result.nTBTDistNext
+
+  assert publish(133) == (133, -1, 0)
+  assert publish(12, 13, 150) == (12, 13, 150)       # the turn after it, 150 m after this one
+  assert publish(-1) == (-1, -1, 0)
+  assert publish(2**40, 2**40, 2**40) == (-1, -1, 2**31 - 1)   # nothing the Int32 fields cannot hold
+  assert publish(12, 13, 150, active=False)[:2] == (-1, -1)   # no guidance: carrot clears the codes with the rest

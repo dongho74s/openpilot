@@ -376,6 +376,35 @@ class AtcLaneChangeInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class HudVehicleInfo:
+    """Display-only car readings for HUD layout 2; None means the car does not report it (or not right now)."""
+    outside_temp_c: float | None = None
+    fuel_percent: float | None = None
+    oil_life_percent: float | None = None
+    battery_voltage: float | None = None
+    coolant_temp_c: float | None = None
+    engine_rpm: float | None = None
+    intake_temp_c: float | None = None
+    generator_load_percent: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HudRouteGuidance:
+    """The next maneuver and the trip remainder from carrotMan (phone or Navdy navigation), for HUD layout 2."""
+    turn_distance_m: int
+    turn_info: int = -1
+    main_text: str = ""
+    goal_distance_m: int = 0
+    goal_time_s: int = 0
+    source: str = ""
+    turn_type: int = -1  # the TMAP code turn_info is made from (carrotMan nTBTTurnType), -1 unknown
+    next_turn_type: int = -1  # the maneuver after it: TMAP code (-1 none)
+    next_gap_m: int = 0       # and how far after the coming one it is
+    traffic_total_m: int = 0  # the route's traffic bar (carrotMan routeTrafficTotalMeters / Segments): its length
+    traffic: tuple[tuple[int, str], ...] = ()  # and its sections: (end m, "G" free / "O" slow / "R" jammed)
+
+
+@dataclass(frozen=True, slots=True)
 class ClusterAlert:
     text1: str
     text2: str = ""
@@ -543,6 +572,10 @@ class ClusterUiState:
     recorded_cutin_active: bool = False
     recorded_cutin_sound: bool = False
     alert: ClusterAlert | None = None
+    vehicle_info: HudVehicleInfo | None = None
+    route_guidance: HudRouteGuidance | None = None
+    # Layout 2's road pill: (label, name) pairs shown in turn, the road the car is on then the destination
+    road_labels: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

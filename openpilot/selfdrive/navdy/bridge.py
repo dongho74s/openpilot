@@ -35,7 +35,7 @@ from openpilot.selfdrive.navdy.camera_objects import CameraObjects
 from openpilot.selfdrive.navdy.radar_cues import RadarCues
 from openpilot.selfdrive.navdy.vehicles import VehicleOverlay, annotate_camera
 from openpilot.selfdrive.navdy.sprite_overlap import settle_overlaps
-from openpilot.selfdrive.navdy.policy import read_transport_mode, transport_policy
+from openpilot.selfdrive.navdy.policy import read_ambient_module, read_transport_mode, transport_policy
 from openpilot.selfdrive.navdy.phone_hud import PhoneHud
 from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport
 from openpilot.selfdrive.car.radar_display_alignment import read_alignment
@@ -427,6 +427,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     usb_faults = UsbFaultRecorder()
     phone_link = None
     ambient_direct = None   # phone direct mode only: the comma drives the ambient module itself (no Navdy HUD)
+    ambient_module = False  # NavdyAmbientModule: the car has a module for it (most have none)
     retired_ambient = []    # closed ones whose worker may still be sending the OFF and letting go of the module
     def last_ambient_status():
       last = ambient_direct if ambient_direct is not None else (retired_ambient[-1] if retired_ambient else None)
@@ -482,11 +483,12 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           elif policy != 'phone_direct' and phone_link is not None:
             phone_link.close()
             phone_link = None
-          if policy == 'phone_direct' and ambient_direct is None:
+          ambient_module = read_ambient_module()   # never raises; off unless set
+          if policy == 'phone_direct' and ambient_module and ambient_direct is None:
             # Its worker takes the module only once every earlier worker let go of it (ambient_direct.LINK_LOCK).
             ambient_direct = AmbientDirect(log=lambda kind, **fields: record_recovery(kind, transport='ambient', **fields))
             ambient_direct.start()
-          elif policy != 'phone_direct' and ambient_direct is not None:
+          elif (policy != 'phone_direct' or not ambient_module) and ambient_direct is not None:
             ambient_direct.close(wait=0)   # dark, then the module is free for a Navdy again; its worker finishes that
             retired_ambient = [old for old in retired_ambient if old.alive()] + [ambient_direct]
             ambient_direct = None
@@ -567,6 +569,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                  'transportPolicy': policy, 'connectionMode': connection_mode,
                                  'phoneLink': phone_link.status() if phone_link is not None else None,
                                  'ambientDirect': ambient_direct.status() if ambient_direct is not None else None,
+                                 'ambientModule': ambient_module,
                                  'diagnostics': diagnostics.snapshot(), 'reason': 'phone_link_waiting'})
           time.sleep(0.1)
           continue
@@ -744,6 +747,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                                    'reason': model_navigation.reason},
                                'phoneLink': phone_link.status() if phone_link is not None else None,
                                'ambientDirect': ambient_direct.status() if ambient_direct is not None else None,
+                               'ambientModule': ambient_module,
                                'diagnostics': diagnostics.snapshot(),
                                'reason': ''})
           diagnostics.end_phase()
@@ -797,6 +801,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
                                'bluetoothConnect': bluetooth_connect,
                                'phoneLink': phone_link.status() if phone_link is not None else None,
                                'ambientDirect': ambient_direct.status() if ambient_direct is not None else None,
+                               'ambientModule': ambient_module,
                                'diagnostics': diagnostics.snapshot(),
                                'reason': public_error(error) if transport_name in ('bluetooth', 'phone') else str(error)[:200]})
           next_attempt = time.monotonic() + retry_delay

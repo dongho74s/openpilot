@@ -19,3 +19,20 @@ test("Navdy ambient dark-off is an off-by-default on/off select in the external 
   assert.ok(findGroup(catalog.menu, "HUD_BASIC").params.includes(setting.name));
   assert.match(keys, /\{"NavdyAmbientDarkOff", \{PERSISTENT, BOOL, "0"\}\}/);
 });
+
+test("the phone direct ambient module is an off-by-default None/Installed select next to the Navdy connection mode", () => {
+  const setting = catalog.params.find((item) => item.name === "NavdyAmbientModule");
+  assert.ok(setting);
+  assert.equal(setting.default, 0);
+  assert.equal(setting.min, 0);
+  assert.equal(setting.max, 1);
+  assert.equal(setting.control, "select");
+  assert.deepEqual(setting.options.ko, ["없음", "있음"]);
+  for (const lang of ["ko", "en", "zh"]) assert.equal(setting.options[lang].length, 2);
+  for (const field of ["title", "descr", "etitle", "edescr", "ctitle", "cdescr"]) assert.ok(setting[field]);
+  const findGroup = (groups, id) => groups.find((group) => group.id === id)
+    || groups.map((group) => findGroup(group.groups || [], id)).find(Boolean);
+  const network = findGroup(catalog.menu, "SYS_NET").params;
+  assert.equal(network.indexOf(setting.name), network.indexOf("NavdyConnectionMode") + 1);
+  assert.match(keys, /\{"NavdyAmbientModule", \{PERSISTENT, BOOL, "0"\}\}/);
+});

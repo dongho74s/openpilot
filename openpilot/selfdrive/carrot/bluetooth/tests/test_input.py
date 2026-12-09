@@ -81,6 +81,7 @@ def test_pairing_prompt_validation():
   async def run():
     client = Bluez()
     client.prompt = {'id': 'current', 'kind': 'RequestPasskey'}
+    client.target = client.prompt_device = '/org/bluez/hci0/dev_66_C0_0C_7B_6E_71'   # the device being paired from here
     client.answer = asyncio.get_running_loop().create_future()
     with pytest.raises(ValueError):
       client.respond('old', '123456')

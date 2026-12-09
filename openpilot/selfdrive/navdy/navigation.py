@@ -110,6 +110,14 @@ def preview_points(value):
   return tuple(points)
 
 
+def display_name(value):
+  """A place or road name from the phone for display: one stripped line of at most 64 characters, '' otherwise."""
+  if not isinstance(value, str):
+    return ''
+  text = ' '.join(value.split())
+  return text[:64] if text.lower() != 'null' else ''
+
+
 def route_traffic(guidance):
   total = guidance.get('trafficTotalMeters')
   items = guidance.get('trafficSegments')
@@ -408,7 +416,9 @@ class FeedbackTracker:
     route = NaviRouteControl(bool(guidance), revision,
                              int(number(guidance.get('remainingDistanceMeters'), 0, 10000000) or 0),
                              int(number(guidance.get('remainingTimeSeconds'), 0, 604800) or 0),
-                             traffic_total_m=traffic_total, traffic_segments=traffic_segments)
+                             traffic_total_m=traffic_total, traffic_segments=traffic_segments,
+                             road_name=display_name(guidance.get('currentRoadName')),
+                             destination_name=display_name(guidance.get('destinationName')))
     if not (speed.present or current.present or upcoming.present or route.present or traffic.present):
       return None
     # Preserve producer identity after component expiry, but reset Carrot's
