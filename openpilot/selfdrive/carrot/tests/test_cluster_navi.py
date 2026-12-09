@@ -15,7 +15,6 @@ CLUSTER_DIR = Path(__file__).resolve().parents[1] / "cluster"
 sys.path.insert(0, str(CLUSTER_DIR))
 
 from cluster_config import (
-  AMBER,
   DARK_CLUSTER_THEME,
   LIGHT_CLUSTER_THEME,
   RADAR_TO_CAMERA_M,
@@ -1104,7 +1103,7 @@ def test_nav_status_is_centered_below_wifi_and_keeps_clock(
     NAV_STATUS_CENTER_X,
     NAV_STATUS_CENTER_Y,
     NAV_STATUS_FONT_SIZE,
-    AMBER,
+    RED,
     (10, 13, 16),
     2,
   ), {"anchor": "center", "cache": True})
@@ -1124,7 +1123,7 @@ def test_nav_status_hides_without_external_navigation():
   assert draws == []
 
 
-def test_external_nav_status_uses_orange_navi_and_takes_priority():
+def test_external_nav_status_uses_red_navi_and_takes_priority():
   renderer = object.__new__(ClusterUiRenderer)
   draws = []
   renderer._draw_text_with_stroke = lambda *args, **kwargs: draws.append((args, kwargs))
@@ -1141,7 +1140,7 @@ def test_external_nav_status_uses_orange_navi_and_takes_priority():
     NAV_STATUS_CENTER_X,
     NAV_STATUS_CENTER_Y,
     NAV_STATUS_FONT_SIZE,
-    AMBER,
+    RED,
     (10, 13, 16),
     2,
   ), {"anchor": "center", "cache": True})]

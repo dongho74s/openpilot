@@ -1043,6 +1043,16 @@ def vehicle_metric_color(vehicle: VehicleBox, theme: ClusterTheme, source_color_
     return theme.world_label_text
 
 
+def navi_label_color(navi_color_mode: int) -> tuple[int, int, int]:
+  """Colour of the NAVI status label in the top bar.
+
+  Vehicle navigation (mode 3) stays purple (VEHICLE_NAVI). External
+  navigation (NOO, mode 4) is red so the driver can tell at a glance that
+  the phone navigation is feeding the car.
+  """
+  return VEHICLE_NAVI if navi_color_mode == 3 else RED
+
+
 def vehicle_source_base(source: str) -> str:
     return source.split("+radar:", 1)[0]
 
@@ -5982,7 +5992,7 @@ class ClusterUiRenderer:
                 NAV_STATUS_CENTER_X,
                 NAV_STATUS_CENTER_Y,
                 NAV_STATUS_FONT_SIZE,
-                VEHICLE_NAVI if navi_color_mode == 3 else AMBER,
+                navi_label_color(navi_color_mode),
                 (10, 13, 16),
                 2,
                 anchor="center",
