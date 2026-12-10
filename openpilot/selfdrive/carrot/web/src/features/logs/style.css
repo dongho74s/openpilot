@@ -1609,6 +1609,33 @@
   text-align: center;
 }
 
+/* Front camera selector under the front window: 광각 (wide road) or
+   망원 (narrow road). The panorama above always keeps the wide camera. */
+.logs-live__front-switch {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.logs-live__front-btn {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--md-outline-var) 55%, transparent);
+  background: transparent;
+  color: var(--md-on-surface-variant, #b0b0b0);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 4px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.logs-live__front-btn.is-active {
+  background: color-mix(in srgb, var(--md-primary, #e8823a) 18%, transparent);
+  border-color: var(--md-primary, #e8823a);
+  color: var(--md-primary, #e8823a);
+}
+
 .logs-live__controls {
   display: flex;
   align-items: center;
