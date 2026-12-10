@@ -663,8 +663,10 @@ function openLogsVideoPlayer(title, src, options = {}) {
     const currentTime = Number(player?.currentTime ?? videoEl.currentTime);
     const duration = Number(player?.duration ?? videoEl.duration);
     // The share sheet may open after a lookup: by then the viewer may have closed the player or moved to another segment.
-    const isCurrent = () => !closed && activeSegmentId() === targetSegment;
-    const segments = segmentSession?.snapshot().segments || [];
+    // Moving away and back loads the segment again (a new media token), so the place the viewer pressed share is gone too.
+    const shareToken = mediaSwitchToken;
+    const isCurrent = () => !closed && activeSegmentId() === targetSegment && mediaSwitchToken === shareToken;
+    const segments = () => segmentSession?.snapshot().segments || [];
     pauseCurrentPlayback();
     runTopAction(event, () => options.onSegmentShare(targetSegment, { currentTime, duration, close, isCurrent, segments }), "is-action-open");
   });
