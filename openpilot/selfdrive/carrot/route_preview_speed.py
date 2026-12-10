@@ -414,21 +414,59 @@ class RouteSpeedMap:
     self.cells = {}        # index -> _Cell
     self.missing_since = None
     self.last_time = None
-    self.number = 0        # changes when a different curve binds (an accelerator floor resets)
+    self.number = 0        # of the curve limiting the speed: changes when another one does (an accelerator floor resets)
     self.binding = None    # (start, end, direction, curve m/s) of that curve, by the vision curve's envelope
-    self.limiting = None   # the same for the curve that limits the speed (ROUTE_RESPONSE_TIME before it)
-    self.ahead = False     # ... numbered before the binding got to it
+    self.binding_number = None
+    self.ahead = []        # [[start, end, direction, curve m/s, number]] of curves numbered before the binding got there
+    self.last_number = 0
     self.hold_curve = None     # the same for the hold (another curve starts it again)
     self.hold_speed = math.inf   # the car's lowest speed (m/s) since that curve began to limit
 
   def clear(self):
-    self.route = self.key = self.binding = self.limiting = self.missing_since = None
+    self.route = self.key = self.binding = self.missing_since = None
     self.cells = {}
-    self.ahead = False
+    self.ahead = []
     self.hold_curve, self.hold_speed = None, math.inf
 
   def _overlap(self, a, b):
     return b[2] == a[2] and b[0] <= a[1] + self.SAME_GAP_M and b[1] >= a[0] - self.SAME_GAP_M
+
+  def _next_number(self):
+    self.last_number += 1
+    return self.last_number
+
+  def _another(self, previous, chosen, chain=False):
+    """Whether `chosen` is another curve than `previous` by the vision envelope's rule (as at f0a6f5de): the other
+    direction, clearly tighter, or a stretch more than APART_M apart. With `chain`, apart means the road between has
+    a straight longer than APART_M or a curve the other way (a far part of one arc, a stretch or more ahead, is not)."""
+    if previous is None or chosen[2] != previous[2] or chosen[3] < previous[3] * self.TIGHTER:
+      return True
+    if self._overlap(previous, chosen):
+      return False
+    low, high = (previous[1], chosen[0]) if chosen[0] > previous[1] else (chosen[1], previous[0])
+    if not chain:
+      return high - low > self.APART_M
+    straight = 0.0
+    for index in range(int(math.ceil(low / self.MAP_STEP_M)), int(math.floor(high / self.MAP_STEP_M)) + 1):
+      cell = self.cells.get(index)
+      speed = math.inf if cell is None else cell.speed()
+      if math.isfinite(speed):
+        if cell.direction != chosen[2]:
+          return True
+        straight = 0.0
+      else:
+        straight += self.MAP_STEP_M
+        if straight > self.APART_M:
+          return True
+    return False
+
+  def _take(self, curve):
+    """The number given ahead to `curve` (one overlapping it), merged into the binding and no longer ahead."""
+    for entry in self.ahead:
+      if self._overlap(entry, curve):
+        self.ahead.remove(entry)
+        return entry
+    return None
 
   def _write(self, index, speed, good, curve, direction, early):
     cell = self.cells.get(index)
@@ -523,43 +561,53 @@ class RouteSpeedMap:
       if binding_kph < chosen_kph:
         chosen_kph, chosen = binding_kph, (cell.curve[0], cell.curve[1], cell.direction, speed)
     if limiting is None:
-      self.limiting, self.ahead = None, False
       self.hold_curve, self.hold_speed = None, math.inf
       return best
-    switched = False
-    previous = self.binding
-    # Another curve (the accelerator floor resets), judged by the vision curve's envelope moving along the road: the
-    # other direction; anything clearly tighter than the curve the floor was taken for, even a part merged before its
-    # estimate came down (reviews 7 X1, 8); or a stretch far apart. Parts of one long gentle arc (drawn as several
-    # curves with similar speeds) and overlapping stretches of similar speed stay one curve (review 6 W2).
-    if previous is None or chosen[2] != previous[2] or chosen[3] < previous[3] * self.TIGHTER:
-      switched = True
-    elif chosen[0] <= previous[1] + self.SAME_GAP_M and chosen[1] >= previous[0] - self.SAME_GAP_M:
-      switched = False
-    else:
-      switched = max(chosen[0] - previous[1], previous[0] - chosen[1]) > self.APART_M
-    if switched:
-      self.binding = chosen
-    else:
-      self.binding = (min(previous[0], chosen[0]), max(previous[1], chosen[1]), chosen[2], min(previous[3], chosen[3]))
+    if chosen is not None:   # (the vision envelope can allow everything where the limit does not)
+      # Another curve (the accelerator floor resets), judged by the vision curve's envelope moving along the road:
+      # the other direction; anything clearly tighter than the curve the floor was taken for, even a part merged
+      # before its estimate came down (reviews 7 X1, 8); or a stretch far apart. Parts of one long gentle arc (drawn
+      # as several curves with similar speeds) and overlapping stretches of similar speed stay one curve (review 6 W2).
+      previous = self.binding
+      if self._another(previous, chosen):
+        if previous is not None and previous[0] > chosen[1]:   # a curve before it appeared: the one left keeps its
+          self.ahead.append([*previous, self.binding_number])  # number for when it limits or binds again
+        self.binding, self.binding_number = chosen, None
+      else:
+        self.binding = (min(previous[0], chosen[0]), max(previous[1], chosen[1]), chosen[2], min(previous[3], chosen[3]))
+      # Getting to a curve numbered ahead (below) takes its number, switching or merging, so it is not numbered again
+      entry = self._take(chosen)
+      if entry is not None:
+        start, end, direction, speed = self.binding
+        self.binding = (min(start, entry[0]), max(end, entry[1]), direction, min(speed, entry[3]))
+        self.binding_number = entry[4]
+      elif self.binding_number is None:
+        self.binding_number = self._next_number()
+    self.ahead = [entry for entry in self.ahead if entry[1] >= odometer - self.MAP_STEP_M]   # passed
     # The limit reaches a curve's speed ROUTE_RESPONSE_TIME before it, so it can come from a curve the binding has not
-    # got to. One clearly another (the other direction, or clearly tighter) is numbered then, so a floor taken for
-    # one curve does not hide the approach to the next (2026-12-10 review 1); the binding getting to it later does
-    # not number it again. Whether a far part of the same direction and a similar speed is the same curve the map
-    # cannot tell (parts of one arc a view cuts apart, or two curves a short straight apart: 2026-12-10 reviews 2-4),
-    # so that is left to the binding, as before.
-    held = self.limiting
-    if switched:
-      if not (self.ahead and held is not None and self._overlap(held, self.binding)):
-        self.number += 1
-      self.limiting, self.ahead = limiting, False
-    elif held is None:
-      self.limiting = limiting
-    elif limiting[2] != held[2] or limiting[3] < held[3] * self.TIGHTER:
-      self.number += 1
-      self.limiting, self.ahead = limiting, True
+    # got to. One clearly another than the binding by the same rule (the road between with a straight longer than
+    # APART_M or a curve the other way, so a far part of one arc is not) gets its number then, so a floor taken for
+    # one curve does not hide the approach to the next (2026-12-10 review 1); kept in `ahead` while the binding gets
+    # there, so it is never numbered twice, and parts that follow it take it too (review 5). Whether a part of the
+    # same direction and a similar speed less than APART_M on is the same curve the map cannot tell (parts of one arc
+    # a view cuts apart, or two curves a short straight apart: 2026-12-10 reviews 2-4), so that is left to the
+    # binding, as before.
+    binding = self.binding
+    if binding is not None and self._overlap(binding, limiting) and limiting[3] >= binding[3] * self.TIGHTER:
+      self.number = self.binding_number
     else:
-      self.limiting = (min(held[0], limiting[0]), max(held[1], limiting[1]), held[2], min(held[3], limiting[3]))
+      entry = next((entry for entry in self.ahead if not self._another(entry, limiting, chain=True)), None)
+      if entry is not None:
+        entry[0], entry[1], entry[3] = min(entry[0], limiting[0]), max(entry[1], limiting[1]), min(entry[3], limiting[3])
+        self.number = entry[4]
+      elif self._another(binding, limiting, chain=True):
+        # (one it overlaps is the same curve whose estimate came down clearly: this one takes its place)
+        self.ahead = [entry for entry in self.ahead if not self._overlap(entry, limiting)]
+        entry = [limiting[0], limiting[1], limiting[2], limiting[3], self._next_number()]
+        self.ahead.append(entry)
+        self.number = entry[4]
+      else:
+        self.number = self.binding_number
     # No speeding up toward a slower curve: below its speed the car may go up to it; above it, not past the lowest
     # speed it had since this curve began to limit (plus HOLD_MARGIN_KPH; the approach envelope then brings it down),
     # so slowing for a lead car and speeding up again does not reach past it either. Kept as the car's speed, so the
