@@ -1227,13 +1227,18 @@ function openDashcamPlayer(route, segment) {
         showSuccessToast: false,
         problemAt: uploadProblemAt(target, currentTime, duration, sendSegmentTime(target)),
       }),
-      onSegmentShare: async (target, { currentTime, duration } = {}) => {
-        // A range may run on into the next segment when that one is on the device and directly follows. The route
-        // list may not have loaded its name yet (it comes a page at a time): then ask the device.
+      onSegmentShare: async (target, { currentTime, duration, isCurrent, segments } = {}) => {
+        // A range may run on into the next segment when that one is on the device and directly follows. Neither the
+        // route list nor the player's list may have loaded its name yet (they come a page at a time): then ask the device.
         const latest = (dashcamState.routes || []).find((item) => item.route === route) || entry;
-        const known = mergeDashcamSegments(dashcamSegmentsForRoute(latest), orderedSegments, "asc");
-        const next = known.find((name) => dashcamSegmentIndex(name) === dashcamSegmentIndex(target) + 1)
-          || await dashcamNextSegmentOnDevice(route, target);
+        const known = mergeDashcamSegments(mergeDashcamSegments(dashcamSegmentsForRoute(latest), orderedSegments, "asc"),
+          Array.isArray(segments) ? segments : [], "asc");
+        let next = known.find((name) => dashcamSegmentIndex(name) === dashcamSegmentIndex(target) + 1) || "";
+        if (!next) {
+          next = await dashcamNextSegmentOnDevice(route, target);
+          // The viewer closed the player or moved to another segment meanwhile: no sheet for the old one.
+          if (typeof isCurrent === "function" && !isCurrent()) return undefined;
+        }
         return openClipShareSheet({
           segment: target,
           nextSegment: next,

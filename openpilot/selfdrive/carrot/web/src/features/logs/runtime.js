@@ -662,8 +662,11 @@ function openLogsVideoPlayer(title, src, options = {}) {
     const targetSegment = activeSegmentId();
     const currentTime = Number(player?.currentTime ?? videoEl.currentTime);
     const duration = Number(player?.duration ?? videoEl.duration);
+    // The share sheet may open after a lookup: by then the viewer may have closed the player or moved to another segment.
+    const isCurrent = () => !closed && activeSegmentId() === targetSegment;
+    const segments = segmentSession?.snapshot().segments || [];
     pauseCurrentPlayback();
-    runTopAction(event, () => options.onSegmentShare(targetSegment, { currentTime, duration, close }), "is-action-open");
+    runTopAction(event, () => options.onSegmentShare(targetSegment, { currentTime, duration, close, isCurrent, segments }), "is-action-open");
   });
   overlay.querySelector(".dashcam-player-menu")?.addEventListener("click", (event) => {
     const targetSegment = activeSegmentId();
