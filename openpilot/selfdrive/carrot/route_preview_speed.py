@@ -461,11 +461,12 @@ class RouteSpeedMap:
     return False
 
   def _take(self, curve):
-    """The number given ahead to `curve` (one overlapping it), merged into the binding and no longer ahead."""
+    """The number given ahead to `curve` (one overlapping it), merged into the binding and no longer ahead. Not when
+    `curve` came out clearly tighter: a floor taken for the looser estimate resets (2026-12-10 review 6)."""
     for entry in self.ahead:
       if self._overlap(entry, curve):
         self.ahead.remove(entry)
-        return entry
+        return entry if curve[3] >= entry[3] * self.TIGHTER else None
     return None
 
   def _write(self, index, speed, good, curve, direction, early):

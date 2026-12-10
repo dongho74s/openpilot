@@ -748,6 +748,23 @@ def test_three_curves_the_other_way_in_turn_take_one_number_each(first_straight,
       shown.append(before)
 
 
+@pytest.mark.parametrize('sensitivity', [0.8, 1.0])
+@pytest.mark.parametrize('kph_', [80.0, 95.0, 110.0])
+@pytest.mark.parametrize('first_right,last_right', [(True, True), (True, False), (False, False)])
+def test_a_curve_numbered_ahead_that_comes_out_clearly_tighter_takes_another_number(first_right, last_right, kph_,
+                                                                                     sensitivity):
+  """2026-12-10 review 6: past R263, R100 20 degrees the other way and R35 55 degrees right after it. Numbered ahead
+  at 46.41 km/h, the curve came out at 33.08 the frame the binding got there; the binding took the old number and
+  a floor from the accelerator stayed (95 posted where the limit was 32.77). Under one number the limit never comes
+  out clearly (15 %) tighter than the lowest it had (the rule for the binding, as before)."""
+  vertices, end = road_of([(263, 55, first_right, 0.0), (100, 20, not first_right, 0), (35, 55, last_right, 0)])
+  lowest = {}
+  for _, _, result, number in drive(vertices, end, v=kph_ / 3.6, sensitivity=sensitivity):
+    if result.approach_kph < NO_LIMIT_KPH:
+      assert number not in lowest or result.curve_kph >= lowest[number] * 0.85 - 0.01
+      lowest[number] = min(lowest.get(number, math.inf), result.curve_kph)
+
+
 def test_a_limit_with_no_vision_binding_left_keeps_the_map_going(monkeypatch):
   """2026-12-10 review 5: after a curve that bound, a far gentle bend within the limit's reach (5 s) but with every
   vision envelope (1 s) at 250 km/h or more raised a TypeError, and carrot_man skipped its update for 1 s."""
