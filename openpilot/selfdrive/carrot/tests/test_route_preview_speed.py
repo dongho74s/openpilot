@@ -309,7 +309,7 @@ def test_a_frozen_window_with_a_corner_is_rejected_until_it_changes():
   assert all(p is not None for k, p in results if k <= 1) and all(p is None for k, p in results if k >= 2)
 
 
-def drive(vertices, until, v=14.3, start=0.0, switch=None, delay=0.3):
+def drive(vertices, until, v=14.3, start=0.0, switch=None, delay=0.3, sensitivity=0.8):
   """Drive along the route at v: a new observation each second (observed 0.3 s before), the map and the limiter
   every 50 ms, as carrot_man runs them. switch=(odometer, vertices): a new route from there.
   Returns [(odometer, applied km/h, map result, curve number)]."""
@@ -326,7 +326,7 @@ def drive(vertices, until, v=14.3, start=0.0, switch=None, delay=0.3):
       since = t - observation[2]
       if delay + since <= 2.5:
         preview = RoutePreview(observation[0], delay + since, ('s', observation[3]), since, observation[1])
-    result = speed_map.update(preview, t, odometer, v, 0.0, 0.8, 5, 1.0)
+    result = speed_map.update(preview, t, odometer, v, 0.0, sensitivity, 5, 1.0)
     out.append((odometer, abs(limiter.update(result, t)), result, speed_map.number))
     odometer += v * 0.05
     t = round(t + 0.05, 2)
@@ -665,36 +665,44 @@ def test_a_curve_beyond_a_long_straight_is_another_curve():
   assert numbers[0] == 1 and numbers[-1] == 2 and sorted(set(numbers)) == [1, 2]
 
 
-def same_way_pair(straight=55.0):
-  """2026-12-10 review 3: R263 (50 degrees), a straight, then R220 (55 degrees) the same way, from 150 m."""
-  first, h = arc_points((0.0, 0.0), 0.0, 263, 50)
+def same_way_pair(first_radius=263.0, first_turn=50, second_radius=220.0, second_turn=55, straight=55.0):
+  """Two curves the same way with a straight between, from 150 m (2026-12-10 reviews 3, 4)."""
+  first, h = arc_points((0.0, 0.0), 0.0, first_radius, first_turn)
   begin = (first[-1][0] + straight * math.sin(h), first[-1][1] + straight * math.cos(h))
-  second, h = arc_points(begin, h, 220, 55)
+  second, h = arc_points(begin, h, second_radius, second_turn)
   vertices = split([(0.0, -150.0), (0.0, 0.0)] + first + [begin] + second +
                    [(second[-1][0] + 400 * math.sin(h), second[-1][1] + 400 * math.cos(h))])
-  return vertices, 150 + 263 * math.radians(50) + straight
+  return vertices, 150 + first_radius * math.radians(first_turn) + straight
 
 
-@pytest.mark.parametrize('straight', [40.0, 55.0, 95.0])
-def test_a_curve_the_same_way_after_a_short_straight_is_another_curve(straight):
-  """2026-12-10 review 3: 9 % apart in speed and on either side of a straight, two curves the same way are two, though
-  the straight reads no longer than parts of one gentle arc do; the floor taken in the first no longer lasts into the
-  second (it had, to 23.7 s, posting 100 km/h where the second allowed 82)."""
-  vertices, second_start = same_way_pair(straight)
-  runs = drive(vertices, second_start + 30, v=100.8 / 3.6)
-  first = {number for _, _, result, number in runs
-           if result is not None and result.curve_kph > 0.97 * kph(263, BUDGET) and number}
-  second = {number for _, _, result, number in runs
-            if result is not None and result.curve_kph < 1.03 * kph(220, BUDGET) and number}
-  # (where the two limit about alike, the speed may be set by either for a while: each change is a new number)
-  assert min(first) == 1 and second and min(second) >= 2
+PAIRS = [(263, 50, 220, 55, 40.0, 100.8), (263, 50, 220, 55, 55.0, 100.8), (263, 50, 220, 55, 95.0, 100.8),
+         (280, 90, 263.2, 55, 75.0, 100.8), (263, 50, 247.22, 55, 65.0, 120.0)]
 
 
-def test_without_the_accelerator_the_limit_never_steps_below_the_car_between_two_curves_the_same_way():
-  """2026-12-10 review 3: from 70 km/h set to 100, the hold from the first curve carried into the second and the limit
-  fell 89.94 -> 82.34 km/h in one frame at 87.19 km/h."""
-  vertices, second_start = same_way_pair()
-  runs = drive_car(vertices, second_start + 50, v0=70 / 3.6, set_kph=100)
+@pytest.mark.parametrize('r1,t1,r2,t2,straight,kph_', PAIRS)
+def test_curves_the_same_way_and_alike_are_told_apart_as_before(monkeypatch, r1, t1, r2, t2, straight, kph_):
+  """2026-12-10 reviews 2-4: whether a far part the same way and of a similar speed is the same curve, the map cannot
+  tell (parts of one arc a view cuts apart, or two curves a short straight apart); each rule tried kept a floor too
+  long on one or dropped it mid-curve on the other. So the number changes where the vision envelope's binding said
+  so before ROUTE_RESPONSE_TIME (only the other direction or clearly tighter is numbered earlier)."""
+  vertices, second_start = same_way_pair(r1, t1, r2, t2, straight)
+  changes = [odometer for (odometer, _, _, number), (_, _, _, before) in
+             zip(drive(vertices, second_start + 60, v=kph_ / 3.6)[1:], drive(vertices, second_start + 60, v=kph_ / 3.6),
+                 strict=False) if number != before]
+  monkeypatch.setattr(route_preview_speed, 'ROUTE_RESPONSE_TIME', RESPONSE_TIME)
+  vision = [odometer for (odometer, _, _, number), (_, _, _, before) in
+            zip(drive(vertices, second_start + 60, v=kph_ / 3.6)[1:], drive(vertices, second_start + 60, v=kph_ / 3.6),
+                strict=False) if number != before]
+  assert changes == vision
+
+
+@pytest.mark.parametrize('r1,t1,r2,t2,straight,kph_', PAIRS[:2] + [(263, 50, 241.96, 55, 75.0, 100.0)])
+def test_without_the_accelerator_the_limit_never_steps_below_the_car_between_two_curves_the_same_way(
+    r1, t1, r2, t2, straight, kph_):
+  """2026-12-10 reviews 3, 4: from 70 km/h set to 100, the hold from the first curve carried into the second and the
+  limit fell 89.94 -> 82.34 km/h in one frame at 87.19 km/h (89.91 -> 86.34 at 88.50)."""
+  vertices, second_start = same_way_pair(r1, t1, r2, t2, straight)
+  runs = drive_car(vertices, second_start + 50, v0=70 / 3.6, set_kph=kph_)
   held = 0
   for (_, _, _, before), (_, v, _, after) in zip(runs, runs[1:], strict=False):
     if before is None or after is None:
@@ -705,6 +713,13 @@ def test_without_the_accelerator_the_limit_never_steps_below_the_car_between_two
       if after.approach_kph < before.approach_kph - 1.0:
         assert after.approach_kph >= v * 3.6 - 1e-6
   assert held
+
+
+def test_a_gentle_arc_drawn_every_40_m_keeps_one_number():
+  """2026-12-10 review 4: R400, 180 degrees, vertices every 40 m, sensitivity 100 %, at 115 km/h: the number changed
+  mid-curve (posting 95 where an accelerator had held 115) while the limit moved 0.05 km/h."""
+  runs = drive(polygon_curve(400, 40, turn_deg=180), 150 + 400 * math.pi, v=115 / 3.6, sensitivity=1.0)
+  assert {number for _, _, _, number in runs if number} == {1}
 
 
 def lay(speed_map, start, end, speed_kph, direction=1.0, stretch=None):
