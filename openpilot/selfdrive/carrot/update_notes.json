@@ -430,6 +430,11 @@
       "commits": ["c69f34d2"],
       "ko": "대시캠 구간 공유 링크에서 오픈파일럿이 왜 감속했는지 보입니다. 감속하는 동안 속도 숫자 위에 '앞차', '빨간불', '과속 카메라 50 km/h로 감속'처럼 사유가 뜹니다(앞차·앞의 앞차·끼어드는 차·빨간불·설정 속도와 카메라·구간 단속·방지턱·어린이 보호구역·커브 같은 속도 제한). 이번 업데이트 뒤에 만든 링크부터 나옵니다.",
       "en": "Shared dashcam clips now show why openpilot slowed: while it slows, the reason (the car ahead, a red light, a speed camera at 50 km/h and so on) appears over the speed. Only links made after this update have it."
+    },
+    {
+      "commits": ["fbfd843d", "6689dcfe", "4b95d27b", "1d43a5b9", "ca34c554", "430d616a", "c696ae75", "8c7c131f", "cfa68f32", "c548c60e"],
+      "ko": "내비 커브 감속(경로 미리보기)이 커브에 들어가서야 속도를 줄이던 것을 고쳤습니다. 이제 커브 약 5초 전에 커브 속도까지 내려가 있도록 미리 줄이고(전에는 약 1초 전), 앞에 더 느린 커브가 잡혀 있는 동안에는 그 사이 가장 낮았던 속도보다 2 km/h 넘게 다시 가속하지 않습니다. 가속 페달로 넘겨 둔 속도는 반대 방향 커브, 15% 넘게 더 급한 커브, 100 m 넘는 직선 뒤 커브가 나오면 그 커브 약 5초 전에 풀립니다. 브이턴(카메라로 보는 커브) 감속과 조향은 그대로입니다. 실차에서는 아직 확인 전입니다.",
+      "en": "Navi curve slowing (route preview) no longer waits until the car is in the curve: the speed is down to the curve's about 5 s before it (was about 1 s), and while a slower curve is ahead the car does not speed up more than 2 km/h past the lowest speed since. A speed set with the accelerator is let go about 5 s before a curve the other way, one more than 15% tighter, or one beyond a straight longer than 100 m. Vision turn slowing and steering are unchanged. Not yet checked on the road."
     }
   ]
 }
