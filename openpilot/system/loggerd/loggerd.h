@@ -179,15 +179,21 @@ const LogCameraInfo stream_driver_camera_info{
   .encoder_infos = {stream_driver_encoder_info}
 };
 
-// Carrot Vision 360 requests the road + driver tracks. Keep the generic
-// three-camera --stream mode intact for other WebRTC users. The driver
-// encoder stays idle (no frames encoded) until a 360 session sets
-// CarrotVisionActive, so a parked car does not spend encoder power on it
-// unless someone is actually watching.
+// Carrot Vision 360 requests the road + wide road + driver tracks. Keep the
+// generic three-camera --stream mode intact for other WebRTC users. The
+// driver and wide road encoders stay idle (no frames encoded) until a 360
+// session sets CarrotVisionActive, so a parked car does not spend encoder
+// power on them unless someone is actually watching.
 const LogCameraInfo carrot_vision_road_camera_info{
   .thread_name = "carrot_vision_road_encoder",
   .stream_type = VISION_STREAM_ROAD,
   .encoder_infos = {stream_road_encoder_info},
+};
+
+const LogCameraInfo carrot_vision_wide_road_camera_info{
+  .thread_name = "carrot_vision_wide_road_encoder",
+  .stream_type = VISION_STREAM_WIDE_ROAD,
+  .encoder_infos = {stream_wide_road_encoder_info},
 };
 
 const LogCameraInfo carrot_vision_driver_camera_info{
@@ -198,4 +204,4 @@ const LogCameraInfo carrot_vision_driver_camera_info{
 
 const LogCameraInfo cameras_logged[] = {road_camera_info, wide_road_camera_info, driver_camera_info};
 const LogCameraInfo stream_cameras_logged[] = {stream_road_camera_info, stream_wide_road_camera_info, stream_driver_camera_info};
-const LogCameraInfo carrot_vision_cameras_logged[] = {carrot_vision_road_camera_info, carrot_vision_driver_camera_info};
+const LogCameraInfo carrot_vision_cameras_logged[] = {carrot_vision_road_camera_info, carrot_vision_wide_road_camera_info, carrot_vision_driver_camera_info};
