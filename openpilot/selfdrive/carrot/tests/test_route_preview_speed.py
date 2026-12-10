@@ -665,6 +665,48 @@ def test_a_curve_beyond_a_long_straight_is_another_curve():
   assert numbers[0] == 1 and numbers[-1] == 2 and sorted(set(numbers)) == [1, 2]
 
 
+def same_way_pair(straight=55.0):
+  """2026-12-10 review 3: R263 (50 degrees), a straight, then R220 (55 degrees) the same way, from 150 m."""
+  first, h = arc_points((0.0, 0.0), 0.0, 263, 50)
+  begin = (first[-1][0] + straight * math.sin(h), first[-1][1] + straight * math.cos(h))
+  second, h = arc_points(begin, h, 220, 55)
+  vertices = split([(0.0, -150.0), (0.0, 0.0)] + first + [begin] + second +
+                   [(second[-1][0] + 400 * math.sin(h), second[-1][1] + 400 * math.cos(h))])
+  return vertices, 150 + 263 * math.radians(50) + straight
+
+
+@pytest.mark.parametrize('straight', [40.0, 55.0, 95.0])
+def test_a_curve_the_same_way_after_a_short_straight_is_another_curve(straight):
+  """2026-12-10 review 3: 9 % apart in speed and on either side of a straight, two curves the same way are two, though
+  the straight reads no longer than parts of one gentle arc do; the floor taken in the first no longer lasts into the
+  second (it had, to 23.7 s, posting 100 km/h where the second allowed 82)."""
+  vertices, second_start = same_way_pair(straight)
+  runs = drive(vertices, second_start + 30, v=100.8 / 3.6)
+  first = {number for _, _, result, number in runs
+           if result is not None and result.curve_kph > 0.97 * kph(263, BUDGET) and number}
+  second = {number for _, _, result, number in runs
+            if result is not None and result.curve_kph < 1.03 * kph(220, BUDGET) and number}
+  # (where the two limit about alike, the speed may be set by either for a while: each change is a new number)
+  assert min(first) == 1 and second and min(second) >= 2
+
+
+def test_without_the_accelerator_the_limit_never_steps_below_the_car_between_two_curves_the_same_way():
+  """2026-12-10 review 3: from 70 km/h set to 100, the hold from the first curve carried into the second and the limit
+  fell 89.94 -> 82.34 km/h in one frame at 87.19 km/h."""
+  vertices, second_start = same_way_pair()
+  runs = drive_car(vertices, second_start + 50, v0=70 / 3.6, set_kph=100)
+  held = 0
+  for (_, _, _, before), (_, v, _, after) in zip(runs, runs[1:], strict=False):
+    if before is None or after is None:
+      continue
+    envelope = math.sqrt(after.curve_kph ** 2 + after.extra_kph2)
+    if after.approach_kph < envelope - 0.01:   # the hold sets it (the envelope's own steps, as views move a curve,
+      held += 1                                # are not the hold's)
+      if after.approach_kph < before.approach_kph - 1.0:
+        assert after.approach_kph >= v * 3.6 - 1e-6
+  assert held
+
+
 def lay(speed_map, start, end, speed_kph, direction=1.0, stretch=None):
   for index in range(int(start // 5), int(end // 5)):
     cell = route_preview_speed._Cell()

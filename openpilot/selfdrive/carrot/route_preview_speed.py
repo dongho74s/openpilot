@@ -406,6 +406,7 @@ class RouteSpeedMap:
   SAME_GAP_M = 10.0
   TIGHTER = 0.85     # a curve this much slower is another curve
   APART_M = 100.0    # ... and so is one this far apart
+  SAME_ARC = 0.95    # parts of one arc a straight view cuts apart come out within this of each other
   GOOD_VIEWS = 7
 
   def __init__(self):
@@ -424,16 +425,22 @@ class RouteSpeedMap:
     self.cells = {}
     self.hold_curve, self.hold_speed = None, math.inf
 
-  def _same_curve(self, a, b, odometer):
+  def _same_curve(self, a, b):
     """Whether b (start, end, direction, m/s) is the same curve as a: the same direction, and their stretches overlap
-    (within SAME_GAP_M) or the road between them has no curve the other way and no straight longer than APART_M
-    (cells not seen, or passed, count as straight). So parts of one long arc drawn as separate curves stay one
-    however far apart the binding moves between them, as the vision envelope's binding did moving through them
-    one by one (review 6 W2, 2026-12-10 review 2); only the straight between two curves is measured."""
+    (within SAME_GAP_M), or their speeds are within SAME_ARC and the road between them has no curve the other way
+    and no straight longer than APART_M (cells not seen, or passed, count as straight).
+
+    The binding (its limit reached ROUTE_RESPONSE_TIME before a curve) moves far ahead, past parts of one long arc
+    and cells between them a view saw straight: 15-60 m on R250-700 (2026-12-10 review 2). A real straight between
+    two curves reads no longer (40 m for 55 m, review 3), but their speeds differ more: parts of one arc came out
+    within 4 % where they limit (a few up to 7-12 % on R400-500 drawn every 20-40 m, which then count as two: the
+    accelerator floor resets, the safe side), two curves 263 and 220 m in radius 9 %."""
     if b[2] != a[2]:
       return False
     if b[0] <= a[1] + self.SAME_GAP_M and b[1] >= a[0] - self.SAME_GAP_M:
       return True
+    if not a[3] * self.SAME_ARC <= b[3] <= a[3] / self.SAME_ARC:
+      return False
     low, high = (a[1], b[0]) if b[0] > a[1] else (b[1], a[0])
     indices = range(int(math.ceil(low / self.MAP_STEP_M)), int(math.floor(high / self.MAP_STEP_M)) + 1)
     if not indices:
@@ -540,12 +547,12 @@ class RouteSpeedMap:
       return best
     previous = self.binding
     # Another curve (the accelerator floor resets): not the same curve (_same_curve: the other direction, or apart
-    # by more than APART_M of straight), or anything clearly tighter than the curve the floor was taken for, even a
+    # by straight, more than APART_M or with another speed), or anything clearly tighter than the curve the floor was taken for, even a
     # part merged before its estimate came down (reviews 7 X1, 8). Parts of one long gentle arc (drawn as several
     # curves with similar speeds) stay one curve (review 6 W2). Judged on the curve that limits the speed, so a floor
     # taken for one curve never hides the approach to the next (2026-12-10 review 1).
     is_new = (previous is None or chosen[3] < previous[3] * self.TIGHTER
-              or not self._same_curve(previous, chosen, odometer))
+              or not self._same_curve(previous, chosen))
     if is_new:
       self.number += 1
       self.binding = chosen
@@ -560,7 +567,7 @@ class RouteSpeedMap:
     # one curve that drift step by step keep it. A new hold can lower the limit at once, but never below the lower of
     # the envelope and the car's speed + HOLD_MARGIN_KPH: it stops speeding up, it does not brake.
     held = self.hold_curve
-    if (held is None or not self._same_curve(held, chosen, odometer)
+    if (held is None or not self._same_curve(held, chosen)
         or not held[3] * self.TIGHTER <= chosen[3] <= held[3] / self.TIGHTER):
       self.hold_speed = v_ego
       self.hold_curve = chosen
