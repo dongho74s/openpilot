@@ -460,11 +460,24 @@ class RouteSpeedMap:
           return True
     return False
 
+  def _matches(self, entry, limiting):
+    """Whether `limiting` is the curve numbered ahead as `entry` (or a part that follows it). Not where the binding has
+    got to `entry` and `limiting` is clearly looser than it: that early estimate has since relaxed, and the binding's
+    number goes (else a curve after it took the old number for a frame)."""
+    if self._another(entry, limiting, chain=True):
+      return False
+    binding = self.binding
+    return not (binding is not None and self._overlap(binding, entry) and limiting[3] * self.TIGHTER > entry[3])
+
   def _take(self, curve):
-    """The number given ahead to `curve` (one overlapping it), merged into the binding and no longer ahead. Not when
-    `curve` came out clearly tighter: a floor taken for the looser estimate resets (2026-12-10 review 6)."""
+    """The number given ahead to `curve` (one overlapping it, of a speed within TIGHTER either way), no longer ahead.
+    One `curve` came out clearly tighter than goes (a floor taken for the looser estimate resets: 2026-12-10 review 6);
+    one clearly tighter than `curve` stays for when the binding gets to it (a tighter part, or an estimate since
+    relaxed: the binding keeps its own speed, review 7)."""
     for entry in self.ahead:
       if self._overlap(entry, curve):
+        if entry[3] < curve[3] * self.TIGHTER:
+          return None
         self.ahead.remove(entry)
         return entry if curve[3] >= entry[3] * self.TIGHTER else None
     return None
@@ -576,11 +589,11 @@ class RouteSpeedMap:
         self.binding, self.binding_number = chosen, None
       else:
         self.binding = (min(previous[0], chosen[0]), max(previous[1], chosen[1]), chosen[2], min(previous[3], chosen[3]))
-      # Getting to a curve numbered ahead (below) takes its number, switching or merging, so it is not numbered again
+      # Getting to a curve numbered ahead (below) takes its number, switching or merging, so it is not numbered again.
+      # The binding itself stays as at f0a6f5de (an early estimate merged into it hid a curve clearly tighter than
+      # the binding: 2026-12-10 review 7).
       entry = self._take(chosen)
       if entry is not None:
-        start, end, direction, speed = self.binding
-        self.binding = (min(start, entry[0]), max(end, entry[1]), direction, min(speed, entry[3]))
         self.binding_number = entry[4]
       elif self.binding_number is None:
         self.binding_number = self._next_number()
@@ -597,7 +610,7 @@ class RouteSpeedMap:
     if binding is not None and self._overlap(binding, limiting) and limiting[3] >= binding[3] * self.TIGHTER:
       self.number = self.binding_number
     else:
-      entry = next((entry for entry in self.ahead if not self._another(entry, limiting, chain=True)), None)
+      entry = next((entry for entry in self.ahead if self._matches(entry, limiting)), None)
       if entry is not None:
         entry[0], entry[1], entry[3] = min(entry[0], limiting[0]), max(entry[1], limiting[1]), min(entry[3], limiting[3])
         self.number = entry[4]

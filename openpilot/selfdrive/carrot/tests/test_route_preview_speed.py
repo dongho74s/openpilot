@@ -765,6 +765,37 @@ def test_a_curve_numbered_ahead_that_comes_out_clearly_tighter_takes_another_num
       lowest[number] = min(lowest.get(number, math.inf), result.curve_kph)
 
 
+def test_a_curve_clearly_tighter_than_the_binding_takes_another_number_whatever_was_numbered_ahead(monkeypatch):
+  """2026-12-10 review 7: the second curve numbered ahead at 65 km/h, 80 when the binding got there; a floor taken
+  then held through a third 85 m on at 65 km/h (the early 65 had gone into the binding), where f0a6f5de reset it."""
+  speed_map, preview = RouteSpeedMap(), object()
+  monkeypatch.setattr(speed_map, 'observe', lambda *args, **kwargs: None)
+  lay(speed_map, 50, 150, 95.0, -1.0)
+  lay(speed_map, 300, 400, 65.0)
+  speed_map.update(preview, 0.0, 0.0, 25.0, 0.0, 0.8, 5)
+  lay(speed_map, 300, 400, 80.0)
+  speed_map.update(preview, 0.05, 200.0, 25.0, 0.0, 0.8, 5)
+  assert speed_map.binding[3] * 3.6 == pytest.approx(80.0)   # the binding's own speed, not the early 65
+  pressed = speed_map.number
+  lay(speed_map, 485, 560, 65.0)
+  result = speed_map.update(preview, 0.1, 380.0, 25.0, 0.0, 0.8, 5)
+  assert result.curve_kph == pytest.approx(65.0) and speed_map.number != pressed
+
+
+def test_an_early_estimate_since_relaxed_does_not_lend_its_number_to_the_next_curve():
+  """2026-12-10 (with the fix for review 7): R100 numbered ahead at 50 km/h, 61 when the binding got there; that
+  early number stayed, and R180 40 m on took it for a frame as it began to limit (3 -> 2 -> 3: two floors reset).
+  (Before R100, its envelope level with R220's speed, the limit goes from one to the other and back: f0a6f5de's
+  vision binding did the same between curves now and then.)"""
+  vertices, end = road_of([(220, 35, True, 0.0), (100, 20, True, 160), (180, 90, True, 40), (80, 30, True, 95)])
+  changes = []
+  for odometer, _, _, number in drive(vertices, end, v=100 / 3.6, sensitivity=1.0):
+    if odometer > 300 and (not changes or number != changes[-1][1]):
+      changes.append((odometer, number))
+  numbers = [number for _, number in changes]
+  assert len(numbers) == len(set(numbers)), changes   # never back to a number once another took over
+
+
 def test_a_limit_with_no_vision_binding_left_keeps_the_map_going(monkeypatch):
   """2026-12-10 review 5: after a curve that bound, a far gentle bend within the limit's reach (5 s) but with every
   vision envelope (1 s) at 250 km/h or more raised a TypeError, and carrot_man skipped its update for 1 s."""
