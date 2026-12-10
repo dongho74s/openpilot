@@ -18,7 +18,7 @@ from collections import deque
 from typing import NamedTuple
 
 from openpilot.selfdrive.carrot.curve_speed import (
-  APPROACH_DECEL, APPROACH_JERK, NO_LIMIT_KPH, RELEASE_HOLD, RELEASE_RATE_KPH, RESPONSE_TIME, TARGET_LAT_ACCEL,
+  APPROACH_DECEL, APPROACH_JERK, NO_LIMIT_KPH, RELEASE_HOLD, RELEASE_RATE_KPH, TARGET_LAT_ACCEL,
 )
 
 MAP_TOLERANCE_M = 3.0          # how far the drivable curve may be from a map vertex (simplification, corner cut)
@@ -51,8 +51,8 @@ FROZEN_TOLERANCE_M = 0.5
 # 1 m/s2 by 10-13 km/h and entered navi curves up to 10 km/h above their speed. Simulated with that response, 5 s brings
 # the entry within about 2 km/h (scratch study 2026-12-10). The preview sees far enough for this; vision does not.
 ROUTE_RESPONSE_TIME = 5.0
-# While a slower curve lies ahead the car does not speed up past its speed then (plus this, so the planner's own
-# small errors and vEgo noise do not ratchet it down), only up to the curve's speed. On that drive the car left a
+# While a slower curve lies ahead the car does not speed up past its lowest speed since (plus this, so the planner's
+# own small errors and vEgo noise do not ratchet it down), only up to the curve's speed. On that drive the car left a
 # curve at 64 km/h, saw the next one (69 km/h) 300 m ahead, accelerated to 82 under the approach envelope, then braked
 # from 100 m out and slowed mostly inside the curve.
 HOLD_MARGIN_KPH = 2.0
@@ -393,7 +393,7 @@ class RouteSpeedMap:
   decide (reviews 5 V2, 6 W1). Partial views only tighten, and only where no good view has seen it or the good
   views see a curve, never road they see straight. The speed for now is the tightest distance-adjusted one over the
   road ahead, until the car is past it, and while a curve binds the car does not speed up past the higher of its
-  speed and the speed it had (HOLD_MARGIN_KPH more) since that curve bound.
+  speed and the lowest speed it had (HOLD_MARGIN_KPH more) since that curve bound.
 
   A missing preview gives no result at once (the limiter holds, then releases); the cells are kept LOST_S for it to
   come back. A new route, a lost preview, or a gap in the updates (the odometer cannot follow) starts it again.
@@ -416,13 +416,34 @@ class RouteSpeedMap:
     self.last_time = None
     self.number = 0        # changes when a different curve binds (an accelerator floor resets)
     self.binding = None    # (start, end, direction, curve m/s) of that curve
-    self.hold_kph = math.inf   # the car's lowest speed (+ HOLD_MARGIN_KPH) since the limiting curve began to limit
-    self.hold_curve = None     # (start, end) odometer of that curve, and its speed (km/h)
+    self.hold_curve = None     # the same for the hold (another curve starts it again)
+    self.hold_speed = math.inf   # the car's lowest speed (m/s) since that curve began to bind
 
   def clear(self):
     self.route = self.key = self.binding = self.missing_since = None
     self.cells = {}
-    self.hold_kph, self.hold_curve = math.inf, None
+    self.hold_curve, self.hold_speed = None, math.inf
+
+  def _joined(self, a, b, odometer):
+    """Whether the stretches of a and b (start, end, direction, ...) overlap (within SAME_GAP_M) or the road ahead
+    between them is curve of b's direction, but for straight cells no longer than SAME_GAP_M (where a view's corners
+    meet): parts of one long arc drawn as separate curves."""
+    if b[0] <= a[1] + self.SAME_GAP_M and b[1] >= a[0] - self.SAME_GAP_M:
+      return True
+    low, high = (a[1], b[0]) if b[0] > a[1] else (b[1], a[0])
+    indices = range(int(math.ceil(max(low, odometer) / self.MAP_STEP_M)), int(math.floor(high / self.MAP_STEP_M)) + 1)
+    if not indices:
+      return False
+    straight = 0.0
+    for index in indices:
+      cell = self.cells.get(index)
+      speed = math.inf if cell is None else cell.speed()
+      if math.isfinite(speed) and cell.direction != b[2]:
+        return False
+      straight = 0.0 if math.isfinite(speed) else straight + self.MAP_STEP_M
+      if straight > self.SAME_GAP_M:
+        return False
+    return True
 
   def _write(self, index, speed, good, curve, direction, early):
     cell = self.cells.get(index)
@@ -497,13 +518,8 @@ class RouteSpeedMap:
     ratio = speed_ratio if 0.5 < speed_ratio <= 1.2 else 1.0
     for index in [i for i in self.cells if i * self.MAP_STEP_M < odometer - self.MAP_STEP_M]:
       del self.cells[index]   # behind the car: passed
-    ramp = (max(0.0, a_ego) + APPROACH_DECEL) / (2.0 * APPROACH_JERK)
-    response_distance = v_ego * (ROUTE_RESPONSE_TIME + ramp)
-    # Which curve binds, for the accelerator floor's curve number, is still judged by the vision curve's envelope (as
-    # before ROUTE_RESPONSE_TIME): its rules (reviews 6 W2, 7 X1, 8) were tuned to it, and with the longer distance
-    # parts of one long arc more than APART_M apart would take turns binding and drop a floor mid-curve.
-    binding_distance = v_ego * (RESPONSE_TIME + ramp)
-    best, best_curve, chosen, chosen_kph = PreviewCurve(), None, None, NO_LIMIT_KPH
+    response_distance = v_ego * (ROUTE_RESPONSE_TIME + (max(0.0, a_ego) + APPROACH_DECEL) / (2.0 * APPROACH_JERK))
+    best, chosen = PreviewCurve(), None
     for index, cell in self.cells.items():
       speed = cell.speed()
       if not math.isfinite(speed) or cell.curve is None:
@@ -514,46 +530,44 @@ class RouteSpeedMap:
       if approach_kph < best.approach_kph:
         best = PreviewCurve(approach_kph, min(NO_LIMIT_KPH, speed * 3.6 / ratio), float(ahead), cell.direction,
                             cell.curve[0] - odometer, cell.curve[1] - odometer, allowance * (3.6 / ratio) ** 2)
-        best_curve = cell.curve
-      binding_kph = min(NO_LIMIT_KPH, math.sqrt(speed ** 2 + 2.0 * APPROACH_DECEL * max(0.0, ahead - binding_distance))
-                        * 3.6 / ratio)
-      if binding_kph < chosen_kph:
-        chosen_kph, chosen = binding_kph, (cell.curve[0], cell.curve[1], cell.direction, speed)
-    if chosen is not None:
-      previous = self.binding
-      # Another curve (the accelerator floor resets): the other direction; anything clearly tighter than the curve
-      # the floor was taken for, even a part merged before its estimate came down (reviews 7 X1, 8); or a stretch
-      # far apart. Parts of one long gentle arc (drawn as several curves with similar speeds) and overlapping
-      # stretches of similar speed stay one curve (review 6 W2).
-      if previous is None or chosen[2] != previous[2] or chosen[3] < previous[3] * self.TIGHTER:
-        is_new = True
-      elif chosen[0] <= previous[1] + self.SAME_GAP_M and chosen[1] >= previous[0] - self.SAME_GAP_M:
-        is_new = False
-      else:
-        is_new = max(chosen[0] - previous[1], previous[0] - chosen[1]) > self.APART_M
-      if is_new:
-        self.number += 1
-        self.binding = chosen
-      else:
-        self.binding = (min(previous[0], chosen[0]), max(previous[1], chosen[1]), chosen[2], min(previous[3], chosen[3]))
-    if best_curve is None:
-      self.hold_kph, self.hold_curve = math.inf, None
+        chosen = (cell.curve[0], cell.curve[1], cell.direction, speed)
+    if chosen is None:
+      self.hold_curve, self.hold_speed = None, math.inf
+      return best
+    previous = self.binding
+    # Another curve (the accelerator floor resets): the other direction; anything clearly tighter than the curve the
+    # floor was taken for, even a part merged before its estimate came down (reviews 7 X1, 8); or a stretch far apart
+    # (more than APART_M, not joined by curve the same way). Parts of one long gentle arc (drawn as several curves with
+    # similar speeds) and overlapping stretches of similar speed stay one curve (review 6 W2). Judged on the curve
+    # that limits the speed, so a floor taken for one curve never hides the approach to the next (2026-12-10 review).
+    if previous is None or chosen[2] != previous[2] or chosen[3] < previous[3] * self.TIGHTER:
+      is_new = True
+    elif self._joined(previous, chosen, odometer):
+      is_new = False
     else:
-      # No speeding up toward a slower curve: below its speed the car may go up to it; above it, not past the speed
-      # it had when this curve began to limit (the approach envelope then brings it down). Lowest since then, so
-      # slowing for a lead car and speeding up again does not reach past it either, but never below the curve's speed.
-      # Another curve limiting starts again from the speed now, so a hold from a slow curve never pulls the car down
-      # for a later one: a stretch apart from this one's, or (a winding road drawn as one stretch) a speed more than
-      # TIGHTER away from the last one, either way. Estimates of one curve that drift step by step keep it.
-      held = self.hold_curve
-      if (held is None or not (best_curve[0] <= held[1] + self.SAME_GAP_M and best_curve[1] >= held[0] - self.SAME_GAP_M)
-          or not held[2] * self.TIGHTER <= best.curve_kph <= held[2] / self.TIGHTER):
-        self.hold_kph, self.hold_curve = math.inf, (best_curve[0], best_curve[1], best.curve_kph)
-      else:
-        self.hold_curve = (min(held[0], best_curve[0]), max(held[1], best_curve[1]), best.curve_kph)
-      self.hold_kph = min(self.hold_kph, max(v_ego * 3.6 / ratio + HOLD_MARGIN_KPH, best.curve_kph))
-      best = best._replace(approach_kph=min(best.approach_kph, max(best.curve_kph, self.hold_kph)))
-    return best
+      is_new = max(chosen[0] - previous[1], previous[0] - chosen[1]) > self.APART_M
+    if is_new:
+      self.number += 1
+      self.binding = chosen
+    else:
+      self.binding = (min(previous[0], chosen[0]), max(previous[1], chosen[1]), chosen[2], min(previous[3], chosen[3]))
+    # No speeding up toward a slower curve: below its speed the car may go up to it; above it, not past the lowest
+    # speed it had since this curve began to bind (plus HOLD_MARGIN_KPH; the approach envelope then brings it down),
+    # so slowing for a lead car and speeding up again does not reach past it either. Kept as the car's speed, so the
+    # curve's estimate and the cluster ratio are taken as they are now. Another curve binding starts again from the
+    # speed now, so a hold from a slow curve never pulls the car down for a later one: the other direction, a stretch
+    # apart (not joined), or (a winding road drawn as one stretch) a speed more than TIGHTER away from the last one,
+    # either way. Estimates of one curve that drift step by step keep it.
+    held = self.hold_curve
+    if (held is None or chosen[2] != held[2] or not self._joined(held, chosen, odometer)
+        or not held[3] * self.TIGHTER <= chosen[3] <= held[3] / self.TIGHTER):
+      self.hold_speed = v_ego
+      self.hold_curve = chosen
+    else:
+      self.hold_speed = min(self.hold_speed, v_ego)
+      self.hold_curve = (min(held[0], chosen[0]), max(held[1], chosen[1]), chosen[2], chosen[3])
+    hold_kph = self.hold_speed * 3.6 / ratio + HOLD_MARGIN_KPH
+    return best._replace(approach_kph=min(best.approach_kph, max(best.curve_kph, hold_kph)))
 
 
 class RoutePreviewCurveSpeed:
