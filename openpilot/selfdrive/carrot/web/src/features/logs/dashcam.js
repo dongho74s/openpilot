@@ -103,6 +103,22 @@ function dashcamSegmentIndex(segment) {
   return Number.isFinite(n) ? n : 0;
 }
 
+// The segment right after `segment` when it is on the device. The route list holds segment names a page at a time, so
+// the one after the last loaded name is looked up: segment numbers rise with their place in the route, so it is within
+// a few places of its number (fewer when earlier segments were deleted).
+async function dashcamNextSegmentOnDevice(route, segment) {
+  const number = dashcamSegmentIndex(segment) + 1;
+  const want = `${route}--${number}`;
+  const span = 16;
+  const offset = Math.max(0, number - span + 1);
+  try {
+    const json = await getJson(`/api/dashcam/segments/${encodeURIComponent(route)}?offset=${offset}&limit=${span}&sort=asc`);
+    return (Array.isArray(json?.segments) ? json.segments : []).includes(want) ? want : "";
+  } catch {
+    return "";
+  }
+}
+
 function dashcamRouteTitle(route) {
   return String(route || "").replace(/^0+(?=\d{3})/, "");
 }
@@ -1211,11 +1227,13 @@ function openDashcamPlayer(route, segment) {
         showSuccessToast: false,
         problemAt: uploadProblemAt(target, currentTime, duration, sendSegmentTime(target)),
       }),
-      onSegmentShare: (target, { currentTime, duration } = {}) => {
-        // A range may run on into the next segment when that one is on the device and directly follows.
+      onSegmentShare: async (target, { currentTime, duration } = {}) => {
+        // A range may run on into the next segment when that one is on the device and directly follows. The route
+        // list may not have loaded its name yet (it comes a page at a time): then ask the device.
         const latest = (dashcamState.routes || []).find((item) => item.route === route) || entry;
         const known = mergeDashcamSegments(dashcamSegmentsForRoute(latest), orderedSegments, "asc");
-        const next = known.find((name) => dashcamSegmentIndex(name) === dashcamSegmentIndex(target) + 1) || "";
+        const next = known.find((name) => dashcamSegmentIndex(name) === dashcamSegmentIndex(target) + 1)
+          || await dashcamNextSegmentOnDevice(route, target);
         return openClipShareSheet({
           segment: target,
           nextSegment: next,
