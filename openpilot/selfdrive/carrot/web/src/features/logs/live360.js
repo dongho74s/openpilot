@@ -22,9 +22,12 @@
 // (perspective) projection, the way a 360 video player pans across an
 // equirectangular image. Dragging left or right pans the view continuously
 // around the circle and it wraps, so you can keep rotating in either
-// direction; the view stays where you leave it, with no snap to a fixed
-// view. The compass strip shows the facing direction across the full 360
-// degrees.
+// direction. The sides no camera covers (60..120 and 240..300 deg) are
+// black while you drag through them, but the view never rests there: on
+// release inside a black gap it settles on the nearest real camera view
+// (front or indoor), so the panorama never sits split in two with black
+// in the middle. The compass strip shows the facing direction across the
+// full 360 degrees.
 //
 // The strip is a true compass: 0 deg is forward (the wide road camera's
 // centre), 180 deg is the cabin (the driver camera's centre). Each camera
@@ -124,7 +127,8 @@ try {
 
 // Pan angle in degrees: 0 = front (road), 180 = indoor (driver), and it
 // wraps at 360 so you can keep rotating in either direction. The view
-// rests wherever the user leaves it; there is no snap.
+// rests wherever the user leaves it, except inside a black gap no camera
+// covers — there it settles on the nearest camera view on release.
 let live360Angle = 0;
 let live360Drag = null;
 let live360Tween = 0;
@@ -350,6 +354,28 @@ function live360ApplyView() {
   if (!live360Raf) live360DrawFrame();
 }
 
+// Pure snap target (exported for tests): when the rotating view rests in
+// a black gap no camera covers (60..120 or 240..300 deg), the nearest
+// camera centre to settle on — 0 (front) or 180 (indoor), or 360 for the
+// front seen the other way around — or null when the angle already shows
+// a camera. At the exact middle of a gap (90 or 270 deg) both centres are
+// equally near, so the drag direction breaks the tie: dragging toward
+// indoor settles indoor, toward front settles front.
+export function live360SnapTargetForAngle(norm, direction) {
+  const n = ((norm % 360) + 360) % 360;
+  if (n > 60 && n < 120) {
+    if (n < 90) return 0;
+    if (n > 90) return 180;
+    return direction >= 0 ? 180 : 0;
+  }
+  if (n > 240 && n < 300) {
+    if (n < 270) return 180;
+    if (n > 270) return 360;
+    return direction >= 0 ? 360 : 180;
+  }
+  return null;
+}
+
 // Animate the pan to the nearest equivalent of `angle` (shortest way
 // around the circle), used when the user taps a compass stop.
 function live360RotateTo(angle) {
@@ -384,6 +410,7 @@ function live360OnPointerDown(event) {
     pointerId: event.pointerId,
     startX: event.clientX,
     startAngle: live360Angle,
+    direction: 0,
   };
   if (live360Tween) {
     cancelAnimationFrame(live360Tween);
@@ -398,15 +425,24 @@ function live360OnPointerMove(event) {
   const width = live360Els.stage?.clientWidth || 1;
   const dx = event.clientX - live360Drag.startX;
   // Dragging across the full viewer width turns 180 degrees.
-  live360Angle = live360Drag.startAngle + (dx / width) * 180;
+  const next = live360Drag.startAngle + (dx / width) * 180;
+  const delta = next - live360Angle;
+  if (delta !== 0) live360Drag.direction = delta > 0 ? 1 : -1;
+  live360Angle = next;
   live360ApplyView();
 }
 
 function live360OnPointerEnd(event) {
   if (!live360Drag || event.pointerId !== live360Drag.pointerId) return;
+  const direction = live360Drag.direction || 0;
   live360Drag = null;
-  // No snap: the view rests where the user leaves it, like a real
-  // 360 viewer.
+  // The sides no camera covers (60..120, 240..300 deg) are black, so a
+  // view left resting there looks split in two with black in the middle.
+  // Settle on the nearest real camera view instead of leaving it in the
+  // gap; dragging through the gap still works, only the resting place
+  // is corrected.
+  const target = live360SnapTargetForAngle(live360Angle, direction);
+  if (target !== null) live360RotateTo(target);
   live360ApplyView();
 }
 
