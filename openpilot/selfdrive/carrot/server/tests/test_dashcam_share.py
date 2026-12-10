@@ -237,6 +237,46 @@ def test_bundle_meta_flags_alerts_and_plan_angle():
   assert len(bundle["model"]["frames"]) == 60 and bundle["model"]["frames"][0] is None
 
 
+def test_each_frame_says_why_openpilot_slowed():
+  events = synthetic_segment()
+  for ev in events:
+    w = ev.which()
+    if w == "carState":
+      late = ev.logMonoTime >= T0 + 50 * FRAME_NS
+      ev.carState.vCruise = 80.0
+      ev.carState.vCruiseCluster = 30.0 if late else 80.0   # 36 km/h on a 30 km/h set speed from frame 50
+    elif w == "carControl":
+      ev.carControl.longActive = ev.logMonoTime >= T0 + 10 * FRAME_NS
+  for i in range(60):
+    mono = T0 + i * FRAME_NS + 1_000_000
+    lp = _event("longitudinalPlan", mono, cruiseTarget=80.0)
+    if i < 20:
+      lp.longitudinalPlan.longitudinalPlanSource = "lead0"
+    elif i < 30:
+      lp.longitudinalPlan.xState = 3
+      lp.longitudinalPlan.trafficState = 1
+    elif i < 40:
+      lp.longitudinalPlan.cruiseTarget = 50.0
+    elif i < 50:
+      lp.longitudinalPlan.cutInEarlyCut = 0.5
+    events.append(lp)
+    if 30 <= i < 40:
+      cm = _event("carrotMan", mono, desiredSpeed=50, desiredSource="cam")
+      cand = cm.carrotMan.init("decelerationCandidates", 1)
+      cand[0].source, cand[0].speedKph, cand[0].targetKph, cand[0].distanceM = "cam", 50.0, 50.0, 120.0
+      events.append(cm)
+  events.sort(key=lambda e: e.logMonoTime)
+  _, bundle = _build(events, sb.SegmentSpan(f"{ROUTE}--3", 0, 59))
+  decel, kph = bundle["series"]["decel"], bundle["series"]["decelKph"]
+  codes = sb.DECEL_CODES
+  assert decel[:10] == [0] * 10                       # openpilot not controlling the speed yet
+  assert set(decel[11:20]) == {codes["lead"]}
+  assert set(decel[21:30]) == {codes["red"]} and kph[25] == 0
+  assert set(decel[31:40]) == {codes["cam"]} and kph[35] == 50
+  assert set(decel[41:50]) == {codes["cutin"]}
+  assert set(decel[51:60]) == {codes["set"]} and kph[55] == 30
+
+
 def test_the_same_alert_twice_is_two_spans():
   span = sb.SegmentSpan(f"{ROUTE}--3", 0, 59)
   _, bundle = _build(synthetic_segment(alerts=((20, 29), (40, 44))), span)
