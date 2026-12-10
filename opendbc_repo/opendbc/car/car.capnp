@@ -217,7 +217,7 @@ struct CarState {
   buttonEnable @57 :Bool;  # user is requesting enable, usually one frame. set if pcmCruise=False
   leftBlinker @20 :Bool;
   rightBlinker @21 :Bool;
-  hazardLights @133 :Bool;  # both turn signals on (hazard switch); GM BCMTurnSignals == 3  # was @120; moved to @133: upstream carrot-wip took @120-@132 for vehicleNaviCurve/Junction
+  hazardLights @142 :Bool;  # both turn signals on (hazard switch); GM BCMTurnSignals == 3  # was @120, then @133; moved to @142: upstream carrot-wip took @133 for vehicleNaviTurnInfo
   genericToggle @23 :Bool;
 
   # lock info
