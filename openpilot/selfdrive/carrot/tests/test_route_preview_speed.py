@@ -796,16 +796,20 @@ def test_an_early_estimate_since_relaxed_does_not_lend_its_number_to_the_next_cu
   assert len(numbers) == len(set(numbers)), changes   # never back to a number once another took over
 
 
-@pytest.mark.parametrize('curves,kph_', [
-  ([(180, 35, False, 0.0), (75, 35, True, 10), (35, 25, False, 155)], 75.0),
-  ([(180, 65, False, 0.0), (263, 45, True, 10), (100, 25, True, 35), (350, 25, False, 65)], 115.0)])
-def test_an_early_number_goes_to_the_binding_with_the_estimate_it_has_now(curves, kph_):
+@pytest.mark.parametrize('curves,kph_,sensitivity,delay', [
+  ([(180, 35, False, 0.0), (75, 35, True, 10), (35, 25, False, 155)], 75.0, 1.0, 0.3),
+  ([(180, 65, False, 0.0), (263, 45, True, 10), (100, 25, True, 35), (350, 25, False, 65)], 115.0, 1.0, 0.3),
+  ([(35, 45, True, 0.0), (75, 50, True, 85), (50, 60, True, 55)], 115.0, 1.0, 0.3),
+  ([(35, 45, True, 0.0), (75, 50, True, 85), (50, 60, True, 55)], 105.0, 0.8, 0.7)])
+def test_an_early_number_goes_to_the_binding_with_the_estimate_it_has_now(curves, kph_, sensitivity, delay):
   """2026-12-10 review 8: numbered ahead at 39.80 km/h, the curve came out at 57.55 and a floor was taken then; the
   binding getting there with 57.55 did not take the number (against the early 39.80), and the floor reset while the
-  limit stayed 57.55 on the same stretch (75 gas -> 57 route; 115 -> 61 on the other road)."""
+  limit stayed 57.55 on the same stretch (75 gas -> 57 route; 115 -> 61 on the other road). Review 9: the binding
+  merging the second of three curves took its early number while the third limited with the binding's (115 gas
+  -> 35 route, the limit 35.07 on the same stretch)."""
   vertices, end = road_of(curves)
   frames = [(number, (odometer + result.curve_start, odometer + result.curve_end, result.direction, result.curve_kph))
-            for odometer, _, result, number in drive(vertices, end, v=kph_ / 3.6, sensitivity=1.0)
+            for odometer, _, result, number in drive(vertices, end, v=kph_ / 3.6, sensitivity=sensitivity, delay=delay)
             if result.approach_kph < NO_LIMIT_KPH]
   for (before, a), (after, b) in zip(frames, frames[1:], strict=False):
     if b[2] == a[2] and abs(b[0] - a[0]) < 1.0 and abs(b[1] - a[1]) < 1.0 and abs(b[3] - a[3]) < 0.1:

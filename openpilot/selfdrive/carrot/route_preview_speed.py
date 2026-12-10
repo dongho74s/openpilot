@@ -585,17 +585,19 @@ class RouteSpeedMap:
       # before its estimate came down (reviews 7 X1, 8); or a stretch far apart. Parts of one long gentle arc (drawn
       # as several curves with similar speeds) and overlapping stretches of similar speed stay one curve (review 6 W2).
       previous = self.binding
-      if self._another(previous, chosen):
+      switched = self._another(previous, chosen)
+      if switched:
         if previous is not None and previous[0] > chosen[1]:   # a curve before it appeared: the one left keeps its
           self.ahead.append([*previous, self.binding_number, previous[3]])  # number for when it limits or binds again
         self.binding, self.binding_number = chosen, None
       else:
         self.binding = (min(previous[0], chosen[0]), max(previous[1], chosen[1]), chosen[2], min(previous[3], chosen[3]))
-      # Getting to a curve numbered ahead (below) takes its number, switching or merging, so it is not numbered again.
-      # The binding itself stays as at f0a6f5de (an early estimate merged into it hid a curve clearly tighter than
-      # the binding: 2026-12-10 review 7).
+      # Getting to a curve numbered ahead (below) takes its number, so it is not numbered again: switching, or merging
+      # while that number is the one shown (merging otherwise keeps the binding's, as at f0a6f5de: else a curve
+      # beyond, limiting with the binding's number, lost its floor: 2026-12-10 review 9). The binding itself stays as
+      # at f0a6f5de (an early estimate merged into it hid a curve clearly tighter than the binding: review 7).
       entry = self._take(chosen)
-      if entry is not None:
+      if entry is not None and (switched or entry[4] == self.number):
         self.binding_number = entry[4]
       elif self.binding_number is None:
         self.binding_number = self._next_number()
