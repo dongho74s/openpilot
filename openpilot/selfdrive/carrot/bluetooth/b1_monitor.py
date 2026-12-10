@@ -155,6 +155,32 @@ class Monitor:
                             'source_ready':bool(self.source and self.source.get('ok') and 0 <= now-self.source['stamp'] < .2),
                             'last_command':self.last_command})
 
+  def wifi_intent(self, ack):
+    """WiFi intent for GET /api/b1/intent (CarrotB1_Dual.ino polls every 100 ms).
+
+    Same Monitor decision as the BLE exchange, over the shared Intent state
+    and the shared seq counter: the board applies a command only when its
+    seq is newer than the last one it saw, so the seq is bumped on every
+    poll — a repeated op 0 refreshes the lease, a fresh op 1/2 starts the
+    relay, op 4/5 holds it, op 3 stops it. The worker that publishes
+    self.source is owned by the BLE exchange loop; while it is not running
+    the source is stale and Intent.choose answers op 3 (stop), the safe
+    no-op — the board then behaves exactly as it does today against the
+    missing endpoint (lease expires, relay stays open).
+    """
+    now = time.monotonic()
+    if self.worker is not None:
+      latest = self.worker.latest()
+      if latest is not None:
+        self.source = latest
+    op, ident, ttl = self.intent.choose(self.source, 'ready', ack, now)
+    self.intent.seq = (self.intent.seq + 1) % 65536 or 1
+    if ident:
+      self.intent.inflight = self.intent.seq, ident, now
+      self.last_command = {'id': ident, 'seq': self.intent.seq, 'time': now}
+    return {'op': op, 'seq': self.intent.seq,
+            'ttl_ms': max(1, min(350, int(ttl * 1000))), 'stamp': now}
+
   def stop_source(self):
     if self.worker:
       self.worker.close()

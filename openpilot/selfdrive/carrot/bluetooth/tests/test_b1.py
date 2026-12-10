@@ -328,3 +328,38 @@ def test_failure_diagnostic_once_before_stop_even_if_read_fails(monkeypatch, fai
       assert events[0][1]['ack_lost'] == lost_ack
       assert len(events[0][1]['detail']) == 256
   asyncio.run(run())
+
+
+def test_wifi_intent_stops_without_source_and_bumps_seq_every_poll():
+  # No worker, no source: the safe no-op (op 3), but the seq still moves so
+  # the board accepts each poll as a fresh command (lease refresh semantics).
+  from openpilot.selfdrive.carrot.bluetooth import b1_monitor as b1
+  monitor = b1.Monitor()
+  first = monitor.wifi_intent(0)
+  assert first['op'] == 3
+  assert first['seq'] == 1
+  assert first['ttl_ms'] == 350
+  assert isinstance(first['stamp'], float)
+  second = monitor.wifi_intent(0)
+  assert second['op'] == 3
+  assert second['seq'] == 2
+
+
+def test_wifi_intent_starts_left_then_holds_after_board_ack():
+  import time
+  from openpilot.selfdrive.carrot.bluetooth import b1_monitor as b1
+  monitor = b1.Monitor()
+  now = time.monotonic()
+  monitor.source = source(now)
+  started = monitor.wifi_intent(0)
+  assert started['op'] == 1
+  assert started['seq'] == 1
+  assert 0 < started['ttl_ms'] <= 350
+  assert monitor.intent.inflight[0] == 1
+  assert monitor.intent.inflight[1] == 'a'
+  # Board acked seq 1; the source now holds the same request.
+  hold = {**source(now)['events'][0], 'source': 'turn'}
+  monitor.source = source(now, events=[], hold=hold, b1_hold=True)
+  held = monitor.wifi_intent(1)
+  assert held['op'] == 4
+  assert held['seq'] == 2
