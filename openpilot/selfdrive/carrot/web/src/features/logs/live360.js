@@ -555,6 +555,7 @@ async function live360Connect(generation) {
 
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("video", { direction: "recvonly" });
+  pc.addTransceiver("video", { direction: "recvonly" });
 
   pc.ontrack = (ev) => {
     if (generation !== live360Generation || live360Pc !== pc) return;
@@ -660,6 +661,7 @@ export function stopLive360() {
   live360Starting = false;
   live360Drag = null;
   live360Angle = 0;
+  live360FrontTracks = { wide: null, narrow: null };
   if (live360Tween) {
     cancelAnimationFrame(live360Tween);
     live360Tween = 0;
