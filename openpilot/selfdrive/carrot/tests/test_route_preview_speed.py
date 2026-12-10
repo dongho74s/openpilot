@@ -796,6 +796,22 @@ def test_an_early_estimate_since_relaxed_does_not_lend_its_number_to_the_next_cu
   assert len(numbers) == len(set(numbers)), changes   # never back to a number once another took over
 
 
+@pytest.mark.parametrize('curves,kph_', [
+  ([(180, 35, False, 0.0), (75, 35, True, 10), (35, 25, False, 155)], 75.0),
+  ([(180, 65, False, 0.0), (263, 45, True, 10), (100, 25, True, 35), (350, 25, False, 65)], 115.0)])
+def test_an_early_number_goes_to_the_binding_with_the_estimate_it_has_now(curves, kph_):
+  """2026-12-10 review 8: numbered ahead at 39.80 km/h, the curve came out at 57.55 and a floor was taken then; the
+  binding getting there with 57.55 did not take the number (against the early 39.80), and the floor reset while the
+  limit stayed 57.55 on the same stretch (75 gas -> 57 route; 115 -> 61 on the other road)."""
+  vertices, end = road_of(curves)
+  frames = [(number, (odometer + result.curve_start, odometer + result.curve_end, result.direction, result.curve_kph))
+            for odometer, _, result, number in drive(vertices, end, v=kph_ / 3.6, sensitivity=1.0)
+            if result.approach_kph < NO_LIMIT_KPH]
+  for (before, a), (after, b) in zip(frames, frames[1:], strict=False):
+    if b[2] == a[2] and abs(b[0] - a[0]) < 1.0 and abs(b[1] - a[1]) < 1.0 and abs(b[3] - a[3]) < 0.1:
+      assert after == before   # the same stretch, the same limit: its floor stays
+
+
 def test_a_limit_with_no_vision_binding_left_keeps_the_map_going(monkeypatch):
   """2026-12-10 review 5: after a curve that bound, a far gentle bend within the limit's reach (5 s) but with every
   vision envelope (1 s) at 250 km/h or more raised a TypeError, and carrot_man skipped its update for 1 s."""

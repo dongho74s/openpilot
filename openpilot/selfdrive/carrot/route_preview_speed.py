@@ -417,7 +417,8 @@ class RouteSpeedMap:
     self.number = 0        # of the curve limiting the speed: changes when another one does (an accelerator floor resets)
     self.binding = None    # (start, end, direction, curve m/s) of that curve, by the vision curve's envelope
     self.binding_number = None
-    self.ahead = []        # [[start, end, direction, curve m/s, number]] of curves numbered before the binding got there
+    self.ahead = []        # [[start, end, direction, lowest m/s, number, latest m/s]] of curves numbered before the
+                           # binding got there
     self.last_number = 0
     self.hold_curve = None     # the same for the hold (another curve starts it again)
     self.hold_speed = math.inf   # the car's lowest speed (m/s) since that curve began to limit
@@ -467,19 +468,20 @@ class RouteSpeedMap:
     if self._another(entry, limiting, chain=True):
       return False
     binding = self.binding
-    return not (binding is not None and self._overlap(binding, entry) and limiting[3] * self.TIGHTER > entry[3])
+    return not (binding is not None and self._overlap(binding, entry) and limiting[3] * self.TIGHTER > entry[5])
 
   def _take(self, curve):
-    """The number given ahead to `curve` (one overlapping it, of a speed within TIGHTER either way), no longer ahead.
-    One `curve` came out clearly tighter than goes (a floor taken for the looser estimate resets: 2026-12-10 review 6);
-    one clearly tighter than `curve` stays for when the binding gets to it (a tighter part, or an estimate since
-    relaxed: the binding keeps its own speed, review 7)."""
+    """The number given ahead to `curve` (one overlapping it, last limiting within TIGHTER of it either way), no longer
+    ahead. Its latest speed, not its lowest: an early estimate since relaxed is still that curve (a floor taken for
+    it stays: 2026-12-10 review 8). One `curve` came out clearly tighter than goes (a floor taken for the looser
+    estimate resets: review 6); one clearly tighter than `curve` stays for when the binding gets to it (a tighter
+    part ahead: the binding keeps its own speed, review 7)."""
     for entry in self.ahead:
       if self._overlap(entry, curve):
-        if entry[3] < curve[3] * self.TIGHTER:
+        if entry[5] < curve[3] * self.TIGHTER:
           return None
         self.ahead.remove(entry)
-        return entry if curve[3] >= entry[3] * self.TIGHTER else None
+        return entry if curve[3] >= entry[5] * self.TIGHTER else None
     return None
 
   def _write(self, index, speed, good, curve, direction, early):
@@ -585,7 +587,7 @@ class RouteSpeedMap:
       previous = self.binding
       if self._another(previous, chosen):
         if previous is not None and previous[0] > chosen[1]:   # a curve before it appeared: the one left keeps its
-          self.ahead.append([*previous, self.binding_number])  # number for when it limits or binds again
+          self.ahead.append([*previous, self.binding_number, previous[3]])  # number for when it limits or binds again
         self.binding, self.binding_number = chosen, None
       else:
         self.binding = (min(previous[0], chosen[0]), max(previous[1], chosen[1]), chosen[2], min(previous[3], chosen[3]))
@@ -613,11 +615,12 @@ class RouteSpeedMap:
       entry = next((entry for entry in self.ahead if self._matches(entry, limiting)), None)
       if entry is not None:
         entry[0], entry[1], entry[3] = min(entry[0], limiting[0]), max(entry[1], limiting[1]), min(entry[3], limiting[3])
+        entry[5] = limiting[3]
         self.number = entry[4]
       elif self._another(binding, limiting, chain=True):
         # (one it overlaps is the same curve whose estimate came down clearly: this one takes its place)
         self.ahead = [entry for entry in self.ahead if not self._overlap(entry, limiting)]
-        entry = [limiting[0], limiting[1], limiting[2], limiting[3], self._next_number()]
+        entry = [limiting[0], limiting[1], limiting[2], limiting[3], self._next_number(), limiting[3]]
         self.ahead.append(entry)
         self.number = entry[4]
       else:
