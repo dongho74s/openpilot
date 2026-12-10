@@ -45,6 +45,17 @@ MIN_POINTS = 7
 # further along (slow earlier); for a passed curve, this much less (keep it longer).
 LAG_MARGIN_S = 1.0
 FROZEN_TOLERANCE_M = 0.5
+# How long before a curve the approach reaches its speed. The vision curve uses 1 s (curve_speed.RESPONSE_TIME), but
+# the longitudinal planner closes a lower cruise target slowly: on the 2026-12-09 drive (000002ce, segments 9-11) its
+# deceleration was about 0.2/s times the speed error, reached 1.5 s later, so the car trailed a cap falling at
+# 1 m/s2 by 10-13 km/h and entered navi curves up to 10 km/h above their speed. Simulated with that response, 5 s brings
+# the entry within about 2 km/h (scratch study 2026-12-10). The preview sees far enough for this; vision does not.
+ROUTE_RESPONSE_TIME = 5.0
+# While a slower curve lies ahead the car does not speed up past its speed then (plus this, so the planner's own
+# small errors and vEgo noise do not ratchet it down), only up to the curve's speed. On that drive the car left a
+# curve at 64 km/h, saw the next one (69 km/h) 300 m ahead, accelerated to 82 under the approach envelope, then braked
+# from 100 m out and slowed mostly inside the curve.
+HOLD_MARGIN_KPH = 2.0
 
 
 class PreviewCurve(NamedTuple):
@@ -277,8 +288,9 @@ def corners(points, tolerance=MAP_TOLERANCE_M):
 
 
 def preview_curve_speed(points, age, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, a_ego=0.0, speed_ratio=1.0,
-                        lag=LAG_MARGIN_S, min_age=None):
-  """The tightest distance-adjusted speed for the previewed route, with the vision curve speed's physics.
+                        lag=LAG_MARGIN_S, min_age=None, response_time=ROUTE_RESPONSE_TIME):
+  """The tightest distance-adjusted speed for the previewed route, with the vision curve speed's physics (but reaching
+  the curve's speed ROUTE_RESPONSE_TIME before it).
 
   points: ((east, north), ...) metres along the route from where the phone matched the car, age seconds ago; the car
   has since moved about v_ego * age along it. min_age, if given, is a lower bound of the age that needs no clock
@@ -287,16 +299,16 @@ def preview_curve_speed(points, age, v_ego, sensitivity=1.0, lower_limit_kph=30.
   """
   min_age = age if min_age is None else min_age
   if not all(math.isfinite(value) for value in (age, min_age, v_ego, sensitivity, lower_limit_kph, speed_ratio, a_ego,
-                                               lag)):
+                                               lag, response_time)):
     return None
-  if (age < 0.0 or min_age < 0.0 or min_age > age or v_ego < 0.0 or sensitivity <= 0.0 or lag < 0.0 or points is None
-      or len(points) < MIN_POINTS):
+  if (age < 0.0 or min_age < 0.0 or min_age > age or v_ego < 0.0 or sensitivity <= 0.0 or lag < 0.0
+      or response_time < 0.0 or points is None or len(points) < MIN_POINTS):
     return None
   ratio = speed_ratio if 0.5 < speed_ratio <= 1.2 else 1.0
   travelled = v_ego * age
   ahead_of = v_ego * (age + lag)                 # for approach: the car may be further along
   passed_at = v_ego * max(0.0, min_age - lag)    # for a passed corner: it may be less far along
-  response_distance = v_ego * (RESPONSE_TIME + (max(0.0, a_ego) + APPROACH_DECEL) / (2.0 * APPROACH_JERK))
+  response_distance = v_ego * (response_time + (max(0.0, a_ego) + APPROACH_DECEL) / (2.0 * APPROACH_JERK))
   floor_ms = max(5.0, lower_limit_kph) * ratio / 3.6
   lateral_budget = TARGET_LAT_ACCEL / float(min(max(sensitivity, 0.5), 3.0))
   best = PreviewCurve()
@@ -380,7 +392,8 @@ class RouteSpeedMap:
   its last GOOD_VIEWS good views (a curve, or straight), so one view estimating it too tight or too gentle does not
   decide (reviews 5 V2, 6 W1). Partial views only tighten, and only where no good view has seen it or the good
   views see a curve, never road they see straight. The speed for now is the tightest distance-adjusted one over the
-  road ahead, until the car is past it.
+  road ahead, until the car is past it, and while a curve binds the car does not speed up past the higher of its
+  speed and the speed it had (HOLD_MARGIN_KPH more) since that curve bound.
 
   A missing preview gives no result at once (the limiter holds, then releases); the cells are kept LOST_S for it to
   come back. A new route, a lost preview, or a gap in the updates (the odometer cannot follow) starts it again.
@@ -403,10 +416,13 @@ class RouteSpeedMap:
     self.last_time = None
     self.number = 0        # changes when a different curve binds (an accelerator floor resets)
     self.binding = None    # (start, end, direction, curve m/s) of that curve
+    self.hold_kph = math.inf   # the car's lowest speed (+ HOLD_MARGIN_KPH) since the limiting curve began to limit
+    self.hold_curve = None     # (start, end) odometer of that curve, and its speed (km/h)
 
   def clear(self):
     self.route = self.key = self.binding = self.missing_since = None
     self.cells = {}
+    self.hold_kph, self.hold_curve = math.inf, None
 
   def _write(self, index, speed, good, curve, direction, early):
     cell = self.cells.get(index)
@@ -481,8 +497,13 @@ class RouteSpeedMap:
     ratio = speed_ratio if 0.5 < speed_ratio <= 1.2 else 1.0
     for index in [i for i in self.cells if i * self.MAP_STEP_M < odometer - self.MAP_STEP_M]:
       del self.cells[index]   # behind the car: passed
-    response_distance = v_ego * (RESPONSE_TIME + (max(0.0, a_ego) + APPROACH_DECEL) / (2.0 * APPROACH_JERK))
-    best, chosen = PreviewCurve(), None
+    ramp = (max(0.0, a_ego) + APPROACH_DECEL) / (2.0 * APPROACH_JERK)
+    response_distance = v_ego * (ROUTE_RESPONSE_TIME + ramp)
+    # Which curve binds, for the accelerator floor's curve number, is still judged by the vision curve's envelope (as
+    # before ROUTE_RESPONSE_TIME): its rules (reviews 6 W2, 7 X1, 8) were tuned to it, and with the longer distance
+    # parts of one long arc more than APART_M apart would take turns binding and drop a floor mid-curve.
+    binding_distance = v_ego * (RESPONSE_TIME + ramp)
+    best, best_curve, chosen, chosen_kph = PreviewCurve(), None, None, NO_LIMIT_KPH
     for index, cell in self.cells.items():
       speed = cell.speed()
       if not math.isfinite(speed) or cell.curve is None:
@@ -493,7 +514,11 @@ class RouteSpeedMap:
       if approach_kph < best.approach_kph:
         best = PreviewCurve(approach_kph, min(NO_LIMIT_KPH, speed * 3.6 / ratio), float(ahead), cell.direction,
                             cell.curve[0] - odometer, cell.curve[1] - odometer, allowance * (3.6 / ratio) ** 2)
-        chosen = (cell.curve[0], cell.curve[1], cell.direction, speed)
+        best_curve = cell.curve
+      binding_kph = min(NO_LIMIT_KPH, math.sqrt(speed ** 2 + 2.0 * APPROACH_DECEL * max(0.0, ahead - binding_distance))
+                        * 3.6 / ratio)
+      if binding_kph < chosen_kph:
+        chosen_kph, chosen = binding_kph, (cell.curve[0], cell.curve[1], cell.direction, speed)
     if chosen is not None:
       previous = self.binding
       # Another curve (the accelerator floor resets): the other direction; anything clearly tighter than the curve
@@ -511,6 +536,23 @@ class RouteSpeedMap:
         self.binding = chosen
       else:
         self.binding = (min(previous[0], chosen[0]), max(previous[1], chosen[1]), chosen[2], min(previous[3], chosen[3]))
+    if best_curve is None:
+      self.hold_kph, self.hold_curve = math.inf, None
+    else:
+      # No speeding up toward a slower curve: below its speed the car may go up to it; above it, not past the speed
+      # it had when this curve began to limit (the approach envelope then brings it down). Lowest since then, so
+      # slowing for a lead car and speeding up again does not reach past it either, but never below the curve's speed.
+      # Another curve limiting starts again from the speed now, so a hold from a slow curve never pulls the car down
+      # for a later one: a stretch apart from this one's, or (a winding road drawn as one stretch) a speed more than
+      # TIGHTER away from the last one, either way. Estimates of one curve that drift step by step keep it.
+      held = self.hold_curve
+      if (held is None or not (best_curve[0] <= held[1] + self.SAME_GAP_M and best_curve[1] >= held[0] - self.SAME_GAP_M)
+          or not held[2] * self.TIGHTER <= best.curve_kph <= held[2] / self.TIGHTER):
+        self.hold_kph, self.hold_curve = math.inf, (best_curve[0], best_curve[1], best.curve_kph)
+      else:
+        self.hold_curve = (min(held[0], best_curve[0]), max(held[1], best_curve[1]), best.curve_kph)
+      self.hold_kph = min(self.hold_kph, max(v_ego * 3.6 / ratio + HOLD_MARGIN_KPH, best.curve_kph))
+      best = best._replace(approach_kph=min(best.approach_kph, max(best.curve_kph, self.hold_kph)))
     return best
 
 

@@ -4,9 +4,15 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from openpilot.selfdrive.carrot.curve_speed import APPROACH_DECEL, NO_LIMIT_KPH, RELEASE_HOLD, RELEASE_RATE_KPH
+from collections import defaultdict
+
+from openpilot.selfdrive.carrot.curve_speed import (
+  APPROACH_DECEL, NO_LIMIT_KPH, RELEASE_HOLD, RELEASE_RATE_KPH, RESPONSE_TIME,
+)
+from openpilot.selfdrive.carrot import route_preview_speed
 from openpilot.selfdrive.carrot.route_preview_speed import (
-  LAG_MARGIN_S, FrozenPreviewGuard, RoutePreviewCurveSpeed, RouteSpeedMap, corners, preview_curve_speed,
+  HOLD_MARGIN_KPH, LAG_MARGIN_S, ROUTE_RESPONSE_TIME, FrozenPreviewGuard, RoutePreviewCurveSpeed, RouteSpeedMap, corners,
+  preview_curve_speed,
 )
 from openpilot.selfdrive.navdy.navigation import FeedbackTracker, RoutePreview, preview_points
 
@@ -86,7 +92,7 @@ def test_straight_route_has_no_limit():
 @pytest.mark.parametrize('left', [True, False])
 @pytest.mark.parametrize('heading', [0.0, 1.0, -2.5])
 def test_curve_target_is_the_vision_physics_whatever_the_heading(left, heading):
-  result = preview_curve_speed(route(straight_m=0, left=left, heading=heading), 0.0, 20.0)
+  result = preview_curve_speed(route(straight_m=0, left=left, heading=heading), 0.0, 20.0, response_time=RESPONSE_TIME)
   assert result.curve_kph == pytest.approx(kph(100), rel=0.02)
   assert result.direction == (1.0 if left else -1.0)
   # in the curve already: the binding corner is within the response distance (about 32 m at 20 m/s)
@@ -146,7 +152,8 @@ def test_curves_beyond_a_straight_are_separate():
   points = resample(split([(0, -50), (0, 0), p1, p2, p3]))
   turn = [c for c in corners(points) if abs(c.turn) > math.radians(80)][0]
   assert turn.start_m > 280 and turn.curve_start_m > 280
-  assert preview_curve_speed(points, 0.0, 20.0, 0.8, 30).approach_kph > 72.0
+  # (the vision envelope: which corner limits, not when)
+  assert preview_curve_speed(points, 0.0, 20.0, 0.8, 30, response_time=RESPONSE_TIME).approach_kph > 72.0
 
 
 def test_the_straight_between_two_curves_changes_the_limit_smoothly():
@@ -157,7 +164,8 @@ def test_the_straight_between_two_curves_changes_the_limit_smoothly():
     h = math.radians(20)
     p1, p2 = (0.0, 50.0), (straight * math.sin(h), 50 + straight * math.cos(h))
     p3 = (p2[0] + 300 * math.sin(h + math.pi / 2), p2[1] + 300 * math.cos(h + math.pi / 2))
-    limits.append(preview_curve_speed(resample(split([(0, -50), (0, 0), p1, p2, p3])), 0.0, 20.0, 0.8, 30).approach_kph)
+    limits.append(preview_curve_speed(resample(split([(0, -50), (0, 0), p1, p2, p3])), 0.0, 20.0, 0.8, 30,
+                                      response_time=RESPONSE_TIME).approach_kph)
   assert all(b >= a for a, b in zip(limits, limits[1:])) and limits[0] > 50.0
 
 
@@ -188,16 +196,21 @@ def test_small_map_zigzags_and_kinks_are_not_curves():
   assert preview_curve_speed(resample(kink, start=100), 0.0, 20.0, 0.8, 30).approach_kph == NO_LIMIT_KPH
 
 
-def test_distance_relaxes_approach_with_the_same_envelope_as_vision():
-  v = 20.0
+def test_distance_relaxes_approach_reaching_the_curve_speed_the_route_response_time_before_it():
+  """The vision curve's approach deceleration and jerk, but at the curve's speed ROUTE_RESPONSE_TIME (not 1 s) before
+  it: the planner closes a lower target slowly (2026-12-09 drive, 2026-12-10 fix)."""
+  v = 15.0
   result = preview_curve_speed(route(straight_m=200), 0.0, v, lag=0.0)
   assert result.curve_kph == pytest.approx(kph(100), rel=0.02)
   assert 175.0 <= result.distance <= 200.0
-  response = v * (1.0 + APPROACH_DECEL / (2 * 0.8))
+  response = v * (ROUTE_RESPONSE_TIME + APPROACH_DECEL / (2 * 0.8))   # 84 m
   expected = math.sqrt((result.curve_kph / 3.6) ** 2 + 2 * APPROACH_DECEL * (result.distance - response)) * 3.6
   assert result.approach_kph == pytest.approx(expected)
-  assert result.approach_kph > v * 3.6   # 72 km/h, about 190 m before a 100 m radius curve: no slowing needed yet
-  assert preview_curve_speed(route(straight_m=100), 0.0, v).approach_kph < v * 3.6   # 100 m before it: slowing
+  assert result.approach_kph > v * 3.6   # 54 km/h, about 190 m before a 100 m radius curve: no slowing needed yet
+  near = preview_curve_speed(route(straight_m=80), 0.0, v)   # 80 m before it, within the response distance
+  assert near.approach_kph == pytest.approx(near.curve_kph) and near.approach_kph < v * 3.6
+  # 1 s, as for vision, would not slow there yet.
+  assert preview_curve_speed(route(straight_m=80), 0.0, v, response_time=RESPONSE_TIME).approach_kph > v * 3.6
 
 
 def test_age_and_lag_count_the_distance_already_driven():
@@ -443,9 +456,13 @@ def test_a_curve_the_other_way_is_another_curve():
   right, h = arc((0.0, 0.0), 0.0, 86, 60, False)
   left, h = arc(right[-1], h, 50, 90, True)
   vertices += right + left + [(left[-1][0] + 400 * math.sin(h), left[-1][1] + 400 * math.cos(h))]
-  directions = {number: result.direction for _, _, result, number in drive(vertices, 300)
-                if result is not None and result.approach_kph < NO_LIMIT_KPH}
-  assert directions == {1: -1.0, 2: 1.0}
+  directions = defaultdict(set)
+  for _, _, result, number in drive(vertices, 300):
+    if result is not None and result.approach_kph < NO_LIMIT_KPH:
+      directions[number].add(result.direction)
+  # The limiting curve can already be the tighter left one while the right one still binds the number (its envelope
+  # reaches further ahead): the number changes with the direction all the same.
+  assert set(directions) == {1, 2} and -1.0 in directions[1] and directions[2] == {1.0}
 
 
 def test_a_new_straight_route_does_not_keep_the_old_turn():
@@ -477,6 +494,151 @@ def test_a_gap_in_updates_starts_the_map_again():
   assert speed_map.update(preview, 0.0, 0.0, 20.0).approach_kph < NO_LIMIT_KPH
   later = RoutePreview(route(radius=0), 0.3, ('s', 2), 0.0, ('r', 1))
   assert speed_map.update(later, 4.0, 5.0, 20.0).approach_kph == NO_LIMIT_KPH   # the old turn is not kept
+
+
+# --- no speeding up toward a slower curve, and the planner's response (2026-12-10) -----------------------------------
+
+def arc_points(start, heading, radius, turn_deg, right=True):
+  points, (x, y), h = [], start, heading
+  for _ in range(int(round(radius * math.radians(turn_deg) / 5))):
+    h += (1 if right else -1) * 5 / radius
+    x, y = x + 5 * math.sin(h), y + 5 * math.cos(h)
+    points.append((x, y))
+  return points, h
+
+
+def drive_car(vertices, until, speed_at=None, v0=0.0, set_kph=NO_LIMIT_KPH, delay=0.3):
+  """drive() with the car's speed changing: speed_at(odometer) in m/s, or, without it, the longitudinal planner's
+  response to the applied speed as measured on the 2026-12-09 drive (000002ce segments 9-11, fitted within 0.3 m/s):
+  0.2/s times the error to the target as acceleration, reached with a 1.5 s lag, between -1.2 and +0.6 m/s2.
+  Returns [(odometer, v m/s, applied km/h, map result)]."""
+  speed_map, limiter = RouteSpeedMap(), RoutePreviewCurveSpeed()
+  odometer, t, out, k, observation, v, a = 0.0, 0.0, [], 0, None, v0, 0.0
+  while odometer < until:
+    if speed_at is not None:
+      v = speed_at(odometer)
+    if abs(t - round(t)) < 1e-9:
+      points = resample(vertices, start=odometer - v * delay)
+      k += 1
+      observation = (points, t, k) if len(points) >= 7 else None
+    preview = None
+    if observation is not None and delay + t - observation[1] <= 2.5:
+      preview = RoutePreview(observation[0], delay + t - observation[1], ('s', observation[2]), t - observation[1],
+                             ('r', 1))
+    result = speed_map.update(preview, t, odometer, v, a, 0.8, 5, 1.0)
+    applied = abs(limiter.update(result, t))
+    out.append((odometer, v, applied, result))
+    if speed_at is None:
+      wanted = min(0.6, max(-1.2, 0.2 * (min(applied, set_kph) / 3.6 - v)))
+      a += (wanted - a) * 0.05 / 1.5
+      v = max(0.0, v + a * 0.05)
+    odometer += v * 0.05
+    t = round(t + 0.05, 2)
+  return out
+
+
+def test_a_slower_curve_ahead_does_not_let_the_car_speed_up():
+  """2026-12-09 01:50 (000002ce--11): leaving a curve at 64 km/h with a 69 km/h curve 300 m ahead, the approach
+  envelope let the car speed up to 82 km/h, and it then slowed mostly inside the curve."""
+  vertices = polygon_curve(155, 5, straight=300, turn_deg=60)
+  curve = kph(155, BUDGET)   # 69 km/h
+  for v in (22.0, 19.0):     # 79 and 68 km/h: above the curve's speed
+    before = [applied for odometer, _, applied, result in drive_car(vertices, 280, lambda _: v)
+              if result is not None and result.approach_kph < NO_LIMIT_KPH]
+    assert before and max(before) <= v * 3.6 + HOLD_MARGIN_KPH + 1e-6 and min(before) >= curve - 0.5
+  # The envelope alone, 300 m before it at 79 km/h, would allow 90 km/h or more.
+  assert preview_curve_speed(resample(vertices), 0.0, 22.0, 0.8, 5).approach_kph > 90.0
+
+
+def test_below_a_curves_speed_the_car_may_still_speed_up_to_it():
+  vertices = polygon_curve(155, 5, straight=300, turn_deg=60)
+  curve = kph(155, BUDGET)
+  before = [applied for odometer, _, applied, result in drive_car(vertices, 250, lambda _: 10.0)
+            if result is not None and result.approach_kph < NO_LIMIT_KPH]
+  assert before and all(curve - 0.5 <= applied <= curve + 0.5 for applied in before)
+
+
+def test_after_a_slow_curve_the_car_may_speed_up_only_to_the_next_curves_speed():
+  """A 35 km/h curve, then 250 m on a 55 km/h curve already in view: leaving the first at 35 km/h the car may speed
+  up to 55, not further, though the envelope allows more there."""
+  first, h = arc_points((0.0, 0.0), 0.0, 40, 90)
+  begin = (first[-1][0] + 250 * math.sin(h), first[-1][1] + 250 * math.cos(h))
+  second, h = arc_points(begin, h, 100, 60)
+  vertices = split([(0.0, -50.0), (0.0, 0.0)] + first + [begin] + second +
+                   [(second[-1][0] + 400 * math.sin(h), second[-1][1] + 400 * math.cos(h))])
+  first_end = 50 + 40 * math.pi / 2
+  runs = drive_car(vertices, first_end + 100, lambda _: 9.7)
+  after = [result for odometer, _, _, result in runs if first_end + 25 <= odometer and result is not None]
+  assert after and all(result.approach_kph == pytest.approx(kph(100, BUDGET), abs=0.5) for result in after)
+
+
+def test_a_hold_from_a_slow_curve_does_not_pull_the_car_down_for_a_later_one():
+  """A winding road: a 35 km/h curve, at once a long 88 km/h one (R250, 180 degrees) the car speeds up to 79 km/h
+  in, then a 55 km/h one. When that one limits it does so from 79 km/h (the envelope still allows more), not from the
+  first curve's 37 km/h."""
+  first, h = arc_points((0.0, 0.0), 0.0, 40, 90)
+  long_one, h = arc_points(first[-1], h, 250, 180, right=False)
+  last, h = arc_points(long_one[-1], h, 100, 60)
+  vertices = split([(0.0, -50.0), (0.0, 0.0)] + first + long_one + last +
+                   [(last[-1][0] + 400 * math.sin(h), last[-1][1] + 400 * math.cos(h))])
+  first_end = 50 + 40 * math.pi / 2
+  last_start = first_end + 250 * math.pi
+  runs = drive_car(vertices, last_start - 100, lambda odometer: 9.7 if odometer < first_end + 15 else 22.0)
+  limits = [result.approach_kph for odometer, _, _, result in runs
+            if odometer > first_end + 100 and result is not None and result.curve_kph < 60.0]
+  assert limits and limits[0] >= 22.0 * 3.6 + HOLD_MARGIN_KPH - 1e-6
+  # then down the envelope (about 0.2 km/h per 50 ms at 79 km/h), never a jump to the curve's speed
+  assert max(a - b for a, b in zip(limits, limits[1:])) < 1.0
+
+
+def test_a_much_slower_curve_next_to_the_held_one_starts_the_hold_again(monkeypatch):
+  """The same when the stretches touch (a curve first seen late, right after the one limiting): 35 km/h, then 88
+  km/h the car speeds up to 79 in, then a 55 km/h one: its speed (not its stretch) starts the hold again."""
+  speed_map = RouteSpeedMap()
+  monkeypatch.setattr(speed_map, 'observe', lambda *args, **kwargs: None)
+
+  def lay(start, end, speed_ms):
+    for index in range(start // 5, end // 5):
+      cell = route_preview_speed._Cell()
+      cell.good.append(speed_ms)
+      cell.curve = (float(start), float(end))
+      speed_map.cells[index] = cell
+
+  preview = object()
+  lay(0, 100, kph(40, BUDGET) / 3.6)
+  lay(100, 400, kph(250, BUDGET) / 3.6)
+  assert speed_map.update(preview, 0.0, 0.0, 9.7, 0.0, 0.8, 5).curve_kph == pytest.approx(kph(40, BUDGET))
+  assert speed_map.update(preview, 0.05, 110.0, 22.0, 0.0, 0.8, 5).curve_kph == pytest.approx(kph(250, BUDGET))
+  lay(400, 500, kph(100, BUDGET) / 3.6)
+  result = speed_map.update(preview, 0.1, 150.0, 22.0, 0.0, 0.8, 5)
+  assert result.curve_kph == pytest.approx(kph(100, BUDGET))
+  # The envelope 250 m before it (76 km/h, under the 81 km/h hold), not 55 km/h at once.
+  assert result.approach_kph > result.curve_kph + 15.0 and result.extra_kph2 > 0.0
+
+
+CASES = [(64, 110, 300), (107, 110, 600), (90, 110, 600), (80, 80, 200)]   # (km/h, set km/h, m to a 69 km/h curve)
+
+
+@pytest.mark.parametrize('v0,set_kph,straight', CASES)
+def test_with_the_planners_response_the_car_enters_near_the_curve_speed(v0, set_kph, straight):
+  """With the planner's measured response (drive_car) the car is within 3 km/h of the curve's speed at the curve,
+  and once the curve limits it does not speed up past the speed it had then."""
+  vertices = polygon_curve(155, 5, straight=straight, turn_deg=60)
+  curve = kph(155, BUDGET)
+  runs = drive_car(vertices, straight + 1, v0=v0 / 3.6, set_kph=set_kph)
+  assert curve - 3.0 <= runs[-1][1] * 3.6 <= curve + 3.0
+  limited = [v * 3.6 for _, v, _, result in runs if result is not None and result.approach_kph < NO_LIMIT_KPH]
+  assert limited and max(limited) <= max(limited[0], curve) + 1.0
+
+
+@pytest.mark.parametrize('v0,set_kph,straight', CASES)
+def test_before_the_fix_the_car_entered_well_above_the_curve_speed(monkeypatch, v0, set_kph, straight):
+  """The same with the vision curve's 1 s and no hold: 6-11 km/h above, and from 64 km/h it sped up to 80 first
+  (the 2026-12-09 drive: 64 -> 82, entered at 79). Keeps the closed loop above honest."""
+  monkeypatch.setattr(route_preview_speed, 'ROUTE_RESPONSE_TIME', RESPONSE_TIME)
+  monkeypatch.setattr(route_preview_speed, 'HOLD_MARGIN_KPH', math.inf)
+  runs = drive_car(polygon_curve(155, 5, straight=straight, turn_deg=60), straight + 1, v0=v0 / 3.6, set_kph=set_kph)
+  assert runs[-1][1] * 3.6 >= kph(155, BUDGET) + 5.0
 
 
 # --- tracker ---------------------------------------------------------------------------------------------------------
