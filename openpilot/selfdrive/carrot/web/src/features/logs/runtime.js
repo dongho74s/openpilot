@@ -329,6 +329,12 @@ function openLogsVideoPlayer(title, src, options = {}) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/></svg>
       </button>`
     : "";
+  const hasShareAction = typeof options.onSegmentShare === "function";
+  const shareButton = hasShareAction
+    ? `<button class="dashcam-menu-btn dashcam-player-action dashcam-player-share" type="button" aria-label="${escapeHtml(getUIText("clip_share_title", "Share this stretch"))}" title="${escapeHtml(getUIText("clip_share_title", "Share this stretch"))}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18 16.1c-.8 0-1.4.3-2 .8l-7.1-4.2c.1-.2.1-.5.1-.7s0-.5-.1-.7L16 7.2c.5.5 1.2.8 2 .8 1.7 0 3-1.3 3-3s-1.3-3-3-3-3 1.3-3 3c0 .2 0 .5.1.7L8 9.8C7.5 9.3 6.8 9 6 9c-1.7 0-3 1.3-3 3s1.3 3 3 3c.8 0 1.5-.3 2-.8l7.1 4.2c-.1.2-.1.4-.1.6 0 1.6 1.3 2.9 2.9 2.9s2.9-1.3 2.9-2.9-1.2-2.9-2.8-2.9"/></svg>
+      </button>`
+    : "";
   const menuButton = hasMenuAction
     ? `<button class="dashcam-menu-btn dashcam-player-action dashcam-player-menu" type="button" aria-label="${escapeHtml(getUIText("segment_menu", "Segment menu"))}" title="${escapeHtml(getUIText("segment_menu", "Segment menu"))}">
         <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4m0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4m0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4"/></svg>
@@ -365,6 +371,7 @@ function openLogsVideoPlayer(title, src, options = {}) {
         <div class="dashcam-player-title">${escapeHtml(currentMedia.title)}</div>
         <div class="dashcam-player-subtitle"${currentMedia.subtitle ? "" : " hidden"}>${escapeHtml(currentMedia.subtitle)}</div>
       </div>
+      ${shareButton}
       ${sendButton}
       ${menuButton}
       <button class="dashcam-player-close c-close" type="button" aria-label="${escapeHtml(getUIText("close", "Close"))}" title="${escapeHtml(getUIText("close", "Close"))}">
@@ -653,6 +660,18 @@ function openLogsVideoPlayer(title, src, options = {}) {
       : options.onSend;
     pauseCurrentPlayback();
     runTopAction(event, handler, "is-action-open");
+  });
+  overlay.querySelector(".dashcam-player-share")?.addEventListener("click", (event) => {
+    const targetSegment = activeSegmentId();
+    const currentTime = Number(player?.currentTime ?? videoEl.currentTime);
+    const duration = Number(player?.duration ?? videoEl.duration);
+    // The share sheet may open after a lookup: by then the viewer may have closed the player or moved to another segment.
+    // Moving away and back loads the segment again (a new media token), so the place the viewer pressed share is gone too.
+    const shareToken = mediaSwitchToken;
+    const isCurrent = () => !closed && activeSegmentId() === targetSegment && mediaSwitchToken === shareToken;
+    const segments = () => segmentSession?.snapshot().segments || [];
+    pauseCurrentPlayback();
+    runTopAction(event, () => options.onSegmentShare(targetSegment, { currentTime, duration, close, isCurrent, segments }), "is-action-open");
   });
   overlay.querySelector(".dashcam-player-menu")?.addEventListener("click", (event) => {
     const targetSegment = activeSegmentId();

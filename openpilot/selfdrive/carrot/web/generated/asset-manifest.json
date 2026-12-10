@@ -27,7 +27,7 @@
       "kind": "bundle",
       "source": "src/entries/traverse_pretty.js",
       "path": "js/generated/traverse-pretty.js",
-      "hash": "9aed8387d77c3c0b6981d0606236d824d0f8d33ada56c7649a9fca3364bc454a"
+      "hash": "ad2e319eff828b4c4c9f58649e46f7673ec0d28162782f11766161a04737dd25"
     },
     {
       "id": "replay.runtime",
@@ -55,7 +55,7 @@
       "kind": "bundle",
       "source": "src/entries/logs.js",
       "path": "js/generated/logs.js",
-      "hash": "78485fbfae6a5d5f7c1583b2f0f5cccf3729315cfac0beb9dba6723321d29b60"
+      "hash": "d736a6d4f4213acb8982785b5fcb43c2ba67709f54c14d73224302a44bfa0661"
     },
     {
       "id": "terminal.runtime",
@@ -139,7 +139,7 @@
       "kind": "bundle",
       "source": "src/entries/logs.css",
       "path": "css/generated/logs.css",
-      "hash": "648f45ec5427099a6b0a9067c03a72e152192d95340a6fec871812695dc49438"
+      "hash": "1c0c50fffc632a5be706c8333acea9bbebecf38d71c61adccb8aa524f9251b4c"
     },
     {
       "id": "terminal.styles",

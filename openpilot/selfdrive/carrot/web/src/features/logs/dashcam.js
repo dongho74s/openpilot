@@ -26,6 +26,7 @@ import {
 } from "./upload_progress.js";
 import { dashcamUploadStats } from "./upload_summary.js";
 import { bindUploadReasonForm, uploadProblemAt, uploadReasonFormHtml } from "./upload_reason.js";
+import { openClipShareSheet } from "./share_clip.js";
 
 // Logs page — Dashcam tab.
 // Route + segment virtual listing, FFmpeg thumb/preview lazy load,
@@ -100,6 +101,22 @@ function dashcamSegmentIndex(segment) {
   const parts = String(segment || "").split("--");
   const n = Number.parseInt(parts[parts.length - 1] || "0", 10);
   return Number.isFinite(n) ? n : 0;
+}
+
+// The segment right after `segment` when it is on the device. The route list holds segment names a page at a time, so
+// the one after the last loaded name is looked up: segment numbers rise with their place in the route, so it is within
+// a few places of its number (fewer when earlier segments were deleted).
+async function dashcamNextSegmentOnDevice(route, segment) {
+  const number = dashcamSegmentIndex(segment) + 1;
+  const want = `${route}--${number}`;
+  const span = 16;
+  const offset = Math.max(0, number - span + 1);
+  try {
+    const json = await getJson(`/api/dashcam/segments/${encodeURIComponent(route)}?offset=${offset}&limit=${span}&sort=asc`);
+    return (Array.isArray(json?.segments) ? json.segments : []).includes(want) ? want : "";
+  } catch {
+    return "";
+  }
 }
 
 function dashcamRouteTitle(route) {
@@ -1210,6 +1227,37 @@ function openDashcamPlayer(route, segment) {
         showSuccessToast: false,
         problemAt: uploadProblemAt(target, currentTime, duration, sendSegmentTime(target)),
       }),
+      onSegmentShare: async (target, { currentTime, duration, isCurrent, segments } = {}) => {
+        // A range may run on into the next segment when that one is on the device and directly follows. Neither the
+        // route list nor the player's list may have loaded its name yet (they come a page at a time): then ask the device.
+        const knownNext = () => {
+          const latest = (dashcamState.routes || []).find((item) => item.route === route) || entry;
+          const playerList = typeof segments === "function" ? segments() : [];
+          const known = mergeDashcamSegments(mergeDashcamSegments(dashcamSegmentsForRoute(latest), orderedSegments, "asc"),
+            Array.isArray(playerList) ? playerList : [], "asc");
+          return known.find((name) => dashcamSegmentIndex(name) === dashcamSegmentIndex(target) + 1) || "";
+        };
+        let next = knownNext();
+        if (!next) {
+          // a list that finished loading during the lookup may have it when the lookup did not
+          next = await dashcamNextSegmentOnDevice(route, target) || knownNext();
+          // The viewer closed the player or moved to another segment meanwhile: no sheet for the old one.
+          if (typeof isCurrent === "function" && !isCurrent()) return undefined;
+        }
+        const latest = (dashcamState.routes || []).find((item) => item.route === route) || entry;
+        return openClipShareSheet({
+          segment: target,
+          nextSegment: next,
+          currentTime,
+          duration,
+          titleFor: (start, end) => {
+            const time = dashcamSegmentTime(latest, target) || dashcamSegmentTime(entry, target);
+            const base = Number(time?.startEpoch || 0);
+            return base > 0 ? formatDashcamTimeRange(base + start, base + end) : "";
+          },
+          host: document.fullscreenElement || document.webkitFullscreenElement || document.body,
+        });
+      },
       onSegmentMenu: (target, { close } = {}) => {
         return showDashcamSegmentMenu(route, target, { activePlayerClose: close });
       },

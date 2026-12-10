@@ -102,6 +102,23 @@ Screen recording: yes / no
 
 Only one upload job can run at a time. If the browser is briefly closed and reopened while the same device-side job is still running, Carrot Web may restore its progress or result. A job ID saved by the browser is verified against the device before it is used, so an already-finished or missing job does not block a new upload by itself. A device-side upload with no activity for 30 minutes is marked failed and released so that it cannot block later uploads.
 
+## Share a stretch of video by link
+
+To show someone a moment from a drive, you can share a stretch of the dashcam video as one link. Whoever opens it watches in a browser, with no app or sign-in, and sees the model's path, lanes and lead car drawn over the video together with charts of the steering angle (actual, model and plan), speed, acceleration, lateral acceleration and driver torque, and the alerts and engagements.
+
+1. Park safely with the car off (offroad) and open a segment's video in `Logs > Dashcam`.
+2. Pause at the moment to share and press `Share this stretch` at the top.
+3. Choose a length (10, 20, 30 or 60 s) and move the range by tapping the bar or with the 5 s buttons. If the next segment's video is on the device, the range can run on into it, up to 60 s.
+4. Optionally add a title and a note (200 characters). `Original quality` is on by default; turn it off to save data.
+5. Press `Make link`. The progress shows the device reading the drive log, uploading, and the server cutting the video (these status lines are in Korean). Then the link appears; `Copy` it and send it. It usually takes about a minute, longer in original quality for the larger upload.
+
+- **Original quality:** when the device kept the road camera's original video (`fcamera.hevc`), the clip is made from it. The original is kept only while the `Record RoadCam` setting (RecordRoadCam) is 1 or more, from the next drive on. Without a usable original, the clip is made from the low-quality video (`qcamera`) and the finished message says so. The original uploads about 6–13 MB per 10 s (the low-quality video is about 2 MB per one-minute segment).
+
+- Links you made stay under `My shared clips` in the same sheet, where you can copy them again or `Delete` them. A deleted clip may still open for a few minutes.
+- Sharing stops at once if the car is turned on, and does not start while driving. One share runs at a time.
+- It is not available through the remote access address (hyuklee.cc); connect to the device directly on the same Wi-Fi or over Tailscale.
+- Anyone with the link can watch it. Location (GPS) and the device ID are not sent, but the video can show licence plates, signs and surroundings. Check the range before sharing.
+
 ## Include a screen recording when useful
 
 A Carrot Web screen recording helps explain what the driver saw, including HUD, alerts, and visible UI changes.
@@ -128,7 +145,7 @@ Use the segment menu's `qcamera`, `rlog`, or `qlog` download only when a special
 
 ## Privacy and sharing
 
-Uploaded data may include road video, location and vehicle-state logs, device identifiers, vehicle name, branch, and commit information. With the WIP-FR default it is stored on the branch maintainer's server and no public viewer link is created. Recheck the selected time and segments before uploading. The default upload sends only `qcamera` and `rlog`; choosing `All files in selected folders` also uploads the driver-facing `dcamera`, which can show the driver's face.
+Uploaded data may include road video, location and vehicle-state logs, device identifiers, vehicle name, branch, and commit information. With the WIP-FR default it is stored on the branch maintainer's server, and a log upload creates no public viewer link. Only clips you share yourself with `Share this stretch` above get a public link. Recheck the selected time and segments before uploading. The default upload sends only `qcamera` and `rlog`; choosing `All files in selected folders` also uploads the driver-facing `dcamera`, which can show the driver's face.
 
 ## Related guides
 
