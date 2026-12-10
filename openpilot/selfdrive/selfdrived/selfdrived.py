@@ -162,6 +162,7 @@ class SelfdriveD:
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
     self.atc_type_last = ""
+    self.atc_lane_change_state_last = None
     self.atc_turn_start = 0
     self.atc_turn_direction = LaneChangeDirection.none
 
@@ -740,12 +741,28 @@ class SelfdriveD:
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 
   def update_atc_events(self):
+    # Announce an actual ATC lane start once, including preparation-distance
+    # requests and subsequent lanes. A navigation phase change is not a start.
+    if not self.sm.alive['modelV2'] or not self.sm.valid['modelV2']:
+      self.atc_lane_change_state_last = None
+    elif self.sm.updated['modelV2']:
+      meta = self.sm['modelV2'].meta
+      if (meta.laneChangeState == LaneChangeState.laneChangeStarting and
+          meta.atcLaneChange and
+          self.atc_lane_change_state_last in (LaneChangeState.off, LaneChangeState.preLaneChange) and
+          self.sm.alive['carrotMan'] and self.sm.valid['carrotMan']):
+        # Cereal enum readers compare equal to integer constants but hash by
+        # their string name, so integer-key dictionary lookup drops real cues.
+        direction = str(meta.laneChangeDirection)
+        atc_type = self.sm['carrotMan'].atcType.removesuffix(' prepare')
+        if direction in ('left', 'right') and atc_type in (f'fork {direction}', f'atc {direction}', f'turn {direction}'):
+          self.events.add(EventName.audioLaneChange)
+      self.atc_lane_change_state_last = meta.laneChangeState
     if self.sm.alive['carrotMan']:
       atc_type = self.sm['carrotMan'].atcType
       if atc_type != self.atc_type_last:
         if "prepare" not in atc_type and "prepare" in self.atc_type_last: # fork left/right prepare -> fork left/right
-          if "fork" in atc_type:
-            self.events.add(EventName.audioLaneChange)
+          pass
         elif "prepare" in atc_type:
           pass
         elif "turn" in atc_type and "turn" not in self.atc_type_last:   # fork left/right -> turn left/right
@@ -836,9 +853,9 @@ class SelfdriveD:
 
 
 def main():
-  # Pair short 100Hz state/control work on core6, leaving core4 for planning
-  # and radar preprocessing. Camerad remains SCHED_OTHER on the same core.
-  config_realtime_process(6, Priority.CTRL_HIGH)
+  # Move the 100 Hz state loop off the control and camera CPU. On CPU 7
+  # modeld (FIFO 54) retains priority over selfdrived (FIFO 53).
+  config_realtime_process(7, Priority.CTRL_HIGH)
   s = SelfdriveD()
   s.run()
 

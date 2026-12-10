@@ -926,7 +926,7 @@ function formatSettingPopularValue(p, raw) {
 function popularCompareOptions(p) {
   return {
     formatValue: (raw) => formatSettingPopularValue(p, raw),
-    locale: LANG === "ko" ? "ko-KR" : undefined,
+    locale: LANG === "zh" ? "zh-CN" : LANG === "ko" ? "ko-KR" : undefined,
   };
 }
 
@@ -979,7 +979,7 @@ function formatSettingPopularUpdated(epochSec) {
   const sec = Number(epochSec || 0);
   if (!Number.isFinite(sec) || sec <= 0) return "";
   try {
-    return new Date(sec * 1000).toLocaleString(LANG === "ko" ? "ko-KR" : undefined, {
+    return new Date(sec * 1000).toLocaleString(LANG === "zh" ? "zh-CN" : LANG === "ko" ? "ko-KR" : undefined, {
       year: "numeric", month: "2-digit", day: "2-digit",
       hour: "2-digit", minute: "2-digit", second: "2-digit",
     });
@@ -1272,7 +1272,7 @@ function formatSettingProfileDate(value) {
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) return raw;
   try {
-    return date.toLocaleString(LANG === "ko" ? "ko-KR" : undefined, {
+    return date.toLocaleString(LANG === "zh" ? "zh-CN" : LANG === "ko" ? "ko-KR" : undefined, {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -2239,7 +2239,7 @@ if (btnSettingFabFingerprint) {
       const historyHtml = carrotSettingsRuntime.history.renderHtml(settingChanges, {
         escape: escapeHtml,
         text: getUIText,
-        locale: LANG === "ko" ? "ko-KR" : undefined,
+        locale: LANG === "zh" ? "zh-CN" : LANG === "ko" ? "ko-KR" : undefined,
         withName: true,
         displayName: (record) => {
           const item = findSettingItemByName(record?.name)?.item;
