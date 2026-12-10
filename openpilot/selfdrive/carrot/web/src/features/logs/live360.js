@@ -21,31 +21,28 @@
 // laid out as one circular strip and drawn onto a canvas with a cylindrical
 // (perspective) projection, the way a 360 video player pans across an
 // equirectangular image. Dragging left or right pans the view continuously
-// around the circle and it wraps, so you can keep rotating in either
-// direction. The sides no camera covers (60..120 and 240..300 deg) are
-// black while you drag through them, but the view never rests there: on
-// release inside a black gap it settles on the nearest real camera view
-// (front or indoor), so the panorama never sits split in two with black
-// in the middle. The compass strip shows the facing direction across the
-// full 360 degrees.
+// around the strip and it wraps, so you can keep rotating in either
+// direction; the view stays where you leave it, with no snap to a fixed
+// view. The compass strip shows the facing direction across the strip.
 //
-// The strip is a true compass: 0 deg is forward (the wide road camera's
-// centre), 180 deg is the cabin (the driver camera's centre). Each camera
-// occupies only its real horizontal field of view (wide road and driver
-// are both fisheye, about 120 deg), so the wide road camera covers
-// -60..+60 deg and the driver camera covers 120..240 deg. The A-pillars
-// sit at the wide camera's left and right edges, so they land at -60 and
-// +60 deg on the strip — right where the forward view meets the sides.
-// The narrow road camera is NOT used: it is only about 40 deg wide, so
-// the A-pillars are outside its frame entirely and no remapping can
-// bring them back.
+// The strip joins the two cameras with no gap: 0 deg is forward (the wide
+// road camera's centre), 120 deg is the cabin (the driver camera's
+// centre). Each camera occupies its real horizontal field of view (wide
+// road and driver are both fisheye, about 120 deg), so the wide road
+// camera covers -60..+60 deg and the driver camera covers 60..180 deg,
+// and the two meet at +60 deg with nothing black between them. The
+// A-pillars sit at the wide camera's left and right edges, so they land
+// at -60 and +60 deg on the strip — the right A-pillar is exactly where
+// the forward view meets the cabin view. The narrow road camera is NOT
+// used: it is only about 40 deg wide, so the A-pillars are outside its
+// frame entirely and no remapping can bring them back.
 //
 // Honest hardware limit: the C4 has only two cameras that look outward
 // or at the cabin (front wide-angle road + indoor driver), no rear or
-// side outward camera, so a true stitched 360 panorama is impossible.
-// The sides no camera covers (60..120 and 240..300 deg) stay black.
-// The seam between the cameras is visible, but the rotation itself is
-// continuous like a 360 video.
+// side outward camera, so the strip is 240 deg of real coverage, not a
+// full 360 deg circle. The strip wraps at 240 deg: panning past the
+// cabin comes back to the front, and vice versa. There is no side view
+// to show in between — the two cameras are simply adjacent on the strip.
 //
 // The session starts when the Live tab becomes active and stops when the
 // user leaves it, so the camera pipeline (and battery) is only used while
@@ -53,7 +50,7 @@
 // it needs the "주차 중 360 라이브" toggle (CarrotVisionParkedEnabled),
 // which is also offered right here in the panel.
 //
-// "360° 전체" mode shows the whole circle in one frame instead of a
+// "360° 전체" mode shows the whole strip in one frame instead of a
 // rotating 120-degree viewport: both camera halves side by side — wide
 // road on the left, driver on the right. Dragging and the compass stops
 // only apply to the rotating view.
@@ -73,18 +70,26 @@ const LIVE360_ROTATE_MS = 400;
 const LIVE360_FOV_DEG = 120;
 // Real horizontal field of view of each camera, in degrees (TICI device
 // camera config: the wide road and driver cameras are fisheye, about
-// 120 deg each). The panorama is a true compass, so each camera occupies
-// only its real span: wide road -60..+60 deg (centre 0, forward),
-// driver 120..240 deg (centre 180, cabin). The sides no camera covers
-// stay black.
+// 120 deg each). The strip joins the two cameras with no gap: wide road
+// -60..+60 deg (centre 0, forward), driver 60..180 deg (centre 120,
+// cabin). The strip is 240 deg of real coverage and wraps at 240 deg,
+// so panning past the cabin comes back to the front.
 const LIVE360_ROAD_FOV_DEG = 120;
 const LIVE360_DRIVER_FOV_DEG = 120;
+// Centre of the driver camera on the strip, in degrees (forward is 0).
+// The driver camera sits right next to the road camera: its left edge
+// (+60 deg) is the road camera's right edge, so the two views touch.
+const LIVE360_DRIVER_CENTRE_DEG = 120;
+// Total strip length in degrees: road 120 + driver 120. The pan angle
+// wraps at this value, not at 360, because there is no rear or side
+// camera to fill the rest of the circle.
+const LIVE360_STRIP_DEG = 240;
 // Vertical slices per frame for the cylindrical projection. More slices
 // make the curve smoother; 48 is a good balance on a phone.
 const LIVE360_SLICES = 48;
 const LIVE360_MAX_DPR = 2;
-const LIVE360_HINT_ROTATE = "좌우로 밀면 360도 파노라마처럼 돌아가요 · 전방 ↔ 실내 (카메라는 앞·실내 2대라 뒤·옆은 없습니다)";
-const LIVE360_HINT_FLAT = "360° 전체: 왼쪽 전방 · 오른쪽 실내를 한 화면에 봅니다 (카메라는 앞·실내 2대라 뒤·옆은 없습니다)";
+const LIVE360_HINT_ROTATE = "좌우로 밀면 파노라마처럼 돌아가요 · 전방 ↔ 실내가 이어져 있습니다 (카메라는 앞·실내 2대라 뒤·옆은 없습니다)";
+const LIVE360_HINT_FLAT = "전체 보기: 왼쪽 전방 · 오른쪽 실내를 한 화면에 봅니다 (카메라는 앞·실내 2대라 뒤·옆은 없습니다)";
 
 const live360Els = {
   roadVideo: null,
@@ -125,16 +130,15 @@ try {
   }
 } catch (_) {}
 
-// Pan angle in degrees: 0 = front (road), 180 = indoor (driver), and it
-// wraps at 360 so you can keep rotating in either direction. The view
-// rests wherever the user leaves it, except inside a black gap no camera
-// covers — there it settles on the nearest camera view on release.
+// Pan angle in degrees: 0 = front (road), 120 = indoor (driver), and it
+// wraps at 240 (the strip length) so you can keep rotating in either
+// direction. The view rests wherever the user leaves it; there is no snap.
 let live360Angle = 0;
 let live360Drag = null;
 let live360Tween = 0;
 let live360Raf = 0;
-// Flat full-strip mode: the whole 360-degree circle in one frame instead
-// of the rotating 120-degree viewport.
+// Flat full-strip mode: the whole strip in one frame instead of the
+// rotating 120-degree viewport.
 let live360Flat = false;
 
 function live360DeviceId() {
@@ -163,6 +167,36 @@ function live360SetStatus(text) {
 
 function live360ShowRetry(show) {
   if (live360Els.retry) live360Els.retry.hidden = !show;
+}
+
+// Pure strip mapping (exported for tests): which camera owns a ray at
+// absolute strip angle `phi` (degrees, any value), and where across that
+// camera's frame the ray lands (frac 0..1, left to right). The strip is
+// 240 deg: road -60..+60 (centre 0, forward), driver 60..180 (centre
+// 120, cabin). The two cameras are adjacent — every ray belongs to one
+// of them, so there is never a black gap between the views.
+export function live360SliceForRay(phi) {
+  const norm = ((phi % LIVE360_STRIP_DEG) + LIVE360_STRIP_DEG) % LIVE360_STRIP_DEG;
+  const distFront = Math.min(norm, LIVE360_STRIP_DEG - norm);
+  if (distFront <= LIVE360_ROAD_FOV_DEG / 2) {
+    return {
+      camera: "road",
+      frac: ((norm + LIVE360_ROAD_FOV_DEG / 2) % LIVE360_STRIP_DEG) / LIVE360_ROAD_FOV_DEG,
+    };
+  }
+  return {
+    camera: "driver",
+    frac: (norm - (LIVE360_DRIVER_CENTRE_DEG - LIVE360_DRIVER_FOV_DEG / 2)) / LIVE360_DRIVER_FOV_DEG,
+  };
+}
+
+// Pure view label mapping (exported for tests): "road" while the pan
+// angle is closer to the front than to the cabin, "driver" otherwise.
+// The switch happens at the seam (+60 deg), where the two views meet.
+export function live360ViewForAngle(angle) {
+  const norm = ((angle % LIVE360_STRIP_DEG) + LIVE360_STRIP_DEG) % LIVE360_STRIP_DEG;
+  const distFront = Math.min(norm, LIVE360_STRIP_DEG - norm);
+  return distFront > LIVE360_ROAD_FOV_DEG / 2 ? "driver" : "road";
 }
 
 // Pure track mapping (exported for tests): which camera a WebRTC track
@@ -208,13 +242,14 @@ function live360SetFrontCamera(kind) {
 // Draw the panorama viewport onto the canvas with a cylindrical
 // (perspective) projection: each output column is a ray at a given angle,
 // so straight lines bend the way they do in a 360 video and the view pans
-// continuously across the road + driver strip. The panorama is circular
-// and a true compass: the wide road camera covers -60..+60 deg (its
-// centre is forward, 0 deg) and the driver camera covers 120..240 deg
-// (its centre is the cabin, 180 deg). Each camera is drawn at its real
-// field of view — no stretching to 180 deg — so the A-pillars, which sit
-// at the wide camera's left and right edges, land at -60 and +60 deg.
-// The sides no camera covers stay black (the canvas is pre-filled).
+// continuously across the road + driver strip. The strip joins the two
+// cameras with no gap: the wide road camera covers -60..+60 deg (its
+// centre is forward, 0 deg) and the driver camera covers 60..180 deg
+// (its centre is the cabin, 120 deg). Each camera is drawn at its real
+// field of view — no stretching — so the A-pillars, which sit at the wide
+// camera's left and right edges, land at -60 and +60 deg. The right
+// A-pillar (+60 deg) is exactly where the forward view meets the cabin
+// view, so panning across the seam never shows black.
 function live360DrawFrame() {
   const canvas = live360Els.canvas;
   const road = live360Els.roadVideo;
@@ -250,26 +285,9 @@ function live360DrawFrame() {
     const xc = x0 + sliceW / 2;
     // Ray angle for the slice center.
     const phi = live360Angle + (Math.atan((xc - W / 2) / f) * 180) / Math.PI;
-    const norm = ((phi % 360) + 360) % 360;
-    // Which camera owns this ray, at its real field of view. Wide road:
-    // within half its FOV of forward (0 deg); driver: within half its
-    // FOV of the cabin (180 deg). Anything else is a side no camera
-    // covers — leave it black.
-    const distFront = Math.min(norm, 360 - norm);
-    let video = null;
-    let frac = 0;
-    let span = 0;
-    if (distFront <= LIVE360_ROAD_FOV_DEG / 2) {
-      video = road;
-      span = LIVE360_ROAD_FOV_DEG;
-      frac = ((norm + LIVE360_ROAD_FOV_DEG / 2) % 360) / LIVE360_ROAD_FOV_DEG;
-    } else if (norm >= 180 - LIVE360_DRIVER_FOV_DEG / 2 && norm <= 180 + LIVE360_DRIVER_FOV_DEG / 2) {
-      video = driver;
-      span = LIVE360_DRIVER_FOV_DEG;
-      frac = (norm - (180 - LIVE360_DRIVER_FOV_DEG / 2)) / LIVE360_DRIVER_FOV_DEG;
-    } else {
-      continue;
-    }
+    const slice = live360SliceForRay(phi);
+    const video = slice.camera === "driver" ? driver : road;
+    const span = slice.camera === "driver" ? LIVE360_DRIVER_FOV_DEG : LIVE360_ROAD_FOV_DEG;
     if (!video || !video.videoWidth || video.readyState < 2) continue;
     // Source width for this slice: it spans dPhi degrees of the panorama,
     // and this camera's full frame spans `span` degrees.
@@ -277,34 +295,48 @@ function live360DrawFrame() {
     const phi1 = live360Angle + (Math.atan((x0 + sliceW - W / 2) / f) * 180) / Math.PI;
     const dPhi = Math.abs(phi1 - phi0);
     const sw = Math.max(1, (dPhi / span) * video.videoWidth);
-    let sx = frac * video.videoWidth - sw / 2;
+    let sx = slice.frac * video.videoWidth - sw / 2;
     sx = Math.max(0, Math.min(video.videoWidth - sw, sx));
     ctx.drawImage(video, sx, 0, sw, video.videoHeight, x0, 0, sliceW + 1, H);
   }
 }
 
-// Draw one camera feed fit inside a target rect (no distortion, the
-// whole frame stays visible with letterboxing), so the wide camera's far
-// left and right edges — where the A-pillars sit — stay in view.
-function live360DrawContain(ctx, video, x, y, w, h) {
+// Draw one camera feed filling a target rect (no distortion, no black
+// bars): a video wider than the rect is fit to the rect width and cropped
+// top/bottom, so the full width stays visible — the wide camera's far
+// left and right edges, where the A-pillars sit, are never cut. A video
+// taller than the rect is fit to the height instead.
+function live360DrawFlatFill(ctx, video, x, y, w, h) {
   if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) return false;
-  const scale = Math.min(w / video.videoWidth, h / video.videoHeight);
-  const dw = video.videoWidth * scale;
-  const dh = video.videoHeight * scale;
-  const dx = x + (w - dw) / 2;
-  const dy = y + (h - dh) / 2;
+  const videoAspect = video.videoWidth / video.videoHeight;
+  const rectAspect = w / h;
+  let dw;
+  let dh;
+  let dx;
+  let dy;
+  if (videoAspect >= rectAspect) {
+    dw = w;
+    dh = w / videoAspect;
+    dx = x;
+    dy = y + (h - dh) / 2;
+  } else {
+    dh = h;
+    dw = h * videoAspect;
+    dx = x + (w - dw) / 2;
+    dy = y;
+  }
   ctx.drawImage(video, dx, dy, dw, dh);
   return true;
 }
 
 // Flat full-strip view: both camera halves side by side — wide road on
-// the left, driver on the right — with a seam line between them. Contain
-// fit keeps the whole frame, so the A-pillars at the wide camera's far
-// left and right edges stay visible here too (cover fit cropped them).
+// the left, driver on the right — with a seam line between them. Each
+// half is fully filled, so the two halves touch at the seam with no
+// black bars between or around them.
 function live360DrawFlatFrame(ctx, W, H) {
   const half = W / 2;
-  live360DrawContain(ctx, live360Els.roadVideo, 0, 0, half, H);
-  live360DrawContain(ctx, live360Els.driverVideo, half, 0, half, H);
+  live360DrawFlatFill(ctx, live360Els.roadVideo, 0, 0, half, H);
+  live360DrawFlatFill(ctx, live360Els.driverVideo, half, 0, half, H);
   ctx.fillStyle = "rgba(255,255,255,0.55)";
   ctx.fillRect(half - 1, 0, 2, H);
 }
@@ -328,7 +360,7 @@ function live360StopRenderLoop() {
 }
 
 // Update the compass marker and the view label from the pan angle. The
-// marker travels the full 360-degree track (front at both ends, indoor in
+// marker travels the 240-degree strip (front at both ends, indoor in
 // the middle). If the render loop is not running, draw one frame so the
 // canvas follows the angle immediately.
 function live360ApplyView() {
@@ -338,12 +370,11 @@ function live360ApplyView() {
     if (!live360Raf) live360DrawFrame();
     return;
   }
-  const norm = ((live360Angle % 360) + 360) % 360;
+  const norm = ((live360Angle % LIVE360_STRIP_DEG) + LIVE360_STRIP_DEG) % LIVE360_STRIP_DEG;
   if (live360Els.compassMarker) {
-    live360Els.compassMarker.style.left = `${(norm / 360) * 100}%`;
+    live360Els.compassMarker.style.left = `${(norm / LIVE360_STRIP_DEG) * 100}%`;
   }
-  const distFront = Math.min(norm, 360 - norm);
-  const indoor = distFront > 90;
+  const indoor = live360ViewForAngle(live360Angle) === "driver";
   if (live360Els.viewLabel) {
     live360Els.viewLabel.textContent = indoor ? "실내" : "전방 · 광각";
   }
@@ -354,37 +385,15 @@ function live360ApplyView() {
   if (!live360Raf) live360DrawFrame();
 }
 
-// Pure snap target (exported for tests): when the rotating view rests in
-// a black gap no camera covers (60..120 or 240..300 deg), the nearest
-// camera centre to settle on — 0 (front) or 180 (indoor), or 360 for the
-// front seen the other way around — or null when the angle already shows
-// a camera. At the exact middle of a gap (90 or 270 deg) both centres are
-// equally near, so the drag direction breaks the tie: dragging toward
-// indoor settles indoor, toward front settles front.
-export function live360SnapTargetForAngle(norm, direction) {
-  const n = ((norm % 360) + 360) % 360;
-  if (n > 60 && n < 120) {
-    if (n < 90) return 0;
-    if (n > 90) return 180;
-    return direction >= 0 ? 180 : 0;
-  }
-  if (n > 240 && n < 300) {
-    if (n < 270) return 180;
-    if (n > 270) return 360;
-    return direction >= 0 ? 360 : 180;
-  }
-  return null;
-}
-
 // Animate the pan to the nearest equivalent of `angle` (shortest way
-// around the circle), used when the user taps a compass stop.
+// around the strip), used when the user taps a compass stop.
 function live360RotateTo(angle) {
   const start = live360Angle;
-  const startNorm = ((start % 360) + 360) % 360;
-  const targetNorm = ((angle % 360) + 360) % 360;
+  const startNorm = ((start % LIVE360_STRIP_DEG) + LIVE360_STRIP_DEG) % LIVE360_STRIP_DEG;
+  const targetNorm = ((angle % LIVE360_STRIP_DEG) + LIVE360_STRIP_DEG) % LIVE360_STRIP_DEG;
   let delta = targetNorm - startNorm;
-  if (delta > 180) delta -= 360;
-  if (delta < -180) delta += 360;
+  if (delta > LIVE360_STRIP_DEG / 2) delta -= LIVE360_STRIP_DEG;
+  if (delta < -LIVE360_STRIP_DEG / 2) delta += LIVE360_STRIP_DEG;
   if (delta === 0) return;
   if (live360Tween) cancelAnimationFrame(live360Tween);
   const t0 = performance.now();
@@ -410,7 +419,6 @@ function live360OnPointerDown(event) {
     pointerId: event.pointerId,
     startX: event.clientX,
     startAngle: live360Angle,
-    direction: 0,
   };
   if (live360Tween) {
     cancelAnimationFrame(live360Tween);
@@ -425,24 +433,15 @@ function live360OnPointerMove(event) {
   const width = live360Els.stage?.clientWidth || 1;
   const dx = event.clientX - live360Drag.startX;
   // Dragging across the full viewer width turns 180 degrees.
-  const next = live360Drag.startAngle + (dx / width) * 180;
-  const delta = next - live360Angle;
-  if (delta !== 0) live360Drag.direction = delta > 0 ? 1 : -1;
-  live360Angle = next;
+  live360Angle = live360Drag.startAngle + (dx / width) * 180;
   live360ApplyView();
 }
 
 function live360OnPointerEnd(event) {
   if (!live360Drag || event.pointerId !== live360Drag.pointerId) return;
-  const direction = live360Drag.direction || 0;
   live360Drag = null;
-  // The sides no camera covers (60..120, 240..300 deg) are black, so a
-  // view left resting there looks split in two with black in the middle.
-  // Settle on the nearest real camera view instead of leaving it in the
-  // gap; dragging through the gap still works, only the resting place
-  // is corrected.
-  const target = live360SnapTargetForAngle(live360Angle, direction);
-  if (target !== null) live360RotateTo(target);
+  // No snap: the view rests where the user leaves it, like a real
+  // 360 viewer.
   live360ApplyView();
 }
 
@@ -450,12 +449,12 @@ function live360OnCompassClick(event) {
   const view = event?.currentTarget?.dataset?.live360View;
   // Tapping a compass stop while flat switches back to the rotating view.
   if (live360Flat) live360SetFlat(false);
-  if (view === "driver") live360RotateTo(180);
+  if (view === "driver") live360RotateTo(LIVE360_DRIVER_CENTRE_DEG);
   else if (view === "road") live360RotateTo(0);
 }
 
 // Switch between the rotating 120-degree viewport and the flat full-strip
-// view (whole 360 degrees in one frame). Dragging and the compass stops
+// view (the whole strip in one frame). Dragging and the compass stops
 // only apply to the rotating view.
 function live360SetFlat(flat) {
   live360Flat = !!flat;
@@ -550,11 +549,9 @@ function live360AttachVideo(video, track) {
 function live360AttachTrack(track, mid) {
   const kind = live360CameraKindForTrack(mid, live360TrackCount);
   live360TrackCount += 1;
-  // The same track feeds both the panoramic viewer source and the
-  // side-by-side window for this camera, so both layouts are live at once.
-  // The panorama always uses the wide road camera; the front window below
-  // it shows the selected front camera (wide or narrow).
   if (kind === "driver") {
+    // The same track feeds both the panoramic viewer source and the
+    // side-by-side window for that camera, so both layouts are live at once.
     live360AttachVideo(live360Els.driverVideo, track);
     live360AttachVideo(live360Els.sideDriverVideo, track);
   } else if (kind === "narrow") {
@@ -773,7 +770,7 @@ export function initLive360() {
   live360Els.frontWideBtn?.addEventListener("click", () => live360SetFrontCamera("wide"));
   live360Els.frontNarrowBtn?.addEventListener("click", () => live360SetFrontCamera("narrow"));
   live360Angle = 0;
-  live360SetFlat(live360Flat);
   live360ShowFrontCamera();
+  live360SetFlat(live360Flat);
   return true;
 }
