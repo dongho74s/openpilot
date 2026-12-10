@@ -642,12 +642,52 @@ def test_the_number_changes_when_the_curve_limiting_the_speed_does():
     assert (next_number != number) == (next_direction != direction)
 
 
+@pytest.mark.parametrize('radius,spacing,turn,v', [(280, 5, 120, 100.8 / 3.6), (400, 30, 120, 100.8 / 3.6),
+                                                    (250, 5, 180, 28.0), (600, 20, 90, 33.0)])
+def test_one_curve_keeps_one_number_when_its_far_parts_bind(radius, spacing, turn, v):
+  """2026-12-10 review 2: with the 5 s envelope the binding moves far ahead, past parts of the same arc (and cells
+  between them a view saw straight). R280 at 101 km/h went 1 -> 2 mid-curve, dropping an accelerator floor."""
+  end = 150 + radius * math.radians(turn)
+  runs = drive(polygon_curve(radius, spacing, turn_deg=turn), end, v=v)
+  assert {number for _, _, _, number in runs if number} == {1}
+
+
+def test_a_curve_beyond_a_long_straight_is_another_curve():
+  """The same way and speed, but 150 m of straight between: another curve (a floor resets, the hold starts again)."""
+  first, h = arc_points((0.0, 0.0), 0.0, 150, 45)
+  begin = (first[-1][0] + 150 * math.sin(h), first[-1][1] + 150 * math.cos(h))
+  second, h = arc_points(begin, h, 150, 45)
+  vertices = split([(0.0, -150.0), (0.0, 0.0)] + first + [begin] + second +
+                   [(second[-1][0] + 400 * math.sin(h), second[-1][1] + 400 * math.cos(h))])
+  second_start = 150 + 150 * math.pi / 4 + 150
+  runs = drive(vertices, second_start + 30, v=20.0)
+  numbers = [number for _, _, result, number in runs if result is not None and result.approach_kph < NO_LIMIT_KPH]
+  assert numbers[0] == 1 and numbers[-1] == 2 and sorted(set(numbers)) == [1, 2]
+
+
 def lay(speed_map, start, end, speed_kph, direction=1.0, stretch=None):
   for index in range(int(start // 5), int(end // 5)):
     cell = route_preview_speed._Cell()
     cell.good.append(speed_kph / 3.6)
     cell.curve, cell.direction = stretch or (float(start), float(end)), direction
     speed_map.cells[index] = cell
+
+
+def test_parts_of_one_arc_with_a_short_straight_view_between_stay_one_curve(monkeypatch):
+  """2026-12-10 review 2, as Codex saw it: R280 at 101 km/h, the binding moved from a part at about 211-241 m to
+  one at 361-391 m, and three cells between (245-255 m) had been seen straight: the number went 1 -> 2 mid-curve."""
+  speed_map, preview = RouteSpeedMap(), object()
+  monkeypatch.setattr(speed_map, 'observe', lambda *args, **kwargs: None)
+  lay(speed_map, 150, 245, 92.8, stretch=(150.0, 241.0))
+  for index in (49, 50, 51):   # 245-255 m
+    cell = speed_map.cells[index] = route_preview_speed._Cell()
+    cell.good.append(math.inf)
+  lay(speed_map, 260, 360, 93.0, stretch=(256.0, 356.0))
+  lay(speed_map, 360, 395, 92.5, stretch=(361.0, 391.0))
+  assert speed_map.update(preview, 0.0, 150.0, 28.0, 0.0, 0.8, 5).curve_start == pytest.approx(0.0)
+  assert speed_map.number == 1
+  result = speed_map.update(preview, 0.05, 180.0, 28.0, 0.0, 0.8, 5)
+  assert result.curve_start + 180.0 == pytest.approx(361.0) and speed_map.number == 1
 
 
 def test_a_lower_estimate_of_the_same_curve_holds_from_the_lowest_speed_since(monkeypatch):
