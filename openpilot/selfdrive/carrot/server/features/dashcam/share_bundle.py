@@ -66,7 +66,17 @@ FLAG_EXPERIMENTAL = 1 << 11
 WANTED = frozenset((
   "initData", "carParams", "roadCameraState", "carState", "controlsState", "carControl",
   "selfdriveState", "modelV2", "radarState", "liveParameters", "liveCalibration",
+  "longitudinalPlan", "carrotMan",
 ))
+# Why openpilot was holding the speed down, one small number per frame (0: nothing to say). The viewer shows it while
+# the car slows. Planner causes come first (the car ahead, a stop), then the speed caps the C4 badge shows
+# (deceleration_display), then a set speed below the current speed.
+DECEL_CODES = {
+  "lead": 1, "lead2": 2, "cutin": 3, "red": 4, "stop": 5, "set": 6,
+  "cam": 10, "section": 11, "bump": 12, "police": 13, "school": 14, "turn": 15, "route": 16, "vturn": 17,
+  "road": 18, "waze": 19, "model": 20,
+}
+STOP_X_STATES = (3, 5, 6)  # XState e2eStop, e2eStopped, e2eStopPrepare (carrot_functions.py)
 # Everything a clip reads from an rlog; the reader may drop the rest as it goes.
 READ_TYPES = WANTED | {"qRoadEncodeIdx", "roadEncodeIdx"}
 KEYFRAME_FLAG = 0x8  # V4L2_BUF_FLAG_KEYFRAME
@@ -244,6 +254,8 @@ class _State:
     self.selfdrive: dict[str, Any] = {}
     self.model: dict[str, Any] | None = None
     self.lead: dict[str, Any] = {}
+    self.plan: dict[str, Any] = {}
+    self.carrot: dict[str, Any] | None = None
     self.params = {"steerRatio": 0.0, "stiffnessFactor": 1.0, "angleOffsetDeg": 0.0, "roll": 0.0, "valid": False}
     self.calib: dict[str, Any] | None = None
     self.car_params: Any = None
@@ -260,7 +272,7 @@ class _State:
         "v": _f(cs.vEgo), "a": _f(cs.aEgo), "angle": _f(cs.steeringAngleDeg), "rate": _f(cs.steeringRateDeg),
         "torque": _f(cs.steeringTorque), "pressed": bool(cs.steeringPressed), "gas": bool(cs.gasPressed),
         "brake": bool(cs.brakePressed), "left": bool(cs.leftBlinker), "right": bool(cs.rightBlinker),
-        "standstill": bool(cs.standstill), "vSet": _set_speed(cs),
+        "standstill": bool(cs.standstill), "vSet": _set_speed(cs), "vCruise": _f(getattr(cs, "vCruise", 0.0)),
       }
     elif which == "controlsState":
       ctl = ev.controlsState
@@ -286,6 +298,20 @@ class _State:
         "enabled": bool(sd.enabled), "active": bool(sd.active), "state": _enum_name(sd.state),
         "text1": _text(sd.alertText1), "text2": _text(sd.alertText2), "status": _enum_name(sd.alertStatus),
         "experimental": bool(sd.experimentalMode),
+      }
+    elif which == "longitudinalPlan":
+      lp = ev.longitudinalPlan
+      self.plan = {
+        "source": _enum_name(lp.longitudinalPlanSource), "xState": int(lp.xState), "traffic": int(lp.trafficState),
+        "cruiseTarget": _f(lp.cruiseTarget), "lead2Cut": _f(getattr(lp, "lead2PredecelCut", 0.0)),
+        "cutInCut": _f(getattr(lp, "cutInEarlyCut", 0.0)),
+      }
+    elif which == "carrotMan":
+      cm = ev.carrotMan
+      self.carrot = {
+        "desiredSpeed": _f(cm.desiredSpeed), "desiredSource": _text(cm.desiredSource, 16),
+        "candidates": [(_text(c.source, 16), _f(c.speedKph), _f(c.targetKph), _f(c.distanceM, -1.0))
+                       for c in list(getattr(cm, "decelerationCandidates", []))[:16]],
       }
     elif which == "modelV2":
       self.model = _model_snapshot(ev.modelV2)
@@ -318,6 +344,44 @@ class _State:
       wall = int(getattr(init, "wallTimeNanos", 0) or 0)
       if wall > 1_600_000_000 * 10**9:
         self.wall_anchor = (int(ev.logMonoTime), wall)
+
+
+def _decel_reason(st: _State) -> dict[str, Any]:
+  """Why openpilot held the speed down at this moment, as {"decel": code, "decelKph": target or None}."""
+  from types import SimpleNamespace as NS
+  none = {"decel": 0, "decelKph": None}
+  car, sd, cc, plan = st.car, st.selfdrive, st.control, st.plan
+  if not sd.get("enabled") or not cc.get("long") or car.get("gas") or car.get("brake"):
+    return none
+  if plan:
+    if plan.get("lead2Cut", 0.0) > 0.01:
+      return {"decel": DECEL_CODES["lead2"], "decelKph": None}
+    if plan.get("cutInCut", 0.0) > 0.01:
+      return {"decel": DECEL_CODES["cutin"], "decelKph": None}
+    if plan.get("xState") in STOP_X_STATES:
+      return {"decel": DECEL_CODES["red" if plan.get("traffic") == 1 else "stop"], "decelKph": 0}
+    if str(plan.get("source", "")).startswith("lead"):
+      return {"decel": DECEL_CODES["lead"], "decelKph": None}
+  if plan and st.carrot is not None:
+    from openpilot.selfdrive.carrot.deceleration_display import deceleration_pick
+    from openpilot.selfdrive.carrot.deceleration_source import DECELERATION_SOURCE_LABELS
+    carrot = st.carrot
+    pick = deceleration_pick(
+      NS(vCruise=car.get("vCruise", 0.0), gasPressed=False, brakePressed=False),
+      NS(enabled=True), NS(longActive=True), NS(cruiseTarget=plan.get("cruiseTarget", 0.0)),
+      NS(desiredSpeed=carrot["desiredSpeed"], desiredSource=carrot["desiredSource"],
+         decelerationCandidates=[NS(source=a, speedKph=b, targetKph=c, distanceM=d) for a, b, c, d in carrot["candidates"]]))
+    if pick is not None and pick.state.phase in ("decelerating", "complete"):
+      code = DECEL_CODES.get(DECELERATION_SOURCE_LABELS.get(pick.state.source, ""), 0)
+      if code:
+        kph = pick.target_kph
+        return {"decel": code, "decelKph": int(round(kph)) if math.isfinite(kph) and 0 < kph < 250 else None}
+  if plan and plan.get("source") == "e2e":
+    return {"decel": DECEL_CODES["model"], "decelKph": None}
+  v_set = car.get("vSet", 0.0)
+  if 0.3 < v_set < 70 and car.get("v", 0.0) > v_set + 0.5:
+    return {"decel": DECEL_CODES["set"], "decelKph": int(round(v_set * 3.6))}
+  return none
 
 
 def _model_snapshot(m: Any) -> dict[str, Any]:
@@ -519,6 +583,7 @@ class ClipBuilder:
       "leadY": lead.get("y") if lead.get("status") else None,
       "leadV": lead.get("v") if lead.get("status") else None,
       "flags": flags,
+      **_decel_reason(st),
       "state": sd.get("state", ""),
       "alert1": sd.get("text1", ""),
       "alert2": sd.get("text2", ""),
@@ -588,6 +653,8 @@ class ClipBuilder:
         "leadY": series("leadY", 2),
         "leadV": series("leadV", 2),
         "flags": [int(row["flags"]) for row in rows],
+        "decel": [int(row.get("decel", 0)) for row in rows],
+        "decelKph": [row.get("decelKph") for row in rows],
       },
       "model": _pack_model(model_rows),
       "events": _events(rows),
