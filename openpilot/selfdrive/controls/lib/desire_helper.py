@@ -52,14 +52,13 @@ OVERTAKE_MIN_SPEED_KPH = 60.0
 OVERTAKE_MAX_LEAD_DIST_M = 150.0
 
 # ── Auto overtake return (return to the original lane after an overtake) ───
-# After an automatic left-lane overtake, return to the original (right) lane
-# once the overtaken car is confirmed passed. The pass is an ESTIMATE, not a
-# measurement: this car has no rear-side sensor — no stock BSM 0x142 on the
-# high-speed bus, no radar side leads, and the model only sees forward — so
-# "passed" is judged by three overlapping signals (A: no slow lead ahead,
-# B: the model right zone has been clear, C: dead-reckoned relative advance
-# past the latched lead position) and the return is conservative by default:
-# any doubt keeps the car in the left lane.
+# Simple rules (user request, 2026-12-08): after the left lane change,
+# wait OVERTAKE_RETURN_WAIT_S in the left lane, then return when the right
+# lane is clear OVERTAKE_RETURN_BOX_M ahead and behind; if a car is inside
+# that box, stay left. The pass is NOT dead-reckoned any more (the old
+# B/C/D estimate is gone): the 7 s wait at a 20 km/h speed difference
+# already opens ~39 m to the overtaken car, so the 10 m box is a safety
+# net, not the pass measurement.
 #
 # Rear-side check (user request: keep the code in place even though the
 # signal is empty today): the return checks carstate.rightBlindspot, the
@@ -70,27 +69,18 @@ OVERTAKE_MAX_LEAD_DIST_M = 150.0
 # (carstate is the single funnel: opendbc/car/gm/carstate.py reads
 # BCMBlindSpotMonitor into left/rightBlindspot).
 #
-# Estimation speed (user request: return at a reasonable time, not too
-# late): the dead reckoning uses the measured relative speed, but with a
-# floor of OVERTAKE_RETURN_MIN_VREL_MS, and the clearance is one car length
-# plus a 3.5 m margin. The trigger already guarantees the lead is at least
-# 20 km/h (~5.6 m/s) slower than the set speed and ego drives near the set
-# speed, so the true relative speed during a pass is normally above the
-# floor — the floor only fills in when the model under-reports the speed
-# difference. If the measured relative speed is <= 0 (the lead is not being
-# closed on at all) nothing is accumulated, so a lead that speeds up to
-# match ego stalls the pass instead of faking it.
-OVERTAKE_RETURN_ANNOUNCE_S = 2.0
+# One more stay-left rule (safe-overtake review): if a slower car is ahead
+# in the right lane, returning would put us behind it and force another
+# overtake right away — stay left instead.
+OVERTAKE_RETURN_ANNOUNCE_S = 5.0
 OVERTAKE_RETURN_ARMED_TIMEOUT_S = 3.0
-OVERTAKE_RETURN_MIN_LEFT_LANE_S = 3.0
+OVERTAKE_RETURN_WAIT_S = 7.0
 OVERTAKE_RETURN_TIMEOUT_S = 30.0
-OVERTAKE_RETURN_COOLDOWN_S = 15.0
-OVERTAKE_RETURN_ZONE_CLEAR_S = 1.0
-OVERTAKE_RETURN_ZONE_MAX_M = 50.0
-OVERTAKE_RETURN_ZONE_MIN_PROB = 0.5
-OVERTAKE_RETURN_CLEARANCE_M = 8.0
-OVERTAKE_RETURN_MIN_VREL_MS = 5.0
-OVERTAKE_RETURN_LEAD_FAST_MARGIN_MS = 2.0
+OVERTAKE_RETURN_COOLDOWN_S = 30.0
+OVERTAKE_RETURN_BOX_M = 10.0
+OVERTAKE_RETURN_BOX_MIN_PROB = 0.5
+OVERTAKE_RETURN_AHEAD_SLOW_MAX_M = 50.0
+OVERTAKE_RETURN_AHEAD_SLOW_MARGIN_MS = 1.0
 
 
 # ATC pre-lane move: on freeways/motorway-only roads, once a fork/exit is within this distance the car moves one lane
@@ -185,31 +175,20 @@ class DesireHelper:
     self._overtake_state = "off"
     self._overtake_timer = 0.0
     self.auto_overtake_enabled = True
-    # Overtaken lead latched at the overtake trigger (the anchor for the
-    # return pass estimate; re-latched at the lane-change handoff when the
-    # lead is clearly the same car).
-    self._overtake_lead_d0 = 0.0
-    self._overtake_lead_v0 = 0.0
 
     # auto overtake return (return to the original lane after an overtake).
-    # States: "off" -> "overtaking" (left lane, watching the pass) -> "delay"
-    # (wait LaneChangeDelay after the pass is confirmed) -> "announcing_right"
-    # (right blinker, 2 s) -> "armed_right" (auto-lane-change path armed, up
-    # to 3 s) -> "off" once the FSM starts the right lane change. Same
-    # AutoOvertake toggle as the overtake; no separate setting. One return
-    # per overtake; after a return the overtake is paused for
-    # OVERTAKE_RETURN_COOLDOWN_S so it does not immediately re-overtake the
-    # same slow lead.
+    # States: "off" -> "overtaking" (left lane, waiting OVERTAKE_RETURN_WAIT_S
+    # and watching the right lane) -> "announcing_right" (right blinker, 5 s)
+    # -> "armed_right" (auto-lane-change path armed, up to 3 s) -> "off"
+    # once the FSM starts the right lane change. Same AutoOvertake toggle as
+    # the overtake; no separate setting. One return per overtake; after a
+    # return the overtake is paused for OVERTAKE_RETURN_COOLDOWN_S so it
+    # does not immediately re-overtake the same slow lead.
     self._return_state = "off"
     self._return_timer = 0.0
     self._return_pending = False
     self._return_change_started = False
-    self._return_rel_advance = 0.0
-    self._return_zone_clear_timer = 0.0
     self._return_left_lane_timer = 0.0
-    self._return_lead_d0 = 0.0
-    self._return_lead_v0 = 0.0
-    self._return_delay_timer = 0.0
     self._return_cooldown_timer = 0.0
 
     # turn-signal lever presses (carState.*BlinkerStalkCount): an explicit request for the next lane change
@@ -696,7 +675,7 @@ class DesireHelper:
       # the return monitor (and latch the overtaken lead for the pass
       # estimate). A driver's own change (physical blinker on) never arms it.
       if lane_change_busy and lateral_active and not driver_blinker:
-        self._overtake_latch_return_start(radarState)
+        self._overtake_latch_return_start()
       self._overtake_state = "off"
       self._overtake_timer = 0.0
       return
@@ -731,12 +710,6 @@ class DesireHelper:
       if trigger and self._return_state == "off" and self._return_cooldown_timer <= 0.0:
         self._overtake_state = "announcing"
         self._overtake_timer = 0.0
-        # Latch the overtaken lead at the trigger: leadOne IS the slow car
-        # here (the trigger guarantees it), so its distance/speed are the
-        # anchor for the return pass estimate.
-        self._overtake_lead_d0 = lead_dist
-        self._overtake_lead_v0 = float(getattr(lead, "vLead", 0.0) or 0.0)
-        self._return_rel_advance = 0.0
         # Announce with the existing lane-change notification: left blinker.
         # Refresh the count every frame while announcing so it stays on.
         self.carrot_blinker_state = BLINKER_LEFT
@@ -792,7 +765,7 @@ class DesireHelper:
   # ─────────────────────────────────────────────
   # auto overtake return
   # ─────────────────────────────────────────────
-  def _overtake_latch_return_start(self, radarState):
+  def _overtake_latch_return_start(self):
     """Arm the return monitor when the FSM takes over the overtake's own left lane change.
 
     Called from _update_auto_overtake when the overtake is dropped because
@@ -801,12 +774,6 @@ class DesireHelper:
     announcement still on the notification). A driver's own change (physical
     blinker on) never reaches here, and an ATC navigation change is excluded
     so a return is never armed behind a route maneuver.
-
-    The pass anchor: prefer the lead at the handoff when it is clearly the
-    same car the overtake triggered on (speed within
-    OVERTAKE_RETURN_LEAD_FAST_MARGIN_MS and closer than at the trigger) —
-    the anchor is then nearer and the return comes sooner. Otherwise keep
-    the trigger anchor (and the advance accumulated since the trigger).
     """
     if self._overtake_state not in ("announcing", "armed"):
       return
@@ -818,23 +785,9 @@ class DesireHelper:
     # arm a return behind a navigation maneuver.
     if self.atc_type in ("fork left", "fork right", "atc left", "atc right"):
       return
-    lead = getattr(radarState, "leadOne", None)
-    if (lead is not None and getattr(lead, "status", False) and
-        abs(float(getattr(lead, "vLead", 0.0) or 0.0) - self._overtake_lead_v0) <=
-        OVERTAKE_RETURN_LEAD_FAST_MARGIN_MS and
-        float(getattr(lead, "dRel", 0.0) or 0.0) <= self._overtake_lead_d0):
-      self._return_lead_d0 = float(getattr(lead, "dRel", 0.0) or 0.0)
-      self._return_lead_v0 = float(getattr(lead, "vLead", 0.0) or 0.0)
-      # Anchor moved to the handoff: restart the advance count there too.
-      self._return_rel_advance = 0.0
-    else:
-      self._return_lead_d0 = self._overtake_lead_d0
-      self._return_lead_v0 = self._overtake_lead_v0
     self._return_pending = True
     self._return_change_started = True
-    self._return_zone_clear_timer = 0.0
     self._return_left_lane_timer = 0.0
-    self._return_delay_timer = 0.0
     self.desireLog = "OVERTAKE_RETURN:armed"
 
   def _overtake_return_handover(self):
@@ -855,55 +808,47 @@ class DesireHelper:
     self._return_timer = 0.0
     self._return_pending = False
     self._return_change_started = False
-    self._return_rel_advance = 0.0
-    self._return_zone_clear_timer = 0.0
     self._return_left_lane_timer = 0.0
-    self._return_lead_d0 = 0.0
-    self._return_lead_v0 = 0.0
-    self._return_delay_timer = 0.0
     if was_announcing and self.carrot_blinker_state == BLINKER_RIGHT:
       # The right-blinker notification was ours: take it down.
       self.carrot_lane_change_count = 0
 
-  def _return_vrel_eff(self, carstate, radarState):
-    """Relative closing speed (m/s) used for the pass dead reckoning.
+  def _adjacent_lane_edges(self, modeldata, left: bool):
+    """Lateral bounds (model y, +left) of the adjacent lane at the ego position.
 
-    Measured from the current lead, floored at OVERTAKE_RETURN_MIN_VREL_MS
-    while actually closing (the model often under-reports the speed gap), and
-    zero when not closing at all (a lead that caught up stalls the pass
-    instead of faking it). With no lead the road ahead is clear and the
-    floor lets the estimate finish once the zone check is also clear.
+    Returns (near, far): for the left lane (1.8, 5.4), for the right lane
+    (-1.8, -5.4) with the fake lane lines the tests use.
     """
-    lead = getattr(radarState, "leadOne", None)
-    if lead is None or not getattr(lead, "status", False):
-      return OVERTAKE_RETURN_MIN_VREL_MS
-    v_rel = float(carstate.vEgo) - float(getattr(lead, "vLead", 0.0) or 0.0)
-    if v_rel <= 0.0:
-      return 0.0
-    return max(v_rel, OVERTAKE_RETURN_MIN_VREL_MS)
-
-  def _return_right_zone_edges(self, modeldata):
-    """Lateral bounds (model y, +left) of the right lane at the ego position."""
     lines = getattr(modeldata, "laneLines", None) or ()
     if len(lines) >= 4:
       try:
-        y_cur = float(lines[2].y[0])
-        y_out = float(lines[3].y[0])
-        if y_out < y_cur < 0.0:
-          return y_cur, y_out
+        if left:
+          y_cur = float(lines[1].y[0])
+          y_out = float(lines[0].y[0])
+          if 0.0 < y_cur < y_out:
+            return y_cur, y_out
+        else:
+          y_cur = float(lines[2].y[0])
+          y_out = float(lines[3].y[0])
+          if y_out < y_cur < 0.0:
+            return y_cur, y_out
       except (TypeError, ValueError, IndexError, AttributeError):
         pass
-    # Fallback when the lane lines are missing: one lane width to the right.
-    return -1.6, -5.6
+    # Fallback when the lane lines are missing: one lane width to the side.
+    return (1.6, 5.6) if left else (-1.6, -5.6)
 
-  def _return_right_zone_occupied(self, modeldata):
-    """True if the model sees a car in the right (original) lane ahead.
+  def _adjacent_box_occupied(self, modeldata, left: bool, box_m: float) -> bool:
+    """True if the model sees a car in the adjacent lane within box_m ahead
+    or behind (model x, +forward).
 
     Same observation as the cluster's model BSD zone (cluster_route_replay
     _update_model_bsd_zone), but a live decision here rather than a display.
+    The model only sees forward in practice, so the rear half of the box is
+    covered as far as the model reports it (x < 0); the BSD hooks cover the
+    rear once a feed exists.
     """
     leads = getattr(modeldata, "leadsV3", None) or ()
-    y_cur, y_out = self._return_right_zone_edges(modeldata)
+    y_cur, y_out = self._adjacent_lane_edges(modeldata, left)
     for lead in leads:
       try:
         prob = float(getattr(lead, "prob", 0.0) or 0.0)
@@ -915,11 +860,47 @@ class DesireHelper:
         y = float(ys[0])
       except (TypeError, ValueError, IndexError, AttributeError):
         continue
-      if prob < OVERTAKE_RETURN_ZONE_MIN_PROB:
+      if prob < OVERTAKE_RETURN_BOX_MIN_PROB:
         continue
-      if not 0.2 < x < OVERTAKE_RETURN_ZONE_MAX_M:
+      if not -box_m < x < box_m:
         continue
-      if y_out - 0.5 <= y <= y_cur + 0.5:
+      if left:
+        if y_cur - 0.5 <= y <= y_out + 0.5:
+          return True
+      else:
+        if y_out - 0.5 <= y <= y_cur + 0.5:
+          return True
+    return False
+
+  def _return_right_ahead_slow(self, modeldata, carstate) -> bool:
+    """True if a slower car is ahead in the right lane within
+    OVERTAKE_RETURN_AHEAD_SLOW_MAX_M: returning would put us behind it and
+    force another overtake right away, so stay left instead. A lead with no
+    speed reported counts as slow (conservative).
+    """
+    leads = getattr(modeldata, "leadsV3", None) or ()
+    y_cur, y_out = self._adjacent_lane_edges(modeldata, left=False)
+    v_ego = float(carstate.vEgo)
+    for lead in leads:
+      try:
+        prob = float(getattr(lead, "prob", 0.0) or 0.0)
+        xs = getattr(lead, "x", None)
+        ys = getattr(lead, "y", None)
+        vs = getattr(lead, "v", None)
+        if not xs or not ys:
+          continue
+        x = float(xs[0])
+        y = float(ys[0])
+        v_lead = float(vs[0]) if vs else None
+      except (TypeError, ValueError, IndexError, AttributeError):
+        continue
+      if prob < OVERTAKE_RETURN_BOX_MIN_PROB:
+        continue
+      if not 0.2 < x < OVERTAKE_RETURN_AHEAD_SLOW_MAX_M:
+        continue
+      if not y_out - 0.5 <= y <= y_cur + 0.5:
+        continue
+      if v_lead is None or v_lead < v_ego - OVERTAKE_RETURN_AHEAD_SLOW_MARGIN_MS:
         return True
     return False
 
@@ -942,37 +923,30 @@ class DesireHelper:
             self.right.bsd_hold_counter == 0 and
             not self.right.side_object_detected)
 
-  def _return_pass_confirmed(self, carstate, radarState):
-    """Three overlapping signals that the overtaken car has been passed.
+  def _return_pass_confirmed(self, carstate, modeldata):
+    """The return is ready when all three hold.
 
-    A. The lead ahead is no longer the overtaken car (it is gone, or a
-       faster lead than the latched one — it outran the overtaken car).
-    B. The model right zone has been clear for OVERTAKE_RETURN_ZONE_CLEAR_S.
-    C. Dead-reckoned relative advance past the latched lead position by
-       OVERTAKE_RETURN_CLEARANCE_M (one car length + margin).
-    D. At least OVERTAKE_RETURN_MIN_LEFT_LANE_S spent in the left lane.
-    All four must hold; any doubt keeps the car in the left lane.
+    WAIT. At least OVERTAKE_RETURN_WAIT_S spent in the left lane.
+    BOX. No car within OVERTAKE_RETURN_BOX_M ahead or behind in the
+    right lane (model box) and the rear-side BSD check is clear.
+    AHEAD. No slower car ahead in the right lane that we would
+    immediately have to overtake again.
+    All three must hold; any doubt keeps the car in the left lane.
     """
-    lead = getattr(radarState, "leadOne", None)
-    lead_ok = bool(lead is not None and getattr(lead, "status", False))
-    if lead_ok:
-      v_lead = float(getattr(lead, "vLead", 0.0) or 0.0)
-      a_ok = v_lead >= self._return_lead_v0 + OVERTAKE_RETURN_LEAD_FAST_MARGIN_MS
-    else:
-      a_ok = True
-    b_ok = self._return_zone_clear_timer >= OVERTAKE_RETURN_ZONE_CLEAR_S
-    c_ok = self._return_rel_advance >= self._return_lead_d0 + OVERTAKE_RETURN_CLEARANCE_M
-    d_ok = self._return_left_lane_timer >= OVERTAKE_RETURN_MIN_LEFT_LANE_S
-    return a_ok and b_ok and c_ok and d_ok
+    wait_ok = self._return_left_lane_timer >= OVERTAKE_RETURN_WAIT_S
+    box_ok = (not self._adjacent_box_occupied(modeldata, left=False, box_m=OVERTAKE_RETURN_BOX_M)
+              and self._return_right_rear_clear(carstate))
+    ahead_ok = not self._return_right_ahead_slow(modeldata, carstate)
+    return wait_ok and box_ok and ahead_ok
 
   def _update_overtake_return(self, carstate, modeldata, radarState, lateral_active, carrotMan):
     """Return to the original (right) lane after an automatic overtake.
 
-    States: "off" -> "overtaking" (left lane, watching the pass) -> "delay"
-    (wait LaneChangeDelay after the pass is confirmed) -> "announcing_right"
-    (right blinker, 2 s) -> "armed_right" (auto-lane-change path armed, up
-    to 3 s) -> "off" once the FSM starts the right lane change. The right
-    lane change itself runs through the existing FSM gates — no bypass.
+    States: "off" -> "overtaking" (left lane, waiting OVERTAKE_RETURN_WAIT_S
+    and watching the right lane) -> "announcing_right" (right blinker, 5 s)
+    -> "armed_right" (auto-lane-change path armed, up to 3 s) -> "off" once
+    the FSM starts the right lane change. The right lane change itself runs
+    through the existing FSM gates — no bypass.
 
     Same AutoOvertake toggle as the overtake; no separate setting. One
     return per overtake; after a return the overtake is paused for
@@ -991,18 +965,8 @@ class DesireHelper:
         self._overtake_return_reset()
       return
 
-    # Dead reckoning: relative advance since the overtake triggered (or since
-    # the lane change started, when the anchor was re-latched at handoff).
-    if self._overtake_state in ("announcing", "armed") or self._return_pending or \
-        self._return_state in ("overtaking", "delay"):
-      self._return_rel_advance += self._return_vrel_eff(carstate, radarState) * DT_MDL
-
-    # Model right-zone clear time (B) and left-lane time (D).
-    if self._return_state in ("overtaking", "delay", "announcing_right", "armed_right"):
-      if self._return_right_zone_occupied(modeldata):
-        self._return_zone_clear_timer = 0.0
-      else:
-        self._return_zone_clear_timer += DT_MDL
+    # Left-lane time (WAIT).
+    if self._return_state in ("overtaking", "announcing_right", "armed_right"):
       self._return_left_lane_timer += DT_MDL
 
     if self._return_state == "off":
@@ -1038,7 +1002,7 @@ class DesireHelper:
     # The FSM took over the return's own right lane change. It can start
     # during "announcing_right": the announcement refreshes
     # carrot_lane_change_count (which forces the FSM trigger) and the FSM's
-    # own lane_change_delay gate opens first, so the 2 s announcement does
+    # own lane_change_delay gate opens first, so the 5 s announcement does
     # not gate the start — exactly like the overtake's left change, which
     # can also start during its announcement. Hand over (do not cancel:
     # cancelling here would skip the re-overtake cooldown and the car would
@@ -1050,7 +1014,7 @@ class DesireHelper:
 
     # A new lane change that is not the entry change (and not the return's own
     # change, handled above) cancels the return.
-    if self._return_state in ("overtaking", "delay", "announcing_right"):
+    if self._return_state in ("overtaking", "announcing_right"):
       if lane_change_busy and not self._return_change_started:
         self._overtake_return_reset()
         return
@@ -1058,35 +1022,17 @@ class DesireHelper:
         self._return_change_started = False
 
     if self._return_state == "overtaking":
-      # Give up if the pass cannot be confirmed within the timeout: stay left.
+      # Give up if the return cannot be confirmed within the timeout: stay left.
       if self._return_left_lane_timer >= OVERTAKE_RETURN_TIMEOUT_S:
         self._overtake_return_reset()
         return
-      if self._return_pass_confirmed(carstate, radarState):
-        # Pass confirmed: wait LaneChangeDelay before announcing the return
-        # (user request: do not go right right after the lead check).
-        self._return_state = "delay"
-        self._return_delay_timer = self.laneChangeDelay
-        self._return_timer = 0.0
-        self.desireLog = "OVERTAKE_RETURN:passed->delay"
-      return
-
-    if self._return_state == "delay":
-      if self._return_left_lane_timer >= OVERTAKE_RETURN_TIMEOUT_S:
-        self._overtake_return_reset()
-        return
-      if not self._return_pass_confirmed(carstate, radarState):
-        # Conditions broke while waiting: back to watching the pass.
-        self._return_state = "overtaking"
-        self._return_timer = 0.0
-        return
-      self._return_delay_timer -= DT_MDL
-      if self._return_delay_timer <= 0.0:
+      if self._return_pass_confirmed(carstate, modeldata):
+        # 7 s waited and the right lane is clear: announce the return.
         self._return_state = "announcing_right"
         self._return_timer = 0.0
         self.carrot_blinker_state = BLINKER_RIGHT
         self.carrot_lane_change_count = int(OVERTAKE_RETURN_ANNOUNCE_S / DT_MDL) + 2
-        self.desireLog = "OVERTAKE_RETURN:delay->announcing_right"
+        self.desireLog = "OVERTAKE_RETURN:passed->announcing_right"
       return
 
     if self._return_state == "announcing_right":
@@ -1094,9 +1040,9 @@ class DesireHelper:
       if not self.right.lane_change_available or not self._return_right_rear_clear(carstate):
         self._overtake_return_reset()
         return
-      if not self._return_pass_confirmed(carstate, radarState):
-        # Pass no longer confirmed (e.g. a car reappeared on the right):
-        # back to watching instead of announcing.
+      if not self._return_pass_confirmed(carstate, modeldata):
+        # Conditions broke while announcing (e.g. a car entered the right
+        # lane): back to watching instead of announcing.
         self._return_state = "overtaking"
         self._return_timer = 0.0
         self.carrot_lane_change_count = 0
@@ -1116,7 +1062,7 @@ class DesireHelper:
         self.auto_lane_change_enable = False
         self._overtake_return_reset()
         return
-      if not self._return_pass_confirmed(carstate, radarState):
+      if not self._return_pass_confirmed(carstate, modeldata):
         self.auto_lane_change_enable = False
         self._return_state = "overtaking"
         self._return_timer = 0.0
