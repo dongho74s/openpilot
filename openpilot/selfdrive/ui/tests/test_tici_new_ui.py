@@ -79,23 +79,10 @@ def test_standstill_timer_appears_after_a_minute_and_resets_on_auto_hold():
   assert s.format_minutes_seconds(3600) == "60:00"
 
 
-def test_lead_departed_detection_and_three_second_hold():
-  assert s.lead_departing_detected(True, True, 8.0, 1.0, 0.0, 0.0)
-  assert s.lead_departing_detected(True, True, 8.0, 0.0, 1.0, 0.0)
-  assert not s.lead_departing_detected(False, True, 8.0, 1.0, 1.0, 0.0)
-  assert not s.lead_departing_detected(True, True, 0.5, 1.0, 1.0, 0.0)
-  assert not s.lead_departing_detected(True, True, 31.0, 1.0, 1.0, 0.0)
-  assert not s.lead_departing_detected(True, True, 8.0, 0.5, 0.5, 0.0)
-  hold = s.LeadDepartHold()
-  assert hold.update(True, 10.0)
-  assert hold.update(False, 12.9)
-  assert not hold.update(False, 13.0)
-
-
 @pytest.mark.parametrize(("alert_type", "kind"), [
   ("steerSaturated/warning", s.ALERT_STEER_SATURATED), ("resumeRequired/warning", s.ALERT_RESUME_REQUIRED),
   ("fcw/permanent", s.ALERT_COLLISION), ("stockAeb/permanent", s.ALERT_COLLISION), ("ldw/permanent", s.ALERT_LANE_DEPARTURE),
-  ("leadDepartingUi", s.ALERT_LEAD_DEPARTING), ("promptDriverDistracted/warning", s.ALERT_NORMAL), ("", s.ALERT_NORMAL),
+  ("leadDeparting/permanent", s.ALERT_LEAD_DEPARTING), ("promptDriverDistracted/warning", s.ALERT_NORMAL), ("", s.ALERT_NORMAL),
 ])
 def test_alert_kinds(alert_type, kind):
   assert s.alert_kind(alert_type) == kind
@@ -488,12 +475,16 @@ def test_auto_hold_timer_and_lead_departed(nui):
   nui.calls.clear()
   alerts.render(nui.rect, alerts.get_alert(sm, STARTED, 0.0, 52.5), 52.5)
   assert textures(nui.calls) == ["autohold.png"] and texts(nui.calls) == ["0:42", "Press Resume"]
-  lead.status, lead.dRel, lead.vRel = True, 8.0, 1.5
-  alert = alerts.get_alert(sm, STARTED, 0.0, 53.0)
-  assert alert.text2 == "Lead vehicle departed" and alert.alert_type == "leadDepartingUi"
-  lead.vRel = 0.0
-  assert alerts.get_alert(sm, STARTED, 0.0, 55.9).alert_type == "leadDepartingUi"
-  assert alerts.get_alert(sm, STARTED, 0.0, 56.1).alert_type == "resumeRequired/warning"
+  # The screen no longer decides a lead departure from radar itself: selfdrived's leadDeparting alert does.
+  lead.status, lead.dRel, lead.vRel, lead.vLeadK = True, 8.0, 1.5, 1.5
+  assert alerts.get_alert(sm, STARTED, 0.0, 53.0).alert_type == "resumeRequired/warning"
+  ss.alertType, ss.alertSize, ss.alertStatus = "leadDeparting/permanent", "small", "normal"
+  ss.alertText1, ss.alertText2 = "앞차가 출발했어요", ""
+  alert = alerts.get_alert(sm, STARTED, 0.0, 53.5)
+  assert alert.alert_type == "leadDeparting/permanent" and nui.m["alerts"].layout_size(alert) == 3
+  nui.calls.clear()
+  alerts.render(nui.rect, alert, 53.5)
+  assert textures(nui.calls) == ["lead_depart.png"] and texts(nui.calls) == ["앞차가 출발했어요"]
 
 
 def test_alert_timeouts_match_stock(nui):
@@ -770,7 +761,7 @@ def test_prewarm_covers_every_texture_the_screen_can_draw(nui):
   for alert in (nui.m["alerts"].NuiAlert("BRAKE!", "Risk", "fcw/permanent", 3, 2),
                 nui.m["alerts"].NuiAlert("Lane Departure", "", "ldw/permanent", 1, 1),
                 nui.m["alerts"].NuiAlert("Press Resume", "", "resumeRequired/warning", 1, 1),
-                nui.m["alerts"].NuiAlert("", "Lead vehicle departed", "leadDepartingUi", 3, 0)):
+                nui.m["alerts"].NuiAlert("앞차가 출발했어요", "", "leadDeparting/permanent", 1, 0)):
     alerts.render(nui.rect, alert, 10.0)
   view.draw_screen_corners(nui.rect)
   drawn = set(nui.requests)
@@ -832,20 +823,14 @@ def test_c3x_road_frame_is_zoomed_like_v10_and_c3_barely_changes():
   assert (c3.right - c3.left) / 1928 == pytest.approx((1080 + 5) / 964)  # just enough to cover the borderless view
 
 
-def test_lead_departed_needs_a_fresh_radar_sample(nui):
+def test_radar_alone_raises_no_lead_departed_alert(nui):
+  # StopDepartAlert 0 must silence it on this screen too, so only selfdriveState's leadDeparting can show it.
   alerts = nui.m["alerts"].NuiAlerts()
   sm = make_sm()
   sm["carState"].standstill = True
   lead = sm["radarState"].leadOne
-  lead.status, lead.dRel, lead.vRel = True, 8.0, 1.5
-  assert alerts.get_alert(sm, STARTED, 0.0, 50.0).alert_type == "leadDepartingUi"
-  sm.updated["radarState"] = False  # radar stopped; its last sample still says departing
-  assert alerts.get_alert(sm, STARTED, 0.0, 52.9).alert_type == "leadDepartingUi"
-  assert alerts.get_alert(sm, STARTED, 0.0, 53.1) is None
-  sm.updated["radarState"], sm.alive["radarState"] = True, False
-  assert alerts.get_alert(sm, STARTED, 0.0, 60.0) is None
-  sm.alive["radarState"], sm.valid["carState"] = True, False
-  assert alerts.get_alert(sm, STARTED, 0.0, 61.0) is None
+  lead.status, lead.dRel, lead.vRel, lead.vLeadK = True, 8.0, 1.5, 1.5
+  assert alerts.get_alert(sm, STARTED, 0.0, 50.0) is None
 
 
 def test_sidebar_opened_before_switching_to_new_ui_1_still_closes(sidebar_layout):

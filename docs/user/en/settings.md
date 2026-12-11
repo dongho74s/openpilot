@@ -490,7 +490,7 @@ Hyundai/Kia/Genesis angle-control vehicles use the former combined mode 3 as sta
 
 Force-sensor trends do not establish loss of hand contact or driver consent to handover. Existing `steeringPressed` and driver monitoring remain unchanged. Making this behavior standard does not establish the same steering feel on every vehicle.
 
-### Speed and deceleration — 30 settings (including 5 decel-cancel details)
+### Speed and deceleration — 31 settings (including 5 decel-cancel details)
 
 | Section | Parameters | Purpose |
 |---|---|---|
@@ -498,7 +498,7 @@ Force-sensor trends do not establish loss of hand contact or driver consent to h
 | [Road speed limit](speed-deceleration.md#road-speed-limit) | `AutoRoadSpeedLimitOffset`, `AutoRoadSpeedAdjust`, `AutoSpeedUptoRoadSpeedLimit`, `ApplyModelSpeed` | Desired-speed adjustment from the road limit, and set-speed changes from the driving model's expected speed |
 | [Speed bumps](speed-deceleration.md#speed-bump) | `AutoNaviSpeedBumpTime`, `AutoNaviSpeedBumpSpeed`, `AutoNaviSpeedBumpEndDistance` | Completion time, crossing speed, and early-release distance |
 | [Curves and turns](speed-deceleration.md#curve-turn) | `AutoCurveSpeedFactor`, `AutoCurveSpeedLowerLimit`, `TurnSpeedControlMode`, `MapTurnSpeedFactor` | Curve slowing from curvature and distance, prompt recovery after confirmed easing, and route-turn speed |
-| [Traffic lights](speed-deceleration.md#traffic-light) | `TrafficLightDetectMode`, `SignalAssistMode`, `TrafficStopDistanceAdjust` | Stop/go detection, stop-position adjustment, and automatic stopped-vehicle alignment |
+| [Traffic lights](speed-deceleration.md#traffic-light) | `TrafficLightDetectMode`, `StopDepartAlert`, `SignalAssistMode`, `TrafficStopDistanceAdjust` | Stop/go detection, lead-departed and green-light alerts while stopped, stop-position adjustment, and automatic stopped-vehicle alignment |
 
 `AutoNaviSpeedCtrlMode` is `0` off, `1` fixed speed cameras, `2` cameras plus speed bumps, or `3` those events plus mobile-camera events.
 
@@ -509,6 +509,8 @@ While external navigation is connected, deceleration, countdowns, and navigation
 `AutoNaviSpeedDecelRate` defaults to `120` (1.20 m/s²); a lower value begins slowing farther away. Updating the software does not change an existing saved value. `AutoNaviSpeedSafetyFactor` applies a percentage of the event limit as the target. Before tuning either value, confirm that the event type, limit, and remaining distance are being received correctly.
 
 `TrafficLightDetectMode` is `0` off, `1` stop detection, or `2` stop and go detection. This is model-based assistance; the driver must always verify the signal.
+
+`StopDepartAlert` (alert to go while stopped, default `3`) shows `앞차가 출발했어요` when the lead pulls away (`1`) or `초록불로 바뀌었어요` when a red light turns green (`2`) for 3 s with a sound while the car is stopped. `3` is both and `0` is off. It works engaged or not, once per stop, and looks the same on the C3, C3X, C4 and Carrot Web. See [alert to go while stopped](speed-deceleration.md#stop-depart-alert) for the exact conditions.
 
 ### Cruise and following gap — 40 settings overall, 33 on Hyundai/Kia/Genesis
 

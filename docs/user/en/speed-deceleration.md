@@ -5,7 +5,7 @@
 > [!NOTE]
 > This is the canonical English user guide maintained with the `carrot-wip` code. When user-visible behavior changes, update this document together with the related code and tests.
 
-This page explains all **23 speed and deceleration settings** in the current code: event targets, deceleration distance, stock-navigation CAN, road-limit adjustment, speed bumps, curve/route/model speed, and traffic-light stop adjustment.
+This page explains all **24 speed and deceleration settings** in the current code: event targets, deceleration distance, stock-navigation CAN, road-limit adjustment, speed bumps, curve/route/model speed, and traffic-light stop adjustment.
 
 Change them in **Carrot Web → Settings → Driving control → Speed and deceleration**.
 
@@ -389,6 +389,24 @@ This uses the model's predicted path end and future speed changes, together with
 > While decelerating, mode `1` still has a branch that can cancel the stop plan after a green decision. It cannot be interpreted as “never use any departure judgment.”
 
 Detection is disabled or limited in high-speed driving mode (`MyDrivingMode=4`), above roughly 20 degrees of steering angle, when the model lacks stop-path confidence, during selected strong-deceleration conditions, or when a lead is ahead of the stop target.
+
+### `StopDepartAlert` — alert to go while stopped
+<a id="stop-depart-alert"></a>
+
+While the car is stopped, a sound and a 3 s on-screen message say when it is time to go. Alerts only: steering, braking and starting are unchanged. Applies right away without rebooting.
+
+| Value | Alert |
+|---:|---|
+| 0 | Off |
+| 1 | Lead departure only |
+| 2 | Green light only |
+| 3 | Both (default) |
+
+- **Lead departure** `앞차가 출발했어요` (the `prompt` sound): stopped in a forward gear behind a radar lead that has stood steadily within 25 m for more than 1 s, it sounds once the lead moves away faster than 1.5 m/s and more than 2.5 m beyond where it stood (held 0.3 s). The 1 s wait keeps the radar speed jitter right after stopping, or a jumping radar reading, from counting as a departure, and the thresholds sit above a queue rolling forward 1-2 m and stopping again. Replayed over 108 stops from real logs, all 15 alerts were real departures.
+- **Green light** `초록불로 바뀌었어요` (the `prompt` sound): stopped with no lead within 30 m, the traffic-light judgement read red for more than 1.5 s and then green for more than 0.3 s. It does not read the light itself; it is the same driving-model judgement as `TrafficLightDetectMode`, so it can sound at places without a light (crosswalks, stop lines, car parks) or miss a real one. It stays silent when `TrafficLightDetectMode` is `0` or the driving mode is High. With a lead close ahead, that stop belongs to the lead-departure alert.
+- One alert, once per stop. Nothing sounds once the accelerator is pressed or the car has moved; it can sound again only after the car moves and stops again. Never in P or R.
+- Works engaged or not. While stopped it covers the `Press Resume` prompt for 3 s, which then comes back.
+- The same alert shows on the C3 and C3X (`NewUi` 1 draws the lead departure full screen), the C4 and the Carrot Web drive view. The lead-departure display the old C3 `NewUi` 1 screen computed on its own is now this alert, so this setting turns it off too.
 
 ### `TrafficStopDistanceAdjust`
 

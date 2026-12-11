@@ -8,19 +8,17 @@ from dataclasses import dataclass
 
 import pyray as rl
 
-from openpilot.cereal import car, log
+from openpilot.cereal import log
 from openpilot.selfdrive.ui.onroad.alert_renderer import ALERT_CRITICAL_REBOOT, ALERT_CRITICAL_TIMEOUT, ALERT_STARTUP_PENDING, \
   SELFDRIVE_STATE_TIMEOUT, SELFDRIVE_UNRESPONSIVE_TIMEOUT
 from openpilot.selfdrive.ui.onroad.v10_nui import draw as d
 from openpilot.selfdrive.ui.onroad.v10_nui import state as s
 from openpilot.system.hardware import TICI
 from openpilot.system.ui.lib.application import FontWeight, TextAlignment, TextAlignmentVertical, gui_app
-from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.label import Label
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
-REVERSE = car.CarState.GearShifter.reverse
 
 SIZE_NONE, SIZE_SMALL, SIZE_MID, SIZE_FULL = 0, 1, 2, 3
 STATUS_NORMAL, STATUS_USER_PROMPT, STATUS_CRITICAL = 0, 1, 2
@@ -81,7 +79,6 @@ class NuiAlerts:
     self._font_semi = gui_app.font(FontWeight.SEMI_BOLD)
     self._font_regular = gui_app.font(FontWeight.NORMAL)
     self._resume_timer = s.ElapsedTimer()
-    self._lead_depart = s.LeadDepartHold()
     self._started_frame = -1
     self._full_title = Label("", font_size=0, font_weight=FontWeight.BOLD, text_alignment=TextAlignment.CENTER,
                              text_alignment_vertical=TextAlignmentVertical.TOP, text_color=rl.WHITE)
@@ -90,7 +87,6 @@ class NuiAlerts:
 
   def reset(self) -> None:
     self._resume_timer = s.ElapsedTimer()
-    self._lead_depart.reset()
 
   def prewarm_steps(self) -> list:
     steps = [lambda: d.texture("lead_depart", LEAD_DEPART_ICON, LEAD_DEPART_ICON, keep_aspect=True),
@@ -110,16 +106,8 @@ class NuiAlerts:
     if recv_frame >= started_frame and ss.alertSize != AlertSize.none:
       alert = NuiAlert(str(ss.alertText1), str(ss.alertText2), str(ss.alertType), int(ss.alertSize.raw), int(ss.alertStatus.raw))
 
-    departing = False
-    # Only a fresh radar sample may start or extend the notice; a stalled or invalid service must let it expire.
-    if (all(sm.recv_frame[svc] >= started_frame and sm.alive[svc] and sm.valid[svc] for svc in ('carState', 'radarState')) and
-        sm.updated['radarState']):
-      cs, lead = sm['carState'], sm['radarState'].leadOne
-      standstill = bool(cs.standstill) and cs.gearShifter != REVERSE
-      departing = s.lead_departing_detected(standstill, bool(lead.status), float(lead.dRel), float(lead.vRel),
-                                            float(lead.vLeadK), float(cs.vEgo))
-    if self._lead_depart.update(departing, now) and (alert is None or s.alert_kind(alert.alert_type) == s.ALERT_RESUME_REQUIRED):
-      alert = NuiAlert("", tr("Lead vehicle departed"), "leadDepartingUi", SIZE_FULL, STATUS_NORMAL)
+    # Lead departed is selfdrived's leadDeparting alert (stop_depart_notice, StopDepartAlert), drawn full screen below,
+    # so every screen shows the same notice once per stop.
 
     # Same selfdriveState timeouts as the stock tici AlertRenderer.
     if not sm.updated['selfdriveState']:
@@ -209,7 +197,8 @@ class NuiAlerts:
     box_y = y0 + (h - LEAD_DEPART_ICON) / 2 - 70
     d.draw_texture_rect(tex, box_x + (LEAD_DEPART_ICON - tex.width) / 2, box_y + (LEAD_DEPART_ICON - tex.height) / 2,
                         tex.width, tex.height)
-    d.draw_text(self._font_bold, alert.text2, 82, (x0, box_y + LEAD_DEPART_ICON - 1 + 52, w, 110), WHITE, d.CENTER, d.TOP)
+    d.draw_text(self._font_bold, alert.text2 or alert.text1, 82, (x0, box_y + LEAD_DEPART_ICON - 1 + 52, w, 110), WHITE,
+                d.CENTER, d.TOP)
 
   def _draw_auto_hold(self, x0: float, y0: float, w: float, h: float, alert: NuiAlert, seconds: int) -> None:
     gap, timer_w = 28, 260
