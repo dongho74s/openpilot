@@ -73,6 +73,8 @@ window.CarrotTranslations.register("en", {
     tuning_advice_match_curve: "Curves",
     tuning_advice_match_straight: "Straights",
     tuning_advice_match_note: "Debug plot 6: green = requested, yellow = actual lateral accel · time with the difference within 0.3 m/s² or 20 % of the request",
+    tuning_advice_match_note_delay: "Debug plot 6: green = requested, yellow = actual lateral accel · time the car was within 0.3 m/s² or 20 % of a request made during the last {delay} s (the steering delay)",
+    tuning_advice_match_limit: "Torque at the limit and still turning less than asked: {pct}% of curve time (left out of the match)",
     tuning_advice_rec_change: "Change one value: {name} {change}",
     tuning_advice_rec_keep: "Keep your current settings",
     tuning_advice_rec_keep_detail: "Each value below was moved one step and the same {windows} curves replayed; none of them made a clear improvement.",

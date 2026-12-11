@@ -191,3 +191,18 @@ test("the big number is the time within tolerance, the same measure as the curve
   assert.equal(headlineMatch({ match_pct: 80.0, match_all_pct: null }), null);
   assert.equal(headlineMatch(null), null);
 });
+
+test("the match box says how its time was counted and shows the curve time at the torque limit apart", async () => {
+  const { matchNotes } = await import("../src/features/tools/tuning_advice.js");
+  // 12/10 Bolt EUV city turns (0000007d--35): judged against the requests of the last 0.30 s
+  const lines = matchNotes({ match_method: 2, match_delay_s: 0.3, curve_limit_pct: 2.3, match_curve_pct: 99.5 });
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /during the last 0\.30 s \(the steering delay\)/);
+  assert.equal(lines[1], "Torque at the limit and still turning less than asked: 2.3% of curve time (left out of the match)");
+  // a result analysed before the change compared the same instant: the old note, no limit line
+  const old = matchNotes({ match_curve_pct: 60.0 });
+  assert.deepEqual(old, ["Debug plot 6: green = requested, yellow = actual lateral accel · time with the difference within 0.3 m/s² or 20 % of the request"]);
+  // too few curves for the limit share: no limit line
+  assert.equal(matchNotes({ match_method: 2, match_delay_s: 0.4, curve_limit_pct: null }).length, 1);
+  assert.deepEqual(matchNotes(null), []);
+});

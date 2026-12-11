@@ -129,6 +129,8 @@ const FALLBACK_STRINGS = {
   match_curve: "Curves",
   match_straight: "Straights",
   match_note: "Debug plot 6: green = requested, yellow = actual lateral accel · time with the difference within 0.3 m/s² or 20 % of the request",
+  match_note_delay: "Debug plot 6: green = requested, yellow = actual lateral accel · time the car was within 0.3 m/s² or 20 % of a request made during the last {delay} s (the steering delay)",
+  match_limit: "Torque at the limit and still turning less than asked: {pct}% of curve time (left out of the match)",
   r_takeovers_per_min: "Takeovers/min",
   r_release_per_min: "Let-go/min",
   r_err: "Tracking error",
@@ -246,6 +248,23 @@ function learnedRows(result) {
 function headlineMatch(metrics) {
   const value = metrics?.match_all_pct;
   return value === null || value === undefined || !Number.isFinite(Number(value)) ? null : Number(value);
+}
+
+/** The lines for the match box: how its time was counted, then (when known) the curve time the car spent with the
+ * steering torque at the limit still turning less than asked, which the match leaves out. Since match_method 2 a moment
+ * counts when the car is near any request of the last steering delay; older results compared the same instant, which
+ * marked a car down for the delay modeld plans with (2026-12-11, Bolt EUV city turns 82 % -> 99.5 %). */
+function matchNotes(metrics, translate = t) {
+  if (!metrics) return [];
+  const delay = Number(metrics.match_delay_s);
+  const lines = [Number(metrics.match_method) >= 2 && metrics.match_delay_s !== null && Number.isFinite(delay)
+    ? translate("match_note_delay", { delay: delay.toFixed(2) })
+    : translate("match_note")];
+  const limit = metrics.curve_limit_pct;
+  if (limit !== null && limit !== undefined && Number.isFinite(Number(limit))) {
+    lines.push(translate("match_limit", { pct: Number(limit).toFixed(1) }));
+  }
+  return lines;
 }
 
 function pct(value) {
@@ -467,7 +486,9 @@ function render(payload = lastPayload) {
         bars.append(bar);
       });
       box.append(main, bars);
-      more.unshift(el("span", "tuning-advice__match-detail", t("match_note")));
+      const [note, ...limit] = matchNotes(m);
+      limit.forEach((line) => box.append(el("span", "tuning-advice__match-detail", line)));
+      more.unshift(el("span", "tuning-advice__match-detail", note));
     }
     nodes.push(box);
   }
@@ -639,5 +660,5 @@ globalThis.CarrotTuningAdvice = CarrotTuningAdvice;
 
 export {
   CarrotTuningAdvice, FALLBACK_STRINGS, applyState, changedNote, describe, formatChange, formatValue, learnedRows, metricLines, rawChange,
-  recommendationText, settingRows, statusNotes, valueText, headlineMatch,
+  recommendationText, settingRows, statusNotes, valueText, headlineMatch, matchNotes,
 };

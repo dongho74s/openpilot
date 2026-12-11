@@ -3,6 +3,16 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["940e51d5"],
+      "ko": "당근웹 주행 탭 이쁘니 모드에 방향지시등과 비상등이 나옵니다. 깜빡이를 켠 쪽 내 차 옆에 둥근 초록 화살표가 계기판처럼 깜빡이고, 그쪽 뒤 깜빡이 등도 주황으로 같이 켜집니다. 비상등을 켜면 양쪽 화살표가 함께 깜빡이고 뒷유리에 빨간 비상등 표시가 나옵니다(비상등은 트래버스만). 깜빡이는 박자는 보는 폰이 켜진 순간부터 맞추므로 계기판 딸깍 소리와 조금 다를 수 있습니다. 운전 동작은 그대로입니다.",
+      "en": "Drive tab › pretty mode now shows the turn signals and hazards: a round green arrow flashes beside our car on the side that is on, as on the cluster, with that side's rear lamp lit amber. Hazards flash both arrows and put a red hazard sign on the rear window (Traverse only). The viewing phone keeps its own beat from the moment the signal comes on, so it can be a little off the cluster's ticking. Driving is unchanged."
+    },
+    {
+      "commits": ["7a8b27e0"],
+      "ko": "당근웹 도구 › 지난 주행 추천 튜닝 카드의 '모델 의도와 일치' 계산을 바로잡았습니다. 모델은 조향 지연(약 0.3초)만큼 앞의 곡률을 요구하는데, 지금까지는 같은 순간끼리 비교해서 잘 따라가는 차도 교차로처럼 빠르게 도는 곳에서 낮게 나왔습니다(볼트 EUV 시내 회전 구간 커브 82%). 이제 최근 조향 지연 동안 나온 요구 중 하나와 맞으면 일치로 셉니다(같은 구간 99.5%). 지연보다 늦게 따라가면 여전히 어긋남입니다. 조향 토크를 끝까지 내고도 덜 돈 커브 시간은 차의 조향 힘 한계라 일치율에서 빼고 아래에 따로 보여 줍니다. 조향 동작은 그대로이고, 숫자는 다음 분석부터 바뀝니다.",
+      "en": "Tools › tuning card: the 'match with the model' figure is fixed. The model asks for the curvature one steering delay (about 0.3 s) ahead, but the card compared the same instant, so even a car that followed well read low in quick turns (Bolt EUV city junctions: 82 % in curves). A moment now matches when the car is near any request of the last steering delay (99.5 % there); slower than the delay still misses. Curve time at the torque limit still turning too little is the car's steering strength: shown apart, not in the match. Steering is unchanged."
+    },
+    {
       "commits": ["15666838", "fc2b7778", "9be5c133", "15e12327", "228549fd", "74f9aa23", "f5af6d18", "631b52fe", "417ec583", "a0c02d12", "0acedb68"],
       "ko": "9.2인치 외부 HUD의 3단 화면(표시 모드 2)에서 내비 안내 카드를 새로 꾸몄습니다. 회전 표시는 TMAP 회전 그림을 그대로 쓰고, 그 다음 회전은 TMAP·나브디처럼 회전 카드 왼쪽 아래에 이어 붙은 칸에 작게 보입니다. 가운데 카드에는 차량 값이, 맨 아래 작은 카드에는 '도착 5:47 (30분) | 19.9 km'와 나브디 같은 구간별 교통 막대(원활 초록·서행 주황·정체 빨강)가 나옵니다. 화면 가운데 아래 띠는 앞차 글을 빼고 지금 달리는 도로와 목적지를 번갈아 보여 주는데, 폰 앱이 아직 도로명·목적지를 보내지 않아 당분간은 비어 있습니다. 카드 안 당근내비 지도(표시 모드 3)는 잠시 뺐습니다. 실제 패널에서는 아직 확인 전입니다.",
       "en": "The 9.2-inch external HUD's three-column layout (display mode 2) gets a new guidance card: TMAP's own turn icons, the turn after it in a small tab joined under the card as on TMAP and the Navdy, the car's readings in the middle card, and at the bottom '도착 5:47 (30분) | 19.9 km' over a Navdy-style traffic bar (free green, slow orange, jammed red). The bottom-centre pill drops the lead text and alternates the road being driven with the destination, but stays empty for now because the phone app does not send those names yet. The Carrot Navi map in the card (display mode 3) is left out for now. Not yet checked on the real panel."

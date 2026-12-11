@@ -33,6 +33,14 @@
       480,
       96
     ],
+    "arrowshape.left.fill" : [
+      384,
+      384
+    ],
+    "arrowshape.right.fill" : [
+      480,
+      384
+    ],
     "bolt.car.fill" : [
       96,
       288
@@ -68,6 +76,10 @@
     "gauge.with.needle.fill" : [
       288,
       288
+    ],
+    "hazardsign.fill" : [
+      0,
+      480
     ],
     "info.circle.fill" : [
       480,

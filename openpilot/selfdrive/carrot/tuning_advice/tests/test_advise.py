@@ -88,6 +88,23 @@ def test_change_review_compares_the_drive_before_a_single_change():
   assert A.change_review(after, [dict(before, settings=SETTINGS)]) is None
 
 
+def test_change_review_leaves_out_match_figures_measured_another_way():
+  # a drive analysed before the match was held one steering delay later (no match_method) against one after it
+  before = {"route": "a", "settings": dict(SETTINGS, LateralTorqueKpV=150),
+            "metrics": {"lat_minutes": 10, "err": 0.15, "takeovers_per_min": 3.0, "release_per_min": 1.0, "match_curve_pct": 90,
+                        "match_all_pct": 97}}
+  after = {"route": "b", "settings": SETTINGS,
+           "metrics": {"lat_minutes": 10, "err": 0.11, "takeovers_per_min": 2.0, "release_per_min": 1.0, "match_curve_pct": 80,
+                       "match_all_pct": 95, "match_method": 2}}
+  r = A.change_review(after, [before])
+  assert r["rows"]["match_curve_pct"] == {"before": None, "after": 80}
+  assert r["rows"]["match_all_pct"] == {"before": None, "after": 95}
+  assert r["rows"]["err"] == {"before": 0.15, "after": 0.11}
+  assert r["verdict"] == "better" and r["worse"] == 0     # the 10-point drop is the new measure, not the change
+  same = A.change_review(after, [dict(before, metrics=dict(before["metrics"], match_method=2))])
+  assert same["rows"]["match_curve_pct"] == {"before": 90, "after": 80} and same["worse"] == 1
+
+
 def test_change_review_counts_the_custom_torque_switch():
   before = {"route": "a", "settings": dict(SETTINGS, LateralTorqueCustom=0, LateralTorqueKiV=90), "metrics": {"lat_minutes": 10}}
   after = {"route": "b", "settings": SETTINGS, "metrics": {"lat_minutes": 10}}

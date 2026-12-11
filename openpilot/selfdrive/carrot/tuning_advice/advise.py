@@ -215,6 +215,9 @@ def change_review(current: dict, history: list[dict]) -> dict | None:
       return {"route": prev.get("route"), "changed": diff, "comparable": False}
     key = diff[0]
     a, b = prev.get("metrics") or {}, current.get("metrics") or {}
+    if a.get("match_method", 1) != b.get("match_method", 1):
+      # the match figures were measured another way then (metrics.MATCH_METHOD): no before/after for them
+      a = {k: v for k, v in a.items() if not k.startswith("match_")}
     rows = {}
     for m in ("match_all_pct", "match_pct", "match_curve_pct", "err", "ratio_low", "ratio_high", "curve_outward_cm", "takeovers_per_min",
               "release_per_min", "overshoot_per_min", "wobble_pct", "sat_pct"):
