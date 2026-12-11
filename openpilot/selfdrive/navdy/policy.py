@@ -1,4 +1,6 @@
 """Persistent transport choice, independent of the paired Bluetooth identity."""
+import os
+import tempfile
 from pathlib import Path
 
 PARAM = 'NavdyConnectionMode'
@@ -41,17 +43,70 @@ def read_navigation_source(params=None) -> int:
   return int(raw.strip()) if len(raw) <= 16 and raw.strip() in (b'0', b'1', b'2') else 0
 
 
+def _read_value(params, key):
+  """The stripped file value; None if missing. Raises if unreadable."""
+  try:
+    with Path(params.get_param_path(key)).open('rb') as stream:
+      return stream.read(17).strip()
+  except FileNotFoundError:
+    return None
+
+
+def _write_file(params, key, raw):
+  """The native writer's atomic write (temp file outside the `d` link, fsync, rename, fsync the folder), for a running
+  table that predates the key: its put_int refuses an unknown key."""
+  path = Path(params.get_param_path(key))
+  fd, temp = tempfile.mkstemp(prefix='.tmp_value_', dir=path.parent.parent)
+  try:
+    with os.fdopen(fd, 'wb') as stream:
+      fd = -1
+      stream.write(raw)
+      stream.flush()
+      os.fsync(stream.fileno())
+    os.replace(temp, path)
+    temp = None
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+      os.fsync(folder)
+    finally:
+      os.close(folder)
+  finally:
+    if fd >= 0:
+      os.close(fd)
+    if temp is not None:
+      Path(temp).unlink(missing_ok=True)
+
+
+def _put_int(params, key, value):
+  """put_int, checked by reading the file back: the Python put_int drops the native writer's error (Codex review
+  2026-12-11). A refused or lost write is tried once more as a file write; raises if the value still is not there."""
+  want = str(value).encode()
+  try:
+    params.put_int(key, value)
+  except Exception:   # an old table refuses a key it does not know; the file write below handles it
+    pass
+  if _read_value(params, key) == want:
+    return
+  _write_file(params, key, want)
+  if _read_value(params, key) != want:
+    raise OSError(f'{key} did not keep {value}')
+
+
 def migrate_legacy_phone_direct(params=None) -> bool:
   """Moves phone direct out of the Navdy connection mode (3) into the navigation input (2, Bluetooth), where the
   settings now offer it: Navdy input with mode 3 becomes Bluetooth input with mode 0. Network input keeps its
-  source; mode 3 then only kept a phone link whose guidance that input ignores. The source is written first, so a
-  stop in between still reads as phone direct. True when it changed anything."""
+  source; mode 3 then only kept a phone link whose guidance that input ignores. The source is written and read back
+  first, so a stop or a failed write in between still reads as phone direct, and a source that cannot be read leaves
+  mode 3 as it is (raises; it still reads as phone direct). True when it changed anything."""
   params = _params(params)
   if read_transport_mode(params) != LEGACY_PHONE_DIRECT_MODE:
     return False
-  if read_navigation_source(params) == 1:
-    params.put_int(SOURCE_PARAM, SOURCE_BLUETOOTH)
-  params.put_int(PARAM, 0)
+  raw = _read_value(params, SOURCE_PARAM)
+  if raw not in (None, b'0', b'1', b'2'):
+    raise ValueError(f'{SOURCE_PARAM} unreadable; phone direct stays connection mode 3')
+  if raw == b'1':
+    _put_int(params, SOURCE_PARAM, SOURCE_BLUETOOTH)
+  _put_int(params, PARAM, 0)
   return True
 
 
@@ -75,11 +130,14 @@ def read_ambient_module(params=None) -> bool:
 
 
 def transport_policy(mode, legacy_bluetooth_only, source=0):
+  # No HUD at all: the comma takes the HUD's place on the phone's Bluetooth link (phone_link.py, 2026-12-09).
+  # Bluetooth navigation input since 2026-12-11, whatever the HUD's connection mode says (even a damaged one); the
+  # old connection mode 3 still reads the same.
+  if source == SOURCE_BLUETOOTH:
+    return 'phone_direct'
   if type(mode) is not int or mode not in (0, 1, 2, 3):
     raise ValueError('Invalid Navdy connection mode')
-  if phone_direct_selected(mode, source):
-    # No HUD at all: the comma takes the HUD's place on the phone's Bluetooth link (phone_link.py, 2026-12-09).
-    # Bluetooth navigation input since 2026-12-11; the old connection mode 3 still reads the same.
+  if mode == LEGACY_PHONE_DIRECT_MODE:
     return 'phone_direct'
   if mode == 1:
     return 'usb_only'

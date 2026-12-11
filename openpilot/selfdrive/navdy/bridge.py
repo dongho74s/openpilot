@@ -35,8 +35,8 @@ from openpilot.selfdrive.navdy.camera_objects import CameraObjects
 from openpilot.selfdrive.navdy.radar_cues import RadarCues
 from openpilot.selfdrive.navdy.vehicles import VehicleOverlay, annotate_camera
 from openpilot.selfdrive.navdy.sprite_overlap import settle_overlaps
-from openpilot.selfdrive.navdy.policy import (migrate_legacy_phone_direct, read_ambient_module, read_navigation_source,
-                                              read_transport_mode, transport_policy)
+from openpilot.selfdrive.navdy.policy import (SOURCE_BLUETOOTH, migrate_legacy_phone_direct, read_ambient_module,
+                                              read_navigation_source, read_transport_mode, transport_policy)
 from openpilot.selfdrive.navdy.phone_hud import PhoneHud
 from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport
 from openpilot.selfdrive.car.radar_display_alignment import read_alignment
@@ -385,6 +385,8 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     connection_mode = 0
     config_error = ''
     config_checked = -math.inf
+    bluetooth_input = False   # Bluetooth navigation input seen since this process started (kept until a restart)
+    move_error = ''
     radar_alignment = None
     last_handover = None
     last_connected_transport = None
@@ -474,13 +476,25 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           try:
             if migrate_legacy_phone_direct():
               diagnostics.record('phone_direct_moved_to_navigation_input')
-          except Exception:   # the old value still reads as phone direct; the next check tries again
-            cloudlog.exception('navdy phone direct setting move failed')
+            move_error = ''
+          except Exception as error:   # the old value still reads as phone direct; the next check tries again
+            if str(error) != move_error:   # once per cause, not every 5 s
+              move_error = str(error)
+              cloudlog.exception('navdy phone direct setting move failed')
+          source = read_navigation_source()   # never raises
+          if source == 0 and bluetooth_input:
+            # carrot_serv keeps the input it started with until the comma restarts, and network needs that restart:
+            # the phone link (its guidance) stays until then, not cut at once (Codex review 2026-12-11).
+            source = SOURCE_BLUETOOTH
+          bluetooth_input = source == SOURCE_BLUETOOTH
           try:
             connection_mode = read_transport_mode()
-            policy = transport_policy(connection_mode, legacy_bluetooth_only, read_navigation_source())
+            policy = transport_policy(connection_mode, legacy_bluetooth_only, source)
           except (OSError, ValueError) as error:
-            connection_mode, policy, config_error = None, 'invalid', str(error)[:160]
+            if bluetooth_input:   # the HUD's connection mode, even a damaged one, does not touch the phone link
+              connection_mode, policy = None, 'phone_direct'
+            else:
+              connection_mode, policy, config_error = None, 'invalid', str(error)[:160]
           bluetooth_only = policy == 'bluetooth_only'
           if policy == 'phone_direct' and phone_link is None:
             # Its thread logs through the recovery queue, which this loop drains: diagnostics stay single-threaded.

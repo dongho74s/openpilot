@@ -125,3 +125,5 @@ def test_the_phone_is_for_navigation_when_the_input_is_bluetooth(tmp_path, monke
     raise ValueError('NavdyConnectionMode must be 0, 1, 2 or 3')
   monkeypatch.setattr(policy, 'read_transport_mode', broken)
   assert feature.navdy()['phoneDirect'] is None and feature.navdy()['mode'] is None
+  monkeypatch.setattr(policy, 'read_navigation_source', lambda: 2)
+  assert feature.navdy()['phoneDirect'] is True, 'a damaged HUD mode does not touch the Bluetooth input'

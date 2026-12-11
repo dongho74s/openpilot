@@ -67,11 +67,17 @@ def navdy():
   """What a paired phone is for: whether the navigation input is Bluetooth (the phone apps, no HUD; or the old Navdy
   connection mode 3 not yet moved) and the bridge's phone link, if any."""
   try:
-    from openpilot.selfdrive.navdy.policy import phone_direct_selected, read_navigation_source, read_transport_mode
-    mode = read_transport_mode()
-    phone_direct = phone_direct_selected(mode, read_navigation_source())
+    from openpilot.selfdrive.navdy.policy import SOURCE_BLUETOOTH, phone_direct_selected, read_navigation_source, read_transport_mode
+    source = read_navigation_source()
   except Exception:
-    mode = phone_direct = None
+    source = None
+  try:
+    mode = read_transport_mode()
+  except Exception:
+    mode = None
+  # Bluetooth input is phone direct whatever the HUD's connection mode says (the bridge does the same)
+  phone_direct = (True if source == SOURCE_BLUETOOTH else
+                  None if source is None or mode is None else phone_direct_selected(mode, source))
   state = read_json(NAVDY_STATUS, {})
   stamp = state.get('updatedAt') if isinstance(state, dict) else None
   # A file left by a bridge that stopped says nothing about the link now.
