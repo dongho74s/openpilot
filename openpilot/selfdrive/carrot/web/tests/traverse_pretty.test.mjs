@@ -687,7 +687,7 @@ test("the atlases are fetched under the stamp of the frame table that places the
   assert.deepEqual(fetched.find(([u]) => u.endsWith("sprites.json")), ["/p/sprites.json", "no-cache"]);
   // the owner's Trailblazer photo and its lamp overlays load alongside the sprite atlas
   assert.deepEqual(images.sort(), ["/p/trailblazer.png", "/p/trailblazer_lamp_brake.png",
-    "/p/trailblazer_lamp_left.png", "/p/trailblazer_lamp_right.png",
+    "/p/trailblazer_lamp_left.png", "/p/trailblazer_lamp_right.png", "/p/trailblazer_spoiler_noo.png",
     "/p/vehicles.png?v=abc123", "/p/vehicles_lamp.png?v=abc123"]);
 });
 
@@ -810,7 +810,7 @@ test("prettyInput hands the nav's traffic signal and the nearer speed bump to th
   });
   st.onCarrotNavi(navi(), t);
   let input = prettyInput(st, t + 0.05, [], 0);
-  assert.deepEqual(input.roadOverlay, { signal: { distanceM: 40, redOn: true, greenOn: false }, bump: { distanceM: 60 } });
+  assert.deepEqual(input.roadOverlay, { signal: { visible: true, distanceM: 40, redOn: true, greenOn: false }, bump: { distanceM: 60 } });
   // the nearer of the primary and the secondary bump wins
   st.onCarrotNavi(navi({ speed: { sdiPresent: true, sdiType: 22, sdiDistanceM: 80, secondarySdiType: 22, secondarySdiDistanceM: 45 } }), t);
   assert.deepEqual(prettyInput(st, t + 0.05, [], 0).roadOverlay.bump, { distanceM: 45 });

@@ -222,7 +222,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     }
   }
   input.roadOverlay = {
-    signal: sig && sig.visible ? { distanceM: Number(sig.distanceM) || 0, redOn: !!sig.redOn, greenOn: !!sig.greenOn } : null,
+    signal: sig && sig.visible ? { visible: true, distanceM: Number(sig.distanceM) || 0, redOn: !!sig.redOn, greenOn: !!sig.greenOn } : null,
     bump: bumpM !== null ? { distanceM: bumpM } : null,
   };
   // the top-centre traffic-light HUD (the cluster's _draw_traffic_light_hud): the same lamps + countdown,
@@ -400,7 +400,8 @@ export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
   })();
   const stamp = meta.stamp ? `?v=${encodeURIComponent(meta.stamp)}` : '';
   const [body, lamp] = await Promise.all([loadImage(doc, base + meta.body + stamp), loadImage(doc, base + meta.lamp + stamp)]);
-  // the owner's Trailblazer photo for the ego car, plus its lamp overlays; optional — the sprite stays the fallback
+  // the owner's Trailblazer photo for the ego car, plus its lamp overlays; optional — the sprite stays the fallback.
+  // The spoiler NOO band loads on its own so a missing mask never takes the car photo down with it.
   const trailblazer = (async () => {
     try {
       const [car, left, right, brake] = await Promise.all([
@@ -409,7 +410,9 @@ export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
         loadImage(doc, `${base}trailblazer_lamp_right.png`),
         loadImage(doc, `${base}trailblazer_lamp_brake.png`),
       ]);
-      return { car, left, right, brake };
+      let spoilerNoo = null;
+      try { spoilerNoo = await loadImage(doc, `${base}trailblazer_spoiler_noo.png`); } catch (_) { spoilerNoo = null; }
+      return { car, left, right, brake, spoilerNoo };
     } catch (_) { return null; }
   })();
   await font;
@@ -458,7 +461,7 @@ export class PrettyRenderer {
     // radial-gradient(1200x520 at 50% 115%, bg1, bg0 70%), centred under the road
     this.p.ellipseGradient(L.scene.cx, L.H + 72, Math.max(840, L.W * 0.44), 364 * Math.max(1, L.H / 480), pal.bg1, pal.bg0);
     this.drawScene(view, pal);
-    this.drawCars(view, pal);
+    this.drawCars(view, pal, data.naviStatus?.mode === 4);
     this.drawLeadLabel(view, pal);
     this.drawBsmLabels(view, data, pal);
     // the top-centre traffic-light HUD, in screen space over the road (all layouts: before the kind split,
@@ -559,6 +562,29 @@ export class PrettyRenderer {
         band.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
         ctx.closePath();
         ctx.fill();
+        if (band.kind === 'bump') {
+          // black diagonal stripes over the amber band, like a real speed bump
+          ctx.save();
+          ctx.beginPath();
+          band.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          ctx.closePath();
+          ctx.clip();
+          const xs = band.points.map((p) => p[0]), ys = band.points.map((p) => p[1]);
+          const minX = Math.min(...xs), maxX = Math.max(...xs);
+          const minY = Math.min(...ys), maxY = Math.max(...ys);
+          const slant = maxY - minY;
+          ctx.fillStyle = M.css([0, 0, 0, 1], 0.55 * fade);
+          for (let x = minX - slant; x < maxX; x += 70) {
+            ctx.beginPath();
+            ctx.moveTo(x, maxY);
+            ctx.lineTo(x + slant, minY);
+            ctx.lineTo(x + slant + 24, minY);
+            ctx.lineTo(x + 24, maxY);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+        }
       }
       if (overlay.sign) this.drawTrafficLightSign(overlay.sign, vp, pal);
     }
@@ -653,7 +679,7 @@ export class PrettyRenderer {
     }
   }
 
-  drawCars(view, pal) {
+  drawCars(view, pal, nooActive = false) {
     const vp = this.layout.scene;
     for (const car of view.cars) {
       const box = M.carBox(vp, car.lateral, car.depth, car.kind);
@@ -667,13 +693,14 @@ export class PrettyRenderer {
     }
     const ego = M.carBox(vp, 0, M.EGO_DEPTH);
     this.decals(ego, pal, null, 1, 0, 1);
-    this.drawEgoTrailblazer(ego, view.egoLamps, pal);
+    this.drawEgoTrailblazer(ego, view.egoLamps, pal, nooActive);
   }
 
   /** The ego car is the owner's Trailblazer photo, not a 3D sprite: the base photo plus the lamp overlays for
-   * the left/right blinkers and the brake, lit from the live car state. Falls back to the sprite while the
+   * the left/right blinkers and the brake, lit from the live car state, and a thin mint band on the spoiler
+   * while external navigation (NOO) is active. Falls back to the sprite while the
    * photo is still loading or if it failed to load. */
-  drawEgoTrailblazer(box, lamps, pal) {
+  drawEgoTrailblazer(box, lamps, pal, nooActive = false) {
     const tb = this.sprites?.trailblazer;
     if (!tb) { this.sprite(0, M.EGO_DEPTH, pal.ego, 1, true, box); return; }
     const ctx = this.ctx;
@@ -690,6 +717,9 @@ export class PrettyRenderer {
     if (lamps?.right) overlays.push(tb.right);
     // the cluster draws the lamp overlays twice at full alpha so the colours stay saturated over the bright photo
     for (let pass = 0; pass < 2; pass++) for (const img of overlays) ctx.drawImage(img, x, y, w, h);
+    if (nooActive && tb.spoilerNoo) {
+      for (let pass = 0; pass < 2; pass++) ctx.drawImage(tb.spoilerNoo, x, y, w, h);
+    }
   }
 
   decals(box, pal, ring, ringAlpha, glow, opacity) {
