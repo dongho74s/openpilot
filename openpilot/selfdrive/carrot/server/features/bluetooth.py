@@ -69,7 +69,7 @@ def navdy():
   mode = phone_direct = None
   try:
     from openpilot.selfdrive.navdy import policy
-    source = policy.read_navigation_source()   # never raises
+    source = policy.read_source_in_use()   # never raises; what the Navdy bridge links for (network waits for a restart)
     try:
       mode = policy.read_transport_mode()
     except Exception:

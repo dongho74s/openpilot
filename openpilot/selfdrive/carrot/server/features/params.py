@@ -124,14 +124,6 @@ async def api_param_set(request: web.Request) -> web.Response:
   if name == "CarrotNaviSource" and (type(value) not in (int, str) or str(value) not in ("0", "1", "2")):
     return web.json_response({"ok": False, "error": "CarrotNaviSource must be 0 (network), 1 (Navdy HUD) or 2 (Bluetooth)"},
                              status=400)
-  # To or from network needs a comma restart (carrot_serv keeps its input until then) while the Navdy bridge follows
-  # the saved input at once: refused while engaged, when no restart is allowed either (Codex review 2026-12-11).
-  # Navdy HUD <-> Bluetooth switches live and stays allowed.
-  if name == "CarrotNaviSource" and is_drive_engaged(request):
-    current = get_param_values([name], {name: 0}).get(name)
-    if (str(current) == "0") != (str(value) == "0"):
-      return web.json_response({"ok": False, "error": "Switching to or from Network needs a comma restart: disengage first"},
-                               status=409)
 
   # selfdrived looks the personality up in a map without a range check (log.capnp: 0 aggressive .. 3 moreRelaxed),
   # and it is not in the settings catalog that clamps other numbers, so refuse anything else before it is stored.

@@ -8,7 +8,8 @@ from openpilot.selfdrive.navdy.tests.test_bridge import Messages
 
 
 def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson=False, fault=None, duration=12,
-                  phone=lambda now: True, module=lambda now: True, sources=lambda now: 0):
+                  phone=lambda now: True, module=lambda now: True, sources=lambda now: 0, started=lambda now: None,
+                  last_navdy_input=None):
   from openpilot import cereal
   state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0, phone_links=[], ambients=[], records=[])
   sm = Messages()
@@ -22,6 +23,12 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
   monkeypatch.setattr(bridge.time, 'sleep', lambda seconds: setattr(state, 'now', round(state.now + seconds, 9)))
   monkeypatch.setattr(bridge, 'read_transport_mode', lambda: modes(state.now))
   monkeypatch.setattr(bridge, 'read_navigation_source', lambda: sources(state.now))
+  # The /dev/shm files, in memory: what carrot_serv started with, and the bridge's last Navdy HUD/Bluetooth choice
+  from openpilot.selfdrive.navdy import policy
+  memory = {'last': last_navdy_input}
+  monkeypatch.setattr(bridge, 'remember_navdy_input', lambda source: memory.update(last=source) if source in (1, 2) else None)
+  monkeypatch.setattr(bridge, 'read_source_in_use',
+                      lambda: policy.source_in_use(sources(state.now), started(state.now), memory['last']))
   monkeypatch.setattr(bridge, 'migrate_legacy_phone_direct', lambda: False)   # policy tests below
   monkeypatch.setattr(bridge, 'read_ambient_module', lambda: module(state.now))
   monkeypatch.setattr(bridge, 'read_override', lambda: None)
@@ -208,14 +215,26 @@ def test_leaving_the_bluetooth_input_goes_back_to_the_navdy_mode(monkeypatch, tm
   assert {kind for at, kind, _ in state.sent if at >= 106} == {'usb'}
 
 
-@pytest.mark.parametrize('sources', [lambda now: 2 if now < 104 else 0,
-                                     lambda now: 0 if now < 104 else 2 if now < 107 else 0])
-def test_the_bridge_follows_the_saved_input_also_to_and_from_network(monkeypatch, tmp_path, sources):
-  """Network needs a restart for carrot_serv, but the bridge follows what is saved: a guess at what carrot_serv
-  started with breaks when either process restarts alone or the input goes 0 -> 2 -> 0 (Codex review 2026-12-11)."""
-  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 1, sources=sources)
-  assert {kind for at, kind, _ in state.sent if at >= 111} == {'usb'}, 'the 5 s check after the last save'
-  assert all(link.closed for link in state.phone_links)
+@pytest.mark.parametrize('started,sources,last,expected', [
+  # carrot_serv started with network: the bridge follows the saved input, back to the HUD after 0 -> 2 -> 0
+  (0, lambda now: 0 if now < 104 else 2 if now < 107 else 0, None, 'usb'),
+  (None, lambda now: 2 if now < 104 else 0, None, 'usb'),   # carrot_serv not telling: the saved input, as before
+  # carrot_serv started with Bluetooth or Navdy HUD and network is saved: the link it reads stays until the restart
+  (2, lambda now: 2 if now < 104 else 0, None, 'phone'),
+  (1, lambda now: 1 if now < 104 else 2 if now < 107 else 0, None, 'phone'),   # the last choice, Bluetooth, stays
+  (1, lambda now: 2 if now < 104 else 1 if now < 107 else 0, None, 'usb'),
+  (2, lambda now: 0, None, 'phone'),   # this process restarted after network was saved: carrot_serv's input
+  (1, lambda now: 0, 2, 'phone'),      # ... or the last choice it remembered in /dev/shm
+  # Navdy HUD <-> Bluetooth switches at once, whatever carrot_serv started with
+  (2, lambda now: 2 if now < 104 else 1, None, 'usb'), (0, lambda now: 1 if now < 104 else 2, None, 'phone'),
+])
+def test_the_bridge_links_what_carrot_serv_reads_until_the_restart(monkeypatch, tmp_path, started, sources, last,
+                                                                   expected):
+  """Network <-> the others needs a comma restart for carrot_serv; until then the bridge keeps the link it reads,
+  however the input was saved (settings, backup, profile, reset) and whether engaged or not (Codex review 2026-12-11)."""
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 1, sources=sources, started=lambda _: started,
+                        last_navdy_input=last)
+  assert {kind for at, kind, _ in state.sent if at >= 111} == {expected}, 'the 5 s check after the last save'
 
 
 def test_a_damaged_navdy_mode_does_not_touch_the_bluetooth_input(monkeypatch, tmp_path):
@@ -516,3 +535,35 @@ def test_the_bluetooth_input_needs_no_valid_navdy_mode(mode):
   assert policy.transport_policy(mode, False, 2) == 'phone_direct'
   with pytest.raises(ValueError):
     policy.transport_policy(mode, False, 1)
+
+
+@pytest.mark.parametrize('saved,started,last,expected', [
+  (0, None, None, 0), (0, 0, 2, 0), (1, 0, None, 1), (2, 0, None, 2),   # carrot_serv on network: the saved input
+  (1, 2, None, 1), (2, 1, None, 2), (1, 1, 2, 1),                       # Navdy HUD <-> Bluetooth: at once
+  (0, 2, None, 2), (0, 1, None, 1), (0, 1, 2, 2), (0, 2, 1, 1),         # network saved: the link carrot_serv reads
+])
+def test_the_input_in_use_waits_for_carrot_serv_only_for_network(saved, started, last, expected):
+  from openpilot.selfdrive.navdy import policy
+  assert policy.source_in_use(saved, started, last) == expected
+
+
+def test_the_shm_files_never_raise_and_read_only_what_was_written(tmp_path):
+  from openpilot.selfdrive.navdy import policy
+  started, last = tmp_path / 'started', tmp_path / 'last'
+  params = FileParams(tmp_path / 'd')
+  (tmp_path / 'd').mkdir()
+  (tmp_path / 'd' / 'CarrotNaviSource').write_text('0')
+  read = lambda: policy.read_source_in_use(params, started_path=started, navdy_input_path=last)  # noqa: E731
+  assert read() == 0                                   # nothing written yet: the saved input
+  policy.publish_started_source(2, started)
+  assert read() == 2 and started.read_text() == '2'
+  policy.remember_navdy_input(1, last)
+  policy.remember_navdy_input(0, last)                 # network is never remembered as the HUD/Bluetooth choice
+  assert last.read_text() == '1' and read() == 1
+  policy.publish_started_source(7, started)            # anything else carrot_serv reads is network to the bridge
+  assert started.read_text() == '0' and read() == 0
+  for damaged in (b'x', b'2' + b' ' * 16 + b'x', b''):
+    started.write_bytes(damaged)
+    assert read() == 0
+  policy.publish_started_source(2, tmp_path / 'missing' / 'started')   # never raises
+  assert not [p for p in tmp_path.iterdir() if p.name.startswith('.')]

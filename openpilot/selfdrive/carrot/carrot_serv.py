@@ -117,6 +117,7 @@ class CarrotServ:
     configured = self.params.get_int("CarrotNaviSource")
     # Bluetooth (2) comes through the same bridge and messages as the Navdy HUD (the bridge links the phone in its
     # place), so it takes Navdy guidance here.
+    self.configured_navi_source = configured   # carrot_man main() tells the Navdy bridge (navdy/policy.py)
     self.navi_source = NAVI_SOURCE_NAVDY if configured == NAVI_SOURCE_BLUETOOTH else configured
     self.navdy_navigation = NavigationReader()
     self.lane_estimator = LaneIndexEstimator()  # log-only current-lane estimate

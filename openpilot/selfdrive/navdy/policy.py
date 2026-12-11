@@ -111,6 +111,57 @@ def migrate_legacy_phone_direct(params=None) -> bool:
   return True
 
 
+# carrot_serv reads the navigation input once, when it starts, so network <-> the others needs a comma restart; the
+# Navdy bridge switches its link live. These /dev/shm files (gone at every boot) let the bridge link what carrot_serv
+# reads until that restart, whatever was saved or restored since and however it was saved (Codex review 2026-12-11).
+STARTED_SOURCE_PATH = Path('/dev/shm/carrot_navigation_input')   # carrot_serv: the input it started with
+NAVDY_INPUT_PATH = Path('/dev/shm/navdy_navigation_input')       # Navdy bridge: the last Navdy HUD/Bluetooth saved
+
+
+def _read_shm(path):
+  """0-2 from one of the files above; None if missing or anything else. Never raises."""
+  try:
+    with path.open('rb') as stream:
+      raw = stream.read(17)
+  except Exception:
+    return None
+  return int(raw.strip()) if len(raw) <= 16 and raw.strip() in (b'0', b'1', b'2') else None
+
+
+def _write_shm(path, value):
+  """Never raises: a missing file only means following the saved input, as before."""
+  try:
+    temp = path.with_name(f'.{path.name}.{os.getpid()}')
+    temp.write_bytes(str(value).encode())
+    os.replace(temp, path)
+  except Exception:
+    pass
+
+
+def publish_started_source(source, path=None):
+  _write_shm(path or STARTED_SOURCE_PATH, source if source in (0, 1, 2) else 0)
+
+
+def remember_navdy_input(source, path=None):
+  if source in (1, 2):
+    _write_shm(path or NAVDY_INPUT_PATH, source)
+
+
+def source_in_use(saved, started, last_navdy_input) -> int:
+  """The input the Navdy bridge links for: the saved one, except that with network saved while carrot_serv still
+  reads Navdy guidance (it started with Navdy HUD or Bluetooth), the last Navdy HUD/Bluetooth choice stays until
+  the comma restarts. Navdy HUD <-> Bluetooth always follows the saved choice at once."""
+  if saved != 0 or started not in (1, 2):
+    return saved
+  return last_navdy_input if last_navdy_input in (1, 2) else started
+
+
+def read_source_in_use(params=None, *, started_path=None, navdy_input_path=None) -> int:
+  """source_in_use from the saved input and the files above. Never raises."""
+  return source_in_use(read_navigation_source(params), _read_shm(started_path or STARTED_SOURCE_PATH),
+                       _read_shm(navdy_input_path or NAVDY_INPUT_PATH))
+
+
 def phone_direct_selected(mode, source) -> bool:
   return source == SOURCE_BLUETOOTH or mode == LEGACY_PHONE_DIRECT_MODE
 

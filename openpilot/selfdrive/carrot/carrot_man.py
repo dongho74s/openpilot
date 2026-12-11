@@ -2400,6 +2400,13 @@ def main():
   print("CarrotManager Started")
   #print("Carrot GitBranch = {}, {}".format(Params().get("GitBranch"), Params().get("GitCommitDate")))
   carrot_man = CarrotMan()
+  # The Navdy bridge keeps linking what carrot_serv reads until the comma restarts (navdy/policy.py source_in_use).
+  # Here, not in CarrotServ: tests build CarrotServ and must not touch the running bridge's file.
+  try:
+    from openpilot.selfdrive.navdy.policy import publish_started_source
+    publish_started_source(carrot_man.carrot_serv.configured_navi_source)
+  except Exception:   # the bridge then follows the saved input
+    traceback.print_exc()
 
   print(f"CarrotMan {carrot_man}")
   threading.Thread(target=carrot_man.kisa_app_thread, daemon=True).start()

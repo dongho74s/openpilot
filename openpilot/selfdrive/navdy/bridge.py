@@ -36,7 +36,8 @@ from openpilot.selfdrive.navdy.radar_cues import RadarCues
 from openpilot.selfdrive.navdy.vehicles import VehicleOverlay, annotate_camera
 from openpilot.selfdrive.navdy.sprite_overlap import settle_overlaps
 from openpilot.selfdrive.navdy.policy import (SOURCE_BLUETOOTH, migrate_legacy_phone_direct, read_ambient_module,
-                                              read_navigation_source, read_transport_mode, transport_policy)
+                                              read_navigation_source, read_source_in_use, read_transport_mode,
+                                              remember_navdy_input, transport_policy)
 from openpilot.selfdrive.navdy.phone_hud import PhoneHud
 from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport
 from openpilot.selfdrive.car.radar_display_alignment import read_alignment
@@ -480,9 +481,10 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             if str(error) != move_error:   # once per cause, not every 5 s
               move_error = str(error)
               cloudlog.exception('navdy phone direct setting move failed')
-          # The saved input, also between saving network and the restart network needs: no guess at what
-          # carrot_serv started with survives either process restarting on its own (Codex review 2026-12-11).
-          source = read_navigation_source()   # never raises
+          # The saved input, but with network saved the Navdy HUD/Bluetooth link carrot_serv still reads until the
+          # comma restarts (policy.source_in_use). Remembered in /dev/shm so a restart of this process alone keeps it.
+          remember_navdy_input(read_navigation_source())   # never raises
+          source = read_source_in_use()                    # never raises
           try:
             connection_mode = read_transport_mode()
             policy = transport_policy(connection_mode, legacy_bluetooth_only, source)
