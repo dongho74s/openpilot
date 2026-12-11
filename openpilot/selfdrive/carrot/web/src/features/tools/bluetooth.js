@@ -9,7 +9,7 @@ const WORDS = {
       "휴대폰과 이 화면에 같은 6자리 숫자가 뜨면 휴대폰에서 ‘페어링’을, 여기서 ‘확인’을 30초 안에 누릅니다. 이 화면이 휴대폰에 있으면 휴대폰 창부터 누르고 돌아와 확인을 누르세요.",
       "시스템 → 내비 입력을 ‘블루투스’로 두고 티맵이나 네이버지도를 켜면 몇 초 뒤 자동으로 연결됩니다."],
     phone: "휴대폰", unbonded: "페어링 정보가 저장되지 않았습니다. 다시 페어링하세요", repair: "다시 페어링",
-    navdyApp: "브리지 앱 서비스 있음", linkOn: "내비 연결됨 (블루투스)", linkWait: "내비 연결 대기 중",
+    navdyApp: "브리지 앱 서비스 있음", linkOn: "내비 연결됨 (블루투스)", linkWait: "내비 연결 대기 중", restartPending: "재부팅하면 내비 안내에 쓰입니다",
     modeHint: "이 폰에서 블루투스로 내비를 받으려면 시스템 → 내비 입력을 ‘블루투스’로 바꾸세요.",
     pairing: "페어링 중… 상대 장치의 확인 창도 눌러 주세요", pairedPhone: "휴대폰을 페어링했습니다", pairedDone: "페어링했습니다", pairFailed: "페어링 실패",
     confirmCode: "휴대폰(상대 장치)에 뜬 숫자가 아래와 같으면 30초 안에 확인을 누르세요.",
@@ -43,7 +43,7 @@ const WORDS = {
       "When the phone and this page show the same 6-digit number, press ‘Pair’ on the phone and ‘Confirm’ here within 30 seconds. If this page is on that phone, answer the phone's window first, then come back and confirm.",
       "Set System > Navigation Input to ‘Bluetooth’ and open TMAP or Naver; the link starts a few seconds later."],
     phone: "Phone", unbonded: "The pairing was not stored. Pair again", repair: "Pair again",
-    navdyApp: "Bridge app service seen", linkOn: "Navigation linked (Bluetooth)", linkWait: "Waiting for the navigation link",
+    navdyApp: "Bridge app service seen", linkOn: "Navigation linked (Bluetooth)", linkWait: "Waiting for the navigation link", restartPending: "Used for guidance after a reboot",
     modeHint: "To take navigation from this phone over Bluetooth, set System > Navigation Input to ‘Bluetooth’.",
     pairing: "Pairing… also answer the other device's prompt", pairedPhone: "Phone paired", pairedDone: "Paired", pairFailed: "Pairing failed",
     confirmCode: "If the phone (other device) shows the number below, press Confirm within 30 seconds.",
@@ -205,7 +205,10 @@ function deviceRow(device) {
     // Paired without a stored link key (an adapter that was not pairable): gone after a disconnect or reboot.
     const link = state.navdy?.phoneLink;   // the phone the bridge is talking to now, by address
     const linked = direct && link?.connected && String(link.peer || "").toUpperCase() === device.address.toUpperCase();
-    main.append(element("span", direct ? t(linked ? "linkOn" : "linkWait") : t("modeHint"), `bt-row__note${linked ? " is-ok" : ""}`));
+    // Bluetooth saved while carrot_serv started on network: the phone links, guidance waits for the restart.
+    const pending = direct && state.navdy?.restartPending === true;
+    const note = direct ? [t(linked ? "linkOn" : "linkWait"), pending && t("restartPending")].filter(Boolean).join(" · ") : t("modeHint");
+    main.append(element("span", note, `bt-row__note${pending ? " is-warn" : linked ? " is-ok" : ""}`));
   }
   if (unbonded) main.append(element("span", t("unbonded"), "bt-row__note is-warn"));
   if (device.paired) {

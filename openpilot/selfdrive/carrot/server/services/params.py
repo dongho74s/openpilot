@@ -164,7 +164,16 @@ def _read_param_value(params: "Params", name: str, default: Any) -> Any:
     # restore or profile with 0 sees it differ and writes it (Codex review 2026-12-11).
     if ParamKeyType is not None and t == ParamKeyType.INT:
       v = params.get(name)
-      return int(v) if v is not None else _damaged_or(params, name, 0)
+      if v is None:
+        return _damaged_or(params, name, 0)
+      if name in NAVIGATION_CHOICES:   # the Navdy bridge takes only these exact texts: "00" or "5" refuses the link
+        try:
+          raw = _read_param_file(params, name)
+        except Exception:
+          raw = None
+        if raw is not None and raw.strip().decode("utf-8", errors="replace") not in NAVIGATION_CHOICES[name]:
+          return DamagedValue(raw.decode("utf-8", errors="replace"))
+      return int(v)
 
     if ParamKeyType is not None and t == ParamKeyType.FLOAT:
       v = params.get(name)

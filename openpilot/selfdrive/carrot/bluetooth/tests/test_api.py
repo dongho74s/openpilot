@@ -141,4 +141,23 @@ def test_the_phone_is_for_navigation_when_the_input_is_bluetooth(tmp_path, monke
       raise ImportError(name)
     return real_import(name, *args, **kwargs)
   monkeypatch.setattr(builtins, '__import__', no_policy)
-  assert feature.navdy() == {'mode': None, 'phoneDirect': None, 'phoneLink': None}
+  assert feature.navdy() == {'mode': None, 'phoneDirect': None, 'restartPending': False, 'phoneLink': None}
+
+
+
+def test_a_phone_linked_before_the_restart_is_told_as_waiting_for_it(tmp_path, monkeypatch):
+  """Codex review 2026-12-11: Bluetooth saved after starting on network linked the phone and showed "linked" while
+  carrot_serv kept network guidance until the restart."""
+  from openpilot.selfdrive.navdy import policy
+  spec = importlib.util.spec_from_file_location('bluetooth_feature_pending', Path(__file__).parents[2] / 'server/features/bluetooth.py')
+  feature = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(feature)
+  monkeypatch.setattr(feature, 'NAVDY_STATUS', tmp_path / 'navdy-status.json')
+  monkeypatch.setattr(policy, 'read_transport_mode', lambda params=None: 0)
+  monkeypatch.setattr(policy, 'read_navigation_source', lambda params=None: 2)
+  for started, pending in ((0, True), (2, False), (1, False), (None, False)):
+    monkeypatch.setattr(policy, 'read_started_source', lambda path=None, started=started: started)
+    assert feature.navdy()['restartPending'] is pending, started
+  monkeypatch.setattr(policy, 'read_navigation_source', lambda params=None: 1)
+  monkeypatch.setattr(policy, 'read_started_source', lambda path=None: 0)
+  assert feature.navdy()['restartPending'] is False, 'not the phone: nothing to wait for'

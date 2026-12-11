@@ -611,7 +611,7 @@ def test_a_valid_backup_replaces_a_damaged_number_even_with_0(tmp_path, monkeypa
   monkeypatch.setattr(param_changes, "append_param_change", lambda *args, **kwargs: None)
   assert params_service._read_param_value(params, "NavdyConnectionMode", None) == "x"
   assert params_service._read_param_value(params, "Missing", None) == 0, "missing is still 0"
-  for damaged, shown in (("x", "x"), ("1e-1", "1e-1"), ("", "0"), ("  ", "0"), ("0.0", "0.0")):
+  for damaged, shown in (("x", "x"), ("1e-1", "1e-1"), ("", "0"), ("  ", "0"), ("0.0", "0.0"), ("00", "00"), ("5", "5")):
     (tmp_path / "d" / "NavdyConnectionMode").write_text(damaged)
     assert params_service._read_param_value(params, "NavdyConnectionMode", None) == shown
     result = params_service.restore_param_values_validated({"CarrotNaviSource": 1, "NavdyConnectionMode": 0})

@@ -65,8 +65,10 @@ def cancel_pending(mac):
 
 def navdy():
   """What a paired phone is for: whether the navigation input is Bluetooth (the phone apps, no HUD; or the old Navdy
-  connection mode 3 not yet moved) and the bridge's phone link, if any."""
+  connection mode 3 not yet moved) and the bridge's phone link, if any. `restartPending`: Bluetooth is saved but
+  carrot_serv started on network, so the phone links yet guidance waits for the restart (Codex review 2026-12-11)."""
   mode = phone_direct = None
+  restart_pending = False
   try:
     from openpilot.selfdrive.navdy import policy
     try:
@@ -78,6 +80,7 @@ def navdy():
     link = policy.link_policy(False)[0]
     if link != 'invalid':
       phone_direct = link == 'phone_direct'
+    restart_pending = phone_direct is True and policy.read_started_source() == 0
   except Exception:
     pass
   state = read_json(NAVDY_STATUS, {})
@@ -85,7 +88,8 @@ def navdy():
   # A file left by a bridge that stopped says nothing about the link now.
   fresh = isinstance(stamp, (float, int)) and 0 <= time.monotonic() - stamp < NAVDY_STATUS_FRESH_S
   link = state.get('phoneLink') if fresh else None
-  return {'mode': mode, 'phoneDirect': phone_direct, 'phoneLink': {key: link.get(key) for key in ('state', 'reason', 'connected', 'peer')}
+  return {'mode': mode, 'phoneDirect': phone_direct, 'restartPending': restart_pending,
+          'phoneLink': {key: link.get(key) for key in ('state', 'reason', 'connected', 'peer')}
           if isinstance(link, dict) else None}
 
 
