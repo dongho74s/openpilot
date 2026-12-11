@@ -471,3 +471,30 @@ def test_a_backup_reads_the_navigation_pair_together_under_the_params_lock(tmp_p
     os.close(lock)
   backup.join(5)
   assert result == {"CarrotNaviSource": "2", "NavdyConnectionMode": "0"}
+
+
+
+def test_a_failed_second_write_puts_the_first_back(tmp_path, monkeypatch):
+  """Codex review 2026-12-11: the input restored and the mode failing left half a pair, (1, 1) from (2, 1)."""
+  from openpilot.selfdrive.carrot.server.services import param_changes
+  (tmp_path / "d").mkdir()
+  (tmp_path / "d" / "CarrotNaviSource").write_text("2")
+  (tmp_path / "d" / "NavdyConnectionMode").write_text("1")
+  stale_params = StaleParams(tmp_path / "d")
+  monkeypatch.setattr(params_service, "HAS_PARAMS", True)
+  monkeypatch.setattr(params_service, "ParamKeyType", object())
+  monkeypatch.setattr(params_service, "Params", lambda: stale_params)
+  monkeypatch.setattr(params_service, "_catalog_definitions", dict)
+  monkeypatch.setattr(param_changes, "append_param_change", lambda *args, **kwargs: None)
+  write = params_service._write_param_file
+  def failing(params, key, raw, **kwargs):
+    if key == "NavdyConnectionMode" and raw == "2":
+      raise OSError("disk full")
+    write(params, key, raw, **kwargs)
+  monkeypatch.setattr(params_service, "_write_param_file", failing)
+  result = params_service.restore_param_values_from_backup({"CarrotNaviSource": "1", "NavdyConnectionMode": "2"})
+  assert (result["ok_cnt"], result["fail_cnt"]) == (0, 2)
+  assert [(tmp_path / "d" / key).read_text() for key in ("CarrotNaviSource", "NavdyConnectionMode")] == ["2", "1"]
+  (tmp_path / "d" / "CarrotNaviSource").unlink()   # a missing value goes back to missing
+  params_service.restore_param_values_from_backup({"CarrotNaviSource": "1", "NavdyConnectionMode": "2"})
+  assert not (tmp_path / "d" / "CarrotNaviSource").exists()

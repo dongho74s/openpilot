@@ -694,3 +694,37 @@ def test_carrot_serv_started_on_the_old_phone_direct_setting_is_told_as_bluetoot
   assert (tmp_path / 'started').read_text() == told
   policy.publish_started_source(0, tmp_path / 'started', FileParams(tmp_path / 'd'))
   assert (tmp_path / 'started').read_text() == '0'
+
+
+def test_a_check_while_a_write_holds_the_lock_too_long_keeps_the_previous_link(tmp_path):
+  """Codex review 2026-12-11: a check that gave up on the lock read half a restore unlocked and remembered it."""
+  import fcntl
+  from openpilot.selfdrive.navdy import policy
+  _settings(tmp_path / 'd', '1', '1')   # half a restore: input still Navdy HUD, mode already USB
+  paths = {'started_path': tmp_path / 'started', 'kept_path': tmp_path / 'kept'}
+  policy.publish_started_source(2, paths['started_path'])
+  paths['kept_path'].write_text('phone_direct')
+  lock = os.open(tmp_path / '.lock', os.O_CREAT | os.O_RDONLY, 0o775)
+  try:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    params = FileParams(tmp_path / 'd')
+    assert policy.link_policy(False, params, keep=True, previous='phone_direct', **paths) == ('phone_direct', None, '')
+    assert policy.link_policy(False, params, keep=True, **paths)[0] == 'usb_only', 'no previous link: read unlocked'
+    assert paths['kept_path'].read_text() == 'phone_direct', 'never kept from a read that could be half a write'
+  finally:
+    os.close(lock)
+  assert policy.link_policy(False, FileParams(tmp_path / 'd'), keep=True, previous='phone_direct', **paths)[0] == 'usb_only'
+  assert paths['kept_path'].read_text() == 'usb_only'
+
+
+@pytest.mark.parametrize('started,saved,mode,told', [
+  (1, '2', '0', '2'),   # the move finished between carrot_serv reading (1, 3) and this
+  (1, '1', '3', '2'), (2, '1', '0', '1'), (1, '1', '0', '1'),
+  (1, '0', '0', '1'), (1, '0', '3', '2'),   # network saved since: carrot_serv's own input
+  (0, '2', '0', '0'),   # carrot_serv on network: network, whatever is saved now
+])
+def test_the_started_input_is_told_from_the_settings_as_they_are_now(tmp_path, started, saved, mode, told):
+  from openpilot.selfdrive.navdy import policy
+  _settings(tmp_path / 'd', saved, mode)
+  policy.publish_started_source(started, tmp_path / 'started', FileParams(tmp_path / 'd'))
+  assert (tmp_path / 'started').read_text() == told

@@ -84,8 +84,8 @@ def _write_file(params, key, raw):
 class _ParamsLock:
   """The lock the native writer holds while it renames a value into place (params.cc: FileLock on <params>/.lock).
   Held across the move's read and writes, a Carrot Web save lands wholly before the read (the move then sees it) or
-  after the writes (the save wins), never in between (Codex review 2026-12-11). Gives up with OSError after `wait`
-  seconds; the next 5 s check tries again."""
+  after the writes (the save wins), never in between (Codex review 2026-12-11). Gives up with TimeoutError (an
+  OSError) after `wait` seconds; the next 5 s check tries again."""
   def __init__(self, params, wait=1.0):
     self.path = Path(params.get_param_path(SOURCE_PARAM)).parent.parent / '.lock'
     self.wait = wait
@@ -102,7 +102,7 @@ class _ParamsLock:
         if time.monotonic() >= deadline:
           os.close(self.fd)
           self.fd = -1
-          raise OSError(f'{self.path} stayed locked') from None
+          raise TimeoutError(f'{self.path} stayed locked') from None
         time.sleep(0.01)
 
   def __exit__(self, *exc):
@@ -170,12 +170,17 @@ def _write_shm(path, value):
 
 
 def publish_started_source(source, path=None, params=None):
-  """What carrot_serv started with. Navdy HUD with the old connection mode 3 not moved yet was phone direct, so it
-  is told as Bluetooth (Codex review 2026-12-11). Never raises."""
+  """What carrot_serv started with. It takes Navdy guidance alike for Navdy HUD and Bluetooth, so which of the two is
+  told from the settings as they are now, read together: the move of the old phone direct setting may have finished
+  since carrot_serv read its input, and Navdy HUD with the old connection mode 3 is phone direct, told as Bluetooth
+  (Codex review 2026-12-11). Never raises."""
   source = source if source in (0, 1, 2) else 0
-  if source == 1:
+  if source in (1, 2):
     try:
-      if read_transport_mode(params) == LEGACY_PHONE_DIRECT_MODE:
+      saved, mode, _, _ = _read_pair(params)
+      if saved in (1, 2):
+        source = saved
+      if source == 1 and mode == LEGACY_PHONE_DIRECT_MODE:
         source = SOURCE_BLUETOOTH
     except Exception:
       pass
@@ -196,12 +201,16 @@ def guidance_source(params=None, *, started_path=None) -> int:
 
 
 def _read_pair(params):
-  """(saved input, connection mode, the error reading the mode) read together under the native writer's lock, which
-  a restore or the move of the old phone direct setting holds while writing both: never one from before such a
-  write and the other from after (Codex review 2026-12-11). Unlocked if the lock cannot be had. Never raises."""
+  """(saved input, connection mode, the error reading the mode, busy) read together under the native writer's lock,
+  which a restore or the move of the old phone direct setting holds while writing both: never one from before such a
+  write and the other from after (Codex review 2026-12-11). Busy (and read unlocked) when the lock stayed taken past
+  its second; unlocked too where there is no lock to take. Never raises."""
+  busy = False
   try:
     lock = _ParamsLock(_params(params))
     lock.__enter__()
+  except TimeoutError:
+    lock, busy = None, True
   except Exception:
     lock = None
   try:
@@ -213,17 +222,20 @@ def _read_pair(params):
   finally:
     if lock is not None:
       lock.__exit__(None, None, None)
-  return saved, mode, error
+  return saved, mode, error, busy
 
 
-def link_policy(legacy_bluetooth_only, params=None, *, keep=False, started_path=None, kept_path=None):
+def link_policy(legacy_bluetooth_only, params=None, *, keep=False, previous=None, started_path=None, kept_path=None):
   """(policy, connection mode or None, error) the Navdy bridge links with. Never raises.
 
   The saved input and the HUD's connection mode, at once: Navdy HUD <-> Bluetooth and the connection mode switch
   live. With network saved while carrot_serv still reads Navdy guidance, the link it had while Navdy HUD or Bluetooth
   was saved stays until the restart, whatever the connection mode became since (a restored backup, the old mode 3
-  moving). `keep` (the bridge only) remembers that link."""
-  saved, mode, mode_error = _read_pair(params)
+  moving). `keep` (the bridge only) remembers that link. While a write of both holds the params lock past a second,
+  the bridge's `previous` link stays and nothing is remembered (Codex review 2026-12-11)."""
+  saved, mode, mode_error, busy = _read_pair(params)
+  if busy and previous in LINK_POLICIES:
+    return previous, None, ''
   started = read_started_source(started_path)
   held = saved == 0 and started in (1, 2)
   if held:
@@ -239,7 +251,7 @@ def link_policy(legacy_bluetooth_only, params=None, *, keep=False, started_path=
     mode = None
     # Bluetooth input links the phone whatever the HUD's connection mode says, even a damaged one
     policy, error = ('phone_direct', '') if source == SOURCE_BLUETOOTH else ('invalid', str(caught)[:160])
-  if keep and not held and saved in (1, 2) and policy in LINK_POLICIES:
+  if keep and not busy and not held and saved in (1, 2) and policy in LINK_POLICIES:
     _write_shm(kept_path or KEPT_LINK_PATH, policy)
   return policy, mode, error
 
