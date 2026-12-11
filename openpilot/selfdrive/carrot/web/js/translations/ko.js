@@ -73,6 +73,8 @@ window.CarrotTranslations.register("ko", {
     tuning_advice_match_curve: "커브",
     tuning_advice_match_straight: "직선",
     tuning_advice_match_note: "디버그 그래프 6번: 초록=요구, 노랑=실제 횡가속 · 차이가 0.3 m/s² 또는 요구의 20% 안이었던 시간",
+    tuning_advice_match_note_delay: "디버그 그래프 6번: 초록=요구, 노랑=실제 횡가속 · 최근 {delay}초(조향 지연) 동안 나온 요구 중 하나와 차이가 0.3 m/s² 또는 요구의 20% 안이었던 시간",
+    tuning_advice_match_limit: "커브 중 토크를 끝까지 내고도 덜 돈 시간 {pct}% (일치율에서 뺌)",
     tuning_advice_rec_change: "이 값 하나만 바꾸세요: {name} {change}",
     tuning_advice_rec_keep: "지금 설정 그대로 두세요",
     tuning_advice_rec_keep_detail: "아래 값들을 하나씩 한 칸 바꿔 같은 커브 {windows}곳을 다시 돌려 봤지만, 확실히 좋아지는 값이 없었습니다.",

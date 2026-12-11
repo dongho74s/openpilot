@@ -445,7 +445,8 @@ def analyse(root: str, state_dir: str, route: str | None, drive_state, exclude_c
       drive.params = dict(drive.params, **{c["name"]: str(tuning[c["name"]]).encode() for c in changes})
   settings = advise.drive_settings(tuning)
   segs = [(s.a, extract.C) for s in drive.segments]
-  m = metrics.drive_metrics(segs, advise.lal_value(settings["LateralAccelLimit"]), checkpoint=job.checkpoint)
+  m = metrics.drive_metrics(segs, advise.lal_value(settings["LateralAccelLimit"]), checkpoint=job.checkpoint,
+                            steer_delay=settings["SteerActuatorDelay"] / 100.0)
   job.update(step="simulating", progress=50)
   sim_result, sim_info = (None, {"error": "lat_minutes"})
   if m["lat_minutes"] >= advise.MIN_LAT_MINUTES:

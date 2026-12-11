@@ -73,6 +73,8 @@ window.CarrotTranslations.register("zh", {
     tuning_advice_match_curve: "弯道",
     tuning_advice_match_straight: "直道",
     tuning_advice_match_note: "调试图 6：绿=请求，黄=实际横向加速度 · 差值在 0.3 m/s² 或请求的 20% 以内的时间",
+    tuning_advice_match_note_delay: "调试图 6：绿=请求，黄=实际横向加速度 · 与最近 {delay} 秒（转向延迟）内任一请求的差值在 0.3 m/s² 或请求的 20% 以内的时间",
+    tuning_advice_match_limit: "弯道中扭矩已到上限仍转向不足的时间 {pct}%（不计入吻合度）",
     tuning_advice_rec_change: "只需修改这一项：{name} {change}",
     tuning_advice_rec_keep: "保持当前设置",
     tuning_advice_rec_keep_detail: "将下列各项分别改一档并重放相同的 {windows} 处弯道，没有明显改善的数值。",

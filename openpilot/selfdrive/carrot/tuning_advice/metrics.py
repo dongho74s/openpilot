@@ -6,6 +6,7 @@ Signs: desired/actual lateral accel, curvatures and lane offsets are + to the ri
 from __future__ import annotations
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 DT = 0.01
 LAT_MIN_SPEED = 8 / 3.6
@@ -16,6 +17,16 @@ MIN_STRETCH = 300             # 3 s of continuous lateral control
 MATCH_TOL_ABS = 0.3           # m/s^2
 MATCH_TOL_REL = 0.2           # or 20 % of the demand, whichever is larger
 STRAIGHT_LA = 0.5
+# 2: a sample matches when the actual lateral accel is within tolerance of any request made during the last steering
+# delay (the car may reach a request anywhere from at once to one delay later), and curve time with the torque at the
+# limit and the car still turning less than asked is counted apart (curve_limit_pct). modeld takes the desired
+# curvature from the plan one steering delay ahead (lat_action_t), so at the same instant the car is still on its way
+# there: on 2026-12-10 Bolt EUV city turns (0000007d--35) that lag cost most of the 18 curve points the same-instant
+# measure missed (82.0 -> 99.5). A single shift by the whole delay is wrong too: the torque loop works on the
+# same-instant error, so a tightly tuned car arrives sooner (2026-12-01 Bolt EUV 00000015--10: best at 0.15 s with a
+# learned 0.4 s; shifted by 0.4 s it read 80.8 against 93.2 at the same instant). 1: same instant.
+MATCH_METHOD = 2
+SAT = 0.99                    # |sent torque| at the limit
 
 
 def sm(x: np.ndarray, n: int) -> np.ndarray:
@@ -80,9 +91,29 @@ class _Acc:
     self.eps_refusals = 0
     self.match_err = self.match_mag = 0.0
     self.match = {"curve": [0, 0], "straight": [0, 0], "all": [0, 0]}   # [samples within tolerance, samples]
+    self.curve_limit = [0, 0]   # [curve samples at the torque limit turning less than asked, curve samples]
+    self.match_delays = []      # (steering delay of a stretch's window, samples compared)
 
 
-def _stretch(acc: _Acc, a: np.ndarray, C: dict, s: int, e: int, lal: float) -> None:
+def delay_rows(a: np.ndarray, C: dict, steer_delay: float) -> np.ndarray:
+  """The steering delay modeld planned each row's request with (s): SteerActuatorDelay when set, else the learned one
+  (liveDelay, logged per row; rows before its first message take the segment's median). 0 when neither is known."""
+  n = len(a)
+  if steer_delay > 0:
+    return np.full(n, float(steer_delay))
+  d = a[:, C["latDelay"]] if "latDelay" in C else np.full(n, np.nan)
+  ok = np.isfinite(d) & (d > 0)
+  if not ok.any():
+    return np.zeros(n)
+  return np.where(ok, d, float(np.median(d[ok])))
+
+
+def _trailing(x: np.ndarray, k: int, f) -> np.ndarray:
+  """f over each sample and the k before it; nan for the first k samples."""
+  return np.r_[np.full(k, np.nan), f(sliding_window_view(x, k + 1), axis=1)]
+
+
+def _stretch(acc: _Acc, a: np.ndarray, C: dict, s: int, e: int, lal: float, delay: np.ndarray | None = None) -> None:
   seg = slice(s, e)
   v = a[seg, C["v"]]
   pr = a[seg, C["pressed"]] > 0.5
@@ -100,17 +131,34 @@ def _stretch(acc: _Acc, a: np.ndarray, C: dict, s: int, e: int, lal: float) -> N
   acc.pressed += int(pr.sum())
   acc.err_sq += float(np.sum(((act - des) ** 2)[free]))
 
-  # plot 6 agreement: the controller's desired lateral accel (green) against the measured one (yellow)
-  pd, pa = a[seg, C["des"]][free], a[seg, C["act"]][free]
-  okp = np.isfinite(pd) & np.isfinite(pa)
-  pd, pa = pd[okp], pa[okp]
-  e_abs = np.abs(pa - pd)
-  acc.match_err += float(e_abs.sum())
-  acc.match_mag += float(np.maximum(np.abs(pa), np.abs(pd)).sum())
-  inside = e_abs <= np.maximum(MATCH_TOL_ABS, MATCH_TOL_REL * np.abs(pd))
-  for key, m in (("curve", np.abs(pd) > CURVE_LA), ("straight", np.abs(pd) < STRAIGHT_LA), ("all", np.ones_like(inside))):
-    acc.match[key][0] += int(np.sum(inside & m))
-    acc.match[key][1] += int(np.sum(m))
+  # plot 6 agreement: the controller's desired lateral accel (green) against the measured one (yellow). The car may be
+  # anywhere along what the request did over the last steering delay (MATCH_METHOD); the first delay of a stretch has
+  # no full window and is left out
+  k = 0 if delay is None else int(np.clip(np.rint(np.median(delay[seg]) / DT), 0, max(n - 1, 0)))
+  req = a[seg, C["des"]]
+  tol = np.maximum(MATCH_TOL_ABS, MATCH_TOL_REL * np.abs(req))
+  lo, hi, lo0, hi0 = req - tol, req + tol, req.copy(), req.copy()
+  pd = req.copy()                                    # the request due now (made one delay ago): curve or straight
+  if k > 0:
+    lo, hi, lo0, hi0 = _trailing(lo, k, np.min), _trailing(hi, k, np.max), _trailing(req, k, np.min), _trailing(req, k, np.max)
+    pd = np.r_[np.full(k, np.nan), req[:-k]]
+  pa = act
+  okp = free & np.isfinite(pd) & np.isfinite(pa) & np.isfinite(lo) & np.isfinite(hi)
+  pd, pa, ps, lo, hi, lo0, hi0 = pd[okp], pa[okp], sent[okp], lo[okp], hi[okp], lo0[okp], hi0[okp]
+  inside = (pa >= lo) & (pa <= hi)
+  e_abs = np.maximum(0.0, np.maximum(lo0 - pa, pa - hi0))   # how far the car was from the request's path
+  # torque already at the limit with the car still turning less than asked: the car's steering cap, not the tuning
+  limit = (np.abs(ps) >= SAT) & ~inside & ((pd - pa) * np.sign(pd) > 0)
+  bend = np.abs(pd) > CURVE_LA
+  acc.curve_limit[0] += int(np.sum(limit & bend))
+  acc.curve_limit[1] += int(np.sum(bend))
+  use = ~limit
+  acc.match_err += float(e_abs[use].sum())
+  acc.match_mag += float(np.maximum(np.abs(pa), np.abs(pd))[use].sum())
+  for key, m in (("curve", bend), ("straight", np.abs(pd) < STRAIGHT_LA), ("all", np.ones_like(inside))):
+    acc.match[key][0] += int(np.sum(inside & m & use))
+    acc.match[key][1] += int(np.sum(m & use))
+  acc.match_delays.append((k * DT, int(okp.sum())))
   acc.sat += int(np.sum((np.abs(sent) >= 0.99)[free]))
 
   # torque jitter: 0.25 s high-pass spread, and 0.5 s windows whose detrended torque swings by more than 0.1
@@ -199,9 +247,10 @@ def _takeovers(acc: _Acc, a: np.ndarray, C: dict, lal: float) -> None:
     k += 1
 
 
-def drive_metrics(segments: list[tuple[np.ndarray, dict]], lal: float, checkpoint=None) -> dict:
-  """segments: (rows, column index) per log segment; lal: the lateral accel limit the drive used (m/s^2).
-  checkpoint() runs between segments (the runner's pacing)."""
+def drive_metrics(segments: list[tuple[np.ndarray, dict]], lal: float, checkpoint=None, steer_delay: float = 0.0) -> dict:
+  """segments: (rows, column index) per log segment; lal: the lateral accel limit the drive used (m/s^2);
+  steer_delay: SteerActuatorDelay in seconds (0: the learned delay logged per row). checkpoint() runs between segments
+  (the runner's pacing)."""
   acc = _Acc()
   for a, C in segments:
     if checkpoint is not None:
@@ -210,8 +259,9 @@ def drive_metrics(segments: list[tuple[np.ndarray, dict]], lal: float, checkpoin
       continue
     v = a[:, C["v"]]
     ok = (a[:, C["latActive"]] > 0.5) & (v > LAT_MIN_SPEED)
+    delay = delay_rows(a, C, steer_delay)
     for s, e in stretches(ok, MIN_STRETCH):
-      _stretch(acc, a, C, s, e, lal)
+      _stretch(acc, a, C, s, e, lal, delay)
     _takeovers(acc, a, C, lal)
     if "faultTemp" in C:
       f = a[:, C["faultTemp"]] > 0.5
@@ -231,6 +281,19 @@ def drive_metrics(segments: list[tuple[np.ndarray, dict]], lal: float, checkpoin
     k, n = acc.match[key]
     return round(k / n * 100, 1) if n >= minimum else None
 
+  lim, bends = acc.curve_limit
+  delay_n = sum(c for _, c in acc.match_delays)
+  # the delay most of the compared time was judged with
+  delay_s = None
+  if delay_n:
+    ds = sorted(acc.match_delays)
+    half, run = delay_n / 2, 0
+    for d, c in ds:
+      run += c
+      if run >= half:
+        delay_s = round(d, 2)
+        break
+
   return {
     "lat_minutes": round(minutes, 2),
     "pressed_pct": round(acc.pressed / max(acc.n, 1) * 100, 1),
@@ -241,6 +304,11 @@ def drive_metrics(segments: list[tuple[np.ndarray, dict]], lal: float, checkpoin
     "match_curve_pct": inside_pct("curve"),
     "match_straight_pct": inside_pct("straight"),
     "match_all_pct": inside_pct("all"),
+    "match_method": MATCH_METHOD,
+    "match_delay_s": delay_s,
+    # share of curve time (|request| > CURVE_LA) the torque was at the limit and the car still turned less than asked;
+    # left out of the match figures above
+    "curve_limit_pct": round(lim / bends * 100, 1) if bends >= 200 else None,
     "ratio_low": None if ratio["low"] is None else round(ratio["low"], 3),
     "ratio_high": None if ratio["high"] is None else round(ratio["high"], 3),
     "curve_seconds_low": round(ratio_n["low"] * DT, 1),

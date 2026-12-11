@@ -45,6 +45,52 @@ def test_match_is_the_share_of_the_request_the_car_met():
   assert m["match_curve_pct"] < 10.0                 # half the demand is outside the tolerance in curves
 
 
+def turns(n=6000, peak=2.5, period=4.0):
+  """Quick city-turn requests: up to ~4 m/s^3, so a 0.3 s lag alone leaves the same-instant comparison out of tolerance."""
+  t = np.arange(n) * 0.01
+  return peak * np.sin(2 * np.pi * t / period)
+
+
+def lagged(x, k):
+  return np.r_[np.full(k, x[0]), x[:-k]]
+
+
+def test_the_car_may_reach_a_request_up_to_one_steering_delay_later():
+  d = turns()
+  a = drive(des=d, act=lagged(d, 30))                # the car reaches each request 0.3 s after it was made
+  same = M.drive_metrics([(a, C)], 3.0)              # nothing set or learned: the same instant
+  assert same["match_curve_pct"] < 60.0 and same["match_delay_s"] == 0.0
+  m = M.drive_metrics([(a, C)], 3.0, steer_delay=0.3)
+  assert m["match_curve_pct"] == 100.0 and m["match_all_pct"] == 100.0 and m["match_delay_s"] == 0.3
+  assert m["match_method"] == M.MATCH_METHOD == 2
+  assert m["match_pct"] == 100.0                     # on the request's path: no distance from it
+  # a car quicker than the delay (the torque loop closes the same-instant error) is not marked down for it
+  quick = M.drive_metrics([(drive(des=d, act=lagged(d, 15)), C)], 3.0, steer_delay=0.4)
+  assert quick["match_curve_pct"] == 100.0
+  # SteerActuatorDelay 0: the learned delay of each row, a row before the first liveDelay taking the segment's median
+  a[:, C["latDelay"]] = 0.3
+  a[:500, C["latDelay"]] = np.nan
+  m = M.drive_metrics([(a, C)], 3.0)
+  assert m["match_curve_pct"] == 100.0 and m["match_delay_s"] == 0.3
+  # a car slower than the delay it planned with still misses
+  slow = M.drive_metrics([(drive(des=d, act=lagged(d, 60)), C)], 3.0, steer_delay=0.3)
+  assert slow["match_curve_pct"] < 60.0
+
+
+def test_curve_time_at_the_torque_limit_turning_too_little_is_counted_apart():
+  d = curve(peak=2.5)
+  act = np.clip(d, -1.8, 1.8)                        # the car's steering cap
+  capped = M.drive_metrics([(drive(des=d, act=act, sent=np.where(np.abs(d) > 1.8, 1.0, 0.3)), C)], 3.0)
+  assert capped["match_curve_pct"] == 100.0          # where it could, it followed
+  assert 5.0 < capped["curve_limit_pct"] < 40.0       # |d| > 2.25 (outside 20 % of 1.8) with the torque at the limit
+  # the same shortfall with torque to spare is the tuning's: counted as a miss, nothing at the limit
+  short = M.drive_metrics([(drive(des=d, act=act, sent=np.full(6000, 0.3)), C)], 3.0)
+  assert short["match_curve_pct"] < 90.0 and short["curve_limit_pct"] == 0.0
+  # turning more than asked at the limit is no steering cap
+  over = M.drive_metrics([(drive(des=d, act=1.5 * d, sent=np.where(np.abs(d) > 1.0, 1.0, 0.3)), C)], 3.0)
+  assert over["curve_limit_pct"] == 0.0 and over["match_curve_pct"] < 20.0
+
+
 def test_driver_time_is_left_out_of_the_match():
   d = curve()
   act = d.copy()
