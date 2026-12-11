@@ -1,6 +1,8 @@
 """Persistent transport choice, independent of the paired Bluetooth identity."""
+import fcntl
 import os
 import tempfile
+import time
 from pathlib import Path
 
 PARAM = 'NavdyConnectionMode'
@@ -55,8 +57,8 @@ def _read_value(params, key):
 
 
 def _write_file(params, key, raw):
-  """The native writer's atomic write (temp file outside the `d` link, fsync, rename, fsync the folder), for a running
-  table that predates the key: its put_int refuses an unknown key."""
+  """The native writer's atomic write (temp file outside the `d` link, fsync, rename, fsync the folder). Also works
+  for a running table that predates the key, whose put_int refuses it."""
   path = Path(params.get_param_path(key))
   fd, temp = tempfile.mkstemp(prefix='.tmp_value_', dir=path.parent.parent)
   try:
@@ -79,16 +81,40 @@ def _write_file(params, key, raw):
       Path(temp).unlink(missing_ok=True)
 
 
-def _put_int(params, key, value):
-  """put_int, checked by reading the file back: the Python put_int drops the native writer's error (Codex review
-  2026-12-11). A running table that refuses the key gets the native writer's file write instead. A value that is not
-  there afterwards raises; it is never written again here, since Carrot Web may have saved the user's choice in
-  between (the next 5 s check starts over from what is saved then)."""
+class _ParamsLock:
+  """The lock the native writer holds while it renames a value into place (params.cc: FileLock on <params>/.lock).
+  Held across the move's read and writes, a Carrot Web save lands wholly before the read (the move then sees it) or
+  after the writes (the save wins), never in between (Codex review 2026-12-11). Gives up with OSError after `wait`
+  seconds; the next 5 s check tries again."""
+  def __init__(self, params, wait=1.0):
+    self.path = Path(params.get_param_path(SOURCE_PARAM)).parent.parent / '.lock'
+    self.wait = wait
+    self.fd = -1
+
+  def __enter__(self):
+    self.fd = os.open(self.path, os.O_CREAT | os.O_RDONLY, 0o775)
+    deadline = time.monotonic() + self.wait
+    while True:
+      try:
+        fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return self
+      except BlockingIOError:
+        if time.monotonic() >= deadline:
+          os.close(self.fd)
+          self.fd = -1
+          raise OSError(f'{self.path} stayed locked') from None
+        time.sleep(0.01)
+
+  def __exit__(self, *exc):
+    os.close(self.fd)   # also releases the lock
+    self.fd = -1
+
+
+def _write_checked(params, key, value):
+  """The native writer's file write, read back. Under _ParamsLock, so never put_int: it takes the same lock and would
+  wait for this process forever."""
   want = str(value).encode()
-  try:
-    params.put_int(key, value)
-  except Exception:   # an old table refuses a key it does not know
-    _write_file(params, key, want)
+  _write_file(params, key, want)
   if _read_value(params, key) != want:
     raise OSError(f'{key} did not keep {value}')
 
@@ -96,18 +122,21 @@ def _put_int(params, key, value):
 def migrate_legacy_phone_direct(params=None) -> bool:
   """Moves phone direct out of the Navdy connection mode (3) into the navigation input (2, Bluetooth), where the
   settings now offer it: Navdy input with mode 3 becomes Bluetooth input with mode 0. Network input keeps its
-  source; mode 3 then only kept a phone link whose guidance that input ignores. The source is written and read back
-  first, so a stop or a failed write in between still reads as phone direct, and a source that cannot be read leaves
-  mode 3 as it is (raises; it still reads as phone direct). True when it changed anything."""
+  source; mode 3 then only kept a phone link whose guidance that input ignores. The source is written first, so a
+  stop or a failed write in between still reads as phone direct, and a source that cannot be read leaves mode 3 as
+  it is (raises; it still reads as phone direct). All under the native writer's lock. True when it changed anything."""
   params = _params(params)
   if read_transport_mode(params) != LEGACY_PHONE_DIRECT_MODE:
     return False
-  raw = _read_value(params, SOURCE_PARAM)
-  if raw not in (None, b'0', b'1', b'2'):
-    raise ValueError(f'{SOURCE_PARAM} unreadable; phone direct stays connection mode 3')
-  if raw == b'1':
-    _put_int(params, SOURCE_PARAM, SOURCE_BLUETOOTH)
-  _put_int(params, PARAM, 0)
+  with _ParamsLock(params):
+    if read_transport_mode(params) != LEGACY_PHONE_DIRECT_MODE:   # saved again before the lock
+      return False
+    raw = _read_value(params, SOURCE_PARAM)
+    if raw not in (None, b'0', b'1', b'2'):
+      raise ValueError(f'{SOURCE_PARAM} unreadable; phone direct stays connection mode 3')
+    if raw == b'1':
+      _write_checked(params, SOURCE_PARAM, SOURCE_BLUETOOTH)
+    _write_checked(params, PARAM, 0)
   return True
 
 

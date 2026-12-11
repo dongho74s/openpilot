@@ -1,4 +1,6 @@
 import json
+import os
+import time
 from types import SimpleNamespace as NS
 
 import pytest
@@ -405,13 +407,14 @@ def test_road_camera_only_while_the_camera_state_is_fresh(monkeypatch):
 
 
 class FileParams:
-  """Params as the policy reads them: one file per key, written as put_int does."""
+  """Params as the policy reads them: one file per key under <params>/d. The move writes the files itself, under the
+  native writer's lock, so put_int (which takes that lock too) must never be called."""
   def __init__(self, root):
     self.root = root
   def get_param_path(self, key):
     return str(self.root / key)
   def put_int(self, key, value):
-    (self.root / key).write_text(str(value))
+    raise AssertionError('put_int under the params lock waits for this process forever')
 
 
 @pytest.mark.parametrize('source,mode,after', [
@@ -423,14 +426,10 @@ class FileParams:
 ])
 def test_old_phone_direct_mode_moves_to_the_bluetooth_input(tmp_path, source, mode, after):
   from openpilot.selfdrive.navdy import policy
-  params = FileParams(tmp_path)
-  for key, value in (('CarrotNaviSource', source), ('NavdyConnectionMode', mode)):
-    if value is not None:
-      (tmp_path / key).write_text(value)
+  read = _settings(tmp_path / 'd', source, mode)
+  params = FileParams(tmp_path / 'd')
   before = policy.transport_policy(policy.read_transport_mode(params), False, policy.read_navigation_source(params))
   assert policy.migrate_legacy_phone_direct(params) is (mode == '3')
-  def read(key):
-    return (tmp_path / key).read_text() if (tmp_path / key).exists() else None
   assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == after
   assert policy.migrate_legacy_phone_direct(params) is False   # once
   now = policy.transport_policy(policy.read_transport_mode(params), False, policy.read_navigation_source(params))
@@ -441,18 +440,7 @@ def test_old_phone_direct_mode_moves_to_the_bluetooth_input(tmp_path, source, mo
     assert (before, now) == ('phone_direct', 'usb_first')
   else:
     assert now == before
-
-
-class LostWrites(FileParams):
-  """put_int as the Python binding does it on a failed native write: nothing written, nothing raised."""
-  def put_int(self, key, value):
-    pass
-
-
-class OldTable(FileParams):
-  """A running native table that predates the key: put_int refuses it."""
-  def put_int(self, key, value):
-    raise KeyError(key)
+  assert not [p for p in tmp_path.iterdir() if p.name.startswith('.tmp_value_')]
 
 
 def _settings(root, source, mode):
@@ -463,42 +451,100 @@ def _settings(root, source, mode):
   return lambda key: (root / key).read_text() if (root / key).exists() else None
 
 
-def test_an_old_table_that_refuses_the_key_gets_the_file_write(tmp_path):
+@pytest.mark.parametrize('fail_on', [1, 2])
+def test_a_failed_write_leaves_phone_direct_and_the_next_check_tries_again(monkeypatch, tmp_path, fail_on):
+  """Codex review 2026-12-11: a failed first write used to leave (1, 0), no phone link and no retry. A failed
+  second write leaves (2, 3), which still reads as phone direct."""
   from openpilot.selfdrive.navdy import policy
   read = _settings(tmp_path / 'd', '1', '3')
-  assert policy.migrate_legacy_phone_direct(OldTable(tmp_path / 'd')) is True
-  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('2', '0')
-  assert not [p for p in tmp_path.iterdir() if p.name.startswith('.tmp_value_')]
-
-
-def test_a_lost_write_leaves_the_old_mode_and_the_next_check_tries_again(tmp_path):
-  """Codex review 2026-12-11: a failed first write used to leave (1, 0), no phone link and no retry."""
-  from openpilot.selfdrive.navdy import policy
-  read = _settings(tmp_path / 'd', '1', '3')
-  with pytest.raises(OSError):
-    policy.migrate_legacy_phone_direct(LostWrites(tmp_path / 'd'))
-  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('1', '3')
   params = FileParams(tmp_path / 'd')
+  write, calls = policy._write_file, []
+  def failing(params, key, raw):
+    calls.append(key)
+    if len(calls) == fail_on:
+      raise OSError('disk full')
+    write(params, key, raw)
+  monkeypatch.setattr(policy, '_write_file', failing)
+  with pytest.raises(OSError):
+    policy.migrate_legacy_phone_direct(params)
+  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == (('1', '3'), ('2', '3'))[fail_on - 1]
   assert policy.transport_policy(policy.read_transport_mode(params), False, policy.read_navigation_source(params)) == 'phone_direct'
+  monkeypatch.setattr(policy, '_write_file', write)
   assert policy.migrate_legacy_phone_direct(params) is True
   assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('2', '0')
 
 
-def test_a_save_from_carrot_web_in_between_is_never_written_over(tmp_path):
-  """Carrot Web saves network right after the move wrote Bluetooth: the move gives up instead of writing again, and
-  the next check keeps network (Codex review 2026-12-11)."""
+def test_a_write_that_does_not_stick_raises_and_is_not_written_again(monkeypatch, tmp_path):
   from openpilot.selfdrive.navdy import policy
   read = _settings(tmp_path / 'd', '1', '3')
-  class WebSavesNetwork(FileParams):
-    def put_int(self, key, value):
-      super().put_int(key, value)
-      if key == 'CarrotNaviSource':
-        (self.root / key).write_text('0')
+  monkeypatch.setattr(policy, '_write_file', lambda params, key, raw: None)   # "written", nothing there
   with pytest.raises(OSError):
-    policy.migrate_legacy_phone_direct(WebSavesNetwork(tmp_path / 'd'))
-  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('0', '3')
+    policy.migrate_legacy_phone_direct(FileParams(tmp_path / 'd'))
+  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('1', '3')
+
+
+def _native_put(root, key, value, done):
+  """params.cc Params::put: temp file and fsync unlocked, then the rename under flock(<params>/.lock)."""
+  import fcntl
+  temp = root.parent / f'.tmp_value_web_{key}'
+  temp.write_text(value)
+  fd = os.open(root.parent / '.lock', os.O_CREAT | os.O_RDONLY, 0o775)
+  try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.replace(temp, root / key)
+    done.append(time.monotonic())
+  finally:
+    os.close(fd)
+
+
+def test_a_carrot_web_save_during_the_move_waits_and_wins(monkeypatch, tmp_path):
+  """Codex review 2026-12-11: Carrot Web saving network between the move's read and its write was written over. The
+  save now waits for the move's lock and lands after it, so network stays; the next check sees mode 0 and stops."""
+  import threading
+  from openpilot.selfdrive.navdy import policy
+  read = _settings(tmp_path / 'd', '1', '3')
+  params = FileParams(tmp_path / 'd')
+  write, done, moved, web = policy._write_file, [], [], None
+  def write_with_a_save_in_between(params, key, raw):
+    nonlocal web
+    if web is None:   # Carrot Web saves network right after the move read Navdy input
+      web = threading.Thread(target=_native_put, args=(tmp_path / 'd', 'CarrotNaviSource', '0', done))
+      web.start()
+      time.sleep(0.2)
+      assert not done, 'the save must wait for the lock'
+    write(params, key, raw)
+    moved.append(time.monotonic())
+  monkeypatch.setattr(policy, '_write_file', write_with_a_save_in_between)
+  assert policy.migrate_legacy_phone_direct(params) is True
+  web.join(5)
+  assert done and done[0] >= moved[-1], 'the save landed after the move'
+  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('0', '0')
+  monkeypatch.setattr(policy, '_write_file', write)
+  assert policy.migrate_legacy_phone_direct(params) is False
+
+
+def test_a_carrot_web_save_before_the_lock_is_seen(tmp_path):
+  from openpilot.selfdrive.navdy import policy
+  read = _settings(tmp_path / 'd', '1', '3')
+  _native_put(tmp_path / 'd', 'CarrotNaviSource', '0', [])
   assert policy.migrate_legacy_phone_direct(FileParams(tmp_path / 'd')) is True
   assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('0', '0')
+
+
+def test_a_lock_held_too_long_gives_up_without_writing(tmp_path):
+  import fcntl
+  from openpilot.selfdrive.navdy import policy
+  read = _settings(tmp_path / 'd', '1', '3')
+  fd = os.open(tmp_path / '.lock', os.O_CREAT | os.O_RDONLY, 0o775)
+  try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    started = time.monotonic()
+    with pytest.raises(OSError):   # another open of the lock file, even in this process, has to wait like Params::put
+      policy.migrate_legacy_phone_direct(FileParams(tmp_path / 'd'))
+    assert 0.9 <= time.monotonic() - started < 3
+  finally:
+    os.close(fd)
+  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('1', '3')
 
 
 @pytest.mark.parametrize('raw', ['x', '7', '2' * 20, '2' + ' ' * 16 + 'x'])
