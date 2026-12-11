@@ -127,15 +127,22 @@ def _unregistered_param_paths(params: "Params", key: str) -> tuple[str, str]:
   return param_dir, param_path
 
 
+class DamagedValue(str):
+  """A stored number params.get could not cast, as its file's text (an empty file as the 0 native readers take).
+  Equal to no value, so a restore or profile always writes over it: "1e-1" or "" must not pass for 0 (Codex review
+  2026-12-11). Serialized as the plain text."""
+
+
 def _damaged_or(params: "Params", name: str, missing: Any) -> Any:
-  """For a number params.get gave None: the file as text if it holds something (a damaged value), else `missing`."""
+  """For a number params.get gave None: `missing` if there is no file, else the file as a DamagedValue."""
   try:
     raw = _read_param_file(params, name)
   except Exception:
     return missing
-  if raw is None or not raw.strip():
+  if raw is None:
     return missing
-  return raw.decode("utf-8", errors="replace")
+  text = raw.decode("utf-8", errors="replace")
+  return DamagedValue(text if text.strip() else str(missing))
 
 
 def _read_param_value(params: "Params", name: str, default: Any) -> Any:
@@ -1420,6 +1427,8 @@ def _normalize_param_value(t: Any, value: Any) -> Any:
 
 
 def _values_equal(t: Any, left: Any, right: Any) -> bool:
+  if isinstance(left, DamagedValue) or isinstance(right, DamagedValue):
+    return False
   try:
     l_norm = _normalize_param_value(t, left)
     r_norm = _normalize_param_value(t, right)

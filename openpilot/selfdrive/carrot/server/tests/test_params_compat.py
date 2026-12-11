@@ -610,8 +610,12 @@ def test_a_valid_backup_replaces_a_damaged_number_even_with_0(tmp_path, monkeypa
   monkeypatch.setattr(params_service, "_catalog_definitions", dict)
   monkeypatch.setattr(param_changes, "append_param_change", lambda *args, **kwargs: None)
   assert params_service._read_param_value(params, "NavdyConnectionMode", None) == "x"
-  (tmp_path / "d" / "Empty").write_text("")
-  assert params_service._read_param_value(params, "Empty", None) == 0, "missing or empty is still 0"
+  assert params_service._read_param_value(params, "Missing", None) == 0, "missing is still 0"
+  for damaged, shown in (("x", "x"), ("1e-1", "1e-1"), ("", "0"), ("  ", "0"), ("0.0", "0.0")):
+    (tmp_path / "d" / "NavdyConnectionMode").write_text(damaged)
+    assert params_service._read_param_value(params, "NavdyConnectionMode", None) == shown
+    result = params_service.restore_param_values_validated({"CarrotNaviSource": 1, "NavdyConnectionMode": 0})
+    assert result["result"]["fail_cnt"] == 0, damaged
+    assert (tmp_path / "d" / "NavdyConnectionMode").read_text() == "0", f"{damaged!r} must not pass for 0"
   result = params_service.restore_param_values_validated({"CarrotNaviSource": 1, "NavdyConnectionMode": 0})
-  assert result["result"]["fail_cnt"] == 0
-  assert (tmp_path / "d" / "NavdyConnectionMode").read_text() == "0"
+  assert all(entry["status"] == "same" for entry in result["preview"]["entries"]), "a valid 0 is still same"
