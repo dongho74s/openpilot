@@ -854,6 +854,7 @@ window.CarrotTranslations.register("zh", {
     setting_profile_apply_title: "应用配置",
     setting_profile_apply_done: "配置已应用",
     setting_profile_apply_failed: "应用配置失败",
+    setting_profile_apply_partial: "{count} 项设置未能应用：{detail}",
     setting_profile_delete: "删除配置",
     setting_profile_delete_confirm: "删除此配置？\n{name}",
     setting_profile_saved: "配置已保存",

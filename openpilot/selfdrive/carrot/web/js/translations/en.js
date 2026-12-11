@@ -923,6 +923,7 @@ window.CarrotTranslations.register("en", {
     setting_profile_apply_title: "Apply Profile",
     setting_profile_apply_done: "Profile applied",
     setting_profile_apply_failed: "Failed to apply profile",
+    setting_profile_apply_partial: "{count} settings were not applied: {detail}",
     setting_profile_delete: "Delete Profile",
     setting_profile_delete_confirm: "Delete this profile?\n{name}",
     setting_profile_saved: "Profile saved",

@@ -47,6 +47,7 @@ from openpilot.selfdrive.carrot.web_upload import (
 )
 
 from openpilot.common.gps import get_gps_location_service
+from openpilot.selfdrive.navdy.policy import stored_int
 
 try:
   from shapely.geometry import LineString
@@ -2363,7 +2364,7 @@ class CarrotMan:
       "ok": True,
       "service": "carrot_navi_http",
       "navigationSource": self.carrot_serv.navi_source,
-      "configuredNavigationSource": (configured := self.params.get_int("CarrotNaviSource")),
+      "configuredNavigationSource": (configured := stored_int(self.params.get("CarrotNaviSource"))),
       # Bluetooth (2) takes Navdy guidance (carrot_serv): switching between the two needs no restart
       "navigationSourceRestartRequired": ({NAVI_SOURCE_BLUETOOTH: NAVI_SOURCE_NAVDY}.get(configured, configured)
                                           != self.carrot_serv.navi_source),

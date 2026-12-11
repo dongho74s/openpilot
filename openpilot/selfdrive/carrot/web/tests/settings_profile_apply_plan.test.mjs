@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  collectApplyFailures,
   collectRestoredValues,
   selectProfileApplyValues,
 } from "../src/features/settings/profiles/apply_plan.js";
@@ -77,4 +78,23 @@ test("collecting restored values tolerates missing sections", () => {
 test("a value of 0 survives the restored collection", () => {
   const result = { preview: { entries: [{ key: "A", apply: true, value: 0 }] }, result: {} };
   assert.deepEqual(collectRestoredValues(result), { A: 0 });
+});
+
+test("what the server could not write is told, not announced as applied", () => {
+  const result = {
+    result: {
+      ok_cnt: 0,
+      fail_cnt: 2,
+      fails: [
+        { key: "CarrotNaviSource", err: "No space left on device; could not put back CarrotNaviSource, the pair may be mixed" },
+        { key: "NavdyConnectionMode", err: "No space left on device" },
+        null,
+      ],
+    },
+  };
+  const failures = collectApplyFailures(result);
+  assert.equal(failures.length, 2);
+  assert.match(failures[0].err, /may be mixed/);
+  assert.deepEqual(collectApplyFailures({ result: { ok_cnt: 3, fail_cnt: 0, fails: [] } }), []);
+  assert.deepEqual(collectApplyFailures(undefined), []);
 });

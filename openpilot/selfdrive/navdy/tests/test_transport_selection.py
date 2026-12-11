@@ -771,3 +771,37 @@ def test_carrot_serv_reads_the_pair_wholly_before_or_after_the_move(tmp_path):
   os.close(lock)
   reader.join()
   assert got == [(2, 0)]
+
+
+@pytest.mark.parametrize('value,expected', [(2, 2), (b'1', 1), ('0', 0), (None, 0), (b'x', 0), ('', 0), (b'\xff', 0)])
+def test_stored_int_never_raises_on_a_damaged_value(value, expected):
+  from openpilot.selfdrive.navdy.policy import stored_int
+  assert stored_int(value) == expected
+
+
+def test_nothing_reads_the_navigation_pair_with_the_native_get_int():
+  """Codex review 2026-12-11: the native get_int ends the process on a damaged value (std::stoi, no except +)."""
+  from pathlib import Path
+  root = Path(__file__).resolve().parents[3]
+  for path in ('selfdrive/navd/navd.py', 'selfdrive/carrot/carrot_man.py', 'selfdrive/carrot/carrot_serv.py'):
+    source = (root / path).read_text()
+    for key in ('CarrotNaviSource', 'NavdyConnectionMode'):
+      assert f'get_int("{key}")' not in source and f"get_int('{key}')" not in source, (path, key)
+
+
+def test_carrot_serv_waits_longer_than_the_bridge_for_the_lock(tmp_path):
+  import fcntl
+  import threading
+  from openpilot.selfdrive.navdy import policy
+  _settings(tmp_path / 'd', '1', '3')
+  lock = os.open(tmp_path / '.lock', os.O_CREAT | os.O_RDONLY, 0o775)
+  fcntl.flock(lock, fcntl.LOCK_EX)
+  got = []
+  reader = threading.Thread(target=lambda: got.append(policy.read_navigation_pair(FileParams(tmp_path / 'd'))))
+  reader.start()
+  time.sleep(0.5)   # past the bridge's quarter second: a slow move must still be read whole
+  (tmp_path / 'd' / 'CarrotNaviSource').write_text('2')
+  (tmp_path / 'd' / 'NavdyConnectionMode').write_text('0')
+  os.close(lock)
+  reader.join()
+  assert got == [(2, 0)]

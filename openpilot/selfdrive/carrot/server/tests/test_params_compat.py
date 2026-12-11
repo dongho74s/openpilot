@@ -555,3 +555,24 @@ def test_a_put_back_failing_too_says_the_pair_may_be_mixed(tmp_path, monkeypatch
   result = params_service.restore_param_values_from_backup({"CarrotNaviSource": "1", "NavdyConnectionMode": "2"})
   assert (result["ok_cnt"], result["fail_cnt"]) == (0, 2)
   assert all("could not put back CarrotNaviSource" in fail["err"] for fail in result["fails"])
+
+
+
+def test_web_reads_a_damaged_number_without_the_native_get_int(monkeypatch):
+  """Codex review 2026-12-11: get_int/get_float end the server on a damaged value; params.get casts in Python."""
+  class Types:
+    INT, FLOAT, BOOL = "int", "float", "bool"
+  class NativeLike:
+    values = {"CarrotNaviSource": None, "NavdyConnectionMode": 2, "SomeFloat": 1.5}
+    def get_type(self, key):
+      return Types.FLOAT if key == "SomeFloat" else Types.INT
+    def get(self, key):
+      return self.values[key]   # the native get gives None for a damaged value
+    def get_int(self, key):
+      raise AssertionError("native get_int would end the process on a damaged value")
+    get_float = get_int
+  monkeypatch.setattr(params_service, "ParamKeyType", Types)
+  params = NativeLike()
+  assert params_service._read_param_value(params, "CarrotNaviSource", None) == 0
+  assert params_service._read_param_value(params, "NavdyConnectionMode", None) == 2
+  assert params_service._read_param_value(params, "SomeFloat", None) == 1.5

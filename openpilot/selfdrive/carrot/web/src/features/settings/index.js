@@ -46,7 +46,7 @@ import {
   popularSummaryValues,
 } from "./popular/popular_values.js";
 import { renderFingerprintSummary } from "./fingerprint/fingerprint_summary.js";
-import { collectRestoredValues, selectProfileApplyValues } from "./profiles/apply_plan.js";
+import { collectApplyFailures, collectRestoredValues, selectProfileApplyValues } from "./profiles/apply_plan.js";
 import { getSettingRiskLevel, renderSettingRiskBadge } from "./risk.js";
 import { highlightSearchText } from "./search/highlight.js";
 import { filterSettingSearchEntries, isProfileSearchScope, normalizeSearchScope } from "./search/entries.js";
@@ -126,6 +126,7 @@ export function installSettingsRuntimeFacade(target = globalThis, options = {}) 
     }),
     profiles: Object.freeze({
       selectApplyValues: selectProfileApplyValues,
+      collectApplyFailures,
       collectRestoredValues,
     }),
     search: Object.freeze({

@@ -65,6 +65,9 @@ def test_sound_volume_auto_sentinel_preserves_existing_defaults_and_engage(param
     def get_int(self, key):
       return self.values[key]
 
+    def get(self, key):   # the native get casts INT keys in Python; the web reads with it
+      return self.values.get(key)
+
     def get_type(self, key):
       return "int"
 

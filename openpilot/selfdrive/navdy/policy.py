@@ -204,14 +204,25 @@ def guidance_source(params=None, *, started_path=None) -> int:
   return started if started is not None else read_navigation_source(params)
 
 
-def _read_pair(params):
+def stored_int(value, default=0):
+  """A params.get value as an int; missing or damaged is `default`. params.get casts in Python, never raising on a
+  damaged value; the native get_int's std::stoi would end the process (Codex review 2026-12-11)."""
+  if isinstance(value, (bytes, bytearray)):
+    value = value.decode('utf-8', 'replace')
+  try:
+    return int(value)
+  except (TypeError, ValueError):
+    return default
+
+
+def _read_pair(params, wait=0.25):
   """(saved input, connection mode, the error reading the mode, busy) read together under the native writer's lock,
   which a restore or the move of the old phone direct setting holds while writing both: never one from before such a
   write and the other from after (Codex review 2026-12-11). Busy (and read unlocked) when the lock stayed taken past
   its second; unlocked too where there is no lock to take. Never raises."""
   busy = False
   try:
-    lock = _ParamsLock(_params(params))
+    lock = _ParamsLock(_params(params), wait)
     lock.__enter__()
   except TimeoutError:
     lock, busy = None, True
@@ -234,8 +245,8 @@ def read_navigation_pair(params=None):
   the move of the old phone direct setting lands wholly before or after both (Codex review 2026-12-11). From the
   files, never the native getInt, whose std::stoi would end the process on a damaged value: a damaged or missing
   input is network (0), a damaged mode None. Never raises."""
-  try:
-    saved, mode, _, _ = _read_pair(params)
+  try:   # once, at start: it can wait for a write (writers hold the lock for milliseconds) longer than the bridge
+    saved, mode, _, _ = _read_pair(params, wait=3.0)
   except Exception:
     return 0, None
   return saved, mode

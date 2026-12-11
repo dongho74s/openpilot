@@ -141,11 +141,15 @@ def _read_param_value(params: "Params", name: str, default: Any) -> Any:
     if ParamKeyType is not None and t == ParamKeyType.BOOL:
       return bool(params.get_bool(name))
 
+    # params.get casts in Python (a damaged value is None); the native getInt/getFloat's std::stoi/stof would end
+    # the server on one, before a save or restore could replace it (Codex review 2026-12-11)
     if ParamKeyType is not None and t == ParamKeyType.INT:
-      return int(params.get_int(name))
+      v = params.get(name)
+      return 0 if v is None else int(v)
 
     if ParamKeyType is not None and t == ParamKeyType.FLOAT:
-      return float(params.get_float(name))
+      v = params.get(name)
+      return 0.0 if v is None else float(v)
 
     v = params.get(name)
     if v is None:

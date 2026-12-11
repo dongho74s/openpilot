@@ -23,6 +23,7 @@ from openpilot.selfdrive.carrot.deceleration_source import deceleration_candidat
 from openpilot.selfdrive.carrot.lane_index import LaneIndexEstimator, fill_lane_estimate
 from openpilot.selfdrive.navigation.provenance import RoutePublication
 from openpilot.selfdrive.navdy.navigation import FeedbackTracker, NavigationReader
+from openpilot.selfdrive.navdy.policy import stored_int
 from openpilot.selfdrive.navdy.tests.test_navigation import packet as feedback_packet
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -191,7 +192,7 @@ def test_network_mode_does_not_read_navdy_cache(services):
 def manager(services):
   cls, values = services
   scope = {"Any": object, "NAVI_HTTP_PORT": 7713, "NAVI_SOURCE_NETWORK": 0, "NAVI_SOURCE_NAVDY": 1,
-           "NAVI_SOURCE_BLUETOOTH": 2, "json": json, "web": web, "os": os}
+           "NAVI_SOURCE_BLUETOOTH": 2, "json": json, "web": web, "os": os, "stored_int": stored_int}
   manager_cls = load_class("carrot_man.py", "CarrotMan", scope)
 
   def make(source):

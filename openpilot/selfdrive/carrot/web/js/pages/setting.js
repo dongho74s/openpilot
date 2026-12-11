@@ -2001,7 +2001,15 @@ async function applySettingProfile(profile) {
         }));
       });
     }
-    showAppToast(getUIText("setting_profile_apply_done", "Profile applied"));
+    const failures = carrotSettingsRuntime.profiles.collectApplyFailures?.(result) || [];
+    if (failures.length) {
+      showAppToast(getUIText("setting_profile_apply_partial", "{count} settings were not applied: {detail}", {
+        count: failures.length,
+        detail: failures.map((entry) => entry.err ? `${entry.key} (${entry.err})` : entry.key).join(", "),
+      }), { tone: "error" });
+    } else {
+      showAppToast(getUIText("setting_profile_apply_done", "Profile applied"));
+    }
   } catch (e) {
     showAppToast(e?.message || getUIText("setting_profile_apply_failed", "Failed to apply profile"), { tone: "error" });
   }
