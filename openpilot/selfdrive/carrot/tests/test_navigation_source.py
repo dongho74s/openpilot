@@ -271,11 +271,14 @@ def test_bluetooth_input_takes_navdy_guidance(services):
   cls, values = services
   values["CarrotNaviSource"] = 2
   svc = cls()
-  assert svc.navi_source == 1 and svc.configured_navi_source == 2
+  assert svc.navi_source == 1 and svc.configured_navi_source == 2 and svc.configured_navi_mode == 0
+  values["CarrotNaviSource"], values["NavdyConnectionMode"] = 1, 3   # the old phone direct setting, read together
+  assert (cls().configured_navi_source, cls().configured_navi_mode) == (1, 3)
   # carrot_man main() publishes it for the Navdy bridge (not CarrotServ: tests must not touch the running bridge's file)
   main = (ROOT / "selfdrive/carrot/carrot_man.py").read_text()
   main = main[main.index("def main():"):]
-  assert "publish_started_source(carrot_man.carrot_serv.configured_navi_source)" in main
+  call = "publish_started_source(carrot_man.carrot_serv.configured_navi_source, mode=carrot_man.carrot_serv.configured_navi_mode)"
+  assert call in main
   assert "publish_started_source" not in (ROOT / "selfdrive/carrot/carrot_serv.py").read_text()
   assert svc.accepts_navigation(1) and not svc.accepts_navigation(0)
   svc._update_tbt = Mock()

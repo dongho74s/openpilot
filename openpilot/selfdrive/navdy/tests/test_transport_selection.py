@@ -560,7 +560,7 @@ def test_a_lock_held_too_long_gives_up_without_writing(tmp_path):
     started = time.monotonic()
     with pytest.raises(OSError):   # another open of the lock file, even in this process, has to wait like Params::put
       policy.migrate_legacy_phone_direct(FileParams(tmp_path / 'd'))
-    assert 0.9 <= time.monotonic() - started < 3
+    assert 0.2 <= time.monotonic() - started < 2   # a quarter second: the bridge loop must not stall
   finally:
     os.close(fd)
   assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('1', '3')
@@ -728,3 +728,13 @@ def test_the_started_input_is_told_from_the_settings_as_they_are_now(tmp_path, s
   _settings(tmp_path / 'd', saved, mode)
   policy.publish_started_source(started, tmp_path / 'started', FileParams(tmp_path / 'd'))
   assert (tmp_path / 'started').read_text() == told
+
+
+@pytest.mark.parametrize('now', [('0', '0'), ('2', '0'), ('1', '3')])
+def test_carrot_serv_read_on_the_old_phone_direct_setting_is_bluetooth_whatever_came_after(tmp_path, now):
+  """Codex review 2026-12-11: carrot_serv read (1, 3), then the move and a network save both landed before this; the
+  pair carrot_serv read itself says phone direct."""
+  from openpilot.selfdrive.navdy import policy
+  _settings(tmp_path / 'd', *now)
+  policy.publish_started_source(1, tmp_path / 'started', FileParams(tmp_path / 'd'), mode=3)
+  assert (tmp_path / 'started').read_text() == '2'

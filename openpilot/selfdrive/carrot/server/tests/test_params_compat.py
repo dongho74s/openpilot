@@ -498,3 +498,34 @@ def test_a_failed_second_write_puts_the_first_back(tmp_path, monkeypatch):
   (tmp_path / "d" / "CarrotNaviSource").unlink()   # a missing value goes back to missing
   params_service.restore_param_values_from_backup({"CarrotNaviSource": "1", "NavdyConnectionMode": "2"})
   assert not (tmp_path / "d" / "CarrotNaviSource").exists()
+
+
+
+@pytest.mark.parametrize("fail_key", ["CarrotNaviSource", "NavdyConnectionMode"])
+def test_a_failure_after_the_file_was_replaced_puts_it_back_too(tmp_path, monkeypatch, fail_key):
+  """Codex review 2026-12-11: a folder fsync failing after the rename left that key restored and reported failed.
+  The original is kept byte for byte, a damaged one too."""
+  from openpilot.selfdrive.carrot.server.services import param_changes
+  (tmp_path / "d").mkdir()
+  (tmp_path / "d" / "CarrotNaviSource").write_bytes(b"\xff\xfe2")
+  (tmp_path / "d" / "NavdyConnectionMode").write_text("1")
+  stale_params = StaleParams(tmp_path / "d")
+  monkeypatch.setattr(params_service, "HAS_PARAMS", True)
+  monkeypatch.setattr(params_service, "ParamKeyType", object())
+  monkeypatch.setattr(params_service, "Params", lambda: stale_params)
+  monkeypatch.setattr(params_service, "_catalog_definitions", dict)
+  monkeypatch.setattr(param_changes, "append_param_change", lambda *args, **kwargs: None)
+  write = params_service._write_param_file
+  def replaced_then_failed(params, key, raw, **kwargs):
+    write(params, key, raw, **kwargs)
+    if key == fail_key and raw in ("1", "2"):
+      raise OSError("fsync of the folder failed")
+  monkeypatch.setattr(params_service, "_write_param_file", replaced_then_failed)
+  result = params_service.restore_param_values_from_backup({"CarrotNaviSource": "1", "NavdyConnectionMode": "2"})
+  assert (result["ok_cnt"], result["fail_cnt"]) == (0, 2)
+  assert (tmp_path / "d" / "CarrotNaviSource").read_bytes() == b"\xff\xfe2"
+  assert (tmp_path / "d" / "NavdyConnectionMode").read_text() == "1"
+  monkeypatch.setattr(params_service, "_write_param_file", write)
+  result = params_service.restore_param_values_from_backup({"CarrotNaviSource": "1", "NavdyConnectionMode": "2"})
+  assert (result["ok_cnt"], result["fail_cnt"]) == (2, 0), "a valid backup replaces a damaged value"
+  assert [(tmp_path / "d" / key).read_text() for key in ("CarrotNaviSource", "NavdyConnectionMode")] == ["1", "2"]

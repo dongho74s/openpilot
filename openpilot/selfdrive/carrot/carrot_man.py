@@ -2404,7 +2404,7 @@ def main():
   # Here, not in CarrotServ: tests build CarrotServ and must not touch the running bridge's file.
   try:
     from openpilot.selfdrive.navdy.policy import publish_started_source
-    publish_started_source(carrot_man.carrot_serv.configured_navi_source)
+    publish_started_source(carrot_man.carrot_serv.configured_navi_source, mode=carrot_man.carrot_serv.configured_navi_mode)
   except Exception:   # the bridge then follows the saved input
     traceback.print_exc()
 

@@ -341,16 +341,16 @@ def _put_unregistered_setting(params: "Params", key: str, value: Any, p: Dict[st
   _write_param_file(params, key, raw)
 
 
-def _read_param_file(params: "Params", key: str) -> str | None:
-  """A value's file as it is, None if there is none."""
+def _read_param_file(params: "Params", key: str) -> bytes | None:
+  """A value's file as it is, byte for byte (a damaged one too), None if there is none."""
   try:
-    with open(_unregistered_param_paths(params, key)[1], encoding="utf-8") as f:
+    with open(_unregistered_param_paths(params, key)[1], "rb") as f:
       return f.read()
   except FileNotFoundError:
     return None
 
 
-def _write_param_file(params: "Params", key: str, raw: str, *, take_lock: bool = True) -> None:
+def _write_param_file(params: "Params", key: str, raw: str | bytes, *, take_lock: bool = True) -> None:
   """The native writer's atomic write, by hand: for a key an old table does not know, or under _params_lock (where
   the native put, which takes that lock too, would wait for this process forever: take_lock=False)."""
   param_dir, param_path = _unregistered_param_paths(params, key)
@@ -361,7 +361,7 @@ def _write_param_file(params: "Params", key: str, raw: str, *, take_lock: bool =
   try:
     with os.fdopen(fd, "wb") as f:
       fd = -1
-      f.write(raw.encode("utf-8"))
+      f.write(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
       f.flush()
       os.fsync(f.fileno())
     # The native writer renames under this lock, and so does the Navdy bridge's move of the old phone direct
@@ -673,8 +673,8 @@ def restore_param_values_from_backup(values: Dict[str, Any], source: str = "rest
         written = []
         try:
           for key, raw in pair.items():
+            written.append(key)   # before: a failure after its file was replaced puts it back too
             _write_param_file(params, key, raw, take_lock=False)
-            written.append(key)
         except Exception:
           # Never half a pair: put back what was written (Codex review 2026-12-11)
           for key in written:

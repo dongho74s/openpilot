@@ -85,8 +85,9 @@ class _ParamsLock:
   """The lock the native writer holds while it renames a value into place (params.cc: FileLock on <params>/.lock).
   Held across the move's read and writes, a Carrot Web save lands wholly before the read (the move then sees it) or
   after the writes (the save wins), never in between (Codex review 2026-12-11). Gives up with TimeoutError (an
-  OSError) after `wait` seconds; the next 5 s check tries again."""
-  def __init__(self, params, wait=1.0):
+  OSError) after `wait` seconds (writers hold it for milliseconds; the bridge loop must not stall its feedback); the
+  next 5 s check tries again."""
+  def __init__(self, params, wait=0.25):
     self.path = Path(params.get_param_path(SOURCE_PARAM)).parent.parent / '.lock'
     self.wait = wait
     self.fd = -1
@@ -169,13 +170,16 @@ def _write_shm(path, value):
     pass
 
 
-def publish_started_source(source, path=None, params=None):
-  """What carrot_serv started with. It takes Navdy guidance alike for Navdy HUD and Bluetooth, so which of the two is
-  told from the settings as they are now, read together: the move of the old phone direct setting may have finished
-  since carrot_serv read its input, and Navdy HUD with the old connection mode 3 is phone direct, told as Bluetooth
-  (Codex review 2026-12-11). Never raises."""
+def publish_started_source(source, path=None, params=None, mode=None):
+  """What carrot_serv started with: its input and the connection mode it read with it. Navdy HUD with the old
+  connection mode 3 is phone direct, told as Bluetooth. Otherwise, as carrot_serv takes Navdy guidance alike for
+  Navdy HUD and Bluetooth, which of the two is told from the settings as they are now, read together: the move of
+  the old phone direct setting may have finished between carrot_serv's two reads (Codex review 2026-12-11). Never
+  raises."""
   source = source if source in (0, 1, 2) else 0
-  if source in (1, 2):
+  if source == 1 and mode == LEGACY_PHONE_DIRECT_MODE:
+    source = SOURCE_BLUETOOTH
+  elif source in (1, 2):
     try:
       saved, mode, _, _ = _read_pair(params)
       if saved in (1, 2):
