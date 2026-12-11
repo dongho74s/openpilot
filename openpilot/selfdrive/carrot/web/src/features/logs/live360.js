@@ -61,6 +61,22 @@ const LIVE360_FRONT_CAMERA_KEY = "live360FrontCamera";
 const LIVE360_BUSY_CODE = "carrot_vision_busy";
 const LIVE360_ICE_TIMEOUT_MS = 1500;
 const LIVE360_FETCH_TIMEOUT_MS = 10000;
+// Auto-reconnect: the 360 view used to stop at "연결에 실패했어요. 다시 연결을
+// 눌러주세요." and wait for the user to press the retry button. Over a flaky
+// link (e.g. Tailscale from far away) the first attempt often fails while a
+// later one succeeds, so a failed attempt now schedules the next one itself
+// with exponential backoff. The user never has to press retry.
+// First retry after 1s, then 2s, 4s, 8s, capped at 10s.
+const LIVE360_RETRY_BASE_MS = 1000;
+const LIVE360_RETRY_MAX_MS = 10000;
+const LIVE360_RETRY_BACKOFF_FACTOR = 2;
+// No track within this long after the answer was applied means the media
+// path never came up (ICE stuck in "checking" over a broken route) —
+// retry instead of waiting forever on "연결됨, 영상 기다리는 중…".
+const LIVE360_TRACK_TIMEOUT_MS = 8000;
+// ICE "disconnected" is often a transient blip that self-heals; wait this
+// long before treating it as a failure.
+const LIVE360_ICE_DISCONNECTED_GRACE_MS = 5000;
 const LIVE360_PARKED_STARTUP_WAIT_MS = 4000;
 const LIVE360_ROTATE_MS = 400;
 // Horizontal field of view of the panorama viewport, in degrees. It
@@ -118,6 +134,15 @@ let live360Generation = 0;
 let live360Started = false;
 let live360Starting = false;
 let live360TrackCount = 0;
+// Auto-reconnect state: one pending retry timer at most, the backoff step,
+// the no-track watchdog, and the ICE-disconnected grace timer. All timers
+// are cancelled by stopLive360() and checked against the generation, so
+// leaving the Live tab (or pressing retry manually) never leaves a stray
+// reconnect behind.
+let live360RetryTimer = null;
+let live360RetryCount = 0;
+let live360TrackTimer = null;
+let live360IceDisconnectTimer = null;
 // The two front camera tracks, keyed "wide" (wideRoad) and "narrow"
 // (road). The front window below the panorama shows one of them.
 let live360FrontTracks = { wide: null, narrow: null };
@@ -197,6 +222,16 @@ export function live360ViewForAngle(angle) {
   const norm = ((angle % LIVE360_STRIP_DEG) + LIVE360_STRIP_DEG) % LIVE360_STRIP_DEG;
   const distFront = Math.min(norm, LIVE360_STRIP_DEG - norm);
   return distFront > LIVE360_ROAD_FOV_DEG / 2 ? "driver" : "road";
+}
+
+// Pure backoff (exported for tests): 1s, 2s, 4s, 8s, then capped at 10s.
+// `attempt` is how many retries have already been scheduled.
+export function live360RetryDelayMs(attempt) {
+  const attemptIndex = Math.max(0, Math.floor(Number(attempt) || 0));
+  return Math.min(
+    LIVE360_RETRY_BASE_MS * Math.pow(LIVE360_RETRY_BACKOFF_FACTOR, attemptIndex),
+    LIVE360_RETRY_MAX_MS,
+  );
 }
 
 // Pure track mapping (exported for tests): which camera a WebRTC track
@@ -549,6 +584,10 @@ function live360AttachVideo(video, track) {
 function live360AttachTrack(track, mid) {
   const kind = live360CameraKindForTrack(mid, live360TrackCount);
   live360TrackCount += 1;
+  // First track means the media path is alive: stop the no-track watchdog
+  // and reset the retry backoff so a later failure starts fresh from 1s.
+  live360DisarmTrackTimeout();
+  live360RetryCount = 0;
   if (kind === "driver") {
     // The same track feeds both the panoramic viewer source and the
     // side-by-side window for that camera, so both layouts are live at once.
@@ -581,6 +620,115 @@ function live360WaitIceComplete(pc, timeoutMs) {
   });
 }
 
+function live360CancelRetryTimers() {
+  if (live360RetryTimer) {
+    clearTimeout(live360RetryTimer);
+    live360RetryTimer = null;
+  }
+  if (live360TrackTimer) {
+    clearTimeout(live360TrackTimer);
+    live360TrackTimer = null;
+  }
+  if (live360IceDisconnectTimer) {
+    clearTimeout(live360IceDisconnectTimer);
+    live360IceDisconnectTimer = null;
+  }
+}
+
+function live360DisarmTrackTimeout() {
+  if (live360TrackTimer) {
+    clearTimeout(live360TrackTimer);
+    live360TrackTimer = null;
+  }
+}
+
+function live360DisarmIceDisconnectGrace() {
+  if (live360IceDisconnectTimer) {
+    clearTimeout(live360IceDisconnectTimer);
+    live360IceDisconnectTimer = null;
+  }
+}
+
+// "disconnected" often self-heals (a brief network blip), so wait out the
+// grace period first. If the transport is still disconnected when it fires,
+// the link is really gone — close the peer and schedule a reconnect.
+function live360ArmIceDisconnectGrace(generation, pc) {
+  if (live360IceDisconnectTimer) return;
+  live360SetStatus("연결이 불안정해요. 잠시 기다리는 중…");
+  live360IceDisconnectTimer = setTimeout(() => {
+    live360IceDisconnectTimer = null;
+    if (generation !== live360Generation || live360Pc !== pc) return;
+    if (pc.iceConnectionState !== "disconnected" && pc.connectionState !== "disconnected") return;
+    live360ClosePeer();
+    live360ScheduleRetry(generation, "연결 끊김");
+  }, LIVE360_ICE_DISCONNECTED_GRACE_MS);
+}
+
+// Schedule the next automatic connect attempt with backoff. Returns false
+// when this session is already gone (user left the tab or pressed retry
+// manually), so the caller can stop. At most one retry timer is ever armed:
+// scheduling cancels the previous one first.
+function live360ScheduleRetry(generation, reason) {
+  if (generation !== live360Generation) return false;
+  live360CancelRetryTimers();
+  const delayMs = live360RetryDelayMs(live360RetryCount);
+  live360RetryCount += 1;
+  live360SetStatus(`다시 연결 중… (${live360RetryCount}번째 시도)`);
+  live360ShowRetry(false);
+  live360RetryTimer = setTimeout(() => {
+    live360RetryTimer = null;
+    if (generation !== live360Generation) return;
+    live360RetryAttempt(generation).catch(() => {});
+  }, delayMs);
+  return true;
+}
+
+// One automatic reconnect attempt: drop the dead peer (keeping the last
+// frame on screen until the new attempt starts), then reconnect. On
+// failure the next retry is scheduled — except when another device owns
+// the stream (busy), which is not transient and stays manual-only.
+async function live360RetryAttempt(generation) {
+  if (generation !== live360Generation || live360Starting) return;
+  live360Starting = true;
+  live360SetStatus("다시 연결 중…");
+  live360ShowRetry(false);
+  try {
+    live360ClearVideos();
+    live360ClosePeer();
+    await live360Connect(generation);
+    if (generation !== live360Generation) return;
+    live360Started = true;
+    live360RetryCount = 0;
+    live360SetStatus("연결됨, 영상 기다리는 중…");
+    live360StartRenderLoop();
+  } catch (error) {
+    if (generation !== live360Generation) return;
+    live360ClosePeer();
+    if (error?.code === LIVE360_BUSY_CODE) {
+      live360SetStatus("다른 화면에서 라이브를 보고 있어요. 그 화면을 닫고 다시 연결을 눌러주세요.");
+      live360ShowRetry(true);
+    } else {
+      live360ScheduleRetry(generation, error?.message || "연결 실패");
+    }
+  } finally {
+    if (generation === live360Generation) live360Starting = false;
+  }
+}
+
+// After the answer is applied, a track must arrive within the timeout or
+// the media path never came up (ICE stuck in "checking" over a broken
+// route). The first track disarms this; firing with no track retries.
+function live360ArmTrackTimeout(generation, pc) {
+  live360DisarmTrackTimeout();
+  live360TrackTimer = setTimeout(() => {
+    live360TrackTimer = null;
+    if (generation !== live360Generation || live360Pc !== pc) return;
+    if (live360TrackCount > 0) return;
+    live360ClosePeer();
+    live360ScheduleRetry(generation, "트랙 없음");
+  }, LIVE360_TRACK_TIMEOUT_MS);
+}
+
 async function live360Connect(generation) {
   const pc = new RTCPeerConnection();
   live360Pc = pc;
@@ -594,14 +742,40 @@ async function live360Connect(generation) {
     if (generation !== live360Generation || live360Pc !== pc) return;
     if (!ev.track || ev.track.kind !== "video") return;
     const mid = ev.transceiver?.mid ?? "";
+    // A track that ends mid-session is a dead stream, not a pause —
+    // reconnect instead of leaving a frozen frame.
+    ev.track.addEventListener("ended", () => {
+      if (generation !== live360Generation || live360Pc !== pc) return;
+      live360ScheduleRetry(generation, "트랙 종료");
+    });
     live360AttachTrack(ev.track, String(mid));
   };
 
   pc.onconnectionstatechange = () => {
     if (generation !== live360Generation || live360Pc !== pc) return;
     if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-      live360SetStatus("연결이 끊겼어요. 다시 연결을 눌러주세요.");
-      live360ShowRetry(true);
+      live360ClosePeer();
+      live360ScheduleRetry(generation, `연결 ${pc.connectionState}`);
+    } else if (pc.connectionState === "disconnected") {
+      live360ArmIceDisconnectGrace(generation, pc);
+    } else if (pc.connectionState === "connected") {
+      live360DisarmIceDisconnectGrace();
+      live360RetryCount = 0;
+      if (live360TrackCount > 0) live360SetStatus("라이브 연결됨");
+    }
+  };
+
+  pc.oniceconnectionstatechange = () => {
+    if (generation !== live360Generation || live360Pc !== pc) return;
+    if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") {
+      live360ClosePeer();
+      live360ScheduleRetry(generation, `ICE ${pc.iceConnectionState}`);
+    } else if (pc.iceConnectionState === "disconnected") {
+      live360ArmIceDisconnectGrace(generation, pc);
+    } else if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+      live360DisarmIceDisconnectGrace();
+      live360RetryCount = 0;
+      if (live360TrackCount > 0) live360SetStatus("라이브 연결됨");
     }
   };
 
@@ -641,6 +815,9 @@ async function live360Connect(generation) {
   const answer = response.payload;
   if (!answer || !answer.sdp) throw new Error("bad answer");
   await pc.setRemoteDescription({ type: answer.type || "answer", sdp: answer.sdp });
+  // Answer applied but no media yet: if no track arrives, the media path
+  // never came up — retry instead of hanging on "연결됨, 영상 기다리는 중…".
+  live360ArmTrackTimeout(generation, pc);
 }
 
 export async function startLive360() {
@@ -650,6 +827,7 @@ export async function startLive360() {
   }
   live360Starting = true;
   const generation = ++live360Generation;
+  live360RetryCount = 0;
   live360ShowRetry(false);
   try {
     const params = await live360ReadParams();
@@ -679,10 +857,13 @@ export async function startLive360() {
     live360ClosePeer();
     if (error?.code === LIVE360_BUSY_CODE) {
       live360SetStatus("다른 화면에서 라이브를 보고 있어요. 그 화면을 닫고 다시 연결을 눌러주세요.");
+      live360ShowRetry(true);
     } else {
-      live360SetStatus("연결에 실패했어요. 다시 연결을 눌러주세요.");
+      // Transient failure (fetch error, bad answer, ICE stuck): retry
+      // automatically with backoff instead of waiting for the user to
+      // press the retry button.
+      live360ScheduleRetry(generation, error?.message || "연결 실패");
     }
-    live360ShowRetry(true);
   } finally {
     if (generation === live360Generation) live360Starting = false;
   }
@@ -692,6 +873,8 @@ export function stopLive360() {
   live360Generation += 1;
   live360Started = false;
   live360Starting = false;
+  live360CancelRetryTimers();
+  live360RetryCount = 0;
   live360Drag = null;
   live360Angle = 0;
   live360FrontTracks = { wide: null, narrow: null };
