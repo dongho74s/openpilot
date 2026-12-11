@@ -5,7 +5,7 @@
 > [!NOTE]
 > This is the canonical English user guide maintained with the `carrot-wip` code. When user-visible behavior changes, update this document together with the related code and tests.
 
-This page explains all **24 speed and deceleration settings** in the current code: event targets, deceleration distance, stock-navigation CAN, road-limit adjustment, speed bumps, curve/route/model speed, and traffic-light stop adjustment.
+This page explains all **25 speed and deceleration settings** in the current code: event targets, deceleration distance, stock-navigation CAN, road-limit adjustment, speed bumps, curve/route/model speed, and traffic-light stop adjustment.
 
 Change them in **Carrot Web → Settings → Driving control → Speed and deceleration**.
 
@@ -59,7 +59,7 @@ Record the value currently shown on the device before changing anything.
 <a id="speed-camera"></a>
 ## 1. Speed cameras
 
-The related settings are `AutoNaviSpeedCtrlMode`, `AutoNaviSpeedCtrlEnd`, `AutoNaviRearCameraHoldDistance`, `AutoNaviSpeedDecelRate`, `AutoNaviSpeedSafetyFactor`, `AutoNaviCountDownMode`, `VehicleNaviCanControl`, `VehicleNaviSchoolZoneControl`, `VehicleNaviDecelCancel`(`VehicleNaviDecelCancelBox`, `VehicleNaviDecelCancelMobileZone`, `VehicleNaviDecelCancelBump`, `VehicleNaviDecelCancelUnknown`, `VehicleNaviDecelCancelEarlyWarning`), `VehicleNaviSectionAvgControl`, `VehicleSpeedCameraControlMode`, and `VehicleSpeedCameraDistanceTime`.
+The related settings are `AutoNaviSpeedCtrlMode`, `AutoNaviSpeedCtrlEnd`, `AutoNaviRearCameraHoldDistance`, `AutoNaviCameraPassHoldTime`, `AutoNaviSpeedDecelRate`, `AutoNaviSpeedSafetyFactor`, `AutoNaviCountDownMode`, `VehicleNaviCanControl`, `VehicleNaviSchoolZoneControl`, `VehicleNaviDecelCancel`(`VehicleNaviDecelCancelBox`, `VehicleNaviDecelCancelMobileZone`, `VehicleNaviDecelCancelBump`, `VehicleNaviDecelCancelUnknown`, `VehicleNaviDecelCancelEarlyWarning`), `VehicleNaviSectionAvgControl`, `VehicleSpeedCameraControlMode`, and `VehicleSpeedCameraDistanceTime`.
 
 ### `AutoNaviSpeedCtrlMode`
 
@@ -179,6 +179,21 @@ When external navigation reports a rear speed or rear signal-and-speed camera (T
 The camera position is captured within the final 50 m and then tracked by traveled distance. The hold survives guidance removal or a switch to the next camera or bump. A lower speed required by another control still takes precedence. Stopping does not consume the hold distance. The display shows the rear-camera hold and remaining distance; the countdown ends at the original camera position.
 
 External disconnection, off-route status, a new navigation session, a traveled-distance reset, or disabling camera deceleration clears the hold. Stock CAN does not identify rear-camera types, so it uses its active warning to retain the cap without this extra distance. The configured distance does not guarantee that measurement by the actual camera has ended.
+
+### `AutoNaviCameraPassHoldTime`
+
+Keeps the camera target speed for a few more seconds after passing a speed camera reported by external navigation (Navdy, phone direct, TMAP link). The default is **2 s** and the range **0–10 s**; `0` releases the cap the moment the distance to the camera reaches 0, as before.
+
+Before, the cap ended when that distance reached 0, or as soon as the navigation dropped the camera or moved on to the next item a few meters short of it, so the car could speed up before the camera (in the Malibu logs the item disappeared 2–6 m early). Now the camera position is remembered on the final 50 m and tracked by traveled distance, and the cap is kept until the car actually passes that point and then for this many seconds more. If the item disappears more than 50 m out, the route is taken to have changed and nothing is held. When a later report puts the same camera (same kind and limit, within 40 m) a little farther away, the farther point is used. If the same camera is corrected back beyond 50 m, its own deceleration applies while it is reported, and if it is dropped out there the remembered point is still held. If a camera of another kind or limit sits just past the first and the navigation moves on to it early, the first camera's speed is still held until its point is passed. The held speed uses the current `AutoNaviSpeedSafetyFactor`, so changing it mid-approach applies at once.
+
+- Deceleration while the camera is reported is unchanged; the hold only takes over after that report ends.
+- A lower speed required by another control still takes precedence.
+- Standing short of the camera point never ends the hold; the seconds count from passing it.
+- The display shows `Camera pass hold` with the meters left to the point, or the seconds left after it. The countdown ends at the original camera position.
+- It applies to fixed, signal, mobile (with `AutoNaviSpeedCtrlMode` 3) and rear cameras, and to the start and end camera points of section enforcement. Inside a section the existing section handling applies; it is not used for speed bumps, police/Waze reports or stock-navigation CAN cameras. For rear cameras it runs alongside the `AutoNaviRearCameraHoldDistance` distance hold, and whichever ends later wins.
+- External disconnection (including when only Waze is left after the TMAP or Navdy link that reported the camera stops), off-route status, a new navigation session, a traveled-distance reset or turning camera deceleration off (`AutoNaviSpeedCtrlMode` 0) clears it. Navdy's section off-route flag does not clear it yet, but the hold still ends once the remembered point (at most 50 m ahead) is passed and the time has run out.
+
+Replayed over 15 camera passes in real Bolt and Malibu logs, the 2 s setting held the cap 2–2.7 s and 17–49 m longer in most passes. The time does not guarantee that measurement by the actual camera has ended.
 
 ### `AutoNaviSpeedSafetyFactor`
 

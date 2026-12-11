@@ -261,6 +261,7 @@
                 "AutoNaviSpeedCtrlMode",
                 "AutoNaviSpeedCtrlEnd",
                 "AutoNaviRearCameraHoldDistance",
+                "AutoNaviCameraPassHoldTime",
                 "AutoNaviSpeedDecelRate",
                 "AutoNaviSpeedSafetyFactor"
               ]
@@ -4178,6 +4179,23 @@
       "default": 100,
       "unit": 10,
       "risk": "high"
+    },
+    {
+      "group": "감속제어",
+      "name": "AutoNaviCameraPassHoldTime",
+      "title": "과속카메라 통과 후 유지 시간(2초)",
+      "descr": "외부 내비(나브디·폰·TMAP)가 알려 준 과속카메라를 지난 뒤에도 몇 초 더 카메라 속도를 지킬지 정합니다. 0이면 예전처럼 카메라 거리가 0이 되는 순간 풉니다. 내비가 카메라 몇 m 앞에서 안내를 먼저 지우거나 다음 안내로 넘어가도, 마지막 50m에서 기억한 카메라 지점을 차가 실제로 지날 때까지 유지하고 그 뒤 이 시간만큼 더 유지합니다. 다른 감속이 더 낮은 속도를 요구하면 그쪽을 따릅니다. 구간단속은 시작·끝 카메라 지점에만 쓰고, 방지턱과 순정 내비 카메라에는 쓰지 않습니다.",
+      "egroup": "SPEED",
+      "etitle": "Speed Camera Post-pass Hold Time (2s)",
+      "edescr": "How many more seconds the camera speed is kept after passing a speed camera reported by external navigation (Navdy, phone, TMAP). 0 releases it the moment the camera distance reaches 0, as before. Even when the navigation drops the camera a few meters early or moves on to the next item, the camera point remembered on the last 50 m is held until the car actually passes it, then for this many seconds more. A lower speed asked by another source still wins. For section enforcement only the start and end camera points are held; not used for speed bumps or stock-navigation cameras.",
+      "cgroup": "速度控制",
+      "ctitle": "通过测速摄像头后保持时间 (2秒)",
+      "cdescr": "设置通过外部导航（Navdy、手机、TMAP）提示的测速摄像头后，还要再保持摄像头限速几秒。0 表示像以前一样在摄像头距离变为 0 时立即解除。即使导航在摄像头前几米提前清除提示或切换到下一项，也会保持到车辆实际通过最后 50 米记住的摄像头位置，然后再保持这段时间。其他来源要求更低速度时以其为准。区间测速只用于起点和终点摄像头，不用于减速带和原车导航摄像头。",
+      "min": 0,
+      "max": 10,
+      "default": 2,
+      "unit": 1,
+      "display_unit": "timeSec"
     },
     {
       "group": "감속제어",
