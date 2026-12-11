@@ -321,3 +321,124 @@ def test_lead_bar_alignment_follows_a_car_params_change(lead_renderer):
   renderer._draw_lead_bar(rect)
   assert calls[0][0].x == pytest.approx(268)
   assert calls[1][0].x == pytest.approx(268 + (0.29 + 0.0064 * 20) * 20)
+
+
+# NewUiLeadInfo: relative speed and distance at the lead's top-right
+
+@pytest.fixture
+def info_bar(monkeypatch):
+  module = importlib.import_module('openpilot.selfdrive.ui.mici.onroad.lead_bar')
+  calls, texts = [], []
+  raylib = SimpleNamespace(Rectangle=lambda x, y, w, h: (x, y, w, h), Color=lambda *rgba: rgba,
+                           Vector2=lambda x, y: (x, y),
+                           draw_rectangle_rounded=lambda *args: calls.append(args),
+                           draw_text_ex=lambda _font, text, pos, size, _spacing, color: texts.append((text, pos, size, color)))
+  monkeypatch.setattr(module, 'rl', raylib)
+  monkeypatch.setattr(module, 'measure_text_cached', lambda _font, text, size: SimpleNamespace(x=len(text) * size * 0.5, y=size))
+  monkeypatch.setattr(module, '_label_font', lambda: 'font')
+  return module, calls, texts
+
+
+@pytest.mark.parametrize('kph,expected', [(0, (235, 238, 240)), (1, (235, 238, 240)), (-1, (235, 238, 240)),
+                                          (20, (40, 255, 110)), (40, (40, 255, 110)),
+                                          (-10.5, (255, 175, 60)), (-20, (255, 55, 55)), (-60, (255, 55, 55)),
+                                          (float('nan'), (235, 238, 240))])
+def test_info_color_scale(kph, expected):
+  module = importlib.import_module('openpilot.selfdrive.ui.mici.onroad.lead_bar')
+  assert module.lead_info_color(kph) == expected
+
+
+def test_info_green_brightens_and_red_deepens_with_the_gap():
+  module = importlib.import_module('openpilot.selfdrive.ui.mici.onroad.lead_bar')
+  greens = [module.lead_info_color(k)[1] - module.lead_info_color(k)[0] for k in (2, 6, 10, 15, 20)]
+  reds = [module.lead_info_color(k)[0] - module.lead_info_color(k)[1] for k in (-2, -6, -10, -15, -20)]
+  assert greens == sorted(greens) and greens[0] < greens[-1]
+  assert reds == sorted(reds) and reds[0] < reds[-1]
+
+
+@pytest.mark.parametrize('d_rel,v_rel,metric,expected', [
+  (35.4, 12 / 3.6, True, ('+12 km/h', '35 m')),
+  (8.44, -5 / 3.6, True, ('-5 km/h', '8.4 m')),
+  (20.0, 0.1, True, ('0 km/h', '20 m')),
+  (30.0, 10 / 2.2369363, False, ('+10 mph', '98 ft')),
+])
+def test_info_text(d_rel, v_rel, metric, expected):
+  module = importlib.import_module('openpilot.selfdrive.ui.mici.onroad.lead_bar')
+  info = module.LeadInfo(d_rel, v_rel, metric)
+  assert module.lead_info_text(info, v_rel) == expected
+
+
+def test_info_is_drawn_at_the_top_right_and_fades_with_the_bar(info_bar):
+  module, calls, texts = info_bar
+  bar = module.LeadBar()
+  target = module.LeadBarTarget(268, 140, 64, True, 2, module.LeadInfo(35.0, -20 / 3.6), (0, 0, 536, 240))
+  bar.draw(target, 0.0)
+  bar.draw(target, 0.18)
+  speed, distance = texts[-2:]
+  assert (speed[0], distance[0]) == ('-20 km/h', '35 m')
+  assert speed[3] == (255, 55, 55, 255)
+  assert distance[3] == (235, 238, 240, 235)
+  car_width = 64 / 0.8
+  assert speed[1][0] > 268 + car_width / 2  # right of the car
+  assert speed[1][1] < 140 - car_width * 0.3  # above the bar, near the roof
+  texts.clear()
+  bar.draw(None, 0.28)  # half faded: the label fades with the bar, keeping its last values
+  assert texts[0][0] == '-20 km/h' and texts[0][3][3] == pytest.approx(127.5, abs=0.5)
+
+
+def test_info_stays_inside_the_screen(info_bar):
+  module, calls, texts = info_bar
+  bar = module.LeadBar()
+  target = module.LeadBarTarget(520, 30, 120, True, 2, module.LeadInfo(5.0, 1.0), (0, 0, 536, 240))
+  bar.draw(target, 0.0)
+  bar.draw(target, 0.18)
+  box = calls[-1][0]
+  assert box[0] >= 0 and box[0] + box[2] <= 536 and box[1] >= 0 and box[1] + box[3] <= 240
+
+
+def test_info_moves_to_the_top_left_at_the_right_edge(info_bar):
+  module, calls, _ = info_bar
+  bar = module.LeadBar()
+  target = module.LeadBarTarget(500, 130, 56, True, 2, module.LeadInfo(14.0, -1.0), (0, 0, 536, 240))
+  bar.draw(target, 0.0)
+  bar.draw(target, 0.18)
+  box = calls[-1][0]
+  assert box[0] + box[2] <= 500 - 56 / 0.8 / 2  # left of the car, not over it
+
+
+def test_info_speed_is_smoothed_and_reset_for_a_new_car(info_bar):
+  module, _, texts = info_bar
+  bar = module.LeadBar()
+  first = module.LeadBarTarget(268, 140, 64, True, 2, module.LeadInfo(30.0, 0.0))
+  bar.draw(first, 0.0)
+  bar.draw(first, 0.05)
+  jump = module.LeadBarTarget(268, 140, 64, True, 2, module.LeadInfo(30.0, 20 / 3.6))
+  bar.draw(jump, 0.10)
+  assert 0 < bar._v_rel_shown < 20 / 3.6 * 0.3  # one 50 ms frame of a 0.3 s filter
+  other = module.LeadBarTarget(300, 150, 64, True, 3, module.LeadInfo(25.0, 20 / 3.6))
+  bar.draw(other, 0.15)  # a different radar car starts from its own value, not the old car's
+  bar.draw(other, 0.20)
+  assert bar._v_rel_shown == pytest.approx(20 / 3.6)
+
+
+def test_no_info_draws_the_bar_only(info_bar):
+  module, calls, texts = info_bar
+  bar = module.LeadBar()
+  target = module.LeadBarTarget(268, 140, 64, True, 2)
+  bar.draw(target, 0.0)
+  bar.draw(target, 0.18)
+  assert len(calls) == 2 and texts == []
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_renderer_passes_the_lead_info_only_with_the_toggle(lead_renderer, enabled):
+  module, renderer, state, lead, calls = lead_renderer
+  state.lead_info, state.is_metric = enabled, True
+  lead.vRel = -3.0
+  renderer._draw_lead_bar(module.rl.Rectangle(0, 0, 536, 240))
+  target, _ = calls[0]
+  if enabled:
+    assert (target.info.d_rel, target.info.v_rel, target.info.metric) == (20, -3.0, True)
+    assert target.bounds == (0, 0, 536, 240)
+  else:
+    assert target.info is None

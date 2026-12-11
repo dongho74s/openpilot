@@ -110,11 +110,14 @@ class UIState:
     self.always_on_dm: bool = realtime_params.always_on_dm
     # A stale native Params build must not block metric/DM setting refreshes.
     self._new_ui_param = TimedSnapshotCache(0, lambda: new_ui_mode(self.params.get("NewUi")))
+    # NewUiLeadInfo: the C4 new ui's relative speed and distance next to the lead (own cache, like NewUi above).
+    self._lead_info_param = TimedSnapshotCache(True, lambda: self.params.get_bool("NewUiLeadInfo"))
     self.new_ui_mode: int = 0
     self.new_ui: bool = False
     self.clock_ui: bool = False
     self.robot_ui: bool = False
     self._apply_new_ui_mode(self._new_ui_param.refresh(time.monotonic()))
+    self.lead_info = bool(self._lead_info_param.refresh(time.monotonic()))
     self._record_audio_param: bool = realtime_params.record_audio
     self.started: bool = False
     self.ignition: bool = False
@@ -222,6 +225,7 @@ class UIState:
     self.is_metric = realtime_params.is_metric
     self.always_on_dm = realtime_params.always_on_dm
     self._apply_new_ui_mode(self._new_ui_param.refresh(time.monotonic()))
+    self.lead_info = bool(self._lead_info_param.refresh(time.monotonic()))
 
   def _apply_new_ui_mode(self, mode: int) -> None:
     # 1-3 share the full-width NewUi layout; 2 and 3 replace the onroad view with a clock or a robot face.
