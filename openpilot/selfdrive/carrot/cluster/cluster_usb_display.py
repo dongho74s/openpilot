@@ -593,18 +593,21 @@ class TuringUsbDisplay:
         import usb.util
 
         if self.dev is not None:
+            # Do NOT reset the USB bus here. A bus reset disconnects the
+            # TURZX monitor (it re-enumerates with a new device number and
+            # shows only its boot logo until the cluster re-attaches), which
+            # is the flicker the user sees. Clearing the endpoint halt
+            # (done by the caller) plus disposing resources and reconnecting
+            # is enough to recover a stalled endpoint; the bus reset only
+            # makes the outage visible. The eGPU guard below is kept for
+            # the same reason: resetting a shared USB path while the eGPU
+            # owns transfers can wedge the driving model.
             if _usbgpu_reset_protected():
                 print(
                     "Skipping TURZX USB device reset while eGPU is loading or active; "
                     "reconnecting without reset",
                     flush=True,
                 )
-            else:
-                try:
-                    with usbgpu_bus_lock():
-                        self.dev.reset()
-                except Exception as exc:
-                    print(f"USB reset failed: {exc}")
             try:
                 with usbgpu_bus_lock():
                     usb.util.dispose_resources(self.dev)
