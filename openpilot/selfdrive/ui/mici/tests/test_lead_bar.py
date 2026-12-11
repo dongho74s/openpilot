@@ -442,3 +442,13 @@ def test_renderer_passes_the_lead_info_only_with_the_toggle(lead_renderer, enabl
     assert target.bounds == (0, 0, 536, 240)
   else:
     assert target.info is None
+
+
+def test_shared_speed_filter_smooths_and_restarts():
+  module = importlib.import_module('openpilot.selfdrive.ui.lead_info')
+  f = module.RelSpeedFilter()
+  assert f.update(0.0, 2, 0.0) == 0.0
+  assert 0 < f.update(5.0, 2, 0.05) < 5.0 * 0.3
+  assert f.update(5.0, 3, 0.10) == 5.0  # a different radar car
+  assert f.update(-4.0, 3, 0.70) == -4.0  # a gap longer than 0.5 s
+  assert f.update(float('nan'), 3, 0.75) is None and f.value is None

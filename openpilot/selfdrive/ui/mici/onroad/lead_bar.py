@@ -4,21 +4,8 @@ import math
 
 import pyray as rl
 
+from openpilot.selfdrive.ui.lead_info import INFO_NEUTRAL, SPEED_TAU, LeadInfo, lead_info_color, lead_info_text
 from openpilot.system.ui.lib.text_measure import measure_text_cached
-
-INFO_FULL_KPH = 20.0  # relative speed at which the label reaches full green / red
-INFO_NEUTRAL_KPH = 1.0
-INFO_NEUTRAL = (235, 238, 240)
-INFO_GREEN_SOFT, INFO_GREEN = (190, 240, 205), (40, 255, 110)
-INFO_AMBER, INFO_RED = (255, 175, 60), (255, 55, 55)
-
-
-@dataclass(frozen=True)
-class LeadInfo:
-  """NewUiLeadInfo: the lead's relative speed (lead minus ego, m/s) and distance (m), display only."""
-  d_rel: float
-  v_rel: float
-  metric: bool = True
 
 
 @dataclass(frozen=True)
@@ -30,29 +17,6 @@ class LeadBarTarget:
   track_id: int = -1
   info: LeadInfo | None = None
   bounds: tuple[float, float, float, float] | None = None  # x, y, width, height the label must stay inside
-
-
-def _blend(a, b, t):
-  return tuple(round(x + (y - x) * t) for x, y in zip(a, b, strict=True))
-
-
-def lead_info_color(v_rel_kph: float) -> tuple[int, int, int]:
-  """White near 0; pulling away turns a brighter green, closing in turns amber then red (full at 20 km/h)."""
-  if not math.isfinite(v_rel_kph) or abs(v_rel_kph) <= INFO_NEUTRAL_KPH:
-    return INFO_NEUTRAL
-  t = min(1.0, (abs(v_rel_kph) - INFO_NEUTRAL_KPH) / (INFO_FULL_KPH - INFO_NEUTRAL_KPH))
-  if v_rel_kph > 0:
-    return _blend(INFO_GREEN_SOFT, INFO_GREEN, t)
-  return _blend(INFO_NEUTRAL, INFO_AMBER, t * 2) if t < 0.5 else _blend(INFO_AMBER, INFO_RED, t * 2 - 1)
-
-
-def lead_info_text(info: LeadInfo, v_rel_shown: float) -> tuple[str, str]:
-  speed = v_rel_shown * (3.6 if info.metric else 2.2369363)
-  value = round(speed)
-  speed_text = f"{'+' if value > 0 else ''}{value}{' km/h' if info.metric else ' mph'}"
-  distance = info.d_rel if info.metric else info.d_rel * 3.28084
-  distance_text = f"{distance:.1f} m" if info.metric and distance < 10 else f"{round(distance)}{' m' if info.metric else ' ft'}"
-  return speed_text, distance_text
 
 
 def _label_font():
@@ -67,7 +31,6 @@ class LeadBar:
   FADE_IN = 0.18
   FADE_OUT = 0.20
   POSITION_TAU = 0.10
-  SPEED_TAU = 0.30  # the radar's relative speed jitters; the label must stay readable
   SPEED_SIZE = 17  # drawn x1.16 (FONT_SCALE): about 20 px on the 536x240 screen
   DISTANCE_SIZE = 14
 
@@ -135,7 +98,7 @@ class LeadBar:
     if self._v_rel_shown is None:
       self._v_rel_shown = info.v_rel
     else:
-      self._v_rel_shown += (1.0 - math.exp(-dt / self.SPEED_TAU)) * (info.v_rel - self._v_rel_shown)
+      self._v_rel_shown += (1.0 - math.exp(-dt / SPEED_TAU)) * (info.v_rel - self._v_rel_shown)
 
   def _draw_info(self, x: float, y: float, width: float):
     """Relative speed and distance at the lead's top-right corner (the bar is 0.8 of the car, a car is ~0.6 as
