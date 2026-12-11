@@ -35,6 +35,19 @@ if HARDWARE.get_device_type() == "tizi":
 AudibleAlert = car.CarControl.HUDControl.AudibleAlert
 ButtonType = car.CarState.ButtonEvent.Type
 
+# Voice-only mode (2026-12-12, user request): every beep/chime is silent and
+# only spoken guidance plays. Visual alerts on the screen are unchanged.
+# yellowSignal ("노란불, 감속합니다") is also silent at the user's request.
+VOICE_ALERTS = frozenset({
+  AudibleAlert.laneChange,
+  AudibleAlert.stopStop,
+  AudibleAlert.bsdWarning,
+  AudibleAlert.speedDown,
+  AudibleAlert.stopping,
+  AudibleAlert.trafficError,
+  AudibleAlert.radarCutin,
+})
+
 
 sound_list: dict[int, tuple[str, int | None, float]] = {
   # AudibleAlert, file name, play count (none for infinite)
@@ -201,6 +214,11 @@ class Soundd:
     for sound in sound_list:
       filename, play_count, volume = sound_list[sound]
       path = resolve_sound_path(sound_dir, fallback_dir, filename)
+      if os.path.basename(path) == "prompt.wav" and filename != "prompt.wav":
+        # A missing asset must never fall back to the generic beep: in
+        # voice-only mode that alert stays silent instead.
+        cloudlog.error(f"soundd missing asset {filename}, skipping instead of prompt.wav fallback")
+        continue
       wavefile = wave.open(path, 'r')
 
       #assert wavefile.getnchannels() == 1
@@ -308,9 +326,13 @@ class Soundd:
       new_alert = sm['selfdriveState'].alertSound.raw
       alert_type = sm['selfdriveState'].alertType if new_alert != AudibleAlert.none else ""
       new_alert = self.update_carrot_alert(sm, new_alert)
+      if new_alert not in VOICE_ALERTS:
+        # Voice-only mode: beeps/chimes (engage, prompt, warnings, countdown
+        # numbers, ...) are silent; only spoken guidance plays.
+        new_alert = AudibleAlert.none
       self.update_alert(new_alert, alert_type)
     elif check_selfdrive_timeout_alert(sm):
-      self.update_alert(AudibleAlert.warningImmediate)
+      # Voice-only mode: the selfdrive timeout warning is silent (screen only).
       self.selfdrive_timeout_alert = True
     elif self.selfdrive_timeout_alert:
       self.update_alert(AudibleAlert.none)
@@ -352,9 +374,9 @@ class Soundd:
         self.update_language()
         self.update_volume(sm)
 
-        if cruise_main_toggle.update(sm['carState'].buttonEvents, sm['selfdriveState'].enabled):
-          self.update_alert(AudibleAlert.prompt)
-        else:
+        # Voice-only mode: the cruise-main button press no longer plays the
+        # prompt chime. update() still runs every frame for button tracking.
+        if not cruise_main_toggle.update(sm['carState'].buttonEvents, sm['selfdriveState'].enabled):
           self.get_audible_alert(sm)
 
         rk.keep_time()

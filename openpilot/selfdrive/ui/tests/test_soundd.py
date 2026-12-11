@@ -47,10 +47,10 @@ class TestSoundd:
     soundd.current_volume = volume
     samples = np.array([0.1, -0.3, 0.2, -0.4], dtype=np.float32)
     soundd.loaded_sounds = {alert: samples}
-    sm = _SoundSubMaster(0, selfdrive_updated=True)
-    sm['selfdriveState'].alertSound.raw = alert
-    sm['selfdriveState'].alertType = f'{name}{stage}/permanent'
-    soundd.get_audible_alert(sm)
+    # Voice-only mode (2026-12-12): the DM warning sounds no longer reach the
+    # speaker through get_audible_alert, so route the alert directly here to
+    # test the DM gain math in get_sound_data.
+    soundd.update_alert(alert, f'{name}{stage}/permanent')
     expected = max(0.7, volume) if stage == 2 else 1.
     np.testing.assert_allclose(soundd.get_sound_data(4), samples * expected)
 
@@ -73,9 +73,10 @@ class TestSoundd:
     soundd.update_alert(AudibleAlert.none)
     # Still finish the existing sound using its original DM floor.
     np.testing.assert_allclose(soundd.get_sound_data(4), .7)
-    sm = _SoundSubMaster(11)
-    sm['selfdriveState'].alertType = 'driverDistracted2/permanent'
-    soundd.get_audible_alert(sm)
+    # Voice-only mode (2026-12-12): the countdown (11) promptDistracted no
+    # longer reaches the speaker through get_audible_alert; the same wav
+    # arriving as a different event still drops the DM gain.
+    soundd.update_alert(AudibleAlert.promptDistracted, '')
     assert soundd.current_alert_type == ''
     np.testing.assert_allclose(soundd.get_sound_data(4), .1)
 
@@ -89,7 +90,8 @@ class TestSoundd:
     soundd.get_audible_alert(_SoundSubMaster(10))
 
     assert soundd.carrot_count_down == 10
-    assert soundd.current_alert == AudibleAlert.audio10
+    # Voice-only mode (2026-12-12): the countdown beep is silent.
+    assert soundd.current_alert == AudibleAlert.none
 
   def test_countdown_reset_allows_same_number_for_next_camera(self):
     soundd = Soundd.__new__(Soundd)
@@ -104,7 +106,8 @@ class TestSoundd:
 
     soundd.get_audible_alert(_SoundSubMaster(5))
     assert soundd.carrot_count_down == 5
-    assert soundd.current_alert == AudibleAlert.audio5
+    # Voice-only mode (2026-12-12): the countdown beep is silent.
+    assert soundd.current_alert == AudibleAlert.none
 
   def test_missing_sound_asset_falls_back_to_english_prompt(self, tmp_path):
     sound_dir = tmp_path / "sounds"
@@ -117,8 +120,10 @@ class TestSoundd:
     assert resolve_sound_path(str(sound_dir), str(fallback_dir), "missing.wav") == str(prompt_path)
 
   def test_radar_alert_sound_assets(self):
+    # radarCutin is now its own voice ("앞에 차 조심", 2026-12-11), no longer
+    # the Wayon prompt tone; systemReady still uses the prompt tone.
     expected = {
-      AudibleAlert.radarCutin: ("prompt.wav", 0.356),
+      AudibleAlert.radarCutin: ("audio_radar_cutin.wav", 1.309),
       AudibleAlert.systemReady: ("prompt.wav", 0.356),
     }
     sound_dir = os.path.join(BASEDIR, "openpilot", "selfdrive", "assets", "sounds_eng")
