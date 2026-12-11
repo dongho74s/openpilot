@@ -181,6 +181,9 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     alwaysLateralOff @142;  # carrot: Always Lateral turned off, 3 s notice
     steerSensorsWaiting @143;  # carrot: GM Traverse EBCM sensors not verified since ignition (carState.lateralSensorsNotReady); lateral held off (shown, silent)
     audioSignalYellow @146;  # carrot: yellow-light pre-deceleration started, one voice announcement ("노란불, 감속합니다")
+    audioSpeedCamera @147;  # carrot: speed camera 500 m ahead, one voice announcement ("앞에 카메라 있어요")
+    audioSpeedBump @148;  # carrot: speed bump 150 m ahead, one voice announcement ("방지턱 조심")
+    audioSignalStop @149;  # carrot: red-light stop confirmed, one voice announcement ("신호 정지")
     leadDeparting @144;  # carrot: stopped behind a stopped lead that drove off (selfdrived stop_depart_notice), 3 s notice
     greenLight @145;  # carrot: stopped at a red light with no lead, the planner's model reading turned green, 3 s notice
   }

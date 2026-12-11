@@ -60,6 +60,19 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 
+# Speed-camera voice: announce once when a camera comes within this
+# distance (m). Matches the usual 500 m nav announcement.
+SPEED_CAMERA_VOICE_M = 500
+
+# Speed-bump voice: announce once when a bump comes within this
+# distance (m). The bump slowdown (AutoNaviSpeedBumpTime, default 1 s to
+# reach the 35 km/h bump speed) starts roughly 50-120 m out at city and
+# main-road speeds (60-80 km/h), so 150 m announces a few seconds
+# before the car starts slowing, with the ~1.5 s voice finished well
+# before the bump. At 30 km/h it is ~18 s ahead — early, but the
+# announcement is informational and the latch keeps it to once per bump.
+SPEED_BUMP_VOICE_M = 150
+
 
 class SelfdriveD:
   def __init__(self, CP=None):
@@ -174,6 +187,14 @@ class SelfdriveD:
     # auto-overtake lane-change voice announcement. See
     # update_auto_overtake_events().
     self._desire_prev = log.Desire.none
+    # Speed-camera voice latch: True once "앞에 카메라 있어요" has rung for
+    # the camera ahead; cleared when the target clears so the next camera
+    # announces again. See _update_speed_camera_voice().
+    self._speed_camera_announced = False
+    # Speed-bump voice latch: True once "방지턱 조심" has rung for the bump
+    # ahead; cleared when the target clears so the next bump announces
+    # again. See _update_speed_bump_voice().
+    self._speed_bump_announced = False
 
     self.always_lateral_on: bool | None = None  # last carState Always Lateral seen (None: none yet this run)
     self.stop_depart = StopDepartNotice()
@@ -413,6 +434,8 @@ class SelfdriveD:
           self.events.add(EventName.audioTurn)
         self.atc_type_last = atc_type
     self.update_auto_overtake_events(CS)
+    self._update_speed_camera_voice()
+    self._update_speed_bump_voice()
 
 
     # A hold handed to the parking brake (display-only session from card, Traverse): a 4 s notice
@@ -804,6 +827,53 @@ class SelfdriveD:
       self.AM.alerts.pop('wrongGear/noEntry', None)
     self.AM.add_many(self.sm.frame, alerts)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
+
+  def _update_speed_camera_voice(self):
+    """Announce a speed camera ahead with the "앞에 카메라 있어요" voice,
+    once per camera.
+
+    carrotMan.xSpdDist/xSpdLimit is the same SDI data the camera slowdown
+    uses, so the voice fires exactly when the car is about to slow for a
+    camera (500 m out). The latch keeps it to once per camera and resets
+    when the target clears (passed, or a new target appears far ahead), so
+    the next camera announces again. Type 4 (inside a section-control
+    zone: xSpdDist is the remaining distance to the section end) and 22
+    (speed bump) are not cameras and are excluded.
+    """
+    if not self.sm.alive['carrotMan']:
+      return
+    cam = self.sm['carrotMan']
+    in_range = (cam.xSpdLimit > 0 and 0 < cam.xSpdDist <= SPEED_CAMERA_VOICE_M
+                and cam.xSpdType not in (4, 22))
+    if in_range and not self._speed_camera_announced:
+      self.events.add(EventName.audioSpeedCamera)
+      self._speed_camera_announced = True
+    elif not in_range:
+      self._speed_camera_announced = False
+
+  def _update_speed_bump_voice(self):
+    """Announce a speed bump ahead with the "방지턱 조심" voice,
+    once per bump.
+
+    carrotMan.xSpdDist/xSpdLimit is the same SDI data the bump slowdown
+    uses (type 22, set in _update_sdi when autoNaviSpeedCtrlMode >= 2 and
+    the road is not a highway), so the voice fires exactly when the car
+    is about to slow for a bump (150 m out). The latch keeps it to once
+    per bump and resets when the target clears (passed, or a new target
+    appears far ahead), so the next bump announces again. Only type 22
+    reaches this event; cameras, section-control zones and anything else
+    never ring here.
+    """
+    if not self.sm.alive['carrotMan']:
+      return
+    bump = self.sm['carrotMan']
+    in_range = (bump.xSpdType == 22 and bump.xSpdLimit > 0
+                and 0 < bump.xSpdDist <= SPEED_BUMP_VOICE_M)
+    if in_range and not self._speed_bump_announced:
+      self.events.add(EventName.audioSpeedBump)
+      self._speed_bump_announced = True
+    elif not in_range:
+      self._speed_bump_announced = False
 
   def update_auto_overtake_events(self, CS):
     """Announce an automatic lane change with the "차선변경 합니다" voice,

@@ -1255,11 +1255,33 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # ("노란불, 감속합니다"). Added on the prepare-entry frame only, like
   # audioLaneChange; the prepare module's own entry latch keeps it once
   # per yellow event, and the yellow->red handover does not re-enter.
+  # Red-light stop confirmed: one voice announcement ("신호 정지") per
+  # stop, from the prepare-kind transition in carrot_functions.py. Fires
+  # when the stop plan becomes a red stop (red entry, or a yellow->red
+  # handover); the latch there keeps it once per stop sequence. Reuses
+  # the previously unassigned AudibleAlert.trafficError.
+  EventName.audioSignalStop: {
+     ET.WARNING: EngagementAlert(AudibleAlert.trafficError),
+  },
   EventName.audioSignalYellow: {
      ET.WARNING: EngagementAlert(AudibleAlert.yellowSignal),
   },
   EventName.audioTurn: {
      ET.WARNING: EngagementAlert(AudibleAlert.audioTurn),
+  },
+  # Speed camera ahead: one voice announcement ("앞에 카메라 있어요") per
+  # camera, from _update_speed_camera_voice in selfdrived.py. The latch
+  # there keeps it once per approach; section-control and speed-bump
+  # targets never reach this event.
+  EventName.audioSpeedCamera: {
+     ET.WARNING: EngagementAlert(AudibleAlert.speedDown),
+  },
+  # Speed bump ahead: one voice announcement ("방지턱 조심") per bump,
+  # from _update_speed_bump_voice in selfdrived.py. The latch there keeps
+  # it once per approach; only type-22 (speed bump) targets reach this
+  # event. Reuses the previously unassigned AudibleAlert.stopping.
+  EventName.audioSpeedBump: {
+     ET.WARNING: EngagementAlert(AudibleAlert.stopping),
   },
   # Silent: the high beep came with nothing on screen, mostly while slowing for a light that
   # turned green, and drivers could not tell what it was. Kept for logs; the start/stop

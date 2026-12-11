@@ -48,10 +48,91 @@ identical in `sounds`, `sounds_eng` and `sounds_chs`). It was first
 recorded in the assistant's Aria voice, then re-recorded in the brighter
 voice the user picked ("호기심 많은 빗방울", 1.56 s).
 `wayon_audio.json` records it as a self-mapped custom source and the
-asset test allows this one exception. All other sounds stay Wayon tones;
-the 2026-10-26 non-verbal selection is otherwise unchanged. The trigger
+asset test allows this one exception. The trigger
 itself (desire flip in `update_auto_overtake_events`, all automatic
 changes except the driver's own lever change) is unchanged.
+
+## Exception: collision + blindspot voices (2026-12-11)
+
+While doing the voice work the user asked to change two more alerts the
+same way, in the same voice ("호기심 많은 빗방울"):
+
+- `audio_stopstop.wav` now says "브레이크 브레이크" (1.64 s). It is the
+  FCW/AEB collision warning (`AudibleAlert.stopStop`, `soundd.py`),
+  previously the urgent Wayon `warning_immediate` tone. The 2026-10-26
+  note above ("`stopStop` ... plays the urgent Wayon tone, not a spoken
+  phrase") is superseded by this change.
+- `audio_car_watchout.wav` now says "옆 차 조심하세요" (1.64 s). It is
+  the blindspot warning (`AudibleAlert.bsdWarning`, e.g.
+  `EventName.laneChangeBlocked`), previously the Wayon `prompt` tone.
+
+Both are 48 kHz mono PCM16, identical in `sounds`, `sounds_eng` and
+`sounds_chs`, self-mapped custom sources in `wayon_audio.json`, and
+allowed by the asset test. Triggers are unchanged; only the sound files
+changed.
+
+## Exception: speed-camera voice (2026-12-11)
+
+`audio_speed_down.wav` now says "앞에 카메라 있어요" (2.07 s, calm,
+recorded at speed 97 in the same "호기심 많은 빗방울" voice). It is
+wired to a new one-per-camera warning: `EventName.audioSpeedCamera`
+(`log.capnp` @147) → `AudibleAlert.speedDown`, fired by
+`SelfdriveD._update_speed_camera_voice` when `carrotMan.xSpdDist` comes
+within 500 m of a camera — the same SDI data the camera slowdown uses,
+so the voice fires exactly when the car is about to slow for a camera.
+A latch keeps it to once per camera and resets when the target clears.
+Section-control zones (type 4) and speed bumps (type 22) are excluded.
+The previously unassigned `AudibleAlert.speedDown` is now used, and the
+file is a self-mapped custom source in `wayon_audio.json`, allowed by
+the asset test. The remaining sounds stay Wayon tones; the 2026-10-26
+non-verbal selection is otherwise unchanged.
+
+## Exception: speed-bump voice (2026-12-11)
+
+`audio_speed_bump.wav` now says "방지턱 조심" (1.54 s, calm, recorded
+at speed 97 in the same "호기심 많은 빗방울" voice). It is wired to a
+new one-per-bump warning: `EventName.audioSpeedBump` (`log.capnp` @148)
+→ `AudibleAlert.stopping`, fired by
+`SelfdriveD._update_speed_bump_voice` when `carrotMan.xSpdDist` comes
+within 150 m of a speed bump (type 22) — the same SDI data the bump
+slowdown uses, so the voice fires a few seconds before the car starts
+slowing for the bump. A latch keeps it to once per bump and resets when
+the target clears. The previously unassigned `AudibleAlert.stopping` is
+now used, and the file is a self-mapped custom source in
+`wayon_audio.json`, allowed by the asset test. Like the camera voice, it
+needs the camera speed control (autoNaviSpeedCtrlMode >= 2) on and a
+non-highway road for the SDI data to arrive at all.
+
+## Exception: red-stop voice (2026-12-11)
+
+`audio_signal_stop.wav` now says "신호 정지" (1.46 s, firm and clear,
+recorded at speed 105 in the same "호기심 많은 빗방울" voice). The user
+corrected the wording from the provisional "빨간불 정지". It is wired
+to a new one-per-stop warning: `EventName.audioSignalStop` (`log.capnp`
+@149) → `AudibleAlert.trafficError`, fired from the stop-preparation
+path in `carrot_functions.py` when the stop plan becomes a red stop —
+either the preparation enters as red, or a yellow preparation hands
+over to red. It replaces the generic traffic-sign beep for red stops
+(the yellow voice already did the same for yellow entry). A latch
+keeps it to once per stop sequence and clears when the preparation
+ends, so it never repeats while waiting at the light and announces
+again at the next red stop. The previously unassigned
+`AudibleAlert.trafficError` is now used, and the file is a self-mapped
+custom source in `wayon_audio.json`, allowed by the asset test.
+
+## Exception: cut-in voice (2026-12-11)
+
+`audio_radar_cutin.wav` now says "앞에 차 조심" (1.88 s, clear and
+cautionary, recorded at speed 103 in the same "호기심 많은 빗방울"
+voice). The user chose this final wording; the provisional "끼어드는
+차 조심하세요" was re-recorded. No new event was needed: the existing
+`EventName.radarCutin` → `AudibleAlert.radarCutin` path (cut-in
+detection in `cutin_alert.py`, fired once per newly detected cut-in
+vehicle) now plays this voice instead of the Wayon `prompt` tone. The
+soundd count stays 1, so one cut-in rings once even if the vehicle
+stays alongside; a different vehicle cutting in rings again. The file
+is a self-mapped custom source in `wayon_audio.json`, allowed by the
+asset test.
 
 `openpilot/selfdrive/assets/sounds/wayon_audio.json` records the complete
 mapping, source commit, SHA256, byte lengths and PCM properties. Every file

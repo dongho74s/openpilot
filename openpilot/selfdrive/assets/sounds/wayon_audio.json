@@ -21,14 +21,17 @@
     "audio_8.wav": "prompt_single_low.wav",
     "audio_9.wav": "prompt_single_low.wav",
     "audio_auto_hold.wav": "prompt_single_low.wav",
-    "audio_car_watchout.wav": "prompt.wav",
+    "audio_car_watchout.wav": "audio_car_watchout.wav",
     "audio_disengage.wav": "disengage.wav",
     "audio_engage.wav": "engage.wav",
     "audio_lane_change.wav": "audio_lane_change.wav",
     "audio_lanechange.wav": "prompt_single_low.wav",
-    "audio_speed_down.wav": "prompt.wav",
+    "audio_radar_cutin.wav": "audio_radar_cutin.wav",
+    "audio_signal_stop.wav": "audio_signal_stop.wav",
+    "audio_speed_bump.wav": "audio_speed_bump.wav",
+    "audio_speed_down.wav": "audio_speed_down.wav",
     "audio_stopping.wav": "prompt_single_low.wav",
-    "audio_stopstop.wav": "warning_immediate.wav",
+    "audio_stopstop.wav": "audio_stopstop.wav",
     "audio_traffic_error.wav": "refuse.wav",
     "audio_turn.wav": "prompt_single_low.wav",
     "audio_turn2.wav": "prompt_single_low.wav",
@@ -161,9 +164,69 @@
       "sample_rate": 48000,
       "channels": 1,
       "sample_width": 2
+    },
+    "audio_stopstop.wav": {
+      "path": "selfdrive/assets/sounds/audio_stopstop.wav",
+      "sha256": "afb6c775ed74aa64da70d1c2c2dc38c10019deaefdcbfe7fb21f0b64de761ac8",
+      "bytes": 100424,
+      "frames": 50190,
+      "sample_rate": 48000,
+      "channels": 1,
+      "sample_width": 2
+    },
+    "audio_car_watchout.wav": {
+      "path": "selfdrive/assets/sounds/audio_car_watchout.wav",
+      "sha256": "f9772c33e58b8b294cf3153b5cd64248e6fd8bc9c9d4d55bb617a94d5e285f78",
+      "bytes": 146360,
+      "frames": 73158,
+      "sample_rate": 48000,
+      "channels": 1,
+      "sample_width": 2
+    },
+    "audio_speed_down.wav": {
+      "path": "selfdrive/assets/sounds/audio_speed_down.wav",
+      "sha256": "86269b3c33c9b1ff6a23dfbb11747006e28df30191a5a8339b9bf33a5a19eb9f",
+      "bytes": 151932,
+      "frames": 75944,
+      "sample_rate": 48000,
+      "channels": 1,
+      "sample_width": 2
+    },
+    "audio_speed_bump.wav": {
+      "path": "selfdrive/assets/sounds/audio_speed_bump.wav",
+      "sha256": "cf365f28a5325d1cd831d1d5a522580db20d233bfcb742a66ddd76ff5bc4e592",
+      "bytes": 130604,
+      "frames": 65280,
+      "sample_rate": 48000,
+      "channels": 1,
+      "sample_width": 2
+    },
+    "audio_signal_stop.wav": {
+      "path": "selfdrive/assets/sounds/audio_signal_stop.wav",
+      "sha256": "d24e4e62bcc9c345b3c24731774a142fccf94df06e63c656432a3930eb9493ea",
+      "bytes": 100424,
+      "frames": 50190,
+      "sample_rate": 48000,
+      "channels": 1,
+      "sample_width": 2
+    },
+    "audio_radar_cutin.wav": {
+      "path": "selfdrive/assets/sounds/audio_radar_cutin.wav",
+      "sha256": "8d0187de8559fc7a7429c0ea5cf2ebaf1e1b5ef4e3b1a229c7d7c2115a836971",
+      "bytes": 125684,
+      "frames": 62820,
+      "sample_rate": 48000,
+      "channels": 1,
+      "sample_width": 2
     }
   },
   "custom_voices": {
-    "audio_lane_change.wav": "Custom voice saying '차선변경 합니다' (2026-12-11, user request). Re-recorded in the brighter voice the user picked ('호기심 많은 빗방울'). Not a Wayon tone; the 2026-10-26 non-verbal selection is kept for all other sounds."
+    "audio_lane_change.wav": "Custom voice saying '차선변경 합니다' (2026-12-11, user request). Re-recorded in the brighter voice the user picked ('호기심 많은 빗방울'). Not a Wayon tone; the 2026-10-26 non-verbal selection is kept for all other sounds.",
+    "audio_stopstop.wav": "Custom voice saying '브레이크 브레이크' (2026-12-11, user request). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 140 (2026-12-11, the user said the first take sounded too slow/drawling). FCW/AEB collision warning; was a Wayon warning_immediate tone.",
+    "audio_car_watchout.wav": "Custom voice saying '옆 차 조심하세요' (2026-12-11, user request). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 130 (2026-12-11, the user said the first take sounded too slow/drawling). Blindspot warning; was a Wayon prompt tone.",
+    "audio_speed_down.wav": "Custom voice saying '앞에 카메라 있어요' (2026-12-11, user request). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 120 (2026-12-11, the user said the first take sounded too slow/drawling). Speed-camera approach warning (new EventName.audioSpeedCamera, one announcement per camera); was a Wayon prompt tone and its AudibleAlert.speedDown was unassigned.",
+    "audio_speed_bump.wav": "Custom voice saying '방지턱 조심' (2026-12-11, user request). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 125 (2026-12-11, the user said the first take sounded too slow/drawling). Speed-bump approach warning (new EventName.audioSpeedBump, one announcement per bump, 150 m out); was a Wayon prompt tone and its AudibleAlert.stopping was unassigned.",
+    "audio_signal_stop.wav": "Custom voice saying '신호 정지' (2026-12-11, user request; the user corrected the wording from '빨간불 정지'). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 140 (2026-12-11, the user said the first take sounded too slow/drawling). Red-light stop warning (new EventName.audioSignalStop, one announcement per stop); replaces the generic traffic-sign beep for red stops and its AudibleAlert.trafficError was unassigned.",
+    "audio_radar_cutin.wav": "Custom voice saying '앞에 차 조심' (2026-12-11, user request; final wording chosen by the user, replacing the provisional '끼어드는 차 조심하세요'). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 130 (2026-12-11, the user said the first take sounded too slow/drawling). Cut-in vehicle warning (existing EventName.radarCutin / AudibleAlert.radarCutin); was a Wayon prompt tone."
   }
 }

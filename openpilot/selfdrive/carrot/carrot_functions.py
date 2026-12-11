@@ -160,6 +160,12 @@ class CarrotPlanner:
     self.stop_prepare = stop_prepare if stop_prepare is not None else self._prepare_runtime.prepare
     self.prepare_decision = None
     self.prepare_control_active = False
+    # Red-stop voice ("신호 정지") latch: True once the voice has rung
+    # for the current stop sequence; cleared when the preparation ends
+    # so the next red stop announces again. _prepare_kind_prev tracks
+    # the previous frame's prepare colour for the yellow->red handover.
+    self._signal_stop_announced = False
+    self._prepare_kind_prev = 'none'
     # A flashing yellow means the signal is off: never stop for it, only slow
     # to 70% of the set cruise speed. Set from the prepare decision each frame.
     self.yellow_flashing_active = False
@@ -907,14 +913,32 @@ class CarrotPlanner:
       if self.prepare_decision.entered:
         # Yellow entry gets its own voice announcement ("노란불,
         # 감속합니다") instead of the generic signal-changed beep; red
-        # entry keeps the beep. The prepare module's entry latch (with its
-        # 10 s cooldown) fires this once per yellow event, and the
-        # yellow->red handover does not re-enter, so the voice never
-        # repeats for one stop sequence.
+        # entry gets the red-stop voice ("신호 정지") the same way. The
+        # prepare module's entry latch (with its 10 s cooldown) fires
+        # this once per entry.
         if self.prepare_decision.prepare_kind == 'yellow':
           self.events.add(EventName.audioSignalYellow)
+        elif self.prepare_decision.prepare_kind == 'red':
+          self.events.add(EventName.audioSignalStop)
+          self._signal_stop_announced = True
         else:
           self.events.add(EventName.trafficSignChanged)
+      # Yellow->red handover: the stop plan continues into a red stop
+      # (same priority key, preparation never drops), so the red-stop
+      # voice fires here too, once per stop sequence. The latch clears
+      # when the preparation ends, so the next red stop announces again.
+      # While waiting at the light the preparation cannot re-enter
+      # (speed too low / model stopping), so the voice never repeats
+      # during one wait.
+      if (self.prepare_decision.active
+          and self.prepare_decision.prepare_kind == 'red'
+          and self._prepare_kind_prev == 'yellow'
+          and not self._signal_stop_announced):
+        self.events.add(EventName.audioSignalStop)
+        self._signal_stop_announced = True
+      if not self.prepare_decision.active:
+        self._signal_stop_announced = False
+      self._prepare_kind_prev = self.prepare_decision.prepare_kind
       if self._prepare_runtime is not None:
         self._prepare_runtime.record_prepare(self.prepare_decision)
       # Flashing yellow: the signal is off, so never stop for it. Slow to 70%

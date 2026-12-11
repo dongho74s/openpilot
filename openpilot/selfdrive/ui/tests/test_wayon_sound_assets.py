@@ -24,11 +24,21 @@ def test_pinned_upstream_and_complete_language_mapping():
   assert MANIFEST['commit'] == 'da8cda353ec2a16bcc6d3d870f54137b809af3ff'
   assert MANIFEST['repository'] == 'https://github.com/leehyuk1108/Wayon'
   assert set(MANIFEST['directories']) == {'sounds', 'sounds_eng', 'sounds_chs'}
-  assert len(MANIFEST['mapping']) == 42
-  assert len(MANIFEST['sources']) == 12
+  assert len(MANIFEST['mapping']) == 45
+  assert len(MANIFEST['sources']) == 18
   for source in MANIFEST['sources']:
     assert MANIFEST['mapping'][source] == source
-  assert MANIFEST['mapping']['audio_stopstop.wav'] == 'warning_immediate.wav'
+  # audio_stopstop.wav / audio_car_watchout.wav / audio_speed_down.wav /
+  # audio_speed_bump.wav / audio_signal_stop.wav / audio_radar_cutin.wav
+  # are custom voices (2026-12-11, user request, same '호기심 많은
+  # 빗방울' voice as the lane-change voice), not Wayon tones; they map to
+  # themselves like the other direct-copy sources.
+  assert MANIFEST['mapping']['audio_stopstop.wav'] == 'audio_stopstop.wav'
+  assert MANIFEST['mapping']['audio_car_watchout.wav'] == 'audio_car_watchout.wav'
+  assert MANIFEST['mapping']['audio_speed_down.wav'] == 'audio_speed_down.wav'
+  assert MANIFEST['mapping']['audio_speed_bump.wav'] == 'audio_speed_bump.wav'
+  assert MANIFEST['mapping']['audio_signal_stop.wav'] == 'audio_signal_stop.wav'
+  assert MANIFEST['mapping']['audio_radar_cutin.wav'] == 'audio_radar_cutin.wav'
   assert MANIFEST['mapping']['audio_auto_hold.wav'] == 'prompt_single_low.wav'
   # audio_lane_change.wav is a custom Aria voice (2026-12-11, user request),
   # not a Wayon tone; it maps to itself like the other direct-copy sources.
@@ -116,6 +126,14 @@ def test_production_decoder_and_hardware_specific_engage(player):
   assert routes[AudibleAlert.engage] == (f'engage{suffix}.wav', 1, gain / 100.)
   assert routes[AudibleAlert.disengage] == (f'disengage{suffix}.wav', 1, gain / 100.)
   assert routes[AudibleAlert.stopStop][:2] == ('audio_stopstop.wav', None)
+  # Speed-bump voice ("방지턱 조심", 2026-12-11) and red-stop voice
+  # ("신호 정지", 2026-12-11) reuse previously unassigned slots; the
+  # cut-in voice ("앞에 차 조심", 2026-12-11) replaces the prompt tone on
+  # the existing radarCutin slot. All three are full-length voice files
+  # (None = play to the end, count 1 for the cut-in).
+  assert routes[AudibleAlert.stopping][:2] == ('audio_speed_bump.wav', None)
+  assert routes[AudibleAlert.trafficError][:2] == ('audio_signal_stop.wav', None)
+  assert routes[AudibleAlert.radarCutin][:2] == ('audio_radar_cutin.wav', 1)
   directory = {'ko': 'sounds', 'en': 'sounds_eng', 'zh-CHS': 'sounds_chs'}[lang]
   assert set(obj.loaded_sounds) == set(routes)
   for alert, (filename, _, volume) in routes.items():
@@ -166,12 +184,19 @@ def test_urgent_alert_interrupts_one_shot_without_reusing_dm_gain(player):
   samples = obj.loaded_sounds[AudibleAlert.warningImmediate]
   np.testing.assert_allclose(obj.get_sound_data(len(samples)), samples)
   obj.update_alert(AudibleAlert.stopStop, 'fcw/permanent')
-  np.testing.assert_allclose(obj.get_sound_data(len(samples)), samples * .2)
+  # stopStop is now its own voice ("브레이크 브레이크", 2026-12-11), no
+  # longer the same Wayon tone as warningImmediate: the interrupt still
+  # drops back to the normal volume instead of reusing DM stage-3 gain.
+  stop_samples = obj.loaded_sounds[AudibleAlert.stopStop]
+  np.testing.assert_allclose(obj.get_sound_data(len(stop_samples)), stop_samples * .2)
 
 
 def test_cutin_text_duration_does_not_repeat_its_chime(player):
   obj, routes, *_ = player
-  assert routes[AudibleAlert.radarCutin][:2] == ('prompt.wav', 1)
+  # radarCutin is now its own voice ("앞에 차 조심", 2026-12-11), no
+  # longer the Wayon prompt tone; count 1 still means the 2 s alert
+  # plays the voice once and then stays silent.
+  assert routes[AudibleAlert.radarCutin][:2] == ('audio_radar_cutin.wav', 1)
   samples = obj.loaded_sounds[AudibleAlert.radarCutin]
   outputs = []
   for _ in range(40):  # Two seconds of repeated 20 Hz UI state publications.

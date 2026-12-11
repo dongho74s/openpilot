@@ -53,12 +53,12 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.longDisengaged: ("tici_disengaged.wav", None, MAX_VOLUME),
   AudibleAlert.trafficSignGreen: ("traffic_sign_green.wav", None, MAX_VOLUME),
   AudibleAlert.trafficSignChanged: ("traffic_sign_changed.wav", None, MAX_VOLUME),
-  AudibleAlert.trafficError: ("audio_traffic_error.wav", None, MAX_VOLUME),
+  AudibleAlert.trafficError: ("audio_signal_stop.wav", None, MAX_VOLUME),
   AudibleAlert.bsdWarning: ("audio_car_watchout.wav", None, MAX_VOLUME),
   AudibleAlert.laneChange: ("audio_lane_change.wav", None, MAX_VOLUME),
   AudibleAlert.yellowSignal: ("audio_yellow_signal.wav", None, MAX_VOLUME),
   AudibleAlert.stopStop: ("audio_stopstop.wav", None, MAX_VOLUME),
-  AudibleAlert.stopping: ("audio_stopping.wav", None, MAX_VOLUME),
+  AudibleAlert.stopping: ("audio_speed_bump.wav", None, MAX_VOLUME),
   AudibleAlert.autoHold: ("audio_auto_hold.wav", None, MAX_VOLUME),
   AudibleAlert.engage2: ("audio_engage.wav", None, MAX_VOLUME),
   AudibleAlert.disengage2:  ("audio_disengage.wav", None, MAX_VOLUME),
@@ -75,7 +75,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.audio8: ("audio_8.wav", None, MAX_VOLUME),
   AudibleAlert.audio9: ("audio_9.wav", None, MAX_VOLUME),
   AudibleAlert.audio10: ("audio_10.wav", None, MAX_VOLUME),
-  AudibleAlert.radarCutin: ("prompt.wav", 1, MAX_VOLUME),
+  AudibleAlert.radarCutin: ("audio_radar_cutin.wav", 1, MAX_VOLUME),
   AudibleAlert.systemReady: ("prompt.wav", 1, MAX_VOLUME),
 }
 if HARDWARE.get_device_type() == "tizi":
