@@ -69,7 +69,8 @@ def destination(value):
 
 def navigation_source():
   value = get_param_value('CarrotNaviSource', 0)
-  return {'0': 'network', '1': 'navdy'}.get(str(value), 'unknown')
+  # 2 (Bluetooth: the phone apps without a HUD) comes through the Navdy bridge as Navdy guidance
+  return {'0': 'network', '1': 'navdy', '2': 'navdy'}.get(str(value), 'unknown')
 
 
 def stored_destination():

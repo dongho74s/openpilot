@@ -3,14 +3,14 @@ import { mappingButtons, gestureToken, splitGesture, learnEvents, REMOTE_ACTIONS
 const WORDS = {
   ko: {
     close: "닫기",
-    help: "정차하고 크루즈를 해제한 상태에서 설정하세요. 매핑을 켜면 해당 장치의 원래 터치·키보드·볼륨 입력을 차단합니다. 차로변경은 기존 속도·측후방·조향 조건을 따릅니다. 휴대폰은 Navdy 없이 폰 내비 정보를 받는 '폰 직접' 연결용으로 페어링합니다. 통화·오디오·인터넷 공유는 되지 않습니다.",
+    help: "정차하고 크루즈를 해제한 상태에서 설정하세요. 매핑을 켜면 해당 장치의 원래 터치·키보드·볼륨 입력을 차단합니다. 차로변경은 기존 속도·측후방·조향 조건을 따릅니다. 휴대폰은 Navdy 없이 폰 내비 정보를 블루투스로 받는 연결용으로 페어링합니다. 통화·오디오·인터넷 공유는 되지 않습니다.",
     phoneSteps: ["휴대폰에 Navdy 브리지 앱이 깔려 있고 블루투스가 켜져 있는지 확인합니다.",
       "‘휴대폰 추가’의 ‘찾기 허용’을 누른 뒤(2분 동안), 휴대폰 블루투스 설정의 ‘새 기기 연결’(기기 검색)에서 이 콤마 이름을 누릅니다. 휴대폰에서 콤마가 안 보이면 반대로 합니다. 휴대폰의 ‘새 기기 연결’ 화면을 15초쯤 열어 둔 채 ‘주변 장치’의 ‘검색’을 누르고, 목록에 휴대폰 이름이 보이면 ‘페어링’을 누릅니다.",
       "휴대폰과 이 화면에 같은 6자리 숫자가 뜨면 휴대폰에서 ‘페어링’을, 여기서 ‘확인’을 30초 안에 누릅니다. 이 화면이 휴대폰에 있으면 휴대폰 창부터 누르고 돌아와 확인을 누르세요.",
-      "시스템 설정의 ‘Navdy 연결 방식’을 ‘폰 직접 (Navdy 없음)’으로 두고 티맵이나 네이버지도를 켜면 몇 초 뒤 자동으로 연결됩니다."],
+      "시스템 → 내비 입력을 ‘블루투스’로 두고 티맵이나 네이버지도를 켜면 몇 초 뒤 자동으로 연결됩니다."],
     phone: "휴대폰", unbonded: "페어링 정보가 저장되지 않았습니다. 다시 페어링하세요", repair: "다시 페어링",
-    navdyApp: "브리지 앱 서비스 있음", linkOn: "내비 연결됨 (폰 직접)", linkWait: "내비 연결 대기 중",
-    modeHint: "폰 직접으로 쓰려면 시스템 설정의 ‘Navdy 연결 방식’을 ‘폰 직접 (Navdy 없음)’으로 바꾸세요.",
+    navdyApp: "브리지 앱 서비스 있음", linkOn: "내비 연결됨 (블루투스)", linkWait: "내비 연결 대기 중",
+    modeHint: "이 폰에서 블루투스로 내비를 받으려면 시스템 → 내비 입력을 ‘블루투스’로 바꾸세요.",
     pairing: "페어링 중… 상대 장치의 확인 창도 눌러 주세요", pairedPhone: "휴대폰을 페어링했습니다", pairedDone: "페어링했습니다", pairFailed: "페어링 실패",
     confirmCode: "휴대폰(상대 장치)에 뜬 숫자가 아래와 같으면 30초 안에 확인을 누르세요.",
     pair: "페어링", connect: "연결", disconnect: "연결 해제", forget: "등록 해제", paired: "페어링됨", connected: "연결됨",
@@ -37,14 +37,14 @@ const WORDS = {
   },
   en: {
     close: "Close",
-    help: "Configure while stationary with cruise disengaged. Enabling a mapping captures this device's original touch, keyboard and volume input. Lane changes retain existing speed, blind-spot and steering conditions. Phones pair for the phone direct link, which reads phone navigation without a Navdy; calls, audio and networking are not provided.",
+    help: "Configure while stationary with cruise disengaged. Enabling a mapping captures this device's original touch, keyboard and volume input. Lane changes retain existing speed, blind-spot and steering conditions. Phones pair for the Bluetooth navigation link, which reads phone navigation without a Navdy; calls, audio and networking are not provided.",
     phoneSteps: ["Check that the Navdy bridge app is installed on the phone and its Bluetooth is on.",
       "Press ‘Allow’ on ‘Add a phone’ (for 2 minutes), then tap this comma's name under ‘Pair new device’ in the phone's Bluetooth settings. If the phone does not list the comma, do it the other way round: keep the phone's ‘Pair new device’ screen open for about 15 seconds while pressing ‘Scan’ under Nearby devices, then press ‘Pair’ when the phone's name appears.",
       "When the phone and this page show the same 6-digit number, press ‘Pair’ on the phone and ‘Confirm’ here within 30 seconds. If this page is on that phone, answer the phone's window first, then come back and confirm.",
-      "Set ‘Navdy Connection Mode’ in the system settings to ‘Phone direct (no Navdy)’ and open TMAP or Naver; the link starts a few seconds later."],
+      "Set System > Navigation Input to ‘Bluetooth’ and open TMAP or Naver; the link starts a few seconds later."],
     phone: "Phone", unbonded: "The pairing was not stored. Pair again", repair: "Pair again",
-    navdyApp: "Bridge app service seen", linkOn: "Navigation linked (phone direct)", linkWait: "Waiting for the navigation link",
-    modeHint: "For phone direct, set ‘Navdy Connection Mode’ in the system settings to ‘Phone direct (no Navdy)’.",
+    navdyApp: "Bridge app service seen", linkOn: "Navigation linked (Bluetooth)", linkWait: "Waiting for the navigation link",
+    modeHint: "To take navigation from this phone over Bluetooth, set System > Navigation Input to ‘Bluetooth’.",
     pairing: "Pairing… also answer the other device's prompt", pairedPhone: "Phone paired", pairedDone: "Paired", pairFailed: "Pairing failed",
     confirmCode: "If the phone (other device) shows the number below, press Confirm within 30 seconds.",
     pair: "Pair", connect: "Connect", disconnect: "Disconnect", forget: "Forget", paired: "Paired", connected: "Connected",
@@ -195,7 +195,7 @@ function renderMappings() {
 }
 function deviceRow(device) {
   const phone = isPhone(device), unbonded = device.paired && device.bonded === false;
-  const stored = state.config.devices[device.address], mode = state.navdy?.mode;
+  const stored = state.config.devices[device.address], direct = state.navdy?.phoneDirect === true;
   const row = element("div", null, "bt-row"), main = element("div", null, "bt-row__main");
   main.append(element("strong", device.name || device.address, "bt-row__head"));
   main.append(element("span", [!device.paired && phone && t("phone"), device.paired ? t(device.connected ? "connected" : "paired") : device.address,
@@ -204,8 +204,8 @@ function deviceRow(device) {
   if (phone && device.paired) {
     // Paired without a stored link key (an adapter that was not pairable): gone after a disconnect or reboot.
     const link = state.navdy?.phoneLink;   // the phone the bridge is talking to now, by address
-    const linked = mode === 3 && link?.connected && String(link.peer || "").toUpperCase() === device.address.toUpperCase();
-    main.append(element("span", mode === 3 ? t(linked ? "linkOn" : "linkWait") : t("modeHint"), `bt-row__note${linked ? " is-ok" : ""}`));
+    const linked = direct && link?.connected && String(link.peer || "").toUpperCase() === device.address.toUpperCase();
+    main.append(element("span", direct ? t(linked ? "linkOn" : "linkWait") : t("modeHint"), `bt-row__note${linked ? " is-ok" : ""}`));
   }
   if (unbonded) main.append(element("span", t("unbonded"), "bt-row__note is-warn"));
   if (device.paired) {

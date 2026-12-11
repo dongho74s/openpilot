@@ -60,28 +60,31 @@ def test_actual_catalog_exposes_localized_select_next_to_navigation_source(setti
       modes = [item for item in definitions if item["name"] == KEY]
       assert len(modes) == 1
       mode = modes[0]
-      assert (mode["control"], mode["min"], mode["max"], mode["default"], mode["unit"]) == ("select", 0, 3, 0, 1)
+      # Phone direct (3) moved to the navigation input (CarrotNaviSource 2, Bluetooth) on 2026-12-11
+      assert (mode["control"], mode["min"], mode["max"], mode["default"], mode["unit"]) == ("select", 0, 2, 0, 1)
       assert params.infer_type_from_setting(mode) == "int"
       assert mode["options"] == {
-        "ko": ["\uae30\uc874 \uc124\uc815", "\uc720\uc120 USB", "\ubb34\uc120 Bluetooth", "\ud3f0 \uc9c1\uc811 (Navdy \uc5c6\uc74c)"],
-        "en": ["Existing configuration", "Wired USB", "Wireless Bluetooth", "Phone direct (no Navdy)"],
-        "zh": ["\u73b0\u6709\u914d\u7f6e", "\u6709\u7ebf USB", "\u65e0\u7ebf Bluetooth", "\u624b\u673a\u76f4\u8fde\uff08\u65e0 Navdy\uff09"],
+        "ko": ["\uae30\uc874 \uc124\uc815", "\uc720\uc120 USB", "\ubb34\uc120 Bluetooth"],
+        "en": ["Existing configuration", "Wired USB", "Wireless Bluetooth"],
+        "zh": ["\u73b0\u6709\u914d\u7f6e", "\u6709\u7ebf USB", "\u65e0\u7ebf Bluetooth"],
       }
       assert all(mode[field] for field in ("title", "descr", "etitle", "edescr", "ctitle", "cdescr"))
-      for field in ("descr", "edescr", "cdescr"):
-        assert all(text in mode[field] for text in ("0:", "1:", "2:", "3:", "USB", "Bluetooth", "Jetson", "5"))
+      for field, lang in (("descr", "ko"), ("edescr", "en"), ("cdescr", "zh")):
+        assert all(text in mode[field] for text in (*mode["options"][lang], "USB", "Bluetooth", "Jetson", "5", "Navdy HUD"))
       assert "briefly interrupt" in mode["edescr"] and "while parked" in mode["edescr"]
       assert "in-progress connection attempt may delay" in mode["edescr"]
       sections = [section for category in payload["categories"] for group in category["groups"]
                   for section in group["sections"] if KEY in section["items"]]
       assert len(sections) == 1
       items = sections[0]["items"]
-      assert items[items.index("CarrotNaviSource") + 1] == KEY
+      assert items == ["CarrotNaviSource", KEY, "NavdyAmbientModule"]
       source = next(item for item in definitions if item["name"] == "CarrotNaviSource")
-      assert (source["min"], source["max"], source["default"], source["unit"]) == (0, 1, 0, 1)
-      assert "control" not in source
-      assert all("Bluetooth" in source[field] for field in ("descr", "edescr", "cdescr"))
-      assert "Restart comma" in source["edescr"]
+      assert (source["min"], source["max"], source["default"], source["unit"]) == (0, 2, 0, 1)
+      assert source["control"] == "select"
+      assert source["options"]["ko"] == ["\ub124\ud2b8\uc6cc\ud06c", "Navdy HUD", "\ube14\ub8e8\ud22c\uc2a4"]
+      assert params.infer_type_from_setting(source) == "int"
+      assert all("Navdy HUD" in source[field] for field in ("descr", "edescr", "cdescr"))
+      assert "restart comma" in source["edescr"]
       assert "Network guidance is excluded" in source["edescr"]
       assert "Music and time sync remain available" in source["edescr"]
 
@@ -93,7 +96,7 @@ def test_actual_catalog_exposes_localized_select_next_to_navigation_source(setti
   asyncio.run(run())
 
 
-@pytest.mark.parametrize("value", [0, 1, 2, 3, "0", "1", "2", "3"])
+@pytest.mark.parametrize("value", [0, 1, 2, "0", "1", "2"])
 def test_connection_mode_save_and_reload_preserves_navigation_source(settings_api, value):
   make_app, params, settings, _ = settings_api
   params._mem_store.update({KEY: "1", "CarrotNaviSource": "1"})
@@ -120,7 +123,7 @@ def test_connection_mode_save_and_reload_preserves_navigation_source(settings_ap
 
 
 @pytest.mark.parametrize("value", [
-  -1, 4, 100, 0.0, 1.0, 2.0, 0.5, 1.5, 2.5, True, False, None, [], {},
+  -1, 3, "3", 4, 100, 0.0, 1.0, 2.0, 0.5, 1.5, 2.5, True, False, None, [], {},
   "", "Navdy", "USB", "Bluetooth", "-1", "4", "2.0", "2.5", "2e0", "nan", "inf",
   "true", "false", "+1", "01", " 1", "1 ", "1\n", "\uff11",
 ])

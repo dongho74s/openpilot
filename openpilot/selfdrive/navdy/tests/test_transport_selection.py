@@ -8,7 +8,7 @@ from openpilot.selfdrive.navdy.tests.test_bridge import Messages
 
 
 def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson=False, fault=None, duration=12,
-                  phone=lambda now: True, module=lambda now: True):
+                  phone=lambda now: True, module=lambda now: True, sources=lambda now: 0):
   from openpilot import cereal
   state = NS(now=100., connects=[], closes=[], sent=[], statuses=[], probes=[], failures=0, phone_links=[], ambients=[], records=[])
   sm = Messages()
@@ -21,6 +21,8 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
   monkeypatch.setattr(bridge.time, 'monotonic_ns', lambda: round(state.now * 1e9))
   monkeypatch.setattr(bridge.time, 'sleep', lambda seconds: setattr(state, 'now', round(state.now + seconds, 9)))
   monkeypatch.setattr(bridge, 'read_transport_mode', lambda: modes(state.now))
+  monkeypatch.setattr(bridge, 'read_navigation_source', lambda: sources(state.now))
+  monkeypatch.setattr(bridge, 'migrate_legacy_phone_direct', lambda: False)   # policy tests below
   monkeypatch.setattr(bridge, 'read_ambient_module', lambda: module(state.now))
   monkeypatch.setattr(bridge, 'read_override', lambda: None)
   monkeypatch.setattr(bridge, 'DoorMonitor', lambda camera=None: NS(camera_error='', start=lambda: None, close=lambda: None,
@@ -189,6 +191,23 @@ def test_phone_direct_mode_talks_only_to_the_phone(monkeypatch, tmp_path):
   assert {s['transportPolicy'] for s in state.statuses if 'transportPolicy' in s} == {'phone_direct'}
 
 
+@pytest.mark.parametrize('mode', [0, 1, 2])
+def test_bluetooth_navigation_input_talks_only_to_the_phone_whatever_the_navdy_mode(monkeypatch, tmp_path, mode):
+  """2026-12-11: phone direct is the Bluetooth navigation input (CarrotNaviSource 2); the Navdy connection mode is the
+  HUD's and no longer chooses it."""
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: mode, sources=lambda _: 2, jetson=True)
+  assert {kind for _, kind, _ in state.sent} == {'phone'} and len(state.sent) == 60
+  assert not state.connects and not state.probes
+  assert {s['transportPolicy'] for s in state.statuses if 'transportPolicy' in s} == {'phone_direct'}
+
+
+def test_leaving_the_bluetooth_input_goes_back_to_the_navdy_mode(monkeypatch, tmp_path):
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 1, sources=lambda now: 2 if now < 105 else 1)
+  [link] = state.phone_links
+  assert link.closed
+  assert {kind for at, kind, _ in state.sent if at >= 106} == {'usb'}
+
+
 def test_phone_direct_waits_quietly_for_the_phone_and_clears_feedback(monkeypatch, tmp_path):
   state = run_selection(monkeypatch, tmp_path, modes=lambda _: 3, phone=lambda now: not 104 <= now < 107)
   assert state.sent and all(not 104 <= at < 107 for at, _, _ in state.sent)
@@ -346,3 +365,61 @@ def test_road_camera_only_while_the_camera_state_is_fresh(monkeypatch):
   sm.data['wideRoadCameraState'] = NS(exposureValPercent=0.6, frameId=14)
   sm.delay('wideRoadCameraState', 1.0)
   assert bridge.road_camera(sm) == (None, None), 'camerad stopped: stale'
+
+
+class FileParams:
+  """Params as the policy reads them: one file per key, written as put_int does."""
+  def __init__(self, root):
+    self.root = root
+  def get_param_path(self, key):
+    return str(self.root / key)
+  def put_int(self, key, value):
+    (self.root / key).write_text(str(value))
+
+
+@pytest.mark.parametrize('source,mode,after', [
+  ('1', '3', ('2', '0')),   # the car's settings on 2026-12-11: Navdy input, phone direct mode
+  ('0', '3', ('0', '0')),   # network input keeps its source
+  ('2', '3', ('2', '0')),
+  (None, '3', (None, '0')),
+  ('1', '0', ('1', '0')), ('1', '2', ('1', '2')), ('2', '1', ('2', '1')), ('0', None, ('0', None)),
+])
+def test_old_phone_direct_mode_moves_to_the_bluetooth_input(tmp_path, source, mode, after):
+  from openpilot.selfdrive.navdy import policy
+  params = FileParams(tmp_path)
+  for key, value in (('CarrotNaviSource', source), ('NavdyConnectionMode', mode)):
+    if value is not None:
+      (tmp_path / key).write_text(value)
+  before = policy.transport_policy(policy.read_transport_mode(params), False, policy.read_navigation_source(params))
+  assert policy.migrate_legacy_phone_direct(params) is (mode == '3')
+  def read(key):
+    return (tmp_path / key).read_text() if (tmp_path / key).exists() else None
+  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == after
+  assert policy.migrate_legacy_phone_direct(params) is False   # once
+  now = policy.transport_policy(policy.read_transport_mode(params), False, policy.read_navigation_source(params))
+  if source not in ('0', None):
+    assert now == before   # Navdy input with mode 3 was phone direct and stays it
+  elif mode == '3':
+    # Network input (a missing file reads 0): the phone link it kept carried guidance that input ignores
+    assert (before, now) == ('phone_direct', 'usb_first')
+  else:
+    assert now == before
+
+
+@pytest.mark.parametrize('raw,expected', [(b'0', 0), (b'1', 1), (b'2', 2), (b'2\n', 2), (b'3', 0), (b'', 0),
+                                          (b'x', 0), (b'2' * 20, 0)])
+def test_a_damaged_navigation_input_never_stops_the_navdy_link(tmp_path, raw, expected):
+  from openpilot.selfdrive.navdy import policy
+  (tmp_path / 'CarrotNaviSource').write_bytes(raw)
+  assert policy.read_navigation_source(FileParams(tmp_path)) == expected
+  assert policy.read_navigation_source(FileParams(tmp_path / 'missing')) == 0
+
+
+@pytest.mark.parametrize('mode,source,expected', [
+  (0, 0, 'usb_first'), (1, 0, 'usb_only'), (2, 0, 'bluetooth_only'), (3, 0, 'phone_direct'),
+  (0, 1, 'usb_first'), (1, 1, 'usb_only'), (2, 1, 'bluetooth_only'), (3, 1, 'phone_direct'),
+  (0, 2, 'phone_direct'), (1, 2, 'phone_direct'), (2, 2, 'phone_direct'), (3, 2, 'phone_direct'),
+])
+def test_the_bluetooth_input_or_the_old_mode_is_phone_direct(mode, source, expected):
+  from openpilot.selfdrive.navdy import policy
+  assert policy.transport_policy(mode, False, source) == expected

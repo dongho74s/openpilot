@@ -665,16 +665,24 @@
           ]
         },
         {
+          "id": "SYS_NAVI",
+          "ko": "내비 입력",
+          "en": "Navigation Input",
+          "zh": "导航输入",
+          "params": [
+            "CarrotNaviSource",
+            "NavdyConnectionMode",
+            "NavdyAmbientModule"
+          ]
+        },
+        {
           "id": "SYS_NET",
           "ko": "네트워크·지도",
           "en": "Network & Map",
           "zh": "网络与地图",
           "params": [
             "HotspotOnBoot",
-            "MapboxStyle",
-            "CarrotNaviSource",
-            "NavdyConnectionMode",
-            "NavdyAmbientModule"
+            "MapboxStyle"
           ]
         },
         {
@@ -4174,32 +4182,50 @@
     {
       "group": "감속제어",
       "name": "CarrotNaviSource",
-      "title": "내비 입력 선택",
-      "descr": "내비 정보(제한속도·카메라·회전 안내)를 어디서 받을지 고릅니다.\n0: 기존 네트워크 입력\n1: Navdy (Navdy 연결 방식에 따라 USB 또는 Bluetooth)\nNavdy를 고르면 네트워크 내비 안내는 쓰지 않습니다. 회전 안내·신호등은 확장 Navdy 앱이 있어야 받습니다. 음악 전송과 시간 맞추기는 그대로 됩니다. 콤마를 재부팅해야 적용됩니다.",
+      "title": "내비 입력",
+      "descr": "내비 정보(회전 안내·남은 거리·제한속도·카메라·구간단속)를 어디서 받을지 고릅니다.\n네트워크: 폰 내비 앱이 Wi-Fi·핫스팟으로 보내는 기존 방식입니다.\nNavdy HUD: Navdy HUD를 거쳐 받습니다. 연결은 아래 'Navdy 연결 방식'을 따릅니다.\n블루투스: Navdy 없이 콤마가 폰에 블루투스로 바로 붙어 받습니다. 폰에 브리지 앱이 있어야 하고, 폰과 콤마를 도구 → 블루투스에서 한 번 페어링해야 합니다.\n네트워크와 나머지 둘 사이를 바꾸면 콤마를 재부팅해야 적용됩니다. Navdy HUD와 블루투스 사이는 약 5초 안에 바뀝니다. Navdy HUD나 블루투스를 고르면 네트워크 내비 안내는 쓰지 않지만 음악 전송과 시간 맞추기는 그대로 됩니다. Navdy HUD로 받는 회전 안내·신호등은 확장 Navdy 앱이 있어야 합니다.",
       "egroup": "SPEED",
       "etitle": "Navigation Input",
-      "edescr": "Chooses where navigation data (speed limits, cameras, turn guidance) comes from.\n0: Network (existing input)\n1: Navdy (USB or Bluetooth according to Navdy Connection Mode)\nNetwork guidance is excluded in Navdy mode. Turns and traffic lights need the extended Navdy app. Music and time sync remain available. Restart comma to apply.",
+      "edescr": "Chooses where navigation data (turns, distance left, speed limits, cameras, section enforcement) comes from.\nNetwork: the existing input, sent by the phone's navigation app over Wi-Fi or a hotspot.\nNavdy HUD: through the Navdy HUD, connected as set in 'Navdy Connection Mode' below.\nBluetooth: no Navdy; the comma links straight to the phone over Bluetooth. Needs the bridge app on the phone and the phone paired once under Tools > Bluetooth.\nSwitching between Network and the other two needs a comma restart (restart comma to apply). Navdy HUD and Bluetooth switch within about 5 seconds. Network guidance is excluded with Navdy HUD or Bluetooth. Music and time sync remain available. Turns and traffic lights through the Navdy HUD need the extended Navdy app.",
       "cgroup": "速度控制",
-      "ctitle": "导航输入选择",
-      "cdescr": "选择从哪里接收导航信息（限速、摄像头、转向引导）。\n0: 网络（原有输入）\n1: Navdy（根据 Navdy 连接方式使用 USB 或 Bluetooth）\n选择 Navdy 时不使用网络导航引导。转向引导和红绿灯需要扩展版 Navdy 应用。音乐传输和时间同步仍可使用。重启 comma 后生效。",
+      "ctitle": "导航输入",
+      "cdescr": "选择从哪里接收导航信息（转向引导、剩余距离、限速、摄像头、区间测速）。\n网络：原有方式，由手机导航应用通过 Wi-Fi 或热点发送。\nNavdy HUD：经由 Navdy HUD 接收，连接方式按下方“Navdy 连接方式”。\n蓝牙：不用 Navdy，comma 通过蓝牙直接连接手机接收。手机上需有桥接应用，并须在 工具 → 蓝牙 中与 comma 配对一次。\n在网络与另外两项之间切换需重启 comma 生效。Navdy HUD 与蓝牙之间约 5 秒内切换。选择 Navdy HUD 或蓝牙时不使用网络导航引导，音乐传输和时间同步仍可使用。经 Navdy HUD 接收的转向引导和红绿灯需要扩展版 Navdy 应用。",
       "min": 0,
-      "max": 1,
+      "max": 2,
       "default": 0,
-      "unit": 1
+      "unit": 1,
+      "control": "select",
+      "options": {
+        "ko": [
+          "네트워크",
+          "Navdy HUD",
+          "블루투스"
+        ],
+        "en": [
+          "Network",
+          "Navdy HUD",
+          "Bluetooth"
+        ],
+        "zh": [
+          "网络",
+          "Navdy HUD",
+          "蓝牙"
+        ]
+      }
     },
     {
       "group": "감속제어",
       "name": "NavdyConnectionMode",
       "title": "Navdy 연결 방식",
-      "descr": "Navdy HUD와 콤마를 어떻게 연결할지 고릅니다.\n0: 예전 방식 그대로(보통 USB를 먼저 쓰고, 안 되면 Bluetooth나 Jetson 경유)\n1: 유선 USB만(콤마 직접 또는 등록된 Jetson 경유), Bluetooth로 바꾸지 않음\n2: 무선 Bluetooth만\n3: Navdy 없이 폰 직접(Bluetooth): 콤마가 Navdy 대신 폰의 Navdy 브리지 앱에 붙어 내비 정보를 받습니다. 폰과 콤마가 Bluetooth로 페어링돼 있어야 합니다.\n바꾸면 연결이 잠깐 끊길 수 있으니 주차 중에 바꾸세요. 약 5초마다 확인하며, 연결 시도 중이면 늦게 적용될 수 있습니다. 내비 입력 선택은 바뀌지 않습니다.",
+      "descr": "내비 입력이 'Navdy HUD'일 때 Navdy와 콤마를 어떻게 연결할지 고릅니다. 다른 내비 입력에서는 쓰지 않습니다.\n기존 설정: 보통 USB를 먼저 쓰고, 안 되면 Bluetooth나 Jetson 경유\n유선 USB: 콤마 직접 또는 등록된 Jetson 경유만, Bluetooth로 바꾸지 않음\n무선 Bluetooth: Bluetooth만\n바꾸면 연결이 잠깐 끊길 수 있으니 주차 중에 바꾸세요. 약 5초마다 확인하며, 연결 시도 중이면 늦게 적용될 수 있습니다.",
       "egroup": "SPEED",
       "etitle": "Navdy Connection Mode",
-      "edescr": "Chooses how the Navdy HUD connects to the comma.\n0: Keep the existing configuration (usually USB first, then Bluetooth or via a Jetson)\n1: Wired USB only (direct or via a paired Jetson); no Bluetooth fallback\n2: Wireless Bluetooth only\n3: Phone direct without a Navdy (Bluetooth): the comma takes the Navdy's place and connects to the phone's Navdy bridge app for navigation data. The phone must be paired with the comma over Bluetooth.\nChanging modes may briefly interrupt the connection, so change it while parked. The setting is checked about every 5 seconds, and an in-progress connection attempt may delay applying it. Navigation Input is unchanged.",
+      "edescr": "How the Navdy HUD connects to the comma when Navigation Input is 'Navdy HUD'. Other inputs do not use it.\nExisting configuration: usually USB first, then Bluetooth or via a Jetson\nWired USB: direct or via a paired Jetson only; no Bluetooth fallback\nWireless Bluetooth: Bluetooth only\nChanging it may briefly interrupt the connection, so change it while parked. It is checked about every 5 seconds, and an in-progress connection attempt may delay applying it.",
       "cgroup": "速度控制",
       "ctitle": "Navdy 连接方式",
-      "cdescr": "选择 Navdy HUD 与 comma 的连接方式。\n0: 保持原有配置（通常先用 USB，不行再通过 Bluetooth 或 Jetson）\n1: 仅有线 USB（直连或经已配对的 Jetson），不改用 Bluetooth\n2: 仅无线 Bluetooth\n3: 无 Navdy，手机直连（Bluetooth）：comma 代替 Navdy 连接手机上的 Navdy 桥接应用接收导航信息。手机须已与 comma 通过 Bluetooth 配对。\n更改时连接可能短暂中断，请在停车时更改。约每 5 秒检查一次设置，正在进行的连接尝试可能使生效稍有延迟。不会更改导航输入选择。",
+      "cdescr": "导航输入为“Navdy HUD”时，选择 Navdy 与 comma 的连接方式。其他导航输入不使用此项。\n现有配置：通常先用 USB，不行再通过 Bluetooth 或 Jetson\n有线 USB：仅直连或经已配对的 Jetson，不改用 Bluetooth\n无线 Bluetooth：仅 Bluetooth\n更改时连接可能短暂中断，请在停车时更改。约每 5 秒检查一次，正在进行的连接尝试可能使生效稍有延迟。",
       "min": 0,
-      "max": 3,
+      "max": 2,
       "default": 0,
       "unit": 1,
       "control": "select",
@@ -4207,34 +4233,31 @@
         "ko": [
           "기존 설정",
           "유선 USB",
-          "무선 Bluetooth",
-          "폰 직접 (Navdy 없음)"
+          "무선 Bluetooth"
         ],
         "en": [
           "Existing configuration",
           "Wired USB",
-          "Wireless Bluetooth",
-          "Phone direct (no Navdy)"
+          "Wireless Bluetooth"
         ],
         "zh": [
           "现有配置",
           "有线 USB",
-          "无线 Bluetooth",
-          "手机直连（无 Navdy）"
+          "无线 Bluetooth"
         ]
       }
     },
     {
       "group": "감속제어",
       "name": "NavdyAmbientModule",
-      "title": "앰비언트 모듈 (폰 직접)",
-      "descr": "Navdy 연결 방식이 '폰 직접 (Navdy 없음)'일 때 콤마가 차의 앰비언트 조명 모듈을 직접 켜고 끌지 정합니다. 앰비언트 모듈이 없는 차가 더 많아 기본은 '없음'입니다.\n없음: 앰비언트 모듈을 찾지 않습니다(Bluetooth LE 검색도 하지 않음). 폰 연결과 내비 정보는 그대로입니다.\n있음: Bluetooth LE로 앰비언트 메인 모듈을 찾아 붙고 Navdy 앱과 같은 규칙으로 조명을 냅니다.\nNavdy를 쓰는 다른 연결 방식에서는 Navdy가 조명을 맡으므로 이 설정을 쓰지 않습니다. 재부팅 없이 약 5초 안에 적용되며, '없음'으로 바꾸면 조명을 끄고 모듈을 놓습니다.",
+      "title": "앰비언트 모듈",
+      "descr": "내비 입력이 '블루투스'일 때 콤마가 차의 앰비언트 조명 모듈을 직접 켜고 끌지 정합니다. 앰비언트 모듈이 없는 차가 더 많아 기본은 '없음'입니다.\n없음: 앰비언트 모듈을 찾지 않습니다(Bluetooth LE 검색도 하지 않음). 폰 연결과 내비 정보는 그대로입니다.\n있음: Bluetooth LE로 앰비언트 메인 모듈을 찾아 붙고 Navdy 앱과 같은 규칙으로 조명을 냅니다.\n'Navdy HUD' 입력에서는 Navdy가 조명을 맡으므로 이 설정을 쓰지 않습니다. 재부팅 없이 약 5초 안에 적용되며, '없음'으로 바꾸면 조명을 끄고 모듈을 놓습니다.",
       "egroup": "SPEED",
-      "etitle": "Ambient module (phone direct)",
-      "edescr": "Whether the comma drives the car's ambient light module itself when Navdy Connection Mode is 'Phone direct (no Navdy)'. Most cars have no ambient module, so the default is 'None'.\nNone: no ambient module is looked for (no Bluetooth LE scan). The phone link and navigation are unchanged.\nInstalled: the comma finds the ambient main module over Bluetooth LE and drives the light by the same rules as the Navdy app.\nThe other connection modes use the Navdy, which drives the light itself, so they ignore this setting. Takes effect within about 5 seconds without a reboot; switching to 'None' turns the light off and lets go of the module.",
+      "etitle": "Ambient module",
+      "edescr": "Whether the comma drives the car's ambient light module itself when Navigation Input is 'Bluetooth'. Most cars have no ambient module, so the default is 'None'.\nNone: no ambient module is looked for (no Bluetooth LE scan). The phone link and navigation are unchanged.\nInstalled: the comma finds the ambient main module over Bluetooth LE and drives the light by the same rules as the Navdy app.\nWith 'Navdy HUD' input the Navdy drives the light itself, so this setting is not used. Takes effect within about 5 seconds without a reboot; switching to 'None' turns the light off and lets go of the module.",
       "cgroup": "速度控制",
-      "ctitle": "氛围灯模块（手机直连）",
-      "cdescr": "当 Navdy 连接方式为“手机直连（无 Navdy）”时，决定 comma 是否直接控制车上的氛围灯模块。多数车辆没有氛围灯模块，因此默认为“无”。\n无：不寻找氛围灯模块（也不进行 Bluetooth LE 扫描）。手机连接和导航信息不受影响。\n有：通过 Bluetooth LE 寻找并连接氛围灯主模块，按与 Navdy 应用相同的规则控制灯光。\n使用 Navdy 的其他连接方式由 Navdy 控制灯光，不使用此设置。无需重启，约 5 秒内生效；改为“无”时会关灯并释放模块。",
+      "ctitle": "氛围灯模块",
+      "cdescr": "当导航输入为“蓝牙”时，决定 comma 是否直接控制车上的氛围灯模块。多数车辆没有氛围灯模块，因此默认为“无”。\n无：不寻找氛围灯模块（也不进行 Bluetooth LE 扫描）。手机连接和导航信息不受影响。\n有：通过 Bluetooth LE 寻找并连接氛围灯主模块，按与 Navdy 应用相同的规则控制灯光。\n“Navdy HUD”输入由 Navdy 控制灯光，不使用此设置。无需重启，约 5 秒内生效；改为“无”时会关灯并释放模块。",
       "min": 0,
       "max": 1,
       "default": 0,

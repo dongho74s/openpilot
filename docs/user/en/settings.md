@@ -23,15 +23,18 @@ The driving model (the internal model running on the comma's own GPU) is changed
 
 ## Connecting to Carrot Web
 
-**System > Network and map > Navdy Connection Mode** selects the existing
-configuration, wired USB, wireless Bluetooth, or phone direct (no Navdy). Wired mode uses direct Comma USB
+`CarrotNaviSource`, under **System > Navigation Input > Navigation Input**, selects `Network` (`0`, the existing input the phone's navigation app sends over Wi-Fi or a hotspot), `Navdy HUD` (`1`) or `Bluetooth` (`2`, no Navdy: the comma links straight to the phone over Bluetooth, see below). Switching between Network and the other two needs a restart after saving; Navdy HUD and Bluetooth switch within about five seconds without one. For Navdy HUD input the default transport policy tries direct USB, then the configured Bluetooth peer and paired Jetson relays; USB reattachment takes priority. An explicitly configured `bluetooth_only` policy keeps telemetry on Bluetooth even with USB attached for diagnostics. Bluetooth requires the compatible Navdy receiver and prior pairing; a Git update alone does not install the APK or enroll a peer. See [Bluetooth setup](../../../tools/navdy/BLUETOOTH.md). Navdy HUD and Bluetooth input do not fall back to network guidance; music and clock synchronization remain available. See [input and expiry rules](speed-deceleration.md#navdy-input).
+
+**System > Navigation Input > Navdy Connection Mode** is for Navigation Input
+`Navdy HUD` and selects the existing configuration, wired USB or wireless
+Bluetooth; other inputs do not use it. Wired mode uses direct Comma USB
 or a paired Jetson's USB relay, without Bluetooth fallback. Wireless mode leaves
 USB available for diagnostics. Phone reconnection, ambient BLE and Navigation
-Input are unchanged (see below for phone direct). Change modes while parked because navigation briefly stops
+Input are unchanged. Change modes while parked because navigation briefly stops
 during handover. The first update needs a native build and fresh manager; later
 changes are checked every five seconds plus any in-progress connection attempt.
 
-**Phone direct (no Navdy)** is for a car without a working Navdy HUD. The comma
+Navigation Input **Bluetooth** is for a car without a working Navdy HUD. The comma
 takes the HUD's place: it connects over Bluetooth to the Navdy bridge app on the
 phone (`com.wayon.navdybridge`, the one TMAP and Naver already send to) and reads
 guidance, distances, speed limits, cameras, section enforcement, lanes and the
@@ -53,22 +56,27 @@ a Carrot Web pairing into one that keeps no link key: after a disconnect or
 reboot the phone could not be found again. Pairing is now accepted only while
 pairing, so the key is normally kept. If a device still does not store it,
 Carrot Web says 'The pairing was not stored': press `Pair again` (a connected
-device is disconnected first). A phone needs no `Connect` after pairing (the phone
-direct link connects to it by itself). It finds the one paired phone that offers the Navdy service (or
-the address in `/data/navdy/phone.json`, `{"peer": "AA:BB:CC:DD:EE:FF"}`). Keep
-**Navigation Input** on Navdy. The phone bridge only runs while TMAP or Naver
+device is disconnected first). A phone needs no `Connect` after pairing (the Bluetooth
+navigation link connects to it by itself). It finds the one paired phone that offers the Navdy service (or
+the address in `/data/navdy/phone.json`, `{"peer": "AA:BB:CC:DD:EE:FF"}`). The phone bridge only runs while TMAP or Naver
 is open, so guidance starts a few seconds after the app does. Nothing reaches a
-HUD in this mode, and USB, Bluetooth HUD and Jetson relays are not tried.
+HUD in this mode, USB, Bluetooth HUD and Jetson relays are not tried, and the
+Navdy Connection Mode does not matter. Until 2026-12-11 this was the Navdy
+Connection Mode `Phone direct (no Navdy)` (value `3`). On a comma still set that
+way, the Navdy bridge moves it within about five seconds of the update:
+Navigation Input becomes `Bluetooth` and the connection mode `Existing
+configuration`. With Network input, the input stays Network and only the
+connection mode is reset.
 
-**System > Network and map > Ambient module (phone direct)** (`NavdyAmbientModule`,
-`0/1`, default `0` None): set it to Installed only in a car with an ambient light
-module. Most cars have none, so the default is None: the comma then never looks
+**System > Navigation Input > Ambient module** (`NavdyAmbientModule`,
+`0/1`, default `0` None): with Bluetooth input, set it to Installed only in a car
+with an ambient light module. Most cars have none, so the default is None: the comma then never looks
 for a module (no Bluetooth LE scan), and the phone link and navigation are
 unchanged. It takes effect within about 5 seconds without a reboot; switching to
-None turns the light off and lets go of the module. The connection modes that use
-a Navdy ignore it, since the Navdy drives the light.
+None turns the light off and lets go of the module. Navdy HUD input ignores it,
+since the Navdy drives the light.
 
-With Installed, in phone direct mode the comma also drives the **ambient light** that the Navdy
+With Installed, with Bluetooth input the comma also drives the **ambient light** that the Navdy
 used to drive. It connects over Bluetooth LE to the ambient main module (a name
 with Pocket, Lamp, CarLED, Ambient and the like; RZ-Slave sub-modules are left
 alone) and gives the driving light, the 120-second exit light after the car is
@@ -100,7 +108,7 @@ module takes one device at a time, so while a broken Navdy is still powered or
 the CarLED phone app holds it, the comma cannot find it and keeps retrying, at
 most a minute apart. On a normal shutdown the comma turns the light off and lets
 go of the module; if power is cut abruptly the module stays in its last state.
-Switching to another connection mode turns the light off and frees the module so
+Switching to another navigation input turns the light off and frees the module so
 a Navdy can connect again.
 
 1. Connect the comma device and your phone or computer to the same network.
@@ -693,7 +701,8 @@ The 16 system settings cover recording, power, cameras, the driving model, netwo
 | Recording and power | `RecordRoadCam`, `MaxTimeOffroadMin` | Road-camera storage and delayed shutdown |
 | Camera | `UseWideCamera`, `CarrotVisionEnabled` | Wide road camera use (turn off only if it is broken) and Carrot Web road video |
 | Driving model | `InternalModelLiveSwitch` | Switch to a compiled driving model while disengaged, without restarting (test) |
-| Network and map | `HotspotOnBoot`, `MapboxStyle`, `CarrotNaviSource`, `NavdyConnectionMode`, `NavdyAmbientModule` | Boot hotspot and map background style (neither currently changes anything), navigation input, the Navdy link and whether phone direct mode has an ambient module |
+| Navigation Input | `CarrotNaviSource`, `NavdyConnectionMode`, `NavdyAmbientModule` | Whether navigation comes from the network, the Navdy HUD or Bluetooth, the Navdy HUD link, and whether Bluetooth input has an ambient module |
+| Network and map | `HotspotOnBoot`, `MapboxStyle` | Boot hotspot and map background style (neither currently changes anything) |
 | Remote controller | `Rc2RemoteControl` | Joystick mode driven by the sticks of a DJI RC 2 (test, closed areas only) |
 | Sound | `SoundLanguageSetting`, `SoundVolumeAdjust`, `SoundVolumeAdjustEngage`, `AutoNaviCountDownMode`, `FcwWarningTest` | Prompt language and volume, the spoken seconds countdown to turns and cameras, and the Traverse FCW warning test |
 | Software | `SoftwareMenu` | Off stops the offroad update checker and hides the Carrot Web software menu |
@@ -703,8 +712,6 @@ Check storage use for recording and network use, heat, and privacy before enabli
 `InternalModelLiveSwitch` (switch driving model while driving, test, `0/1`, default `0`): when on, a model can be picked in Tools → Driving model while driving, and a model that is already compiled (or the stock model) replaces the current one without restarting the car or rebooting the comma, as soon as openpilot is disengaged. While it switches and until the new model's history has filled (about 6-8 s), engaging is blocked ("주행 모델 바꾸는 중", driving model switching) and all steering and speed control (`AlwaysLateral` included) as well as the stock cruise resume after a stop pause. While a Jetson or eGPU model drives, it switches from the next drive. Off (the default) keeps the previous behavior: models can only be picked while parked with the ignition off and are used from the next drive. Turning it off while a switch waits cancels the switch (the model is used from the next drive); once the new model has started loading, the block stays until its history is full. It has not been checked on the road yet: try it parked (P) first. See [Carrot Web driving model](carrot-web.md) for details.
 
 In this migration branch, `MaxTimeOffroadMin` supports up to `4320` minutes (three days); existing saved values are unchanged. Automatic shutdown happens only while the harness is detected as connected, and never while ignition is on: USB power such as a phone charger or laptop, detected as no harness, never powers off by itself (unless the harness is misdetected as connected). The offroad timer requests shutdown only after the longer of the setting and five minutes offroad, and only once the device has gone onroad (ignition ON) since hardwared started or an hour after booting (so even a setting of 0 does not power off right after an install or power-up, 2026-11-16). The low-voltage shutdown has no such wait. Low-voltage shutdown follows after both raw and filtered battery voltage stay below `11.0V` (changed from `11.3V` on 2026-11-16) for ten seconds with fresh measurements. Ignition ON, voltage recovery or missing measurements reset that confirmation. The manager checks fresh ignition, offroad and harness state again immediately before requesting poweroff; stale automatic requests cannot latch a manual shutdown. The estimated battery-capacity cutoff is not used. Manual shutdown/reboot behavior is unchanged. Long operation and a low voltage threshold increase depletion and no-start risk.
-
-`CarrotNaviSource`, under System > Network and map, selects `0` network guidance or `1` Navdy. Restart after saving. The default transport policy tries direct USB, then the configured Bluetooth peer and paired Jetson relays; USB reattachment takes priority. An explicitly configured `bluetooth_only` policy keeps telemetry on Bluetooth even with USB attached for diagnostics. Bluetooth requires the compatible Navdy receiver and prior pairing; a Git update alone does not install the APK or enroll a peer. See [Bluetooth setup](../../../tools/navdy/BLUETOOTH.md). Navdy mode does not fall back to network guidance; music and clock synchronization remain available. See [input and expiry rules](speed-deceleration.md#navdy-input).
 
 **DJI RC 2 remote control (test)** (`Rc2RemoteControl`, `0/1`, default `0`, off again after a reboot): start the car with it on and that drive runs in joystick mode (`joystickd`) instead of openpilot driving (`controlsd`); the RC 2 app on the same Wi-Fi or hotspot accelerates and brakes (left stick up/down) and steers (right stick left/right). While it is on, the receiver (`rc2_joystick`) also runs with the car off so the RC 2 screen shows the comma's state.
 

@@ -28,6 +28,7 @@ from openpilot.selfdrive.navigation.provenance import RoutePublication
 
 NAVI_SOURCE_NETWORK = 0
 NAVI_SOURCE_NAVDY = 1
+NAVI_SOURCE_BLUETOOTH = 2   # the setting only: the phone apps over Bluetooth, read through the Navdy bridge as Navdy
 
 nav_type_mapping = {
   12: ("turn", "left", 1),
@@ -113,7 +114,10 @@ class CarrotServ:
     self.params_memory = Params("/dev/shm/params")
     # Latch at process startup; changing guidance sources while driving can
     # otherwise mix route, camera and traffic-light data from different inputs.
-    self.navi_source = self.params.get_int("CarrotNaviSource")
+    configured = self.params.get_int("CarrotNaviSource")
+    # Bluetooth (2) comes through the same bridge and messages as the Navdy HUD (the bridge links the phone in its
+    # place), so it takes Navdy guidance here.
+    self.navi_source = NAVI_SOURCE_NAVDY if configured == NAVI_SOURCE_BLUETOOTH else configured
     self.navdy_navigation = NavigationReader()
     self.lane_estimator = LaneIndexEstimator()  # log-only current-lane estimate
     self.model_routes = RoutePublication()

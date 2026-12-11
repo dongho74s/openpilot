@@ -32,7 +32,7 @@ from openpilot.system.hardware import PC, TICI
 from openpilot.selfdrive.navd.helpers import Coordinate
 from openpilot.common.constants import CV
 
-from openpilot.selfdrive.carrot.carrot_serv import CarrotServ, NAVI_SOURCE_NETWORK, NAVI_SOURCE_NAVDY
+from openpilot.selfdrive.carrot.carrot_serv import CarrotServ, NAVI_SOURCE_NETWORK, NAVI_SOURCE_NAVDY, NAVI_SOURCE_BLUETOOTH
 from openpilot.selfdrive.carrot.curve_speed import VisionCurveSpeed, curve_speed
 from openpilot.selfdrive.carrot.route_preview_speed import FrozenPreviewGuard, RoutePreviewCurveSpeed, RouteSpeedMap
 from openpilot.common.swaglog import cloudlog
@@ -2363,8 +2363,10 @@ class CarrotMan:
       "ok": True,
       "service": "carrot_navi_http",
       "navigationSource": self.carrot_serv.navi_source,
-      "configuredNavigationSource": self.params.get_int("CarrotNaviSource"),
-      "navigationSourceRestartRequired": self.params.get_int("CarrotNaviSource") != self.carrot_serv.navi_source,
+      "configuredNavigationSource": (configured := self.params.get_int("CarrotNaviSource")),
+      # Bluetooth (2) takes Navdy guidance (carrot_serv): switching between the two needs no restart
+      "navigationSourceRestartRequired": ({NAVI_SOURCE_BLUETOOTH: NAVI_SOURCE_NAVDY}.get(configured, configured)
+                                          != self.carrot_serv.navi_source),
       "navdyRelayImplemented": True,
       "navdy": navdy_status,
       "navigationSourceReason": navdy_status["reason"] if self.carrot_serv.navi_source == NAVI_SOURCE_NAVDY else "",

@@ -107,3 +107,21 @@ def test_the_find_me_window_needs_a_boolean_and_status_names_the_phone_link(tmp_
       assert (await client.post('/api/bluetooth/visible', json={'enabled': False})).status == 200
       assert calls == [False, True, False]
   asyncio.run(run())
+
+
+def test_the_phone_is_for_navigation_when_the_input_is_bluetooth(tmp_path, monkeypatch):
+  """2026-12-11: phone direct is the Bluetooth navigation input (CarrotNaviSource 2); an old Navdy connection mode 3
+  the bridge has not moved yet still counts."""
+  from openpilot.selfdrive.navdy import policy
+  spec = importlib.util.spec_from_file_location('bluetooth_feature_input', Path(__file__).parents[2] / 'server/features/bluetooth.py')
+  feature = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(feature)
+  monkeypatch.setattr(feature, 'NAVDY_STATUS', tmp_path / 'navdy-status.json')
+  for mode, source, expected in ((0, 2, True), (2, 2, True), (3, 1, True), (3, 0, True), (0, 1, False), (2, 0, False)):
+    monkeypatch.setattr(policy, 'read_transport_mode', lambda mode=mode: mode)
+    monkeypatch.setattr(policy, 'read_navigation_source', lambda source=source: source)
+    assert feature.navdy()['phoneDirect'] is expected, (mode, source)
+  def broken():
+    raise ValueError('NavdyConnectionMode must be 0, 1, 2 or 3')
+  monkeypatch.setattr(policy, 'read_transport_mode', broken)
+  assert feature.navdy()['phoneDirect'] is None and feature.navdy()['mode'] is None

@@ -64,18 +64,20 @@ def cancel_pending(mac):
 
 
 def navdy():
-  """What a paired phone is for: the Navdy connection mode (3 = phone direct) and the bridge's phone link, if any."""
+  """What a paired phone is for: whether the navigation input is Bluetooth (the phone apps, no HUD; or the old Navdy
+  connection mode 3 not yet moved) and the bridge's phone link, if any."""
   try:
-    from openpilot.selfdrive.navdy.policy import read_transport_mode
+    from openpilot.selfdrive.navdy.policy import phone_direct_selected, read_navigation_source, read_transport_mode
     mode = read_transport_mode()
+    phone_direct = phone_direct_selected(mode, read_navigation_source())
   except Exception:
-    mode = None
+    mode = phone_direct = None
   state = read_json(NAVDY_STATUS, {})
   stamp = state.get('updatedAt') if isinstance(state, dict) else None
   # A file left by a bridge that stopped says nothing about the link now.
   fresh = isinstance(stamp, (float, int)) and 0 <= time.monotonic() - stamp < NAVDY_STATUS_FRESH_S
   link = state.get('phoneLink') if fresh else None
-  return {'mode': mode, 'phoneLink': {key: link.get(key) for key in ('state', 'reason', 'connected', 'peer')}
+  return {'mode': mode, 'phoneDirect': phone_direct, 'phoneLink': {key: link.get(key) for key in ('state', 'reason', 'connected', 'peer')}
           if isinstance(link, dict) else None}
 
 

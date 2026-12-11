@@ -35,7 +35,8 @@ from openpilot.selfdrive.navdy.camera_objects import CameraObjects
 from openpilot.selfdrive.navdy.radar_cues import RadarCues
 from openpilot.selfdrive.navdy.vehicles import VehicleOverlay, annotate_camera
 from openpilot.selfdrive.navdy.sprite_overlap import settle_overlaps
-from openpilot.selfdrive.navdy.policy import read_ambient_module, read_transport_mode, transport_policy
+from openpilot.selfdrive.navdy.policy import (migrate_legacy_phone_direct, read_ambient_module, read_navigation_source,
+                                              read_transport_mode, transport_policy)
 from openpilot.selfdrive.navdy.phone_hud import PhoneHud
 from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport
 from openpilot.selfdrive.car.radar_display_alignment import read_alignment
@@ -471,8 +472,13 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           except (OSError, ValueError) as error:
             peer, config_error = None, str(error)[:160]
           try:
+            if migrate_legacy_phone_direct():
+              diagnostics.record('phone_direct_moved_to_navigation_input')
+          except Exception:   # the old value still reads as phone direct; the next check tries again
+            cloudlog.exception('navdy phone direct setting move failed')
+          try:
             connection_mode = read_transport_mode()
-            policy = transport_policy(connection_mode, legacy_bluetooth_only)
+            policy = transport_policy(connection_mode, legacy_bluetooth_only, read_navigation_source())
           except (OSError, ValueError) as error:
             connection_mode, policy, config_error = None, 'invalid', str(error)[:160]
           bluetooth_only = policy == 'bluetooth_only'
