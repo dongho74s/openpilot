@@ -16,7 +16,6 @@ from opendbc.car.gm.cluster_speed import gm_raw_display_kph_from_cluster_display
 from opendbc.car.gm.values import ASCM_INT_CAR, BOLT_CLUSTER_CAR, MALIBU_CLUSTER_CAR
 from opendbc.car.gm.stock_fcw import stock_fcw_replay_supported
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
-from opendbc.car.gm.brake_release_res import BrakeReleaseRes
 from opendbc.car.gm.bolt_acc_pedal import BoltAccPedalLongController, supports_bolt_acc_pedal_friction_experiment
 from opendbc.car.gm.gas_brake_hysteresis import GasBrakeHysteresis, has_gas_brake_step
 from opendbc.car.gm.bolt_low_speed_brake import BOLT_LOW_SPEED_BRAKE_PREFILL, BOLT_LOW_SPEED_BRAKE_DEFAULT, \
@@ -206,9 +205,6 @@ class CarController(CarControllerBase):
     # 트래버스 오픈파일럿 롱컨: 오토리쥼/오토크루즈 모듈 사용
     self.traverse_long = CP.carFingerprint == CAR.CHEVROLET_TRAVERSE and CP.openpilotLongitudinalControl
     self.auto_resume = GMAutoResume(self.CP, self.params) if self.traverse_long else None
-    # Trailblazer brake-release RES: after a stop, a gas tap releases the hold;
-    # send RES once then so cruise re-engages (user request 2026-12-11).
-    self.brake_release_res = BrakeReleaseRes()
     # Bolt ACC with pedal, BoltPedalLongMode 1: camera long, with the pedal only tapped to leave the ECM's ACC standstill
     # (see below). Mode 2 (PEDAL_LONG) runs StarPilot's whole longitudinal flow instead (self.bolt_acc_pedal).
     self.bolt_acc_pedal_sng = CP.carFingerprint == CAR.CHEVROLET_BOLT_ACC_PEDAL and CP.enableGasInterceptorDEPRECATED and \
@@ -713,15 +709,6 @@ class CarController(CarControllerBase):
             # the stock gate or the driver's gas replaced the command: the side it picked was never sent (Codex R4)
             self.gas_brake_hysteresis.reset()
 
-          # Trailblazer brake-release RES: track the hold-release edge here,
-          # where at_full_stop is final (gas override + stock gate applied).
-          if self.CP.carFingerprint == CAR.CHEVROLET_TRAILBLAZER:
-            self.brake_release_res.update(
-              at_full_stop=at_full_stop, gas_pressed=CS.out.gasPressed,
-              resume_wanted=bool(CC.cruiseControl.resume),
-              pcm_standstill=CS.pcm_acc_status == AccState.STANDSTILL,
-              acc_faulted=bool(CS.out.accFaulted), enabled=bool(CC.enabled))
-
           send_gas = self.apply_gas
           if self.traverse_long:
             brake_in = self.apply_brake
@@ -741,15 +728,6 @@ class CarController(CarControllerBase):
             if (self.frame - self.last_button_frame) * DT_CTRL > 0.04:
               self.last_button_frame = self.frame
               can_sends.append(gmcan.create_buttons(self.packer_pt, CanBus.POWERTRAIN, (CS.buttons_counter + 1) % 4, CruiseButtons.RES_ACCEL))
-          # Trailblazer brake-release RES: the hold just released on a gas tap
-          # while the planner wants to go -- send RES once (short burst) so
-          # cruise re-engages. A button press counts as manual, so it is not
-          # blocked by AutoCruiseControl=0; RES during the hold is ignored by
-          # the ECM, which is why this fires only on the release edge.
-          if self.brake_release_res.send_now and (self.frame - self.last_button_frame) * DT_CTRL > 0.04:
-            self.last_button_frame = self.frame
-            can_sends.append(gmcan.create_buttons(self.packer_pt, CanBus.POWERTRAIN, (CS.buttons_counter + 1) % 4, CruiseButtons.RES_ACCEL))
-            self.brake_release_res.mark_sent()
           # GasRegenCmdActive needs to be 1 to avoid cruise faults. It describes the ACC state, not actuation
           can_sends.append(gmcan.create_gas_regen_command(self.packer_pt, CanBus.POWERTRAIN, send_gas, idx,
                                                           acc_engaged, at_full_stop, self.CP.carFingerprint))
