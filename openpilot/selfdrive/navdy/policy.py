@@ -229,6 +229,18 @@ def _read_pair(params):
   return saved, mode, error, busy
 
 
+def read_navigation_pair(params=None):
+  """(input 0-2, connection mode 0-3 or None) for carrot_serv to start with: read together under the params lock, so
+  the move of the old phone direct setting lands wholly before or after both (Codex review 2026-12-11). From the
+  files, never the native getInt, whose std::stoi would end the process on a damaged value: a damaged or missing
+  input is network (0), a damaged mode None. Never raises."""
+  try:
+    saved, mode, _, _ = _read_pair(params)
+  except Exception:
+    return 0, None
+  return saved, mode
+
+
 def link_policy(legacy_bluetooth_only, params=None, *, keep=False, previous=None, started_path=None, kept_path=None):
   """(policy, connection mode or None, error) the Navdy bridge links with. Never raises.
 

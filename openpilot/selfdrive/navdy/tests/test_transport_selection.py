@@ -738,3 +738,36 @@ def test_carrot_serv_read_on_the_old_phone_direct_setting_is_bluetooth_whatever_
   _settings(tmp_path / 'd', *now)
   policy.publish_started_source(1, tmp_path / 'started', FileParams(tmp_path / 'd'), mode=3)
   assert (tmp_path / 'started').read_text() == '2'
+
+
+@pytest.mark.parametrize('saved,mode,pair', [
+  ('1', '3', (1, 3)), ('2', '0', (2, 0)), ('0', '1', (0, 1)),
+  ('x', '3', (0, 3)), ('1', 'x', (1, None)), ('7', '0', (0, 0)), (None, None, (0, 0)),
+])
+def test_carrot_serv_starts_with_the_pair_read_from_the_files_never_raising(tmp_path, saved, mode, pair):
+  from openpilot.selfdrive.navdy import policy
+  (tmp_path / 'd').mkdir()
+  for key, value in (('CarrotNaviSource', saved), ('NavdyConnectionMode', mode)):
+    if value is not None:
+      (tmp_path / 'd' / key).write_text(value)
+  assert policy.read_navigation_pair(FileParams(tmp_path / 'd')) == pair
+  assert policy.read_navigation_pair(object()) == (0, None), 'not even a params without paths raises'
+
+
+def test_carrot_serv_reads_the_pair_wholly_before_or_after_the_move(tmp_path):
+  import fcntl
+  import threading
+  from openpilot.selfdrive.navdy import policy
+  _settings(tmp_path / 'd', '1', '3')
+  lock = os.open(tmp_path / '.lock', os.O_CREAT | os.O_RDONLY, 0o775)
+  fcntl.flock(lock, fcntl.LOCK_EX)   # the move holds the lock across its two writes
+  got = []
+  reader = threading.Thread(target=lambda: got.append(policy.read_navigation_pair(FileParams(tmp_path / 'd'))))
+  reader.start()
+  time.sleep(0.05)
+  (tmp_path / 'd' / 'CarrotNaviSource').write_text('2')   # half the move
+  time.sleep(0.05)
+  (tmp_path / 'd' / 'NavdyConnectionMode').write_text('0')
+  os.close(lock)
+  reader.join()
+  assert got == [(2, 0)]

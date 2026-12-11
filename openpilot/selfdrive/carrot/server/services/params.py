@@ -675,16 +675,21 @@ def restore_param_values_from_backup(values: Dict[str, Any], source: str = "rest
           for key, raw in pair.items():
             written.append(key)   # before: a failure after its file was replaced puts it back too
             _write_param_file(params, key, raw, take_lock=False)
-        except Exception:
+        except Exception as caught:
           # Never half a pair: put back what was written (Codex review 2026-12-11)
+          stuck = []
           for key in written:
             try:
               if before[key] is None:
                 os.unlink(_unregistered_param_paths(params, key)[1])
               else:
                 _write_param_file(params, key, before[key], take_lock=False)
-            except Exception:
+            except FileNotFoundError:
               pass
+            except Exception:
+              stuck.append(key)
+          if stuck:   # the storage failing for the put back too: say the pair may be mixed, not just failed
+            raise OSError(f"{caught}; could not put back {', '.join(stuck)}, the pair may be mixed") from caught
           raise
     except Exception as e:
       fail_cnt += len(pair)

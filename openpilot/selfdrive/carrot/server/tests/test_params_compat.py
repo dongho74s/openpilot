@@ -529,3 +529,29 @@ def test_a_failure_after_the_file_was_replaced_puts_it_back_too(tmp_path, monkey
   result = params_service.restore_param_values_from_backup({"CarrotNaviSource": "1", "NavdyConnectionMode": "2"})
   assert (result["ok_cnt"], result["fail_cnt"]) == (2, 0), "a valid backup replaces a damaged value"
   assert [(tmp_path / "d" / key).read_text() for key in ("CarrotNaviSource", "NavdyConnectionMode")] == ["1", "2"]
+
+
+
+def test_a_put_back_failing_too_says_the_pair_may_be_mixed(tmp_path, monkeypatch):
+  """Codex review 2026-12-11: with the storage full the put back fails too; that is said, not hidden."""
+  from openpilot.selfdrive.carrot.server.services import param_changes
+  (tmp_path / "d").mkdir()
+  (tmp_path / "d" / "CarrotNaviSource").write_text("2")
+  (tmp_path / "d" / "NavdyConnectionMode").write_text("1")
+  stale_params = StaleParams(tmp_path / "d")
+  monkeypatch.setattr(params_service, "HAS_PARAMS", True)
+  monkeypatch.setattr(params_service, "ParamKeyType", object())
+  monkeypatch.setattr(params_service, "Params", lambda: stale_params)
+  monkeypatch.setattr(params_service, "_catalog_definitions", dict)
+  monkeypatch.setattr(param_changes, "append_param_change", lambda *args, **kwargs: None)
+  write = params_service._write_param_file
+  calls = []
+  def storage_full(params, key, raw, **kwargs):
+    calls.append(key)
+    if len(calls) == 1:
+      return write(params, key, raw, **kwargs)
+    raise OSError(28, "No space left on device")
+  monkeypatch.setattr(params_service, "_write_param_file", storage_full)
+  result = params_service.restore_param_values_from_backup({"CarrotNaviSource": "1", "NavdyConnectionMode": "2"})
+  assert (result["ok_cnt"], result["fail_cnt"]) == (0, 2)
+  assert all("could not put back CarrotNaviSource" in fail["err"] for fail in result["fails"])

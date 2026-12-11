@@ -66,7 +66,9 @@ def services(tmp_path):
            "GPSSources": GPSSources, "RoutePublication": RoutePublication,
            "parse_carrot_navi_control": parse_carrot_navi_control,
            "LaneIndexEstimator": LaneIndexEstimator, "fill_lane_estimate": fill_lane_estimate,
-           "deceleration_candidates": deceleration_candidates, "os": os}
+           "deceleration_candidates": deceleration_candidates, "os": os,
+           "read_navigation_pair": lambda params: (params.get_int("CarrotNaviSource"),
+                                                   params.get_int("NavdyConnectionMode"))}
   cls = load_class("carrot_serv.py", "CarrotServ", scope)
   return cls, values
 
@@ -325,3 +327,12 @@ def test_web_settings_registration_save_and_reload(monkeypatch):
         assert result.status == 400
       assert params_service._mem_store["CarrotNaviSource"] == "0"
   asyncio.run(run())
+
+
+def test_carrot_serv_reads_its_input_and_mode_together_from_the_files():
+  """Codex review 2026-12-11: the native getInt ends the process on a damaged value, and two reads let the move of
+  the old phone direct setting land between them."""
+  source = (ROOT / "selfdrive/carrot/carrot_serv.py").read_text()
+  init = source[source.index("class CarrotServ"):source.index("self.navdy_navigation = NavigationReader()")]
+  assert "read_navigation_pair(self.params)" in init
+  assert 'get_int("CarrotNaviSource")' not in init and 'get_int("NavdyConnectionMode")' not in init
