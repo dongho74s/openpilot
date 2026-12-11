@@ -5,7 +5,7 @@
 > [!NOTE]
 > 이 문서는 `carrot-wip` 코드와 함께 관리하는 사용자 설명서 원본입니다. 사용자 동작이 바뀌면 관련 코드·테스트와 같은 변경에서 이 문서도 갱신합니다.
 
-이 페이지는 `carrot-wip`의 실제 코드를 기준으로 **속도·감속 24개 설정**을 설명합니다. 카메라 목표속도, 감속 시작 거리, 차량 순정 내비 CAN, 도로 제한속도 연동, 방지턱, 커브·경로·모델 속도와 신호 정지 보정이 서로 어떻게 연결되는지 사용자 관점에서 정리했습니다.
+이 페이지는 `carrot-wip`의 실제 코드를 기준으로 **속도·감속 25개 설정**을 설명합니다. 카메라 목표속도, 감속 시작 거리, 차량 순정 내비 CAN, 도로 제한속도 연동, 방지턱, 커브·경로·모델 속도와 신호 정지 보정이 서로 어떻게 연결되는지 사용자 관점에서 정리했습니다.
 
 모든 값은 Carrot Web의 **설정 → 주행 제어 → 속도·감속**에서 변경합니다.
 
@@ -61,7 +61,7 @@ Carrot Web 기본값 복원에 쓰이는 `carrot_settings.json`과 Params 최초
 <a id="speed-camera"></a>
 ## 1. 과속카메라
 
-관련 설정은 `AutoNaviSpeedCtrlMode`, `AutoNaviSpeedCtrlEnd`, `AutoNaviRearCameraHoldDistance`, `AutoNaviSpeedDecelRate`, `AutoNaviSpeedSafetyFactor`, `AutoNaviCountDownMode`, `VehicleNaviCanControl`, `VehicleNaviSchoolZoneControl`, `VehicleNaviDecelCancel`(`VehicleNaviDecelCancelBox`, `VehicleNaviDecelCancelMobileZone`, `VehicleNaviDecelCancelBump`, `VehicleNaviDecelCancelUnknown`, `VehicleNaviDecelCancelEarlyWarning`), `VehicleNaviSectionAvgControl`, `VehicleSpeedCameraControlMode`, `VehicleSpeedCameraDistanceTime`입니다.
+관련 설정은 `AutoNaviSpeedCtrlMode`, `AutoNaviSpeedCtrlEnd`, `AutoNaviRearCameraHoldDistance`, `AutoNaviCameraPassHoldTime`, `AutoNaviSpeedDecelRate`, `AutoNaviSpeedSafetyFactor`, `AutoNaviCountDownMode`, `VehicleNaviCanControl`, `VehicleNaviSchoolZoneControl`, `VehicleNaviDecelCancel`(`VehicleNaviDecelCancelBox`, `VehicleNaviDecelCancelMobileZone`, `VehicleNaviDecelCancelBump`, `VehicleNaviDecelCancelUnknown`, `VehicleNaviDecelCancelEarlyWarning`), `VehicleNaviSectionAvgControl`, `VehicleSpeedCameraControlMode`, `VehicleSpeedCameraDistanceTime`입니다.
 
 ### `AutoNaviSpeedCtrlMode`
 
@@ -181,6 +181,21 @@ Kia PV5는 순정 내비의 같은 단속 상태·제한속도가 계속 수신�
 마지막 50m 접근에서 카메라 위치를 기억하고 이후 주행거리로 추적합니다. 안내가 사라지거나 다음 카메라·방지턱으로 바뀌어도 유지하며, 다른 감속 조건이 더 낮은 속도를 요구하면 그 조건을 적용합니다. 정차 중에는 유지 거리가 줄지 않습니다. 화면에 후면단속 속도 유지와 남은 거리를 표시하며 카운트다운은 원래 카메라 지점에서 끝납니다.
 
 외부 연결 종료, 경로 이탈, 새 내비 세션, 차량 주행거리 초기화 또는 카메라 감속 비활성화 시 초기화합니다. 순정 CAN은 후면 종류를 구분하지 못하므로 이 추가 거리를 적용하지 않고 순정 경고가 유지되는 동안 감속 제한을 유지합니다. 설정 거리는 실제 장비의 측정 종료를 보장하는 값이 아닙니다.
+
+### `AutoNaviCameraPassHoldTime`
+
+외부 내비(나브디·폰 직결·TMAP 연결)가 안내한 과속카메라를 지난 뒤에도 카메라 목표속도를 몇 초 더 유지합니다. 기본값은 **2초**, 범위는 **0~10초**이며 `0`이면 예전처럼 카메라까지 남은 거리가 0이 되는 순간 제한을 풉니다.
+
+예전에는 남은 거리가 0이 되거나, 내비가 카메라 몇 m 앞에서 안내를 먼저 지우거나 다음 안내로 넘어가면 그 자리에서 다시 가속해 카메라를 지나기 전에 속도가 오를 수 있었습니다(말리부 로그에서 카메라 2~6m 앞에서 안내가 사라진 경우가 있었습니다). 이제는 마지막 50m 접근에서 카메라 지점을 기억하고 주행거리로 추적해, 차가 그 지점을 실제로 지난 뒤 이 시간만큼 더 유지합니다. 50m보다 먼 곳에서 안내가 사라지면 경로가 바뀐 것으로 보고 유지하지 않습니다. 같은 카메라(같은 종류·같은 단속속도, 40m 안)를 뒤에 온 안내가 조금 더 멀리 두면 더 먼 지점을 기준으로 삼습니다. 같은 카메라가 다시 50m 밖으로 보정되면 그 안내가 이어지는 동안은 원래 감속을 따르고, 거기서 안내가 사라지면 기억한 지점까지 유지합니다. 첫 카메라 바로 뒤에 종류나 단속속도가 다른 카메라가 있어 내비가 먼저 그쪽으로 넘어가도, 첫 카메라 지점을 지날 때까지 첫 카메라 속도를 유지합니다. 유지 속도는 지금의 `AutoNaviSpeedSafetyFactor`로 계산하므로 접근 중에 비율을 바꾸면 바로 반영됩니다.
+
+- 카메라를 안내하는 동안의 감속은 그대로이고, 유지는 그 안내가 끝난 뒤에만 이어받습니다.
+- 다른 감속 조건이 더 낮은 속도를 요구하면 그 조건을 적용합니다.
+- 카메라 지점 앞에 서 있는 동안에는 유지가 끝나지 않고, 지점을 지난 뒤부터 시간을 셉니다.
+- 화면에는 `과속카메라 통과 유지`와 남은 거리(지점 전) 또는 남은 초(지점 뒤)를 표시합니다. 카운트다운은 원래 카메라 지점에서 끝납니다.
+- 대상은 고정식·신호·이동식(이동식은 `AutoNaviSpeedCtrlMode` 3일 때)·후면 카메라와 구간단속 시작·끝 카메라 지점입니다. 구간 안은 기존 구간단속 처리가 맡고, 과속방지턱, 경찰·Waze 제보와 순정 내비 CAN 카메라에는 쓰지 않습니다. 후면 카메라는 `AutoNaviRearCameraHoldDistance` 거리 유지와 함께 적용되어 둘 중 늦게 끝나는 쪽까지 유지합니다.
+- 외부 연결 종료(Waze만 남아도 카메라를 보낸 TMAP·나브디 연결이 끊기면 종료), 경로 이탈, 새 내비 세션, 차량 주행거리 초기화, 카메라 감속 끄기(`AutoNaviSpeedCtrlMode` 0)에서 초기화합니다. 나브디의 구간단속 경로 이탈 표시는 아직 이 초기화에 쓰지 않지만, 유지는 기억한 지점(최대 50m 앞)을 지나 설정 시간이 지나면 끝납니다.
+
+실차 로그(볼트·말리부)의 카메라 통과 15번에 돌려 보면 2초 설정에서 대개 2~2.7초, 17~49m 더 유지했습니다. 이 시간은 단속 장비의 측정이 끝났음을 보장하지 않습니다.
 
 ### `AutoNaviSpeedSafetyFactor`
 

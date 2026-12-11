@@ -110,6 +110,11 @@ SECTION_HOLD_MIN_SPEED_KPH = 30.0
 SECTION_HOLD_GNSS_SOURCES = ('phone', 'device')
 SECTION_HOLD_GNSS_FRESH_S = 3.0
 SDI_SPEED_TYPES = (0, 1, 2, 3, 4, 7, 8, 75, 76)  # SDI types whose speed limit _update_sdi uses
+# Point cameras held after the pass (AutoNaviCameraPassHoldTime), section start/end (2/3) included; not inside a
+# section (4, its own hold), bumps (22) or police/Waze reports (100/101).
+CAMERA_PASS_HOLD_TYPES = (0, 1, 2, 3, 7, 8, 75, 76)
+CAMERA_PASS_ARM_M = 50.0  # the final approach, as for the rear-camera hold
+CAMERA_PASS_MAX_S = 10
 
 
 class CarrotServ:
@@ -211,6 +216,8 @@ class CarrotServ:
     self.xSpdDist = 0
     self.xSpdType = -1
     self.rear_camera_events = []
+    self.camera_pass_events = []
+    self.camera_hold_clock = time.monotonic
 
     self.xTurnInfo = -1
     self.xDistToTurn = 0
@@ -301,6 +308,11 @@ class CarrotServ:
     self.autoNaviSpeedBumpEndDistance = float(min(5000, max(0, self.params.get_int("AutoNaviSpeedBumpEndDistance")))) * 0.01
     self.autoNaviSpeedCtrlEnd = float(self.params.get_int("AutoNaviSpeedCtrlEnd"))
     self.autoNaviRearCameraHoldDistance = float(min(300, max(0, self.params.get_int("AutoNaviRearCameraHoldDistance"))))
+    try:
+      camera_pass_hold = self.params.get_int("AutoNaviCameraPassHoldTime")
+    except Exception:
+      camera_pass_hold = 2  # a params library built before the key existed
+    self.autoNaviCameraPassHoldTime = float(min(CAMERA_PASS_MAX_S, max(0, camera_pass_hold)))
     self.autoNaviSpeedCtrlMode = self.params.get_int("AutoNaviSpeedCtrlMode")
     self.vehicleNaviCanControl = min(3, max(0, self.params.get_int("VehicleNaviCanControl")))
     self.vehicleNaviSchoolZoneControl = self.params.get_bool("VehicleNaviSchoolZoneControl")
@@ -467,6 +479,7 @@ class CarrotServ:
     self.external_navigation_active = external_active
     if changed:
       self.rear_camera_events = []
+      self.camera_pass_events = []
       self.speed_countdown_distance_last = self.turn_countdown_distance_last = 0.0
       self.left_spd_sec = self.left_tbt_sec = 100
       self.gas_override_speed = 0
@@ -500,6 +513,62 @@ class CarrotServ:
       return 250.0, 0.0
     event = min(self.rear_camera_events, key=lambda event: event["speed"])
     return event["speed"], max(0.0, event["target"] + hold_distance - self.totalDistance)
+
+  def _camera_pass_speed(self, CS, delta_dist):
+    """External-navigation speed camera: keep its cap until the car has passed the camera point and then for
+    AutoNaviCameraPassHoldTime more seconds. Without it the cap ends the moment the counted-down distance reaches 0,
+    or earlier when the app drops the camera or moves on to the next item a few metres short of it (Malibu logs:
+    2-6 m). Armed only on the final 50 m, so a camera the route turns away from is held at most 50 m more.
+    Returns (speed, metres to the camera point, seconds of hold left)."""
+    hold_sec = self.autoNaviCameraPassHoldTime
+    # The phone navigation that reported the camera must still be sending: Waze alone keeps
+    # external_navigation_active up but never reports these cameras.
+    camera_source_alive = self.active_count > 0 or self.carrot_navi_active
+    if (CS is None or delta_dist < 0 or not self.external_navigation_active or not camera_source_alive or
+        self.autoNaviSpeedCtrlMode <= 0 or hold_sec <= 0 or self.carrot_navi_off_route):
+      self.camera_pass_events = []
+      return 250.0, 0.0, 0.0
+
+    now = self.camera_hold_clock()
+    factor = self.autoNaviSpeedSafetyFactor if self.autoNaviSpeedSafetyFactor > 0 else 1.0
+    reported = None  # the camera the app reports this frame: its own SDI caps it, the hold only takes over after
+    if (self.active_carrot > 1 and self.xSpdType in CAMERA_PASS_HOLD_TYPES and
+        self.xSpdDist > 0 and self.xSpdLimit > 0):
+      target = self.totalDistance + self.xSpdDist
+      raw_limit = self.xSpdLimit / factor  # the camera's own limit, so a changed safety factor is the same camera
+      # The same camera: the same kind and limit at about the same point. Another camera close behind it is its
+      # own event, so the first keeps its hold while the app already reports the next.
+      matching = next((event for event in self.camera_pass_events
+                       if event["type"] == self.xSpdType and abs(event["raw"] - raw_limit) < 0.5
+                       and abs(event["target"] - target) <= 40), None)
+      if self.xSpdDist > CAMERA_PASS_ARM_M:
+        # Reported beyond the final approach again (a distance correction): its own SDI governs while it is
+        # reported. The remembered point stays, so a drop out there still holds that point (at most 50 m on).
+        reported = matching
+      elif matching is None:
+        reported = {"target": target, "type": self.xSpdType, "raw": raw_limit, "passed_at": None}
+        self.camera_pass_events.append(reported)
+      else:
+        reported = matching
+        # The farthest report wins: the app still placing the camera ahead means it has not been passed.
+        matching["target"] = max(matching["target"], target)
+        if matching["target"] > self.totalDistance:
+          matching["passed_at"] = None
+
+    kept = []
+    for event in self.camera_pass_events:
+      if event["passed_at"] is None and self.totalDistance >= event["target"]:
+        event["passed_at"] = now
+      if event["passed_at"] is None or now - event["passed_at"] < hold_sec:
+        kept.append(event)
+    self.camera_pass_events = kept
+    holding = [event for event in kept if event is not reported]
+    if not holding:
+      return 250.0, 0.0, 0.0
+    event = min(holding, key=lambda event: event["raw"])
+    remaining_m = max(0.0, event["target"] - self.totalDistance)
+    remaining_s = hold_sec if event["passed_at"] is None else max(0.0, hold_sec - (now - event["passed_at"]))
+    return event["raw"] * factor, remaining_m, remaining_s
 
   def _vehicle_speed_camera_enabled(self, CS):
     return (not self.external_navigation_active and
@@ -987,6 +1056,7 @@ class CarrotServ:
 
   def _reset_carrot_navi_sequences(self, session_id):
     self.rear_camera_events = []
+    self.camera_pass_events = []
     self.navdy_section_limit = self.navdy_section_distance = 0
     self._navdy_section_hazard = None
     self._network_section_last = None
@@ -1013,6 +1083,7 @@ class CarrotServ:
 
   def _clear_carrot_navi_control(self):
     self.rear_camera_events = []
+    self.camera_pass_events = []
     self.active_count = 0
     self.active_sdi_count = 0
     self.carrot_navi_has_control = False
@@ -1789,6 +1860,7 @@ class CarrotServ:
       self.update_nav_instruction(sm)
 
     rear_camera_speed, rear_camera_remaining = self._rear_camera_speed(CS, delta_dist)
+    camera_pass_speed, camera_pass_remaining_m, camera_pass_remaining_s = self._camera_pass_speed(CS, delta_dist)
     if self.xSpdType < 0 or (self.xSpdType not in [100,101] and self.xSpdDist <= 0) or (self.xSpdType in [100,101] and self.xSpdDist < -250):
       self.xSpdType = -1
       self.xSpdDist = self.xSpdLimit = 0
@@ -1882,7 +1954,11 @@ class CarrotServ:
 
     rear_camera_holding = rear_camera_speed < 250 and rear_camera_speed <= sdi_speed
     sdi_speed = min(sdi_speed, rear_camera_speed)
-    if rear_camera_holding:
+    # Strictly below: while the camera's own SDI still caps the same speed, it is shown as that camera, not a hold.
+    camera_pass_holding = camera_pass_speed < 250 and camera_pass_speed < sdi_speed
+    sdi_speed = min(sdi_speed, camera_pass_speed)
+    camera_holding = rear_camera_holding or camera_pass_holding
+    if camera_holding:
       self.active_carrot = 3
     section_speed = self._navdy_section_speed(delta_dist)
     section_distance = self.navdy_section_effective_distance
@@ -1892,7 +1968,7 @@ class CarrotServ:
     section_selected = section_speed < 250 and section_speed <= sdi_speed
     if section_selected:
       self.active_carrot = 4
-    sdi_source = ("cam" if rear_camera_holding else "bump" if self.xSpdType == 22 else "section" if self.xSpdType == 4 else
+    sdi_source = ("cam" if camera_holding else "bump" if self.xSpdType == 22 else "section" if self.xSpdType == 4 else
                   "police" if self.xSpdType == 100 else
                   "waze" if self.xSpdType == 101 else "cam")
     speed_n_sources = [
@@ -1934,8 +2010,9 @@ class CarrotServ:
         display_targets['atc'] = self.atcSpeed
       if 0 < atc_speed_next < 200 and self.xDistToTurnNext > 0:
         display_targets['atc2'] = atc_speed_next
-    if legacy_sdi_active or rear_camera_holding:
-      display_targets[sdi_source] = rear_camera_speed if rear_camera_holding else self.xSpdLimit
+    if legacy_sdi_active or camera_holding:
+      display_targets[sdi_source] = (rear_camera_speed if rear_camera_holding else
+                                     camera_pass_speed if camera_pass_holding else self.xSpdLimit)
     if section_speed < 250:
       display_targets['section'] = section_speed
     if vehicle_speed_camera_active:
@@ -1953,7 +2030,8 @@ class CarrotServ:
     if preview_route_active and route_preview_target > 0:
       display_targets['route'] = max(route_preview_target, self.autoCurveSpeedLowerLimit)
     display_distances = {'atc': self.xDistToTurn, 'atc2': self.xDistToTurnNext,
-                         sdi_source: rear_camera_remaining if rear_camera_holding else max(0.0, self.xSpdDist)}
+                         sdi_source: (rear_camera_remaining if rear_camera_holding else
+                                      camera_pass_remaining_m if camera_pass_holding else max(0.0, self.xSpdDist))}
     if section_speed < 250:
       display_distances['section'] = section_distance
     if CS is not None:
@@ -2073,6 +2151,13 @@ class CarrotServ:
     if rear_camera_holding and source == "cam":
       label = {"ko": "후면단속 속도 유지", "en": "Rear camera speed hold", "zh": "后向测速限速保持"}.get(self.lang, "Rear camera speed hold")
       msg.carrotMan.szSdiDescr = f"{label} {math.ceil(rear_camera_remaining)}m"
+    elif camera_pass_holding and source == "cam":
+      label = {"ko": "과속카메라 통과 유지", "en": "Camera pass hold", "zh": "测速摄像头通过保持"}.get(self.lang, "Camera pass hold")
+      if camera_pass_remaining_m > 0:
+        msg.carrotMan.szSdiDescr = f"{label} {math.ceil(camera_pass_remaining_m)}m"
+      else:
+        unit = {"ko": "초", "zh": "秒"}.get(self.lang, "s")
+        msg.carrotMan.szSdiDescr = f"{label} {math.ceil(camera_pass_remaining_s)}{unit}"
 
     #coords_str = ";".join([f"{x},{y}" for x, y in coords])
     coords_str = ";".join([f"{x:.2f},{y:.2f},{d:.2f}" for (x, y), d in zip(coords, distances, strict=False)])
