@@ -55,6 +55,7 @@ def navigation_badge():
     _txt_speed_bg=SimpleNamespace(width=420, height=220), _debug_speed_panel=False,
     _font_display=None, _font_semi_bold=None, _engaged=False, is_cruise_set=False, set_speed=0, speed=0,
     _get_driving_mode_text_and_color=lambda: ("", None), _get_cruise_gap=lambda: 1, _get_gear_text=lambda: "P",
+    _get_auto_overtake=lambda: False, _get_bluetooth_connected=lambda: None,
   )
 
   def draw(sm):
@@ -101,13 +102,12 @@ def test_navdy_unavailable_never_uses_old_network_inputs(navigation_badge, condi
   assert navigation_badge(sm) == ([("vNAVI", (199, 125, 255, 230))] if vehicle_available else [])
 
 
-@pytest.mark.parametrize("source", [None, "network"])
 @pytest.mark.parametrize("input_kind", ["remote", "carrotNavi"])
-def test_legacy_network_badge_requires_healthy_input(navigation_badge, source, input_kind):
+def test_legacy_network_badge_requires_healthy_input(navigation_badge, input_kind):
+  # Callers without a selected source keep the legacy fallback: a phone
+  # address or a connected carrotNavi lights the badge, but only while the
+  # publishing service is alive and valid.
   sm = NavigationSubMaster(remote="192.0.2.1" if input_kind == "remote" else "")
-  if source is not None:
-    sm["carrotMan"].externalNavigationSource = source
-    sm["carrotMan"].externalNavigationActive = False
   sm["carrotNavi"].connected = input_kind == "carrotNavi"
   assert navigation_badge(sm) == [("NAVI", (244, 172, 54, 230))]
   service = "carrotMan" if input_kind == "remote" else "carrotNavi"
@@ -116,6 +116,21 @@ def test_legacy_network_badge_requires_healthy_input(navigation_badge, source, i
   sm.alive[service] = True
   sm.valid[service] = False
   assert navigation_badge(sm) == []
+
+
+@pytest.mark.parametrize("input_kind", ["remote", "carrotNavi"])
+def test_known_network_source_ignores_bare_phone_link(navigation_badge, input_kind):
+  # Once the source is known (network), the badge follows only verified
+  # navigation activity: a connected phone with its nav app closed lights
+  # no badge (user report 2026-12-11).
+  sm = NavigationSubMaster(
+    remote="192.0.2.1" if input_kind == "remote" else "",
+    externalNavigationSource="network", externalNavigationActive=False,
+  )
+  sm["carrotNavi"].connected = input_kind == "carrotNavi"
+  assert navigation_badge(sm) == []
+  sm["carrotMan"].externalNavigationActive = True
+  assert navigation_badge(sm) == [("NAVI", (244, 172, 54, 230))]
 
 
 def test_network_active_flag_does_not_need_legacy_peers(navigation_badge):

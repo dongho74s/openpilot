@@ -121,10 +121,17 @@ def external_navigation_connected(
 ) -> bool:
   """Return navigation availability from fresh inputs, not speed-control state.
 
-  Callers must gate remote/active by the publishing service's alive/valid state.
-  Keep the selected source even when stale so Navdy cannot fall back to network
-  inputs. Its active flag represents verified navigation, not a Bluetooth link.
+  When the caller passes the selected source (what carrot_serv publishes),
+  the badge follows only that source's verified navigation activity: fresh
+  nav content actually flowing, not a bare phone link. A phone that is
+  connected while its nav app is closed must not light the NAVI badge.
+  Callers that do not know the source keep the legacy fallback so an older
+  publisher still shows availability from its remote address or carrotNavi
+  connection. Keep the selected source even when stale so Navdy cannot fall
+  back to network inputs. Its active flag represents verified navigation,
+  not a Bluetooth link.
   """
-  if external_navigation_source == "navdy":
+  source = str(external_navigation_source or "").strip().lower()
+  if source in ("navdy", "network"):
     return bool(external_navigation_active)
   return bool(external_navigation_active) or bool(str(legacy_remote or "").strip()) or bool(carrot_navi_connected)

@@ -211,9 +211,10 @@ test("the top-right NAVI badge: external nav red first, vehicle nav purple, none
     route: { present: true, remainingDistanceM: 8800, remainingTimeSec: 720 },
     speed: { roadLimitValid: true, roadLimitKph: 60 }, ...over,
   });
-  // a connected Carrot Navi is external nav even with no route to show (availability, not guidance)
+  // a merely connected Carrot Navi is not external nav: the phone can be linked while its nav app is
+  // closed, so the badge needs live navigation data, not the link (user report 2026-12-11)
   st.onCarrotNavi(navi({ navigationStatus: { guidanceActive: false, routePresent: false }, guidanceCurrent: { present: false } }), t);
-  assert.deepEqual(prettyInput(st, t + 0.05, [], 0).naviStatus, { label: 'NAVI', mode: 4 });
+  assert.equal(prettyInput(st, t + 0.05, [], 0).naviStatus, null);
   // carrotMan's active navigation is external nav too (Navdy, or network input)
   st.onCarrotNavi(navi({ connected: false }), t);
   st.onCarrotMan({ activeCarrot: 1, externalNavigationActive: true }, t);

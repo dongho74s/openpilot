@@ -491,9 +491,19 @@ class OpenpilotLiveSource:
             and self._service_valid("carrotNavi")
             and safe_get(carrot_navi, "connected", False)
         )
+        # The NAVI badge follows verified navigation data, not the bare phone
+        # link: carrot_serv publishes which source is selected and whether
+        # its data is actually flowing. Without these, a connected phone with
+        # its nav app closed lit the badge (user report 2026-12-11). A stale
+        # carrotMan must not keep a dead badge lit.
+        carrot_man_fresh = bool(
+            self._service_alive("carrotMan") and self._service_valid("carrotMan")
+        )
         external_nav_active = external_navigation_connected(
             safe_get(carrot_man, "remote", ""),
             carrot_navi_connected or bool(navi_dashboard is not None and navi_dashboard.connected),
+            external_navigation_source=str(safe_get(carrot_man, "externalNavigationSource", "") or ""),
+            external_navigation_active=carrot_man_fresh and bool(safe_get(carrot_man, "externalNavigationActive", False)),
         )
 
         speed_limit_kph, speed_limit_source = resolve_navi_speed_limit(
@@ -513,6 +523,11 @@ class OpenpilotLiveSource:
             else None
         )
         vehicle_navi_available = bool(safe_get(carrot_man, "vehicleNaviAvailable", False))
+        vehicle_navi_curve_speed_kph = safe_optional_float(car_state, "vehicleNaviCurveSpeed")
+        if vehicle_navi_curve_speed_kph is None or vehicle_navi_curve_speed_kph <= 0.0:
+            vehicle_navi_curve_speed_kph = None
+        else:
+            vehicle_navi_curve_speed_kph = min(vehicle_navi_curve_speed_kph, VEHICLE_NAVI_CURVE_SPEED_MAX_KPH)
         vehicle_navi_junction_badge = ""
         if not external_nav_active:
             vehicle_navi_junction_badge = format_vehicle_navi_junction(

@@ -1079,7 +1079,6 @@ def test_compact_tpms_value_uses_theme_and_low_pressure_color(
   ("external_nav_active", "navi_dashboard"),
   (
     (True, None),
-    (False, SimpleNamespace(connected=True)),
   ),
 )
 def test_nav_status_is_centered_below_wifi_and_keeps_clock(
@@ -1121,6 +1120,24 @@ def test_nav_status_hides_without_external_navigation():
   ))
 
   assert draws == []
+
+
+def test_nav_status_hides_for_connected_dashboard_without_live_navigation():
+  # A merely connected nav dashboard must not light the badge on its own:
+  # the phone can be linked while its nav app is closed (user report
+  # 2026-12-11). Only the clock is drawn.
+  renderer = object.__new__(ClusterUiRenderer)
+  draws = []
+  renderer._draw_text_with_stroke = lambda *args, **kwargs: draws.append((args, kwargs))
+
+  renderer._draw_center_clock(SimpleNamespace(
+    center_clock_text="12:34:56",
+    external_nav_active=False,
+    navi_dashboard=SimpleNamespace(connected=True),
+  ))
+
+  assert draws[0][0][0] == "12:34:56"
+  assert len(draws) == 1
 
 
 def test_external_nav_status_uses_red_navi_and_takes_priority():

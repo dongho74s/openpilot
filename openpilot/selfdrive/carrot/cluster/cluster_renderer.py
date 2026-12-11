@@ -5982,10 +5982,13 @@ class ClusterUiRenderer:
                 2,
                 anchor="center",
             )
-        navi_connected = bool(state.navi_dashboard is not None and state.navi_dashboard.connected)
+        # The NAVI badge follows verified navigation data only (state.external_nav_active,
+        # gated in cluster_live on carrot_serv's selected source and live data). A merely
+        # connected nav dashboard must not light it on its own: the phone can be linked
+        # while its nav app is closed (user report 2026-12-11).
         navi_status = navigation_status_presentation(
             getattr(state, "vehicle_navi_available", False),
-            state.external_nav_active or navi_connected,
+            state.external_nav_active,
         )
         if navi_status is not None:
             navi_label, navi_color_mode = navi_status

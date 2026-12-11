@@ -204,10 +204,12 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     input.limitKph = limit > 0 && limit < 200 ? Math.round(limit) : null;
   }
   if (naviLimit !== null) input.limitKph = naviLimit;
-  // the top-right NAVI badge (the cluster's navigation_status_presentation): a connected Carrot Navi or an
-  // active carrotMan navigation is external nav; vehicle nav is carrotMan's vehicleNaviAvailable. External wins.
+  // the top-right NAVI badge (the cluster's navigation_status_presentation): only live navigation data
+  // counts -- carrotMan's verified activity flag or active speed/SDI data. A merely connected phone
+  // (Carrot Navi link up, nav app closed) must not light it (user report 2026-12-11). Vehicle nav is
+  // carrotMan's vehicleNaviAvailable. External wins.
   const cmFresh = cm && t - st.rx.carrotMan < NAVI_FRESH_S;
-  const externalNav = !!(cn?.connected || (cmFresh && (!!cm.externalNavigationActive || Number(cm.activeCarrot) >= 2)));
+  const externalNav = !!(cmFresh && (!!cm.externalNavigationActive || Number(cm.activeCarrot) >= 2));
   input.naviStatus = M.naviStatusLabel(externalNav, !!(cmFresh && cm.vehicleNaviAvailable));
   input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? (cm && t - st.rx.carrotMan < NAVI_FRESH_S ? M.cameraLimitFromCarrotMan(cm) : null);
   // road overlay: the phone nav's traffic signal and the nearer speed-bump distance, drawn on the road in drawScene
