@@ -482,7 +482,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           # The saved input and connection mode, except that with network saved the Navdy HUD/Bluetooth link
           # carrot_serv still reads stays until it restarts (policy.link_policy; kept in /dev/shm, so a restart of
           # this process alone keeps it too). Never raises.
-          policy, connection_mode, mode_error = link_policy(legacy_bluetooth_only, keep=True)
+          policy, connection_mode, mode_error = link_policy(legacy_bluetooth_only, keep=old_policy)
           if mode_error:
             config_error = mode_error
           bluetooth_only = policy == 'bluetooth_only'

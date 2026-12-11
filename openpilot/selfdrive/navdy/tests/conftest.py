@@ -13,7 +13,7 @@ def isolated_journal(monkeypatch, tmp_path):
   monkeypatch.setattr(ambient_toggle, 'STORE_PATH', str(tmp_path.resolve() / 'navdy-ambient-toggle.json'))
   # The navigation input and connection mode as on a comma with the defaults (network, mode 0), never the running
   # one's settings, its /dev/shm files or a move of its old phone direct setting.
-  monkeypatch.setattr(bridge, 'link_policy', lambda legacy_bluetooth_only, keep=False: (
+  monkeypatch.setattr(bridge, 'link_policy', lambda legacy_bluetooth_only, keep=None: (
     'bluetooth_only' if legacy_bluetooth_only else 'usb_first', 0, ''))
   monkeypatch.setattr(bridge, 'migrate_legacy_phone_direct', lambda: False)
   monkeypatch.setattr(policy, 'STARTED_SOURCE_PATH', tmp_path.resolve() / 'carrot-navigation-input')

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import zlib
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 from openpilot.common.vehicle_dynamics import SPEC_LIMITS, resolve_stored_vehicle_spec, validate_vehicle_spec
 from openpilot.common import fcw_warning_test
@@ -232,6 +233,16 @@ def get_param_values(names: list[str], defaults: Optional[Dict[str, Any]] = None
       values[name] = custom_value
       continue
     values[name] = _read_param_value(params, name, defaults.get(name, 0))
+  if all(name in values for name in NAVIGATION_CHOICES):
+    # The Navdy bridge moves the old phone direct setting (1, 3) to (2, 0) under the native writer's lock: read the
+    # pair under it too, so a profile or backup never takes the input from before the move and the mode from after
+    # it (Codex review 2026-12-11). A lock that cannot be opened leaves the values read above.
+    try:
+      with _params_lock(params):
+        for name in NAVIGATION_CHOICES:
+          values[name] = _read_param_value(params, name, defaults.get(name, 0))
+    except OSError:
+      pass
   if "CruiseGapLevels" in values:
     from openpilot.selfdrive.carrot.cruise_gap import cruise_gap_levels
     from .settings import current_max_gap_levels
@@ -305,6 +316,17 @@ def _put_inferred(params: "Params", key: str, value: Any, p: Optional[Dict[str, 
     params.put(key, coerced)
 
 
+@contextmanager
+def _params_lock(params: "Params"):
+  """The lock the native writer holds while it renames a value into place (params.cc FileLock on <params>/.lock)."""
+  fd = os.open(os.path.join(os.path.dirname(os.path.abspath(params.get_param_path())), ".lock"), os.O_CREAT | os.O_RDONLY, 0o775)
+  try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    yield
+  finally:
+    os.close(fd)
+
+
 def _put_unregistered_setting(params: "Params", key: str, value: Any, p: Dict[str, Any]) -> None:
   """Atomically persist a trusted setting while params_pyx still has an old key table."""
   kind, coerced = _coerce_inferred_value(value, p)
@@ -328,14 +350,10 @@ def _put_unregistered_setting(params: "Params", key: str, value: Any, p: Dict[st
       f.write(raw.encode("utf-8"))
       f.flush()
       os.fsync(f.fileno())
-    # The native writer renames under this lock (params.cc FileLock), and so does the Navdy bridge's move of the
-    # old phone direct setting (navdy/policy.py): a save never lands inside that move's read and writes.
-    lock_fd = os.open(os.path.join(os.path.dirname(param_dir), ".lock"), os.O_CREAT | os.O_RDONLY, 0o775)
-    try:
-      fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    # The native writer renames under this lock, and so does the Navdy bridge's move of the old phone direct
+    # setting (navdy/policy.py): a save never lands inside that move's read and writes.
+    with _params_lock(params):
       os.replace(temp_path, param_path)
-    finally:
-      os.close(lock_fd)
     temp_path = ""
 
     try:

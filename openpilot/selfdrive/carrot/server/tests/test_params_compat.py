@@ -350,3 +350,36 @@ def test_unregistered_fallback_waits_for_the_params_lock(tmp_path, monkeypatch):
   save.join(5)
   assert (tmp_path / "d" / "FutureIntSetting").read_text(encoding="utf-8") == "42"
   assert not [p for p in tmp_path.iterdir() if p.name.startswith(".tmp_value_")]
+
+
+def test_the_navigation_pair_is_read_under_the_params_lock(tmp_path, monkeypatch):
+  """Codex review 2026-12-11: a profile or backup read the input before the Navdy bridge moved (1, 3) to (2, 0) and
+  the mode after it, saving (1, 0). The pair is now read again under the lock that move holds."""
+  import fcntl
+  import os
+  import threading
+  import time
+  (tmp_path / "d").mkdir()
+  (tmp_path / "d" / "CarrotNaviSource").write_text("1")
+  (tmp_path / "d" / "NavdyConnectionMode").write_text("3")
+  stale_params = StaleParams(tmp_path / "d")
+  monkeypatch.setattr(params_service, "HAS_PARAMS", True)
+  monkeypatch.setattr(params_service, "Params", lambda: stale_params)
+  monkeypatch.setattr(params_service, "UnknownKeyName", FakeUnknownKeyName)
+  names = ["CarrotNaviSource", "NavdyConnectionMode"]
+  assert params_service.get_param_values(names, {}) == {"CarrotNaviSource": 1, "NavdyConnectionMode": 3}
+  result = {}
+  lock = os.open(tmp_path / ".lock", os.O_CREAT | os.O_RDONLY, 0o775)
+  try:
+    fcntl.flock(lock, fcntl.LOCK_EX)   # the move holds it: input written, mode not yet
+    (tmp_path / "d" / "CarrotNaviSource").write_text("2")
+    read = threading.Thread(target=lambda: result.update(params_service.get_param_values(names, {})))
+    read.start()
+    time.sleep(0.2)
+    assert not result, "the pair waits for the move"
+    (tmp_path / "d" / "NavdyConnectionMode").write_text("0")
+  finally:
+    os.close(lock)
+  read.join(5)
+  assert result == {"CarrotNaviSource": 2, "NavdyConnectionMode": 0}
+  assert params_service.get_param_values(["CarrotNaviSource"], {}) == {"CarrotNaviSource": 2}   # one alone: no lock

@@ -223,9 +223,11 @@ def test_leaving_the_bluetooth_input_goes_back_to_the_navdy_mode(monkeypatch, tm
   (0, lambda now: 0 if now < 104 else 2 if now < 107 else 0, None, 'usb'),
   (None, lambda now: 2 if now < 104 else 0, None, 'usb'),   # carrot_serv not telling: the saved input, as before
   # carrot_serv started with Bluetooth or Navdy HUD and network is saved: the link it reads stays until the restart
-  (2, lambda now: 2 if now < 104 else 0, None, 'phone'),
-  (1, lambda now: 1 if now < 104 else 2 if now < 107 else 0, None, 'phone'),   # the last choice, Bluetooth, stays
-  (1, lambda now: 2 if now < 104 else 1 if now < 107 else 0, None, 'usb'),
+  # (a link is kept once two 5 s checks in a row agree)
+  (2, lambda now: 2 if now < 107 else 0, None, 'phone'),
+  (1, lambda now: 1 if now < 104 else 2 if now < 112 else 0, None, 'phone'),   # the last choice, Bluetooth, stays
+  (1, lambda now: 2 if now < 104 else 1 if now < 112 else 0, None, 'usb'),
+  (1, lambda now: 1 if now < 104 else 2 if now < 107 else 0, None, 'usb'),   # Bluetooth for one check only: not kept
   (2, lambda now: 0, None, 'phone'),   # this process restarted after network was saved: carrot_serv's input
   (1, lambda now: 0, 'phone_direct', 'phone'),   # ... or the link it kept in /dev/shm
   # Navdy HUD <-> Bluetooth switches at once, whatever carrot_serv started with
@@ -236,19 +238,23 @@ def test_the_bridge_links_what_carrot_serv_reads_until_the_restart(monkeypatch, 
   """Network <-> the others needs a comma restart for carrot_serv; until then the bridge keeps the link it reads,
   however the input was saved (settings, backup, profile, reset) and whether engaged or not (Codex review 2026-12-11)."""
   state = run_selection(monkeypatch, tmp_path, modes=lambda _: 1, sources=sources, started=lambda _: started,
-                        kept_link=kept)
-  assert {kind for at, kind, _ in state.sent if at >= 111} == {expected}, 'the 5 s check after the last save'
+                        kept_link=kept, duration=20)
+  assert {kind for at, kind, _ in state.sent if at >= 116} == {expected}, 'the 5 s check after the last save'
 
 
-@pytest.mark.parametrize('modes,expected', [
-  (lambda now: 2 if now < 104 else 1, 'bluetooth'),   # a restored backup brings network and USB: the wireless HUD stays
-  (lambda now: 3 if now < 107 else 0, 'phone'),       # old mode 3 not moved yet, then moved to (0, 0): the phone stays
+@pytest.mark.parametrize('modes,sources,expected', [
+  # a restored backup brings network and USB: the wireless HUD stays
+  (lambda now: 2 if now < 107 else 1, lambda now: 1 if now < 107 else 0, 'bluetooth'),
+  # old mode 3 not moved yet, network saved, then moved to (0, 0): the phone stays
+  (lambda now: 3 if now < 112 else 0, lambda now: 1 if now < 107 else 0, 'phone'),
+  # the same backup caught by a check between its two writes (mode first): that check's USB is never kept
+  (lambda now: 2 if now < 109.5 else 1, lambda now: 1 if now < 111 else 0, 'bluetooth'),
 ])
-def test_the_kept_link_survives_a_new_connection_mode_until_the_restart(monkeypatch, tmp_path, modes, expected):
-  """Codex review 2026-12-11: the connection mode read afresh under network changed the link carrot_serv reads."""
-  state = run_selection(monkeypatch, tmp_path, modes=modes, sources=lambda now: 1 if now < 104 else 0,
-                        started=lambda _: 1)
-  assert {kind for at, kind, _ in state.sent if at >= 111} == {expected}
+def test_the_kept_link_survives_a_new_connection_mode_until_the_restart(monkeypatch, tmp_path, modes, sources, expected):
+  """Codex review 2026-12-11: the connection mode read afresh under network changed the link carrot_serv reads, and
+  a check between a restore's two writes could keep a link nobody chose."""
+  state = run_selection(monkeypatch, tmp_path, modes=modes, sources=sources, started=lambda _: 1, duration=20)
+  assert {kind for at, kind, _ in state.sent if at >= 116} == {expected}
   assert (tmp_path / 'kept-link').read_text() == {'bluetooth': 'bluetooth_only', 'phone': 'phone_direct'}[expected]
 
 
@@ -622,16 +628,21 @@ def test_only_the_bridge_keeps_a_link_and_only_under_navdy_input(tmp_path):
   paths = {'started_path': tmp_path / 'started', 'kept_path': kept}
   policy.publish_started_source(2, paths['started_path'])
   assert policy.link_policy(False, params, **paths) == ('phone_direct', 1, '') and not kept.exists()   # not the bridge
-  assert policy.link_policy(False, params, keep=True, **paths)[0] == 'phone_direct'
+  assert policy.link_policy(False, params, keep='usb_first', **paths)[0] == 'phone_direct'
+  assert not kept.exists(), 'the previous check disagrees'
+  assert policy.link_policy(False, params, keep='phone_direct', **paths)[0] == 'phone_direct'
   assert kept.read_text() == 'phone_direct'
   (tmp_path / 'd' / 'CarrotNaviSource').write_text('1')
-  assert policy.link_policy(False, params, keep=True, **paths)[0] == 'usb_only' and kept.read_text() == 'usb_only'
+  assert policy.link_policy(False, params, keep='phone_direct', **paths)[0] == 'usb_only'
+  assert kept.read_text() == 'phone_direct'
+  assert policy.link_policy(False, params, keep='usb_only', **paths)[0] == 'usb_only' and kept.read_text() == 'usb_only'
   (tmp_path / 'd' / 'CarrotNaviSource').write_text('0')
   (tmp_path / 'd' / 'NavdyConnectionMode').write_text('2')
-  assert policy.link_policy(False, params, keep=True, **paths)[0] == 'usb_only', 'held: the kept link'
+  assert policy.link_policy(False, params, keep='usb_only', **paths)[0] == 'usb_only', 'held: the kept link'
   assert kept.read_text() == 'usb_only', 'held: never kept again'
   policy.publish_started_source(0, paths['started_path'])   # carrot_serv restarted on network
-  assert policy.link_policy(False, params, keep=True, **paths)[0] == 'bluetooth_only' and kept.read_text() == 'usb_only'
+  assert policy.link_policy(False, params, keep='bluetooth_only', **paths)[0] == 'bluetooth_only'
+  assert kept.read_text() == 'usb_only', 'network saved: nothing kept'
   (tmp_path / 'd' / 'NavdyConnectionMode').write_text('x')
   assert policy.link_policy(False, params, **paths) == ('invalid', None, 'NavdyConnectionMode must be 0, 1, 2 or 3')
   assert read('CarrotNaviSource') == '0'

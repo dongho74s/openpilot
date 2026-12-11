@@ -186,13 +186,15 @@ def guidance_source(params=None, *, started_path=None) -> int:
   return started if started is not None else read_navigation_source(params)
 
 
-def link_policy(legacy_bluetooth_only, params=None, *, keep=False, started_path=None, kept_path=None):
+def link_policy(legacy_bluetooth_only, params=None, *, keep=None, started_path=None, kept_path=None):
   """(policy, connection mode or None, error) the Navdy bridge links with. Never raises.
 
   The saved input and the HUD's connection mode, at once: Navdy HUD <-> Bluetooth and the connection mode switch
   live. With network saved while carrot_serv still reads Navdy guidance, the link it had while Navdy HUD or Bluetooth
   was saved stays until the restart, whatever the connection mode became since (a restored backup, the old mode 3
-  moving). `keep` (the bridge only) remembers that link."""
+  moving). The bridge passes its previous check's link as `keep`: a link is remembered only when two checks in a
+  row agree, never from a restore caught between writing the input and the connection mode (Codex review
+  2026-12-11)."""
   saved = read_navigation_source(params)
   started = read_started_source(started_path)
   held = saved == 0 and started in (1, 2)
@@ -208,7 +210,7 @@ def link_policy(legacy_bluetooth_only, params=None, *, keep=False, started_path=
     mode = None
     # Bluetooth input links the phone whatever the HUD's connection mode says, even a damaged one
     policy, error = ('phone_direct', '') if source == SOURCE_BLUETOOTH else ('invalid', str(caught)[:160])
-  if keep and not held and saved in (1, 2) and policy in LINK_POLICIES:
+  if keep is not None and policy == keep and not held and saved in (1, 2) and policy in LINK_POLICIES:
     _write_shm(kept_path or KEPT_LINK_PATH, policy)
   return policy, mode, error
 
