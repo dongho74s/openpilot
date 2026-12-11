@@ -535,6 +535,59 @@ def test_model_lane_change_and_lead_box(nui):
   assert "30.0" in texts(nui.calls)
 
 
+def _lead_speed_texts(nui):
+  return [(c[2], c[-1]) for c in nui.calls if c[0] == "draw_text_ex" and "km/h" in c[2]]
+
+
+@pytest.mark.parametrize("show_path_end", [1, 0])
+def test_model_lead_relative_speed_at_the_box_top_right(nui, show_path_end):
+  nui.params.get_int = lambda key: {"ShowPathEnd": show_path_end}.get(key, 0)
+  model = nui.m["model"].NuiModel(nui.params)
+  model.set_transform(np.eye(3, dtype=np.float32))
+  sm = make_sm()
+  lead = sm["radarState"].leadOne
+  lead.status, lead.dRel, lead.vRel, lead.radar, lead.radarTrackId = True, 30.0, -20 / 3.6, True, 0
+  model.draw(nui.rect, sm, s.STATUS_ENGAGED, STARTED, 10.0)
+  (text, color), = [(t, c) for t, c in _lead_speed_texts(nui) if c.a == 255 and c.r == 255]
+  assert text == "-20 km/h" and color == nui.rl.Color(255, 55, 55, 255)
+  boxes = [c for c in nui.calls if c[0] == "draw_rectangle_rounded_lines_ex"]
+  assert len(boxes) == show_path_end  # the label shows even while the lead boxes are off
+  label = [c[1] for c in nui.calls if c[0] == "draw_rectangle_rounded"][-1]
+  lead_box = model._lead_boxes[0]
+  assert label.x >= lead_box.x + lead_box.width / 2  # right of the box
+  assert label.y <= lead_box.y - lead_box.width * 0.5  # near its top
+
+
+@pytest.mark.parametrize("v_rel_kph,expected", [(9, ("+9 km/h", (127, 246, 165))), (0.4, ("0 km/h", (235, 238, 240)))])
+def test_model_lead_relative_speed_colors(nui, v_rel_kph, expected):
+  model = nui.m["model"].NuiModel(nui.params)
+  model.set_transform(np.eye(3, dtype=np.float32))
+  sm = make_sm()
+  lead = sm["radarState"].leadOne
+  lead.status, lead.dRel, lead.vRel, lead.radar, lead.radarTrackId = True, 30.0, v_rel_kph / 3.6, True, 0
+  model.draw(nui.rect, sm, s.STATUS_ENGAGED, STARTED, 10.0)
+  text, color = [(t, c) for t, c in _lead_speed_texts(nui) if c.a == 255][-1]
+  assert (text, (color.r, color.g, color.b)) == expected
+
+
+def test_model_lead_relative_speed_toggle_and_disengaged(nui):
+  nui.params.get_bool = lambda key: False if key == "NewUiLeadInfo" else True
+  nui.params.get_int = lambda key: 0
+  model = nui.m["model"].NuiModel(nui.params)
+  model.set_transform(np.eye(3, dtype=np.float32))
+  sm = make_sm()
+  lead = sm["radarState"].leadOne
+  lead.status, lead.dRel, lead.vRel, lead.radar, lead.radarTrackId = True, 30.0, -3.0, True, 0
+  model.draw(nui.rect, sm, s.STATUS_ENGAGED, STARTED, 10.0)
+  assert _lead_speed_texts(nui) == []
+  nui.params.get_bool = lambda key: True
+  model._param_next = 0.0
+  sm["selfdriveState"].enabled = False
+  sm["carControl"].latActive = sm["carControl"].longActive = False
+  model.draw(nui.rect, sm, s.STATUS_DISENGAGED, STARTED, 10.05)
+  assert _lead_speed_texts(nui) == []  # hidden with the lead boxes while disengaged
+
+
 def test_model_skips_without_camera_transform(nui):
   model = nui.m["model"].NuiModel(nui.params)
   model.draw(nui.rect, make_sm(), s.STATUS_ENGAGED, STARTED, 10.0)

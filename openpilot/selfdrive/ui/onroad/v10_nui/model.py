@@ -6,6 +6,7 @@ import pyray as rl
 
 from openpilot.cereal import log
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
+from openpilot.selfdrive.ui.lead_info import RelSpeedFilter, lead_info_color, lead_speed_text
 from openpilot.selfdrive.ui.onroad.v10_nui import draw as d
 from openpilot.selfdrive.ui.onroad.v10_nui import state as s
 from openpilot.system.ui.lib import native_geometry
@@ -29,6 +30,9 @@ LEAD_BOX_HPAD = 10.0
 LEAD_BADGE_OFFSET_X = 80.0
 LEAD_BADGE_OFFSET_Y = 60.0
 LEAD_BADGE_HEIGHT = 42.0
+LEAD_SPEED_SIZE = 34
+LEAD_SPEED_HEIGHT = 48.0
+LEAD_SPEED_GAP = 10.0
 
 CARROT_RED: s.RGBA = (255, 0, 0, 255)
 CARROT_ORANGE: s.RGBA = (255, 175, 3, 255)
@@ -46,6 +50,8 @@ class LeadBox:
     self.selected = False
     self.x = self.y = self.width = 0.0
     self.radar_distance = 0.0
+    self.v_rel = 0.0
+    self.track_id = -1
 
 
 def path_length_idx(xs: np.ndarray, distance: float) -> int:
@@ -63,6 +69,8 @@ class NuiModel:
     self._throttle = s.ThrottleBlend()
     self._lead_boxes = [LeadBox(), LeadBox()]
     self._show_path_end = 0
+    self._lead_info = True  # NewUiLeadInfo
+    self._lead_speed = RelSpeedFilter()
     self._param_next = 0.0
     self._last_draw = None
     self._model_frame = -1
@@ -80,6 +88,7 @@ class NuiModel:
   def reset(self) -> None:
     self._lead_boxes = [LeadBox(), LeadBox()]
     self._throttle = s.ThrottleBlend()
+    self._lead_speed.reset()
 
   def _refresh_params(self, now: float) -> None:
     if now >= self._param_next:
@@ -88,6 +97,10 @@ class NuiModel:
         self._show_path_end = int(self._params.get_int("ShowPathEnd"))
       except Exception:
         self._show_path_end = 0
+      try:
+        self._lead_info = bool(self._params.get_bool("NewUiLeadInfo"))
+      except Exception:
+        self._lead_info = True
 
   def _project(self, line: np.ndarray, half_width: float, z_off: float, max_idx: int, clip: rl.Rectangle,
                allow_invert: bool = True) -> np.ndarray:
@@ -156,15 +169,19 @@ class NuiModel:
       self._draw_lane_lines(rect, lanes, edges, lane_change_state, direction, lane_mode)
     self._draw_path(rect, sm, track, experimental, long_control, lateral_only, lane_mode, hidden, dt)
 
-    if self._show_path_end > 0 and sm.alive['radarState'] and sm.alive['longitudinalPlan'] and not hidden:
+    boxes = self._show_path_end > 0 and sm.alive['longitudinalPlan']
+    # The relative speed label needs only the lead's position, so it also shows when the boxes are off.
+    if (boxes or self._lead_info) and sm.alive['radarState'] and not hidden:
       self._update_leads(rect, radar, model, sm['longitudinalPlan'], path_offset_z)
-      if self._lead_boxes[1].visible:
+      if boxes and self._lead_boxes[1].visible:
         self._draw_lead_box(self._lead_boxes[1], True)
-      if self._lead_boxes[0].visible:
+      if boxes and self._lead_boxes[0].visible:
         self._draw_lead_box(self._lead_boxes[0], False)
         self._draw_lead_badges(self._lead_boxes[0], sm['modelV2'])
+      self._draw_lead_speed(rect, self._lead_boxes[0], now)
     else:
       self._lead_boxes[0].visible = self._lead_boxes[1].visible = False
+      self._lead_speed.reset()
 
   def _draw_lane_lines(self, rect, lanes, edges, lane_change_state, direction, lane_mode) -> None:
     for i, pts in enumerate(lanes):
@@ -235,6 +252,8 @@ class NuiModel:
     box.radar_detected = int(lead.radarTrackId) >= 0
     box.lead_scc = int(lead.radarTrackId) < 1
     box.radar_distance = float(lead.dRel) if lead.radar else 0.0
+    box.v_rel = float(lead.vRel)
+    box.track_id = int(lead.radarTrackId)
 
   def _draw_lead_box(self, box: LeadBox, secondary: bool) -> None:
     w = box.width + LEAD_BOX_HPAD * 2.0
@@ -272,3 +291,24 @@ class NuiModel:
       d.draw_text(self._font_bold, text, 30, (bx, by, bw, LEAD_BADGE_HEIGHT), (255, 255, 255, 255), d.CENTER, d.CENTER,
                   shadow=(0, 0, 0, 180), shadow_dy=1.5)
 
+  def _draw_lead_speed(self, rect, box: LeadBox, now: float) -> None:
+    """NewUiLeadInfo: the relative speed (lead minus ego) at the lead box's top-right, white near 0, brighter green
+    pulling away, amber then red closing in. Display only."""
+    if not self._lead_info or not box.visible:
+      self._lead_speed.reset()
+      return
+    v_rel = self._lead_speed.update(box.v_rel, box.track_id, now)
+    if v_rel is None:
+      return
+    text = lead_speed_text(v_rel, self._is_metric)
+    bw = measure_text_cached(self._font_bold, text, LEAD_SPEED_SIZE).x + 28
+    left_edge = box.x - box.width * 0.5 - LEAD_BOX_HPAD
+    right_edge = box.x + box.width * 0.5 + LEAD_BOX_HPAD
+    bx = right_edge + LEAD_SPEED_GAP
+    if bx + bw > rect.x + rect.width and left_edge - LEAD_SPEED_GAP - bw >= rect.x:
+      bx = left_edge - LEAD_SPEED_GAP - bw  # no room at the right edge: top-left instead of covering the car
+    bx = s.clamp(bx, rect.x, rect.x + rect.width - bw)
+    by = s.clamp(box.y - box.width * LEAD_BOX_HEIGHT_FACTOR, rect.y, rect.y + rect.height - LEAD_SPEED_HEIGHT)
+    d.draw_rounded_rect(bx, by, bw, LEAD_SPEED_HEIGHT, LEAD_BOX_RADIUS, (0, 0, 0, 160))
+    d.draw_text(self._font_bold, text, LEAD_SPEED_SIZE, (bx, by, bw, LEAD_SPEED_HEIGHT), (*lead_info_color(v_rel * 3.6), 255),
+                d.CENTER, d.CENTER, shadow=(0, 0, 0, 180), shadow_dy=1.5)
