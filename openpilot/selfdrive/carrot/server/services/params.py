@@ -414,8 +414,13 @@ NAVIGATION_CHOICES = {"CarrotNaviSource": ("0", "1", "2"), "NavdyConnectionMode"
 
 
 def validate_navigation_choice(name: str, value: Any) -> None:
+  """Checked on the value as given, before any rounding: a restore or profile rounds 2.4 to 2 (Codex review)."""
   allowed = NAVIGATION_CHOICES.get(name)
-  if allowed is not None and (type(value) not in (int, str) or str(value) not in allowed):
+  if allowed is None:
+    return
+  if type(value) is float and value.is_integer():   # numbers from a QR or JSON backup
+    value = int(value)
+  if type(value) not in (int, str) or str(value) not in allowed:
     raise ValueError(f"{name} must be one of {', '.join(allowed)}")
 
 
@@ -1350,6 +1355,7 @@ def preview_param_restore_values(values: Dict[str, Any], selected_keys: Optional
             can_apply = False
           else:
             raw_value = validate_vehicle_spec(key, raw_value)
+            validate_navigation_choice(key, raw_value)
             normalized_value = _normalize_param_value(t, raw_value)
             current_value = current_values.get(key, "")
             if _values_equal(t, current_value, normalized_value):

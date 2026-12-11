@@ -163,3 +163,48 @@ def test_every_write_path_keeps_the_navigation_choices_in_range(settings_api, na
     with pytest.raises(ValueError):
       params.set_param_value(name, value)
     assert params._mem_store[name] == "1"
+
+
+@pytest.mark.parametrize("name,value,ok", [
+  ("CarrotNaviSource", 2.0, True), ("CarrotNaviSource", 2.4, False), ("NavdyConnectionMode", 3.4, False),
+  ("NavdyConnectionMode", 1, True), ("NavdyConnectionMode", True, False), ("CarrotNaviSource", None, False),
+])
+def test_backup_numbers_are_checked_before_any_rounding(settings_api, name, value, ok):
+  """QR/JSON restores and profiles round in their preview; the check runs on the value as given (Codex review)."""
+  _, params, _, _ = settings_api
+  if ok:
+    params.validate_navigation_choice(name, value)
+  else:
+    with pytest.raises(ValueError):
+      params.validate_navigation_choice(name, value)
+  source = (ROOT / "selfdrive/carrot/server/services/params.py").read_text(encoding="utf-8")
+  preview = source[source.index("def preview_param_restore_values"):source.index("def restore_param_values_validated")]
+  assert preview.index("validate_navigation_choice(key, raw_value)") < preview.index("_normalize_param_value(t, raw_value)")
+
+
+@pytest.mark.filterwarnings("ignore:It is recommended to use web.AppKey")
+@pytest.mark.parametrize("current,value,status", [
+  ("1", "0", 409), ("2", "0", 409), ("0", "2", 409), ("0", "1", 409),   # to or from network needs a restart
+  ("1", "2", 200), ("2", "1", 200), ("0", "0", 200),                     # Navdy HUD <-> Bluetooth switches live
+])
+def test_switching_to_or_from_network_waits_until_disengaged(settings_api, current, value, status):
+  make_app, params, _, _ = settings_api
+  params._mem_store.update({"CarrotNaviSource": current, KEY: "0"})
+
+  class Broker:
+    last_snapshot = {"services": {"selfdriveState": {"enabled": True}}}
+
+  async def run():
+    app = make_app()
+    app["realtime_broker"] = Broker()
+    async with TestClient(TestServer(app)) as client:
+      response = await client.post("/api/param_set", json={"name": "CarrotNaviSource", "value": value})
+      assert response.status == status
+      assert params._mem_store["CarrotNaviSource"] == (value if status == 200 else current)
+    app = make_app()   # disengaged: any switch is saved
+    params._mem_store["CarrotNaviSource"] = current
+    async with TestClient(TestServer(app)) as client:
+      assert (await client.post("/api/param_set", json={"name": "CarrotNaviSource", "value": value})).status == 200
+      assert params._mem_store["CarrotNaviSource"] == value
+
+  asyncio.run(run())
