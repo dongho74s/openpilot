@@ -14,7 +14,6 @@ MS_TO_MPH = 2.236936
 METER_TO_FOOT = 3.28084
 
 STANDSTILL_TIMER_MIN_S = 60       # hud.cc: the parked timer replaces the speed after a minute
-LEAD_DEPART_HOLD_S = 3.0          # alerts.cc: lead_departing_frames = 3 * UI_FREQ
 TURN_SIGNAL_CYCLE_MS = 800
 TURN_SIGNAL_ON_MS = 420
 BLINDSPOT_BLINK_MS = 120
@@ -254,28 +253,6 @@ class ElapsedTimer:
     if self._since is None:
       self._since = now
     return int(now - self._since)
-
-
-def lead_departing_detected(standstill: bool, lead_status: bool, d_rel: float, v_rel: float,
-                            v_lead_k: float, v_ego: float) -> bool:
-  """alerts.cc: stopped behind a lead 1-30 m away that starts to move off."""
-  return (standstill and lead_status and 1.0 < d_rel < 30.0 and
-          (v_rel > 0.8 or v_lead_k > v_ego + 0.8))
-
-
-class LeadDepartHold:
-  """Keeps the lead-departed notice for three seconds after the last detection."""
-
-  def __init__(self):
-    self._until = -1.0
-
-  def reset(self) -> None:
-    self._until = -1.0
-
-  def update(self, detected: bool, now: float) -> bool:
-    if detected:
-      self._until = now + LEAD_DEPART_HOLD_S
-    return now < self._until
 
 
 ALERT_NORMAL = "normal"

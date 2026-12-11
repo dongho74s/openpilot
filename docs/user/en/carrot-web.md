@@ -46,7 +46,7 @@ With `CarrotVisionEnabled` on, you can start the web camera view while the exter
 - Select `Start Drive Vision` to begin connecting to the camera stream.
 - The HUD on the video looks like the C3/C3X `new ui` 1 screen: current speed (KM/H) at the bottom centre, the round steering-wheel button at the bottom right with the `SET` speed and following-gap icon to its left, the LFA icon next to the speed (green when engaged, mint when only steering) with the APN badge, turn signals, blind-spot icons, and alert boxes along the bottom.
 - When neither engaged nor steering, the video turns grey and dim, lane lines are hidden and the path is drawn grey. During a lane change the line being crossed disappears and the lane edges turn mint. In lane mode your lane edges are green.
-- Values the web does not receive are not shown: the driver-monitoring icon, the standstill timer after a minute stopped, the lead-departed notice, and the gas-override (blue) look.
+- Values the web does not receive are not shown: the driver-monitoring icon, the standstill timer after a minute stopped, and the gas-override (blue) look. The lead-departed notice comes as a device alert (`StopDepartAlert`) and shows full screen.
 - Enable or disable AR in `Tools > Web Settings`.
 - If another browser owns the video stream, the page may say that it is in use elsewhere. Select `Use here` only when you intend to move the stream to the current browser.
 - A parked device or unavailable camera/driving data produces a waiting state instead of live video.

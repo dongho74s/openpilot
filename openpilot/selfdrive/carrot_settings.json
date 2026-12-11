@@ -312,6 +312,7 @@
               "zh": "信号灯",
               "params": [
                 "TrafficLightDetectMode",
+                "StopDepartAlert",
                 "SignalAssistMode",
                 "TrafficStopDistanceAdjust"
               ]
@@ -4317,6 +4318,22 @@
       "min": 0,
       "max": 2,
       "default": 2,
+      "unit": 1
+    },
+    {
+      "group": "감속제어",
+      "name": "StopDepartAlert",
+      "title": "정차 중 출발 알림",
+      "descr": "서 있을 때 출발할 때가 되면 소리와 화면으로 알려 줍니다. 인게이지 여부와 관계없이 동작하고, 정차 한 번에 한 번만 울립니다. 가속 페달을 밟으면 그 정차에서는 울리지 않습니다.\n0: 끔\n1: 앞차 출발만: 바로 앞(25m 안)에 서 있던 앞차가 2.5m 넘게 떠나면 '앞차가 출발했어요'\n2: 초록불만: 앞차 없이(30m 안에 없음) 빨간불에 서 있다가 주행 모델이 초록불로 보면 '초록불로 바뀌었어요'\n3: 둘 다(기본)\n초록불은 신호등을 직접 읽는 게 아니라 '신호감지 기능'과 같은 모델 판단이라 틀릴 수 있고, 신호감지 기능이 0이거나 드라이브모드가 고속이면 울리지 않습니다. 출발 전에 신호를 꼭 직접 확인하세요. 알림만 하고 조향·제동은 바꾸지 않습니다. 재부팅 없이 바로 적용됩니다.",
+      "egroup": "SPEED",
+      "etitle": "Alert to go while stopped",
+      "edescr": "While the car is stopped, a sound and an on-screen message say when it is time to go. Works engaged or not, once per stop; pressing the accelerator silences it for that stop.\n0: Off\n1: Lead only: the lead car stopped right ahead (within 25 m) pulls away by more than 2.5 m: '앞차가 출발했어요'\n2: Green only: stopped at a red light with no lead car (none within 30 m), the driving model sees it turn green: '초록불로 바뀌었어요'\n3: Both (default)\nThe green alert does not read the traffic light itself; it is the same model judgement as TrafficLightDetectMode, so it can be wrong, and it stays silent when TrafficLightDetectMode is 0 or the driving mode is High. Always check the light yourself before moving off. Alerts only; steering and braking are unchanged. Applies right away without rebooting.",
+      "cgroup": "速度控制",
+      "ctitle": "停车时起步提醒",
+      "cdescr": "停车时到了该起步的时候，用声音和屏幕提示。无论是否接合都工作，每次停车只响一次；踩油门后本次停车不再提醒。\n0: 关闭\n1: 仅前车起步：正前方（25 m 内）停着的前车离开超过 2.5 m 时提示“앞차가 출발했어요”\n2: 仅绿灯：没有前车（30 m 内无车）在红灯前停车时，驾驶模型判断变为绿灯后提示“초록불로 바뀌었어요”\n3: 两者都（默认）\n绿灯提醒并不直接读取信号灯，与红绿灯检测模式同样依靠模型判断，可能出错；红绿灯检测模式为 0 或驾驶模式为高速时不提醒。起步前请务必亲自确认信号。只做提醒，不改变转向和制动。无需重启即时生效。",
+      "min": 0,
+      "max": 3,
+      "default": 3,
       "unit": 1
     },
     {

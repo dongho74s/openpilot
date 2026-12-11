@@ -23,6 +23,7 @@ from openpilot.selfdrive.selfdrived.camera_config import get_camera_packets
 from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert
 from openpilot.selfdrive.selfdrived.always_lateral_notice import always_lateral_change
 from openpilot.selfdrive.selfdrived.fast_car_warning import FAST_CAR_DEFAULT_KPH, fast_car_side
+from openpilot.selfdrive.selfdrived.stop_depart_notice import StopDepartNotice, read_stop_depart_mode
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.impact_detector import ImpactDetector
@@ -52,6 +53,7 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 EventName = log.OnroadEvent.EventName
 ButtonType = car.CarState.ButtonEvent.Type
+GearShifter = car.CarState.GearShifter
 SafetyModel = car.CarParams.SafetyModel
 AlertLevel = log.DriverMonitoringState.AlertLevel
 MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
@@ -118,6 +120,7 @@ class SelfdriveD:
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
     self.fast_car_warn_kph = self.read_fast_car_warn_param()
+    self.stop_depart_mode = read_stop_depart_mode(self.params)
 
     car_recognized = self.CP.brand != 'mock'
 
@@ -173,6 +176,7 @@ class SelfdriveD:
     self._desire_prev = log.Desire.none
 
     self.always_lateral_on: bool | None = None  # last carState Always Lateral seen (None: none yet this run)
+    self.stop_depart = StopDepartNotice()
 
 
     # Remote access, maintenance and the optional display do not supply driving data.
@@ -418,6 +422,19 @@ class SelfdriveD:
     # Always Lateral turned on or off (a long cancel press in CancelButtonMode 2, or the steering allowance it needs):
     # a 3 s notice on the C4 and the Navdy banner (user request 2026-12-07). The first value seen sets the baseline.
     event, self.always_lateral_on = always_lateral_change(self.always_lateral_on, CS)
+    if event is not None:
+      self.events.add(event)
+
+    # Stopped behind a lead that drives off, or at a red light that the model sees turn green: a 3 s notice, engaged or
+    # not (user request 2026-12-11). Alert only; StopDepartAlert picks which.
+    lead = self.sm['radarState'].leadOne
+    event = self.stop_depart.update(
+      DT_CTRL, mode=self.stop_depart_mode,
+      stopped=bool(CS.standstill) and CS.gearShifter not in (GearShifter.park, GearShifter.reverse),
+      gas=bool(CS.gasPressed), radar_ok=self.sm.valid['radarState'] and self.sm.alive['radarState'],
+      lead_status=bool(lead.status), d_rel=float(lead.dRel), v_lead=float(lead.vLeadK),
+      plan_ok=self.sm.valid['longitudinalPlan'] and self.sm.alive['longitudinalPlan'],
+      traffic_state=int(self.sm['longitudinalPlan'].trafficState))
     if event is not None:
       self.events.add(event)
 
@@ -895,6 +912,7 @@ class SelfdriveD:
       self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
       self.personality = self.read_personality_param()
       self.fast_car_warn_kph = self.read_fast_car_warn_param()
+      self.stop_depart_mode = read_stop_depart_mode(self.params)
       time.sleep(0.1)
 
   def run(self):

@@ -753,6 +753,24 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOWER, VisualAlert.none, AudibleAlert.none, 3.),
   },
 
+  # Stopped-car notices (selfdrived stop_depart_notice; user request 2026-12-11): raised for one frame, shown 3 s on the
+  # C3/C3X, C4, Carrot Web and the Navdy banner, engaged or not. MID so a standstill prompt does not hide them; never
+  # above a warning. The C3 NewUi 1 screen and the web new ui draw leadDeparting full screen (alert kind "leaddeparting").
+  EventName.leadDeparting: {
+    ET.PERMANENT: Alert(
+      "앞차가 출발했어요",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 3.),
+  },
+  EventName.greenLight: {
+    ET.PERMANENT: Alert(
+      "초록불로 바뀌었어요",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 3.),
+  },
+
   # Blinker toward a lit blind-spot zone whose car came up fast (carState.blindspotApproach, GM 0x142); engaged or not.
   # MID so it replaces laneChangeBlocked / laneChange while both are raised. Alert only: fast_car_warning.py.
   EventName.laneChangeFastCar: {
