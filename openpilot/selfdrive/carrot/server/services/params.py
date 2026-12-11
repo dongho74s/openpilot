@@ -127,6 +127,17 @@ def _unregistered_param_paths(params: "Params", key: str) -> tuple[str, str]:
   return param_dir, param_path
 
 
+def _damaged_or(params: "Params", name: str, missing: Any) -> Any:
+  """For a number params.get gave None: the file as text if it holds something (a damaged value), else `missing`."""
+  try:
+    raw = _read_param_file(params, name)
+  except Exception:
+    return missing
+  if raw is None or not raw.strip():
+    return missing
+  return raw.decode("utf-8", errors="replace")
+
+
 def _read_param_value(params: "Params", name: str, default: Any) -> Any:
   if name in SPEC_LIMITS:
     from .settings import current_vehicle_spec_defaults
@@ -142,14 +153,15 @@ def _read_param_value(params: "Params", name: str, default: Any) -> Any:
       return bool(params.get_bool(name))
 
     # params.get casts in Python (a damaged value is None); the native getInt/getFloat's std::stoi/stof would end
-    # the server on one, before a save or restore could replace it (Codex review 2026-12-11)
+    # the server on one, before a save or restore could replace it. A damaged value reads as its file, not 0, so a
+    # restore or profile with 0 sees it differ and writes it (Codex review 2026-12-11).
     if ParamKeyType is not None and t == ParamKeyType.INT:
       v = params.get(name)
-      return 0 if v is None else int(v)
+      return int(v) if v is not None else _damaged_or(params, name, 0)
 
     if ParamKeyType is not None and t == ParamKeyType.FLOAT:
       v = params.get(name)
-      return 0.0 if v is None else float(v)
+      return float(v) if v is not None else _damaged_or(params, name, 0.0)
 
     v = params.get(name)
     if v is None:

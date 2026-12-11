@@ -576,3 +576,42 @@ def test_web_reads_a_damaged_number_without_the_native_get_int(monkeypatch):
   assert params_service._read_param_value(params, "CarrotNaviSource", None) == 0
   assert params_service._read_param_value(params, "NavdyConnectionMode", None) == 2
   assert params_service._read_param_value(params, "SomeFloat", None) == 1.5
+
+
+
+def test_a_valid_backup_replaces_a_damaged_number_even_with_0(tmp_path, monkeypatch):
+  """Codex review 2026-12-11: a damaged NavdyConnectionMode read as 0, so restoring 0 was "same" and never written;
+  the bridge kept refusing the link."""
+  from openpilot.selfdrive.carrot.server.services import param_changes
+
+  class Types:
+    INT, FLOAT, BOOL, STRING, JSON, BYTES, TIME = "int", "float", "bool", "string", "json", "bytes", "time"
+
+  class NativeLike(StaleParams):
+    def get_type(self, key):
+      return Types.INT
+    def get(self, key, **_kwargs):   # the native get: None for missing or damaged
+      try:
+        return int((self.root / key).read_text())
+      except (FileNotFoundError, ValueError):
+        return None
+    def get_int(self, key):
+      raise AssertionError("native get_int would end the process on a damaged value")
+    def check_key(self, key):
+      return key
+
+  (tmp_path / "d").mkdir()
+  (tmp_path / "d" / "CarrotNaviSource").write_text("1")
+  (tmp_path / "d" / "NavdyConnectionMode").write_text("x")
+  params = NativeLike(tmp_path / "d")
+  monkeypatch.setattr(params_service, "HAS_PARAMS", True)
+  monkeypatch.setattr(params_service, "ParamKeyType", Types)
+  monkeypatch.setattr(params_service, "Params", lambda: params)
+  monkeypatch.setattr(params_service, "_catalog_definitions", dict)
+  monkeypatch.setattr(param_changes, "append_param_change", lambda *args, **kwargs: None)
+  assert params_service._read_param_value(params, "NavdyConnectionMode", None) == "x"
+  (tmp_path / "d" / "Empty").write_text("")
+  assert params_service._read_param_value(params, "Empty", None) == 0, "missing or empty is still 0"
+  result = params_service.restore_param_values_validated({"CarrotNaviSource": 1, "NavdyConnectionMode": 0})
+  assert result["result"]["fail_cnt"] == 0
+  assert (tmp_path / "d" / "NavdyConnectionMode").read_text() == "0"
