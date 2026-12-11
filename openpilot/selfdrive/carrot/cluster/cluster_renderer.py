@@ -475,7 +475,15 @@ NAVI_MODE_MAP_X = NAVI_MODE_LEFT_W
 NAVI_MODE_MAP_W = 880.0
 NAVI_MODE_RIGHT_X = NAVI_MODE_MAP_X + NAVI_MODE_MAP_W
 NAVI_MODE_RIGHT_W = DESIGN_WIDTH - NAVI_MODE_RIGHT_X
-KOREAN_FONT_BASE_SIZE = 32
+# Korean font atlas base size. 32px produced an 8192x4096 atlas (32 MiB GPU)
+# plus ~8.8 MiB of resident glyph bitmaps. 24px packs into 4096x4096
+# (16 MiB) with ~5.2 MiB of glyph bitmaps, saving ~19.6 MiB, while the
+# largest Korean text on screen is 34px ("후진") and typical road names are
+# 20-28px, so the 1.42x worst-case upscale stays readable (verified by a
+# side-by-side render). 28px also packs to 16 MiB on padding-4 raylib but
+# saves nothing on padding-0 builds, so 24px is the robust choice. The full
+# 11,940-glyph set must stay: navigation road names are arbitrary Korean.
+KOREAN_FONT_BASE_SIZE = 24
 SYSTEM_STATS_REFRESH_SECONDS = 1.0
 TEXT_MEASURE_CACHE_LIMIT = 1024
 STROKED_TEXT_TEXTURE_CACHE_LIMIT = 384
