@@ -33,6 +33,14 @@ STEERING_RATE_COST = 700.0
 
 
 class LateralPlanner:
+  # 차선 인식 붕괴 시 마지막 경로 유지(홀드) 설정 — route 161 seg23 대응
+  # (시속 80km 우커브에서 laneLineProbs 0.9→0.02 붕괴 시 모델 경로가 직선으로
+  # 풀려 핸들이 -19°→-4°로 풀린 사고)
+  LANE_HOLD_PROB = 0.5          # 양쪽 차선 확률이 모두 이 아래면 붕괴로 본다
+  LANE_HOLD_MAX_FRAMES = 20     # 최대 유지 20프레임 = DT_MDL 0.05s × 20 = 1.0초
+  LANE_HOLD_MIN_SPEED = 8.0     # 이 속도(m/s) 이상에서만 동작 (저속·주차장 오동작 방지)
+  LANE_HOLD_BLEND_FRAMES = 5    # 홀드 종료 후 복귀 블렌드 프레임 수 (0.25초)
+
   def __init__(self, CP, debug=False):
     #self.DH = DesireHelper()
     self.CP = CP
@@ -42,6 +50,18 @@ class LateralPlanner:
     self.factor2 = (CP.centerToFront * CP.mass) / (CP.wheelbase * CP.tireStiffnessRear)
     self.last_cloudlog_t = 0
     self.solution_invalid_cnt = 0
+
+    # 차선 인식 붕괴 홀드 상태 (route 161 seg23 대응)
+    self.lane_hold_active = False
+    self.lane_hold_frames = 0
+    self.lane_hold_blend_frames = 0
+    self._lane_hold_cooldown = False
+    self._held_path_x = None
+    self._held_path_y = None
+    self._held_plan_yaw = None
+    self._held_plan_yaw_rate = None
+    self._held_v_plan = None
+    self._held_distance = 0.0
 
     self.path_xyz = np.zeros((TRAJECTORY_SIZE, 3))
     self.velocity_xyz = np.zeros((TRAJECTORY_SIZE, 3))
@@ -129,6 +149,11 @@ class LateralPlanner:
       self.lane_model_speed_guard.update(sm['carState'].vEgo, float('nan'), float('nan'))
       self.laneless_only = True
 
+    # 차선 인식 붕괴 시 마지막 좋은 경로를 짧게 유지한다 (route 161 seg23 대응).
+    # 인식이 무너진 프레임의 모델 경로는 직선으로 풀려 핸들이 풀리므로, 붕괴
+    # 직전의 좋은 경로를 최대 1초까지 재사용한다.
+    self._update_lane_hold(sm, md, model_active)
+
     # Parse model predictions
     self.LP.parse_model(md)
     #lane_change_prob = self.LP.l_lane_change_prob + self.LP.r_lane_change_prob
@@ -215,8 +240,164 @@ class LateralPlanner:
       self.solution_invalid_cnt += 1
     else:
       self.solution_invalid_cnt = 0
-  
+
     self.x_sol = self.lat_mpc.x_sol
+
+  def _cancel_lane_hold(self):
+    self.lane_hold_active = False
+    self.lane_hold_frames = 0
+    self.lane_hold_blend_frames = 0
+    self._held_distance = 0.0
+
+  def _invalidate_lane_hold_snapshot(self):
+    # 저장된 경로는 낡았으므로 버린다. 다음 좋은 프레임에서 새로 저장된다.
+    self._held_path_x = None
+    self._held_path_y = None
+    self._held_plan_yaw = None
+    self._held_plan_yaw_rate = None
+    self._held_v_plan = None
+
+  def _store_lane_hold_snapshot(self):
+    # NaN이 섞인 경로는 저장하지 않는다 (홀드가 NaN을 퍼뜨리는 것 방지).
+    if not (np.isfinite(self.path_xyz).all() and np.isfinite(self.plan_yaw).all()
+            and np.isfinite(self.plan_yaw_rate).all() and np.isfinite(self.v_plan).all()):
+      return
+    self._held_path_x = self.path_xyz[:, 0].copy()
+    self._held_path_y = self.path_xyz[:, 1].copy()
+    self._held_plan_yaw = np.array(self.plan_yaw, dtype=np.float64)
+    self._held_plan_yaw_rate = np.array(self.plan_yaw_rate, dtype=np.float64)
+    self._held_v_plan = np.array(self.v_plan, dtype=np.float64)
+    self._held_distance = 0.0
+
+  def _resample_held_path(self, x_new):
+    # 차가 이동한 거리만큼 앞당긴 held 경로를 현재 x 그리드에서 재샘플링한다.
+    # (held 경로는 저장 당시 차 위치 기준이므로, 이동 거리만큼 s를 더한다.
+    # s가 held 경로 끝을 넘으면 np.interp이 마지막 값으로 고정해 직선 연장한다.)
+    s = np.asarray(x_new, dtype=np.float64) + self._held_distance
+    y = np.interp(s, self._held_path_x, self._held_path_y)
+    yaw = np.interp(s, self._held_path_x, self._held_plan_yaw)
+    yaw_rate = np.interp(s, self._held_path_x, self._held_plan_yaw_rate)
+    v = np.interp(s, self._held_path_x, self._held_v_plan)
+    return y, yaw, yaw_rate, v
+
+  def _apply_lane_hold(self):
+    if self._held_path_x is None:
+      return
+    y, yaw, yaw_rate, v = self._resample_held_path(self.path_xyz[:, 0])
+    self.path_xyz[:, 1] = y
+    self.plan_yaw = yaw.astype(np.float32)
+    self.plan_yaw_rate = yaw_rate.astype(np.float32)
+    self.v_plan = np.clip(v, MIN_SPEED, np.inf)
+
+  def _apply_lane_hold_blend(self):
+    # 홀드 종료 후 5프레임 동안 저장된 경로에서 새 모델 경로로 서서히 복귀한다.
+    # 복귀 첫 프레임은 held 80% + fresh 20%에서 시작한다.
+    if self._held_path_x is None or self.lane_hold_blend_frames <= 0:
+      self.lane_hold_blend_frames = 0
+      return
+    w = 0.8 * self.lane_hold_blend_frames / self.LANE_HOLD_BLEND_FRAMES
+    y, yaw, yaw_rate, v = self._resample_held_path(self.path_xyz[:, 0])
+    self.path_xyz[:, 1] = (1.0 - w) * self.path_xyz[:, 1] + w * y
+    self.plan_yaw = ((1.0 - w) * self.plan_yaw + w * yaw).astype(np.float32)
+    self.plan_yaw_rate = ((1.0 - w) * self.plan_yaw_rate + w * yaw_rate).astype(np.float32)
+    self.v_plan = (1.0 - w) * self.v_plan + w * v
+    self.lane_hold_blend_frames -= 1
+
+  def _update_lane_hold(self, sm, md, model_active):
+    """차선 인식 붕괴 시 마지막 좋은 경로를 짧게 유지한다.
+
+    route 161 seg23: 시속 80km 우커브에서 laneLineProbs가 0.9→0.02로
+    무너지자 모델 경로가 직선으로 풀려 원하는 횡가속도가 0이 되고 핸들이
+    -19°→-4°로 풀렸다. 이 홀드는 모델(신경망) 자체를 고치는 게 아니라,
+    붕괴한 프레임에서 직전의 좋은 경로를 최대 1초까지 재사용해 핸들이
+    풀리는 것을 막는다. 선이 아예 없는 구간에서는 어차피 못 보므로,
+    1초가 지나면 정상 동작으로 부드럽게(5프레임 블렌드) 복귀한다.
+
+    - 진입: 양쪽 차선 확률이 모두 0.5 미만 + 조향 중(latActive) + 운전자
+      미개입 + 속도 8m/s 이상 + 저장된 좋은 경로가 있을 때
+    - 해제: 운전자 개입·조향 비활성·모델 무효 시 즉시, 인식 복구 또는
+      1초 경과 시 블렌드와 함께 종료. 타임아웃 후에는 인식이 돌아올 때까지
+      재진입하지 않으며(쿨다운), 조향 해제·개입 시 스냅샷을 버려 낡은
+      경로로 홀드가 다시 들어가지 않게 한다.
+    """
+    # 조향 중이 아니거나 운전자가 핸들을 잡으면 홀드는 즉시 해제한다.
+    try:
+      lat_active = bool(getattr(sm['carControl'], 'latActive', False))
+    except Exception:
+      lat_active = False
+    steering_pressed = bool(getattr(sm['carState'], 'steeringPressed', False))
+
+    if not model_active or not lat_active or steering_pressed:
+      if self.lane_hold_active:
+        cloudlog.warning("lane hold cancelled: latActive=%s steeringPressed=%s model_active=%s",
+                         lat_active, steering_pressed, model_active)
+      self._cancel_lane_hold()
+      # 조향이 꺼지거나 운전자가 개입하면 저장된 경로는 낡는다. 재개입 시
+      # 낡은 경로로 홀드가 들어가는 것을 막기 위해 스냅샷을 버린다.
+      self._invalidate_lane_hold_snapshot()
+      return
+
+    # 양쪽 자차 차선 확률 ([1]=우, [2]=좌). 필드가 없으면(구 메시지 등)
+    # 붕괴를 판단할 수 없으므로 홀드를 쓰지 않는다.
+    l_prob = float('nan')
+    r_prob = float('nan')
+    collapsed = False
+    probs = None
+    try:
+      probs = md.laneLineProbs
+    except Exception:
+      probs = None
+    if probs is not None and len(probs) >= 3:
+      l_prob = float(probs[1])
+      r_prob = float(probs[2])
+      collapsed = ((not np.isfinite(l_prob)) or (not np.isfinite(r_prob))
+                   or (l_prob < self.LANE_HOLD_PROB and r_prob < self.LANE_HOLD_PROB))
+
+    if self.lane_hold_active:
+      self.lane_hold_frames += 1
+      self._held_distance += self.v_ego * DT_MDL
+      if not collapsed:
+        cloudlog.warning("lane hold end: recovered after %.2fs (probs=%.2f/%.2f)",
+                         self.lane_hold_frames * DT_MDL, l_prob, r_prob)
+        self.lane_hold_active = False
+        self.lane_hold_blend_frames = self.LANE_HOLD_BLEND_FRAMES
+        self._apply_lane_hold_blend()
+      elif self.lane_hold_frames >= self.LANE_HOLD_MAX_FRAMES:
+        cloudlog.warning("lane hold end: timeout after %.2fs, still collapsed",
+                         self.lane_hold_frames * DT_MDL)
+        self.lane_hold_active = False
+        # 타임아웃으로 끝났으면 인식이 돌아올 때까지 재진입하지 않는다.
+        # (선이 아예 없는 구간에서 1초짜리 낡은 경로를 계속 붙잡지 않기 위함)
+        self._lane_hold_cooldown = True
+        self.lane_hold_blend_frames = self.LANE_HOLD_BLEND_FRAMES
+        self._apply_lane_hold_blend()
+      else:
+        self._apply_lane_hold()
+      return
+
+    if collapsed:
+      if (self._held_path_x is not None and self.v_ego >= self.LANE_HOLD_MIN_SPEED
+          and not self._lane_hold_cooldown):
+        self.lane_hold_active = True
+        self.lane_hold_frames = 0
+        self._held_distance = 0.0
+        cloudlog.warning("lane hold start: probs=%.2f/%.2f vEgo=%.1f m/s",
+                         l_prob, r_prob, self.v_ego)
+        self._apply_lane_hold()
+      elif self.lane_hold_blend_frames > 0:
+        # 진입 불가(쿨다운·저속·스냅샷 없음)여도 진행 중인 블렌드는 끝까지 간다.
+        self._held_distance += self.v_ego * DT_MDL
+        self._apply_lane_hold_blend()
+      return
+
+    # 좋은 프레임: 쿨다운을 풀고 스냅샷을 갱신한다. 블렌드 중이면 스냅샷은
+    # 건드리지 않고 저장된 경로 쪽으로 서서히 복귀한다.
+    self._lane_hold_cooldown = False
+    if self.lane_hold_blend_frames > 0:
+      self._held_distance += self.v_ego * DT_MDL
+      self._apply_lane_hold_blend()
+    else:
+      self._store_lane_hold_snapshot()
 
   def publish(self, sm, pm, carrot):
     plan_solution_valid = self.solution_invalid_cnt < 2
@@ -283,6 +464,9 @@ class LateralPlanner:
     )
 
     lateralPlan.latDebugText = debugText
+    if self.lane_hold_active:
+      # 홀드 동작 중임을 rlog(lateralPlan)에서도 볼 수 있게 표시한다.
+      lateralPlan.latDebugText = debugText + " | lanehold"
     #lateralPlan.latDebugText = self.latDebugText
     #lateralPlan.laneWidthLeft = float(self.DH.lane_width_left)
     #lateralPlan.laneWidthRight = float(self.DH.lane_width_right)

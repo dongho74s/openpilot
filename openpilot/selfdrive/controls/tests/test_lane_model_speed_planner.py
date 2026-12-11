@@ -33,6 +33,11 @@ class StubLanePlanner:
   def get_d_path(self, cs, speed, t, path, curve_speed):
     return path, self.lanefull_mode
 
+  def apply_min_distance_clamp(self, path, v_ego, clamp_lane_changing=None):
+    # 실제 클램프는 수치 테스트 대상이 아니므로 그대로 둔다.
+    # WIP-FR-plus 호출부는 clamp_lane_changing 인자를 하나 더 넘긴다.
+    return path
+
 
 def make_planner():
   # Compile the complete, unchanged production class. Only the numerical MPC,
@@ -50,8 +55,11 @@ def make_planner():
     'LateralMpc': StubMpc,
     'LanePlanner': StubLanePlanner,
     'LaneModelSpeedGuard': LaneModelSpeedGuard,
+    'read_live_vehicle_dynamics': lambda sm, cp: None,
+    'read_clamp_settings': lambda params: SimpleNamespace(enabled=True, min_lane=1.35, min_edge=1.15, gain=1.0, alert=True),
     'time': SimpleNamespace(monotonic=lambda: 0),
-    'log': SimpleNamespace(Desire=SimpleNamespace(none=0)),
+    'log': SimpleNamespace(Desire=SimpleNamespace(none=0),
+                           LaneChangeState=SimpleNamespace(off=0)),
     'yaw_from_path_no_scipy': lambda *a, **k: (np.zeros(33), np.zeros(33)),
   }
   exec(
@@ -69,11 +77,12 @@ def inputs(speed=30.0, start=30.0, end=30.0, lane_speed=1):
     orientationRate=SimpleNamespace(z=np.zeros(33)),
     velocity=SimpleNamespace(x=np.linspace(start, end, 33), y=np.zeros(33), z=np.zeros(33)),
     acceleration=SimpleNamespace(x=np.zeros(33)),
-    meta=SimpleNamespace(desire=0, laneWidthLeft=3.5, laneWidthRight=3.5),
+    meta=SimpleNamespace(desire=0, laneChangeState=0, laneWidthLeft=3.5, laneWidthRight=3.5),
   )
   return {
     'modelV2': model,
-    'carState': SimpleNamespace(vEgo=speed, useLaneLineSpeed=lane_speed),
+    'carState': SimpleNamespace(vEgo=speed, useLaneLineSpeed=lane_speed,
+                                leftBlinker=False, rightBlinker=False),
     'controlsState': SimpleNamespace(curvature=0.0),
     'carrotMan': SimpleNamespace(vTurnSpeed=200),
   }
