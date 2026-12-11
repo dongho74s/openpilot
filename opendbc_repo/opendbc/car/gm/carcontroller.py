@@ -695,7 +695,12 @@ class CarController(CarControllerBase):
           # dropping it at the ECM's standstill turned the ECM's ACC Off, and the next apply=1 then left it Faulted
           # (rlog 0000001d--96a597633a--10, 2026-11-19, the Bolt ACC with pedal; the Bolt EUV has the same ECM). StarPilot
           # drops it only for its Volt SNG option. It also lets the panda grant control on a button-less engage.
-          if CC.cruiseControl.resume and CS.pcm_acc_status == AccState.STANDSTILL and not self.bolt_camera_long:
+          # The Trailblazer is excluded here: its departures work with
+          # GasRegenCmdActive kept at 1 (route 15b), and dropping it at the
+          # ECM's standstill risks the ACC fault this car is prone to. The
+          # drop stays for the Volt SNG path it was written for.
+          if (CC.cruiseControl.resume and CS.pcm_acc_status == AccState.STANDSTILL and not self.bolt_camera_long and
+                  self.CP.carFingerprint != CAR.CHEVROLET_TRAILBLAZER):
             acc_engaged = False
           else:
             acc_engaged = CC.enabled
