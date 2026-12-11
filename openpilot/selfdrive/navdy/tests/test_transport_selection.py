@@ -208,16 +208,14 @@ def test_leaving_the_bluetooth_input_goes_back_to_the_navdy_mode(monkeypatch, tm
   assert {kind for at, kind, _ in state.sent if at >= 106} == {'usb'}
 
 
-def test_network_saved_while_running_keeps_the_phone_link_until_a_restart(monkeypatch, tmp_path):
-  """carrot_serv keeps the input it started with until the comma restarts; network needs that restart, so the bridge
-  does not cut the phone (its guidance) at once (Codex review 2026-12-11). Navdy HUD still switches live."""
-  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 0, sources=lambda now: 2 if now < 104 else 0)
-  [link] = state.phone_links
-  assert {kind for _, kind, _ in state.sent} == {'phone'} and not state.connects
-  assert {s['transportPolicy'] for s in state.statuses if 'transportPolicy' in s} == {'phone_direct'}
-  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 1,
-                        sources=lambda now: 2 if now < 104 else 1 if now < 107 else 0)
-  assert {kind for at, kind, _ in state.sent if at >= 108} == {'usb'}, 'Navdy HUD in between ends the hold'
+@pytest.mark.parametrize('sources', [lambda now: 2 if now < 104 else 0,
+                                     lambda now: 0 if now < 104 else 2 if now < 107 else 0])
+def test_the_bridge_follows_the_saved_input_also_to_and_from_network(monkeypatch, tmp_path, sources):
+  """Network needs a restart for carrot_serv, but the bridge follows what is saved: a guess at what carrot_serv
+  started with breaks when either process restarts alone or the input goes 0 -> 2 -> 0 (Codex review 2026-12-11)."""
+  state = run_selection(monkeypatch, tmp_path, modes=lambda _: 1, sources=sources)
+  assert {kind for at, kind, _ in state.sent if at >= 111} == {'usb'}, 'the 5 s check after the last save'
+  assert all(link.closed for link in state.phone_links)
 
 
 def test_a_damaged_navdy_mode_does_not_touch_the_bluetooth_input(monkeypatch, tmp_path):
@@ -446,30 +444,45 @@ def _settings(root, source, mode):
   return lambda key: (root / key).read_text() if (root / key).exists() else None
 
 
-@pytest.mark.parametrize('params', [LostWrites, OldTable])
-def test_a_refused_or_lost_write_still_moves_phone_direct(tmp_path, params):
+def test_an_old_table_that_refuses_the_key_gets_the_file_write(tmp_path):
   from openpilot.selfdrive.navdy import policy
   read = _settings(tmp_path / 'd', '1', '3')
-  assert policy.migrate_legacy_phone_direct(params(tmp_path / 'd')) is True
+  assert policy.migrate_legacy_phone_direct(OldTable(tmp_path / 'd')) is True
   assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('2', '0')
   assert not [p for p in tmp_path.iterdir() if p.name.startswith('.tmp_value_')]
 
 
-def test_when_the_input_cannot_be_written_the_old_mode_stays(tmp_path, monkeypatch):
+def test_a_lost_write_leaves_the_old_mode_and_the_next_check_tries_again(tmp_path):
   """Codex review 2026-12-11: a failed first write used to leave (1, 0), no phone link and no retry."""
   from openpilot.selfdrive.navdy import policy
   read = _settings(tmp_path / 'd', '1', '3')
-  def refuse(*_):
-    raise OSError('read-only')
-  monkeypatch.setattr(policy, '_write_file', refuse)
   with pytest.raises(OSError):
     policy.migrate_legacy_phone_direct(LostWrites(tmp_path / 'd'))
   assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('1', '3')
   params = FileParams(tmp_path / 'd')
   assert policy.transport_policy(policy.read_transport_mode(params), False, policy.read_navigation_source(params)) == 'phone_direct'
+  assert policy.migrate_legacy_phone_direct(params) is True
+  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('2', '0')
 
 
-@pytest.mark.parametrize('raw', ['x', '7', '2' * 20])
+def test_a_save_from_carrot_web_in_between_is_never_written_over(tmp_path):
+  """Carrot Web saves network right after the move wrote Bluetooth: the move gives up instead of writing again, and
+  the next check keeps network (Codex review 2026-12-11)."""
+  from openpilot.selfdrive.navdy import policy
+  read = _settings(tmp_path / 'd', '1', '3')
+  class WebSavesNetwork(FileParams):
+    def put_int(self, key, value):
+      super().put_int(key, value)
+      if key == 'CarrotNaviSource':
+        (self.root / key).write_text('0')
+  with pytest.raises(OSError):
+    policy.migrate_legacy_phone_direct(WebSavesNetwork(tmp_path / 'd'))
+  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('0', '3')
+  assert policy.migrate_legacy_phone_direct(FileParams(tmp_path / 'd')) is True
+  assert (read('CarrotNaviSource'), read('NavdyConnectionMode')) == ('0', '0')
+
+
+@pytest.mark.parametrize('raw', ['x', '7', '2' * 20, '2' + ' ' * 16 + 'x'])
 def test_a_damaged_input_leaves_the_old_mode_alone(tmp_path, raw):
   from openpilot.selfdrive.navdy import policy
   read = _settings(tmp_path / 'd', raw, '3')

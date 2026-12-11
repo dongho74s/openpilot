@@ -385,7 +385,6 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     connection_mode = 0
     config_error = ''
     config_checked = -math.inf
-    bluetooth_input = False   # Bluetooth navigation input seen since this process started (kept until a restart)
     move_error = ''
     radar_alignment = None
     last_handover = None
@@ -481,17 +480,14 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             if str(error) != move_error:   # once per cause, not every 5 s
               move_error = str(error)
               cloudlog.exception('navdy phone direct setting move failed')
+          # The saved input, also between saving network and the restart network needs: no guess at what
+          # carrot_serv started with survives either process restarting on its own (Codex review 2026-12-11).
           source = read_navigation_source()   # never raises
-          if source == 0 and bluetooth_input:
-            # carrot_serv keeps the input it started with until the comma restarts, and network needs that restart:
-            # the phone link (its guidance) stays until then, not cut at once (Codex review 2026-12-11).
-            source = SOURCE_BLUETOOTH
-          bluetooth_input = source == SOURCE_BLUETOOTH
           try:
             connection_mode = read_transport_mode()
             policy = transport_policy(connection_mode, legacy_bluetooth_only, source)
           except (OSError, ValueError) as error:
-            if bluetooth_input:   # the HUD's connection mode, even a damaged one, does not touch the phone link
+            if source == SOURCE_BLUETOOTH:   # the HUD's connection mode, even a damaged one, does not touch the phone link
               connection_mode, policy = None, 'phone_direct'
             else:
               connection_mode, policy, config_error = None, 'invalid', str(error)[:160]

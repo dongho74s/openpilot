@@ -144,3 +144,22 @@ def test_invalid_connection_mode_is_rejected_without_clamping_or_writes(settings
       assert (await response.json())["values"] == original
 
   asyncio.run(run())
+
+
+@pytest.mark.parametrize("name,value,saved", [
+  ("NavdyConnectionMode", "3", True),    # phone direct in a backup from before 2026-12-11: the Navdy bridge moves it
+  ("NavdyConnectionMode", "9", False), ("NavdyConnectionMode", "-1", False), ("NavdyConnectionMode", " 1", False),
+  ("CarrotNaviSource", "2", True), ("CarrotNaviSource", "3", False), ("CarrotNaviSource", "9", False),
+])
+def test_every_write_path_keeps_the_navigation_choices_in_range(settings_api, name, value, saved):
+  """Backups (file, QR) and profiles write through set_param_value, not the settings screen's check (Codex review
+  2026-12-11)."""
+  _, params, _, _ = settings_api
+  params._mem_store.update({KEY: "1", "CarrotNaviSource": "1"})
+  if saved:
+    params.set_param_value(name, value)
+    assert params._mem_store[name] == value
+  else:
+    with pytest.raises(ValueError):
+      params.set_param_value(name, value)
+    assert params._mem_store[name] == "1"

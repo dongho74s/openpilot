@@ -66,18 +66,19 @@ def cancel_pending(mac):
 def navdy():
   """What a paired phone is for: whether the navigation input is Bluetooth (the phone apps, no HUD; or the old Navdy
   connection mode 3 not yet moved) and the bridge's phone link, if any."""
+  mode = phone_direct = None
   try:
-    from openpilot.selfdrive.navdy.policy import SOURCE_BLUETOOTH, phone_direct_selected, read_navigation_source, read_transport_mode
-    source = read_navigation_source()
+    from openpilot.selfdrive.navdy import policy
+    source = policy.read_navigation_source()   # never raises
+    try:
+      mode = policy.read_transport_mode()
+    except Exception:
+      pass
+    # Bluetooth input is phone direct whatever the HUD's connection mode says (the bridge does the same)
+    if source == policy.SOURCE_BLUETOOTH or mode is not None:
+      phone_direct = policy.phone_direct_selected(mode, source)
   except Exception:
-    source = None
-  try:
-    mode = read_transport_mode()
-  except Exception:
-    mode = None
-  # Bluetooth input is phone direct whatever the HUD's connection mode says (the bridge does the same)
-  phone_direct = (True if source == SOURCE_BLUETOOTH else
-                  None if source is None or mode is None else phone_direct_selected(mode, source))
+    pass
   state = read_json(NAVDY_STATUS, {})
   stamp = state.get('updatedAt') if isinstance(state, dict) else None
   # A file left by a bridge that stopped says nothing about the link now.

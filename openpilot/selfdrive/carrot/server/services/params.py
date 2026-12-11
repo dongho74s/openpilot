@@ -408,8 +408,20 @@ def read_param_backup_values(path: str) -> dict[str, Any]:
   return filter_param_backup_values(values)
 
 
+# Choices the Navdy bridge reads. 3 was phone direct until 2026-12-11 and still comes from old backups: the Navdy
+# bridge moves it to CarrotNaviSource 2. The settings screen saves only 0-2 (features/params.py).
+NAVIGATION_CHOICES = {"CarrotNaviSource": ("0", "1", "2"), "NavdyConnectionMode": ("0", "1", "2", "3")}
+
+
+def validate_navigation_choice(name: str, value: Any) -> None:
+  allowed = NAVIGATION_CHOICES.get(name)
+  if allowed is not None and (type(value) not in (int, str) or str(value) not in allowed):
+    raise ValueError(f"{name} must be one of {', '.join(allowed)}")
+
+
 def set_param_value(name: str, value: Any, p: Optional[Dict[str, Any]] = None) -> None:
   value = validate_vehicle_spec(name, value)
+  validate_navigation_choice(name, value)
   if name in READ_ONLY_PARAMS:
     raise ValueError(f"{name} is controlled by the cluster theme")
   if name in INTERNAL_SESSION_PARAMS:

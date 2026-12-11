@@ -44,12 +44,14 @@ def read_navigation_source(params=None) -> int:
 
 
 def _read_value(params, key):
-  """The stripped file value; None if missing. Raises if unreadable."""
+  """The stripped file value, as strict as read_navigation_source: None if missing, b'?' if too long (a damaged file
+  can start with a valid value). Raises if unreadable."""
   try:
     with Path(params.get_param_path(key)).open('rb') as stream:
-      return stream.read(17).strip()
+      raw = stream.read(17)
   except FileNotFoundError:
     return None
+  return raw.strip() if len(raw) <= 16 else b'?'
 
 
 def _write_file(params, key, raw):
@@ -79,15 +81,14 @@ def _write_file(params, key, raw):
 
 def _put_int(params, key, value):
   """put_int, checked by reading the file back: the Python put_int drops the native writer's error (Codex review
-  2026-12-11). A refused or lost write is tried once more as a file write; raises if the value still is not there."""
+  2026-12-11). A running table that refuses the key gets the native writer's file write instead. A value that is not
+  there afterwards raises; it is never written again here, since Carrot Web may have saved the user's choice in
+  between (the next 5 s check starts over from what is saved then)."""
   want = str(value).encode()
   try:
     params.put_int(key, value)
-  except Exception:   # an old table refuses a key it does not know; the file write below handles it
-    pass
-  if _read_value(params, key) == want:
-    return
-  _write_file(params, key, want)
+  except Exception:   # an old table refuses a key it does not know
+    _write_file(params, key, want)
   if _read_value(params, key) != want:
     raise OSError(f'{key} did not keep {value}')
 

@@ -23,7 +23,7 @@ The driving model (the internal model running on the comma's own GPU) is changed
 
 ## Connecting to Carrot Web
 
-`CarrotNaviSource`, under **System > Navigation Input > Navigation Input**, selects `Network` (`0`, the existing input the phone's navigation app sends over Wi-Fi or a hotspot), `Navdy HUD` (`1`) or `Bluetooth` (`2`, no Navdy: the comma links straight to the phone over Bluetooth, see below). Switching between Network and the other two needs a restart after saving; Navdy HUD and Bluetooth switch within about five seconds without one. Switching from Bluetooth to Network keeps the phone link and its guidance until the restart. For Navdy HUD input the default transport policy tries direct USB, then the configured Bluetooth peer and paired Jetson relays; USB reattachment takes priority. An explicitly configured `bluetooth_only` policy keeps telemetry on Bluetooth even with USB attached for diagnostics. Bluetooth requires the compatible Navdy receiver and prior pairing; a Git update alone does not install the APK or enroll a peer. See [Bluetooth setup](../../../tools/navdy/BLUETOOTH.md). Navdy HUD and Bluetooth input do not fall back to network guidance; music and clock synchronization remain available. See [input and expiry rules](speed-deceleration.md#navdy-input).
+`CarrotNaviSource`, under **System > Navigation Input > Navigation Input**, selects `Network` (`0`, the existing input the phone's navigation app sends over Wi-Fi or a hotspot), `Navdy HUD` (`1`) or `Bluetooth` (`2`, no Navdy: the comma links straight to the phone over Bluetooth, see below). Switching between Network and the other two needs a restart after saving; Navdy HUD and Bluetooth switch within about five seconds without one. Switching from Bluetooth to Network drops the phone link at once while network guidance only starts after the restart, so restart right after switching. For Navdy HUD input the default transport policy tries direct USB, then the configured Bluetooth peer and paired Jetson relays; USB reattachment takes priority. An explicitly configured `bluetooth_only` policy keeps telemetry on Bluetooth even with USB attached for diagnostics. Bluetooth requires the compatible Navdy receiver and prior pairing; a Git update alone does not install the APK or enroll a peer. See [Bluetooth setup](../../../tools/navdy/BLUETOOTH.md). Navdy HUD and Bluetooth input do not fall back to network guidance; music and clock synchronization remain available. See [input and expiry rules](speed-deceleration.md#navdy-input).
 
 **System > Navigation Input > Navdy Connection Mode** sets how the Navdy HUD
 connects to the comma: the existing configuration, wired USB or wireless
@@ -66,7 +66,9 @@ Connection Mode `Phone direct (no Navdy)` (value `3`). On a comma still set that
 way, the Navdy bridge moves it within about five seconds of the update:
 Navigation Input becomes `Bluetooth` and the connection mode `Existing
 configuration`. With Network input, the input stays Network and only the
-connection mode is reset.
+connection mode is reset. A `3` restored from an old backup is moved the same way,
+and backups do not restore values outside either setting's range (they are listed
+as failed).
 
 **System > Navigation Input > Ambient module** (`NavdyAmbientModule`,
 `0/1`, default `0` None): with Bluetooth input, set it to Installed only in a car
