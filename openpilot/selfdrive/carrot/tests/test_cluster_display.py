@@ -31,7 +31,7 @@ def test_nav_model_mode_retains_driving_view_and_hud_without_map(monkeypatch):
   # user's request. The driving view and HUD stay on the left, and no
   # map is drawn on the right anymore.
   renderer = ClusterUiRenderer(screen_mode=7, panel_layout=1)
-  state = SimpleNamespace(camera_view_mode=0)
+  state = SimpleNamespace(camera_view_mode=0, brake_pressed=False)
   assert not renderer._panel_swap_active()
   assert renderer._driving_panel_offset_design_x() == 0
   assert renderer._world_view_shift_x(state) == cluster_renderer.NAVI_WORLD_VIEW_SHIFT_X

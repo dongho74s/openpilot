@@ -39,6 +39,9 @@ from cluster_config import (
     AMBER,
     BLUE,
     BLUE_SOFT,
+    CLUSTER_DISPLAY_MODE_CURRENT,
+    CLUSTER_DISPLAY_MODE_LAYOUT2,
+    CLUSTER_DISPLAY_MODE_LAYOUT2_MAP,
     CLUSTER_PANEL_LAYOUT_DRIVING_LEFT,
     CLUSTER_PANEL_LAYOUT_DRIVING_RIGHT,
     CLUSTER_RADAR_INFO_ALL_SPEED,
@@ -51,6 +54,7 @@ from cluster_config import (
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
     CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
+    CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
     CLUSTER_SCREEN_MODE_NAVI,
     CLUSTER_SCREEN_MODE_NAV_MODEL,
     CLUSTER_SCREEN_MODE_TRIP_REPORT,
@@ -78,6 +82,7 @@ from cluster_config import (
     normalize_cluster_panel_layout,
     normalize_cluster_theme_mode,
 )
+from cluster_layout2_draw import Layout2DrawMixin
 from cluster_models import (
     ClusterAlert,
     ClusterUiState,
@@ -1335,7 +1340,7 @@ class Ev6Weather:
 
 EV6_WEATHER = Ev6Weather()
 
-class ClusterUiRenderer:
+class ClusterUiRenderer(Layout2DrawMixin):
     # Class defaults also keep lightweight object.__new__ render probes on the
     # original Korean/metric presentation without running the GPU-heavy init.
     language = CLUSTER_LANGUAGE_KO
@@ -1345,7 +1350,11 @@ class ClusterUiRenderer:
     _other_vehicle_paint = ()
     _vehicle_shaders = ()
     _cutin_hold = None
+    _font = None
+    _korean_font = None
     panel_layout = CLUSTER_PANEL_LAYOUT_DRIVING_LEFT
+    # ClusterHudDisplayMode layout (cluster_display_layout): 1 the layouts below, 2 cluster_layout2_draw.py.
+    display_layout = CLUSTER_DISPLAY_MODE_CURRENT
 
     def __init__(
         self,
@@ -1479,6 +1488,7 @@ class ClusterUiRenderer:
             and self._raw_draw_text_ex is not None
         )
         self._text_measure_cache: dict[tuple[int, str, float, float], tuple[float, float]] = {}
+        self._ambient_step_errors_logged: set[str] = set()
         self._system_stats = SystemStatsSampler(SYSTEM_STATS_REFRESH_SECONDS)
         self._debug_plot_mode_prev = -1
         self._debug_plot_size = 0
@@ -1504,6 +1514,60 @@ class ClusterUiRenderer:
     def set_screen_mode(self, screen_mode: int) -> None:
         self.screen_mode = normalize_cluster_screen_mode(screen_mode)
         self._invalidate_trip_report_cache()
+
+    def set_display_layout(self, display_layout: int) -> None:
+        self.display_layout = display_layout
+
+    def _effective_display_layout(self) -> int:
+        # Screen mode 8 is the 3-panel + nav-map screen: it forces the
+        # layout-2-with-map rendering regardless of the ClusterHudDisplayMode
+        # parameter, so the screen mode stays self-contained (leaving mode 8
+        # restores whatever the display-mode parameter says). Uses getattr so
+        # bare probes built with object.__new__ still work.
+        if getattr(self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT) == CLUSTER_SCREEN_MODE_LAYOUT2_MAP:
+            return CLUSTER_DISPLAY_MODE_LAYOUT2_MAP
+        return getattr(self, "display_layout", CLUSTER_DISPLAY_MODE_CURRENT)
+
+    def _layout2_active(self) -> bool:
+        # The developer screens (debug panels, plots) keep their own layout so they stay reachable.
+        return self._effective_display_layout() in (CLUSTER_DISPLAY_MODE_LAYOUT2, CLUSTER_DISPLAY_MODE_LAYOUT2_MAP) and getattr(
+            self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT
+        ) not in (
+            CLUSTER_SCREEN_MODE_DEBUG,
+            CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
+            CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
+            CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
+        )
+
+    def _ambient_font(self, weight: str):
+        """The font layout 2 falls back to when its own Pretendard file is missing: the Korean font first so
+        Korean labels still draw, else the main font, else raylib's default."""
+        return self._korean_font or self._font or rl.get_font_default()
+
+    def _draw_ambient_step(self, name: str, draw_fn) -> None:
+        """Run one layout-2 section; a section that fails is skipped once with a log line, not fatal to the frame."""
+        try:
+            draw_fn()
+        except Exception as exc:
+            logged = self.__dict__.setdefault("_ambient_step_errors_logged", set())
+            if name not in logged:
+                print(f"layout 2 section failed: {name}: {exc}", flush=True)
+                logged.add(name)
+
+    def _measure_text_with_font(self, font, text: str, size: float, spacing: float) -> tuple[float, float]:
+        if len(self._text_measure_cache) >= TEXT_MEASURE_CACHE_LIMIT:
+            self._text_measure_cache.clear()
+        key = (id(font), text, float(size), float(spacing))
+        measured = self._text_measure_cache.get(key)
+        if measured is not None:
+            return measured
+        try:
+            text_size = rl.measure_text_ex(font, text, size, spacing)
+            measured = (float(text_size.x), float(text_size.y))
+        except Exception:
+            measured = (float(len(text)) * float(size) * 0.56, float(size))
+        self._text_measure_cache[key] = measured
+        return measured
 
     def set_panel_layout(self, panel_layout: int) -> None:
         self.panel_layout = normalize_cluster_panel_layout(panel_layout)
@@ -1711,6 +1775,7 @@ class ClusterUiRenderer:
                     self._window_open = False
 
     def _close_resources(self) -> None:
+        self._close_layout2_resources()
         self._system_stats.close()
         if not self._window_open:
             return
@@ -1994,6 +2059,13 @@ class ClusterUiRenderer:
                 signal_lights = self._turn_signal_lights(state)
             self._frame_signal_lights = signal_lights
             self._frame_brake_lit = bool(state.brake_pressed)
+            if self._layout2_active():
+                # Layout 2 draws its own alert banner (cluster_layout2_draw._l2_alert); the common alert overlay
+                # below is skipped for it, as in the upstream renderer. Park/reverse keep priority over layout 2.
+                profile_stage = self._profile_start()
+                self._draw_layout2(state)
+                self._profile_add("render.layout2", profile_stage)
+                return
             profile_stage = self._profile_start()
             if self.screen_mode in (CLUSTER_SCREEN_MODE_DEBUG_GRAPH, CLUSTER_SCREEN_MODE_NAVI):
                 self._clear_world()
@@ -9824,6 +9896,43 @@ class ClusterUiRenderer:
         for index, start in enumerate(outline_points):
             end = outline_points[(index + 1) % len(outline_points)]
             rl.draw_line_ex(start, end, 3, line_color)
+
+    @staticmethod
+    def _draw_rounded_rect_safe(rect, roundness: float, segments: int, color) -> None:
+        # Layout 2 (cluster_layout2_draw) draws through this: rounded when raylib offers it, plain otherwise.
+        draw_rounded = getattr(rl, "draw_rectangle_rounded", None)
+        if draw_rounded is not None:
+            try:
+                draw_rounded(rect, roundness, segments, color)
+                return
+            except Exception:
+                pass
+        draw_rec = getattr(rl, "draw_rectangle_rec", None)
+        if draw_rec is not None:
+            try:
+                draw_rec(rect, color)
+                return
+            except Exception:
+                pass
+        rl.draw_rectangle(int(rect.x), int(rect.y), int(rect.width), int(rect.height), color)
+
+    @staticmethod
+    def _draw_rounded_rect_lines_safe(rect, roundness: float, segments: int, line_thick: float, color) -> None:
+        draw_rounded_lines = getattr(rl, "draw_rectangle_rounded_lines_ex", None)
+        if draw_rounded_lines is not None:
+            try:
+                draw_rounded_lines(rect, roundness, segments, line_thick, color)
+                return
+            except Exception:
+                pass
+        draw_lines_ex = getattr(rl, "draw_rectangle_lines_ex", None)
+        if draw_lines_ex is not None:
+            try:
+                draw_lines_ex(rect, line_thick, color)
+                return
+            except Exception:
+                pass
+        rl.draw_rectangle_lines(int(rect.x), int(rect.y), int(rect.width), int(rect.height), color)
 
     def _rounded_rect(
         self,

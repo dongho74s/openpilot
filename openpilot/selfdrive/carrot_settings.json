@@ -588,6 +588,7 @@
               "en": "Screen & Camera",
               "zh": "画面·摄像头",
               "params": [
+                "ClusterHudDisplayMode",
                 "ClusterHudEncoder",
                 "ClusterHudScreenMode",
                 "ClusterHudPanelLayout",
@@ -5255,6 +5256,52 @@
     },
     {
       "group": "외부 HUD",
+      "name": "ClusterHudDisplayMode",
+      "title": "외부 HUD 표시 모드(1)",
+      "descr": "외부 HUD(9.2인치)에 띄울 화면 레이아웃을 고릅니다.\n0: 끄기(시동이 꺼졌을 때처럼 화면을 끔)\n1: 지금 레이아웃\n2: 속도·도로 장면·내비 데이터(또는 차량 상태) 3단 화면\n3: 2와 같은 화면에 카드 안에 당근내비 지도를 깔고 회전 안내·남은 거리를 얹음\n4~6: 새 레이아웃 자리(지금은 1과 같음)\n바꾸면 실행 중인 HUD에 바로 적용됩니다.",
+      "egroup": "CLUSTER HUD",
+      "etitle": "External HUD Display Mode(1)",
+      "edescr": "Chooses the screen layout of the external HUD (9.2 inch).\n0: Off (the screen stays dark, as with the ignition off)\n1: Current layout\n2: Speed, road scene and navigation data (or car status) in three columns\n3: Same as 2, with the Carrot Navi map in the card and turn guidance and remaining distance on top\n4-6: Slots for new layouts (same as 1 for now)\nApplies right away while the HUD is running.",
+      "cgroup": "外部 HUD",
+      "ctitle": "外部 HUD 显示模式(1)",
+      "cdescr": "选择外部 HUD(9.2 英寸)显示的画面布局。\n0: 关闭(像熄火时一样关闭屏幕)\n1: 当前布局\n2: 车速·道路场景·导航数据(或车辆状态)三栏画面\n3: 与 2 相同,卡片中铺上 Carrot Navi 地图并叠加转向指引和剩余距离\n4~6: 新布局预留(目前与 1 相同)\n运行中的 HUD 会立即生效。",
+      "min": 0,
+      "max": 6,
+      "default": 1,
+      "unit": 1,
+      "control": "select",
+      "options": {
+        "ko": [
+          "끄기",
+          "지금 레이아웃",
+          "속도·도로·내비 3단",
+          "3단 + 내비 지도",
+          "새 레이아웃 4",
+          "새 레이아웃 5",
+          "새 레이아웃 6"
+        ],
+        "en": [
+          "Off",
+          "Current layout",
+          "Speed, road, navigation",
+          "Three columns with navigation map",
+          "New layout 4",
+          "New layout 5",
+          "New layout 6"
+        ],
+        "zh": [
+          "关闭",
+          "当前布局",
+          "车速·道路·导航",
+          "三栏 + 导航地图",
+          "新布局 4",
+          "新布局 5",
+          "新布局 6"
+        ]
+      }
+    },
+    {
+      "group": "외부 HUD",
       "name": "ClusterHudVehicleSlot1",
       "title": "외부 HUD 차량 칸 1(0)",
       "descr": "표시 모드 2·3(속도·도로·내비 3단)의 오른쪽 차량 카드에서 1번째 칸에 띄울 값을 고릅니다. 네 칸이 모두 0(자동)이면 차가 보내는 값을 정해진 순서로 띄웁니다. 자동인 칸은 다른 칸에서 고르지 않은 값으로 채우고, 비움은 칸을 뺍니다. 고른 값을 차가 보내지 않으면 '--'로 보입니다. 냉각수·흡기·발전기 부하는 말리부 ASCM과 트래버스, 연료·오일 수명은 트래버스만 보냅니다(연료는 오른쪽 위에도 나옴). 바꾸면 실행 중인 HUD에 바로 적용됩니다.\n0: 자동\n1: 비움\n2: 배터리 전압\n3: 냉각수 온도\n4: 흡기 온도\n5: 발전기 부하\n6: 연료\n7: 오일 수명\n8: 바깥 온도\n9: 엔진 회전수\n10: 이번 주행 최고 속도\n11: 이번 주행 급가속\n12: 이번 주행 급제동",
@@ -5513,15 +5560,15 @@
       "group": "외부 HUD",
       "name": "ClusterHudScreenMode",
       "title": "외부 HUD 화면 모드(0)",
-      "descr": "-1: 3D 전체화면\n0: 기본(내비/주행 리포트)\n1: 디버그\n2: 디버그(시스템)\n3: 디버그(그래프1)\n4: 디버그(그래프2)\n5: 주행 리포트\n외부 HUD 화면 구성을 고릅니다. 0은 내비 안내 중이면 내비 화면, 아니거나 P단이면 주행 리포트를 보여 줍니다. 디버그는 조향 학습 값, 시스템은 CPU 같은 기기 상태를 보여 줍니다. 그래프1은 화면 전체, 그래프2는 오른쪽에 '디버그플롯' 그래프를 그립니다. 카메라 뷰 모드가 실제 카메라(2~4)이면 3D 전체화면은 기본으로 바뀝니다.",
+      "descr": "-1: 3D 전체화면\n0: 기본(내비/주행 리포트)\n1: 디버그\n2: 디버그(시스템)\n3: 디버그(그래프1)\n4: 디버그(그래프2)\n5: 주행 리포트\n6: 내비\n7: 내비+모델\n8: 3단+네비지도\n외부 HUD 화면 구성을 고릅니다. 0은 내비 안내 중이면 내비 화면, 아니거나 P단이면 주행 리포트를 보여 줍니다. 디버그는 조향 학습 값, 시스템은 CPU 같은 기기 상태를 보여 줍니다. 그래프1은 화면 전체, 그래프2는 오른쪽에 '디버그플롯' 그래프를 그립니다. 카메라 뷰 모드가 실제 카메라(2~4)이면 3D 전체화면은 기본으로 바뀝니다. 6은 내비 화면, 7은 내비+모델 화면, 8은 3단+네비지도 화면입니다. 8은 외부 HUD 표시 모드 3번과 같은 화면입니다.",
       "egroup": "CLUSTER HUD",
       "etitle": "External HUD Screen Mode(0)",
-      "edescr": "-1: 3D fullscreen\n0: Default (navigation/driving report)\n1: Debug\n2: Debug (system)\n3: Debug (graph1)\n4: Debug (graph2)\n5: Driving Report\nChooses the external HUD screen layout. 0 shows navigation while guidance is active, otherwise (or in Park) the driving report. Debug shows steering learning values; system shows device status such as CPU. Graph1 fills the screen and graph2 sits on the right, both drawing the 'Show Debug Plot' graph. With a real camera view (camera view mode 2-4), 3D fullscreen falls back to default.",
+      "edescr": "-1: 3D fullscreen\n0: Default (navigation/driving report)\n1: Debug\n2: Debug (system)\n3: Debug (graph1)\n4: Debug (graph2)\n5: Driving Report\n6: Navigation\n7: Navigation + model\n8: 3-panel + nav map\nChooses the external HUD screen layout. 0 shows navigation while guidance is active, otherwise (or in Park) the driving report. Debug shows steering learning values; system shows device status such as CPU. Graph1 fills the screen and graph2 sits on the right, both drawing the 'Show Debug Plot' graph. With a real camera view (camera view mode 2-4), 3D fullscreen falls back to default. 6 shows the navigation screen, 7 the navigation + model screen, and 8 the 3-panel + nav-map screen (the same screen as display mode 3).",
       "cgroup": "外部 HUD",
       "ctitle": "外部 HUD 画面模式(0)",
-      "cdescr": "-1: 3D全屏\n0: 默认(导航/驾驶报告)\n1: 调试\n2: 调试(系统)\n3: 调试(图表1)\n4: 调试(图表2)\n5: 驾驶报告\n选择外部 HUD 的画面布局。0 在导航引导中显示导航画面，否则（或在 P 挡时）显示驾驶报告。调试显示转向学习值，系统显示 CPU 等设备状态。图表1 占满画面，图表2 显示在右侧，都绘制“显示调试图表”的图表。摄像头视图模式为真实摄像头（2~4）时，3D 全屏会改为默认。",
+      "cdescr": "-1: 3D全屏\n0: 默认(导航/驾驶报告)\n1: 调试\n2: 调试(系统)\n3: 调试(图表1)\n4: 调试(图表2)\n5: 驾驶报告\n6: 导航\n7: 导航+模型\n8: 三段+导航地图\n选择外部 HUD 的画面布局。0 在导航引导中显示导航画面，否则（或在 P 挡时）显示驾驶报告。调试显示转向学习值，系统显示 CPU 等设备状态。图表1 占满画面，图表2 显示在右侧，都绘制“显示调试图表”的图表。摄像头视图模式为真实摄像头（2~4）时，3D 全屏会改为默认。6 显示导航画面，7 显示导航+模型画面，8 显示三段+导航地图画面（与外部 HUD 显示模式 3 相同）。",
       "min": -1,
-      "max": 5,
+      "max": 8,
       "default": 0,
       "unit": 1,
       "control": "select"
