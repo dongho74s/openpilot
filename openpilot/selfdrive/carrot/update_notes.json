@@ -3,6 +3,11 @@
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
     {
+      "commits": ["940e51d5"],
+      "ko": "당근웹 주행 탭 이쁘니 모드에 방향지시등과 비상등이 나옵니다. 깜빡이를 켠 쪽 내 차 옆에 둥근 초록 화살표가 계기판처럼 깜빡이고, 그쪽 뒤 깜빡이 등도 주황으로 같이 켜집니다. 비상등을 켜면 양쪽 화살표가 함께 깜빡이고 뒷유리에 빨간 비상등 표시가 나옵니다(비상등은 트래버스만). 깜빡이는 박자는 보는 폰이 켜진 순간부터 맞추므로 계기판 딸깍 소리와 조금 다를 수 있습니다. 운전 동작은 그대로입니다.",
+      "en": "Drive tab › pretty mode now shows the turn signals and hazards: a round green arrow flashes beside our car on the side that is on, as on the cluster, with that side's rear lamp lit amber. Hazards flash both arrows and put a red hazard sign on the rear window (Traverse only). The viewing phone keeps its own beat from the moment the signal comes on, so it can be a little off the cluster's ticking. Driving is unchanged."
+    },
+    {
       "commits": ["7a8b27e0"],
       "ko": "당근웹 도구 › 지난 주행 추천 튜닝 카드의 '모델 의도와 일치' 계산을 바로잡았습니다. 모델은 조향 지연(약 0.3초)만큼 앞의 곡률을 요구하는데, 지금까지는 같은 순간끼리 비교해서 잘 따라가는 차도 교차로처럼 빠르게 도는 곳에서 낮게 나왔습니다(볼트 EUV 시내 회전 구간 커브 82%). 이제 최근 조향 지연 동안 나온 요구 중 하나와 맞으면 일치로 셉니다(같은 구간 99.5%). 지연보다 늦게 따라가면 여전히 어긋남입니다. 조향 토크를 끝까지 내고도 덜 돈 커브 시간은 차의 조향 힘 한계라 일치율에서 빼고 아래에 따로 보여 줍니다. 조향 동작은 그대로이고, 숫자는 다음 분석부터 바뀝니다.",
       "en": "Tools › tuning card: the 'match with the model' figure is fixed. The model asks for the curvature one steering delay (about 0.3 s) ahead, but the card compared the same instant, so even a car that followed well read low in quick turns (Bolt EUV city junctions: 82 % in curves). A moment now matches when the car is near any request of the last steering delay (99.5 % there); slower than the delay still misses. Curve time at the torque limit still turning too little is the car's steering strength: shown apart, not in the match. Steering is unchanged."
