@@ -35,12 +35,13 @@ ATC_ABANDON_RELEASE_S = 10.0
 
 # Start trigger (1번: 시간 기준 시작). One lane change takes ~5-8 s
 # (wait + execution), so start it when the remaining time to the turn is
-# 15 s (8 s + 7 s margin). A fixed distance means very different times
+# 25 s (8 s + 17 s margin). A fixed distance means very different times
 # per speed (350 m is ~12 s at 100 km/h but ~42 s at 30 km/h). The nav
 # data has no lane count, so time alone decides. Speed floor matches the
-# give-up latch above (xDistToTurn / max(v_ego, 5 m/s)). 15 s per user
-# request 2026-12-04: start earlier when the lane ahead disappears.
-ATC_TRIGGER_TIME_S = 15.0
+# give-up latch above (xDistToTurn / max(v_ego, 5 m/s)). 25 s per user
+# request 2026-12-11: a lane change started at 15 s was still too late
+# when a lane disappeared ahead (dangerous); start 10 s earlier.
+ATC_TRIGGER_TIME_S = 25.0
 ATC_MIN_SPEED_MPS = 5.0
 
 # Arrival determination (2번: 도착 판정). A lane change only counts as

@@ -2,7 +2,7 @@
 
 The start trigger is remaining time, not fixed distance: one lane change
 takes ~5-8 s (wait + execution), so ATC becomes active when
-xDistToTurn / max(v_ego, 5 m/s) <= 15 s. A fixed distance means very
+xDistToTurn / max(v_ego, 5 m/s) <= 25 s. A fixed distance means very
 different times per speed (350 m is ~12 s at 100 km/h but ~42 s at
 30 km/h). The nav data has no lane count, so time alone decides.
 
@@ -104,47 +104,47 @@ def _type(serv, v_ego_kph, x_turn_info, x_dist_to_turn):
 
 
 def test_trigger_constants():
-  assert ATC_TRIGGER_TIME_S == 15.0
+  assert ATC_TRIGGER_TIME_S == 25.0
   assert ATC_MIN_SPEED_MPS == 5.0
 
 
-def test_fork_active_within_15s_at_100kph():
-  # 100 km/h = 27.8 m/s, so the 15 s start distance is ~417 m.
+def test_fork_active_within_25s_at_100kph():
+  # 100 km/h = 27.8 m/s, so the 25 s start distance is ~694 m.
   serv = _serv()
-  assert _type(serv, 100, FORK_LEFT, 450) == "fork left prepare"
-  assert _type(serv, 100, FORK_LEFT, 400) == "fork left"
-  # Boundary: 416 m is 14.98 s (active), 417 m is 15.01 s (prepare).
-  assert _type(serv, 100, FORK_LEFT, 416) == "fork left"
-  assert _type(serv, 100, FORK_LEFT, 417) == "fork left prepare"
+  assert _type(serv, 100, FORK_LEFT, 750) == "fork left prepare"
+  assert _type(serv, 100, FORK_LEFT, 690) == "fork left"
+  # Boundary: 694 m is 24.98 s (active), 695 m is 25.02 s (prepare).
+  assert _type(serv, 100, FORK_LEFT, 694) == "fork left"
+  assert _type(serv, 100, FORK_LEFT, 695) == "fork left prepare"
 
 
-def test_fork_active_within_15s_at_30kph():
-  # 30 km/h = 8.3 m/s, so the 15 s start distance is ~125 m. The old
-  # fixed distance for road limit 100 was 350 m, so 150 m used to be
-  # active already; now it is still prepare until ~125 m.
+def test_fork_active_within_25s_at_30kph():
+  # 30 km/h = 8.3 m/s, so the 25 s start distance is ~208 m. The old
+  # fixed distance for road limit 100 was 350 m, so 250 m used to be
+  # active already; now it is still prepare until ~208 m.
   serv = _serv(n_road_limit_speed=100)
-  assert _type(serv, 30, FORK_LEFT, 150) == "fork left prepare"
-  assert _type(serv, 30, FORK_LEFT, 120) == "fork left"
-  # Boundary: 124 m is 14.88 s (active), 126 m is 15.12 s (prepare).
-  assert _type(serv, 30, FORK_LEFT, 124) == "fork left"
-  assert _type(serv, 30, FORK_LEFT, 126) == "fork left prepare"
+  assert _type(serv, 30, FORK_LEFT, 250) == "fork left prepare"
+  assert _type(serv, 30, FORK_LEFT, 200) == "fork left"
+  # Boundary: 208 m is 24.96 s (active), 209 m is 25.08 s (prepare).
+  assert _type(serv, 30, FORK_LEFT, 208) == "fork left"
+  assert _type(serv, 30, FORK_LEFT, 209) == "fork left prepare"
 
 
 def test_min_speed_floor():
   # At (near) standstill the speed floor of 5 m/s applies, so the start
-  # distance is 75 m however slow the car is.
+  # distance is 125 m however slow the car is.
   serv = _serv()
-  assert _type(serv, 0, FORK_LEFT, 80) == "fork left prepare"
-  assert _type(serv, 0, FORK_LEFT, 70) == "fork left"
-  assert _type(serv, 5, FORK_LEFT, 80) == "fork left prepare"
-  assert _type(serv, 5, FORK_LEFT, 70) == "fork left"
+  assert _type(serv, 0, FORK_LEFT, 130) == "fork left prepare"
+  assert _type(serv, 0, FORK_LEFT, 120) == "fork left"
+  assert _type(serv, 5, FORK_LEFT, 130) == "fork left prepare"
+  assert _type(serv, 5, FORK_LEFT, 120) == "fork left"
 
 
 def test_turn_boundary_still_distance_based():
   # The turn itself still starts at the road-width boundary (60 m for a
-  # 10 m wide road), not at the 15 s time boundary (~417 m at 100 km/h).
+  # 10 m wide road), not at the 25 s time boundary (~694 m at 100 km/h).
   serv = _serv(road_width=10)
-  assert _type(serv, 100, TURN_LEFT, 500) == "turn left prepare"
+  assert _type(serv, 100, TURN_LEFT, 750) == "turn left prepare"
   assert _type(serv, 100, TURN_LEFT, 100) == "atc left"
   assert _type(serv, 100, TURN_LEFT, 50) == "turn left"
 
@@ -154,10 +154,10 @@ def test_arrive_decel_uses_atc_dist_not_start():
   # (1 km/h); the start change must not touch that. The prepare/active
   # flip only changes the type suffix.
   serv = _serv()
-  desired, atc_type, atc_speed, atc_dist = _call(serv, 100, ARRIVE, 500)
+  desired, atc_type, atc_speed, atc_dist = _call(serv, 100, ARRIVE, 750)
   assert atc_type == "straight prepare"
   assert (atc_speed, atc_dist) == (1, 5)
-  assert desired == serv.calculate_current_speed(500 - 5, 1, 2.0, 0.7)
+  assert desired == serv.calculate_current_speed(750 - 5, 1, 2.0, 0.7)
   desired, atc_type, atc_speed, atc_dist = _call(serv, 100, ARRIVE, 100)
   assert atc_type == "straight"
   assert (atc_speed, atc_dist) == (1, 5)
@@ -173,7 +173,7 @@ def test_activate_count_follows_time_based_start():
   assert _call(serv, 100, FORK_LEFT, 250, True, sm)[1] == "fork left"
   assert serv.atc_activate_count == 1
   assert not serv.atc_paused
-  assert _call(serv, 100, FORK_LEFT, 450, True, sm)[1] == "fork left prepare"
+  assert _call(serv, 100, FORK_LEFT, 750, True, sm)[1] == "fork left prepare"
   assert serv.atc_activate_count == 0
 
 
