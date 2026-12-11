@@ -31,6 +31,9 @@ def feature(monkeypatch, tmp_path):
   for key, filename in [('PREVIEW_PATH', 'map.png'), ('STATUS_PATH', 'status.json'), ('WEB_DEMAND_PATH', 'web-demand')]:
     monkeypatch.setattr(module.nav_preview, key, tmp_path / filename)
   monkeypatch.setattr(module, 'MODEL_STATUS_PATH', tmp_path / 'model.json')
+  # Not the running carrot_serv's input on a comma: the saved one (tests below set it)
+  from openpilot.selfdrive.navdy import policy
+  monkeypatch.setattr(policy, 'STARTED_SOURCE_PATH', tmp_path / 'carrot-navigation-input')
   return module
 
 
@@ -581,3 +584,16 @@ def test_search_concurrency_limit(feature):
       event.set()
       assert (await first).status == 200
   asyncio.run(run())
+
+
+def test_the_map_follows_what_carrot_serv_reads_until_its_restart(feature, tmp_path):
+  """Codex review 2026-12-11: network <-> the others applies at carrot_serv's restart, so the map shows that input."""
+  started = tmp_path / 'carrot-navigation-input'
+  feature.values['CarrotNaviSource'] = 0
+  assert feature.navigation_source() == 'network'   # before carrot_serv says: the saved input
+  started.write_text('2')
+  assert feature.navigation_source() == 'navdy'
+  assert feature.destination_write_error() is not None, 'Mapbox waits for the restart too'
+  feature.values['CarrotNaviSource'] = 2
+  started.write_text('0')
+  assert feature.navigation_source() == 'network' and feature.destination_write_error() is None

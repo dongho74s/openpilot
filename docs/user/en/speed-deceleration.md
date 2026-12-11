@@ -25,7 +25,7 @@ Change them in **Carrot Web → Settings → Driving control → Speed and decel
 <a id="navdy-input"></a>
 ### Navigation input (migration branch)
 
-`CarrotNaviSource=0` retains network guidance; `1` uses direct comma USB or a paired Jetson relay for Navdy. Restart after saving. Navdy mode does not mix or fall back to network guidance; music and clock synchronization remain separate.
+`CarrotNaviSource=0` retains network guidance; `1` uses direct comma USB or a paired Jetson relay for Navdy; `2` is Bluetooth, the comma linked straight to the phone without a Navdy. `2` comes through the same Navdy bridge and messages, so what this guide says of Navdy input applies to it. Restart after switching between network and the others. Navdy and Bluetooth input does not mix or fall back to network guidance; music and clock synchronization remain separate.
 
 Extended HUD v157 forwards turns, remaining distance/time, limits, cameras, bumps and signals. Link silence expires after two seconds and guidance after at most four seconds from source receipt. Signals require revised v157 `validForMs` and its shorter source deadline. Identical payloads and repeated ACKs cannot renew freshness, so unchanged guidance may disappear. These inputs feed existing Carrot settings; parser tests do not establish vehicle deceleration or stopping safety.
 
@@ -331,7 +331,7 @@ This floor applies to vision-curve and route-turn candidates. For vision curves,
 In mode 2, route-turn speed enters only when turn distance is roughly between -500 m and +500 m. Mode 3 can cause unexpected slowing when route data is inaccurate.
 
 <a id="route-preview-curve"></a>
-**Navdy route-preview curve (added 2026-11-15, revised 11-16, modes 2 and 3).** With Navdy input (`CarrotNaviSource=1`), the phone navigation (TMAP, Naver Map) sends the next 400 m of the route every second as points 5 m apart; a separate curve speed computed from them enters as a `route` candidate, whatever the turn distance.
+**Navdy route-preview curve (added 2026-11-15, revised 11-16, modes 2 and 3).** With Navdy input (`CarrotNaviSource=1`, and Bluetooth `2` alike), the phone navigation (TMAP, Naver Map) sends the next 400 m of the route every second as points 5 m apart; a separate curve speed computed from them enters as a `route` candidate, whatever the turn distance.
 - The curve speed is the vision curve's: lateral budget 1.9 m/s² ÷ `AutoCurveSpeedFactor`, 1.0 m/s² approach, floor `AutoCurveSpeedLowerLimit`. `MapTurnSpeedFactor` is not applied.
 - It reaches that speed earlier, though: 5 s before the curve rather than the vision curve's 1 s (2026-12-10). openpilot's longitudinal control takes about 5 s to follow a lower target (measured on a 12/09 Traverse drive), so with 1 s the car entered curves 6-11 km/h above their speed and slowed inside them.
 - Vision sees about 130 m (6 s) of the model's path; this sees 400 m, so it starts slowing earlier at speed. Example: at 100 % curve sensitivity and 72 km/h it starts about 240 m before a 100 m radius curve. Above about 100 km/h, though, 400 m is not enough for a curve that needs a large slowdown: slowing from first sight, the car may still enter a few km/h fast (simulated: 120 km/h toward a 100 km/h curve enters at about 103 km/h, 111 the old way).

@@ -35,7 +35,7 @@ from openpilot.selfdrive.navdy.camera_objects import CameraObjects
 from openpilot.selfdrive.navdy.radar_cues import RadarCues
 from openpilot.selfdrive.navdy.vehicles import VehicleOverlay, annotate_camera
 from openpilot.selfdrive.navdy.sprite_overlap import settle_overlaps
-from openpilot.selfdrive.navdy.policy import read_ambient_module, read_transport_mode, transport_policy
+from openpilot.selfdrive.navdy.policy import link_policy, migrate_legacy_phone_direct, read_ambient_module
 from openpilot.selfdrive.navdy.phone_hud import PhoneHud
 from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport
 from openpilot.selfdrive.car.radar_display_alignment import read_alignment
@@ -384,6 +384,7 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
     connection_mode = 0
     config_error = ''
     config_checked = -math.inf
+    move_error = ''
     radar_alignment = None
     last_handover = None
     last_connected_transport = None
@@ -471,10 +472,19 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
           except (OSError, ValueError) as error:
             peer, config_error = None, str(error)[:160]
           try:
-            connection_mode = read_transport_mode()
-            policy = transport_policy(connection_mode, legacy_bluetooth_only)
-          except (OSError, ValueError) as error:
-            connection_mode, policy, config_error = None, 'invalid', str(error)[:160]
+            if migrate_legacy_phone_direct():
+              diagnostics.record('phone_direct_moved_to_navigation_input')
+            move_error = ''
+          except Exception as error:   # the old value still reads as phone direct; the next check tries again
+            if str(error) != move_error:   # once per cause, not every 5 s
+              move_error = str(error)
+              cloudlog.exception('navdy phone direct setting move failed')
+          # The saved input and connection mode, except that with network saved the Navdy HUD/Bluetooth link
+          # carrot_serv still reads stays until it restarts (policy.link_policy; kept in /dev/shm, so a restart of
+          # this process alone keeps it too). Never raises.
+          policy, connection_mode, mode_error = link_policy(legacy_bluetooth_only, keep=True, previous=old_policy)
+          if mode_error:
+            config_error = mode_error
           bluetooth_only = policy == 'bluetooth_only'
           if policy == 'phone_direct' and phone_link is None:
             # Its thread logs through the recovery queue, which this loop drains: diagnostics stay single-threaded.

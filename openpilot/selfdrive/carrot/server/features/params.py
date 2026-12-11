@@ -121,16 +121,19 @@ async def api_param_set(request: web.Request) -> web.Response:
   if name in READ_ONLY_PARAMS:
     return web.json_response({"ok": False, "error": "cluster brightness is controlled by the selected theme"}, status=403)
 
-  if name == "CarrotNaviSource" and (type(value) not in (int, str) or str(value) not in ("0", "1")):
-    return web.json_response({"ok": False, "error": "CarrotNaviSource must be 0 (network) or 1 (Navdy)"}, status=400)
+  if name == "CarrotNaviSource" and (type(value) not in (int, str) or str(value) not in ("0", "1", "2")):
+    return web.json_response({"ok": False, "error": "CarrotNaviSource must be 0 (network), 1 (Navdy HUD) or 2 (Bluetooth)"},
+                             status=400)
 
   # selfdrived looks the personality up in a map without a range check (log.capnp: 0 aggressive .. 3 moreRelaxed),
   # and it is not in the settings catalog that clamps other numbers, so refuse anything else before it is stored.
   if name == "LongitudinalPersonality" and (type(value) not in (int, str) or str(value) not in ("0", "1", "2", "3")):
     return web.json_response({"ok": False, "error": "LongitudinalPersonality must be 0, 1, 2 or 3"}, status=400)
 
-  if name == "NavdyConnectionMode" and (type(value) not in (int, str) or str(value) not in ("0", "1", "2", "3")):
-    return web.json_response({"ok": False, "error": "NavdyConnectionMode must be 0 (existing configuration), 1 (USB), 2 (Bluetooth), or 3 (phone direct)"}, status=400)
+  # Phone direct (3) moved to CarrotNaviSource 2 (Bluetooth) on 2026-12-11; the Navdy bridge moves an old 3 there.
+  if name == "NavdyConnectionMode" and (type(value) not in (int, str) or str(value) not in ("0", "1", "2")):
+    return web.json_response({"ok": False, "error": "NavdyConnectionMode must be 0 (existing configuration), 1 (USB) or 2 (Bluetooth)"},
+                             status=400)
 
   try:
     value = validate_vehicle_spec(name, value)

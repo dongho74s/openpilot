@@ -32,7 +32,7 @@ from openpilot.system.hardware import PC, TICI
 from openpilot.selfdrive.navd.helpers import Coordinate
 from openpilot.common.constants import CV
 
-from openpilot.selfdrive.carrot.carrot_serv import CarrotServ, NAVI_SOURCE_NETWORK, NAVI_SOURCE_NAVDY
+from openpilot.selfdrive.carrot.carrot_serv import CarrotServ, NAVI_SOURCE_NETWORK, NAVI_SOURCE_NAVDY, NAVI_SOURCE_BLUETOOTH
 from openpilot.selfdrive.carrot.curve_speed import VisionCurveSpeed, curve_speed
 from openpilot.selfdrive.carrot.route_preview_speed import FrozenPreviewGuard, RoutePreviewCurveSpeed, RouteSpeedMap
 from openpilot.common.swaglog import cloudlog
@@ -47,6 +47,7 @@ from openpilot.selfdrive.carrot.web_upload import (
 )
 
 from openpilot.common.gps import get_gps_location_service
+from openpilot.selfdrive.navdy.policy import stored_int
 
 try:
   from shapely.geometry import LineString
@@ -2363,8 +2364,10 @@ class CarrotMan:
       "ok": True,
       "service": "carrot_navi_http",
       "navigationSource": self.carrot_serv.navi_source,
-      "configuredNavigationSource": self.params.get_int("CarrotNaviSource"),
-      "navigationSourceRestartRequired": self.params.get_int("CarrotNaviSource") != self.carrot_serv.navi_source,
+      "configuredNavigationSource": (configured := stored_int(self.params.get("CarrotNaviSource"))),
+      # Bluetooth (2) takes Navdy guidance (carrot_serv): switching between the two needs no restart
+      "navigationSourceRestartRequired": ({NAVI_SOURCE_BLUETOOTH: NAVI_SOURCE_NAVDY}.get(configured, configured)
+                                          != self.carrot_serv.navi_source),
       "navdyRelayImplemented": True,
       "navdy": navdy_status,
       "navigationSourceReason": navdy_status["reason"] if self.carrot_serv.navi_source == NAVI_SOURCE_NAVDY else "",
@@ -2398,6 +2401,13 @@ def main():
   print("CarrotManager Started")
   #print("Carrot GitBranch = {}, {}".format(Params().get("GitBranch"), Params().get("GitCommitDate")))
   carrot_man = CarrotMan()
+  # The Navdy bridge keeps linking what carrot_serv reads until the comma restarts (navdy/policy.py source_in_use).
+  # Here, not in CarrotServ: tests build CarrotServ and must not touch the running bridge's file.
+  try:
+    from openpilot.selfdrive.navdy.policy import publish_started_source
+    publish_started_source(carrot_man.carrot_serv.configured_navi_source, mode=carrot_man.carrot_serv.configured_navi_mode)
+  except Exception:   # the bridge then follows the saved input
+    traceback.print_exc()
 
   print(f"CarrotMan {carrot_man}")
   threading.Thread(target=carrot_man.kisa_app_thread, daemon=True).start()

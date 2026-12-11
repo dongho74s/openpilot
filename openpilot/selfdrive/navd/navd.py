@@ -19,6 +19,7 @@ from openpilot.selfdrive.navd.helpers import (Coordinate, coordinate_from_param,
                                     parse_banner_instructions)
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.helpers import ParkedPosition
+from openpilot.selfdrive.navdy.policy import read_started_source, stored_int
 
 
 REROUTE_DISTANCE = 25
@@ -108,7 +109,9 @@ class RouteEngine:
       destination, place_name = None, None
     external = (self.sm.valid['carrotMan'] and self.sm.alive['carrotMan']
                 and self.sm['carrotMan'].activeCarrot > 0)
-    source = self.params.get_int('CarrotNaviSource')
+    # What carrot_serv reads (network <-> the others waits for its restart), the saved input before it says
+    started = read_started_source()
+    source = started if started is not None else stored_int(self.params.get('CarrotNaviSource'))
     waypoints = self.params.get('NavDestinationWaypoints') or ''
     context = (source, external, self.mapbox_token,
                None if destination is None else (destination.latitude, destination.longitude),

@@ -968,6 +968,7 @@ window.CarrotTranslations.register("ko", {
     setting_profile_apply_title: "프로필 적용",
     setting_profile_apply_done: "프로필이 적용되었습니다",
     setting_profile_apply_failed: "프로필 적용에 실패했습니다",
+    setting_profile_apply_partial: "설정 {count}개를 적용하지 못했습니다: {detail}",
     setting_profile_delete: "프로필 삭제",
     setting_profile_delete_confirm: "이 프로필을 삭제할까요?\n{name}",
     setting_profile_saved: "프로필이 저장되었습니다",

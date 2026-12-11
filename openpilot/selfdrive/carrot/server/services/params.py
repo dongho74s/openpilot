@@ -1,4 +1,5 @@
 import base64
+import fcntl
 import hashlib
 import importlib
 import json
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import threading
 import zlib
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 from openpilot.common.vehicle_dynamics import SPEC_LIMITS, resolve_stored_vehicle_spec, validate_vehicle_spec
 from openpilot.common import fcw_warning_test
@@ -178,6 +180,24 @@ def _unregistered_param_paths(params: "Params", key: str) -> tuple[str, str]:
   return param_dir, param_path
 
 
+class DamagedValue(str):
+  """A stored number params.get could not cast, as its file's text (an empty file as the 0 native readers take).
+  Equal to no value, so a restore or profile always writes over it: "1e-1" or "" must not pass for 0 (Codex review
+  2026-12-11). Serialized as the plain text."""
+
+
+def _damaged_or(params: "Params", name: str, missing: Any) -> Any:
+  """For a number params.get gave None: `missing` if there is no file, else the file as a DamagedValue."""
+  try:
+    raw = _read_param_file(params, name)
+  except Exception:
+    return missing
+  if raw is None:
+    return missing
+  text = raw.decode("utf-8", errors="replace")
+  return DamagedValue(text if text.strip() else str(missing))
+
+
 def _read_param_value(params: "Params", name: str, default: Any) -> Any:
   if name in SPEC_LIMITS:
     from .settings import current_vehicle_spec_defaults
@@ -192,11 +212,25 @@ def _read_param_value(params: "Params", name: str, default: Any) -> Any:
     if ParamKeyType is not None and t == ParamKeyType.BOOL:
       return bool(params.get_bool(name))
 
+    # params.get casts in Python (a damaged value is None); the native getInt/getFloat's std::stoi/stof would end
+    # the server on one, before a save or restore could replace it. A damaged value reads as its file, not 0, so a
+    # restore or profile with 0 sees it differ and writes it (Codex review 2026-12-11).
     if ParamKeyType is not None and t == ParamKeyType.INT:
-      return int(params.get_int(name))
+      v = params.get(name)
+      if v is None:
+        return _damaged_or(params, name, 0)
+      if name in NAVIGATION_CHOICES:   # the Navdy bridge takes only these exact texts: "00" or "5" refuses the link
+        try:
+          raw = _read_param_file(params, name)
+        except Exception:
+          raw = None
+        if raw is not None and (len(raw) > 16 or raw.strip().decode("utf-8", errors="replace") not in NAVIGATION_CHOICES[name]):
+          return DamagedValue(raw.decode("utf-8", errors="replace"))
+      return int(v)
 
     if ParamKeyType is not None and t == ParamKeyType.FLOAT:
-      return float(params.get_float(name))
+      v = params.get(name)
+      return float(v) if v is not None else _damaged_or(params, name, 0.0)
 
     v = params.get(name)
     if v is None:
@@ -284,6 +318,16 @@ def get_param_values(names: list[str], defaults: Optional[Dict[str, Any]] = None
       values[name] = custom_value
       continue
     values[name] = _read_param_value(params, name, defaults.get(name, 0))
+  if all(name in values for name in NAVIGATION_CHOICES):
+    # The Navdy bridge moves the old phone direct setting (1, 3) to (2, 0) under the native writer's lock: read the
+    # pair under it too, so a profile or backup never takes the input from before the move and the mode from after
+    # it (Codex review 2026-12-11). A lock that cannot be opened leaves the values read above.
+    try:
+      with _params_lock(params):
+        for name in NAVIGATION_CHOICES:
+          values[name] = _read_param_value(params, name, defaults.get(name, 0))
+    except OSError:
+      pass
   if "CruiseGapLevels" in values:
     from openpilot.selfdrive.carrot.cruise_gap import cruise_gap_levels
     from .settings import current_max_gap_levels
@@ -360,6 +404,17 @@ def _put_inferred(params: "Params", key: str, value: Any, p: Optional[Dict[str, 
     params.put(key, coerced)
 
 
+@contextmanager
+def _params_lock(params: "Params"):
+  """The lock the native writer holds while it renames a value into place (params.cc FileLock on <params>/.lock)."""
+  fd = os.open(os.path.join(os.path.dirname(os.path.abspath(params.get_param_path())), ".lock"), os.O_CREAT | os.O_RDONLY, 0o775)
+  try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    yield
+  finally:
+    os.close(fd)
+
+
 def _put_unregistered_setting(params: "Params", key: str, value: Any, p: Dict[str, Any]) -> None:
   """Atomically persist a trusted setting while params_pyx still has an old key table."""
   kind, coerced = _coerce_inferred_value(value, p)
@@ -371,7 +426,21 @@ def _put_unregistered_setting(params: "Params", key: str, value: Any, p: Dict[st
     raw = json.dumps(coerced, ensure_ascii=False, separators=(",", ":"))
   else:
     raw = str(coerced)
+  _write_param_file(params, key, raw)
 
+
+def _read_param_file(params: "Params", key: str) -> bytes | None:
+  """A value's file as it is, byte for byte (a damaged one too), None if there is none."""
+  try:
+    with open(_unregistered_param_paths(params, key)[1], "rb") as f:
+      return f.read()
+  except FileNotFoundError:
+    return None
+
+
+def _write_param_file(params: "Params", key: str, raw: str | bytes, *, take_lock: bool = True) -> None:
+  """The native writer's atomic write, by hand: for a key an old table does not know, or under _params_lock (where
+  the native put, which takes that lock too, would wait for this process forever: take_lock=False)."""
   param_dir, param_path = _unregistered_param_paths(params, key)
 
   # Match the native Params writer: keep temporary files outside the `d`
@@ -380,10 +449,16 @@ def _put_unregistered_setting(params: "Params", key: str, value: Any, p: Dict[st
   try:
     with os.fdopen(fd, "wb") as f:
       fd = -1
-      f.write(raw.encode("utf-8"))
+      f.write(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
       f.flush()
       os.fsync(f.fileno())
-    os.replace(temp_path, param_path)
+    # The native writer renames under this lock, and so does the Navdy bridge's move of the old phone direct
+    # setting (navdy/policy.py): a save never lands inside that move's read and writes.
+    if take_lock:
+      with _params_lock(params):
+        os.replace(temp_path, param_path)
+    else:
+      os.replace(temp_path, param_path)
     temp_path = ""
 
     try:
@@ -464,8 +539,25 @@ def read_param_backup_values(path: str) -> dict[str, Any]:
   return filter_param_backup_values(values)
 
 
+# Choices the Navdy bridge reads. 3 was phone direct until 2026-12-11 and still comes from old backups: the Navdy
+# bridge moves it to CarrotNaviSource 2. The settings screen saves only 0-2 (features/params.py).
+NAVIGATION_CHOICES = {"CarrotNaviSource": ("0", "1", "2"), "NavdyConnectionMode": ("0", "1", "2", "3")}
+
+
+def validate_navigation_choice(name: str, value: Any) -> None:
+  """Checked on the value as given, before any rounding: a restore or profile rounds 2.4 to 2 (Codex review)."""
+  allowed = NAVIGATION_CHOICES.get(name)
+  if allowed is None:
+    return
+  if type(value) is float and value.is_integer():   # numbers from a QR or JSON backup
+    value = int(value)
+  if type(value) not in (int, str) or str(value) not in allowed:
+    raise ValueError(f"{name} must be one of {', '.join(allowed)}")
+
+
 def set_param_value(name: str, value: Any, p: Optional[Dict[str, Any]] = None) -> None:
   value = validate_vehicle_spec(name, value)
+  validate_navigation_choice(name, value)
   if name in READ_ONLY_PARAMS:
     raise ValueError(f"{name} is controlled by the cluster theme")
   if name in INTERNAL_SESSION_PARAMS:
@@ -536,6 +628,17 @@ def get_all_param_values_for_backup() -> Dict[str, str]:
     else:
       out[key] = str(v)
 
+  if all(name in out for name in NAVIGATION_CHOICES):
+    # Read together under the lock the pair is written under (restores below, the Navdy bridge's move of the old
+    # phone direct setting): a backup never takes one from before a write of both and the other from after.
+    try:
+      with _params_lock(params):
+        for name in NAVIGATION_CHOICES:
+          v = params.get(name, block=False, return_default=False)
+          out[name] = str(params.get_default_value(name) if v is None else v)
+    except Exception:
+      pass
+
   return out
 
 
@@ -605,6 +708,8 @@ def restore_param_values_from_backup(values: Dict[str, Any], source: str = "rest
   for key, value in values.items():
     if key in INTERNAL_SESSION_PARAMS or key in READ_ONLY_PARAMS:
       continue
+    if key in NAVIGATION_CHOICES:   # written together below
+      continue
     if source != "reset_defaults" and key in BACKUP_EXCLUDED_PARAMS:
       continue
     try:
@@ -634,6 +739,58 @@ def restore_param_values_from_backup(values: Dict[str, Any], source: str = "rest
     except Exception as e:
       fail_cnt += 1
       fails.append({"key": key, "err": str(e)})
+
+  # The navigation input and the Navdy connection mode, written together under the native writer's lock, which the
+  # Navdy bridge and backups read them under: neither ever sees the restored input with the mode from before, or
+  # the other way round (Codex review 2026-12-11). By hand under the lock, as put_int would wait for it forever.
+  pair = {}
+  for key in NAVIGATION_CHOICES:
+    if key not in values:
+      continue
+    try:
+      validate_navigation_choice(key, values[key])
+      pair[key] = str(_to_int(values[key]))
+    except Exception as e:
+      fail_cnt += 1
+      fails.append({"key": key, "err": str(e)})
+  if pair:
+    previous = {key: _read_param_value(params, key, None) for key in pair}
+    try:
+      with _params_lock(params):
+        before = {key: _read_param_file(params, key) for key in pair}
+        written = []
+        try:
+          for key, raw in pair.items():
+            written.append(key)   # before: a failure after its file was replaced puts it back too
+            _write_param_file(params, key, raw, take_lock=False)
+        except Exception as caught:
+          # Never half a pair: put back what was written (Codex review 2026-12-11)
+          stuck = []
+          for key in written:
+            try:
+              if before[key] is None:
+                os.unlink(_unregistered_param_paths(params, key)[1])
+              else:
+                _write_param_file(params, key, before[key], take_lock=False)
+            except FileNotFoundError:
+              pass
+            except Exception:
+              stuck.append(key)
+          if stuck:   # the storage failing for the put back too: say the pair may be mixed, not just failed
+            raise OSError(f"{caught}; could not put back {', '.join(stuck)}, the pair may be mixed") from caught
+          raise
+    except Exception as e:
+      fail_cnt += len(pair)
+      fails.extend({"key": key, "err": str(e)} for key in pair)
+    else:
+      ok_cnt += len(pair)
+      for key in pair:
+        try:
+          after = _read_param_value(params, key, None)
+          if previous[key] != after:
+            append_param_change(key, previous[key], after, source=source)
+        except Exception:
+          pass
 
   return {"ok_cnt": ok_cnt, "fail_cnt": fail_cnt, "fails": fails[:30]}
 
@@ -1335,6 +1492,8 @@ def _normalize_param_value(t: Any, value: Any) -> Any:
 
 
 def _values_equal(t: Any, left: Any, right: Any) -> bool:
+  if isinstance(left, DamagedValue) or isinstance(right, DamagedValue):
+    return False
   try:
     l_norm = _normalize_param_value(t, left)
     r_norm = _normalize_param_value(t, right)
@@ -1345,6 +1504,26 @@ def _values_equal(t: Any, left: Any, right: Any) -> bool:
     return str(left) == str(right)
 
 
+def _move_old_phone_direct(values: dict[str, Any], params: "Params", selected: set) -> dict[str, Any]:
+  """A backup or profile from before the Bluetooth input holds phone direct as Navdy HUD with connection mode 3.
+  Restored as it is, the Navdy bridge moved it to Bluetooth seconds later, behind the settings page, which caches
+  the restored values: choosing Navdy HUD then looked like no change and was not saved. So it is moved here, as the
+  bridge would: mode 3 is 0, and Navdy HUD (restored, or stored when not restored) is Bluetooth (Codex review
+  2026-12-11)."""
+  def restored(key):
+    return key in values and (not selected or key in selected)
+  if not restored("NavdyConnectionMode") or str(values["NavdyConnectionMode"]).strip() != "3":
+    return values
+  moved = dict(values)
+  moved["NavdyConnectionMode"] = 0
+  source = values["CarrotNaviSource"] if restored("CarrotNaviSource") else _read_param_value(params, "CarrotNaviSource", 0)
+  if str(source).strip() == "1":
+    moved["CarrotNaviSource"] = 2
+    if selected:
+      selected.add("CarrotNaviSource")
+  return moved
+
+
 def preview_param_restore_values(values: Dict[str, Any], selected_keys: Optional[List[str]] = None,
                                  source: str = "restore") -> Dict[str, Any]:
   if not HAS_PARAMS or ParamKeyType is None:
@@ -1353,6 +1532,7 @@ def preview_param_restore_values(values: Dict[str, Any], selected_keys: Optional
   selected = set(selected_keys or [])
   params = Params()
   definitions = _catalog_definitions()
+  values = _move_old_phone_direct(values, params, selected)
   current_values = get_param_values(list(values.keys()), {})
   entries = []
   summary = {"changed": 0, "same": 0, "skipped": 0, "invalid": 0, "selected": 0}
@@ -1394,6 +1574,7 @@ def preview_param_restore_values(values: Dict[str, Any], selected_keys: Optional
             can_apply = False
           else:
             raw_value = validate_vehicle_spec(key, raw_value)
+            validate_navigation_choice(key, raw_value)
             normalized_value = _normalize_param_value(t, raw_value)
             current_value = current_values.get(key, "")
             if _values_equal(t, current_value, normalized_value):

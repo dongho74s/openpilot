@@ -46,15 +46,32 @@ test("raw numeric setting ranges keep the compact value grid", () => {
 });
 
 test("Navdy connection choices preserve legacy mode and label every transport", () => {
+  // Phone direct (3) moved to the navigation input (Bluetooth) on 2026-12-11
   const mode = settingItems(settings).get("NavdyConnectionMode");
   assert.ok(mode);
-  assert.deepEqual([mode.min, mode.max, mode.default, mode.unit], [0, 3, 0, 1]);
+  assert.deepEqual([mode.min, mode.max, mode.default, mode.unit], [0, 2, 0, 1]);
   assert.deepEqual(mode.options, {
-    ko: ["기존 설정", "유선 USB", "무선 Bluetooth", "폰 직접 (Navdy 없음)"],
-    en: ["Existing configuration", "Wired USB", "Wireless Bluetooth", "Phone direct (no Navdy)"],
-    zh: ["现有配置", "有线 USB", "无线 Bluetooth", "手机直连（无 Navdy）"],
+    ko: ["기존 설정", "유선 USB", "무선 Bluetooth"],
+    en: ["Existing configuration", "Wired USB", "Wireless Bluetooth"],
+    zh: ["现有配置", "有线 USB", "无线 Bluetooth"],
   });
   assert.equal(resolveSettingChoiceLayout(mode), "list");
+});
+
+test("the navigation input chooses network, the Navdy HUD or Bluetooth by name", () => {
+  const source = settingItems(settings).get("CarrotNaviSource");
+  assert.ok(source);
+  assert.deepEqual([source.min, source.max, source.default, source.unit], [0, 2, 0, 1]);
+  assert.equal(source.control, "select");
+  assert.deepEqual(source.options, {
+    ko: ["네트워크", "Navdy HUD", "블루투스"],
+    en: ["Network", "Navdy HUD", "Bluetooth"],
+    zh: ["网络", "Navdy HUD", "蓝牙"],
+  });
+  assert.equal(source.title, "내비 입력");
+  for (const field of ["title", "descr", "etitle", "edescr", "ctitle", "cdescr"]) {
+    assert.doesNotMatch(source[field], /폰 직접|phone direct|手机直连/i);
+  }
 });
 
 function navdyChoiceRenderer(language, current) {
@@ -111,7 +128,7 @@ function navdyChoiceRenderer(language, current) {
 
 for (const language of ["ko", "en", "zh"]) {
   test(`actual Navdy choice renderer displays and commits localized options: ${language}`, async () => {
-    for (const current of [0, 1, 2, 3, "0", "1", "2", "3"]) {
+    for (const current of [0, 1, 2, "0", "1", "2"]) {
       const { context, nodes, committed, mode } = navdyChoiceRenderer(language, current);
       const completion = context.promptSettingChoice();
       const buttons = nodes.appDialogChoices.children;
@@ -119,9 +136,9 @@ for (const language of ["ko", "en", "zh"]) {
       assert.equal(nodes.appDialogChoices.className, "app-dialog__choices app-dialog__choices--list");
       assert.deepEqual(buttons.map((button) => button.textContent), mode.options[language]);
       assert.deepEqual(buttons.map((button) => button.attributes["aria-current"] === "true"),
-        [0, 1, 2, 3].map((value) => value === Number(current)));
+        [0, 1, 2].map((value) => value === Number(current)));
       assert.ok(nodes.appDialogBody.html.includes(mode.options[language][Number(current)]));
-      const next = (Number(current) + 1) % 4;
+      const next = (Number(current) + 1) % 3;
       buttons[next].listeners.click();
       await completion;
       assert.deepEqual(committed, [next]);

@@ -23,6 +23,7 @@ from openpilot.selfdrive.carrot.deceleration_source import deceleration_candidat
 from openpilot.selfdrive.carrot.lane_index import LaneIndexEstimator, fill_lane_estimate
 from openpilot.selfdrive.navigation.provenance import RoutePublication
 from openpilot.selfdrive.navdy.navigation import FeedbackTracker, NavigationReader
+from openpilot.selfdrive.navdy.policy import stored_int
 from openpilot.selfdrive.navdy.tests.test_navigation import packet as feedback_packet
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -66,7 +67,9 @@ def services(tmp_path):
            "GPSSources": GPSSources, "RoutePublication": RoutePublication,
            "parse_carrot_navi_control": parse_carrot_navi_control,
            "LaneIndexEstimator": LaneIndexEstimator, "fill_lane_estimate": fill_lane_estimate,
-           "deceleration_candidates": deceleration_candidates, "os": os}
+           "deceleration_candidates": deceleration_candidates, "os": os,
+           "read_navigation_pair": lambda params: (params.get_int("CarrotNaviSource"),
+                                                   params.get_int("NavdyConnectionMode"))}
   cls = load_class("carrot_serv.py", "CarrotServ", scope)
   return cls, values
 
@@ -189,7 +192,7 @@ def test_network_mode_does_not_read_navdy_cache(services):
 def manager(services):
   cls, values = services
   scope = {"Any": object, "NAVI_HTTP_PORT": 7713, "NAVI_SOURCE_NETWORK": 0, "NAVI_SOURCE_NAVDY": 1,
-           "json": json, "web": web, "os": os}
+           "NAVI_SOURCE_BLUETOOTH": 2, "json": json, "web": web, "os": os, "stored_int": stored_int}
   manager_cls = load_class("carrot_man.py", "CarrotMan", scope)
 
   def make(source):
@@ -257,7 +260,35 @@ def test_http_does_not_claim_dropped_network_guidance_was_accepted(manager):
       status = await (await client.get("/health")).json()
       assert status["navigationSource"] == 1 and status["configuredNavigationSource"] == 0
       assert status["navigationSourceRestartRequired"] is True
+      # Bluetooth (the phone apps through the same bridge) takes Navdy guidance: no restart between the two
+      mgr.params.values["CarrotNaviSource"] = 2
+      status = await (await client.get("/health")).json()
+      assert status["navigationSource"] == 1 and status["configuredNavigationSource"] == 2
+      assert status["navigationSourceRestartRequired"] is False
   asyncio.run(run())
+
+
+def test_bluetooth_input_takes_navdy_guidance(services):
+  """2026-12-11: phone direct moved from the Navdy connection mode (3) to the navigation input (2, Bluetooth); the
+  phone apps come through the same bridge and messages as the HUD, so the input is Navdy's."""
+  cls, values = services
+  values["CarrotNaviSource"] = 2
+  svc = cls()
+  assert svc.navi_source == 1 and svc.configured_navi_source == 2 and svc.configured_navi_mode == 0
+  values["CarrotNaviSource"], values["NavdyConnectionMode"] = 1, 3   # the old phone direct setting, read together
+  assert (cls().configured_navi_source, cls().configured_navi_mode) == (1, 3)
+  # carrot_man main() publishes it for the Navdy bridge (not CarrotServ: tests must not touch the running bridge's file)
+  main = (ROOT / "selfdrive/carrot/carrot_man.py").read_text()
+  main = main[main.index("def main():"):]
+  call = "publish_started_source(carrot_man.carrot_serv.configured_navi_source, mode=carrot_man.carrot_serv.configured_navi_mode)"
+  assert call in main
+  assert "publish_started_source" not in (ROOT / "selfdrive/carrot/carrot_serv.py").read_text()
+  assert svc.accepts_navigation(1) and not svc.accepts_navigation(0)
+  svc._update_tbt = Mock()
+  svc._update_sdi = Mock()
+  for _ in range(6):
+    svc.update(packet(), source=0)   # network guidance stays out
+  assert svc.active_count == 0 and svc._update_tbt.call_count == 0
 
 
 def test_web_settings_registration_save_and_reload(monkeypatch):
@@ -283,17 +314,26 @@ def test_web_settings_registration_save_and_reload(monkeypatch):
       payload = await (await client.get("/api/settings")).json()
       assert payload["ok"]
       defs = [p for items in payload["items_by_group"].values() for p in items if p["name"] == "CarrotNaviSource"]
-      assert len(defs) == 1 and defs[0]["default"] == 0 and defs[0]["max"] == 1
+      assert len(defs) == 1 and defs[0]["default"] == 0 and defs[0]["max"] == 2
       groups = [g for c in payload["categories"] for g in c["groups"]]
       sections = [s for g in groups for s in g["sections"] if "CarrotNaviSource" in s["items"]]
       assert len(sections) == 1
-      for value in [0, 1, 0]:
+      for value in [0, 1, 2, 0]:
         result = await client.post("/api/param_set", json={"name": "CarrotNaviSource", "value": value})
         assert result.status == 200
         saved = await (await client.get("/api/params_bulk?names=CarrotNaviSource")).json()
         assert int(saved["values"]["CarrotNaviSource"]) == value
-      for value in [-1, 2, 0.5, "Navdy", "nan", None, True]:
+      for value in [-1, 3, "3", 0.5, "Navdy", "nan", None, True]:
         result = await client.post("/api/param_set", json={"name": "CarrotNaviSource", "value": value})
         assert result.status == 400
       assert params_service._mem_store["CarrotNaviSource"] == "0"
   asyncio.run(run())
+
+
+def test_carrot_serv_reads_its_input_and_mode_together_from_the_files():
+  """Codex review 2026-12-11: the native getInt ends the process on a damaged value, and two reads let the move of
+  the old phone direct setting land between them."""
+  source = (ROOT / "selfdrive/carrot/carrot_serv.py").read_text()
+  init = source[source.index("class CarrotServ"):source.index("self.navdy_navigation = NavigationReader()")]
+  assert "read_navigation_pair(self.params)" in init
+  assert 'get_int("CarrotNaviSource")' not in init and 'get_int("NavdyConnectionMode")' not in init
