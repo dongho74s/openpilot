@@ -611,7 +611,8 @@ def test_a_valid_backup_replaces_a_damaged_number_even_with_0(tmp_path, monkeypa
   monkeypatch.setattr(param_changes, "append_param_change", lambda *args, **kwargs: None)
   assert params_service._read_param_value(params, "NavdyConnectionMode", None) == "x"
   assert params_service._read_param_value(params, "Missing", None) == 0, "missing is still 0"
-  for damaged, shown in (("x", "x"), ("1e-1", "1e-1"), ("", "0"), ("  ", "0"), ("0.0", "0.0"), ("00", "00"), ("5", "5")):
+  for damaged, shown in (("x", "x"), ("1e-1", "1e-1"), ("", "0"), ("  ", "0"), ("0.0", "0.0"), ("00", "00"), ("5", "5"),
+                         (" " * 16 + "0", " " * 16 + "0")):   # the bridge reads at most 16 bytes
     (tmp_path / "d" / "NavdyConnectionMode").write_text(damaged)
     assert params_service._read_param_value(params, "NavdyConnectionMode", None) == shown
     result = params_service.restore_param_values_validated({"CarrotNaviSource": 1, "NavdyConnectionMode": 0})
@@ -619,3 +620,48 @@ def test_a_valid_backup_replaces_a_damaged_number_even_with_0(tmp_path, monkeypa
     assert (tmp_path / "d" / "NavdyConnectionMode").read_text() == "0", f"{damaged!r} must not pass for 0"
   result = params_service.restore_param_values_validated({"CarrotNaviSource": 1, "NavdyConnectionMode": 0})
   assert all(entry["status"] == "same" for entry in result["preview"]["entries"]), "a valid 0 is still same"
+
+
+
+@pytest.mark.parametrize("stored,restored,selected,after", [
+  (("2", "0"), {"CarrotNaviSource": 1, "NavdyConnectionMode": 3}, None, ("2", "0")),   # already moved: nothing to write
+  (("0", "0"), {"CarrotNaviSource": 1, "NavdyConnectionMode": 3}, None, ("2", "0")),
+  (("1", "1"), {"NavdyConnectionMode": 3}, None, ("2", "0")),                          # the stored Navdy HUD moves too
+  (("1", "1"), {"CarrotNaviSource": 1, "NavdyConnectionMode": 3}, ["NavdyConnectionMode"], ("2", "0")),
+  (("0", "1"), {"NavdyConnectionMode": 3}, None, ("0", "0")),                          # network keeps network
+  (("0", "1"), {"CarrotNaviSource": 1, "NavdyConnectionMode": 3}, ["CarrotNaviSource"], ("1", "1")),   # mode not restored
+  (("0", "0"), {"CarrotNaviSource": 1, "NavdyConnectionMode": 2}, None, ("1", "2")),   # not phone direct: as it is
+])
+def test_an_old_phone_direct_backup_is_restored_as_bluetooth(tmp_path, monkeypatch, stored, restored, selected, after):
+  """Codex review 2026-12-11: restored as (1, 3), the bridge moved it seconds later behind the settings page's cache,
+  and choosing Navdy HUD there looked like no change."""
+  from openpilot.selfdrive.carrot.server.services import param_changes
+
+  class Types:
+    INT, FLOAT, BOOL, STRING, JSON, BYTES, TIME = "int", "float", "bool", "string", "json", "bytes", "time"
+
+  class NativeLike(StaleParams):
+    def get_type(self, key):
+      return Types.INT
+    def get(self, key, **_kwargs):
+      try:
+        return int((self.root / key).read_text())
+      except (FileNotFoundError, ValueError):
+        return None
+    def check_key(self, key):
+      return key
+
+  (tmp_path / "d").mkdir()
+  (tmp_path / "d" / "CarrotNaviSource").write_text(stored[0])
+  (tmp_path / "d" / "NavdyConnectionMode").write_text(stored[1])
+  params = NativeLike(tmp_path / "d")
+  monkeypatch.setattr(params_service, "HAS_PARAMS", True)
+  monkeypatch.setattr(params_service, "ParamKeyType", Types)
+  monkeypatch.setattr(params_service, "Params", lambda: params)
+  monkeypatch.setattr(params_service, "_catalog_definitions", dict)
+  monkeypatch.setattr(param_changes, "append_param_change", lambda *args, **kwargs: None)
+  result = params_service.restore_param_values_validated(restored, selected)
+  assert result["result"]["fail_cnt"] == 0
+  assert ((tmp_path / "d" / "CarrotNaviSource").read_text(), (tmp_path / "d" / "NavdyConnectionMode").read_text()) == after
+  applied = {entry["key"]: entry["value"] for entry in result["preview"]["entries"] if entry.get("apply")}
+  assert applied.get("NavdyConnectionMode", 0) != 3, "the page caches the applied values: never the old mode 3"

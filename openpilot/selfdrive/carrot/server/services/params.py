@@ -171,7 +171,7 @@ def _read_param_value(params: "Params", name: str, default: Any) -> Any:
           raw = _read_param_file(params, name)
         except Exception:
           raw = None
-        if raw is not None and raw.strip().decode("utf-8", errors="replace") not in NAVIGATION_CHOICES[name]:
+        if raw is not None and (len(raw) > 16 or raw.strip().decode("utf-8", errors="replace") not in NAVIGATION_CHOICES[name]):
           return DamagedValue(raw.decode("utf-8", errors="replace"))
       return int(v)
 
@@ -1448,6 +1448,26 @@ def _values_equal(t: Any, left: Any, right: Any) -> bool:
     return str(left) == str(right)
 
 
+def _move_old_phone_direct(values: dict[str, Any], params: "Params", selected: set) -> dict[str, Any]:
+  """A backup or profile from before the Bluetooth input holds phone direct as Navdy HUD with connection mode 3.
+  Restored as it is, the Navdy bridge moved it to Bluetooth seconds later, behind the settings page, which caches
+  the restored values: choosing Navdy HUD then looked like no change and was not saved. So it is moved here, as the
+  bridge would: mode 3 is 0, and Navdy HUD (restored, or stored when not restored) is Bluetooth (Codex review
+  2026-12-11)."""
+  def restored(key):
+    return key in values and (not selected or key in selected)
+  if not restored("NavdyConnectionMode") or str(values["NavdyConnectionMode"]).strip() != "3":
+    return values
+  moved = dict(values)
+  moved["NavdyConnectionMode"] = 0
+  source = values["CarrotNaviSource"] if restored("CarrotNaviSource") else _read_param_value(params, "CarrotNaviSource", 0)
+  if str(source).strip() == "1":
+    moved["CarrotNaviSource"] = 2
+    if selected:
+      selected.add("CarrotNaviSource")
+  return moved
+
+
 def preview_param_restore_values(values: Dict[str, Any], selected_keys: Optional[List[str]] = None,
                                  source: str = "restore") -> Dict[str, Any]:
   if not HAS_PARAMS or ParamKeyType is None:
@@ -1456,6 +1476,7 @@ def preview_param_restore_values(values: Dict[str, Any], selected_keys: Optional
   selected = set(selected_keys or [])
   params = Params()
   definitions = _catalog_definitions()
+  values = _move_old_phone_direct(values, params, selected)
   current_values = get_param_values(list(values.keys()), {})
   entries = []
   summary = {"changed": 0, "same": 0, "skipped": 0, "invalid": 0, "selected": 0}

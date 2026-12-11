@@ -66,9 +66,10 @@ Connection Mode `Phone direct (no Navdy)` (value `3`). On a comma still set that
 way, the Navdy bridge moves it within about five seconds of the update:
 Navigation Input becomes `Bluetooth` and the connection mode `Existing
 configuration`. With Network input, the input stays Network and only the
-connection mode is reset. A `3` restored from an old backup is moved the same way,
-and backups do not restore values outside either setting's range (they are listed
-as failed).
+connection mode is reset. A `3` in an old backup or profile is moved the same way
+as it is restored or applied, and stored already moved (the settings page shows the
+moved values). Backups do not restore values outside either setting's range (they
+are listed as failed).
 
 **System > Navigation Input > Ambient module** (`NavdyAmbientModule`,
 `0/1`, default `0` None): with Bluetooth input, set it to Installed only in a car
