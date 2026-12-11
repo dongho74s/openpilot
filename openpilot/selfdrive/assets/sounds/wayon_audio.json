@@ -24,7 +24,7 @@
     "audio_car_watchout.wav": "prompt.wav",
     "audio_disengage.wav": "disengage.wav",
     "audio_engage.wav": "engage.wav",
-    "audio_lane_change.wav": "prompt_single_low.wav",
+    "audio_lane_change.wav": "audio_lane_change.wav",
     "audio_lanechange.wav": "prompt_single_low.wav",
     "audio_speed_down.wav": "prompt.wav",
     "audio_stopping.wav": "prompt_single_low.wav",
@@ -152,6 +152,18 @@
       "sample_rate": 48000,
       "channels": 1,
       "sample_width": 2
+    },
+    "audio_lane_change.wav": {
+      "path": "selfdrive/assets/sounds/audio_lane_change.wav",
+      "sha256": "d6e09072d88c4bde097b671785279216607498b21aaee9462e89a26483408100",
+      "bytes": 149860,
+      "frames": 74880,
+      "sample_rate": 48000,
+      "channels": 1,
+      "sample_width": 2
     }
+  },
+  "custom_voices": {
+    "audio_lane_change.wav": "Custom voice saying '차선변경 합니다' (2026-12-11, user request). Re-recorded in the brighter voice the user picked ('호기심 많은 빗방울'). Not a Wayon tone; the 2026-10-26 non-verbal selection is kept for all other sounds."
   }
 }

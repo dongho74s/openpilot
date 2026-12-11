@@ -25,12 +25,14 @@ def test_pinned_upstream_and_complete_language_mapping():
   assert MANIFEST['repository'] == 'https://github.com/leehyuk1108/Wayon'
   assert set(MANIFEST['directories']) == {'sounds', 'sounds_eng', 'sounds_chs'}
   assert len(MANIFEST['mapping']) == 42
-  assert len(MANIFEST['sources']) == 11
+  assert len(MANIFEST['sources']) == 12
   for source in MANIFEST['sources']:
     assert MANIFEST['mapping'][source] == source
   assert MANIFEST['mapping']['audio_stopstop.wav'] == 'warning_immediate.wav'
   assert MANIFEST['mapping']['audio_auto_hold.wav'] == 'prompt_single_low.wav'
-  assert MANIFEST['mapping']['audio_lane_change.wav'] == 'prompt_single_low.wav'
+  # audio_lane_change.wav is a custom Aria voice (2026-12-11, user request),
+  # not a Wayon tone; it maps to itself like the other direct-copy sources.
+  assert MANIFEST['mapping']['audio_lane_change.wav'] == 'audio_lane_change.wav'
   for number in range(1, 11):
     assert MANIFEST['mapping'][f'audio_{number}.wav'] == 'prompt_single_low.wav'
   assert set(MANIFEST['mapping'].values()) == set(MANIFEST['sources'])

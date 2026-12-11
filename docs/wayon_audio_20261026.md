@@ -38,6 +38,21 @@ The zero-count event still selects its existing long-disengage sound. Its
 trigger/reset timing has not changed. `stopStop`, including FCW/AEB users,
 now plays the urgent Wayon tone, not a spoken "stop stop" phrase.
 
+## Exception: lane-change voice (2026-12-11)
+
+`audio_lane_change.wav` is no longer a Wayon tone. On 2026-12-11 the user
+reported that the lane-change notification shows but no voice guidance
+comes out, and asked to hear the assistant's own voice on the comma. The
+file is now a custom voice saying "차선변경 합니다" (48 kHz mono PCM16,
+identical in `sounds`, `sounds_eng` and `sounds_chs`). It was first
+recorded in the assistant's Aria voice, then re-recorded in the brighter
+voice the user picked ("호기심 많은 빗방울", 1.56 s).
+`wayon_audio.json` records it as a self-mapped custom source and the
+asset test allows this one exception. All other sounds stay Wayon tones;
+the 2026-10-26 non-verbal selection is otherwise unchanged. The trigger
+itself (desire flip in `update_auto_overtake_events`, all automatic
+changes except the driver's own lever change) is unchanged.
+
 `openpilot/selfdrive/assets/sounds/wayon_audio.json` records the complete
 mapping, source commit, SHA256, byte lengths and PCM properties. Every file
 is a nonempty mono PCM16/48 kHz WAV, not a Git LFS pointer.
