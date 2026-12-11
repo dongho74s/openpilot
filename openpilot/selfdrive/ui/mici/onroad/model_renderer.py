@@ -11,7 +11,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.vision_status import blindspot_source_packet, blindspot_sources
 from openpilot.selfdrive.ui.road_markings import lane_dash_segments, project_blindspot_barrier, blindspot_barrier_quads
 from openpilot.selfdrive.ui.mici.onroad import blend_colors
-from openpilot.selfdrive.ui.mici.onroad.lead_bar import LeadBar, LeadBarTarget
+from openpilot.selfdrive.ui.mici.onroad.lead_bar import LeadBar, LeadBarTarget, LeadInfo
 from openpilot.selfdrive.car.radar_display_alignment import for_fingerprint
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_draw import draw_text_ui_style
@@ -180,7 +180,10 @@ class ModelRenderer(Widget):
         if left is not None and right is not None:
           x, y = (left[0] + right[0]) / 2, (left[1] + right[1]) / 2
           if rect.x <= x <= rect.x + rect.width and rect.y <= y <= rect.y + rect.height - LeadBar.HEIGHT:
-            target = LeadBarTarget(x, y, abs(right[0] - left[0]) * 0.8, bool(lead.radar), int(lead.radarTrackId))
+            info = (LeadInfo(float(lead.dRel), float(lead.vRel), bool(ui_state.is_metric))
+                    if getattr(ui_state, 'lead_info', False) else None)
+            target = LeadBarTarget(x, y, abs(right[0] - left[0]) * 0.8, bool(lead.radar), int(lead.radarTrackId),
+                                   info, (rect.x, rect.y, rect.width, rect.height))
     self._lead_bar.draw(target, now)
 
   def _radar_display_alignment(self):

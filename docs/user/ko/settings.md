@@ -85,6 +85,8 @@ ON에서는 536×240 화면 전체를 사용합니다. 오른쪽 confidence ball
 
 앞차 사각형 대신 차량 하단의 투영 위치에 끝이 둥근 3px 바를 표시합니다. 레이더가 결합된 앞차는 초록색 `#20D86A`, 비전만으로 인식한 앞차는 밝은 파랑 `#50BEFF`이며, 거리 변화에 따라 폭이 24–140px 안에서 바뀝니다. 나타날 때 0.18초, 사라질 때 0.20초 동안 페이드하며, 인식이 없어지거나 데이터가 오래되면 계속 남겨두지 않습니다. 세션·레이아웃 변경이나 오프로드 전환 시에는 옛 표시를 지웁니다. 색은 인식 출처이며 인게이지·제동 여부가 아닙니다. `ShowRadarInfo`는 이 주 앞차 표시를 끄지 않습니다. OFF에서는 기존 사각형이 유지되고, 나브디 전송·감지·제어 입력은 바뀌지 않습니다.
 
+**화면 → 정보 표시 → 앞차 상대속도·거리 표시** (`NewUiLeadInfo`, 기본 켜짐)를 켜 두면 앞차 바와 함께 앞차 오른쪽 위에 상대속도와 남은 거리를 두 줄로 보여 줍니다. 위 줄은 상대속도(앞차 속도 − 내 차 속도, `+12 km/h`처럼 부호 포함)이고 아래 줄은 거리(10 m 미만은 `8.4 m`처럼 소수 한 자리)입니다. 상대속도가 ±1 km/h 안이면 흰색, 앞차가 더 빨라 멀어질수록(+) 밝은 초록색, 내 차가 더 빨라 가까워질수록(−) 주황을 거쳐 빨간색이 되며, 차이가 20 km/h면 가장 진합니다. 레이더 상대속도는 흔들리므로 숫자와 색은 0.3초로 부드럽게 바꾸고, 다른 차로 바뀌면 새 차 값부터 다시 시작합니다. 글은 바와 같이 나타나고 사라지며 화면 밖으로 나가지 않게 가장자리 안쪽에 붙습니다. 미터법이 아니면 mph와 ft로 보입니다. 끄면 바만 보입니다. 표시만 바뀌며 감지·제어는 바뀌지 않고, 0.5초 안에 재부팅 없이 적용됩니다.
+
 선택된 감속 사유는 핸들 오른쪽·토크 바 위의 작은 사각 배지(`TURN`, `CAM`, `BUMP`, `SECTION` 등)로 표시합니다. 모서리만 살짝 둥글고 내부는 색으로 채웁니다. 종방향 제어가 활성이고 최신 계획에 해당 속도 제한이 실제로 적용될 때만 표시하며, 미적용 후보는 숨깁니다. 적용 중에는 초록/흰색으로 1초 주기 점멸하고 짙은 글자는 계속 표시됩니다. 이는 속도 제한 적용 표시이지 브레이크 작동 여부가 아닙니다. 적용이 끝나거나 가속·브레이크로 수동 개입하면 즉시 숨기며, 다시 적용되면 초록색부터 시작합니다. 전체 후보 목록이 아니라 현재 선택된 사유 하나를 표시하며, 오래된 내비 데이터·경고·정차 타이머 중에는 숨깁니다.
 
 BSM은 Wayon 원본 주황색 차량 이미지(108×128, 본문 좌우 여백 20px, y=100)와 0.15초 시정수의 페이드 필터를 사용합니다. new ui에서만 기존 가장자리 막대와 도로 위 BSM 벽을 대체합니다. 차량 자체·비전 감지는 기존 carState의 통합 신호를 그대로 사용하며 이 화면에서는 출처별 색을 구분하지 않습니다. BSM 표시 중에는 조향만 활성인 경우도 일반 핸들 대신 BSM이 나타나고, 토크 표시는 유지합니다. 왼쪽 BSM은 일시적인 MAX보다 우선하며 감속 배지는 겹치지 않는 x=136에 고정합니다. 중요한 조향 경고와 주차/홀드 타이머 중에는 BSM 이미지를 숨겨 해당 표시가 우선합니다. carState 무효·수신 중단·이전 세션이면 옛 경고가 남지 않도록 즉시 지웁니다. 감지·제어 로직은 변경하지 않습니다.
@@ -540,7 +542,7 @@ Jetson HUD에는 `jetSON` 아래에 Jetson 내부 센서의 최고 온도가 표
 
 | 중분류 | 파라미터 | 용도 |
 |---|---|---|
-| 정보 표시 | `ShowDebugUI`, `ShowTpms`, `ShowDateTime`, `ShowPathEnd`, `ShowDeviceState`, `ShowLaneInfo`, `ShowRadarInfo`, `ShowRouteInfo`, `ShowPlotMode` | 주행 화면의 디버그, 타이어, 시간, 차선, 레이더와 경로 정보 |
+| 정보 표시 | `NewUiLeadInfo`, `ShowDebugUI`, `ShowTpms`, `ShowDateTime`, `ShowPathEnd`, `ShowDeviceState`, `ShowLaneInfo`, `ShowRadarInfo`, `ShowRouteInfo`, `ShowPlotMode` | 주행 화면의 디버그, 타이어, 시간, 차선, 레이더와 경로 정보, C4 new ui 앞차 상대속도·거리 |
 | 경로 표시 | `ShowPathMode`, `ShowPathColor`, `ShowPathColorCruiseOff`, `ShowPathModeLane`, `ShowPathColorLane` | 레인리스·레인모드·크루즈 OFF 상태의 경로 모양과 색상 |
 | 밝기·주행화면 | `ShowCustomBrightness`, `ShowModelView`, `ShowCameraWithCluster` | 주행 중 밝기, 카메라·모델 표시 조합과 외부 HUD 연결 중 본체 카메라 표시 |
 | 외부 HUD·기본 | `ClusterHud`, `ClusterHudBrightness`, `ClusterHudOrientation`, `ClusterHudMirror`, `ClusterHudTheme`, `ClusterNaviMapTheme`, `ClusterNaviMapType`, `ClusterNaviMapFps`, `NavdyAmbientDarkOff` | TURZX 외부 HUD, 밝기, 화면 회전, 미러링과 지도 테마, 불빛 없는 어두운 길에서 Navdy 앰비언트 끄기 |

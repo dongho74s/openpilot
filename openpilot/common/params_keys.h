@@ -183,6 +183,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SupportedCars_vw", {PERSISTENT, STRING}},
     {"SupportedCars_tesla", {PERSISTENT, STRING}},
     {"NewUi", {PERSISTENT, INT, "0"}},
+    {"NewUiLeadInfo", {PERSISTENT, BOOL, "1"}},
     {"ShowDebugUI", {PERSISTENT, INT, "0"}},
     {"ShowDateTime", {PERSISTENT, INT, "1"}},
     {"ShowLaneInfo", {PERSISTENT, INT, "1"}},
