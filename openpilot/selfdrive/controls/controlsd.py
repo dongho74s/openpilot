@@ -15,7 +15,7 @@ import numpy as np
 from collections import deque
 
 from opendbc.car.car_helpers import interfaces
-from opendbc.car.gm.values import CAR as GM_CAR, AccState
+from opendbc.car.gm.values import CAR as GM_CAR
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.volkswagen.values import MEB_CURVATURE_PID_KP, MEB_CURVATURE_PID_KI, MEB_CURVATURE_PID_KF, MEB_CURVATURE_MAX
 
@@ -387,14 +387,8 @@ class Controls:
     speeds = self.sm['longitudinalPlan'].speeds
     if len(speeds):
       # no stock-ACC resume either while modeld switches the internal model (state_control's model_switching)
-      # Trailblazer: GM carstate wipes cruiseState.standstill to False for
-      # non-Volt/non-Bolt cars, so the resume signal never fires here (route
-      # 15b: 0 frames, all 5 gas taps resume=False). Fall back to the raw PCM
-      # ACC state for this car only; every other car keeps its existing signal.
-      trailblazer_standstill = (self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAILBLAZER and
-                                CS.pcm_acc_status == AccState.STANDSTILL)
-      CC.cruiseControl.resume = (CC.enabled and (CS.cruiseState.standstill or trailblazer_standstill) and
-                                 speeds[-1] > 0.1 and not getattr(self, "model_switching", False))
+      CC.cruiseControl.resume = (CC.enabled and CS.cruiseState.standstill and speeds[-1] > 0.1 and
+                                 not getattr(self, "model_switching", False))
       vCluRatio = CS.vCluRatio if CS.vCluRatio > 0.5 else 1.0
       setSpeed = speeds[-1] / vCluRatio
 
