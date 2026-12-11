@@ -267,7 +267,11 @@ class MiciMainLayout(Scroller):
         cluster_hud_connected,
         ui_state.show_camera_with_cluster,
       )
-      effective_plot_mode = 0 if cluster_hud_connected else show_plot_mode
+      # The plot page is for stops only: while the car is moving, the road
+      # view wins even with ShowPlotMode set (the plot comes back at a stop).
+      # The cluster HUD still suppresses the plot as before.
+      driving = not ui_state.sm["carState"].standstill
+      effective_plot_mode = 0 if (cluster_hud_connected or driving) else show_plot_mode
       if effective_plot_mode != self._show_plot_mode:
         self._show_plot_mode = effective_plot_mode
         if self._show_plot_mode > 0:
