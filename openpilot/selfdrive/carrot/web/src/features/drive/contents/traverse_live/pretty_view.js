@@ -17,6 +17,7 @@ const FAMILY = '"Wanted Sans Variable","Pretendard","Noto Sans KR","Apple SD Got
 const DIGITS = `"CarrotPrettyDigits",${FAMILY}`;
 const WEIGHTS = { extralight: 200, light: 400, regular: 400, medium: 500, semibold: 600, bold: 700 };
 const TAIL_LIGHT = [255, 59, 59];
+const SIGNAL_LAMP = [255, 170, 40];   // our car's rear turn lamp, amber
 const LIMIT_TEXT = [17, 17, 17, 1];
 const WHITE = [255, 255, 255, 1];
 const SHADOW = [0, 0, 0, 1];
@@ -120,6 +121,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     speedKph: ((cs.vc ?? cs.v) || 0) * 3.6, engaged: live && (longActive || latActive), longActive, latActive,
     lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: !!st.rs.radar, accel: cs.a || 0,
     alert: null, guidance: null, bsm: live ? [!!cs.lbs, !!cs.rbs] : [false, false], camLimitKph: null,
+    signals: live ? { left: !!cs.lb, right: !!cs.rb, hazard: !!cs.hz } : null,
   };
   if (live && md) {
     const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
@@ -414,6 +416,7 @@ export class PrettyRenderer {
     this.p.ellipseGradient(L.scene.cx, L.H + 72, Math.max(840, L.W * 0.44), 364 * Math.max(1, L.H / 480), pal.bg1, pal.bg0);
     this.drawScene(view, pal);
     this.drawCars(view, pal);
+    this.drawSignals(view, pal);
     this.drawLeadLabel(view, pal);
     this.drawBsmLabels(view, data, pal);
     if (L.kind !== 'wide') { this.drawDashboard(view, data, pal); return; }
@@ -532,6 +535,21 @@ export class PrettyRenderer {
     const ego = M.carBox(vp, 0, M.EGO_DEPTH);
     this.decals(ego, pal, null, 1, 0, 1);
     this.sprite(0, M.EGO_DEPTH, pal.ego, 1, true, ego);
+    this.egoSignalLamps(view);
+  }
+  /** Our car's own rear lamp on a signalling side flashes amber with the tell-tale (its half of the lamp mask). */
+  egoSignalLamps(view) {
+    const s = view.signals;
+    if (!s || !this.sprites) return;
+    const ctx = this.ctx, [gx] = M.projectDepth(this.layout.scene, 0, M.EGO_DEPTH);
+    for (const [sig, left] of [[s.left, true], [s.right, false]]) {
+      const a = sig.lit * sig.show;
+      if (!(a > 0.02)) continue;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(left ? gx - 1e4 : gx, -1e4, 1e4, 3e4); ctx.clip();
+      this.spriteLayers(this.spriteFrames(0, M.EGO_DEPTH, 0, 'car'), 0, M.EGO_DEPTH, SIGNAL_LAMP, true, a);
+      ctx.restore();
+    }
   }
 
   decals(box, pal, ring, ringAlpha, glow, opacity) {
@@ -545,30 +563,34 @@ export class PrettyRenderer {
   }
 
   sprite(lateral, depth, paint, opacity, lamps, box, heading = 0, kind = 'car') {
-    const ctx = this.ctx, vp = this.layout.scene;
     if (opacity <= 0) return;
     if (!this.sprites) {
       // assets still loading: a plain rounded body
       this.p.rounded(box.cx - box.w / 2, box.gy - box.h * 0.6, box.w, box.h * 0.6, box.h * 0.12, M.css(paint, opacity));
       return;
     }
-    // cross-fade the frames around the viewing angle: frame k over the ones before it with alpha w_k / (w_1 + .. + w_k)
+    const layers = this.spriteFrames(lateral, depth, heading, kind);
+    this.spriteLayers(layers, lateral, depth, paint, false, opacity);
+    if (lamps) this.spriteLayers(layers, lateral, depth, TAIL_LIGHT, true, opacity * 0.85);
+  }
+  /** The frames around the viewing angle, cross-faded: frame k over the ones before it with alpha w_k / (w_1 + .. + w_k). */
+  spriteFrames(lateral, depth, heading, kind) {
     let cumulative = 0;
-    const layers = M.spriteBlend(this.sprites.index, vp, lateral, depth, heading, kind)
+    return M.spriteBlend(this.sprites.index, this.layout.scene, lateral, depth, heading, kind)
       .map(([frame, w]) => { cumulative += w; return [frame, w / cumulative]; });
-    const [gx, gy] = M.projectDepth(vp, lateral, depth);
-    for (const lamp of [false, true]) {
-      if (lamp && !lamps) break;
-      for (const [frame, mix] of layers) {
-        if (lamp && this.sprites.index.meta.version >= 2 && !frame.lamp) continue;   // a pedestrian has no lamps
-        const [x, y, w, h] = M.spriteRect(vp, frame, lateral, depth);
-        // the frame has no perspective: level its bumper and keep it upright, as the scene would draw the car
-        const [a, b] = M.spriteAffine(frame.yaw, frame.elev);
-        ctx.save(); ctx.translate(gx, gy); ctx.transform(a, b, 0, 1, 0, 0); ctx.translate(-gx, -gy);
-        ctx.globalAlpha = Math.max(0, Math.min(1, opacity * mix * (lamp ? 0.85 : 1)));
-        ctx.drawImage(this.sprites.painted(frame, lamp ? TAIL_LIGHT : paint, lamp), x, y, w, h);
-        ctx.restore();
-      }
+  }
+  /** One layer of a sprite: the body in `rgb`, or (lamp) its lamp mask in `rgb`. */
+  spriteLayers(layers, lateral, depth, rgb, lamp, alpha) {
+    const ctx = this.ctx, vp = this.layout.scene, [gx, gy] = M.projectDepth(vp, lateral, depth);
+    for (const [frame, mix] of layers) {
+      if (lamp && this.sprites.index.meta.version >= 2 && !frame.lamp) continue;   // a pedestrian has no lamps
+      const [x, y, w, h] = M.spriteRect(vp, frame, lateral, depth);
+      // the frame has no perspective: level its bumper and keep it upright, as the scene would draw the car
+      const [a, b] = M.spriteAffine(frame.yaw, frame.elev);
+      ctx.save(); ctx.translate(gx, gy); ctx.transform(a, b, 0, 1, 0, 0); ctx.translate(-gx, -gy);
+      ctx.globalAlpha = Math.max(0, Math.min(1, alpha * mix));
+      ctx.drawImage(this.sprites.painted(frame, rgb, lamp), x, y, w, h);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
@@ -614,6 +636,55 @@ export class PrettyRenderer {
       p.text(text, x, y, 20 * u, [255, 255, 255, 1], 'semibold', 'center');
       this.ctx.globalAlpha = 1;
     }
+  }
+
+  // --- turn signals: the cluster's green arrows either side of our car, flashing; hazards add the hazard sign ---
+  /** Where the tell-tales go: a round badge each side of our car, level with its rear lamps and clear of its body;
+   * the hazard badge on its rear window, where nothing else is ever drawn (over the roof it covered a close lead,
+   * under the bumper the HUD's lead line). r: the badges' radius. */
+  signalPlaces() {
+    const vp = this.layout.scene, ego = M.carBox(vp, 0, M.EGO_DEPTH);
+    const r = Math.max(16, Math.min(40, ego.h * 0.27)), y = ego.gy - ego.h * 0.4, dx = ego.w / 2 + r * 1.55;
+    return { r, left: [ego.cx - dx, y], right: [ego.cx + dx, y], hazard: [ego.cx, ego.gy - ego.h * 0.8] };
+  }
+  drawSignals(view, pal) {
+    const s = view.signals;
+    if (!s || !(s.left.show > 0 || s.right.show > 0 || s.hazard > 0)) return;
+    const P = this.signalPlaces();
+    for (const [name, sig, at, dir] of [['arrowshape.left.fill', s.left, P.left, -1], ['arrowshape.right.fill', s.right, P.right, 1]]) {
+      if (sig.show > 0) this.signalBadge(at, P.r, sig.show, sig.lit, pal.signal, pal, (c) => {
+        if (!this.icon(name, at[0], at[1], P.r * 1.22, c)) this.signalArrow(at[0], at[1], P.r * 1.22, dir, c);
+      });
+    }
+    if (s.hazard > 0) {
+      const lit = Math.max(s.left.lit, s.right.lit), [x, y] = P.hazard;
+      this.signalBadge(P.hazard, P.r * 0.8, s.hazard, lit, pal.red, pal, (c) => {
+        if (!this.icon('hazardsign.fill', x, y - P.r * 0.05, P.r * 1.0, c)) this.hazardTriangle(x, y, P.r * 1.0, c);
+      });
+    }
+  }
+  /** A tell-tale on a dark round badge (it sits on the road, over lane lines): a glow and a lit rim while the lamp
+   * is on; between flashes the symbol stays, dimmed, so its place does not jump. */
+  signalBadge([x, y], r, show, lit, tone, pal, symbol) {
+    const p = this.p, ctx = this.ctx, on = lit * show;
+    if (on > 0.01) p.ellipseGradient(x, y, r * 2.1, r * 2.1, M.css(tone, 0.34 * on), M.css(tone, 0));
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = M.css(pal.pill, show); ctx.fill();
+    ctx.lineWidth = Math.max(1, r * 0.08);
+    ctx.strokeStyle = M.css([tone[0], tone[1], tone[2], show * (0.25 + 0.6 * lit)]); ctx.stroke();
+    symbol([tone[0], tone[1], tone[2], show * (0.28 + 0.72 * lit)]);
+  }
+  /** Shapes for when the icon atlas has not loaded: a block arrow and a hollow triangle. */
+  signalArrow(cx, cy, size, dir, color) {
+    const ctx = this.ctx, k = size / 2, pts = [[-0.9, -0.28], [0.05, -0.28], [0.05, -0.75], [0.95, 0], [0.05, 0.75], [0.05, 0.28], [-0.9, 0.28]];
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(cx + dir * x * k, cy + y * k) : ctx.moveTo(cx + dir * x * k, cy + y * k)));
+    ctx.closePath(); ctx.fillStyle = M.css(color); ctx.fill();
+  }
+  hazardTriangle(cx, cy, size, color) {
+    const ctx = this.ctx, r = size / 2;
+    ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r * 0.95, cy + r * 0.7); ctx.lineTo(cx - r * 0.95, cy + r * 0.7); ctx.closePath();
+    ctx.lineWidth = size * 0.14; ctx.lineJoin = 'round'; ctx.strokeStyle = M.css(color); ctx.stroke();
   }
 
   // --- left: speed, limit, gears, set speed, acceleration (the HUD's left panel) ---

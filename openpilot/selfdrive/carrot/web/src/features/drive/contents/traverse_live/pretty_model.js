@@ -14,6 +14,7 @@ export const DARK = Object.freeze({
   accent: rgba(0x36D7BF), accentSoft: rgba(0x7CF0DD), lead: rgba(0x58A8FF), warn: rgba(0xFFB547), bsm: rgba(0xFF9858),
   red: rgba(0xFF4D4F), road: rgba(0x141B25), lane: rgba(0xC4D0DE, 0.62), car: rgba(0x5F6B7B), carTop: rgba(0x2A323D),
   ego: rgba(0xE9EEF3), egoTop: rgba(0x9AA6B3), shadowAlpha: 0.55, alertBg: rgba(0x111821, 0.94), alertIconText: rgba(0x07090D),
+  signal: rgba(0x2BD66F),   // the turn-signal tell-tale's green (the external HUD's GREEN, a little brighter)
 });
 export const LIGHT = Object.freeze({
   dark: false,
@@ -22,6 +23,7 @@ export const LIGHT = Object.freeze({
   accent: rgba(0x10A892), accentSoft: rgba(0x7CF0DD), lead: rgba(0x2F7FE6), warn: rgba(0xE08A00), bsm: rgba(0xE8711E),
   red: rgba(0xE5383B), road: rgba(0xD9DEE5), lane: rgba(0x465262, 0.55), car: rgba(0x9AA4B1), carTop: rgba(0xC9D0D8),
   ego: rgba(0xFFFFFF), egoTop: rgba(0xB8C2CD), shadowAlpha: 0.2, alertBg: rgba(0xFFFFFF, 0.95), alertIconText: rgba(0xFFFFFF),
+  signal: rgba(0x12A656),
 });
 export const palette = (dark) => (dark ? DARK : LIGHT);
 export function css(c, alpha = 1) {
@@ -373,6 +375,29 @@ export function coastSpeed(hist) {
 }
 const smoothstep = (v) => { v = Math.max(0, Math.min(1, v)); return v * v * (3 - 2 * v); };
 
+// ---------- turn signals and hazards ----------
+// carState.leftBlinker/rightBlinker follow the stalk, not the lamp: on the Traverse they stay on for as long as the
+// signal does (2026-12-11, 00000285 drive: 2.3 s for a one-touch lane change, up to 14 s), and hazardLights is the BCM
+// hazard switch (both blinkers stay off then). The flashing itself is not on the wire, so the view flashes on its own
+// clock, from the moment a side comes on (both sides together for hazards), as the external HUD does.
+export const SIGNAL_PERIOD_S = 0.8;     // 75 flashes a minute, a car's own pace
+export const SIGNAL_ON_S = 0.4;
+export const SIGNAL_RISE_S = 0.04;      // up quickly, dimmed a little slower: a lamp, not a switch
+export const SIGNAL_FALL_S = 0.16;
+export const SIGNAL_SHOW_S = 0.12, SIGNAL_HIDE_S = 0.3;   // the tell-tale's place fading in and out
+/** A lamp's brightness 0..1 `elapsed` seconds after it came on. */
+export function signalLevel(elapsed) {
+  if (!(elapsed >= 0)) return 0;
+  const p = elapsed % SIGNAL_PERIOD_S;
+  return p < SIGNAL_ON_S ? Math.min(1, p / SIGNAL_RISE_S) : Math.max(0, 1 - (p - SIGNAL_ON_S) / SIGNAL_FALL_S);
+}
+/** [left, right, hazard] from carState: hazards light both sides; so do both blinkers at once (cars that report
+ * hazards that way). */
+export function signalSides(s) {
+  const hazard = !!s?.hazard || (!!s?.left && !!s?.right);
+  return [hazard || !!s?.left, hazard || !!s?.right, hazard];
+}
+
 /** Lane lines keyed by their place around the car at 10 m: L1 nearest on the left, R1 on the right... */
 export function laneKeys(lanes) {
   const placed = [];
@@ -392,13 +417,16 @@ export function laneKeys(lanes) {
 /** Display-only easing; update() once per drawn frame with a monotonic time in seconds.
  * input: { speedKph, engaged, lanes:[{points, style}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
  *   speed, lead, blindspot, kind, confirmed}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null,
- *   bsm:[left, right] }; a car with confirmed false (a radar-only target) is drawn after RADAR_HOLD_S. */
+ *   bsm:[left, right], signals:{left, right, hazard} }; a car with confirmed false (a radar-only target) is drawn after
+ *   RADAR_HOLD_S. */
 export class PrettySmoother {
   constructor() {
     this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
     this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0;
     this.turnKey = null; this.turnStart = 0; this.turnProgress = 0;
     this.bsm = [0, 0];   // blind spot left, right: 0..1, faded like the side cars' glow
+    // turn signals: when each side came on (null: off), how much of its tell-tale shows, its lamp now; hazards
+    this.sigSince = [null, null]; this.sigShow = [0, 0]; this.sigLit = [0, 0]; this.hazardShow = 0; this.hazardOn = false;
   }
 
   update(input, now) {
@@ -419,7 +447,24 @@ export class PrettySmoother {
     this.accel += ((input.accel || 0) - this.accel) * (snap ? 1 : ease(dt, ACCEL_TAU_S));
     this.updateAlert(input.alert, dt, snap);
     this.updateTurn(input.guidance, dt, snap);
+    this.updateSignals(input.signals, dt, snap);
     return this.view();
+  }
+
+  updateSignals(signals, dt, snap) {
+    const [left, right, hazard] = signalSides(signals), on = [left, right], now = this.now;
+    // hazards (and a side joining them) flash both sides together, from the moment they came on
+    if (hazard && !this.hazardOn) this.sigSince = [now, now];
+    else if (!hazard && this.hazardOn) this.sigSince = [null, null];   // a turn signal after hazards starts afresh
+    this.hazardOn = hazard;
+    for (let i = 0; i < 2; i++) {
+      if (on[i] && this.sigSince[i] === null) this.sigSince[i] = now;
+      if (!on[i]) this.sigSince[i] = null;
+      // let go mid-flash: the lamp dims as it would, not cut
+      this.sigLit[i] = on[i] ? signalLevel(now - this.sigSince[i]) : (snap ? 0 : Math.max(0, this.sigLit[i] - dt / SIGNAL_FALL_S));
+      this.sigShow[i] = snap ? (on[i] ? 1 : 0) : approach(this.sigShow[i], on[i] ? 1 : 0, dt, on[i] ? SIGNAL_SHOW_S : SIGNAL_HIDE_S);
+    }
+    this.hazardShow = snap ? (hazard ? 1 : 0) : approach(this.hazardShow, hazard ? 1 : 0, dt, hazard ? SIGNAL_SHOW_S : SIGNAL_HIDE_S);
   }
 
   updateTurn(g, dt, snap) {
@@ -566,6 +611,9 @@ export class PrettySmoother {
       path: p ? gridPoints(p.lateral) : [], pathOpacity: p ? p.opacity : 0, cars, lead, accel: this.accel,
       alert: this.alert ? this.alert.alert : null, alertOpacity: this.alert ? this.alert.opacity : 0,
       travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null, bsm: [...this.bsm],
+      // per side: show (the tell-tale's presence 0..1) and lit (the lamp now 0..1); hazard: the hazard sign's presence
+      signals: { left: { show: this.sigShow[0], lit: this.sigLit[0] }, right: { show: this.sigShow[1], lit: this.sigLit[1] },
+        hazard: this.hazardShow },
     };
   }
 }

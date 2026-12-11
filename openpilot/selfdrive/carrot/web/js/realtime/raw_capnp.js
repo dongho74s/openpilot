@@ -92,6 +92,8 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
             generatorLoadValid: { kind: "bool", offset: 7 }, generatorLoadPercent: { kind: "float32", offset: 11 },
           } },
         },
+        // Traverse hazard switch (display only, card from BCM 0x140): @112 bool bit 1360 (pycapnp on car.capnp @ e63a6860)
+        hazardLights: { kind: "bool", offset: 1360 },
         leftBlindspot: { kind: "bool", offset: 352 },
         rightBlindspot: { kind: "bool", offset: 353 },
         steerFaultTemporary: { kind: "bool", offset: 354 },
@@ -883,6 +885,8 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
       case "bool": {
         const byteOffset = Math.floor(offset / 8);
         const bitIndex = offset % 8;
+        // past the data section of a struct written by an older schema: the field's default, not the next bytes
+        if (Number.isFinite(structRef.dataWords) && byteOffset >= structRef.dataWords * 8) return false;
         return ((message.view.getUint8(base + byteOffset) >>> bitIndex) & 0x1) === 1;
       }
       case "uint32":

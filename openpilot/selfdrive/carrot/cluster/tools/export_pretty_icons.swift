@@ -13,6 +13,8 @@ let names = [
   "thermometer.sun.fill", "gauge.with.needle.fill", "gauge.with.dots.needle.100percent", "arrow.up.forward",
   "exclamationmark.brakesignal",
   "car.fill", "waveform", "pause.fill",
+  // turn signals and hazards: the cluster's own tell-tale arrows and the hazard switch symbol
+  "arrowshape.left.fill", "arrowshape.right.fill", "hazardsign.fill",
 ]
 let cell = 96, pad = 6, cols = 6
 let rows = (names.count + cols - 1) / cols
