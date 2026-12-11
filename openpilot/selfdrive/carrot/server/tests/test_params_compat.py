@@ -383,3 +383,91 @@ def test_the_navigation_pair_is_read_under_the_params_lock(tmp_path, monkeypatch
   read.join(5)
   assert result == {"CarrotNaviSource": 2, "NavdyConnectionMode": 0}
   assert params_service.get_param_values(["CarrotNaviSource"], {}) == {"CarrotNaviSource": 2}   # one alone: no lock
+
+
+
+def _held_lock(root):
+  import fcntl
+  import os
+  fd = os.open(root / ".lock", os.O_CREAT | os.O_RDONLY, 0o775)
+  fcntl.flock(fd, fcntl.LOCK_EX)
+  return fd
+
+
+def test_a_restore_writes_the_navigation_pair_together_under_the_params_lock(tmp_path, monkeypatch):
+  """Codex review 2026-12-11: a restore wrote the input and the Navdy connection mode one by one, so the Navdy bridge
+  could read one restored and the other not. Both are now written under the lock the bridge reads them under."""
+  import os
+  import threading
+  import time
+  from openpilot.selfdrive.carrot.server.services import param_changes
+  (tmp_path / "d").mkdir()
+  (tmp_path / "d" / "CarrotNaviSource").write_text("1")
+  (tmp_path / "d" / "NavdyConnectionMode").write_text("2")
+  stale_params = StaleParams(tmp_path / "d")
+  changes = []
+  monkeypatch.setattr(params_service, "HAS_PARAMS", True)
+  monkeypatch.setattr(params_service, "ParamKeyType", object())
+  monkeypatch.setattr(params_service, "Params", lambda: stale_params)
+  monkeypatch.setattr(params_service, "UnknownKeyName", FakeUnknownKeyName)
+  monkeypatch.setattr(params_service, "_catalog_definitions", dict)
+  monkeypatch.setattr(param_changes, "append_param_change", lambda key, before, after, source: changes.append((key, after)))
+  result = {}
+  lock = _held_lock(tmp_path)
+  try:
+    restore = threading.Thread(target=lambda: result.update(params_service.restore_param_values_from_backup(
+      {"NavdyConnectionMode": "1", "CarrotNaviSource": 0.0})))
+    restore.start()
+    time.sleep(0.2)
+    assert not result and (tmp_path / "d" / "NavdyConnectionMode").read_text() == "2", "neither is written yet"
+  finally:
+    os.close(lock)
+  restore.join(5)
+  assert result["ok_cnt"] == 2 and result["fail_cnt"] == 0
+  assert [(tmp_path / "d" / key).read_text() for key in ("CarrotNaviSource", "NavdyConnectionMode")] == ["0", "1"]
+  assert sorted(changes) == [("CarrotNaviSource", "0"), ("NavdyConnectionMode", "1")]   # read back as the files hold them
+  assert not [p for p in tmp_path.iterdir() if p.name.startswith(".tmp_value_")]
+  result = params_service.restore_param_values_from_backup({"CarrotNaviSource": 5, "NavdyConnectionMode": 3})
+  assert (result["ok_cnt"], result["fail_cnt"]) == (1, 1) and result["fails"][0]["key"] == "CarrotNaviSource"
+  assert (tmp_path / "d" / "NavdyConnectionMode").read_text() == "3"
+
+
+def test_a_backup_reads_the_navigation_pair_together_under_the_params_lock(tmp_path, monkeypatch):
+  import os
+  import threading
+  import time
+
+  class FakeParamKeyType:
+    BOOL, INT, FLOAT, TIME, STRING, JSON, BYTES = "bool", "int", "float", "time", "string", "json", "bytes"
+
+  class BackupParams:
+    def all_keys(self):
+      return ["CarrotNaviSource", "NavdyConnectionMode"]
+    def get_type(self, key):
+      return FakeParamKeyType.INT
+    def get_default_value(self, key):
+      return "0"
+    def get(self, key, **_kwargs):
+      return (tmp_path / "d" / key).read_text()
+    def get_param_path(self, key=""):
+      return str(tmp_path / "d" / key) if key else str(tmp_path / "d")
+
+  (tmp_path / "d").mkdir()
+  (tmp_path / "d" / "CarrotNaviSource").write_text("1")
+  (tmp_path / "d" / "NavdyConnectionMode").write_text("3")
+  monkeypatch.setattr(params_service, "HAS_PARAMS", True)
+  monkeypatch.setattr(params_service, "ParamKeyType", FakeParamKeyType)
+  monkeypatch.setattr(params_service, "Params", BackupParams)
+  result = {}
+  lock = _held_lock(tmp_path)
+  try:
+    (tmp_path / "d" / "CarrotNaviSource").write_text("2")   # the move, half written
+    backup = threading.Thread(target=lambda: result.update(params_service.get_all_param_values_for_backup()))
+    backup.start()
+    time.sleep(0.2)
+    assert not result, "the pair waits for the move"
+    (tmp_path / "d" / "NavdyConnectionMode").write_text("0")
+  finally:
+    os.close(lock)
+  backup.join(5)
+  assert result == {"CarrotNaviSource": "2", "NavdyConnectionMode": "0"}

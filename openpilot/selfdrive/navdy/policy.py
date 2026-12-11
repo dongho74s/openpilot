@@ -169,8 +169,17 @@ def _write_shm(path, value):
     pass
 
 
-def publish_started_source(source, path=None):
-  _write_shm(path or STARTED_SOURCE_PATH, source if source in (0, 1, 2) else 0)
+def publish_started_source(source, path=None, params=None):
+  """What carrot_serv started with. Navdy HUD with the old connection mode 3 not moved yet was phone direct, so it
+  is told as Bluetooth (Codex review 2026-12-11). Never raises."""
+  source = source if source in (0, 1, 2) else 0
+  if source == 1:
+    try:
+      if read_transport_mode(params) == LEGACY_PHONE_DIRECT_MODE:
+        source = SOURCE_BLUETOOTH
+    except Exception:
+      pass
+  _write_shm(path or STARTED_SOURCE_PATH, source)
 
 
 def read_started_source(path=None):
@@ -186,16 +195,35 @@ def guidance_source(params=None, *, started_path=None) -> int:
   return started if started is not None else read_navigation_source(params)
 
 
-def link_policy(legacy_bluetooth_only, params=None, *, keep=None, started_path=None, kept_path=None):
+def _read_pair(params):
+  """(saved input, connection mode, the error reading the mode) read together under the native writer's lock, which
+  a restore or the move of the old phone direct setting holds while writing both: never one from before such a
+  write and the other from after (Codex review 2026-12-11). Unlocked if the lock cannot be had. Never raises."""
+  try:
+    lock = _ParamsLock(_params(params))
+    lock.__enter__()
+  except Exception:
+    lock = None
+  try:
+    saved = read_navigation_source(params)
+    try:
+      mode, error = read_transport_mode(params), None
+    except (OSError, ValueError) as caught:
+      mode, error = None, caught
+  finally:
+    if lock is not None:
+      lock.__exit__(None, None, None)
+  return saved, mode, error
+
+
+def link_policy(legacy_bluetooth_only, params=None, *, keep=False, started_path=None, kept_path=None):
   """(policy, connection mode or None, error) the Navdy bridge links with. Never raises.
 
   The saved input and the HUD's connection mode, at once: Navdy HUD <-> Bluetooth and the connection mode switch
   live. With network saved while carrot_serv still reads Navdy guidance, the link it had while Navdy HUD or Bluetooth
   was saved stays until the restart, whatever the connection mode became since (a restored backup, the old mode 3
-  moving). The bridge passes its previous check's link as `keep`: a link is remembered only when two checks in a
-  row agree, never from a restore caught between writing the input and the connection mode (Codex review
-  2026-12-11)."""
-  saved = read_navigation_source(params)
+  moving). `keep` (the bridge only) remembers that link."""
+  saved, mode, mode_error = _read_pair(params)
   started = read_started_source(started_path)
   held = saved == 0 and started in (1, 2)
   if held:
@@ -204,13 +232,14 @@ def link_policy(legacy_bluetooth_only, params=None, *, keep=None, started_path=N
       return kept, None, ''
   source = started if held else saved
   try:
-    mode = read_transport_mode(params)
+    if mode_error is not None:
+      raise mode_error
     policy, error = transport_policy(mode, legacy_bluetooth_only, source), ''
   except (OSError, ValueError) as caught:
     mode = None
     # Bluetooth input links the phone whatever the HUD's connection mode says, even a damaged one
     policy, error = ('phone_direct', '') if source == SOURCE_BLUETOOTH else ('invalid', str(caught)[:160])
-  if keep is not None and policy == keep and not held and saved in (1, 2) and policy in LINK_POLICIES:
+  if keep and not held and saved in (1, 2) and policy in LINK_POLICIES:
     _write_shm(kept_path or KEPT_LINK_PATH, policy)
   return policy, mode, error
 

@@ -338,7 +338,12 @@ def _put_unregistered_setting(params: "Params", key: str, value: Any, p: Dict[st
     raw = json.dumps(coerced, ensure_ascii=False, separators=(",", ":"))
   else:
     raw = str(coerced)
+  _write_param_file(params, key, raw)
 
+
+def _write_param_file(params: "Params", key: str, raw: str, *, take_lock: bool = True) -> None:
+  """The native writer's atomic write, by hand: for a key an old table does not know, or under _params_lock (where
+  the native put, which takes that lock too, would wait for this process forever: take_lock=False)."""
   param_dir, param_path = _unregistered_param_paths(params, key)
 
   # Match the native Params writer: keep temporary files outside the `d`
@@ -352,7 +357,10 @@ def _put_unregistered_setting(params: "Params", key: str, value: Any, p: Dict[st
       os.fsync(f.fileno())
     # The native writer renames under this lock, and so does the Navdy bridge's move of the old phone direct
     # setting (navdy/policy.py): a save never lands inside that move's read and writes.
-    with _params_lock(params):
+    if take_lock:
+      with _params_lock(params):
+        os.replace(temp_path, param_path)
+    else:
       os.replace(temp_path, param_path)
     temp_path = ""
 
@@ -523,6 +531,17 @@ def get_all_param_values_for_backup() -> Dict[str, str]:
     else:
       out[key] = str(v)
 
+  if all(name in out for name in NAVIGATION_CHOICES):
+    # Read together under the lock the pair is written under (restores below, the Navdy bridge's move of the old
+    # phone direct setting): a backup never takes one from before a write of both and the other from after.
+    try:
+      with _params_lock(params):
+        for name in NAVIGATION_CHOICES:
+          v = params.get(name, block=False, return_default=False)
+          out[name] = str(params.get_default_value(name) if v is None else v)
+    except Exception:
+      pass
+
   return out
 
 
@@ -592,6 +611,8 @@ def restore_param_values_from_backup(values: Dict[str, Any], source: str = "rest
   for key, value in values.items():
     if key in INTERNAL_SESSION_PARAMS or key in READ_ONLY_PARAMS:
       continue
+    if key in NAVIGATION_CHOICES:   # written together below
+      continue
     if source != "reset_defaults" and key in BACKUP_EXCLUDED_PARAMS:
       continue
     try:
@@ -621,6 +642,38 @@ def restore_param_values_from_backup(values: Dict[str, Any], source: str = "rest
     except Exception as e:
       fail_cnt += 1
       fails.append({"key": key, "err": str(e)})
+
+  # The navigation input and the Navdy connection mode, written together under the native writer's lock, which the
+  # Navdy bridge and backups read them under: neither ever sees the restored input with the mode from before, or
+  # the other way round (Codex review 2026-12-11). By hand under the lock, as put_int would wait for it forever.
+  pair = {}
+  for key in NAVIGATION_CHOICES:
+    if key not in values:
+      continue
+    try:
+      validate_navigation_choice(key, values[key])
+      pair[key] = str(_to_int(values[key]))
+    except Exception as e:
+      fail_cnt += 1
+      fails.append({"key": key, "err": str(e)})
+  if pair:
+    previous = {key: _read_param_value(params, key, None) for key in pair}
+    try:
+      with _params_lock(params):
+        for key, raw in pair.items():
+          _write_param_file(params, key, raw, take_lock=False)
+    except Exception as e:
+      fail_cnt += len(pair)
+      fails.extend({"key": key, "err": str(e)} for key in pair)
+    else:
+      ok_cnt += len(pair)
+      for key in pair:
+        try:
+          after = _read_param_value(params, key, None)
+          if previous[key] != after:
+            append_param_change(key, previous[key], after, source=source)
+        except Exception:
+          pass
 
   return {"ok_cnt": ok_cnt, "fail_cnt": fail_cnt, "fails": fails[:30]}
 
