@@ -23,6 +23,11 @@ if TYPE_CHECKING:
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.webrtc.schema import generate_field
 from openpilot.system.webrtc.carrot_state import CarrotStateChannelProxy
+from openpilot.system.webrtc.tailscale_ice import (
+  install_localhost_ice_gathering,
+  rewrite_answer_sdp_for_tailscale,
+  tailscale_needs_ice_workaround,
+)
 from openpilot.cereal import messaging, log
 
 
@@ -194,6 +199,13 @@ class StreamSession:
     # Match Carrot Vision's host-only browser ICE policy (LAN or Tailscale).
     # Default STUN gathering can exhaust the web proxy's five-second deadline.
     configuration = RTCConfiguration(iceServers=[]) if _carrot_vision_mode else None
+    if _carrot_vision_mode and tailscale_needs_ice_workaround() is not None:
+      # Userspace-networking Tailscale hides the node's Tailscale IPv4
+      # from interface enumeration, so aioice never gathers it. Bind a
+      # localhost ICE socket as well: tailscaled forwards incoming
+      # tailnet UDP to the same port on localhost, and get_stream
+      # rewrites that candidate to the Tailscale address below.
+      install_localhost_ice_gathering()
     builder = WebRTCAnswerBuilder(sdp, configuration=configuration)
 
     self._video_tracks = []
@@ -452,11 +464,24 @@ async def get_stream(request: 'web.Request'):
       _sync_carrot_vision_active(stream_dict)
       await session.post_run_cleanup()
       raise
+    answer_sdp = answer.sdp
+    if _carrot_vision_mode:
+      # Userspace-networking Tailscale: advertise the Tailscale IPv4 as
+      # a host candidate so a remote browser on the tailnet has a
+      # reachable address. No-op when the Tailscale IP is already a
+      # candidate (kernel TUN mode) or when Tailscale is absent, so
+      # hotspot behaviour is unchanged.
+      tailscale_ip = tailscale_needs_ice_workaround()
+      if tailscale_ip is not None and tailscale_ip not in answer.sdp:
+        answer_sdp, rewritten = rewrite_answer_sdp_for_tailscale(answer.sdp, tailscale_ip)
+        if rewritten:
+          webrtcd_log("info", "get_stream rewrote %d localhost ICE candidate(s) to Tailscale %s",
+                      rewritten, tailscale_ip)
     session.start()
 
     webrtcd_log("info", "get_stream created new session %s active_sessions=%d", session.identifier, len(stream_dict))
 
-    return web.json_response({"sdp": answer.sdp, "type": answer.type}, headers={'Access-Control-Allow-Origin': '*'})
+    return web.json_response({"sdp": answer_sdp, "type": answer.type}, headers={'Access-Control-Allow-Origin': '*'})
 
 
 async def get_schema(request: 'web.Request'):
