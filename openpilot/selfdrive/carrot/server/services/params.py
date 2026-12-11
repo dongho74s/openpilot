@@ -1,4 +1,5 @@
 import base64
+import fcntl
 import hashlib
 import importlib
 import json
@@ -327,7 +328,14 @@ def _put_unregistered_setting(params: "Params", key: str, value: Any, p: Dict[st
       f.write(raw.encode("utf-8"))
       f.flush()
       os.fsync(f.fileno())
-    os.replace(temp_path, param_path)
+    # The native writer renames under this lock (params.cc FileLock), and so does the Navdy bridge's move of the
+    # old phone direct setting (navdy/policy.py): a save never lands inside that move's read and writes.
+    lock_fd = os.open(os.path.join(os.path.dirname(param_dir), ".lock"), os.O_CREAT | os.O_RDONLY, 0o775)
+    try:
+      fcntl.flock(lock_fd, fcntl.LOCK_EX)
+      os.replace(temp_path, param_path)
+    finally:
+      os.close(lock_fd)
     temp_path = ""
 
     try:

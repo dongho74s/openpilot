@@ -34,7 +34,7 @@ class ManualExecutor:
 
 
 @pytest.fixture
-def engine(monkeypatch):
+def engine(monkeypatch, tmp_path):
   values = {'CarrotNaviSource': 0, 'MapboxPublicKey': 'pk.test',
             'NavDestination': json.dumps({'latitude': 37.01, 'longitude': 127.01})}
   removed, published = [], []
@@ -76,6 +76,9 @@ def engine(monkeypatch):
   monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.navd.helpers', route_helpers)
   navd = load('_test_navd', 'navd.py')
   monkeypatch.setattr(navd, 'ThreadPoolExecutor', ManualExecutor)
+  # Not the running carrot_serv's input on a comma: the saved one, unless a test says what carrot_serv started with
+  started = tmp_path / 'carrot-navigation-input'
+  monkeypatch.setattr(navd, 'read_started_source', lambda: int(started.read_text()) if started.exists() else None)
   monkeypatch.setattr(navd, 'time', clock_api)
   sm = SM(carrotMan=NS(activeCarrot=0, positionFixMonoTime=0, positionMonoTime=0,
                       xPosLat=37., xPosLon=127., xPosAngle=45., xPosSpeed=0.),
@@ -92,7 +95,7 @@ def engine(monkeypatch):
   route_engine.update_location()
   route_engine.sync_route_context()
   return NS(engine=route_engine, navd=navd, helpers=route_helpers, values=values, removed=removed,
-            published=published, clock=clock, sm=sm)
+            published=published, clock=clock, sm=sm, started=started)
 
 
 def response():
@@ -530,3 +533,15 @@ def test_real_http_response_can_be_decoded_without_external_network(engine, monk
     server.server_close()
     thread.join(timeout=2.)
     assert not thread.is_alive()
+
+
+def test_mapbox_follows_what_carrot_serv_reads_until_its_restart(engine):
+  """Codex review 2026-12-11: network <-> the others applies at carrot_serv's restart, so Mapbox keeps (or waits for)
+  its route until then, whatever is saved."""
+  assert engine.engine.sync_route_context()[1], 'network saved and nothing said yet'
+  engine.started.write_text('0')
+  engine.values['CarrotNaviSource'] = 2
+  assert engine.engine.sync_route_context()[1], 'carrot_serv still reads network'
+  engine.started.write_text('1')
+  engine.values['CarrotNaviSource'] = 0
+  assert not engine.engine.sync_route_context()[1], 'carrot_serv still reads Navdy'

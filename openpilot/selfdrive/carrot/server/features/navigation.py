@@ -68,8 +68,14 @@ def destination(value):
 
 
 def navigation_source():
-  value = get_param_value('CarrotNaviSource', 0)
-  # 2 (Bluetooth: the phone apps without a HUD) comes through the Navdy bridge as Navdy guidance
+  # What carrot_serv reads (network <-> the others waits for its restart), the saved input before it says.
+  # 2 (Bluetooth: the phone apps without a HUD) comes through the Navdy bridge as Navdy guidance.
+  try:
+    from openpilot.selfdrive.navdy.policy import read_started_source
+    started = read_started_source()
+  except Exception:
+    started = None
+  value = started if started is not None else get_param_value('CarrotNaviSource', 0)
   return {'0': 'network', '1': 'navdy', '2': 'navdy'}.get(str(value), 'unknown')
 
 

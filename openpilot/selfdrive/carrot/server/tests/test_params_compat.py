@@ -324,3 +324,29 @@ def test_map_param_reader_reads_map_fps_file_while_native_registry_is_stale(tmp_
   reader = carrot_navi.ClusterNaviMapParamReader(stale_params)
 
   assert reader._read_int("ClusterNaviMapFps", 1) == 3
+
+
+def test_unregistered_fallback_waits_for_the_params_lock(tmp_path, monkeypatch):
+  """Codex review 2026-12-11: the file fallback renamed without the native writer's lock, so a save could land inside
+  the Navdy bridge's move of the old phone direct setting, which holds that lock across its read and writes."""
+  import fcntl
+  import os
+  import threading
+  import time
+  (tmp_path / "d").mkdir()
+  stale_params = StaleParams(tmp_path / "d")
+  monkeypatch.setattr(params_service, "HAS_PARAMS", True)
+  monkeypatch.setattr(params_service, "Params", lambda: stale_params)
+  monkeypatch.setattr(params_service, "UnknownKeyName", FakeUnknownKeyName)
+  lock = os.open(tmp_path / ".lock", os.O_CREAT | os.O_RDONLY, 0o775)
+  try:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    save = threading.Thread(target=params_service.set_param_value, args=("FutureIntSetting", 42, int_setting()))
+    save.start()
+    time.sleep(0.2)
+    assert not (tmp_path / "d" / "FutureIntSetting").exists(), "the save waits for the lock"
+  finally:
+    os.close(lock)
+  save.join(5)
+  assert (tmp_path / "d" / "FutureIntSetting").read_text(encoding="utf-8") == "42"
+  assert not [p for p in tmp_path.iterdir() if p.name.startswith(".tmp_value_")]

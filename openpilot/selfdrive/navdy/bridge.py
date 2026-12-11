@@ -35,9 +35,7 @@ from openpilot.selfdrive.navdy.camera_objects import CameraObjects
 from openpilot.selfdrive.navdy.radar_cues import RadarCues
 from openpilot.selfdrive.navdy.vehicles import VehicleOverlay, annotate_camera
 from openpilot.selfdrive.navdy.sprite_overlap import settle_overlaps
-from openpilot.selfdrive.navdy.policy import (SOURCE_BLUETOOTH, migrate_legacy_phone_direct, read_ambient_module,
-                                              read_navigation_source, read_source_in_use, read_transport_mode,
-                                              remember_navdy_input, transport_policy)
+from openpilot.selfdrive.navdy.policy import link_policy, migrate_legacy_phone_direct, read_ambient_module
 from openpilot.selfdrive.navdy.phone_hud import PhoneHud
 from openpilot.selfdrive.navdy.phone_link import PhoneLink, PhoneTransport
 from openpilot.selfdrive.car.radar_display_alignment import read_alignment
@@ -481,18 +479,12 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
             if str(error) != move_error:   # once per cause, not every 5 s
               move_error = str(error)
               cloudlog.exception('navdy phone direct setting move failed')
-          # The saved input, but with network saved the Navdy HUD/Bluetooth link carrot_serv still reads until the
-          # comma restarts (policy.source_in_use). Remembered in /dev/shm so a restart of this process alone keeps it.
-          remember_navdy_input(read_navigation_source())   # never raises
-          source = read_source_in_use()                    # never raises
-          try:
-            connection_mode = read_transport_mode()
-            policy = transport_policy(connection_mode, legacy_bluetooth_only, source)
-          except (OSError, ValueError) as error:
-            if source == SOURCE_BLUETOOTH:   # the HUD's connection mode, even a damaged one, does not touch the phone link
-              connection_mode, policy = None, 'phone_direct'
-            else:
-              connection_mode, policy, config_error = None, 'invalid', str(error)[:160]
+          # The saved input and connection mode, except that with network saved the Navdy HUD/Bluetooth link
+          # carrot_serv still reads stays until it restarts (policy.link_policy; kept in /dev/shm, so a restart of
+          # this process alone keeps it too). Never raises.
+          policy, connection_mode, mode_error = link_policy(legacy_bluetooth_only, keep=True)
+          if mode_error:
+            config_error = mode_error
           bluetooth_only = policy == 'bluetooth_only'
           if policy == 'phone_direct' and phone_link is None:
             # Its thread logs through the recovery queue, which this loop drains: diagnostics stay single-threaded.

@@ -69,14 +69,15 @@ def navdy():
   mode = phone_direct = None
   try:
     from openpilot.selfdrive.navdy import policy
-    source = policy.read_source_in_use()   # never raises; what the Navdy bridge links for (network waits for a restart)
     try:
       mode = policy.read_transport_mode()
     except Exception:
       pass
-    # Bluetooth input is phone direct whatever the HUD's connection mode says (the bridge does the same)
-    if source == policy.SOURCE_BLUETOOTH or mode is not None:
-      phone_direct = policy.phone_direct_selected(mode, source)
+    # What the Navdy bridge links with (network waits for carrot_serv's restart); phone_direct does not depend on the
+    # old Bluetooth-only pairing flag. Never raises.
+    link = policy.link_policy(False)[0]
+    if link != 'invalid':
+      phone_direct = link == 'phone_direct'
   except Exception:
     pass
   state = read_json(NAVDY_STATUS, {})

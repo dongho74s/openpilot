@@ -117,16 +117,23 @@ def test_the_phone_is_for_navigation_when_the_input_is_bluetooth(tmp_path, monke
   feature = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(feature)
   monkeypatch.setattr(feature, 'NAVDY_STATUS', tmp_path / 'navdy-status.json')
+  monkeypatch.setattr(policy, 'read_started_source', lambda path=None: None)   # not the running carrot_serv's file
   for mode, source, expected in ((0, 2, True), (2, 2, True), (3, 1, True), (3, 0, True), (0, 1, False), (2, 0, False)):
-    monkeypatch.setattr(policy, 'read_transport_mode', lambda mode=mode: mode)
-    monkeypatch.setattr(policy, 'read_source_in_use', lambda source=source: source)
+    monkeypatch.setattr(policy, 'read_transport_mode', lambda params=None, mode=mode: mode)
+    monkeypatch.setattr(policy, 'read_navigation_source', lambda params=None, source=source: source)
     assert feature.navdy()['phoneDirect'] is expected, (mode, source)
-  def broken():
+  def broken(params=None):
     raise ValueError('NavdyConnectionMode must be 0, 1, 2 or 3')
   monkeypatch.setattr(policy, 'read_transport_mode', broken)
   assert feature.navdy()['phoneDirect'] is None and feature.navdy()['mode'] is None
-  monkeypatch.setattr(policy, 'read_source_in_use', lambda: 2)
+  monkeypatch.setattr(policy, 'read_navigation_source', lambda params=None: 2)
   assert feature.navdy()['phoneDirect'] is True, 'a damaged HUD mode does not touch the Bluetooth input'
+  # Network saved while carrot_serv still reads the phone: the bridge's kept link, as it links
+  monkeypatch.setattr(policy, 'read_navigation_source', lambda params=None: 0)
+  monkeypatch.setattr(policy, 'read_started_source', lambda path=None: 2)
+  monkeypatch.setattr(policy, 'KEPT_LINK_PATH', tmp_path / 'kept')
+  (tmp_path / 'kept').write_text('phone_direct')
+  assert feature.navdy()['phoneDirect'] is True
   import builtins
   real_import = builtins.__import__
   def no_policy(name, *args, **kwargs):

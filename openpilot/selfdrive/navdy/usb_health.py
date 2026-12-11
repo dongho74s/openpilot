@@ -285,8 +285,8 @@ if __name__ == '__main__':
   args = parser.parse_args()
   def allowed():
     from openpilot.selfdrive.navdy.bluetooth import configured_connection
-    from openpilot.selfdrive.navdy.policy import read_source_in_use, read_transport_mode, transport_policy
+    from openpilot.selfdrive.navdy.policy import link_policy
     _, legacy_only = configured_connection()
-    return (transport_policy(read_transport_mode(), legacy_only, read_source_in_use()) not in ('bluetooth_only', 'phone_direct', 'invalid')
+    return (link_policy(legacy_only)[0] not in ('bluetooth_only', 'phone_direct', 'invalid')
             and (args.cancel_fd is None or not select.select([args.cancel_fd], [], [], 0)[0]))
   reset_verified(args.reset, args.identity, still_allowed=allowed)

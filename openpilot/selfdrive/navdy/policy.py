@@ -140,21 +140,23 @@ def migrate_legacy_phone_direct(params=None) -> bool:
   return True
 
 
-# carrot_serv reads the navigation input once, when it starts, so network <-> the others needs a comma restart; the
-# Navdy bridge switches its link live. These /dev/shm files (gone at every boot) let the bridge link what carrot_serv
-# reads until that restart, whatever was saved or restored since and however it was saved (Codex review 2026-12-11).
-STARTED_SOURCE_PATH = Path('/dev/shm/carrot_navigation_input')   # carrot_serv: the input it started with
-NAVDY_INPUT_PATH = Path('/dev/shm/navdy_navigation_input')       # Navdy bridge: the last Navdy HUD/Bluetooth saved
+# carrot_serv reads the navigation input once, when it starts (mixing guidance sources while driving is unsafe), so
+# network <-> the others applies at its restart. These /dev/shm files (gone at every boot) let everything else follow
+# what it reads until then, however the input was saved or restored (Codex review 2026-12-11).
+STARTED_SOURCE_PATH = Path('/dev/shm/carrot_navigation_input')   # carrot_man: the input carrot_serv started with
+KEPT_LINK_PATH = Path('/dev/shm/navdy_link_policy')               # Navdy bridge: its link while Navdy input was saved
+LINK_POLICIES = ('usb_first', 'usb_only', 'bluetooth_only', 'phone_direct')
 
 
-def _read_shm(path):
-  """0-2 from one of the files above; None if missing or anything else. Never raises."""
+def _read_shm(path, allowed):
+  """One of `allowed` from one of the files above; None if missing or anything else. Never raises."""
   try:
     with path.open('rb') as stream:
-      raw = stream.read(17)
+      raw = stream.read(33)
+    value = raw.decode().strip() if len(raw) <= 32 else None
   except Exception:
     return None
-  return int(raw.strip()) if len(raw) <= 16 and raw.strip() in (b'0', b'1', b'2') else None
+  return value if value in allowed else None
 
 
 def _write_shm(path, value):
@@ -171,24 +173,44 @@ def publish_started_source(source, path=None):
   _write_shm(path or STARTED_SOURCE_PATH, source if source in (0, 1, 2) else 0)
 
 
-def remember_navdy_input(source, path=None):
-  if source in (1, 2):
-    _write_shm(path or NAVDY_INPUT_PATH, source)
+def read_started_source(path=None):
+  """The input carrot_serv started with (0-2), None before it says. Never raises."""
+  value = _read_shm(path or STARTED_SOURCE_PATH, ('0', '1', '2'))
+  return None if value is None else int(value)
 
 
-def source_in_use(saved, started, last_navdy_input) -> int:
-  """The input the Navdy bridge links for: the saved one, except that with network saved while carrot_serv still
-  reads Navdy guidance (it started with Navdy HUD or Bluetooth), the last Navdy HUD/Bluetooth choice stays until
-  the comma restarts. Navdy HUD <-> Bluetooth always follows the saved choice at once."""
-  if saved != 0 or started not in (1, 2):
-    return saved
-  return last_navdy_input if last_navdy_input in (1, 2) else started
+def guidance_source(params=None, *, started_path=None) -> int:
+  """The input carrot_serv takes guidance from: what it started with, or the saved one before it says. Mapbox and
+  the Carrot Web map follow this, not the saved input. Never raises."""
+  started = read_started_source(started_path)
+  return started if started is not None else read_navigation_source(params)
 
 
-def read_source_in_use(params=None, *, started_path=None, navdy_input_path=None) -> int:
-  """source_in_use from the saved input and the files above. Never raises."""
-  return source_in_use(read_navigation_source(params), _read_shm(started_path or STARTED_SOURCE_PATH),
-                       _read_shm(navdy_input_path or NAVDY_INPUT_PATH))
+def link_policy(legacy_bluetooth_only, params=None, *, keep=False, started_path=None, kept_path=None):
+  """(policy, connection mode or None, error) the Navdy bridge links with. Never raises.
+
+  The saved input and the HUD's connection mode, at once: Navdy HUD <-> Bluetooth and the connection mode switch
+  live. With network saved while carrot_serv still reads Navdy guidance, the link it had while Navdy HUD or Bluetooth
+  was saved stays until the restart, whatever the connection mode became since (a restored backup, the old mode 3
+  moving). `keep` (the bridge only) remembers that link."""
+  saved = read_navigation_source(params)
+  started = read_started_source(started_path)
+  held = saved == 0 and started in (1, 2)
+  if held:
+    kept = _read_shm(kept_path or KEPT_LINK_PATH, LINK_POLICIES)
+    if kept is not None:
+      return kept, None, ''
+  source = started if held else saved
+  try:
+    mode = read_transport_mode(params)
+    policy, error = transport_policy(mode, legacy_bluetooth_only, source), ''
+  except (OSError, ValueError) as caught:
+    mode = None
+    # Bluetooth input links the phone whatever the HUD's connection mode says, even a damaged one
+    policy, error = ('phone_direct', '') if source == SOURCE_BLUETOOTH else ('invalid', str(caught)[:160])
+  if keep and not held and saved in (1, 2) and policy in LINK_POLICIES:
+    _write_shm(kept_path or KEPT_LINK_PATH, policy)
+  return policy, mode, error
 
 
 def phone_direct_selected(mode, source) -> bool:
