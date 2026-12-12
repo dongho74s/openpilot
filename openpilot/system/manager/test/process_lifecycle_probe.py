@@ -39,7 +39,8 @@ def production(path):
   names = {'ManagerProcess', 'PythonProcess', 'ensure_running', 'join_process', 'start_forkserver', 'wait_forkserver',
            'forkserver_usable', 'start_spawned', 'process_identity', '_forkserver_pid'}
   definitions = [n for n in tree.body if (isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in names) or
-                 (isinstance(n, (ast.Assign, ast.AnnAssign)) and 'FORKSERVER' in ast.unparse(n).split('=')[0].upper())]
+                 (isinstance(n, (ast.Assign, ast.AnnAssign)) and
+                  any(k in ast.unparse(n).split('=')[0].upper() for k in ('FORKSERVER', 'PROCFS')))]
   reports = []
   namespace = {'__name__': __name__, 'launcher': worker, 'Params': object, '_noop': _noop,
                'report_process_exit': lambda *args: reports.append(args), 'flush_crash_reports': lambda: None,

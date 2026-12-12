@@ -76,10 +76,22 @@ def _forkserver_pid() -> int | None:
   return getattr(getattr(multiprocessing.forkserver, '_forkserver', None), '_forkserver_pid', None)
 
 
+PROCFS = os.path.isdir('/proc/self')
+
+
 def process_identity(pid: int | None) -> tuple[int, float] | None:
-  """(pid, start time) while pid runs; None once it has exited. Tells a process from a later one reusing its pid."""
+  """(pid, start time) while pid runs; None once it has exited. Tells a process from a later one reusing its pid.
+  The start time counts from boot: a wall-clock start time moves when the comma sets its clock, which it does after
+  these daemons have started (timesyncd), and psutil's create_time follows it."""
   if not pid:
     return None
+  if PROCFS:
+    try:
+      with open(f'/proc/{pid}/stat') as f:
+        fields = f.read().rsplit(')', 1)[1].split()
+      return None if fields[0] in ('Z', 'X') else (pid, float(fields[19]))   # state, starttime (clock ticks)
+    except (OSError, IndexError, ValueError):
+      return None
   try:
     proc = psutil.Process(pid)
     return None if proc.status() == psutil.STATUS_ZOMBIE else (pid, proc.create_time())

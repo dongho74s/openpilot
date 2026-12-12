@@ -180,3 +180,25 @@ def test_forkserver_preloads_spawned_daemons_and_freezes_even_when_an_import_fai
   result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30)
   assert result.returncode == 0, result.stderr
   assert result.stdout.strip() == "['no_such_module_x'] True"
+
+
+def test_a_process_keeps_its_identity_when_the_wall_clock_is_set():
+  # The comma sets its clock after the daemons start; a wall-clock start time would then no longer match
+  path = Path(__file__).parents[1] / 'process.py'
+  tree = ast.parse(path.read_text(encoding='utf-8'))
+  body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == 'process_identity')]
+  ns = {'os': os, 'PROCFS': True, 'psutil': None}
+  exec(compile(ast.Module(body=body, type_ignores=[]), str(path), 'exec'), ns)
+  stat = {}
+
+  def fake_open(name):
+    from io import StringIO
+    if name not in stat:
+      raise FileNotFoundError(name)
+    return StringIO(stat[name])
+  ns['open'] = fake_open
+  stat['/proc/42/stat'] = '42 (python3) S 1 42 42 0 -1 4194560 0 0 0 0 1 2 0 0 20 0 1 0 1234 0 0'
+  assert ns['process_identity'](42) == (42, 1234.0)
+  stat['/proc/42/stat'] = stat['/proc/42/stat'].replace(' S ', ' Z ')
+  assert ns['process_identity'](42) is None
+  assert ns['process_identity'](43) is None and ns['process_identity'](None) is None
