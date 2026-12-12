@@ -83,11 +83,12 @@ def test_a_failed_journald_restart_or_rsyslog_stop_is_retried_in_the_background(
         applied.write_text(R.JOURNAL_CONF)
       return changed
     return limit
-  # journald restart failed; then rsyslog still deactivating; then both done
-  steps = [call(["rsyslog"], False), call(["journal"], True), call(["rsyslog"], True), call(["rsyslog"], True)]
+  # journald restart failed; rsyslog still deactivating; the files failed to delete; then all done
+  steps = [call(["rsyslog", "var_log"], False), call(["journal"], True), call(["rsyslog"], True),
+           call(["rsyslog", "var_log"], True), call(["rsyslog", "var_log"], True)]
   sleeps = []
-  assert R.limit_ram_logs_until_done(lambda: steps.pop(0)(), applied, attempts=4, retry_s=60, sleep=sleeps.append)
-  assert len(steps) == 1 and sleeps == [60, 60]
+  assert R.limit_ram_logs_until_done(lambda: steps.pop(0)(), applied, attempts=5, retry_s=60, sleep=sleeps.append)
+  assert len(steps) == 1 and sleeps == [60, 60, 60]
   calls = []
   assert not R.limit_ram_logs_until_done(lambda: calls.append(1) or [], tmp_path / "none", attempts=3, sleep=lambda _: None)
   assert len(calls) == 3

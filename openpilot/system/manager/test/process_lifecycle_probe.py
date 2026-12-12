@@ -29,6 +29,13 @@ def worker(directory, name):
     time.sleep(0.01)
 
 
+def stubborn_worker(directory, name):
+  signal.signal(signal.SIGINT, signal.SIG_IGN)   # keeps running through a stop's SIGINT, until SIGKILL
+  Path(directory, f'{os.getpid()}.json').write_text(json.dumps([PARENT_ONLY, os.getppid()]))
+  while True:
+    time.sleep(0.01)
+
+
 def _noop():
   pass
 
@@ -37,7 +44,7 @@ def production(path):
   """process.py's supervision code and forkserver helpers, with device-only imports substituted."""
   tree = ast.parse(path.read_text(encoding='utf-8'))
   names = {'ManagerProcess', 'PythonProcess', 'ensure_running', 'join_process', 'start_forkserver', 'wait_forkserver',
-           'forkserver_usable', 'start_spawned', 'process_identity', '_forkserver_pid'}
+           'forkserver_usable', 'start_spawned', 'process_identity', '_forkserver_pid', '_kill_forkserver', '_start_bounded'}
   definitions = [n for n in tree.body if (isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in names) or
                  (isinstance(n, (ast.Assign, ast.AnnAssign)) and
                   any(k in ast.unparse(n).split('=')[0].upper() for k in ('FORKSERVER', 'PROCFS')))]
@@ -69,7 +76,7 @@ def main(directory, mode):
     process.spawn = False
     process.process_factory = multiprocessing.get_context('fork').Process
   server = None
-  if mode in ('forkserver', 'orphan'):
+  if mode in ('forkserver', 'orphan', 'stop_orphan', 'stuck'):
     namespace['start_forkserver']([])
     assert namespace['wait_forkserver'](20), 'forkserver did not answer'
     server = namespace['_forkserver_pid']()
@@ -109,7 +116,34 @@ def main(directory, mode):
   def info(child):
     return json.loads(Path(directory, f'{child.pid}.json').read_text())
 
+  def gone(pid, timeout=3):
+    deadline = time.monotonic() + timeout
+    while namespace['process_identity'](pid) is not None and time.monotonic() < deadline:
+      time.sleep(0.01)
+    return namespace['process_identity'](pid) is None
+
   try:
+    if mode == 'stop_orphan':
+      # The forkserver dies while a stop waits for the child to exit (it ignores SIGINT): the wait ends with 255
+      process.launcher = stubborn_worker
+      supervise()
+      first = ready()
+      threading.Timer(0.5, os.kill, (server, signal.SIGKILL)).start()
+      t = time.monotonic()
+      process.stop()
+      print(json.dumps({'stop_s': time.monotonic() - t, 'child_gone': gone(first.pid), 'released': process.proc is None}))
+      return
+    if mode == 'stuck':
+      # A forkserver that answered once stops answering: a start must not wait on it for good
+      os.kill(server, signal.SIGSTOP)
+      t = time.monotonic()
+      proc, ident = namespace['start_spawned']('w', worker, (directory, 'w'))
+      took = time.monotonic() - t
+      children.append(proc)
+      time.sleep(0.5)
+      print(json.dumps({'took': took, 'ident': ident, 'alive': proc.is_alive(), 'server_gone': gone(server),
+                        'parent': info(proc)[1], 'me': os.getpid(), 'ready': namespace['_forkserver_ready']}))
+      return
     supervise()
     first = ready()
     if mode == 'orphan':

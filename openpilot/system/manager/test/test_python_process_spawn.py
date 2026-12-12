@@ -54,13 +54,15 @@ def test_a_callable_spawn_is_asked_at_each_start(factories, late):
 def helpers():
   path = Path(__file__).parents[1] / 'process.py'
   tree = ast.parse(path.read_text(encoding='utf-8'))
-  body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in {'start_spawned', 'forkserver_usable'})
-          or (isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == '_forkserver_ready')]
+  body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in {'start_spawned', 'forkserver_usable',
+                                                                                   '_start_bounded', '_kill_forkserver'})
+          or (isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ('_forkserver_ready', 'FORKSERVER_START_TIMEOUT_S'))]
   contexts = {'forkserver': Mock(), 'spawn': Mock()}
   for ctx in contexts.values():
     ctx.Process.return_value.pid = 7
   ns = {'get_context': lambda name: contexts[name], 'cloudlog': Mock(), 'Callable': object, 'Process': object,
-        'process_identity': lambda pid: (pid, 1.0) if pid else None, '_forkserver_pid': lambda: 5}
+        'process_identity': lambda pid: (pid, 1.0) if pid else None, '_forkserver_pid': lambda: None,
+        'threading': __import__('threading'), 'os': os, 'signal': __import__('signal')}
   exec(compile(ast.Module(body=body, type_ignores=[]), str(path), 'exec'), ns)
   return ns, contexts
 
@@ -69,6 +71,7 @@ def test_spawned_daemons_use_the_forkserver_only_once_it_answered_and_while_it_l
   ns, ctx = helpers
   assert ns['start_spawned']('w', print, ()) == (ctx['spawn'].Process.return_value, None)   # not started: spawn
   ns['_forkserver_ready'] = True
+  ns['_forkserver_pid'] = lambda: 5
   assert ns['start_spawned']('w', print, ()) == (ctx['forkserver'].Process.return_value, (7, 1.0))
   ns['_forkserver_pid'] = lambda: None   # the forkserver is gone
   assert ns['start_spawned']('w', print, ())[1] is None and ns['_forkserver_ready'] is False
@@ -77,6 +80,7 @@ def test_spawned_daemons_use_the_forkserver_only_once_it_answered_and_while_it_l
 def test_a_forkserver_failing_mid_start_does_not_take_the_manager_down(helpers):
   ns, ctx = helpers
   ns['_forkserver_ready'] = True
+  ns['_forkserver_pid'] = lambda: 5
   ctx['forkserver'].Process.return_value.start.side_effect = EOFError
   assert ns['start_spawned']('w', print, ()) == (ctx['spawn'].Process.return_value, None)
   ctx['spawn'].Process.return_value.start.assert_called_once_with()
@@ -129,6 +133,17 @@ def test_a_child_that_outlives_the_forkserver_is_killed_not_duplicated(tmp_path)
   assert data['second_parent'] == data['me']        # spawned, since the forkserver is gone
   assert data['ready'] is False
   assert [r[2] for r in data['reports']] == [255]   # reported once, as the exit code multiprocessing gave it
+
+
+def test_a_forkserver_dying_while_a_stop_waits_does_not_leave_the_child_running(tmp_path):
+  data = run_probe(tmp_path, 'stop_orphan')
+  assert data['released'] and data['child_gone'] and data['stop_s'] < 4
+
+
+def test_a_start_does_not_wait_for_good_on_a_forkserver_that_stopped_answering(tmp_path):
+  data = run_probe(tmp_path, 'stuck')
+  assert data['took'] < 5 and data['ident'] is None and data['alive']
+  assert data['server_gone'] and data['parent'] == data['me'] and data['ready'] is False
 
 
 def test_a_forkserver_that_does_not_answer_is_killed_and_daemons_spawn(tmp_path):

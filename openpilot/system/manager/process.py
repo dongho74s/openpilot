@@ -63,6 +63,7 @@ def nativelauncher(pargs: list[str], cwd: str, name: str) -> None:
 # spawn=True daemons are forked from the forkserver once it has answered (start_forkserver, wait_forkserver). Before
 # that, and for good once it has failed or is gone, they start as fresh interpreters ('spawn'), as before it existed.
 FORKSERVER_READY_TIMEOUT_S = 30.0
+FORKSERVER_START_TIMEOUT_S = 2.0   # a forkserver that has answered once forks and answers in milliseconds
 _forkserver_ready = False
 _forkserver_probe: threading.Thread | None = None
 _forkserver_answered = threading.Event()
@@ -130,14 +131,42 @@ def wait_forkserver(timeout: float = FORKSERVER_READY_TIMEOUT_S) -> bool:
     _forkserver_ready = True
     return True
   cloudlog.error(f"forkserver did not answer in {timeout:.0f} s, spawn=True daemons spawn instead")
+  _kill_forkserver()
+  _forkserver_probe.join(2)   # the waiting start now fails with EOFError
+  return False
+
+
+def _kill_forkserver() -> None:
+  global _forkserver_ready
+  _forkserver_ready = False
   pid = _forkserver_pid()
   if pid:
     try:
       os.kill(pid, signal.SIGKILL)
     except OSError:
       pass
-  _forkserver_probe.join(2)   # the waiting start now fails with EOFError
-  return False
+
+
+def _start_bounded(proc: Process, timeout: float) -> None:
+  """proc.start() waits for the forkserver to send the child's pid, with no limit. Bound it: a forkserver that does not
+  answer is killed, which ends the wait with EOFError, and the caller spawns instead."""
+  errors: list[BaseException] = []
+
+  def run() -> None:
+    try:
+      proc.start()
+    except BaseException as e:
+      errors.append(e)
+
+  thread = threading.Thread(target=run, name='forkserver_start', daemon=True)
+  thread.start()
+  thread.join(timeout)
+  if thread.is_alive():
+    _kill_forkserver()
+    thread.join(2)
+    raise TimeoutError(f"forkserver did not answer in {timeout} s")
+  if errors:
+    raise errors[0]
 
 
 def forkserver_usable() -> bool:
@@ -154,10 +183,10 @@ def start_spawned(name: str, target: Callable, args: tuple) -> tuple[Process, tu
   if forkserver_usable():
     proc = get_context('forkserver').Process(name=name, target=target, args=args)
     try:
-      proc.start()
+      _start_bounded(proc, FORKSERVER_START_TIMEOUT_S)
       return proc, process_identity(proc.pid)
     except Exception:
-      # e.g. EOFError when the forkserver died before answering: a start must not take the manager down
+      # e.g. EOFError when the forkserver died before answering: a start must not take the manager down or wait on it
       cloudlog.exception(f"forkserver could not start {name}, spawning it instead")
       _forkserver_ready = False
   proc = get_context('spawn').Process(name=name, target=target, args=args)
@@ -331,15 +360,18 @@ class PythonProcess(ManagerProcess):
     self.shutting_down = False
 
   def stop(self, retry: bool = True, block: bool = True, sig: signal.Signals | None = None) -> int | None:
-    self.kill_orphan()
-    return super().stop(retry, block, sig)
+    child = self.server_child
+    ret = super().stop(retry, block, sig)
+    if self.proc is None:
+      self.server_child = None
+      if child is not None:
+        self.kill_orphan(child)
+    return ret
 
-  def kill_orphan(self) -> None:
-    """A forkserver child reads as exited (255) once the forkserver is gone, even while it runs on, and is no longer
-    signalled. Kill it, or the restart would run a second copy beside it, untracked (and e.g. fail to bind its port)."""
-    if self.proc is None or self.server_child is None or self.proc.exitcode is None:
-      return
-    child, self.server_child = self.server_child, None
+  def kill_orphan(self, child: tuple[int, float]) -> None:
+    """A forkserver child reads as exited (255) once the forkserver is gone, also in the middle of a stop, even while it
+    runs on, and is no longer signalled. Kill it, or the restart would run a second copy beside it, untracked (and e.g.
+    fail to bind its port)."""
     if process_identity(child[0]) != child:
       return   # it really exited
     cloudlog.error(f"{self.name} outlived the forkserver, killing pid {child[0]}")

@@ -78,7 +78,7 @@ def limit_ram_logs_until_done(limit=limit_ram_logs, applied: Path = JOURNAL_APPL
                               retry_s: float = RETRY_S, sleep=time.sleep) -> bool:
   """hardwared runs for the whole boot, so a failed journald restart or rsyslog stop is retried here a few times."""
   for attempt in range(attempts):
-    if "rsyslog" in limit() and _read(applied) == JOURNAL_CONF:
+    if {"rsyslog", "var_log"} <= set(limit()) and _read(applied) == JOURNAL_CONF:
       return True
     if attempt + 1 < attempts:
       sleep(retry_s)
