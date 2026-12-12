@@ -1064,7 +1064,7 @@ class GuiApplication:
 
   def font_weight_supports_text(self, font_weight: FontWeight, text: str) -> bool:
     """Like font_supports_text, but answers for a lazy font from its .fnt file without loading it."""
-    if font_weight in self._fonts or font_weight not in self._lazy_fonts:
+    if font_weight in self._fonts or font_weight not in self._lazy_fonts or not (FONT_DIR / font_weight).exists():
       return self.has_font(font_weight) and self.font_supports_text(self.font(font_weight), text)
     if font_weight not in self._file_coverage:
       self._file_coverage[font_weight] = bmfont_coverage(FONT_DIR / font_weight)
@@ -1097,7 +1097,8 @@ class GuiApplication:
     if font_weights is None:
       # The full Hangul atlas and unifont (64 and 32 MB of GPU memory) load only once some text needs them
       weights = tuple(fw for fw in FontWeight if fw not in LAZY_FONTS)
-      self._lazy_fonts.update(fw for fw in LAZY_FONTS if (FONT_DIR / fw).exists())
+      # Before SCons has built the .fnt, a lazy font loads from its source font (_resolve_font_path), as eagerly before
+      self._lazy_fonts.update(fw for fw in LAZY_FONTS if self._resolve_font_path(FONT_DIR / fw).exists())
     else:
       weights = tuple(dict.fromkeys(((FontWeight.NORMAL,) if include_normal else ()) + tuple(font_weights)))
     for fw in weights:

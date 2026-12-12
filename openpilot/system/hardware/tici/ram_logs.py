@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 JOURNAL_DROPIN = Path("/run/systemd/journald.conf.d/50-openpilot-ram.conf")
@@ -19,6 +20,7 @@ JOURNAL_CONF = "[Journal]\nRuntimeMaxUse=16M\nRuntimeMaxFileSize=4M\nForwardToSy
 RSYSLOG_UNITS = ("rsyslog.service", "syslog.socket")
 RSYSLOG_FILES = ("syslog", "kern.log", "auth.log", "user.log", "cron.log", "mail.log")
 TIMEOUT_S = 15
+ATTEMPTS, RETRY_S = 5, 60.0
 
 
 def _rc(run, *cmd: str, stdin: str | None = None) -> int | None:
@@ -30,6 +32,14 @@ def _rc(run, *cmd: str, stdin: str | None = None) -> int | None:
 
 def _sudo(run, *cmd: str, stdin: str | None = None) -> bool:
   return _rc(run, *cmd, stdin=stdin) == 0
+
+
+def _out(run, *cmd: str) -> str | None:
+  try:
+    result = run(["sudo", "-n", *cmd], input=None, capture_output=True, text=True, timeout=TIMEOUT_S)
+  except (OSError, subprocess.SubprocessError):
+    return None
+  return result.stdout.strip() if result.returncode == 0 else None
 
 
 def _read(path: Path) -> str | None:
@@ -53,7 +63,8 @@ def limit_ram_logs(run=subprocess.run, dropin: Path = JOURNAL_DROPIN, var_log: s
   # The files go only once rsyslog has really stopped: deleting a file it still writes would keep the RAM in use.
   _sudo(run, "systemctl", "mask", "--runtime", *RSYSLOG_UNITS)
   _sudo(run, "systemctl", "stop", *RSYSLOG_UNITS)
-  if _rc(run, "systemctl", "is-active", "--quiet", "rsyslog.service") == 3:   # 3: not running
+  # is-active also fails while rsyslog is still deactivating (stop timed out) and has its files open
+  if _out(run, "systemctl", "show", "-p", "ActiveState", "--value", "rsyslog.service") in ("inactive", "failed"):
     changed.append("rsyslog")
     names = []
     for name in RSYSLOG_FILES:
@@ -63,7 +74,18 @@ def limit_ram_logs(run=subprocess.run, dropin: Path = JOURNAL_DROPIN, var_log: s
   return changed
 
 
+def limit_ram_logs_until_done(limit=limit_ram_logs, applied: Path = JOURNAL_APPLIED, attempts: int = ATTEMPTS,
+                              retry_s: float = RETRY_S, sleep=time.sleep) -> bool:
+  """hardwared runs for the whole boot, so a failed journald restart or rsyslog stop is retried here a few times."""
+  for attempt in range(attempts):
+    if "rsyslog" in limit() and _read(applied) == JOURNAL_CONF:
+      return True
+    if attempt + 1 < attempts:
+      sleep(retry_s)
+  return False
+
+
 def limit_ram_logs_in_background() -> threading.Thread:
-  thread = threading.Thread(target=limit_ram_logs, name="ram_logs", daemon=True)
+  thread = threading.Thread(target=limit_ram_logs_until_done, name="ram_logs", daemon=True)
   thread.start()
   return thread

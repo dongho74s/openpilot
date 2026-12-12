@@ -2,8 +2,6 @@
 import datetime
 import gc
 import importlib
-import multiprocessing
-import multiprocessing.forkserver
 import os
 import signal
 import sys
@@ -25,7 +23,7 @@ from openpilot.system.wayon_shutdown_notice import notify_automatic_shutdown
 from openpilot.system.manager.camera_config import configure_wide_camera
 from openpilot.selfdrive.monitoring.config import configure_monitoring
 from openpilot.system.manager.helpers import unblock_stdout, write_onroad_params, save_bootlog
-from openpilot.system.manager.process import ensure_running
+from openpilot.system.manager.process import ensure_running, start_forkserver, wait_forkserver
 from openpilot.system.manager.process_config import managed_processes, rc2_drive, controls_engaged
 from openpilot.system.manager.update_status import UpdateStatus
 from openpilot.system.manager.xiaoge_startup import XiaogeStartupGate
@@ -141,6 +139,10 @@ def manager_init() -> UpdateStatus:
                        dirty=build_metadata.openpilot.is_dirty,
                        device=HARDWARE.get_device_type())
 
+  # spawn=True daemons are forked from the forkserver (process.py). It preloads them while the manager preimports below,
+  # and starts after the environment above: its children get the environment it was started with.
+  start_forkserver(['openpilot.system.manager.forkserver_preload'])
+
   # preimport all processes
   for p in managed_processes.values():
     p.prepare()
@@ -151,13 +153,8 @@ def manager_init() -> UpdateStatus:
   gc.collect()
   gc.freeze()
 
-  # spawn=True daemons are forked from the forkserver (PythonProcess). Starting it here lets its preload run during
-  # boot instead of holding up the first start, which waits for it; a failure here is retried at that start.
-  multiprocessing.set_forkserver_preload(['openpilot.system.manager.forkserver_preload'])
-  try:
-    multiprocessing.forkserver.ensure_running()
-  except Exception:
-    cloudlog.exception("forkserver start failed")
+  # Bounded: without an answer the daemons spawn as before, rather than a start blocking the manager on it
+  wait_forkserver()
 
   return update_status
 

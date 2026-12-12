@@ -247,3 +247,40 @@ def test_rare_hangul_loads_the_full_atlas_only_when_a_text_has_a_syllable_outsid
   assert scope["font_fallback"](normal, "똠 한글") is every and loads == [(w.KOREAN_ALL,)]
   assert scope["font_fallback"](normal, "햏") is every and len(loads) == 1
   assert scope["font_fallback"](normal, "中") is unifont and loads == [(w.KOREAN_ALL,), (w.UNIFONT,)]
+
+
+def test_a_lazy_font_without_its_built_atlas_still_loads_from_the_source_font_on_first_use(tmp_path):
+  # Big UI language picker before SCons built unifont.fnt: the font used to load eagerly from unifont.otf
+  (tmp_path / "unifont.otf").write_bytes(b"x")
+  scope = application_scope(big=True, font_dir=tmp_path)
+  scope["Iterable"] = __import__("collections.abc").abc.Iterable
+  path = UI_DIR / "lib/application.py"
+  cls = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.ClassDef) and n.name == "GuiApplication")
+  names = {"_load_fonts", "font", "has_font", "font_weight_supports_text"}
+  exec(compile(ast.Module(body=[n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names],
+                          type_ignores=[]), str(path), "exec"), scope)
+  scope.update(LAZY_FONTS=lazy_fonts(scope), FONT_DIR=tmp_path, release_glyph_images=lambda f: None,
+               trim_heap=lambda: None, cloudlog=SimpleNamespace(warning=lambda *_: None))
+  w = scope["FontWeight"]
+  loaded = []
+
+  class App:
+    _load_fonts, font, has_font = scope["_load_fonts"], scope["font"], scope["has_font"]
+    font_weight_supports_text, font_supports_text = scope["font_weight_supports_text"], scope["font_supports_text"]
+    _resolve_font_path = scope["_resolve_font_path"]
+
+    def __init__(self):
+      self._fonts, self._lazy_fonts, self._file_coverage, self._font_coverage = {}, set(), {}, {}
+
+    def _load_font_path(self, font_path, weight):
+      loaded.append(font_path.name)
+      return font(len(loaded), "AB 中")
+
+    def _font_texture_valid(self, f):
+      return False
+
+  app = App()
+  app._load_fonts()
+  assert "unifont.otf" not in loaded and app.has_font(w.UNIFONT)
+  assert app.font_weight_supports_text(w.UNIFONT, "中") and loaded[-1] == "unifont.otf"
+  assert app.font(w.UNIFONT) is app._fonts[w.UNIFONT]

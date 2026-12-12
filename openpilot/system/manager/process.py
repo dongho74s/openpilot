@@ -1,6 +1,9 @@
 import importlib
+import multiprocessing
+import multiprocessing.forkserver
 import os
 import signal
+import threading
 import time
 import subprocess
 import traceback
@@ -8,6 +11,7 @@ from collections.abc import Callable, ValuesView
 from abc import ABC, abstractmethod
 from multiprocessing import Process, get_context
 
+import psutil
 from setproctitle import setproctitle
 
 from openpilot.cereal import car, log
@@ -54,6 +58,99 @@ def nativelauncher(pargs: list[str], cwd: str, name: str) -> None:
   # exec the process
   os.chdir(cwd)
   os.execvp(pargs[0], pargs)
+
+
+# spawn=True daemons are forked from the forkserver once it has answered (start_forkserver, wait_forkserver). Before
+# that, and for good once it has failed or is gone, they start as fresh interpreters ('spawn'), as before it existed.
+FORKSERVER_READY_TIMEOUT_S = 30.0
+_forkserver_ready = False
+_forkserver_probe: threading.Thread | None = None
+_forkserver_answered = threading.Event()
+
+
+def _noop() -> None:
+  pass
+
+
+def _forkserver_pid() -> int | None:
+  return getattr(getattr(multiprocessing.forkserver, '_forkserver', None), '_forkserver_pid', None)
+
+
+def process_identity(pid: int | None) -> tuple[int, float] | None:
+  """(pid, start time) while pid runs; None once it has exited. Tells a process from a later one reusing its pid."""
+  if not pid:
+    return None
+  try:
+    proc = psutil.Process(pid)
+    return None if proc.status() == psutil.STATUS_ZOMBIE else (pid, proc.create_time())
+  except psutil.Error:
+    return None
+
+
+def start_forkserver(preload: list[str]) -> None:
+  """Start the forkserver and, in a thread, a first child: that child starts only once the preload has finished."""
+  global _forkserver_probe
+  try:
+    multiprocessing.set_forkserver_preload(preload)
+    probe = get_context('forkserver').Process(target=_noop, name='forkserver_probe')
+  except Exception:
+    cloudlog.exception("forkserver setup failed")
+    return
+
+  def run() -> None:
+    try:
+      probe.start()
+      _forkserver_answered.set()
+    except Exception:
+      cloudlog.exception("forkserver failed its first start")
+
+  _forkserver_probe = threading.Thread(target=run, name='forkserver_probe', daemon=True)
+  _forkserver_probe.start()
+
+
+def wait_forkserver(timeout: float = FORKSERVER_READY_TIMEOUT_S) -> bool:
+  """Bounded wait for the first child. A forkserver that does not answer is killed rather than left to block a start."""
+  global _forkserver_ready
+  if _forkserver_probe is None:
+    return False
+  _forkserver_probe.join(timeout)
+  if _forkserver_answered.is_set():
+    _forkserver_ready = True
+    return True
+  cloudlog.error(f"forkserver did not answer in {timeout:.0f} s, spawn=True daemons spawn instead")
+  pid = _forkserver_pid()
+  if pid:
+    try:
+      os.kill(pid, signal.SIGKILL)
+    except OSError:
+      pass
+  _forkserver_probe.join(2)   # the waiting start now fails with EOFError
+  return False
+
+
+def forkserver_usable() -> bool:
+  global _forkserver_ready
+  if _forkserver_ready and process_identity(_forkserver_pid()) is None:
+    cloudlog.error("forkserver is gone, spawn=True daemons spawn from now on")
+    _forkserver_ready = False
+  return _forkserver_ready
+
+
+def start_spawned(name: str, target: Callable, args: tuple) -> tuple[Process, tuple[int, float] | None]:
+  """Start a spawn=True daemon. Returns it and, when the forkserver forked it, its identity (PythonProcess.stop)."""
+  global _forkserver_ready
+  if forkserver_usable():
+    proc = get_context('forkserver').Process(name=name, target=target, args=args)
+    try:
+      proc.start()
+      return proc, process_identity(proc.pid)
+    except Exception:
+      # e.g. EOFError when the forkserver died before answering: a start must not take the manager down
+      cloudlog.exception(f"forkserver could not start {name}, spawning it instead")
+      _forkserver_ready = False
+  proc = get_context('spawn').Process(name=name, target=target, args=args)
+  proc.start()
+  return proc, None
 
 
 def join_process(process: Process, timeout: float) -> None:
@@ -184,11 +281,13 @@ class PythonProcess(ManagerProcess):
     self.launcher = launcher
     # spawn: True/False, or a callable asked at each start that spawns when it returns True. Forking the live manager
     # once the drive has started can leave it spinning in the kernel with no child (docs/kona_manager_restart_20261014.md)
-    # A spawned daemon is forked from the forkserver instead: a separate, idle interpreter that never runs the manager's
-    # loop and preloads these daemons' modules once, so they share them (forkserver_preload.py; ~160 MB on the comma 4)
+    # A spawned daemon is forked from the forkserver instead when it is up: a separate, idle interpreter that never runs
+    # the manager's loop and preloads these daemons' modules once, so they share them (forkserver_preload.py; ~160 MB on
+    # the comma 4). Otherwise it is a fresh interpreter (start_spawned).
     self.spawn = spawn
-    self.process_factory = get_context('forkserver').Process if spawn is True else Process
+    self.process_factory = Process
     self.restart_if_crash = restart_if_crash
+    self.server_child: tuple[int, float] | None = None
 
   def prepare(self) -> None:
     if self.enabled:
@@ -211,10 +310,34 @@ class PythonProcess(ManagerProcess):
     name = self.name if "modeld" not in self.name else "MainProcess"
 
     cloudlog.info(f"starting python {self.module}")
-    factory = get_context('forkserver').Process if callable(self.spawn) and self.spawn() else self.process_factory
-    self.proc = factory(name=name, target=self.launcher, args=(self.module, self.name))
-    self.proc.start()
+    self.server_child = None
+    if self.spawn is True or (callable(self.spawn) and self.spawn()):
+      self.proc, self.server_child = start_spawned(name, self.launcher, (self.module, self.name))
+    else:
+      self.proc = self.process_factory(name=name, target=self.launcher, args=(self.module, self.name))
+      self.proc.start()
     self.shutting_down = False
+
+  def stop(self, retry: bool = True, block: bool = True, sig: signal.Signals | None = None) -> int | None:
+    self.kill_orphan()
+    return super().stop(retry, block, sig)
+
+  def kill_orphan(self) -> None:
+    """A forkserver child reads as exited (255) once the forkserver is gone, even while it runs on, and is no longer
+    signalled. Kill it, or the restart would run a second copy beside it, untracked (and e.g. fail to bind its port)."""
+    if self.proc is None or self.server_child is None or self.proc.exitcode is None:
+      return
+    child, self.server_child = self.server_child, None
+    if process_identity(child[0]) != child:
+      return   # it really exited
+    cloudlog.error(f"{self.name} outlived the forkserver, killing pid {child[0]}")
+    try:
+      os.kill(child[0], signal.SIGKILL)
+    except OSError:
+      return
+    deadline = time.monotonic() + 1.0
+    while process_identity(child[0]) == child and time.monotonic() < deadline:
+      time.sleep(0.01)
 
 
 class DaemonProcess(ManagerProcess):
