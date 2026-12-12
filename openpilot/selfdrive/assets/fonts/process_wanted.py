@@ -2,7 +2,10 @@
 """Generate the C4 Wanted Sans SemiBold atlases, leaving every bundled atlas untouched.
 
 - WantedSans-SemiBold: 200px, the Latin/numeric set fonts/process.py uses for its base atlases.
-- WantedSans-KR-SemiBold: 48px, that set plus all modern Hangul and the CJK-locale characters.
+- WantedSans-KR-SemiBold: 48px, that set plus the 2,350 Hangul syllables of KS X 1001 and every character of the UI's
+  translations. Always loaded: a 4096x2048 atlas instead of 8192x4096 (64 MB of GPU memory less, with mipmaps).
+- WantedSans-KR-All-SemiBold: 48px, the same plus all 11,172 modern Hangul syllables. The UI loads it only the first
+  time some text has a syllable the smaller atlas lacks (application.py, LAZY_FONTS).
 
 Wanted Sans has no glyph for a few characters the UI uses, notably U+2011 in the Korean "Wi‑Fi"
 strings and some keyboard symbols. Pretendard SemiBold shares its 2048 UPM, 1950/-494 vertical metrics
@@ -23,6 +26,24 @@ SOURCE = FONT_DIR / "wanted" / "WantedSans-SemiBold.ttf"
 FILL = FONT_DIR / "Pretendard-SemiBold.ttf"
 LATIN_STEM = "WantedSans-SemiBold"
 KOREAN_STEM = "WantedSans-KR-SemiBold"
+KOREAN_ALL_STEM = "WantedSans-KR-All-SemiBold"
+HANGUL_SYLLABLES = range(0xAC00, 0xD7A4)
+
+
+def common_hangul() -> set[int]:
+  """The 2,350 syllables of KS X 1001: EUC-KR encodes them in two bytes, the other 8,822 in eight."""
+  return {cp for cp in HANGUL_SYLLABLES if len(chr(cp).encode("euc_kr")) == 2}
+
+
+def translation_codepoints() -> set[int]:
+  chars = set()
+  for language, code in process._languages().items():
+    chars.update(language)
+    try:
+      chars.update((process.TRANSLATIONS_DIR / f"app_{code}.po").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+      continue
+  return set(map(ord, chars))
 
 
 def _load_glyphs(path: Path, font_size: int, codepoints: list[int]):
@@ -75,7 +96,10 @@ def build(stem: str, font_size: int, padding: int, codepoints, output: Path, sou
 def generate(output: Path = FONT_DIR, source: Path = SOURCE, fill: Path = FILL) -> None:
   base, international = process._char_sets()
   build(LATIN_STEM, 200, process.GLYPH_PADDING, base, output, source, fill)
-  build(KOREAN_STEM, 48, 2, set(base) | set(international), output, source, fill)
+  every = set(base) | set(international)
+  rare = set(HANGUL_SYLLABLES) - common_hangul() - translation_codepoints()
+  build(KOREAN_STEM, 48, 2, every - rare, output, source, fill)
+  build(KOREAN_ALL_STEM, 48, 2, every, output, source, fill)
 
 
 if __name__ == "__main__":

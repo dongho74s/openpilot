@@ -128,6 +128,8 @@ class FontWeight(StrEnum):
   ROMAN = "Inter-Regular.fnt" if BIG_UI else "WantedSans-SemiBold.fnt"
   DISPLAY = "KaiGenGothicKR-Bold.fnt" if BIG_UI else "WantedSans-SemiBold.fnt"
   KOREAN = "KaiGenGothicKR-Bold.fnt" if BIG_UI else "WantedSans-KR-SemiBold.fnt"
+  # C4: every modern Hangul syllable, loaded on first use (KOREAN has KS X 1001's 2,350; process_wanted.py)
+  KOREAN_ALL = "KaiGenGothicKR-Bold.fnt" if BIG_UI else "WantedSans-KR-All-SemiBold.fnt"
 
 
 class TextAlignment(IntEnum):
@@ -152,7 +154,7 @@ def font_fallback(font: rl.Font, text: str | bytes | None = None) -> rl.Font:
       text = text.decode("utf-8", errors="replace")
     if not isinstance(text, str) or not text:
       return font
-    weights = [w for w in (FontWeight.KOREAN, FontWeight.UNIFONT) if gui_app.has_font(w)]
+    weights = [w for w in (FontWeight.KOREAN, FontWeight.KOREAN_ALL, FontWeight.UNIFONT) if gui_app.has_font(w)]
 
     def pick(text: str):   # no rl.Font annotation: pyray's Font is a function, `Font | None` raises
       if gui_app.font_supports_text(font, text):
@@ -323,7 +325,8 @@ def _make_framebuffer_reader():
   return read_framebuffer
 
 
-LAZY_FONTS = (FontWeight.UNIFONT,)
+# Loaded the first time text needs them (font / font_fallback). On the big UI KOREAN_ALL is KOREAN itself.
+LAZY_FONTS = tuple(w for w in (FontWeight.KOREAN_ALL, FontWeight.UNIFONT) if w is not FontWeight.KOREAN)
 
 
 def release_glyph_images(font: rl.Font) -> None:
@@ -1092,7 +1095,7 @@ class GuiApplication:
     # Bootstrap UIs run before SCons has generated the large multilingual font
     # atlases. Let them load only the small set they actually render.
     if font_weights is None:
-      # Unifont (CJK, 32 MB of GPU memory) is loaded only once some text needs it (font / font_fallback)
+      # The full Hangul atlas and unifont (64 and 32 MB of GPU memory) load only once some text needs them
       weights = tuple(fw for fw in FontWeight if fw not in LAZY_FONTS)
       self._lazy_fonts.update(fw for fw in LAZY_FONTS if (FONT_DIR / fw).exists())
     else:
@@ -1131,7 +1134,7 @@ class GuiApplication:
       return rl.load_font(font_path.as_posix())
 
     try:
-      font_size = 16 if font_weight == FontWeight.UNIFONT else 48 if font_weight == FontWeight.KOREAN else 200
+      font_size = 16 if font_weight == FontWeight.UNIFONT else 48 if font_weight in (FontWeight.KOREAN, FontWeight.KOREAN_ALL) else 200
       codepoints = self._font_codepoints(font_weight)
       cp_buffer = rl.ffi.new("int[]", codepoints)
       cp_ptr = rl.ffi.cast("int *", cp_buffer)
@@ -1144,7 +1147,7 @@ class GuiApplication:
     codepoints = set(range(32, 127))
     # Match the common symbols in the generated atlases (fonts/process.py).
     codepoints.update(map(ord, "–‑✓×°§•X⚙✕◀▶✔⌫⇧␣○●↳çêüñ–‑✓×°§•€£¥"))
-    if font_weight in (FontWeight.KOREAN, FontWeight.UNIFONT):
+    if font_weight in (FontWeight.KOREAN, FontWeight.KOREAN_ALL, FontWeight.UNIFONT):
       codepoints.update(range(0xAC00, 0xD7A4))
       codepoints.update(range(0x1100, 0x1200))
       codepoints.update(range(0x3130, 0x3190))
