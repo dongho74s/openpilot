@@ -54,6 +54,24 @@ class TestSoundd:
     expected = max(0.7, volume) if stage == 2 else 1.
     np.testing.assert_allclose(soundd.get_sound_data(4), samples * expected)
 
+  @pytest.mark.parametrize('adjust,current_volume,expected', [
+    (1.0, 0.1, 0.7),   # quiet cabin: voice floor applies
+    (2.0, 0.2, 1.0),   # adjust 200 reaches full scale, capped
+    (0.5, 0.05, 0.35), # floor scales with the user's adjust
+    (0.0, 0.0, 0.0),   # adjust 0 still mutes the voice
+    (1.0, 0.9, 0.9),   # loud cabin: ambient gain above the floor wins
+  ])
+  def test_voice_alert_gain_floor(self, adjust, current_volume, expected):
+    soundd = Soundd.__new__(Soundd)
+    soundd.current_alert = AudibleAlert.none
+    soundd.current_alert_type = ''
+    soundd.current_sound_frame = 0
+    soundd.current_volume = current_volume
+    soundd.soundVolumeAdjust = adjust
+    soundd.loaded_sounds = {AudibleAlert.laneChange: np.ones(4, dtype=np.float32)}
+    soundd.update_alert(AudibleAlert.laneChange)
+    np.testing.assert_allclose(soundd.get_sound_data(4), expected)
+
   @pytest.mark.parametrize('volume', [0., 0.2, 0.9, 1.5])
   @pytest.mark.parametrize('alert', [AudibleAlert.promptDistracted, AudibleAlert.warningImmediate, AudibleAlert.prompt])
   def test_non_dm_sounds_keep_normal_volume(self, volume, alert):

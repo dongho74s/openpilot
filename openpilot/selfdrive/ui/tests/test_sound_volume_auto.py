@@ -30,7 +30,7 @@ def soundd(request):
   tree = ast.parse(path.read_text())
   namespace = {"math": math, "np": np, "AudibleAlert": AudibleAlert,
                "HARDWARE": SimpleNamespace(get_device_type=lambda: request.param)}
-  constants = {"MAX_VOLUME", "MIN_VOLUME", "AMBIENT_DB", "DB_SCALE", "VOLUME_BASE"}
+  constants = {"MAX_VOLUME", "MIN_VOLUME", "AMBIENT_DB", "DB_SCALE", "VOLUME_BASE", "VOICE_VOLUME_FLOOR", "VOICE_ALERTS"}
   # Include the real C4-specific ambient threshold and curve base as well.
   nodes = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in constants for t in n.targets)]
   nodes += [n for n in tree.body if isinstance(n, ast.If) and any(isinstance(b, ast.Assign) and
@@ -46,8 +46,9 @@ def soundd(request):
   obj.current_alert_type = ""
   obj.current_volume = namespace["MIN_VOLUME"]
   obj.current_sound_frame = 0
+  obj.soundVolumeAdjust = 1.0
   samples = np.array([.1, -.2, .3, -.4], dtype=np.float32)
-  obj.loaded_sounds = dict.fromkeys((AudibleAlert.prompt, AudibleAlert.promptDistracted, AudibleAlert.warningImmediate), samples)
+  obj.loaded_sounds = dict.fromkeys((AudibleAlert.prompt, AudibleAlert.promptDistracted, AudibleAlert.warningImmediate, AudibleAlert.laneChange), samples)
   namespace["sound_list"] = dict.fromkeys(obj.loaded_sounds, ("unused", 1, 1.))
   return obj
 
@@ -66,6 +67,22 @@ def test_auto_and_existing_percent_gain_reach_pcm(soundd, db, setting, multiplie
   assert soundd.current_volume == pytest.approx(soundd.calculate_volume(db) * multiplier)
   soundd.current_alert = AudibleAlert.prompt
   np.testing.assert_allclose(soundd.get_sound_data(4), soundd.loaded_sounds[AudibleAlert.prompt] * soundd.current_volume)
+
+
+@pytest.mark.parametrize("setting,db,expected", [
+  (100, 28, .7),   # typical driving cabin level: voice floor applies
+  (200, 28, 1.),   # max user setting reaches full scale, capped
+  (50, 28, .35),   # floor scales with the user's adjust
+  (0, 28, 0.),     # mute still mutes the voice
+  (-1, 28, .7),    # auto behaves as 100
+  (100, 60, 1.),   # loud cabin: ambient gain above the floor wins
+])
+def test_voice_alert_gain_floor(soundd, setting, db, expected):
+  soundd.setting = setting
+  for _ in range(1000):
+    soundd.update_volume(Noise(db))
+  soundd.current_alert = AudibleAlert.laneChange
+  np.testing.assert_allclose(soundd.get_sound_data(4), soundd.loaded_sounds[AudibleAlert.laneChange] * expected)
 
 
 def test_live_switch_and_ambient_filter_do_not_learn_the_alert_itself(soundd):

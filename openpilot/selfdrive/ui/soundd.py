@@ -21,6 +21,12 @@ SAMPLE_RATE = 48000
 SAMPLE_BUFFER = 4096 # (approx 100ms)
 MAX_VOLUME = 1.0
 MIN_VOLUME = 0.1
+# Spoken guidance gain floor (times SoundVolumeAdjust/100). The ambient
+# mapping below sits near its floor in this car (weighted dB ~25-28 while
+# driving -> gain ~0.1), so even SoundVolumeAdjust=200 left the voice
+# buried under road noise (route 173, 2026-12-12). Voice alerts play at
+# at least this fraction of full scale; 0 adjust still mutes.
+VOICE_VOLUME_FLOOR = 0.7
 SELFDRIVE_STATE_TIMEOUT = 5 # 5 seconds
 FILTER_DT = 1. / (micd.SAMPLE_RATE / micd.FFT_SAMPLES)
 
@@ -187,6 +193,8 @@ def linear_resample(samples, original_rate, new_rate):
 
 
 class Soundd:
+  soundVolumeAdjust = 1.0
+
   def __init__(self):
     self.params = Params()
     self.soundVolumeAdjust = 1.0
@@ -281,7 +289,10 @@ class Soundd:
           current_sound_frame = 0
           loops += 1
 
-    return ret * dm_warning_volume(alert, alert_type, volume)
+    gain = dm_warning_volume(alert, alert_type, volume)
+    if alert in VOICE_ALERTS:
+      gain = min(MAX_VOLUME, max(gain, VOICE_VOLUME_FLOOR * self.soundVolumeAdjust))
+    return ret * gain
 
   def callback(self, data_out: np.ndarray, frames: int, time, status) -> None:
     if status:
