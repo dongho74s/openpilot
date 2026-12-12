@@ -2929,15 +2929,15 @@ class ClusterUiRenderer(Layout2DrawMixin):
         dest = projection.dest
         video = projection.video_dest
         font_size = max(14., self.height / DESIGN_HEIGHT * 17.)
-        colors = {'red': (255, 65, 65), 'green': (50, 255, 120), 'unknown': (255, 210, 65)}
-        letters = {'red': 'R', 'green': 'G', 'unknown': '?'}
+        colors = {'red': (255, 65, 65), 'yellow': (255, 200, 40), 'green': (50, 255, 120), 'unknown': (255, 210, 65)}
+        letters = {'red': 'R', 'yellow': 'Y', 'green': 'G', 'unknown': '?'}
         visible = 0
         for track in tracks:
             x, y, w, h = project_box(track['box'], (video.x, video.y, video.width, video.height))
             if x+w < dest.x or y+h < dest.y or x > dest.x+dest.width or y > dest.y+dest.height:
                 continue
             visible += 1
-            color = colors[track['state']]
+            color = colors.get(track['state'], colors['unknown'])
             if track.get('held'):
                 color = tuple(int(c * .65) for c in color)
             # Padding improves visibility without hiding the tiny lamp itself.
@@ -2947,7 +2947,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
             label_x = max(dest.x+4, min(x, dest.x+dest.width-90))
             label_y = max(dest.y+font_size*2, y-font_size*.7)
             qualifier = '~' if track.get('held') else '?' if track['state'] != 'unknown' and not track['confirmed'] else ''
-            self._draw_text_with_stroke(f"{letters[track['state']]}{qualifier}", label_x, label_y,
+            self._draw_text_with_stroke(f"{letters.get(track['state'], '?')}{qualifier}", label_x, label_y,
                                         font_size, color, (0, 0, 0), 2)
         caption = f"신호 후보 {visible}" if self.language == CLUSTER_LANGUAGE_KO else f"SIGNAL CANDIDATES {visible}"
         if any(t.get('held') for t in tracks):
