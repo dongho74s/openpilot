@@ -523,6 +523,7 @@ static safety_config gm_init(uint16_t param) {
 
   static const CanMsg GM_CAM_LONG_TX_MSGS[] = {{0x180, 0, 4}, {0x315, 0, 5}, {0x2CB, 0, 8}, {0x370, 0, 6}, {0x200, 0, 6}, {0x1E1, 0, 7},  // pt bus
                                                {0x241, 0, 8}, {0x101, 0, 8},  // BCM diagnostics (DeviceControl turn signals)
+                                               {0x7DF, 0, 8}, {0x760, 0, 8}, {0x7E0, 0, 8}, {0x7E1, 0, 8},  // UDS diagnostics probe (functional/EBCM/ECM/TCM)
                                                {0x184, 2, 8}};  // camera bus
 
   // Traverse SDGM/SASCM harness: brake only on camera CAN, never on powertrain CAN.
@@ -568,6 +569,7 @@ static safety_config gm_init(uint16_t param) {
 
   static const CanMsg GM_CAM_TX_MSGS[] = {{0x180, 0, 4}, {0x200, 0, 6}, {0x1E1, 0, 7},  // pt bus
                                           {0x241, 0, 8}, {0x101, 0, 8},  // BCM diagnostics (DeviceControl turn signals)
+                                               {0x7DF, 0, 8}, {0x760, 0, 8}, {0x7E0, 0, 8}, {0x7E1, 0, 8},  // UDS diagnostics probe (functional/EBCM/ECM/TCM)
                                           {0x1E1, 2, 7}, {0x184, 2, 8}};  // camera bus
 
   // StarPilot's GM_CAM_BOLT_2022_PEDAL_FRICTION_TX_MSGS without 0x3D1, which openpilot never sends for this car
