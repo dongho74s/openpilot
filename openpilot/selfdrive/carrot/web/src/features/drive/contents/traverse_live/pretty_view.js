@@ -949,7 +949,7 @@ export class PrettyRenderer {
     const items = [];
     if (data.outsideC !== null && data.outsideC !== undefined) items.push(['thermo', `${data.outsideC.toFixed(1)}°C`]);
     if (data.fuelPct !== null && data.fuelPct !== undefined) items.push(['fuel', `연료 ${M.roundHalfUp(data.fuelPct)}%`]);
-    // last (drawn first, closest to the clock): the NAVI badge — red for external nav, purple for vehicle nav
+    // last (drawn first, closest to the clock): the purple vNAVI badge for vehicle nav (external nav shows none)
     if (data.naviStatus) items.push(['navi', data.naviStatus.label, M.naviStatusColor(data.naviStatus.mode), 'semibold']);
     return items;
   }
@@ -990,7 +990,7 @@ export class PrettyRenderer {
     this.chipBottom = chipY + 40;
   }
   /** The HUD's top-right status: the outside temperature with its thermometer, then the clock, right-aligned.
-   * Items carry an optional [color, weight] (the NAVI badge's red/purple and semibold); the rest stay fg2/medium. */
+   * Items carry an optional [color, weight] (the vNAVI badge's purple and semibold); the rest stay fg2/medium. */
   statusLine(items, clock, right, cy, pal) {
     const p = this.p;
     let x = right;

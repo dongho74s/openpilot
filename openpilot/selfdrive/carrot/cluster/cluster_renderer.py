@@ -1061,11 +1061,11 @@ def vehicle_metric_color(vehicle: VehicleBox, theme: ClusterTheme, source_color_
 def navi_label_color(navi_color_mode: int) -> tuple[int, int, int]:
   """Colour of the NAVI status label in the top bar.
 
-  Vehicle navigation (mode 3) stays purple (VEHICLE_NAVI). External
-  navigation (NOO, mode 4) is red so the driver can tell at a glance that
-  the phone navigation is feeding the car.
+  Only the vehicle-navigation vNAVI label (mode 3, purple VEHICLE_NAVI)
+  is drawn; the red external-navigation NAVI label was removed at the
+  owner's request (2026-12-12).
   """
-  return VEHICLE_NAVI if navi_color_mode == 3 else RED
+  return VEHICLE_NAVI
 
 
 def vehicle_source_base(source: str) -> str:
@@ -6062,15 +6062,15 @@ class ClusterUiRenderer(Layout2DrawMixin):
                 2,
                 anchor="center",
             )
-        # The NAVI badge follows verified navigation data only (state.external_nav_active,
-        # gated in cluster_live on carrot_serv's selected source and live data). A merely
-        # connected nav dashboard must not light it on its own: the phone can be linked
-        # while its nav app is closed (user report 2026-12-11).
+        # Only the purple vehicle-navigation vNAVI badge is drawn. The red
+        # external-navigation NAVI badge was removed at the owner's request
+        # (2026-12-12); navigation_status_presentation still reports mode 4
+        # for external nav (the mici HUD uses it), so filter it out here.
         navi_status = navigation_status_presentation(
             getattr(state, "vehicle_navi_available", False),
             state.external_nav_active,
         )
-        if navi_status is not None:
+        if navi_status is not None and navi_status[1] == 3:
             navi_label, navi_color_mode = navi_status
             self._draw_text_with_stroke(
                 navi_label,

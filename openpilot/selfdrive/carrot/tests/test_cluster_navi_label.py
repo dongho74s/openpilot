@@ -1,7 +1,8 @@
-"""NAVI status label colour on the external monitor (cluster).
+"""NAVI status label on the external monitor (cluster).
 
-External navigation (NOO, mode 4) shows a red NAVI label; vehicle
-navigation (mode 3) stays purple (VEHICLE_NAVI).
+Only vehicle navigation (mode 3) shows a label, purple vNAVI
+(VEHICLE_NAVI). The red external-navigation NAVI label was removed at
+the owner's request (2026-12-12).
 
 Kept in its own file because test_cluster_display.py currently cannot be
 collected on this checkout: it imports ClusterVehicleSlotsParamReader from
@@ -22,14 +23,11 @@ import cluster_renderer
 from cluster_renderer import ClusterUiRenderer
 
 
-def test_navi_label_color_is_red_for_external_navigation():
-  # NOO (external navigation, mode 4) shows a red NAVI label; vehicle
-  # navigation (mode 3) stays purple.
-  assert cluster_renderer.navi_label_color(4) == cluster_renderer.RED
+def test_navi_label_color_is_purple_for_vehicle_navigation():
   assert cluster_renderer.navi_label_color(3) == cluster_renderer.VEHICLE_NAVI
 
 
-def test_center_clock_draws_red_navi_label_for_external_navigation():
+def test_center_clock_draws_no_navi_label_for_external_navigation():
   renderer = ClusterUiRenderer(screen_mode=0, panel_layout=1)
   calls = []
   renderer._draw_text_with_stroke = lambda *args, **_kwargs: calls.append(args)
@@ -42,9 +40,7 @@ def test_center_clock_draws_red_navi_label_for_external_navigation():
   )
   renderer._draw_center_clock(state)
 
-  navi_calls = [c for c in calls if c[0] == "NAVI"]
-  assert len(navi_calls) == 1
-  assert navi_calls[0][4] == cluster_renderer.RED
+  assert [c for c in calls if c[0] in ("NAVI", "vNAVI")] == []
 
 
 def test_center_clock_keeps_purple_vnavi_label_for_vehicle_navigation():

@@ -193,13 +193,13 @@ test("route from Carrot Navi first (apps without Navdy, TMAP Bridge), carrotMan 
   assert.equal(prettyInput(alone, t + 0.05, [], 0).guidance.turnDistance, 640);
 });
 
-test("the top-right NAVI badge: external nav red first, vehicle nav purple, none when disconnected", () => {
-  // the label itself, mirroring the cluster's navigation_status_presentation
-  assert.deepEqual(M.naviStatusLabel(true, false), { label: 'NAVI', mode: 4 });
+test("the top-right NAVI badge: vehicle nav purple only, external nav none", () => {
+  // the red external-navigation NAVI badge was removed (owner request 2026-12-12)
+  assert.equal(M.naviStatusLabel(true, false), null);
   assert.deepEqual(M.naviStatusLabel(false, true), { label: 'vNAVI', mode: 3 });
-  assert.deepEqual(M.naviStatusLabel(true, true), { label: 'NAVI', mode: 4 });
+  assert.equal(M.naviStatusLabel(true, true), null);
   assert.equal(M.naviStatusLabel(false, false), null);
-  assert.deepEqual(M.naviStatusColor(4), [222, 72, 64, 1]);   // cluster RED
+  assert.equal(M.naviStatusColor(4), null);
   assert.deepEqual(M.naviStatusColor(3), [199, 125, 255, 1]); // cluster VEHICLE_NAVI (vision token #c77dff)
   assert.equal(M.naviStatusColor(0), null);
 
@@ -215,18 +215,18 @@ test("the top-right NAVI badge: external nav red first, vehicle nav purple, none
   // closed, so the badge needs live navigation data, not the link (user report 2026-12-11)
   st.onCarrotNavi(navi({ navigationStatus: { guidanceActive: false, routePresent: false }, guidanceCurrent: { present: false } }), t);
   assert.equal(prettyInput(st, t + 0.05, [], 0).naviStatus, null);
-  // carrotMan's active navigation is external nav too (Navdy, or network input)
+  // carrotMan's active navigation is external nav too (Navdy, or network input): no badge
   st.onCarrotNavi(navi({ connected: false }), t);
   st.onCarrotMan({ activeCarrot: 1, externalNavigationActive: true }, t);
-  assert.deepEqual(prettyInput(st, t + 0.05, [], 0).naviStatus, { label: 'NAVI', mode: 4 });
+  assert.equal(prettyInput(st, t + 0.05, [], 0).naviStatus, null);
   st.onCarrotMan({ activeCarrot: 3 }, t);
-  assert.deepEqual(prettyInput(st, t + 0.05, [], 0).naviStatus, { label: 'NAVI', mode: 4 });
+  assert.equal(prettyInput(st, t + 0.05, [], 0).naviStatus, null);
   // vehicle nav alone is the purple vNAVI
   st.onCarrotMan({ activeCarrot: 0, vehicleNaviAvailable: true }, t);
   assert.deepEqual(prettyInput(st, t + 0.05, [], 0).naviStatus, { label: 'vNAVI', mode: 3 });
-  // external wins when both are on
+  // external active suppresses the badge even when vehicle nav is available
   st.onCarrotMan({ activeCarrot: 0, externalNavigationActive: true, vehicleNaviAvailable: true }, t);
-  assert.deepEqual(prettyInput(st, t + 0.05, [], 0).naviStatus, { label: 'NAVI', mode: 4 });
+  assert.equal(prettyInput(st, t + 0.05, [], 0).naviStatus, null);
   // nothing connected, and nothing from a stale carrotMan
   st.onCarrotMan({ activeCarrot: 0 }, t);
   assert.equal(prettyInput(st, t + 0.05, [], 0).naviStatus, null);
@@ -234,7 +234,7 @@ test("the top-right NAVI badge: external nav red first, vehicle nav purple, none
   assert.equal(prettyInput(st, t + 5, [], 0).naviStatus, null);
 });
 
-test("the status line draws the NAVI badge red, left of the clock", async () => {
+test("the status line draws the vNAVI badge purple, left of the clock", async () => {
   const { PrettyRenderer } = await import("../src/features/drive/contents/traverse_live/pretty_view.js");
   const calls = [];
   const r = Object.create(PrettyRenderer.prototype);
@@ -244,20 +244,16 @@ test("the status line draws the NAVI badge red, left of the clock", async () => 
   };
   r.icon = () => false; r.thermoIcon = () => {};
   const pal = { fg: [255, 255, 255], fg2: [180, 180, 180] };
-  const data = { outsideC: 21.5, fuelPct: 60, clock: '2:05', naviStatus: { label: 'NAVI', mode: 4 } };
+  const data = { outsideC: 21.5, fuelPct: 60, clock: '2:05', naviStatus: { label: 'vNAVI', mode: 3 } };
   r.statusLine(r.statusItems(data), data.clock, 1900, 30, pal);
-  const navi = calls.find((c) => c.v === 'NAVI');
-  assert.ok(navi, 'NAVI is drawn');
-  assert.deepEqual(navi.color, [222, 72, 64, 1]);   // cluster RED
+  const navi = calls.find((c) => c.v === 'vNAVI');
+  assert.ok(navi, 'vNAVI is drawn');
+  assert.deepEqual(navi.color, [199, 125, 255, 1]);   // cluster VEHICLE_NAVI
   assert.equal(navi.weight, 'semibold');
   assert.equal(navi.anchor, 'right');
   assert.equal(navi.size, 20);
   // closest to the clock: drawn first among the items, right after the clock
-  assert.deepEqual(calls.map((c) => c.v), ['2:05', 'NAVI', '연료 60%', '21.5°C']);
-  // the vehicle nav draws the purple vNAVI instead
-  calls.length = 0;
-  r.statusLine(r.statusItems({ ...data, naviStatus: { label: 'vNAVI', mode: 3 } }), data.clock, 1900, 30, pal);
-  assert.deepEqual(calls.find((c) => c.v === 'vNAVI').color, [199, 125, 255, 1]);   // cluster VEHICLE_NAVI
+  assert.deepEqual(calls.map((c) => c.v), ['2:05', 'vNAVI', '연료 60%', '21.5°C']);
   // no nav: no badge, the other items still draw
   calls.length = 0;
   r.statusLine(r.statusItems({ outsideC: 21.5, clock: '2:05', naviStatus: null }), '2:05', 1900, 30, pal);
