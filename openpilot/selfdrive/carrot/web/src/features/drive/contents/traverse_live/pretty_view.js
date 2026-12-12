@@ -1074,8 +1074,10 @@ export class PrettyRenderer {
   }
   // The lane guidance strip inside the navi card: cells left to right across
   // the card's inner width, distance to the guidance point at the right.
-  laneStrip(laneGuidance, x0, y0, inner, pal) {
+  laneStrip(laneGuidance, x0, y0, inner, pal, backing = false) {
     const p = this.p, cells = laneGuidance.cells, h = 40, gap = 4;
+    // over a map picture the strip needs its own dark backing to stay readable
+    if (backing) p.rounded(x0 - 10, y0 - 8, inner + 20, h + 16, 12, 'rgba(8,12,18,0.82)', pal.cardLine);
     const distText = laneGuidance.distanceM > 0 ? M.formatTurnDistance(laneGuidance.distanceM).join(' ') : '';
     const distW = distText ? p.measure(distText, 20, 'semibold') + 12 : 0;
     const cellW = Math.min(52, (inner - distW - gap * (cells.length - 1)) / cells.length);
@@ -1210,6 +1212,11 @@ export class PrettyRenderer {
       bottom.addColorStop(1, M.css(pal.bg0, 0.94));
       ctx.fillStyle = bottom; ctx.fillRect(x0, statsTop - fade, w, y0 + h - statsTop + fade);
       this.statRow(this.naviStats(view, data), x0 + 18, y0 + h - value - 34, w - 36, pal, value, { labelSize: 12, unitSize: 12, gap: 13 });
+      // lane guidance strip just above the remainder band, on its own backing
+      // over the map (owner request 2026-12-12: every driving screen)
+      if (data.laneGuidance?.cells?.length) {
+        this.laneStrip(data.laneGuidance, x0 + 28, statsTop - 62, w - 56, pal, true);
+      }
     }
     ctx.restore();
     p.rounded(x0, y0, w, h, r, null, pal.cardLine);
@@ -1412,6 +1419,9 @@ export class PrettyRenderer {
       const card = { x: c.x, y: top, w: c.w, h: lineY - 36 * t - top };
       this.mapPanel(card, data.map, pal, t);
       if (nav) this.turnBanner(card.x + 10 * t, card.y + 10 * t, Math.min(card.w - 20 * t, 400 * t), view, g, pal, t);
+      if (nav && data.laneGuidance?.cells?.length) {
+        this.laneStrip(data.laneGuidance, card.x + 22 * t, card.y + card.h - 62 * t, card.w - 44 * t, pal, true);
+      }
       this.summaryRow(remainder || [head[0], head[1], auto], c.x + 4 * t, lineY, c.w - 8 * t, pal, t);
     } else {
       // no map: one column of cards in one style, the next turn (or this drive) first, then the car
@@ -1438,9 +1448,15 @@ export class PrettyRenderer {
   }
   /** The next turn and the remainder in a short card. Returns its bottom. */
   compactNavCard(x, y, w, view, data, pal, t) {
-    const pad = 18 * t, h = 160 * t;
+    const pad = 18 * t;
+    const laneStrip = data.laneGuidance?.cells?.length ? data.laneGuidance : null;
+    const h = (laneStrip ? 212 : 160) * t;
     this.softCard(x, y, w, h, pal, t);
-    const by = this.turnBlock(x + pad, y + pad, w - pad * 2, view, data.guidance, pal, t, 56 * t, 36 * t);
+    let by = this.turnBlock(x + pad, y + pad, w - pad * 2, view, data.guidance, pal, t, 56 * t, 36 * t);
+    if (laneStrip) {
+      this.laneStrip(laneStrip, x + pad, by + 2 * t, w - pad * 2, pal);
+      by += 52 * t;
+    }
     this.summaryRow(this.naviStats(view, data), x + pad, by + 20 * t, w - pad * 2, pal, t);
     return y + h;
   }
@@ -1608,6 +1624,10 @@ export class PrettyRenderer {
       y += tile + 14 * t;
       this.bar(c.x, y, c.w, 4 * t, view.turnProgress, pal.line, pal.accent);
       y += 18 * t;
+      if (data.laneGuidance?.cells?.length) {
+        this.laneStrip(data.laneGuidance, c.x, y, c.w, pal);
+        y += 52 * t;
+      }
     }
     const lineY = c.y + c.h - 34 * t;
     const remainder = nav ? this.naviStats(view, data) : null;

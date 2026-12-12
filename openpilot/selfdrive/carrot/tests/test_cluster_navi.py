@@ -1326,3 +1326,30 @@ def test_navi_lane_cells_recommended_and_current():
   )
   assert navi_lane_cells(hidden) == ()
   assert navi_lane_cells(None) == ()
+
+
+def test_lane_strip_lane_selection_for_every_driving_screen():
+  # _navi_lane_info is the shared gate every screen mode draws through:
+  # current lane first, then nearest ahead, nothing when hidden/absent.
+  meta = NaviItemMeta(sequence=1, source_timestamp_ms=0, received_mono_s=0.0)
+  current = NaviLaneInfo(meta=meta, count=4, distance_m=46, visible=True, lane_play=False,
+                         current_lane=3, turn_code=-1, turn_info=(2, 2, 10, 32), available=(0, 0, 10, 0))
+  ahead = replace(current, distance_m=300)
+  hidden = replace(current, visible=False)
+  state = lambda navi: SimpleNamespace(navi_live=navi)
+  navi = lambda cur, aheads=(): SimpleNamespace(lane_current=cur, lane_ahead=aheads)
+  assert ClusterUiRenderer._navi_lane_info(state(navi(current, (ahead,)))) is current
+  assert ClusterUiRenderer._navi_lane_info(state(navi(None, (ahead,)))) is ahead
+  assert ClusterUiRenderer._navi_lane_info(state(navi(hidden))) is None
+  assert ClusterUiRenderer._navi_lane_info(state(navi(None))) is None
+  assert ClusterUiRenderer._navi_lane_info(state(None)) is None
+
+
+def test_lane_strip_drawn_by_layout2_and_navi_dashboard_paths():
+  # The 3-panel layout (modes 8/9) and the navi dashboard (mode 6) draw the
+  # strip through the same helper as the driving HUD; a bare probe records it.
+  calls = []
+  probe = object.__new__(ClusterUiRenderer)
+  probe._draw_navi_lane_strip_for_state = lambda state, **kw: calls.append(kw)
+  probe._l2_lane_strip(SimpleNamespace(), None)
+  assert calls == [{"center_x": 960.0, "y": 78.0, "cell_h": 44.0}]

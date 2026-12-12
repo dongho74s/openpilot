@@ -988,3 +988,18 @@ test("lane guidance cells carry directions, recommendation and our lane", () => 
     { cells: M.laneGuidanceCells(lane), distanceM: 46 });
   assert.equal(M.laneGuidanceFromCarrotNavi({ connected: false, laneCurrent: lane }), null);
 });
+
+test("the lane strip is drawn in every pretty layout, not just the navi card", () => {
+  const view = readFileSync(new URL("../src/features/drive/contents/traverse_live/pretty_view.js", import.meta.url), "utf8");
+  const body = (name) => {
+    const start = view.indexOf(`  ${name}(`);
+    assert.ok(start >= 0, `${name} exists`);
+    const rest = view.slice(start + 1);
+    const end = rest.search(/\n  [a-zA-Z]+\(/);
+    return end < 0 ? rest : rest.slice(0, end);
+  };
+  // wide navi card, wide map card, row map panel, row compact card, tablet/portrait way zone
+  for (const name of ["naviCard", "mapCard", "wayPanel", "compactNavCard", "zoneWay"]) {
+    assert.ok(body(name).includes("laneStrip("), `${name} draws the lane strip`);
+  }
+});

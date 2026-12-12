@@ -290,7 +290,7 @@ class Layout2DrawMixin:
       for name, fn in (("l2.background", self._l2_background), ("l2.scene", self._l2_scene),
                        ("l2.lead_label", self._l2_lead_label), ("l2.left", self._l2_left), ("l2.chip", self._l2_chip),
                        ("l2.road_info", self._l2_road_info), ("l2.status", self._l2_status), ("l2.card", self._l2_card),
-                       ("l2.alert", self._l2_alert)):
+                       ("l2.lane_strip", self._l2_lane_strip), ("l2.alert", self._l2_alert)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, pal))
     finally:
       rl.rl_pop_matrix()
@@ -396,6 +396,12 @@ class Layout2DrawMixin:
       self._l2_rect(x, cy - 9.0, 1.0, 18.0, pal.card_line)
       x += 1.0 + 12.0
       self._l2_runs([("차간", 18.0, pal.fg2, "medium"), (gap_text, 18.0, pal.fg, "semibold")], x, cy, gap=12.0)
+
+  def _l2_lane_strip(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    """TMAP-style lane guidance strip under the status chip, over the road
+    scene (owner request 2026-12-12: every driving screen). Drawn before the
+    alert banner so an alert still wins the space; nothing without lane data."""
+    self._draw_navi_lane_strip_for_state(state, center_x=960.0, y=78.0, cell_h=44.0)
 
   def _l2_road_info(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
     """The road the car is on and the destination, in turn, in the pill at the bottom centre (nothing without them).

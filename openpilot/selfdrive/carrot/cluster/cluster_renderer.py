@@ -5667,6 +5667,11 @@ class ClusterUiRenderer(Layout2DrawMixin):
                     DEBUG_PLOT_FULL_H,
                 )
                 self._profile_add("hud.debug_plot_full", profile_stage)
+                # Lane guidance strip in the free top of the left column,
+                # clear of the speed block below and the plot on the right.
+                self._draw_navi_lane_strip_for_state(
+                    state, center_x=250.0, y=24.0, cell_h=48.0, max_width=440.0,
+                )
                 self._draw_status_footer(state)
                 return
 
@@ -5838,20 +5843,29 @@ class ClusterUiRenderer(Layout2DrawMixin):
             self._draw_traffic_light_hud_for_state(state)
             self._profile_add("hud.traffic_light", profile_stage)
             # Lane guidance strip under the traffic light (owner request
-            # 2026-12-12, TMAP photo). The default screen already shows it in
-            # the navi panel, so only the other screen modes draw it here.
-            if screen_mode != CLUSTER_SCREEN_MODE_DEFAULT and state.navi_live is not None:
-                lane = state.navi_live.lane_current
-                if lane is None and state.navi_live.lane_ahead:
-                    lane = state.navi_live.lane_ahead[0]
-                if lane is not None and lane.visible:
-                    profile_stage = self._profile_start()
-                    self._draw_navi_lane_strip(
-                        lane,
-                        center_x=DESIGN_WIDTH * 0.5,
-                        y=TRAFFIC_LIGHT_HUD_CENTER_Y + 58.0,
+            # 2026-12-12, TMAP photo; every driving screen). The default
+            # screen already shows it in the navi panel, and the trip
+            # report is a parked screen, so those two skip it here.
+            if screen_mode not in (CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_TRIP_REPORT):
+                profile_stage = self._profile_start()
+                # Modes with a right-hand panel centre the strip on the road
+                # view instead, so the distance text is not covered by it.
+                center_x = (
+                    CAMERA_BACKGROUND_W * 0.5
+                    if screen_mode in (
+                        CLUSTER_SCREEN_MODE_DEBUG,
+                        CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
+                        CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
+                        CLUSTER_SCREEN_MODE_NAV_MODEL,
                     )
-                    self._profile_add("hud.navi_lane_strip", profile_stage)
+                    else DESIGN_WIDTH * 0.5
+                )
+                self._draw_navi_lane_strip_for_state(
+                    state,
+                    center_x=center_x,
+                    y=TRAFFIC_LIGHT_HUD_CENTER_Y + 58.0,
+                )
+                self._profile_add("hud.navi_lane_strip", profile_stage)
             profile_stage = self._profile_start()
             self._draw_turn_signal(
                 "left",
@@ -6290,6 +6304,14 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self._draw_navi_map_media(media)
         self._draw_navi_left_band(state, navi, media)
         self._draw_navi_right_band(navi, dashboard, media)
+        # Lane guidance strip in the left band's free space right of the
+        # speed/limit block (the map already carries TMAP's own lane image
+        # at its bottom, and the turn distance is in the left band, so no
+        # distance text here).
+        self._draw_navi_lane_strip_for_state(
+            state, center_x=385.0, y=262.0, cell_h=44.0, max_width=250.0,
+            show_distance=False,
+        )
 
     def _draw_navi_left_band(
         self,
@@ -7389,12 +7411,42 @@ class ClusterUiRenderer(Layout2DrawMixin):
             line(cx, bottom, cx, top + 4.0)
             head_at(cx, top + 4.0, 0.0, -1.0)
 
+    @staticmethod
+    def _navi_lane_info(state: ClusterUiState) -> NaviLaneInfo | None:
+        """The lane guidance to show: current first, then the nearest ahead.
+        None (no strip) unless guidance data is present and visible."""
+        navi = getattr(state, "navi_live", None)
+        if navi is None:
+            return None
+        lane = navi.lane_current
+        if lane is None and navi.lane_ahead:
+            lane = navi.lane_ahead[0]
+        return lane if lane is not None and lane.visible else None
+
+    def _draw_navi_lane_strip_for_state(
+        self,
+        state: ClusterUiState,
+        center_x: float,
+        y: float,
+        cell_h: float = 52.0,
+        max_width: float = 560.0,
+        show_distance: bool = True,
+    ) -> None:
+        lane = self._navi_lane_info(state)
+        if lane is not None:
+            self._draw_navi_lane_strip(
+                lane, center_x=center_x, y=y, cell_h=cell_h,
+                max_width=max_width, show_distance=show_distance,
+            )
+
     def _draw_navi_lane_strip(
         self,
         lane: NaviLaneInfo,
         center_x: float | None = None,
         y: float | None = None,
         cell_h: float = 52.0,
+        max_width: float = 560.0,
+        show_distance: bool = True,
     ) -> None:
         """TMAP-style lane guidance strip: one cell per lane with its direction
         arrows, the recommended lane(s) highlighted blue, our lane outlined."""
@@ -7404,7 +7456,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
         theme = self._current_theme()
         count = len(cells)
         gap = 5.0
-        cell_w = min(52.0, (560.0 - gap * (count - 1)) / count)
+        cell_w = min(52.0, (max_width - gap * (count - 1)) / count)
         total_w = cell_w * count + gap * (count - 1)
         if center_x is None:
             center_x = self._information_panel_x(NAVI_LIVE_PANEL_X) + NAVI_LIVE_PANEL_W * 0.5
@@ -7434,7 +7486,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
                     rl_color(WHITE),
                 )
             x += cell_w + gap
-        if lane.distance_m > 0:
+        if show_distance and lane.distance_m > 0:
             self._draw_text(
                 self._format_navi_distance(lane.distance_m),
                 center_x + total_w * 0.5 + 18.0,
