@@ -14,41 +14,52 @@ import threading
 from pathlib import Path
 
 JOURNAL_DROPIN = Path("/run/systemd/journald.conf.d/50-openpilot-ram.conf")
+JOURNAL_APPLIED = Path("/run/openpilot-ram-logs.applied")   # journald restarted with the setting in this boot
 JOURNAL_CONF = "[Journal]\nRuntimeMaxUse=16M\nRuntimeMaxFileSize=4M\nForwardToSyslog=no\n"
 RSYSLOG_UNITS = ("rsyslog.service", "syslog.socket")
 RSYSLOG_FILES = ("syslog", "kern.log", "auth.log", "user.log", "cron.log", "mail.log")
 TIMEOUT_S = 15
 
 
-def _sudo(run, *cmd: str, stdin: str | None = None) -> bool:
+def _rc(run, *cmd: str, stdin: str | None = None) -> int | None:
   try:
-    return run(["sudo", "-n", *cmd], input=stdin, capture_output=True, text=True, timeout=TIMEOUT_S).returncode == 0
+    return run(["sudo", "-n", *cmd], input=stdin, capture_output=True, text=True, timeout=TIMEOUT_S).returncode
   except (OSError, subprocess.SubprocessError):
-    return False
+    return None
 
 
-def limit_ram_logs(run=subprocess.run, dropin: Path = JOURNAL_DROPIN, var_log: str = "/var/log") -> list[str]:
-  """Returns what it changed. Safe to call again: the journal restarts only when its setting is not there yet."""
-  changed = []
+def _sudo(run, *cmd: str, stdin: str | None = None) -> bool:
+  return _rc(run, *cmd, stdin=stdin) == 0
+
+
+def _read(path: Path) -> str | None:
   try:
-    current = dropin.read_text()
+    return path.read_text()
   except OSError:
-    current = None
-  if current != JOURNAL_CONF:
+    return None
+
+
+def limit_ram_logs(run=subprocess.run, dropin: Path = JOURNAL_DROPIN, var_log: str = "/var/log",
+                   applied: Path = JOURNAL_APPLIED) -> list[str]:
+  """Returns what it changed. Safe to call again: journald restarts until one restart with the setting worked."""
+  changed = []
+  if _read(dropin) != JOURNAL_CONF or _read(applied) != JOURNAL_CONF:
     if (_sudo(run, "mkdir", "-p", str(dropin.parent)) and _sudo(run, "tee", str(dropin), stdin=JOURNAL_CONF) and
-        _sudo(run, "systemctl", "restart", "systemd-journald")):
+        _sudo(run, "systemctl", "restart", "systemd-journald") and _sudo(run, "tee", str(applied), stdin=JOURNAL_CONF)):
       changed.append("journal")
   _sudo(run, "journalctl", "--vacuum-size=16M")   # archived files over the new size
 
-  # --runtime: masked until the next boot only, so journald forwarding and AGNOS updates are left as they were
-  if _sudo(run, "systemctl", "mask", "--runtime", *RSYSLOG_UNITS):
-    _sudo(run, "systemctl", "stop", *RSYSLOG_UNITS)
+  # --runtime: masked until the next boot only, so journald forwarding and AGNOS updates are left as they were.
+  # The files go only once rsyslog has really stopped: deleting a file it still writes would keep the RAM in use.
+  _sudo(run, "systemctl", "mask", "--runtime", *RSYSLOG_UNITS)
+  _sudo(run, "systemctl", "stop", *RSYSLOG_UNITS)
+  if _rc(run, "systemctl", "is-active", "--quiet", "rsyslog.service") == 3:   # 3: not running
     changed.append("rsyslog")
-  names = []
-  for name in RSYSLOG_FILES:
-    names += ["-name", name, "-o", "-name", f"{name}.*", "-o"]
-  if _sudo(run, "find", var_log, "-maxdepth", "1", "-type", "f", "(", *names[:-1], ")", "-delete"):
-    changed.append("var_log")
+    names = []
+    for name in RSYSLOG_FILES:
+      names += ["-name", name, "-o", "-name", f"{name}.[0-9]*", "-o"]   # the file and logrotate's numbered copies
+    if _sudo(run, "find", var_log, "-maxdepth", "1", "-type", "f", "(", *names[:-1], ")", "-delete"):
+      changed.append("var_log")
   return changed
 
 

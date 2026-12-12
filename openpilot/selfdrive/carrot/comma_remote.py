@@ -7,12 +7,11 @@ import time
 HELPER = Path(__file__).resolve().parents[3] / 'tools/jetlink/setup_comma_remote.py'
 DIRECTORY = Path('/data/hl-comma-remote')   # setup_comma_remote.py: there only once it was installed
 UNIT = 'hl-comma-tailscaled.service'
-NOT_INSTALLED_S = 600.  # nothing to start (installing starts the service itself)
-RUNNING_S = 300.        # running: just look now and then
-RETRY_S = 30.
+INTERVAL_S = 30.
 
 # Each check used to run `sudo python3 setup_comma_remote.py start` every 30 s, installed or not: a 20-40 MB Python
-# start-up and three journal lines every time, on a comma 4 already near lowMemory (Traverse, 2026-12-13).
+# start-up and three journal lines every time, on a comma 4 already near lowMemory (Traverse, 2026-12-13). Now the
+# 30 s check is a file test and `systemctl is-active`; the helper runs only when the installed service is down.
 
 
 def unit_active(run=subprocess.run) -> bool:
@@ -22,27 +21,23 @@ def unit_active(run=subprocess.run) -> bool:
     return False
 
 
-def step(run=subprocess.run, installed=DIRECTORY.exists) -> float:
-  """One check; returns how long to wait before the next."""
-  if not installed():
-    return NOT_INSTALLED_S
-  if unit_active(run):
-    return RUNNING_S
+def step(run=subprocess.run, installed=DIRECTORY.exists) -> bool:
+  """One check; returns whether the helper had to be started."""
+  if not installed() or unit_active(run):
+    return False
   result = run(['sudo', '-n', sys.executable, str(HELPER), 'start'], capture_output=True, text=True, timeout=130)
   if result.returncode:
     print('Remote access service unavailable: ' + (result.stderr or result.stdout)[-800:], flush=True)
-    return RETRY_S
-  return RUNNING_S
+  return True
 
 
 def main():
   while True:
     try:
-      delay = step()
+      step()
     except (OSError, subprocess.SubprocessError) as error:
       print(f'Remote access check failed: {error}', flush=True)
-      delay = RETRY_S
-    time.sleep(delay)
+    time.sleep(INTERVAL_S)
 
 
 if __name__ == '__main__':
