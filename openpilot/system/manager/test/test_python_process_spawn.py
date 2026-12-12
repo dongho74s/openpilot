@@ -35,7 +35,7 @@ def test_start_uses_selected_context_and_does_not_duplicate_child(factories, spa
   selected.return_value.start.assert_called_once_with()
   unused.assert_not_called()
   if spawn:
-    ns['get_context'].assert_called_once_with('spawn')
+    ns['get_context'].assert_called_once_with('forkserver')
   else:
     ns['get_context'].assert_not_called()
 
@@ -83,3 +83,27 @@ def test_real_crash_restart_and_supervisor_responsiveness(tmp_path, legacy_fork)
   assert data['fork_callbacks'] == (2 if legacy_fork else 0)
   assert data['inherited_parent_state'] == [legacy_fork, legacy_fork]
   assert data['stopped']
+
+
+def test_forkserver_preloads_spawned_daemons_and_freezes_even_when_an_import_fails():
+  preload = Path(__file__).parents[1] / 'forkserver_preload.py'
+  tree = ast.parse(preload.read_text(encoding='utf-8'))
+  modules = ast.literal_eval(next(n.value for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == 'MODULES'))
+  config = ast.parse((Path(__file__).parents[1] / 'process_config.py').read_text(encoding='utf-8'))
+  spawned = {n.args[1].value for n in ast.walk(config) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == 'PythonProcess' and any(k.arg == 'spawn' and isinstance(k.value, ast.Constant)
+                                                      and k.value.value is True for k in n.keywords)}
+  assert modules[0] == 'openpilot.system.manager.manager'
+  assert set(modules[1:]) <= spawned and 'openpilot.selfdrive.carrot.carrot_man' in modules
+
+  code = "\n".join([
+    'import gc, sys, types',
+    'sys.modules["openpilot"] = types.ModuleType("openpilot")',
+    f'src = open({str(preload)!r}).read().replace("\\npreload()\\n", "\\n")',
+    'ns = {}',
+    'exec(src, ns)',
+    'print(ns["preload"](("json", "no_such_module_x")), gc.get_freeze_count() > 0)',
+  ])
+  result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30)
+  assert result.returncode == 0, result.stderr
+  assert result.stdout.strip() == "['no_such_module_x'] True"

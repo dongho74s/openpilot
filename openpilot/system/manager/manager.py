@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import datetime
+import gc
 import importlib
+import multiprocessing
+import multiprocessing.forkserver
 import os
 import signal
 import sys
@@ -141,6 +144,20 @@ def manager_init() -> UpdateStatus:
   # preimport all processes
   for p in managed_processes.values():
     p.prepare()
+
+  # Forked children share the preimported modules copy-on-write, but the first full collection in a child writes to
+  # every object it scans and so copies them all: hardwared, carrot_navi and modem grew from ~6 to 45-60 MB private
+  # each over a day (comma 4, 2026-12-13). Frozen objects are never scanned; one fork test copied 1 MB instead of 47.
+  gc.collect()
+  gc.freeze()
+
+  # spawn=True daemons are forked from the forkserver (PythonProcess). Starting it here lets its preload run during
+  # boot instead of holding up the first start, which waits for it; a failure here is retried at that start.
+  multiprocessing.set_forkserver_preload(['openpilot.system.manager.forkserver_preload'])
+  try:
+    multiprocessing.forkserver.ensure_running()
+  except Exception:
+    cloudlog.exception("forkserver start failed")
 
   return update_status
 

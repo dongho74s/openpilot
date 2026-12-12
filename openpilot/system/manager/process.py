@@ -184,8 +184,10 @@ class PythonProcess(ManagerProcess):
     self.launcher = launcher
     # spawn: True/False, or a callable asked at each start that spawns when it returns True. Forking the live manager
     # once the drive has started can leave it spinning in the kernel with no child (docs/kona_manager_restart_20261014.md)
+    # A spawned daemon is forked from the forkserver instead: a separate, idle interpreter that never runs the manager's
+    # loop and preloads these daemons' modules once, so they share them (forkserver_preload.py; ~160 MB on the comma 4)
     self.spawn = spawn
-    self.process_factory = get_context('spawn').Process if spawn is True else Process
+    self.process_factory = get_context('forkserver').Process if spawn is True else Process
     self.restart_if_crash = restart_if_crash
 
   def prepare(self) -> None:
@@ -209,7 +211,7 @@ class PythonProcess(ManagerProcess):
     name = self.name if "modeld" not in self.name else "MainProcess"
 
     cloudlog.info(f"starting python {self.module}")
-    factory = get_context('spawn').Process if callable(self.spawn) and self.spawn() else self.process_factory
+    factory = get_context('forkserver').Process if callable(self.spawn) and self.spawn() else self.process_factory
     self.proc = factory(name=name, target=self.launcher, args=(self.module, self.name))
     self.proc.start()
     self.shutting_down = False
