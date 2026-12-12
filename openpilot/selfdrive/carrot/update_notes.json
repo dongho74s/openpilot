@@ -2,6 +2,7 @@
   "version": 1,
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
+    {"commits": ["ab95a19f"], "ko": "콤마 메모리 부족 경고가 덜 뜨도록 램에 쌓이던 시스템 로그를 약 100 MB 줄였습니다. 젯슨·원격 접속 도우미가 10~30초마다 프로그램을 새로 띄우던 것도 필요할 때만 하도록 바꿨습니다.", "en": "Frees about 100 MB on the comma by keeping the system logs that lived in RAM small, and the Jetson and remote-access helpers now start programs only when needed instead of every 10-30 s, so the low-memory alert comes up less."},
     {
       "commits": ["97885102"],
       "ko": "오픈파일럿을 켜지 않고 세워 두거나 달릴 때 콤마 메모리가 시간당 약 47 MB씩 늘던 문제를 고쳤습니다(긴 주행 끝에 '메모리 부족' 경고가 뜨던 원인).",
