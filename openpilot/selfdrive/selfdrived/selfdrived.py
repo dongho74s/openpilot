@@ -152,6 +152,7 @@ class SelfdriveD:
     self.active = False
     self.mismatch_counter = 0
     self.cruise_mismatch_counter = 0
+    self.locationd_inputs_bad_since = None
     self.last_steering_pressed_frame = 0
     self.distance_traveled = 0
     self.last_functional_fan_frame = 0
@@ -601,8 +602,18 @@ class SelfdriveD:
         if model_starting and self.sm['livePose'].sensorsOK and self.sm['livePose'].posenetOK:
           if EventName.selfdriveInitializing not in self.events.names:
             self.events.add(EventName.selfdriveInitializing)
+        elif self.sm['livePose'].sensorsOK and self.sm['livePose'].posenetOK:
+          # A dropped camera frame under CPU contention flips inputsOK for a
+          # few frames; only soft-disable when it stays bad for 0.5s (50
+          # control frames), otherwise the alert flaps on every dropout.
+          if getattr(self, 'locationd_inputs_bad_since', None) is None:
+            self.locationd_inputs_bad_since = self.sm.frame
+          if self.sm.frame - self.locationd_inputs_bad_since >= 50:
+            self.events.add(EventName.locationdTemporaryError)
         else:
           self.events.add(EventName.locationdTemporaryError)
+      else:
+        self.locationd_inputs_bad_since = None
       if (self.sm.seen['liveParameters'] and not self.sm['liveParameters'].valid and cal_status == log.LiveCalibrationData.Status.calibrated
           and not TESTING_CLOSET and (not SIMULATION or REPLAY)):
         self.events.add(EventName.paramsdTemporaryError)

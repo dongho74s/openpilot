@@ -173,6 +173,33 @@ def test_pose_sensor_or_sanity_failure_is_not_relabelled_as_startup(field):
     assert EventName.posenetInvalid in state.events
 
 
+def test_brief_inputs_dropout_is_debounced_but_sustained_failure_disables():
+  check = load_policy()
+  state = drive(valid=True, healthy=True, settling=False, enabled=True)
+  state.sm['livePose'].inputsOK = False
+  # Brief dropout (dropped camera frame): no soft-disable yet.
+  for frame in (0, 25, 49):
+    state.sm.frame = frame
+    state.events.clear()
+    check(state)
+    assert EventName.locationdTemporaryError not in state.events
+  # Still bad at 0.5s: now it disables.
+  state.sm.frame = 50
+  state.events.clear()
+  check(state)
+  assert EventName.locationdTemporaryError in state.events
+  # Recovery resets the debounce, so the next brief dropout is forgiven again.
+  state.sm['livePose'].inputsOK = True
+  state.sm.frame = 51
+  state.events.clear()
+  check(state)
+  state.sm['livePose'].inputsOK = False
+  state.sm.frame = 52
+  state.events.clear()
+  check(state)
+  assert EventName.locationdTemporaryError not in state.events
+
+
 def test_settling_ends_five_seconds_after_loading_finishes():
   tree = ast.parse((ROOT / 'selfdrived.py').read_text(encoding='utf8'))
   method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == '_big_model_settling')

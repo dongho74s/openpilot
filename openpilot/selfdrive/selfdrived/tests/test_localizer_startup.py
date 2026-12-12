@@ -29,8 +29,9 @@ def localizer_check():
 def test_only_received_localizer_messages_raise_alerts(pose_seen, params_seen, expected):
   class Messages(dict):
     seen = {'livePose': pose_seen, 'liveParameters': params_seen}
+    frame = 0
 
-  sm = Messages(livePose=SimpleNamespace(posenetOK=False, inputsOK=False), liveParameters=SimpleNamespace(valid=False))
+  sm = Messages(livePose=SimpleNamespace(posenetOK=False, inputsOK=False, sensorsOK=False), liveParameters=SimpleNamespace(valid=False))
   state = SimpleNamespace(CP=SimpleNamespace(notCar=False), sm=sm, events=set())
   localizer_check()(state, log.LiveCalibrationData.Status.calibrated)
   assert state.events == expected
@@ -50,8 +51,9 @@ def test_only_received_localizer_messages_raise_alerts(pose_seen, params_seen, e
 def test_existing_localizer_alert_exemptions(not_car, calibrated, closet, simulation, replay, expected):
   class Messages(dict):
     seen = {'livePose': True, 'liveParameters': True}
+    frame = 0
 
-  sm = Messages(livePose=SimpleNamespace(posenetOK=False, inputsOK=False), liveParameters=SimpleNamespace(valid=False))
+  sm = Messages(livePose=SimpleNamespace(posenetOK=False, inputsOK=False, sensorsOK=False), liveParameters=SimpleNamespace(valid=False))
   state = SimpleNamespace(CP=SimpleNamespace(notCar=not_car), sm=sm, events=set())
   status = log.LiveCalibrationData.Status.calibrated if calibrated else log.LiveCalibrationData.Status.uncalibrated
   localizer_check()(state, status, closet, simulation, replay)
