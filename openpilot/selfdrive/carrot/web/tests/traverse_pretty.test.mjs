@@ -969,3 +969,22 @@ test("the smoother passes the road overlay through to the view, like the ego lam
   assert.deepEqual(s.update({ ...base, roadOverlay: null }, 0.05).roadOverlay, null);
   assert.deepEqual(s.update({ ...base, trafficLightHud: null }, 0.05).trafficLightHud, null);
 });
+
+test("lane guidance cells carry directions, recommendation and our lane", () => {
+  // The 2026-12-12 TMAP photo shape: left, left, left+straight highlighted,
+  // right; the car is in the third lane, 46 m to the intersection.
+  const lane = { present: true, visible: true, count: 4, distanceM: 46, currentLane: 3,
+    turnInfo: [2, 2, 10, 32], available: [0, 0, 10, 0] };
+  assert.deepEqual(M.laneGuidanceCells(lane), [
+    { dirs: ['left'], recommended: false, current: false },
+    { dirs: ['left'], recommended: false, current: false },
+    { dirs: ['left', 'straight'], recommended: true, current: true },
+    { dirs: ['right'], recommended: false, current: false },
+  ]);
+  assert.deepEqual(M.laneDirections(3), ['uturn', 'left']);
+  assert.deepEqual(M.laneDirections(40), ['straight', 'right']);
+  assert.deepEqual(M.laneGuidanceCells({ ...lane, visible: false }), []);
+  assert.deepEqual(M.laneGuidanceFromCarrotNavi({ connected: true, laneCurrent: lane }),
+    { cells: M.laneGuidanceCells(lane), distanceM: 46 });
+  assert.equal(M.laneGuidanceFromCarrotNavi({ connected: false, laneCurrent: lane }), null);
+});

@@ -28,6 +28,48 @@ MAX_ROAD_LIMIT_KPH = 200
 ROAD_LIMIT_STEP_KPH = 10
 
 
+# TMAP lane guidance direction bits (laneCurrent.turnInfo / available, per lane
+# from the left). turnInfo is every direction the lane allows, available is the
+# subset the route recommends. Verified against saved drives 2026-12-12:
+# left-turn guidance recommends bit 2, right-turn bit 32, right-fork bit 16,
+# straight bit 8; bit 1 only ever appears on the leftmost lane (U-turn).
+NAVI_LANE_DIRECTION_BITS = (
+    (1, "uturn"),
+    (2, "left"),
+    (8, "straight"),
+    (16, "right_side"),
+    (32, "right"),
+)
+
+
+def navi_lane_directions(turn_info: int) -> tuple[str, ...]:
+    """Direction names one lane allows, from its turnInfo bitmask."""
+    try:
+        value = int(turn_info)
+    except (TypeError, ValueError):
+        return ()
+    return tuple(name for bit, name in NAVI_LANE_DIRECTION_BITS if value & bit)
+
+
+def navi_lane_cells(lane: NaviLaneInfo | None) -> tuple[tuple[tuple[str, ...], bool, bool], ...]:
+    """Lane strip cells left to right: (directions, recommended, current).
+
+    Empty when there is no visible lane guidance to draw. current_lane is
+    1-based from the left as sent; out-of-range values mark no lane.
+    """
+    if lane is None or not lane.visible:
+        return ()
+    count = min(8, max(lane.count, len(lane.available), len(lane.turn_info)))
+    if count <= 0:
+        return ()
+    cells = []
+    for index in range(count):
+        turn_info = lane.turn_info[index] if index < len(lane.turn_info) else 0
+        recommended = index < len(lane.available) and lane.available[index] > 0
+        cells.append((navi_lane_directions(turn_info), recommended, lane.current_lane == index + 1))
+    return tuple(cells)
+
+
 def resolve_navi_speed_limit(
     base_limit_kph: int | None,
     base_source: str | None,

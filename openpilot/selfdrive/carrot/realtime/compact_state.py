@@ -81,6 +81,8 @@ NAVI_LANE_SCHEMA = (
   ("distanceM", "i32"),
   ("visible", "bool"),
   ("available", "i16_list"),
+  ("currentLane", "i16"),
+  ("turnInfo", "i16_list"),
 )
 
 NAVI_SPEED_SCHEMA = (

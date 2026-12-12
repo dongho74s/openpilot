@@ -832,6 +832,40 @@ export function guidanceFromCarrotNavi(cn) {
   };
 }
 const validKph = (v) => { const n = Number(v); return n > 0 && n < 200 ? Math.round(n) : null; };
+/** TMAP lane guidance direction bits (laneCurrent.turnInfo / available, per lane from the left):
+ * turnInfo is every direction the lane allows, available the subset the route recommends.
+ * Verified against saved drives 2026-12-12 (left guidance recommends bit 2, right bit 32,
+ * right fork bit 16, straight bit 8; bit 1 only on the leftmost lane, U-turn). */
+export const LANE_DIRECTION_BITS = [[1, 'uturn'], [2, 'left'], [8, 'straight'], [16, 'right_side'], [32, 'right']];
+export const laneDirections = (turnInfo) =>
+  LANE_DIRECTION_BITS.filter(([bit]) => (Math.trunc(Number(turnInfo) || 0) & bit) !== 0).map(([, name]) => name);
+
+/** Lane strip cells left to right from a decoded laneCurrent/laneAhead record:
+ * [{dirs, recommended, current}], empty when there is no visible lane guidance.
+ * currentLane is 1-based from the left as sent; out of range marks no lane. */
+export function laneGuidanceCells(lane) {
+  if (!lane?.present || !lane.visible) return [];
+  const turnInfo = Array.isArray(lane.turnInfo) ? lane.turnInfo : [];
+  const available = Array.isArray(lane.available) ? lane.available : [];
+  const count = Math.min(8, Math.max(Math.trunc(Number(lane.count) || 0), turnInfo.length, available.length));
+  if (count <= 0) return [];
+  return Array.from({ length: count }, (_, i) => ({
+    dirs: laneDirections(turnInfo[i]),
+    recommended: Number(available[i]) > 0,
+    current: Math.trunc(Number(lane.currentLane) || -1) === i + 1,
+  }));
+}
+
+/** The lane guidance to draw from a decoded carrotNavi state: laneCurrent, else the
+ * nearest laneAhead; {cells, distanceM} or null. */
+export function laneGuidanceFromCarrotNavi(cn) {
+  if (!cn?.connected) return null;
+  const lane = laneGuidanceCells(cn.laneCurrent).length ? cn.laneCurrent
+    : (Array.isArray(cn.laneAhead) ? cn.laneAhead.find((l) => laneGuidanceCells(l).length) : null);
+  if (!lane) return null;
+  return { cells: laneGuidanceCells(lane), distanceM: Math.max(0, Math.trunc(Number(lane.distanceM) || 0)) };
+}
+
 /** The speed of the camera (or average-speed section) ahead that a connected Carrot Navi reports, or null. */
 export function cameraLimitFromCarrotNavi(cn) {
   const sp = cn?.connected ? cn.speed : null;

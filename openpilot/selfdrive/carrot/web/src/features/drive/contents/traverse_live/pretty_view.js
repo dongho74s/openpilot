@@ -191,6 +191,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   // nothing (Navdy, or an app posting to carrot_man's 7713 with network input selected)
   const cn = st.cn && t - st.rx.carrotNavi < NAVI_FRESH_S ? st.cn : null;
   input.guidance = M.guidanceFromCarrotNavi(cn);
+  input.laneGuidance = M.laneGuidanceFromCarrotNavi(cn);
   const naviLimit = M.roadLimitFromCarrotNavi(cn);
   const cm = st.cm;
   if (cm && t - st.rx.carrotMan < NAVI_FRESH_S) {
@@ -1053,10 +1054,15 @@ export class PrettyRenderer {
     const road = p.ellipsize([g.mainText, M.turnLabel(g.turnInfo)].filter(Boolean).join(' · '), 24, 'medium', x0 + w - 30 - tx);
     p.text(road, tx, cy0 + 84, 24, pal.fg2, 'medium');
     this.bar(cx0, y0 + 148, inner, 6, view.turnProgress, pal.line, pal.accent);
+    // TMAP-style lane guidance strip (owner request 2026-12-12): one cell per
+    // lane with its direction arrows, recommended lane(s) blue, our lane
+    // outlined. Stats shift down while it is up.
+    const laneStrip = data.laneGuidance?.cells?.length ? data.laneGuidance : null;
+    if (laneStrip) this.laneStrip(laneStrip, cx0, y0 + 162, inner, pal);
     const [minutes, minUnit] = M.remainingMinutes(g.goalTime);
     const arrival = g.goalTime > 0 ? M.clock12(new Date(data.nowMs + g.goalTime * 1000)) : '--';
     this.statRow([['도착', arrival, ''], ['남은 거리', g.goalDistance > 0 ? (g.goalDistance / 1000).toFixed(1) : '--', 'km'],
-      ['남은 시간', g.goalTime > 0 ? minutes : '--', g.goalTime > 0 ? minUnit : '']], cx0, y0 + 182, inner, pal, 32);
+      ['남은 시간', g.goalTime > 0 ? minutes : '--', g.goalTime > 0 ? minUnit : '']], cx0, y0 + (laneStrip ? 218 : 182), inner, pal, 32);
     const footTop = y0 + h - 78;
     p.rect(cx0, footTop, inner, 1, pal.cardLine);
     const fy = footTop + 35;
@@ -1065,6 +1071,65 @@ export class PrettyRenderer {
       p.text('현재 제한속도', cx0 + 44, fy, 19, pal.fg2, 'regular');
     }
     if (g.source === 'navdy') p.text('나브디 경유 안내', x0 + w - 30, fy, 17, pal.fg2, 'regular', 'right');
+  }
+  // The lane guidance strip inside the navi card: cells left to right across
+  // the card's inner width, distance to the guidance point at the right.
+  laneStrip(laneGuidance, x0, y0, inner, pal) {
+    const p = this.p, cells = laneGuidance.cells, h = 40, gap = 4;
+    const distText = laneGuidance.distanceM > 0 ? M.formatTurnDistance(laneGuidance.distanceM).join(' ') : '';
+    const distW = distText ? p.measure(distText, 20, 'semibold') + 12 : 0;
+    const cellW = Math.min(52, (inner - distW - gap * (cells.length - 1)) / cells.length);
+    let x = x0;
+    for (const cell of cells) {
+      p.rounded(x, y0, cellW, h, 7, cell.recommended ? 'rgba(28,96,196,0.95)' : pal.pill,
+        cell.current ? pal.fg : pal.cardLine);
+      const dirs = cell.dirs.length ? cell.dirs : ['straight'];
+      const slotW = cellW / dirs.length;
+      dirs.forEach((dir, i) => this.laneArrow(dir, x + slotW * (i + 0.5), y0, h,
+        cell.recommended ? '#fff' : M.css(pal.fg3)));
+      if (cell.current) {
+        const ctx = this.ctx;
+        ctx.fillStyle = M.css(pal.fg);
+        ctx.beginPath();
+        ctx.moveTo(x + cellW / 2, y0 + h + 7);
+        ctx.lineTo(x + cellW / 2 - 6, y0 + h + 1);
+        ctx.lineTo(x + cellW / 2 + 6, y0 + h + 1);
+        ctx.closePath();
+        ctx.fill();
+      }
+      x += cellW + gap;
+    }
+    if (distText) p.text(distText, x0 + inner, y0 + h / 2, 20, pal.fg, 'semibold', 'right');
+  }
+  laneArrow(dir, cx, y0, h, color) {
+    const ctx = this.ctx;
+    ctx.strokeStyle = color; ctx.fillStyle = color;
+    ctx.lineWidth = 3.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const bottom = y0 + h - 7, top = y0 + 7, mid = y0 + h * 0.52;
+    const head = (x, y, dx, dy) => {
+      ctx.beginPath();
+      ctx.moveTo(x + dx * 6, y + dy * 6);
+      ctx.lineTo(x - dx * 2.4 - dy * 5, y - dy * 2.4 + dx * 5);
+      ctx.lineTo(x - dx * 2.4 + dy * 5, y - dy * 2.4 - dx * 5);
+      ctx.closePath();
+      ctx.fill();
+    };
+    const line = (pts) => {
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.stroke();
+    };
+    if (dir === 'left') { line([[cx + 4, bottom], [cx + 4, mid], [cx - 6, mid]]); head(cx - 6, mid, -1, 0); }
+    else if (dir === 'right') { line([[cx - 4, bottom], [cx - 4, mid], [cx + 6, mid]]); head(cx + 6, mid, 1, 0); }
+    else if (dir === 'right_side') { line([[cx - 5, bottom], [cx + 4, top + 3]]); head(cx + 4, top + 3, 0.55, -0.84); }
+    else if (dir === 'uturn') {
+      line([[cx + 5, bottom], [cx + 5, mid]]);
+      ctx.beginPath();
+      ctx.arc(cx, mid, 5, 0, Math.PI, true);
+      ctx.stroke();
+      line([[cx - 5, mid], [cx - 5, bottom - 5]]);
+      head(cx - 5, bottom - 5, 0, 1);
+    } else { line([[cx, bottom], [cx, top + 3]]); head(cx, top + 3, 0, -1); }
   }
   tripCard(data, pal, x0, y0, w, h) {
     const p = this.p, cx0 = x0 + 30, cy0 = y0 + 28, inner = w - 60, trip = data.trip;
@@ -1786,7 +1851,7 @@ export function createPrettyView(options = {}) {
       cruiseOn: live && (!!st.cs.cen || !!st.sd.en), cruiseKph: live && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
       gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
       longActive: live && input.longActive, latActive: live && input.latActive,
-      guidance: input.guidance, naviStatus: input.naviStatus ?? null, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
+      guidance: input.guidance, laneGuidance: input.laneGuidance ?? null, naviStatus: input.naviStatus ?? null, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
       music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
       vehicleCard: M.vehicleCardCells(carInfo, tripNow, vehicleSlots), fuelPct: carInfo?.fuel ?? null,

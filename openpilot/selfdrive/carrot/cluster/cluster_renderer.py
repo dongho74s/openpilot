@@ -111,6 +111,7 @@ from cluster_scene import (
     cluster_scene_state_key,
     traffic_light_for_road_overlay,
 )
+from cluster_navi import navi_lane_cells
 from cluster_system_monitor import SystemStats, SystemStatsSampler
 from cluster_vehicle_models import ego_model_name
 from cluster_utils import blink_visible, clamp
@@ -5853,6 +5854,21 @@ class ClusterUiRenderer(Layout2DrawMixin):
             profile_stage = self._profile_start()
             self._draw_traffic_light_hud_for_state(state)
             self._profile_add("hud.traffic_light", profile_stage)
+            # Lane guidance strip under the traffic light (owner request
+            # 2026-12-12, TMAP photo). The default screen already shows it in
+            # the navi panel, so only the other screen modes draw it here.
+            if screen_mode != CLUSTER_SCREEN_MODE_DEFAULT and state.navi_live is not None:
+                lane = state.navi_live.lane_current
+                if lane is None and state.navi_live.lane_ahead:
+                    lane = state.navi_live.lane_ahead[0]
+                if lane is not None and lane.visible:
+                    profile_stage = self._profile_start()
+                    self._draw_navi_lane_strip(
+                        lane,
+                        center_x=DESIGN_WIDTH * 0.5,
+                        y=TRAFFIC_LIGHT_HUD_CENTER_Y + 58.0,
+                    )
+                    self._profile_add("hud.navi_lane_strip", profile_stage)
             profile_stage = self._profile_start()
             self._draw_turn_signal(
                 "left",
@@ -7339,40 +7355,110 @@ class ClusterUiRenderer(Layout2DrawMixin):
             rl.end_scissor_mode()
         self._rounded_rect(box.x, box.y, box.width, box.height, 8.0, (0, 0, 0, 0), theme.faint, 2.0)
 
-    def _draw_navi_lane_strip(self, lane: NaviLaneInfo) -> None:
-        theme = self._current_theme()
-        count = min(8, max(lane.count, len(lane.available), len(lane.turn_info)))
-        if count <= 0:
-            return
-        x = self._information_panel_x(NAVI_LIVE_PANEL_X) + 22.0
-        available_w = NAVI_LIVE_PANEL_W - 44.0
-        gap = 6.0
-        cell_w = min(46.0, (available_w - gap * (count - 1)) / count)
-        total_w = cell_w * count + gap * (count - 1)
-        x += (available_w - total_w) * 0.5
-        y = NAVI_LIVE_LANE_Y
-        current_index = lane.current_lane - 1 if 1 <= lane.current_lane <= count else lane.current_lane
-        for index in range(count):
-            available = index < len(lane.available) and lane.available[index] > 0
-            active = index == current_index
-            fill = (35, 92, 58, 230) if available else theme.panel_bg
-            outline = GREEN if active else (102, 194, 132) if available else theme.faint
-            self._rounded_rect(x, y, cell_w, 46.0, 4.0, fill, outline, 3.0 if active else 1.5)
-            center_x = x + cell_w * 0.5
-            arrow_color = GREEN if available else theme.muted
-            self._draw_navi_round_line(
-                rl.Vector2(center_x, y + 33.0),
-                rl.Vector2(center_x, y + 14.0),
-                3.0,
-                arrow_color,
-            )
+    def _draw_navi_lane_arrow(
+        self, direction: str, cx: float, y: float, cell_h: float, color: tuple[int, int, int]
+    ) -> None:
+        """One lane-direction arrow centred at cx, cell top y, like the TMAP lane strip."""
+        width = 5.0
+        bottom = y + cell_h - 9.0
+        top = y + 9.0
+        mid = y + cell_h * 0.52
+        head = 6.0
+
+        def line(x1: float, y1: float, x2: float, y2: float) -> None:
+            self._draw_navi_round_line(rl.Vector2(x1, y1), rl.Vector2(x2, y2), width, color)
+
+        def head_at(x: float, y_head: float, dx: float, dy: float) -> None:
+            # Triangle pointing along (dx, dy), base perpendicular behind the tip.
+            px, py = -dy, dx
             rl.draw_triangle(
-                rl.Vector2(center_x, y + 8.0),
-                rl.Vector2(center_x - 5.0, y + 16.0),
-                rl.Vector2(center_x + 5.0, y + 16.0),
-                rl_color(arrow_color),
+                rl.Vector2(x + dx * head, y_head + dy * head),
+                rl.Vector2(x - dx * head * 0.4 + px * head * 0.85, y_head - dy * head * 0.4 + py * head * 0.85),
+                rl.Vector2(x - dx * head * 0.4 - px * head * 0.85, y_head - dy * head * 0.4 - py * head * 0.85),
+                rl_color(color),
             )
+
+        if direction == "left":
+            line(cx + 7.0, bottom, cx + 7.0, mid)
+            line(cx + 7.0, mid, cx - 9.0, mid)
+            head_at(cx - 9.0, mid, -1.0, 0.0)
+        elif direction == "right":
+            line(cx - 7.0, bottom, cx - 7.0, mid)
+            line(cx - 7.0, mid, cx + 9.0, mid)
+            head_at(cx + 9.0, mid, 1.0, 0.0)
+        elif direction == "right_side":
+            line(cx - 6.0, bottom, cx + 5.0, top + 4.0)
+            head_at(cx + 5.0, top + 4.0, 0.55, -0.84)
+        elif direction == "uturn":
+            line(cx + 6.0, bottom, cx + 6.0, mid)
+            for step in range(5):
+                angle1 = -step * 36.0
+                angle2 = -(step + 1) * 36.0
+                line(
+                    cx + 6.0 * math.cos(math.radians(angle1)),
+                    mid + 6.0 * math.sin(math.radians(angle1)),
+                    cx + 6.0 * math.cos(math.radians(angle2)),
+                    mid + 6.0 * math.sin(math.radians(angle2)),
+                )
+            line(cx - 6.0, mid, cx - 6.0, bottom - 6.0)
+            head_at(cx - 6.0, bottom - 6.0, 0.0, 1.0)
+        else:  # straight, and the fallback for an unknown direction
+            line(cx, bottom, cx, top + 4.0)
+            head_at(cx, top + 4.0, 0.0, -1.0)
+
+    def _draw_navi_lane_strip(
+        self,
+        lane: NaviLaneInfo,
+        center_x: float | None = None,
+        y: float | None = None,
+        cell_h: float = 52.0,
+    ) -> None:
+        """TMAP-style lane guidance strip: one cell per lane with its direction
+        arrows, the recommended lane(s) highlighted blue, our lane outlined."""
+        cells = navi_lane_cells(lane)
+        if not cells:
+            return
+        theme = self._current_theme()
+        count = len(cells)
+        gap = 5.0
+        cell_w = min(52.0, (560.0 - gap * (count - 1)) / count)
+        total_w = cell_w * count + gap * (count - 1)
+        if center_x is None:
+            center_x = self._information_panel_x(NAVI_LIVE_PANEL_X) + NAVI_LIVE_PANEL_W * 0.5
+        if y is None:
+            y = NAVI_LIVE_LANE_Y
+        x = center_x - total_w * 0.5
+        self._rounded_rect(
+            x - 10.0, y - 8.0, total_w + 20.0, cell_h + 16.0, 10.0,
+            (8, 12, 18, 205), theme.faint, 1.5,
+        )
+        for directions, recommended, current in cells:
+            fill = (28, 96, 196, 240) if recommended else (38, 44, 54, 225)
+            outline = WHITE if current else (96, 165, 250) if recommended else theme.faint
+            self._rounded_rect(x, y, cell_w, cell_h, 6.0, fill, outline, 3.0 if current else 1.5)
+            arrow_color = WHITE if recommended else (150, 158, 168)
+            shown = directions or ("straight",)
+            slot_w = cell_w / len(shown)
+            for slot, direction in enumerate(shown):
+                self._draw_navi_lane_arrow(
+                    direction, x + slot_w * (slot + 0.5), y, cell_h, arrow_color
+                )
+            if current:
+                rl.draw_triangle(
+                    rl.Vector2(x + cell_w * 0.5, y + cell_h + 13.0),
+                    rl.Vector2(x + cell_w * 0.5 - 7.0, y + cell_h + 3.0),
+                    rl.Vector2(x + cell_w * 0.5 + 7.0, y + cell_h + 3.0),
+                    rl_color(WHITE),
+                )
             x += cell_w + gap
+        if lane.distance_m > 0:
+            self._draw_text(
+                self._format_navi_distance(lane.distance_m),
+                center_x + total_w * 0.5 + 18.0,
+                y + cell_h * 0.5 - 13.0,
+                26.0,
+                theme.text,
+            )
 
     def _draw_navi_turn_icon(self, turn_type: int, cx: float, cy: float, size: float) -> None:
         theme = self._current_theme()

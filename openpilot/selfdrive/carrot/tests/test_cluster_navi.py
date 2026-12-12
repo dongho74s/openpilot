@@ -23,7 +23,7 @@ from cluster_config import (
   VEHICLE_LENGTH_M,
   WHITE,
 )
-from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit
+from cluster_navi import fresh_carrot_navi, navi_lane_cells, navi_lane_directions, parse_carrot_navi, resolve_navi_speed_limit
 from cluster_navi_overlay import merge_navi_overlay_state
 from cluster_navi_source import (
   DecodedH264Frame,
@@ -36,7 +36,7 @@ from cluster_navi_source import (
   _H264DecodeRequest,
   _H264DecodeResult,
 )
-from cluster_models import NaviDashboardState, NaviMediaFrame, TpmsInfo
+from cluster_models import NaviDashboardState, NaviItemMeta, NaviLaneInfo, NaviMediaFrame, TpmsInfo
 from cluster_renderer import (
   CAMERA_BACKGROUND_X,
   CAMERA_BACKGROUND_W,
@@ -1294,3 +1294,35 @@ def test_embedded_navi_source_projects_json_and_png(unused_tcp_port):
     assert disconnected.navi_dashboard.media == ()
   finally:
     source.close()
+
+
+def test_navi_lane_direction_bits():
+  # Bits verified against saved drives: 1 U-turn, 2 left, 8 straight,
+  # 16 right fork, 32 right; combined values carry several arrows.
+  assert navi_lane_directions(3) == ("uturn", "left")
+  assert navi_lane_directions(10) == ("left", "straight")
+  assert navi_lane_directions(40) == ("straight", "right")
+  assert navi_lane_directions(16) == ("right_side",)
+  assert navi_lane_directions(0) == ()
+
+
+def test_navi_lane_cells_recommended_and_current():
+  # The 2026-12-12 TMAP photo shape: left, left, left+straight highlighted,
+  # right; the car is in the third lane.
+  lane = NaviLaneInfo(
+    meta=NaviItemMeta(sequence=1, source_timestamp_ms=0, received_mono_s=0.0),
+    count=4, distance_m=46, visible=True, lane_play=False, current_lane=3,
+    turn_code=-1, turn_info=(2, 2, 10, 32), available=(0, 0, 10, 0),
+  )
+  assert navi_lane_cells(lane) == (
+    (("left",), False, False),
+    (("left",), False, False),
+    (("left", "straight"), True, True),
+    (("right",), False, False),
+  )
+  hidden = NaviLaneInfo(
+    meta=lane.meta, count=4, distance_m=46, visible=False, lane_play=False,
+    current_lane=-1, turn_code=-1, turn_info=(2, 2, 10, 32), available=(0, 0, 10, 0),
+  )
+  assert navi_lane_cells(hidden) == ()
+  assert navi_lane_cells(None) == ()
