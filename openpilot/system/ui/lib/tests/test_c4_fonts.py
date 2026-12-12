@@ -12,7 +12,8 @@ from openpilot.system.ui.lib.tests.test_raylib_text import UI_DIR, load_definiti
 
 
 def application_scope(big=False, font_dir=Path("/nonexistent/fonts")):
-  scope = {"BIG_UI": big, "StrEnum": StrEnum, "rl": SimpleNamespace(Font=object), "Path": Path,
+  # pyray's Font is a constructor function, not a class: annotations like `rl.Font | None` must fail here as on the device
+  scope = {"BIG_UI": big, "StrEnum": StrEnum, "rl": SimpleNamespace(Font=lambda *a: None), "Path": Path,
            "FONT_SOURCE_EXTS": (".ttf", ".otf"), "WANTED_SOURCE": font_dir / "wanted" / "WantedSans-SemiBold.ttf"}
   path = UI_DIR / "lib/application.py"
   load_definitions(path, scope, {"FontWeight", "font_fallback"})

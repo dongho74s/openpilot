@@ -154,7 +154,7 @@ def font_fallback(font: rl.Font, text: str | bytes | None = None) -> rl.Font:
       return font
     weights = [w for w in (FontWeight.KOREAN, FontWeight.UNIFONT) if gui_app.has_font(w)]
 
-    def pick(text: str) -> rl.Font | None:
+    def pick(text: str):   # no rl.Font annotation: pyray's Font is a function, `Font | None` raises
       if gui_app.font_supports_text(font, text):
         return font
       for w in weights:
