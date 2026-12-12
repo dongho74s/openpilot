@@ -42,6 +42,7 @@ def fonts(monkeypatch):
   loaded = {weights.NORMAL: normal, weights.KOREAN: korean, weights.UNIFONT: unifont}
   app = SimpleNamespace(_font_coverage={}, has_font=lambda w: w in loaded, font=loaded.__getitem__)
   app.font_supports_text = lambda f, t: scope["font_supports_text"](app, f, t)
+  app.font_weight_supports_text = lambda w, t: app.has_font(w) and app.font_supports_text(app.font(w), t)
   scope["gui_app"] = app
   monkeypatch.setitem(sys.modules, "openpilot.system.ui.lib.emoji", SimpleNamespace(
     find_emoji=lambda t: [(m.start(), m.end(), m.group()) for m in re.finditer("🙂", t)]))
@@ -152,3 +153,45 @@ def test_korean_ui_previews_load_fallback_atlases(name):
               and n.func.attr == "init_window")
   weights = next(k.value.elts for k in call.keywords if k.arg == "font_weights")
   assert {w.attr for w in weights} >= {"DISPLAY", "KOREAN", "UNIFONT"}
+
+
+def test_unifont_loads_only_when_a_text_needs_it_and_glyph_images_are_released(tmp_path, monkeypatch):
+  chars = [(20013, 16), (65, 8), (32, 0)]   # 中, A and a space that only advances
+  (tmp_path / "unifont.fnt").write_text("info face=x\n" + "".join(
+    f"char id={c} x=0 y=0 width={width} height={16 if width else 0} xoffset=0 yoffset=0 xadvance={width or 8}\n"
+    for c, width in chars))
+  scope = application_scope(font_dir=tmp_path)
+  path = UI_DIR / "lib/application.py"
+  load_definitions(path, scope, {"bmfont_coverage", "release_glyph_images"})
+  tree = ast.parse(path.read_text())
+  cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "GuiApplication")
+  methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in {"font", "has_font", "font_weight_supports_text"}]
+  exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"), scope)
+  w = scope["FontWeight"]
+  scope["FONT_DIR"] = tmp_path
+  normal, korean, unifont = font(1, "AB "), font(2, "AB 한글"), font(3, "AB 中")
+  loads = []
+
+  class App:
+    font, has_font, font_weight_supports_text = scope["font"], scope["has_font"], scope["font_weight_supports_text"]
+    font_supports_text = scope["font_supports_text"]
+    _fonts, _lazy_fonts, _file_coverage, _font_coverage = {w.NORMAL: normal, w.KOREAN: korean}, {w.UNIFONT}, {}, {}
+
+    def _load_fonts(self, weights, include_normal=True):
+      loads.append((tuple(weights), include_normal))
+      self._fonts[w.UNIFONT] = unifont
+
+  app = App()
+  scope["gui_app"] = app
+  monkeypatch.setitem(sys.modules, "openpilot.system.ui.lib.emoji", SimpleNamespace(find_emoji=lambda t: []))
+  assert scope["font_fallback"](normal, "한글 AB") is korean and loads == []
+  assert scope["font_fallback"](normal, "한") is korean and loads == []
+  assert scope["font_fallback"](normal, "中 A") is unifont and loads == [((w.UNIFONT,), False)]
+  assert scope["font_fallback"](normal, "中") is unifont and len(loads) == 1
+
+  freed = []
+  null = object()
+  images = [SimpleNamespace(data=object(), width=4, height=4), SimpleNamespace(data=null, width=0, height=0)]
+  scope["rl"] = SimpleNamespace(ffi=SimpleNamespace(NULL=null), unload_image=freed.append)
+  scope["release_glyph_images"](SimpleNamespace(glyphCount=2, glyphs=[SimpleNamespace(image=i) for i in images]))
+  assert freed == [images[0]] and images[0].data is null and images[0].width == images[0].height == 0

@@ -152,19 +152,24 @@ def font_fallback(font: rl.Font, text: str | bytes | None = None) -> rl.Font:
       text = text.decode("utf-8", errors="replace")
     if not isinstance(text, str) or not text:
       return font
-    candidates = [font] + [gui_app.font(w) for w in (FontWeight.KOREAN, FontWeight.UNIFONT) if gui_app.has_font(w)]
-    for candidate in candidates:
-      if gui_app.font_supports_text(candidate, text):
-        return candidate
+    weights = [w for w in (FontWeight.KOREAN, FontWeight.UNIFONT) if gui_app.has_font(w)]
+
+    def pick(text: str) -> rl.Font | None:
+      if gui_app.font_supports_text(font, text):
+        return font
+      for w in weights:
+        if gui_app.font_weight_supports_text(w, text):
+          return gui_app.font(w)
+      return None
+
+    if (chosen := pick(text)) is not None:
+      return chosen
     from openpilot.system.ui.lib.emoji import find_emoji
     # Labels draw emoji separately. Keep their text fragments in the same font
     # used to measure the whole label, including after wrapping or elision.
     for start, end, _ in reversed(find_emoji(text)):
       text = text[:start] + text[end:]
-    for candidate in candidates:
-      if gui_app.font_supports_text(candidate, text):
-        return candidate
-    return font
+    return pick(text) or font
 
   if not gui_app.has_font(FontWeight.DISPLAY):
     return font
@@ -318,6 +323,46 @@ def _make_framebuffer_reader():
   return read_framebuffer
 
 
+LAZY_FONTS = (FontWeight.UNIFONT,)
+
+
+def release_glyph_images(font: rl.Font) -> None:
+  """Raylib copies every glyph out of the atlas into its own image when it loads a font. Text is drawn from the atlas
+  texture, so the copies only take memory: 34 MB for the comma 4's three fonts (11,560 Korean glyphs alone 25 MB).
+  UnloadFont frees each image's data, which is then NULL."""
+  for i in range(int(font.glyphCount)):
+    image = font.glyphs[i].image
+    if image.data != rl.ffi.NULL:
+      rl.unload_image(image)
+      image.data = rl.ffi.NULL
+      image.width = image.height = 0
+
+
+def trim_heap() -> None:
+  """Give the freed glyph images back to the system (glibc keeps freed heap memory otherwise)."""
+  try:
+    import ctypes
+    ctypes.CDLL("libc.so.6").malloc_trim(0)
+  except (OSError, AttributeError):
+    pass
+
+
+def bmfont_coverage(path: Path) -> frozenset[int]:
+  """The codepoints a BMFont file draws, read from its text without loading the font (same rule as
+  font_supports_text: a glyph counts if it advances or has a size)."""
+  coverage = set()
+  try:
+    with open(path, encoding="utf-8") as f:
+      for line in f:
+        if line.startswith("char "):
+          fields = dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv)
+          if int(fields.get("xadvance", 0)) > 0 or (int(fields.get("width", 0)) > 0 and int(fields.get("height", 0)) > 0):
+            coverage.add(int(fields["id"]))
+  except (OSError, ValueError, KeyError):
+    pass
+  return frozenset(coverage)
+
+
 class GuiApplication:
   def __init__(self, width: int | None = None, height: int | None = None):
     # Capture the actual target after BeginDrawing: PLATFORM_COMMA binds its
@@ -327,7 +372,9 @@ class GuiApplication:
     self._set_log_callback()
 
     self._fonts: dict[FontWeight, rl.Font] = {}
+    self._lazy_fonts: set[FontWeight] = set()
     self._font_coverage: dict[int, frozenset[int]] = {}
+    self._file_coverage: dict[FontWeight, frozenset[int]] = {}
     self._width = width if width is not None else GuiApplication._default_width()
     self._height = height if height is not None else GuiApplication._default_height()
 
@@ -866,6 +913,7 @@ class GuiApplication:
     for font in self._fonts.values():
       rl.unload_font(font)
     self._fonts = {}
+    self._lazy_fonts.clear()
     self._font_coverage.clear()
 
     if self._render_texture is not None:
@@ -1003,10 +1051,22 @@ class GuiApplication:
       pass
 
   def font(self, font_weight: FontWeight = FontWeight.NORMAL) -> rl.Font:
+    if font_weight not in self._fonts and font_weight in self._lazy_fonts:
+      self._lazy_fonts.discard(font_weight)
+      self._load_fonts((font_weight,), include_normal=False)
     return self._fonts[font_weight]
 
   def has_font(self, font_weight: FontWeight) -> bool:
-    return font_weight in self._fonts
+    return font_weight in self._fonts or font_weight in self._lazy_fonts
+
+  def font_weight_supports_text(self, font_weight: FontWeight, text: str) -> bool:
+    """Like font_supports_text, but answers for a lazy font from its .fnt file without loading it."""
+    if font_weight in self._fonts or font_weight not in self._lazy_fonts:
+      return self.has_font(font_weight) and self.font_supports_text(self.font(font_weight), text)
+    if font_weight not in self._file_coverage:
+      self._file_coverage[font_weight] = bmfont_coverage(FONT_DIR / font_weight)
+    coverage = self._file_coverage[font_weight]
+    return all(c in "\n\r\t" or ord(c) in coverage for c in text)
 
   def font_supports_text(self, font: rl.Font, text: str) -> bool:
     texture_id = int(font.texture.id)
@@ -1028,10 +1088,15 @@ class GuiApplication:
   def height(self):
     return self._height
 
-  def _load_fonts(self, font_weights: Iterable[FontWeight] | None = None):
+  def _load_fonts(self, font_weights: Iterable[FontWeight] | None = None, include_normal: bool = True):
     # Bootstrap UIs run before SCons has generated the large multilingual font
     # atlases. Let them load only the small set they actually render.
-    weights = tuple(FontWeight) if font_weights is None else tuple(dict.fromkeys((FontWeight.NORMAL, *font_weights)))
+    if font_weights is None:
+      # Unifont (CJK, 32 MB of GPU memory) is loaded only once some text needs it (font / font_fallback)
+      weights = tuple(fw for fw in FontWeight if fw not in LAZY_FONTS)
+      self._lazy_fonts.update(fw for fw in LAZY_FONTS if (FONT_DIR / fw).exists())
+    else:
+      weights = tuple(dict.fromkeys(((FontWeight.NORMAL,) if include_normal else ()) + tuple(font_weights)))
     for fw in weights:
       fnt_path = FONT_DIR / fw
       font_path = self._resolve_font_path(fnt_path)
@@ -1042,8 +1107,10 @@ class GuiApplication:
       if fw != FontWeight.UNIFONT and self._font_texture_valid(font):
         rl.gen_texture_mipmaps(font.texture)
         rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+      release_glyph_images(font)
 
       self._fonts[fw] = font
+    trim_heap()
 
   def _resolve_font_path(self, fnt_path: Path) -> Path:
     if fnt_path.exists():

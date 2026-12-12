@@ -122,6 +122,7 @@ def test_real_atlas_coverage_selects_consistent_measure_and_draw_fonts(atlases):
                                    recs=[SimpleNamespace(width=e["width"], height=e["height"]) for e in entries])
   app = SimpleNamespace(_font_coverage={}, font=fonts.__getitem__, has_font=lambda w: w in fonts)
   app.font_supports_text = lambda f, t: scope["font_supports_text"](app, f, t)
+  app.font_weight_supports_text = lambda w, t: app.has_font(w) and app.font_supports_text(app.font(w), t)
   scope["gui_app"] = app
   import sys
   with pytest.MonkeyPatch.context() as patch:
