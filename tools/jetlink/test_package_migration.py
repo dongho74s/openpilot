@@ -25,12 +25,8 @@ def test_remote_helper_and_maintenance_import_use_repository_root():
   assert jetson_maintenance.daemon is daemon
   assert api.ROOT == ROOT
   assert api.HELPER == ROOT / 'tools/jetlink/remote_support.py'
-  source = ROOT / 'openpilot/selfdrive/carrot/comma_remote.py'
-  tree = ast.parse(source.read_text())
-  main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
-  scope = {'Path': Path, '__file__': str(source)}
-  exec(compile(ast.Module(body=main.body[:1], type_ignores=[]), str(source), 'exec'), scope)
-  assert scope['helper'] == ROOT / 'tools/jetlink/setup_comma_remote.py'
+  from openpilot.selfdrive.carrot import comma_remote
+  assert comma_remote.HELPER == ROOT / 'tools/jetlink/setup_comma_remote.py'
 
 
 @pytest.mark.parametrize('age,fresh', [(0., True), (2.999, True), (3., False), (-.1, False)])

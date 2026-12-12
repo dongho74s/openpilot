@@ -79,6 +79,13 @@ def run(args, timeout=10):
   return result.stdout
 
 
+def unit_active(unit):
+  try:
+    return subprocess.run(['systemctl', 'is-active', '--quiet', unit], timeout=10).returncode == 0
+  except (OSError, subprocess.SubprocessError):
+    return False
+
+
 def init_key(state):
   state.mkdir(mode=0o700, parents=True, exist_ok=True)
   if state.is_symlink():
@@ -408,7 +415,9 @@ def daemon():
   n16_after = 0.
   while True:
     try:
-      if (STATE / 'usb-internet.enabled').is_file():
+      # Only when the service is not running: starting it anyway spawned a root Python every 10 s (20-40 MB each,
+      # three journal lines) on a comma 4 already near lowMemory (Traverse, 2026-12-13).
+      if (STATE / 'usb-internet.enabled').is_file() and not unit_active('hl-jetson-internet.service'):
         run(['sudo', '-n', '/usr/bin/python3', str(ROOT / 'tools/jetlink/usb_internet.py'), 'start-service'], timeout=20)
       config = read_json(STATE / 'config.json', {})
       permitted = safe()

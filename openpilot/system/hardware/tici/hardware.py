@@ -351,6 +351,10 @@ class Tici(HardwareBase):
     # Allow hardwared to write engagement status to kmsg
     os.system("sudo chmod a+w /dev/kmsg")
 
+    # The system logs live in RAM: keep them small (about 90-150 MB on the comma 4, see ram_logs.py)
+    from openpilot.system.hardware.tici.ram_logs import limit_ram_logs_in_background
+    limit_ram_logs_in_background()
+
     # Ensure fan gpio is enabled so fan runs until shutdown, also turned on at boot by the ABL
     gpio_init(GPIO.SOM_ST_IO, True)
     gpio_set(GPIO.SOM_ST_IO, 1)
