@@ -540,11 +540,12 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
     "Info left / driving right",
   ]
   screen_mode = by_name["ClusterHudScreenMode"]
-  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (-1, 8, 0)
+  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (-1, 9, 0)
   assert screen_mode["descr"].startswith("-1: 3D 전체화면\n0: 기본(내비/주행 리포트)")
   assert screen_mode["edescr"].startswith("-1: 3D fullscreen\n0: Default (navigation/driving report)")
   assert screen_mode["cdescr"].startswith("-1: 3D全屏\n0: 默认(导航/驾驶报告)")
   assert "8: 3단+네비지도" in screen_mode["descr"] and "8: 3-panel + nav map" in screen_mode["edescr"]
+  assert "9: 3단(지도 없음)" in screen_mode["descr"] and "9: 3-panel (no map)" in screen_mode["edescr"]
 
   display = next(category for category in settings["menu"] if category["id"] == "DISPLAY")
   hud = next(group for group in display["groups"] if group["id"] == "DISP_HUD")
@@ -556,7 +557,6 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
     "ClusterHudOrientation",
   ]
   assert screen["params"] == [
-    "ClusterHudDisplayMode",
     "ClusterHudEncoder",
     "ClusterHudScreenMode",
     "ClusterHudPanelLayout",

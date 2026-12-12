@@ -39,9 +39,8 @@ from cluster_config import (
     AMBER,
     BLUE,
     BLUE_SOFT,
-    CLUSTER_DISPLAY_MODE_CURRENT,
-    CLUSTER_DISPLAY_MODE_LAYOUT2,
-    CLUSTER_DISPLAY_MODE_LAYOUT2_MAP,
+    CLUSTER_LAYOUT_3PANEL,
+    CLUSTER_LAYOUT_3PANEL_MAP,
     CLUSTER_PANEL_LAYOUT_DRIVING_LEFT,
     CLUSTER_PANEL_LAYOUT_DRIVING_RIGHT,
     CLUSTER_RADAR_INFO_ALL_SPEED,
@@ -78,6 +77,7 @@ from cluster_config import (
     cluster_camera_view_prefers_wide,
     cluster_wide_camera_zoom_factor,
     current_cluster_theme,
+    cluster_screen_layout,
     normalize_cluster_screen_mode,
     normalize_cluster_panel_layout,
     normalize_cluster_theme_mode,
@@ -1354,8 +1354,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
     _font = None
     _korean_font = None
     panel_layout = CLUSTER_PANEL_LAYOUT_DRIVING_LEFT
-    # ClusterHudDisplayMode layout (cluster_display_layout): 1 the layouts below, 2 cluster_layout2_draw.py.
-    display_layout = CLUSTER_DISPLAY_MODE_CURRENT
 
     def __init__(
         self,
@@ -1516,29 +1514,14 @@ class ClusterUiRenderer(Layout2DrawMixin):
         self.screen_mode = normalize_cluster_screen_mode(screen_mode)
         self._invalidate_trip_report_cache()
 
-    def set_display_layout(self, display_layout: int) -> None:
-        self.display_layout = display_layout
-
-    def _effective_display_layout(self) -> int:
-        # Screen mode 8 is the 3-panel + nav-map screen: it forces the
-        # layout-2-with-map rendering regardless of the ClusterHudDisplayMode
-        # parameter, so the screen mode stays self-contained (leaving mode 8
-        # restores whatever the display-mode parameter says). Uses getattr so
-        # bare probes built with object.__new__ still work.
-        if getattr(self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT) == CLUSTER_SCREEN_MODE_LAYOUT2_MAP:
-            return CLUSTER_DISPLAY_MODE_LAYOUT2_MAP
-        return getattr(self, "display_layout", CLUSTER_DISPLAY_MODE_CURRENT)
+    def _screen_layout(self) -> int:
+        # Screen mode is the only layout selector: 9 draws the 3-panel, 8 the
+        # 3-panel with the nav map, everything else the current layout. Uses
+        # getattr so bare probes built with object.__new__ still work.
+        return cluster_screen_layout(getattr(self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT))
 
     def _layout2_active(self) -> bool:
-        # The developer screens (debug panels, plots) keep their own layout so they stay reachable.
-        return self._effective_display_layout() in (CLUSTER_DISPLAY_MODE_LAYOUT2, CLUSTER_DISPLAY_MODE_LAYOUT2_MAP) and getattr(
-            self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT
-        ) not in (
-            CLUSTER_SCREEN_MODE_DEBUG,
-            CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
-            CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
-            CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
-        )
+        return self._screen_layout() in (CLUSTER_LAYOUT_3PANEL, CLUSTER_LAYOUT_3PANEL_MAP)
 
     def _ambient_font(self, weight: str):
         """The font layout 2 falls back to when its own Pretendard file is missing: the Korean font first so

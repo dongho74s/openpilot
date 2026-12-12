@@ -83,21 +83,23 @@ CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT = 4
 CLUSTER_SCREEN_MODE_TRIP_REPORT = 5
 CLUSTER_SCREEN_MODE_NAVI = 6
 CLUSTER_SCREEN_MODE_NAV_MODEL = 7
-CLUSTER_SCREEN_MODE_LAYOUT2_MAP = 8  # 3-panel + nav map (same rendering as display mode 3, chosen by screen mode)
+CLUSTER_SCREEN_MODE_LAYOUT2_MAP = 8  # 3-panel + nav map
+CLUSTER_SCREEN_MODE_LAYOUT2 = 9  # 3-panel without the nav map (the old display mode 2)
 CLUSTER_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
-# ClusterHudDisplayMode (same name and range as huni6 cluster_egpu): which external HUD layout to show. 0 off (the
-# panel stays dark, as with ignition off), 1 the current layout (default), 2 the 9.2-inch speed / road scene /
-# navigation-or-vehicle card layout (cluster_layout2.py), 3 that layout with the Carrot Navi map in its card while
-# navigating; 4-6 are kept for later layouts and show layout 1 until they exist.
-CLUSTER_DISPLAY_MODE_PARAM = "ClusterHudDisplayMode"
-CLUSTER_DISPLAY_MODE_OFF = 0
-CLUSTER_DISPLAY_MODE_CURRENT = 1
-CLUSTER_DISPLAY_MODE_LAYOUT2 = 2
-CLUSTER_DISPLAY_MODE_LAYOUT2_MAP = 3  # layout 2 with the Carrot Navi map in its card while navigating
-CLUSTER_DISPLAY_MODE_MAX = 6
-CLUSTER_DISPLAY_MODE_DEFAULT = CLUSTER_DISPLAY_MODE_CURRENT
-# Display modes that have their own layout so far; the others fall back to CLUSTER_DISPLAY_MODE_CURRENT.
-CLUSTER_DISPLAY_LAYOUTS = frozenset({CLUSTER_DISPLAY_MODE_CURRENT, CLUSTER_DISPLAY_MODE_LAYOUT2, CLUSTER_DISPLAY_MODE_LAYOUT2_MAP})
+# Screen mode is the only layout selector. The 3-panel screens (8, 9) draw the
+# cluster_layout2.py rendering; every other screen mode draws the current layout.
+CLUSTER_LAYOUT_CURRENT = 1
+CLUSTER_LAYOUT_3PANEL = 2
+CLUSTER_LAYOUT_3PANEL_MAP = 3  # 3-panel with the Carrot Navi map in its card while navigating
+# Retired ClusterHudDisplayMode (0 off, 1 current, 2 3-panel, 3 3-panel+map, 4-6 empty shells = current).
+# It is no longer a setting; the param is read once at startup to migrate old devices
+# (migrate_legacy_display_mode) and then reset to 1 so the migration never runs twice.
+CLUSTER_LEGACY_DISPLAY_MODE_PARAM = "ClusterHudDisplayMode"
+CLUSTER_LEGACY_DISPLAY_MODE_OFF = 0
+CLUSTER_LEGACY_DISPLAY_MODE_CURRENT = 1
+CLUSTER_LEGACY_DISPLAY_MODE_3PANEL = 2
+CLUSTER_LEGACY_DISPLAY_MODE_3PANEL_MAP = 3
+CLUSTER_LEGACY_DISPLAY_MODE_MAX = 6
 # ClusterHudVehicleSlot1..4: what each cell of layout 2's vehicle card shows (cluster_layout2.vehicle_card_cells).
 # The numbers are the carrot web options; all four at AUTO keep the card as the car reports it.
 CLUSTER_VEHICLE_SLOT_PARAMS = tuple(f"ClusterHudVehicleSlot{n}" for n in range(1, 5))
@@ -131,27 +133,88 @@ def normalize_vehicle_slot(value: object) -> int:
     return slot if VEHICLE_SLOT_AUTO <= slot <= VEHICLE_SLOT_MAX else VEHICLE_SLOT_AUTO
 
 
-def normalize_cluster_display_mode(value: object) -> int:
-    """ClusterHudDisplayMode as an int 0-6; anything else (missing, unreadable, out of range) is the default, 1."""
+def normalize_legacy_display_mode(value: object) -> int:
+    """Retired ClusterHudDisplayMode as an int 0-6; anything else (missing, unreadable, out of range) is 1."""
     if isinstance(value, bytes):
         value = value.decode("utf-8", "ignore")
     if isinstance(value, bool):
-        return CLUSTER_DISPLAY_MODE_DEFAULT
+        return CLUSTER_LEGACY_DISPLAY_MODE_CURRENT
     try:
         mode = int(value.strip()) if isinstance(value, str) else int(value)
     except (TypeError, ValueError):
-        return CLUSTER_DISPLAY_MODE_DEFAULT
-    if CLUSTER_DISPLAY_MODE_OFF <= mode <= CLUSTER_DISPLAY_MODE_MAX:
+        return CLUSTER_LEGACY_DISPLAY_MODE_CURRENT
+    if CLUSTER_LEGACY_DISPLAY_MODE_OFF <= mode <= CLUSTER_LEGACY_DISPLAY_MODE_MAX:
         return mode
-    return CLUSTER_DISPLAY_MODE_DEFAULT
+    return CLUSTER_LEGACY_DISPLAY_MODE_CURRENT
 
 
-def cluster_display_layout(mode: object) -> int:
-    """The layout a display mode draws: its own once it exists, layout 1 until then (0, off, draws nothing)."""
-    mode = normalize_cluster_display_mode(mode)
-    if mode == CLUSTER_DISPLAY_MODE_OFF:
-        return CLUSTER_DISPLAY_MODE_OFF
-    return mode if mode in CLUSTER_DISPLAY_LAYOUTS else CLUSTER_DISPLAY_MODE_CURRENT
+def cluster_screen_layout(screen_mode: object) -> int:
+    """The layout a screen mode draws: 9 the 3-panel, 8 the 3-panel with map, everything else current."""
+    mode = normalize_cluster_screen_mode(screen_mode)
+    if mode == CLUSTER_SCREEN_MODE_LAYOUT2:
+        return CLUSTER_LAYOUT_3PANEL
+    if mode == CLUSTER_SCREEN_MODE_LAYOUT2_MAP:
+        return CLUSTER_LAYOUT_3PANEL_MAP
+    return CLUSTER_LAYOUT_CURRENT
+
+
+def migrate_legacy_display_mode(screen_mode: object, display_mode: object) -> tuple[int, bool, bool]:
+    """Translate an old (screen mode, display mode) pair to the single-switch equivalent.
+
+    Returns (new_screen_mode, hud_off, needs_migration). Old precedence: display 0 kept the
+    panel dark; display 2/3 (3-panel) beat every screen mode except the debug screens 1-4;
+    screen 8 forced the map variant; display 1 and the 4-6 shells drew the current layout.
+    needs_migration is False when the legacy value already means "current layout" (1, missing,
+    unreadable), so a migrated device (legacy reset to 1) never migrates again.
+    """
+    screen = normalize_cluster_screen_mode(screen_mode)
+    display = normalize_legacy_display_mode(display_mode)
+    if display == CLUSTER_LEGACY_DISPLAY_MODE_CURRENT:
+        return screen, False, False
+    if display == CLUSTER_LEGACY_DISPLAY_MODE_OFF:
+        return screen, True, True
+    debug_screens = (
+        CLUSTER_SCREEN_MODE_DEBUG,
+        CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
+        CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
+        CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
+    )
+    if display == CLUSTER_LEGACY_DISPLAY_MODE_3PANEL:
+        if screen in debug_screens or screen == CLUSTER_SCREEN_MODE_LAYOUT2_MAP:
+            return screen, False, True
+        return CLUSTER_SCREEN_MODE_LAYOUT2, False, True
+    if display == CLUSTER_LEGACY_DISPLAY_MODE_3PANEL_MAP:
+        if screen in debug_screens:
+            return screen, False, True
+        return CLUSTER_SCREEN_MODE_LAYOUT2_MAP, False, True
+    # 4-6 were empty shells drawing the current layout; just consume the value.
+    return screen, False, True
+
+
+def apply_legacy_display_mode_migration(params) -> bool:
+    """One-time migration of the retired display mode into screen mode / ClusterHud.
+
+    Reads ClusterHudDisplayMode, writes the equivalent ClusterHudScreenMode (and ClusterHud=0
+    when the old value meant off), then resets the legacy param to 1. Returns True when a
+    migration was applied. Any params problem leaves everything untouched.
+    """
+    if params is None:
+        return False
+    try:
+        screen_mode = normalize_cluster_screen_mode(params.get(CLUSTER_SCREEN_MODE_PARAM))
+        new_screen_mode, hud_off, needs_migration = migrate_legacy_display_mode(
+            screen_mode, params.get(CLUSTER_LEGACY_DISPLAY_MODE_PARAM)
+        )
+        if not needs_migration:
+            return False
+        if new_screen_mode != screen_mode:
+            params.put_int(CLUSTER_SCREEN_MODE_PARAM, new_screen_mode)
+        if hud_off:
+            params.put_int(CLUSTER_HUD_PARAM, 0)
+        params.put_int(CLUSTER_LEGACY_DISPLAY_MODE_PARAM, CLUSTER_LEGACY_DISPLAY_MODE_CURRENT)
+        return True
+    except Exception:
+        return False
 
 
 CLUSTER_RADAR_INFO_NONE = 0
@@ -468,6 +531,10 @@ def normalize_cluster_screen_mode(value: object) -> int:
             "layout2_map": CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
             "layout-2-map": CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
             "layout_2_map": CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
+            "layout2": CLUSTER_SCREEN_MODE_LAYOUT2,
+            "3panel": CLUSTER_SCREEN_MODE_LAYOUT2,
+            "3-panel": CLUSTER_SCREEN_MODE_LAYOUT2,
+            "3_panel": CLUSTER_SCREEN_MODE_LAYOUT2,
         }
         if normalized in aliases:
             return aliases[normalized]
@@ -490,6 +557,7 @@ def normalize_cluster_screen_mode(value: object) -> int:
         CLUSTER_SCREEN_MODE_NAVI,
         CLUSTER_SCREEN_MODE_NAV_MODEL,
         CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
+        CLUSTER_SCREEN_MODE_LAYOUT2,
     ):
         return mode
     return CLUSTER_SCREEN_MODE_DEFAULT

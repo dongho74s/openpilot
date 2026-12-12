@@ -1,4 +1,4 @@
-"""HUD layout 2 (ClusterHudDisplayMode 2): geometry, which vehicles are drawn, card contents and live inputs."""
+"""HUD 3-panel layout (screen modes 8/9): geometry, which vehicles are drawn, card contents and live inputs."""
 import itertools
 import sys
 import types
@@ -414,8 +414,9 @@ def test_fixed_glyphs_cover_every_fixed_label():
 # --- renderer wiring ---------------------------------------------------------------------------------------------
 import os
 
-from cluster_config import (CLUSTER_DISPLAY_MODE_CURRENT, CLUSTER_DISPLAY_MODE_LAYOUT2_MAP, CLUSTER_SCREEN_MODE_DEBUG,
-                            CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_FULLSCREEN_3D, CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
+from cluster_config import (CLUSTER_LAYOUT_3PANEL, CLUSTER_LAYOUT_3PANEL_MAP, CLUSTER_LAYOUT_CURRENT,
+                            CLUSTER_SCREEN_MODE_DEBUG, CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
+                            CLUSTER_SCREEN_MODE_LAYOUT2, CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
                             CLUSTER_SCREEN_MODE_NAVI, CLUSTER_SCREEN_MODE_NAV_MODEL, normalize_cluster_screen_mode)
 
 
@@ -430,12 +431,13 @@ def renderer_class():
 
 
 @pytest.mark.parametrize("screen_mode, expect_layout2", [
-  (CLUSTER_SCREEN_MODE_DEFAULT, True), (CLUSTER_SCREEN_MODE_FULLSCREEN_3D, True), (CLUSTER_SCREEN_MODE_DEBUG, False),
+  (CLUSTER_SCREEN_MODE_LAYOUT2, True), (CLUSTER_SCREEN_MODE_LAYOUT2_MAP, True),
+  (CLUSTER_SCREEN_MODE_DEFAULT, False), (CLUSTER_SCREEN_MODE_FULLSCREEN_3D, False),
+  (CLUSTER_SCREEN_MODE_DEBUG, False),
 ])
-def test_render_uses_layout2_except_on_debug_screens(renderer_class, screen_mode, expect_layout2):
+def test_render_uses_layout2_only_on_3panel_screens(renderer_class, screen_mode, expect_layout2):
   renderer = object.__new__(renderer_class)
   renderer.screen_mode = screen_mode
-  renderer.set_display_layout(2)
   calls = []
   renderer._turn_signal_lights = lambda state: (False, False)
   renderer._profile_start = lambda: 0.0
@@ -451,10 +453,6 @@ def test_render_uses_layout2_except_on_debug_screens(renderer_class, screen_mode
     assert calls == ["layout2"], "layout 2 draws its own alert banner"
   else:
     assert "layout2" not in calls
-  renderer.set_display_layout(1)
-  calls.clear()
-  renderer.render(base_state())
-  assert "layout2" not in calls
 
 
 def test_screen_mode_8_normalizes_to_layout2_map():
@@ -463,17 +461,15 @@ def test_screen_mode_8_normalizes_to_layout2_map():
   assert normalize_cluster_screen_mode("layout2_map") == CLUSTER_SCREEN_MODE_LAYOUT2_MAP
   assert normalize_cluster_screen_mode(6) == CLUSTER_SCREEN_MODE_NAVI
   assert normalize_cluster_screen_mode(7) == CLUSTER_SCREEN_MODE_NAV_MODEL
-  assert normalize_cluster_screen_mode(9) == CLUSTER_SCREEN_MODE_DEFAULT
+  assert normalize_cluster_screen_mode(9) == CLUSTER_SCREEN_MODE_LAYOUT2
+  assert normalize_cluster_screen_mode(10) == CLUSTER_SCREEN_MODE_DEFAULT
 
 
-def test_screen_mode_8_forces_layout2_map_even_with_display_layout_1(renderer_class):
-  # Screen mode 8 is the 3-panel + nav-map screen: it forces the
-  # layout-2-with-map rendering regardless of the ClusterHudDisplayMode
-  # parameter, so the screen mode stays self-contained.
+def test_screen_modes_8_and_9_select_the_3panel_layouts(renderer_class):
+  # Screen mode is the only layout selector: 8 = 3-panel + nav map, 9 = 3-panel.
   renderer = object.__new__(renderer_class)
   renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT2_MAP
-  renderer.set_display_layout(1)
-  assert renderer._effective_display_layout() == CLUSTER_DISPLAY_MODE_LAYOUT2_MAP
+  assert renderer._screen_layout() == CLUSTER_LAYOUT_3PANEL_MAP
   assert renderer._layout2_active()
   calls = []
   renderer._turn_signal_lights = lambda state: (False, False)
@@ -487,9 +483,12 @@ def test_screen_mode_8_forces_layout2_map_even_with_display_layout_1(renderer_cl
   renderer._draw_hud = lambda state, lights: calls.append("hud")
   renderer.render(base_state())
   assert calls == ["layout2"], "screen mode 8 draws layout 2 (with the map) instead of the world + HUD"
-  # Leaving mode 8 restores whatever the display-mode parameter says.
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT2
+  assert renderer._screen_layout() == CLUSTER_LAYOUT_3PANEL
+  assert renderer._layout2_active()
+  # Leaving the 3-panel screens restores the current layout.
   renderer.screen_mode = CLUSTER_SCREEN_MODE_DEFAULT
-  assert renderer._effective_display_layout() == CLUSTER_DISPLAY_MODE_CURRENT
+  assert renderer._screen_layout() == CLUSTER_LAYOUT_CURRENT
   calls.clear()
   renderer.render(base_state())
   assert "layout2" not in calls
@@ -513,7 +512,7 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
   )
   card = replace(navi, route_guidance=None, trip_report=TripReportState(duration_s=228.0))
   renderer = renderer_class()
-  renderer.set_display_layout(2)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT2
   clock = iter(range(0, 10_000, 2))
   # 2 s apart: every frame starts fresh, no easing between cases; half a second off the road pill's switches (fades)
   renderer._l2_now = lambda: float(next(clock)) + 0.5
@@ -547,7 +546,7 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
                    if (lambda p: p[2] > p[0] + 60)(image.getpixel((x, y))))
         assert blue > box.width * box.height * 0.15, "the lead is drawn blue where the road scene puts it"
         assert image.getpixel((960, 470)) != bg, "road surface reaches the bottom"
-    # display mode 3 with a live map: the map card IS drawn (this port turns L2_MAP_CARD on; upstream left it out)
+    # screen mode 8 with a live map: the map card IS drawn (this port turns L2_MAP_CARD on; upstream left it out)
     from cluster_models import NaviDashboardState, NaviMediaFrame
 
     drawn = []
@@ -555,19 +554,19 @@ def test_layout2_draws_every_section_in_both_themes(renderer_class):
     def record_map(*_args):
       drawn.append(True)
     renderer._l2_map_card = record_map
-    renderer.set_display_layout(CFG.CLUSTER_DISPLAY_MODE_LAYOUT2_MAP)
+    renderer.screen_mode = CFG.CLUSTER_SCREEN_MODE_LAYOUT2_MAP
     map_frame = NaviMediaFrame(key="render:map_main", sequence=3, present=True, mime="image/rgba", width=2, height=2,
                                data=bytes(16))
     renderer.render_to_png_bytes(replace(navi, navi_dashboard=NaviDashboardState(connected=True, endpoint="test",
                                                                                  media=(map_frame,))))
     assert drawn, "mode 3 with a live map draws the map card"
     assert renderer._ambient_step_errors_logged == set()
-    # mode 2 with the same live map: the plain turn card, never the map card
-    renderer.set_display_layout(2)
+    # screen mode 9 with the same live map: the plain turn card, never the map card
+    renderer.screen_mode = CFG.CLUSTER_SCREEN_MODE_LAYOUT2
     drawn.clear()
     renderer.render_to_png_bytes(replace(navi, navi_dashboard=NaviDashboardState(connected=True, endpoint="test",
                                                                                  media=(map_frame,))))
-    assert not drawn, "mode 2 never draws the map card"
+    assert not drawn, "mode 9 never draws the map card"
     assert renderer._ambient_step_errors_logged == set()
     # picked cells: a dashed cell, a trip value and an Auto fill draw without a failing section
     renderer.set_vehicle_slots((CFG.VEHICLE_SLOT_COOLANT, CFG.VEHICLE_SLOT_TOP_SPEED, CFG.VEHICLE_SLOT_EMPTY,

@@ -1,6 +1,9 @@
-"""ClusterHudDisplayMode (same name and range as huni6 cluster_egpu): which external HUD layout to show. 0 off,
-1 the current layout (default), 2 the speed / road scene / guidance layout, 3 that layout with the Carrot Navi
-map in its card; 4-6 draw layout 1 until they exist."""
+"""Screen mode is the only external-HUD layout selector (plan B, 2026-12-12).
+
+The retired ClusterHudDisplayMode (0 off, 1 current, 2 3-panel, 3 3-panel+map,
+4-6 empty shells) is migrated once at HUD startup into ClusterHudScreenMode
+(9 = 3-panel, 8 = 3-panel+map) or ClusterHud=0, then reset to 1.
+"""
 import importlib
 import json
 import sys
@@ -14,19 +17,33 @@ ROOT = CARROT_DIR.parents[1]
 sys.path.insert(0, str(CARROT_DIR / "cluster"))
 
 from cluster_config import (
-  CLUSTER_DISPLAY_MODE_CURRENT,
-  CLUSTER_DISPLAY_MODE_DEFAULT,
-  CLUSTER_DISPLAY_MODE_OFF,
-  CLUSTER_DISPLAY_MODE_PARAM,
+  CLUSTER_HUD_PARAM,
+  CLUSTER_LAYOUT_3PANEL,
+  CLUSTER_LAYOUT_3PANEL_MAP,
+  CLUSTER_LAYOUT_CURRENT,
+  CLUSTER_LEGACY_DISPLAY_MODE_PARAM,
+  CLUSTER_SCREEN_MODE_DEBUG,
+  CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
+  CLUSTER_SCREEN_MODE_DEFAULT,
+  CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
+  CLUSTER_SCREEN_MODE_LAYOUT2,
+  CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
+  CLUSTER_SCREEN_MODE_NAVI,
   CLUSTER_SCREEN_MODE_PARAM,
-  cluster_display_layout,
-  normalize_cluster_display_mode,
+  apply_legacy_display_mode_migration,
+  cluster_screen_layout,
+  migrate_legacy_display_mode,
+  normalize_cluster_screen_mode,
+  normalize_legacy_display_mode,
 )
 
 
 class FakeParams:
   def __init__(self, values):
-    self.values = values
+    self.values = dict(values)
+
+  def get(self, key):
+    return self.values.get(key)
 
   def get_int(self, key):
     value = self.values.get(key)
@@ -39,20 +56,89 @@ class FakeParams:
   def get_bool(self, key):
     return bool(self.values.get(key))
 
+  def put_int(self, key, value):
+    self.values[key] = value
+
 
 @pytest.mark.parametrize("value, mode", [
   (0, 0), (1, 1), (2, 2), (6, 6), ("3", 3), (b"4", 4), (" 5 ", 5),
   (7, 1), (-1, 1), (None, 1), ("x", 1), (True, 1), (2.0, 2),
 ])
-def test_display_mode_is_0_to_6_and_defaults_to_the_current_layout(value, mode):
-  assert normalize_cluster_display_mode(value) == mode
-  assert CLUSTER_DISPLAY_MODE_DEFAULT == CLUSTER_DISPLAY_MODE_CURRENT == 1
+def test_legacy_display_mode_is_0_to_6_and_defaults_to_current(value, mode):
+  assert normalize_legacy_display_mode(value) == mode
 
 
-def test_slots_without_a_layout_draw_the_current_one():
-  assert cluster_display_layout(0) == CLUSTER_DISPLAY_MODE_OFF
-  assert [cluster_display_layout(m) for m in range(1, 7)] == [1, 2, 3, 1, 1, 1]
-  assert cluster_display_layout(None) == 1
+def test_screen_mode_9_is_the_3panel_and_layouts_come_from_screen_mode_only():
+  assert normalize_cluster_screen_mode(9) == CLUSTER_SCREEN_MODE_LAYOUT2
+  assert normalize_cluster_screen_mode("layout2") == CLUSTER_SCREEN_MODE_LAYOUT2
+  assert normalize_cluster_screen_mode(10) == CLUSTER_SCREEN_MODE_DEFAULT
+  assert cluster_screen_layout(CLUSTER_SCREEN_MODE_LAYOUT2) == CLUSTER_LAYOUT_3PANEL
+  assert cluster_screen_layout(CLUSTER_SCREEN_MODE_LAYOUT2_MAP) == CLUSTER_LAYOUT_3PANEL_MAP
+  for mode in (-1, 0, 1, 2, 3, 4, 5, 6, 7):
+    assert cluster_screen_layout(mode) == CLUSTER_LAYOUT_CURRENT
+
+
+@pytest.mark.parametrize("screen, display, expected", [
+  # display 1 / missing / unreadable: nothing to migrate, screen untouched
+  (4, 1, (4, False, False)),
+  (0, None, (0, False, False)),
+  (8, "x", (8, False, False)),
+  # display 0: panel dark -> ClusterHud off, screen kept for when it comes back
+  (0, 0, (0, True, True)),
+  (4, 0, (4, True, True)),
+  (8, 0, (8, True, True)),
+  # display 2 (3-panel): beats everything except debug screens; screen 8 already forced the map
+  (0, 2, (9, False, True)),
+  (-1, 2, (9, False, True)),
+  (5, 2, (9, False, True)),
+  (6, 2, (9, False, True)),
+  (7, 2, (9, False, True)),
+  (8, 2, (8, False, True)),
+  (1, 2, (1, False, True)),
+  (4, 2, (4, False, True)),
+  # display 3 (3-panel+map): same, landing on screen 8
+  (0, 3, (8, False, True)),
+  (-1, 3, (8, False, True)),
+  (6, 3, (8, False, True)),
+  (8, 3, (8, False, True)),
+  (2, 3, (2, False, True)),
+  (4, 3, (4, False, True)),
+  # display 4-6 empty shells drew the current layout: screen kept, value consumed
+  (0, 4, (0, False, True)),
+  (4, 6, (4, False, True)),
+  # the device's current combo (screen 4 debug graph2, display 1) must not change
+  (CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT, 1, (CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT, False, False)),
+])
+def test_migration_table(screen, display, expected):
+  assert migrate_legacy_display_mode(screen, display) == expected
+
+
+def test_apply_migration_writes_screen_mode_and_is_idempotent():
+  params = FakeParams({CLUSTER_SCREEN_MODE_PARAM: 0, CLUSTER_LEGACY_DISPLAY_MODE_PARAM: 2, CLUSTER_HUD_PARAM: 1})
+  assert apply_legacy_display_mode_migration(params)
+  assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 9
+  assert params.values[CLUSTER_LEGACY_DISPLAY_MODE_PARAM] == 1
+  assert params.values[CLUSTER_HUD_PARAM] == 1
+  # second boot: legacy already consumed, and a later manual screen change is not overridden
+  params.values[CLUSTER_SCREEN_MODE_PARAM] = 4
+  assert not apply_legacy_display_mode_migration(params)
+  assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 4
+
+
+def test_apply_migration_display_off_turns_cluster_hud_off_once():
+  params = FakeParams({CLUSTER_SCREEN_MODE_PARAM: 8, CLUSTER_LEGACY_DISPLAY_MODE_PARAM: 0, CLUSTER_HUD_PARAM: 1})
+  assert apply_legacy_display_mode_migration(params)
+  assert params.values[CLUSTER_HUD_PARAM] == 0
+  assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 8
+  # user turns the HUD back on: the consumed legacy value must not turn it off again
+  params.values[CLUSTER_HUD_PARAM] = 1
+  assert not apply_legacy_display_mode_migration(params)
+  assert params.values[CLUSTER_HUD_PARAM] == 1
+
+
+def test_apply_migration_tolerates_missing_params():
+  assert not apply_legacy_display_mode_migration(None)
+  assert not apply_legacy_display_mode_migration(FakeParams({}))
 
 
 @pytest.fixture
@@ -68,48 +154,24 @@ def cluster_autorun(monkeypatch):
   return importlib.import_module(module_name)
 
 
-def test_autorun_keeps_the_panel_dark_only_for_mode_0(cluster_autorun):
+def test_autorun_output_gate_no_longer_reads_display_mode(cluster_autorun):
   onroad = {"IsOnroad": True, "ClusterHudDebug": 0}
-  assert cluster_autorun._hud_output_allowed(FakeParams({**onroad, CLUSTER_DISPLAY_MODE_PARAM: 1}))
-  assert cluster_autorun._hud_output_allowed(FakeParams({**onroad, CLUSTER_DISPLAY_MODE_PARAM: 6}))
-  off = FakeParams({**onroad, "ClusterHudDebug": 3, CLUSTER_DISPLAY_MODE_PARAM: 0})
-  assert not cluster_autorun._hud_output_allowed(off), "0 wins even over the debug keep-on"
-  assert cluster_autorun._hud_output_off_reason(off) == "ClusterHudDisplayMode=0"
-  missing = FakeParams({**onroad})
-  assert cluster_autorun._hud_output_allowed(missing), "a missing value counts as the default (on)"
-  parked = FakeParams({"IsOnroad": False, "ClusterHudDebug": 0, CLUSTER_DISPLAY_MODE_PARAM: 1})
+  assert cluster_autorun._hud_output_allowed(FakeParams(onroad))
+  # a stale legacy 0 no longer darkens the panel by itself; migration folds it into ClusterHud
+  assert cluster_autorun._hud_output_allowed(FakeParams({**onroad, CLUSTER_LEGACY_DISPLAY_MODE_PARAM: 0}))
+  parked = FakeParams({"IsOnroad": False, "ClusterHudDebug": 0})
   assert not cluster_autorun._hud_output_allowed(parked)
   assert cluster_autorun._hud_output_off_reason(parked) == "ClusterHudDebug=0 and IsOnroad=0"
 
 
-def test_registered_as_persistent_int_defaulting_to_1_and_listed_in_settings():
+def test_legacy_param_key_stays_registered_but_leaves_the_settings_ui():
   keys = (ROOT / "common" / "params_keys.h").read_text(encoding="utf-8")
-  assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "1"}},' in keys
+  assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "1"}},' in keys  # needed to read/migrate old devices
   catalog = json.loads((ROOT / "selfdrive" / "carrot_settings.json").read_text(encoding="utf-8"))
-  entries = []
-
-  def walk(x):
-    if isinstance(x, dict):
-      if x.get("name") == CLUSTER_DISPLAY_MODE_PARAM and "default" in x:
-        entries.append(x)
-      for v in x.values():
-        walk(v)
-    elif isinstance(x, list):
-      for v in x:
-        walk(v)
-  walk(catalog)
-  assert len(entries) == 1
-  entry = entries[0]
-  assert (entry["min"], entry["max"], entry["default"], entry["control"]) == (0, 6, 1, "select")
-  assert all(len(entry["options"][lang]) == 7 for lang in ("ko", "en", "zh"))
-  # mode 3 is its own option, with the map in the card (not "same as 2")
-  assert entry["options"]["ko"][3] == "3단 + 내비 지도"
-  assert entry["options"]["en"][3] == "Three columns with navigation map"
-  assert "지도" in entry["descr"] and "map" in entry["edescr"]
-  assert CLUSTER_DISPLAY_MODE_PARAM in json.dumps(catalog["categories"] if "categories" in catalog else catalog)
+  assert CLUSTER_LEGACY_DISPLAY_MODE_PARAM not in json.dumps(catalog)
 
 
-def test_screen_mode_selector_exposes_6_7_8():
+def test_screen_mode_selector_exposes_6_7_8_9():
   catalog = json.loads((ROOT / "selfdrive" / "carrot_settings.json").read_text(encoding="utf-8"))
   entries = []
 
@@ -125,11 +187,11 @@ def test_screen_mode_selector_exposes_6_7_8():
   walk(catalog)
   assert len(entries) == 1
   entry = entries[0]
-  assert (entry["min"], entry["max"], entry["default"], entry["control"]) == (-1, 8, 0, "select")
+  assert (entry["min"], entry["max"], entry["default"], entry["control"]) == (-1, 9, 0, "select")
   for field, lines in (
-    ("descr", ("6: 내비", "7: 내비+모델", "8: 3단+네비지도")),
-    ("edescr", ("6: Navigation", "7: Navigation + model", "8: 3-panel + nav map")),
-    ("cdescr", ("6: 导航", "7: 导航+模型", "8: 三段+导航地图")),
+    ("descr", ("6: 내비", "7: 내비+모델", "8: 3단+네비지도", "9: 3단(지도 없음)")),
+    ("edescr", ("6: Navigation", "7: Navigation + model", "8: 3-panel + nav map", "9: 3-panel (no map)")),
+    ("cdescr", ("6: 导航", "7: 导航+模型", "8: 三段+导航地图", "9: 三段(无地图)")),
   ):
     for line in lines:
       assert line in entry[field], field

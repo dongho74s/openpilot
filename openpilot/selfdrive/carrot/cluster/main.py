@@ -15,9 +15,6 @@ from cluster_config import (
     CLUSTER_BRIGHTNESS_PARAM,
     CLUSTER_CAMERA_VIEW_MODE_PARAM,
     CLUSTER_CAMERA_VIEW_MODE_ROAD_CAMERA,
-    CLUSTER_DISPLAY_MODE_CURRENT,
-    CLUSTER_DISPLAY_MODE_OFF,
-    CLUSTER_DISPLAY_MODE_PARAM,
     CLUSTER_ENCODER_AUTO,
     CLUSTER_ENCODER_HARDWARE,
     CLUSTER_ENCODER_JPEG,
@@ -44,9 +41,8 @@ from cluster_config import (
     DESIGN_WIDTH,
     normalize_cluster_brightness_percent,
     cluster_camera_view_is_road_camera,
-    cluster_display_layout,
+    apply_legacy_display_mode_migration,
     normalize_cluster_camera_view_mode,
-    normalize_cluster_display_mode,
     normalize_cluster_encoder_mode,
     normalize_cluster_panel_layout,
     normalize_cluster_radar_display_mode,
@@ -106,7 +102,7 @@ SCREEN_MODE_PARAM_POLL_SECONDS = 1.0
 CAMERA_VIEW_PARAM_POLL_SECONDS = 1.0
 PANEL_LAYOUT_PARAM_POLL_SECONDS = 1.0
 RADAR_PARAM_POLL_SECONDS = 1.0
-DISPLAY_LAYOUT_PARAM_POLL_SECONDS = 0.5
+VEHICLE_SLOTS_PARAM_POLL_SECONDS = 0.5
 HUD_MODE_PARAM_POLL_SECONDS = 1.0
 HUD_MIRROR_PARAM_POLL_SECONDS = 1.0
 HUD_OUTPUT_GATE_PARAM_POLL_SECONDS = 0.1
@@ -380,6 +376,9 @@ class ClusterScreenModeParamReader:
             from openpilot.common.params import Params
 
             self._params = Params()
+            # One-time: fold the retired ClusterHudDisplayMode into the screen mode.
+            if apply_legacy_display_mode_migration(self._params):
+                print("ClusterHudDisplayMode migrated into ClusterHudScreenMode", flush=True)
         except Exception:
             pass
 
@@ -502,37 +501,6 @@ class ClusterRadarSourceColorParamReader:
             return 0
 
 
-def read_cluster_display_mode(params, default=CLUSTER_DISPLAY_MODE_CURRENT) -> int:
-    """ClusterHudDisplayMode as a layout number; any problem returns the default, the current layout."""
-    if params is None:
-        return default
-    try:
-        return cluster_display_layout(params.get(CLUSTER_DISPLAY_MODE_PARAM))
-    except Exception:
-        return default
-
-
-class ClusterDisplayLayoutParamReader:
-    """Reads ClusterHudDisplayMode, falling back to the current layout when Params is unavailable."""
-
-    def __init__(self) -> None:
-        self._params = None
-        try:
-            from openpilot.common.params import Params
-
-            self._params = Params()
-        except Exception:
-            pass
-
-    def read(self) -> int:
-        if self._params is None:
-            return CLUSTER_DISPLAY_MODE_CURRENT
-        try:
-            return read_cluster_display_mode(self._params)
-        except Exception:
-            return CLUSTER_DISPLAY_MODE_CURRENT
-
-
 class ClusterVehicleSlotsParamReader:
     """Reads ClusterHudVehicleSlot1..4, falling back to AUTO for every slot when Params is unavailable."""
 
@@ -595,21 +563,13 @@ class ClusterHudOutputGateParamReader:
         except Exception:
             return 0
 
-    def display_off(self) -> bool:
-        """ClusterHudDisplayMode 0: the HUD shows nothing and the panel stays dark."""
-        return read_cluster_display_mode(self._params) == CLUSTER_DISPLAY_MODE_OFF
-
     def off_reason(self) -> str:
-        if self.display_off():
-            return f"{CLUSTER_DISPLAY_MODE_PARAM}=0"
         return f"{CLUSTER_HUD_DEBUG_PARAM}=0 and IsOnroad=0"
 
     def allowed(self) -> bool:
         if self._params is None:
             return True
         try:
-            if self.display_off():
-                return False
             return self.read_mode() >= 1 or bool(self._params.get_bool("IsOnroad"))
         except Exception:
             return False
@@ -937,9 +897,6 @@ def run_demo(
         f"Display preferences initial: language={active_language} units={'metric' if active_is_metric else 'imperial'}",
         flush=True,
     )
-    display_layout_param_reader = ClusterDisplayLayoutParamReader()
-    renderer.set_display_layout(display_layout_param_reader.read())
-    print(f"{CLUSTER_DISPLAY_MODE_PARAM} layout initial: {renderer.display_layout}", flush=True)
     vehicle_slots_param_reader = ClusterVehicleSlotsParamReader()
     renderer.set_vehicle_slots(vehicle_slots_param_reader.read())
     print(f"ClusterHudVehicleSlot1..4 initial: {renderer.vehicle_slots}", flush=True)
@@ -1042,7 +999,7 @@ def run_demo(
     next_camera_view_param_read = start_time
     next_panel_layout_param_read = start_time
     next_radar_param_read = start_time
-    next_display_layout_param_read = start_time + DISPLAY_LAYOUT_PARAM_POLL_SECONDS
+    next_vehicle_slots_param_read = start_time + VEHICLE_SLOTS_PARAM_POLL_SECONDS
     next_hud_mode_param_read = start_time
     next_hud_output_gate_param_read = start_time
     next_hud_mirror_param_read = start_time + HUD_MIRROR_PARAM_POLL_SECONDS
@@ -1353,19 +1310,12 @@ def run_demo(
                     )
                     active_radar_source_color_mode = next_radar_source_color_mode
                 next_radar_param_read = now + RADAR_PARAM_POLL_SECONDS
-            if now >= next_display_layout_param_read:
-                next_display_layout = display_layout_param_reader.read()
-                if next_display_layout != renderer.display_layout:
-                    print(
-                        f"{CLUSTER_DISPLAY_MODE_PARAM} layout updated: {renderer.display_layout} -> {next_display_layout}",
-                        flush=True,
-                    )
-                    renderer.set_display_layout(next_display_layout)
+            if now >= next_vehicle_slots_param_read:
                 next_vehicle_slots = vehicle_slots_param_reader.read()
                 if next_vehicle_slots != renderer.vehicle_slots:
                     print(f"ClusterHudVehicleSlot1..4 updated: {renderer.vehicle_slots} -> {next_vehicle_slots}", flush=True)
                     renderer.set_vehicle_slots(next_vehicle_slots)
-                next_display_layout_param_read = now + DISPLAY_LAYOUT_PARAM_POLL_SECONDS
+                next_vehicle_slots_param_read = now + VEHICLE_SLOTS_PARAM_POLL_SECONDS
             if (
                 now >= next_hud_mode_param_read
                 and (

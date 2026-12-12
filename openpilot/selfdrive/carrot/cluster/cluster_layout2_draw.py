@@ -1,4 +1,4 @@
-"""Raylib drawing for HUD layout 2 (ClusterHudDisplayMode 2), mixed into ClusterUiRenderer.
+"""Raylib drawing for the 3-panel HUD (screen modes 8/9), mixed into ClusterUiRenderer.
 
 Geometry, colours and text choices live in cluster_layout2.py; this file only turns them into raylib calls.
 Filled shapes go through rlgl triangles that are always wound the way raylib draws its own 2D shapes (negative
@@ -14,11 +14,11 @@ import pyray as rl
 
 try:
   import cluster_layout2 as L2
-  from cluster_config import CLUSTER_DISPLAY_MODE_LAYOUT2_MAP
+  from cluster_config import CLUSTER_LAYOUT_3PANEL_MAP
   from cluster_models import ClusterUiState
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
-  from openpilot.selfdrive.carrot.cluster.cluster_config import CLUSTER_DISPLAY_MODE_LAYOUT2_MAP
+  from openpilot.selfdrive.carrot.cluster.cluster_config import CLUSTER_LAYOUT_3PANEL_MAP
   from openpilot.selfdrive.carrot.cluster.cluster_models import ClusterUiState
 
 FONT_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
@@ -113,7 +113,6 @@ CAR_GLASS = _unit_shape(_unit_roof(0.19, 0.58, 0.23, 0.24, 0.28, 0.10, 0.08))
 
 
 class Layout2DrawMixin:
-  display_layout = 1
   # ClusterHudVehicleSlot1..4 (cluster_config.VEHICLE_SLOT_*): what each cell of the vehicle card shows.
   vehicle_slots = L2.VEHICLE_SLOTS_AUTO
 
@@ -687,15 +686,13 @@ class Layout2DrawMixin:
       self._l2_card_frame(x0, y0, w, h, pal)
       self._l2_vehicle_card(state, pal, x0, y0, w, h)
       return
-    # display mode 3 (or screen mode 8) puts the map in the card (L2_MAP_CARD); without a live map frame it falls
-    # back to the mode-2 turn card. The effective layout honours the screen-mode-8 override; the hasattr guard
-    # keeps this working when the mixin is called on a bare object without the renderer helper.
-    effective_layout = getattr(self, "display_layout", None)
-    layout_fn = getattr(self, "_effective_display_layout", None)
-    if callable(layout_fn):
-      effective_layout = layout_fn()
+    # Screen mode 8 puts the map in the card (L2_MAP_CARD); without a live map frame it falls
+    # back to the plain turn card. The callable guard keeps this working when the mixin is
+    # called on a bare object without the renderer helper.
+    layout_fn = getattr(self, "_screen_layout", None)
+    effective_layout = layout_fn() if callable(layout_fn) else None
     map_frame = self._l2_map_frame(state) \
-      if L2_MAP_CARD and effective_layout == CLUSTER_DISPLAY_MODE_LAYOUT2_MAP else None
+      if L2_MAP_CARD and effective_layout == CLUSTER_LAYOUT_3PANEL_MAP else None
     if map_frame is not None:
       self._l2_card_frame(x0, y0, w, h, pal)
       self._l2_map_card(state, pal, x0, y0, w, h, map_frame)

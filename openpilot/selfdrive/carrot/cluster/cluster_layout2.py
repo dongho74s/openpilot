@@ -1,4 +1,4 @@
-"""HUD layout 2 (ClusterHudDisplayMode 2) for the 1920x480 TURZX 9.2-inch panel: pure geometry and presentation.
+"""HUD 3-panel layout (screen modes 8/9) for the 1920x480 TURZX 9.2-inch panel: pure geometry and presentation.
 
 Left: speed, speed limit, gear, set speed with follow-gap bars and an acceleration bar. Middle: a road scene from
 the model (road edges, lane lines, planned path) and the radar (moving tracks, the first lead in blue, oncoming cars

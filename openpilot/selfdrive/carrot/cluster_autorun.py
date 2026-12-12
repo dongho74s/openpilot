@@ -19,7 +19,6 @@ CLUSTER_DIR = CARROT_DIR / "cluster"
 OPENPILOT_ROOT = CARROT_DIR.parents[1]
 HUD_PARAM = "ClusterHud"
 HUD_DEBUG_PARAM = "ClusterHudDebug"
-DISPLAY_MODE_PARAM = "ClusterHudDisplayMode"  # 0: the HUD shows nothing (cluster_config.CLUSTER_DISPLAY_MODE_OFF)
 HUD_ENCODER_PARAM = "ClusterHudEncoder"
 HUD_ORIENTATION_PARAM = "ClusterHudOrientation"
 IS_ONROAD_PARAM = "IsOnroad"
@@ -114,24 +113,23 @@ def _read_is_onroad(params: Params) -> bool:
         return False
 
 
-def _read_display_off(params: Params) -> bool:
-    """ClusterHudDisplayMode 0 turns the HUD off; a missing or unreadable value counts as on (default 1)."""
+def _migrate_legacy_display_mode(params: Params) -> None:
+    """One-time: fold the retired ClusterHudDisplayMode into screen mode / ClusterHud."""
     try:
-        return int(params.get_int(DISPLAY_MODE_PARAM)) == 0
+        _ensure_cluster_paths()
+        from cluster_config import apply_legacy_display_mode_migration
+
+        if apply_legacy_display_mode_migration(params):
+            print("[cluster_autorun] ClusterHudDisplayMode migrated into ClusterHudScreenMode", flush=True)
     except Exception as exc:
-        print(f"[cluster_autorun] failed to read {DISPLAY_MODE_PARAM}: {exc}", flush=True)
-        return False
+        print(f"[cluster_autorun] display mode migration skipped: {exc}", flush=True)
 
 
 def _hud_output_allowed(params: Params) -> bool:
-    if _read_display_off(params):
-        return False
     return _read_hud_debug_mode(params) >= 1 or _read_is_onroad(params)
 
 
 def _hud_output_off_reason(params: Params) -> str:
-    if _read_display_off(params):
-        return f"{DISPLAY_MODE_PARAM}=0"
     return f"{HUD_DEBUG_PARAM}=0 and {IS_ONROAD_PARAM}=0"
 
 
@@ -568,6 +566,7 @@ def main() -> None:
     scheduler = DisplayScheduler(4, enabled=TICI)
     scheduler.update(False, force=True)
     params = Params()
+    _migrate_legacy_display_mode(params)
     params.put_bool_nonblocking("ClusterHudConnected", False)
     while True:
         scheduler.update(False, force=True)
