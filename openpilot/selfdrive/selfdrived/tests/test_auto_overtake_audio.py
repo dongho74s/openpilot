@@ -34,7 +34,7 @@ def load_method():
   method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'update_auto_overtake_events')
   wrapper = ast.parse('def check(self, CS): pass')
   wrapper.body[0].body = method.body
-  ns = {'log': log, 'EventName': EventName}
+  ns = {'log': log, 'EventName': EventName, 'LaneChangeState': log.LaneChangeState}
   exec(compile(ast.fix_missing_locations(wrapper), '<auto overtake audio>', 'exec'), ns)
   return ns['check']
 
@@ -56,19 +56,22 @@ def load_atc_block():
 class FakeSM(dict):
   def __init__(self):
     super().__init__(
-      modelV2=SimpleNamespace(meta=SimpleNamespace(desire=log.Desire.none)),
+      modelV2=SimpleNamespace(meta=SimpleNamespace(desire=log.Desire.none, laneChangeState=log.LaneChangeState.off)),
       carrotMan=SimpleNamespace(atcType='none'),
     )
     self.alive = {'modelV2': True, 'carrotMan': True}
 
 
 def drive():
-  return SimpleNamespace(sm=FakeSM(), events=set(), _desire_prev=log.Desire.none)
+  return SimpleNamespace(sm=FakeSM(), events=set(), _desire_prev=log.Desire.none,
+                         _lc_state_prev=log.LaneChangeState.off, _lc_announced=False)
 
 
-def step(state, desire, *, left_blinker=False, right_blinker=False, atc_type='none', model_alive=True):
+def step(state, desire, *, left_blinker=False, right_blinker=False, atc_type='none', model_alive=True,
+         lc_state=log.LaneChangeState.off):
   """Feed one frame; returns True if the voice event rang."""
   state.sm['modelV2'].meta.desire = desire
+  state.sm['modelV2'].meta.laneChangeState = lc_state
   state.sm['carrotMan'].atcType = atc_type
   state.sm.alive['modelV2'] = model_alive
   cs = SimpleNamespace(leftBlinker=left_blinker, rightBlinker=right_blinker)
@@ -167,3 +170,33 @@ def test_fork_to_turn_still_rings_turn():
   assert atc_step(state, 'turn right prepare') == set()
   assert atc_step(state, 'turn right') == set()
   assert EventName.audioLaneChange not in state.events
+
+
+def test_prepare_stage_rings_early_once():
+  state = drive()
+  # Prepare entry (blinker phase): rings before the car moves.
+  assert step(state, log.Desire.none, lc_state=log.LaneChangeState.preLaneChange)
+  # Still preparing: no repeat.
+  assert not step(state, log.Desire.none, lc_state=log.LaneChangeState.preLaneChange)
+  # Change starts: already announced, no second ring.
+  assert not step(state, log.Desire.laneChangeLeft, lc_state=log.LaneChangeState.laneChangeStarting)
+  assert not step(state, log.Desire.laneChangeLeft, lc_state=log.LaneChangeState.laneChangeFinishing)
+  # Finished: latch clears, next prepare rings again.
+  assert not step(state, log.Desire.none, lc_state=log.LaneChangeState.off)
+  assert step(state, log.Desire.none, lc_state=log.LaneChangeState.preLaneChange)
+
+
+def test_prepare_cancelled_still_rang_and_rearms():
+  state = drive()
+  assert step(state, log.Desire.none, lc_state=log.LaneChangeState.preLaneChange)
+  # Cancelled back to off without starting: latch clears for the next one.
+  assert not step(state, log.Desire.none, lc_state=log.LaneChangeState.off)
+  assert step(state, log.Desire.none, lc_state=log.LaneChangeState.preLaneChange)
+
+
+def test_lever_prepare_silent():
+  state = drive()
+  assert not step(state, log.Desire.none, left_blinker=True,
+                  lc_state=log.LaneChangeState.preLaneChange)
+  assert not step(state, log.Desire.laneChangeLeft, left_blinker=True,
+                  lc_state=log.LaneChangeState.laneChangeStarting)

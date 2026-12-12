@@ -188,6 +188,8 @@ class SelfdriveD:
     # auto-overtake lane-change voice announcement. See
     # update_auto_overtake_events().
     self._desire_prev = log.Desire.none
+    self._lc_state_prev = LaneChangeState.off
+    self._lc_announced = False
     # Speed-camera voice latch: True once "앞에 카메라 있어요" has rung for
     # the camera ahead; cleared when the target clears so the next camera
     # announces again. See _update_speed_camera_voice().
@@ -914,14 +916,33 @@ class SelfdriveD:
     """
     if not self.sm.alive['modelV2']:
       return
-    desire = self.sm['modelV2'].meta.desire
+    meta = self.sm['modelV2'].meta
+    desire = meta.desire
+    lc_state = meta.laneChangeState
+    # Driver's own lever change: the physical stalk blinker is on.
+    driver_blinker = bool(CS.leftBlinker or CS.rightBlinker)
+    # Announce at the prepare stage (preLaneChange entry, blinker phase)
+    # so the voice lands before the car starts moving sideways, not as
+    # it does. A prepare that gets cancelled has already rung; that is
+    # the accepted trade for the earlier warning.
+    if lc_state == LaneChangeState.preLaneChange and \
+       self._lc_state_prev != LaneChangeState.preLaneChange and \
+       not self._lc_announced and not driver_blinker:
+      self.events.add(EventName.audioLaneChange)
+      self._lc_announced = True
+    # Fallback: a change that reaches starting without a prepare entry
+    # (or whose prepare entry was the driver's) still rings on the
+    # desire flip, exactly as before.
     if desire in (log.Desire.laneChangeLeft, log.Desire.laneChangeRight) and \
-       desire != self._desire_prev:
-      # Driver's own lever change: the physical stalk blinker is on.
-      driver_blinker = bool(CS.leftBlinker or CS.rightBlinker)
+       desire != self._desire_prev and not self._lc_announced:
       if not driver_blinker:
         self.events.add(EventName.audioLaneChange)
+        self._lc_announced = True
+    if lc_state == LaneChangeState.off and \
+       desire not in (log.Desire.laneChangeLeft, log.Desire.laneChangeRight):
+      self._lc_announced = False
     self._desire_prev = desire
+    self._lc_state_prev = lc_state
 
   def publish_selfdriveState(self, CS):
     # selfdriveState
