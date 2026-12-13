@@ -177,10 +177,10 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
 
 def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # Runs onroad on a GM while a setting is on, and afterwards until the lamps it drove are confirmed handed back.
-  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, TURN_PATH
-  gm = started and getattr(CP, "brand", "") == "gm"
-  wanted = gm and (params.get_bool("ObdPocketLight") or params.get_bool("ObdTurnSignalHold"))
+  # Runs onroad on a Traverse while a setting is on, and afterwards until the lamps it drove are confirmed handed back.
+  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, TRAVERSE, TURN_PATH
+  traverse = started and getattr(CP, "carFingerprint", "") == TRAVERSE
+  wanted = traverse and (params.get_bool("ObdPocketLight") or params.get_bool("ObdTurnSignalHold"))
   return wanted or os.path.isfile(LIT_PATH) or os.path.isfile(TURN_PATH)
 
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
