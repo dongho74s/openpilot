@@ -14,7 +14,7 @@ ADDR = "13:E0:2F:8D:4A:FB"
 
 class FakeParams:
   def __init__(self, **values):
-    self.v = {"IsOnroad": False, "ObdPocketLight": False}
+    self.v = {"IsOnroad": False, "ObdPocketLight": False, "ObdTurnSignalHold": False}
     self.v.update(values)
 
   def get_bool(self, k):
@@ -35,6 +35,10 @@ class FakeLink:
     self.rig.sent.append(payload)
     self.rig.sent_to.append((payload, self.address))
     self.rig.lit_when_sent.append((payload, self.rig.marker()))
+    self.rig.turn_when_sent.append((payload, self.rig.turn_marker()))
+    if payload in self.rig.raise_on:
+      self.rig.raise_on.discard(payload)
+      raise OSError("ELM link closed")
     hook = self.rig.on_request.pop(payload, None)
     if hook:
       hook()
@@ -49,9 +53,12 @@ class FakeLink:
 
 
 class Rig:
-  def __init__(self, tmp_path, lit=False, address=ADDR, brand="gm", **params):
+  def __init__(self, tmp_path, lit=False, address=ADDR, brand="gm", turn_held=False, **params):
     self.params = FakeParams(**params)
     self.lit_path = str(tmp_path / "state" / "pocket_lit")
+    self.turn_path = str(tmp_path / "state" / "turn_held")
+    if turn_held:
+      oc._write_file(self.turn_path, (ADDR if turn_held is True else turn_held) + "\n")
     self.address_path = str(tmp_path / "state" / "dongle_address")
     if lit:
       oc._write_file(self.lit_path, (ADDR if lit is True else lit) + "\n")
@@ -67,13 +74,15 @@ class Rig:
     self.on_connect = None
     self.links = []
     self.lit_when_sent = []
+    self.turn_when_sent = []
+    self.raise_on = set()
     self.found = [ADDR]
     self.scans = 0
     self.brand_calls = 0
     self.brand_value = brand
-    self.ctl = oc.PocketLight(self.params, connect=self._connect, candidates=self._candidates, brand=self._brand,
-                              now=lambda: self.t, lit_path=self.lit_path, address_path=self.address_path,
-                              status_path=str(tmp_path / "status.json"))
+    self.ctl = oc.ObdControl(self.params, connect=self._connect, candidates=self._candidates, brand=self._brand,
+                             now=lambda: self.t, lit_path=self.lit_path, address_path=self.address_path,
+                             status_path=str(tmp_path / "status.json"), turn_path=self.turn_path)
 
   def _brand(self):
     self.brand_calls += 1
@@ -100,9 +109,16 @@ class Rig:
   def marker(self):
     return open(self.lit_path).read().strip() if os.path.isfile(self.lit_path) else None
 
-  def step(self, dt=1.0):
+  def turn_marker(self):
+    return open(self.turn_path).read().strip() if os.path.isfile(self.turn_path) else None
+
+  @property
+  def turn_held(self):
+    return os.path.exists(self.turn_path)
+
+  def step(self, dt=1.0, md=None, cs=None):
     self.t += dt
-    return self.ctl.step()
+    return self.ctl.step(md, cs)
 
   def steps(self, n):
     for _ in range(int(n)):
@@ -379,16 +395,23 @@ def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypa
   from types import SimpleNamespace
   pytest.importorskip("openpilot.common.params_pyx")   # native Params: runs on the device
   from openpilot.system.manager import process_config as pc
-  lit = tmp_path / "pocket_lit"
+  lit, held = tmp_path / "pocket_lit", tmp_path / "turn_held"
   monkeypatch.setattr(oc, "LIT_PATH", str(lit))
+  monkeypatch.setattr(oc, "TURN_PATH", str(held))
   gm, hyundai = SimpleNamespace(brand="gm"), SimpleNamespace(brand="hyundai")
-  on, off = FakeParams(ObdPocketLight=True), FakeParams(ObdPocketLight=False)
+  on, off, turn = FakeParams(ObdPocketLight=True), FakeParams(ObdPocketLight=False), FakeParams(ObdTurnSignalHold=True)
   assert pc.obd_control(True, on, gm)
+  assert pc.obd_control(True, turn, gm)
   assert not pc.obd_control(False, on, gm)
+  assert not pc.obd_control(False, turn, gm)
   assert not pc.obd_control(True, on, hyundai)
+  assert not pc.obd_control(True, turn, hyundai)
   assert not pc.obd_control(True, off, gm)
   assert not pc.obd_control(True, on, None)
   lit.write_text("1\n")
+  assert pc.obd_control(False, off, hyundai)
+  lit.unlink()
+  held.write_text("1\n")
   assert pc.obd_control(False, off, hyundai)
 
 
@@ -427,8 +450,9 @@ def test_marker_names_the_dongle_and_only_that_one_turns_lamps_off(tmp_path):
 def test_marker_without_a_dongle_never_releases_through_a_guess(tmp_path):
   r = Rig(tmp_path, address=None)
   oc._write_file(r.lit_path, "1\n")   # unreadable address
-  r.ctl = oc.PocketLight(r.params, connect=r._connect, candidates=r._candidates, brand=r._brand, now=lambda: r.t,
-                         lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "s.json"))
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, brand=r._brand, now=lambda: r.t,
+                        lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "s.json"),
+                        turn_path=r.turn_path)
   r.steps(60)
   assert r.connects == [] and r.scans == 0 and r.lit
 
@@ -457,3 +481,277 @@ def test_turning_off_goes_out_at_once_even_right_after_on(tmp_path):
   r.params.v["ObdPocketLight"] = False
   r.step()
   assert r.sent[-2:] == [oc.POCKET_OFF, oc.END_CONTROL] and not r.lit
+
+
+# --- turn-signal hold ---------------------------------------------------------------------------------------------------
+from types import SimpleNamespace as NS   # noqa: E402
+
+LANE = 3.5
+
+
+def model(desire="none", hold="none", lines=None):
+  """modelV2 with laneLines 0-3; lines = (|y| of line 1, |y| of line 2) at the car, or None for no lane lines."""
+  ll = [NS(y=[0.0]) for _ in range(4)] if lines is not None else []
+  if lines is not None:
+    ll[1].y, ll[2].y = [lines[0]], [-lines[1]]
+  return NS(meta=NS(desire=desire, laneChangeBlinkerHold=hold), laneLines=ll)
+
+
+def car(left=False, right=False):
+  return NS(leftBlinker=left, rightBlinker=right)
+
+
+def turn_rig(tmp_path, **kw):
+  params = dict(IsOnroad=True, ObdTurnSignalHold=True)
+  params.update(kw.pop("params", {}))
+  return Rig(tmp_path, **kw, **params)
+
+
+def run_for(r, seconds, md, cs, dt=0.05):
+  for _ in range(int(round(seconds / dt))):
+    r.step(dt, md, cs)
+
+
+def test_hold_rule_follows_the_lane_change_and_the_lever():
+  h = oc.LaneChangeHold()
+  assert h.update(model(), car()) is None
+  assert h.update(model("laneChangeLeft"), car()) == "left"
+  assert h.update(model("laneChangeLeft"), car(left=True)) is None     # the lever is flashing it itself
+  assert h.update(model("laneChangeLeft"), car(right=True)) is None
+  assert h.update(model("laneChangeRight"), car()) == "right"
+  assert h.update(model("none", hold="right"), car()) == "right"     # lever-requested change waiting / queued
+  assert h.update(model("laneChangeLeft", hold="right"), car()) == "right"
+  assert h.update(None, car()) is None and h.update(model("laneChangeLeft"), None) is None   # stale input
+
+
+def test_hold_rule_lets_go_once_the_car_is_in_the_new_lane():
+  h = oc.LaneChangeHold()
+  frames = [(1.7, 1.8), (0.8, 2.7), (0.3, 3.2), (3.3, 0.2)]   # line 1 comes to the centre, then the model relabels
+  assert [h.update(model("laneChangeLeft", lines=f), car()) for f in frames] == ["left"] * 4
+  assert h.update(model("laneChangeLeft", lines=(3.0, 0.5)), car()) is None   # 0.5 m >= 10 % of the lane past the line
+  assert h.update(model("laneChangeLeft", lines=(1.7, 1.8)), car()) is None   # stays let go for this change
+  h.update(model(), car())
+  assert h.update(model("laneChangeLeft", lines=(1.7, 1.8)), car()) == "left"   # the next change holds again
+
+
+def test_hold_without_lane_lines_lasts_to_the_end_of_the_change():
+  h = oc.LaneChangeHold()
+  assert all(h.update(model("laneChangeRight"), car()) == "right" for _ in range(200))
+
+
+def test_flashes_the_held_side_and_marks_before_the_first_on(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)   # connects, nothing to hold yet
+  assert r.connects == [ADDR] and r.sent == [] and r.ctl.state == "ready"
+  run_for(r, 3.0, model("laneChangeLeft"), car())
+  turn = [p for p in r.sent if p.startswith("AE02")]
+  assert turn[0] == oc.TURN_ON["left"] and oc.TURN_ON["right"] not in turn
+  assert turn[:6] == [oc.TURN_ON["left"], oc.TURN_RELEASE] * 3
+  assert 3 <= turn.count(oc.TURN_ON["left"]) <= 5   # ~0.75 s a flash
+  assert r.turn_when_sent[0] == (oc.TURN_ON["left"], ADDR)   # a crash right after still leaves the release owed
+  assert oc.END_CONTROL not in r.sent and r.turn_held
+
+
+def test_end_of_hold_hands_the_lamps_back_and_ends_control(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 1.0, model("laneChangeLeft"), car())
+  r.step(0.05, model(), car())
+  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held and not r.ctl.turn_lit
+  n = len(r.sent)
+  run_for(r, 5.0, model(), car())
+  assert len(r.sent) == n and r.links[-1].closed is False   # the link stays up for the next change
+
+
+def test_end_of_hold_with_pocket_lamps_lit_keeps_device_control(tmp_path):
+  r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  assert r.sent == [oc.POCKET_ON] and r.lit
+  run_for(r, 1.0, model("laneChangeRight"), car())
+  r.step(0.05, model(), car())
+  assert r.sent[-1] == oc.TURN_RELEASE and oc.END_CONTROL not in r.sent and r.lit and not r.turn_held
+
+
+def test_lever_on_the_whole_change_sends_nothing(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 5.0, model("laneChangeLeft"), car(left=True))
+  assert not [p for p in r.sent if p.startswith("AE")] and not r.turn_held
+
+
+def test_lever_going_off_mid_change_starts_flashing_at_once(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 2.0, model("laneChangeLeft"), car(left=True))
+  r.step(0.05, model("laneChangeLeft"), car())
+  assert r.sent[-1] == oc.TURN_ON["left"]
+  run_for(r, 0.5, model("laneChangeLeft"), car(left=True))   # pressed again: the BCM takes over
+  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+
+
+@pytest.mark.parametrize("change", ["IsOnroad", "ObdTurnSignalHold"])
+def test_setting_or_car_off_mid_hold_hands_back(tmp_path, change):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model("laneChangeLeft"), car())
+  assert r.ctl.turn_lit
+  r.params.v[change] = False
+  run_for(r, 1.0, model("laneChangeLeft"), car())
+  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+  r.step(1.0)
+  assert r.links[-1].closed   # nothing left to do: the dongle is free again
+
+
+def test_stale_inputs_mid_hold_hand_back(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model("laneChangeLeft"), car())
+  r.step(0.05, None, None)
+  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+
+
+def test_side_change_releases_before_lighting_the_other_side(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model("laneChangeLeft"), car())
+  run_for(r, 0.5, model("laneChangeRight"), car())   # released at once, the right side lit one off-time later
+  assert [p for p in r.sent if p.startswith("AE")] == [oc.TURN_ON["left"], oc.TURN_RELEASE, oc.TURN_ON["right"]]
+
+
+def test_unconfirmed_on_is_still_followed_by_a_release(tmp_path):
+  r = turn_rig(tmp_path)
+  r.answers[oc.TURN_ON["left"]] = "none"
+  r.step(1.0)
+  run_for(r, 0.5, model("laneChangeLeft"), car())
+  assert r.sent[-2:] == [oc.TURN_ON["left"], oc.TURN_RELEASE]
+
+
+def test_unconfirmed_release_during_a_hold_retries_soon(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car())
+  r.answers[oc.TURN_RELEASE] = "busy"
+  run_for(r, 1.0, model("laneChangeLeft"), car())
+  assert r.sent.count(oc.TURN_RELEASE) >= 2 and r.sent.count(oc.TURN_ON["left"]) == 1 and r.ctl.turn_lit
+
+
+def test_unconfirmed_end_keeps_the_marker_and_retries(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car())
+  r.answers[oc.END_CONTROL] = "refused"
+  run_for(r, 3.0, model(), car())
+  assert r.turn_held and 2 <= r.sent.count(oc.END_CONTROL) <= 4   # spaced about a second apart
+  r.answers.pop(oc.END_CONTROL)
+  run_for(r, 1.5, model(), car())
+  assert not r.turn_held
+
+
+def test_link_lost_mid_hold_reconnects_fast_and_hands_back_first(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car())
+  assert r.ctl.turn_lit
+  r.raise_on.add(oc.TURN_RELEASE)
+  run_for(r, 0.5, model("laneChangeLeft"), car())
+  assert r.links[0].closed and len(r.connects) == 1
+  run_for(r, oc.TURN_RECONNECT_S, model(), car())
+  assert len(r.connects) == 2 and r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+
+
+def test_start_with_a_turn_lamp_left_held_hands_it_back(tmp_path):
+  r = Rig(tmp_path, turn_held=True)   # offroad, setting off: a crash or reboot mid-hold
+  r.step()
+  assert r.sent == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+  r.step()
+  assert r.links[-1].closed
+
+
+def test_turn_marker_naming_another_dongle_blocks_this_one(tmp_path):
+  other = "11:22:33:44:55:66"
+  r = turn_rig(tmp_path, lit=True, turn_held=other, params=dict(ObdPocketLight=True))
+  r.step(1.0)   # the pocket marker wins the connect: this link is ADDR
+  run_for(r, 2.0, model("laneChangeLeft"), car())
+  assert r.connects == [ADDR] and not [p for p in r.sent if p.startswith("AE02")]
+  assert r.turn_marker() == other
+
+
+def test_stop_mid_hold_hands_back(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car())
+  r.ctl.stop()
+  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+
+
+def test_not_a_gm_never_flashes(tmp_path):
+  r = turn_rig(tmp_path, brand="hyundai")
+  run_for(r, 3.0, model("laneChangeLeft"), car())
+  assert r.connects == [] and r.sent == []
+
+
+def test_hold_on_alone_keeps_the_link_and_sends_only_keepalives(tmp_path):
+  r = turn_rig(tmp_path)
+  r.steps(35)
+  assert len(r.connects) == 1 and set(r.sent) == {"ATRV"} and r.sent.count("ATRV") == 3
+
+
+def test_pocket_refresh_waits_while_flashing(tmp_path):
+  r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  r.t += oc.REFRESH_S   # the refresh is due ...
+  run_for(r, 1.0, model("laneChangeLeft"), car())
+  assert r.sent.count(oc.POCKET_ON) == 1   # ... but not in the middle of the flashing
+  run_for(r, 1.0, model(), car())
+  assert r.sent.count(oc.POCKET_ON) == 2
+
+
+def test_fresh_inputs_need_both_recent():
+  class SM:
+    recv_frame = {"modelV2": 5, "carState": 9}
+    recv_time = {"modelV2": 10.0, "carState": 10.2}
+
+    def __getitem__(self, k):
+      return k
+  sm = SM()
+  assert oc.fresh_inputs(sm, now=lambda: 10.3) == ("modelV2", "carState")
+  assert oc.fresh_inputs(sm, now=lambda: 10.6) == (None, None)
+  sm.recv_frame["carState"] = 0
+  assert oc.fresh_inputs(sm, now=lambda: 10.3) == (None, None)
+
+
+def test_run_subscribes_only_with_the_hold_on_and_flashes_from_live_messages(tmp_path):
+  r = turn_rig(tmp_path)
+  r.ctl.now = time.monotonic
+  made = []
+
+  class SM:
+    def __init__(self):
+      self.updates = 0
+      self.recv_frame = {"modelV2": 1, "carState": 1}
+      self.recv_time = {}
+
+    def update(self, timeout):
+      self.updates += 1
+      self.recv_time = {"modelV2": time.monotonic(), "carState": time.monotonic()}
+
+    def __getitem__(self, k):
+      return model("laneChangeLeft") if k == "modelV2" else car()
+
+  def make_sm():
+    made.append(SM())
+    return made[-1]
+  threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGINT)).start()
+  oc.run(r.ctl, loop_s=0.2, fast_s=0.05, make_sm=make_sm)
+  assert len(made) == 1 and made[0].updates >= 10   # one subscription, ~20 Hz once the hold setting was read
+  assert oc.TURN_ON["left"] in r.sent and oc.TURN_RELEASE in r.sent
+  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held   # stop hands the lamps back
+
+
+def test_run_never_subscribes_without_the_hold(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  r.ctl.now = time.monotonic
+  made = []
+  threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+  oc.run(r.ctl, loop_s=0.05, make_sm=lambda: made.append(1))
+  assert made == [] and r.sent[0] == oc.POCKET_ON

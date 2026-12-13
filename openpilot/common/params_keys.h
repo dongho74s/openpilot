@@ -292,6 +292,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"TraverseCoastBrake", {PERSISTENT, INT, "0"}},
     {"TraversePedalTap", {PERSISTENT, INT, "18"}},
     {"ObdPocketLight", {PERSISTENT, BOOL, "0"}},          // 시동 켜진 동안 OBD 동글로 BCM 포켓등 최대 밝기 (obd_control)
+    {"ObdTurnSignalHold", {PERSISTENT, BOOL, "0"}},       // 콤마 차로 변경 동안 OBD 동글로 그쪽 방향지시등 깜빡임 유지 (obd_control)
     {"CruiseButtonMode", {PERSISTENT, INT, "0"}},
     {"NavigationSetSpeed", {PERSISTENT, BOOL, "0"}},
     {"CancelButtonMode", {PERSISTENT, INT, "0"}},
