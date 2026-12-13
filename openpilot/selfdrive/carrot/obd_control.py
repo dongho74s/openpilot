@@ -65,7 +65,7 @@ TURN_WAIT_S = 1.0           # answer wait for a turn-lamp request (the BCM itsel
 TURN_RETRY_S = 0.3          # an unconfirmed release during a hold goes out again this soon
 TURN_END_RETRY_S = 1.0      # an unconfirmed release ending a hold goes out again this often
 TURN_RECONNECT_S = 2.0      # link lost onroad while a turn lamp may be held: connect again this soon
-TURN_END_FORCE_TRIES = 3    # hand-back refused this often with the pocket lamps held: end device control for both anyway
+TURN_END_FORCE_TRIES = 3    # release / hand-back refused this often in a row: end device control for everything anyway
 INPUT_MAX_AGE_S = 0.5       # modelV2 / carState older than this: no hold
 STATE_DIR = "/data/obd_control"
 LIT_PATH = STATE_DIR + "/pocket_lit"
@@ -254,14 +254,15 @@ class LaneChangeHold:
   lines show the car centre 60 % of a lane width over from where it started, i.e. 0.1 lane width past the crossed line
   (laneChangeFinishing lasts 2-3 s past that), or to the end of the desire when no crossing is seen. Nothing while the
   driver's lever (BCM) flashes a lamp itself or the hazards are on, or when the model or carState is missing or stale;
-  a gap in the input does not forget a crossing already seen for this change.
+  a gap in the input does not forget a crossing already seen for this change, but a starting phase seen after a
+  finishing one is a new change.
   """
 
   def __init__(self):
     self.reset()
 
   def reset(self):
-    self.side, self.crossed, self.released, self.y_min = None, False, False, None
+    self.side, self.crossed, self.released, self.y_min, self.finishing = None, False, False, None, False
     return None
 
   def update(self, md, cs):
@@ -277,9 +278,11 @@ class LaneChangeHold:
   def _change(self, md):
     desire = str(md.meta.desire)
     side = {"laneChangeLeft": "left", "laneChangeRight": "right"}.get(desire)
-    if side != self.side:
-      self.reset()
+    phase = str(getattr(md.meta, "laneChangeState", ""))
+    if side != self.side or (self.finishing and phase == "laneChangeStarting"):
+      self.reset()   # a new change (a starting phase after a finishing one means an input gap hid the end between)
       self.side = side
+    self.finishing = self.finishing or phase == "laneChangeFinishing"
     if side is None or self.released:
       return None
     lines = md.laneLines
@@ -317,6 +320,9 @@ class ObdControl:
     self.turn_lit = False      # a turn ON went out and no release was confirmed since
     self.turn_next = 0.0
     self.turn_end_fails = 0
+    self.turn_release_fails = 0
+    self.turn_gave_up = False   # the BCM kept refusing releases in this hold: no more lighting until it ends
+    self.owed_next = 0   # which owed dongle to try next (they take turns while one cannot be reached)
     self.hold = LaneChangeHold()
     self.onroad = False
     self.inputs = None
@@ -356,12 +362,17 @@ class ObdControl:
     return addr if ADDRESS.match(addr) else None
 
   def _owed(self):
-    """Addresses of the dongles that still owe a confirmed release."""
-    return [a for a, o in ((self.lit_addr, self.lit), (self.turn_addr, self.turn_held)) if o and a]
+    """Addresses of the dongles that still owe a confirmed release, a turn lamp first."""
+    out = []
+    for a, o in ((self.turn_addr, self.turn_held), (self.lit_addr, self.lit)):
+      if o and a and a not in out:
+        out.append(a)
+    return out
 
   def _may_light(self):
-    """New lighting goes only through the saved dongle (a dongle known only from a marker may sit in another car)."""
-    return self.saved_addr is None or self.link.address == self.saved_addr
+    """New lighting goes only through the saved dongle (a dongle known only from a marker may sit in another car;
+    without a saved one, the scan confirms one first)."""
+    return self.saved_addr is not None and self.link.address == self.saved_addr
 
   # --- inputs ----------------------------------------------------------------------------------------------------------
   def _want(self):
@@ -415,13 +426,15 @@ class ObdControl:
         self.state, self.error = "retry", "lit marker names no dongle"
         self.next_connect = t + RETRY_S
         return
-      addr = owed[0]
+      addr = owed[self.owed_next % len(owed)]
     else:
       addr = self.saved_addr
     if addr is not None:
       try:
         self.link = self.connect(addr)
+        self.owed_next = 0
       except (OSError, ValueError) as e:
+        self.owed_next += 1   # one dongle out of reach must not keep the other's lamps lit
         self._fail(t, f"connect {addr}: {e}")
       return
     if t < self.next_scan:
@@ -447,9 +460,10 @@ class ObdControl:
     self.next_connect = t + RETRY_S
 
   def _drop_foreign_link(self, t):
-    """Once this link owes nothing and is not the saved dongle, let it go so the right one is connected."""
+    """Keep the link only to the dongle owed first (a turn lamp before pocket lamps), or with nothing owed to the saved
+    dongle; otherwise let it go so the right one is connected next."""
     owed = self._owed()
-    keep = self.link.address in owed if owed else self._may_light()
+    keep = self.link.address == owed[0] if owed else self._may_light()
     if not keep:
       self._close()
       self.next_connect = t
@@ -458,8 +472,8 @@ class ObdControl:
   def step(self, md=None, cs=None):
     """One pass. md / cs: the latest fresh modelV2 and carState, or None (no new hold without them)."""
     t = self.now()
-    if self.inputs is None or t >= self.next_params:
-      self._read_inputs(t)
+    if self.inputs is None or t >= self.next_params or self.turn_lit or self.turn_session:
+      self._read_inputs(t)   # every step while a turn lamp is in play: turning it off must not wait a second
     want, onroad, turn_on = self.inputs
     side = self.hold.update(md, cs) if turn_on else self.hold.reset()
     owed = self.lit or self.turn_held or self.turn_lit
@@ -508,17 +522,23 @@ class ObdControl:
         return self._publish()
       want = self.inputs[0]
       flashing = self.turn_session and self.turn_side is not None
+      recovering = self.turn_held and not self.turn_session   # an owed turn hand-back: nothing new lights before it
+      foreign = self.lit and self.lit_addr != self.saved_addr   # pocket lamps lit through a dongle not the saved one
       if self.link is not None and not flashing and t >= self.busy_until and t >= self.next_refresh:
-        if not want:
+        if not want or foreign:
           if self.lit:
             self._release(t)
-        elif not self._may_light():
+        elif recovering or not self._may_light():
           pass   # _drop_foreign_link reconnects to the saved dongle
+        elif not self._read_inputs(t)[0]:
+          pass   # turned off just now: the OFF goes out next step
         elif not self._mark(self.link.address):
           self.state, self.error = "retry", "could not record the lit marker"
           self.next_refresh = t + RETRY_S
         else:
           self._after(t, self.link.request(POCKET_ON), on=True)
+      if self.stop_requested:
+        return self._publish()
       if self.link is not None and not flashing and t >= self.next_keepalive:
         self.link.cmd("ATRV")
         self.next_keepalive = t + KEEPALIVE_S
@@ -537,7 +557,9 @@ class ObdControl:
       if t >= self.turn_next:
         self._turn_end(t)
       return
-    if side is not None and not self._may_light():
+    if side is None:
+      self.turn_gave_up = False
+    elif self.turn_gave_up or not self._may_light():
       side = None
     if side != self.turn_side:
       self.turn_side = side
@@ -553,15 +575,16 @@ class ObdControl:
       st = self.link.request(TURN_RELEASE, TURN_WAIT_S)
       if st == "ok":
         self.turn_lit = False
+        self.turn_release_fails = 0
         self.turn_next = t + BLINK_OFF_S
+        return
+      self.turn_release_fails += 1
+      self.error = f"BCM answer to turn release: {st}"
+      if self.turn_release_fails >= TURN_END_FORCE_TRIES:
+        self.turn_gave_up = True   # stuck lit: stop flashing for this hold and end device control
+        self._turn_end(t, force=True)
       else:
-        self.error = f"BCM answer to turn release: {st}"
         self.turn_next = t + TURN_RETRY_S
-      return
-    if not self._read_inputs(t)[2]:   # settings and IsOnroad as of now before every ON, not up to a second old
-      self.turn_side = None
-      if self.turn_session:
-        self._turn_end(t)
       return
     if not self.turn_session:
       if not self._mark_turn(self.link.address):
@@ -569,15 +592,22 @@ class ObdControl:
         self.turn_next = t + TURN_END_RETRY_S
         return
       self.turn_session = True
+      self.turn_next = t   # the marker sync takes time: the first ON goes next step, on inputs read after it
+      return
+    if not self._read_inputs(t)[2]:   # settings and IsOnroad as of now before every ON, not up to a second old
+      self._turn_end(t)
+      return
     self.turn_lit = True   # sent: it may have taken even without a confirmation, so a release follows either way
     st = self.link.request(TURN_ON[side], TURN_WAIT_S)
     self.error = "" if st == "ok" else f"BCM answer to turn on: {st}"
     self.turn_next = t + BLINK_ON_S
 
-  def _turn_end(self, t, wait=TURN_WAIT_S):
-    """Hand the turn lamps back to the BCM. Device control ends too (AE 00, the documented full release) unless pocket
-    lamps are lit, confirmed and still wanted; if the hand-back keeps failing it ends anyway and the pocket lamps are lit
-    again. Either confirmation counts. Until one comes the marker stays and nothing new lights."""
+  def _turn_end(self, t, wait=TURN_WAIT_S, force=False):
+    """Hand the turn lamps back to the BCM. A confirmed hand-back clears the marker at once. Device control ends too
+    (AE 00, the documented full release) unless pocket lamps are lit, confirmed and still wanted, and always when forced
+    or after TURN_END_FORCE_TRIES refused hand-backs; a confirmed AE 00 also clears the marker. Whenever AE 00 goes out
+    with pocket lamps kept, they count as unconfirmed and are lit again after a fresh settings check. Until a
+    confirmation the marker stays and nothing new lights."""
     self.turn_session = False
     self.turn_side = None
     if self.turn_held and self.turn_addr != self.link.address:
@@ -586,27 +616,44 @@ class ObdControl:
       return
     keep_pocket = self.lit and self.state == "on" and bool(self.inputs and self.inputs[0]) and not self.stopping
     st = self.link.request(TURN_RELEASE, wait)
-    ok = st == "ok"
-    if not keep_pocket or (not ok and self.turn_end_fails + 1 >= TURN_END_FORCE_TRIES):
-      end = self.link.request(END_CONTROL, wait)
-      if end == "ok" and keep_pocket:
-        self.state, self.next_refresh = "retry", 0.0   # the pocket lamps were let go as well: light them again
-      st = st if ok else end
-      ok = ok or end == "ok"
-    if ok and self._mark_turn(None):
-      self.turn_lit = False
-      self.turn_end_fails = 0
-      self.error = ""
+    if st == "ok":
+      self._turn_done(t)
+    elif keep_pocket and not force and self.turn_end_fails + 1 < TURN_END_FORCE_TRIES:
+      self._turn_failed(t, st)
       return
+    if keep_pocket and st == "ok":
+      return
+    if keep_pocket:
+      self.state, self.next_refresh = "retry", 0.0   # AE 00 lets the pocket lamps go too: light them again
+    end = self.link.request(END_CONTROL, wait)
+    if end == "ok":
+      self._turn_done(t)
+    elif self.turn_held:
+      self._turn_failed(t, st if st != "ok" else end)
+
+  def _turn_done(self, t):
+    if not self.turn_held or self._mark_turn(None):
+      self.turn_lit = False
+      self.turn_end_fails = self.turn_release_fails = 0
+      self.error = ""
+    else:
+      self.error = "could not clear the turn marker"
+      self.turn_next = t + TURN_END_RETRY_S
+
+  def _turn_failed(self, t, st):
     self.turn_end_fails += 1
     self.error = f"turn hand-back not confirmed: {st}"
     self.turn_next = t + TURN_END_RETRY_S
 
   # --- pocket lamps ----------------------------------------------------------------------------------------------------
   def _release(self, t, wait=2.0):
+    if self.lit_addr != self.link.address:
+      return   # the marker names another dongle, or none readable: never release (or forget it) through a guess
     st = self.link.request(POCKET_OFF, wait)
     if st == "ok":
       st = self.link.request(END_CONTROL, wait)
+      if st == "ok" and self.turn_held and self.turn_addr == self.link.address and not self.turn_session:
+        self._turn_done(t)   # AE 00 handed the turn lamps back as well
       if st == "ok" and self._mark(None):
         self.state, self.error = "idle", ""
         self.release_deadline = None
