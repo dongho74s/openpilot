@@ -32,6 +32,7 @@ class FakeLink:
     self.closed = False
 
   def request(self, payload, wait=2.0):
+    self.rig.waits.append((payload, wait))
     self.pending = True
     try:
       return self._request(payload)
@@ -52,6 +53,7 @@ class FakeLink:
     return self.rig.answers.get(payload, "ok")
 
   def cmd(self, text, wait=2.0):
+    self.rig.waits.append((text, wait))
     self.rig.sent.append(text)
     return ["12.4V"]
 
@@ -73,6 +75,7 @@ class Rig:
       oc._write_file(self.address_path, address + "\n")
     self.t = 100.0
     self.sent = []
+    self.waits = []
     self.answers = {}
     self.on_request = {}
     self.sent_to = []
@@ -274,10 +277,13 @@ def test_stop_without_confirmation_keeps_the_marker(tmp_path):
 def test_unknown_dongle_is_checked_before_it_is_remembered(tmp_path):
   r = Rig(tmp_path, address=None, IsOnroad=True, ObdPocketLight=True)
   other = "11:22:33:44:55:66"
-  r.found = [other, ADDR]
-  r.fail_connect = {other}   # first candidate does not answer as an ELM327
+  r.found = [other, ADDR]   # two nearby: one may be in another car, so neither is picked
   r.step()
-  assert r.connects == [other, ADDR]
+  assert r.connects == [] and not os.path.exists(r.address_path) and "several dongles" in r.ctl.error
+  r.found = [ADDR]
+  r.ctl.next_scan = 0.0
+  r.step(oc.RETRY_S + 1)
+  assert r.connects == [ADDR]
   assert open(r.address_path).read().strip() == ADDR and r.ctl.state == "on"
 
 
@@ -508,8 +514,9 @@ def model(desire="none", hold="none", lines=None, phase=None):
   return NS(meta=NS(desire=desire, laneChangeBlinkerHold=hold, laneChangeState=phase), laneLines=ll)
 
 
-def car(left=False, right=False, hazard=False):
-  return NS(leftBlinker=left, rightBlinker=right, hazardLights=hazard, canValid=True, canTimeout=False)
+def car(left=False, right=False, hazard=False, lamps=True):
+  return NS(leftBlinker=left, rightBlinker=right, hazardLights=hazard, canValid=True, canTimeout=False,
+            exteriorLamps=NS(valid=lamps))
 
 
 def turn_rig(tmp_path, **kw):
@@ -580,7 +587,8 @@ def test_end_of_hold_with_pocket_lamps_lit_keeps_device_control(tmp_path):
   assert r.sent == [oc.POCKET_ON] and r.lit
   run_for(r, 1.0, model("laneChangeRight"), car())
   r.step(0.05, model(), car())
-  assert r.sent[-1] == oc.TURN_RELEASE and oc.END_CONTROL not in r.sent and r.lit and not r.turn_held
+  assert r.sent[-1] == oc.TURN_RELEASE and oc.END_CONTROL not in r.sent and r.lit
+  assert r.turn_held and r.ctl.bcm_owed   # AE 00 is still owed: the marker stays for it
 
 
 def test_lever_on_the_whole_change_sends_nothing(tmp_path):
@@ -1059,7 +1067,10 @@ def test_a_confirmed_hand_back_survives_a_link_error_right_after(tmp_path):
   run_for(r, 0.1, model("laneChangeLeft"), car())
   r.raise_on = {oc.END_CONTROL}
   r.step(0.05, model(), car())
-  assert not r.turn_held and r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL]
+  assert r.turn_held and r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL]   # AE 00 unconfirmed: the marker stays
+  n = len(r.sent)
+  run_for(r, oc.TURN_RECONNECT_S + 1.5, model(), car())
+  assert not r.turn_held and ae(r, n)[-1] == oc.END_CONTROL
 
 
 def test_pocket_off_and_end_control_also_clear_an_owed_turn_marker(tmp_path):
@@ -1300,3 +1311,87 @@ def test_night_mode_needs_a_traverse(tmp_path):
   r = night_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
   run_for(r, 3.0, model(), car())
   assert r.connects == [] and r.sent == []
+
+
+# --- night mode review round 1 -------------------------------------------------------------------------------------------
+def test_a_stale_lamp_frame_counts_as_the_driver_signalling(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdTurnSignalHold=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  n = len(r.sent)
+  run_for(r, 3.0, model("laneChangeLeft"), car(lamps=False))   # 0x140 gone: hazard state unknown
+  assert ae(r, n) == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+  assert oc.LaneChangeHold().update(model("laneChangeLeft"), car(lamps=False)) is None
+
+
+def test_a_refused_end_of_control_keeps_the_marker_and_is_retried(tmp_path):
+  r = night_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  r.answers[oc.END_CONTROL] = "refused"
+  n = len(r.sent)
+  run_for(r, 3.0, model(), car(left=True))
+  assert r.turn_held and ae(r, n).count(oc.END_CONTROL) >= 2
+  r.answers.clear()
+  run_for(r, 1.5, model(), car(left=True))
+  assert not r.turn_held
+
+
+def test_end_of_control_kept_back_for_the_pocket_lamps_survives_a_restart(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  r.params.v["ObdNightMode"] = False
+  run_for(r, 1.0, model(), car())
+  assert oc.END_CONTROL not in r.sent and r.turn_held and r.ctl.bcm_owed
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+                        lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "s.json"),
+                        turn_path=r.turn_path)
+  r.step(1.0)
+  assert oc.END_CONTROL in r.sent and not r.turn_held
+  run_for(r, 1.0, model(), car())
+  assert r.lit and r.sent.count(oc.POCKET_ON) == 2   # lit again after AE 00
+
+
+def test_pocket_lamps_lit_again_while_end_of_control_is_kept_back(tmp_path):
+  r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car())
+  run_for(r, 0.1, model(), car())
+  assert r.ctl.bcm_owed
+  run_for(r, 0.3, model("laneChangeLeft"), car())   # a new hold may start
+  assert ae(r)[-1] == oc.TURN_ON["left"] or oc.TURN_ON["left"] in ae(r)[-3:]
+
+
+def test_one_request_per_step_and_short_waits_while_lamps_are_held(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  assert r.ctl.turn_session
+  r.ctl.next_refresh = r.ctl.next_keepalive = 0.0
+  r.ctl.night_sent, r.ctl.night_refresh = True, 0.0   # night refresh due as well
+  start = len(r.waits)
+  for _ in range(6):
+    n = len(r.waits)
+    r.step(0.05, model(), car())
+    assert len(r.waits) - n <= 1
+  sent = [p for p, _ in r.waits[start:]]
+  assert all(w <= oc.TURN_WAIT_S for _, w in r.waits[start:])
+  assert sent[:2] == [oc.NIGHT_ON, oc.POCKET_ON]   # in separate steps
+  r.ctl.next_keepalive = 0.0
+  r.step(0.05, model(), car())
+  assert r.waits[-1] == ("ATRV", oc.TURN_WAIT_S)
+
+
+def test_a_given_up_flash_keeps_night_mode_off_until_the_change_ends(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdTurnSignalHold=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  r.answers[oc.turn_frame(0x40)] = "refused"
+  n = len(r.sent)
+  run_for(r, 2.0, model("laneChangeLeft"), car())
+  frames = ae(r, n)
+  assert oc.END_CONTROL in frames and oc.NIGHT_ON not in frames[frames.index(oc.END_CONTROL):]
+  r.answers.clear()
+  run_for(r, 0.3, model(), car())
+  assert ae(r)[-1] == oc.NIGHT_ON
