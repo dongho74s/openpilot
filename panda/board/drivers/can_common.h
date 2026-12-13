@@ -214,6 +214,17 @@ void ignition_can_hook(CANPacket_t *to_push) {
       ignition_can_cnt = 0U;
     }
 
+    // GM remote start: SystemPowerMode stays Off, but the engine turns.
+    // Wake the SOM (parked/offroad only, no ignition) while RPM is up.
+    if ((addr == 0xC9) && (len == 8)) {
+      // ECMEngineStatus EngineRPM: bytes 1-2 big-endian, 0.25 rpm/bit
+      uint32_t rpm_raw = ((uint32_t)GET_BYTE(to_push, 1) << 8U) | GET_BYTE(to_push, 2);
+      if (rpm_raw >= 1600U) {  // >= 400 rpm
+        wake_on_can = true;
+        wake_on_can_cnt = 0U;
+      }
+    }
+
     // Rivian R1S/T GEN1 exception
     if ((addr == 0x152) && (len == 8)) {
       // 0x152 overlaps with Subaru pre-global which has this bit as the high beam
