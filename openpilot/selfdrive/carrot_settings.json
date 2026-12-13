@@ -748,6 +748,15 @@
             "ObdTurnSignalHold",
             "ObdNightMode"
           ]
+        },
+        {
+          "id": "OBD_TEST",
+          "ko": "등 시험",
+          "en": "Lamp test",
+          "zh": "灯光测试",
+          "params": [
+            "ObdLampTest"
+          ]
         }
       ]
     }
@@ -848,6 +857,39 @@
       "default": 0,
       "unit": 1,
       "control": "toggle"
+    },
+    {
+      "group": "OBD제어",
+      "name": "ObdLampTest",
+      "title": "등 비트 시험: 하이빔 찾기 (트래버스)",
+      "descr": "하이빔·상단 브레이크등·후진등이 BCM 명령 한 묶음(CPID 02 가운데 두 칸) 안에 같이 들어 있어서, 그중 하나만 켜는 비트를 찾는 시험입니다. 1~8을 고르면 그 비트 하나만 켜고, 9는 여덟 비트를 다 켭니다(지금까지 확인된 조합: 하이빔+상단 브레이크등+후진등). 0은 끕니다. 번호를 바꾸면 켜 둔 등을 먼저 완전히 끄고(제어 끝내기 확인) 새 비트를 켜서, 한 번에 하나만 켜져 있습니다. P단에 서 있고 레버 깜빡이·비상등이 꺼져 있을 때만 켜고, P에서 빼거나 시동을 끄면 바로 끕니다(시동을 끄면 이 설정도 0으로 돌아감). 하이빔은 전조등이 켜져 있어야 들어오니 라이트 스위치를 켜 두고 차 앞뒤를 보세요. 계기판 하이빔 표시는 뜨지 않습니다. OBD 포트의 블루투스 OBD 동글로 차체 모듈(BCM)에 명령을 보내고, 차가 트래버스로 확인될 때만 동작합니다. 재부팅 없이 약 1초 안에 적용됩니다.",
+      "egroup": "OBD",
+      "etitle": "Lamp bit test: find the high beam (Traverse)",
+      "edescr": "The high beam, the upper brake lamp and the reverse lamps share one BCM command group (CPID 02, middle two bytes); this test finds the bit that lights one of them alone. 1-8 lights that one bit, 9 lights all eight (the combination seen so far: high beam + upper brake lamp + reverse lamps), 0 turns it off. Picking another number first turns the lit lamp fully off (end of device control confirmed), then lights the new bit, so only one is lit at a time. It lights only in P at a standstill with the lever's signal and the hazards off, and turns off at once when the car leaves P or is turned off (turning the car off also sets this back to 0). The high beam lights only with the headlights on, so switch them on and watch the front and rear of the car. The cluster high-beam indicator does not come on. The comma sends the commands to the body control module (BCM) through the Bluetooth OBD dongle in the OBD port, and only on a car identified as a Traverse. Applies within about 1 s without a reboot.",
+      "cgroup": "OBD控制",
+      "ctitle": "灯光位测试：寻找远光灯（Traverse）",
+      "cdescr": "远光灯、高位刹车灯和倒车灯在 BCM 的同一组指令里（CPID 02 中间两个字节），此测试用来找出只点亮其中一个的位。选 1~8 只点亮该位，9 点亮全部八位（目前确认的组合：远光灯+高位刹车灯+倒车灯），0 关闭。换号时先把已点亮的灯完全关闭（确认结束控制）再点亮新位，所以每次只亮一个。仅在 P 挡静止且拨杆转向灯和危险警示灯关闭时点亮，离开 P 挡或熄火时立即关闭（熄火后此设置也回到 0）。远光灯需要打开大灯才会亮，请打开灯光开关并观察车前后。仪表远光指示不会出现。comma 通过 OBD 接口的蓝牙 OBD 适配器向车身控制模块（BCM）发送指令，仅在识别为 Traverse 时工作。无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 9,
+      "default": 0,
+      "unit": 1,
+      "control": "select",
+      "options": {"ko": ["0 끔", "1 비트 0x01", "2 비트 0x02", "3 비트 0x04", "4 비트 0x08", "5 비트 0x10", "6 비트 0x20", "7 비트 0x40", "8 비트 0x80", "9 전체 (하이빔+상단 브레이크등+후진등)"], "en": ["0 Off", "1 Bit 0x01", "2 Bit 0x02", "3 Bit 0x04", "4 Bit 0x08", "5 Bit 0x10", "6 Bit 0x20", "7 Bit 0x40", "8 Bit 0x80", "9 All (high beam + upper brake + reverse)"], "zh": ["0 关闭", "1 位 0x01", "2 位 0x02", "3 位 0x04", "4 位 0x08", "5 位 0x10", "6 位 0x20", "7 位 0x40", "8 位 0x80", "9 全部（远光灯+高位刹车灯+倒车灯）"]}
     },
     {
       "group": "사운드",

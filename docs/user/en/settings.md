@@ -276,7 +276,7 @@ The current `carrot_settings.json` contains **225 parameters**. The driver-monit
 | Vehicle and hardware | 21 | Hyundai/Kia, CAN FD/HDA, radar, driver monitoring, vehicle assistance, device hardware |
 | Display | 36 | Information, path, brightness/on-road view, external HUD |
 | System | 15 | Recording/power, camera, driving model, network/map, sound, software |
-| OBD control | 3 | Interior lights, turn signals (GM only) |
+| OBD control | 4 | Interior lights, turn signals, lamp test (GM only) |
 
 ## Driving control
 
@@ -738,13 +738,14 @@ Experimental DM switches to standard monitoring for 20 seconds only when moving 
 
 ## OBD control
 
-Settings that send commands to the car's body control module (BCM) through a Bluetooth OBD dongle in the OBD port (an ELM327 such as the iCarPro). For now it holds an interior-light and a turn-signal setting checked on the Traverse, and the category is hidden on cars other than GM. Both settings share one dongle link.
+Settings that send commands to the car's body control module (BCM) through a Bluetooth OBD dongle in the OBD port (an ELM327 such as the iCarPro). For now it holds interior-light and turn-signal settings checked on the Traverse and a lamp test for finding the high beam, and the category is hidden on cars other than GM. All the settings share one dongle link.
 
 | Group | Parameter | Purpose |
 |---|---|---|
 | Interior lights | `ObdPocketLight` | Keep the door-pocket and storage lamps at full brightness while the car is on |
 | Turn signals | `ObdTurnSignalHold` | Keep the turn signal flashing to the end of a comma lane change even when the lever's signal stops first |
 | Turn signals | `ObdNightMode` | Night mode: keep both front turn lamps lit (handed back for the lever and hazards, turns itself off when the car is turned off) |
+| Lamp test | `ObdLampTest` | Light one bit at a time of the BCM command group that holds the high beam, upper brake lamp and reverse lamps (in P at a standstill only, back to 0 when the car is turned off) |
 
 - **Keep pocket lamps on (Traverse)** (`ObdPocketLight`, `0/1`, default `0`, 2026-12-13): on a Traverse, while the car is on, the comma sends the diagnostic command `AE 1B FF FF FF FF FF` (door-pocket and storage lamps, full brightness) to the BCM through the dongle and resends it every minute. It does not light them unless the car is identified as a Traverse (`CHEVROLET_TRAVERSE`), since another GM's BCM may map these commands elsewhere (from 2026-12-13; before that any GM). Lamps left lit are turned off on any car.
   - The BCM does not turn a lamp lit this way off by itself (checked in the car). So when the car is turned off or the setting is turned off, the comma sends the off command (`AE 1B 00 00 00 00 00`) and ends device control (`AE 00`), and counts it done only when the BCM confirms both. On failure it retries every 15 seconds: with the car on until it works; after the car is turned off for 10 minutes, then again at the next drive or the next reboot.
@@ -771,6 +772,13 @@ Settings that send commands to the car's body control module (BCM) through a Blu
   - Before lighting it writes the same `/data/obd_control/turn_held` marker as the hold, removed only once the BCM confirms the hand-back at the end; if the comma dies or the link drops with the lamps lit, they are handed back as soon as it is connected again. While it is on, the comma holds the dongle the whole time the car is on.
   - Steadily lit turn lamps may not meet local lighting rules.
   - Not yet checked: whether `0x50` (both fronts only) takes in the car (only one side front+rear, `0x30`/`0xC0`, was used in the car so far), and whether the hand-back on a lever press beats the first flash (it takes about 0.1-0.2 s).
+- **Lamp bit test: find the high beam (Traverse)** (`ObdLampTest`, `0-9`, default `0`, 2026-12-14): a test for finding the BCM bit that lights the high beam alone. In the 12/13 Mac app tests `AE 02 00 00 FF FF 00` (CPID 02 middle pair, bytes 2-3) lit the high beam, the upper brake lamp and the reverse lamps together; which bit is which is not known yet.
+  - `1-8` lights that one bit (`0x01`, `0x02`, `0x04`, `0x08`, `0x10`, `0x20`, `0x40`, `0x80`) alone. The command is `AE 02 00 00 bb bb 00` (taking byte 2 as select and byte 3 as light, the same bit goes in both). `9` lights all eight with `FF FF`, to check the combination seen so far still comes up. `0` turns it off.
+  - Picking another number first lets the lit bit go (`AE 02 00 00 00 00 00`) and lights the new bit only once the end of device control (`AE 00`) is confirmed, so only one lamp is lit at a time (takes about 1 s). Turning it off always goes as far as `AE 00` too. Pocket lamps that are on go off with `AE 00` and are lit again.
+  - It lights only with the gear in P, the car stopped (carState `gearShifter`, `standstill`) and the lever's signal and the hazards off: the group holds the upper brake lamp and the reverse lamps, which would mislead other drivers while moving. Leaving P turns it off at once, and turning the car off (offroad) sets the setting back to `0` (`CLEAR_ON_OFFROAD_TRANSITION`).
+  - The high beam lights only with the headlights on (checked 12/13). Switch them on and step through the numbers while watching the front and rear of the car. The lamp is driven directly, so the cluster high-beam indicator does not come on.
+  - With night mode also on, the two front turn lamps and the test bit go out in one command (`AE 02 50 50 bb bb 00`). If the BCM refuses three times in a row, it is not tried again until the number is changed or the setting turned off and on. The marker file before lighting (`/data/obd_control/turn_held`) and the confirmation at the end are the same as for the turn-signal hold.
+  - Not yet checked: whether bytes 2-3 really are a select/light pair (if not, one bit alone may light nothing), and whether the high beam sits on a single bit.
 
 ## Signal Assistance Mode (Trial)
 

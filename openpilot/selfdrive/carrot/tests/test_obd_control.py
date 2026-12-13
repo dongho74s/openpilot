@@ -14,11 +14,15 @@ ADDR = "13:E0:2F:8D:4A:FB"
 
 class FakeParams:
   def __init__(self, **values):
-    self.v = {"IsOnroad": False, "ObdPocketLight": False, "ObdTurnSignalHold": False, "ObdNightMode": False}
+    self.v = {"IsOnroad": False, "ObdPocketLight": False, "ObdTurnSignalHold": False, "ObdNightMode": False,
+              "ObdLampTest": 0}
     self.v.update(values)
 
   def get_bool(self, k):
     return bool(self.v.get(k))
+
+  def get_int(self, k):
+    return int(self.v.get(k) or 0)
 
   def get(self, k):
     return self.v.get(k)
@@ -417,6 +421,9 @@ def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypa
   assert pc.obd_control(True, turn, gm)
   assert pc.obd_control(True, FakeParams(ObdNightMode=True), gm)
   assert not pc.obd_control(True, FakeParams(ObdNightMode=True), hyundai)
+  assert pc.obd_control(True, FakeParams(ObdLampTest=3), gm)
+  assert not pc.obd_control(True, FakeParams(ObdLampTest=3), hyundai)
+  assert not pc.obd_control(False, FakeParams(ObdLampTest=3), gm)
   assert not pc.obd_control(False, on, gm)
   assert not pc.obd_control(False, turn, gm)
   assert not pc.obd_control(True, on, hyundai)
@@ -514,9 +521,9 @@ def model(desire="none", hold="none", lines=None, phase=None):
   return NS(meta=NS(desire=desire, laneChangeBlinkerHold=hold, laneChangeState=phase), laneLines=ll)
 
 
-def car(left=False, right=False, hazard=False, lamps=True):
+def car(left=False, right=False, hazard=False, lamps=True, gear="drive", standstill=False):
   return NS(leftBlinker=left, rightBlinker=right, hazardLights=hazard, canValid=True, canTimeout=False,
-            exteriorLamps=NS(valid=lamps))
+            exteriorLamps=NS(valid=lamps), gearShifter=gear, standstill=standstill)
 
 
 def turn_rig(tmp_path, **kw):
@@ -1482,3 +1489,105 @@ def test_a_failed_scan_finds_nothing():
     out = "Device 13:E0:2F:8D:4A:FB Android-Vlink\n" if cmd[1] == "devices" else ""
     return subprocess.CompletedProcess(cmd, 1 if "--timeout" in cmd else 0, stdout=out)
   assert oc.dongle_candidates(run=run) == []
+
+
+# --- lamp test -----------------------------------------------------------------------------------------------------------
+P = dict(gear="park", standstill=True)
+
+
+def lamp_test_rig(tmp_path, bit=1, **kw):
+  params = dict(IsOnroad=True, ObdLampTest=bit)
+  params.update(kw.pop("params", {}))
+  return Rig(tmp_path, **kw, **params)
+
+
+def test_lamp_test_frames_and_setting_values():
+  assert oc.turn_frame(0, 0x01) == "AE020000010100" and oc.turn_frame(0x50, 0xFF) == "AE025050FFFF00"
+  assert oc.turn_frame(0x30) == oc.TURN_ON["left"] and oc.NIGHT_ON == "AE025050000000"   # turn frames unchanged
+  for b in oc.LAMP_TEST_BITS[1:]:
+    assert oc.turn_frame(0, b) in oc.REQUESTS and oc.turn_frame(oc.NIGHT_BITS, b) in oc.REQUESTS
+  assert [oc.lamp_test_bits(FakeParams(ObdLampTest=v)) for v in (0, 1, 2, 8, 9, 10, -1)] == \
+    [0, 0x01, 0x02, 0x80, 0xFF, 0, 0]
+
+
+def test_lamp_test_lights_one_middle_bit_in_park(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=3)
+  r.step(1.0)                                    # connect
+  run_for(r, 0.1, model(), car(**P))             # marker, then the frame
+  assert ae(r) == ["AE020000040400"] and r.turn_held and r.ctl.turn_test == 0x04
+  run_for(r, 5.0, model(), car(**P))
+  assert ae(r) == ["AE020000040400"]             # held: nothing more
+  run_for(r, oc.REFRESH_S, model(), car(**P))
+  assert ae(r).count("AE020000040400") == 2      # refreshed once a minute
+
+
+@pytest.mark.parametrize("cs", [car(), car(gear="park"), car(standstill=True), car(left=True, **P),
+                                car(hazard=True, **P), car(lamps=False, **P), None])
+def test_lamp_test_lights_nothing_unless_parked_with_the_signals_off(tmp_path, cs):
+  r = lamp_test_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 2.0, model(), cs)
+  assert ae(r) == [] and not r.turn_held
+
+
+def test_leaving_park_hands_the_test_lamp_back_with_end_of_control(tmp_path):
+  r = lamp_test_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.2, model(), car(**P))
+  assert "AE020000010100" in r.sent and r.lit
+  n = len(r.sent)
+  run_for(r, 0.2, model(), car(gear="reverse", standstill=True))
+  assert ae(r, n)[:2] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held   # not kept back for the pocket lamps
+  run_for(r, 2.0, model(), car(gear="reverse", standstill=True))
+  assert oc.POCKET_ON in r.sent[n:] and "AE020000010100" not in r.sent[n:]
+
+
+def test_another_bit_is_lit_only_after_the_last_one_was_handed_back(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=1)
+  r.step(1.0)
+  run_for(r, 0.1, model(), car(**P))
+  r.params.v["ObdLampTest"] = 2
+  run_for(r, 0.3, model(), car(**P))
+  assert ae(r) == ["AE020000010100", oc.TURN_RELEASE, oc.END_CONTROL, "AE020000020200"] and r.turn_held
+  r.params.v["ObdLampTest"] = 9
+  run_for(r, 0.3, model(), car(**P))
+  assert ae(r)[-3:] == [oc.TURN_RELEASE, oc.END_CONTROL, "AE020000FFFF00"]
+
+
+@pytest.mark.parametrize("change", ["ObdLampTest", "IsOnroad"])
+def test_lamp_test_off_or_offroad_turns_the_lamp_off(tmp_path, change):
+  r = lamp_test_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.1, model(), car(**P))
+  r.params.v[change] = 0
+  n = len(r.sent)
+  run_for(r, 2.0, model(), car(**P))
+  assert ae(r, n) == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+
+
+def test_lamp_test_with_night_mode_then_night_mode_alone(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=8, params=dict(ObdNightMode=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car(**P))
+  assert ae(r) == ["AE025050808000"] and r.ctl.turn_night and r.ctl.turn_test == 0x80
+  r.params.v["ObdLampTest"] = 0
+  n = len(r.sent)
+  run_for(r, 0.3, model(), car(**P))
+  assert ae(r, n) == [oc.TURN_RELEASE, oc.END_CONTROL, oc.NIGHT_ON] and r.turn_held
+
+
+def test_refused_lamp_test_gives_up_until_another_bit(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=1)
+  r.answers["AE020000010100"] = "refused"
+  r.step(1.0)
+  run_for(r, 6.0, model(), car(**P))
+  assert ae(r).count("AE020000010100") == oc.TURN_END_FORCE_TRIES and r.ctl.night_gave_up and not r.turn_held
+  r.params.v["ObdLampTest"] = 2
+  run_for(r, 1.2, model(), car(**P))
+  assert "AE020000020200" in r.sent and not r.ctl.night_gave_up
+
+
+def test_lamp_test_needs_a_traverse(tmp_path):
+  r = lamp_test_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+  run_for(r, 3.0, model(), car(**P))
+  assert r.connects == [] and r.sent == []
