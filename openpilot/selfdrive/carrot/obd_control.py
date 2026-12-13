@@ -51,15 +51,18 @@ ADDRESS_PATH = STATE_DIR + "/dongle_address"
 STATUS_PATH = "/dev/shm/obd-control.json"
 
 
-class Stop(Exception):
-  """Raised from the SIGINT/SIGTERM handler so a Bluetooth scan or connect in progress is cut short (manager waits 5 s)."""
+class Stop(BaseException):
+  """Raised from the SIGINT/SIGTERM handler so a Bluetooth scan or connect in progress is cut short (manager waits 5 s).
+  A BaseException, so no `except Exception` on the way swallows it."""
 
 
 class ElmLink:
   """One RFCOMM connection to an ELM327 dongle, set up to talk to the BCM. Raises OSError when the dongle does not agree."""
 
-  def __init__(self, sock):
+  def __init__(self, sock, address=""):
     self.s = sock
+    self.address = address
+    self.pending = False   # a command was sent and its answer not read to the prompt: later answers cannot be trusted
     self.s.settimeout(0.05)
     reset = self.cmd("ATZ", 4.0)
     if not any("ELM" in line.upper() for line in reset):
@@ -84,7 +87,10 @@ class ElmLink:
   def cmd(self, text, wait=2.0):
     if text not in AT_COMMANDS and text not in REQUESTS:
       raise ValueError(f"refused {text}")
+    if self.pending:
+      raise OSError("ELM link was interrupted mid-command")
     self._drain()   # a late answer to an earlier command must not be read as this one's
+    self.pending = True
     self.s.sendall((text + "\r").encode())
     buf, end = b"", time.monotonic() + wait
     while not buf.rstrip().endswith(b">"):
@@ -99,6 +105,7 @@ class ElmLink:
       buf += chunk
     if buf.count(b">") != 1:   # two answers in one read: cannot tell which belongs to this command
       raise OSError(f"ELM answer for {text} is ambiguous")
+    self.pending = False
     text_out = buf.decode(errors="replace").replace(">", "").replace("\n", "\r")
     return [line.strip() for line in text_out.split("\r") if line.strip()]
 
@@ -153,7 +160,7 @@ def rfcomm_connect(address):
   try:
     s.settimeout(8)
     s.connect((address, RFCOMM_CHANNEL))
-    return ElmLink(s)
+    return ElmLink(s, address)
   except BaseException:
     s.close()
     raise
@@ -173,6 +180,15 @@ def _write_file(path, text):
     f.flush()
     os.fsync(f.fileno())
   os.replace(tmp, path)
+  _sync_dir(path)
+
+
+def _sync_dir(path):
+  fd = os.open(os.path.dirname(path), os.O_RDONLY)
+  try:
+    os.fsync(fd)   # the rename / unlink itself survives a power cut
+  finally:
+    os.close(fd)
 
 
 class PocketLight:
@@ -185,28 +201,43 @@ class PocketLight:
     self.now = now
     self.lit_path, self.address_path, self.status_path = lit_path, address_path, status_path
     self.link = None
-    self.lit = os.path.isfile(lit_path)   # left lit by a crash or a reboot
+    self.lit_addr = self._read_lit()   # set when a crash or a reboot left lamps lit: the dongle they were lit through
+    self.lit = self.lit_addr is not None
     self.next_connect = self.next_keepalive = self.next_refresh = self.next_scan = 0.0
     self.busy_until = 0.0
     self.release_deadline = None
-    self.is_gm = None   # read once per drive
+    self.is_gm = None   # read once per drive, once CarParams is there
+    self.last_want = None
     self.state = "idle"
     self.error = ""
     self._status = None
 
   # --- state on disk ---------------------------------------------------------------------------------------------------
-  def _mark(self, lit):
-    """Record lit/off durably; True only when the file now says so (ON must not go out unless the marker is on disk)."""
+  def _read_lit(self):
+    """None when no lamps are marked lit, else the address of the dongle they were lit through ("" if unreadable)."""
+    if not os.path.lexists(self.lit_path):
+      return None
     try:
-      if lit:
-        _write_file(self.lit_path, "1\n")
+      with open(self.lit_path) as f:
+        addr = f.read().strip().upper()
+    except OSError:
+      return ""
+    return addr if ADDRESS.match(addr) else ""
+
+  def _mark(self, addr):
+    """Record lamps lit through dongle `addr`, or off (None), durably. True only when the file now says exactly that:
+    ON must not go out unless the marker naming this dongle is on disk."""
+    try:
+      if addr is not None:
+        _write_file(self.lit_path, addr + "\n")
       elif os.path.lexists(self.lit_path):
         os.remove(self.lit_path)
+        _sync_dir(self.lit_path)
     except OSError as e:
       cloudlog.error(f"obd_control: marker write failed: {e}")
-    ok = os.path.isfile(self.lit_path) == lit
+    ok = self._read_lit() == addr
     if ok:
-      self.lit = lit
+      self.lit_addr, self.lit = addr, addr is not None
     return ok
 
   def _saved_address(self):
@@ -228,10 +259,12 @@ class PocketLight:
       return False, True
     if self.is_gm is None:
       try:
-        self.is_gm = self.brand() == "gm"
+        brand = self.brand()
       except Exception:
-        self.is_gm = False
-    return self.is_gm, True
+        brand = ""
+      if brand:   # empty until card writes CarParams for this drive: ask again next step
+        self.is_gm = brand == "gm"
+    return bool(self.is_gm), True
 
   # --- link ------------------------------------------------------------------------------------------------------------
   def _close(self):
@@ -248,7 +281,15 @@ class PocketLight:
     self.next_connect = t + RETRY_S
 
   def _open(self, t):
-    addr = self._saved_address()
+    if self.lit:
+      # Lamps are lit through one dongle; only that one may turn them off (another dongle sits in another car).
+      if not self.lit_addr:
+        self.state, self.error = "retry", "lit marker names no dongle"
+        self.next_connect = t + RETRY_S
+        return
+      addr = self.lit_addr
+    else:
+      addr = self._saved_address()
     if addr is not None:
       try:
         self.link = self.connect(addr)
@@ -295,6 +336,9 @@ class PocketLight:
       self.state = "gave_up"
       self._close()
       return self._publish()
+    if want != self.last_want:
+      self.last_want = want
+      self.next_refresh = 0.0   # a change of mind goes out at once; repeats and retries are spaced
     if t < self.busy_until:
       return self._publish()
 
@@ -307,17 +351,20 @@ class PocketLight:
       self.next_keepalive = t + KEEPALIVE_S
       self.next_refresh = 0.0
       want, _ = self._want()   # connecting can take seconds: decide on the latest state
+      if not (want or self.lit):
+        self.state = "idle"
+        self._close()
+        return self._publish()
 
     try:
-      if want:
-        if t >= self.next_refresh:
-          if not self._mark(True):
-            self.state, self.error = "retry", "could not record the lit marker"
-            self.next_refresh = t + RETRY_S
-          else:
-            self._after(t, self.link.request(POCKET_ON), on=True)
-      else:
-        self._release(t)
+      if t >= self.next_refresh:
+        if not want:
+          self._release(t)
+        elif not self._mark(self.link.address):
+          self.state, self.error = "retry", "could not record the lit marker"
+          self.next_refresh = t + RETRY_S
+        else:
+          self._after(t, self.link.request(POCKET_ON), on=True)
       if self.link is not None and t >= self.next_keepalive:
         self.link.cmd("ATRV")
         self.next_keepalive = t + KEEPALIVE_S
@@ -329,7 +376,7 @@ class PocketLight:
     st = self.link.request(POCKET_OFF, wait)
     if st == "ok":
       st = self.link.request(END_CONTROL, wait)
-      if st == "ok" and self._mark(False):
+      if st == "ok" and self._mark(None):
         self.state, self.error = "idle", ""
         self.release_deadline = None
         self._close()   # free the dongle for other tools
@@ -351,7 +398,7 @@ class PocketLight:
   def stop(self):
     """On exit: one quick try to turn the lamps off (manager kills 5 s after asking; the BCM answers in about 30 ms).
     If it does not go through, the marker stays, manager keeps the process wanted and the next start tries again."""
-    if self.lit and self.link is not None:
+    if self.lit and self.link is not None and not self.link.pending:
       try:
         self._release(self.now(), wait=1.0)
       except (OSError, ValueError):

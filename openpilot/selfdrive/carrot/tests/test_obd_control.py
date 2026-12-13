@@ -25,13 +25,19 @@ class FakeParams:
 
 
 class FakeLink:
-  def __init__(self, rig):
+  def __init__(self, rig, address):
     self.rig = rig
+    self.address = address
+    self.pending = False
     self.closed = False
 
   def request(self, payload, wait=2.0):
     self.rig.sent.append(payload)
-    self.rig.lit_when_sent.append((payload, os.path.exists(self.rig.lit_path)))
+    self.rig.sent_to.append((payload, self.address))
+    self.rig.lit_when_sent.append((payload, self.rig.marker()))
+    hook = self.rig.on_request.pop(payload, None)
+    if hook:
+      hook()
     return self.rig.answers.get(payload, "ok")
 
   def cmd(self, text, wait=2.0):
@@ -48,12 +54,14 @@ class Rig:
     self.lit_path = str(tmp_path / "state" / "pocket_lit")
     self.address_path = str(tmp_path / "state" / "dongle_address")
     if lit:
-      oc._write_file(self.lit_path, "1\n")
+      oc._write_file(self.lit_path, (ADDR if lit is True else lit) + "\n")
     if address:
       oc._write_file(self.address_path, address + "\n")
     self.t = 100.0
     self.sent = []
     self.answers = {}
+    self.on_request = {}
+    self.sent_to = []
     self.connects = []
     self.fail_connect = set()
     self.on_connect = None
@@ -81,13 +89,16 @@ class Rig:
       self.on_connect()
     if addr in self.fail_connect or "*" in self.fail_connect:
       raise OSError("Host is down")
-    link = FakeLink(self)
+    link = FakeLink(self, addr)
     self.links.append(link)
     return link
 
   @property
   def lit(self):
     return os.path.exists(self.lit_path)
+
+  def marker(self):
+    return open(self.lit_path).read().strip() if os.path.isfile(self.lit_path) else None
 
   def step(self, dt=1.0):
     self.t += dt
@@ -108,7 +119,7 @@ def test_lights_onroad_and_marks_before_sending(tmp_path):
   r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
   st = r.step()
   assert r.connects == [ADDR] and r.sent == [oc.POCKET_ON]
-  assert r.lit_when_sent == [(oc.POCKET_ON, True)]   # a crash right after sending still leaves "turn it off" behind
+  assert r.lit_when_sent == [(oc.POCKET_ON, ADDR)]   # a crash right after sending still leaves "turn it off" behind
   assert st["state"] == "on" and st["lit"] and st["connected"]
 
 
@@ -379,3 +390,70 @@ def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypa
   assert not pc.obd_control(True, on, None)
   lit.write_text("1\n")
   assert pc.obd_control(False, off, hyundai)
+
+
+def test_stop_signal_during_the_brand_read_is_not_swallowed(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  r.ctl.brand = lambda: time.sleep(8) or "gm"
+  threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
+  start = time.monotonic()
+  oc.run(r.ctl, loop_s=0.05)
+  assert time.monotonic() - start < 2.0
+
+
+def test_interrupted_link_is_not_trusted_for_the_lamp_off(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  r.step()
+  r.links[-1].pending = True   # stopped while waiting for an answer
+  n = len(r.sent)
+  r.ctl.stop()
+  assert len(r.sent) == n and r.lit and r.links[-1].closed
+
+
+def test_elm_refuses_new_commands_after_an_interrupted_one():
+  link = elm_with("EE1B\r\r>")
+  link.pending = True
+  with pytest.raises(OSError):
+    link.request(oc.POCKET_OFF)
+
+
+def test_marker_names_the_dongle_and_only_that_one_turns_lamps_off(tmp_path):
+  other = "11:22:33:44:55:66"
+  r = Rig(tmp_path, lit=other, address=ADDR)   # lit through another dongle; a different one is saved
+  r.step()
+  assert r.connects == [other] and set(a for _, a in r.sent_to) == {other} and not r.lit
+
+
+def test_marker_without_a_dongle_never_releases_through_a_guess(tmp_path):
+  r = Rig(tmp_path, address=None)
+  oc._write_file(r.lit_path, "1\n")   # unreadable address
+  r.ctl = oc.PocketLight(r.params, connect=r._connect, candidates=r._candidates, brand=r._brand, now=lambda: r.t,
+                         lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "s.json"))
+  r.steps(60)
+  assert r.connects == [] and r.scans == 0 and r.lit
+
+
+def test_late_carparams_still_lights_this_drive(tmp_path):
+  r = Rig(tmp_path, brand="", IsOnroad=True, ObdPocketLight=True)
+  r.steps(5)
+  assert r.sent == []
+  r.brand_value = "gm"
+  r.step()
+  assert r.sent == [oc.POCKET_ON]
+
+
+def test_release_retries_are_spaced(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  r.step()
+  r.params.v["ObdPocketLight"] = False
+  r.answers[oc.END_CONTROL] = "refused"
+  r.steps(3600)
+  assert r.sent.count(oc.POCKET_OFF) <= 3600 / oc.RETRY_S + 2 and r.lit
+
+
+def test_turning_off_goes_out_at_once_even_right_after_on(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  r.step()
+  r.params.v["ObdPocketLight"] = False
+  r.step()
+  assert r.sent[-2:] == [oc.POCKET_OFF, oc.END_CONTROL] and not r.lit
