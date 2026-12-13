@@ -700,3 +700,18 @@ def test_declared_numeric_bounds_stay_intact(params):
   assert (by_name["ApplyModelSpeed"]["min"], by_name["ApplyModelSpeed"]["max"]) == (-120, 120)
   assert by_name["ApplyModelSpeed"]["default"] == 0
   assert by_name["TFollowDecelBoost"]["unit"] == 10
+
+
+def test_every_catalogued_setting_has_a_menu_place(settings, params):
+  # The web UI lists settings only through the menu tree; a parameter left out
+  # of it is stored and honoured but cannot be seen or changed in the browser
+  # (TraversePedalTap shipped that way on 2026-12-13).
+  by_name = {p["name"]: p for p in params}
+  in_menu = {
+    name
+    for category in build_menu_categories(settings, by_name)
+    for group in category["groups"]
+    for section in group["sections"]
+    for name in section["items"]
+  }
+  assert sorted(set(by_name) - in_menu) == []
