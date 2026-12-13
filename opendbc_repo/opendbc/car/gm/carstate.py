@@ -11,6 +11,7 @@ from opendbc.car.gm.cluster_speed import gm_bolt_cluster_ratio, gm_bolt_cluster_
   gm_cluster_cruise_speed_from_raw_ms, gm_malibu_cluster_speed_from_raw_ms, \
   MALIBU_CLUSTER_RATIO
 from opendbc.car.gm.values import BOLT_CLUSTER_CAR, MALIBU_CLUSTER_CAR
+from opendbc.car.gm.traverse_pedal import pedal_healthy
 from opendbc.car.gm.manual_auto_hold import ManualAutoHold, manual_hold_supported
 from opendbc.car.gm.lateral_sensors import EBCM_VEHICLE_DYNAMIC_ADDR, LateralSensorsWatch
 from opendbc.car.gm.stock_fcw import StockFcw, stock_fcw_replay_supported, stock_fcw_supported
@@ -104,6 +105,7 @@ class CarState(CarStateBase):
     self.stock_fcw_alert = 0
     self.is_metric = False
     self.manual_auto_hold = ManualAutoHold() if manual_hold_supported(CP) else None
+    self.traverse_pedal_ok = False  # Traverse with a pedal: GAS_SENSOR fresh and without a fault (traverse_pedal.py)
     self.manual_hold_controls_active = True  # Wait for an actual CarControl before arming.
     # Traverse: the EPS refuses lateral until the EBCM verified its sensors after ignition (lateral_sensors.py)
     self.lateral_sensors = LateralSensorsWatch() if CP.carFingerprint == CAR.CHEVROLET_TRAVERSE else None
@@ -324,6 +326,9 @@ class CarState(CarStateBase):
         # about 16 in these units).
         raw = interceptor_raw_average(pt_cp.vl["GAS_SENSOR"]["INTERCEPTOR_GAS"], pt_cp.vl["GAS_SENSOR"]["INTERCEPTOR_GAS2"])
         ret.gasPressed = raw > GM_PANDA_INTERCEPTOR_GAS_THRESHOLD
+        # The tap only with the pedal reporting no fault in a fresh frame (Codex review 2026-12-13 R1)
+        self.traverse_pedal_ok = pedal_healthy(pt_cp.vl["GAS_SENSOR"]["STATE"], pt_cp.ts_nanos["GAS_SENSOR"]["STATE"],
+                                               pt_cp._last_update_nanos)
     else:
       ret.gas = pt_cp.vl["AcceleratorPedal2"]["AcceleratorPedal2"] / 254.
       ret.gasPressed = ret.gas > 1e-5

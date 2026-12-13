@@ -208,6 +208,7 @@ class CarController(CarControllerBase):
     self.auto_resume = GMAutoResume(self.CP, self.params) if self.traverse_long else None
     # Traverse with a comma pedal: taps the accelerator out of the ECM's ACC standstill when starting (traverse_pedal.py)
     self.traverse_pedal = TraversePedalTap() if supports_traverse_pedal(CP) else None
+    self.pedal_counter = 0  # its own 4-bit counter: the comma pedal skips a frame whose counter does not step by one
     # Bolt ACC with pedal, BoltPedalLongMode 1: camera long, with the pedal only tapped to leave the ECM's ACC standstill
     # (see below). Mode 2 (PEDAL_LONG) runs StarPilot's whole longitudinal flow instead (self.bolt_acc_pedal).
     self.bolt_acc_pedal_sng = CP.carFingerprint == CAR.CHEVROLET_BOLT_ACC_PEDAL and CP.enableGasInterceptorDEPRECATED and \
@@ -391,7 +392,8 @@ class CarController(CarControllerBase):
       if self.bolt_camera_long:
         self.bolt_low_speed_brake = read_low_speed_brake_mode(params)
       if self.traverse_pedal is not None:
-        self.traverse_pedal.strength = tap_strength(read_int_param(params, "TraversePedalTap"))
+        # an unreadable value keeps the last one, so a tap turned off stays off (Codex review 2026-12-13 R1)
+        self.traverse_pedal.strength = tap_strength(read_int_param(params, "TraversePedalTap"), self.traverse_pedal.strength)
       if self.smooth_stop:
         # Params.get casts in Python and gives None for a value it cannot read; get_int's C++ parse would terminate
         # the process on such a value (Codex review R3). An unreadable StopBrakeEase turns easing off.
@@ -665,8 +667,11 @@ class CarController(CarControllerBase):
           self.apply_gas = self.params.INACTIVE_REGEN
         if self.traverse_pedal is not None:
           # The generic tap above never runs here (the Traverse's cruiseState.standstill is always cleared); this one
-          # reads the ECM's own state. The planner's start guard is the one AutoResume read in the command before.
-          tap = self.traverse_pedal.update(CC, CS, stopping, bool(manual_brake), self.auto_resume.start_guard_hold)
+          # reads the ECM's own state. The newest plan first, so a start guard that has just arrived holds this command
+          # (AutoResume reads it again below; Codex review 2026-12-13 R1).
+          self.auto_resume.refresh_plan()
+          tap = self.traverse_pedal.update(CC, CS, stopping, bool(manual_brake), self.auto_resume.start_guard_hold,
+                                           getattr(CS, "traverse_pedal_ok", False))
           if tap > 0.:
             # The press replaces the start's gas and brake until the ECM has left its standstill, so the start's gas
             # (CP.startAccel) is not already waiting in 0x2CB when the ECM begins to take it.
@@ -679,7 +684,13 @@ class CarController(CarControllerBase):
             # Using extend instead of append since the message is only sent intermittently
             can_sends.extend(gmcan.create_gm_cc_spam_command(self.packer_pt, self, CS, actuators))
         if self.CP.enableGasInterceptorDEPRECATED:
-          can_sends.append(create_gas_interceptor_command(self.packer_pt, interceptor_gas_cmd, idx))
+          pedal_idx = idx
+          if self.traverse_pedal is not None:
+            # The 2-bit 0x2CB index went 3 -> 0, and the comma pedal drops a frame whose 4-bit counter does not step by
+            # one: a release could wait a command (Codex review 2026-12-13 R1)
+            self.pedal_counter = (self.pedal_counter + 1) % 16
+            pedal_idx = self.pedal_counter
+          can_sends.append(create_gas_interceptor_command(self.packer_pt, interceptor_gas_cmd, pedal_idx))
           if self.CP.carFingerprint in CC_REGEN_PADDLE_CAR and press_regen_paddle:
             can_sends.append(gmcan.create_regen_paddle_command(self.packer_pt, CanBus.POWERTRAIN))
         if self.CP.carFingerprint not in CC_ONLY_CAR:
@@ -737,7 +748,10 @@ class CarController(CarControllerBase):
               self.stop_settle_brake = None
             # 판다는 2CB apply 상승 에지로 권한을 주므로, 오픈파일럿이 꺼져 있으면 apply와 가스 펄스를 내보내지 않음
             acc_engaged = acc_engaged and CC.enabled
-            if not CC.longActive:
+            # With the pedal the start is its tap and then CP.startAccel: AutoResume's AccelForce pulse (default 1346, the
+            # maximum gas, meant to push 0x2CB through the ECM's standstill, which never moved the car) would go out with the
+            # tap and right after the ECM wakes (Codex review 2026-12-13 R1)
+            if not CC.longActive or self.traverse_pedal is not None:
               send_gas = self.apply_gas
           elif not manual_brake and actuators.longControlState in [LongCtrlState.stopping, LongCtrlState.starting]:
             if (self.frame - self.last_button_frame) * DT_CTRL > 0.04:

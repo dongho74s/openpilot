@@ -65,6 +65,10 @@ class GMAutoResume:
     if activate_cruise < 0 or (activate_cruise > 0 and self._activate_latch >= 0):
       self._activate_latch = activate_cruise
 
+  def refresh_plan(self):
+    """Reads the newest radarState and longitudinalPlan now (update() reads them again)."""
+    self._update_lead()
+
   def _update_lead(self):
     try:
       self.sm.update(0)

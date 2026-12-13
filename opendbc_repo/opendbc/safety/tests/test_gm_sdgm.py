@@ -171,7 +171,7 @@ def test_forwarding_matches_existing_camera_long(safety, address):
 
 
 def test_new_allowlist_only_moves_brake(safety):
-  allowed = [(0x180, 0, 4), (0x2CB, 0, 8), (0x370, 0, 6), (0x200, 0, 6), (0x1E1, 0, 7), (0x184, 2, 8)]
+  allowed = [(0x180, 0, 4), (0x2CB, 0, 8), (0x370, 0, 6), (0x1E1, 0, 7), (0x184, 2, 8)]
   for address, bus, length in allowed:
     data = gas(-500, False)[1] if address == 0x2CB else bytes(length)
     if address == 0x1E1:
@@ -180,3 +180,6 @@ def test_new_allowlist_only_moves_brake(safety):
     assert frame(safety, 1, (address, data, bus))
     assert not frame(safety, 1, (address, data, 1))
   assert not frame(safety, 1, (0x123, bytes(8), 0))
+  # the comma pedal's command only with GAS_INTERCEPTOR (test_traverse_pedal.py; Codex review 2026-12-13 R1)
+  safety.set_controls_allowed(True)
+  assert not frame(safety, 1, (0x200, bytes(6), 0))

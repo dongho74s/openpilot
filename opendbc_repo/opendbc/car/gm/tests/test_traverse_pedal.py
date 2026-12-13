@@ -8,10 +8,10 @@ import pytest
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.gm.fingerprints import FINGERPRINTS
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
-from opendbc.car.gm.traverse_pedal import TAP_DEFAULT, TAP_MAX, TAP_MAX_COMMANDS, TraversePedalTap, supports_traverse_pedal, \
-  tap_strength
+from opendbc.car.gm.traverse_pedal import PEDAL_MAX_AGE_NS, TAP_DEFAULT, TAP_MAX, TAP_MAX_COMMANDS, TraversePedalTap, \
+  pedal_healthy, supports_traverse_pedal, tap_strength
 from opendbc.car.gm.values import AccState, CAR, DBC, GMSafetyFlags
-from opendbc.car.gm.tests.test_display_speed import controller_state, runtime  # noqa: F401
+from opendbc.car.gm.tests.test_display_speed import MemoryParams, controller_state, runtime  # noqa: F401
 
 TRAVERSE = CAR.CHEVROLET_TRAVERSE
 PEDAL_MSG = 0x201
@@ -83,6 +83,49 @@ def test_gas_pressed_is_the_pandas_decision(runtime, raw1, raw2):
   assert traverse_gas_pressed(runtime, raw1, raw2) == ((raw1 + raw2) // 2 > 550)
 
 
+
+
+def traverse_interface(runtime):
+  cp = traverse_cp(runtime)
+  ci = runtime.interface.CarInterface.__new__(runtime.interface.CarInterface)
+  ci.CS = runtime.state.CarState(cp)
+  ci.can_parsers = ci.CS.get_can_parsers(cp)
+  ci.v_ego_cluster_seen = False
+  ci.CS.update(ci.can_parsers)
+  return ci, runtime.CANPacker(DBC[TRAVERSE][Bus.pt])
+
+
+def sensor_frame(runtime, packer, raw=475, state=0):
+  (scale1, offset1), (scale2, offset2) = runtime.state.INTERCEPTOR_GAS_SCALE
+  return packer.make_can_msg("GAS_SENSOR", 0, {"INTERCEPTOR_GAS": raw * scale1 + offset1,
+                                               "INTERCEPTOR_GAS2": raw * scale2 + offset2, "STATE": state})
+
+
+def test_pedal_ok_needs_a_fresh_sensor_without_a_fault(runtime):
+  ci, packer = traverse_interface(runtime)
+  t = 1_000_000_000
+  for tick in range(5):
+    ci.update([(t + tick * 10_000_000, [sensor_frame(runtime, packer)])])
+  assert ci.CS.traverse_pedal_ok
+  ci.update([(t + 50_000_000, [sensor_frame(runtime, packer, state=5)])])  # FAULT_TIMEOUT
+  assert not ci.CS.traverse_pedal_ok
+  last = t + 60_000_000
+  ci.update([(last, [sensor_frame(runtime, packer)])])
+  assert ci.CS.traverse_pedal_ok
+  ci.update([(last + PEDAL_MAX_AGE_NS, [])])
+  assert ci.CS.traverse_pedal_ok
+  ci.update([(last + PEDAL_MAX_AGE_NS + 10_000_000, [])])  # the pedal went quiet
+  assert not ci.CS.traverse_pedal_ok
+
+
+@pytest.mark.parametrize("state,ts,now,ok", [
+  (0, 1_000, 1_000, True), (0, 1_000, 1_000 + PEDAL_MAX_AGE_NS, True), (0, 1_000, 1_001 + PEDAL_MAX_AGE_NS, False),
+  (0, 0, 100, False), (0, 2_000, 1_000, False), (1, 1_000, 1_000, False), (5, 1_000, 1_000, False),
+])
+def test_pedal_healthy(state, ts, now, ok):
+  assert pedal_healthy(state, ts, now) == ok
+
+
 # --- the tap itself
 
 
@@ -92,58 +135,96 @@ def cc(long_active=True, state="starting"):
   return control.as_reader()
 
 
-def cs(pcm=AccState.STANDSTILL, v=0., gas=False, brake=False):
+def cs(pcm=AccState.STANDSTILL, v=0., gas=False, brake=False, standstill=None, pedal_ok=True):
   state = controller_state()
-  state.out = structs.CarState(vEgo=v, gasPressed=gas, brakePressed=brake, standstill=abs(v) < 0.01)
+  state.out = structs.CarState(vEgo=v, gasPressed=gas, brakePressed=brake,
+                               standstill=abs(v) < 0.01 if standstill is None else standstill)
   state.out.cruiseState.enabled = True
   state.pcm_acc_status = pcm
+  state.traverse_pedal_ok = pedal_ok
   return state
 
 
-def test_tap_presses_for_one_second_per_start():
+PRESS = TAP_DEFAULT / 255.
+
+
+def press(tap, control=None, state=None, stopping=False, manual_hold=False, start_guard=False, pedal_ok=True):
+  return tap.update(control or cc(), state or cs(), stopping, manual_hold, start_guard, pedal_ok)
+
+
+def stopped_engaged(tap=None):
+  """A tap that has driven engaged and then stopped: the stop gets its tap."""
+  tap = tap or TraversePedalTap()
+  tap.strength = TAP_DEFAULT
+  assert press(tap, cc(state="pid"), cs(pcm=AccState.ACTIVE, v=5.)) == 0.
+  assert press(tap, cc(state="stopping"), cs(pcm=AccState.ACTIVE, v=0.3)) == 0.
+  assert press(tap, cc(state="stopping"), cs()) == 0.
+  return tap
+
+
+def test_tap_presses_for_one_second_per_engaged_stop():
+  tap = stopped_engaged()
+  presses = [press(tap) for _ in range(TAP_MAX_COMMANDS + 10)]
+  assert presses == [PRESS] * TAP_MAX_COMMANDS + [0.] * 10
+  stopped_engaged(tap)  # driven and stopped again: a new second
+  assert press(tap) == PRESS
+
+
+def test_no_tap_until_setting_read_or_when_engaged_at_a_standstill():
   tap = TraversePedalTap()
-  presses = [tap.update(cc(), cs(), False, False, False) for _ in range(TAP_MAX_COMMANDS + 10)]
-  assert presses == [TAP_DEFAULT / 255.] * TAP_MAX_COMMANDS + [0.] * 10
-  tap.update(cc(state="pid"), cs(), False, False, False)  # the start ended: the next one gets its own second
-  assert tap.update(cc(), cs(), False, False, False) == TAP_DEFAULT / 255.
-  tap.update(cc(long_active=False), cs(), False, False, False)
-  assert tap.commands == 0
+  assert tap.strength == 0  # off until the controller has read TraversePedalTap
+  tap.strength = TAP_DEFAULT
+  assert all(press(tap) == 0. for _ in range(10))  # engaged at a standstill: the driver starts it
+
+
+def test_a_second_start_at_the_same_stop_shares_the_tap():
+  tap = stopped_engaged()
+  assert [press(tap) for _ in range(10)] == [PRESS] * 10
+  assert press(tap, cc(state="stopping")) == 0.  # the planner stopped again before moving
+  assert [press(tap) for _ in range(TAP_MAX_COMMANDS)] == [PRESS] * (TAP_MAX_COMMANDS - 10) + [0.] * 10
+
+
+def test_the_stop_ends_once_the_ecm_leaves_its_standstill():
+  tap = stopped_engaged()
+  assert [press(tap) for _ in range(3)] == [PRESS] * 3
+  assert press(tap, state=cs(pcm=AccState.ACTIVE)) == 0.
+  assert all(press(tap) == 0. for _ in range(10))  # 4 -> 1 -> 4 without moving: no second tap
+
+
+def test_disengaging_forgets_the_stop():
+  tap = stopped_engaged()
+  assert press(tap, cc(long_active=False)) == 0.
+  assert all(press(tap) == 0. for _ in range(10))  # re-engaged at the same stop: the driver starts it
 
 
 @pytest.mark.parametrize("blocked", [
   dict(control=cc(state="pid")), dict(control=cc(state="stopping")), dict(control=cc(state="off")),
-  dict(control=cc(long_active=False)),
   dict(state=cs(pcm=AccState.ACTIVE)), dict(state=cs(pcm=AccState.STANDBY)), dict(state=cs(pcm=AccState.FAULTED)),
   dict(state=cs(pcm=AccState.OFF)),
   dict(state=cs(gas=True)), dict(state=cs(brake=True)),
-  dict(state=cs(v=0.5)), dict(state=cs(v=-0.5)), dict(state=cs(v=3.)),
-  dict(stopping=True), dict(manual_hold=True), dict(start_guard=True),
+  dict(state=cs(v=0.2)), dict(state=cs(v=-0.2)), dict(state=cs(v=0., standstill=False)),
+  dict(stopping=True), dict(manual_hold=True), dict(start_guard=True), dict(pedal_ok=False),
 ])
 def test_tap_never_presses_when_blocked(blocked):
-  tap = TraversePedalTap()
-  args = dict(control=cc(), state=cs(), stopping=False, manual_hold=False, start_guard=False)
-  args.update(blocked)
-  assert tap.update(args["control"], args["state"], args["stopping"], args["manual_hold"], args["start_guard"]) == 0.
-  # a blocked command does not spend the start's second
+  tap = stopped_engaged()
+  assert press(tap, **blocked) == 0.
+  # a blocked command neither spends nor ends the stop's tap
   assert tap.commands == 0
-  assert tap.update(cc(), cs(), False, False, False) == TAP_DEFAULT / 255.
-
-
-@pytest.mark.parametrize("v", [0., 0.49, -0.49])
-def test_tap_presses_while_the_wheels_are_still(v):
-  assert TraversePedalTap().update(cc(), cs(v=v), False, False, False) == TAP_DEFAULT / 255.
+  assert press(tap) == PRESS
 
 
 def test_strength_zero_turns_it_off():
-  tap = TraversePedalTap()
+  tap = stopped_engaged()
   tap.strength = 0
-  assert all(tap.update(cc(), cs(), False, False, False) == 0. for _ in range(10))
+  assert all(press(tap) == 0. for _ in range(10))
 
 
-@pytest.mark.parametrize("stored,strength", [(None, TAP_DEFAULT), ("x", TAP_DEFAULT), (float("inf"), TAP_DEFAULT), (-5, 0),
-                                             (0, 0), (24, 24), (TAP_MAX, TAP_MAX), (255, TAP_MAX), ("30", 30)])
-def test_tap_strength_reads_the_setting(stored, strength):
-  assert tap_strength(stored) == strength
+@pytest.mark.parametrize("stored,current,strength", [
+  (None, 0, 0), (None, 24, 24), ("x", 0, 0), ("x", 30, 30), (float("inf"), 18, 18),
+  (-5, 18, 0), (0, 18, 0), (24, 0, 24), (TAP_MAX, 0, TAP_MAX), (255, 0, TAP_MAX), ("30", 0, 30),
+])
+def test_tap_strength_reads_the_setting(stored, current, strength):
+  assert tap_strength(stored, current) == strength
 
 
 def test_setting_is_registered_with_default_18():
@@ -161,63 +242,60 @@ def test_setting_is_registered_with_default_18():
 # --- the real controller and CAN codec
 
 
+@pytest.fixture
+def settings(runtime, monkeypatch):
+  """Every Params() the controller and AutoResume make reads these (TraversePedalTap at its default)."""
+  import opendbc.car.gm.auto_resume as auto_resume
+  values = {"TraversePedalTap": TAP_DEFAULT}
+
+  class SettingParams(MemoryParams):
+    def __init__(self, *args):
+      super().__init__(*args)
+      self.values.update(values)
+
+  monkeypatch.setattr(runtime.controller, "Params", SettingParams)
+  monkeypatch.setattr(auto_resume, "Params", SettingParams)
+  return values
+
+
 def decode(runtime, now, sends, parser):
-  """(pedal sent, pedal GAS_COMMAND in carstate units or None when released, ENABLE, 0x2CB gas, 0x315 brake)"""
+  """One 25 Hz command: the pedal frame (None if not sent), its GAS_COMMAND in carstate units (None when released), any
+  press byte, ENABLE, COUNTER_PEDAL, the 0x2CB gas and the 0x315 brake."""
   pedal = [dat for addr, dat, bus in sends if addr == 0x200]
   gas = [(addr, dat, bus) for addr, dat, bus in sends if addr == 0x2CB]
   parser.update([(now, gas)])
   brakes = [dat for addr, dat, bus in sends if addr == 0x315]
   assert all(bus == 2 for addr, dat, bus in sends if addr == 0x315)
+  assert all(bus == 0 for addr, dat, bus in sends if addr == 0x200)
   brake = (-int.from_bytes(brakes[0][:2], "big")) & 0xFFF if brakes else None
-  command, enable = None, 0
+  record = dict(frame=pedal[0] if pedal else None, command=None, pressed=False, enable=0, counter=None,
+                regen=parser.vl["ASCMGasRegenCmd"]["GasRegenCmd"], brake=brake)
   if pedal:
-    raw = int.from_bytes(pedal[0][:2], "big")
+    dat = pedal[0]
+    raw = int.from_bytes(dat[:2], "big")
     (scale, offset), _ = runtime.state.INTERCEPTOR_GAS_SCALE
-    command = raw * scale + offset if raw else None
-    enable = pedal[0][4] >> 7
-  return bool(pedal), command, enable, parser.vl["ASCMGasRegenCmd"]["GasRegenCmd"], brake
+    record.update(command=raw * scale + offset if raw else None, pressed=any(dat[:4]), enable=dat[4] >> 7,
+                  counter=dat[4] & 0xF)
+  return record
 
 
-def run_controller(runtime, cp, steps):
-  """steps: (frames, CarControl reader, CarState) runs; returns one decoded record per 25 Hz command."""
+def run_controller(runtime, cp, steps, setup=None):
+  """steps: (frames, CarControl reader, CarState) runs; returns the decoded 25 Hz commands of each run."""
   controller = runtime.controller.CarController(DBC[TRAVERSE], cp)
+  if setup is not None:
+    setup(controller)
   parser = runtime.CANParser(DBC[TRAVERSE][Bus.pt], [("ASCMGasRegenCmd", float("nan"))], 0)
-  records, frame = [], 0
+  runs, frame = [], 0
   for frames, control, state in steps:
+    records = []
     for _ in range(frames):
       now = 1_000_000_000 + frame * 10_000_000
       _, sends = controller.update(control, state, now)
       if any(addr == 0x2CB for addr, _, _ in sends):
         records.append(decode(runtime, now, sends, parser))
       frame += 1
-  return controller, records
-
-
-def starting(accel=1.0, long_active=True):
-  control = structs.CarControl(enabled=long_active, longActive=long_active)
-  control.actuators.longControlState = "starting"
-  control.actuators.accel = accel
-  return control.as_reader()
-
-
-def test_real_controller_taps_out_of_the_ecm_standstill(runtime):
-  cp = traverse_cp(runtime)
-  controller, records = run_controller(runtime, cp, [(4 * (TAP_MAX_COMMANDS + 8), starting(), cs())])
-  assert all(sent for sent, *_ in records)  # the pedal is commanded on every longitudinal command
-  taps = records[:TAP_MAX_COMMANDS]
-  assert all(gas == pytest.approx(TAP_DEFAULT, abs=0.13) and enable == 1 for _, gas, enable, _, _ in taps)
-  assert all(regen == controller.params.INACTIVE_REGEN and brake == 0 for *_, regen, brake in taps)
-  after = records[TAP_MAX_COMMANDS:]
-  assert all(gas is None and enable == 0 for _, gas, enable, _, _ in after)  # 1 s and no more
-  assert all(regen > 0 for *_, regen, _ in after)  # the start's own gas again
-
-
-def test_real_controller_stops_tapping_once_the_ecm_is_active(runtime):
-  cp = traverse_cp(runtime)
-  controller, records = run_controller(runtime, cp, [(4 * 5, starting(), cs()), (4 * 10, starting(), cs(pcm=AccState.ACTIVE))])
-  assert all(gas == pytest.approx(TAP_DEFAULT, abs=0.13) and enable == 1 for _, gas, enable, _, _ in records[:5])
-  assert all(gas is None and enable == 0 for _, gas, enable, _, _ in records[5:])
-  assert all(regen > 0 for *_, regen, _ in records[5:])
+    runs.append(records)
+  return controller, runs
 
 
 def control(state, accel, long_active=True):
@@ -227,12 +305,135 @@ def control(state, accel, long_active=True):
   return c.as_reader()
 
 
-# Everything but a start from the ECM's standstill: driving, braking, stopping, a start with the ECM already active, a
-# start with the driver's foot, a stopped car disengaged
+def starting(accel=1.0):
+  return control("starting", accel)
+
+
+DRIVE_AND_STOP = [(40, control("pid", 0.5), cs(pcm=AccState.ACTIVE, v=5.)), (40, control("stopping", -0.5), cs())]
+
+
+def tapped(record):
+  return record["command"] == pytest.approx(TAP_DEFAULT, abs=0.13) and record["enable"] == 1
+
+
+def released(record):
+  return record["frame"] is not None and not record["pressed"] and record["enable"] == 0
+
+
+def test_real_controller_taps_out_of_the_ecm_standstill(runtime, settings):
+  cp = traverse_cp(runtime)
+  controller, (drive, stop, start) = run_controller(runtime, cp, DRIVE_AND_STOP + [(4 * (TAP_MAX_COMMANDS + 8), starting(), cs())])
+  assert all(released(r) for r in drive + stop)  # the pedal is commanded on every longitudinal command, released
+  taps = start[:TAP_MAX_COMMANDS]
+  assert all(tapped(r) and r["regen"] == controller.params.INACTIVE_REGEN and r["brake"] == 0 for r in taps)
+  after = start[TAP_MAX_COMMANDS:]
+  assert all(released(r) for r in after)  # 1 s and no more
+  assert all(r["regen"] > 0 for r in after)  # the start's own gas again
+
+
+def test_real_controller_stops_tapping_once_the_ecm_is_active(runtime, settings):
+  cp = traverse_cp(runtime)
+  _, runs = run_controller(runtime, cp, DRIVE_AND_STOP + [(4 * 5, starting(), cs()), (4 * 10, starting(), cs(pcm=AccState.ACTIVE)),
+                                                          (4 * 10, starting(), cs())])
+  assert all(tapped(r) for r in runs[2])
+  assert all(released(r) and r["regen"] > 0 for r in runs[3])
+  assert all(released(r) for r in runs[4])  # the ECM back in its standstill without moving: no second tap
+
+
+def test_real_controller_taps_once_per_engaged_stop(runtime, settings):
+  cp = traverse_cp(runtime)
+  _, runs = run_controller(runtime, cp, [(4 * 30, starting(), cs())] + DRIVE_AND_STOP +
+                           [(4 * 10, starting(), cs()), (4 * 5, control("stopping", -0.5), cs()), (4 * 30, starting(), cs())] +
+                           DRIVE_AND_STOP + [(4 * 5, starting(), cs())])
+  assert all(released(r) for r in runs[0])  # engaged at a standstill: the driver starts it
+  first_stop = runs[3] + runs[4] + runs[5]
+  assert sum(tapped(r) for r in first_stop) == TAP_MAX_COMMANDS  # both starts at that stop share one second
+  assert all(tapped(r) or released(r) for r in first_stop)
+  assert all(tapped(r) for r in runs[8])  # the next engaged stop has its own
+
+
+@pytest.mark.parametrize("state", [cs(v=0.2), cs(v=-0.2), cs(pedal_ok=False), cs(gas=True), cs(brake=True)])
+def test_real_controller_never_taps_rolling_or_without_a_healthy_pedal(runtime, settings, state):
+  cp = traverse_cp(runtime)
+  _, runs = run_controller(runtime, cp, DRIVE_AND_STOP + [(4 * 10, starting(), state), (4 * 3, starting(), cs())])
+  assert all(released(r) for r in runs[2])
+  assert all(tapped(r) for r in runs[3])  # still the same stop's tap
+
+
+def test_real_controller_setting_zero_turns_it_off(runtime, settings):
+  settings["TraversePedalTap"] = 0
+  cp = traverse_cp(runtime)
+  _, runs = run_controller(runtime, cp, DRIVE_AND_STOP + [(4 * 30, starting(), cs())])
+  assert all(released(r) for r in runs[2])
+
+
+def test_pedal_counter_steps_by_one_through_its_four_bits(runtime, settings):
+  cp = traverse_cp(runtime)
+  _, runs = run_controller(runtime, cp, DRIVE_AND_STOP + [(4 * 30, starting(), cs())])
+  counters = [r["counter"] for run in runs for r in run]
+  assert len(counters) > 40 and 15 in counters
+  assert all((b - a) % 16 == 1 for a, b in zip(counters, counters[1:], strict=False))
+
+
+def auto_engage(values):
+  def setup(controller):
+    controller.auto_resume.params_.values.update(values)
+  return setup
+
+
+def test_auto_resume_gas_pulse_never_rides_the_pedal(runtime, settings):
+  """AutoEngage 2's AccelForce pulse pushes 0x2CB to 1346 at a start; with the pedal the start is the tap and then the
+  controller's own gas (Codex review 2026-12-13 R1)."""
+  settings.update(AutoEngage=2, AccelForce=1346)
+  steps = DRIVE_AND_STOP + [(4 * (TAP_MAX_COMMANDS + 20), starting(), cs())]
+  plain = run_controller(runtime, traverse_cp(runtime, pedal=False), steps)[1][2]
+  assert any(r["regen"] == 1346 for r in plain)  # the scenario does fire the pulse without a pedal
+  controller, runs = run_controller(runtime, traverse_cp(runtime), steps)
+  assert all(tapped(r) and r["regen"] == controller.params.INACTIVE_REGEN for r in runs[2][:TAP_MAX_COMMANDS])
+  settings.update(AutoEngage=0)
+  _, without_pulse = run_controller(runtime, traverse_cp(runtime), steps)
+  assert [r["regen"] for r in runs[2]] == [r["regen"] for r in without_pulse[2]]  # the pulse changes nothing
+
+
+def test_real_controller_reads_the_newest_start_guard(runtime, settings, monkeypatch):
+  """A red-light start guard that arrives in this command holds this command's tap (Codex review 2026-12-13 R1)."""
+  import opendbc.car.gm.auto_resume as auto_resume
+  guard = {"hold": False}
+
+  def update_lead(self):
+    self.start_guard_hold = guard["hold"]
+  monkeypatch.setattr(auto_resume.GMAutoResume, "_update_lead", update_lead)
+
+  cp = traverse_cp(runtime)
+  controller = runtime.controller.CarController(DBC[TRAVERSE], cp)
+  frame = 0
+
+  def command(state, control_):
+    nonlocal frame
+    pedal = []
+    while not pedal:
+      _, sends = controller.update(control_, state, 1_000_000_000 + frame * 10_000_000)
+      pedal = [dat for addr, dat, _ in sends if addr == 0x200]
+      frame += 1
+    return pedal[0]
+
+  for _ in range(10):
+    command(cs(pcm=AccState.ACTIVE, v=5.), control("pid", 0.5))
+  for _ in range(10):
+    command(cs(), control("stopping", -0.5))
+  guard["hold"] = True  # arrives just before the first starting command
+  held = command(cs(), starting())
+  assert not any(held[:4]) and held[4] >> 7 == 0
+  guard["hold"] = False
+  assert command(cs(), starting())[4] >> 7 == 1
+
+
+# Everything but a start from the ECM's standstill after an engaged stop: driving, braking, stopping, a start with the ECM
+# already active, a start with the driver's foot, a stopped car disengaged
 UNTAPPED = [
   (40, control("pid", 0.8), cs(pcm=AccState.ACTIVE, v=12.)),
   (40, control("pid", -1.5), cs(pcm=AccState.ACTIVE, v=8.)),
-  (40, control("stopping", -0.6), cs(pcm=AccState.ACTIVE, v=0.4)),
+  (40, control("stopping", -0.6), cs(pcm=AccState.ACTIVE, v=0.4, standstill=False)),
   (40, control("stopping", -0.6), cs(pcm=AccState.STANDSTILL)),
   (40, control("starting", 1.0), cs(pcm=AccState.ACTIVE)),
   (40, control("starting", 1.0), cs(gas=True)),
@@ -240,7 +441,7 @@ UNTAPPED = [
 ]
 
 
-def test_real_controller_is_the_traverses_without_a_tap(runtime):
+def test_real_controller_is_the_traverses_without_a_tap(runtime, settings):
   """With the pedal fitted and no tap due, every frame but the pedal's own 0x200 is what the Traverse sends without one."""
   with_pedal, without = traverse_cp(runtime), traverse_cp(runtime, pedal=False)
   pedal_controller = runtime.controller.CarController(DBC[TRAVERSE], with_pedal)
@@ -253,7 +454,7 @@ def test_real_controller_is_the_traverses_without_a_tap(runtime):
       plain_out, plain_sends = plain_controller.update(c, state, now)
       assert pedal_out.to_dict() == plain_out.to_dict()
       assert [m for m in pedal_sends if m[0] != 0x200] == plain_sends
-      assert all(dat[0] == 0 and dat[1] == 0 for addr, dat, _ in pedal_sends if addr == 0x200)  # released
+      assert all(not any(dat[:4]) and dat[4] >> 7 == 0 for addr, dat, _ in pedal_sends if addr == 0x200)  # released
       frame += 1
 
 
@@ -294,6 +495,9 @@ def pedal_sensor(raw):
 
 def pedal_command(gas):
   return bytes([0, gas, 0, gas, 0x80, 0])
+
+
+RELEASE = bytes(6)  # what create_gas_interceptor_command sends for 0 (counter and checksum aside)
 
 
 def feed(lib, pedal=True, accel_pos=True, gas_raw=475, brake=False, cruise=1, ecm_gas=0):
@@ -352,12 +556,43 @@ def test_other_pedal_setups_keep_the_regen_paddle_check(native):
 
 def test_panda_pedal_command_needs_control_and_no_brake(safety):
   run_seconds(safety, 1)
-  assert tx(safety, 0x200, pedal_command(0))  # a released pedal is always allowed
+  assert tx(safety, 0x200, RELEASE)  # a released pedal is always allowed
   assert not tx(safety, 0x200, pedal_command(18))
   safety.set_controls_allowed(True)
   assert tx(safety, 0x200, pedal_command(18))
   feed(safety, brake=True)
   assert not tx(safety, 0x200, pedal_command(18))
+  assert tx(safety, 0x200, RELEASE)
+
+
+@pytest.mark.parametrize("frame", [bytes([0, 0, 0, 18, 0x80, 0]), bytes([0, 0, 1, 0, 0, 0]), bytes([0, 0, 0, 0, 0x80, 0]),
+                                   bytes([0, 18, 0, 0, 0, 0]), bytes([1, 0, 0, 0, 0, 0])])
+def test_panda_any_press_needs_control(safety, frame):
+  """Either channel or the enable bit is a press; the shared check reads only the first channel (Codex review R1)."""
+  run_seconds(safety, 1)
+  assert not tx(safety, 0x200, frame)
+  safety.set_controls_allowed(True)
+  assert tx(safety, 0x200, frame)
+
+
+def test_panda_pedal_press_needs_a_fresh_pedal_sensor(safety):
+  run_seconds(safety, 1)  # the last pedal frame at 1.9 s
+  safety.set_controls_allowed(True)
+  safety.set_timer(2_150_000)
+  assert tx(safety, 0x200, pedal_command(18))
+  safety.set_timer(2_160_000)  # the sensor quiet for more than 0.25 s, well before its RX check gives up
+  assert not tx(safety, 0x200, pedal_command(18))
+  assert tx(safety, 0x200, RELEASE)
+  assert rx(safety, PEDAL_MSG, pedal_sensor(475))
+  assert tx(safety, 0x200, pedal_command(18))
+
+
+def test_panda_refuses_pedal_frames_without_a_pedal(native):
+  assert native.set_safety_hooks(structs.CarParams.SafetyModel.gm, SDGM_LONG | int(GMSafetyFlags.MANUAL_AUTO_HOLD)) == 0
+  native.init_tests()
+  native.set_controls_allowed(True)
+  assert not tx(native, 0x200, RELEASE)
+  assert not tx(native, 0x200, pedal_command(18))
 
 
 def test_panda_reads_the_drivers_gas_from_the_pedal(safety):
@@ -377,9 +612,11 @@ def brake_command(value=400):
   return bytes([0xA0 | raw >> 8, raw & 255, 0, 0, 0])
 
 
-def hold_inputs(lib, gas_raw=475):
-  for addr, data in [(0x34A, bytes(5)), (0xC9, bytes([0, 0, 0, 0x20, 0, 1, 0, 0])), (0x1C4, bytes(8)),
-                     (0xBE, bytes([0, 80, 0, 0, 0, 0])), (PEDAL_MSG, pedal_sensor(gas_raw))]:
+def hold_inputs(lib, gas_raw=475, pedal=True):
+  frames = [(0x34A, bytes(5)), (0xC9, bytes([0, 0, 0, 0x20, 0, 1, 0, 0])), (0x1C4, bytes(8)), (0xBE, bytes([0, 80, 0, 0, 0, 0]))]
+  if pedal:
+    frames.append((PEDAL_MSG, pedal_sensor(gas_raw)))
+  for addr, data in frames:
     assert rx(lib, addr, data)
 
 
@@ -389,4 +626,14 @@ def test_panda_manual_hold_works_with_the_pedal(safety):
     hold_inputs(safety)
   assert tx(safety, 0x315, brake_command(), bus=2)
   hold_inputs(safety, gas_raw=600)  # the driver's foot on the pedal ends the hold
+  assert not tx(safety, 0x315, brake_command(), bus=2)
+
+
+def test_panda_manual_hold_needs_a_fresh_pedal_sensor(safety):
+  safety.set_timer(1_000_000)
+  for _ in range(3):
+    hold_inputs(safety)
+  assert tx(safety, 0x315, brake_command(), bus=2)
+  safety.set_timer(1_600_000)  # the driver's gas went unreported for 0.6 s
+  hold_inputs(safety, pedal=False)
   assert not tx(safety, 0x315, brake_command(), bus=2)

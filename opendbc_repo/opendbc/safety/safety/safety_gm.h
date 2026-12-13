@@ -128,6 +128,15 @@ static struct {
   uint32_t ts[4];
 } gm_hold;
 
+// Comma pedal (0x201): when its sensor of the driver's foot last arrived, so the Traverse's tap and manual hold never act
+// on a gas reading the pedal stopped reporting (the RX check alone takes 1-2 s; Codex review 2026-12-13 R1)
+static bool gm_pedal_seen = false;
+static uint32_t gm_pedal_rx_us = 0U;
+
+static bool gm_pedal_fresh(uint32_t max_age_us) {
+  return gm_pedal_seen && (get_ts_elapsed(microsecond_timer_get(), gm_pedal_rx_us) <= max_age_us);
+}
+
 static void gm_hold_reset(void) {
   gm_hold.armed = false;
   gm_hold.active = false;
@@ -137,6 +146,10 @@ static bool gm_hold_inputs_fresh(void) {
   bool fresh = gm_hold.seen == 0xFU;
   for (int i = 0; i < 4; i++) {
     fresh = fresh && (get_ts_elapsed(microsecond_timer_get(), gm_hold.ts[i]) <= 500000U);
+  }
+  // with a pedal the driver's gas comes from its sensor
+  if (enable_gas_interceptor) {
+    fresh = fresh && gm_pedal_fresh(500000U);
   }
   return fresh;
 }
@@ -305,6 +318,8 @@ static void gm_rx_hook(const CANPacket_t *to_push) {
       const int threshold = gm_bolt_acc_pedal ? 595 : GM_GAS_INTERCEPTOR_THRESHOLD;
       gas_pressed = gas_interceptor > threshold;
       gas_interceptor_prev = gas_interceptor;
+      gm_pedal_seen = true;
+      gm_pedal_rx_us = microsecond_timer_get();
       // gm_pcm_cruise = false;
     }
 
@@ -372,6 +387,17 @@ static bool gm_tx_hook(const CANPacket_t *to_send) {
   if (addr == 0x200) {
     if (longitudinal_interceptor_checks(to_send)) {
       tx = 0;
+    }
+    // Traverse SDGM: no pedal command at all without a pedal. With one, a press on either channel or with the enable bit
+    // needs control, no brake or gas just before, and the pedal's sensor of the driver's foot fresh; the shared check
+    // above reads only the first channel (Codex review 2026-12-13 R1)
+    if (gm_sdgm) {
+      const bool press = (GET_BYTE(to_send, 0) != 0U) || (GET_BYTE(to_send, 1) != 0U) || (GET_BYTE(to_send, 2) != 0U) ||
+                         (GET_BYTE(to_send, 3) != 0U) || GET_BIT(to_send, 39U);
+      if (!enable_gas_interceptor ||
+          (press && (!get_longitudinal_allowed() || brake_pressed_prev || !gm_pedal_fresh(250000U)))) {
+        tx = 0;
+      }
     }
   }
 
@@ -636,6 +662,8 @@ static safety_config gm_init(uint16_t param) {
   gm_manual_hold = GET_FLAG(param, GM_PARAM_MANUAL_AUTO_HOLD) && (gm_hw == GM_CAM) && gm_cam_long && gm_sdgm &&
                    gm_has_acc && !gm_force_ascm && !gm_pedal_long && !GET_FLAG(param, GM_PARAM_EV);
   gm_hold_reset();
+  gm_pedal_seen = false;
+  gm_pedal_rx_us = 0U;
   gm_hold.low_speed = false;
   gm_hold.cruise_active = false;
   gm_hold.pedal = 0U;

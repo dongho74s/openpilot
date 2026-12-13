@@ -174,11 +174,13 @@ Only for a Traverse (SDGM camera harness, openpilot longitudinal) with a comma p
 
 - Default `18`, range `0-60`, step `2`. `0` turns it off.
 - The value is the pedal press out of 255. `18` is the Bolt's, which leaves the same standstill with its pedal.
-- When openpilot starts (starting) while the car is in its ACC standstill (ECM cruise state 4) with the wheels still, it presses the accelerator at this strength. While it presses, openpilot's gas command is emptied and the brake is released. Once the standstill ends it stops pressing, and openpilot carries on with the start.
-- At most 1 s (25 commands) per start. If the standstill does not end, it does not press again in that start (the driver's foot starts the car).
-- It never presses with the driver's gas or brake, during auto hold (manual hold) or soft hold, while the planner holds a start at a red light, while openpilot is still stopping, or once the car moves faster than 1.8 km/h.
-- With a pedal, the start acceleration (`startAccel`) goes from 2.0 to 1.0. 2.0 is the Traverse's maximum gas (1346), which never moved the car before because of the standstill, and would launch hard.
-- Auto hold stays available with a pedal; its gas input is the pedal's sensor (0x201).
+- After a stop made while engaged, when openpilot starts (starting) while the car is in its ACC standstill (ECM cruise state 4) with the wheels fully still, it presses the accelerator at this strength. While it presses, openpilot's gas command is emptied and the brake is released. Once the standstill ends it stops pressing, and openpilot carries on with the start.
+- At most 1 s (25 commands) per stop. A start that goes back to stopping at the same stop uses only what is left, and once the standstill has ended it does not press again at that stop. If the standstill does not end, the driver's foot starts the car. The next stop made while engaged gets its own second.
+- It does not press after engaging at a standstill, or when engagement dropped and came back during the stop (the driver starts the car).
+- It never presses with the driver's gas or brake, during auto hold (manual hold) or soft hold, while the planner holds a start at a red light, while openpilot is still stopping, or while the wheels roll at all.
+- It does not press when the pedal reports a fault (a non-zero state in its sensor message 0x201) or its sensor message has been missing for more than 0.25 s. The panda blocks the pedal command (0x200) under the same conditions.
+- With a pedal, the start acceleration (`startAccel`) goes from 2.0 to 1.0. 2.0 is the Traverse's maximum gas (1346), which never moved the car before because of the standstill, and would launch hard. For the same reason `AutoEngage` 2's start gas pulse (`AccelForce`) is not sent with a pedal.
+- Auto hold stays available with a pedal; its gas input is the pedal's sensor (0x201), and the panda refuses the hold brake once that sensor has been missing for more than 0.5 s.
 - A new value applies within about 0.5 s without a reboot. A newly fitted pedal is found from the next ignition; the panda firmware changes, so the first boot after the update reflashes the panda.
 
 Why: in Traverse rlogs from 2026-12-12 (000002ea, 000002eb, seven engaged stops), the ECM cruise state stayed 4 (standstill) after the stop. openpilot sent maximum gas (1346) with the brake released, yet the car stayed still until the driver pressed the accelerator 0.5-1.2 s later (the ECM went to 1 0.1 s after the press). A synthesized RES does not reach the ECM through the SDGM, so the pedal taps the accelerator instead, as on the Bolt.
