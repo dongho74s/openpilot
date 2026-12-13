@@ -1550,8 +1550,26 @@ class DesireHelper:
       (not atc_safety_ok or (side is not None and side.side_object_detected))
     )
 
+    # The fork cue may already say "canceled" when modeld samples the
+    # driver's countersteer. The live blinker side is then gone. Use the
+    # executing ATC maneuver's direction, never a new lamp, for this veto.
+    cancel_atc_change = False
+    if self.atc_lane_change and prev_lane_change_state in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing):
+      left = self.lane_change_direction == LaneChangeDirection.left
+      right = self.lane_change_direction == LaneChangeDirection.right
+      cancel_atc_change = (
+        (left and self.atc_type == "fork left canceled") or (right and self.atc_type == "fork right canceled") or
+        (carstate.steeringPressed and ((left and carstate.steeringTorque < 0) or (right and carstate.steeringTorque > 0)))
+      )
+    if cancel_atc_change:
+      self.atc_active = 2
+      self.blinker_ignore = True
+      self.atc_dashed_count = 0
+      self.atc_repeat_crossed = self.next_lane_change = False
+      self.lane_change_ll_prob = 1.0
+
     # ───────────────────────── FSM ─────────────────────────
-    if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or trailer_maneuver_blocked or atc_abort_safety:
+    if cancel_atc_change or not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or trailer_maneuver_blocked or atc_abort_safety:
       # (a) ATC lane change timed out mid-maneuver: cooldown + count.
       # The timer only runs in Starting/Finishing, and _atc_attempt_active
       # is set only for ATC starts, so a driver change or a plain
