@@ -65,15 +65,24 @@ Vehicle BSD is an assistive signal. It cannot cover every fast-closing vehicle, 
 
 ### `LaneChangeBsmAbort` — turn a lane change back when the BSM lights
 
-`0/1`, default `0` (off), 2026-12-14. When on, if the change side's BSM comes on while the comma is changing lanes (`laneChangeStarting`) and the car centre has not crossed the line yet, it goes back to the original lane.
+`0/1`, default `0` (off), 2026-12-14. When on, if the change side's vehicle BSM comes on while the comma is changing lanes (`laneChangeStarting`) and the car centre has not crossed the line yet, it goes back to the original lane.
 
-- It turns back the same way as a driver's opposite-steer cancel: the lane-change desire drops and the model plans back to the lane the car centre is still in.
-- With the blinker still on (lever held, or the lamp still flashing) it goes back to waiting (`preLaneChange`), exactly as when the BSM is lit before a start: it tries again once the BSM goes off and its 2 s hold ends, and with `LaneChangeBsd` at `0` pushing the wheel that way starts it at once. With the blinker off the change ends.
-- A 3 s "차로 변경 취소" (lane change cancelled) alert with the BSM warning sound comes with it (`laneChangeBsmAbort`).
-- It does not turn back once the car centre crossed the line (the model relabelled the lines), while the driver pushes the wheel toward the change, for a BSM already on at the start (the driver pushed the change on; once it goes off and comes on again it does turn back), or with `LaneChangeBsd` at `-1` (ignore BSD).
-- Without visible lane lines a crossing cannot be seen, so it turns back only within 1.5 s of the start. On the Traverse, comma lane changes took 2.1-3.5 s to cross the line (device logs of 2026-12-14, 211 segments, 11 changes).
+- How it turns back: the change ends (`off`) and the lane-change request history fed to the driving model (the last 5 s) is cleared. The model takes the request once and remembers it, so dropping the request alone does not stop it. With the history cleared the model gives up the change and plans back to the original lane.
+  - Evidence (Mac replay): three Traverse lane changes (2 left, 1 right) were fed again to the stock model from the original video. The replay matched the log within 0.01-0.02 m at 2 s ahead. Dropping the request left the output unchanged; clearing the history dropped the lane-change probability from 1.00 to 0.00 on the next frame and bent the path back (right change at 76 km/h: curvature +1.9e-3 → -1.7 to -4.1e-3).
+  - Evidence (device): running the stock model directly on the comma GPU, the clear reaches the very next inference (lane-change probability 0.997 → 0.000).
+- While the blinker stays on, lane changes and automatic turns to that side are blocked. To try again, switch the blinker off for more than 0.5 s and on again. The other side is not blocked.
+- A 3 s "차로 변경 취소 / 사각지대에 차가 있어 원래 차로로 돌아가요" (lane change cancelled, a car in the blind spot, going back) alert with the BSM warning sound comes with it (`laneChangeBsmAbort`). It goes away at once if a new lane change starts, and hides the fast-car-behind warning (`LaneChangeFastCarWarn`) meanwhile.
+- Only the vehicle BSM counts (no camera judgement mixed in). It must stay on for 0.1 s (2 frames), and nothing turns back while CAN is invalid.
+- It does not turn back:
+  - once the car centre crossed the line (the model relabelled the lines);
+  - later than 1.8 s after the start, because the model-line crossing check misses some crossings (the change-side line probability drops to about 0.1 during a change; 4 of 24 missed on the Traverse logs). Changes started from the lane centre crossed 2.06-4.16 s after the start (28 changes, Mac and device logs);
+  - for a change that started with the car centre within 1 m of the line (already on its way over, e.g. the driver steering it); those crossed 0.35-1.95 s after the start, or before it. With that line's probability under 0.3 the position counts as unknown and this check is skipped;
+  - for a BSM already on at the start, or one that came on while the driver pushed the wheel toward the change; once it goes off and comes on again it does turn back;
+  - with `LaneChangeBsd` at `-1` (ignore BSD);
+  - when the stock comma model is not driving: the Jetson (Jetlink) model, an eGPU model, or a separately selected internal model. The setting does nothing then;
+  - for a change already under way when the setting is switched on (it applies from the next change).
 - The BSM can be late for, or miss, a car coming up fast from behind. Measured on the Traverse, cars over 30 km/h faster lit it 8-36 m behind the rear bumper, 0.7-4.3 s before reaching it, and 4 of 29 cars passing alongside never lit it. This only helps within those limits.
-- Not yet seen turning back in the car (in those logs the BSM never came on during a comma lane change).
+- Not yet seen turning back in the car. In the 24 comma lane changes of 351 device-log segments on 2026-12-14 the BSM never came on during one, and all the evidence above is replay of logs (open loop). The real path back and the wheel response still need a drive.
 
 ### Radar side-car block (no setting)
 

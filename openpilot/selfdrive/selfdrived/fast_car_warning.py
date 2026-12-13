@@ -31,3 +31,12 @@ def fast_car_side(CS, threshold_kph: float) -> tuple[str, float] | None:
     return None
   found = signaled_fast_car(CS)
   return found if found is not None and found[1] >= threshold_kph else None
+
+
+def blind_spot_alerts(bsm_abort: bool, fast_car: bool) -> tuple[str, ...]:
+  """The blind-spot alert event names to raise: a lane change turned back for the blind-spot signal (LaneChangeBsmAbort,
+  modelV2.meta.laneChangeBsmAbort) replaces the fast-car alert while it is up. Both are MID and an equal priority lets
+  whichever started later hide the other, while the turn-back is the one that says what the car is doing."""
+  if bsm_abort:
+    return ("laneChangeBsmAbort",)
+  return ("laneChangeFastCar",) if fast_car else ()

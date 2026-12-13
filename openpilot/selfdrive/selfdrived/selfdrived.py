@@ -22,7 +22,7 @@ from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.camera_config import get_camera_packets
 from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert
 from openpilot.selfdrive.selfdrived.always_lateral_notice import always_lateral_change
-from openpilot.selfdrive.selfdrived.fast_car_warning import FAST_CAR_DEFAULT_KPH, fast_car_side
+from openpilot.selfdrive.selfdrived.fast_car_warning import FAST_CAR_DEFAULT_KPH, blind_spot_alerts, fast_car_side
 from openpilot.selfdrive.selfdrived.stop_depart_notice import StopDepartNotice, read_stop_depart_mode
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
@@ -429,14 +429,12 @@ class SelfdriveD:
     if event is not None:
       self.events.add(event)
 
-    # Blinker toward a car coming up fast from behind (GM 0x142 approach speed): alert only, engaged or not
-    if fast_car_side(CS, self.fast_car_warn_kph) is not None:
-      self.events.add(EventName.laneChangeFastCar)
-
-    # A lane change turned back for the change side's blind-spot signal (desire_helper, LaneChangeBsmAbort): raised for
-    # the one model frame that says so, shown 3 s
-    if self.sm.updated['modelV2'] and self.sm['modelV2'].meta.laneChangeBsmAbort:
-      self.events.add(EventName.laneChangeBsmAbort)
+    # Blinker toward a car coming up fast from behind (GM 0x142 approach speed): alert only, engaged or not. A lane change
+    # turned back for the change side's blind-spot signal (LaneChangeBsmAbort; the model flag stays on 3 s after the
+    # turn-back unless a new change starts) replaces it meanwhile.
+    for name in blind_spot_alerts(self.sm['modelV2'].meta.laneChangeBsmAbort,
+                                  fast_car_side(CS, self.fast_car_warn_kph) is not None):
+      self.events.add(getattr(EventName, name))
 
     # Handle lane change
     if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:

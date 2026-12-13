@@ -192,6 +192,15 @@ class ModelState:
     """How many 20 Hz runs the recurrent history takes to fill after a reset."""
     return int(self.input_shapes['state_feat_q'][0] if self.state_model else self.input_shapes['features_buffer'][1] * self.frame_skip)
 
+  def clear_desire_history(self) -> bool:
+    """Zero the desire pulses the model still sees (desire_q holds the last 5 s of them), so its next run plans as if
+    no lane change had been asked for: LaneChangeBsmAbort. False for a model that keeps that history inside its graph."""
+    q = None if self.state_model else self.input_queues.get('desire_q')
+    if q is None:
+      return False
+    q._buffer().copyin(memoryview(bytearray(q.numel() * q.dtype.itemsize)))
+    return True
+
   def reset(self):
     # Returning from a recovered external model must not reuse old local history.
     self.prev_desire[:] = 0
@@ -265,6 +274,22 @@ class ModelState:
     if shadow_payload is not None:
       outputs_dict['_signal_shadow'] = shadow_payload
     return outputs_dict
+
+
+def desire_history_clearable(model, internal_selected, usbgpu_model_loaded: bool) -> bool:
+  """Whether LaneChangeBsmAbort may turn a lane change back now: the outputs come from the stock comma-GPU model, whose
+  desire history modeld can clear (ModelState.clear_desire_history). Clearing it makes the stock model plan back to the
+  lane the car centre is in (open-loop replay of Traverse lane changes, 2026-12-14); not for a Jetson (Jetlink active)
+  or eGPU model, a model keeping that history in its graph, or a user-selected internal model, none of them checked."""
+  if usbgpu_model_loaded or internal_selected is not None or getattr(model, 'active', False):
+    return False
+  target = getattr(model, 'small', model)
+  return isinstance(target, ModelState) and not target.state_model and 'desire_q' in target.input_queues
+
+
+def clear_model_desire_history(model) -> bool:
+  target = getattr(model, 'small', model)
+  return bool(getattr(target, 'clear_desire_history', lambda: False)())
 
 
 def create_internal_model(cam_w: int, cam_h: int, usbgpu_model_loaded: bool, model_state=None, requested=None):
@@ -876,14 +901,24 @@ def main(demo=False):
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
       car_state = sm['carState']
       stock_sample_fresh = sm.valid['carState'] and sm.alive['carState'] and stock_lane_sample_fresh(car_state)
+      DH.bsm_abort_supported = desire_history_clearable(model, internal_selected, usbgpu_model_loaded)
       DH.update(car_state, modelv2_send.modelV2, sm['carControl'].latActive, lane_change_prob,
                 sm['carrotMan'], sm['radarState'], stock_sample_fresh=stock_sample_fresh)
+      if DH.bsm_aborted:
+        # the model's next run must not see the lane-change pulse, or it keeps changing lanes (the desire is a pulse)
+        try:
+          cleared = clear_model_desire_history(model)
+        except Exception:
+          cloudlog.exception("LaneChangeBsmAbort: clearing the model desire history failed")
+          cleared = False
+        if not cleared:
+          cloudlog.error("LaneChangeBsmAbort: model desire history not cleared")
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       modelv2_send.modelV2.meta.desireLog = DH.desireLog #carrot
       modelv2_send.modelV2.meta.laneChangeBlinkerHold = DH.blinker_hold_direction
       modelv2_send.modelV2.meta.leverTurn = DH.lever_turn
-      modelv2_send.modelV2.meta.laneChangeBsmAbort = DH.bsm_aborted
+      modelv2_send.modelV2.meta.laneChangeBsmAbort = DH.bsm_abort_alert
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction
 

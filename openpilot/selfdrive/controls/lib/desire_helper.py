@@ -18,9 +18,22 @@ from openpilot.selfdrive.controls.lib.desire_lib.lever import LEVER_REQUEST_WAIT
 # Without a model-detected crossing, a lever press this early in laneChangeFinishing is still the driver
 # re-lighting the lamp of the change that just crossed, not a request for the next one.
 STALK_QUEUE_GUARD_S = 0.3
-# LaneChangeBsmAbort: with no model line crossing to go by (no lane lines), a change older than this is treated as past
-# the line and never turned back.
-BSM_ABORT_NO_LINES_MAX_S = 1.5
+# LaneChangeBsmAbort (see _bsm_abort). The model plans back to the lane the car centre is in once its desire history is
+# cleared (modeld clears it on bsm_aborted): an open-loop replay of the stock model on Traverse lane changes, 2026-12-14.
+# It turns a change back only this early: the model's line crossing misses some crossings (4 of 24 comma changes on the
+# 2026-10~12 Traverse logs; the change-side line probability drops to ~0.1 during a change), and changes started from the
+# lane centre crossed 2.06-4.16 s after the start (28 changes).
+BSM_ABORT_MAX_S = 1.8
+# ... and never for a change that started with the car centre this close to the change-side line (already on its way
+# over, e.g. the driver steering it: those crossed 0.35-1.95 s after the start, or before it), when that line is seen.
+BSM_ABORT_MIN_START_Y = 1.0
+BSM_ABORT_START_LINE_PROB = 0.3
+# the signal must be on this many model frames in a row (a one-frame glitch never steers the car back)
+BSM_ABORT_CONFIRM_FRAMES = 2
+# modelV2.meta.laneChangeBsmAbort (the alert) stays on this long after a turn-back, unless a new change starts
+BSM_ABORT_ALERT_S = 3.0
+# after a turn-back no lane change or turn that way starts until nothing (driver lamp or ATC) asks for it this long
+BSM_ABORT_RELEASE_S = 0.5
 
 
 class DesireHelper:
@@ -85,9 +98,16 @@ class DesireHelper:
     self.laneChangeLeverWait = False
     self.laneChangeBsmAbort = False
 
-    # LaneChangeBsmAbort: armed once the change side's blind-spot signal is seen off during laneChangeStarting
-    self.bsm_abort_armed = False
-    self.bsm_aborted = False  # this update turned a change back for the blind-spot signal
+    # LaneChangeBsmAbort
+    self.bsm_abort_supported = False  # set by modeld each frame: the model now driving has a desire history it can clear
+    self.bsm_abort_enabled = False    # decided when this laneChangeStarting began (setting, model, start position)
+    self.bsm_abort_armed = False      # the change side's signal was off at the start, or seen off since
+    self.bsm_abort_on_frames = 0
+    self.bsm_aborted = False          # this update turned a change back: modeld clears the model's desire history
+    self.bsm_abort_alert_frames = 0  # model frames the turn-back alert has left, this one included
+    self.bsm_abort_alert = False      # modelV2.meta.laneChangeBsmAbort
+    self.bsm_abort_block = BLINKER_NONE  # the side no lane change or turn may start to, after a turn-back
+    self.bsm_abort_release = 0
 
     # misc
     self.prev_desire_enabled = False
@@ -278,30 +298,65 @@ class DesireHelper:
     return bool(side.bsd_detected_now or side.bsd_hold_counter > 0 or side.side_object_detected)
 
   @staticmethod
-  def _change_line_visible(modeldata) -> bool:
-    """The lane lines LaneCrossing needs are in this model frame (without them a crossing cannot be seen)."""
+  def _change_line_distance(modeldata, left: bool):
+    """Distance from the car centre to the change-side lane line now (m), or None when that line is not seen (the model
+    fills line coordinates whatever its confidence)."""
     lines = getattr(modeldata, "laneLines", None)
-    return lines is not None and len(lines) >= 3 and bool(len(lines[1].y)) and bool(len(lines[2].y))
+    probs = getattr(modeldata, "laneLineProbs", None)
+    i = 1 if left else 2
+    if lines is None or probs is None or len(lines) < 3 or len(probs) < 3 or not len(getattr(lines[i], "y", None) or ()):
+      return None
+    if probs[i] < BSM_ABORT_START_LINE_PROB:
+      return None
+    return abs(float(lines[i].y[0]))
 
-  def _bsm_abort(self, carstate, since_crossing: float, lines_visible: bool) -> bool:
-    """LaneChangeBsmAbort: turn a change back when the change side's blind-spot signal comes on before the car centre
-    crossed the line. Only a signal that comes on during the change counts: one already on at the start (the driver
-    pushed the change on against it) arms only after it goes off. Never once the line is crossed, while the driver
-    pushes the wheel toward the change, or with LaneChangeBsd -1 (blind-spot signal ignored)."""
-    direction = self.lane_change_direction
-    if direction not in (LaneChangeDirection.left, LaneChangeDirection.right):
+  @staticmethod
+  def _oem_blindspot(carstate, left: bool) -> bool:
+    """The vehicle's own blind-spot signal, without a camera (ONNX/Xiaoge) detection merged into carState.*Blindspot."""
+    if getattr(carstate, "blindspotSplitSourcesValid", False):
+      return bool(getattr(carstate, "leftBlindspotOem" if left else "rightBlindspotOem", False))
+    return bool(getattr(carstate, "leftBlindspot" if left else "rightBlindspot", False))
+
+  def _bsm_abort_start(self, carstate, modeldata) -> None:
+    """The first laneChangeStarting frame: whether this change may be turned back, and whether the change side's signal
+    was off as it started (a signal already on means the driver pushed the change on against it)."""
+    self.bsm_abort_enabled = False
+    self.bsm_abort_on_frames = 0
+    if not (self.laneChangeBsmAbort and self.bsm_abort_supported and self.laneChangeBsd >= 0 and
+            self.lane_change_direction in (LaneChangeDirection.left, LaneChangeDirection.right)):
+      return
+    left = self.lane_change_direction == LaneChangeDirection.left
+    start_y = self._change_line_distance(modeldata, left)
+    self.bsm_abort_enabled = start_y is None or start_y >= BSM_ABORT_MIN_START_Y
+    self.bsm_abort_armed = not self._oem_blindspot(carstate, left)
+
+  def _bsm_abort(self, carstate, since_crossing: float) -> bool:
+    """LaneChangeBsmAbort: turn a change back when the vehicle's blind-spot signal on the change side comes on before
+    the car centre crossed the line, for BSM_ABORT_CONFIRM_FRAMES frames in a row.
+
+    Only for a change it was enabled for at the start (setting on, LaneChangeBsd not -1, a model whose desire history
+    modeld can clear, not started near the line) while that model still drives, and only in the first BSM_ABORT_MAX_S.
+    Only a signal that comes on during the change counts: one on at the start, or one the driver pushes the wheel on
+    against, counts only after it has gone off. Never once the model saw the crossing, or on invalid CAN."""
+    if not self.bsm_abort_enabled or not self.bsm_abort_supported:
       return False
-    side = self.left if direction == LaneChangeDirection.left else self.right
-    bsm = bool(side.bsd_detected_now)
-    if not bsm:
+    left = self.lane_change_direction == LaneChangeDirection.left
+    if not self._oem_blindspot(carstate, left):
       self.bsm_abort_armed = True
+      self.bsm_abort_on_frames = 0
       return False
-    if not (self.laneChangeBsmAbort and self.bsm_abort_armed) or self.laneChangeBsd < 0 or since_crossing >= 0.0:
+    toward = carstate.steeringTorque > 0 if left else carstate.steeringTorque < 0
+    if carstate.steeringPressed and toward:
+      self.bsm_abort_armed = False   # the driver carries on with the signal on: their call until it goes off
+      self.bsm_abort_on_frames = 0
       return False
-    if not lines_visible and self.lane_change_timer > BSM_ABORT_NO_LINES_MAX_S:
-      return False   # no lane lines: progress unknown, so only the start of the change may turn back
-    toward = carstate.steeringTorque > 0 if direction == LaneChangeDirection.left else carstate.steeringTorque < 0
-    return not (carstate.steeringPressed and toward)
+    if not self.bsm_abort_armed or not carstate.canValid:
+      self.bsm_abort_on_frames = 0
+      return False
+    if since_crossing >= 0.0 or self.lane_change_timer > BSM_ABORT_MAX_S:
+      return False   # possibly over the line already: carrying on is the safer side
+    self.bsm_abort_on_frames += 1
+    return self.bsm_abort_on_frames >= BSM_ABORT_CONFIRM_FRAMES
 
   def _get_selected_side(self, blinker_state: int) -> SideState:
     return self.left if blinker_state == BLINKER_LEFT else self.right
@@ -360,6 +415,18 @@ class DesireHelper:
 
     desire_enabled = driver_enabled or atc_enabled
     blinker_state = driver_st if driver_enabled else atc_st
+
+    # after a BSM turn-back nothing that way (the same lamp, a lever press, ATC, a turn) starts until the request is gone
+    if self.bsm_abort_block != BLINKER_NONE:
+      if desire_enabled and blinker_state == self.bsm_abort_block:
+        self.bsm_abort_release = 0
+        desire_enabled = driver_enabled = driver_changed = atc_enabled = False
+        stalk_press = BLINKER_NONE
+        blinker_state = BLINKER_NONE
+      else:
+        self.bsm_abort_release += 1
+        if self.bsm_abort_release >= int(BSM_ABORT_RELEASE_S / DT_MDL):
+          self.bsm_abort_block = BLINKER_NONE
 
     # 선택된 side (FSM은 이 side만 참고)
     side = self._get_selected_side(blinker_state) if blinker_state in (BLINKER_LEFT, BLINKER_RIGHT) else None
@@ -567,17 +634,19 @@ class DesireHelper:
           # ~1.5 s past the crossing, so waiting for laneChangeFinishing missed them (2026-10-05 drive: 4/4 next-lane
           # presses came 0.1-1.1 s after the crossing, all still in laneChangeStarting).
           since_crossing = self.crossing.update(modeldata, self.lane_change_direction == LaneChangeDirection.left)
-          if self._bsm_abort(carstate, since_crossing, self._change_line_visible(modeldata)):
-            # The model plans back to the lane the car centre is still in once the desire drops (the same path as a
-            # steering cancel). A blinker still on waits in preLaneChange like any blind-spot block before a start.
+          if self._bsm_abort(carstate, since_crossing):
+            # modeld clears the model's desire history on bsm_aborted, and the model plans back to the lane the car
+            # centre is still in. The change ends as a steering cancel does; nothing that way starts again until the
+            # request is gone (bsm_abort_block), so a lamp still on never retries on its own.
             self.bsm_aborted = True
+            self.bsm_abort_block = BLINKER_LEFT if self.lane_change_direction == LaneChangeDirection.left else BLINKER_RIGHT
+            self.bsm_abort_release = 0
+            self.bsm_abort_alert_frames = round(BSM_ABORT_ALERT_S / DT_MDL) + 1
             self.queued_lane_change = BLINKER_NONE
             self.next_lane_change = False
-            if desire_enabled and side is not None:
-              self.lane_change_state = LaneChangeState.preLaneChange
-            else:
-              self.lane_change_state = LaneChangeState.off
-              self.lane_change_direction = LaneChangeDirection.none
+            self.lane_change_state = LaneChangeState.off
+            self.lane_change_direction = LaneChangeDirection.none
+            self.blinker_ignore = True
             self.desireLog = "BSM:ABORT"
           else:
             if stalk_press != BLINKER_NONE and since_crossing >= 0.0:
@@ -628,7 +697,13 @@ class DesireHelper:
 
     if self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange):
       self.crossing = LaneCrossing()
-      self.bsm_abort_armed = False   # re-armed in laneChangeStarting once the change side's signal is seen off
+      self.bsm_abort_enabled = False
+    elif self.lane_change_state == LaneChangeState.laneChangeStarting and \
+         prev_lane_change_state != LaneChangeState.laneChangeStarting:
+      self._bsm_abort_start(carstate, modeldata)
+      self.bsm_abort_alert_frames = 0   # a new change: the last turn-back's alert is over
+    self.bsm_abort_alert_frames = max(0, self.bsm_abort_alert_frames - 1)
+    self.bsm_abort_alert = self.bsm_abort_alert_frames > 0
     # A queued request lives until the next change starts; waiting in preLaneChange (blocked) it gets the same
     # 5 flashes as a one-touch press, and it ends if the lamp side changes or everything goes off.
     if self.lane_change_state == LaneChangeState.preLaneChange and self.queued_lane_change != BLINKER_NONE:

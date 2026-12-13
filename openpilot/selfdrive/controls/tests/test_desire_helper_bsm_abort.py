@@ -5,7 +5,8 @@ import pytest
 
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, BSM_ABORT_NO_LINES_MAX_S
+from openpilot.selfdrive.controls.lib.desire_helper import (DesireHelper, BSM_ABORT_ALERT_S, BSM_ABORT_CONFIRM_FRAMES,
+                                                             BSM_ABORT_MAX_S, BSM_ABORT_RELEASE_S)
 
 LCS = log.LaneChangeState
 LCD = log.LaneChangeDirection
@@ -13,10 +14,11 @@ LCD = log.LaneChangeDirection
 # left change, 2026-10-05 drive: the left line closes in, the model relabels it (the car centre crossed it)
 APPROACH = [(-1.3, 1.9), (-0.9, 2.2), (-0.5, 2.7), (-0.34, 2.84)]
 CROSSED = [(-2.5, 0.47), (-2.94, 0.16)]
+CENTRE = (-1.6, 1.9)
 
 
 class TestBsmAbort:
-  """LaneChangeBsmAbort: a blind-spot signal coming on during laneChangeStarting turns the change back."""
+  """LaneChangeBsmAbort: the vehicle's blind-spot signal coming on during laneChangeStarting turns the change back."""
 
   def setup_method(self):
     with patch('openpilot.selfdrive.controls.lib.desire_helper.Params'), \
@@ -30,6 +32,7 @@ class TestBsmAbort:
     self.h.laneChangeBsd = 0
     self.h.laneLineCheck = 0
     self.h.laneChangeBsmAbort = True
+    self.h.bsm_abort_supported = True   # modeld: the stock model drives
     for side in (self.h.left, self.h.right):
       side.lane_available = True
       side.edge_available = False
@@ -46,65 +49,133 @@ class TestBsmAbort:
       side.lane_appeared = False
       side.lane_exist_count.counter = 10
     self.carrot_man = SimpleNamespace(atcType="", carrotCmdIndex=0, carrotCmd="", carrotArg="")
+    self.signal = {"left": False, "right": False}
 
   def bsm(self, side, on):
-    """What _process_sides makes of the signal: on now, held 2 s, and the side not available meanwhile."""
+    """The vehicle signal, and what _process_sides makes of it: on now, held 2 s, the side not available meanwhile."""
+    self.signal[side] = on
     s = self.h.left if side == "left" else self.h.right
     s.bsd_detected_now = on
     s.bsd_hold_counter = int(2.0 / DT_MDL) if on else 0
     s.lane_change_available = not on
 
-  def update(self, blinker=True, lines=(-1.6, 1.9), prob=0.5, torque=0.0, pressed=False):
-    car = SimpleNamespace(canValid=True, leftBlinker=blinker, rightBlinker=False, vEgo=90 / 3.6, aEgo=0.0,
-                          trailerConnected=False, steeringTorque=torque, steeringPressed=pressed, blinkerLever=0,
-                          leftBlinkerStalkCount=0, rightBlinkerStalkCount=0)
-    model = SimpleNamespace(laneLines=[SimpleNamespace(y=[y]) for y in (-5.0, *lines, 5.0)]) if lines else SimpleNamespace()
+  def update(self, blinker="left", lines=CENTRE, probs=0.9, prob=0.5, torque=0.0, pressed=False, can_valid=True):
+    car = SimpleNamespace(canValid=can_valid, leftBlinker=blinker == "left", rightBlinker=blinker == "right",
+                          vEgo=90 / 3.6, aEgo=0.0, trailerConnected=False, steeringTorque=torque,
+                          steeringPressed=pressed, blinkerLever=0, leftBlinkerStalkCount=0, rightBlinkerStalkCount=0,
+                          leftBlindspot=self.signal["left"], rightBlindspot=self.signal["right"])
+    model = SimpleNamespace(laneLines=[SimpleNamespace(y=[y]) for y in (-5.0, *lines, 5.0)],
+                            laneLineProbs=[probs] * 4)
     self.h.update(car, model, True, prob, self.carrot_man, SimpleNamespace())
     return self.h.lane_change_state
 
-  def start(self, lines=(-1.6, 1.9)):
-    self.update(blinker=False, lines=lines)
-    assert self.update(lines=lines) == LCS.preLaneChange
-    assert self.update(lines=lines) == LCS.laneChangeStarting
-    self.update(lines=lines)
+  def start(self, blinker="left", lines=CENTRE, **kw):
+    """Up to the first laneChangeStarting frame (the start transition)."""
+    self.update(blinker=None, lines=lines, **kw)
+    assert self.update(blinker=blinker, lines=lines, **kw) == LCS.preLaneChange
+    assert self.update(blinker=blinker, lines=lines, **kw) == LCS.laneChangeStarting
 
-  def test_bsm_coming_on_before_the_crossing_turns_the_change_back(self):
+  def abort(self):
     self.start()
-    for lines in APPROACH[:2]:
-      self.update(lines=lines)
+    self.update(lines=APPROACH[0])
     self.bsm("left", True)
-    assert self.update(lines=APPROACH[2]) == LCS.preLaneChange   # blinker still on: waits like any blind-spot block
-    assert self.h.bsm_aborted and self.h.desire == log.Desire.none
-    assert self.update(lines=APPROACH[1]) == LCS.preLaneChange and not self.h.bsm_aborted
-    for _ in range(int(3.0 / DT_MDL)):
-      assert self.update() == LCS.preLaneChange              # held signal: no restart
+    for _ in range(BSM_ABORT_CONFIRM_FRAMES - 1):
+      assert self.update(lines=APPROACH[1]) == LCS.laneChangeStarting and not self.h.bsm_aborted
+    assert self.update(lines=APPROACH[1]) == LCS.off
+    assert self.h.bsm_aborted
 
-  def test_with_the_lamp_out_it_ends_the_change(self):
+  def test_a_signal_coming_on_before_the_crossing_turns_the_change_back(self):
+    self.abort()
+    assert self.h.lane_change_direction == LCD.none and self.h.desire == log.Desire.none and self.h.bsm_abort_alert
+    assert self.update(lines=APPROACH[0]) == LCS.off and not self.h.bsm_aborted   # one frame: modeld clears once
+
+  def test_the_alert_lasts_three_seconds(self):
+    self.abort()
+    on = 0
+    while self.h.bsm_abort_alert:
+      on += 1
+      self.update()
+    assert on == round(BSM_ABORT_ALERT_S / DT_MDL)
+
+  def test_a_lamp_still_on_never_retries(self):
+    self.abort()
+    self.bsm("left", False)
+    self.h.left.lane_change_available_released = True   # _process_sides: the hold ended, the side is free again
+    for _ in range(int(5.0 / DT_MDL)):
+      assert self.update() == LCS.off and self.h.desire == log.Desire.none
+
+  def test_a_new_request_after_the_lamp_was_off_starts_again(self):
+    self.abort()
+    self.bsm("left", False)
+    for _ in range(int(BSM_ABORT_RELEASE_S / DT_MDL) - 2):
+      self.update(blinker=None)
+    assert self.update() == LCS.off                       # off too briefly (a flashing lamp): still blocked
+    for _ in range(int(BSM_ABORT_RELEASE_S / DT_MDL)):
+      self.update(blinker=None)
+    assert self.update() == LCS.preLaneChange
+    assert self.update() == LCS.laneChangeStarting and self.h.desire == log.Desire.laneChangeLeft
+
+  def test_the_other_side_is_not_blocked(self):
+    self.abort()
+    assert self.update(blinker="right", lines=CENTRE) == LCS.preLaneChange
+    assert self.update(blinker="right") == LCS.laneChangeStarting and self.h.desire == log.Desire.laneChangeRight
+    assert not self.h.bsm_abort_alert                     # a new change: the turn-back alert is over
+
+  @pytest.mark.parametrize("atc", ["atc left", "turn left"])
+  def test_atc_that_way_is_blocked(self, atc):
+    self.abort()
+    self.carrot_man.atcType = atc
+    for _ in range(int(2.0 / DT_MDL)):
+      self.update(blinker=None)
+      assert self.h.desire == log.Desire.none and self.h.lane_change_state == LCS.off
+
+  def test_a_one_frame_glitch_never_turns_back(self):
     self.start()
     self.bsm("left", True)
-    assert self.update(blinker=False) == LCS.off
-    assert self.h.lane_change_direction == LCD.none and self.h.desire == log.Desire.none
+    self.update()
+    self.bsm("left", False)
+    for _ in range(5):
+      assert self.update() == LCS.laneChangeStarting and not self.h.bsm_aborted
+
+  def test_a_signal_the_frame_after_the_start_turns_back(self):
+    self.start()
+    self.bsm("left", True)
+    states = [self.update() for _ in range(BSM_ABORT_CONFIRM_FRAMES)]
+    assert states[-1] == LCS.off and self.h.bsm_aborted
 
   def test_after_the_crossing_it_carries_on(self):
     self.start()
     for lines in APPROACH + CROSSED:
       self.update(lines=lines)
     self.bsm("left", True)
-    assert self.update(lines=CROSSED[-1]) == LCS.laneChangeStarting and not self.h.bsm_aborted
+    for _ in range(5):
+      assert self.update(lines=CROSSED[-1]) == LCS.laneChangeStarting and not self.h.bsm_aborted
 
-  @pytest.mark.parametrize("change", ["off", "ignore_bsd", "driver_pushes", "other_side"])
+  @pytest.mark.parametrize("change", ["off", "ignore_bsd", "driver_pushes", "other_side", "can_invalid",
+                                      "unsupported_model", "model_switched_mid_change", "setting_on_mid_change"])
   def test_no_turn_back(self, change):
-    if change == "off":
+    kw = {}
+    if change == "off" or change == "setting_on_mid_change":
       self.h.laneChangeBsmAbort = False
     elif change == "ignore_bsd":
       self.h.laneChangeBsd = -1
+    elif change == "unsupported_model":
+      self.h.bsm_abort_supported = False
     self.start()
+    if change == "model_switched_mid_change":
+      self.h.bsm_abort_supported = False                  # e.g. the Jetson model took over
+    elif change == "setting_on_mid_change":
+      self.h.laneChangeBsmAbort = True                    # counts from the next change
+    elif change == "driver_pushes":
+      kw = dict(torque=1.0, pressed=True)
+    elif change == "can_invalid":
+      kw = dict(can_valid=False)
     self.bsm("right" if change == "other_side" else "left", True)
-    pushed = dict(torque=1.0, pressed=True) if change == "driver_pushes" else {}
-    assert self.update(**pushed) == LCS.laneChangeStarting and not self.h.bsm_aborted
+    for _ in range(5):
+      assert self.update(**kw) == LCS.laneChangeStarting and not self.h.bsm_aborted
 
-  def test_a_signal_already_on_at_the_start_counts_only_after_it_went_off(self):
-    self.update(blinker=False)
+  def test_a_signal_on_at_the_start_counts_only_after_it_went_off(self):
+    self.update(blinker=None)
     assert self.update() == LCS.preLaneChange
     self.bsm("left", True)
     assert self.update(torque=1.0, pressed=True) == LCS.laneChangeStarting   # the driver pushed it on
@@ -113,28 +184,39 @@ class TestBsmAbort:
     self.bsm("left", False)
     self.update()
     self.bsm("left", True)
-    assert self.update() == LCS.preLaneChange and self.h.bsm_aborted        # a new car
+    states = [self.update() for _ in range(BSM_ABORT_CONFIRM_FRAMES)]
+    assert states[-1] == LCS.off and self.h.bsm_aborted                     # a new car
 
-  def test_without_lane_lines_only_the_start_turns_back(self):
-    self.start(lines=None)
-    for _ in range(int(BSM_ABORT_NO_LINES_MAX_S / DT_MDL) + 2):
-      self.update(lines=None)
-    self.bsm("left", True)
-    assert self.update(lines=None) == LCS.laneChangeStarting and not self.h.bsm_aborted
-    self.bsm("left", False)
-    assert self.update(lines=APPROACH[1]) == LCS.laneChangeStarting
-    self.bsm("left", True)
-    assert self.update(lines=APPROACH[2]) == LCS.preLaneChange              # lines back, not crossed yet
-
-  def test_without_lane_lines_early_signal_turns_back(self):
-    self.start(lines=None)
-    self.bsm("left", True)
-    assert self.update(lines=None) == LCS.preLaneChange and self.h.bsm_aborted
-
-  def test_it_tries_again_once_the_signal_is_released(self):
+  def test_a_signal_the_driver_pushes_on_against_counts_only_after_it_went_off(self):
     self.start()
     self.bsm("left", True)
-    assert self.update() == LCS.preLaneChange
+    for _ in range(3):
+      assert self.update(torque=1.0, pressed=True) == LCS.laneChangeStarting
+    for _ in range(5):
+      assert self.update() == LCS.laneChangeStarting and not self.h.bsm_aborted   # let go, the same car
     self.bsm("left", False)
-    self.h.left.lane_change_available_released = True   # _process_sides: the hold ended, the side is free again
-    assert self.update() == LCS.laneChangeStarting
+    self.update()
+    self.bsm("left", True)
+    states = [self.update() for _ in range(BSM_ABORT_CONFIRM_FRAMES)]
+    assert states[-1] == LCS.off and self.h.bsm_aborted
+
+  @pytest.mark.parametrize("probs", [0.9, 0.05])
+  def test_only_the_first_part_of_the_change_turns_back(self, probs):
+    self.start(probs=probs)
+    while self.h.lane_change_timer + BSM_ABORT_CONFIRM_FRAMES * DT_MDL <= BSM_ABORT_MAX_S + 1e-6:
+      self.update(probs=probs)
+    self.bsm("left", True)
+    for _ in range(5):
+      assert self.update(probs=probs) == LCS.laneChangeStarting and not self.h.bsm_aborted
+
+  def test_a_change_started_near_the_line_never_turns_back(self):
+    self.start(lines=(-0.6, 2.9))                          # the driver already had it on its way over
+    self.bsm("left", True)
+    for _ in range(5):
+      assert self.update(lines=(-0.5, 3.0)) == LCS.laneChangeStarting and not self.h.bsm_aborted
+
+  def test_an_unseen_start_line_is_not_judged(self):
+    self.start(lines=(-0.6, 2.9), probs=0.1)               # line coordinates without confidence: start position unknown
+    self.bsm("left", True)
+    states = [self.update(lines=(-0.5, 3.0), probs=0.1) for _ in range(BSM_ABORT_CONFIRM_FRAMES)]
+    assert states[-1] == LCS.off and self.h.bsm_aborted

@@ -1,10 +1,11 @@
-"""laneChangeBsmAbort: a 3 s notice with the blind-spot sound when desire_helper turned a lane change back for the change
-side's blind-spot signal (LaneChangeBsmAbort). Raised for the one model frame that says so; it replaces the
-laneChangeBlocked prompt raised meanwhile (the blinker still on waits in preLaneChange) for its 3 s."""
+"""laneChangeBsmAbort: the notice with the blind-spot sound while desire_helper's turn-back flag
+(modelV2.meta.laneChangeBsmAbort, LaneChangeBsmAbort) is on: 3 s after the turn-back, or until a new change starts.
+It replaces the fast-car alert meanwhile (fast_car_warning.blind_spot_alerts)."""
 from openpilot.cereal import car, log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET, Events, Priority
+from openpilot.selfdrive.selfdrived.fast_car_warning import blind_spot_alerts
 from openpilot.selfdrive.selfdrived.state import StateMachine
 
 EventName = log.OnroadEvent.EventName
@@ -15,9 +16,9 @@ State = log.SelfdriveState.OpenpilotState
 
 def test_alert():
   alert = EVENTS[EventName.laneChangeBsmAbort][ET.PERMANENT]
-  assert alert.alert_text_1 == "차로 변경 취소" and alert.alert_text_2
+  assert alert.alert_text_1 == "차로 변경 취소" and "원래 차로" in alert.alert_text_2
   assert alert.priority == Priority.MID and alert.audible_alert == AudibleAlert.bsdWarning
-  assert alert.alert_size == AlertSize.mid and alert.duration == int(3.0 / DT_CTRL)
+  assert alert.alert_size == AlertSize.mid and alert.duration == int(0.3 / DT_CTRL)
 
 
 def test_meta_field_exists():
@@ -26,20 +27,38 @@ def test_meta_field_exists():
   assert msg.meta.laneChangeBsmAbort
 
 
-def test_one_frame_shows_three_seconds_over_the_blocked_prompt():
+def test_the_turn_back_replaces_the_fast_car_alert():
+  assert blind_spot_alerts(True, True) == ("laneChangeBsmAbort",)
+  assert blind_spot_alerts(True, False) == ("laneChangeBsmAbort",)
+  assert blind_spot_alerts(False, True) == ("laneChangeFastCar",)
+  assert blind_spot_alerts(False, False) == ()
+  assert all(hasattr(EventName, n) for n in ("laneChangeBsmAbort", "laneChangeFastCar"))
+
+
+def run(flag_frames, total=500, other=None):
   sm = StateMachine()
   sm.state = State.enabled
   am, shown = AlertManager(), []
-  for frame in range(400):
+  for frame in range(total):
     events = Events()
-    if frame == 0:
+    if frame < flag_frames:
       events.add(EventName.laneChangeBsmAbort)
-    events.add(EventName.laneChangeBlocked)
+    if other is not None:
+      events.add(other)
     sm.update(events)
     am.add_many(frame, events.create_alerts(sm.current_alert_types, [car.CarParams.new_message(), car.CarState.new_message(),
                                                                      None, True, 0, None]))
     am.process_alerts(frame, set())
     shown.append(am.current_alert.alert_type or None)
-  on = [i for i, a in enumerate(shown) if a == "laneChangeBsmAbort/permanent"]
-  assert on[0] == 0 and 299 <= on[-1] <= 301 and len(on) == on[-1] + 1
+  return [i for i, a in enumerate(shown) if a == "laneChangeBsmAbort/permanent"], shown
+
+
+def test_shown_while_the_flag_is_on_over_the_blocked_prompt():
+  on, shown = run(300, other=EventName.laneChangeBlocked)
+  assert on[0] == 0 and on[-1] in (299, 300) and len(on) == on[-1] + 1
   assert shown[-1] == "laneChangeBlocked/warning"
+
+
+def test_a_new_change_ends_it_at_once():
+  on, _ = run(5)                                  # the flag dropped after 50 ms (a new change started)
+  assert on[-1] < int(0.3 / DT_CTRL) + 1
