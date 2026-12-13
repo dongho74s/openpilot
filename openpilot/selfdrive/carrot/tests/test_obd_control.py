@@ -14,7 +14,7 @@ ADDR = "13:E0:2F:8D:4A:FB"
 
 class FakeParams:
   def __init__(self, **values):
-    self.v = {"IsOnroad": False, "ObdPocketLight": False, "ObdTurnSignalHold": False}
+    self.v = {"IsOnroad": False, "ObdPocketLight": False, "ObdTurnSignalHold": False, "ObdNightMode": False}
     self.v.update(values)
 
   def get_bool(self, k):
@@ -409,6 +409,8 @@ def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypa
   on, off, turn = FakeParams(ObdPocketLight=True), FakeParams(ObdPocketLight=False), FakeParams(ObdTurnSignalHold=True)
   assert pc.obd_control(True, on, gm)
   assert pc.obd_control(True, turn, gm)
+  assert pc.obd_control(True, FakeParams(ObdNightMode=True), gm)
+  assert not pc.obd_control(True, FakeParams(ObdNightMode=True), hyundai)
   assert not pc.obd_control(False, on, gm)
   assert not pc.obd_control(False, turn, gm)
   assert not pc.obd_control(True, on, hyundai)
@@ -720,7 +722,7 @@ def test_pocket_refresh_waits_while_flashing(tmp_path):
   assert r.sent.count(oc.POCKET_ON) == 2
 
 
-def test_fresh_inputs_need_both_recent():
+def test_fresh_inputs_checks_each_message_on_its_own():
   class SM:
     def __init__(self):
       self.recv_frame = {"modelV2": 5, "carState": 9}
@@ -736,12 +738,13 @@ def test_fresh_inputs_need_both_recent():
     return oc.fresh_inputs(sm, now=lambda: t, now_ns=lambda: int(t * 1e9))
   sm = SM()
   assert fresh(sm) == ("modelV2", sm.cs)
-  assert fresh(sm, 10.6) == (None, None)            # received too long ago
+  assert fresh(sm, 10.75) == (None, None)           # both received too long ago
+  assert fresh(sm, 10.55) == (None, sm.cs)          # the model only
   sm.recv_frame["carState"] = 0
-  assert fresh(sm) == (None, None)                   # never received
+  assert fresh(sm) == ("modelV2", None)             # never received
   sm = SM()
   sm.logMonoTime["modelV2"] = int(9.0e9)             # published long ago, read late
-  assert fresh(sm) == (None, None)
+  assert fresh(sm) == (None, sm.cs)
   for s, bad in (("modelV2", "valid"), ("carState", "valid"), ("carState", "canValid"), ("carState", "canTimeout")):
     sm = SM()
     if bad == "valid":
@@ -750,7 +753,8 @@ def test_fresh_inputs_need_both_recent():
       sm.cs.canValid = False
     else:
       sm.cs.canTimeout = True
-    assert fresh(sm) == (None, None), (s, bad)
+    want = (None, sm.cs) if s == "modelV2" else ("modelV2", None)
+    assert fresh(sm) == want, (s, bad)
 
 
 def test_run_subscribes_only_with_the_hold_on_and_flashes_from_live_messages(tmp_path):
@@ -1171,3 +1175,128 @@ def test_pocket_on_waits_when_the_car_goes_off_during_the_marker_sync(tmp_path, 
   monkeypatch.setattr(oc, "_set_marker", slow)
   r.step()
   assert oc.POCKET_ON not in r.sent
+
+
+# --- night mode ----------------------------------------------------------------------------------------------------------
+def night_rig(tmp_path, **kw):
+  params = dict(IsOnroad=True, ObdNightMode=True)
+  params.update(kw.pop("params", {}))
+  return Rig(tmp_path, **kw, **params)
+
+
+def ae(r, start=0):
+  return [p for p in r.sent[start:] if p.startswith("AE")]
+
+
+def test_night_frames_are_the_only_new_requests():
+  assert oc.NIGHT_ON == "AE025050000000" and oc.TURN_ON == {"left": "AE023030000000", "right": "AE02C0C0000000"}
+  for bits in (0x50, 0x70, 0xD0, 0x10, 0x40):
+    assert oc.turn_frame(bits) in oc.REQUESTS
+
+
+def test_night_mode_lights_both_front_lamps_steadily(tmp_path):
+  r = night_rig(tmp_path)
+  r.step(1.0)                                    # connect
+  run_for(r, 0.1, model(), car())                # marker, then the frame
+  assert ae(r) == [oc.NIGHT_ON] and r.turn_held and r.ctl.turn_night
+  run_for(r, 5.0, model(), car())
+  assert ae(r) == [oc.NIGHT_ON]                  # steady: nothing more
+  run_for(r, oc.REFRESH_S, model(), car())
+  assert ae(r).count(oc.NIGHT_ON) == 2           # refreshed once a minute
+
+
+@pytest.mark.parametrize("cs", [car(left=True), car(right=True), car(hazard=True), None])
+def test_lever_hazards_or_unknown_car_state_hand_the_lamps_back(tmp_path, cs):
+  r = night_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  n = len(r.sent)
+  r.step(0.05, model(), cs)
+  assert ae(r, n) == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+  n = len(r.sent)
+  run_for(r, 2.3, model(), cs)                    # the lever's own flashing: hands off
+  assert ae(r, n) == []
+  run_for(r, 0.1, model(), car())                 # lever off: lit again
+  assert ae(r, n) == [oc.NIGHT_ON] and r.turn_held
+
+
+def test_lever_hand_back_ends_control_even_with_pocket_lamps_kept(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  assert r.lit and oc.NIGHT_ON in r.sent
+  n = len(r.sent)
+  run_for(r, 0.1, model(), car(left=True))
+  assert ae(r, n)[:2] == [oc.TURN_RELEASE, oc.END_CONTROL] and oc.POCKET_ON in r.sent[n:]   # pocket lamps lit again
+
+
+def test_a_mask_only_hand_back_is_completed_when_the_lever_comes_on(tmp_path):
+  r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car())
+  run_for(r, 0.1, model(), car())                 # hold over: mask-0 hand-back only, pocket lamps kept
+  assert ae(r)[-1] == oc.TURN_RELEASE and oc.END_CONTROL not in r.sent and r.ctl.bcm_owed
+  n = len(r.sent)
+  run_for(r, 0.2, model(), car(left=True))
+  assert ae(r, n).count(oc.END_CONTROL) == 1 and not r.ctl.bcm_owed
+  run_for(r, 2.0, model(), car(left=True))
+  assert ae(r, n).count(oc.END_CONTROL) == 1
+
+
+def test_night_mode_during_a_hold_keeps_the_other_front_lamp(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdTurnSignalHold=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  n = len(r.sent)
+  run_for(r, 1.6, model("laneChangeLeft"), car())
+  frames = ae(r, n)
+  assert frames[:4] == [oc.turn_frame(0x70), oc.turn_frame(0x40), oc.turn_frame(0x70), oc.turn_frame(0x40)]
+  n = len(r.sent)
+  run_for(r, 0.5, model(), car())                 # hold over: both front lamps again
+  assert ae(r, n)[-1] == oc.NIGHT_ON and r.turn_held
+  n = len(r.sent)
+  run_for(r, 1.2, model("laneChangeRight"), car())
+  assert ae(r, n)[:2] == [oc.turn_frame(0xD0), oc.turn_frame(0x10)]
+
+
+@pytest.mark.parametrize("change", ["ObdNightMode", "IsOnroad"])
+def test_night_mode_off_or_offroad_turns_the_lamps_off(tmp_path, change):
+  r = night_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  r.params.v[change] = False
+  n = len(r.sent)
+  run_for(r, 2.0, model(), car())
+  assert ae(r, n) == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+
+
+def test_refused_night_frame_gives_up_until_turned_off_and_on(tmp_path):
+  r = night_rig(tmp_path)
+  r.answers[oc.NIGHT_ON] = "refused"
+  r.step(1.0)
+  run_for(r, 6.0, model(), car())
+  assert ae(r).count(oc.NIGHT_ON) == oc.TURN_END_FORCE_TRIES and not r.turn_held and r.ctl.night_gave_up
+  r.answers.clear()
+  run_for(r, 2.0, model(), car())
+  assert ae(r).count(oc.NIGHT_ON) == oc.TURN_END_FORCE_TRIES
+  r.params.v["ObdNightMode"] = False
+  r.step(1.1, model(), car())
+  r.params.v["ObdNightMode"] = True
+  run_for(r, 1.2, model(), car())
+  assert ae(r).count(oc.NIGHT_ON) == oc.TURN_END_FORCE_TRIES + 1
+
+
+def test_pocket_lamps_turned_off_during_night_mode_relight_the_front_lamps(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  r.params.v["ObdPocketLight"] = False
+  n = len(r.sent)
+  run_for(r, 1.5, model(), car())
+  assert r.sent[n:n + 2] == [oc.POCKET_OFF, oc.END_CONTROL] and ae(r, n)[-1] == oc.NIGHT_ON and not r.lit
+
+
+def test_night_mode_needs_a_traverse(tmp_path):
+  r = night_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+  run_for(r, 3.0, model(), car())
+  assert r.connects == [] and r.sent == []

@@ -744,7 +744,8 @@
           "en": "Turn Signals",
           "zh": "转向灯",
           "params": [
-            "ObdTurnSignalHold"
+            "ObdTurnSignalHold",
+            "ObdNightMode"
           ]
         }
       ]
@@ -794,6 +795,38 @@
       "cgroup": "OBD控制",
       "ctitle": "变道期间保持转向灯（Traverse）",
       "cdescr": "comma 变道期间，即使拨杆的转向灯先熄灭（一触式三次闪烁结束或松开拨杆），也会让该侧转向灯一直闪烁到车辆进入新车道。摄像头车道线显示车辆中心越过车道线约 35 厘米（车道宽度的 10%）后停止（与现代仪表转向灯保持规则相同）。comma 不通过拨杆变道时（等待变道、连续变道）也同样闪烁。拨杆转向灯或危险警示灯亮着时不做任何操作。comma 通过插在 OBD 接口的蓝牙 OBD 适配器（如 iCarPro 等 ELM327）向车身控制模块（BCM）交替发送前后转向灯点亮和释放指令来闪烁，因此仪表箭头和嘀嗒声不会出现。仅在识别为 Traverse 时工作；开启后车辆通电期间 comma 会一直占用适配器，手机或 Mac 的 OBD 应用无法连接。仅在 Traverse 上验证。无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle"
+    },
+    {
+      "group": "OBD제어",
+      "name": "ObdNightMode",
+      "title": "야간모드: 앞 방향지시등 켜 두기 (트래버스)",
+      "descr": "켜면 앞쪽 방향지시등 두 개를 계속 켜 둡니다. 레버 깜빡이나 비상등을 켜면 그동안은 차에 돌려줘서 평소처럼 깜빡이고, 끄면 다시 켜 둡니다. 차로 변경 중 깜빡이 유지가 깜빡이는 동안에는 반대쪽 앞 등만 켜 둡니다. 시동을 끄면(오프로드) 이 설정은 자동으로 꺼지고 등도 끕니다. OBD 포트의 블루투스 OBD 동글로 차체 모듈(BCM)에 명령을 보냅니다. 차가 트래버스로 확인될 때만 동작하고, 켜 두면 시동이 켜져 있는 동안 동글을 계속 잡고 있어 폰이나 맥의 OBD 앱은 붙지 못합니다. 방향지시등을 계속 켜 두는 것은 국내 등화 기준에 맞지 않을 수 있습니다. 재부팅 없이 약 1초 안에 적용됩니다.",
+      "egroup": "OBD",
+      "etitle": "Night mode: keep the front turn lamps on (Traverse)",
+      "edescr": "Keeps both front turn lamps lit. While the lever's signal or the hazards are on, the lamps go back to the car and flash as usual, then they are lit again. While the lane-change turn-signal hold flashes one side, only the other front lamp stays lit. When the car is turned off (offroad) this setting turns itself off and the lamps go off. The comma sends the commands to the body control module (BCM) through the Bluetooth OBD dongle in the OBD port. It works only on a car identified as a Traverse; while it is on, the comma holds the dongle the whole time the car is on, so a phone or Mac OBD app cannot connect. Steadily lit turn lamps may not meet local lighting rules. Applies within about 1 s without a reboot.",
+      "cgroup": "OBD控制",
+      "ctitle": "夜间模式：前转向灯常亮（Traverse）",
+      "cdescr": "开启后两个前转向灯保持常亮。拨杆转向灯或危险警示灯打开期间，灯交还给车辆照常闪烁，关闭后再次常亮。变道转向灯保持闪烁期间，只保持另一侧前灯常亮。车辆熄火（离线）时此设置自动关闭，灯也熄灭。comma 通过插在 OBD 接口的蓝牙 OBD 适配器向车身控制模块（BCM）发送指令。仅在识别为 Traverse 时工作；开启后车辆通电期间 comma 一直占用适配器，手机或 Mac 的 OBD 应用无法连接。转向灯常亮可能不符合当地灯光法规。无需重启，约 1 秒内生效。",
       "hidden_brands": [
         "body",
         "chrysler",

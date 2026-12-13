@@ -4,6 +4,8 @@
 - pocket lamps (ObdPocketLight): keep the door-pocket and storage lamps at full brightness onroad.
 - turn-signal hold (ObdTurnSignalHold): while openpilot changes lanes, keep that side's turn lamps flashing after the
   driver's lever stops (one-touch flashes end, lever released) until the change is done.
+- night mode (ObdNightMode, cleared when the car goes offroad): both front turn lamps lit steadily, handed back to the
+  BCM whenever the driver's lever or the hazards flash them; during a turn-signal hold the other front lamp stays lit.
 
 The Traverse BCM (diagnostic id 0x241, answers on 0x641) takes GMLAN DeviceControl ($AE) without security access, through
 the iCarPro (Vgate ELM327 v2.3) dongle in the OBD port. CPID 1B with FF in all five control bytes lights the door-pocket and
@@ -39,9 +41,22 @@ RFCOMM_CHANNEL = 1
 POCKET_ON = "AE1BFFFFFFFFFF"
 POCKET_OFF = "AE1B0000000000"
 END_CONTROL = "AE00"   # GMLAN: device control ends, the BCM drives its outputs itself again
-TURN_ON = {"left": "AE023030000000", "right": "AE02C0C0000000"}   # front + rear lamps of one side held and lit
-TURN_RELEASE = "AE020000000000"   # no turn lamp held: the BCM drives them again (lever, hazards)
-REQUESTS = (POCKET_ON, POCKET_OFF, END_CONTROL, *TURN_ON.values(), TURN_RELEASE)
+SIDE_BITS = {"left": 0x30, "right": 0xC0}   # CPID 02 lamp bits: front + rear of one side
+FRONT_BITS = {"left": 0x10, "right": 0x40}
+NIGHT_BITS = 0x50                           # both front lamps
+
+
+def turn_frame(bits):
+  """CPID 02 request holding and lighting exactly `bits`; every other turn lamp stays with the BCM."""
+  return f"AE02{bits:02X}{bits:02X}000000"
+
+
+TURN_ON = {side: turn_frame(b) for side, b in SIDE_BITS.items()}   # AE023030000000 / AE02C0C0000000
+TURN_RELEASE = turn_frame(0)   # no turn lamp held: the BCM drives them again (lever, hazards)
+NIGHT_ON = turn_frame(NIGHT_BITS)
+# night mode during a hold: flashing side lit plus the other front lamp, then the other front lamp alone
+TURN_FRAMES = tuple(turn_frame(b) for b in (0x30, 0xC0, 0x50, 0x70, 0xD0, 0x10, 0x40))
+REQUESTS = (POCKET_ON, POCKET_OFF, END_CONTROL, *TURN_FRAMES, TURN_RELEASE)
 # Adapter settings only; none of them puts a frame on the bus. ATRV reads the supply voltage (keeps the link busy).
 INIT = ("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATST19", "ATAT1", f"ATSH{BCM_TX:03X}", f"ATCRA{BCM_RX:03X}")
 AT_COMMANDS = ("ATZ", *INIT, "ATRV")
@@ -314,10 +329,19 @@ class ObdControl:
     self.turn_addr = _read_marker(self.turn_path)   # the same for a turn lamp
     self.turn_held = self.turn_addr is not None
     self.saved_addr = self._saved_address()
-    self.turn_on = False       # the hold setting is on, onroad, on a Traverse
+    self.turn_on = False       # the hold or night mode is on, onroad, on a Traverse (needs carState, the fast loop)
+    self.hold_on = self.night_on = False
     self.turn_session = False  # this process started the hold the turn marker is for, and it has not ended
     self.turn_side = None      # side being flashed now
-    self.turn_lit = False      # a turn ON went out and no release was confirmed since
+    self.turn_night = False    # night mode lighting now
+    self.turn_lit = False      # a turn-lamp frame went out and no release was confirmed since
+    self.flash_lit = False     # the flashing side's lamps may be lit (a flash ON went out, no OFF confirmed since)
+    self.night_sent = False    # the steady night frame was confirmed and nothing changed it since
+    self.night_refresh = 0.0
+    self.night_fails = 0
+    self.night_gave_up = False  # the BCM kept refusing the night frame: off until night mode is turned off and on
+    self.bcm_owed = False       # a hold ended with the mask-0 hand-back only (pocket lamps kept): end device control
+                                # once the driver's lever or the hazards need the lamps
     self.turn_next = 0.0
     self.turn_end_fails = 0
     self.turn_release_fails = 0
@@ -376,14 +400,16 @@ class ObdControl:
 
   # --- inputs ----------------------------------------------------------------------------------------------------------
   def _want(self):
-    """(pocket lamps wanted on, car onroad, turn-signal hold on). Lighting needs a Traverse; releasing does not."""
+    """(pocket lamps wanted on, car onroad, turn-signal hold on, night mode on). Lighting needs a Traverse; releasing
+    does not."""
     onroad = self.params.get_bool("IsOnroad")
     if not onroad:
       self.is_traverse = None
-      return False, False, False
+      return False, False, False, False
     pocket = self.params.get_bool("ObdPocketLight")
     turn = self.params.get_bool("ObdTurnSignalHold")
-    if (pocket or turn) and self.is_traverse is None:
+    night = self.params.get_bool("ObdNightMode")
+    if (pocket or turn or night) and self.is_traverse is None:
       try:
         model = self.model()
       except Exception:
@@ -391,11 +417,14 @@ class ObdControl:
       if model:   # empty until card writes CarParams for this drive: ask again next time
         self.is_traverse = model == TRAVERSE
     ok = bool(self.is_traverse)
-    return pocket and ok, True, turn and ok
+    return pocket and ok, True, turn and ok, night and ok
 
   def _read_inputs(self, t):
     self.inputs, self.next_params = self._want(), t + PARAMS_S
-    self.onroad, self.turn_on = self.inputs[1], self.inputs[2]
+    self.onroad, self.hold_on, self.night_on = self.inputs[1], self.inputs[2], self.inputs[3]
+    self.turn_on = self.hold_on or self.night_on
+    if not self.night_on:
+      self.night_gave_up = False
     return self.inputs
 
   # --- link ------------------------------------------------------------------------------------------------------------
@@ -482,8 +511,11 @@ class ObdControl:
     t = self.now()
     if self.inputs is None or t >= self.next_params or self.turn_lit or self.turn_session:
       self._read_inputs(t)   # every step while a turn lamp is in play: turning it off must not wait a second
-    want, onroad, turn_on = self.inputs
-    side = self.hold.update(md, cs) if turn_on else self.hold.reset()
+    want, onroad, hold_on, night_on = self.inputs
+    turn_on = hold_on or night_on
+    side = self.hold.update(md, cs) if hold_on else self.hold.reset()
+    night = night_on and self._night_ok(cs)
+    driver = cs is None or bool(cs.leftBlinker or cs.rightBlinker or getattr(cs, "hazardLights", False))
     owed = self.lit or self.turn_held or self.turn_lit
     if want or onroad:
       self.release_deadline = None   # onroad the dongle is awake: keep trying for as long as it takes
@@ -513,9 +545,10 @@ class ObdControl:
       self.next_keepalive = t + KEEPALIVE_S
       self.next_refresh = 0.0
       self.turn_next = 0.0
-      want, onroad, turn_on = self._read_inputs(t)   # connecting can take seconds: decide on the latest state
-      side = None   # the model and carState were read before the connect: nothing new lights on them
-      if not turn_on:
+      want, onroad, hold_on, night_on = self._read_inputs(t)   # connecting can take seconds: decide on the latest state
+      turn_on = hold_on or night_on
+      side, night, driver = None, False, True   # inputs read before the connect: nothing new lights on them
+      if not hold_on:
         self.hold.reset()
       if not (want or turn_on or self.lit or self.turn_held or self.turn_lit):
         self.state = "idle"
@@ -525,7 +558,7 @@ class ObdControl:
         self.state, self.error = "ready", ""
 
     try:
-      self._turn(t, side)
+      self._turn(t, side, night, driver)
       if self.stop_requested:
         return self._publish()
       want = self.inputs[0]
@@ -556,40 +589,64 @@ class ObdControl:
       self._fail(t, str(e))
     return self._publish()
 
-  # --- turn-signal hold ------------------------------------------------------------------------------------------------
-  def _turn(self, t, side):
-    """Flash `side` (one request per edge), or with side None hand back a lamp that may still be held."""
+  # --- turn lamps: turn-signal hold and night mode ----------------------------------------------------------------------
+  def _night_ok(self, cs):
+    """Night mode may light now: fresh carState, the driver's lever and the hazards off, the BCM not refusing."""
+    if cs is None or self.night_gave_up:
+      return False
+    return not (cs.leftBlinker or cs.rightBlinker or getattr(cs, "hazardLights", False))
+
+  def _turn(self, t, side, night=False, driver=False):
+    """Drive the turn lamps: flash `side` (one request per edge) with the other front lamp lit in night mode, or keep
+    both front lamps lit (night mode alone); with neither, hand back a lamp that may still be held. `driver`: the lever
+    or the hazards are on (or carState is unknown), so the hand-back ends device control (AE 00) even with pocket lamps
+    kept, rather than trust the mask-0 release alone."""
     if self.turn_held and not self.turn_session:
       # A hand-back owed from before (a crash, a failed end, a dropped link) comes before any new lighting.
-      self.turn_side = None
+      self.turn_side, self.turn_night = None, False
       if t >= self.turn_next:
         self._turn_end(t)
       return
     if side is None and self.hold.side is None:
       self.turn_gave_up = False   # the change itself is over, not just a lever, hazard or stale moment
-    if self.turn_gave_up or (side is not None and not self._may_light()):
+    if self.turn_gave_up:
       side = None
-    if side != self.turn_side:
-      self.turn_side = side
-      self.turn_next = t   # a new hold, a side change or the end goes out at once
+    if not self._may_light():
+      side, night = None, False
+    if side != self.turn_side or night != self.turn_night:
+      self.turn_side, self.turn_night = side, night
+      self.night_sent = False
+      self.turn_next = t   # a new hold, a side change, night on or off, or the end goes out at once
+    if side is None and night and self.night_sent and t >= self.night_refresh:
+      self.night_sent = False   # resend now and then, in case the BCM took the lamps back
     if t < self.turn_next:
       return
-    if side is None:
-      if self.turn_session or self.turn_lit:
-        self._turn_end(t)
+    if side is None and not night:
+      if self.turn_session or self.turn_lit or (driver and self.bcm_owed):
+        self._turn_end(t, full=driver)
+      return
+    if side is None and self.night_sent:
       return
     self.next_keepalive = t + KEEPALIVE_S   # the requests keep the link busy
-    if self.turn_lit:
-      st = self.link.request(TURN_RELEASE, TURN_WAIT_S)
+    base = NIGHT_BITS if night else 0
+    if side is not None and self.flash_lit or side is None and self.flash_lit:
+      # Turn the flashing side off: in night mode only the other front lamp stays held.
+      off = base & ~SIDE_BITS[side] if side is not None else base
+      st = self.link.request(turn_frame(off), TURN_WAIT_S)
       if st == "ok":
-        self.turn_lit = False
+        self.flash_lit = False
+        self.turn_lit = off != 0
         self.turn_release_fails = 0
-        self.turn_next = t + BLINK_OFF_S
+        if side is None:
+          self._night_done(t)
+        self.turn_next = t + (BLINK_OFF_S if side is not None else 0.0)
         return
       self.turn_release_fails += 1
       self.error = f"BCM answer to turn release: {st}"
       if self.turn_release_fails >= TURN_END_FORCE_TRIES:
         self.turn_gave_up = True   # stuck lit: stop flashing for this hold and end device control
+        if side is None:
+          self.night_gave_up = True
         self._turn_end(t, force=True)
       else:
         self.turn_next = t + TURN_RETRY_S
@@ -602,27 +659,49 @@ class ObdControl:
       self.turn_session = True
       self.turn_next = t   # the marker sync takes time: the first ON goes next step, on inputs read after it
       return
-    if not self._read_inputs(t)[2]:   # settings and IsOnroad as of now before every ON, not up to a second old
-      self._turn_end(t)
+    _, _, hold_on, night_on = self._read_inputs(t)   # settings and IsOnroad as of now before every ON
+    if side is not None and not hold_on or night and not night_on:
+      self.turn_side, self.turn_night = None, False
+      if not (hold_on and side is not None or night_on and night):
+        self._turn_end(t)
+      else:
+        self.turn_next = t   # what is still on goes out next step
       return
     self.turn_lit = True   # sent: it may have taken even without a confirmation, so a release follows either way
-    st = self.link.request(TURN_ON[side], TURN_WAIT_S)
-    self.error = "" if st == "ok" else f"BCM answer to turn on: {st}"
-    self.turn_next = t + BLINK_ON_S
+    if side is not None:
+      self.flash_lit = True
+      st = self.link.request(turn_frame(base | SIDE_BITS[side]), TURN_WAIT_S)
+      self.error = "" if st == "ok" else f"BCM answer to turn on: {st}"
+      self.turn_next = t + BLINK_ON_S
+      return
+    st = self.link.request(NIGHT_ON, TURN_WAIT_S)
+    if st == "ok":
+      self._night_done(t)
+    else:
+      self.night_fails += 1
+      self.error = f"BCM answer to night mode: {st}"
+      if self.night_fails >= TURN_END_FORCE_TRIES:
+        self.night_gave_up = True   # the BCM will not take it: leave night mode off until it is turned off and on
+      self.turn_next = t + TURN_END_RETRY_S
 
-  def _turn_end(self, t, wait=TURN_WAIT_S, force=False):
+  def _night_done(self, t):
+    self.night_sent, self.night_fails, self.error = True, 0, ""
+    self.night_refresh = t + REFRESH_S
+
+  def _turn_end(self, t, wait=TURN_WAIT_S, force=False, full=False):
     """Hand the turn lamps back to the BCM. A confirmed hand-back clears the marker at once. Device control ends too
     (AE 00, the documented full release) unless pocket lamps are lit, confirmed and still wanted, and always when forced
     or after TURN_END_FORCE_TRIES refused hand-backs; a confirmed AE 00 also clears the marker. Whenever AE 00 goes out
     with pocket lamps kept, they count as unconfirmed and are lit again after a fresh settings check. Until a
     confirmation the marker stays and nothing new lights."""
     self.turn_session = False
-    self.turn_side = None
+    self.turn_side, self.turn_night = None, False
     if self.turn_held and self.turn_addr != self.link.address:
       self.error = "turn marker names another dongle"
       self.turn_next = t + TURN_END_RETRY_S
       return
-    keep_pocket = self.lit and self.state == "on" and bool(self.inputs and self.inputs[0]) and not self.stopping
+    pocket_on = self.lit and self.state == "on" and bool(self.inputs and self.inputs[0]) and not self.stopping
+    keep_pocket = pocket_on and not full
     if force or self.turn_end_fails >= TURN_END_FORCE_TRIES:
       st = "forced"   # the hand-back keeps failing (refused or the link drops on it): end device control instead
     else:
@@ -637,8 +716,9 @@ class ObdControl:
         self._turn_failed(t, st)
         return
       if keep_pocket and st == "ok":
+        self.bcm_owed = True
         return
-    if keep_pocket:
+    if pocket_on:
       self.state, self.next_refresh = "retry", 0.0   # AE 00 lets the pocket lamps go too: light them again
     try:
       end = self.link.request(END_CONTROL, wait)
@@ -647,13 +727,17 @@ class ObdControl:
         self._turn_failed(t, "link error")
       raise
     if end == "ok":
+      self.bcm_owed = False
       self._turn_done(t)
     elif self.turn_held:
       self._turn_failed(t, st if st != "ok" else end)
+    else:
+      self.error = f"BCM answer to end of control: {end}"
+      self.turn_next = t + TURN_END_RETRY_S
 
   def _turn_done(self, t):
     if not self.turn_held or self._mark_turn(None):
-      self.turn_lit = False
+      self.turn_lit = self.flash_lit = self.night_sent = False
       self.turn_end_fails = self.turn_release_fails = 0
       self.error = ""
     else:
@@ -672,8 +756,14 @@ class ObdControl:
     st = self.link.request(POCKET_OFF, wait)
     if st == "ok":
       st = self.link.request(END_CONTROL, wait)
+      if st == "ok":
+        self.bcm_owed = False
       if st == "ok" and self.turn_held and self.turn_addr == self.link.address and not self.turn_session:
         self._turn_done(t)   # AE 00 handed the turn lamps back as well
+      elif st == "ok" and self.turn_session:
+        # AE 00 let the held turn lamps go too: light them again (the marker stays for this session)
+        self.turn_lit = self.flash_lit = self.night_sent = False
+        self.turn_next = t
       if st == "ok" and self._mark(None):
         self.state, self.error = "idle", ""
         self.release_deadline = None
@@ -714,7 +804,7 @@ class ObdControl:
 
   def _publish(self):
     status = {"state": self.state, "lit": self.lit, "connected": self.link is not None, "error": self.error,
-              "turn": self.turn_side, "turn_lit": self.turn_lit, "turn_held": self.turn_held}
+              "turn": self.turn_side, "night": self.turn_night, "turn_lit": self.turn_lit, "turn_held": self.turn_held}
     if status != self._status:
       self._status = status
       try:
@@ -728,18 +818,19 @@ class ObdControl:
 
 
 def fresh_inputs(sm, now=time.monotonic, now_ns=time.monotonic_ns):
-  """The latest modelV2 and carState, or (None, None) unless both were published and received within INPUT_MAX_AGE_S,
-  are valid and carState has its CAN. Both publishers stamp logMonoTime with time.monotonic (cereal new_message)."""
+  """(modelV2, carState), each None unless it was published and received within INPUT_MAX_AGE_S and is valid; carState
+  also needs its CAN. The hold needs both, night mode only carState. Both publishers stamp logMonoTime with
+  time.monotonic (cereal new_message)."""
   t, t_ns = now(), now_ns()
-  for s in ("modelV2", "carState"):
-    if not sm.recv_frame[s] or t - sm.recv_time[s] >= INPUT_MAX_AGE_S or not sm.valid[s]:
-      return None, None
-    if (t_ns - sm.logMonoTime[s]) * 1e-9 >= INPUT_MAX_AGE_S:
-      return None, None
-  cs = sm["carState"]
-  if not cs.canValid or cs.canTimeout:
-    return None, None
-  return sm["modelV2"], cs
+
+  def ok(s):
+    return bool(sm.recv_frame[s]) and t - sm.recv_time[s] < INPUT_MAX_AGE_S and bool(sm.valid[s]) and \
+      (t_ns - sm.logMonoTime[s]) * 1e-9 < INPUT_MAX_AGE_S
+  md = sm["modelV2"] if ok("modelV2") else None
+  cs = sm["carState"] if ok("carState") else None
+  if cs is not None and (not cs.canValid or cs.canTimeout):
+    cs = None
+  return md, cs
 
 
 def _make_sm():

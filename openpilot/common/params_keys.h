@@ -293,6 +293,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"TraversePedalTap", {PERSISTENT, INT, "18"}},
     {"ObdPocketLight", {PERSISTENT, BOOL, "0"}},          // 시동 켜진 동안 OBD 동글로 BCM 포켓등 최대 밝기 (obd_control)
     {"ObdTurnSignalHold", {PERSISTENT, BOOL, "0"}},       // 콤마 차로 변경 동안 OBD 동글로 그쪽 방향지시등 깜빡임 유지 (obd_control)
+    {"ObdNightMode", {CLEAR_ON_OFFROAD_TRANSITION, BOOL, "0"}},  // 야간모드: 앞 방향지시등 양쪽 상시 점등(OBD 동글). 오프로드·manager 시작 때 꺼짐
     {"CruiseButtonMode", {PERSISTENT, INT, "0"}},
     {"NavigationSetSpeed", {PERSISTENT, BOOL, "0"}},
     {"CancelButtonMode", {PERSISTENT, INT, "0"}},
