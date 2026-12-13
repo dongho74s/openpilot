@@ -63,6 +63,18 @@ This setting changes only the wait **before the lane change starts**. It does no
 
 Vehicle BSD is an assistive signal. It cannot cover every fast-closing vehicle, motorcycle, object outside its sensing area, adverse condition, or sensor fault. Never interpret the absence of a BSD warning as proof that no vehicle is behind you.
 
+### `LaneChangeBsmAbort` — turn a lane change back when the BSM lights
+
+`0/1`, default `0` (off), 2026-12-14. When on, if the change side's BSM comes on while the comma is changing lanes (`laneChangeStarting`) and the car centre has not crossed the line yet, it goes back to the original lane.
+
+- It turns back the same way as a driver's opposite-steer cancel: the lane-change desire drops and the model plans back to the lane the car centre is still in.
+- With the blinker still on (lever held, or the lamp still flashing) it goes back to waiting (`preLaneChange`), exactly as when the BSM is lit before a start: it tries again once the BSM goes off and its 2 s hold ends, and with `LaneChangeBsd` at `0` pushing the wheel that way starts it at once. With the blinker off the change ends.
+- A 3 s "차로 변경 취소" (lane change cancelled) alert with the BSM warning sound comes with it (`laneChangeBsmAbort`).
+- It does not turn back once the car centre crossed the line (the model relabelled the lines), while the driver pushes the wheel toward the change, for a BSM already on at the start (the driver pushed the change on; once it goes off and comes on again it does turn back), or with `LaneChangeBsd` at `-1` (ignore BSD).
+- Without visible lane lines a crossing cannot be seen, so it turns back only within 1.5 s of the start. On the Traverse, comma lane changes took 2.1-3.5 s to cross the line (device logs of 2026-12-14, 211 segments, 11 changes).
+- The BSM can be late for, or miss, a car coming up fast from behind. Measured on the Traverse, cars over 30 km/h faster lit it 8-36 m behind the rear bumper, 0.7-4.3 s before reaching it, and 4 of 29 cars passing alongside never lit it. This only helps within those limits.
+- Not yet seen turning back in the car (in those logs the BSM never came on during a comma lane change).
+
 ### Radar side-car block (no setting)
 
 Cars the front radar sees in the next lane also block a lane change toward them. Every radar object on that side counts (1.8–5 m sideways from the planned path), not only the nearest one. The change does not start toward a side with:

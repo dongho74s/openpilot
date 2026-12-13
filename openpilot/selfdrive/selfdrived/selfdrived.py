@@ -433,6 +433,11 @@ class SelfdriveD:
     if fast_car_side(CS, self.fast_car_warn_kph) is not None:
       self.events.add(EventName.laneChangeFastCar)
 
+    # A lane change turned back for the change side's blind-spot signal (desire_helper, LaneChangeBsmAbort): raised for
+    # the one model frame that says so, shown 3 s
+    if self.sm.updated['modelV2'] and self.sm['modelV2'].meta.laneChangeBsmAbort:
+      self.events.add(EventName.laneChangeBsmAbort)
+
     # Handle lane change
     if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
       direction = self.sm['modelV2'].meta.laneChangeDirection

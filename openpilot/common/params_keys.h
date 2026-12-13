@@ -387,6 +387,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneChangeNeedTorque", {PERSISTENT, INT, "0"}},
     {"LaneChangeDelay", {PERSISTENT, INT, "0"}},
     {"LaneChangeBsd", {PERSISTENT, INT, "0"}},
+    {"LaneChangeBsmAbort", {PERSISTENT, BOOL, "0"}},  // 차로 변경 중 그쪽 BSM이 켜지면(선 넘기 전) 되돌리기
     {"LaneChangeFastCarWarn", {PERSISTENT, INT, "15"}},
     {"LaneLineCheck", {PERSISTENT, INT, "0"}},
     {"BlinkerLatchedTurn", {PERSISTENT, INT, "0"}},

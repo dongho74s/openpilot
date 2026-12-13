@@ -182,6 +182,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     steerSensorsWaiting @143;  # carrot: GM Traverse EBCM sensors not verified since ignition (carState.lateralSensorsNotReady); lateral held off (shown, silent)
     leadDeparting @144;  # carrot: stopped behind a stopped lead that drove off (selfdrived stop_depart_notice), 3 s notice
     greenLight @145;  # carrot: stopped at a red light with no lead, the planner's model reading turned green, 3 s notice
+    laneChangeBsmAbort @146;  # carrot: LaneChangeBsmAbort turned a lane change back for the change side's blind-spot signal, 3 s notice
   }
 }
 
@@ -1127,6 +1128,7 @@ struct ModelDataV2 {
     lanelessGapTargetDEPRECATED @26 :Float32;
     laneChangeObstacleLeft @27 :Bool;   # carrot: desire_helper sees a car on that side (BSD now or in its 2 s hold, or a radar side object); display only
     laneChangeObstacleRight @28 :Bool;
+    laneChangeBsmAbort @29 :Bool;  # carrot: this frame desire_helper turned a lane change back for the change side's blind-spot signal (LaneChangeBsmAbort)
 
     deprecated :group {
       brakeDisengageProb @2 :Float32;

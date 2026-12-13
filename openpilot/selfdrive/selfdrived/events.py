@@ -777,6 +777,16 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: lane_change_fast_car_alert,
   },
 
+  # A lane change turned back for the change side's blind-spot signal (desire_helper LaneChangeBsmAbort): raised for one
+  # model frame, shown 3 s. MID so it replaces laneChangeBlocked (a blinker still on waits in preLaneChange) for that time.
+  EventName.laneChangeBsmAbort: {
+    ET.PERMANENT: Alert(
+      "차로 변경 취소",
+      "옆 차로 사각지대에 차가 있어요",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.bsdWarning, 3.),
+  },
+
   EventName.laneChange: {
     ET.WARNING: Alert(
       "Changing Lanes",

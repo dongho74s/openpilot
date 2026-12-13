@@ -167,6 +167,7 @@
                 "LaneChangeNeedTorque",
                 "LaneChangeDelay",
                 "LaneChangeBsd",
+                "LaneChangeBsmAbort",
                 "LaneChangeFastCarWarn",
                 "LaneLineCheck",
                 "BlinkerLatchedTurn",
@@ -3149,6 +3150,23 @@
       "max": 1,
       "default": 0,
       "unit": 1
+    },
+    {
+      "group": "조향일반",
+      "name": "LaneChangeBsmAbort",
+      "title": "차로 변경 중 BSM 켜지면 되돌리기",
+      "descr": "콤마가 차로를 바꾸는 도중 그쪽 사각지대 신호(BSM)가 새로 켜지면, 차 중심이 선을 넘기 전이면 원래 차로로 되돌아갑니다. 깜빡이를 계속 켜 두고 있으면 BSM이 꺼진 뒤 다시 시도합니다.\n선을 넘은 뒤, 운전자가 그쪽으로 핸들을 밀고 있을 때, 시작할 때부터 켜져 있던 BSM(운전자가 밀어서 시작한 경우), '차선변경 BSD'가 -1(무시)일 때는 되돌리지 않습니다. 차선이 안 보일 때는 시작하고 1.5초 안에만 되돌립니다.\nBSM은 뒤에서 빠르게 오는 차를 늦게 잡거나 놓칠 수 있습니다. 되돌릴 때 '차로 변경 취소' 경고와 소리가 나옵니다.",
+      "egroup": "LAT",
+      "etitle": "Turn a lane change back when the BSM lights",
+      "edescr": "If the blind-spot signal (BSM) on the change side comes on while the comma is changing lanes, it goes back to the original lane as long as the car centre has not crossed the line. With the blinker still on, it tries again once the BSM goes off.\nIt does not turn back after the line is crossed, while the driver pushes the wheel that way, for a BSM already on at the start (the driver pushed the change on), or with 'LaneChange BSD' at -1 (ignore). Without visible lane lines it turns back only within 1.5 s of the start.\nThe BSM can be late for, or miss, a car coming up fast from behind. A 'lane change cancelled' alert and sound come with it.",
+      "cgroup": "转向",
+      "ctitle": "变道中盲点灯亮起则返回",
+      "cdescr": "comma 变道途中若该侧盲点信号（BSM）新亮起，且车辆中心尚未越线，则返回原车道。若转向灯仍开着，BSM 熄灭后会再次尝试。\n越线后、驾驶员向该方向推方向盘时、起步时已亮的 BSM（驾驶员推方向盘开始的情况）、或“变道盲点监测 (BSD)”为 -1（忽略）时不返回。看不到车道线时仅在开始后 1.5 秒内返回。\nBSM 可能迟检或漏检后方快速接近的车辆。返回时会有“变道取消”提示和声音。",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle"
     },
     {
       "group": "조향일반",
