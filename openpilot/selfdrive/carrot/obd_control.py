@@ -374,9 +374,10 @@ class ObdControl:
     self.night_sent = False    # the steady frame (night mode and/or lamp test) was confirmed and nothing changed it since
     self.night_refresh = 0.0
     self.night_fails = 0
-    self.night_gave_up = False  # the BCM kept refusing the steady frame: off until night mode or the lamp test changes
-    self.steady_key = None      # (night mode on, lamp-test bits) as last read: a change lets a given-up steady frame retry
+    self.night_gave_up = False  # the BCM kept refusing the night frame: off until night mode is turned off and on
     self.test_on = 0            # lamp-test bits wanted (setting on, onroad, Traverse); lit only while parked
+    self.test_fails = 0
+    self.test_gave_up = False   # the BCM kept refusing this test bit: off until another number is picked
     self.md_fresh = False       # this step had fresh modelV2
     self.requests = 0           # link requests sent (one per step while turn lamps are held)
     self.pocket_off_done = False  # POCKET_OFF confirmed in this release; AE 00 still to go
@@ -463,11 +464,13 @@ class ObdControl:
 
   def _read_inputs(self, t):
     self.inputs, self.next_params = self._want(), t + PARAMS_S
+    test_was = self.test_on
     self.onroad, self.hold_on, self.night_on, self.test_on = self.inputs[1:5]
     self.turn_on = self.hold_on or self.night_on or bool(self.test_on)
-    key = (self.night_on, self.test_on)
-    if key != self.steady_key:
-      self.steady_key, self.night_gave_up = key, False   # turned off and on, or another test bit: try again
+    if not self.night_on:
+      self.night_gave_up = False
+    if self.test_on != test_was:
+      self.test_fails, self.test_gave_up = 0, False   # another number (or off): a fresh start for it
     return self.inputs
 
   # --- link ------------------------------------------------------------------------------------------------------------
@@ -657,8 +660,9 @@ class ObdControl:
     return not self.night_gave_up and not driver_signal(cs)
 
   def _test_ok(self, cs):
-    """The lamp test may light now: as night mode, and in P at a standstill."""
-    return self._night_ok(cs) and parked(cs)
+    """The lamp test may light now: fresh carState, P at a standstill, the lever and the hazards off, the BCM not
+    refusing this bit."""
+    return not self.test_gave_up and not driver_signal(cs) and parked(cs)
 
   def _turn(self, t, side, night=False, driver=False, test=0):
     """Drive the turn lamps: flash `side` (one request per edge) with the other front lamp lit in night mode, or keep
@@ -704,16 +708,15 @@ class ObdControl:
     self.next_keepalive = t + KEEPALIVE_S   # the requests keep the link busy
     base = NIGHT_BITS if night else 0
     if self.flash_lit:
-      # Turn the flashing side off: in night mode only the other front lamp stays held (with the flash over, the
-      # steady frame goes out whole).
+      # Turn the flashing side off: in night mode only the other front lamp stays held. Lamp-test bits are not added
+      # here: with the flash over they go out next step, after the settings check before every ON.
       off = base & ~SIDE_BITS[side] if side is not None else base
-      self.test_sent = self.test_sent or test
-      st = self._request(turn_frame(off, test), TURN_WAIT_S)
+      st = self._request(turn_frame(off), TURN_WAIT_S)
       if st == "ok":
         self.flash_lit = False
-        self.turn_lit = off != 0 or bool(test)
+        self.turn_lit = off != 0
         self.turn_release_fails = 0
-        if side is None:
+        if side is None and not test:
           self._night_done(t)
         self.turn_next = t + (BLINK_OFF_S if side is not None else 0.0)
         return
@@ -722,7 +725,8 @@ class ObdControl:
       if self.turn_release_fails >= TURN_END_FORCE_TRIES:
         self.turn_gave_up = True   # stuck lit: stop flashing for this hold and end device control
         if side is None:
-          self.night_gave_up = True
+          self.night_gave_up = self.night_gave_up or night
+          self.test_gave_up = self.test_gave_up or bool(test)
         self._turn_end(t, force=True)
       else:
         self.turn_next = t + TURN_RETRY_S
@@ -752,13 +756,24 @@ class ObdControl:
       return
     self.test_sent = self.test_sent or test   # sent: it may have taken even without a confirmation
     st = self._request(turn_frame(base, test), TURN_WAIT_S)
+    if test:
+      cloudlog.info(f"obd_control: lamp test 0x{test:02X}{' with night mode' if night else ''}: {st}")
     if st == "ok":
       self._night_done(t)
+      self.test_fails = 0
+    elif test:
+      # The test bit is the new part of the frame: its refusals count against it, not against night mode.
+      self.test_fails += 1
+      self.error = f"BCM answer to lamp test 0x{test:02X}: {st}"
+      if self.test_fails >= TURN_END_FORCE_TRIES:
+        self.test_gave_up = True   # this bit will not take: off until another number is picked
+        cloudlog.warning(f"obd_control: lamp test 0x{test:02X} refused {self.test_fails} times, given up")
+      self.turn_next = t + TURN_END_RETRY_S
     else:
       self.night_fails += 1
-      self.error = f"BCM answer to {'night mode' if night else 'lamp test'}: {st}"
+      self.error = f"BCM answer to night mode: {st}"
       if self.night_fails >= TURN_END_FORCE_TRIES:
-        self.night_gave_up = True   # the BCM will not take it: leave it off until the setting is changed
+        self.night_gave_up = True   # the BCM will not take it: leave night mode off until it is turned off and on
       self.turn_next = t + TURN_END_RETRY_S
 
   def _night_done(self, t):
@@ -779,7 +794,8 @@ class ObdControl:
       self.turn_next = t + TURN_END_RETRY_S
       return
     pocket_on = self.lit and self.state == "on" and bool(self.inputs and self.inputs[0]) and not self.stopping
-    keep_pocket = pocket_on and not full
+    # Lamp-test bits always go back with AE 00 (whether the mask alone hands an output back is not checked in the car).
+    keep_pocket = pocket_on and not full and not self.test_sent
     if force or self.turn_end_fails >= TURN_END_FORCE_TRIES:
       st = "forced"   # the hand-back keeps failing (refused or the link drops on it): end device control instead
     else:
@@ -900,7 +916,7 @@ class ObdControl:
   def _publish(self):
     status = {"state": self.state, "lit": self.lit, "connected": self.link is not None, "error": self.error,
               "turn": self.turn_side, "night": self.turn_night, "test": self.turn_test, "turn_lit": self.turn_lit,
-              "turn_held": self.turn_held}
+              "turn_held": self.turn_held, "test_gave_up": self.test_gave_up, "night_gave_up": self.night_gave_up}
     if status != self._status:
       self._status = status
       try:

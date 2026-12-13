@@ -1581,10 +1581,85 @@ def test_refused_lamp_test_gives_up_until_another_bit(tmp_path):
   r.answers["AE020000010100"] = "refused"
   r.step(1.0)
   run_for(r, 6.0, model(), car(**P))
-  assert ae(r).count("AE020000010100") == oc.TURN_END_FORCE_TRIES and r.ctl.night_gave_up and not r.turn_held
+  assert ae(r).count("AE020000010100") == oc.TURN_END_FORCE_TRIES and r.ctl.test_gave_up and not r.turn_held
+  assert r.ctl._publish()["test_gave_up"]                    # the give-up stays visible after the hand-back
   r.params.v["ObdLampTest"] = 2
   run_for(r, 1.2, model(), car(**P))
-  assert "AE020000020200" in r.sent and not r.ctl.night_gave_up
+  assert "AE020000020200" in r.sent and not r.ctl.test_gave_up
+
+
+# --- lamp test review round 1 ----------------------------------------------------------------------------------------------
+class FlipParams(FakeParams):
+  """get_int answers the old ObdLampTest value `keep` more times, then 0 (a change between two reads of one step)."""
+  keep = None
+
+  def get_int(self, k):
+    if k == "ObdLampTest" and self.keep is not None:
+      if self.keep == 0:
+        self.v["ObdLampTest"] = 0
+      self.keep -= 1
+    return super().get_int(k)
+
+
+def test_a_test_turned_off_right_before_a_resend_still_ends_control_with_pocket_lamps_kept(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=9, params=dict(ObdPocketLight=True, ObdTurnSignalHold=True))
+  r.params.__class__ = FlipParams
+  r.step(1.0)
+  run_for(r, 0.3, model(), car(**P))
+  assert "AE020000FFFF00" in r.sent and r.lit and r.turn_held
+  n = len(r.sent)
+  r.params.keep = 1                          # the resend is due: the step's first read still says 9, the one
+  r.step(oc.REFRESH_S, model(), car(**P))    # right before the resend says 0
+  assert "AE020000FFFF00" not in r.sent[n:]
+  run_for(r, 0.3, model(), car(**P))
+  assert oc.END_CONTROL in r.sent[n:] and not r.turn_held and not r.ctl.bcm_owed and not r.ctl.test_sent
+
+
+def test_lamp_test_refusals_leave_night_mode_lit(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=1, params=dict(ObdNightMode=True))
+  r.answers[oc.turn_frame(oc.NIGHT_BITS, 0x01)] = "refused"
+  r.step(1.0)
+  run_for(r, 6.0, model(), car(**P))
+  assert ae(r).count(oc.turn_frame(oc.NIGHT_BITS, 0x01)) == oc.TURN_END_FORCE_TRIES and r.ctl.test_gave_up
+  assert not r.ctl.night_gave_up and ae(r)[-1] == oc.NIGHT_ON and r.turn_held   # night mode alone again
+  n = len(r.sent)
+  run_for(r, 5.0, model(), car())                 # driving: night mode stays
+  assert oc.turn_frame(oc.NIGHT_BITS, 0x01) not in r.sent[n:] and r.ctl.turn_night
+
+
+def test_a_given_up_test_bit_is_not_retried_when_night_mode_is_toggled(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=1)
+  r.answers["AE020000010100"] = "refused"
+  r.step(1.0)
+  run_for(r, 6.0, model(), car(**P))
+  r.params.v["ObdNightMode"] = True
+  n = len(r.sent)
+  run_for(r, 2.0, model(), car(**P))
+  assert ae(r, n) == [oc.NIGHT_ON] and r.ctl.test_gave_up
+
+
+def test_refusals_of_one_bit_do_not_count_against_the_next(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=1)
+  r.answers["AE020000010100"] = "refused"
+  r.answers["AE020000020200"] = "refused"
+  r.step(1.0)
+  run_for(r, 2.1, model(), car(**P))
+  assert ae(r).count("AE020000010100") == 2 and not r.ctl.test_gave_up
+  r.params.v["ObdLampTest"] = 2
+  run_for(r, 1.1, model(), car(**P))
+  assert ae(r).count("AE020000020200") == 1 and not r.ctl.test_gave_up and r.ctl.test_fails == 1
+
+
+def test_the_flash_end_frame_carries_no_test_bit(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=1, params=dict(ObdTurnSignalHold=True))
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car(**P))   # a flash ON goes out (test bits stay out of flash frames)
+  assert ae(r)[-1] == oc.TURN_ON["left"] and r.ctl.flash_lit
+  n = len(r.sent)
+  r.step(0.05, model(), car(**P))                       # hold over, parked: the flash end goes alone
+  assert ae(r, n) == [oc.TURN_RELEASE] and not r.ctl.test_sent
+  run_for(r, 0.2, model(), car(**P))
+  assert ae(r, n)[-1] == "AE020000010100"               # then the test bit, through the check before every ON
 
 
 def test_lamp_test_needs_a_traverse(tmp_path):

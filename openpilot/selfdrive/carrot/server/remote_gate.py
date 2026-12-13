@@ -114,6 +114,7 @@ REMOTE_DENY_WRITE_PARAMS = frozenset({
   "CruiseButtonTest1", "CruiseButtonTest2", "CruiseButtonTest3", "FcwWarningTest", "AutoStopOff", "CanfdDebug",
   "EnableRadarTracks", "EnableCornerRadar", "RadarTrackFlip", "HardwareC3xLite", "HyundaiCanfdClusterDirectTx",
   "HyundaiCameraSCC", "CanfdHDA2", "IsLdwsCar", "BoltPedalLongMode", "UseWideCamera", "InternalModelLiveSwitch",
+  "ObdLampTest",
 })
 # Device page toggles (not in the settings catalog) a remote session may write. SSH/ADB and the control-path keys
 # above stay local.
