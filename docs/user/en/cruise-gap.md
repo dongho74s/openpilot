@@ -167,6 +167,26 @@ Why: in Bolt ACC w Pedal logs of 2026-12-04 (00000065--2eb3873d9b--91 and 92, 00
 
 Recomputed on five decelerations of the same logs (without the controller's own response), `1` makes the deceleration target reach the same values usually 0.1-0.2 s earlier (0.6 s at most), with the strongest deceleration and the end of the stop unchanged. With the prefill of `2` the friction brake reaches 10 0.2-0.6 s earlier and 20 0-0.2 s earlier. Changes apply within about one second, including while driving. Not yet checked in a real car; in particular, whether the light prefill actually shortens the brake's bite has not been shown in a log.
 
+<a id="traverse-pedal-tap"></a>
+### `TraversePedalTap` · Pedal tap out of the stop hold (Traverse)
+
+Only for a Traverse (SDGM camera harness, openpilot longitudinal) with a comma pedal (gas interceptor). Without a pedal, or on the stock ACC, it does nothing (user request 2026-12-13).
+
+- Default `18`, range `0-60`, step `2`. `0` turns it off.
+- The value is the pedal press out of 255. `18` is the Bolt's, which leaves the same standstill with its pedal.
+- When openpilot starts (starting) while the car is in its ACC standstill (ECM cruise state 4) with the wheels still, it presses the accelerator at this strength. While it presses, openpilot's gas command is emptied and the brake is released. Once the standstill ends it stops pressing, and openpilot carries on with the start.
+- At most 1 s (25 commands) per start. If the standstill does not end, it does not press again in that start (the driver's foot starts the car).
+- It never presses with the driver's gas or brake, during auto hold (manual hold) or soft hold, while the planner holds a start at a red light, while openpilot is still stopping, or once the car moves faster than 1.8 km/h.
+- With a pedal, the start acceleration (`startAccel`) goes from 2.0 to 1.0. 2.0 is the Traverse's maximum gas (1346), which never moved the car before because of the standstill, and would launch hard.
+- Auto hold stays available with a pedal; its gas input is the pedal's sensor (0x201).
+- A new value applies within about 0.5 s without a reboot. A newly fitted pedal is found from the next ignition; the panda firmware changes, so the first boot after the update reflashes the panda.
+
+Why: in Traverse rlogs from 2026-12-12 (000002ea, 000002eb, seven engaged stops), the ECM cruise state stayed 4 (standstill) after the stop. openpilot sent maximum gas (1346) with the brake released, yet the car stayed still until the driver pressed the accelerator 0.5-1.2 s later (the ECM went to 1 0.1 s after the press). A synthesized RES does not reach the ECM through the SDGM, so the pedal taps the accelerator instead, as on the Bolt.
+
+The panda changed too. With a pedal it waited for the EV regen paddle message (0xBD), which the Traverse never sends, so it would have taken controls away every second. The Traverse SDGM now adds only the pedal message (0x201) to its usual checks.
+
+Not yet verified on the road. On the first drive check: that the pedal is found (no cruise fault or "controls unavailable" after ignition), that the car starts without your foot when the car ahead leaves after an engaged stop, and that the start is neither too hard nor too soft. If it does not start, raise `TraversePedalTap` to `24` or `30`.
+
 <a id="canfd-stopping"></a>
 ### CANFD stopping control
 

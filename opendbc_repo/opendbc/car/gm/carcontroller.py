@@ -17,6 +17,7 @@ from opendbc.car.gm.values import ASCM_INT_CAR, BOLT_CLUSTER_CAR, MALIBU_CLUSTER
 from opendbc.car.gm.stock_fcw import stock_fcw_replay_supported
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
 from opendbc.car.gm.bolt_acc_pedal import BoltAccPedalLongController, supports_bolt_acc_pedal_friction_experiment
+from opendbc.car.gm.traverse_pedal import TraversePedalTap, supports_traverse_pedal, tap_strength
 from opendbc.car.gm.gas_brake_hysteresis import GasBrakeHysteresis, has_gas_brake_step
 from opendbc.car.gm.bolt_low_speed_brake import BOLT_LOW_SPEED_BRAKE_PREFILL, BOLT_LOW_SPEED_BRAKE_DEFAULT, \
   brake_prefill, read_low_speed_brake_mode
@@ -205,6 +206,8 @@ class CarController(CarControllerBase):
     # 트래버스 오픈파일럿 롱컨: 오토리쥼/오토크루즈 모듈 사용
     self.traverse_long = CP.carFingerprint == CAR.CHEVROLET_TRAVERSE and CP.openpilotLongitudinalControl
     self.auto_resume = GMAutoResume(self.CP, self.params) if self.traverse_long else None
+    # Traverse with a comma pedal: taps the accelerator out of the ECM's ACC standstill when starting (traverse_pedal.py)
+    self.traverse_pedal = TraversePedalTap() if supports_traverse_pedal(CP) else None
     # Bolt ACC with pedal, BoltPedalLongMode 1: camera long, with the pedal only tapped to leave the ECM's ACC standstill
     # (see below). Mode 2 (PEDAL_LONG) runs StarPilot's whole longitudinal flow instead (self.bolt_acc_pedal).
     self.bolt_acc_pedal_sng = CP.carFingerprint == CAR.CHEVROLET_BOLT_ACC_PEDAL and CP.enableGasInterceptorDEPRECATED and \
@@ -387,6 +390,8 @@ class CarController(CarControllerBase):
         self.coast_brake = coast == 1
       if self.bolt_camera_long:
         self.bolt_low_speed_brake = read_low_speed_brake_mode(params)
+      if self.traverse_pedal is not None:
+        self.traverse_pedal.strength = tap_strength(read_int_param(params, "TraversePedalTap"))
       if self.smooth_stop:
         # Params.get casts in Python and gives None for a value it cannot read; get_int's C++ parse would terminate
         # the process on such a value (Codex review R3). An unreadable StopBrakeEase turns easing off.
@@ -658,6 +663,16 @@ class CarController(CarControllerBase):
           self.apply_brake = 0
           press_regen_paddle = False
           self.apply_gas = self.params.INACTIVE_REGEN
+        if self.traverse_pedal is not None:
+          # The generic tap above never runs here (the Traverse's cruiseState.standstill is always cleared); this one
+          # reads the ECM's own state. The planner's start guard is the one AutoResume read in the command before.
+          tap = self.traverse_pedal.update(CC, CS, stopping, bool(manual_brake), self.auto_resume.start_guard_hold)
+          if tap > 0.:
+            # The press replaces the start's gas and brake until the ECM has left its standstill, so the start's gas
+            # (CP.startAccel) is not already waiting in 0x2CB when the ECM begins to take it.
+            interceptor_gas_cmd = tap
+            self.apply_brake = 0
+            self.apply_gas = self.params.INACTIVE_REGEN
 
         if self.CP.flags & GMFlags.CC_LONG.value:
           if CC.longActive and CS.out.vEgo > self.CP.minEnableSpeed:

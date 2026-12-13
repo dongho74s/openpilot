@@ -290,6 +290,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"StopBrakeSettleTime", {PERSISTENT, INT, "48"}},
     {"StopCreepBrake", {PERSISTENT, INT, "100"}},
     {"TraverseCoastBrake", {PERSISTENT, INT, "0"}},
+    {"TraversePedalTap", {PERSISTENT, INT, "18"}},
     {"CruiseButtonMode", {PERSISTENT, INT, "0"}},
     {"NavigationSetSpeed", {PERSISTENT, BOOL, "0"}},
     {"CancelButtonMode", {PERSISTENT, INT, "0"}},

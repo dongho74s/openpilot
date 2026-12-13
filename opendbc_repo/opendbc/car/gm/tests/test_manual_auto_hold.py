@@ -106,7 +106,8 @@ def test_feature_flag_scope(runtime, candidate, alpha, pedal):
   if pedal:
     fingerprint[0][0x201] = 6
   cp = runtime.interface.CarInterface.get_params(candidate, fingerprint, [], alpha, True, False)
-  assert manual_hold_supported(cp) == (candidate == CAR.CHEVROLET_TRAVERSE and alpha and not pedal)
+  # a comma pedal keeps the hold (its gas input is the pedal's sensor of the driver's foot)
+  assert manual_hold_supported(cp) == (candidate == CAR.CHEVROLET_TRAVERSE and alpha)
 
 
 @pytest.mark.parametrize("long_state", ["off", "stopping", "starting"])
@@ -354,7 +355,7 @@ def test_native_malformed_input_drops_permission(safety, address, length):
 
 
 @pytest.mark.parametrize("extra", [GMSafetyFlags.CC_LONG, GMSafetyFlags.NO_ACC, GMSafetyFlags.PEDAL_LONG,
-                                  GMSafetyFlags.GAS_INTERCEPTOR, GMSafetyFlags.HW_ASCM_LONG, GMSafetyFlags.EV])
+                                  GMSafetyFlags.HW_ASCM_LONG, GMSafetyFlags.EV])
 def test_native_incompatible_mode_cannot_enable_hold(safety, extra):
   assert safety.set_safety_hooks(structs.CarParams.SafetyModel.gm, HOLD_FLAGS | int(extra)) == 0
   inputs(safety)

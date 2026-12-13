@@ -565,6 +565,14 @@ static safety_config gm_init(uint16_t param) {
     {.msg = {{0x201, 0, 6, .ignore_checksum = true, .ignore_counter = true, .frequency = 10U}, { 0 }, { 0 }}},  // pedal
   };
 
+  // Traverse SDGM openpilot long with a comma pedal: its usual checks plus the pedal. The pedal checks above wait for the
+  // EV regen paddle (0xBD), which this engine car never sends, so every safety tick took controls away.
+  static RxCheck gm_sdgm_pedal_rx_checks[] = {
+    GM_COMMON_RX_CHECKS
+    GM_ACC_RX_CHECKS
+    {.msg = {{0x201, 0, 6, .ignore_checksum = true, .ignore_counter = true, .frequency = 10U}, { 0 }, { 0 }}},  // pedal
+  };
+
   static const CanMsg GM_CAM_TX_MSGS[] = {{0x180, 0, 4}, {0x200, 0, 6}, {0x1E1, 0, 7},  // pt bus
                                           {0x1E1, 2, 7}, {0x184, 2, 8}};  // camera bus
 
@@ -624,8 +632,9 @@ static safety_config gm_init(uint16_t param) {
 
   const uint16_t GM_PARAM_PEDAL_INTERCEPTOR = 128;
   enable_gas_interceptor = GET_FLAG(param, GM_PARAM_PEDAL_INTERCEPTOR);
+  // A comma pedal is fine here: gas_pressed then comes from its sensor of the driver's foot (0x201)
   gm_manual_hold = GET_FLAG(param, GM_PARAM_MANUAL_AUTO_HOLD) && (gm_hw == GM_CAM) && gm_cam_long && gm_sdgm &&
-                   gm_has_acc && !gm_force_ascm && !gm_pedal_long && !enable_gas_interceptor && !GET_FLAG(param, GM_PARAM_EV);
+                   gm_has_acc && !gm_force_ascm && !gm_pedal_long && !GET_FLAG(param, GM_PARAM_EV);
   gm_hold_reset();
   gm_hold.low_speed = false;
   gm_hold.cruise_active = false;
@@ -677,7 +686,9 @@ static safety_config gm_init(uint16_t param) {
   }
 
   const bool gm_ev = GET_FLAG(param, GM_PARAM_EV);
-  if (enable_gas_interceptor) {
+  if (enable_gas_interceptor && gm_sdgm && gm_cam_long && gm_has_acc && !gm_ev) {
+    SET_RX_CHECKS(gm_sdgm_pedal_rx_checks, ret);
+  } else if (enable_gas_interceptor) {
     SET_RX_CHECKS(gm_pedal_rx_checks, ret);
   } else if (!gm_has_acc && gm_ev) {
     SET_RX_CHECKS(gm_no_acc_ev_rx_checks, ret);

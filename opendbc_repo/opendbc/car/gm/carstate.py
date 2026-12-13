@@ -318,6 +318,12 @@ class CarState(CarStateBase):
                 pt_cp.vl["AcceleratorPedal2"]["AcceleratorPedal2"] > 0)
         self.bolt_gas_pressed = raw > threshold or hold
         ret.gasPressed = self.bolt_gas_pressed
+      elif self.CP.carFingerprint == CAR.CHEVROLET_TRAVERSE:
+        # The Traverse with a pedal (traverse_pedal.py): the panda's own decision on the same frame, so the host and the
+        # panda never disagree about the driver's foot (the threshold 4 above sits well below the panda's raw 550, which is
+        # about 16 in these units).
+        raw = interceptor_raw_average(pt_cp.vl["GAS_SENSOR"]["INTERCEPTOR_GAS"], pt_cp.vl["GAS_SENSOR"]["INTERCEPTOR_GAS2"])
+        ret.gasPressed = raw > GM_PANDA_INTERCEPTOR_GAS_THRESHOLD
     else:
       ret.gas = pt_cp.vl["AcceleratorPedal2"]["AcceleratorPedal2"] / 254.
       ret.gasPressed = ret.gas > 1e-5
