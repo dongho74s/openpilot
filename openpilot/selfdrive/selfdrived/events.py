@@ -780,7 +780,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # A lane change turned back for the change side's blind-spot signal (desire_helper LaneChangeBsmAbort): raised for one
   # model frame, shown 3 s. MID so it replaces laneChangeBlocked (a blinker still on waits in preLaneChange) for that time.
   EventName.laneChangeBsmAbort: {
-    # raised while modelV2.meta.laneChangeBsmAbort is on (3 s after the turn-back, or until a new change starts)
+    # raised while modelV2.meta.laneChangeBsmAbort names a side (3 s after the turn-back, or until a new lane change or turn)
     ET.PERMANENT: Alert(
       "차로 변경 취소",
       "사각지대에 차가 있어 원래 차로로 돌아가요",

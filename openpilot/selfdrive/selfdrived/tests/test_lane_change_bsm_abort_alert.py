@@ -1,6 +1,6 @@
 """laneChangeBsmAbort: the notice with the blind-spot sound while desire_helper's turn-back flag
-(modelV2.meta.laneChangeBsmAbort, LaneChangeBsmAbort) is on: 3 s after the turn-back, or until a new change starts.
-It replaces the fast-car alert meanwhile (fast_car_warning.blind_spot_alerts)."""
+(modelV2.meta.laneChangeBsmAbort, LaneChangeBsmAbort) names a side: 3 s after the turn-back, or until a new lane change
+or turn starts. It replaces the fast-car alert for that side meanwhile (fast_car_warning.blind_spot_alerts)."""
 from openpilot.cereal import car, log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
@@ -21,17 +21,26 @@ def test_alert():
   assert alert.alert_size == AlertSize.mid and alert.duration == int(0.3 / DT_CTRL)
 
 
-def test_meta_field_exists():
+def meta_side(side):
   msg = log.ModelDataV2.new_message()
-  msg.meta.laneChangeBsmAbort = True
-  assert msg.meta.laneChangeBsmAbort
+  msg.meta.laneChangeBsmAbort = side
+  return msg.meta.laneChangeBsmAbort
 
 
-def test_the_turn_back_replaces_the_fast_car_alert():
-  assert blind_spot_alerts(True, True) == ("laneChangeBsmAbort",)
-  assert blind_spot_alerts(True, False) == ("laneChangeBsmAbort",)
-  assert blind_spot_alerts(False, True) == ("laneChangeFastCar",)
-  assert blind_spot_alerts(False, False) == ()
+def test_meta_field_names_the_side():
+  assert meta_side("left") == "left" and meta_side("none") == "none"
+  assert log.ModelDataV2.new_message().meta.laneChangeBsmAbort == "none"
+
+
+def test_the_turn_back_replaces_the_fast_car_alert_for_its_side_only():
+  left, none = meta_side("left"), meta_side("none")
+  assert blind_spot_alerts(left, "left") == ("laneChangeBsmAbort",)
+  assert blind_spot_alerts(left, None) == ("laneChangeBsmAbort",)
+  assert blind_spot_alerts(left, "right") == ("laneChangeBsmAbort", "laneChangeFastCar")
+  assert blind_spot_alerts(none, "right") == ("laneChangeFastCar",)
+  assert blind_spot_alerts(none, None) == ()
+  assert blind_spot_alerts(log.LaneChangeDirection.right, "right") == ("laneChangeBsmAbort",)
+  assert blind_spot_alerts(log.LaneChangeDirection.none, "right") == ("laneChangeFastCar",)
   assert all(hasattr(EventName, n) for n in ("laneChangeBsmAbort", "laneChangeFastCar"))
 
 

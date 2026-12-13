@@ -430,10 +430,10 @@ class SelfdriveD:
       self.events.add(event)
 
     # Blinker toward a car coming up fast from behind (GM 0x142 approach speed): alert only, engaged or not. A lane change
-    # turned back for the change side's blind-spot signal (LaneChangeBsmAbort; the model flag stays on 3 s after the
-    # turn-back unless a new change starts) replaces it meanwhile.
-    for name in blind_spot_alerts(self.sm['modelV2'].meta.laneChangeBsmAbort,
-                                  fast_car_side(CS, self.fast_car_warn_kph) is not None):
+    # turned back for the change side's blind-spot signal (LaneChangeBsmAbort; the model flag names that side for 3 s
+    # unless a new lane change or turn starts) replaces it for that side meanwhile.
+    fast_car = fast_car_side(CS, self.fast_car_warn_kph)
+    for name in blind_spot_alerts(self.sm['modelV2'].meta.laneChangeBsmAbort, fast_car[0] if fast_car else None):
       self.events.add(getattr(EventName, name))
 
     # Handle lane change

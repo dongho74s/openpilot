@@ -1128,7 +1128,7 @@ struct ModelDataV2 {
     lanelessGapTargetDEPRECATED @26 :Float32;
     laneChangeObstacleLeft @27 :Bool;   # carrot: desire_helper sees a car on that side (BSD now or in its 2 s hold, or a radar side object); display only
     laneChangeObstacleRight @28 :Bool;
-    laneChangeBsmAbort @29 :Bool;  # carrot: this frame desire_helper turned a lane change back for the change side's blind-spot signal (LaneChangeBsmAbort)
+    laneChangeBsmAbort @29 :LaneChangeDirection;  # carrot: the side desire_helper turned a lane change back from for its blind-spot signal (LaneChangeBsmAbort), for 3 s or until a new lane change or turn; none otherwise
 
     deprecated :group {
       brakeDisengageProb @2 :Float32;
