@@ -1,6 +1,7 @@
 """laneChangeBsmAbort: the notice with the blind-spot sound while desire_helper's turn-back flag
 (modelV2.meta.laneChangeBsmAbort, LaneChangeBsmAbort) names a side: 3 s after the turn-back, or until a new lane change
-or turn starts. It replaces the fast-car alert for that side meanwhile (fast_car_warning.blind_spot_alerts)."""
+or turn starts. It replaces the fast-car alert for that side meanwhile, and a fast car the other way wins
+(fast_car_warning.blind_spot_alerts)."""
 from openpilot.cereal import car, log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
@@ -32,11 +33,11 @@ def test_meta_field_names_the_side():
   assert log.ModelDataV2.new_message().meta.laneChangeBsmAbort == "none"
 
 
-def test_the_turn_back_replaces_the_fast_car_alert_for_its_side_only():
+def test_one_blind_spot_alert_at_a_time():
   left, none = meta_side("left"), meta_side("none")
   assert blind_spot_alerts(left, "left") == ("laneChangeBsmAbort",)
   assert blind_spot_alerts(left, None) == ("laneChangeBsmAbort",)
-  assert blind_spot_alerts(left, "right") == ("laneChangeBsmAbort", "laneChangeFastCar")
+  assert blind_spot_alerts(left, "right") == ("laneChangeFastCar",)   # the driver now signals toward that car
   assert blind_spot_alerts(none, "right") == ("laneChangeFastCar",)
   assert blind_spot_alerts(none, None) == ()
   assert blind_spot_alerts(log.LaneChangeDirection.right, "right") == ("laneChangeBsmAbort",)

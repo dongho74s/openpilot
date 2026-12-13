@@ -911,9 +911,11 @@ def main(demo=False):
         except Exception:
           cloudlog.exception("LaneChangeBsmAbort: clearing the model desire history failed")
           cleared = False
-        if not cleared:
+        if cleared:
+          DH.bsm_abort_commit()         # only now does the change end (state off, notice, same-side block)
+        else:
           cloudlog.error("LaneChangeBsmAbort: model desire history not cleared")
-          DH.bsm_abort_clear_failed()   # the model may carry on: no turn-back notice
+          DH.bsm_abort_clear_failed()   # the model carries on, and so does the change
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       modelv2_send.modelV2.meta.desireLog = DH.desireLog #carrot
