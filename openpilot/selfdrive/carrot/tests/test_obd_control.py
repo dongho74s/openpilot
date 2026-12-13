@@ -1666,3 +1666,15 @@ def test_lamp_test_needs_a_traverse(tmp_path):
   r = lamp_test_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
   run_for(r, 3.0, model(), car(**P))
   assert r.connects == [] and r.sent == []
+
+
+def test_a_refused_flash_end_does_not_give_up_the_test_bit(tmp_path):
+  r = lamp_test_rig(tmp_path, bit=1, params=dict(ObdTurnSignalHold=True))
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car(**P))
+  r.answers[oc.TURN_RELEASE] = "refused"
+  run_for(r, 1.5, model(), car(**P))                    # the flash end is refused three times: forced AE 00
+  assert oc.END_CONTROL in r.sent and not r.ctl.test_gave_up
+  r.answers.clear()
+  run_for(r, 1.0, model(), car(**P))
+  assert "AE020000010100" in r.sent

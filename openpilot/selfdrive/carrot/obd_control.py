@@ -725,8 +725,7 @@ class ObdControl:
       if self.turn_release_fails >= TURN_END_FORCE_TRIES:
         self.turn_gave_up = True   # stuck lit: stop flashing for this hold and end device control
         if side is None:
-          self.night_gave_up = self.night_gave_up or night
-          self.test_gave_up = self.test_gave_up or bool(test)
+          self.night_gave_up = self.night_gave_up or night   # (the flash end carries no test bit: nothing to blame)
         self._turn_end(t, force=True)
       else:
         self.turn_next = t + TURN_RETRY_S
@@ -767,7 +766,7 @@ class ObdControl:
       self.error = f"BCM answer to lamp test 0x{test:02X}: {st}"
       if self.test_fails >= TURN_END_FORCE_TRIES:
         self.test_gave_up = True   # this bit will not take: off until another number is picked
-        cloudlog.warning(f"obd_control: lamp test 0x{test:02X} refused {self.test_fails} times, given up")
+        cloudlog.warning(f"obd_control: lamp test 0x{test:02X} not taken {self.test_fails} times (last: {st}), given up")
       self.turn_next = t + TURN_END_RETRY_S
     else:
       self.night_fails += 1
