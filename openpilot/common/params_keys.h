@@ -292,8 +292,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"TraverseCoastBrake", {PERSISTENT, INT, "0"}},
     {"TraversePedalTap", {PERSISTENT, INT, "18"}},
     {"ObdPocketLight", {PERSISTENT, BOOL, "0"}},          // 시동 켜진 동안 OBD 동글로 BCM 포켓등 최대 밝기 (obd_control)
-    {"ObdPocketLightLit", {PERSISTENT, BOOL, "0"}},       // obd_control이 포켓등을 켠 뒤 아직 못 끈 상태 (재시작 때 끄기)
-    {"ObdDongleAddress", {PERSISTENT, STRING, ""}},       // 블루투스 OBD 동글(ELM327) 주소, 비면 이름으로 찾아 기록
     {"CruiseButtonMode", {PERSISTENT, INT, "0"}},
     {"NavigationSetSpeed", {PERSISTENT, BOOL, "0"}},
     {"CancelButtonMode", {PERSISTENT, INT, "0"}},

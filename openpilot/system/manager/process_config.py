@@ -177,8 +177,10 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
 
 def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # Runs onroad while the setting is on, and afterwards until the lamps it lit are confirmed off.
-  return (started and params.get_bool("ObdPocketLight")) or params.get_bool("ObdPocketLightLit")
+  # Runs onroad on a GM while the setting is on, and afterwards until the lamps it lit are confirmed off.
+  from openpilot.selfdrive.carrot.obd_control import LIT_PATH
+  lighting = started and getattr(CP, "brand", "") == "gm" and params.get_bool("ObdPocketLight")
+  return lighting or os.path.isfile(LIT_PATH)
 
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
