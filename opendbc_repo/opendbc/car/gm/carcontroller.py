@@ -17,7 +17,8 @@ from opendbc.car.gm.values import ASCM_INT_CAR, BOLT_CLUSTER_CAR, MALIBU_CLUSTER
 from opendbc.car.gm.stock_fcw import stock_fcw_replay_supported
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
 from opendbc.car.gm.bolt_acc_pedal import BoltAccPedalLongController, supports_bolt_acc_pedal_friction_experiment
-from opendbc.car.gm.traverse_pedal import TraversePedalTap, pedal_healthy, supports_traverse_pedal, tap_strength
+from opendbc.car.gm.traverse_pedal import TraversePedalTap, create_traverse_pedal_command, pedal_healthy, \
+  supports_traverse_pedal, tap_command, tap_strength
 from opendbc.car.gm.gas_brake_hysteresis import GasBrakeHysteresis, has_gas_brake_step
 from opendbc.car.gm.bolt_low_speed_brake import BOLT_LOW_SPEED_BRAKE_PREFILL, BOLT_LOW_SPEED_BRAKE_DEFAULT, \
   brake_prefill, read_low_speed_brake_mode
@@ -561,6 +562,7 @@ class CarController(CarControllerBase):
         at_full_stop = CC.longActive and CS.out.standstill
         near_stop = CC.longActive and (abs(CS.out.vEgo) < self.params.NEAR_STOP_BRAKE_PHASE)
         interceptor_gas_cmd = 0
+        traverse_pedal_cmd = (0, 0)  # the Traverse pedal's (E, D) counts (traverse_pedal.tap_command)
         press_regen_paddle = False
         gas_brake_hysteresis_active = False
         self.stop_request_brake = None
@@ -672,14 +674,15 @@ class CarController(CarControllerBase):
           # reads the ECM's own state. The newest plan first, so a start guard that has just arrived holds this command
           # (AutoResume reads it again below; Codex review 2026-12-13 R1).
           self.auto_resume.refresh_plan(self.frame)  # AutoResume keeps this reading for the rest of the command (R2)
+          rest_d = getattr(CS, "traverse_pedal_rest_d", None)  # no resting D learned yet: no tap
           pedal_ok = pedal_healthy(getattr(CS, "traverse_pedal_state", -1), getattr(CS, "traverse_pedal_ts_nanos", 0),
-                                   now_nanos)
+                                   now_nanos) and rest_d is not None
           tap = self.traverse_pedal.update(CC, CS, stopping, bool(manual_brake), self.auto_resume.start_guard_hold,
                                            pedal_ok, now_nanos)
-          if tap > 0.:
+          if tap > 0:
             # The press replaces the start's gas and brake until the ECM has left its standstill, so the start's gas
             # (CP.startAccel) is not already waiting in 0x2CB when the ECM begins to take it.
-            interceptor_gas_cmd = tap
+            traverse_pedal_cmd = tap_command(rest_d, tap)
             self.apply_brake = 0
             self.apply_gas = self.params.INACTIVE_REGEN
 
@@ -693,8 +696,10 @@ class CarController(CarControllerBase):
             # The 2-bit 0x2CB index went 3 -> 0, and the comma pedal drops a frame whose 4-bit counter does not step by
             # one: a release could wait a command (Codex review 2026-12-13 R1)
             self.pedal_counter = (self.pedal_counter + 1) % 16
-            pedal_idx = self.pedal_counter
-          can_sends.append(create_gas_interceptor_command(self.packer_pt, interceptor_gas_cmd, pedal_idx))
+            # Only the tap ever presses this pedal, with its own channel layout (E, D = 2 E; traverse_pedal.py)
+            can_sends.append(create_traverse_pedal_command(*traverse_pedal_cmd, self.pedal_counter))
+          else:
+            can_sends.append(create_gas_interceptor_command(self.packer_pt, interceptor_gas_cmd, pedal_idx))
           if self.CP.carFingerprint in CC_REGEN_PADDLE_CAR and press_regen_paddle:
             can_sends.append(gmcan.create_regen_paddle_command(self.packer_pt, CanBus.POWERTRAIN))
         if self.CP.carFingerprint not in CC_ONLY_CAR:

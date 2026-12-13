@@ -132,6 +132,10 @@ static struct {
 // on a gas reading the pedal stopped reporting (the RX check alone takes 1-2 s; Codex review 2026-12-13 R1)
 static bool gm_pedal_seen = false;
 static uint32_t gm_pedal_rx_us = 0U;
+// The Traverse's pedal setup (SDGM camera long with ACC and a pedal, the same condition as gm_sdgm_pedal_rx_checks): its
+// pedal is re-tuned to pass the sensors through at stock voltages and rests at a track average of ~425 (420-445), so the
+// driver's foot counts from 480, the host's traverse_pedal.GAS_PRESSED_THRESHOLD (2026-12-13 measurements)
+static bool gm_sdgm_pedal = false;
 
 static bool gm_pedal_fresh(uint32_t max_age_us) {
   return gm_pedal_seen && (get_ts_elapsed(microsecond_timer_get(), gm_pedal_rx_us) <= max_age_us);
@@ -315,7 +319,8 @@ static void gm_rx_hook(const CANPacket_t *to_push) {
     if ((addr == 0x201) && enable_gas_interceptor) {
       int gas_interceptor = GM_GET_INTERCEPTOR(to_push);
       // The Bolt ACC with pedal takes StarPilot's 595 (~23.6 in carstate units); its carstate threshold 23 sits just below
-      const int threshold = gm_bolt_acc_pedal ? 595 : GM_GAS_INTERCEPTOR_THRESHOLD;
+      const int GM_SDGM_PEDAL_GAS_THRESHOLD = 480;
+      const int threshold = gm_bolt_acc_pedal ? 595 : (gm_sdgm_pedal ? GM_SDGM_PEDAL_GAS_THRESHOLD : GM_GAS_INTERCEPTOR_THRESHOLD);
       gas_pressed = gas_interceptor > threshold;
       gas_interceptor_prev = gas_interceptor;
       // Only a full frame with STATE (byte 4, high nibble) 0 keeps the pedal trusted; a fault or a short frame ends it at
@@ -400,8 +405,14 @@ static bool gm_tx_hook(const CANPacket_t *to_send) {
     if (gm_sdgm) {
       const bool press = (GET_BYTE(to_send, 0) != 0U) || (GET_BYTE(to_send, 1) != 0U) || (GET_BYTE(to_send, 2) != 0U) ||
                          (GET_BYTE(to_send, 3) != 0U) || GET_BIT(to_send, 39U);
+      // The tap commands APP D (bytes 2-3) at most 450 counts over a resting D the host learns below a track average
+      // of 480 (D < ~650), and E (bytes 0-1) = D / 2: never more than ~1100 / 550, about a quarter of the pedal
+      const int GM_SDGM_PEDAL_MAX_D = 1100;
+      const int pedal_e = (GET_BYTE(to_send, 0) << 8) | GET_BYTE(to_send, 1);
+      const int pedal_d = (GET_BYTE(to_send, 2) << 8) | GET_BYTE(to_send, 3);
+      const bool too_deep = (pedal_d > GM_SDGM_PEDAL_MAX_D) || ((2 * pedal_e) > GM_SDGM_PEDAL_MAX_D);
       if (!enable_gas_interceptor ||
-          (press && (!get_longitudinal_allowed() || brake_pressed_prev || !gm_pedal_fresh(250000U)))) {
+          (press && (!get_longitudinal_allowed() || brake_pressed_prev || !gm_pedal_fresh(250000U) || too_deep))) {
         tx = 0;
       }
     }
@@ -720,7 +731,8 @@ static safety_config gm_init(uint16_t param) {
   }
 
   const bool gm_ev = GET_FLAG(param, GM_PARAM_EV);
-  if (enable_gas_interceptor && gm_sdgm && gm_cam_long && gm_has_acc && !gm_ev) {
+  gm_sdgm_pedal = enable_gas_interceptor && gm_sdgm && gm_cam_long && gm_has_acc && !gm_ev;
+  if (gm_sdgm_pedal) {
     SET_RX_CHECKS(gm_sdgm_pedal_rx_checks, ret);
   } else if (enable_gas_interceptor) {
     SET_RX_CHECKS(gm_pedal_rx_checks, ret);

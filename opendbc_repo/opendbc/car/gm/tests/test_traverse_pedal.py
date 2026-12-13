@@ -5,16 +5,21 @@ import ctypes
 
 import pytest
 
-from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car import Bus, crc8_pedal, create_gas_interceptor_command, gen_empty_fingerprint, structs
 from opendbc.car.gm.fingerprints import FINGERPRINTS
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
-from opendbc.car.gm.traverse_pedal import PEDAL_MAX_AGE_NS, TAP_DEFAULT, TAP_MAX, TAP_MAX_COMMANDS, TAP_MAX_NANOS, \
-  TraversePedalTap, pedal_healthy, supports_traverse_pedal, tap_strength
+from opendbc.car.gm.traverse_pedal import GAS_PRESSED_THRESHOLD, PEDAL_MAX_AGE_NS, TAP_COUNTS_PER_STEP, TAP_DEFAULT, \
+  TAP_MAX, TAP_MAX_ABOVE_REST, TAP_MAX_COMMANDS, TAP_MAX_NANOS, TAP_START_COUNTS, TraversePedalTap, \
+  create_traverse_pedal_command, pedal_healthy, supports_traverse_pedal, tap_command, tap_strength
 from opendbc.car.gm.values import AccState, CAR, DBC, GMSafetyFlags
 from opendbc.car.gm.tests.test_display_speed import MemoryParams, controller_state, runtime  # noqa: F401
 
 TRAVERSE = CAR.CHEVROLET_TRAVERSE
 PEDAL_MSG = 0x201
+# the re-tuned pedal at rest (2026-12-13): APP D on channel 2 ~566 counts, E ~283, the panda's track average ~425
+REST_D = 566
+REST_AVG = 425
+TAP_D = REST_D + TAP_START_COUNTS + round(TAP_DEFAULT * TAP_COUNTS_PER_STEP)  # 733
 
 
 def fingerprint(pedal, real=True):
@@ -75,12 +80,13 @@ def traverse_gas_pressed(runtime, raw1, raw2):
   return bool(ret.gasPressed)
 
 
-@pytest.mark.parametrize("raw1,raw2", [(475, 475), (550, 550), (551, 550), (551, 551), (733, 367), (734, 368), (760, 342),
-                                       (1100, 0), (1102, 1), (600, 600)])
+@pytest.mark.parametrize("raw1,raw2", [(283, 566), (295, 595), (425, 425), (480, 480), (481, 480), (481, 481), (320, 640),
+                                       (321, 641), (260, 700), (960, 0), (962, 1), (550, 550)])
 def test_gas_pressed_is_the_pandas_decision(runtime, raw1, raw2):
-  """The panda's (track1 + track2) // 2 > 550 on the same frame: the pedal resting near 475 is no press (the generic 4
-  would have read about 3 as nearly pressed), and host and panda see the same edges."""
-  assert traverse_gas_pressed(runtime, raw1, raw2) == ((raw1 + raw2) // 2 > 550)
+  """The panda's (track1 + track2) // 2 > 480 on the same frame: the re-tuned pedal resting at 283/566 (average ~425,
+  at most 445 measured) is no press, and host and panda see the same edges."""
+  assert GAS_PRESSED_THRESHOLD == 480
+  assert traverse_gas_pressed(runtime, raw1, raw2) == ((raw1 + raw2) // 2 > GAS_PRESSED_THRESHOLD)
 
 
 
@@ -95,7 +101,7 @@ def traverse_interface(runtime):
   return ci, runtime.CANPacker(DBC[TRAVERSE][Bus.pt])
 
 
-def sensor_frame(runtime, packer, raw=475, state=0):
+def sensor_frame(runtime, packer, raw=REST_AVG, state=0):
   (scale1, offset1), (scale2, offset2) = runtime.state.INTERCEPTOR_GAS_SCALE
   return packer.make_can_msg("GAS_SENSOR", 0, {"INTERCEPTOR_GAS": raw * scale1 + offset1,
                                                "INTERCEPTOR_GAS2": raw * scale2 + offset2, "STATE": state})
@@ -124,6 +130,50 @@ def test_pedal_ok_needs_a_fresh_full_sensor_frame_without_a_fault(runtime):
   assert not pedal_ok(ci, last + PEDAL_MAX_AGE_NS + 1)
 
 
+def pedal_frame(runtime, packer, e, d, state=0):
+  (scale1, offset1), (scale2, offset2) = runtime.state.INTERCEPTOR_GAS_SCALE
+  return packer.make_can_msg("GAS_SENSOR", 0, {"INTERCEPTOR_GAS": e * scale1 + offset1,
+                                               "INTERCEPTOR_GAS2": d * scale2 + offset2, "STATE": state})
+
+
+def test_carstate_learns_the_resting_d_only_with_the_foot_off(runtime):
+  """The tap presses from the pedal's own resting APP D (channel 2), learned from healthy foot-off frames only."""
+  ci, packer = traverse_interface(runtime)
+  ci.CS.traverse_pedal_rest_d = None
+  t = 1_000_000_000
+  ci.update([(t, [pedal_frame(runtime, packer, 283, 566)])])
+  assert ci.CS.traverse_pedal_rest_d == 566  # the first healthy frame
+  for tick in range(1, 200):
+    ci.update([(t + tick * 10_000_000, [pedal_frame(runtime, packer, 290, 580)])])
+  assert ci.CS.traverse_pedal_rest_d == pytest.approx(580, abs=0.5)  # follows the pedal at rest within 2 s
+  rest = ci.CS.traverse_pedal_rest_d
+  for i, (e, d, state) in enumerate([(321, 641, 0), (400, 800, 0), (283, 566, 5), (283, 566, 1)]):  # foot, faults
+    ci.update([(t + (300 + i) * 10_000_000, [pedal_frame(runtime, packer, e, d, state)])])
+    assert ci.CS.traverse_pedal_rest_d == rest
+  addr, dat, bus = pedal_frame(runtime, packer, 200, 400)
+  ci.update([(t + 400 * 10_000_000, [(addr, dat[:4], bus)])])  # a short frame
+  assert ci.CS.traverse_pedal_rest_d == rest
+
+
+@pytest.mark.parametrize("rest,strength,e,d", [
+  (566, TAP_DEFAULT, 366, 733), (566, TAP_MAX, 503, 1006), (566.4, 2, 314, 629), (640, TAP_MAX, 540, 1080),
+  (700, TAP_MAX, 550, 1100), (566, 0, 0, 0), (566, -3, 0, 0), (None, TAP_DEFAULT, 0, 0)])
+def test_tap_command_lifts_d_over_rest_with_e_half(rest, strength, e, d):
+  """D about 6.5 counts per AcceleratorPedal2 step past the 50 where the ECM starts to see it, E = D / 2 as the
+  pedal's own passthrough makes it (no APP D/E disagreement), at most 450 over rest and never past the panda's 1100."""
+  assert tap_command(rest, strength) == (e, d)
+  assert TAP_START_COUNTS + round(TAP_MAX * TAP_COUNTS_PER_STEP) <= TAP_MAX_ABOVE_REST
+
+
+def test_traverse_pedal_command_bytes(runtime):
+  addr, dat, bus = create_traverse_pedal_command(366, 733, 5)
+  assert (addr, bus) == (0x200, 0)
+  assert dat[:5] == bytes([0x01, 0x6E, 0x02, 0xDD, 0x85]) and dat[5] == crc8_pedal(dat[:5])
+  packer = runtime.CANPacker(DBC[TRAVERSE][Bus.pt])
+  for idx in range(16):
+    assert create_traverse_pedal_command(0, 0, idx) == create_gas_interceptor_command(packer, 0, idx)  # the same release
+
+
 @pytest.mark.parametrize("state,ts,now,ok", [
   (0, 1_000, 1_000, True), (0, 1_000, 1_000 + PEDAL_MAX_AGE_NS, True), (0, 1_000, 1_001 + PEDAL_MAX_AGE_NS, False),
   (0, 0, 100, False), (0, 2_000, 1_000, False), (1, 1_000, 1_000, False), (5, 1_000, 1_000, False),
@@ -142,7 +192,8 @@ def cc(long_active=True, state="starting"):
   return control.as_reader()
 
 
-def cs(pcm=AccState.STANDSTILL, v=0., gas=False, brake=False, standstill=None, pedal_ok=True, pedal_age=0):
+def cs(pcm=AccState.STANDSTILL, v=0., gas=False, brake=False, standstill=None, pedal_ok=True, pedal_age=0,
+       rest_d=float(REST_D)):
   state = controller_state()
   state.out = structs.CarState(vEgo=v, gasPressed=gas, brakePressed=brake,
                                standstill=abs(v) < 0.01 if standstill is None else standstill)
@@ -151,10 +202,11 @@ def cs(pcm=AccState.STANDSTILL, v=0., gas=False, brake=False, standstill=None, p
   state.traverse_pedal_state = 0 if pedal_ok else 5
   state.pedal_age = pedal_age  # run_controller stamps the last GAS_SENSOR frame this long before each command
   state.traverse_pedal_ts_nanos = 0
+  state.traverse_pedal_rest_d = rest_d
   return state
 
 
-PRESS = TAP_DEFAULT / 255.
+PRESS = TAP_DEFAULT
 
 
 def press(tap, control=None, state=None, stopping=False, manual_hold=False, start_guard=False, pedal_ok=True, now=0):
@@ -305,14 +357,13 @@ def decode(runtime, now, sends, parser):
   assert all(bus == 2 for addr, dat, bus in sends if addr == 0x315)
   assert all(bus == 0 for addr, dat, bus in sends if addr == 0x200)
   brake = (-int.from_bytes(brakes[0][:2], "big")) & 0xFFF if brakes else None
-  record = dict(frame=pedal[0] if pedal else None, command=None, pressed=False, enable=0, counter=None,
+  record = dict(frame=pedal[0] if pedal else None, e=None, d=None, pressed=False, enable=0, counter=None,
                 regen=parser.vl["ASCMGasRegenCmd"]["GasRegenCmd"], brake=brake)
   if pedal:
     dat = pedal[0]
-    raw = int.from_bytes(dat[:2], "big")
-    (scale, offset), _ = runtime.state.INTERCEPTOR_GAS_SCALE
-    record.update(command=raw * scale + offset if raw else None, pressed=any(dat[:4]), enable=dat[4] >> 7,
-                  counter=dat[4] & 0xF)
+    assert len(dat) == 6 and dat[5] == crc8_pedal(dat[:5])
+    record.update(e=int.from_bytes(dat[:2], "big"), d=int.from_bytes(dat[2:4], "big"), pressed=any(dat[:4]),
+                  enable=dat[4] >> 7, counter=dat[4] & 0xF)
   return record
 
 
@@ -356,7 +407,8 @@ DRIVE_AND_STOP = [(40, control("pid", 0.5), cs(pcm=AccState.ACTIVE, v=5.)), (40,
 
 
 def tapped(record):
-  return record["command"] == pytest.approx(TAP_DEFAULT, abs=0.13) and record["enable"] == 1
+  """The tap at the default strength: APP D 167 counts over the resting 566 and E = D / 2, as a real press makes."""
+  return record["d"] == TAP_D and record["e"] == TAP_D // 2 and record["enable"] == 1
 
 
 def released(record):
@@ -397,7 +449,7 @@ def test_real_controller_taps_once_per_engaged_stop(runtime, settings):
 
 
 @pytest.mark.parametrize("state", [cs(v=0.2), cs(v=-0.2), cs(pedal_ok=False), cs(pedal_age=PEDAL_MAX_AGE_NS + 1),
-                                   cs(gas=True), cs(brake=True)])
+                                   cs(gas=True), cs(brake=True), cs(rest_d=None)])
 def test_real_controller_never_taps_rolling_or_without_a_healthy_pedal(runtime, settings, state):
   cp = traverse_cp(runtime)
   _, runs = run_controller(runtime, cp, DRIVE_AND_STOP + [(4 * 10, starting(), state), (4 * 3, starting(), cs())])
@@ -533,7 +585,7 @@ def test_host_manual_hold_needs_a_fresh_healthy_pedal_sensor(runtime, monkeypatc
     drive = next(k for k, v in ci.CS.shifter_values.items() if v == "D")
     values = {"ECMPRDNL2": {"PRNDL2": drive}, "ECMEngineStatus": {"BrakePressed": 1},
               "ECMAcceleratorPos": {"BrakePedalPos": 80}, "BCMDoorBeltStatus": {"LeftSeatBelt": 1},
-              "GAS_SENSOR": {"INTERCEPTOR_GAS": 475 * scale1 + offset1, "INTERCEPTOR_GAS2": 475 * scale2 + offset2, "STATE": 0}}
+              "GAS_SENSOR": {"INTERCEPTOR_GAS": REST_AVG * scale1 + offset1, "INTERCEPTOR_GAS2": REST_AVG * scale2 + offset2, "STATE": 0}}
 
     def update():
       now = monotonic_ns()
@@ -600,7 +652,7 @@ def pedal_command(gas):
 RELEASE = bytes(6)  # what create_gas_interceptor_command sends for 0 (counter and checksum aside)
 
 
-def feed(lib, pedal=True, accel_pos=True, gas_raw=475, brake=False, cruise=1, ecm_gas=0):
+def feed(lib, pedal=True, accel_pos=True, gas_raw=REST_AVG, brake=False, cruise=1, ecm_gas=0):
   frames = [(0x184, bytes(8)), (0x34A, bytes(5)), (0x1E1, bytes(7)),
             (0x1C4, bytes([0, cruise << 5, 0, 0, 0, ecm_gas, 0, 0])),
             (0xC9, bytes([0, 0, 0, 0x20, 0, int(brake), 0, 0]))]
@@ -665,6 +717,16 @@ def test_panda_pedal_command_needs_control_and_no_brake(safety):
   assert tx(safety, 0x200, RELEASE)
 
 
+def test_panda_takes_the_traverse_tap_up_to_its_ceiling(safety):
+  run_seconds(safety, 1)
+  safety.set_controls_allowed(True)
+  for e, d in [(366, 733), (503, 1006), (550, 1100)]:
+    assert tx(safety, 0x200, create_traverse_pedal_command(e, d, 0)[1])
+  for e, d in [(550, 1101), (551, 1100), (0, 1101), (551, 0), (2047, 4095)]:
+    assert not tx(safety, 0x200, create_traverse_pedal_command(e, d, 0)[1] if d else bytes([e >> 8, e & 255, 0, 0, 0x80, 0]))
+  assert tx(safety, 0x200, RELEASE)
+
+
 @pytest.mark.parametrize("frame", [bytes([0, 0, 0, 18, 0x80, 0]), bytes([0, 0, 1, 0, 0, 0]), bytes([0, 0, 0, 0, 0x80, 0]),
                                    bytes([0, 18, 0, 0, 0, 0]), bytes([1, 0, 0, 0, 0, 0])])
 def test_panda_any_press_needs_control(safety, frame):
@@ -683,7 +745,7 @@ def test_panda_pedal_press_needs_a_fresh_pedal_sensor(safety):
   safety.set_timer(2_160_000)  # the sensor quiet for more than 0.25 s, well before its RX check gives up
   assert not tx(safety, 0x200, pedal_command(18))
   assert tx(safety, 0x200, RELEASE)
-  assert rx(safety, PEDAL_MSG, pedal_sensor(475))
+  assert rx(safety, PEDAL_MSG, pedal_sensor(REST_AVG))
   assert tx(safety, 0x200, pedal_command(18))
 
 
@@ -692,14 +754,14 @@ def test_panda_pedal_press_ends_at_a_fault_or_short_sensor_frame(safety):
   run_seconds(safety, 1)
   safety.set_controls_allowed(True)
   assert tx(safety, 0x200, pedal_command(18))
-  rx(safety, PEDAL_MSG, pedal_sensor(475, state=5))
+  rx(safety, PEDAL_MSG, pedal_sensor(REST_AVG, state=5))
   assert not tx(safety, 0x200, pedal_command(18))
   assert tx(safety, 0x200, RELEASE)
-  assert rx(safety, PEDAL_MSG, pedal_sensor(475))
+  assert rx(safety, PEDAL_MSG, pedal_sensor(REST_AVG))
   assert tx(safety, 0x200, pedal_command(18))
-  rx(safety, PEDAL_MSG, pedal_sensor(475)[:4])
+  rx(safety, PEDAL_MSG, pedal_sensor(REST_AVG)[:4])
   assert not tx(safety, 0x200, pedal_command(18))
-  assert rx(safety, PEDAL_MSG, pedal_sensor(475))
+  assert rx(safety, PEDAL_MSG, pedal_sensor(REST_AVG))
   assert tx(safety, 0x200, pedal_command(18))
 
 
@@ -717,9 +779,9 @@ def test_panda_reads_the_drivers_gas_from_the_pedal(safety):
   feed(safety, ecm_gas=40)  # the ECM sees the pedal's own press: not the driver
   assert safety.get_controls_allowed()
   assert tx(safety, 0x200, pedal_command(18))
-  feed(safety, gas_raw=550)
+  feed(safety, gas_raw=480)
   assert safety.get_controls_allowed()
-  feed(safety, gas_raw=551)  # the driver's foot on the pedal's sensor
+  feed(safety, gas_raw=481)  # the driver's foot on the pedal's sensor (the Traverse's 480, not the usual 550)
   assert not safety.get_controls_allowed()
 
 
@@ -728,7 +790,7 @@ def brake_command(value=400):
   return bytes([0xA0 | raw >> 8, raw & 255, 0, 0, 0])
 
 
-def hold_inputs(lib, gas_raw=475, pedal=True):
+def hold_inputs(lib, gas_raw=REST_AVG, pedal=True):
   frames = [(0x34A, bytes(5)), (0xC9, bytes([0, 0, 0, 0x20, 0, 1, 0, 0])), (0x1C4, bytes(8)), (0xBE, bytes([0, 80, 0, 0, 0, 0]))]
   if pedal:
     frames.append((PEDAL_MSG, pedal_sensor(gas_raw)))
@@ -749,7 +811,7 @@ def test_panda_manual_hold_ends_at_a_pedal_fault(safety):
   for _ in range(3):
     hold_inputs(safety)
   assert tx(safety, 0x315, brake_command(), bus=2)
-  rx(safety, PEDAL_MSG, pedal_sensor(475, state=5))
+  rx(safety, PEDAL_MSG, pedal_sensor(REST_AVG, state=5))
   assert not tx(safety, 0x315, brake_command(), bus=2)
 
 
