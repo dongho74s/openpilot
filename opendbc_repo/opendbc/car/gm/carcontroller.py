@@ -17,7 +17,7 @@ from opendbc.car.gm.values import ASCM_INT_CAR, BOLT_CLUSTER_CAR, MALIBU_CLUSTER
 from opendbc.car.gm.stock_fcw import stock_fcw_replay_supported
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
 from opendbc.car.gm.bolt_acc_pedal import BoltAccPedalLongController, supports_bolt_acc_pedal_friction_experiment
-from opendbc.car.gm.traverse_pedal import TraversePedalTap, supports_traverse_pedal, tap_strength
+from opendbc.car.gm.traverse_pedal import TraversePedalTap, pedal_healthy, supports_traverse_pedal, tap_strength
 from opendbc.car.gm.gas_brake_hysteresis import GasBrakeHysteresis, has_gas_brake_step
 from opendbc.car.gm.bolt_low_speed_brake import BOLT_LOW_SPEED_BRAKE_PREFILL, BOLT_LOW_SPEED_BRAKE_DEFAULT, \
   brake_prefill, read_low_speed_brake_mode
@@ -372,6 +372,8 @@ class CarController(CarControllerBase):
 
   def update(self, CC, CS, now_nanos):
     test_fcw = self.fcw_warning_test.update(CS.out, CC) if self.fcw_warning_test is not None else False
+    if self.traverse_pedal is not None:
+      self.traverse_pedal.observe(CC, CS)  # every frame; the press itself only on the longitudinal commands below
 
     if self.frame % 50 == 0:
       params = Params()
@@ -669,9 +671,11 @@ class CarController(CarControllerBase):
           # The generic tap above never runs here (the Traverse's cruiseState.standstill is always cleared); this one
           # reads the ECM's own state. The newest plan first, so a start guard that has just arrived holds this command
           # (AutoResume reads it again below; Codex review 2026-12-13 R1).
-          self.auto_resume.refresh_plan()
+          self.auto_resume.refresh_plan(self.frame)  # AutoResume keeps this reading for the rest of the command (R2)
+          pedal_ok = pedal_healthy(getattr(CS, "traverse_pedal_state", -1), getattr(CS, "traverse_pedal_ts_nanos", 0),
+                                   now_nanos)
           tap = self.traverse_pedal.update(CC, CS, stopping, bool(manual_brake), self.auto_resume.start_guard_hold,
-                                           getattr(CS, "traverse_pedal_ok", False))
+                                           pedal_ok, now_nanos)
           if tap > 0.:
             # The press replaces the start's gas and brake until the ECM has left its standstill, so the start's gas
             # (CP.startAccel) is not already waiting in 0x2CB when the ECM begins to take it.

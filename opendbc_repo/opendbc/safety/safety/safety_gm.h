@@ -318,8 +318,14 @@ static void gm_rx_hook(const CANPacket_t *to_push) {
       const int threshold = gm_bolt_acc_pedal ? 595 : GM_GAS_INTERCEPTOR_THRESHOLD;
       gas_pressed = gas_interceptor > threshold;
       gas_interceptor_prev = gas_interceptor;
-      gm_pedal_seen = true;
-      gm_pedal_rx_us = microsecond_timer_get();
+      // Only a full frame with STATE (byte 4, high nibble) 0 keeps the pedal trusted; a fault or a short frame ends it at
+      // once (Codex review 2026-12-13 R2)
+      if ((GET_LEN(to_push) == 6) && ((GET_BYTE(to_push, 4) >> 4) == 0U)) {
+        gm_pedal_seen = true;
+        gm_pedal_rx_us = microsecond_timer_get();
+      } else {
+        gm_pedal_seen = false;
+      }
       // gm_pcm_cruise = false;
     }
 

@@ -56,9 +56,14 @@ class CarInterface(CarInterfaceBase):
                  ("AcceleratorPedal2", "AcceleratorPedal2"), ("EBCMWheelSpdFront", "FLWheelSpd"),
                  ("EBCMWheelSpdRear", "RLWheelSpd"), ("ECMPRDNL2", "PRNDL2"),
                  ("BCMGeneralPlatformStatus", "ParkBrakeSwActive"))
+      pedal = self.CS.CP.enableGasInterceptorDEPRECATED
+      if pedal:
+        # the driver's gas is the comma pedal's sensor: as fresh as the rest and fault-free, as in the panda (Codex R2)
+        signals += (("GAS_SENSOR", "STATE"),)
       timestamps = self.can_parsers[Bus.pt].ts_nanos
       fresh = all(0 < timestamps.get(msg, {}).get(signal, 0) <= now_nanos and
                   now_nanos - timestamps[msg][signal] <= 500_000_000 for msg, signal in signals)
+      fresh = fresh and (not pedal or self.CS.traverse_pedal_state == 0)
       if fresh:
         hold.update(self.CS.out, self.CS.brake_pedal_position, self.CS.manual_hold_controls_active)
       else:

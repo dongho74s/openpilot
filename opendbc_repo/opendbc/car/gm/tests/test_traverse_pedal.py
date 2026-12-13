@@ -8,8 +8,8 @@ import pytest
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.gm.fingerprints import FINGERPRINTS
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
-from opendbc.car.gm.traverse_pedal import PEDAL_MAX_AGE_NS, TAP_DEFAULT, TAP_MAX, TAP_MAX_COMMANDS, TraversePedalTap, \
-  pedal_healthy, supports_traverse_pedal, tap_strength
+from opendbc.car.gm.traverse_pedal import PEDAL_MAX_AGE_NS, TAP_DEFAULT, TAP_MAX, TAP_MAX_COMMANDS, TAP_MAX_NANOS, \
+  TraversePedalTap, pedal_healthy, supports_traverse_pedal, tap_strength
 from opendbc.car.gm.values import AccState, CAR, DBC, GMSafetyFlags
 from opendbc.car.gm.tests.test_display_speed import MemoryParams, controller_state, runtime  # noqa: F401
 
@@ -101,26 +101,33 @@ def sensor_frame(runtime, packer, raw=475, state=0):
                                                "INTERCEPTOR_GAS2": raw * scale2 + offset2, "STATE": state})
 
 
-def test_pedal_ok_needs_a_fresh_sensor_without_a_fault(runtime):
+def pedal_ok(ci, now):
+  return pedal_healthy(ci.CS.traverse_pedal_state, ci.CS.traverse_pedal_ts_nanos, now)
+
+
+def test_pedal_ok_needs_a_fresh_full_sensor_frame_without_a_fault(runtime):
   ci, packer = traverse_interface(runtime)
   t = 1_000_000_000
   for tick in range(5):
     ci.update([(t + tick * 10_000_000, [sensor_frame(runtime, packer)])])
-  assert ci.CS.traverse_pedal_ok
+  assert pedal_ok(ci, t + 40_000_000)
   ci.update([(t + 50_000_000, [sensor_frame(runtime, packer, state=5)])])  # FAULT_TIMEOUT
-  assert not ci.CS.traverse_pedal_ok
-  last = t + 60_000_000
+  assert not pedal_ok(ci, t + 50_000_000)
+  addr, dat, bus = sensor_frame(runtime, packer)
+  ci.update([(t + 60_000_000, [(addr, dat[:4], bus)])])  # a short frame has no STATE: it would read as 0 (Codex R2)
+  assert ci.CS.traverse_pedal_state == -1 and not pedal_ok(ci, t + 60_000_000)
+  last = t + 70_000_000
   ci.update([(last, [sensor_frame(runtime, packer)])])
-  assert ci.CS.traverse_pedal_ok
-  ci.update([(last + PEDAL_MAX_AGE_NS, [])])
-  assert ci.CS.traverse_pedal_ok
-  ci.update([(last + PEDAL_MAX_AGE_NS + 10_000_000, [])])  # the pedal went quiet
-  assert not ci.CS.traverse_pedal_ok
+  assert pedal_ok(ci, last)
+  # judged at command time: no CAN event at all since then (the parser's clock stands still) still ages it (Codex R2)
+  assert pedal_ok(ci, last + PEDAL_MAX_AGE_NS)
+  assert not pedal_ok(ci, last + PEDAL_MAX_AGE_NS + 1)
 
 
 @pytest.mark.parametrize("state,ts,now,ok", [
   (0, 1_000, 1_000, True), (0, 1_000, 1_000 + PEDAL_MAX_AGE_NS, True), (0, 1_000, 1_001 + PEDAL_MAX_AGE_NS, False),
   (0, 0, 100, False), (0, 2_000, 1_000, False), (1, 1_000, 1_000, False), (5, 1_000, 1_000, False),
+  (-1, 1_000, 1_000, False),
 ])
 def test_pedal_healthy(state, ts, now, ok):
   assert pedal_healthy(state, ts, now) == ok
@@ -135,21 +142,25 @@ def cc(long_active=True, state="starting"):
   return control.as_reader()
 
 
-def cs(pcm=AccState.STANDSTILL, v=0., gas=False, brake=False, standstill=None, pedal_ok=True):
+def cs(pcm=AccState.STANDSTILL, v=0., gas=False, brake=False, standstill=None, pedal_ok=True, pedal_age=0):
   state = controller_state()
   state.out = structs.CarState(vEgo=v, gasPressed=gas, brakePressed=brake,
                                standstill=abs(v) < 0.01 if standstill is None else standstill)
   state.out.cruiseState.enabled = True
   state.pcm_acc_status = pcm
-  state.traverse_pedal_ok = pedal_ok
+  state.traverse_pedal_state = 0 if pedal_ok else 5
+  state.pedal_age = pedal_age  # run_controller stamps the last GAS_SENSOR frame this long before each command
+  state.traverse_pedal_ts_nanos = 0
   return state
 
 
 PRESS = TAP_DEFAULT / 255.
 
 
-def press(tap, control=None, state=None, stopping=False, manual_hold=False, start_guard=False, pedal_ok=True):
-  return tap.update(control or cc(), state or cs(), stopping, manual_hold, start_guard, pedal_ok)
+def press(tap, control=None, state=None, stopping=False, manual_hold=False, start_guard=False, pedal_ok=True, now=0):
+  control, state = control or cc(), state or cs()
+  tap.observe(control, state)
+  return tap.update(control, state, stopping, manual_hold, start_guard, pedal_ok, now)
 
 
 def stopped_engaged(tap=None):
@@ -189,6 +200,32 @@ def test_the_stop_ends_once_the_ecm_leaves_its_standstill():
   assert [press(tap) for _ in range(3)] == [PRESS] * 3
   assert press(tap, state=cs(pcm=AccState.ACTIVE)) == 0.
   assert all(press(tap) == 0. for _ in range(10))  # 4 -> 1 -> 4 without moving: no second tap
+
+
+def test_the_stop_ends_when_the_ecm_wakes_while_creeping():
+  """The ECM leaving its standstill ends the stop even while the car creeps below MOVED_SPEED (Codex review R2)."""
+  tap = stopped_engaged()
+  assert press(tap) == PRESS
+  assert press(tap, state=cs(pcm=AccState.ACTIVE, v=0.2)) == 0.
+  assert all(press(tap) == 0. for _ in range(10))  # stopped again, the ECM back in 4: no second tap
+
+
+@pytest.mark.parametrize("between", [dict(control=cc(long_active=False)), dict(state=cs(pcm=AccState.ACTIVE))])
+def test_a_single_frame_between_commands_is_seen(between):
+  tap = stopped_engaged()
+  assert press(tap) == PRESS
+  tap.observe(between.get("control", cc()), between.get("state", cs()))  # a controller frame without a command
+  assert all(press(tap) == 0. for _ in range(10))
+
+
+@pytest.mark.parametrize("period_ms", [40, 48, 80])
+def test_the_tap_never_presses_past_one_second(period_ms):
+  """Slow commands: the budget is also 1 s from the first press, not only 25 commands (Codex review R2)."""
+  tap = stopped_engaged()
+  presses = [(n * period_ms, press(tap, now=n * period_ms * 1_000_000)) for n in range(40)]
+  pressed = [t for t, p in presses if p > 0.]
+  assert pressed[0] == 0 and max(pressed) < TAP_MAX_NANOS / 1e6
+  assert len(pressed) == min(TAP_MAX_COMMANDS, -(-1000 // period_ms))
 
 
 def test_disengaging_forgets_the_stop():
@@ -279,6 +316,12 @@ def decode(runtime, now, sends, parser):
   return record
 
 
+def step(controller, control, state, now):
+  """One controller frame at now, with the last GAS_SENSOR frame state.pedal_age before it."""
+  state.traverse_pedal_ts_nanos = now - state.pedal_age
+  return controller.update(control, state, now)
+
+
 def run_controller(runtime, cp, steps, setup=None):
   """steps: (frames, CarControl reader, CarState) runs; returns the decoded 25 Hz commands of each run."""
   controller = runtime.controller.CarController(DBC[TRAVERSE], cp)
@@ -290,7 +333,7 @@ def run_controller(runtime, cp, steps, setup=None):
     records = []
     for _ in range(frames):
       now = 1_000_000_000 + frame * 10_000_000
-      _, sends = controller.update(control, state, now)
+      _, sends = step(controller, control, state, now)
       if any(addr == 0x2CB for addr, _, _ in sends):
         records.append(decode(runtime, now, sends, parser))
       frame += 1
@@ -347,17 +390,29 @@ def test_real_controller_taps_once_per_engaged_stop(runtime, settings):
                            DRIVE_AND_STOP + [(4 * 5, starting(), cs())])
   assert all(released(r) for r in runs[0])  # engaged at a standstill: the driver starts it
   first_stop = runs[3] + runs[4] + runs[5]
-  assert sum(tapped(r) for r in first_stop) == TAP_MAX_COMMANDS  # both starts at that stop share one second
+  # both starts at that stop share one second from the first press: 10 presses, 0.2 s stopping, 10 more up to 0.96 s
+  assert [sum(tapped(r) for r in run) for run in runs[3:6]] == [10, 0, 10]
   assert all(tapped(r) or released(r) for r in first_stop)
   assert all(tapped(r) for r in runs[8])  # the next engaged stop has its own
 
 
-@pytest.mark.parametrize("state", [cs(v=0.2), cs(v=-0.2), cs(pedal_ok=False), cs(gas=True), cs(brake=True)])
+@pytest.mark.parametrize("state", [cs(v=0.2), cs(v=-0.2), cs(pedal_ok=False), cs(pedal_age=PEDAL_MAX_AGE_NS + 1),
+                                   cs(gas=True), cs(brake=True)])
 def test_real_controller_never_taps_rolling_or_without_a_healthy_pedal(runtime, settings, state):
   cp = traverse_cp(runtime)
   _, runs = run_controller(runtime, cp, DRIVE_AND_STOP + [(4 * 10, starting(), state), (4 * 3, starting(), cs())])
   assert all(released(r) for r in runs[2])
   assert all(tapped(r) for r in runs[3])  # still the same stop's tap
+
+
+def test_real_controller_sees_the_ecm_wake_between_commands(runtime, settings):
+  """One controller frame of the ECM out of its standstill between two commands ends the stop (Codex review R2)."""
+  cp = traverse_cp(runtime)
+  _, runs = run_controller(runtime, cp, DRIVE_AND_STOP + [(4 * 3 + 1, starting(), cs()), (1, starting(), cs(pcm=AccState.ACTIVE)),
+                                                          (4 * 10, starting(), cs())])
+  assert runs[3] == []  # that frame carried no command
+  assert sum(tapped(r) for r in runs[2]) == 4
+  assert all(released(r) for r in runs[4])
 
 
 def test_real_controller_setting_zero_turns_it_off(runtime, settings):
@@ -400,7 +455,10 @@ def test_real_controller_reads_the_newest_start_guard(runtime, settings, monkeyp
   import opendbc.car.gm.auto_resume as auto_resume
   guard = {"hold": False}
 
+  reads = []
+
   def update_lead(self):
+    reads.append(guard["hold"])
     self.start_guard_hold = guard["hold"]
   monkeypatch.setattr(auto_resume.GMAutoResume, "_update_lead", update_lead)
 
@@ -412,7 +470,7 @@ def test_real_controller_reads_the_newest_start_guard(runtime, settings, monkeyp
     nonlocal frame
     pedal = []
     while not pedal:
-      _, sends = controller.update(control_, state, 1_000_000_000 + frame * 10_000_000)
+      _, sends = step(controller, control_, state, 1_000_000_000 + frame * 10_000_000)
       pedal = [dat for addr, dat, _ in sends if addr == 0x200]
       frame += 1
     return pedal[0]
@@ -426,6 +484,8 @@ def test_real_controller_reads_the_newest_start_guard(runtime, settings, monkeyp
   assert not any(held[:4]) and held[4] >> 7 == 0
   guard["hold"] = False
   assert command(cs(), starting())[4] >> 7 == 1
+  # one plan reading per command: the tap and AutoResume never decide on two different start guards (Codex review R2)
+  assert len(reads) == 22
 
 
 # Everything but a start from the ECM's standstill after an engaged stop: driving, braking, stopping, a start with the ECM
@@ -450,12 +510,52 @@ def test_real_controller_is_the_traverses_without_a_tap(runtime, settings):
   for frames, c, state in UNTAPPED:
     for _ in range(frames):
       now = 1_000_000_000 + frame * 10_000_000
-      pedal_out, pedal_sends = pedal_controller.update(c, state, now)
-      plain_out, plain_sends = plain_controller.update(c, state, now)
+      pedal_out, pedal_sends = step(pedal_controller, c, state, now)
+      plain_out, plain_sends = step(plain_controller, c, state, now)
       assert pedal_out.to_dict() == plain_out.to_dict()
       assert [m for m in pedal_sends if m[0] != 0x200] == plain_sends
       assert all(not any(dat[:4]) and dat[4] >> 7 == 0 for addr, dat, _ in pedal_sends if addr == 0x200)  # released
       frame += 1
+
+
+def test_host_manual_hold_needs_a_fresh_healthy_pedal_sensor(runtime, monkeypatch):
+  """With the pedal, the host hold ends as the panda's does: GAS_SENSOR older than 0.5 s or reporting a fault
+  (Codex review R2)."""
+  from time import monotonic_ns
+  monkeypatch.setattr(MemoryParams, "put_int", MemoryParams.put_int_nonblocking, raising=False)
+  cp = traverse_cp(runtime)
+  (scale1, offset1), (scale2, offset2) = runtime.state.INTERCEPTOR_GAS_SCALE
+
+  def armed():
+    ci = runtime.interface.CarInterface(cp)
+    ci.CS.update(ci.can_parsers)
+    packer = runtime.CANPacker(DBC[TRAVERSE][Bus.pt])
+    drive = next(k for k, v in ci.CS.shifter_values.items() if v == "D")
+    values = {"ECMPRDNL2": {"PRNDL2": drive}, "ECMEngineStatus": {"BrakePressed": 1},
+              "ECMAcceleratorPos": {"BrakePedalPos": 80}, "BCMDoorBeltStatus": {"LeftSeatBelt": 1},
+              "GAS_SENSOR": {"INTERCEPTOR_GAS": 475 * scale1 + offset1, "INTERCEPTOR_GAS2": 475 * scale2 + offset2, "STATE": 0}}
+
+    def update():
+      now = monotonic_ns()
+      ci.update([(now, [packer.make_can_msg(msg.name, parser.bus, values.get(msg.name, {}))
+                        for parser in ci.can_parsers.values() for msg in parser.message_states.values()])])
+      ci.apply(structs.CarControl().as_reader(), now)
+      return now
+    for _ in range(5):
+      update()
+    assert ci.CS.out.brakeHoldActive
+    return ci, values, update
+
+  ci, values, update = armed()
+  values["GAS_SENSOR"]["STATE"] = 5
+  update()
+  assert not ci.CS.out.brakeHoldActive
+
+  ci, values, update = armed()
+  now = update()
+  ci.can_parsers[Bus.pt].ts_nanos["GAS_SENSOR"]["STATE"] = now - 500_000_001  # only the pedal's sensor went quiet
+  ci.apply(structs.CarControl().as_reader(), now)
+  assert not ci.CS.out.brakeHoldActive
 
 
 # --- compiled panda hooks
@@ -489,8 +589,8 @@ def tx(lib, addr, data, bus=0):
   return bool(lib.gm_test_frame(1, addr, bus, data, len(data)))
 
 
-def pedal_sensor(raw):
-  return raw.to_bytes(2, "big") * 2 + bytes(2)
+def pedal_sensor(raw, state=0):
+  return raw.to_bytes(2, "big") * 2 + bytes([state << 4, 0])
 
 
 def pedal_command(gas):
@@ -587,6 +687,22 @@ def test_panda_pedal_press_needs_a_fresh_pedal_sensor(safety):
   assert tx(safety, 0x200, pedal_command(18))
 
 
+def test_panda_pedal_press_ends_at_a_fault_or_short_sensor_frame(safety):
+  """A sensor frame reporting a fault, or too short to carry STATE, ends the pedal's trust at once (Codex review R2)."""
+  run_seconds(safety, 1)
+  safety.set_controls_allowed(True)
+  assert tx(safety, 0x200, pedal_command(18))
+  rx(safety, PEDAL_MSG, pedal_sensor(475, state=5))
+  assert not tx(safety, 0x200, pedal_command(18))
+  assert tx(safety, 0x200, RELEASE)
+  assert rx(safety, PEDAL_MSG, pedal_sensor(475))
+  assert tx(safety, 0x200, pedal_command(18))
+  rx(safety, PEDAL_MSG, pedal_sensor(475)[:4])
+  assert not tx(safety, 0x200, pedal_command(18))
+  assert rx(safety, PEDAL_MSG, pedal_sensor(475))
+  assert tx(safety, 0x200, pedal_command(18))
+
+
 def test_panda_refuses_pedal_frames_without_a_pedal(native):
   assert native.set_safety_hooks(structs.CarParams.SafetyModel.gm, SDGM_LONG | int(GMSafetyFlags.MANUAL_AUTO_HOLD)) == 0
   native.init_tests()
@@ -626,6 +742,14 @@ def test_panda_manual_hold_works_with_the_pedal(safety):
     hold_inputs(safety)
   assert tx(safety, 0x315, brake_command(), bus=2)
   hold_inputs(safety, gas_raw=600)  # the driver's foot on the pedal ends the hold
+  assert not tx(safety, 0x315, brake_command(), bus=2)
+
+
+def test_panda_manual_hold_ends_at_a_pedal_fault(safety):
+  for _ in range(3):
+    hold_inputs(safety)
+  assert tx(safety, 0x315, brake_command(), bus=2)
+  rx(safety, PEDAL_MSG, pedal_sensor(475, state=5))
   assert not tx(safety, 0x315, brake_command(), bus=2)
 
 
