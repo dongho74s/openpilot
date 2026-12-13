@@ -967,3 +967,40 @@ def test_gm_radar_speed_is_corrected_from_the_line_of_sight():
   car = types.SimpleNamespace(trackId=5, dRel=40.0, yRel=0.3, vRel=-3.0, vLead=float("nan"), yvRel=0.0,
                               aRel=float("nan"), measured=True)
   assert live_track_to_radar_point(car, 0, 100.0, radial_range_rate=True).absolute_speed_kph == pytest.approx(89.2, abs=0.1)
+
+
+def test_road_overlay_bands_follow_the_nav_light_and_sdi():
+  """Screen modes 8/9 paint the same stop line, crosswalk and speed bump as the 3D scene."""
+  from cluster_models import NaviItemMeta, NaviLiveState, NaviSpeedInfo, NaviTrafficLightInfo
+  meta = NaviItemMeta(sequence=1, source_timestamp_ms=0, received_mono_s=0.0)
+  assert L2.road_overlay_bands(base_state()) == (), "no nav data, no bands"
+  navi = NaviLiveState(
+    generation=1, session_id="t",
+    traffic_light=NaviTrafficLightInfo(distance_m=24, red_on=True, meta=meta),
+    speed=NaviSpeedInfo(meta=meta, current_kph=42.0, sdi_type=22, sdi_distance_m=14),
+  )
+  bands = {band.kind: band for band in L2.road_overlay_bands(base_state(navi_live=navi, lane_width_m=3.5))}
+  assert set(bands) == {"stop_line", "crosswalk", "speed_bump", "speed_bump_hazard"}
+  stop = bands["stop_line"].ribbons[0]
+  assert [s.forward_m for s in stop] == pytest.approx([18.75, 19.0, 19.25]), "stop line 5 m before the light"
+  crosswalk = bands["crosswalk"].ribbons
+  assert len(crosswalk) == 7, "7 zebra stripes across 3 lanes"
+  assert crosswalk[0][0].forward_m == pytest.approx(19.35)
+  assert crosswalk[0][-1].forward_m == pytest.approx(23.85), "ending just before the light"
+  bump = bands["speed_bump"].ribbons[0]
+  assert [s.forward_m for s in bump] == pytest.approx([12.2, 14.0, 15.8]), "3.6 m deep band at the SDI distance"
+  hazard = bands["speed_bump_hazard"].ribbons
+  assert len(hazard) >= 6, "black diagonals across the 3-lane band"
+  for ribbon in hazard:
+    assert ribbon[0].forward_m == pytest.approx(12.2)
+    assert ribbon[-1].forward_m == pytest.approx(15.8)
+    for sample in ribbon:  # clipped inside the amber band's projected span
+      assert bump[0].left[0] - 1.0 <= sample.left[0] <= sample.right[0] <= bump[0].right[0] + 1.0
+  middle = hazard[len(hazard) // 2]
+  assert middle[-1].left[0] > middle[0].left[0], "the stripe drifts sideways: a diagonal, not a bar"
+  far = NaviLiveState(generation=1, session_id="t",
+                      traffic_light=NaviTrafficLightInfo(distance_m=300, red_on=True, meta=meta))
+  assert L2.road_overlay_bands(base_state(navi_live=far)) == (), "past the drawn scene"
+  near = NaviLiveState(generation=1, session_id="t",
+                       traffic_light=NaviTrafficLightInfo(distance_m=2, red_on=True, meta=meta))
+  assert L2.road_overlay_bands(base_state(navi_live=near)) == (), "closer than the minimum distance"

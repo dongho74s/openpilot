@@ -1340,6 +1340,8 @@ def test_lane_strip_lane_selection_for_every_driving_screen():
   navi = lambda cur, aheads=(): SimpleNamespace(lane_current=cur, lane_ahead=aheads)
   assert ClusterUiRenderer._navi_lane_info(state(navi(current, (ahead,)))) is current
   assert ClusterUiRenderer._navi_lane_info(state(navi(None, (ahead,)))) is ahead
+  assert ClusterUiRenderer._navi_lane_info(state(navi(hidden, (ahead,)))) is ahead, \
+    "a hidden current lane falls through to the ahead guidance"
   assert ClusterUiRenderer._navi_lane_info(state(navi(hidden))) is None
   assert ClusterUiRenderer._navi_lane_info(state(navi(None))) is None
   assert ClusterUiRenderer._navi_lane_info(state(None)) is None
@@ -1352,4 +1354,4 @@ def test_lane_strip_drawn_by_layout2_and_navi_dashboard_paths():
   probe = object.__new__(ClusterUiRenderer)
   probe._draw_navi_lane_strip_for_state = lambda state, **kw: calls.append(kw)
   probe._l2_lane_strip(SimpleNamespace(), None)
-  assert calls == [{"center_x": 960.0, "y": 78.0, "cell_h": 44.0}]
+  assert calls == [{"center_x": 960.0, "y": 58.0, "cell_h": 40.0}]

@@ -290,7 +290,8 @@ class Layout2DrawMixin:
       for name, fn in (("l2.background", self._l2_background), ("l2.scene", self._l2_scene),
                        ("l2.lead_label", self._l2_lead_label), ("l2.left", self._l2_left), ("l2.chip", self._l2_chip),
                        ("l2.road_info", self._l2_road_info), ("l2.status", self._l2_status), ("l2.card", self._l2_card),
-                       ("l2.lane_strip", self._l2_lane_strip), ("l2.alert", self._l2_alert)):
+                       ("l2.lane_strip", self._l2_lane_strip), ("l2.traffic_light", self._l2_traffic_light),
+                       ("l2.alert", self._l2_alert)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, pal))
     finally:
       rl.rl_pop_matrix()
@@ -383,8 +384,8 @@ class Layout2DrawMixin:
       extra_w = 12.0 + 1.0 + 12.0 + self._l2_measure("차간", 18.0, "medium") + 12.0 + self._l2_measure(gap_text, 18.0, "semibold")
     width = 18.0 + 10.0 + 12.0 + main_w + extra_w + 18.0
     x0 = 960.0 - width * 0.5
-    self._l2_pill(x0, 26.0, width, 40.0, fill=pal.card, line=pal.card_line)
-    cy = 46.0
+    self._l2_pill(x0, 10.0, width, 40.0, fill=pal.card, line=pal.card_line)
+    cy = 30.0
     dot = pal.accent if engaged else pal.fg3
     if engaged:
       self._l2_ellipse_gradient(x0 + 23.0, cy, 12.0, 12.0, _with_alpha(dot, 0.45), _with_alpha(dot, 0.0), 24)
@@ -401,7 +402,20 @@ class Layout2DrawMixin:
     """TMAP-style lane guidance strip under the status chip, over the road
     scene (owner request 2026-12-12: every driving screen). Drawn before the
     alert banner so an alert still wins the space; nothing without lane data."""
-    self._draw_navi_lane_strip_for_state(state, center_x=960.0, y=78.0, cell_h=44.0)
+    self._draw_navi_lane_strip_for_state(state, center_x=960.0, y=58.0, cell_h=40.0)
+
+  def _l2_traffic_light(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
+    """The big traffic light the other driving screens show (owner request
+    2026-12-13: it was missing here), drawn by the renderer's own HUD code at
+    raised above its usual place (owner request 2026-12-13) so the housing
+    clears the crosswalk on the road below, under the lane strip: red/yellow/left-arrow/
+    green with the countdown, the arrow a green arrow only. Nothing without
+    a nav light ahead (a camera yellow preparation still lights yellow). The
+    callable guard keeps this working when the mixin is called on a bare
+    object without the renderer helper."""
+    draw = getattr(self, "_draw_traffic_light_hud_for_state", None)
+    if callable(draw):
+      draw(state, center_y=156.0)
 
   def _l2_road_info(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
     """The road the car is on and the destination, in turn, in the pill at the bottom centre (nothing without them).
@@ -459,6 +473,20 @@ class Layout2DrawMixin:
           return _with_alpha(pal.accent, view.path_opacity * L2.path_alpha(fwd) * L2.side_fade(p[0]))
         self._l2_strip([s.left for s in path], [s.right for s in path],
                        [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
+
+    # Stop line, crosswalk and speed-bump bands painted on the road at their
+    # nav distances (owner request 2026-12-13: missing on this screen), over
+    # the path ribbon and under the cars, as the 3D scene draws them.
+    for band in L2.road_overlay_bands(state, view.path or state.model_path):
+      base = (244, 172, 54, 255) if band.kind == "speed_bump" else \
+        (18, 18, 20, 255) if band.kind == "speed_bump_hazard" else WHITE4
+      for ribbon in band.ribbons:
+        lefts = [s.left for s in ribbon]
+        rights = [s.right for s in ribbon]
+        fades = [L2.OVERLAY_ALPHA * L2.distance_fade(max(0.0, s.forward_m)) for s in ribbon]
+        cl = [_with_alpha(base, f * L2.side_fade(p[0])) for p, f in zip(lefts, fades, strict=True)]
+        cr = [_with_alpha(base, f * L2.side_fade(p[0])) for p, f in zip(rights, fades, strict=True)]
+        self._l2_strip(lefts, rights, cl, cr)
 
     for car in view.cars:
       box = L2.car_box(car.lateral_m, car.depth, car.kind)

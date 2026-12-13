@@ -1756,6 +1756,12 @@ ROAD_OVERLAY_LAYER_M = PATH_HEIGHT_M + 0.117  # just above the planned-path ribb
 STOP_LINE_HALF_DEPTH_M = 0.25
 SPEED_BUMP_HALF_DEPTH_M = 1.8  # the bump band is 3.6 m deep along the road (세로폭 3x, owner request 2026-12-09)
 SPEED_BUMP_ROAD_WIDTH_LANES = 3.0
+# Black hazard diagonals over the amber bump band, like a real speed bump (owner request
+# 2026-12-13). Keep in step with cluster_layout2's SPEED_BUMP_HAZARD_*.
+SPEED_BUMP_HAZARD_PITCH_M = 1.6
+SPEED_BUMP_HAZARD_WIDTH_M = 0.8
+SPEED_BUMP_HAZARD_SLOPE = 0.5  # lateral metres gained per forward metre
+SPEED_BUMP_HAZARD_LAYER_M = ROAD_OVERLAY_LAYER_M + 0.01  # just above the amber band
 CROSSWALK_GAP_AFTER_STOP_M = 0.35  # the crosswalk starts just past the stop line
 CROSSWALK_END_BEFORE_LIGHT_M = 0.15  # ... and ends just before the light itself
 CROSSWALK_STRIPE_WIDTH_M = 1.0
@@ -1902,6 +1908,66 @@ def crosswalk_stripes(
     return tuple(stripes)
 
 
+def speed_bump_hazard_strips(
+    points: tuple[Vec3, ...],
+    center_forward_m: float,
+    width_m: float,
+) -> tuple[MeshStrip, ...]:
+    """Black diagonal stripes clipped to the speed-bump band, laid over the amber strip.
+    Each stripe drifts sideways as it runs along the road; its lateral interval is clamped
+    to the band edges, sampled where an edge crosses the boundary so the clip stays exact.
+    Empty when the band is outside the drawn centerline."""
+    near_m = center_forward_m - SPEED_BUMP_HALF_DEPTH_M
+    far_m = center_forward_m + SPEED_BUMP_HALF_DEPTH_M
+    if len(points) < 2 or near_m <= points[0].y or far_m >= points[-1].y:
+        return ()
+    previous = points[0]
+    segment_end: Vec3 | None = None
+    for point in points[1:]:
+        if center_forward_m <= point.y:
+            segment_end = point
+            break
+        previous = point
+    if segment_end is None:
+        return ()
+    tangent_x, tangent_y = normalize2(segment_end.x - previous.x, segment_end.y - previous.y)
+    normal_x, normal_y = tangent_y, -tangent_x
+    half_width = width_m * 0.5
+    half_stripe = SPEED_BUMP_HAZARD_WIDTH_M * 0.5
+    shift_m = SPEED_BUMP_HAZARD_SLOPE * (far_m - near_m)
+    first = -half_width - shift_m - half_stripe
+    count = int((2.0 * half_width + shift_m + SPEED_BUMP_HAZARD_WIDTH_M) / SPEED_BUMP_HAZARD_PITCH_M) + 1
+    strips: list[MeshStrip] = []
+    for index in range(count):
+        center_near = first + index * SPEED_BUMP_HAZARD_PITCH_M
+        sample_ys = {near_m, far_m}
+        for edge_offset in (-half_stripe, half_stripe):
+            for bound in (-half_width, half_width):
+                y = near_m + (bound - center_near - edge_offset) / SPEED_BUMP_HAZARD_SLOPE
+                if near_m < y < far_m:
+                    sample_ys.add(y)
+        left: list[Vec3] = []
+        right: list[Vec3] = []
+        widest = 0.0
+        for forward_m in sorted(sample_ys):
+            center_x = centerline_x_at_forward(points, forward_m)
+            if center_x is None:
+                left = []
+                break
+            stripe_center = center_near + SPEED_BUMP_HAZARD_SLOPE * (forward_m - near_m)
+            lo = max(-half_width, min(half_width, stripe_center - half_stripe))
+            hi = max(-half_width, min(half_width, stripe_center + half_stripe))
+            widest = max(widest, hi - lo)
+            left.append(Vec3(center_x + normal_x * lo, forward_m + normal_y * lo,
+                             SPEED_BUMP_HAZARD_LAYER_M))
+            right.append(Vec3(center_x + normal_x * hi, forward_m + normal_y * hi,
+                              SPEED_BUMP_HAZARD_LAYER_M))
+        if left and widest > 0.05:
+            strips.append(MeshStrip(left=tuple(left), right=tuple(right),
+                                    color=rgba((18, 18, 20), 235)))
+    return tuple(strips)
+
+
 def road_overlay_strips(
     state: ClusterUiState,
     lane_width_m: float,
@@ -1962,6 +2028,8 @@ def road_overlay_strips(
         )
         if strip is not None:
             strips.append(strip)
+            strips.extend(speed_bump_hazard_strips(
+                points, bump_forward_m, lane_width_m * SPEED_BUMP_ROAD_WIDTH_LANES))
     return tuple(strips)
 
 

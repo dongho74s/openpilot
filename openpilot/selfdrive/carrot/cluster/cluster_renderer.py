@@ -4511,7 +4511,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
             rl_color(color),
         )
 
-    def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool, left_on: bool = False, yellow_on: bool = False, remain_s: int | None = None) -> None:
+    def _draw_traffic_light_hud(self, *, red_on: bool, green_on: bool, left_on: bool = False, yellow_on: bool = False, remain_s: int | None = None, center_y: float = TRAFFIC_LIGHT_HUD_CENTER_Y) -> None:
         """A big horizontal traffic light at the top centre of the screen, lowered below the top bar: a
         dark housing with four lamps in a row (red, yellow, left-turn arrow,
         green), the photo's arrangement. Only the lamp the nav says is lit
@@ -4526,7 +4526,6 @@ class ClusterUiRenderer(Layout2DrawMixin):
         width = step * 3.0 + lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_PAD * 2.0
         height = lamp_r * 2.0 + TRAFFIC_LIGHT_HUD_PAD * 2.0
         center_x = DESIGN_WIDTH * 0.5
-        center_y = TRAFFIC_LIGHT_HUD_CENTER_Y
         self._rounded_rect(
             center_x - width * 0.5,
             center_y - height * 0.5,
@@ -4576,7 +4575,13 @@ class ClusterUiRenderer(Layout2DrawMixin):
                 anchor="left",
             )
 
-    def _draw_traffic_light_hud_for_state(self, state: ClusterUiState) -> None:
+    @staticmethod
+    def _traffic_light_center_kw(center_y: float) -> dict:
+        # Only pass the override when raised (layout2); the default call
+        # shape stays as the other screens have always made it.
+        return {} if center_y == TRAFFIC_LIGHT_HUD_CENTER_Y else {"center_y": center_y}
+
+    def _draw_traffic_light_hud_for_state(self, state: ClusterUiState, center_y: float = TRAFFIC_LIGHT_HUD_CENTER_Y) -> None:
         """The big top-centre traffic light, only when the phone nav reports
         a light ahead (same gating as the road overlays: no nav light, no
         traffic light). Exception: a camera yellow preparation lights the
@@ -4586,7 +4591,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
         yellow the camera confirmed, and the HUD must explain that, not
         the nav's possibly stale colour."""
         if getattr(state, "signal_yellow_prepare", False):
-            self._draw_traffic_light_hud(red_on=False, green_on=False, left_on=False, yellow_on=True, remain_s=None)
+            self._draw_traffic_light_hud(red_on=False, green_on=False, left_on=False, yellow_on=True, remain_s=None, **self._traffic_light_center_kw(center_y))
             return
         traffic = traffic_light_for_road_overlay(state)
         if traffic is None or traffic.distance_m is None or traffic.distance_m < TRAFFIC_LIGHT_MIN_DISTANCE_M:
@@ -4606,7 +4611,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
             remain_s = traffic.red_s
         else:
             remain_s = None
-        self._draw_traffic_light_hud(red_on=bool(red_on), green_on=bool(green_on), left_on=bool(left_on), remain_s=remain_s)
+        self._draw_traffic_light_hud(red_on=bool(red_on), green_on=bool(green_on), left_on=bool(left_on), remain_s=remain_s, **self._traffic_light_center_kw(center_y))
 
     def _load_obj_mesh(self, path: Path, *, park_materials: bool = False):
         vertices: list[tuple[float, float, float]] = []
@@ -7363,12 +7368,15 @@ class ClusterUiRenderer(Layout2DrawMixin):
     def _draw_navi_lane_arrow(
         self, direction: str, cx: float, y: float, cell_h: float, color: tuple[int, int, int]
     ) -> None:
-        """One lane-direction arrow centred at cx, cell top y, like the TMAP lane strip."""
-        width = 5.0
+        """One lane-direction arrow centred at cx, cell top y, like the TMAP lane strip.
+        A thick shaft with round caps and a full head, so it reads at a glance.
+        Turning arrows bend in a smooth ㄱ-shaped curve (owner request
+        2026-12-13); straight stays straight."""
+        width = max(5.5, cell_h * 0.13)
         bottom = y + cell_h - 9.0
         top = y + 9.0
         mid = y + cell_h * 0.52
-        head = 6.0
+        head = width * 1.85
 
         def line(x1: float, y1: float, x2: float, y2: float) -> None:
             self._draw_navi_round_line(rl.Vector2(x1, y1), rl.Vector2(x2, y2), width, color)
@@ -7376,37 +7384,53 @@ class ClusterUiRenderer(Layout2DrawMixin):
         def head_at(x: float, y_head: float, dx: float, dy: float) -> None:
             # Triangle pointing along (dx, dy), base perpendicular behind the tip.
             px, py = -dy, dx
-            rl.draw_triangle(
-                rl.Vector2(x + dx * head, y_head + dy * head),
-                rl.Vector2(x - dx * head * 0.4 + px * head * 0.85, y_head - dy * head * 0.4 + py * head * 0.85),
-                rl.Vector2(x - dx * head * 0.4 - px * head * 0.85, y_head - dy * head * 0.4 - py * head * 0.85),
-                rl_color(color),
-            )
+            tip = rl.Vector2(x + dx * head, y_head + dy * head)
+            base_a = rl.Vector2(x - dx * head * 0.4 + px * head * 0.9, y_head - dy * head * 0.4 + py * head * 0.9)
+            base_b = rl.Vector2(x - dx * head * 0.4 - px * head * 0.9, y_head - dy * head * 0.4 - py * head * 0.9)
+            # Winding flips with direction; draw both orders so the head
+            # never vanishes (only one order rasterises).
+            rl.draw_triangle(tip, base_a, base_b, rl_color(color))
+            rl.draw_triangle(tip, base_b, base_a, rl_color(color))
+
+        def curve(p0, p1, p2, p3, steps: int = 16) -> None:
+            # Cubic Bezier shaft sampled into round-capped segments, so the
+            # bend is one smooth curve with no corner joint.
+            prev = p0
+            for step in range(1, steps + 1):
+                t = step / steps
+                u = 1.0 - t
+                point = (
+                    u ** 3 * p0[0] + 3.0 * u * u * t * p1[0] + 3.0 * u * t * t * p2[0] + t ** 3 * p3[0],
+                    u ** 3 * p0[1] + 3.0 * u * u * t * p1[1] + 3.0 * u * t * t * p2[1] + t ** 3 * p3[1],
+                )
+                line(prev[0], prev[1], point[0], point[1])
+                prev = point
 
         if direction == "left":
-            line(cx + 7.0, bottom, cx + 7.0, mid)
-            line(cx + 7.0, mid, cx - 9.0, mid)
+            # Up the right side, bending smoothly left; the head follows the
+            # curve's end tangent (pointing left).
+            curve((cx + 7.0, bottom), (cx + 7.0, mid), (cx - 1.0, mid), (cx - 9.0, mid))
             head_at(cx - 9.0, mid, -1.0, 0.0)
         elif direction == "right":
-            line(cx - 7.0, bottom, cx - 7.0, mid)
-            line(cx - 7.0, mid, cx + 9.0, mid)
+            curve((cx - 7.0, bottom), (cx - 7.0, mid), (cx + 1.0, mid), (cx + 9.0, mid))
             head_at(cx + 9.0, mid, 1.0, 0.0)
         elif direction == "right_side":
-            line(cx - 6.0, bottom, cx + 5.0, top + 4.0)
+            # A gentle S-free sweep up to the right; head along the end tangent.
+            curve((cx - 6.0, bottom), (cx - 6.0, mid + 4.0), (cx - 1.0, top + 10.0), (cx + 5.0, top + 4.0))
             head_at(cx + 5.0, top + 4.0, 0.55, -0.84)
         elif direction == "uturn":
-            line(cx + 6.0, bottom, cx + 6.0, mid)
-            for step in range(5):
-                angle1 = -step * 36.0
-                angle2 = -(step + 1) * 36.0
+            line(cx + 7.0, bottom, cx + 7.0, mid)
+            for step in range(12):
+                angle1 = -step * 15.0
+                angle2 = -(step + 1) * 15.0
                 line(
-                    cx + 6.0 * math.cos(math.radians(angle1)),
-                    mid + 6.0 * math.sin(math.radians(angle1)),
-                    cx + 6.0 * math.cos(math.radians(angle2)),
-                    mid + 6.0 * math.sin(math.radians(angle2)),
+                    cx + 7.0 * math.cos(math.radians(angle1)),
+                    mid + 7.0 * math.sin(math.radians(angle1)),
+                    cx + 7.0 * math.cos(math.radians(angle2)),
+                    mid + 7.0 * math.sin(math.radians(angle2)),
                 )
-            line(cx - 6.0, mid, cx - 6.0, bottom - 6.0)
-            head_at(cx - 6.0, bottom - 6.0, 0.0, 1.0)
+            line(cx - 7.0, mid, cx - 7.0, bottom - 6.0)
+            head_at(cx - 7.0, bottom - 6.0, 0.0, 1.0)
         else:  # straight, and the fallback for an unknown direction
             line(cx, bottom, cx, top + 4.0)
             head_at(cx, top + 4.0, 0.0, -1.0)
@@ -7414,14 +7438,16 @@ class ClusterUiRenderer(Layout2DrawMixin):
     @staticmethod
     def _navi_lane_info(state: ClusterUiState) -> NaviLaneInfo | None:
         """The lane guidance to show: current first, then the nearest ahead.
-        None (no strip) unless guidance data is present and visible."""
+        None (no strip) unless guidance data is present and visible. A current
+        lane the nav marks not visible falls through to the ahead guidance
+        instead of hiding the strip while guidance is running."""
         navi = getattr(state, "navi_live", None)
         if navi is None:
             return None
-        lane = navi.lane_current
-        if lane is None and navi.lane_ahead:
-            lane = navi.lane_ahead[0]
-        return lane if lane is not None and lane.visible else None
+        for lane in (navi.lane_current, *navi.lane_ahead):
+            if lane is not None and lane.visible:
+                return lane
+        return None
 
     def _draw_navi_lane_strip_for_state(
         self,
@@ -7455,7 +7481,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
             return
         theme = self._current_theme()
         count = len(cells)
-        gap = 5.0
+        gap = 6.0
         cell_w = min(52.0, (max_width - gap * (count - 1)) / count)
         total_w = cell_w * count + gap * (count - 1)
         if center_x is None:
@@ -7463,15 +7489,23 @@ class ClusterUiRenderer(Layout2DrawMixin):
         if y is None:
             y = NAVI_LIVE_LANE_Y
         x = center_x - total_w * 0.5
+        # Soft dark backing pill, so the strip floats over the road scene.
         self._rounded_rect(
-            x - 10.0, y - 8.0, total_w + 20.0, cell_h + 16.0, 10.0,
-            (8, 12, 18, 205), theme.faint, 1.5,
+            x - 11.0, y - 9.0, total_w + 22.0, cell_h + 18.0, 15.0,
+            (8, 12, 18, 190), (*theme.faint, 110), 1.5,
         )
         for directions, recommended, current in cells:
-            fill = (28, 96, 196, 240) if recommended else (38, 44, 54, 225)
-            outline = WHITE if current else (96, 165, 250) if recommended else theme.faint
-            self._rounded_rect(x, y, cell_w, cell_h, 6.0, fill, outline, 3.0 if current else 1.5)
-            arrow_color = WHITE if recommended else (150, 158, 168)
+            if current:
+                # A soft white halo behind our lane, under its bright outline.
+                self._rounded_rect(x - 3.0, y - 3.0, cell_w + 6.0, cell_h + 6.0, 13.0,
+                                   (255, 255, 255, 55))
+            fill = (32, 104, 214, 245) if recommended else (46, 54, 66, 228)
+            outline = WHITE if current else (130, 188, 255) if recommended else (*theme.faint, 150)
+            self._rounded_rect(x, y, cell_w, cell_h, 11.0, fill, outline, 3.5 if current else 2.0 if recommended else 1.5)
+            # A faint top sheen keeps the cells from reading as flat blocks.
+            self._rounded_rect(x + 3.0, y + 3.0, cell_w - 6.0, cell_h * 0.42, 8.0,
+                               (255, 255, 255, 30 if recommended else 16))
+            arrow_color = WHITE if recommended or current else (178, 188, 200)
             shown = directions or ("straight",)
             slot_w = cell_w / len(shown)
             for slot, direction in enumerate(shown):
@@ -7479,12 +7513,13 @@ class ClusterUiRenderer(Layout2DrawMixin):
                     direction, x + slot_w * (slot + 0.5), y, cell_h, arrow_color
                 )
             if current:
-                rl.draw_triangle(
-                    rl.Vector2(x + cell_w * 0.5, y + cell_h + 13.0),
-                    rl.Vector2(x + cell_w * 0.5 - 7.0, y + cell_h + 3.0),
-                    rl.Vector2(x + cell_w * 0.5 + 7.0, y + cell_h + 3.0),
-                    rl_color(WHITE),
-                )
+                # Our-lane marker under the cell, its corners softened.
+                tip = rl.Vector2(x + cell_w * 0.5, y + cell_h + 14.0)
+                base_l = rl.Vector2(x + cell_w * 0.5 - 8.0, y + cell_h + 3.0)
+                base_r = rl.Vector2(x + cell_w * 0.5 + 8.0, y + cell_h + 3.0)
+                rl.draw_triangle(tip, base_l, base_r, rl_color(WHITE))
+                for point in (tip, base_l, base_r):
+                    rl.draw_circle_v(point, 2.2, rl_color(WHITE))
             x += cell_w + gap
         if show_distance and lane.distance_m > 0:
             self._draw_text(

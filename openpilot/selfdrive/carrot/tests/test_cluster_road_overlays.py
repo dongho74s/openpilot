@@ -247,8 +247,10 @@ def test_speed_bump_alone_draws_no_crosswalk() -> None:
   speed = NaviSpeedInfo(meta=_navi_meta(), current_kph=60.0, sdi_type=22, sdi_distance_m=60)
   state = _state(model_path=_model_path(), navi_live=_navi_live(speed=speed))
   scene = build_cluster_scene(state)
-  assert len(scene.road_overlays) == 1  # only the amber bump band; the crosswalk needs a light
+  # the amber bump band with its black hazard diagonals; the crosswalk needs a light
   assert scene.road_overlays[0].color[:3] == (244, 172, 54)
+  assert len(scene.road_overlays) > 1
+  assert all(strip.color[:3] == (18, 18, 20) for strip in scene.road_overlays[1:])
 
 
 def test_traffic_light_sign_lights_green_on_straight() -> None:
@@ -264,9 +266,18 @@ def test_speed_bump_draws_an_amber_strip_not_a_sign() -> None:
   speed = NaviSpeedInfo(meta=_navi_meta(), current_kph=60.0, sdi_type=22, sdi_distance_m=60)
   state = _state(model_path=_model_path(), navi_live=_navi_live(speed=speed))
   scene = build_cluster_scene(state)
-  assert len(scene.road_overlays) == 1
   strip = scene.road_overlays[0]
   assert strip.color[:3] == (244, 172, 54)  # amber band across the road, never a speed-limit sign
+  hazard = scene.road_overlays[1:]
+  assert len(hazard) >= 6, "black hazard diagonals over the band"
+  for stripe in hazard:
+    assert stripe.color[:3] == (18, 18, 20)
+    # clipped inside the band, above it so the pattern is not z-fought away
+    assert min(point.y for point in (*stripe.left, *stripe.right)) >= render_scene_forward_m(60.0, state) - 1.8 - 1e-6
+    assert max(point.y for point in (*stripe.left, *stripe.right)) <= render_scene_forward_m(60.0, state) + 1.8 + 1e-6
+    assert all(point.z > strip.left[0].z for point in (*stripe.left, *stripe.right))
+  middle = hazard[len(hazard) // 2]
+  assert middle.left[-1].x > middle.left[0].x, "the stripe drifts sideways: a diagonal, not a bar"
   bump_y = render_scene_forward_m(60.0, state)
   assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y - 1.8)
   assert max(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y + 1.8)
@@ -282,9 +293,10 @@ def test_secondary_sdi_speed_bump_is_used_when_primary_is_not_a_bump() -> None:
   )
   state = _state(model_path=_model_path(), navi_live=_navi_live(speed=speed))
   scene = build_cluster_scene(state)
-  assert len(scene.road_overlays) == 1
   bump_y = render_scene_forward_m(45.0, state)
   strip = scene.road_overlays[0]
+  assert strip.color[:3] == (244, 172, 54)
+  assert len(scene.road_overlays) > 1, "hazard diagonals ride along"
   assert min(point.y for point in (*strip.left, *strip.right)) == pytest.approx(bump_y - 1.8)
 
 

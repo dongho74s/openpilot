@@ -303,6 +303,133 @@ def path_alpha(forward_m: float) -> float:
   return 0.55 + (0.14 - 0.55) * t / 0.7 if t < 0.7 else 0.14 * (1.0 - (t - 0.7) / 0.3)
 
 
+# --- road overlays: stop line, crosswalk, speed bump --------------------------------------------------------------
+# The same nav-gated bands the 3D scene lays on the road (cluster_scene.road_overlay_strips), in this
+# projection: the stop line 5.0 m before the light, zebra stripes 0.35 m past it ending 0.15 m before
+# the light (7 stripes at a 3.5 m lane), and the amber speed-bump band (SDI type 22) 3.6 m deep.
+# A crosswalk has no data source of its own: no nav light, no crosswalk. Keep the numbers in step
+# with cluster_scene's TRAFFIC_LIGHT_* / CROSSWALK_* / SPEED_BUMP_* constants.
+OVERLAY_MIN_DISTANCE_M = 3.0
+STOP_LINE_OFFSET_M = 5.0
+STOP_LINE_HALF_DEPTH_M = 0.25
+CROSSWALK_GAP_AFTER_STOP_M = 0.35
+CROSSWALK_END_BEFORE_LIGHT_M = 0.15
+CROSSWALK_STRIPE_WIDTH_M = 1.0
+CROSSWALK_STRIPE_PITCH_M = 1.5
+OVERLAY_ROAD_WIDTH_LANES = 3.0
+SPEED_BUMP_SDI_TYPE = 22
+SPEED_BUMP_HALF_DEPTH_M = 1.8
+# Black hazard diagonals painted over the amber bump band, like a real speed bump
+# (owner request 2026-12-13): stripe pitch/width across the road, drifting sideways
+# as they run along it. Keep in step with cluster_scene's SPEED_BUMP_HAZARD_*.
+SPEED_BUMP_HAZARD_PITCH_M = 1.6
+SPEED_BUMP_HAZARD_WIDTH_M = 0.8
+SPEED_BUMP_HAZARD_SLOPE = 0.5  # lateral metres gained per forward metre
+OVERLAY_ALPHA = 235 / 255
+
+
+@dataclass(frozen=True, slots=True)
+class RoadBand:
+  """One painted band on the road: kind is "stop_line", "crosswalk", "speed_bump" or
+  "speed_bump_hazard" (the black diagonals over the bump); each ribbon is a projected strip
+  (the crosswalk has one ribbon per zebra stripe, the hazard one per diagonal)."""
+  kind: str
+  ribbons: tuple[tuple[StripSample, ...], ...]
+
+
+def _band_ribbon(center: tuple[ModelPathPoint, ...], near_m: float, far_m: float,
+                 left_offset_m: float, right_offset_m: float) -> tuple[StripSample, ...]:
+  samples = []
+  for forward_m in (near_m, (near_m + far_m) * 0.5, far_m):
+    mid = lateral_at(center, max(0.0, forward_m)) or 0.0
+    depth = scene_depth(forward_m)
+    samples.append(StripSample(project_depth(mid + left_offset_m, depth),
+                               project_depth(mid + right_offset_m, depth), forward_m))
+  return tuple(samples)
+
+
+def _hazard_ribbons(center: tuple[ModelPathPoint, ...], near_m: float, far_m: float,
+                    half_width_m: float) -> tuple[tuple[StripSample, ...], ...]:
+  """Black diagonal stripes clipped to the speed-bump band. Each stripe is a ribbon whose
+  lateral interval drifts with forward distance and is clamped to the band edges, sampled
+  where an edge crosses the band boundary so the clip stays exact."""
+  half_stripe = SPEED_BUMP_HAZARD_WIDTH_M * 0.5
+  shift_m = SPEED_BUMP_HAZARD_SLOPE * (far_m - near_m)
+  ribbons: list[tuple[StripSample, ...]] = []
+  # Stripe centres at the near edge, covering the band plus the drift across it.
+  first = -half_width_m - shift_m - half_stripe
+  count = int((2.0 * half_width_m + shift_m + SPEED_BUMP_HAZARD_WIDTH_M) / SPEED_BUMP_HAZARD_PITCH_M) + 1
+  for index in range(count):
+    center_near = first + index * SPEED_BUMP_HAZARD_PITCH_M
+    sample_ys = {near_m, far_m}
+    for edge_offset in (-half_stripe, half_stripe):
+      for bound in (-half_width_m, half_width_m):
+        y = near_m + (bound - center_near - edge_offset) / SPEED_BUMP_HAZARD_SLOPE
+        if near_m < y < far_m:
+          sample_ys.add(y)
+    samples = []
+    for forward_m in sorted(sample_ys):
+      stripe_center = center_near + SPEED_BUMP_HAZARD_SLOPE * (forward_m - near_m)
+      lo = max(-half_width_m, min(half_width_m, stripe_center - half_stripe))
+      hi = max(-half_width_m, min(half_width_m, stripe_center + half_stripe))
+      mid = lateral_at(center, max(0.0, forward_m)) or 0.0
+      depth = scene_depth(forward_m)
+      samples.append(StripSample(project_depth(mid + lo, depth),
+                                 project_depth(mid + hi, depth), forward_m))
+    if max(s.right[0] - s.left[0] for s in samples) > 1.0:
+      ribbons.append(tuple(samples))
+  return tuple(ribbons)
+
+
+def road_overlay_bands(state: ClusterUiState,
+                       center: tuple[ModelPathPoint, ...] = ()) -> tuple[RoadBand, ...]:
+  """Stop line + crosswalk + speed-bump bands at their nav distances, centred on the planned path.
+  Empty without nav data, and bands past the drawn scene (SCENE_FAR_M) are left out."""
+  lane_width_m = state.lane_width_m if state.lane_width_m and state.lane_width_m > 0 else 3.5
+  bands: list[RoadBand] = []
+  navi = state.navi_live
+  traffic = navi.traffic_light if navi is not None else None
+  if traffic is None or traffic.distance_m is None:
+    debug = state.navi_debug
+    traffic = debug.traffic_light if debug is not None else None
+  if traffic is not None and traffic.distance_m is not None \
+      and OVERLAY_MIN_DISTANCE_M <= traffic.distance_m <= SCENE_FAR_M + STOP_LINE_OFFSET_M:
+    stop_m = traffic.distance_m - STOP_LINE_OFFSET_M
+    if stop_m + STOP_LINE_HALF_DEPTH_M >= 0.0:
+      bands.append(RoadBand("stop_line", (_band_ribbon(
+        center, stop_m - STOP_LINE_HALF_DEPTH_M, stop_m + STOP_LINE_HALF_DEPTH_M,
+        -lane_width_m * 0.5, lane_width_m * 0.5),)))
+    cross_near_m = stop_m + CROSSWALK_GAP_AFTER_STOP_M
+    cross_far_m = traffic.distance_m - CROSSWALK_END_BEFORE_LIGHT_M
+    if cross_far_m > cross_near_m and cross_near_m <= SCENE_FAR_M:
+      width_m = lane_width_m * OVERLAY_ROAD_WIDTH_LANES
+      stripe_count = max(0, int((width_m - CROSSWALK_STRIPE_WIDTH_M) / CROSSWALK_STRIPE_PITCH_M) + 1)
+      half_stripe = CROSSWALK_STRIPE_WIDTH_M * 0.5
+      start = -(stripe_count - 1) * CROSSWALK_STRIPE_PITCH_M * 0.5
+      bands.append(RoadBand("crosswalk", tuple(
+        _band_ribbon(center, cross_near_m, cross_far_m,
+                     start + index * CROSSWALK_STRIPE_PITCH_M - half_stripe,
+                     start + index * CROSSWALK_STRIPE_PITCH_M + half_stripe)
+        for index in range(stripe_count))))
+  speed = navi.speed if navi is not None else None
+  bump_distance_m: int | None = None
+  if speed is not None:
+    for sdi_type, sdi_distance_m in ((speed.sdi_type, speed.sdi_distance_m),
+                                     (speed.secondary_sdi_type, speed.secondary_sdi_distance_m)):
+      if sdi_type == SPEED_BUMP_SDI_TYPE and sdi_distance_m is not None:
+        if bump_distance_m is None or sdi_distance_m < bump_distance_m:
+          bump_distance_m = sdi_distance_m
+  if bump_distance_m is not None and OVERLAY_MIN_DISTANCE_M <= bump_distance_m <= SCENE_FAR_M:
+    half_width_m = lane_width_m * OVERLAY_ROAD_WIDTH_LANES * 0.5
+    bands.append(RoadBand("speed_bump", (_band_ribbon(
+      center, bump_distance_m - SPEED_BUMP_HALF_DEPTH_M, bump_distance_m + SPEED_BUMP_HALF_DEPTH_M,
+      -half_width_m, half_width_m),)))
+    bands.append(RoadBand("speed_bump_hazard", _hazard_ribbons(
+      center, bump_distance_m - SPEED_BUMP_HALF_DEPTH_M, bump_distance_m + SPEED_BUMP_HALF_DEPTH_M,
+      half_width_m)))
+  return tuple(bands)
+
+
 # --- vehicles ------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class SceneCar:
