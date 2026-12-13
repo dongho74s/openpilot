@@ -191,9 +191,12 @@ def dongle_candidates(run=subprocess.run, scan_s=8):
     return found
 
   try:
-    run(["bluetoothctl", "--timeout", str(scan_s), "scan", "on"], capture_output=True, text=True, timeout=scan_s + 5)
+    scan = run(["bluetoothctl", "--timeout", str(scan_s), "scan", "on"], capture_output=True, text=True,
+               timeout=scan_s + 5)
   except (OSError, subprocess.SubprocessError):
     return []
+  if getattr(scan, "returncode", 0) != 0:
+    return []   # no fresh scan: what BlueZ remembers alone may be a car parked nearby once
   return known()
 
 
@@ -350,6 +353,7 @@ class ObdControl:
     self.night_gave_up = False  # the BCM kept refusing the night frame: off until night mode is turned off and on
     self.md_fresh = False       # this step had fresh modelV2
     self.requests = 0           # link requests sent (one per step while turn lamps are held)
+    self.pocket_off_done = False  # POCKET_OFF confirmed in this release; AE 00 still to go
     self.full_owed = False      # an AE 00 the driver's signal needed went unconfirmed: retried before anything new
     self.bcm_owed = False       # a hold ended with the mask-0 hand-back only (pocket lamps kept): end device control
                                 # once the driver's lever or the hazards need the lamps
@@ -589,13 +593,13 @@ class ObdControl:
       want = self.inputs[0]
       flashing = self.turn_session and self.turn_side is not None
       # an owed turn hand-back (not just the AE 00 kept back for the pocket lamps): nothing new lights before it
-      recovering = self.turn_held and not self.turn_session and not self.bcm_owed
+      recovering = self.turn_held and not self.turn_session and not (self.bcm_owed and not self.full_owed)
       foreign = self.lit and self.lit_addr != self.saved_addr   # pocket lamps lit through a dongle not the saved one
       if self.link is not None and not flashing and not (lean and self.requests > n0) and t >= self.busy_until \
           and t >= self.next_refresh:
         if not want or foreign:
           if self.lit:
-            self._release(t)
+            self._release(t, split=lean)
         elif recovering or not self._may_light():
           pass   # _drop_foreign_link reconnects to the saved dongle
         elif not self._mark(self.link.address):
@@ -604,6 +608,7 @@ class ObdControl:
         elif not self._read_inputs(t)[0]:
           pass   # turned off during the marker sync: the OFF goes out next step
         else:
+          self.pocket_off_done = False
           self._after(t, self._request(POCKET_ON), on=True)
       if self.stop_requested:
         return self._publish()
@@ -784,10 +789,18 @@ class ObdControl:
     self.turn_next = t + TURN_END_RETRY_S
 
   # --- pocket lamps ----------------------------------------------------------------------------------------------------
-  def _release(self, t, wait=2.0):
+  def _release(self, t, wait=2.0, split=False):
+    """POCKET_OFF, then AE 00. With `split` (turn lamps held), AE 00 waits for the next step so the lever is read between."""
     if self.lit_addr != self.link.address:
       return   # the marker names another dongle, or none readable: never release (or forget it) through a guess
-    st = self._request(POCKET_OFF, wait)
+    st = "ok"
+    if not self.pocket_off_done:
+      st = self._request(POCKET_OFF, wait)
+      if st == "ok":
+        self.pocket_off_done = True
+        if split:
+          self.state, self.error, self.next_refresh = "releasing", "", t
+          return
     if st == "ok":
       st = self._request(END_CONTROL, wait)
       if st == "ok":
@@ -799,6 +812,7 @@ class ObdControl:
         self.turn_lit = self.flash_lit = self.night_sent = False
         self.turn_next = t
       if st == "ok" and self._mark(None):
+        self.pocket_off_done = False
         self.state, self.error = "idle", ""
         self.release_deadline = None
         if not self._keep_link():
@@ -806,6 +820,7 @@ class ObdControl:
         else:
           self.state = "ready"
         return
+    self.pocket_off_done = False   # a retry starts again from POCKET_OFF
     self._after(t, st, on=False)
 
   def _after(self, t, st, on):

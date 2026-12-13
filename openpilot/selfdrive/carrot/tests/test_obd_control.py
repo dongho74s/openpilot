@@ -1444,3 +1444,41 @@ def test_a_model_gap_does_not_end_a_given_up_change(tmp_path, want):
   assert ae(r, n) == [] and r.ctl.turn_gave_up
   run_for(r, 0.3, model(), car())                   # the change is over
   assert ae(r, n) == [oc.NIGHT_ON]
+
+
+# --- night mode review round 3 -------------------------------------------------------------------------------------------
+def test_pocket_lamps_off_during_night_mode_reads_the_lever_between_requests(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  r.params.v["ObdPocketLight"] = False
+  n = len(r.waits)
+  r.step(0.05, model(), car())
+  assert [p for p, _ in r.waits[n:]] == [oc.POCKET_OFF]
+  r.step(0.05, model(), car(left=True))   # the lever comes on between: the turn hand-back goes first
+  assert [p for p, _ in r.waits[n + 1:]][:1] == [oc.TURN_RELEASE]
+  run_for(r, 1.0, model(), car(left=True))
+  assert not r.lit and not r.turn_held and r.sent.count(oc.POCKET_OFF) == 1
+
+
+def test_an_unconfirmed_end_of_control_comes_before_pocket_lamps(tmp_path):
+  r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car())
+  run_for(r, 0.1, model(), car())
+  r.answers[oc.END_CONTROL] = "refused"
+  run_for(r, 0.1, model(), car(left=True))
+  assert r.ctl.bcm_owed and r.ctl.full_owed
+  r.answers.clear()
+  r.ctl.next_refresh = 0.0
+  n = len(r.sent)
+  run_for(r, 2.0, model(), car())
+  after = r.sent[n:]
+  assert oc.END_CONTROL in after and (oc.POCKET_ON not in after or after.index(oc.END_CONTROL) < after.index(oc.POCKET_ON))
+
+
+def test_a_failed_scan_finds_nothing():
+  def run(cmd, **kw):
+    out = "Device 13:E0:2F:8D:4A:FB Android-Vlink\n" if cmd[1] == "devices" else ""
+    return subprocess.CompletedProcess(cmd, 1 if "--timeout" in cmd else 0, stdout=out)
+  assert oc.dongle_candidates(run=run) == []
