@@ -22,7 +22,9 @@ def driverview(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started or params.get_bool("IsDriverViewEnabled")
 
 def normal_camera(started, params, CP):
-  return (driverview(started, params, CP) or enable_parked_vision(started, params, CP)) and managed_processes["wayon_camerad"].proc is None
+  # Shock monitor also needs the camera parked for its video ring buffer.
+  return (driverview(started, params, CP) or enable_parked_vision(started, params, CP)
+          or enable_shock_monitor(started, params, CP)) and managed_processes["wayon_camerad"].proc is None
 
 def remote_camera(started, params, CP):
   return (wayon_camera_requested(started, params, CP) and not params.get_bool("IsDriverViewEnabled")
@@ -225,6 +227,11 @@ def enable_webrtc(started, params, CP: car.CarParams) -> bool:
   # The web encoder remains idle until a Carrot Vision session requests it.
   return params.get_bool("CarrotVisionEnabled")
 
+def enable_shock_monitor(started, params, CP: car.CarParams) -> bool:
+  # Parked shock detection (carrot_shockd): offroad only, explicit toggle,
+  # default off. The daemon turns the toggle off itself on low battery.
+  return not started and params.get_bool("CarrotShockMonitorEnabled")
+
 def enable_parked_vision(started, params, CP: car.CarParams) -> bool:
   # Parked live view: lets the road-camera pipeline run while the car is
   # parked (offroad) when the user explicitly enables it. Driving is
@@ -252,7 +259,10 @@ procs = [
                 ["/usr/bin/env", "STREAM_BITRATE=1500000", "./encoderd", "--wayon-panorama"], wayon_panorama_requested, sigkill=True),
   # Prewarm the hardware encoder with the rest of the onroad stack. The
   # encoder process stays idle until CarrotVisionActive is set by a session.
-  NativeProcess("carrot_vision_encoderd", "openpilot/system/loggerd", ["./encoderd", "--carrot-vision-road"], and_(or_(iscar, enable_parked_vision), enable_webrtc)),
+  # Shock monitor reuses this encoder parked (all three streams, gated in
+  # encoderd.cc) for its pre/post video clip ring buffers.
+  NativeProcess("carrot_vision_encoderd", "openpilot/system/loggerd", ["./encoderd", "--carrot-vision-road"],
+                or_(and_(or_(iscar, enable_parked_vision), enable_webrtc), enable_shock_monitor)),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
 
   # Separate ownership keeps the onroad wide-camera preference untouched.
@@ -263,7 +273,10 @@ procs = [
   PythonProcess("webcamerad", "openpilot.tools.webcam.camerad", driverview, enabled=WEBCAM),
   PythonProcess("proclogd", "openpilot.system.proclogd", only_onroad, enabled=platform.system() != "Darwin"),
   PythonProcess("journald", "openpilot.system.journald", only_onroad, platform.system() != "Darwin"),
-  PythonProcess("micd", "openpilot.system.micd", iscar),
+  # micd also feeds parked live-view audio and the shock monitor, both
+  # explicit opt-ins; driving behavior is unchanged.
+  PythonProcess("micd", "openpilot.system.micd",
+                or_(iscar, enable_shock_monitor, and_(enable_webrtc, enable_parked_vision))),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
 
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
@@ -273,7 +286,8 @@ procs = [
   # the GPU with modeld
   PythonProcess("internal_model_manager", "openpilot.selfdrive.modeld.internal_model_manager", only_offroad, enabled=TICI),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", enable_dm_model, enabled=(WEBCAM or not PC)),
-  PythonProcess("sensord", "openpilot.system.sensord.sensord", or_(only_onroad, wayon_impact_ready), enabled=not PC),
+  PythonProcess("sensord", "openpilot.system.sensord.sensord", or_(only_onroad, wayon_impact_ready, enable_shock_monitor), enabled=not PC),
+  PythonProcess("carrot_shockd", "openpilot.system.carrot_shockd", enable_shock_monitor, enabled=not PC, restart_if_crash=True, spawn=True),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_if_crash=True),
   PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview),
   PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),

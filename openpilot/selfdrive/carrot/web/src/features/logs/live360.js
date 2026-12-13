@@ -127,6 +127,10 @@ const live360Els = {
   compassStops: [],
   flatBtn: null,
   hint: null,
+  soundBtn: null,
+  audio: null,
+  shockToggle: null,
+  shockList: null,
 };
 
 let live360Pc = null;
@@ -165,6 +169,12 @@ let live360Raf = 0;
 // Flat full-strip mode: the whole strip in one frame instead of the
 // rotating 120-degree viewport.
 let live360Flat = false;
+// Cabin microphone: off by default. The audio transceiver is only
+// offered (and the server only sends the mic track) while this is on,
+// so a muted viewer never streams cabin audio. Turning it on without
+// a live audio track reconnects; turning it off just mutes locally.
+let live360SoundOn = false;
+let live360AudioTrack = null;
 
 function live360DeviceId() {
   return String(
@@ -516,7 +526,7 @@ async function live360FetchJson(url, options = {}) {
 }
 
 async function live360ReadParams() {
-  const names = ["CarrotVisionEnabled", "CarrotVisionParkedEnabled", "IsOnroad", "IsOffroad"];
+  const names = ["CarrotVisionEnabled", "CarrotVisionParkedEnabled", "IsOnroad", "IsOffroad", "CarrotShockMonitorEnabled"];
   const result = await live360FetchJson(`/api/params_bulk?names=${encodeURIComponent(names.join(","))}`, { cache: "no-store" });
   if (!result.ok) throw new Error("params_bulk HTTP " + result.status);
   const values = result.payload?.values || {};
@@ -526,6 +536,7 @@ async function live360ReadParams() {
     parkedEnabled: truthy(values.CarrotVisionParkedEnabled),
     isOnroad: truthy(values.IsOnroad),
     isOffroad: truthy(values.IsOffroad),
+    shockEnabled: truthy(values.CarrotShockMonitorEnabled),
   };
 }
 
@@ -537,6 +548,95 @@ async function live360SetParkedEnabled(enabled) {
   });
   if (!result.ok) throw new Error(result.payload?.error || ("param_set HTTP " + result.status));
   return result.payload?.value;
+}
+
+async function live360SetShockEnabled(enabled) {
+  const result = await live360FetchJson("/api/param_set", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "CarrotShockMonitorEnabled", value: enabled ? 1 : 0, source: "web_ui" }),
+  });
+  if (!result.ok) throw new Error(result.payload?.error || ("param_set HTTP " + result.status));
+  return result.payload?.value;
+}
+
+// Parked shock events recorded by carrot_shockd, newest first. Each row
+// shows when/what and, when a clip was saved, an audio player for it.
+async function live360LoadShockEvents() {
+  const list = live360Els.shockList;
+  if (!list) return;
+  try {
+    const result = await live360FetchJson("/api/shock_events", { cache: "no-store" });
+    const events = result.ok ? (result.payload?.events || []) : [];
+    list.replaceChildren();
+    if (!events.length) {
+      const empty = document.createElement("p");
+      empty.className = "logs-live__hint";
+      empty.textContent = "아직 충격 기록이 없어요.";
+      list.appendChild(empty);
+      return;
+    }
+    for (const event of events) {
+      const row = document.createElement("div");
+      row.className = "logs-live__shock-row";
+      const label = document.createElement("span");
+      const kind = event.kind === "sound" ? "큰 소리" : "충격";
+      const detail = event.kind === "sound"
+        ? `${event.peakDb ?? "?"}dB`
+        : `${event.peakDynamicG ?? "?"}g`;
+      label.textContent = `${event.detectedAt || ""} · ${kind} ${detail}`;
+      row.appendChild(label);
+      // One player per camera that saved a clip; legacy events only
+      // have the single (wide) videoClip field.
+      const videoClips = event.videoClips || (event.videoClip ? { wide: { clip: event.videoClip } } : {});
+      for (const [stream, streamLabel] of [["wide", "광각"], ["road", "망원"], ["driver", "실내"]]) {
+        const clip = videoClips[stream]?.clip;
+        if (!clip) continue;
+        const wrap = document.createElement("span");
+        wrap.className = "logs-live__shock-video-wrap";
+        const caption = document.createElement("span");
+        caption.className = "logs-live__shock-video-label";
+        caption.textContent = streamLabel;
+        const player = document.createElement("video");
+        player.controls = true;
+        player.preload = "none";
+        player.playsInline = true;
+        player.className = "logs-live__shock-video";
+        player.src = `/api/shock_events/clip/${encodeURIComponent(clip)}`;
+        wrap.append(caption, player);
+        row.appendChild(wrap);
+      }
+      if (event.audioClip) {
+        const player = document.createElement("audio");
+        player.controls = true;
+        player.preload = "none";
+        player.src = `/api/shock_events/clip/${encodeURIComponent(event.audioClip)}`;
+        row.appendChild(player);
+      }
+      list.appendChild(row);
+    }
+  } catch (_) {
+    // Events list is best-effort; live video must not depend on it.
+  }
+}
+
+function live360ApplySound() {
+  if (live360Els.soundBtn) {
+    live360Els.soundBtn.textContent = live360SoundOn ? "소리 끄기" : "소리 켜기";
+    live360Els.soundBtn.setAttribute("aria-pressed", live360SoundOn ? "true" : "false");
+  }
+  const audio = live360Els.audio;
+  if (!audio) return;
+  if (live360SoundOn && live360AudioTrack) {
+    if (!audio.srcObject || !audio.srcObject.getTracks().includes(live360AudioTrack)) {
+      audio.srcObject = new MediaStream([live360AudioTrack]);
+    }
+    audio.muted = false;
+    audio.play().catch(() => {});
+  } else {
+    audio.muted = true;
+    audio.pause();
+  }
 }
 
 function live360ClearVideos() {
@@ -556,6 +656,14 @@ function live360ClearVideos() {
   }
   for (const track of tracks) {
     try { track.stop(); } catch (_) {}
+  }
+  if (live360AudioTrack) {
+    try { live360AudioTrack.stop(); } catch (_) {}
+    live360AudioTrack = null;
+  }
+  if (live360Els.audio) {
+    live360Els.audio.pause();
+    live360Els.audio.srcObject = null;
   }
 }
 
@@ -737,9 +845,17 @@ async function live360Connect(generation) {
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("video", { direction: "recvonly" });
+  if (live360SoundOn) {
+    pc.addTransceiver("audio", { direction: "recvonly" });
+  }
 
   pc.ontrack = (ev) => {
     if (generation !== live360Generation || live360Pc !== pc) return;
+    if (ev.track && ev.track.kind === "audio") {
+      live360AudioTrack = ev.track;
+      live360ApplySound();
+      return;
+    }
     if (!ev.track || ev.track.kind !== "video") return;
     const mid = ev.transceiver?.mid ?? "";
     // A track that ends mid-session is a dead stream, not a pause —
@@ -795,6 +911,7 @@ async function live360Connect(generation) {
     attempt_id: live360AttemptId(),
     takeover: false,
     carrot_state: false,
+    audio: live360SoundOn,
   };
 
   const response = await live360FetchJson("/stream", {
@@ -833,6 +950,8 @@ export async function startLive360() {
     const params = await live360ReadParams();
     if (generation !== live360Generation) return;
     if (live360Els.toggle) live360Els.toggle.checked = !!params.parkedEnabled;
+    if (live360Els.shockToggle) live360Els.shockToggle.checked = !!params.shockEnabled;
+    live360LoadShockEvents().catch(() => {});
 
     if (!params.visionEnabled) {
       live360SetStatus("Carrot Vision이 꺼져 있어요. 설정에서 Carrot Vision을 켜주세요.");
@@ -916,6 +1035,34 @@ async function live360OnToggleChange(event) {
   }
 }
 
+function live360OnSoundClick() {
+  live360SoundOn = !live360SoundOn;
+  live360ApplySound();
+  // Enabling sound needs an audio transceiver in the offer; if the
+  // current session has none, reconnect so the server adds the track.
+  if (live360SoundOn && !live360AudioTrack && live360Started) {
+    stopLive360();
+    startLive360().catch(() => {});
+  }
+}
+
+async function live360OnShockToggleChange(event) {
+  const enabled = !!event?.target?.checked;
+  if (live360Els.shockToggle) live360Els.shockToggle.disabled = true;
+  try {
+    await live360SetShockEnabled(enabled);
+    live360SetStatus(enabled
+      ? "주차 충격 감지를 켰어요. 배터리가 낮아지면 자동으로 꺼집니다."
+      : "주차 충격 감지를 껐어요.");
+    live360LoadShockEvents().catch(() => {});
+  } catch (_) {
+    if (live360Els.shockToggle) live360Els.shockToggle.checked = !enabled;
+    live360SetStatus("충격 감지 토글 저장에 실패했어요.");
+  } finally {
+    if (live360Els.shockToggle) live360Els.shockToggle.disabled = false;
+  }
+}
+
 export function initLive360() {
   live360Els.roadVideo = document.getElementById("live360RoadVideo");
   live360Els.narrowVideo = document.getElementById("live360NarrowVideo");
@@ -936,8 +1083,15 @@ export function initLive360() {
   live360Els.compassStops = Array.from(document.querySelectorAll("[data-live360-view]"));
   live360Els.flatBtn = document.getElementById("live360FlatBtn");
   live360Els.hint = document.getElementById("live360RotateHint");
+  live360Els.soundBtn = document.getElementById("live360SoundBtn");
+  live360Els.audio = document.getElementById("live360Audio");
+  live360Els.shockToggle = document.getElementById("live360ShockToggle");
+  live360Els.shockList = document.getElementById("live360ShockList");
   if (!live360Els.roadVideo || !live360Els.driverVideo || !live360Els.canvas) return false;
   live360Els.toggle?.addEventListener("change", live360OnToggleChange);
+  live360Els.soundBtn?.addEventListener("click", live360OnSoundClick);
+  live360Els.shockToggle?.addEventListener("change", live360OnShockToggleChange);
+  live360ApplySound();
   live360Els.retry?.addEventListener("click", () => {
     stopLive360();
     startLive360().catch(() => {});

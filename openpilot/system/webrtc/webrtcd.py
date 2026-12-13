@@ -187,7 +187,7 @@ class StreamSession:
   FRAME_SYNC_MAX_BUFFERED_BYTES = 4096
 
   def __init__(self, sdp: str, cameras: list[str], incoming_services: list[str], outgoing_services: list[str],
-               debug_mode: bool = False, client_key: str = "", carrot_state: bool = False):
+               debug_mode: bool = False, client_key: str = "", carrot_state: bool = False, audio: bool = False):
     from aiortc import RTCConfiguration
     from aiortc.mediastreams import VideoStreamTrack
     from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
@@ -209,6 +209,7 @@ class StreamSession:
     builder = WebRTCAnswerBuilder(sdp, configuration=configuration)
 
     self._video_tracks = []
+    self._audio_track = None
     self.carrot_state = _carrot_vision_mode and bool(carrot_state)
     self.uses_road_camera = _uses_road_camera(cameras)
     assert len(cameras) == config.n_expected_camera_tracks, "Incoming stream has misconfigured number of video tracks"
@@ -225,6 +226,17 @@ class StreamSession:
       except Exception:
         self.logger.exception("failed to create camera track: %s", cam)
         raise
+
+    # Live microphone: only when the client both offered an audio
+    # transceiver and explicitly asked for it, so a muted viewer never
+    # streams cabin audio. Fed from micd's rawAudioData (no second mic
+    # open); failure to create it must not kill the video session.
+    if audio and config.expected_audio_track and not debug_mode:
+      from openpilot.system.webrtc.device.raw_audio import make_audio_track
+      self._audio_track = make_audio_track()
+      if self._audio_track is not None:
+        builder.add_audio_stream(self._audio_track)
+        self.logger.info("added audio track (rawAudioData)")
 
     self.identifier = str(uuid.uuid4())
     self.client_key = client_key
@@ -364,6 +376,12 @@ class StreamSession:
         track.close_sock()
       except Exception:
         self.logger.exception("Failed to close video track socket")
+    audio_track = getattr(self, '_audio_track', None)
+    if audio_track is not None:
+      try:
+        audio_track.close_sock()
+      except Exception:
+        self.logger.exception("Failed to close audio track socket")
 
 
 @dataclass

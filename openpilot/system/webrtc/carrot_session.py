@@ -32,6 +32,7 @@ class CarrotStreamRequestBody:
   attempt_id: str = ""
   takeover: bool = False
   carrot_state: bool = False
+  audio: bool = False
 
 
 class CarrotStreamSession(webrtcd.StreamSession):
@@ -107,6 +108,13 @@ class CarrotStreamSession(webrtcd.StreamSession):
           track.close_sock()
         except Exception:
           self.logger.exception("Failed closing Carrot Vision video track socket")
+
+      audio_track = getattr(self, "_audio_track", None)
+      if audio_track is not None:
+        try:
+          audio_track.close_sock()
+        except Exception:
+          self.logger.exception("Failed closing Carrot Vision audio track socket")
 
       try:
         stream_dict = getattr(self, "stream_dict", None)
@@ -241,6 +249,7 @@ async def get_stream(request: web.Request):
     attempt_id=normalize_stream_identifier(raw_body.get("attempt_id", "")),
     takeover=bool(raw_body.get("takeover", False)),
     carrot_state=bool(raw_body.get("carrot_state", False)),
+    audio=bool(raw_body.get("audio", False)),
   )
 
   async with request.app["stream_lock"]:
@@ -279,6 +288,7 @@ async def get_stream(request: web.Request):
       debug_mode,
       client_key=client_key,
       carrot_state=body.carrot_state,
+      audio=body.audio,
     )
     session.stream_dict = stream_dict
     session.device_id = device_id

@@ -74,6 +74,8 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("POST", "/api/dashcam/upload/cancel"): WRITE,
   ("POST", "/api/dashcam/upload/summary"): WRITE,
   ("POST", "/api/dashcam/upload/test"): WRITE,
+  ("GET", "/api/shock_events"): READ,
+  ("GET", "/api/shock_events/clip/{name}"): READ,
   ("GET", "/api/screenrecord/videos"): READ,
   ("GET", "/api/screenrecord/info/{file_id}"): READ,
   ("GET", "/api/screenrecord/thumbnail/{file_id}"): READ,

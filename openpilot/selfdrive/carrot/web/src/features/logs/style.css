@@ -1644,6 +1644,41 @@
   gap: 12px;
 }
 
+.logs-live__shock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.logs-live__shock-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.logs-live__shock-row audio {
+  max-width: 100%;
+}
+
+.logs-live__shock-video {
+  max-width: 100%;
+  width: 320px;
+  border-radius: 8px;
+  background: #000;
+}
+
+.logs-live__shock-video-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.logs-live__shock-video-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .logs-live__toggle {
   display: inline-flex;
   align-items: center;

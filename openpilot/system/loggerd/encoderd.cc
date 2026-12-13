@@ -104,7 +104,11 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info, bool encode
 
       // Prime VIDC with one frame so firmware loading, DMA mapping, and codec
       // headers are complete before a user requests Carrot Vision.
-      const bool session_active = !encode_on_demand || params.getBool("CarrotVisionActive");
+      // Shock monitor (parked, opt-in) buffers all three streams (wide,
+      // narrow/tele road, driver) for its pre/post clips. This costs
+      // parked battery; the daemon's voltage cutoff turns it back off.
+      const bool shock_active = encode_on_demand && params.getBool("CarrotShockMonitorEnabled");
+      const bool session_active = !encode_on_demand || params.getBool("CarrotVisionActive") || shock_active;
       const bool idle = !session_active && !prewarm_pending;
       for (auto &e : encoders) {
         e->set_idle(idle);

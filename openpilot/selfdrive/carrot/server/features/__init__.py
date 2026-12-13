@@ -16,6 +16,7 @@ from . import (
   remote_support,
   screenrecord,
   settings,
+  shock_events,
   setting_favorites,
   setting_popular_values,
   setting_profiles,
@@ -65,6 +66,7 @@ def register_all(app: web.Application) -> None:
   egpu_model.register(app)
   internal_model.register(app)
   screenrecord.register(app)
+  shock_events.register(app)
   tools.register(app)
   tuning_advice.register(app)
   xiaoge.register(app)

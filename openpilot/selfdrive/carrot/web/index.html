@@ -590,9 +590,19 @@
                 <input id="live360ParkedToggle" type="checkbox" />
                 <span>주차 중 360 라이브 켜기</span>
               </label>
+              <button id="live360SoundBtn" class="smallBtn" type="button" aria-pressed="false">소리 켜기</button>
               <button id="live360Retry" class="smallBtn logs-live__retry" type="button" hidden>다시 연결</button>
             </div>
-            <p class="logs-live__hint">주행 중에는 자동으로 켜집니다. 주차 중에는 위 토글을 켜야 보입니다. 주차 중 카메라를 켜두면 배터리가 빨리 닳으니 안 볼 때는 꺼두세요.</p>
+            <audio id="live360Audio" playsinline muted hidden></audio>
+            <p class="logs-live__hint">주행 중에는 자동으로 켜집니다. 주차 중에는 위 토글을 켜야 보입니다. 주차 중 카메라를 켜두면 배터리가 빨리 닳으니 안 볼 때는 꺼두세요. 소리 켜기를 누르면 차 안 마이크 소리가 들립니다.</p>
+            <div class="logs-live__controls">
+              <label class="logs-live__toggle">
+                <input id="live360ShockToggle" type="checkbox" />
+                <span>주차 충격 감지 켜기</span>
+              </label>
+            </div>
+            <p class="logs-live__hint">주차 중에 충격이나 큰 소리가 감지되면 시각과 앞뒤 녹음이 아래에 남습니다. 콤마가 켜져 있을 때만 동작하고, 배터리가 낮아지면 자동으로 꺼집니다.</p>
+            <div id="live360ShockList" class="logs-live__shock-list"></div>
           </div>
         </section>
 
