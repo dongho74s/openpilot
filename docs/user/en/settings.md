@@ -276,6 +276,7 @@ The current `carrot_settings.json` contains **225 parameters**. The driver-monit
 | Vehicle and hardware | 21 | Hyundai/Kia, CAN FD/HDA, radar, driver monitoring, vehicle assistance, device hardware |
 | Display | 36 | Information, path, brightness/on-road view, external HUD |
 | System | 15 | Recording/power, camera, driving model, network/map, sound, software |
+| OBD control | 1 | Interior lights (GM only) |
 
 ## Driving control
 
@@ -734,6 +735,23 @@ In this migration branch, `MaxTimeOffroadMin` supports up to `4320` minutes (thr
 `SoundVolumeAdjust = -1` displays **Automatic** and adjusts general sound volume using microphone ambient-noise measurements. `0` mutes general sounds; `1-200` remains a percentage multiplier of automatic volume, not a fixed absolute volume. `-1` and the existing `100` use the same volume curve. Changes apply at the next noise measurement while no alert is playing. The reboot chime has no ambient sample and uses its default `0.5` gain in automatic mode. Engage volume and browser playback volume retain their separate settings. DM's first audible warning has a 70% minimum output gain; its final warning always uses 100%, regardless of volume settings or ambient-noise attenuation. The preceding visual-only notice remains silent. See [driver monitoring](driver-monitoring.md) for details.
 
 Experimental DM switches to standard monitoring for 20 seconds only when moving traffic first appears after an absence. Additional vehicles do not extend it; experimental monitoring then resumes, with no empty-road bonus while traffic remains.
+
+## OBD control
+
+Settings that send commands to the car's body control module (BCM) through a Bluetooth OBD dongle in the OBD port (an ELM327 such as the iCarPro). For now it holds one interior-light setting checked on the Traverse, and the category is hidden on cars other than GM.
+
+| Group | Parameter | Purpose |
+|---|---|---|
+| Interior lights | `ObdPocketLight` | Keep the door-pocket and storage lamps at full brightness while the car is on |
+
+- **Keep pocket lamps on (Traverse)** (`ObdPocketLight`, `0/1`, default `0`, 2026-12-13): while the car is on, the comma sends the diagnostic command `AE 1B FF FF FF FF FF` (door-pocket and storage lamps, full brightness) to the BCM through the dongle and resends it every minute.
+  - The BCM does not turn a lamp lit this way off by itself (checked in the car). So when the car is turned off, the setting is turned off or the program stops, the comma sends the off command (`AE 1B 00 00 00 00 00`) and ends device control (`AE 00`). It keeps trying for 10 minutes until the BCM confirms the off command.
+  - If the comma reboots or the program dies with the lamps on, the program turns them off first when it next starts (it sets `ObdPocketLightLit` before lighting them and clears it once the off is confirmed). If it cannot within 10 minutes, it tries again at the next drive or reboot; meanwhile the lamps draw a little battery.
+  - The dongle takes one device at a time. The comma holds it only while it has lamps to turn on or off, and lets go once they are off. While the car is on, a phone or Mac OBD app cannot connect to it.
+  - The dongle address is kept in `ObdDongleAddress`. If it is empty, the comma looks for the dongle by name (such as `Android-Vlink`) over Bluetooth during a drive (8 s) and fills it in, trying again 10 minutes later if not found. The dongle sleeps and cannot be found while the car is off. For the few seconds of a search the Bluetooth link to the phone can slow down briefly. The state is in `/dev/shm/obd-control.json` on the comma.
+  - If the comma reboots with the lamps on and the car is off, it cannot turn them off while the dongle sleeps and does so at the next drive. Whether these lamps go off when the BCM goes to sleep after the car is turned off has not been checked.
+  - If the BCM answers busy (`7F AE 78`) it waits 30 seconds before sending again. The program sends nothing to the car other than these three commands.
+  - Lamps lit this way do not show on the instrument cluster. Whether they stay lit on a real drive and turn off every time has not yet been checked.
 
 ## Signal Assistance Mode (Trial)
 

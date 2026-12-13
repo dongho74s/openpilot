@@ -722,9 +722,58 @@
           ]
         }
       ]
+    },
+    {
+      "id": "OBD",
+      "ko": "OBD 제어",
+      "en": "OBD Control",
+      "zh": "OBD 控制",
+      "groups": [
+        {
+          "id": "OBD_LIGHT",
+          "ko": "실내 조명",
+          "en": "Interior Lights",
+          "zh": "车内灯光",
+          "params": [
+            "ObdPocketLight"
+          ]
+        }
+      ]
     }
   ],
   "params": [
+    {
+      "group": "OBD제어",
+      "name": "ObdPocketLight",
+      "title": "포켓등 늘 켜기 (트래버스)",
+      "descr": "시동이 켜져 있는 동안 도어 포켓·수납함 조명을 가장 밝게 켜 둡니다. OBD 포트에 꽂은 블루투스 OBD 동글(iCarPro 같은 ELM327)로 차체 모듈(BCM)에 조명 명령을 보냅니다. 이렇게 켠 조명은 저절로 꺼지지 않아서, 시동을 끄거나 이 설정을 끄면 콤마가 끄기 명령을 보냅니다. 콤마가 재부팅되는 동안 켜져 있던 조명은 콤마가 다시 켜진 뒤 끕니다. 동글은 한 번에 한 기기만 연결되므로, 콤마가 쓰는 동안(시동이 켜져 있을 때) 폰이나 맥의 OBD 앱은 동글에 붙지 못합니다. 동글은 처음 켤 때 블루투스로 찾아 기억합니다. 트래버스에서만 확인했습니다. 재부팅 없이 약 1초 안에 적용됩니다.",
+      "egroup": "OBD",
+      "etitle": "Keep pocket lamps on (Traverse)",
+      "edescr": "Keeps the door-pocket and storage lamps at full brightness while the car is on. The comma sends the lamp command to the body control module (BCM) through a Bluetooth OBD dongle in the OBD port (an ELM327 such as the iCarPro). A lamp lit this way does not go off by itself, so the comma sends the off command when the car is turned off or this setting is turned off. If the comma reboots while the lamps are on, it turns them off once it is back. The dongle takes one device at a time, so while the comma uses it (car on) a phone or Mac OBD app cannot connect. The dongle is found over Bluetooth the first time and remembered. Checked on the Traverse only. Applies within about 1 s without a reboot.",
+      "cgroup": "OBD控制",
+      "ctitle": "常亮储物格灯（Traverse）",
+      "cdescr": "车辆通电期间把车门储物格和储物箱灯保持最亮。comma 通过插在 OBD 接口的蓝牙 OBD 适配器（如 iCarPro 等 ELM327）向车身控制模块（BCM）发送灯光指令。这样点亮的灯不会自己熄灭，所以熄火或关闭此设置时 comma 会发送关灯指令。comma 重启期间亮着的灯，会在 comma 重新启动后关闭。适配器一次只能连接一台设备，comma 使用期间（车辆通电时）手机或 Mac 的 OBD 应用无法连接。首次开启时通过蓝牙查找适配器并记住。仅在 Traverse 上验证。无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle"
+    },
     {
       "group": "사운드",
       "name": "FcwWarningTest",

@@ -715,3 +715,13 @@ def test_every_catalogued_setting_has_a_menu_place(settings, params):
     for name in section["items"]
   }
   assert sorted(set(by_name) - in_menu) == []
+
+
+@pytest.mark.parametrize("brand,shown", [("gm", True), ("hyundai", False), ("toyota", False)])
+def test_obd_control_category_only_where_its_settings_apply(settings, brand, shown):
+  groups, by_name, groups_list = group_index(settings)
+  categories = build_menu_categories(settings, by_name)
+  _groups, _groups_list, filtered_categories, _hidden = filter_settings_catalog_for_brand(groups, groups_list, categories, brand)
+  ids = [category["id"] for category in filtered_categories]
+  assert ("OBD" in ids) == shown   # no empty "OBD 제어" heading off a GM
+  assert all(category["groups"] for category in filtered_categories)
