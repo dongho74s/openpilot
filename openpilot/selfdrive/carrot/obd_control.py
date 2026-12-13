@@ -442,28 +442,36 @@ class ObdControl:
       self.next_connect = t + RETRY_S
       return
     self.next_scan = t + SCAN_EVERY_S
+    found = []
     for cand in self.candidates():
       try:
-        link = self.connect(cand)   # answers ATZ as an ELM327 and takes the BCM setup, or raises
+        found.append((cand, self.connect(cand)))   # answers ATZ as an ELM327 and takes the BCM setup, or raises
       except (OSError, ValueError) as e:
         cloudlog.info(f"obd_control: candidate {cand} rejected: {e}")
-        continue
-      try:
-        _write_file(self.address_path, cand + "\n")
-      except OSError as e:
-        cloudlog.warning(f"obd_control: could not save the dongle address: {e}")
-      self.saved_addr = cand
-      cloudlog.info(f"obd_control: dongle {cand}")
-      self.link = link
+    if len(found) != 1:
+      # Two answering dongles may mean one sits in another car nearby: never pick one by scan order.
+      for _, link in found:
+        link.close()
+      self.state = "no_dongle"
+      self.error = "several dongles answered; write the right one to " + self.address_path if found else "dongle not found"
+      self.next_connect = t + RETRY_S
       return
-    self.state, self.error = "no_dongle", "dongle not found"
-    self.next_connect = t + RETRY_S
+    cand, link = found[0]
+    try:
+      _write_file(self.address_path, cand + "\n")
+    except OSError as e:
+      cloudlog.warning(f"obd_control: could not save the dongle address: {e}")
+    self.saved_addr = cand
+    cloudlog.info(f"obd_control: dongle {cand}")
+    self.link = link
 
   def _drop_foreign_link(self, t):
     """Keep the link only to the dongle owed first (a turn lamp before pocket lamps), or with nothing owed to the saved
     dongle; otherwise let it go so the right one is connected next."""
     owed = self._owed()
     keep = self.link.address == owed[0] if owed else self._may_light()
+    if keep and len(owed) > 1 and self.turn_end_fails and not self.turn_session:
+      keep, self.owed_next = False, 1   # its hand-back keeps failing: see to the other dongle while waiting
     if not keep:
       self._close()
       self.next_connect = t
@@ -530,11 +538,11 @@ class ObdControl:
             self._release(t)
         elif recovering or not self._may_light():
           pass   # _drop_foreign_link reconnects to the saved dongle
-        elif not self._read_inputs(t)[0]:
-          pass   # turned off just now: the OFF goes out next step
         elif not self._mark(self.link.address):
           self.state, self.error = "retry", "could not record the lit marker"
           self.next_refresh = t + RETRY_S
+        elif not self._read_inputs(t)[0]:
+          pass   # turned off during the marker sync: the OFF goes out next step
         else:
           self._after(t, self.link.request(POCKET_ON), on=True)
       if self.stop_requested:
@@ -557,9 +565,9 @@ class ObdControl:
       if t >= self.turn_next:
         self._turn_end(t)
       return
-    if side is None:
-      self.turn_gave_up = False
-    elif self.turn_gave_up or not self._may_light():
+    if side is None and self.hold.side is None:
+      self.turn_gave_up = False   # the change itself is over, not just a lever, hazard or stale moment
+    if self.turn_gave_up or (side is not None and not self._may_light()):
       side = None
     if side != self.turn_side:
       self.turn_side = side
@@ -615,17 +623,29 @@ class ObdControl:
       self.turn_next = t + TURN_END_RETRY_S
       return
     keep_pocket = self.lit and self.state == "on" and bool(self.inputs and self.inputs[0]) and not self.stopping
-    st = self.link.request(TURN_RELEASE, wait)
-    if st == "ok":
-      self._turn_done(t)
-    elif keep_pocket and not force and self.turn_end_fails + 1 < TURN_END_FORCE_TRIES:
-      self._turn_failed(t, st)
-      return
-    if keep_pocket and st == "ok":
-      return
+    if force or self.turn_end_fails >= TURN_END_FORCE_TRIES:
+      st = "forced"   # the hand-back keeps failing (refused or the link drops on it): end device control instead
+    else:
+      try:
+        st = self.link.request(TURN_RELEASE, wait)
+      except (OSError, ValueError):
+        self._turn_failed(t, "link error")
+        raise
+      if st == "ok":
+        self._turn_done(t)
+      elif keep_pocket and self.turn_end_fails + 1 < TURN_END_FORCE_TRIES:
+        self._turn_failed(t, st)
+        return
+      if keep_pocket and st == "ok":
+        return
     if keep_pocket:
       self.state, self.next_refresh = "retry", 0.0   # AE 00 lets the pocket lamps go too: light them again
-    end = self.link.request(END_CONTROL, wait)
+    try:
+      end = self.link.request(END_CONTROL, wait)
+    except (OSError, ValueError):
+      if self.turn_held:
+        self._turn_failed(t, "link error")
+      raise
     if end == "ok":
       self._turn_done(t)
     elif self.turn_held:
