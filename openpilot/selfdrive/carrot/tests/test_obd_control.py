@@ -393,7 +393,7 @@ def test_candidates_take_the_classic_side_of_the_checked_family():
   assert oc.dongle_candidates(run=run) == ["13:E0:2F:8D:4A:FB"]
 
 
-def test_candidates_scan_once_when_unknown():
+def test_candidates_always_scan_first():
   seen = []
 
   def run(cmd, **kw):
@@ -401,7 +401,7 @@ def test_candidates_scan_once_when_unknown():
     known = "Device 13:E0:2F:8D:4A:FB Android-Vlink\n" if "--timeout" in seen else ""
     return subprocess.CompletedProcess(cmd, 0, stdout=known if cmd[1] == "devices" else "")
   assert oc.dongle_candidates(run=run, scan_s=1) == ["13:E0:2F:8D:4A:FB"]
-  assert seen == ["devices", "--timeout", "devices"]
+  assert seen == ["--timeout", "devices"]   # never only what BlueZ remembers
 
 
 def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypatch):
@@ -1363,7 +1363,7 @@ def test_pocket_lamps_lit_again_while_end_of_control_is_kept_back(tmp_path):
   assert ae(r)[-1] == oc.TURN_ON["left"] or oc.TURN_ON["left"] in ae(r)[-3:]
 
 
-def test_one_request_per_step_and_short_waits_while_lamps_are_held(tmp_path):
+def test_one_request_per_step_while_lamps_are_held(tmp_path):
   r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
   r.step(1.0)
   run_for(r, 0.2, model(), car())
@@ -1376,11 +1376,11 @@ def test_one_request_per_step_and_short_waits_while_lamps_are_held(tmp_path):
     r.step(0.05, model(), car())
     assert len(r.waits) - n <= 1
   sent = [p for p, _ in r.waits[start:]]
-  assert all(w <= oc.TURN_WAIT_S for _, w in r.waits[start:])
   assert sent[:2] == [oc.NIGHT_ON, oc.POCKET_ON]   # in separate steps
   r.ctl.next_keepalive = 0.0
+  n = len(r.waits)
   r.step(0.05, model(), car())
-  assert r.waits[-1] == ("ATRV", oc.TURN_WAIT_S)
+  assert [p for p, _ in r.waits[n:]] == ["ATRV"]
 
 
 def test_a_given_up_flash_keeps_night_mode_off_until_the_change_ends(tmp_path):
@@ -1395,3 +1395,52 @@ def test_a_given_up_flash_keeps_night_mode_off_until_the_change_ends(tmp_path):
   r.answers.clear()
   run_for(r, 0.3, model(), car())
   assert ae(r)[-1] == oc.NIGHT_ON
+
+
+# --- night mode review round 2 -------------------------------------------------------------------------------------------
+def test_a_refused_end_of_control_for_the_lever_is_retried_before_anything_new(tmp_path):
+  r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car())
+  run_for(r, 0.1, model(), car())
+  assert r.ctl.bcm_owed
+  r.answers[oc.END_CONTROL] = "refused"
+  run_for(r, 0.1, model(), car(left=True))
+  assert r.turn_held and r.ctl.full_owed
+  r.answers.clear()
+  n = len(r.sent)
+  run_for(r, 3.0, model("laneChangeLeft"), car())   # lever off, a new change wanted: AE 00 first
+  frames = ae(r, n)
+  assert oc.END_CONTROL in frames and frames.index(oc.END_CONTROL) < frames.index(oc.TURN_ON["left"])
+  assert not r.ctl.full_owed
+
+
+def test_a_lever_during_a_refused_hand_back_gets_end_of_control_at_once(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  r.answers[oc.TURN_RELEASE] = "refused"
+  r.params.v["ObdNightMode"] = False
+  run_for(r, 0.05, model(), car())
+  assert r.turn_held and oc.END_CONTROL not in r.sent
+  n = len(r.sent)
+  run_for(r, oc.TURN_END_RETRY_S + 0.1, model(), car(left=True))
+  assert oc.END_CONTROL in ae(r, n) and not r.turn_held
+
+
+@pytest.mark.parametrize("want", [dict(desire="laneChangeLeft"), dict(hold="left")])   # changing, or held before it
+def test_a_model_gap_does_not_end_a_given_up_change(tmp_path, want):
+  r = night_rig(tmp_path, params=dict(ObdTurnSignalHold=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  r.answers[oc.turn_frame(0x40)] = "refused"
+  run_for(r, 2.0, model(**want), car())
+  assert r.ctl.turn_gave_up
+  r.answers.clear()
+  n = len(r.sent)
+  run_for(r, 0.3, None, car())                      # model input gap
+  run_for(r, 0.3, model(**want), car(left=True))    # a lever moment
+  run_for(r, 0.5, model(**want), car())
+  assert ae(r, n) == [] and r.ctl.turn_gave_up
+  run_for(r, 0.3, model(), car())                   # the change is over
+  assert ae(r, n) == [oc.NIGHT_ON]
