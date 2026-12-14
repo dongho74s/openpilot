@@ -128,6 +128,19 @@ static struct {
   uint32_t ts[4];
 } gm_hold;
 
+// Comma pedal (0x201): when its sensor of the driver's foot last arrived, so the Traverse's tap and manual hold never act
+// on a gas reading the pedal stopped reporting (the RX check alone takes 1-2 s; Codex review 2026-12-13 R1)
+static bool gm_pedal_seen = false;
+static uint32_t gm_pedal_rx_us = 0U;
+// The Traverse's pedal setup (SDGM camera long with ACC and a pedal, the same condition as gm_sdgm_pedal_rx_checks): its
+// pedal is re-tuned to pass the sensors through at stock voltages and rests at a track average of ~425 (420-445), so the
+// driver's foot counts from 480, the host's traverse_pedal.GAS_PRESSED_THRESHOLD (2026-12-13 measurements)
+static bool gm_sdgm_pedal = false;
+
+static bool gm_pedal_fresh(uint32_t max_age_us) {
+  return gm_pedal_seen && (get_ts_elapsed(microsecond_timer_get(), gm_pedal_rx_us) <= max_age_us);
+}
+
 static void gm_hold_reset(void) {
   gm_hold.armed = false;
   gm_hold.active = false;
@@ -137,6 +150,10 @@ static bool gm_hold_inputs_fresh(void) {
   bool fresh = gm_hold.seen == 0xFU;
   for (int i = 0; i < 4; i++) {
     fresh = fresh && (get_ts_elapsed(microsecond_timer_get(), gm_hold.ts[i]) <= 500000U);
+  }
+  // with a pedal the driver's gas comes from its sensor
+  if (enable_gas_interceptor) {
+    fresh = fresh && gm_pedal_fresh(500000U);
   }
   return fresh;
 }
@@ -302,9 +319,18 @@ static void gm_rx_hook(const CANPacket_t *to_push) {
     if ((addr == 0x201) && enable_gas_interceptor) {
       int gas_interceptor = GM_GET_INTERCEPTOR(to_push);
       // The Bolt ACC with pedal takes StarPilot's 595 (~23.6 in carstate units); its carstate threshold 23 sits just below
-      const int threshold = gm_bolt_acc_pedal ? 595 : GM_GAS_INTERCEPTOR_THRESHOLD;
+      const int GM_SDGM_PEDAL_GAS_THRESHOLD = 480;
+      const int threshold = gm_bolt_acc_pedal ? 595 : (gm_sdgm_pedal ? GM_SDGM_PEDAL_GAS_THRESHOLD : GM_GAS_INTERCEPTOR_THRESHOLD);
       gas_pressed = gas_interceptor > threshold;
       gas_interceptor_prev = gas_interceptor;
+      // Only a full frame with STATE (byte 4, high nibble) 0 keeps the pedal trusted; a fault or a short frame ends it at
+      // once (Codex review 2026-12-13 R2)
+      if ((GET_LEN(to_push) == 6) && ((GET_BYTE(to_push, 4) >> 4) == 0U)) {
+        gm_pedal_seen = true;
+        gm_pedal_rx_us = microsecond_timer_get();
+      } else {
+        gm_pedal_seen = false;
+      }
       // gm_pcm_cruise = false;
     }
 
@@ -372,6 +398,23 @@ static bool gm_tx_hook(const CANPacket_t *to_send) {
   if (addr == 0x200) {
     if (longitudinal_interceptor_checks(to_send)) {
       tx = 0;
+    }
+    // Traverse SDGM: no pedal command at all without a pedal. With one, a press on either channel or with the enable bit
+    // needs control, no brake or gas just before, and the pedal's sensor of the driver's foot fresh; the shared check
+    // above reads only the first channel (Codex review 2026-12-13 R1)
+    if (gm_sdgm) {
+      const bool press = (GET_BYTE(to_send, 0) != 0U) || (GET_BYTE(to_send, 1) != 0U) || (GET_BYTE(to_send, 2) != 0U) ||
+                         (GET_BYTE(to_send, 3) != 0U) || GET_BIT(to_send, 39U);
+      // The tap commands APP D (bytes 2-3) at most 450 counts over a resting D the host learns below a track average
+      // of 480 (D < ~650), and E (bytes 0-1) = D / 2: never more than ~1100 / 550, about a quarter of the pedal
+      const int GM_SDGM_PEDAL_MAX_D = 1100;
+      const int pedal_e = (GET_BYTE(to_send, 0) << 8) | GET_BYTE(to_send, 1);
+      const int pedal_d = (GET_BYTE(to_send, 2) << 8) | GET_BYTE(to_send, 3);
+      const bool too_deep = (pedal_d > GM_SDGM_PEDAL_MAX_D) || ((2 * pedal_e) > GM_SDGM_PEDAL_MAX_D);
+      if (!enable_gas_interceptor ||
+          (press && (!get_longitudinal_allowed() || brake_pressed_prev || !gm_pedal_fresh(250000U) || too_deep))) {
+        tx = 0;
+      }
     }
   }
 
@@ -567,6 +610,14 @@ static safety_config gm_init(uint16_t param) {
     {.msg = {{0x201, 0, 6, .ignore_checksum = true, .ignore_counter = true, .frequency = 10U}, { 0 }, { 0 }}},  // pedal
   };
 
+  // Traverse SDGM openpilot long with a comma pedal: its usual checks plus the pedal. The pedal checks above wait for the
+  // EV regen paddle (0xBD), which this engine car never sends, so every safety tick took controls away.
+  static RxCheck gm_sdgm_pedal_rx_checks[] = {
+    GM_COMMON_RX_CHECKS
+    GM_ACC_RX_CHECKS
+    {.msg = {{0x201, 0, 6, .ignore_checksum = true, .ignore_counter = true, .frequency = 10U}, { 0 }, { 0 }}},  // pedal
+  };
+
   static const CanMsg GM_CAM_TX_MSGS[] = {{0x180, 0, 4}, {0x200, 0, 6}, {0x1E1, 0, 7},  // pt bus
                                           {0x241, 0, 8}, {0x101, 0, 8},  // BCM diagnostics (DeviceControl turn signals)
                                                {0x7DF, 0, 8}, {0x760, 0, 8}, {0x7E0, 0, 8}, {0x7E1, 0, 8},  // UDS diagnostics probe (functional/EBCM/ECM/TCM)
@@ -628,9 +679,12 @@ static safety_config gm_init(uint16_t param) {
 
   const uint16_t GM_PARAM_PEDAL_INTERCEPTOR = 128;
   enable_gas_interceptor = GET_FLAG(param, GM_PARAM_PEDAL_INTERCEPTOR);
+  // A comma pedal is fine here: gas_pressed then comes from its sensor of the driver's foot (0x201)
   gm_manual_hold = GET_FLAG(param, GM_PARAM_MANUAL_AUTO_HOLD) && (gm_hw == GM_CAM) && gm_cam_long && gm_sdgm &&
-                   gm_has_acc && !gm_force_ascm && !gm_pedal_long && !enable_gas_interceptor && !GET_FLAG(param, GM_PARAM_EV);
+                   gm_has_acc && !gm_force_ascm && !gm_pedal_long && !GET_FLAG(param, GM_PARAM_EV);
   gm_hold_reset();
+  gm_pedal_seen = false;
+  gm_pedal_rx_us = 0U;
   gm_hold.low_speed = false;
   gm_hold.cruise_active = false;
   gm_hold.pedal = 0U;
@@ -681,7 +735,10 @@ static safety_config gm_init(uint16_t param) {
   }
 
   const bool gm_ev = GET_FLAG(param, GM_PARAM_EV);
-  if (enable_gas_interceptor) {
+  gm_sdgm_pedal = enable_gas_interceptor && gm_sdgm && gm_cam_long && gm_has_acc && !gm_ev;
+  if (gm_sdgm_pedal) {
+    SET_RX_CHECKS(gm_sdgm_pedal_rx_checks, ret);
+  } else if (enable_gas_interceptor) {
     SET_RX_CHECKS(gm_pedal_rx_checks, ret);
   } else if (!gm_has_acc && gm_ev) {
     SET_RX_CHECKS(gm_no_acc_ev_rx_checks, ret);

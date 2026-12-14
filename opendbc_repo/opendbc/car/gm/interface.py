@@ -38,6 +38,7 @@ NON_LINEAR_TORQUE_PARAMS = {
 NEURAL_PARAMS_PATH = os.path.join(BASEDIR, 'torque_data/neural_ff_weights.json')
 
 PEDAL_MSG = 0x201
+TRAVERSE_PEDAL_START_ACCEL = 1.0
 SASCM_MSG = 0x2FF  # StarPilot's SASCM_ADDRESS: seen on the powertrain bus when a SASCM is fitted
 
 class CarInterface(CarInterfaceBase):
@@ -55,9 +56,14 @@ class CarInterface(CarInterfaceBase):
                  ("AcceleratorPedal2", "AcceleratorPedal2"), ("EBCMWheelSpdFront", "FLWheelSpd"),
                  ("EBCMWheelSpdRear", "RLWheelSpd"), ("ECMPRDNL2", "PRNDL2"),
                  ("BCMGeneralPlatformStatus", "ParkBrakeSwActive"))
+      pedal = self.CS.CP.enableGasInterceptorDEPRECATED
+      if pedal:
+        # the driver's gas is the comma pedal's sensor: as fresh as the rest and fault-free, as in the panda (Codex R2)
+        signals += (("GAS_SENSOR", "STATE"),)
       timestamps = self.can_parsers[Bus.pt].ts_nanos
       fresh = all(0 < timestamps.get(msg, {}).get(signal, 0) <= now_nanos and
                   now_nanos - timestamps[msg][signal] <= 500_000_000 for msg, signal in signals)
+      fresh = fresh and (not pedal or self.CS.traverse_pedal_state == 0)
       if fresh:
         hold.update(self.CS.out, self.CS.brake_pedal_position, self.CS.manual_hold_controls_active)
       else:
@@ -150,8 +156,12 @@ class CarInterface(CarInterfaceBase):
 
     useEVTables = Params().get_bool("EVTable")
 
-    # The Malibu ASCM harness keeps the stock ACC only; a 0x201 frame on its bus must not switch it to pedal longitudinal
-    if PEDAL_MSG in fingerprint[0] and candidate not in ASCM_INT_CAR:
+    # The Malibu ASCM harness keeps the stock ACC only; a 0x201 frame on its bus must not switch it to pedal longitudinal.
+    # The Traverse takes its pedal only on its openpilot-long setup (SDGM, alpha long), where the pedal only taps the
+    # accelerator to leave the ECM's ACC standstill (traverse_pedal.py); on the stock ACC the pedal is left alone.
+    traverse_pedal = candidate == CAR.CHEVROLET_TRAVERSE and PEDAL_MSG in fingerprint[0] and alpha_long
+    if PEDAL_MSG in fingerprint[0] and candidate not in ASCM_INT_CAR and \
+       (candidate != CAR.CHEVROLET_TRAVERSE or traverse_pedal):
       ret.enableGasInterceptorDEPRECATED = True
       ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.GAS_INTERCEPTOR.value
     # Bolt ACC with a comma pedal: BoltPedalLongMode 2 runs StarPilot's pedal long (as a CC-only pedal car, never camera
@@ -198,8 +208,8 @@ class CarInterface(CarInterfaceBase):
         ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.HW_CAM_LONG.value
         if candidate == CAR.CHEVROLET_TRAVERSE:
           ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.HW_SDGM.value
-          if not ret.enableGasInterceptorDEPRECATED:
-            ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.MANUAL_AUTO_HOLD.value
+          # With the pedal too: the hold's gas input is then the pedal's sensor of the driver's foot (0x201)
+          ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.MANUAL_AUTO_HOLD.value
 
       if candidate in ALT_ACCS:
         ret.alphaLongitudinalAvailable = False
@@ -426,6 +436,12 @@ class CarInterface(CarInterfaceBase):
       ret.minEnableSpeed = -1.  # engage speed is decided by pcm
       CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
       ret.startAccel = 2.0
+      if traverse_pedal:
+        # Without the pedal 2.0 never moved the car: after an engaged stop the ECM sits in its ACC standstill and ignores
+        # 0x2CB (seven starts in rlogs 000002ea/000002eb, 2026-12-12: gas 1346 sent, wheels still until the driver's
+        # foot). The pedal ends that standstill, so the start now drives the car: the camera cars' 1.0 (gas 673), not the
+        # Traverse's maximum gas.
+        ret.startAccel = TRAVERSE_PEDAL_START_ACCEL
 
     elif candidate == CAR.BUICK_BABYENCLAVE:
       ret.steerActuatorDelay = 0.2
@@ -455,7 +471,8 @@ class CarInterface(CarInterfaceBase):
       CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
       ret.dashcamOnly = True  # Needs steerRatio, tireStiffness, and lat accel factor tuning
 
-    if ret.enableGasInterceptorDEPRECATED:
+    if ret.enableGasInterceptorDEPRECATED and not traverse_pedal:
+      # (the Traverse keeps its SDGM openpilot-long setup above: its own stop/start speeds, no autoResumeSng)
       ret.networkLocation = NetworkLocation.fwdCamera
       ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.HW_CAM.value
       ret.minEnableSpeed = -1

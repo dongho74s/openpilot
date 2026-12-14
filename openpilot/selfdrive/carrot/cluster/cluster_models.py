@@ -552,6 +552,11 @@ class ClusterUiState:
     network_connected: bool = False
     egpu_active: bool = False
     external_compute_label: str = ''
+    # carrotMan's next speed camera (xSpdLimit / xSpdDist / xSpdType) while one is ahead, for layout 3
+    # the safety sign ahead (carrot SDI type, distance, posted limit), display only (layout 3's sign)
+    safety_sign_type: int | None = None
+    safety_sign_distance_m: int | None = None
+    safety_sign_limit_kph: int | None = None
     external_nav_active: bool = False
     vehicle_navi_available: bool = False
     steering_output: float | None = None
@@ -576,6 +581,23 @@ class ClusterUiState:
     route_guidance: HudRouteGuidance | None = None
     # Layout 2's road pill: (label, name) pairs shown in turn, the road the car is on then the destination
     road_labels: tuple[tuple[str, str], ...] = ()
+    # The car's own lamps for layout 2/3's ego: the brake lamp as the car lights it (Traverse BCM 0x140; None when the
+    # car does not report it) and the hazard switch (left/right_signal stay off during hazards)
+    brake_lights: bool | None = None
+    hazard_lights: bool = False
+    # The turn lamps the OBD dongle flashes (obd_control's turn-signal hold, not the lever): the side, None when it
+    # flashes none, and whether it has them lit this moment. cluster_live also folds the side into left/right_signal.
+    obd_turn: str | None = None
+    obd_turn_lit: bool = False
+    # Tail lamps and beams as the car lights them (Traverse BCM 0x140): None when the car does not report them,
+    # else 0 off, 1 tail/parking lamps, 2 low beam, 3 high beam
+    exterior_lamps: int | None = None
+    # Blind-spot zones beyond lit/dark (GM 0x142): "none", "beside", "approaching", "receding" or "leaving", and the
+    # signed closing speed in km/h (+ = coming up from behind), 0 unless approaching or receding
+    left_blindspot_state: str = "none"
+    right_blindspot_state: str = "none"
+    left_blindspot_kph: float = 0.0
+    right_blindspot_kph: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

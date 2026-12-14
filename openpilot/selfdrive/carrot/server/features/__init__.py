@@ -11,6 +11,8 @@ from . import (
   intro,
   mapbox_tokens,
   navigation,
+  obd_high_beam,
+  obd_reverse_lamp,
   params,
   phone_media,
   remote_support,
@@ -51,6 +53,8 @@ def register_all(app: web.Application) -> None:
   viz_can.register(app)
   settings.register(app)
   params.register(app)
+  obd_high_beam.register(app)
+  obd_reverse_lamp.register(app)
   setting_favorites.register(app)
   setting_popular_values.register(app)
   setting_profiles.register(app)

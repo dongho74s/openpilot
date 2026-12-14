@@ -57,9 +57,23 @@ def atlases(tmp_path_factory):
 
 
 def test_all_modern_hangul_syllables_and_common_compatibility_jamo_have_real_glyphs(atlases):
-  coverage = supported(metrics(atlases / "WantedSans-KR-SemiBold.fnt"))
+  coverage = supported(metrics(atlases / "WantedSans-KR-All-SemiBold.fnt"))
   assert set(range(0xAC00, 0xD7A4)) <= coverage
   assert set(range(0x3131, 0x3164)) <= coverage
+
+
+def test_the_always_loaded_korean_atlas_has_ks_x_1001_and_every_translated_character_it_can(atlases):
+  common = supported(metrics(atlases / "WantedSans-KR-SemiBold.fnt"))
+  every = supported(metrics(atlases / "WantedSans-KR-All-SemiBold.fnt"))
+  hangul = {cp for cp in common if 0xAC00 <= cp < 0xD7A4}
+  assert len(hangul) == 2350 and {ord("똠"), ord("햏"), ord("힣")}.isdisjoint(common)
+  assert set(range(0x3131, 0x3164)) <= common
+  translated = set()
+  for po in (FONT_DIR.parents[1] / "selfdrive/ui/translations").glob("*.po"):
+    translated |= set(map(ord, po.read_text(encoding="utf-8")))
+  # Whatever the full atlas has of the UI's own strings, the always-loaded one has too.
+  assert translated & every <= common
+  assert common < every
 
 
 def test_unsupported_jamo_and_ui_symbols_have_real_unifont_glyphs(atlases):
@@ -72,13 +86,15 @@ def test_unsupported_jamo_and_ui_symbols_have_real_unifont_glyphs(atlases):
 
 def test_generated_atlas_face_and_size_and_texture_budget(atlases):
   from PIL import Image
-  for stem, size in (("WantedSans-SemiBold", 200), ("WantedSans-KR-SemiBold", 48)):
+  for stem, size in (("WantedSans-SemiBold", 200), ("WantedSans-KR-SemiBold", 48), ("WantedSans-KR-All-SemiBold", 48)):
     first_line = (atlases / f"{stem}.fnt").read_text().splitlines()[0]
     assert f'face="{stem}"' in first_line
     assert f"size=-{size} " in first_line
-  with Image.open(atlases / "WantedSans-KR-SemiBold.png") as image:
+  with Image.open(atlases / "WantedSans-KR-All-SemiBold.png") as image:
     assert max(image.size) <= 8192
     assert image.width * image.height <= 8192 * 8192  # Previous KaiGen atlas.
+  with Image.open(atlases / "WantedSans-KR-SemiBold.png") as image:
+    assert image.width * image.height <= 4096 * 2048  # Always on the GPU: a quarter of the full atlas.
 
 
 def font_tables(path):
@@ -122,6 +138,7 @@ def test_real_atlas_coverage_selects_consistent_measure_and_draw_fonts(atlases):
                                    recs=[SimpleNamespace(width=e["width"], height=e["height"]) for e in entries])
   app = SimpleNamespace(_font_coverage={}, font=fonts.__getitem__, has_font=lambda w: w in fonts)
   app.font_supports_text = lambda f, t: scope["font_supports_text"](app, f, t)
+  app.font_weight_supports_text = lambda w, t: app.has_font(w) and app.font_supports_text(app.font(w), t)
   scope["gui_app"] = app
   import sys
   with pytest.MonkeyPatch.context() as patch:

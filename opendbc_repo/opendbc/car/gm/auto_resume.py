@@ -51,6 +51,7 @@ class GMAutoResume:
     self.lead_distance = float('inf')
     self.lead_vrel = 0.0
     self.start_guard_hold = False
+    self.plan_frame = -1  # the controller frame refresh_plan() last read the plan in
 
   def _update_params(self):
     self.cruiseDelay_time = self.params_.get_float("CruiseDelay") * 0.01
@@ -64,6 +65,12 @@ class GMAutoResume:
     # 끄기 요청(음수)이 켜기 요청보다 우선
     if activate_cruise < 0 or (activate_cruise > 0 and self._activate_latch >= 0):
       self._activate_latch = activate_cruise
+
+  def refresh_plan(self, frame):
+    """Reads the newest radarState and longitudinalPlan now; update() in the same frame keeps this reading, so the
+    pedal tap and AutoResume decide on the same start guard (Codex review 2026-12-13 R2)."""
+    self._update_lead()
+    self.plan_frame = frame
 
   def _update_lead(self):
     try:
@@ -90,7 +97,8 @@ class GMAutoResume:
     self._activate_latch = 0
     if frame % 100 == 0:
       self._update_params()
-    self._update_lead()
+    if self.plan_frame != frame:
+      self._update_lead()
 
     auto_cruise_enabled = self.auto_cruise_enabled
     auto_resume_enabled = self.auto_resume_enabled

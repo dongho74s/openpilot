@@ -167,6 +167,36 @@ Why: in Bolt ACC w Pedal logs of 2026-12-04 (00000065--2eb3873d9b--91 and 92, 00
 
 Recomputed on five decelerations of the same logs (without the controller's own response), `1` makes the deceleration target reach the same values usually 0.1-0.2 s earlier (0.6 s at most), with the strongest deceleration and the end of the stop unchanged. With the prefill of `2` the friction brake reaches 10 0.2-0.6 s earlier and 20 0-0.2 s earlier. Changes apply within about one second, including while driving. Not yet checked in a real car; in particular, whether the light prefill actually shortens the brake's bite has not been shown in a log.
 
+<a id="traverse-pedal-tap"></a>
+### `TraversePedalTap` · Pedal tap out of the stop hold (Traverse)
+
+Only for a Traverse (SDGM camera harness, openpilot longitudinal) with a comma pedal (gas interceptor). Without a pedal, or on the stock ACC, it does nothing (user request 2026-12-13).
+
+- Default `18`, range `0-60`, step `2`. `0` turns it off.
+- The value counts in the ECM's accelerator reading (`AcceleratorPedal2`, 0-254, 254 = floored). `18` is about 7 %, a light touch. The maximum `60` is about 23 %, and the panda refuses any deeper command (beyond about 28 %).
+- It raises both pedal sensor signals together, as a real press does. The high one (APP D, pedal command bytes 2-3) goes `50 + value × 6.5` output counts above where the pedal is resting now, and the low one (APP E, bytes 0-1) is half of that. The resting value is learned continuously from the pedal's sensor report (0x201) while the foot is off; until it is learned after ignition, it does not press.
+- After a stop made while engaged, when openpilot starts (starting) while the car is in its ACC standstill (ECM cruise state 4) with the wheels fully still, it presses the accelerator at this strength. While it presses, openpilot's gas command is emptied and the brake is released. Once the standstill ends it stops pressing, and openpilot carries on with the start.
+- At most 1 s from the first press (and no more than 25 commands) per stop. A start that goes back to stopping at the same stop uses only what is left, and once the standstill has ended it does not press again at that stop. If the standstill does not end, the driver's foot starts the car. The next stop made while engaged gets its own second.
+- It does not press after engaging at a standstill, or when engagement dropped and came back during the stop (the driver starts the car).
+- It never presses with the driver's gas or brake, during auto hold (manual hold) or soft hold, while the planner holds a start at a red light, while openpilot is still stopping, or while the car is not seen as stopped (either rear wheel turning faster than about 0.3 km/h).
+- It does not press when the pedal reports a fault (a non-zero state in its sensor message 0x201), sends a sensor message too short to carry its state, or its sensor message has been missing for more than 0.25 s. The panda blocks the pedal command (0x200) under the same conditions.
+- With a pedal, the start acceleration (`startAccel`) goes from 2.0 to 1.0. 2.0 is the Traverse's maximum gas (1346), which never moved the car before because of the standstill, and would launch hard. For the same reason `AutoEngage` 2's start gas pulse (`AccelForce`) is not sent with a pedal.
+- Auto hold stays available with a pedal; its gas input is the pedal's sensor (0x201), and the hold ends once that sensor has been missing for more than 0.5 s or reports a fault (the panda also refuses the hold brake).
+- A new value applies within about 0.5 s without a reboot. A newly fitted pedal is found from the next ignition; the panda firmware changes, so the first boot after the update reflashes the panda.
+
+Why: in Traverse rlogs from 2026-12-12 (000002ea, 000002eb, seven engaged stops), the ECM cruise state stayed 4 (standstill) after the stop. openpilot sent maximum gas (1346) with the brake released, yet the car stayed still until the driver pressed the accelerator 0.5-1.2 s later (the ECM went to 1 0.1 s after the press). A synthesized RES does not reach the ECM through the SDGM, so the pedal taps the accelerator instead, as on the Bolt.
+
+The panda changed too. With a pedal it waited for the EV regen paddle message (0xBD), which the Traverse never sends, so it would have taken controls away every second. The Traverse SDGM now adds only the pedal message (0x201) to its usual checks.
+
+<a id="traverse-pedal-gas"></a>
+**Pedal firmware and the driver's gas (2026-12-13)**
+
+The pedal as fitted ran BearTech's Bolt firmware, which sent the Traverse's sensor voltages up by about 1.67×. The ECM therefore read a slight press with the foot off (the car gained speed on its own), a light press gave strong acceleration, and a full press overflowed, setting P2122, P2123 and P2128 with reduced engine power. Only the firmware's calibration numbers were changed for the Traverse and the pedal reflashed (signature and all other code as before); it now passes both sensors through at the stock voltages (rest 0.94 V / 0.45-0.47 V, floored 4.12 V / 2.04 V against the stock 4.14 V / 2.06 V).
+
+The pedal's sensor report (0x201) now rests at a two-channel average of about 425 (445 at most measured). The old threshold of 550 would need about 8 % pedal, so on the Traverse pedal an average above `480` is the driver's foot: 35 above the highest resting value, and below every measured press at the moment the ECM first saw it (an average of 525 or more). openpilot and the panda use the same threshold. Other cars' pedal thresholds (550, the Bolt ACC's 595) are unchanged.
+
+Not yet verified on the road (the firmware calibration and the sensor voltages were checked with the engine off). On the first drive check: that the pedal is found (no cruise fault or "controls unavailable" after ignition), that engaging with the foot off does not disengage at once, that a light press disengages, that the car starts without your foot when the car ahead leaves after an engaged stop, and that the start is neither too hard nor too soft. If it does not start, raise `TraversePedalTap` to `24` or `30`.
+
 <a id="canfd-stopping"></a>
 ### CANFD stopping control
 

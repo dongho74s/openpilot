@@ -997,6 +997,11 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   flex-direction: column;
   align-items: stretch;
   gap: var(--carrot-stage-control-gap);
+  /* A short stage (a phone on its side, the lamp buttons on) wraps the stack into a second column to the left instead
+     of pushing its top buttons out of sight. */
+  max-height: calc(100% - 28px);
+  flex-wrap: wrap-reverse;
+  align-content: flex-end;
   padding: 0;
   border: 0;
   isolation: isolate;
@@ -1253,3 +1258,200 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   animation: record-blink 1s steps(1, end) infinite;
 }
 
+
+
+/* High-beam flash button (setting ObdHighBeamButton, Traverse OBD dongle): top of the stage control stack, blue like
+   the cluster's high-beam telltale. Live drive only: hidden in replay. */
+.carrot-stage__controlBtn--beam {
+  order: 0;
+  height: 56px;
+  min-height: 56px;
+  flex-basis: 56px;
+  padding: 0;
+  border-color: color-mix(in srgb, #4d8dff 62%, rgba(255, 255, 255, 0.18));
+  background: color-mix(in srgb, #4d8dff 14%, var(--md-surface-cont-h));
+  color: #7fb0ff;
+}
+
+.carrot-stage__controlBtn--beam[hidden],
+.carrot-stage.is-replay .carrot-stage__controlBtn--beam {
+  display: none;
+}
+
+.carrot-stage__controlBtn--beam svg {
+  width: 32px;
+  height: 32px;
+}
+
+.carrot-stage__beamLamp {
+  fill: currentColor;
+}
+
+.carrot-stage__beamRays {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+.carrot-stage__controlBtn--beam.is-firing {
+  border-color: #8fb8ff;
+  background: #2f6fff;
+  color: #fff;
+  animation: carrot-beam-blink 0.2s steps(1, end) 5;
+}
+
+/* High beam held (ObdHighBeamLamp): lit blue when obd_control reports it on, pulsing while switched on, not lit yet. */
+.carrot-stage__controlBtn--beamLamp.is-on {
+  border-color: #8fb8ff;
+  background: #2f6fff;
+  color: #fff;
+  box-shadow: 0 0 18px 4px rgba(90, 150, 255, 0.5);
+}
+
+.carrot-stage__controlBtn--beamLamp.is-pending {
+  border-color: #8fb8ff;
+  animation: carrot-beam-pending 1.1s ease-in-out infinite;
+}
+
+@keyframes carrot-beam-pending {
+  50% {
+    box-shadow: 0 0 14px 3px rgba(90, 150, 255, 0.5);
+  }
+}
+
+@keyframes carrot-beam-blink {
+  0% {
+    box-shadow: 0 0 22px 8px rgba(90, 150, 255, 0.7);
+  }
+  50% {
+    background: color-mix(in srgb, #4d8dff 14%, var(--md-surface-cont-h));
+    color: #7fb0ff;
+    box-shadow: none;
+  }
+}
+
+/* "×5" on the five-flash buttons */
+.carrot-stage__controlBtn--beam,
+.carrot-stage__controlBtn--reverse {
+  position: relative;
+}
+
+.carrot-stage__lampBadge {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: currentColor;
+  pointer-events: none;
+}
+
+.carrot-stage__controlBtn--beam.is-error {
+  animation: carrot-beam-shake 0.3s;
+}
+
+@keyframes carrot-beam-flash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(90, 150, 255, 0.9);
+  }
+  55% {
+    box-shadow: 0 0 22px 8px rgba(90, 150, 255, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(90, 150, 255, 0);
+  }
+}
+
+@keyframes carrot-beam-shake {
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}
+
+/* Reverse-lamp button (setting ObdReverseButton, Traverse OBD dongle): under the high-beam button, white like the lamps.
+   Lit when obd_control reports them on, pulsing while switched on but not lit yet. Live drive only: hidden in replay. */
+.carrot-stage__controlBtn--reverse {
+  order: 0;
+  height: 56px;
+  min-height: 56px;
+  flex-basis: 56px;
+  padding: 0;
+  border-color: rgba(255, 255, 255, 0.34);
+  background: color-mix(in srgb, #ffffff 6%, var(--md-surface-cont-h));
+  color: #e9edf3;
+}
+
+.carrot-stage__controlBtn--reverse[hidden],
+.carrot-stage.is-replay .carrot-stage__controlBtn--reverse {
+  display: none;
+}
+
+.carrot-stage__controlBtn--reverse svg {
+  width: 32px;
+  height: 32px;
+}
+
+.carrot-stage__reverseLamp,
+.carrot-stage__reverseR,
+.carrot-stage__reverseRays {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.carrot-stage__reverseRays {
+  stroke-width: 2.4;
+  opacity: 0.45;
+}
+
+.carrot-stage__controlBtn--reverse.is-on {
+  border-color: #ffffff;
+  background: #f4f6fa;
+  color: #15181d;
+  box-shadow: 0 0 18px 4px rgba(255, 255, 255, 0.45);
+}
+
+.carrot-stage__controlBtn--reverse.is-on .carrot-stage__reverseRays {
+  opacity: 1;
+}
+
+.carrot-stage__controlBtn--reverse.is-pending {
+  border-color: #ffffff;
+  animation: carrot-reverse-pending 1.1s ease-in-out infinite;
+}
+
+.carrot-stage__controlBtn--reverse.is-error {
+  animation: carrot-beam-shake 0.3s;
+}
+
+.carrot-stage__controlBtn--reverseBlink.is-firing {
+  border-color: #ffffff;
+  background: #f4f6fa;
+  color: #15181d;
+  animation: carrot-reverse-blink 0.2s steps(1, end) 5;
+}
+
+@keyframes carrot-reverse-blink {
+  0% {
+    box-shadow: 0 0 18px 4px rgba(255, 255, 255, 0.5);
+  }
+  50% {
+    background: color-mix(in srgb, #ffffff 6%, var(--md-surface-cont-h));
+    color: #e9edf3;
+    box-shadow: none;
+  }
+}
+
+@keyframes carrot-reverse-pending {
+  50% {
+    box-shadow: 0 0 14px 3px rgba(255, 255, 255, 0.4);
+  }
+}

@@ -20,6 +20,7 @@ OPENPILOT_ROOT = CARROT_DIR.parents[1]
 HUD_PARAM = "ClusterHud"
 HUD_DEBUG_PARAM = "ClusterHudDebug"
 HUD_ENCODER_PARAM = "ClusterHudEncoder"
+HUD_FPS_PARAM = "ClusterHudFps"
 HUD_ORIENTATION_PARAM = "ClusterHudOrientation"
 IS_ONROAD_PARAM = "IsOnroad"
 RETRY_INTERVAL_S = 5.0
@@ -131,6 +132,14 @@ def _hud_output_allowed(params: Params) -> bool:
 
 def _hud_output_off_reason(params: Params) -> str:
     return f"{HUD_DEBUG_PARAM}=0 and {IS_ONROAD_PARAM}=0"
+
+
+def _read_hud_fps(params: Params) -> int | None:
+    """ClusterHudFps as stored; only compared to notice a change (the HUD itself clamps it to 5-30)."""
+    try:
+        return int(params.get_int(HUD_FPS_PARAM))
+    except Exception:
+        return None
 
 
 def _read_encoder_mode(params: Params) -> int:
@@ -573,6 +582,7 @@ def main() -> None:
         hud_mode = _read_hud_mode(params)
         encoder_mode = _read_encoder_mode(params)
         orientation = _read_orientation(params)
+        hud_fps = _read_hud_fps(params)
         expected_product_id = product_id_for_hud_mode(hud_mode)
         if expected_product_id is None:
             print(f"[cluster_autorun] {HUD_PARAM}={hud_mode}; stopping cluster HUD", flush=True)
@@ -627,16 +637,18 @@ def main() -> None:
             next_hud_mode = _read_hud_mode(params)
             next_encoder_mode = _read_encoder_mode(params)
             next_orientation = _read_orientation(params)
+            next_hud_fps = _read_hud_fps(params)
             if (
                 next_hud_mode != hud_mode
                 or next_encoder_mode != encoder_mode
                 or (next_orientation is not None and next_orientation != orientation)
+                or next_hud_fps != hud_fps  # an H264 HUD exits to re-open its encoder at the new rate
             ):
                 print(
                     f"[cluster_autorun] HUD setting changed "
                     f"mode {hud_mode}->{next_hud_mode}, "
                     f"encoder {encoder_mode}->{next_encoder_mode}, "
-                    f"orientation {orientation}->{next_orientation}; rechecking",
+                    f"orientation {orientation}->{next_orientation}, fps {hud_fps}->{next_hud_fps}; rechecking",
                     flush=True,
                 )
                 continue

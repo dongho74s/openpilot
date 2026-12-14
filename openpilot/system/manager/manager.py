@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import datetime
+import gc
 import importlib
 import os
 import signal
@@ -22,7 +23,7 @@ from openpilot.system.wayon_shutdown_notice import notify_automatic_shutdown
 from openpilot.system.manager.camera_config import configure_wide_camera
 from openpilot.selfdrive.monitoring.config import configure_monitoring
 from openpilot.system.manager.helpers import unblock_stdout, write_onroad_params, save_bootlog
-from openpilot.system.manager.process import ensure_running
+from openpilot.system.manager.process import ensure_running, start_forkserver, wait_forkserver
 from openpilot.system.manager.process_config import managed_processes, rc2_drive, controls_engaged
 from openpilot.system.manager.update_status import UpdateStatus
 from openpilot.system.manager.xiaoge_startup import XiaogeStartupGate
@@ -138,9 +139,22 @@ def manager_init() -> UpdateStatus:
                        dirty=build_metadata.openpilot.is_dirty,
                        device=HARDWARE.get_device_type())
 
+  # spawn=True daemons are forked from the forkserver (process.py). It preloads them while the manager preimports below,
+  # and starts after the environment above: its children get the environment it was started with.
+  start_forkserver(['openpilot.system.manager.forkserver_preload'])
+
   # preimport all processes
   for p in managed_processes.values():
     p.prepare()
+
+  # Forked children share the preimported modules copy-on-write, but the first full collection in a child writes to
+  # every object it scans and so copies them all: hardwared, carrot_navi and modem grew from ~6 to 45-60 MB private
+  # each over a day (comma 4, 2026-12-13). Frozen objects are never scanned; one fork test copied 1 MB instead of 47.
+  gc.collect()
+  gc.freeze()
+
+  # Bounded: without an answer the daemons spawn as before, rather than a start blocking the manager on it
+  wait_forkserver()
 
   return update_status
 

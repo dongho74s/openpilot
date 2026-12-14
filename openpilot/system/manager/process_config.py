@@ -178,6 +178,17 @@ def not_long_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
 def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
 
+def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # Runs onroad on a Traverse while a setting is on (and ObdControl, the master switch, is on), and afterwards until
+  # the lamps it drove are confirmed handed back.
+  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TRAVERSE, TURN_PATH, control_on
+  traverse = started and getattr(CP, "carFingerprint", "") == TRAVERSE
+  wanted = traverse and control_on(params) and (any(params.get_bool(k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
+                                                          "ObdHighBeamButton", "ObdLightShow", "ObdReverseLamp",
+                                                          "ObdHighBeamLamp", "ObdReverseButton")) or
+                         params.get_int("ObdLampTest") > 0)
+  return wanted or any(os.path.isfile(p) for p in (LIT_PATH, TURN_PATH, SHOW_PATH))
+
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
@@ -346,6 +357,7 @@ procs = [
 
   PythonProcess("carrot_server", "openpilot.selfdrive.carrot.carrot_server", always_run, enabled=not CARROT_WEB_EXTERNAL),
   PythonProcess("carrot_bluetooth", "openpilot.selfdrive.carrot.bluetooth.daemon", always_run, enabled=TICI, restart_if_crash=True),
+  PythonProcess("obd_control", "openpilot.selfdrive.carrot.obd_control", obd_control, enabled=TICI, restart_if_crash=True, spawn=True),
   PythonProcess("cweb_push", "openpilot.selfdrive.carrot.cweb_push", always_run, enabled=not PC),
   PythonProcess("carrot_cluster", "openpilot.selfdrive.carrot.cluster_autorun", enable_cluster_hud, restart_if_crash=True),
 

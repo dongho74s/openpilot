@@ -256,9 +256,18 @@ class AlertRenderer(Widget):
       icon_margin_x = 2
       icon_margin_y = 5
 
-    elif event_name in ('laneChangeBlocked', 'laneChangeFastCar'):
+    elif event_name in ('laneChangeBlocked', 'laneChangeFastCar', 'laneChangeBsmAbort'):
       CS = ui_state.sm['carState']
-      if CS.leftBlinker:
+      # the turn-back points at the side it turned back from, whatever the lamps show now
+      abort_side = 'none'
+      if event_name == 'laneChangeBsmAbort':
+        try:
+          abort_side = str(ui_state.sm['modelV2'].meta.laneChangeBsmAbort)
+        except (KeyError, AttributeError):
+          pass
+      if abort_side in ('left', 'right'):
+        icon_side = IconSide.left if abort_side == 'left' else IconSide.right
+      elif CS.leftBlinker:
         icon_side = IconSide.left
       elif CS.rightBlinker:
         icon_side = IconSide.right
@@ -368,7 +377,7 @@ class AlertRenderer(Widget):
       bg_height = small_alert_height
     elif event_name == 'clampSteerActive':
       bg_height = small_alert_height
-    elif event_name in ('laneChangeBlocked', 'laneChangeFastCar'):
+    elif event_name in ('laneChangeBlocked', 'laneChangeFastCar', 'laneChangeBsmAbort'):
       bg_height = medium_alert_height
     else:
       bg_height = int(self._rect.height)

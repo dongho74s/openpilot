@@ -106,12 +106,13 @@ def korean_renderer(renderer):
   """Run real fallback, measurement, wrapping and labels with distinct font widths."""
   scope = renderer.namespace
   weights = scope["FontWeight"]
-  weights.DISPLAY, weights.KOREAN, weights.UNIFONT = 1, 1, 2
+  weights.DISPLAY, weights.KOREAN, weights.KOREAN_ALL, weights.UNIFONT = 1, 1, 1, 2
   normal = SimpleNamespace(texture=SimpleNamespace(id=1), advance=10, baseSize=20, glyphCount=95, glyphPadding=0)
   display = SimpleNamespace(texture=SimpleNamespace(id=2), advance=20, baseSize=20, glyphCount=12000, glyphPadding=0)
   app = scope["gui_app"]
   app.font = lambda weight: display if weight == weights.DISPLAY else normal
   app.has_font = lambda weight: True
+  app.font_weight_supports_text = lambda w, t: app.has_font(w) and app.font_supports_text(app.font(w), t)
   language = SimpleNamespace(value="en")
   scope.update(re=re, BIG_UI=True, multilang=SimpleNamespace(requires_unifont=lambda: language.value == "ko"))
   tree = ast.parse((UI_DIR / "lib/application.py").read_text(encoding="utf-8"))

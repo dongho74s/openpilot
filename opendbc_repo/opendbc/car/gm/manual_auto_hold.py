@@ -11,11 +11,13 @@ HOLD_SPEED = 0.05
 
 
 def manual_hold_supported(CP):
+  # A comma pedal (GAS_INTERCEPTOR) is fine: it only taps the accelerator while engaged (traverse_pedal.py), and the
+  # hold's gas input is then the pedal's sensor of the driver's foot, in the panda as here.
   required = GMSafetyFlags.HW_CAM | GMSafetyFlags.HW_CAM_LONG | GMSafetyFlags.HW_SDGM | GMSafetyFlags.MANUAL_AUTO_HOLD
   incompatible = (GMSafetyFlags.CC_LONG | GMSafetyFlags.NO_ACC | GMSafetyFlags.PEDAL_LONG |
-                  GMSafetyFlags.GAS_INTERCEPTOR | GMSafetyFlags.HW_ASCM_LONG | GMSafetyFlags.EV)
+                  GMSafetyFlags.HW_ASCM_LONG | GMSafetyFlags.EV)
   return (CP.carFingerprint == CAR.CHEVROLET_TRAVERSE and CP.openpilotLongitudinalControl and
-          not CP.enableGasInterceptorDEPRECATED and bool(CP.safetyConfigs) and
+          bool(CP.safetyConfigs) and
           (CP.safetyConfigs[0].safetyParam & required) == required and
           not CP.safetyConfigs[0].safetyParam & incompatible)
 

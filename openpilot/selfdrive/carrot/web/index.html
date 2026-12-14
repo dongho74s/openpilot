@@ -298,7 +298,15 @@
 
       <div class="tools-scroll-stack">
         <header class="tools-head">
-          <h2 id="toolsHeadTitle" class="tools-head__title">Tools</h2>
+          <div class="tools-head__top">
+            <h2 id="toolsHeadTitle" class="tools-head__title">Tools</h2>
+            <button id="btnToolsPower" class="tools-head__power" type="button" aria-label="Power" title="Power">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M12 3v8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+                <path d="M7.05 6.1a7.5 7.5 0 1 0 9.9 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
           <div class="muted" id="toolsMeta">-</div>
           <div id="toolsProgress" class="tools-progress" hidden aria-hidden="true">
             <div id="toolsProgressBar" class="tools-progress__bar"></div>
@@ -852,6 +860,36 @@
           </label>
           <button id="btnAutoOvertakeToggle" class="carrot-stage__controlBtn carrot-stage__controlBtn--feature carrot-stage__controlBtn--overtake" type="button" aria-pressed="false" aria-label="자동추월">자동추월</button>
           <button id="btnShockToggle" class="carrot-stage__controlBtn carrot-stage__controlBtn--feature carrot-stage__controlBtn--shock" type="button" aria-pressed="false" aria-label="주차 충격 감지">충격감지</button>
+          <!-- 하이빔 켜기·끄기와 5번 깜빡이기(설정 ObdHighBeamButton, 트래버스 OBD 동글): 설정이 켜져 있을 때만 보임 -->
+          <button id="btnObdHighBeamLamp" class="carrot-stage__controlBtn carrot-stage__controlBtn--beam carrot-stage__controlBtn--beamLamp" type="button" hidden aria-pressed="false" aria-label="하이빔 켜기" title="하이빔 켜기">
+            <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+              <path class="carrot-stage__beamLamp" d="M17 8c6 0 10 3.6 10 8s-4 8-10 8c-1.2 0-2-.8-2-2V10c0-1.2.8-2 2-2z"/>
+              <path class="carrot-stage__beamRays" d="M4 10h8M4 14h8M4 18h8M4 22h8"/>
+            </svg>
+          </button>
+          <button id="btnObdHighBeam" class="carrot-stage__controlBtn carrot-stage__controlBtn--beam" type="button" hidden aria-label="하이빔 5번 깜빡이기" title="하이빔 5번 깜빡이기">
+            <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+              <path class="carrot-stage__beamLamp" d="M17 8c6 0 10 3.6 10 8s-4 8-10 8c-1.2 0-2-.8-2-2V10c0-1.2.8-2 2-2z"/>
+              <path class="carrot-stage__beamRays" d="M4 10h8M4 14h8M4 18h8M4 22h8"/>
+            </svg>
+            <span class="carrot-stage__lampBadge" aria-hidden="true">×5</span>
+          </button>
+          <!-- 리버스 하이빔(후진등) 켜기·끄기와 5번 깜빡이기(설정 ObdReverseButton, 트래버스 OBD 동글): 설정이 켜져 있을 때만 보임 -->
+          <button id="btnObdReverse" class="carrot-stage__controlBtn carrot-stage__controlBtn--reverse" type="button" hidden aria-pressed="false" aria-label="리버스 하이빔 켜기" title="리버스 하이빔 켜기">
+            <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+              <rect class="carrot-stage__reverseLamp" x="15" y="6" width="13" height="20" rx="3"/>
+              <path class="carrot-stage__reverseR" d="M19 21V11h3.6a2.9 2.9 0 0 1 0 5.8H19M22.4 16.8L25 21"/>
+              <path class="carrot-stage__reverseRays" d="M4 10.5l7 1.8M3.5 16h7.5M4 21.5l7-1.8"/>
+            </svg>
+          </button>
+          <button id="btnObdReverseBlink" class="carrot-stage__controlBtn carrot-stage__controlBtn--reverse carrot-stage__controlBtn--reverseBlink" type="button" hidden aria-label="리버스 하이빔 5번 깜빡이기" title="리버스 하이빔 5번 깜빡이기">
+            <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+              <rect class="carrot-stage__reverseLamp" x="15" y="6" width="13" height="20" rx="3"/>
+              <path class="carrot-stage__reverseR" d="M19 21V11h3.6a2.9 2.9 0 0 1 0 5.8H19M22.4 16.8L25 21"/>
+              <path class="carrot-stage__reverseRays" d="M4 10.5l7 1.8M3.5 16h7.5M4 21.5l7-1.8"/>
+            </svg>
+            <span class="carrot-stage__lampBadge" aria-hidden="true">×5</span>
+          </button>
           <button id="btnWebSound" class="carrot-stage__controlBtn carrot-stage__controlBtn--sound" type="button" aria-label="Web sound">Sound</button>
           <button id="btnCarrotReplaySpeed" class="carrot-stage__controlBtn carrot-stage__controlBtn--replay-speed" type="button" aria-label="Replay speed" hidden>1×</button>
           <button id="btnDisplayModeCycle" class="carrot-stage__controlBtn carrot-stage__controlBtn--display" type="button" aria-label="Display mode">Normal</button>
@@ -1127,6 +1165,7 @@
   <script src="/js/realtime/vision_webgl2.js"></script>
   <script src="/js/realtime/drive_content_intro.js"></script>
   <script src="/js/realtime/home_drive.js"></script>
+  <script src="/js/pages/obd_lamps.js"></script>
   <!-- 인트로 무대. 최초 1회만 쓰이며, 서버가 shouldShow 로 판단한다. -->
   <div class="intro" id="introDeck" hidden></div>
   <div class="intro-curtain" id="introCurtain"></div>

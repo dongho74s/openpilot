@@ -1,0 +1,65 @@
+"""The turn lamps the OBD dongle flashes (obd_control's turn-signal hold), for the HUD's turn signals.
+
+obd_control drives the Traverse's turn lamps itself over Bluetooth (BCM CPID 02) to keep a lane change signalled after
+the lever is let go. Those flashes never reach carState (the BCM's own turn-signal state, 0x140, stays off), so the HUD
+reads them from obd_control's status file: the side it flashes ("turn") and whether it has the lamps lit this moment
+("flash"). The file is written atomically on every change, stamped with time.monotonic ("mono", one clock for every
+process on the device), so a flashing side rewrites it each edge; one not rewritten for OBD_STATUS_MAX_AGE_S
+(obd_control stopped, the file left from before) counts as no flash.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import replace
+
+OBD_STATUS_PATH = "/dev/shm/obd-control.json"
+OBD_STATUS_MAX_AGE_S = 2.0    # a flash edge goes out every 0.35-0.4 s; a request waits up to 1 s for its answer
+OBD_STATUS_READ_S = 0.05      # the HUD draws ~10-30 frames a second: stat the file at most this often
+
+
+class ObdTurnReader:
+  def __init__(self, path: str = OBD_STATUS_PATH, mono=time.monotonic) -> None:
+    self.path, self.mono = path, mono
+    self.next_read = 0.0
+    self.mtime_ns: int | None = None
+    self.side: str | None = None
+    self.lit = False
+    self.stamp = -1e9
+    self.value: tuple[str | None, bool] = (None, False)
+
+  def read(self) -> tuple[str | None, bool]:
+    """(side the dongle flashes or None, lit now)."""
+    now = self.mono()
+    if now < self.next_read:
+      return self.value
+    self.next_read = now + OBD_STATUS_READ_S
+    try:
+      mtime_ns = os.stat(self.path).st_mtime_ns
+    except OSError:
+      self.mtime_ns, self.value = None, (None, False)
+      return self.value
+    if mtime_ns != self.mtime_ns:
+      self.mtime_ns = mtime_ns
+      try:
+        with open(self.path) as f:
+          status = json.load(f)
+        side = status.get("turn")
+        self.side = side if side in ("left", "right") else None
+        self.lit = bool(status.get("flash"))
+        self.stamp = float(status["mono"])
+      except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        self.side, self.lit, self.stamp = None, False, -1e9
+    fresh = 0.0 <= now - self.stamp <= OBD_STATUS_MAX_AGE_S
+    self.value = (self.side, self.lit) if fresh and self.side is not None else (None, False)
+    return self.value
+
+
+def with_obd_turn(state, side: str | None, lit: bool):
+  """The state with the dongle's flashing side folded into the turn signals (every layout shows it as a signal on)
+  and its lamp phase in obd_turn / obd_turn_lit (TurnFlasher draws that side lit exactly then)."""
+  if side is None:
+    return state if state.obd_turn is None and not state.obd_turn_lit else replace(state, obd_turn=None, obd_turn_lit=False)
+  return replace(state, obd_turn=side, obd_turn_lit=lit,
+                 left_signal=state.left_signal or side == "left", right_signal=state.right_signal or side == "right")

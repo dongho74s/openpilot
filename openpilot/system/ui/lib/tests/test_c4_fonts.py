@@ -12,7 +12,8 @@ from openpilot.system.ui.lib.tests.test_raylib_text import UI_DIR, load_definiti
 
 
 def application_scope(big=False, font_dir=Path("/nonexistent/fonts")):
-  scope = {"BIG_UI": big, "StrEnum": StrEnum, "rl": SimpleNamespace(Font=object), "Path": Path,
+  # pyray's Font is a constructor function, not a class: annotations like `rl.Font | None` must fail here as on the device
+  scope = {"BIG_UI": big, "StrEnum": StrEnum, "rl": SimpleNamespace(Font=lambda *a: None), "Path": Path,
            "FONT_SOURCE_EXTS": (".ttf", ".otf"), "WANTED_SOURCE": font_dir / "wanted" / "WantedSans-SemiBold.ttf"}
   path = UI_DIR / "lib/application.py"
   load_definitions(path, scope, {"FontWeight", "font_fallback"})
@@ -22,6 +23,13 @@ def application_scope(big=False, font_dir=Path("/nonexistent/fonts")):
   methods = [n for n in app.body if isinstance(n, ast.FunctionDef) and n.name in names]
   exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"), scope)
   return scope
+
+
+def lazy_fonts(scope):
+  tree = ast.parse((UI_DIR / "lib/application.py").read_text())
+  node = next(n for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "LAZY_FONTS" for t in n.targets))
+  exec(compile(ast.Module(body=[node], type_ignores=[]), "application.py", "exec"), scope)
+  return scope["LAZY_FONTS"]
 
 
 def font(texture_id, chars, empty=""):
@@ -42,6 +50,7 @@ def fonts(monkeypatch):
   loaded = {weights.NORMAL: normal, weights.KOREAN: korean, weights.UNIFONT: unifont}
   app = SimpleNamespace(_font_coverage={}, has_font=lambda w: w in loaded, font=loaded.__getitem__)
   app.font_supports_text = lambda f, t: scope["font_supports_text"](app, f, t)
+  app.font_weight_supports_text = lambda w, t: app.has_font(w) and app.font_supports_text(app.font(w), t)
   scope["gui_app"] = app
   monkeypatch.setitem(sys.modules, "openpilot.system.ui.lib.emoji", SimpleNamespace(
     find_emoji=lambda t: [(m.start(), m.end(), m.group()) for m in re.finditer("🙂", t)]))
@@ -52,7 +61,10 @@ def test_c4_all_text_roles_share_wanted_sans_semibold_and_load_only_three_atlase
   weights = application_scope()["FontWeight"]
   for role in ("NORMAL", "MEDIUM", "BOLD", "SEMI_BOLD", "PRETENDARD", "DISPLAY", "DISPLAY_REGULAR", "ROMAN"):
     assert getattr(weights, role) == "WantedSans-SemiBold.fnt"
-  assert {w.value for w in weights} == {"WantedSans-SemiBold.fnt", "WantedSans-KR-SemiBold.fnt", "unifont.fnt"}
+  assert {w.value for w in weights} == {"WantedSans-SemiBold.fnt", "WantedSans-KR-SemiBold.fnt",
+                                        "WantedSans-KR-All-SemiBold.fnt", "unifont.fnt"}
+  scope = application_scope()
+  assert set(lazy_fonts(scope)) == {weights.KOREAN_ALL, weights.UNIFONT}   # startup loads the other two
 
 
 def test_big_ui_keeps_existing_fonts():
@@ -62,7 +74,10 @@ def test_big_ui_keeps_existing_fonts():
   assert w.SEMI_BOLD == "Inter-SemiBold.fnt"
   assert w.BOLD == "Inter-Bold.fnt"
   assert w.DISPLAY == w.KOREAN == "KaiGenGothicKR-Bold.fnt"
+  assert w.KOREAN_ALL is w.KOREAN   # an alias: the big UI has no separate full-Hangul atlas to defer
   assert w.PRETENDARD == "Pretendard-SemiBold.fnt"
+  scope = application_scope(big=True)
+  assert lazy_fonts(scope) == (w.UNIFONT,)
 
 
 @pytest.mark.parametrize("text,target", [
@@ -134,9 +149,11 @@ def test_generator_and_scons_build_both_wanted_atlases_outside_the_generic_glob(
   build = (UI_DIR.parents[1] / "selfdrive/ui/SConscript").read_text()
   assert 'LATIN_STEM = "WantedSans-SemiBold"' in generator
   assert 'KOREAN_STEM = "WantedSans-KR-SemiBold"' in generator
+  assert 'KOREAN_ALL_STEM = "WantedSans-KR-All-SemiBold"' in generator
   assert 'action=f"python3 {wanted_generator}"' in build
   for name in ("WantedSans-SemiBold.fnt", "WantedSans-SemiBold.png", "WantedSans-KR-SemiBold.fnt",
-               "WantedSans-KR-SemiBold.png", "fonts/wanted/WantedSans-SemiBold.ttf"):
+               "WantedSans-KR-SemiBold.png", "WantedSans-KR-All-SemiBold.fnt", "WantedSans-KR-All-SemiBold.png",
+               "fonts/wanted/WantedSans-SemiBold.ttf"):
     assert name in build
   # The source must stay out of the generic Glob("fonts/*.ttf"): otherwise the bundled atlases rebuild.
   assert not list(fonts.glob("WantedSans*.ttf"))
@@ -152,3 +169,118 @@ def test_korean_ui_previews_load_fallback_atlases(name):
               and n.func.attr == "init_window")
   weights = next(k.value.elts for k in call.keywords if k.arg == "font_weights")
   assert {w.attr for w in weights} >= {"DISPLAY", "KOREAN", "UNIFONT"}
+
+
+def test_unifont_loads_only_when_a_text_needs_it_and_glyph_images_are_released(tmp_path, monkeypatch):
+  chars = [(20013, 16), (65, 8), (32, 0)]   # 中, A and a space that only advances
+  (tmp_path / "unifont.fnt").write_text("info face=x\n" + "".join(
+    f"char id={c} x=0 y=0 width={width} height={16 if width else 0} xoffset=0 yoffset=0 xadvance={width or 8}\n"
+    for c, width in chars))
+  scope = application_scope(font_dir=tmp_path)
+  path = UI_DIR / "lib/application.py"
+  load_definitions(path, scope, {"bmfont_coverage", "release_glyph_images"})
+  tree = ast.parse(path.read_text())
+  cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "GuiApplication")
+  methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in {"font", "has_font", "font_weight_supports_text"}]
+  exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"), scope)
+  w = scope["FontWeight"]
+  scope["FONT_DIR"] = tmp_path
+  normal, korean, unifont = font(1, "AB "), font(2, "AB 한글"), font(3, "AB 中")
+  loads = []
+
+  class App:
+    font, has_font, font_weight_supports_text = scope["font"], scope["has_font"], scope["font_weight_supports_text"]
+    font_supports_text = scope["font_supports_text"]
+    _fonts, _lazy_fonts, _file_coverage, _font_coverage = {w.NORMAL: normal, w.KOREAN: korean}, {w.UNIFONT}, {}, {}
+
+    def _load_fonts(self, weights, include_normal=True):
+      loads.append((tuple(weights), include_normal))
+      self._fonts[w.UNIFONT] = unifont
+
+  app = App()
+  scope["gui_app"] = app
+  monkeypatch.setitem(sys.modules, "openpilot.system.ui.lib.emoji", SimpleNamespace(find_emoji=lambda t: []))
+  assert scope["font_fallback"](normal, "한글 AB") is korean and loads == []
+  assert scope["font_fallback"](normal, "한") is korean and loads == []
+  assert scope["font_fallback"](normal, "中 A") is unifont and loads == [((w.UNIFONT,), False)]
+  assert scope["font_fallback"](normal, "中") is unifont and len(loads) == 1
+
+  freed = []
+  null = object()
+  images = [SimpleNamespace(data=object(), width=4, height=4), SimpleNamespace(data=null, width=0, height=0)]
+  scope["rl"] = SimpleNamespace(ffi=SimpleNamespace(NULL=null), unload_image=freed.append)
+  scope["release_glyph_images"](SimpleNamespace(glyphCount=2, glyphs=[SimpleNamespace(image=i) for i in images]))
+  assert freed == [images[0]] and images[0].data is null and images[0].width == images[0].height == 0
+
+
+def test_rare_hangul_loads_the_full_atlas_only_when_a_text_has_a_syllable_outside_ks_x_1001(tmp_path, monkeypatch):
+  (tmp_path / "WantedSans-KR-All-SemiBold.fnt").write_text("info face=x\n" + "".join(
+    f"char id={ord(c)} x=0 y=0 width=10 height=10 xoffset=0 yoffset=0 xadvance=10\n" for c in "AB 한글똠햏"))
+  (tmp_path / "unifont.fnt").write_text("info face=x\n" + "".join(
+    f"char id={ord(c)} x=0 y=0 width=8 height=16 xoffset=0 yoffset=0 xadvance=8\n" for c in "AB 한글똠햏中"))
+  scope = application_scope(font_dir=tmp_path)
+  path = UI_DIR / "lib/application.py"
+  load_definitions(path, scope, {"bmfont_coverage"})
+  tree = ast.parse(path.read_text())
+  cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "GuiApplication")
+  methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in {"font", "has_font", "font_weight_supports_text"}]
+  exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"), scope)
+  w = scope["FontWeight"]
+  scope["FONT_DIR"] = tmp_path
+  normal, korean = font(1, "AB "), font(2, "AB 한글")
+  every, unifont = font(3, "AB 한글똠햏"), font(4, "AB 한글똠햏中")
+  loads = []
+
+  class App:
+    font, has_font, font_weight_supports_text = scope["font"], scope["has_font"], scope["font_weight_supports_text"]
+    font_supports_text = scope["font_supports_text"]
+    _fonts, _lazy_fonts, _file_coverage, _font_coverage = {w.NORMAL: normal, w.KOREAN: korean}, {w.KOREAN_ALL, w.UNIFONT}, {}, {}
+
+    def _load_fonts(self, weights, include_normal=True):
+      loads.append(tuple(weights))
+      self._fonts[weights[0]] = every if weights[0] == w.KOREAN_ALL else unifont
+
+  scope["gui_app"] = App()
+  monkeypatch.setitem(sys.modules, "openpilot.system.ui.lib.emoji", SimpleNamespace(find_emoji=lambda t: []))
+  assert scope["font_fallback"](normal, "한글 AB") is korean and loads == []
+  # A rare syllable keeps the whole label in Wanted Sans: the full atlas, never the pixel unifont.
+  assert scope["font_fallback"](normal, "똠 한글") is every and loads == [(w.KOREAN_ALL,)]
+  assert scope["font_fallback"](normal, "햏") is every and len(loads) == 1
+  assert scope["font_fallback"](normal, "中") is unifont and loads == [(w.KOREAN_ALL,), (w.UNIFONT,)]
+
+
+def test_a_lazy_font_without_its_built_atlas_still_loads_from_the_source_font_on_first_use(tmp_path):
+  # Big UI language picker before SCons built unifont.fnt: the font used to load eagerly from unifont.otf
+  (tmp_path / "unifont.otf").write_bytes(b"x")
+  scope = application_scope(big=True, font_dir=tmp_path)
+  scope["Iterable"] = __import__("collections.abc").abc.Iterable
+  path = UI_DIR / "lib/application.py"
+  cls = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.ClassDef) and n.name == "GuiApplication")
+  names = {"_load_fonts", "font", "has_font", "font_weight_supports_text"}
+  exec(compile(ast.Module(body=[n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names],
+                          type_ignores=[]), str(path), "exec"), scope)
+  scope.update(LAZY_FONTS=lazy_fonts(scope), FONT_DIR=tmp_path, release_glyph_images=lambda f: None,
+               trim_heap=lambda: None, cloudlog=SimpleNamespace(warning=lambda *_: None))
+  w = scope["FontWeight"]
+  loaded = []
+
+  class App:
+    _load_fonts, font, has_font = scope["_load_fonts"], scope["font"], scope["has_font"]
+    font_weight_supports_text, font_supports_text = scope["font_weight_supports_text"], scope["font_supports_text"]
+    _resolve_font_path = scope["_resolve_font_path"]
+
+    def __init__(self):
+      self._fonts, self._lazy_fonts, self._file_coverage, self._font_coverage = {}, set(), {}, {}
+
+    def _load_font_path(self, font_path, weight):
+      loaded.append(font_path.name)
+      return font(len(loaded), "AB 中")
+
+    def _font_texture_valid(self, f):
+      return False
+
+  app = App()
+  app._load_fonts()
+  assert "unifont.otf" not in loaded and app.has_font(w.UNIFONT)
+  assert app.font_weight_supports_text(w.UNIFONT, "中") and loaded[-1] == "unifont.otf"
+  assert app.font(w.UNIFONT) is app._fonts[w.UNIFONT]

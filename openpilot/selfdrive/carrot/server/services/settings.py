@@ -244,6 +244,8 @@ def filter_settings_catalog_for_brand(
         if group["count"]:
           visible_groups.append(group)
       category["groups"] = visible_groups
+    # A category whose every setting is hidden for this brand (OBD control off a GM) would show as an empty heading.
+    filtered_categories = [category for category in filtered_categories if category["groups"]]
 
   return filtered_groups, filtered_groups_list, filtered_categories, hidden_names
 

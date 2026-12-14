@@ -31,3 +31,20 @@ def fast_car_side(CS, threshold_kph: float) -> tuple[str, float] | None:
     return None
   found = signaled_fast_car(CS)
   return found if found is not None and found[1] >= threshold_kph else None
+
+
+def blind_spot_alerts(bsm_abort_side, fast_car_side_name) -> tuple[str, ...]:
+  """The blind-spot alert event name to raise, at most one. bsm_abort_side: modelV2.meta.laneChangeBsmAbort, the side a
+  lane change was just turned back from for its blind-spot signal (LaneChangeBsmAbort), none otherwise.
+  fast_car_side_name: 'left' or 'right' from fast_car_side() (the blinker side), or None. A fast car on the other side
+  wins: the driver now signals toward it. On the same side the turn-back says it (the same car). One at a time, so the
+  order they started in never decides it (both are MID: AlertManager shows the later one)."""
+  if isinstance(bsm_abort_side, int):   # log.LaneChangeDirection constant rather than a message field
+    abort = {1: "left", 2: "right"}.get(bsm_abort_side, "none")
+  else:
+    abort = str(bsm_abort_side) if bsm_abort_side is not None else "none"
+  if fast_car_side_name is not None and fast_car_side_name != abort:
+    return ("laneChangeFastCar",)
+  if abort in ("left", "right"):
+    return ("laneChangeBsmAbort",)
+  return ()

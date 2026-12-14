@@ -156,6 +156,23 @@ def test_camera_brightness_follows_the_hud_fit():
     assert value == zone1, (exposure, value)
 
 
+def test_camera_brightness_takes_the_cluster_hud_curve_in_steps():
+  # The 9.2" HUD's automatic brightness: 120 / exposure %, within 5-100, in steps of 5 (carrot/cluster/main.py).
+  def hud():
+    return CameraBrightness(k=120.0, low=5, high=100, hysteresis=5, step=5)
+  for exposure, percent in ((0.0, 100), (1.0, 100), (1.2, 100), (1.5, 80), (2.4, 50), (4.8, 25), (8.0, 15), (12.0, 10),
+                            (18.0, 5), (24.0, 5), (60.0, 5)):
+    value, _ = feed(hud(), [(6, exposure)], 0.0)
+    assert value == percent, (exposure, value)
+  camera = hud()
+  value, now = feed(camera, [(6, 12.0)], 0.0)
+  assert value == 10
+  value, now = feed(camera, [(10, 9.0)], now)    # 13.3 %: within the hysteresis of 10
+  assert value == 10
+  value, now = feed(camera, [(10, 7.5)], now)    # 16 %: a step up
+  assert value == 15
+
+
 def test_camera_brightness_skips_the_exposure_settling_after_a_start():
   camera = CameraBrightness()
   # camerad at night: 0.02 %, 0.25 %, about 5 %, then an overshoot to the dark side (12/06-12/09 drives)

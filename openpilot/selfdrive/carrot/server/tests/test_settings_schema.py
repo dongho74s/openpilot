@@ -520,6 +520,7 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   by_name = {p["name"]: p for p in params}
   brightness = by_name["ClusterHudBrightness"]
   assert (brightness["min"], brightness["max"], brightness["default"]) == (0, 100, 0)
+  assert (brightness["auto_value"], brightness["unit"], brightness["display_unit"]) == (0, 5, "percent")
   assert "live_update" not in brightness
 
   orientation = by_name["ClusterHudOrientation"]
@@ -558,6 +559,7 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   ]
   assert screen["params"] == [
     "ClusterHudEncoder",
+    "ClusterHudFps",
     "ClusterHudScreenMode",
     "ClusterHudPanelLayout",
     "ClusterHudCameraViewMode",
@@ -720,3 +722,28 @@ def test_declared_numeric_bounds_stay_intact(params):
   assert (by_name["ApplyModelSpeed"]["min"], by_name["ApplyModelSpeed"]["max"]) == (-120, 120)
   assert by_name["ApplyModelSpeed"]["default"] == 0
   assert by_name["TFollowDecelBoost"]["unit"] == 10
+
+
+def test_every_catalogued_setting_has_a_menu_place(settings, params):
+  # The web UI lists settings only through the menu tree; a parameter left out
+  # of it is stored and honoured but cannot be seen or changed in the browser
+  # (TraversePedalTap shipped that way on 2026-12-13).
+  by_name = {p["name"]: p for p in params}
+  in_menu = {
+    name
+    for category in build_menu_categories(settings, by_name)
+    for group in category["groups"]
+    for section in group["sections"]
+    for name in section["items"]
+  }
+  assert sorted(set(by_name) - in_menu) == []
+
+
+@pytest.mark.parametrize("brand,shown", [("gm", True), ("hyundai", False), ("toyota", False)])
+def test_obd_control_category_only_where_its_settings_apply(settings, brand, shown):
+  groups, by_name, groups_list = group_index(settings)
+  categories = build_menu_categories(settings, by_name)
+  _groups, _groups_list, filtered_categories, _hidden = filter_settings_catalog_for_brand(groups, groups_list, categories, brand)
+  ids = [category["id"] for category in filtered_categories]
+  assert ("OBD" in ids) == shown   # no empty "OBD 제어" heading off a GM
+  assert all(category["groups"] for category in filtered_categories)

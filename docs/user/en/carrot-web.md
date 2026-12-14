@@ -186,6 +186,7 @@ A comma without a key can get **its own key** on this page and register to the M
 ## Tools page
 
 Tools contains management actions that can immediately change device or repository state. From the top: the driving model, the last drive's evaluation, Update, Shortcuts, Device, Settings backup, and the actions that can't be undone. Tap the status line under the title to open the notification (activity) panel.
+The power button (⏻) at the right of the title offers **Reboot** and **Power Off**. Your choice runs right away: openpilot shuts down cleanly, then the device restarts or turns off. Both are refused while openpilot is engaged. The drive state is read again when you choose, and the action runs only once the ignition is confirmed off or openpilot is confirmed disengaged (otherwise you see "Could not confirm openpilot is disengaged"; this can also happen while the device shows the driver camera preview, so close it and try again). They are the same actions as the Reboot and Power Off buttons in **Settings → Device**.
 Manage `ONNX Lane and BSD Detection` in **Settings → Driving → Steering → ONNX Lane & BSD**, not through a Tools shortcut.
 
 ### Changing the driving model (internal model)
@@ -251,9 +252,9 @@ The **Tools → Tuning from the last drive card** shows a steering-tuning sugges
 
 - **When it runs:** it picks the latest drive with more than 3 minutes of steering above 8 km/h (short moves such as parking are skipped), always at the lowest CPU and disk priority.
   - **Permanent power:** a minute after the ignition goes off the comma analyses the drive on its own (usually 2–3 minutes).
-  - **The comma powers off with the car:** a minute after the next ignition it analyses the previous drive (never the one being recorded). Open Carrot web during that drive to see the result.
+  - **The comma powers off with the car:** three minutes after the next ignition, with at least 800 MB free (checked again every 30 seconds), it analyses the previous drive (never the one being recorded). Open Carrot web during that drive to see the result.
   - Switching the ignition on does not stop it. **In P at a standstill** it runs at full pace; once you drive off it carries on, resting as long as it worked after every step (usually 5–6 minutes in all) so the drive is not affected.
-  - With the ignition on it waits while free memory is under 600 MB (about 860 MB is typical while driving; the low-memory alert comes at about 360 MB) or the CPU/GPU is at 75 °C or more, and puts the analysis off to the next ignition if it has to wait more than 10 minutes.
+  - With the ignition on it stops at once and gives its memory back when free memory falls under 600 MB (about 700 MB right before it reads a log segment; the low-memory alert comes at about 360 MB): waiting would hold the logs it has read (up to about 150 MB) and bring the alert on. While the CPU/GPU is at 75 °C or more it waits to cool down, and puts the analysis off if it has to wait more than 10 minutes. An analysis that stopped is tried again once the ignition goes off or comes on again.
   - While it runs, the card shows the percentage and a progress bar, e.g. `37% done · reading the logs (8/22 segments)` (updated every 3 seconds). The steps are: finding the last drive → reading the logs → replaying the same curves.
   - **Analyse again** on the card reruns it at any time.
 - **Model intent vs actual:** how closely the two lines of debug plot 6 (green = the lateral accel the controller requested, yellow = the measured one) agreed.
