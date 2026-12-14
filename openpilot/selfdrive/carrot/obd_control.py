@@ -1226,9 +1226,9 @@ class ObdControl:
           self.error, self.rev_next = "could not record the reverse lamp marker", t + RETRY_S
           return
         self.show_owed, self.rev_addr = True, self.link.address
-        self._read_inputs(t)   # the marker sync takes time: the setting as of now before the ON
-        if not self.rev_on:
-          return
+      self._read_inputs(t)   # every ON (resends and retries too): the setting and the car as of now
+      if not self.rev_on:
+        return   # switched off meanwhile: the hand-back goes next step
       self.rev_lit = True   # sent: it may have taken even without a confirmation, so AE 00 follows either way
       st = self._request(REVERSE_ON, TURN_WAIT_S)
       if st == "ok":

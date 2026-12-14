@@ -2633,3 +2633,17 @@ def test_another_dongles_ae00_leaves_the_reverse_lamps_owed(tmp_path):
   per_step(r, 6.0, car())
   assert (oc.END_CONTROL, other) in r.sent_to                  # the pocket lamps went back through it
   assert r.ctl.rev_lit and os.path.exists(r.show_path)          # that AE 00 was not the reverse lamps' dongle
+
+
+def test_a_refused_first_reverse_on_is_not_retried_after_the_setting_goes_off(tmp_path):
+  r = rev_rig(tmp_path)
+  r.answers[oc.REVERSE_ON] = "refused"
+  r.step(1.0, model(), car())
+  per_step(r, 0.2, car())
+  assert ae(r) == [oc.REVERSE_ON] and r.ctl.rev_lit   # sent: AE 00 owed even though refused
+  while not (r.t < r.ctl.rev_next < r.ctl.next_params):   # the retry falls due before the next settings read
+    r.step(0.05, model(), car())
+  assert ae(r) == [oc.REVERSE_ON]
+  r.params.v["ObdReverseLamp"] = False                 # switched off now: only a read right before the retry sees it
+  per_step(r, 4.0, car())
+  assert ae(r) == [oc.REVERSE_ON, oc.END_CONTROL] and not r.ctl.rev_lit

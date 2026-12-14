@@ -88,11 +88,13 @@ def test_the_same_state_again_is_not_logged(feature):
   assert call(app, body={"on": False})[0] == 200 and changes == []
 
 
-def test_refused_with_the_button_setting_off(feature):
+def test_on_is_refused_with_the_button_setting_off_but_off_goes_through(feature):
   app, _, _ = feature
   FakeParams.values["ObdReverseButton"] = False
   st, body = call(app, body={"on": True})
   assert st == 409 and body["error_code"] == "obd_reverse_off" and FakeParams.puts == []
+  FakeParams.values["ObdReverseLamp"] = True   # lit, then the button hidden from another screen
+  assert call(app, body={"on": False})[0] == 200 and FakeParams.puts == [("ObdReverseLamp", False)]
 
 
 def test_never_switched_on_with_the_car_off_but_always_off(feature):
@@ -127,3 +129,57 @@ def test_registered_with_the_server():
   root = Path(__file__).resolve().parents[1]
   src = (root / "features/__init__.py").read_text()
   assert "obd_reverse_lamp," in src and "obd_reverse_lamp.register(app)" in src
+
+
+@pytest.fixture
+def param_route(monkeypatch):
+  import importlib.util
+  from types import SimpleNamespace as NS
+  root = Path(__file__).resolve().parents[4]
+  name = "openpilot.selfdrive.carrot.server.features"
+  package = ModuleType(name)
+  package.__path__ = [str(root / "selfdrive/carrot/server/features")]
+  monkeypatch.setitem(sys.modules, name, package)
+  monkeypatch.setitem(sys.modules, name + ".system", NS(is_drive_engaged=lambda request: False))
+  spec = importlib.util.spec_from_file_location(name + ".params", Path(package.__path__[0]) / "params.py")
+  module = importlib.util.module_from_spec(spec)
+  monkeypatch.setitem(sys.modules, spec.name, module)
+  spec.loader.exec_module(module)
+  writes = []
+  monkeypatch.setattr(module, "set_param_value", lambda *a: writes.append(a[:2]))
+  monkeypatch.setattr(module, "append_param_change", lambda *a, **k: None)
+  monkeypatch.setattr(module, "get_settings_cached", lambda: (None, None, {}, None))
+  monkeypatch.setattr(module, "get_param_values", lambda names, defaults=None: {n: 0 for n in names})
+  return module, writes
+
+
+class ParamRequest:
+  host = "192.168.1.5:7000"
+
+  def __init__(self, name, headers):
+    self.body, self.headers = {"name": name, "value": 1}, headers
+
+  async def json(self):
+    return self.body
+
+
+@pytest.mark.parametrize("headers", [{"Origin": "https://evil.example.com"}, {"Sec-Fetch-Site": "cross-site"}])
+def test_the_settings_route_refuses_a_cross_site_obd_lamp_write(param_route, headers):
+  module, writes = param_route
+  for name in ("ObdReverseLamp", "ObdReverseButton", "ObdLightShow", "ObdNightMode"):
+    assert asyncio.run(module.api_param_set(ParamRequest(name, headers))).status == 403
+  assert writes == []
+
+
+def test_the_settings_route_still_takes_same_origin_obd_writes_and_other_settings(param_route):
+  module, writes = param_route
+  same = {"Origin": "http://192.168.1.5:7000", "Sec-Fetch-Site": "same-origin"}
+  assert asyncio.run(module.api_param_set(ParamRequest("ObdReverseLamp", same))).status == 200
+  assert asyncio.run(module.api_param_set(ParamRequest("ObdReverseLamp", {}))).status == 200   # no Origin: an app
+  assert writes == [("ObdReverseLamp", 1), ("ObdReverseLamp", 1)]
+
+
+def test_a_value_stored_with_the_car_off_never_reaches_the_next_drive():
+  keys = (Path(__file__).resolve().parents[4] / "common/params_keys.h").read_text()
+  for name in ("ObdReverseLamp", "ObdLightShow"):
+    assert f'{{"{name}", {{CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_ONROAD_TRANSITION, BOOL, "0"}}}}' in keys

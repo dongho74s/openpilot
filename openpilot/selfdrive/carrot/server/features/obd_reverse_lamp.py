@@ -2,9 +2,9 @@
 
 The drive screen shows the button while ObdReverseButton is on. A press posts {"on": true|false}, which writes
 ObdReverseLamp; obd_control then holds the reverse lamps lit through the OBD dongle in any gear (CPID 2A) or hands them
-back with AE 00. ObdReverseLamp is cleared when the car goes offroad, so switching it on is refused with the car off
-(it would light the lamps at the next start). GET answers the button state and whether obd_control has them lit
-(STATUS_PATH "reverse"). The remote tunnel lets both through (remote_gate.REMOTE_ROUTES, session + exact Origin).
+back with AE 00. ObdReverseLamp is cleared at both transitions; switching it on is refused with the car off, and
+switching off always goes through (the button setting only gates on). GET answers the button state and whether
+obd_control has them lit (STATUS_PATH "reverse"). The remote tunnel lets both through (remote_gate.REMOTE_ROUTES, session + exact Origin).
 """
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ async def api_obd_reverse_lamp_set(request: web.Request) -> web.Response:
   if not isinstance(on, bool):
     return web.json_response({"ok": False, "error": "on must be true or false"}, status=400)
   params = _params()
-  if not params.get_bool("ObdReverseButton"):
+  if on and not params.get_bool("ObdReverseButton"):   # off always goes through: a hidden button must not keep them lit
     return web.json_response({"ok": False, "error": "reverse lamp button is off", "error_code": "obd_reverse_off"},
                              status=409)
   if on and not params.get_bool("IsOnroad"):

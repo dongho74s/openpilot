@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from urllib.parse import urlsplit
 
 from aiohttp import web
 from openpilot.common.vehicle_dynamics import validate_vehicle_spec
@@ -102,6 +103,11 @@ async def api_params_bulk(request: web.Request) -> web.Response:
   return web.json_response({"ok": True, "values": values})
 
 
+def _cross_site_write(request: web.Request) -> bool:
+  origin = request.headers.get("Origin")
+  return bool(origin and urlsplit(origin).netloc != request.host) or request.headers.get("Sec-Fetch-Site") == "cross-site"
+
+
 async def api_param_set(request: web.Request) -> web.Response:
   try:
     body = await request.json()
@@ -114,6 +120,9 @@ async def api_param_set(request: web.Request) -> web.Response:
 
   if not name:
     return web.json_response({"ok": False, "error": "missing name"}, status=400)
+  if isinstance(name, str) and name.startswith("Obd") and _cross_site_write(request):
+    # the OBD lamp settings light the car's lamps: never from a page of another site (the local listener has no session)
+    return web.json_response({"ok": False, "error": "same-origin requests only"}, status=403)
   if name == fcw_warning_test.KEY:
     return await set_fcw_warning_test(request, value, source)
   if name in INTERNAL_SESSION_PARAMS:

@@ -16,6 +16,7 @@
   const POLL_HIDDEN_MS = 15000;
   let state = { button: false, on: false, lit: false };
   let busy = false;
+  let queued = null;   // the wanted state of a press made while one was in flight (sent right after it)
   let timer = null;
 
   function isOn(value) {
@@ -73,9 +74,33 @@
     if (err && err.errorCode === "obd_reverse_off") setTimeout(() => { state.button = false; render(); }, 1500);
   }
 
-  btn.addEventListener("click", async () => {
-    if (busy) return;
+  async function send(want) {
     busy = true;
+    try {
+      apply(await postJson("/api/obd/reverse_lamp", { on: want }));
+    } catch (err) {
+      if (queued === null) {
+        state.on = !want;
+        render();
+      }
+      fail(err);
+    } finally {
+      busy = false;
+    }
+    if (queued !== null) {
+      const next = queued;
+      queued = null;
+      if (next !== state.on || next !== want) {
+        state.on = next;
+        render();
+        await send(next);
+        return;
+      }
+    }
+    schedule();
+  }
+
+  btn.addEventListener("click", () => {
     const want = !state.on;
     state.on = want;   // show the change at once; the answer (or the next poll) corrects it
     render();
@@ -84,16 +109,11 @@
     } catch (_) {
       // no vibration on this browser
     }
-    try {
-      apply(await postJson("/api/obd/reverse_lamp", { on: want }));
-    } catch (err) {
-      state.on = !want;
-      render();
-      fail(err);
-    } finally {
-      busy = false;
-      schedule();
+    if (busy) {
+      queued = want;   // the last press wins, sent as soon as the one in flight answers
+      return;
     }
+    send(want);
   });
 
   window.addEventListener("carrot:paramchange", (event) => {
