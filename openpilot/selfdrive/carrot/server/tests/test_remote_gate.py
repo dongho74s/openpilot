@@ -135,6 +135,8 @@ def build_app(tmp_path, store):
   app.router.add_post("/api/dashcam/upload/summary", upload_summary)
   app.router.add_get("/ws/compact_state", ws_handler)
   app.router.add_post("/api/obd/high_beam", ok)
+  app.router.add_get("/api/obd/reverse_lamp", ok)
+  app.router.add_post("/api/obd/reverse_lamp", ok)
   app.router.add_get("/ws/terminal", ws_handler)
   app.router.add_get("/ws/raw/{service}", ws_handler)
   app.router.add_get("/ws/camera/{camera}", ws_handler)
@@ -373,6 +375,23 @@ def test_high_beam_button_works_remotely_with_the_exact_origin(tmp_path, monkeyp
         hdr = {"Content-Type": "application/json", **({"Origin": origin} if origin else {})}
         assert (await c.post("/api/obd/high_beam", data="{}", headers=rh(hdr, cookie=token))).status == 403, origin
       assert (await c.post("/api/obd/high_beam", data="{}", headers=rh({"Origin": ORIGIN}))).status == 401
+  run(body())
+
+
+def test_reverse_lamp_button_works_remotely_with_the_exact_origin(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, app):
+      token, _ = await session_cookie(c)
+      app["params"].onroad = True   # pressed while driving
+      assert (await c.get("/api/obd/reverse_lamp", headers=rh(cookie=token))).status == 200
+      r = await c.post("/api/obd/reverse_lamp", data='{"on": true}',
+                       headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}, cookie=token))
+      assert r.status == 200
+      for origin in (None, "https://evil.example.com"):
+        hdr = {"Content-Type": "application/json", **({"Origin": origin} if origin else {})}
+        assert (await c.post("/api/obd/reverse_lamp", data="{}", headers=rh(hdr, cookie=token))).status == 403, origin
+      assert (await c.post("/api/obd/reverse_lamp", data="{}", headers=rh({"Origin": ORIGIN}))).status == 401
+      assert (await c.get("/api/obd/reverse_lamp", headers=rh())).status == 401
   run(body())
 
 

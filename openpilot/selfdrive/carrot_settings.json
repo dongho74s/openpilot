@@ -764,7 +764,8 @@
           "en": "Reverse lamps",
           "zh": "倒车灯",
           "params": [
-            "ObdReverseLamp"
+            "ObdReverseLamp",
+            "ObdReverseButton"
           ]
         },
         {
@@ -928,6 +929,38 @@
       "cgroup": "OBD控制",
       "ctitle": "保持倒车灯点亮（Traverse）",
       "cdescr": "开启后无论挡位（行驶中也一样）都保持倒车灯点亮（每 2 秒重发），用于天黑时看清后方。关闭此设置或熄火时，以结束控制（AE 00）把倒车灯交还给车辆。前进时倒车灯亮着会让其他车辆误以为在倒车，非倒车时点亮也可能违反交通法规，请只在需要时开启。结束控制时门袋灯和夜间模式也会短暂熄灭，随即重新点亮。熄火后此设置也会关闭。通过远程访问（云端）打开的 Carrot 网页也可以开关。指令为 12/12~13 在车上确认能点亮倒车灯的 AE 2A FF FF FF FF FF，通过 OBD 接口的蓝牙 OBD 适配器发送给车身控制模块（BCM），仅在识别为 Traverse 时工作。无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle"
+    },
+    {
+      "group": "OBD제어",
+      "name": "ObdReverseButton",
+      "title": "후진등 버튼 (트래버스)",
+      "descr": "켜면 당근웹 주행 화면 오른쪽 버튼 줄(하이빔 버튼 아래)에 후진등 버튼이 생깁니다. 누를 때마다 '후진등 켜 두기'를 켜고 끕니다(기어 상관없이 켜짐). 후진등이 실제로 켜지면 버튼이 하얗게 빛나고, 켰는데 아직 안 켜졌으면(동글 연결 중 등) 깜빡입니다. 시동이 꺼져 있으면 켤 수 없고, 시동을 끄면 후진등은 꺼지지만 버튼은 남습니다. 원격 접속(클라우드)으로 연 당근웹에서도 됩니다. 트래버스와 OBD 동글이 있어야 합니다.",
+      "egroup": "OBD",
+      "etitle": "Reverse lamp button (Traverse)",
+      "edescr": "Adds a reverse-lamp button to the Carrot web drive screen's right-hand button stack (under the high-beam button). Each press switches 'Keep reverse lamps on' on or off (lit in any gear). The button glows white when the lamps are lit and pulses while switched on but not lit yet (the dongle connecting, say). It cannot switch them on with the car off; turning the car off turns the lamps off but keeps the button. It also works from Carrot web opened through remote access (cloud). Needs a Traverse and the OBD dongle.",
+      "cgroup": "OBD控制",
+      "ctitle": "倒车灯按钮（Traverse）",
+      "cdescr": "开启后在 Carrot 网页驾驶画面右侧按钮列（远光灯按钮下方）显示倒车灯按钮。每按一次就开关一次“保持倒车灯点亮”（无论挡位都会点亮）。倒车灯实际点亮时按钮发白光，已开启但尚未点亮（适配器连接中等）时闪烁。熄火时无法开启；熄火后倒车灯会关闭，但按钮保留。通过远程访问（云端）打开的 Carrot 网页也可以使用。需要 Traverse 和 OBD 适配器。",
       "hidden_brands": [
         "body",
         "chrysler",

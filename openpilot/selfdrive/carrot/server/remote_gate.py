@@ -83,6 +83,9 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   # The drive screen's high-beam button (ObdHighBeamButton): two short high-beam flashes, refused by obd_control
   # while a signal is on; remote too by the owner's choice (2026-12-14).
   ("POST", "/api/obd/high_beam"): WRITE,
+  # The drive screen's reverse-lamp button (ObdReverseButton): ObdReverseLamp on/off; remote too (owner, 2026-12-14).
+  ("GET", "/api/obd/reverse_lamp"): READ,
+  ("POST", "/api/obd/reverse_lamp"): WRITE,
   ("POST", "/remote/api/logout"): WRITE,
 }
 # Route parameters that are further limited remotely.
