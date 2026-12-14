@@ -26,6 +26,7 @@ def feature(monkeypatch, tmp_path):
   flags = {"IsOnroad": False}
   params = SimpleNamespace(get_bool=lambda key: flags.get(key, False), get=lambda key: flags.get(key, False))
   monkeypatch.setattr(F, "_params", lambda: params)
+  monkeypatch.setattr(F, "_mem_available_mb", lambda: 2000.0)
   job = F.Job()
   starts = []
   monkeypatch.setattr(job, "start", lambda: starts.append(1) or True)
@@ -119,6 +120,20 @@ def test_without_permanent_power_the_next_drive_analyses_the_one_before(feature)
   write_result(feature, "00000252--3d51466b37")   # done: nothing more during this drive
   F.tick(feature.params, F.ONROAD_BEFORE_START + 1000)
   assert feature.starts == [1]
+
+
+def test_an_automatic_onroad_start_waits_for_memory(feature, monkeypatch):
+  route(feature, "00000252--3d51466b37")
+  route(feature, "00000253--121bd0b631")          # being recorded
+  feature.flags["IsOnroad"] = True
+  mem = [F.ONROAD_MIN_AVAILABLE_MB - 1]
+  monkeypatch.setattr(F, "_mem_available_mb", lambda: mem[0])
+  F.tick(feature.params, 0.0)
+  F.tick(feature.params, F.ONROAD_BEFORE_START)
+  assert feature.starts == []                     # tight memory: the runner is not started at all
+  mem[0] = F.ONROAD_MIN_AVAILABLE_MB
+  F.tick(feature.params, F.ONROAD_BEFORE_START + F.AUTO_CHECK_INTERVAL)
+  assert feature.starts == [1]                    # room again: the same drive is tried, not skipped
 
 
 def test_a_runner_left_from_before_a_server_restart_still_counts(feature, monkeypatch):

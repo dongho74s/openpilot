@@ -3,7 +3,8 @@
 The analysis runs as its own low-priority process (runner.py) a minute after a new drive ends with the comma still on
 (permanent power), or a minute into the next drive for a comma that powers off with the car (then it analyses the drive
 before the one being recorded), or when the card's button asks for it. It is not stopped when the ignition comes on:
-the runner keeps full pace in P at a standstill and rests between steps while driving.
+the runner keeps full pace in P at a standstill and rests between steps while driving. An automatic start with
+the ignition on is put off while available memory cannot hold the runner's peak above its waiting floor.
 """
 from __future__ import annotations
 
@@ -29,6 +30,11 @@ AUTO_CHECK_INTERVAL = 30.0      # looking for a new drive
 PARKED_BEFORE_START = 60.0      # seconds offroad before a new drive is analysed on its own
 ONROAD_BEFORE_START = 60.0      # seconds after the ignition comes on (boot and model start settle first)
 RUN_TIMEOUT = 60 * 60
+# Automatic start with the ignition on only: the runner peaks at about 190 MB and waits below 600 MB available
+# (runner.GENTLE_MIN_AVAILABLE_MB), but a waiting runner still holds what it already allocated. Starting it only
+# when the peak fits above that floor keeps a tight-memory drive from carrying the process at all; the run is
+# retried every AUTO_CHECK_INTERVAL and still starts a minute after the ignition goes off.
+ONROAD_MIN_AVAILABLE_MB = runner.GENTLE_MIN_AVAILABLE_MB + 200
 TUNED_PARAMS = tuple(sorted({c[0] for c in CANDIDATES} | {"LateralTorqueCustom", "LatJerkMax"}))
 LOG_NAME = "tuning_advice.log"
 
@@ -50,6 +56,10 @@ def _parked(params: Any | None) -> bool:
     return params.get("IsOnroad") is False and params.get("IsEngaged") is not True
   except Exception:
     return False
+
+
+def _mem_available_mb() -> float | None:
+  return runner.mem_available_mb()
 
 
 def _bool(params: Any | None, key: str) -> bool:
@@ -211,6 +221,10 @@ def tick(params: Any | None, now: float) -> None:
   JOB.next_check = now + AUTO_CHECK_INTERVAL
   target = _target_route(onroad)
   if needs_run(read_result(), target) and JOB.auto_tried != target:
+    if onroad:
+      mem = _mem_available_mb()
+      if mem is not None and mem < ONROAD_MIN_AVAILABLE_MB:
+        return   # not tried yet: checked again after AUTO_CHECK_INTERVAL, and after the ignition goes off
     JOB.auto_tried = target
     JOB.start()
 
