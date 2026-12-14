@@ -2153,11 +2153,11 @@ def test_show_plays_parked_then_hands_everything_back_and_turns_itself_off(tmp_p
   r = show_rig(tmp_path)
   r.step(1.0, model(), car(**P))
   run_for(r, 25.0, model(), car(**P))
-  assert ae(r) == show_frames() + [oc.TURN_RELEASE, oc.END_CONTROL]
+  assert ae(r) == show_frames() + [oc.END_CONTROL]
   assert r.params.v["ObdLightShow"] is False and not r.turn_held and not os.path.exists(r.show_path)
   assert json.load(open(tmp_path / "status.json"))["show"] is False
   run_for(r, 5.0, model(), car(**P))
-  assert len(ae(r)) == len(show_frames()) + 2   # once per ask
+  assert len(ae(r)) == len(show_frames()) + 1   # once per ask
 
 
 def test_show_timing_follows_the_timeline(tmp_path):
@@ -2213,7 +2213,7 @@ def test_show_stops_at_once_and_hands_back(tmp_path, change):
     r.params.v["IsOnroad"] = False
   n = len(r.sent)
   r.step(0.05, model(), cs)
-  assert ae(r, n) == [oc.TURN_RELEASE, oc.END_CONTROL]
+  assert ae(r, n) == [oc.END_CONTROL]   # AE 00 first and alone
   run_for(r, 20.0, model(), car(**P))
   assert not any(p in show_frames() and p != oc.TURN_RELEASE for p in ae(r, n))
   assert r.params.v["ObdLightShow"] is False and not r.turn_held and not os.path.exists(r.show_path)
@@ -2264,3 +2264,159 @@ def test_show_needs_a_traverse(tmp_path):
   r = show_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
   run_for(r, 3.0, model(), car(**P))
   assert r.connects == [] and r.sent == []
+
+
+# --- Codex review 3 of the light show ----------------------------------------------------------------------------------
+
+def test_show_takes_only_fresh_carstate():
+  class SM:
+    def __init__(self, age):
+      now = time.monotonic()
+      self.recv_frame = {"modelV2": 1, "carState": 1}
+      self.recv_time = {"modelV2": now, "carState": now - age}
+      self.logMonoTime = {"modelV2": time.monotonic_ns(), "carState": time.monotonic_ns() - int(age * 1e9)}
+      self.valid = {"modelV2": True, "carState": True}
+
+    def __getitem__(self, k):
+      return model() if k == "modelV2" else car(**P)
+  assert oc.fresh_inputs(SM(0.3))[1] is not None                                    # the lane-change rule: 0.5 s
+  assert oc.fresh_inputs(SM(0.3), cs_max_age=oc.SHOW_INPUT_MAX_AGE_S)[1] is None   # the show: a P read before a shift
+  assert oc.fresh_inputs(SM(0.02), cs_max_age=oc.SHOW_INPUT_MAX_AGE_S)[1] is not None
+
+
+def test_run_asks_for_fresh_carstate_while_a_show_is_on(tmp_path, monkeypatch):
+  r = show_rig(tmp_path)
+  ages = []
+  monkeypatch.setattr(oc, "fresh_inputs", lambda sm, cs_max_age=oc.INPUT_MAX_AGE_S: ages.append(cs_max_age) or (None, None))
+
+  def step(md=None, cs=None):
+    r.ctl.show_on = True
+    r.ctl.turn_on = True
+    if len(ages) >= 2:
+      r.ctl.stop_requested = True
+  monkeypatch.setattr(r.ctl, "step", step)
+  monkeypatch.setattr(r.ctl, "stop", lambda: None)
+
+  class SM:
+    def update(self, timeout):
+      pass
+  r.ctl.turn_on = True
+  oc.run(r.ctl, loop_s=0.01, fast_s=0.01, make_sm=SM)
+  assert ages[-1] == oc.SHOW_INPUT_MAX_AGE_S
+
+
+@pytest.mark.parametrize("before", ["high beam", "lamp test", "night mode"])
+def test_show_hands_back_what_cpid_02_holds_before_it_starts(tmp_path, before):
+  params = {"high beam": dict(ObdHighBeamButton=True), "lamp test": dict(ObdLampTest=9),
+            "night mode": dict(ObdNightMode=True)}[before]
+  r = Rig(tmp_path, IsOnroad=True, **params)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 0.5, model(), car(**P))
+  if before == "high beam":
+    press(r)
+    while not flashes(r):
+      r.step(0.05, model(), car(**P))
+  assert r.ctl.turn_lit
+  r.params.v["ObdLightShow"] = True
+  n = len(r.sent)
+  run_for(r, 1.5, model(), car(**P))
+  out = ae(r, n)
+  assert out[0] == oc.END_CONTROL and out[1] == show_frames()[0], out
+  assert not any(p in oc.BEAM_FRAMES for p in out)
+
+
+def test_show_starts_with_a_hand_back_kept_back_for_the_pocket_lamps(tmp_path):
+  r = turn_rig(tmp_path, ObdPocketLight=True)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  run_for(r, 0.5, model("laneChangeLeft"), car(**P))
+  run_for(r, 2.0, model(), car(**P))
+  assert r.ctl.bcm_owed and r.turn_held   # mask-0 hand-back only, AE 00 kept back for the pocket lamps
+  r.params.v["ObdLightShow"] = True
+  n = len(r.sent)
+  run_for(r, 3.0, model(), car(**P))
+  out = ae(r, n)
+  assert oc.END_CONTROL in out and show_frames()[0] in out
+  assert out.index(oc.END_CONTROL) < out.index(show_frames()[0])
+
+
+def test_a_press_during_the_show_is_not_flashed_after_it(tmp_path):
+  r = show_rig(tmp_path, params=dict(ObdHighBeamButton=True))
+  r.step(1.0, model(), car(**P))
+  run_for(r, 14.0, model(), car(**P))
+  press(r)
+  run_for(r, 0.2, model(), car(**P))
+  n = len(r.sent)
+  r.step(0.05, model(), car())   # D: the show stops
+  run_for(r, 3.0, model(), car())
+  assert ae(r, n)[0] == oc.END_CONTROL and not any(p in oc.BEAM_FRAMES for p in ae(r, n))
+  press(r)                       # a press after the show flashes as usual
+  run_for(r, 2.0, model(), car())
+  assert sum(p in oc.BEAM_FRAMES for p in ae(r, n)) == 2
+
+
+def test_a_crash_mid_show_does_not_play_it_again(tmp_path):
+  r = show_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 5.0, model(), car(**P))
+  assert os.path.exists(r.show_path) and r.params.v["ObdLightShow"] is True
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+                        lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "status.json"),
+                        turn_path=r.turn_path, beam_path=r.beam_path, show_path=r.show_path)   # no stop(): a crash
+  n = len(r.sent)
+  run_for(r, 25.0, model(), car(**P))
+  assert ae(r, n) == [oc.END_CONTROL] and not os.path.exists(r.show_path)
+  assert r.params.v["ObdLightShow"] is False
+
+
+def test_a_setting_write_that_did_not_take_does_not_replay(tmp_path):
+  r = show_rig(tmp_path)
+  r.params.put_bool = lambda k, v: None   # the write does not go through
+  r.step(1.0, model(), car(**P))
+  run_for(r, 40.0, model(), car(**P))
+  assert ae(r).count(show_frames()[0]) == 1
+  r.params.v["ObdLightShow"] = False      # turned off and on again: plays again
+  run_for(r, 1.5, model(), car(**P))
+  r.params.v["ObdLightShow"] = True
+  run_for(r, 3.0, model(), car(**P))
+  assert ae(r).count(show_frames()[0]) == 2
+
+
+@pytest.mark.parametrize("frame", [oc._off(oc.SHOW_REVERSE), oc.turn_frame(0x10)])
+def test_an_unconfirmed_lamp_off_stops_the_show(tmp_path, frame):
+  r = show_rig(tmp_path)
+  r.answers[frame] = "refused"
+  r.step(1.0, model(), car(**P))
+  run_for(r, 25.0, model(), car(**P))
+  out = ae(r)
+  i = out.index(frame)
+  assert out[i + 1] == oc.END_CONTROL and len(out) == i + 2   # nothing more of the show
+  assert r.params.v["ObdLightShow"] is False and not r.turn_held
+
+
+def test_an_unconfirmed_lamp_on_does_not_stop_the_show(tmp_path):
+  r = show_rig(tmp_path)
+  r.answers[oc.SHOW_START] = "refused"   # one lamp will not light: the rest still plays
+  r.step(1.0, model(), car(**P))
+  run_for(r, 25.0, model(), car(**P))
+  assert ae(r) == show_frames() + [oc.END_CONTROL]
+
+
+def test_an_unreadable_turn_marker_does_not_hide_the_show_marker(tmp_path):
+  r = Rig(tmp_path, turn_held="garbage", show_held=True)
+  r.steps(3)
+  assert ae(r)[-1:] == [oc.END_CONTROL] and not os.path.exists(r.show_path)
+
+
+def test_a_link_that_drops_on_every_mask_still_gets_ae00_after_a_show(tmp_path):
+  r = show_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 3.0, model(), car(**P))
+  r.raise_on.add(oc.SHOW_TIMELINE[12][1])
+  while r.raise_on:
+    r.step(0.05, model(), car(**P))     # the link drops on that frame
+  n = len(r.sent)
+  run_for(r, 5.0, model(), car(**P))
+  out = ae(r, n)
+  assert out == [oc.END_CONTROL]        # after the reconnect: AE 00 alone, no mask first, the show not resumed
+  assert len(r.connects) == 2 and not r.turn_held

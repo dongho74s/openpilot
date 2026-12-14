@@ -135,6 +135,8 @@ def _show_timeline():
 SHOW_TIMELINE = _show_timeline()
 SHOW_LEN_S = 19.4             # the show's end (AE 00 hands everything back) after its last frame at 19.0 s
 SHOW_START_WAIT_S = 15.0      # a show asked for and not started this long after (no dongle, not parked): dropped
+SHOW_INPUT_MAX_AGE_S = 0.15   # carState older than this stops the show (100 Hz; a loop with a request takes ~0.22 s and
+                              # reads the newest message at its start): no new lamp lights on a P read before a shift
 SHOW_FRAMES = tuple(dict.fromkeys(f for _, f in SHOW_TIMELINE))
 REQUESTS = tuple(dict.fromkeys((POCKET_ON, POCKET_OFF, END_CONTROL, *TURN_FRAMES, *TEST_FRAMES, *BEAM_FRAMES,
                                 TURN_RELEASE, *SHOW_FRAMES)))
@@ -451,8 +453,9 @@ class ObdControl:
     self.turn_addr = _read_marker(self.turn_path)   # the same for a turn lamp
     self.turn_held = self.turn_addr is not None
     show_addr = _read_marker(self.show_path)   # a light show was cut short: its lamps go back with AE 00
-    if show_addr is not None and not self.turn_held:
-      self.turn_addr, self.turn_held = show_addr, True
+    if show_addr is not None and (not self.turn_held or not self.turn_addr):
+      self.turn_addr, self.turn_held = show_addr, True   # (an unreadable turn marker does not hide a readable show one)
+    self.show_owed = show_addr is not None   # a show's lamps may be lit: the hand-back is AE 00 alone, nothing first
     self.saved_addr = self._saved_address()
     self.turn_on = False       # the hold or night mode is on, onroad, on a Traverse (needs carState, the fast loop)
     self.hold_on = self.night_on = False
@@ -481,6 +484,11 @@ class ObdControl:
     self.driver_was = False     # the last _turn saw the lever or the hazards on (or no carState)
     self.show_on = False        # a light show is asked for (setting on, onroad, Traverse)
     self.show_wanted = False
+    # A show played (or cut short by a crash, the marker says) counts as the ask used up until the setting reads off:
+    # a restart, or a setting write that did not go through, must not play it again.
+    self.show_block = self.show_owed
+    if self.show_owed:
+      self._show_param_off()
     self.show_asked = None      # when the ask was first seen and not started yet
     self.show_active = False    # the light show owns the lamps now
     self.show_t0 = 0.0
@@ -563,6 +571,9 @@ class ObdControl:
     test = lamp_test_bits(self.params)
     beam = self.params.get_bool("ObdHighBeamButton")
     show = self.params.get_bool("ObdLightShow")
+    if not show:
+      self.show_block = False
+    show = show and not self.show_block
     if (pocket or turn or night or test or beam or show) and self.is_traverse is None:
       try:
         model = self.model()
@@ -787,19 +798,28 @@ class ObdControl:
   def _show(self, t, cs):
     """The light show (ObdLightShow): SHOW_TIMELINE's frames on time, one per step so carState is read between, then
     AE 00 hands every lamp back. Only in P at a standstill with the lever and the hazards off: anything else (or the
-    setting or the car turned off) ends it at once with AE 00. It takes CPID 02 over from night mode, the lamp test and
-    the high beam; they light again after. True while it owns the lamps (this step's request, if any, was its own)."""
+    setting or the car turned off, or a lamp's OFF not confirmed) ends it at once with AE 00 as its first request. Night
+    mode, the lamp test, a high-beam flash and the pocket lamps pause; whatever CPID 02 held goes back with AE 00 before
+    the show starts. True while it owns the lamps (this step's request, if any, was its own)."""
     if not self.show_active:
-      if not self.show_on or (self.turn_held and not self.turn_session):
-        return False   # not asked, or an owed hand-back goes first (_turn)
+      if not self.show_on:
+        return False
       if cs is not None and str(getattr(cs, "gearShifter", "")) not in ("", "park"):
         self._show_over("only in P at a standstill")
         return False
       if driver_signal(cs) or not parked(cs) or not self._may_light():
         return False   # carState missing, lever or hazards on, still rolling: wait (dropped after SHOW_START_WAIT_S)
+      if self.turn_held or self.turn_session or self.turn_lit or self.test_sent:
+        # Night mode, a high-beam flash, the lamp test, a hand-back kept back for the pocket lamps or one owed from
+        # before: all of it goes back with AE 00 first. The show starts on a later step, on fresh inputs.
+        self.beam_left, self.beam_press = 0, None
+        if t >= self.turn_next:
+          self._turn_end(t, force=True)
+        return True
       if not self._mark_turn(self.link.address) or not _set_marker(self.show_path, self.link.address):
         self.error = "could not record the light show marker"
         return False
+      self.show_owed = True
       self.turn_session = self.turn_lit = True   # the turn marker is this show's; AE 00 ends it
       self.flash_lit = self.night_sent = self.beam_lit = False
       self.turn_side, self.turn_night, self.turn_test = None, False, 0
@@ -809,8 +829,7 @@ class ObdControl:
       cloudlog.info("obd_control: light show start")
       return True   # the marker sync took time: the first frame goes next step, on fresh inputs
     if not self.show_on or driver_signal(cs) or not parked(cs):
-      self._show_over("setting or car turned off" if not self.show_on else "lever, hazards, out of P or no carState")
-      self._turn_end(t, full=True)
+      self._show_stop(t, "setting or car turned off" if not self.show_on else "lever, hazards, out of P or no carState")
       return True
     el = t - self.show_t0
     frame = None
@@ -825,22 +844,41 @@ class ObdControl:
       st = self._request(frame, TURN_WAIT_S)
       if st != "ok":
         self.error = f"BCM answer to light show {frame}: {st}"
+        if frame[:4] == "AE02" or set(frame[4:]) == {"0"}:
+          # a frame that lets lamps go (all of CPID 02's frames may) not confirmed: one may still be lit, so the rest
+          # is not played and AE 00 hands everything back
+          self._show_stop(t, f"BCM did not confirm {frame}: {st}")
       return True
     if self.show_next >= len(SHOW_TIMELINE) and el >= SHOW_LEN_S:
-      self._show_over(None)
-      self._turn_end(t, full=True)   # AE 00: every lamp of the show goes back (and the pocket lamps light again)
+      self._show_stop(t, None)   # AE 00: every lamp of the show goes back (and the pocket lamps light again)
     return True
 
+  def _show_stop(self, t, why):
+    """Stop a running show: AE 00 is the first request (not the CPID 02 mask first: a link that keeps dropping on it
+    would never get to AE 00), the setting goes off only after it."""
+    self.show_active = False
+    self.full_owed = True   # until AE 00 is confirmed (a retry after a refusal or a lost link goes as far as AE 00)
+    try:
+      self._turn_end(t, force=True)
+    finally:
+      self._show_over(why)
+
   def _show_over(self, why):
-    """The show ended (why=None) or stopped: the setting goes back off, so it plays once per ask."""
+    """The show ended (why=None), stopped or was dropped: the setting goes back off, so it plays once per ask."""
     self.show_active = False
     self.show_on = self.show_wanted = False
     self.show_asked = None
+    self.show_block = True   # until the setting reads off, even if the write below does not go through
+    self.beam_press = None
+    self.beam_seen = max(self.beam_seen, self.now())   # a high-beam press made during the show is not flashed after it
     if why:
       self.error = f"light show stopped: {why}"
       cloudlog.warning(f"obd_control: {self.error}")
     else:
       cloudlog.info("obd_control: light show done")
+    self._show_param_off()
+
+  def _show_param_off(self):
     try:
       self.params.put_bool("ObdLightShow", False)
     except Exception:
@@ -865,7 +903,7 @@ class ObdControl:
     self.beam_seen = v
     if now - v >= BEAM_PRESS_MAX_AGE_S:
       return
-    if self._beam_started():
+    if self._beam_started() or self.show_active:
       # decided as it is read, before a lever, the hazards or a lane change can cancel the flash under way and leave
       # this press to start two more once they are over
       cloudlog.info("obd_control: high beam press ignored (a flash is under way)")
@@ -907,7 +945,7 @@ class ObdControl:
       # (Lamps handed back with the mask alone while pocket lamps stay lit do not block new lighting: bcm_owed.)
       self.turn_side, self.turn_night, self.turn_test = None, False, 0
       if t >= self.turn_next:
-        self._turn_end(t, full=driver or self.full_owed)
+        self._turn_end(t, full=driver or self.full_owed, force=self.show_owed)
       return
     if side is None and self.hold.side is None and self.md_fresh and not driver:
       self.turn_gave_up = False   # the change itself is over, not just a lever, hazard or stale moment
@@ -1130,6 +1168,7 @@ class ObdControl:
   def _turn_done(self, t):
     """After a confirmed AE 00 (or a release that ends a hold): the markers go."""
     if _set_marker(self.show_path, None) and (not self.turn_held or self._mark_turn(None)):
+      self.show_owed = False
       self.turn_lit = self.flash_lit = self.night_sent = self.beam_lit = False
       self.turn_end_fails = self.turn_release_fails = 0
       self.error = ""
@@ -1203,7 +1242,7 @@ class ObdControl:
     if self.link is not None and not self.link.pending:
       try:
         if self.turn_lit or self.turn_held:
-          self._turn_end(self.now(), wait=1.0)
+          self._turn_end(self.now(), wait=1.0, force=self.show_owed)
         if self.lit:
           self._release(self.now(), wait=1.0)
       except (OSError, ValueError):
@@ -1228,17 +1267,17 @@ class ObdControl:
     return status
 
 
-def fresh_inputs(sm, now=time.monotonic, now_ns=time.monotonic_ns):
+def fresh_inputs(sm, now=time.monotonic, now_ns=time.monotonic_ns, cs_max_age=INPUT_MAX_AGE_S):
   """(modelV2, carState), each None unless it was published and received within INPUT_MAX_AGE_S and is valid; carState
   also needs its CAN. The hold needs both, night mode only carState. Both publishers stamp logMonoTime with
   time.monotonic (cereal new_message)."""
   t, t_ns = now(), now_ns()
 
-  def ok(s):
-    return bool(sm.recv_frame[s]) and t - sm.recv_time[s] < INPUT_MAX_AGE_S and bool(sm.valid[s]) and \
-      (t_ns - sm.logMonoTime[s]) * 1e-9 < INPUT_MAX_AGE_S
+  def ok(s, age=INPUT_MAX_AGE_S):
+    return bool(sm.recv_frame[s]) and t - sm.recv_time[s] < age and bool(sm.valid[s]) and \
+      (t_ns - sm.logMonoTime[s]) * 1e-9 < age
   md = sm["modelV2"] if ok("modelV2") else None
-  cs = sm["carState"] if ok("carState") else None
+  cs = sm["carState"] if ok("carState", cs_max_age) else None
   if cs is not None and (not cs.canValid or cs.canTimeout):
     cs = None
   return md, cs
@@ -1266,7 +1305,7 @@ def run(ctl, loop_s=LOOP_S, fast_s=FAST_LOOP_S, make_sm=_make_sm):
         if sm is None:
           sm = make_sm()   # subscribed only once the hold is wanted
         sm.update(0)
-        md, cs = fresh_inputs(sm)
+        md, cs = fresh_inputs(sm, cs_max_age=SHOW_INPUT_MAX_AGE_S if (ctl.show_on or ctl.show_active) else INPUT_MAX_AGE_S)
       ctl.step(md, cs)
       if ctl.stop_requested:
         break
