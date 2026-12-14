@@ -11,9 +11,14 @@ from aiohttp.test_utils import TestClient, TestServer
 
 class FakeParams:
   values = {}
+  puts = []
 
   def get_bool(self, k):
     return bool(self.values.get(k))
+
+  def put_bool(self, k, v):
+    self.puts.append((k, v))
+    self.values[k] = v
 
 
 def load(monkeypatch):
@@ -106,3 +111,91 @@ def test_remote_tunnel_may_press_and_turn_it_on():
   assert remote_gate.REMOTE_ROUTES[("POST", "/api/obd/high_beam")] == remote_gate.WRITE   # session + exact Origin
   assert ("GET", "/api/obd/high_beam") not in remote_gate.REMOTE_ROUTES
   assert "ObdHighBeamButton" not in remote_gate.REMOTE_DENY_WRITE_PARAMS
+
+
+
+# --- the held high beam: GET/POST /api/obd/high_beam/lamp ------------------------------------------------------------------
+
+@pytest.fixture
+def lamp(monkeypatch, tmp_path):
+  api = load(monkeypatch)
+  FakeParams.values = {"ObdHighBeamButton": True, "IsOnroad": True, "ObdHighBeamLamp": False}
+  FakeParams.puts = []
+  monkeypatch.setattr(api, "_params", FakeParams)
+  changes = []
+  monkeypatch.setattr(api, "append_param_change", lambda *a, **k: changes.append((a, k)))
+  monkeypatch.setattr(api, "_engaged", lambda request: False)
+  status = tmp_path / "status.json"
+  status.write_text(json.dumps({"connected": True}))
+  monkeypatch.setattr(api._status, "__defaults__", (str(status),))
+  return api.register, status, changes
+
+
+def lamp_call(register, method="post", body=None, headers=None, data=None):
+  async def run():
+    srv = web.Application()   # one per call: an aiohttp app is bound to the loop it first ran on
+    register(srv)
+    async with TestClient(TestServer(srv)) as client:
+      if method == "get":
+        r = await client.get("/api/obd/high_beam/lamp", headers=headers)
+      elif data is not None:
+        r = await client.post("/api/obd/high_beam/lamp", data=data, headers=headers)
+      else:
+        r = await client.post("/api/obd/high_beam/lamp", json=body, headers=headers)
+      return r.status, await r.json()
+  return asyncio.run(run())
+
+
+def test_lamp_get_answers_the_state(lamp):
+  register, status, _ = lamp
+  assert lamp_call(register, "get") == (200, {"ok": True, "button": True, "on": False, "lit": False, "blinking": False,
+                                              "connected": True})
+  FakeParams.values["ObdHighBeamLamp"] = True
+  status.write_text(json.dumps({"connected": True, "high_beam": True, "beam": True}))
+  body = lamp_call(register, "get")[1]
+  assert body["on"] is True and body["lit"] is True and body["blinking"] is True
+
+
+def test_lamp_press_switches_the_setting_and_logs_it(lamp):
+  register, _, changes = lamp
+  st, body = lamp_call(register, body={"on": True})
+  assert st == 200 and body["on"] is True and FakeParams.puts == [("ObdHighBeamLamp", True)]
+  assert changes == [(("ObdHighBeamLamp", 0, 1), {"source": "drive_button", "engaged": False})]
+  assert lamp_call(register, body={"on": True})[0] == 200 and len(changes) == 1   # the same state is not logged again
+  st, body = lamp_call(register, body={"on": False})
+  assert st == 200 and body["on"] is False and len(changes) == 2
+
+
+@pytest.mark.parametrize("change, code", [({"ObdHighBeamButton": False}, "obd_high_beam_off"),
+                                          ({"IsOnroad": False}, "obd_high_beam_offroad")])
+def test_lamp_on_is_refused_with_the_button_or_the_car_off_but_off_goes_through(lamp, change, code):
+  register, _, _ = lamp
+  FakeParams.values.update(change)
+  st, body = lamp_call(register, body={"on": True})
+  assert st == 409 and body["error_code"] == code and FakeParams.puts == []
+  FakeParams.values["ObdHighBeamLamp"] = True
+  assert lamp_call(register, body={"on": False})[0] == 200 and FakeParams.puts == [("ObdHighBeamLamp", False)]
+
+
+@pytest.mark.parametrize("body", [{}, {"on": 1}, {"on": "true"}, [True], {"on": None}])
+def test_lamp_on_must_be_a_bool(lamp, body):
+  register, _, _ = lamp
+  assert lamp_call(register, body=body)[0] == 400 and FakeParams.puts == []
+
+
+@pytest.mark.parametrize("headers, data, code", [
+  ({"Origin": "https://evil.example.com"}, None, 403),
+  ({"Sec-Fetch-Site": "cross-site"}, None, 403),
+  ({"Content-Type": "text/plain"}, '{"on": true}', 415),
+  ({"Content-Type": "application/json"}, "{", 400),
+])
+def test_lamp_bad_writes_are_refused(lamp, headers, data, code):
+  register, _, _ = lamp
+  st = lamp_call(register, body={"on": True} if data is None else None, headers=headers, data=data)[0]
+  assert st == code and FakeParams.puts == []
+
+
+def test_remote_tunnel_may_switch_the_held_high_beam():
+  from openpilot.selfdrive.carrot.server import remote_gate
+  assert remote_gate.REMOTE_ROUTES[("GET", "/api/obd/high_beam/lamp")] == remote_gate.READ
+  assert remote_gate.REMOTE_ROUTES[("POST", "/api/obd/high_beam/lamp")] == remote_gate.WRITE

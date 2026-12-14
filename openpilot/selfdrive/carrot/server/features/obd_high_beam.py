@@ -1,7 +1,10 @@
-"""Carrot web high-beam button: POST /api/obd/high_beam asks obd_control for one high-beam flash.
+"""Carrot web high-beam buttons: POST /api/obd/high_beam asks obd_control for one burst of high-beam flashes;
+GET/POST /api/obd/high_beam/lamp switch the held high beam (ObdHighBeamLamp).
 
-obd_control (Traverse, ObdHighBeamButton on, car on) reads the press time from BEAM_PATH and flashes the high beam twice
-through the OBD dongle (BCM CPID 02 middle pair, bit 0x02). The press carries time.monotonic(), the clock obd_control
+obd_control (Traverse, ObdHighBeamButton on, car on) reads the press time from BEAM_PATH and flashes the high beam five
+times fast through the OBD dongle (BCM CPID 02 middle pair, bit 0x02). ObdHighBeamLamp (cleared at both transitions)
+holds it lit in every CPID 02 frame until switched off; switching it on needs the button setting and the car on,
+switching off always goes through. The press carries time.monotonic(), the clock obd_control
 reads on the same device, so a press it cannot start within 2 s is dropped there. The remote tunnel lets it through
 too (remote_gate.REMOTE_ROUTES, session + exact Origin).
 """
@@ -13,6 +16,8 @@ import time
 from urllib.parse import urlsplit
 
 from aiohttp import web
+
+from ..services.param_changes import append_param_change
 
 BEAM_PATH = "/dev/shm/obd-high-beam"       # obd_control.BEAM_PATH
 STATUS_PATH = "/dev/shm/obd-control.json"  # obd_control.STATUS_PATH
@@ -66,5 +71,53 @@ async def api_obd_high_beam(request: web.Request) -> web.Response:
   return web.json_response({"ok": True})
 
 
+def _engaged(request: web.Request) -> bool:
+  try:
+    from .system import is_drive_engaged
+    return bool(is_drive_engaged(request))
+  except Exception:
+    return False
+
+
+def _lamp_state(params) -> dict:
+  st = _status()
+  return {"ok": True, "button": params.get_bool("ObdHighBeamButton"), "on": params.get_bool("ObdHighBeamLamp"),
+          "lit": bool(st.get("high_beam")), "blinking": bool(st.get("beam")), "connected": bool(st.get("connected"))}
+
+
+async def api_obd_high_beam_lamp_get(request: web.Request) -> web.Response:
+  return web.json_response(_lamp_state(_params()))
+
+
+async def api_obd_high_beam_lamp_set(request: web.Request) -> web.Response:
+  if _cross_site(request):
+    return web.json_response({"ok": False, "error": "same-origin requests only"}, status=403)
+  if request.content_type != "application/json":
+    return web.json_response({"ok": False, "error": "application/json required"}, status=415)
+  try:
+    body = await request.json()
+  except ValueError:
+    return web.json_response({"ok": False, "error": "invalid json"}, status=400)
+  on = body.get("on") if isinstance(body, dict) else None
+  if not isinstance(on, bool):
+    return web.json_response({"ok": False, "error": "on must be true or false"}, status=400)
+  params = _params()
+  if on and not params.get_bool("ObdHighBeamButton"):   # off always goes through: a hidden button must not keep it lit
+    return web.json_response({"ok": False, "error": "high beam button is off", "error_code": "obd_high_beam_off"},
+                             status=409)
+  if on and not params.get_bool("IsOnroad"):
+    return web.json_response({"ok": False, "error": "the car is off", "error_code": "obd_high_beam_offroad"}, status=409)
+  prev = params.get_bool("ObdHighBeamLamp")
+  try:
+    params.put_bool("ObdHighBeamLamp", on)
+  except Exception as e:
+    return web.json_response({"ok": False, "error": f"could not switch the high beam: {e}"}, status=500)
+  if prev != on:
+    append_param_change("ObdHighBeamLamp", int(prev), int(on), source="drive_button", engaged=_engaged(request))
+  return web.json_response(_lamp_state(params))
+
+
 def register(app: web.Application) -> None:
   app.router.add_post("/api/obd/high_beam", api_obd_high_beam)
+  app.router.add_get("/api/obd/high_beam/lamp", api_obd_high_beam_lamp_get)
+  app.router.add_post("/api/obd/high_beam/lamp", api_obd_high_beam_lamp_set)

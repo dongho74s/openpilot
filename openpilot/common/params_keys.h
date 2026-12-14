@@ -298,6 +298,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ObdHighBeamButton", {PERSISTENT, BOOL, "0"}},
     {"ObdLightShow", {CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_ONROAD_TRANSITION, BOOL, "0"}},  // 시동 꺼진 때 저장된 값은 다음 주행 전에 지움
     {"ObdReverseLamp", {CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_ONROAD_TRANSITION, BOOL, "0"}},
+    {"ObdHighBeamLamp", {CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_ONROAD_TRANSITION, BOOL, "0"}},
     {"ObdReverseButton", {PERSISTENT, BOOL, "0"}},  // 당근웹 주행 화면 후진등 버튼 보이기  // 후진등 켜 두기: 기어 상관없이(OBD 동글, 트래버스)  // 라이트쇼: P단 정차 중 약 20초 등 순서 점등(OBD 동글, 트래버스), 끝나면 obd_control이 0으로   // 당근웹 주행 화면 하이빔 쏘기 버튼(OBD 동글, 트래버스): 누르면 하이빔 두 번 번쩍
     {"CruiseButtonMode", {PERSISTENT, INT, "0"}},
     {"NavigationSetSpeed", {PERSISTENT, BOOL, "0"}},

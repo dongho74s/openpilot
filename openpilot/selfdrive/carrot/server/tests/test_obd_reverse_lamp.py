@@ -62,7 +62,8 @@ def call(app, method="post", body=None, headers=None, data=None):
 
 def test_get_answers_the_button_state_and_whether_they_are_lit(feature):
   app, status, _ = feature
-  assert call(app, "get") == (200, {"ok": True, "button": True, "on": False, "lit": False, "connected": True})
+  assert call(app, "get") == (200, {"ok": True, "button": True, "on": False, "lit": False, "blinking": False,
+                                    "connected": True})
   FakeParams.values["ObdReverseLamp"] = True
   status.write_text(json.dumps({"connected": True, "reverse": True}))
   assert call(app, "get")[1]["lit"] is True and call(app, "get")[1]["on"] is True
@@ -71,7 +72,8 @@ def test_get_answers_the_button_state_and_whether_they_are_lit(feature):
 def test_get_without_a_status_file(feature, tmp_path, monkeypatch):
   app, status, _ = feature
   status.unlink()
-  assert call(app, "get")[1] == {"ok": True, "button": True, "on": False, "lit": False, "connected": False}
+  assert call(app, "get")[1] == {"ok": True, "button": True, "on": False, "lit": False, "blinking": False,
+                                 "connected": False}
 
 
 def test_a_press_switches_the_setting_and_logs_it(feature):
@@ -183,3 +185,93 @@ def test_a_value_stored_with_the_car_off_never_reaches_the_next_drive():
   keys = (Path(__file__).resolve().parents[4] / "common/params_keys.h").read_text()
   for name in ("ObdReverseLamp", "ObdLightShow"):
     assert f'{{"{name}", {{CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_ONROAD_TRANSITION, BOOL, "0"}}}}' in keys
+
+
+
+# --- five fast flashes: POST /api/obd/reverse_lamp/blink -------------------------------------------------------------------
+
+@pytest.fixture
+def blink(monkeypatch, tmp_path):
+  api = load(monkeypatch)
+  FakeParams.values = {"ObdReverseButton": True, "IsOnroad": True}
+  FakeParams.puts = []
+  monkeypatch.setattr(api, "_params", FakeParams)
+  press, status = tmp_path / "rev_blink", tmp_path / "status.json"
+  status.write_text(json.dumps({"connected": True}))
+  monkeypatch.setattr(api.write_press, "__defaults__", (str(press), lambda: 2345.25))
+  monkeypatch.setattr(api._status, "__defaults__", (str(status),))
+  return api.register, press, status
+
+
+def blink_post(app, headers=None, data=None):
+  async def run():
+    srv = web.Application()
+    app(srv)
+    async with TestClient(TestServer(srv)) as client:
+      if data is None:
+        r = await client.post("/api/obd/reverse_lamp/blink", json={}, headers=headers)
+      else:
+        r = await client.post("/api/obd/reverse_lamp/blink", data=data, headers=headers)
+      return r.status, await r.json()
+  return asyncio.run(run())
+
+
+def test_a_blink_press_is_passed_on_with_the_monotonic_time(blink):
+  app, press, _ = blink
+  assert blink_post(app) == (200, {"ok": True})
+  assert press.read_text() == "2345.250000\n" and FakeParams.puts == []   # no setting is written
+
+
+@pytest.mark.parametrize("change, code", [({"ObdReverseButton": False}, "obd_reverse_off"),
+                                          ({"IsOnroad": False}, "obd_reverse_offroad")])
+def test_a_blink_is_refused_with_the_button_or_the_car_off(blink, change, code):
+  app, press, _ = blink
+  FakeParams.values.update(change)
+  st, body = blink_post(app)
+  assert st == 409 and body["error_code"] == code and not press.exists()
+
+
+@pytest.mark.parametrize("text", [json.dumps({"connected": False}), "", "[]"])
+def test_a_blink_needs_a_connected_dongle(blink, text):
+  app, press, status = blink
+  status.write_text(text)
+  st, body = blink_post(app)
+  assert st == 409 and body["error_code"] == "obd_reverse_no_dongle" and not press.exists()
+
+
+@pytest.mark.parametrize("headers, data, code", [
+  ({"Origin": "https://evil.example.com"}, None, 403),
+  ({"Sec-Fetch-Site": "cross-site"}, None, 403),
+  ({"Content-Type": "text/plain"}, "{}", 415),
+])
+def test_a_cross_site_or_non_json_blink_is_refused(blink, headers, data, code):
+  app, press, _ = blink
+  assert blink_post(app, headers, data)[0] == code and not press.exists()
+
+
+def test_get_reports_a_blink_under_way(feature):
+  app, status, _ = feature
+  status.write_text(json.dumps({"connected": True, "reverse": True, "reverse_blink": True}))
+  assert call(app, "get")[1]["blinking"] is True
+
+
+def test_blink_path_matches_obd_control(monkeypatch):
+  from openpilot.selfdrive.carrot import obd_control as oc
+  api = load(monkeypatch)
+  assert api.REV_BLINK_PATH == oc.REV_BLINK_PATH and api.STATUS_PATH == oc.STATUS_PATH
+
+
+def test_remote_tunnel_may_blink_the_reverse_lamps():
+  from openpilot.selfdrive.carrot.server import remote_gate
+  assert remote_gate.REMOTE_ROUTES[("POST", "/api/obd/reverse_lamp/blink")] == remote_gate.WRITE
+
+
+def test_new_lamp_keys_are_cleared_at_both_transitions_and_left_out_of_backups():
+  root = Path(__file__).resolve().parents[4]
+  keys = (root / "common/params_keys.h").read_text()
+  line = next(l for l in keys.splitlines() if '"ObdHighBeamLamp"' in l)
+  assert "CLEAR_ON_OFFROAD_TRANSITION" in line and "CLEAR_ON_ONROAD_TRANSITION" in line and "BOOL" in line
+  src = (root / "selfdrive/carrot/server/services/params.py").read_text()
+  assert '"ObdHighBeamLamp"' in src.split("BACKUP_EXCLUDED_PARAMS", 1)[1].split("})", 1)[0]
+  pc = (root / "system/manager/process_config.py").read_text()
+  assert '"ObdHighBeamLamp"' in pc and '"ObdReverseButton"' in pc

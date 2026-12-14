@@ -4,11 +4,15 @@ The drive screen shows the button while ObdReverseButton is on. A press posts {"
 ObdReverseLamp; obd_control then holds the reverse lamps lit through the OBD dongle in any gear (CPID 2A) or hands them
 back with AE 00. ObdReverseLamp is cleared at both transitions; switching it on is refused with the car off, and
 switching off always goes through (the button setting only gates on). GET answers the button state and whether
-obd_control has them lit (STATUS_PATH "reverse"). The remote tunnel lets both through (remote_gate.REMOTE_ROUTES, session + exact Origin).
+obd_control has them lit (STATUS_PATH "reverse"). POST /api/obd/reverse_lamp/blink asks obd_control for five fast
+flashes (the press time goes to REV_BLINK_PATH, read like the high-beam button's). The remote tunnel lets all of them
+through (remote_gate.REMOTE_ROUTES, session + exact Origin).
 """
 from __future__ import annotations
 
 import json
+import os
+import time
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -16,6 +20,7 @@ from aiohttp import web
 from ..services.param_changes import append_param_change
 
 STATUS_PATH = "/dev/shm/obd-control.json"  # obd_control.STATUS_PATH
+REV_BLINK_PATH = "/dev/shm/obd-reverse-blink"   # obd_control.REV_BLINK_PATH
 
 
 def _params():
@@ -43,7 +48,15 @@ def _status(path: str = STATUS_PATH) -> dict:
 def _state(params) -> dict:
   st = _status()
   return {"ok": True, "button": params.get_bool("ObdReverseButton"), "on": params.get_bool("ObdReverseLamp"),
-          "lit": bool(st.get("reverse")), "connected": bool(st.get("connected"))}
+          "lit": bool(st.get("reverse")), "blinking": bool(st.get("reverse_blink")),
+          "connected": bool(st.get("connected"))}
+
+
+def write_press(path: str = REV_BLINK_PATH, now=time.monotonic) -> None:
+  tmp = f"{path}.{os.getpid()}.tmp"
+  with open(tmp, "w") as f:
+    f.write(f"{now():.6f}\n")   # time.monotonic(), the clock obd_control reads on the same device
+  os.replace(tmp, path)
 
 
 def _cross_site(request: web.Request) -> bool:
@@ -84,6 +97,28 @@ async def api_obd_reverse_lamp_set(request: web.Request) -> web.Response:
   return web.json_response(_state(params))
 
 
+async def api_obd_reverse_blink(request: web.Request) -> web.Response:
+  if _cross_site(request):
+    return web.json_response({"ok": False, "error": "same-origin requests only"}, status=403)
+  if request.content_type != "application/json":
+    return web.json_response({"ok": False, "error": "application/json required"}, status=415)
+  params = _params()
+  if not params.get_bool("ObdReverseButton"):
+    return web.json_response({"ok": False, "error": "reverse lamp button is off", "error_code": "obd_reverse_off"},
+                             status=409)
+  if not params.get_bool("IsOnroad"):
+    return web.json_response({"ok": False, "error": "the car is off", "error_code": "obd_reverse_offroad"}, status=409)
+  if not _status().get("connected"):
+    return web.json_response({"ok": False, "error": "OBD dongle not connected", "error_code": "obd_reverse_no_dongle"},
+                             status=409)
+  try:
+    write_press()
+  except OSError as e:
+    return web.json_response({"ok": False, "error": f"could not pass the press on: {e}"}, status=500)
+  return web.json_response({"ok": True})
+
+
 def register(app: web.Application) -> None:
   app.router.add_get("/api/obd/reverse_lamp", api_obd_reverse_lamp_get)
   app.router.add_post("/api/obd/reverse_lamp", api_obd_reverse_lamp_set)
+  app.router.add_post("/api/obd/reverse_lamp/blink", api_obd_reverse_blink)

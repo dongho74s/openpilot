@@ -181,7 +181,8 @@ def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
   from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TRAVERSE, TURN_PATH
   traverse = started and getattr(CP, "carFingerprint", "") == TRAVERSE
   wanted = traverse and (any(params.get_bool(k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
-                                                          "ObdHighBeamButton", "ObdLightShow", "ObdReverseLamp")) or
+                                                          "ObdHighBeamButton", "ObdLightShow", "ObdReverseLamp",
+                                                          "ObdHighBeamLamp", "ObdReverseButton")) or
                          params.get_int("ObdLampTest") > 0)
   return wanted or any(os.path.isfile(p) for p in (LIT_PATH, TURN_PATH, SHOW_PATH))
 

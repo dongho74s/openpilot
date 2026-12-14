@@ -1283,7 +1283,55 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   border-color: #8fb8ff;
   background: #2f6fff;
   color: #fff;
-  animation: carrot-beam-flash 0.75s ease-out 2;
+  animation: carrot-beam-blink 0.2s steps(1, end) 5;
+}
+
+/* High beam held (ObdHighBeamLamp): lit blue when obd_control reports it on, pulsing while switched on, not lit yet. */
+.carrot-stage__controlBtn--beamLamp.is-on {
+  border-color: #8fb8ff;
+  background: #2f6fff;
+  color: #fff;
+  box-shadow: 0 0 18px 4px rgba(90, 150, 255, 0.5);
+}
+
+.carrot-stage__controlBtn--beamLamp.is-pending {
+  border-color: #8fb8ff;
+  animation: carrot-beam-pending 1.1s ease-in-out infinite;
+}
+
+@keyframes carrot-beam-pending {
+  50% {
+    box-shadow: 0 0 14px 3px rgba(90, 150, 255, 0.5);
+  }
+}
+
+@keyframes carrot-beam-blink {
+  0% {
+    box-shadow: 0 0 22px 8px rgba(90, 150, 255, 0.7);
+  }
+  50% {
+    background: color-mix(in srgb, #4d8dff 14%, var(--md-surface-cont-h));
+    color: #7fb0ff;
+    box-shadow: none;
+  }
+}
+
+/* "×5" on the five-flash buttons */
+.carrot-stage__controlBtn--beam,
+.carrot-stage__controlBtn--reverse {
+  position: relative;
+}
+
+.carrot-stage__lampBadge {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: currentColor;
+  pointer-events: none;
 }
 
 .carrot-stage__controlBtn--beam.is-error {
@@ -1367,6 +1415,24 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
 
 .carrot-stage__controlBtn--reverse.is-error {
   animation: carrot-beam-shake 0.3s;
+}
+
+.carrot-stage__controlBtn--reverseBlink.is-firing {
+  border-color: #ffffff;
+  background: #f4f6fa;
+  color: #15181d;
+  animation: carrot-reverse-blink 0.2s steps(1, end) 5;
+}
+
+@keyframes carrot-reverse-blink {
+  0% {
+    box-shadow: 0 0 18px 4px rgba(255, 255, 255, 0.5);
+  }
+  50% {
+    background: color-mix(in srgb, #ffffff 6%, var(--md-surface-cont-h));
+    color: #e9edf3;
+    box-shadow: none;
+  }
 }
 
 @keyframes carrot-reverse-pending {

@@ -80,12 +80,16 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/screenrecord/video/{file_id}"): READ,
   ("GET", "/api/screenrecord/download/{file_id}"): READ,
   ("GET", "/ws/compact_state"): WRITE,
-  # The drive screen's high-beam button (ObdHighBeamButton): two short high-beam flashes, refused by obd_control
-  # while a signal is on; remote too by the owner's choice (2026-12-14).
+  # The drive screen's high-beam buttons (ObdHighBeamButton): five fast high-beam flashes, refused by obd_control
+  # while a signal is on, and the held high beam (ObdHighBeamLamp) on/off; remote too by the owner's choice (2026-12-14).
   ("POST", "/api/obd/high_beam"): WRITE,
-  # The drive screen's reverse-lamp button (ObdReverseButton): ObdReverseLamp on/off; remote too (owner, 2026-12-14).
+  ("GET", "/api/obd/high_beam/lamp"): READ,
+  ("POST", "/api/obd/high_beam/lamp"): WRITE,
+  # The drive screen's reverse-lamp buttons (ObdReverseButton): ObdReverseLamp on/off and five fast flashes; remote too
+  # (owner, 2026-12-14).
   ("GET", "/api/obd/reverse_lamp"): READ,
   ("POST", "/api/obd/reverse_lamp"): WRITE,
+  ("POST", "/api/obd/reverse_lamp/blink"): WRITE,
   ("POST", "/remote/api/logout"): WRITE,
 }
 # Route parameters that are further limited remotely.

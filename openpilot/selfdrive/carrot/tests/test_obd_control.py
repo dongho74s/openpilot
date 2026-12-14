@@ -104,8 +104,10 @@ class Rig:
     self.ctl = oc.ObdControl(self.params, connect=self._connect, candidates=self._candidates, model=self._brand,
                              now=lambda: self.t, lit_path=self.lit_path, address_path=self.address_path,
                              status_path=str(tmp_path / "status.json"), turn_path=self.turn_path,
-                             beam_path=str(tmp_path / "beam"), show_path=self.show_path)
+                             beam_path=str(tmp_path / "beam"), show_path=self.show_path,
+                             rev_blink_path=str(tmp_path / "rev_blink"))
     self.beam_path = str(tmp_path / "beam")
+    self.rev_blink_path = str(tmp_path / "rev_blink")
 
   def _brand(self):
     self.brand_calls += 1
@@ -1745,17 +1747,17 @@ def test_button_on_keeps_the_link_and_the_fast_loop(tmp_path):
   assert ae(r) == [] and r.ctl._keep_link()
 
 
-def test_a_press_flashes_the_high_beam_twice_then_hands_back(tmp_path):
+def test_a_press_flashes_the_high_beam_five_times_then_hands_back(tmp_path):
+  assert oc.BEAM_FLASHES == 5
   r = beam_rig(tmp_path)
   r.step(1.0)
   run_for(r, 0.2, model(), car())
   press(r)
   run_for(r, 3.0, model(), car())
-  assert ae(r) == ["AE020000020200", oc.TURN_RELEASE, "AE020000020200", oc.TURN_RELEASE, oc.TURN_RELEASE,
-                   oc.END_CONTROL]
+  assert ae(r) == ["AE020000020200", oc.TURN_RELEASE] * oc.BEAM_FLASHES + [oc.TURN_RELEASE, oc.END_CONTROL]
   assert not r.turn_held and not r.ctl.beam_lit and r.ctl.beam_left == 0
   run_for(r, 5.0, model(), car())
-  assert len(flashes(r)) == 2   # one press, one pair
+  assert len(flashes(r)) == oc.BEAM_FLASHES   # one press, one burst
 
 
 def test_flash_timing(tmp_path):
@@ -1770,8 +1772,9 @@ def test_flash_timing(tmp_path):
     times += [(round(r.t, 2), p) for p in r.sent[n:] if p.startswith("AE")]
   on = [t for t, p in times if p == "AE020000020200"]
   off = [t for t, p in times if p == oc.TURN_RELEASE]
-  assert len(on) == 2 and off[0] - on[0] == pytest.approx(oc.BEAM_ON_S, abs=0.06)
+  assert len(on) == oc.BEAM_FLASHES and off[0] - on[0] == pytest.approx(oc.BEAM_ON_S, abs=0.06)
   assert on[1] - off[0] == pytest.approx(oc.BEAM_OFF_S, abs=0.06)
+  assert oc.BEAM_ON_S <= 0.12 and oc.BEAM_OFF_S <= 0.12 and on[-1] - on[0] <= 1.0   # fast: five in about a second
 
 
 def test_night_mode_stays_lit_through_a_flash(tmp_path):
@@ -1782,7 +1785,7 @@ def test_night_mode_stays_lit_through_a_flash(tmp_path):
   n = len(r.sent)
   press(r)
   run_for(r, 1.6, model(), car())
-  assert ae(r, n) == ["AE025050020200", oc.NIGHT_ON, "AE025050020200", oc.NIGHT_ON]
+  assert ae(r, n) == ["AE025050020200", oc.NIGHT_ON] * oc.BEAM_FLASHES
   assert r.ctl.night_sent and r.turn_held and oc.END_CONTROL not in r.sent[n:]
 
 
@@ -1793,7 +1796,7 @@ def test_pocket_lamps_stay_lit_after_a_flash(tmp_path):
   n = len(r.sent)
   press(r)
   run_for(r, 2.0, model(), car())
-  assert flashes(r, n) == ["AE020000020200"] * 2
+  assert flashes(r, n) == ["AE020000020200"] * oc.BEAM_FLASHES
   assert oc.END_CONTROL not in r.sent[n:] and r.lit and r.ctl.bcm_owed   # handed back with the mask, pocket kept
 
 
@@ -1814,7 +1817,7 @@ def test_the_same_press_flashes_once(tmp_path):
   run_for(r, 1.0, model(), car())
   oc._write_file(r.beam_path, open(r.beam_path).read())   # rewritten with the same time
   run_for(r, 3.0, model(), car())
-  assert len(flashes(r)) == 2
+  assert len(flashes(r)) == oc.BEAM_FLASHES
 
 
 def test_a_second_press_flashes_again(tmp_path):
@@ -1825,7 +1828,7 @@ def test_a_second_press_flashes_again(tmp_path):
   run_for(r, 3.0, model(), car())
   press(r)
   run_for(r, 3.0, model(), car())
-  assert len(flashes(r)) == 4
+  assert len(flashes(r)) == 2 * oc.BEAM_FLASHES
 
 
 def test_button_off_ignores_presses(tmp_path):
@@ -1864,7 +1867,7 @@ def test_a_press_waits_briefly_for_the_lever(tmp_path):
   press(r)
   run_for(r, 0.5, model(), car(left=True))
   run_for(r, 2.0, model(), car())
-  assert len(flashes(r)) == 2
+  assert len(flashes(r)) == oc.BEAM_FLASHES
 
 
 def test_the_lever_mid_flash_hands_everything_back(tmp_path):
@@ -1970,7 +1973,7 @@ def test_a_restarted_process_does_not_flash_the_last_press_again(tmp_path):
   run_for(r, 0.2, model(), car())
   press(r)
   run_for(r, 1.5, model(), car())
-  assert len(flashes(r)) == 2
+  assert len(flashes(r)) == oc.BEAM_FLASHES
   r.ctl.stop()
   n = len(r.sent)
   r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
@@ -1987,7 +1990,7 @@ def test_a_press_stamped_a_hair_after_it_is_read_still_counts(tmp_path):
   run_for(r, 0.2, model(), car())
   press(r, at=r.t + 0.05 + 0.0004)   # stamped a moment after the next loop reads its clock
   run_for(r, 2.0, model(), car())
-  assert len(flashes(r)) == 2
+  assert len(flashes(r)) == oc.BEAM_FLASHES
 
 
 def test_a_second_press_during_a_flash_is_ignored(tmp_path):
@@ -1995,10 +1998,11 @@ def test_a_second_press_during_a_flash_is_ignored(tmp_path):
   r.step(1.0)
   run_for(r, 0.2, model(), car())
   press(r)
-  run_for(r, 0.6, model(), car())
+  run_for(r, 0.4, model(), car())
+  assert r.ctl.beam_left
   press(r)
   run_for(r, 3.0, model(), car())
-  assert len(flashes(r)) == 2
+  assert len(flashes(r)) == oc.BEAM_FLASHES
 
 
 def test_stop_publishes_the_link_as_closed(tmp_path):
@@ -2098,14 +2102,14 @@ def test_a_new_press_is_kept_when_a_taken_press_expires_before_its_first_flash(t
   r.step(dt, model(), car())
   assert r.t - t0 == 2.0
   run_for(r, 3.0, model(), car(), dt=dt)
-  assert len(flashes(r)) == 2                         # the new press flashes; the old one does not add more
+  assert len(flashes(r)) == oc.BEAM_FLASHES           # the new press flashes; the old one does not add more
 
 
 def test_run_keeps_the_fast_loop_while_a_turn_lamp_session_lasts(monkeypatch):
   slept = []
 
   class Ctl:
-    turn_on = turn_lit = show_active = False
+    turn_on = turn_lit = show_active = blinking = False
     turn_session = True
     stop_requested = False
     link = None
@@ -2354,7 +2358,7 @@ def test_a_press_during_the_show_is_not_flashed_after_it(tmp_path):
   assert ae(r, n)[0] == oc.END_CONTROL and not any(p in oc.BEAM_FRAMES for p in ae(r, n))
   press(r)                       # a press after the show flashes as usual
   run_for(r, 2.0, model(), car())
-  assert sum(p in oc.BEAM_FRAMES for p in ae(r, n)) == 2
+  assert sum(p in oc.BEAM_FRAMES for p in ae(r, n)) == oc.BEAM_FLASHES
 
 
 def test_a_crash_mid_show_does_not_play_it_again(tmp_path):
@@ -2654,7 +2658,7 @@ def test_run_hardly_pauses_while_a_show_plays(monkeypatch):
   slept = []
 
   class Ctl:
-    turn_on = turn_lit = turn_session = False
+    turn_on = turn_lit = turn_session = blinking = False
     show_active = True
     stop_requested = False
     link = None
@@ -2678,3 +2682,290 @@ def test_the_show_is_fast_and_mixes_lamps():
   assert len(set(turn)) >= 15                          # many combinations of turn lamps, high beam and rear lamps
   assert len(turn) >= 0.6 * len(tl)                    # CPID 02 changes several lamps in one frame: most of the show
   assert any(f == oc.turn_frame(0xF0, oc.SHOW_MID_REAR) for f in turn)
+
+
+# --- held high beam (ObdHighBeamLamp) -------------------------------------------------------------------------------------
+
+HB_HOLD = oc.turn_frame(0, oc.HIGH_BEAM_BIT)            # AE020000020200
+HB_NIGHT = oc.turn_frame(oc.NIGHT_BITS, oc.HIGH_BEAM_BIT)
+
+
+def hb_rig(tmp_path, **kw):
+  params = dict(IsOnroad=True, ObdHighBeamButton=True, ObdHighBeamLamp=True)
+  params.update(kw.pop("params", {}))
+  return Rig(tmp_path, **kw, **params)
+
+
+def test_held_high_beam_frames_are_allowed():
+  assert all(f in oc.REQUESTS for f in oc.HOLD_FRAMES) and HB_HOLD in oc.REQUESTS and HB_NIGHT in oc.REQUESTS
+
+
+def test_the_high_beam_is_held_and_resent(tmp_path):
+  r = hb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.3, model(), car())
+  assert ae(r) == [HB_HOLD] and r.turn_held and r.ctl.night_sent
+  assert json.load(open(tmp_path / "status.json"))["high_beam"] is True
+  run_for(r, 4.1, model(), car())
+  assert set(ae(r)) == {HB_HOLD} and len(ae(r)) == 3   # resent every REFRESH_S
+
+
+@pytest.mark.parametrize("change", ["setting off", "offroad"])
+def test_the_held_high_beam_goes_back(tmp_path, change):
+  r = hb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.3, model(), car())
+  r.params.v["ObdHighBeamLamp" if change == "setting off" else "IsOnroad"] = False
+  n = len(r.sent)
+  run_for(r, 1.0, model(), car())
+  assert ae(r, n) == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+  assert json.load(open(tmp_path / "status.json"))["high_beam"] is False
+
+
+def test_the_held_high_beam_goes_back_for_the_lever_and_comes_again(tmp_path):
+  r = hb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.3, model(), car())
+  n = len(r.sent)
+  run_for(r, 0.5, model(), car(left=True))
+  assert ae(r, n) == [oc.TURN_RELEASE, oc.END_CONTROL]   # the lever gets CPID 02 back, as with night mode
+  n = len(r.sent)
+  run_for(r, 0.5, model(), car())
+  assert ae(r, n) == [HB_HOLD]
+
+
+def test_the_held_high_beam_rides_with_night_mode(tmp_path):
+  r = hb_rig(tmp_path, params=dict(ObdNightMode=True))
+  r.step(1.0, model(), car())
+  run_for(r, 0.3, model(), car())
+  assert ae(r) == [HB_NIGHT]
+
+
+def test_a_blink_darkens_the_held_high_beam_then_holds_it_again(tmp_path):
+  r = hb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.3, model(), car())
+  n = len(r.sent)
+  press(r)
+  run_for(r, 1.5, model(), car())
+  out = ae(r, n)
+  assert out == [HB_HOLD, oc.TURN_RELEASE] * oc.BEAM_FLASHES + [HB_HOLD]   # five dark gaps, then held again
+  assert r.turn_held and oc.END_CONTROL not in out and r.ctl.night_sent
+
+
+def test_lane_change_flashes_keep_the_held_high_beam(tmp_path):
+  r = hb_rig(tmp_path, params=dict(ObdTurnSignalHold=True))
+  r.step(1.0, model(), car())
+  run_for(r, 0.3, model(), car())
+  n = len(r.sent)
+  run_for(r, 1.0, model("laneChangeLeft"), car())
+  out = ae(r, n)
+  assert oc.turn_frame(0x30, oc.HIGH_BEAM_BIT) in out and HB_HOLD in out
+  assert all(f[8:12] == "0202" for f in out)   # never dark between the flashes
+
+
+def test_the_lamp_test_takes_the_middle_pair(tmp_path):
+  r = hb_rig(tmp_path, params=dict(ObdLampTest=3))   # bit 0x04
+  r.step(1.0, model(), car(**P))
+  run_for(r, 0.5, model(), car(**P))
+  assert oc.turn_frame(0, 0x04) in ae(r) and HB_HOLD not in ae(r)
+
+
+def test_a_refused_high_beam_hold_gives_up_until_turned_off_and_on(tmp_path):
+  r = hb_rig(tmp_path)
+  r.answers[HB_HOLD] = "refused"
+  r.step(1.0, model(), car())
+  run_for(r, 5.0, model(), car())
+  assert ae(r).count(HB_HOLD) == oc.TURN_END_FORCE_TRIES and r.ctl.hb_gave_up and not r.turn_held
+  r.params.v["ObdHighBeamLamp"] = False
+  run_for(r, 1.1, model(), car())
+  r.params.v["ObdHighBeamLamp"] = True
+  del r.answers[HB_HOLD]
+  n = len(r.sent)
+  run_for(r, 1.5, model(), car())
+  assert ae(r, n) == [HB_HOLD]
+
+
+def test_the_held_high_beam_needs_a_traverse(tmp_path):
+  r = hb_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+  run_for(r, 3.0, model(), car())
+  assert r.connects == [] and r.sent == []
+
+
+# --- reverse blink (ObdReverseButton) --------------------------------------------------------------------------------------
+
+def revb_rig(tmp_path, **kw):
+  params = dict(IsOnroad=True, ObdReverseButton=True)
+  params.update(kw.pop("params", {}))
+  return Rig(tmp_path, **kw, **params)
+
+
+def rev_press(r, at=None):
+  oc._write_file(r.rev_blink_path, f"{r.t if at is None else at:.3f}\n")
+
+
+def test_reverse_blink_frames_are_allowed():
+  assert oc.REVERSE_OFF == "AE2A0000000000" and oc.REVERSE_OFF in oc.REQUESTS and oc.REV_FLASHES == 5
+
+
+def test_reverse_button_alone_lights_nothing_until_a_press(tmp_path):
+  r = revb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 3.0, model(), car())
+  assert ae(r) == [] and r.ctl.turn_on and len(r.connects) == 1
+
+
+def test_a_press_flashes_the_reverse_lamps_five_times_then_hands_back(tmp_path):
+  r = revb_rig(tmp_path)
+  seen = []
+  r.on_request[oc.REVERSE_ON] = lambda: seen.append(os.path.exists(r.show_path))
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  rev_press(r)
+  run_for(r, 2.0, model(), car())
+  assert ae(r) == [oc.REVERSE_ON, oc.REVERSE_OFF] * oc.REV_FLASHES + [oc.END_CONTROL]
+  assert seen[0] and not r.ctl.rev_lit and not os.path.exists(r.show_path)   # marker first, AE 00 clears it
+  run_for(r, 3.0, model(), car())
+  assert ae(r).count(oc.REVERSE_ON) == oc.REV_FLASHES   # one press, one burst
+
+
+def test_reverse_blink_timing(tmp_path):
+  r = revb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  rev_press(r)
+  times = []
+  for _ in range(40):
+    n = len(r.sent)
+    r.step(0.05, model(), car())
+    times += [(round(r.t, 2), p) for p in ae(r, n)]
+  on = [t for t, p in times if p == oc.REVERSE_ON]
+  off = [t for t, p in times if p == oc.REVERSE_OFF]
+  assert len(on) == len(off) == oc.REV_FLASHES
+  assert off[0] - on[0] == pytest.approx(oc.REV_ON_S, abs=0.06) and on[1] - off[0] == pytest.approx(oc.REV_OFF_S, abs=0.06)
+  assert on[-1] - on[0] <= 1.0
+
+
+def test_a_blink_over_held_reverse_lamps_leaves_them_held(tmp_path):
+  r = revb_rig(tmp_path, params=dict(ObdReverseLamp=True))
+  r.step(1.0, model(), car())
+  run_for(r, 0.5, model(), car())
+  assert ae(r) == [oc.REVERSE_ON]
+  n = len(r.sent)
+  rev_press(r)
+  run_for(r, 1.5, model(), car())
+  assert ae(r, n) == [oc.REVERSE_ON, oc.REVERSE_OFF] * oc.REV_FLASHES + [oc.REVERSE_ON]
+  assert r.ctl.rev_lit and oc.END_CONTROL not in r.sent[n:]
+
+
+@pytest.mark.parametrize("change", ["button off", "offroad"])
+def test_a_reverse_blink_stops_and_hands_back(tmp_path, change):
+  r = revb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  rev_press(r)
+  run_for(r, 0.1, model(), car())
+  assert r.ctl.rev_blink_lit
+  r.params.v["ObdReverseButton" if change == "button off" else "IsOnroad"] = False
+  run_for(r, 2.0, model(), car())
+  out = ae(r)
+  assert out.count(oc.REVERSE_ON) == 1 and out[-1] == oc.END_CONTROL and not r.ctl.rev_lit
+  assert not os.path.exists(r.show_path)
+
+
+def test_reverse_presses_need_the_button(tmp_path):
+  r = revb_rig(tmp_path, params=dict(ObdReverseButton=False, ObdTurnSignalHold=True))
+  r.step(1.0, model(), car())
+  rev_press(r)
+  run_for(r, 3.0, model(), car())
+  assert oc.REVERSE_ON not in ae(r)
+
+
+def test_old_and_repeated_reverse_presses_do_nothing(tmp_path):
+  r = revb_rig(tmp_path)
+  rev_press(r, at=r.t - 3.0)
+  r.step(1.0, model(), car())
+  run_for(r, 2.0, model(), car())
+  assert ae(r) == []
+  rev_press(r)
+  run_for(r, 0.3, model(), car())
+  rev_press(r)                      # during the blink: ignored
+  run_for(r, 2.5, model(), car())
+  oc._write_file(r.rev_blink_path, open(r.rev_blink_path).read())   # the same press again
+  run_for(r, 2.0, model(), car())
+  assert ae(r).count(oc.REVERSE_ON) == oc.REV_FLASHES
+
+
+def test_an_unconfirmed_reverse_blink_off_is_retried_then_handed_back(tmp_path):
+  r = revb_rig(tmp_path)
+  r.answers[oc.REVERSE_OFF] = "none"
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  rev_press(r)
+  run_for(r, 2.0, model(), car())
+  out = ae(r)
+  assert out == [oc.REVERSE_ON] + [oc.REVERSE_OFF] * oc.TURN_END_FORCE_TRIES + [oc.END_CONTROL]
+  assert not r.ctl.rev_lit and not r.ctl._rev_blinking()
+
+
+def test_the_light_show_drops_a_reverse_press(tmp_path):
+  r = show_rig(tmp_path, params=dict(ObdReverseButton=True))
+  r.step(1.0, model(), car(**P))
+  run_for(r, 5.0, model(), car(**P))
+  rev_press(r)
+  run_for(r, 1.0, model(), car(**P))
+  assert oc.REVERSE_OFF not in [f for f in ae(r) if f not in oc.SHOW_FRAMES] and r.ctl.rev_press is None
+  assert not r.ctl._rev_blinking()
+
+
+def test_a_reverse_blink_needs_a_traverse(tmp_path):
+  r = revb_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+  rev_press(r)
+  run_for(r, 3.0, model(), car())
+  assert r.connects == [] and r.sent == []
+
+
+def test_stopping_mid_blink_hands_the_reverse_lamps_back(tmp_path):
+  r = revb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  rev_press(r)
+  run_for(r, 0.1, model(), car())
+  assert r.ctl.rev_blink_lit
+  r.ctl.stop()
+  assert ae(r)[-1] == oc.END_CONTROL and not r.ctl.rev_lit and not os.path.exists(r.show_path)
+
+
+def test_run_hardly_pauses_while_a_blink_plays(monkeypatch):
+  slept = []
+
+  class Ctl:
+    turn_on = turn_lit = turn_session = show_active = False
+    blinking = True
+    stop_requested = False
+    link = None
+
+    def step(self, md, cs):
+      if slept:
+        self.stop_requested = True
+
+    def stop(self):
+      pass
+  monkeypatch.setattr(oc.time, "sleep", slept.append)
+  oc.run(Ctl(), loop_s=1.0, fast_s=0.05, make_sm=None)
+  assert slept == [oc.SHOW_LOOP_S]
+
+
+def test_blinking_reports_both_blinks(tmp_path):
+  r = revb_rig(tmp_path, params=dict(ObdHighBeamButton=True))
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  assert not r.ctl.blinking
+  rev_press(r)
+  run_for(r, 0.1, model(), car())
+  assert r.ctl.blinking and json.load(open(tmp_path / "status.json"))["reverse_blink"] is True
+  run_for(r, 2.0, model(), car())
+  assert not r.ctl.blinking
+  press(r)
+  run_for(r, 0.15, model(), car())
+  assert r.ctl.blinking
