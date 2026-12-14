@@ -172,8 +172,8 @@ KEEPALIVE_S = 10.0          # the RFCOMM link to this dongle idled out after 40-
 REFRESH_S = 2.0             # resend ON this often while it should be lit: 12/14 in the car night mode and the pocket
                             # lamps went dark between the old 60 s resends while the Mac panel's 2 s resends kept them.
                             # Still resent with TesterPresent going: it lights them again if the BCM took them back anyway
-TESTER_S = 1.5              # TesterPresent this often while the BCM holds an output we want (about every 2 s with the
-                            # 1 s loop and the round trips). 12/14 in the car, ON resent every 2 s alone: the pocket
+TESTER_S = 1.5              # TesterPresent this often while the BCM holds an output we want (with the 1 s loop and the
+                            # round trips about every 2.3 s; 1.5 s while turn lamps or night mode run the fast loop). 12/14 in the car, ON resent every 2 s alone: the pocket
                             # lamps went dark ~1 s every ~6 s, and every 7-13 s the BCM answered 7F AE 78 first (taking
                             # them up again); one ON, then 3E every 2 s: lit all along, every 3E answered 7E. So while
                             # requests keep coming the BCM lets device control go unless 3E comes too (12/13, with
@@ -800,8 +800,14 @@ class ObdControl:
     """An output we want kept is ours by device control ($AE): TesterPresent keeps the BCM from letting it go. Not one
     being handed back (its OFF or AE 00 still owed, or its ON refused): that one may go."""
     want = bool(self.inputs and self.inputs[0])
-    return bool((self.lit and want and self.state == "on") or self.night_sent or (self.hb_lit and self.hb_on)
-                or (self.rev_lit and self.rev_on) or (self.turn_lit and self.turn_side is not None))
+    # night_sent: the steady frame (night mode, the held high beam, a lamp test) confirmed and still the one wanted; a
+    # hand-back (the lever, hazards, a setting off) clears it before its release goes out
+    return bool((self.lit and want) or self.night_sent or (self.rev_lit and self.rev_on)
+                or (self.turn_lit and self.turn_side is not None))
+
+  def _bcm_owed(self):
+    """Anything at all may still be lit by us (held, or being handed back): TesterPresent's clock keeps running."""
+    return bool(self.lit or self.rev_lit or self.night_sent or self.hb_lit or self.turn_lit or self.turn_held)
 
   def _request(self, payload, wait=2.0):
     self.requests += 1
@@ -941,10 +947,12 @@ class ObdControl:
       if self.stop_requested:
         return self._publish()
       held = self._bcm_held()
-      if not held:
+      if not self._bcm_owed():
         self.next_tester = 0.0
       elif not self.next_tester:
-        self.next_tester = t + TESTER_S   # the first one TESTER_S after device control began (the $AE starts the clock)
+        # the first one TESTER_S after device control began (the $AE starts the clock); a lamp that is between flashes,
+        # or a resend that got no answer, does not start it over
+        self.next_tester = t + TESTER_S
       if self.link is not None and not (lean and self.requests > n0):
         # Pocket lamps, night mode, the held high beam and the reverse lamps stay ours only with TesterPresent going.
         # During a lane-change flash it goes out in a lit phase, between edges (TESTER_GAP_S); during a fast high-beam

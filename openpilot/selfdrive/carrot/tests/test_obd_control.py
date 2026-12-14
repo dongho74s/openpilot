@@ -1499,11 +1499,41 @@ def test_no_tester_present_for_pocket_lamps_being_turned_off(tmp_path):
   assert r.lit and oc.POCKET_OFF in r.sent[n:] and oc.TESTER_PRESENT not in r.sent[n:]
 
 
-def test_no_tester_present_after_a_refused_on(tmp_path):
+def test_tester_present_keeps_its_pace_through_an_unanswered_resend(tmp_path):
   r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
-  r.answers[oc.POCKET_ON] = "refused"
-  r.steps(30)
-  assert oc.POCKET_ON in r.sent and oc.TESTER_PRESENT not in r.sent
+  r.req_s = 0.17
+  times = []
+  for i in range(40):
+    if i == 10:
+      r.answers[oc.POCKET_ON] = "none"   # one resend the dongle got no answer to
+    if i == 13:
+      r.answers.pop(oc.POCKET_ON)
+    n = len(r.sent)
+    r.step()
+    times += [r.t] * r.sent[n:].count(oc.TESTER_PRESENT)
+  assert max(b - a for a, b in zip(times, times[1:], strict=False)) <= 3.5   # well inside the ~5 s the BCM waits
+
+
+def test_tester_present_during_a_lane_change_alone(tmp_path):
+  # the turn-signal hold with nothing else lit: the lamp is dark between flashes, the clock keeps running
+  r = turn_rig(tmp_path)
+  r.req_s = 0.09
+  r.step(1.0)
+  run_for(r, 0.5, model(), car())
+  n = len(r.sent)
+  run_for(r, 8.0, model("laneChangeLeft"), car())
+  assert oc.TURN_ON["left"] in r.sent[n:] and r.sent[n:].count(oc.TESTER_PRESENT) >= 8.0 / (oc.TESTER_S + oc.TESTER_LATE_S)
+
+
+def test_no_tester_present_while_the_held_high_beam_is_handed_back(tmp_path):
+  r = hb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 3.0, model(), car())
+  assert r.ctl.night_sent and r.sent.count(oc.TESTER_PRESENT) >= 1
+  r.answers[oc.TURN_RELEASE] = r.answers[oc.END_CONTROL] = "refused"   # the hand-back does not go through
+  n = len(r.sent)
+  run_for(r, 8.0, model(), car(hazard=True))
+  assert oc.TURN_RELEASE in r.sent[n:] and oc.TESTER_PRESENT not in r.sent[n:]
 
 
 def test_reverse_blink_over_held_lamps_gets_no_tester_present_in_between(tmp_path):
