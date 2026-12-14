@@ -30,7 +30,11 @@ def stock_navi_map_active(sm, route_id: int, tracker, fresh_tbt: bool, enabled: 
   )
   if not (cm.vehicleNaviAvailable and (cm.xTurnInfo > 0 or guidance_only)):
     return False
-  if cm.remote or cm.nGoPosDist > 0 or cm.nGoPosTime > 0:
+  if cm.nGoPosDist > 0 or cm.nGoPosTime > 0:
+    return False
+  if hasattr(cm, 'externalRouteActive'):
+    return not bool(cm.externalRouteActive)
+  if cm.remote:
     return False
   return cm.activeCarrot not in (1, 2, 3)
 
@@ -118,14 +122,17 @@ def main():
         demand = (params.get_bool('UsbGpuActive') or jetlink_map_demand(now=now) or
                   params.get_int('ClusterHudScreenMode') == 7 or preview_fresh(WEB_DEMAND_PATH))
         vehicle_navi_route_drive = params.get_bool('VehicleNaviRouteDrive')
-        token = os.environ.get('MAPBOX_TOKEN') or params.get('MapboxPublicKey') or ''
-        if isinstance(token, bytes):
-          token = token.decode('utf-8')
+        raw_token = os.environ.get('MAPBOX_TOKEN', '').strip() or params.get('MapboxPublicKey') or ''
+        if isinstance(raw_token, bytes):
+          raw_token = raw_token.decode('utf-8', errors='ignore')
+        token = raw_token.strip()
         if token != mapbox_token or (archive is not None and now - archive_created >= 3600):
           if archive is not None:
             archive.close()
           archive = renderer = None
           synthesizer.reset()
+          if token != mapbox_token:
+            map_failures = 0
           retry_at = next_render = 0.
           mapbox_token = token
         demand_checked = now + 1.
@@ -184,7 +191,9 @@ def main():
             else:
               result = None
             valid = result is not None and result.valid
-            reason = ('ready' if valid else 'route_match' if (tracker is None and pose is None)
+            reason = ('ready' if valid
+                      else 'tiles' if (tracker is None and pose is None and synthesizer.last_failure == 'tiles')
+                      else 'route_match' if (tracker is None and pose is None)
                       else 'route_position' if pose is None else 'tiles')
             if valid:
               image = result.image
@@ -215,7 +224,8 @@ def main():
           next_preview = finished + .5
         diagnostics.record(render_ms=(finished - started) * 1000, cpu_ms=cpu * 1000,
                            context={'map_valid': valid, 'route_points': rendered_route_points, 'interval': render_interval(cpu),
-                                    'parked_position_hold': position.held, 'stock_navi_route': stock_navi_mode})
+                                    'parked_position_hold': position.held, 'stock_navi_route': stock_navi_mode,
+                                    'synth_failure': synthesizer.last_failure if stock_navi_mode else None})
       turn_status = synthesizer.turn_status if stock_navi_mode else None
       if turn_status != last_turn_status:
         write_turn_status(turn_status)

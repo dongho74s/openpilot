@@ -120,18 +120,30 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 
 ## 전체 설정 지도
 
-현재 `carrot_settings.json`에는 **234개 파라미터**가 있습니다. 운전자 감시 예외 설정과 `NNFF` 2개는 검색으로만 표시되며, 나머지는 아래 메뉴에 표시됩니다.
+현재 `carrot_settings.json`에는 **232개 파라미터**가 있습니다. 운전자 감시 예외 설정과 `NNFF` 2개는 검색으로만 표시되며, 나머지는 아래 메뉴에 표시됩니다.
 
 | 대분류 | 항목 수 | 중분류 |
 |---|---:|---|
-| 주행 제어 | 159 | 시작·오토, Tesla, 버튼·프리셋, 차량 조향, 속도·감속, 순정 내비 (vNAVI), 크루즈·차간 |
+| 주행 제어 | 143 | 시작·오토, Tesla, 버튼·프리셋, 차량 조향, 속도·감속, 순정 내비 (vNAVI), 크루즈·차간 |
+| ATC · 자동회전 | 14 | 공통 ATC, 순정 내비 ATC |
 | 차량·하드웨어 | 32 | 현대·기아, CANFD·HDA, 레이더, 운전자 모니터링, 차량 보조, 기기 하드웨어 |
 | 화면 표시 | 34 | 정보 표시, 경로 표시, 밝기·주행화면, 외부 HUD |
 | 시스템 | 9 | 녹화·전원, 네트워크·지도, 사운드, 소프트웨어 |
 
+## ATC · 자동회전
+
+설정 첫 화면 맨 위의 **ATC · 자동회전** 구역에서 원하는 카드를 바로 엽니다. 기존 설정값과 기본값은 유지됩니다.
+
+| 메뉴 | 설정 |
+|---|---|
+| 공통 ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`; 우회전 전 차로변경 거리는 `AutoTurnControl` 상세의 `AutoTurnControlRightLaneChange` |
+| 순정 내비 ATC | `VehicleNaviRouteDrive`, `VehicleNaviAtcSeparateSettings`, `VehicleNaviAtcMode`, `VehicleNaviAtcTurnSpeed`, `VehicleNaviAtcHighwaySpeed`, `UseHiPass`, `VehicleNaviAtcTurnEnd`, `VehicleNaviAtcMapChange`, `VehicleNaviAtcRightLaneChange` |
+
+순정 내비의 **ATC 설정 출처**를 끄면 공통 ATC 값을 따르고, 켜면 순정 내비 전용 값을 사용합니다. 일반 차로변경의 토크·지연·차선·BSD 조건은 **주행 제어 → 차량 조향 → 차로 변경**에 있습니다. [ATC 동작과 제한](lane-change.md)을 확인하세요.
+
 ## 주행 제어
 
-주행 제어는 주행 동작에 영향을 줄 수 있는 상위 146개(상세·검색 전용 포함 159개) 항목입니다. 한 번에 여러 값을 변경하지 마세요.
+주행 제어는 주행 동작에 영향을 줄 수 있는 상위 131개(상세·검색 전용 포함 143개) 항목입니다. 한 번에 여러 값을 변경하지 마세요.
 
 <a id="start-auto"></a>
 ### 시작·오토 — 9개; Tesla — 6개
@@ -169,14 +181,14 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 폭스바겐의 별도 `SET`은 현재 속도 설정, `RES`는 이전 설정속도 복원에 사용하고, `+`·`-`는 버튼 모드·속도 단위·길게 누르기 설정을 따릅니다. 오픈파일럿 종방향 제어의 수동 인게이지 버튼은 기존 물리 `SET`·`RES`로 유지됩니다.
 
 <a id="vehicle-steering"></a>
-### 차량 조향 — 상위 39개 + 상세 7개 + 검색 전용 1개
+### 차량 조향 — 상위 34개 + 상세 6개 + 검색 전용 1개
 
 | 세부 구역 | 파라미터 | 용도 |
 |---|---|---|
 | ONNX 차선·BSD | `ShareData`, `OnnxBsdEnabled`, `OnnxLaneThreshold`, `OnnxLaneIntervalMs`, `OnnxBsdThreshold`, `OnnxBsdSmoothingMs`, `OnnxBsdIntervalMs` | 차선 종류 인식과 별도 카메라 BSD 실행 및 세부 조정 |
 | 중앙 보정 | `PathOffset`, `CameraYawTrimDeg` | 레인모드 경로의 좌우 위치와 카메라 YAW 미세 보정 |
 | 조향감 | `SteerActuatorDelay`, `CenterToFrontRatio`, `LatSmoothSec`, `LatSuspendAngleDeg`, `CustomSR`, `SteerRatioRate` | 조향 시점, 무게중심 비율, 평활화, 일시중지 각도와 조향비 |
-| [차로 변경](lane-change.md)·자동 턴 | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeBsd`, `LaneLineCheck`, `AutoTurnControl`, `AutoTurnControlRightLaneChange`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`, `AtcPreLaneChange` | 차로 변경 진입 조건, ATC 동작 및 분기 사전 차로 이동 |
+| [차로 변경](lane-change.md) | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeBsd`, `LaneLineCheck` | 차로 변경 진입 조건; ATC는 첫 화면의 별도 메뉴 |
 | 레인모드 | `LatMpcPathCost`, `LatMpcMotionCost`, `LatMpcAccelCost`, `LatMpcJerkCost`, `LatMpcSteeringRateCost`, `LatMpcInputOffset`, `UseLaneLineSpeed`, `UseLaneLineCurveSpeed`, `AdjustLaneOffset` | 레인모드 MPC 가중치와 차선 사용 조건 |
 | 고급 토크·토크 계수 | `LateralTorqueCustom`, `LateralTorqueAccelFactor`, `LateralTorqueFriction`, `LateralTorqueKpV`, `LateralTorqueKiV`, `LateralTorqueKf`, `LateralTorqueKd` | 커스텀 토크 제어 계수 |
 | 고급 토크·검색 전용 | `NNFF` | 토크 조향의 신경망 피드포워드 옵션 |
@@ -228,29 +240,37 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 
 `AutoNaviSpeedCtrlMode`는 `0` 미사용, `1` 과속카메라, `2` 과속카메라+방지턱, `3` 과속카메라+방지턱+이동식카메라입니다.
 
+순정·외부 내비의 카메라와 방지턱 계산에는 설정 감속률과 완료 거리를 그대로 사용하며, 고정 2초 선행 거리나 감속률 80% 보정을 추가하지 않습니다.
+
 `AutoNaviSpeedDecelRate`의 기본값은 `120`(1.20m/s²)이며, 값이 낮을수록 더 먼 거리에서 감속을 시작합니다. 기존 저장값은 업데이트만으로 변경되지 않습니다. `AutoNaviSpeedSafetyFactor`는 감속 목표에 적용하는 제한속도 비율입니다. 감속이 이상하면 값부터 바꾸지 말고 이벤트 종류, 제한속도와 남은 거리가 정상 수신되는지 먼저 확인하세요.
+
+네비 경로턴은 남은 거리와 현재·목표속도 차이에 따라 감속 여유를 조절합니다. `MapTurnSpeedFactor`는 커브 목표속도의 비율이며, 비율과 최저속도를 먼저 반영한 뒤 접근 감속을 계산합니다. 카메라·방지턱 계산에는 적용하지 않습니다. 속도 차이가 크면 최대 2초의 여유를 더해 감속을 앞당깁니다. 회전에 가까워질수록 이 여유를 줄여 목표속도 유지 구간을 늘리지 않습니다.
+
+짧고 급한 회전은 더 짧은 경로 범위로도 확인하여 완만한 커브로 계산되는 것을 줄입니다. 경로턴은 가속페달을 밟는 동안 운전자 가속을 우선하고, 놓으면 현재 위치의 경로 감속을 다시 적용합니다. 도로 제한속도와 카메라·방지턱의 페달 예외 정책은 유지합니다.
+
+경로의 작은 단독 꺾임은 더 넓은 구간과 비교하고, 남은 거리를 기준으로 감속을 계산합니다. 커브를 지난 뒤에는 그 커브의 제한을 해제하므로 다른 감속 요인이 없으면 기존 제어가 직선에서 다시 가속할 수 있습니다.
 
 `TrafficLightDetectMode`는 `0` 미사용, `1` 정지만 감지, `2` 정지와 출발을 모두 감지합니다. 모델 판단에 의존하므로 운전자가 항상 직접 확인해야 합니다.
 
 <a id="vnavi"></a>
-### 순정 내비 (vNAVI) — 상위 22개 + 감속 취소 상세 5개
+### 순정 내비 (vNAVI) — 상위 12개 + 감속 취소 상세 5개
 
-현대·기아·제네시스 순정 내비게이션(및 카플레이 0x2A3 TBT) 연동 설정을 하나의 카드로 모아 관리합니다.
+순정 내비의 카메라·구간·커브 감속은 이 카드에서 관리합니다. 경로주행과 회전 안내 설정은 **설정 → ATC · 자동회전 → 순정 내비 ATC**에서 엽니다.
 
 | 세부 구역 | 파라미터 | 용도 |
 |---|---|---|
-| vNAVI 설정 | `VehicleNaviAtcSeparateSettings` | 켜면 아래 TBT·ATC 구역의 vNAVI 전용 값을 사용하고, 끄면 당근내비 ATC 설정을 따름 |
 | [단속·스쿨존·방지턱](speed-deceleration.md#speed-camera) | `VehicleNaviCanControl`, `VehicleSpeedCameraControlMode`, `VehicleSpeedCameraDistanceTime`, `VehicleNaviSectionAvgControl`, `VehicleNaviSchoolZoneControl`, `VehicleNaviDecelCancel`(`VehicleNaviDecelCancelBox`, `VehicleNaviDecelCancelMobileZone`, `VehicleNaviDecelCancelBump`, `VehicleNaviDecelCancelUnknown`, `VehicleNaviDecelCancelEarlyWarning`) | 동일 CAN 형식의 차종 공통 지원, 순정 카메라 거리 연결·가상거리, EV4 카메라·방지턱·구간단속 지원, PV5 단속 유지·해제 및 감속 취소 세부 항목 |
 | [커브·램프·분기](speed-deceleration.md#curve-turn) | `VehicleNaviCurveControl`, `VehicleNaviCurveMppControl`, `VehicleNaviRampCurveControl`, `VehicleNaviCurveSpeedFactor`, `VehicleNaviCurveCtrlEnd`, `VehicleNaviJunctionAssist` | 순정 내비 본선 커브·조건부 진출 램프 사전 감속 및 분기·합류 보조 |
-| TBT · ATC 연동 | `VehicleNaviRouteDrive`, `VehicleNaviAtcMode`, `VehicleNaviAtcTurnSpeed`, `VehicleNaviAtcHighwaySpeed`, `UseHiPass`, `VehicleNaviAtcTurnEnd`, `VehicleNaviAtcMapChange`, `VehicleNaviAtcRightLaneChange`, `VehicleNaviAtcPreLaneChange` | 순정 내비 TBT 기반 ATC 모드·턴/고속도로 속도·하이패스 통과·사전 차로 이동 및 우회전 전 자동 차로변경 |
 
 외부 내비 연결 중에는 감속·카운트다운·내비 속도 표시에 외부 내비만 사용합니다. 외부 내비의 안내 항목이 없어도 순정 내비는 제외하며, 연결 종료 또는 수신 시간 초과가 확인되면 순정 내비 설정을 다시 적용합니다.
+
+`VehicleNaviRouteDrive`는 명시적인 TBT가 없는 차량에서도 호환되는 ADASIS의 실제 안내 경로에 포함된 뚜렷한 좌·우회전을 ATC에 전달할 수 있습니다. 목적지 없는 예상 경로는 제외하며, 재탐색·안내 종료·수신 만료 때 후보를 버립니다. 지원 범위와 회전 판정 제한은 [ATC 상세 설명](lane-change.md)을 참고하세요.
 
 순정 내비 커브 감속과 분기·합류 가속 완화는 기본 꺼짐이며, 지원되는 내비 형식과 유효한 경로·도로 정보가 필요합니다. 외부 내비가 우선합니다. 여섯 설정의 조건과 범위는 [커브·턴 상세 설명](speed-deceleration.md#curve-turn)을 참고하세요.
 
 `VehicleSpeedCameraControlMode=2`는 차량 수신 카메라의 실제 감속이 시작된 뒤 새로 가속페달을 밟으면 현재 이벤트를 무시하려는 의사로 판단합니다. 감속구간에서 가속으로 도달한 최고속도를 하한으로 유지하고 이벤트가 끝나면 초기화하며, 감속 전부터 계속 밟은 입력은 오버라이드를 시작하지 않습니다.
 
-`VehicleNaviRouteDrive`는 **vNAVI 경로주행** 스위치로 기본 꺼짐입니다. 켜면 순정 내비와 카플레이 TBT 안내를 경로 지도와 ATC에 사용합니다. 카메라·구간단속·방지턱 감속은 각 설정을 따릅니다. `VehicleNaviAtcSeparateSettings`가 꺼져 있으면 당근내비의 ATC 설정(`AutoTurnControl*`, `AtcPreLaneChange`)을 따르고, 켜면 `VehicleNaviAtc*` 전용 값을 사용합니다. `VehicleNaviAtcHighwaySpeed`는 확인된 고속도로·자동차전용도로의 ATC 회전·분기 목표속도(`0`은 기존 적응형 로직)입니다. `UseHiPass`는 기본 꺼짐이며, 켜면 톨게이트(`TG`) 구간에서 ATC 강제 감속을 끄고 앞차·커브·운전자 속도에 맡깁니다. `AtcPreLaneChange` / `VehicleNaviAtcPreLaneChange`는 고속도로·자동차전용도로에서 분기 2 km 이내 사전 차로 이동과 일반도로 좌측 ATC 자동 차로변경을 기존 차로변경 안전 조건 아래에서 수행합니다.
+`VehicleNaviRouteDrive`는 **vNAVI 경로주행** 스위치로 기본 꺼짐입니다. 켜면 순정 내비와 카플레이 TBT 안내를 경로 지도와 ATC에 사용합니다. 카메라·구간단속·방지턱 감속은 각 설정을 따릅니다. `VehicleNaviAtcSeparateSettings`가 꺼져 있으면 당근내비의 ATC 설정(`AutoTurnControl*`)을 따르고, 켜면 `VehicleNaviAtc*` 전용 값을 사용합니다. `VehicleNaviAtcHighwaySpeed`는 확인된 고속도로·자동차전용도로의 ATC 회전·분기 목표속도(`0`은 기존 적응형 로직)입니다. `UseHiPass`는 기본 꺼짐이며, 켜면 톨게이트(`TG`) 구간에서 ATC 강제 감속을 끄고 앞차·커브·운전자 속도에 맡깁니다.
 
 ### 크루즈·차간 — 전체 30개, 현대·기아·제네시스 27개
 
@@ -315,7 +335,9 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 
 설정 > 차량·하드웨어 > 깜박이 제어에 자동 점등, 출력 장치, 레버 동작을 모았습니다. 자동 점등에는 `AutoBlinkerControl`, `ManualLaneChangeIndicator`, `ManualTurnIndicator`, `ModelDesireIndicator`, `ModelPathIndicator`가 있습니다. 출력 장치에는 `CanfdBlinkerKick`, `CanfdBlinkerKickMode`가 있으며 레버 동작에는 `BlinkerLatchedTurn`, `LaneChangeLeverWait`가 있습니다.
 
-**Panda/SPAS 깜박이 출력** (`CanfdBlinkerKick`)은 공통 판단이 만든 깜박이 요청을 Panda로 송신합니다. 차종명 제한 없이 ECAN의 SPAS 0x165(24바이트)·0x16A(32바이트)와 레버 0x3C1(8바이트)가 확인된 카메라 SCC CAN-FD 구성에서 지원합니다. 수동 차로변경·수동 회전·모델 관찰·내비 회전·음성 차로변경의 시작과 유지, 종료는 기존 공통 설정을 따릅니다. 실제 레버 조작과 오래된 입력은 출력을 중단하며, 종료된 요청은 새 요청 없이 재개하지 않습니다.
+**Panda/SPAS 깜박이 출력** (`CanfdBlinkerKick`)은 공통 판단이 만든 깜박이 요청을 Panda로 송신합니다. 차종명 제한 없이 ECAN의 SPAS 0x165(24바이트)·0x16A(32바이트)와 레버 0x3C1 또는 0x417(각 8바이트)가 확인된 카메라 SCC CAN-FD 구성에서 지원합니다. 수동 차로변경·수동 회전·모델 관찰·내비 회전·음성 차로변경의 시작과 유지, 종료는 기존 공통 설정을 따릅니다. 실제 레버 조작과 오래된 입력은 출력을 중단하며, 종료된 요청은 새 요청 없이 재개하지 않습니다.
+
+Panda/SPAS는 카니발 로그에서 확인한 ECAN 0x417(8바이트) 레버 입력도 지원합니다. 시작할 때 확인된 레버 규격 하나를 선택하고, 0x3C1과 0x417이 모두 있으면 0x3C1을 우선합니다. 선택된 신호의 체크섬·최신 수신·중립 상태를 확인하며, 램프 상태인 0x413을 레버 입력으로 대신 쓰지 않습니다. 적용 후 재시작이 필요하며 실제 점등은 차량에서 확인해야 합니다.
 
 `CanfdBlinkerKickMode`는 ON/OFF가 아닌 송신 방식 선택입니다. `ECU 응답 필수(0)` 또는 `피기백 허용(1)`을 선택하며 1은 ECU 응답이 없으면 순정 프레임 뒤에 송신합니다. 켜기는 다음 OnRoad 시작부터 적용되며 갱신된 Panda 펌웨어가 필요합니다. 끄기는 즉시 적용됩니다. Kick을 켜면 USB2CAN·BT2CAN 출력이 중단되고 잔여 명령 만료와 독점 소유권을 확인합니다. 이전 SPAS 출력과 정차 시험 메뉴는 삭제되었습니다. 이전 출력만 켜져 있었다면 새 출력이나 USB2CAN·BT2CAN으로 자동 전환하지 않습니다. 지원 차량에서 `Panda/SPAS 깜박이 출력`을 직접 켜고 재시작하면 이전 선택을 정리합니다. 현재 Panda/SPAS 출력 및 송신 방식의 저장값은 유지됩니다.
 
@@ -592,7 +614,7 @@ USB-CAN은 최초 점멸만 요청하고 기존 차량 깜박이 유지 기능�
 
 ATC 세부 설정의 `AutoTurnControlRightLaneChange`는 1·2번 모드에서 10km/h 이상이면서 TBT 우회전·우측 분기까지 설정 거리 이내인 구간에서 턴 시작 전까지 우측 실물 깜박이를 켜는 선택 기능입니다. 지원 USB2CAN 깜박이 구성과 우측 차선·유효한 차량 BSD와 우측 전방의 현재 및 3초 예측 거리 5m 조건이 필요하며, 기존 수동·블루투스 차선변경 동작은 유지됩니다. 거리 설정의 최대값은 2000m이며 일반도로·도로 정보 미확인 시에는 최대 500m로 제한합니다. 자세한 내용은 [차선변경](lane-change.md)을 참고하세요.
 
-우측 ATC 대기에서는 유효한 일반·복합 점선과 공간·BSD·주변 차량 조건을 재확인하여 토크 없이 시작할 수 있습니다(`LaneChangeNeedTorque=0`). 다음 차선은 앞선 경계 통과·완료 후 다시 확인하며, 차선변경 음성은 실제 시작 시점에 나옵니다.
+우측 ATC 대기에서는 유효한 일반·복합 점선과 공간·BSD·주변 차량 조건을 재확인하여 토크 없이 시작할 수 있습니다(`LaneChangeNeedTorque=0`). 다음 차선은 앞선 경계 통과·완료 후 다시 확인하며, 차선변경 음성은 실제 시작 시점에 나옵니다. 같은 방향의 내비 안내가 있어도 운전자가 일반 깜박이로 시작한 차선변경에는 이 음성이 나오지 않습니다. ATC 차선변경 도중 운전자가 반대 방향으로 조향하면 진행 중인 차선변경과 자동 깜박이 요청을 함께 취소합니다.
 
 `ManualTurnIndicator`는 운전자가 같은 방향으로 조향하고 차체가 회전할 때 깜빡이를 요청합니다. 핸들이 42도 이상이고 조작 시작 때보다 22도 이상 돌아가야 합니다. 다음 턴은 직전 표시의 마지막 유지 시점에서 2초가 지나고 양쪽 램프가 연속 1초 꺼진 뒤 감지합니다. 기본은 꺼짐이며 주차장 회전도 감지될 수 있습니다. [수동 턴 조건](lane-change.md)
 
@@ -620,4 +642,4 @@ TBT 턴은 실제 회전 진입을 확인한 뒤 주행 중 핸들이 ±20도 �
 
 ATC 세부 설정의 우회전 자동 차선변경 거리는 0m에서 꺼지며 50m 단위로 최대 500m까지 선택합니다. 기존 켜짐 설정은 재시작 시 250m로 전환합니다.
 
-새 사전 차로 이동 스위치는 모두 기본 꺼짐입니다. 일반도로 회전 준비에는 현재 EV4에서 검증된 차로 위치 정보가 추가로 필요합니다. 공통 CAN-FD 수신 조건과 자동 시작 제한은 [차로 변경 안내](lane-change.md#순정-내비-경로와-자동-차로-준비)를 참고하십시오.
+공통 CAN-FD 순정 내비 수신 조건과 ATC 적용 범위는 [차로 변경 안내](lane-change.md#순정-내비-경로와-atc)를 참고하십시오.
