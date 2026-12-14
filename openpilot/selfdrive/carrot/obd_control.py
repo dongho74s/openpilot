@@ -77,7 +77,9 @@ LOOP_S = 1.0
 FAST_LOOP_S = 0.05          # while the turn-signal hold is on (modelV2 runs at 20 Hz)
 PARAMS_S = 1.0              # settings and IsOnroad are read at most this often
 KEEPALIVE_S = 10.0          # the RFCOMM link to this dongle idled out after 40-80 s on the Mac
-REFRESH_S = 60.0            # resend ON while it should be lit, in case the BCM took the output back
+REFRESH_S = 2.0             # resend ON this often while it should be lit: the BCM lets $AE outputs go by itself after a
+                            # few seconds without a request (12/14 in the car: night mode and pocket lamps went dark
+                            # between the old 60 s resends; the Mac panel resent every 2 s and they stayed lit)
 RETRY_S = 15.0              # next connect attempt after a failure (the dongle may be held by another tool)
 BUSY_BACKOFF_S = 30.0       # the BCM answered 7F AE 78 (busy) only: leave the pocket lamps alone for a while
 RELEASE_GIVE_UP_S = 600.0   # offroad, keep trying to turn the lamps off this long (the dongle sleeps once the car is off)
@@ -258,6 +260,8 @@ def _read_marker(path):
 
 def _set_marker(path, addr):
   """Record `addr` (or no marker, None) durably. True only when the file now says exactly that."""
+  if addr is not None and _read_marker(path) == addr:
+    return True   # already on disk (the pocket lamps are resent every REFRESH_S: no write and fsync for each)
   try:
     if addr is not None:
       _write_file(path, addr + "\n")

@@ -168,9 +168,26 @@ def test_not_a_gm_still_turns_lamps_off(tmp_path):
 
 def test_keepalive_and_refresh(tmp_path):
   r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
-  r.steps(oc.REFRESH_S + 2)
-  assert r.sent.count("ATRV") >= int(oc.REFRESH_S // oc.KEEPALIVE_S) - 1
-  assert r.sent.count(oc.POCKET_ON) == 2 and len(r.connects) == 1
+  r.steps(60)
+  assert r.sent.count("ATRV") >= 60 // oc.KEEPALIVE_S - 1
+  # 12/14 in the car the BCM let the pocket lamps go between the old 60 s resends: ON goes out every REFRESH_S
+  assert 60 / oc.REFRESH_S - 1 <= r.sent.count(oc.POCKET_ON) <= 60 / oc.REFRESH_S + 1 and len(r.connects) == 1
+  assert set(r.sent) == {oc.POCKET_ON, "ATRV"}
+
+
+def test_refresh_is_short_enough_for_the_bcm():
+  # The BCM drops $AE outputs after a few seconds without a request (GMLAN's 5 s; the Mac panel's 2 s resend kept them
+  # lit). Keep the resend well inside that, with room for a slow Bluetooth answer (TURN_WAIT_S).
+  assert oc.REFRESH_S + oc.TURN_WAIT_S <= 3.5
+
+
+def test_refresh_does_not_rewrite_the_marker(tmp_path, monkeypatch):
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  writes = []
+  real = oc._write_file
+  monkeypatch.setattr(oc, "_write_file", lambda path, text: (writes.append(path), real(path, text)))
+  r.steps(20)
+  assert r.sent.count(oc.POCKET_ON) >= 9 and writes.count(r.lit_path) == 1 and r.marker() == ADDR
 
 
 @pytest.mark.parametrize("change", ["IsOnroad", "ObdPocketLight"])
@@ -1217,10 +1234,11 @@ def test_night_mode_lights_both_front_lamps_steadily(tmp_path):
   r.step(1.0)                                    # connect
   run_for(r, 0.1, model(), car())                # marker, then the frame
   assert ae(r) == [oc.NIGHT_ON] and r.turn_held and r.ctl.turn_night
-  run_for(r, 5.0, model(), car())
-  assert ae(r) == [oc.NIGHT_ON]                  # steady: nothing more
-  run_for(r, oc.REFRESH_S, model(), car())
-  assert ae(r).count(oc.NIGHT_ON) == 2           # refreshed once a minute
+  run_for(r, oc.REFRESH_S - 0.2, model(), car())
+  assert ae(r) == [oc.NIGHT_ON]                  # steady: nothing more until the refresh
+  run_for(r, 10.0, model(), car())
+  # resent every REFRESH_S, nothing else: the BCM lets the output go after a few seconds without a request
+  assert set(ae(r)) == {oc.NIGHT_ON} and 10.0 / oc.REFRESH_S <= ae(r).count(oc.NIGHT_ON) - 1 <= 10.0 / oc.REFRESH_S + 1
 
 
 @pytest.mark.parametrize("cs", [car(left=True), car(right=True), car(hazard=True), None])
@@ -1515,10 +1533,10 @@ def test_lamp_test_lights_one_middle_bit_in_park(tmp_path):
   r.step(1.0)                                    # connect
   run_for(r, 0.1, model(), car(**P))             # marker, then the frame
   assert ae(r) == ["AE020000040400"] and r.turn_held and r.ctl.turn_test == 0x04
-  run_for(r, 5.0, model(), car(**P))
-  assert ae(r) == ["AE020000040400"]             # held: nothing more
-  run_for(r, oc.REFRESH_S, model(), car(**P))
-  assert ae(r).count("AE020000040400") == 2      # refreshed once a minute
+  run_for(r, oc.REFRESH_S - 0.2, model(), car(**P))
+  assert ae(r) == ["AE020000040400"]             # held: nothing more until the refresh
+  run_for(r, 10.0, model(), car(**P))
+  assert set(ae(r)) == {"AE020000040400"} and ae(r).count("AE020000040400") - 1 >= 10.0 / oc.REFRESH_S
 
 
 @pytest.mark.parametrize("cs", [car(), car(gear="park"), car(standstill=True), car(left=True, **P),
