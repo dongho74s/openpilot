@@ -34,6 +34,8 @@ car goes offroad, when the setting is turned off, and on its own start when a cr
 not be. LIT_PATH marks "lit and not yet confirmed off": it is written (and read back) before the first ON goes out and removed
 only after both confirmations. TURN_PATH does the same for a turn lamp: written before the first ON of a hold, removed after
 the confirmed release that ends it. They are plain files, not Params, so a settings backup restore cannot clear them.
+While requests keep coming, though, the BCM let an output go every few seconds unless TesterPresent came too (12/14, see
+TESTER_S): 3E goes out while something we want kept is held.
 
 The dongle takes one classic Bluetooth (RFCOMM) client at a time, so the link is held only while there is something to do
 (for the turn-signal hold: the whole drive, a connect takes seconds). Only the requests below can be sent, and only to the BCM.
@@ -170,13 +172,18 @@ KEEPALIVE_S = 10.0          # the RFCOMM link to this dongle idled out after 40-
 REFRESH_S = 2.0             # resend ON this often while it should be lit: 12/14 in the car night mode and the pocket
                             # lamps went dark between the old 60 s resends while the Mac panel's 2 s resends kept them.
                             # Still resent with TesterPresent going: it lights them again if the BCM took them back anyway
-TESTER_S = 2.0              # TesterPresent this often while the BCM holds an output for us. 12/14 in the car, ON resent
-                            # every 2 s alone: the pocket lamps went dark ~1 s every ~6 s, and every ~11 s the BCM
-                            # answered 7F AE 78 first (taking them back up again); 3E every 2 s after one ON: lit all
-                            # along, every 3E answered 7E. The BCM times device control out without $3E (an $AE does not
-                            # restart that clock); the multipack sends 3E every 2 s too
-TESTER_GAP_S = 0.25         # during a lane-change flash, TesterPresent only this long or more before the next edge (one
-                            # request takes ~0.17 s over Bluetooth)
+TESTER_S = 1.5              # TesterPresent this often while the BCM holds an output we want (about every 2 s with the
+                            # 1 s loop and the round trips). 12/14 in the car, ON resent every 2 s alone: the pocket
+                            # lamps went dark ~1 s every ~6 s, and every 7-13 s the BCM answered 7F AE 78 first (taking
+                            # them up again); one ON, then 3E every 2 s: lit all along, every 3E answered 7E. So while
+                            # requests keep coming the BCM lets device control go unless 3E comes too (12/13, with
+                            # nothing sent at all, they stayed lit: when exactly it lets go is not pinned down). The
+                            # multipack sends 3E every 2 s too
+TESTER_GAP_S = 0.15         # during a lane-change flash, TesterPresent goes out in a lit phase with this much or more
+                            # left before the next edge (one request takes ~0.17 s over Bluetooth, the loop 0.05 s: the
+                            # first free step of a 0.40 s ON has ~0.18 s left, of a 0.35 s OFF ~0.13 s), so that edge
+                            # comes at most ~0.05 s late
+TESTER_LATE_S = 2.0         # ... or in any lit phase once it is this overdue (the BCM waited ~5 s): an ON a little longer
 RETRY_S = 15.0              # next connect attempt after a failure (the dongle may be held by another tool)
 BUSY_BACKOFF_S = 30.0       # the BCM answered 7F AE 78 (busy) only: leave the pocket lamps alone for a while
 RELEASE_GIVE_UP_S = 600.0   # offroad, keep trying to turn the lamps off this long (the dongle sleeps once the car is off)
@@ -790,8 +797,11 @@ class ObdControl:
     self.link = link
 
   def _bcm_held(self):
-    """An output is ours by device control ($AE) right now: the BCM times that out without TesterPresent."""
-    return bool(self.lit or self.rev_lit or self.night_sent or self.hb_lit or self.turn_lit or self.turn_held)
+    """An output we want kept is ours by device control ($AE): TesterPresent keeps the BCM from letting it go. Not one
+    being handed back (its OFF or AE 00 still owed, or its ON refused): that one may go."""
+    want = bool(self.inputs and self.inputs[0])
+    return bool((self.lit and want and self.state == "on") or self.night_sent or (self.hb_lit and self.hb_on)
+                or (self.rev_lit and self.rev_on) or (self.turn_lit and self.turn_side is not None))
 
   def _request(self, payload, wait=2.0):
     self.requests += 1
@@ -937,16 +947,18 @@ class ObdControl:
         self.next_tester = t + TESTER_S   # the first one TESTER_S after device control began (the $AE starts the clock)
       if self.link is not None and not (lean and self.requests > n0):
         # Pocket lamps, night mode, the held high beam and the reverse lamps stay ours only with TesterPresent going.
-        # During a lane-change flash it goes out between edges, never within TESTER_GAP_S of the next one; during a
-        # fast high-beam or reverse blink (a second or two) not at all.
-        between = not flashing or (self.turn_side is not None and not self._rev_blinking()
-                                   and self.turn_next - t >= TESTER_GAP_S)
+        # During a lane-change flash it goes out in a lit phase, between edges (TESTER_GAP_S); during a fast high-beam
+        # or reverse blink (a second or two; a reverse blink may have started in this very step) not at all.
+        fast_blink = self._rev_blinking() or (flashing and self.turn_side is None)
+        between = not flashing and not fast_blink or (
+          not fast_blink and self.turn_side is not None and self.flash_lit
+          and (self.turn_next - t >= TESTER_GAP_S or t >= self.next_tester + TESTER_LATE_S))
         if held and between and t >= self.next_tester:
           self.requests += 1
           self.link.cmd(TESTER_PRESENT)   # answer not checked: a missed one is caught by the next (the BCM waits ~5 s)
           self.next_tester = t + TESTER_S
           self.next_keepalive = t + KEEPALIVE_S
-        elif not held and not flashing and t >= self.next_keepalive:
+        elif not held and not flashing and not fast_blink and t >= self.next_keepalive:
           self.requests += 1
           self.link.cmd("ATRV")
           self.next_keepalive = t + KEEPALIVE_S
