@@ -1059,6 +1059,16 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   color: var(--md-primary);
 }
 
+.carrot-stage__controlBtn--overtake { order: -1; }
+.carrot-stage__controlBtn--shock { order: 0; }
+/* Feature toggles change the car, not the view: keep them out of replay,
+   where a tap would otherwise flip a live setting while watching a record. */
+.carrot-stage.is-replay .carrot-stage__controlBtn--feature { display: none; }
+.carrot-stage__controlBtn--feature.is-active {
+  border-color: color-mix(in srgb, var(--md-primary) 72%, rgba(255, 255, 255, 0.22));
+  background: color-mix(in srgb, var(--md-primary) 18%, var(--md-surface-cont-h));
+  color: var(--md-primary);
+}
 .carrot-stage__controlBtn--sound { order: 1; }
 .carrot-stage__controlBtn--display { order: 2; }
 .carrot-stage__controlBtn--record { order: 3; }

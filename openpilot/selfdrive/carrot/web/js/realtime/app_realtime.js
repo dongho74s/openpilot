@@ -836,9 +836,77 @@ window.CarrotVisionStart = async function() {
   syncCarrotRealtimeLifecycle(true);
 };
 
+// Right-column feature toggles stacked above the sound button, newest
+// feature on top. White when off, accent when on.
+const STAGE_TOGGLES = [
+  { id: "btnAutoOvertakeToggle", param: "AutoOvertake", onText: "자동추월을 켰어요.", offText: "자동추월을 껐어요." },
+  { id: "btnShockToggle", param: "CarrotShockMonitorEnabled", onText: "주차 충격 감지를 켰어요. 배터리가 낮아지면 자동으로 꺼집니다.", offText: "주차 충격 감지를 껐어요." },
+];
+
+async function syncStageToggles() {
+  const names = STAGE_TOGGLES.map((t) => t.param).join(",");
+  try {
+    const r = await fetch(`/api/params_bulk?names=${encodeURIComponent(names)}`, { cache: "no-store" });
+    const j = await r.json().catch(() => ({}));
+    for (const t of STAGE_TOGGLES) {
+      const toggle = document.getElementById(t.id);
+      // A write is in flight; its own completion sets the state.
+      if (!toggle || toggle.disabled) continue;
+      const v = j?.values?.[t.param];
+      const on = v === true || v === 1 || v === "1" || v === "true";
+      toggle.setAttribute("aria-pressed", String(on));
+      toggle.classList.toggle("is-active", on);
+    }
+  } catch (_) {
+    // best-effort; the toggles keep their last state
+  }
+}
+
+function bindStageToggles() {
+  for (const t of STAGE_TOGGLES) {
+    const toggle = document.getElementById(t.id);
+    if (!toggle || toggle.dataset.bound === "1") continue;
+    toggle.dataset.bound = "1";
+    toggle.onclick = async () => {
+      const next = toggle.getAttribute("aria-pressed") !== "true";
+      toggle.disabled = true;
+      try {
+        const r = await fetch("/api/param_set", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: t.param, value: next ? 1 : 0, source: "web_ui" }),
+        });
+        if (!r.ok) throw new Error("param_set HTTP " + r.status);
+        toggle.setAttribute("aria-pressed", String(next));
+        toggle.classList.toggle("is-active", next);
+        if (typeof showAppToast === "function") showAppToast(next ? t.onText : t.offText);
+      } catch (_) {
+        if (typeof showAppToast === "function") showAppToast("토글 저장에 실패했어요.", { tone: "error" });
+      } finally {
+        toggle.disabled = false;
+      }
+    };
+  }
+  syncStageToggles().catch(() => {});
+}
+
+// The buttons must mirror the car, not just this page: the remote control
+// flips AutoOvertake and the shock monitor turns itself off on low voltage,
+// neither of which this page hears about. Re-read while the drive page is
+// showing so a stacked toggle never displays a stale state.
+setInterval(() => {
+  if (document.hidden || document.body?.dataset?.page !== "carrot") return;
+  syncStageToggles().catch(() => {});
+}, 5000);
+window.addEventListener("carrot:paramchange", (ev) => {
+  if (!STAGE_TOGGLES.some((t) => t.param === ev?.detail?.name)) return;
+  syncStageToggles().catch(() => {});
+});
+
 function rtcInitAuto() {
   const btn = document.getElementById("btnStartVision");
   if (btn) btn.onclick = window.CarrotVisionStart;
+  bindStageToggles();
   const stopButton = document.getElementById("btnVisionStop");
   let actionBusy = false;
   const runStopAction = async () => {
@@ -869,6 +937,7 @@ window.addEventListener("carrot:visionstatechange", syncCarrotVisionStartOverlay
 window.addEventListener("carrot:pagechange", (ev) => {
   if (ev?.detail?.page !== "carrot") return;
   syncCarrotVisionAvailability().catch(() => {});
+  syncStageToggles().catch(() => {});
 });
 
 async function syncServerTimeOnConnect() {
