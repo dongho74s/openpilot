@@ -2447,43 +2447,32 @@ def test_reverse_lamps_stay_lit_while_parked(tmp_path):
   assert json.load(open(tmp_path / "status.json"))["reverse"] is True
 
 
-def test_reverse_lamps_never_light_out_of_park(tmp_path):
+@pytest.mark.parametrize("cs", [car(), car(gear="reverse"), car(gear="park"), None], ids=["D", "R", "rolling", "none"])
+def test_reverse_lamps_light_in_any_gear_and_stay_lit(tmp_path, cs):
+  r = rev_rig(tmp_path)                                  # the driver's choice: to see behind in the dark
+  r.step(1.0, model(), cs)
+  run_for(r, 6.1, model(), cs)
+  assert set(ae(r)) == {oc.REVERSE_ON} and 2 <= len(ae(r)) <= 5 and r.ctl.rev_lit
+
+
+def test_gear_changes_never_hand_the_reverse_lamps_back(tmp_path):
   r = rev_rig(tmp_path)
-  r.step(1.0, model(), car())
-  run_for(r, 3.0, model(), car())                        # D
-  run_for(r, 3.0, model(), car(gear="park"))             # P, still rolling
-  run_for(r, 1.0, model(), None)                         # no carState
-  assert ae(r) == []
+  r.step(1.0, model(), car(**P))
+  for cs in (car(), car(gear="reverse"), None, car(**P), car()):
+    run_for(r, 1.0, model(), cs)
+  assert oc.END_CONTROL not in r.sent and r.ctl.rev_lit
 
 
-@pytest.mark.parametrize("change", ["drive", "reverse gear", "rolling", "no carState", "setting off", "offroad"])
+@pytest.mark.parametrize("change", ["setting off", "offroad"])
 def test_reverse_lamps_go_back_with_ae00(tmp_path, change):
   r = rev_rig(tmp_path)
-  r.step(1.0, model(), car(**P))
-  run_for(r, 1.0, model(), car(**P))
-  assert r.ctl.rev_lit
-  cs = {"drive": car(), "reverse gear": car(gear="reverse"), "rolling": car(gear="park"), "no carState": None}.get(
-    change, car(**P))
-  if change == "setting off":
-    r.params.v["ObdReverseLamp"] = False
-  if change == "offroad":
-    r.params.v["IsOnroad"] = False
-  n = len(r.sent)
-  if change in ("setting off", "offroad"):
-    run_for(r, 1.5, model(), cs)      # settings are read once a second
-  else:
-    r.step(0.05, model(), cs)         # carState is read every step: at once
-  assert ae(r, n) == [oc.END_CONTROL] and not r.ctl.rev_lit and not os.path.exists(r.show_path)
-
-
-def test_reverse_lamps_light_again_back_in_park(tmp_path):
-  r = rev_rig(tmp_path)
-  r.step(1.0, model(), car(**P))
-  run_for(r, 1.0, model(), car(**P))
+  r.step(1.0, model(), car())
   run_for(r, 1.0, model(), car())
+  assert r.ctl.rev_lit
+  r.params.v["ObdReverseLamp" if change == "setting off" else "IsOnroad"] = False
   n = len(r.sent)
-  run_for(r, 1.0, model(), car(**P))
-  assert ae(r, n) == [oc.REVERSE_ON]
+  run_for(r, 1.5, model(), car())      # settings are read once a second
+  assert ae(r, n) == [oc.END_CONTROL] and not r.ctl.rev_lit and not os.path.exists(r.show_path)
 
 
 def test_an_unconfirmed_reverse_hand_back_is_retried(tmp_path):
@@ -2491,10 +2480,13 @@ def test_an_unconfirmed_reverse_hand_back_is_retried(tmp_path):
   r.step(1.0, model(), car(**P))
   run_for(r, 1.0, model(), car(**P))
   r.answers[oc.END_CONTROL] = "none"
+  r.params.v["ObdReverseLamp"] = False
+  while oc.END_CONTROL not in r.sent:
+    r.step(0.05, model(), car())
   run_for(r, 0.5, model(), car())
   assert ae(r).count(oc.END_CONTROL) == 1 and r.ctl.rev_lit and os.path.exists(r.show_path)
   r.answers.clear()
-  run_for(r, 1.5, model(), car())
+  run_for(r, 1.0, model(), car())
   assert ae(r).count(oc.END_CONTROL) == 2 and not r.ctl.rev_lit and not os.path.exists(r.show_path)
 
 
@@ -2574,3 +2566,70 @@ def test_reverse_lamps_need_a_traverse(tmp_path):
   r = rev_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
   run_for(r, 3.0, model(), car(**P))
   assert r.connects == [] and r.sent == []
+
+
+def per_step(r, secs, cs, dt=0.05):
+  out = []
+  for _ in range(int(round(secs / dt))):
+    n = len(r.sent)
+    r.step(dt, model(), cs)
+    out.append(ae(r, n))
+  return out
+
+
+def test_reverse_lamps_never_light_in_a_step_that_already_sent_something(tmp_path):
+  r = rev_rig(tmp_path, params=dict(ObdNightMode=True))
+  r.step(1.0, model(), car(**P))
+  steps = per_step(r, 1.0, car(**P)) + per_step(r, 2.0, car(hazard=True, **P))   # night mode hands back with AE 00
+  assert any(oc.END_CONTROL in s for s in steps) and any(oc.REVERSE_ON in s for s in steps)
+  assert all(s.index(oc.REVERSE_ON) == 0 for s in steps if oc.REVERSE_ON in s)   # never in a step already taken
+
+
+def test_reverse_lamps_go_back_during_a_high_beam_flash(tmp_path):
+  r = rev_rig(tmp_path, params=dict(ObdHighBeamButton=True))
+  r.step(1.0, model(), car(**P))
+  per_step(r, 1.0, car(**P))
+  assert r.ctl.rev_lit
+  press(r)
+  per_step(r, 0.15, car(**P))
+  assert r.ctl.beam_left or r.ctl.beam_lit   # mid-flash
+  r.params.v["ObdReverseLamp"] = False       # read every step while a flash is on
+  steps = per_step(r, 0.3, car(**P))
+  first = next(i for i, s in enumerate(steps) if oc.END_CONTROL in s)
+  assert first <= 2 and not r.ctl.rev_lit   # within a couple of steps, not after the flash pair
+
+
+def test_a_reverse_hand_back_is_owed_to_the_dongle_that_lit_them(tmp_path):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  per_step(r, 1.0, car(**P))
+  assert r.ctl.rev_lit and r.ctl.rev_addr == ADDR
+  r.raise_on.add(oc.END_CONTROL)   # the link drops on the hand-back
+  r.params.v["ObdReverseLamp"] = False
+  per_step(r, 1.1, car())
+  assert not r.raise_on
+  other = "AA:BB:CC:DD:EE:FF"
+  oc._write_file(r.address_path, other + "\n")   # a new dongle is saved meanwhile
+  r.found = [other]
+  r.fail_connect = {ADDR}
+  per_step(r, 8.0, car())
+  assert r.ctl.rev_lit and os.path.exists(r.show_path)   # only the first dongle's AE 00 clears it
+  r.fail_connect = set()
+  per_step(r, 8.0, car())
+  assert (oc.END_CONTROL, ADDR) in r.sent_to[-20:] and not r.ctl.rev_lit and not os.path.exists(r.show_path)
+
+
+def test_another_dongles_ae00_leaves_the_reverse_lamps_owed(tmp_path):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car())
+  per_step(r, 1.0, car())
+  r.raise_on.add(oc.END_CONTROL)
+  r.params.v["ObdReverseLamp"] = False
+  per_step(r, 1.1, car())                 # the hand-back through the first dongle drops the link
+  other = "AA:BB:CC:DD:EE:FF"
+  oc._write_file(r.lit_path, other + "\n")   # pocket lamps owed through another dongle
+  r.ctl.lit, r.ctl.lit_addr = True, other
+  r.fail_connect = {ADDR}
+  per_step(r, 6.0, car())
+  assert (oc.END_CONTROL, other) in r.sent_to                  # the pocket lamps went back through it
+  assert r.ctl.rev_lit and os.path.exists(r.show_path)          # that AE 00 was not the reverse lamps' dongle

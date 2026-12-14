@@ -464,8 +464,8 @@ def put_typed(params: "Params", key: str, value: Any, p: Optional[Dict[str, Any]
 
 INTERNAL_SESSION_PARAMS = frozenset({"DriverMonitoringSessionDisabled", "JetsonLegacyUpdatePending", fcw_warning_test.KEY})
 READ_ONLY_PARAMS: frozenset[str] = frozenset()
-# ObdLampTest / ObdLightShow / ObdReverseLamp: parked lamp tricks chosen on the spot; a restored backup must not light a
-# lamp on the next drive.
+# ObdLampTest / ObdLightShow / ObdReverseLamp: lamp tricks chosen on the spot; a restored backup must not light a lamp
+# on the next drive.
 BACKUP_EXCLUDED_PARAMS = frozenset({"DriverMonitoringEnabled", "ObdLampTest", "ObdLightShow", "ObdReverseLamp"})
 
 

@@ -10,7 +10,8 @@
   tell apart the high beam, the upper brake lamp and the reverse lamps that `02 0000FFFF00` lit together. Only in P at a
   standstill with the lever and the hazards off (the brake and reverse lamps must not light while driving).
 - high-beam button (ObdHighBeamButton): a Carrot web press flashes the high beam twice (CPID 02 middle-pair bit 0x02).
-- reverse lamps (ObdReverseLamp, cleared when the car goes offroad): CPID 2A held lit while parked (P at a standstill).
+- reverse lamps (ObdReverseLamp, cleared when the car goes offroad): CPID 2A held lit in any gear, moving or not (to see
+  behind in the dark).
 - light show (ObdLightShow, turns itself off when done): about 19 s of the mapped lamps switched one by one (SHOW_TIMELINE),
   in P at a standstill only, then AE 00 hands every lamp back.
 
@@ -134,7 +135,7 @@ def _show_timeline():
 
 
 SHOW_TIMELINE = _show_timeline()
-REVERSE_ON = SHOW_REVERSE   # ObdReverseLamp: the reverse lamps held lit while parked
+REVERSE_ON = SHOW_REVERSE   # ObdReverseLamp: the reverse lamps held lit, any gear
 SHOW_LEN_S = 19.4             # the show's end (AE 00 hands everything back) after its last frame at 19.0 s
 SHOW_START_WAIT_S = 15.0      # a show asked for and not started this long after (no dongle, not parked): dropped
 SHOW_INPUT_MAX_AGE_S = 0.15   # carState older than this stops the show (100 Hz; a loop with a request takes ~0.22 s and
@@ -485,8 +486,9 @@ class ObdControl:
     self.beam_lit = False       # a high-beam ON went out and no frame without it was confirmed since
     self.beam_was = False       # the last _turn was flashing the high beam
     self.driver_was = False     # the last _turn saw the lever or the hazards on (or no carState)
-    self.rev_on = self.rev_wanted = False   # ObdReverseLamp on, onroad, Traverse (lit only while parked)
+    self.rev_on = self.rev_wanted = False   # ObdReverseLamp on, onroad, Traverse
     self.rev_lit = False        # a reverse-lamp ON went out and no AE 00 was confirmed since
+    self.rev_addr = None        # the dongle it went out through (only its AE 00 counts)
     self.rev_next = 0.0         # next reverse-lamp ON (the refresh, or a refused ON's retry)
     self.rev_off_next = 0.0     # next try of an unconfirmed reverse-lamp hand-back
     self.rev_fails = 0
@@ -554,7 +556,7 @@ class ObdControl:
   def _owed(self):
     """Addresses of the dongles that still owe a confirmed release, a turn lamp first."""
     out = []
-    for a, o in ((self.turn_addr, self.turn_held), (self.lit_addr, self.lit)):
+    for a, o in ((self.turn_addr, self.turn_held), (self.rev_addr, self.rev_lit), (self.lit_addr, self.lit)):
       if o and a and a not in out:
         out.append(a)
     return out
@@ -633,7 +635,7 @@ class ObdControl:
 
   def _open(self, t):
     self.saved_addr = self._saved_address()
-    if self.lit or self.turn_held:
+    if self.lit or self.turn_held or self.rev_lit:
       # Lamps are lit through one dongle; only that one may turn them off (another dongle sits in another car).
       owed = self._owed()
       if not owed:
@@ -777,8 +779,10 @@ class ObdControl:
       # an owed turn hand-back (not just the AE 00 kept back for the pocket lamps): nothing new lights before it
       recovering = self.turn_held and not self.turn_session and not (self.bcm_owed and not self.full_owed)
       foreign = self.lit and self.lit_addr != self.saved_addr   # pocket lamps lit through a dongle not the saved one
-      if self.link is not None and not flashing and not (lean and self.requests > n0):
-        self._reverse(t, cs, recovering)
+      # The reverse lamps go back even during a high-beam flash (between its edges); an ON (or its resend) waits for a
+      # step with nothing else sent and no flash.
+      if self.link is not None and not (lean and self.requests > n0):
+        self._reverse(t, recovering, idle=self.requests == n0 and not flashing)
       if self.stop_requested:
         return self._publish()
       if self.link is not None and not flashing and not (lean and self.requests > n0) and t >= self.busy_until \
@@ -1172,8 +1176,8 @@ class ObdControl:
     if end == "ok":
       self.bcm_owed = self.full_owed = False
       self.test_sent = 0
-      self._turn_done(t)
       self._end_control_done(t)
+      self._turn_done(t)
     elif self.turn_held:
       self.full_owed = True
       self._turn_failed(t, st if st != "ok" else end)
@@ -1183,8 +1187,9 @@ class ObdControl:
 
   def _turn_done(self, t):
     """After a confirmed AE 00 (or a release that ends a hold): the markers go."""
-    if _set_marker(self.show_path, None) and (not self.turn_held or self._mark_turn(None)):
-      self.show_owed = False
+    # (reverse lamps still lit, through another dongle: their AE 00 mark stays)
+    if (self.rev_lit or _set_marker(self.show_path, None)) and (not self.turn_held or self._mark_turn(None)):
+      self.show_owed = self.rev_lit
       self.turn_lit = self.flash_lit = self.night_sent = self.beam_lit = False
       self.turn_end_fails = self.turn_release_fails = 0
       self.error = ""
@@ -1199,25 +1204,28 @@ class ObdControl:
 
   def _end_control_done(self, t):
     """AE 00 was confirmed: every output went back to the BCM, the reverse lamps too (lit again next if still wanted)."""
-    if self.rev_lit:
+    here = self.link.address if self.link is not None else None
+    if self.rev_lit and here == self.rev_addr:
       self.rev_lit, self.rev_next = False, t
-    if self.show_owed and not self.show_active and _set_marker(self.show_path, None):
+    if self.show_owed and not self.show_active and not self.rev_lit and _read_marker(self.show_path) in (here, None) \
+        and _set_marker(self.show_path, None):
       self.show_owed = False
 
   # --- reverse lamps ---------------------------------------------------------------------------------------------------
-  def _reverse(self, t, cs, recovering):
-    """The reverse lamps (ObdReverseLamp): CPID 2A held lit while parked (P at a standstill), resent every REFRESH_S.
-    Otherwise (out of P, rolling, no carState, the setting or the car off) AE 00 hands them back: whether the mask alone
+  def _reverse(self, t, recovering, idle=True):
+    """The reverse lamps (ObdReverseLamp): CPID 2A held lit in any gear, moving or not (the driver's choice: to see behind
+    in the dark), resent every REFRESH_S. The setting or the car off hands them back with AE 00: whether the mask alone
     gives an output back is not checked in the car. AE 00 lets the pocket lamps and CPID 02 go too; they light again."""
-    want = self.rev_on and parked(cs) and self._may_light() and not recovering
+    want = self.rev_on and self._may_light() and not recovering and \
+      (not self.rev_lit or self.link.address == self.rev_addr)
     if want:
-      if t < self.rev_next:
-        return   # lit and resent not long ago, or a refused ON waiting for its retry
+      if t < self.rev_next or not idle:
+        return   # lit and resent not long ago, a refused ON waiting for its retry, or this step is taken
       if not self.rev_lit:
         if not _set_marker(self.show_path, self.link.address):   # on disk before the first ON: a crash ends in AE 00
           self.error, self.rev_next = "could not record the reverse lamp marker", t + RETRY_S
           return
-        self.show_owed = True
+        self.show_owed, self.rev_addr = True, self.link.address
         self._read_inputs(t)   # the marker sync takes time: the setting as of now before the ON
         if not self.rev_on:
           return
@@ -1232,8 +1240,9 @@ class ObdControl:
         self.error = f"BCM answer to reverse lamps: {st}"
         self.rev_next = t + (REFRESH_S if self.rev_fails < TURN_END_FORCE_TRIES else RETRY_S)
       return
-    if not self.rev_lit or t < self.rev_off_next:
-      return   # nothing lit, or an unconfirmed AE 00 waiting for its retry
+    if not self.rev_lit or t < self.rev_off_next or self.link.address != self.rev_addr:
+      return   # nothing lit, an unconfirmed AE 00 waiting for its retry, or lit through another dongle (_owed: it is
+               # connected next)
     st = self._request(END_CONTROL, TURN_WAIT_S)
     if st != "ok":
       self.error, self.rev_off_next = f"BCM answer to end of control (reverse lamps): {st}", t + TURN_END_RETRY_S
@@ -1241,6 +1250,7 @@ class ObdControl:
     cloudlog.info("obd_control: reverse lamps handed back")
     self.bcm_owed = self.full_owed = False
     self.test_sent = 0
+    self._end_control_done(t)
     if self.turn_held and self.turn_addr == self.link.address and not self.turn_session:
       self._turn_done(t)   # AE 00 handed an owed turn lamp back as well
     elif self.turn_session:
@@ -1248,7 +1258,6 @@ class ObdControl:
       self.turn_next = t
     if self.lit:
       self.state, self.next_refresh = "retry", 0.0   # the pocket lamps went too: light them again
-    self._end_control_done(t)
 
   # --- pocket lamps ----------------------------------------------------------------------------------------------------
   def _release(self, t, wait=2.0, split=False):
