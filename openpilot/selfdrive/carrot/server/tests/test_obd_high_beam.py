@@ -128,6 +128,8 @@ def lamp(monkeypatch, tmp_path):
   status = tmp_path / "status.json"
   status.write_text(json.dumps({"connected": True}))
   monkeypatch.setattr(api._status, "__defaults__", (str(status),))
+  monkeypatch.setattr(api, "HB_LAMP_PATH", str(tmp_path / "hb_lamp"))
+  monkeypatch.setattr(api.write_press, "__defaults__", (str(tmp_path / "beam"), lambda: 3456.5))
   return api.register, status, changes
 
 
@@ -199,3 +201,27 @@ def test_remote_tunnel_may_switch_the_held_high_beam():
   from openpilot.selfdrive.carrot.server import remote_gate
   assert remote_gate.REMOTE_ROUTES[("GET", "/api/obd/high_beam/lamp")] == remote_gate.READ
   assert remote_gate.REMOTE_ROUTES[("POST", "/api/obd/high_beam/lamp")] == remote_gate.WRITE
+
+
+def test_lamp_on_needs_a_connected_dongle_but_off_goes_through(lamp, tmp_path):
+  register, status, _ = lamp
+  status.write_text(json.dumps({"connected": False}))
+  st, body = lamp_call(register, body={"on": True})
+  assert st == 409 and body["error_code"] == "obd_high_beam_no_dongle" and FakeParams.puts == []
+  FakeParams.values["ObdHighBeamLamp"] = True
+  assert lamp_call(register, body={"on": False})[0] == 200 and FakeParams.puts == [("ObdHighBeamLamp", False)]
+  assert not (tmp_path / "hb_lamp").exists()
+
+
+def test_every_lamp_switch_on_leaves_its_time_for_obd_control(lamp, tmp_path):
+  register, _, _ = lamp
+  assert lamp_call(register, body={"on": True})[0] == 200
+  assert (tmp_path / "hb_lamp").read_text() == "3456.500000\n"
+  (tmp_path / "hb_lamp").unlink()
+  assert lamp_call(register, body={"on": True})[0] == 200 and (tmp_path / "hb_lamp").exists()   # also when already on
+
+
+def test_lamp_path_matches_obd_control(monkeypatch):
+  from openpilot.selfdrive.carrot import obd_control as oc
+  api = load(monkeypatch)
+  assert api.HB_LAMP_PATH == oc.HB_LAMP_PATH

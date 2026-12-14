@@ -997,6 +997,11 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   flex-direction: column;
   align-items: stretch;
   gap: var(--carrot-stage-control-gap);
+  /* A short stage (a phone on its side, the lamp buttons on) wraps the stack into a second column to the left instead
+     of pushing its top buttons out of sight. */
+  max-height: calc(100% - 28px);
+  flex-wrap: wrap-reverse;
+  align-content: flex-end;
   padding: 0;
   border: 0;
   isolation: isolate;

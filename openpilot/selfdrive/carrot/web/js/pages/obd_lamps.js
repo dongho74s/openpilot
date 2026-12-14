@@ -45,6 +45,7 @@
     let busy = false;
     let queued = null;
     let timer = null;
+    let clicks = 0;   // a poll answer that started before the latest press is stale: it must not undo the press
 
     function label() {
       const text = state.on ? getUIText(cfg.offKey, cfg.offText) : getUIText(cfg.onKey, cfg.onText);
@@ -74,8 +75,10 @@
 
     async function refresh() {
       if (!document.hidden && !busy) {
+        const at = clicks;
         try {
-          apply(await getJson(cfg.api));
+          const answer = await getJson(cfg.api);
+          if (at === clicks && !busy) apply(answer);
         } catch (_) {
           // keep the last state: a missed poll must not hide the button mid-drive
         }
@@ -116,6 +119,7 @@
     }
 
     btn.addEventListener("click", () => {
+      clicks += 1;
       const want = !state.on;
       state.on = want;   // show the change at once; the answer (or the next poll) corrects it
       render();

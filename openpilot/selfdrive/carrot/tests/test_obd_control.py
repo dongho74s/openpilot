@@ -52,7 +52,8 @@ class FakeLink:
     self.rig.sent_to.append((payload, self.address))
     self.rig.lit_when_sent.append((payload, self.rig.marker()))
     self.rig.turn_when_sent.append((payload, self.rig.turn_marker()))
-    if payload in self.rig.raise_on:
+    self.rig.t += self.rig.req_s   # the dongle round trip, when a test sets one
+    if payload in self.rig.raise_on or payload in self.rig.raise_always:
       self.rig.raise_on.discard(payload)
       raise OSError("ELM link closed")
     hook = self.rig.on_request.pop(payload, None)
@@ -97,6 +98,8 @@ class Rig:
     self.lit_when_sent = []
     self.turn_when_sent = []
     self.raise_on = set()
+    self.raise_always = set()
+    self.req_s = 0.0
     self.found = [ADDR]
     self.scans = 0
     self.brand_calls = 0
@@ -105,7 +108,8 @@ class Rig:
                              now=lambda: self.t, lit_path=self.lit_path, address_path=self.address_path,
                              status_path=str(tmp_path / "status.json"), turn_path=self.turn_path,
                              beam_path=str(tmp_path / "beam"), show_path=self.show_path,
-                             rev_blink_path=str(tmp_path / "rev_blink"))
+                             rev_blink_path=str(tmp_path / "rev_blink"), hb_lamp_path=str(tmp_path / "hb_lamp"))
+    self.hb_lamp_path = str(tmp_path / "hb_lamp")
     self.beam_path = str(tmp_path / "beam")
     self.rev_blink_path = str(tmp_path / "rev_blink")
 
@@ -2969,3 +2973,156 @@ def test_blinking_reports_both_blinks(tmp_path):
   press(r)
   run_for(r, 0.15, model(), car())
   assert r.ctl.blinking
+
+
+# --- review fixes (Codex, 2026-12-14) ---------------------------------------------------------------------------------------
+
+def test_a_link_lost_on_every_reverse_blink_off_still_ends_in_ae00(tmp_path):
+  r = revb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  rev_press(r)
+  run_for(r, 0.06, model(), car())
+  assert ae(r) == [oc.REVERSE_ON]
+  r.raise_always.add(oc.REVERSE_OFF)
+  run_for(r, 15.0, model(), car())
+  out = ae(r)
+  assert out.count(oc.REVERSE_OFF) == 1 and out.count(oc.REVERSE_ON) == 1   # the blink is over with the link
+  assert oc.END_CONTROL in out and not r.ctl.rev_lit and not os.path.exists(r.show_path)
+  assert not r.ctl._rev_blinking() and not r.ctl.blinking
+
+
+def test_a_reverse_blink_cut_by_the_link_never_resumes_next_drive(tmp_path):
+  r = revb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  rev_press(r)
+  run_for(r, 0.06, model(), car())
+  r.raise_on.add(oc.REVERSE_OFF)
+  r.fail_connect.add("*")
+  run_for(r, 0.2, model(), car())
+  r.params.v["IsOnroad"] = False
+  run_for(r, 9.0, model(), car())
+  r.params.v["IsOnroad"] = True
+  r.fail_connect.clear()
+  run_for(r, 10.0, model(), car())
+  out = ae(r)
+  assert out.count(oc.REVERSE_ON) == 1 and out[-1] == oc.END_CONTROL and not r.ctl.rev_lit
+
+
+def test_the_reverse_hand_back_is_not_pushed_back_by_a_fast_high_beam_blink(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdHighBeamButton=True, ObdReverseLamp=True, ObdNightMode=True)
+  r.req_s = 0.17
+  r.step(1.0, model(), car())
+  run_for(r, 1.0, model(), car())
+  assert oc.REVERSE_ON in ae(r) and oc.NIGHT_ON in ae(r)
+  press(r)
+  while oc.turn_frame(oc.NIGHT_BITS, oc.HIGH_BEAM_BIT) not in ae(r):
+    r.step(0.01, model(), car())
+  r.params.v["ObdReverseLamp"] = False
+  t0, n = r.t, len(r.sent)
+  while oc.END_CONTROL not in ae(r, n) and r.t - t0 < 3.0:
+    r.step(0.01, model(), car())
+  assert r.t - t0 < 0.8   # not after the whole blink (about 1.8 s at this pace)
+  run_for(r, 3.0, model(), car())
+  assert not r.ctl.rev_lit and ae(r).count(oc.turn_frame(oc.NIGHT_BITS, oc.HIGH_BEAM_BIT)) == oc.BEAM_FLASHES
+
+
+def test_two_blinks_at_once_take_turns(tmp_path):
+  r = revb_rig(tmp_path, params=dict(ObdHighBeamButton=True))
+  r.req_s = 0.17
+  r.step(1.0, model(), car())
+  run_for(r, 0.5, model(), car())
+  rev_press(r)
+  while oc.REVERSE_ON not in ae(r):
+    r.step(0.01, model(), car())
+  t_on = r.t
+  press(r)
+  while oc.REVERSE_OFF not in ae(r):
+    r.step(0.01, model(), car())
+  assert r.t - t_on < 0.6
+  run_for(r, 5.0, model(), car())
+  out = ae(r)
+  assert out.count(oc.REVERSE_ON) == oc.REV_FLASHES and out.count(HB_HOLD) == oc.BEAM_FLASHES
+  assert out[-1] == oc.END_CONTROL and not r.ctl.rev_lit and not r.turn_held
+
+
+def test_a_refused_combined_frame_gives_up_the_held_beam_not_night_mode(tmp_path):
+  r = hb_rig(tmp_path, params=dict(ObdNightMode=True))
+  r.answers[HB_NIGHT] = "refused"
+  r.step(1.0, model(), car())
+  run_for(r, 5.0, model(), car())
+  assert r.ctl.hb_gave_up and not r.ctl.night_gave_up
+  n = len(r.sent)
+  run_for(r, 5.0, model(), car())
+  assert set(ae(r, n)) == {oc.NIGHT_ON}   # night mode carries on alone, the beam stays off
+
+
+def test_a_quick_off_and_on_after_giving_up_lights_the_held_beam_again(tmp_path):
+  r = hb_rig(tmp_path)
+  r.answers[HB_HOLD] = "refused"
+  r.step(1.0, model(), car())
+  run_for(r, 5.0, model(), car())
+  assert r.ctl.hb_gave_up
+  del r.answers[HB_HOLD]
+  oc._write_file(r.hb_lamp_path, f"{r.t:.3f}\n")   # carrot_server: switched off and on within one settings read
+  n = len(r.sent)
+  run_for(r, 2.0, model(), car())
+  assert ae(r, n) == [HB_HOLD] and not r.ctl.hb_gave_up
+
+
+def test_a_switch_on_from_before_giving_up_does_not_count(tmp_path):
+  r = hb_rig(tmp_path)
+  oc._write_file(r.hb_lamp_path, f"{r.t + 0.5:.3f}\n")
+  r.answers[HB_HOLD] = "refused"
+  r.step(1.0, model(), car())
+  run_for(r, 5.0, model(), car())
+  n = len(r.sent)
+  run_for(r, 3.0, model(), car())
+  assert r.ctl.hb_gave_up and ae(r, n) == []
+
+
+def test_a_reverse_press_that_ages_during_the_marker_write_is_dropped(tmp_path, monkeypatch):
+  r = revb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  real = oc._set_marker
+
+  def slow(path, addr):
+    r.t += 2.1
+    return real(path, addr)
+  monkeypatch.setattr(oc, "_set_marker", slow)
+  rev_press(r)
+  r.step(0.05, model(), car())
+  monkeypatch.setattr(oc, "_set_marker", real)
+  run_for(r, 2.0, model(), car())
+  assert oc.REVERSE_ON not in ae(r) and not os.path.exists(r.show_path) and not r.ctl.show_owed
+
+
+def test_turned_off_during_the_marker_write_leaves_no_mark(tmp_path, monkeypatch):
+  r = revb_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 0.2, model(), car())
+  real = oc._set_marker
+
+  def off_meanwhile(path, addr):
+    r.params.v["IsOnroad"] = False
+    return real(path, addr)
+  monkeypatch.setattr(oc, "_set_marker", off_meanwhile)
+  rev_press(r)
+  r.step(0.05, model(), car())
+  monkeypatch.setattr(oc, "_set_marker", real)
+  run_for(r, 2.0, model(), car())
+  assert r.sent == [] or oc.REVERSE_ON not in ae(r)
+  assert not os.path.exists(r.show_path) and r.ctl.state == "idle"
+
+
+def test_the_held_beam_reports_lit_through_a_lane_change(tmp_path):
+  r = hb_rig(tmp_path, params=dict(ObdTurnSignalHold=True))
+  r.step(1.0, model(), car())
+  run_for(r, 0.3, model(), car())
+  seen = []
+  for _ in range(20):
+    r.step(0.05, model("laneChangeLeft"), car())
+    seen.append(json.load(open(tmp_path / "status.json"))["high_beam"])
+  assert all(seen)

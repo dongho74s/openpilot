@@ -3,8 +3,9 @@ GET/POST /api/obd/high_beam/lamp switch the held high beam (ObdHighBeamLamp).
 
 obd_control (Traverse, ObdHighBeamButton on, car on) reads the press time from BEAM_PATH and flashes the high beam five
 times fast through the OBD dongle (BCM CPID 02 middle pair, bit 0x02). ObdHighBeamLamp (cleared at both transitions)
-holds it lit in every CPID 02 frame until switched off; switching it on needs the button setting and the car on,
-switching off always goes through. The press carries time.monotonic(), the clock obd_control
+holds it lit in every CPID 02 frame until switched off; switching it on needs the button setting, the car on and the
+dongle connected (so it never lights by itself later), switching off always goes through. Every switch-on also leaves
+its time in HB_LAMP_PATH, so obd_control sees an off-and-on quicker than its settings read (after the BCM refused it). The press carries time.monotonic(), the clock obd_control
 reads on the same device, so a press it cannot start within 2 s is dropped there. The remote tunnel lets it through
 too (remote_gate.REMOTE_ROUTES, session + exact Origin).
 """
@@ -21,6 +22,7 @@ from ..services.param_changes import append_param_change
 
 BEAM_PATH = "/dev/shm/obd-high-beam"       # obd_control.BEAM_PATH
 STATUS_PATH = "/dev/shm/obd-control.json"  # obd_control.STATUS_PATH
+HB_LAMP_PATH = "/dev/shm/obd-high-beam-lamp"  # obd_control.HB_LAMP_PATH
 
 
 def _params():
@@ -107,11 +109,19 @@ async def api_obd_high_beam_lamp_set(request: web.Request) -> web.Response:
                              status=409)
   if on and not params.get_bool("IsOnroad"):
     return web.json_response({"ok": False, "error": "the car is off", "error_code": "obd_high_beam_offroad"}, status=409)
+  if on and not _status().get("connected"):   # accepted now, it would light whenever the dongle connects
+    return web.json_response({"ok": False, "error": "OBD dongle not connected", "error_code": "obd_high_beam_no_dongle"},
+                             status=409)
   prev = params.get_bool("ObdHighBeamLamp")
   try:
     params.put_bool("ObdHighBeamLamp", on)
   except Exception as e:
     return web.json_response({"ok": False, "error": f"could not switch the high beam: {e}"}, status=500)
+  if on:
+    try:
+      write_press(HB_LAMP_PATH)
+    except OSError:
+      pass   # only the quick off-and-on after refusals needs it
   if prev != on:
     append_param_change("ObdHighBeamLamp", int(prev), int(on), source="drive_button", engaged=_engaged(request))
   return web.json_response(_lamp_state(params))
