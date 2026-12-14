@@ -1122,13 +1122,13 @@ def test_the_ego_brake_lamps_follow_the_cars_own_lamp_or_else_the_pedal():
 
 def test_the_ego_turn_signal_flashes_its_red_lamp_whatever_the_brake_does():
   quiet = {"detected_vehicles": (), "radar_points": (), "camera_objects": ()}
-  period, dt = L2.EGO_BLINK_PERIOD_S, 0.0625  # 12 frames a flash period, exact in binary
+  period, dt = L2.FLASH_ON_S + L2.FLASH_OFF_S, 0.0625  # 12 frames a flash period, exact in binary
   n = int(round(2 * period / dt)) + 1
   left = ego_lamps_over([base_state(brake_lights=True, left_signal=True, right_signal=False, **quiet)] * n, dt=dt)
-  # the signalling side flashes from its first frame (lit half the period, dark the other half); the other lamp
-  # and the high stop lamp stay brake-lit
+  # the signalling side flashes from its first frame (lit FLASH_ON_S, dark FLASH_OFF_S, the Traverse's flasher); the
+  # other lamp and the high stop lamp stay brake-lit
   assert left[0] == (1.0, 1.0, 1.0)
-  assert [lamps[0] for lamps in left] == [1.0 if (i * dt) % period < period / 2 else 0.0 for i in range(n)]
+  assert [lamps[0] for lamps in left] == [1.0 if (i * dt) % period < L2.FLASH_ON_S else 0.0 for i in range(n)]
   assert all(lamps[1:] == (1.0, 1.0) for lamps in left)
   hazard = ego_lamps_over([base_state(brake_lights=False, hazard_lights=True, left_signal=False, right_signal=False,
                                       **quiet)] * n, dt=dt)
@@ -1342,3 +1342,29 @@ def test_the_live_parser_reads_the_lamps_and_blind_spot_detail_from_car_state():
   assert (out["right_blindspot_state"], out["right_blindspot_kph"]) == ("approaching", 12.5)
   cs.exteriorLamps.highBeam = True
   assert RR.car_lamps_and_blindspots(cs.as_reader())["exterior_lamps"] == 3
+
+
+def test_one_flasher_lights_a_signal_at_once_in_the_traverse_rhythm():
+  f = L2.TurnFlasher()
+  on = base_state(left_signal=True, right_signal=False)
+  assert f.update(base_state(left_signal=False, right_signal=False), 10.0) == (False, False)
+  lit = [f.update(on, 10.0 + i * 0.05)[0] for i in range(31)]
+  assert lit[0] and lit[7] and not lit[8] and not lit[14] and lit[15]   # 0.40 s lit, 0.35 s dark, again at 0.75 s
+  assert f.update(base_state(left_signal=False, right_signal=False), 12.0) == (False, False)
+  assert f.update(on, 12.37) == (True, False), "a new signal starts lit"
+
+
+def test_the_hazards_flash_both_sides_together():
+  f = L2.TurnFlasher()
+  states = [f.update(base_state(left_signal=False, right_signal=False, hazard_lights=True), i * 0.05) for i in range(20)]
+  assert all(left == right for left, right in states) and {left for left, _ in states} == {True, False}
+
+
+def test_a_side_the_obd_dongle_flashes_is_lit_when_the_dongle_has_it_lit():
+  f = L2.TurnFlasher()
+  dark = base_state(left_signal=True, right_signal=False, obd_turn="left", obd_turn_lit=False)
+  lit = base_state(left_signal=True, right_signal=False, obd_turn="left", obd_turn_lit=True)
+  assert f.update(dark, 0.0) == (False, False), "its own clock would light it here"
+  assert f.update(lit, 0.6) == (True, False), "and leave it dark here"
+  both = base_state(left_signal=True, right_signal=False, hazard_lights=True, obd_turn="left", obd_turn_lit=False)
+  assert f.update(both, 0.05) == (False, True)   # the other side keeps the clock

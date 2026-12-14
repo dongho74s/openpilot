@@ -503,7 +503,10 @@ MOVING_HIDE_MPS = 1.2
 ONCOMING_MPS = 1.0
 GLOW_FADE_S = 0.35
 # The ego's lamps (layout 2/3's Traverse picture): left, high stop lamp, right, 0..1 of the brake-lit glow
-EGO_BLINK_PERIOD_S = 0.75   # the GM flasher, ~80 a minute; left/rightBlinker are the stalk, steady while it is on
+# The Traverse flasher (0x106's phase bits over 30 drives; obd_control flashes the same): ~80 a minute. The lever's
+# left/rightBlinker are steady while it is on, so the HUD keeps this rhythm itself from the moment a signal comes on.
+FLASH_ON_S = 0.40
+FLASH_OFF_S = 0.35
 EGO_LAMP_FADE_S = 0.05      # LED lamps: on and off almost at once
 BRAKE_PEDAL_LIT = 0.02      # a car that does not report its brake lamp: lit when the pedal is pressed at all
 # A car in a blind-spot zone (GM 0x142 gives no distance, only lit and the closing speed): it is drawn in the next
@@ -650,6 +653,36 @@ def lane_keys(lanes) -> dict[str, tuple[tuple[ModelPathPoint, ...], str]]:
   return out
 
 
+def turn_signals(state: ClusterUiState) -> tuple[bool, bool]:
+  """(left, right) turn signal on: the lever or the turn lamps the OBD dongle flashes (obd_control's hold; cluster_live
+  folds them into left/right_signal), both for the hazards."""
+  hazard = bool(getattr(state, "hazard_lights", False))
+  return bool(state.left_signal) or hazard, bool(state.right_signal) or hazard
+
+
+class TurnFlasher:
+  """Whether each side's turn lamps are lit now, as the car flashes them. One flasher for both sides, as the car's: from
+  the moment a signal comes on, the first flash lit at once, in the Traverse's rhythm. A side the OBD dongle flashes
+  (state.obd_turn) is lit exactly when the dongle has it lit (state.obd_turn_lit): its own ON and OFF go out over
+  Bluetooth, not on this clock."""
+
+  def __init__(self) -> None:
+    self.since: float | None = None
+
+  def update(self, state: ClusterUiState, now: float) -> tuple[bool, bool]:
+    signals = turn_signals(state)
+    if not any(signals):
+      self.since = None
+      return False, False
+    if self.since is None:
+      self.since = now
+    lit = (now - self.since) % (FLASH_ON_S + FLASH_OFF_S) < FLASH_ON_S
+    obd = getattr(state, "obd_turn", None)
+    obd_lit = bool(getattr(state, "obd_turn_lit", False))
+    return (signals[0] and (obd_lit if obd == "left" else lit),
+            signals[1] and (obd_lit if obd == "right" else lit))
+
+
 class Layout2Smoother:
   """Display-only easing for layout 2; call update() once per drawn frame with a monotonic time in seconds."""
 
@@ -668,7 +701,7 @@ class Layout2Smoother:
     self.turn_start_m = 0.0
     self.turn_progress = 0.0
     self.ego_lamps = [0.0, 0.0, 0.0]
-    self.blink_since: float | None = None
+    self.flasher = TurnFlasher()
     self.zone_forward: list[float | None] = [None, None]  # the blind-spot stand-in's place, left and right
     self.zone_key = ["", ""]                               # its key: a new one for every car the zone reports
     self.zone_count = 0
@@ -710,14 +743,9 @@ class Layout2Smoother:
     does, and the high stop lamp with the brake only."""
     brake_lights = getattr(state, "brake_lights", None)
     brake = bool(brake_lights) if brake_lights is not None else float(state.brake or 0.0) > BRAKE_PEDAL_LIT
-    hazard = bool(getattr(state, "hazard_lights", False))
-    signals = (bool(state.left_signal) or hazard, bool(state.right_signal) or hazard)
-    if not any(signals):
-      self.blink_since = None
-    elif self.blink_since is None:
-      self.blink_since = self.now  # one flasher for both sides: the first flash is lit at once
-    flash = self.blink_since is not None and (self.now - self.blink_since) % EGO_BLINK_PERIOD_S < EGO_BLINK_PERIOD_S * 0.5
-    side = [1.0 if (flash if signal else brake) else 0.0 for signal in signals]
+    signals = turn_signals(state)
+    flash = self.flasher.update(state, self.now)
+    side = [1.0 if (lit if signal else brake) else 0.0 for signal, lit in zip(signals, flash, strict=True)]
     targets = (side[0], 1.0 if brake else 0.0, side[1])
     for i, target in enumerate(targets):
       self.ego_lamps[i] = target if snap else approach(self.ego_lamps[i], target, dt, EGO_LAMP_FADE_S)

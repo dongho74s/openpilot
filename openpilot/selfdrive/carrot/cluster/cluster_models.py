@@ -587,6 +587,10 @@ class ClusterUiState:
     # car does not report it) and the hazard switch (left/right_signal stay off during hazards)
     brake_lights: bool | None = None
     hazard_lights: bool = False
+    # The turn lamps the OBD dongle flashes (obd_control's turn-signal hold, not the lever): the side, None when it
+    # flashes none, and whether it has them lit this moment. cluster_live also folds the side into left/right_signal.
+    obd_turn: str | None = None
+    obd_turn_lit: bool = False
     # Tail lamps and beams as the car lights them (Traverse BCM 0x140): None when the car does not report them,
     # else 0 off, 1 tail/parking lamps, 2 low beam, 3 high beam
     exterior_lamps: int | None = None

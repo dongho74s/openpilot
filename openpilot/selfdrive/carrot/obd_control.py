@@ -1581,7 +1581,8 @@ class ObdControl:
 
   def _publish(self):
     status = {"state": self.state, "lit": self.lit, "connected": self.link is not None, "error": self.error,
-              "turn": self.turn_side, "night": self.turn_night, "test": self.turn_test, "turn_lit": self.turn_lit,
+              "turn": self.turn_side, "flash": bool(self.turn_side and self.flash_lit), "night": self.turn_night,
+              "test": self.turn_test, "turn_lit": self.turn_lit,
               "turn_held": self.turn_held, "test_gave_up": self.test_gave_up, "night_gave_up": self.night_gave_up,
               "beam": bool(self.beam_left or self.beam_lit), "show": self.show_active, "reverse": self.rev_lit,
               "high_beam": bool(self.turn_hb and self.turn_lit and self.hb_lit), "reverse_blink": self._rev_blinking()}
@@ -1590,7 +1591,7 @@ class ObdControl:
       try:
         tmp = self.status_path + ".tmp"
         with open(tmp, "w") as f:
-          json.dump(dict(status, time=time.time()), f)
+          json.dump(dict(status, time=time.time(), mono=time.monotonic()), f)   # mono: the HUD's age check
         os.replace(tmp, self.status_path)
       except OSError:
         pass

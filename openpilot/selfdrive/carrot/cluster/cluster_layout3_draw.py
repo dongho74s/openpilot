@@ -221,7 +221,7 @@ class Layout3DrawMixin:
       for name, fn in (("l3.bsd", self._l3_bsd), ("l3.scene", self._l3_scene), ("l3.engage", self._l3_engage),
                        ("l3.left", self._l3_left), ("l3.sign", self._l3_sign), ("l3.clock", self._l3_clock),
                        ("l3.turn", self._l3_turn), ("l3.route", self._l3_route), ("l3.music", self._l3_music),
-                       ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift)):
+                       ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift), ("l3.arrows", self._l3_arrows)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, view))
       self._draw_ambient_step("l3.alert", lambda: self._l3_alert(state, view))
     finally:
@@ -547,6 +547,15 @@ class Layout3DrawMixin:
     blocks = L3.shift_blocks(L3.shift_cy(view.nav, has_next))
     for color, (x, y, w, h) in zip(L3.shift_colors(view.shift, view.t), blocks, strict=True):
       self._l2_rounded(x, _oy(y), w, h, L3.SHIFT_R, fill=L3.with_alpha(color or L3.SHIFT_SLOT, alpha))
+
+  def _l3_arrows(self, state: ClusterUiState, view: L3.Layout3View) -> None:
+    """The turn arrows, over the curtain: drawn only while lit (L3.arrow_shape)."""
+    for side, lit in zip(("left", "right"), view.arrows, strict=True):
+      if not lit:
+        continue
+      head, (x, y, w, h) = L3.arrow_shape(side)
+      self._l3_polygon([(px, _oy(py)) for px, py in head], L3.ARROW_GREEN)
+      self._l2_rounded(x, _oy(y), w, h, L3.ARROW_SHAFT_R, fill=L3.ARROW_GREEN)
 
   def _l3_left(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     metric = bool(getattr(self, "is_metric", True))

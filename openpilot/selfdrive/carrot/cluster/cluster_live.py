@@ -26,6 +26,7 @@ from cluster_models import (
 from cluster_layout2 import road_labels_from_carrot_man, route_guidance_from_carrot_man, vehicle_info_from_car_state
 from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit, safety_sign_ahead
 from cluster_navi_source import NaviIpcMediaSource
+from cluster_obd_turn import ObdTurnReader, with_obd_turn
 from cluster_phone_media import PhoneMediaReader, PHONE_MEDIA_DEFAULT_PATHS
 from cluster_route_replay import RouteLogParser, finite_float, frame_to_state, safe_get, safe_optional_float
 from cluster_utils import clamp
@@ -325,7 +326,8 @@ class OpenpilotLiveSource:
             state = frame_to_state(frame)
             self._profile_add("source.live.frame_to_state", profile_stage)
 
-            self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
+            self.last_state = self._with_obd_turn(
+                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state))))
             self.frames += 1
             return self.last_state
 
@@ -335,6 +337,15 @@ class OpenpilotLiveSource:
 
         self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
         return self.last_state
+
+    def _with_obd_turn(self, state: ClusterUiState) -> ClusterUiState:
+        """The turn lamps the OBD dongle flashes (obd_control's turn-signal hold) shown as a turn signal on."""
+        if self.parser.car_brand != "gm":
+            return state
+        reader = self.__dict__.get("_obd_turn_reader")
+        if reader is None:
+            reader = self.__dict__["_obd_turn_reader"] = ObdTurnReader()
+        return with_obd_turn(state, *reader.read())
 
     def _read_gm_camera_objects(self) -> None:
         """On a GM, what the front camera says each nearby object is (layout 2 draws people and motorcycles as such).

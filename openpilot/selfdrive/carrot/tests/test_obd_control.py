@@ -3233,3 +3233,18 @@ def test_a_reverse_press_waiting_for_its_first_flash_gets_a_turn_beside_a_high_b
   out = ae(r, n)
   assert out.count(oc.REVERSE_ON) == oc.REV_FLASHES and out.count(oc.TURN_RELEASE) == oc.BEAM_FLASHES
   assert out.index(oc.REVERSE_ON) < [i for i, p in enumerate(out) if p == oc.TURN_RELEASE][-1]   # taking turns
+
+
+def test_the_status_tells_the_hud_when_the_held_turn_lamps_are_lit(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  seen = []
+  for _ in range(30):
+    r.step(0.05, model("laneChangeLeft"), car())
+    with open(r.ctl.status_path) as f:
+      status = json.load(f)
+    seen.append((status["turn"], status["flash"]))
+  assert ("left", True) in seen and ("left", False) in seen and set(seen) <= {("left", True), ("left", False), (None, False)}
+  r.step(0.05, model(), car())
+  with open(r.ctl.status_path) as f:
+    assert json.load(f)["flash"] is False

@@ -911,3 +911,60 @@ def test_layout3_draws_every_section(renderer_class):
     assert renderer._ambient_step_errors_logged == set()
   finally:
     renderer.close()
+
+
+def test_turn_arrows_sit_on_the_top_row_clear_of_the_turn_pill_and_the_columns():
+  pill = (L3.DESIGN_W - L3.TBT_MAX_W) * 0.5, (L3.DESIGN_W + L3.TBT_MAX_W) * 0.5
+  for side in ("left", "right"):
+    head, (x, y, w, h) = L3.arrow_shape(side)
+    xs = [p[0] for p in head] + [x, x + w]
+    ys = [p[1] for p in head] + [y, y + h]
+    assert max(xs) - min(xs) == pytest.approx(L3.ARROW_W) and max(ys) - min(ys) == pytest.approx(L3.ARROW_H)
+    assert max(xs) < pill[0] - 40 or min(xs) > pill[1] + 40, "clear of the widest turn pill"
+    assert min(xs) > L3.LEFT_X + L3.LEFT_W + 40 and max(xs) < L3.MUSIC_CX - L3.MUSIC_W * 0.5 - 40
+    assert min(ys) >= 0 and (sum(ys) / len(ys)) == pytest.approx(L3.ARROW_CY, abs=6)
+    tip = head[0][0]
+    assert (tip < x) if side == "left" else (tip > x + w), "pointing out"
+  left_head, _ = L3.arrow_shape("left")
+  right_head, _ = L3.arrow_shape("right")
+  assert left_head[0][0] + right_head[0][0] == pytest.approx(L3.DESIGN_W), "mirror images"
+
+
+def test_turn_arrows_flash_with_the_signal():
+  a = L3.Layout3Animator()
+  quiet = a.update(base_state(), 0.0)
+  assert quiet.arrows == (False, False)
+  views = [a.update(base_state(right_signal=True), 0.05 + i * 0.05) for i in range(16)]
+  assert views[0].arrows == (False, True) and not any(v.arrows[0] for v in views)
+  assert {v.arrows[1] for v in views} == {True, False}
+  obd = a.update(base_state(left_signal=True, obd_turn="left", obd_turn_lit=True), 2.0)
+  assert obd.arrows == (True, False)
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer_class):
+  import io
+  import numpy as np
+  from PIL import Image
+  renderer = renderer_class()
+  renderer.set_display_layout(3)
+  clock = [0.0]
+  renderer._l2_now = lambda: clock[0]
+
+  def green(img, side):
+    head, (x, y, w, h) = L3.arrow_shape(side)
+    x0, x1 = int(min(p[0] for p in head + [(x, 0), (x + w, 0)])), int(max(p[0] for p in head + [(x, 0), (x + w, 0)]))
+    y0, y1 = int(L3.CONTENT_Y + L3.ARROW_CY - L3.ARROW_H / 2), int(L3.CONTENT_Y + L3.ARROW_CY + L3.ARROW_H / 2)
+    box = img[y0:y1, x0:x1].astype(int)
+    return int(((box[..., 1] > 160) & (box[..., 0] < 120) & (box[..., 2] < 140)).sum())
+  try:
+    renderer.open(hidden=True)
+    frames = []
+    for _ in range(12):
+      clock[0] += 0.05
+      png = renderer.render_to_png_bytes(base_state(left_signal=True))
+      frames.append(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")))
+  finally:
+    renderer.close()
+  assert green(frames[0], "left") > 1500 and green(frames[0], "right") == 0
+  assert green(frames[9], "left") == 0, "dark between flashes (0.45 s in)"

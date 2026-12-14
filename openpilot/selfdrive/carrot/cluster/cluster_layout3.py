@@ -13,7 +13,8 @@ maneuver, progress; the turn after it on its right) fades in at the top centre, 
 route's traffic bar at the bottom centre, and the scene between them (centred on the panel) rises a little.
 Openpilot engaged lights a green wash along the bottom, a blind spot an orange "horizon" wash on its side, and the
 turn signal (or a lane change) an "ambient" curtain along the top half on its side, white. Signalling into an
-occupied blind spot turns both red and pulses them every 1.3 s.
+occupied blind spot turns both red and pulses them every 1.3 s. A green turn arrow on the top row, either side of the
+turn pill's widest, flashes with the turn lamps: the lever, the hazards, and the ones the OBD dongle flashes.
 
 The design is 1920x462; the panel is 1920x480. The washes run the full panel height and the curtain hugs the top edge,
 the content keeps the design's own positions shifted down by CONTENT_Y so its 231 px centre line sits at the panel's.
@@ -424,6 +425,30 @@ def shift_light(rpm: float | None, t: float) -> tuple[Color | None, ...]:
   return shift_colors(shift_stage(rpm), t)
 
 
+# The turn arrows: on the top row (the clock's), centred this far either side of the panel's centre, clear of the
+# turn pill at its widest (TBT_MAX_W) and of the speed column; lit in the system green next to the design's orange and
+# red, nothing drawn while dark (as a car's cluster). A head and a shaft, pointing out.
+ARROW_GREEN: Color = (48, 209, 88, 255)     # #30D158
+ARROW_DX = 410.0
+ARROW_CY = CLOCK_CY
+ARROW_W, ARROW_H = 84.0, 70.0               # the whole arrow
+ARROW_HEAD_W = 40.0                         # tip to the back of the head
+ARROW_SHAFT_H, ARROW_SHAFT_R = 28.0, 5.0
+
+
+def arrow_shape(side: str) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
+  """One turn arrow in design px (before CONTENT_Y): its head (tip, then the back corners) and its shaft (x, y, w, h),
+  which reaches a little into the head so the two meet without a seam."""
+  sign = -1.0 if side == "left" else 1.0
+  cx = DESIGN_W * 0.5 + sign * ARROW_DX
+  tip = cx + sign * ARROW_W * 0.5
+  back = tip - sign * ARROW_HEAD_W
+  head = [(tip, ARROW_CY), (back, ARROW_CY - ARROW_H * 0.5), (back, ARROW_CY + ARROW_H * 0.5)]
+  tail = cx - sign * ARROW_W * 0.5
+  x0, x1 = sorted((tail, back + sign * 2.0))
+  return head, (x0, ARROW_CY - ARROW_SHAFT_H * 0.5, x1 - x0, ARROW_SHAFT_H)
+
+
 def shift_cy(nav: float, has_next: bool) -> float:
   """The light's centre line, design px: the clock's row, sliding under the turn pill (or its tab) with nav."""
   under = TBT_Y + TBT_H + (NEXT_TAB_H if has_next else 0.0) + SHIFT_NAV_GAP + SHIFT_H * 0.5
@@ -569,6 +594,7 @@ class Layout3View:
   nav: float = 0.0                 # 0..1: the turn card's opacity and how far the scene has slid over for it
   shift: int = 0                   # the shift light's stage to draw (shift_stage), held while it fades out
   shift_alpha: float = 0.0
+  arrows: tuple[bool, bool] = (False, False)   # the left / right turn arrow lit this frame
 
 
 class Layout3Animator:
@@ -589,6 +615,7 @@ class Layout3Animator:
     self._shift_shown = 0
     self._shift_seen = -1e9
     self._shift_alpha = 0.0
+    self._flasher = L2.TurnFlasher()
 
   @staticmethod
   def _fade(value: float, target: float, dt: float, seconds: float) -> float:
@@ -639,7 +666,7 @@ class Layout3Animator:
         self._shift_shown = 0
     return Layout3View(now, self._side, self._phase, left_col or right_col, pulse,
                        self._bsd[0], self._bsd[1], self._engage, self._sign, self._sign_alpha, self._guidance, self._nav,
-                       self._shift_shown, self._shift_alpha)
+                       self._shift_shown, self._shift_alpha, self._flasher.update(state, now))
 
 
 def over_bg(color: Color, alpha: float) -> Color:
