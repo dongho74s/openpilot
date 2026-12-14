@@ -603,7 +603,25 @@ async function live360LoadShockEvents() {
         player.playsInline = true;
         player.className = "logs-live__shock-video";
         player.src = `/api/shock_events/clip/${encodeURIComponent(clip)}`;
-        wrap.append(caption, player);
+        // Wall-clock overlay: clips start 20 s before the trigger
+        // (VIDEO_PRE_SECONDS in carrot_shock.py), so the frame time is
+        // detectedAt - 20 s + playback position.
+        const stage = document.createElement("span");
+        stage.className = "logs-live__shock-video-stage";
+        const stamp = document.createElement("span");
+        stamp.className = "logs-live__shock-video-stamp";
+        const detectedMs = Date.parse(event.detectedAt || "");
+        const renderStamp = () => {
+          if (!Number.isFinite(detectedMs)) return;
+          const at = new Date(detectedMs - 20000 + player.currentTime * 1000);
+          const pad = (n) => String(n).padStart(2, "0");
+          stamp.textContent = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+        };
+        player.addEventListener("timeupdate", renderStamp);
+        player.addEventListener("loadedmetadata", renderStamp);
+        renderStamp();
+        stage.append(player, stamp);
+        wrap.append(caption, stage);
         row.appendChild(wrap);
       }
       if (event.audioClip) {
