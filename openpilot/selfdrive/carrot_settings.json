@@ -731,6 +731,15 @@
       "zh": "OBD 控制",
       "groups": [
         {
+          "id": "OBD_MASTER",
+          "ko": "전체",
+          "en": "Master switch",
+          "zh": "总开关",
+          "params": [
+            "ObdControl"
+          ]
+        },
+        {
           "id": "OBD_LIGHT",
           "ko": "실내 조명",
           "en": "Interior Lights",
@@ -790,6 +799,38 @@
     }
   ],
   "params": [
+    {
+      "group": "OBD제어",
+      "name": "ObdControl",
+      "title": "OBD 제어 켜기 (트래버스)",
+      "descr": "OBD 제어 전체를 켜고 끄는 스위치입니다. 끄면 아래 OBD 제어 기능(포켓등, 차로 변경 중 깜빡이 유지, 변태모드, 하이빔, 리버스 하이빔, 라이트쇼, 등 비트 시험)이 모두 꺼진 것처럼 멈추고, 콤마가 OBD 동글을 잡지 않습니다. 그래서 시동이 켜져 있어도 폰이나 맥의 OBD 앱이 동글에 붙을 수 있습니다. 콤마가 켜 둔 등이 있으면 먼저 차에 돌려준 뒤(보통 몇 초) 동글 연결을 끊습니다. 주행 화면의 하이빔·후진등 버튼도 숨겨집니다. 다른 OBD 설정값은 그대로 남아 있어서, 다시 켜면 원래대로 동작합니다. 기본값은 켜짐입니다. 재부팅 없이 약 1초 안에 적용됩니다.",
+      "egroup": "OBD",
+      "etitle": "OBD control on (Traverse)",
+      "edescr": "The master switch for OBD control. Off, every OBD control feature below (pocket lamps, keeping the turn signal on during lane changes, night mode, high beam, reverse high beam, light show, lamp bit test) stops as if switched off, and the comma does not hold the OBD dongle, so a phone or Mac OBD app can connect to it even with the car on. Lamps the comma lit are handed back to the car first (usually a few seconds), then the dongle link is closed. The drive screen's high-beam and reverse-lamp buttons are hidden too. The other OBD settings keep their values and work as before once this is turned back on. On by default. Applies within about 1 s without a reboot.",
+      "cgroup": "OBD控制",
+      "ctitle": "启用 OBD 控制（Traverse）",
+      "cdescr": "OBD 控制的总开关。关闭后，下面所有 OBD 控制功能（储物格灯、变道期间保持转向灯、夜间模式、远光灯、倒车远光、灯光秀、灯光位测试）都会像被关闭一样停止，comma 不再占用 OBD 适配器，所以即使车辆通电，手机或 Mac 的 OBD 应用也能连接适配器。comma 点亮的灯会先交还给车辆（通常几秒），然后断开适配器连接。行车画面的远光灯和倒车灯按钮也会隐藏。其他 OBD 设置值保持不变，重新打开后照常工作。默认开启。无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": 1,
+      "control": "toggle"
+    },
     {
       "group": "OBD제어",
       "name": "ObdPocketLight",

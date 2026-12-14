@@ -27,19 +27,20 @@ function fakeButton(id) {
 }
 
 /* The drive-screen lamp buttons with a fake page: GET and POST answers are released by the test, in any order. */
-function page() {
+function page(settings = { ObdHighBeamButton: 1, ObdReverseButton: 1 }) {
   const buttons = Object.fromEntries(
     ["btnObdHighBeamLamp", "btnObdHighBeam", "btnObdReverse", "btnObdReverseBlink"].map((id) => [id, fakeButton(id)]));
   const gets = [];
   const posts = [];
   const timers = [];
+  const listeners = [];
   const context = vm.createContext({
     document: { hidden: false, getElementById: (id) => buttons[id] || null, addEventListener() {} },
-    window: { addEventListener() {} },
+    window: { addEventListener: (type, fn) => listeners.push({ type, fn }) },
     navigator: {},
     getUIText: (_k, fallback) => fallback,
     showAppToast() {},
-    bulkGet: async () => ({ ObdHighBeamButton: 1, ObdReverseButton: 1 }),
+    bulkGet: async (names) => Object.fromEntries(names.filter((n) => n in settings).map((n) => [n, settings[n]])),
     getJson: (url) => { const d = deferred(); gets.push({ url, ...d }); return d.promise; },
     postJson: (url, body) => { const d = deferred(); posts.push({ url, body, ...d }); return d.promise; },
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
@@ -47,7 +48,9 @@ function page() {
     setInterval() {},
   });
   vm.runInContext(source, context);
-  return { buttons, gets, posts, timers };
+  const paramchange = (name, value) => listeners
+    .filter((l) => l.type === "carrot:paramchange").forEach((l) => l.fn({ detail: { name, value } }));
+  return { buttons, gets, posts, timers, paramchange };
 }
 
 const tick = () => new Promise((r) => setImmediate(r));
@@ -105,4 +108,42 @@ test("the five-flash buttons post one press and ignore presses while flashing", 
     assert.deepEqual(posts.slice(before).map((p) => p.url), [url]);
     assert.ok(buttons[id].classList.contains("is-firing"));
   }
+});
+
+test("the five-flash buttons show with their setting on, and the master switch unknown reads as on", async () => {
+  const { buttons } = page();
+  await tick();
+  assert.equal(buttons.btnObdHighBeam.hidden, false);
+  assert.equal(buttons.btnObdReverseBlink.hidden, false);
+});
+
+test("the five-flash buttons stay hidden while the OBD control master switch is off", async () => {
+  const { buttons } = page({ ObdHighBeamButton: 1, ObdReverseButton: 1, ObdControl: 0 });
+  await tick();
+  assert.equal(buttons.btnObdHighBeam.hidden, true);
+  assert.equal(buttons.btnObdReverseBlink.hidden, true);
+});
+
+test("switching the master switch off hides every lamp button at once", async () => {
+  const { buttons, gets, paramchange } = page({ ObdHighBeamButton: 1, ObdReverseButton: 1, ObdControl: 1 });
+  gets.forEach((g) => g.resolve(answer(false)));
+  await tick();
+  assert.ok(Object.values(buttons).every((b) => b.hidden === false));
+  paramchange("ObdControl", 0);
+  assert.ok(Object.values(buttons).every((b) => b.hidden === true));
+});
+
+test("switching the master switch back on asks the server again before showing the held-lamp buttons", async () => {
+  const { buttons, gets, paramchange } = page({ ObdHighBeamButton: 1, ObdReverseButton: 1, ObdControl: 1 });
+  gets.forEach((g) => g.resolve(answer(false)));
+  await tick();
+  paramchange("ObdControl", 0);
+  const n = gets.length;
+  paramchange("ObdControl", 1);
+  assert.equal(buttons.btnObdHighBeamLamp.hidden, true);   // still hidden until the server answers
+  const again = gets.slice(n).find((g) => g.url === LAMP);
+  assert.ok(again, "a fresh GET went out");
+  again.resolve(answer(false));
+  await tick();
+  assert.equal(buttons.btnObdHighBeamLamp.hidden, false);
 });

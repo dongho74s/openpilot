@@ -1,6 +1,6 @@
 """Carrot web reverse-lamp button: GET/POST /api/obd/reverse_lamp switch the Traverse reverse lamps (ObdReverseLamp).
 
-The drive screen shows the button while ObdReverseButton is on. A press posts {"on": true|false}, which writes
+The drive screen shows the button while ObdReverseButton (and ObdControl, the master switch) is on. A press posts {"on": true|false}, which writes
 ObdReverseLamp; obd_control then holds the reverse lamps lit through the OBD dongle in any gear (CPID 2A) or hands them
 back with AE 00. ObdReverseLamp is cleared at both transitions; switching it on is refused with the car off, and
 switching off always goes through (the button setting only gates on). GET answers the button state and whether
@@ -21,6 +21,19 @@ from ..services.param_changes import append_param_change
 
 STATUS_PATH = "/dev/shm/obd-control.json"  # obd_control.STATUS_PATH
 REV_BLINK_PATH = "/dev/shm/obd-reverse-blink"   # obd_control.REV_BLINK_PATH
+
+
+def _control_on(params) -> bool:
+  """ObdControl, the OBD control master switch (obd_control.control_on): off hides the buttons and refuses presses.
+  Read as on when this build's Params does not know the key yet."""
+  try:
+    return bool(params.get_bool("ObdControl"))
+  except Exception:
+    return True
+
+
+def _button(params) -> bool:
+  return params.get_bool("ObdReverseButton") and _control_on(params)
 
 
 def _params():
@@ -47,7 +60,7 @@ def _status(path: str = STATUS_PATH) -> dict:
 
 def _state(params) -> dict:
   st = _status()
-  return {"ok": True, "button": params.get_bool("ObdReverseButton"), "on": params.get_bool("ObdReverseLamp"),
+  return {"ok": True, "button": _button(params), "on": params.get_bool("ObdReverseLamp"),
           "lit": bool(st.get("reverse")), "blinking": bool(st.get("reverse_blink")),
           "connected": bool(st.get("connected"))}
 
@@ -82,7 +95,7 @@ async def api_obd_reverse_lamp_set(request: web.Request) -> web.Response:
   if not isinstance(on, bool):
     return web.json_response({"ok": False, "error": "on must be true or false"}, status=400)
   params = _params()
-  if on and not params.get_bool("ObdReverseButton"):   # off always goes through: a hidden button must not keep them lit
+  if on and not _button(params):   # off always goes through: a hidden button must not keep them lit
     return web.json_response({"ok": False, "error": "reverse lamp button is off", "error_code": "obd_reverse_off"},
                              status=409)
   if on and not params.get_bool("IsOnroad"):
@@ -103,7 +116,7 @@ async def api_obd_reverse_blink(request: web.Request) -> web.Response:
   if request.content_type != "application/json":
     return web.json_response({"ok": False, "error": "application/json required"}, status=415)
   params = _params()
-  if not params.get_bool("ObdReverseButton"):
+  if not _button(params):
     return web.json_response({"ok": False, "error": "reverse lamp button is off", "error_code": "obd_reverse_off"},
                              status=409)
   if not params.get_bool("IsOnroad"):

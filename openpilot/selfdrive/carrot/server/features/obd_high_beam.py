@@ -3,8 +3,8 @@ GET/POST /api/obd/high_beam/lamp switch the held high beam (ObdHighBeamLamp).
 
 obd_control (Traverse, ObdHighBeamButton on, car on) reads the press time from BEAM_PATH and flashes the high beam five
 times fast through the OBD dongle (BCM CPID 02 middle pair, bit 0x02). ObdHighBeamLamp (cleared at both transitions)
-holds it lit in every CPID 02 frame until switched off; switching it on needs the button setting, the car on and the
-dongle connected (so it never lights by itself later), switching off always goes through. Every switch-on also leaves
+holds it lit in every CPID 02 frame until switched off; switching it on needs the button setting (and ObdControl, the
+master switch), the car on and the dongle connected (so it never lights by itself later), switching off always goes through. Every switch-on also leaves
 its time in HB_LAMP_PATH, so obd_control sees an off-and-on quicker than its settings read (after the BCM refused it). The press carries time.monotonic(), the clock obd_control
 reads on the same device, so a press it cannot start within 2 s is dropped there. The remote tunnel lets it through
 too (remote_gate.REMOTE_ROUTES, session + exact Origin).
@@ -23,6 +23,19 @@ from ..services.param_changes import append_param_change
 BEAM_PATH = "/dev/shm/obd-high-beam"       # obd_control.BEAM_PATH
 STATUS_PATH = "/dev/shm/obd-control.json"  # obd_control.STATUS_PATH
 HB_LAMP_PATH = "/dev/shm/obd-high-beam-lamp"  # obd_control.HB_LAMP_PATH
+
+
+def _control_on(params) -> bool:
+  """ObdControl, the OBD control master switch (obd_control.control_on): off hides the buttons and refuses presses.
+  Read as on when this build's Params does not know the key yet."""
+  try:
+    return bool(params.get_bool("ObdControl"))
+  except Exception:
+    return True
+
+
+def _button(params) -> bool:
+  return params.get_bool("ObdHighBeamButton") and _control_on(params)
 
 
 def _params():
@@ -58,7 +71,7 @@ async def api_obd_high_beam(request: web.Request) -> web.Response:
   if request.content_type != "application/json":
     return web.json_response({"ok": False, "error": "application/json required"}, status=415)
   params = _params()
-  if not params.get_bool("ObdHighBeamButton"):
+  if not _button(params):
     return web.json_response({"ok": False, "error": "high beam button is off", "error_code": "obd_high_beam_off"},
                              status=409)
   if not params.get_bool("IsOnroad"):
@@ -83,7 +96,7 @@ def _engaged(request: web.Request) -> bool:
 
 def _lamp_state(params) -> dict:
   st = _status()
-  return {"ok": True, "button": params.get_bool("ObdHighBeamButton"), "on": params.get_bool("ObdHighBeamLamp"),
+  return {"ok": True, "button": _button(params), "on": params.get_bool("ObdHighBeamLamp"),
           "lit": bool(st.get("high_beam")), "blinking": bool(st.get("beam")), "connected": bool(st.get("connected"))}
 
 
@@ -104,7 +117,7 @@ async def api_obd_high_beam_lamp_set(request: web.Request) -> web.Response:
   if not isinstance(on, bool):
     return web.json_response({"ok": False, "error": "on must be true or false"}, status=400)
   params = _params()
-  if on and not params.get_bool("ObdHighBeamButton"):   # off always goes through: a hidden button must not keep it lit
+  if on and not _button(params):   # off always goes through: a hidden button must not keep it lit
     return web.json_response({"ok": False, "error": "high beam button is off", "error_code": "obd_high_beam_off"},
                              status=409)
   if on and not params.get_bool("IsOnroad"):

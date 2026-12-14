@@ -291,6 +291,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"StopCreepBrake", {PERSISTENT, INT, "100"}},
     {"TraverseCoastBrake", {PERSISTENT, INT, "0"}},
     {"TraversePedalTap", {PERSISTENT, INT, "18"}},
+    {"ObdControl", {PERSISTENT, BOOL, "1"}},              // OBD 제어 전체: 끄면 obd_control이 아무 등도 안 켜고 동글을 놓음(켜 둔 등은 먼저 돌려줌)
     {"ObdPocketLight", {PERSISTENT, BOOL, "0"}},          // 시동 켜진 동안 OBD 동글로 BCM 포켓등 최대 밝기 (obd_control)
     {"ObdTurnSignalHold", {PERSISTENT, BOOL, "0"}},       // 콤마 차로 변경 동안 OBD 동글로 그쪽 방향지시등 깜빡임 유지 (obd_control)
     {"ObdNightMode", {CLEAR_ON_OFFROAD_TRANSITION, BOOL, "0"}},  // 야간모드: 앞 방향지시등 양쪽 상시 점등(OBD 동글). 오프로드·manager 시작 때 꺼짐

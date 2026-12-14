@@ -6,10 +6,18 @@
    - ObdReverseButton: reverse high beam (reverse lamps) held on/off (POST /api/obd/reverse_lamp, ObdReverseLamp) and five
      fast flashes (POST /api/obd/reverse_lamp/blink).
    A toggle is lit when obd_control reports the lamp on, pulsing while switched on but not lit yet (connecting, or the
-   car is not a Traverse). A blink button flashes while obd_control plays the five flashes. */
+   car is not a Traverse). A blink button flashes while obd_control plays the five flashes.
+   ObdControl, the OBD control master switch, hides them all while off (the server also refuses presses then). */
 (function () {
+  const MASTER = "ObdControl";
+
   function isOn(value) {
     return value === true || Number(value) === 1;
+  }
+
+  // The master switch reads as on until the device knows it (a build from before the setting).
+  function masterOn(value) {
+    return value === undefined || value === null || value === "" || isOn(value);
   }
 
   function buzz() {
@@ -133,7 +141,10 @@
 
     window.addEventListener("carrot:paramchange", (event) => {
       const d = event.detail || {};
-      if (d.name === cfg.buttonParam) { state.button = isOn(d.value); render(); schedule(); }
+      if (d.name === cfg.buttonParam || d.name === MASTER) {
+        // off hides it at once; on asks the server, which answers both settings together
+        if (!isOn(d.value)) { state.button = false; render(); schedule(); } else refresh();
+      }
       if (d.name === cfg.lampParam) { state.on = isOn(d.value); render(); }
     });
     window.addEventListener("carrot:languagechange", label);
@@ -163,8 +174,8 @@
     async function refresh() {
       if (document.hidden) return;
       try {
-        const values = await bulkGet([cfg.buttonParam]);
-        show(isOn(values[cfg.buttonParam]));
+        const values = await bulkGet([cfg.buttonParam, MASTER]);
+        show(isOn(values[cfg.buttonParam]) && masterOn(values[MASTER]));
       } catch (_) {
         // keep the last state: a missed poll must not hide the button mid-drive
       }
@@ -192,7 +203,10 @@
     });
 
     window.addEventListener("carrot:paramchange", (event) => {
-      if (event.detail && event.detail.name === cfg.buttonParam) show(isOn(event.detail.value));
+      const d = event.detail || {};
+      if (d.name === cfg.buttonParam || d.name === MASTER) {
+        if (!isOn(d.value)) show(false); else refresh();
+      }
     });
     window.addEventListener("carrot:languagechange", label);
     document.addEventListener("visibilitychange", refresh);

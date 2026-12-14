@@ -15,8 +15,9 @@ ADDR = "13:E0:2F:8D:4A:FB"
 
 class FakeParams:
   def __init__(self, **values):
-    self.v = {"IsOnroad": False, "ObdPocketLight": False, "ObdTurnSignalHold": False, "ObdNightMode": False,
-              "ObdLampTest": 0, "ObdHighBeamButton": False, "ObdLightShow": False, "ObdReverseLamp": False}
+    self.v = {"IsOnroad": False, "ObdControl": True, "ObdPocketLight": False, "ObdTurnSignalHold": False,
+              "ObdNightMode": False, "ObdLampTest": 0, "ObdHighBeamButton": False, "ObdLightShow": False,
+              "ObdReverseLamp": False}
     self.v.update(values)
 
   def get_bool(self, k):
@@ -459,6 +460,7 @@ def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypa
   assert not pc.obd_control(True, FakeParams(ObdLampTest=3), hyundai)
   assert not pc.obd_control(False, FakeParams(ObdLampTest=3), gm)
   assert pc.obd_control(True, FakeParams(ObdHighBeamButton=True), gm)
+  assert not pc.obd_control(True, FakeParams(ObdPocketLight=True, ObdTurnSignalHold=True, ObdControl=False), gm)
   assert not pc.obd_control(True, FakeParams(ObdHighBeamButton=True), hyundai)
   assert not pc.obd_control(False, FakeParams(ObdHighBeamButton=True), gm)
   assert pc.obd_control(True, FakeParams(ObdLightShow=True), gm)
@@ -473,6 +475,7 @@ def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypa
   assert not pc.obd_control(True, on, None)
   lit.write_text("1\n")
   assert pc.obd_control(False, off, hyundai)
+  assert pc.obd_control(True, FakeParams(ObdPocketLight=True, ObdControl=False), gm)   # lit lamps still go back first
   lit.unlink()
   held.write_text("1\n")
   assert pc.obd_control(False, off, hyundai)
@@ -3248,3 +3251,51 @@ def test_the_status_tells_the_hud_when_the_held_turn_lamps_are_lit(tmp_path):
   r.step(0.05, model(), car())
   with open(r.ctl.status_path) as f:
     assert json.load(f)["flash"] is False
+
+
+# --- master switch (ObdControl) ---------------------------------------------------------------------------------------
+ALL_ON = {"IsOnroad": True, "ObdPocketLight": True, "ObdTurnSignalHold": True, "ObdHighBeamButton": True,
+          "ObdReverseButton": True}
+
+
+def test_master_switch_off_never_connects_whatever_else_is_on(tmp_path):
+  r = Rig(tmp_path, ObdControl=False, ObdNightMode=True, ObdReverseLamp=True, ObdHighBeamLamp=True, **ALL_ON)
+  oc._write_file(r.beam_path, f"{r.t + 1:.3f}\n")      # presses waiting are not acted on either
+  oc._write_file(r.rev_blink_path, f"{r.t + 1:.3f}\n")
+  for _ in range(10):
+    r.step(1.0, model(desire="laneChangeLeft"), car())
+  assert r.connects == [] and r.sent == [] and r.scans == 0 and r.ctl.state == "idle" and not r.ctl.turn_on
+
+
+def test_master_switch_off_hands_the_lamps_back_then_lets_the_dongle_go(tmp_path):
+  r = Rig(tmp_path, **ALL_ON)
+  for _ in range(3):
+    r.step(1.0, model(), car())
+  assert oc.POCKET_ON in r.sent and r.lit and not r.links[-1].closed
+  r.params.v["ObdControl"] = False
+  n = len(r.sent)
+  for _ in range(5):
+    r.step(1.0, model(), car())
+  assert r.sent[n:] == [oc.POCKET_OFF, oc.END_CONTROL]
+  assert not r.lit and all(link.closed for link in r.links) and r.ctl.state == "idle"
+  connects = len(r.connects)
+  for _ in range(30):
+    r.step(1.0, model(desire="laneChangeLeft"), car())
+  assert len(r.connects) == connects and len(r.sent) == n + 2
+  assert json.loads(open(r.ctl.status_path).read())["connected"] is False
+
+
+def test_master_switch_back_on_lights_again_with_the_other_settings_as_they_were(tmp_path):
+  r = Rig(tmp_path, ObdControl=False, **ALL_ON)
+  r.steps(3)
+  assert r.sent == []
+  r.params.v["ObdControl"] = True
+  r.steps(2)
+  assert r.sent[:1] == [oc.POCKET_ON] and len(r.connects) == 1 and r.lit
+
+
+def test_master_switch_reads_as_on_when_params_does_not_know_it():
+  class Old:
+    def get_bool(self, k):
+      raise KeyError(k)   # UnknownKeyName on a build deployed without the Params rebuild
+  assert oc.control_on(Old()) and not oc.control_on(FakeParams(ObdControl=False)) and oc.control_on(FakeParams())

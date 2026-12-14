@@ -14,7 +14,7 @@ class FakeParams:
   puts = []
 
   def get_bool(self, k):
-    return bool(self.values.get(k))
+    return bool(self.values.get(k, k == "ObdControl"))   # the master switch is on by default
 
   def put_bool(self, k, v):
     self.puts.append((k, v))
@@ -84,6 +84,7 @@ def test_same_origin_page_press_passes(feature):
 
 
 @pytest.mark.parametrize("change, code", [({"ObdHighBeamButton": False}, "obd_high_beam_off"),
+                                          ({"ObdControl": False}, "obd_high_beam_off"),
                                           ({"IsOnroad": False}, "obd_high_beam_offroad")])
 def test_refused_when_the_button_or_the_car_is_off(feature, change, code):
   app, beam, _ = feature
@@ -158,6 +159,12 @@ def test_lamp_get_answers_the_state(lamp):
   assert body["on"] is True and body["lit"] is True and body["blinking"] is True
 
 
+def test_lamp_get_hides_the_buttons_while_the_master_switch_is_off(lamp):
+  register, _, _ = lamp
+  FakeParams.values["ObdControl"] = False
+  assert lamp_call(register, "get")[1]["button"] is False
+
+
 def test_lamp_press_switches_the_setting_and_logs_it(lamp):
   register, _, changes = lamp
   st, body = lamp_call(register, body={"on": True})
@@ -169,6 +176,7 @@ def test_lamp_press_switches_the_setting_and_logs_it(lamp):
 
 
 @pytest.mark.parametrize("change, code", [({"ObdHighBeamButton": False}, "obd_high_beam_off"),
+                                          ({"ObdControl": False}, "obd_high_beam_off"),
                                           ({"IsOnroad": False}, "obd_high_beam_offroad")])
 def test_lamp_on_is_refused_with_the_button_or_the_car_off_but_off_goes_through(lamp, change, code):
   register, _, _ = lamp

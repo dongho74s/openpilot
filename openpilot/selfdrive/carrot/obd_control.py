@@ -16,6 +16,9 @@
 - light show (ObdLightShow, turns itself off when done): about 19 s of the mapped lamps switched one by one (SHOW_TIMELINE),
   in P at a standstill only, then AE 00 hands every lamp back.
 
+ObdControl (on by default) is the master switch: off, every job above counts as off (the settings keep their values),
+what is lit is handed back, and the dongle is let go so a phone or a Mac can use it.
+
 The Traverse BCM (diagnostic id 0x241, answers on 0x641) takes GMLAN DeviceControl ($AE) without security access, through
 the iCarPro (Vgate ELM327 v2.3) dongle in the OBD port. CPID 1B with FF in all five control bytes lights the door-pocket and
 storage lamps at full brightness. CPID 02 drives the exterior turn lamps: byte0 picks the lamps held (0x10 front left,
@@ -389,6 +392,15 @@ def parked(cs):
   return cs is not None and str(getattr(cs, "gearShifter", "")) == "park" and bool(getattr(cs, "standstill", False))
 
 
+def control_on(params) -> bool:
+  """ObdControl, the master switch. A build whose Params does not know the key yet (deployed without the reboot that
+  rebuilds it) reads it as on, the behaviour from before the switch."""
+  try:
+    return bool(params.get_bool("ObdControl"))
+  except Exception:
+    return True
+
+
 def lamp_test_bits(params):
   """Middle-pair bits the ObdLampTest setting asks for (0: off or out of range)."""
   try:
@@ -607,6 +619,11 @@ class ObdControl:
       self.is_traverse = None
       self.show_wanted = self.rev_wanted = self.hb_wanted = self.revb_wanted = False
       return False, False, False, False, 0, False
+    if not control_on(self.params):
+      # The master switch off: as if every OBD setting were off. What is lit goes back as usual, then the link closes
+      # and manager stops the process, so the dongle is free for a phone or a Mac. The other settings keep their values.
+      self.show_wanted = self.rev_wanted = self.hb_wanted = self.revb_wanted = False
+      return False, True, False, False, 0, False
     pocket = self.params.get_bool("ObdPocketLight")
     turn = self.params.get_bool("ObdTurnSignalHold")
     night = self.params.get_bool("ObdNightMode")

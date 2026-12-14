@@ -14,7 +14,7 @@ class FakeParams:
   puts = []
 
   def get_bool(self, k):
-    return bool(self.values.get(k))
+    return bool(self.values.get(k, k == "ObdControl"))   # the master switch is on by default
 
   def put_bool(self, k, v):
     self.puts.append((k, v))
@@ -69,6 +69,12 @@ def test_get_answers_the_button_state_and_whether_they_are_lit(feature):
   assert call(app, "get")[1]["lit"] is True and call(app, "get")[1]["on"] is True
 
 
+def test_get_hides_the_buttons_while_the_master_switch_is_off(feature):
+  app, _, _ = feature
+  FakeParams.values["ObdControl"] = False
+  assert call(app, "get")[1]["button"] is False
+
+
 def test_get_without_a_status_file(feature, tmp_path, monkeypatch):
   app, status, _ = feature
   status.unlink()
@@ -90,9 +96,10 @@ def test_the_same_state_again_is_not_logged(feature):
   assert call(app, body={"on": False})[0] == 200 and changes == []
 
 
-def test_on_is_refused_with_the_button_setting_off_but_off_goes_through(feature):
+@pytest.mark.parametrize("off", ["ObdReverseButton", "ObdControl"])
+def test_on_is_refused_with_the_button_setting_off_but_off_goes_through(feature, off):
   app, _, _ = feature
-  FakeParams.values["ObdReverseButton"] = False
+  FakeParams.values[off] = False
   st, body = call(app, body={"on": True})
   assert st == 409 and body["error_code"] == "obd_reverse_off" and FakeParams.puts == []
   FakeParams.values["ObdReverseLamp"] = True   # lit, then the button hidden from another screen
@@ -223,6 +230,7 @@ def test_a_blink_press_is_passed_on_with_the_monotonic_time(blink):
 
 
 @pytest.mark.parametrize("change, code", [({"ObdReverseButton": False}, "obd_reverse_off"),
+                                          ({"ObdControl": False}, "obd_reverse_off"),
                                           ({"IsOnroad": False}, "obd_reverse_offroad")])
 def test_a_blink_is_refused_with_the_button_or_the_car_off(blink, change, code):
   app, press, _ = blink

@@ -177,10 +177,11 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
 
 def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # Runs onroad on a Traverse while a setting is on, and afterwards until the lamps it drove are confirmed handed back.
-  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TRAVERSE, TURN_PATH
+  # Runs onroad on a Traverse while a setting is on (and ObdControl, the master switch, is on), and afterwards until
+  # the lamps it drove are confirmed handed back.
+  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TRAVERSE, TURN_PATH, control_on
   traverse = started and getattr(CP, "carFingerprint", "") == TRAVERSE
-  wanted = traverse and (any(params.get_bool(k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
+  wanted = traverse and control_on(params) and (any(params.get_bool(k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
                                                           "ObdHighBeamButton", "ObdLightShow", "ObdReverseLamp",
                                                           "ObdHighBeamLamp", "ObdReverseButton")) or
                          params.get_int("ObdLampTest") > 0)
