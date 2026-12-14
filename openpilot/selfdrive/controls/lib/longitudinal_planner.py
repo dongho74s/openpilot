@@ -27,7 +27,8 @@ from openpilot.selfdrive.controls.lib.lead2_predecel import (
   PredecelCap,
   lead2_predecel_supported,
 )
-from openpilot.selfdrive.controls.lib.cutin_early_brake import CUTIN_EARLY_PARAM, CutInEarlyBrake
+from openpilot.selfdrive.controls.lib.cutin_early_brake import (CUTIN_EARLY_PARAM, DEFAULT_PROFILE, TRAVERSE_PROFILE,
+                                                                 CutInEarlyBrake)
 from openpilot.selfdrive.controls.lib.longitudinal_preview import (
   apply_preview_target,
   clip_preview_offset,
@@ -122,7 +123,9 @@ class LongitudinalPlanner:
     self.lead2_predecel_cut = 0.0
     # CutInEarlyBrake (cutin_early_brake.py, user request 2026-12-07): slow a little before a car cutting in close is
     # taken as the lead. The same cars as Lead2Predecel (GM radar under openpilot long), measured on the Traverse.
-    self.cutin_early = CutInEarlyBrake(dt)
+    # The Traverse radar puts cars about 0.4 m right (cutin_early_brake.py); other GM radars were never measured.
+    traverse = str(getattr(CP, "carFingerprint", "")) == "CHEVROLET_TRAVERSE"
+    self.cutin_early = CutInEarlyBrake(dt, TRAVERSE_PROFILE if traverse else DEFAULT_PROFILE)
     self.cutin_early_cap = PredecelCap(dt)
     self.cutin_early_supported = lead2_predecel_supported(CP)
     self.cutin_early_enabled = False
