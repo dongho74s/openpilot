@@ -41,10 +41,13 @@ def feature(monkeypatch, tmp_path):
   return app, beam, status
 
 
-def post(app):
+def post(app, headers=None, data=None):
   async def run():
     async with TestClient(TestServer(app)) as client:
-      r = await client.post("/api/obd/high_beam", json={})
+      if data is None:
+        r = await client.post("/api/obd/high_beam", json={}, headers=headers)
+      else:
+        r = await client.post("/api/obd/high_beam", data=data, headers=headers)
       return r.status, await r.json()
   return asyncio.run(run())
 
@@ -52,7 +55,27 @@ def post(app):
 def test_a_press_is_passed_on_with_the_monotonic_time(feature):
   app, beam, _ = feature
   assert post(app) == (200, {"ok": True})
-  assert beam.read_text() == "1234.500\n"
+  assert beam.read_text() == "1234.500000\n"
+
+
+@pytest.mark.parametrize("headers, data, status", [
+  ({"Origin": "https://evil.example.com"}, None, 403),
+  ({"Sec-Fetch-Site": "cross-site"}, None, 403),
+  ({"Content-Type": "text/plain"}, "{}", 415),
+])
+def test_cross_site_or_non_json_writes_are_refused(feature, headers, data, status):
+  app, beam, _ = feature
+  assert post(app, headers, data)[0] == status and not beam.exists()
+
+
+def test_same_origin_page_press_passes(feature):
+  async def run():
+    async with TestClient(TestServer(app)) as client:
+      origin = str(client.make_url("/")).rstrip("/")
+      r = await client.post("/api/obd/high_beam", json={}, headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"})
+      return r.status
+  app, beam, _ = feature
+  assert asyncio.run(run()) == 200 and beam.exists()
 
 
 @pytest.mark.parametrize("change, code", [({"ObdHighBeamButton": False}, "obd_high_beam_off"),

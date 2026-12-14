@@ -99,6 +99,7 @@ BEAM_FLASHES = 2            # one press of the Carrot web high-beam button flash
 BEAM_ON_S = 0.40            # lit per flash (the stock flasher's timing; one request takes ~0.17 s over Bluetooth)
 BEAM_OFF_S = 0.35
 BEAM_PRESS_MAX_AGE_S = 2.0  # a press not started within this long is dropped (no link, lever, hazards, lane change)
+BEAM_CLOCK_SLACK_S = 0.05   # a press stamped this little after the moment it is read still counts (read vs write race)
 STATE_DIR = "/data/obd_control"
 LIT_PATH = STATE_DIR + "/pocket_lit"
 TURN_PATH = STATE_DIR + "/turn_held"
@@ -393,7 +394,9 @@ class ObdControl:
     self.test_fails = 0
     self.test_gave_up = False   # the BCM kept refusing this test bit: off until another number is picked
     self.beam_on = False        # the Carrot web high-beam button is on (onroad, Traverse): presses are read
-    self.beam_seen = 0.0        # time.monotonic() of the last press read from beam_path
+    self.beam_seen = now()      # time.monotonic() of the last press read from beam_path: one written before this
+                                # process started (a restart within 2 s of a press) is not flashed again
+    self.beam_from = 0.0        # time of the press being flashed: its first ON goes only while it is young enough
     self.beam_press = None      # a fresh press not started yet (its time)
     self.beam_left = 0          # high-beam flashes still to light for the press being flashed
     self.beam_lit = False       # a high-beam ON went out and no frame without it was confirmed since
@@ -680,7 +683,8 @@ class ObdControl:
   def _poll_beam(self, t):
     """Read a Carrot web high-beam press: carrot_server writes its time.monotonic() to beam_path (the same clock as
     self.now on the device). Only a press newer than the last one read and younger than BEAM_PRESS_MAX_AGE_S counts,
-    so a file left from earlier in the drive (or before a restart) does nothing."""
+    so a file left from earlier in the drive (or before a restart) does nothing. The clock is read after the file, so
+    a press written just before is not taken for one from the future and lost."""
     if not self.beam_on:
       self.beam_press = None
       return
@@ -689,10 +693,12 @@ class ObdControl:
         v = float(f.read().split()[0])
     except (OSError, ValueError, IndexError):
       return
-    if v > self.beam_seen:
-      self.beam_seen = v
-      if 0.0 <= t - v < BEAM_PRESS_MAX_AGE_S:
-        self.beam_press = v
+    now = self.now()
+    if v <= self.beam_seen or v > now + BEAM_CLOCK_SLACK_S:
+      return   # already read, or stamped ahead of this clock: left unread rather than marked as seen
+    self.beam_seen = v
+    if now - v < BEAM_PRESS_MAX_AGE_S:
+      self.beam_press = v
 
   def _night_ok(self, cs):
     """Night mode may light now: fresh carState, the driver's lever and the hazards off, the BCM not refusing."""
@@ -708,6 +714,10 @@ class ObdControl:
     both front lamps (night mode) and / or the lamp-test bits lit; with none of them, hand back a lamp that may still be
     held. `driver`: the lever or the hazards are on (or carState is unknown), so the hand-back ends device control
     (AE 00) even with pocket lamps kept, rather than trust the mask-0 release alone."""
+    if self.beam_press is not None and t - self.beam_press >= BEAM_PRESS_MAX_AGE_S:
+      self.beam_press = None   # checked first: also while an earlier hand-back is still owed
+      cloudlog.info("obd_control: high beam press dropped (lever, hazards, lane change, lamp test, no carState or "
+                    "an earlier hand-back still owed)")
     if self.turn_held and not self.turn_session and not (self.bcm_owed and not self.full_owed and not driver):
       # A hand-back owed from before (a crash, a failed end, a dropped link, an unconfirmed AE 00) comes before any new
       # lighting; with the driver's lever or the hazards on, or an AE 00 already owed, it goes as far as AE 00.
@@ -725,22 +735,23 @@ class ObdControl:
     if side is not None:
       test = 0   # the flash frames carry turn lamps only
     beam_ok = side is None and not test and not driver and self.beam_on and self._may_light() and not self.turn_gave_up
-    if self.beam_press is not None:
-      if beam_ok:
-        self.beam_left, self.beam_press = BEAM_FLASHES, None
+    if self.beam_press is not None and beam_ok:
+      if self.beam_left or self.beam_lit:
+        cloudlog.info("obd_control: high beam press ignored (a flash is under way)")
+      else:
+        self.beam_left, self.beam_from = BEAM_FLASHES, self.beam_press
         cloudlog.info("obd_control: high beam button")
-      elif t - self.beam_press >= BEAM_PRESS_MAX_AGE_S:
-        self.beam_press = None
-        cloudlog.info("obd_control: high beam press dropped (lever, hazards, lane change, lamp test or no carState)")
+      self.beam_press = None
     if not beam_ok:
-      self.beam_left = 0   # a lane change, the lever, the hazards or a lamp test: a lit high beam goes back with the
-                           # next frame (none of theirs carries it)
-    beam = beam_ok and bool(self.beam_left or self.beam_lit)
-    if self.beam_was and not beam:
-      self.turn_next = t   # cancelled (or over): the frame without the high beam, or the end, goes out at once
-      if self.beam_lit:
-        self.night_sent = False   # still lit: night mode's steady frame (no high beam) goes now, not at the refresh
-    self.beam_was = beam
+      self.beam_left = 0   # a lane change, the lever, the hazards or a lamp test: no more flashes
+    flashing = beam_ok and bool(self.beam_left or self.beam_lit)
+    if self.beam_was and not flashing:
+      self.turn_next = t   # cancelled (or over): the OFF, the frame without the high beam, or the end goes out at once
+    self.beam_was = flashing
+    # Cancelled with the high beam lit and nothing else to take over (the button or the car turned off, the BCM gave
+    # up): its own OFF goes first, with its retries and the forced end. The lever, hazards, a lane change or a lamp test
+    # hand it back with their own frame (none of them carries it) or with AE 00.
+    beam = flashing or (self.beam_lit and side is None and not driver and not test)
     if side != self.turn_side or night != self.turn_night or test != self.turn_test:
       self.turn_side, self.turn_night, self.turn_test = side, night, test
       self.night_sent = False
@@ -836,6 +847,12 @@ class ObdControl:
       self.turn_next = t + BLINK_ON_S
       return
     if beam:
+      if self.beam_left == BEAM_FLASHES and self.now() - self.beam_from >= BEAM_PRESS_MAX_AGE_S:
+        # The first ON waited too long (an earlier hand-back, the marker sync): too late to be the driver's flash.
+        self.beam_left = 0
+        self.turn_next = t
+        cloudlog.info("obd_control: high beam press dropped (too late for its first flash)")
+        return
       self.beam_lit = True   # sent: it may have taken even without a confirmation, so the OFF follows either way
       self.beam_left -= 1
       st = self._request(turn_frame(base, HIGH_BEAM_BIT), TURN_WAIT_S)
@@ -988,7 +1005,9 @@ class ObdControl:
         self.next_connect = self.busy_until
     else:
       self.state, self.error = "retry", f"BCM answer: {st}"
-      self.next_refresh = t + RETRY_S
+      # No answer to an ON (the dongle missed it): try again at the refresh pace, or the BCM lets the lamps go in the
+      # meantime. Refusals and errors keep the slow retry.
+      self.next_refresh = t + (REFRESH_S if on and st == "none" else RETRY_S)
 
   def stop(self):
     """On exit: one quick try to hand every lamp back (manager kills 5 s after asking; the BCM answers in about 30 ms).
@@ -1003,6 +1022,7 @@ class ObdControl:
       except (OSError, ValueError):
         pass
     self._close()
+    self._publish()   # connected: false, so the web button says the dongle is gone instead of taking presses
 
   def _publish(self):
     status = {"state": self.state, "lit": self.lit, "connected": self.link is not None, "error": self.error,

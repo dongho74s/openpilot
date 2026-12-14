@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import socket
@@ -1907,6 +1908,108 @@ def test_turning_the_button_off_mid_flash_in_night_mode_puts_the_high_beam_out_a
   assert ae(r, n) == [oc.NIGHT_ON] and not r.ctl.beam_lit   # not left lit until the next refresh
   run_for(r, 1.5, model(), car())
   assert not flashes(r, n) and r.ctl.night_sent and r.turn_held
+
+
+def test_button_off_mid_flash_in_night_mode_still_forces_the_end_when_the_off_goes_unanswered(tmp_path):
+  r = beam_rig(tmp_path, params=dict(ObdNightMode=True))
+  r.step(1.0)
+  run_for(r, 0.3, model(), car())
+  press(r)
+  run_for(r, 0.1, model(), car())
+  assert r.ctl.beam_lit
+  r.answers[oc.NIGHT_ON] = "none"   # the frame without the high beam is not confirmed
+  n = len(r.sent)
+  r.params.v["ObdHighBeamButton"] = False
+  run_for(r, 2.0, model(), car())
+  assert ae(r, n)[:3] == [oc.NIGHT_ON] * 3 and oc.END_CONTROL in r.sent[n:]   # its own retries, then AE 00
+
+
+def test_a_press_that_outlives_the_lever_by_a_hair_is_still_dropped(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  run_for(r, 1.98, model(), car(left=True))
+  run_for(r, 3.0, model(), car())
+  assert flashes(r) == []
+
+
+def test_a_press_whose_first_flash_waits_too_long_is_dropped(tmp_path, monkeypatch):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  real = oc._write_file
+
+  def failing(path, text):
+    if path == r.turn_path:
+      raise OSError("disk full")
+    return real(path, text)
+  monkeypatch.setattr(oc, "_write_file", failing)
+  press(r)
+  run_for(r, 3.0, model(), car())   # the turn marker cannot be recorded
+  monkeypatch.setattr(oc, "_write_file", real)
+  run_for(r, 3.0, model(), car())
+  assert flashes(r) == [] and r.ctl.beam_left == 0
+
+
+def test_a_restarted_process_does_not_flash_the_last_press_again(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  run_for(r, 1.5, model(), car())
+  assert len(flashes(r)) == 2
+  r.ctl.stop()
+  n = len(r.sent)
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+                        lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "status.json"),
+                        turn_path=r.turn_path, beam_path=r.beam_path)
+  r.step(0.05)
+  run_for(r, 3.0, model(), car())
+  assert flashes(r, n) == []
+
+
+def test_a_press_stamped_a_hair_after_it_is_read_still_counts(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r, at=r.t + 0.05 + 0.0004)   # stamped a moment after the next loop reads its clock
+  run_for(r, 2.0, model(), car())
+  assert len(flashes(r)) == 2
+
+
+def test_a_second_press_during_a_flash_is_ignored(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  run_for(r, 0.6, model(), car())
+  press(r)
+  run_for(r, 3.0, model(), car())
+  assert len(flashes(r)) == 2
+
+
+def test_stop_publishes_the_link_as_closed(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  assert json.load(open(tmp_path / "status.json"))["connected"] is True
+  r.ctl.stop()
+  assert json.load(open(tmp_path / "status.json"))["connected"] is False
+
+
+def test_a_missed_answer_to_a_held_pocket_on_retries_at_the_refresh_pace(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  r.steps(3)
+  assert r.sent.count(oc.POCKET_ON) >= 1
+  r.answers[oc.POCKET_ON] = "none"
+  n = len(r.sent)
+  while r.sent[n:].count(oc.POCKET_ON) < 1:
+    r.step(0.5)
+  del r.answers[oc.POCKET_ON]
+  t0 = r.t
+  while r.sent[n:].count(oc.POCKET_ON) < 2:
+    r.step(0.5)
+  assert r.t - t0 <= oc.REFRESH_S + 1.0   # not the 15 s connect-failure retry
 
 
 def test_a_refused_off_retries_then_ends_control(tmp_path):
