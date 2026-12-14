@@ -295,7 +295,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ObdTurnSignalHold", {PERSISTENT, BOOL, "0"}},       // 콤마 차로 변경 동안 OBD 동글로 그쪽 방향지시등 깜빡임 유지 (obd_control)
     {"ObdNightMode", {CLEAR_ON_OFFROAD_TRANSITION, BOOL, "0"}},  // 야간모드: 앞 방향지시등 양쪽 상시 점등(OBD 동글). 오프로드·manager 시작 때 꺼짐
     {"ObdLampTest", {CLEAR_ON_OFFROAD_TRANSITION, INT, "0"}},    // 등 비트 시험: BCM CPID 02 가운데 짝 한 비트(1~8)·전체(9), P·정차 때만(OBD 동글). 오프로드 때 0
-    {"ObdHighBeamButton", {PERSISTENT, BOOL, "0"}},   // 당근웹 주행 화면 하이빔 쏘기 버튼(OBD 동글, 트래버스): 누르면 하이빔 두 번 번쩍
+    {"ObdHighBeamButton", {PERSISTENT, BOOL, "0"}},
+    {"ObdLightShow", {CLEAR_ON_OFFROAD_TRANSITION, BOOL, "0"}},  // 라이트쇼: P단 정차 중 약 20초 등 순서 점등(OBD 동글, 트래버스), 끝나면 obd_control이 0으로   // 당근웹 주행 화면 하이빔 쏘기 버튼(OBD 동글, 트래버스): 누르면 하이빔 두 번 번쩍
     {"CruiseButtonMode", {PERSISTENT, INT, "0"}},
     {"NavigationSetSpeed", {PERSISTENT, BOOL, "0"}},
     {"CancelButtonMode", {PERSISTENT, INT, "0"}},
