@@ -1893,6 +1893,22 @@ def test_turning_the_button_off_mid_flash_ends_it(tmp_path):
   assert flashes(r, n) == ["AE020000020200"] and oc.END_CONTROL in r.sent[n:] and not r.turn_held
 
 
+def test_turning_the_button_off_mid_flash_in_night_mode_puts_the_high_beam_out_at_once(tmp_path):
+  r = beam_rig(tmp_path, params=dict(ObdNightMode=True))
+  r.step(1.0)
+  run_for(r, 0.3, model(), car())
+  assert ae(r) == [oc.NIGHT_ON] and r.ctl.night_sent
+  press(r)
+  run_for(r, 0.1, model(), car())
+  assert r.ctl.beam_lit
+  n = len(r.sent)
+  r.params.v["ObdHighBeamButton"] = False
+  run_for(r, 0.1, model(), car())
+  assert ae(r, n) == [oc.NIGHT_ON] and not r.ctl.beam_lit   # not left lit until the next refresh
+  run_for(r, 1.5, model(), car())
+  assert not flashes(r, n) and r.ctl.night_sent and r.turn_held
+
+
 def test_a_refused_off_retries_then_ends_control(tmp_path):
   r = beam_rig(tmp_path)
   r.step(1.0)

@@ -738,6 +738,8 @@ class ObdControl:
     beam = beam_ok and bool(self.beam_left or self.beam_lit)
     if self.beam_was and not beam:
       self.turn_next = t   # cancelled (or over): the frame without the high beam, or the end, goes out at once
+      if self.beam_lit:
+        self.night_sent = False   # still lit: night mode's steady frame (no high beam) goes now, not at the refresh
     self.beam_was = beam
     if side != self.turn_side or night != self.turn_night or test != self.turn_test:
       self.turn_side, self.turn_night, self.turn_test = side, night, test
