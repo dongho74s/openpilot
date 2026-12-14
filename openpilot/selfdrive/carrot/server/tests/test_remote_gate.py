@@ -134,6 +134,7 @@ def build_app(tmp_path, store):
   app.router.add_post("/api/dashcam/upload", upload_direct)
   app.router.add_post("/api/dashcam/upload/summary", upload_summary)
   app.router.add_get("/ws/compact_state", ws_handler)
+  app.router.add_post("/api/obd/high_beam", ok)
   app.router.add_get("/ws/terminal", ws_handler)
   app.router.add_get("/ws/raw/{service}", ws_handler)
   app.router.add_get("/ws/camera/{camera}", ws_handler)
@@ -357,6 +358,21 @@ def test_param_writes_need_origin_and_catalog_name_and_work_while_driving(tmp_pa
       app["params"].onroad = False
       app["params"].state_missing = True
       assert (await c.get("/api/dashcam/preview/x--0", headers=rh(cookie=token))).status == 409, "unknown state counts as driving"
+  run(body())
+
+
+def test_high_beam_button_works_remotely_with_the_exact_origin(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, app):
+      token, _ = await session_cookie(c)
+      app["params"].onroad = True   # pressed while driving
+      r = await c.post("/api/obd/high_beam", data="{}", headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"},
+                                                                 cookie=token))
+      assert r.status == 200
+      for origin in (None, "https://evil.example.com"):
+        hdr = {"Content-Type": "application/json", **({"Origin": origin} if origin else {})}
+        assert (await c.post("/api/obd/high_beam", data="{}", headers=rh(hdr, cookie=token))).status == 403, origin
+      assert (await c.post("/api/obd/high_beam", data="{}", headers=rh({"Origin": ORIGIN}))).status == 401
   run(body())
 
 
@@ -754,8 +770,8 @@ CONTROL_AND_MONITORING_KEYS = (
   # / pedal long setup, cluster fault hiding, auto-stop button presses, camera and live model switching.
   "AutoCruiseControl", "SoftHoldOnCancel", "MuteDoor", "MuteSeatbelt", "HyundaiCameraSCC", "CanfdHDA2", "IsLdwsCar",
   "CanfdDebug", "BoltPedalLongMode", "UseWideCamera", "AutoStopOff", "InternalModelLiveSwitch",
-  # the parked OBD lamp test lights brake / reverse lamps through the BCM; the high-beam button flashes the high beam
-  "ObdLampTest", "ObdHighBeamButton",
+  # the parked OBD lamp test lights brake / reverse lamps through the BCM
+  "ObdLampTest",
 )
 
 

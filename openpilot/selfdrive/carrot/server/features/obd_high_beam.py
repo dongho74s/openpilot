@@ -2,8 +2,8 @@
 
 obd_control (Traverse, ObdHighBeamButton on, car on) reads the press time from BEAM_PATH and flashes the high beam twice
 through the OBD dongle (BCM CPID 02 middle pair, bit 0x02). The press carries time.monotonic(), the clock obd_control
-reads on the same device, so a press it cannot start within 2 s is dropped there. Local only: the remote tunnel gate
-denies every route it does not list.
+reads on the same device, so a press it cannot start within 2 s is dropped there. The remote tunnel lets it through
+too (remote_gate.REMOTE_ROUTES, session + exact Origin).
 """
 from __future__ import annotations
 

@@ -80,6 +80,9 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/screenrecord/video/{file_id}"): READ,
   ("GET", "/api/screenrecord/download/{file_id}"): READ,
   ("GET", "/ws/compact_state"): WRITE,
+  # The drive screen's high-beam button (ObdHighBeamButton): two short high-beam flashes, refused by obd_control
+  # while a signal is on; remote too by the owner's choice (2026-12-14).
+  ("POST", "/api/obd/high_beam"): WRITE,
   ("POST", "/remote/api/logout"): WRITE,
 }
 # Route parameters that are further limited remotely.
@@ -115,7 +118,6 @@ REMOTE_DENY_WRITE_PARAMS = frozenset({
   "EnableRadarTracks", "EnableCornerRadar", "RadarTrackFlip", "HardwareC3xLite", "HyundaiCanfdClusterDirectTx",
   "HyundaiCameraSCC", "CanfdHDA2", "IsLdwsCar", "BoltPedalLongMode", "UseWideCamera", "InternalModelLiveSwitch",
   "ObdLampTest",
-  "ObdHighBeamButton",
 })
 # Device page toggles (not in the settings catalog) a remote session may write. SSH/ADB and the control-path keys
 # above stay local.

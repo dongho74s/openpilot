@@ -78,7 +78,8 @@ def test_paths_match_obd_control(monkeypatch):
   assert api.BEAM_PATH == oc.BEAM_PATH and api.STATUS_PATH == oc.STATUS_PATH
 
 
-def test_remote_tunnel_cannot_press_or_turn_it_on():
+def test_remote_tunnel_may_press_and_turn_it_on():
   from openpilot.selfdrive.carrot.server import remote_gate
-  assert not any(path == "/api/obd/high_beam" for _, path in remote_gate.REMOTE_ROUTES)   # default deny
-  assert "ObdHighBeamButton" in remote_gate.REMOTE_DENY_WRITE_PARAMS
+  assert remote_gate.REMOTE_ROUTES[("POST", "/api/obd/high_beam")] == remote_gate.WRITE   # session + exact Origin
+  assert ("GET", "/api/obd/high_beam") not in remote_gate.REMOTE_ROUTES
+  assert "ObdHighBeamButton" not in remote_gate.REMOTE_DENY_WRITE_PARAMS
