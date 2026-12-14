@@ -276,7 +276,7 @@ The current `carrot_settings.json` contains **225 parameters**. The driver-monit
 | Vehicle and hardware | 21 | Hyundai/Kia, CAN FD/HDA, radar, driver monitoring, vehicle assistance, device hardware |
 | Display | 36 | Information, path, brightness/on-road view, external HUD |
 | System | 15 | Recording/power, camera, driving model, network/map, sound, software |
-| OBD control | 8 | Interior lights, turn signals, high beam, reverse lamps, light show, lamp test (GM only) |
+| OBD control | 8 | Interior lights, turn signals, high beam, reverse high beam (reverse lamps), light show, lamp test (GM only) |
 
 ## Driving control
 
@@ -746,7 +746,7 @@ Settings that send commands to the car's body control module (BCM) through a Blu
 | Turn signals | `ObdTurnSignalHold` | Keep the turn signal flashing to the end of a comma lane change even when the lever's signal stops first |
 | Turn signals | `ObdNightMode` | Night mode: keep both front turn lamps lit (handed back for the lever and hazards, turns itself off when the car is turned off) |
 | High beam | `ObdHighBeamButton` | Show a high-beam button on the Carrot web drive screen (a press flashes the high beams twice, only with the headlights on) |
-| Reverse lamps | `ObdReverseLamp`, `ObdReverseButton` | Keep the reverse lamps lit in any gear (to see behind in the dark; off when the car is turned off), drive-screen reverse-lamp button |
+| Reverse high beam | `ObdReverseLamp`, `ObdReverseButton` | Keep the reverse lamps lit in any gear (to see behind in the dark; off when the car is turned off), drive-screen reverse-lamp button |
 | Light show | `ObdLightShow` | About 20 s of the car's lamps switched on and off one by one, parked in P (plays once, then turns itself off) |
 | Lamp test | `ObdLampTest` | Light one bit at a time of the BCM command group that holds the high beam, upper brake lamp and reverse lamps (in P at a standstill only, back to 0 when the car is turned off) |
 
@@ -782,14 +782,14 @@ Settings that send commands to the car's body control module (BCM) through a Blu
   - The car must be on and the dongle connected. With no dongle, or with the car or the setting off, the button shakes and says why. The button and the setting also work in Carrot web opened through remote access (the cloud tunnel; the owner's choice, 2026-12-14).
   - While the setting is on, the dongle stays connected for the whole drive and carState is read 20 times a second (the first flash about 0.1 s after a press). The Carrot web server leaves the press as a time in `/dev/shm/obd-high-beam` and `obd_control` reads it.
   - Not yet checked: the button's flashes and their timing in the car, whether the hand-back frame (`AE 02 00 00 00 00 00`) alone turns the high beam off (it did in the Mac app's blink tests), and use while driving.
-- **Keep reverse lamps on (Traverse)** (`ObdReverseLamp`, `0/1`, default `0`, 2026-12-14): keeps the reverse lamps lit in any gear, driving included, to see behind in the dark, with `AE 2A FF FF FF FF FF` (seen to light them in the car on 12/12-13), resent every 2 seconds. Turning the car off also turns this off.
+- **Reverse high beam** (`ObdReverseLamp`, `0/1`, default `0`, 2026-12-14): keeps the reverse lamps lit in any gear, driving included, to see behind in the dark, with `AE 2A FF FF FF FF FF` (seen to light them in the car on 12/12-13), resent every 2 seconds. Turning the car off also turns this off.
   - Reverse lamps lit while driving forward can make others think the car is backing up, and lighting them other than when reversing may break traffic rules. Switch it on only when needed.
   - Turning the setting off or the car off hands them back within about 1 s with end of device control (`AE 00`). Whether the mask alone hands an output back is not checked in the car, so it is `AE 00`, which also lets the pocket lamps, night mode and the high beam go for a moment; they light again at once.
   - Before they light, the dongle's address goes into `/data/obd_control/light_show` (the same "end of control owed" mark the light show uses); it goes once that dongle's `AE 00` is confirmed. After a crash or a reboot the next start sends `AE 00` from it. An unconfirmed hand-back is retried every second. If the dongle cannot be reached for 10 minutes after the car is turned off, the hand-back waits for the next drive or restart (as for the pocket lamps and the light show).
   - Switching the light show on hands the reverse lamps back first; they light again after the show. During a high-beam flash the resend waits a moment.
   - It can also be switched from Carrot web opened through remote access (cloud). Restoring a settings backup never switches it on.
   - Not yet checked: switching them with this setting in the car, and whether the BCM keeps taking it over a long drive.
-- **Reverse lamp button (Traverse)** (`ObdReverseButton`, `0/1`, default `0`, 2026-12-14): adds a reverse-lamp button to the Carrot web drive screen's right-hand button stack (under the high-beam button). Each press switches 'Keep reverse lamps on' (`ObdReverseLamp`) on or off.
+- **Reverse high beam button** (`ObdReverseButton`, `0/1`, default `0`, 2026-12-14): adds a reverse-lamp button to the Carrot web drive screen's right-hand button stack (under the high-beam button). Each press switches 'Reverse high beam' (`ObdReverseLamp`) on or off.
   - The button glows white when the lamps are lit (as `obd_control` reports) and pulses while switched on but not lit yet (the dongle connecting, not a Traverse, and so on). While the screen is visible it reads the state again every 3 seconds.
   - It cannot switch them on with the car off (they would light at the next start); switching off always works. Turning the car off turns the lamps off but keeps the button setting.
   - A press shows in the settings change history as `drive_button`. It also works from Carrot web opened through remote access (cloud).

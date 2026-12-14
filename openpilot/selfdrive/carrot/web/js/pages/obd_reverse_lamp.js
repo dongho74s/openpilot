@@ -8,7 +8,7 @@
   if (!btn) return;
 
   const ERRORS = {
-    obd_reverse_off: ["obd_reverse_off", "The reverse-lamp button setting is off"],
+    obd_reverse_off: ["obd_reverse_off", "The reverse high beam button setting is off"],
     obd_reverse_offroad: ["obd_reverse_offroad", "The car must be on"],
   };
   const POLL_PENDING_MS = 800;   // switched on, not lit yet: show it lighting soon after it does
@@ -24,8 +24,8 @@
 
   function label() {
     const text = state.on
-      ? getUIText("obd_reverse_turn_off", "Turn reverse lamps off")
-      : getUIText("obd_reverse_turn_on", "Turn reverse lamps on");
+      ? getUIText("obd_reverse_turn_off", "Turn reverse high beam off")
+      : getUIText("obd_reverse_turn_on", "Turn reverse high beam on");
     btn.setAttribute("aria-label", text);
     btn.title = text;
   }
@@ -68,7 +68,7 @@
     const known = ERRORS[err && err.errorCode];
     const message = known
       ? getUIText(known[0], known[1])
-      : getUIText("obd_reverse_failed", "Could not switch the reverse lamps: ") + ((err && err.message) || "");
+      : getUIText("obd_reverse_failed", "Could not switch the reverse high beam: ") + ((err && err.message) || "");
     if (typeof showAppToast === "function") showAppToast(message, { tone: "error" });
     if (err && err.errorCode === "obd_reverse_off") setTimeout(() => { state.button = false; render(); }, 1500);
   }
