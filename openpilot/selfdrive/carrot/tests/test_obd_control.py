@@ -3126,3 +3126,110 @@ def test_the_held_beam_reports_lit_through_a_lane_change(tmp_path):
     r.step(0.05, model("laneChangeLeft"), car())
     seen.append(json.load(open(tmp_path / "status.json"))["high_beam"])
   assert all(seen)
+
+
+# --- review fixes, second round (Codex, 2026-12-14) -------------------------------------------------------------------
+
+def test_turning_the_car_off_hands_the_turn_lamps_back_before_a_waiting_reverse_edge(tmp_path):
+  r = revb_rig(tmp_path, params=dict(ObdHighBeamButton=True, ObdHighBeamLamp=True))
+  r.req_s = 0.17
+  r.step(1.0, model(), car())
+  run_for(r, 1.0, model(), car())
+  assert HB_HOLD in ae(r)
+  rev_press(r)
+  while oc.REVERSE_ON not in ae(r):
+    r.step(0.01, model(), car())
+  r.ctl.rev_waited = True   # the steady frame took the step the reverse OFF was due in
+  r.params.v["IsOnroad"] = False
+  r.ctl.next_params = 0.0
+  r.raise_always.add(oc.REVERSE_OFF)
+  n = len(r.sent)
+  r.step(0.5, model(), car())
+  assert ae(r, n)[:1] == [oc.TURN_RELEASE]   # the held high beam goes back first, as without the reverse lamps
+
+
+def test_leaving_p_ends_the_lamp_test_before_a_waiting_reverse_edge(tmp_path):
+  r = revb_rig(tmp_path, params=dict(ObdLampTest=1))
+  r.req_s = 0.17
+  parked = car(gear="park", standstill=True)
+  r.step(1.0, model(), parked)
+  run_for(r, 1.0, model(), parked)
+  assert any(p.startswith("AE02") and p != oc.TURN_RELEASE for p in ae(r))
+  rev_press(r)
+  while oc.REVERSE_ON not in ae(r):
+    r.step(0.01, model(), parked)
+  r.ctl.rev_waited = True
+  n = len(r.sent)
+  r.step(0.5, model(), car(gear="drive"))
+  assert ae(r, n)[:1] != [oc.REVERSE_OFF]
+
+
+def test_a_held_beam_switched_on_over_a_dead_link_is_cancelled(tmp_path):
+  r = hb_rig(tmp_path, params=dict(ObdHighBeamLamp=False))
+  r.step(1.0, model(), car())
+  run_for(r, 1.0, model(), car())
+  assert r.ctl.link is not None and HB_HOLD not in ae(r)
+  r.params.v["ObdHighBeamLamp"] = True
+  oc._write_file(r.hb_lamp_path, f"{r.t:.3f}\n")   # carrot_server: switched on while the status still said connected
+  r.raise_always.add(HB_HOLD)
+  r.ctl.next_params = 0.0
+  run_for(r, 0.5, model(), car())
+  assert r.params.v["ObdHighBeamLamp"] is False   # never lit: the switch-on is dropped, the web shows it off
+  r.raise_always.clear()
+  n = len(r.sent)
+  run_for(r, 60.0, model(), car())
+  assert HB_HOLD not in ae(r, n)
+
+
+def test_a_held_beam_switched_on_with_no_link_is_cancelled(tmp_path):
+  r = hb_rig(tmp_path, params=dict(ObdHighBeamLamp=False))
+  r.step(1.0, model(), car())
+  run_for(r, 1.0, model(), car())
+  r.fail_connect.add("*")
+  r.ctl._fail(r.t, "link lost")
+  r.params.v["ObdHighBeamLamp"] = True
+  oc._write_file(r.hb_lamp_path, f"{r.t:.3f}\n")
+  r.ctl.next_params = 0.0
+  run_for(r, 3.0, model(), car())
+  r.fail_connect.clear()
+  run_for(r, 30.0, model(), car())
+  assert r.params.v["ObdHighBeamLamp"] is False and HB_HOLD not in ae(r)
+
+
+def test_a_held_beam_switched_on_while_connecting_lights_once_connected(tmp_path):
+  r = hb_rig(tmp_path, params=dict(ObdHighBeamLamp=False))
+  r.step(1.0, model(), car())
+  run_for(r, 1.0, model(), car())
+  r.ctl._fail(r.t, "link lost")
+  r.ctl.next_connect = r.t + 0.5   # back within a moment
+  r.params.v["ObdHighBeamLamp"] = True
+  oc._write_file(r.hb_lamp_path, f"{r.t:.3f}\n")
+  r.ctl.next_params = 0.0
+  run_for(r, 3.0, model(), car())
+  assert r.params.v["ObdHighBeamLamp"] is True and HB_HOLD in ae(r)
+
+
+def test_a_held_beam_that_lit_once_lights_again_after_a_lost_link(tmp_path):
+  r = hb_rig(tmp_path)
+  oc._write_file(r.hb_lamp_path, f"{r.t + 1.0:.3f}\n")
+  r.step(1.0, model(), car())
+  run_for(r, 1.0, model(), car())
+  assert ae(r).count(HB_HOLD) == 1
+  r.ctl._fail(r.t, "link lost")
+  n = len(r.sent)
+  run_for(r, 5.0, model(), car())
+  assert r.params.v["ObdHighBeamLamp"] is True and HB_HOLD in ae(r, n)
+
+
+def test_a_reverse_press_waiting_for_its_first_flash_gets_a_turn_beside_a_high_beam_blink(tmp_path):
+  r = revb_rig(tmp_path, params=dict(ObdHighBeamButton=True, ObdHighBeamLamp=True))
+  r.req_s = 0.17
+  r.step(1.0, model(), car())
+  run_for(r, 1.0, model(), car())
+  n = len(r.sent)
+  press(r)
+  rev_press(r)
+  run_for(r, 5.0, model(), car())
+  out = ae(r, n)
+  assert out.count(oc.REVERSE_ON) == oc.REV_FLASHES and out.count(oc.TURN_RELEASE) == oc.BEAM_FLASHES
+  assert out.index(oc.REVERSE_ON) < [i for i, p in enumerate(out) if p == oc.TURN_RELEASE][-1]   # taking turns
