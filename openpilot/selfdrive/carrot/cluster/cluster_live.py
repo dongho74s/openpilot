@@ -23,7 +23,8 @@ from cluster_models import (
     NaviTrafficLightInfo,
     PhoneMediaInfo,
 )
-from cluster_layout2 import road_labels_from_carrot_man, route_guidance_from_carrot_man, vehicle_info_from_car_state
+from cluster_layout2 import (PhoneManeuverDistance, longitudinal_actuator, road_labels_from_carrot_man,
+                             route_guidance_from_carrot_man, vehicle_info_from_car_state)
 from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit, safety_sign_ahead
 from cluster_navi_source import NaviIpcMediaSource
 from cluster_obd_turn import ObdTurnReader, with_obd_turn
@@ -479,8 +480,12 @@ class OpenpilotLiveSource:
         vehicle_navi_available = bool(safe_get(carrot_man, "vehicleNaviAvailable", False))
         # The car's display readings (layouts 2 and 3) and the next maneuver (layout 2); None when not reported.
         vehicle_info = vehicle_info_from_car_state(car_state) if self._service_alive("carState") else None
-        route_guidance = route_guidance_from_carrot_man(carrot_man) if self._service_alive("carrotMan") else None
+        route_guidance = (
+            route_guidance_from_carrot_man(carrot_man, self._phone_maneuver_distance(car_state))
+            if self._service_alive("carrotMan") else None
+        )
         road_labels = road_labels_from_carrot_man(carrot_man) if self._service_alive("carrotMan") else ()
+        long_actuator, long_actuator_level = self._long_actuator()
         if state.cruise_kph is not None and state.cruise_display_state != "off":
             # Keep this priority and the thresholds in sync with mici's SetSpeedOverride.
             longitudinal_plan = self._service_data("longitudinalPlan")
@@ -523,7 +528,28 @@ class OpenpilotLiveSource:
             vehicle_info=vehicle_info,
             route_guidance=route_guidance,
             road_labels=road_labels,
+            long_actuator=long_actuator,
+            long_actuator_level=long_actuator_level,
         )
+
+    def _long_actuator(self) -> tuple[str, float]:
+        """Navdy's pedals (cluster_layout2.longitudinal_actuator) from fresh selfdriveState, carControl and carOutput."""
+        if not all(self._service_alive(name) for name in ("selfdriveState", "carControl", "carOutput")):
+            return "none", 0.0
+        selfdrive = self._service_data("selfdriveState")
+        active = bool(safe_get(selfdrive, "enabled", False)) and bool(safe_get(selfdrive, "active", False))
+        return longitudinal_actuator(active, self._service_data("carControl"), self._service_data("carOutput"))
+
+    def _phone_maneuver_distance(self, car_state: Any | None) -> int:
+        """The phone's distance to the coming maneuver (cluster_layout2.PhoneManeuverDistance), 0 without a fresh one."""
+        counter = getattr(self, "_phone_maneuver", None)
+        if counter is None:
+            counter = self._phone_maneuver = PhoneManeuverDistance()
+        raw = None
+        if self._service_alive("navInstructionCarrot") and self._service_valid("navInstructionCarrot"):
+            raw = safe_optional_float(self._service_data("navInstructionCarrot"), "maneuverDistance")
+        v_ego = safe_optional_float(car_state, "vEgo") if self._service_alive("carState") else None
+        return counter.update(raw, v_ego, time.monotonic())
 
     def _live_cluster_alert(self, current_alert: ClusterAlert | None, onroad: bool) -> ClusterAlert | None:
         now = time.monotonic()

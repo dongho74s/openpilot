@@ -1,5 +1,6 @@
 """HUD layout 2 (ClusterHudDisplayMode 2): geometry, which vehicles are drawn, card contents and live inputs."""
 import itertools
+import math
 import sys
 import types
 from dataclasses import replace
@@ -412,6 +413,42 @@ def test_route_guidance_only_while_a_route_runs():
   assert L2.route_guidance_from_carrot_man(replace_ns(navdy, xDistToTurn=-3378)) is None
   assert L2.route_guidance_from_carrot_man(None) is None
   assert L2.guidance_visible(HudRouteGuidance(1, 1)) and not L2.guidance_visible(None)
+
+
+def test_route_guidance_for_a_code_carrot_serv_gives_no_distance():
+  # 12/14 19:13-19:17: the phone sent code 18 (2시 방향 우회전) 4.7 km ahead; carrot_serv maps it to no turn
+  # (xTurnInfo -1) and left xDistToTurn counting down below 0, so the card was gone for four minutes
+  navdy = ns(externalNavigationActive=True, activeCarrot=2, xDistToTurn=-2549, xTurnInfo=-1, nTBTTurnType=18,
+             szTBTMainText="목포, 성산대교", nGoPosDist=9366, nGoPosTime=729, externalNavigationSource="navdy")
+  assert L2.route_guidance_from_carrot_man(navdy) is None, "no phone distance: nothing to show"
+  g = L2.route_guidance_from_carrot_man(navdy, 4726)
+  assert (g.turn_distance_m, g.turn_info, g.turn_type) == (4726, -1, 18)
+  assert L2.turn_label(g.turn_info, g.turn_type) == "2시 방향 우회전" and L2.tbt_icon(g.turn_type, g.turn_info) == 18
+  # a notice (xTurnInfo 0) left a stale distance from the turn before: the phone's own one is shown
+  notice = replace_ns(navdy, xDistToTurn=310, xTurnInfo=0, nTBTTurnType=51)
+  assert L2.route_guidance_from_carrot_man(notice, 1800).turn_distance_m == 1800
+  # a turn carrot_serv maps keeps carrot_serv's distance; no code at all keeps the old rule
+  turn = replace_ns(navdy, xDistToTurn=420, xTurnInfo=2, nTBTTurnType=13)
+  assert L2.route_guidance_from_carrot_man(turn, 999).turn_distance_m == 420
+  assert L2.route_guidance_from_carrot_man(replace_ns(navdy, nTBTTurnType=-1), 4726) is None
+  assert L2.route_guidance_from_carrot_man(replace_ns(navdy, externalNavigationActive=False, activeCarrot=0), 4726) is None
+
+
+def test_phone_maneuver_distance_counts_down_between_updates():
+  d = L2.PhoneManeuverDistance()
+  assert d.update(None, 20.0, 0.0) == 0
+  assert d.update(4726.0, 20.0, 0.05) == 4726       # the driving before it arrived does not count
+  assert d.update(4726.0, 20.0, 0.55) == 4716       # 0.5 s at 20 m/s
+  assert d.update(4726.0, 20.0, 3.55) == 4706       # a 3 s stall counts as 0.5 s, not 60 m
+  assert d.update(4530.0, 20.0, 3.65) == 4530       # a new phone distance replaces the count
+  assert d.update(4530.0, None, 3.75) == 4530       # no speed: holds
+  assert d.update(4530.0, 0.0, 9.0) == 4530         # stopped at a light: the same distance for long is fine
+  assert d.update(30.0, 20.0, 9.05) == 30
+  for t in range(1, 6):
+    last = d.update(30.0, 20.0, 9.05 + 0.5 * t)
+  assert last == 0                                   # passed it: 0, never below
+  assert d.update(0.0, 20.0, 12.0) == 0 and d.update(float("nan"), 20.0, 12.1) == 0
+  assert d.update(800.0, 20.0, 12.2) == 800
 
 
 def test_fixed_glyphs_cover_every_fixed_label():
@@ -863,7 +900,8 @@ def test_a_drawn_object_changes_kind_only_once_the_camera_keeps_the_new_class():
 def test_every_kind_has_sprites_at_the_same_angles():
   for kind in L2.SPRITE_KINDS:
     frames = L2.load_sprite_meta(kind=kind)
-    assert len(frames) == 4 * 17, kind
+    # the fronts (oncoming cars, on our left): -32..+12 only
+    assert len(frames) == 4 * (12 if kind.endswith(L2.FRONT_SUFFIX) else 17), kind
     for frame in frames.values():
       assert frame.name.startswith(f"{kind}_")
       for suffix in ("", "_lamp"):
@@ -872,6 +910,10 @@ def test_every_kind_has_sprites_at_the_same_angles():
   height = {kind: L2.sprite_rect(L2.nearest_frame(L2.load_sprite_meta(kind=kind), 0.0, depth), 0.0, depth)[3]
             for kind in L2.SPRITE_KINDS}
   assert height["truck"] > 1.6 * height["car"] and height["ped"] > height["car"], "a truck and a person stand taller"
+  # its front about as tall as its rear (the fronts have fewer pixels per metre): a little taller, its roof (the box
+  # truck: its box) running away from us behind the bonnet or cab
+  for kind, rel in (("car", 0.05), ("truck", 0.1)):
+    assert height[kind + L2.FRONT_SUFFIX] == pytest.approx(height[kind], rel=rel), kind
   assert L2.car_box(0.0, depth, "ped").width < 0.4 * L2.car_box(0.0, depth).width
 
 
@@ -1368,3 +1410,127 @@ def test_a_side_the_obd_dongle_flashes_is_lit_when_the_dongle_has_it_lit():
   assert f.update(lit, 0.6) == (True, False), "and leave it dark here"
   both = base_state(left_signal=True, right_signal=False, hazard_lights=True, obd_turn="left", obd_turn_lit=False)
   assert f.update(both, 0.05) == (False, True)   # the other side keeps the clock
+
+
+def test_longitudinal_actuator_is_navdys():
+  on = ns(longActive=True)
+  out = lambda accel: ns(actuatorsOutput=ns(accel=accel))  # noqa: E731
+  assert L2.longitudinal_actuator(True, on, out(0.4)) == ("accelerator", 0.4)
+  assert L2.longitudinal_actuator(True, on, out(2.5)) == ("accelerator", 1.0)
+  assert L2.longitudinal_actuator(True, on, out(-0.21)) == ("brake", pytest.approx(0.21))
+  assert L2.longitudinal_actuator(True, on, out(-3.0)) == ("brake", 1.0)
+  assert L2.longitudinal_actuator(True, on, out(0.05)) == ("coast", 0.0)
+  assert L2.longitudinal_actuator(True, on, out(-0.05)) == ("coast", 0.0)
+  assert L2.longitudinal_actuator(False, on, out(-1.0)) == ("none", 0.0)
+  assert L2.longitudinal_actuator(True, ns(longActive=False), out(-1.0)) == ("none", 0.0)
+  assert L2.longitudinal_actuator(True, on, None) == ("none", 0.0)
+  assert L2.longitudinal_actuator(True, on, out(float("nan"))) == ("none", 0.0)
+  assert L2.longitudinal_actuator(True, None, out(-1.0)) == ("none", 0.0)
+
+
+# --- road users at their own angle, oncoming ones facing us (2026-12-15) -------------------------------------------
+def curve(lateral, k, far=95.0):
+  """A lane line bending right (k > 0): lateral + k x^2."""
+  return tuple(ModelPathPoint(float(x), lateral + k * x * x) for x in range(0, int(far) + 1, 5))
+
+
+def test_road_heading_follows_the_road_and_the_lane_change():
+  assert L2.road_heading_deg(0.0, 0.0, 20.0, False) == pytest.approx(0.0)
+  right_bend = L2.road_heading_deg(0.05, 0.0, 20.0, False)
+  assert right_bend == pytest.approx(-math.degrees(math.atan(0.05 / L2.Z_SCALE)))  # nose right, as the lines bend
+  assert L2.road_heading_deg(-0.05, 0.0, 20.0, False) == pytest.approx(-right_bend)
+  # moving right across the lanes turns its nose right; below the deadband or near standstill it does not
+  assert L2.road_heading_deg(0.0, 1.0, 20.0, False) < -5.0
+  assert L2.road_heading_deg(0.0, 0.1, 20.0, False) == 0.0
+  assert L2.road_heading_deg(0.0, 1.0, 2.0, False) == 0.0
+  # an oncoming car on that bend comes down it toward us: turned the same way (its body), measured from facing us
+  assert L2.road_heading_deg(0.05, 0.0, -20.0, True) == pytest.approx(right_bend)
+  assert L2.road_heading_deg(0.0, 1.0, -20.0, True) > 5.0
+  assert abs(L2.road_heading_deg(5.0, 0.0, 20.0, False)) == L2.HEADING_MAX_DEG
+
+
+def test_sprite_quad_is_the_box_unturned_and_tilts_its_far_side_up_turned():
+  frame = L2.load_sprite_meta()[(1, 8)]
+  depth = L2.scene_depth(20.0)
+  (x0, y0), (x1, y1), (x2, y2), (x3, y3) = L2.sprite_quad(frame, 0.0, depth, 0.0)
+  x, y, w, h = L2.sprite_rect(frame, 0.0, depth)
+  assert (x0, y0, x2 - x0, y2 - y0) == pytest.approx((x, y, w, h)) and x1 == x0 and y3 == y0
+  # nose left: its rear's right end is further away, so higher on the screen; a little narrower
+  tl, bl, br, tr = L2.sprite_quad(frame, 0.0, depth, 15.0)
+  assert tr[1] < tl[1] and br[1] < bl[1] and br[0] - bl[0] < w
+  tl2, _, _, tr2 = L2.sprite_quad(frame, 0.0, depth, -15.0)
+  assert tr2[1] > tl2[1]
+  # the ground point under its rear stays where the car is
+  gx, gy = L2.project_depth(0.0, depth)
+  box = (frame.anchor_x, frame.anchor_y, 0.0, 0.0)
+  assert L2.sprite_quad(frame, 0.0, depth, 15.0, box)[0] == pytest.approx((gx, gy))
+
+
+def test_sprite_blend_sees_a_turned_car_from_further_round():
+  frames_ = L2.load_sprite_meta()
+  depth = L2.scene_depth(30.0)
+  straight_on = L2.sprite_blend(frames_, 0.0, depth)[0][0]
+  turned = L2.sprite_blend(frames_, 0.0, depth, 8.0)[0][0]
+  assert straight_on.yaw_deg == 0.0 and turned.yaw_deg == 8.0
+
+
+def test_cars_on_a_bend_turn_with_it_and_oncoming_ones_face_us():
+  sm = L2.Layout2Smoother()
+  lanes = (LaneMarking(offset=0.0, style="dashed", visible=True, model_points=curve(-1.8, 0.0015)),
+           LaneMarking(offset=0.0, style="dashed", visible=True, model_points=curve(1.8, 0.0015)))
+  ahead = (cam(1, "car", 40.0, 0.0 + 0.0015 * 1600), cam(2, "car", 40.0, -3.6 + 0.0015 * 1600, oncoming=True))
+  view = frames(sm, [base_state(speed_kph=60.0, lanes=lanes, camera_objects=ahead)] * 30)
+  by_key = {c.key: c for c in view.cars}
+  slope = 2 * 0.0015 * 40.0
+  expect = -math.degrees(math.atan(slope / L2.Z_SCALE))
+  assert by_key["c1"].heading_deg == pytest.approx(expect, abs=0.5) and not by_key["c1"].oncoming
+  assert by_key["c2"].oncoming and by_key["c2"].heading_deg == pytest.approx(expect, abs=0.5)
+  # on a straight road they stay square to us
+  straight_lanes = (lane(-1.8), lane(1.8))
+  view = frames(L2.Layout2Smoother(), [base_state(speed_kph=60.0, lanes=straight_lanes, camera_objects=ahead)] * 30)
+  assert all(abs(c.heading_deg) < 0.01 for c in view.cars)
+
+
+def test_a_car_changing_lanes_turns_toward_where_it_goes():
+  sm = L2.Layout2Smoother()
+  straight_lanes = (lane(-1.8), lane(1.8))
+  states = [base_state(speed_kph=60.0, lanes=straight_lanes,
+                       camera_objects=(cam(1, "car", 30.0, 3.6 - 1.0 * i * 0.05),)) for i in range(40)]
+  view = frames(sm, states)
+  car = next(c for c in view.cars if c.key == "c1")
+  assert car.heading_deg > 5.0, "moving left at 1 m/s at 60 km/h: its nose turns left"
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+@pytest.mark.parametrize("layout", [2, 3])
+def test_turned_and_oncoming_cars_draw_and_leave_the_ego_drawn(renderer_class, layout):
+  """Real raylib frames: a bend with a car ahead (turned with it), one changing lanes and an oncoming car and truck
+  (fronts): no section fails, and the ego is still drawn under them (2026-12-15: a draw-loop variable once took the
+  ego's lamp levels and its picture went missing whenever a car showed)."""
+  from PIL import Image
+  import io
+  bend = tuple(LaneMarking(offset=0.0, style="dashed", visible=True, model_points=curve(lat, 0.0012))
+               for lat in (-1.8, 1.8))
+  objs = (cam(1, "car", 25.0, 0.75), cam(2, "car", 35.0, -3.6 + 1.47, oncoming=True),
+          cam(3, "truck", 60.0, -3.6 + 4.32, oncoming=True), cam(4, "car", 18.0, 2.4))
+  state = base_state(speed_kph=70.0, cruise_display_state="engaged", cruise_kph=90, lfa_active=True, lanes=bend,
+                     camera_objects=objs, radar_points=(), detected_vehicles=())
+  renderer = renderer_class()
+  renderer.set_display_layout(layout)
+  clock = iter(range(10_000))
+  renderer._l2_now = lambda: float(next(clock)) * 0.05
+  try:
+    renderer.open(hidden=True)
+    for _ in range(20):
+      png = renderer.render_to_png_bytes(state)
+    assert renderer._ambient_step_errors_logged == set()
+    view = renderer._l2_view
+    assert any(c.oncoming for c in view.cars) and any(abs(c.heading_deg) > 3.0 for c in view.cars)
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    ego = L2.car_box(0.0, L2.EGO_DEPTH, scale=L2.EGO_SPRITE_SCALE)
+    light = sum(1 for y in range(int(ego.ground_y - ego.height), int(ego.ground_y), 2)
+                for x in range(int(ego.center_x - ego.width / 2), int(ego.center_x + ego.width / 2), 2)
+                if sum(image.getpixel((x, y))) > 450)
+    assert light > 40, "the white ego is drawn"
+  finally:
+    renderer.close()

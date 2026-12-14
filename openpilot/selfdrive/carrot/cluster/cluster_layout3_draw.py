@@ -219,7 +219,8 @@ class Layout3DrawMixin:
     try:
       # the engage wash over the scene: the road is solid down to the bottom edge, where the wash lies on it
       for name, fn in (("l3.bsd", self._l3_bsd), ("l3.scene", self._l3_scene), ("l3.engage", self._l3_engage),
-                       ("l3.left", self._l3_left), ("l3.sign", self._l3_sign), ("l3.clock", self._l3_clock),
+                       ("l3.left", self._l3_left), ("l3.pedals", self._l3_pedals), ("l3.sign", self._l3_sign),
+                       ("l3.clock", self._l3_clock),
                        ("l3.turn", self._l3_turn), ("l3.route", self._l3_route), ("l3.music", self._l3_music),
                        ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift), ("l3.arrows", self._l3_arrows)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, view))
@@ -598,6 +599,20 @@ class Layout3DrawMixin:
 
     for (px, py, pw, ph), active in zip(L3.pill_rects(), L3.gap_pills(state), strict=True):
       self._l2_pill(px, _oy(py), pw, ph, fill=L3.ACCENT if active else L3.TRACK)
+
+  def _l3_pedals(self, state: ClusterUiState, view: L3.Layout3View) -> None:
+    """Navdy's brake and accelerator either side of the set speed (L3.pedals)."""
+    cy = _oy(L3.PEDAL_CY)
+    for pedal in L3.pedals(state):
+      if pedal.disc is not None:
+        self._l3_soft_circle(pedal.cx, cy, L3.PEDAL_R, pedal.disc)
+      icon = self._l3_icon_texture(f"navdy_{pedal.name}_pedal.png")
+      if icon is None:
+        continue
+      s = L3.PEDAL_ICON   # Navdy draws both into a square
+      rl.draw_texture_pro(icon, rl.Rectangle(0.0, 0.0, float(icon.width), float(icon.height)),
+                          rl.Rectangle(pedal.cx - s * 0.5, cy - s * 0.5, s, s), rl.Vector2(0.0, 0.0), 0.0,
+                          rl.Color(255, 255, 255, round(255 * pedal.icon_alpha)))
 
   def _l3_sign(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     metric = bool(getattr(self, "is_metric", True))

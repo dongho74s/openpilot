@@ -264,6 +264,47 @@ def cruise_on(state: ClusterUiState) -> bool:
   return state.cruise_display_state == "engaged" and bool(state.cruise_kph and state.cruise_kph > 0)
 
 
+# Navdy's pedals (HUD OpenpilotActuatorView, v129 and v193) either side of the set speed: brake left, accelerator
+# right, white icons (full while that pedal is in use, 180/255 otherwise) over a disc in its colour while openpilot
+# uses it, more opaque the harder (175 + 55 x strength of 255). Only while openpilot drives the speed, as on Navdy.
+PEDAL_BRAKE: Color = (255, 59, 48, 255)          # 0xFFFF3B30: braking with the brake lamps lit
+PEDAL_BRAKE_DARK: Color = (255, 138, 0, 255)     # 0xFFFF8A00: slowing with them dark (engine braking, coasting, a
+                                                 # brake too light to light them; Navdy v193)
+PEDAL_ACCEL: Color = (47, 140, 255, 255)         # 0xFF2F8CFF
+PEDAL_ICON_DIM = 180.0 / 255.0
+PEDAL_R = 26.0            # Navdy's 16 px disc around an 18 px icon, at the set speed's scale
+PEDAL_ICON = 29.0
+PEDAL_DX = 118.0          # from the speed column's centre, clear of a three-digit set speed
+PEDAL_CY = CRUISE_CY
+
+
+@dataclass(frozen=True, slots=True)
+class Pedal:
+  name: str           # "brake" or "accelerator": the icon (assets/images/navdy_<name>_pedal.png)
+  cx: float
+  icon_alpha: float
+  disc: Color | None  # the disc to draw under it (alpha included), None for none
+
+
+def pedals(state: ClusterUiState) -> tuple[Pedal, ...]:
+  """The two pedals to draw, none unless openpilot drives the speed. The brake disc is orange while the car reports
+  its brake lamps dark (brake_lights False), red while lit or unknown (as Navdy, whose key is absent then)."""
+  if state.cruise_display_state != "engaged":
+    return ()
+  kind = getattr(state, "long_actuator", "none")
+  level = max(0.0, min(1.0, float(getattr(state, "long_actuator_level", 0.0) or 0.0)))
+  out = []
+  for name, dx in (("brake", -PEDAL_DX), ("accelerator", PEDAL_DX)):
+    on = kind == name
+    disc = None
+    if on and level > 0.0:
+      base = PEDAL_ACCEL if name == "accelerator" else (
+        PEDAL_BRAKE_DARK if getattr(state, "brake_lights", None) is False else PEDAL_BRAKE)
+      disc = (*base[:3], 175 + round(55 * level))
+    out.append(Pedal(name, LEFT_CX + dx, 1.0 if on else PEDAL_ICON_DIM, disc))
+  return tuple(out)
+
+
 @dataclass(frozen=True, slots=True)
 class SafetySign:
   """What the sign module draws. style: "limit" (red ring around the limit), "enforce" (red ring, a pictogram or a
@@ -567,6 +608,19 @@ def ambient_span(phase: float) -> tuple[float, float]:
   return 960.0, 1.0 - (phase - 0.72) / 0.28
 
 
+def lever_side(state: ClusterUiState) -> str | None:
+  """The side of the driver's own turn signal (the lever, or a one-touch flash), without the dongle's hold
+  (state.obd_turn, folded into left_signal / right_signal) and without the lane change; hazards: none."""
+  obd = getattr(state, "obd_turn", None)
+  left = bool(state.left_signal) and obd != "left"
+  right = bool(state.right_signal) and obd != "right"
+  if left and not right:
+    return "left"
+  if right and not left:
+    return "right"
+  return None
+
+
 def signal_side(state: ClusterUiState) -> str | None:
   """The side the driver is moving to: a lane change in progress, otherwise a single turn signal (hazards: none)."""
   if state.lane_change in ("left", "right"):
@@ -604,6 +658,8 @@ class Layout3Animator:
     self._last: float | None = None
     self._side: str | None = None
     self._side_seen = -1e9
+    self._lever: str | None = None   # the side the driver's lever was last on for, until that change is over
+    self._lever_seen = -1e9
     self._phase = 0.0
     self._bsd = [0.0, 0.0]
     self._engage = 0.0
@@ -627,6 +683,17 @@ class Layout3Animator:
     self._last = now
 
     side = signal_side(state)
+    lever = lever_side(state)
+    if lever is not None:
+      self._lever, self._lever_seen = lever, now
+    elif self._lever is not None and side != self._lever:
+      self._lever = None   # the change it was on for is over (or another way): a change without the lever shows again
+    if lever is None and side is not None and side == self._lever and now - self._lever_seen > SIGNAL_HOLD_S:
+      # The driver put the signal off (or a one-touch flash ended): the curtain goes with it, like the car's own arrow.
+      # The lane change still running and the dongle still flashing the lamps for it (obd_turn; the arrows keep
+      # showing that) kept it on 2-5 s more after every one of the 44 lane changes on 12/14-15.
+      side = None
+      self._side_seen = -1e9
     if side is not None:
       if side != self._side:
         self._phase = 0.0

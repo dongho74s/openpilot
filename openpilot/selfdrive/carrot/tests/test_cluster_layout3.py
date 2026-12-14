@@ -351,6 +351,43 @@ def test_animator_holds_the_signal_side_through_a_blink_gap():
   assert view.lane_side == "right"
 
 
+def test_the_curtain_goes_when_the_driver_puts_the_signal_off():
+  # 12/14-15, every lane change: lever off, the lane change still running and the dongle flashing the lamps for it
+  # (obd_turn, folded into left_signal) kept the curtain on 2-5 s more while the car's own arrow had stopped
+  anim = L3.Layout3Animator()
+  t = 0.0
+  for _ in range(20):
+    t += 0.05
+    view = anim.update(base_state(left_signal=True, lane_change="left"), t)
+  assert view.lane_side == "left"
+  held = base_state(left_signal=True, obd_turn="left", obd_turn_lit=True, lane_change="left")
+  t += 0.5
+  assert anim.update(held, t).lane_side == "left", "a gap in the lever is bridged"
+  t += 0.3
+  view = anim.update(held, t)
+  assert view.lane_side is None and view.lane_phase == 0.0, "off 0.7 s after the lever"
+  assert view.arrows == (True, False), "the arrow still shows the lamp the dongle lights"
+  for _ in range(40):
+    t += 0.05
+    assert anim.update(held, t).lane_side is None
+  assert anim.update(base_state(lane_change="left"), t + 0.05).lane_side is None, "the same change finishing"
+  t += 0.1
+  anim.update(base_state(), t)
+  # a change the driver never signalled for (navigation's own) still runs the curtain, its hold too
+  assert anim.update(base_state(lane_change="right"), t + 0.05).lane_side == "right"
+  assert anim.update(base_state(right_signal=True, obd_turn="right", obd_turn_lit=False), t + 1.5).lane_side == "right"
+  # the driver signalling again during a held change brings it back at once
+  assert anim.update(base_state(right_signal=True, lane_change="right"), t + 1.55).lane_side == "right"
+
+
+def test_lever_side_leaves_out_the_dongles_hold():
+  assert L3.lever_side(base_state(left_signal=True)) == "left"
+  assert L3.lever_side(base_state(left_signal=True, obd_turn="left")) is None
+  assert L3.lever_side(base_state(left_signal=True, right_signal=True, obd_turn="right")) == "left"
+  assert L3.lever_side(base_state(left_signal=True, right_signal=True)) is None
+  assert L3.lever_side(base_state(lane_change="left")) is None
+
+
 def test_animator_fades_bsd_and_engage_and_pulses_a_collision():
   anim = L3.Layout3Animator()
   t = 0.0
@@ -968,3 +1005,26 @@ def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer
     renderer.close()
   assert green(frames[0], "left") > 1500 and green(frames[0], "right") == 0
   assert green(frames[9], "left") == 0, "dark between flashes (0.45 s in)"
+
+
+def test_pedals_show_what_openpilot_does_as_navdy_does():
+  engaged = {"cruise_display_state": "engaged", "cruise_kph": 100}
+  assert L3.pedals(base_state(long_actuator="brake", long_actuator_level=0.5)) == (), "only while openpilot drives"
+  brake, accel = L3.pedals(base_state(**engaged, long_actuator="brake", long_actuator_level=0.21, brake_lights=False))
+  assert (brake.name, accel.name) == ("brake", "accelerator") and brake.cx < L3.LEFT_CX < accel.cx
+  # Navdy v193: 0xFF8A00 at 175 + 55 x 0.21 while the lamps are dark, 0xFF3B30 while lit or not reported
+  assert brake.disc == (255, 138, 0, 175 + 12) and brake.icon_alpha == 1.0
+  assert accel.disc is None and accel.icon_alpha == pytest.approx(180 / 255)
+  for lamps in (True, None):
+    lit, _ = L3.pedals(base_state(**engaged, long_actuator="brake", long_actuator_level=0.8, brake_lights=lamps))
+    assert lit.disc == (255, 59, 48, 175 + 44)
+  _, gas = L3.pedals(base_state(**engaged, long_actuator="accelerator", long_actuator_level=3.0))
+  assert gas.disc == (47, 140, 255, 230), "full strength at 1 m/s² and over"
+  coast = L3.pedals(base_state(**engaged, long_actuator="coast"))
+  assert all(p.disc is None and p.icon_alpha < 1.0 for p in coast)
+
+
+def test_navdy_pedal_icons_exist():
+  import cluster_layout3_draw as D3
+  for name in ("brake", "accelerator"):
+    assert (D3.ICON_DIR / f"navdy_{name}_pedal.png").is_file()

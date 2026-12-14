@@ -12,9 +12,16 @@ images, tinted when drawn. Grey is brightened so a draw tint can reach near-whit
 
 The scene's camera looks straight ahead, so a car off to one side drives parallel to us and is only seen from the
 side: its rear stays level and square to us. The frames are rendered that way (an oblique view, the car not turned):
-turning the car on the spot under a camera that looks down had tilted its rear by up to 8 degrees.
+turning the car on the spot under a camera that looks down had tilted its rear by up to 8 degrees. A car at an angle
+to us (a curve, a lane change) is drawn from the frame for the direction we see it from relative to its body, then
+sheared and narrowed onto the picture plane (cluster_layout2.sprite_heading_quad): for a parallel projection that is
+exact.
 
-  python3 openpilot/selfdrive/carrot/cluster/tools/gen_layout2_vehicle_sprites.py --kinds car,truck,moto,ped
+kind_front (car_front, truck_front; 2026-12-15): the same road user coming at us, its front painted over the behind
+view (vehicle_sheet_model.front_view), lit from our side, anchored under its front centre, for oncoming cars; yaws
+-32..+12 only (oncoming traffic passes on our left) and fewer pixels per metre, for GPU memory.
+
+  python3 openpilot/selfdrive/carrot/cluster/tools/gen_layout2_vehicle_sprites.py --kinds car,truck,moto,ped,car_front,truck_front
 (needs numpy, scipy and Pillow; a few minutes on 8 cores). Without --kinds only the car is rendered.
 """
 import math
@@ -43,6 +50,8 @@ GLOSS = (0.06, 0.04)
 SS = 3
 ELEVATIONS = (5, 11, 18, 27)
 YAWS = tuple(range(-32, 33, 4))
+FRONT_YAWS = tuple(range(-32, 13, 4))
+FRONT_PPM = 80.0
 KZ = 0.3             # the scene compresses distance by 0.3 (cluster_layout2.Z_SCALE), so the road user's length too
 BRIGHTEN = 1.22
 _MODELS = {}
@@ -68,16 +77,21 @@ def kind_bounds(kind, elev, yaw):
 
 
 def frame(job):
-  kind, ei, elev, yi, yaw = job
+  name_kind, ei, elev, yi, yaw = job
+  front = name_kind.endswith("_front")
+  kind = name_kind.removesuffix("_front")
+  ppm = FRONT_PPM if front else PPM
+  light = (LIGHT[0], LIGHT[1], -LIGHT[2]) if front else LIGHT  # from our side either way
   b = kind_bounds(kind, elev, yaw)
-  im, lm = nvr.render(f"{kind}_sheet", ppm=PPM, ss=SS, elev=elev, yaw=yaw, bounds=b, oblique=True, light=LIGHT,
-                      ambient=AMBIENT, tone=TONE, contrast=CONTRAST, gloss=GLOSS)
+  im, lm = nvr.render(f"{kind}_sheet", ppm=ppm, ss=SS, elev=elev, yaw=yaw, bounds=b, oblique=True, light=light,
+                      ambient=AMBIENT, tone=TONE, contrast=CONTRAST, gloss=GLOSS, front=front)
+  # the ground under the rear centre (the front centre for a front frame: the same picture point, the ray turned round)
   rear = model(kind).anchor_z * KZ
   sx, sy = -rear * math.tan(math.radians(yaw)), rear * math.tan(math.radians(elev))
-  axp, ayp = (sx - b[0]) * PPM, (b[3] - sy) * PPM
+  axp, ayp = (sx - b[0]) * ppm, (b[3] - sy) * ppm
   mask = np.asarray(lm).astype(float)
   if mask.max() > 0:
-    glow = np.asarray(Image.fromarray(mask.astype(np.uint8)).filter(ImageFilter.GaussianBlur(2.0 * PPM / 80.0))).astype(float)
+    glow = np.asarray(Image.fromarray(mask.astype(np.uint8)).filter(ImageFilter.GaussianBlur(2.0 * ppm / 80.0))).astype(float)
     mask = np.maximum(mask, np.clip(glow * 1.6, 0, 255))
   rgba = np.asarray(im).astype(float)
   rgba[:, :, :3] = np.clip(rgba[:, :, :3] * BRIGHTEN, 0, 255)
@@ -87,13 +101,13 @@ def frame(job):
   pad = 2
   x0, x1 = max(0, xs.min() - pad), min(im.width, xs.max() + 1 + pad)
   y0, y1 = max(0, ys.min() - pad), min(im.height, ys.max() + 1 + pad)
-  name = f"{kind}_e{ei}_y{yi:02d}"
+  name = f"{name_kind}_e{ei}_y{yi:02d}"
   im.crop((x0, y0, x1, y1)).save(os.path.join(OUT, name + ".png"), optimize=True)
   m = Image.fromarray(mask.astype(np.uint8)).crop((x0, y0, x1, y1))
   white = Image.new("RGBA", m.size, (255, 255, 255, 0))
   white.putalpha(m)
   white.save(os.path.join(OUT, name + "_lamp.png"), optimize=True)
-  return f"{ei} {elev} {yi} {yaw} {x1 - x0} {y1 - y0} {axp - x0:.1f} {ayp - y0:.1f} {PPM:.1f}"
+  return f"{ei} {elev} {yi} {yaw} {x1 - x0} {y1 - y0} {axp - x0:.1f} {ayp - y0:.1f} {ppm:.1f}"
 
 
 if __name__ == "__main__":
@@ -102,7 +116,8 @@ if __name__ == "__main__":
     kinds = [k for k in sys.argv[sys.argv.index("--kinds") + 1].split(",") if k]
   os.makedirs(OUT, exist_ok=True)
   for kind in kinds:
-    jobs = [(kind, ei, elev, yi, yaw) for ei, elev in enumerate(ELEVATIONS) for yi, yaw in enumerate(YAWS)]
+    yaws = FRONT_YAWS if kind.endswith("_front") else YAWS
+    jobs = [(kind, ei, elev, yi, yaw) for ei, elev in enumerate(ELEVATIONS) for yi, yaw in enumerate(yaws)]
     with ProcessPoolExecutor() as pool:
       lines = list(pool.map(frame, jobs))
     with open(os.path.join(OUT, "meta.txt" if kind == "car" else f"meta_{kind}.txt"), "w") as f:

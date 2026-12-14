@@ -591,6 +591,10 @@ class ClusterUiState:
     # flashes none, and whether it has them lit this moment. cluster_live also folds the side into left/right_signal.
     obd_turn: str | None = None
     obd_turn_lit: bool = False
+    # What openpilot's longitudinal control does to the car now, as Navdy shows it (cluster_layout2
+    # longitudinal_actuator): "accelerator", "brake" or "coast" with its strength 0..1, "none" while it does not drive
+    long_actuator: str = "none"
+    long_actuator_level: float = 0.0
     # Tail lamps and beams as the car lights them (Traverse BCM 0x140): None when the car does not report them,
     # else 0 off, 1 tail/parking lamps, 2 low beam, 3 high beam
     exterior_lamps: int | None = None

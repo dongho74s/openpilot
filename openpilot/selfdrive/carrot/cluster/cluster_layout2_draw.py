@@ -60,6 +60,25 @@ _COLOR4UB = getattr(_RL_RAW, "rlColor4ub", None) or rl.rl_color4ub
 _VERTEX2F = getattr(_RL_RAW, "rlVertex2f", None) or rl.rl_vertex2f
 
 
+def _draw_quad(texture, src, corners, color) -> None:
+  """A texture's src box (x, y, width, height in its pixels) over four screen corners (top-left, bottom-left,
+  bottom-right, top-right), as DrawTexturePro draws its rectangle: the same corner order, so the same winding, and
+  the same texture filtering. A turned road user (cluster_layout2.sprite_quad) is drawn so."""
+  tw, th = float(texture.width), float(texture.height)
+  sx, sy, sw, sh = src
+  uv = ((sx / tw, sy / th), (sx / tw, (sy + sh) / th), ((sx + sw) / tw, (sy + sh) / th), ((sx + sw) / tw, sy / th))
+  rl.rl_check_render_batch_limit(4)
+  rl.rl_set_texture(texture.id)
+  rl.rl_begin(rl.RL_QUADS)
+  rl.rl_color4ub(int(color[0]), int(color[1]), int(color[2]), int(color[3]))
+  rl.rl_normal3f(0.0, 0.0, 1.0)
+  for (x, y), (u, v) in zip(corners, uv, strict=True):
+    rl.rl_tex_coord2f(u, v)
+    rl.rl_vertex2f(x, y)
+  rl.rl_end()
+  rl.rl_set_texture(0)
+
+
 def _emit_tri(p1, p2, p3, c1, c2, c3) -> None:
   """One filled triangle, wound like raylib's own 2D shapes (negative cross product in y-down screen space) so
   back-face culling never drops it; degenerate triangles are skipped."""
@@ -494,7 +513,11 @@ class Layout2DrawMixin:
       opacity = (0.55 if car.oncoming else 1.0) * fade
       self._l2_car_decals(box, pal, ring=ring, ring_alpha=ring_alpha, glow=car.glow, opacity=opacity)
       paint = pal.lead if car.lead else L2.body_tone(car.key, self._layout2_is_dark())
-      if not self._l2_sprite(car.lateral_m, car.depth, paint, opacity, lamps=not car.oncoming, kind=car.kind):
+      # an oncoming car comes at us, its front showing (its headlamps on at night); the rest from behind, tail lamps
+      car_kind = car.kind + L2.FRONT_SUFFIX if car.oncoming else car.kind
+      car_lamps = self._layout2_is_dark() if car.oncoming else True
+      if not self._l2_sprite(car.lateral_m, car.depth, paint, opacity, lamps=car_lamps, kind=car_kind,
+                             heading_deg=car.heading_deg):
         self._l2_car(box, body, pal.car_top, pal, oncoming=car.oncoming, opacity=opacity)
     ego = L2.car_box(0.0, L2.EGO_DEPTH, scale=L2.EGO_SPRITE_SCALE)
     self._l2_car_decals(ego, pal)
@@ -718,20 +741,26 @@ class Layout2DrawMixin:
     self._close_layout2_tbt()
 
   def _l2_sprite(self, lateral_m: float, depth: float, paint, opacity: float, *, lamps: bool, kind: str = "car",
-                 levels: tuple[float, float, float] | None = None) -> bool:
+                 levels: tuple[float, float, float] | None = None, heading_deg: float = 0.0) -> bool:
     sprites = self.__dict__.get("_l2_sprites_now")
     if not sprites or opacity <= 0.0:
       return bool(sprites)
     kinds, textures = sprites
-    frames = kinds.get(kind) or kinds["car"]
+    frames = kinds.get(kind)
+    if frames is None and kind.endswith(L2.FRONT_SUFFIX):
+      # no front pictures: the old way, the car seen from behind, its lamps off
+      kind, lamps = kind.removesuffix(L2.FRONT_SUFFIX), False
+      frames = kinds.get(kind)
+    frames = frames or kinds["car"]
+    turned = abs(heading_deg) > 0.05
     # Cross-fade the frames around the viewing angle: frame k is drawn over the ones before it with alpha
     # w_k / (w_1 + .. + w_k), which composes to the weighted mix where they overlap.
     layers = []
     cumulative = 0.0
-    for frame, weight in L2.sprite_blend(frames, lateral_m, depth):
+    for frame, weight in L2.sprite_blend(frames, lateral_m, depth, heading_deg):
       cumulative += weight
       layers.append((frame, weight / cumulative))
-    r, g, b, _ = TAIL_LIGHT
+    r, g, b, _ = HEAD_LIGHT if kind.endswith(L2.FRONT_SUFFIX) else TAIL_LIGHT
     for draw_lamps in (False, True):
       if draw_lamps and not lamps:
         break
@@ -744,9 +773,14 @@ class Layout2DrawMixin:
             continue
           sx, sy = w / frame.width, h / frame.height
           if kind != L2.EGO_SPRITE_KIND:
+            tint = (r, g, b, int(round(a * 0.85)))
+            if turned:
+              _draw_quad(lamp.texture, (lamp.x, lamp.y, lw, lh),
+                         L2.sprite_quad(frame, lateral_m, depth, heading_deg, (lx, ly, lw, lh)), tint)
+              continue
             rl.draw_texture_pro(lamp.texture, rl.Rectangle(lamp.x, lamp.y, lw, lh),
                                 rl.Rectangle(x + lx * sx, y + ly * sy, lw * sx, lh * sy),
-                                rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, int(round(a * 0.85))))
+                                rl.Vector2(0.0, 0.0), 0.0, rl.Color(*tint))
             continue
           # The ego picture's lamps glow: added on, bloom and all, each as bright as the car lights it (left lamp,
           # high stop lamp, right lamp across the mask)
@@ -761,6 +795,9 @@ class Layout2DrawMixin:
                                 rl.Rectangle(x + (lx + u0) * sx, y + ly * sy, (u1 - u0) * sx, lh * sy),
                                 rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, alpha))
           rl.end_blend_mode()
+        elif turned:
+          _draw_quad(body.texture, (body.x, body.y, float(frame.width), float(frame.height)),
+                     L2.sprite_quad(frame, lateral_m, depth, heading_deg), (paint[0], paint[1], paint[2], a))
         else:
           src = rl.Rectangle(body.x, body.y, float(frame.width), float(frame.height))
           rl.draw_texture_pro(body.texture, src, rl.Rectangle(x, y, w, h), rl.Vector2(0.0, 0.0), 0.0,

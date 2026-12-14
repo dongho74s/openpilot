@@ -3407,6 +3407,15 @@ class RouteLogParser:
         return LONGITUDINAL_PERSONALITY_GAPS.get(personality_name)
 
     def _update_lane_styles_from_car_state(self, car_state: Any) -> None:
+        markings = safe_get(car_state, "stockLaneMarkings")
+        if bool(safe_get(markings, "supported", False)):
+            # The car's own camera classifies our two lines (Traverse 0x352, stock_lane_markings.py): 1 solid,
+            # 0 dashed, -1 not classified, drawn dashed as Navdy does; the model's line and probability stay. Such a
+            # car leaves leftLaneLine / rightLaneLine at 0 (12/14: 0 in every frame), which drew both lines dashed.
+            for side in ("left", "right"):
+                code = safe_optional_int(markings, side)
+                setattr(self, f"{side}_lane_style", "solid" if code == 1 else "dashed")
+            return
         left_code = safe_optional_int(car_state, "leftLaneLine")
         right_code = safe_optional_int(car_state, "rightLaneLine")
         if left_code is not None:

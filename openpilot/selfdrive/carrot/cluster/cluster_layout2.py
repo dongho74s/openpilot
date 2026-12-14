@@ -11,6 +11,7 @@ same way as the 3D view: screen depth z = Z_NEAR + forward * Z_SCALE.
 """
 from __future__ import annotations
 
+import bisect
 import math
 import time
 import zlib
@@ -347,6 +348,7 @@ class SceneCar:
   glow: float = 0.0
   key: str = ""
   kind: str = "car"
+  heading_deg: float = 0.0   # its body turned from parallel to us, nose to the left positive (road_heading_deg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -559,6 +561,54 @@ class SmoothLine:
   present: bool = True
 
 
+# Road users at their own angle (user request 2026-12-15; they were all drawn square to us). A car follows the road:
+# its heading is the direction of the lane line nearest it, where it is, plus its own sideways speed across the lanes
+# (a lane change) over its speed along the road. It is drawn in the scene's squashed depth, where a slope is 1/Z_SCALE
+# as steep, as the lines are drawn. Turned past HEADING_MAX_DEG it is drawn at that (the frames reach 32 deg around
+# the view).
+HEADING_TAU_S = 0.35
+HEADING_LANE_TAU_S = 0.5
+HEADING_LANE_DEADBAND_MPS = 0.15   # slower sideways motion is the radar's wobble, not a lane change
+HEADING_LANE_MAX_MPS = 2.5
+HEADING_LANE_MIN_SPEED_MPS = 3.0   # slower along the road, its sideways motion is not made an angle
+HEADING_LANE_JUMP_M = 1.0          # a sideways step this big in one update: another line or a new track
+HEADING_SLOPE_SPAN_M = 5.0         # a line's direction is measured over +- this
+HEADING_LINE_MIN_OPACITY = 0.3
+HEADING_MAX_DEG = 30.0
+HEADING_REF_LINES = ("L1", "R1", "L2", "R2", "EL", "ER")
+
+
+def line_lateral_at(lateral: list[float], forward_m: float) -> float:
+  """A line's lateral at forward_m on LINE_GRID_M, clamped to its ends."""
+  f = max(LINE_GRID_M[0], min(LINE_GRID_M[-1], forward_m))
+  i = max(1, min(len(LINE_GRID_M) - 1, bisect.bisect_left(LINE_GRID_M, f)))
+  x0, x1 = LINE_GRID_M[i - 1], LINE_GRID_M[i]
+  return lateral[i - 1] + (lateral[i] - lateral[i - 1]) * (f - x0) / (x1 - x0)
+
+
+def line_slope_at(lateral: list[float], forward_m: float) -> float:
+  """d lateral / d forward of a line around forward_m (over +-HEADING_SLOPE_SPAN_M, inside the grid)."""
+  lo = max(LINE_GRID_M[0], min(LINE_GRID_M[-1] - 2.0 * HEADING_SLOPE_SPAN_M, forward_m - HEADING_SLOPE_SPAN_M))
+  hi = lo + 2.0 * HEADING_SLOPE_SPAN_M
+  return (line_lateral_at(lateral, hi) - line_lateral_at(lateral, lo)) / (hi - lo)
+
+
+def road_heading_deg(slope: float, lane_rate_mps: float, speed_mps: float, oncoming: bool) -> float:
+  """A road user's drawn heading, degrees, nose to the left positive (scene lateral is right positive): along the
+  road (slope: d lateral / d forward) the way it drives, its sideways speed across the lanes added over its speed
+  along the road, then squashed by Z_SCALE in depth. An oncoming one is measured from facing us."""
+  along = abs(speed_mps)
+  side = 0.0
+  if along >= HEADING_LANE_MIN_SPEED_MPS:
+    rate = max(-HEADING_LANE_MAX_MPS, min(HEADING_LANE_MAX_MPS, lane_rate_mps))
+    if abs(rate) > HEADING_LANE_DEADBAND_MPS:
+      side = (rate - math.copysign(HEADING_LANE_DEADBAND_MPS, rate)) / along
+  sign = -1.0 if oncoming else 1.0
+  nx, nz = sign * slope + side, sign * Z_SCALE  # its direction of travel in the scene (lateral, squashed depth)
+  heading = math.degrees(math.atan2(nx, -nz) if oncoming else math.atan2(-nx, nz))
+  return max(-HEADING_MAX_DEG, min(HEADING_MAX_DEG, heading))
+
+
 @dataclass
 class SmoothCar:
   forward: float
@@ -580,6 +630,10 @@ class SmoothCar:
   born: float = 0.0        # when this track started; an unconfirmed one fades in only after RADAR_HOLD_S
   confirmed: bool = True
   zone: bool = False       # has been a blind-spot stand-in: links to a tracked car across BSM_TAKEOVER_FORWARD_M
+  heading: float = 0.0     # drawn heading, degrees (road_heading_deg), smoothed
+  lane_key: str = ""       # the lane line its sideways place is measured from, and that place (lateral - line)
+  lane_rel: float | None = None
+  lane_rate: float = 0.0   # its sideways speed across the lanes, m/s, smoothed
 
   @property
   def opacity(self) -> float:
@@ -731,6 +785,7 @@ class Layout2Smoother:
       self.lead_radar = lead_is_radar(lead)
     candidates = car_candidates(state)
     self._update_cars(candidates + self._bsm_candidates(state, candidates, dt), dt, snap)
+    self._update_headings(dt, snap)
     self._update_ego_lamps(state, dt, snap)
     self.accel += (float(state.accel_mps2 or 0.0) - self.accel) * (1.0 if snap else ease(dt, ACCEL_TAU_S))
     self._update_alert(getattr(state, "alert", None), dt, snap)
@@ -927,6 +982,38 @@ class Layout2Smoother:
         del self.cars[key]
     self.alias = {a: b for a, b in self.alias.items() if b in self.cars}
 
+  def _road_at(self, forward_m: float, lateral_m: float) -> tuple[str, float | None, float]:
+    """(key, place, slope) for a car at its distance: the road's direction (slope) from the shown lane line or road
+    edge nearest it, and its sideways place from one line every car measures from, the first of HEADING_REF_LINES
+    shown (a car at its lane's middle is as near one of its lines as the other: measured from the nearest, it would
+    swap lines and lose its speed across). Our own path's slope, with no place, when no line shows; ("", None, 0)
+    with neither."""
+    shown = {key: line for key, line in self.lines.items()
+             if key != "P" and line.present and line.opacity >= HEADING_LINE_MIN_OPACITY}
+    if shown:
+      near = min(shown.values(), key=lambda line: abs(lateral_m - line_lateral_at(line.lateral, forward_m)))
+      ref = next((k for k in HEADING_REF_LINES if k in shown), min(shown))
+      return ref, lateral_m - line_lateral_at(shown[ref].lateral, forward_m), line_slope_at(near.lateral, forward_m)
+    path = self.lines.get("P")
+    if path is not None and path.present:
+      return "", None, line_slope_at(path.lateral, forward_m)
+    return "", None, 0.0
+
+  def _update_headings(self, dt: float, snap: bool) -> None:
+    for car in self.cars.values():
+      if car.zone and not car.present:
+        continue
+      key, rel, slope = self._road_at(car.forward, car.lateral)
+      if car.present and rel is not None and key == car.lane_key and car.lane_rel is not None and dt > 0.0:
+        step = rel - car.lane_rel
+        raw = 0.0 if abs(step) > HEADING_LANE_JUMP_M else step / dt
+        car.lane_rate += (raw - car.lane_rate) * ease(dt, HEADING_LANE_TAU_S)
+      elif rel is None or key != car.lane_key:
+        car.lane_rate = 0.0
+      car.lane_key, car.lane_rel = key, rel
+      target = road_heading_deg(slope, car.lane_rate, car.speed, car.oncoming)
+      car.heading = target if snap else car.heading + (target - car.heading) * ease(dt, HEADING_TAU_S)
+
   def _update_alert(self, alert, dt: float, snap: bool) -> None:
     showing = alert is not None and getattr(alert, "size", 0) > 0 and bool(alert.text1 or alert.text2)
     if showing:
@@ -954,7 +1041,8 @@ class Layout2Smoother:
       if car.opacity <= 0.0:
         continue
       cars.append(SceneCar(car.lateral, car.forward, car_depth(car.forward, car.lateral), lead=car.lead, oncoming=car.oncoming,
-                           blindspot=car.glow > 0.5, opacity=car.opacity, glow=car.glow, key=key, kind=car.kind))
+                           blindspot=car.glow > 0.5, opacity=car.opacity, glow=car.glow, key=key, kind=car.kind,
+                           heading_deg=car.heading))
       if car.lead:
         lead = LeadView(car.forward, car.lateral, car.speed * 3.6, self.lead_radar, car.opacity)
     cars.sort(key=lambda car: car.depth, reverse=True)
@@ -979,7 +1067,8 @@ class Layout2Smoother:
 # and lit from above like the ego picture. Grey, painted by the draw tint; the lamp masks are tinted separately. Each
 # frame is placed by the ground point under the rear centre (a person: under its middle; it has no lamps). What the GM
 # camera classifies picks the kind (2026-12-01).
-SPRITE_KINDS = ("car", "truck", "moto", "ped")
+SPRITE_KINDS = ("car", "truck", "moto", "ped", "car_front", "truck_front")
+FRONT_SUFFIX = "_front"  # the same road user coming at us (oncoming), its front showing
 SPRITE_DIR = Path(__file__).resolve().parent / "assets" / "layout2_vehicles"
 SPRITE_EYE_DROP_M = 3.2   # the camera height above a car's mid-height, for the viewing elevation
 BODY_TONES = {  # neutral paints only, so the blue lead stays the one colour on the road
@@ -1058,13 +1147,15 @@ def _bracket(values: list[float], v: float) -> tuple[int, int, float]:
 
 
 def sprite_blend(frames: dict[tuple[int, int], SpriteFrame], lateral_m: float,
-                 depth: float) -> list[tuple[SpriteFrame, float]]:
+                 depth: float, heading_deg: float = 0.0) -> list[tuple[SpriteFrame, float]]:
   """The up to four frames around the car's viewing angles with bilinear weights, heaviest first: cross-fading them
-  turns a car smoothly instead of snapping from one 4-degree frame to the next."""
+  turns a car smoothly instead of snapping from one 4-degree frame to the next. A car turned heading_deg (nose left
+  positive) is seen from heading_deg further round its body (sprite_quad then lays the frame onto the screen)."""
   elevs = sorted({f.elev_deg for f in frames.values()})
   yaws = sorted({f.yaw_deg for f in frames.values()})
   by_angle = {(f.elev_deg, f.yaw_deg): f for f in frames.values()}
   elev, yaw = sprite_angles(lateral_m, depth)
+  yaw += heading_deg
   e0, e1, fe = _bracket(elevs, elev)
   y0, y1, fy = _bracket(yaws, yaw)
   weights: dict[str, list] = {}
@@ -1086,6 +1177,27 @@ def sprite_rect(frame: SpriteFrame, lateral_m: float, depth: float) -> tuple[flo
   scale = FOCAL / depth / frame.px_per_m
   gx, gy = project_depth(lateral_m, depth)
   return gx - frame.anchor_x * scale, gy - frame.anchor_y * scale, frame.width * scale, frame.height * scale
+
+
+def sprite_quad(frame: SpriteFrame, lateral_m: float, depth: float, heading_deg: float = 0.0,
+                box: tuple[float, float, float, float] | None = None) -> tuple[tuple[float, float], ...]:
+  """Screen corners (top-left, bottom-left, bottom-right, top-right) of a frame, or of box (x, y, width, height in its
+  pixels), for a road user turned heading_deg (nose left positive) from parallel to us. The frame is drawn on the
+  body's own upright plane (picked by sprite_blend for the way we see the body); the ray carries it onto the screen's
+  plane: across, narrowed by cos(h) - sin(h) tan(yaw), and up by sin(h) tan(elev) per metre across, about the ground
+  point under its rear (front). For a parallel projection that map is exact. heading 0 gives sprite_rect's box."""
+  scale = FOCAL / depth / frame.px_per_m
+  gx, gy = project_depth(lateral_m, depth)
+  h = math.radians(heading_deg)
+  across = math.cos(h) - math.sin(h) * (lateral_m / depth)
+  shear = math.sin(h) * (SPRITE_EYE_DROP_M / depth)
+  x, y, w, hh = box if box is not None else (0.0, 0.0, float(frame.width), float(frame.height))
+
+  def at(px: float, py: float) -> tuple[float, float]:
+    du, dv = px - frame.anchor_x, py - frame.anchor_y
+    return gx + du * across * scale, gy + (dv - du * shear) * scale
+
+  return at(x, y), at(x, y + hh), at(x + w, y + hh), at(x + w, y)
 
 
 def body_tone(key: str, is_dark: bool) -> Color:
@@ -1521,22 +1633,82 @@ def vehicle_info_from_car_state(car_state) -> HudVehicleInfo | None:
   return None if info == HudVehicleInfo() else info
 
 
-def route_guidance_from_carrot_man(carrot_man) -> HudRouteGuidance | None:
-  """The next maneuver while carrotMan has a route (navigation app or Navdy); None without one."""
+LONG_ACTUATOR_DEADBAND = 0.05   # m/s²: within it openpilot neither pushes nor brakes (Navdy's "coast")
+
+
+def longitudinal_actuator(active: bool, car_control, car_output) -> tuple[str, float]:
+  """What openpilot's longitudinal control does now and how hard, as the Navdy HUD's pedals show it (navdy display
+  _longitudinal_actuator): from carOutput's accel (the one sent to the car, m/s²), "accelerator" above +0.05 and
+  "brake" below -0.05 with strength |accel| capped at 1, "coast" between; "none" unless openpilot is active and its
+  longitudinal control is on (carControl.longActive)."""
+  if not active or car_control is None or not bool(_field(car_control, "longActive", False)):
+    return "none", 0.0
+  try:
+    accel = float(_field(_field(car_output, "actuatorsOutput", None), "accel", math.nan))
+  except (TypeError, ValueError):
+    return "none", 0.0
+  if not math.isfinite(accel):
+    return "none", 0.0
+  if accel > LONG_ACTUATOR_DEADBAND:
+    return "accelerator", min(1.0, accel)
+  if accel < -LONG_ACTUATOR_DEADBAND:
+    return "brake", min(1.0, -accel)
+  return "coast", 0.0
+
+
+class PhoneManeuverDistance:
+  """The phone's own distance to the coming maneuver, for a code carrotMan gives none for.
+
+  carrot_serv makes xDistToTurn from the phone's distance (nTBTDist) only for the codes its turn_type_mapping maps to a
+  turn (xTurnInfo > 0). For every other code the phone sends (18 "2시 방향 우회전", 11 straight, the notices 51-55, ...)
+  xDistToTurn stays 0 or keeps counting down below it, and the guidance card went away: 46% of the time a route ran on
+  12/14-15 (code 18 for four minutes, 19:13-19:17). navInstructionCarrot carries the phone's distance for every code
+  (maneuverDistance). The phone sends a new one about once a second (12/14: median 1.0 s, up to 7 s), so in between it
+  counts down by the distance driven since, as carrot_serv does with xDistToTurn."""
+
+  MAX_STEP_S = 0.5   # a longer gap between updates (a stall) counts as this much driving, not more
+
+  def __init__(self) -> None:
+    self.raw_m = 0.0
+    self.driven_m = 0.0
+    self.last_s: float | None = None
+
+  def update(self, raw_m: float | None, v_ego: float | None, now_s: float) -> int:
+    """raw_m: navInstructionCarrot.maneuverDistance while it is fresh and valid, else None. Returns metres, 0 none."""
+    if self.last_s is not None and v_ego is not None and math.isfinite(v_ego):
+      self.driven_m += max(0.0, v_ego) * min(max(0.0, now_s - self.last_s), self.MAX_STEP_S)
+    self.last_s = now_s
+    if raw_m is None or not math.isfinite(raw_m) or raw_m <= 0.0:
+      self.raw_m = self.driven_m = 0.0
+      return 0
+    if raw_m != self.raw_m:
+      self.raw_m, self.driven_m = raw_m, 0.0
+    return max(0, int(round(self.raw_m - self.driven_m)))
+
+
+def route_guidance_from_carrot_man(carrot_man, phone_distance_m: int = 0) -> HudRouteGuidance | None:
+  """The next maneuver while carrotMan has a route (navigation app or Navdy); None without one.
+
+  phone_distance_m (PhoneManeuverDistance) stands in for xDistToTurn when carrot_serv made none for the code
+  (xTurnInfo 0 or below with a code sent)."""
   if carrot_man is None:
     return None
   active = bool(_field(carrot_man, "externalNavigationActive", False)) or int(_field(carrot_man, "activeCarrot", 0) or 0) >= 2
   turn_distance = int(_field(carrot_man, "xDistToTurn", 0) or 0)
+  turn_info = int(_field(carrot_man, "xTurnInfo", -1))
+  turn_type = int(_field(carrot_man, "nTBTTurnType", -1))
+  if turn_info <= 0 and turn_type >= 0:
+    turn_distance = int(phone_distance_m)
   if not active or turn_distance <= 0:
     return None
   return HudRouteGuidance(
     turn_distance_m=turn_distance,
-    turn_info=int(_field(carrot_man, "xTurnInfo", -1)),
+    turn_info=turn_info,
     main_text=str(_field(carrot_man, "szTBTMainText", "") or "").strip(),
     goal_distance_m=max(0, int(_field(carrot_man, "nGoPosDist", 0) or 0)),
     goal_time_s=max(0, int(_field(carrot_man, "nGoPosTime", 0) or 0)),
     source=str(_field(carrot_man, "externalNavigationSource", "") or "").strip().lower(),
-    turn_type=int(_field(carrot_man, "nTBTTurnType", -1)),
+    turn_type=turn_type,
     next_turn_type=int(_field(carrot_man, "nTBTTurnTypeNext", -1)),
     next_gap_m=int(_field(carrot_man, "nTBTDistNext", 0)),
     **dict(zip(("traffic_total_m", "traffic"), route_traffic_from_carrot_man(carrot_man), strict=True)),
