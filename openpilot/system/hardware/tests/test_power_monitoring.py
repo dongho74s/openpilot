@@ -162,7 +162,7 @@ class TestPowerMonitoring:
       assert pm.should_shutdown(ignition, True, start_time, True) == expected
     assert pm.should_shutdown(ignition, True, start_time, True)
 
-  @pytest.mark.parametrize("voltage, expected", [(10999, True), (11000, False), (11001, False), (11700, False)])
+  @pytest.mark.parametrize("voltage, expected", [(11799, True), (11800, False), (11801, False), (12500, False)])
   def test_voltage_threshold(self, mocker, voltage, expected):
     assert VBATT_PAUSE_CHARGING == 11.0
     self.params.put_int("MaxTimeOffroadMin", 4320)

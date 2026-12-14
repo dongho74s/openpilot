@@ -6,7 +6,7 @@ from openpilot.cereal import log
 
 REQUEST_KEY = "AutomaticShutdownRequest"
 MAX_SAMPLE_AGE_S = 1.5
-LOW_VOLTAGE_MV = 11000
+LOW_VOLTAGE_MV = 11800
 
 
 def message_is_fresh(sm, service, now):

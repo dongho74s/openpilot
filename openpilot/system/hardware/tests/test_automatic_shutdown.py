@@ -89,7 +89,7 @@ def test_onroad_or_unknown_panda_blocks_automatic_poweroff(reason):
   assert automatic_shutdown_reason(request(reason), sm, 100.) is None
 
 
-@pytest.mark.parametrize("voltage", [0, 11000, 14000])
+@pytest.mark.parametrize("voltage", [0, 11800, 14000])
 def test_final_raw_voltage_recovery_blocks_low_voltage_not_timeout(voltage):
   sm = Messages()
   sm["peripheralState"].voltage = voltage
