@@ -408,7 +408,7 @@ def test_link_sets_up_the_bcm_and_sends_nothing_else():
   link = oc.ElmLink(sock)
   assert sock.out[0] == "ATZ" and "ATSH241" in sock.out and "ATCRA641" in sock.out
   assert all(c.startswith("AT") for c in sock.out)
-  for bad in ("AE15FFFFFFFFFF", "AE1BFFFFFFFF", "AE02F0F0FFFF00", "AE210000FFFF", "ATSH7E0", "3E00", "14FFFFFF", "ATMA",
+  for bad in ("AE15FFFFFFFFFF", "AE1BFFFFFFFF", "AE02F0F0FDFD00", "AE210000FFFF", "ATSH7E0", "3E00", "14FFFFFF", "ATMA",
               "AE7420200", "AE742020", "AE10FFFFFFFFFF", "AE22FFFFFFFF", "AE5DFFFFFFFFFF", "AE49FFFFFFFFFF",
               "ae1bffffffffff", "AE1BFFFFFFFFFF\rAE15FF"):
     with pytest.raises(ValueError):
@@ -2105,7 +2105,7 @@ def test_run_keeps_the_fast_loop_while_a_turn_lamp_session_lasts(monkeypatch):
   slept = []
 
   class Ctl:
-    turn_on = turn_lit = False
+    turn_on = turn_lit = show_active = False
     turn_session = True
     stop_requested = False
     link = None
@@ -2647,3 +2647,34 @@ def test_a_refused_first_reverse_on_is_not_retried_after_the_setting_goes_off(tm
   r.params.v["ObdReverseLamp"] = False                 # switched off now: only a read right before the retry sees it
   per_step(r, 4.0, car())
   assert ae(r) == [oc.REVERSE_ON, oc.END_CONTROL] and not r.ctl.rev_lit
+
+
+
+def test_run_hardly_pauses_while_a_show_plays(monkeypatch):
+  slept = []
+
+  class Ctl:
+    turn_on = turn_lit = turn_session = False
+    show_active = True
+    stop_requested = False
+    link = None
+
+    def step(self, md, cs):
+      if slept:
+        self.stop_requested = True
+
+    def stop(self):
+      pass
+  monkeypatch.setattr(oc.time, "sleep", slept.append)
+  oc.run(Ctl(), loop_s=1.0, fast_s=0.05, make_sm=None)
+  assert slept == [oc.SHOW_LOOP_S] and oc.SHOW_LOOP_S <= 0.02   # a frame each beat, not each beat + 0.05 s
+
+
+def test_the_show_is_fast_and_mixes_lamps():
+  tl = oc.SHOW_TIMELINE
+  gaps = {round(b[0] - a[0], 3) for a, b in zip(tl, tl[1:])}
+  assert gaps == {oc.SHOW_BEAT_S} and oc.SHOW_BEAT_S <= 0.2 and len(tl) >= 90   # about five frames a second
+  turn = [f for _, f in tl if f.startswith("AE02")]
+  assert len(set(turn)) >= 15                          # many combinations of turn lamps, high beam and rear lamps
+  assert len(turn) >= 0.6 * len(tl)                    # CPID 02 changes several lamps in one frame: most of the show
+  assert any(f == oc.turn_frame(0xF0, oc.SHOW_MID_REAR) for f in turn)

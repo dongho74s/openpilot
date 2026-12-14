@@ -98,45 +98,48 @@ SHOW_TRUNK = "AE1CFFFF000000"        # cargo-area lamp
 SHOW_START = "AE39FFFFFFFFFF"        # start-button lights
 
 
+SHOW_BEAT_S = 0.2   # one frame a beat: a request takes ~0.17 s, about all one link carries (12/13 "Christmas": 5.5/s)
+SHOW_MID_HB = HIGH_BEAM_BIT   # CPID 02 middle pair 0x02: the high beam (only while the headlights are on)
+SHOW_MID_REAR = 0xFF          # CPID 02 middle pair 0xFF: high beam + upper brake lamps + reverse lamps (12/13 in the car)
+
+
 def _show_timeline():
-  """(seconds from the start, frame) for about 19 s, at most a few frames a second (a request takes ~0.17 s)."""
+  """(seconds from the start, frame), one frame every SHOW_BEAT_S for about 19 s: the turn lamps, the high beam, the upper
+  brake and reverse lamps change together in CPID 02 frames, fast and in many combinations, between flashes of the tail,
+  brake and DRL lamps; the interior glows meanwhile. Every CPID ends let go (its mask 0), then AE 00."""
   t = turn_frame
-  hb = HIGH_BEAM_BIT   # lights only while the headlights are on
-  allt = FL | RL | FR | RR
-  left, right = FL | RL, FR | RR
-  out = [
-    # wake up: inside first, then outside
-    (0.0, SHOW_DOME), (0.4, SHOW_POCKET), (0.8, SHOW_TRUNK), (1.2, SHOW_START), (1.6, SHOW_PLATE),
-    (2.0, SHOW_DRL_LOW), (2.4, SHOW_DRL_RIGHT), (2.8, SHOW_TAIL), (3.4, t(FL | FR)), (3.8, t(allt)),
+  HB, RE = SHOW_MID_HB, SHOW_MID_REAR
+  L, R, F, B = FL | RL, FR | RR, FL | FR, RL | RR
+  X1, X2, ALL = FL | RR, FR | RL, FL | RL | FR | RR
+  seq = [
+    # wake (2 s): the interior comes on between flashes of everything outside
+    SHOW_DOME, t(ALL, RE), SHOW_TAIL, SHOW_POCKET, t(0), SHOW_TRUNK, t(ALL, HB), SHOW_START, SHOW_DRL_LOW, t(0),
   ]
-  # two laps round the car, the inside going dark behind them
-  for i, b in enumerate((FL, FR, RR, RL) * 2):
-    out.append((4.2 + 0.4 * i, t(b)))
-  out += [(4.4, _off(SHOW_DOME)), (5.2, _off(SHOW_TRUNK)), (6.0, _off(SHOW_POCKET)), (6.8, _off(SHOW_START))]
-  # the rear: upper brake lamps, reverse and the full brake lamps take turns
-  out += [(7.4, t(0)), (7.45, SHOW_BRAKE_UPPER), (7.8, SHOW_REVERSE), (7.85, _off(SHOW_BRAKE)),
-          (8.2, _off(SHOW_REVERSE)), (8.25, SHOW_BRAKE_UPPER), (8.6, SHOW_REVERSE), (8.65, _off(SHOW_BRAKE)),
-          (9.0, _off(SHOW_REVERSE)), (9.05, SHOW_BRAKE), (9.4, _off(SHOW_BRAKE)), (9.45, SHOW_REVERSE),
-          (9.8, _off(SHOW_REVERSE)), (9.85, SHOW_BRAKE), (10.2, _off(SHOW_BRAKE))]
-  # left / right ping-pong, the high beam on every left beat
-  for i in range(6):
-    at = 10.6 + 0.5 * i
-    if i % 2 == 0:
-      out += [(at, t(left, hb)), (at + 0.05, SHOW_TAIL_LEFT)]
-    else:
-      out += [(at, t(right)), (at + 0.05, _off(SHOW_TAIL))]
-  # finale: everything, a strobe, then off one after another
-  out += [(13.6, t(allt, hb)), (13.65, SHOW_TAIL), (13.7, SHOW_BRAKE), (13.75, SHOW_REVERSE)]
-  for i in range(6):
-    out.append((15.0 + 0.35 * i, t(0) if i % 2 == 0 else t(allt, hb)))
-  out += [(17.2, t(allt)), (17.25, _off(SHOW_REVERSE)), (17.6, _off(SHOW_BRAKE)), (18.0, _off(SHOW_TAIL)),
-          (18.4, _off(SHOW_DRL_RIGHT)), (18.45, _off(SHOW_DRL_LOW)), (18.8, t(0)), (19.0, _off(SHOW_PLATE))]
-  return tuple(sorted(out, key=lambda e: e[0]))
+  # ping-pong (3 s): left with the high beam, right with the rear lamps
+  seq += [t(L, HB) if i % 2 == 0 else t(R, RE) for i in range(15)]
+  # spin (3 s): round the car twice clockwise, then back the other way, the rear lamps on the rear beats
+  ring = (FL, FR, RR, RL)
+  seq += [t(b, RE if b & B else 0) for b in ring * 2]
+  seq += [t(b | ring[(i + 2) % 4], HB) for i, b in enumerate(reversed(ring * 2))][:7]
+  # rear strobe (3 s): the brake lamps and the rear of CPID 02 take turns with the front
+  seq += [t(B, RE), SHOW_BRAKE, t(F, HB), _off(SHOW_BRAKE)] * 3 + [t(B, RE), SHOW_REVERSE, t(0)]
+  # diagonals (2 s)
+  seq += [t(X1, HB) if i % 2 == 0 else t(X2, RE) for i in range(10)]
+  # chaos (3.2 s): combinations with the tail, DRL and brake lamps flicking in between
+  seq += [t(X1, RE), _off(SHOW_TAIL), t(F, 0), SHOW_DRL_RIGHT, t(B, HB), SHOW_TAIL, t(ALL, 0), _off(SHOW_REVERSE),
+          t(L, RE), SHOW_BRAKE_UPPER, t(R, HB), _off(SHOW_DRL_RIGHT), t(0, RE), SHOW_PLATE, t(X2, HB), SHOW_DRL_RIGHT]
+  # finale (1.6 s): everything strobing
+  seq += [t(ALL, RE) if i % 2 == 0 else t(0) for i in range(8)]
+  # blackout (1.8 s): everything lit, then out one after another, the turn lamps last
+  seq += [t(ALL, RE), _off(SHOW_DRL_RIGHT), _off(SHOW_BRAKE), _off(SHOW_TAIL), _off(SHOW_DRL_LOW), _off(SHOW_START),
+          _off(SHOW_TRUNK), _off(SHOW_POCKET), _off(SHOW_DOME), _off(SHOW_REVERSE), t(0)]
+  return tuple((round(i * SHOW_BEAT_S, 2), f) for i, f in enumerate(seq))
 
 
 SHOW_TIMELINE = _show_timeline()
 REVERSE_ON = SHOW_REVERSE   # ObdReverseLamp: the reverse lamps held lit, any gear
-SHOW_LEN_S = 19.4             # the show's end (AE 00 hands everything back) after its last frame at 19.0 s
+SHOW_LEN_S = round(SHOW_TIMELINE[-1][0] + 0.4, 2)   # the show's end (AE 00 hands everything back), just after its last frame
+SHOW_LOOP_S = 0.01            # the loop's pause while a show plays: a frame every beat, not one every beat + FAST_LOOP_S
 SHOW_START_WAIT_S = 15.0      # a show asked for and not started this long after (no dongle, not parked): dropped
 SHOW_INPUT_MAX_AGE_S = 0.15   # carState older than this stops the show (100 Hz; a loop with a request takes ~0.22 s and
                               # reads the newest message at its start): no new lamp lights on a P read before a shift
@@ -1391,7 +1394,8 @@ def run(ctl, loop_s=LOOP_S, fast_s=FAST_LOOP_S, make_sm=_make_sm):
       if ctl.stop_requested:
         break
       # fast while a turn-lamp session lasts too: its end (AE 00) must not wait a slow loop after the settings went off
-      time.sleep(fast_s if (ctl.turn_on or ctl.turn_lit or ctl.turn_session) else loop_s)
+      time.sleep(SHOW_LOOP_S if ctl.show_active else fast_s if (ctl.turn_on or ctl.turn_lit or ctl.turn_session)
+                 else loop_s)
   except Stop:
     pass
   finally:
