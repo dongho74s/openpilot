@@ -53,6 +53,7 @@ RFCOMM_CHANNEL = 1
 POCKET_ON = "AE1BFFFFFFFFFF"
 POCKET_OFF = "AE1B0000000000"
 END_CONTROL = "AE00"   # GMLAN: device control ends, the BCM drives its outputs itself again
+TESTER_PRESENT = "3E"  # GMLAN TesterPresent (the BCM answers 7E): keeps its device control alive, see TESTER_S
 SIDE_BITS = {"left": 0x30, "right": 0xC0}   # CPID 02 lamp bits: front + rear of one side
 FRONT_BITS = {"left": 0x10, "right": 0x40}
 NIGHT_BITS = 0x50                           # both front lamps
@@ -152,8 +153,8 @@ SHOW_START_WAIT_S = 15.0      # a show asked for and not started this long after
 SHOW_INPUT_MAX_AGE_S = 0.15   # carState older than this stops the show (100 Hz; a loop with a request takes ~0.22 s and
                               # reads the newest message at its start): no new lamp lights on a P read before a shift
 SHOW_FRAMES = tuple(dict.fromkeys(f for _, f in SHOW_TIMELINE))
-REQUESTS = tuple(dict.fromkeys((POCKET_ON, POCKET_OFF, END_CONTROL, *TURN_FRAMES, *TEST_FRAMES, *BEAM_FRAMES,
-                                *HOLD_FRAMES, TURN_RELEASE, REVERSE_ON, REVERSE_OFF, *SHOW_FRAMES)))
+REQUESTS = tuple(dict.fromkeys((POCKET_ON, POCKET_OFF, END_CONTROL, TESTER_PRESENT, *TURN_FRAMES, *TEST_FRAMES,
+                                *BEAM_FRAMES, *HOLD_FRAMES, TURN_RELEASE, REVERSE_ON, REVERSE_OFF, *SHOW_FRAMES)))
 # Adapter settings only; none of them puts a frame on the bus. ATRV reads the supply voltage (keeps the link busy).
 INIT = ("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATST19", "ATAT1", f"ATSH{BCM_TX:03X}", f"ATCRA{BCM_RX:03X}")
 AT_COMMANDS = ("ATZ", *INIT, "ATRV")
@@ -168,9 +169,14 @@ PARAMS_S = 1.0              # settings and IsOnroad are read at most this often
 KEEPALIVE_S = 10.0          # the RFCOMM link to this dongle idled out after 40-80 s on the Mac
 REFRESH_S = 2.0             # resend ON this often while it should be lit: 12/14 in the car night mode and the pocket
                             # lamps went dark between the old 60 s resends while the Mac panel's 2 s resends kept them.
-                            # The outputs latch when the tester just goes quiet (12/13), so something takes them back
-                            # now and then (the multipack's own BCM requests on the same port, or a BCM timeout): not
-                            # pinned down
+                            # Still resent with TesterPresent going: it lights them again if the BCM took them back anyway
+TESTER_S = 2.0              # TesterPresent this often while the BCM holds an output for us. 12/14 in the car, ON resent
+                            # every 2 s alone: the pocket lamps went dark ~1 s every ~6 s, and every ~11 s the BCM
+                            # answered 7F AE 78 first (taking them back up again); 3E every 2 s after one ON: lit all
+                            # along, every 3E answered 7E. The BCM times device control out without $3E (an $AE does not
+                            # restart that clock); the multipack sends 3E every 2 s too
+TESTER_GAP_S = 0.25         # during a lane-change flash, TesterPresent only this long or more before the next edge (one
+                            # request takes ~0.17 s over Bluetooth)
 RETRY_S = 15.0              # next connect attempt after a failure (the dongle may be held by another tool)
 BUSY_BACKOFF_S = 30.0       # the BCM answered 7F AE 78 (busy) only: leave the pocket lamps alone for a while
 RELEASE_GIVE_UP_S = 600.0   # offroad, keep trying to turn the lamps off this long (the dongle sleeps once the car is off)
@@ -565,6 +571,7 @@ class ObdControl:
     self.next_params = 0.0
     self.next_connect = self.next_keepalive = self.next_refresh = self.next_scan = 0.0
     self.busy_until = 0.0
+    self.next_tester = 0.0   # next TesterPresent while the BCM holds an output for us
     self.release_deadline = None
     self.is_traverse = None   # read once per drive, once CarParams is there
     self.last_want = None
@@ -782,6 +789,10 @@ class ObdControl:
     cloudlog.info(f"obd_control: dongle {cand}")
     self.link = link
 
+  def _bcm_held(self):
+    """An output is ours by device control ($AE) right now: the BCM times that out without TesterPresent."""
+    return bool(self.lit or self.rev_lit or self.night_sent or self.hb_lit or self.turn_lit or self.turn_held)
+
   def _request(self, payload, wait=2.0):
     self.requests += 1
     return self.link.request(payload, wait)
@@ -919,10 +930,26 @@ class ObdControl:
           self._after(t, self._request(POCKET_ON), on=True)
       if self.stop_requested:
         return self._publish()
-      if self.link is not None and not flashing and not (lean and self.requests > n0) and t >= self.next_keepalive:
-        self.requests += 1
-        self.link.cmd("ATRV")
-        self.next_keepalive = t + KEEPALIVE_S
+      held = self._bcm_held()
+      if not held:
+        self.next_tester = 0.0
+      elif not self.next_tester:
+        self.next_tester = t + TESTER_S   # the first one TESTER_S after device control began (the $AE starts the clock)
+      if self.link is not None and not (lean and self.requests > n0):
+        # Pocket lamps, night mode, the held high beam and the reverse lamps stay ours only with TesterPresent going.
+        # During a lane-change flash it goes out between edges, never within TESTER_GAP_S of the next one; during a
+        # fast high-beam or reverse blink (a second or two) not at all.
+        between = not flashing or (self.turn_side is not None and not self._rev_blinking()
+                                   and self.turn_next - t >= TESTER_GAP_S)
+        if held and between and t >= self.next_tester:
+          self.requests += 1
+          self.link.cmd(TESTER_PRESENT)   # answer not checked: a missed one is caught by the next (the BCM waits ~5 s)
+          self.next_tester = t + TESTER_S
+          self.next_keepalive = t + KEEPALIVE_S
+        elif not held and not flashing and t >= self.next_keepalive:
+          self.requests += 1
+          self.link.cmd("ATRV")
+          self.next_keepalive = t + KEEPALIVE_S
       if self.link is not None:
         self._drop_foreign_link(t)
     except (OSError, ValueError) as e:

@@ -185,10 +185,12 @@ def test_not_a_gm_still_turns_lamps_off(tmp_path):
 def test_keepalive_and_refresh(tmp_path):
   r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
   r.steps(60)
-  assert r.sent.count("ATRV") >= 60 // oc.KEEPALIVE_S - 1
   # 12/14 in the car the BCM let the pocket lamps go between the old 60 s resends: ON goes out every REFRESH_S
   assert 60 / oc.REFRESH_S - 1 <= r.sent.count(oc.POCKET_ON) <= 60 / oc.REFRESH_S + 1 and len(r.connects) == 1
-  assert set(r.sent) == {oc.POCKET_ON, "ATRV"}
+  # ... and with ON alone every 2 s they still went dark ~1 s every ~6 s: TesterPresent every TESTER_S keeps them, and
+  # keeps the link busy too (no ATRV while lit)
+  assert 60 / oc.TESTER_S - 2 <= r.sent.count(oc.TESTER_PRESENT) <= 60 / oc.TESTER_S + 1
+  assert set(r.sent) == {oc.POCKET_ON, oc.TESTER_PRESENT}
 
 
 def test_refresh_is_short_enough_for_the_bcm():
@@ -1429,10 +1431,61 @@ def test_one_request_per_step_while_lamps_are_held(tmp_path):
     assert len(r.waits) - n <= 1
   sent = [p for p, _ in r.waits[start:]]
   assert sent[:2] == [oc.NIGHT_ON, oc.POCKET_ON]   # in separate steps
-  r.ctl.next_keepalive = 0.0
+  r.ctl.next_keepalive, r.ctl.next_tester = 0.0, 1e-9   # both due: lamps held, so TesterPresent goes, alone
   n = len(r.waits)
   r.step(0.05, model(), car())
-  assert [p for p, _ in r.waits[n:]] == ["ATRV"]
+  assert [p for p, _ in r.waits[n:]] == [oc.TESTER_PRESENT]
+
+
+def test_tester_present_keeps_night_mode(tmp_path):
+  # 변태모드 alone (no pocket lamps): its steady frame is device control too, the BCM times it out the same way
+  r = night_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  assert ae(r) == [oc.NIGHT_ON]
+  n = len(r.sent)
+  for _ in range(int(20.0 / 0.05)):
+    k = len(r.waits)
+    r.step(0.05, model(), car())
+    assert len(r.waits) - k <= 1   # the lever is still read between requests
+  new = r.sent[n:]
+  assert 20.0 / oc.TESTER_S - 1 <= new.count(oc.TESTER_PRESENT) <= 20.0 / oc.TESTER_S + 1
+  assert set(new) == {oc.NIGHT_ON, oc.TESTER_PRESENT}
+
+
+def test_tester_present_between_lane_change_edges(tmp_path):
+  # Pocket lamps lit, then a long lane change: TesterPresent keeps going between the edges, never close to the next one
+  r = turn_rig(tmp_path, params={"ObdPocketLight": True})
+  r.step(1.0)
+  run_for(r, 3.0, model(), car())
+  assert r.lit and r.sent.count(oc.TESTER_PRESENT) >= 1
+  sent_at = []
+  for _ in range(int(8.0 / 0.05)):
+    k = len(r.waits)
+    t0 = r.t + 0.05
+    r.step(0.05, model("laneChangeLeft"), car())
+    new = [p for p, _ in r.waits[k:]]
+    assert len(new) <= 1
+    if new == [oc.TESTER_PRESENT]:
+      assert r.ctl.turn_next - t0 >= oc.TESTER_GAP_S
+      sent_at.append(t0)
+  assert r.ctl.turn_side == "left" and oc.TURN_ON["left"] in ae(r)   # it did flash
+  assert len(sent_at) >= 8.0 / oc.TESTER_S - 1
+  assert max(b - a for a, b in zip(sent_at, sent_at[1:], strict=False)) <= oc.TESTER_S + oc.BLINK_ON_S + oc.BLINK_OFF_S
+
+
+def test_no_tester_present_once_everything_is_handed_back(tmp_path):
+  r = night_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 5.0, model(), car())
+  assert r.sent.count(oc.TESTER_PRESENT) >= 1
+  r.params.v["ObdNightMode"] = False
+  run_for(r, 2.0, model(), car())
+  assert not r.ctl._bcm_held()
+  n = len(r.sent)
+  run_for(r, 25.0, model(), car())
+  assert oc.TESTER_PRESENT not in r.sent[n:]   # nothing held: the link is let go (or only kept alive with ATRV)
+  assert set(r.sent[n:]) <= {"ATRV"}
 
 
 def test_a_given_up_flash_keeps_night_mode_off_until_the_change_ends(tmp_path):
