@@ -799,6 +799,13 @@
             <input id="carrotReplayHudToggle" type="checkbox">
             <span id="carrotReplayHudToggleLabel">HUD</span>
           </label>
+          <!-- 하이빔 쏘기(설정 ObdHighBeamButton, 트래버스 OBD 동글): 설정이 켜져 있을 때만 보임 -->
+          <button id="btnObdHighBeam" class="carrot-stage__controlBtn carrot-stage__controlBtn--beam" type="button" hidden aria-label="하이빔 쏘기" title="하이빔 쏘기">
+            <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+              <path class="carrot-stage__beamLamp" d="M17 8c6 0 10 3.6 10 8s-4 8-10 8c-1.2 0-2-.8-2-2V10c0-1.2.8-2 2-2z"/>
+              <path class="carrot-stage__beamRays" d="M4 10h8M4 14h8M4 18h8M4 22h8"/>
+            </svg>
+          </button>
           <button id="btnWebSound" class="carrot-stage__controlBtn carrot-stage__controlBtn--sound" type="button" aria-label="Web sound">Sound</button>
           <button id="btnCarrotReplaySpeed" class="carrot-stage__controlBtn carrot-stage__controlBtn--replay-speed" type="button" aria-label="Replay speed" hidden>1×</button>
           <button id="btnDisplayModeCycle" class="carrot-stage__controlBtn carrot-stage__controlBtn--display" type="button" aria-label="Display mode">Normal</button>
@@ -1074,6 +1081,7 @@
   <script src="/js/realtime/vision_webgl2.js"></script>
   <script src="/js/realtime/drive_content_intro.js"></script>
   <script src="/js/realtime/home_drive.js"></script>
+  <script src="/js/pages/obd_high_beam.js"></script>
   <!-- 인트로 무대. 최초 1회만 쓰이며, 서버가 shouldShow 로 판단한다. -->
   <div class="intro" id="introDeck" hidden></div>
   <div class="intro-curtain" id="introCurtain"></div>

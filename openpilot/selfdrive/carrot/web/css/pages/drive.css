@@ -1243,3 +1243,70 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   animation: record-blink 1s steps(1, end) infinite;
 }
 
+
+
+/* High-beam flash button (setting ObdHighBeamButton, Traverse OBD dongle): top of the stage control stack, blue like
+   the cluster's high-beam telltale. Live drive only: hidden in replay. */
+.carrot-stage__controlBtn--beam {
+  order: 0;
+  height: 56px;
+  min-height: 56px;
+  flex-basis: 56px;
+  padding: 0;
+  border-color: color-mix(in srgb, #4d8dff 62%, rgba(255, 255, 255, 0.18));
+  background: color-mix(in srgb, #4d8dff 14%, var(--md-surface-cont-h));
+  color: #7fb0ff;
+}
+
+.carrot-stage__controlBtn--beam[hidden],
+.carrot-stage.is-replay .carrot-stage__controlBtn--beam {
+  display: none;
+}
+
+.carrot-stage__controlBtn--beam svg {
+  width: 32px;
+  height: 32px;
+}
+
+.carrot-stage__beamLamp {
+  fill: currentColor;
+}
+
+.carrot-stage__beamRays {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+.carrot-stage__controlBtn--beam.is-firing {
+  border-color: #8fb8ff;
+  background: #2f6fff;
+  color: #fff;
+  animation: carrot-beam-flash 0.75s ease-out 2;
+}
+
+.carrot-stage__controlBtn--beam.is-error {
+  animation: carrot-beam-shake 0.3s;
+}
+
+@keyframes carrot-beam-flash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(90, 150, 255, 0.9);
+  }
+  55% {
+    box-shadow: 0 0 22px 8px rgba(90, 150, 255, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(90, 150, 255, 0);
+  }
+}
+
+@keyframes carrot-beam-shake {
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}

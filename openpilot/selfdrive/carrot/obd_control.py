@@ -64,7 +64,10 @@ NIGHT_ON = turn_frame(NIGHT_BITS)
 TURN_FRAMES = tuple(turn_frame(b) for b in (0x30, 0xC0, 0x50, 0x70, 0xD0, 0x10, 0x40))
 # lamp test: one middle-pair bit (or all), alone or with night mode's front lamps
 TEST_FRAMES = tuple(turn_frame(n, b) for n in (0, NIGHT_BITS) for b in LAMP_TEST_BITS[1:])
-REQUESTS = (POCKET_ON, POCKET_OFF, END_CONTROL, *TURN_FRAMES, *TEST_FRAMES, TURN_RELEASE)
+HIGH_BEAM_BIT = 0x02        # CPID 02 middle pair: the high beam (12/14 in the car with ObdLampTest; lit only while the
+                            # headlights are on, and the cluster shows no high-beam telltale)
+BEAM_FRAMES = tuple(turn_frame(n, HIGH_BEAM_BIT) for n in (0, NIGHT_BITS))
+REQUESTS = (POCKET_ON, POCKET_OFF, END_CONTROL, *TURN_FRAMES, *TEST_FRAMES, *BEAM_FRAMES, TURN_RELEASE)
 # Adapter settings only; none of them puts a frame on the bus. ATRV reads the supply voltage (keeps the link busy).
 INIT = ("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATST19", "ATAT1", f"ATSH{BCM_TX:03X}", f"ATCRA{BCM_RX:03X}")
 AT_COMMANDS = ("ATZ", *INIT, "ATRV")
@@ -92,11 +95,16 @@ TURN_END_RETRY_S = 1.0      # an unconfirmed release ending a hold goes out agai
 TURN_RECONNECT_S = 2.0      # link lost onroad while a turn lamp may be held: connect again this soon
 TURN_END_FORCE_TRIES = 3    # release / hand-back refused this often in a row: end device control for everything anyway
 INPUT_MAX_AGE_S = 0.5       # modelV2 / carState older than this: no hold
+BEAM_FLASHES = 2            # one press of the Carrot web high-beam button flashes the high beam this often
+BEAM_ON_S = 0.40            # lit per flash (the stock flasher's timing; one request takes ~0.17 s over Bluetooth)
+BEAM_OFF_S = 0.35
+BEAM_PRESS_MAX_AGE_S = 2.0  # a press not started within this long is dropped (no link, lever, hazards, lane change)
 STATE_DIR = "/data/obd_control"
 LIT_PATH = STATE_DIR + "/pocket_lit"
 TURN_PATH = STATE_DIR + "/turn_held"
 ADDRESS_PATH = STATE_DIR + "/dongle_address"
 STATUS_PATH = "/dev/shm/obd-control.json"
+BEAM_PATH = "/dev/shm/obd-high-beam"   # carrot_server writes time.monotonic() of a high-beam button press here
 
 # Same rule as the Hyundai cluster hold (opendbc hyundaicanfd._blink_hold_change).
 HOLD_CROSS_NEAR_M = 1.0       # the target-side line came this close to the car centre ...
@@ -353,13 +361,15 @@ class LaneChangeHold:
 
 class ObdControl:
   def __init__(self, params, connect=rfcomm_connect, candidates=dongle_candidates, model=None, now=time.monotonic,
-               lit_path=LIT_PATH, address_path=ADDRESS_PATH, status_path=STATUS_PATH, turn_path=TURN_PATH):
+               lit_path=LIT_PATH, address_path=ADDRESS_PATH, status_path=STATUS_PATH, turn_path=TURN_PATH,
+               beam_path=BEAM_PATH):
     self.params = params
     self.connect = connect
     self.candidates = candidates
     self.model = model or (lambda: car_model(params))
     self.now = now
     self.lit_path, self.address_path, self.status_path, self.turn_path = lit_path, address_path, status_path, turn_path
+    self.beam_path = beam_path
     self.link = None
     self.lit_addr = _read_marker(self.lit_path)   # set when a crash or a reboot left lamps lit: the dongle they were lit through
     self.lit = self.lit_addr is not None
@@ -382,6 +392,12 @@ class ObdControl:
     self.test_on = 0            # lamp-test bits wanted (setting on, onroad, Traverse); lit only while parked
     self.test_fails = 0
     self.test_gave_up = False   # the BCM kept refusing this test bit: off until another number is picked
+    self.beam_on = False        # the Carrot web high-beam button is on (onroad, Traverse): presses are read
+    self.beam_seen = 0.0        # time.monotonic() of the last press read from beam_path
+    self.beam_press = None      # a fresh press not started yet (its time)
+    self.beam_left = 0          # high-beam flashes still to light for the press being flashed
+    self.beam_lit = False       # a high-beam ON went out and no frame without it was confirmed since
+    self.beam_was = False       # the last _turn was flashing the high beam
     self.md_fresh = False       # this step had fresh modelV2
     self.requests = 0           # link requests sent (one per step while turn lamps are held)
     self.pocket_off_done = False  # POCKET_OFF confirmed in this release; AE 00 still to go
@@ -446,17 +462,18 @@ class ObdControl:
 
   # --- inputs ----------------------------------------------------------------------------------------------------------
   def _want(self):
-    """(pocket lamps wanted on, car onroad, turn-signal hold on, night mode on, lamp-test bits). Lighting needs a
-    Traverse; releasing does not."""
+    """(pocket lamps wanted on, car onroad, turn-signal hold on, night mode on, lamp-test bits, high-beam button on).
+    Lighting needs a Traverse; releasing does not."""
     onroad = self.params.get_bool("IsOnroad")
     if not onroad:
       self.is_traverse = None
-      return False, False, False, False, 0
+      return False, False, False, False, 0, False
     pocket = self.params.get_bool("ObdPocketLight")
     turn = self.params.get_bool("ObdTurnSignalHold")
     night = self.params.get_bool("ObdNightMode")
     test = lamp_test_bits(self.params)
-    if (pocket or turn or night or test) and self.is_traverse is None:
+    beam = self.params.get_bool("ObdHighBeamButton")
+    if (pocket or turn or night or test or beam) and self.is_traverse is None:
       try:
         model = self.model()
       except Exception:
@@ -464,13 +481,13 @@ class ObdControl:
       if model:   # empty until card writes CarParams for this drive: ask again next time
         self.is_traverse = model == TRAVERSE
     ok = bool(self.is_traverse)
-    return pocket and ok, True, turn and ok, night and ok, test if ok else 0
+    return pocket and ok, True, turn and ok, night and ok, test if ok else 0, beam and ok
 
   def _read_inputs(self, t):
     self.inputs, self.next_params = self._want(), t + PARAMS_S
     test_was = self.test_on
-    self.onroad, self.hold_on, self.night_on, self.test_on = self.inputs[1:5]
-    self.turn_on = self.hold_on or self.night_on or bool(self.test_on)
+    self.onroad, self.hold_on, self.night_on, self.test_on, self.beam_on = self.inputs[1:6]
+    self.turn_on = self.hold_on or self.night_on or bool(self.test_on) or self.beam_on
     if not self.night_on:
       self.night_gave_up = False
     if self.test_on != test_was:
@@ -571,8 +588,9 @@ class ObdControl:
     t = self.now()
     if self.inputs is None or t >= self.next_params or self.turn_lit or self.turn_session:
       self._read_inputs(t)   # every step while a turn lamp is in play: turning it off must not wait a second
-    want, onroad, hold_on, night_on, test_on = self.inputs
-    turn_on = hold_on or night_on or bool(test_on)
+    want, onroad, hold_on, night_on, test_on, beam_on = self.inputs
+    turn_on = hold_on or night_on or bool(test_on) or beam_on
+    self._poll_beam(t)
     side = self.hold.update(md, cs) if hold_on else self.hold.reset()
     night = night_on and self._night_ok(cs)
     test = test_on if test_on and self._test_ok(cs) else 0
@@ -606,8 +624,8 @@ class ObdControl:
       self.next_keepalive = t + KEEPALIVE_S
       self.next_refresh = 0.0
       self.turn_next = 0.0
-      want, onroad, hold_on, night_on, test_on = self._read_inputs(t)   # connecting can take seconds: the latest state
-      turn_on = hold_on or night_on or bool(test_on)
+      want, onroad, hold_on, night_on, test_on, beam_on = self._read_inputs(t)   # connecting can take seconds: the latest
+      turn_on = hold_on or night_on or bool(test_on) or beam_on                    # state
       side, night, driver, test = None, False, True, 0   # inputs read before the connect: nothing new lights on them
       if not hold_on:
         self.hold.reset()
@@ -627,7 +645,7 @@ class ObdControl:
       # While turn lamps are held, carState is read between requests (the lever must not be missed): one per step.
       lean = self.turn_session or self.turn_lit
       want = self.inputs[0]
-      flashing = self.turn_session and self.turn_side is not None
+      flashing = self.turn_session and (self.turn_side is not None or bool(self.beam_left or self.beam_lit))
       # an owed turn hand-back (not just the AE 00 kept back for the pocket lamps): nothing new lights before it
       recovering = self.turn_held and not self.turn_session and not (self.bcm_owed and not self.full_owed)
       foreign = self.lit and self.lit_addr != self.saved_addr   # pocket lamps lit through a dongle not the saved one
@@ -658,7 +676,24 @@ class ObdControl:
       self._fail(t, str(e))
     return self._publish()
 
-  # --- turn lamps: turn-signal hold and night mode ----------------------------------------------------------------------
+  # --- turn lamps: turn-signal hold, night mode, lamp test, high-beam button ---------------------------------------------
+  def _poll_beam(self, t):
+    """Read a Carrot web high-beam press: carrot_server writes its time.monotonic() to beam_path (the same clock as
+    self.now on the device). Only a press newer than the last one read and younger than BEAM_PRESS_MAX_AGE_S counts,
+    so a file left from earlier in the drive (or before a restart) does nothing."""
+    if not self.beam_on:
+      self.beam_press = None
+      return
+    try:
+      with open(self.beam_path) as f:
+        v = float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+      return
+    if v > self.beam_seen:
+      self.beam_seen = v
+      if 0.0 <= t - v < BEAM_PRESS_MAX_AGE_S:
+        self.beam_press = v
+
   def _night_ok(self, cs):
     """Night mode may light now: fresh carState, the driver's lever and the hazards off, the BCM not refusing."""
     return not self.night_gave_up and not driver_signal(cs)
@@ -689,6 +724,21 @@ class ObdControl:
       side, night, test = None, False, 0
     if side is not None:
       test = 0   # the flash frames carry turn lamps only
+    beam_ok = side is None and not test and not driver and self.beam_on and self._may_light() and not self.turn_gave_up
+    if self.beam_press is not None:
+      if beam_ok:
+        self.beam_left, self.beam_press = BEAM_FLASHES, None
+        cloudlog.info("obd_control: high beam button")
+      elif t - self.beam_press >= BEAM_PRESS_MAX_AGE_S:
+        self.beam_press = None
+        cloudlog.info("obd_control: high beam press dropped (lever, hazards, lane change, lamp test or no carState)")
+    if not beam_ok:
+      self.beam_left = 0   # a lane change, the lever, the hazards or a lamp test: a lit high beam goes back with the
+                           # next frame (none of theirs carries it)
+    beam = beam_ok and bool(self.beam_left or self.beam_lit)
+    if self.beam_was and not beam:
+      self.turn_next = t   # cancelled (or over): the frame without the high beam, or the end, goes out at once
+    self.beam_was = beam
     if side != self.turn_side or night != self.turn_night or test != self.turn_test:
       self.turn_side, self.turn_night, self.turn_test = side, night, test
       self.night_sent = False
@@ -703,11 +753,11 @@ class ObdControl:
       # car), also before another bit or night mode alone lights: one lamp at a time.
       self._turn_end(t, full=True)
       return
-    if side is None and not steady:
+    if side is None and not steady and not beam:
       if self.turn_session or self.turn_lit:
         self._turn_end(t, full=driver)
       return
-    if side is None and self.night_sent:
+    if side is None and self.night_sent and not beam:
       return
     self.next_keepalive = t + KEEPALIVE_S   # the requests keep the link busy
     base = NIGHT_BITS if night else 0
@@ -717,7 +767,7 @@ class ObdControl:
       off = base & ~SIDE_BITS[side] if side is not None else base
       st = self._request(turn_frame(off), TURN_WAIT_S)
       if st == "ok":
-        self.flash_lit = False
+        self.flash_lit = self.beam_lit = False
         self.turn_lit = off != 0
         self.turn_release_fails = 0
         if side is None and not test:
@@ -734,6 +784,26 @@ class ObdControl:
       else:
         self.turn_next = t + TURN_RETRY_S
       return
+    if beam and self.beam_lit:
+      # High-beam flash OFF: the mask hands the high beam back to the BCM (the Mac panel's 02 0F0FFFFFFF <-> 0 blink
+      # flashed it this way); night mode's front lamps stay held.
+      st = self._request(turn_frame(base), TURN_WAIT_S)
+      if st == "ok":
+        self.beam_lit = False
+        self.turn_lit = base != 0
+        self.turn_release_fails = 0
+        if night:
+          self._night_done(t)
+        self.turn_next = t + (BEAM_OFF_S if self.beam_left else 0.0)
+        return
+      self.turn_release_fails += 1
+      self.error = f"BCM answer to high beam off: {st}"
+      if self.turn_release_fails >= TURN_END_FORCE_TRIES:
+        self.beam_left = 0
+        self._turn_end(t, force=True)   # stuck lit: end device control for everything
+      else:
+        self.turn_next = t + TURN_RETRY_S
+      return
     if not self.turn_session:
       if not self._mark_turn(self.link.address):
         self.error = "could not record the turn marker"
@@ -742,7 +812,7 @@ class ObdControl:
       self.turn_session = True
       self.turn_next = t   # the marker sync takes time: the first ON goes next step, on inputs read after it
       return
-    _, _, hold_on, night_on, test_on = self._read_inputs(t)   # settings and IsOnroad as of now before every ON
+    _, _, hold_on, night_on, test_on, beam_on = self._read_inputs(t)   # settings and IsOnroad as of now before every ON
     if side is not None and not hold_on or night and not night_on or test and test_on != test:
       self.turn_side, self.turn_night, self.turn_test = None, False, 0
       if not (hold_on and side is not None or night_on and night or test and test_on):
@@ -750,18 +820,33 @@ class ObdControl:
       else:
         self.turn_next = t   # what is still on (or the other test bit) goes out next step
       return
+    if beam and not beam_on:
+      self.beam_left = 0
+      self.turn_next = t   # the button was turned off (or the car): what is still on, or the end, goes out next step
+      return
     self.turn_lit = True   # sent: it may have taken even without a confirmation, so a release follows either way
     if side is not None:
       self.flash_lit = True
       st = self._request(turn_frame(base | SIDE_BITS[side]), TURN_WAIT_S)
       self.error = "" if st == "ok" else f"BCM answer to turn on: {st}"
+      if st == "ok":
+        self.beam_lit = False   # the flash frame leaves the middle pair to the BCM
       self.turn_next = t + BLINK_ON_S
+      return
+    if beam:
+      self.beam_lit = True   # sent: it may have taken even without a confirmation, so the OFF follows either way
+      self.beam_left -= 1
+      st = self._request(turn_frame(base, HIGH_BEAM_BIT), TURN_WAIT_S)
+      cloudlog.info(f"obd_control: high beam flash{' with night mode' if night else ''}: {st}")
+      self.error = "" if st == "ok" else f"BCM answer to high beam: {st}"
+      self.turn_next = t + BEAM_ON_S
       return
     self.test_sent = self.test_sent or test   # sent: it may have taken even without a confirmation
     st = self._request(turn_frame(base, test), TURN_WAIT_S)
     if test:
       cloudlog.info(f"obd_control: lamp test 0x{test:02X}{' with night mode' if night else ''}: {st}")
     if st == "ok":
+      self.beam_lit = False   # the steady frame carries no high-beam flash
       self._night_done(t)
       self.test_fails = 0
     elif test:
@@ -792,6 +877,7 @@ class ObdControl:
     they count as unconfirmed and are lit again after a fresh settings check."""
     self.turn_session = False
     self.turn_side, self.turn_night, self.turn_test = None, False, 0
+    self.beam_left = 0
     if self.turn_held and self.turn_addr != self.link.address:
       self.error = "turn marker names another dongle"
       self.turn_next = t + TURN_END_RETRY_S
@@ -810,7 +896,7 @@ class ObdControl:
       if st == "ok":
         # The mask is off: nothing is held any more. The marker stays until AE 00 is confirmed (whether the mask
         # alone gives the lamps back to the BCM is not checked in the car).
-        self.turn_lit = self.flash_lit = self.night_sent = False
+        self.turn_lit = self.flash_lit = self.night_sent = self.beam_lit = False
         self.turn_release_fails = 0
         if keep_pocket:
           self.bcm_owed, self.turn_end_fails, self.error = True, 0, ""
@@ -840,7 +926,7 @@ class ObdControl:
 
   def _turn_done(self, t):
     if not self.turn_held or self._mark_turn(None):
-      self.turn_lit = self.flash_lit = self.night_sent = False
+      self.turn_lit = self.flash_lit = self.night_sent = self.beam_lit = False
       self.turn_end_fails = self.turn_release_fails = 0
       self.error = ""
     else:
@@ -874,7 +960,7 @@ class ObdControl:
         self._turn_done(t)   # AE 00 handed the turn lamps back as well
       elif st == "ok" and self.turn_session:
         # AE 00 let the held turn lamps go too: light them again (the marker stays for this session)
-        self.turn_lit = self.flash_lit = self.night_sent = False
+        self.turn_lit = self.flash_lit = self.night_sent = self.beam_lit = False
         self.turn_next = t
       if st == "ok" and self._mark(None):
         self.pocket_off_done = False
@@ -919,7 +1005,8 @@ class ObdControl:
   def _publish(self):
     status = {"state": self.state, "lit": self.lit, "connected": self.link is not None, "error": self.error,
               "turn": self.turn_side, "night": self.turn_night, "test": self.turn_test, "turn_lit": self.turn_lit,
-              "turn_held": self.turn_held, "test_gave_up": self.test_gave_up, "night_gave_up": self.night_gave_up}
+              "turn_held": self.turn_held, "test_gave_up": self.test_gave_up, "night_gave_up": self.night_gave_up,
+              "beam": bool(self.beam_left or self.beam_lit)}
     if status != self._status:
       self._status = status
       try:

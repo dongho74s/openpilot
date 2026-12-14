@@ -15,7 +15,7 @@ ADDR = "13:E0:2F:8D:4A:FB"
 class FakeParams:
   def __init__(self, **values):
     self.v = {"IsOnroad": False, "ObdPocketLight": False, "ObdTurnSignalHold": False, "ObdNightMode": False,
-              "ObdLampTest": 0}
+              "ObdLampTest": 0, "ObdHighBeamButton": False}
     self.v.update(values)
 
   def get_bool(self, k):
@@ -96,7 +96,9 @@ class Rig:
     self.brand_value = brand
     self.ctl = oc.ObdControl(self.params, connect=self._connect, candidates=self._candidates, model=self._brand,
                              now=lambda: self.t, lit_path=self.lit_path, address_path=self.address_path,
-                             status_path=str(tmp_path / "status.json"), turn_path=self.turn_path)
+                             status_path=str(tmp_path / "status.json"), turn_path=self.turn_path,
+                             beam_path=str(tmp_path / "beam"))
+    self.beam_path = str(tmp_path / "beam")
 
   def _brand(self):
     self.brand_calls += 1
@@ -441,6 +443,9 @@ def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypa
   assert pc.obd_control(True, FakeParams(ObdLampTest=3), gm)
   assert not pc.obd_control(True, FakeParams(ObdLampTest=3), hyundai)
   assert not pc.obd_control(False, FakeParams(ObdLampTest=3), gm)
+  assert pc.obd_control(True, FakeParams(ObdHighBeamButton=True), gm)
+  assert not pc.obd_control(True, FakeParams(ObdHighBeamButton=True), hyundai)
+  assert not pc.obd_control(False, FakeParams(ObdHighBeamButton=True), gm)
   assert not pc.obd_control(False, on, gm)
   assert not pc.obd_control(False, turn, gm)
   assert not pc.obd_control(True, on, hyundai)
@@ -1696,3 +1701,216 @@ def test_a_refused_flash_end_does_not_give_up_the_test_bit(tmp_path):
   r.answers.clear()
   run_for(r, 1.0, model(), car(**P))
   assert "AE020000010100" in r.sent
+
+
+# --- Carrot web high-beam button ----------------------------------------------------------------------------------------
+
+def beam_rig(tmp_path, **kw):
+  params = dict(IsOnroad=True, ObdHighBeamButton=True)
+  params.update(kw.pop("params", {}))
+  return Rig(tmp_path, **kw, **params)
+
+
+def press(r, at=None):
+  oc._write_file(r.beam_path, f"{r.t if at is None else at:.3f}\n")
+
+
+def flashes(r, start=0):
+  return [p for p in ae(r, start) if p in oc.BEAM_FRAMES]
+
+
+def test_high_beam_frames_are_allowed():
+  assert oc.BEAM_FRAMES == ("AE020000020200", "AE025050020200")
+  assert all(f in oc.REQUESTS for f in oc.BEAM_FRAMES)
+
+
+def test_button_on_keeps_the_link_and_the_fast_loop(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  assert r.ctl.turn_on and r.ctl.beam_on and len(r.connects) == 1 and ae(r) == []   # nothing lit until a press
+  run_for(r, 5.0, model(), car())
+  assert ae(r) == [] and r.ctl._keep_link()
+
+
+def test_a_press_flashes_the_high_beam_twice_then_hands_back(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  run_for(r, 3.0, model(), car())
+  assert ae(r) == ["AE020000020200", oc.TURN_RELEASE, "AE020000020200", oc.TURN_RELEASE, oc.TURN_RELEASE,
+                   oc.END_CONTROL]
+  assert not r.turn_held and not r.ctl.beam_lit and r.ctl.beam_left == 0
+  run_for(r, 5.0, model(), car())
+  assert len(flashes(r)) == 2   # one press, one pair
+
+
+def test_flash_timing(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  times = []
+  for _ in range(60):
+    n = len(r.sent)
+    r.step(0.05, model(), car())
+    times += [(round(r.t, 2), p) for p in r.sent[n:] if p.startswith("AE")]
+  on = [t for t, p in times if p == "AE020000020200"]
+  off = [t for t, p in times if p == oc.TURN_RELEASE]
+  assert len(on) == 2 and off[0] - on[0] == pytest.approx(oc.BEAM_ON_S, abs=0.06)
+  assert on[1] - off[0] == pytest.approx(oc.BEAM_OFF_S, abs=0.06)
+
+
+def test_night_mode_stays_lit_through_a_flash(tmp_path):
+  r = beam_rig(tmp_path, params=dict(ObdNightMode=True))
+  r.step(1.0)
+  run_for(r, 0.3, model(), car())
+  assert ae(r) == [oc.NIGHT_ON]
+  n = len(r.sent)
+  press(r)
+  run_for(r, 1.6, model(), car())
+  assert ae(r, n) == ["AE025050020200", oc.NIGHT_ON, "AE025050020200", oc.NIGHT_ON]
+  assert r.ctl.night_sent and r.turn_held and oc.END_CONTROL not in r.sent[n:]
+
+
+def test_pocket_lamps_stay_lit_after_a_flash(tmp_path):
+  r = beam_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.3, model(), car())
+  n = len(r.sent)
+  press(r)
+  run_for(r, 2.0, model(), car())
+  assert flashes(r, n) == ["AE020000020200"] * 2
+  assert oc.END_CONTROL not in r.sent[n:] and r.lit and r.ctl.bcm_owed   # handed back with the mask, pocket kept
+
+
+@pytest.mark.parametrize("at", [-2.5, -100.0])
+def test_old_presses_do_nothing(tmp_path, at):
+  r = beam_rig(tmp_path)
+  press(r, at=r.t + at)   # left from earlier in the drive or before a restart
+  r.step(1.0)
+  run_for(r, 3.0, model(), car())
+  assert flashes(r) == []
+
+
+def test_the_same_press_flashes_once(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  run_for(r, 1.0, model(), car())
+  oc._write_file(r.beam_path, open(r.beam_path).read())   # rewritten with the same time
+  run_for(r, 3.0, model(), car())
+  assert len(flashes(r)) == 2
+
+
+def test_a_second_press_flashes_again(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  run_for(r, 3.0, model(), car())
+  press(r)
+  run_for(r, 3.0, model(), car())
+  assert len(flashes(r)) == 4
+
+
+def test_button_off_ignores_presses(tmp_path):
+  r = beam_rig(tmp_path, params=dict(ObdHighBeamButton=False, ObdTurnSignalHold=True))
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  run_for(r, 3.0, model(), car())
+  assert flashes(r) == []
+
+
+def test_not_a_traverse_never_flashes(tmp_path):
+  r = beam_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+  r.step(1.0)
+  press(r)
+  run_for(r, 3.0, model(), car())
+  assert r.sent == [] and r.connects == []
+
+
+@pytest.mark.parametrize("cs", [car(left=True), car(hazard=True), car(lamps=False), None])
+def test_no_flash_while_the_lever_or_hazards_are_on_or_unknown(tmp_path, cs):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  run_for(r, oc.BEAM_PRESS_MAX_AGE_S + 0.1, model(), cs)
+  assert flashes(r) == [] and r.ctl.beam_press is None   # dropped once too old
+  run_for(r, 1.5, model(), car())
+  assert flashes(r) == []
+
+
+def test_a_press_waits_briefly_for_the_lever(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  run_for(r, 0.5, model(), car(left=True))
+  run_for(r, 2.0, model(), car())
+  assert len(flashes(r)) == 2
+
+
+def test_the_lever_mid_flash_hands_everything_back(tmp_path):
+  r = beam_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.3, model(), car())
+  n = len(r.sent)
+  press(r)
+  run_for(r, 0.1, model(), car())
+  assert flashes(r, n) == ["AE020000020200"]
+  run_for(r, 0.3, model(), car(left=True))
+  assert ae(r, n)[1:3] == [oc.TURN_RELEASE, oc.END_CONTROL]   # the lever needs the lamps: device control ends
+  run_for(r, 2.0, model(), car(left=True))
+  assert flashes(r, n) == ["AE020000020200"] and not r.ctl.beam_lit
+
+
+def test_a_lane_change_flash_takes_over(tmp_path):
+  r = beam_rig(tmp_path, params=dict(ObdTurnSignalHold=True))
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  n = len(r.sent)
+  press(r)
+  run_for(r, 0.1, model(), car())
+  assert flashes(r, n) == ["AE020000020200"]
+  run_for(r, 2.0, model("laneChangeLeft"), car())
+  assert flashes(r, n) == ["AE020000020200"] and oc.TURN_ON["left"] in r.sent[n:]   # the flash frame drops the beam
+  assert not r.ctl.beam_lit
+
+
+def test_turning_the_button_off_mid_flash_ends_it(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  n = len(r.sent)
+  press(r)
+  run_for(r, 0.1, model(), car())
+  r.params.v["ObdHighBeamButton"] = False
+  run_for(r, 2.0, model(), car())
+  assert flashes(r, n) == ["AE020000020200"] and oc.END_CONTROL in r.sent[n:] and not r.turn_held
+
+
+def test_a_refused_off_retries_then_ends_control(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  r.answers[oc.TURN_RELEASE] = "refused"
+  press(r)
+  run_for(r, 3.0, model(), car())
+  assert flashes(r) == ["AE020000020200"]   # no second flash while the first will not go off
+  assert oc.END_CONTROL in r.sent and r.ctl.beam_left == 0
+
+
+def test_status_shows_a_flash(tmp_path):
+  r = beam_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  press(r)
+  st = r.step(0.05, model(), car())
+  st = r.step(0.05, model(), car())
+  assert st["beam"] is True
+  run_for(r, 3.0, model(), car())
+  assert r.step(0.05, model(), car())["beam"] is False

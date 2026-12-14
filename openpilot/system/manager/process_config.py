@@ -180,7 +180,8 @@ def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
   # Runs onroad on a Traverse while a setting is on, and afterwards until the lamps it drove are confirmed handed back.
   from openpilot.selfdrive.carrot.obd_control import LIT_PATH, TRAVERSE, TURN_PATH
   traverse = started and getattr(CP, "carFingerprint", "") == TRAVERSE
-  wanted = traverse and (any(params.get_bool(k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode")) or
+  wanted = traverse and (any(params.get_bool(k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
+                                                          "ObdHighBeamButton")) or
                          params.get_int("ObdLampTest") > 0)
   return wanted or os.path.isfile(LIT_PATH) or os.path.isfile(TURN_PATH)
 

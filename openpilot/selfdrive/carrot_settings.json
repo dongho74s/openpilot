@@ -750,6 +750,15 @@
           ]
         },
         {
+          "id": "OBD_BEAM",
+          "ko": "하이빔",
+          "en": "High beam",
+          "zh": "远光灯",
+          "params": [
+            "ObdHighBeamButton"
+          ]
+        },
+        {
           "id": "OBD_TEST",
           "ko": "등 시험",
           "en": "Lamp test",
@@ -837,6 +846,38 @@
       "cgroup": "OBD控制",
       "ctitle": "夜间模式：前转向灯常亮（Traverse）",
       "cdescr": "开启后两个前转向灯保持常亮。拨杆转向灯或危险警示灯打开期间，灯交还给车辆照常闪烁，关闭后再次常亮。变道转向灯保持闪烁期间，只保持另一侧前灯常亮。车辆熄火（离线）时此设置自动关闭，灯也熄灭。comma 通过插在 OBD 接口的蓝牙 OBD 适配器向车身控制模块（BCM）发送指令。仅在识别为 Traverse 时工作；开启后车辆通电期间 comma 一直占用适配器，手机或 Mac 的 OBD 应用无法连接。转向灯常亮可能不符合当地灯光法规。无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle"
+    },
+    {
+      "group": "OBD제어",
+      "name": "ObdHighBeamButton",
+      "title": "하이빔 쏘기 버튼 (트래버스)",
+      "descr": "켜면 당근웹 주행 화면 오른쪽 아래에 하이빔 버튼이 생깁니다. 누르면 하이빔을 두 번 번쩍입니다(한 번에 약 0.4초). OBD 포트에 꽂은 블루투스 OBD 동글로 차체 모듈(BCM)에 등 명령을 보내며, 전조등이 켜져 있을 때만 하이빔이 들어옵니다(차의 동작). 계기판 하이빔 표시는 안 뜹니다. 깜빡이나 비상등이 켜져 있거나, 콤마가 차로 변경 깜빡이를 유지하는 중이거나, 등 비트 시험 중이면 쏘지 않고, 누른 뒤 2초 안에 쏠 수 없으면 버립니다. 번쩍이는 중에 깜빡이를 켜면 바로 멈춥니다. 시동이 켜져 있고 동글이 연결돼 있어야 하며, 원격 접속(클라우드)으로 연 당근웹에서는 버튼이 동작하지 않습니다. 이 설정을 켜 두면 동글을 주행 내내 연결해 둡니다. 트래버스에서만 확인했습니다. 재부팅 없이 약 1초 안에 적용됩니다.",
+      "egroup": "OBD",
+      "etitle": "High-beam flash button (Traverse)",
+      "edescr": "Adds a high-beam button at the bottom right of the Carrot web drive screen. A press flashes the high beams twice (about 0.4 s each). The comma sends the lamp command to the body control module (BCM) through a Bluetooth OBD dongle in the OBD port; the high beams light only while the headlights are on (the car's own rule), and the cluster shows no high-beam telltale. It does not flash while the turn-signal lever or the hazards are on, while the comma holds a lane-change signal, or during the lamp bit test, and a press that cannot go out within 2 s is dropped. Turning a signal on during a flash stops it at once. The car must be on and the dongle connected; the button does not work in Carrot web opened through remote access (cloud). While this setting is on, the dongle stays connected for the whole drive. Checked on the Traverse only. Applies within about 1 s without a reboot.",
+      "cgroup": "OBD控制",
+      "ctitle": "远光灯闪烁按钮（Traverse）",
+      "cdescr": "开启后在 Carrot 网页驾驶画面右下角显示远光按钮。按一下远光灯闪两次（每次约 0.4 秒）。comma 通过插在 OBD 接口的蓝牙 OBD 适配器向车身控制模块（BCM）发送灯光指令；只有前大灯打开时远光才会亮（车辆本身的规则），仪表不显示远光指示。转向灯拨杆或危险警示灯打开、comma 正在保持变道转向灯、或灯光位测试期间不会闪烁，按下后 2 秒内无法发出的请求会被丢弃。闪烁中打开转向灯会立即停止。需要车辆通电且适配器已连接；通过远程访问（云端）打开的 Carrot 网页中按钮不起作用。开启此设置期间整个行程保持适配器连接。仅在 Traverse 上验证。无需重启，约 1 秒内生效。",
       "hidden_brands": [
         "body",
         "chrysler",

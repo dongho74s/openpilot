@@ -1,0 +1,84 @@
+import asyncio
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+
+class FakeParams:
+  values = {}
+
+  def get_bool(self, k):
+    return bool(self.values.get(k))
+
+
+def load(monkeypatch):
+  root = Path(__file__).resolve().parents[4]
+  package = ModuleType("openpilot.selfdrive.carrot.server.features")   # not the package __init__ (BlueZ, D-Bus)
+  package.__path__ = [str(root / "selfdrive/carrot/server/features")]
+  monkeypatch.setitem(sys.modules, package.__name__, package)
+  from openpilot.selfdrive.carrot.server.features import obd_high_beam as api
+  return api
+
+
+@pytest.fixture
+def feature(monkeypatch, tmp_path):
+  api = load(monkeypatch)
+  FakeParams.values = {"ObdHighBeamButton": True, "IsOnroad": True}
+  monkeypatch.setattr(api, "_params", FakeParams)
+  beam, status = tmp_path / "beam", tmp_path / "status.json"
+  status.write_text(json.dumps({"connected": True}))
+  monkeypatch.setattr(api, "BEAM_PATH", str(beam))
+  monkeypatch.setattr(api, "STATUS_PATH", str(status))
+  monkeypatch.setattr(api.write_press, "__defaults__", (str(beam), lambda: 1234.5))
+  monkeypatch.setattr(api._status, "__defaults__", (str(status),))
+  app = web.Application()
+  api.register(app)
+  return app, beam, status
+
+
+def post(app):
+  async def run():
+    async with TestClient(TestServer(app)) as client:
+      r = await client.post("/api/obd/high_beam", json={})
+      return r.status, await r.json()
+  return asyncio.run(run())
+
+
+def test_a_press_is_passed_on_with_the_monotonic_time(feature):
+  app, beam, _ = feature
+  assert post(app) == (200, {"ok": True})
+  assert beam.read_text() == "1234.500\n"
+
+
+@pytest.mark.parametrize("change, code", [({"ObdHighBeamButton": False}, "obd_high_beam_off"),
+                                          ({"IsOnroad": False}, "obd_high_beam_offroad")])
+def test_refused_when_the_button_or_the_car_is_off(feature, change, code):
+  app, beam, _ = feature
+  FakeParams.values.update(change)
+  status, body = post(app)
+  assert status == 409 and body["error_code"] == code and not beam.exists()
+
+
+@pytest.mark.parametrize("text", [json.dumps({"connected": False}), "", "not json", "[]"])
+def test_refused_without_a_connected_dongle(feature, text):
+  app, beam, status_path = feature
+  status_path.write_text(text)
+  status, body = post(app)
+  assert status == 409 and body["error_code"] == "obd_high_beam_no_dongle" and not beam.exists()
+
+
+def test_paths_match_obd_control(monkeypatch):
+  from openpilot.selfdrive.carrot import obd_control as oc
+  api = load(monkeypatch)
+  assert api.BEAM_PATH == oc.BEAM_PATH and api.STATUS_PATH == oc.STATUS_PATH
+
+
+def test_remote_tunnel_cannot_press_or_turn_it_on():
+  from openpilot.selfdrive.carrot.server import remote_gate
+  assert not any(path == "/api/obd/high_beam" for _, path in remote_gate.REMOTE_ROUTES)   # default deny
+  assert "ObdHighBeamButton" in remote_gate.REMOTE_DENY_WRITE_PARAMS

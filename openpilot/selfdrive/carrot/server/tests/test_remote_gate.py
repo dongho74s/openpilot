@@ -754,8 +754,8 @@ CONTROL_AND_MONITORING_KEYS = (
   # / pedal long setup, cluster fault hiding, auto-stop button presses, camera and live model switching.
   "AutoCruiseControl", "SoftHoldOnCancel", "MuteDoor", "MuteSeatbelt", "HyundaiCameraSCC", "CanfdHDA2", "IsLdwsCar",
   "CanfdDebug", "BoltPedalLongMode", "UseWideCamera", "AutoStopOff", "InternalModelLiveSwitch",
-  # the parked OBD lamp test lights brake / reverse lamps through the BCM
-  "ObdLampTest",
+  # the parked OBD lamp test lights brake / reverse lamps through the BCM; the high-beam button flashes the high beam
+  "ObdLampTest", "ObdHighBeamButton",
 )
 
 

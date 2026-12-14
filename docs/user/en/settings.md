@@ -276,7 +276,7 @@ The current `carrot_settings.json` contains **225 parameters**. The driver-monit
 | Vehicle and hardware | 21 | Hyundai/Kia, CAN FD/HDA, radar, driver monitoring, vehicle assistance, device hardware |
 | Display | 36 | Information, path, brightness/on-road view, external HUD |
 | System | 15 | Recording/power, camera, driving model, network/map, sound, software |
-| OBD control | 4 | Interior lights, turn signals, lamp test (GM only) |
+| OBD control | 5 | Interior lights, turn signals, high beam, lamp test (GM only) |
 
 ## Driving control
 
@@ -738,13 +738,14 @@ Experimental DM switches to standard monitoring for 20 seconds only when moving 
 
 ## OBD control
 
-Settings that send commands to the car's body control module (BCM) through a Bluetooth OBD dongle in the OBD port (an ELM327 such as the iCarPro). For now it holds interior-light and turn-signal settings checked on the Traverse and a lamp test for finding the high beam, and the category is hidden on cars other than GM. All the settings share one dongle link.
+Settings that send commands to the car's body control module (BCM) through a Bluetooth OBD dongle in the OBD port (an ELM327 such as the iCarPro). For now it holds interior-light and turn-signal settings checked on the Traverse, the Carrot web high-beam flash button and a lamp test for finding the high beam, and the category is hidden on cars other than GM. All the settings share one dongle link.
 
 | Group | Parameter | Purpose |
 |---|---|---|
 | Interior lights | `ObdPocketLight` | Keep the door-pocket and storage lamps at full brightness while the car is on |
 | Turn signals | `ObdTurnSignalHold` | Keep the turn signal flashing to the end of a comma lane change even when the lever's signal stops first |
 | Turn signals | `ObdNightMode` | Night mode: keep both front turn lamps lit (handed back for the lever and hazards, turns itself off when the car is turned off) |
+| High beam | `ObdHighBeamButton` | Show a high-beam button on the Carrot web drive screen (a press flashes the high beams twice, only with the headlights on) |
 | Lamp test | `ObdLampTest` | Light one bit at a time of the BCM command group that holds the high beam, upper brake lamp and reverse lamps (in P at a standstill only, back to 0 when the car is turned off) |
 
 - **Keep pocket lamps on (Traverse)** (`ObdPocketLight`, `0/1`, default `0`, 2026-12-13): on a Traverse, while the car is on, the comma sends the diagnostic command `AE 1B FF FF FF FF FF` (door-pocket and storage lamps, full brightness) to the BCM through the dongle and resends it every 2 seconds, because the BCM lets a held output go by itself after a few seconds without a diagnostic request (12/14 in the car the pocket lamps and night mode went dark between the old one-minute resends; 2 s from 2026-12-14). It does not light them unless the car is identified as a Traverse (`CHEVROLET_TRAVERSE`), since another GM's BCM may map these commands elsewhere (from 2026-12-13; before that any GM). Lamps left lit are turned off on any car.
@@ -772,6 +773,13 @@ Settings that send commands to the car's body control module (BCM) through a Blu
   - Before lighting it writes the same `/data/obd_control/turn_held` marker as the hold, removed only once the BCM confirms the hand-back at the end; if the comma dies or the link drops with the lamps lit, they are handed back as soon as it is connected again. While it is on, the comma holds the dongle the whole time the car is on.
   - Steadily lit turn lamps may not meet local lighting rules.
   - Not yet checked: whether `0x50` (both fronts only) takes in the car (only one side front+rear, `0x30`/`0xC0`, was used in the car so far), and whether the hand-back on a lever press beats the first flash (it takes about 0.1-0.2 s).
+- **High-beam flash button (Traverse)** (`ObdHighBeamButton`, `0/1`, default `0`, 2026-12-14): adds a button shaped like the high-beam telltale at the bottom right of the Carrot web drive screen. A press makes the comma flash the high beams twice through the dongle (about 0.4 s on, 0.35 s off).
+  - It lights with `AE 02 00 00 02 02 00` (bit `0x02` of the CPID 02 middle pair, found to be the high beam with `ObdLampTest` 2 in the car on 12/14) and hands it back with `AE 02 00 00 00 00 00`. With night mode on, the front turn lamps go in the same frames (`AE 02 50 50 02 02 00` <-> `AE 02 50 50 00 00 00`) so they stay lit through the flash. After the flashes, with no other lamp held, device control ends (`AE 00`; held back while the pocket lamps are on, to keep them).
+  - The high beams light only while the headlights are on (the car's own rule). The lamp is driven directly, so the cluster shows no high-beam telltale.
+  - It does not flash while the lever's signal or the hazards are on, when carState is missing, while the comma holds a lane-change signal, or during the lamp bit test; a press that cannot go out within 2 s is dropped. The lever or the hazards during a flash hand the lamps back at once (as far as `AE 00`), and a lane-change signal takes over. If the BCM refuses the high-beam off three times in a row, device control ends and the rest is not flashed.
+  - The car must be on and the dongle connected. With no dongle, or with the car or the setting off, the button shakes and says why. In Carrot web opened through remote access (the cloud tunnel) the button does nothing and the setting cannot be changed (it works on the comma's own or Tailscale address).
+  - While the setting is on, the dongle stays connected for the whole drive and carState is read 20 times a second (the first flash about 0.1 s after a press). The Carrot web server leaves the press as a time in `/dev/shm/obd-high-beam` and `obd_control` reads it.
+  - Not yet checked: the button's flashes and their timing in the car, whether the hand-back frame (`AE 02 00 00 00 00 00`) alone turns the high beam off (it did in the Mac app's blink tests), and use while driving.
 - **Lamp bit test: find the high beam (Traverse)** (`ObdLampTest`, `0-9`, default `0`, 2026-12-14): a test for finding the BCM bit that lights the high beam alone. In the 12/13 Mac app tests `AE 02 00 00 FF FF 00` (CPID 02 middle pair, bytes 2-3) lit the high beam, the upper brake lamp and the reverse lamps together; which bit is which is not known yet.
   - `1-8` lights that one bit (`0x01`, `0x02`, `0x04`, `0x08`, `0x10`, `0x20`, `0x40`, `0x80`) alone. The command is `AE 02 00 00 bb bb 00` (taking byte 2 as select and byte 3 as light, the same bit goes in both). `9` lights all eight with `FF FF`, to check the combination seen so far still comes up. `0` turns it off.
   - Picking another number first lets the lit bit go (`AE 02 00 00 00 00 00`) and lights the new bit only once the end of device control (`AE 00`) is confirmed, so only one lamp is lit at a time (takes about 1 s). Turning it off always goes as far as `AE 00` too. Pocket lamps that are on go off with `AE 00` and are lit again.
