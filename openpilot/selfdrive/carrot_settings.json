@@ -759,6 +759,15 @@
           ]
         },
         {
+          "id": "OBD_REVERSE",
+          "ko": "후진등",
+          "en": "Reverse lamps",
+          "zh": "倒车灯",
+          "params": [
+            "ObdReverseLamp"
+          ]
+        },
+        {
           "id": "OBD_SHOW",
           "ko": "라이트쇼",
           "en": "Light show",
@@ -887,6 +896,38 @@
       "cgroup": "OBD控制",
       "ctitle": "远光灯闪烁按钮（Traverse）",
       "cdescr": "开启后在 Carrot 网页驾驶画面右下角显示远光按钮。按一下远光灯闪两次（每次约 0.4 秒）。comma 通过插在 OBD 接口的蓝牙 OBD 适配器向车身控制模块（BCM）发送灯光指令；只有前大灯打开时远光才会亮（车辆本身的规则），仪表不显示远光指示。转向灯拨杆或危险警示灯打开、comma 正在保持变道转向灯、或灯光位测试期间不会闪烁，按下后 2 秒内无法发出的请求会被丢弃。闪烁中打开转向灯会立即停止。需要车辆通电且适配器已连接；通过远程访问（云端）打开的 Carrot 网页中也可使用。开启此设置期间整个行程保持适配器连接。仅在 Traverse 上验证。无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle"
+    },
+    {
+      "group": "OBD제어",
+      "name": "ObdReverseLamp",
+      "title": "후진등 켜 두기 (트래버스)",
+      "descr": "켜면 P단에 서 있는 동안 후진등을 켜 둡니다(2초마다 다시 보냄). 끄거나, P에서 빼거나, 움직이거나, 시동을 끄면 제어 끝내기(AE 00)로 후진등을 차에 돌려줍니다. 후진(R)에서는 차가 원래대로 후진등을 켭니다. 앞으로 가는데 후진등이 켜져 있으면 다른 차가 후진하는 줄 알 수 있어서 P에서만 켭니다. 다시 P에 서면 다시 켜집니다. 제어를 끝낼 때 포켓등·변태모드도 잠깐 꺼졌다가 바로 다시 켜집니다. 시동을 끄면 이 설정도 꺼집니다. 원격 접속(클라우드)으로 연 당근웹에서도 켜고 끌 수 있습니다. 명령은 12/12~13 실차에서 후진등이 켜지는 걸 확인한 AE 2A FF FF FF FF FF입니다. OBD 포트의 블루투스 OBD 동글로 차체 모듈(BCM)에 보내고, 차가 트래버스로 확인될 때만 동작합니다. 재부팅 없이 약 1초 안에 적용됩니다.",
+      "egroup": "OBD",
+      "etitle": "Keep reverse lamps on (Traverse)",
+      "edescr": "Keeps the reverse lamps lit while the car stands in P (resent every 2 s). Turning it off, leaving P, moving or turning the car off hands them back with end of device control (AE 00). In R the car lights them itself as usual. They light only in P because reverse lamps lit while driving forward tell others the car is backing up. Back in P they light again. Ending device control also lets the pocket lamps and night mode go for a moment; they light again at once. Turning the car off also turns this off. It can also be switched from Carrot web opened through remote access (cloud). The command is AE 2A FF FF FF FF FF, seen to light the reverse lamps in the car on 12/12-13, sent to the body control module (BCM) through the Bluetooth OBD dongle in the OBD port, and only on a car identified as a Traverse. Applies within about 1 s without a reboot.",
+      "cgroup": "OBD控制",
+      "ctitle": "保持倒车灯点亮（Traverse）",
+      "cdescr": "开启后车辆停在 P 挡期间保持倒车灯点亮（每 2 秒重发）。关闭此设置、离开 P 挡、车辆移动或熄火时，以结束控制（AE 00）把倒车灯交还给车辆。R 挡时车辆照常自行点亮倒车灯。前进时倒车灯亮着会让其他车辆误以为在倒车，所以只在 P 挡点亮。回到 P 挡后会重新点亮。结束控制时门袋灯和夜间模式也会短暂熄灭，随即重新点亮。熄火后此设置也会关闭。通过远程访问（云端）打开的 Carrot 网页也可以开关。指令为 12/12~13 在车上确认能点亮倒车灯的 AE 2A FF FF FF FF FF，通过 OBD 接口的蓝牙 OBD 适配器发送给车身控制模块（BCM），仅在识别为 Traverse 时工作。无需重启，约 1 秒内生效。",
       "hidden_brands": [
         "body",
         "chrysler",

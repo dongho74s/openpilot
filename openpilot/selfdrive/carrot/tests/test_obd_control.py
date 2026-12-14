@@ -16,7 +16,7 @@ ADDR = "13:E0:2F:8D:4A:FB"
 class FakeParams:
   def __init__(self, **values):
     self.v = {"IsOnroad": False, "ObdPocketLight": False, "ObdTurnSignalHold": False, "ObdNightMode": False,
-              "ObdLampTest": 0, "ObdHighBeamButton": False, "ObdLightShow": False}
+              "ObdLampTest": 0, "ObdHighBeamButton": False, "ObdLightShow": False, "ObdReverseLamp": False}
     self.v.update(values)
 
   def get_bool(self, k):
@@ -456,6 +456,8 @@ def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypa
   assert not pc.obd_control(True, FakeParams(ObdHighBeamButton=True), hyundai)
   assert not pc.obd_control(False, FakeParams(ObdHighBeamButton=True), gm)
   assert pc.obd_control(True, FakeParams(ObdLightShow=True), gm)
+  assert pc.obd_control(True, FakeParams(ObdReverseLamp=True), gm)
+  assert not pc.obd_control(True, FakeParams(ObdReverseLamp=True), hyundai)
   assert not pc.obd_control(True, FakeParams(ObdLightShow=True), hyundai)
   assert not pc.obd_control(False, on, gm)
   assert not pc.obd_control(False, turn, gm)
@@ -2420,3 +2422,155 @@ def test_a_link_that_drops_on_every_mask_still_gets_ae00_after_a_show(tmp_path):
   out = ae(r, n)
   assert out == [oc.END_CONTROL]        # after the reconnect: AE 00 alone, no mask first, the show not resumed
   assert len(r.connects) == 2 and not r.turn_held
+
+
+# --- reverse lamps ------------------------------------------------------------------------------------------------------
+
+def rev_rig(tmp_path, **kw):
+  params = dict(IsOnroad=True, ObdReverseLamp=True)
+  params.update(kw.pop("params", {}))
+  return Rig(tmp_path, **kw, **params)
+
+
+def test_reverse_frames_are_allowed():
+  assert oc.REVERSE_ON == "AE2AFFFFFFFFFF" and oc.REVERSE_ON in oc.REQUESTS
+
+
+def test_reverse_lamps_stay_lit_while_parked(tmp_path):
+  r = rev_rig(tmp_path)
+  seen = []
+  r.on_request[oc.REVERSE_ON] = lambda: seen.append(os.path.exists(r.show_path))
+  r.step(1.0, model(), car(**P))
+  run_for(r, 6.1, model(), car(**P))
+  assert seen == [True]                                 # the AE 00 marker is on disk before the first ON
+  assert set(ae(r)) == {oc.REVERSE_ON} and 3 <= len(ae(r)) <= 5   # resent every 2 s
+  assert json.load(open(tmp_path / "status.json"))["reverse"] is True
+
+
+def test_reverse_lamps_never_light_out_of_park(tmp_path):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car())
+  run_for(r, 3.0, model(), car())                        # D
+  run_for(r, 3.0, model(), car(gear="park"))             # P, still rolling
+  run_for(r, 1.0, model(), None)                         # no carState
+  assert ae(r) == []
+
+
+@pytest.mark.parametrize("change", ["drive", "reverse gear", "rolling", "no carState", "setting off", "offroad"])
+def test_reverse_lamps_go_back_with_ae00(tmp_path, change):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  assert r.ctl.rev_lit
+  cs = {"drive": car(), "reverse gear": car(gear="reverse"), "rolling": car(gear="park"), "no carState": None}.get(
+    change, car(**P))
+  if change == "setting off":
+    r.params.v["ObdReverseLamp"] = False
+  if change == "offroad":
+    r.params.v["IsOnroad"] = False
+  n = len(r.sent)
+  if change in ("setting off", "offroad"):
+    run_for(r, 1.5, model(), cs)      # settings are read once a second
+  else:
+    r.step(0.05, model(), cs)         # carState is read every step: at once
+  assert ae(r, n) == [oc.END_CONTROL] and not r.ctl.rev_lit and not os.path.exists(r.show_path)
+
+
+def test_reverse_lamps_light_again_back_in_park(tmp_path):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car())
+  n = len(r.sent)
+  run_for(r, 1.0, model(), car(**P))
+  assert ae(r, n) == [oc.REVERSE_ON]
+
+
+def test_an_unconfirmed_reverse_hand_back_is_retried(tmp_path):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  r.answers[oc.END_CONTROL] = "none"
+  run_for(r, 0.5, model(), car())
+  assert ae(r).count(oc.END_CONTROL) == 1 and r.ctl.rev_lit and os.path.exists(r.show_path)
+  r.answers.clear()
+  run_for(r, 1.5, model(), car())
+  assert ae(r).count(oc.END_CONTROL) == 2 and not r.ctl.rev_lit and not os.path.exists(r.show_path)
+
+
+def test_pocket_lamps_light_again_after_the_reverse_hand_back(tmp_path):
+  r = rev_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  assert oc.POCKET_ON in r.sent and oc.REVERSE_ON in r.sent
+  r.params.v["ObdReverseLamp"] = False
+  n = len(r.sent)
+  run_for(r, 2.0, model(), car(**P))
+  out = ae(r, n)
+  assert out[0] == oc.END_CONTROL and oc.POCKET_ON in out[1:] and oc.REVERSE_ON not in out
+  assert r.lit and not os.path.exists(r.show_path)
+
+
+def test_night_mode_lights_again_after_the_reverse_hand_back(tmp_path):
+  r = rev_rig(tmp_path, params=dict(ObdNightMode=True))
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  assert oc.NIGHT_ON in r.sent and oc.REVERSE_ON in r.sent
+  r.params.v["ObdReverseLamp"] = False
+  n = len(r.sent)
+  run_for(r, 1.0, model(), car(**P))
+  out = ae(r, n)
+  assert out[0] == oc.END_CONTROL and oc.NIGHT_ON in out[1:]
+
+
+def test_a_night_mode_hand_back_lights_the_reverse_lamps_again(tmp_path):
+  r = rev_rig(tmp_path, params=dict(ObdNightMode=True))
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  n = len(r.sent)
+  run_for(r, 0.5, model(), car(hazard=True, **P))   # the hazards: night mode hands back with AE 00 (reverse goes too)
+  run_for(r, 1.0, model(), car(hazard=True, **P))
+  out = ae(r, n)
+  assert oc.END_CONTROL in out and out.index(oc.REVERSE_ON) > out.index(oc.END_CONTROL)
+
+
+def test_the_light_show_takes_the_reverse_lamps_back_first_and_they_return_after(tmp_path):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  r.params.v["ObdLightShow"] = True
+  n = len(r.sent)
+  run_for(r, 1.5, model(), car(**P))
+  out = ae(r, n)
+  assert out[0] == oc.END_CONTROL and out[1] == show_frames()[0]
+  run_for(r, 25.0, model(), car(**P))
+  out = ae(r, n)
+  last = len(out) - 1 - out[::-1].index(oc.END_CONTROL)
+  assert oc.REVERSE_ON in out[last:] and r.ctl.rev_lit
+
+
+def test_stop_hands_the_reverse_lamps_back(tmp_path):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  r.ctl.stop()
+  assert r.sent[-1] == oc.END_CONTROL and not os.path.exists(r.show_path)
+
+
+def test_a_crash_with_the_reverse_lamps_lit_ends_device_control_on_start(tmp_path):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  r.params.v["IsOnroad"] = False
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+                        lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "status.json"),
+                        turn_path=r.turn_path, beam_path=r.beam_path, show_path=r.show_path)   # no stop(): a crash
+  n = len(r.sent)
+  r.steps(3)
+  assert ae(r, n) == [oc.END_CONTROL] and not os.path.exists(r.show_path)
+
+
+def test_reverse_lamps_need_a_traverse(tmp_path):
+  r = rev_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+  run_for(r, 3.0, model(), car(**P))
+  assert r.connects == [] and r.sent == []
