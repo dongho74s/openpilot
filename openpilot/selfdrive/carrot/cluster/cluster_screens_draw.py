@@ -133,7 +133,8 @@ class ScreensDrawMixin:
                           rl.Color(*self._sc(L3.STATUS_ICON)))
 
   def _sc_status_row(self, state) -> None:
-    """Layout 3's status row (fuel | outside temperature | clock), as the driving layout draws it."""
+    """Layout 3's status row (fuel | outside temperature | clock), as the driving layout draws it, led by P R N D with
+    the car's gear lit, so the park screen says at a glance that the car is in P."""
     cy = _oy(L3.CLOCK_CY)
     x = L3.CLOCK_RIGHT
     white = self._sc(L3.WHITE)
@@ -154,6 +155,11 @@ class ScreensDrawMixin:
       x = self._sc_divider(x, cy)
       x -= self._l3_status_text(L3.fuel_text(fuel), x, cy, self._sc(L3.fuel_ring_color(fuel))) + L3.STATUS_ICON_GAP
       self._sc_fuel(x - L3.FUEL_D * 0.5, cy, fuel)
+      x -= L3.FUEL_D
+    x = self._sc_divider(x, cy)
+    for letter, lit in reversed(S.gear_row(state.gear_text if state is not None else None)):
+      x -= self._sc_text(letter, x, cy, S.PARK_GEAR_SIZE, L3.WHITE if lit else S.PARK_GEAR_OFF, "semibold",
+                         anchor="right", spacing=0.0) + S.PARK_GEAR_GAP
 
   def _sc_text(self, text, x, cy, size, color, weight="regular", anchor="left", spacing=-0.02) -> float:
     return self._l3_text(text, x, cy, size, self._sc(color), weight, anchor=anchor, spacing_em=spacing)

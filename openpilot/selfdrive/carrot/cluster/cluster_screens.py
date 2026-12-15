@@ -1103,6 +1103,17 @@ def mmss(ms: int) -> str:
   return f"{s // 60}:{s % 60:02d}"
 
 
+PARK_GEAR_SIZE, PARK_GEAR_GAP = 30.0, 16.0      # P R N D before the park screen's status row (picked 12-16)
+PARK_GEAR_OFF: Color = (255, 255, 255, 64)       # .25, the gears not engaged
+
+
+def gear_row(gear_text: str | None) -> tuple[tuple[str, bool], ...]:
+  """The park screen's P R N D, each with whether it is lit: the car's gear, a forward gear other than D (L, M, S)
+  taking D's place as on layout 2, and P while the gear is unknown, since the screen only comes up in P."""
+  gear = (gear_text or "").strip().upper()[:1] or "P"
+  return tuple((slot, slot == gear) for slot in ("P", "R", "N", gear if gear not in "PRN" else "D"))
+
+
 def parked_parts(seconds: float) -> list[tuple[str, bool]]:
   """The parked time as (text, big) runs: "12" "분", or "1" "시간" "5" "분"."""
   minutes = max(0, int(seconds // 60))

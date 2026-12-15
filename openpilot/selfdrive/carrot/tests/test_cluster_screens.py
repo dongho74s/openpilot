@@ -286,3 +286,12 @@ def test_starting_the_car_eases_the_welcome_into_the_driving_layout(tmp_path):
   assert mid is not None and mid.kind == S.WELCOME and 0.0 < mid.alpha < 1.0, "still dissolving"
   assert S.item_motion(5.0, mid.leave, 0.0)[0] == 0.0, "the text went first"
   assert run(d, c, S.LEAVE_SLOW_S * 0.5 + 0.1, onroad=True, park=True, hold=hold) is None
+
+
+def test_park_screen_gear_row_lights_the_cars_gear():
+  lit = lambda gear: [slot for slot, on in S.gear_row(gear) if on]  # noqa: E731
+  assert [slot for slot, _on in S.gear_row("P")] == ["P", "R", "N", "D"]
+  assert lit("P") == ["P"] and lit("park") == ["P"]
+  assert lit("R") == ["R"] and lit("D") == ["D"]
+  assert S.gear_row("L")[3] == ("L", True)        # another forward gear takes D's place
+  assert lit(None) == ["P"] and lit("") == ["P"]  # the screen only shows in P
