@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -350,3 +351,83 @@ def test_live_alert_reports_startup_wait_after_five_seconds(monkeypatch) -> None
     status=0,
     alert_type="clusterSelfdriveStartup",
   )
+
+
+@pytest.mark.parametrize("lamp", ["red", "green", "left", "right", "uturn"])
+def test_traffic_signal_in_normal_hud_uses_the_selected_phone_feed(decel_source, lamp):
+  source = decel_source
+  cm = source._service_data("carrotMan")
+  cm.externalNavigationSource, cm.externalNavigationActive = "navdy", True
+  source.params_memory = {"TrafficLight": json.dumps({"source": "navdy", "lamp": lamp, "remain": 12, "ts": 99.75})}
+  signal = source._with_live_hud_state(standby_state()).nav_signal
+  assert signal is not None and signal.lamp == lamp
+  assert [signal.remaining(t) for t in (99.0, 100.0, 100.75, 101.75, 102.25)] == [0, 12, 11, 10, 0]
+  cm.externalNavigationActive = False
+  assert source._with_live_hud_state(standby_state()).nav_signal is None
+
+
+@pytest.mark.parametrize("data", [
+  None, b"{", b"null", b"[]", b"{}" + b" " * 1024, b'{"ts":NaN}', {"ts": 101}, {"ts": 97.5},
+  {"lamp": "unknown"}, {"lamp": []}, {"remain": True}, {"remain": 0}, {"remain": 1000}, {"source": "ssinf"},
+])
+def test_traffic_signal_rejects_invalid_stale_or_unselected_data(decel_source, data):
+  cm = decel_source._service_data("carrotMan")
+  cm.externalNavigationSource, cm.externalNavigationActive = "navdy", True
+  cm.trafficState, cm.leftSec = 2, 7   # Neither a model state nor a sound countdown can substitute for the signal.
+  if isinstance(data, dict):
+    data = json.dumps(dict({"source": "navdy", "lamp": "green", "remain": 12, "ts": 100}, **data))
+  decel_source.params_memory = {"TrafficLight": data}
+  assert decel_source._with_live_hud_state(standby_state()).nav_signal is None
+
+
+def test_network_signal_uses_original_timestamp_and_never_a_held_lamp(decel_source):
+  cm = SimpleNamespace(externalNavigationSource="network", externalNavigationActive=True)
+  item = SimpleNamespace(visible=True, meta=SimpleNamespace(present=True, receivedMonoTimeNanos=99_000_000_000),
+                         leftValid=True, leftOn=True, leftRemainSec=0, uiCounterValid=True, uiCounterRemainSec=8,
+                         redValid=True, redOn=False, redRemainSec=32)
+  navi = SimpleNamespace(schemaVersion=1, trafficSignal=item)
+  decel_source.params_memory = {"TrafficLight": '{"lamp":"green","remain":17,"ts":100}'}
+  signal = decel_source._navigation_signal(cm, navi, True, 100.0)
+  assert signal.lamp == "left" and signal.remaining(100.0) == 7
+  item.redOn = True
+  assert decel_source._navigation_signal(cm, navi, True, 100.2).lamp == "red"
+  item.visible = False
+  assert decel_source._navigation_signal(cm, navi, True, 100.4) is None
+  item.visible = True
+  decel_source.sm.recv_time["carrotMan"] = 101.6
+  assert decel_source._navigation_signal(cm, navi, True, 101.6) is None
+  # Legacy network navigation has a separate source-less parameter.
+  assert decel_source._navigation_signal(cm, None, False, 101.6).lamp == "green"
+
+
+def test_traffic_signal_cache_cannot_extend_a_frozen_phase(decel_source):
+  cm = SimpleNamespace(externalNavigationSource="navdy", externalNavigationActive=True)
+  reads = []
+
+  def read(key):
+    reads.append(key)
+    return json.dumps({"lamp": "red", "remain": 15, "source": "navdy", "ts": t})
+  decel_source.params_memory = SimpleNamespace(get=read)
+  for t in (100.0, 100.02, 100.09, 101.1, 102.1, 102.6):
+    decel_source.sm.recv_time["carrotMan"] = t
+    signal = decel_source._navigation_signal(cm, None, False, t)
+    if t < 102.5:
+      assert signal.remaining(t) == 15 - int(t - 100)
+    else:
+      assert signal is None
+  assert reads == ["TrafficLight"] * 4
+
+
+def test_traffic_signal_clears_on_source_loss_or_pause(decel_source):
+  cm = SimpleNamespace(externalNavigationSource="navdy", externalNavigationActive=True)
+  decel_source.params_memory = {"TrafficLight": '{"source":"navdy","lamp":"green","remain":1,"ts":100}'}
+  signal = decel_source._navigation_signal(cm, None, False, 100)
+  assert signal.remaining(100.9) == 1 and signal.remaining(101.0) == 0
+  decel_source._service_data("longitudinalPlan").signalDetectionSuspended = True
+  assert decel_source._navigation_signal(cm, None, False, 100.01) is None
+  decel_source._service_data("longitudinalPlan").signalDetectionSuspended = False
+  decel_source.sm.valid["carrotMan"] = False
+  assert decel_source._navigation_signal(cm, None, False, 100.02) is None
+  decel_source.sm.valid["carrotMan"] = True
+  decel_source.sm.recv_time["carrotMan"] = 98.0
+  assert decel_source._navigation_signal(cm, None, False, 100.03) is None

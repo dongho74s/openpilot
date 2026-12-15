@@ -1156,3 +1156,42 @@ def test_navdy_pedal_icons_exist():
   import cluster_layout3_draw as D3
   for name in ("brake", "accelerator"):
     assert (D3.ICON_DIR / f"navdy_{name}_pedal.png").is_file()
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+def test_timed_navigation_signal_stays_above_speed_and_expires_on_a_reused_frame(renderer_class):
+  import io
+  import numpy as np
+  from PIL import Image
+  from cluster_models import HudTrafficSignal
+
+  renderer = renderer_class()
+  renderer.set_display_layout(3)
+  clock = [10.0]
+  renderer._l2_now = lambda: clock[0]
+  state = base_state(display_speed_kph=128, cruise_kph=130, cruise_display_state="engaged", hazard_lights=True)
+
+  def frame(signal):
+    png = renderer.render_to_png_bytes(replace(state, nav_signal=signal))
+    return np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+
+  try:
+    renderer.open(hidden=True)
+    frame(None)
+    original = frame(None)
+    for lamp in ("red", "green", "left", "right", "uturn"):
+      signal = HudTrafficSignal(lamp, 115, 10.0)
+      image = frame(signal)
+      y, x = np.where(np.any(image != original, axis=-1))
+      assert min(x) >= L3.LEFT_X and max(x) < L3.LEFT_X + L3.LEFT_W
+      assert min(y) > 6 and max(y) < L3.CONTENT_Y + 96, "clear of the speed and the top warning strip"
+      r, g, b = image[30:80, 155:300].transpose(2, 0, 1)
+      colors = (r > 200) & (g < 100) if lamp == "red" else (g > 175) & (r < 120)
+      assert colors.sum() > 160
+      assert abs(np.where(colors)[1].mean() + 155 - {"red": 181, "green": 275}.get(lamp, 228)) < 6
+      assert (image[30:82, 310:390, 0] > 190).sum() > 80
+    clock[0] = 12.5
+    assert np.array_equal(frame(signal)[:100, :440], frame(None)[:100, :440])
+    assert not renderer._ambient_step_errors_logged
+  finally:
+    renderer.close()

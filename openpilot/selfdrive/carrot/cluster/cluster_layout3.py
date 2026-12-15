@@ -5,6 +5,7 @@ follow-distance pills. Next to it, while a safety sign is ahead, that sign drawn
 a speed camera or section enforcement as its limit, a bus lane, signal camera or parking camera as a red-ringed
 enforcement sign, a speed bump, school zone or accident spot as a yellow warning triangle, a tunnel or rest area
 as a blue sign; the distance to it under it and what it is under that. The speed turns red above a sign's limit.
+Above the speed, the navigation signal and seconds left, only while timed data is fresh.
 In the middle, layout 2's road scene: the lanes, the path and the cars around (radar and camera), the ego at the
 bottom. At the top centre, only at a high engine rpm, our Navdy's shift light (five blocks, orange then red).
 Top right, one status row: fuel ring, outside temperature, 12-hour clock. Under it on the right, the
@@ -82,6 +83,15 @@ SIGNAL_LAMPS: tuple[Color, Color, Color] = ((239, 48, 84, 255), (250, 204, 21, 2
 TRI_HALF_W, TRI_TOP, TRI_BOTTOM = 76.0, -72.0, 60.0   # the warning triangle around the sign's centre
 CAPTION_CY = 96.0 + 140.0 + 10.0 + 54.0 + 21.0         # under the distance, on the speed bar's row
 CAPTION_SIZE = 22.0
+
+# A traffic head and timer above the speed. The middle lens is reserved for directional lamps.
+SIGNAL_CY, SIGNAL_W, SIGNAL_H = 47.0, 244.0, 66.0
+SIGNAL_X = LEFT_CX - SIGNAL_W * 0.5
+SIGNAL_R, SIGNAL_STEP = 18.5, 47.0
+SIGNAL_RED: Color = (255, 65, 73, 255)
+SIGNAL_GREEN: Color = (51, 227, 131, 255)
+SIGNAL_UNLIT: Color = (44, 49, 59, 255)
+SIGNAL_SLOT = {"red": 0, "left": 1, "right": 1, "uturn": 1, "green": 2}
 
 CLOCK_CY = 26.0 + 21.0
 

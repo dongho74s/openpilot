@@ -15,6 +15,7 @@ from cluster_models import (
     ClusterAlert,
     ClusterUiState,
     DebugPlotSnapshot,
+    HudTrafficSignal,
     LaneMarking,
     LiveDebugInfo,
     ModelPathPoint,
@@ -60,6 +61,47 @@ DEFAULT_MAX_LATERAL_ACCEL = 3.0
 DECELERATION_SKEW_S = 0.18  # independent planner and carrotMan updates can be a few cycles apart
 SELFDRIVE_STATE_TIMEOUT_SECONDS = 5.0
 SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
+
+
+# Match the navigation lamp priority used by CarrotServ. Never derive a signal from the driving model,
+# countdown sounds, the next maneuver or the debug panel's held values.
+SIGNAL_LAMPS = ("red", "left", "green", "right", "uturn")
+
+
+def _network_signal(navi: Any) -> HudTrafficSignal | None:
+    """Use the signal's own timestamp. A network heartbeat can republish an old TrafficLight value."""
+    item = safe_get(navi, "trafficSignal")
+    meta = safe_get(item, "meta")
+    if (safe_get(navi, "schemaVersion") != 1 or not safe_get(meta, "present", False)
+            or not safe_get(item, "visible", False)):
+        return None
+    stamp = safe_optional_float(meta, "receivedMonoTimeNanos")
+    if not stamp or not math.isfinite(stamp) or stamp <= 0.0:
+        return None
+    for lamp in SIGNAL_LAMPS:
+        if safe_get(item, lamp + "Valid", False) and safe_get(item, lamp + "On", False):
+            seconds = safe_get(item, lamp + "RemainSec", 0)
+            if seconds == 0 and safe_get(item, "uiCounterValid", False):
+                seconds = safe_get(item, "uiCounterRemainSec", 0)
+            return HudTrafficSignal(lamp, seconds, stamp * 1e-9) if type(seconds) is int else None
+    return None
+
+
+def _shared_signal(params: Any, phone: bool) -> HudTrafficSignal | None:
+    """Bluetooth uses the Navdy transport name even when no Navdy is attached. Legacy network has no source."""
+    try:
+        raw = params.get("TrafficLight")
+        if not raw or len(raw) > 1024:
+            return None
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("source", "") != ("navdy" if phone else ""):
+            return None
+        lamp, seconds, ts = data.get("lamp"), data.get("remain"), data.get("ts")
+        if lamp in SIGNAL_LAMPS and type(seconds) is int and type(ts) in (int, float) and math.isfinite(ts):
+            return HudTrafficSignal(lamp, seconds, ts)
+    except Exception:  # An unavailable Params key or malformed record must not interrupt the live HUD.
+        pass
+    return None
 
 
 def deceleration_source_display_label(source: str | None) -> str:
@@ -154,6 +196,9 @@ class OpenpilotLiveSource:
         self.frames = 0
         self.params: Any | None = None
         self.params_memory: Any | None = None
+        self._nav_signal: HudTrafficSignal | None = None
+        self._nav_signal_source = ""
+        self._next_signal_read = 0.0
         self._energy_gauge_label = "fuel"
         self._max_lateral_accel = DEFAULT_MAX_LATERAL_ACCEL
         self._next_debug_param_read_t = 0.0
@@ -522,6 +567,7 @@ class OpenpilotLiveSource:
             vehicle_navi_available=vehicle_navi_available,
             speed_limit_kph=speed_limit_kph,
             speed_limit_source=speed_limit_source,
+            nav_signal=self._navigation_signal(carrot_man, carrot_navi, carrot_navi_connected, now),
             navi_live=navi_live,
             navi_dashboard=navi_dashboard,
             steering_output=steering_output,
@@ -541,6 +587,41 @@ class OpenpilotLiveSource:
             long_actuator=long_actuator,
             long_actuator_level=long_actuator_level,
         )
+
+    def _navigation_signal(self, carrot_man: Any, navi: Any, connected: bool, now: float) -> HudTrafficSignal | None:
+        received = self._service_receive_time("carrotMan")
+        source = safe_get(carrot_man, "externalNavigationSource", "")
+        phone = source == "navdy"
+        paused = (self._service_alive("longitudinalPlan") and self._service_valid("longitudinalPlan")
+                  and safe_get(self._service_data("longitudinalPlan"), "signalDetectionSuspended", False))
+        if (paused or source not in ("navdy", "network") or not self._service_alive("carrotMan")
+                or not self._service_valid("carrotMan") or received is None or not 0 <= now - received <= CARROT_MAN_TIMEOUT
+                or not safe_get(carrot_man, "externalNavigationActive", False)):
+            self._nav_signal = None
+            self._next_signal_read = 0.0
+            return None
+
+        # Select only one feed. The phone and network services may both be running.
+        feed = "cereal" if connected and not phone else source
+        if feed != getattr(self, "_nav_signal_source", ""):
+            self._nav_signal_source = feed
+            self._nav_signal = None
+            self._next_signal_read = 0.0
+        if now >= self._next_signal_read:
+            self._next_signal_read = now + 0.1
+            if feed == "cereal":
+                signal = _network_signal(navi)
+            else:
+                params = getattr(self, "params_memory", None)
+                signal = _shared_signal(params, phone) if params is not None else None
+            if signal and not signal.remaining(now):
+                signal = None
+            prev = self._nav_signal
+            # Duplicate heartbeat packets cannot rewind the countdown or revive a frozen phase.
+            if signal is None or prev is None or (prev.lamp, prev.seconds) != (signal.lamp, signal.seconds):
+                self._nav_signal = signal
+        signal = self._nav_signal
+        return signal if signal and signal.remaining(now) else None
 
     def _applied_deceleration(self, car_state, target: float, desired: float, source: str, now: float) -> tuple[float, str] | None:
         """Match the C4 badge's applied cap, including while the planner holds the lower target."""

@@ -217,6 +217,20 @@ class NaviDebugInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class HudTrafficSignal:
+    """One timed lamp from the selected navigation source, using the comma's monotonic clock."""
+    lamp: str
+    seconds: int
+    received_at: float
+
+    def remaining(self, now: float) -> int:
+        age = now - self.received_at
+        if not 0.0 <= age < 2.5 or self.received_at <= 0.0 or not 1 <= self.seconds <= 999:
+            return 0
+        return max(0, self.seconds - int(age))
+
+
+@dataclass(frozen=True, slots=True)
 class NaviTrafficLightInfo:
     distance_m: int | None = None
     red_s: int | None = None
@@ -606,6 +620,7 @@ class ClusterUiState:
     right_blindspot_kph: float = 0.0
     # Current planner cap (km/h) and C4 badge text, only for a confirmed navigation/curve reduction.
     cruise_deceleration: tuple[float, str] | None = None
+    nav_signal: HudTrafficSignal | None = None
 
 
 @dataclass(frozen=True, slots=True)

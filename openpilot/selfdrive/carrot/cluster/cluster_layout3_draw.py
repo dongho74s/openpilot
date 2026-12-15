@@ -224,7 +224,7 @@ class Layout3DrawMixin:
                        ("l3.clock", self._l3_clock),
                        ("l3.turn", self._l3_turn), ("l3.route", self._l3_route), ("l3.music", self._l3_music),
                        ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift), ("l3.arrows", self._l3_arrows),
-                       ("l3.alert", self._l3_alert)):
+                       ("l3.nav_signal", self._l3_nav_signal), ("l3.alert", self._l3_alert)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, view))
     finally:
       rl.rl_pop_matrix()
@@ -559,6 +559,42 @@ class Layout3DrawMixin:
       head, (x, y, w, h) = L3.arrow_shape(side, turn_width)
       self._l3_polygon([(px, _oy(py)) for px, py in head], L3.ARROW_GREEN)
       self._l2_rounded(x, _oy(y), w, h, L3.ARROW_SHAFT_R, fill=L3.ARROW_GREEN)
+
+  def _l3_nav_signal(self, state: ClusterUiState, view: L3.Layout3View) -> None:
+    """Timed navigation signal. Recheck the deadline on draw, even if the last input frame is reused."""
+    signal = state.nav_signal
+    if signal is None:
+      return
+    seconds = signal.remaining(view.t)
+    slot = L3.SIGNAL_SLOT.get(signal.lamp)
+    if not seconds or slot is None:
+      return
+
+    x, cy, h = L3.SIGNAL_X, _oy(L3.SIGNAL_CY), L3.SIGNAL_H
+    self._l2_pill(x, cy - h * 0.5, L3.SIGNAL_W, h, fill=L3.CARD_FILL, line=L3.CARD_LINE, line_width=1.5)
+    color = L3.SIGNAL_RED if slot == 0 else L3.SIGNAL_GREEN
+    for i in range(3):
+      cx = x + h * 0.5 + i * L3.SIGNAL_STEP
+      if i != slot:
+        rl.draw_circle_v(rl.Vector2(cx, cy), L3.SIGNAL_R, rl.Color(*L3.SIGNAL_UNLIT))
+        continue
+      self._l2_ellipse_gradient(cx, cy, 32.0, 32.0, L3.with_alpha(color, 0.55), L3.with_alpha(color, 0.0), 24)
+      if slot == 1:
+        # The turn pictograms have asymmetric bounds inside their 100 px view box.
+        offset = 5.0 if signal.lamp == "left" else -5.0 if signal.lamp == "right" else 2.0
+        self._l2_turn_arrow(signal.lamp, cx + offset, cy - 1.5, 0.43, color)
+      else:
+        rl.draw_circle_v(rl.Vector2(cx, cy), L3.SIGNAL_R, rl.Color(*color))
+
+    self._l2_rect(x + 158.0, cy - 16.0, 1.5, 32.0, L3.STATUS_DIVIDER)
+    # Keep the timer centred as a group. Reserve space for a third digit without resizing the housing.
+    value = str(seconds)
+    size = 39.0 if seconds < 100 else 30.0
+    width = self._l3_measure(value, size, "semibold_num")[0]
+    tx = x + 198.0 - (width + 14.0) * 0.5
+    baseline = cy + size * 0.35
+    self._l3_text_baseline(value, tx, baseline, size, L3.WHITE, "semibold_num")
+    self._l3_text_baseline("s", tx + width + 3.0, baseline, 21.0, L3.TEXT_MUTED, "medium")
 
   def _l3_left(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     metric = bool(getattr(self, "is_metric", True))
