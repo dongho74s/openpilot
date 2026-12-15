@@ -4417,13 +4417,21 @@ def model_line_points(line: Any) -> tuple[ModelPathPoint, ...]:
     if xs is None or ys is None:
         return ()
 
+    # One conversion of each capnp list: indexing it element by element cost the HUD ~1 ms per modelV2 on a comma 4.
+    xs = list(xs)
+    ys = list(ys)
     count = min(len(xs), len(ys))
     points: list[ModelPathPoint] = []
+    append = points.append
+    isfinite = math.isfinite
     previous_forward_m = -1.0
     for index in range(count):
-        forward_m = finite_float(xs[index])
-        lateral_m = finite_float(ys[index])
-        if forward_m is None or lateral_m is None:
+        try:
+            forward_m = float(xs[index])
+            lateral_m = float(ys[index])
+        except (TypeError, ValueError):
+            continue
+        if not (isfinite(forward_m) and isfinite(lateral_m)):
             continue
         if not 0.0 <= forward_m <= 160.0:
             continue
@@ -4431,7 +4439,7 @@ def model_line_points(line: Any) -> tuple[ModelPathPoint, ...]:
             continue
         if forward_m <= previous_forward_m + 0.01:
             continue
-        points.append(ModelPathPoint(forward_m=forward_m, lateral_m=lateral_m))
+        append(ModelPathPoint(forward_m, lateral_m))
         previous_forward_m = forward_m
     return tuple(points)
 
@@ -4458,6 +4466,54 @@ def smooth_temporal_model_line_points(
     if len(previous_points) < 2 or len(current_points) < 2:
         return current_points
 
+    # The same interpolation as model_line_lateral_at_forward, walked once: both lines run forward, so the segment of
+    # previous_points a point falls in only moves ahead. Point by point it was O(n^2) and the HUD's costliest modelV2
+    # step on a comma 4 (~2.3 ms per message for the four lane lines).
+    prev_f = [point.forward_m for point in previous_points]
+    prev_l = [point.lateral_m for point in previous_points]
+    count = len(prev_f)
+    if any(prev_f[i] > prev_f[i + 1] for i in range(count - 1)):
+        return _smooth_temporal_model_line_points_scan(previous_points, current_points)
+    first_f, first_l = prev_f[0], prev_l[0]
+    reset_delta_m = MODEL_LANE_LINE_TEMPORAL_RESET_DELTA_M
+    alpha = MODEL_LANE_LINE_TEMPORAL_SMOOTH_ALPHA
+    smoothed: list[ModelPathPoint] = []
+    changed = False
+    k = 1
+    last_forward_m = -math.inf
+    for point in current_points:
+        forward_m = point.forward_m
+        if forward_m < last_forward_m:
+            k = 1   # out of order: start the walk again
+        last_forward_m = forward_m
+        if forward_m <= first_f:
+            previous_lateral_m = first_l
+        else:
+            while k < count and forward_m > prev_f[k]:
+                k += 1
+            if k >= count:
+                smoothed.append(point)
+                continue
+            f0 = prev_f[k - 1]
+            amount = (forward_m - f0) / max(0.001, prev_f[k] - f0)
+            amount = 0.0 if amount < 0.0 else (1.0 if amount > 1.0 else amount)
+            previous_lateral_m = prev_l[k - 1] + (prev_l[k] - prev_l[k - 1]) * amount
+        lateral_delta_m = point.lateral_m - previous_lateral_m
+        if abs(lateral_delta_m) > reset_delta_m:
+            return current_points
+        lateral_m = previous_lateral_m + lateral_delta_m * alpha
+        changed = changed or abs(lateral_m - point.lateral_m) > 0.001
+        smoothed.append(ModelPathPoint(forward_m, lateral_m, point.lateral_std_m, point.speed_mps, point.accel_mps2,
+                                       point.orientation_rad, point.orientation_rate_rps))
+
+    return tuple(smoothed) if changed else current_points
+
+
+def _smooth_temporal_model_line_points_scan(
+    previous_points: tuple[ModelPathPoint, ...],
+    current_points: tuple[ModelPathPoint, ...],
+) -> tuple[ModelPathPoint, ...]:
+    """The point-by-point form, kept for a previous line that does not run forward."""
     smoothed: list[ModelPathPoint] = []
     changed = False
     for point in current_points:

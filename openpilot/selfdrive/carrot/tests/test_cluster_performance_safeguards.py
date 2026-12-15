@@ -1218,3 +1218,17 @@ def test_runtime_profile_flag(monkeypatch, tmp_path):
   assert cluster_main.runtime_profile_requested() is False
   (tmp_path / "cluster_profile").touch()
   assert cluster_main.runtime_profile_requested() is True
+
+
+def test_frame_pacing_keeps_a_steady_beat():
+  cluster_main = importlib.import_module("main")
+  due = cluster_main.next_frame_due
+  step = 1.0 / 30.0
+  assert due(None, 10.0, 10.02, step) == 10.0 + step   # the first frame: one interval after it started
+  # A late frame (45 ms) is made up by the next one starting at once, so two frames still take two intervals.
+  first = due(None, 0.0, 0.045, step)
+  assert first == step and first - 0.045 < 0.0
+  second = due(first, 0.045, 0.060, step)
+  assert second == 2 * step and second - 0.060 > 0.0
+  # More than a frame behind (a stall), the beat restarts from now instead of rushing frames out.
+  assert due(1.0, 1.2, 1.2, step) == 1.2

@@ -114,6 +114,15 @@ PROFILE_FLAG_PATH = Path("/dev/shm/cluster_profile")
 PROFILE_FLAG_POLL_SECONDS = 2.0
 
 
+def next_frame_due(previous_due: float | None, frame_start: float, now: float, frame_interval: float) -> float:
+    """When the next frame should start: a steady beat rather than a fixed gap after each frame, so a frame that ran
+    long is made up by the next one not sleeping and the HUD averages its target FPS whenever the work fits on average
+    (on the comma 4 most frames finish early and some late, which a fixed gap turned into 25-28 FPS). More than a
+    frame behind, the beat starts again from now instead of rushing to catch up."""
+    due = (previous_due if previous_due is not None else frame_start) + frame_interval
+    return now if now - due > frame_interval else due
+
+
 def runtime_profile_requested() -> bool:
     try:
         return PROFILE_FLAG_PATH.exists()
@@ -1242,6 +1251,7 @@ def run_demo(
         "road_camera": cluster_camera_view_is_road_camera(active_camera_view_mode),
     }
     last_frame_time = start_time
+    frame_deadline: float | None = None
     last_report_time = start_time
     next_theme_param_read = start_time
     next_display_pref_param_read = start_time
@@ -2233,8 +2243,9 @@ def run_demo(
             profile.add_elapsed("main.frame_active", frame_start_time)
 
             if frame_interval > 0.0:
-                elapsed = time.perf_counter() - frame_start_time
-                remaining = frame_interval - elapsed
+                now = time.perf_counter()
+                frame_deadline = next_frame_due(frame_deadline, frame_start_time, now, frame_interval)
+                remaining = frame_deadline - now
                 if remaining > 0.0:
                     profile_stage = time.perf_counter()
                     time.sleep(remaining)
