@@ -10,11 +10,11 @@ bottom. At the top centre, only at a high engine rpm, our Navdy's shift light (f
 Top right, one status row: fuel ring, outside temperature, 12-hour clock. Under it on the right, the
 phone's music (cover, title, artist). While navigating, a dark pill with the coming turn (TMAP's icon, distance, road,
 maneuver, progress; the turn after it on its right) fades in at the top centre, another card with the arrival and the
-route's traffic bar at the bottom centre, and the scene between them (centred on the panel) rises a little.
+route's traffic bar at the bottom centre. The road and vehicles stay in place as the cards fade.
 Openpilot engaged lights a green wash along the bottom, a blind spot an orange "horizon" wash on its side, and the
 turn signal (or a lane change) an "ambient" curtain along the top half on its side, white. Signalling into an
-occupied blind spot turns both red and pulses them every 1.3 s. A green turn arrow on the top row, either side of the
-turn pill's widest, flashes with the turn lamps: the lever, the hazards, and the ones the OBD dongle flashes.
+occupied blind spot turns both red and pulses them every 1.3 s. Green turn arrows above the road flash with the
+turn lamps (lever, hazards or OBD dongle).
 
 The design is 1920x462; the panel is 1920x480. The washes run the full panel height and the curtain hugs the top edge,
 the content keeps the design's own positions shifted down by CONTENT_Y so its 231 px centre line sits at the panel's.
@@ -125,12 +125,10 @@ FUEL_TRACK: Color = (255, 255, 255, 82)    # 32 % white
 FUEL_LOW_PERCENT = 20.0                    # at or under: yellow
 FUEL_VERY_LOW_PERCENT = 10.0               # under: red
 
-# the middle: layout 2's road scene (lanes, road edges, the path, radar and camera cars, the ego) at SCENE_SCALE of its
-# 1920x480 frame, which is the panel's, scaled about the panel's bottom centre so it stays centred on the panel (as do
-# the alert banner over it and the arrival card under it). While navigating the turn card fades in (NAV_FADE_S) at the
-# middle's right over the scene's right edge.
+# Keep layout 2's scene at the same height with or without directions. Leave room below the tyres for the
+# arrival card. The ground extends past the bottom edge even when the card is hidden.
 SCENE_SCALE = 0.8
-SCENE_LIFT_NAV = 42.0   # while navigating the scene also rises, so the ego clears the arrival card under it
+SCENE_Y = PANEL_H * (1.0 - SCENE_SCALE) - 42.0
 NAV_FADE_S = 0.5
 
 # the coming turn while navigating: a dark pill at the top centre, over the road scene, so the turn, the scene and the
@@ -485,31 +483,40 @@ def shift_light(rpm: float | None, t: float) -> tuple[Color | None, ...]:
   return shift_colors(shift_stage(rpm), t)
 
 
-# The turn arrows: on the top row (the clock's), centred this far either side of the panel's centre, clear of the
-# turn pill at its widest (TBT_MAX_W) and of the speed column; lit in the system green next to the design's orange and
-# red, nothing drawn while dark (as a car's cluster). Mirror one arrowshape.right.fill for the left lamp.
+# Both lamps stay on the turn pill's centre line, even with navigation off. Keep the usual horizontal
+# spacing unless the animated pill needs more room.
 ARROW_GREEN: Color = (48, 209, 88, 255)     # #30D158
-ARROW_DX = 410.0
-ARROW_CY = CLOCK_CY
+ARROW_DX = 270.0
+ARROW_CY = TBT_Y + TBT_H * 0.5
+ARROW_GAP = 34.0
 ARROW_W, ARROW_H = 56.0, 48.0
 ARROW_HEAD_W = 27.0
 ARROW_SHAFT_H, ARROW_SHAFT_R = 19.0, 4.0
 
 
-def arrow_cx(side: str) -> float:
-  return DESIGN_W * 0.5 + (-ARROW_DX if side == "left" else ARROW_DX)
+def arrow_cx(side: str, turn_width: float = 0.0) -> float:
+  dx = max(ARROW_DX, (turn_width + ARROW_W) * 0.5 + ARROW_GAP)
+  return DESIGN_W * 0.5 + (-dx if side == "left" else dx)
 
 
-def arrow_shape(side: str) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
+def alert_top(width: float, nav: float, has_next: bool) -> float:
+  """Reserve the lamp row for wide banners throughout their 10 px entrance, including between flashes."""
+  top = ALERT_Y + alert_nav_shift(has_next) * smoothstep(nav)
+  if width * 0.5 + 12.0 > ARROW_DX - ARROW_W * 0.5:
+    top = max(top, CONTENT_Y + ARROW_CY + ARROW_H * 0.5 + 18.0)
+  return top
+
+
+def arrow_shape(side: str, turn_width: float = 0.0) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
   """Fallback when the symbol is unavailable. The shaft overlaps the head to avoid a seam."""
   sign = -1.0 if side == "left" else 1.0
-  cx = arrow_cx(side)
+  cx, cy = arrow_cx(side, turn_width), ARROW_CY
   tip = cx + sign * ARROW_W * 0.5
   back = tip - sign * ARROW_HEAD_W
-  head = [(tip, ARROW_CY), (back, ARROW_CY - ARROW_H * 0.5), (back, ARROW_CY + ARROW_H * 0.5)]
+  head = [(tip, cy), (back, cy - ARROW_H * 0.5), (back, cy + ARROW_H * 0.5)]
   tail = cx - sign * ARROW_W * 0.5
   x0, x1 = sorted((tail, back + sign * 2.0))
-  return head, (x0, ARROW_CY - ARROW_SHAFT_H * 0.5, x1 - x0, ARROW_SHAFT_H)
+  return head, (x0, cy - ARROW_SHAFT_H * 0.5, x1 - x0, ARROW_SHAFT_H)
 
 
 def shift_cy(nav: float, has_next: bool) -> float:
@@ -582,11 +589,6 @@ def fuel_ring_color(percent: float) -> Color:
 def smoothstep(progress: float) -> float:
   t = max(0.0, min(1.0, progress))
   return t * t * (3.0 - 2.0 * t)
-
-
-def scene_lift(nav: float) -> float:
-  """How far up the road scene is drawn while the arrival card shows under it."""
-  return SCENE_LIFT_NAV * smoothstep(nav)
 
 
 def music(state: ClusterUiState) -> tuple[str, str] | None:
@@ -667,7 +669,7 @@ class Layout3View:
   sign: SafetySign | None          # the sign to draw: the current one, or the last one while it fades out
   sign_alpha: float
   guidance: object = None          # the turn to draw (HudRouteGuidance): the current one, or the last while it fades out
-  nav: float = 0.0                 # 0..1: the turn card's opacity and how far the scene has slid over for it
+  nav: float = 0.0                 # 0..1: opacity of the turn and arrival cards
   shift: int = 0                   # the shift light's stage to draw (shift_stage), held while it fades out
   shift_alpha: float = 0.0
   arrows: tuple[bool, bool] = (False, False)   # the left / right turn arrow lit this frame

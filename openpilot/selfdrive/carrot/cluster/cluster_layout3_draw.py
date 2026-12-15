@@ -223,30 +223,20 @@ class Layout3DrawMixin:
                        ("l3.left", self._l3_left), ("l3.pedals", self._l3_pedals), ("l3.sign", self._l3_sign),
                        ("l3.clock", self._l3_clock),
                        ("l3.turn", self._l3_turn), ("l3.route", self._l3_route), ("l3.music", self._l3_music),
-                       ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift), ("l3.arrows", self._l3_arrows)):
+                       ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift), ("l3.arrows", self._l3_arrows),
+                       ("l3.alert", self._l3_alert)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, view))
-      self._draw_ambient_step("l3.alert", lambda: self._l3_alert(state, view))
     finally:
       rl.rl_pop_matrix()
       self.__dict__["_l3_drawing"] = False
 
   def _l3_alert(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     """The alert banner over the far road, centred on the panel; under the turn pill while navigating."""
-    rl.rl_push_matrix()
-    has_next = view.guidance is not None and L2.next_turn(view.guidance) is not None
-    rl.rl_translatef(0.0, L3.alert_nav_shift(has_next) * L3.smoothstep(view.nav), 0.0)
-    try:
-      self._l3_alert_banner(L2.layout2_palette(True))
-    finally:
-      rl.rl_pop_matrix()
-
-  def _l3_alert_banner(self, pal: L2.Layout2Palette) -> None:
-    """Layout 2's banner (icon, title, detail; teal, amber or red by status) at layout 3's size, in its Wanted Sans,
-    with soft edges (L3.ALERT_*)."""
     scene = self._l2_view
     alert, a = scene.alert, scene.alert_opacity
     if alert is None or a <= 0.0:
       return
+    pal = L2.layout2_palette(True)
     title, detail = self._cluster_alert_text(alert)
     if not title and detail:
       title, detail = detail, ""
@@ -264,7 +254,8 @@ class Layout3DrawMixin:
     w = max(L3.ALERT_MIN_W, L3.ALERT_PAD_L + icon + L3.ALERT_GAP + text_w + L3.ALERT_PAD_R)
     h = L3.ALERT_H[(big, bool(detail))]
     x0 = L3.DESIGN_W * 0.5 - w * 0.5
-    y0 = L3.ALERT_Y - 10.0 * (1.0 - a)  # settles down into place as it fades in
+    has_next = view.guidance is not None and L2.next_turn(view.guidance) is not None
+    y0 = L3.alert_top(w, view.nav, has_next) - 10.0 * (1.0 - a)
     if status >= 2:
       self._l2_ellipse_gradient(L3.DESIGN_W * 0.5, y0 + h * 0.5, w * 0.62, h * 1.1, L3.with_alpha(tone, 0.28 * a),
                                 L3.with_alpha(tone, 0.0), 48)
@@ -330,13 +321,11 @@ class Layout3DrawMixin:
     self._l3_soft_shape(lambda d: L3.circle_contour(cx, cy, max(0.0, r + d)), (cx, cy), fill)
 
   def _l3_scene(self, state: ClusterUiState, view: L3.Layout3View) -> None:
-    """Layout 2's road scene (its frame is the panel's) at SCENE_SCALE about the panel's bottom centre, raised by
-    scene_lift while navigating. The lead is blue with no distance over it (user, 2026-12-12; layout 2 keeps it)."""
+    """Keep the road and all vehicles fixed while navigation cards fade in and out."""
     pal = L2.layout2_palette(True)
     scale = L3.SCENE_SCALE
     rl.rl_push_matrix()
-    rl.rl_translatef(L3.DESIGN_W * 0.5 - L2.SCENE_CENTER_X * scale, L3.PANEL_H * (1.0 - scale) - L3.scene_lift(view.nav),
-                     0.0)
+    rl.rl_translatef(L3.DESIGN_W * 0.5 - L2.SCENE_CENTER_X * scale, L3.SCENE_Y, 0.0)
     rl.rl_scalef(scale, scale, 1.0)
     try:
       self._l2_sprites_now = self._l2_vehicle_sprites()
@@ -555,17 +544,19 @@ class Layout3DrawMixin:
     if not any(view.arrows):
       return
     icon = self._l3_icon_texture("arrowshape_right_fill.png")
+    pill = self.__dict__.get("_l3_turn_width")
+    turn_width = pill[0] if pill else 0.0
     for side, lit in zip(("left", "right"), view.arrows, strict=True):
       if not lit:
         continue
       if icon is not None:
         # A negative source width flips the symbol horizontally in raylib.
         src = rl.Rectangle(0, 0, -icon.width if side == "left" else icon.width, icon.height)
-        dst = rl.Rectangle(L3.arrow_cx(side) - L3.ARROW_W * 0.5, _oy(L3.ARROW_CY) - L3.ARROW_H * 0.5,
+        dst = rl.Rectangle(L3.arrow_cx(side, turn_width) - L3.ARROW_W * 0.5, _oy(L3.ARROW_CY) - L3.ARROW_H * 0.5,
                            L3.ARROW_W, L3.ARROW_H)
         rl.draw_texture_pro(icon, src, dst, rl.Vector2(0, 0), 0.0, rl.Color(*L3.ARROW_GREEN))
         continue
-      head, (x, y, w, h) = L3.arrow_shape(side)
+      head, (x, y, w, h) = L3.arrow_shape(side, turn_width)
       self._l3_polygon([(px, _oy(py)) for px, py in head], L3.ARROW_GREEN)
       self._l2_rounded(x, _oy(y), w, h, L3.ARROW_SHAFT_R, fill=L3.ARROW_GREEN)
 

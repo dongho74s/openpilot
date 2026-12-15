@@ -8,7 +8,8 @@ type Point = (f64, f64);
 type Line = Vec<Point>;
 type Lane = (Line, bool, f64);
 
-const NEAR: f64 = -4.2;
+// Keep the near plane below the bottom of layout 3, in sync with cluster_layout2.ROAD_NEAR_M.
+const NEAR: f64 = -6.2;
 const FAR: f64 = 92.;
 const LEFT: f64 = 520.;
 const WIDTH: f64 = 880.;

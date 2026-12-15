@@ -173,14 +173,17 @@ def test_fuel_pump_asset_is_the_symbols_pump_on_a_square():
   assert left > image.width * 0.5 - inner and right < image.width * 0.5 + inner, "the pump only, no ring"
 
 
-def test_arrival_card_sits_at_the_bottom_centre_under_the_lifted_scene():
+def test_arrival_card_sits_below_the_car_on_a_full_height_road():
   assert L3.ROUTE_CX == L3.DESIGN_W * 0.5
   assert L3.ROUTE_W <= 420.0, "compact: the traffic bar only as long as the arrival line needs"
   assert L3.ROUTE_Y + L3.ROUTE_H <= L3.DESIGN_H - 4.0
   assert L3.TBT_Y + L3.TBT_H + 150.0 <= L3.ROUTE_Y, "the scene between the turn pill and the arrival card"
   assert L3.ROUTE_CX + L3.ROUTE_W * 0.5 < L3.MUSIC_CX - L3.MUSIC_W * 0.5, "clear of the music column"
   assert L3.TRAFFIC_Y + L3.TRAFFIC_H <= L3.ROUTE_Y + L3.ROUTE_H - 8.0
-  assert L3.scene_lift(0.0) == 0.0 and L3.scene_lift(1.0) == L3.SCENE_LIFT_NAV > 0.0
+  tyre_y = L3.SCENE_Y + L3.SCENE_SCALE * L2.project_depth(0.0, L2.EGO_DEPTH)[1]
+  assert tyre_y + 12.0 < L3.ROUTE_Y + L3.CONTENT_Y
+  near_y = L3.SCENE_Y + L3.SCENE_SCALE * L2.project(0.0, L2.ROAD_NEAR_M)[1]
+  assert near_y >= L3.PANEL_H, "the road and markings must reach the bottom even behind the card"
 
 
 def test_turn_pill_sits_at_the_top_centre():
@@ -275,8 +278,7 @@ def test_shift_light_sits_at_the_top_centre_and_under_the_turn_pill():
     assert math.isclose(L3.ALERT_Y + L3.alert_nav_shift(has_next), top + L3.CONTENT_Y)
 
 
-def test_scene_rises_while_the_turn_card_fades_in():
-  assert L3.scene_lift(0.0) == 0.0 < L3.scene_lift(0.5) < L3.scene_lift(1.0) == L3.SCENE_LIFT_NAV
+def test_navigation_cards_fade_in_and_out():
   anim = L3.Layout3Animator()
   g = HudRouteGuidance(420, 1, "국제여객터미널", 19921, 1777, "navdy")
   idle = base_state()
@@ -891,13 +893,16 @@ def test_layout3_draws_every_section(renderer_class):
     pill = (int(L3.DESIGN_W * 0.5 - L3.TBT_MAX_W * 0.5), int(L3.TBT_Y + L3.CONTENT_Y),
             int(L3.DESIGN_W * 0.5 + L3.TBT_MAX_W * 0.5), int(L3.TBT_Y + L3.TBT_H + L3.CONTENT_Y))
     assert ink(pill) < 100, "no turn pill without guidance"
-    # navigating: the coming turn fades in at the top centre and the scene rises; the music stays
+    # The same car must stay anchored throughout the fade. Exclude the moving dashed lines at its sides.
+    car_box = (905, 250, 1015, 377)
+    car_pixels = image.crop(car_box).tobytes()
     guide = HudRouteGuidance(420, 1, "국제여객터미널", 19921, 1777, "navdy", turn_type=12, next_turn_type=13,
                              next_gap_m=150, traffic_total_m=25000,
                              traffic=((5000, "G"), (9000, "O"), (12500, "R"), (25000, "G")))
     for _ in range(20):
       clock[0] += 0.05
-      renderer.render_to_png_bytes(replace(quiet, route_guidance=guide))
+      png = renderer.render_to_png_bytes(replace(quiet, route_guidance=guide))
+      assert Image.open(io.BytesIO(png)).convert("RGB").crop(car_box).tobytes() == car_pixels
     image = Image.open(io.BytesIO(renderer.render_to_png_bytes(replace(quiet, route_guidance=guide)))).convert("RGB")
     assert renderer._ambient_step_errors_logged == set()
     pill_w = renderer._l3_turn_target_w(guide)
@@ -924,7 +929,7 @@ def test_layout3_draws_every_section(renderer_class):
     assert any(p[1] > 150 and p[0] < 120 for p in row), "a free (green) stretch"
     assert any(p[0] > 200 and p[1] < 110 for p in row), "a jammed (red) stretch"
     assert any(p[0] > 200 and 120 < p[1] < 200 and p[2] < 100 for p in row), "a slow (orange) stretch"
-    assert ink((890, 290, 1030, 390)) > 300, "the ego car still centred, raised"
+    assert ink(car_box) > 300, "the ego car stays above the arrival card"
     assert ink((1560, 140, 1740, 320)) > 300, "the music cover stays"
 
     def frame(kind, limit=None):
@@ -950,22 +955,36 @@ def test_layout3_draws_every_section(renderer_class):
     renderer.close()
 
 
-def test_turn_arrows_sit_on_the_top_row_clear_of_the_turn_pill_and_the_columns():
+@pytest.mark.parametrize("width", [0.0, L3.TBT_MIN_W, 407.5, 532.0, L3.TBT_MAX_W])
+def test_turn_arrows_stay_at_the_turn_pill_midline(width):
   assert (L3.ARROW_W, L3.ARROW_H) == (56, 48)
-  pill = (L3.DESIGN_W - L3.TBT_MAX_W) * 0.5, (L3.DESIGN_W + L3.TBT_MAX_W) * 0.5
+  tips = []
   for side in ("left", "right"):
-    head, (x, y, w, h) = L3.arrow_shape(side)
+    cx, cy = L3.arrow_cx(side, width), L3.ARROW_CY
+    assert cy == L3.TBT_Y + L3.TBT_H / 2 == 57
+    if width <= 407.5:
+      assert cx == (690 if side == "left" else 1230)
+    head, (x, y, w, h) = L3.arrow_shape(side, width)
     xs = [p[0] for p in head] + [x, x + w]
     ys = [p[1] for p in head] + [y, y + h]
     assert max(xs) - min(xs) == pytest.approx(L3.ARROW_W) and max(ys) - min(ys) == pytest.approx(L3.ARROW_H)
-    assert max(xs) < pill[0] - 40 or min(xs) > pill[1] + 40, "clear of the widest turn pill"
+    assert min(abs(px - L3.DESIGN_W / 2) for px in xs) >= width / 2 + 34.0
+    assert min(abs(px - L3.DESIGN_W / 2) for px in xs) > max(L3.NEXT_TAB_W, L3.SHIFT_W) / 2
     assert min(xs) > L3.LEFT_X + L3.LEFT_W + 40 and max(xs) < L3.MUSIC_CX - L3.MUSIC_W * 0.5 - 40
-    assert min(ys) >= 0 and (sum(ys) / len(ys)) == pytest.approx(L3.ARROW_CY, abs=6)
+    assert min(ys) >= 0 and (min(ys) + max(ys)) / 2 == pytest.approx(cy)
     tip = head[0][0]
     assert (tip < x) if side == "left" else (tip > x + w), "pointing out"
-  left_head, _ = L3.arrow_shape("left")
-  right_head, _ = L3.arrow_shape("right")
-  assert left_head[0][0] + right_head[0][0] == pytest.approx(L3.DESIGN_W), "mirror images"
+    tips.append(tip)
+  assert sum(tips) == pytest.approx(L3.DESIGN_W), "mirror images"
+
+
+def test_alerts_clear_the_lamp_row_even_during_entry_and_navigation_fades():
+  assert L3.alert_top(L3.ALERT_MIN_W, 0.0, False) == L3.ALERT_Y
+  for has_next in (False, True):
+    for nav in (0.0, 0.25, 0.5, 0.75, 1.0):
+      top = L3.alert_top(665.0, nav, has_next)
+      assert top - 10.0 - L3.ALERT_LINE_W_CRITICAL > L3.ARROW_CY + L3.CONTENT_Y + L3.ARROW_H / 2
+    assert L3.alert_top(665.0, 1.0, has_next) == L3.ALERT_Y + L3.alert_nav_shift(has_next)
 
 
 def test_turn_arrows_flash_with_the_signal():
@@ -993,9 +1012,10 @@ def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
 
-  def green(img, side):
-    x = int(L3.arrow_cx(side) - L3.ARROW_W / 2)
-    y = int(L3.CONTENT_Y + L3.ARROW_CY - L3.ARROW_H / 2)
+  def green(img, side, width=0.0):
+    cx, cy = L3.arrow_cx(side, width), L3.ARROW_CY
+    x = int(cx - L3.ARROW_W / 2)
+    y = int(L3.CONTENT_Y + cy - L3.ARROW_H / 2)
     box = img[y:y + int(L3.ARROW_H), x:x + int(L3.ARROW_W)]
     return (box[..., 1] > 160) & (box[..., 0] < 120) & (box[..., 2] < 140)
 
@@ -1012,6 +1032,19 @@ def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer
     dark = frame(0.50, left_signal=True)
     frame(0.60)
     both = frame(0.65, hazard_lights=True)
+    warning = ClusterAlert("전방을 주시하고 운전대를 잡으세요", "주변 교통 상황을 확인하세요", status=2, size=2)
+    frame(0.70, alert=warning)
+    wide = frame(0.95, alert=warning, hazard_lights=True)
+    for side in ("left", "right"):
+      assert green(wide, side).mean() > 0.40
+    guide = HudRouteGuidance(420, 1, "서울외곽순환고속도로 판교 방향 일산 방면 연결로", 19921, 1777, "navdy")
+    for i in range(12):
+      frame(1.0 + i * 0.05, route_guidance=guide)
+    guided = frame(1.65, route_guidance=guide, hazard_lights=True)
+    width = renderer._l3_turn_width[0]
+    assert width > 420
+    for side in ("left", "right"):
+      assert green(guided, side, width).mean() > 0.40
     assert renderer._l3_icons["arrowshape_right_fill.png"] is symbol
   finally:
     renderer.close()

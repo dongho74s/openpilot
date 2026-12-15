@@ -99,7 +99,7 @@ def test_road_lane_and_path_geometry():
     assert abs(L2.side_fade((a[0] + b[0]) / 2) - (L2.side_fade(a[0]) + L2.side_fade(b[0])) / 2) < 1e-9
   dashed = L2.lane_segments(straight(-1.5), "dashed")
   solid = L2.lane_segments(straight(-1.5), "solid")
-  assert len(dashed) in (8, 9), "a 4 m dash every 12 m from -4.2 m to 92 m"
+  assert len(dashed) in (8, 9), "a 4 m dash every 12 m from the near plane to 92 m"
   assert len(solid) == 1 and solid[0].samples[0].forward_m == L2.ROAD_NEAR_M and solid[0].samples[-1].forward_m == L2.SCENE_FAR_M
   assert len(L2.road_edge_segments(straight(-5.7))) == 1 and L2.road_edge_segments(()) == []
   assert L2.lane_segments((), "solid") == []
@@ -739,7 +739,7 @@ def test_dashes_are_fixed_to_the_road_and_flow_toward_the_car():
   base, moved = dash_starts(0.0), dash_starts(3.0)
   assert base[:2] == [0.0, 12.0] and moved[:2] == [-3.0, 9.0], "3 m driven moves each dash 3 m closer"
   assert dash_starts(L2.LANE_DASH_PERIOD_M) == base, "one period later the pattern is the same"
-  assert dash_starts(6.0)[0] == pytest.approx(L2.ROAD_NEAR_M), "a dash leaving at the bottom is clipped, not dropped"
+  assert dash_starts(7.0)[0] == pytest.approx(L2.ROAD_NEAR_M), "a dash leaving at the bottom is clipped, not dropped"
 
 
 def test_the_smoother_integrates_the_distance_driven():
