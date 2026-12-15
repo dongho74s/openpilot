@@ -264,8 +264,8 @@ def cruise_on(state: ClusterUiState) -> bool:
   return state.cruise_display_state == "engaged" and bool(state.cruise_kph and state.cruise_kph > 0)
 
 
-# Navdy's pedals (HUD OpenpilotActuatorView, v129 and v193) either side of the set speed: brake left, accelerator
-# right, white icons (full while that pedal is in use, 180/255 otherwise) over a disc in its colour while openpilot
+# Navdy's pedals (HUD OpenpilotActuatorView, v129 and v193) together left of the centred set speed. Brake first,
+# then accelerator. White icons (full while that pedal is in use, 180/255 otherwise) over a coloured disc while openpilot
 # uses it, more opaque the harder (175 + 55 x strength of 255). Only while openpilot drives the speed, as on Navdy.
 PEDAL_BRAKE: Color = (255, 59, 48, 255)          # 0xFFFF3B30: braking with the brake lamps lit
 PEDAL_BRAKE_DARK: Color = (255, 138, 0, 255)     # 0xFFFF8A00: slowing with them dark (engine braking, coasting, a
@@ -274,7 +274,8 @@ PEDAL_ACCEL: Color = (47, 140, 255, 255)         # 0xFF2F8CFF
 PEDAL_ICON_DIM = 180.0 / 255.0
 PEDAL_R = 26.0            # Navdy's 16 px disc around an 18 px icon, at the set speed's scale
 PEDAL_ICON = 29.0
-PEDAL_DX = 118.0          # from the speed column's centre, clear of a three-digit set speed
+PEDAL_GAP = 6.0           # gap between the discs, aligned to the start of the speed bar
+PEDAL_CENTERS = (("brake", LEFT_X + PEDAL_R), ("accelerator", LEFT_X + 3 * PEDAL_R + PEDAL_GAP))
 PEDAL_CY = CRUISE_CY
 
 
@@ -294,14 +295,14 @@ def pedals(state: ClusterUiState) -> tuple[Pedal, ...]:
   kind = getattr(state, "long_actuator", "none")
   level = max(0.0, min(1.0, float(getattr(state, "long_actuator_level", 0.0) or 0.0)))
   out = []
-  for name, dx in (("brake", -PEDAL_DX), ("accelerator", PEDAL_DX)):
+  for name, cx in PEDAL_CENTERS:
     on = kind == name
     disc = None
     if on and level > 0.0:
       base = PEDAL_ACCEL if name == "accelerator" else (
         PEDAL_BRAKE_DARK if getattr(state, "brake_lights", None) is False else PEDAL_BRAKE)
       disc = (*base[:3], 175 + round(55 * level))
-    out.append(Pedal(name, LEFT_CX + dx, 1.0 if on else PEDAL_ICON_DIM, disc))
+    out.append(Pedal(name, cx, 1.0 if on else PEDAL_ICON_DIM, disc))
   return tuple(out)
 
 

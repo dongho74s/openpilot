@@ -612,7 +612,7 @@ class Layout3DrawMixin:
       self._l2_pill(px, _oy(py), pw, ph, fill=L3.ACCENT if active else L3.TRACK)
 
   def _l3_pedals(self, state: ClusterUiState, view: L3.Layout3View) -> None:
-    """Navdy's brake and accelerator either side of the set speed (L3.pedals)."""
+    """Draw the brake and accelerator together to the left of the set speed (L3.pedals)."""
     cy = _oy(L3.PEDAL_CY)
     for pedal in L3.pedals(state):
       if pedal.disc is not None:

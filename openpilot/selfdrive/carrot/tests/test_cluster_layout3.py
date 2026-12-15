@@ -1022,11 +1022,20 @@ def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer
   assert (left != right[:, ::-1]).mean() < 0.03, "hazards mirror the same shape"
 
 
+def test_pedals_stay_together_left_of_the_centred_set_speed():
+  assert L3.PEDAL_CY == L3.CRUISE_CY
+  for speed in (88, 120, 188):
+    brake, accel = L3.pedals(base_state(cruise_display_state="engaged", cruise_kph=speed))
+    assert (brake.name, accel.name) == ("brake", "accelerator")
+    assert brake.cx - L3.PEDAL_R == L3.LEFT_X
+    assert accel.cx - brake.cx - 2 * L3.PEDAL_R == 6
+    assert accel.cx + L3.PEDAL_R <= L3.LEFT_CX - 60, "reserve 120 px for the centred digits"
+
+
 def test_pedals_show_what_openpilot_does_as_navdy_does():
   engaged = {"cruise_display_state": "engaged", "cruise_kph": 100}
   assert L3.pedals(base_state(long_actuator="brake", long_actuator_level=0.5)) == (), "only while openpilot drives"
   brake, accel = L3.pedals(base_state(**engaged, long_actuator="brake", long_actuator_level=0.21, brake_lights=False))
-  assert (brake.name, accel.name) == ("brake", "accelerator") and brake.cx < L3.LEFT_CX < accel.cx
   # Navdy v193: 0xFF8A00 at 175 + 55 x 0.21 while the lamps are dark, 0xFF3B30 while lit or not reported
   assert brake.disc == (255, 138, 0, 175 + 12) and brake.icon_alpha == 1.0
   assert accel.disc is None and accel.icon_alpha == pytest.approx(180 / 255)
