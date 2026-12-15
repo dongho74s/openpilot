@@ -44,6 +44,12 @@ PITCH_DEADZONE = 0.01 # [radians] 0.01 ? 1% grade
 BRAKE_PITCH_FACTOR_BP = [5., 10.] # [m/s] smoothly revert to planned accel at low speeds
 BRAKE_PITCH_FACTOR_V = [0., 1.] # [unitless in [0,1]]; don't touch
 
+# The Bolt on camera long sends no friction brake under gas (user request 2026-12-15): only where gravity is trusted to
+# give the request, i.e. not for a request stronger than this, not near a stop or rolling back, and only in a forward gear
+BOLT_GAS_ONLY_MIN_ACCEL = -0.4  # m/s^2, the planned request (gas_brake_hysteresis.BRAKE_NOW)
+BOLT_GAS_ONLY_MIN_SPEED = 1.0  # m/s
+BOLT_GAS_ONLY_GEARS = (GearShifter.drive, GearShifter.low, GearShifter.manumatic)
+
 
 def cluster_take_steering_requested(mode, hud_control):
   """GmClusterTakeSteering: 0 off, 1 while openpilot's DM alert is audible (level >= 2),
@@ -629,7 +635,10 @@ class CarController(CarControllerBase):
             # so what follows rises from it (bolt_low_speed_brake.py PREFILL, user request 2026-12-04). Never with gas.
             prefill = brake_prefill(CS.out.vEgo, brake_accel if self.long_pitch else actuators.accel)
             self.apply_brake = int(min(max(self.apply_brake, prefill), self.params.MAX_BRAKE))
-          if self.bolt_camera_long and not stopping and self.apply_gas > self.params.ZERO_GAS:
+          gas_input = accel if self.long_pitch else actuators.accel
+          if self.bolt_camera_long and not stopping and gas_input >= 0. and self.apply_gas >= self.params.ZERO_GAS and \
+             actuators.accel >= BOLT_GAS_ONLY_MIN_ACCEL and CS.out.vEgo >= BOLT_GAS_ONLY_MIN_SPEED and \
+             CS.out.gearShifter in BOLT_GAS_ONLY_GEARS:
             # No friction brake under gas (user request 2026-12-15). The Bolt drops its drive torque whenever the
             # friction brake is asked for, even a few counts that build no pressure: 0x214's ACC braking bit comes on
             # and the axle torque (0xD3) falls to about 0 within 0.1-0.16 s whatever 0x2CB asks. Bolt ACC with pedal
@@ -638,8 +647,12 @@ class CarController(CarControllerBase):
             # -0.55..-0.69 m/s^2 for a -0.03..-0.17 request, then the torque came back 0.2-0.3 s after the brake left:
             # a buck about every 1.2 s. The pitch made both: the gas side takes all of it, the brake side none below
             # 5 m/s (BRAKE_PITCH_FACTOR), so a slightly negative request on an uphill drives and brakes at once. A
-            # positive pitch-compensated gas already asks for that deceleration and gravity gives it; a request past
-            # what gravity gives takes the gas input below 0 and the brake side as before.
+            # pitch-compensated gas input at or above 0 already counts on gravity for the request; if the pitch is
+            # overestimated the controller's request keeps falling until it does not. Judged on the gas input, not on
+            # the rounded gas, so a request at the rounding edge does not toggle the brake (Codex review 2026-12-15).
+            # The brake stays as before for a request stronger than BOLT_GAS_ONLY_MIN_ACCEL (the pitch is not trusted
+            # that far), below BOLT_GAS_ONLY_MIN_SPEED (a stop being made or rolling back) and out of D/L; on the brake
+            # side (regen) nothing changes, and its fade-in starts from the 0 sent, as after any gas phase.
             self.apply_brake = 0
           # Don't allow any gas above inactive regen while stopping
           # FIXME: brakes aren't applied immediately when enabling at a stop

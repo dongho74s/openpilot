@@ -4,9 +4,11 @@ Bolt ACC with pedal 2efbab78, rlog 000000b0--65ffb7b4e7--73 (2026-12-14, "저곡
 behind a lead the plan asked -0.03..-0.17 m/s^2. The pitch-compensated gas side sent 230-300 Nm while the brake side,
 which takes no pitch below 5 m/s, sent 1-6 counts. Each time the EBCM went active (0x214 byte2 bit2) and the axle torque
 (0xD3) fell from 240-310 to -20..-40 Nm within 0.1-0.16 s with no brake pressure built; the car went -0.55..-0.69 m/s^2
-and the torque came back 0.2-0.3 s after the brake left: 14 bucks in that minute. Real DBC, packer and CarController."""
+and the torque came back 0.2-0.3 s after the brake left: 14 bucks in that minute. Real DBC, packer and CarController.
+The limits (request, speed, gear, rounding edge) follow the Codex review of 2026-12-15."""
 import pytest
 
+from opendbc.car.gm.carcontroller import BOLT_GAS_ONLY_MIN_ACCEL, BOLT_GAS_ONLY_MIN_SPEED
 from opendbc.car.gm.values import CAR, DBC
 from opendbc.car.gm.tests.test_display_speed import build_cp, runtime  # noqa: F401
 from opendbc.car.gm.tests.test_bolt_acc_pedal import bolt_cp, memory_params
@@ -21,9 +23,9 @@ BOLT_CAMERA_LONG = {
 }
 
 
-def uphill_drive(runtime, monkeypatch, cp, **params):
+def uphill_drive(runtime, monkeypatch, cp, seconds=1.0, pitch=UPHILL, **params):
   d = Drive(runtime, monkeypatch, cp, **params)
-  d.run(0.3, 1.0, v=V, pitch=UPHILL)  # pulling up the hill, and the pitch filter settled
+  d.run(0.3, seconds, v=V, pitch=pitch)  # pulling up the hill, and the pitch filter settled
   return d
 
 
@@ -49,15 +51,72 @@ def test_uphill_decel_past_gravity_still_brakes(runtime, monkeypatch, key, accel
 
 
 @pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
-def test_no_command_mixes_gas_and_brake(runtime, monkeypatch, key):
-  d = Drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime))
+def test_brake_side_after_gas_alone_fades_in_from_zero(runtime, monkeypatch, key):
+  """After gas alone the switch to regen fades the brake in from the 0 sent, as after any gas phase on level ground
+  (BLEND_FRAMES, faster for a stronger request; the prefill below 15 km/h lifts its start). It used to start from the
+  brake sent under gas (30 here, while the EBCM had cut the torque)."""
+  d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime), BoltLowSpeedBrake=2)
+  assert all(g > 0 and b == 0 for g, b in d.run(-0.3, 0.6, v=V, pitch=UPHILL))
+  fade = d.run(-0.45, 0.4, v=V, pitch=UPHILL)
+  brakes = [b for _, b in fade]
+  assert all(g < 0 for g, _ in fade)
+  assert brakes[0] == 20 and all(b1 <= b2 for b1, b2 in zip(brakes, brakes[1:], strict=False)) and brakes[-1] == 45
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+@pytest.mark.parametrize("accel,pitch,brake", [(-0.5, 0.08, 50), (-0.9, 0.12, 90)])
+def test_strong_request_keeps_its_brake_on_a_steep_grade(runtime, monkeypatch, key, accel, pitch, brake):
+  """Past BOLT_GAS_ONLY_MIN_ACCEL the pitch is not trusted with the request: gas and the brake as before, so an
+  overestimated grade cannot leave a strong request on gas alone."""
+  d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime), pitch=pitch)
+  pairs = d.run(accel, 0.6, v=V, pitch=pitch)
+  assert all(g > 0 and b == brake for g, b in pairs), pairs
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+@pytest.mark.parametrize("case", ["near_stop", "rolling_back", "reverse", "unknown_gear"])
+def test_brake_kept_near_a_stop_and_out_of_drive(runtime, monkeypatch, key, case):
+  kwargs = {"near_stop": {"v": 0.6}, "rolling_back": {"v": -0.3}, "reverse": {"v": V, "gear": "reverse"},
+            "unknown_gear": {"v": V, "gear": "unknown"}}[case]
+  d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime))
+  pairs = d.run(-0.17, 0.6, pitch=UPHILL, **kwargs)
+  assert pairs and all(b > 0 for _, b in pairs), (case, pairs)
+  assert any(g > 0 for g, _ in pairs), (case, pairs)  # still the gas of before: only the brake is in question
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+def test_low_gear_is_forward_too(runtime, monkeypatch, key):
+  d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime))
+  for gear in ("low", "manumatic"):
+    assert all(g > 0 and b == 0 for g, b in d.run(-0.17, 0.6, v=V, pitch=UPHILL, gear=gear)), gear
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+def test_rounding_edge_does_not_toggle_the_brake(runtime, monkeypatch, key):
+  """9.81 x (0.05 - 0.01) = 0.3924: -0.391 rounds the gas to 1 Nm and -0.392 to 0. Both are gas inputs at or above 0, so
+  the brake stays 0 for both (it went 0 <-> 39 with the 0x315 mode 0x9 <-> 0xA)."""
+  d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime), seconds=4.8)
   pairs = []
+  for _ in range(20):
+    pairs += d.run(-0.391, 0.04, v=V, pitch=UPHILL) + d.run(-0.392, 0.04, v=V, pitch=UPHILL)
+  assert {g for g, _ in pairs} == {0, 1} and {b for _, b in pairs} == {0}
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+def test_no_command_mixes_gas_and_brake_where_gravity_is_trusted(runtime, monkeypatch, key):
+  d = Drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime))
+  mixed, kept = [], 0
   for pitch in (0.0, 0.03, UPHILL, 0.08, -0.04):
     for v in (1.0, 2.8, 4.5, 8.0, 15.0):
-      for accel in (0.4, 0.05, -0.02, -0.1, -0.25, -0.5, -0.9, 0.2):
-        pairs += d.run(accel, 0.4, v=v, pitch=pitch)
-  assert pairs and not [p for p in pairs if p[0] > 0 and p[1] > 0]
-  assert any(b > 0 for _, b in pairs) and any(g > 0 for g, _ in pairs)
+      for accel in (0.4, 0.05, -0.02, -0.1, -0.25, -0.38, -0.5, -0.9, 0.2):
+        pairs = d.run(accel, 0.4, v=v, pitch=pitch)
+        both = [p for p in pairs if p[0] > 0 and p[1] > 0]
+        if accel >= BOLT_GAS_ONLY_MIN_ACCEL and v >= BOLT_GAS_ONLY_MIN_SPEED:
+          mixed += [(pitch, v, accel, p) for p in both]
+        else:
+          kept += len(both)
+  assert not mixed
+  assert kept  # the strong requests on the steeper grades still brake under gas
 
 
 def test_other_cars_keep_their_brake_under_gas(runtime, monkeypatch):
