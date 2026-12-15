@@ -31,6 +31,7 @@ PREVIEW_SCREENS = {1: WELCOME, 2: SUMMARY, 3: PARK}
 
 # --- when -----------------------------------------------------------------------------------------------------------
 PARK_DELAY_S = 3.0          # P this long before the park screen takes over (a pass through P while shifting does not)
+PARK_AFTER_START_S = 180.0  # nor in the first 3 minutes after the ignition goes on: a car just started sits in P
 SUMMARY_S = 60.0            # the summary after the drive ends
 SUMMARY_MIN_DISTANCE_M = 300.0
 SUMMARY_MIN_DURATION_S = 60.0
@@ -42,6 +43,9 @@ SCREEN_BG_IN_S = 0.7        # the backdrop (over the driving layout, or out of b
 ITEM_IN_S = 0.9             # each group's own rise and fade
 ITEM_RISE = 14.0            # px a group rises into place
 LEAVE_S = 0.55
+LEAVE_SLOW_S = 1.4          # the welcome going to the driving layout as the car starts (still in P, nothing to rush)
+LEAVE_ITEMS = 0.4           # of a leave: the groups go in its first part, the backdrop from LEAVE_BG_FROM to its end
+LEAVE_BG_FROM = 0.4
 ITEM_LEAVE_DRIFT = 8.0      # px a group drifts up while it goes
 MIX_S = 1.4                 # the park screen between the song and the clock (each half: one goes, one comes)
 TRACK_XF_S = 0.8            # one song's cover and backdrop into the next
@@ -650,15 +654,16 @@ def ease_in_quad(p: float) -> float:
 
 def screen_alpha(t: float, leave: float) -> float:
   """The backdrop's opacity t s after the screen came, leave (0..1) into its going."""
-  return ease_in_out_sine(t / SCREEN_BG_IN_S) * (1.0 - ease_in_out_sine(leave))
+  return ease_in_out_sine(t / SCREEN_BG_IN_S) * (1.0 - ease_in_out_sine((leave - LEAVE_BG_FROM) / (1.0 - LEAVE_BG_FROM)))
 
 
 def item_motion(t: float, leave: float, delay: float) -> tuple[float, float]:
   """A group's (opacity, y offset px): it rises ITEM_RISE px into place from delay s after the screen came, and drifts
   up and goes as the screen leaves."""
   p = (t - delay) / ITEM_IN_S
-  alpha = ease_in_out_sine(p) * (1.0 - ease_in_out_sine(leave))
-  dy = ITEM_RISE * (1.0 - ease_out_cubic(p)) - ITEM_LEAVE_DRIFT * ease_in_quad(leave)
+  going = leave / LEAVE_ITEMS
+  alpha = ease_in_out_sine(p) * (1.0 - ease_in_out_sine(going))
+  dy = ITEM_RISE * (1.0 - ease_out_cubic(p)) - ITEM_LEAVE_DRIFT * ease_in_quad(_clamp01(going))
   return alpha, dy
 
 
@@ -728,6 +733,7 @@ class ScreenDirector:
     self._under = LAYOUT
     self._leave_at: float | None = None
     self._leave_under = LAYOUT
+    self._leave_s = LEAVE_S
     self._layout_at: float | None = None        # the last frame the driving layout was drawn
     self._blank_until = -1e9
     self._quiet_path = QUIET_PATH if hold_path == HOLD_PATH else None
@@ -852,7 +858,8 @@ class ScreenDirector:
     if preview:
       kind = PREVIEW_SCREENS[f.preview]
     elif f.onroad:
-      if self._park_since is not None and f.now - self._park_since >= PARK_DELAY_S:
+      if (self._park_since is not None and f.now - self._park_since >= PARK_DELAY_S
+          and f.now - self._drive_now0 >= PARK_AFTER_START_S):
         kind = PARK
     elif f.now < self._summary_until and self._summary is not None:
       kind = SUMMARY
@@ -872,11 +879,12 @@ class ScreenDirector:
       if self._leave_at is None and kind != self._shown:
         self._leave_at = f.now
         self._leave_under = LAYOUT if f.onroad else BLACK
+        self._leave_s = LEAVE_SLOW_S if self._shown == WELCOME and f.onroad else LEAVE_S
       if self._leave_at is None:
         self._data, self._preview = data, preview
         t = f.now - self._enter_at
         return Screen(self._shown, screen_alpha(t, 0.0), self._data, self._preview, t, 0.0, self._under)
-      leave = (f.now - self._leave_at) / LEAVE_S
+      leave = (f.now - self._leave_at) / self._leave_s
       if leave < 1.0:
         t = f.now - self._enter_at
         return Screen(self._shown, screen_alpha(t, leave), self._data, self._preview, t, leave, self._leave_under)

@@ -50,9 +50,18 @@ def test_motion_rises_into_place_and_drifts_away():
   assert S.screen_alpha(9.0, 1.0) == pytest.approx(0.0)
 
 
+def test_no_park_screen_in_the_first_3_minutes_after_starting(tmp_path):
+  d, c = director(tmp_path), Clock()
+  assert run(d, c, S.PARK_AFTER_START_S - 1.0, dt=0.5, onroad=True, park=True) is None, "just started, still in P"
+  first = run(d, c, 1.5, dt=0.5, onroad=True, park=True)
+  assert first is not None and first.kind == S.PARK
+  d2, c2 = director(tmp_path), Clock()
+  assert d2.update(c2.frame(0.1, onroad=True, park=True, preview=3)).kind == S.PARK, "the preview still shows at once"
+
+
 def test_park_comes_over_the_driving_layout_after_3s_in_p_and_leaves_to_it(tmp_path):
   d, c = director(tmp_path), Clock()
-  assert run(d, c, 2.0, onroad=True, park=False, speed_mps=10.0) is None
+  assert run(d, c, S.PARK_AFTER_START_S, dt=0.5, onroad=True, park=False, speed_mps=10.0) is None
   assert run(d, c, 2.8, onroad=True, park=True) is None, "a pass through P does not bring it"
   first = run(d, c, 0.4, onroad=True, park=True)
   while first is None:
@@ -178,7 +187,7 @@ def test_preview_lapses_offroad_after_ten_minutes(tmp_path):
 def test_idle_fuel_in_p_and_the_rate(tmp_path):
   d, c = director(tmp_path), Clock()
   counter = 1000
-  run(d, c, 1.0, onroad=True, park=False, fuel_counter=counter)
+  run(d, c, S.PARK_AFTER_START_S, dt=0.5, onroad=True, park=False, fuel_counter=counter)
   out = None
   for _ in range(200):   # 20 s in P burning 1 count a frame: 0.0336 mL x 10/s
     counter = (counter + 1) % S.FUEL_COUNTER_WRAP
@@ -265,3 +274,15 @@ def test_panel_is_lit_except_over_blank_and_before_a_woken_screen():
   assert not S.panel_lit(None, False, True), "woken for a screen: dark without one"
   assert S.panel_lit(None, False, False), "the debug mode offroad keeps the driving layout lit"
   assert S.panel_lit(None, True, True)
+
+
+def test_starting_the_car_eases_the_welcome_into_the_driving_layout(tmp_path):
+  d, c = director(tmp_path), Clock()
+  hold = (S.WELCOME, c.epoch + 45.0)
+  run(d, c, 2.0, onroad=False, hold=hold, door_open=True)
+  first = d.update(c.frame(0.1, onroad=True, park=True, hold=hold))
+  assert first.kind == S.WELCOME and first.under == S.LAYOUT
+  mid = run(d, c, S.LEAVE_SLOW_S * 0.5, onroad=True, park=True, hold=hold)
+  assert mid is not None and mid.kind == S.WELCOME and 0.0 < mid.alpha < 1.0, "still dissolving"
+  assert S.item_motion(5.0, mid.leave, 0.0)[0] == 0.0, "the text went first"
+  assert run(d, c, S.LEAVE_SLOW_S * 0.5 + 0.1, onroad=True, park=True, hold=hold) is None
