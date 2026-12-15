@@ -43,12 +43,14 @@ The dongle takes one classic Bluetooth (RFCOMM) client at a time, so the link is
 import json
 import os
 import re
+import select
 import signal
 import socket
 import subprocess
 import time
 
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.carrot.pass_conditions import OBD_STATUS, current_highway
 
 BCM_TX, BCM_RX = 0x241, 0x641
 RFCOMM_CHANNEL = 1
@@ -208,7 +210,7 @@ STATE_DIR = "/data/obd_control"
 LIT_PATH = STATE_DIR + "/pocket_lit"
 TURN_PATH = STATE_DIR + "/turn_held"
 ADDRESS_PATH = STATE_DIR + "/dongle_address"
-STATUS_PATH = "/dev/shm/obd-control.json"
+STATUS_PATH = OBD_STATUS
 BEAM_PATH = "/dev/shm/obd-high-beam"   # carrot_server writes time.monotonic() of a high-beam button press here
 REV_BLINK_PATH = "/dev/shm/obd-reverse-blink"   # the same for a reverse blink button press
 HB_LAMP_PATH = "/dev/shm/obd-high-beam-lamp"   # carrot_server writes the time of every switch-on of the held high beam
@@ -241,6 +243,15 @@ class ElmLink:
     for c in INIT:
       if "OK" not in [line.upper() for line in self.cmd(c)]:
         raise OSError(f"ELM refused {c}")
+
+  def connected(self):
+    # Watch RFCOMM hangups between keepalives without sending another command.
+    try:
+      poller = select.poll()
+      poller.register(self.s, select.POLLERR | select.POLLHUP | select.POLLNVAL)
+      return not poller.poll(0)
+    except (OSError, ValueError, TypeError):
+      return False
 
   def _drain(self):
     self.s.settimeout(0.0)
@@ -591,6 +602,7 @@ class ObdControl:
     self.state = "idle"
     self.error = ""
     self._status = None
+    self._status_at = 0.0
 
   # --- state on disk ---------------------------------------------------------------------------------------------------
   def _mark(self, addr):
@@ -829,6 +841,10 @@ class ObdControl:
       self.next_connect = t
 
   # --- main step -------------------------------------------------------------------------------------------------------
+  def _pass_ready(self):
+    return bool(self.hold_on and self.link is not None and not self.link.pending and not self.error and
+                self._may_light() and self.link.connected())
+
   def step(self, md=None, cs=None):
     """One pass. md / cs: the latest fresh modelV2 and carState, or None (no new hold without them)."""
     t = self.now()
@@ -857,7 +873,7 @@ class ObdControl:
       # A delayed or mixed-version proposal must not turn into an ordinary
       # lever hold. Recheck opt-in in this process before the first blink.
       try:
-        allowed = (0 <= t - token * 1e-9 < 2.0 and self.params.get_bool("TraversePassNudge") and
+        allowed = (self._pass_ready() and 0 <= t - token * 1e-9 < 2.0 and self.params.get_bool("TraversePassNudge") and
                    self.params.get_bool("LaneChangeBsmAbort") and str(md.meta.laneChangeState) == "off")
       except Exception:
         allowed = False
@@ -1680,6 +1696,7 @@ class ObdControl:
 
   def _publish(self):
     status = {"state": self.state, "lit": self.lit, "connected": self.link is not None, "error": self.error,
+              "pass_ready": self._pass_ready(),
               "turn": self.turn_side, "flash": bool(self.turn_side and self.flash_lit), "night": self.turn_night,
               "test": self.turn_test, "turn_lit": self.turn_lit,
               "turn_held": self.turn_held, "test_gave_up": self.test_gave_up, "night_gave_up": self.night_gave_up,
@@ -1692,13 +1709,17 @@ class ObdControl:
           not self.turn_held and not self.turn_session and not self.turn_lit and not self.turn_side):
       status["pass_handoff"] = self.pass_handoff
       status["pass_side"] = self.pass_side
-    if status != self._status:
-      self._status = status
+    now = self.now()
+    # Bound the age of idle readiness. Never refresh a flash or handoff ACK
+    # just because this process is still running.
+    heartbeat = status["pass_ready"] and not (self.pass_signal or self.pass_handoff) and now - self._status_at >= .25
+    if status != self._status or heartbeat:
       try:
         tmp = self.status_path + ".tmp"
         with open(tmp, "w") as f:
-          json.dump(dict(status, time=time.time(), mono=self.now()), f)   # mono: the HUD's age check
+          json.dump(dict(status, time=time.time(), mono=now), f)   # mono: the HUD's age check
         os.replace(tmp, self.status_path)
+        self._status, self._status_at = status, now
       except OSError:
         pass
     return status
@@ -1714,6 +1735,11 @@ def fresh_inputs(sm, now=time.monotonic, now_ns=time.monotonic_ns, cs_max_age=IN
     return bool(sm.recv_frame[s]) and t - sm.recv_time[s] < age and bool(sm.valid[s]) and \
       (t_ns - sm.logMonoTime[s]) * 1e-9 < age
   md = sm["modelV2"] if ok("modelV2") else None
+  if md is not None and getattr(getattr(md, "meta", None), "passSignalStartMonoTime", 0):
+    # Navigation may have changed since modeld requested the first flash.
+    if (not ok("carrotMan", .3) or not sm.alive["carrotMan"] or sm.logMonoTime["carrotMan"] > t_ns or
+        not current_highway(sm["carrotMan"], t_ns)):
+      md = None
   cs = sm["carState"] if ok("carState", cs_max_age) else None
   if cs is not None and (not cs.canValid or cs.canTimeout):
     cs = None
@@ -1722,7 +1748,7 @@ def fresh_inputs(sm, now=time.monotonic, now_ns=time.monotonic_ns, cs_max_age=IN
 
 def _make_sm():
   from openpilot.cereal import messaging
-  return messaging.SubMaster(["modelV2", "carState"])
+  return messaging.SubMaster(["modelV2", "carState", "carrotMan"])
 
 
 def run(ctl, loop_s=LOOP_S, fast_s=FAST_LOOP_S, make_sm=_make_sm):

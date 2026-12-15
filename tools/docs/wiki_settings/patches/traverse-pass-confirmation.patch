@@ -1,40 +1,13 @@
---- a/EN-Semi-automatic-overtaking.md
-+++ b/EN-Semi-automatic-overtaking.md
-@@ -28,3 +28,23 @@
- <!-- CARROT:MANUAL:BEGIN TraversePassNudge -->
--<!-- CARROT:REVIEW reviewed-for="" -->
-+<!-- CARROT:REVIEW reviewed-for="2253ff4b42df6f1d765eea3974b56c944db8f476c349060308f4410aeed200ed" reviewed-at="2026-12-15T17:15:16+09:00" -->
-+<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
-+### Behavior
-+
-+When on, the system waits for separate driver inputs to pass a slower lead and to return to the right. Turning it off preserves existing mirror alerts and ordinary lane-change settings.
-+<!-- CARROT:SECTION:END BEHAVIOR -->
-+
-+<!-- CARROT:SECTION:BEGIN USAGE -->
-+### Usage
-+
-+A signal already active before the automatic flash cannot confirm a proposal. The proposal is cancelled if the signal disappears too soon or the vehicle fails to acknowledge taking control of the lamps back.
-+<!-- CARROT:SECTION:END USAGE -->
-+
-+<!-- CARROT:SECTION:BEGIN REFERENCE -->
-+### Reference
-+
-+<!-- CARROT:NOTICE level="CAUTION" -->
-+> [!CAUTION]
-+> A proposal cannot establish a safe gap behind you. Let it expire if you need more time to check.
-+<!-- CARROT:NOTICE:END -->
-+<!-- CARROT:SECTION:END REFERENCE -->
- <!-- CARROT:MANUAL:END TraversePassNudge -->
 --- a/KO-반자동-추월.md
 +++ b/KO-반자동-추월.md
 @@ -28,3 +28,23 @@
  <!-- CARROT:MANUAL:BEGIN TraversePassNudge -->
 -<!-- CARROT:REVIEW reviewed-for="" -->
-+<!-- CARROT:REVIEW reviewed-for="2253ff4b42df6f1d765eea3974b56c944db8f476c349060308f4410aeed200ed" reviewed-at="2026-12-15T17:15:16+09:00" -->
++<!-- CARROT:REVIEW reviewed-for="d3c4d80af571d07c1972d72b9a7dba963767293e831bc4049ae760e0f041ba68" reviewed-at="2026-12-15T17:47:06+09:00" -->
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
 +### 동작
 +
-+켜면 느린 앞차를 추월할 때와 오른쪽으로 복귀할 때 각각 새 입력을 기다립니다. 끄면 기존 확인 알림과 일반 차로 변경 설정만 유지됩니다.
++추월과 복귀 모두 OBD 동글 연결과 내비의 현재 도로 정보가 필요합니다. 고속도로·도시고속도로·자동차전용도로에서만 제안합니다. 확인 대기 중 연결이 끊기거나 도로 정보가 2.5초 이상 갱신되지 않으면 취소합니다.
 +<!-- CARROT:SECTION:END BEHAVIOR -->
 +
 +<!-- CARROT:SECTION:BEGIN USAGE -->
@@ -52,16 +25,43 @@
 +<!-- CARROT:NOTICE:END -->
 +<!-- CARROT:SECTION:END REFERENCE -->
  <!-- CARROT:MANUAL:END TraversePassNudge -->
+--- a/EN-Semi-automatic-overtaking.md
++++ b/EN-Semi-automatic-overtaking.md
+@@ -28,3 +28,23 @@
+ <!-- CARROT:MANUAL:BEGIN TraversePassNudge -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="d3c4d80af571d07c1972d72b9a7dba963767293e831bc4049ae760e0f041ba68" reviewed-at="2026-12-15T17:47:06+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++Both proposals require a connected OBD dongle and navigation confirmation of a motorway, urban expressway or motor vehicle-only road. A lost connection or road data at least 2.5 seconds old cancels a pending proposal.
++<!-- CARROT:SECTION:END BEHAVIOR -->
++
++<!-- CARROT:SECTION:BEGIN USAGE -->
++### Usage
++
++A signal already active before the automatic flash cannot confirm a proposal. The proposal is cancelled if the signal disappears too soon or the vehicle fails to acknowledge taking control of the lamps back.
++<!-- CARROT:SECTION:END USAGE -->
++
++<!-- CARROT:SECTION:BEGIN REFERENCE -->
++### Reference
++
++<!-- CARROT:NOTICE level="CAUTION" -->
++> [!CAUTION]
++> A proposal cannot establish a safe gap behind you. Let it expire if you need more time to check.
++<!-- CARROT:NOTICE:END -->
++<!-- CARROT:SECTION:END REFERENCE -->
+ <!-- CARROT:MANUAL:END TraversePassNudge -->
 --- a/ZH-半自动超车.md
 +++ b/ZH-半自动超车.md
 @@ -28,3 +28,23 @@
  <!-- CARROT:MANUAL:BEGIN TraversePassNudge -->
 -<!-- CARROT:REVIEW reviewed-for="" -->
-+<!-- CARROT:REVIEW reviewed-for="2253ff4b42df6f1d765eea3974b56c944db8f476c349060308f4410aeed200ed" reviewed-at="2026-12-15T17:15:16+09:00" -->
++<!-- CARROT:REVIEW reviewed-for="d3c4d80af571d07c1972d72b9a7dba963767293e831bc4049ae760e0f041ba68" reviewed-at="2026-12-15T17:47:06+09:00" -->
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
 +### 行为
 +
-+开启后，超越慢车与向右返回分别需要一次新的驾驶员输入。关闭后保留原有的观察提醒和普通变道设置。
++超车和返回都需要连接 OBD 适配器，并由导航确认当前道路为高速公路、城市快速路或汽车专用道路。等待确认时若连接中断或道路信息已超过 2.5 秒未更新，系统将取消提议。
 +<!-- CARROT:SECTION:END BEHAVIOR -->
 +
 +<!-- CARROT:SECTION:BEGIN USAGE -->

@@ -1,12 +1,11 @@
 """One mirror check, one driver confirmation. Only the normal lane-change FSM can start a change."""
-import json
 import math
 import time
 
 from openpilot.common.params import UnknownKeyName
+from openpilot.selfdrive.carrot.pass_conditions import OBD_STATUS, current_highway, pass_link_status
 from openpilot.selfdrive.controls.lib.desire_lib.constants import BLINKER_LEFT, BLINKER_RIGHT, LaneChangeState
 
-_OBD_STATUS = "/dev/shm/obd-control.json"
 _WINDOW_NS = 2_000_000_000
 _DIRECTIONS = {"left": BLINKER_LEFT, "right": BLINKER_RIGHT}
 
@@ -26,7 +25,7 @@ class PassNudge:
     except (UnknownKeyName, OSError):
       return False
 
-  def __init__(self, sm, params, clock=time.monotonic_ns, path=_OBD_STATUS):
+  def __init__(self, sm, params, clock=time.monotonic_ns, path=OBD_STATUS):
     self.sm, self.params, self.clock, self.path = sm, params, clock, path
     self.last_token = self.pending = self.cancelled = self.accepted = 0
     self.side = None
@@ -62,40 +61,32 @@ class PassNudge:
   def _check_link(self, now):
     # This file is atomically replaced by obd_control at each edge. A flash marker
     # alone is not evidence: it is also set while an unanswered ON needs recovery.
-    try:
-      with open(self.path, encoding="utf-8") as f:
-        s = json.loads(f.read(4096))
-      if not isinstance(s, dict):
-        return False
-      if s.get("connected") is not True or s.get("error") != "":
-        return False
-      stamp = int(s["mono"] * 1e9) if type(s.get("mono")) in (float, int) else 0
-      if self.signal_since and s.get("pass_handoff") == self.pending:
-        if (not self.ack or s.get("pass_side") != self.side or s.get("turn_held") is not False or
-            s.get("turn_lit") is not False or s.get("turn") is not None or s.get("pass_signal") or
-            not self.pending <= stamp <= now or now - stamp > 550_000_000 or
-            (not self.handoff and stamp < self.last_sample)):
-          return False
-        self.handoff = stamp
-        return True
-      if self.handoff:
-        return False
-      if s.get("pass_signal") != self.pending:
-        return not self.ack and now - self.pending < 500_000_000
-      if (not self.pending <= stamp <= now or now - stamp > 550_000_000 or
-          s.get("turn") != self.side or s.get("turn_held") is not True):
-        return False
-      if s.get("pass_ack") != self.pending:
-        return not self.ack and now - self.pending < 500_000_000
-      self.ack = True
-      return True
-    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+    s = pass_link_status(now, self.path)
+    if s is None:
       return False
+    stamp = round(s["mono"] * 1e9)
+    if self.signal_since and s.get("pass_handoff") == self.pending:
+      if (not self.ack or s.get("pass_side") != self.side or s.get("turn_held") is not False or
+          s.get("turn_lit") is not False or s.get("turn") is not None or s.get("pass_signal") or
+          stamp < self.pending or (not self.handoff and stamp < self.last_sample)):
+        return False
+      self.handoff = stamp
+      return True
+    if self.handoff:
+      return False
+    if s.get("pass_signal") != self.pending:
+      return not self.ack and now - self.pending < 500_000_000
+    if stamp < self.pending or s.get("turn") != self.side or s.get("turn_held") is not True:
+      return False
+    if s.get("pass_ack") != self.pending:
+      return not self.ack and now - self.pending < 500_000_000
+    self.ack = True
+    return True
 
   def _fresh(self, now):
     sm = self.sm
     for name, limit in (("selfdriveState", 150), ("carState", 100), ("carControl", 150),
-                        ("driverMonitoringState", 250), ("radarState", 250)):
+                        ("driverMonitoringState", 250), ("radarState", 250), ("carrotMan", 300)):
       if not sm.valid[name] or not sm.alive[name] or not 0 <= now - sm.logMonoTime[name] <= limit * 1_000_000:
         return False
     ss, cc, dm = sm["selfdriveState"], sm["carControl"], sm["driverMonitoringState"]
@@ -104,7 +95,7 @@ class PassNudge:
     if (not 0 <= now - radar.liveTracksMonoTime <= 300_000_000 or radar.leadCutInRisk.status or
         err.canError or err.radarFault or err.wrongConfig or err.radarUnavailableTemporary):
       return False
-    return (ss.enabled and ss.active and ss.state == "enabled" and cc.latActive and cc.longActive and
+    return (current_highway(sm["carrotMan"], now) and ss.enabled and ss.active and ss.state == "enabled" and cc.latActive and cc.longActive and
             dm.visionPolicyState.faceDetected and not (dm.visionPolicyState.isDistracted or dm.cameraUnavailable or
             dm.dm2Disabled or dm.lockout or dm.alwaysOnLockout or dm.noResponseForceDecel))
 

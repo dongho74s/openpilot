@@ -3,6 +3,7 @@ import pytest
 from openpilot.cereal import log
 from openpilot.selfdrive.carrot.tests.test_obd_control import turn_rig, oc
 from openpilot.selfdrive.controls.lib.desire_lib.pass_nudge import PassNudge
+from openpilot.selfdrive.carrot.pass_conditions import pass_link_status
 from openpilot.selfdrive.controls.tests import test_desire_helper_bsm_abort as lane
 from openpilot.selfdrive.selfdrived.tests.test_pass_advisory import Scene, pa
 
@@ -28,7 +29,9 @@ class Drive:
     self.ss.state = "enabled"
     s.valid["selfdriveState"] = s.alive["selfdriveState"] = True
     self.r = turn_rig(tmp_path, params={"TraversePassNudge": True, "LaneChangeBsmAbort": True})
-    self.r.step()
+    self.r.t = 100. + s.t / 10
+    self.r.step(0.)
+    s.advisory.link_status = lambda now: pass_link_status(now, self.r.ctl.status_path)
     self.fixture = lane.TestBsmAbort()
     self.fixture.setup_method()
     self.dh = h = self.fixture.h
@@ -98,6 +101,55 @@ def test_lamps_first_then_fresh_nudge(drive):
   if drive.side == "left":
     assert drive.s.advisory.phase == "changing"
   assert drive.step(-1) == "off"
+
+
+@pytest.mark.parametrize("fault", ["road", "stale", "disconnect", "heartbeat", "hold_off", "mispaired"])
+@pytest.mark.parametrize("signal", [True, False])
+def test_lost_current_link_cancels_before_confirmation(drive, signal, fault):
+  d = drive
+  d.ready()
+  if signal:
+    d.signal()
+    assert d.step() == "off"
+  else:
+    d.push()
+  if fault == "road":
+    d.s.highway = False
+    d.s["carrotMan"].currentHighwayMonoTime = 0
+  elif fault == "stale":
+    d.s.highway = False
+    d.s["carrotMan"].currentHighwayMonoTime = d.now - 2_500_000_000
+  elif fault == "heartbeat":
+    d.gate.path = "/dev/null"
+  elif fault == "hold_off":
+    d.r.params.put_bool("ObdTurnSignalHold", False)
+  else:
+    if fault == "disconnect":
+      d.r.ctl.link.closed = True
+    else:
+      d.r.ctl.saved_addr = "another"
+    assert not d.r.ctl._publish()["pass_ready"]
+  assert all(d.step() == "off" for _ in range(20))
+  assert not d.gate.pending and not d.gate.accepted
+
+
+def test_disconnected_dongle_prevents_initial_event_and_flash(drive):
+  d = drive
+  d.r.ctl.link.closed = True
+  d.r.ctl._publish()
+  assert d.step() == "off" and not d.ss.passCheckStartMonoTime
+  assert d.s.advisory.notice is None and not d.gate.pending
+  assert oc.TURN_ON[d.side] not in d.r.sent
+
+
+def test_obd_independently_rechecks_road_before_flash(drive):
+  d = drive
+  assert d.step() == "off" and d.gate.pending
+  d.s["carrotMan"].currentHighwayMonoTime = 0
+  md, cs = oc.fresh_inputs(d.s, now=lambda: d.now / 1e9, now_ns=lambda: d.now)
+  assert md is None and cs is not None
+  d.r.step(.05, md, cs)
+  assert oc.TURN_ON[d.side] not in d.r.sent
 
 
 def test_two_seconds_never_start_motion(drive):

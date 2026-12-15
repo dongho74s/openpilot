@@ -87,7 +87,10 @@ Vehicle BSD is an assistive signal. It cannot cover every fast-closing vehicle, 
 
 ### `TraversePassNudge` — Semi-automatic overtaking
 
-Find this under **Driving → Steering → Lane Change (Auto Turn)**. It defaults to off. Existing mirror reminders and ordinary lane changes keep their usual behavior when off.
+Find this under **Driving → Steering → Lane Change (Auto Turn)**. It defaults to off. Switching it off disables automatic signalling and confirmation for these proposals. Ordinary lane-change settings stay unchanged.
+
+- Passing and return alerts both require **a live connection to the saved OBD dongle and navigation confirmation of a motorway, urban expressway or motor vehicle-only road**. The posted limit must be 80–120 km/h and vehicle speed 70–145 km/h. Road names and posted limits alone cannot identify the road type.
+- The selected navigation source must report the current road type. A Bluetooth phone needs a compatible app version. Naver qualifies only segments it flags as expressways at the current position. Missing data or an observation at least 2.5 seconds old blocks a proposal. Losing the road classification or OBD connection while waiting cancels the proposal.
 
 - Requires a Traverse with comma four and the stock driving model. `ObdControl`, `ObdTurnSignalHold` and `LaneChangeBsmAbort` must be on and `LaneChangeBsd` must be `1`. The toggle leaves those settings unchanged.
 - Enabling the setting takes effect at the next proposal. When following a slower lead, the system may propose passing on the left. After passing, it may propose returning to the right. When conditions permit, an alert and chime accompany the automatic turn signal.

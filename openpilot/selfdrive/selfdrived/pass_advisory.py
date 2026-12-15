@@ -3,6 +3,7 @@ import math
 
 from openpilot.cereal import log
 from openpilot.selfdrive.car.stock_lane_markings import stock_lane_sample_fresh
+from openpilot.selfdrive.carrot.pass_conditions import current_highway, pass_link_status
 from openpilot.selfdrive.carrot.deceleration_display import deceleration_pick
 from openpilot.selfdrive.selfdrived.events import ET, EmptyAlert
 
@@ -26,11 +27,7 @@ def _eligible(state, cs, now, *, pending_right=False):
              0 <= now - sm.logMonoTime[s] / 1e9 <= .3 for s in SOURCES):
     return False
   plan, cc, nav = sm["longitudinalPlan"], sm["carControl"], sm["carrotMan"]
-  # The phone bridge can publish a verified speed limit without a road class. Use it only for a
-  # mirror reminder, paired with positive camera evidence of our lane in _side_objection.
-  if not (nav.externalNavigationActive and nav.roadLimitSpeedValid and 90 <= nav.nRoadLimitSpeed <= 120):
-    return False
-  if not plan.signalDetectionSuspended and nav.externalNavigationSource != "navdy":
+  if not current_highway(nav, round(now * 1e9)):
     return False
   if not (cc.latActive and cc.longActive and cs.gearShifter == "drive" and
           cs.stockLaneMarkings.supported and stock_lane_sample_fresh(cs) and cs.brakeLightsValid):
@@ -98,7 +95,8 @@ def _slower_lead(sm, cs):
 
 class PassAdvisory:
   """Two-second notices expire silently. Observe a separate left signal and model change before considering return."""
-  def __init__(self):
+  def __init__(self, link_status=pass_link_status):
+    self.link_status = link_status
     self.last_time = None
     self.cooldown = 0.
     self._cancel()
@@ -150,6 +148,13 @@ class PassAdvisory:
     # Keep the check live only for the pending side and its original window.
     handoff = bool(self.notice_id and meta.passSignalStartMonoTime == self.notice_id and now < self.since + NOTICE_S)
     if (self.phase != "idle" and now >= self.deadline) or not _eligible(driver, cs, now, pending_right=handoff and self.phase == "right"):
+      self._cancel()
+      return None
+    # Only touch the dongle status when a prompt is about to be shown or
+    # is already on screen. Never interrupt an ongoing change here.
+    proposing = ((self.phase == "idle" and self.since is not None and now - self.since >= FOLLOW_S) or
+                 (self.phase == "passed" and self.since is not None and now - self.since >= RETURN_WAIT_S))
+    if (proposing or self.notice_id) and self.link_status(round(now * 1e9)) is None:
       self._cancel()
       return None
     blocked = obscured

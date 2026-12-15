@@ -16,7 +16,8 @@ class Scene(dict):
                      radarState=log.RadarState.new_message(),
                      driverMonitoringState=log.DriverMonitoringState.new_message(),
                      longitudinalPlan=log.LongitudinalPlan.new_message(), carrotMan=custom.CarrotMan.new_message())
-    self.advisory = pa.PassAdvisory()
+    self.advisory = pa.PassAdvisory(link_status=lambda now: {})
+    self.highway = True
     self.seen = dict.fromkeys(self, True)
     self.valid = self.seen.copy()
     self.alive = self.seen.copy()
@@ -50,6 +51,8 @@ class Scene(dict):
   def stamp(self, now, lag=None):
     self.recv_time = dict.fromkeys(self, now)
     self.logMonoTime = dict.fromkeys(self, round(now * 1e9))
+    if self.highway:
+      self["carrotMan"].currentHighwayMonoTime = self.logMonoTime["carrotMan"]
     if lag:
       self.logMonoTime[lag] -= 500000000
     self.radar.liveTracksMonoTime = self.logMonoTime["radarState"]
@@ -205,11 +208,11 @@ def test_no_advice_after_session_change_or_gap(scene):
   scene = Scene()
   scene.passed()
   scene.silent(50)
-  scene.advisory = pa.PassAdvisory()
+  scene.advisory = pa.PassAdvisory(link_status=lambda now: {})
   scene.silent(120)
 
 
-def test_phone_bridge_without_road_class_needs_camera_and_valid_limit(scene):
+def test_phone_bridge_needs_current_road_class_camera_and_valid_limit(scene):
   nav = scene["carrotMan"]
   scene.plan.signalDetectionSuspended = False
   nav.externalNavigationSource = "navdy"
@@ -220,9 +223,42 @@ def test_phone_bridge_without_road_class_needs_camera_and_valid_limit(scene):
   nav.roadLimitSpeedValid, nav.nRoadLimitSpeed = True, 90
   scene.silent(50)  # lead is already within 10 km/h of the limit
   nav.nRoadLimitSpeed = 100
+  scene.highway = False
+  nav.currentHighwayMonoTime = 0
+  scene.silent(50)
+  scene.highway = True
   scene.silent(40)
   assert scene.sample() == "left"
   nav.laneEstimate.agreement = -1
+  assert scene.sample() is None
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("fault", ["no_class", "expired", "future", "no_obd", "wrong_source"])
+def test_both_proposals_require_current_highway_and_obd(scene, side, fault):
+  if side == "right":
+    scene.passed()
+  nav = scene["carrotMan"]
+  nav.routeRoadName = "경부고속도로"
+  nav.laneEstimate.navi.roadCategory = 0
+  if fault == "no_obd":
+    scene.advisory.link_status = lambda now: None
+  elif fault == "wrong_source":
+    nav.externalNavigationSource = ""
+  else:
+    scene.highway = False
+    nav.currentHighwayMonoTime = {"no_class": 0, "expired": 90_000_000_000, "future": 500_000_000_000}[fault]
+  scene.silent(100)
+
+
+def test_expressway_with_80_limit_can_offer_but_still_requires_speed_gap(scene):
+  scene["carrotMan"].nRoadLimitSpeed = 80
+  scene.cs.vEgo = 71 / 3.6
+  scene.radar.leadOne.vLead = 69 / 3.6
+  scene.silent(40)
+  assert scene.sample() == "left"
+  scene.highway = False
+  scene["carrotMan"].currentHighwayMonoTime = 0
   assert scene.sample() is None
 
 
@@ -326,7 +362,7 @@ def test_immediate_stop_if_bsm_or_control_inactive(scene):
   scene.cs.rightBlindspot = True
   assert scene.tick(1) is EmptyAlert
   scene.cs.rightBlindspot = False
-  scene.advisory = pa.PassAdvisory()
+  scene.advisory = pa.PassAdvisory(link_status=lambda now: {})
   scene.silent(40)
   assert scene.tick(0).audible_alert == AudibleAlert.prompt
   scene.driver.state_machine.state = State.disabled

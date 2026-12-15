@@ -40,6 +40,9 @@ class FakeLink:
     self.pending = False
     self.closed = False
 
+  def connected(self):
+    return not self.closed
+
   def request(self, payload, wait=2.0):
     self.rig.waits.append((payload, wait))
     self.pending = True
@@ -582,6 +585,38 @@ def turn_rig(tmp_path, **kw):
 def run_for(r, seconds, md, cs, dt=0.05):
   for _ in range(int(round(seconds / dt))):
     r.step(dt, md, cs)
+
+
+def test_pass_readiness_detects_transport_hangup_without_writing():
+  link = oc.ElmLink.__new__(oc.ElmLink)
+  link.s, peer = socket.socketpair()
+  with link.s:
+    with peer:
+      assert link.connected()
+      peer.setblocking(False)
+      with pytest.raises(BlockingIOError):
+        peer.recv(1)
+    assert not link.connected()
+  assert not link.connected()
+
+
+def test_pass_link_heartbeat_expires_and_does_not_extend_an_ack(tmp_path):
+  from openpilot.selfdrive.carrot.pass_conditions import pass_link_status
+  r = turn_rig(tmp_path)
+  r.step(1., model(), car())
+  c = r.ctl
+  now = round(r.t * 1e9)
+  assert pass_link_status(now, c.status_path)
+  assert pass_link_status(now + 550_000_001, c.status_path) is None
+  r.t += .3
+  c._publish()
+  assert pass_link_status(now + 600_000_000, c.status_path)
+  c.pass_signal = c.pass_ack = now
+  c.turn_side = "left"
+  c._publish()
+  r.t += .6
+  c._publish()
+  assert pass_link_status(round(r.t * 1e9), c.status_path) is None
 
 
 def test_hold_rule_follows_the_lane_change_and_the_lever():
