@@ -80,7 +80,9 @@ from cluster_models import RouteOverlay, SimulatorInput
 from cluster_navi_overlay import merge_navi_overlay_state
 from cluster_profile import GcProfileHook, ProfileReporter, freeze_gc_after_init, restore_gc_after_run
 from cluster_renderer import ClusterUiRenderer
-from cluster_screens import Frame as ScreenFrame, ScreenDirector, ScreenGate, read_door, read_hold, read_preview
+from cluster_screens import (
+    Frame as ScreenFrame, OffroadReadings, ScreenDirector, ScreenGate, read_door, read_fingerprint, read_hold, read_preview,
+)
 from cluster_route_replay import (
     ROUTE_CORNER_SOURCE_CHOICES,
     ROUTE_CORNER_SOURCE_LIVE,
@@ -775,6 +777,43 @@ class ClusterScreenInputs:
         self._preview = 0
         self._hold = None
         self._door = False
+        self._offroad: OffroadReadings | None = None
+        self._offroad_checked = -1e9
+        self._can = None
+        self._can_to_list = None
+
+    def _offroad_values(self, now: float) -> dict:
+        """The car's own values from raw CAN while the ignition is off (card is not running then)."""
+        if self._offroad is None or not self._offroad.supported:
+            if now - self._offroad_checked < 10.0:
+                return {}
+            self._offroad_checked = now
+            try:
+                readings = OffroadReadings(read_fingerprint(self._params))
+                if not readings.supported:
+                    return {}
+                import openpilot.cereal.messaging as messaging
+                from openpilot.selfdrive.pandad import can_capnp_to_list
+
+                self._can = messaging.sub_sock("can", conflate=False, timeout=0)
+                self._can_to_list = can_capnp_to_list
+                self._offroad = readings
+            except Exception as exc:
+                print(f"cluster screens: no offroad CAN readings ({exc})", flush=True)
+                return {}
+        try:
+            raw = []
+            for _ in range(256):   # ~2.5 s of pandad's 100 Hz batches; older ones would be stale anyway
+                dat = self._can.receive(non_blocking=True)
+                if dat is None:
+                    break
+                raw.append(dat)
+            can_list = self._can_to_list(raw) if raw else []
+            return self._offroad.update(can_list, time.clock_gettime_ns(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)))
+        except Exception as exc:
+            print(f"cluster screens: offroad CAN readings stopped ({exc})", flush=True)
+            self._offroad, self._offroad_checked = None, now + 3600.0
+            return {}
 
     def update(self, live_source: OpenpilotLiveSource, state):
         if self.director is None:
@@ -789,15 +828,21 @@ class ClusterScreenInputs:
             self._hold = read_hold()
             self._door = bool(read_door())
         info = state.vehicle_info
-        battery = info.battery_voltage if info is not None and info.battery_voltage is not None else raw.get("battery_v")
+        if onroad:
+            battery = info.battery_voltage if info is not None and info.battery_voltage is not None else raw.get("battery_v")
+            fuel = info.fuel_percent if info is not None else None
+            outside = info.outside_temp_c if info is not None else None
+            oil = info.oil_life_percent if info is not None else None
+            soc = raw.get("soc_percent")
+        else:   # carState is gone with the ignition off: the car's own CAN while it is awake, else the panda's volts
+            car = self._offroad_values(now)
+            battery = car.get("battery_v", raw.get("battery_v"))
+            fuel, outside, oil, soc = car.get("fuel_percent"), car.get("outside_c"), car.get("oil_percent"), car.get("soc_percent")
         frame = ScreenFrame(
             now=now, epoch_s=epoch, onroad=onroad, park=bool(raw.get("park", False)),
             door_open=bool(raw.get("door_open", False)) if onroad else self._door,
             speed_mps=float(raw.get("speed_mps", 0.0) or 0.0), fuel_counter=raw.get("fuel_counter"),
-            fuel_percent=info.fuel_percent if info is not None else None,
-            outside_c=info.outside_temp_c if info is not None else None,
-            oil_percent=info.oil_life_percent if info is not None else None,
-            soc_percent=raw.get("soc_percent"), battery_v=battery if onroad else raw.get("battery_v", battery),
+            fuel_percent=fuel, outside_c=outside, oil_percent=oil, soc_percent=soc, battery_v=battery,
             tpms=state.tpms, trip=state.trip_report if onroad else None, preview=self._preview, hold=self._hold)
         try:
             return self.director.update(frame)

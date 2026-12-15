@@ -207,3 +207,36 @@ def test_texts():
   assert S.parked_parts(65 * 60) == [("1", True), ("시간", False), (" 5", True), ("분", False)]
   assert S.mmss(134_062) == "2:14"
   assert S.ampm(1_765_850_000.0) in ("오전", "오후")
+
+
+def _traverse_frames():
+  # the frames a Traverse sent with the ignition off and a door open (2026-12-16 01:08)
+  return [(0x3FC, bytes.fromhex("0812157471207471"), 0), (0x4D1, bytes.fromhex("004f0002917c0000"), 0),
+          (0x3F9, bytes.fromhex("000000006900a724"), 0), (0x4EF, bytes.fromhex("00e1feb8"), 0),
+          (0x3F3, bytes.fromhex("c01fd8803138"), 0), (0x3FC, bytes.fromhex("0000000000000000"), 1)]
+
+
+def test_offroad_readings_decode_the_traverse_with_the_ignition_off():
+  r = S.OffroadReadings(S.TRAVERSE)
+  first = r.update([(1_000_000_000, _traverse_frames())], 1_100_000_000)
+  assert "oil_percent" not in first and first["fuel_percent"] > 0, "oil waits for the woken ECM to settle"
+  out = r.update([(2_000_000_000, _traverse_frames())], 2_150_000_000)
+  assert out["outside_c"] == pytest.approx(16.5)
+  assert out["fuel_percent"] == pytest.approx(124 / 255 * 100)
+  assert out["oil_percent"] == pytest.approx(167 / 255 * 100)
+  assert out["soc_percent"] == pytest.approx(225 / 255 * 100)
+  assert out["battery_v"] == pytest.approx(12.6)
+  assert r.update([], 9_000_000_000) == {}, "a car gone to sleep reads nothing"
+  assert not S.OffroadReadings("HYUNDAI_IONIQ_5").supported
+
+
+def test_welcome_offroad_prefers_the_awake_car_to_the_last_drive(tmp_path):
+  d, c = director(tmp_path), Clock()
+  d.snapshot = S.Snapshot(16.5, 48.0, 65.0, 89.0, [])
+  hold = (S.WELCOME, c.epoch + 45.0)
+  live = d.update(c.frame(0.1, onroad=False, hold=hold, outside_c=-2.0, fuel_percent=47.0))
+  assert live.data.outside_c == -2.0 and live.data.cards[0].value == "47"
+  d2, c2 = director(tmp_path), Clock()
+  d2.snapshot = S.Snapshot(16.5, 48.0, 65.0, 89.0, [])
+  asleep = d2.update(c2.frame(0.1, onroad=False, hold=(S.WELCOME, c2.epoch + 45.0)))
+  assert asleep.data.outside_c == 16.5 and asleep.data.cards[0].value == "48"

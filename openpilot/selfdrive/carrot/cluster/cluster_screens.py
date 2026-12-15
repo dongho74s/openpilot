@@ -896,12 +896,74 @@ class ScreenDirector:
     if f.onroad:   # a preview in P: what the car says now
       fuel, outside, soc = f.fuel_percent, f.outside_c, f.soc_percent
       oil = s.oil_percent if s.oil_percent is not None else f.oil_percent
-    else:
-      fuel, outside, oil, soc = s.fuel_percent, s.outside_c, s.oil_percent, s.soc_percent
+    else:   # the car's own values when it is awake (raw CAN, OffroadReadings), else the last drive's
+      fuel = f.fuel_percent if f.fuel_percent is not None else s.fuel_percent
+      outside = f.outside_c if f.outside_c is not None else s.outside_c
+      oil = f.oil_percent if f.oil_percent is not None else s.oil_percent
+      soc = f.soc_percent if f.soc_percent is not None else s.soc_percent
     if preview and fuel is None and outside is None and oil is None:
       return sample_welcome(f.epoch_s)
     return WelcomeData(outside, welcome_cards(fuel, f.tpms, f.battery_v, soc, oil, s.economy()), f.epoch_s,
                        f.door_open)
+
+
+# --- the car's readings with the ignition off --------------------------------------------------------------------------
+TRAVERSE, MALIBU = "CHEVROLET_TRAVERSE", "CHEVROLET_MALIBU_ASCM"
+
+
+class OffroadReadings:
+  """Outside temperature, fuel, oil life and the 12 V battery from raw CAN while the ignition is off. card, which fills
+  vehicleCare onroad, does not run then, but the ECM and the battery sensor keep sending on bus0 while the car is awake,
+  as it is once a door opens (2026-12-16, Traverse with the ignition off: 0x3FC, 0x4D1, 0x3F9, 0x4EF and 0x3F3 all at
+  their usual rates). The same decoders as card; a value older than its decoder's limit is dropped, so a car that
+  falls asleep goes back to the last drive's values."""
+
+  def __init__(self, fingerprint: str | None) -> None:
+    from openpilot.selfdrive.car.outside_air_temp import TraverseOutsideAirTemp
+    from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TraverseVehicleCare
+    self.care = TraverseVehicleCare() if fingerprint == TRAVERSE else MalibuVehicleCare() if fingerprint == MALIBU else None
+    self.oat = TraverseOutsideAirTemp() if fingerprint in (TRAVERSE, MALIBU) else None
+    self._engine_since_ns: int | None = None
+
+  @property
+  def supported(self) -> bool:
+    return self.care is not None or self.oat is not None
+
+  def update(self, can_list, now_ns: int) -> dict:
+    out = {}
+    if self.oat is not None:
+      celsius = self.oat.update(can_list, now_ns)
+      if celsius is not None:
+        out["outside_c"] = celsius
+    if self.care is not None:
+      values = self.care.update(can_list, now_ns)
+      if values.get("fuel_level") is not None:
+        out["fuel_percent"] = values["fuel_level"] * 100.0
+      if values.get("engine") is None:
+        self._engine_since_ns = None
+      else:   # a just-woken ECM reads a stale oil life for a moment (OIL_SETTLE_S)
+        if self._engine_since_ns is None:
+          self._engine_since_ns = now_ns
+        if now_ns - self._engine_since_ns >= OIL_SETTLE_S * 1e9:
+          out["oil_percent"] = values["engine"][1]
+      if values.get("battery") is not None:
+        out["battery_v"] = values["battery"][0]
+      if values.get("battery_soc") is not None:
+        out["soc_percent"] = values["battery_soc"]
+    return out
+
+
+def read_fingerprint(params) -> str | None:
+  """carFingerprint of the last car seen (CarParamsPersistent), or None."""
+  try:
+    raw = params.get("CarParamsPersistent") if params is not None else None
+    if not raw:
+      return None
+    from openpilot.cereal import car
+    with car.CarParams.from_bytes(raw) as cp:
+      return str(cp.carFingerprint) or None
+  except Exception:
+    return None
 
 
 # --- the park screen's background --------------------------------------------------------------------------------------
