@@ -629,6 +629,18 @@ class CarController(CarControllerBase):
             # so what follows rises from it (bolt_low_speed_brake.py PREFILL, user request 2026-12-04). Never with gas.
             prefill = brake_prefill(CS.out.vEgo, brake_accel if self.long_pitch else actuators.accel)
             self.apply_brake = int(min(max(self.apply_brake, prefill), self.params.MAX_BRAKE))
+          if self.bolt_camera_long and not stopping and self.apply_gas > self.params.ZERO_GAS:
+            # No friction brake under gas (user request 2026-12-15). The Bolt drops its drive torque whenever the
+            # friction brake is asked for, even a few counts that build no pressure: 0x214's ACC braking bit comes on
+            # and the axle torque (0xD3) falls to about 0 within 0.1-0.16 s whatever 0x2CB asks. Bolt ACC with pedal
+            # 2efbab78, 000000b0--65ffb7b4e7--73 (2026-12-14), a 5 % uphill at 8-11 km/h behind a lead: 14 requests of
+            # 1-6 counts under 230-300 Nm of gas each took the axle torque from 240-310 to -20..-40 Nm and the car to
+            # -0.55..-0.69 m/s^2 for a -0.03..-0.17 request, then the torque came back 0.2-0.3 s after the brake left:
+            # a buck about every 1.2 s. The pitch made both: the gas side takes all of it, the brake side none below
+            # 5 m/s (BRAKE_PITCH_FACTOR), so a slightly negative request on an uphill drives and brakes at once. A
+            # positive pitch-compensated gas already asks for that deceleration and gravity gives it; a request past
+            # what gravity gives takes the gas input below 0 and the brake side as before.
+            self.apply_brake = 0
           # Don't allow any gas above inactive regen while stopping
           # FIXME: brakes aren't applied immediately when enabling at a stop
           if stopping:
