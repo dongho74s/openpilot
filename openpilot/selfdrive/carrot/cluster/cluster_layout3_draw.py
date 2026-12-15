@@ -234,7 +234,7 @@ class Layout3DrawMixin:
     """The alert banner over the far road, centred on the panel; under the turn pill while navigating."""
     rl.rl_push_matrix()
     has_next = view.guidance is not None and L2.next_turn(view.guidance) is not None
-    rl.rl_translatef(0.0, L3.alert_nav_shift(has_next) * L3.nav_ease(view.nav), 0.0)
+    rl.rl_translatef(0.0, L3.alert_nav_shift(has_next) * L3.smoothstep(view.nav), 0.0)
     try:
       self._l3_alert_banner(L2.layout2_palette(True))
     finally:
@@ -581,6 +581,8 @@ class Layout3DrawMixin:
     cruise = L3.to_display(state.cruise_kph, metric)
     self._l3_text(str(cruise) if cruise is not None else "--", L3.LEFT_CX, _oy(L3.CRUISE_CY), 52.0,
                   L3.ACCENT if on else L3.CRUISE_OFF, "medium", spacing_em=-0.02)
+    if view.target is not None and view.target_progress > 0.0:
+      self._l3_deceleration(*view.target, view.target_progress)
 
     # 0..200 bar: track, set-speed headroom, speed fill, camera notch, set-speed marker
     x0, w, y, h = L3.LEFT_X, L3.LEFT_W, _oy(L3.BAR_Y), L3.BAR_H
@@ -610,6 +612,15 @@ class Layout3DrawMixin:
 
     for (px, py, pw, ph), active in zip(L3.pill_rects(), L3.gap_pills(state), strict=True):
       self._l2_pill(px, _oy(py), pw, ph, fill=L3.ACCENT if active else L3.TRACK)
+
+  def _l3_deceleration(self, speed: int, label: str, progress: float) -> None:
+    """Fade the adjusted speed and C4 label together without changing the driver's setting."""
+    cx, cy = L3.TARGET_CX, _oy(L3.CRUISE_CY)
+    alpha = L3.smoothstep(progress)
+    self._l3_text(str(speed), cx, cy - 9.0, 42.0, L3.with_alpha(L3.WHITE, alpha), "medium", spacing_em=-0.02)
+    width = max(66.0, self._l3_measure(label, 16.0, "semibold")[0] + 16.0)
+    self._l2_rounded(cx - width * 0.5, cy + 11.0, width, 22.0, 7.0, fill=L3.with_alpha(L3.TARGET_BADGE, alpha))
+    self._l3_text(label, cx, cy + 22.0, 16.0, L3.over_bg(L3.TARGET_INK, alpha), "semibold")
 
   def _l3_pedals(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     """Draw the brake and accelerator together to the left of the set speed (L3.pedals)."""

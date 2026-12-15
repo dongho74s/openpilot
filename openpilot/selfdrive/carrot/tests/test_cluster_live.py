@@ -71,6 +71,86 @@ def test_live_deceleration_override_presents_navigation_origin(desired_source, e
   assert decorated.cruise_override_kph == 55.0
   assert decorated.cruise_override_label == expected_label
   assert decorated.cruise_override_color_mode == expected_mode
+  assert decorated.cruise_deceleration is None, "a suggested cap alone does not confirm a reduction"
+
+
+@pytest.fixture
+def decel_source(monkeypatch):
+  source = object.__new__(OpenpilotLiveSource)
+  source._max_lateral_accel = 3.0
+  source._energy_gauge_label = "fuel"
+  source._carrot_navi_media = None
+  source._current_carrot_navi = lambda _now: None
+  source._next_egpu_param_read_t = 200.0
+  messages = {
+    "carState": SimpleNamespace(vCruise=120, gasPressed=False, brakePressed=False),
+    "selfdriveState": SimpleNamespace(enabled=True),
+    "carControl": SimpleNamespace(longActive=True),
+    "longitudinalPlan": SimpleNamespace(cruiseTarget=92),
+    "carrotMan": SimpleNamespace(desiredSpeed=93, desiredSource="cam", xSpdLimit=80),
+  }
+  source._service_data = messages.get
+  source.sm = SimpleNamespace(alive=dict.fromkeys(messages, True), valid=dict.fromkeys(messages, True),
+                              recv_time=dict.fromkeys(messages, 99.95))
+  monkeypatch.setattr(cluster_live.time, "monotonic", lambda: 100.0)
+  return source
+
+
+@pytest.mark.parametrize(("reason", "label"), [
+  ("vturn", "VTURN"), ("route", "ROUTE"), ("atc", "TURN"), ("atc2", "TURN"), ("cam:n", "CAM"),
+  ("hda", "CAM"), ("hda_section", "SECTION"), ("hda_bump", "BUMP"), ("road", "ROAD"), ("school", "SCHOOL"),
+])
+def test_cruise_deceleration_uses_planner_speed_and_c4_reason(decel_source, reason, label):
+  decel_source._service_data("carrotMan").desiredSource = reason
+  state = replace(standby_state(), cruise_kph=120, cruise_display_state="engaged")
+  live = decel_source._with_live_hud_state(state)
+  assert live.cruise_deceleration == (92, label)
+  assert live.cruise_kph == 120 and live.cruise_override_kph == 93
+
+
+@pytest.mark.parametrize(("service", "field", "value"), [
+  ("carState", "gasPressed", True), ("carState", "brakePressed", True), ("carState", "vCruise", 92),
+  ("selfdriveState", "enabled", False), ("carControl", "longActive", False),
+  ("carrotMan", "desiredSource", "gas"), ("carrotMan", "desiredSource", "unknown"), ("carrotMan", "desiredSpeed", 250),
+  ("longitudinalPlan", "cruiseTarget", 120), ("longitudinalPlan", "cruiseTarget", 125),
+  ("longitudinalPlan", "cruiseTarget", 60), ("longitudinalPlan", "cruiseTarget", float("nan")),
+])
+def test_cruise_deceleration_clears_on_override_or_unconfirmed_plan(decel_source, service, field, value):
+  state = replace(standby_state(), cruise_kph=120, cruise_display_state="engaged", cruise_deceleration=(92, "CAM"))
+  setattr(decel_source._service_data(service), field, value)
+  assert decel_source._with_live_hud_state(state).cruise_deceleration is None
+
+
+def test_cruise_deceleration_clears_stale_or_invalid_inputs(decel_source):
+  state = replace(standby_state(), cruise_kph=120, cruise_display_state="engaged")
+  for flags in (decel_source.sm.alive, decel_source.sm.valid):
+    for service in flags:
+      flags[service] = False
+      assert decel_source._with_live_hud_state(state).cruise_deceleration is None
+      flags[service] = True
+  decel_source.sm.recv_time["carrotMan"] = 98.0
+  assert decel_source._with_live_hud_state(state).cruise_deceleration is None
+
+
+def test_cruise_deceleration_bridges_only_brief_same_source_skew(decel_source, monkeypatch):
+  state = replace(standby_state(), cruise_kph=120, cruise_display_state="engaged")
+  plan = decel_source._service_data("longitudinalPlan")
+  carrot = decel_source._service_data("carrotMan")
+
+  def at(t):
+    monkeypatch.setattr(cluster_live.time, "monotonic", lambda: t)
+    return decel_source._with_live_hud_state(state).cruise_deceleration
+
+  assert at(100.0) == (92, "CAM")
+  plan.cruiseTarget, carrot.desiredSpeed = 90, 86
+  assert at(100.12) == (90, "CAM")
+  assert at(100.21) is None, "an unmatched sample cannot extend its own lifetime"
+  carrot.desiredSpeed = 90
+  assert at(100.25) == (90, "CAM")
+  carrot.desiredSource, carrot.desiredSpeed = "route", 85
+  assert at(100.29) is None
+  carrot.desiredSource = "cam"
+  assert at(100.32) is None, "a source change clears the previous match"
 
 
 def test_live_hud_reads_active_egpu_param(monkeypatch) -> None:

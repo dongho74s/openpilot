@@ -61,6 +61,10 @@ LEFT_X, LEFT_W = 90.0, 360.0
 LEFT_CX = LEFT_X + LEFT_W * 0.5
 SPEED_CY = 96.0 + 70.0                     # row 1: 140 px
 CRUISE_CY = 96.0 + 140.0 + 10.0 + 27.0     # row 2: 54 px after a 10 px gap
+TARGET_CX = LEFT_X + LEFT_W - 53.0         # applied speed, with the English C4 reason below
+TARGET_BADGE: Color = (255, 165, 37, 255)
+TARGET_INK: Color = (20, 14, 6, 255)
+TARGET_IN_S, TARGET_OUT_S = 0.26, 0.24
 BAR_Y = 96.0 + 140.0 + 10.0 + 54.0 + 18.0  # row 3: 6 px bar after an 18 px gap
 BAR_H = 6.0
 TICK_Y = BAR_Y + BAR_H + 6.0               # tick labels: 16 px row, 6 px below the bar
@@ -262,6 +266,20 @@ def engaged(state: ClusterUiState) -> bool:
 
 def cruise_on(state: ClusterUiState) -> bool:
   return state.cruise_display_state == "engaged" and bool(state.cruise_kph and state.cruise_kph > 0)
+
+
+def deceleration_badge(state: ClusterUiState, is_metric: bool = True) -> tuple[int, str] | None:
+  """Show only a reduction the driver can see in the selected speed unit."""
+  if state.cruise_deceleration is None or not cruise_on(state):
+    return None
+  kph, label = state.cruise_deceleration
+  if not label or not math.isfinite(kph):
+    return None
+  target = to_display(kph, is_metric)
+  setting = to_display(state.cruise_kph, is_metric)
+  if not target or not setting or target >= setting:
+    return None
+  return target, label
 
 
 # Navdy's pedals (HUD OpenpilotActuatorView, v129 and v193) together left of the centred set speed. Brake first,
@@ -497,7 +515,7 @@ def arrow_shape(side: str) -> tuple[list[tuple[float, float]], tuple[float, floa
 def shift_cy(nav: float, has_next: bool) -> float:
   """The light's centre line, design px: the clock's row, sliding under the turn pill (or its tab) with nav."""
   under = TBT_Y + TBT_H + (NEXT_TAB_H if has_next else 0.0) + SHIFT_NAV_GAP + SHIFT_H * 0.5
-  return SHIFT_CY + (under - SHIFT_CY) * nav_ease(nav)
+  return SHIFT_CY + (under - SHIFT_CY) * smoothstep(nav)
 
 
 def shift_blocks(cy: float = SHIFT_CY) -> list[tuple[float, float, float, float]]:
@@ -561,14 +579,14 @@ def fuel_ring_color(percent: float) -> Color:
   return WHITE
 
 
-def nav_ease(nav: float) -> float:
-  t = max(0.0, min(1.0, nav))
+def smoothstep(progress: float) -> float:
+  t = max(0.0, min(1.0, progress))
   return t * t * (3.0 - 2.0 * t)
 
 
 def scene_lift(nav: float) -> float:
   """How far up the road scene is drawn while the arrival card shows under it."""
-  return SCENE_LIFT_NAV * nav_ease(nav)
+  return SCENE_LIFT_NAV * smoothstep(nav)
 
 
 def music(state: ClusterUiState) -> tuple[str, str] | None:
@@ -653,6 +671,8 @@ class Layout3View:
   shift: int = 0                   # the shift light's stage to draw (shift_stage), held while it fades out
   shift_alpha: float = 0.0
   arrows: tuple[bool, bool] = (False, False)   # the left / right turn arrow lit this frame
+  target: tuple[int, str] | None = None       # last visible reduction, retained only during fade-out
+  target_progress: float = 0.0
 
 
 class Layout3Animator:
@@ -676,6 +696,8 @@ class Layout3Animator:
     self._shift_seen = -1e9
     self._shift_alpha = 0.0
     self._flasher = L2.TurnFlasher()
+    self._target: tuple[int, str] | None = None
+    self._target_progress = 0.0
 
   @staticmethod
   def _fade(value: float, target: float, dt: float, seconds: float) -> float:
@@ -715,6 +737,15 @@ class Layout3Animator:
     for i, (active, col) in enumerate(((state.left_blindspot, left_col), (state.right_blindspot, right_col))):
       self._bsd[i] = pulse if col else self._fade(self._bsd[i], 1.0 if active else 0.0, dt, BSD_FADE_S)
     self._engage = self._fade(self._engage, 1.0 if engaged(state) else 0.0, dt, ENGAGE_FADE_S)
+    # Animate presence, not each change in the planner's speed. Reverse in place on a brief interruption.
+    target = deceleration_badge(state, is_metric)
+    if target is not None:
+      self._target = target
+      self._target_progress = self._fade(self._target_progress, 1.0, dt, TARGET_IN_S)
+    else:
+      self._target_progress = self._fade(self._target_progress, 0.0, dt, TARGET_OUT_S)
+      if self._target_progress <= 0.0:
+        self._target = None
     sign = safety_sign(state, is_metric)
     if sign is not None:
       self._sign = sign
@@ -737,7 +768,8 @@ class Layout3Animator:
         self._shift_shown = 0
     return Layout3View(now, self._side, self._phase, left_col or right_col, pulse,
                        self._bsd[0], self._bsd[1], self._engage, self._sign, self._sign_alpha, self._guidance, self._nav,
-                       self._shift_shown, self._shift_alpha, self._flasher.update(state, now))
+                       self._shift_shown, self._shift_alpha, self._flasher.update(state, now),
+                       self._target, self._target_progress)
 
 
 def over_bg(color: Color, alpha: float) -> Color:

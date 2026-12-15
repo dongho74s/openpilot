@@ -47,13 +47,17 @@ OPENPILOT_ROOT = find_openpilot_root(Path(__file__).resolve().parent)
 if OPENPILOT_ROOT is not None:
     sys.path.insert(0, str(OPENPILOT_ROOT))
 
-from openpilot.selfdrive.carrot.deceleration_source import deceleration_source_presentation, external_navigation_connected
+from openpilot.selfdrive.carrot.carrot_man_input import CARROT_MAN_TIMEOUT
+from openpilot.selfdrive.carrot.deceleration_source import (
+    DECELERATION_SOURCE_LABELS, deceleration_source_presentation, external_navigation_connected,
+)
 
 LIVE_NAV_ROUTE_MAX_POINTS = 4096
 LIVE_NAVI_IMAGE_BASE64_MAX_CHARS = 2 * 1024 * 1024
 LIVE_NAVI_IMAGE_MAX_DIMENSION = 2048
 ACCELERATION_DUE_TO_GRAVITY = 9.80665
 DEFAULT_MAX_LATERAL_ACCEL = 3.0
+DECELERATION_SKEW_S = 0.18  # independent planner and carrotMan updates can be a few cycles apart
 SELFDRIVE_STATE_TIMEOUT_SECONDS = 5.0
 SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
 
@@ -129,8 +133,7 @@ class OpenpilotLiveSource:
             import openpilot.cereal.messaging as messaging
         except Exception as exc:
             raise RuntimeError(
-                "Openpilot live input requires cereal.messaging. Run from an openpilot environment "
-                "or use --input route/random for local checks."
+                "Openpilot live input requires cereal.messaging. Run from an openpilot environment or use --input route/random for local checks."
             ) from exc
 
         self.messaging: Any = messaging
@@ -146,6 +149,7 @@ class OpenpilotLiveSource:
         self.parser.trip_report_tracker.set_onroad(False)
         self.timeout_ms = max(0, int(timeout_ms))
         self.last_state: ClusterUiState | None = None
+        self._deceleration_match: tuple[str, float, float] | None = None
         self.start_t = time.monotonic()
         self.frames = 0
         self.params: Any | None = None
@@ -470,6 +474,7 @@ class OpenpilotLiveSource:
         cruise_override_kph = None
         cruise_override_label = None
         cruise_override_color_mode = 0
+        cruise_deceleration = None
         driving_mode = (
             state.driving_mode
             if state.driving_mode in (1, 2, 3, 4)
@@ -499,7 +504,11 @@ class OpenpilotLiveSource:
                 if desired_speed is not None and 0.0 < desired_speed < 200.0 and desired_speed < state.cruise_kph:
                     cruise_override_kph = desired_speed
                     cruise_override_label, cruise_override_color_mode = deceleration_source_presentation(desired_source)
+                    if state.cruise_display_state == "engaged" and cruise_target is not None and 0 < cruise_target < state.cruise_kph:
+                        cruise_deceleration = self._applied_deceleration(car_state, cruise_target, desired_speed, desired_source, now)
 
+        if cruise_deceleration is None:
+            self._deceleration_match = None
         return replace(
             state,
             onroad=onroad,
@@ -525,12 +534,44 @@ class OpenpilotLiveSource:
             cruise_override_kph=cruise_override_kph,
             cruise_override_label=cruise_override_label,
             cruise_override_color_mode=cruise_override_color_mode,
+            cruise_deceleration=cruise_deceleration,
             vehicle_info=vehicle_info,
             route_guidance=route_guidance,
             road_labels=road_labels,
             long_actuator=long_actuator,
             long_actuator_level=long_actuator_level,
         )
+
+    def _applied_deceleration(self, car_state, target: float, desired: float, source: str, now: float) -> tuple[float, str] | None:
+        """Match the C4 badge's applied cap, including while the planner holds the lower target."""
+        source = source.lower().removesuffix(":n").removesuffix(":v").removesuffix(":c")
+        label = DECELERATION_SOURCE_LABELS.get(source)
+        if not label or source == "gas":
+            return None
+        for service in ("carrotMan", "longitudinalPlan", "carState", "selfdriveState", "carControl"):
+            if not self._service_alive(service) or not self._service_valid(service):
+                return None
+        # carrotMan is on demand, so its alive flag alone cannot rule out a stale cap.
+        received = self._service_receive_time("carrotMan")
+        if received is None or not 0 <= now - received <= CARROT_MAN_TIMEOUT:
+            return None
+        if not (safe_get(self._service_data("selfdriveState"), "enabled", False)
+                and safe_get(self._service_data("carControl"), "longActive", False)):
+            return None
+        selected = safe_optional_float(car_state, "vCruise")
+        if selected is None or not max(target, desired) < selected < 255:
+            return None
+        if safe_get(car_state, "gasPressed", False) or safe_get(car_state, "brakePressed", False):
+            return None
+        # Require confirmation for a new reason. During a short same-source skew keep displaying
+        # the live planner speed, never a cached speed or the camera limit.
+        if abs(target - desired) <= 1.0:
+            self._deceleration_match = source, selected, now
+        else:
+            match = getattr(self, "_deceleration_match", None)
+            if not match or match[:2] != (source, selected) or not 0 <= now - match[2] <= DECELERATION_SKEW_S:
+                return None
+        return target, label.upper()
 
     def _long_actuator(self) -> tuple[str, float]:
         """Navdy's pedals (cluster_layout2.longitudinal_actuator) from fresh selfdriveState, carControl and carOutput."""
@@ -622,10 +663,7 @@ class OpenpilotLiveSource:
         fps = self.frames / age if age > 0.1 else 0.0
         radar_count = len(self.last_state.radar_points) if self.last_state is not None else 0
         detected_count = len(self.last_state.detected_vehicles) if self.last_state is not None else 0
-        text = (
-            f"live {can_status} alive={alive}/{len(self.services)} upd={updated} state={fps:.1f}Hz "
-            f"radar={radar_count} detected={detected_count}"
-        )
+        text = f"live {can_status} alive={alive}/{len(self.services)} upd={updated} state={fps:.1f}Hz radar={radar_count} detected={detected_count}"
         self._profile_add("source.live.status_text", profile_stage)
         return text
 

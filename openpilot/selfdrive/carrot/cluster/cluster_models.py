@@ -604,6 +604,8 @@ class ClusterUiState:
     right_blindspot_state: str = "none"
     left_blindspot_kph: float = 0.0
     right_blindspot_kph: float = 0.0
+    # Current planner cap (km/h) and C4 badge text, only for a confirmed navigation/curve reduction.
+    cruise_deceleration: tuple[float, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)

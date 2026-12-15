@@ -1022,6 +1022,77 @@ def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer
   assert (left != right[:, ::-1]).mean() < 0.03, "hazards mirror the same shape"
 
 
+def test_deceleration_badge_shows_only_a_visible_reduction():
+  state = base_state(cruise_display_state="engaged", cruise_kph=100, cruise_deceleration=(83, "VTURN"))
+  assert L3.deceleration_badge(state) == (83, "VTURN")
+  assert L3.deceleration_badge(state, False) == (52, "VTURN")
+  assert L3.deceleration_badge(replace(state, cruise_deceleration=(99, "CAM")), False) is None  # both 62 mph
+  for mode in ("off", "paused"):
+    assert L3.deceleration_badge(replace(state, cruise_display_state=mode)) is None
+  for target in (None, (100, "ROAD"), (105, "ROAD"), (0, "TURN"), (float("nan"), "CAM"), (80, "")):
+    assert L3.deceleration_badge(replace(state, cruise_deceleration=target)) is None
+
+
+@pytest.mark.parametrize("fps", (20, 30, 60))
+def test_deceleration_fades_only_on_presence_and_reverses_without_resetting(fps):
+  anim = L3.Layout3Animator()
+  off = base_state(cruise_display_state="engaged", cruise_kph=120)
+  on = replace(off, cruise_deceleration=(98, "VTURN"))
+  assert anim.update(off, 0.0).target is None
+  n = math.ceil(fps * L3.TARGET_IN_S)
+  entering = [anim.update(on, i / fps).target_progress for i in range(1, n + 1)]
+  assert 0 < entering[0] < 1 and entering == sorted(entering) and entering[-1] == pytest.approx(1)
+  switched = anim.update(replace(on, cruise_deceleration=(85, "CAM")), (n + 1) / fps)
+  assert switched.target == (85, "CAM") and switched.target_progress == 1
+  leaving = anim.update(off, (n + 2) / fps)
+  assert leaving.target == switched.target and 0 < leaving.target_progress < 1
+  back = anim.update(on, (n + 3) / fps)
+  assert back.target == (98, "VTURN") and back.target_progress > leaving.target_progress
+  end = anim.update(off, (n + 3) / fps + L3.TARGET_OUT_S + 0.005)
+  assert end.target is None and end.target_progress == 0
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+def test_deceleration_draws_white_speed_and_orange_reason_clear_of_set_speed_and_gauge(renderer_class):
+  import io
+  import numpy as np
+  from PIL import Image
+  renderer = renderer_class()
+  renderer.set_display_layout(3)
+  clock = [0.0]
+  renderer._l2_now = lambda: clock[0]
+  state = base_state(cruise_display_state="engaged", cruise_kph=120)
+
+  def frame(t, target):
+    clock[0] = t
+    png = renderer.render_to_png_bytes(replace(state, cruise_deceleration=target))
+    return np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+
+  try:
+    renderer.open(hidden=True)
+    bare = frame(0.0, None)
+    entering = frame(0.15, (110, "SECTION"))
+    shown = frame(0.30, (110, "SECTION"))
+    leaving = frame(0.42, None)
+    cleared = frame(0.56, None)
+    assert not renderer._ambient_step_errors_logged
+  finally:
+    renderer.close()
+  y = int(L3.CRUISE_CY + L3.CONTENT_Y)
+  box = shown[y-32:y+35, 344:450]
+  assert (box[:40].min(axis=2) > 220).sum() > 200
+  assert ((box[43:, :, 0] > 220) & (box[43:, :, 2] < 70)).sum() > 650
+  def white(img, left, right):
+    return int(img[y-26:y+10, left:right, 2].max())
+
+  assert white(bare, 344, 450) < white(entering, 344, 450) < white(shown, 344, 450)
+  assert white(shown, 344, 450) > white(leaving, 344, 450) > white(cleared, 344, 450)
+  for img in (entering, shown, leaving, cleared):
+    assert np.array_equal(img[y-32:y+35, 90:344], bare[y-32:y+35, 90:344]), "pedals and set speed stay fixed"
+  assert np.array_equal(shown[y+35:y+65, 90:450], bare[y+35:y+65, 90:450])
+  assert np.array_equal(cleared[y-32:y+35, 205:450], bare[y-32:y+35, 205:450])
+
+
 def test_pedals_stay_together_left_of_the_centred_set_speed():
   assert L3.PEDAL_CY == L3.CRUISE_CY
   for speed in (88, 120, 188):
