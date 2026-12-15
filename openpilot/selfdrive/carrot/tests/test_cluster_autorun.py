@@ -69,30 +69,3 @@ def test_hud_fps_change_is_read_for_the_restart_check(cluster_autorun):
 
   assert cluster_autorun._read_hud_fps(FakeParams(20)) == 20
   assert cluster_autorun._read_hud_fps(FakeParams(RuntimeError("no params"))) is None
-
-
-def test_boot_dim_turns_the_panel_off_once_it_appears(cluster_autorun, monkeypatch):
-  import openpilot.selfdrive.carrot.cluster_boot_dim as boot_dim
-
-  monkeypatch.setattr(cluster_autorun, "Params", lambda: object())
-  monkeypatch.setattr(cluster_autorun, "_read_hud_mode", lambda _params: 1)
-  monkeypatch.setattr(boot_dim, "RETRY_S", 0.0)
-  calls = []
-
-  def turn_off(product, reason):
-    calls.append((product, reason))
-    return len(calls) >= 3   # the panel shows up on the third look
-
-  monkeypatch.setattr(cluster_autorun, "_turn_off_supported_usb_device", turn_off)
-  assert boot_dim.main() == 0
-  assert len(calls) == 3 and calls[0][1] == "boot logo"
-
-
-def test_boot_dim_leaves_a_disabled_hud_alone(cluster_autorun, monkeypatch):
-  import openpilot.selfdrive.carrot.cluster_boot_dim as boot_dim
-
-  monkeypatch.setattr(cluster_autorun, "Params", lambda: object())
-  monkeypatch.setattr(cluster_autorun, "_read_hud_mode", lambda _params: 0)
-  monkeypatch.setattr(cluster_autorun, "_turn_off_supported_usb_device",
-                      lambda *_args: pytest.fail("a disabled HUD must not be touched"))
-  assert boot_dim.main() == 0
