@@ -8,7 +8,7 @@ and the torque came back 0.2-0.3 s after the brake left: 14 bucks in that minute
 The limits (request, speed, gear, rounding edge) follow the Codex review of 2026-12-15."""
 import pytest
 
-from opendbc.car.gm.carcontroller import BOLT_GAS_ONLY_MIN_ACCEL, BOLT_GAS_ONLY_MIN_SPEED
+from opendbc.car.gm.carcontroller import BOLT_GAS_ONLY_ENTER_GAS, BOLT_GAS_ONLY_ENTER_SPEED, BOLT_GAS_ONLY_MIN_ACCEL
 from opendbc.car.gm.values import CAR, DBC
 from opendbc.car.gm.tests.test_display_speed import build_cp, runtime  # noqa: F401
 from opendbc.car.gm.tests.test_bolt_acc_pedal import bolt_cp, memory_params
@@ -91,15 +91,71 @@ def test_low_gear_is_forward_too(runtime, monkeypatch, key):
     assert all(g > 0 and b == 0 for g, b in d.run(-0.17, 0.6, v=V, pitch=UPHILL, gear=gear)), gear
 
 
+def toggles(pairs):
+  """How often the friction brake switches between off and on (the 0x315 mode between 0x9 and 0xA)."""
+  on = [b > 0 for _, b in pairs]
+  return sum(a != b for a, b in zip(on, on[1:], strict=False))
+
+
 @pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
 def test_rounding_edge_does_not_toggle_the_brake(runtime, monkeypatch, key):
-  """9.81 x (0.05 - 0.01) = 0.3924: -0.391 rounds the gas to 1 Nm and -0.392 to 0. Both are gas inputs at or above 0, so
-  the brake stays 0 for both (it went 0 <-> 39 with the 0x315 mode 0x9 <-> 0xA)."""
+  """9.81 x (0.05 - 0.01) = 0.3924: -0.391 rounds the gas to 1 Nm and -0.392 to 0. With no gas it leaves (nothing to cut)
+  and needs BOLT_GAS_ONLY_ENTER_GAS to come back, so the brake switches on once and stays (it went 0 <-> 39 with the
+  0x315 mode 0x9 <-> 0xA; Codex review R1)."""
   d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime), seconds=4.8)
   pairs = []
   for _ in range(20):
     pairs += d.run(-0.391, 0.04, v=V, pitch=UPHILL) + d.run(-0.392, 0.04, v=V, pitch=UPHILL)
-  assert {g for g, _ in pairs} == {0, 1} and {b for _, b in pairs} == {0}
+  assert {g for g, _ in pairs} == {0, 1} and toggles(pairs) <= 1 and set(pairs[-6:]) <= {(0, 39), (1, 39)}
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+def test_no_gas_keeps_the_prefill(runtime, monkeypatch, key):
+  """With the gas input just at or above 0 but no gas sent there is no torque to lose: the prefill stays (Codex review
+  R2: 9.81 x (0.03 - 0.01) = 0.1962, -0.196 and -0.197 gave (0,0) <-> (0,14) instead of (0,20) <-> (0,14))."""
+  d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime), seconds=4.8, pitch=0.03, BoltLowSpeedBrake=2)
+  pairs = []
+  for _ in range(20):
+    pairs += d.run(-0.196, 0.04, v=V, pitch=0.03) + d.run(-0.197, 0.04, v=V, pitch=0.03)
+  assert {g for g, _ in pairs} == {0} and all(b > 0 for _, b in pairs[2:]), pairs
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+@pytest.mark.parametrize("case", ["speed", "request"])
+def test_hovering_at_a_limit_does_not_toggle_the_brake(runtime, monkeypatch, key, case):
+  """A speed at BOLT_GAS_ONLY_MIN_SPEED or a request at BOLT_GAS_ONLY_MIN_ACCEL: leaving takes the brake back once, and
+  coming back needs the ENTER limits (Codex review R2: 5 on and 5 off in 4 s at 3.58 <-> 3.61 km/h)."""
+  if case == "speed":
+    pitch, a = UPHILL, -0.06
+    steps = [dict(v=v) for v in (0.994, 1.003) * 10]
+  else:
+    pitch, a = 0.08, None
+    steps = [dict(v=V, accel=x) for x in (-0.41, -0.39) * 10]
+  d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime), seconds=4.0, pitch=pitch)
+  d.run(-0.06 if a is not None else -0.2, 0.4, v=1.2 if case == "speed" else V, pitch=pitch)
+  pairs = []
+  for st in steps:
+    pairs += d.run(st.get("accel", a), 0.4, v=st["v"], pitch=pitch)
+  assert all(g > 0 for g, _ in pairs) and toggles(pairs) <= 1 and pairs[-1][1] > 0, pairs
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+def test_entering_needs_the_stricter_limits(runtime, monkeypatch, key):
+  """From a brake kept below BOLT_GAS_ONLY_ENTER_SPEED, a light request keeps it until 1.4 m/s."""
+  d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime))
+  assert all(b > 0 for _, b in d.run(-0.17, 0.4, v=0.8, pitch=UPHILL))  # below the leave limit: kept
+  assert all(g > 0 and b > 0 for g, b in d.run(-0.17, 0.4, v=1.2, pitch=UPHILL))  # between: still kept
+  assert all(g > 0 and b == 0 for g, b in d.run(-0.17, 0.4, v=1.5, pitch=UPHILL)[1:])  # past the enter limit
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+def test_a_start_keeps_its_brake(runtime, monkeypatch, key):
+  """Only pid: a starting command (re-engaging on a downhill at speed, whose gas input the start clips to 0) keeps the
+  brake it had (Codex review R2: (0,24) became (0,0))."""
+  d = Drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime))
+  d.run(0.0, 4.0, v=10.0, pitch=-0.05, long_active=False)
+  pairs = d.run(0.15, 0.04, state="starting", v=10.0, pitch=-0.05)
+  assert pairs and all(b > 0 for _, b in pairs), pairs
 
 
 @pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
@@ -110,13 +166,13 @@ def test_no_command_mixes_gas_and_brake_where_gravity_is_trusted(runtime, monkey
     for v in (1.0, 2.8, 4.5, 8.0, 15.0):
       for accel in (0.4, 0.05, -0.02, -0.1, -0.25, -0.38, -0.5, -0.9, 0.2):
         pairs = d.run(accel, 0.4, v=v, pitch=pitch)
-        both = [p for p in pairs if p[0] > 0 and p[1] > 0]
-        if accel >= BOLT_GAS_ONLY_MIN_ACCEL and v >= BOLT_GAS_ONLY_MIN_SPEED:
+        both = [p for p in pairs if p[0] >= BOLT_GAS_ONLY_ENTER_GAS and p[1] > 0]
+        if accel >= BOLT_GAS_ONLY_MIN_ACCEL and v >= BOLT_GAS_ONLY_ENTER_SPEED:
           mixed += [(pitch, v, accel, p) for p in both]
         else:
           kept += len(both)
   assert not mixed
-  assert kept  # the strong requests on the steeper grades still brake under gas
+  assert kept  # the strong requests on the steeper grades and the slow speed still brake under gas
 
 
 def test_other_cars_keep_their_brake_under_gas(runtime, monkeypatch):

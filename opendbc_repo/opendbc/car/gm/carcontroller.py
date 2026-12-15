@@ -44,10 +44,13 @@ PITCH_DEADZONE = 0.01 # [radians] 0.01 ? 1% grade
 BRAKE_PITCH_FACTOR_BP = [5., 10.] # [m/s] smoothly revert to planned accel at low speeds
 BRAKE_PITCH_FACTOR_V = [0., 1.] # [unitless in [0,1]]; don't touch
 
-# The Bolt on camera long sends no friction brake under gas (user request 2026-12-15): only where gravity is trusted to
-# give the request, i.e. not for a request stronger than this, not near a stop or rolling back, and only in a forward gear
-BOLT_GAS_ONLY_MIN_ACCEL = -0.4  # m/s^2, the planned request (gas_brake_hysteresis.BRAKE_NOW)
-BOLT_GAS_ONLY_MIN_SPEED = 1.0  # m/s
+# The Bolt on camera long sends no friction brake under gas (user request 2026-12-15) only where gravity is trusted to give
+# the request. Separate enter and leave limits, so a request, speed or gas hovering at one does not toggle the brake
+BOLT_GAS_ONLY_MIN_ACCEL = -0.4  # m/s^2, the planned request: leave below (gas_brake_hysteresis.BRAKE_NOW)
+BOLT_GAS_ONLY_ENTER_ACCEL = -0.3  # m/s^2: enter from here up
+BOLT_GAS_ONLY_MIN_SPEED = 1.0  # m/s: leave below (a stop being made, rolling back)
+BOLT_GAS_ONLY_ENTER_SPEED = 1.4  # m/s: enter from here up
+BOLT_GAS_ONLY_ENTER_GAS = 20  # Nm of 0x2CB gas above ZERO_GAS to enter; leave at ZERO_GAS (no torque to lose there)
 BOLT_GAS_ONLY_GEARS = (GearShifter.drive, GearShifter.low, GearShifter.manumatic)
 
 
@@ -142,6 +145,7 @@ class CarController(CarControllerBase):
     self.apply_gas = 0
     self.apply_brake = 0
     self.last_sent_brake = 0  # friction brake in the last 0x315 sent (the stopping brake rises from it)
+    self.bolt_gas_only = False  # the Bolt's camera long is dropping the friction brake under gas (BOLT_GAS_ONLY_*)
     # Engine camera-ACC / SDGM cars under openpilot long (user report 2026-11-26, Traverse): the end of a stop stepped
     # the brake up (41 -> 52, entering stopping) and down (52 -> 40, in the instant the car stopped). The Malibus are
     # engine cars too (user request 2026-11-26: the ASCM harness with a SASCM, and the gateway Malibu); their hold is
@@ -572,6 +576,7 @@ class CarController(CarControllerBase):
         press_regen_paddle = False
         gas_brake_hysteresis_active = False
         self.stop_request_brake = None
+        bolt_gas_only_was, self.bolt_gas_only = self.bolt_gas_only, False  # kept only by normal operation below
         if not CC.longActive:
           # ASCM sends max regen when not enabled
           self.apply_gas = self.params.INACTIVE_REGEN
@@ -635,10 +640,7 @@ class CarController(CarControllerBase):
             # so what follows rises from it (bolt_low_speed_brake.py PREFILL, user request 2026-12-04). Never with gas.
             prefill = brake_prefill(CS.out.vEgo, brake_accel if self.long_pitch else actuators.accel)
             self.apply_brake = int(min(max(self.apply_brake, prefill), self.params.MAX_BRAKE))
-          gas_input = accel if self.long_pitch else actuators.accel
-          if self.bolt_camera_long and not stopping and gas_input >= 0. and self.apply_gas >= self.params.ZERO_GAS and \
-             actuators.accel >= BOLT_GAS_ONLY_MIN_ACCEL and CS.out.vEgo >= BOLT_GAS_ONLY_MIN_SPEED and \
-             CS.out.gearShifter in BOLT_GAS_ONLY_GEARS:
+          if self.bolt_camera_long:
             # No friction brake under gas (user request 2026-12-15). The Bolt drops its drive torque whenever the
             # friction brake is asked for, even a few counts that build no pressure: 0x214's ACC braking bit comes on
             # and the axle torque (0xD3) falls to about 0 within 0.1-0.16 s whatever 0x2CB asks. Bolt ACC with pedal
@@ -647,13 +649,22 @@ class CarController(CarControllerBase):
             # -0.55..-0.69 m/s^2 for a -0.03..-0.17 request, then the torque came back 0.2-0.3 s after the brake left:
             # a buck about every 1.2 s. The pitch made both: the gas side takes all of it, the brake side none below
             # 5 m/s (BRAKE_PITCH_FACTOR), so a slightly negative request on an uphill drives and brakes at once. A
-            # pitch-compensated gas input at or above 0 already counts on gravity for the request; if the pitch is
-            # overestimated the controller's request keeps falling until it does not. Judged on the gas input, not on
-            # the rounded gas, so a request at the rounding edge does not toggle the brake (Codex review 2026-12-15).
-            # The brake stays as before for a request stronger than BOLT_GAS_ONLY_MIN_ACCEL (the pitch is not trusted
-            # that far), below BOLT_GAS_ONLY_MIN_SPEED (a stop being made or rolling back) and out of D/L; on the brake
-            # side (regen) nothing changes, and its fade-in starts from the 0 sent, as after any gas phase.
-            self.apply_brake = 0
+            # pitch-compensated gas input at or above 0 counts on gravity for the request; if the pitch is overestimated
+            # the controller's request keeps falling until it does not. The brake stays as before for a request stronger
+            # than BOLT_GAS_ONLY_MIN_ACCEL (the pitch is not trusted that far), below BOLT_GAS_ONLY_MIN_SPEED (a stop
+            # being made, rolling back), out of D/L, outside pid (starting, stopping) and with no gas (nothing to cut,
+            # so the BoltLowSpeedBrake prefill stays). Entering needs the stricter ENTER limits, so a value hovering at a
+            # limit does not toggle the brake (Codex review 2026-12-15 R1/R2). On the brake side (regen) nothing
+            # changes, and its fade-in starts from the 0 sent, as after any gas phase.
+            gas_input = accel if self.long_pitch else actuators.accel
+            if actuators.longControlState == LongCtrlState.pid and not stopping and gas_input >= 0. and \
+               self.apply_gas > self.params.ZERO_GAS and actuators.accel >= BOLT_GAS_ONLY_MIN_ACCEL and \
+               CS.out.vEgo >= BOLT_GAS_ONLY_MIN_SPEED and CS.out.gearShifter in BOLT_GAS_ONLY_GEARS:
+              self.bolt_gas_only = bolt_gas_only_was or (
+                actuators.accel >= BOLT_GAS_ONLY_ENTER_ACCEL and CS.out.vEgo >= BOLT_GAS_ONLY_ENTER_SPEED and
+                self.apply_gas >= self.params.ZERO_GAS + BOLT_GAS_ONLY_ENTER_GAS)
+            if self.bolt_gas_only:
+              self.apply_brake = 0
           # Don't allow any gas above inactive regen while stopping
           # FIXME: brakes aren't applied immediately when enabling at a stop
           if stopping:
