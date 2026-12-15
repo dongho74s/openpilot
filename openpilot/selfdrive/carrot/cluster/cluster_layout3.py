@@ -468,20 +468,23 @@ def shift_light(rpm: float | None, t: float) -> tuple[Color | None, ...]:
 
 # The turn arrows: on the top row (the clock's), centred this far either side of the panel's centre, clear of the
 # turn pill at its widest (TBT_MAX_W) and of the speed column; lit in the system green next to the design's orange and
-# red, nothing drawn while dark (as a car's cluster). A head and a shaft, pointing out.
+# red, nothing drawn while dark (as a car's cluster). Mirror one arrowshape.right.fill for the left lamp.
 ARROW_GREEN: Color = (48, 209, 88, 255)     # #30D158
 ARROW_DX = 410.0
 ARROW_CY = CLOCK_CY
-ARROW_W, ARROW_H = 84.0, 70.0               # the whole arrow
-ARROW_HEAD_W = 40.0                         # tip to the back of the head
-ARROW_SHAFT_H, ARROW_SHAFT_R = 28.0, 5.0
+ARROW_W, ARROW_H = 56.0, 48.0
+ARROW_HEAD_W = 27.0
+ARROW_SHAFT_H, ARROW_SHAFT_R = 19.0, 4.0
+
+
+def arrow_cx(side: str) -> float:
+  return DESIGN_W * 0.5 + (-ARROW_DX if side == "left" else ARROW_DX)
 
 
 def arrow_shape(side: str) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
-  """One turn arrow in design px (before CONTENT_Y): its head (tip, then the back corners) and its shaft (x, y, w, h),
-  which reaches a little into the head so the two meet without a seam."""
+  """Fallback when the symbol is unavailable. The shaft overlaps the head to avoid a seam."""
   sign = -1.0 if side == "left" else 1.0
-  cx = DESIGN_W * 0.5 + sign * ARROW_DX
+  cx = arrow_cx(side)
   tip = cx + sign * ARROW_W * 0.5
   back = tip - sign * ARROW_HEAD_W
   head = [(tip, ARROW_CY), (back, ARROW_CY - ARROW_H * 0.5), (back, ARROW_CY + ARROW_H * 0.5)]

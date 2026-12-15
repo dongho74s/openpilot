@@ -951,6 +951,7 @@ def test_layout3_draws_every_section(renderer_class):
 
 
 def test_turn_arrows_sit_on_the_top_row_clear_of_the_turn_pill_and_the_columns():
+  assert (L3.ARROW_W, L3.ARROW_H) == (56, 48)
   pill = (L3.DESIGN_W - L3.TBT_MAX_W) * 0.5, (L3.DESIGN_W + L3.TBT_MAX_W) * 0.5
   for side in ("left", "right"):
     head, (x, y, w, h) = L3.arrow_shape(side)
@@ -979,32 +980,46 @@ def test_turn_arrows_flash_with_the_signal():
 
 
 @pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
-def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer_class):
+@pytest.mark.parametrize("missing_symbol", [False, True])
+def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer_class, monkeypatch, tmp_path, missing_symbol):
   import io
   import numpy as np
   from PIL import Image
+  import cluster_layout3_draw as D3
+  if missing_symbol:
+    monkeypatch.setattr(D3, "ICON_DIR", tmp_path)
   renderer = renderer_class()
   renderer.set_display_layout(3)
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
 
   def green(img, side):
-    head, (x, y, w, h) = L3.arrow_shape(side)
-    x0, x1 = int(min(p[0] for p in head + [(x, 0), (x + w, 0)])), int(max(p[0] for p in head + [(x, 0), (x + w, 0)]))
-    y0, y1 = int(L3.CONTENT_Y + L3.ARROW_CY - L3.ARROW_H / 2), int(L3.CONTENT_Y + L3.ARROW_CY + L3.ARROW_H / 2)
-    box = img[y0:y1, x0:x1].astype(int)
-    return int(((box[..., 1] > 160) & (box[..., 0] < 120) & (box[..., 2] < 140)).sum())
+    x = int(L3.arrow_cx(side) - L3.ARROW_W / 2)
+    y = int(L3.CONTENT_Y + L3.ARROW_CY - L3.ARROW_H / 2)
+    box = img[y:y + int(L3.ARROW_H), x:x + int(L3.ARROW_W)]
+    return (box[..., 1] > 160) & (box[..., 0] < 120) & (box[..., 2] < 140)
+
+  def frame(t, **changes):
+    clock[0] = t
+    png = renderer.render_to_png_bytes(base_state(**changes))
+    return np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+
   try:
     renderer.open(hidden=True)
-    frames = []
-    for _ in range(12):
-      clock[0] += 0.05
-      png = renderer.render_to_png_bytes(base_state(left_signal=True))
-      frames.append(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")))
+    lit = frame(0.05, left_signal=True)
+    symbol = renderer._l3_icons["arrowshape_right_fill.png"]
+    assert (symbol is None) == missing_symbol
+    dark = frame(0.50, left_signal=True)
+    frame(0.60)
+    both = frame(0.65, hazard_lights=True)
+    assert renderer._l3_icons["arrowshape_right_fill.png"] is symbol
   finally:
     renderer.close()
-  assert green(frames[0], "left") > 1500 and green(frames[0], "right") == 0
-  assert green(frames[9], "left") == 0, "dark between flashes (0.45 s in)"
+  assert green(lit, "left").mean() > 0.40 and not green(lit, "right").any()
+  assert not green(dark, "left").any(), "dark between flashes (0.45 s in)"
+  left, right = green(both, "left"), green(both, "right")
+  assert left.mean() > 0.40 and left[:, :5].sum() < left[:, -5:].sum(), "tip faces left"
+  assert (left != right[:, ::-1]).mean() < 0.03, "hazards mirror the same shape"
 
 
 def test_pedals_show_what_openpilot_does_as_navdy_does():

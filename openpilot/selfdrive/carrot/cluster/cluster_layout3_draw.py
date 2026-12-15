@@ -551,9 +551,19 @@ class Layout3DrawMixin:
       self._l2_rounded(x, _oy(y), w, h, L3.SHIFT_R, fill=L3.with_alpha(color or L3.SHIFT_SLOT, alpha))
 
   def _l3_arrows(self, state: ClusterUiState, view: L3.Layout3View) -> None:
-    """The turn arrows, over the curtain: drawn only while lit (L3.arrow_shape)."""
+    """Draw the lit lamps over the curtain, sharing one cached SF Symbol for both sides."""
+    if not any(view.arrows):
+      return
+    icon = self._l3_icon_texture("arrowshape_right_fill.png")
     for side, lit in zip(("left", "right"), view.arrows, strict=True):
       if not lit:
+        continue
+      if icon is not None:
+        # A negative source width flips the symbol horizontally in raylib.
+        src = rl.Rectangle(0, 0, -icon.width if side == "left" else icon.width, icon.height)
+        dst = rl.Rectangle(L3.arrow_cx(side) - L3.ARROW_W * 0.5, _oy(L3.ARROW_CY) - L3.ARROW_H * 0.5,
+                           L3.ARROW_W, L3.ARROW_H)
+        rl.draw_texture_pro(icon, src, dst, rl.Vector2(0, 0), 0.0, rl.Color(*L3.ARROW_GREEN))
         continue
       head, (x, y, w, h) = L3.arrow_shape(side)
       self._l3_polygon([(px, _oy(py)) for px, py in head], L3.ARROW_GREEN)
