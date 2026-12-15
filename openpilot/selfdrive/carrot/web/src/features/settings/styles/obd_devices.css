@@ -1,78 +1,149 @@
+/* OBD scanner rows under the OBD switch, in the Bluetooth sheet's 2026-11-27 language (tools/bluetooth.css): plain
+   rows with an inset hairline, the name over "state · address", quiet links, one pill per row (ink for the next step,
+   fill otherwise) and red only for forgetting the scanner. Shared tokens carry the light and dark sets. */
 .page--setting .obd-device {
   display: grid;
   min-width: 0;
-  gap: 14px;
   margin: 12px 0 0;
-  padding: 18px;
   border-radius: var(--set-radius);
   color: var(--set-ink);
   background: var(--set-card);
   box-shadow: var(--set-shadow);
-  font-size: 16px;
-  line-height: 1.4;
-  letter-spacing: -.02em;
+  overflow: hidden;
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
+/* inside the settings card it is just more rows: same inset hairline as the row above it */
 .setting-group-card__body > .obd-device {
   margin: 0;
-  border-top: 1px solid var(--set-line);
   border-radius: 0;
+  background: linear-gradient(var(--set-line), var(--set-line)) 18px 0 / calc(100% - 36px) 1px no-repeat;
   box-shadow: none;
 }
 .setting-items--changed-only .obd-device { display: none; }
-.obd-device__head, .obd-device__result, .obd-device__actions {
+.obd-device__panel { display: grid; min-width: 0; }
+
+.obd-device__row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 13px 18px;
 }
-.obd-device__icon {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  color: var(--set-accent);
-  background: var(--md-primary-state-soft);
+.obd-device__row + .obd-device__row::before,
+.obd-device__caption + .obd-device__row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 18px;
+  right: 18px;
+  height: 1px;
+  background: var(--set-line);
 }
-.obd-device__icon svg { width: 20px; height: 20px; }
-.obd-device__state {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-inline-start: auto;
-  font-size: 13px;
-  font-weight: 650;
+.obd-device__caption + .obd-device__row::before { display: none; }
+.obd-device__main { display: flex; flex: 1 1 auto; flex-direction: column; gap: 3px; min-width: 0; }
+.obd-device__name { font-size: 16px; font-weight: 650; letter-spacing: -0.025em; line-height: 1.3; }
+.obd-device__sub { display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--set-ink2); font-size: 13px; letter-spacing: -0.01em; line-height: 1.4; }
+.obd-device__sub > * + *::before { content: "·"; margin-right: 6px; color: var(--set-ink3); }
+.obd-device__address { color: var(--set-ink3); font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+.obd-device__state[data-state="connected"] { color: var(--md-success); font-weight: 600; }
+.obd-device__state:is([data-state="disconnected"], [data-state="offline"]) { color: var(--c-danger); }
+.obd-device__note { color: var(--set-ink2); font-size: 13px; line-height: 1.45; }
+.obd-device__note.is-busy::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 7px;
+  vertical-align: -1px;
+  border: 1.6px solid var(--set-ink3);
+  border-top-color: var(--set-ink);
+  border-radius: 50%;
+  animation: obd-device-spin 0.9s linear infinite;
+}
+@keyframes obd-device-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .obd-device__note.is-busy::before { animation: none; } }
+
+.obd-device__links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 4px; }
+.obd-device .obd-device__link {
+  padding: 2px 0;
+  border: 0;
+  background: none;
   color: var(--set-ink2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
 }
-.obd-device__state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.obd-device__state[data-state="connected"] { color: var(--md-success); }
-.obd-device__state:is([data-state="disconnected"], [data-state="offline"]), .obd-device__notice.is-error { color: var(--md-error); }
-.obd-device__state[data-state="standby"] { color: var(--md-warning); }
-.obd-device__panel, .obd-device__identity { display: grid; min-width: 0; gap: 10px; }
-.obd-device__panel:empty, .obd-device__notice:empty { display: none; }
-.obd-device__identity { gap: 3px; font-size: 17px; font-weight: 650; }
-.obd-device__identity code { color: var(--set-ink2); font: 13px/1.45 ui-monospace, monospace; letter-spacing: .02em; }
-.obd-device__hint, .obd-device__notice { margin: 0; color: var(--set-ink2); font-size: 14px; line-height: 1.55; }
-.obd-device__notice { color: var(--md-success); }
-.obd-device__actions { flex-wrap: wrap; margin-top: 4px; }
-.obd-device__result { justify-content: space-between; padding: 12px 0 2px; border-top: 1px solid var(--set-line); }
-.obd-device .obd-device__button {
-  flex: 1 0 auto;
-  min-height: 44px;
-  padding: 10px 12px;
-  background: var(--set-fill);
-  color: var(--set-ink);
-  border: none;
-  border-radius: 13px;
+.obd-device .obd-device__link--danger { color: var(--c-danger); }
+
+.obd-device .obd-device__pill {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 999px;
   font: inherit;
   font-size: 14px;
   font-weight: 650;
-  letter-spacing: inherit;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
   cursor: pointer;
 }
-.obd-device__result .obd-device__button { flex-grow: 0; min-width: 64px; }
-.obd-device__button.is-primary { background: var(--set-accent); color: var(--md-on-primary); }
-.obd-device__button.is-danger { color: var(--md-error); }
-.obd-device__button:active { opacity: .75; }
-.obd-device__button:focus-visible { outline: 2px solid var(--set-accent); outline-offset: 2px; }
+.obd-device .obd-device__pill--ink { background: var(--set-ink); color: var(--set-card); }
+.obd-device .obd-device__pill--fill { background: var(--set-fill); color: var(--set-ink); }
+.obd-device .obd-device__pill--danger { background: var(--set-fill); color: var(--c-danger); }
+.obd-device .obd-device__pill--ink:active { background: color-mix(in srgb, var(--set-ink) 82%, var(--set-card)); }
+.obd-device .obd-device__pill:is(.obd-device__pill--fill, .obd-device__pill--danger):active { background: var(--set-fill-press); }
+.obd-device :is(.obd-device__pill, .obd-device__link):focus-visible { outline: 2px solid var(--focus-ring-color, var(--set-accent)); outline-offset: 2px; }
+
+/* search results: a small heading with Cancel, a caption, then one row per scanner */
+.obd-device__group {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 2px;
+}
+.obd-device__group::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 18px;
+  right: 18px;
+  height: 1px;
+  background: var(--set-line);
+}
+.obd-device__group-title { color: var(--set-ink2); font-size: 13px; font-weight: 650; }
+.obd-device__caption { margin: 0; padding: 2px 18px 4px; color: var(--set-ink3); font-size: 13px; line-height: 1.45; }
+
+/* confirmation: the question, the scanner it is about, Cancel and the action at the right */
+.obd-device__confirm {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  padding: 15px 18px 16px;
+}
+.obd-device__row + .obd-device__confirm::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 18px;
+  right: 18px;
+  height: 1px;
+  background: var(--set-line);
+}
+.obd-device__question { font-size: 15px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.4; }
+.obd-device__chosen { color: var(--set-ink); font-weight: 600; }
+.obd-device__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* the outcome of the last action, under the rows */
+.obd-device__notice { margin: -4px 0 0; padding: 0 18px 14px; color: var(--md-success); font-size: 14px; font-weight: 600; line-height: 1.45; }
+.obd-device__notice.is-error { color: var(--c-danger); font-size: 13px; font-weight: 400; }
+.obd-device__notice:empty { display: none; }

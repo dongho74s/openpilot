@@ -2,7 +2,7 @@ const text = {
   ko: {
     title: "OBD 스캐너", unregistered: "미등록", connected: "연결됨", disconnected: "연결 끊김",
     standby: "연결 대기", disabled: "제어 꺼짐", releasing: "제어 반환 중", unsupported: "지원 대상 아님",
-    offline: "상태 확인 불가", loading: "확인 중", scan: "주변 스캐너 찾기", reconnect: "재연결",
+    offline: "상태 확인 불가", loading: "확인 중", scan: "스캐너 찾기", scanOther: "다른 스캐너 찾기", reconnect: "재연결",
     forget: "등록 해제", register: "등록", cancel: "취소", select: "선택",
     scanning: "주변 스캐너를 찾고 있어요…", checking: "동글 응답을 확인하고 있어요…", removing: "등록을 해제하고 있어요…",
     intro: "시동을 켜고 P에 둔 뒤, 내 차의 iCar Pro 또는 Vgate 동글을 찾아 등록하세요.",
@@ -26,7 +26,7 @@ const text = {
   en: {
     title: "OBD scanner", unregistered: "Not registered", connected: "Connected", disconnected: "Disconnected",
     standby: "Standby", disabled: "Control off", releasing: "Releasing control", unsupported: "Unsupported",
-    offline: "Unavailable", loading: "Loading", scan: "Find scanners", reconnect: "Reconnect",
+    offline: "Unavailable", loading: "Loading", scan: "Find scanners", scanOther: "Find another scanner", reconnect: "Reconnect",
     forget: "Forget", register: "Register", cancel: "Cancel", select: "Select",
     scanning: "Searching nearby…", checking: "Checking scanner response…", removing: "Removing registration…",
     intro: "Turn the ignition on and shift to Park. Find your iCar Pro or Vgate adapter.",
@@ -49,7 +49,7 @@ const text = {
   zh: {
     title: "OBD 扫描仪", unregistered: "未注册", connected: "已连接", disconnected: "已断开",
     standby: "待连接", disabled: "控制已关闭", releasing: "正在交还控制权", unsupported: "不支持",
-    offline: "状态未知", loading: "加载中", scan: "查找附近的扫描仪", reconnect: "重新连接",
+    offline: "状态未知", loading: "加载中", scan: "查找扫描仪", scanOther: "查找其他扫描仪", reconnect: "重新连接",
     forget: "取消注册", register: "注册", cancel: "取消", select: "选择",
     scanning: "正在搜索附近的设备…", checking: "正在确认扫描仪响应…", removing: "正在取消注册…",
     intro: "启动车辆并挂入 P 挡，查找本车的 iCar Pro 或 Vgate 适配器。",
@@ -87,28 +87,25 @@ async function request(operation, body) {
 
 function node(tag, className, value) {
   const el = document.createElement(tag);
-  el.className = className;
+  if (className) el.className = className;
   if (value) el.textContent = value;
   return el;
 }
 
+// Rows in the Bluetooth sheet's 2026-11-27 design, set inside the settings card under the OBD switch: the device
+// name over "state · address", one plain note, quiet links for the rest, a pill on the right for the one thing the
+// row is for (ink when it is the next step, fill otherwise), red only for forgetting the scanner.
 export function mountObdDevices(parent, language) {
   const t = text[language] || text.en;
   const root = node("section", "obd-device");
   root.setAttribute("aria-label", t.title);
-  const header = node("div", "obd-device__head");
-  const icon = node("span", "obd-device__icon");
-  icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 11 11-5 5V2l5 5L6 18"/></svg>';
-  const badge = node("span", "obd-device__state", t.loading);
-  badge.setAttribute("role", "status");
-  header.append(icon, node("strong", "", t.title), badge);
   const panel = node("div", "obd-device__panel");
   const notice = node("p", "obd-device__notice");
   notice.setAttribute("role", "status");
-  root.append(header, panel, notice);
+  root.append(panel, notice);
   parent.append(root);
 
-  let status = null, candidates = null, choice = null, busy = "", fetching = false;
+  let status = null, candidates = null, choice = null, busy = "", fetching = false, loaded = false;
   let generation = 0;
   const address = () => status?.registered?.address || null;
 
@@ -117,64 +114,102 @@ export function mountObdDevices(parent, language) {
     notice.classList.toggle("is-error", isError);
   }
 
-  function identity(device) {
-    const label = node("span", "obd-device__identity");
-    label.append(node("bdi", "", device.name || t.title), node("code", "", device.address));
-    return label;
-  }
-
-  function button(label, action, style = "") {
-    const el = node("button", "obd-device__button " + style, t[label]);
+  function pill(label, action, kind = "fill") {
+    const el = node("button", "obd-device__pill obd-device__pill--" + kind, t[label]);
     el.type = "button";
     el.onclick = action;
     return el;
   }
 
+  function link(label, action, danger = false) {
+    const el = node("button", "obd-device__link" + (danger ? " obd-device__link--danger" : ""), t[label]);
+    el.type = "button";
+    el.onclick = action;
+    return el;
+  }
+
+  // name over "state · address" (or just the address for a search result); returns the column for notes and links
+  function row(device, state, side) {
+    const line = node("div", "obd-device__row");
+    const main = node("div", "obd-device__main");
+    main.append(node("strong", "obd-device__name", device?.name || t.title));
+    const sub = node("span", "obd-device__sub");
+    if (state) {
+      const label = node("span", "obd-device__state", t[state] || t.offline);
+      label.dataset.state = state;
+      label.setAttribute("role", "status");
+      sub.append(label);
+    }
+    if (device?.address) sub.append(node("span", "obd-device__address", device.address));
+    main.append(sub);
+    line.append(main);
+    if (side) line.append(side);
+    panel.append(line);
+    return main;
+  }
+
+  function note(main, key, className = "") {
+    main.append(node("span", "obd-device__note" + (className ? " " + className : ""), t[key]));
+  }
+
   function render() {
-    const state = status?.state || "offline";
-    const device = status?.registered;
-    badge.dataset.state = state;
-    badge.textContent = t[state] || t.offline;
     panel.replaceChildren();
-    if (!status) return;
-    if (device) panel.append(identity(device));
+    if (!status) {
+      row(null, loaded ? "offline" : "loading");
+      return;
+    }
+    const state = status.state || "offline";
+    const device = status.registered;
     const blocked = !status.supported ? "car" : !status.stationary ? "stationary"
       : ["connected", "releasing"].includes(state) ? "inUse" : "";
     if (busy || blocked) {
-      panel.append(node("p", "obd-device__hint", t[busy || blocked]));
+      note(row(device, state), busy || blocked, busy ? "is-busy" : "");
       return;
     }
-    const actions = node("div", "obd-device__actions");
     if (choice) {
       const removing = choice.operation === "forget";
-      panel.append(node("strong", "", t[removing ? "remove" : device ? "replace" : "confirm"]));
-      if (!removing) panel.append(identity(choice.device));
-      actions.append(button("cancel", cancel), button(choice.operation, () => submit(choice.operation, choice.device),
-        removing ? "is-danger" : "is-primary"));
-    } else if (candidates?.length) {
-      panel.append(node("strong", "", t.found), node("p", "obd-device__hint", t.compare));
+      if (device) row(device, state);
+      const box = node("div", "obd-device__confirm");
+      box.append(node("strong", "obd-device__question", t[removing ? "remove" : device ? "replace" : "confirm"]));
+      if (!removing) {
+        const who = node("span", "obd-device__sub");
+        who.append(node("span", "obd-device__chosen", choice.device.name || t.title),
+          node("span", "obd-device__address", choice.device.address));
+        box.append(who);
+      }
+      const actions = node("div", "obd-device__actions");
+      actions.append(pill("cancel", cancel), pill(choice.operation, () => submit(choice.operation, choice.device),
+        removing ? "danger" : "ink"));
+      box.append(actions);
+      panel.append(box);
+      return;
+    }
+    if (candidates?.length) {
+      row(device, device ? state : "unregistered");
+      const head = node("div", "obd-device__group");
+      head.append(node("span", "obd-device__group-title", t.found), link("cancel", cancel));
+      panel.append(head, node("p", "obd-device__caption", t.compare));
       for (const item of candidates) {
-        const row = node("div", "obd-device__result");
-        row.append(identity(item), button("select", () => {
+        row(item, "", pill("select", () => {
           choice = { operation: "register", device: item };
           render();
         }));
-        panel.append(row);
       }
-      actions.append(button("cancel", cancel));
-    } else {
-      panel.append(node("p", "obd-device__hint", t[!device ? "intro" : status.enabled ? "ready" : "off"]));
-      actions.append(button("scan", () => submit("scan"), device ? "" : "is-primary"));
-      if (device) {
-        if (status.enabled) actions.append(button("reconnect", () => submit("reconnect"), "is-primary"));
-        actions.append(button("forget", () => {
-          message("");
-          choice = { operation: "forget" };
-          render();
-        }, "is-danger"));
-      }
+      return;
     }
-    panel.append(actions);
+    if (!device) {
+      note(row(null, "unregistered", pill("scan", () => submit("scan"), "ink")), "intro");
+      return;
+    }
+    const main = row(device, state, status.enabled ? pill("reconnect", () => submit("reconnect")) : null);
+    note(main, status.enabled ? "ready" : "off");
+    const links = node("div", "obd-device__links");
+    links.append(link("scanOther", () => submit("scan")), link("forget", () => {
+      message("");
+      choice = { operation: "forget" };
+      render();
+    }, true));
+    main.append(links);
   }
 
   function cancel() {
@@ -189,6 +224,7 @@ export function mountObdDevices(parent, language) {
     fetching = true;
     try {
       const data = await request();
+      loaded = true;
       if (token !== generation || JSON.stringify(data) === JSON.stringify(status)) return;
       if (status && (address() !== (data.registered?.address || null) || !data.stationary || !data.supported ||
           ["connected", "releasing"].includes(data.state))) {
@@ -199,6 +235,7 @@ export function mountObdDevices(parent, language) {
       status = data;
       render();
     } catch (e) {
+      loaded = true;
       if (token !== generation) return;
       status = choice = candidates = null;
       message(e.message, true);
@@ -243,9 +280,9 @@ export function mountObdDevices(parent, language) {
     setTimeout(poll, 2000);
   }
   if (globalThis.__CARROT_BOOTSTRAP__?.remoteAccess) {
-    badge.remove();
-    panel.append(node("p", "obd-device__hint", t.local));
+    note(row(null, ""), "local");
     return;
   }
+  render();
   requestAnimationFrame(poll);
 }
