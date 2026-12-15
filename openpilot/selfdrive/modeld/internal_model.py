@@ -72,6 +72,18 @@ CATALOG: tuple[InternalModel, ...] = (
     id="CD210", name="CD210 = WMI V12", size=STOCK_SIZE, sha256=STOCK_SHA256, url=None,
     checkpoint="6a7d09ad-bcc9-43bc-916d-29287e60cee2/200+a27b3122-733e-4a65-938b-acfebebbe5e8/100",
   ),
+  # "Scarab", the small on-device model of openpilot 1.0 (commaai/openpilot 5df3948e, 2026-12-15; PR #39636 renamed it
+  # from "Crumbly Cheddar"). FastViT-T12 encoder (7.1M) distilled from the big "Springbok", pre-trained on 2M driving
+  # segments and post-trained with reinforcement learning in comma's world model. Same state-queue layout as CH
+  # Driving (history queues inside the ONNX, 32 frames) with an action head, so it runs without modeld changes. The
+  # LFS object comes from comma's Hugging Face bucket, addressed by sha256. Not driven on this fork yet: experimental.
+  InternalModel(
+    id="SCARAB", name="Scarab (openpilot 1.0)", size=69_699_274,
+    sha256="586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c",
+    url="https://huggingface.co/buckets/commaai/openpilot-lfs/resolve/sha256/586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c",
+    checkpoint="22843c35-4236-4971-bc3b-934fb0cddfc2/40960/b387361f-2abe-4fd3-b341-2f920dcd4aea/1",
+    experimental=True,
+  ),
   InternalModel(
     id="RDF", name="RDF", size=96_618_974,
     sha256="d0caa7d771cf9b905fca9db471d3413eed1b8b0611413f84c0da964e5992126e",
