@@ -14,7 +14,8 @@ sys.path.insert(0, str(CARROT_DIR / "cluster"))
 import cluster_layout2 as L2
 import cluster_layout3 as L3
 from cluster_config import CLUSTER_LAYOUT_LAYOUT3, CLUSTER_SCREEN_MODE_LAYOUT3, cluster_screen_layout
-from cluster_models import ClusterAlert, DetectedVehicle, HudRouteGuidance, HudVehicleInfo, PhoneMediaInfo, SimulatorInput
+from cluster_models import (ClusterAlert, DetectedVehicle, HudAutoHold, HudRouteGuidance, HudVehicleInfo, PhoneMediaInfo,
+                            SimulatorInput)
 from cluster_navi import safety_sign_ahead
 from cluster_simulator import ClusterSimulator
 
@@ -968,7 +969,7 @@ def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer
   if missing_symbol:
     monkeypatch.setattr(D3, "ICON_DIR", tmp_path)
   renderer = renderer_class()
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
 
@@ -1126,7 +1127,7 @@ def test_timed_navigation_signal_stays_above_speed_and_expires_on_a_reused_frame
   from cluster_models import HudTrafficSignal
 
   renderer = renderer_class()
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [10.0]
   renderer._l2_now = lambda: clock[0]
   state = base_state(display_speed_kph=128, cruise_kph=130, cruise_display_state="engaged", hazard_lights=True)
@@ -1155,3 +1156,85 @@ def test_timed_navigation_signal_stays_above_speed_and_expires_on_a_reused_frame
     assert not renderer._ambient_step_errors_logged
   finally:
     renderer.close()
+
+
+def test_auto_hold_reads_the_cars_hold_session():
+  from types import SimpleNamespace as NS
+  def cs(**session):
+    return NS(autoHoldSession=NS(**{"valid": True, "active": False, "elapsedS": 0.0, "epbTransferred": False, **session}))
+  assert L2.auto_hold_from_car_state(cs(active=True, elapsedS=23.5)) == HudAutoHold(23.5)
+  assert L2.auto_hold_from_car_state(cs(epbTransferred=True, elapsedS=121.0)) == HudAutoHold(121.0, True)
+  assert L2.auto_hold_from_car_state(cs()) is None                                   # nothing held
+  assert L2.auto_hold_from_car_state(cs(valid=False, active=True, elapsedS=5.0)) is None   # car does not report it
+  assert L2.auto_hold_from_car_state(cs(active=True, elapsedS=math.nan)) is None
+  assert L2.auto_hold_from_car_state(NS()) is None and L2.auto_hold_from_car_state(None) is None
+
+
+def test_hold_badge_counts_down_to_the_two_minute_parking_brake_hand_off():
+  assert L3.hold_badge(base_state()) is None
+  def badge(elapsed, epb=False):
+    return L3.hold_badge(base_state(auto_hold=HudAutoHold(elapsed, epb)))
+  start = badge(0.1)
+  assert (start.text, start.warn, start.parked) == ("2:00", False, False) and start.fraction == pytest.approx(1, abs=1e-3)
+  assert badge(23.0).text == "1:37" and badge(23.0).fraction == pytest.approx(97 / 120)
+  assert (badge(104.9).text, badge(104.9).warn) == ("0:16", False)
+  assert (badge(105.0).text, badge(105.0).warn) == ("0:15", True)
+  late = badge(130.0)
+  assert (late.text, late.fraction, late.warn) == ("0:00", 0.0, True)
+  assert badge(120.0, epb=True) == L3.HoldBadge(True)
+
+
+def test_hold_fades_in_and_keeps_the_last_badge_while_fading_out():
+  anim = L3.Layout3Animator()
+  held = base_state(auto_hold=HudAutoHold(10.0))
+  free = base_state()
+  assert anim.update(free, 0.0).hold is None
+  half = anim.update(held, L3.HOLD_FADE_S * 0.5)
+  assert half.hold.text == "1:50" and 0 < half.hold_alpha < 1
+  full = anim.update(held, L3.HOLD_FADE_S * 1.5)
+  assert full.hold_alpha == 1
+  leaving = anim.update(free, L3.HOLD_FADE_S * 2.0)
+  assert leaving.hold == full.hold and 0 < leaving.hold_alpha < 1
+  gone = anim.update(free, L3.HOLD_FADE_S * 3.0)
+  assert gone.hold is None and gone.hold_alpha == 0
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+def test_hold_sits_beside_the_speed_on_its_baseline(renderer_class):
+  import io
+  import numpy as np
+  from PIL import Image
+  renderer = renderer_class()
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
+  clock = [0.0]
+  renderer._l2_now = lambda: clock[0]
+  state = base_state(speed_kph=0.0, cruise_kph=60, gear_text="D")
+
+  def frame(t, hold):
+    clock[0] = t
+    png = renderer.render_to_png_bytes(replace(state, auto_hold=hold))
+    return np.asarray(Image.open(io.BytesIO(png)).convert("RGB")).astype(int)
+
+  try:
+    renderer.open(hidden=True)
+    bare = frame(0.0, None)
+    held = frame(1.0, HudAutoHold(23.0))
+    warn = frame(2.0, HudAutoHold(111.0))
+    parked = frame(3.0, HudAutoHold(120.0, True))
+    assert not renderer._ambient_step_errors_logged
+  finally:
+    renderer.close()
+  speed_ink = np.where((bare[:, 200:330].min(axis=2) > 200).any(axis=1))[0]
+  speed_top, speed_bottom = speed_ink.min(), speed_ink[speed_ink < 250].max()
+  for img in (held, warn, parked):
+    diff = np.abs(img - bare).max(axis=2) > 40
+    ys, xs = np.where(diff)
+    assert xs.min() > 320 and xs.max() < 486, "right of the speed, short of the sign module"
+    assert ys.min() > speed_top and abs(ys.max() - speed_bottom) <= 2, "within the speed's height, on its baseline"
+  green = (held[..., 1] > 150) & (held[..., 0] < 120)
+  amber = (warn[..., 0] > 200) & (warn[..., 1] > 120) & (warn[..., 2] < 60)
+  assert green[:, 330:490].sum() > 300 and amber[:, 330:490].sum() > 200
+  assert not ((parked[..., 1] > 150) & (parked[..., 0] < 120))[:, 330:490].any()
+  red = (parked[..., 0] > 200) & (parked[..., 1] < 90) & (parked[..., 2] < 90)
+  assert red[:, 330:490].sum() > 200, "the parking-brake lamp is red"
+  assert not (parked[:, 330:490].min(axis=2) > 150).any(), "no white or grey name under it"

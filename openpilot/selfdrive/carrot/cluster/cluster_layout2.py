@@ -19,11 +19,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
-  from cluster_models import ClusterUiState, DetectedVehicle, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, TripReportState
+  from cluster_models import (ClusterUiState, DetectedVehicle, HudAutoHold, HudRouteGuidance, HudVehicleInfo, ModelPathPoint,
+                              TripReportState)
   import cluster_config as _cfg
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster.cluster_models import (
-    ClusterUiState, DetectedVehicle, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, TripReportState,
+    ClusterUiState, DetectedVehicle, HudAutoHold, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, TripReportState,
   )
   from openpilot.selfdrive.carrot.cluster import cluster_config as _cfg
 
@@ -1761,6 +1762,22 @@ def vehicle_info_from_car_state(car_state) -> HudVehicleInfo | None:
   info = HudVehicleInfo(outside_temp_c=outside, fuel_percent=fuel, oil_life_percent=oil, battery_voltage=battery,
                         coolant_temp_c=coolant, engine_rpm=rpm, intake_temp_c=intake, generator_load_percent=generator)
   return None if info == HudVehicleInfo() else info
+
+
+def auto_hold_from_car_state(car_state) -> HudAutoHold | None:
+  """carState.autoHoldSession (selfdrive/car/auto_hold_session.py, Traverse): the running hold's time, or the 4 s
+  after the parking brake took it over; None when the car does not report it (valid false) or nothing is held."""
+  session = _field(car_state, "autoHoldSession") if car_state is not None else None
+  if session is None or not bool(_field(session, "valid", False)):
+    return None
+  elapsed = _finite(_field(session, "elapsedS"))
+  if elapsed is None:
+    return None
+  if bool(_field(session, "active", False)):
+    return HudAutoHold(max(0.0, elapsed))
+  if bool(_field(session, "epbTransferred", False)):
+    return HudAutoHold(max(0.0, elapsed), epb_transferred=True)
+  return None
 
 
 LONG_ACTUATOR_DEADBAND = 0.05   # m/s²: within it openpilot neither pushes nor brakes (Navdy's "coast")

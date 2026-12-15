@@ -672,7 +672,18 @@ function show_startup_failure {
   done
 }
 
+function dim_cluster_hud_early {
+  # The TURZX HUD shows its own boot logo from power-up until a host command sets its brightness, and cluster_autorun
+  # sends one only once manager is up (~50 s into boot). Turn it off now, in the background, without holding up boot
+  # or inheriting the repository lock (cluster_boot_dim.py).
+  [ -f /AGNOS ] || return 0
+  [ -f "$DIR/openpilot/selfdrive/carrot/cluster_boot_dim.py" ] || return 0
+  ( cd "$DIR" && PYTHONPATH="$DIR/pydeps:$DIR" exec timeout 30 python3 -m openpilot.selfdrive.carrot.cluster_boot_dim ) \
+    > /tmp/cluster_boot_dim.log 2>&1 < /dev/null &
+}
+
 function launch {
+  dim_cluster_hud_early
   # Protect the checkout throughout bootstrap, SCons and manager initialization.
   # The manager releases this inherited flock after init; background web/recovery
   # servers must not inherit it. Never delete the lock file itself.

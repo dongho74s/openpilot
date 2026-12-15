@@ -1,0 +1,313 @@
+"""Layout 3's welcome, drive summary and park screens (cluster/cluster_screens.py): when each comes and goes, how it
+moves, and the output gate that keeps the panel on for them offroad."""
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cluster"))
+
+import cluster_screens as S
+
+
+def trip(km=12.0, minutes=20.0):
+  return SimpleNamespace(distance_m=km * 1000.0, duration_s=minutes * 60.0, auto_ratio_percent=80.0,
+                         average_speed_kph=36.0, max_speed_kph=90.0, hard_brake_count=1, hard_corner_count=0)
+
+
+class Clock:
+  def __init__(self):
+    self.now, self.epoch = 100.0, 1_765_850_000.0
+
+  def frame(self, dt=0.1, **kw):
+    self.now += dt
+    self.epoch += dt
+    return S.Frame(now=self.now, epoch_s=self.epoch, **kw)
+
+
+def director(tmp_path):
+  return S.ScreenDirector(snapshot=S.Snapshot(), save=lambda snap: None, hold_path=str(tmp_path / "hold.json"))
+
+
+def run(d, clock, seconds, dt=0.1, **kw):
+  out = None
+  for _ in range(int(round(seconds / dt))):
+    out = d.update(clock.frame(dt, **kw))
+  return out
+
+
+def test_motion_rises_into_place_and_drifts_away():
+  assert S.item_motion(0.0, 0.0, 0.0) == pytest.approx((0.0, S.ITEM_RISE))
+  a, dy = S.item_motion(0.3, 0.0, 0.0)
+  assert 0.0 < a < 1.0 and 0.0 < dy < S.ITEM_RISE
+  assert S.item_motion(5.0, 0.0, 0.2) == pytest.approx((1.0, 0.0))
+  late = S.item_motion(0.3, 0.0, 0.3)
+  assert late[0] < a, "a later group is still behind"
+  gone = S.item_motion(5.0, 1.0, 0.0)
+  assert gone[0] == pytest.approx(0.0) and gone[1] == pytest.approx(-S.ITEM_LEAVE_DRIFT)
+  assert S.screen_alpha(0.0, 0.0) == 0.0 and S.screen_alpha(S.SCREEN_BG_IN_S, 0.0) == pytest.approx(1.0)
+  assert S.screen_alpha(9.0, 1.0) == pytest.approx(0.0)
+
+
+def test_no_park_screen_in_the_first_3_minutes_after_starting(tmp_path):
+  d, c = director(tmp_path), Clock()
+  assert run(d, c, S.PARK_AFTER_START_S - 1.0, dt=0.5, onroad=True, park=True) is None, "just started, still in P"
+  first = run(d, c, 1.5, dt=0.5, onroad=True, park=True)
+  assert first is not None and first.kind == S.PARK
+  d2, c2 = director(tmp_path), Clock()
+  assert d2.update(c2.frame(0.1, onroad=True, park=True, preview=3)).kind == S.PARK, "the preview still shows at once"
+
+
+def test_park_comes_over_the_driving_layout_after_3s_in_p_and_leaves_to_it(tmp_path):
+  d, c = director(tmp_path), Clock()
+  assert run(d, c, S.PARK_AFTER_START_S, dt=0.5, onroad=True, park=False, speed_mps=10.0) is None
+  assert run(d, c, 2.8, onroad=True, park=True) is None, "a pass through P does not bring it"
+  first = run(d, c, 0.4, onroad=True, park=True)
+  while first is None:
+    first = d.update(c.frame(0.1, onroad=True, park=True))
+  assert first.kind == S.PARK and first.under == S.LAYOUT and first.t < 0.25 and first.alpha < 0.2
+  settled = run(d, c, 1.0, onroad=True, park=True)
+  assert settled.alpha == pytest.approx(1.0) and settled.leave == 0.0
+  leaving = d.update(c.frame(0.1, onroad=True, park=False))
+  assert leaving.kind == S.PARK and leaving.under == S.LAYOUT and 0.0 <= leaving.leave < 1.0
+  assert run(d, c, S.LEAVE_S, onroad=True, park=False) is None
+
+
+def test_summary_after_a_drive_then_black_until_the_output_turns_off(tmp_path):
+  d, c = director(tmp_path), Clock()
+  run(d, c, 1.0, onroad=True, speed_mps=12.0, trip=trip())
+  first = d.update(c.frame(0.1, onroad=False))
+  assert first.kind == S.SUMMARY and first.under == S.LAYOUT, "it comes over the last driving frame"
+  assert first.data.distance_km == pytest.approx(12.0) and first.data.op_percent == 80
+  assert S.read_hold(str(tmp_path / "hold.json"), c.epoch)[0] == S.SUMMARY
+  shown = run(d, c, S.SUMMARY_S - 1.0, onroad=False)
+  assert shown.kind == S.SUMMARY and shown.alpha == pytest.approx(1.0)
+  leaving = run(d, c, 1.2, onroad=False)
+  assert leaving.kind == S.SUMMARY and leaving.under == S.BLACK and leaving.leave > 0.0
+  blank = run(d, c, S.LEAVE_S, onroad=False)
+  assert blank.kind == S.BLANK, "offroad it stays black, not the driving layout, until the output turns off"
+  assert run(d, c, S.BLANK_S + 0.2, onroad=False) is None
+
+
+def test_a_short_drive_gets_no_summary(tmp_path):
+  d, c = director(tmp_path), Clock()
+  run(d, c, 1.0, onroad=True, trip=trip(km=0.1, minutes=0.5))
+  assert d.update(c.frame(0.1, onroad=False)) is None
+
+
+def test_welcome_comes_out_of_black(tmp_path):
+  d, c = director(tmp_path), Clock()
+  hold = (S.WELCOME, c.epoch + 45.0)
+  first = d.update(c.frame(0.1, onroad=False, hold=hold, door_open=True))
+  assert first.kind == S.WELCOME and first.under == S.BLACK
+  assert first.data.door_open
+
+
+def test_preview_shows_offroad_and_in_p_never_while_driving(tmp_path):
+  d, c = director(tmp_path), Clock()
+  assert d.update(c.frame(0.1, onroad=False, preview=2)).kind == S.SUMMARY
+  assert d.update(c.frame(0.1, onroad=False, preview=2)).data is not None, "sample values without a drive"
+  d2, c2 = director(tmp_path), Clock()
+  assert run(d2, c2, 1.0, onroad=True, park=False, preview=3) is None
+  assert d2.update(c2.frame(0.1, onroad=True, park=True, preview=3)).kind == S.PARK
+
+
+def test_switching_screens_lets_the_old_one_leave_first(tmp_path):
+  d, c = director(tmp_path), Clock()
+  run(d, c, 1.0, onroad=False, preview=1)
+  d.update(c.frame(0.1, onroad=False, preview=2))
+  out = d.update(c.frame(0.1, onroad=False, preview=2))
+  assert out.kind == S.WELCOME and out.leave > 0.0, "the welcome leaves before the summary comes"
+  after = run(d, c, S.LEAVE_S + 0.1, onroad=False, preview=2)
+  assert after.kind == S.SUMMARY and after.under == S.BLACK
+
+
+def test_music_mix_keeps_a_short_pause_and_eases_to_the_clock():
+  m = S.MusicMix()
+  assert m.update(True, True, 0.0) == 1.0
+  assert m.update(True, False, S.PAUSE_GRACE_S - 0.5) == 1.0, "a short pause keeps the song"
+  t = S.PAUSE_GRACE_S + 0.1
+  values = []
+  while t < S.PAUSE_GRACE_S + S.MIX_S + 0.6:
+    values.append(m.update(True, False, t))
+    t += 0.1
+  assert values[-1] == 0.0 and values == sorted(values, reverse=True) and 0.0 < values[3] < 1.0
+  assert S.MusicMix().update(False, False, 0.0) == 0.0, "no song: the clock at once"
+
+
+def test_gate_welcome_on_a_door_opening_offroad_and_grace_for_leaving(tmp_path):
+  door, hold, quiet, preview = (tmp_path / n for n in ("door", "hold.json", "quiet", "preview"))
+  door.write_bytes(b"0")
+  gate = S.ScreenGate(str(hold), str(door), str(preview), str(quiet))
+  assert not gate.allowed(None, 3, False, now=1000.0)
+  door.write_bytes(b"1")
+  assert not gate.allowed(None, 2, False, now=1001.0), "only layout 3 has the screens"
+  door.write_bytes(b"0")
+  gate.allowed(None, 3, False, now=1002.0)
+  door.write_bytes(b"1")
+  assert gate.allowed(None, 3, False, now=1003.0)
+  assert S.read_hold(str(hold), 1003.0)[0] == S.WELCOME
+  assert gate.allowed(None, 3, False, now=1003.0 + S.WELCOME_S - 0.05)
+  assert gate.allowed(None, 3, False, now=1003.0 + S.WELCOME_S + S.EXIT_GRACE_S - 0.1), "kept on while it leaves"
+  assert not gate.allowed(None, 3, False, now=1003.0 + S.WELCOME_S + S.EXIT_GRACE_S + 0.1)
+
+
+def test_no_welcome_for_getting_out_after_a_drive(tmp_path):
+  door, hold, quiet, preview = (tmp_path / n for n in ("door", "hold.json", "quiet", "preview"))
+  door.write_bytes(b"0")
+  gate = S.ScreenGate(str(hold), str(door), str(preview), str(quiet))
+  S.write_quiet(2000.0 + S.WELCOME_QUIET_S, str(quiet))
+  door.write_bytes(b"1")
+  assert not gate.allowed(None, 3, False, now=2001.0)
+  door.write_bytes(b"0")
+  gate.allowed(None, 3, False, now=2000.0 + S.WELCOME_QUIET_S + 1.0)
+  door.write_bytes(b"1")
+  assert gate.allowed(None, 3, False, now=2000.0 + S.WELCOME_QUIET_S + 2.0), "coming back later is arriving"
+
+
+def test_a_door_open_when_the_gate_starts_is_not_an_opening(tmp_path):
+  door, hold = tmp_path / "door", tmp_path / "hold.json"
+  door.write_bytes(b"1")
+  gate = S.ScreenGate(str(hold), str(door), str(tmp_path / "preview"), str(tmp_path / "quiet"))
+  assert not gate.allowed(None, 3, False, now=10.0)
+
+
+def test_preview_lapses_offroad_after_ten_minutes(tmp_path):
+  path = tmp_path / "ClusterScreenPreview"
+  path.write_bytes(b"3")
+  mtime = path.stat().st_mtime
+  assert S.read_preview(None, str(path), mtime + 60.0) == 3
+  assert S.read_preview(None, str(path), mtime + S.PREVIEW_OFFROAD_S + 1.0) == 0
+  assert S.read_preview(None, str(path), mtime + S.PREVIEW_OFFROAD_S + 1.0, onroad=True) == 3
+  path.write_bytes(b"7")
+  assert S.read_preview(None, str(path), mtime) == 0
+
+
+def test_idle_fuel_in_p_and_the_rate(tmp_path):
+  d, c = director(tmp_path), Clock()
+  counter = 1000
+  run(d, c, S.PARK_AFTER_START_S, dt=0.5, onroad=True, park=False, fuel_counter=counter)
+  out = None
+  for _ in range(200):   # 20 s in P burning 1 count a frame: 0.0336 mL x 10/s
+    counter = (counter + 1) % S.FUEL_COUNTER_WRAP
+    out = d.update(c.frame(0.1, onroad=True, park=True, fuel_counter=counter))
+  assert out.kind == S.PARK
+  assert out.data.idle_l == pytest.approx(200 * S.FUEL_ML_PER_COUNT / 1000.0, rel=0.02)
+  assert out.data.idle_lph == pytest.approx(10 * S.FUEL_ML_PER_COUNT * 3.6, rel=0.05)
+
+
+def test_fuel_counter_wraps():
+  f = S.FuelCounter()
+  f.update(S.FUEL_COUNTER_WRAP - 10)
+  assert f.update(20) == pytest.approx(30 * S.FUEL_ML_PER_COUNT / 1000.0)
+
+
+def test_marquee_rests_then_scrolls_only_when_too_wide():
+  assert S.marquee(500.0, 760.0, 88.0, 80.0, 10.0) is None
+  rest = S.marquee(1200.0, 760.0, 88.0, 80.0, 0.5)
+  assert rest is not None and rest[0] == 0.0
+  moving = S.marquee(1200.0, 760.0, 88.0, 80.0, S.MARQUEE_REST_S + 1.0)
+  assert moving[0] < 0.0 and moving[1] > 0.0
+
+
+def test_texts():
+  assert S.parked_parts(12 * 60 + 5) == [("12", True), ("분", False)]
+  assert S.parked_parts(65 * 60) == [("1", True), ("시간", False), (" 5", True), ("분", False)]
+  assert S.mmss(134_062) == "2:14"
+  assert S.ampm(1_765_850_000.0) in ("오전", "오후")
+
+
+def _traverse_frames():
+  # the frames a Traverse sent with the ignition off and a door open (2026-12-16 01:08)
+  return [(0x3FC, bytes.fromhex("0812157471207471"), 0), (0x4D1, bytes.fromhex("004f0002917c0000"), 0),
+          (0x3F9, bytes.fromhex("000000006900a724"), 0), (0x4EF, bytes.fromhex("00e1feb8"), 0),
+          (0x3F3, bytes.fromhex("c01fd8803138"), 0), (0x3FC, bytes.fromhex("0000000000000000"), 1)]
+
+
+def test_offroad_readings_decode_the_traverse_with_the_ignition_off():
+  r = S.OffroadReadings(S.TRAVERSE)
+  first = r.update([(1_000_000_000, _traverse_frames())], 1_100_000_000)
+  assert "oil_percent" not in first and first["fuel_percent"] > 0, "oil waits for the woken ECM to settle"
+  out = r.update([(2_000_000_000, _traverse_frames())], 2_150_000_000)
+  assert out["outside_c"] == pytest.approx(16.5)
+  assert out["fuel_percent"] == pytest.approx(124 / 255 * 100)
+  assert out["oil_percent"] == pytest.approx(167 / 255 * 100)
+  assert out["soc_percent"] == pytest.approx(225 / 255 * 100)
+  assert out["battery_v"] == pytest.approx(12.6)
+  assert r.update([], 9_000_000_000) == {}, "a car gone to sleep reads nothing"
+  assert not S.OffroadReadings("HYUNDAI_IONIQ_5").supported
+
+
+def test_welcome_offroad_prefers_the_awake_car_to_the_last_drive(tmp_path):
+  d, c = director(tmp_path), Clock()
+  d.snapshot = S.Snapshot(16.5, 48.0, 65.0, 89.0, [])
+  hold = (S.WELCOME, c.epoch + 45.0)
+  live = d.update(c.frame(0.1, onroad=False, hold=hold, outside_c=-2.0, fuel_percent=47.0))
+  assert live.data.outside_c == -2.0 and live.data.cards[0].value == "47"
+  d2, c2 = director(tmp_path), Clock()
+  d2.snapshot = S.Snapshot(16.5, 48.0, 65.0, 89.0, [])
+  asleep = d2.update(c2.frame(0.1, onroad=False, hold=(S.WELCOME, c2.epoch + 45.0)))
+  assert asleep.data.outside_c == 16.5 and asleep.data.cards[0].value == "48"
+
+
+def test_panel_fades_in_after_waking_offroad_and_out_after_the_screen():
+  p = S.PanelFade(wake=True)
+  assert p.update(0.0, True) == 0.0
+  assert p.update(S.WAKE_DARK_S - 0.05, True) == 0.0, "dark while the first frames reach the panel"
+  t, factors = S.WAKE_DARK_S, []
+  while t < S.WAKE_DARK_S + S.WAKE_FADE_S + 0.3:
+    t += 0.1
+    factors.append(p.update(t, True))
+  assert factors == sorted(factors) and factors[0] < 0.05 and factors[-1] == 1.0 and p.settled
+  assert 0.0 < factors[len(factors) // 2] < 0.7, "eased, not a jump"
+  down = [p.update(t + 0.1 * k, False) for k in range(1, 10)]
+  assert down == sorted(down, reverse=True) and down[-1] == 0.0
+  assert S.PanelFade(wake=False).update(0.0, True) == 1.0, "a HUD started onroad is not faded in"
+
+
+def test_panel_is_lit_except_over_blank_and_before_a_woken_screen():
+  blank = S.Screen(S.BLANK, 1.0, None)
+  welcome = S.Screen(S.WELCOME, 0.5, None)
+  assert not S.panel_lit(blank, False, False)
+  assert S.panel_lit(welcome, False, True)
+  assert not S.panel_lit(None, False, True), "woken for a screen: dark without one"
+  assert S.panel_lit(None, False, False), "the debug mode offroad keeps the driving layout lit"
+  assert S.panel_lit(None, True, True)
+
+
+def test_starting_the_car_eases_the_welcome_into_the_driving_layout(tmp_path):
+  d, c = director(tmp_path), Clock()
+  hold = (S.WELCOME, c.epoch + 45.0)
+  run(d, c, 2.0, onroad=False, hold=hold, door_open=True)
+  first = d.update(c.frame(0.1, onroad=True, park=True, hold=hold))
+  assert first.kind == S.WELCOME and first.under == S.LAYOUT
+  mid = run(d, c, S.LEAVE_SLOW_S * 0.5, onroad=True, park=True, hold=hold)
+  assert mid is not None and mid.kind == S.WELCOME and 0.0 < mid.alpha < 1.0, "still dissolving"
+  assert S.item_motion(5.0, mid.leave, 0.0)[0] == 0.0, "the text went first"
+  assert run(d, c, S.LEAVE_SLOW_S * 0.5 + 0.1, onroad=True, park=True, hold=hold) is None
+
+
+def test_park_screen_gear_row_lights_the_cars_gear():
+  lit = lambda gear: [slot for slot, on in S.gear_row(gear) if on]  # noqa: E731
+  assert [slot for slot, _on in S.gear_row("P")] == ["P", "R", "N", "D"]
+  assert lit("P") == ["P"] and lit("park") == ["P"]
+  assert lit("R") == ["R"] and lit("D") == ["D"]
+  assert S.gear_row("L")[3] == ("L", True)        # another forward gear takes D's place
+  assert lit(None) == ["P"] and lit("") == ["P"]  # the screen only shows in P
+
+
+def test_welcome_text_moves_as_one_onto_the_cards_centre_line():
+  for icy, left_bottom in ((True, S.PILL_TOP + S.PILL_H), (False, S.BIG_BASELINE)):
+    dy = S.welcome_dy(icy)
+    top = min(S.BIG_TOP, S.HELLO_D_CY - S.line_h(S.HELLO_SMALL) * 0.5)
+    bottom = max(left_bottom, S.HELLO_S_CY + S.line_h(S.HELLO_SMALL) * 0.5)
+    assert (top + bottom) / 2 + dy == pytest.approx(S.CARDS_CY)
+    assert dy > 0.0   # the mock's spot rode high
+
+
+def test_idle_clock_lines_up_with_the_figures_and_keeps_the_song_name_clear_of_them():
+  """The no-song clock sits on the figures' rows (date on their label row, baseline on the lower figure's) and the
+  paused song's name stops before the figures' hairline."""
+  assert S.IDLE_CLOCK_SIZE > S.FIG_VALUE
+  assert S.LEFT_X < S.IDLE_NAME_RIGHT < S.FIGS_RIGHT - S.FIGS_W

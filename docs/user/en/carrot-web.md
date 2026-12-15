@@ -109,6 +109,14 @@ A fresh install starts with **Area 1 full screen** in both orientations: Area 1 
 
 Unavailable content reports waiting, recovering, unavailable, or unsupported. Changing the web layout does not change vehicle-control behavior.
 
+### Remote
+
+The remote button at the top of the drive screen's right-hand button stack (2026-12-16) opens the remote window over the screen. Press it again, the window's `×`, or `Esc` to close it. It shows in live drive only and hides in a recorded-drive replay.
+
+- The top shows the driving state now: speed (the cluster's) and gear, what openpilot does (steering and speed, steering only, speed only, on and standing by, off), the set speed, the speed limit, the lane-change phase (waiting, moving over, finishing, and its side), the turn signals (the car's lever, the side the comma flashes through the OBD dongle and the car answered, marked `(comma)`, the hazards), blind-spot cars (BSD), the battery voltage, the OBD dongle link and openpilot's alert text. It reads the drive screen's live stream, which it keeps coming while the window is open even if Carrot Vision was not started. It redraws at most five times a second, only while the window is open; a hidden browser tab stops the stream until it shows again, and leaving the Drive tab closes the window. With no new data for over 3 s it says `Updates stopped` and clears the speed, gear, steering, lane-change, turn-signal and blind-spot lines. The car's own hazards do not show in this window.
+- The bottom holds the car-control buttons: lane change (left and right) and the hazards, high-beam hold and `×5`, reverse high-beam hold and `×5`. Each shows only while its button setting under `Settings > OBD control` is on (`ObdTurnButtons`, `ObdHighBeamButton`, `ObdReverseButton`), and the window says so when all are off. What each button does is under its setting in the [settings guide](settings.md).
+- Sound, display mode and fullscreen control the screen itself, so they stay in the button stack.
+
 ### Starting and stopping a screen recording
 
 The `Record` button on the Drive page toggles the device `ScreenRecord` state.
@@ -199,6 +207,11 @@ September 2026 (the history kept inside the model).
 - Available now
   - `CD210 = WMI V12` (default): comma's official model. Its weights are identical to sunnypilot's `WMI V12`
     (upstream exported the same weights again).
+  - `Scarab (openpilot 1.0)` (experimental): the small model comma shipped in openpilot 1.0 (15 December 2026,
+    commaai/openpilot `5df3948e`). It is distilled from the big Springbok model (the eGPU one) to run on the comma's
+    own GPU, keeps its 32-frame history inside the model (the newer layout) and has its own steering and
+    acceleration output (action). It downloads from comma's Hugging Face storage with a pinned hash. It has not been
+    driven on this fork yet. It is not used on a start where a Jetson or an eGPU model drives.
   - `RDF` (recommended, experimental): an unmerged model comma tested in August 2026.
   - `WMI V11` (experimental): sunnypilot's `WMI V11`, which reverted V10, so its weights equal `WMI V9`. Its vision
     is the stock one; only the policy (path and speed planning) differs. In sunnypilot V9 and V11 differ only in
@@ -285,13 +298,17 @@ The **Tools → Tuning from the last drive card** shows a steering-tuning sugges
 
 ### Choosing the eGPU driving model
 
-**Tools → eGPU driving model** picks the model the eGPU runs: N16 Nav (default, uses navigation route inputs), Flip Flop, Light speed or Light speed 2.
+**Tools → eGPU driving model** picks the model the eGPU runs: N16 Nav (default, uses navigation route inputs), Flip Flop, Light speed, Light speed 2,
+Fairy Tale, e0623b24, Mountain Dew, Train Track, Springbock, Impala or Warthog.
 The choice applies from the next reboot. Reboot the comma while parked with ignition off and internet available; it downloads and verifies the model,
 then runs it on the eGPU without internet. Jetson (N16) is separate and not affected. Without a ready eGPU the internal model drives.
 
 - Hardware: AMD RX 9060 / 9060 XT (gfx1200), an ASM2464 USB bridge with tinygrad firmware (USB ID `ADD1:0001` or `3801:0001`), a 5 Gbps or faster link, separate 12 V GPU power, AGNOS 19.8-carrot-bt1.
 - Jetson and eGPU cannot share the USB port at the same time.
 - eGPU files of the retired MD v3 are removed while offroad (a running or selected model is never removed).
+- The seven models from Fairy Tale to Warthog are comma's eGPU builds, downloaded from GitHub releases (`github.com/leehyuk1108/carrotpilot`)
+  instead of the original model server. The first download needs `github.com` and `release-assets.githubusercontent.com`. Each model has a pinned
+  tinygrad runtime and is not installed with any other. These models are eGPU only; they do not run on the Jetson.
 
 ### Jetson connection, IP and temperature
 

@@ -126,8 +126,31 @@ def _migrate_legacy_display_mode(params: Params) -> None:
         print(f"[cluster_autorun] display mode migration skipped: {exc}", flush=True)
 
 
+_SCREEN_GATE = None
+
+
+def _screens_allowed(params: Params, onroad: bool) -> bool:
+    """Layout 3's welcome (a door opened offroad), drive summary or a preview keeps the HUD on offroad."""
+    global _SCREEN_GATE
+    try:
+        _ensure_cluster_paths()
+        from cluster_config import CLUSTER_SCREEN_MODE_LAYOUT3, CLUSTER_SCREEN_MODE_PARAM, normalize_cluster_screen_mode
+        from cluster_screens import LAYOUT3, ScreenGate
+        if _SCREEN_GATE is None:
+            _SCREEN_GATE = ScreenGate()
+        # Screen mode is the only layout selector here: mode 10 is layout 3, which
+        # ScreenGate expects in Hyuk's display-mode numbering (LAYOUT3).
+        screen_mode = normalize_cluster_screen_mode(params.get_int(CLUSTER_SCREEN_MODE_PARAM))
+        layout = LAYOUT3 if screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3 else 0
+        return _SCREEN_GATE.allowed(params, layout, onroad)
+    except Exception as exc:
+        print(f"[cluster_autorun] cluster screens gate failed: {exc}", flush=True)
+        return False
+
+
 def _hud_output_allowed(params: Params) -> bool:
-    return _read_hud_debug_mode(params) >= 1 or _read_is_onroad(params)
+    onroad = _read_is_onroad(params)
+    return _read_hud_debug_mode(params) >= 1 or onroad or _screens_allowed(params, onroad)
 
 
 def _hud_output_off_reason(params: Params) -> str:
@@ -594,7 +617,10 @@ def main() -> None:
                 return
             continue
 
-        _wait_for_usbgpu_startup(params)
+        if _read_is_onroad(params):
+            # offroad (a welcome or summary screen) modeld is not running, so there is no eGPU startup to wait for
+            # (cluster main exits once onroad starts if an eGPU is expected, so this wait runs then)
+            _wait_for_usbgpu_startup(params)
 
         if find_supported_usb_product(expected_product_id) is None:
             if not TICI:
@@ -634,6 +660,9 @@ def main() -> None:
                 encoder_mode,
                 usbgpu_active=params.get_bool(USBGPU_ACTIVE_PARAM),
             )
+            if not _hud_output_allowed(params):
+                # A normal offroad transition needs no crash retry delay.
+                continue
             next_hud_mode = _read_hud_mode(params)
             next_encoder_mode = _read_encoder_mode(params)
             next_orientation = _read_orientation(params)

@@ -115,19 +115,21 @@ def test_prepared_transfer_preserves_controls_and_recurrent_state():
     calls.append('upload')
   runtime.device_buffer = SimpleNamespace(copy_from=upload)
   runtime.copy_inputs = lambda: runtime.device_buffer.copy_from(runtime.host)
-  state = np.zeros(1)
+  # Recurrent state is double-buffered: next_state is its own buffer, swapped in after each call.
+  state, next_state = np.zeros(1), np.zeros(1)
+  runtime.state_pairs = {'state': 'next_state'}
   runtime.queues = {'new_img': object(), 'state': state}
-  runtime.outputs = {'next_state': state, 'outputs': SimpleNamespace(numpy=lambda: np.array([[1., 2.]], np.float32))}
+  runtime.outputs = {'next_state': next_state, 'outputs': SimpleNamespace(numpy=lambda: np.array([[1., 2.]], np.float32))}
   runtime.copy_outputs = lambda: runtime.outputs['outputs']
   def model(output_buffers, **inputs):
-    assert inputs['state'] is output_buffers['next_state']
+    assert inputs['state'] is not output_buffers['next_state']
     assert inputs['new_img'] is runtime.queues['new_img']
-    state[:] += 1
+    output_buffers['next_state'][:] = inputs['state'] + 1
     calls.append('model')
   runtime.run_model = model
   for _ in range(2):
     np.testing.assert_array_equal(runtime.run(), [1, 2])
-  assert state[0] == 2
+  assert runtime.queues['state'] is state and state[0] == 2
   assert calls == ['upload', 'model', 'upload', 'model']
   assert stages == ['local_prepare', 'input_upload', 'model_call', 'output_read'] * 2
   assert runtime.last_timings['local_prepare_ms'] >= 0

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import gc
 import os
 from dataclasses import replace
@@ -33,6 +34,7 @@ from cluster_config import (
     CLUSTER_SCREEN_MODE_DEBUG,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
+    CLUSTER_SCREEN_MODE_LAYOUT3,
     CLUSTER_SCREEN_MODE_NAVI,
     CLUSTER_SCREEN_MODE_PARAM,
     CLUSTER_THEME_PARAM,
@@ -74,6 +76,10 @@ from cluster_models import RouteOverlay, SimulatorInput
 from cluster_navi_overlay import merge_navi_overlay_state
 from cluster_profile import GcProfileHook, ProfileReporter, freeze_gc_after_init, restore_gc_after_run
 from cluster_renderer import ClusterUiRenderer
+from cluster_screens import (
+    BLACK as SCREEN_BLACK, BLANK as SCREEN_BLANK, WAKE_DARK_S, Frame as ScreenFrame, OffroadReadings, PanelFade,
+    LAYOUT3 as SCREEN_LAYOUT3, Screen, ScreenDirector, ScreenGate, panel_lit, read_door, read_fingerprint, read_hold, read_preview,
+)
 from cluster_route_replay import (
     ROUTE_CORNER_SOURCE_CHOICES,
     ROUTE_CORNER_SOURCE_LIVE,
@@ -97,6 +103,24 @@ THEME_PARAM_POLL_SECONDS = 1.0
 DISPLAY_PREF_PARAM_POLL_SECONDS = 1.0
 CLOCK_VISIBILITY_PARAM_POLL_SECONDS = 1.0
 FPS_PARAM_POLL_SECONDS = 1.0
+PROFILE_FLAG_PATH = Path("/dev/shm/cluster_profile")
+PROFILE_FLAG_POLL_SECONDS = 2.0
+
+
+def next_frame_due(previous_due: float | None, frame_start: float, now: float, frame_interval: float) -> float:
+    """When the next frame should start: a steady beat rather than a fixed gap after each frame, so a frame that ran
+    long is made up by the next one not sleeping and the HUD averages its target FPS whenever the work fits on average
+    (on the comma 4 most frames finish early and some late, which a fixed gap turned into 25-28 FPS). More than a
+    frame behind, the beat starts again from now instead of rushing to catch up."""
+    due = (previous_due if previous_due is not None else frame_start) + frame_interval
+    return now if now - due > frame_interval else due
+
+
+def runtime_profile_requested() -> bool:
+    try:
+        return PROFILE_FLAG_PATH.exists()
+    except OSError:
+        return False
 BRIGHTNESS_PARAM_POLL_SECONDS = 0.1
 SCREEN_MODE_PARAM_POLL_SECONDS = 1.0
 CAMERA_VIEW_PARAM_POLL_SECONDS = 1.0
@@ -566,11 +590,41 @@ class ClusterHudOutputGateParamReader:
     def off_reason(self) -> str:
         return f"{CLUSTER_HUD_DEBUG_PARAM}=0 and IsOnroad=0"
 
+    def screens_allowed(self, onroad: bool) -> bool:
+        """Layout 3's welcome, drive summary or a preview keeps the output on offroad (cluster_screens.ScreenGate)."""
+        gate = self.__dict__.get("_screen_gate")
+        if gate is None:
+            gate = self.__dict__["_screen_gate"] = ScreenGate()
+        try:
+            # Screen mode is the only layout selector here: mode 10 is layout 3.
+            # ScreenGate still speaks Hyuk's display-mode numbering (LAYOUT3), so translate.
+            screen_mode = normalize_cluster_screen_mode(self._params.get_int(CLUSTER_SCREEN_MODE_PARAM))
+            layout = SCREEN_LAYOUT3 if screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3 else 0
+            return gate.allowed(self._params, layout, onroad)
+        except Exception as exc:
+            print(f"cluster screens gate failed: {exc}", flush=True)
+            return False
+
+    def wakes_for_screen(self) -> bool:
+        """Starting with the ignition off for layout 3's screens alone (not the debug mode): the panel fades in."""
+        if self._params is None:
+            return False
+        try:
+            return (
+                self.read_mode() == 0
+                and not bool(self._params.get_bool("IsOnroad"))
+                and normalize_cluster_screen_mode(self._params.get_int(CLUSTER_SCREEN_MODE_PARAM))
+                == CLUSTER_SCREEN_MODE_LAYOUT3
+            )
+        except Exception:
+            return False
+
     def allowed(self) -> bool:
         if self._params is None:
             return True
         try:
-            return self.read_mode() >= 1 or bool(self._params.get_bool("IsOnroad"))
+            onroad = bool(self._params.get_bool("IsOnroad"))
+            return self.read_mode() >= 1 or onroad or self.screens_allowed(onroad)
         except Exception:
             return False
 
@@ -643,6 +697,115 @@ def align_dimension(value: int, alignment: int) -> int:
     if alignment <= 1:
         return value
     return ((value + alignment - 1) // alignment) * alignment
+
+
+@functools.lru_cache(maxsize=1)
+def usbgpu_startup_expected() -> bool:
+    try:
+        from openpilot.selfdrive.modeld.helpers import usbgpu_compiled, usbgpu_present
+
+        return bool(usbgpu_present() and usbgpu_compiled())
+    except Exception:
+        return False
+
+
+class ClusterScreenInputs:
+    """Feeds cluster_screens.ScreenDirector from the live source each frame (layout 3 only)."""
+
+    POLL_S = 0.5
+
+    def __init__(self) -> None:
+        self._params = None
+        try:
+            from openpilot.common.params import Params
+
+            self._params = Params()
+        except Exception:
+            pass
+        self.director: ScreenDirector | None = None
+        self._next_poll = 0.0
+        self._preview = 0
+        self._hold = None
+        self._door = False
+        self._offroad: OffroadReadings | None = None
+        self._offroad_checked = -1e9
+        self._can = None
+        self._can_to_list = None
+        self.dark_until: float | None = None   # a HUD woken offroad holds black this long (WAKE_DARK_S) first
+
+    def _offroad_values(self, now: float) -> dict:
+        """The car's own values from raw CAN while the ignition is off (card is not running then)."""
+        if self._offroad is None or not self._offroad.supported:
+            if now - self._offroad_checked < 10.0:
+                return {}
+            self._offroad_checked = now
+            try:
+                readings = OffroadReadings(read_fingerprint(self._params))
+                if not readings.supported:
+                    return {}
+                import openpilot.cereal.messaging as messaging
+                from openpilot.selfdrive.pandad import can_capnp_to_list
+
+                self._can = messaging.sub_sock("can", conflate=False, timeout=0)
+                self._can_to_list = can_capnp_to_list
+                self._offroad = readings
+            except Exception as exc:
+                print(f"cluster screens: no offroad CAN readings ({exc})", flush=True)
+                return {}
+        try:
+            raw = []
+            for _ in range(256):   # ~2.5 s of pandad's 100 Hz batches; older ones would be stale anyway
+                dat = self._can.receive(non_blocking=True)
+                if dat is None:
+                    break
+                raw.append(dat)
+            can_list = self._can_to_list(raw) if raw else []
+            return self._offroad.update(can_list, time.clock_gettime_ns(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)))
+        except Exception as exc:
+            print(f"cluster screens: offroad CAN readings stopped ({exc})", flush=True)
+            self._offroad, self._offroad_checked = None, now + 3600.0
+            return {}
+
+    def update(self, live_source: OpenpilotLiveSource, state):
+        if self.director is None:
+            self.director = ScreenDirector()
+        now = time.monotonic()
+        epoch = time.time()
+        onroad = live_source.onroad_state() is True
+        if self.dark_until is not None:
+            if self.dark_until < 0.0:
+                self.dark_until = now + WAKE_DARK_S
+            if now < self.dark_until and not onroad:   # the screen starts as the panel's backlight comes up
+                return Screen(SCREEN_BLANK, 1.0, None, False, 99.0, 0.0, SCREEN_BLACK)
+            self.dark_until = None
+        raw = live_source.screen_inputs()
+        if now >= self._next_poll:
+            self._next_poll = now + self.POLL_S
+            self._preview = read_preview(self._params, onroad=onroad)
+            self._hold = read_hold()
+            self._door = bool(read_door())
+        info = state.vehicle_info
+        if onroad:
+            battery = info.battery_voltage if info is not None and info.battery_voltage is not None else raw.get("battery_v")
+            fuel = info.fuel_percent if info is not None else None
+            outside = info.outside_temp_c if info is not None else None
+            oil = info.oil_life_percent if info is not None else None
+            soc = raw.get("soc_percent")
+        else:   # carState is gone with the ignition off: the car's own CAN while it is awake, else the panda's volts
+            car = self._offroad_values(now)
+            battery = car.get("battery_v", raw.get("battery_v"))
+            fuel, outside, oil, soc = car.get("fuel_percent"), car.get("outside_c"), car.get("oil_percent"), car.get("soc_percent")
+        frame = ScreenFrame(
+            now=now, epoch_s=epoch, onroad=onroad, park=bool(raw.get("park", False)),
+            door_open=bool(raw.get("door_open", False)) if onroad else self._door,
+            speed_mps=float(raw.get("speed_mps", 0.0) or 0.0), fuel_counter=raw.get("fuel_counter"),
+            fuel_percent=fuel, outside_c=outside, oil_percent=oil, soc_percent=soc, battery_v=battery,
+            tpms=state.tpms, trip=state.trip_report if onroad else None, preview=self._preview, hold=self._hold)
+        try:
+            return self.director.update(frame)
+        except Exception as exc:
+            print(f"cluster screens failed: {exc}", flush=True)
+            return None
 
 
 def run_demo(
@@ -726,6 +889,9 @@ def run_demo(
     is_metric: bool | None,
     usb_h264_ffmpeg_threads: int = 0,
 ) -> None:
+    # Core 4 at nice 19, beside plannerd and radarcan. Tried on the Traverse comma 4 (2026-12-16, P, onroad): core 7 is
+    # no better, as modeld and dmonitoringmodeld took ~37 % of it and the HUD waited 39 % there as on core 4 (36 %);
+    # allowing {4, 7} together does nothing, as cores 6 and 7 are isolcpus and the kernel never moves a task onto them.
     scheduler = DisplayScheduler(4, enabled=TICI)
     scheduler.update(False, force=True)
     profile = ProfileReporter(profile_render, profile_interval_s)
@@ -763,6 +929,12 @@ def run_demo(
         None,
         auto_enabled=usb_brightness_auto_enabled,
     )
+    # Woken with the ignition off for a layout 3 screen: the panel starts dark and fades in (PanelFade).
+    panel_wake = hud_mode_watch is not None and ClusterHudOutputGateParamReader().wakes_for_screen()
+    panel_fade = PanelFade(panel_wake)
+    if panel_wake:
+        initial_usb_brightness = 0
+        print("cluster HUD woken offroad for a screen: panel fades in", flush=True)
     if output_mode in ("usb", "both"):
         usb_display = TuringUsbDisplay(
             brightness=initial_usb_brightness,
@@ -923,6 +1095,10 @@ def run_demo(
     controller = DualSenseSimulator(controller_index) if input_mode == "gamepad" else None
     random_input = RandomInputSource() if input_mode == "random" else None
     live_source = OpenpilotLiveSource(include_can=live_include_can, timeout_ms=live_timeout_ms) if input_mode == "live" else None
+    screen_inputs = ClusterScreenInputs()
+    if panel_wake:
+        screen_inputs.dark_until = -1.0   # set from the first frame
+    started_offroad: bool | None = None
     navi_source = None
     if input_mode == "navi" or navi_overlay_enabled:
         from cluster_navi_source import NaviSimulatorSource
@@ -989,11 +1165,13 @@ def run_demo(
         "road_camera": cluster_camera_view_is_road_camera(active_camera_view_mode),
     }
     last_frame_time = start_time
+    frame_deadline: float | None = None
     last_report_time = start_time
     next_theme_param_read = start_time
     next_display_pref_param_read = start_time
     next_clock_visibility_param_read = start_time
     next_fps_param_read = start_time + FPS_PARAM_POLL_SECONDS
+    next_profile_flag_read = start_time + PROFILE_FLAG_POLL_SECONDS
     next_brightness_param_read = start_time
     next_screen_mode_param_read = start_time
     next_camera_view_param_read = start_time
@@ -1371,6 +1549,22 @@ def run_demo(
                         if usb_display.set_display_fps(next_display_fps):
                             print(f"TURZX display FPS updated: {next_display_fps}", flush=True)
                 next_fps_param_read = now + FPS_PARAM_POLL_SECONDS
+            if now >= next_profile_flag_read:
+                next_profile_flag_read = now + PROFILE_FLAG_POLL_SECONDS
+                profile_flag = runtime_profile_requested()
+                if profile_flag != profile.enabled and (profile_flag or not profile_render):
+                    # Timing on a running HUD, without a restart: touch PROFILE_FLAG_PATH, remove it to stop.
+                    print(f"cluster profile {'on' if profile_flag else 'off'} ({PROFILE_FLAG_PATH})", flush=True)
+                    profile.enabled = profile_flag
+                    profile.samples.clear()
+                    profile.report_frames = 0
+                    profile.last_report_time = now
+                    profile.last_process_time = time.process_time()
+                    renderer.set_profile_enabled(profile_flag)
+                    if usb_display is not None:
+                        usb_display.set_profile_enabled(profile_flag)
+                    if live_source is not None:
+                        live_source.set_profile_enabled(profile_flag)
             if duration_seconds is not None and now - start_time >= duration_seconds:
                 break
 
@@ -1396,6 +1590,7 @@ def run_demo(
                     hud_output_gate_param_reader is not None
                     and live_source.onroad_state() is False
                     and hud_output_gate_param_reader.read_mode() == 0
+                    and not hud_output_gate_param_reader.screens_allowed(False)
                 ):
                     print(
                         f"{CLUSTER_HUD_DEBUG_PARAM}=0 and deviceState.started=0; "
@@ -1403,7 +1598,27 @@ def run_demo(
                         flush=True,
                     )
                     break
+                onroad_now = live_source.onroad_state()
+                if started_offroad is None and onroad_now is not None:
+                    started_offroad = onroad_now is False
+                if (
+                    hud_output_gate_param_reader is not None
+                    and started_offroad
+                    and onroad_now is True
+                    and hud_output_gate_param_reader.read_mode() == 0
+                    and usbgpu_startup_expected()
+                ):
+                    # started for an offroad screen: let cluster_autorun hold the USB display idle while the eGPU
+                    # starts, as it does whenever the HUD starts onroad
+                    print("onroad began after an offroad screen; exiting for the eGPU startup wait", flush=True)
+                    break
                 center_clock_text = time.strftime("%H:%M:%S") if active_clock_visible else None
+                if renderer.screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3:
+                    profile_stage = time.perf_counter()
+                    renderer.cluster_screen = screen_inputs.update(live_source, state)
+                    profile.add_elapsed("source.cluster_screens", profile_stage)
+                else:
+                    renderer.cluster_screen = None
                 profile.add_samples(live_source.profile_samples())
                 profile.add_elapsed("source.live_update", profile_stage)
             elif input_mode == "navi" and navi_source is not None:
@@ -1651,6 +1866,14 @@ def run_demo(
                     live_source,
                     auto_enabled=usb_brightness_auto_enabled,
                 )
+                lit = panel_lit(
+                    renderer.cluster_screen if renderer.screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3 else None,
+                    live_source is not None and live_source.onroad_state() is True,
+                    panel_wake,
+                )
+                fade = panel_fade.update(time.monotonic(), lit)
+                if fade < 1.0:
+                    next_usb_brightness = int(round(next_usb_brightness * fade))
                 usb_display.set_brightness(next_usb_brightness)
                 next_orientation = usb_orientation_param_reader.read()
                 if next_orientation in (0, 2) and next_orientation != active_orientation:
@@ -1919,8 +2142,9 @@ def run_demo(
             profile.add_elapsed("main.frame_active", frame_start_time)
 
             if frame_interval > 0.0:
-                elapsed = time.perf_counter() - frame_start_time
-                remaining = frame_interval - elapsed
+                now = time.perf_counter()
+                frame_deadline = next_frame_due(frame_deadline, frame_start_time, now, frame_interval)
+                remaining = frame_deadline - now
                 if remaining > 0.0:
                     profile_stage = time.perf_counter()
                     time.sleep(remaining)

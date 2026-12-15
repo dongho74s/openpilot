@@ -423,6 +423,14 @@ class HudVehicleInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class HudAutoHold:
+    """carState.autoHoldSession (Traverse, display-only): a hold at a standstill and its time, or the 4 s after the
+    parking brake took it over (epb_transferred, elapsed_s frozen at the hand-off)."""
+    elapsed_s: float
+    epb_transferred: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class HudRouteGuidance:
     """The next maneuver and the trip remainder from carrotMan (phone or Navdy navigation), for HUD layout 2."""
     turn_distance_m: int
@@ -613,6 +621,7 @@ class ClusterUiState:
     recorded_cutin_sound: bool = False
     alert: ClusterAlert | None = None
     vehicle_info: HudVehicleInfo | None = None
+    auto_hold: HudAutoHold | None = None   # layout 3's hold pill beside the speed; None when not holding
     route_guidance: HudRouteGuidance | None = None
     # Layout 2's road pill: (label, name) pairs shown in turn, the road the car is on then the destination
     road_labels: tuple[tuple[str, str], ...] = ()

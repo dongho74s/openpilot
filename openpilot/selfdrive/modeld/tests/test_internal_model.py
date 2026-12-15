@@ -403,8 +403,32 @@ def test_unreadable_metadata_at_compile_is_a_contract_error(monkeypatch):
   assert e.value.code == "contract"
 
 
+def test_scarab_of_openpilot_1_0_fits_the_state_contract_as_read_from_its_onnx():
+  # Inputs, outputs and output slices exactly as read from commaai/openpilot 5df3948e driving_supercombo.onnx
+  # (586696c9…, 69,699,274 B): the state-queue layout with a 32-frame history and an action head.
+  inputs = {"new_img": (2, 6, 128, 256), "desire": (8,), "traffic_convention": (1, 2), "action_t": (1, 2),
+            "state_img_q": (2, 5, 6, 128, 256), "state_desire_q": (132, 1, 8), "state_feat_q": (128, 1, 512)}
+  outputs = {"outputs": (1, 2580), "next_state_img_q": (2, 5, 6, 128, 256), "next_state_desire_q": (132, 1, 8),
+             "next_state_feat_q": (128, 1, 512)}
+  widths = [("lane_lines", 528), ("lane_lines_prob", 8), ("road_edges", 264), ("meta", 55), ("desire_pred", 32), ("pose", 12),
+            ("wide_from_device_euler", 6), ("road_transform", 12), ("plan", 990), ("lead", 144), ("lead_prob", 3),
+            ("desire_state", 8), ("action", 4), ("hidden_state", 512)]
+  slices, start = {}, 0
+  for name, width in widths:
+    slices[name] = slice(start, start + width)
+    start += width
+  slices["pad"] = slice(start, start + 2)
+  assert start + 2 == outputs["outputs"][1]
+  meta = {"input_shapes": inputs, "output_shapes": outputs, "output_slices": slices}
+  assert im.contract_kind(meta) == "state" and im.contract_errors(meta) == []
+  scarab = im.find("SCARAB")
+  assert scarab is not None and not scarab.stock and scarab.experimental
+  assert scarab.sha256 in scarab.url and scarab.size == 69_699_274
+  assert im.model_dir(scarab).name == f"SCARAB-{scarab.sha256[:16]}"
+
+
 @pytest.mark.parametrize("model_id,env", [("CHDRIVING", "CARROT_TEST_CH_ONNX"), ("POLARISVEGA", "CARROT_TEST_POLARIS_ONNX"),
-                                          ("POLARISVEGA2", "CARROT_TEST_POLARIS2_ONNX")])
+                                          ("POLARISVEGA2", "CARROT_TEST_POLARIS2_ONNX"), ("SCARAB", "CARROT_TEST_SCARAB_ONNX")])
 def test_new_catalog_models_match_a_contract_when_available(model_id, env):
   path = Path(os.getenv(env, "/nonexistent"))
   if not path.is_file():

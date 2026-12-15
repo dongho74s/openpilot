@@ -121,6 +121,17 @@ def _emit_tri(p1, p2, p3, c1, c2, c3) -> None:
   _VERTEX2F(p3[0], p3[1])
 
 
+_UNIT_CIRCLES: dict[int, tuple[tuple[float, float], ...]] = {}
+
+
+def _unit_circle(segments: int) -> tuple[tuple[float, float], ...]:
+  pts = _UNIT_CIRCLES.get(segments)
+  if pts is None:
+    pts = tuple((math.cos(2 * math.pi * i / segments), math.sin(2 * math.pi * i / segments)) for i in range(segments))
+    _UNIT_CIRCLES[segments] = pts
+  return pts
+
+
 def _with_alpha(color, alpha: float):
   return color[0], color[1], color[2], max(0, min(255, int(round(color[3] * alpha))))
 
@@ -297,9 +308,31 @@ class Layout2DrawMixin:
     self._l2_fan((cx, cy), points, _mix(top_color, bottom_color, (cy - top) / span), colors)
 
   def _l2_ellipse_gradient(self, cx, cy, rx, ry, inner, outer, segments: int = 40) -> None:
-    pts = [(cx + rx * math.cos(2 * math.pi * i / segments), cy + ry * math.sin(2 * math.pi * i / segments))
-           for i in range(segments)]
-    self._l2_fan((cx, cy), pts, inner, [outer] * segments)
+    """A radial gradient, inner at the centre to outer at the rim: the same triangles _l2_fan sends, with the
+    trigonometry cached and each triangle's winding known from rx * ry (every one turns the same way around an
+    ellipse), so a rim colour is set once for its two vertices. Six of these a frame cost the comma 4 HUD ~1.4 ms."""
+    if segments < 2:
+      return
+    turn = rx * ry
+    if turn == 0.0:
+      return   # every triangle is degenerate; _emit_tri skips them all
+    unit = _unit_circle(segments)
+    pts = [(cx + rx * c, cy + ry * s) for c, s in unit]
+    color, vertex = _COLOR4UB, _VERTEX2F
+    ir, ig, ib, ia = inner
+    orr, og, ob, oa = outer
+    self._l2_begin(segments)
+    for i in range(segments):
+      a = pts[i]
+      b = pts[i + 1] if i + 1 < segments else pts[0]
+      if turn > 0.0:
+        a, b = b, a   # wound like raylib's own shapes, as _emit_tri does
+      color(ir, ig, ib, ia)
+      vertex(cx, cy)
+      color(orr, og, ob, oa)
+      vertex(a[0], a[1])
+      vertex(b[0], b[1])
+    rl.rl_end()
 
   def _l2_rect(self, x, y, w, h, color) -> None:
     self._l2_strip([(x, y), (x, y + h)], [(x + w, y), (x + w, y + h)], [color, color], [color, color])

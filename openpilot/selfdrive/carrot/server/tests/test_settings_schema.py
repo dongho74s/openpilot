@@ -581,11 +581,13 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
     "ClusterHudOrientation",
   ]
   assert screen["params"] == [
+    "ClusterHudDisplayMode",
+    "ClusterScreenPreview",
     "ClusterHudEncoder",
-    "ClusterHudFps",
     "ClusterHudScreenMode",
     "ClusterHudPanelLayout",
     "ClusterHudCameraViewMode",
+    "ClusterHudFps",
   ]
   camera_view = by_name["ClusterHudCameraViewMode"]
   assert (camera_view["min"], camera_view["max"], camera_view["default"]) == (0, 4, 0)
@@ -597,6 +599,13 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   assert '{"ClusterHudBrightness", {PERSISTENT, INT, "0"}}' in params_keys
   assert '{"ClusterHudOrientation", {PERSISTENT, INT, "0"}}' in params_keys
   assert '{"ClusterHudPanelLayout", {PERSISTENT, INT, "0"}}' in params_keys
+  assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "1"}}' in params_keys
+  display_mode = by_name["ClusterHudDisplayMode"]
+  assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (0, 6, 1, "select")
+  preview = by_name["ClusterScreenPreview"]
+  assert (preview["min"], preview["max"], preview["default"], preview["control"]) == (0, 3, 0, "select")
+  assert preview["options"]["ko"] == ["끄기", "환영", "주행 요약", "주차"]
+  assert '{"ClusterScreenPreview", {CLEAR_ON_MANAGER_START, INT, "0"}}' in params_keys
 
 
 

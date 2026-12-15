@@ -139,6 +139,9 @@ def build_app(tmp_path, store):
   app.router.add_post("/api/obd/high_beam", ok)
   app.router.add_get("/api/obd/reverse_lamp", ok)
   app.router.add_post("/api/obd/reverse_lamp", ok)
+  app.router.add_get("/api/obd/hazard", ok)
+  app.router.add_post("/api/obd/hazard", ok)
+  app.router.add_post("/api/obd/lane_change", ok)
   app.router.add_get("/ws/terminal", ws_handler)
   app.router.add_get("/ws/raw/{service}", ws_handler)
   app.router.add_get("/ws/camera/{camera}", ws_handler)
@@ -380,6 +383,31 @@ def test_high_beam_button_works_remotely_with_the_exact_origin(tmp_path, monkeyp
         hdr = {"Content-Type": "application/json", **({"Origin": origin} if origin else {})}
         assert (await c.post("/api/obd/high_beam", data="{}", headers=rh(hdr, cookie=token))).status == 403, origin
       assert (await c.post("/api/obd/high_beam", data="{}", headers=rh({"Origin": ORIGIN}))).status == 401
+  run(body())
+
+
+def test_hazard_and_lane_change_buttons_work_remotely_signed_in_and_same_site(tmp_path, monkeypatch):
+  async def body():
+    async with server(tmp_path, monkeypatch, remote=True) as (c, _, app):
+      token, _ = await session_cookie(c)
+      app["params"].onroad = True   # pressed while driving
+      assert (await c.get("/api/obd/hazard", headers=rh(cookie=token))).status == 200
+      r = await c.post("/api/obd/hazard", data='{"on": true}',
+                       headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}, cookie=token))
+      assert r.status == 200
+      for origin in (None, "https://evil.example.com"):
+        hdr = {"Content-Type": "application/json", **({"Origin": origin} if origin else {})}
+        assert (await c.post("/api/obd/hazard", data="{}", headers=rh(hdr, cookie=token))).status == 403, origin
+      assert (await c.get("/api/obd/hazard", headers=rh())).status == 401
+      r = await c.post("/api/obd/lane_change", data='{"side": "left"}',
+                       headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}, cookie=token))
+      assert r.status == 200   # through the tunnel too (owner, 2026-12-16), signed in ...
+      assert (await c.post("/api/obd/lane_change", data='{"side": "left"}',
+                           headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}))).status == 401
+      for origin in (None, "https://evil.example.com"):   # ... and from its own page only
+        hdr = {"Content-Type": "application/json", **({"Origin": origin} if origin else {})}
+        r = await c.post("/api/obd/lane_change", data='{"side": "left"}', headers=rh(hdr, cookie=token))
+        assert r.status == 403, origin
   run(body())
 
 

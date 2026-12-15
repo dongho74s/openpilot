@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+
+const source = await readFile(new URL("../js/pages/drive_remote.js", import.meta.url), "utf8");
+const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+
+/* describe() only: no remote button on the fake page, so the script stops after exporting it. */
+function load() {
+  const window = {};
+  vm.runInContext(source, vm.createContext({ window, document: { getElementById: () => null } }));
+  const describe = window.CarrotDriveRemote.describe;
+  return (...args) => JSON.parse(JSON.stringify(describe(...args)));   // plain objects: the script runs in another realm
+}
+
+const snap = (hud = {}, overlay = {}, extra = {}) => ({ timestampMs: 1, connectionState: "connected", hudState: hud,
+                                                        overlayState: overlay, ...extra });
+
+test("the remote button opens the window that holds every car-control button", () => {
+  const stack = html.slice(html.indexOf('<div class="carrot-stage__controls"'), html.indexOf('id="btnStageFullscreen"'));
+  const panel = html.slice(html.indexOf('id="driveRemote"'), html.indexOf("</section>", html.indexOf('id="driveRemote"')));
+  assert.match(stack, /id="btnDriveRemote"[^>]*aria-controls="driveRemote"/);
+  for (const id of ["btnObdLaneLeft", "btnObdHazard", "btnObdLaneRight", "btnObdHighBeamLamp", "btnObdHighBeam",
+                    "btnObdReverse", "btnObdReverseBlink"]) {
+    assert.ok(!stack.includes(`id="${id}"`), `${id} left the stack`);
+    assert.ok(panel.includes(`id="${id}"`), `${id} is in the remote window`);
+  }
+  assert.match(html, /<script src="\/js\/pages\/drive_remote\.js"><\/script>/);
+});
+
+test("speed, gear and what openpilot controls", () => {
+  const describe = load();
+  const d = describe(snap({ carState: { vEgo: 20, vEgoCluster: 20.5, gearShifter: "drive" },
+                            selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 90 } },
+                          { carControl: { latActive: true, longActive: true } }));
+  assert.equal(d.speed, "74");
+  assert.equal(d.gear, "D");
+  assert.deepEqual(d.op, ["Steering + speed", "on"]);
+  assert.equal(d.set, "90 km/h");
+  assert.deepEqual(describe(snap({ carState: { vEgo: 0, gearShifter: "park" }, selfdriveState: { enabled: false } })).op, ["Off", "off"]);
+  assert.equal(describe(snap({ carState: { vEgo: 0, gearShifter: "reverse" } })).gear, "R");
+  assert.equal(describe(snap({ carState: { vEgo: 3 }, selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } })).set, "-");
+  assert.equal(describe(snap({ carState: {}, selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 255 } })).set, "-");
+});
+
+test("the lane-change phase and side", () => {
+  const describe = load();
+  const lane = (st, dir) => describe(snap({}, { lateralPlan: { laneChangeState: st, laneChangeDirection: dir } })).lane;
+  assert.deepEqual(lane(0, 0), ["None", "off"]);
+  assert.deepEqual(lane(1, 1), ["Waiting, Left", "warn"]);
+  assert.deepEqual(lane(2, 2), ["Moving Right", "on"]);
+  assert.deepEqual(lane(3, 1), ["Finishing, Left", "on"]);
+  assert.deepEqual(describe(snap()).lane, ["-", ""]);
+});
+
+test("turn signals: the car's own, the dongle's and the hazards", () => {
+  const describe = load();
+  assert.deepEqual(describe(snap({ carState: { leftBlinker: true } })).blinker, ["Left", "warn"]);
+  assert.deepEqual(describe(snap({ carState: { leftBlinker: true, rightBlinker: true } })).blinker, ["Hazards", "alert"]);
+  assert.deepEqual(describe(snap({ carState: { leftBlinker: false } }), { turn: "right", ack: "right", connected: true }, { obdMs: 100 }).blinker,
+                   ["Right (comma)", "warn"]);
+  assert.deepEqual(describe(snap({ carState: { leftBlinker: false } }), { turn: "hazard", ack: "hazard", connected: true }, { obdMs: 100 }).blinker,
+                   ["Hazards", "alert"]);
+  assert.deepEqual(describe(snap({ carState: { leftBlinker: false } }), { turn: "right", ack: "right", connected: true }, { obdMs: 60000 }).blinker,
+                   ["Off", "off"]);   // an old dongle answer is not shown
+  assert.deepEqual(describe(snap({ carState: { leftBlinker: false } }), { turn: "right", ack: null, connected: true }, { obdMs: 100 }).blinker,
+                   ["Off", "off"]);   // flashed but refused by the car: nothing lit
+});
+
+test("blind spots, battery, dongle and alerts", () => {
+  const describe = load();
+  assert.deepEqual(describe(snap({ carState: { leftBlindspot: false, rightBlindspot: true } })).bsd, ["Car on the Right", "alert"]);
+  assert.deepEqual(describe(snap({ carState: { leftBlindspot: false, rightBlindspot: false } })).bsd, ["None", "off"]);
+  assert.equal(describe(snap({ peripheralState: { voltage: 12640 } })).volt, "12.6 V");
+  assert.deepEqual(describe(snap(), { connected: true }, { obdMs: 10 }).dongle, ["Connected", "on"]);
+  assert.deepEqual(describe(snap(), { connected: false }, { obdMs: 10 }).dongle, ["Not connected", "off"]);
+  assert.deepEqual(describe(snap()).dongle, ["-", ""]);
+  assert.equal(describe(snap({ selfdriveState: { alertText1: "Take Control", alertText2: "" } })).alert, "Take Control");
+});
+
+test("stopped or missing live data is not shown as current", () => {
+  const describe = load();
+  const live = snap({ carState: { vEgo: 20, gearShifter: "drive", leftBlindspot: false, rightBlindspot: false },
+                     selfdriveState: { alertText1: "x", enabled: true }, carControl: { latActive: true, longActive: true },
+                     lateralPlan: { laneChangeState: 0 } });
+  const old = describe(live, null, { dataMs: 5000 });
+  assert.equal(old.speed, "--");
+  for (const k of ["op", "lane", "blinker", "bsd"]) assert.deepEqual(old[k], ["-", ""], k);   // not "none" or "on" from then
+  assert.equal(old.alert, "");
+  assert.deepEqual(old.link, ["disconnected", "Updates stopped"]);
+  assert.deepEqual(describe(null).link, ["idle", "Waiting for the car"]);
+  assert.deepEqual(describe(live).link, ["connected", "Live"]);
+  const nothing = describe(snap({ carState: { vEgo: 20 } }, {}, { connectionState: "connecting" }), null, { dataMs: null });
+  assert.equal(nothing.speed, "--");   // nothing received yet: no numbers from an empty state
+  assert.deepEqual(nothing.link, ["connecting", "Connecting"]);
+});
+
+/* A page with just the remote button and window, enough to open, close and watch the data lease. */
+function page() {
+  const handlers = { window: {}, document: {} };
+  const on = (bag) => (name, fn) => { (bag[name] ||= []).push(fn); };
+  const fire = (bag, name, detail) => { for (const fn of bag[name] || []) fn({ detail, key: detail?.key }); };
+  const nodes = {};
+  const node = (id) => nodes[id] ||= {
+    id, hidden: id === "driveRemote", dataset: {}, textContent: "", attrs: {}, listeners: {},
+    classList: { set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, contains(c) { return this.set.has(c); } },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); },
+    click() { for (const fn of this.listeners.click || []) fn({}); },
+    querySelectorAll: () => [],
+  };
+  const leases = [];
+  const window = {
+    addEventListener: on(handlers.window),
+    dispatchEvent: () => true,
+    CarrotDriveDataActivity: {
+      acquire(request) {
+        const lease = { request, released: false, release() { this.released = true; return true; } };
+        leases.push(lease);
+        return lease;
+      },
+    },
+  };
+  const document = { hidden: false, getElementById: node, addEventListener: on(handlers.document) };
+  class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } }
+  const context = vm.createContext({ window, document, CustomEvent, setTimeout, clearTimeout, setInterval: () => 1,
+                                     clearInterval: () => {}, performance: { now: () => 0 } });
+  vm.runInContext(source, context);
+  return { node, leases, document, fireWindow: (n, d) => fire(handlers.window, n, d), fireDoc: (n, d) => fire(handlers.document, n, d) };
+}
+
+test("the window holds a drive-data lease only while it is open and showing", () => {
+  const p = page();
+  const btn = p.node("btnDriveRemote");
+  const panel = p.node("driveRemote");
+  btn.click();
+  assert.equal(panel.hidden, false);
+  assert.equal(btn.attrs["aria-expanded"], "true");
+  assert.equal(p.leases.length, 1);
+  assert.equal(p.leases[0].request.hud && p.leases[0].request.overlay, true);
+  p.document.hidden = true;
+  p.fireDoc("visibilitychange");
+  assert.equal(p.leases[0].released, true);   // a hidden tab streams nothing
+  assert.equal(panel.hidden, false);
+  p.document.hidden = false;
+  p.fireDoc("visibilitychange");
+  assert.equal(p.leases.length, 2);
+  p.fireDoc("keydown", { key: "Escape" });
+  assert.equal(panel.hidden, true);
+  assert.equal(p.leases[1].released, true);
+  btn.click();
+  p.fireWindow("carrot:pagechange", { page: "settings" });   // leaving the drive page closes it
+  assert.equal(panel.hidden, true);
+  assert.equal(p.leases[2].released, true);
+  p.node("driveRemoteClose").click();
+  assert.equal(p.leases.length, 3);
+});

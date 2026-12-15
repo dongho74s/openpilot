@@ -4488,13 +4488,21 @@ def model_line_points(line: Any) -> tuple[ModelPathPoint, ...]:
     if xs is None or ys is None:
         return ()
 
+    # One conversion of each capnp list: indexing it element by element cost the HUD ~1 ms per modelV2 on a comma 4.
+    xs = list(xs)
+    ys = list(ys)
     count = min(len(xs), len(ys))
     points: list[ModelPathPoint] = []
+    append = points.append
+    isfinite = math.isfinite
     previous_forward_m = -1.0
     for index in range(count):
-        forward_m = finite_float(xs[index])
-        lateral_m = finite_float(ys[index])
-        if forward_m is None or lateral_m is None:
+        try:
+            forward_m = float(xs[index])
+            lateral_m = float(ys[index])
+        except (TypeError, ValueError):
+            continue
+        if not (isfinite(forward_m) and isfinite(lateral_m)):
             continue
         if not 0.0 <= forward_m <= 160.0:
             continue
@@ -4502,7 +4510,7 @@ def model_line_points(line: Any) -> tuple[ModelPathPoint, ...]:
             continue
         if forward_m <= previous_forward_m + 0.01:
             continue
-        points.append(ModelPathPoint(forward_m=forward_m, lateral_m=lateral_m))
+        append(ModelPathPoint(forward_m, lateral_m))
         previous_forward_m = forward_m
     # Display-only spatial smoothing: one 0.25/0.5/0.25 pass over lateral
     # values removes point-to-point zigzag in raw model lane/edge lines

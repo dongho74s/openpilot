@@ -1259,7 +1259,8 @@ def ae(r, start=0):
 
 
 def test_night_frames_are_the_only_new_requests():
-  assert oc.NIGHT_ON == "AE025050000000" and oc.TURN_ON == {"left": "AE023030000000", "right": "AE02C0C0000000"}
+  assert oc.NIGHT_ON == "AE025050000000" and oc.TURN_ON == {"left": "AE023030000000", "right": "AE02C0C0000000",
+                                                            "hazard": "AE02F0F0000000"}
   for bits in (0x50, 0x70, 0xD0, 0x10, 0x40):
     assert oc.turn_frame(bits) in oc.REQUESTS
 
@@ -3441,3 +3442,209 @@ def test_master_switch_reads_as_on_when_params_does_not_know_it():
     def get_bool(self, k):
       raise KeyError(k)   # UnknownKeyName on a build deployed without the Params rebuild
   assert oc.control_on(Old()) and not oc.control_on(FakeParams(ObdControl=False)) and oc.control_on(FakeParams())
+
+
+# --- hazard button (ObdTurnButtons + ObdHazardLamp) ---
+
+def hazard_rig(tmp_path, **params):
+  p = dict(IsOnroad=True, ObdTurnButtons=True, ObdHazardLamp=True)
+  p.update(params)
+  return Rig(tmp_path, **p)
+
+
+def test_hazard_frame_is_all_four_turn_lamps_and_allowed():
+  assert oc.TURN_ON["hazard"] == oc.turn_frame(0xF0) and oc.TURN_ON["hazard"] in oc.REQUESTS
+  assert oc.turn_frame(0xF0, oc.HIGH_BEAM_BIT) in oc.REQUESTS   # with the held high beam
+
+
+def test_hazard_flashes_all_four_at_the_flasher_rhythm(tmp_path):
+  r = hazard_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 3.0, model(), car())
+  turn = [p for p in r.sent if p.startswith("AE02")]
+  assert turn[:6] == [oc.TURN_ON["hazard"], oc.TURN_RELEASE] * 3
+  assert 3 <= turn.count(oc.TURN_ON["hazard"]) <= 5   # ~0.75 s a flash
+  assert r.turn_when_sent[0] == (oc.TURN_ON["hazard"], ADDR)   # marked before the first ON
+  st = json.load(open(r.ctl.status_path))
+  assert st["turn"] == "hazard"
+
+
+def test_hazard_needs_the_button_setting(tmp_path):
+  r = hazard_rig(tmp_path, ObdTurnButtons=False)
+  r.step(1.0)
+  run_for(r, 2.0, model(), car())
+  assert not [p for p in r.sent if p.startswith("AE")]
+
+
+def test_hazard_needs_a_traverse(tmp_path):
+  r = hazard_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+  r.step(1.0)
+  run_for(r, 2.0, model(), car())
+  assert not [p for p in r.sent if p.startswith("AE")]
+
+
+@pytest.mark.parametrize("change", ["ObdHazardLamp", "ObdTurnButtons", "IsOnroad"])
+def test_hazard_switched_off_hands_back_and_ends_control(tmp_path, change):
+  r = hazard_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  assert r.ctl.turn_lit
+  r.params.v[change] = False
+  run_for(r, 1.0, model(), car())
+  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+  n = len(r.sent)
+  run_for(r, 2.0, model(), car())
+  assert len([p for p in r.sent[n:] if p.startswith("AE02")]) == 0
+
+
+@pytest.mark.parametrize("driver", [dict(left=True), dict(right=True), dict(hazard=True)])
+def test_lever_or_car_hazards_take_the_lamps_then_it_flashes_again(tmp_path, driver):
+  r = hazard_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.2, model(), car())
+  run_for(r, 1.0, model(), car(**driver))
+  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+  n = len(r.sent)
+  run_for(r, 1.0, model(), car(**driver))
+  assert not [p for p in r.sent[n:] if p.startswith("AE")]
+  run_for(r, 1.0, model(), car())
+  assert oc.TURN_ON["hazard"] in r.sent[n:]
+
+
+def test_hazard_wins_over_a_lane_change_hold(tmp_path):
+  r = hazard_rig(tmp_path, ObdTurnSignalHold=True)
+  r.step(1.0)
+  run_for(r, 2.0, model("laneChangeLeft"), car())
+  turn = [p for p in r.sent if p.startswith("AE02")]
+  assert oc.TURN_ON["left"] not in turn and oc.TURN_ON["hazard"] in turn
+  r.params.v["ObdHazardLamp"] = False   # off mid-change: the lane-change side takes over
+  n = len(r.sent)
+  run_for(r, 1.5, model("laneChangeLeft"), car())
+  assert oc.TURN_ON["left"] in r.sent[n:] and oc.TURN_ON["hazard"] not in r.sent[n:]
+
+
+def test_hazard_with_night_mode_goes_fully_dark_between_flashes(tmp_path):
+  r = hazard_rig(tmp_path, ObdNightMode=True)
+  r.step(1.0)
+  run_for(r, 2.0, model(), car(gear="drive"))
+  turn = [p for p in r.sent if p.startswith("AE02")]
+  assert oc.TURN_ON["hazard"] in turn
+  i = turn.index(oc.TURN_ON["hazard"])
+  assert turn[i + 1] == oc.TURN_RELEASE   # 0x50 & ~0xF0: nothing held in the OFF
+
+
+def test_manager_runs_it_for_the_turn_buttons(tmp_path, monkeypatch):
+  from types import SimpleNamespace
+  pytest.importorskip("openpilot.common.params_pyx")   # native Params: runs on the device
+  from openpilot.system.manager import process_config as pc
+  monkeypatch.setattr(oc, "LIT_PATH", str(tmp_path / "pocket_lit"))
+  monkeypatch.setattr(oc, "TURN_PATH", str(tmp_path / "turn_held"))
+  monkeypatch.setattr(oc, "SHOW_PATH", str(tmp_path / "light_show"))
+  gm, other = SimpleNamespace(carFingerprint=oc.TRAVERSE), SimpleNamespace(carFingerprint="CHEVROLET_BOLT_EUV")
+  assert pc.obd_control(True, FakeParams(ObdTurnButtons=True), gm)
+  assert not pc.obd_control(True, FakeParams(ObdTurnButtons=True), other)
+  assert not pc.obd_control(False, FakeParams(ObdTurnButtons=True), gm)
+  assert not pc.obd_control(True, FakeParams(ObdTurnButtons=True, ObdControl=False), gm)
+
+
+def test_turn_on_answer_is_reported_for_the_web_lane_change_button(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.5, model(hold="left"), car())
+  st = json.load(open(r.ctl.status_path))
+  assert st["turn"] == "left" and st["turn_ack"] == "left"
+  sent_at = st["turn_ack_mono"]
+  assert 100.0 < sent_at <= r.t and sent_at <= st["mono"]
+  r.answers[oc.TURN_ON["left"]] = "refused"   # the BCM says no: no answered turn-on to show any more
+  run_for(r, 1.0, model(hold="left"), car())
+  st = json.load(open(r.ctl.status_path))
+  assert st["turn"] == "left" and st["turn_ack"] is None
+  r.answers.pop(oc.TURN_ON["left"])
+  run_for(r, 1.0, model(hold="right"), car())   # another side: only its own answer counts
+  st = json.load(open(r.ctl.status_path))
+  assert st["turn"] == "right" and st["turn_ack"] == "right" and st["turn_ack_mono"] > sent_at
+
+
+def test_hazard_answer_shows_only_when_the_bcm_took_it(tmp_path):
+  r = hazard_rig(tmp_path)
+  r.answers[oc.TURN_ON["hazard"]] = "refused"
+  r.step(1.0)
+  run_for(r, 1.0, model(), car())
+  st = json.load(open(r.ctl.status_path))
+  assert st["turn"] == "hazard" and st["turn_ack"] is None
+  r.answers.pop(oc.TURN_ON["hazard"])
+  run_for(r, 1.0, model(), car())
+  assert json.load(open(r.ctl.status_path))["turn_ack"] == "hazard"
+
+
+def test_turn_buttons_alone_keep_the_dongle_connected(tmp_path):
+  # the hazard switch-on needs a connected dongle (carrot_server checks it): the button setting alone must connect it
+  r = Rig(tmp_path, IsOnroad=True, ObdTurnButtons=True)
+  r.steps(3)
+  assert r.connects == [ADDR] and json.load(open(r.ctl.status_path))["connected"]
+  assert not [p for p in r.sent if p.startswith("AE")]   # nothing lit by it
+
+
+@pytest.mark.parametrize("change", ["ObdTurnButtons", "ObdControl"])
+def test_hidden_buttons_clear_the_hazard_switch(tmp_path, change):
+  r = hazard_rig(tmp_path)
+  r.step(1.0)
+  run_for(r, 0.5, model(), car())
+  r.params.v[change] = False
+  run_for(r, 2.0, model(), car())
+  assert r.params.v["ObdHazardLamp"] is False   # showing the buttons again must not light the hazards by itself
+  r.params.v[change] = True
+  n = len(r.sent)
+  run_for(r, 2.0, model(), car())
+  assert oc.TURN_ON["hazard"] not in r.sent[n:]
+
+
+@pytest.mark.parametrize("req_s", [0.0, 0.16, 0.17, 0.18])   # 0.17 s: one request's round trip over Bluetooth
+def test_other_lamps_go_out_between_the_hazard_flashes(tmp_path, req_s):
+  r = hazard_rig(tmp_path, ObdPocketLight=True)
+  r.req_s = req_s
+  r.step(1.0)
+  run_for(r, 3.0, model(), car())
+  assert oc.POCKET_ON in r.sent and oc.TURN_ON["hazard"] in r.sent
+  r.params.v["ObdPocketLight"] = False   # switched off while the hazards flash: the OFF must not wait for their end
+  n = len(r.sent)
+  run_for(r, 5.0, model(), car())
+  assert oc.POCKET_OFF in r.sent[n:]
+  assert r.sent[n:].count(oc.TURN_ON["hazard"]) >= 5   # and the hazards kept flashing
+  r.params.v["ObdReverseLamp"] = True
+  n = len(r.sent)
+  run_for(r, 5.0, model(), car())
+  assert oc.REVERSE_ON in r.sent[n:]
+  assert r.sent[n:].count(oc.TURN_ON["hazard"]) >= 5
+
+
+def test_hazard_rhythm_holds_with_the_bluetooth_round_trip_and_other_lamps(tmp_path):
+  r = hazard_rig(tmp_path, ObdPocketLight=True)
+  r.req_s = 0.17
+  r.step(1.0)
+  run_for(r, 3.0, model(), car())
+  r.params.v["ObdPocketLight"] = False
+  r.params.v["ObdReverseLamp"] = True
+  ons = []
+  for _ in range(int(10.0 / 0.05)):
+    n = len(r.sent)
+    t0 = r.t
+    r.step(0.05, model(), car())
+    if oc.TURN_ON["hazard"] in r.sent[n:]:
+      ons.append(t0)
+  gaps = [b - a for a, b in zip(ons, ons[1:])]
+  assert len(ons) >= 11 and max(gaps) <= oc.BLINK_ON_S + oc.BLINK_OFF_S + 0.12, gaps   # a flash at most ~0.1 s late
+  assert oc.POCKET_OFF in r.sent and oc.REVERSE_ON in r.sent
+
+
+def test_manager_check_survives_params_without_the_new_keys(tmp_path):
+  class Old(FakeParams):
+    def get_bool(self, k):
+      if k in ("ObdTurnButtons", "ObdHazardLamp"):
+        raise KeyError(k)   # UnknownKeyName on a build deployed without the Params rebuild
+      return super().get_bool(k)
+  assert not oc._param_bool(Old(), "ObdTurnButtons") and oc._param_bool(Old(ObdPocketLight=True), "ObdPocketLight")
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  r.ctl.params = Old(IsOnroad=True, ObdPocketLight=True)
+  r.steps(3)
+  assert oc.POCKET_ON in r.sent   # the other lamps keep working

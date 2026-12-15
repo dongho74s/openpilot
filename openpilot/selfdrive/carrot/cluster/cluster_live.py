@@ -24,8 +24,8 @@ from cluster_models import (
     NaviGuidanceImage,
     NaviTrafficLightInfo,
 )
-from cluster_layout2 import (PhoneManeuverDistance, longitudinal_actuator, road_labels_from_carrot_man,
-                             route_guidance_from_carrot_man, vehicle_info_from_car_state)
+from cluster_layout2 import (PhoneManeuverDistance, auto_hold_from_car_state, longitudinal_actuator,
+                             road_labels_from_carrot_man, route_guidance_from_carrot_man, vehicle_info_from_car_state)
 from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit, safety_sign_ahead
 from cluster_navi_source import NaviIpcMediaSource
 from cluster_phone_media import PhoneMediaReader
@@ -205,6 +205,7 @@ LIVE_SERVICES_BASE = (
     "carrotMan",
     "carrotNavi",
     "wideRoadCameraState",
+    "peripheralState",   # the panda's input voltage: the car battery offroad (cluster_screens welcome)
 )
 LIVE_CAN_SERVICES = ("can", "sendcan")
 NAVI_TRAFFIC_LIGHT_HOLD_SECONDS = 10.0
@@ -599,6 +600,7 @@ class OpenpilotLiveSource:
             )
         # The car's display readings (layouts 2 and 3) and the next maneuver (layout 2); None when not reported.
         vehicle_info = vehicle_info_from_car_state(car_state) if self._service_alive("carState") else None
+        auto_hold = auto_hold_from_car_state(car_state) if self._service_alive("carState") else None
         route_guidance = (
             route_guidance_from_carrot_man(carrot_man, self._phone_maneuver_distance(car_state))
             if self._service_alive("carrotMan") else None
@@ -655,6 +657,7 @@ class OpenpilotLiveSource:
             vehicle_navi_junction_badge=vehicle_navi_junction_badge,
             cruise_deceleration=cruise_deceleration,
             vehicle_info=vehicle_info,
+            auto_hold=auto_hold,
             route_guidance=route_guidance,
             road_labels=road_labels,
             long_actuator=long_actuator,
@@ -801,6 +804,29 @@ class OpenpilotLiveSource:
                     alert_type="clusterSelfdriveReboot",
                 )
         return current_alert
+
+    def screen_inputs(self) -> dict:
+        """Raw readings for cluster_screens.Frame that ClusterUiState does not carry: gear P, door, the fuel-used
+        counter, battery SOC (carState, onroad) and the panda's input voltage (peripheralState, also offroad)."""
+        out: dict = {}
+        if self._service_alive("carState"):
+            cs = self._service_data("carState")
+            gear = str(safe_get(cs, "gearShifter", "") or "")
+            out["park"] = gear == "park"
+            out["door_open"] = bool(safe_get(cs, "doorOpen", False))
+            out["speed_mps"] = finite_float(safe_get(cs, "vEgo", 0.0)) or 0.0
+            care = safe_get(cs, "vehicleCare", None)
+            if care is not None:
+                if bool(safe_get(care, "engineValid", False)):
+                    counter = safe_get(care, "fuelUsedCounter", None)
+                    out["fuel_counter"] = int(counter) if counter is not None else None
+                if bool(safe_get(care, "batterySocValid", False)):
+                    out["soc_percent"] = safe_optional_float(care, "batterySocPercent")
+        if self._service_alive("peripheralState"):
+            millivolts = safe_optional_float(self._service_data("peripheralState"), "voltage")
+            if millivolts is not None and 5000.0 < millivolts < 20000.0:
+                out["battery_v"] = millivolts / 1000.0
+        return out
 
     def onroad_state(self) -> bool | None:
         if not self._service_alive("deviceState"):
