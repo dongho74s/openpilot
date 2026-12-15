@@ -585,3 +585,22 @@ def test_bsm_uses_original_fade_in_and_out(scene, monkeypatch):
   for _ in range(19):
     bsm.update()
   assert not bsm.detected
+
+
+@pytest.mark.parametrize('side, label, check', [('left', 'PASS?', 'CHECK LEFT'), ('right', 'RETURN?', 'CHECK RIGHT')])
+def test_pass_check_uses_center_without_covering_warnings(scene, side, label, check):
+  s = scene
+  s.hud._traffic_light_info = {'lamp': 'paused'}
+  s.renderer._pass_advisory = NS(update=lambda *_args, obscured: None if obscured else side)
+  rect = s.module.rl.Rectangle(0, 0, 536, 240)
+  assert s.renderer.draw_pass_check(rect, s.hud)
+  assert texts(s) == [label, check]
+  box = next(call[1] for call in s.calls if call[0] == 'draw_rectangle_rounded')
+  assert box.x > 236 + 24 and box.x + box.width < rect.width - 152
+  s.calls.clear()
+  s.hud._can_draw_top_icons = False
+  assert not s.renderer.draw_pass_check(rect, s.hud)
+  s.hud._can_draw_top_icons = True
+  s.hud._traffic_light_info = {'lamp': 'red'}
+  assert not s.renderer.draw_pass_check(rect, s.hud)
+  assert not s.calls

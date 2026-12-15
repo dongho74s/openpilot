@@ -1,10 +1,13 @@
 """Wayon C4 presentation; all vehicle and alert decisions stay in their owners."""
+import time
+
 import pyray as rl
 
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.mici.onroad.deceleration_badge import DecelerationBadge, selected_deceleration
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
+from openpilot.selfdrive.ui.pass_advisory import PassAdvisory
 from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -25,6 +28,7 @@ class WayonHud:
     self.reset()
 
   def reset(self):
+    self._pass_advisory = PassAdvisory()
     self._deceleration_badge.reset()
     self._blind_spots.reset()
     self._speed_alpha.x = self._wheel_alpha.x = self._wheel_y.x = 0
@@ -70,6 +74,8 @@ class WayonHud:
     deceleration = selected_deceleration(sm, ui_state.started_frame) if fresh and clear and not hud._show_wheel_critical else None
     self._deceleration_badge.draw(rect, hud._font_semi_bold, deceleration, rl.get_time())
 
+    self.draw_pass_check(rect, hud)
+
     car_state = sm["carState"]
     critical = hud._show_wheel_critical
     if not critical and not hud._status_timer_visible:
@@ -92,6 +98,31 @@ class WayonHud:
                         color)
     if critical:
       rl.draw_texture_ex(self._exclamation, rl.Vector2(cx + 30.5, cy - 22), 0, 1, rl.WHITE)
+
+  def draw_pass_check(self, rect: rl.Rectangle, hud) -> bool:
+    if not ui_state.started:
+      return False
+    info = getattr(hud, "_traffic_light_info", None)
+    busy = (not hud._can_draw_top_icons or hud._status_timer_visible or hud._show_wheel_critical or
+            self._blind_spots.detected or self.drawing_top_icons() or (info is not None and info["lamp"] != "paused"))
+    side = self._pass_advisory.update(ui_state.sm, ui_state.started_frame, time.monotonic(), obscured=busy)
+    if not side:
+      return False
+    # Keep both side warning strips, driver monitoring and the accelerator badge unobstructed.
+    # The planner pause symbol occupies x=212..260 on the 536 px HUD.
+    box = (rl.Rectangle(rect.x + 266, rect.y + 9, 112, 58) if info else
+           rl.Rectangle(rect.x + rect.width / 2 - 78, rect.y + 9, 156, 58))
+    rl.draw_rectangle_rounded(box, .48, 8, rl.Color(9, 13, 20, 236))
+    font = hud._font_semi_bold
+    label, check = ("PASS?", "CHECK LEFT") if side == "left" else ("RETURN?", "CHECK RIGHT")
+    for text, size, y, color in ((label, 17, 16, rl.Color(255, 173, 52, 255)), (check, 22, 39, rl.WHITE)):
+      width = measure_text_cached(font, text, size).x
+      if width > box.width - 12:
+        size *= (box.width - 12) / width
+        width = measure_text_cached(font, text, size).x
+      point = rl.Vector2(box.x + (box.width - width) / 2, box.y + y - size / 2)
+      rl.draw_text_ex(font, text, point, size, 0, color)
+    return True
 
   def _draw_set_speed(self, rect: rl.Rectangle, hud):
     alpha = self._speed_alpha.x

@@ -1,0 +1,241 @@
+import pytest
+
+from openpilot.cereal import car, custom, log
+from openpilot.selfdrive.ui import pass_advisory as pa
+
+
+class Scene(dict):
+  def __init__(self):
+    super().__init__(carState=car.CarState.new_message(), carControl=car.CarControl.new_message(),
+                     carParams=car.CarParams.new_message(), modelV2=log.ModelDataV2.new_message(),
+                     radarState=log.RadarState.new_message(), selfdriveState=log.SelfdriveState.new_message(),
+                     driverMonitoringState=log.DriverMonitoringState.new_message(),
+                     longitudinalPlan=log.LongitudinalPlan.new_message(), carrotMan=custom.CarrotMan.new_message())
+    self.advisory = pa.PassAdvisory()
+    self.seen = dict.fromkeys(self, True)
+    self.valid = self.seen.copy()
+    self.alive = self.seen.copy()
+    self.recv_frame = dict.fromkeys(self, 100)
+    self.t = 0
+    self["carParams"].carFingerprint = "CHEVROLET_TRAVERSE"
+    self.cs = cs = self["carState"]
+    cs.gearShifter, cs.vEgo, cs.vCruise = "drive", 24., 110.
+    cs.canValid = cs.brakeLightsValid = cs.blindspotApproach.valid = True
+    cs.stockLaneMarkings.supported = True
+    cs.stockLaneMarkings.left = cs.stockLaneMarkings.right = 0
+    self["selfdriveState"].enabled = self["carControl"].latActive = self["carControl"].longActive = True
+    self["driverMonitoringState"].visionPolicyState.faceDetected = True
+    self.meta = m = self["modelV2"].meta
+    m.laneWidthLeft = m.laneWidthRight = 3.5
+    m.laneChangeAvailableLeft = m.laneChangeAvailableRight = True
+    self.plan = plan = self["longitudinalPlan"]
+    plan.hasLead, plan.cruiseTarget, plan.signalDetectionSuspended = True, 110., True
+    plan.longitudinalPlanSource = "lead0"
+    nav = self["carrotMan"]
+    nav.desiredSpeed, nav.nRoadLimitSpeed, nav.externalNavigationSource = 250, 110, "network"
+    nav.roadLimitSpeedValid = nav.externalNavigationActive = True
+    self.radar = self["radarState"]
+    lead = self.radar.leadOne
+    lead.status = lead.radar = True
+    lead.radarTrackId, lead.dRel, lead.vLead = 12, 50., 24.
+
+  def sample(self, *, session=50, lag=None, obscured=False):
+    now = 100. + self.t / 10
+    self.t += 1
+    self.recv_time = dict.fromkeys(self, now)
+    self.logMonoTime = dict.fromkeys(self, round(now * 1e9))
+    if lag:
+      self.logMonoTime[lag] -= 500000000
+    self.radar.liveTracksMonoTime = self.logMonoTime["radarState"]
+    return self.advisory.update(self, session, now, obscured)
+
+  def silent(self, count):
+    assert all(self.sample() is None for _ in range(count))
+
+  def passing(self):
+    self.silent(40)
+    assert self.sample() == "left"
+    self.cs.leftBlinker = True
+    self.meta.laneChangeDirection = "left"
+    for phase in ("preLaneChange", "laneChangeStarting", "laneChangeFinishing"):
+      self.meta.laneChangeState = phase
+      assert self.sample(obscured=True) is None
+    self.cs.leftBlinker = False
+    self.meta.laneChangeState = "off"
+    self.meta.laneChangeDirection = "none"
+    self.plan.longitudinalPlanSource = "cruise"
+    self.radar.leadOne.status = False
+    self.silent(1)
+
+  def passed(self, track=12):
+    self.passing()
+    obj = self.radar.init("leadsRight", 1)[0]
+    obj.status = obj.radar = True
+    obj.radarTrackId, obj.dRel, obj.vRel = track, 10., -3.
+    self.silent(2)
+    self.radar.init("leadsRight", 0)
+    side = self.cs.blindspotApproach.right
+    side.lit, side.state, side.approachKph = True, "receding", -8.
+    self.silent(2)
+    side.lit, side.state, side.approachKph = False, "none", 0.
+
+
+@pytest.fixture
+def scene(monkeypatch):
+  monkeypatch.setattr(pa, "stock_lane_sample_fresh", lambda cs: True)
+  return Scene()
+
+
+def test_two_seconds_no_action_no_repeated_prompt(scene):
+  scene.silent(40)
+  assert [scene.sample() for _ in range(20)] == ["left"] * 20
+  scene.silent(540)
+  assert not scene.cs.leftBlinker and scene.meta.laneChangeState == "off"
+
+
+@pytest.mark.parametrize("service", pa.SOURCES)
+def test_stale_or_invalid_clears_notice(scene, service):
+  scene.silent(40)
+  assert scene.sample() == "left"
+  assert scene.sample(lag=service) is None
+  scene.valid[service] = False
+  scene.silent(5)
+
+
+@pytest.mark.parametrize("path,value", [
+  ("carParams.carFingerprint", "OTHER"), ("carState.leftBlindspot", True), ("carState.blindspotApproach.left.lit", True),
+  ("carState.blindspotApproach.valid", False), ("carState.stockLaneMarkings.left", 1), ("carState.stockLaneMarkings.left", -1),
+  ("carState.hazardLights", True), ("carState.gasPressed", True), ("carState.brakePressed", True), ("carState.canTimeout", True),
+  ("carState.vEgo", float("nan")), ("carState.vCruise", 255.), ("selfdriveState.enabled", False), ("selfdriveState.alertSize", "small"),
+  ("carControl.latActive", False), ("carControl.longActive", False), ("driverMonitoringState.visionPolicyState.isDistracted", True),
+  ("carrotMan.desiredSpeed", 80), ("carrotMan.xDistToTurn", 500), ("carrotMan.xSpdDist", 600), ("longitudinalPlan.cruiseTarget", 90.),
+  ("longitudinalPlan.signalDetectionSuspended", False), ("longitudinalPlan.longitudinalPlanSource", "cruise"),
+  ("modelV2.meta.laneChangeBsmAbort", "left"), ("modelV2.meta.laneChangeObstacleLeft", True),
+  ("radarState.leadOne.radar", False), ("radarState.radarErrors.radarFault", True), ("radarState.leadOne.vLead", 30.),
+])
+def test_cancel_on_fault_override_or_ineligible_road(scene, path, value):
+  scene.silent(40)
+  assert scene.sample() == "left"
+  root, *fields, leaf = path.split(".")
+  item = scene[root]
+  for field in fields:
+    item = getattr(item, field)
+  setattr(item, leaf, value)
+  scene.silent(3)
+
+
+def test_all_left_objects_and_stable_lead(scene):
+  obj = scene.radar.init("leadsLeft", 2)[1]
+  obj.status, obj.dRel, obj.vLead = True, 100., 22.
+  scene.silent(45)
+  obj.vLead, obj.dRel = 33., 25.
+  scene.silent(45)
+  obj.dRel = 100.
+  scene.silent(35)
+  scene.radar.leadOne.radarTrackId = 13
+  scene.silent(40)
+  assert scene.sample() == "left"
+  assert scene.sample(obscured=True) is None
+
+
+def test_return_needs_more_than_silence(scene):
+  scene.passing()
+  scene.silent(650)
+
+
+def test_other_vehicle_cannot_establish_return(scene):
+  scene.passed(track=13)
+  scene.silent(200)
+
+
+def test_return_wait_restarts_then_cancels_immediately(scene):
+  scene.passed()
+  scene.silent(55)
+  scene.cs.rightBlindspot = True
+  scene.silent(3)
+  scene.cs.rightBlindspot = False
+  scene.silent(60)
+  assert scene.sample() == "right"
+  scene.cs.rightBlinker = True
+  scene.silent(30)
+
+
+def test_right_lane_slow_traffic_and_expiry(scene):
+  scene.passed()
+  obj = scene.radar.leadRight
+  obj.status, obj.dRel, obj.vLead = True, 120., 24.
+  scene.silent(100)
+  obj.status = False
+  scene.silent(60)
+  assert [scene.sample() for _ in range(20)] == ["right"] * 20
+  scene.silent(50)
+
+
+def test_no_advice_after_session_change_or_gap(scene):
+  scene.passed()
+  scene.silent(50)
+  scene.t += 10
+  scene.silent(120)
+  scene = Scene()
+  scene.passed()
+  scene.silent(50)
+  assert scene.sample(session=99) is None
+  scene.silent(120)
+
+
+def test_phone_bridge_without_road_class_needs_camera_and_valid_limit(scene):
+  nav = scene["carrotMan"]
+  scene.plan.signalDetectionSuspended = False
+  nav.externalNavigationSource = "navdy"
+  scene.silent(50)
+  nav.laneEstimate.leftSource, nav.laneEstimate.laneFromLeft = "camera", 2
+  nav.roadLimitSpeedValid = False
+  scene.silent(50)
+  nav.roadLimitSpeedValid, nav.nRoadLimitSpeed = True, 90
+  scene.silent(50)  # lead is already within 10 km/h of the limit
+  nav.nRoadLimitSpeed = 100
+  scene.silent(40)
+  assert scene.sample() == "left"
+  nav.laneEstimate.agreement = -1
+  assert scene.sample() is None
+
+
+def test_unknown_road_and_posted_limit_override_cruise(scene):
+  nav = scene["carrotMan"]
+  nav.externalNavigationActive = False
+  scene.silent(50)
+  nav.externalNavigationActive = True
+  nav.nRoadLimitSpeed = 80
+  scene.silent(50)
+
+
+def test_camera_change_and_abort_cannot_trigger_return(scene):
+  scene.silent(40)
+  assert scene.sample() == "left"
+  scene.cs.leftBlinker = True
+  scene.meta.laneChangeDirection = "left"
+  scene.meta.laneChangeState = "laneChangeStarting"
+  scene.silent(4)
+  scene.meta.laneChangeBsmAbort = "left"
+  scene.silent(1)
+  assert scene.advisory.phase == "idle"
+
+
+def test_silent_interval_does_not_preserve_lost_lead(scene):
+  scene.silent(40)
+  assert [scene.sample() for _ in range(20)] == ["left"] * 20
+  scene.radar.leadOne.status = False
+  scene.silent(1)
+  assert scene.advisory.phase == "idle"
+
+
+def test_live_schema_timestamps_and_environment():
+  from openpilot.selfdrive.car.stock_lane_markings import lane_boottime_ns
+
+  s = Scene()
+  s.cs.stockLaneMarkings.sampleMonoTime = lane_boottime_ns()
+  s.silent(40)
+  s.cs.stockLaneMarkings.sampleMonoTime = lane_boottime_ns()
+  assert s.sample() == "left"
+  s.cs.stockLaneMarkings.sampleMonoTime = 1
+  assert s.sample() is None
