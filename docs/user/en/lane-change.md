@@ -85,7 +85,7 @@ Vehicle BSD is an assistive signal. It cannot cover every fast-closing vehicle, 
 - The BSM can be late for, or miss, a car coming up fast from behind. Measured on the Traverse, cars over 30 km/h faster lit it 8-36 m behind the rear bumper, 0.7-4.3 s before reaching it, and 4 of 29 cars passing alongside never lit it. This only helps within those limits.
 - Not yet seen turning back in the car. In the 24 comma lane changes of 351 device-log segments on 2026-12-14 the BSM never came on during one, and all the evidence above is replay of logs (open loop). The lane-change logic was replayed on 5 lane changes in 4 recorded segments with the BSM forced on from 0.8, 1.5 and 2.5 s after the start: 0.8 and 1.5 s turned back 0.15 s after it came on, 2.5 s carried on over. The real path back and the wheel response still need a drive.
 
-### `TraversePassNudge` — Automatic signals for passing and returning (Traverse)
+### `TraversePassNudge` — Semi-automatic overtaking
 
 Find this under **Driving → Steering → Lane Change (Auto Turn)**. It defaults to off. Existing mirror reminders and ordinary lane changes keep their usual behavior when off.
 

@@ -1,5 +1,5 @@
---- a/EN-Automatic-signals-for-passing-and-returning-(Traverse).md
-+++ b/EN-Automatic-signals-for-passing-and-returning-(Traverse).md
+--- a/EN-Semi-automatic-overtaking.md
++++ b/EN-Semi-automatic-overtaking.md
 @@ -28,3 +28,23 @@
  <!-- CARROT:MANUAL:BEGIN TraversePassNudge -->
 -<!-- CARROT:REVIEW reviewed-for="" -->
@@ -25,8 +25,8 @@
 +<!-- CARROT:NOTICE:END -->
 +<!-- CARROT:SECTION:END REFERENCE -->
  <!-- CARROT:MANUAL:END TraversePassNudge -->
---- a/KO-추월·복귀-자동-깜빡이-(트래버스).md
-+++ b/KO-추월·복귀-자동-깜빡이-(트래버스).md
+--- a/KO-반자동-추월.md
++++ b/KO-반자동-추월.md
 @@ -28,3 +28,23 @@
  <!-- CARROT:MANUAL:BEGIN TraversePassNudge -->
 -<!-- CARROT:REVIEW reviewed-for="" -->
@@ -52,8 +52,8 @@
 +<!-- CARROT:NOTICE:END -->
 +<!-- CARROT:SECTION:END REFERENCE -->
  <!-- CARROT:MANUAL:END TraversePassNudge -->
---- a/ZH-超车与返回自动打灯-(Traverse).md
-+++ b/ZH-超车与返回自动打灯-(Traverse).md
+--- a/ZH-半自动超车.md
++++ b/ZH-半自动超车.md
 @@ -28,3 +28,23 @@
  <!-- CARROT:MANUAL:BEGIN TraversePassNudge -->
 -<!-- CARROT:REVIEW reviewed-for="" -->
