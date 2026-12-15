@@ -28,6 +28,10 @@ HUD_MODE_PRODUCT_IDS = {
 }
 MAX_CONSECUTIVE_FRAME_ERRORS = 3
 USB_COMMAND_TIMEOUT_MS = 2000
+# Direct TURZX 9.2 can drop the first sync after idle and send a zero-length
+# packet before the reply. Retry only idempotent setup requests, never video.
+USB_SETUP_TIMEOUT_MS = 100
+USB_SETUP_ATTEMPTS = 3
 USB_FRAME_TIMEOUT_MS = 2000
 USB_COMMAND_GAP_S = 0.2
 USB_SETTING_SYNC_GAP_S = 0.020
@@ -335,11 +339,30 @@ class TuringUsbDisplay:
         self._connect_device()
         try:
             self._initialize_device()
-        except RuntimeError:
+        except (RuntimeError, TimeoutError):
+            if self._disconnected:
+                raise
             print("USB display did not respond during init; resetting device once...")
             self._reset_and_reconnect()
             self._initialize_device()
         _set_cluster_hud_connected(True)
+
+    def dim_for_standby(self) -> None:
+        """Reassert darkness without opening a live session or resetting an idle panel."""
+        if not self._direct_setup_supported(self.expected_product_id):
+            self.open()
+            return
+        self._load_protocol_helpers()
+        self._connect_device()
+        try:
+            self._send_command(10, "sync", log=False)
+        except TimeoutError:
+            # Still try to turn the backlight off if the sync reply was lost.
+            pass
+        self._send_command(14, "brightness-off", {8: 0}, log=False)
+        # The caller always closes. Avoid sending a second, unacknowledged
+        # brightness command on success. Keep the close fallback on failure.
+        self._release_device()
 
     def close(self) -> None:
         _set_cluster_hud_connected(False)
@@ -354,6 +377,9 @@ class TuringUsbDisplay:
             except Exception as exc:
                 print(f"Warning: TURZX USB brightness-off command skipped during close: {exc}", flush=True)
 
+        self._release_device()
+
+    def _release_device(self) -> None:
         try:
             import usb.util
 
@@ -560,11 +586,41 @@ class TuringUsbDisplay:
                 time.sleep(no_ack_gap_s)
             self._drain_input(attempts=no_ack_drain_attempts)
             return b""
+        if command_id in (10, 14, CMD_GET_H264_CHUNK_SIZE) and self._ep_in is not None and self._direct_setup_supported(self.dev_pid):
+            return self._exchange_setup(command_id, payload, name)
         return self._write_payload_checked(
             payload,
             f"TURZX USB {name} command timed out",
             timeout_ms=USB_COMMAND_TIMEOUT_MS,
         )
+
+    @staticmethod
+    def _direct_setup_supported(product_id: int | None) -> bool:
+        return product_id == 0x0092 and sys.platform.startswith("linux") and not _usbgpu_reset_protected()
+
+    def _exchange_setup(self, command_id: int, payload: bytes, name: str) -> bytes:
+        import usb.core
+
+        expected = bytes((command_id, 0xC8))
+        with self._usb_lock:
+            self._clear_endpoint_halt()
+            self._drain_input()
+            for _ in range(USB_SETUP_ATTEMPTS):
+                try:
+                    with usbgpu_bus_lock():
+                        self._ep_out.write(payload, USB_SETUP_TIMEOUT_MS)
+                    # A trailing empty packet or a previous command's reply
+                    # does not acknowledge this command. Bound stale reads too.
+                    for _ in range(3):
+                        with usbgpu_bus_lock():
+                            response = bytes(self._ep_in.read(512, USB_SETUP_TIMEOUT_MS))
+                        if response.startswith(expected):
+                            return response
+                except usb.core.USBTimeoutError:
+                    continue
+                except Exception as exc:
+                    self._raise_usb_error(f"TURZX USB {name} failed", exc)
+        raise TimeoutError(f"TURZX USB {name} acknowledgement timed out")
 
     def _send_optional_command(
         self,

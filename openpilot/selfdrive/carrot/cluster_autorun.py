@@ -486,7 +486,10 @@ def _turn_off_supported_usb_device(expected_product_id: int, reason: str) -> boo
             return False
         display = TuringUsbDisplay(brightness=0, display_fps=0, expected_product_id=expected_product_id)
     try:
-        display.open()
+        if config is None:
+            display.dim_for_standby()
+        else:
+            display.open()
         print(
             f"[cluster_autorun] sent brightness 0 to {product_label(expected_product_id)} ({reason})",
             flush=True,
@@ -674,6 +677,9 @@ def main() -> None:
                 encoder_mode,
                 usbgpu_active=params.get_bool(USBGPU_ACTIVE_PARAM),
             )
+            if not _hud_output_allowed(params):
+                # A normal offroad transition needs no crash retry delay.
+                continue
             next_hud_mode = _read_hud_mode(params)
             next_encoder_mode = _read_encoder_mode(params)
             next_orientation = _read_orientation(params)
