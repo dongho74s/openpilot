@@ -21,8 +21,9 @@ class Radio:
                     {"address": B, "name": "iCar Pro", "rssi": -74}]
     self.scans = 0
 
-  async def scan(self, duration):
+  async def scan_snapshot(self, duration):
     self.scans += 1
+    return await self.snapshot()
 
   async def snapshot(self):
     return {"devices": self.devices}
@@ -169,7 +170,7 @@ async def test_a_single_result_never_connects_by_itself_and_failed_rescan_invali
   async def no_radio(duration):
     raise OSError("adapter off")
 
-  rig.radio.scan = no_radio
+  rig.radio.scan_snapshot = no_radio
   assert (await post(client, "scan"))["error"] == "bluetooth"
   assert (await post(client, "register", address=A))["error"] == "expired"
   assert not rig.calls and not rig.saved.exists()
@@ -181,3 +182,40 @@ async def test_changed_selection_during_confirmation_is_not_overwritten(rig, cli
   rig.saved.write_text(A)
   assert (await post(client, "register", address=B))["error"] == "changed"
   assert not rig.calls and rig.saved.read_text() == A
+
+
+@scenario
+async def test_discovery_shows_a_legacy_name_without_changing_registration(rig, client):
+  rig.saved.write_text(A)
+  devices, rig.radio.devices = rig.radio.devices, []
+  assert (await (await client.get(URL)).json())["registered"]["name"] == ""
+  rig.radio.devices = devices[:1]
+  assert (await post(client, "scan", A))["devices"] == [{"address": A, "name": "Android-Vlink"}]
+  assert (await (await client.get(URL)).json())["registered"]["name"] == "Android-Vlink"
+  assert not rig.calls and rig.saved.read_text() == A and not rig.meta.exists()
+
+
+def test_discovery_stops_before_return_even_if_snapshot_fails():
+  async def run():
+    commands = []
+    radio = bt.Bluez()
+
+    async def path():
+      return "/mock"
+
+    async def call(path, interface, method):
+      commands.append(method)
+
+    async def fail():
+      raise OSError("no adapter")
+
+    radio.adapter_path, radio.call, radio.snapshot = path, call, fail
+    with pytest.raises(OSError):
+      await radio.scan_snapshot(0)
+    assert commands == ["StartDiscovery", "StopDiscovery"]
+    radio.scan_task = asyncio.current_task()
+    with pytest.raises(BlockingIOError):
+      await radio.scan_snapshot(0)
+    assert len(commands) == 2
+
+  asyncio.run(run())

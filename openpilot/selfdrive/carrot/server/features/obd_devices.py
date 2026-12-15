@@ -157,13 +157,16 @@ async def scan(app, expected):
   cache.expires = 0
   client = app[bluetooth.CLIENT]
   try:
-    await asyncio.wait_for(client.scan(duration=SCAN_SECONDS + 2), 5)
-    await asyncio.sleep(SCAN_SECONDS)
-    snapshot = await asyncio.wait_for(client.snapshot(), 4)
+    snapshot = await asyncio.wait_for(client.scan_snapshot(SCAN_SECONDS), SCAN_SECONDS + 15)
+  except BlockingIOError as exc:
+    raise Rejected("busy") from exc
   except Exception as exc:
     raise Rejected("bluetooth") from exc
   check(app["params"], "scan", expected)
   cache.devices = dict(pair for d in snapshot["devices"] if (pair := candidate(d)))
+  if expected in cache.devices:
+    cache.legacy_address, cache.legacy_name = expected, cache.devices[expected]
+    cache.lookup_after = time.monotonic() + RESULT_TTL
   cache.expires = time.monotonic() + RESULT_TTL
   return [{"address": mac, "name": name} for mac, name in sorted(cache.devices.items())]
 

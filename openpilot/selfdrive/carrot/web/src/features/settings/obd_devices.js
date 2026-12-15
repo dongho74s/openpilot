@@ -12,6 +12,7 @@ const text = {
     stationary: "정차 후 주행 보조를 해제해야 기기를 관리할 수 있어요.",
     car: "트래버스에서만 사용할 수 있어요. 차량 인식 상태를 확인하세요.",
     found: "검색 결과", compare: "이름이 같아도 동글 주소가 다를 수 있어요. 내 차의 주소를 확인하세요.",
+    known: "이미 등록한 스캐너만 찾았어요.",
     empty: "스캐너를 찾지 못했어요. 시동을 켜고 폰의 OBD 앱 연결을 끊은 뒤 다시 검색하세요.",
     confirm: "이 스캐너를 등록할까요?", replace: "기존 스캐너를 이 기기로 교체할까요?",
     remove: "등록을 해제하면 자동 연결이 중단돼요. 해제할까요?",
@@ -34,6 +35,7 @@ const text = {
     inUse: "To change or forget the scanner, switch off OBD control above and wait for it to disconnect.",
     stationary: "Stop and disengage driving assistance to manage devices.", car: "Only available on a recognized Traverse.",
     found: "Nearby scanners", compare: "Names can match. Check the address belongs to your vehicle.",
+    known: "Only your registered scanner was found.",
     empty: "No scanners found. Check ignition, disconnect other OBD apps and search again.",
     confirm: "Register this scanner?", replace: "Replace your current scanner with this one?",
     remove: "Forget this scanner and stop automatic connections?",
@@ -55,6 +57,7 @@ const text = {
     inUse: "若要更换或取消注册，请关闭上方的 OBD 控制并等待连接断开。",
     stationary: "停车并退出驾驶辅助后才能管理设备。", car: "仅适用于已识别的 Traverse。",
     found: "附近的扫描仪", compare: "名称可能相同，请核对本车适配器地址。",
+    known: "只找到了已注册的扫描仪。",
     empty: "未找到扫描仪。请启动车辆，断开其他 OBD 应用并重新搜索。",
     confirm: "要注册此扫描仪吗？", replace: "要将原扫描仪换成此设备吗？", remove: "取消注册并停止自动连接吗？",
     registered: "已验证并注册扫描仪。", reconnected: "扫描仪响应正常。使用 OBD 功能时会保持连接。",
@@ -216,7 +219,7 @@ export function mountObdDevices(parent, language) {
       choice = candidates = null;
       if (operation === "scan") {
         candidates = result.devices.filter(item => item.address !== address());
-        if (!candidates.length) message("empty");
+        if (!candidates.length) message(result.devices.length ? "known" : "empty");
       } else {
         message({ register: "registered", forget: "forgotten", reconnect: "reconnected" }[operation]);
         status = { ...status, registered: operation === "register" ? device : operation === "forget" ? null : status.registered,

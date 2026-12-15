@@ -307,7 +307,19 @@ class Bluez:
     return {'adapters': adapters, 'devices': devices, 'pair': self.pair, 'prompt': self.prompt,
             'visible': self.visible_left()}
 
-  async def scan(self, duration=30):
+  async def scan_snapshot(self, duration):
+    """Capture RSSI before stopping our scan. Leave an existing Tools scan alone."""
+    if self.scan_task and not self.scan_task.done():
+      raise BlockingIOError("discovery already in progress")
+    path = await self.adapter_path()
+    await self.call(path, ADAPTER, 'StartDiscovery')
+    try:
+      await asyncio.sleep(duration)
+      return await self.snapshot()
+    finally:
+      await self.call(path, ADAPTER, 'StopDiscovery')
+
+  async def scan(self):
     if self.scan_task and not self.scan_task.done():
       return
     path = await self.adapter_path()
@@ -315,7 +327,7 @@ class Bluez:
 
     async def stop():
       try:
-        await asyncio.sleep(duration)
+        await asyncio.sleep(30)
       finally:
         with suppress(Exception):
           await self.call(path, ADAPTER, 'StopDiscovery')
