@@ -11,6 +11,20 @@ import pytest
 from openpilot.system.ui.lib.tests.test_raylib_text import UI_DIR, load_definitions
 
 
+def test_coverage_uses_one_bit_per_codepoint_and_handles_supplementary_characters():
+  from openpilot.system.ui.lib.glyph_coverage import GlyphCoverage
+  coverage = GlyphCoverage()
+  for cp in (-1, 0x110000):
+    coverage.add(cp)
+  assert not coverage and coverage.supports("\t\r\n")
+  for cp in range(0xac00, 0xd7a4):
+    coverage.add(cp)
+  assert len(coverage) <= 8192 and coverage.supports("가한글힣")
+  assert not coverage.supports("ㄱ") and not coverage.supports("🎧")
+  coverage.add(ord("🎧"))
+  assert coverage.supports("한🎧") and not coverage.supports("🎨")
+
+
 def application_scope(big=False, font_dir=Path("/nonexistent/fonts")):
   # pyray's Font is a constructor function, not a class: annotations like `rl.Font | None` must fail here as on the device
   scope = {"BIG_UI": big, "StrEnum": StrEnum, "rl": SimpleNamespace(Font=lambda *a: None), "Path": Path,

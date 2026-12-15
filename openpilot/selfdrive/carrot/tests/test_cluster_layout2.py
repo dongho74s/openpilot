@@ -1066,6 +1066,37 @@ def test_a_sprite_atlas_too_big_for_one_texture_says_so():
     D.sprite_atlas_layout([(3000, 3000)] * 4, max_side=4096)
 
 
+def test_grey_atlas_preserves_colours_on_promotion():
+  import numpy as np
+  import cluster_layout2_draw as draw
+  atlas = np.zeros((4, 8, 2), dtype=np.uint8)
+  grey = np.array([[[11, 11, 11, 0], [80, 80, 80, 161]]], dtype=np.uint8)
+  assert draw._atlas_copy(atlas, grey, 1, 2) is atlas
+  np.testing.assert_array_equal(atlas[2, 1:3], [[11, 0], [80, 161]])
+  colour = np.array([[[40, 50, 60, 0], [44, 55, 66, 255]]], dtype=np.uint8)
+  promoted = draw._atlas_copy(atlas, colour, 2, 1)
+  assert promoted.shape == (4, 8, 4)
+  np.testing.assert_array_equal(promoted[1:2, 2:4], colour)
+  np.testing.assert_array_equal(promoted[2:3, 1:3], grey)
+  assert not promoted[0].any()
+
+
+def test_cluster_glyphs_leave_default_alone_and_release_owned_pixels_once(monkeypatch):
+  import cluster_layout2_draw as draw
+  ns = types.SimpleNamespace
+  released = []
+  font = ns(texture=ns(id=1), glyphCount=2, glyphs=[ns(image=ns(data=i, width=7, height=9)) for i in (123, None)])
+  monkeypatch.setattr(draw, "rl", ns(ffi=ns(NULL=None), unload_image=lambda img: released.append(img.data),
+                                     get_font_default=lambda: ns(texture=ns(id=1))))
+  draw.release_cluster_glyphs(font)
+  assert not released
+  font.texture.id = 2
+  draw.release_cluster_glyphs(font)
+  draw.release_cluster_glyphs(font)
+  assert released == [123]
+  assert font.glyphs[0].image.data is None and font.glyphs[0].image.width == 0
+
+
 @pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
 def test_vehicle_sprites_are_one_atlas_per_kind_holding_every_picture_byte_for_byte(renderer_class):
   """The atlas copies each picture exactly (the colour under transparent pixels too, which bilinear filtering at a
@@ -1073,6 +1104,8 @@ def test_vehicle_sprites_are_one_atlas_per_kind_holding_every_picture_byte_for_b
   import numpy as np
   import pyray as rl
   def pixels(image):
+    if image.format != rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8:
+      rl.image_format(rl.ffi.addressof(image), rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
     data = np.frombuffer(rl.ffi.buffer(image.data, image.width * image.height * 4), np.uint8)
     out = data.reshape(image.height, image.width, 4).copy()
     rl.unload_image(image)

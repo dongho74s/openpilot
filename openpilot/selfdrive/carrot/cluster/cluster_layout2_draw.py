@@ -7,6 +7,7 @@ screen-space cross product), so back-face culling on the comma GPU cannot drop t
 from __future__ import annotations
 
 import math
+import sys
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -59,6 +60,28 @@ SPRITE_ATLAS_MAX_SIDE = 4096
 _RL_RAW = getattr(rl, "rl", None)
 _COLOR4UB = getattr(_RL_RAW, "rlColor4ub", None) or rl.rl_color4ub
 _VERTEX2F = getattr(_RL_RAW, "rlVertex2f", None) or rl.rl_vertex2f
+
+
+def release_cluster_glyphs(font):
+  """Keep metrics and the uploaded atlas. The cluster uses texture-based text drawing."""
+  if not getattr(font, "glyphCount", 0) or font.texture.id == rl.get_font_default().texture.id:
+    return
+  for i in range(font.glyphCount):
+    image = font.glyphs[i].image
+    if image.data != rl.ffi.NULL:
+      rl.unload_image(image)
+      image.data = rl.ffi.NULL
+      image.width = image.height = 0
+
+
+def _trim_atlas_heap():
+  """Return temporary PNG and packing buffers once, outside the steady-state frame loop."""
+  if sys.platform == "linux":
+    import ctypes
+    try:
+      ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError):
+      pass
 
 
 def _draw_quad(texture, src, corners, color) -> None:
@@ -182,6 +205,7 @@ class Layout2DrawMixin:
       if font.texture.id <= 0:
         rl.unload_font(font)
         return self._ambient_font(weight)
+      release_cluster_glyphs(font)
       rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     except Exception as exc:
       print(f"Layout 2 font load failed for {path.name}: {exc}")
@@ -742,6 +766,7 @@ class Layout2DrawMixin:
       textures.update(loaded)
       kinds[L2.EGO_SPRITE_KIND] = frames
     self.__dict__["_l2_sprites"] = (kinds, textures)
+    _trim_atlas_heap()
     return self.__dict__["_l2_sprites"]
 
   def _close_layout2_sprites(self) -> None:
@@ -1349,13 +1374,37 @@ def _l2_pixels(image) -> np.ndarray:
     image.height, image.width, 4)
 
 
+def _atlas_copy(atlas, pixels, x, y):
+  """Store grey and alpha losslessly. Promote the whole atlas if any pixel carries colour."""
+  h, w = pixels.shape[:2]
+  if atlas.shape[2] == 2:
+    grey = pixels[:, :, 0]
+    if np.array_equal(grey, pixels[:, :, 1]) and np.array_equal(grey, pixels[:, :, 2]):
+      atlas[y:y+h, x:x+w] = pixels[:, :, ::3]
+      return atlas
+    rgba = np.empty((*atlas.shape[:2], 4), dtype=np.uint8)
+    rgba[:, :, :3] = atlas[:, :, :1]
+    rgba[:, :, 3] = atlas[:, :, 1]
+    atlas = rgba
+  atlas[y:y+h, x:x+w] = pixels
+  return atlas
+
+
+def _upload_atlas(pixels):
+  height, width, channels = pixels.shape
+  fmt = (rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA if channels == 2 else
+         rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+  # NumPy owns this buffer. Raylib copies it synchronously into the texture.
+  data = rl.ffi.from_buffer(pixels)
+  image = rl.Image(rl.ffi.cast("void *", data), width, height, 1, fmt)
+  return rl.load_texture_from_image(image)
+
+
 def _l2_sprite_atlas(frames, *, lamps_required: bool = True):
   """({name: (body, lamp or None, (x, y, w, h) of the lit box in the frame)}, texture): the named frames and their
   lamp masks (cut to their lit pixels) in one mipmapped texture, laid out by sprite_atlas_layout and copied in byte
   for byte (the colour under transparent pixels too, which bilinear filtering at a silhouette's edge reads).
-  One texture per kind, not one per picture: this GPU allocates every mip level of a texture on its own, each
-  rounded up to a power of two below 256 KB, so the 546 pictures took 129 MB where their pixels are 38 MB (comma 4,
-  2026-12-12), the most of the HUD's GPU memory; a 2048 px texture with its mips takes 1.4x its pixels."""
+  Each vehicle kind shares one mipmapped texture."""
   # Body dimensions are already known. Decode only one body at a time while
   # filling the atlas, instead of retaining a second complete set of pixels.
   names = []
@@ -1383,21 +1432,17 @@ def _l2_sprite_atlas(frames, *, lamps_required: bool = True):
       sizes[(name, True)] = (lamp.width, lamp.height)
     keys = list(sizes)
     width, height, places = sprite_atlas_layout(list(sizes.values()))
-    atlas = rl.gen_image_color(width, height, rl.Color(0, 0, 0, 0))
-    try:
-      pixels = _l2_pixels(atlas)
-      for key, (x, y) in zip(keys, places, strict=True):
-        name, is_lamp = key
-        image = images.pop(key) if is_lamp else _l2_rgba_image(L2.SPRITE_DIR / f"{name}.png")
-        try:
-          if (image.width, image.height) != sizes[key]:
-            raise RuntimeError(f"{name} dimensions disagree with sprite metadata")
-          pixels[y:y + image.height, x:x + image.width] = _l2_pixels(image)
-        finally:
-          rl.unload_image(image)
-      texture = rl.load_texture_from_image(atlas)
-    finally:
-      rl.unload_image(atlas)
+    pixels = np.zeros((height, width, 4 if names[0] == L2.EGO_SPRITE_NAME else 2), dtype=np.uint8)
+    for key, (x, y) in zip(keys, places, strict=True):
+      name, is_lamp = key
+      image = images.pop(key) if is_lamp else _l2_rgba_image(L2.SPRITE_DIR / f"{name}.png")
+      try:
+        if (image.width, image.height) != sizes[key]:
+          raise RuntimeError(f"{name} dimensions disagree with sprite metadata")
+        pixels = _atlas_copy(pixels, _l2_pixels(image), x, y)
+      finally:
+        rl.unload_image(image)
+    texture = _upload_atlas(pixels)
   finally:
     for image in images.values():
       rl.unload_image(image)

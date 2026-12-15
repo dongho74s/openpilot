@@ -13,12 +13,12 @@ import pyray as rl
 try:
   import cluster_layout2 as L2
   import cluster_layout3 as L3
-  from cluster_layout2_draw import _emit_tri
+  from cluster_layout2_draw import _emit_tri, release_cluster_glyphs
   from cluster_models import ClusterUiState
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
   from openpilot.selfdrive.carrot.cluster import cluster_layout3 as L3
-  from openpilot.selfdrive.carrot.cluster.cluster_layout2_draw import _emit_tri
+  from openpilot.selfdrive.carrot.cluster.cluster_layout2_draw import _emit_tri, release_cluster_glyphs
   from openpilot.selfdrive.carrot.cluster.cluster_models import ClusterUiState
 
 WANTED_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts" / "wanted"
@@ -74,6 +74,7 @@ class Layout3DrawMixin:
       if font.texture.id <= 0:
         rl.unload_font(font)
         return self._l2_font("medium", text)
+      release_cluster_glyphs(font)
       rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     except Exception as exc:
       print(f"Layout 3 font load failed for {file_name}: {exc}")

@@ -80,7 +80,7 @@ from cluster_config import (
     normalize_cluster_panel_layout,
     normalize_cluster_theme_mode,
 )
-from cluster_layout2_draw import Layout2DrawMixin
+from cluster_layout2_draw import Layout2DrawMixin, release_cluster_glyphs
 from cluster_layout3_draw import Layout3DrawMixin
 from cluster_models import (
     ClusterAlert,
@@ -3193,6 +3193,7 @@ class ClusterUiRenderer(Layout3DrawMixin, Layout2DrawMixin):
                     rl.set_trace_log_level(rl.TraceLogLevel.LOG_WARNING)
                     if font.texture.id > 0:
                         rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+                        release_cluster_glyphs(font)
                         self._owns_font = True
                         return font
                 except Exception as exc:
@@ -3214,6 +3215,7 @@ class ClusterUiRenderer(Layout3DrawMixin, Layout2DrawMixin):
                 rl.set_trace_log_level(rl.TraceLogLevel.LOG_WARNING)
                 if font.texture.id > 0:
                     rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+                    release_cluster_glyphs(font)
                     self._owns_korean_font = True
                     self._korean_codepoints = frozenset(codepoints)
                     return font
@@ -8620,6 +8622,7 @@ class ClusterUiRenderer(Layout3DrawMixin, Layout2DrawMixin):
             if font.texture.id <= 0:
                 rl.unload_font(font)
                 return None
+            release_cluster_glyphs(font)
             self._ambient_fonts[name] = font
             self._owned_ambient_fonts.add(name)
             rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
@@ -8679,6 +8682,7 @@ class ClusterUiRenderer(Layout3DrawMixin, Layout2DrawMixin):
                 rl.unload_font(font)
                 self._phone_media_unicode_codepoints = codepoints
                 return None
+            release_cluster_glyphs(font)
             self._phone_media_unicode_font = font
             self._phone_media_unicode_codepoints = codepoints
             self._text_measure_cache.clear()
