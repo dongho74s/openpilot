@@ -4,7 +4,7 @@ const EN = {
   help: "Choose the model the eGPU runs. Jetson keeps using N16 regardless of this choice. The choice applies from the next reboot. Reboot comma while parked with ignition off and internet available; a model used for the first time is downloaded.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
   current: "This boot", next: "Next boot", saved: "Saved. Reboot comma to apply.", select: "Select model",
-  noo: "Navigation input", no_noo: "No navigation input", shared: "N16 uses navigation route inputs. Flip Flop, Light speed and Light speed 2 do not.",
+  noo: "Navigation input", no_noo: "No navigation input", shared: "Only N16 uses navigation route inputs. The other models do not.",
 };
 function t(key) { return typeof getUIText === "function" ? getUIText(`model_library_${key}`, EN[key]) : EN[key]; }
 function text(tag, value) { const e = document.createElement(tag); e.textContent = value; return e; }

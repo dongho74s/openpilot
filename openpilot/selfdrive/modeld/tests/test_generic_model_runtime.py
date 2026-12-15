@@ -68,10 +68,12 @@ def test_generic_dispatch_uploads_warps_and_feeds_back_state(monkeypatch):
   runtime.host, runtime.frames, runtime.transforms = object(), object(), object()
   runtime.device_buffer = SimpleNamespace(copy_from=lambda host: calls.append(('upload', host)))
   runtime.copy_inputs = lambda: runtime.device_buffer.copy_from(runtime.host)
-  state = np.zeros(1)
+  # Recurrent state is double-buffered: next_state is its own buffer, swapped in after each call.
+  state, next_state = np.zeros(1), np.zeros(1)
+  runtime.state_pairs = {'state': 'next_state'}
   runtime.queues = {'state': state}
   result = np.array([[1, 2]], np.float32)
-  runtime.outputs = {'next_state': state, 'outputs': SimpleNamespace(numpy=lambda: result)}
+  runtime.outputs = {'next_state': next_state, 'outputs': SimpleNamespace(numpy=lambda: result)}
   runtime.copy_outputs = lambda: runtime.outputs['outputs']
   def warp(**inputs):
     assert inputs == {'input_frame': runtime.frames, 'M_inv': runtime.transforms}
@@ -79,15 +81,16 @@ def test_generic_dispatch_uploads_warps_and_feeds_back_state(monkeypatch):
     return 'warped image'
   def run(output_buffers, **inputs):
     assert inputs['new_img'] == 'warped image'
-    assert output_buffers['next_state'] is inputs['state']
-    state[:] += 1
+    assert output_buffers['next_state'] is not inputs['state']
+    output_buffers['next_state'][:] = inputs['state'] + 1
     calls.append(('model',))
   runtime.run_warp, runtime.run_model = warp, run
   np.testing.assert_array_equal(runtime.run(), [1, 2])
   assert runtime.last_timings['input_upload_ms'] == pytest.approx(10)
   assert runtime.last_timings['output_read_ms'] == pytest.approx(40)
+  assert runtime.queues['state'] is next_state and next_state[0] == 1
   runtime.run()
-  assert state[0] == 2
+  assert runtime.queues['state'] is state and state[0] == 2
   assert [call[0] for call in calls] == ['upload', 'warp', 'model'] * 2
   assert stages == ['input_upload', 'warp', 'model_call', 'output_read'] * 2
   assert runtime.last_timings == pytest.approx({

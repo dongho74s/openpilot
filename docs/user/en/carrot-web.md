@@ -285,13 +285,17 @@ The **Tools → Tuning from the last drive card** shows a steering-tuning sugges
 
 ### Choosing the eGPU driving model
 
-**Tools → eGPU driving model** picks the model the eGPU runs: N16 Nav (default, uses navigation route inputs), Flip Flop, Light speed or Light speed 2.
+**Tools → eGPU driving model** picks the model the eGPU runs: N16 Nav (default, uses navigation route inputs), Flip Flop, Light speed, Light speed 2,
+Fairy Tale, e0623b24, Mountain Dew, Train Track, Springbock, Impala or Warthog.
 The choice applies from the next reboot. Reboot the comma while parked with ignition off and internet available; it downloads and verifies the model,
 then runs it on the eGPU without internet. Jetson (N16) is separate and not affected. Without a ready eGPU the internal model drives.
 
 - Hardware: AMD RX 9060 / 9060 XT (gfx1200), an ASM2464 USB bridge with tinygrad firmware (USB ID `ADD1:0001` or `3801:0001`), a 5 Gbps or faster link, separate 12 V GPU power, AGNOS 19.8-carrot-bt1.
 - Jetson and eGPU cannot share the USB port at the same time.
 - eGPU files of the retired MD v3 are removed while offroad (a running or selected model is never removed).
+- The seven models from Fairy Tale to Warthog are comma's eGPU builds, downloaded from GitHub releases (`github.com/leehyuk1108/carrotpilot`)
+  instead of the original model server. The first download needs `github.com` and `release-assets.githubusercontent.com`. Each model has a pinned
+  tinygrad runtime and is not installed with any other. These models are eGPU only; they do not run on the Jetson.
 
 ### Jetson connection, IP and temperature
 

@@ -187,7 +187,7 @@ window.CarrotTranslations.register("zh", {
     model_library_select: "选择模型",
     model_library_noo: "支持导航输入",
     model_library_no_noo: "不支持导航输入",
-    model_library_shared: "N16 使用导航路线输入。Flip Flop、Light speed、Light speed 2 不使用。",
+    model_library_shared: "只有 N16 使用导航路线输入，其他模型不使用。",
     egpu_model_title: "eGPU 大模型",
     egpu_model_checking: "正在检查模型",
     egpu_model_downloading: "正在下载",

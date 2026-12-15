@@ -214,7 +214,7 @@ window.CarrotTranslations.register("en", {
     model_library_select: "Select model",
     model_library_noo: "Navigation input",
     model_library_no_noo: "No navigation input",
-    model_library_shared: "N16 uses navigation route inputs. Flip Flop, Light speed and Light speed 2 do not.",
+    model_library_shared: "Only N16 uses navigation route inputs. The other models do not.",
     egpu_model_recovering: "eGPU reconnecting",
     egpu_model_recovering_detail: "The internal model remains in use while eGPU recovery is attempted, up to three times.",
     egpu_model_recovery_ready: "eGPU READY",

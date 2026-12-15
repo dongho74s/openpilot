@@ -214,7 +214,7 @@ window.CarrotTranslations.register("ko", {
     model_library_select: "모델 선택",
     model_library_noo: "내비 입력 지원",
     model_library_no_noo: "내비 입력 미지원",
-    model_library_shared: "N16은 내비 경로 입력을 씁니다. Flip Flop, Light speed, Light speed 2는 쓰지 않습니다.",
+    model_library_shared: "내비 경로 입력은 N16만 씁니다. 다른 모델은 쓰지 않습니다.",
     egpu_model_recovering: "eGPU 재연결 시도 중",
     egpu_model_recovering_detail: "내부 모델을 계속 사용하면서 eGPU 복구를 최대 3회 시도합니다.",
     egpu_model_recovery_ready: "eGPU READY · 전환 대기",
