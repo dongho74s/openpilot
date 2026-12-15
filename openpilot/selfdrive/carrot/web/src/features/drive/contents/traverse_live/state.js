@@ -6,6 +6,7 @@ const GEAR = { park: 'P', drive: 'D', reverse: 'R', neutral: 'N', sport: 'D', lo
 
 // The comma forwards CAN in 100 ms batches: a frame can be up to one batch older when it is drawn than on the car.
 const CAN_BATCH_SLACK = 0.12;
+export const NAVI_FRESH_S = 4; // local receive times, shared by the route and the phone's instruction
 
 function modelLead(l) {
   const x = Number(l?.x?.[0]), y = Number(l?.y?.[0]), v = Number(l?.v?.[0]), prob = Number(l?.prob);
@@ -20,6 +21,7 @@ export class LiveState {
     this.can = new Map();                 // (bus << 16 | addr) -> { t, d }
     this.turnSeen = [0, -99];             // [code, t] last 0x427 turn code >= 2
     this.dist = 0; this.lastT = null;
+    this.maneuver = null;
     this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99 };
   }
   onCarState(c, t) {
@@ -52,10 +54,36 @@ export class LiveState {
   }
   onCarControl(c) { if (c) this.cc = { lat: !!c.latActive, lon: !!c.longActive }; }
   // navigation (next turn, road speed limit, arrival); only the pretty mode draws it.
-  // carrotNavi: the Carrot Navi receiver (navigation apps without Navdy, TMAP Bridge relaying Android Auto), preferred;
-  // carrotMan: the fallback (Navdy, or an app posting to carrot_man with network input selected)
-  onCarrotNavi(c, t) { if (c) { this.cn = c; this.rx.carrotNavi = t; } }
-  onCarrotMan(c, t) { if (c) { this.cm = c; this.rx.carrotMan = t; } }
+  onCarrotNavi(c, t) { this.cn = c; this.rx.carrotNavi = c ? t : -99; }
+  onCarrotMan(c, t) {
+    if (!c) return;
+    const prev = this.cm;
+    if (prev && (prev.externalNavigationSource !== c.externalNavigationSource || prev.nTBTTurnType !== c.nTBTTurnType ||
+        prev.szTBTMainText !== c.szTBTMainText || t - this.rx.carrotMan >= NAVI_FRESH_S ||
+        !(c.externalNavigationActive || c.activeCarrot >= 2))) {
+      this.maneuver = null;
+    }
+    this.cm = c; this.rx.carrotMan = t;
+  }
+  onNavInstructionCarrot(c, t) {
+    const raw = c?.maneuverDistance;
+    if (!Number.isFinite(raw) || raw <= 0) { this.maneuver = null; return; }
+    const m = this.maneuver;
+    // carrot_serv republishes a distance many times between phone updates. Repeats are heartbeats,
+    // not a new starting distance. Match the external HUD's PhoneManeuverDistance.
+    if (!m || m.raw !== raw || t - m.received >= NAVI_FRESH_S) {
+      this.maneuver = { raw, received: t, last: t, driven: 0 };
+    } else m.received = t;
+  }
+  phoneManeuverDistance(t) {
+    const m = this.maneuver;
+    if (!m || t - m.received >= NAVI_FRESH_S) return 0;
+    if (t - this.rx.raw < 0.5 && Number.isFinite(this.cs.v)) {
+      m.driven += Math.max(0, this.cs.v) * Math.min(0.5, Math.max(0, t - m.last));
+    }
+    m.last = t;
+    return Math.max(0, Math.round(m.raw - m.driven));
+  }
   onRadar(r) {
     const l = r?.leadOne;
     this.rs = l ? { st: !!l.status, d: l.dRel ?? 0, vr: l.vRel ?? 0, vl: Number.isFinite(l.vLead) ? l.vLead : null, radar: !!l.radar,

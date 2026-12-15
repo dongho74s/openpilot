@@ -1,7 +1,7 @@
 // Pretty mode (이쁘니 모드): the external HUD's layout 2 (speed, road scene with the Navdy cars, navigation or trip
 // card) drawn with Canvas 2D by the viewing device, from the same /ws/viz stream as the 3D view. The comma only streams
 // data; nothing is rendered there. Drawing follows cluster_layout2_draw.py; geometry and text live in pretty_model.js.
-import { LiveState, detections, laneTypes } from './state.js';
+import { LiveState, NAVI_FRESH_S, detections, laneTypes } from './state.js';
 import { LaneFilter } from './lanes.js';
 import { BSM_ADDR, BSM_BUS, BsmCars, sideLaneY, withHistory } from './bsm_cars.js';
 import { TraverseLiveLink } from './link.js';
@@ -79,7 +79,6 @@ function writeJson(target, key, value) {
 
 // ---------- live state -> smoother input ----------
 const LANE_PROB_MIN = 0.4;
-const NAVI_FRESH_S = 4.0;   // carrotNavi comes once a second, carrotMan twice; older than this is gone
 function modelLine(xy) {
   if (!xy || !xy[0] || !xy[1]) return [];
   const out = [];
@@ -182,25 +181,17 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     }
     if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
   }
-  // Carrot Navi first (navigation apps without Navdy, TMAP Bridge relaying Android Auto); carrotMan when it has
-  // nothing (Navdy, or an app posting to carrot_man's 7713 with network input selected)
-  const cn = st.cn && t - st.rx.carrotNavi < NAVI_FRESH_S ? st.cn : null;
-  input.guidance = M.guidanceFromCarrotNavi(cn);
-  const naviLimit = M.roadLimitFromCarrotNavi(cn);
-  const cm = st.cm;
-  if (cm && t - st.rx.carrotMan < NAVI_FRESH_S) {
-    const active = !!cm.externalNavigationActive || Number(cm.activeCarrot) >= 2;
-    const dist = Math.trunc(Number(cm.xDistToTurn) || 0);
-    if (!input.guidance && active && dist > 0) {
-      input.guidance = { turnDistance: dist, turnInfo: Math.trunc(Number(cm.xTurnInfo) || -1), mainText: String(cm.szTBTMainText || '').trim(),
-        goalDistance: Math.max(0, Math.trunc(Number(cm.nGoPosDist) || 0)), goalTime: Math.max(0, Math.trunc(Number(cm.nGoPosTime) || 0)),
-        source: String(cm.externalNavigationSource || '').trim().toLowerCase() };
-    }
-    const limit = Number(cm.nRoadLimitSpeed);
-    input.limitKph = limit > 0 && limit < 200 ? Math.round(limit) : null;
-  }
-  if (naviLimit !== null) input.limitKph = naviLimit;
-  input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? (cm && t - st.rx.carrotMan < NAVI_FRESH_S ? M.cameraLimitFromCarrotMan(cm) : null);
+  // 'navdy' includes direct phone input. The separate network receiver can still publish an older route
+  // in that mode. Keep the source selection even when its guidance expires or the driver ends the route.
+  const direct = st.cm?.externalNavigationSource === 'navdy';
+  const cn = !direct && t - st.rx.carrotNavi < NAVI_FRESH_S ? st.cn : null;
+  const cm = t - st.rx.carrotMan < NAVI_FRESH_S ? st.cm : null;
+  const guidance = M.guidanceFromCarrotMan(cm, st.phoneManeuverDistance(t));
+  // Prefer the HUD's actively selected route. Older network publishers can supply carrotNavi alone.
+  input.guidance = cm?.externalNavigationActive && guidance ? guidance : M.guidanceFromCarrotNavi(cn) ?? guidance;
+  const limit = Number(cm?.nRoadLimitSpeed);
+  input.limitKph = M.roadLimitFromCarrotNavi(cn) ?? (limit > 0 && limit < 200 ? Math.round(limit) : null);
+  input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? M.cameraLimitFromCarrotMan(cm);
   input.nowMs = nowMs;
   return input;
 }
@@ -1542,6 +1533,7 @@ export function createPrettyView(options = {}) {
       else if (svc === 'radarState') st.onRadar(d);
       else if (svc === 'carrotMan') st.onCarrotMan(d, t);
       else if (svc === 'carrotNavi') st.onCarrotNavi(d, t);
+      else if (svc === 'navInstructionCarrot') st.onNavInstructionCarrot(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },
@@ -1691,7 +1683,7 @@ export function createPrettyView(options = {}) {
     const t = performance.now() / 1000;
     return Object.freeze({
       mode: 'pretty', running, destroyed, socket: { ...link.stat }, legacy: link.legacy, bytes: link.bytes,
-      receiving: t - st.rx.model < 1.5, canReceiving: t - st.rx.can < 1.5, carrotMan: t - st.rx.carrotMan < 4,
+      receiving: t - st.rx.model < 1.5, canReceiving: t - st.rx.can < 1.5, carrotMan: t - st.rx.carrotMan < NAVI_FRESH_S,
       carrotNavi: t - st.rx.carrotNavi < NAVI_FRESH_S,
       fps: Math.round(fps), size: { ...size }, layout: renderer.layout.kind, dark: isDark(), sprites: !!renderer.sprites,
       cars: lastView ? lastView.cars.length : 0, lanes: lastView ? lastView.lanes.length : 0,

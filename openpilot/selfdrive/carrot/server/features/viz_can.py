@@ -4,7 +4,7 @@
              [len(name)][name utf-8][payload]
              - cereal services as raw Event capnp, read from conflated sockets once per 100 ms tick
                (carState/modelV2/radarState 10 Hz, carControl 5 Hz, selfdriveState 2.5 Hz, carrotMan 2 Hz,
-               carrotNavi 1 Hz; the app smooths lanes).
+               navInstructionCarrot 2 Hz and carrotNavi 1 Hz for navigation clients; the app smooths lanes).
              - name "vizCan": the CAN batch below.
 /ws/viz_can  the CAN batch alone.
 
@@ -45,10 +45,11 @@ IDLE_AFTER_S = 2.0
 #   carrotNavi  the Carrot Navi receiver (navigation apps without Navdy sending V2, TMAP Bridge relaying Android Auto).
 #               Every message carries the whole route polyline (up to 4,096 points, ~64 KB), so once a second, and
 #               only to clients that ask for it with /ws/viz?navi=1 (the pretty mode; not the 3D view or the phone app).
-#   carrotMan   the fallback (Navdy, or a navigation app posting to carrot_man's 7713 with network input selected).
+#   carrotMan and navInstructionCarrot are published together. The latter carries the phone's distance even
+#   when the turn type has no xDistToTurn. Only the pretty view needs this extra message.
 SERVICE_INTERVALS = {'carState': 0.1, 'modelV2': 0.1, 'radarState': 0.1, 'carControl': 0.2, 'selfdriveState': 0.4,
-                     'carrotMan': 0.5, 'carrotNavi': 1.0}
-OPT_IN_SERVICES = frozenset({'carrotNavi'})
+                     'carrotMan': 0.5, 'navInstructionCarrot': 0.5, 'carrotNavi': 1.0}
+OPT_IN_SERVICES = frozenset({'carrotNavi', 'navInstructionCarrot'})
 VIZ_KINDS = ('viz', 'viz+navi')
 CAN_NAME = 'vizCan'
 MAX_FRAMES = 4000
@@ -229,7 +230,7 @@ class VizHub:
   """One poll loop shared by all live-view clients; it exists only while a client is connected."""
 
   def __init__(self, messaging: Any = None, log_module: Any = None) -> None:
-    # ws -> 'viz' (services + CAN) | 'viz+navi' (the same plus carrotNavi) | 'can' (CAN batch only)
+    # ws -> 'viz' (services + CAN) | 'viz+navi' (also OPT_IN_SERVICES) | 'can' (CAN batch only)
     self.clients: dict[Any, str] = {}
     self.task: asyncio.Task | None = None
     self._messaging, self._log = messaging, log_module

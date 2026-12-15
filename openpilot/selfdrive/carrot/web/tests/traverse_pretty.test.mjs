@@ -220,7 +220,7 @@ test("pretty mode starts from the vision start screen like the 3D view, with its
   // only a view that draws the route asks for carrotNavi (it carries the whole polyline); the 3D view does not
   const pretty = new TraverseLiveLink({}, { navi: true }), plain = new TraverseLiveLink({});
   assert.deepEqual([pretty.path("viz"), plain.path("viz")], ["/ws/viz?navi=1", "/ws/viz"]);
-  assert.ok(pretty.path("raw").endsWith(",carrotMan,carrotNavi") && plain.path("raw").endsWith(",carrotMan"));
+  assert.ok(pretty.path("raw").endsWith(",carrotMan,carrotNavi,navInstructionCarrot") && plain.path("raw").endsWith(",carrotMan"));
   assert.equal(resolveTraversePrettyBundleUrl({}), "/js/generated/traverse-pretty.js");
   assert.equal(resolveTraversePrettyBundleUrl({ CarrotAssetUrl: { resolve: (id) => `/x/${id}` } }), `/x/${TRAVERSE_PRETTY_BUNDLE_ID}`);
   const calls = [];
@@ -603,4 +603,92 @@ test("radar-only targets are marked unconfirmed, camera objects confirmed", () =
   const cars = prettyInput(st, t + 0.05, [], 0).cars;
   assert.equal(cars.find((c) => c.key === "r12")?.confirmed, false);
   assert.equal(cars.find((c) => c.key === "v5")?.confirmed, true);
+});
+
+const directTurn = { activeCarrot: 2, externalNavigationActive: true, externalNavigationSource: "navdy",
+  xTurnInfo: -1, nTBTTurnType: 18, xDistToTurn: -251, szTBTMainText: "교차로", nRoadLimitSpeed: 60 };
+const turnAt = (st, t) => prettyInput(st, t, [], 0).guidance;
+
+test("phone input follows the HUD despite intermittent unrelated network guidance, even after the route ends", () => {
+  const st = new LiveState();
+  const network = { connected: true, navigationStatus: { guidanceActive: true },
+    guidanceCurrent: { present: true, distanceM: 7200, turnType: 117, mainText: "이전 경로" },
+    speed: { roadLimitValid: true, roadLimitKph: 90, sdiPresent: true, sdiSpeedLimitKph: 90, sdiDistanceM: 50 } };
+  st.onCarrotMan(directTurn, 0);
+  st.onNavInstructionCarrot({ maneuverDistance: 7032 }, 0);
+  for (const connected of [false, true, false, true]) {
+    st.onCarrotNavi({ ...network, connected }, 0.1);
+    const { guidance, limitKph, camLimitKph } = prettyInput(st, 0.1, [], 0);
+    assert.deepEqual([guidance.turnDistance, guidance.mainText, M.turnSymbol(guidance.turnInfo), limitKph, camLimitKph],
+      [7032, "교차로", "arrow.up.right", 60, null]);
+  }
+  st.onCarrotMan({ ...directTurn, activeCarrot: 0, externalNavigationActive: false }, 0.2);
+  assert.equal(turnAt(st, 0.2), null);
+  st.onCarrotMan(directTurn, 0.3);
+  assert.equal(turnAt(st, 0.3), null, "no distance carried over from a cancelled route");
+  st.onCarrotNavi(network, 4.4);
+  assert.equal(turnAt(st, 4.4), null, "an old secondary feed cannot take over when the direct source expires");
+  st.onCarrotMan({ externalNavigationSource: "network" }, 4.5);
+  assert.equal(turnAt(st, 4.5).turnDistance, 7200, "switching the source restores network navigation");
+});
+
+test("unmapped TBT distance counts down between phone updates without jumping on heartbeat, stale speed or stalls", () => {
+  const st = new LiveState(), raw = { maneuverDistance: 300 };
+  st.onCarrotMan(directTurn, 10);
+  st.onNavInstructionCarrot(raw, 10);
+  st.onCarState({ vEgo: 20 }, 10);
+  assert.equal(turnAt(st, 10.25).turnDistance, 295);
+  st.onCarState({ vEgo: 20 }, 10.5);
+  st.onNavInstructionCarrot(raw, 10.5);
+  assert.equal(turnAt(st, 10.5).turnDistance, 290);
+  assert.equal(turnAt(st, 11.6).turnDistance, 290, "stale speed");
+  st.onCarState({ vEgo: 20 }, 12.6);
+  assert.equal(turnAt(st, 12.6).turnDistance, 280, "at most 0.5 s of movement after a stall");
+  st.onNavInstructionCarrot({ maneuverDistance: 180 }, 12.7);
+  assert.equal(turnAt(st, 12.7).turnDistance, 180);
+  st.onCarrotMan(directTurn, 16.8);
+  assert.equal(turnAt(st, 16.8), null);
+  st.onNavInstructionCarrot(raw, 16.8);
+  assert.equal(turnAt(st, 16.8).turnDistance, 300);
+  st.onCarrotMan(directTurn, 18);
+  assert.equal(turnAt(st, 21), null, "fresh carrotMan cannot renew stale phone distance");
+});
+
+test("straight and notice codes never recycle a prior turn distance, ordinary turns still use the HUD distance", () => {
+  const st = new LiveState();
+  for (const type of [11, 51, 55]) {
+    st.onCarrotMan({ ...directTurn, nTBTTurnType: type, xTurnInfo: 0, xDistToTurn: 999 }, 1);
+    assert.equal(turnAt(st, 1), null);
+    st.onNavInstructionCarrot({ maneuverDistance: 123 }, 1);
+    assert.equal(turnAt(st, 1).turnDistance, 123);
+  }
+  for (const bad of [0, -1, NaN, Infinity]) {
+    st.onNavInstructionCarrot({ maneuverDistance: bad }, 1.1);
+    assert.equal(turnAt(st, 1.1), null);
+  }
+  st.onCarrotMan({ ...directTurn, nTBTTurnType: 13, xTurnInfo: 2, xDistToTurn: 70 }, 1.2);
+  st.onNavInstructionCarrot({ maneuverDistance: 60 }, 1.2);
+  assert.equal(turnAt(st, 1.2).turnDistance, 70);
+});
+
+test("real cereal wire layout decodes the signed TBT default and drops invalid navInstructionCarrot immediately", () => {
+  // Generated from cereal.log.Event with the code 18 / 7032 m case. No road names or coordinates.
+  const cm = "AAAAACcAAAAAAAAAAgABAIBYjUkAAAAAaQAAAAAAAAAAAAAAEgAQAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP////8F////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAmC0AAEIDAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAO3///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFQAAADIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbmF2ZHkAAAA=";
+  const instruction = "AAAAABEAAAAAAAAAAgABAIBYjUkAAAAAfAAAAAAAAAAAAAAABgAHAADA20UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const st = new LiveState();
+  const link = new TraverseLiveLink({ raw: (svc, d, t) => {
+    if (svc === "carrotMan") st.onCarrotMan(d, t);
+    else st.onNavInstructionCarrot(d, t);
+  } }, { navi: true });
+  function send(svc, encoded, valid = true) {
+    const body = Buffer.from(encoded, "base64");
+    if (!valid) body[26] |= 1; // Event.valid at bit 80, wire default true
+    link.onRaw(Buffer.concat([Buffer.from([svc.length]), Buffer.from(svc), body]), 1);
+  }
+  send("carrotMan", cm);
+  send("navInstructionCarrot", instruction);
+  assert.equal(st.cm.nTBTTurnType, 18);
+  assert.equal(turnAt(st, 1).turnDistance, 7032);
+  send("navInstructionCarrot", instruction, false);
+  assert.equal(turnAt(st, 1), null);
 });

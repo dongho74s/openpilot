@@ -118,7 +118,8 @@ def test_viz_hub_multiplexes_services_and_can_at_fixed_cadence():
   # carrotNavi carries the whole route polyline: once a second, and only to a client that asked for it (?navi=1)
   navi_names = [_demux(f)[0] for f in viz_navi.sent]
   assert 'carrotNavi' not in names and SERVICE_INTERVALS['carrotNavi'] >= 1.0 and navi_names.count('carrotNavi') == 1
-  assert [n for n in navi_names if n != 'carrotNavi'] == names     # everything else the same
+  assert 'navInstructionCarrot' not in names and navi_names.count('navInstructionCarrot') == names.count('carrotMan')
+  assert [n for n in navi_names if n not in ('carrotNavi', 'navInstructionCarrot')] == names
   assert mux('carState', b'xy') == b'\x08carStatexy'
 
 
@@ -169,3 +170,6 @@ def test_ws_viz_sends_carrot_navi_only_when_asked():
   plain_hello, plain, navi_hello, navi = asyncio.run(run())
   assert 'carrotNavi' not in plain_hello['services'] and 'carrotNavi' not in plain and 'carState' in plain
   assert navi_hello['services']['carrotNavi'] == SERVICE_INTERVALS['carrotNavi'] and navi.count('carrotNavi') == 1
+  assert 'navInstructionCarrot' not in plain_hello['services'] and 'navInstructionCarrot' not in plain
+  assert navi_hello['services']['navInstructionCarrot'] == SERVICE_INTERVALS['carrotMan']
+  assert navi.count('navInstructionCarrot') == navi.count('carrotMan') >= 1
