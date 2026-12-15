@@ -496,21 +496,22 @@ class ScreensDrawMixin:
                   anchor="right", spacing=-0.01)
 
   def _sc_idle(self, media) -> None:
-    """No song playing: the date, a large clock and, for a paused song, a pill naming it, centred in the song's place."""
+    """No song playing: the date on the figures' label row (and, for a paused song, a pause mark and its name beside it)
+    and a large clock under it whose baseline is level with the last figure's."""
     epoch = self._l3_epoch()
-    cx = S.IDLE_CX
-    self._sc_text(S.date_text(epoch), cx, _oy(S.BIG_TOP + S.line_h(S.BIG_LABEL_SIZE) * 0.5), S.BIG_LABEL_SIZE,
-                  S.MUTED, anchor="center")
-    ap, clock = S.ampm(epoch), S.clock12(epoch)
-    ap_w = self._sc_width(ap, S.IDLE_AMPM, "regular", -0.02)
-    clock_w = self._sc_width(clock, S.BIG_SIZE, "semibold_num", S.BIG_SPACING)
-    x = cx - (ap_w + S.IDLE_AMPM_GAP + clock_w) * 0.5
-    self._sc_base(ap, x, S.BIG_BASELINE, S.IDLE_AMPM, S.MUTED, "regular", -0.02)
-    self._sc_base(clock, x + ap_w + S.IDLE_AMPM_GAP, S.BIG_BASELINE, S.BIG_SIZE, L3.WHITE, spacing=S.BIG_SPACING)
+    x, cy = S.LEFT_X, _oy(S.FIG1_LABEL_CY)
+    x_name = x + self._sc_text(S.date_text(epoch), x, cy, S.FIG_LABEL, S.MUTED) + S.IDLE_PAUSE_GAP
     if media is not None:
       name = " · ".join(p for p in ((media.title or "").strip(), (media.artist or "").strip()) if p)
-      name = self._sc_fit(name, S.PILL_SIZE, "semibold", -0.02, S.IDLE_PILL_MAX_W)
-      self._sc_pill(cx, S.PILL_TOP, name, (255, 255, 255, 20), (255, 255, 255, 204), icon="pause", center=True)
+      if name:
+        for bx in (x_name, x_name + S.PAUSE_BAR_W + S.PAUSE_GAP):
+          self._l2_rounded(bx, cy - S.PAUSE_BAR_H * 0.5, S.PAUSE_BAR_W, S.PAUSE_BAR_H, 1.5, fill=self._sc(S.MUTED))
+        x_text = x_name + 2.0 * S.PAUSE_BAR_W + S.PAUSE_GAP + S.IDLE_NAME_GAP
+        name = self._sc_fit(name, S.FIG_LABEL, "regular", -0.02, S.IDLE_NAME_RIGHT - x_text)
+        self._sc_text(name, x_text, cy, S.FIG_LABEL, S.MUTED)
+    cx = x + S.IDLE_CLOCK_NUDGE
+    w = self._sc_base(S.clock12(epoch), cx, S.FIG2_BASELINE, S.IDLE_CLOCK_SIZE, L3.WHITE, spacing=S.IDLE_CLOCK_SPACING)
+    self._sc_base(S.ampm(epoch), cx + w + S.IDLE_AMPM_GAP, S.FIG2_BASELINE, S.IDLE_AMPM, S.MUTED, "regular", -0.02)
 
   def _sc_bg_region(self, x, y, w, h, alpha, texture) -> None:
     """The park backdrop over a box (the whole panel, or a marquee's fading end drawn back over its text)."""

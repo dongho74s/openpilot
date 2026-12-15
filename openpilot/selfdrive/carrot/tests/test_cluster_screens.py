@@ -304,3 +304,10 @@ def test_welcome_text_moves_as_one_onto_the_cards_centre_line():
     bottom = max(left_bottom, S.HELLO_S_CY + S.line_h(S.HELLO_SMALL) * 0.5)
     assert (top + bottom) / 2 + dy == pytest.approx(S.CARDS_CY)
     assert dy > 0.0   # the mock's spot rode high
+
+
+def test_idle_clock_lines_up_with_the_figures_and_keeps_the_song_name_clear_of_them():
+  """The no-song clock sits on the figures' rows (date on their label row, baseline on the lower figure's) and the
+  paused song's name stops before the figures' hairline."""
+  assert S.IDLE_CLOCK_SIZE > S.FIG_VALUE
+  assert S.LEFT_X < S.IDLE_NAME_RIGHT < S.FIGS_RIGHT - S.FIGS_W

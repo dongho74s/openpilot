@@ -208,11 +208,16 @@ FIGS_BOTTOM = FIG2_VALUE_TOP + FIG_VALUE_LH
 
 # the album art behind it all: its middle third (the mock's image is 2160 px wide behind a 720 px tall view), blurred
 # (CSS blur 70 px of 2160), brightened 1.9x and saturated 1.7x, under a left-to-right darkening
-# the park screen without a song (or with it paused): a clock centred in the song's place, over slow drifting light
-IDLE_CX = (LEFT_X + FIGS_RIGHT - FIGS_W - FIGS_PAD) * 0.5
+# the park screen without a song (or with it paused), over slow drifting light: a large clock on the left as tall as the
+# figures on the right, the date on their label row and the clock's baseline on their last one (picked 12-16 over the
+# clock centred in the song's place, which rode high and left the figures alone on the right)
+IDLE_CLOCK_SIZE, IDLE_CLOCK_SPACING = 250.0, -0.05
+IDLE_CLOCK_NUDGE = -6.0      # the big digits' side bearing, so their ink lines up with the date above
 IDLE_AMPM = 44.0
 IDLE_AMPM_GAP = 16.0
-IDLE_PILL_MAX_W = 760.0
+IDLE_PAUSE_GAP = 22.0        # date to the paused song's pause mark
+IDLE_NAME_GAP = 10.0         # pause mark to the song's name
+IDLE_NAME_RIGHT = FIGS_RIGHT - FIGS_W - 60.0   # the name stops short of the figures' hairline
 PAUSE_BAR_W, PAUSE_BAR_H, PAUSE_GAP = 5.0, 16.0, 5.0
 # (colour, alpha, rx, ry, x, x swing, x period s, y, y swing, y period s, phase): soft light drifting behind it
 AMBIENT_BLOBS = (
