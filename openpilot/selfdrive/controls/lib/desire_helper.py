@@ -3,7 +3,7 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.stock_lane_markings import UNKNOWN_LANES, stock_lane_codes
-from openpilot.selfdrive.carrot.bluetooth.model import CommandReader
+from openpilot.selfdrive.carrot.bluetooth.model import WEB_RUNTIME, CommandReader
 
 from openpilot.selfdrive.controls.lib.desire_lib.constants import (
   LaneChangeState, LaneChangeDirection, TurnDirection,
@@ -14,6 +14,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.constants import (
 from openpilot.selfdrive.controls.lib.desire_lib.side_state import SideState
 from openpilot.selfdrive.controls.lib.desire_lib.maneuver_classifier import classify_maneuver_type
 from openpilot.selfdrive.controls.lib.desire_lib.lever import LEVER_REQUEST_WAIT_S, LaneCrossing, LeverForcedTurn, LeverRequestWait, lever_maneuver
+from openpilot.selfdrive.controls.lib.desire_lib.web_lane import WebLaneRequest
 
 # Without a model-detected crossing, a lever press this early in laneChangeFinishing is still the driver
 # re-lighting the lamp of the change that just crossed, not a request for the next one.
@@ -49,6 +50,10 @@ class DesireHelper:
     self.pass_nudge = None
     self.nudged_change = False
     self.bluetooth_commands = CommandReader('lane')
+    self.web_commands = CommandReader('lane', root=WEB_RUNTIME)
+    self.web_lane = WebLaneRequest()   # a Carrot web lane-change button press (desire_lib/web_lane.py)
+    self.web_change = False            # the change under way started from it: its side stays for the counter-steer cancel
+    self.params_read = False           # no web request before the lane-change settings were read once
     self.frame = 0
 
     # FSM core
@@ -146,6 +151,7 @@ class DesireHelper:
       self.blinkerLatchedTurn = self.params.get_int("BlinkerLatchedTurn") * CV.KPH_TO_MS
       self.laneChangeLeverWait = self.params.get_bool("LaneChangeLeverWait")
       self.laneChangeBsmAbort = self.params.get_bool("LaneChangeBsmAbort")
+      self.params_read = True
 
   def _check_desire_state(self, modeldata, carstate, maneuver_type):
     desire_state = modeldata.meta.desireState
@@ -189,6 +195,43 @@ class DesireHelper:
     if counts[1] != last[1]:
       return BLINKER_RIGHT
     return BLINKER_NONE
+
+  def _drop_web_lane(self, why):
+    """End the web request. Waiting in preLaneChange on it, the FSM goes back to off so whatever asks next (the
+    driver's lever, say) starts afresh, with its own delay instead of the time this one already waited."""
+    if self.web_lane.confirmed and not self.web_change and self.lane_change_state == LaneChangeState.preLaneChange:
+      self.lane_change_state = LaneChangeState.off
+      self.lane_change_direction = LaneChangeDirection.none
+      self.prev_desire_enabled = False
+    self.web_lane.drop(why)
+
+  def _web_buttons_on(self):
+    """ObdTurnButtons, read every frame while a web request lives (a few seconds): turning it off ends the request at
+    once rather than at the next periodic read."""
+    try:
+      return bool(self.params.get_bool("ObdTurnButtons"))
+    except Exception:
+      return False
+
+  @staticmethod
+  def _against(carstate, side):
+    """The driver steers against that side (positive torque is to the left)."""
+    return bool(carstate.steeringPressed) and (
+      (carstate.steeringTorque < 0 and side == BLINKER_LEFT) or (carstate.steeringTorque > 0 and side == BLINKER_RIGHT))
+
+  @staticmethod
+  def _web_line_ok(carstate, stock_sample_fresh, blinker_state):
+    """The line to cross is known to be dashed: the car's camera (Traverse stockLaneMarkings, fresh) where it has one,
+    else the lane-line type (mod 0 or 5, as LaneLineCheck reads it). The FSM alone does not check lines with
+    LaneLineCheck 0, and the web button must never take the car over a solid line."""
+    i = 0 if blinker_state == BLINKER_LEFT else 1
+    codes = stock_lane_codes(carstate)
+    if codes is not None:
+      if not stock_sample_fresh or not carstate.canValid or getattr(carstate, "canTimeout", False):
+        return False
+      return codes[i] == 0
+    code = carstate.leftLaneLine if i == 0 else carstate.rightLaneLine
+    return int(code) % 10 in (0, 5)
 
   def _update_atc_blinker(self, carrotMan, driver_blinker_state, remote=None):
     atc_type = carrotMan.atcType
@@ -523,18 +566,51 @@ class DesireHelper:
     if self.lever_wait.update(self.laneChangeLeverWait, stalk_press, lever, driver_st, self.lane_change_state,
                               self.laneChangeDelay):
       driver_enabled = driver_changed = False  # one-touch request timed out: ignore the lamp until it goes dark
-    remote = self.bluetooth_commands.read(allowed=(lateral_active and carstate.canValid and
-      not below_lane_change_speed and not trailer_maneuver_blocked))
+    remote_allowed = lateral_active and carstate.canValid and not below_lane_change_speed and not trailer_maneuver_blocked
+    remote = self.bluetooth_commands.read(allowed=remote_allowed)
     atc_st, atc_enabled = self._update_atc_blinker(carrotMan, driver_st, remote)
+
+    # Carrot web lane-change button: only when nothing else asks for a change or a turn, and it gives way to anything
+    # that does (the driver's lever either way included: that request then starts afresh, with its own delay).
+    other_request = bool(driver_st or stalk_press or remote or atc_st or self._atc_side(carrotMan.atcType) or
+                         self.carrot_lane_change_count or self.queued_lane_change or
+                         (self.pass_nudge is not None and self.pass_nudge.pending))
+    web_allowed = (remote_allowed and self.params_read and not getattr(carstate, "canTimeout", False) and
+                   self.laneChangeNeedTorque >= 0 and not getattr(carstate, "hazardLights", False))
+    web = self.web_commands.read(allowed=(web_allowed and not other_request and not self.web_lane.active and
+                                          self.lane_change_state == LaneChangeState.off and
+                                          self.turn_direction == TurnDirection.none and self.desire_disable_count == 0))
+    if web in ('laneLeft', 'laneRight'):
+      self.web_lane.take(web, self.laneChangeDelay)
+    if self.web_lane.active:
+      if other_request:
+        self._drop_web_lane("another request")
+      elif not web_allowed:
+        self._drop_web_lane("lane changes not possible now")
+      elif self._against(carstate, self.web_lane.side):
+        self._drop_web_lane("the driver steers the other way")
+      elif not self._web_buttons_on():
+        self._drop_web_lane("the button setting was turned off")
+      elif not self.web_lane.update():
+        self._drop_web_lane(self.web_lane.why)
+    web_st = self.web_lane.side if self.web_lane.confirmed else BLINKER_NONE
+    if web_st:
+      atc_st, atc_enabled = web_st, True   # confirmed: to the FSM like an automatic request
 
     desire_enabled = driver_enabled or atc_enabled
     blinker_state = driver_st if driver_enabled else atc_st
 
     # after a BSM turn-back nothing that way (the same lamp, a lever press, ATC, a turn) starts until the request is gone
-    requested = {driver_st, stalk_press, atc_st, self._atc_side(carrotMan.atcType)}
+    requested = {driver_st, stalk_press, atc_st, self._atc_side(carrotMan.atcType), self.web_lane.side}
     if self.carrot_lane_change_count > 0:
       requested.add(self.carrot_blinker_state)
     blocked = self._bsm_abort_blocked(requested)
+    if blocked and self.web_lane.side in blocked:
+      self._drop_web_lane("blind-spot turn-back")
+      if web_st:
+        atc_st, atc_enabled, web_st = BLINKER_NONE, False, BLINKER_NONE
+        desire_enabled = driver_enabled
+        blinker_state = driver_st if driver_enabled else BLINKER_NONE
     if blocked:
       if stalk_press in blocked:
         stalk_press = BLINKER_NONE
@@ -547,13 +623,16 @@ class DesireHelper:
     nudge = 0
     if self.pass_nudge is not None:
       conflict = bool(stalk_press or atc_st or self._atc_side(carrotMan.atcType) or lever or blocked or
-                      self.queued_lane_change or self.carrot_lane_change_count)
+                      self.queued_lane_change or self.carrot_lane_change_count or self.web_lane.active)
       nudge = self.pass_nudge.update(self, carstate, modeldata, conflict, stock_sample_fresh and lateral_active)
       if self.pass_nudge.inhibit:
         desire_enabled = driver_enabled = driver_changed = atc_enabled = False
         stalk_press = BLINKER_NONE
         blinker_state = BLINKER_NONE
         self.carrot_lane_change_count = 0
+        if self.web_lane.active:
+          self._drop_web_lane("pass check")
+          web_st = BLINKER_NONE
       if nudge:
         desire_enabled, blinker_state = True, nudge
 
@@ -579,9 +658,10 @@ class DesireHelper:
 
     # auto lane change trigger (기존 로직 유지하되 side 기반)
     auto_lane_change_trigger = False
+    web_driving = bool(web_st) and not driver_enabled and blinker_state == web_st
     if desire_enabled and side is not None and not trailer_maneuver_blocked:
-      # carrot_lane_change_count>0이면 강제 허용
-      if self.carrot_lane_change_count > 0:
+      # carrot_lane_change_count>0이면 강제 허용 (웹 버튼도 같음)
+      if self.carrot_lane_change_count > 0 or web_driving:
         auto_lane_change_trigger = side.lane_change_available
       else:
         # 기존 조건: edge_available + (trigger or appeared) + not side_object_detected
@@ -637,6 +717,8 @@ class DesireHelper:
       if lever_type is not None:
         new_type = lever_type
       lever_decided_turn = lever_type == "turn"
+      if web_driving and new_type == "turn":
+        new_type = "lane_change"   # the web button asks for a lane change, never an intersection turn
 
       if trailer_maneuver_blocked and new_type in ("lane_change", "turn"):
         new_type = "none"
@@ -738,6 +820,8 @@ class DesireHelper:
                   start_gate = (stock_line == 1 and solid_line_blocked and driver_enabled and
                                 torque_applied and side_clear_without_line)
                 start_gate = start_gate and self.lane_change_delay == 0
+              if web_driving and not (self.web_lane.ready and self._web_line_ok(carstate, stock_sample_fresh, blinker_state)):
+                start_gate = False   # never over a line not known to be dashed, never without its lamp seen answered
               if start_gate and not lever_undecided:
                 if nudge:
                   # No torque override of a solid marking, radar obstacle or BSD.
@@ -825,11 +909,30 @@ class DesireHelper:
     if self.nudged_change:
       blinker_state = BLINKER_LEFT if self.lane_change_direction == LaneChangeDirection.left else BLINKER_RIGHT
 
+    # The web request is used once its change starts; the FSM leaving preLaneChange any other way (counter-steer,
+    # too slow, a turn) ends it. Its change keeps the side for the counter-steer cancel, as a nudged one does.
+    if web_st and self.web_lane.active:
+      if (self.lane_change_state == LaneChangeState.laneChangeStarting and
+          prev_lane_change_state == LaneChangeState.preLaneChange and self.turn_direction == TurnDirection.none):
+        self.web_change = True
+        self.web_lane.drop("started")
+      elif self.lane_change_state != LaneChangeState.preLaneChange:
+        self._drop_web_lane("the lane-change logic let it go")
+    if self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange):
+      self.web_change = False
+    if self.web_change and not driver_enabled and \
+       self.lane_change_direction in (LaneChangeDirection.left, LaneChangeDirection.right):
+      blinker_state = BLINKER_LEFT if self.lane_change_direction == LaneChangeDirection.left else BLINKER_RIGHT
+
     # 반대 방향 토크로 cancel (기존 유지)
     steering_pressed_cancel = carstate.steeringPressed and (
       (carstate.steeringTorque < 0 and blinker_state == BLINKER_LEFT) or
       (carstate.steeringTorque > 0 and blinker_state == BLINKER_RIGHT)
     )
+    if self.web_change and self.lane_change_direction in (LaneChangeDirection.left, LaneChangeDirection.right):
+      # a web change: against its own side, whatever the lever says now (the other way plus torque cancels it too)
+      steering_pressed_cancel = steering_pressed_cancel or self._against(
+        carstate, BLINKER_LEFT if self.lane_change_direction == LaneChangeDirection.left else BLINKER_RIGHT)
     if steering_pressed_cancel and self.lane_change_state != LaneChangeState.off:
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_state = LaneChangeState.off
@@ -851,6 +954,8 @@ class DesireHelper:
       self.queued_lane_change = BLINKER_NONE
 
     hold = self.lever_wait.update_hold(self.lane_change_state, blinker_state)
+    if self.web_lane.active:
+      hold = self.web_lane.side   # flash that side from the press on, as for a one-touch press
     if self.pass_nudge is not None and self.pass_nudge.hold:
       hold = self.pass_nudge.hold
     if self.queued_lane_change != BLINKER_NONE:

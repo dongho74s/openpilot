@@ -109,6 +109,14 @@ A fresh install starts with **Area 1 full screen** in both orientations: Area 1 
 
 Unavailable content reports waiting, recovering, unavailable, or unsupported. Changing the web layout does not change vehicle-control behavior.
 
+### Remote
+
+The remote button at the top of the drive screen's right-hand button stack (2026-12-16) opens the remote window over the screen. Press it again, the window's `×`, or `Esc` to close it. It shows in live drive only and hides in a recorded-drive replay.
+
+- The top shows the driving state now: speed (the cluster's) and gear, what openpilot does (steering and speed, steering only, speed only, on and standing by, off), the set speed, the speed limit, the lane-change phase (waiting, moving over, finishing, and its side), the turn signals (the car's lever, the side the comma flashes through the OBD dongle and the car answered, marked `(comma)`, the hazards), blind-spot cars (BSD), the battery voltage, the OBD dongle link and openpilot's alert text. It reads the drive screen's live stream, which it keeps coming while the window is open even if Carrot Vision was not started. It redraws at most five times a second, only while the window is open; a hidden browser tab stops the stream until it shows again, and leaving the Drive tab closes the window. With no new data for over 3 s it says `Updates stopped` and clears the speed, gear, steering, lane-change, turn-signal and blind-spot lines. The car's own hazards do not show in this window.
+- The bottom holds the car-control buttons: lane change (left and right) and the hazards, high-beam hold and `×5`, reverse high-beam hold and `×5`. Each shows only while its button setting under `Settings > OBD control` is on (`ObdTurnButtons`, `ObdHighBeamButton`, `ObdReverseButton`), and the window says so when all are off. What each button does is under its setting in the [settings guide](settings.md).
+- Sound, display mode and fullscreen control the screen itself, so they stay in the button stack.
+
 ### Starting and stopping a screen recording
 
 The `Record` button on the Drive page toggles the device `ScreenRecord` state.

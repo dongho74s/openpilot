@@ -179,11 +179,12 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
 def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
   # Runs onroad on a Traverse while a setting is on (and ObdControl, the master switch, is on), and afterwards until
   # the lamps it drove are confirmed handed back.
-  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TRAVERSE, TURN_PATH, control_on
+  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TRAVERSE, TURN_PATH, _param_bool, control_on
   traverse = started and getattr(CP, "carFingerprint", "") == TRAVERSE
-  wanted = traverse and control_on(params) and (any(params.get_bool(k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
+  # (_param_bool: a key newer than the Params build reads as off instead of failing manager's check)
+  wanted = traverse and control_on(params) and (any(_param_bool(params, k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
                                                           "ObdHighBeamButton", "ObdLightShow", "ObdReverseLamp",
-                                                          "ObdHighBeamLamp", "ObdReverseButton")) or
+                                                          "ObdHighBeamLamp", "ObdReverseButton", "ObdTurnButtons")) or
                          params.get_int("ObdLampTest") > 0)
   return wanted or any(os.path.isfile(p) for p in (LIT_PATH, TURN_PATH, SHOW_PATH))
 

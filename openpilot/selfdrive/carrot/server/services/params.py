@@ -464,10 +464,10 @@ def put_typed(params: "Params", key: str, value: Any, p: Optional[Dict[str, Any]
 
 INTERNAL_SESSION_PARAMS = frozenset({"DriverMonitoringSessionDisabled", "JetsonLegacyUpdatePending", fcw_warning_test.KEY})
 READ_ONLY_PARAMS: frozenset[str] = frozenset()
-# ObdLampTest / ObdLightShow / ObdReverseLamp / ObdHighBeamLamp: lamp tricks chosen on the spot; a restored backup must not light a lamp
-# on the next drive.
+# ObdLampTest / ObdLightShow / ObdReverseLamp / ObdHighBeamLamp / ObdHazardLamp: lamp tricks chosen on the spot; a restored backup must
+# not light a lamp (now or on the next drive).
 BACKUP_EXCLUDED_PARAMS = frozenset({"DriverMonitoringEnabled", "ObdLampTest", "ObdLightShow", "ObdReverseLamp",
-                                    "ObdHighBeamLamp"})
+                                    "ObdHighBeamLamp", "ObdHazardLamp"})
 
 
 def filter_param_backup_values(values: dict[str, Any]) -> dict[str, Any]:
@@ -509,8 +509,13 @@ def set_param_value(name: str, value: Any, p: Optional[Dict[str, Any]] = None) -
     raise ValueError(f"{name} is read-only")
   if name in INTERNAL_SESSION_PARAMS:
     raise ValueError(f"{name} is controlled internally")
+  # Hiding the hazard button (ObdTurnButtons, or ObdControl, the OBD master switch) puts the hazards out here and now:
+  # manager may stop obd_control before it reads the change, and the switch left on would light them again once shown.
+  hazard_off = name in ("ObdTurnButtons", "ObdControl") and not _coerce_bool(value)
   if not HAS_PARAMS:
     _mem_store[name] = str(value)
+    if hazard_off and "ObdHazardLamp" in _mem_store:
+      _mem_store["ObdHazardLamp"] = "0"
     return
   params = Params()
   try:
@@ -519,6 +524,11 @@ def set_param_value(name: str, value: Any, p: Optional[Dict[str, Any]] = None) -
     if p is None or UnknownKeyName is None or not isinstance(exc, UnknownKeyName):
       raise
     _put_unregistered_setting(params, name, value, p)
+  if hazard_off:
+    try:
+      params.put_bool("ObdHazardLamp", False)
+    except Exception:
+      pass   # a Params build without the key: no hazard switch to clear
 
   if name == "DriverMonitoringEnabled" and not _coerce_bool(value) and not params.get_bool("IsOnroad"):
     params.remove("Offroad_DriverMonitoringUncertain")

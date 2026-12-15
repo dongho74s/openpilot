@@ -90,6 +90,12 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/obd/reverse_lamp"): READ,
   ("POST", "/api/obd/reverse_lamp"): WRITE,
   ("POST", "/api/obd/reverse_lamp/blink"): WRITE,
+  # The drive screen's hazard and lane-change buttons (ObdTurnButtons): remote too (owner, 2026-12-16). A lane-change
+  # press carries its tap time and is refused when it took over 1.5 s to arrive (features/obd_turn_buttons.py); the
+  # change itself starts only once the dongle confirms the flash, under the lever's conditions.
+  ("GET", "/api/obd/hazard"): READ,
+  ("POST", "/api/obd/hazard"): WRITE,
+  ("POST", "/api/obd/lane_change"): WRITE,
   ("POST", "/remote/api/logout"): WRITE,
 }
 # Route parameters that are further limited remotely.

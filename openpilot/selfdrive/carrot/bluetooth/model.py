@@ -9,6 +9,9 @@ import uuid
 
 CONFIG_PATH = Path('/data/carrot/bluetooth.json')
 RUNTIME = Path('/dev/shm/carrot-bluetooth')
+# Carrot web drive-screen lane-change buttons (ObdTurnButtons): carrot_server writes laneLeft/laneRight here with a
+# CommandWriter, DesireHelper reads them as a one-touch lever press (see desire_helper WEB_LANE_REQUEST_S).
+WEB_RUNTIME = Path('/dev/shm/carrot-web-commands')
 REMOTE_BUTTONS = ('accelCruise', 'decelCruise', 'gapAdjustCruise', 'lfaButton', 'cancel')
 ACTIONS = ('none', *REMOTE_BUTTONS, *(button + 'Long' for button in REMOTE_BUTTONS),
            'laneLeft', 'laneRight', 'paddleDecel', 'carrotCruise')
@@ -290,8 +293,10 @@ class CommandWriter:
     self.sequence += 1
     events = [e for e in self.events[channel] if 0 <= now - e['time'] <= COMMAND_TTL and (not hold or e.get('hold') != hold)]
     events.append({'id': f'{self.session}:{self.sequence}', 'time': now, 'action': action, 'address': mac, 'hold': hold, 'repeat': repeat})
-    self.events[channel] = events[-64:]
-    self.publish(channel)
+    events = events[-64:]
+    # kept only once it is published: a failed write must not leave the event to go out with the next one
+    atomic_json(self.root / f'{channel}.json', {'events': events})
+    self.events[channel] = events
 
 
 class CommandReader:

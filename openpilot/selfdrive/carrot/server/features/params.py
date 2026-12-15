@@ -127,6 +127,10 @@ async def api_param_set(request: web.Request) -> web.Response:
     return web.json_response({"ok": False, "error": "same-origin requests only"}, status=403)
   if name == fcw_warning_test.KEY:
     return await set_fcw_warning_test(request, value, source)
+  if name == "ObdHazardLamp" and str(value).strip().lower() not in ("0", "false", "", "none"):
+    # the hazards light only through the drive screen's button (features/obd_turn_buttons.py: the button setting, the
+    # car on and a connected dongle checked first); switching them off this way is fine
+    return web.json_response({"ok": False, "error": "switch the hazards on with the drive screen's button"}, status=403)
   if name in INTERNAL_SESSION_PARAMS:
     return web.json_response({"ok": False, "error": "driver monitoring is controlled by the vehicle CANCEL gesture"}, status=403)
   if name in READ_ONLY_PARAMS:
