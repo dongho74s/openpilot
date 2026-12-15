@@ -131,16 +131,6 @@ UNIT_SIZE = 50.0
 PILL_TOP = BIG_VALUE_TOP + BIG_SIZE + 18.0
 PILL_SIZE = 22.0
 PILL_H = 8.0 + line_h(PILL_SIZE) + 8.0
-STAGE_CY = 231.0             # the 462 px stage's centre line, where the cards on the right sit
-
-
-def welcome_left_dy(icy: bool) -> float:
-  """How far the welcome's temperature group (its label, the big value and, at ICE_C or under, the icy-road pill)
-  moves down from the mock's top-aligned spot so it sits on the stage's centre line like the cards: at BIG_TOP it rode
-  ~16 px high with the pill and ~60 px without (user, 2026-12-16). Without the pill the group ends at the digits'
-  baseline, which is where their ink ends."""
-  bottom = PILL_TOP + PILL_H if icy else BIG_BASELINE
-  return STAGE_CY - (BIG_TOP + bottom) * 0.5
 PILL_PAD_L, PILL_PAD_R, PILL_GAP = 12.0, 16.0, 10.0
 PILL_DOT = 10.0
 ICE_ICON = 22.0
@@ -171,6 +161,19 @@ CARD_BAR_H = 5.0
 CARD_VALUE_TOP = CARD_PAD_TOP + line_h(CARD_LABEL) + 10.0
 CARD_BAR_TOP = CARD_VALUE_TOP + CARD_VALUE + 12.0
 CARD_H = CARD_BAR_TOP + CARD_BAR_H + CARD_PAD_BOTTOM
+CARDS_CY = CARDS_TOP + (2.0 * CARD_H + CARD_GAP) * 0.5   # the cards' centre line
+
+
+def welcome_dy(icy: bool) -> float:
+  """How far the welcome's text moves down from the mock's spot: the temperature group (label, big value and, at ICE_C
+  or under, the icy-road pill) and the date, greeting and door line all together, so the big value stays level with
+  the greeting as the mock drew it and the two groups' span sits on the cards' centre line. At the mock's spot the
+  text rode high, and centring the temperature alone left it lower than the greeting (user, 2026-12-16). The door
+  line counts even when the door is shut, so closing it does not move the text."""
+  left_bottom = PILL_TOP + PILL_H if icy else BIG_BASELINE
+  top = min(BIG_TOP, HELLO_D_CY - line_h(HELLO_SMALL) * 0.5)
+  bottom = max(left_bottom, HELLO_S_CY + line_h(HELLO_SMALL) * 0.5)
+  return CARDS_CY - (top + bottom) * 0.5
 
 # --- park layout (design px) ---------------------------------------------------------------------------------------
 COVER_X, COVER_Y, COVER = 90.0, 50.0, 360.0

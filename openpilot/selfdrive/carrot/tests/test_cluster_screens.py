@@ -297,8 +297,10 @@ def test_park_screen_gear_row_lights_the_cars_gear():
   assert lit(None) == ["P"] and lit("") == ["P"]  # the screen only shows in P
 
 
-def test_welcome_temperature_group_sits_on_the_centre_line():
-  for icy, bottom in ((True, S.PILL_TOP + S.PILL_H), (False, S.BIG_BASELINE)):
-    dy = S.welcome_left_dy(icy)
-    assert (S.BIG_TOP + dy + bottom + dy) / 2 == pytest.approx(S.STAGE_CY)
-  assert S.welcome_left_dy(False) > S.welcome_left_dy(True) > 0.0   # no pill: a shorter group moves further down
+def test_welcome_text_moves_as_one_onto_the_cards_centre_line():
+  for icy, left_bottom in ((True, S.PILL_TOP + S.PILL_H), (False, S.BIG_BASELINE)):
+    dy = S.welcome_dy(icy)
+    top = min(S.BIG_TOP, S.HELLO_D_CY - S.line_h(S.HELLO_SMALL) * 0.5)
+    bottom = max(left_bottom, S.HELLO_S_CY + S.line_h(S.HELLO_SMALL) * 0.5)
+    assert (top + bottom) / 2 + dy == pytest.approx(S.CARDS_CY)
+    assert dy > 0.0   # the mock's spot rode high

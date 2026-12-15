@@ -296,7 +296,7 @@ class ScreensDrawMixin:
       self._sc_clock()
     outside = data.outside_c
     icy = outside is not None and outside <= S.ICE_C
-    dy = S.welcome_left_dy(icy)
+    dy = S.welcome_dy(icy)
     with self._sc_item(0.10):
       if outside is None:
         self._sc_big("바깥 기온", "—", "", 0.0, empty=True, dy=dy)
@@ -306,16 +306,16 @@ class ScreensDrawMixin:
       with self._sc_item(0.26):
         self._sc_pill(S.LEFT_X, S.PILL_TOP + dy, "노면이 얼었을 수 있어요", S.PILL_ICE_BG, S.PILL_ICE_INK, icon="ice")
     with self._sc_item(0.16):
-      self._sc_text(S.date_text(data.epoch_s), S.CENTER_X, _oy(S.HELLO_D_CY), S.HELLO_SMALL, S.MUTED, anchor="center")
+      self._sc_text(S.date_text(data.epoch_s), S.CENTER_X, _oy(S.HELLO_D_CY + dy), S.HELLO_SMALL, S.MUTED, anchor="center")
     with self._sc_item(0.22):
-      self._sc_text(S.greeting(data.epoch_s), S.CENTER_X, _oy(S.HELLO_H1_CY), S.HELLO_H1, L3.WHITE, "semibold",
+      self._sc_text(S.greeting(data.epoch_s), S.CENTER_X, _oy(S.HELLO_H1_CY + dy), S.HELLO_H1, L3.WHITE, "semibold",
                     anchor="center", spacing=S.HELLO_H1_SPACING)
     if data.door_open:
       with self._sc_item(0.30):
         text = "문이 열려 있어요"
         text_w = self._l3_measure(text, S.HELLO_SMALL, "regular", -0.02)[0]
         x = S.CENTER_X - (S.DOOR_DOT + S.DOOR_GAP + text_w) * 0.5
-        cy = _oy(S.HELLO_S_CY)
+        cy = _oy(S.HELLO_S_CY + dy)
         self._sc_dot(x + S.DOOR_DOT * 0.5, cy, S.DOOR_DOT, S.AMBER)
         self._sc_text(text, x + S.DOOR_DOT + S.DOOR_GAP, cy, S.HELLO_SMALL, S.MUTED)
     self._sc_cards(data.cards, 0.30)
