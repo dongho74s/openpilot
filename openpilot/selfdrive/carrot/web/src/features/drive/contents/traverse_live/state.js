@@ -43,6 +43,8 @@ export class LiveState {
       care: c.vehicleCare || null, oat: c.outsideAirTemp || null, fuelGauge: Number(c.fuelGauge), rpm: Number(c.engineRpm),
       // pretty mode's turn-signal tell-tales: the Traverse hazard switch (BCM 0x140; both blinkers stay off then)
       hz: !!c.hazardLights,
+      canReady: c.canValid !== false && !c.canTimeout,
+      brakeLamp: c.brakeLightsValid ? !!c.brakeLights : null,
     };
     this.rx.raw = t;
   }

@@ -6,6 +6,7 @@ import { LaneFilter } from './lanes.js';
 import { BSM_ADDR, BSM_BUS, BsmCars, sideLaneY, withHistory } from './bsm_cars.js';
 import { TraverseLiveLink } from './link.js';
 import * as M from './pretty_model.js';
+import { drawBeams, drawEgo, egoModel, egoState, loadEgo } from './pretty_ego.js';
 import { createMapFeed, createMusicFeed } from './pretty_feeds.js';
 
 export const PRETTY_STYLE_ID = 'carrot-traverse-pretty-style';
@@ -114,13 +115,14 @@ export function pickLead(st, t, memo = {}) {
 export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsmMemo = null) {
   const cs = st.cs, sd = st.sd, cc = st.cc, md = st.md;
   const live = t - st.rx.model < 1.5;
+  const ego = egoState(st, t);
   const longActive = !!cc.lon || (!!cs.cen && !!sd.en);
   const latActive = !!cc.lat;
   const input = {
     speedKph: ((cs.vc ?? cs.v) || 0) * 3.6, engaged: live && (longActive || latActive), longActive, latActive,
     lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: !!st.rs.radar, accel: cs.a || 0,
     alert: null, guidance: null, bsm: live ? [!!cs.lbs, !!cs.rbs] : [false, false], camLimitKph: null,
-    signals: live ? { left: !!cs.lb, right: !!cs.rb, hazard: !!cs.hz } : null,
+    ego, signals: ego ?? (live ? { left: !!cs.lb, right: !!cs.rb, hazard: !!cs.hz } : null),
   };
   if (live && md) {
     const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
@@ -405,8 +407,8 @@ export class PrettyRenderer {
     this.base(ctx);
     // radial-gradient(1200x520 at 50% 115%, bg1, bg0 70%), centred under the road
     this.p.ellipseGradient(L.scene.cx, L.H + 72, Math.max(840, L.W * 0.44), 364 * Math.max(1, L.H / 480), pal.bg1, pal.bg0);
-    this.drawScene(view, pal);
-    this.drawCars(view, pal);
+    this.drawScene(view, pal, data.ego);
+    this.drawCars(view, pal, data.ego);
     this.drawSignals(view, pal);
     this.drawLeadLabel(view, pal);
     this.drawBsmLabels(view, data, pal);
@@ -439,7 +441,7 @@ export class PrettyRenderer {
   }
 
   // --- road scene: drawn on a layer, faded at its left and right edges as one ---
-  drawScene(view, pal) {
+  drawScene(view, pal, ego) {
     const vp = this.layout.scene, ctx = this.lctx, p = this.lp;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
@@ -453,6 +455,7 @@ export class PrettyRenderer {
       g.addColorStop(0, M.css(pal.road, 0)); g.addColorStop(0.45, M.css(pal.road, 0.75)); g.addColorStop(1, M.css(pal.road, 1));
       p.ribbonPath(surface); ctx.fillStyle = g; ctx.fill();
     }
+    if (pal.dark && ego) drawBeams(ctx, vp, ego.lamps);
     // lane lines and road edges: one colour, faded with distance (a vertical gradient: distance only depends on y)
     const yNear = M.project(vp, 0, M.ROAD_NEAR_M)[1], yFar = M.project(vp, 0, 104.5)[1];
     const lane = ctx.createLinearGradient(0, yNear, 0, yFar);
@@ -511,7 +514,7 @@ export class PrettyRenderer {
     main.save(); main.setTransform(1, 0, 0, 1, 0, 0); main.drawImage(this.layer, 0, 0); main.restore();
   }
 
-  drawCars(view, pal) {
+  drawCars(view, pal, state) {
     const vp = this.layout.scene;
     for (const car of view.cars) {
       const box = M.carBox(vp, car.lateral, car.depth, car.kind);
@@ -525,6 +528,10 @@ export class PrettyRenderer {
     }
     const ego = M.carBox(vp, 0, M.EGO_DEPTH);
     this.decals(ego, pal, null, 1, 0, 1);
+    if (this.egoSprite && this.egoSprite.model === state?.model) {
+      drawEgo(this.ctx, vp, this.egoSprite, state, view.signals);
+      return;
+    }
     this.sprite(0, M.EGO_DEPTH, pal.ego, 1, true, ego);
     this.egoSignalLamps(view);
   }
@@ -1503,9 +1510,18 @@ export function createPrettyView(options = {}) {
     slotTimer = 0;
     const mine = slotGeneration;
     try {
-      const r = await target.fetch(`/api/params_bulk?names=${M.VEHICLE_SLOT_PARAMS.join(',')}`, { cache: 'no-store' });
+      const r = await target.fetch(`/api/params_bulk?names=CarName,${M.VEHICLE_SLOT_PARAMS.join(',')}`, { cache: 'no-store' });
       const j = r.ok ? await r.json() : null;
-      if (j?.ok && j.values) vehicleSlots = M.VEHICLE_SLOT_PARAMS.map((name) => Number(j.values[name]));
+      if (j?.ok && j.values && slotsOn && mine === slotGeneration) {
+        vehicleSlots = M.VEHICLE_SLOT_PARAMS.map((name) => Number(j.values[name]));
+        const model = egoModel(j.values.CarName);
+        st.egoModel = model;
+        if ((renderer.egoSprite?.model ?? 'generic') !== model) {
+          renderer.egoSprite = null;
+          const sprite = await loadEgo(doc, options.assetsBase || PRETTY_ASSETS, model, loadImage);
+          if (slotsOn && mine === slotGeneration) renderer.egoSprite = sprite;
+        }
+      }
     } catch (_) { /* keep the last slots */ }
     if (slotsOn && mine === slotGeneration) slotTimer = target.setTimeout(pollSlots, 5000);   // one loop per start
   }
@@ -1596,7 +1612,7 @@ export function createPrettyView(options = {}) {
       cruiseOn: live && (!!st.cs.cen || !!st.sd.en), cruiseKph: live && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
       gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
       longActive: live && input.longActive, latActive: live && input.latActive,
-      guidance: input.guidance, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
+      ego: input.ego, guidance: input.guidance, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
       music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
       vehicleCard: M.vehicleCardCells(carInfo, tripNow, vehicleSlots), fuelPct: carInfo?.fuel ?? null,
@@ -1685,6 +1701,7 @@ export function createPrettyView(options = {}) {
       mode: 'pretty', running, destroyed, socket: { ...link.stat }, legacy: link.legacy, bytes: link.bytes,
       receiving: t - st.rx.model < 1.5, canReceiving: t - st.rx.can < 1.5, carrotMan: t - st.rx.carrotMan < NAVI_FRESH_S,
       carrotNavi: t - st.rx.carrotNavi < NAVI_FRESH_S,
+      egoModel: renderer.egoSprite?.model ?? 'generic',
       fps: Math.round(fps), size: { ...size }, layout: renderer.layout.kind, dark: isDark(), sprites: !!renderer.sprites,
       cars: lastView ? lastView.cars.length : 0, lanes: lastView ? lastView.lanes.length : 0,
     });

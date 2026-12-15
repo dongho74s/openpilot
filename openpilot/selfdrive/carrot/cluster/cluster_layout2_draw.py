@@ -350,7 +350,7 @@ class Layout2DrawMixin:
     pal = L2.layout2_palette(self._layout2_is_dark())
     sx, sy = self._l2_design_scale()
     rl.clear_background(rl.Color(*pal.bg0))
-    self._l2_sprites_now = self._l2_vehicle_sprites()
+    self._l2_sprites_now = self._l2_vehicle_sprites(state.ego_model)
     rl.rl_push_matrix()
     rl.rl_scalef(sx, sy, 1.0)
     try:
@@ -581,13 +581,19 @@ class Layout2DrawMixin:
     lamps = getattr(state, "exterior_lamps", None)
     if lamps is not None:
       return int(lamps)
+    # A dark UI does not tell us whether the Bolt's lights are on.
+    if getattr(state, "ego_model", None) == "bolt":
+      return 0
     return 2 if bool(self._current_theme().is_dark) else 0
 
-  def _l2_ego_lamp_levels(self, state: ClusterUiState, view) -> tuple[float, float, float]:
+  def _l2_ego_lamp_levels(self, state: ClusterUiState, view) -> tuple[float, ...]:
     """The ego's left lamp, high stop lamp and right lamp, 0..1 of the brake-lit glow: the smoother's brake and
     turn-signal levels (the red North American signal flashes the brake section), never below the tail lamps."""
     tail = EGO_TAIL_LEVEL if self._l2_exterior_lamps(state) >= 1 else 0.0
     left, stop, right = getattr(view, "ego_lamps", (0.0, 0.0, 0.0))
+    if getattr(state, "ego_model", None) == "bolt":
+      # The hatch strips are running lights only. Stop/turn share the two lower red lamps.
+      return left, stop, right, (0.72 if tail else 0.0), float(state.gear_text == "R")
     return max(tail, left), stop, max(tail, right)
 
   def _l2_ego_beams(self, lamps: int, view=None) -> None:
@@ -731,13 +737,17 @@ class Layout2DrawMixin:
         self._l2_rounded(left + w * fx, gy - h * 0.5, w * 0.2, max(2.0, h * 0.08), h * 0.03, fill=A(lights))
 
   # --- vehicle sprites (the Navdy HUD's car) ---------------------------------------------------------------------
-  def _l2_vehicle_sprites(self):
+  def _l2_vehicle_sprites(self, ego_model="traverse"):
     """({kind: frames}, {name: (body, lamp or None, lamp box in the frame)}); None when the car's cannot be loaded
     (the flat 2D car is drawn). Body and lamp are SpriteImage places in one atlas texture per kind (_l2_sprite_atlas).
     A truck, motorcycle or pedestrian that fails to load is drawn as the car. Lamp masks are cut to their lit box:
     most of a frame has no lamp (and a person none at all)."""
     sprites = self.__dict__.get("_l2_sprites")
-    if sprites is not None or self.__dict__.get("_l2_sprites_failed"):
+    if sprites is not None:
+      if ego_model != self.__dict__.get("_l2_ego_model"):
+        self._l2_load_ego(ego_model, *sprites)
+      return sprites
+    if self.__dict__.get("_l2_sprites_failed"):
       return sprites
     atlases = self.__dict__.setdefault("_l2_sprite_atlases", [])
     textures, kinds = {}, {}
@@ -756,18 +766,30 @@ class Layout2DrawMixin:
       atlases.append(atlas)
       textures.update(loaded)
       kinds[kind] = frames
+    self._l2_load_ego(ego_model, kinds, textures)
+    self.__dict__["_l2_sprites"] = (kinds, textures)
+    _trim_atlas_heap()
+    return self.__dict__["_l2_sprites"]
+
+  def _l2_load_ego(self, model, kinds, textures):
+    # Change only the ego texture when CarParams arrives. Never reload the traffic atlases.
+    self._l2_ego_model = model
+    old = kinds.pop(L2.EGO_SPRITE_KIND, None)
+    if old:
+      texture = textures.pop(old[(0, 0)].name)[0].texture
+      self._l2_sprite_atlases.remove(texture)
+      rl.unload_texture(texture)
     try:
-      frames = L2.load_ego_meta()
+      frames = L2.load_ego_meta(model=model)
+      if not frames:
+        return
       loaded, atlas = _l2_sprite_atlas(frames.values(), lamps_required=False)
     except Exception as exc:
       print(f"Layout 2 ego sprite unavailable, drawing the ego as a car: {exc}")
     else:
-      atlases.append(atlas)
+      self._l2_sprite_atlases.append(atlas)
       textures.update(loaded)
       kinds[L2.EGO_SPRITE_KIND] = frames
-    self.__dict__["_l2_sprites"] = (kinds, textures)
-    _trim_atlas_heap()
-    return self.__dict__["_l2_sprites"]
 
   def _close_layout2_sprites(self) -> None:
     for texture in self.__dict__.pop("_l2_sprite_atlases", None) or ():
@@ -784,7 +806,7 @@ class Layout2DrawMixin:
     self._close_layout2_tbt()
 
   def _l2_sprite(self, lateral_m: float, depth: float, paint, opacity: float, *, lamps: bool, kind: str = "car",
-                 levels: tuple[float, float, float] | None = None, heading_deg: float = 0.0) -> bool:
+                 levels: tuple[float, ...] | None = None, heading_deg: float = 0.0) -> bool:
     sprites = self.__dict__.get("_l2_sprites_now")
     if not sprites or opacity <= 0.0:
       return bool(sprites)
@@ -824,6 +846,19 @@ class Layout2DrawMixin:
             rl.draw_texture_pro(lamp.texture, rl.Rectangle(lamp.x, lamp.y, lw, lh),
                                 rl.Rectangle(x + lx * sx, y + ly * sy, lw * sx, lh * sy),
                                 rl.Vector2(0.0, 0.0), 0.0, rl.Color(*tint))
+            continue
+          if frame.name == L2.BOLT_SPRITE_NAME:
+            rl.begin_blend_mode(rl.BlendMode.BLEND_ADDITIVE)
+            try:
+              for x0, y0, x1, y1, level, rgb in bolt_lamp_regions(levels):
+                u, v = max(lx, x0), max(ly, y0)
+                dw, dh = min(lx + lw, x1) - u, min(ly + lh, y1) - v
+                if level > 0 and dw > 0 and dh > 0:
+                  rl.draw_texture_pro(lamp.texture, rl.Rectangle(lamp.x + u - lx, lamp.y + v - ly, dw, dh),
+                                      rl.Rectangle(x + u * sx, y + v * sy, dw * sx, dh * sy),
+                                      rl.Vector2(0.0, 0.0), 0.0, rl.Color(*rgb, round(a * level)))
+            finally:
+              rl.end_blend_mode()
             continue
           # The ego picture's lamps glow: added on, bloom and all, each as bright as the car lights it (left lamp,
           # high stop lamp, right lamp across the mask)
@@ -1390,6 +1425,15 @@ def _atlas_copy(atlas, pixels, x, y):
   return atlas
 
 
+def bolt_lamp_regions(levels):
+  """Non-overlapping regions in the 324 x 316 Bolt mask, before the atlas removes transparent margins."""
+  left, stop, right, tail, reverse = levels or (0.,) * 5
+  red = TAIL_LIGHT[:3]
+  return ((0, 0, 324, 119, stop, red), (0, 119, 324, 206, tail, red),
+          (0, 206, 162, 270, left, red), (162, 206, 324, 270, right, red),
+          (0, 270, 324, 316, reverse, (218, 236, 255)))
+
+
 def _upload_atlas(pixels):
   height, width, channels = pixels.shape
   fmt = (rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA if channels == 2 else
@@ -1432,7 +1476,7 @@ def _l2_sprite_atlas(frames, *, lamps_required: bool = True):
       sizes[(name, True)] = (lamp.width, lamp.height)
     keys = list(sizes)
     width, height, places = sprite_atlas_layout(list(sizes.values()))
-    pixels = np.zeros((height, width, 4 if names[0] == L2.EGO_SPRITE_NAME else 2), dtype=np.uint8)
+    pixels = np.zeros((height, width, 4 if names[0] in (L2.EGO_SPRITE_NAME, L2.BOLT_SPRITE_NAME) else 2), dtype=np.uint8)
     for key, (x, y) in zip(keys, places, strict=True):
       name, is_lamp = key
       image = images.pop(key) if is_lamp else _l2_rgba_image(L2.SPRITE_DIR / f"{name}.png")

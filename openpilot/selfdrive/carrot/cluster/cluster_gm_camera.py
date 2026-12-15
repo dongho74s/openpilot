@@ -6,7 +6,7 @@ carrot web's 3D and pretty views read the same frames (web/src/features/drive/co
 visionObjects, view.js vehicleModel), and this module decodes them the same way.
 
 The in-car HUD does not subscribe to `can` (pycapnp over ~5,000 frames/s is too much for it). GmCameraCanReader
-drains the raw `can` socket every 100 ms and picks the twelve object frames straight from the capnp bytes
+drains the raw `can` socket every 100 ms and picks the twelve object frames and BCM lamp state from the capnp bytes
 (cluster_raw_can.py, the carrot web live view's method: about 1 % of one comma core), only while the car is a GM.
 """
 from __future__ import annotations
@@ -73,9 +73,12 @@ class GmCameraObjects:
 
   def __init__(self) -> None:
     self.slots: dict[int, tuple[float, CameraObject | None]] = {}
+    self.bcm: tuple[float, bytes] = (-1.0, b"")
 
   def feed(self, address: int, data: bytes, t: float) -> None:
-    if address in GM_CAMERA_OBJECT_ADDRS:
+    if address == 0x140 and t >= self.bcm[0]:
+      self.bcm = (t, data)
+    elif address in GM_CAMERA_OBJECT_ADDRS:
       self.slots[address] = (t, decode_gm_camera_object(address, data))
 
   def at(self, t: float) -> tuple[CameraObject, ...]:
@@ -89,7 +92,8 @@ class GmCameraCanReader:
   messaging: Any
   log_module: Any
   objects: GmCameraObjects
-  picker: RawCanPicker = field(default_factory=lambda: RawCanPicker({GM_CAMERA_BUS: GM_CAMERA_OBJECT_ADDRS}))
+  # Pick the display lamp frame in the same batch, without opening another CAN socket.
+  picker: RawCanPicker = field(default_factory=lambda: RawCanPicker({GM_CAMERA_BUS: GM_CAMERA_OBJECT_ADDRS, 0: {0x140}}))
   sock: Any = None
   next_read_t: float = 0.0
   failed: bool = False

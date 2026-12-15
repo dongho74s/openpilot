@@ -328,7 +328,7 @@ class Layout3DrawMixin:
     rl.rl_translatef(L3.DESIGN_W * 0.5 - L2.SCENE_CENTER_X * scale, L3.SCENE_Y, 0.0)
     rl.rl_scalef(scale, scale, 1.0)
     try:
-      self._l2_sprites_now = self._l2_vehicle_sprites()
+      self._l2_sprites_now = self._l2_vehicle_sprites(state.ego_model)
       self._l2_scene(state, pal)
     finally:
       rl.rl_pop_matrix()

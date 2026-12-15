@@ -14,6 +14,7 @@ Pretendard ExtraLight like the HUD (the web's own Wanted Sans starts at weight 4
 import hashlib
 import json
 import os
+import shutil
 import sys
 
 from PIL import Image
@@ -74,6 +75,11 @@ def main() -> int:
   lamps = lamp_boxes(frames)
   lamp_places, lamp_w, lamp_h = shelf_pack([(im.width, im.height, name) for name, (im, _, _) in lamps.items()])
   os.makedirs(OUT, exist_ok=True)
+  # Keep each ego separate so the browser downloads only the driver's own car.
+  for model in ("traverse", "bolt"):
+    for suffix in (".png", "_lamp.png"):
+      name = f"ego_{model}{suffix}"
+      shutil.copyfile(os.path.join(SPRITES, name), os.path.join(OUT, name))
   atlas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
   lamp_atlas = Image.new("RGBA", (lamp_w, lamp_h), (0, 0, 0, 0))
   out_frames = []

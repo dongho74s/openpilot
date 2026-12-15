@@ -51,6 +51,7 @@ from cluster_models import (
     TripReportState,
     radar_position_is_zero,
 )
+from cluster_ego import bolt_lamps, ego_model
 from cluster_gm_camera import GM_CAMERA_BUS, GM_CAMERA_OBJECT_ADDRS, GmCameraObjects
 from cluster_trip_report import TripReportTracker
 from cluster_utils import clamp, smoothstep
@@ -602,6 +603,7 @@ class RouteReplayFrame:
     cutin_debug_text: str = "NEW CUTIN: waiting"
     recorded_cutin_active: bool = False
     recorded_cutin_sound: bool = False
+    ego_model: str = "generic"
     brake_lights: bool | None = None
     hazard_lights: bool = False
     exterior_lamps: int | None = None
@@ -1620,6 +1622,7 @@ class RouteLogParser:
         self.adrv_lane_changing_t = -999.0
         self.corner_radar_supported = False
         self.car_brand = ""
+        self.ego_model = "generic"
         self.gm_camera = GmCameraObjects()
         self.corner_radar_tracks_seen = False
         self.raw_corner_tracker = StableCornerObjectTracker()
@@ -1820,7 +1823,8 @@ class RouteLogParser:
             lane_change_continuation=lane_change_continuation,
             throttle=clamp(safe_float(car_state, "gas", 0.0), 0.0, 1.0),
             brake=clamp(safe_float(car_state, "brake", 0.0), 0.0, 1.0),
-            **car_lamps_and_blindspots(car_state),
+            ego_model=self.ego_model,
+            **self._display_lamps(car_state, event_t),
             detected_vehicles=detected_vehicles,
             radar_points=radar_points,
             camera_objects=self.gm_camera.at(event_t) if self.car_brand == "gm" else (),
@@ -2228,8 +2232,16 @@ class RouteLogParser:
         if sensor is not None:
             self.camera_sensor = str(sensor).strip().lower()
 
+    def _display_lamps(self, car_state: Any, event_t: float) -> dict[str, Any]:
+        fields = car_lamps_and_blindspots(car_state)
+        if self.ego_model == "bolt" and safe_get(car_state, "canValid", False) and not safe_get(car_state, "canTimeout", False):
+            seen, data = self.gm_camera.bcm
+            fields.update(bolt_lamps(data, event_t - seen))
+        return fields
+
     def _update_car_params(self, car_params: Any) -> None:
         self.car_brand = str(safe_get(car_params, "brand", "") or "").lower()
+        self.ego_model = ego_model(str(safe_get(car_params, "carFingerprint", "")))
         wheelbase_m = safe_optional_float(car_params, "wheelbase")
         if wheelbase_m is not None and 1.5 <= wheelbase_m <= 5.0:
             self.wheelbase_m = wheelbase_m
@@ -2394,7 +2406,10 @@ class RouteLogParser:
         if source_service == "can" and self.car_brand == "gm":
             # what the GM front camera says each object is (HUD layout 2 draws people and motorcycles as such)
             for can_message in can_messages:
-                if int(safe_get(can_message, "src", -1)) == GM_CAMERA_BUS:
+                bus = int(safe_get(can_message, "src", -1))
+                if bus == 0 and int(safe_get(can_message, "address", -1)) == 0x140:
+                    self.gm_camera.feed(0x140, bytes(safe_get(can_message, "dat", b"")), event_t)
+                elif bus == GM_CAMERA_BUS:
                     address = int(safe_get(can_message, "address", -1))
                     if address in GM_CAMERA_OBJECT_ADDRS:
                         self.gm_camera.feed(address, bytes(safe_get(can_message, "dat", b"")), event_t)
@@ -3812,6 +3827,7 @@ def frame_to_state(frame: RouteReplayFrame) -> ClusterUiState:
         right_road_edge_lateral_shift_m=right_road_edge_lateral_shift_m,
         throttle=frame.throttle,
         brake=frame.brake,
+        ego_model=frame.ego_model,
         brake_lights=frame.brake_lights,
         hazard_lights=frame.hazard_lights,
         exterior_lamps=frame.exterior_lamps,
@@ -4035,6 +4051,7 @@ def blend_frames(left: RouteReplayFrame, right: RouteReplayFrame, amount: float)
         lane_change_continuation=discrete.lane_change_continuation,
         throttle=lerp(left.throttle, right.throttle),
         brake=lerp(left.brake, right.brake),
+        ego_model=discrete.ego_model,
         brake_lights=discrete.brake_lights,
         hazard_lights=discrete.hazard_lights,
         exterior_lamps=discrete.exterior_lamps,

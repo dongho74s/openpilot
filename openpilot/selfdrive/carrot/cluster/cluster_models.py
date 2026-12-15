@@ -599,6 +599,7 @@ class ClusterUiState:
     road_labels: tuple[tuple[str, str], ...] = ()
     # The car's own lamps for layout 2/3's ego: the brake lamp as the car lights it (Traverse BCM 0x140; None when the
     # car does not report it) and the hazard switch (left/right_signal stay off during hazards)
+    ego_model: str = "generic"
     brake_lights: bool | None = None
     hazard_lights: bool = False
     # The turn lamps the OBD dongle flashes (obd_control's turn-signal hold, not the lever): the side, None when it

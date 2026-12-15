@@ -1098,6 +1098,31 @@ def test_cluster_glyphs_leave_default_alone_and_release_owned_pixels_once(monkey
 
 
 @pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+def test_ego_switch_replaces_only_its_own_texture_and_bolt_lights(renderer_class):
+  renderer = renderer_class()
+  renderer.set_display_layout(2)
+  renderer.set_theme_mode("dark")
+  try:
+    renderer.open(hidden=True)
+    kinds, textures = renderer._l2_vehicle_sprites("traverse")
+    n = len(renderer._l2_sprite_atlases)
+    traffic = {name: body.texture.id for name, (body, _, _) in textures.items() if name != "ego_traverse"}
+    for layout in (2, 3):
+      renderer.set_display_layout(layout)
+      state = base_state(ego_model="bolt", exterior_lamps=2, brake_lights=True, gear_text="R")
+      renderer.render_to_png_bytes(state)
+      assert not renderer._ambient_step_errors_logged
+      assert kinds[L2.EGO_SPRITE_KIND][(0, 0)].name == "ego_bolt" and "ego_traverse" not in textures
+      assert renderer._l2_ego_lamp_levels(state, L2.Layout2View(ego_lamps=(0., 1., 1.))) == (0., 1., 1., 0.72, 1.)
+      assert len(renderer._l2_sprite_atlases) == n
+    renderer._l2_vehicle_sprites("generic")
+    assert L2.EGO_SPRITE_KIND not in kinds and len(renderer._l2_sprite_atlases) == n - 1
+    assert {name: body.texture.id for name, (body, _, _) in textures.items()} == traffic
+  finally:
+    renderer.close()
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
 def test_vehicle_sprites_are_one_atlas_per_kind_holding_every_picture_byte_for_byte(renderer_class):
   """The atlas copies each picture exactly (the colour under transparent pixels too, which bilinear filtering at a
   silhouette's edge reads) and leaves its margin clear; and the render targets carry no depth buffer."""

@@ -18,8 +18,8 @@ export const TRAVERSE_LIVE_SUPPORTED_SLOTS = Object.freeze(["primary", "secondar
 export const TRAVERSE_LIVE_SUPPORTED_SOURCES = Object.freeze(["live"]);
 export const TRAVERSE_LIVE_BUNDLE_ID = "drive.traverse-live";
 export const TRAVERSE_LIVE_MODELS_URL = "/assets/traverse_live/models_kenney.json";
-// Workers pin older copies with their own ?v=. This version includes the phone's maneuver distance and turn type.
-export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-5";
+// Workers pin older copies with their own ?v=. This version includes brakeLightsValid.
+export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-6";
 export const TRAVERSE_LIVE_START_BUTTON_ID = "btnStartTraverseLive";
 export const TRAVERSE_PRETTY_BUNDLE_ID = "drive.traverse-pretty";
 export const TRAVERSE_PRETTY_START_BUTTON_ID = "btnStartTraversePretty";

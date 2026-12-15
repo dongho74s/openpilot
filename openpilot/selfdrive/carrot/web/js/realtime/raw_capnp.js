@@ -94,6 +94,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         },
         // Traverse hazard switch (display only, card from BCM 0x140): @112 bool bit 1360 (pycapnp on car.capnp @ e63a6860)
         hazardLights: { kind: "bool", offset: 1360 },
+        brakeLightsValid: { kind: "bool", offset: 1361 },
         leftBlindspot: { kind: "bool", offset: 352 },
         rightBlindspot: { kind: "bool", offset: 353 },
         steerFaultTemporary: { kind: "bool", offset: 354 },

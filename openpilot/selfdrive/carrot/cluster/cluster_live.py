@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from cluster_config import BLUE, DEFAULT_LANE_WIDTH_M, SHOW_PLOT_MODE_PARAM
+from cluster_ego import ego_model
 from cluster_gm_camera import GmCameraCanReader
 from cluster_models import (
     ClusterAlert,
@@ -255,6 +256,8 @@ class OpenpilotLiveSource:
             car_params_bytes = self.params.get("CarParams")
             if car_params_bytes:
                 self.parser._update_car_params(self.messaging.log_from_bytes(car_params_bytes, car.CarParams))
+            else:
+                self.parser.ego_model = ego_model(str(self.params.get("CarName") or ""))
         except Exception:
             pass
 
@@ -383,6 +386,8 @@ class OpenpilotLiveSource:
 
         profile_stage = self._profile_start()
         state = self._standby_state
+        if self.parser.ego_model != state.ego_model:
+            state = self._standby_state = replace(state, ego_model=self.parser.ego_model)
         self._profile_add("source.live.standby_state", profile_stage)
 
         self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
