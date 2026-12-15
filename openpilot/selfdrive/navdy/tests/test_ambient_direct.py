@@ -68,7 +68,8 @@ class FakeBus:
 
   def get(self, path, interface, name):
     connected = path in self.world.connected
-    return {'Connected': connected, 'ServicesResolved': connected and self.world.resolves}[name]
+    return {'Connected': connected, 'ServicesResolved': connected and self.world.resolves,
+            'Notifying': self.world.notifying}[name]
 
   def subscribe(self, device):
     assert device == DEV
@@ -84,7 +85,7 @@ class FakeBus:
 
 
 def world(**changes):
-  values = {'powered': True, 'visible': True, 'name': 'Pocket Link CTH2-12',
+  values = {'notifying': True, 'powered': True, 'visible': True, 'name': 'Pocket Link CTH2-12',
             'flags': ('read', 'write-without-response', 'write'), 'connected': set(), 'calls': [], 'writes': [],
             'buses': [], 'closed': 0, 'logs': [], 'reply': lambda value: [] if value == ACK else [ACK],
             'lookalike': False, 'resolves': True, 'drop_after_off': False, 'disconnects': [], 'connects': [],
@@ -118,6 +119,7 @@ def make(tmp_path, monkeypatch):
   yield build
   for direct in made:
     direct.stop_event.set()
+    direct.retry_wake.set()
 
 
 def written(w):
@@ -510,4 +512,127 @@ def test_retry_delay_starts_over_after_a_good_session(make, monkeypatch):
   direct.start()
   assert wait_for(lambda: w.calls.count('Connect') >= 4), 'each drop after answers retries after the shortest delay'
   assert direct.status()['failures'] <= 1
+  direct.close()
+
+
+def test_cached_address_is_refreshed_only_after_failure(make, tmp_path, monkeypatch):
+  from openpilot.selfdrive.navdy.journal import sanitize
+  (tmp_path / 'ambient.json').write_text(json.dumps({'address': ADDRESS}))
+  w = world(lookalike=True)
+  direct = make(w)
+  calls = []
+  original = FakeBus.call
+
+  def call(self, path, interface, method, *args, **kwargs):
+    if method == 'Connect':
+      calls.append((path, kwargs['timeout']))
+      if len(calls) == 1:
+        raise TimeoutError('private address ' + ADDRESS)
+    return original(self, path, interface, method, *args, **kwargs)
+
+  monkeypatch.setattr(FakeBus, 'call', call)
+  direct.start()
+  assert wait_for(lambda: direct.status()['replies'] >= 2)
+  assert calls == [(DEV, ambient_direct.CONNECT_S), (DEV, ambient_direct.RECONNECT_S)]
+  assert w.calls.count('StartDiscovery') == w.calls.count('StopDiscovery') == 1
+  assert w.disconnects == [DEV] and w.connects == [DEV]
+  kind, data = w.logs[0]
+  assert kind == 'connect_failed' and data['local_only']
+  assert sanitize(data)['reason'] == 'ambient_connect_timeout' and ADDRESS not in str(data)
+  assert direct.status()['lastRssi'] == -60 and direct.status()['failures'] == 0
+  direct.close()
+
+
+@pytest.mark.parametrize('wake', [{'onroad': True}, {'doorOpen': True}])
+def test_new_drive_or_door_wakes_a_long_retry(make, monkeypatch, wake):
+  monkeypatch.setattr(ambient_direct, 'RETRY_S', (60.,))
+  w = world(powered=False)
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: (direct.status()['retryIn'] or 0) > 50)
+  w.powered = True
+  direct.update(wake, dark=False, camera_limit=0)
+  assert wait_for(lambda: direct.status()['replies'] >= 1, timeout=2)
+  direct.close()
+
+
+@pytest.mark.parametrize('lost', ['notify', 'link'])
+def test_idle_session_recovers_without_a_disconnect_signal(make, monkeypatch, lost):
+  monkeypatch.setattr(ambient_direct, 'HEALTH_S', 0.15)
+  w = world()
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: direct.status()['replies'] >= 2)
+  if lost == 'link':
+    w.connected.clear()
+  else:
+    w.notifying = False
+  expected = 'ambient_disconnected' if lost == 'link' else 'ambient_notify_lost'
+  assert wait_for(lambda: ('ambient_link_dropped', {'reason': expected}) in w.logs)
+  w.notifying = True
+  assert wait_for(lambda: written(w).count(START) >= 2)
+  direct.close()
+
+
+def test_silent_module_recovers_before_commands_queue_forever(make):
+  w = world(reply=lambda value: [ACK] if value in (START, OFF) else [])
+  direct = make(w)
+  direct.update(DRIVE, dark=False, camera_limit=0)
+  direct.start()
+  assert wait_for(lambda: ('ambient_link_dropped', {'reason': 'ambient_no_replies'}) in w.logs)
+  assert direct.status()['unanswered'] >= 3
+  direct.close()
+
+
+def test_aborted_handshake_is_distinct_and_no_private_data_leaks():
+  error = type('DBusErrorResponse', (Exception,), {})
+  assert ambient_direct._reason(error('le-connection-abort-by-local ' + ADDRESS)) == 'ambient_connect_aborted'
+  assert ambient_direct._reason(error(ADDRESS)) == 'ambient_bluez_error'
+
+
+def test_retry_budget_depends_on_visibility_and_vehicle_activity(make, monkeypatch):
+  monkeypatch.setattr(ambient_direct, 'RETRY_S', (60.,))
+  direct = make(world())
+  direct.failures = 10
+  assert direct._retry_delay() == 60.
+  direct.seen_rssi = -58
+  direct.update(dict(DRIVE, displayPower='offroad'), dark=False, camera_limit=0)
+  assert direct._retry_delay() == 20.
+  direct.update(DRIVE, dark=False, camera_limit=0)
+  assert direct._retry_delay() == 6.
+  direct.seen_rssi = None
+  assert direct._retry_delay() == 60.
+
+
+def test_late_reply_does_not_drop_a_live_module(make):
+  w = world(reply=lambda value: [ACK] if value in (START, OFF) else [])
+  direct = make(w)
+  direct.update(DRIVE, dark=False, camera_limit=0)
+  direct.start()
+  assert wait_for(lambda: len(w.writes) >= 4)
+  time.sleep(0.2)  # third reply comes later than the ordinary 150 ms wait
+  w.reply = lambda value: [ACK]
+  w.buses[0].queue.put((NOTIFY, GATT_CHAR, {'Value': ACK}))
+  assert wait_for(lambda: direct.status()['replies'] >= 2)
+  assert direct.status()['unanswered'] == 2 and not w.disconnects
+  direct.close()
+
+
+def test_busy_discovery_does_not_cancel_another_scan_or_forget_address(make, monkeypatch, tmp_path):
+  (tmp_path / 'ambient.json').write_text(json.dumps({'address': ADDRESS}))
+  w = world(lookalike=True)
+  direct = make(w)
+  direct.failures = 1
+  original = FakeBus.call
+
+  def call(self, path, interface, method, *args, **kwargs):
+    if method == 'StartDiscovery':
+      raise RuntimeError('InProgress')
+    return original(self, path, interface, method, *args, **kwargs)
+
+  monkeypatch.setattr(FakeBus, 'call', call)
+  direct.start()
+  assert wait_for(lambda: direct.status()['replies'] >= 2)
+  assert w.connects == [DEV] and 'StopDiscovery' not in w.calls
+  assert direct.status()['lastRssi'] is None
   direct.close()

@@ -173,14 +173,17 @@ def test_fuel_pump_asset_is_the_symbols_pump_on_a_square():
   assert left > image.width * 0.5 - inner and right < image.width * 0.5 + inner, "the pump only, no ring"
 
 
-def test_arrival_card_sits_at_the_bottom_centre_under_the_lifted_scene():
+def test_arrival_card_sits_below_the_car_on_a_full_height_road():
   assert L3.ROUTE_CX == L3.DESIGN_W * 0.5
   assert L3.ROUTE_W <= 420.0, "compact: the traffic bar only as long as the arrival line needs"
   assert L3.ROUTE_Y + L3.ROUTE_H <= L3.DESIGN_H - 4.0
   assert L3.TBT_Y + L3.TBT_H + 150.0 <= L3.ROUTE_Y, "the scene between the turn pill and the arrival card"
   assert L3.ROUTE_CX + L3.ROUTE_W * 0.5 < L3.MUSIC_CX - L3.MUSIC_W * 0.5, "clear of the music column"
   assert L3.TRAFFIC_Y + L3.TRAFFIC_H <= L3.ROUTE_Y + L3.ROUTE_H - 8.0
-  assert L3.scene_lift(0.0) == 0.0 and L3.scene_lift(1.0) == L3.SCENE_LIFT_NAV > 0.0
+  tyre_y = L3.SCENE_Y + L3.SCENE_SCALE * L2.project_depth(0.0, L2.EGO_DEPTH)[1]
+  assert tyre_y + 12.0 < L3.ROUTE_Y + L3.CONTENT_Y
+  near_y = L3.SCENE_Y + L3.SCENE_SCALE * L2.project(0.0, L2.ROAD_NEAR_M)[1]
+  assert near_y >= L3.PANEL_H, "the road and markings must reach the bottom even behind the card"
 
 
 def test_turn_pill_sits_at_the_top_centre():
@@ -275,8 +278,7 @@ def test_shift_light_sits_at_the_top_centre_and_under_the_turn_pill():
     assert math.isclose(L3.ALERT_Y + L3.alert_nav_shift(has_next), top + L3.CONTENT_Y)
 
 
-def test_scene_rises_while_the_turn_card_fades_in():
-  assert L3.scene_lift(0.0) == 0.0 < L3.scene_lift(0.5) < L3.scene_lift(1.0) == L3.SCENE_LIFT_NAV
+def test_navigation_cards_fade_in_and_out():
   anim = L3.Layout3Animator()
   g = HudRouteGuidance(420, 1, "국제여객터미널", 19921, 1777, "navdy")
   idle = base_state()
@@ -349,6 +351,43 @@ def test_animator_holds_the_signal_side_through_a_blink_gap():
   assert view.lane_side is None, "hazards run no curtain"
   view = anim.update(base_state(lane_change="right"), t + 0.1)
   assert view.lane_side == "right"
+
+
+def test_the_curtain_goes_when_the_driver_puts_the_signal_off():
+  # 12/14-15, every lane change: lever off, the lane change still running and the dongle flashing the lamps for it
+  # (obd_turn, folded into left_signal) kept the curtain on 2-5 s more while the car's own arrow had stopped
+  anim = L3.Layout3Animator()
+  t = 0.0
+  for _ in range(20):
+    t += 0.05
+    view = anim.update(base_state(left_signal=True, lane_change="left"), t)
+  assert view.lane_side == "left"
+  held = base_state(left_signal=True, obd_turn="left", obd_turn_lit=True, lane_change="left")
+  t += 0.5
+  assert anim.update(held, t).lane_side == "left", "a gap in the lever is bridged"
+  t += 0.3
+  view = anim.update(held, t)
+  assert view.lane_side is None and view.lane_phase == 0.0, "off 0.7 s after the lever"
+  assert view.arrows == (True, False), "the arrow still shows the lamp the dongle lights"
+  for _ in range(40):
+    t += 0.05
+    assert anim.update(held, t).lane_side is None
+  assert anim.update(base_state(lane_change="left"), t + 0.05).lane_side is None, "the same change finishing"
+  t += 0.1
+  anim.update(base_state(), t)
+  # a change the driver never signalled for (navigation's own) still runs the curtain, its hold too
+  assert anim.update(base_state(lane_change="right"), t + 0.05).lane_side == "right"
+  assert anim.update(base_state(right_signal=True, obd_turn="right", obd_turn_lit=False), t + 1.5).lane_side == "right"
+  # the driver signalling again during a held change brings it back at once
+  assert anim.update(base_state(right_signal=True, lane_change="right"), t + 1.55).lane_side == "right"
+
+
+def test_lever_side_leaves_out_the_dongles_hold():
+  assert L3.lever_side(base_state(left_signal=True)) == "left"
+  assert L3.lever_side(base_state(left_signal=True, obd_turn="left")) is None
+  assert L3.lever_side(base_state(left_signal=True, right_signal=True, obd_turn="right")) == "left"
+  assert L3.lever_side(base_state(left_signal=True, right_signal=True)) is None
+  assert L3.lever_side(base_state(lane_change="left")) is None
 
 
 def test_animator_fades_bsd_and_engage_and_pulses_a_collision():
@@ -814,13 +853,16 @@ def test_layout3_draws_every_section(renderer_class):
     pill = (int(L3.DESIGN_W * 0.5 - L3.TBT_MAX_W * 0.5), int(L3.TBT_Y + L3.CONTENT_Y),
             int(L3.DESIGN_W * 0.5 + L3.TBT_MAX_W * 0.5), int(L3.TBT_Y + L3.TBT_H + L3.CONTENT_Y))
     assert ink(pill) < 100, "no turn pill without guidance"
-    # navigating: the coming turn fades in at the top centre and the scene rises; the music stays
+    # The same car must stay anchored throughout the fade. Exclude the moving dashed lines at its sides.
+    car_box = (905, 250, 1015, 377)
+    car_pixels = image.crop(car_box).tobytes()
     guide = HudRouteGuidance(420, 1, "국제여객터미널", 19921, 1777, "navdy", turn_type=12, next_turn_type=13,
                              next_gap_m=150, traffic_total_m=25000,
                              traffic=((5000, "G"), (9000, "O"), (12500, "R"), (25000, "G")))
     for _ in range(20):
       clock[0] += 0.05
-      renderer.render_to_png_bytes(replace(quiet, route_guidance=guide))
+      png = renderer.render_to_png_bytes(replace(quiet, route_guidance=guide))
+      assert Image.open(io.BytesIO(png)).convert("RGB").crop(car_box).tobytes() == car_pixels
     image = Image.open(io.BytesIO(renderer.render_to_png_bytes(replace(quiet, route_guidance=guide)))).convert("RGB")
     assert renderer._ambient_step_errors_logged == set()
     pill_w = renderer._l3_turn_target_w(guide)
@@ -847,7 +889,7 @@ def test_layout3_draws_every_section(renderer_class):
     assert any(p[1] > 150 and p[0] < 120 for p in row), "a free (green) stretch"
     assert any(p[0] > 200 and p[1] < 110 for p in row), "a jammed (red) stretch"
     assert any(p[0] > 200 and 120 < p[1] < 200 and p[2] < 100 for p in row), "a slow (orange) stretch"
-    assert ink((890, 290, 1030, 390)) > 300, "the ego car still centred, raised"
+    assert ink(car_box) > 300, "the ego car stays above the arrival card"
     assert ink((1560, 140, 1740, 320)) > 300, "the music cover stays"
 
     def frame(kind, limit=None):
@@ -873,21 +915,36 @@ def test_layout3_draws_every_section(renderer_class):
     renderer.close()
 
 
-def test_turn_arrows_sit_on_the_top_row_clear_of_the_turn_pill_and_the_columns():
-  pill = (L3.DESIGN_W - L3.TBT_MAX_W) * 0.5, (L3.DESIGN_W + L3.TBT_MAX_W) * 0.5
+@pytest.mark.parametrize("width", [0.0, L3.TBT_MIN_W, 407.5, 532.0, L3.TBT_MAX_W])
+def test_turn_arrows_stay_at_the_turn_pill_midline(width):
+  assert (L3.ARROW_W, L3.ARROW_H) == (56, 48)
+  tips = []
   for side in ("left", "right"):
-    head, (x, y, w, h) = L3.arrow_shape(side)
+    cx, cy = L3.arrow_cx(side, width), L3.ARROW_CY
+    assert cy == L3.TBT_Y + L3.TBT_H / 2 == 57
+    if width <= 407.5:
+      assert cx == (690 if side == "left" else 1230)
+    head, (x, y, w, h) = L3.arrow_shape(side, width)
     xs = [p[0] for p in head] + [x, x + w]
     ys = [p[1] for p in head] + [y, y + h]
     assert max(xs) - min(xs) == pytest.approx(L3.ARROW_W) and max(ys) - min(ys) == pytest.approx(L3.ARROW_H)
-    assert max(xs) < pill[0] - 40 or min(xs) > pill[1] + 40, "clear of the widest turn pill"
+    assert min(abs(px - L3.DESIGN_W / 2) for px in xs) >= width / 2 + 34.0
+    assert min(abs(px - L3.DESIGN_W / 2) for px in xs) > max(L3.NEXT_TAB_W, L3.SHIFT_W) / 2
     assert min(xs) > L3.LEFT_X + L3.LEFT_W + 40 and max(xs) < L3.MUSIC_CX - L3.MUSIC_W * 0.5 - 40
-    assert min(ys) >= 0 and (sum(ys) / len(ys)) == pytest.approx(L3.ARROW_CY, abs=6)
+    assert min(ys) >= 0 and (min(ys) + max(ys)) / 2 == pytest.approx(cy)
     tip = head[0][0]
     assert (tip < x) if side == "left" else (tip > x + w), "pointing out"
-  left_head, _ = L3.arrow_shape("left")
-  right_head, _ = L3.arrow_shape("right")
-  assert left_head[0][0] + right_head[0][0] == pytest.approx(L3.DESIGN_W), "mirror images"
+    tips.append(tip)
+  assert sum(tips) == pytest.approx(L3.DESIGN_W), "mirror images"
+
+
+def test_alerts_clear_the_lamp_row_even_during_entry_and_navigation_fades():
+  assert L3.alert_top(L3.ALERT_MIN_W, 0.0, False) == L3.ALERT_Y
+  for has_next in (False, True):
+    for nav in (0.0, 0.25, 0.5, 0.75, 1.0):
+      top = L3.alert_top(665.0, nav, has_next)
+      assert top - 10.0 - L3.ALERT_LINE_W_CRITICAL > L3.ARROW_CY + L3.CONTENT_Y + L3.ARROW_H / 2
+    assert L3.alert_top(665.0, 1.0, has_next) == L3.ALERT_Y + L3.alert_nav_shift(has_next)
 
 
 def test_turn_arrows_flash_with_the_signal():
@@ -902,7 +959,94 @@ def test_turn_arrows_flash_with_the_signal():
 
 
 @pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
-def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer_class):
+@pytest.mark.parametrize("missing_symbol", [False, True])
+def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer_class, monkeypatch, tmp_path, missing_symbol):
+  import io
+  import numpy as np
+  from PIL import Image
+  import cluster_layout3_draw as D3
+  if missing_symbol:
+    monkeypatch.setattr(D3, "ICON_DIR", tmp_path)
+  renderer = renderer_class()
+  renderer.set_display_layout(3)
+  clock = [0.0]
+  renderer._l2_now = lambda: clock[0]
+
+  def green(img, side, width=0.0):
+    cx, cy = L3.arrow_cx(side, width), L3.ARROW_CY
+    x = int(cx - L3.ARROW_W / 2)
+    y = int(L3.CONTENT_Y + cy - L3.ARROW_H / 2)
+    box = img[y:y + int(L3.ARROW_H), x:x + int(L3.ARROW_W)]
+    return (box[..., 1] > 160) & (box[..., 0] < 120) & (box[..., 2] < 140)
+
+  def frame(t, **changes):
+    clock[0] = t
+    png = renderer.render_to_png_bytes(base_state(**changes))
+    return np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+
+  try:
+    renderer.open(hidden=True)
+    lit = frame(0.05, left_signal=True)
+    symbol = renderer._l3_icons["arrowshape_right_fill.png"]
+    assert (symbol is None) == missing_symbol
+    dark = frame(0.50, left_signal=True)
+    frame(0.60)
+    both = frame(0.65, hazard_lights=True)
+    warning = ClusterAlert("전방을 주시하고 운전대를 잡으세요", "주변 교통 상황을 확인하세요", status=2, size=2)
+    frame(0.70, alert=warning)
+    wide = frame(0.95, alert=warning, hazard_lights=True)
+    for side in ("left", "right"):
+      assert green(wide, side).mean() > 0.40
+    guide = HudRouteGuidance(420, 1, "서울외곽순환고속도로 판교 방향 일산 방면 연결로", 19921, 1777, "navdy")
+    for i in range(12):
+      frame(1.0 + i * 0.05, route_guidance=guide)
+    guided = frame(1.65, route_guidance=guide, hazard_lights=True)
+    width = renderer._l3_turn_width[0]
+    assert width > 420
+    for side in ("left", "right"):
+      assert green(guided, side, width).mean() > 0.40
+    assert renderer._l3_icons["arrowshape_right_fill.png"] is symbol
+  finally:
+    renderer.close()
+  assert green(lit, "left").mean() > 0.40 and not green(lit, "right").any()
+  assert not green(dark, "left").any(), "dark between flashes (0.45 s in)"
+  left, right = green(both, "left"), green(both, "right")
+  assert left.mean() > 0.40 and left[:, :5].sum() < left[:, -5:].sum(), "tip faces left"
+  assert (left != right[:, ::-1]).mean() < 0.03, "hazards mirror the same shape"
+
+
+def test_deceleration_badge_shows_only_a_visible_reduction():
+  state = base_state(cruise_display_state="engaged", cruise_kph=100, cruise_deceleration=(83, "VTURN"))
+  assert L3.deceleration_badge(state) == (83, "VTURN")
+  assert L3.deceleration_badge(state, False) == (52, "VTURN")
+  assert L3.deceleration_badge(replace(state, cruise_deceleration=(99, "CAM")), False) is None  # both 62 mph
+  for mode in ("off", "paused"):
+    assert L3.deceleration_badge(replace(state, cruise_display_state=mode)) is None
+  for target in (None, (100, "ROAD"), (105, "ROAD"), (0, "TURN"), (float("nan"), "CAM"), (80, "")):
+    assert L3.deceleration_badge(replace(state, cruise_deceleration=target)) is None
+
+
+@pytest.mark.parametrize("fps", (20, 30, 60))
+def test_deceleration_fades_only_on_presence_and_reverses_without_resetting(fps):
+  anim = L3.Layout3Animator()
+  off = base_state(cruise_display_state="engaged", cruise_kph=120)
+  on = replace(off, cruise_deceleration=(98, "VTURN"))
+  assert anim.update(off, 0.0).target is None
+  n = math.ceil(fps * L3.TARGET_IN_S)
+  entering = [anim.update(on, i / fps).target_progress for i in range(1, n + 1)]
+  assert 0 < entering[0] < 1 and entering == sorted(entering) and entering[-1] == pytest.approx(1)
+  switched = anim.update(replace(on, cruise_deceleration=(85, "CAM")), (n + 1) / fps)
+  assert switched.target == (85, "CAM") and switched.target_progress == 1
+  leaving = anim.update(off, (n + 2) / fps)
+  assert leaving.target == switched.target and 0 < leaving.target_progress < 1
+  back = anim.update(on, (n + 3) / fps)
+  assert back.target == (98, "VTURN") and back.target_progress > leaving.target_progress
+  end = anim.update(off, (n + 3) / fps + L3.TARGET_OUT_S + 0.005)
+  assert end.target is None and end.target_progress == 0
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+def test_deceleration_draws_white_speed_and_orange_reason_clear_of_set_speed_and_gauge(renderer_class):
   import io
   import numpy as np
   from PIL import Image
@@ -910,21 +1054,104 @@ def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer
   renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
+  state = base_state(cruise_display_state="engaged", cruise_kph=120)
 
-  def green(img, side):
-    head, (x, y, w, h) = L3.arrow_shape(side)
-    x0, x1 = int(min(p[0] for p in head + [(x, 0), (x + w, 0)])), int(max(p[0] for p in head + [(x, 0), (x + w, 0)]))
-    y0, y1 = int(L3.CONTENT_Y + L3.ARROW_CY - L3.ARROW_H / 2), int(L3.CONTENT_Y + L3.ARROW_CY + L3.ARROW_H / 2)
-    box = img[y0:y1, x0:x1].astype(int)
-    return int(((box[..., 1] > 160) & (box[..., 0] < 120) & (box[..., 2] < 140)).sum())
+  def frame(t, target):
+    clock[0] = t
+    png = renderer.render_to_png_bytes(replace(state, cruise_deceleration=target))
+    return np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+
   try:
     renderer.open(hidden=True)
-    frames = []
-    for _ in range(12):
-      clock[0] += 0.05
-      png = renderer.render_to_png_bytes(base_state(left_signal=True))
-      frames.append(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")))
+    bare = frame(0.0, None)
+    entering = frame(0.15, (110, "SECTION"))
+    shown = frame(0.30, (110, "SECTION"))
+    leaving = frame(0.42, None)
+    cleared = frame(0.56, None)
+    assert not renderer._ambient_step_errors_logged
   finally:
     renderer.close()
-  assert green(frames[0], "left") > 1500 and green(frames[0], "right") == 0
-  assert green(frames[9], "left") == 0, "dark between flashes (0.45 s in)"
+  y = int(L3.CRUISE_CY + L3.CONTENT_Y)
+  box = shown[y-32:y+35, 344:450]
+  assert (box[:40].min(axis=2) > 220).sum() > 200
+  assert ((box[43:, :, 0] > 220) & (box[43:, :, 2] < 70)).sum() > 650
+  def white(img, left, right):
+    return int(img[y-26:y+10, left:right, 2].max())
+
+  assert white(bare, 344, 450) < white(entering, 344, 450) < white(shown, 344, 450)
+  assert white(shown, 344, 450) > white(leaving, 344, 450) > white(cleared, 344, 450)
+  for img in (entering, shown, leaving, cleared):
+    assert np.array_equal(img[y-32:y+35, 90:344], bare[y-32:y+35, 90:344]), "pedals and set speed stay fixed"
+  assert np.array_equal(shown[y+35:y+65, 90:450], bare[y+35:y+65, 90:450])
+  assert np.array_equal(cleared[y-32:y+35, 205:450], bare[y-32:y+35, 205:450])
+
+
+def test_pedals_stay_together_left_of_the_centred_set_speed():
+  assert L3.PEDAL_CY == L3.CRUISE_CY
+  for speed in (88, 120, 188):
+    brake, accel = L3.pedals(base_state(cruise_display_state="engaged", cruise_kph=speed))
+    assert (brake.name, accel.name) == ("brake", "accelerator")
+    assert brake.cx - L3.PEDAL_R == L3.LEFT_X
+    assert accel.cx - brake.cx - 2 * L3.PEDAL_R == 6
+    assert accel.cx + L3.PEDAL_R <= L3.LEFT_CX - 60, "reserve 120 px for the centred digits"
+
+
+def test_pedals_show_what_openpilot_does_as_navdy_does():
+  engaged = {"cruise_display_state": "engaged", "cruise_kph": 100}
+  assert L3.pedals(base_state(long_actuator="brake", long_actuator_level=0.5)) == (), "only while openpilot drives"
+  brake, accel = L3.pedals(base_state(**engaged, long_actuator="brake", long_actuator_level=0.21, brake_lights=False))
+  # Navdy v193: 0xFF8A00 at 175 + 55 x 0.21 while the lamps are dark, 0xFF3B30 while lit or not reported
+  assert brake.disc == (255, 138, 0, 175 + 12) and brake.icon_alpha == 1.0
+  assert accel.disc is None and accel.icon_alpha == pytest.approx(180 / 255)
+  for lamps in (True, None):
+    lit, _ = L3.pedals(base_state(**engaged, long_actuator="brake", long_actuator_level=0.8, brake_lights=lamps))
+    assert lit.disc == (255, 59, 48, 175 + 44)
+  _, gas = L3.pedals(base_state(**engaged, long_actuator="accelerator", long_actuator_level=3.0))
+  assert gas.disc == (47, 140, 255, 230), "full strength at 1 m/s² and over"
+  coast = L3.pedals(base_state(**engaged, long_actuator="coast"))
+  assert all(p.disc is None and p.icon_alpha < 1.0 for p in coast)
+
+
+def test_navdy_pedal_icons_exist():
+  import cluster_layout3_draw as D3
+  for name in ("brake", "accelerator"):
+    assert (D3.ICON_DIR / f"navdy_{name}_pedal.png").is_file()
+
+
+@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
+def test_timed_navigation_signal_stays_above_speed_and_expires_on_a_reused_frame(renderer_class):
+  import io
+  import numpy as np
+  from PIL import Image
+  from cluster_models import HudTrafficSignal
+
+  renderer = renderer_class()
+  renderer.set_display_layout(3)
+  clock = [10.0]
+  renderer._l2_now = lambda: clock[0]
+  state = base_state(display_speed_kph=128, cruise_kph=130, cruise_display_state="engaged", hazard_lights=True)
+
+  def frame(signal):
+    png = renderer.render_to_png_bytes(replace(state, nav_signal=signal))
+    return np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+
+  try:
+    renderer.open(hidden=True)
+    frame(None)
+    original = frame(None)
+    for lamp in ("red", "green", "left", "right", "uturn"):
+      signal = HudTrafficSignal(lamp, 115, 10.0)
+      image = frame(signal)
+      y, x = np.where(np.any(image != original, axis=-1))
+      assert min(x) >= L3.LEFT_X and max(x) < L3.LEFT_X + L3.LEFT_W
+      assert min(y) > 6 and max(y) < L3.CONTENT_Y + 96, "clear of the speed and the top warning strip"
+      r, g, b = image[30:80, 155:300].transpose(2, 0, 1)
+      colors = (r > 200) & (g < 100) if lamp == "red" else (g > 175) & (r < 120)
+      assert colors.sum() > 160
+      assert abs(np.where(colors)[1].mean() + 155 - {"red": 181, "green": 275}.get(lamp, 228)) < 6
+      assert (image[30:82, 310:390, 0] > 190).sum() > 80
+    clock[0] = 12.5
+    assert np.array_equal(frame(signal)[:100, :440], frame(None)[:100, :440])
+    assert not renderer._ambient_step_errors_logged
+  finally:
+    renderer.close()

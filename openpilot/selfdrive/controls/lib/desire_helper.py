@@ -117,6 +117,8 @@ OVERTAKE_RETURN_AHEAD_SLOW_MARGIN_MS = 1.0
 class DesireHelper:
   def __init__(self):
     self.params = Params()
+    self.pass_nudge = None
+    self.nudged_change = False
     self.bluetooth_commands = CommandReader('lane')
     self.frame = 0
 
@@ -529,6 +531,13 @@ class DesireHelper:
     if getattr(carstate, "blindspotSplitSourcesValid", False):
       return bool(getattr(carstate, "leftBlindspotOem" if left else "rightBlindspotOem", False))
     return bool(getattr(carstate, "leftBlindspot" if left else "rightBlindspot", False))
+
+  def nudge_start_visible(self, modeldata, left):
+    # Require the turn-back window to be available at the start of a proposed change.
+    line = self._change_line_signed(modeldata, left)
+    return (line is not None and BSM_ABORT_MIN_START_Y <= line <= 3.0 and
+            self._change_line_distance(modeldata, left) is not None and
+            BSM_ABORT_START_LINE_PROB <= modeldata.laneLineProbs[1 if left else 2] <= 1.)
 
   def _bsm_abort_start(self, carstate, modeldata) -> None:
     """The first laneChangeStarting frame: whether this change may be turned back, and whether the change side's signal
@@ -1471,6 +1480,21 @@ class DesireHelper:
         desire_enabled = driver_enabled = driver_changed = atc_enabled = False
         blinker_state = BLINKER_NONE
 
+    # Traverse's BCM blinker is the only driver signal eligible for this
+    # check. Keep remote, ATC and queued requests separate from it.
+    nudge = 0
+    if self.pass_nudge is not None:
+      conflict = bool(stalk_press or atc_st or self._atc_side(carrotMan.atcType) or lever or blocked or
+                      self.queued_lane_change or self.carrot_lane_change_count)
+      nudge = self.pass_nudge.update(self, carstate, modeldata, conflict, stock_sample_fresh and lateral_active)
+      if self.pass_nudge.inhibit:
+        desire_enabled = driver_enabled = driver_changed = atc_enabled = False
+        stalk_press = BLINKER_NONE
+        blinker_state = BLINKER_NONE
+        self.carrot_lane_change_count = 0
+      if nudge:
+        desire_enabled, blinker_state = True, nudge
+
     # 선택된 side (FSM은 이 side만 참고)
     side = self._get_selected_side(blinker_state) if blinker_state in (BLINKER_LEFT, BLINKER_RIGHT) else None
     atc_lane_change_requested = (
@@ -1627,6 +1651,10 @@ class DesireHelper:
 
       if trailer_maneuver_blocked and new_type in ("lane_change", "turn"):
         new_type = "none"
+      if nudge and new_type != "lane_change":
+        # A pass proposal can never be reclassified as an intersection turn.
+        desire_enabled = False
+        new_type = "none"
 
       # switching rules
       if self.maneuver_type == "lane_change" and new_type == "turn" and self.lane_change_state not in (
@@ -1651,7 +1679,7 @@ class DesireHelper:
       else:
         self.turn_direction = TurnDirection.none
 
-        if self.lane_change_state == LaneChangeState.off:
+        if self.lane_change_state == LaneChangeState.off and not nudge:
           # A lever press while the lamp is still flashing has no lamp edge but is still a fresh request.
           driver_desire_started = driver_enabled and (driver_changed or stalk_press == blinker_state)
           if desire_enabled and (not self.prev_desire_enabled or driver_desire_started) and \
@@ -1665,7 +1693,7 @@ class DesireHelper:
             self.auto_lane_change_enable = self._is_last_lane(side)
             self.next_lane_change = False
 
-        elif self.lane_change_state == LaneChangeState.preLaneChange:
+        elif self.lane_change_state == LaneChangeState.preLaneChange or nudge:
           if side is None:
             self.lane_change_state = LaneChangeState.off
             self.lane_change_direction = LaneChangeDirection.none
@@ -1722,7 +1750,13 @@ class DesireHelper:
                                 torque_applied and side_clear_without_line)
                 start_gate = start_gate and self.lane_change_delay == 0
               if start_gate and not lever_undecided:
-                if solid_line_blocked:
+                if nudge:
+                  # No torque override of a solid marking, radar obstacle or BSD.
+                  if (new_type == "lane_change" and not solid_line_blocked and not bsd_active and
+                      not side.side_object_detected and side.lane_change_available and self.lane_change_delay == 0):
+                    self.lane_change_ll_prob = 1.0
+                    self.lane_change_state = LaneChangeState.laneChangeStarting
+                elif solid_line_blocked:
                   if atc_line_release or (torque_applied and not (bsd_active and block_lanechange_bsd)):
                     self.lane_change_state = LaneChangeState.laneChangeStarting
                 elif bsd_active:
@@ -1825,6 +1859,17 @@ class DesireHelper:
     self.right.commit_last()
 
     self.prev_desire_enabled = desire_enabled
+
+    if nudge:
+      self.nudged_change = self.lane_change_state == LaneChangeState.laneChangeStarting
+      self.pass_nudge.settle(self.nudged_change)
+      if not self.nudged_change:
+        self.lane_change_direction = LaneChangeDirection.none
+    if self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange):
+      self.nudged_change = False
+    # Preserve counter-steer cancellation when there is no stalk held.
+    if self.nudged_change:
+      blinker_state = BLINKER_LEFT if self.lane_change_direction == LaneChangeDirection.left else BLINKER_RIGHT
 
     # 반대 방향 토크로 cancel (기존 유지)
     steering_cancelled = False
@@ -1978,6 +2023,8 @@ class DesireHelper:
       self.queued_lane_change = BLINKER_NONE
 
     hold = self.lever_wait.update_hold(self.lane_change_state, blinker_state)
+    if self.pass_nudge is not None and self.pass_nudge.hold:
+      hold = self.pass_nudge.hold
     if self.queued_lane_change != BLINKER_NONE:
       # The lamp of a press made during a change may stop before that change ends (2026-10-05: ~2.5 s after the
       # press), which would drop the request just as it becomes due: keep it lit until the queued change starts.

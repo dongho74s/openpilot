@@ -10,6 +10,7 @@ from openpilot.common.reboot import spawn_reboot
 from ..live_runtime.broker import RealtimeBroker
 from ..live_runtime.normalize import to_transport_safe
 from ..config import OFFROAD_ASSETS_DIR
+from ..services.json_response import read_response
 from ..services.device_info import (
   DEVICE_NETWORK_REFRESH_INTERVAL_SEC,
   get_calibration_status,
@@ -233,13 +234,13 @@ async def api_live_runtime(request: web.Request) -> web.Response:
 
   meta = broker.last_snapshot.get("meta") if isinstance(broker.last_snapshot, dict) else {}
   services = _select_live_runtime_services(broker.last_snapshot if isinstance(broker.last_snapshot, dict) else {})
-  return web.json_response(to_transport_safe({
+  return read_response({
     "ok": True,
     "meta": meta if isinstance(meta, dict) else {},
     "runtime": runtime if isinstance(runtime, dict) else {},
     "services": services,
     "snapshotAgeMs": broker.snapshot_age_ms(),
-  }))
+  }, normalize=to_transport_safe)
 
 
 async def api_reboot(request: web.Request) -> web.Response:

@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -72,6 +73,86 @@ def test_live_deceleration_override_presents_navigation_origin(desired_source, e
   assert decorated.cruise_override_kph == 55.0
   assert decorated.cruise_override_label == expected_label
   assert decorated.cruise_override_color_mode == expected_mode
+  assert decorated.cruise_deceleration is None, "a suggested cap alone does not confirm a reduction"
+
+
+@pytest.fixture
+def decel_source(monkeypatch):
+  source = object.__new__(OpenpilotLiveSource)
+  source._max_lateral_accel = 3.0
+  source._energy_gauge_label = "fuel"
+  source._carrot_navi_media = None
+  source._current_carrot_navi = lambda _now: None
+  source._next_egpu_param_read_t = 200.0
+  messages = {
+    "carState": SimpleNamespace(vCruise=120, gasPressed=False, brakePressed=False),
+    "selfdriveState": SimpleNamespace(enabled=True),
+    "carControl": SimpleNamespace(longActive=True),
+    "longitudinalPlan": SimpleNamespace(cruiseTarget=92),
+    "carrotMan": SimpleNamespace(desiredSpeed=93, desiredSource="cam", xSpdLimit=80),
+  }
+  source._service_data = messages.get
+  source.sm = SimpleNamespace(alive=dict.fromkeys(messages, True), valid=dict.fromkeys(messages, True),
+                              recv_time=dict.fromkeys(messages, 99.95))
+  monkeypatch.setattr(cluster_live.time, "monotonic", lambda: 100.0)
+  return source
+
+
+@pytest.mark.parametrize(("reason", "label"), [
+  ("vturn", "VTURN"), ("route", "ROUTE"), ("atc", "TURN"), ("atc2", "TURN"), ("cam:n", "CAM"),
+  ("hda", "CAM"), ("hda_section", "SECTION"), ("hda_bump", "BUMP"), ("road", "ROAD"), ("school", "SCHOOL"),
+])
+def test_cruise_deceleration_uses_planner_speed_and_c4_reason(decel_source, reason, label):
+  decel_source._service_data("carrotMan").desiredSource = reason
+  state = replace(standby_state(), cruise_kph=120, cruise_display_state="engaged")
+  live = decel_source._with_live_hud_state(state)
+  assert live.cruise_deceleration == (92, label)
+  assert live.cruise_kph == 120 and live.cruise_override_kph == 93
+
+
+@pytest.mark.parametrize(("service", "field", "value"), [
+  ("carState", "gasPressed", True), ("carState", "brakePressed", True), ("carState", "vCruise", 92),
+  ("selfdriveState", "enabled", False), ("carControl", "longActive", False),
+  ("carrotMan", "desiredSource", "gas"), ("carrotMan", "desiredSource", "unknown"), ("carrotMan", "desiredSpeed", 250),
+  ("longitudinalPlan", "cruiseTarget", 120), ("longitudinalPlan", "cruiseTarget", 125),
+  ("longitudinalPlan", "cruiseTarget", 60), ("longitudinalPlan", "cruiseTarget", float("nan")),
+])
+def test_cruise_deceleration_clears_on_override_or_unconfirmed_plan(decel_source, service, field, value):
+  state = replace(standby_state(), cruise_kph=120, cruise_display_state="engaged", cruise_deceleration=(92, "CAM"))
+  setattr(decel_source._service_data(service), field, value)
+  assert decel_source._with_live_hud_state(state).cruise_deceleration is None
+
+
+def test_cruise_deceleration_clears_stale_or_invalid_inputs(decel_source):
+  state = replace(standby_state(), cruise_kph=120, cruise_display_state="engaged")
+  for flags in (decel_source.sm.alive, decel_source.sm.valid):
+    for service in flags:
+      flags[service] = False
+      assert decel_source._with_live_hud_state(state).cruise_deceleration is None
+      flags[service] = True
+  decel_source.sm.recv_time["carrotMan"] = 98.0
+  assert decel_source._with_live_hud_state(state).cruise_deceleration is None
+
+
+def test_cruise_deceleration_bridges_only_brief_same_source_skew(decel_source, monkeypatch):
+  state = replace(standby_state(), cruise_kph=120, cruise_display_state="engaged")
+  plan = decel_source._service_data("longitudinalPlan")
+  carrot = decel_source._service_data("carrotMan")
+
+  def at(t):
+    monkeypatch.setattr(cluster_live.time, "monotonic", lambda: t)
+    return decel_source._with_live_hud_state(state).cruise_deceleration
+
+  assert at(100.0) == (92, "CAM")
+  plan.cruiseTarget, carrot.desiredSpeed = 90, 86
+  assert at(100.12) == (90, "CAM")
+  assert at(100.21) is None, "an unmatched sample cannot extend its own lifetime"
+  carrot.desiredSpeed = 90
+  assert at(100.25) == (90, "CAM")
+  carrot.desiredSource, carrot.desiredSpeed = "route", 85
+  assert at(100.29) is None
+  carrot.desiredSource = "cam"
+  assert at(100.32) is None, "a source change clears the previous match"
 
 
 def test_live_hud_reads_active_egpu_param(monkeypatch) -> None:
@@ -357,3 +438,81 @@ def test_live_hud_clears_atc_lane_change_when_none() -> None:
   decorated = source._with_live_hud_state(standby_state())
 
   assert decorated.atc_lane_change is None
+@pytest.mark.parametrize("lamp", ["red", "green", "left", "right", "uturn"])
+def test_traffic_signal_in_normal_hud_uses_the_selected_phone_feed(decel_source, lamp):
+  source = decel_source
+  cm = source._service_data("carrotMan")
+  cm.externalNavigationSource, cm.externalNavigationActive = "navdy", True
+  source.params_memory = {"TrafficLight": json.dumps({"source": "navdy", "lamp": lamp, "remain": 12, "ts": 99.75})}
+  signal = source._with_live_hud_state(standby_state()).nav_signal
+  assert signal is not None and signal.lamp == lamp
+  assert [signal.remaining(t) for t in (99.0, 100.0, 100.75, 101.75, 102.25)] == [0, 12, 11, 10, 0]
+  cm.externalNavigationActive = False
+  assert source._with_live_hud_state(standby_state()).nav_signal is None
+
+
+@pytest.mark.parametrize("data", [
+  None, b"{", b"null", b"[]", b"{}" + b" " * 1024, b'{"ts":NaN}', {"ts": 101}, {"ts": 97.5},
+  {"lamp": "unknown"}, {"lamp": []}, {"remain": True}, {"remain": 0}, {"remain": 1000}, {"source": "ssinf"},
+])
+def test_traffic_signal_rejects_invalid_stale_or_unselected_data(decel_source, data):
+  cm = decel_source._service_data("carrotMan")
+  cm.externalNavigationSource, cm.externalNavigationActive = "navdy", True
+  cm.trafficState, cm.leftSec = 2, 7   # Neither a model state nor a sound countdown can substitute for the signal.
+  if isinstance(data, dict):
+    data = json.dumps(dict({"source": "navdy", "lamp": "green", "remain": 12, "ts": 100}, **data))
+  decel_source.params_memory = {"TrafficLight": data}
+  assert decel_source._with_live_hud_state(standby_state()).nav_signal is None
+
+
+def test_network_signal_uses_original_timestamp_and_never_a_held_lamp(decel_source):
+  cm = SimpleNamespace(externalNavigationSource="network", externalNavigationActive=True)
+  item = SimpleNamespace(visible=True, meta=SimpleNamespace(present=True, receivedMonoTimeNanos=99_000_000_000),
+                         leftValid=True, leftOn=True, leftRemainSec=0, uiCounterValid=True, uiCounterRemainSec=8,
+                         redValid=True, redOn=False, redRemainSec=32)
+  navi = SimpleNamespace(schemaVersion=1, trafficSignal=item)
+  decel_source.params_memory = {"TrafficLight": '{"lamp":"green","remain":17,"ts":100}'}
+  signal = decel_source._navigation_signal(cm, navi, True, 100.0)
+  assert signal.lamp == "left" and signal.remaining(100.0) == 7
+  item.redOn = True
+  assert decel_source._navigation_signal(cm, navi, True, 100.2).lamp == "red"
+  item.visible = False
+  assert decel_source._navigation_signal(cm, navi, True, 100.4) is None
+  item.visible = True
+  decel_source.sm.recv_time["carrotMan"] = 101.6
+  assert decel_source._navigation_signal(cm, navi, True, 101.6) is None
+  # Legacy network navigation has a separate source-less parameter.
+  assert decel_source._navigation_signal(cm, None, False, 101.6).lamp == "green"
+
+
+def test_traffic_signal_cache_cannot_extend_a_frozen_phase(decel_source):
+  cm = SimpleNamespace(externalNavigationSource="navdy", externalNavigationActive=True)
+  reads = []
+
+  def read(key):
+    reads.append(key)
+    return json.dumps({"lamp": "red", "remain": 15, "source": "navdy", "ts": t})
+  decel_source.params_memory = SimpleNamespace(get=read)
+  for t in (100.0, 100.02, 100.09, 101.1, 102.1, 102.6):
+    decel_source.sm.recv_time["carrotMan"] = t
+    signal = decel_source._navigation_signal(cm, None, False, t)
+    if t < 102.5:
+      assert signal.remaining(t) == 15 - int(t - 100)
+    else:
+      assert signal is None
+  assert reads == ["TrafficLight"] * 4
+
+
+def test_traffic_signal_clears_on_source_loss_or_pause(decel_source):
+  cm = SimpleNamespace(externalNavigationSource="navdy", externalNavigationActive=True)
+  decel_source.params_memory = {"TrafficLight": '{"source":"navdy","lamp":"green","remain":1,"ts":100}'}
+  signal = decel_source._navigation_signal(cm, None, False, 100)
+  assert signal.remaining(100.9) == 1 and signal.remaining(101.0) == 0
+  decel_source._service_data("longitudinalPlan").signalDetectionSuspended = True
+  assert decel_source._navigation_signal(cm, None, False, 100.01) is None
+  decel_source._service_data("longitudinalPlan").signalDetectionSuspended = False
+  decel_source.sm.valid["carrotMan"] = False
+  assert decel_source._navigation_signal(cm, None, False, 100.02) is None
+  decel_source.sm.valid["carrotMan"] = True
+  decel_source.sm.recv_time["carrotMan"] = 98.0
+  assert decel_source._navigation_signal(cm, None, False, 100.03) is None

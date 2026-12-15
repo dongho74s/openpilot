@@ -5,16 +5,17 @@ follow-distance pills. Next to it, while a safety sign is ahead, that sign drawn
 a speed camera or section enforcement as its limit, a bus lane, signal camera or parking camera as a red-ringed
 enforcement sign, a speed bump, school zone or accident spot as a yellow warning triangle, a tunnel or rest area
 as a blue sign; the distance to it under it and what it is under that. The speed turns red above a sign's limit.
+Above the speed, the navigation signal and seconds left, only while timed data is fresh.
 In the middle, layout 2's road scene: the lanes, the path and the cars around (radar and camera), the ego at the
 bottom. At the top centre, only at a high engine rpm, our Navdy's shift light (five blocks, orange then red).
 Top right, one status row: fuel ring, outside temperature, 12-hour clock. Under it on the right, the
 phone's music (cover, title, artist). While navigating, a dark pill with the coming turn (TMAP's icon, distance, road,
 maneuver, progress; the turn after it on its right) fades in at the top centre, another card with the arrival and the
-route's traffic bar at the bottom centre, and the scene between them (centred on the panel) rises a little.
+route's traffic bar at the bottom centre. The road and vehicles stay in place as the cards fade.
 Openpilot engaged lights a green wash along the bottom, a blind spot an orange "horizon" wash on its side, and the
 turn signal (or a lane change) an "ambient" curtain along the top half on its side, white. Signalling into an
-occupied blind spot turns both red and pulses them every 1.3 s. A green turn arrow on the top row, either side of the
-turn pill's widest, flashes with the turn lamps: the lever, the hazards, and the ones the OBD dongle flashes.
+occupied blind spot turns both red and pulses them every 1.3 s. Green turn arrows above the road flash with the
+turn lamps (lever, hazards or OBD dongle).
 
 The design is 1920x462; the panel is 1920x480. The washes run the full panel height and the curtain hugs the top edge,
 the content keeps the design's own positions shifted down by CONTENT_Y so its 231 px centre line sits at the panel's.
@@ -61,6 +62,10 @@ LEFT_X, LEFT_W = 90.0, 360.0
 LEFT_CX = LEFT_X + LEFT_W * 0.5
 SPEED_CY = 96.0 + 70.0                     # row 1: 140 px
 CRUISE_CY = 96.0 + 140.0 + 10.0 + 27.0     # row 2: 54 px after a 10 px gap
+TARGET_CX = LEFT_X + LEFT_W - 53.0         # applied speed, with the English C4 reason below
+TARGET_BADGE: Color = (255, 165, 37, 255)
+TARGET_INK: Color = (20, 14, 6, 255)
+TARGET_IN_S, TARGET_OUT_S = 0.26, 0.24
 BAR_Y = 96.0 + 140.0 + 10.0 + 54.0 + 18.0  # row 3: 6 px bar after an 18 px gap
 BAR_H = 6.0
 TICK_Y = BAR_Y + BAR_H + 6.0               # tick labels: 16 px row, 6 px below the bar
@@ -78,6 +83,15 @@ SIGNAL_LAMPS: tuple[Color, Color, Color] = ((239, 48, 84, 255), (250, 204, 21, 2
 TRI_HALF_W, TRI_TOP, TRI_BOTTOM = 76.0, -72.0, 60.0   # the warning triangle around the sign's centre
 CAPTION_CY = 96.0 + 140.0 + 10.0 + 54.0 + 21.0         # under the distance, on the speed bar's row
 CAPTION_SIZE = 22.0
+
+# A traffic head and timer above the speed. The middle lens is reserved for directional lamps.
+SIGNAL_CY, SIGNAL_W, SIGNAL_H = 47.0, 244.0, 66.0
+SIGNAL_X = LEFT_CX - SIGNAL_W * 0.5
+SIGNAL_R, SIGNAL_STEP = 18.5, 47.0
+SIGNAL_RED: Color = (255, 65, 73, 255)
+SIGNAL_GREEN: Color = (51, 227, 131, 255)
+SIGNAL_UNLIT: Color = (44, 49, 59, 255)
+SIGNAL_SLOT = {"red": 0, "left": 1, "right": 1, "uturn": 1, "green": 2}
 
 CLOCK_CY = 26.0 + 21.0
 
@@ -121,12 +135,10 @@ FUEL_TRACK: Color = (255, 255, 255, 82)    # 32 % white
 FUEL_LOW_PERCENT = 20.0                    # at or under: yellow
 FUEL_VERY_LOW_PERCENT = 10.0               # under: red
 
-# the middle: layout 2's road scene (lanes, road edges, the path, radar and camera cars, the ego) at SCENE_SCALE of its
-# 1920x480 frame, which is the panel's, scaled about the panel's bottom centre so it stays centred on the panel (as do
-# the alert banner over it and the arrival card under it). While navigating the turn card fades in (NAV_FADE_S) at the
-# middle's right over the scene's right edge.
+# Keep layout 2's scene at the same height with or without directions. Leave room below the tyres for the
+# arrival card. The ground extends past the bottom edge even when the card is hidden.
 SCENE_SCALE = 0.8
-SCENE_LIFT_NAV = 42.0   # while navigating the scene also rises, so the ego clears the arrival card under it
+SCENE_Y = PANEL_H * (1.0 - SCENE_SCALE) - 42.0
 NAV_FADE_S = 0.5
 
 # the coming turn while navigating: a dark pill at the top centre, over the road scene, so the turn, the scene and the
@@ -231,7 +243,7 @@ PULSE_S = 1.3
 BSD_FADE_S = 0.24
 ENGAGE_FADE_S = 0.32
 SIGN_FADE_S = 0.2
-MAX_DT_S = 0.25          # one frame's step: real time at the HUD's 5-30 FPS, bounded across a stall
+MAX_DT_S = 0.25          # use elapsed frame time, bounded across a stall
 SIGNAL_HOLD_S = 0.7      # bridges the gaps of a flashing turn-signal input
 MARQUEE_GAP = 64.0
 MARQUEE_SPEED = 56.0     # px/s
@@ -262,6 +274,62 @@ def engaged(state: ClusterUiState) -> bool:
 
 def cruise_on(state: ClusterUiState) -> bool:
   return state.cruise_display_state == "engaged" and bool(state.cruise_kph and state.cruise_kph > 0)
+
+
+def deceleration_badge(state: ClusterUiState, is_metric: bool = True) -> tuple[int, str] | None:
+  """Show only a reduction the driver can see in the selected speed unit."""
+  if state.cruise_deceleration is None or not cruise_on(state):
+    return None
+  kph, label = state.cruise_deceleration
+  if not label or not math.isfinite(kph):
+    return None
+  target = to_display(kph, is_metric)
+  setting = to_display(state.cruise_kph, is_metric)
+  if not target or not setting or target >= setting:
+    return None
+  return target, label
+
+
+# Navdy's pedals (HUD OpenpilotActuatorView, v129 and v193) together left of the centred set speed. Brake first,
+# then accelerator. White icons (full while that pedal is in use, 180/255 otherwise) over a coloured disc while openpilot
+# uses it, more opaque the harder (175 + 55 x strength of 255). Only while openpilot drives the speed, as on Navdy.
+PEDAL_BRAKE: Color = (255, 59, 48, 255)          # 0xFFFF3B30: braking with the brake lamps lit
+PEDAL_BRAKE_DARK: Color = (255, 138, 0, 255)     # 0xFFFF8A00: slowing with them dark (engine braking, coasting, a
+                                                 # brake too light to light them; Navdy v193)
+PEDAL_ACCEL: Color = (47, 140, 255, 255)         # 0xFF2F8CFF
+PEDAL_ICON_DIM = 180.0 / 255.0
+PEDAL_R = 26.0            # Navdy's 16 px disc around an 18 px icon, at the set speed's scale
+PEDAL_ICON = 29.0
+PEDAL_GAP = 6.0           # gap between the discs, aligned to the start of the speed bar
+PEDAL_CENTERS = (("brake", LEFT_X + PEDAL_R), ("accelerator", LEFT_X + 3 * PEDAL_R + PEDAL_GAP))
+PEDAL_CY = CRUISE_CY
+
+
+@dataclass(frozen=True, slots=True)
+class Pedal:
+  name: str           # "brake" or "accelerator": the icon (assets/images/navdy_<name>_pedal.png)
+  cx: float
+  icon_alpha: float
+  disc: Color | None  # the disc to draw under it (alpha included), None for none
+
+
+def pedals(state: ClusterUiState) -> tuple[Pedal, ...]:
+  """The two pedals to draw, none unless openpilot drives the speed. The brake disc is orange while the car reports
+  its brake lamps dark (brake_lights False), red while lit or unknown (as Navdy, whose key is absent then)."""
+  if state.cruise_display_state != "engaged":
+    return ()
+  kind = getattr(state, "long_actuator", "none")
+  level = max(0.0, min(1.0, float(getattr(state, "long_actuator_level", 0.0) or 0.0)))
+  out = []
+  for name, cx in PEDAL_CENTERS:
+    on = kind == name
+    disc = None
+    if on and level > 0.0:
+      base = PEDAL_ACCEL if name == "accelerator" else (
+        PEDAL_BRAKE_DARK if getattr(state, "brake_lights", None) is False else PEDAL_BRAKE)
+      disc = (*base[:3], 175 + round(55 * level))
+    out.append(Pedal(name, cx, 1.0 if on else PEDAL_ICON_DIM, disc))
+  return tuple(out)
 
 
 @dataclass(frozen=True, slots=True)
@@ -425,34 +493,46 @@ def shift_light(rpm: float | None, t: float) -> tuple[Color | None, ...]:
   return shift_colors(shift_stage(rpm), t)
 
 
-# The turn arrows: on the top row (the clock's), centred this far either side of the panel's centre, clear of the
-# turn pill at its widest (TBT_MAX_W) and of the speed column; lit in the system green next to the design's orange and
-# red, nothing drawn while dark (as a car's cluster). A head and a shaft, pointing out.
+# Both lamps stay on the turn pill's centre line, even with navigation off. Keep the usual horizontal
+# spacing unless the animated pill needs more room.
 ARROW_GREEN: Color = (48, 209, 88, 255)     # #30D158
-ARROW_DX = 410.0
-ARROW_CY = CLOCK_CY
-ARROW_W, ARROW_H = 84.0, 70.0               # the whole arrow
-ARROW_HEAD_W = 40.0                         # tip to the back of the head
-ARROW_SHAFT_H, ARROW_SHAFT_R = 28.0, 5.0
+ARROW_DX = 270.0
+ARROW_CY = TBT_Y + TBT_H * 0.5
+ARROW_GAP = 34.0
+ARROW_W, ARROW_H = 56.0, 48.0
+ARROW_HEAD_W = 27.0
+ARROW_SHAFT_H, ARROW_SHAFT_R = 19.0, 4.0
 
 
-def arrow_shape(side: str) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
-  """One turn arrow in design px (before CONTENT_Y): its head (tip, then the back corners) and its shaft (x, y, w, h),
-  which reaches a little into the head so the two meet without a seam."""
+def arrow_cx(side: str, turn_width: float = 0.0) -> float:
+  dx = max(ARROW_DX, (turn_width + ARROW_W) * 0.5 + ARROW_GAP)
+  return DESIGN_W * 0.5 + (-dx if side == "left" else dx)
+
+
+def alert_top(width: float, nav: float, has_next: bool) -> float:
+  """Reserve the lamp row for wide banners throughout their 10 px entrance, including between flashes."""
+  top = ALERT_Y + alert_nav_shift(has_next) * smoothstep(nav)
+  if width * 0.5 + 12.0 > ARROW_DX - ARROW_W * 0.5:
+    top = max(top, CONTENT_Y + ARROW_CY + ARROW_H * 0.5 + 18.0)
+  return top
+
+
+def arrow_shape(side: str, turn_width: float = 0.0) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
+  """Fallback when the symbol is unavailable. The shaft overlaps the head to avoid a seam."""
   sign = -1.0 if side == "left" else 1.0
-  cx = DESIGN_W * 0.5 + sign * ARROW_DX
+  cx, cy = arrow_cx(side, turn_width), ARROW_CY
   tip = cx + sign * ARROW_W * 0.5
   back = tip - sign * ARROW_HEAD_W
-  head = [(tip, ARROW_CY), (back, ARROW_CY - ARROW_H * 0.5), (back, ARROW_CY + ARROW_H * 0.5)]
+  head = [(tip, cy), (back, cy - ARROW_H * 0.5), (back, cy + ARROW_H * 0.5)]
   tail = cx - sign * ARROW_W * 0.5
   x0, x1 = sorted((tail, back + sign * 2.0))
-  return head, (x0, ARROW_CY - ARROW_SHAFT_H * 0.5, x1 - x0, ARROW_SHAFT_H)
+  return head, (x0, cy - ARROW_SHAFT_H * 0.5, x1 - x0, ARROW_SHAFT_H)
 
 
 def shift_cy(nav: float, has_next: bool) -> float:
   """The light's centre line, design px: the clock's row, sliding under the turn pill (or its tab) with nav."""
   under = TBT_Y + TBT_H + (NEXT_TAB_H if has_next else 0.0) + SHIFT_NAV_GAP + SHIFT_H * 0.5
-  return SHIFT_CY + (under - SHIFT_CY) * nav_ease(nav)
+  return SHIFT_CY + (under - SHIFT_CY) * smoothstep(nav)
 
 
 def shift_blocks(cy: float = SHIFT_CY) -> list[tuple[float, float, float, float]]:
@@ -516,14 +596,9 @@ def fuel_ring_color(percent: float) -> Color:
   return WHITE
 
 
-def nav_ease(nav: float) -> float:
-  t = max(0.0, min(1.0, nav))
+def smoothstep(progress: float) -> float:
+  t = max(0.0, min(1.0, progress))
   return t * t * (3.0 - 2.0 * t)
-
-
-def scene_lift(nav: float) -> float:
-  """How far up the road scene is drawn while the arrival card shows under it."""
-  return SCENE_LIFT_NAV * nav_ease(nav)
 
 
 def music(state: ClusterUiState) -> tuple[str, str] | None:
@@ -567,6 +642,19 @@ def ambient_span(phase: float) -> tuple[float, float]:
   return 960.0, 1.0 - (phase - 0.72) / 0.28
 
 
+def lever_side(state: ClusterUiState) -> str | None:
+  """The side of the driver's own turn signal (the lever, or a one-touch flash), without the dongle's hold
+  (state.obd_turn, folded into left_signal / right_signal) and without the lane change; hazards: none."""
+  obd = getattr(state, "obd_turn", None)
+  left = bool(state.left_signal) and obd != "left"
+  right = bool(state.right_signal) and obd != "right"
+  if left and not right:
+    return "left"
+  if right and not left:
+    return "right"
+  return None
+
+
 def signal_side(state: ClusterUiState) -> str | None:
   """The side the driver is moving to: a lane change in progress, otherwise a single turn signal (hazards: none)."""
   if state.lane_change in ("left", "right"):
@@ -591,10 +679,12 @@ class Layout3View:
   sign: SafetySign | None          # the sign to draw: the current one, or the last one while it fades out
   sign_alpha: float
   guidance: object = None          # the turn to draw (HudRouteGuidance): the current one, or the last while it fades out
-  nav: float = 0.0                 # 0..1: the turn card's opacity and how far the scene has slid over for it
+  nav: float = 0.0                 # 0..1: opacity of the turn and arrival cards
   shift: int = 0                   # the shift light's stage to draw (shift_stage), held while it fades out
   shift_alpha: float = 0.0
   arrows: tuple[bool, bool] = (False, False)   # the left / right turn arrow lit this frame
+  target: tuple[int, str] | None = None       # last visible reduction, retained only during fade-out
+  target_progress: float = 0.0
 
 
 class Layout3Animator:
@@ -604,6 +694,8 @@ class Layout3Animator:
     self._last: float | None = None
     self._side: str | None = None
     self._side_seen = -1e9
+    self._lever: str | None = None   # the side the driver's lever was last on for, until that change is over
+    self._lever_seen = -1e9
     self._phase = 0.0
     self._bsd = [0.0, 0.0]
     self._engage = 0.0
@@ -616,6 +708,8 @@ class Layout3Animator:
     self._shift_seen = -1e9
     self._shift_alpha = 0.0
     self._flasher = L2.TurnFlasher()
+    self._target: tuple[int, str] | None = None
+    self._target_progress = 0.0
 
   @staticmethod
   def _fade(value: float, target: float, dt: float, seconds: float) -> float:
@@ -627,6 +721,17 @@ class Layout3Animator:
     self._last = now
 
     side = signal_side(state)
+    lever = lever_side(state)
+    if lever is not None:
+      self._lever, self._lever_seen = lever, now
+    elif self._lever is not None and side != self._lever:
+      self._lever = None   # the change it was on for is over (or another way): a change without the lever shows again
+    if lever is None and side is not None and side == self._lever and now - self._lever_seen > SIGNAL_HOLD_S:
+      # The driver put the signal off (or a one-touch flash ended): the curtain goes with it, like the car's own arrow.
+      # The lane change still running and the dongle still flashing the lamps for it (obd_turn; the arrows keep
+      # showing that) kept it on 2-5 s more after every one of the 44 lane changes on 12/14-15.
+      side = None
+      self._side_seen = -1e9
     if side is not None:
       if side != self._side:
         self._phase = 0.0
@@ -644,6 +749,15 @@ class Layout3Animator:
     for i, (active, col) in enumerate(((state.left_blindspot, left_col), (state.right_blindspot, right_col))):
       self._bsd[i] = pulse if col else self._fade(self._bsd[i], 1.0 if active else 0.0, dt, BSD_FADE_S)
     self._engage = self._fade(self._engage, 1.0 if engaged(state) else 0.0, dt, ENGAGE_FADE_S)
+    # Animate presence, not each change in the planner's speed. Reverse in place on a brief interruption.
+    target = deceleration_badge(state, is_metric)
+    if target is not None:
+      self._target = target
+      self._target_progress = self._fade(self._target_progress, 1.0, dt, TARGET_IN_S)
+    else:
+      self._target_progress = self._fade(self._target_progress, 0.0, dt, TARGET_OUT_S)
+      if self._target_progress <= 0.0:
+        self._target = None
     sign = safety_sign(state, is_metric)
     if sign is not None:
       self._sign = sign
@@ -666,7 +780,8 @@ class Layout3Animator:
         self._shift_shown = 0
     return Layout3View(now, self._side, self._phase, left_col or right_col, pulse,
                        self._bsd[0], self._bsd[1], self._engage, self._sign, self._sign_alpha, self._guidance, self._nav,
-                       self._shift_shown, self._shift_alpha, self._flasher.update(state, now))
+                       self._shift_shown, self._shift_alpha, self._flasher.update(state, now),
+                       self._target, self._target_progress)
 
 
 def over_bg(color: Color, alpha: float) -> Color:

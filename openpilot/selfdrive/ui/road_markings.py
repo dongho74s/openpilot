@@ -1,18 +1,46 @@
 """Lane dashes and blindspot geometry shared by c3 and mici displays."""
 
+from itertools import pairwise
 import math
 
 import numpy as np
 
+from openpilot.selfdrive.ui.rust_geometry import FUSED, native as _native
 from openpilot.system.ui.lib import native_draw, native_geometry
 
 LANE_DASH_LENGTH_M = 5.2
 LANE_DASH_GAP_M = 4.2
 
 
+def _packed_dashes(line, max_distance, half_width=None):
+  if _native is None or line.dtype != np.float32 or line.shape[1:] != (3,) or len(line) > 512:
+    return None
+  return _native.lane_dashes(line.tobytes(), float(max_distance), LANE_DASH_LENGTH_M, LANE_DASH_GAP_M, FUSED, half_width)
+
+
+def projected_dashes(line, max_distance, half_width, transform, clip):
+  """C4 keeps the original matrix size per dash to preserve BLAS rounding."""
+  if clip is None or (packed := _packed_dashes(line, max_distance, half_width)) is None:
+    return None
+  data, ends = packed
+  sides = np.frombuffer(data, dtype=np.float32).reshape(-1, 3)
+  result = []
+  for a, b in pairwise([0, *ends]):
+    projected = (transform @ sides[2*a:2*b].T).reshape(3, 2, b-a)
+    points = native_geometry.clip_ribbon(projected, clip)
+    if points.size:
+      result.append(points)
+  return result
+
+
 def lane_dash_segments(line: np.ndarray, max_distance: float) -> list[np.ndarray]:
   if line.shape[0] < 2:
     return []
+
+  if (packed := _packed_dashes(line, max_distance)) is not None:
+    data, ends = packed
+    rows = np.frombuffer(data, dtype=np.float32).reshape(-1, 3)
+    return [rows[a:b] for a, b in pairwise([0, *ends])]
 
   x = line[:, 0]
   start_distance = max(0.0, float(x[0]))

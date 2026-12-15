@@ -25,6 +25,7 @@ from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.car.stock_lane_markings import stock_lane_sample_fresh
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.carrot.signal_road_policy import current_road_category
+from openpilot.selfdrive.controls.lib.desire_lib.pass_nudge import PassNudge
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.controls.lib.longcontrol_bolt_acc_pedal import bolt_acc_pedal_long_actuator_delay
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -693,6 +694,7 @@ def main(demo=False):
   prev_action = log.ModelDataV2.Action()
 
   DH = DesireHelper()
+  DH.pass_nudge = PassNudge.for_car(CP, sm, params)
 
   frame = 0
   custom_lat_delay = 0.0
@@ -903,6 +905,8 @@ def main(demo=False):
       car_state = sm['carState']
       stock_sample_fresh = sm.valid['carState'] and sm.alive['carState'] and stock_lane_sample_fresh(car_state)
       DH.bsm_abort_supported = desire_history_clearable(model, internal_selected, usbgpu_model_loaded)
+      if DH.pass_nudge is not None:
+        DH.pass_nudge.model_valid = model_output_valid and not vipc_dropped_frames
       DH.update(car_state, modelv2_send.modelV2, sm['carControl'].latActive, lane_change_prob,
                 sm['carrotMan'], sm['radarState'], stock_sample_fresh=stock_sample_fresh,
                 road_category=current_road_category(sm))
@@ -922,6 +926,8 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       modelv2_send.modelV2.meta.desireLog = DH.desireLog #carrot
       modelv2_send.modelV2.meta.laneChangeBlinkerHold = DH.blinker_hold_direction
+      if DH.pass_nudge is not None:
+        DH.pass_nudge.write_meta(modelv2_send.modelV2.meta)
       modelv2_send.modelV2.meta.leverTurn = DH.lever_turn
       modelv2_send.modelV2.meta.laneChangeBsmAbort = DH.bsm_abort_alert
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state

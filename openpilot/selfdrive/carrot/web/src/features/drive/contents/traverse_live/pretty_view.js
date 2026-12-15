@@ -1,11 +1,12 @@
 // Pretty mode (이쁘니 모드): the external HUD's layout 2 (speed, road scene with the Navdy cars, navigation or trip
 // card) drawn with Canvas 2D by the viewing device, from the same /ws/viz stream as the 3D view. The comma only streams
 // data; nothing is rendered there. Drawing follows cluster_layout2_draw.py; geometry and text live in pretty_model.js.
-import { LiveState, detections, laneTypes } from './state.js';
+import { LiveState, NAVI_FRESH_S, detections, laneTypes } from './state.js';
 import { LaneFilter } from './lanes.js';
 import { BSM_ADDR, BSM_BUS, BsmCars, sideLaneY, withHistory } from './bsm_cars.js';
 import { TraverseLiveLink } from './link.js';
 import * as M from './pretty_model.js';
+import { drawBeams, drawEgo, egoModel, egoState, loadEgo } from './pretty_ego.js';
 import { createMapFeed, createMusicFeed } from './pretty_feeds.js';
 
 export const PRETTY_STYLE_ID = 'carrot-traverse-pretty-style';
@@ -78,7 +79,7 @@ function writeJson(target, key, value) {
 
 // ---------- live state -> smoother input ----------
 const LANE_PROB_MIN = 0.4;
-const NAVI_FRESH_S = 4.0;   // carrotNavi comes once a second, carrotMan twice; older than this is gone
+// NAVI_FRESH_S (4 s) is shared with state.js: carrotNavi comes once a second, carrotMan twice; older is gone.
 const LP_FRESH_S = 1.0;     // longitudinalPlan comes 5x a second; older than this, the yellow preparation is gone
 const PS_FRESH_S = 3.0;     // peripheralState comes once a second; older than this, the panda voltage is gone
 function modelLine(xy) {
@@ -116,13 +117,14 @@ export function pickLead(st, t, memo = {}) {
 export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsmMemo = null) {
   const cs = st.cs, sd = st.sd, cc = st.cc, md = st.md;
   const live = t - st.rx.model < 1.5;
+  const ego = egoState(st, t);
   const longActive = !!cc.lon || (!!cs.cen && !!sd.en);
   const latActive = !!cc.lat;
   const input = {
     speedKph: ((cs.vc ?? cs.v) || 0) * 3.6, engaged: live && (longActive || latActive), longActive, latActive,
     lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: !!st.rs.radar, accel: cs.a || 0,
     alert: null, guidance: null, bsm: live ? [!!cs.lbs, !!cs.rbs] : [false, false], camLimitKph: null,
-    signals: live ? { left: !!cs.lb, right: !!cs.rb, hazard: !!cs.hz } : null,
+    ego, signals: ego ?? (live ? { left: !!cs.lb, right: !!cs.rb, hazard: !!cs.hz } : null),
   };
   // the ego car's own lamps: blinkers blink ~1 Hz (hazard = both sides, like the cluster), brake is steady
   const hazard = !!cs.hz || (!!cs.lb && !!cs.rb);
@@ -187,33 +189,26 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     }
     if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
   }
-  // Carrot Navi first (navigation apps without Navdy, TMAP Bridge relaying Android Auto); carrotMan when it has
-  // nothing (Navdy, or an app posting to carrot_man's 7713 with network input selected)
-  const cn = st.cn && t - st.rx.carrotNavi < NAVI_FRESH_S ? st.cn : null;
-  input.guidance = M.guidanceFromCarrotNavi(cn);
+  // 'navdy' includes direct phone input. The separate network receiver can still publish an older route
+  // in that mode, so it is ignored entirely then -- guidance, limits, lane guidance and the road overlay
+  // alike. Keep the source selection even when its guidance expires or the driver ends the route.
+  const direct = st.cm?.externalNavigationSource === 'navdy';
+  const cn = !direct && t - st.rx.carrotNavi < NAVI_FRESH_S ? st.cn : null;
+  const cm = t - st.rx.carrotMan < NAVI_FRESH_S ? st.cm : null;
+  const cmGuidance = M.guidanceFromCarrotMan(cm, st.phoneManeuverDistance(t));
+  // Prefer the HUD's actively selected route; otherwise Carrot Navi first (navigation apps without Navdy,
+  // TMAP Bridge relaying Android Auto), with carrotMan as the fallback when it has nothing.
+  input.guidance = cm?.externalNavigationActive && cmGuidance ? cmGuidance : M.guidanceFromCarrotNavi(cn) ?? cmGuidance;
   input.laneGuidance = M.laneGuidanceFromCarrotNavi(cn);
-  const naviLimit = M.roadLimitFromCarrotNavi(cn);
-  const cm = st.cm;
-  if (cm && t - st.rx.carrotMan < NAVI_FRESH_S) {
-    const active = !!cm.externalNavigationActive || Number(cm.activeCarrot) >= 2;
-    const dist = Math.trunc(Number(cm.xDistToTurn) || 0);
-    if (!input.guidance && active && dist > 0) {
-      input.guidance = { turnDistance: dist, turnInfo: Math.trunc(Number(cm.xTurnInfo) || -1), mainText: String(cm.szTBTMainText || '').trim(),
-        goalDistance: Math.max(0, Math.trunc(Number(cm.nGoPosDist) || 0)), goalTime: Math.max(0, Math.trunc(Number(cm.nGoPosTime) || 0)),
-        source: String(cm.externalNavigationSource || '').trim().toLowerCase() };
-    }
-    const limit = Number(cm.nRoadLimitSpeed);
-    input.limitKph = limit > 0 && limit < 200 ? Math.round(limit) : null;
-  }
-  if (naviLimit !== null) input.limitKph = naviLimit;
+  const limit = Number(cm?.nRoadLimitSpeed);
+  input.limitKph = M.roadLimitFromCarrotNavi(cn) ?? (limit > 0 && limit < 200 ? Math.round(limit) : null);
   // the top-right NAVI badge (the cluster's navigation_status_presentation): only live navigation data
   // counts -- carrotMan's verified activity flag or active speed/SDI data. A merely connected phone
   // (Carrot Navi link up, nav app closed) must not light it (user report 2026-12-11). Vehicle nav is
   // carrotMan's vehicleNaviAvailable. External wins.
-  const cmFresh = cm && t - st.rx.carrotMan < NAVI_FRESH_S;
-  const externalNav = !!(cmFresh && (!!cm.externalNavigationActive || Number(cm.activeCarrot) >= 2));
-  input.naviStatus = M.naviStatusLabel(externalNav, !!(cmFresh && cm.vehicleNaviAvailable));
-  input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? (cm && t - st.rx.carrotMan < NAVI_FRESH_S ? M.cameraLimitFromCarrotMan(cm) : null);
+  const externalNav = !!(cm && (!!cm.externalNavigationActive || Number(cm.activeCarrot) >= 2));
+  input.naviStatus = M.naviStatusLabel(externalNav, !!(cm && cm.vehicleNaviAvailable));
+  input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? M.cameraLimitFromCarrotMan(cm);
   // road overlay: the phone nav's traffic signal and the nearer speed-bump distance, drawn on the road in drawScene
   // (the cluster's road_overlay_strips + traffic_light_sign_for_state). The bump takes the nearer of the primary
   // and the secondary SDI when either is a speed bump, like the cluster. Stale nav (cn null) draws nothing.
@@ -464,8 +459,8 @@ export class PrettyRenderer {
     this.base(ctx);
     // radial-gradient(1200x520 at 50% 115%, bg1, bg0 70%), centred under the road
     this.p.ellipseGradient(L.scene.cx, L.H + 72, Math.max(840, L.W * 0.44), 364 * Math.max(1, L.H / 480), pal.bg1, pal.bg0);
-    this.drawScene(view, pal);
-    this.drawCars(view, pal, data.naviStatus?.mode === 4);
+    this.drawScene(view, pal, data.ego);
+    this.drawCars(view, pal, data.ego, data.naviStatus?.mode === 4);
     this.drawSignals(view, pal);
     this.drawLeadLabel(view, pal);
     this.drawBsmLabels(view, data, pal);
@@ -501,7 +496,7 @@ export class PrettyRenderer {
   }
 
   // --- road scene: drawn on a layer, faded at its left and right edges as one ---
-  drawScene(view, pal) {
+  drawScene(view, pal, ego) {
     const vp = this.layout.scene, ctx = this.lctx, p = this.lp;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
@@ -515,6 +510,7 @@ export class PrettyRenderer {
       g.addColorStop(0, M.css(pal.road, 0)); g.addColorStop(0.45, M.css(pal.road, 0.75)); g.addColorStop(1, M.css(pal.road, 1));
       p.ribbonPath(surface); ctx.fillStyle = g; ctx.fill();
     }
+    if (pal.dark && ego) drawBeams(ctx, vp, ego.lamps);
     // lane lines and road edges: one colour, faded with distance (a vertical gradient: distance only depends on y)
     const yNear = M.project(vp, 0, M.ROAD_NEAR_M)[1], yFar = M.project(vp, 0, 104.5)[1];
     const lane = ctx.createLinearGradient(0, yNear, 0, yFar);
@@ -684,7 +680,7 @@ export class PrettyRenderer {
     }
   }
 
-  drawCars(view, pal, nooActive = false) {
+  drawCars(view, pal, state, nooActive = false) {
     const vp = this.layout.scene;
     for (const car of view.cars) {
       const box = M.carBox(vp, car.lateral, car.depth, car.kind);
@@ -698,7 +694,33 @@ export class PrettyRenderer {
     }
     const ego = M.carBox(vp, 0, M.EGO_DEPTH);
     this.decals(ego, pal, null, 1, 0, 1);
+    if (state?.model) {
+      // Bolt/Traverse: the external HUD's ego frames and lamp regions (pretty_ego.js); the generic sprite
+      // with amber signal lamps stands in while that sprite loads, never the Trailblazer photo.
+      if (this.egoSprite && this.egoSprite.model === state.model) {
+        drawEgo(this.ctx, vp, this.egoSprite, state, view.signals);
+        return;
+      }
+      this.sprite(0, M.EGO_DEPTH, pal.ego, 1, true, ego);
+      this.egoSignalLamps(view);
+      return;
+    }
+    // every other car (the owner's Trailblazer): our photo with its lamp overlays and NOO spoiler band
     this.drawEgoTrailblazer(ego, view.egoLamps, pal, nooActive);
+  }
+  /** Our car's own rear lamp on a signalling side flashes amber with the tell-tale (its half of the lamp mask). */
+  egoSignalLamps(view) {
+    const s = view.signals;
+    if (!s || !this.sprites) return;
+    const ctx = this.ctx, [gx] = M.projectDepth(this.layout.scene, 0, M.EGO_DEPTH);
+    for (const [sig, left] of [[s.left, true], [s.right, false]]) {
+      const a = sig.lit * sig.show;
+      if (!(a > 0.02)) continue;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(left ? gx - 1e4 : gx, -1e4, 1e4, 3e4); ctx.clip();
+      this.spriteLayers(this.spriteFrames(0, M.EGO_DEPTH, 0, 'car'), 0, M.EGO_DEPTH, SIGNAL_LAMP, true, a);
+      ctx.restore();
+    }
   }
 
   /** The ego car is the owner's Trailblazer photo, not a 3D sprite: the base photo plus the lamp overlays for
@@ -1774,9 +1796,18 @@ export function createPrettyView(options = {}) {
     slotTimer = 0;
     const mine = slotGeneration;
     try {
-      const r = await target.fetch(`/api/params_bulk?names=${M.VEHICLE_SLOT_PARAMS.join(',')}`, { cache: 'no-store' });
+      const r = await target.fetch(`/api/params_bulk?names=CarName,${M.VEHICLE_SLOT_PARAMS.join(',')}`, { cache: 'no-store' });
       const j = r.ok ? await r.json() : null;
-      if (j?.ok && j.values) vehicleSlots = M.VEHICLE_SLOT_PARAMS.map((name) => Number(j.values[name]));
+      if (j?.ok && j.values && slotsOn && mine === slotGeneration) {
+        vehicleSlots = M.VEHICLE_SLOT_PARAMS.map((name) => Number(j.values[name]));
+        const model = egoModel(j.values.CarName);
+        st.egoModel = model;
+        if ((renderer.egoSprite?.model ?? 'generic') !== model) {
+          renderer.egoSprite = null;
+          const sprite = await loadEgo(doc, options.assetsBase || PRETTY_ASSETS, model, loadImage);
+          if (slotsOn && mine === slotGeneration) renderer.egoSprite = sprite;
+        }
+      }
     } catch (_) { /* keep the last slots */ }
     if (slotsOn && mine === slotGeneration) slotTimer = target.setTimeout(pollSlots, 5000);   // one loop per start
   }
@@ -1806,6 +1837,7 @@ export function createPrettyView(options = {}) {
       else if (svc === 'carrotNavi') st.onCarrotNavi(d, t);
       else if (svc === 'longitudinalPlan') st.onLongitudinalPlan(d, t);
       else if (svc === 'peripheralState') st.onPeripheralState(d, t);
+      else if (svc === 'navInstructionCarrot') st.onNavInstructionCarrot(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },
@@ -1871,7 +1903,7 @@ export function createPrettyView(options = {}) {
       cruiseOn: live && (!!st.cs.cen || !!st.sd.en), cruiseKph: live && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
       gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
       longActive: live && input.longActive, latActive: live && input.latActive,
-      guidance: input.guidance, laneGuidance: input.laneGuidance ?? null, naviStatus: input.naviStatus ?? null, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
+      ego: input.ego, guidance: input.guidance, laneGuidance: input.laneGuidance ?? null, naviStatus: input.naviStatus ?? null, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
       music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
       vehicleCard: M.vehicleCardCells(carInfo, tripNow, vehicleSlots), fuelPct: carInfo?.fuel ?? null,
@@ -1958,8 +1990,9 @@ export function createPrettyView(options = {}) {
     const t = performance.now() / 1000;
     return Object.freeze({
       mode: 'pretty', running, destroyed, socket: { ...link.stat }, legacy: link.legacy, bytes: link.bytes,
-      receiving: t - st.rx.model < 1.5, canReceiving: t - st.rx.can < 1.5, carrotMan: t - st.rx.carrotMan < 4,
+      receiving: t - st.rx.model < 1.5, canReceiving: t - st.rx.can < 1.5, carrotMan: t - st.rx.carrotMan < NAVI_FRESH_S,
       carrotNavi: t - st.rx.carrotNavi < NAVI_FRESH_S,
+      egoModel: renderer.egoSprite?.model ?? 'generic',
       fps: Math.round(fps), size: { ...size }, layout: renderer.layout.kind, dark: isDark(), sprites: !!renderer.sprites,
       cars: lastView ? lastView.cars.length : 0, lanes: lastView ? lastView.lanes.length : 0,
     });

@@ -135,7 +135,7 @@ def _hud_output_off_reason(params: Params) -> str:
 
 
 def _read_hud_fps(params: Params) -> int | None:
-    """ClusterHudFps as stored; only compared to notice a change (the HUD itself clamps it to 5-30)."""
+    """Read the stored value for restart detection. ClusterUsbFpsReader enforces the output limits."""
     try:
         return int(params.get_int(HUD_FPS_PARAM))
     except Exception:

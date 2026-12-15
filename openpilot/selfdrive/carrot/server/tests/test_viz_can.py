@@ -124,7 +124,8 @@ def test_viz_hub_multiplexes_services_and_can_at_fixed_cadence():
   # peripheralState (the panda's 12 V measurement) is likewise pretty-mode only (?navi=1), at 1 Hz:
   # the pretty mode's vehicle-card battery, which vehicleCare never fills on the Trailblazer
   assert 'peripheralState' not in names and navi_names.count('peripheralState') == 1
-  assert [n for n in navi_names if n != 'carrotNavi'] == names     # everything else the same
+  assert 'navInstructionCarrot' not in names and navi_names.count('navInstructionCarrot') == names.count('carrotMan')
+  assert [n for n in navi_names if n not in ('carrotNavi', 'navInstructionCarrot', 'longitudinalPlan', 'peripheralState')] == names
   assert mux('carState', b'xy') == b'\x08carStatexy'
 
 
@@ -175,3 +176,6 @@ def test_ws_viz_sends_carrot_navi_only_when_asked():
   plain_hello, plain, navi_hello, navi = asyncio.run(run())
   assert 'carrotNavi' not in plain_hello['services'] and 'carrotNavi' not in plain and 'carState' in plain
   assert navi_hello['services']['carrotNavi'] == SERVICE_INTERVALS['carrotNavi'] and navi.count('carrotNavi') == 1
+  assert 'navInstructionCarrot' not in plain_hello['services'] and 'navInstructionCarrot' not in plain
+  assert navi_hello['services']['navInstructionCarrot'] == SERVICE_INTERVALS['carrotMan']
+  assert navi.count('navInstructionCarrot') == navi.count('carrotMan') >= 1

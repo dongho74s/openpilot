@@ -7,17 +7,21 @@ screen-space cross product), so back-face culling on the comma GPU cannot drop t
 from __future__ import annotations
 
 import math
+import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
+import numpy as np
 import pyray as rl
 
 try:
   import cluster_layout2 as L2
+  import cluster_rust
   from cluster_config import CLUSTER_LAYOUT_3PANEL_MAP
   from cluster_models import ClusterUiState
 except ModuleNotFoundError:
-  from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
+  from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2, cluster_rust
   from openpilot.selfdrive.carrot.cluster.cluster_config import CLUSTER_LAYOUT_3PANEL_MAP
   from openpilot.selfdrive.carrot.cluster.cluster_models import ClusterUiState
 
@@ -39,11 +43,66 @@ WHEEL = (11, 14, 18, 255)
 GLASS_BOTTOM = (5, 7, 10)
 LIMIT_TEXT = (17, 17, 17, 255)
 WHITE4 = (255, 255, 255, 255)
+EGO_PAINT = (255, 255, 255, 255)   # the ego sprite is lit for the scene already: drawn untinted
+EGO_LAMP_SPILL = 0.16              # how much red the ego's brake-lit lamps throw on the road at night
+EGO_TAIL_LEVEL = 0.38              # the tail lamps alone (lights on, no brake), of the brake-lit glow
+EGO_LAMP_SPLIT = (0.35, 0.65)      # the ego picture's lamp mask: left lamp | high stop lamp | right lamp, of its width
+HEADLIGHT = (255, 246, 226, 255)
+# The beams on the road ahead at night: (reach m, half width m at the far end, peak alpha) for low and high beam. The
+# ego's roof hides the road out to ~18 m in this scene's squeezed depth, so the beams reach well past it.
+HEADLIGHT_BEAMS = {2: (52.0, 4.6, 0.12), 3: (92.0, 6.5, 0.15)}
+HEADLIGHT_ACROSS = 13  # samples across a beam: full in its middle third, a cosine to nothing at its sides
+HEADLIGHT_EDGE_M = 0.8  # and it dims out over this much inside the road's edges (it lights the road, not the dark)
+EGO_POOL = (70, 80, 96, 255)       # the lit road around the ego at night (see _l2_ego_pool)
+EGO_POOL_RINGS = ((1.6, 0.6, 0.55), (1.0, 0.38, 0.65))  # (x radius, y radius) in car widths, centre alpha
+SPRITE_ATLAS_ALIGN = 8       # each picture's place and clear margin in its kind's atlas (see sprite_atlas_layout)
+SPRITE_ATLAS_MAX_SIDE = 4096
 
 # The raw cffi rlgl calls: pyray's Python wrappers cost ~1 us per call, and a frame emits ~5k vertices.
 _RL_RAW = getattr(rl, "rl", None)
 _COLOR4UB = getattr(_RL_RAW, "rlColor4ub", None) or rl.rl_color4ub
 _VERTEX2F = getattr(_RL_RAW, "rlVertex2f", None) or rl.rl_vertex2f
+
+
+def release_cluster_glyphs(font):
+  """Keep metrics and the uploaded atlas. The cluster uses texture-based text drawing."""
+  if not getattr(font, "glyphCount", 0) or font.texture.id == rl.get_font_default().texture.id:
+    return
+  for i in range(font.glyphCount):
+    image = font.glyphs[i].image
+    if image.data != rl.ffi.NULL:
+      rl.unload_image(image)
+      image.data = rl.ffi.NULL
+      image.width = image.height = 0
+
+
+def _trim_atlas_heap():
+  """Return temporary PNG and packing buffers once, outside the steady-state frame loop."""
+  if sys.platform == "linux":
+    import ctypes
+    try:
+      ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError):
+      pass
+
+
+def _draw_quad(texture, src, corners, color) -> None:
+  """A texture's src box (x, y, width, height in its pixels) over four screen corners (top-left, bottom-left,
+  bottom-right, top-right), as DrawTexturePro draws its rectangle: the same corner order, so the same winding, and
+  the same texture filtering. A turned road user (cluster_layout2.sprite_quad) is drawn so."""
+  tw, th = float(texture.width), float(texture.height)
+  sx, sy, sw, sh = src
+  uv = ((sx / tw, sy / th), (sx / tw, (sy + sh) / th), ((sx + sw) / tw, (sy + sh) / th), ((sx + sw) / tw, sy / th))
+  rl.rl_check_render_batch_limit(4)
+  rl.rl_set_texture(texture.id)
+  rl.rl_begin(rl.RL_QUADS)
+  rl.rl_color4ub(int(color[0]), int(color[1]), int(color[2]), int(color[3]))
+  rl.rl_normal3f(0.0, 0.0, 1.0)
+  for (x, y), (u, v) in zip(corners, uv, strict=True):
+    rl.rl_tex_coord2f(u, v)
+    rl.rl_vertex2f(x, y)
+  rl.rl_end()
+  rl.rl_set_texture(0)
 
 
 def _emit_tri(p1, p2, p3, c1, c2, c3) -> None:
@@ -145,6 +204,7 @@ class Layout2DrawMixin:
       if font.texture.id <= 0:
         rl.unload_font(font)
         return self._ambient_font(weight)
+      release_cluster_glyphs(font)
       rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     except Exception as exc:
       print(f"Layout 2 font load failed for {path.name}: {exc}")
@@ -283,7 +343,7 @@ class Layout2DrawMixin:
     sx = self.width / L2_DESIGN_WIDTH
     sy = self.height / L2_DESIGN_HEIGHT
     rl.clear_background(rl.Color(*pal.bg0))
-    self._l2_sprites_now = self._l2_vehicle_sprites()
+    self._l2_sprites_now = self._l2_vehicle_sprites(state.ego_model)
     rl.rl_push_matrix()
     rl.rl_scalef(sx, sy, 1.0)
     try:
@@ -442,34 +502,22 @@ class Layout2DrawMixin:
 
   def _l2_scene(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
     view = self._l2_view
-    surface = L2.road_surface(view.left_edge, view.right_edge, view.path or state.model_path)
-    if surface:
-      def road_color(p, seg):
-        return _with_alpha(pal.road, L2.road_alpha(seg.forward_m) * L2.side_fade(p[0]))
-      self._l2_strip([s.left for s in surface], [s.right for s in surface],
-                     [road_color(s.left, s) for s in surface], [road_color(s.right, s) for s in surface])
+    mesh = cluster_rust.prepare(rl, view, state, pal)
+    if mesh is None:
+      self._l2_road_surface(view, state, pal)
+    else:
+      mesh[0].draw(mesh[2])
+    sprites = self.__dict__.get("_l2_sprites_now")
+    ego_frames = sprites[0].get(L2.EGO_SPRITE_KIND) if sprites else None
+    lamps = self._l2_ego_lamp_levels(state, view)
+    if ego_frames and self._layout2_is_dark():
+      self._l2_ego_pool(ego_frames)
+      self._l2_ego_beams(self._l2_exterior_lamps(state), view)
 
-    def draw_segments(segments, base_color, opacity):
-      for seg in segments:
-        lefts = [s.left for s in seg.samples]
-        rights = [s.right for s in seg.samples]
-        fades = [opacity * seg.alpha * L2.distance_fade(s.forward_m) for s in seg.samples]
-        cl = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(lefts, fades, strict=True)]
-        cr = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(rights, fades, strict=True)]
-        self._l2_strip(lefts, rights, cl, cr)
-
-    for points, style, opacity in view.lanes:
-      draw_segments(L2.lane_segments(points, style, travel_m=view.travel_m), pal.lane, opacity)
-    for points, opacity in view.edges:
-      draw_segments(L2.road_edge_segments(points), pal.lane, opacity)
-
-    if view.path_opacity > 0.0:
-      path = L2.path_ribbon(view.path)
-      if path:
-        def path_color(p, fwd):
-          return _with_alpha(pal.accent, view.path_opacity * L2.path_alpha(fwd) * L2.side_fade(p[0]))
-        self._l2_strip([s.left for s in path], [s.right for s in path],
-                       [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
+    if mesh is None:
+      self._l2_road_lines(view, pal)
+    else:
+      mesh[1].draw(mesh[2])
 
     # Stop line, crosswalk and speed-bump bands painted on the road at their
     # nav distances (owner request 2026-12-13: missing on this screen), over
@@ -496,12 +544,145 @@ class Layout2DrawMixin:
       opacity = (0.55 if car.oncoming else 1.0) * fade
       self._l2_car_decals(box, pal, ring=ring, ring_alpha=ring_alpha, glow=car.glow, opacity=opacity)
       paint = pal.lead if car.lead else L2.body_tone(car.key, self._layout2_is_dark())
-      if not self._l2_sprite(car.lateral_m, car.depth, paint, opacity, lamps=not car.oncoming, kind=car.kind):
+      # an oncoming car comes at us, its front showing (its headlamps on at night); the rest from behind, tail lamps
+      car_kind = car.kind + L2.FRONT_SUFFIX if car.oncoming else car.kind
+      car_lamps = self._layout2_is_dark() if car.oncoming else True
+      if not self._l2_sprite(car.lateral_m, car.depth, paint, opacity, lamps=car_lamps, kind=car_kind,
+                             heading_deg=car.heading_deg):
         self._l2_car(box, body, pal.car_top, pal, oncoming=car.oncoming, opacity=opacity)
-    ego = L2.car_box(0.0, L2.EGO_DEPTH)
+    ego = L2.car_box(0.0, L2.EGO_DEPTH, scale=L2.EGO_SPRITE_SCALE)
     self._l2_car_decals(ego, pal)
-    if not self._l2_sprite(0.0, L2.EGO_DEPTH, pal.ego, 1.0, lamps=True):
+    if ego_frames:
+      self._l2_ego_ground(ego_frames, lamps)
+      self._l2_sprite(0.0, L2.EGO_DEPTH, EGO_PAINT, 1.0, lamps=True, kind=L2.EGO_SPRITE_KIND, levels=lamps)
+    elif not self._l2_sprite(0.0, L2.EGO_DEPTH, pal.ego, 1.0, lamps=True):
       self._l2_car(ego, pal.ego, pal.ego_top, pal, lights=EGO_TAIL_LIGHT)
+
+  def _l2_road_surface(self, view, state, pal):
+    surface = L2.road_surface(view.left_edge, view.right_edge, view.path or state.model_path)
+    if surface:
+      columns = L2.side_fade_columns(surface)
+      colors = [[_with_alpha(pal.road, L2.road_alpha(s.forward_m) * L2.side_fade(p[0])) for p, s in zip(column, surface,
+                                                                                                         strict=True)]
+                for column in columns]
+      for j in range(len(columns) - 1):
+        if any(b[0] - a[0] > 0.01 for a, b in zip(columns[j], columns[j + 1], strict=True)):
+          self._l2_strip(columns[j], columns[j + 1], colors[j], colors[j + 1])
+
+  def _l2_road_lines(self, view, pal):
+    def draw_segments(segments, base_color, opacity):
+      for seg in segments:
+        lefts = [s.left for s in seg.samples]
+        rights = [s.right for s in seg.samples]
+        fades = [opacity * seg.alpha * L2.distance_fade(s.forward_m) for s in seg.samples]
+        cl = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(lefts, fades, strict=True)]
+        cr = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(rights, fades, strict=True)]
+        self._l2_strip(lefts, rights, cl, cr)
+
+    for points, style, opacity in view.lanes:
+      draw_segments(L2.lane_segments(points, style, travel_m=view.travel_m), pal.lane, opacity)
+    for points, opacity in view.edges:
+      draw_segments(L2.road_edge_segments(points), pal.lane, opacity)
+
+    if view.path_opacity > 0.0:
+      path = L2.path_ribbon(view.path)
+      if path:
+        def path_color(p, fwd):
+          return _with_alpha(pal.accent, view.path_opacity * L2.path_alpha(fwd) * L2.side_fade(p[0]))
+        self._l2_strip([s.left for s in path], [s.right for s in path],
+                       [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
+
+  def _l2_ego_pool(self, frames) -> None:
+    """At night a lit car picture floats on a near black road, where no shadow shows: the road is a dark asphalt grey
+    (DARK.road, raised from ~7 % for this) and the road around the ego is lit a little more, a soft pool under the
+    lanes fading out over about a car width around it, as a car render in a cluster stands on its own patch of road."""
+    w = L2.sprite_rect(frames[(0, 0)], 0.0, L2.EGO_DEPTH)[2]
+    gx, gy = L2.project_depth(0.0, L2.EGO_DEPTH)
+    for rx, ry, a in EGO_POOL_RINGS:
+      self._l2_ellipse_gradient(gx, gy - w * 0.12, w * rx, w * ry, _with_alpha(EGO_POOL, a), _with_alpha(EGO_POOL, 0.0),
+                                48)
+
+  def _l2_exterior_lamps(self, state: ClusterUiState) -> int:
+    """0 off, 1 tail lamps, 2 low beam, 3 high beam: as the car reports them, else low beam when the theme is dark
+    (automatic headlamps; layout 3's always-dark scene does not count)."""
+    lamps = getattr(state, "exterior_lamps", None)
+    if lamps is not None:
+      return int(lamps)
+    # A dark UI does not tell us whether the Bolt's lights are on.
+    if getattr(state, "ego_model", None) == "bolt":
+      return 0
+    return 2 if bool(self._current_theme().is_dark) else 0
+
+  def _l2_ego_lamp_levels(self, state: ClusterUiState, view) -> tuple[float, ...]:
+    """The ego's left lamp, high stop lamp and right lamp, 0..1 of the brake-lit glow: the smoother's brake and
+    turn-signal levels (the red North American signal flashes the brake section), never below the tail lamps."""
+    tail = EGO_TAIL_LEVEL if self._l2_exterior_lamps(state) >= 1 else 0.0
+    left, stop, right = getattr(view, "ego_lamps", (0.0, 0.0, 0.0))
+    if getattr(state, "ego_model", None) == "bolt":
+      # The hatch strips are running lights only. Stop/turn share the two lower red lamps.
+      return left, stop, right, (0.72 if tail else 0.0), float(state.gear_text == "R")
+    return max(tail, left), stop, max(tail, right)
+
+  def _l2_ego_beams(self, lamps: int, view=None) -> None:
+    """The headlamps' light on the road ahead at night: low beam a soft fan, high beam longer and wider. The beams
+    point where the car points (straight ahead in the scene), soft at their sides, fading out at their reach and
+    kept on the road between its edges when they are seen."""
+    beam = HEADLIGHT_BEAMS.get(min(int(lamps), 3))
+    if beam is None:
+      return
+    left_edge = view.left_edge if view is not None else ()
+    right_edge = view.right_edge if view is not None else ()
+    native = cluster_rust.prepare_beams(rl, left_edge, right_edge, beam, HEADLIGHT)
+    if native is not None:
+      native[0].draw(native[1])
+      return
+    reach, spread, peak = beam
+    start = 1.5
+    fs = [start + (reach - start) * (i / 17.0) ** 1.3 for i in range(18)]
+
+    def alpha(f):
+      # brightest just past the ego's roof, out to nothing at the beam's reach, and never past the road's far fade
+      u = max(0.0, min(1.0, (f - start) / (0.32 * reach - start)))
+      t = max(0.0, min(1.0, (f - 0.32 * reach) / (0.68 * reach)))
+      return peak * u * u * (3.0 - 2.0 * u) * (1.0 - t) ** 1.3 * L2.road_alpha(f)
+
+    road = []  # the road's edges at each distance, None where they are not seen
+    for f in fs:
+      left, right = L2.lateral_at(left_edge, max(0.0, f)), L2.lateral_at(right_edge, max(0.0, f))
+      road.append((left, right) if left is not None and right is not None and right - left >= 2.0 else None)
+    peaks = [alpha(f) for f in fs]
+    depths = [L2.scene_depth(f) for f in fs]
+    widths = [1.0 + (spread - 1.0) * (f - start) / (reach - start) for f in fs]
+    rows, colors = [], []
+    for i in range(HEADLIGHT_ACROSS):
+      frac = -1.0 + 2.0 * i / (HEADLIGHT_ACROSS - 1)
+      across = 1.0 if abs(frac) <= 0.33 else 0.5 + 0.5 * math.cos(math.pi * (abs(frac) - 0.33) / 0.67)
+      row, cols = [], []
+      for k in range(len(fs)):
+        lat = frac * widths[k]
+        inside = 1.0
+        if road[k] is not None:
+          inside = max(0.0, min(1.0, min(lat - road[k][0], road[k][1] - lat) / HEADLIGHT_EDGE_M))
+        row.append(L2.project_depth(lat, depths[k]))
+        cols.append(_with_alpha(HEADLIGHT, peaks[k] * across * inside))
+      rows.append(row)
+      colors.append(cols)
+    for i in range(HEADLIGHT_ACROSS - 1):
+      self._l2_strip(rows[i], rows[i + 1], colors[i], colors[i + 1])
+
+  def _l2_ego_ground(self, frames, lamps=(1.0, 1.0, 1.0)) -> None:
+    """Where the ego picture stands on the road: a dark contact shadow under its tyres and, at night, the red its
+    lit lamps throw on the road behind it (as bright as the brighter of the two)."""
+    frame = frames[(0, 0)]
+    w = L2.sprite_rect(frame, 0.0, L2.EGO_DEPTH)[2]
+    gx, gy = L2.project_depth(0.0, L2.EGO_DEPTH)
+    shadow = (0, 0, 0, 255)
+    self._l2_ellipse_gradient(gx, gy - 2.0, w * 0.52, max(6.0, w * 0.07), _with_alpha(shadow, 0.8),
+                              _with_alpha(shadow, 0.0), 40)
+    spill = EGO_LAMP_SPILL * max(lamps[0], lamps[2])
+    if self._layout2_is_dark() and spill > 0.0:
+      self._l2_ellipse_gradient(gx, gy + w * 0.05, w * 0.62, w * 0.11, _with_alpha(TAIL_LIGHT, spill),
+                                _with_alpha(TAIL_LIGHT, 0.0), 40)
 
   def _l2_lead_label(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
     view = self._l2_view
@@ -583,39 +764,66 @@ class Layout2DrawMixin:
         self._l2_rounded(left + w * fx, gy - h * 0.5, w * 0.2, max(2.0, h * 0.08), h * 0.03, fill=A(lights))
 
   # --- vehicle sprites (the Navdy HUD's car) ---------------------------------------------------------------------
-  def _l2_vehicle_sprites(self):
-    """({kind: frames}, {name: (body texture, lamp texture or None, lamp box in the frame)}); None when the car's
-    cannot be loaded (the flat 2D car is drawn). A truck, motorcycle or pedestrian that fails to load is drawn as the
-    car. Lamp masks are cut to their lit box: most of a frame has no lamp (and a person none at all)."""
+  def _l2_vehicle_sprites(self, ego_model="traverse"):
+    """({kind: frames}, {name: (body, lamp or None, lamp box in the frame)}); None when the car's cannot be loaded
+    (the flat 2D car is drawn). Body and lamp are SpriteImage places in one atlas texture per kind (_l2_sprite_atlas).
+    A truck, motorcycle or pedestrian that fails to load is drawn as the car. Lamp masks are cut to their lit box:
+    most of a frame has no lamp (and a person none at all)."""
     sprites = self.__dict__.get("_l2_sprites")
-    if sprites is not None or self.__dict__.get("_l2_sprites_failed"):
+    if sprites is not None:
+      if ego_model != self.__dict__.get("_l2_ego_model"):
+        self._l2_load_ego(ego_model, *sprites)
       return sprites
+    if self.__dict__.get("_l2_sprites_failed"):
+      return sprites
+    atlases = self.__dict__.setdefault("_l2_sprite_atlases", [])
     textures, kinds = {}, {}
     for kind in L2.SPRITE_KINDS:
-      loaded = {}
       try:
         frames = L2.load_sprite_meta(kind=kind)
-        for frame in frames.values():
-          body = _l2_sprite_texture(rl.load_texture(str(L2.SPRITE_DIR / f"{frame.name}.png")), f"{frame.name}.png")
-          loaded[frame.name] = (body, None, (0.0, 0.0, 0.0, 0.0))
-          loaded[frame.name] = (body, *_l2_lamp_texture(L2.SPRITE_DIR / f"{frame.name}_lamp.png"))
+        loaded, atlas = _l2_sprite_atlas(frames.values())
       except Exception as exc:
-        _unload_sprite_textures(loaded.values())
         if kind == "car":
           print(f"Layout 2 vehicle sprites unavailable, drawing flat cars: {exc}")
-          _unload_sprite_textures(textures.values())
+          self._close_layout2_sprites()
           self.__dict__["_l2_sprites_failed"] = True
           return None
         print(f"Layout 2 {kind} sprites unavailable, drawing it as a car: {exc}")
         continue
+      atlases.append(atlas)
       textures.update(loaded)
       kinds[kind] = frames
+    self._l2_load_ego(ego_model, kinds, textures)
     self.__dict__["_l2_sprites"] = (kinds, textures)
+    _trim_atlas_heap()
     return self.__dict__["_l2_sprites"]
 
+  def _l2_load_ego(self, model, kinds, textures):
+    # Change only the ego texture when CarParams arrives. Never reload the traffic atlases.
+    self._l2_ego_model = model
+    old = kinds.pop(L2.EGO_SPRITE_KIND, None)
+    if old:
+      texture = textures.pop(old[(0, 0)].name)[0].texture
+      self._l2_sprite_atlases.remove(texture)
+      rl.unload_texture(texture)
+    try:
+      frames = L2.load_ego_meta(model=model)
+      if not frames:
+        return
+      loaded, atlas = _l2_sprite_atlas(frames.values(), lamps_required=False)
+    except Exception as exc:
+      print(f"Layout 2 ego sprite unavailable, drawing the ego as a car: {exc}")
+    else:
+      self._l2_sprite_atlases.append(atlas)
+      textures.update(loaded)
+      kinds[L2.EGO_SPRITE_KIND] = frames
+
   def _close_layout2_sprites(self) -> None:
-    sprites = self.__dict__.get("_l2_sprites")
-    _unload_sprite_textures(sprites[1].values() if sprites else ())
+    for texture in self.__dict__.pop("_l2_sprite_atlases", None) or ():
+      try:
+        rl.unload_texture(texture)
+      except Exception:
+        pass
     self.__dict__["_l2_sprites"] = None
     self.__dict__["_l2_sprites_failed"] = False
 
@@ -624,20 +832,27 @@ class Layout2DrawMixin:
     self._close_layout2_sprites()
     self._close_layout2_tbt()
 
-  def _l2_sprite(self, lateral_m: float, depth: float, paint, opacity: float, *, lamps: bool, kind: str = "car") -> bool:
+  def _l2_sprite(self, lateral_m: float, depth: float, paint, opacity: float, *, lamps: bool, kind: str = "car",
+                 levels: tuple[float, ...] | None = None, heading_deg: float = 0.0) -> bool:
     sprites = self.__dict__.get("_l2_sprites_now")
     if not sprites or opacity <= 0.0:
       return bool(sprites)
     kinds, textures = sprites
-    frames = kinds.get(kind) or kinds["car"]
+    frames = kinds.get(kind)
+    if frames is None and kind.endswith(L2.FRONT_SUFFIX):
+      # no front pictures: the old way, the car seen from behind, its lamps off
+      kind, lamps = kind.removesuffix(L2.FRONT_SUFFIX), False
+      frames = kinds.get(kind)
+    frames = frames or kinds["car"]
+    turned = abs(heading_deg) > 0.05
     # Cross-fade the frames around the viewing angle: frame k is drawn over the ones before it with alpha
     # w_k / (w_1 + .. + w_k), which composes to the weighted mix where they overlap.
     layers = []
     cumulative = 0.0
-    for frame, weight in L2.sprite_blend(frames, lateral_m, depth):
+    for frame, weight in L2.sprite_blend(frames, lateral_m, depth, heading_deg):
       cumulative += weight
       layers.append((frame, weight / cumulative))
-    r, g, b, _ = TAIL_LIGHT
+    r, g, b, _ = HEAD_LIGHT if kind.endswith(L2.FRONT_SUFFIX) else TAIL_LIGHT
     for draw_lamps in (False, True):
       if draw_lamps and not lamps:
         break
@@ -649,11 +864,48 @@ class Layout2DrawMixin:
           if lamp is None:
             continue
           sx, sy = w / frame.width, h / frame.height
-          rl.draw_texture_pro(lamp, rl.Rectangle(0.0, 0.0, lw, lh), rl.Rectangle(x + lx * sx, y + ly * sy, lw * sx, lh * sy),
-                              rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, int(round(a * 0.85))))
+          if kind != L2.EGO_SPRITE_KIND:
+            tint = (r, g, b, int(round(a * 0.85)))
+            if turned:
+              _draw_quad(lamp.texture, (lamp.x, lamp.y, lw, lh),
+                         L2.sprite_quad(frame, lateral_m, depth, heading_deg, (lx, ly, lw, lh)), tint)
+              continue
+            rl.draw_texture_pro(lamp.texture, rl.Rectangle(lamp.x, lamp.y, lw, lh),
+                                rl.Rectangle(x + lx * sx, y + ly * sy, lw * sx, lh * sy),
+                                rl.Vector2(0.0, 0.0), 0.0, rl.Color(*tint))
+            continue
+          if frame.name == L2.BOLT_SPRITE_NAME:
+            rl.begin_blend_mode(rl.BlendMode.BLEND_ADDITIVE)
+            try:
+              for x0, y0, x1, y1, level, rgb in bolt_lamp_regions(levels):
+                u, v = max(lx, x0), max(ly, y0)
+                dw, dh = min(lx + lw, x1) - u, min(ly + lh, y1) - v
+                if level > 0 and dw > 0 and dh > 0:
+                  rl.draw_texture_pro(lamp.texture, rl.Rectangle(lamp.x + u - lx, lamp.y + v - ly, dw, dh),
+                                      rl.Rectangle(x + u * sx, y + v * sy, dw * sx, dh * sy),
+                                      rl.Vector2(0.0, 0.0), 0.0, rl.Color(*rgb, round(a * level)))
+            finally:
+              rl.end_blend_mode()
+            continue
+          # The ego picture's lamps glow: added on, bloom and all, each as bright as the car lights it (left lamp,
+          # high stop lamp, right lamp across the mask)
+          rl.begin_blend_mode(rl.BlendMode.BLEND_ADDITIVE)
+          cuts = (0.0, EGO_LAMP_SPLIT[0] * frame.width, EGO_LAMP_SPLIT[1] * frame.width, float(frame.width))
+          for i, level in enumerate(levels if levels is not None else (1.0, 1.0, 1.0)):
+            u0, u1 = max(lx, cuts[i]) - lx, min(lx + lw, cuts[i + 1]) - lx
+            alpha = int(round(a * 0.85 * max(0.0, min(1.0, level))))
+            if u1 <= u0 or alpha <= 0:
+              continue
+            rl.draw_texture_pro(lamp.texture, rl.Rectangle(lamp.x + u0, lamp.y, u1 - u0, lh),
+                                rl.Rectangle(x + (lx + u0) * sx, y + ly * sy, (u1 - u0) * sx, lh * sy),
+                                rl.Vector2(0.0, 0.0), 0.0, rl.Color(r, g, b, alpha))
+          rl.end_blend_mode()
+        elif turned:
+          _draw_quad(body.texture, (body.x, body.y, float(frame.width), float(frame.height)),
+                     L2.sprite_quad(frame, lateral_m, depth, heading_deg), (paint[0], paint[1], paint[2], a))
         else:
-          src = rl.Rectangle(0.0, 0.0, float(frame.width), float(frame.height))
-          rl.draw_texture_pro(body, src, rl.Rectangle(x, y, w, h), rl.Vector2(0.0, 0.0), 0.0,
+          src = rl.Rectangle(body.x, body.y, float(frame.width), float(frame.height))
+          rl.draw_texture_pro(body.texture, src, rl.Rectangle(x, y, w, h), rl.Vector2(0.0, 0.0), 0.0,
                               rl.Color(paint[0], paint[1], paint[2], a))
     return True
 
@@ -1136,28 +1388,139 @@ def _l2_sprite_texture(texture, name: str):
   return texture
 
 
-def _l2_lamp_texture(path: Path):
-  """(texture or None, (x, y, w, h) of the lit box in the frame): the lamp mask cut to its lit pixels."""
+class SpriteImage(NamedTuple):
+  """Where a picture starts in its kind's atlas texture."""
+  texture: object
+  x: float
+  y: float
+
+
+def sprite_atlas_layout(sizes, align: int = SPRITE_ATLAS_ALIGN, max_side: int = SPRITE_ATLAS_MAX_SIDE):
+  """(width, height, [(x, y)] in the order of sizes) packing pictures of these (width, height) on shelves, tallest
+  first. Every picture starts on a multiple of align with at least align clear to its right and below: the box filter
+  of mip level k averages 2^k x 2^k aligned blocks, so levels up to log2(align) never mix a neighbour in, and the
+  bilinear taps at a picture's edge stay in its own clear margin. The narrowest area within max_side wins."""
+  native = cluster_rust.pack_atlas(sizes, align, max_side)
+  if native is not None:
+    return native
+
+  def up(v) -> int:
+    return -(-int(math.ceil(v)) // align) * align
+  cells = [(up(w) + align, up(h) + align) for w, h in sizes]
+  order = sorted(range(len(cells)), key=lambda i: (-cells[i][1], -cells[i][0]))
+  best = None
+  for width in range(max(cw for cw, _ in cells), max_side + 1, align):
+    x = y = shelf = 0
+    places = [(0, 0)] * len(cells)
+    for i in order:
+      cw, ch = cells[i]
+      if x + cw > width:
+        y, x, shelf = y + shelf, 0, 0
+      places[i] = (x, y)
+      x, shelf = x + cw, max(shelf, ch)
+    height = y + shelf
+    if height <= max_side and (best is None or width * height < best[0] * best[1]):
+      best = (width, height, places)
+  if best is None:
+    raise RuntimeError(f"{len(sizes)} pictures do not fit a {max_side} px atlas")
+  return best
+
+
+def _l2_rgba_image(path: Path):
   image = rl.load_image(str(path))
+  if image.width <= 0 or image.height <= 0 or image.data == rl.ffi.NULL:
+    raise RuntimeError(f"{path.name} did not load")
+  if image.format != rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8:
+    rl.image_format(rl.ffi.addressof(image), rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+  return image
+
+
+def _l2_pixels(image) -> np.ndarray:
+  return np.frombuffer(rl.ffi.buffer(image.data, image.width * image.height * 4), np.uint8).reshape(
+    image.height, image.width, 4)
+
+
+def _atlas_copy(atlas, pixels, x, y):
+  """Store grey and alpha losslessly. Promote the whole atlas if any pixel carries colour."""
+  h, w = pixels.shape[:2]
+  if atlas.shape[2] == 2:
+    grey = pixels[:, :, 0]
+    if np.array_equal(grey, pixels[:, :, 1]) and np.array_equal(grey, pixels[:, :, 2]):
+      atlas[y:y+h, x:x+w] = pixels[:, :, ::3]
+      return atlas
+    rgba = np.empty((*atlas.shape[:2], 4), dtype=np.uint8)
+    rgba[:, :, :3] = atlas[:, :, :1]
+    rgba[:, :, 3] = atlas[:, :, 1]
+    atlas = rgba
+  atlas[y:y+h, x:x+w] = pixels
+  return atlas
+
+
+def bolt_lamp_regions(levels):
+  """Non-overlapping regions in the 324 x 316 Bolt mask, before the atlas removes transparent margins."""
+  left, stop, right, tail, reverse = levels or (0.,) * 5
+  red = TAIL_LIGHT[:3]
+  return ((0, 0, 324, 119, stop, red), (0, 119, 324, 206, tail, red),
+          (0, 206, 162, 270, left, red), (162, 206, 324, 270, right, red),
+          (0, 270, 324, 316, reverse, (218, 236, 255)))
+
+
+def _upload_atlas(pixels):
+  height, width, channels = pixels.shape
+  fmt = (rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA if channels == 2 else
+         rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+  # NumPy owns this buffer. Raylib copies it synchronously into the texture.
+  data = rl.ffi.from_buffer(pixels)
+  image = rl.Image(rl.ffi.cast("void *", data), width, height, 1, fmt)
+  return rl.load_texture_from_image(image)
+
+
+def _l2_sprite_atlas(frames, *, lamps_required: bool = True):
+  """({name: (body, lamp or None, (x, y, w, h) of the lit box in the frame)}, texture): the named frames and their
+  lamp masks (cut to their lit pixels) in one mipmapped texture, laid out by sprite_atlas_layout and copied in byte
+  for byte (the colour under transparent pixels too, which bilinear filtering at a silhouette's edge reads).
+  Each vehicle kind shares one mipmapped texture."""
+  # Body dimensions are already known. Decode only one body at a time while
+  # filling the atlas, instead of retaining a second complete set of pixels.
+  names = []
+  images, boxes, sizes = {}, {}, {}
   try:
-    if image.width <= 0 or image.height <= 0:
-      raise RuntimeError(f"{path.name} did not load")
-    box = rl.get_image_alpha_border(image, 0.0)
-    if box.width < 1.0 or box.height < 1.0:
-      return None, (0.0, 0.0, 0.0, 0.0)
-    rl.image_crop(rl.ffi.addressof(image), box)
-    texture = rl.load_texture_from_image(image)
-  finally:
-    rl.unload_image(image)
-  return _l2_sprite_texture(texture, path.name), (float(box.x), float(box.y), float(box.width), float(box.height))
-
-
-def _unload_sprite_textures(entries) -> None:
-  for body, lamp, _box in entries:
-    for texture in (body, lamp):
-      if texture is None:
-        continue
+    for frame in frames:
+      name = frame.name
+      names.append(name)
+      sizes[(name, False)] = (frame.width, frame.height)
+      boxes[name] = (0.0, 0.0, 0.0, 0.0)
       try:
-        rl.unload_texture(texture)
-      except Exception:
-        pass
+        lamp = _l2_rgba_image(L2.SPRITE_DIR / f"{name}_lamp.png")
+      except Exception as exc:
+        if lamps_required:
+          raise
+        print(f"Layout 2 {name} lamps unavailable, drawing it without them: {exc}")
+        continue
+      images[(name, True)] = lamp
+      box = rl.get_image_alpha_border(lamp, 0.0)
+      if box.width < 1.0 or box.height < 1.0:
+        rl.unload_image(images.pop((name, True)))
+        continue
+      rl.image_crop(rl.ffi.addressof(lamp), box)
+      boxes[name] = (float(box.x), float(box.y), float(box.width), float(box.height))
+      sizes[(name, True)] = (lamp.width, lamp.height)
+    keys = list(sizes)
+    width, height, places = sprite_atlas_layout(list(sizes.values()))
+    pixels = np.zeros((height, width, 4 if names[0] in (L2.EGO_SPRITE_NAME, L2.BOLT_SPRITE_NAME) else 2), dtype=np.uint8)
+    for key, (x, y) in zip(keys, places, strict=True):
+      name, is_lamp = key
+      image = images.pop(key) if is_lamp else _l2_rgba_image(L2.SPRITE_DIR / f"{name}.png")
+      try:
+        if (image.width, image.height) != sizes[key]:
+          raise RuntimeError(f"{name} dimensions disagree with sprite metadata")
+        pixels = _atlas_copy(pixels, _l2_pixels(image), x, y)
+      finally:
+        rl.unload_image(image)
+    texture = _upload_atlas(pixels)
+  finally:
+    for image in images.values():
+      rl.unload_image(image)
+  texture = _l2_sprite_texture(texture, f"{names[0]} atlas")
+  where = {key: SpriteImage(texture, float(x), float(y)) for key, (x, y) in zip(keys, places, strict=True)}
+  return {name: (where[(name, False)], where.get((name, True)), boxes[name]) for name in names}, texture

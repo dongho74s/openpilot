@@ -40,6 +40,36 @@ def navigation_publication(services):
   return svc, values, apply
 
 
+@pytest.mark.parametrize("provider", ["tmap", "naver"])
+def test_bluetooth_current_road_propagates_and_clears_on_ordinary_road(navigation_publication, monkeypatch, provider):
+  import json
+  import time
+
+  from openpilot.selfdrive.navdy.phone_hud import RoadPreviewState
+
+  svc, _, apply = navigation_publication
+  relay = RoadPreviewState()
+  monkeypatch.setattr(FeedbackTracker, "_clock_ok", lambda self, now: True)
+  now = 100.
+  monkeypatch.setattr(time, "time", lambda: now)
+  monkeypatch.setattr(time, "monotonic_ns", lambda: round(now * 1e9))
+  for index, eligible in enumerate((True, False), 1):
+    now += 1.
+    msg = packet(index)
+    road = msg["roadPreview"]
+    road.update(provider=provider, session="12345678-0000-0000-0000-000000000123",
+                observedAtMs=int(now * 1000), roadLimitKph=100)
+    if provider == "tmap":
+      road.update(reason="ok", guidance=True, currentRoadCategory=1 if eligible else 2)
+    else:
+      road.update(reason="road_limit_only", guidance=False, currentRoadExpressway=eligible)
+    relay.accept(json.dumps(road), int(now * 1000), int(now * 1000))
+    msg["roadPreview"] = relay.feedback(int(now * 1000), int(now * 1000))
+    cm, _ = apply(msg, now)
+    assert cm.externalNavigationActive and cm.roadLimitSpeedValid
+    assert cm.currentHighwayMonoTime == (int(now * 1e9) if eligible else 0)
+
+
 def test_live_camera_and_bump_remain_separate(navigation_publication):
   svc, _, apply = navigation_publication
   value = packet()
@@ -271,6 +301,17 @@ def network_publication(navigation_publication, monkeypatch):
     return sent['carrotMan'].carrotMan
 
   return svc, data, publish
+
+
+def test_network_current_road_age_is_independent_of_heartbeats_and_turns(network_publication):
+  _, data, publish = network_publication
+  now = 100_000_000_000
+  data["laneCurrent"] = {"meta": {"present": True, "receivedMonoTimeNanos": now},
+                         "roadCategory": 0, "roadCategoryValid": True}
+  assert publish(now).currentHighwayMonoTime == now
+  assert publish(now + 2_500_000_000, updated=False).currentHighwayMonoTime == 0
+  data["laneAhead"] = [data.pop("laneCurrent")]
+  assert publish(now + 2_600_000_000).currentHighwayMonoTime == 0
 
 
 @pytest.mark.parametrize('received,expected', [

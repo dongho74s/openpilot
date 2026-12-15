@@ -40,15 +40,17 @@ TESTER_S): 3E goes out while something we want kept is held.
 The dongle takes one classic Bluetooth (RFCOMM) client at a time, so the link is held only while there is something to do
 (for the turn-signal hold: the whole drive, a connect takes seconds). Only the requests below can be sent, and only to the BCM.
 """
+import fcntl
 import json
 import os
 import re
+import select
 import signal
 import socket
-import subprocess
 import time
 
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.carrot.pass_conditions import OBD_STATUS, current_highway
 
 BCM_TX, BCM_RX = 0x241, 0x641
 RFCOMM_CHANNEL = 1
@@ -162,7 +164,6 @@ INIT = ("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATST19", "ATAT1", f"
 AT_COMMANDS = ("ATZ", *INIT, "ATRV")
 BUS_ERRORS = ("CANERROR", "BUSERROR", "BUSBUSY", "RXERROR", "DATAERROR", "FBERROR", "BUFFERFULL", "STOPPED", "?")
 BUSY = "7FAE78"
-DONGLE_NAME = re.compile(r"v-?link|icar", re.I)   # the iCarPro / Vgate family this was checked with
 ADDRESS = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 LOOP_S = 1.0
@@ -187,7 +188,6 @@ TESTER_LATE_S = 2.0         # ... or in any lit phase once it is this overdue (t
 RETRY_S = 15.0              # next connect attempt after a failure (the dongle may be held by another tool)
 BUSY_BACKOFF_S = 30.0       # the BCM answered 7F AE 78 (busy) only: leave the pocket lamps alone for a while
 RELEASE_GIVE_UP_S = 600.0   # offroad, keep trying to turn the lamps off this long (the dongle sleeps once the car is off)
-SCAN_EVERY_S = 600.0        # dongle address unknown: look for it at most this often
 BLINK_ON_S = 0.40           # stock Traverse flasher: lamp lit ~0.4 s per flash (0x106 phase bits over 30 drives)
 BLINK_OFF_S = 0.35          # ~80 flashes a minute; one request takes ~0.17 s over Bluetooth
 TURN_WAIT_S = 1.0           # answer wait for a turn-lamp request (the BCM itself answers in ~30 ms)
@@ -208,7 +208,7 @@ STATE_DIR = "/data/obd_control"
 LIT_PATH = STATE_DIR + "/pocket_lit"
 TURN_PATH = STATE_DIR + "/turn_held"
 ADDRESS_PATH = STATE_DIR + "/dongle_address"
-STATUS_PATH = "/dev/shm/obd-control.json"
+STATUS_PATH = OBD_STATUS
 BEAM_PATH = "/dev/shm/obd-high-beam"   # carrot_server writes time.monotonic() of a high-beam button press here
 REV_BLINK_PATH = "/dev/shm/obd-reverse-blink"   # the same for a reverse blink button press
 HB_LAMP_PATH = "/dev/shm/obd-high-beam-lamp"   # carrot_server writes the time of every switch-on of the held high beam
@@ -223,7 +223,7 @@ TRAVERSE = "CHEVROLET_TRAVERSE"   # the only car whose BCM outputs were mapped; 
 
 
 class Stop(BaseException):
-  """Raised from the SIGINT/SIGTERM handler so a Bluetooth scan or connect in progress is cut short (manager waits 5 s).
+  """Raised from the SIGINT/SIGTERM handler so a Bluetooth connect in progress is cut short (manager waits 5 s).
   A BaseException, so no `except Exception` on the way swallows it."""
 
 
@@ -241,6 +241,15 @@ class ElmLink:
     for c in INIT:
       if "OK" not in [line.upper() for line in self.cmd(c)]:
         raise OSError(f"ELM refused {c}")
+
+  def connected(self):
+    # Watch RFCOMM hangups between keepalives without sending another command.
+    try:
+      poller = select.poll()
+      poller.register(self.s, select.POLLERR | select.POLLHUP | select.POLLNVAL)
+      return not poller.poll(0)
+    except (OSError, ValueError, TypeError):
+      return False
 
   def _drain(self):
     self.s.settimeout(0.0)
@@ -302,29 +311,33 @@ class ElmLink:
       pass
 
 
-def dongle_candidates(run=subprocess.run, scan_s=8):
-  """Addresses of dongles of the checked family known to BlueZ after a fresh scan. Always scanned: a dongle BlueZ only
-  remembers (a car parked nearby once) must not stand alone when ours is in range and visible too."""
-  def known():
-    try:
-      out = run(["bluetoothctl", "devices"], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-      return []
-    found = []
-    for line in out.splitlines():
-      parts = line.split(" ", 2)   # "Device AA:BB:CC:DD:EE:FF Name"
-      if len(parts) == 3 and parts[0] == "Device" and DONGLE_NAME.search(parts[2]) and not parts[2].upper().startswith("IOS"):
-        found.append(parts[1].upper())   # IOS-Vlink is the dongle's BLE side; RFCOMM needs the classic one
-    return found
-
+def dongle_lock(path, *, exclusive):
+  """The controller owns a shared lease for the lifetime of its link. Web setup never evicts it."""
+  os.makedirs(os.path.dirname(path), exist_ok=True)
+  lock = open(str(path) + ".lock", "a")
   try:
-    scan = run(["bluetoothctl", "--timeout", str(scan_s), "scan", "on"], capture_output=True, text=True,
-               timeout=scan_s + 5)
-  except (OSError, subprocess.SubprocessError):
-    return []
-  if getattr(scan, "returncode", 0) != 0:
-    return []   # no fresh scan: what BlueZ remembers alone may be a car parked nearby once
-  return known()
+    fcntl.flock(lock, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+  except BaseException:
+    lock.close()
+    raise
+  return lock
+
+
+def saved_address(path):
+  try:
+    with open(path) as f:
+      addr = f.read(64).strip().upper()
+  except (OSError, UnicodeError, ValueError):
+    return None
+  return addr if ADDRESS.fullmatch(addr) else None
+
+
+def address_revision(path):
+  try:
+    st = os.stat(path)
+    return st.st_ino, st.st_mtime_ns
+  except OSError:
+    return None
 
 
 def rfcomm_connect(address):
@@ -478,12 +491,14 @@ class LaneChangeHold:
 
 
 class ObdControl:
-  def __init__(self, params, connect=rfcomm_connect, candidates=dongle_candidates, model=None, now=time.monotonic,
+  def __init__(self, params, connect=rfcomm_connect, model=None, now=time.monotonic,
                lit_path=LIT_PATH, address_path=ADDRESS_PATH, status_path=STATUS_PATH, turn_path=TURN_PATH,
                beam_path=BEAM_PATH, show_path=SHOW_PATH, rev_blink_path=REV_BLINK_PATH, hb_lamp_path=HB_LAMP_PATH):
     self.params = params
     self.connect = connect
-    self.candidates = candidates
+    self.link_lock = None
+    self.revision = None
+    self.check_revision_at = 0.0
     self.model = model or (lambda: car_model(params))
     self.now = now
     self.lit_path, self.address_path, self.status_path, self.turn_path = lit_path, address_path, status_path, turn_path
@@ -500,7 +515,7 @@ class ObdControl:
     if show_addr is not None and (not self.turn_held or not self.turn_addr):
       self.turn_addr, self.turn_held = show_addr, True   # (an unreadable turn marker does not hide a readable show one)
     self.show_owed = show_addr is not None   # a show's lamps may be lit: the hand-back is AE 00 alone, nothing first
-    self.saved_addr = self._saved_address()
+    self.saved_addr = saved_address(self.address_path)
     self.turn_on = False       # the hold or night mode is on, onroad, on a Traverse (needs carState, the fast loop)
     self.hold_on = self.night_on = False
     self.turn_session = False  # this process started the hold the turn marker is for, and it has not ended
@@ -573,10 +588,14 @@ class ObdControl:
     self.turn_gave_up = False   # the BCM kept refusing releases in this hold: no more lighting until it ends
     self.owed_next = 0   # which owed dongle to try next (they take turns while one cannot be reached)
     self.hold = LaneChangeHold()
+    self.pass_signal = 0
+    self.pass_ack = 0
+    self.pass_handoff = 0
+    self.pass_side = None
     self.onroad = False
     self.inputs = None
     self.next_params = 0.0
-    self.next_connect = self.next_keepalive = self.next_refresh = self.next_scan = 0.0
+    self.next_connect = self.next_keepalive = self.next_refresh = 0.0
     self.busy_until = 0.0
     self.next_tester = 0.0   # next TesterPresent while the BCM holds an output for us
     self.release_deadline = None
@@ -587,6 +606,7 @@ class ObdControl:
     self.state = "idle"
     self.error = ""
     self._status = None
+    self._status_at = 0.0
 
   # --- state on disk ---------------------------------------------------------------------------------------------------
   def _mark(self, addr):
@@ -603,14 +623,6 @@ class ObdControl:
       self.turn_addr, self.turn_held = addr, addr is not None
     return ok
 
-  def _saved_address(self):
-    try:
-      with open(self.address_path) as f:
-        addr = f.read().strip().upper()
-    except (OSError, UnicodeDecodeError, ValueError):
-      return None
-    return addr if ADDRESS.match(addr) else None
-
   def _owed(self):
     """Addresses of the dongles that still owe a confirmed release, a turn lamp first."""
     out = []
@@ -620,8 +632,7 @@ class ObdControl:
     return out
 
   def _may_light(self):
-    """New lighting goes only through the saved dongle (a dongle known only from a marker may sit in another car;
-    without a saved one, the scan confirms one first)."""
+    """A recovery marker can authorize a release only, never a new output."""
     return self.saved_addr is not None and self.link.address == self.saved_addr
 
   # --- inputs ----------------------------------------------------------------------------------------------------------
@@ -716,6 +727,9 @@ class ObdControl:
     if self.link is not None:
       self.link.close()
       self.link = None
+    if self.link_lock is not None:
+      self.link_lock.close()
+      self.link_lock = None
 
   def _keep_link(self):
     """The turn-signal hold keeps the link for the whole drive: a connect takes seconds."""
@@ -743,58 +757,43 @@ class ObdControl:
     self.next_connect = t + (TURN_RECONNECT_S if lamp_may_be_held and self.onroad else RETRY_S)
 
   def _open(self, t):
-    self.saved_addr = self._saved_address()
-    if self.lit or self.turn_held or self.rev_lit:
-      # Lamps are lit through one dongle; only that one may turn them off (another dongle sits in another car).
-      owed = self._owed()
-      if not owed:
-        self.state, self.error = "retry", "lit marker names no dongle"
+    try:
+      self.link_lock = dongle_lock(self.address_path, exclusive=False)
+    except BlockingIOError:
+      self.next_connect = t + .5
+      return
+    except OSError:
+      # A storage error must not prevent a release to an already marked device.
+      if not self._owed():
+        self.state, self.error = "retry", "dongle storage unavailable"
         self.next_connect = t + RETRY_S
         return
-      addr = owed[self.owed_next % len(owed)]
-    else:
-      addr = self.saved_addr
-    if addr is not None:
+    try:
+      self.revision = address_revision(self.address_path)
+      self.saved_addr = saved_address(self.address_path) if self.link_lock else None
+      if self.lit or self.turn_held or self.rev_lit:
+        owed = self._owed()
+        if not owed:
+          self.state, self.error = "retry", "lit marker names no dongle"
+          self.next_connect = t + RETRY_S
+          return
+        addr = owed[self.owed_next % len(owed)]
+      else:
+        addr = self.saved_addr
+      if addr is None:
+        # Registration is explicit even if only one nearby adapter answers.
+        self.state, self.error = "no_dongle", "no registered dongle"
+        self.next_connect = t + RETRY_S
+        return
       try:
         self.link = self.connect(addr)
         self.owed_next = 0
       except (OSError, ValueError) as e:
-        self.owed_next += 1   # one dongle out of reach must not keep the other's lamps lit
+        self.owed_next += 1
         self._fail(t, f"connect {addr}: {e}")
-      return
-    if t < self.next_scan:
-      self.state, self.error = "no_dongle", "dongle not found"
-      self.next_connect = t + RETRY_S
-      return
-    self.next_scan = t + SCAN_EVERY_S
-    found = []
-    cands = list(self.candidates())
-    if len(cands) > 1:
-      # One of them may be in a car nearby (and ours busy with another tool): never pick one by who answers.
-      self.state, self.error = "no_dongle", "several dongles nearby; write the right one to " + self.address_path
-      self.next_connect = t + RETRY_S
-      return
-    for cand in cands:
-      try:
-        found.append((cand, self.connect(cand)))   # answers ATZ as an ELM327 and takes the BCM setup, or raises
-      except (OSError, ValueError) as e:
-        cloudlog.info(f"obd_control: candidate {cand} rejected: {e}")
-    if len(found) != 1:
-      # Two answering dongles may mean one sits in another car nearby: never pick one by scan order.
-      for _, link in found:
-        link.close()
-      self.state = "no_dongle"
-      self.error = "several dongles answered; write the right one to " + self.address_path if found else "dongle not found"
-      self.next_connect = t + RETRY_S
-      return
-    cand, link = found[0]
-    try:
-      _write_file(self.address_path, cand + "\n")
-    except OSError as e:
-      cloudlog.warning(f"obd_control: could not save the dongle address: {e}")
-    self.saved_addr = cand
-    cloudlog.info(f"obd_control: dongle {cand}")
-    self.link = link
+    finally:
+      if self.link is None:
+        self._close()
 
   def _bcm_held(self):
     """An output we want kept is ours by device control ($AE): TesterPresent keeps the BCM from letting it go. Not one
@@ -825,6 +824,10 @@ class ObdControl:
       self.next_connect = t
 
   # --- main step -------------------------------------------------------------------------------------------------------
+  def _pass_ready(self, connected=None):
+    return bool(self.hold_on and self.link is not None and not self.link.pending and not self.error and
+                self._may_light() and (self.link.connected() if connected is None else connected))
+
   def step(self, md=None, cs=None):
     """One pass. md / cs: the latest fresh modelV2 and carState, or None (no new hold without them)."""
     t = self.now()
@@ -845,6 +848,36 @@ class ObdControl:
         self._show_over("not started in time (no dongle, or not in P at a standstill)")
         turn_on = hold_on or night_on or bool(test_on) or beam_on or self.rev_on or self.hb_on or self.revb_on
     side = self.hold.update(md, cs) if hold_on else self.hold.reset()
+    # A matching *positive* turn-on reply is required. flash_lit alone also
+    # covers commands whose outcome was unknown and still require a release.
+    proposal = int(getattr(md.meta, "passSignalStartMonoTime", 0)) if md is not None else 0
+    token = proposal if side else 0
+    if token:
+      # A delayed or mixed-version proposal must not turn into an ordinary
+      # lever hold. Recheck opt-in in this process before the first blink.
+      try:
+        allowed = (self._pass_ready() and 0 <= t - token * 1e-9 < 2.0 and self.params.get_bool("TraversePassNudge") and
+                   self.params.get_bool("LaneChangeBsmAbort") and str(md.meta.laneChangeState) == "off")
+      except Exception:
+        allowed = False
+      if not allowed:
+        side, token = None, 0
+    # Preserve the identity of a positively acknowledged flash across the
+    # driver's takeover. A missing request, hazard or stale lamp frame is
+    # never a handoff. Do not publish success until END_CONTROL succeeded.
+    if (proposal and hold_on and lamps_known(cs) and not self.error and self.link is not None and
+        not getattr(cs, "hazardLights", False) and cs.leftBlinker != cs.rightBlinker and
+        0 <= t - proposal * 1e-9 < 2.0):
+      driver_side = "left" if cs.leftBlinker else "right"
+      if (self.pass_signal == self.pass_ack == proposal and self.turn_side == driver_side and
+          self.turn_session and self.turn_held):
+        self.pass_handoff, self.pass_side = proposal, driver_side
+      elif (self.pass_handoff, self.pass_side) != (proposal, driver_side):
+        self.pass_handoff, self.pass_side = 0, None
+    else:
+      self.pass_handoff, self.pass_side = 0, None
+    if token != self.pass_signal:
+      self.pass_signal, self.pass_ack = token, 0
     night = night_on and self._night_ok(cs)
     test = test_on if test_on and self._test_ok(cs) else 0
     driver = driver_signal(cs)
@@ -870,6 +903,10 @@ class ObdControl:
       self.next_refresh = 0.0   # a change of mind goes out at once; repeats and retries are spaced
 
     if self.link is None:
+      if not owed and t < self.next_connect and t >= self.check_revision_at:
+        self.check_revision_at = t + 1.0
+        if address_revision(self.address_path) != self.revision:
+          self.next_connect = t  # registration or explicit reconnect, without a restart
       if t < self.next_connect:
         return self._publish()
       self._open(t)
@@ -1313,6 +1350,7 @@ class ObdControl:
       st = self._request(turn_frame(base | SIDE_BITS[side], hold), TURN_WAIT_S)
       self.error = "" if st == "ok" else f"BCM answer to turn on: {st}"
       if st == "ok":
+        self.pass_ack = self.pass_signal
         self.beam_lit = False   # the flash frame leaves the middle pair to the BCM
         self.hb_lit = bool(hold)
       self.turn_next = t + BLINK_ON_S
@@ -1644,19 +1682,34 @@ class ObdControl:
     self._publish()   # connected: false, so the web button says the dongle is gone instead of taking presses
 
   def _publish(self):
-    status = {"state": self.state, "lit": self.lit, "connected": self.link is not None, "error": self.error,
+    connected = self.link is not None and self.link.connected()
+    status = {"state": self.state, "lit": self.lit, "connected": connected, "error": self.error,
+              "dongle": self.link.address if self.link is not None else self.saved_addr,
+              "pass_ready": self._pass_ready(connected),
               "turn": self.turn_side, "flash": bool(self.turn_side and self.flash_lit), "night": self.turn_night,
               "test": self.turn_test, "turn_lit": self.turn_lit,
               "turn_held": self.turn_held, "test_gave_up": self.test_gave_up, "night_gave_up": self.night_gave_up,
               "beam": bool(self.beam_left or self.beam_lit), "show": self.show_active, "reverse": self.rev_lit,
               "high_beam": bool(self.turn_hb and self.turn_lit and self.hb_lit), "reverse_blink": self._rev_blinking()}
-    if status != self._status:
-      self._status = status
+    if self.pass_signal:
+      status["pass_signal"] = self.pass_signal
+      status["pass_ack"] = self.pass_ack if self.link is not None and not self.error and self.turn_side else 0
+    elif (self.pass_handoff and self.link is not None and not self.error and
+          not self.turn_held and not self.turn_session and not self.turn_lit and not self.turn_side):
+      status["pass_handoff"] = self.pass_handoff
+      status["pass_side"] = self.pass_side
+    now = self.now()
+    # Bound the age of idle readiness. Never refresh a flash or handoff ACK
+    # just because this process is still running.
+    interval = .25 if status["pass_ready"] else 1.
+    heartbeat = not (self.pass_signal or self.pass_handoff) and now - self._status_at >= interval
+    if status != self._status or heartbeat:
       try:
         tmp = self.status_path + ".tmp"
         with open(tmp, "w") as f:
-          json.dump(dict(status, time=time.time(), mono=time.monotonic()), f)   # mono: the HUD's age check
+          json.dump(dict(status, time=time.time(), mono=now), f)   # mono: the HUD's age check
         os.replace(tmp, self.status_path)
+        self._status, self._status_at = status, now
       except OSError:
         pass
     return status
@@ -1672,6 +1725,11 @@ def fresh_inputs(sm, now=time.monotonic, now_ns=time.monotonic_ns, cs_max_age=IN
     return bool(sm.recv_frame[s]) and t - sm.recv_time[s] < age and bool(sm.valid[s]) and \
       (t_ns - sm.logMonoTime[s]) * 1e-9 < age
   md = sm["modelV2"] if ok("modelV2") else None
+  if md is not None and getattr(getattr(md, "meta", None), "passSignalStartMonoTime", 0):
+    # Navigation may have changed since modeld requested the first flash.
+    if (not ok("carrotMan", .3) or not sm.alive["carrotMan"] or sm.logMonoTime["carrotMan"] > t_ns or
+        not current_highway(sm["carrotMan"], t_ns)):
+      md = None
   cs = sm["carState"] if ok("carState", cs_max_age) else None
   if cs is not None and (not cs.canValid or cs.canTimeout):
     cs = None
@@ -1680,7 +1738,7 @@ def fresh_inputs(sm, now=time.monotonic, now_ns=time.monotonic_ns, cs_max_age=IN
 
 def _make_sm():
   from openpilot.cereal import messaging
-  return messaging.SubMaster(["modelV2", "carState"])
+  return messaging.SubMaster(["modelV2", "carState", "carrotMan"])
 
 
 def run(ctl, loop_s=LOOP_S, fast_s=FAST_LOOP_S, make_sm=_make_sm):

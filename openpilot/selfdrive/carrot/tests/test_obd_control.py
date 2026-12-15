@@ -2,7 +2,6 @@ import json
 import os
 import signal
 import socket
-import subprocess
 import threading
 import time
 
@@ -39,6 +38,9 @@ class FakeLink:
     self.address = address
     self.pending = False
     self.closed = False
+
+  def connected(self):
+    return not self.closed
 
   def request(self, payload, wait=2.0):
     self.rig.waits.append((payload, wait))
@@ -101,11 +103,9 @@ class Rig:
     self.raise_on = set()
     self.raise_always = set()
     self.req_s = 0.0
-    self.found = [ADDR]
-    self.scans = 0
     self.brand_calls = 0
     self.brand_value = brand
-    self.ctl = oc.ObdControl(self.params, connect=self._connect, candidates=self._candidates, model=self._brand,
+    self.ctl = oc.ObdControl(self.params, connect=self._connect, model=self._brand,
                              now=lambda: self.t, lit_path=self.lit_path, address_path=self.address_path,
                              status_path=str(tmp_path / "status.json"), turn_path=self.turn_path,
                              beam_path=str(tmp_path / "beam"), show_path=self.show_path,
@@ -117,10 +117,6 @@ class Rig:
   def _brand(self):
     self.brand_calls += 1
     return self.brand_value
-
-  def _candidates(self):
-    self.scans += 1
-    return list(self.found)
 
   def _connect(self, addr):
     self.connects.append(addr)
@@ -314,29 +310,30 @@ def test_stop_without_confirmation_keeps_the_marker(tmp_path):
   assert r.lit
 
 
-def test_unknown_dongle_is_checked_before_it_is_remembered(tmp_path):
+def test_registration_wakes_an_idle_controller_without_a_restart(tmp_path):
   r = Rig(tmp_path, address=None, IsOnroad=True, ObdPocketLight=True)
-  other = "11:22:33:44:55:66"
-  r.found = [other, ADDR]   # two nearby: one may be in another car, so neither is picked
-  r.step()
-  assert r.connects == [] and not os.path.exists(r.address_path) and "several dongles" in r.ctl.error
-  r.found = [ADDR]
-  r.ctl.next_scan = 0.0
-  r.step(oc.RETRY_S + 1)
-  assert r.connects == [ADDR]
-  assert open(r.address_path).read().strip() == ADDR and r.ctl.state == "on"
-
-
-def test_no_dongle_scans_at_most_every_ten_minutes(tmp_path):
-  r = Rig(tmp_path, address=None, IsOnroad=True, ObdPocketLight=True)
-  r.found = []
   r.steps(120)
-  assert r.scans == 1 and r.ctl.state == "no_dongle" and not os.path.exists(r.address_path)
+  assert r.connects == [] and r.ctl.state == "no_dongle" and not os.path.exists(r.address_path)
+  oc._write_file(r.address_path, ADDR + "\n")
+  r.step(1.1)
+  assert r.connects == [ADDR] and r.ctl.state == "on"
 
 
-def test_stop_signal_cuts_a_scan_short(tmp_path):
-  r = Rig(tmp_path, address=None, IsOnroad=True, ObdPocketLight=True)
-  r.ctl.candidates = lambda: time.sleep(8) or []   # a Bluetooth scan in progress
+def test_reconnect_retries_only_the_saved_dongle(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  r.fail_connect.add(ADDR)
+  r.step()
+  r.fail_connect.clear()
+  r.step()
+  assert r.connects == [ADDR]
+  oc._write_file(r.address_path, ADDR + "\n")
+  r.step(1.1)
+  assert r.connects == [ADDR, ADDR] and r.ctl.state == "on"
+
+
+def test_stop_signal_cuts_a_connect_short(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
+  r.ctl.connect = lambda _: time.sleep(8)
   threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
   start = time.monotonic()
   oc.run(r.ctl, loop_s=0.05)
@@ -425,26 +422,6 @@ def test_link_sets_up_the_bcm_and_sends_nothing_else():
       link.cmd(bad)
 
 
-def test_candidates_take_the_classic_side_of_the_checked_family():
-  out = ("Device D2:E0:2F:8D:4A:FB IOS-Vlink\nDevice 99:88:77:66:55:44 OBDII\nDevice 13:E0:2F:8D:4A:FB Android-Vlink\n"
-         "Device 11:22:33:44:55:66 Galaxy\n")
-
-  def run(cmd, **kw):
-    return subprocess.CompletedProcess(cmd, 0, stdout=out if cmd[1] == "devices" else "")
-  assert oc.dongle_candidates(run=run) == ["13:E0:2F:8D:4A:FB"]
-
-
-def test_candidates_always_scan_first():
-  seen = []
-
-  def run(cmd, **kw):
-    seen.append(cmd[1])
-    known = "Device 13:E0:2F:8D:4A:FB Android-Vlink\n" if "--timeout" in seen else ""
-    return subprocess.CompletedProcess(cmd, 0, stdout=known if cmd[1] == "devices" else "")
-  assert oc.dongle_candidates(run=run, scan_s=1) == ["13:E0:2F:8D:4A:FB"]
-  assert seen == ["--timeout", "devices"]   # never only what BlueZ remembers
-
-
 def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypatch):
   from types import SimpleNamespace
   pytest.importorskip("openpilot.common.params_pyx")   # native Params: runs on the device
@@ -519,11 +496,11 @@ def test_marker_names_the_dongle_and_only_that_one_turns_lamps_off(tmp_path):
 def test_marker_without_a_dongle_never_releases_through_a_guess(tmp_path):
   r = Rig(tmp_path, address=None)
   oc._write_file(r.lit_path, "1\n")   # unreadable address
-  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, model=r._brand, now=lambda: r.t,
                         lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "s.json"),
                         turn_path=r.turn_path)
   r.steps(60)
-  assert r.connects == [] and r.scans == 0 and r.lit
+  assert r.connects == [] and r.lit
 
 
 def test_late_carparams_still_lights_this_drive(tmp_path):
@@ -582,6 +559,38 @@ def turn_rig(tmp_path, **kw):
 def run_for(r, seconds, md, cs, dt=0.05):
   for _ in range(int(round(seconds / dt))):
     r.step(dt, md, cs)
+
+
+def test_pass_readiness_detects_transport_hangup_without_writing():
+  link = oc.ElmLink.__new__(oc.ElmLink)
+  link.s, peer = socket.socketpair()
+  with link.s:
+    with peer:
+      assert link.connected()
+      peer.setblocking(False)
+      with pytest.raises(BlockingIOError):
+        peer.recv(1)
+    assert not link.connected()
+  assert not link.connected()
+
+
+def test_pass_link_heartbeat_expires_and_does_not_extend_an_ack(tmp_path):
+  from openpilot.selfdrive.carrot.pass_conditions import pass_link_status
+  r = turn_rig(tmp_path)
+  r.step(1., model(), car())
+  c = r.ctl
+  now = round(r.t * 1e9)
+  assert pass_link_status(now, c.status_path)
+  assert pass_link_status(now + 550_000_001, c.status_path) is None
+  r.t += .3
+  c._publish()
+  assert pass_link_status(now + 600_000_000, c.status_path)
+  c.pass_signal = c.pass_ack = now
+  c.turn_side = "left"
+  c._publish()
+  r.t += .6
+  c._publish()
+  assert pass_link_status(round(r.t * 1e9), c.status_path) is None
 
 
 def test_hold_rule_follows_the_lane_change_and_the_lever():
@@ -1001,14 +1010,14 @@ def test_broken_markers_do_not_crash_or_block_the_other_release(tmp_path):
   with open(r.turn_path, "wb") as f:
     f.write(b"\xff\xfe")
   oc._write_file(r.lit_path, ADDR + "\n")
-  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, model=r._brand, now=lambda: r.t,
                         lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "s.json"),
                         turn_path=r.turn_path)
   r.step()
   assert not r.lit and r.turn_held   # pocket released; the unreadable turn marker never guesses a dongle
   r2 = Rig(tmp_path / "b", turn_held=True)
   oc._write_file(r2.lit_path, "1\n")
-  r2.ctl = oc.ObdControl(r2.params, connect=r2._connect, candidates=r2._candidates, model=r2._brand, now=lambda: r2.t,
+  r2.ctl = oc.ObdControl(r2.params, connect=r2._connect, model=r2._brand, now=lambda: r2.t,
                          lit_path=r2.lit_path, address_path=r2.address_path, status_path=str(tmp_path / "s2.json"),
                          turn_path=r2.turn_path)
   r2.step()
@@ -1079,7 +1088,7 @@ def test_a_broken_pocket_marker_is_never_released_through_the_turn_dongle(tmp_pa
   other = "11:22:33:44:55:66"
   r = Rig(tmp_path, turn_held=other)
   oc._write_file(r.lit_path, "1\n")
-  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, model=r._brand, now=lambda: r.t,
                         lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "s.json"),
                         turn_path=r.turn_path)
   r.steps(3)
@@ -1090,7 +1099,6 @@ def test_a_broken_pocket_marker_is_never_released_through_the_turn_dongle(tmp_pa
 def test_without_a_saved_dongle_the_recovery_dongle_lights_nothing(tmp_path):
   other = "11:22:33:44:55:66"
   r = turn_rig(tmp_path, address=None, turn_held=other, params=dict(ObdPocketLight=True))
-  r.found = []
   run_for(r, 3.0, model("laneChangeLeft"), car())
   assert not r.turn_held
   assert not [p for p, a in r.sent_to if a == other and p in (oc.TURN_ON["left"], oc.POCKET_ON)]
@@ -1210,13 +1218,10 @@ def test_a_link_that_drops_on_every_hand_back_still_gets_end_control(tmp_path):
   assert not r.turn_held and oc.END_CONTROL in r.sent and r.sent.count(oc.TURN_RELEASE) == oc.TURN_END_FORCE_TRIES
 
 
-def test_two_answering_dongles_are_never_picked_by_scan_order(tmp_path):
-  other = "11:22:33:44:55:66"
+def test_no_turn_command_without_explicit_registration(tmp_path):
   r = turn_rig(tmp_path, address=None, params=dict(ObdPocketLight=True))
-  r.found = [ADDR, other]
   run_for(r, 3.0, model("laneChangeLeft"), car())
-  assert not [p for p in r.sent if p.startswith("AE")] and all(l.closed for l in r.links)
-  assert "several dongles" in r.ctl.error and not os.path.exists(r.address_path)
+  assert r.connects == [] and r.sent == [] and not os.path.exists(r.address_path)
 
 
 def test_a_refusing_turn_dongle_does_not_starve_the_pocket_dongle(tmp_path):
@@ -1399,7 +1404,7 @@ def test_end_of_control_kept_back_for_the_pocket_lamps_survives_a_restart(tmp_pa
   r.params.v["ObdNightMode"] = False
   run_for(r, 1.0, model(), car())
   assert oc.END_CONTROL not in r.sent and r.turn_held and r.ctl.bcm_owed
-  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, model=r._brand, now=lambda: r.t,
                         lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "s.json"),
                         turn_path=r.turn_path)
   r.step(1.0)
@@ -1659,11 +1664,19 @@ def test_an_unconfirmed_end_of_control_comes_before_pocket_lamps(tmp_path):
   assert oc.END_CONTROL in after and (oc.POCKET_ON not in after or after.index(oc.END_CONTROL) < after.index(oc.POCKET_ON))
 
 
-def test_a_failed_scan_finds_nothing():
-  def run(cmd, **kw):
-    out = "Device 13:E0:2F:8D:4A:FB Android-Vlink\n" if cmd[1] == "devices" else ""
-    return subprocess.CompletedProcess(cmd, 1 if "--timeout" in cmd else 0, stdout=out)
-  assert oc.dongle_candidates(run=run) == []
+def test_setup_and_live_link_are_mutually_exclusive(tmp_path):
+  r = turn_rig(tmp_path)
+  with oc.dongle_lock(r.address_path, exclusive=True):
+    r.step()
+    assert r.connects == []
+  r.step()
+  assert r.connects == [ADDR]
+  with pytest.raises(BlockingIOError):
+    oc.dongle_lock(r.address_path, exclusive=True)
+  r.params.v["ObdControl"] = False
+  r.step(1.1)
+  with oc.dongle_lock(r.address_path, exclusive=True):
+    assert r.links[0].closed
 
 
 # --- lamp test -----------------------------------------------------------------------------------------------------------
@@ -2113,7 +2126,7 @@ def test_a_restarted_process_does_not_flash_the_last_press_again(tmp_path):
   assert len(flashes(r)) == oc.BEAM_FLASHES
   r.ctl.stop()
   n = len(r.sent)
-  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, model=r._brand, now=lambda: r.t,
                         lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "status.json"),
                         turn_path=r.turn_path, beam_path=r.beam_path, show_path=r.show_path)
   r.step(0.05)
@@ -2503,7 +2516,7 @@ def test_a_crash_mid_show_does_not_play_it_again(tmp_path):
   r.step(1.0, model(), car(**P))
   run_for(r, 5.0, model(), car(**P))
   assert os.path.exists(r.show_path) and r.params.v["ObdLightShow"] is True
-  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, model=r._brand, now=lambda: r.t,
                         lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "status.json"),
                         turn_path=r.turn_path, beam_path=r.beam_path, show_path=r.show_path)   # no stop(): a crash
   n = len(r.sent)
@@ -2695,7 +2708,7 @@ def test_a_crash_with_the_reverse_lamps_lit_ends_device_control_on_start(tmp_pat
   r.step(1.0, model(), car(**P))
   run_for(r, 1.0, model(), car(**P))
   r.params.v["IsOnroad"] = False
-  r.ctl = oc.ObdControl(r.params, connect=r._connect, candidates=r._candidates, model=r._brand, now=lambda: r.t,
+  r.ctl = oc.ObdControl(r.params, connect=r._connect, model=r._brand, now=lambda: r.t,
                         lit_path=r.lit_path, address_path=r.address_path, status_path=str(tmp_path / "status.json"),
                         turn_path=r.turn_path, beam_path=r.beam_path, show_path=r.show_path)   # no stop(): a crash
   n = len(r.sent)
@@ -2751,7 +2764,6 @@ def test_a_reverse_hand_back_is_owed_to_the_dongle_that_lit_them(tmp_path):
   assert not r.raise_on
   other = "AA:BB:CC:DD:EE:FF"
   oc._write_file(r.address_path, other + "\n")   # a new dongle is saved meanwhile
-  r.found = [other]
   r.fail_connect = {ADDR}
   per_step(r, 8.0, car())
   assert r.ctl.rev_lit and os.path.exists(r.show_path)   # only the first dongle's AE 00 clears it
@@ -3394,7 +3406,7 @@ def test_master_switch_off_never_connects_whatever_else_is_on(tmp_path):
   oc._write_file(r.rev_blink_path, f"{r.t + 1:.3f}\n")
   for _ in range(10):
     r.step(1.0, model(desire="laneChangeLeft"), car())
-  assert r.connects == [] and r.sent == [] and r.scans == 0 and r.ctl.state == "idle" and not r.ctl.turn_on
+  assert r.connects == [] and r.sent == [] and r.ctl.state == "idle" and not r.ctl.turn_on
 
 
 def test_master_switch_off_hands_the_lamps_back_then_lets_the_dongle_go(tmp_path):

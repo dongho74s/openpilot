@@ -814,6 +814,23 @@ const TMAP_TURN_GROUPS = [
 export const TMAP_TURN_INFO = Object.freeze(Object.fromEntries(TMAP_TURN_GROUPS.flatMap(([info, types]) => types.map((type) => [type, info]))));
 export const tmapTurnInfo = (type) => TMAP_TURN_INFO[Math.trunc(Number(type))] ?? -1;
 
+// The display can show a slight right for 18 (2 o'clock) even though carrot_serv has no control code for it.
+const displayTurn = (type, info) => type === 18 && info <= 0 ? 4 : info;
+
+export function guidanceFromCarrotMan(cm, phoneDistance) {
+  if (!cm || !(cm.externalNavigationActive || Number(cm.activeCarrot) >= 2)) return null;
+  const info = cm.xTurnInfo ?? -1, type = cm.nTBTTurnType ?? -1;
+  // For straight, notices and unclassified turns xDistToTurn can belong to the previous maneuver.
+  const turnDistance = info <= 0 && type >= 0 ? phoneDistance : Math.trunc(Number(cm.xDistToTurn));
+  if (!Number.isFinite(turnDistance) || turnDistance <= 0) return null;
+  return {
+    turnDistance, turnInfo: displayTurn(type, info), mainText: String(cm.szTBTMainText || '').trim(),
+    goalDistance: Math.max(0, Math.trunc(Number(cm.nGoPosDist) || 0)),
+    goalTime: Math.max(0, Math.trunc(Number(cm.nGoPosTime) || 0)),
+    source: String(cm.externalNavigationSource || '').trim().toLowerCase(),
+  };
+}
+
 /** The next maneuver from a decoded carrotNavi state (the Carrot Navi receiver: navigation apps without Navdy, or
  * TMAP Bridge relaying Android Auto), in the same shape as the carrotMan one; null without an active route. */
 export function guidanceFromCarrotNavi(cn) {
@@ -824,7 +841,7 @@ export function guidanceFromCarrotNavi(cn) {
   if (turnDistance <= 0) return null;
   const route = cn.route?.present ? cn.route : null;
   return {
-    turnDistance, turnInfo: tmapTurnInfo(g.turnType),
+    turnDistance, turnInfo: displayTurn(g.turnType, tmapTurnInfo(g.turnType)),
     mainText: String(g.mainText || '').trim() || String(g.roadName || '').trim(),
     goalDistance: Math.max(0, Math.trunc(Number(route?.remainingDistanceM) || 0)),
     goalTime: Math.max(0, Math.trunc(Number(route?.remainingTimeSec) || 0)),

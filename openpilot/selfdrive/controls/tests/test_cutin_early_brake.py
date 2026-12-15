@@ -20,10 +20,12 @@ LIB = ROOT / 'selfdrive' / 'controls' / 'lib'
 T = 100.0  # the measurement where the base approach first meets every condition
 
 
-def lead(tid, d, dp, vr, status=True, radar=True, v_lead=None):
+def lead(tid, d, dp, vr, status=True, radar=True, v_lead=None, y=None):
   x = SimpleNamespace(radarTrackId=tid, dRel=d, dPath=dp, vRel=vr, status=status, radar=radar)
   if v_lead is not None:
     x.vLead = v_lead
+  if y is not None:
+    x.yRel = y
   return x
 
 
@@ -206,7 +208,7 @@ def test_must_have_come_from_the_next_lane():
   (10.0, 15.0, -3.01, True),       # ttc 4.98
   (10.0, 15.0, -3.0, False),       # tg 1.5 and ttc 5.0: neither below
   (10.0, 15.0, 1.0, False),        # pulling away
-  (30.0, 20.0, 2.0, True),         # pulling away at 2 m/s is still answered
+  (30.0, 20.0, 2.0, True),         # pulling away at 2 m/s is still answered (the Traverse's bound is below)
   (30.0, 20.0, 2.01, False),
 ])
 def test_range_and_risk_bounds(v_ego, d, v_rel, fires):
@@ -490,6 +492,58 @@ def test_recorded_1206_1245_turns_on_before_openpilot_takes_it():
   assert first is not None and taken is not None and taken - first > 0.5
 
 
+# --- recorded: the Traverse on 12/14-15 (000002fd, 00000301), every moment the rule as installed turned on -------
+# Device replay of the logged radarState with the planner's gating (/data/tmp/ce_replay2.py, 2026-12-15): it turned on
+# at the 7 logged moments; 2 of those cars then became the lead, 5 never did (19:14:46 and 19:14:57 are the reported
+# braking). Raw radar [dRel, dPath, vRel, yRel], 2.6 s before to 2.0 s after (19:19:30: 2.6 s, it became the lead
+# 2.0 s on), times from that moment.
+
+TRAVERSE_1214 = json.loads((Path(__file__).parent / 'data' / 'cutin_early_traverse_1214.json').read_text())
+CUT_INS_1214 = {'1838_38', '1919_30'}
+
+
+def replay_1214(name, profile):
+  """(planner time it first turned on, the tracks it turned on for, planner time the car became leadOne/leadTwo)."""
+  rec = TRAVERSE_1214[name]
+  p = ce.CutInEarlyBrake(DT, profile)
+  first, who, taken = None, set(), None
+  for r in rec['frames']:
+    now, t_radar = 1000.0 + r['t'], 1000.0 + r['tr']
+    if not r.get('live', True):
+      p.reset()
+      if r.get('signal', False):
+        p.note_signal(now)
+      continue
+    one = lead(r['l1'], r['l1d'], 0.0, 0.0) if r['l1'] >= 0 else no_lead()
+    two = lead(r['l2'], 0.0, 0.0, 0.0) if r['l2'] >= 0 else no_lead()
+    rs = frame([lead(int(k), d, dp, vr, v_lead=r['v'] + vr, y=y) for k, (d, dp, vr, y) in r['tracks'].items()],
+               one=one, two=two)
+    need = p.update(rs, r['v'], r.get('allowed', True), r.get('signal', False), t_radar, now)
+    if need is not None:
+      who.add(p.track_id)
+      first = now if first is None else first
+    if taken is None and rec['tid'] in (r['l1'], r['l2']):
+      taken = now
+  return first, who, taken
+
+
+@pytest.mark.parametrize('name', sorted(TRAVERSE_1214))
+def test_recorded_1214_the_rule_as_installed_turned_on(name):
+  """The fixture holds what the planner saw: the default rule (as installed then) turns on for the logged car."""
+  first, who, _ = replay_1214(name, ce.DEFAULT_PROFILE)
+  assert first is not None and abs(first - 1000.0) < 0.15 and who == {TRAVERSE_1214[name]['tid']}
+
+
+@pytest.mark.parametrize('name', sorted(TRAVERSE_1214))
+def test_recorded_1214_traverse_keeps_the_cut_ins_and_drops_the_rest(name):
+  first, who, taken = replay_1214(name, ce.TRAVERSE_PROFILE)
+  if name in CUT_INS_1214:
+    assert who == {TRAVERSE_1214[name]['tid']}, 'the car that came in'
+    assert taken is not None and first < taken, 'before openpilot takes it'
+  else:
+    assert first is None, 'a car that never came in'
+
+
 # --- the planner hook ----------------------------------------------------------------------------------------------
 
 
@@ -686,3 +740,112 @@ def test_log_fields_param_and_setting_are_registered():
   assert mine['hidden_brands'] == l2s['hidden_brands'] and mine['group'] == l2s['group']
   menu = json.dumps(settings['menu'])
   assert '"Lead2Predecel", "CutInEarlyBrake"' in menu
+
+
+def test_once_on_it_lets_go_only_past_the_release_speed():
+  # turned on not pulling away; then pulling away at up to 2 m/s keeps it on, faster lets go
+  def make_for(v_late):
+    dp = ramp(3.2, 2.1, T - 1.0, T + 1.0)
+    def make(t):
+      return frame([lead(7, 15.0, dp(t), -0.5 if t <= T + 0.1 else v_late)])
+    return make
+  rows = Feed().run_until(T + 0.6, make_for(2.0))
+  assert first_on(rows) is not None and rows[-1][2] is not None
+  rows = Feed().run_until(T + 0.6, make_for(2.01))
+  assert first_on(rows) is not None and rows[-1][2] is None
+
+
+# --- the Traverse (TRAVERSE_PROFILE): its radar's 0.4 m bias, a lower start speed, the car's own inward motion ---------
+
+
+def feed_with(profile):
+  f = Feed()
+  f.p = ce.CutInEarlyBrake(DT, profile)
+  return f
+
+
+@pytest.mark.parametrize('offset, side, fires', [
+  (0.0, 1.0, True),      # no offset: 3.2 -> 2.6 m on either side is at the line
+  (0.0, -1.0, True),
+  (0.4, 1.0, False),     # the Traverse radar: a left car at 2.6 by the radar is 3.0 out, not at the line
+  (0.4, -1.0, False),    # a right car at -2.6 by the radar is -2.2: already near, but it never came from 2.9 out
+])
+def test_radar_lateral_offset(offset, side, fires):
+  dp = ramp(3.2, 2.6, T - 1.0, T)
+  def make(t):
+    return frame([lead(7, 15.0, side * dp(t), -1.0)])
+  rows = feed_with(ce.RadarProfile(y_offset=offset)).run_until(T + 0.02, make)
+  assert (first_on(rows) is not None) == fires
+
+
+def test_radar_lateral_offset_right_side_comes_in():
+  # a right car from -3.4 to -2.9 by the radar is -3.0 -> -2.5 with the offset: from the next lane to the line
+  dp = ramp(3.4, 2.9, T - 1.0, T)
+  def make(t):
+    return frame([lead(7, 15.0, -dp(t), -1.0)])
+  assert first_on(feed_with(ce.RadarProfile(y_offset=0.4)).run_until(T + 0.02, make)) is not None
+  assert first_on(Feed().run_until(T + 0.02, make)) is None   # without the offset -2.9 is not at the line yet
+
+
+def traverse_cut_in(side=1.0, v_rel=lambda t: -1.0, path=lambda t: 0.0):
+  """A car coming in on the Traverse: by the radar (0.4 m right of true) from 3.2 - 0.4 out to 2.6 - 0.4 over the
+  last second, in our own frame (yRel) as on a straight road with our path at path(t) (left positive)."""
+  dp = ramp(3.2, 2.6, T - 1.0, T)
+  def make(t):
+    y = side * dp(t) - 0.4
+    return frame([lead(7, 15.0, y - path(t), v_rel(t), y=y)])
+  return make
+
+
+@pytest.mark.parametrize('side', [1.0, -1.0])
+def test_traverse_turns_on_for_a_car_that_comes_in(side):
+  assert first_on(feed_with(ce.TRAVERSE_PROFILE).run_until(T + 0.02, traverse_cut_in(side))) is not None
+
+
+@pytest.mark.parametrize('v_rel, fires', [
+  (lambda t: 0.5, True),                              # pulling away at 0.5 m/s is still answered
+  (lambda t: 0.51, False),                            # faster: it opens the gap by itself (12/14 19:14: +0.62, +0.75)
+  (lambda t: 0.5 if abs(t - T) < 0.01 else 0.75, False),  # one low reading among +0.75 does not do it (Codex)
+  (lambda t: 0.75 if abs(t - T) < 0.01 else 0.4, True),   # nor does one high one stop it
+  # but one past the release bound does, at the first measurement at the line (T - 1/15 s; Codex R2: mean 0.43)
+  (lambda t: 2.125 if t > T - 0.07 else 0.0, False),
+])
+def test_traverse_start_speed_is_averaged(v_rel, fires):
+  rows = feed_with(ce.TRAVERSE_PROFILE).run_until(T + 0.02, traverse_cut_in(1.0, v_rel), v_ego=30.0)
+  assert (first_on(rows) is not None) == fires
+
+
+def test_other_gm_cars_keep_their_start_speed():
+  # Codex's case for the Malibu and Volt: us at 20 m/s, 15 m, left 3.2 -> 2.6 m pulling away at 0.75 m/s: on as before
+  dp = ramp(3.2, 2.6, T - 1.0, T)
+  rows = Feed().run_until(T + 0.02, lambda t: frame([lead(7, 15.0, dp(t), 0.75)]), v_ego=20.0)
+  assert first_on(rows) is not None
+
+
+@pytest.mark.parametrize('side', [1.0, -1.0])
+def test_traverse_needs_the_car_itself_to_come_in(side):
+  # Codex's case: the car holds the middle of the next lane (3.6 m out by the radar on the right, 3.6 - 0.8 on the
+  # left), our predicted path swings 0.6 m toward it over a second: dPath comes in as a cut-in would, yRel does not
+  y = -3.6 if side < 0 else 2.8
+  swing = ramp(0.0, 0.6 * side, T - 1.0, T)
+  def make(t):
+    return frame([lead(7, 15.0, y - swing(t), 0.0, y=y)])
+  assert first_on(feed_with(ce.RadarProfile(y_offset=0.4)).run_until(T + 0.02, make, v_ego=20.0)) is not None
+  assert first_on(feed_with(ce.TRAVERSE_PROFILE).run_until(T + 0.02, make, v_ego=20.0)) is None
+  # the same path swing with the car coming in too
+  make_in = traverse_cut_in(side, path=lambda t: swing(t) * 0.5)
+  assert first_on(feed_with(ce.TRAVERSE_PROFILE).run_until(T + 0.02, make_in, v_ego=20.0)) is not None
+
+
+def test_traverse_without_yrel_never_turns_on():
+  dp = ramp(3.2, 2.6, T - 1.0, T)
+  rows = feed_with(ce.TRAVERSE_PROFILE).run_until(T + 0.02, lambda t: frame([lead(7, 15.0, dp(t) - 0.4, -1.0)]))
+  assert first_on(rows) is None
+
+
+def test_planner_hands_the_traverse_its_profile():
+  # read, not imported: the planner needs params_pyx, which a Mac checkout does not build
+  src = (Path(ce.__file__).parent / "longitudinal_planner.py").read_text()
+  assert "CutInEarlyBrake(dt, TRAVERSE_PROFILE if traverse else DEFAULT_PROFILE)" in src
+  assert 'carFingerprint", "")) == "CHEVROLET_TRAVERSE"' in src
+  assert ce.DEFAULT_PROFILE == ce.RadarProfile() and ce.DEFAULT_PROFILE.v_rel_start_max == ce.V_REL_MAX

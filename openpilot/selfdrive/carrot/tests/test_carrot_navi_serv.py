@@ -276,6 +276,40 @@ def test_applies_7714_vehicle_route_traffic_and_secondary_sdi():
   assert serv.params_memory.removed[-1] == "TrafficLight"
 
 
+@pytest.mark.parametrize("code,valid", [(0, True), (1, True), (2, False), (8, False), (True, False), ("0", False), (None, False)])
+def test_highway_requires_explicit_current_road_category(code, valid):
+  serv, msg = _serv(), _message()
+  now = 100_000_000_000
+  msg["laneCurrent"] = {"meta": dict(_meta(1), receivedMonoTimeNanos=now), "roadCategoryValid": True, "roadCategory": code}
+  msg["speed"]["roadLimitKph"] = 100
+  assert serv._update_carrot_navi(_SubMaster(msg))
+  assert serv._current_highway_time(now) == (now if valid else 0)
+  assert serv._current_highway_time(now + 2_500_000_000) == 0
+  assert serv._current_highway_time(now - 1) == 0
+  msg["laneCurrent"]["roadCategoryValid"] = False
+  serv._update_carrot_navi(_SubMaster(msg))
+  assert serv._current_highway_time(now) == 0
+  msg["laneCurrent"]["roadCategoryValid"] = True
+  msg["navigationStatus"] = {"meta": _meta(2), "offRoute": True}
+  serv._update_carrot_navi(_SubMaster(msg))
+  assert serv._current_highway_time(now) == 0
+
+
+@pytest.mark.parametrize("code,valid", [(0, True), (1, True), (2, False), (8, False), (False, False), ("0", False), (None, False)])
+def test_legacy_road_category_does_not_inherit_the_bump_fallback(code, valid):
+  serv = _serv()
+  serv.update({"nRoadLimitSpeed": 100, "roadcate": code})
+  stamp = round(serv.legacy_road_limit_received_at * 1e9)
+  assert serv._current_highway_time(stamp) == (stamp if valid else 0)
+  serv.update({"roadcate": 4})
+  assert not serv._current_highway_time(stamp)
+  serv.update({"roadcate": 1})
+  assert not serv._current_highway_time(stamp)
+  serv.update({"nRoadLimitSpeed": 100, "roadcate": 0})
+  serv.update({"nRoadLimitSpeed": 100})
+  assert not serv._current_highway_time(round(serv.legacy_road_limit_received_at * 1e9))
+
+
 def test_legacy_7713_navigation_update_path_remains_operational():
   serv = _serv()
   legacy = {

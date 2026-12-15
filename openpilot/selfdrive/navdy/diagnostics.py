@@ -14,6 +14,7 @@ PUBLIC_ERRORS = frozenset((
   'phone_link_write_timeout', 'Navdy phone service not advertised', 'Ambiguous Navdy phone service',
   'sdp_timeout', 'sdp_failed', 'protocol_error', 'stopped',
   'ambient_adapter_off', 'ambient_not_found', 'ambient_services_timeout', 'ambient_no_service', 'ambient_disconnected',
+  'ambient_connect_timeout', 'ambient_connect_aborted', 'ambient_no_replies', 'ambient_notify_lost',
   'ambient_nack', 'ambient_off_unanswered', 'ambient_bluez_error', 'ambient_timeout',
   'Navdy Bluetooth response deadline', 'Navdy Bluetooth disconnected',
   'Navdy Bluetooth disconnected during write', 'Navdy wireless v2 response deadline',

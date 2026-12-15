@@ -9,12 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from cluster_config import BLUE, DEFAULT_LANE_WIDTH_M, SHOW_PLOT_MODE_PARAM
+from cluster_ego import ego_model
 from cluster_gm_camera import GmCameraCanReader
 from cluster_models import (
     AtcLaneChangeInfo,
     ClusterAlert,
     ClusterUiState,
     DebugPlotSnapshot,
+    HudTrafficSignal,
     LaneMarking,
     LiveDebugInfo,
     ModelPathPoint,
@@ -22,6 +24,8 @@ from cluster_models import (
     NaviGuidanceImage,
     NaviTrafficLightInfo,
 )
+from cluster_layout2 import (PhoneManeuverDistance, longitudinal_actuator, road_labels_from_carrot_man,
+                             route_guidance_from_carrot_man, vehicle_info_from_car_state)
 from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit, safety_sign_ahead
 from cluster_navi_source import NaviIpcMediaSource
 from cluster_phone_media import PhoneMediaReader
@@ -43,7 +47,9 @@ OPENPILOT_ROOT = find_openpilot_root(Path(__file__).resolve().parent)
 if OPENPILOT_ROOT is not None:
     sys.path.insert(0, str(OPENPILOT_ROOT))
 
+from openpilot.selfdrive.carrot.carrot_man_input import CARROT_MAN_TIMEOUT
 from openpilot.selfdrive.carrot.deceleration_source import (
+    DECELERATION_SOURCE_LABELS,
     deceleration_source_presentation,
     external_navigation_connected,
     format_vehicle_navi_junction,
@@ -55,8 +61,50 @@ LIVE_NAVI_IMAGE_BASE64_MAX_CHARS = 2 * 1024 * 1024
 LIVE_NAVI_IMAGE_MAX_DIMENSION = 2048
 ACCELERATION_DUE_TO_GRAVITY = 9.80665
 DEFAULT_MAX_LATERAL_ACCEL = 3.0
+DECELERATION_SKEW_S = 0.18  # independent planner and carrotMan updates can be a few cycles apart
 SELFDRIVE_STATE_TIMEOUT_SECONDS = 5.0
 SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
+
+
+# Match the navigation lamp priority used by CarrotServ. Never derive a signal from the driving model,
+# countdown sounds, the next maneuver or the debug panel's held values.
+SIGNAL_LAMPS = ("red", "left", "green", "right", "uturn")
+
+
+def _network_signal(navi: Any) -> HudTrafficSignal | None:
+    """Use the signal's own timestamp. A network heartbeat can republish an old TrafficLight value."""
+    item = safe_get(navi, "trafficSignal")
+    meta = safe_get(item, "meta")
+    if (safe_get(navi, "schemaVersion") != 1 or not safe_get(meta, "present", False)
+            or not safe_get(item, "visible", False)):
+        return None
+    stamp = safe_optional_float(meta, "receivedMonoTimeNanos")
+    if not stamp or not math.isfinite(stamp) or stamp <= 0.0:
+        return None
+    for lamp in SIGNAL_LAMPS:
+        if safe_get(item, lamp + "Valid", False) and safe_get(item, lamp + "On", False):
+            seconds = safe_get(item, lamp + "RemainSec", 0)
+            if seconds == 0 and safe_get(item, "uiCounterValid", False):
+                seconds = safe_get(item, "uiCounterRemainSec", 0)
+            return HudTrafficSignal(lamp, seconds, stamp * 1e-9) if type(seconds) is int else None
+    return None
+
+
+def _shared_signal(params: Any, phone: bool) -> HudTrafficSignal | None:
+    """Bluetooth uses the Navdy transport name even when no Navdy is attached. Legacy network has no source."""
+    try:
+        raw = params.get("TrafficLight")
+        if not raw or len(raw) > 1024:
+            return None
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("source", "") != ("navdy" if phone else ""):
+            return None
+        lamp, seconds, ts = data.get("lamp"), data.get("remain"), data.get("ts")
+        if lamp in SIGNAL_LAMPS and type(seconds) is int and type(ts) in (int, float) and math.isfinite(ts):
+            return HudTrafficSignal(lamp, seconds, ts)
+    except Exception:  # An unavailable Params key or malformed record must not interrupt the live HUD.
+        pass
+    return None
 
 
 def deceleration_source_display_label(source: str | None) -> str:
@@ -175,8 +223,7 @@ class OpenpilotLiveSource:
             import openpilot.cereal.messaging as messaging
         except Exception as exc:
             raise RuntimeError(
-                "Openpilot live input requires cereal.messaging. Run from an openpilot environment "
-                "or use --input route/random for local checks."
+                "Openpilot live input requires cereal.messaging. Run from an openpilot environment or use --input route/random for local checks."
             ) from exc
 
         self.messaging: Any = messaging
@@ -192,10 +239,14 @@ class OpenpilotLiveSource:
         self.parser.trip_report_tracker.set_onroad(False)
         self.timeout_ms = max(0, int(timeout_ms))
         self.last_state: ClusterUiState | None = None
+        self._deceleration_match: tuple[str, float, float] | None = None
         self.start_t = time.monotonic()
         self.frames = 0
         self.params: Any | None = None
         self.params_memory: Any | None = None
+        self._nav_signal: HudTrafficSignal | None = None
+        self._nav_signal_source = ""
+        self._next_signal_read = 0.0
         self._energy_gauge_label = "fuel"
         self._max_lateral_accel = DEFAULT_MAX_LATERAL_ACCEL
         self._next_debug_param_read_t = 0.0
@@ -252,6 +303,8 @@ class OpenpilotLiveSource:
             car_params_bytes = self.params.get("CarParams")
             if car_params_bytes:
                 self.parser._update_car_params(self.messaging.log_from_bytes(car_params_bytes, car.CarParams))
+            else:
+                self.parser.ego_model = ego_model(str(self.params.get("CarName") or ""))
         except Exception:
             pass
 
@@ -379,6 +432,8 @@ class OpenpilotLiveSource:
 
         profile_stage = self._profile_start()
         state = self._standby_state
+        if self.parser.ego_model != state.ego_model:
+            state = self._standby_state = replace(state, ego_model=self.parser.ego_model)
         self._profile_add("source.live.standby_state", profile_stage)
 
         self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
@@ -520,6 +575,7 @@ class OpenpilotLiveSource:
         cruise_override_kph = None
         cruise_override_label = None
         cruise_override_color_mode = 0
+        cruise_deceleration = None
         driving_mode = (
             state.driving_mode
             if state.driving_mode in (1, 2, 3, 4)
@@ -541,6 +597,14 @@ class OpenpilotLiveSource:
                 int(safe_get(carrot_man, "vehicleNaviJunctionSide", 0) or 0),
                 float(safe_get(carrot_man, "vehicleNaviJunctionDistance", 0) or 0),
             )
+        # The car's display readings (layouts 2 and 3) and the next maneuver (layout 2); None when not reported.
+        vehicle_info = vehicle_info_from_car_state(car_state) if self._service_alive("carState") else None
+        route_guidance = (
+            route_guidance_from_carrot_man(carrot_man, self._phone_maneuver_distance(car_state))
+            if self._service_alive("carrotMan") else None
+        )
+        road_labels = road_labels_from_carrot_man(carrot_man) if self._service_alive("carrotMan") else ()
+        long_actuator, long_actuator_level = self._long_actuator()
         if state.cruise_kph is not None and state.cruise_display_state != "off":
             # Keep this priority and the thresholds in sync with mici's SetSpeedOverride.
             longitudinal_plan = self._service_data("longitudinalPlan")
@@ -554,7 +618,11 @@ class OpenpilotLiveSource:
                 if desired_speed is not None and 0.0 < desired_speed < 200.0 and desired_speed < state.cruise_kph:
                     cruise_override_kph = desired_speed
                     cruise_override_label, cruise_override_color_mode = deceleration_source_presentation(desired_source)
+                    if state.cruise_display_state == "engaged" and cruise_target is not None and 0 < cruise_target < state.cruise_kph:
+                        cruise_deceleration = self._applied_deceleration(car_state, cruise_target, desired_speed, desired_source, now)
 
+        if cruise_deceleration is None:
+            self._deceleration_match = None
         return replace(
             state,
             onroad=onroad,
@@ -568,6 +636,7 @@ class OpenpilotLiveSource:
             safety_sign_type=safety_sign_type,
             safety_sign_distance_m=safety_sign_distance_m,
             safety_sign_limit_kph=safety_sign_limit_kph,
+            nav_signal=self._navigation_signal(carrot_man, carrot_navi, carrot_navi_connected, now),
             navi_live=navi_live,
             navi_dashboard=navi_dashboard,
             steering_output=steering_output,
@@ -584,7 +653,98 @@ class OpenpilotLiveSource:
             vehicle_navi_curve_speed_kph=vehicle_navi_curve_speed_kph,
             vehicle_navi_curve_is_ramp=vehicle_navi_curve_is_ramp,
             vehicle_navi_junction_badge=vehicle_navi_junction_badge,
+            cruise_deceleration=cruise_deceleration,
+            vehicle_info=vehicle_info,
+            route_guidance=route_guidance,
+            road_labels=road_labels,
+            long_actuator=long_actuator,
+            long_actuator_level=long_actuator_level,
         )
+
+    def _navigation_signal(self, carrot_man: Any, navi: Any, connected: bool, now: float) -> HudTrafficSignal | None:
+        received = self._service_receive_time("carrotMan")
+        source = safe_get(carrot_man, "externalNavigationSource", "")
+        phone = source == "navdy"
+        paused = (self._service_alive("longitudinalPlan") and self._service_valid("longitudinalPlan")
+                  and safe_get(self._service_data("longitudinalPlan"), "signalDetectionSuspended", False))
+        if (paused or source not in ("navdy", "network") or not self._service_alive("carrotMan")
+                or not self._service_valid("carrotMan") or received is None or not 0 <= now - received <= CARROT_MAN_TIMEOUT
+                or not safe_get(carrot_man, "externalNavigationActive", False)):
+            self._nav_signal = None
+            self._next_signal_read = 0.0
+            return None
+
+        # Select only one feed. The phone and network services may both be running.
+        feed = "cereal" if connected and not phone else source
+        if feed != getattr(self, "_nav_signal_source", ""):
+            self._nav_signal_source = feed
+            self._nav_signal = None
+            self._next_signal_read = 0.0
+        if now >= self._next_signal_read:
+            self._next_signal_read = now + 0.1
+            if feed == "cereal":
+                signal = _network_signal(navi)
+            else:
+                params = getattr(self, "params_memory", None)
+                signal = _shared_signal(params, phone) if params is not None else None
+            if signal and not signal.remaining(now):
+                signal = None
+            prev = self._nav_signal
+            # Duplicate heartbeat packets cannot rewind the countdown or revive a frozen phase.
+            if signal is None or prev is None or (prev.lamp, prev.seconds) != (signal.lamp, signal.seconds):
+                self._nav_signal = signal
+        signal = self._nav_signal
+        return signal if signal and signal.remaining(now) else None
+
+    def _applied_deceleration(self, car_state, target: float, desired: float, source: str, now: float) -> tuple[float, str] | None:
+        """Match the C4 badge's applied cap, including while the planner holds the lower target."""
+        source = source.lower().removesuffix(":n").removesuffix(":v").removesuffix(":c")
+        label = DECELERATION_SOURCE_LABELS.get(source)
+        if not label or source == "gas":
+            return None
+        for service in ("carrotMan", "longitudinalPlan", "carState", "selfdriveState", "carControl"):
+            if not self._service_alive(service) or not self._service_valid(service):
+                return None
+        # carrotMan is on demand, so its alive flag alone cannot rule out a stale cap.
+        received = self._service_receive_time("carrotMan")
+        if received is None or not 0 <= now - received <= CARROT_MAN_TIMEOUT:
+            return None
+        if not (safe_get(self._service_data("selfdriveState"), "enabled", False)
+                and safe_get(self._service_data("carControl"), "longActive", False)):
+            return None
+        selected = safe_optional_float(car_state, "vCruise")
+        if selected is None or not max(target, desired) < selected < 255:
+            return None
+        if safe_get(car_state, "gasPressed", False) or safe_get(car_state, "brakePressed", False):
+            return None
+        # Require confirmation for a new reason. During a short same-source skew keep displaying
+        # the live planner speed, never a cached speed or the camera limit.
+        if abs(target - desired) <= 1.0:
+            self._deceleration_match = source, selected, now
+        else:
+            match = getattr(self, "_deceleration_match", None)
+            if not match or match[:2] != (source, selected) or not 0 <= now - match[2] <= DECELERATION_SKEW_S:
+                return None
+        return target, label.upper()
+
+    def _long_actuator(self) -> tuple[str, float]:
+        """Navdy's pedals (cluster_layout2.longitudinal_actuator) from fresh selfdriveState, carControl and carOutput."""
+        if not all(self._service_alive(name) for name in ("selfdriveState", "carControl", "carOutput")):
+            return "none", 0.0
+        selfdrive = self._service_data("selfdriveState")
+        active = bool(safe_get(selfdrive, "enabled", False)) and bool(safe_get(selfdrive, "active", False))
+        return longitudinal_actuator(active, self._service_data("carControl"), self._service_data("carOutput"))
+
+    def _phone_maneuver_distance(self, car_state: Any | None) -> int:
+        """The phone's distance to the coming maneuver (cluster_layout2.PhoneManeuverDistance), 0 without a fresh one."""
+        counter = getattr(self, "_phone_maneuver", None)
+        if counter is None:
+            counter = self._phone_maneuver = PhoneManeuverDistance()
+        raw = None
+        if self._service_alive("navInstructionCarrot") and self._service_valid("navInstructionCarrot"):
+            raw = safe_optional_float(self._service_data("navInstructionCarrot"), "maneuverDistance")
+        v_ego = safe_optional_float(car_state, "vEgo") if self._service_alive("carState") else None
+        return counter.update(raw, v_ego, time.monotonic())
 
     def _live_cluster_alert(self, current_alert: ClusterAlert | None, onroad: bool) -> ClusterAlert | None:
         now = time.monotonic()
@@ -657,10 +817,7 @@ class OpenpilotLiveSource:
         fps = self.frames / age if age > 0.1 else 0.0
         radar_count = len(self.last_state.radar_points) if self.last_state is not None else 0
         detected_count = len(self.last_state.detected_vehicles) if self.last_state is not None else 0
-        text = (
-            f"live {can_status} alive={alive}/{len(self.services)} upd={updated} state={fps:.1f}Hz "
-            f"radar={radar_count} detected={detected_count}"
-        )
+        text = f"live {can_status} alive={alive}/{len(self.services)} upd={updated} state={fps:.1f}Hz radar={radar_count} detected={detected_count}"
         self._profile_add("source.live.status_text", profile_stage)
         return text
 

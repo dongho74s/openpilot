@@ -157,6 +157,7 @@ def test_actual_step_ready_marker_is_silent_and_nnff_is_the_only_notice(session)
   ready = ready_check()
   step = ready_check(method_name='step')
   state.data_sample = lambda: cs
+  state.pass_advisory = None
   state.update_impact_dashcam = lambda cs: None
   state.update_events = lambda cs: state.events.clear()
   state.impact_dashcam = SimpleNamespace(pending=False, committed=False)

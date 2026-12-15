@@ -18,6 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from openpilot.common.constants import CV
 from openpilot.selfdrive.carrot.carrot_navi_control import parse_carrot_navi_control
+from openpilot.selfdrive.carrot.pass_conditions import ROAD_MAX_NS
 from openpilot.selfdrive.carrot.gps_sources import GPSSources
 from openpilot.selfdrive.carrot.deceleration_source import deceleration_candidates
 from openpilot.selfdrive.carrot.lane_index import LaneIndexEstimator, fill_lane_estimate
@@ -65,7 +66,7 @@ def services(tmp_path):
            "NavigationReader": lambda: NavigationReader(tmp_path / 'navdy-feedback.json'),
            "CV": CV, "json": json, "math": math,
            "GPSSources": GPSSources, "RoutePublication": RoutePublication,
-           "parse_carrot_navi_control": parse_carrot_navi_control,
+           "parse_carrot_navi_control": parse_carrot_navi_control, "ROAD_MAX_NS": ROAD_MAX_NS,
            "LaneIndexEstimator": LaneIndexEstimator, "fill_lane_estimate": fill_lane_estimate,
            "deceleration_candidates": deceleration_candidates, "os": os,
            "read_navigation_pair": lambda params: (params.get_int("CarrotNaviSource"),

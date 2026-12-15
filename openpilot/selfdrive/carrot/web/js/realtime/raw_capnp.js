@@ -94,6 +94,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         },
         // Traverse hazard switch (display only, card from BCM 0x140): @112 bool bit 1360 (pycapnp on car.capnp @ e63a6860)
         hazardLights: { kind: "bool", offset: 1360 },
+        brakeLightsValid: { kind: "bool", offset: 1361 },
         leftBlindspot: { kind: "bool", offset: 352 },
         rightBlindspot: { kind: "bool", offset: 353 },
         steerFaultTemporary: { kind: "bool", offset: 354 },
@@ -201,6 +202,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         // @37/@38, slot offsets from pycapnp (2026-11-30): navigation from the phone or Navdy (pretty mode)
         externalNavigationSource: { kind: "text", offset: 10 },
         externalNavigationActive: { kind: "bool", offset: 644 },
+        nTBTTurnType: { kind: "int32", offset: 27, xorDefault: -1 },
       },
     },
     selfdriveState: {
@@ -654,6 +656,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     },
     onroadEvents: { rootKind: "list<struct>", schema: ONROAD_EVENT_SCHEMA },
     carrotNavi: CARROT_NAVI_SCHEMA,
+    navInstructionCarrot: { fields: { maneuverDistance: { kind: "float32", offset: 0 } } },
     driverMonitoringState: DRIVER_MONITORING_SCHEMA,
     qRoadEncodeIdx: {
       fields: {
@@ -689,6 +692,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     [92, "liveTorqueParameters"],
     [105, "carrotMan"],
     [106, "carrotNavi"],
+    [124, "navInstructionCarrot"],
     // 판별자는 @N 이 아니라 "union 멤버를 @N 순으로 정렬했을 때의 순번"이다.
     // 삭제된 멤버가 남긴 @N 구멍 때문에 둘이 어긋난다(livePose 는 @129 인데 127).
     [127, "livePose"],
@@ -903,6 +907,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         return hi * 0x100000000 + lo;
       }
       case "int32":
+        if (offset >= structRef.dataWords * 2) return 0; // older structs omit newer fields, e.g. nTBTTurnType
         return message.view.getInt32(base + offset * 4, true);
       case "float32":
         return message.view.getFloat32(base + offset * 4, true);

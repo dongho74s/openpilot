@@ -1,6 +1,5 @@
 import json
 import os
-from copy import deepcopy
 from typing import Any, Dict, List, Tuple
 
 from ..config import DEFAULT_SETTINGS_PATH
@@ -224,28 +223,28 @@ def filter_settings_catalog_for_brand(
     for group in groups_list
   ]
 
-  filtered_categories = deepcopy(categories) if categories is not None else None
-  if filtered_categories is not None:
-    for category in filtered_categories:
+  filtered_categories = None
+  if categories is not None:
+    # Build only surviving branches. Labels are immutable and shared with the process cache.
+    filtered_categories = []
+    for category in categories:
       visible_groups = []
       for group in category.get("groups", []):
         visible_sections = []
         for section in group.get("sections", []):
-          section["items"] = [name for name in section.get("items", []) if name not in hidden_names]
-          if section["items"]:
-            visible_sections.append(section)
-        group["sections"] = visible_sections
-        group["count"] = sum(
+          items = [name for name in section.get("items", []) if name not in hidden_names]
+          if items:
+            visible_sections.append({**section, "items": items})
+        count = sum(
           1
           for section in visible_sections
           for name in section["items"]
           if name not in detail_names and name not in search_only_names
         )
-        if group["count"]:
-          visible_groups.append(group)
-      category["groups"] = visible_groups
-    # A category whose every setting is hidden for this brand (OBD control off a GM) would show as an empty heading.
-    filtered_categories = [category for category in filtered_categories if category["groups"]]
+        if count:
+          visible_groups.append({**group, "sections": visible_sections, "count": count})
+      if visible_groups:
+        filtered_categories.append({**category, "groups": visible_groups})
 
   return filtered_groups, filtered_groups_list, filtered_categories, hidden_names
 

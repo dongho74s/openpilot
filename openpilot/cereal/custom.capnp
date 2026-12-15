@@ -72,6 +72,9 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	sdiType @49 : Int32 = -1;
 	sdiDist @50 : Int32;
 	sdiSpeedLimit @51 : Int32;
+	# Original monotonic time of a positive current-link highway/expressway report
+	# from the selected navigation source. Zero for ordinary, expired or unknown roads.
+	currentHighwayMonoTime @52 : UInt64;
 
 	# Log-only current-lane estimate (selfdrive/carrot/lane_index.py); never an input to control. 0 means unknown.
 	struct LaneEstimate {

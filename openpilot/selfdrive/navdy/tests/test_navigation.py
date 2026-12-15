@@ -21,6 +21,53 @@ def packet(sequence=1, age=0, active=True):
   }
 
 
+@pytest.mark.parametrize("fields,eligible", [
+  ({"provider": "tmap", "currentRoadCategory": 0, "guidance": True, "reason": "ok"}, True),
+  ({"provider": "tmap", "currentRoadCategory": 1, "guidance": True, "reason": "ok"}, True),
+  ({"provider": "tmap", "currentRoadCategory": 2, "guidance": True, "reason": "ok"}, False),
+  ({"provider": "tmap", "currentRoadCategory": True, "guidance": True, "reason": "ok"}, False),
+  ({"provider": "tmap", "currentRoadCategory": 0, "guidance": True, "reason": "off_route"}, False),
+  ({"provider": "naver", "currentRoadExpressway": True, "reason": "road_limit_only"}, True),
+  ({"provider": "naver", "currentRoadExpressway": True, "reason": "ok", "guidance": True}, True),
+  ({"provider": "naver", "currentRoadExpressway": True, "reason": "ok", "guidance": False}, False),
+  ({"provider": "naver", "currentRoadExpressway": True, "reason": "off_route", "guidance": True}, False),
+  ({"provider": "naver", "currentRoadExpressway": False, "reason": "ok", "guidance": True}, False),
+  ({"provider": "naver", "currentRoadExpressway": False, "reason": "road_limit_only"}, False),
+  ({"provider": "naver", "currentRoadExpressway": 1, "reason": "road_limit_only"}, False),
+  ({"provider": "naver", "currentRoadCategory": 0, "reason": "road_limit_only"}, False),
+  ({}, False),
+])
+def test_current_road_chosen_by_provider_without_renewing_fix(fields, eligible):
+  tracker = FeedbackTracker()
+  tracker.clock_synced = lambda: True
+  source = packet()
+  source["roadPreview"].update(roadLimitKph=100, observedAtMs=100000, **fields)
+  assert tracker.accept(source, 10., 10., wall=100.)
+  stamp = 10_000_000_000 if eligible else 0
+  assert tracker.snapshot(10.).highway_mono_time_ns == stamp
+  assert tracker.accept(source, 11., 11., wall=101.)
+  assert tracker.snapshot(11.).highway_mono_time_ns == stamp
+  other = packet(2)
+  other["roadPreview"].update(roadLimitKph=100, observedAtMs=100000, **fields)
+  assert tracker.accept(other, 11.5, 11.5, wall=101.5)
+  assert tracker.snapshot(11.5).highway_mono_time_ns == stamp
+  assert tracker.snapshot(12.5).highway_mono_time_ns == 0
+
+
+def test_reused_fix_cannot_change_class_or_producer():
+  for changed in ({"currentRoadExpressway": False}, {"session": "other"}, {"roadLimitKph": 110}):
+    tracker = FeedbackTracker()
+    tracker.clock_synced = lambda: True
+    for index, extra in enumerate(({}, changed, {}), 1):
+      source = packet(index)
+      source["roadPreview"].update(provider="naver", currentRoadExpressway=True, reason="road_limit_only",
+                                   roadLimitKph=100, observedAtMs=100000)
+      source["roadPreview"].update(extra)
+      now = 10. + index / 10
+      assert tracker.accept(source, now, now, wall=now + 90)
+      assert tracker.snapshot(now).highway_mono_time_ns == (10_000_000_000 if index == 1 else 0)
+
+
 def test_complete_packet_and_independent_expiry():
   tracker = FeedbackTracker()
   assert tracker.accept(packet(age=1000), 10, 10)

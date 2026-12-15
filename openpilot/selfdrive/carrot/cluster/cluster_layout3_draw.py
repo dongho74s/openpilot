@@ -13,12 +13,12 @@ import pyray as rl
 try:
   import cluster_layout2 as L2
   import cluster_layout3 as L3
-  from cluster_layout2_draw import _emit_tri
+  from cluster_layout2_draw import _emit_tri, release_cluster_glyphs
   from cluster_models import ClusterUiState
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
   from openpilot.selfdrive.carrot.cluster import cluster_layout3 as L3
-  from openpilot.selfdrive.carrot.cluster.cluster_layout2_draw import _emit_tri
+  from openpilot.selfdrive.carrot.cluster.cluster_layout2_draw import _emit_tri, release_cluster_glyphs
   from openpilot.selfdrive.carrot.cluster.cluster_models import ClusterUiState
 
 WANTED_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts" / "wanted"
@@ -74,6 +74,7 @@ class Layout3DrawMixin:
       if font.texture.id <= 0:
         rl.unload_font(font)
         return self._l2_font("medium", text)
+      release_cluster_glyphs(font)
       rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     except Exception as exc:
       print(f"Layout 3 font load failed for {file_name}: {exc}")
@@ -219,32 +220,23 @@ class Layout3DrawMixin:
     try:
       # the engage wash over the scene: the road is solid down to the bottom edge, where the wash lies on it
       for name, fn in (("l3.bsd", self._l3_bsd), ("l3.scene", self._l3_scene), ("l3.engage", self._l3_engage),
-                       ("l3.left", self._l3_left), ("l3.sign", self._l3_sign), ("l3.clock", self._l3_clock),
+                       ("l3.left", self._l3_left), ("l3.pedals", self._l3_pedals), ("l3.sign", self._l3_sign),
+                       ("l3.clock", self._l3_clock),
                        ("l3.turn", self._l3_turn), ("l3.route", self._l3_route), ("l3.music", self._l3_music),
-                       ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift), ("l3.arrows", self._l3_arrows)):
+                       ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift), ("l3.arrows", self._l3_arrows),
+                       ("l3.nav_signal", self._l3_nav_signal), ("l3.alert", self._l3_alert)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, view))
-      self._draw_ambient_step("l3.alert", lambda: self._l3_alert(state, view))
     finally:
       rl.rl_pop_matrix()
       self.__dict__["_l3_drawing"] = False
 
   def _l3_alert(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     """The alert banner over the far road, centred on the panel; under the turn pill while navigating."""
-    rl.rl_push_matrix()
-    has_next = view.guidance is not None and L2.next_turn(view.guidance) is not None
-    rl.rl_translatef(0.0, L3.alert_nav_shift(has_next) * L3.nav_ease(view.nav), 0.0)
-    try:
-      self._l3_alert_banner(L2.layout2_palette(True))
-    finally:
-      rl.rl_pop_matrix()
-
-  def _l3_alert_banner(self, pal: L2.Layout2Palette) -> None:
-    """Layout 2's banner (icon, title, detail; teal, amber or red by status) at layout 3's size, in its Wanted Sans,
-    with soft edges (L3.ALERT_*)."""
     scene = self._l2_view
     alert, a = scene.alert, scene.alert_opacity
     if alert is None or a <= 0.0:
       return
+    pal = L2.layout2_palette(True)
     title, detail = self._cluster_alert_text(alert)
     if not title and detail:
       title, detail = detail, ""
@@ -262,7 +254,8 @@ class Layout3DrawMixin:
     w = max(L3.ALERT_MIN_W, L3.ALERT_PAD_L + icon + L3.ALERT_GAP + text_w + L3.ALERT_PAD_R)
     h = L3.ALERT_H[(big, bool(detail))]
     x0 = L3.DESIGN_W * 0.5 - w * 0.5
-    y0 = L3.ALERT_Y - 10.0 * (1.0 - a)  # settles down into place as it fades in
+    has_next = view.guidance is not None and L2.next_turn(view.guidance) is not None
+    y0 = L3.alert_top(w, view.nav, has_next) - 10.0 * (1.0 - a)
     if status >= 2:
       self._l2_ellipse_gradient(L3.DESIGN_W * 0.5, y0 + h * 0.5, w * 0.62, h * 1.1, L3.with_alpha(tone, 0.28 * a),
                                 L3.with_alpha(tone, 0.0), 48)
@@ -328,16 +321,14 @@ class Layout3DrawMixin:
     self._l3_soft_shape(lambda d: L3.circle_contour(cx, cy, max(0.0, r + d)), (cx, cy), fill)
 
   def _l3_scene(self, state: ClusterUiState, view: L3.Layout3View) -> None:
-    """Layout 2's road scene (its frame is the panel's) at SCENE_SCALE about the panel's bottom centre, raised by
-    scene_lift while navigating. The lead is blue with no distance over it (user, 2026-12-12; layout 2 keeps it)."""
+    """Keep the road and all vehicles fixed while navigation cards fade in and out."""
     pal = L2.layout2_palette(True)
     scale = L3.SCENE_SCALE
     rl.rl_push_matrix()
-    rl.rl_translatef(L3.DESIGN_W * 0.5 - L2.SCENE_CENTER_X * scale, L3.PANEL_H * (1.0 - scale) - L3.scene_lift(view.nav),
-                     0.0)
+    rl.rl_translatef(L3.DESIGN_W * 0.5 - L2.SCENE_CENTER_X * scale, L3.SCENE_Y, 0.0)
     rl.rl_scalef(scale, scale, 1.0)
     try:
-      self._l2_sprites_now = self._l2_vehicle_sprites()
+      self._l2_sprites_now = self._l2_vehicle_sprites(state.ego_model)
       self._l2_scene(state, pal)
     finally:
       rl.rl_pop_matrix()
@@ -549,13 +540,61 @@ class Layout3DrawMixin:
       self._l2_rounded(x, _oy(y), w, h, L3.SHIFT_R, fill=L3.with_alpha(color or L3.SHIFT_SLOT, alpha))
 
   def _l3_arrows(self, state: ClusterUiState, view: L3.Layout3View) -> None:
-    """The turn arrows, over the curtain: drawn only while lit (L3.arrow_shape)."""
+    """Draw the lit lamps over the curtain, sharing one cached SF Symbol for both sides."""
+    if not any(view.arrows):
+      return
+    icon = self._l3_icon_texture("arrowshape_right_fill.png")
+    pill = self.__dict__.get("_l3_turn_width")
+    turn_width = pill[0] if pill else 0.0
     for side, lit in zip(("left", "right"), view.arrows, strict=True):
       if not lit:
         continue
-      head, (x, y, w, h) = L3.arrow_shape(side)
+      if icon is not None:
+        # A negative source width flips the symbol horizontally in raylib.
+        src = rl.Rectangle(0, 0, -icon.width if side == "left" else icon.width, icon.height)
+        dst = rl.Rectangle(L3.arrow_cx(side, turn_width) - L3.ARROW_W * 0.5, _oy(L3.ARROW_CY) - L3.ARROW_H * 0.5,
+                           L3.ARROW_W, L3.ARROW_H)
+        rl.draw_texture_pro(icon, src, dst, rl.Vector2(0, 0), 0.0, rl.Color(*L3.ARROW_GREEN))
+        continue
+      head, (x, y, w, h) = L3.arrow_shape(side, turn_width)
       self._l3_polygon([(px, _oy(py)) for px, py in head], L3.ARROW_GREEN)
       self._l2_rounded(x, _oy(y), w, h, L3.ARROW_SHAFT_R, fill=L3.ARROW_GREEN)
+
+  def _l3_nav_signal(self, state: ClusterUiState, view: L3.Layout3View) -> None:
+    """Timed navigation signal. Recheck the deadline on draw, even if the last input frame is reused."""
+    signal = state.nav_signal
+    if signal is None:
+      return
+    seconds = signal.remaining(view.t)
+    slot = L3.SIGNAL_SLOT.get(signal.lamp)
+    if not seconds or slot is None:
+      return
+
+    x, cy, h = L3.SIGNAL_X, _oy(L3.SIGNAL_CY), L3.SIGNAL_H
+    self._l2_pill(x, cy - h * 0.5, L3.SIGNAL_W, h, fill=L3.CARD_FILL, line=L3.CARD_LINE, line_width=1.5)
+    color = L3.SIGNAL_RED if slot == 0 else L3.SIGNAL_GREEN
+    for i in range(3):
+      cx = x + h * 0.5 + i * L3.SIGNAL_STEP
+      if i != slot:
+        rl.draw_circle_v(rl.Vector2(cx, cy), L3.SIGNAL_R, rl.Color(*L3.SIGNAL_UNLIT))
+        continue
+      self._l2_ellipse_gradient(cx, cy, 32.0, 32.0, L3.with_alpha(color, 0.55), L3.with_alpha(color, 0.0), 24)
+      if slot == 1:
+        # The turn pictograms have asymmetric bounds inside their 100 px view box.
+        offset = 5.0 if signal.lamp == "left" else -5.0 if signal.lamp == "right" else 2.0
+        self._l2_turn_arrow(signal.lamp, cx + offset, cy - 1.5, 0.43, color)
+      else:
+        rl.draw_circle_v(rl.Vector2(cx, cy), L3.SIGNAL_R, rl.Color(*color))
+
+    self._l2_rect(x + 158.0, cy - 16.0, 1.5, 32.0, L3.STATUS_DIVIDER)
+    # Keep the timer centred as a group. Reserve space for a third digit without resizing the housing.
+    value = str(seconds)
+    size = 39.0 if seconds < 100 else 30.0
+    width = self._l3_measure(value, size, "semibold_num")[0]
+    tx = x + 198.0 - (width + 14.0) * 0.5
+    baseline = cy + size * 0.35
+    self._l3_text_baseline(value, tx, baseline, size, L3.WHITE, "semibold_num")
+    self._l3_text_baseline("s", tx + width + 3.0, baseline, 21.0, L3.TEXT_MUTED, "medium")
 
   def _l3_left(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     metric = bool(getattr(self, "is_metric", True))
@@ -569,6 +608,8 @@ class Layout3DrawMixin:
     cruise = L3.to_display(state.cruise_kph, metric)
     self._l3_text(str(cruise) if cruise is not None else "--", L3.LEFT_CX, _oy(L3.CRUISE_CY), 52.0,
                   L3.ACCENT if on else L3.CRUISE_OFF, "medium", spacing_em=-0.02)
+    if view.target is not None and view.target_progress > 0.0:
+      self._l3_deceleration(*view.target, view.target_progress)
 
     # 0..200 bar: track, set-speed headroom, speed fill, camera notch, set-speed marker
     x0, w, y, h = L3.LEFT_X, L3.LEFT_W, _oy(L3.BAR_Y), L3.BAR_H
@@ -598,6 +639,29 @@ class Layout3DrawMixin:
 
     for (px, py, pw, ph), active in zip(L3.pill_rects(), L3.gap_pills(state), strict=True):
       self._l2_pill(px, _oy(py), pw, ph, fill=L3.ACCENT if active else L3.TRACK)
+
+  def _l3_deceleration(self, speed: int, label: str, progress: float) -> None:
+    """Fade the adjusted speed and C4 label together without changing the driver's setting."""
+    cx, cy = L3.TARGET_CX, _oy(L3.CRUISE_CY)
+    alpha = L3.smoothstep(progress)
+    self._l3_text(str(speed), cx, cy - 9.0, 42.0, L3.with_alpha(L3.WHITE, alpha), "medium", spacing_em=-0.02)
+    width = max(66.0, self._l3_measure(label, 16.0, "semibold")[0] + 16.0)
+    self._l2_rounded(cx - width * 0.5, cy + 11.0, width, 22.0, 7.0, fill=L3.with_alpha(L3.TARGET_BADGE, alpha))
+    self._l3_text(label, cx, cy + 22.0, 16.0, L3.over_bg(L3.TARGET_INK, alpha), "semibold")
+
+  def _l3_pedals(self, state: ClusterUiState, view: L3.Layout3View) -> None:
+    """Draw the brake and accelerator together to the left of the set speed (L3.pedals)."""
+    cy = _oy(L3.PEDAL_CY)
+    for pedal in L3.pedals(state):
+      if pedal.disc is not None:
+        self._l3_soft_circle(pedal.cx, cy, L3.PEDAL_R, pedal.disc)
+      icon = self._l3_icon_texture(f"navdy_{pedal.name}_pedal.png")
+      if icon is None:
+        continue
+      s = L3.PEDAL_ICON   # Navdy draws both into a square
+      rl.draw_texture_pro(icon, rl.Rectangle(0.0, 0.0, float(icon.width), float(icon.height)),
+                          rl.Rectangle(pedal.cx - s * 0.5, cy - s * 0.5, s, s), rl.Vector2(0.0, 0.0), 0.0,
+                          rl.Color(255, 255, 255, round(255 * pedal.icon_alpha)))
 
   def _l3_sign(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     metric = bool(getattr(self, "is_metric", True))

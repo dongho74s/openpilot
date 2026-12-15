@@ -167,6 +167,7 @@
                 "LaneChangeNeedTorque",
                 "LaneChangeDelay",
                 "LaneChangeBsd",
+                "TraversePassNudge",
                 "LaneChangeFastCarWarn",
                 "LaneLineCheck",
                 "AutoOvertake",
@@ -739,9 +740,9 @@
       "groups": [
         {
           "id": "OBD_MASTER",
-          "ko": "전체",
-          "en": "Master switch",
-          "zh": "总开关",
+          "ko": "기기 관리",
+          "en": "Device management",
+          "zh": "设备管理",
           "params": [
             "ObdControl"
           ]
@@ -3324,6 +3325,25 @@
       "max": 1,
       "default": 0,
       "unit": 1
+    },
+    {
+      "group": "조향일반",
+      "name": "TraversePassNudge",
+      "title": "반자동 추월",
+      "descr": "트래버스와 콤마4에서 OBD 동글이 연결되고 내비가 현재 도로를 고속도로·도시고속도로·자동차전용도로로 확인한 경우에만 추월·복귀를 제안합니다. 제한속도는 80~120km/h여야 합니다.\n켜면 다음 제안부터 알림과 함께 해당 방향 깜빡이를 켭니다. 뒤와 사각지대를 직접 확인하세요. 2초 안에 그쪽으로 핸들을 살짝 밀었다 놓거나 깜빡이 레버를 새로 넣으면 조건을 다시 확인합니다. 복귀는 따로 확인하며 조향토크 필수 모드에서는 핸들 입력만 받습니다.\n기본은 꺼짐입니다. 기본 콤마 모델, OBD 제어와 깜빡이 유지, BSM 되돌리기, 차선변경 BSD 1이 필요합니다. 실차 미검증 기능입니다.",
+      "egroup": "LAT",
+      "etitle": "Semi-automatic overtaking",
+      "edescr": "On a Traverse with comma four, passing and return alerts require a connected OBD dongle and current navigation data identifying a motorway, urban expressway or motor vehicle-only road with a posted limit of 80–120 km/h.\nWhen enabled, the next alert activates the turn signal. Check behind you and in your blind spot. Within 2 seconds, nudge the wheel that way and release it or move the stalk that way. The system rechecks conditions before starting. Confirm the return separately. Torque-required mode accepts only a nudge.\nOff by default. Requires the stock comma model, OBD control, turn signal hold, BSM turn-back and LaneChange BSD set to 1. Untested in the vehicle.",
+      "cgroup": "转向",
+      "ctitle": "半自动超车",
+      "cdescr": "在 Traverse 和 comma four 上，只有 OBD 适配器已连接且导航确认当前道路为高速公路、城市快速路或汽车专用道路，限速为 80–120 km/h 时，才会提示超车或返回。\n开启后，从下次提示起自动打开相应转向灯。请先亲自检查后方和盲区。在 2 秒内向该方向轻推方向盘后松开，或重新拨动同侧转向灯拨杆。系统再次检查条件后才开始变道。返回时需单独确认。要求转向力矩时仅接受方向盘确认。\n默认关闭。需要默认 comma 模型、OBD 控制、变道转向灯保持、BSM 返回以及变道 BSD 设为 1。尚未经过实车验证。",
+      "hidden_brands": ["body", "chrysler", "ford", "honda", "hyundai", "mazda", "nissan", "psa", "rivian", "subaru", "tesla", "toyota", "volkswagen"],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle",
+      "risk": "high"
     },
     {
       "group": "조향일반",
@@ -6362,15 +6382,15 @@
       "group": "외부 HUD",
       "name": "ClusterHudFps",
       "title": "외부 HUD 화면 FPS(10)",
-      "descr": "외부 HUD(TURZX)에 1초에 몇 장 그려 보낼지(FPS) 고릅니다. 5~30, 기본 10입니다. 높을수록 부드럽지만 콤마 CPU를 더 씁니다(10 FPS에서 코어 하나의 약 3분의 1, FPS에 거의 비례해 늘어남). HUD는 가장 낮은 우선순위로 돌아서 콤마가 바쁠 때는 설정보다 덜 나올 수 있고, 운전 제어보다 먼저 밀립니다. eGPU를 쓰는 동안 직접 USB 출력은 5 FPS로 묶입니다. 실행 중인 HUD에 1초 안에 적용되며, H264 인코더를 쓰면 HUD가 잠깐 다시 시작됩니다. 등록된 S3 Wi-Fi 화면은 이 값과 상관없이 자기 설정을 씁니다.",
+      "descr": "USB 외부 HUD(TURZX)의 목표 프레임을 5~60 FPS에서 1씩 조절합니다. 기본값은 10 FPS입니다. 높일수록 CPU와 USB 사용량이 늘고, 기기 부하와 화면 성능에 따라 실제 FPS는 더 낮을 수 있습니다. eGPU 사용 중에는 5 FPS로 제한됩니다. HUD는 1초마다 설정을 확인하며, H.264 사용 중 출력 FPS가 바뀌면 잠시 재시작합니다. S3 Wi-Fi 화면은 자체 설정을 따릅니다.",
       "egroup": "CLUSTER HUD",
       "etitle": "External HUD Screen FPS(10)",
-      "edescr": "How many frames per second (FPS) are drawn and sent to the external HUD (TURZX): 5-30, default 10. Higher is smoother but uses more comma CPU (about a third of one core at 10 FPS, growing almost in proportion). The HUD runs at the lowest priority, so on a busy comma it may fall short of the setting, and it yields before driving control does. While the eGPU is in use, direct USB output stays at 5 FPS. Applies to a running HUD within a second; with an H264 encoder the HUD restarts briefly. A registered S3 Wi-Fi screen keeps its own rate regardless of this setting.",
+      "edescr": "Set the target rate for a USB HUD (TURZX) from 5 to 60 FPS in steps of 1. The default is 10 FPS. Higher rates use more CPU and USB bandwidth. Device load and display performance can reduce the actual rate. An active eGPU limits direct USB output to 5 FPS. The HUD checks the setting every second and briefly restarts when the H.264 output rate changes. S3 Wi-Fi displays use their own setting.",
       "cgroup": "外部 HUD",
       "ctitle": "外部 HUD 画面 FPS(10)",
-      "cdescr": "选择每秒向外部 HUD（TURZX）绘制并发送多少帧（FPS）：5~30，默认 10。越高越流畅，但占用更多 comma CPU（10 FPS 时约占一个核心的三分之一，几乎按比例增加）。HUD 以最低优先级运行，comma 繁忙时实际帧数可能低于设置，并且会先于驾驶控制让出资源。使用 eGPU 期间，直接 USB 输出保持 5 FPS。运行中的 HUD 会在一秒内生效；使用 H264 编码器时 HUD 会短暂重启。已注册的 S3 Wi-Fi 屏幕不受此设置影响，使用自己的设置。",
+      "cdescr": "将 USB 外部 HUD（TURZX）的目标帧率设为 5~60 FPS，步长为 1，默认 10 FPS。帧率越高，CPU 和 USB 带宽占用越多。实际帧率可能受设备负载和屏幕性能限制。使用 eGPU 时，USB 直连输出限制为 5 FPS。HUD 每秒检查一次设置，H.264 输出帧率变化时会短暂重启。S3 Wi-Fi 屏幕使用自己的帧率设置。",
       "min": 5,
-      "max": 30,
+      "max": 60,
       "default": 10,
       "unit": 1
     }

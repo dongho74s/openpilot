@@ -7,9 +7,10 @@ export const RAW_SERVICES = ['carState', 'selfdriveState', 'carControl', 'modelV
 // Asked for only by views that draw the route (options.navi, the pretty mode): carrotNavi carries the whole route
 // polyline, so /ws/viz sends it once a second and only on ?navi=1. longitudinalPlan carries the planner's signal
 // stop preparation colour (signalPrepareKind) for the pretty mode's traffic-light HUD yellow lamp; peripheralState
-// carries the panda's 12 V measurement for the pretty mode's vehicle-card battery. The 3D view draws neither,
-// so both stay opt-in too.
-export const NAVI_SERVICES = ['carrotNavi', 'longitudinalPlan', 'peripheralState'];
+// carries the panda's 12 V measurement for the pretty mode's vehicle-card battery; navInstructionCarrot carries
+// the phone's maneuver distance, counted down locally like the external HUD. The 3D view draws none of these,
+// so they all stay opt-in too.
+export const NAVI_SERVICES = ['carrotNavi', 'longitudinalPlan', 'peripheralState', 'navInstructionCarrot'];
 const HUD = new Set(['carState', 'selfdriveState', 'carrotMan', 'longitudinalPlan', 'peripheralState']);
 const td = new TextDecoder();
 
@@ -91,9 +92,12 @@ export class TraverseLiveLink {
     if (!C) return;
     let d = null;
     try {
-      // carrotNavi's schema lives in the replay set (items' meta.present comes back as .present)
-      if (svc === 'carrotNavi') d = C.decodeReplayEvent?.(payload, 'carrotNavi')?.decoded ?? null;
-      else d = HUD.has(svc) ? C.decodeHudEvent(svc, payload) : C.decodeOverlayEvent(svc, payload);
+      if (NAVI_SERVICES.includes(svc)) {
+        const event = C.decodeReplayEvent?.(payload, svc);
+        if (!event) return;
+        // An explicitly invalid instruction must clear the last maneuver immediately.
+        d = event.valid === false ? null : event.decoded;
+      } else d = HUD.has(svc) ? C.decodeHudEvent(svc, payload) : C.decodeOverlayEvent(svc, payload);
     } catch (e) { return; }
     this.h.raw?.(svc, d, t);
   }

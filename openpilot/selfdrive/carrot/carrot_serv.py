@@ -23,6 +23,7 @@ from openpilot.selfdrive.navd.helpers import Coordinate
 from openpilot.common.constants import CV
 from openpilot.common.gps import get_gps_location_service
 from openpilot.selfdrive.carrot.gps_sources import GPSSources
+from openpilot.selfdrive.carrot.pass_conditions import ROAD_MAX_NS
 from openpilot.selfdrive.carrot.carrot_navi_control import CarrotNaviControl, parse_carrot_navi_control
 from openpilot.selfdrive.carrot.deceleration_source import deceleration_candidates
 from openpilot.selfdrive.navdy.navigation import NavigationReader
@@ -472,6 +473,18 @@ class CarrotServ:
     limit = getattr(self, 'legacy_road_limit_kph', 0.0)
     # Other navigation heartbeats must not renew a missing or old road limit.
     return received > 0 and 0 <= time.monotonic() - received <= 4.0 and 0 < limit == self.nRoadLimitSpeed
+
+  def _current_highway_time(self, now_ns):
+    if self.carrot_navi_active:
+      control = self.carrot_navi_control
+      if not self.carrot_navi_has_control or control is None or control.off_route:
+        return 0
+      stamp = control.highway_mono_time_ns
+    elif self.accepts_navigation(NAVI_SOURCE_NETWORK):
+      stamp = getattr(self, "legacy_highway_ns", 0)
+    else:
+      return 0
+    return stamp if stamp > 0 and 0 <= now_ns - stamp < ROAD_MAX_NS else 0
 
   def _update_navigation_source(self):
     external_active = self._external_navigation_connected()
@@ -1551,6 +1564,7 @@ class CarrotServ:
       return False
 
     self.carrot_navi_control = navi
+    self.legacy_highway_ns = 0
     new_session = navi.session_id != self.carrot_navi_session_id
     if navi.session_id != self.carrot_navi_session_id:
       self._reset_carrot_navi_sequences(navi.session_id)
@@ -2121,6 +2135,8 @@ class CarrotServ:
     msg.carrotMan.externalNavigationSource = 'navdy' if navdy_selected else 'network'
     msg.carrotMan.externalNavigationActive = (
       self.carrot_navi_active and self.carrot_navi_has_control if navdy_selected else self.external_navigation_active)
+    if msg.carrotMan.externalNavigationActive and msg.carrotMan.roadLimitSpeedValid:
+      msg.carrotMan.currentHighwayMonoTime = self._current_highway_time(time.monotonic_ns())
     msg.carrotMan.routeTrafficTotalMeters = self.route_traffic_total
     msg.carrotMan.routeTrafficSegments = [{'endM': end, 'status': status} for end, status in self.route_traffic_segments]
     # the road pill's names: the phone's when it sends them, else the road (no debug text) and the goal Carrot's own
@@ -2438,7 +2454,15 @@ class CarrotServ:
         self.goalPosY = float(json.get("goalPosY", self.goalPosY))
         self.szGoalName = json.get("szGoalName", self.szGoalName)
 
+    if "roadcate" in json and "nRoadLimitSpeed" not in json:
+      # A partial update can invalidate, but never certify, the previous link.
+      self.legacy_highway_ns = 0
     if "nRoadLimitSpeed" in json:
+      # Legacy TMAP's roadcate is the current link. Never promote the
+      # speed-bump logic's implicit zero, or a packet from a competing source.
+      category = json.get("roadcate")
+      self.legacy_highway_ns = (round(now * 1e9) if source == NAVI_SOURCE_NETWORK and not self.carrot_navi_active
+                                and type(category) is int and category in (0, 1) else 0)
       self.model_guidance_current = self.model_guidance_next = None
       #print(json)
       self.active_sdi_count = self.active_sdi_count_max

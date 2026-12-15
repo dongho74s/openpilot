@@ -9,7 +9,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.vision_status import blindspot_source_packet, blindspot_sources
-from openpilot.selfdrive.ui.road_markings import lane_dash_segments, project_blindspot_barrier, blindspot_barrier_quads
+from openpilot.selfdrive.ui.road_markings import lane_dash_segments, projected_dashes, project_blindspot_barrier, blindspot_barrier_quads
 from openpilot.selfdrive.ui.mici.onroad import blend_colors
 from openpilot.selfdrive.ui.mici.onroad.lead_bar import LeadBar, LeadBarTarget, LeadInfo
 from openpilot.selfdrive.car.radar_display_alignment import for_fingerprint
@@ -378,11 +378,16 @@ class ModelRenderer(Widget):
       code = self._lane_marking_codes[i]
       if code >= 0 and self._lane_line_probs[i] > 0.3:
         dashed = code % 10 == 0
-        segments = lane_dash_segments(lane_line.raw_points, float(max_distance)) if dashed else [lane_line.raw_points]
-        for segment in segments:
-          points = self._map_line_to_polygon(segment, 0.05, 0.0, len(segment) - 1 if dashed else max_idx)
-          if points.size:
-            self._lane_marking_segments[i].append(points)
+        projected = projected_dashes(lane_line.raw_points, max_distance, 0.05, getattr(self, "_car_space_transform", None),
+                                     getattr(self, "_clip_region", None)) if dashed else None
+        if projected is not None:
+          self._lane_marking_segments[i] = projected
+        else:
+          segments = lane_dash_segments(lane_line.raw_points, float(max_distance)) if dashed else [lane_line.raw_points]
+          for segment in segments:
+            points = self._map_line_to_polygon(segment, 0.05, 0.0, len(segment) - 1 if dashed else max_idx)
+            if points.size:
+              self._lane_marking_segments[i].append(points)
         if i == 1 and code % 10 == 4:
           points = self._map_line_to_polygon(lane_line.raw_points + np.array([0, -0.3, 0], dtype=np.float32), 0.05, 0.0, max_idx)
           if points.size:

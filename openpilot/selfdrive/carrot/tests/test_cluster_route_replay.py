@@ -501,3 +501,22 @@ def test_adjacent_route_log_path_returns_none_for_missing_number(tmp_path):
   log_path.write_bytes(b"")
 
   assert adjacent_route_log_path(log_path, 1) is None
+
+
+def test_lane_styles_come_from_the_cars_own_camera_when_it_has_one():
+  # 12/14 Traverse: leftLaneLine / rightLaneLine 0 in every frame (both drawn dashed); stockLaneMarkings had the camera's
+  # 1 solid / 0 dashed
+  parser = RouteLogParser()
+  traverse = SimpleNamespace(leftLaneLine=0, rightLaneLine=0,
+                             stockLaneMarkings=SimpleNamespace(supported=True, left=1, right=0))
+  parser._update_lane_styles_from_car_state(traverse)
+  assert (parser.left_lane_style, parser.right_lane_style) == ("solid", "dashed")
+  traverse.stockLaneMarkings = SimpleNamespace(supported=True, left=-1, right=1)
+  prob = parser.left_lane_prob
+  parser._update_lane_styles_from_car_state(traverse)
+  assert (parser.left_lane_style, parser.right_lane_style) == ("dashed", "solid"), "not classified: dashed, as Navdy"
+  assert parser.left_lane_prob == prob, "the model's line stays"
+  # a car without the camera's classification keeps the codes it publishes
+  hyundai = SimpleNamespace(leftLaneLine=11, rightLaneLine=20, stockLaneMarkings=SimpleNamespace(supported=False))
+  parser._update_lane_styles_from_car_state(hyundai)
+  assert (parser.left_lane_style, parser.right_lane_style) == ("solid", "dashed")

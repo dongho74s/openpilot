@@ -97,6 +97,28 @@ def test_new_ui_is_default_carrot_live_select_first_in_display(settings):
   assert section["items"][0] == "NewUi"
 
 
+def test_traverse_pass_confirmation_is_a_separate_default_off_lane_change_toggle(settings, monkeypatch):
+  from openpilot.selfdrive.carrot.server.services import params as service
+
+  name = "TraversePassNudge"
+  _, by_name, _ = group_index(settings)
+  toggle = by_name[name]
+  assert (toggle["control"], toggle["min"], toggle["max"], toggle["default"], toggle["risk"]) == ("toggle", 0, 1, 0, "high")
+  assert all(toggle[key] for key in ("title", "descr", "etitle", "edescr", "ctitle", "cdescr"))
+  assert '{"TraversePassNudge", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  categories = build_menu_categories(settings, by_name)
+  assert [s["id"] for c in categories for g in c["groups"] for s in g["sections"] if name in s["items"]] == ["STEER_LANECHANGE"]
+  values = {}
+  store = SimpleNamespace(get_type=lambda key: service.ParamKeyType.BOOL, put_bool=values.__setitem__, get_bool=values.get)
+  monkeypatch.setattr(service, "Params", lambda: store)
+  monkeypatch.setattr(service, "HAS_PARAMS", True)
+  monkeypatch.setattr(service, "ParamKeyType", SimpleNamespace(BOOL="bool"))
+  for value in (1, 0):
+    service.set_param_value(name, value, toggle)
+    assert service.get_param_value(name, None) is bool(value)
+    assert values == {name: bool(value)}
+
+
 def test_navigation_set_speed_is_default_off_live_toggle_next_to_cruise_button_mode(settings):
   _, by_name, _ = group_index(settings)
   toggle = by_name['NavigationSetSpeed']

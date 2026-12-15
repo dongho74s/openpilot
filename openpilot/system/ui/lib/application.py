@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable
 from collections import deque
 from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from importlib.resources import as_file
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.swaglog import cloudlog
@@ -25,6 +25,9 @@ from openpilot.system.hardware import HARDWARE, PC
 from openpilot.system.ui.lib.multilang import multilang
 from openpilot.common.realtime import Ratekeeper
 import datetime
+
+if TYPE_CHECKING:
+  from openpilot.system.ui.lib.glyph_coverage import GlyphCoverage
 
 #_DEFAULT_FPS = int(os.getenv("FPS", {'tizi': 20}.get(HARDWARE.get_device_type(), 60)))
 _DEFAULT_FPS = 20 
@@ -350,10 +353,11 @@ def trim_heap() -> None:
     pass
 
 
-def bmfont_coverage(path: Path) -> frozenset[int]:
+def bmfont_coverage(path: Path) -> "GlyphCoverage":
   """The codepoints a BMFont file draws, read from its text without loading the font (same rule as
   font_supports_text: a glyph counts if it advances or has a size)."""
-  coverage = set()
+  from openpilot.system.ui.lib.glyph_coverage import GlyphCoverage
+  coverage = GlyphCoverage()
   try:
     with open(path, encoding="utf-8") as f:
       for line in f:
@@ -363,7 +367,7 @@ def bmfont_coverage(path: Path) -> frozenset[int]:
             coverage.add(int(fields["id"]))
   except (OSError, ValueError, KeyError):
     pass
-  return frozenset(coverage)
+  return coverage
 
 
 class GuiApplication:
@@ -376,8 +380,8 @@ class GuiApplication:
 
     self._fonts: dict[FontWeight, rl.Font] = {}
     self._lazy_fonts: set[FontWeight] = set()
-    self._font_coverage: dict[int, frozenset[int]] = {}
-    self._file_coverage: dict[FontWeight, frozenset[int]] = {}
+    self._font_coverage: dict[int, GlyphCoverage] = {}
+    self._file_coverage: dict[FontWeight, GlyphCoverage] = {}
     self._width = width if width is not None else GuiApplication._default_width()
     self._height = height if height is not None else GuiApplication._default_height()
 
@@ -1069,19 +1073,21 @@ class GuiApplication:
     if font_weight not in self._file_coverage:
       self._file_coverage[font_weight] = bmfont_coverage(FONT_DIR / font_weight)
     coverage = self._file_coverage[font_weight]
-    return all(c in "\n\r\t" or ord(c) in coverage for c in text)
+    return coverage.supports(text)
 
   def font_supports_text(self, font: rl.Font, text: str) -> bool:
     texture_id = int(font.texture.id)
     if texture_id not in self._font_coverage:
       # Raylib retains a missing codepoint with empty metrics in some atlases.
       # Checking glyph.value alone would mistake that blank for a real glyph.
-      self._font_coverage[texture_id] = frozenset(
-        int(font.glyphs[i].value) for i in range(font.glyphCount)
-        if font.glyphs[i].advanceX > 0 or (font.recs[i].width > 0 and font.recs[i].height > 0)
-      )
+      from openpilot.system.ui.lib.glyph_coverage import GlyphCoverage
+      bits = GlyphCoverage()
+      for i in range(font.glyphCount):
+        if font.glyphs[i].advanceX > 0 or (font.recs[i].width > 0 and font.recs[i].height > 0):
+          bits.add(int(font.glyphs[i].value))
+      self._font_coverage[texture_id] = bits
     coverage = self._font_coverage[texture_id]
-    return all(c in "\n\r\t" or ord(c) in coverage for c in text)
+    return coverage.supports(text)
 
   @property
   def width(self):
@@ -1114,6 +1120,7 @@ class GuiApplication:
       release_glyph_images(font)
 
       self._fonts[fw] = font
+      self._file_coverage.pop(fw, None)
     trim_heap()
 
   def _resolve_font_path(self, fnt_path: Path) -> Path:

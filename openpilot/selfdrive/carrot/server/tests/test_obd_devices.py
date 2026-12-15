@@ -1,0 +1,221 @@
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import time
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+import pytest
+
+from openpilot.selfdrive.carrot.server.features import obd_devices as api
+
+oc, bt = api.oc, api.bluetooth
+A, B = "02:00:00:00:00:01", "02:00:00:00:00:02"
+URL = "/api/obd/device"
+
+
+class Radio:
+  def __init__(self):
+    self.devices = [{"address": A, "name": "Android-Vlink", "rssi": -53},
+                    {"address": B, "name": "iCar Pro", "rssi": -74}]
+    self.scans = 0
+
+  async def scan_snapshot(self, duration):
+    self.scans += 1
+    return await self.snapshot()
+
+  async def snapshot(self):
+    return {"devices": self.devices}
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+  for key in ("ADDRESS_PATH", "STATUS_PATH", "LIT_PATH", "TURN_PATH", "SHOW_PATH"):
+    monkeypatch.setattr(oc, key, str(tmp_path / key))
+  monkeypatch.setattr(api, "SCAN_SECONDS", 0)
+  monkeypatch.setattr(bt, "RUNTIME", tmp_path)
+  params = {"CarName": oc.TRAVERSE.encode(), "ObdControl": True, "IsEngaged": False}
+  app = web.Application()
+  app["params"] = SimpleNamespace(get=params.get, get_bool=params.get)
+  app[bt.CLIENT], app[bt.LOCK] = Radio(), asyncio.Lock()
+  api.register(app)
+  calls = []
+
+  def connect(mac):
+    calls.append(mac)
+    return SimpleNamespace(close=lambda: calls.append("close"))
+
+  monkeypatch.setattr(oc, "rfcomm_connect", connect)
+
+  def runtime(age=0, stationary=True, started=True):
+    (tmp_path / "status.json").write_text(json.dumps({"time": time.monotonic() - age, "stationary": stationary, "started": started}))
+
+  def heartbeat(mac, age):
+    Path(oc.STATUS_PATH).write_text(json.dumps({"dongle": mac, "mono": time.monotonic() - age, "connected": True}))
+
+  runtime()
+  return SimpleNamespace(heartbeat=heartbeat, app=app, params=params, calls=calls, runtime=runtime, radio=app[bt.CLIENT],
+                         saved=Path(oc.ADDRESS_PATH), meta=Path(oc.ADDRESS_PATH + ".json"))
+
+
+async def post(client, op, expected=None, **kw):
+  r = await client.post(f"{URL}/{op}", json=dict(expected=expected, **kw))
+  result = await r.json()
+  assert result["ok"] == (r.status == 200)
+  return result
+
+
+def scenario(fn):
+  def run(rig):
+    async def session():
+      async with TestClient(TestServer(rig.app)) as client:
+        await fn(rig, client)
+    asyncio.run(session())
+  return run
+
+
+@scenario
+async def test_flow(rig, client):
+  assert (await (await client.get(URL)).json())["state"] == "unregistered"
+  rig.radio.devices.extend([{"address": A, "name": "IOS-Vlink", "rssi": -32}, {"address": A, "name": "iCar", "phone": True, "rssi": -30},
+                            {"address": B, "name": "iCar"}, {"address": A, "name": "My Phone", "rssi": -41},
+                            {"address": "bogus", "name": "Vgate", "rssi": -42}])
+  assert (await post(client, "register", address=A))["error"] == "expired"
+  assert (await post(client, "scan"))["devices"] == [{"address": A, "name": "Android-Vlink"}, {"address": B, "name": "iCar Pro"}]
+  assert not rig.calls and not rig.saved.exists()
+  assert (await post(client, "register", address=B, name="spoofed"))["ok"]
+  assert rig.calls == [B, "close"] and rig.saved.read_text().strip() == B
+  assert (await (await client.get(URL)).json())["registered"] == {"address": B, "name": "iCar Pro"}
+  assert (await post(client, "forget", A))["error"] == "changed"
+  assert (await post(client, "reconnect", B, address=A))["ok"]
+  assert rig.calls == [B, "close", B, "close"]
+  assert (await post(client, "forget", B))["ok"]
+  assert not rig.saved.exists() and not rig.meta.exists()
+  assert (await post(client, "register", address=B))["error"] == "expired"
+
+
+@scenario
+async def test_legacy_status_is_read_only_and_must_match_a_live_heartbeat(rig, client):
+  rig.saved.write_text(A.lower())
+  for addr, age, state in ((A, 0, "connected"), (B, 0, "disconnected"), (A, 10, "disconnected"), (A, -2, "disconnected")):
+    rig.heartbeat(addr, age)
+    data = await (await client.get(URL)).json()
+    assert data["state"] == state and data["registered"] == {"address": A, "name": "Android-Vlink"}
+  assert rig.saved.read_text() == A.lower() and not rig.meta.exists() and not rig.calls and not rig.radio.scans
+  rig.runtime(started=False)
+  assert (await (await client.get(URL)).json())["state"] == "standby"
+  rig.params["ObdControl"] = False
+  assert (await (await client.get(URL)).json())["state"] == "disabled"
+  assert (await post(client, "reconnect", A))["error"] == "disabled"
+  assert (await post(client, "forget", A))["ok"]
+
+
+@scenario
+async def test_expired_scan_failure_or_movement_keeps_previous_registration(rig, client):
+  rig.saved.write_text(A)
+  await post(client, "scan", A)
+  rig.app[api.DISCOVERY].expires = 0
+  assert (await post(client, "register", A, address=B))["error"] == "expired"
+  assert not rig.calls
+  await post(client, "scan", A)
+  with pytest.MonkeyPatch.context() as patch:
+    def fail(_):
+      raise OSError("adapter busy")
+    patch.setattr(oc, "rfcomm_connect", fail)
+    assert (await post(client, "register", A, address=B))["error"] == "probe"
+    patch.setattr(oc, "rfcomm_connect", lambda _: SimpleNamespace(close=lambda: rig.runtime(stationary=False)))
+    assert (await post(client, "register", A, address=B))["error"] == "stationary"
+  assert rig.saved.read_text() == A and not rig.meta.exists()
+
+
+@scenario
+async def test_no_writes_during_control_or_recovery(rig, client):
+  rig.saved.write_text(A)
+  with oc.dongle_lock(oc.ADDRESS_PATH, exclusive=False):
+    for op in ("forget", "reconnect"):
+      assert (await post(client, op, A))["error"] == "inUse"
+  for marker in (oc.LIT_PATH, oc.TURN_PATH, oc.SHOW_PATH):
+    await asyncio.to_thread(Path(marker).touch)
+    assert (await post(client, "forget", A))["error"] == "releasing"
+    await asyncio.to_thread(Path(marker).unlink)
+  assert not rig.calls and rig.saved.read_text() == A
+
+
+@scenario
+async def test_guards(rig, client):
+  for headers in ({"Origin": "https://example.invalid"}, {"Sec-Fetch-Site": "cross-site"}):
+    assert (await client.post(URL + "/scan", json={}, headers=headers)).status == 403
+  assert (await client.post(URL + "/scan", data="{}")).status == 415
+  assert (await client.post(URL + "/scan", json={})).status == 400
+  assert (await client.post(URL + "/scan", json={"expected": "x"*1024})).status == 400
+  async with rig.app[bt.LOCK]:
+    assert (await post(client, "scan"))["error"] == "busy"
+  rig.runtime(age=3)
+  assert (await post(client, "scan"))["error"] == "stationary"
+  rig.runtime()
+  rig.params["IsEngaged"] = True
+  assert (await post(client, "scan"))["error"] == "stationary"
+  rig.params.update(IsEngaged=False, CarName="CHEVROLET_BOLT_EUV")
+  assert (await post(client, "scan"))["error"] == "unsupported"
+  assert not rig.radio.scans and not rig.calls
+
+
+@scenario
+async def test_a_single_result_never_connects_by_itself_and_failed_rescan_invalidates_it(rig, client):
+  rig.radio.devices.pop()
+  assert len((await post(client, "scan"))["devices"]) == 1
+  assert not rig.calls and not rig.saved.exists()
+
+  async def no_radio(duration):
+    raise OSError("adapter off")
+
+  rig.radio.scan_snapshot = no_radio
+  assert (await post(client, "scan"))["error"] == "bluetooth"
+  assert (await post(client, "register", address=A))["error"] == "expired"
+  assert not rig.calls and not rig.saved.exists()
+
+
+@scenario
+async def test_changed_selection_during_confirmation_is_not_overwritten(rig, client):
+  assert (await post(client, "scan"))["ok"]
+  rig.saved.write_text(A)
+  assert (await post(client, "register", address=B))["error"] == "changed"
+  assert not rig.calls and rig.saved.read_text() == A
+
+
+@scenario
+async def test_discovery_shows_a_legacy_name_without_changing_registration(rig, client):
+  rig.saved.write_text(A)
+  devices, rig.radio.devices = rig.radio.devices, []
+  assert (await (await client.get(URL)).json())["registered"]["name"] == ""
+  rig.radio.devices = devices[:1]
+  assert (await post(client, "scan", A))["devices"] == [{"address": A, "name": "Android-Vlink"}]
+  assert (await (await client.get(URL)).json())["registered"]["name"] == "Android-Vlink"
+  assert not rig.calls and rig.saved.read_text() == A and not rig.meta.exists()
+
+
+def test_discovery_stops_before_return_even_if_snapshot_fails():
+  async def run():
+    commands = []
+    radio = bt.Bluez()
+
+    async def path():
+      return "/mock"
+
+    async def call(path, interface, method):
+      commands.append(method)
+
+    async def fail():
+      raise OSError("no adapter")
+
+    radio.adapter_path, radio.call, radio.snapshot = path, call, fail
+    with pytest.raises(OSError):
+      await radio.scan_snapshot(0)
+    assert commands == ["StartDiscovery", "StopDiscovery"]
+    radio.scan_task = asyncio.current_task()
+    with pytest.raises(BlockingIOError):
+      await radio.scan_snapshot(0)
+    assert len(commands) == 2
+
+  asyncio.run(run())

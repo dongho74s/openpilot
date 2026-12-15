@@ -187,6 +187,8 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     leadDeparting @144;  # carrot: stopped behind a stopped lead that drove off (selfdrived stop_depart_notice), 3 s notice
     greenLight @145;  # carrot: stopped at a red light with no lead, the planner's model reading turned green, 3 s notice
     laneChangeBsmAbort @150;  # carrot: LaneChangeBsmAbort turned a lane change back for the change side's blind-spot signal, 3 s notice
+    overtakeLeftCheck @151;   # Traverse mirror reminder only, never a lane-change request
+    overtakeReturnCheck @152; # Traverse return-side mirror reminder only
   }
 }
 
@@ -848,6 +850,9 @@ struct SelfdriveState {
   experimentalMode @10 :Bool;
   personality @11 :LongitudinalPersonality;
   distanceTraveled @13 :Float32;
+  # An active mirror check. Neither field authorizes any lateral motion.
+  passCheckStartMonoTime @14 :UInt64;
+  passCheckDirection @15 :LaneChangeDirection;
 
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
     disabled @0;
@@ -1132,6 +1137,9 @@ struct ModelDataV2 {
     lanelessGapTargetDEPRECATED @26 :Float32;
     laneChangeObstacleLeft @27 :Bool;   # carrot: desire_helper sees a car on that side (BSD now or in its 2 s hold, or a radar side object); display only
     laneChangeObstacleRight @28 :Bool;
+    passSignalStartMonoTime @30 :UInt64; # advisory echoed while requesting its lamps
+    passNudgeAccepted @31 :UInt64; # matching advisory after a new driver nudge or BCM signal takeover
+    passNudgeCancelled @32 :UInt64; # retire the advisory, including its warning
     laneChangeBsmAbort @29 :LaneChangeDirection;  # carrot: the side desire_helper turned a lane change back from for its blind-spot signal (LaneChangeBsmAbort), for 3 s or until a new lane change or turn; none otherwise
 
     deprecated :group {

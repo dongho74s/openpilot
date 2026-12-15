@@ -51,6 +51,7 @@ from cluster_models import (
     TripReportState,
     radar_position_is_zero,
 )
+from cluster_ego import bolt_lamps, ego_model
 from cluster_gm_camera import GM_CAMERA_BUS, GM_CAMERA_OBJECT_ADDRS, GmCameraObjects
 from cluster_trip_report import TripReportTracker
 from cluster_utils import clamp, smoothstep
@@ -611,6 +612,14 @@ class RouteReplayFrame:
     cutin_debug_text: str = "NEW CUTIN: waiting"
     recorded_cutin_active: bool = False
     recorded_cutin_sound: bool = False
+    ego_model: str = "generic"
+    brake_lights: bool | None = None
+    hazard_lights: bool = False
+    exterior_lamps: int | None = None
+    left_blindspot_state: str = "none"
+    right_blindspot_state: str = "none"
+    left_blindspot_kph: float = 0.0
+    right_blindspot_kph: float = 0.0
     trip_report: TripReportState | None = None
     cpu_usage_percent: float | None = None
     cpu_temp_c: float | None = None
@@ -1626,6 +1635,7 @@ class RouteLogParser:
         self.corner_radar_supported = False
         self.car_brand = ""
         self.car_fingerprint = ""
+        self.ego_model = "generic"
         self.gm_camera = GmCameraObjects()
         self.corner_radar_tracks_seen = False
         self.raw_corner_tracker = StableCornerObjectTracker()
@@ -1855,6 +1865,8 @@ class RouteLogParser:
             throttle=clamp(safe_float(car_state, "gas", 0.0), 0.0, 1.0),
             brake=clamp(safe_float(car_state, "brake", 0.0), 0.0, 1.0),
             brake_pressed=bool(safe_float(car_state, "brakePressed", 0.0)),
+            ego_model=self.ego_model,
+            **self._display_lamps(car_state, event_t),
             detected_vehicles=detected_vehicles,
             radar_points=radar_points,
             camera_objects=self.gm_camera.at(event_t) if self.car_brand == "gm" else (),
@@ -2282,9 +2294,17 @@ class RouteLogParser:
         if sensor is not None:
             self.camera_sensor = str(sensor).strip().lower()
 
+    def _display_lamps(self, car_state: Any, event_t: float) -> dict[str, Any]:
+        fields = car_lamps_and_blindspots(car_state)
+        if self.ego_model == "bolt" and safe_get(car_state, "canValid", False) and not safe_get(car_state, "canTimeout", False):
+            seen, data = self.gm_camera.bcm
+            fields.update(bolt_lamps(data, event_t - seen))
+        return fields
+
     def _update_car_params(self, car_params: Any) -> None:
         self.car_brand = str(safe_get(car_params, "brand", "") or "").lower()
         self.car_fingerprint = str(safe_get(car_params, "carFingerprint", "") or "")
+        self.ego_model = ego_model(str(safe_get(car_params, "carFingerprint", "")))
         wheelbase_m = safe_optional_float(car_params, "wheelbase")
         if wheelbase_m is not None and 1.5 <= wheelbase_m <= 5.0:
             self.wheelbase_m = wheelbase_m
@@ -2449,7 +2469,10 @@ class RouteLogParser:
         if source_service == "can" and self.car_brand == "gm":
             # what the GM front camera says each object is (HUD layout 2 draws people and motorcycles as such)
             for can_message in can_messages:
-                if int(safe_get(can_message, "src", -1)) == GM_CAMERA_BUS:
+                bus = int(safe_get(can_message, "src", -1))
+                if bus == 0 and int(safe_get(can_message, "address", -1)) == 0x140:
+                    self.gm_camera.feed(0x140, bytes(safe_get(can_message, "dat", b"")), event_t)
+                elif bus == GM_CAMERA_BUS:
                     address = int(safe_get(can_message, "address", -1))
                     if address in GM_CAMERA_OBJECT_ADDRS:
                         self.gm_camera.feed(address, bytes(safe_get(can_message, "dat", b"")), event_t)
@@ -3462,6 +3485,15 @@ class RouteLogParser:
         return LONGITUDINAL_PERSONALITY_GAPS.get(personality_name)
 
     def _update_lane_styles_from_car_state(self, car_state: Any) -> None:
+        markings = safe_get(car_state, "stockLaneMarkings")
+        if bool(safe_get(markings, "supported", False)):
+            # The car's own camera classifies our two lines (Traverse 0x352, stock_lane_markings.py): 1 solid,
+            # 0 dashed, -1 not classified, drawn dashed as Navdy does; the model's line and probability stay. Such a
+            # car leaves leftLaneLine / rightLaneLine at 0 (12/14: 0 in every frame), which drew both lines dashed.
+            for side in ("left", "right"):
+                code = safe_optional_int(markings, side)
+                setattr(self, f"{side}_lane_style", "solid" if code == 1 else "dashed")
+            return
         left_code = safe_optional_int(car_state, "leftLaneLine")
         right_code = safe_optional_int(car_state, "rightLaneLine")
         if left_code is not None:
@@ -3861,6 +3893,14 @@ def frame_to_state(frame: RouteReplayFrame) -> ClusterUiState:
         throttle=frame.throttle,
         brake=frame.brake,
         brake_pressed=frame.brake_pressed,
+        ego_model=frame.ego_model,
+        brake_lights=frame.brake_lights,
+        hazard_lights=frame.hazard_lights,
+        exterior_lamps=frame.exterior_lamps,
+        left_blindspot_state=frame.left_blindspot_state,
+        right_blindspot_state=frame.right_blindspot_state,
+        left_blindspot_kph=frame.left_blindspot_kph,
+        right_blindspot_kph=frame.right_blindspot_kph,
         model_path=frame.model_path,
         detected_vehicles=frame.detected_vehicles,
         radar_points=frame.radar_points,
@@ -4082,6 +4122,14 @@ def blend_frames(left: RouteReplayFrame, right: RouteReplayFrame, amount: float)
         throttle=lerp(left.throttle, right.throttle),
         brake=lerp(left.brake, right.brake),
         brake_pressed=discrete.brake_pressed,
+        ego_model=discrete.ego_model,
+        brake_lights=discrete.brake_lights,
+        hazard_lights=discrete.hazard_lights,
+        exterior_lamps=discrete.exterior_lamps,
+        left_blindspot_state=discrete.left_blindspot_state,
+        right_blindspot_state=discrete.right_blindspot_state,
+        left_blindspot_kph=discrete.left_blindspot_kph,
+        right_blindspot_kph=discrete.right_blindspot_kph,
         detected_vehicles=discrete.detected_vehicles,
         radar_points=discrete.radar_points,
         camera_objects=discrete.camera_objects,
@@ -4626,6 +4674,35 @@ def list_max(values: Any) -> float:
         if parsed is not None:
             maximum = max(maximum, parsed)
     return maximum
+
+
+BLINDSPOT_STATES = ("none", "beside", "approaching", "receding", "leaving")
+
+
+def car_lamps_and_blindspots(car_state: Any) -> dict[str, Any]:
+    """The ego's lamps and the blind-spot zones' detail for layout 2/3, from carState's display-only fields:
+    brakeLights only when brakeLightsValid (else None), hazardLights, exteriorLamps when valid (0 off, 1 tail lamps,
+    2 low beam, 3 high beam, else None) and blindspotApproach per side when valid."""
+    out: dict[str, Any] = {
+        "brake_lights": bool(safe_get(car_state, "brakeLights", False))
+        if bool(safe_get(car_state, "brakeLightsValid", False)) else None,
+        "hazard_lights": bool(safe_get(car_state, "hazardLights", False)),
+        "exterior_lamps": None,
+    }
+    lamps = safe_get(car_state, "exteriorLamps")
+    if bool(safe_get(lamps, "valid", False)):
+        out["exterior_lamps"] = (3 if safe_get(lamps, "highBeam", False) else 2 if safe_get(lamps, "lowBeam", False)
+                                 else 1 if safe_get(lamps, "parkingLights", False) else 0)
+    approach = safe_get(car_state, "blindspotApproach")
+    valid = bool(safe_get(approach, "valid", False))
+    for name in ("left", "right"):
+        side = safe_get(approach, name) if valid else None
+        state = str(safe_get(side, "state", "none") or "none")
+        state = state if state in BLINDSPOT_STATES else "none"
+        kph = finite_float(safe_get(side, "approachKph", 0.0)) if side is not None else None
+        out[f"{name}_blindspot_state"] = state
+        out[f"{name}_blindspot_kph"] = float(kph or 0.0)
+    return out
 
 
 def car_state_corner_detections(car_state: Any) -> tuple[DetectedVehicle, ...]:

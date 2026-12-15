@@ -178,6 +178,74 @@ def _level_lamps(rgba, centre, height, inner):
   return np.clip(out, 0, 255).astype(np.uint8)
 
 
+# Front faces (2026-12-15, so an oncoming car is drawn coming at us): the sheets have no front view, so one is painted
+# over the behind view (the same outline): the middle of the body smoothed over (no boot line, plate or lamps), two
+# light headlamp lenses where the tail lamps were, a dark grille or intake under them; the box truck's front is its
+# box's front wall above the cab (from 0.22 of the height down, as its side view shows), then the cab's windscreen,
+# headlamps, grille and bumper. Rows are fractions of the height from the top, columns of the width.
+FRONT = {
+  "car": {"smooth": (0.27, 0.76), "lamps": (0.40, 0.055, 0.30), "grille": ((0.62, 0.74), (0.34, 0.66))},
+  "truck": {"smooth": (0.0, 0.85), "glass": ((0.26, 0.50), (0.07, 0.93)), "lamps": (0.65, 0.05, 0.27),
+            "grille": ((0.56, 0.73), (0.35, 0.65)), "bumper": ((0.76, 0.84), (0.03, 0.97))},
+}
+HEADLAMP = np.array([232.0, 236.0, 240.0])
+GRILLE = np.array([38.0, 40.0, 44.0])
+FRONT_GLASS = np.array([70.0, 76.0, 82.0])
+BUMPER = np.array([74.0, 76.0, 80.0])
+
+
+def _rows_cols(h, w, rows, cols):
+  return slice(int(rows[0] * h), int(rows[1] * h)), slice(int(cols[0] * w), int(cols[1] * w))
+
+
+def _rounded_box(h, w, rows, cols, r):
+  """Alpha (0..1) of a box with rounded corners, r px, antialiased."""
+  ys, xs = np.mgrid[0:h, 0:w].astype(float)
+  y0, y1, x0, x1 = rows[0] * h + r, rows[1] * h - r, cols[0] * w + r, cols[1] * w - r
+  px, py = np.clip(xs, x0, x1), np.clip(ys, y0, y1)
+  return np.clip(0.5 - (np.sqrt((xs - px) ** 2 + (ys - py) ** 2) - r), 0.0, 1.0)
+
+
+def front_view(kind, rear):
+  """(rgba, headlamp alpha 0..1) of the kind's front, painted over its behind view (FRONT)."""
+  spec = FRONT[kind]
+  h, w = rear.shape[:2]
+  solid = rear[..., 3] > 128
+  out = _paint_out(rear, _red_mask(rear))
+  # the body's own shading, blurred over the middle: what stays is the light falling on it, not the rear's details
+  sw = ndi.gaussian_filter(solid.astype(float), 9.0)
+  blur = ndi.gaussian_filter(out[..., :3] * solid[..., None], (9.0, 9.0, 0)) / np.maximum(sw, 1e-6)[..., None]
+  r0, r1 = int(spec["smooth"][0] * h), int(spec["smooth"][1] * h)
+  out[r0:r1, :, :3] = np.where(solid[r0:r1, :, None], blur[r0:r1], out[r0:r1, :, :3])
+  def lay(alpha, rgb):
+    alpha = alpha * solid
+    out[..., :3] = out[..., :3] * (1 - alpha[..., None]) + rgb * alpha[..., None]
+  if "glass" in spec:
+    rows, cols = spec["glass"]
+    t = np.clip((np.mgrid[0:h, 0:w][0] - rows[0] * h) / ((rows[1] - rows[0]) * h), 0, 1)[..., None]
+    a = _rounded_box(h, w, rows, cols, 0.03 * w)
+    out[..., :3] = out[..., :3] * (1 - (a * solid)[..., None]) + (FRONT_GLASS * (1.15 - 0.35 * t)) * (a * solid)[..., None]
+  if "bumper" in spec:
+    lay(_rounded_box(h, w, *spec["bumper"], 0.02 * w), BUMPER)
+  rows, cols = spec["grille"]
+  lay(_rounded_box(h, w, rows, cols, 0.04 * w), GRILLE)
+  # headlamps: a slim lens from the body's edge in to the inner fraction, as the level tail lamps (_level_lamps)
+  yc_f, height, inner = spec["lamps"]
+  yc, rr = yc_f * h, max(1.5, height * h / 2.0)
+  cols_at = np.nonzero(solid[int(round(yc)), :])[0]
+  left_edge, right_edge = cols_at.min() + 3.0, cols_at.max() - 3.0
+  ys, xs = np.mgrid[0:h, 0:w].astype(float)
+  lamp = np.zeros((h, w))
+  for x0, x1 in ((left_edge + rr, inner * w - rr), (w - inner * w + rr, right_edge - rr)):
+    px = np.clip(xs, x0, x1)
+    lamp = np.maximum(lamp, np.clip(0.5 - (np.sqrt((xs - px) ** 2 + (ys - yc) ** 2) - rr), 0.0, 1.0))
+  lamp *= solid
+  t = np.clip((ys - (yc - rr)) / (2 * rr), 0.0, 1.0)[..., None]
+  lens = HEADLAMP * (1.0 - 0.18 * t)
+  out[..., :3] = out[..., :3] * (1 - lamp[..., None]) + lens * lamp[..., None]
+  return np.clip(out, 0, 255).astype(np.uint8), lamp
+
+
 def _smax(a, b, k):
   h = np.clip(0.5 - 0.5 * (b - a) / k, 0, 1)
   return b * (1 - h) + a * h + k * h * (1 - h)
@@ -209,6 +277,12 @@ class SheetModel:
     m = PAD / ppm
     self.rear = View(pad(rear), -self.width / 2.0 - m, 1.0 / ppm, height + m, 1.0 / ppm)
     self.side = View(pad(side), self.z_rear - m, 1.0 / ppm, height + m, 1.0 / ppm)
+    # the front (front_view): the behind view's outline, at the other end, seen from ahead
+    self.front = None
+    if kind in FRONT:
+      front, lamp = front_view(kind, rear)
+      self.front = View(pad(front), -self.width / 2.0 - m, 1.0 / ppm, height + m, 1.0 / ppm)
+      self.front.red = np.pad(lamp, ((PAD, PAD), (PAD, PAD)))  # its lamp mask: the headlamps
     self.top = None
     if use_top:
       top = top_view
@@ -224,6 +298,8 @@ class SheetModel:
     self.rear_first = self._first_hit(self.rear, lambda a, b, t: (a, b, self.z_rear - 0.2 + t))
     self.side_first = self._first_hit(self.side, lambda a, b, t: (self.width / 2.0 + 0.2 - t, b, a))
     self.top_first = None if self.top is None else self._first_hit(self.top, lambda a, b, t: (a, self.height + 0.2 - t, b))
+    self.front_first = (None if self.front is None
+                        else self._first_hit(self.front, lambda a, b, t: (a, b, -self.z_rear + 0.2 - t)))
 
   def _hull(self, x, y, z):
     d = _smax(self.rear.distance(x, y), self.side.distance(z, y), EDGE_SOFT_M)
@@ -262,9 +338,14 @@ class SheetModel:
     seen_side = self._seen(self.side, self.side_first, z, y, self.width / 2.0 + 0.2 - np.abs(x))
     views = [(self.rear, x, y, seen_rear * (0.3 + np.maximum(-nz, 0.0))),
              (self.side, z, y, seen_side * np.abs(nx) ** 2)]
+    seen_front = np.zeros(x.shape)
+    if self.front is not None:
+      # the front view paints what it sees first from ahead (front_view), as the behind view does the rear
+      seen_front = self._seen(self.front, self.front_first, x, y, (-self.z_rear + 0.2) - z)
+      views.append((self.front, x, y, seen_front * (0.3 + np.maximum(nz, 0.0))))
     if self.top is not None:
       seen_top = self._seen(self.top, self.top_first, x, z, self.height + 0.2 - y)
-      views.append((self.top, x, z, seen_top * np.maximum(ny, 0.0) ** 2 * (1.0 - seen_rear)))
+      views.append((self.top, x, z, seen_top * np.maximum(ny, 0.0) ** 2 * (1.0 - seen_rear) * (1.0 - seen_front)))
     lum = np.zeros(x.shape)
     total = np.zeros(x.shape)
     for view, a, b, facing in views:
@@ -276,6 +357,8 @@ class SheetModel:
     # the lamps are the red the behind view shows, where it sees the point (lit by the scene when the car brakes);
     # unlit they keep the view's own dark red as grey
     lamp = (self.rear.paint(x, y)[1] > LAMP_REDNESS) & (seen_rear > 0.5)
+    if self.front is not None:
+      lamp |= (self.front.paint(x, y)[1] > 0.5) & (seen_front > 0.5)
     alb = np.clip(lum / self.paint_lum, 0.0, 1.25) * 0.80
     glass = (lum < 0.45 * self.paint_lum) & ~lamp
     return alb, np.zeros(x.shape), glass, lamp

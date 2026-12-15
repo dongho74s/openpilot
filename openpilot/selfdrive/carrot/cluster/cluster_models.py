@@ -217,6 +217,20 @@ class NaviDebugInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class HudTrafficSignal:
+    """One timed lamp from the selected navigation source, using the comma's monotonic clock."""
+    lamp: str
+    seconds: int
+    received_at: float
+
+    def remaining(self, now: float) -> int:
+        age = now - self.received_at
+        if not 0.0 <= age < 2.5 or self.received_at <= 0.0 or not 1 <= self.seconds <= 999:
+            return 0
+        return max(0, self.seconds - int(age))
+
+
+@dataclass(frozen=True, slots=True)
 class NaviTrafficLightInfo:
     distance_m: int | None = None
     red_s: int | None = None
@@ -604,12 +618,17 @@ class ClusterUiState:
     road_labels: tuple[tuple[str, str], ...] = ()
     # The car's own lamps for layout 2/3's ego: the brake lamp as the car lights it (Traverse BCM 0x140; None when the
     # car does not report it) and the hazard switch (left/right_signal stay off during hazards)
+    ego_model: str = "generic"
     brake_lights: bool | None = None
     hazard_lights: bool = False
     # The turn lamps the OBD dongle flashes (obd_control's turn-signal hold, not the lever): the side, None when it
     # flashes none, and whether it has them lit this moment. cluster_live also folds the side into left/right_signal.
     obd_turn: str | None = None
     obd_turn_lit: bool = False
+    # What openpilot's longitudinal control does to the car now, as Navdy shows it (cluster_layout2
+    # longitudinal_actuator): "accelerator", "brake" or "coast" with its strength 0..1, "none" while it does not drive
+    long_actuator: str = "none"
+    long_actuator_level: float = 0.0
     # Tail lamps and beams as the car lights them (Traverse BCM 0x140): None when the car does not report them,
     # else 0 off, 1 tail/parking lamps, 2 low beam, 3 high beam
     exterior_lamps: int | None = None
@@ -619,6 +638,9 @@ class ClusterUiState:
     right_blindspot_state: str = "none"
     left_blindspot_kph: float = 0.0
     right_blindspot_kph: float = 0.0
+    # Current planner cap (km/h) and C4 badge text, only for a confirmed navigation/curve reduction.
+    cruise_deceleration: tuple[float, str] | None = None
+    nav_signal: HudTrafficSignal | None = None
 
 
 @dataclass(frozen=True, slots=True)

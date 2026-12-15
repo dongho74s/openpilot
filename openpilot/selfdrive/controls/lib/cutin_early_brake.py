@@ -13,7 +13,8 @@ leadsRight; dPath is the distance from our path to the car's center, left positi
 - is now 1.75-2.65 m from our path (at the line, not yet in), and was 2.9 m or more out within the last 2 s;
 - came in by 0.5 m or more over the last 1 s (from its oldest measurement in that second), with 85% or more of its
   steps (sampled at about 10 Hz, as the rule was measured) coming in: staying put or going out does not count;
-- moves at 2 m/s or more (radard's vLead) and does not pull away faster than 2 m/s;
+- moves at 2 m/s or more (radard's vLead) and is not pulling away (vRel +2 m/s or less, on the Traverse +0.5 m/s
+  averaged over 0.3 s; once on, it lets go only past +2 m/s);
 - is within 1.5 s of time gap, or 5 s of time to collision;
 - is not more than 2 m past the current lead, nor already the lead (leadOne/leadTwo);
 - and our turn signal or lane change has been off for 3 s (counted through resets: pedals, outages).
@@ -26,6 +27,26 @@ took the car, and for no other car; two came with openpilot long off (12/05 16:5
 the accelerator (12/06 13:19). Put back through the long MPC with the other cars moving as logged, the two kept
 1.9-2.4 m more at the closest, the hardest braking the same or softer (12/06 12:45: 4.1 m -> 5.9 m, -1.15 -> -1.07
 m/s^2).
+
+On the Traverse the radar puts every car about 0.4 m right of where it is (cars in our lane sit 0.40 m right of the
+lane centre the model sees, 12/14 4 min; 0.42-0.51 m right of the GM camera's objects, 12/06 43 min), so a car in the
+left lane looked 0.4 m closer than it was: on 12/14 it turned on 6 times, all on the left, twice for a car that then
+became the lead (18:38:38, 19:19:30) and 4 times for one that never did (18:43:06, 18:45:59, and 19:14:46 and 19:14:57:
+cars passing us at +0.75 m/s, 15-20 m ahead, 2.3-2.4 m out by the radar and about 2.6-2.8 m by the lane lines). The
+planner hands the Traverse its RadarProfile (TRAVERSE_PROFILE; other GM cars keep the rule above, never measured):
+- every position is measured from 0.4 m left (dPath and the car's own lateral position, yRel);
+- a car pulling away by more than 0.5 m/s, averaged over its last 0.3 s (about 5 measurements, so one low reading
+  does not do it), or whose newest measurement is already past +2 m/s, does not turn it on: it opens the gap by itself;
+- and the car itself has to have come 0.3 m or more toward our side over that second (yRel; no yRel, no start): dPath
+  is measured from our predicted path, so a path that swings toward a car going straight would otherwise look like
+  the car coming in.
+Replayed on the 12/14 drives with the planner's gating (the replay turned on at exactly the 6 logged moments with the
+old rule), it turned on twice, at 18:38:38 (became the lead 0.3 s later) and 19:19:31 (2.0 s later); the 4 others
+stayed off, as did 19:12:15, a car pulling away at +0.5 m/s that was taken as the lead 0.1 s later anyway.
+Known limits (Codex's synthetic cases, 2026-12-15, not seen in those 77 min): it still measures "at the line" from our
+predicted path, not from the lane lines, so a car moving 0.6 m toward us inside its own lane while we sit 0.3 m off our
+lane centre toward it can turn it on (up to about -1 m/s^2 for 2.5 s); and on a bend (125 m radius) a car's yRel can
+barely change while it crosses the line, so it may not turn on early there (openpilot still takes it as the lead).
 
 It asks the planner for a bounded deceleration, from what the gap needs: -0.3 m/s^2 at a 1.5 s time gap (or a 6 s
 time to collision) down to -1.2 m/s^2 at 0.6 s (or 2 s), the stronger of the two. The planner caps its final
@@ -46,6 +67,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from dataclasses import dataclass
 from typing import Any
 
 CUTIN_EARLY_PARAM = "CutInEarlyBrake"
@@ -64,7 +86,7 @@ SAMPLE_S = 0.09                # inward steps measured between samples at least 
 INWARD_M = 0.5
 INWARD_FRACTION = 0.85         # at least this share of the thinned steps must come in; staying put or going out does not
 V_LEAD_MIN = 2.0               # m/s; slower, stopped or oncoming objects
-V_REL_MAX = 2.0                # m/s; pulling away faster, no cut-in to answer
+V_REL_MAX = 2.0                # m/s; pulling away faster, no cut-in to answer (lets go; and the start bound below)
 TG_MAX = 1.5                   # s time gap ...
 TTC_MAX = 5.0                  # ... or time to collision to turn on
 LEAD_MARGIN = 2.0              # m; more than this past the current lead changes nothing
@@ -88,6 +110,23 @@ TTC_FULL = 2.0
 EPS = 1e-6
 
 
+@dataclass(frozen=True, slots=True)
+class RadarProfile:
+  """What one car's radar needs from the rule. The default is the rule as measured on 12/01-12/06 (every GM car);
+  the Traverse's comes from its 12/14-15 logs (module docstring)."""
+  y_offset: float = 0.0             # m added to every dPath and yRel (left positive): the radar's own lateral bias
+  v_rel_start_max: float = V_REL_MAX  # m/s; pulling away faster than this does not turn it on
+  v_rel_start_avg_s: float = 0.0    # s of measurements whose mean vRel is held to it (0: the newest alone)
+  own_inward_m: float = 0.0         # m it must also have come in by in our own frame (yRel) over WINDOW_S (0: not asked)
+
+
+DEFAULT_PROFILE = RadarProfile()
+# The Traverse: its radar puts cars 0.4 m right; a car pulling away by more than 0.5 m/s (averaged over 0.3 s, about
+# 5 measurements, so one low reading does not do it) opens the gap by itself; and the car itself, not only our
+# predicted path, has to have come 0.3 m closer to us.
+TRAVERSE_PROFILE = RadarProfile(y_offset=0.4, v_rel_start_max=0.5, v_rel_start_avg_s=0.3, own_inward_m=0.3)
+
+
 def _finite(*values: float) -> bool:
   return all(math.isfinite(v) for v in values)
 
@@ -108,10 +147,13 @@ def _lead_id(lead: Any) -> int:
   return int(getattr(lead, "radarTrackId", -1))
 
 
-def _candidates(radar_state: Any, v_ego: float) -> dict[int, tuple[float, float, float, float]]:
-  """track id -> (dRel, dPath, vRel, vLead) of the radar tracks radard lists beside and in our path. vLead is the
-  message's own (radard's speed), or v_ego + vRel where a message has none."""
-  out: dict[int, tuple[float, float, float, float]] = {}
+def _candidates(radar_state: Any, v_ego: float,
+                y_offset: float = 0.0) -> dict[int, tuple[float, float, float, float, float]]:
+  """track id -> (dRel, dPath, vRel, vLead, yRel) of the radar tracks radard lists beside and in our path, dPath and
+  yRel moved by y_offset (the radar's lateral bias, left positive). vLead is the message's own (radard's speed), or
+  v_ego + vRel where a message has none; yRel (the car's lateral position in our own frame) is NaN where a message has
+  none."""
+  out: dict[int, tuple[float, float, float, float, float]] = {}
   for name in ("leadsLeft", "leadsCenter", "leadsRight"):
     try:
       leads = list(getattr(radar_state, name, ()))
@@ -126,9 +168,10 @@ def _candidates(radar_state: Any, v_ego: float) -> dict[int, tuple[float, float,
       v_rel = float(getattr(lead, "vRel", math.nan))
       v_lead = getattr(lead, "vLead", None)
       v_lead = v_ego + v_rel if v_lead is None else float(v_lead)
+      y_rel = float(getattr(lead, "yRel", math.nan))
       if tid < 0 or tid in out or not _finite(d_rel, d_path, v_rel, v_lead) or d_rel <= 0.0:
         continue
-      out[tid] = (d_rel, d_path, v_rel, v_lead)
+      out[tid] = (d_rel, d_path + y_offset, v_rel, v_lead, y_rel + y_offset)
   return out
 
 
@@ -136,7 +179,7 @@ class _Track:
   __slots__ = ("samples", "fired", "on", "on_now", "closest", "need")
 
   def __init__(self):
-    self.samples: deque[tuple[float, float, float, float, float]] = deque()  # (t, dRel, dPath, vRel, vLead)
+    self.samples: deque[tuple[float, float, float, float, float, float]] = deque()  # (t, dRel, dPath, vRel, vLead, yRel)
     self.fired = False         # turned on (or let go) in this history: not again until it restarts
     self.on = False
     self.on_now = 0.0          # planner clock when it turned on
@@ -148,8 +191,9 @@ class CutInEarlyBrake:
   """Decides when and how much (module docstring). update() returns the deceleration asked for (LIMIT_STRONG..
   LIMIT_WEAK, the strongest of the cars it is on for), or None."""
 
-  def __init__(self, dt: float):
+  def __init__(self, dt: float, profile: RadarProfile = DEFAULT_PROFILE):
     self.dt = dt
+    self.profile = profile
     self.signal_t: float | None = None  # planner clock of our last turn signal or lane change; reset() keeps it
     self.reset()
 
@@ -221,22 +265,22 @@ class CutInEarlyBrake:
         return None
     t = t_radar
 
-    seen = _candidates(radar_state, v_ego)
+    seen = _candidates(radar_state, v_ego, self.profile.y_offset)
     # a track missing from a new measurement (lost, or hidden behind a nearer car on that side) is let go and forgotten:
     # nothing is asked for a car not seen, and a history is never stitched across a gap
     for tid in [tid for tid in self.tracks if tid not in seen]:
       del self.tracks[tid]
-    for tid, (d_rel, d_path, v_rel, v_lead) in seen.items():
+    for tid, (d_rel, d_path, v_rel, v_lead, y_rel) in seen.items():
       tr = self.tracks.get(tid)
       if tr is not None:
-        pt, pd, pdp, pvr, _ = tr.samples[-1]
+        pt, pd, pdp, pvr, _, _ = tr.samples[-1]
         if (abs(d_rel - pd - v_rel * (t - pt)) > SERIES_JUMP_D or abs(d_path - pdp) > SERIES_JUMP_DPATH
             or abs(v_rel - pvr) > SERIES_JUMP_VREL):
           tr = None  # another car under this id: a new history
       if tr is None:
         tr = _Track()
         self.tracks[tid] = tr
-      tr.samples.append((t, d_rel, d_path, v_rel, v_lead))
+      tr.samples.append((t, d_rel, d_path, v_rel, v_lead, y_rel))
       while t - tr.samples[0][0] > HISTORY_S + EPS:
         tr.samples.popleft()
 
@@ -248,7 +292,7 @@ class CutInEarlyBrake:
                  and (self.signal_t is None or now - self.signal_t >= SIGNAL_QUIET_S - EPS))
 
     for tid, tr in self.tracks.items():
-      _, d_rel, d_path, v_rel, _ = tr.samples[-1]
+      _, d_rel, d_path, v_rel, _, _ = tr.samples[-1]
       if tr.on:
         tr.closest = min(tr.closest, abs(d_path))
         if abs(d_path) >= OUT_RELEASE - EPS or abs(d_path) - tr.closest >= OUTWARD_RELEASE - EPS or v_rel > V_REL_MAX + EPS:
@@ -260,14 +304,19 @@ class CutInEarlyBrake:
         tr.need = needed_accel(d_rel, v_rel, v_ego)
     return self._result()
 
-  @staticmethod
-  def _starts(tr: _Track, t: float, v_ego: float, lead_one_d: float) -> bool:
-    _, d_rel, d_path, v_rel, v_lead = tr.samples[-1]
+  def _starts(self, tr: _Track, t: float, v_ego: float, lead_one_d: float) -> bool:
+    prof = self.profile
+    _, d_rel, d_path, v_rel, v_lead, _ = tr.samples[-1]
     a = abs(d_path)
     # the bounds pass (EPS): radarState carries Float32 (2.65 is 2.6500001)
     if not (D_MIN - EPS <= d_rel <= D_MAX + EPS and INNER - EPS <= a <= LINE + EPS):
       return False
-    if v_lead < V_LEAD_MIN - EPS or v_rel > V_REL_MAX + EPS:
+    v_start = v_rel
+    if prof.v_rel_start_avg_s > 0.0:
+      recent = [s[3] for s in tr.samples if t - s[0] <= prof.v_rel_start_avg_s + EPS]
+      v_start = sum(recent) / len(recent)
+    # the mean can sit under the bound with the newest already past where an active one lets go: not that either
+    if v_lead < V_LEAD_MIN - EPS or v_start > prof.v_rel_start_max + EPS or v_rel > V_REL_MAX + EPS:
       return False
     if math.isfinite(lead_one_d) and lead_one_d < d_rel - LEAD_MARGIN:
       return False
@@ -282,6 +331,13 @@ class CutInEarlyBrake:
     # the net inward motion over the whole window, from its oldest measurement
     if abs(window[0][2]) - a < INWARD_M - EPS:
       return False
+    if prof.own_inward_m > 0.0:
+      # dPath is measured from our predicted path, which moves too: the car itself has to have come toward us, on its
+      # side, in our own frame (a path that swings 0.6 m toward a car holding its lane is no cut-in)
+      side = 1.0 if d_path > 0.0 else -1.0
+      y0, y1 = window[0][5], window[-1][5]
+      if not _finite(y0, y1) or side * (y0 - y1) < prof.own_inward_m - EPS:
+        return False
     # the direction from steps thinned to about 10 Hz from the newest back, as the rule was measured: at the radar's
     # 15 Hz the steps are mostly noise. Nearly every step has to come in: a step that stays put or goes out, even by a
     # few mm, counts against it (a car that holds and then jumps, or keeps moving back out, is not cutting in; one step

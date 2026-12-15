@@ -277,7 +277,8 @@ class Drive:
     self.frame = 0
 
   def run(self, accel, seconds=0.0, state="pid", v=12.0, long_active=True, pitch=0.0, frames=None,
-          cruise_standstill=False, stock_active=True, soft_hold=0, raw_state=False, a=0.0, standstill=None):
+          cruise_standstill=False, stock_active=True, soft_hold=0, raw_state=False, a=0.0, standstill=None,
+          gear="drive"):
     """Returns (gas, brake) of every 0x2CB/0x315 pair sent, decoded from the CAN frames; self.taps gets the pedal."""
     pairs, self.taps = [], []
     for _ in range(int(round(seconds * 100)) if frames is None else frames):
@@ -291,7 +292,7 @@ class Drive:
                                 softHoldActive=soft_hold)
       cs.out.cruiseState.available = True
       cs.out.cruiseState.enabled = True
-      cs.out.gearShifter = "drive"
+      cs.out.gearShifter = gear
       cs.out.cruiseState.standstill = cruise_standstill
       cs.pcm_acc_status = 4 if cruise_standstill else 1
       cs.stock_fcw_alert = 0

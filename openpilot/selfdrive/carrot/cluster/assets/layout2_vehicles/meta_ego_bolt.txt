@@ -1,0 +1,2 @@
+# width height anchorX anchorY pxPerMetre. Bolt EV/EUV share the EUV artwork.
+324 316 162.0 316.0 160.0

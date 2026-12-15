@@ -1,11 +1,16 @@
 """Batch the interpolation and projection of the Carrot path ribbon."""
 import numpy as np
 
+from openpilot.selfdrive.ui.rust_geometry import FUSED, native as _native
 from openpilot.system.ui.lib import native_draw, native_geometry
 
 
 def sample_path(line, distances):
   line = np.asarray(line, dtype=np.float32)
+  if _native is not None and line.shape[1:] == (3,) and len(line) <= 512 and isinstance(distances, (list, tuple)):
+    packed = _native.sample_path(line.tobytes(), distances, FUSED)
+    if packed is not None:
+      return np.frombuffer(packed, dtype=np.float64).reshape(-1, 3)
   idxs = np.arange(len(line), dtype=np.float32)
   # Preserve the existing two-stage interpolation, including repeated x nodes.
   indices = np.interp(distances, np.maximum.accumulate(line[:, 0]), idxs)

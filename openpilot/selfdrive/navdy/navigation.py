@@ -15,6 +15,7 @@ from openpilot.selfdrive.carrot.carrot_navi_control import (
   NaviTrafficControl, NaviVehicleControl,
 )
 from openpilot.selfdrive.carrot.lane_index import navi_lane_state
+from openpilot.selfdrive.carrot.pass_conditions import ROAD_MAX_NS
 from openpilot.selfdrive.navdy.model_navigation import ModelNavigationTracker
 from openpilot.selfdrive.navdy.feedback import is_no_observation
 from openpilot.selfdrive.navdy.section import SectionTracker
@@ -147,6 +148,9 @@ class FeedbackTracker:
     self.extended = False
     self.speed_signature = None
     self.speed_sequence = 0
+    self.highway_ns = 0
+    self.highway_observed_ms = 0
+    self.highway_fix = None
     self.section = SectionTracker()
     # The route preview keeps its own producer state, apart from the 'road' component the road limit uses: a
     # producer's observation counts once, in sequence order, so a late packet of a producer that has since sent a
@@ -230,6 +234,47 @@ class FeedbackTracker:
     self.preview = ((session, sequence), points, received_at, max(0.0, clock_age),
                     (session, route_id if type(route_id) is int else None))
 
+  def _accept_highway(self, road, previous, received_at, wall):
+    # A current road type travels with the posted limit. laneFeedback
+    # describes guidance points ahead and is deliberately not consulted.
+    stored = self.components.get('road')
+    if not stored or not isinstance(road, dict):
+      self.highway_ns = 0
+      return
+    # The bridge can advance its sequence for the same GuidePoint. Keep
+    # the original age only for an identical fix from the same producer.
+    keys = ('version', 'session', 'observedAtMs', 'provider', 'roadLimitKph',
+            'currentRoadCategory', 'currentRoadExpressway', 'guidance', 'reason')
+    fix = tuple((type(road[k]), road[k]) if k in road else None for k in keys)
+    observed = road.get('observedAtMs')
+    if self.revisions['road'] == previous or observed == self.highway_observed_ms:
+      if (fix != self.highway_fix or type(road.get('sequence')) is not int or
+          road['sequence'] != stored[0]['sequence'] or not self._clock_ok(received_at)):
+        self.highway_ns = 0
+      return
+    self.highway_ns = 0
+    if type(observed) is not int or not self.highway_observed_ms < observed <= 2**53 or not self._clock_ok(received_at):
+      return
+    clock_age = wall - observed / 1000
+    if not -PREVIEW_CLOCK_SLACK <= clock_age < ROAD_MAX_NS / 1e9:
+      return
+    self.highway_observed_ms = observed
+    category = road.get('currentRoadCategory')
+    if road.get('provider') == 'tmap':
+      eligible = (type(category) is int and category in (0, 1) and road.get('guidance') is True
+                  and road.get('reason') == 'ok' and 'currentRoadExpressway' not in road)
+    else:
+      # The phone bridge can attach a route preview. In that case
+      # observedAtMs is the older of the route and road-limit observations.
+      mode = road.get('reason')
+      paired = ((mode == 'road_limit_only' and road.get('guidance', False) is False) or
+                (mode == 'ok' and road.get('guidance') is True))
+      eligible = (road.get('provider') == 'naver' and road.get('currentRoadExpressway') is True
+                  and paired and 'currentRoadCategory' not in road)
+    if eligible:
+      self.highway_fix = fix
+      self.highway_ns = max(0, round(min(stored[1], received_at - clock_age) * 1e9))
+
   def accept(self, packet, received_at, now, wall=None):
     if (not isinstance(packet, dict) or is_no_observation(packet) or number(received_at, 0, now) is None
         or now - received_at > LINK_TTL or received_at <= self.received_at):
@@ -238,9 +283,11 @@ class FeedbackTracker:
       self.section.clear()
     self.received_at = received_at
     self.extended = 'navigationFeedback' in packet
+    received_wall = (time.time() if wall is None else wall) - (now - received_at)
+    previous_road = self.revisions['road']
     self._component('road', packet.get('roadPreview'), received_at)
-    self._accept_preview(packet.get('roadPreview'), 'roadPreview' in packet, received_at,
-                         (time.time() if wall is None else wall) - (now - received_at))
+    self._accept_highway(packet.get('roadPreview'), previous_road, received_at, received_wall)
+    self._accept_preview(packet.get('roadPreview'), 'roadPreview' in packet, received_at, received_wall)
     old_session = self.sequences.get('guidance', ('',))[0]
     guidance_revision = self.revisions['guidance']
     self._component('guidance', packet.get('navigationFeedback'), received_at)
@@ -431,8 +478,12 @@ class FeedbackTracker:
     # Preserve producer identity after component expiry, but reset Carrot's
     # distance history when either producer actually restarts.
     session = 'navdy:' + json.dumps([self.sequences.get(name, ('',))[0] for name in ('road', 'guidance')], separators=(',', ':'))
+    highway_ns = 0
+    if (guidance and road_limit and not self.section.off_route and self.highway_ns and
+        0 <= round(now * 1e9) - self.highway_ns < ROAD_MAX_NS):
+      highway_ns = self.highway_ns
     return CarrotNaviControl(session, NaviVehicleControl(False, revision), speed, current, upcoming, route, traffic,
-                             guidance_active=bool(guidance))
+                             guidance_active=bool(guidance), highway_mono_time_ns=highway_ns)
 
 
 class NavigationReader:

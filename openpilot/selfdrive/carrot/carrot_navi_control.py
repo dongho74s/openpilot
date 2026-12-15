@@ -105,6 +105,7 @@ class CarrotNaviControl:
   off_route: bool = False
   guidance_active: bool = False
   road_category: int | None = None
+  highway_mono_time_ns: int = 0
 
 
 def _get(obj: Any, name: str, default: Any = None) -> Any:
@@ -302,6 +303,14 @@ def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
   lane = _get(data, "laneCurrent")
   lane_present, _ = _meta(lane)
   road_category = _int(lane, "roadCategory") if lane_present else None
+  # Older publishers encode an omitted category as zero. Only an explicit
+  # current-link category with its own receipt time can enable passing.
+  highway_ns = 0
+  category = _get(lane, "roadCategory")
+  stamp = _get(_get(lane, "meta"), "receivedMonoTimeNanos")
+  if (lane_present and not off_route and _text(data, "sessionId") and _get(lane, "roadCategoryValid") is True and
+      type(category) is int and category in (0, 1) and type(stamp) is int and 0 < stamp < 2**64):
+    highway_ns = stamp
 
   return CarrotNaviControl(
     session_id=_text(data, "sessionId"),
@@ -314,4 +323,5 @@ def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
     off_route=off_route,
     guidance_active=guidance_active,
     road_category=road_category,
+    highway_mono_time_ns=highway_ns,
   )
