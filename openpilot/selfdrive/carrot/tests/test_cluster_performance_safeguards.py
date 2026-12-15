@@ -1210,3 +1210,11 @@ def test_gles_async_readback_uses_nonblocking_fence_and_copies_ready_pbo():
   assert ("map", cluster_gles_readback.GL_PIXEL_PACK_BUFFER, 0, 16, cluster_gles_readback.GL_MAP_READ_BIT) in calls
   assert ("delete_fence", 0x1234) in calls
   assert ("delete_buffers", (31, 32, 33)) in calls
+
+
+def test_runtime_profile_flag(monkeypatch, tmp_path):
+  cluster_main = importlib.import_module("main")
+  monkeypatch.setattr(cluster_main, "PROFILE_FLAG_PATH", tmp_path / "cluster_profile")
+  assert cluster_main.runtime_profile_requested() is False
+  (tmp_path / "cluster_profile").touch()
+  assert cluster_main.runtime_profile_requested() is True

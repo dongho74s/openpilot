@@ -110,6 +110,15 @@ THEME_PARAM_POLL_SECONDS = 1.0
 DISPLAY_PREF_PARAM_POLL_SECONDS = 1.0
 CLOCK_VISIBILITY_PARAM_POLL_SECONDS = 1.0
 FPS_PARAM_POLL_SECONDS = 1.0
+PROFILE_FLAG_PATH = Path("/dev/shm/cluster_profile")
+PROFILE_FLAG_POLL_SECONDS = 2.0
+
+
+def runtime_profile_requested() -> bool:
+    try:
+        return PROFILE_FLAG_PATH.exists()
+    except OSError:
+        return False
 BRIGHTNESS_PARAM_POLL_SECONDS = 0.1
 # Automatic brightness (ClusterHudBrightness 0): brightness % = K / wide road camera exposure %, within MIN-MAX, in
 # steps of STEP. The comma 4 in the Traverse read 0.4-1 % exposure by day, 10-12 % in daylight tunnels and 8-30 % at
@@ -1238,6 +1247,7 @@ def run_demo(
     next_display_pref_param_read = start_time
     next_clock_visibility_param_read = start_time
     next_fps_param_read = start_time + FPS_PARAM_POLL_SECONDS
+    next_profile_flag_read = start_time + PROFILE_FLAG_POLL_SECONDS
     next_brightness_param_read = start_time
     next_screen_mode_param_read = start_time
     next_display_layout_param_read = start_time + DISPLAY_LAYOUT_PARAM_POLL_SECONDS
@@ -1621,6 +1631,22 @@ def run_demo(
                         if usb_display.set_display_fps(next_display_fps):
                             print(f"TURZX display FPS updated: {next_display_fps}", flush=True)
                 next_fps_param_read = now + FPS_PARAM_POLL_SECONDS
+            if now >= next_profile_flag_read:
+                next_profile_flag_read = now + PROFILE_FLAG_POLL_SECONDS
+                profile_flag = runtime_profile_requested()
+                if profile_flag != profile.enabled and (profile_flag or not profile_render):
+                    # Timing on a running HUD, without a restart: touch PROFILE_FLAG_PATH, remove it to stop.
+                    print(f"cluster profile {'on' if profile_flag else 'off'} ({PROFILE_FLAG_PATH})", flush=True)
+                    profile.enabled = profile_flag
+                    profile.samples.clear()
+                    profile.report_frames = 0
+                    profile.last_report_time = now
+                    profile.last_process_time = time.process_time()
+                    renderer.set_profile_enabled(profile_flag)
+                    if usb_display is not None:
+                        usb_display.set_profile_enabled(profile_flag)
+                    if live_source is not None:
+                        live_source.set_profile_enabled(profile_flag)
             if duration_seconds is not None and now - start_time >= duration_seconds:
                 break
 
