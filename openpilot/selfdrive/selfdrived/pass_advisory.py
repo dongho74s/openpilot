@@ -1,38 +1,42 @@
-"""Traverse mirror-check reminders. Read-only UI state, with no vehicle command or lane-clear verdict."""
+"""Traverse mirror-check reminders. Alert-only state, with no vehicle command or lane-clear verdict."""
 import math
 
+from openpilot.cereal import log
 from openpilot.selfdrive.car.stock_lane_markings import stock_lane_sample_fresh
 from openpilot.selfdrive.carrot.deceleration_display import deceleration_pick
+from openpilot.selfdrive.selfdrived.events import ET, EmptyAlert
 
 NOTICE_S = 2.0
 FOLLOW_S = 4.0
 RETURN_WAIT_S = 6.0
 COOLDOWN_S = 60.0
-SOURCES = ("carState", "selfdriveState", "carControl", "radarState", "longitudinalPlan",
+CHECKS = {"left": log.OnroadEvent.EventName.overtakeLeftCheck, "right": log.OnroadEvent.EventName.overtakeReturnCheck}
+CHECK_TYPES = ("overtakeLeftCheck/warning", "overtakeReturnCheck/warning")
+SOURCES = ("carControl", "radarState", "longitudinalPlan",
            "modelV2", "driverMonitoringState", "carrotMan")
 
 
-def _eligible(sm, session, now):
-  if not sm.seen.get("carParams") or not sm.valid["carParams"] or sm["carParams"].carFingerprint != "CHEVROLET_TRAVERSE":
+def _eligible(state, cs, now):
+  if not (state.enabled and state.active and state.state_machine.state == log.SelfdriveState.OpenpilotState.enabled and
+          state.CP.carFingerprint == "CHEVROLET_TRAVERSE" and
+          cs.canValid and not cs.canTimeout and cs.blindspotApproach.valid and 0 <= now - state.car_state_time_s <= .3):
     return False
-  if not all(sm.valid[s] and sm.alive[s] and sm.recv_frame[s] >= session and
-             0 <= now - sm.recv_time[s] <= .3 and 0 <= now - sm.logMonoTime[s] / 1e9 <= .3 for s in SOURCES):
+  sm = state.sm
+  if not all(sm.valid[s] and sm.alive[s] and sm.recv_frame[s] > 0 and
+             0 <= now - sm.logMonoTime[s] / 1e9 <= .3 for s in SOURCES):
     return False
-  plan, cs = sm["longitudinalPlan"], sm["carState"]
-  if not cs.canValid or cs.canTimeout or not cs.blindspotApproach.valid:
-    return False
-  ss, cc, nav = sm["selfdriveState"], sm["carControl"], sm["carrotMan"]
+  plan, cc, nav = sm["longitudinalPlan"], sm["carControl"], sm["carrotMan"]
   # The phone bridge can publish a verified speed limit without a road class. Use it only for a
   # mirror reminder, paired with positive camera evidence of our lane in _side_objection.
   if not (nav.externalNavigationActive and nav.roadLimitSpeedValid and 90 <= nav.nRoadLimitSpeed <= 120):
     return False
   if not plan.signalDetectionSuspended and nav.externalNavigationSource != "navdy":
     return False
-  if not (ss.enabled and cc.latActive and cc.longActive and cs.gearShifter == "drive" and
+  if not (cc.latActive and cc.longActive and cs.gearShifter == "drive" and
           cs.stockLaneMarkings.supported and stock_lane_sample_fresh(cs) and cs.brakeLightsValid):
     return False
   if (cs.gasPressed or cs.brakePressed or cs.hazardLights or cs.rightBlinker or plan.fcw or plan.shouldStop or
-      plan.cutInEarlyCut > 0 or sm["modelV2"].meta.laneChangeBsmAbort != "none" or ss.alertStatus == "critical"):
+      plan.cutInEarlyCut > 0 or sm["modelV2"].meta.laneChangeBsmAbort != "none"):
     return False
   dm = sm["driverMonitoringState"]
   if (dm.dm2Disabled or dm.lockout or dm.alwaysOnLockout or dm.cameraUnavailable or dm.noResponseForceDecel or
@@ -48,17 +52,17 @@ def _eligible(sm, session, now):
     return False
   if 0 < nav.xDistToTurn <= 1000 or 0 < nav.xSpdDist <= 1000 or 0 < nav.sdiDist <= 1000:
     return False
-  pick = deceleration_pick(cs, ss, cc, plan, nav)
+  pick = deceleration_pick(cs, state, cc, plan, nav)
   return pick is None or (pick.state.phase == "complete" and pick.target_kph >= cs.vCruise)
 
 
-def _target(sm):
-  return min(sm["carState"].vCruise, sm["carrotMan"].nRoadLimitSpeed)
+def _target(sm, cs):
+  return min(cs.vCruise, sm["carrotMan"].nRoadLimitSpeed)
 
 
-def _side_objection(sm, left):
+def _side_objection(sm, cs, left):
   """A quiet side is only a prerequisite for asking the driver to look."""
-  cs, meta, radar = sm["carState"], sm["modelV2"].meta, sm["radarState"]
+  meta, radar = sm["modelV2"].meta, sm["radarState"]
   lanes = sm["carrotMan"].laneEstimate
   if lanes.agreement < 0:
     return True
@@ -76,18 +80,18 @@ def _side_objection(sm, left):
     objects = (radar.leadRight, *radar.leadsRight)
   for obj in objects:
     if obj.status and (not math.isfinite(obj.vLead) or not math.isfinite(obj.dRel) or
-                       obj.dRel < 2.5 * cs.vEgo or obj.vLead * 3.6 < _target(sm) - 3):
+                       obj.dRel < 2.5 * cs.vEgo or obj.vLead * 3.6 < _target(sm, cs) - 3):
       return True
   return False
 
 
-def _slower_lead(sm):
-  plan, cs = sm["longitudinalPlan"], sm["carState"]
+def _slower_lead(sm, cs):
+  plan = sm["longitudinalPlan"]
   lead = sm["radarState"].leadOne
   if (plan.longitudinalPlanSource == "lead0" and plan.hasLead and lead.status and lead.radar and
       lead.radarTrackId >= 0 and 1.1 * cs.vEgo < lead.dRel < 3.5 * cs.vEgo and
-      0 < lead.vLead * 3.6 <= _target(sm) - 10 and abs(lead.vLead - cs.vEgo) < 2 and
-      cs.vEgo * 3.6 <= _target(sm) - 8 and not _side_objection(sm, True)):
+      0 < lead.vLead * 3.6 <= _target(sm, cs) - 10 and abs(lead.vLead - cs.vEgo) < 2 and
+      cs.vEgo * 3.6 <= _target(sm, cs) - 8 and not _side_objection(sm, cs, True)):
     return lead.radarTrackId
   return None
 
@@ -95,7 +99,6 @@ def _slower_lead(sm):
 class PassAdvisory:
   """Two-second notices expire silently. Observe a separate left signal and model change before considering return."""
   def __init__(self):
-    self.session = None
     self.last_time = None
     self.cooldown = 0.
     self._cancel()
@@ -107,20 +110,33 @@ class PassAdvisory:
     self.deadline = 0.
     self.right_seen = None
 
-  def update(self, sm, session, now, obscured=False):
-    if session != self.session or self.last_time is None or now < self.last_time:
-      self.session, self.cooldown = session, 0.
+  def add_event(self, state, cs, now):
+    current = state.AM.current_alert
+    busy = current is not EmptyAlert and current.alert_type not in CHECK_TYPES
+    busy = busy or state.events.contains(ET.WARNING) or cs.leftBlindspot or cs.rightBlindspot
+    side = self.update(state, cs, now, obscured=busy)
+    if side is not None and ET.WARNING in state.state_machine.current_alert_types:
+      state.events.add(CHECKS[side])
+    else:
+      # Ordinary alerts are held for one extra tick. Drop a cancelled check immediately.
+      for key in CHECK_TYPES:
+        state.AM.alerts.pop(key, None)
+
+  def update(self, driver, cs, now, obscured=False):
+    if self.last_time is None or now < self.last_time:
+      self.cooldown = 0.
       self._cancel()
     elif now - self.last_time > .35:
       self._cancel()
     self.last_time = now
     if self.phase == "idle" and now < self.cooldown:
       return None
-    if (self.phase != "idle" and now >= self.deadline) or not _eligible(sm, session, now):
+    if (self.phase != "idle" and now >= self.deadline) or not _eligible(driver, cs, now):
       self._cancel()
       return None
-    cs, meta = sm["carState"], sm["modelV2"].meta
-    blocked = obscured or sm["selfdriveState"].alertSize != "none"
+    sm = driver.sm
+    meta = sm["modelV2"].meta
+    blocked = obscured
     state = str(meta.laneChangeState)
     if self.phase == "left" and cs.leftBlinker:
       self.phase, self.deadline = "signal", now + 12.
@@ -139,12 +155,12 @@ class PassAdvisory:
       self._cancel()
       return None
     if self.phase == "left":
-      if blocked or _slower_lead(sm) != self.track:
+      if blocked or _slower_lead(sm, cs) != self.track:
         self._cancel()
         return None
       return "left" if now < self.since + NOTICE_S else None
     if self.phase == "idle":
-      track = None if blocked else _slower_lead(sm)
+      track = None if blocked else _slower_lead(sm, cs)
       if track is None or track != self.track:
         self.track, self.since = track, now
       elif now - self.since >= FOLLOW_S:
@@ -166,7 +182,7 @@ class PassAdvisory:
       if self.right_seen is not None and side.lit and side.state == "receding" and side.approachKph < 0:
         self.phase = "passed"
       return None
-    if blocked or _side_objection(sm, False):
+    if blocked or _side_objection(sm, cs, False):
       if self.phase == "right":
         self._cancel()
       self.since = None

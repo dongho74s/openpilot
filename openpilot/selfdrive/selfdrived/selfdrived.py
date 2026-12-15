@@ -23,6 +23,7 @@ from openpilot.selfdrive.selfdrived.camera_config import get_camera_packets
 from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert
 from openpilot.selfdrive.selfdrived.always_lateral_notice import always_lateral_change
 from openpilot.selfdrive.selfdrived.fast_car_warning import FAST_CAR_DEFAULT_KPH, blind_spot_alerts, fast_car_side
+from openpilot.selfdrive.selfdrived.pass_advisory import PassAdvisory
 from openpilot.selfdrive.selfdrived.stop_depart_notice import StopDepartNotice, read_stop_depart_mode
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
@@ -155,6 +156,7 @@ class SelfdriveD:
     self.radar_only_warning = RadarOnlyWarning(front_radar_distance_delay_s(self.CP))
     self.phone_forward_risk = PhoneForwardRisk()
     self.car_state_time_s = 0.0
+    self.pass_advisory = PassAdvisory() if self.CP.carFingerprint == "CHEVROLET_TRAVERSE" and HARDWARE.get_device_type() == "mici" else None
     self.dm_uncertain_alerted = False
     self.dm_disabled_prev = False
     self.update_reboot_alerted = False
@@ -841,6 +843,13 @@ class SelfdriveD:
       self.events.add(EventName.impactDashcamReboot)
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.events)
+    # Advisory events cannot participate in state transitions or request a maneuver.
+    if self.pass_advisory is not None:
+      try:
+        self.pass_advisory.add_event(self, CS, self.car_state_time_s if REPLAY else time.monotonic())
+      except Exception:
+        self.pass_advisory = None
+        cloudlog.exception("pass reminders disabled for this drive")
     self.update_alerts(CS)
 
     self.update_system_ready_alert(CS)

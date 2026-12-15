@@ -1,14 +1,19 @@
+from types import SimpleNamespace
+
 import pytest
 
 from openpilot.cereal import car, custom, log
-from openpilot.selfdrive.ui import pass_advisory as pa
+from openpilot.selfdrive.selfdrived import pass_advisory as pa
+from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+from openpilot.selfdrive.selfdrived.events import ET, EVENTS, AlertSize, AudibleAlert, EmptyAlert, Events, Priority, VisualAlert
+from openpilot.selfdrive.selfdrived.state import State, StateMachine
 
 
 class Scene(dict):
   def __init__(self):
     super().__init__(carState=car.CarState.new_message(), carControl=car.CarControl.new_message(),
                      carParams=car.CarParams.new_message(), modelV2=log.ModelDataV2.new_message(),
-                     radarState=log.RadarState.new_message(), selfdriveState=log.SelfdriveState.new_message(),
+                     radarState=log.RadarState.new_message(),
                      driverMonitoringState=log.DriverMonitoringState.new_message(),
                      longitudinalPlan=log.LongitudinalPlan.new_message(), carrotMan=custom.CarrotMan.new_message())
     self.advisory = pa.PassAdvisory()
@@ -23,7 +28,10 @@ class Scene(dict):
     cs.canValid = cs.brakeLightsValid = cs.blindspotApproach.valid = True
     cs.stockLaneMarkings.supported = True
     cs.stockLaneMarkings.left = cs.stockLaneMarkings.right = 0
-    self["selfdriveState"].enabled = self["carControl"].latActive = self["carControl"].longActive = True
+    self.driver = SimpleNamespace(sm=self, CP=self["carParams"], enabled=True, active=True, state_machine=StateMachine(),
+                                  events=Events(), AM=AlertManager())
+    self.driver.state_machine.state = State.enabled
+    self["carControl"].latActive = self["carControl"].longActive = True
     self["driverMonitoringState"].visionPolicyState.faceDetected = True
     self.meta = m = self["modelV2"].meta
     m.laneWidthLeft = m.laneWidthRight = 3.5
@@ -39,15 +47,33 @@ class Scene(dict):
     lead.status = lead.radar = True
     lead.radarTrackId, lead.dRel, lead.vLead = 12, 50., 24.
 
-  def sample(self, *, session=50, lag=None, obscured=False):
-    now = 100. + self.t / 10
-    self.t += 1
+  def stamp(self, now, lag=None):
     self.recv_time = dict.fromkeys(self, now)
     self.logMonoTime = dict.fromkeys(self, round(now * 1e9))
     if lag:
       self.logMonoTime[lag] -= 500000000
     self.radar.liveTracksMonoTime = self.logMonoTime["radarState"]
-    return self.advisory.update(self, session, now, obscured)
+    self.driver.car_state_time_s = self.logMonoTime["carState"] / 1e9
+
+  def sample(self, *, lag=None, obscured=False):
+    now = 100. + self.t / 10
+    self.t += 1
+    self.stamp(now, lag)
+    return self.advisory.update(self.driver, self.cs, now, obscured)
+
+  def tick(self, frame, event=None):
+    now = 100. + self.t / 10 + frame / 100
+    self.stamp(now)
+    d = self.driver
+    d.events.clear()
+    if event is not None:
+      d.events.add(event)
+    d.enabled, d.active = d.state_machine.update(d.events)
+    self.advisory.add_event(d, self.cs, now)
+    alerts = d.events.create_alerts(d.state_machine.current_alert_types, [d.CP, self.cs, self, True, 0, None])
+    d.AM.add_many(frame, alerts)
+    d.AM.process_alerts(frame, set())
+    return d.AM.current_alert
 
   def silent(self, count):
     assert all(self.sample() is None for _ in range(count))
@@ -93,7 +119,7 @@ def test_two_seconds_no_action_no_repeated_prompt(scene):
   assert not scene.cs.leftBlinker and scene.meta.laneChangeState == "off"
 
 
-@pytest.mark.parametrize("service", pa.SOURCES)
+@pytest.mark.parametrize("service", (*pa.SOURCES, "carState"))
 def test_stale_or_invalid_clears_notice(scene, service):
   scene.silent(40)
   assert scene.sample() == "left"
@@ -106,7 +132,7 @@ def test_stale_or_invalid_clears_notice(scene, service):
   ("carParams.carFingerprint", "OTHER"), ("carState.leftBlindspot", True), ("carState.blindspotApproach.left.lit", True),
   ("carState.blindspotApproach.valid", False), ("carState.stockLaneMarkings.left", 1), ("carState.stockLaneMarkings.left", -1),
   ("carState.hazardLights", True), ("carState.gasPressed", True), ("carState.brakePressed", True), ("carState.canTimeout", True),
-  ("carState.vEgo", float("nan")), ("carState.vCruise", 255.), ("selfdriveState.enabled", False), ("selfdriveState.alertSize", "small"),
+  ("carState.vEgo", float("nan")), ("carState.vCruise", 255.), ("carState.canValid", False),
   ("carControl.latActive", False), ("carControl.longActive", False), ("driverMonitoringState.visionPolicyState.isDistracted", True),
   ("carrotMan.desiredSpeed", 80), ("carrotMan.xDistToTurn", 500), ("carrotMan.xSpdDist", 600), ("longitudinalPlan.cruiseTarget", 90.),
   ("longitudinalPlan.signalDetectionSuspended", False), ("longitudinalPlan.longitudinalPlanSource", "cruise"),
@@ -179,7 +205,7 @@ def test_no_advice_after_session_change_or_gap(scene):
   scene = Scene()
   scene.passed()
   scene.silent(50)
-  assert scene.sample(session=99) is None
+  scene.advisory = pa.PassAdvisory()
   scene.silent(120)
 
 
@@ -239,3 +265,69 @@ def test_live_schema_timestamps_and_environment():
   assert s.sample() == "left"
   s.cs.stockLaneMarkings.sampleMonoTime = 1
   assert s.sample() is None
+
+
+@pytest.mark.parametrize("side,title,direction", [("left", "추월 전 확인", "왼쪽"), ("right", "복귀 전 확인", "오른쪽")])
+def test_native_event_and_single_chime(scene, side, title, direction):
+  from openpilot.selfdrive.ui.soundd import Soundd, sound_list
+  import numpy as np
+
+  if side == "left":
+    scene.silent(40)
+  else:
+    scene.passed()
+    scene.silent(60)
+  sound = Soundd.__new__(Soundd)
+  sound.current_alert, sound.current_alert_type = AudibleAlert.none, ""
+  sound.current_volume, sound.current_sound_frame = 0.5, 0
+  sound.loaded_sounds = {AudibleAlert.prompt: np.ones(480, dtype=np.float32)}
+  assert sound_list[AudibleAlert.prompt][:2] == ("prompt.wav", 1)
+  key = pa.CHECKS[side]
+  assert set(EVENTS[key]) == {ET.WARNING}
+  for frame in range(210):
+    alert = scene.tick(frame)
+    assert scene.driver.state_machine.state == State.enabled
+    assert not scene.cs.leftBlinker and not scene.cs.rightBlinker
+    if frame < 200:
+      assert scene.driver.events.names == [key]
+      assert alert.alert_type == pa.CHECK_TYPES[int(side == "right")]
+      assert alert.alert_text_1 == title and direction in alert.alert_text_2
+      assert alert.alert_size == AlertSize.mid and alert.priority == Priority.LOWEST
+      assert alert.visual_alert == VisualAlert.none and alert.audible_alert == AudibleAlert.prompt
+      if frame == 0:
+        msg = log.Event.new_message()
+        msg.onroadEvents = scene.driver.events.to_msg()
+        with log.Event.from_bytes(msg.to_bytes()) as parsed:
+          event, = parsed.onroadEvents
+          assert event.name.raw == key and event.warning and not event.enable
+    else:
+      assert not scene.driver.events.names and alert is EmptyAlert
+    sound.update_alert(alert.audible_alert, alert.alert_type)
+    assert bool(sound.get_sound_data(480).any()) == (frame == 0)
+
+
+@pytest.mark.parametrize("event,expected", [
+  (log.OnroadEvent.EventName.laneChangeBlocked, "laneChangeBlocked/warning"),
+  (log.OnroadEvent.EventName.driverDistracted1, "driverDistracted1/permanent"),
+  (log.OnroadEvent.EventName.laneChangeBsmAbort, "laneChangeBsmAbort/permanent"),
+])
+def test_native_warning_preempts_without_retrigger(scene, event, expected):
+  scene.silent(40)
+  assert scene.tick(0).audible_alert == AudibleAlert.prompt
+  assert scene.tick(1, event).alert_type == expected
+  for frame in range(2, 230):
+    assert scene.tick(frame).alert_type not in pa.CHECK_TYPES
+    assert not set(pa.CHECKS.values()).intersection(scene.driver.events.names)
+
+
+def test_immediate_stop_if_bsm_or_control_inactive(scene):
+  scene.silent(40)
+  assert scene.tick(0).audible_alert == AudibleAlert.prompt
+  scene.cs.rightBlindspot = True
+  assert scene.tick(1) is EmptyAlert
+  scene.cs.rightBlindspot = False
+  scene.advisory = pa.PassAdvisory()
+  scene.silent(40)
+  assert scene.tick(0).audible_alert == AudibleAlert.prompt
+  scene.driver.state_machine.state = State.disabled
+  assert scene.tick(1) is EmptyAlert

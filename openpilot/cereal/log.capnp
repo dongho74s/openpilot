@@ -183,6 +183,8 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     leadDeparting @144;  # carrot: stopped behind a stopped lead that drove off (selfdrived stop_depart_notice), 3 s notice
     greenLight @145;  # carrot: stopped at a red light with no lead, the planner's model reading turned green, 3 s notice
     laneChangeBsmAbort @146;  # carrot: LaneChangeBsmAbort turned a lane change back for the change side's blind-spot signal, 3 s notice
+    overtakeLeftCheck @147;   # Traverse mirror reminder only, never a lane-change request
+    overtakeReturnCheck @148; # Traverse return-side mirror reminder only
   }
 }
 

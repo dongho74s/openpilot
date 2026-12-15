@@ -771,6 +771,21 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, 3.),
   },
 
+  # Refreshed only while the check is relevant (at most 2 s). soundd plays prompt.wav once.
+  EventName.overtakeLeftCheck: {
+    ET.WARNING: Alert(
+      "추월 전 확인", "왼쪽 뒤와 사각지대를 확인하세요",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOWEST, VisualAlert.none, AudibleAlert.prompt, DT_CTRL),
+  },
+
+  EventName.overtakeReturnCheck: {
+    ET.WARNING: Alert(
+      "복귀 전 확인", "오른쪽 뒤와 사각지대를 확인하세요",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOWEST, VisualAlert.none, AudibleAlert.prompt, DT_CTRL),
+  },
+
   # Blinker toward a lit blind-spot zone whose car came up fast (carState.blindspotApproach, GM 0x142); engaged or not.
   # MID so it replaces laneChangeBlocked / laneChange while both are raised. Alert only: fast_car_warning.py.
   EventName.laneChangeFastCar: {
