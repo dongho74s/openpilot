@@ -240,3 +240,28 @@ def test_welcome_offroad_prefers_the_awake_car_to_the_last_drive(tmp_path):
   d2.snapshot = S.Snapshot(16.5, 48.0, 65.0, 89.0, [])
   asleep = d2.update(c2.frame(0.1, onroad=False, hold=(S.WELCOME, c2.epoch + 45.0)))
   assert asleep.data.outside_c == 16.5 and asleep.data.cards[0].value == "48"
+
+
+def test_panel_fades_in_after_waking_offroad_and_out_after_the_screen():
+  p = S.PanelFade(wake=True)
+  assert p.update(0.0, True) == 0.0
+  assert p.update(S.WAKE_DARK_S - 0.05, True) == 0.0, "dark while the first frames reach the panel"
+  t, factors = S.WAKE_DARK_S, []
+  while t < S.WAKE_DARK_S + S.WAKE_FADE_S + 0.3:
+    t += 0.1
+    factors.append(p.update(t, True))
+  assert factors == sorted(factors) and factors[0] < 0.05 and factors[-1] == 1.0 and p.settled
+  assert 0.0 < factors[len(factors) // 2] < 0.7, "eased, not a jump"
+  down = [p.update(t + 0.1 * k, False) for k in range(1, 10)]
+  assert down == sorted(down, reverse=True) and down[-1] == 0.0
+  assert S.PanelFade(wake=False).update(0.0, True) == 1.0, "a HUD started onroad is not faded in"
+
+
+def test_panel_is_lit_except_over_blank_and_before_a_woken_screen():
+  blank = S.Screen(S.BLANK, 1.0, None)
+  welcome = S.Screen(S.WELCOME, 0.5, None)
+  assert not S.panel_lit(blank, False, False)
+  assert S.panel_lit(welcome, False, True)
+  assert not S.panel_lit(None, False, True), "woken for a screen: dark without one"
+  assert S.panel_lit(None, False, False), "the debug mode offroad keeps the driving layout lit"
+  assert S.panel_lit(None, True, True)

@@ -48,6 +48,9 @@ TRACK_XF_S = 0.8            # one song's cover and backdrop into the next
 PAUSE_GRACE_S = 4.0         # a song paused this long gives its place to the clock
 EXIT_GRACE_S = 1.6          # the gates keep the output on this long after a screen's reason ends, for its leave
 BLANK_S = 3.0               # offroad, black after a screen has gone, until the output turns off
+WAKE_DARK_S = 0.4           # a HUD woken offroad for a screen keeps its panel dark this long while its first frames go
+WAKE_FADE_S = 1.6           # then brings the backlight up over this long, as the screen comes in
+SLEEP_FADE_S = 0.8          # and takes it down over this long once the screen has gone (BLANK), before turning off
 WELCOME_QUIET_S = 180.0     # no welcome for a door opened this soon after a drive (getting out is not arriving)
 LAYOUT, BLACK = "layout", "black"   # what a screen fades over
 BLANK = "blank"
@@ -905,6 +908,50 @@ class ScreenDirector:
       return sample_welcome(f.epoch_s)
     return WelcomeData(outside, welcome_cards(fuel, f.tpms, f.battery_v, soc, oil, s.economy()), f.epoch_s,
                        f.door_open)
+
+
+# --- the panel's backlight around a screen ----------------------------------------------------------------------------
+class PanelFade:
+  """A 0..1 factor on the panel's brightness. A HUD woken offroad for a screen (a door opening, a preview) starts dark,
+  stays dark WAKE_DARK_S while its first frames reach the panel, then comes up over WAKE_FADE_S with the screen's own
+  fade; once a screen has gone offroad (BLANK) the backlight goes down over SLEEP_FADE_S before the output turns off,
+  so the panel neither switches on nor off at full brightness. Eased and squared: the backlight's low end is where a
+  linear ramp looks abrupt."""
+
+  def __init__(self, wake: bool) -> None:
+    self.wake = wake
+    self.level = 0.0 if wake else 1.0
+    self._start: float | None = None
+    self._last: float | None = None
+
+  def update(self, now: float, lit: bool) -> float:
+    if self._start is None:
+      self._start = self._last = now
+    dt = max(0.0, now - self._last)
+    self._last = now
+    if self.wake and now - self._start < WAKE_DARK_S:
+      lit = False
+    if lit:
+      self.level = min(1.0, self.level + dt / WAKE_FADE_S)
+    else:
+      self.level = max(0.0, self.level - dt / SLEEP_FADE_S)
+    return self.factor
+
+  @property
+  def factor(self) -> float:
+    return ease_in_out_sine(self.level) ** 2
+
+  @property
+  def settled(self) -> bool:
+    return self.level >= 1.0
+
+
+def panel_lit(screen, onroad: bool, wake: bool) -> bool:
+  """Whether the panel should be up: not over a BLANK, and for a HUD woken for a screen only while one shows (or the
+  car is on)."""
+  if screen is not None and screen.kind == BLANK:
+    return False
+  return onroad or screen is not None or not wake
 
 
 # --- the car's readings with the ignition off --------------------------------------------------------------------------

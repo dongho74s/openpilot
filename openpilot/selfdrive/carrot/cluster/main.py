@@ -81,7 +81,8 @@ from cluster_navi_overlay import merge_navi_overlay_state
 from cluster_profile import GcProfileHook, ProfileReporter, freeze_gc_after_init, restore_gc_after_run
 from cluster_renderer import ClusterUiRenderer
 from cluster_screens import (
-    Frame as ScreenFrame, OffroadReadings, ScreenDirector, ScreenGate, read_door, read_fingerprint, read_hold, read_preview,
+    BLACK as SCREEN_BLACK, BLANK as SCREEN_BLANK, WAKE_DARK_S, Frame as ScreenFrame, OffroadReadings, PanelFade,
+    Screen, ScreenDirector, ScreenGate, panel_lit, read_door, read_fingerprint, read_hold, read_preview,
 )
 from cluster_route_replay import (
     ROUTE_CORNER_SOURCE_CHOICES,
@@ -648,6 +649,20 @@ class ClusterHudOutputGateParamReader:
             print(f"cluster screens gate failed: {exc}", flush=True)
             return False
 
+    def wakes_for_screen(self) -> bool:
+        """Starting with the ignition off for layout 3's screens alone (not the debug mode): the panel fades in."""
+        if self._params is None:
+            return False
+        try:
+            return (
+                not self.display_off()
+                and self.read_mode() == 0
+                and not bool(self._params.get_bool("IsOnroad"))
+                and cluster_display_layout(read_cluster_display_mode(self._params)) == CLUSTER_DISPLAY_MODE_LAYOUT3
+            )
+        except Exception:
+            return False
+
     def allowed(self) -> bool:
         if self._params is None:
             return True
@@ -781,6 +796,7 @@ class ClusterScreenInputs:
         self._offroad_checked = -1e9
         self._can = None
         self._can_to_list = None
+        self.dark_until: float | None = None   # a HUD woken offroad holds black this long (WAKE_DARK_S) first
 
     def _offroad_values(self, now: float) -> dict:
         """The car's own values from raw CAN while the ignition is off (card is not running then)."""
@@ -821,6 +837,12 @@ class ClusterScreenInputs:
         now = time.monotonic()
         epoch = time.time()
         onroad = live_source.onroad_state() is True
+        if self.dark_until is not None:
+            if self.dark_until < 0.0:
+                self.dark_until = now + WAKE_DARK_S
+            if now < self.dark_until and not onroad:   # the screen starts as the panel's backlight comes up
+                return Screen(SCREEN_BLANK, 1.0, None, False, 99.0, 0.0, SCREEN_BLACK)
+            self.dark_until = None
         raw = live_source.screen_inputs()
         if now >= self._next_poll:
             self._next_poll = now + self.POLL_S
@@ -972,6 +994,12 @@ def run_demo(
         auto_enabled=usb_brightness_auto_enabled,
         theme_mode=active_theme_mode,
     )
+    # Woken with the ignition off for a layout 3 screen: the panel starts dark and fades in (PanelFade).
+    panel_wake = hud_mode_watch is not None and ClusterHudOutputGateParamReader().wakes_for_screen()
+    panel_fade = PanelFade(panel_wake)
+    if panel_wake:
+        initial_usb_brightness = 0
+        print("cluster HUD woken offroad for a screen: panel fades in", flush=True)
     usb_camera_brightness = cluster_camera_brightness()
     if output_mode in ("usb", "both"):
         usb_display = create_display(
@@ -1133,6 +1161,8 @@ def run_demo(
     random_input = RandomInputSource() if input_mode == "random" else None
     live_source = OpenpilotLiveSource(include_can=live_include_can, timeout_ms=live_timeout_ms) if input_mode == "live" else None
     screen_inputs = ClusterScreenInputs()
+    if panel_wake:
+        screen_inputs.dark_until = -1.0   # set from the first frame
     started_offroad: bool | None = None
     navi_source = None
     if input_mode == "navi" or navi_overlay_enabled:
@@ -1890,7 +1920,21 @@ def run_demo(
                     theme_mode=renderer.theme_mode,
                     camera=usb_camera_brightness,
                 )
-                if usb_display.set_brightness(next_usb_brightness) and active_brightness_setting == 0:
+                lit = panel_lit(
+                    renderer.cluster_screen if renderer.display_layout == CLUSTER_DISPLAY_MODE_LAYOUT3 else None,
+                    live_source is not None and live_source.onroad_state() is True,
+                    panel_wake,
+                )
+                was_settled = panel_fade.settled
+                fade = panel_fade.update(time.monotonic(), lit)
+                if fade < 1.0:
+                    next_usb_brightness = int(round(next_usb_brightness * fade))
+                if (
+                    usb_display.set_brightness(next_usb_brightness)
+                    and active_brightness_setting == 0
+                    and was_settled
+                    and panel_fade.settled
+                ):
                     exposure = usb_camera_brightness.exposure()
                     print(f"TURZX auto brightness {next_usb_brightness}% (camera exposure {exposure}%)", flush=True)
                 next_orientation = usb_orientation_param_reader.read()
