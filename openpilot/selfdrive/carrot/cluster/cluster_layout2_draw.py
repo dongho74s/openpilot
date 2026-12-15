@@ -16,9 +16,10 @@ import pyray as rl
 
 try:
   import cluster_layout2 as L2
+  import cluster_rust
   from cluster_models import ClusterUiState
 except ModuleNotFoundError:
-  from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
+  from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2, cluster_rust
   from openpilot.selfdrive.carrot.cluster.cluster_models import ClusterUiState
 
 FONT_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
@@ -464,15 +465,11 @@ class Layout2DrawMixin:
 
   def _l2_scene(self, state: ClusterUiState, pal: L2.Layout2Palette) -> None:
     view = self._l2_view
-    surface = L2.road_surface(view.left_edge, view.right_edge, view.path or state.model_path)
-    if surface:
-      columns = L2.side_fade_columns(surface)
-      colors = [[_with_alpha(pal.road, L2.road_alpha(s.forward_m) * L2.side_fade(p[0])) for p, s in zip(column, surface,
-                                                                                                         strict=True)]
-                for column in columns]
-      for j in range(len(columns) - 1):
-        if any(b[0] - a[0] > 0.01 for a, b in zip(columns[j], columns[j + 1], strict=True)):
-          self._l2_strip(columns[j], columns[j + 1], colors[j], colors[j + 1])
+    mesh = cluster_rust.prepare(rl, view, state, pal)
+    if mesh is None:
+      self._l2_road_surface(view, state, pal)
+    else:
+      mesh[0].draw(mesh[2])
     sprites = self.__dict__.get("_l2_sprites_now")
     ego_frames = sprites[0].get(L2.EGO_SPRITE_KIND) if sprites else None
     lamps = self._l2_ego_lamp_levels(state, view)
@@ -480,27 +477,10 @@ class Layout2DrawMixin:
       self._l2_ego_pool(ego_frames)
       self._l2_ego_beams(self._l2_exterior_lamps(state), view)
 
-    def draw_segments(segments, base_color, opacity):
-      for seg in segments:
-        lefts = [s.left for s in seg.samples]
-        rights = [s.right for s in seg.samples]
-        fades = [opacity * seg.alpha * L2.distance_fade(s.forward_m) for s in seg.samples]
-        cl = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(lefts, fades, strict=True)]
-        cr = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(rights, fades, strict=True)]
-        self._l2_strip(lefts, rights, cl, cr)
-
-    for points, style, opacity in view.lanes:
-      draw_segments(L2.lane_segments(points, style, travel_m=view.travel_m), pal.lane, opacity)
-    for points, opacity in view.edges:
-      draw_segments(L2.road_edge_segments(points), pal.lane, opacity)
-
-    if view.path_opacity > 0.0:
-      path = L2.path_ribbon(view.path)
-      if path:
-        def path_color(p, fwd):
-          return _with_alpha(pal.accent, view.path_opacity * L2.path_alpha(fwd) * L2.side_fade(p[0]))
-        self._l2_strip([s.left for s in path], [s.right for s in path],
-                       [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
+    if mesh is None:
+      self._l2_road_lines(view, pal)
+    else:
+      mesh[1].draw(mesh[2])
 
     for car in view.cars:
       box = L2.car_box(car.lateral_m, car.depth, car.kind)
@@ -526,6 +506,40 @@ class Layout2DrawMixin:
       self._l2_sprite(0.0, L2.EGO_DEPTH, EGO_PAINT, 1.0, lamps=True, kind=L2.EGO_SPRITE_KIND, levels=lamps)
     elif not self._l2_sprite(0.0, L2.EGO_DEPTH, pal.ego, 1.0, lamps=True):
       self._l2_car(ego, pal.ego, pal.ego_top, pal, lights=EGO_TAIL_LIGHT)
+
+  def _l2_road_surface(self, view, state, pal):
+    surface = L2.road_surface(view.left_edge, view.right_edge, view.path or state.model_path)
+    if surface:
+      columns = L2.side_fade_columns(surface)
+      colors = [[_with_alpha(pal.road, L2.road_alpha(s.forward_m) * L2.side_fade(p[0])) for p, s in zip(column, surface,
+                                                                                                         strict=True)]
+                for column in columns]
+      for j in range(len(columns) - 1):
+        if any(b[0] - a[0] > 0.01 for a, b in zip(columns[j], columns[j + 1], strict=True)):
+          self._l2_strip(columns[j], columns[j + 1], colors[j], colors[j + 1])
+
+  def _l2_road_lines(self, view, pal):
+    def draw_segments(segments, base_color, opacity):
+      for seg in segments:
+        lefts = [s.left for s in seg.samples]
+        rights = [s.right for s in seg.samples]
+        fades = [opacity * seg.alpha * L2.distance_fade(s.forward_m) for s in seg.samples]
+        cl = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(lefts, fades, strict=True)]
+        cr = [_with_alpha(base_color, f * L2.side_fade(p[0])) for p, f in zip(rights, fades, strict=True)]
+        self._l2_strip(lefts, rights, cl, cr)
+
+    for points, style, opacity in view.lanes:
+      draw_segments(L2.lane_segments(points, style, travel_m=view.travel_m), pal.lane, opacity)
+    for points, opacity in view.edges:
+      draw_segments(L2.road_edge_segments(points), pal.lane, opacity)
+
+    if view.path_opacity > 0.0:
+      path = L2.path_ribbon(view.path)
+      if path:
+        def path_color(p, fwd):
+          return _with_alpha(pal.accent, view.path_opacity * L2.path_alpha(fwd) * L2.side_fade(p[0]))
+        self._l2_strip([s.left for s in path], [s.right for s in path],
+                       [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
 
   def _l2_ego_pool(self, frames) -> None:
     """At night a lit car picture floats on a near black road, where no shadow shows: the road is a dark asphalt grey
@@ -559,11 +573,15 @@ class Layout2DrawMixin:
     beam = HEADLIGHT_BEAMS.get(min(int(lamps), 3))
     if beam is None:
       return
+    left_edge = view.left_edge if view is not None else ()
+    right_edge = view.right_edge if view is not None else ()
+    native = cluster_rust.prepare_beams(rl, left_edge, right_edge, beam, HEADLIGHT)
+    if native is not None:
+      native[0].draw(native[1])
+      return
     reach, spread, peak = beam
     start = 1.5
     fs = [start + (reach - start) * (i / 17.0) ** 1.3 for i in range(18)]
-    left_edge = view.left_edge if view is not None else ()
-    right_edge = view.right_edge if view is not None else ()
 
     def alpha(f):
       # brightest just past the ego's roof, out to nothing at the beam's reach, and never past the road's far fade
@@ -702,7 +720,7 @@ class Layout2DrawMixin:
     for kind in L2.SPRITE_KINDS:
       try:
         frames = L2.load_sprite_meta(kind=kind)
-        loaded, atlas = _l2_sprite_atlas([frame.name for frame in frames.values()])
+        loaded, atlas = _l2_sprite_atlas(frames.values())
       except Exception as exc:
         if kind == "car":
           print(f"Layout 2 vehicle sprites unavailable, drawing flat cars: {exc}")
@@ -716,7 +734,7 @@ class Layout2DrawMixin:
       kinds[kind] = frames
     try:
       frames = L2.load_ego_meta()
-      loaded, atlas = _l2_sprite_atlas([L2.EGO_SPRITE_NAME], lamps_required=False)
+      loaded, atlas = _l2_sprite_atlas(frames.values(), lamps_required=False)
     except Exception as exc:
       print(f"Layout 2 ego sprite unavailable, drawing the ego as a car: {exc}")
     else:
@@ -1291,6 +1309,10 @@ def sprite_atlas_layout(sizes, align: int = SPRITE_ATLAS_ALIGN, max_side: int = 
   first. Every picture starts on a multiple of align with at least align clear to its right and below: the box filter
   of mip level k averages 2^k x 2^k aligned blocks, so levels up to log2(align) never mix a neighbour in, and the
   bilinear taps at a picture's edge stay in its own clear margin. The narrowest area within max_side wins."""
+  native = cluster_rust.pack_atlas(sizes, align, max_side)
+  if native is not None:
+    return native
+
   def up(v) -> int:
     return -(-int(math.ceil(v)) // align) * align
   cells = [(up(w) + align, up(h) + align) for w, h in sizes]
@@ -1327,17 +1349,22 @@ def _l2_pixels(image) -> np.ndarray:
     image.height, image.width, 4)
 
 
-def _l2_sprite_atlas(names, *, lamps_required: bool = True):
+def _l2_sprite_atlas(frames, *, lamps_required: bool = True):
   """({name: (body, lamp or None, (x, y, w, h) of the lit box in the frame)}, texture): the named frames and their
   lamp masks (cut to their lit pixels) in one mipmapped texture, laid out by sprite_atlas_layout and copied in byte
   for byte (the colour under transparent pixels too, which bilinear filtering at a silhouette's edge reads).
   One texture per kind, not one per picture: this GPU allocates every mip level of a texture on its own, each
   rounded up to a power of two below 256 KB, so the 546 pictures took 129 MB where their pixels are 38 MB (comma 4,
   2026-12-12), the most of the HUD's GPU memory; a 2048 px texture with its mips takes 1.4x its pixels."""
-  images, boxes = {}, {}
+  # Body dimensions are already known. Decode only one body at a time while
+  # filling the atlas, instead of retaining a second complete set of pixels.
+  names = []
+  images, boxes, sizes = {}, {}, {}
   try:
-    for name in names:
-      images[(name, False)] = _l2_rgba_image(L2.SPRITE_DIR / f"{name}.png")
+    for frame in frames:
+      name = frame.name
+      names.append(name)
+      sizes[(name, False)] = (frame.width, frame.height)
       boxes[name] = (0.0, 0.0, 0.0, 0.0)
       try:
         lamp = _l2_rgba_image(L2.SPRITE_DIR / f"{name}_lamp.png")
@@ -1353,14 +1380,21 @@ def _l2_sprite_atlas(names, *, lamps_required: bool = True):
         continue
       rl.image_crop(rl.ffi.addressof(lamp), box)
       boxes[name] = (float(box.x), float(box.y), float(box.width), float(box.height))
-    keys = list(images)
-    width, height, places = sprite_atlas_layout([(images[k].width, images[k].height) for k in keys])
+      sizes[(name, True)] = (lamp.width, lamp.height)
+    keys = list(sizes)
+    width, height, places = sprite_atlas_layout(list(sizes.values()))
     atlas = rl.gen_image_color(width, height, rl.Color(0, 0, 0, 0))
     try:
       pixels = _l2_pixels(atlas)
       for key, (x, y) in zip(keys, places, strict=True):
-        image = images[key]
-        pixels[y:y + image.height, x:x + image.width] = _l2_pixels(image)
+        name, is_lamp = key
+        image = images.pop(key) if is_lamp else _l2_rgba_image(L2.SPRITE_DIR / f"{name}.png")
+        try:
+          if (image.width, image.height) != sizes[key]:
+            raise RuntimeError(f"{name} dimensions disagree with sprite metadata")
+          pixels[y:y + image.height, x:x + image.width] = _l2_pixels(image)
+        finally:
+          rl.unload_image(image)
       texture = rl.load_texture_from_image(atlas)
     finally:
       rl.unload_image(atlas)

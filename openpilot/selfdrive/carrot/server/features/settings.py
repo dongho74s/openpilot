@@ -4,6 +4,7 @@ import os
 from aiohttp import web
 
 from ..config import UNIT_CYCLE
+from ..services.json_response import read_response
 from ..services.device_info import (
   get_device_network_snapshot,
   get_device_setting_group_names,
@@ -80,7 +81,7 @@ def _settings_snapshot_payload() -> dict:
 
 
 def _compressed_json_response(payload: dict) -> web.Response:
-  response = web.json_response(payload)
+  response = read_response(payload)
   response.headers["Cache-Control"] = "no-store"
   response.enable_compression()
   return response
