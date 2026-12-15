@@ -1578,7 +1578,7 @@ class DesireHelper:
     # driver's countersteer. The live blinker side is then gone. Use the
     # executing ATC maneuver's direction, never a new lamp, for this veto.
     cancel_atc_change = False
-    if self.atc_lane_change and prev_lane_change_state in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing):
+    if self.atc_active == 1 and prev_lane_change_state in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing):
       left = self.lane_change_direction == LaneChangeDirection.left
       right = self.lane_change_direction == LaneChangeDirection.right
       cancel_atc_change = (
