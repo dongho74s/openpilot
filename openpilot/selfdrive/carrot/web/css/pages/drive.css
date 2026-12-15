@@ -1069,15 +1069,23 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
 /* Feature toggles change the car, not the view: keep them out of replay,
    where a tap would otherwise flip a live setting while watching a record. */
 .carrot-stage.is-replay .carrot-stage__controlBtn--feature { display: none; }
-.carrot-stage__controlBtn--feature {
-  border-color: rgba(255, 255, 255, 0.9);
-  background: #ffffff;
-  color: #111111;
+/* Exactly two colors, matching the buttons below them: off looks like
+   the sound button (base .carrot-stage__controlBtn), on looks like the
+   display/정사이즈 button (.carrot-stage__controlBtn--display). Hover
+   and focus are pinned too, so a tap never leaves a third tint. */
+.carrot-stage__controlBtn--feature,
+.carrot-stage__controlBtn--feature:hover,
+.carrot-stage__controlBtn--feature:focus-visible {
+  border-color: color-mix(in srgb, var(--md-outline-var) 58%, rgba(255, 255, 255, 0.16));
+  background: color-mix(in srgb, var(--md-surface-cont-h) 82%, rgba(0, 0, 0, 0.52));
+  color: rgba(255, 255, 255, 0.96);
 }
-.carrot-stage__controlBtn--feature.is-active {
-  border-color: #ff7a00;
-  background: #ff7a00;
-  color: #111111;
+.carrot-stage__controlBtn--feature.is-active,
+.carrot-stage__controlBtn--feature.is-active:hover,
+.carrot-stage__controlBtn--feature.is-active:focus-visible {
+  border-color: color-mix(in srgb, var(--md-primary) 64%, rgba(255, 255, 255, 0.18));
+  background: color-mix(in srgb, var(--md-primary) 13%, var(--md-surface-cont-h));
+  color: var(--md-primary);
 }
 .carrot-stage__controlBtn--sound { order: 1; }
 .carrot-stage__controlBtn--display { order: 2; }

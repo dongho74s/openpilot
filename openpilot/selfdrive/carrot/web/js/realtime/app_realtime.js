@@ -837,7 +837,7 @@ window.CarrotVisionStart = async function() {
 };
 
 // Right-column feature toggles stacked above the sound button, newest
-// feature on top. White when off, accent when on.
+// feature on top. Off matches the sound button, on matches 정사이즈.
 const STAGE_TOGGLES = [
   { id: "btnAutoOvertakeToggle", param: "AutoOvertake", onText: "자동추월을 켰어요.", offText: "자동추월을 껐어요." },
   { id: "btnShockToggle", param: "CarrotShockMonitorEnabled", onText: "주차 충격 감지를 켰어요. 배터리가 낮아지면 자동으로 꺼집니다.", offText: "주차 충격 감지를 껐어요." },
