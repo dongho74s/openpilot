@@ -46,6 +46,12 @@ OFF_REPLY_S = 1.5             # v154: a final OFF needs the module's reply, not 
 TICK_S = 0.033
 CLOSE_S = 2.5               # at bridge exit: OFF_REPLY_S for the OFF's answer, then StopNotify and Disconnect
 RETRY_S = (5.0, 10.0, 20.0, 40.0, 60.0)
+REFRESH_S = 3.0             # bound discovery for an already registered module
+RECONNECT_S = 8.0           # shorter attempts between full connection windows
+HEALTH_S = 5.0              # check the local BlueZ cache, no traffic to the lamp
+WAKE_GAP_S = 10.0           # repeated door/CAN changes must not cause a retry storm
+SILENCE_WINDOW_S = 3.0     # isolated late replies must not add up across a drive
+SILENCE_GRACE_S = 0.8      # wait longer for the last reply before declaring a silent link
 NACKS = (0xfc, 0xf0, 0xf3)
 
 
@@ -304,6 +310,12 @@ class AmbientDirect:
     self.lock = threading.Lock()
     self.scene = AmbientScene(read_profile(profile_path))
     self.stop_event = threading.Event()
+    self.retry_wake = threading.Event()
+    self.wake_at = 0.
+    self.activity = (False, False)
+    self.seen_rssi = None
+    self.last_failure = None
+    self.retry_at = None
     self.closing = False
     self.thread = None
     self.bus = None
@@ -350,6 +362,12 @@ class AmbientDirect:
         self.brightness_source = 'car' if dark in (True, False) else 'sun'
       self.scene.feed(payload, now, wall, brightness=brightness, speed_kph=max(0, speed),
                       camera_limit=int(camera_limit or 0))
+      wake = (self.scene.onroad, self.scene.door)
+      if (self.session is None and now / 1000 >= self.wake_at and
+          any(new and not old for new, old in zip(wake, self.activity, strict=True))):
+        self.wake_at = now / 1000 + WAKE_GAP_S
+        self.retry_wake.set()
+      self.activity = wake
       changed, self.scene.profile_changed = self.scene.profile_changed, False
       profile = self.scene.profile if changed else None
     if profile is not None:
@@ -371,6 +389,7 @@ class AmbientDirect:
       connected = self.session is not None
     if not connected:
       self.stop_event.set()   # finding or connecting: nothing to tell the module, stop now
+      self.retry_wake.set()
     if self.thread is not None and wait > 0:
       self.thread.join(timeout=wait)
 
@@ -380,6 +399,8 @@ class AmbientDirect:
       return {'state': self.state, 'reason': self.reason, 'failures': self.failures,
               'connectedFor': round(now - self.connected_at, 1) if self.connected_at is not None else None,
               'writes': self.writes, 'replies': self.replies, 'unanswered': self.unanswered,
+              'lastFailure': self.last_failure, 'lastRssi': self.seen_rssi,
+              'retryIn': round(max(0., self.retry_at - now), 1) if self.retry_at is not None else None,
               'skippedModules': len(self.failed), 'shutdownOff': self.shutdown_off,
               'brightnessSource': self.brightness_source, 'cameraExposure': self.camera.exposure(),
               'scene': self.scene.status()}
@@ -404,8 +425,21 @@ class AmbientDirect:
       self._close_bus()
       self.link_lock.release()
 
+  def _retry_delay(self):
+    delay = RETRY_S[max(0, min(self.failures, len(RETRY_S)) - 1)]
+    # When the module is advertising, do not sleep a full minute after an aborted handshake.
+    # Keep the longer backoff for missing hardware, and avoid frequent scans while parked.
+    if self.seen_rssi is not None:
+      return min(delay, 6. if any(self.activity) else 20.)
+    return delay
+
   def _attempts(self):
     while not self._done():
+      self.retry_wake.clear()
+      if self._done():
+        break
+      started = self.monotonic()
+      self.seen_rssi = None
       try:
         if self.bus is None:
           self.bus = self.bus_factory()
@@ -418,14 +452,24 @@ class AmbientDirect:
             self.failed[self.candidate] = self.monotonic()   # next time, another module that fits the name first
         elif self.shutdown_off is None and self.closing:
           self.shutdown_off = 'unconfirmed'
-        self._drop(_reason(error))   # closing or not, the reason stays what it was (a NACK, an unanswered OFF, ...)
+        reason = _reason(error)
+        if not self._done():
+          self.last_failure = reason
+          if self.session is None:
+            # An unsuccessful connection has no Session, so _drop cannot report it.
+            self.log('connect_failed', local_only=True, phase='connect', phaseMs=round((self.monotonic() - started) * 1000),
+                     reason=reason, retryInSeconds=self._retry_delay(), ambientRssi=self.seen_rssi)
+        self._drop(reason)
         self._close_bus()   # the next attempt starts from a fresh bus connection
       else:
         self._drop('stopped')
       self.candidate = None
       if self._done():
         break
-      self.stop_event.wait(RETRY_S[min(self.failures, len(RETRY_S)) - 1] if self.failures else RETRY_S[0])
+      delay = self._retry_delay()
+      self.retry_at = self.monotonic() + delay
+      self.retry_wake.wait(delay)
+      self.retry_at = None
 
   def _close_bus(self):
     bus, self.bus = self.bus, None
@@ -472,24 +516,43 @@ class AmbientDirect:
       return path is not None and (address is not None or mac not in self.failed), path, mac
 
     ok, path, mac = fresh(objects)
-    if ok:
+    # BlueZ retains the device object even when the module is no longer in range.
+    # After a failed handshake, refresh only this address. Never switch to a lookalike.
+    refresh = ok and address is not None and self.failures > 0 and not objects[path][DEVICE].get('Connected')
+    if ok and not refresh:
       return path, address, mac
+    cached = (path, address, mac) if refresh else None
     self._set_state('scanning')
-    adapter = adapters[0]
+    adapter = next((a for a in adapters if path and path.startswith(a + '/')), adapters[0])
+    scanning = False
     try:
       self.bus.call(adapter, ADAPTER, 'SetDiscoveryFilter', 'a{sv}', ({'Transport': ('s', 'le')},))
       self.bus.call(adapter, ADAPTER, 'StartDiscovery')
-      deadline = self.monotonic() + SCAN_S
+      scanning = True
+      deadline = self.monotonic() + (min(SCAN_S, REFRESH_S) if refresh else SCAN_S)
       while self.monotonic() < deadline and not self._done():
-        self.stop_event.wait(0.5)
-        ok, path, mac = fresh(self.bus.objects())
+        if self.stop_event.wait(0.25 if refresh else 0.5):
+          break
+        objects = self.bus.objects()
+        ok, path, mac = fresh(objects)
         if ok:
-          return path, address, mac
+          props = objects[path][DEVICE]
+          rssi = props.get('RSSI')
+          if type(rssi) is int and -127 <= rssi <= 20:
+            self.seen_rssi = rssi
+          if not refresh or self.seen_rssi is not None or props.get('Connected'):
+            return path, address, mac
+    except Exception:
+      if cached is None:
+        raise
     finally:
-      try:
-        self.bus.call(adapter, ADAPTER, 'StopDiscovery')
-      except Exception:
-        pass
+      if scanning:
+        try:
+          self.bus.call(adapter, ADAPTER, 'StopDiscovery')
+        except Exception:
+          pass
+    if cached and not self._done():
+      return cached  # discovery may be busy or the scan response missed
     if path is None or self._done():
       raise AmbientError('stopped' if self._done() else 'ambient_not_found')
     return path, address, mac
@@ -497,6 +560,8 @@ class AmbientDirect:
   def _connect(self):
     self._set_state('finding')
     device, address, mac = self._locate()
+    if self._done():
+      raise AmbientError('stopped')
     self.candidate = mac if address is None else None
     self._set_state('connecting')
     session = None
@@ -504,7 +569,12 @@ class AmbientDirect:
     try:
       if self.bus.get(device, DEVICE, 'Connected') is not True:
         opened = True
-        self.bus.call(device, DEVICE, 'Connect', timeout=CONNECT_S)
+        # Retain a full connection window periodically for slow controllers.
+        quick = address and self.seen_rssi is not None and self.failures % 4
+        try:
+          self.bus.call(device, DEVICE, 'Connect', timeout=min(CONNECT_S, RECONNECT_S) if quick else CONNECT_S)
+        except (TimeoutError, queue.Empty) as error:
+          raise AmbientError('ambient_connect_timeout') from error
       deadline = self.monotonic() + RESOLVE_S
       while self.bus.get(device, DEVICE, 'ServicesResolved') is not True:
         if self.monotonic() > deadline or self._done():
@@ -552,7 +622,19 @@ class AmbientDirect:
 
   def _serve(self):
     session = self.session
+    health_at = self.monotonic() + HEALTH_S
+    missed = 0
+    miss_until = 0.
+    last_reply = self.replies
     while not self.stop_event.is_set():
+      if self.monotonic() >= health_at and not self.closing:
+        # Lost disconnect signals must not leave an idle worker stuck in "connected".
+        if (not session.bus.get(session.device, DEVICE, 'Connected') or
+            not session.bus.get(session.device, DEVICE, 'ServicesResolved')):
+          raise AmbientError('ambient_disconnected')
+        if session.bus.get(session.notify_path, GATT_CHAR, 'Notifying') is False:
+          raise AmbientError('ambient_notify_lost')
+        health_at = self.monotonic() + HEALTH_S
       while (value := session.receive(0)) is not None:   # what came after the answer: module frames get FF first
         self._handle(session, value, None)
       with self.lock:
@@ -571,18 +653,30 @@ class AmbientDirect:
         self.writes += 1
       if packet == ACK:
         continue
-      deadline = self.monotonic() + (OFF_REPLY_S if packet == OFF else REPLY_WAIT_S)
+      now = self.monotonic()
+      if self.replies != last_reply or now >= miss_until:
+        last_reply, missed = self.replies, 0
+      wait = SILENCE_GRACE_S if missed >= 2 else REPLY_WAIT_S
+      deadline = now + (OFF_REPLY_S if packet == OFF else wait)
       answered = False
       while not answered:
         remaining = deadline - self.monotonic()
         if remaining <= 0:
           break
         answered = self._handle(session, session.receive(remaining), packet)
+      if self.replies != last_reply:
+        last_reply, missed = self.replies, 0
+      elif not answered:
+        if not missed:
+          miss_until = now + SILENCE_WINDOW_S
+        missed += 1
       if not answered:
         with self.lock:
           self.unanswered += 1
         if packet == OFF:
           raise AmbientError('ambient_off_unanswered')   # the next connection restores OFF
+        if missed >= 3 and not self.closing:
+          raise AmbientError('ambient_no_replies')
       elif packet == OFF and closing and self.shutdown_off is None:
         self.shutdown_off = 'confirmed'   # now, before a disconnect notice that may already be queued behind it
       if answered and self.candidate is not None:
@@ -627,7 +721,8 @@ class AmbientDirect:
 
 
 PUBLIC_REASONS = frozenset(('ambient_adapter_off', 'ambient_not_found', 'ambient_services_timeout', 'ambient_no_service',
-                            'ambient_disconnected', 'ambient_nack', 'ambient_off_unanswered', 'stopped'))
+                            'ambient_disconnected', 'ambient_nack', 'ambient_off_unanswered', 'ambient_connect_timeout',
+                            'ambient_no_replies', 'ambient_notify_lost', 'stopped'))
 
 
 def _reason(error):
@@ -636,6 +731,8 @@ def _reason(error):
     return message
   name = type(error).__name__
   if name == 'DBusErrorResponse':
+    if 'le-connection-abort-by-local' in message:
+      return 'ambient_connect_aborted'
     return 'ambient_bluez_error'
   if isinstance(error, (TimeoutError, queue.Empty)):
     return 'ambient_timeout'
