@@ -231,7 +231,8 @@ class Layout3DrawMixin:
     try:
       # the engage wash over the scene: the road is solid down to the bottom edge, where the wash lies on it
       for name, fn in (("l3.bsd", self._l3_bsd), ("l3.scene", self._l3_scene), ("l3.engage", self._l3_engage),
-                       ("l3.left", self._l3_left), ("l3.pedals", self._l3_pedals), ("l3.sign", self._l3_sign),
+                       ("l3.left", self._l3_left), ("l3.hold", self._l3_hold), ("l3.pedals", self._l3_pedals),
+                       ("l3.sign", self._l3_sign),
                        ("l3.clock", self._l3_clock),
                        ("l3.turn", self._l3_turn), ("l3.route", self._l3_route), ("l3.music", self._l3_music),
                        ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift), ("l3.arrows", self._l3_arrows),
@@ -652,6 +653,44 @@ class Layout3DrawMixin:
 
     for (px, py, pw, ph), active in zip(L3.pill_rects(), L3.gap_pills(state), strict=True):
       self._l2_pill(px, _oy(py), pw, ph, fill=L3.ACCENT if active else L3.TRACK)
+
+  def _l3_hold(self, state: ClusterUiState, view: L3.Layout3View) -> None:
+    """The auto hold beside the speed (L3.hold_badge): the lamp and the time left on one line over a 2-minute bar whose
+    bottom is the speed's baseline; after the hand-off, the parking-brake lamp over its name on that baseline."""
+    badge, a = view.hold, view.hold_alpha
+    if badge is None or a <= 0.0:
+      return
+    speed = str(L3.display_speed(state, bool(getattr(self, "is_metric", True))))
+    x = L3.LEFT_CX + self._l3_measure(speed, 156.0, "regular", -0.04)[0] * 0.5 + L3.HOLD_GAP
+    base = _oy(L3.SPEED_CY) + 156.0 * L3_EM_TO_RAYLIB * (L3_ASCENT - 0.5)
+    if badge.parked:
+      h = L3.HOLD_PARK_ICON_H
+      w = self._l3_lamp("parkingsign_brakesignal.png", x, base - L3.HOLD_PARK_LABEL * 0.72 - L3.HOLD_PARK_GAP - h, h,
+                        L3.with_alpha(L3.WHITE, a))
+      label_w = self._l3_measure(L3.HOLD_PARK_TEXT, L3.HOLD_PARK_LABEL, "medium")[0]
+      self._l3_text_baseline(L3.HOLD_PARK_TEXT, x + (w - label_w) * 0.5, base, L3.HOLD_PARK_LABEL,
+                             L3.with_alpha(L3.TEXT_MUTED, a), "medium")
+      return
+    tint = L3.with_alpha(L3.HOLD_AMBER if badge.warn else L3.HOLD_GREEN, a)
+    bar_y = base - L3.HOLD_BAR_H
+    line = bar_y - L3.HOLD_LINE_GAP
+    w = self._l3_lamp("hold_brakesignal.png", x, line + 1.0 - L3.HOLD_ICON_H, L3.HOLD_ICON_H, tint)
+    tx = x + w + L3.HOLD_ICON_GAP
+    self._l3_text_baseline(badge.text, tx, line, L3.HOLD_TEXT, L3.with_alpha(L3.WHITE, a), "medium")
+    bar_w = tx + self._l3_measure("0:00", L3.HOLD_TEXT, "medium")[0] - x   # fixed: m:ss digits are tabular
+    self._l2_pill(x, bar_y, bar_w, L3.HOLD_BAR_H, fill=L3.with_alpha(L3.TRACK, a))
+    if badge.fraction > 0.0:
+      self._l2_pill(x, bar_y, max(L3.HOLD_BAR_H, bar_w * badge.fraction), L3.HOLD_BAR_H, fill=tint)
+
+  def _l3_lamp(self, name: str, x: float, top: float, h: float, color) -> float:
+    """A white SF Symbol lamp from assets/images tinted color, h tall at (x, top); its width (h if it cannot load)."""
+    icon = self._l3_icon_texture(name)
+    if icon is None:
+      return h
+    w = icon.width * h / icon.height
+    rl.draw_texture_pro(icon, rl.Rectangle(0.0, 0.0, float(icon.width), float(icon.height)),
+                        rl.Rectangle(x, top, w, h), rl.Vector2(0.0, 0.0), 0.0, rl.Color(*color))
+    return w
 
   def _l3_deceleration(self, speed: int, label: str, progress: float) -> None:
     """Fade the adjusted speed and C4 label together without changing the driver's setting."""

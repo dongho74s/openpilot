@@ -243,6 +243,21 @@ PULSE_S = 1.3
 BSD_FADE_S = 0.24
 ENGAGE_FADE_S = 0.32
 SIGN_FADE_S = 0.2
+# auto hold beside the speed (carState.autoHoldSession, Traverse; picked 12-16 from mocks): the hold lamp and the time
+# left to GM's usual 2-minute hand-off to the parking brake on one line, over a bar that empties with it, the bar's
+# bottom on the speed's baseline; amber for the last 15 s; for the 4 s after the hand-off, the parking-brake lamp over
+# its name, also on that baseline
+HOLD_LIMIT_S = 120.0       # auto_hold_session.AUTO_HOLD_EPB_EXPECTED_SECONDS
+HOLD_WARN_S = 15.0
+HOLD_FADE_S = 0.2
+HOLD_GREEN: Color = (52, 199, 89, 255)     # the lamp's green
+HOLD_AMBER: Color = SHIFT_ORANGE
+HOLD_GAP = 26.0            # after the speed's advance box
+HOLD_ICON_H, HOLD_ICON_GAP = 36.0, 12.0
+HOLD_TEXT = 34.0
+HOLD_BAR_H, HOLD_LINE_GAP = 5.0, 12.0     # the line's baseline sits 12 px above the bar
+HOLD_PARK_ICON_H, HOLD_PARK_LABEL, HOLD_PARK_GAP = 44.0, 18.0, 12.0
+HOLD_PARK_TEXT = "주차 브레이크"
 MAX_DT_S = 0.25          # use elapsed frame time, bounded across a stall
 SIGNAL_HOLD_S = 0.7      # bridges the gaps of a flashing turn-signal input
 MARQUEE_GAP = 64.0
@@ -667,6 +682,26 @@ def signal_side(state: ClusterUiState) -> str | None:
 
 
 @dataclass(frozen=True, slots=True)
+class HoldBadge:
+  parked: bool               # the parking brake has just taken the hold over (4 s)
+  text: str = ""             # the time left to the 2-minute hand-off, m:ss
+  fraction: float = 0.0      # of the 2 minutes left, 0..1
+  warn: bool = False         # the last 15 s
+
+
+def hold_badge(state: ClusterUiState) -> HoldBadge | None:
+  """The auto hold beside the speed (state.auto_hold), or None when nothing is held."""
+  hold = getattr(state, "auto_hold", None)
+  if hold is None:
+    return None
+  if hold.epb_transferred:
+    return HoldBadge(True)
+  left = max(0.0, HOLD_LIMIT_S - max(0.0, hold.elapsed_s))
+  seconds = int(math.ceil(left))
+  return HoldBadge(False, f"{seconds // 60}:{seconds % 60:02d}", left / HOLD_LIMIT_S, left <= HOLD_WARN_S)
+
+
+@dataclass(frozen=True, slots=True)
 class Layout3View:
   t: float                         # monotonic seconds, for the marquee and the pulse
   lane_side: str | None            # where the curtain runs
@@ -685,6 +720,8 @@ class Layout3View:
   arrows: tuple[bool, bool] = (False, False)   # the left / right turn arrow lit this frame
   target: tuple[int, str] | None = None       # last visible reduction, retained only during fade-out
   target_progress: float = 0.0
+  hold: HoldBadge | None = None                # the auto hold beside the speed, the last one while it fades out
+  hold_alpha: float = 0.0
 
 
 class Layout3Animator:
@@ -710,6 +747,8 @@ class Layout3Animator:
     self._flasher = L2.TurnFlasher()
     self._target: tuple[int, str] | None = None
     self._target_progress = 0.0
+    self._hold: HoldBadge | None = None
+    self._hold_alpha = 0.0
 
   @staticmethod
   def _fade(value: float, target: float, dt: float, seconds: float) -> float:
@@ -770,6 +809,12 @@ class Layout3Animator:
     self._nav = self._fade(self._nav, 1.0 if guiding else 0.0, dt, NAV_FADE_S)
     if self._nav <= 0.0:
       self._guidance = None
+    hold = hold_badge(state)
+    if hold is not None:
+      self._hold = hold
+    self._hold_alpha = self._fade(self._hold_alpha, 1.0 if hold is not None else 0.0, dt, HOLD_FADE_S)
+    if self._hold_alpha <= 0.0:
+      self._hold = None
     info = state.vehicle_info
     self._shift_stage = shift_stage(getattr(info, "engine_rpm", None) if info is not None else None, self._shift_stage)
     if self._shift_stage > 0:
@@ -781,7 +826,7 @@ class Layout3Animator:
     return Layout3View(now, self._side, self._phase, left_col or right_col, pulse,
                        self._bsd[0], self._bsd[1], self._engage, self._sign, self._sign_alpha, self._guidance, self._nav,
                        self._shift_shown, self._shift_alpha, self._flasher.update(state, now),
-                       self._target, self._target_progress)
+                       self._target, self._target_progress, self._hold, self._hold_alpha)
 
 
 def over_bg(color: Color, alpha: float) -> Color:

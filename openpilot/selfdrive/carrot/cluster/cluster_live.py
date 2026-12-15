@@ -25,8 +25,8 @@ from cluster_models import (
     NaviTrafficLightInfo,
     PhoneMediaInfo,
 )
-from cluster_layout2 import (PhoneManeuverDistance, longitudinal_actuator, road_labels_from_carrot_man,
-                             route_guidance_from_carrot_man, vehicle_info_from_car_state)
+from cluster_layout2 import (PhoneManeuverDistance, auto_hold_from_car_state, longitudinal_actuator,
+                             road_labels_from_carrot_man, route_guidance_from_carrot_man, vehicle_info_from_car_state)
 from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit, safety_sign_ahead
 from cluster_navi_source import NaviIpcMediaSource
 from cluster_obd_turn import ObdTurnReader, with_obd_turn
@@ -536,6 +536,7 @@ class OpenpilotLiveSource:
         vehicle_navi_available = bool(safe_get(carrot_man, "vehicleNaviAvailable", False))
         # The car's display readings (layouts 2 and 3) and the next maneuver (layout 2); None when not reported.
         vehicle_info = vehicle_info_from_car_state(car_state) if self._service_alive("carState") else None
+        auto_hold = auto_hold_from_car_state(car_state) if self._service_alive("carState") else None
         route_guidance = (
             route_guidance_from_carrot_man(carrot_man, self._phone_maneuver_distance(car_state))
             if self._service_alive("carrotMan") else None
@@ -588,6 +589,7 @@ class OpenpilotLiveSource:
             cruise_override_color_mode=cruise_override_color_mode,
             cruise_deceleration=cruise_deceleration,
             vehicle_info=vehicle_info,
+            auto_hold=auto_hold,
             route_guidance=route_guidance,
             road_labels=road_labels,
             long_actuator=long_actuator,
