@@ -279,12 +279,12 @@ class ScreensDrawMixin:
         if visible:
           self._sc_card(x0 + (i % 2) * (S.CARD_W + S.CARD_GAP), S.CARDS_TOP + (i // 2) * (S.CARD_H + S.CARD_GAP), card)
 
-  def _sc_big(self, label, value, unit, unit_size, unit_raise=0.0, unit_gap=6.0, empty=False) -> float:
-    self._sc_text(label, S.LEFT_X, _oy(S.BIG_TOP + S.line_h(S.BIG_LABEL_SIZE) * 0.5), S.BIG_LABEL_SIZE, S.MUTED)
-    w = self._sc_base(value, S.LEFT_X, S.BIG_BASELINE, S.BIG_SIZE, S.FAINT if empty else L3.WHITE,
+  def _sc_big(self, label, value, unit, unit_size, unit_raise=0.0, unit_gap=6.0, empty=False, dy=0.0) -> float:
+    self._sc_text(label, S.LEFT_X, _oy(S.BIG_TOP + dy + S.line_h(S.BIG_LABEL_SIZE) * 0.5), S.BIG_LABEL_SIZE, S.MUTED)
+    w = self._sc_base(value, S.LEFT_X, S.BIG_BASELINE + dy, S.BIG_SIZE, S.FAINT if empty else L3.WHITE,
                       spacing=S.BIG_SPACING)
     if unit and not empty:
-      self._sc_base(unit, S.LEFT_X + w + unit_gap, S.BIG_BASELINE - unit_raise, unit_size, S.MUTED,
+      self._sc_base(unit, S.LEFT_X + w + unit_gap, S.BIG_BASELINE + dy - unit_raise, unit_size, S.MUTED,
                     spacing=-0.01 if unit_raise == 0.0 else 0.0)
     return w
 
@@ -295,14 +295,16 @@ class ScreensDrawMixin:
     with self._sc_item(0.0, rise=False):
       self._sc_clock()
     outside = data.outside_c
+    icy = outside is not None and outside <= S.ICE_C
+    dy = S.welcome_left_dy(icy)
     with self._sc_item(0.10):
       if outside is None:
-        self._sc_big("바깥 기온", "—", "", 0.0, empty=True)
+        self._sc_big("바깥 기온", "—", "", 0.0, empty=True, dy=dy)
       else:
-        self._sc_big("바깥 기온", S.temp_text(outside), "°", S.DEGREE_SIZE, S.DEGREE_RAISE, 4.0)
-    if outside is not None and outside <= S.ICE_C:
+        self._sc_big("바깥 기온", S.temp_text(outside), "°", S.DEGREE_SIZE, S.DEGREE_RAISE, 4.0, dy=dy)
+    if icy:
       with self._sc_item(0.26):
-        self._sc_pill(S.LEFT_X, S.PILL_TOP, "노면이 얼었을 수 있어요", S.PILL_ICE_BG, S.PILL_ICE_INK, icon="ice")
+        self._sc_pill(S.LEFT_X, S.PILL_TOP + dy, "노면이 얼었을 수 있어요", S.PILL_ICE_BG, S.PILL_ICE_INK, icon="ice")
     with self._sc_item(0.16):
       self._sc_text(S.date_text(data.epoch_s), S.CENTER_X, _oy(S.HELLO_D_CY), S.HELLO_SMALL, S.MUTED, anchor="center")
     with self._sc_item(0.22):

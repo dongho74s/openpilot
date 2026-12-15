@@ -131,6 +131,16 @@ UNIT_SIZE = 50.0
 PILL_TOP = BIG_VALUE_TOP + BIG_SIZE + 18.0
 PILL_SIZE = 22.0
 PILL_H = 8.0 + line_h(PILL_SIZE) + 8.0
+STAGE_CY = 231.0             # the 462 px stage's centre line, where the cards on the right sit
+
+
+def welcome_left_dy(icy: bool) -> float:
+  """How far the welcome's temperature group (its label, the big value and, at ICE_C or under, the icy-road pill)
+  moves down from the mock's top-aligned spot so it sits on the stage's centre line like the cards: at BIG_TOP it rode
+  ~16 px high with the pill and ~60 px without (user, 2026-12-16). Without the pill the group ends at the digits'
+  baseline, which is where their ink ends."""
+  bottom = PILL_TOP + PILL_H if icy else BIG_BASELINE
+  return STAGE_CY - (BIG_TOP + bottom) * 0.5
 PILL_PAD_L, PILL_PAD_R, PILL_GAP = 12.0, 16.0, 10.0
 PILL_DOT = 10.0
 ICE_ICON = 22.0

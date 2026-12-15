@@ -295,3 +295,10 @@ def test_park_screen_gear_row_lights_the_cars_gear():
   assert lit("R") == ["R"] and lit("D") == ["D"]
   assert S.gear_row("L")[3] == ("L", True)        # another forward gear takes D's place
   assert lit(None) == ["P"] and lit("") == ["P"]  # the screen only shows in P
+
+
+def test_welcome_temperature_group_sits_on_the_centre_line():
+  for icy, bottom in ((True, S.PILL_TOP + S.PILL_H), (False, S.BIG_BASELINE)):
+    dy = S.welcome_left_dy(icy)
+    assert (S.BIG_TOP + dy + bottom + dy) / 2 == pytest.approx(S.STAGE_CY)
+  assert S.welcome_left_dy(False) > S.welcome_left_dy(True) > 0.0   # no pill: a shorter group moves further down
