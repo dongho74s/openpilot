@@ -573,6 +573,8 @@ class ObdControl:
     self.turn_gave_up = False   # the BCM kept refusing releases in this hold: no more lighting until it ends
     self.owed_next = 0   # which owed dongle to try next (they take turns while one cannot be reached)
     self.hold = LaneChangeHold()
+    self.pass_signal = 0
+    self.pass_ack = 0
     self.onroad = False
     self.inputs = None
     self.next_params = 0.0
@@ -845,6 +847,21 @@ class ObdControl:
         self._show_over("not started in time (no dongle, or not in P at a standstill)")
         turn_on = hold_on or night_on or bool(test_on) or beam_on or self.rev_on or self.hb_on or self.revb_on
     side = self.hold.update(md, cs) if hold_on else self.hold.reset()
+    # A matching *positive* turn-on reply is required. flash_lit alone also
+    # covers commands whose outcome was unknown and still require a release.
+    token = int(getattr(md.meta, "passSignalStartMonoTime", 0)) if side else 0
+    if token:
+      # A delayed or mixed-version proposal must not turn into an ordinary
+      # lever hold. Recheck opt-in in this process before the first blink.
+      try:
+        allowed = (0 <= t - token * 1e-9 < 2.0 and self.params.get_bool("TraversePassNudge") and
+                   self.params.get_bool("LaneChangeBsmAbort") and str(md.meta.laneChangeState) == "off")
+      except Exception:
+        allowed = False
+      if not allowed:
+        side, token = None, 0
+    if token != self.pass_signal:
+      self.pass_signal, self.pass_ack = token, 0
     night = night_on and self._night_ok(cs)
     test = test_on if test_on and self._test_ok(cs) else 0
     driver = driver_signal(cs)
@@ -1313,6 +1330,7 @@ class ObdControl:
       st = self._request(turn_frame(base | SIDE_BITS[side], hold), TURN_WAIT_S)
       self.error = "" if st == "ok" else f"BCM answer to turn on: {st}"
       if st == "ok":
+        self.pass_ack = self.pass_signal
         self.beam_lit = False   # the flash frame leaves the middle pair to the BCM
         self.hb_lit = bool(hold)
       self.turn_next = t + BLINK_ON_S
@@ -1650,12 +1668,15 @@ class ObdControl:
               "turn_held": self.turn_held, "test_gave_up": self.test_gave_up, "night_gave_up": self.night_gave_up,
               "beam": bool(self.beam_left or self.beam_lit), "show": self.show_active, "reverse": self.rev_lit,
               "high_beam": bool(self.turn_hb and self.turn_lit and self.hb_lit), "reverse_blink": self._rev_blinking()}
+    if self.pass_signal:
+      status["pass_signal"] = self.pass_signal
+      status["pass_ack"] = self.pass_ack if self.link is not None and not self.error and self.turn_side else 0
     if status != self._status:
       self._status = status
       try:
         tmp = self.status_path + ".tmp"
         with open(tmp, "w") as f:
-          json.dump(dict(status, time=time.time(), mono=time.monotonic()), f)   # mono: the HUD's age check
+          json.dump(dict(status, time=time.time(), mono=self.now()), f)   # mono: the HUD's age check
         os.replace(tmp, self.status_path)
       except OSError:
         pass

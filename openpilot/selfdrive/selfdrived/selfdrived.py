@@ -822,6 +822,8 @@ class SelfdriveD:
     ss.alertHudVisual = self.AM.current_alert.visual_alert
 
     ss.distanceTraveled = float(self.distance_traveled)
+    if self.pass_advisory is not None:
+      self.pass_advisory.publish_check(ss, self.AM.current_alert)
 
     self.pm.send('selfdriveState', ss_msg)
 

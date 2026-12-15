@@ -109,13 +109,26 @@ class PassAdvisory:
     self.since = None
     self.deadline = 0.
     self.right_seen = None
+    self.notice = None
+
+  @property
+  def notice_id(self):
+    return round(self.since * 1e9) if self.phase in ("left", "right") else 0
+
+  def publish_check(self, ss, selected):
+    # No text parsing or alert-only path into the lane change state machine.
+    if self.notice is not None and selected.alert_type == CHECK_TYPES[0 if self.notice == "left" else 1]:
+      ss.passCheckStartMonoTime = self.notice_id
+      ss.passCheckDirection = self.notice
 
   def add_event(self, state, cs, now):
     current = state.AM.current_alert
     busy = current is not EmptyAlert and current.alert_type not in CHECK_TYPES
     busy = busy or state.events.contains(ET.WARNING) or cs.leftBlindspot or cs.rightBlindspot
+    self.notice = None
     side = self.update(state, cs, now, obscured=busy)
     if side is not None and ET.WARNING in state.state_machine.current_alert_types:
+      self.notice = side
       state.events.add(CHECKS[side])
     else:
       # Ordinary alerts are held for one extra tick. Drop a cancelled check immediately.
@@ -138,6 +151,14 @@ class PassAdvisory:
     meta = sm["modelV2"].meta
     blocked = obscured
     state = str(meta.laneChangeState)
+    if self.notice_id and meta.passNudgeCancelled == self.notice_id:
+      self._cancel()
+      return None
+    # The Traverse lamp output does not assert the stalk. Only a matching, confirmed
+    # change can start return tracking without a stalk edge.
+    if (self.phase == "left" and meta.passNudgeAccepted == self.notice_id and
+        state == "laneChangeStarting" and meta.laneChangeDirection == "left"):
+      self.phase, self.deadline = "changing", now + 12.
     if self.phase == "left" and cs.leftBlinker:
       self.phase, self.deadline = "signal", now + 12.
     if self.phase == "signal" and state == "laneChangeStarting" and meta.laneChangeDirection == "left":
@@ -192,6 +213,6 @@ class PassAdvisory:
         self.since = now
       if now - self.since < RETURN_WAIT_S:
         return None
-      self.phase, self.deadline = "right", now + NOTICE_S
+      self.phase, self.since, self.deadline = "right", now, now + NOTICE_S
       self.cooldown = now + COOLDOWN_S
     return "right"
