@@ -264,8 +264,13 @@ class FeedbackTracker:
       eligible = (type(category) is int and category in (0, 1) and road.get('guidance') is True
                   and road.get('reason') == 'ok' and 'currentRoadExpressway' not in road)
     else:
+      # The phone bridge can attach a route preview. In that case
+      # observedAtMs is the older of the route and road-limit observations.
+      mode = road.get('reason')
+      paired = ((mode == 'road_limit_only' and road.get('guidance', False) is False) or
+                (mode == 'ok' and road.get('guidance') is True))
       eligible = (road.get('provider') == 'naver' and road.get('currentRoadExpressway') is True
-                  and road.get('reason') == 'road_limit_only' and 'currentRoadCategory' not in road)
+                  and paired and 'currentRoadCategory' not in road)
     if eligible:
       self.highway_fix = fix
       self.highway_ns = max(0, round(min(stored[1], received_at - clock_age) * 1e9))
