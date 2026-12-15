@@ -85,7 +85,11 @@ class WikiSettingsGeneratorTest(unittest.TestCase):
       catalog_commit=COMMIT,
       generated_at=STAMP,
     )
-    self.assertEqual(len(result.generated_settings), 199)
+    params = json.loads(GENERATOR.DEFAULT_CATALOG.read_text(encoding="utf-8"))["params"]
+    count = len(params)
+    self.assertEqual(len(result.generated_settings), count)
+    self.assertEqual(set(result.index["settings"]), {item["name"] for item in params})
+    self.assertIn("TraversePassNudge", result.index["settings"])
     self.assertIn("OnnxBsdEnabled", result.index["settings"])
     self.assertIn("NNFF", result.index["settings"])
     self.assertNotIn("SteerHandoverMode", result.index["settings"])
@@ -99,15 +103,15 @@ class WikiSettingsGeneratorTest(unittest.TestCase):
     for retired in ("ClusterHudPriority", "ClusterHudCoreMode", "ClusterHudLiveFps", "CanfdStopRetry", "DisableDM",
                     "CarrotYouTubeLive", "CarrotYouTubeQuality", "CarrotYouTubeTimestamp"):
       self.assertNotIn(retired, result.index["settings"])
-    self.assertEqual(result.index["review"], {"current": 0, "needs_review": 199})
+    self.assertEqual(result.index["review"], {"current": 0, "needs_review": count})
     self.assertEqual(result.index["locales"], ["ko", "en", "zh"])
-    self.assertEqual(len(result.pages), (199 * 3) + 2)
+    self.assertEqual(len(result.pages), (count * 3) + 2)
     setting_pages = {
       name: text
       for name, text in result.pages.items()
       if GENERATOR.GENERATED_PAGE_RE.fullmatch(name)
     }
-    self.assertEqual(len(setting_pages), 199 * 3)
+    self.assertEqual(len(setting_pages), count * 3)
     self.assertTrue(all(text.count("<!-- CARROT:SETTING:BEGIN ") == 1 for text in setting_pages.values()))
     for name, text in result.pages.items():
       if name.endswith(".md"):
@@ -136,6 +140,19 @@ class WikiSettingsGeneratorTest(unittest.TestCase):
       catalog_page,
     )
     self.assertIn("### 주행 제어\n\n#### 시작·오토\n\n##### 시작 동작", catalog_page)
+
+  def test_only_explicit_vehicle_defaults_can_have_a_null_numeric_default(self):
+    item = param("VehicleMass", default=None)
+    with tempfile.TemporaryDirectory() as temp:
+      source = write_catalog(Path(temp), catalog([item], [leaf("SPECS", ["VehicleMass"])]))
+      with self.assertRaisesRegex(GENERATOR.GenerationError, "numeric default"):
+        GENERATOR.generate(source, catalog_commit=COMMIT, generated_at=STAMP)
+      item["vehicle_default"] = True
+      source = write_catalog(Path(temp), catalog([item], [leaf("SPECS", ["VehicleMass"])]))
+      result = GENERATOR.generate(source, catalog_commit=COMMIT, generated_at=STAMP)
+      for locale in ("ko", "en", "zh"):
+        page = result.index["settings"]["VehicleMass"]["locales"][locale]["page"]
+        self.assertIn(GENERATOR.LABELS[locale]["vehicle_default"], result.pages[page])
 
   def test_onnx_catalog_generates_independent_default_off_bsd(self):
     source = json.loads(GENERATOR.DEFAULT_CATALOG.read_text(encoding="utf-8"))

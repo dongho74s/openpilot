@@ -16,7 +16,7 @@ SOURCES = ("carControl", "radarState", "longitudinalPlan",
            "modelV2", "driverMonitoringState", "carrotMan")
 
 
-def _eligible(state, cs, now):
+def _eligible(state, cs, now, *, pending_right=False):
   if not (state.enabled and state.active and state.state_machine.state == log.SelfdriveState.OpenpilotState.enabled and
           state.CP.carFingerprint == "CHEVROLET_TRAVERSE" and
           cs.canValid and not cs.canTimeout and cs.blindspotApproach.valid and 0 <= now - state.car_state_time_s <= .3):
@@ -35,7 +35,7 @@ def _eligible(state, cs, now):
   if not (cc.latActive and cc.longActive and cs.gearShifter == "drive" and
           cs.stockLaneMarkings.supported and stock_lane_sample_fresh(cs) and cs.brakeLightsValid):
     return False
-  if (cs.gasPressed or cs.brakePressed or cs.hazardLights or cs.rightBlinker or plan.fcw or plan.shouldStop or
+  if (cs.gasPressed or cs.brakePressed or cs.hazardLights or (cs.rightBlinker and not pending_right) or plan.fcw or plan.shouldStop or
       plan.cutInEarlyCut > 0 or sm["modelV2"].meta.laneChangeBsmAbort != "none"):
     return False
   dm = sm["driverMonitoringState"]
@@ -144,11 +144,14 @@ class PassAdvisory:
     self.last_time = now
     if self.phase == "idle" and now < self.cooldown:
       return None
-    if (self.phase != "idle" and now >= self.deadline) or not _eligible(driver, cs, now):
-      self._cancel()
-      return None
     sm = driver.sm
     meta = sm["modelV2"].meta
+    # A matching lever may arrive before the BCM handoff is acknowledged.
+    # Keep the check live only for the pending side and its original window.
+    handoff = bool(self.notice_id and meta.passSignalStartMonoTime == self.notice_id and now < self.since + NOTICE_S)
+    if (self.phase != "idle" and now >= self.deadline) or not _eligible(driver, cs, now, pending_right=handoff and self.phase == "right"):
+      self._cancel()
+      return None
     blocked = obscured
     state = str(meta.laneChangeState)
     if self.notice_id and meta.passNudgeCancelled == self.notice_id:
@@ -159,7 +162,7 @@ class PassAdvisory:
     if (self.phase == "left" and meta.passNudgeAccepted == self.notice_id and
         state == "laneChangeStarting" and meta.laneChangeDirection == "left"):
       self.phase, self.deadline = "changing", now + 12.
-    if self.phase == "left" and cs.leftBlinker:
+    if self.phase == "left" and cs.leftBlinker and not handoff:
       self.phase, self.deadline = "signal", now + 12.
     if self.phase == "signal" and state == "laneChangeStarting" and meta.laneChangeDirection == "left":
       self.phase = "changing"
@@ -172,7 +175,7 @@ class PassAdvisory:
         self._cancel()
       return None
 
-    if state != "off" or cs.leftBlinker or meta.desire != "none":
+    if state != "off" or (cs.leftBlinker and not (handoff and self.phase == "left")) or meta.desire != "none":
       self._cancel()
       return None
     if self.phase == "left":

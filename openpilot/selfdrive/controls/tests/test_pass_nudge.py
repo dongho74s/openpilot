@@ -67,6 +67,16 @@ class Drive:
   def push(self):
     assert [self.step(1) for _ in range(3)] == ["off"] * 3
 
+  def signal(self, on=True):
+    setattr(self.cs, self.side + "Blinker", on)
+
+  def confirm_signal(self):
+    self.signal()
+    assert self.step() == "off"
+    assert oc.END_CONTROL in self.r.sent and not self.r.turn_held
+    assert self.step() == "off"
+    assert self.step() == "laneChangeStarting"
+
 
 @pytest.fixture(params=["left", "right"])
 def drive(request, tmp_path, monkeypatch):
@@ -167,12 +177,17 @@ def test_flash_without_ack_is_not_a_confirmation(drive):
   assert not d.r.turn_held
 
 
-def test_two_distinct_confirmations_without_stalk(tmp_path, monkeypatch):
+@pytest.mark.parametrize("signal_first,signal_return", [(False, False), (True, False), (False, True), (True, True)])
+def test_two_distinct_confirmations(tmp_path, monkeypatch, signal_first, signal_return):
   monkeypatch.setattr(pa, "stock_lane_sample_fresh", lambda cs: True)
   d = Drive(tmp_path, "left")
   d.ready()
-  d.push()
-  assert d.step() == "laneChangeStarting"
+  if signal_first:
+    d.confirm_signal()
+    d.signal(False)
+  else:
+    d.push()
+    assert d.step() == "laneChangeStarting"
   first = d.md.meta.passNudgeAccepted
   assert first and d.dh.bsm_abort_enabled and d.dh.bsm_abort_armed
   for _ in range(50):
@@ -197,20 +212,182 @@ def test_two_distinct_confirmations_without_stalk(tmp_path, monkeypatch):
   d.side, d.sign = "right", -1
   d.ready()
   assert d.gate.pending > first and d.md.meta.passNudgeAccepted == 0
-  d.push()
-  assert d.step() == "laneChangeStarting"
+  if signal_return:
+    d.confirm_signal()
+    d.signal(False)
+  else:
+    d.push()
+    assert d.step() == "laneChangeStarting"
   assert d.md.meta.laneChangeDirection == "right" and d.md.meta.passNudgeAccepted > first
   assert not d.cs.leftBlinker and not d.cs.rightBlinker
 
 
-def test_only_traverse_with_distinct_opt_in(drive):
+def test_only_traverse_and_disabled_notice_cannot_be_armed_midway(drive):
   d = drive
   assert PassNudge.for_car(d.s.driver.CP, d.s, d.r.params) is not None
   d.r.params.put_bool("TraversePassNudge", False)
-  assert PassNudge.for_car(d.s.driver.CP, d.s, d.r.params) is None
+  assert d.step() == "off" and d.ss.passCheckStartMonoTime
+  assert not d.gate.pending and not d.gate.cancelled
   d.r.params.put_bool("TraversePassNudge", True)
+  assert all(d.step() == "off" for _ in range(15))
+  assert not d.gate.pending and oc.TURN_ON[d.side] not in d.r.sent
   d.s.driver.CP.carFingerprint = "OTHER"
   assert PassNudge.for_car(d.s.driver.CP, d.s, d.r.params) is None
+
+
+def test_disabled_does_not_intercept_normal_stalk_change(drive):
+  d = drive
+  d.r.params.put_bool("TraversePassNudge", False)
+  assert d.step() == "off"
+  d.signal()
+  assert d.step() == "preLaneChange"
+  assert d.step() == "laneChangeStarting"
+  assert not d.gate.inhibit and not d.md.meta.passNudgeAccepted
+  assert not d.r.sent.count(oc.TURN_ON[d.side])
+
+
+def test_switch_on_after_startup_and_nudge_in_torque_mode(drive):
+  d = drive
+  d.r.params.put_bool("TraversePassNudge", False)
+  d.gate = d.dh.pass_nudge = PassNudge.for_car(d.s.driver.CP, d.s, d.r.params)
+  d.gate.clock, d.gate.path = lambda: d.now, d.r.ctl.status_path
+  d.gate.model_valid = True
+  d.r.params.put_bool("TraversePassNudge", True)
+  d.dh.laneChangeNeedTorque = 1
+  d.ready()
+  d.push()
+  assert d.step() == "laneChangeStarting"
+
+
+@pytest.mark.parametrize("frames", [1, 2, 3, 39])
+def test_signal_before_ack_or_neutral_or_too_late_cannot_start(drive, frames):
+  d = drive
+  assert all(d.step() == "off" for _ in range(frames))
+  d.signal()
+  assert all(d.step() == "off" for _ in range(45))
+  assert not d.gate.pending and not d.gate.accepted and not d.r.turn_held
+
+
+def test_held_signal_after_change_does_not_queue_another_lane(drive):
+  d = drive
+  d.ready()
+  d.confirm_signal()
+  for _ in range(70):
+    if d.step(prob=0.) == "off":
+      break
+  assert d.md.meta.laneChangeState == "off"
+  assert all(d.step() == "off" for _ in range(30))
+  assert d.gate.inhibit and not d.dh.queued_lane_change
+
+
+@pytest.mark.parametrize("obd_first", [True, False])
+def test_same_side_signal_after_flash_ack_is_one_confirmation(drive, obd_first):
+  d = drive
+  d.ready()
+  token = d.gate.pending
+  if obd_first:
+    d.signal()
+    d.r.step(.02, d.md, d.cs)
+  d.confirm_signal()
+  assert d.md.meta.passNudgeAccepted == token
+  assert str(d.md.meta.laneChangeDirection) == d.side
+  assert d.dh.bsm_abort_armed and not d.r.turn_held
+  assert d.step(-1) == "off"
+  assert all(d.step() == "off" for _ in range(50))
+  assert not d.gate.pending and not d.dh.queued_lane_change
+  d.signal(False)
+  assert d.step() == "off" and not d.gate.inhibit
+
+
+@pytest.mark.parametrize("obstacle", [False, True])
+def test_confirmation_with_full_lane_geometry_and_radar_processing(drive, obstacle):
+  d, h = drive, drive.dh
+  # Restore the actual geometry, lane marking, radar and maneuver checks
+  # that the isolated BSM fixture normally stubs out.
+  del h._process_sides, h._check_desire_state
+  h.laneLineCheck = 1
+  for line in d.md.laneLines:
+    line.y = [line.y[0]] * 33
+  for edge, y in zip(d.md.init("roadEdges", 2), (-6., 6.), strict=True):
+    edge.y = [y] * 33
+  d.md.meta.desireState = [0.] * 8
+  d.md.orientationRate.z = [0.] * 33
+  for _ in range(20):
+    h._process_sides(d.cs, d.md, d.s.radar, stock_codes=(0, 0))
+  d.ready()
+  d.signal()
+  assert d.step() == "off"
+  if obstacle:
+    obj = getattr(d.s.radar, "lead" + d.side.capitalize())
+    obj.status, obj.dRel, obj.vLead = True, 6., d.cs.vEgo
+    assert all(d.step() == "off" for _ in range(10))
+    assert getattr(h, d.side).side_object_detected and not d.gate.pending
+  else:
+    assert d.step() == "off" and d.step() == "laneChangeStarting"
+    assert h.bsm_abort_armed and d.md.meta.passNudgeAccepted
+
+
+@pytest.mark.parametrize("fault", [
+  "opposite", "both", "hazard", "atc", "torque", "pulse", "switch", "bsd", "no_release", "torque_required",
+  "stale", "wrong_id", "wrong_side", "held", "old_ack", "timeout", "no_marker", "lost_lamps", "delay", "line", "brake", "blind",
+])
+def test_signal_never_falls_through_to_ordinary_lane_change(drive, fault):
+  import json
+  from pathlib import Path
+  d = drive
+  d.ready()
+  d.signal()
+  if fault in ("opposite", "both"):
+    d.signal(fault == "both")
+    setattr(d.cs, "rightBlinker" if d.side == "left" else "leftBlinker", True)
+  elif fault == "hazard":
+    d.cs.hazardLights = True
+  elif fault == "atc":
+    d.fixture.carrot_man.atcType = "atc " + d.side
+  elif fault == "no_release":
+    d.r.answers[oc.END_CONTROL] = "refused"
+  elif fault == "torque_required":
+    d.dh.laneChangeNeedTorque = 1
+  assert d.step(int(fault == "torque")) == "off"
+  if fault == "pulse":
+    d.signal(False)
+  elif fault == "switch":
+    d.r.params.put_bool("TraversePassNudge", False)
+  elif fault == "bsd":
+    setattr(d.cs, d.side + "Blindspot", True)
+  elif fault == "lost_lamps":
+    d.cs.exteriorLamps.valid = False
+  elif fault == "delay":
+    d.dh.laneChangeDelay = 1.5
+  elif fault == "line":
+    setattr(d.cs.stockLaneMarkings, d.side, 1)
+  elif fault == "brake":
+    d.cs.brakePressed = True
+  elif fault == "blind":
+    getattr(d.cs.blindspotApproach, d.side).lit = True
+  elif fault in ("stale", "wrong_id", "wrong_side", "held", "old_ack", "timeout", "no_marker"):
+    path = Path(d.gate.path)
+    status = json.loads(path.read_text())
+    assert status["pass_handoff"] == d.gate.pending
+    if fault == "stale":
+      status["mono"] -= 2.
+    elif fault == "wrong_id":
+      status["pass_handoff"] -= 1
+    elif fault == "wrong_side":
+      status["pass_side"] = "right" if d.side == "left" else "left"
+    elif fault == "held":
+      status["turn_held"] = True
+    elif fault == "old_ack":
+      status["mono"] -= .2
+    elif fault == "timeout":
+      status.update(pass_signal=d.gate.pending, pass_ack=d.gate.pending, turn=d.side, turn_held=True)
+      del status["pass_handoff"]
+    else:
+      del status["pass_handoff"]
+    path.write_text(json.dumps(status))
+  assert all(d.step() == "off" for _ in range(50))
+  assert not d.gate.pending and not d.md.meta.passNudgeAccepted
+  assert not d.dh.queued_lane_change
 
 
 @pytest.mark.parametrize("fault", ["stale_ack", "wrong_side", "missing_file", "no_line", "near_line", "opposite",

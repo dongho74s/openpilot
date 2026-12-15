@@ -542,17 +542,19 @@ class DesireHelper:
         desire_enabled = driver_enabled = driver_changed = atc_enabled = False
         blinker_state = BLINKER_NONE
 
-    # A lamp request alone never enters driver_enabled or ATC. A new gesture
-    # can reach the ordinary start gates once, on the release frame only.
+    # Traverse's BCM blinker is the only driver signal eligible for this
+    # check. Keep remote, ATC and queued requests separate from it.
     nudge = 0
     if self.pass_nudge is not None:
-      conflict = bool(any(requested) or lever or blocked or self.queued_lane_change or self.carrot_lane_change_count)
+      conflict = bool(stalk_press or atc_st or self._atc_side(carrotMan.atcType) or lever or blocked or
+                      self.queued_lane_change or self.carrot_lane_change_count)
       nudge = self.pass_nudge.update(self, carstate, modeldata, conflict, stock_sample_fresh and lateral_active)
       if self.pass_nudge.inhibit:
-        desire_enabled = driver_enabled = atc_enabled = False
+        desire_enabled = driver_enabled = driver_changed = atc_enabled = False
+        stalk_press = BLINKER_NONE
         blinker_state = BLINKER_NONE
         self.carrot_lane_change_count = 0
-      elif nudge:
+      if nudge:
         desire_enabled, blinker_state = True, nudge
 
     # 선택된 side (FSM은 이 side만 참고)

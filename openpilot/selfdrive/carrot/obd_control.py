@@ -575,6 +575,8 @@ class ObdControl:
     self.hold = LaneChangeHold()
     self.pass_signal = 0
     self.pass_ack = 0
+    self.pass_handoff = 0
+    self.pass_side = None
     self.onroad = False
     self.inputs = None
     self.next_params = 0.0
@@ -849,7 +851,8 @@ class ObdControl:
     side = self.hold.update(md, cs) if hold_on else self.hold.reset()
     # A matching *positive* turn-on reply is required. flash_lit alone also
     # covers commands whose outcome was unknown and still require a release.
-    token = int(getattr(md.meta, "passSignalStartMonoTime", 0)) if side else 0
+    proposal = int(getattr(md.meta, "passSignalStartMonoTime", 0)) if md is not None else 0
+    token = proposal if side else 0
     if token:
       # A delayed or mixed-version proposal must not turn into an ordinary
       # lever hold. Recheck opt-in in this process before the first blink.
@@ -860,6 +863,20 @@ class ObdControl:
         allowed = False
       if not allowed:
         side, token = None, 0
+    # Preserve the identity of a positively acknowledged flash across the
+    # driver's takeover. A missing request, hazard or stale lamp frame is
+    # never a handoff. Do not publish success until END_CONTROL succeeded.
+    if (proposal and hold_on and lamps_known(cs) and not self.error and self.link is not None and
+        not getattr(cs, "hazardLights", False) and cs.leftBlinker != cs.rightBlinker and
+        0 <= t - proposal * 1e-9 < 2.0):
+      driver_side = "left" if cs.leftBlinker else "right"
+      if (self.pass_signal == self.pass_ack == proposal and self.turn_side == driver_side and
+          self.turn_session and self.turn_held):
+        self.pass_handoff, self.pass_side = proposal, driver_side
+      elif (self.pass_handoff, self.pass_side) != (proposal, driver_side):
+        self.pass_handoff, self.pass_side = 0, None
+    else:
+      self.pass_handoff, self.pass_side = 0, None
     if token != self.pass_signal:
       self.pass_signal, self.pass_ack = token, 0
     night = night_on and self._night_ok(cs)
@@ -1671,6 +1688,10 @@ class ObdControl:
     if self.pass_signal:
       status["pass_signal"] = self.pass_signal
       status["pass_ack"] = self.pass_ack if self.link is not None and not self.error and self.turn_side else 0
+    elif (self.pass_handoff and self.link is not None and not self.error and
+          not self.turn_held and not self.turn_session and not self.turn_lit and not self.turn_side):
+      status["pass_handoff"] = self.pass_handoff
+      status["pass_side"] = self.pass_side
     if status != self._status:
       self._status = status
       try:

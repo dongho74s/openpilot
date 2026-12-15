@@ -1134,7 +1134,7 @@ struct ModelDataV2 {
     laneChangeObstacleLeft @27 :Bool;   # carrot: desire_helper sees a car on that side (BSD now or in its 2 s hold, or a radar side object); display only
     laneChangeObstacleRight @28 :Bool;
     passSignalStartMonoTime @30 :UInt64; # advisory echoed while requesting its lamps
-    passNudgeAccepted @31 :UInt64; # matching advisory after a new driver nudge
+    passNudgeAccepted @31 :UInt64; # matching advisory after a new driver nudge or BCM signal takeover
     passNudgeCancelled @32 :UInt64; # retire the advisory, including its warning
     laneChangeBsmAbort @29 :LaneChangeDirection;  # carrot: the side desire_helper turned a lane change back from for its blind-spot signal (LaneChangeBsmAbort), for 3 s or until a new lane change or turn; none otherwise
 

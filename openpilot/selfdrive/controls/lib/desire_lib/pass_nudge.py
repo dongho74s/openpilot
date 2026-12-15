@@ -1,4 +1,4 @@
-"""One mirror check, one directional nudge. Only the model's normal lane-change FSM can start a change."""
+"""One mirror check, one driver confirmation. Only the normal lane-change FSM can start a change."""
 import json
 import math
 import time
@@ -12,23 +12,26 @@ _DIRECTIONS = {"left": BLINKER_LEFT, "right": BLINKER_RIGHT}
 
 
 class PassNudge:
-  """Match a typed check to an OBD acknowledgement, then require neutral, a new push and release."""
+  """After a matching flash ACK and neutral, accept a new nudge or a confirmed BCM takeover."""
 
   @classmethod
   def for_car(cls, cp, sm, params):
+    # Sample the web opt-in once per new check, then recheck while pending.
+    # No polling in ordinary driving and no re-arming a check mid-notice.
+    return cls(sm, params) if cp.carFingerprint == "CHEVROLET_TRAVERSE" else None
+
+  def _enabled(self):
     try:
-      if cp.carFingerprint == "CHEVROLET_TRAVERSE" and params.get_bool("TraversePassNudge"):
-        return cls(sm, params)
-    except UnknownKeyName:
-      # An older prebuilt Params module must not prevent modeld from starting.
-      pass
-    return None
+      return self.params.get_bool("TraversePassNudge")
+    except (UnknownKeyName, OSError):
+      return False
 
   def __init__(self, sm, params, clock=time.monotonic_ns, path=_OBD_STATUS):
     self.sm, self.params, self.clock, self.path = sm, params, clock, path
     self.last_token = self.pending = self.cancelled = self.accepted = 0
     self.side = None
     self.neutral = self.push = self.push_samples = self.last_sample = self.last_tick = 0
+    self.signal_since = self.handoff = 0
     self.ack = False
     self.inhibit = False
     self.quiet_until = 0
@@ -36,7 +39,7 @@ class PassNudge:
 
   @property
   def hold(self):
-    return _DIRECTIONS[self.side] if self.pending else 0
+    return _DIRECTIONS[self.side] if self.pending and not self.signal_since else 0
 
   def cancel(self):
     if self.pending:
@@ -66,9 +69,19 @@ class PassNudge:
         return False
       if s.get("connected") is not True or s.get("error") != "":
         return False
+      stamp = int(s["mono"] * 1e9) if type(s.get("mono")) in (float, int) else 0
+      if self.signal_since and s.get("pass_handoff") == self.pending:
+        if (not self.ack or s.get("pass_side") != self.side or s.get("turn_held") is not False or
+            s.get("turn_lit") is not False or s.get("turn") is not None or s.get("pass_signal") or
+            not self.pending <= stamp <= now or now - stamp > 550_000_000 or
+            (not self.handoff and stamp < self.last_sample)):
+          return False
+        self.handoff = stamp
+        return True
+      if self.handoff:
+        return False
       if s.get("pass_signal") != self.pending:
         return not self.ack and now - self.pending < 500_000_000
-      stamp = int(s["mono"] * 1e9) if type(s.get("mono")) in (float, int) else 0
       if (not self.pending <= stamp <= now or now - stamp > 550_000_000 or
           s.get("turn") != self.side or s.get("turn_held") is not True):
         return False
@@ -99,7 +112,8 @@ class PassNudge:
     self.accepted = 0
     # A competing blinker can also have removed the check upstream on this
     # very frame. Latch it before inspecting the new token, until release.
-    self.inhibit = conflict and (self.inhibit or bool(self.pending) or self.clock() < self.quiet_until)
+    signal = cs.leftBlinker or cs.rightBlinker
+    self.inhibit = (conflict or signal) and (self.inhibit or bool(self.pending) or self.clock() < self.quiet_until)
     ss = self.sm["selfdriveState"]
     token = ss.passCheckStartMonoTime
     if not token or (token <= self.last_token and token != self.pending):
@@ -107,16 +121,19 @@ class PassNudge:
     now = self.clock()
     side = str(ss.passCheckDirection)
     if not self.pending:
-      self.last_token = self.pending = token
+      self.last_token = token
+      if not self._enabled():
+        return 0
+      self.pending = token
+      self.inhibit = bool(signal or conflict)
       self.side, self.ack = side, False
       self.neutral = self.push = self.push_samples = self.last_sample = 0
+      self.signal_since = self.handoff = 0
       self.last_tick = now
       # A restart during a notice must not create a second proposal.
       if not 0 <= now - token < 200_000_000:
         return self.cancel()
-    if conflict:
-      # A lamp echo, lever edge or competing request must not take the
-      # unrelated no-torque path, even when the conflict outlives this notice.
+    if conflict or (signal and (cs.leftBlinker == cs.rightBlinker or cs.leftBlinker != (side == "left"))):
       self.inhibit = True
       return self.cancel()
     if (token != self.pending or side != self.side or side not in _DIRECTIONS or
@@ -131,7 +148,7 @@ class PassNudge:
     if (dh.lane_change_state != LaneChangeState.off or dh.desire_disable_count or dh.laneChangeNeedTorque < 0 or
         not dh.laneChangeBsmAbort or not dh.bsm_abort_supported or dh.laneChangeBsd != 1 or
         not cs.canValid or cs.canTimeout or not cs.exteriorLamps.valid or cs.trailerConnected or
-        cs.hazardLights or cs.leftBlinker or cs.rightBlinker or cs.brakePressed or cs.gasPressed or
+        cs.hazardLights or cs.brakePressed or cs.gasPressed or
         cs.gearShifter != "drive" or not 70 <= cs.vEgo * 3.6 <= 145 or not stock.supported or
         getattr(stock, side) != 0 or cs.leftBlindspot or cs.rightBlindspot or not cs.blindspotApproach.valid or
         getattr(cs.blindspotApproach, side).lit or not target.lane_available or not target.lane_change_available or
@@ -144,12 +161,31 @@ class PassNudge:
       allowed = False
     if not allowed:
       return self.cancel()
-    if not self._check_link(now):
-      return self.cancel()
     sample = self.sm.logMonoTime["carState"]
     if sample <= self.last_sample or not math.isfinite(cs.steeringTorque):
       return self.cancel()
+    if signal:
+      # Traverse left/rightBlinker come from BCM 0x140. An OBD hold,
+      # lamp phase, ATC command or pre-existing signal is never an edge.
+      if (not self.ack or not self.neutral or sample - self.neutral < 100_000_000 or
+          self.push or cs.steeringPressed or dh.laneChangeNeedTorque != 0):
+        return self.cancel()
+      self.signal_since = self.signal_since or sample
+    elif self.signal_since:
+      return self.cancel()
+    if not self._check_link(now):
+      return self.cancel()
     self.last_sample = sample
+    if self.signal_since:
+      # Both loops can see the edge first. Require a later car sample
+      # still indicating that side after the BCM has taken control back.
+      if sample - self.signal_since > 500_000_000:
+        return self.cancel()
+      if not self.handoff or sample <= self.handoff or sample - self.signal_since < 100_000_000:
+        return 0
+      if not 0 <= dh.laneChangeDelay <= (now - token) * 1e-9:
+        return self.cancel()
+      return _DIRECTIONS[side]
     if not self.ack:
       return self.cancel() if cs.steeringPressed else 0
     if cs.steeringPressed:

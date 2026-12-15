@@ -95,6 +95,7 @@ LABELS = {
     "shortcuts": "바로가기",
     "type": "종류",
     "default": "기본값",
+    "vehicle_default": "차량별 기본값",
     "range": "범위",
     "step": "변경 단위",
     "unit": "표시 단위",
@@ -115,6 +116,7 @@ LABELS = {
     "shortcuts": "Quick links",
     "type": "Type",
     "default": "Default",
+    "vehicle_default": "Vehicle-specific",
     "range": "Range",
     "step": "Step",
     "unit": "Display unit",
@@ -135,6 +137,7 @@ LABELS = {
     "shortcuts": "快速链接",
     "type": "类型",
     "default": "默认值",
+    "vehicle_default": "按车型确定",
     "range": "范围",
     "step": "步长",
     "unit": "显示单位",
@@ -389,7 +392,7 @@ def _validate_param(raw: dict[str, Any], requested_locales: tuple[str, ...]) -> 
     if unit <= 0:
       raise GenerationError(f"{param}: unit must be positive")
     default = raw.get("default")
-    if not isinstance(default, (int, float)):
+    if not isinstance(default, (int, float)) and not (default is None and raw.get("vehicle_default") is True):
       raise GenerationError(f"{param}: numeric settings must have a numeric default")
 
   display_unit = raw.get("display_unit")
@@ -494,6 +497,8 @@ def _localized_facts(setting: CatalogSetting, locale: str) -> dict[str, Any]:
 
 
 def _format_value(raw: dict[str, Any], value: Any, locale: str) -> str:
+  if value is None and raw.get("vehicle_default") is True:
+    return LABELS[locale]["vehicle_default"]
   options = raw.get("options")
   minimum = raw.get("min")
   if isinstance(options, dict) and isinstance(options.get(locale), list) and isinstance(minimum, (int, float)):
