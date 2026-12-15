@@ -585,6 +585,7 @@
               "zh": "画面·摄像头",
               "params": [
                 "ClusterHudDisplayMode",
+                "ClusterScreenPreview",
                 "ClusterHudEncoder",
                 "ClusterHudFps",
                 "ClusterHudScreenMode",
@@ -5558,6 +5559,43 @@
           "新布局 4",
           "新布局 5",
           "新布局 6"
+        ]
+      }
+    },
+    {
+      "group": "외부 HUD",
+      "name": "ClusterScreenPreview",
+      "title": "외부 HUD 새 화면 미리보기(0)",
+      "descr": "표시 모드 3(커스텀 클러스터)의 새 화면 세 가지를 시험으로 바로 띄웁니다. 평소에는 저절로 뜹니다: 시동이 꺼진 채 문이 열리면 환영 화면(45초), 시동을 끄면 주행 요약(60초, 300 m 넘게 달렸을 때), 주행 중 P에 3초 넘게 두면 주차 화면.\n0: 끄기\n1: 환영(바깥 기온·연료·주행 가능 거리·배터리·엔진 오일)\n2: 주행 요약(달린 거리·쓴 연료·연비·급제동·급커브)\n3: 주차(노래·앨범 그림, 주차한 시간·공회전으로 쓴 연료)\n시동이 꺼져 있어도 외장 HUD를 켜서 보여 주고, 켠 지 10분이 지나면 시동이 꺼진 동안은 다시 꺼집니다. 주행 중에는 P일 때만 보이고 D·R에서는 운전 화면을 가리지 않습니다. 기기를 다시 켜면 0으로 돌아갑니다.",
+      "egroup": "CLUSTER HUD",
+      "etitle": "External HUD New Screen Preview(0)",
+      "edescr": "Shows one of display mode 3's (custom cluster) three new screens right away, to try it. Normally they come up on their own: the welcome when a door opens with the ignition off (45 s), the drive summary when the ignition goes off (60 s, after more than 300 m), and the park screen when the car sits in P for over 3 s while on.\n0: Off\n1: Welcome (outside temperature, fuel, range, battery, engine oil)\n2: Drive summary (distance, fuel used, economy, harsh braking and cornering)\n3: Park (the song and its album art, time in P, fuel burned idling)\nIt lights the external HUD even with the ignition off, for 10 minutes after it is turned on. While the car is on it shows only in P and never covers the driving screen in D or R. Resets to 0 when the device restarts.",
+      "cgroup": "外部 HUD",
+      "ctitle": "外部 HUD 新画面预览(0)",
+      "cdescr": "立即显示显示模式 3(自定义仪表)的三种新画面之一,用于试看。平时会自动出现:熄火状态下开门时显示欢迎画面(45 秒),熄火时显示行程总结(60 秒,行驶超过 300 m 时),行驶中挂 P 挡超过 3 秒显示停车画面。\n0: 关闭\n1: 欢迎(车外温度·燃油·续航·电池·机油)\n2: 行程总结(行驶距离·油耗·燃油经济性·急刹车·急转弯)\n3: 停车(歌曲·专辑封面、停车时间·怠速油耗)\n熄火时也会点亮外部 HUD,开启 10 分钟后在熄火期间会再次关闭。行驶中仅在 P 挡显示,D·R 挡时不会遮挡驾驶画面。设备重启后恢复为 0。",
+      "min": 0,
+      "max": 3,
+      "default": 0,
+      "unit": 1,
+      "control": "select",
+      "options": {
+        "ko": [
+          "끄기",
+          "환영",
+          "주행 요약",
+          "주차"
+        ],
+        "en": [
+          "Off",
+          "Welcome",
+          "Drive summary",
+          "Park"
+        ],
+        "zh": [
+          "关闭",
+          "欢迎",
+          "行程总结",
+          "停车"
         ]
       }
     },

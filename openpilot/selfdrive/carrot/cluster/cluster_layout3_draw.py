@@ -111,6 +111,7 @@ class Layout3DrawMixin:
           pass
     for key in ("_l3_anim", "_l3_turn_width", "_l3_road_scroll"):
       self.__dict__.pop(key, None)
+    self._close_screen_resources()
 
   def _l3_measure(self, text: str, size: float, weight: str, spacing_em: float = 0.0) -> tuple[float, float]:
     if not text:
@@ -217,6 +218,16 @@ class Layout3DrawMixin:
     self.__dict__["_l3_drawing"] = True
     rl.rl_push_matrix()
     rl.rl_scalef(self._l3_scale[0], self._l3_scale[1], 1.0)
+    # the welcome, drive summary and park screens (cluster_screens), set by main's ScreenDirector each frame; fully
+    # shown, they replace the driving layout, fading they lie over it
+    screen = self.__dict__.get("cluster_screen")
+    if screen is not None and (screen.alpha >= 1.0 or screen.under == "black"):
+      try:
+        self._draw_ambient_step("l3.screen", lambda: self._draw_cluster_screen(state, screen, view))
+      finally:
+        rl.rl_pop_matrix()
+        self.__dict__["_l3_drawing"] = False
+      return
     try:
       # the engage wash over the scene: the road is solid down to the bottom edge, where the wash lies on it
       for name, fn in (("l3.bsd", self._l3_bsd), ("l3.scene", self._l3_scene), ("l3.engage", self._l3_engage),
@@ -226,6 +237,8 @@ class Layout3DrawMixin:
                        ("l3.curtain", self._l3_curtain), ("l3.shift", self._l3_shift), ("l3.arrows", self._l3_arrows),
                        ("l3.nav_signal", self._l3_nav_signal), ("l3.alert", self._l3_alert)):
         self._draw_ambient_step(name, lambda fn=fn: fn(state, view))
+      if screen is not None and screen.alpha > 0.0:
+        self._draw_ambient_step("l3.screen", lambda: self._draw_cluster_screen(state, screen, view))
     finally:
       rl.rl_pop_matrix()
       self.__dict__["_l3_drawing"] = False

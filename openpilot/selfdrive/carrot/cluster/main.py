@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import gc
 import os
 from dataclasses import replace
@@ -14,6 +15,7 @@ from cluster_config import (
     CLUSTER_BRIGHTNESS_PARAM,
     CLUSTER_CAMERA_VIEW_MODE_PARAM,
     CLUSTER_CAMERA_VIEW_MODE_ROAD_CAMERA,
+    CLUSTER_DISPLAY_MODE_LAYOUT3,
     CLUSTER_DISPLAY_MODE_OFF,
     CLUSTER_DISPLAY_MODE_PARAM,
     CLUSTER_ENCODER_AUTO,
@@ -78,6 +80,7 @@ from cluster_models import RouteOverlay, SimulatorInput
 from cluster_navi_overlay import merge_navi_overlay_state
 from cluster_profile import GcProfileHook, ProfileReporter, freeze_gc_after_init, restore_gc_after_run
 from cluster_renderer import ClusterUiRenderer
+from cluster_screens import Frame as ScreenFrame, ScreenDirector, ScreenGate, read_door, read_hold, read_preview
 from cluster_route_replay import (
     ROUTE_CORNER_SOURCE_CHOICES,
     ROUTE_CORNER_SOURCE_LIVE,
@@ -631,13 +634,26 @@ class ClusterHudOutputGateParamReader:
             return f"{CLUSTER_DISPLAY_MODE_PARAM}=0"
         return f"{CLUSTER_HUD_DEBUG_PARAM}=0 and IsOnroad=0"
 
+    def screens_allowed(self, onroad: bool) -> bool:
+        """Layout 3's welcome, drive summary or a preview keeps the output on offroad (cluster_screens.ScreenGate)."""
+        gate = self.__dict__.get("_screen_gate")
+        if gate is None:
+            gate = self.__dict__["_screen_gate"] = ScreenGate()
+        try:
+            layout = cluster_display_layout(read_cluster_display_mode(self._params))
+            return gate.allowed(self._params, layout, onroad)
+        except Exception as exc:
+            print(f"cluster screens gate failed: {exc}", flush=True)
+            return False
+
     def allowed(self) -> bool:
         if self._params is None:
             return True
         try:
             if self.display_off():
                 return False
-            return self.read_mode() >= 1 or bool(self._params.get_bool("IsOnroad"))
+            onroad = bool(self._params.get_bool("IsOnroad"))
+            return self.read_mode() >= 1 or onroad or self.screens_allowed(onroad)
         except Exception:
             return False
 
@@ -729,6 +745,65 @@ def align_dimension(value: int, alignment: int) -> int:
     if alignment <= 1:
         return value
     return ((value + alignment - 1) // alignment) * alignment
+
+
+@functools.lru_cache(maxsize=1)
+def usbgpu_startup_expected() -> bool:
+    try:
+        from openpilot.selfdrive.modeld.helpers import usbgpu_compiled, usbgpu_present
+
+        return bool(usbgpu_present() and usbgpu_compiled())
+    except Exception:
+        return False
+
+
+class ClusterScreenInputs:
+    """Feeds cluster_screens.ScreenDirector from the live source each frame (layout 3 only)."""
+
+    POLL_S = 0.5
+
+    def __init__(self) -> None:
+        self._params = None
+        try:
+            from openpilot.common.params import Params
+
+            self._params = Params()
+        except Exception:
+            pass
+        self.director: ScreenDirector | None = None
+        self._next_poll = 0.0
+        self._preview = 0
+        self._hold = None
+        self._door = False
+
+    def update(self, live_source: OpenpilotLiveSource, state):
+        if self.director is None:
+            self.director = ScreenDirector()
+        now = time.monotonic()
+        epoch = time.time()
+        onroad = live_source.onroad_state() is True
+        raw = live_source.screen_inputs()
+        if now >= self._next_poll:
+            self._next_poll = now + self.POLL_S
+            self._preview = read_preview(self._params, onroad=onroad)
+            self._hold = read_hold()
+            self._door = bool(read_door())
+        info = state.vehicle_info
+        battery = info.battery_voltage if info is not None and info.battery_voltage is not None else raw.get("battery_v")
+        frame = ScreenFrame(
+            now=now, epoch_s=epoch, onroad=onroad, park=bool(raw.get("park", False)),
+            door_open=bool(raw.get("door_open", False)) if onroad else self._door,
+            speed_mps=float(raw.get("speed_mps", 0.0) or 0.0), fuel_counter=raw.get("fuel_counter"),
+            fuel_percent=info.fuel_percent if info is not None else None,
+            outside_c=info.outside_temp_c if info is not None else None,
+            oil_percent=info.oil_life_percent if info is not None else None,
+            soc_percent=raw.get("soc_percent"), battery_v=battery if onroad else raw.get("battery_v", battery),
+            tpms=state.tpms, trip=state.trip_report if onroad else None, preview=self._preview, hold=self._hold)
+        try:
+            return self.director.update(frame)
+        except Exception as exc:
+            print(f"cluster screens failed: {exc}", flush=True)
+            return None
 
 
 def run_demo(
@@ -1012,6 +1087,8 @@ def run_demo(
     controller = DualSenseSimulator(controller_index) if input_mode == "gamepad" else None
     random_input = RandomInputSource() if input_mode == "random" else None
     live_source = OpenpilotLiveSource(include_can=live_include_can, timeout_ms=live_timeout_ms) if input_mode == "live" else None
+    screen_inputs = ClusterScreenInputs()
+    started_offroad: bool | None = None
     navi_source = None
     if input_mode == "navi" or navi_overlay_enabled:
         from cluster_navi_source import NaviSimulatorSource
@@ -1491,6 +1568,7 @@ def run_demo(
                     hud_output_gate_param_reader is not None
                     and live_source.onroad_state() is False
                     and hud_output_gate_param_reader.read_mode() == 0
+                    and not hud_output_gate_param_reader.screens_allowed(False)
                 ):
                     print(
                         f"{CLUSTER_HUD_DEBUG_PARAM}=0 and deviceState.started=0; "
@@ -1498,7 +1576,27 @@ def run_demo(
                         flush=True,
                     )
                     break
+                onroad_now = live_source.onroad_state()
+                if started_offroad is None and onroad_now is not None:
+                    started_offroad = onroad_now is False
+                if (
+                    hud_output_gate_param_reader is not None
+                    and started_offroad
+                    and onroad_now is True
+                    and hud_output_gate_param_reader.read_mode() == 0
+                    and usbgpu_startup_expected()
+                ):
+                    # started for an offroad screen: let cluster_autorun hold the USB display idle while the eGPU
+                    # starts, as it does whenever the HUD starts onroad
+                    print("onroad began after an offroad screen; exiting for the eGPU startup wait", flush=True)
+                    break
                 center_clock_text = kst_clock_text_12h() if active_clock_visible else None
+                if renderer.display_layout == CLUSTER_DISPLAY_MODE_LAYOUT3:
+                    profile_stage = time.perf_counter()
+                    renderer.cluster_screen = screen_inputs.update(live_source, state)
+                    profile.add_elapsed("source.cluster_screens", profile_stage)
+                else:
+                    renderer.cluster_screen = None
                 profile.add_samples(live_source.profile_samples())
                 profile.add_elapsed("source.live_update", profile_stage)
             elif input_mode == "navi" and navi_source is not None:

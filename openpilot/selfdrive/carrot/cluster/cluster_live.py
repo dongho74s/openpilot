@@ -158,6 +158,7 @@ LIVE_SERVICES_BASE = (
     "carrotMan",
     "carrotNavi",
     "wideRoadCameraState",
+    "peripheralState",   # the panda's input voltage: the car battery offroad (cluster_screens welcome)
 )
 LIVE_CAN_SERVICES = ("can", "sendcan")
 NAVI_TRAFFIC_LIGHT_HOLD_SECONDS = 10.0
@@ -733,6 +734,29 @@ class OpenpilotLiveSource:
                     alert_type="clusterSelfdriveReboot",
                 )
         return current_alert
+
+    def screen_inputs(self) -> dict:
+        """Raw readings for cluster_screens.Frame that ClusterUiState does not carry: gear P, door, the fuel-used
+        counter, battery SOC (carState, onroad) and the panda's input voltage (peripheralState, also offroad)."""
+        out: dict = {}
+        if self._service_alive("carState"):
+            cs = self._service_data("carState")
+            gear = str(safe_get(cs, "gearShifter", "") or "")
+            out["park"] = gear == "park"
+            out["door_open"] = bool(safe_get(cs, "doorOpen", False))
+            out["speed_mps"] = finite_float(safe_get(cs, "vEgo", 0.0)) or 0.0
+            care = safe_get(cs, "vehicleCare", None)
+            if care is not None:
+                if bool(safe_get(care, "engineValid", False)):
+                    counter = safe_get(care, "fuelUsedCounter", None)
+                    out["fuel_counter"] = int(counter) if counter is not None else None
+                if bool(safe_get(care, "batterySocValid", False)):
+                    out["soc_percent"] = safe_optional_float(care, "batterySocPercent")
+        if self._service_alive("peripheralState"):
+            millivolts = safe_optional_float(self._service_data("peripheralState"), "voltage")
+            if millivolts is not None and 5000.0 < millivolts < 20000.0:
+                out["battery_v"] = millivolts / 1000.0
+        return out
 
     def onroad_state(self) -> bool | None:
         if not self._service_alive("deviceState"):

@@ -82,6 +82,7 @@ from cluster_config import (
 )
 from cluster_layout2_draw import Layout2DrawMixin, release_cluster_glyphs
 from cluster_layout3_draw import Layout3DrawMixin
+from cluster_screens_draw import ScreensDrawMixin
 from cluster_models import (
     ClusterAlert,
     ClusterUiState,
@@ -1155,7 +1156,7 @@ def format_duration_ms(value: int | None) -> str:
     return f"{minutes:02d}:{seconds:02d}"
 
 
-class ClusterUiRenderer(Layout3DrawMixin, Layout2DrawMixin):
+class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
     # Class defaults also keep lightweight object.__new__ render probes on the
     # original Korean/metric presentation without running the GPU-heavy init.
     language = CLUSTER_LANGUAGE_KO

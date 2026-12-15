@@ -149,10 +149,30 @@ def _read_display_off(params: Params) -> bool:
         return False
 
 
+_SCREEN_GATE = None
+
+
+def _screens_allowed(params: Params, onroad: bool) -> bool:
+    """Layout 3's welcome (a door opened offroad), drive summary or a preview keeps the HUD on offroad."""
+    global _SCREEN_GATE
+    try:
+        _ensure_cluster_paths()
+        from cluster_config import cluster_display_layout
+        from cluster_screens import ScreenGate
+        if _SCREEN_GATE is None:
+            _SCREEN_GATE = ScreenGate()
+        layout = cluster_display_layout(int(params.get_int(DISPLAY_MODE_PARAM)))
+        return _SCREEN_GATE.allowed(params, layout, onroad)
+    except Exception as exc:
+        print(f"[cluster_autorun] cluster screens gate failed: {exc}", flush=True)
+        return False
+
+
 def _hud_output_allowed(params: Params) -> bool:
     if _read_display_off(params):
         return False
-    return _read_hud_debug_mode(params) >= 1 or _read_is_onroad(params)
+    onroad = _read_is_onroad(params)
+    return _read_hud_debug_mode(params) >= 1 or onroad or _screens_allowed(params, onroad)
 
 
 def _hud_output_off_reason(params: Params) -> str:
@@ -637,7 +657,10 @@ def main() -> None:
                 return
             continue
 
-        _wait_for_usbgpu_startup(params)
+        if _read_is_onroad(params):
+            # offroad (a welcome or summary screen) modeld is not running, so there is no eGPU startup to wait for
+            # (cluster main exits once onroad starts if an eGPU is expected, so this wait runs then)
+            _wait_for_usbgpu_startup(params)
 
         if load_wifi_config() is not None:
             print("[cluster_autorun] discovering registered S3 Wi-Fi HUD", flush=True)
