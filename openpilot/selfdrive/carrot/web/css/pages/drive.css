@@ -1069,10 +1069,15 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
 /* Feature toggles change the car, not the view: keep them out of replay,
    where a tap would otherwise flip a live setting while watching a record. */
 .carrot-stage.is-replay .carrot-stage__controlBtn--feature { display: none; }
+.carrot-stage__controlBtn--feature {
+  border-color: rgba(255, 255, 255, 0.9);
+  background: #ffffff;
+  color: #111111;
+}
 .carrot-stage__controlBtn--feature.is-active {
-  border-color: color-mix(in srgb, var(--md-primary) 72%, rgba(255, 255, 255, 0.22));
-  background: color-mix(in srgb, var(--md-primary) 18%, var(--md-surface-cont-h));
-  color: var(--md-primary);
+  border-color: #ff7a00;
+  background: #ff7a00;
+  color: #111111;
 }
 .carrot-stage__controlBtn--sound { order: 1; }
 .carrot-stage__controlBtn--display { order: 2; }
