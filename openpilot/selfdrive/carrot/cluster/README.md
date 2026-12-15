@@ -277,8 +277,9 @@ hardware path.
 `--usb-h264-orientation landscape` tests direct 1920x462 output, while
 `--usb-h264-align 16` deliberately tests macroblock-aligned output such as
 1920x464. When `--fps` is omitted, non-live H264 USB runs use
-`--usb-h264-fps 30` as the render cap. Device live USB output fixes rendering,
-encoding and the TURZX controller to 10 FPS, or 5 FPS while eGPU is active.
+`--usb-h264-fps 30` as the render cap. Device live USB output uses
+`ClusterHudFps` (5–60 FPS, default 10) for rendering, encoding and the
+TURZX controller. An active eGPU limits direct USB output to 5 FPS.
 Diagnostic non-live runs still accept explicit FPS overrides. H264 chunks are no-ACK by
 default like JPEG frame uploads; use
 `--usb-h264-wait-ack` for strict response diagnostics, or
@@ -369,10 +370,11 @@ Keep `--usb-h264-input-format nv12` for native hardware testing. Direct RGB
 USERPTR diagnostics were removed after measured device tests showed corrupted
 output across direct and hidden 32-bit RGB variants.
 
-Manager autostart uses 10 FPS, or 5 FPS while eGPU is active. Device live USB
-output ignores legacy FPS settings and environment overrides. The live loop
-checks eGPU activity each second; JPEG/PNG update in place, while H264 restarts
-to keep encoder timing, SPS timing and automatic bitrate consistent.
+Manager autostart reads the Carrot Web rate for direct USB output and ignores
+legacy FPS settings and environment overrides. The live loop checks the rate
+and eGPU activity each second. JPEG/PNG update in place. H264 restarts on a
+rate change to keep encoder timing, SPS timing and automatic bitrate consistent.
+A registered S3 Wi-Fi display uses its own rate.
 `ClusterHudDebug` controls the autorun output gate: `0` starts external HUD
 rendering only while openpilot is onroad, and `1`, `2`, and `3` keep the
 always-on debug behavior after power-up. In live input only, `2` also keeps the
@@ -514,7 +516,7 @@ the drive, lavender `vNAVI` appears in the same status slot instead. This
 availability status never follows `activeCarrot`, because vehicle-CAN speed
 candidates also change that control state. The center clock, EV indicator, and
 fuel/DEF gauges are unchanged.
-Device live USB output uses the fixed 10/5 FPS policy described above. Desktop
+Device live USB output uses the `ClusterHudFps` policy described above. Desktop
 and non-live diagnostic runs retain explicit `--fps`; without it non-live H264
 uses `--usb-h264-fps`. These diagnostic overrides do not change device live USB output.
 

@@ -308,11 +308,10 @@ class ClusterClockVisibilityParamReader:
 
 
 class ClusterUsbFpsReader:
-    """HUD frame rate, read each poll. With fps_param the Carrot Web setting ClusterHudFps (5-30) replaces normal_fps;
-    while the eGPU is active the rate stays at egpu_max_fps or below (it shares C4's USB link)."""
+    """Poll ClusterHudFps for direct USB output. The eGPU shares C4's USB link and caps the rate while active."""
     FPS_PARAM = "ClusterHudFps"
     MIN_FPS = 5
-    MAX_FPS = 30
+    MAX_FPS = 60
 
     def __init__(self, normal_fps: float = 10.0, *, egpu_max_fps: float = 5.0, fps_param: bool = False) -> None:
         self.normal_fps = normal_fps
@@ -2106,7 +2105,8 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Target refresh rate. Use 0 for uncapped/as-fast-as-possible. "
-            "Live USB output on devices is fixed at 10 FPS, or 5 FPS with eGPU."
+            f"Live USB output on devices uses ClusterHudFps ({ClusterUsbFpsReader.MIN_FPS}-{ClusterUsbFpsReader.MAX_FPS} FPS, "
+            "default 10), capped at 5 FPS with eGPU."
         ),
     )
     parser.add_argument(
@@ -2652,7 +2652,7 @@ def resolve_usb_output_rate(args: argparse.Namespace):
     if TICI and args.input == "live" and usb_output_enabled:
         usb_fps_reader = ClusterUsbFpsReader(fps_param=True)
         target_fps = usb_fps_reader.read()
-        fps_source = "fixed USB policy"
+        fps_source = ClusterUsbFpsReader.FPS_PARAM
     elif usb_output_enabled and args.usb_codec == "h264" and not args.fps_from_cli:
         target_fps = float(args.usb_h264_fps)
         fps_source = "--usb-h264-fps"
