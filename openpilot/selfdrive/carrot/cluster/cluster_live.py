@@ -22,8 +22,9 @@ from cluster_models import (
     NaviGuidanceImage,
     NaviTrafficLightInfo,
 )
-from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit
+from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit, safety_sign_ahead
 from cluster_navi_source import NaviIpcMediaSource
+from cluster_phone_media import PhoneMediaReader
 from cluster_route_replay import RouteLogParser, finite_float, frame_to_state, safe_get, safe_optional_float
 from cluster_utils import clamp
 
@@ -198,6 +199,7 @@ class OpenpilotLiveSource:
         self._energy_gauge_label = "fuel"
         self._max_lateral_accel = DEFAULT_MAX_LATERAL_ACCEL
         self._next_debug_param_read_t = 0.0
+        self._phone_media_reader = PhoneMediaReader()
         self._custom_steer_ratio: float | None = None
         self._steer_actuator_delay_param_s: float | None = None
         self._cached_live_debug: LiveDebugInfo | None = None
@@ -371,7 +373,7 @@ class OpenpilotLiveSource:
             state = frame_to_state(frame)
             self._profile_add("source.live.frame_to_state", profile_stage)
 
-            self.last_state = self._with_live_hud_state(self._with_debug_state(state))
+            self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
             self.frames += 1
             return self.last_state
 
@@ -379,7 +381,7 @@ class OpenpilotLiveSource:
         state = self._standby_state
         self._profile_add("source.live.standby_state", profile_stage)
 
-        self.last_state = self._with_live_hud_state(self._with_debug_state(state))
+        self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
         return self.last_state
 
     def _read_gm_camera_objects(self) -> None:
@@ -506,6 +508,9 @@ class OpenpilotLiveSource:
             external_navigation_active=carrot_man_fresh and bool(safe_get(carrot_man, "externalNavigationActive", False)),
         )
 
+        safety_sign_type, safety_sign_distance_m, safety_sign_limit_kph = (
+            safety_sign_ahead(carrot_man) if carrot_man_fresh else (None, None, None)
+        )
         speed_limit_kph, speed_limit_source = resolve_navi_speed_limit(
             state.speed_limit_kph,
             state.speed_limit_source,
@@ -560,6 +565,9 @@ class OpenpilotLiveSource:
             vehicle_navi_available=vehicle_navi_available,
             speed_limit_kph=speed_limit_kph,
             speed_limit_source=speed_limit_source,
+            safety_sign_type=safety_sign_type,
+            safety_sign_distance_m=safety_sign_distance_m,
+            safety_sign_limit_kph=safety_sign_limit_kph,
             navi_live=navi_live,
             navi_dashboard=navi_dashboard,
             steering_output=steering_output,
@@ -693,6 +701,17 @@ class OpenpilotLiveSource:
             normalized = ((lightness + 16.0) / 116.0) ** 3.0
         brightness = 30.0 + clamp(normalized, 0.0, 1.0) * 70.0
         return int(round(clamp(brightness, 0.0, 100.0)))
+
+    def _with_phone_media(self, state: ClusterUiState) -> ClusterUiState:
+        # Layout 3's music panel; the reader is bounded and cached, and a missing
+        # phone-media file just means no panel.
+        try:
+            media = self._phone_media_reader.read()
+        except Exception:
+            media = None
+        if media == state.phone_media:
+            return state
+        return replace(state, phone_media=media)
 
     def close(self) -> None:
         if self._carrot_navi_media is not None:

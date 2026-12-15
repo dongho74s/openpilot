@@ -41,6 +41,7 @@ from cluster_config import (
     BLUE_SOFT,
     CLUSTER_LAYOUT_3PANEL,
     CLUSTER_LAYOUT_3PANEL_MAP,
+    CLUSTER_LAYOUT_LAYOUT3,
     CLUSTER_PANEL_LAYOUT_DRIVING_LEFT,
     CLUSTER_PANEL_LAYOUT_DRIVING_RIGHT,
     CLUSTER_RADAR_INFO_ALL_SPEED,
@@ -83,6 +84,7 @@ from cluster_config import (
     normalize_cluster_theme_mode,
 )
 from cluster_layout2_draw import Layout2DrawMixin
+from cluster_layout3_draw import Layout3DrawMixin
 from cluster_models import (
     ClusterAlert,
     ClusterUiState,
@@ -1341,7 +1343,48 @@ class Ev6Weather:
 
 EV6_WEATHER = Ev6Weather()
 
-class ClusterUiRenderer(Layout2DrawMixin):
+
+def decode_phone_media_art_base64(value: str) -> bytes:
+    payload = value.split(",", 1)[1] if "," in value[:96] else value
+    compact = "".join(payload.split())
+    if not compact:
+        return b""
+    compact += "=" * (-len(compact) % 4)
+    return base64.b64decode(compact, altchars=b"-_", validate=True)
+
+
+def phone_media_image_extensions(data: bytes, mime: str) -> tuple[str, ...]:
+    detected = ""
+    if data.startswith(b"\xff\xd8\xff"):
+        detected = ".jpg"
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        detected = ".png"
+    elif data.startswith((b"GIF87a", b"GIF89a")):
+        detected = ".gif"
+    elif data.startswith(b"BM"):
+        detected = ".bmp"
+    elif len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        detected = ".webp"
+    mime_lower = mime.lower()
+    mime_extension = ""
+    if "jpeg" in mime_lower or "jpg" in mime_lower:
+        mime_extension = ".jpg"
+    elif "png" in mime_lower:
+        mime_extension = ".png"
+    elif "webp" in mime_lower:
+        mime_extension = ".webp"
+    elif "gif" in mime_lower:
+        mime_extension = ".gif"
+    elif "bmp" in mime_lower:
+        mime_extension = ".bmp"
+    extensions: list[str] = []
+    for extension in (detected, mime_extension, ".png", ".jpg"):
+        if extension and extension not in extensions:
+            extensions.append(extension)
+    return tuple(extensions)
+
+
+class ClusterUiRenderer(Layout3DrawMixin, Layout2DrawMixin):
     # Class defaults also keep lightweight object.__new__ render probes on the
     # original Korean/metric presentation without running the GPU-heavy init.
     language = CLUSTER_LANGUAGE_KO
@@ -1522,6 +1565,88 @@ class ClusterUiRenderer(Layout2DrawMixin):
 
     def _layout2_active(self) -> bool:
         return self._screen_layout() in (CLUSTER_LAYOUT_3PANEL, CLUSTER_LAYOUT_3PANEL_MAP)
+
+    def _layout3_active(self) -> bool:
+        return self._screen_layout() == CLUSTER_LAYOUT_LAYOUT3
+
+    @staticmethod
+    def _is_image_valid(image) -> bool:
+        if image is None:
+            return False
+        validator = getattr(rl, "is_image_valid", None)
+        if validator is not None:
+            try:
+                return bool(validator(image))
+            except Exception:
+                return False
+        return int(getattr(image, "width", 0) or 0) > 0 and int(getattr(image, "height", 0) or 0) > 0 and getattr(image, "data", None) is not None
+
+    @staticmethod
+    def _is_texture_valid(texture) -> bool:
+        if texture is None:
+            return False
+        validator = getattr(rl, "is_texture_valid", None)
+        if validator is not None:
+            try:
+                return bool(validator(texture))
+            except Exception:
+                return False
+        return int(getattr(texture, "id", 0) or 0) > 0
+
+    def _load_phone_media_art_image(self, image_bytes: bytes, art_mime: str):
+        for extension in phone_media_image_extensions(image_bytes, art_mime):
+            try:
+                image = rl.load_image_from_memory(extension, image_bytes, len(image_bytes))
+            except Exception:
+                continue
+            if self._is_image_valid(image):
+                return image, None
+        try:
+            from io import BytesIO
+
+            from PIL import Image as PillowImage
+
+            with PillowImage.open(BytesIO(image_bytes)) as source:
+                source.load()
+                converted = source.convert("RGBA")
+                converted.thumbnail((1024, 1024))
+                png_buffer = BytesIO()
+                converted.save(png_buffer, format="PNG")
+            png_bytes = png_buffer.getvalue()
+            image = rl.load_image_from_memory(".png", png_bytes, len(png_bytes))
+            if self._is_image_valid(image):
+                return image, None
+            return None, RuntimeError("Pillow conversion succeeded but raylib PNG decode failed")
+        except Exception as exc:
+            return None, exc
+
+    @staticmethod
+    def _apply_rounded_image_alpha(image, radius_px: int) -> None:
+        if radius_px <= 0 or image.width <= 0 or image.height <= 0:
+            return
+        if image.format != rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8:
+            rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+        width = int(image.width)
+        height = int(image.height)
+        radius = float(min(radius_px, width // 2, height // 2))
+        if radius <= 0.0:
+            return
+        data = rl.ffi.cast("unsigned char *", image.data)
+        corner_centers = (
+            (radius - 0.5, radius - 0.5, 0, 0),
+            (width - radius - 0.5, radius - 0.5, width - radius, 0),
+            (radius - 0.5, height - radius - 0.5, 0, height - radius),
+            (width - radius - 0.5, height - radius - 0.5, width - radius, height - radius),
+        )
+        radius_sq = radius * radius
+        for center_x, center_y, start_x, start_y in corner_centers:
+            for y in range(int(start_y), int(start_y + radius)):
+                for x in range(int(start_x), int(start_x + radius)):
+                    dx = float(x) - center_x
+                    dy = float(y) - center_y
+                    if dx * dx + dy * dy <= radius_sq:
+                        continue
+                    data[(y * width + x) * 4 + 3] = 0
 
     def _ambient_font(self, weight: str):
         """The font layout 2 falls back to when its own Pretendard file is missing: the Korean font first so
@@ -1759,6 +1884,7 @@ class ClusterUiRenderer(Layout2DrawMixin):
                     self._window_open = False
 
     def _close_resources(self) -> None:
+        self._close_layout3_resources()
         self._close_layout2_resources()
         self._system_stats.close()
         if not self._window_open:
@@ -2043,6 +2169,12 @@ class ClusterUiRenderer(Layout2DrawMixin):
                 signal_lights = self._turn_signal_lights(state)
             self._frame_signal_lights = signal_lights
             self._frame_brake_lit = bool(state.brake_pressed)
+            if self._layout3_active():
+                # Layout 3 (screen mode 10) draws its own alert banner too; park/reverse keep priority.
+                profile_stage = self._profile_start()
+                self._draw_layout3(state)
+                self._profile_add("render.layout3", profile_stage)
+                return
             if self._layout2_active():
                 # Layout 2 draws its own alert banner (cluster_layout2_draw._l2_alert); the common alert overlay
                 # below is skipped for it, as in the upstream renderer. Park/reverse keep priority over layout 2.

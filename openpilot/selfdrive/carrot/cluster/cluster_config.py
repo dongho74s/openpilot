@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+
+KST_OFFSET_SECONDS = 9 * 60 * 60
 from dataclasses import dataclass
 
 DESIGN_WIDTH = 1920
@@ -85,12 +87,14 @@ CLUSTER_SCREEN_MODE_NAVI = 6
 CLUSTER_SCREEN_MODE_NAV_MODEL = 7
 CLUSTER_SCREEN_MODE_LAYOUT2_MAP = 8  # 3-panel + nav map
 CLUSTER_SCREEN_MODE_LAYOUT2 = 9  # 3-panel without the nav map (the old display mode 2)
+CLUSTER_SCREEN_MODE_LAYOUT3 = 10  # Hyuk's Navdy-style layout 3 (cluster_layout3.py): speed left, road scene centre, music right
 CLUSTER_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
 # Screen mode is the only layout selector. The 3-panel screens (8, 9) draw the
 # cluster_layout2.py rendering; every other screen mode draws the current layout.
 CLUSTER_LAYOUT_CURRENT = 1
 CLUSTER_LAYOUT_3PANEL = 2
 CLUSTER_LAYOUT_3PANEL_MAP = 3  # 3-panel with the Carrot Navi map in its card while navigating
+CLUSTER_LAYOUT_LAYOUT3 = 4  # layout 3 (screen mode 10)
 # Retired ClusterHudDisplayMode (0 off, 1 current, 2 3-panel, 3 3-panel+map, 4-6 empty shells = current).
 # It is no longer a setting; the param is read once at startup to migrate old devices
 # (migrate_legacy_display_mode) and then reset to 1 so the migration never runs twice.
@@ -155,6 +159,8 @@ def cluster_screen_layout(screen_mode: object) -> int:
         return CLUSTER_LAYOUT_3PANEL
     if mode == CLUSTER_SCREEN_MODE_LAYOUT2_MAP:
         return CLUSTER_LAYOUT_3PANEL_MAP
+    if mode == CLUSTER_SCREEN_MODE_LAYOUT3:
+        return CLUSTER_LAYOUT_LAYOUT3
     return CLUSTER_LAYOUT_CURRENT
 
 
@@ -535,6 +541,10 @@ def normalize_cluster_screen_mode(value: object) -> int:
             "3panel": CLUSTER_SCREEN_MODE_LAYOUT2,
             "3-panel": CLUSTER_SCREEN_MODE_LAYOUT2,
             "3_panel": CLUSTER_SCREEN_MODE_LAYOUT2,
+            "layout3": CLUSTER_SCREEN_MODE_LAYOUT3,
+            "layout-3": CLUSTER_SCREEN_MODE_LAYOUT3,
+            "layout_3": CLUSTER_SCREEN_MODE_LAYOUT3,
+            "navdy": CLUSTER_SCREEN_MODE_LAYOUT3,
         }
         if normalized in aliases:
             return aliases[normalized]
@@ -558,6 +568,7 @@ def normalize_cluster_screen_mode(value: object) -> int:
         CLUSTER_SCREEN_MODE_NAV_MODEL,
         CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
         CLUSTER_SCREEN_MODE_LAYOUT2,
+        CLUSTER_SCREEN_MODE_LAYOUT3,
     ):
         return mode
     return CLUSTER_SCREEN_MODE_DEFAULT
@@ -641,6 +652,19 @@ def normalize_cluster_radar_source_color_mode(value: object) -> int:
     if mode == CLUSTER_RADAR_SOURCE_COLOR_BY_SOURCE:
         return CLUSTER_RADAR_SOURCE_COLOR_BY_SOURCE
     return CLUSTER_RADAR_SOURCE_COLOR_DEFAULT
+
+
+
+def kst_time_tuple(now: float | None = None) -> time.struct_time:
+    timestamp = time.time() if now is None else float(now)
+    return time.gmtime(timestamp + KST_OFFSET_SECONDS)
+
+
+def kst_clock_text_12h(*, include_seconds: bool = False, now: float | None = None) -> str:
+    local_time = kst_time_tuple(now)
+    hour = local_time.tm_hour % 12 or 12
+    seconds = f":{local_time.tm_sec:02d}" if include_seconds else ""
+    return f"{hour}:{local_time.tm_min:02d}{seconds}"
 
 
 def current_cluster_theme(mode: object = "auto", now: float | None = None) -> ClusterTheme:

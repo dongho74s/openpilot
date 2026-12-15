@@ -1,4 +1,4 @@
-"""HUD layout 3 (ClusterHudDisplayMode 3): the custom cluster v13.2 design."""
+"""HUD layout 3 (screen mode 10): the custom cluster v13.2 design."""
 import math
 import os
 import sys
@@ -13,7 +13,7 @@ sys.path.insert(0, str(CARROT_DIR / "cluster"))
 
 import cluster_layout2 as L2
 import cluster_layout3 as L3
-from cluster_config import CLUSTER_DISPLAY_MODE_LAYOUT3, cluster_display_layout
+from cluster_config import CLUSTER_LAYOUT_LAYOUT3, CLUSTER_SCREEN_MODE_LAYOUT3, cluster_screen_layout
 from cluster_models import ClusterAlert, DetectedVehicle, HudRouteGuidance, HudVehicleInfo, PhoneMediaInfo, SimulatorInput
 from cluster_navi import safety_sign_ahead
 from cluster_simulator import ClusterSimulator
@@ -29,9 +29,9 @@ def base_state(**changes):
   return replace(ClusterSimulator().update(SimulatorInput(), 0.05), **quiet)
 
 
-def test_display_mode_3_is_layout_3():
-  assert CLUSTER_DISPLAY_MODE_LAYOUT3 == 3
-  assert cluster_display_layout(3) == CLUSTER_DISPLAY_MODE_LAYOUT3
+def test_screen_mode_10_is_layout_3():
+  assert CLUSTER_SCREEN_MODE_LAYOUT3 == 10
+  assert cluster_screen_layout(10) == CLUSTER_LAYOUT_LAYOUT3
 
 
 def sign_state(kind, distance=445, limit=None, **changes):
@@ -449,11 +449,10 @@ def test_layout3_font_files_exist():
     assert (D3.WANTED_DIR / name).is_file(), name
 
 
-def test_render_uses_layout3_for_display_mode_3(renderer_class):
+def test_render_uses_layout3_for_screen_mode_10(renderer_class):
   from cluster_config import CLUSTER_SCREEN_MODE_DEBUG, CLUSTER_SCREEN_MODE_DEFAULT
   renderer = object.__new__(renderer_class)
-  renderer.screen_mode = CLUSTER_SCREEN_MODE_DEFAULT
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   calls = []
   renderer._turn_signal_lights = lambda state: (False, False)
   renderer._profile_start = lambda: 0.0
@@ -492,7 +491,7 @@ def test_layout3_alert_banner_is_large_and_soft_edged(renderer_class):
   from PIL import Image
   state = base_state(alert=ClusterAlert("핸들을 잡아 주세요", "운전자 주시가 필요합니다", size=1, status=1))
   renderer = renderer_class()
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
   try:
@@ -516,47 +515,8 @@ def test_layout3_alert_banner_is_large_and_soft_edged(renderer_class):
 
 
 @pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
-def test_layout3_frames_are_supersampled_for_smooth_edges(renderer_class, monkeypatch):
-  """User, 2026-12-12: anti-alias the whole screen. Layouts 2 and 3 draw at twice the panel's size and resolve down,
-  so the speed sign's ring (an aliased raylib circle) gets blended edge pixels, and nothing moves or changes size."""
-  import io
-  import cluster_renderer as CR
-  import numpy as np
-  from PIL import Image
-  state = sign_state(1, 300, 60)
-
-  def frame(factor):
-    monkeypatch.setattr(CR, "CLUSTER_LAYOUT2_SUPERSAMPLE", factor)
-    renderer = renderer_class()
-    renderer.set_display_layout(3)
-    clock = [0.0]
-    renderer._l2_now = lambda: clock[0]
-    try:
-      renderer.open(hidden=True)
-      assert renderer._frame_supersample() == factor
-      for _ in range(10):
-        clock[0] += 0.05
-        png = renderer.render_to_png_bytes(state)
-      assert renderer._render_scale == 1.0, "the scale goes back after the frame"
-    finally:
-      renderer.close()
-    return np.asarray(Image.open(io.BytesIO(png)).convert("RGB"), dtype=np.int16)
-
-  plain, smooth = frame(1), frame(2)
-  assert plain.shape == smooth.shape == (480, 1920, 3)
-  assert np.abs(plain - smooth).mean() < 2.0, "the same picture, only the edges differ"
-
-  def ring_edge(img):
-    """Pixels part way between the ring's red and the dark background, left of the scene."""
-    r, g, b = img[:, :700, 0], img[:, :700, 1], img[:, :700, 2]
-    return int(((r > 40) & (r < 180) & (g < 50) & (b < 90) & (r > 2 * g)).sum())
-  assert ring_edge(smooth) > 2 * ring_edge(plain) + 20, (ring_edge(plain), ring_edge(smooth))
-
-
-@pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
-@pytest.mark.parametrize("layout", [2, 3])
-@pytest.mark.parametrize("factor", [1, 2])
-def test_layouts_2_and_3_reach_the_panel_as_drawn_in_the_day_theme(renderer_class, monkeypatch, layout, factor):
+@pytest.mark.parametrize("layout", [9, 10])
+def test_layouts_2_and_3_reach_the_panel_as_drawn_in_the_day_theme(renderer_class, layout):
   """User, 2026-12-12 noon drive: grey haze behind the album art and around the ego car and road. The frame's alpha
   was left under 255 where translucent glows and shadows were drawn, and the portrait upload (the frame the encoder
   gets) draws it over the theme's background, the day theme's white. The frame must be opaque, so the panel shows
@@ -565,10 +525,9 @@ def test_layouts_2_and_3_reach_the_panel_as_drawn_in_the_day_theme(renderer_clas
   import cluster_renderer as CR
   import numpy as np
   from PIL import Image
-  monkeypatch.setattr(CR, "CLUSTER_LAYOUT2_SUPERSAMPLE", factor)
   guide = HudRouteGuidance(130, 2, "국제대로", 38900, 2820, "navdy", turn_type=13)
   renderer = renderer_class(theme_mode="light")
-  renderer.set_display_layout(layout)
+  renderer.screen_mode = layout
   assert not renderer._current_theme().is_dark
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
@@ -595,11 +554,12 @@ def test_layouts_2_and_3_reach_the_panel_as_drawn_in_the_day_theme(renderer_clas
   assert diff <= 6, f"the panel's frame differs from the drawn one by up to {diff}"
 
 
-def test_only_layouts_2_and_3_are_supersampled(renderer_class):
-  renderer = renderer_class()
-  for layout, factor in ((1, 1), (2, 2), (3, 2)):
-    renderer.set_display_layout(layout)
-    assert renderer._frame_supersample() == factor, layout
+def test_layout3_is_screen_mode_10_only(renderer_class):
+  # No frame supersampling in this tree (Hyuk's 2x target was not ported: GPU memory).
+  renderer = object.__new__(renderer_class)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
+  assert renderer._layout3_active()
+  assert not renderer._layout2_active()
 
 
 @pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
@@ -608,7 +568,7 @@ def test_layout3_draws_the_lead_without_its_distance(renderer_class):
   lead = DetectedVehicle("L1", 23.8, 0.94, source="radarState", primary=True, absolute_speed_kph=33.6, radar_track_id=39)
   state = base_state(speed_kph=40, display_speed_kph=40, detected_vehicles=(lead,))
   renderer = renderer_class()
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
   texts = []
@@ -638,7 +598,7 @@ def test_layout3_turn_pill_fits_its_text_and_scrolls_a_long_road(renderer_class)
   mid = replace(road, main_text="청라커낼로329번길")
   long_road = replace(road, main_text="서울외곽순환고속도로 판교 방향 일산 방면 연결로")
   renderer = renderer_class()
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
   texts = []
@@ -693,7 +653,7 @@ def test_layout3_draws_the_shift_light_from_the_engine_rpm(renderer_class):
   import io
   from PIL import Image
   renderer = renderer_class()
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
 
@@ -742,7 +702,7 @@ def test_layout3_alert_keeps_its_gap_under_the_turn_pill_and_hides_the_shift_lig
   guide = HudRouteGuidance(130, 2, "국제대로", 38900, 2820, "navdy", turn_type=13)
   alert = ClusterAlert("핸들을 잡아 주세요", "운전자 주시가 필요합니다", size=1, status=1)
   renderer = renderer_class()
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
 
@@ -794,7 +754,7 @@ def test_layout3_draws_every_section(renderer_class):
                      phone_media=music, vehicle_info=HudVehicleInfo(outside_temp_c=-3.5),
                      left_signal=True, right_blindspot=True)
   renderer = renderer_class()
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
   try:
@@ -947,7 +907,7 @@ def test_layout3_draws_a_lit_turn_arrow_in_green_and_nothing_while_dark(renderer
   import numpy as np
   from PIL import Image
   renderer = renderer_class()
-  renderer.set_display_layout(3)
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
 

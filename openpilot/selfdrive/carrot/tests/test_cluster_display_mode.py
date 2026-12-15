@@ -21,6 +21,7 @@ from cluster_config import (
   CLUSTER_LAYOUT_3PANEL,
   CLUSTER_LAYOUT_3PANEL_MAP,
   CLUSTER_LAYOUT_CURRENT,
+  CLUSTER_LAYOUT_LAYOUT3,
   CLUSTER_LEGACY_DISPLAY_MODE_PARAM,
   CLUSTER_SCREEN_MODE_DEBUG,
   CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
@@ -28,6 +29,7 @@ from cluster_config import (
   CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
   CLUSTER_SCREEN_MODE_LAYOUT2,
   CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
+  CLUSTER_SCREEN_MODE_LAYOUT3,
   CLUSTER_SCREEN_MODE_NAVI,
   CLUSTER_SCREEN_MODE_PARAM,
   apply_legacy_display_mode_migration,
@@ -71,7 +73,10 @@ def test_legacy_display_mode_is_0_to_6_and_defaults_to_current(value, mode):
 def test_screen_mode_9_is_the_3panel_and_layouts_come_from_screen_mode_only():
   assert normalize_cluster_screen_mode(9) == CLUSTER_SCREEN_MODE_LAYOUT2
   assert normalize_cluster_screen_mode("layout2") == CLUSTER_SCREEN_MODE_LAYOUT2
-  assert normalize_cluster_screen_mode(10) == CLUSTER_SCREEN_MODE_DEFAULT
+  assert normalize_cluster_screen_mode(10) == CLUSTER_SCREEN_MODE_LAYOUT3
+  assert normalize_cluster_screen_mode("layout3") == CLUSTER_SCREEN_MODE_LAYOUT3
+  assert cluster_screen_layout(CLUSTER_SCREEN_MODE_LAYOUT3) == CLUSTER_LAYOUT_LAYOUT3
+  assert normalize_cluster_screen_mode(11) == CLUSTER_SCREEN_MODE_DEFAULT
   assert cluster_screen_layout(CLUSTER_SCREEN_MODE_LAYOUT2) == CLUSTER_LAYOUT_3PANEL
   assert cluster_screen_layout(CLUSTER_SCREEN_MODE_LAYOUT2_MAP) == CLUSTER_LAYOUT_3PANEL_MAP
   for mode in (-1, 0, 1, 2, 3, 4, 5, 6, 7):
@@ -171,7 +176,7 @@ def test_legacy_param_key_stays_registered_but_leaves_the_settings_ui():
   assert CLUSTER_LEGACY_DISPLAY_MODE_PARAM not in json.dumps(catalog)
 
 
-def test_screen_mode_selector_exposes_6_7_8_9():
+def test_screen_mode_selector_exposes_6_7_8_9_10():
   catalog = json.loads((ROOT / "selfdrive" / "carrot_settings.json").read_text(encoding="utf-8"))
   entries = []
 
@@ -187,10 +192,10 @@ def test_screen_mode_selector_exposes_6_7_8_9():
   walk(catalog)
   assert len(entries) == 1
   entry = entries[0]
-  assert (entry["min"], entry["max"], entry["default"], entry["control"]) == (-1, 9, 0, "select")
+  assert (entry["min"], entry["max"], entry["default"], entry["control"]) == (-1, 10, 0, "select")
   for field, lines in (
-    ("descr", ("6: 내비", "7: 내비+모델", "8: 3단+네비지도", "9: 3단(지도 없음)")),
-    ("edescr", ("6: Navigation", "7: Navigation + model", "8: 3-panel + nav map", "9: 3-panel (no map)")),
+    ("descr", ("6: 내비", "7: 내비+모델", "8: 3단+네비지도", "9: 3단(지도 없음)", "10: 레이아웃3")),
+    ("edescr", ("6: Navigation", "7: Navigation + model", "8: 3-panel + nav map", "9: 3-panel (no map)", "10: Layout 3")),
     ("cdescr", ("6: 导航", "7: 导航+模型", "8: 三段+导航地图", "9: 三段(无地图)")),
   ):
     for line in lines:
