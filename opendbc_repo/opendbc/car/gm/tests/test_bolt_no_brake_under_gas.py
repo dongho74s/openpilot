@@ -149,6 +149,19 @@ def test_entering_needs_the_stricter_limits(runtime, monkeypatch, key):
 
 
 @pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
+@pytest.mark.parametrize("phase", range(4))
+def test_a_short_override_between_commands_resets_it(runtime, monkeypatch, key, phase):
+  """Two frames (20 ms) without long control at any phase of the 25 Hz commands: back on pid, -0.35 does not meet the
+  ENTER limit (-0.3), so the brake is kept whichever frames the override hit (Codex review R3: one phase kept 0)."""
+  d = uphill_drive(runtime, monkeypatch, BOLT_CAMERA_LONG[key](runtime), BoltLowSpeedBrake=2)
+  assert all(b == 0 for _, b in d.run(-0.35, 0.4, v=V, pitch=UPHILL))  # in the state since the +0.3 phase
+  d.run(-0.35, frames=phase, v=V, pitch=UPHILL)
+  d.run(-0.35, frames=2, v=V, pitch=UPHILL, long_active=False)
+  after = d.run(-0.35, 0.4, v=V, pitch=UPHILL)
+  assert after and all(b > 0 for _, b in after[1:]), after
+
+
+@pytest.mark.parametrize("key", list(BOLT_CAMERA_LONG))
 def test_a_start_keeps_its_brake(runtime, monkeypatch, key):
   """Only pid: a starting command (re-engaging on a downhill at speed, whose gas input the start clips to 0) keeps the
   brake it had (Codex review R2: (0,24) became (0,0))."""

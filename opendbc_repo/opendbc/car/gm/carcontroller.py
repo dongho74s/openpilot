@@ -553,6 +553,10 @@ class CarController(CarControllerBase):
                                                     (actuators.longControlState != LongCtrlState.pid and
                                                      not hysteresis_starting)):
         self.gas_brake_hysteresis.reset()
+      if not CC.longActive or CS.out.softHoldActive > 0 or actuators.longControlState != LongCtrlState.pid:
+        # every frame, not only on commands: a 20 ms override between two commands must also make the next pid command
+        # meet the ENTER limits again (Codex review 2026-12-15 R3)
+        self.bolt_gas_only = False
       if longitudinal_command_due:
         # GM: softHold
         stopping = actuators.longControlState == LongCtrlState.stopping or CS.out.softHoldActive > 0
