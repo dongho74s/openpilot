@@ -1275,3 +1275,6 @@ def test_hold_sits_beside_the_speed_on_its_baseline(renderer_class):
   amber = (warn[..., 0] > 200) & (warn[..., 1] > 120) & (warn[..., 2] < 60)
   assert green[:, 330:490].sum() > 300 and amber[:, 330:490].sum() > 200
   assert not ((parked[..., 1] > 150) & (parked[..., 0] < 120))[:, 330:490].any()
+  red = (parked[..., 0] > 200) & (parked[..., 1] < 90) & (parked[..., 2] < 90)
+  assert red[:, 330:490].sum() > 200, "the parking-brake lamp is red"
+  assert not (parked[:, 330:490].min(axis=2) > 150).any(), "no white or grey name under it"

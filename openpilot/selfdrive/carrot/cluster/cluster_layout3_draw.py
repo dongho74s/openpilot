@@ -656,7 +656,7 @@ class Layout3DrawMixin:
 
   def _l3_hold(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     """The auto hold beside the speed (L3.hold_badge): the lamp and the time left on one line over a 2-minute bar whose
-    bottom is the speed's baseline; after the hand-off, the parking-brake lamp over its name on that baseline."""
+    bottom is the speed's baseline; after the hand-off, the red parking-brake lamp alone on that baseline."""
     badge, a = view.hold, view.hold_alpha
     if badge is None or a <= 0.0:
       return
@@ -664,12 +664,8 @@ class Layout3DrawMixin:
     x = L3.LEFT_CX + self._l3_measure(speed, 156.0, "regular", -0.04)[0] * 0.5 + L3.HOLD_GAP
     base = _oy(L3.SPEED_CY) + 156.0 * L3_EM_TO_RAYLIB * (L3_ASCENT - 0.5)
     if badge.parked:
-      h = L3.HOLD_PARK_ICON_H
-      w = self._l3_lamp("parkingsign_brakesignal.png", x, base - L3.HOLD_PARK_LABEL * 0.72 - L3.HOLD_PARK_GAP - h, h,
-                        L3.with_alpha(L3.WHITE, a))
-      label_w = self._l3_measure(L3.HOLD_PARK_TEXT, L3.HOLD_PARK_LABEL, "medium")[0]
-      self._l3_text_baseline(L3.HOLD_PARK_TEXT, x + (w - label_w) * 0.5, base, L3.HOLD_PARK_LABEL,
-                             L3.with_alpha(L3.TEXT_MUTED, a), "medium")
+      self._l3_lamp("parkingsign_brakesignal.png", x, base - L3.HOLD_PARK_ICON_H, L3.HOLD_PARK_ICON_H,
+                    L3.with_alpha(L3.HOLD_PARK_RED, a))
       return
     tint = L3.with_alpha(L3.HOLD_AMBER if badge.warn else L3.HOLD_GREEN, a)
     bar_y = base - L3.HOLD_BAR_H

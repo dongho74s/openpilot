@@ -245,8 +245,8 @@ ENGAGE_FADE_S = 0.32
 SIGN_FADE_S = 0.2
 # auto hold beside the speed (carState.autoHoldSession, Traverse; picked 12-16 from mocks): the hold lamp and the time
 # left to GM's usual 2-minute hand-off to the parking brake on one line, over a bar that empties with it, the bar's
-# bottom on the speed's baseline; amber for the last 15 s; for the 4 s after the hand-off, the parking-brake lamp over
-# its name, also on that baseline
+# bottom on the speed's baseline; amber for the last 15 s; for the 4 s after the hand-off, the parking-brake lamp alone
+# in red (asked for 12-16, without its name under it), also on that baseline
 HOLD_LIMIT_S = 120.0       # auto_hold_session.AUTO_HOLD_EPB_EXPECTED_SECONDS
 HOLD_WARN_S = 15.0
 HOLD_FADE_S = 0.2
@@ -256,8 +256,8 @@ HOLD_GAP = 26.0            # after the speed's advance box
 HOLD_ICON_H, HOLD_ICON_GAP = 36.0, 12.0
 HOLD_TEXT = 34.0
 HOLD_BAR_H, HOLD_LINE_GAP = 5.0, 12.0     # the line's baseline sits 12 px above the bar
-HOLD_PARK_ICON_H, HOLD_PARK_LABEL, HOLD_PARK_GAP = 44.0, 18.0, 12.0
-HOLD_PARK_TEXT = "주차 브레이크"
+HOLD_PARK_ICON_H = 44.0
+HOLD_PARK_RED: Color = SHIFT_RED         # the parking-brake lamp's red
 MAX_DT_S = 0.25          # use elapsed frame time, bounded across a stall
 SIGNAL_HOLD_S = 0.7      # bridges the gaps of a flashing turn-signal input
 MARQUEE_GAP = 64.0
