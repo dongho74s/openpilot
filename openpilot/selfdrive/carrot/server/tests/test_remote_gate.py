@@ -134,6 +134,8 @@ def build_app(tmp_path, store):
   app.router.add_post("/api/dashcam/upload", upload_direct)
   app.router.add_post("/api/dashcam/upload/summary", upload_summary)
   app.router.add_get("/ws/compact_state", ws_handler)
+  app.router.add_get("/api/obd/device", ok)
+  app.router.add_post("/api/obd/device/{operation}", ok)
   app.router.add_post("/api/obd/high_beam", ok)
   app.router.add_get("/api/obd/reverse_lamp", ok)
   app.router.add_post("/api/obd/reverse_lamp", ok)
@@ -299,6 +301,9 @@ def test_session_allows_only_listed_routes(tmp_path, monkeypatch):
       for method, path in (("POST", "/api/reboot"), ("GET", "/api/ssh_keys"), ("POST", "/api/ssh_keys"),
                            ("GET", "/download/params_backup.json"), ("GET", "/api/remote_access/status"),
                            ("GET", "/api/dashcam/download/abc--0/rlog"), ("GET", "/api/param_fingerprint"),
+                           ("GET", "/api/obd/device"), ("POST", "/api/obd/device/scan"),
+                           ("POST", "/api/obd/device/register"), ("POST", "/api/obd/device/forget"),
+                           ("POST", "/api/obd/device/reconnect"),
                            ("POST", "/api/setting_profiles/apply"), ("GET", "/api/nope")):
         r = await c.request(method, path, headers=rh({"Origin": ORIGIN}, cookie=token))
         assert r.status == 403, (method, path, r.status)

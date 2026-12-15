@@ -71,7 +71,7 @@ def test_obd_control_stamps_its_status_on_the_monotonic_clock(tmp_path):
   import time
   paths = {k: str(tmp_path / k) for k in ("lit_path", "address_path", "turn_path", "beam_path", "show_path",
                                           "rev_blink_path", "hb_lamp_path")}
-  ctl = oc.ObdControl(params=None, connect=None, candidates=list, status_path=str(tmp_path / "s.json"), **paths)
+  ctl = oc.ObdControl(params=None, connect=None, status_path=str(tmp_path / "s.json"), **paths)
   ctl.state, ctl.turn_side, ctl.flash_lit = "ready", "left", True
   before = time.monotonic()
   ctl._publish()

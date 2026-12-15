@@ -733,9 +733,9 @@
       "groups": [
         {
           "id": "OBD_MASTER",
-          "ko": "전체",
-          "en": "Master switch",
-          "zh": "总开关",
+          "ko": "기기 관리",
+          "en": "Device management",
+          "zh": "设备管理",
           "params": [
             "ObdControl"
           ]

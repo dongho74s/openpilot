@@ -1,0 +1,248 @@
+const text = {
+  ko: {
+    title: "OBD 스캐너", unregistered: "미등록", connected: "연결됨", disconnected: "연결 끊김",
+    standby: "연결 대기", disabled: "제어 꺼짐", releasing: "제어 반환 중", unsupported: "지원 대상 아님",
+    offline: "상태 확인 불가", loading: "확인 중", scan: "주변 스캐너 찾기", reconnect: "재연결",
+    forget: "등록 해제", register: "등록", cancel: "취소", select: "선택",
+    scanning: "주변 스캐너를 찾고 있어요…", checking: "동글 응답을 확인하고 있어요…", removing: "등록을 해제하고 있어요…",
+    intro: "시동을 켜고 P에 둔 뒤, 내 차의 iCar Pro 또는 Vgate 동글을 찾아 등록하세요.",
+    ready: "OBD 기능을 사용할 때 이 스캐너에 자동으로 연결해요.",
+    off: "OBD 제어를 켜면 등록한 스캐너에 자동으로 연결해요.",
+    inUse: "스캐너를 바꾸거나 해제하려면 위의 OBD 제어를 끄고 연결이 끝날 때까지 기다려 주세요.",
+    stationary: "정차 후 주행 보조를 해제해야 기기를 관리할 수 있어요.",
+    car: "트래버스에서만 사용할 수 있어요. 차량 인식 상태를 확인하세요.",
+    found: "검색 결과", compare: "이름이 같아도 동글 주소가 다를 수 있어요. 내 차의 주소를 확인하세요.",
+    empty: "스캐너를 찾지 못했어요. 시동을 켜고 폰의 OBD 앱 연결을 끊은 뒤 다시 검색하세요.",
+    confirm: "이 스캐너를 등록할까요?", replace: "기존 스캐너를 이 기기로 교체할까요?",
+    remove: "등록을 해제하면 자동 연결이 중단돼요. 해제할까요?",
+    registered: "응답을 확인하고 등록했어요.", reconnected: "스캐너 응답을 확인했어요. OBD 기능을 쓸 때 연결을 유지해요.",
+    forgotten: "등록을 해제했어요.", probe: "동글 응답을 확인하지 못했어요. 전원과 다른 앱의 연결을 확인하세요.",
+    expired: "검색 결과가 만료됐어요. 다시 검색하세요.", changed: "등록 정보가 바뀌었어요. 다시 확인하세요.",
+    bluetooth: "당근웹 도구 → 블루투스에서 콤마의 블루투스를 켜고 다시 검색하세요.", busy: "다른 블루투스 작업이 끝나면 다시 시도하세요.",
+    storage: "등록 정보를 저장하지 못했어요.", local: "콤마의 로컬 당근웹에서 관리할 수 있어요.",
+    error: "연결을 확인하고 다시 시도하세요.",
+  },
+  en: {
+    title: "OBD scanner", unregistered: "Not registered", connected: "Connected", disconnected: "Disconnected",
+    standby: "Standby", disabled: "Control off", releasing: "Releasing control", unsupported: "Unsupported",
+    offline: "Unavailable", loading: "Loading", scan: "Find scanners", reconnect: "Reconnect",
+    forget: "Forget", register: "Register", cancel: "Cancel", select: "Select",
+    scanning: "Searching nearby…", checking: "Checking scanner response…", removing: "Removing registration…",
+    intro: "Turn the ignition on and shift to Park. Find your iCar Pro or Vgate adapter.",
+    ready: "Connects to this scanner automatically when an OBD feature needs it.",
+    off: "Turn on OBD control to enable automatic connection.",
+    inUse: "To change or forget the scanner, switch off OBD control above and wait for it to disconnect.",
+    stationary: "Stop and disengage driving assistance to manage devices.", car: "Only available on a recognized Traverse.",
+    found: "Nearby scanners", compare: "Names can match. Check the address belongs to your vehicle.",
+    empty: "No scanners found. Check ignition, disconnect other OBD apps and search again.",
+    confirm: "Register this scanner?", replace: "Replace your current scanner with this one?",
+    remove: "Forget this scanner and stop automatic connections?",
+    registered: "Scanner verified and registered.", reconnected: "Scanner responded. The connection stays open while in use.",
+    forgotten: "Registration removed.", probe: "No valid response. Check power and disconnect other OBD apps.",
+    expired: "Results expired. Search again.", changed: "Registration changed. Check the current scanner.",
+    bluetooth: "Enable Bluetooth under Tools → Bluetooth and try again.", busy: "Bluetooth is busy. Try again shortly.",
+    storage: "Could not save registration.", local: "Manage scanners in the local Carrot web interface.",
+    error: "Check your connection and try again.",
+  },
+  zh: {
+    title: "OBD 扫描仪", unregistered: "未注册", connected: "已连接", disconnected: "已断开",
+    standby: "待连接", disabled: "控制已关闭", releasing: "正在交还控制权", unsupported: "不支持",
+    offline: "状态未知", loading: "加载中", scan: "查找附近的扫描仪", reconnect: "重新连接",
+    forget: "取消注册", register: "注册", cancel: "取消", select: "选择",
+    scanning: "正在搜索附近的设备…", checking: "正在确认扫描仪响应…", removing: "正在取消注册…",
+    intro: "启动车辆并挂入 P 挡，查找本车的 iCar Pro 或 Vgate 适配器。",
+    ready: "使用 OBD 功能时会自动连接此扫描仪。", off: "打开 OBD 控制后会自动连接。",
+    inUse: "若要更换或取消注册，请关闭上方的 OBD 控制并等待连接断开。",
+    stationary: "停车并退出驾驶辅助后才能管理设备。", car: "仅适用于已识别的 Traverse。",
+    found: "附近的扫描仪", compare: "名称可能相同，请核对本车适配器地址。",
+    empty: "未找到扫描仪。请启动车辆，断开其他 OBD 应用并重新搜索。",
+    confirm: "要注册此扫描仪吗？", replace: "要将原扫描仪换成此设备吗？", remove: "取消注册并停止自动连接吗？",
+    registered: "已验证并注册扫描仪。", reconnected: "扫描仪响应正常。使用 OBD 功能时会保持连接。",
+    forgotten: "已取消注册。", probe: "未收到有效响应。请检查电源并断开其他 OBD 应用。",
+    expired: "结果已过期，请重新搜索。", changed: "注册信息已变更，请重新确认。",
+    bluetooth: "请在工具 → 蓝牙中打开蓝牙后重试。", busy: "蓝牙正忙，请稍后再试。",
+    storage: "无法保存注册信息。", local: "请在本地 Carrot 网页管理扫描仪。", error: "请检查连接并重试。",
+  },
+};
+
+async function request(operation, body) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), operation ? 45000 : 5500);
+  try {
+    const response = await fetch("/api/obd/device" + (operation ? "/" + operation : ""), {
+      cache: "no-store", signal: controller.signal,
+      ...(operation ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+    });
+    if (response.status === 403) throw new Error("local");
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || "error");
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function node(tag, className, value) {
+  const el = document.createElement(tag);
+  el.className = className;
+  if (value) el.textContent = value;
+  return el;
+}
+
+export function mountObdDevices(parent, language) {
+  const t = text[language] || text.en;
+  const root = node("section", "obd-device");
+  root.setAttribute("aria-label", t.title);
+  const header = node("div", "obd-device__head");
+  const icon = node("span", "obd-device__icon");
+  icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 11 11-5 5V2l5 5L6 18"/></svg>';
+  const badge = node("span", "obd-device__state", t.loading);
+  badge.setAttribute("role", "status");
+  header.append(icon, node("strong", "", t.title), badge);
+  const panel = node("div", "obd-device__panel");
+  const notice = node("p", "obd-device__notice");
+  notice.setAttribute("role", "status");
+  root.append(header, panel, notice);
+  parent.append(root);
+
+  let status = null, candidates = null, choice = null, busy = "", fetching = false;
+  let generation = 0;
+  const address = () => status?.registered?.address || null;
+
+  function message(key, isError = false) {
+    notice.textContent = key ? (t[key] || t.error) : "";
+    notice.classList.toggle("is-error", isError);
+  }
+
+  function identity(device) {
+    const label = node("span", "obd-device__identity");
+    label.append(node("bdi", "", device.name || t.title), node("code", "", device.address));
+    return label;
+  }
+
+  function button(label, action, style = "") {
+    const el = node("button", "obd-device__button " + style, t[label]);
+    el.type = "button";
+    el.onclick = action;
+    return el;
+  }
+
+  function render() {
+    const state = status?.state || "offline";
+    const device = status?.registered;
+    badge.dataset.state = state;
+    badge.textContent = t[state] || t.offline;
+    panel.replaceChildren();
+    if (!status) return;
+    if (device) panel.append(identity(device));
+    const blocked = !status.supported ? "car" : !status.stationary ? "stationary"
+      : ["connected", "releasing"].includes(state) ? "inUse" : "";
+    if (busy || blocked) {
+      panel.append(node("p", "obd-device__hint", t[busy || blocked]));
+      return;
+    }
+    const actions = node("div", "obd-device__actions");
+    if (choice) {
+      const removing = choice.operation === "forget";
+      panel.append(node("strong", "", t[removing ? "remove" : device ? "replace" : "confirm"]));
+      if (!removing) panel.append(identity(choice.device));
+      actions.append(button("cancel", cancel), button(choice.operation, () => submit(choice.operation, choice.device),
+        removing ? "is-danger" : "is-primary"));
+    } else if (candidates?.length) {
+      panel.append(node("strong", "", t.found), node("p", "obd-device__hint", t.compare));
+      for (const item of candidates) {
+        const row = node("div", "obd-device__result");
+        row.append(identity(item), button("select", () => {
+          choice = { operation: "register", device: item };
+          render();
+        }));
+        panel.append(row);
+      }
+      actions.append(button("cancel", cancel));
+    } else {
+      panel.append(node("p", "obd-device__hint", t[!device ? "intro" : status.enabled ? "ready" : "off"]));
+      actions.append(button("scan", () => submit("scan"), device ? "" : "is-primary"));
+      if (device) {
+        if (status.enabled) actions.append(button("reconnect", () => submit("reconnect"), "is-primary"));
+        actions.append(button("forget", () => {
+          message("");
+          choice = { operation: "forget" };
+          render();
+        }, "is-danger"));
+      }
+    }
+    panel.append(actions);
+  }
+
+  function cancel() {
+    choice = candidates = null;
+    message("");
+    render();
+  }
+
+  async function refresh() {
+    if (fetching || busy || !root.isConnected || document.hidden || !root.getClientRects().length) return;
+    const token = generation;
+    fetching = true;
+    try {
+      const data = await request();
+      if (token !== generation || JSON.stringify(data) === JSON.stringify(status)) return;
+      if (status && (address() !== (data.registered?.address || null) || !data.stationary || !data.supported ||
+          ["connected", "releasing"].includes(data.state))) {
+        choice = candidates = null;
+        message("");
+      }
+      if (!status) message("");
+      status = data;
+      render();
+    } catch (e) {
+      if (token !== generation) return;
+      status = choice = candidates = null;
+      message(e.message, true);
+      render();
+    } finally {
+      fetching = false;
+    }
+  }
+
+  async function submit(operation, device) {
+    if (busy || !status) return;
+    generation++;
+    busy = operation === "scan" ? "scanning" : operation === "forget" ? "removing" : "checking";
+    message("");
+    render();
+    try {
+      const result = await request(operation, { expected: address(), address: device?.address });
+      choice = candidates = null;
+      if (operation === "scan") {
+        candidates = result.devices.filter(item => item.address !== address());
+        if (!candidates.length) message("empty");
+      } else {
+        message({ register: "registered", forget: "forgotten", reconnect: "reconnected" }[operation]);
+        status = { ...status, registered: operation === "register" ? device : operation === "forget" ? null : status.registered,
+          state: operation === "forget" ? "unregistered" : "standby" };
+      }
+    } catch (e) {
+      choice = candidates = null;
+      message(e.message, true);
+    } finally {
+      busy = "";
+      render();
+      await refresh();
+    }
+  }
+
+  // The settings page is cached across tabs. Do no network work while hidden,
+  // and stop polling as soon as a new settings render replaces this panel.
+  function poll() {
+    if (!root.isConnected) return;
+    refresh();
+    setTimeout(poll, 2000);
+  }
+  if (globalThis.__CARROT_BOOTSTRAP__?.remoteAccess) {
+    badge.remove();
+    panel.append(node("p", "obd-device__hint", t.local));
+    return;
+  }
+  requestAnimationFrame(poll);
+}

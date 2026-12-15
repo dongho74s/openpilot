@@ -3537,6 +3537,9 @@ async function renderItems(group, options = {}) {
     }
 
     currentItemContainer.appendChild(el);
+    if (!detailMode && group === "OBD_MASTER" && name === "ObdControl") {
+      settingViewRuntime.mountObdDevices(currentItemContainer, LANG);
+    }
     if (contextPanel) {
       // The setting control and its supplementary information are independent
       // surfaces. Keep the context panel outside the setting card so the DOM

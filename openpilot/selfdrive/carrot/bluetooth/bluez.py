@@ -307,7 +307,7 @@ class Bluez:
     return {'adapters': adapters, 'devices': devices, 'pair': self.pair, 'prompt': self.prompt,
             'visible': self.visible_left()}
 
-  async def scan(self):
+  async def scan(self, duration=30):
     if self.scan_task and not self.scan_task.done():
       return
     path = await self.adapter_path()
@@ -315,7 +315,7 @@ class Bluez:
 
     async def stop():
       try:
-        await asyncio.sleep(30)
+        await asyncio.sleep(duration)
       finally:
         with suppress(Exception):
           await self.call(path, ADAPTER, 'StopDiscovery')

@@ -1,0 +1,78 @@
+.page--setting .obd-device {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  margin: 12px 0 0;
+  padding: 18px;
+  border-radius: var(--set-radius);
+  color: var(--set-ink);
+  background: var(--set-card);
+  box-shadow: var(--set-shadow);
+  font-size: 16px;
+  line-height: 1.4;
+  letter-spacing: -.02em;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.setting-group-card__body > .obd-device {
+  margin: 0;
+  border-top: 1px solid var(--set-line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.setting-items--changed-only .obd-device { display: none; }
+.obd-device__head, .obd-device__result, .obd-device__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.obd-device__icon {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--set-accent);
+  background: var(--md-primary-state-soft);
+}
+.obd-device__icon svg { width: 20px; height: 20px; }
+.obd-device__state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--set-ink2);
+}
+.obd-device__state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.obd-device__state[data-state="connected"] { color: var(--md-success); }
+.obd-device__state:is([data-state="disconnected"], [data-state="offline"]), .obd-device__notice.is-error { color: var(--md-error); }
+.obd-device__state[data-state="standby"] { color: var(--md-warning); }
+.obd-device__panel, .obd-device__identity { display: grid; min-width: 0; gap: 10px; }
+.obd-device__panel:empty, .obd-device__notice:empty { display: none; }
+.obd-device__identity { gap: 3px; font-size: 17px; font-weight: 650; }
+.obd-device__identity code { color: var(--set-ink2); font: 13px/1.45 ui-monospace, monospace; letter-spacing: .02em; }
+.obd-device__hint, .obd-device__notice { margin: 0; color: var(--set-ink2); font-size: 14px; line-height: 1.55; }
+.obd-device__notice { color: var(--md-success); }
+.obd-device__actions { flex-wrap: wrap; margin-top: 4px; }
+.obd-device__result { justify-content: space-between; padding: 12px 0 2px; border-top: 1px solid var(--set-line); }
+.obd-device .obd-device__button {
+  flex: 1 0 auto;
+  min-height: 44px;
+  padding: 10px 12px;
+  background: var(--set-fill);
+  color: var(--set-ink);
+  border: none;
+  border-radius: 13px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.obd-device__result .obd-device__button { flex-grow: 0; min-width: 64px; }
+.obd-device__button.is-primary { background: var(--set-accent); color: var(--md-on-primary); }
+.obd-device__button.is-danger { color: var(--md-error); }
+.obd-device__button:active { opacity: .75; }
+.obd-device__button:focus-visible { outline: 2px solid var(--set-accent); outline-offset: 2px; }

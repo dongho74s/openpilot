@@ -1,0 +1,215 @@
+"""Local, stationary-only registration of a classic Bluetooth OBD adapter."""
+import asyncio
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+from aiohttp import web
+
+from openpilot.selfdrive.carrot import obd_control as oc
+from openpilot.selfdrive.carrot.bluetooth.model import atomic_json, read_json
+
+from . import bluetooth
+
+FAMILY = re.compile(r"(?<![a-z])(?:v-?link|icar|vgate)", re.I)
+SCAN_SECONDS = 8
+RESULT_TTL = 90
+
+
+@dataclass
+class Discovery:
+  devices: dict[str, str] = field(default_factory=dict)
+  expires: float = 0
+  legacy_address: str = ""
+  legacy_name: str = ""
+  lookup_after: float = 0
+
+
+DISCOVERY = web.AppKey("obd_discovery", Discovery)
+
+
+class Rejected(Exception):
+  pass
+
+
+def candidate(device):
+  mac = str(device.get("address", "")).upper()
+  name = str(device.get("name") or "").strip()[:64]
+  # IOS-Vlink advertises the BLE side of the same dongle. A remembered BlueZ
+  # object without a discovery signal is not evidence of a nearby adapter.
+  if (oc.ADDRESS.fullmatch(mac) and FAMILY.search(name) and not name.upper().startswith("IOS")
+      and not device.get("phone") and type(device.get("rssi")) is int):
+    return mac, name
+  return None
+
+
+def context(params):
+  bt = bluetooth.runtime()
+  supported = stationary = enabled = False
+  if params is not None:
+    model = params.get("CarName")
+    if isinstance(model, bytes):
+      model = model.decode("utf-8", errors="replace")
+    supported = model == oc.TRAVERSE
+    enabled = params.get_bool("ObdControl")
+    stationary = bt["stationary"] and not params.get_bool("IsEngaged")
+  return {"supported": supported, "enabled": enabled, "stationary": stationary, "started": bool(bt.get("started"))}
+
+
+def pending_release():
+  return any(os.path.lexists(path) for path in (oc.LIT_PATH, oc.TURN_PATH, oc.SHOW_PATH))
+
+
+def device_state(mac, ctx):
+  if not ctx["supported"]:
+    return "unsupported"
+  if not mac:
+    return "unregistered"
+  status = read_json(oc.STATUS_PATH, {})
+  stamp = status.get("mono") if isinstance(status, dict) else None
+  fresh = type(stamp) in (int, float) and 0 <= time.monotonic() - stamp < 3 and status.get("dongle") == mac
+  if fresh and status.get("connected") is True and (ctx["started"] or pending_release()):
+    return "connected"
+  if pending_release():
+    return "releasing"
+  if not ctx["enabled"]:
+    return "disabled"
+  if not ctx["started"] or (fresh and status.get("state") == "idle"):
+    return "standby"
+  if fresh or (isinstance(status, dict) and status.get("connected") is True):
+    return "disconnected"
+  return "standby"
+
+
+async def device_name(app, mac):
+  meta = read_json(oc.ADDRESS_PATH + ".json", {})
+  if isinstance(meta, dict) and meta.get("address") == mac and isinstance(meta.get("name"), str):
+    return meta["name"][:64]
+  # A legacy registration contains only an address. Look up its display name
+  # in the BlueZ cache, without starting discovery, pairing or writing files.
+  cache = app[DISCOVERY]
+  if mac != cache.legacy_address or time.monotonic() >= cache.lookup_after:
+    cache.legacy_address, cache.legacy_name, cache.lookup_after = mac, "", time.monotonic() + 60
+    try:
+      snapshot = await asyncio.wait_for(app[bluetooth.CLIENT].snapshot(), 2)
+      cache.legacy_name = next((str(d.get("name") or "")[:64] for d in snapshot["devices"]
+                                if d.get("address") == mac), "")
+    except Exception:
+      pass
+  return cache.legacy_name
+
+
+def response(data, status=200):
+  return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+
+async def status(request):
+  mac = oc.saved_address(oc.ADDRESS_PATH)
+  name = await device_name(request.app, mac) if mac else ""
+  ctx = context(request.app["params"])
+  return response({"ok": True, **ctx, "state": device_state(mac, ctx),
+                   "registered": {"address": mac, "name": name} if mac else None})
+
+
+def check(params, operation, expected):
+  ctx = context(params)
+  if not ctx["supported"]:
+    raise Rejected("unsupported")
+  if not ctx["stationary"]:
+    raise Rejected("stationary")
+  if operation == "reconnect" and not ctx["enabled"]:
+    raise Rejected("disabled")
+  if pending_release():
+    raise Rejected("releasing")
+  if oc.saved_address(oc.ADDRESS_PATH) != expected:
+    raise Rejected("changed")
+
+
+def update(params, operation, expected, mac, name):
+  # Keep the lease in the worker even if the browser disconnects during ATZ.
+  with oc.dongle_lock(oc.ADDRESS_PATH, exclusive=True):
+    check(params, operation, expected)
+    meta = Path(oc.ADDRESS_PATH + ".json")
+    if operation == "forget":
+      meta.unlink(missing_ok=True)
+      os.unlink(oc.ADDRESS_PATH)
+      oc._sync_dir(oc.ADDRESS_PATH)
+      return
+    try:
+      # ElmLink initialization uses only adapter AT commands. Never issue a
+      # vehicle request from this web endpoint or keep the RFCOMM session.
+      oc.rfcomm_connect(mac).close()
+    except (OSError, ValueError) as exc:
+      raise Rejected("probe") from exc
+    check(params, operation, expected)
+    if operation == "register":
+      atomic_json(meta, {"address": mac, "name": name})
+    # An atomic replacement also wakes the controller out of its retry delay.
+    oc._write_file(oc.ADDRESS_PATH, mac + "\n")
+
+
+async def scan(app, expected):
+  cache = app[DISCOVERY]
+  cache.devices.clear()
+  cache.expires = 0
+  client = app[bluetooth.CLIENT]
+  try:
+    await asyncio.wait_for(client.scan(duration=SCAN_SECONDS + 2), 5)
+    await asyncio.sleep(SCAN_SECONDS)
+    snapshot = await asyncio.wait_for(client.snapshot(), 4)
+  except Exception as exc:
+    raise Rejected("bluetooth") from exc
+  check(app["params"], "scan", expected)
+  cache.devices = dict(pair for d in snapshot["devices"] if (pair := candidate(d)))
+  cache.expires = time.monotonic() + RESULT_TTL
+  return [{"address": mac, "name": name} for mac, name in sorted(cache.devices.items())]
+
+
+async def mutate(request):
+  bluetooth.guard(request, stationary=False)
+  app = request.app
+  operation = request.match_info["operation"]
+  if request.content_length is None or request.content_length > 1024:
+    return response({"ok": False, "error": "invalid"}, 400)
+  try:
+    body = json.loads(await request.read())
+    if not isinstance(body, dict) or "expected" not in body:
+      raise ValueError
+    expected = body["expected"]
+    if expected is not None and (not isinstance(expected, str) or not oc.ADDRESS.fullmatch(expected)):
+      raise ValueError
+    if operation in ("forget", "reconnect") and not expected:
+      raise ValueError
+    if app[bluetooth.LOCK].locked():
+      raise Rejected("busy")
+    async with app[bluetooth.LOCK]:
+      check(app["params"], operation, expected)
+      if operation == "scan":
+        return response({"ok": True, "devices": await scan(app, expected)})
+      cache = app[DISCOVERY]
+      mac, name = expected, ""
+      if operation == "register":
+        mac = body.get("address")
+        if not isinstance(mac, str) or mac not in cache.devices or time.monotonic() >= cache.expires:
+          raise Rejected("expired")
+        name = cache.devices[mac]
+      await asyncio.to_thread(update, app["params"], operation, expected, mac, name)
+      cache.devices.clear()
+      return response({"ok": True})
+  except (ValueError, TypeError):
+    return response({"ok": False, "error": "invalid"}, 400)
+  except Rejected as exc:
+    return response({"ok": False, "error": str(exc)}, 409)
+  except BlockingIOError:
+    return response({"ok": False, "error": "inUse"}, 409)
+  except OSError:
+    return response({"ok": False, "error": "storage"}, 500)
+
+
+def register(app):
+  app[DISCOVERY] = Discovery()
+  app.router.add_get("/api/obd/device", status)
+  app.router.add_post("/api/obd/device/{operation:scan|register|reconnect|forget}", mutate)
