@@ -1210,3 +1210,18 @@ def test_gles_async_readback_uses_nonblocking_fence_and_copies_ready_pbo():
   assert ("map", cluster_gles_readback.GL_PIXEL_PACK_BUFFER, 0, 16, cluster_gles_readback.GL_MAP_READ_BIT) in calls
   assert ("delete_fence", 0x1234) in calls
   assert ("delete_buffers", (31, 32, 33)) in calls
+
+
+@pytest.mark.parametrize("device_type, tici, extra", [
+  ("mici", True, (7,)),     # comma 4: core 4 beside plannerd, plus modeld's mostly idle core 7
+  ("tizi", True, ()),       # C3X: its UI already shares core 7
+  ("tici", True, ()),
+  ("mici", False, ()),      # PC: the scheduler is off anyway
+])
+def test_cluster_onroad_cores_by_device(monkeypatch, device_type, tici, extra):
+  cluster_main = importlib.import_module("main")
+  monkeypatch.setattr(cluster_main, "TICI", tici)
+  scheduler = cluster_main.cluster_display_scheduler(device_type)
+  assert scheduler.core == 4
+  assert scheduler.extra_onroad_cores == extra
+  assert scheduler.include_little is False

@@ -873,6 +873,32 @@ class ClusterScreenInputs:
             return None
 
 
+
+CLUSTER_ONROAD_CORE = 4
+C4_CLUSTER_EXTRA_ONROAD_CORES = (7,)
+
+
+def cluster_display_scheduler(device_type: str | None = None) -> DisplayScheduler:
+    """Onroad the HUD runs at nice 19 on core 4, beside plannerd and radarcan (SCHED_FIFO).
+
+    On the Traverse comma 4 (2026-12-16, P, onroad) that core was 91 % busy and the HUD's render thread spent 36 % of
+    its time runnable but waiting for it, so a 30 FPS HUD drew 25-28. On a comma 4 it may also use core 7, modeld's
+    core (15 % busy; modeld and dmonitoringmodeld are SCHED_FIFO, so a nice-19 task never delays them), as the C3 UI
+    already does. A C3 keeps core 4 alone: its UI shares core 7.
+    """
+    extra: tuple[int, ...] = ()
+    if TICI:
+        if device_type is None:
+            try:
+                from openpilot.system.hardware import HARDWARE
+                device_type = HARDWARE.get_device_type()
+            except Exception:
+                device_type = None
+        if device_type == "mici":
+            extra = C4_CLUSTER_EXTRA_ONROAD_CORES
+    return DisplayScheduler(CLUSTER_ONROAD_CORE, enabled=TICI, extra_onroad_cores=extra)
+
+
 def run_demo(
     duration_seconds: float | None,
     target_fps: float,
@@ -953,7 +979,7 @@ def run_demo(
     language: str | None,
     is_metric: bool | None,
 ) -> None:
-    scheduler = DisplayScheduler(4, enabled=TICI)
+    scheduler = cluster_display_scheduler()
     scheduler.update(False, force=True)
     profile = ProfileReporter(profile_render, profile_interval_s)
     gc_hook = GcProfileHook(profile) if profile_render else None
