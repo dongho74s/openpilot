@@ -288,20 +288,22 @@ class CommandWriter:
     channel = 'lane' if action in ('laneLeft', 'laneRight') else 'cruise'
     self._append(channel, mac, action, now, hold, repeat)
 
-  def speed(self, mac, action, now):
-    # Its own journal: only VCruiseCarrot's web set-speed reader takes these (WEB_SPEED_ACTIONS).
+  def speed(self, mac, action, now, pressed):
+    # Its own journal: only VCruiseCarrot's web set-speed reader takes these (WEB_SPEED_ACTIONS). pressed: the tap time
+    # on this device's monotonic clock, so a press made before the current engagement is never applied after it.
     if action not in WEB_SPEED_ACTIONS:
       raise ValueError('not a set-speed action')
-    self._append('speed', mac, action, now, None, False)
+    self._append('speed', mac, action, now, None, False, {'pressed': float(pressed)})
 
   def attention(self, mac, action, now):
     # Independent journal: DM must not consume, synthesize or repeat cruise actions.
     self._append('attention', mac, action, now, None, False)
 
-  def _append(self, channel, mac, action, now, hold, repeat):
+  def _append(self, channel, mac, action, now, hold, repeat, extra=None):
     self.sequence += 1
     events = [e for e in self.events[channel] if 0 <= now - e['time'] <= COMMAND_TTL and (not hold or e.get('hold') != hold)]
-    events.append({'id': f'{self.session}:{self.sequence}', 'time': now, 'action': action, 'address': mac, 'hold': hold, 'repeat': repeat})
+    events.append({**(extra or {}), 'id': f'{self.session}:{self.sequence}', 'time': now, 'action': action, 'address': mac,
+                   'hold': hold, 'repeat': repeat})
     events = events[-64:]
     # kept only once it is published: a failed write must not leave the event to go out with the next one
     atomic_json(self.root / f'{channel}.json', {'events': events})
@@ -352,3 +354,31 @@ class CommandReader:
         self.is_repeat = bool(message.get('repeat', False))
         return message['action']
     return None
+
+  def take(self, allowed=True, now=None):
+    """Every fresh command at once, oldest first, as the journal's dicts, for a reader that applies each one (the web
+    set-speed steps). Unlike read(): none waits behind another for the next poll (where it could expire), and one
+    written after this read's clock was taken is left for the next read instead of being dropped as from the future.
+    A refused read (allowed=False) drops what it finds, as read() does."""
+    now = time.monotonic() if now is None else now
+    if now - self.last_check < 0.02:
+      return []
+    self.last_check = now
+    payload = read_json(self.path, {})
+    messages = payload.get('events', [payload]) if isinstance(payload, dict) else None
+    if not isinstance(messages, list):
+      return []
+    taken = []
+    for message in messages[-64:]:
+      if not isinstance(message, dict) or not isinstance(message.get('id'), str) or message['id'] in self.seen:
+        continue
+      created = message.get('time', 0)
+      if type(created) in (int, float) and created > now:
+        continue   # written after the clock above was read: the next read takes it
+      self.seen.append(message['id'])
+      self.last_id = message['id']
+      if type(created) not in (int, float) or not self.started <= created <= now or now - created > COMMAND_TTL:
+        continue
+      if allowed and message.get('action') in self.actions:
+        taken.append(message)
+    return taken

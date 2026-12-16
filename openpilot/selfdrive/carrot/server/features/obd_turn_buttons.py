@@ -143,9 +143,12 @@ async def _json_body(request: web.Request):
 
 
 def _press_age(press_mono, now=time.monotonic) -> float | None:
-  if type(press_mono) not in (int, float) or not math.isfinite(press_mono):
+  try:
+    if type(press_mono) not in (int, float) or not math.isfinite(press_mono):
+      return None
+    return now() - float(press_mono)
+  except OverflowError:   # an integer too large for a float
     return None
-  return now() - float(press_mono)
 
 
 async def api_obd_lane_change(request: web.Request) -> web.Response:

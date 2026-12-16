@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -36,14 +37,19 @@ def feature(monkeypatch):
   clock = {"t": 500.0}
   monkeypatch.setattr(shared._press_age, "__defaults__", (lambda: clock["t"],))
   monkeypatch.setattr(shared, "_press_seq", {"lane": {}, "hazard": {}, "speed": {}})
-  sent = []
-  monkeypatch.setattr(api, "send_speed_step", lambda action: sent.append(action))
+  monkeypatch.setattr(api, "_started", 0.0)   # the server started long before these presses
+  sent, pressed = [], []
+  monkeypatch.setattr(api, "send_speed_step", lambda action, press: (sent.append(action), pressed.append(press)))
+  api.pressed = pressed
   return api, sent, clock
 
 
+_seq = itertools.count(1)
+
+
 def step(direction, age=0.3, clock_t=500.0, **extra):
-  """A press as the page sends it: its tap time on the device clock, age seconds ago."""
-  return {"dir": direction, "press_mono": clock_t - age, **extra}
+  """A press as the page sends it: its tap time on the device clock, age seconds ago, numbered on its page."""
+  return {"dir": direction, "press_mono": clock_t - age, "page": "pg", "seq": next(_seq), **extra}
 
 
 def call(api, method, path, json_body=None, headers=None, data=None):
@@ -65,22 +71,53 @@ def call(api, method, path, json_body=None, headers=None, data=None):
 @pytest.mark.parametrize("direction, action", [("up", "speedUp5"), ("down", "speedDown5")])
 def test_a_step_press_is_passed_on(feature, direction, action):
   api, sent, _ = feature
-  assert call(api, "POST", "/api/cruise/speed_step", step(direction)) == (200, {"ok": True})
-  assert sent == [action]
+  assert call(api, "POST", "/api/cruise/speed_step", step(direction, age=0.25)) == (200, {"ok": True})
+  assert sent == [action] and api.pressed == [pytest.approx(499.75)]   # with its tap time, for the engagement check
 
 
-@pytest.mark.parametrize("body", [{}, {"dir": "left"}, {"dir": 5}, {"dir": "speedUp5"}, {"dir": "UP"}])
+@pytest.mark.parametrize("body", [{}, {"dir": "left"}, {"dir": 5}, {"dir": "speedUp5"}, {"dir": "UP"}, {"dir": []},
+                                  {"dir": {}}, {"dir": ["up"]}])
 def test_a_step_press_needs_a_direction(feature, body):
   api, sent, _ = feature
+  assert call(api, "POST", "/api/cruise/speed_step", {**step("up"), **body} if body else body)[0] == 400 and not sent
+
+
+@pytest.mark.parametrize("numbering", [{"page": None}, {"seq": None}, {"page": ""}, {"page": "p" * 65}, {"page": 5},
+                                       {"seq": 1.0}, {"seq": True}, {"seq": 0}, {"seq": -3}, {"seq": "4"}])
+def test_a_step_press_needs_its_page_and_number(feature, numbering):
+  api, sent, _ = feature
+  body = step("up")
+  for k, v in numbering.items():
+    if v is None:
+      del body[k]
+    else:
+      body[k] = v
   assert call(api, "POST", "/api/cruise/speed_step", body)[0] == 400 and not sent
+
+
+def test_a_resent_press_is_taken_once(feature):
+  api, sent, _ = feature
+  body = step("up")
+  assert call(api, "POST", "/api/cruise/speed_step", body)[0] == 200
+  status, answer = call(api, "POST", "/api/cruise/speed_step", body)
+  assert status == 409 and answer["error_code"] == "cruise_step_stale" and sent == ["speedUp5"]
+
+
+def test_a_press_made_before_this_server_started_is_refused(feature, monkeypatch):
+  # a retry of a press the previous server may already have passed on (the page and number records went with it)
+  api, sent, _ = feature
+  monkeypatch.setattr(api, "_started", 499.9)
+  status, answer = call(api, "POST", "/api/cruise/speed_step", step("up", age=0.3))
+  assert status == 409 and answer["error_code"] == "cruise_step_late" and not sent
+  assert call(api, "POST", "/api/cruise/speed_step", step("up", age=0.05))[0] == 200
 
 
 @pytest.mark.parametrize("press_mono, ok", [(500.0 - 1.4, True), (500.0 - 1.6, False), (500.0 - 30, False),
                                             (500.1, True), (500.5, False), (None, False), ("500", False),
-                                            (float("nan"), False), (True, False)])
+                                            (float("nan"), False), (True, False), (10 ** 400, False)])
 def test_a_press_that_took_too_long_to_arrive_is_refused(feature, press_mono, ok):
   api, sent, _ = feature
-  body = {"dir": "up"}
+  body = {"dir": "up", "page": "pg", "seq": next(_seq)}
   if press_mono is not None:
     body["press_mono"] = press_mono
   status, answer = call(api, "POST", "/api/cruise/speed_step", body, data=json.dumps(body, allow_nan=True),
@@ -127,37 +164,37 @@ def test_the_clock_answer_is_the_device_monotonic_time(feature, monkeypatch):
 
 
 def test_a_sent_press_reaches_the_cruise_reader_once(monkeypatch, tmp_path):
-  """The real writer and the reader VCruiseCarrot uses: one press is read once, a late one is not, and neither the
-  Bluetooth remote's cruise reader nor DesireHelper's lane reader ever sees it."""
+  """The real writer and the reader VCruiseCarrot uses: one press is taken once with its tap time, a late one is not,
+  and neither the Bluetooth remote's cruise reader nor DesireHelper's lane reader ever sees it."""
   api, _ = load(monkeypatch)
   monkeypatch.setattr(bt_model, "WEB_RUNTIME", tmp_path)
   monkeypatch.setattr(api, "_writer", None)
   reader = bt_model.CommandReader("speed", root=tmp_path, actions=bt_model.WEB_SPEED_ACTIONS)
   others = [bt_model.CommandReader(channel, root=tmp_path) for channel in ("cruise", "lane")]
   t0 = reader.started + 1.0
-  api.send_speed_step("speedUp5", now=lambda: t0)
+  api.send_speed_step("speedUp5", t0 - 0.2, now=lambda: t0)
   assert all(r.read(now=t0 + 0.05) is None for r in others)
-  assert reader.read(now=t0 + 0.05) == "speedUp5"
-  assert reader.read(now=t0 + 0.10) is None                 # read once
-  api.send_speed_step("speedDown5", now=lambda: t0 + 1.0)
-  api.send_speed_step("speedDown5", now=lambda: t0 + 1.01)
-  assert reader.read(now=t0 + 1.05) == "speedDown5"
-  assert reader.read(now=t0 + 1.08) == "speedDown5"         # two taps, two steps
-  api.send_speed_step("speedUp5", now=lambda: t0 + 2.0)
-  assert reader.read(now=t0 + 2.0 + bt_model.COMMAND_TTL + 0.05) is None   # too late: dropped
-  api.send_speed_step("speedUp5", now=lambda: t0 + 3.0)
-  assert reader.read(allowed=False, now=t0 + 3.05) is None
-  assert reader.read(now=t0 + 3.10) is None                  # refused once, not picked up later
+  taken = reader.take(now=t0 + 0.05)
+  assert [(m["action"], m["pressed"]) for m in taken] == [("speedUp5", t0 - 0.2)]
+  assert reader.take(now=t0 + 0.10) == []                    # taken once
+  api.send_speed_step("speedDown5", t0 + 0.9, now=lambda: t0 + 1.0)
+  api.send_speed_step("speedDown5", t0 + 0.9, now=lambda: t0 + 1.01)
+  assert [m["action"] for m in reader.take(now=t0 + 1.05)] == ["speedDown5", "speedDown5"]   # two taps, two steps
+  api.send_speed_step("speedUp5", t0 + 2.0, now=lambda: t0 + 2.0)
+  assert reader.take(now=t0 + 2.0 + bt_model.COMMAND_TTL + 0.05) == []   # too late: dropped
+  api.send_speed_step("speedUp5", t0 + 3.0, now=lambda: t0 + 3.0)
+  assert reader.take(allowed=False, now=t0 + 3.05) == []
+  assert reader.take(now=t0 + 3.10) == []                    # refused once, not picked up later
 
 
 def test_the_journal_takes_only_set_speed_actions_on_its_channel(tmp_path):
   writer = bt_model.CommandWriter(tmp_path)
   for action in ("accelCruise", "laneLeft", "speedUp", ""):
     with pytest.raises(ValueError):
-      writer.speed("web", action, 1.0)
+      writer.speed("web", action, 1.0, 1.0)
   assert not (tmp_path / "speed.json").exists()
   plain = bt_model.CommandReader("speed", root=tmp_path)   # a reader left on the Bluetooth actions takes none of them
-  writer.speed("web", "speedUp5", plain.started + 1.0)
+  writer.speed("web", "speedUp5", plain.started + 1.0, plain.started + 1.0)
   assert plain.read(now=plain.started + 1.05) is None
 
 

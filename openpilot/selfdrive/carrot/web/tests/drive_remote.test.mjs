@@ -14,6 +14,12 @@ function load() {
   return (...args) => JSON.parse(JSON.stringify(describe(...args)));   // plain objects: the script runs in another realm
 }
 
+function helpers() {
+  const window = {};
+  vm.runInContext(source, vm.createContext({ window, document: { getElementById: () => null } }));
+  return window.CarrotDriveRemote;
+}
+
 const snap = (hud = {}, overlay = {}, extra = {}) => ({ timestampMs: 1, connectionState: "connected", hudState: hud,
                                                         overlayState: overlay, ...extra });
 
@@ -169,15 +175,40 @@ test("the cruise set-speed buttons sit in the remote window, first, around the s
 
 test("the set-speed buttons' state and the set speed between them", () => {
   const describe = load();
+  const fresh = { dataMs: 100, sdMs: 100 };
   const engaged = snap({ selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 87.6 } });
-  assert.equal(describe(engaged).cruiseState, "on");
-  assert.equal(describe(engaged).cruiseSet, "88");
-  const off = describe(snap({ selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } }));
+  assert.equal(describe(engaged, null, fresh).cruiseState, "on");
+  assert.equal(describe(engaged, null, fresh).cruiseSet, "88");
+  const off = describe(snap({ selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } }), null, fresh);
   assert.equal(off.cruiseState, "off");
   assert.equal(off.cruiseSet, "-");
-  assert.equal(describe(snap({ carState: { vEgo: 3 } })).cruiseState, "");       // not known yet: a tap still goes
-  const stale = describe(engaged, null, { dataMs: 4000 });                        // updates stopped
+  assert.equal(describe(snap({ carState: { vEgo: 3 } }), null, fresh).cruiseState, "");   // not known: a tap still goes
+  assert.equal(describe(engaged, null, { dataMs: 100, sdMs: 4000 }).cruiseState, "");    // selfdriveState itself is old
+  assert.equal(describe(engaged, null, { dataMs: 100 }).cruiseState, "");                // its age unknown
+  const stale = describe(engaged, null, { dataMs: 4000, sdMs: 100 });                    // updates stopped
   assert.equal(stale.cruiseState, "");
   assert.equal(stale.cruiseSet, "-");
   assert.equal(describe(null).cruiseState, "");
+});
+
+test("engagement is judged on selfdriveState and its own receipt time only", () => {
+  const { engagedState, serviceAge } = helpers();
+  const on = snap({ selfdriveState: { enabled: true } });
+  assert.equal(engagedState(on, 100), "on");
+  assert.equal(engagedState(snap({ selfdriveState: { enabled: false } }), 100), "off");
+  assert.equal(engagedState(on, 3001), "");                    // older than the stale limit
+  assert.equal(engagedState(on, null), "");
+  assert.equal(engagedState(snap({ controlsState: { enabled: false } }), 100), "");   // compact placeholder: ignored
+  assert.equal(engagedState(snap({ selfdriveState: {} }), 100), "");
+  // its own receipt first; else the live runtime poll that carries it; nothing on an unknown clock
+  assert.equal(serviceAge({ receivedAtMonotonic: { selfdriveState: 900, liveRuntime: 990, carState: 999 } }, 1000,
+                          "selfdriveState"), 100);
+  assert.equal(serviceAge({ receivedAtMonotonic: { liveRuntime: 990, carState: 999 } }, 1000, "selfdriveState"), 10);
+  assert.equal(serviceAge({ receivedAtMonotonic: { carState: 999 } }, 1000, "selfdriveState"), null);
+  assert.equal(serviceAge({ receivedAtMonotonic: { selfdriveState: 900 } }, null, "selfdriveState"), null);
+});
+
+test("the remote window shows the unit of its set speed", () => {
+  const panel = html.slice(html.indexOf('id="driveRemoteCruise"'), html.indexOf('id="btnCruiseUp"'));
+  assert.match(panel, /<output id="driveRemoteCruiseSet"[^>]*>-<\/output><small>km\/h<\/small>/);
 });

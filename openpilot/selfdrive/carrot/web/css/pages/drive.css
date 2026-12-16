@@ -1666,14 +1666,25 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
 
 .drive-remote__cruiseSet {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 3px;
   min-width: 0;
+  color: var(--md-on-surface);
+}
+
+.drive-remote__cruiseSet output {
   font-size: 26px;
   font-weight: 800;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  color: var(--md-on-surface);
+}
+
+.drive-remote__cruiseSet small {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--md-on-surface-var);
 }
 
 .drive-remote__group--cruise[data-state="off"] .drive-remote__cruiseSet {

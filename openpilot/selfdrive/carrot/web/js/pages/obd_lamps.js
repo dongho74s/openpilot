@@ -24,8 +24,8 @@
    ObdControl, the OBD control master switch, hides them all while off (the server also refuses presses then).
    Cruise set-speed buttons (always there, no dongle or setting needed): -5 and +5 (POST /api/cruise/speed_step
    {dir, press_mono, page, seq}, the same tap time and numbering as a lane change; GET answers the device clock). The car
-   moves the set speed to the next multiple of 5 only while openpilot is engaged; while the remote window's live state
-   says openpilot is off (its group's data-state "off", js/pages/drive_remote.js) a tap only says so. */
+   moves the set speed to the next multiple of 5 km/h only while openpilot is engaged; while the newest live state says
+   openpilot is off (CarrotDriveRemote.engagement(), js/pages/drive_remote.js) a tap only says so. */
 (function () {
   const MASTER = "ObdControl";
   const REQUEST_TIMEOUT_MS = 6000;
@@ -483,7 +483,10 @@
       btn.addEventListener("click", async (event) => {
         const dir = btn.dataset.dir;
         const tapAt = tapTime(event);
-        if (group && group.dataset.state === "off") {   // openpilot is off: the car would drop it
+        const remote = window.CarrotDriveRemote;   // the newest live state at this moment, else the window's last look
+        const state = remote && typeof remote.engagement === "function" ? remote.engagement()
+          : (group ? group.dataset.state : "");
+        if (state === "off") {   // openpilot is off: the car would drop it
           shake(btn);
           if (typeof showAppToast === "function") {
             showAppToast(getUIText("cruise_step_not_engaged", "The set speed changes only while openpilot is on"),

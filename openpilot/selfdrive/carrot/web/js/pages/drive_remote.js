@@ -32,6 +32,23 @@
     return String(text).replace("{side}", sideName);
   }
 
+  /* Milliseconds since the newest selfdriveState-carrying update (the service's own receipt, else the live runtime
+     poll that carries it), on the provider clock; null when unknown. */
+  function serviceAge(snap, clock, service) {
+    const rec = (snap && snap.receivedAtMonotonic) || {};
+    const at = Number.isFinite(rec[service]) ? rec[service] : (Number.isFinite(rec.liveRuntime) ? rec.liveRuntime : null);
+    return at === null || clock === null || !Number.isFinite(clock) ? null : Math.max(0, clock - at);
+  }
+
+  /* openpilot engaged, for the set-speed buttons: "on"/"off" from a selfdriveState no older than STALE_MS, "" when
+     there is none (a tap then goes to the car, which takes it only while engaged). Only selfdriveState counts: the
+     compact stream's controlsState.enabled is a placeholder. */
+  function engagedState(snap, sdMs) {
+    const sd = snap && snap.hudState && snap.hudState.selfdriveState;
+    if (!sd || typeof sd.enabled !== "boolean" || typeof sdMs !== "number" || !(sdMs <= STALE_MS)) return "";
+    return sd.enabled ? "on" : "off";
+  }
+
   /* What the window shows for one live snapshot, the latest OBD status and their ages. Pure, for the tests. */
   function describe(snap, obd, ages = {}) {
     const hud = (snap && snap.hudState) || {};
@@ -61,9 +78,8 @@
 
     const cruise = num(ctl.vCruiseCluster) || num(cs.vCruiseCluster);
     out.set = cruise && cruise > 0 && cruise < 250 && enabled ? `${Math.round(cruise)} km/h` : "-";
-    // the set-speed buttons (js/pages/obd_lamps.js): "on" engaged, "off" known to be off (a tap only says so), ""
-    // unknown (no state yet or stopped updates: a tap goes to the car, which takes it only while engaged)
-    out.cruiseState = stale || enabled === undefined ? "" : (enabled ? "on" : "off");
+    // the set-speed buttons' look (js/pages/obd_lamps.js decides a tap on engagement() at that moment)
+    out.cruiseState = stale ? "" : engagedState(snap, ages.sdMs);
     out.cruiseSet = cruise && cruise > 0 && cruise < 250 && enabled ? String(Math.round(cruise)) : "-";
     const limit = num(cm.nRoadLimitSpeed);
     out.limit = limit && limit > 0 && limit < 250 ? `${Math.round(limit)} km/h` : "-";
@@ -124,7 +140,7 @@
     return out;
   }
 
-  window.CarrotDriveRemote = { describe };
+  window.CarrotDriveRemote = { describe, engagedState, serviceAge };
 
   const btn = document.getElementById("btnDriveRemote");
   const panel = document.getElementById("driveRemote");
@@ -197,6 +213,17 @@
     return provider && typeof provider.snapshot === "function" ? provider.snapshot() : null;
   }
 
+  function providerClock() {
+    const provider = window.CarrotDriveLiveStateProvider;
+    return provider && typeof provider.nowMs === "function" ? provider.nowMs() : null;
+  }
+
+  // the set-speed buttons ask at the tap: the newest state received, not the last drawn one
+  window.CarrotDriveRemote.engagement = () => {
+    const snap = snapshot();
+    return engagedState(snap, serviceAge(snap, providerClock(), "selfdriveState"));
+  };
+
   /* Milliseconds since the newest service arrived (null: nothing yet). The snapshot's own time moves on activity
      changes too, so it cannot tell a live stream from a stopped one. */
   function dataAge(snap, clock) {
@@ -215,9 +242,9 @@
   function render() {
     lastRender = now();
     const snap = snapshot();
-    const provider = window.CarrotDriveLiveStateProvider;
-    const clock = provider && typeof provider.nowMs === "function" ? provider.nowMs() : null;
-    const d = describe(snap, obd, { dataMs: dataAge(snap, clock), obdMs: now() - obdAt });
+    const clock = providerClock();
+    const d = describe(snap, obd, { dataMs: dataAge(snap, clock), obdMs: now() - obdAt,
+                                    sdMs: serviceAge(snap, clock, "selfdriveState") });
     setFact(el.speed, d.speed);
     setFact(el.gear, d.gear);
     if (el.gear) el.gear.dataset.gear = d.gear;

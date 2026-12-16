@@ -27,7 +27,7 @@ function fakeButton(id, dir) {
 }
 
 /* Only the set-speed buttons and their group on a fake page; GET and POST answers are released by the test. */
-function page(state = "") {
+function page(state = "", engagement = undefined) {
   const nodes = {
     btnCruiseDown: fakeButton("btnCruiseDown", "down"),
     btnCruiseUp: fakeButton("btnCruiseUp", "up"),
@@ -39,7 +39,7 @@ function page(state = "") {
   const clock = { t: 1000 };
   const context = vm.createContext({
     document: { hidden: false, getElementById: (id) => nodes[id] || null, addEventListener() {} },
-    window: { addEventListener() {} },
+    window: { addEventListener() {}, CarrotDriveRemote: engagement === undefined ? undefined : { engagement } },
     navigator: {},
     Date: { now: () => clock.t },
     getUIText: (_k, fallback) => fallback,
@@ -127,4 +127,26 @@ test("a refused press says why; one outranked by a newer tap says nothing", asyn
   posts[2].reject(new Error("boom"));
   await tick();
   assert.equal(toasts[1], "Could not change the set speed: boom");
+});
+
+test("a tap goes by the newest live state at that moment, not the window's last look", async () => {
+  // drawn as on, but an "off" arrived since: nothing is sent
+  let now = "off";
+  const stale = page("on", () => now);
+  stale.nodes.btnCruiseUp.handlers.click();
+  await tick();
+  assert.equal(stale.gets.length + stale.posts.length, 0);
+  assert.equal(stale.toasts.length, 1);
+  // drawn as off, but engaged since: the tap goes
+  now = "on";
+  const fresh = page("off", () => now);
+  fresh.nodes.btnCruiseDown.handlers.click();
+  await tick();
+  assert.equal(fresh.gets.length, 1);
+  // unknown at the tap ("", e.g. selfdriveState not heard lately): it goes, the car decides
+  now = "";
+  const unknown = page("off", () => now);
+  unknown.nodes.btnCruiseUp.handlers.click();
+  await tick();
+  assert.equal(unknown.gets.length, 1);
 });

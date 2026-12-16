@@ -52,6 +52,9 @@ class MemoryReader:
     value, self.action = self.action, None
     return value if allowed else None
 
+  def take(self, *, allowed=True, now=None):   # the web set-speed journal: nothing waiting
+    return []
+
 
 class SubMaster(dict):
   def __init__(self, cs, *, speed=250, source="road"):
