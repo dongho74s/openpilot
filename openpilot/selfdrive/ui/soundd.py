@@ -44,8 +44,9 @@ ButtonType = car.CarState.ButtonEvent.Type
 # Voice-only mode (2026-12-12, user request): every beep/chime is silent and
 # only spoken guidance plays. Visual alerts on the screen are unchanged.
 # yellowSignal ("노란불, 감속합니다") is also silent at the user's request.
-# Exception (2026-12-16, user request): the camera/speed-bump/turn countdown
-# beeps are back. They are let through only when derived from carrotMan.leftSec in
+# Exception (2026-12-16, user request): the camera/speed-bump countdown
+# beeps are back (turn countdown beeps were removed the same day; carrot_serv
+# no longer feeds turns into leftSec). They are let through only when derived from carrotMan.leftSec in
 # update_carrot_alert, so the same wavs arriving as other events (e.g. the
 # DM promptDistracted stage) stay silent.
 VOICE_ALERTS = frozenset({
@@ -333,7 +334,7 @@ class Soundd:
 
   def update_carrot_alert(self, sm, new_alert):
     """Returns (alert, from_countdown). The countdown sequence is the
-    camera/speed-bump/turn approach beeps: 11 = promptDistracted, 10..1 = audioN,
+    camera/speed-bump approach beeps: 11 = promptDistracted, 10..1 = audioN,
     0 = longDisengaged, one beep per leftSec change."""
     if new_alert == AudibleAlert.none:
       count_down = sm['carrotMan'].leftSec

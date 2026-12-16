@@ -238,10 +238,10 @@ If slowing begins too late, lower this value one step. If it begins too early, r
 | Value | Countdown display |
 |---:|---|
 | `0` | Off |
-| `1` | Turn points and speed events, excluding bumps |
-| `2` | Turn points, speed events, and bumps |
+| `1` | Speed events (cameras), excluding bumps |
+| `2` | Speed events and bumps |
 
-The countdown uses only external-navigation distances while connected, and stock-navigation distances otherwise. Changing the connection state resets the previous countdown. It estimates seconds from distance and current speed and does not alter the deceleration calculation.
+The turn-point countdown is shown on the map only and makes no sound. The countdown uses only external-navigation distances while connected, and stock-navigation distances otherwise. Changing the connection state resets the previous countdown. It estimates seconds from distance and current speed and does not alter the deceleration calculation.
 
 Recommended tuning order: validate event data, set the target with `SafetyFactor`, set the completion position with `CtrlEnd`, and finally tune the approach curve with `DecelRate`.
 

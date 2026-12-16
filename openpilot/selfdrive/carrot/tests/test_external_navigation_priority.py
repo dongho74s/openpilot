@@ -179,6 +179,36 @@ def test_uploaded_bump_distance_mismatch_uses_external_release_point(navigation_
   assert not result.vehicleNaviActive
 
 
+def test_turn_countdown_is_display_only_and_never_beeps(navigation_update):
+  # Turn approach beeps were removed (2026-12-16): the turn countdown still
+  # publishes xTurnCountDown for the map, but leftSec (the sound channel
+  # soundd and the web sound both read) stays idle with no camera/bump.
+  serv, CS, update = navigation_update
+  serv.active_count, serv.active_sdi_count = 80, 200
+  serv.xSpdType, serv.xSpdLimit, serv.xSpdDist = -1, 0, 0
+  serv.xTurnInfo, serv.xDistToTurn = 1, 30
+
+  result = update()
+  assert result.xTurnCountDown == 4
+  assert result.leftSec == 100
+  assert update().leftSec == 100
+
+
+def test_closer_turn_does_not_hijack_camera_countdown_beeps(navigation_update):
+  # With a camera counting down, leftSec follows the camera even when the
+  # turn point is closer (turn 18 m = 2 s, camera 37 m = 5 s at 22 km/h).
+  serv, CS, update = navigation_update
+  serv.active_count, serv.active_sdi_count = 80, 200
+  serv.xSpdType, serv.xSpdLimit, serv.xSpdDist = 1, 50, 37
+  serv.xTurnInfo, serv.xDistToTurn = 1, 18
+
+  update()  # First update publishes the source-change idle beat.
+  result = update()
+  assert result.xTurnCountDown == 2
+  assert result.xSpdCountDown == 5
+  assert result.leftSec == 5
+
+
 def test_connected_external_camera_wins_over_closer_stock_bump(navigation_update):
   serv, CS, update = navigation_update
   serv.active_count, serv.active_sdi_count = 80, 200

@@ -2104,13 +2104,16 @@ class CarrotServ:
     left_spd_sec = 100
     left_tbt_sec = 100
     speed_countdown_rearmed = False
-    turn_countdown_rearmed = False
     if self.autoNaviCountDownMode > 0:
       speed_countdown_distance = section_distance if section_selected else self._speed_countdown_distance(CS)
       left_spd_sec, self.speed_countdown_distance_last, speed_countdown_rearmed = self._countdown_channel(
         speed_countdown_distance, self.speed_countdown_distance_last, self.left_spd_sec, v_ego,
       )
-      left_tbt_sec, self.turn_countdown_distance_last, turn_countdown_rearmed = self._countdown_channel(
+      # The turn countdown is display-only (xTurnCountDown for the map);
+      # its beeps were removed at the user's request (2026-12-16), so it
+      # must not feed the leftSec sound channel below. ATC itself is
+      # unaffected: it reads xDistToTurn directly, not this countdown.
+      left_tbt_sec, self.turn_countdown_distance_last, _turn_countdown_rearmed = self._countdown_channel(
         self.xDistToTurn, self.turn_countdown_distance_last, self.left_tbt_sec, v_ego,
       )
     else:
@@ -2120,7 +2123,8 @@ class CarrotServ:
     self.left_spd_sec = left_spd_sec
     self.left_tbt_sec = left_tbt_sec
 
-    left_sec = 100 if navigation_source_changed or speed_countdown_rearmed or turn_countdown_rearmed else min(left_spd_sec, left_tbt_sec)
+    # Sound countdown: cameras and speed bumps only, never turns.
+    left_sec = 100 if navigation_source_changed or speed_countdown_rearmed else left_spd_sec
     self._update_countdown_alert(left_sec, source, v_ego_kph)
 
     self._update_cmd()
