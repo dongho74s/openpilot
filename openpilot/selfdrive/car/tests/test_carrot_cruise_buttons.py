@@ -1713,3 +1713,99 @@ def test_card_syncs_the_drive_every_frame_and_subscribes_device_state():
   src = inspect.getsource(cruise)
   assert not re.search(r'put\w*\(ALWAYS_LATERAL_PARAM', src)
   assert 'AlwaysLateralDrive' not in src
+
+
+class WebSpeedReader:
+  """The web set-speed journal reader: records what each read was allowed and hands its action to an allowed one."""
+  def __init__(self, action):
+    self.action, self.calls = action, []
+
+  def read(self, allowed=True, now=None):
+    self.calls.append(allowed)
+    return self.action if allowed else None
+
+
+def make_web_speed_helper(action, enabled=True):
+  helper, CS, CC = make_remote_helper(None, enabled=enabled)
+  helper.web_speed_commands = WebSpeedReader(action)
+  return helper, CS, CC
+
+
+@pytest.mark.parametrize('action,start,expected', [
+  ('speedUp5', 83, 85), ('speedUp5', 85, 90), ('speedUp5', 84.99, 85), ('speedUp5', 159, 160), ('speedUp5', 160, 161),
+  ('speedDown5', 83, 80), ('speedDown5', 80, 75), ('speedDown5', 80.01, 80), ('speedDown5', 7, 5),
+])
+def test_web_step_moves_the_set_speed_to_the_next_multiple_of_five(action, start, expected):
+  helper, CS, CC = make_web_speed_helper(action)
+  assert helper._update_cruise_buttons(CS, CC, start) == pytest.approx(expected)
+  assert helper.web_speed_commands.calls == [True]
+  assert helper._activate_cruise == 0 and helper.button_cnt == 0   # never an engagement or a held button
+
+
+@pytest.mark.parametrize('action,start,expected_mph', [('speedUp5', 80, 50), ('speedDown5', 80, 45)])
+def test_web_step_is_five_mph_on_an_imperial_car(action, start, expected_mph):
+  helper, CS, CC = make_web_speed_helper(action)
+  helper.is_metric = False
+  from openpilot.common.constants import CV
+  assert helper._update_cruise_buttons(CS, CC, start) * CV.KPH_TO_MPH == pytest.approx(expected_mph)
+
+
+@pytest.mark.parametrize('paused', [False, True])
+def test_web_down_pauses_the_automatic_speed_up_and_up_leaves_it(paused):
+  helper, CS, CC = make_web_speed_helper('speedUp5')
+  helper._pause_auto_speed_up = paused
+  helper._update_cruise_buttons(CS, CC, 80)
+  assert helper._pause_auto_speed_up is paused
+  helper, CS, CC = make_web_speed_helper('speedDown5')
+  helper._pause_auto_speed_up = paused
+  helper._update_cruise_buttons(CS, CC, 80)
+  assert helper._pause_auto_speed_up is True
+
+
+@pytest.mark.parametrize('block', ['disengaged', 'can', 'unavailable', 'pcm'])
+@pytest.mark.parametrize('action', ['speedUp5', 'speedDown5'])
+def test_web_step_is_dropped_unless_openpilot_is_engaged_and_sets_the_speed(block, action):
+  helper, CS, CC = make_web_speed_helper(action, enabled=block != 'disengaged')
+  if block == 'can':
+    CS.canValid = False
+  if block == 'unavailable':
+    CS.cruiseState.available = False
+  if block == 'pcm':
+    helper.CP.pcmCruise = True
+  assert helper._update_cruise_buttons(CS, CC, 80) == 80
+  assert helper.web_speed_commands.calls == [False]   # read and dropped, not kept for later
+  assert helper._activate_cruise == 0
+
+
+@pytest.mark.parametrize('busy', ['wheel_press', 'wheel_held', 'bluetooth'])
+def test_web_step_waits_while_a_wheel_or_bluetooth_button_acts(busy):
+  helper, CS, CC = make_web_speed_helper('speedUp5')
+  if busy == 'wheel_press':
+    CS.buttonEvents = [{'type': 'gapAdjustCruise', 'pressed': True}]
+  if busy == 'wheel_held':
+    helper.button_cnt, helper.button_prev, helper._button_press_can_ok = 5, ButtonType.gapAdjustCruise, False
+  if busy == 'bluetooth':
+    helper.bluetooth_commands = SimpleNamespace(read=lambda allowed: 'carrotCruise' if allowed else None)
+  assert helper._update_cruise_buttons(CS, CC, 80) == 80
+  assert helper.web_speed_commands.calls == []         # not read: it stays in the journal for the next free frame
+
+
+def test_web_step_through_the_real_journal_waits_for_a_free_frame_and_applies_once(tmp_path):
+  from openpilot.selfdrive.carrot.bluetooth.model import WEB_SPEED_ACTIONS, CommandReader, CommandWriter
+  helper, CS, CC = make_web_speed_helper(None)
+  helper.web_speed_commands = CommandReader('speed', root=tmp_path, actions=WEB_SPEED_ACTIONS)
+  import time
+  CommandWriter(tmp_path).speed('web', 'speedUp5', time.monotonic())
+  CS.buttonEvents = [{'type': 'gapAdjustCruise', 'pressed': True}]
+  assert helper._update_cruise_buttons(CS, CC, 80) == 80       # a wheel press on this frame: it waits
+  CS.buttonEvents = []
+  helper.button_cnt = 0
+  assert helper._update_cruise_buttons(CS, CC, 80) == 85
+  helper.web_speed_commands.last_check = 0.0                   # past the reader's 20 ms poll gap
+  assert helper._update_cruise_buttons(CS, CC, 85) == 85       # one press, one step
+
+
+def test_a_reader_built_without_the_web_journal_changes_nothing():
+  helper, CS, CC = make_remote_helper(None, enabled=True)
+  assert not hasattr(helper, 'web_speed_commands')   # helpers built field by field (older tests, a card mid-update)
+  assert helper._update_cruise_buttons(CS, CC, 80) == 80

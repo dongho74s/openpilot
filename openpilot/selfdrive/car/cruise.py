@@ -5,7 +5,8 @@ from openpilot.cereal import car
 from openpilot.common.constants import CV
 from openpilot.selfdrive.carrot.carrot_man_input import get_carrot_man
 from openpilot.selfdrive.carrot.cruise_gap import cruise_gap_levels, next_gap_personality, supported_gap_levels
-from openpilot.selfdrive.carrot.bluetooth.model import BLUETOOTH_CANCEL, CommandReader, REMOTE_BUTTONS
+from openpilot.selfdrive.carrot.bluetooth.model import BLUETOOTH_CANCEL, CommandReader, REMOTE_BUTTONS, WEB_RUNTIME, \
+  WEB_SPEED_ACTIONS
 from openpilot.selfdrive.car.toyota_pcm_speed import ToyotaPcmSetSpeedSync
 
 from opendbc.car import structs
@@ -57,6 +58,7 @@ ALWAYS_LATERAL_PARAM = "AlwaysLateral"
 # Keep automatic re-engagement out of parking/full-lock turns. Hyundai EPS
 # fault avoidance begins at 85 degrees, so leave margin below that boundary.
 AUTO_CRUISE_MAX_STEERING_ANGLE = 70.0
+WEB_SPEED_STEP = 5  # the Carrot web remote's set-speed buttons (VCruiseCarrot._web_speed_step)
 CRUISE_NEAREST_FUNC = {
   ButtonType.accelCruise: math.ceil,
   ButtonType.decelCruise: math.floor,
@@ -211,6 +213,7 @@ class VCruiseCarrot:
     self.CP = CP
     self._card_restarted = card_restarted
     self.bluetooth_commands = CommandReader('cruise')
+    self.web_speed_commands = CommandReader('speed', root=WEB_RUNTIME, actions=WEB_SPEED_ACTIONS)
     self.frame = 0
     self.params_memory = Params("/dev/shm/params")
     self.params = Params()
@@ -705,6 +708,30 @@ class VCruiseCarrot:
           return button_kph, b.type, False
     return button_kph, button_type, self.long_pressed
 
+  def _web_speed_step(self, CS, CC, v_cruise_kph, busy):
+    """The Carrot web remote's set-speed buttons (carrot/server/features/cruise_speed_buttons.py): one press moves the
+    set speed to the next multiple of WEB_SPEED_STEP (km/h, or mph on an imperial car) up or down. Only while openpilot
+    is engaged and sets the speed itself (not a PCM-cruise car); a press refused then is dropped. Not on a frame a wheel
+    or Bluetooth button acts on: the press waits in the journal for a free frame, within its 0.4 s life.
+    Down pauses the automatic speed-up like the wheel's decel button, so it does not undo the step; up leaves that as it
+    is, so one press is one step."""
+    reader = getattr(self, 'web_speed_commands', None)
+    if reader is None or busy:
+      return v_cruise_kph
+    action = reader.read(allowed=bool(CC.enabled and CS.canValid and CS.cruiseState.available and
+                                      not self.CP.pcmCruise))
+    if action not in WEB_SPEED_ACTIONS:
+      return v_cruise_kph
+    unit = WEB_SPEED_STEP if getattr(self, 'is_metric', True) else WEB_SPEED_STEP * CV.MPH_TO_KPH
+    if action == 'speedUp5':
+      stepped = math.ceil((v_cruise_kph + 0.01) / unit) * unit
+    else:
+      stepped = math.floor((v_cruise_kph - 0.01) / unit) * unit
+      self._pause_auto_speed_up = True
+    stepped = float(np.clip(stepped, self._cruise_speed_min, self._cruise_speed_max))
+    self._add_log(f"Cruise speed {v_cruise_kph:.0f} -> {stepped:.0f} (web remote)")
+    return stepped
+
   @staticmethod
   def _long_button_speed(speed, button):
     step = 10
@@ -955,6 +982,9 @@ class VCruiseCarrot:
       if not CC.enabled:
         self._cruise_control(1, -1, "Cruise on (paddle decel)")
 
+    v_cruise_kph = self._web_speed_step(CS, CC, v_cruise_kph,
+                                        busy=bool(CS.buttonEvents) or self.button_cnt > 0 or remote is not None or
+                                        button_type != 0)
     updated_speed = self._update_cruise_state(CS, CC, v_cruise_kph)
     # Keep automatic engagement/disengagement checks, but let an explicit SET/RES
     # own the speed selected on this frame (e.g. simultaneous pedal release).

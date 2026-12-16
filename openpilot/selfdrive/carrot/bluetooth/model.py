@@ -12,6 +12,9 @@ RUNTIME = Path('/dev/shm/carrot-bluetooth')
 # Carrot web drive-screen lane-change buttons (ObdTurnButtons): carrot_server writes laneLeft/laneRight here with a
 # CommandWriter, DesireHelper reads them as a one-touch lever press (see desire_helper WEB_LANE_REQUEST_S).
 WEB_RUNTIME = Path('/dev/shm/carrot-web-commands')
+# Carrot web remote's cruise set-speed buttons (features/cruise_speed_buttons.py): carrot_server writes one of these to
+# the web journal's 'speed' channel, VCruiseCarrot moves the set speed to the next multiple of 5 while engaged.
+WEB_SPEED_ACTIONS = ('speedUp5', 'speedDown5')
 REMOTE_BUTTONS = ('accelCruise', 'decelCruise', 'gapAdjustCruise', 'lfaButton', 'cancel')
 ACTIONS = ('none', *REMOTE_BUTTONS, *(button + 'Long' for button in REMOTE_BUTTONS),
            'laneLeft', 'laneRight', 'paddleDecel', 'carrotCruise')
@@ -266,7 +269,7 @@ class CommandWriter:
   """One writer, bounded per-channel event journals; devices never overwrite peers."""
   def __init__(self, root=RUNTIME):
     self.root = root
-    self.events = {'cruise': [], 'lane': [], 'attention': []}
+    self.events = {'cruise': [], 'lane': [], 'attention': [], 'speed': []}
     self.session = uuid.uuid4().hex
     self.sequence = 0
 
@@ -285,6 +288,12 @@ class CommandWriter:
     channel = 'lane' if action in ('laneLeft', 'laneRight') else 'cruise'
     self._append(channel, mac, action, now, hold, repeat)
 
+  def speed(self, mac, action, now):
+    # Its own journal: only VCruiseCarrot's web set-speed reader takes these (WEB_SPEED_ACTIONS).
+    if action not in WEB_SPEED_ACTIONS:
+      raise ValueError('not a set-speed action')
+    self._append('speed', mac, action, now, None, False)
+
   def attention(self, mac, action, now):
     # Independent journal: DM must not consume, synthesize or repeat cruise actions.
     self._append('attention', mac, action, now, None, False)
@@ -301,8 +310,9 @@ class CommandWriter:
 
 class CommandReader:
   """Read at most once, reject startup leftovers and expired commands."""
-  def __init__(self, channel, root=RUNTIME):
+  def __init__(self, channel, root=RUNTIME, actions=ACTIONS):
     self.path = Path(root) / f'{channel}.json'
+    self.actions = actions
     self.started = time.monotonic()
     self.last_id = None
     self.seen = deque(maxlen=128)
@@ -338,7 +348,7 @@ class CommandReader:
         until = learning.get('until', 0)
         if isinstance(until, (int, float)) and until > now:
           continue
-      if allowed and message.get('action') in ACTIONS:
+      if allowed and message.get('action') in self.actions:
         self.is_repeat = bool(message.get('repeat', False))
         return message['action']
     return None

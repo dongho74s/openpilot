@@ -812,7 +812,7 @@
           <button id="btnDisplayModeCycle" class="carrot-stage__controlBtn carrot-stage__controlBtn--display" type="button" aria-label="Display mode">Normal</button>
           <button id="btnStageFullscreen" class="carrot-stage__controlBtn carrot-stage__controlBtn--fullscreen" type="button" data-drive-fullscreen aria-label="Fullscreen"></button>
         </div>
-        <!-- 리모컨 창(js/pages/drive_remote.js): 지금 주행 상태와 차 조작 버튼. 버튼은 각 설정이 켜져 있을 때만 보임(js/pages/obd_lamps.js) -->
+        <!-- 리모컨 창(js/pages/drive_remote.js): 지금 주행 상태와 차 조작 버튼. 크루즈 속도 버튼은 늘, OBD 버튼은 각 설정이 켜져 있을 때만 보임(js/pages/obd_lamps.js) -->
         <section id="driveRemote" class="drive-remote" role="dialog" aria-modal="false" aria-labelledby="driveRemoteTitle" hidden>
           <header class="drive-remote__head">
             <h2 id="driveRemoteTitle" class="drive-remote__title">리모컨</h2>
@@ -839,6 +839,15 @@
             <p id="driveRemoteAlert" class="drive-remote__alert" hidden></p>
           </div>
           <div class="drive-remote__pad">
+            <!-- 크루즈 설정 속도 ±5(js/pages/obd_lamps.js가 보냄, 인게이지 중에만 받아들여짐 selfdrive/car/cruise.py). 설정 없이 늘 보임 -->
+            <div id="driveRemoteCruise" class="drive-remote__group drive-remote__group--cruise" data-state="">
+              <p class="drive-remote__caption" data-remote-label="cruiseGroup">크루즈 설정 속도 (5씩)</p>
+              <div class="drive-remote__row drive-remote__row--three">
+                <button id="btnCruiseDown" class="carrot-stage__controlBtn carrot-stage__controlBtn--cruiseStep" type="button" data-dir="down" aria-label="설정 속도 5 내리기" title="설정 속도 5 내리기">&minus;5</button>
+                <output id="driveRemoteCruiseSet" class="drive-remote__cruiseSet" aria-live="polite">-</output>
+                <button id="btnCruiseUp" class="carrot-stage__controlBtn carrot-stage__controlBtn--cruiseStep" type="button" data-dir="up" aria-label="설정 속도 5 올리기" title="설정 속도 5 올리기">+5</button>
+              </div>
+            </div>
             <div class="drive-remote__group">
               <p class="drive-remote__caption" data-remote-label="turnGroup">차로 변경 · 비상등</p>
               <div class="drive-remote__row drive-remote__row--three">
@@ -898,7 +907,7 @@
                 </button>
               </div>
             </div>
-            <p class="drive-remote__empty" data-remote-label="empty">차 조작 버튼이 모두 꺼져 있어요. 설정 › OBD제어에서 켜세요.</p>
+            <p class="drive-remote__empty" data-remote-label="empty">OBD 동글 버튼(차로 변경·비상등·하이빔)이 모두 꺼져 있어요. 설정 › OBD제어에서 켜세요.</p>
           </div>
         </section>
         </div>

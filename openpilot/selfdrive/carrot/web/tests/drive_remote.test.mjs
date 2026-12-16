@@ -156,3 +156,28 @@ test("the window holds a drive-data lease only while it is open and showing", ()
   p.node("driveRemoteClose").click();
   assert.equal(p.leases.length, 3);
 });
+
+test("the cruise set-speed buttons sit in the remote window, first, around the set speed", () => {
+  const panel = html.slice(html.indexOf('id="driveRemote"'), html.indexOf("</section>", html.indexOf('id="driveRemote"')));
+  const at = (needle) => panel.indexOf(needle);
+  assert.ok(at('id="driveRemoteCruise"') > 0 && at('id="driveRemoteCruise"') < at('id="btnObdLaneLeft"'));
+  assert.ok(at('id="btnCruiseDown"') < at('id="driveRemoteCruiseSet"') && at('id="driveRemoteCruiseSet"') < at('id="btnCruiseUp"'));
+  assert.match(panel, /id="btnCruiseDown"[^>]*data-dir="down"/);
+  assert.match(panel, /id="btnCruiseUp"[^>]*data-dir="up"/);
+  assert.doesNotMatch(panel, /id="btnCruise(Down|Up)"[^>]*\shidden/);   // always there, no setting
+});
+
+test("the set-speed buttons' state and the set speed between them", () => {
+  const describe = load();
+  const engaged = snap({ selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 87.6 } });
+  assert.equal(describe(engaged).cruiseState, "on");
+  assert.equal(describe(engaged).cruiseSet, "88");
+  const off = describe(snap({ selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } }));
+  assert.equal(off.cruiseState, "off");
+  assert.equal(off.cruiseSet, "-");
+  assert.equal(describe(snap({ carState: { vEgo: 3 } })).cruiseState, "");       // not known yet: a tap still goes
+  const stale = describe(engaged, null, { dataMs: 4000 });                        // updates stopped
+  assert.equal(stale.cruiseState, "");
+  assert.equal(stale.cruiseSet, "-");
+  assert.equal(describe(null).cruiseState, "");
+});

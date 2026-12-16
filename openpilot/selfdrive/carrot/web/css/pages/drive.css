@@ -1604,8 +1604,9 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   gap: 6px;
 }
 
+/* The empty note is about the OBD dongle buttons: the cruise set-speed buttons are always there. */
 .drive-remote__group:not(:has(.carrot-stage__controlBtn:not([hidden]))),
-.drive-remote__pad:has(.carrot-stage__controlBtn:not([hidden])) .drive-remote__empty {
+.drive-remote__pad:has(.carrot-stage__controlBtn:not([hidden]):not(.carrot-stage__controlBtn--cruiseStep)) .drive-remote__empty {
   display: none;
 }
 
@@ -1640,6 +1641,43 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   font-size: 13px;
   color: var(--md-on-surface-var);
   line-height: 1.4;
+}
+
+/* Cruise set-speed buttons (js/pages/obd_lamps.js): -5 and +5 around the set speed. data-state from
+   js/pages/drive_remote.js: "off" while the live state says openpilot is off (a tap then only says so), "on" while
+   engaged, "" while unknown (a tap goes to the car, which takes it only while engaged). */
+.drive-remote .carrot-stage__controlBtn--cruiseStep {
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.drive-remote__group--cruise[data-state="off"] .carrot-stage__controlBtn--cruiseStep {
+  opacity: 0.45;
+}
+
+.carrot-stage__controlBtn--cruiseStep.is-firing {
+  border-color: var(--md-success-strong);
+}
+
+.carrot-stage__controlBtn--cruiseStep.is-error {
+  animation: carrot-beam-shake 0.3s;
+}
+
+.drive-remote__cruiseSet {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface);
+}
+
+.drive-remote__group--cruise[data-state="off"] .drive-remote__cruiseSet {
+  color: var(--md-on-surface-var);
 }
 
 /* A short, wide screen (a phone on its side): the state on the left and the buttons on the right, so the buttons need

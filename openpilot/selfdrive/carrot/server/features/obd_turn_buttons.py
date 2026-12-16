@@ -44,7 +44,7 @@ LANE_PRESS_EARLY_S = 0.25    # the estimate is never late; a little early is a c
 HAZARD_PRESS_MAX_AGE_S = 3.0   # a hazard ON is less urgent than a lane change, but a stale one must not come back
 PRESS_MEMORY_S = 10.0          # a page's last press number is kept this long (longer than any press is let through)
 PAGES_MAX = 4096
-_press_seq: dict[str, dict[str, tuple[int, float]]] = {"lane": {}, "hazard": {}}
+_press_seq: dict[str, dict[str, tuple[int, float]]] = {"lane": {}, "hazard": {}, "speed": {}}  # speed: cruise_speed_buttons
 
 _writer = None
 

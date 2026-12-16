@@ -21,7 +21,11 @@
    stalled ON; an ON carries its press_mono (the server refuses one over 3 s old), and one with no answer within
    REQUEST_TIMEOUT_MS stays shown as asked so the next press asks the other way. A blink button flashes while
    obd_control plays the five flashes.
-   ObdControl, the OBD control master switch, hides them all while off (the server also refuses presses then). */
+   ObdControl, the OBD control master switch, hides them all while off (the server also refuses presses then).
+   Cruise set-speed buttons (always there, no dongle or setting needed): -5 and +5 (POST /api/cruise/speed_step
+   {dir, press_mono, page, seq}, the same tap time and numbering as a lane change; GET answers the device clock). The car
+   moves the set speed to the next multiple of 5 only while openpilot is engaged; while the remote window's live state
+   says openpilot is off (its group's data-state "off", js/pages/drive_remote.js) a tap only says so. */
 (function () {
   const MASTER = "ObdControl";
   const REQUEST_TIMEOUT_MS = 6000;
@@ -452,6 +456,67 @@
     return { refresh };
   }
 
+  /* Cruise set-speed steps: each tap goes out at once with its own number (a later tap outranks an earlier one that
+     lands after it). Nothing to poll: the remote window shows the set speed from the live stream. */
+  function speedButtons(cfg) {
+    const buttons = cfg.ids.map((id) => document.getElementById(id)).filter(Boolean);
+    const group = document.getElementById(cfg.groupId);
+    if (!buttons.length) return null;
+    let seq = 0;
+
+    function label() {
+      for (const btn of buttons) {
+        const up = btn.dataset.dir === "up";
+        const text = up ? getUIText("cruise_step_up", "Raise the set speed by 5")
+          : getUIText("cruise_step_down", "Lower the set speed by 5");
+        btn.setAttribute("aria-label", text);
+        btn.title = text;
+      }
+    }
+
+    function render() {
+      const off = !!group && group.dataset.state === "off";
+      for (const btn of buttons) btn.setAttribute("aria-disabled", off ? "true" : "false");
+    }
+
+    for (const btn of buttons) {
+      btn.addEventListener("click", async (event) => {
+        const dir = btn.dataset.dir;
+        const tapAt = tapTime(event);
+        if (group && group.dataset.state === "off") {   // openpilot is off: the car would drop it
+          shake(btn);
+          if (typeof showAppToast === "function") {
+            showAppToast(getUIText("cruise_step_not_engaged", "The set speed changes only while openpilot is on"),
+              { tone: "error" });
+          }
+          return;
+        }
+        const mine = ++seq;
+        buzz();
+        btn.classList.add("is-firing");
+        try {
+          const pressMono = await deviceTime(tapAt, cfg.api);
+          await within(postJson(cfg.api, { dir, press_mono: pressMono, page: PAGE_ID, seq: mine }));
+        } catch (err) {
+          if (!(err && err.errorCode === cfg.staleCode)) {   // stale: a newer tap took over, nothing to say
+            shake(btn);
+            toast(cfg, err, cfg.failKey, cfg.failText);
+          }
+        } finally {
+          btn.classList.remove("is-firing");
+        }
+      });
+    }
+
+    if (group && typeof MutationObserver === "function") {
+      new MutationObserver(render).observe(group, { attributes: true, attributeFilter: ["data-state"] });
+    }
+    window.addEventListener("carrot:languagechange", label);
+    label();
+    render();
+    return { render };
+  }
+
   const BEAM_ERRORS = {
     obd_high_beam_off: ["obd_high_beam_off", "The high-beam button setting is off"],
     obd_high_beam_offroad: ["obd_high_beam_offroad", "The car must be on"],
@@ -473,6 +538,16 @@
     obd_hazard_late: ["obd_hazard_late", "The press reached the car too late and was dropped. Press again"],
   };
 
+  const CRUISE_STEP_ERRORS = {
+    cruise_step_offroad: ["cruise_step_offroad", "The car must be on"],
+    cruise_step_late: ["cruise_step_late", "The press reached the car too late and was dropped. Press again"],
+  };
+
+  speedButtons({
+    ids: ["btnCruiseDown", "btnCruiseUp"], groupId: "driveRemoteCruise", api: "/api/cruise/speed_step",
+    errors: CRUISE_STEP_ERRORS, failKey: "cruise_step_failed", failText: "Could not change the set speed: ",
+    staleCode: "cruise_step_stale",
+  });
   laneButtons({
     ids: ["btnObdLaneLeft", "btnObdLaneRight"], api: "/api/obd/hazard", post: "/api/obd/lane_change",
     buttonParam: "ObdTurnButtons", errors: TURN_ERRORS, failKey: "obd_lane_change_failed",

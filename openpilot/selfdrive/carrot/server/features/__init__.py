@@ -4,6 +4,7 @@ from . import (
   bluetooth,
   carrot_navi,
   cars,
+  cruise_speed_buttons,
   dashcam,
   egpu_model,
   internal_model,
@@ -56,6 +57,7 @@ def register_all(app: web.Application) -> None:
   obd_high_beam.register(app)
   obd_reverse_lamp.register(app)
   obd_turn_buttons.register(app)
+  cruise_speed_buttons.register(app)
   setting_favorites.register(app)
   setting_popular_values.register(app)
   setting_profiles.register(app)

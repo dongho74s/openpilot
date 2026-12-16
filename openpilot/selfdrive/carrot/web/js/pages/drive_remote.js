@@ -6,8 +6,10 @@
      speed, gear, what openpilot controls, set and road speed limits, the lane-change phase, the
      turn signals (the car's own and the ones the OBD dongle flashes), the blind-spot monitors, the 12 V battery and the
      OBD dongle link (carrot:obdstatus from js/pages/obd_lamps.js). Redrawn at most every RENDER_MS, and only while open.
-   - The car-control buttons (lane change, hazards, high beam, reverse high beam) live inside it; js/pages/obd_lamps.js
-     drives them and shows each while its setting is on. The window says so when all of them are off.
+   - The car-control buttons live inside it; js/pages/obd_lamps.js drives them. The cruise set-speed buttons (-5/+5) are
+     always there, with the set speed between them; this window marks their group "on"/"off" from the live state. The
+     OBD dongle ones (lane change, hazards, high beam, reverse high beam) show while their settings are on; the window
+     says so when all of those are off.
    Live drive only: CSS hides the button and the window in replay. Leaving the drive page closes the window; a hidden
    browser tab drops the lease until it shows again. */
 (function () {
@@ -59,6 +61,10 @@
 
     const cruise = num(ctl.vCruiseCluster) || num(cs.vCruiseCluster);
     out.set = cruise && cruise > 0 && cruise < 250 && enabled ? `${Math.round(cruise)} km/h` : "-";
+    // the set-speed buttons (js/pages/obd_lamps.js): "on" engaged, "off" known to be off (a tap only says so), ""
+    // unknown (no state yet or stopped updates: a tap goes to the car, which takes it only while engaged)
+    out.cruiseState = stale || enabled === undefined ? "" : (enabled ? "on" : "off");
+    out.cruiseSet = cruise && cruise > 0 && cruise < 250 && enabled ? String(Math.round(cruise)) : "-";
     const limit = num(cm.nRoadLimitSpeed);
     out.limit = limit && limit > 0 && limit < 250 ? `${Math.round(limit)} km/h` : "-";
 
@@ -110,7 +116,7 @@
     if (stale) {   // nothing old shown as now: what openpilot does, the lane change, the lamps and the blind spots too
       out.speed = "--";
       out.gear = "-";
-      for (const k of ["op", "set", "limit", "lane", "blinker", "bsd"]) {
+      for (const k of ["op", "set", "cruiseSet", "limit", "lane", "blinker", "bsd"]) {
         if (Array.isArray(out[k])) out[k] = ["-", ""];
         else if (k in out) out[k] = "-";
       }
@@ -128,7 +134,8 @@
     speed: $("driveRemoteSpeed"), gear: $("driveRemoteGear"), op: $("driveRemoteOp"), set: $("driveRemoteSet"),
     limit: $("driveRemoteLimit"), lane: $("driveRemoteLane"), blinker: $("driveRemoteBlinker"), bsd: $("driveRemoteBsd"),
     volt: $("driveRemoteVolt"), dongle: $("driveRemoteDongle"), alert: $("driveRemoteAlert"), link: $("driveRemoteLink"),
-    close: $("driveRemoteClose"), title: $("driveRemoteTitle"),
+    close: $("driveRemoteClose"), title: $("driveRemoteTitle"), cruise: $("driveRemoteCruise"),
+    cruiseSet: $("driveRemoteCruiseSet"),
   };
   const LABELS = {
     op: ["drive_remote_op", "openpilot"], set: ["drive_remote_set", "Set speed"], limit: ["drive_remote_limit", "Speed limit"],
@@ -136,7 +143,9 @@
     bsd: ["drive_remote_bsd", "Blind spot"], volt: ["drive_remote_volt", "Battery"], dongle: ["drive_remote_dongle", "OBD dongle"],
     turnGroup: ["drive_remote_turn_group", "Lane change · hazards"], beamGroup: ["drive_remote_beam_group", "High beam"],
     reverseGroup: ["drive_remote_reverse_group", "Reverse high beam"],
-    empty: ["drive_remote_empty", "All car-control buttons are off. Turn them on in Settings › OBD control."],
+    cruiseGroup: ["drive_remote_cruise_group", "Cruise set speed (steps of 5)"],
+    empty: ["drive_remote_empty",
+      "The OBD dongle buttons (lane change, hazards, high beam) are all off. Turn them on in Settings › OBD control."],
   };
   let open = false;
   let latest = null;
@@ -212,7 +221,10 @@
     setFact(el.speed, d.speed);
     setFact(el.gear, d.gear);
     if (el.gear) el.gear.dataset.gear = d.gear;
-    for (const key of ["op", "set", "limit", "lane", "blinker", "bsd", "volt", "dongle"]) setFact(el[key], d[key]);
+    for (const key of ["op", "set", "limit", "lane", "blinker", "bsd", "volt", "dongle", "cruiseSet"]) {
+      setFact(el[key], d[key]);
+    }
+    if (el.cruise && el.cruise.dataset.state !== d.cruiseState) el.cruise.dataset.state = d.cruiseState;
     if (el.alert) {
       el.alert.hidden = !d.alert;
       if (el.alert.textContent !== d.alert) el.alert.textContent = d.alert;

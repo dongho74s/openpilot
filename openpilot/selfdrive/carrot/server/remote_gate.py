@@ -96,6 +96,10 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/obd/hazard"): READ,
   ("POST", "/api/obd/hazard"): WRITE,
   ("POST", "/api/obd/lane_change"): WRITE,
+  # The remote window's cruise set-speed buttons (features/cruise_speed_buttons.py), like the lane-change buttons: a
+  # press older than 1.5 s or older than one its page already sent is refused; the car takes it only while engaged.
+  ("GET", "/api/cruise/speed_step"): READ,
+  ("POST", "/api/cruise/speed_step"): WRITE,
   ("POST", "/remote/api/logout"): WRITE,
 }
 # Route parameters that are further limited remotely.

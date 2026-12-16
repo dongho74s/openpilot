@@ -142,6 +142,8 @@ def build_app(tmp_path, store):
   app.router.add_get("/api/obd/hazard", ok)
   app.router.add_post("/api/obd/hazard", ok)
   app.router.add_post("/api/obd/lane_change", ok)
+  app.router.add_get("/api/cruise/speed_step", ok)
+  app.router.add_post("/api/cruise/speed_step", ok)
   app.router.add_get("/ws/terminal", ws_handler)
   app.router.add_get("/ws/raw/{service}", ws_handler)
   app.router.add_get("/ws/camera/{camera}", ws_handler)
@@ -407,6 +409,18 @@ def test_hazard_and_lane_change_buttons_work_remotely_signed_in_and_same_site(tm
       for origin in (None, "https://evil.example.com"):   # ... and from its own page only
         hdr = {"Content-Type": "application/json", **({"Origin": origin} if origin else {})}
         r = await c.post("/api/obd/lane_change", data='{"side": "left"}', headers=rh(hdr, cookie=token))
+        assert r.status == 403, origin
+      # the remote window's cruise set-speed buttons, likewise
+      assert (await c.get("/api/cruise/speed_step", headers=rh(cookie=token))).status == 200
+      r = await c.post("/api/cruise/speed_step", data='{"dir": "up"}',
+                       headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}, cookie=token))
+      assert r.status == 200
+      assert (await c.get("/api/cruise/speed_step", headers=rh())).status == 401
+      assert (await c.post("/api/cruise/speed_step", data='{"dir": "up"}',
+                           headers=rh({"Origin": ORIGIN, "Content-Type": "application/json"}))).status == 401
+      for origin in (None, "https://evil.example.com"):
+        hdr = {"Content-Type": "application/json", **({"Origin": origin} if origin else {})}
+        r = await c.post("/api/cruise/speed_step", data='{"dir": "up"}', headers=rh(hdr, cookie=token))
         assert r.status == 403, origin
   run(body())
 
