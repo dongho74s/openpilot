@@ -104,3 +104,18 @@ The inset appears while engaged or with Always On DM enabled, and hides during d
 Warnings progress from a silent visual notice to the first audible warning and then the final audible warning. **The first sound has a 70% minimum gain; the final sound always uses 100%.** General/engagement volume settings and ambient-noise attenuation cannot reduce these levels.
 
 This sound policy applies to modes 0 and 1 with camera or interaction monitoring. Navigation and other events sharing the same sound assets retain their existing volume; percentages describe software output gain, not measured speaker sound pressure.
+
+## Hands off and close to a lane line at low speed (no setting)
+
+Each car has a minimum speed for openpilot steering (the Traverse: 10 km/h actual, about 10.5 km/h on the cluster). Below it openpilot does not steer, even while engaged. On the Traverse the torque also takes about 0.5 s to build once steering turns on, so when pulling away steering can seem absent up to about 12 km/h on the cluster (measured over 50 starts in the drive logs, 2026-12-16).
+
+Then, when all of these hold, a `핸들을 잡으세요 / 저속 조향 꺼짐, 차선에 가까워요` ("Take the wheel / low speed, no steering, close to the line") warning shows with a warning sound:
+
+- openpilot would steer (engaged, or Always Lateral on) but steering is off for the low speed, or turned on less than 1 s ago
+- moving forward in a drive gear from 3 km/h up to 3.6 km/h above the minimum steering speed
+- no force on the wheel for over 1 s (1 Nm of wheel torque on the Traverse), no turn signal within 5 s, no lane change under way
+- a lane line the model sees comes within 1.15 m of the car's centre for over 0.3 s (on the Traverse the body is then about 15 cm from the line's centre and 8 cm from its inner edge)
+
+Turning the wheel ends it at once, and so does openpilot steering for 1 s again; otherwise it stays at least 1.5 s after the conditions lift. So that a narrow street where the car keeps close to a line does not sound over and over, it sounds again only after the car has moved 20 cm further from the line and back, and 5 s after the last warning ended. It only warns: steering and braking are unchanged.
+
+Replaying 40 Traverse drives from 12/11 to 12/16 with these conditions gives 4 warnings (6 to 11 km/h, 0.8 to 1.6 s each). At the stock lane-departure distance (1.08 m) it never sounded.

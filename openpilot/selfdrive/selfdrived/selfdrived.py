@@ -23,6 +23,7 @@ from openpilot.selfdrive.selfdrived.camera_config import get_camera_packets
 from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert
 from openpilot.selfdrive.selfdrived.always_lateral_notice import always_lateral_change
 from openpilot.selfdrive.selfdrived.fast_car_warning import FAST_CAR_DEFAULT_KPH, blind_spot_alerts, fast_car_side
+from openpilot.selfdrive.selfdrived.low_speed_lane_alert import LowSpeedLaneAlert, line_gaps
 from openpilot.selfdrive.selfdrived.pass_advisory import PassAdvisory
 from openpilot.selfdrive.selfdrived.stop_depart_notice import StopDepartNotice, read_stop_depart_mode
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
@@ -174,6 +175,7 @@ class SelfdriveD:
     self.atc_type_last = ""
     self.always_lateral_on: bool | None = None  # last carState Always Lateral seen (None: none yet this run)
     self.stop_depart = StopDepartNotice()
+    self.low_speed_lane = LowSpeedLaneAlert()
 
 
     # Remote access, maintenance and the optional display do not supply driving data.
@@ -437,6 +439,21 @@ class SelfdriveD:
     fast_car = fast_car_side(CS, self.fast_car_warn_kph)
     for name in blind_spot_alerts(self.sm['modelV2'].meta.laneChangeBsmAbort, fast_car[0] if fast_car else None):
       self.events.add(getattr(EventName, name))
+
+    # Below the minimum steering speed openpilot does not steer: hands off the wheel and close to a lane line, warn
+    # (user request 2026-12-16; low_speed_lane_alert.py). Alert only.
+    md = self.sm['modelV2']
+    if self.low_speed_lane.update(
+        self.car_state_time_s if REPLAY else time.monotonic(),
+        lat_expected=bool((self.active or CS.alwaysLateral) and CS.latEnabled),
+        lat_active=bool(self.sm['carControl'].latActive), v_ego=float(CS.vEgo),
+        min_steer_speed=float(self.CP.minSteerSpeed), standstill=bool(CS.standstill),
+        drive=CS.gearShifter not in (GearShifter.park, GearShifter.reverse, GearShifter.neutral, GearShifter.unknown),
+        blinker=bool(CS.leftBlinker or CS.rightBlinker), lane_change=md.meta.laneChangeState != LaneChangeState.off,
+        steering_pressed=bool(CS.steeringPressed),
+        model_ok=self.sm.valid['modelV2'] and self.sm.alive['modelV2'],
+        gaps=line_gaps(md.laneLines, md.laneLineProbs)):
+      self.events.add(EventName.lowSpeedLaneDeparture)
 
     # Handle lane change
     if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:

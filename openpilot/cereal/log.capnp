@@ -185,6 +185,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     laneChangeBsmAbort @146;  # carrot: LaneChangeBsmAbort turned a lane change back for the change side's blind-spot signal, 3 s notice
     overtakeLeftCheck @147;   # Traverse mirror reminder only, never a lane-change request
     overtakeReturnCheck @148; # Traverse return-side mirror reminder only
+    lowSpeedLaneDeparture @149;  # carrot: below the minimum steering speed, hands off and close to a lane line (selfdrived low_speed_lane_alert), warning with sound
   }
 }
 
