@@ -190,6 +190,8 @@ def test_pick_keeps_a_pair_inside_one_service_instance():
   [c("fe59", "8ec90003-f315-4f60-9fb8-838830daea50", "indicate", "write")],              # Nordic DFU
   [c("00001530-1212-efde-1523-785feabcd123", "00001531-1212-efde-1523-785feabcd123", "notify", "write")],   # legacy DFU
   [c("0000abcd-1111", "2a37", "notify"), c("0000abcd-1111", "2a39", "write")],           # SIG characteristics
+  [c("fffd", "f1d0fff1-deb0-4c49-8a8e-de4b5f8dfc40", "notify"),
+   c("fffd", "f1d0fff2-deb0-4c49-8a8e-de4b5f8dfc40", "write")],                         # FIDO U2F (SDO, not vendor)
 ])
 def test_pick_refuses_without_a_serial_pair(chars):
   with pytest.raises(OSError):
@@ -277,6 +279,66 @@ def test_someone_elses_connection_is_not_dropped_to_rediscover():
   with pytest.raises(OSError, match="not resolved"):
     connect(bus)
   assert "Connect" not in bus.methods() and "Disconnect" not in bus.methods()
+
+
+class LiveBus(Bus):
+  """Connected follows our Connect and Disconnect; the link stays up `linger` polls after a Disconnect (BlueZ's 2 s
+  disconnect timer), and `replies` gives each Connect call's outcome in turn (None: it connects)."""
+
+  def __init__(self, *args, linger=0, replies=(), **kwargs):
+    super().__init__(*args, **kwargs)
+    self.linger, self.replies, self.up = linger, list(replies), False
+
+  def call(self, path, interface, method, signature=None, body=(), timeout=ble.CALL_S):
+    if method == "Connect":
+      reply = self.replies.pop(0) if self.replies else None
+      if isinstance(reply, BaseException):
+        self.calls.append((path, method, body))
+        self.timeout_log.append((method, timeout))
+        raise reply
+      self.up = True
+    elif method == "Disconnect":
+      self.left = self.linger
+    return super().call(path, interface, method, signature, body, timeout)
+
+  def prop(self, path, interface, name):
+    if name == "Connected":
+      if self.up and self.methods() and self.methods()[-1] == "Disconnect":
+        if self.left <= 0:
+          self.up = False
+        self.left -= 1
+      return self.up
+    return super().prop(path, interface, name)
+
+
+def test_the_reconnect_waits_for_the_stalled_link_to_go_down():
+  bus = LiveBus(chars_fff0(), resolved_from_connect=2, linger=5)
+  connect(bus).close()
+  assert bus.methods()[:4] == ["Connect", "Disconnect", "Connect", "AcquireNotify"]
+
+
+def test_a_stalled_link_that_will_not_go_down_is_not_connected_onto():
+  # Connect on a link BlueZ still holds returns at once without a new discovery: give up instead, and hang up
+  bus = LiveBus(chars_fff0(), resolved_from_connect=2, linger=10 ** 6)
+  with pytest.raises(OSError, match="not resolved"):
+    connect(bus)
+  assert bus.methods().count("Connect") == 1 and bus.methods()[-1] == "Disconnect"
+
+
+@pytest.mark.parametrize("error", ["org.bluez.Error.InProgress", "org.bluez.Error.AlreadyConnected"])
+def test_someone_else_connecting_in_between_keeps_their_connection(error):
+  bus = LiveBus(chars_fff0(), resolved=False, replies=[None, OSError(f"BLE Connect: {error}")])
+  with pytest.raises(OSError):
+    connect(bus)
+  assert bus.methods() == ["Connect", "Disconnect", "Connect"]
+
+
+def test_an_interrupted_connect_is_cancelled():
+  # SIGINT (manager stopping obd_control) while BlueZ works on our Connect: it must not stay pending for the dongle
+  bus = LiveBus(chars_fff0(), replies=[KeyboardInterrupt()])
+  with pytest.raises(KeyboardInterrupt):
+    connect(bus)
+  assert bus.methods() == ["Connect", "Disconnect"] and bus.closed
 
 
 def test_no_serial_characteristics_disconnects():
@@ -449,7 +511,10 @@ def test_saved_transport_keeps_the_replaced_dongle(tmp_path):
   assert oc.saved_transport(path, "66:1E:11:00:16:97") == "classic"
 
 
-def test_probe_skips_the_other_transport_near_the_deadline(monkeypatch):
+@pytest.mark.parametrize("first, second", [("classic", "ble"), ("ble", "classic")])
+@pytest.mark.parametrize("left, tried", [(-1, False), (+1, True)])
+def test_probe_tries_the_other_transport_only_with_time_for_it(monkeypatch, first, second, left, tried):
+  # a BLE retry that ran 25 s still leaves time for a quick RFCOMM check; a slow RFCOMM failure leaves none for BLE
   order = []
 
   def fail(kind):
@@ -459,9 +524,9 @@ def test_probe_skips_the_other_transport_near_the_deadline(monkeypatch):
     return connect
   monkeypatch.setattr(oc, "rfcomm_connect", fail("classic"))
   monkeypatch.setattr(oc, "ble_connect", fail("ble"))
-  with pytest.raises(OSError, match="classic"):
-    oc.probe(ADDR, "classic", deadline=100.0, clock=lambda: 100.0 - oc.PROBE_SECOND_MIN_S + 1)
-  assert order == ["classic"]
+  with pytest.raises(OSError):
+    oc.probe(ADDR, first, deadline=100.0, clock=lambda: 100.0 - oc.PROBE_SECOND_MIN_S[second] - left)
+  assert order == ([first, second] if tried else [first])
 
 
 def test_a_long_failed_connect_still_waits_retry_s(tmp_path):

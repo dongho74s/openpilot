@@ -173,6 +173,8 @@ ADDRESS = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 LOOP_S = 1.0
 FAST_LOOP_S = 0.05          # while the turn-signal hold is on (modelV2 runs at 20 Hz)
+STOP_BUDGET_S = 2.5         # the hand-back on exit, from the stop signal: manager kills 5 s after it, and closing a BLE
+                            # link may take its 2 s Disconnect on top
 PARAMS_S = 1.0              # settings and IsOnroad are read at most this often
 KEEPALIVE_S = 10.0          # the RFCOMM link to this dongle idled out after 40-80 s on the Mac
 REFRESH_S = 2.0             # resend ON this often while it should be lit: 12/14 in the car night mode and the pocket
@@ -410,17 +412,19 @@ def dongle_connect(address, transport="classic"):
   return _connector(transport)(address)
 
 
-PROBE_SECOND_MIN_S = 15.0   # the other transport is tried only with this much of the deadline left
+# The other transport is tried only with this much of the deadline left: an RFCOMM page and the ELM327 check take up to
+# about 8 s, a BLE connect, GATT discovery and the check about 20 s (its one reconnect after a stalled discovery more).
+PROBE_SECOND_MIN_S = {"classic": 10.0, "ble": 20.0}
 
 
 def probe(address, first="classic", deadline=None, clock=time.monotonic):
   """Registration's check: the dongle answers the ELM327 adapter commands over `first`, else over the other transport
-  (while at least PROBE_SECOND_MIN_S of the deadline is left). Returns the transport that answered (the link is closed
-  again); raises the last error when neither did."""
+  (while at least its PROBE_SECOND_MIN_S of the deadline is left). Returns the transport that answered (the link is
+  closed again); raises the last error when neither did."""
   order = [first, "ble" if first == "classic" else "classic"]
   error = None
   for transport in order:
-    if error is not None and deadline is not None and deadline - clock() < PROBE_SECOND_MIN_S:
+    if error is not None and deadline is not None and deadline - clock() < PROBE_SECOND_MIN_S[transport]:
       break
     try:
       _connector(transport)(address).close()
@@ -695,6 +699,7 @@ class ObdControl:
     self.last_want = None
     self.stop_requested = False   # a stop signal came while an answer was in flight: stop after this step
     self.stopping = False
+    self.stop_by = None           # the hand-back's requests end by this time (set by the stop signal or stop())
     self.state = "idle"
     self.error = ""
     self._status = None
@@ -919,6 +924,10 @@ class ObdControl:
     return bool(self.lit or self.rev_lit or self.night_sent or self.hb_lit or self.turn_lit or self.turn_held)
 
   def _request(self, payload, wait=2.0):
+    if self.stopping and self.stop_by is not None:
+      wait = min(wait, self.stop_by - self.now())
+      if wait <= 0:
+        raise OSError("stop budget spent")   # its marker stays: the next start hands it back
     self.requests += 1
     return self.link.request(payload, wait)
 
@@ -1792,6 +1801,8 @@ class ObdControl:
     """On exit: one quick try to hand every lamp back (manager kills 5 s after asking; the BCM answers in about 30 ms).
     What does not go through keeps its marker, manager keeps the process wanted and the next start tries again."""
     self.stopping = True
+    if self.stop_by is None:
+      self.stop_by = self.now() + STOP_BUDGET_S
     if self.show_active:
       self._show_over("process stopped")   # the AE 00 below hands its lamps back (stopping: the pocket lamps too)
     if self.link is not None and not self.link.pending:
@@ -1871,6 +1882,8 @@ def _make_sm():
 
 def run(ctl, loop_s=LOOP_S, fast_s=FAST_LOOP_S, make_sm=_make_sm):
   def _stop(*_):
+    if ctl.stop_by is None:
+      ctl.stop_by = ctl.now() + STOP_BUDGET_S   # an answer still in flight comes out of the hand-back's time
     link = ctl.link
     if link is not None and link.pending:
       ctl.stop_requested = True   # let the answer in flight finish: a cut-off answer leaves no link for the hand-back

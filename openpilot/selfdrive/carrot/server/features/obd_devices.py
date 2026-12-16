@@ -142,12 +142,16 @@ def saved_meta(mac):
   return meta if isinstance(meta, dict) and meta.get("address") == mac else {}
 
 
-def update(params, operation, expected, mac, name, ble_first=False, cancelled=None, clock=time.monotonic):
+def update(params, operation, expected, mac, name, ble_first=False, cancelled=None, clock=time.monotonic, deadline=None):
   # Keep the lease in the worker even if the browser disconnects during ATZ; what it found is saved only if the request
-  # is still waiting for it (not cancelled, within PROBE_DEADLINE_S).
-  deadline = clock() + PROBE_DEADLINE_S
+  # is still waiting for it (not cancelled, within PROBE_DEADLINE_S of the request's arrival: aiohttp does not cancel a
+  # handler whose client went away, so the deadline is what keeps a late answer from landing after the page gave up).
+  if deadline is None:
+    deadline = clock() + PROBE_DEADLINE_S
   with oc.dongle_lock(oc.ADDRESS_PATH, exclusive=True):
     check(params, operation, expected)
+    if operation != "forget" and clock() >= deadline:
+      raise Rejected("probe")   # the wait for the dongle took the whole time
     meta = Path(oc.ADDRESS_PATH + ".json")
     if operation == "forget":
       # the address first: a meta left behind names no registration
@@ -208,6 +212,7 @@ async def scan(app, expected):
 
 
 async def mutate(request):
+  deadline = time.monotonic() + PROBE_DEADLINE_S   # from the request's arrival: the page waits 45 s from sending it
   bluetooth.guard(request, stationary=False)
   app = request.app
   operation = request.match_info["operation"]
@@ -237,7 +242,8 @@ async def mutate(request):
         name, ble_first = cache.devices[mac], mac in cache.ble
       cancelled = threading.Event()
       try:
-        await asyncio.to_thread(update, app["params"], operation, expected, mac, name, ble_first, cancelled)
+        await asyncio.to_thread(update, app["params"], operation, expected, mac, name, ble_first, cancelled,
+                                deadline=deadline)
       except asyncio.CancelledError:
         cancelled.set()   # the browser went away: the worker thread runs on, but must not save
         raise

@@ -302,6 +302,21 @@ def test_stop_turns_off(tmp_path):
   assert r.sent[-2:] == [oc.POCKET_OFF, oc.END_CONTROL] and not r.lit
 
 
+def test_a_slow_hand_back_stops_within_the_budget(tmp_path):
+  # every round trip slow (a BLE link in trouble): the hand-back stops asking once STOP_BUDGET_S from the signal is gone,
+  # well inside manager's 5 s, and what did not go through keeps its marker for the next start
+  r = turn_rig(tmp_path, ObdPocketLight=True)
+  r.step(1.0)
+  run_for(r, 0.1, model("laneChangeLeft"), car())
+  r.req_s = 0.9   # four hand-back requests: 3.6 s without the budget
+  n, start = len(r.sent), r.t
+  r.ctl.stop()
+  assert r.sent[n:] == [oc.TURN_RELEASE, oc.END_CONTROL, oc.POCKET_OFF]   # the last END_CONTROL is not asked
+  assert r.t - start <= oc.STOP_BUDGET_S + r.req_s
+  assert r.waits[-1][1] <= oc.STOP_BUDGET_S - 2 * r.req_s + 1e-9
+  assert r.ctl.lit and r.ctl.link is None   # the pocket lamps keep their marker for the next start
+
+
 def test_stop_without_confirmation_keeps_the_marker(tmp_path):
   r = Rig(tmp_path, IsOnroad=True, ObdPocketLight=True)
   r.step()

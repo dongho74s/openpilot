@@ -327,6 +327,14 @@ def test_a_probe_past_the_deadline_saves_nothing(rig, monkeypatch):
   assert not rig.saved.exists() and not rig.meta.exists()
 
 
+def test_the_deadline_counts_from_the_request_not_the_end_of_the_wait(rig, monkeypatch):
+  # the request waited for obd_control to let go of the dongle until its deadline: no probe, nothing saved
+  monkeypatch.setattr(oc, "rfcomm_connect", lambda mac: pytest.fail("probed after the deadline"))
+  with pytest.raises(api.Rejected, match="probe"):
+    api.update(rig.app["params"], "register", None, B, "iCar Pro", clock=lambda: 1000.0, deadline=1000.0)
+  assert not rig.saved.exists() and not rig.meta.exists()
+
+
 def test_a_replacement_cut_short_keeps_the_old_dongles_transport(rig, monkeypatch):
   rig.saved.write_text(C + "\n")
   rig.meta.write_text(json.dumps({"address": C, "name": "IOS-Vlink", "transport": "ble", "transports": {C: "ble"}}))

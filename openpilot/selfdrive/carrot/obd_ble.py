@@ -16,8 +16,9 @@ used and left as it was, and a Connect BlueZ reports as already in progress (som
 
 A dongle can drop its answer to a GATT discovery request sent while the connection parameters change (the IOS-Vlink
 did on its first connection, 2026-12-16), and BlueZ then waits out its 30 s ATT timeout: when the services have not
-resolved after RESOLVE_S on a connection this link made, it disconnects and connects once more for a fresh discovery
-(at most about 35 s in all, inside the registration's 38 s).
+resolved after RESOLVE_S on a connection this link made, it disconnects, waits for the link to go down (a Connect on a
+link BlueZ still holds returns at once with no new discovery) and connects once more; whoever took the dongle in
+between keeps it. Connecting and discovery take 30 s at most in all, inside the registration's 38 s.
 
 Every BlueZ call is bounded, a write by WRITE_S, so one command never holds the controller much past its answer wait
 (manager allows 5 s between SIGINT and SIGKILL, and the lamps are handed back in that time). Only a known serial
@@ -42,7 +43,7 @@ PROPS = "org.freedesktop.DBus.Properties"
 
 DISCOVER_S = 6.0    # LE discovery for a dongle BlueZ has no object for yet (it advertises every 0.1-1 s)
 CONNECT_S = 10.0    # LE connect
-RESOLVE_S = 6.0     # GATT discovery after it (1-4 s when the dongle answers every request)
+RESOLVE_S = 5.0     # GATT discovery after it (1-4 s when the dongle answers every request)
 RECONNECT_S = 5.0   # the one connect again after a discovery that stalled
 POLL_S = 0.2
 CALL_S = 5.0        # any other BlueZ call
@@ -71,15 +72,20 @@ def short_uuid(uuid):
   return uuid
 
 
+SDO_16 = (0xFFFD, 0xFFFE)   # assigned to standards bodies (FIDO U2F, the Alliance for Wireless Power): not serial
+
+
 def _vendor(uuid):
-  """Not a Bluetooth SIG assigned number: a 128-bit UUID of its own, or a 16-bit one in FF00-FFFF (unassigned, what
-  cheap serial modules use). SIG services, characteristics and member services (2Axx, 18xx, FExx) are not."""
+  """Not a Bluetooth SIG assigned number: a 128-bit UUID of its own, or a 16-bit one in FF00-FFFC (unassigned, what
+  cheap serial modules use). SIG services, characteristics and member or SDO services (2Axx, 18xx, FExx, FFFD-FFFE)
+  are not."""
   if len(uuid) != 4:
     return uuid not in NOT_SERIAL
   try:
-    return int(uuid, 16) >= 0xFF00
+    n = int(uuid, 16)
   except ValueError:
     return False
+  return n >= 0xFF00 and n not in SDO_16
 
 
 def device_path(address, adapter=ADAPTER_PATH):
@@ -247,6 +253,30 @@ def _discover(bus, dev_path, clock, sleep):
       pass
 
 
+def _connect(bus, dev_path, timeout):
+  """Device1.Connect. True when the connection is this link's to drop, False when it was already up (someone else's).
+  A failure raises OSError with `owned`: False when another program's Connect is in progress (left alone), else True
+  (our own Connect may still be running in BlueZ, so the caller cancels it)."""
+  try:
+    bus.call(dev_path, DEVICE, "Connect", timeout=timeout)
+    return True
+  except OSError as e:
+    if "AlreadyConnected" in str(e):
+      return False
+    e.owned = "InProgress" not in str(e)
+    raise
+
+
+def _disconnected(bus, dev_path, clock, sleep):
+  """True once BlueZ reports the link down (its own disconnect timer is 2 s), False after DISCONNECT_S + 1 s."""
+  end = clock() + DISCONNECT_S + 1.0
+  while bus.prop(dev_path, DEVICE, "Connected"):
+    if clock() >= end:
+      return False
+    sleep(POLL_S)
+  return True
+
+
 def _resolved(bus, dev_path, clock, sleep):
   """True once BlueZ has the dongle's GATT services, False after RESOLVE_S."""
   end = clock() + RESOLVE_S
@@ -272,20 +302,16 @@ def gatt_serial(address, bus_factory=open_bus, clock=time.monotonic, sleep=time.
     if dev_path not in bus.objects():
       _discover(bus, dev_path, clock, sleep)
     if not bus.prop(dev_path, DEVICE, "Connected"):
-      try:
-        bus.call(dev_path, DEVICE, "Connect", timeout=CONNECT_S)
-        owned = True
-      except OSError as e:
-        if "AlreadyConnected" not in str(e):
-          # InProgress: another program is connecting it, leave that alone; else our own Connect may still be running
-          # in BlueZ, so cancel it
-          owned = "InProgress" not in str(e)
-          raise
+      owned = True   # a Connect cut short before its reply (SIGINT) may still be running in BlueZ: cancel it too
+      owned = _connect(bus, dev_path, CONNECT_S)
     if not _resolved(bus, dev_path, clock, sleep):
       if not owned:
         raise OSError("BLE services not resolved")   # not ours to drop and connect again
       _disconnect(bus, dev_path)
-      bus.call(dev_path, DEVICE, "Connect", timeout=RECONNECT_S)
+      if not _disconnected(bus, dev_path, clock, sleep):
+        raise OSError("BLE services not resolved")   # still our stalled connection: dropped again below
+      owned = True
+      owned = _connect(bus, dev_path, RECONNECT_S)   # whoever connected it in between keeps it (not owned)
       if not _resolved(bus, dev_path, clock, sleep):
         raise OSError("BLE services not resolved")
     notify, write = pick(characteristics(bus.objects(), dev_path))
@@ -299,7 +325,8 @@ def gatt_serial(address, bus_factory=open_bus, clock=time.monotonic, sleep=time.
       except OSError:
         write_sock = None   # WriteValue calls instead
     return GattSerial(bus, dev_path, notify_sock, write_sock, write[0], write_type, owned)
-  except BaseException:
+  except BaseException as e:
+    owned = getattr(e, "owned", owned)
     for s in (notify_sock, write_sock):
       if s is not None:
         try:
