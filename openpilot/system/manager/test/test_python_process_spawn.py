@@ -96,8 +96,9 @@ def spawn_keywords():
 
 def test_deferred_and_restart_sensitive_services_select_spawn():
   always = {name for name, value in spawn_keywords().items() if isinstance(value, ast.Constant) and value.value is True}
-  # joystickd and rc2_joystick start when the RC 2 switch is flipped, also in the middle of a drive
-  assert {'signalcolord', 'carrot_man', 'xiaoge_data', 'joystickd', 'rc2_joystick'} <= always
+  # joystickd and rc2_joystick start when the RC 2 switch is flipped, also in the middle of a drive;
+  # carrot_cluster when ClusterHud is turned on from Carrot Web (a mid-drive fork hung the manager, 2026-12-16)
+  assert {'signalcolord', 'carrot_man', 'xiaoge_data', 'joystickd', 'rc2_joystick', 'carrot_cluster'} <= always
 
 
 def test_controlsd_spawns_only_after_an_rc2_switch_mid_drive():
