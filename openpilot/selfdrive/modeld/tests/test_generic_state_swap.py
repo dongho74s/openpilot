@@ -147,3 +147,54 @@ def test_no_backup_copy_or_synchronize_per_frame():
     rt.save_recovery_state()
   assert not hasattr(rt, 'recovery_state') and not hasattr(rt, '_save_recovery_state')
   assert not {'state_checkpoint_ms', 'state_checkpoint_cpu_ms'} & set(rt.last_timings)
+
+
+@pytest.mark.parametrize('cls', [GenericModelRuntime, LocalWarpRuntime])
+def test_a_call_that_raises_after_a_good_one_cannot_be_rolled_back(cls):
+  rt = make(cls)
+  rt.init_recovery_state()
+  rt.run()
+  rt.save_recovery_state()
+  rt.run()
+  rt.save_recovery_state()
+
+  def broken(**kwargs):
+    raise RuntimeError('usb timeout after writing the outputs')
+  rt.run_model = broken
+  with pytest.raises(RuntimeError):
+    rt.run()
+  with pytest.raises(ValueError, match='no eGPU recovery state'):
+    rt.restore_recovery_state()
+
+
+def test_rollback_is_refused_after_a_second_call_even_after_a_rollback():
+  rt = make(GenericModelRuntime)
+  rt.init_recovery_state()
+  rt.run()
+  rt.save_recovery_state()
+  rt.run()
+  rt.restore_recovery_state()
+  rt.run()
+  with pytest.raises(ValueError, match='no eGPU recovery state'):
+    rt.restore_recovery_state()
+
+
+def test_reset_between_the_good_call_and_the_rollback_cancels_it(monkeypatch):
+  import sys
+  import types
+  fake = types.ModuleType('tinygrad')
+  fake.Tensor = lambda value, device: types.SimpleNamespace(_buffer=lambda: value)
+  fake.Device = {'AMD': types.SimpleNamespace(synchronize=lambda: None)}
+  monkeypatch.setitem(sys.modules, 'tinygrad', fake)
+  rt = make(GenericModelRuntime)
+  rt.device, rt.specs = 'AMD', dict.fromkeys(rt.state_pairs, ((3,), np.float32, 'AMD'))
+  for buf in list(rt.queues.values()) + list(rt.outputs.values()):
+    buf.shape = (3,)
+    buf._buffer = lambda buf=buf: types.SimpleNamespace(copy_from=lambda zeros, buf=buf: buf.value.__setitem__(slice(None), zeros))
+  rt.init_recovery_state()
+  rt.run()
+  rt.save_recovery_state()
+  rt.run()
+  rt.reset_state()
+  with pytest.raises(ValueError, match='no eGPU recovery state'):
+    rt.restore_recovery_state()

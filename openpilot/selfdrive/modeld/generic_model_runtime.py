@@ -182,20 +182,24 @@ class GenericModelRuntime:
   # frame (a captured copy plus a synchronize over USB) on a comma four's eGPU and
   # pushed the modeld loop past 50 ms, which dropped camera frames.
   def init_recovery_state(self):
-    self._runs_since_save = None
+    self._rollback = None
 
   def save_recovery_state(self):
     # The output just validated, so the state this call produced is good: the
-    # rollback point for the next call.
-    self._runs_since_save = 0
+    # rollback point for the next call only.
+    self._rollback = 'saved'
+
+  def _begin_run(self):
+    # Only the first call after a good one may be rolled back, and only once it
+    # has completed (advance_state). A call that raises keeps 'running'.
+    self._rollback = 'running' if getattr(self, '_rollback', None) == 'saved' else None
 
   def advance_state(self):
     # The state this call produced is what the next call reads; the buffer it
     # read becomes the next call's output. Python references only: the device
     # queue keeps the order, so in-flight work still sees the right buffers.
     self._swap_state()
-    if getattr(self, '_runs_since_save', None) is not None:
-      self._runs_since_save += 1
+    self._rollback = 'armed' if getattr(self, '_rollback', None) == 'running' else None
 
   def _swap_state(self):
     for name, next_name in self.state_pairs.items():
@@ -203,6 +207,7 @@ class GenericModelRuntime:
 
   def reset_state(self):
     from tinygrad import Device, Tensor
+    self._rollback = None  # never bring back a state from before the reset
     # Zero the state the next call reads. The other buffer of each pair is the
     # next output, which the model overwrites entirely.
     for name in self.state_pairs:
@@ -216,16 +221,17 @@ class GenericModelRuntime:
     # state and wrote its own into the other buffer, which advance_state() then
     # made current. Swapping back makes the saved state current again; the
     # rejected state becomes the next output and is overwritten.
-    if getattr(self, '_runs_since_save', None) != 1:
+    if getattr(self, '_rollback', None) != 'armed':
       raise ValueError('no eGPU recovery state for this call')
+    self._rollback = None  # one rollback per good state
     # Download/check only on failure. Never restore non-finite hidden state.
     for next_name in self.state_pairs.values():
       if not np.isfinite(self.outputs[next_name].numpy()).all():
         raise ValueError('invalid eGPU recovery state')
     self._swap_state()
-    self._runs_since_save = 0
 
   def run(self):
+    self._begin_run()
     progress = getattr(self, 'progress', lambda stage: None)
     started, cpu_started = time.monotonic(), time.thread_time()
     progress('input_upload')
