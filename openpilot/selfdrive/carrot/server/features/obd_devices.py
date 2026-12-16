@@ -20,6 +20,7 @@ RESULT_TTL = 90
 @dataclass
 class Discovery:
   devices: dict[str, str] = field(default_factory=dict)
+  ble: set[str] = field(default_factory=set)   # heard without a classic Class of Device: probe BLE first
   expires: float = 0
   legacy_address: str = ""
   legacy_name: str = ""
@@ -35,7 +36,7 @@ class Rejected(Exception):
 
 def candidate(device):
   """Any nearby Bluetooth device but a phone, whatever its name: registering it connects over classic Bluetooth
-  (RFCOMM) and keeps it only if it answers the ELM327 adapter commands (update). A remembered BlueZ object without a
+  (RFCOMM) or BLE (GATT) and keeps it only if it answers the ELM327 adapter commands (update). A remembered BlueZ object without a
   discovery signal is not evidence of a nearby adapter. A device with no name comes from BlueZ with its Alias, the
   address written with dashes: that is no name (it would sort among the named ones and show the address twice)."""
   mac = str(device.get("address", "")).upper()
@@ -112,7 +113,8 @@ async def status(request):
   name = await device_name(request.app, mac) if mac else ""
   ctx = context(request.app["params"])
   return response({"ok": True, **ctx, "state": device_state(mac, ctx),
-                   "registered": {"address": mac, "name": name} if mac else None})
+                   "registered": {"address": mac, "name": name,
+                                  "transport": saved_meta(mac).get("transport", "classic")} if mac else None})
 
 
 def check(params, operation, expected):
@@ -129,7 +131,12 @@ def check(params, operation, expected):
     raise Rejected("changed")
 
 
-def update(params, operation, expected, mac, name):
+def saved_meta(mac):
+  meta = read_json(oc.ADDRESS_PATH + ".json", {})
+  return meta if isinstance(meta, dict) and meta.get("address") == mac else {}
+
+
+def update(params, operation, expected, mac, name, ble_first=False):
   # Keep the lease in the worker even if the browser disconnects during ATZ.
   with oc.dongle_lock(oc.ADDRESS_PATH, exclusive=True):
     check(params, operation, expected)
@@ -139,15 +146,21 @@ def update(params, operation, expected, mac, name):
       os.unlink(oc.ADDRESS_PATH)
       oc._sync_dir(oc.ADDRESS_PATH)
       return
+    old = saved_meta(mac)
+    first = old.get("transport", "classic") if operation == "reconnect" else ("ble" if ble_first else "classic")
     try:
       # ElmLink initialization uses only adapter AT commands. Never issue a
-      # vehicle request from this web endpoint or keep the RFCOMM session.
-      oc.rfcomm_connect(mac).close()
+      # vehicle request from this web endpoint or keep the session: classic
+      # RFCOMM or BLE GATT, whichever answers (the expected one first).
+      transport = oc.probe(mac, "ble" if first == "ble" else "classic")
     except (OSError, ValueError) as exc:
       raise Rejected("probe") from exc
     check(params, operation, expected)
     if operation == "register":
-      atomic_json(meta, {"address": mac, "name": name})
+      atomic_json(meta, {"address": mac, "name": name, "transport": transport})
+    elif old.get("transport", "classic") != transport:
+      # reconnect: remember how it answered now (a registration from before BLE has no meta: classic)
+      atomic_json(meta, {**old, "address": mac, "name": str(old.get("name", ""))[:64], "transport": transport})
     # An atomic replacement also wakes the controller out of its retry delay.
     oc._write_file(oc.ADDRESS_PATH, mac + "\n")
 
@@ -155,6 +168,7 @@ def update(params, operation, expected, mac, name):
 async def scan(app, expected):
   cache = app[DISCOVERY]
   cache.devices.clear()
+  cache.ble.clear()
   cache.expires = 0
   client = app[bluetooth.CLIENT]
   try:
@@ -165,6 +179,7 @@ async def scan(app, expected):
     raise Rejected("bluetooth") from exc
   check(app["params"], "scan", expected)
   cache.devices = dict(pair for d in snapshot["devices"] if (pair := candidate(d)))
+  cache.ble = {str(d.get("address", "")).upper() for d in snapshot["devices"] if d.get("classic") is False} & set(cache.devices)
   if expected in cache.devices:
     cache.legacy_address, cache.legacy_name = expected, cache.devices[expected]
     cache.lookup_after = time.monotonic() + RESULT_TTL
@@ -196,13 +211,13 @@ async def mutate(request):
       if operation == "scan":
         return response({"ok": True, "devices": await scan(app, expected)})
       cache = app[DISCOVERY]
-      mac, name = expected, ""
+      mac, name, ble_first = expected, "", False
       if operation == "register":
         mac = body.get("address")
         if not isinstance(mac, str) or mac not in cache.devices or time.monotonic() >= cache.expires:
           raise Rejected("expired")
-        name = cache.devices[mac]
-      await asyncio.to_thread(update, app["params"], operation, expected, mac, name)
+        name, ble_first = cache.devices[mac], mac in cache.ble
+      await asyncio.to_thread(update, app["params"], operation, expected, mac, name, ble_first)
       cache.devices.clear()
       return response({"ok": True})
   except (ValueError, TypeError):

@@ -5,7 +5,7 @@ const text = {
     offline: "상태 확인 불가", loading: "확인 중", scan: "스캐너 찾기", scanOther: "다른 스캐너 찾기", reconnect: "재연결",
     forget: "등록 해제", register: "등록", cancel: "취소", select: "선택",
     scanning: "주변 스캐너를 찾고 있어요…", checking: "동글 응답을 확인하고 있어요…", removing: "등록을 해제하고 있어요…",
-    intro: "시동을 켜고 P에 둔 뒤, 내 차의 블루투스 OBD 동글을 찾아 등록하세요. ELM327 명령에 응답하는 클래식 블루투스 동글이면 이름과 상관없이 쓸 수 있어요.",
+    intro: "시동을 켜고 P에 둔 뒤, 내 차의 블루투스 OBD 동글을 찾아 등록하세요. ELM327 명령에 응답하는 블루투스 동글이면 이름과 상관없이, 클래식이든 BLE든 쓸 수 있어요.",
     ready: "OBD 기능을 사용할 때 이 스캐너에 자동으로 연결해요.",
     off: "OBD 제어를 켜면 등록한 스캐너에 자동으로 연결해요.",
     inUse: "스캐너를 바꾸거나 해제하려면 위의 OBD 제어를 끄고 연결이 끝날 때까지 기다려 주세요.",
@@ -17,7 +17,7 @@ const text = {
     confirm: "이 스캐너를 등록할까요?", replace: "기존 스캐너를 이 기기로 교체할까요?",
     remove: "등록을 해제하면 자동 연결이 중단돼요. 해제할까요?",
     registered: "응답을 확인하고 등록했어요.", reconnected: "스캐너 응답을 확인했어요. OBD 기능을 쓸 때 연결을 유지해요.",
-    forgotten: "등록을 해제했어요.", probe: "ELM327 응답을 받지 못했어요. 클래식 블루투스 ELM327 동글인지, 전원과 다른 앱의 연결을 확인하세요.",
+    forgotten: "등록을 해제했어요.", probe: "ELM327 응답을 받지 못했어요. ELM327 동글인지, 전원과 다른 앱의 연결을 확인하세요.",
     expired: "검색 결과가 만료됐어요. 다시 검색하세요.", changed: "등록 정보가 바뀌었어요. 다시 확인하세요.",
     bluetooth: "당근웹 도구 → 블루투스에서 콤마의 블루투스를 켜고 다시 검색하세요.", busy: "다른 블루투스 작업이 끝나면 다시 시도하세요.",
     storage: "등록 정보를 저장하지 못했어요.", local: "콤마의 로컬 당근웹에서 관리할 수 있어요.",
@@ -29,7 +29,7 @@ const text = {
     offline: "Unavailable", loading: "Loading", scan: "Find scanners", scanOther: "Find another scanner", reconnect: "Reconnect",
     forget: "Forget", register: "Register", cancel: "Cancel", select: "Select",
     scanning: "Searching nearby…", checking: "Checking scanner response…", removing: "Removing registration…",
-    intro: "Turn the ignition on and shift to Park. Find your Bluetooth OBD adapter. Any classic Bluetooth adapter that answers ELM327 commands works, whatever its name.",
+    intro: "Turn the ignition on and shift to Park. Find your Bluetooth OBD adapter. Any Bluetooth adapter that answers ELM327 commands works, classic or BLE, whatever its name.",
     ready: "Connects to this scanner automatically when an OBD feature needs it.",
     off: "Turn on OBD control to enable automatic connection.",
     inUse: "To change or forget the scanner, switch off OBD control above and wait for it to disconnect.",
@@ -40,7 +40,7 @@ const text = {
     confirm: "Register this scanner?", replace: "Replace your current scanner with this one?",
     remove: "Forget this scanner and stop automatic connections?",
     registered: "Scanner verified and registered.", reconnected: "Scanner responded. The connection stays open while in use.",
-    forgotten: "Registration removed.", probe: "No ELM327 answer. Check it is a classic Bluetooth ELM327 adapter, its power, and disconnect other OBD apps.",
+    forgotten: "Registration removed.", probe: "No ELM327 answer. Check it is an ELM327 adapter, its power, and disconnect other OBD apps.",
     expired: "Results expired. Search again.", changed: "Registration changed. Check the current scanner.",
     bluetooth: "Enable Bluetooth under Tools → Bluetooth and try again.", busy: "Bluetooth is busy. Try again shortly.",
     storage: "Could not save registration.", local: "Manage scanners in the local Carrot web interface.",
@@ -52,7 +52,7 @@ const text = {
     offline: "状态未知", loading: "加载中", scan: "查找扫描仪", scanOther: "查找其他扫描仪", reconnect: "重新连接",
     forget: "取消注册", register: "注册", cancel: "取消", select: "选择",
     scanning: "正在搜索附近的设备…", checking: "正在确认扫描仪响应…", removing: "正在取消注册…",
-    intro: "启动车辆并挂入 P 挡，查找本车的蓝牙 OBD 适配器。只要是能响应 ELM327 指令的经典蓝牙适配器，名称不限都可使用。",
+    intro: "启动车辆并挂入 P 挡，查找本车的蓝牙 OBD 适配器。只要是能响应 ELM327 指令的蓝牙适配器（经典蓝牙或 BLE），名称不限都可使用。",
     ready: "使用 OBD 功能时会自动连接此扫描仪。", off: "打开 OBD 控制后会自动连接。",
     inUse: "若要更换或取消注册，请关闭上方的 OBD 控制并等待连接断开。",
     stationary: "停车并退出驾驶辅助后才能管理设备。", car: "仅适用于已识别的 GM 车型。",
@@ -61,7 +61,7 @@ const text = {
     empty: "未找到扫描仪。请启动车辆，断开其他 OBD 应用并重新搜索。",
     confirm: "要注册此扫描仪吗？", replace: "要将原扫描仪换成此设备吗？", remove: "取消注册并停止自动连接吗？",
     registered: "已验证并注册扫描仪。", reconnected: "扫描仪响应正常。使用 OBD 功能时会保持连接。",
-    forgotten: "已取消注册。", probe: "未收到 ELM327 响应。请确认是经典蓝牙 ELM327 适配器，并检查电源、断开其他 OBD 应用。",
+    forgotten: "已取消注册。", probe: "未收到 ELM327 响应。请确认是 ELM327 适配器，并检查电源、断开其他 OBD 应用。",
     expired: "结果已过期，请重新搜索。", changed: "注册信息已变更，请重新确认。",
     bluetooth: "请在工具 → 蓝牙中打开蓝牙后重试。", busy: "蓝牙正忙，请稍后再试。",
     storage: "无法保存注册信息。", local: "请在本地 Carrot 网页管理扫描仪。", error: "请检查连接并重试。",
@@ -132,7 +132,7 @@ export function mountObdDevices(parent, language) {
   function row(device, state, side) {
     const line = node("div", "obd-device__row");
     const main = node("div", "obd-device__main");
-    main.append(node("strong", "obd-device__name", device?.name || t.title));
+    main.append(node("strong", "obd-device__name", (device?.name || t.title) + (device?.transport === "ble" ? " (BLE)" : "")));
     const sub = node("span", "obd-device__sub");
     if (state) {
       const label = node("span", "obd-device__state", t[state] || t.offline);

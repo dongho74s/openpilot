@@ -47,6 +47,15 @@ def rig(tmp_path, monkeypatch):
     return SimpleNamespace(close=lambda: calls.append("close"))
 
   monkeypatch.setattr(oc, "rfcomm_connect", connect)
+  ble_calls, ble_ok = [], set()
+
+  def ble(mac):   # a BLE GATT link: answers only for addresses in ble_ok
+    ble_calls.append(mac)
+    if mac not in ble_ok:
+      raise OSError("BLE dongle not found nearby")
+    return SimpleNamespace(close=lambda: ble_calls.append("close"))
+
+  monkeypatch.setattr(oc, "ble_connect", ble)
 
   def runtime(age=0, stationary=True, started=True):
     (tmp_path / "status.json").write_text(json.dumps({"time": time.monotonic() - age, "stationary": stationary, "started": started}))
@@ -56,6 +65,7 @@ def rig(tmp_path, monkeypatch):
 
   runtime()
   return SimpleNamespace(heartbeat=heartbeat, app=app, params=params, calls=calls, runtime=runtime, radio=app[bt.CLIENT],
+                         ble_calls=ble_calls, ble_ok=ble_ok,
                          saved=Path(oc.ADDRESS_PATH), meta=Path(oc.ADDRESS_PATH + ".json"))
 
 
@@ -90,7 +100,7 @@ async def test_flow(rig, client):
   assert not rig.calls and not rig.saved.exists()
   assert (await post(client, "register", address=B, name="spoofed"))["ok"]
   assert rig.calls == [B, "close"] and rig.saved.read_text().strip() == B
-  assert (await (await client.get(URL)).json())["registered"] == {"address": B, "name": "iCar Pro"}
+  assert (await (await client.get(URL)).json())["registered"] == {"address": B, "name": "iCar Pro", "transport": "classic"}
   assert (await post(client, "forget", A))["error"] == "changed"
   assert (await post(client, "reconnect", B, address=A))["ok"]
   assert rig.calls == [B, "close", B, "close"]
@@ -105,7 +115,7 @@ async def test_legacy_status_is_read_only_and_must_match_a_live_heartbeat(rig, c
   for addr, age, state in ((A, 0, "connected"), (B, 0, "disconnected"), (A, 10, "disconnected"), (A, -2, "disconnected")):
     rig.heartbeat(addr, age)
     data = await (await client.get(URL)).json()
-    assert data["state"] == state and data["registered"] == {"address": A, "name": "Android-Vlink"}
+    assert data["state"] == state and data["registered"] == {"address": A, "name": "Android-Vlink", "transport": "classic"}
   assert rig.saved.read_text() == A.lower() and not rig.meta.exists() and not rig.calls and not rig.radio.scans
   rig.runtime(started=False)
   assert (await (await client.get(URL)).json())["state"] == "standby"
@@ -243,3 +253,41 @@ async def test_a_device_that_does_not_answer_the_elm327_commands_is_not_register
   assert (await post(client, "scan"))["devices"]
   assert (await post(client, "register", address=B))["error"] == "probe"
   assert not rig.saved.exists() and not rig.meta.exists() and rig.calls == [B]
+
+
+@scenario
+async def test_a_ble_dongle_is_probed_over_ble_first_and_remembered_as_ble(rig, client):
+  rig.radio.devices.append({"address": C, "name": "IOS-Vlink", "rssi": -50, "classic": False})   # no Class of Device
+  rig.ble_ok.add(C)
+  assert {"address": C, "name": "IOS-Vlink"} in (await post(client, "scan"))["devices"]
+  assert (await post(client, "register", address=C))["ok"]
+  assert rig.ble_calls == [C, "close"] and not rig.calls                 # never tried RFCOMM first
+  assert json.loads(rig.meta.read_text()) == {"address": C, "name": "IOS-Vlink", "transport": "ble"}
+  assert (await (await client.get(URL)).json())["registered"] == {"address": C, "name": "IOS-Vlink", "transport": "ble"}
+  # reconnect goes the saved way first
+  assert (await post(client, "reconnect", C))["ok"]
+  assert rig.ble_calls == [C, "close", C, "close"] and not rig.calls
+
+
+@scenario
+async def test_a_classic_looking_device_that_only_answers_over_ble_registers_as_ble(rig, client):
+  rig.radio.devices.append({"address": C, "name": "OBDII", "rssi": -50, "classic": True})
+
+  def no_rfcomm(mac):
+    rig.calls.append(mac)
+    raise OSError("Host is down")
+  api.oc.rfcomm_connect = no_rfcomm
+  rig.ble_ok.add(C)
+  await post(client, "scan")
+  assert (await post(client, "register", address=C))["ok"]
+  assert rig.calls == [C] and rig.ble_calls == [C, "close"]
+  assert json.loads(rig.meta.read_text())["transport"] == "ble"
+
+
+@scenario
+async def test_a_reconnect_that_answers_the_other_way_updates_the_transport(rig, client):
+  rig.saved.write_text(A + "\n")
+  rig.meta.write_text(json.dumps({"address": A, "name": "Android-Vlink", "transport": "ble"}))
+  assert (await post(client, "reconnect", A))["ok"]                    # BLE first (fails), then classic answers
+  assert rig.ble_calls == [A] and rig.calls == [A, "close"]
+  assert json.loads(rig.meta.read_text()) == {"address": A, "name": "Android-Vlink", "transport": "classic"}

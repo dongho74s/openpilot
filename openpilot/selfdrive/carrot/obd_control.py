@@ -248,7 +248,8 @@ class Stop(BaseException):
 
 
 class ElmLink:
-  """One RFCOMM connection to an ELM327 dongle, set up to talk to the BCM. Raises OSError when the dongle does not agree."""
+  """One connection to an ELM327 dongle, set up to talk to the BCM: an RFCOMM socket (classic Bluetooth) or a BLE GATT
+  pair that behaves like one (obd_ble.GattSerial). Raises OSError when the dongle does not agree."""
 
   def __init__(self, sock, address=""):
     self.s = sock
@@ -369,6 +370,51 @@ def rfcomm_connect(address):
   except BaseException:
     s.close()
     raise
+
+
+def ble_connect(address):
+  from openpilot.selfdrive.carrot import obd_ble   # jeepney: only when a BLE dongle is used
+  serial = obd_ble.gatt_serial(address)
+  try:
+    return ElmLink(serial, address)
+  except BaseException:
+    serial.close()
+    raise
+
+
+def _connector(transport):
+  return ble_connect if transport == "ble" else rfcomm_connect   # looked up per call (tests replace them)
+
+
+def saved_transport(address_path, address):
+  """How the registered dongle answered at registration ("ble" or "classic"; a registration from before BLE, or an
+  address the registration does not name, is classic)."""
+  try:
+    with open(address_path + ".json") as f:
+      meta = json.loads(f.read(4096))
+  except (OSError, ValueError, RecursionError):
+    return "classic"
+  if isinstance(meta, dict) and meta.get("address") == address and meta.get("transport") == "ble":
+    return "ble"
+  return "classic"
+
+
+def dongle_connect(address, transport="classic"):
+  return _connector(transport)(address)
+
+
+def probe(address, first="classic"):
+  """Registration's check: the dongle answers the ELM327 adapter commands over `first`, else over the other transport.
+  Returns the transport that answered (the link is closed again); raises the last error when neither did."""
+  order = [first, "ble" if first == "classic" else "classic"]
+  error = None
+  for transport in order:
+    try:
+      _connector(transport)(address).close()
+      return transport
+    except (OSError, ValueError) as e:
+      error = e
+  raise error
 
 
 def car_model(params):
@@ -519,11 +565,12 @@ class LaneChangeHold:
 
 
 class ObdControl:
-  def __init__(self, params, connect=rfcomm_connect, model=None, now=time.monotonic,
+  def __init__(self, params, connect=None, model=None, now=time.monotonic,
                lit_path=LIT_PATH, address_path=ADDRESS_PATH, status_path=STATUS_PATH, turn_path=TURN_PATH,
                beam_path=BEAM_PATH, show_path=SHOW_PATH, rev_blink_path=REV_BLINK_PATH, hb_lamp_path=HB_LAMP_PATH):
     self.params = params
-    self.connect = connect
+    # The registered dongle over the transport it answered on at registration (classic RFCOMM or BLE).
+    self.connect = connect or (lambda addr: dongle_connect(addr, saved_transport(self.address_path, addr)))
     self.link_lock = None
     self.revision = None
     self.check_revision_at = 0.0
