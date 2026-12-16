@@ -97,3 +97,12 @@ def test_the_bolt_hazard_frame_from_a_real_drive():
   bolt = bytes.fromhex("40028200")
   assert decode_hazard(bolt) is True and decode_brake_lights(bolt) is True
   assert decode_hazard(bytes.fromhex("40024600")) is False   # 00000013--3 driving with the left lever: not hazards
+
+
+def test_an_eight_byte_frame_whose_bits_were_never_checked_stays_unknown():
+  # Some GM fingerprints (Acadia, some Bolt CC) list an eight-byte 0x140: its bits were never checked against a drive.
+  eight = bytes([0x52, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00])
+  assert decode_hazard(eight) is None and decode_brake_lights(eight) is None and decode_exterior_lamps(eight) is None
+  h = TraverseHazardLights()
+  t = 1000 * MS
+  assert h.update([(t, [(HAZARD_ADDRESS, eight, 0)])], t) is None and h.exterior_lamps is None
