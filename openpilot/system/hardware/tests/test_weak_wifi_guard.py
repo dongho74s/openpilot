@@ -11,12 +11,15 @@ DISC, CONFIG, ACT = int(g.DEV_DISCONNECTED), 50, int(g.DEV_ACTIVATED)
 FAILED = int(g.DEV_FAILED)
 
 
-def run(policy, seconds, cellular, state, signal, t0=0.0, dt=g.PERIOD_S, failed_at_start=0, events=(), onroad=False):
+def run(policy, seconds, cellular, state, signal, t0=0.0, dt=g.PERIOD_S, failed_at_start=0, events=(), onroad=False,
+        ssid=b'home', recent=None):
+  """recent: what fresh scans hear, by default `signal` from network `ssid`."""
   t, out = t0, None
+  heard = recent if recent is not None else (((ssid, signal),) if signal is not None else ())
   for i in range(int(round(seconds / dt))):
     t += dt
     first = tuple(events) + (FAILED,) * failed_at_start if i == 0 else ()
-    out = policy.update(t, cellular, g.WifiView(state, signal, first), onroad)
+    out = policy.update(t, cellular, g.WifiView(state, signal, first, heard), onroad)
   return out, t
 
 
@@ -248,6 +251,46 @@ def test_a_short_connection_between_polls_while_driving_counts_as_lost():
   p = g.WeakWifiPolicy()
   (allow, _), _ = run(p, 2, True, DISC, 80, onroad=True, events=(ACT, DISC))
   assert not allow
+
+
+def test_a_strength_cached_from_before_the_drop_does_not_count():
+  p = g.WeakWifiPolicy()
+  _, t = run(p, 4, True, ACT, 70, onroad=True)
+  (allow, _), _ = run(p, 40, True, DISC, 56, t0=t, onroad=True, recent=())   # 56 only from an old scan
+  assert not allow
+
+
+def test_two_networks_do_not_add_up_to_one_steady_one():
+  p = g.WeakWifiPolicy()
+  _, t = run(p, 4, True, ACT, 70, onroad=True)
+  _, t = run(p, 2, True, DISC, 30, t0=t, onroad=True)
+  (allow, _), t = run(p, 16, True, DISC, 60, t0=t, onroad=True, ssid=b'home')
+  (allow, _), t = run(p, 14, True, DISC, 60, t0=t, onroad=True, ssid=b'phone')
+  assert not allow, 'home 16 s, then the phone 14 s'
+  (allow, _), t = run(p, 18, True, DISC, 60, t0=t, onroad=True, ssid=b'phone')
+  assert allow, 'the phone alone for 30 s'
+
+
+def test_a_drop_and_reconnect_between_two_reads_counts_as_lost():
+  p = g.WeakWifiPolicy()
+  _, t = run(p, 4, True, ACT, None, onroad=True)
+  (allow, _), t = run(p, 2, True, ACT, None, t0=t, onroad=True, events=(DISC, CONFIG, ACT))
+  assert allow and p.onroad_lost, 'connected now, but the next drop waits for a steady signal'
+  (allow, _), _ = run(p, 2, True, DISC, 60, t0=t, onroad=True)
+  assert not allow
+
+
+def test_a_failed_state_seen_without_its_event_counts_as_lost():
+  p = g.WeakWifiPolicy()
+  (allow, _), _ = run(p, 2, True, FAILED, 38, onroad=True)
+  assert not allow and p.onroad_lost
+
+
+def test_after_repeated_failures_a_steady_hotspot_does_not_wait_out_the_rest():
+  p = g.WeakWifiPolicy()
+  _, t = run(p, 2, True, DISC, 85, onroad=True, failed_at_start=3)   # three failures: the parked rule rests 5 min
+  (allow, _), t = run(p, 30, True, DISC, 85, t0=t, onroad=True)
+  assert allow
 
 
 def test_driving_without_cellular_still_uses_wifi():

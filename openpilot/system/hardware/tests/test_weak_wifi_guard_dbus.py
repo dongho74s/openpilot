@@ -98,10 +98,16 @@ def test_view_reads_saved_fresh_access_points_by_raw_ssid():
   aps = {'/ap/1': (HOME, 22, 990), '/ap/2': (HOME, 70, 100),      # 70 is a stale scan result: ignored
          '/ap/3': (b'home\xff', 90, 995), '/ap/4': (HOME, 25, -1)}  # unsaved raw bytes; never seen
   nm = wire_nm(air(aps))
-  assert nm.view(0) == g.WifiView(DISC, 22)
+  assert nm.view(0) == g.WifiView(DISC, 22, (), ((HOME, 22),))
   n = len(nm._conn.calls)
-  assert nm.view(1) == g.WifiView(DISC, 22)
+  assert nm.view(1) == g.WifiView(DISC, 22, (), ((HOME, 22),))
   assert not [c for c in nm._conn.calls[n:] if c.body[1:] == ('Ssid',)]   # SSIDs are read once per access point
+
+
+def test_view_lists_only_recent_readings_for_the_onroad_rejoin():
+  aps = {'/ap/1': (HOME, 50, 975), '/ap/2': (HOME, 30, 995)}   # 50 is 25 s old: fresh enough for the weak latch only
+  nm = wire_nm(air(aps))
+  assert nm.view(0) == g.WifiView(DISC, 50, (), ((HOME, 30),))
 
 
 def test_view_skips_the_air_while_connected():
@@ -113,7 +119,7 @@ def test_view_skips_the_air_while_connected():
 def test_view_skips_access_points_that_went_away_but_not_refusals():
   aps = {'/ap/1': (HOME, 22, 990), '/ap/2': (HOME, 70, 990)}
   nm = wire_nm(air(aps, gone={'/ap/2': 'org.freedesktop.DBus.Error.UnknownObject'}))
-  assert nm.view(0) == g.WifiView(DISC, 22)
+  assert nm.view(0) == g.WifiView(DISC, 22, (), ((HOME, 22),))
   nm = wire_nm(air(aps, gone={'/ap/2': 'org.freedesktop.DBus.Error.AccessDenied'}))
   with pytest.raises(jeepney.wrappers.DBusErrorResponse):
     nm.view(0)                                              # a refusal is not "out of sight"
