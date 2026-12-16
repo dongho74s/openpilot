@@ -11,12 +11,12 @@ DISC, CONFIG, ACT = int(g.DEV_DISCONNECTED), 50, int(g.DEV_ACTIVATED)
 FAILED = int(g.DEV_FAILED)
 
 
-def run(policy, seconds, cellular, state, signal, t0=0.0, dt=g.PERIOD_S, failed_at_start=0, events=()):
+def run(policy, seconds, cellular, state, signal, t0=0.0, dt=g.PERIOD_S, failed_at_start=0, events=(), onroad=False):
   t, out = t0, None
   for i in range(int(round(seconds / dt))):
     t += dt
     first = tuple(events) + (FAILED,) * failed_at_start if i == 0 else ()
-    out = policy.update(t, cellular, g.WifiView(state, signal, first))
+    out = policy.update(t, cellular, g.WifiView(state, signal, first), onroad)
   return out, t
 
 
@@ -209,6 +209,63 @@ def test_cellular_link_without_route(tmp_path):
   assert not cell.ok(2, False)
 
 
+# ---- driving (2026-12-16: five home Wi-Fi <-> LTE switches in three minutes at 9-17 km/h) ----
+
+def test_driving_away_from_home_wifi_does_not_flap():
+  p = g.WeakWifiPolicy()
+  _, t = run(p, 4, True, ACT, 70)                                  # parked at home on Wi-Fi
+  (allow, _), t = run(p, 4, True, ACT, 70, t0=t, onroad=True)      # pulled away, still connected
+  assert allow
+  (allow, reason), t = run(p, 2, True, DISC, 38, t0=t, onroad=True)   # dropped: a middling signal is not retried
+  assert not allow and "lost while driving" in reason
+  for signal in (50, 40, 55, 38, 60, 35, 48, 44, 70):              # rolling through the car park: never steady
+    (allow, _), t = run(p, 12, True, DISC, signal, t0=t, onroad=True)
+    assert not allow
+  (allow, _), t = run(p, 4, True, DISC, 38, t0=t)                  # parked: the usual rules
+  assert allow
+
+
+def test_a_phone_hotspot_comes_back_after_a_blip():
+  p = g.WeakWifiPolicy()
+  (allow, _), t = run(p, 2, True, DISC, 85, onroad=True)           # the first join is not held up
+  assert allow
+  _, t = run(p, 10, True, ACT, 85, t0=t, onroad=True)
+  (allow, _), t = run(p, 20, True, DISC, 85, t0=t, onroad=True)    # it blipped
+  assert not allow
+  (allow, _), t = run(p, 12, True, DISC, 85, t0=t, onroad=True)    # steady and strong for half a minute
+  assert allow
+
+
+def test_a_failed_attempt_while_driving_needs_the_steady_signal_too():
+  p = g.WeakWifiPolicy()
+  (allow, _), t = run(p, 2, True, DISC, 50, onroad=True, events=(FAILED,))
+  assert not allow
+  (allow, _), _ = run(p, 30, True, DISC, 50, t0=t, onroad=True)
+  assert allow
+
+
+def test_a_short_connection_between_polls_while_driving_counts_as_lost():
+  p = g.WeakWifiPolicy()
+  (allow, _), _ = run(p, 2, True, DISC, 80, onroad=True, events=(ACT, DISC))
+  assert not allow
+
+
+def test_driving_without_cellular_still_uses_wifi():
+  p = g.WeakWifiPolicy()
+  _, t = run(p, 4, True, ACT, 90, onroad=True)
+  (allow, _), _ = run(p, 4, False, DISC, 80, t0=t, onroad=True)
+  assert allow
+
+
+def test_read_onroad(tmp_path):
+  f = tmp_path / "IsOnroad"
+  assert g.read_onroad(str(f)) is False
+  f.write_bytes(b"1")
+  assert g.read_onroad(str(f)) is True
+  f.write_bytes(b"0")
+  assert g.read_onroad(str(f)) is False
+
+
 # ---- guard ----
 
 class FakeNM:
@@ -242,7 +299,7 @@ class FakeNM:
     self.world['closed'] += 1
 
 
-def make_guard(views, cellular=None, end_event=None, **world):
+def make_guard(views, cellular=None, end_event=None, onroad=lambda: False, **world):
   w = {'auto': True, 'sets': [], 'views': 0, 'closed': 0, 'connects': 0, 'order': [], 'cell': True, **world}
   clock = iter(float(t) for t in range(0, 10 ** 6, 2))
 
@@ -256,7 +313,15 @@ def make_guard(views, cellular=None, end_event=None, **world):
       raise RuntimeError("no system bus")
     return FakeNM(w, views)
   return g.WeakWifiGuard(nm_factory=factory, cellular=cellular or cell, clock=lambda: next(clock),
-                         end_event=end_event), w
+                         end_event=end_event, onroad=onroad), w
+
+
+def test_guard_holds_wifi_off_after_losing_it_while_driving():
+  views = [g.WifiView(ACT, 80), g.WifiView(DISC, 80)]
+  guard, w = make_guard(views, onroad=lambda: True)
+  guard.step()
+  guard.step()
+  assert w['auto'] is False and "lost while driving" in guard.policy.reason
 
 
 def test_guard_turns_autoconnect_off_and_back_on_when_it_stops():

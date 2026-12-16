@@ -24,6 +24,13 @@ Safety, as the comma is often reached only over that cellular link:
   allows, and when the guard stops (hardwared exits; a stop request cuts the step short and the restore gets
   STOP_BUDGET_S). A killed hardwared leaves it to the next start; a reboot resets it.
 - A connection the user starts from the UI still works and a connected Wi-Fi is never touched.
+
+Driving (2026-12-16): rolling through the home car park at 9-17 km/h the comma went home Wi-Fi -> LTE -> Wi-Fi five
+times in three minutes, and every switch cut the Carrot Web remote for a few seconds ("remote control not
+responding"): after each drop a middling signal was tried again at once. So once a Wi-Fi connection is lost or an
+attempt fails while onroad on working cellular, the next try waits until a saved network has held STRONG_AT for
+ONROAD_REJOIN_HOLD_S. A network passed while driving does not; a phone hotspot riding along (the Tmap bridge reaches
+the comma over it) does, so it comes back half a minute after a blip. Parked (offroad), the usual rules apply.
 """
 from __future__ import annotations
 
@@ -40,6 +47,7 @@ from openpilot.system.ui.lib.networkmanager import (NM, NM_PATH, NM_IFACE, NM_DE
 WEAK_BELOW = 30          # NetworkManager signal (0-100): below this a saved network is not worth trying on cellular
 STRONG_AT = 45           # and from this, held STRONG_HOLD_S, it is again
 STRONG_HOLD_S = 10.0
+ONROAD_REJOIN_HOLD_S = 30.0   # onroad, after a lost connection: a network passed while driving does not hold STRONG_AT
 ABSENT_CLEAR_S = 30.0    # no saved network in sight this long: forget the weak one
 AP_FRESH_S = 60.0        # an access point missing from scans this long is ignored (weak ones skip some scans)
 FAIL_LIMIT = 3           # failed attempts ...
@@ -81,6 +89,8 @@ class WeakWifiPolicy:
     self._absent_since: float | None = None
     self._fails: list[float] = []
     self._rest_until: float | None = None
+    self._was_connected = False             # the last view showed Wi-Fi connected
+    self.onroad_lost = False                # a Wi-Fi connection was lost or an attempt failed during this drive
 
   def _track_signal(self, now: float, signal: int | None) -> None:
     if signal is None:
@@ -117,19 +127,29 @@ class WeakWifiPolicy:
           self._fails.clear()
           self._rest_until = now + FAIL_REST_S
 
-  def update(self, now: float, cellular: bool, view: WifiView) -> tuple[bool, str]:
+  def update(self, now: float, cellular: bool, view: WifiView, onroad: bool = False) -> tuple[bool, str]:
+    connected = view.state == DEV_ACTIVATED
+    if not onroad:
+      self.onroad_lost = False              # parked: the drive's lost connection no longer counts
+    elif (self._was_connected or DEV_ACTIVATED in view.events) and not connected or DEV_FAILED in view.events:
+      self.onroad_lost = True               # dropped (or failed) while driving: the next try would be another flap,
+      self._strong_since = None             # unless a network holds a strong signal from now on
+    self._was_connected = connected
     self._track_events(now, view.events)    # what happened since the last view, then what the air shows now
     self._track_signal(now, view.saved_signal)
-    if view.state == DEV_ACTIVATED:
+    if connected:
       self._connected()
     if self._rest_until is not None and now >= self._rest_until:
       self._rest_until = None
     if not cellular:
       return self._decide(True, "no working cellular data: Wi-Fi is the only way online")
-    if view.state == DEV_ACTIVATED:
+    if connected:
       return self._decide(True, "connected")
     if self._rest_until is not None:
       return self._decide(False, "resting after repeated failed attempts")
+    if onroad and self.onroad_lost and (self._strong_since is None or now - self._strong_since < ONROAD_REJOIN_HOLD_S):
+      held = f"{STRONG_AT} for {ONROAD_REJOIN_HOLD_S:.0f} s"
+      return self._decide(False, f"Wi-Fi lost while driving: next try once a saved network holds {held} ({view.saved_signal})")
     if self.weak:
       return self._decide(False, f"saved network too weak ({view.saved_signal}) on cellular")
     return self._decide(True, "saved network usable" if view.saved_signal is not None else "no saved network in sight")
@@ -137,6 +157,15 @@ class WeakWifiPolicy:
   def _decide(self, allow: bool, reason: str) -> tuple[bool, str]:
     self.allow, self.reason = allow, reason
     return allow, reason
+
+
+def read_onroad(path: str = "/data/params/d/IsOnroad") -> bool:
+  """hardwared's IsOnroad, read straight from its file (no Params import in this thread); unreadable: parked."""
+  try:
+    with open(path, "rb") as f:
+      return f.read(1) == b"1"
+  except OSError:
+    return False
 
 
 def cellular_default_iface(route_file: str = "/proc/net/route") -> str | None:
@@ -358,9 +387,11 @@ class WeakWifiGuard:
   """One step every PERIOD_S. Keeps, apart from any D-Bus connection, whether autoconnect may be off, so an error, a
   lost reply, a reconnect or a restart never forgets to turn it back on."""
 
-  def __init__(self, nm_factory=NMWifi, cellular=None, clock=time.monotonic, end_event: threading.Event | None = None):
+  def __init__(self, nm_factory=NMWifi, cellular=None, clock=time.monotonic, end_event: threading.Event | None = None,
+               onroad=None):
     self._nm_factory, self._clock = nm_factory, clock
     self._cellular = cellular or CellularLink().ok
+    self._onroad = onroad or read_onroad
     self._end_event = end_event
     self._restoring = False
     self.policy = WeakWifiPolicy()
@@ -430,7 +461,7 @@ class WeakWifiGuard:
       self._drop("reading NetworkManager")
       return                                # with cellular: keep what is set; without: the restore above ran
     self._wifi_connected = view.state == DEV_ACTIVATED
-    allow, reason = self.policy.update(now, cellular, view)
+    allow, reason = self.policy.update(now, cellular, view, self._onroad())
     self._try_apply(allow, reason, view, deadline)
 
   def stop(self, budget_s: float = STOP_BUDGET_S) -> None:
