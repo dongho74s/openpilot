@@ -1,4 +1,4 @@
-"""Carrot web reverse-lamp button: GET/POST /api/obd/reverse_lamp switch the Traverse reverse lamps (ObdReverseLamp).
+"""Carrot web reverse-lamp button: GET/POST /api/obd/reverse_lamp switch the reverse lamps of a GM car (ObdReverseLamp).
 
 The drive screen shows the button while ObdReverseButton (and ObdControl, the master switch) is on. A press posts {"on": true|false}, which writes
 ObdReverseLamp; obd_control then holds the reverse lamps lit through the OBD dongle in any gear (CPID 2A) or hands them

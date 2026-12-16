@@ -1,4 +1,4 @@
-"""Carrot web lane-change and hazard buttons (ObdTurnButtons, Traverse with the OBD dongle).
+"""Carrot web lane-change and hazard buttons (ObdTurnButtons, a GM car with the OBD dongle).
 
 POST /api/obd/lane_change {"side": "left"|"right", "press_mono": s} passes one lane-change request to DesireHelper
 through the web command journal (bluetooth.model.WEB_RUNTIME, the same CommandWriter/CommandReader pair as a Bluetooth

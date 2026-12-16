@@ -1,7 +1,7 @@
 """Carrot web high-beam buttons: POST /api/obd/high_beam asks obd_control for one burst of high-beam flashes;
 GET/POST /api/obd/high_beam/lamp switch the held high beam (ObdHighBeamLamp).
 
-obd_control (Traverse, ObdHighBeamButton on, car on) reads the press time from BEAM_PATH and flashes the high beam five
+obd_control (GM car, ObdHighBeamButton on, car on) reads the press time from BEAM_PATH and flashes the high beam five
 times fast through the OBD dongle (BCM CPID 02 middle pair, bit 0x02). ObdHighBeamLamp (cleared at both transitions)
 holds it lit in every CPID 02 frame until switched off; switching it on needs the button setting (and ObdControl, the
 master switch), the car on and the dongle connected (so it never lights by itself later), switching off always goes through. Every switch-on also leaves

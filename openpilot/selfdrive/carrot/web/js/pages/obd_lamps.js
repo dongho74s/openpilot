@@ -1,6 +1,6 @@
 "use strict";
 
-/* Drive-screen lamp buttons (Traverse, OBD dongle). Each pair shows while its setting is on:
+/* Drive-screen lamp buttons (GM car, OBD dongle). Each pair shows while its setting is on:
    - ObdHighBeamButton: high beam held on/off (POST /api/obd/high_beam/lamp, ObdHighBeamLamp) and five fast flashes
      (POST /api/obd/high_beam).
    - ObdReverseButton: reverse high beam (reverse lamps) held on/off (POST /api/obd/reverse_lamp, ObdReverseLamp) and five
@@ -17,7 +17,7 @@
      slow remote connection) never lets a late press through. Presses are numbered (page, seq): the server drops an
      older one that lands after a newer one.
    A toggle is lit when obd_control reports the lamp on, pulsing while switched on but not lit yet (connecting, or the
-   car is not a Traverse). The hazard toggle numbers its presses too and sends each at once, so OFF never waits behind a
+   car is not a GM car). The hazard toggle numbers its presses too and sends each at once, so OFF never waits behind a
    stalled ON; an ON carries its press_mono (the server refuses one over 3 s old), and one with no answer within
    REQUEST_TIMEOUT_MS stays shown as asked so the next press asks the other way. A blink button flashes while
    obd_control plays the five flashes.

@@ -11,7 +11,7 @@ import pytest
 from openpilot.selfdrive.carrot.server.features import obd_devices as api
 
 oc, bt = api.oc, api.bluetooth
-A, B = "02:00:00:00:00:01", "02:00:00:00:00:02"
+A, B, C, D, E = (f"02:00:00:00:00:0{i}" for i in range(1, 6))
 URL = "/api/obd/device"
 
 
@@ -78,11 +78,14 @@ def scenario(fn):
 @scenario
 async def test_flow(rig, client):
   assert (await (await client.get(URL)).json())["state"] == "unregistered"
-  rig.radio.devices.extend([{"address": A, "name": "IOS-Vlink", "rssi": -32}, {"address": A, "name": "iCar", "phone": True, "rssi": -30},
-                            {"address": B, "name": "iCar"}, {"address": A, "name": "My Phone", "rssi": -41},
+  # Not filtered by name (any adapter answering the ELM327 commands at registration is fine): a phone, a remembered
+  # device that was not heard (no RSSI) and a bad address are left out; named devices come first.
+  rig.radio.devices.extend([{"address": C, "name": "", "rssi": -70}, {"address": D, "name": "OBDII", "rssi": -60},
+                            {"address": E, "name": "Galaxy", "phone": True, "rssi": -30}, {"address": E, "name": "Vgate"},
                             {"address": "bogus", "name": "Vgate", "rssi": -42}])
   assert (await post(client, "register", address=A))["error"] == "expired"
-  assert (await post(client, "scan"))["devices"] == [{"address": A, "name": "Android-Vlink"}, {"address": B, "name": "iCar Pro"}]
+  assert (await post(client, "scan"))["devices"] == [{"address": A, "name": "Android-Vlink"}, {"address": B, "name": "iCar Pro"},
+                                                     {"address": D, "name": "OBDII"}, {"address": C, "name": ""}]
   assert not rig.calls and not rig.saved.exists()
   assert (await post(client, "register", address=B, name="spoofed"))["ok"]
   assert rig.calls == [B, "close"] and rig.saved.read_text().strip() == B
@@ -156,7 +159,7 @@ async def test_guards(rig, client):
   rig.runtime()
   rig.params["IsEngaged"] = True
   assert (await post(client, "scan"))["error"] == "stationary"
-  rig.params.update(IsEngaged=False, CarName="CHEVROLET_BOLT_EUV")
+  rig.params.update(IsEngaged=False, CarName="HYUNDAI_IONIQ_5")
   assert (await post(client, "scan"))["error"] == "unsupported"
   assert not rig.radio.scans and not rig.calls
 
@@ -219,3 +222,23 @@ def test_discovery_stops_before_return_even_if_snapshot_fails():
     assert len(commands) == 2
 
   asyncio.run(run())
+
+
+@scenario
+async def test_every_gm_car_can_register_a_scanner(rig, client):
+  rig.params["CarName"] = "CHEVROLET_BOLT_EUV"
+  assert (await (await client.get(URL)).json())["supported"]
+  assert (await post(client, "scan"))["devices"]
+  assert (await post(client, "register", address=A))["ok"]
+  assert rig.saved.read_text().strip() == A
+
+
+@scenario
+async def test_a_device_that_does_not_answer_the_elm327_commands_is_not_registered(rig, client):
+  def not_elm(mac):
+    rig.calls.append(mac)
+    raise OSError("not an ELM327: ['?']")
+  api.oc.rfcomm_connect = not_elm
+  assert (await post(client, "scan"))["devices"]
+  assert (await post(client, "register", address=B))["error"] == "probe"
+  assert not rig.saved.exists() and not rig.meta.exists() and rig.calls == [B]

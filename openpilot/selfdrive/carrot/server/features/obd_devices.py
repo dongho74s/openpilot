@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
-import re
 import time
 
 from aiohttp import web
@@ -14,7 +13,6 @@ from openpilot.selfdrive.carrot.bluetooth.model import atomic_json, read_json
 
 from . import bluetooth
 
-FAMILY = re.compile(r"(?<![a-z])(?:v-?link|icar|vgate)", re.I)
 SCAN_SECONDS = 8
 RESULT_TTL = 90
 
@@ -36,12 +34,12 @@ class Rejected(Exception):
 
 
 def candidate(device):
+  """Any nearby Bluetooth device but a phone, whatever its name: registering it connects over classic Bluetooth
+  (RFCOMM) and keeps it only if it answers the ELM327 adapter commands (update). A remembered BlueZ object without a
+  discovery signal is not evidence of a nearby adapter."""
   mac = str(device.get("address", "")).upper()
   name = str(device.get("name") or "").strip()[:64]
-  # IOS-Vlink advertises the BLE side of the same dongle. A remembered BlueZ
-  # object without a discovery signal is not evidence of a nearby adapter.
-  if (oc.ADDRESS.fullmatch(mac) and FAMILY.search(name) and not name.upper().startswith("IOS")
-      and not device.get("phone") and type(device.get("rssi")) is int):
+  if oc.ADDRESS.fullmatch(mac) and not device.get("phone") and type(device.get("rssi")) is int:
     return mac, name
   return None
 
@@ -53,7 +51,7 @@ def context(params):
     model = params.get("CarName")
     if isinstance(model, bytes):
       model = model.decode("utf-8", errors="replace")
-    supported = model == oc.TRAVERSE
+    supported = oc.is_gm(model)
     enabled = params.get_bool("ObdControl")
     stationary = bt["stationary"] and not params.get_bool("IsEngaged")
   return {"supported": supported, "enabled": enabled, "stationary": stationary, "started": bool(bt.get("started"))}
@@ -168,7 +166,9 @@ async def scan(app, expected):
     cache.legacy_address, cache.legacy_name = expected, cache.devices[expected]
     cache.lookup_after = time.monotonic() + RESULT_TTL
   cache.expires = time.monotonic() + RESULT_TTL
-  return [{"address": mac, "name": name} for mac, name in sorted(cache.devices.items())]
+  # Named devices first (an OBD adapter usually has a name), then by name and address.
+  return [{"address": mac, "name": name}
+          for mac, name in sorted(cache.devices.items(), key=lambda d: (not d[1], d[1].lower(), d[0]))]
 
 
 async def mutate(request):

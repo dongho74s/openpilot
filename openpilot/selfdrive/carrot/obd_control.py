@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Traverse body outputs over the Bluetooth OBD dongle. Two jobs share the one dongle link:
+"""GM body outputs over the Bluetooth OBD dongle (mapped on the Traverse). Several jobs share the one dongle link:
 
 - pocket lamps (ObdPocketLight): keep the door-pocket and storage lamps at full brightness onroad.
 - turn-signal hold (ObdTurnSignalHold): while openpilot changes lanes, keep that side's turn lamps flashing after the
@@ -28,8 +28,9 @@ storage lamps at full brightness. CPID 02 drives the exterior turn lamps: byte0 
 0x20 rear left, 0x40 front right, 0x80 rear right), byte1 lights them, and with no lamp picked the BCM drives them itself
 (`02 00FFFFFFFF` lit nothing). Found 2026-12-13, see docs/user/ko/settings.md "OBD 제어". A turn lamp driven this way
 shows nothing on the cluster and leaves the BCM turn-signal state (0x140) alone, so carState never sees it and it cannot
-feed back into the lane change. The flash rhythm is made here, one request per edge. Only the Traverse's BCM was mapped,
-so nothing is lit on another car (releasing a marker left behind is still done anywhere).
+feed back into the lane change. The flash rhythm is made here, one request per edge. The outputs were mapped on the
+Traverse; the user tried the same requests on six other Chevrolets on 2026-12-16 and they worked there too, so every GM
+platform gets them (is_gm) and nothing is lit on another brand (releasing a marker left behind is still done anywhere).
 
 An output the BCM is told to drive stays latched: it does not time out when the tester goes quiet (checked in the car on
 2026-12-13). So this process turns the lamps off itself (OFF, then end of device control, both confirmed by the BCM) when the
@@ -44,6 +45,7 @@ The dongle takes one classic Bluetooth (RFCOMM) client at a time, so the link is
 (for the turn-signal hold: the whole drive, a connect takes seconds). Only the requests below can be sent, and only to the BCM.
 """
 import fcntl
+import functools
 import json
 import os
 import re
@@ -225,7 +227,19 @@ SHOW_PATH = STATE_DIR + "/light_show"   # outputs beyond CPID 02 and the pocket 
 HOLD_CROSS_NEAR_M = 1.0       # the target-side line came this close to the car centre ...
 HOLD_CROSS_JUMP_M = 1.5       # ... then moved this far away again: the model relabelled it, the centre is across
 HOLD_RELEASE_PROGRESS = 0.6   # release once the car centre has moved this fraction of a lane width over
-TRAVERSE = "CHEVROLET_TRAVERSE"   # the only car whose BCM outputs were mapped; another GM BCM may put CPID 02 / 1B elsewhere
+TRAVERSE = "CHEVROLET_TRAVERSE"   # where the BCM outputs were mapped (2026-12-13/14)
+
+
+@functools.cache
+def _gm_models():
+  from opendbc.car.gm.values import CAR
+  return frozenset(str(c) for c in CAR)
+
+
+def is_gm(model) -> bool:
+  """Lighting is allowed on every GM platform: the requests were mapped on the Traverse and worked the same on the six
+  other Chevrolets the user tried (2026-12-16)."""
+  return bool(model) and str(model) in _gm_models()
 
 
 class Stop(BaseException):
@@ -530,7 +544,7 @@ class ObdControl:
       self.turn_addr, self.turn_held = show_addr, True   # (an unreadable turn marker does not hide a readable show one)
     self.show_owed = show_addr is not None   # a show's lamps may be lit: the hand-back is AE 00 alone, nothing first
     self.saved_addr = saved_address(self.address_path)
-    self.turn_on = False       # the hold or night mode is on, onroad, on a Traverse (needs carState, the fast loop)
+    self.turn_on = False       # the hold or night mode is on, onroad, on a GM car (needs carState, the fast loop)
     self.hold_on = self.night_on = False
     self.turn_session = False  # this process started the hold the turn marker is for, and it has not ended
     self.turn_side = None      # side being flashed now
@@ -545,10 +559,10 @@ class ObdControl:
     self.night_refresh = 0.0
     self.night_fails = 0
     self.night_gave_up = False  # the BCM kept refusing the night frame: off until night mode is turned off and on
-    self.test_on = 0            # lamp-test bits wanted (setting on, onroad, Traverse); lit only while parked
+    self.test_on = 0            # lamp-test bits wanted (setting on, onroad, GM); lit only while parked
     self.test_fails = 0
     self.test_gave_up = False   # the BCM kept refusing this test bit: off until another number is picked
-    self.beam_on = False        # the Carrot web high-beam button is on (onroad, Traverse): presses are read
+    self.beam_on = False        # the Carrot web high-beam button is on (onroad, GM): presses are read
     self.beam_seen = now()      # time.monotonic() of the last press read from beam_path: one written before this
                                 # process started (a restart within 2 s of a press) is not flashed again
     self.beam_from = 0.0        # time of the press being flashed: its first ON goes only while it is young enough
@@ -557,9 +571,9 @@ class ObdControl:
     self.beam_lit = False       # a high-beam ON went out and no frame without it was confirmed since
     self.beam_was = False       # the last _turn was flashing the high beam
     self.driver_was = False     # the last _turn saw the lever or the hazards on (or no carState)
-    self.hb_on = self.hb_wanted = False   # ObdHighBeamLamp on, onroad, Traverse: the high beam held lit
-    self.hz_on = self.hz_wanted = False   # ObdHazardLamp (with ObdTurnButtons) on, onroad, Traverse: all four flash
-    self.tb_on = self.tb_wanted = False   # ObdTurnButtons on, onroad, Traverse: the link stays up for the web buttons
+    self.hb_on = self.hb_wanted = False   # ObdHighBeamLamp on, onroad, GM: the high beam held lit
+    self.hz_on = self.hz_wanted = False   # ObdHazardLamp (with ObdTurnButtons) on, onroad, GM: all four flash
+    self.tb_on = self.tb_wanted = False   # ObdTurnButtons on, onroad, GM: the link stays up for the web buttons
     self.turn_hb = False        # the high beam is held now (in the steady frame and the turn-lamp frames)
     self.hb_fails = 0
     self.hb_gave_up = False     # the BCM kept refusing the held high beam: off until the button turns it off and on
@@ -567,7 +581,7 @@ class ObdControl:
     self.hb_waiting = False     # the held high beam was switched on and no confirmed ON has gone out since
     self.hb_asked = 0.0         # ... at this time (carrot_server's stamp, time.monotonic)
     self.hb_lit = False         # the last confirmed CPID 02 frame carried the high beam
-    self.revb_on = self.revb_wanted = False   # ObdReverseButton on, onroad, Traverse: reverse blink presses are read
+    self.revb_on = self.revb_wanted = False   # ObdReverseButton on, onroad, GM: reverse blink presses are read
     self.rev_seen = now()       # like beam_seen, for rev_blink_path
     self.rev_press = None       # a fresh reverse blink press not started yet (its time)
     self.rev_from = 0.0         # time of the press being flashed
@@ -576,13 +590,13 @@ class ObdControl:
     self.rev_blink_next = 0.0
     self.rev_blink_fails = 0
     self.rev_waited = False     # the last step had a reverse edge or hand-back due but a turn-lamp request took it
-    self.rev_on = self.rev_wanted = False   # ObdReverseLamp on, onroad, Traverse
+    self.rev_on = self.rev_wanted = False   # ObdReverseLamp on, onroad, GM
     self.rev_lit = False        # a reverse-lamp ON went out and no AE 00 was confirmed since
     self.rev_addr = None        # the dongle it went out through (only its AE 00 counts)
     self.rev_next = 0.0         # next reverse-lamp ON (the refresh, or a refused ON's retry)
     self.rev_off_next = 0.0     # next try of an unconfirmed reverse-lamp hand-back
     self.rev_fails = 0
-    self.show_on = False        # a light show is asked for (setting on, onroad, Traverse)
+    self.show_on = False        # a light show is asked for (setting on, onroad, GM)
     self.show_wanted = False
     # A show played (or cut short by a crash, the marker says) counts as the ask used up until the setting reads off:
     # a restart, or a setting write that did not go through, must not play it again.
@@ -617,7 +631,7 @@ class ObdControl:
     self.busy_until = 0.0
     self.next_tester = 0.0   # next TesterPresent while the BCM holds an output for us
     self.release_deadline = None
-    self.is_traverse = None   # read once per drive, once CarParams is there
+    self.is_gm = None   # read once per drive, once CarParams is there
     self.last_want = None
     self.stop_requested = False   # a stop signal came while an answer was in flight: stop after this step
     self.stopping = False
@@ -656,10 +670,10 @@ class ObdControl:
   # --- inputs ----------------------------------------------------------------------------------------------------------
   def _want(self):
     """(pocket lamps wanted on, car onroad, turn-signal hold on, night mode on, lamp-test bits, high-beam button on).
-    Lighting needs a Traverse; releasing does not."""
+    Lighting needs a GM car; releasing does not."""
     onroad = self.params.get_bool("IsOnroad")
     if not onroad:
-      self.is_traverse = None
+      self.is_gm = None
       self.show_wanted = self.rev_wanted = self.hb_wanted = self.revb_wanted = self.hz_wanted = self.tb_wanted = False
       return False, False, False, False, 0, False
     if not control_on(self.params):
@@ -685,14 +699,14 @@ class ObdControl:
     if not show:
       self.show_block = False
     show = show and not self.show_block
-    if (pocket or turn or night or test or beam or show or rev or hbl or revb or tb) and self.is_traverse is None:
+    if (pocket or turn or night or test or beam or show or rev or hbl or revb or tb) and self.is_gm is None:
       try:
         model = self.model()
       except Exception:
         model = ""
       if model:   # empty until card writes CarParams for this drive: ask again next time
-        self.is_traverse = model == TRAVERSE
-    ok = bool(self.is_traverse)
+        self.is_gm = is_gm(model)
+    ok = bool(self.is_gm)
     self.show_wanted = show and ok
     self.rev_wanted = rev and ok
     self.hb_wanted = hbl and ok

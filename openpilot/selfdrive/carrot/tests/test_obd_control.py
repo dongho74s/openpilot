@@ -430,9 +430,11 @@ def test_manager_runs_it_only_for_a_gm_or_while_lamps_are_lit(tmp_path, monkeypa
   monkeypatch.setattr(oc, "LIT_PATH", str(lit))
   monkeypatch.setattr(oc, "TURN_PATH", str(held))
   monkeypatch.setattr(oc, "SHOW_PATH", str(show))
-  gm, hyundai = SimpleNamespace(carFingerprint=oc.TRAVERSE), SimpleNamespace(carFingerprint="CHEVROLET_BOLT_EUV")
+  gm, hyundai = SimpleNamespace(carFingerprint=oc.TRAVERSE), SimpleNamespace(carFingerprint="HYUNDAI_IONIQ_5")
   on, off, turn = FakeParams(ObdPocketLight=True), FakeParams(ObdPocketLight=False), FakeParams(ObdTurnSignalHold=True)
   assert pc.obd_control(True, on, gm)
+  assert pc.obd_control(True, on, SimpleNamespace(carFingerprint="CHEVROLET_BOLT_EUV"))   # any GM, not only the Traverse
+  assert not pc.obd_control(True, on, hyundai)
   assert pc.obd_control(True, turn, gm)
   assert pc.obd_control(True, FakeParams(ObdNightMode=True), gm)
   assert not pc.obd_control(True, FakeParams(ObdNightMode=True), hyundai)
@@ -1024,10 +1026,31 @@ def test_broken_markers_do_not_crash_or_block_the_other_release(tmp_path):
   assert r2.connects == [ADDR] and not r2.turn_held
 
 
-def test_not_a_traverse_gm_never_lights(tmp_path):
-  r = turn_rig(tmp_path, brand="CHEVROLET_BOLT_EUV", params=dict(ObdPocketLight=True))
+def test_not_a_gm_platform_never_lights(tmp_path):
+  r = turn_rig(tmp_path, brand="HYUNDAI_IONIQ_5", params=dict(ObdPocketLight=True))
   run_for(r, 3.0, model("laneChangeLeft"), car())
   assert r.connects == [] and r.sent == []
+
+
+def test_is_gm_takes_every_gm_platform_and_nothing_else():
+  # 2026-12-16: the user tried the Traverse requests on six other Chevrolets and they worked, so every GM platform
+  # gets them (no more Traverse-only gate).
+  for name in ("CHEVROLET_TRAVERSE", "CHEVROLET_BOLT_EUV", "CHEVROLET_MALIBU_ASCM", "CHEVROLET_BOLT_ACC_PEDAL",
+               "CADILLAC_ESCALADE", "GMC_YUKON", "BUICK_LACROSSE"):
+    assert oc.is_gm(name), name
+  for name in ("HYUNDAI_IONIQ_5", "hyundai", "gm", "", None):
+    assert not oc.is_gm(name), name
+
+
+@pytest.mark.parametrize("brand", ["CHEVROLET_BOLT_EUV", "CHEVROLET_MALIBU_ASCM"])
+def test_another_gm_lights_and_flashes_like_the_traverse(tmp_path, brand):
+  r = Rig(tmp_path / "pocket", brand=brand, IsOnroad=True, ObdPocketLight=True)
+  r.step()
+  assert r.connects == [ADDR] and r.sent == [oc.POCKET_ON]
+  t = turn_rig(tmp_path / "turn", brand=brand)
+  t.step(1.0)
+  run_for(t, 0.5, model(hold="left"), car())
+  assert oc.TURN_ON["left"] in t.sent
 
 
 # --- review round 2 ------------------------------------------------------------------------------------------------------
@@ -1368,8 +1391,8 @@ def test_pocket_lamps_turned_off_during_night_mode_relight_the_front_lamps(tmp_p
   assert r.sent[n:n + 2] == [oc.POCKET_OFF, oc.END_CONTROL] and ae(r, n)[-1] == oc.NIGHT_ON and not r.lit
 
 
-def test_night_mode_needs_a_traverse(tmp_path):
-  r = night_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+def test_night_mode_needs_a_gm(tmp_path):
+  r = night_rig(tmp_path, brand="HYUNDAI_IONIQ_5")
   run_for(r, 3.0, model(), car())
   assert r.connects == [] and r.sent == []
 
@@ -1851,8 +1874,8 @@ def test_the_flash_end_frame_carries_no_test_bit(tmp_path):
   assert ae(r, n)[-1] == "AE020000010100"               # then the test bit, through the check before every ON
 
 
-def test_lamp_test_needs_a_traverse(tmp_path):
-  r = lamp_test_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+def test_lamp_test_needs_a_gm(tmp_path):
+  r = lamp_test_rig(tmp_path, brand="HYUNDAI_IONIQ_5")
   run_for(r, 3.0, model(), car(**P))
   assert r.connects == [] and r.sent == []
 
@@ -1991,8 +2014,8 @@ def test_button_off_ignores_presses(tmp_path):
   assert flashes(r) == []
 
 
-def test_not_a_traverse_never_flashes(tmp_path):
-  r = beam_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+def test_not_a_gm_never_flashes_the_high_beam(tmp_path):
+  r = beam_rig(tmp_path, brand="HYUNDAI_IONIQ_5")
   r.step(1.0)
   press(r)
   run_for(r, 3.0, model(), car())
@@ -2417,8 +2440,8 @@ def test_stop_during_the_show_hands_back_and_turns_it_off(tmp_path):
   assert r.sent[-1] == oc.END_CONTROL and r.params.v["ObdLightShow"] is False and not r.turn_held
 
 
-def test_show_needs_a_traverse(tmp_path):
-  r = show_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+def test_show_needs_a_gm(tmp_path):
+  r = show_rig(tmp_path, brand="HYUNDAI_IONIQ_5")
   run_for(r, 3.0, model(), car(**P))
   assert r.connects == [] and r.sent == []
 
@@ -2717,8 +2740,8 @@ def test_a_crash_with_the_reverse_lamps_lit_ends_device_control_on_start(tmp_pat
   assert ae(r, n) == [oc.END_CONTROL] and not os.path.exists(r.show_path)
 
 
-def test_reverse_lamps_need_a_traverse(tmp_path):
-  r = rev_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+def test_reverse_lamps_need_a_gm(tmp_path):
+  r = rev_rig(tmp_path, brand="HYUNDAI_IONIQ_5")
   run_for(r, 3.0, model(), car(**P))
   assert r.connects == [] and r.sent == []
 
@@ -2936,8 +2959,8 @@ def test_a_refused_high_beam_hold_gives_up_until_turned_off_and_on(tmp_path):
   assert ae(r, n) == [HB_HOLD]
 
 
-def test_the_held_high_beam_needs_a_traverse(tmp_path):
-  r = hb_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+def test_the_held_high_beam_needs_a_gm(tmp_path):
+  r = hb_rig(tmp_path, brand="HYUNDAI_IONIQ_5")
   run_for(r, 3.0, model(), car())
   assert r.connects == [] and r.sent == []
 
@@ -3068,8 +3091,8 @@ def test_the_light_show_drops_a_reverse_press(tmp_path):
   assert not r.ctl._rev_blinking()
 
 
-def test_a_reverse_blink_needs_a_traverse(tmp_path):
-  r = revb_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+def test_a_reverse_blink_needs_a_gm(tmp_path):
+  r = revb_rig(tmp_path, brand="HYUNDAI_IONIQ_5")
   rev_press(r)
   run_for(r, 3.0, model(), car())
   assert r.connects == [] and r.sent == []
@@ -3476,8 +3499,8 @@ def test_hazard_needs_the_button_setting(tmp_path):
   assert not [p for p in r.sent if p.startswith("AE")]
 
 
-def test_hazard_needs_a_traverse(tmp_path):
-  r = hazard_rig(tmp_path, brand="CHEVROLET_BOLT_EUV")
+def test_hazard_needs_a_gm(tmp_path):
+  r = hazard_rig(tmp_path, brand="HYUNDAI_IONIQ_5")
   r.step(1.0)
   run_for(r, 2.0, model(), car())
   assert not [p for p in r.sent if p.startswith("AE")]
@@ -3540,9 +3563,10 @@ def test_manager_runs_it_for_the_turn_buttons(tmp_path, monkeypatch):
   monkeypatch.setattr(oc, "LIT_PATH", str(tmp_path / "pocket_lit"))
   monkeypatch.setattr(oc, "TURN_PATH", str(tmp_path / "turn_held"))
   monkeypatch.setattr(oc, "SHOW_PATH", str(tmp_path / "light_show"))
-  gm, other = SimpleNamespace(carFingerprint=oc.TRAVERSE), SimpleNamespace(carFingerprint="CHEVROLET_BOLT_EUV")
+  gm, other = SimpleNamespace(carFingerprint=oc.TRAVERSE), SimpleNamespace(carFingerprint="HYUNDAI_IONIQ_5")
   assert pc.obd_control(True, FakeParams(ObdTurnButtons=True), gm)
   assert not pc.obd_control(True, FakeParams(ObdTurnButtons=True), other)
+  assert pc.obd_control(True, FakeParams(ObdTurnButtons=True), SimpleNamespace(carFingerprint="CHEVROLET_MALIBU_ASCM"))
   assert not pc.obd_control(False, FakeParams(ObdTurnButtons=True), gm)
   assert not pc.obd_control(True, FakeParams(ObdTurnButtons=True, ObdControl=False), gm)
 
