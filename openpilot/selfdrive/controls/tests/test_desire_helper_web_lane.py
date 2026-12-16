@@ -323,7 +323,8 @@ class TestDesireHelperWebLaneButton:
 
   def test_never_over_a_line_not_known_to_be_dashed(self):
     for stock, lines, starts in (((1, 0), (0, 0), False), ((-1, 0), (0, 0), False), ((0, 1), (0, 0), True),
-                                 (None, (1, 0), False), (None, (5, 0), True), (None, (10, 0), True)):
+                                 (None, (1, 0), False), (None, (5, 0), True), (None, (10, 0), True),
+                                 (None, (0, 0), True)):   # no line type reported (a GM but the Traverse): any line
       self.setup_method()
       self.update(stock=stock, lines=lines)
       self.update(web="laneLeft", stock=stock, lines=lines)

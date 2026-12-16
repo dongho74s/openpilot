@@ -80,7 +80,8 @@ async def test_flow(rig, client):
   assert (await (await client.get(URL)).json())["state"] == "unregistered"
   # Not filtered by name (any adapter answering the ELM327 commands at registration is fine): a phone, a remembered
   # device that was not heard (no RSSI) and a bad address are left out; named devices come first.
-  rig.radio.devices.extend([{"address": C, "name": "", "rssi": -70}, {"address": D, "name": "OBDII", "rssi": -60},
+  rig.radio.devices.extend([{"address": C, "name": C.replace(":", "-").lower(), "rssi": -70},   # BlueZ Alias of no name
+                            {"address": D, "name": "OBDII", "rssi": -60},
                             {"address": E, "name": "Galaxy", "phone": True, "rssi": -30}, {"address": E, "name": "Vgate"},
                             {"address": "bogus", "name": "Vgate", "rssi": -42}])
   assert (await post(client, "register", address=A))["error"] == "expired"

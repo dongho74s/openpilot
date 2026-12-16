@@ -36,9 +36,12 @@ class Rejected(Exception):
 def candidate(device):
   """Any nearby Bluetooth device but a phone, whatever its name: registering it connects over classic Bluetooth
   (RFCOMM) and keeps it only if it answers the ELM327 adapter commands (update). A remembered BlueZ object without a
-  discovery signal is not evidence of a nearby adapter."""
+  discovery signal is not evidence of a nearby adapter. A device with no name comes from BlueZ with its Alias, the
+  address written with dashes: that is no name (it would sort among the named ones and show the address twice)."""
   mac = str(device.get("address", "")).upper()
   name = str(device.get("name") or "").strip()[:64]
+  if name.upper().replace("-", ":") == mac:
+    name = ""
   if oc.ADDRESS.fullmatch(mac) and not device.get("phone") and type(device.get("rssi")) is int:
     return mac, name
   return None
