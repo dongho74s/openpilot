@@ -159,6 +159,21 @@ def manager_init() -> UpdateStatus:
   return update_status
 
 
+# systemd stops comma.service (a reboot or poweroff) with SIGTERM to every process at once and SIGKILL 1 s later. The
+# forkserver may be gone first, and its children then read as exited, which manager_cleanup answers with an immediate
+# SIGKILL (PythonProcess.kill_orphan). Wait this long first: they are already handling their own SIGTERM (navdy_bridge
+# turns the ambient light off and lets the module go within 0.7 s).
+SYSTEM_STOP_GRACE_S = 0.8
+system_stop = False
+
+
+def on_sigterm(signum, frame) -> None:
+  global system_stop
+  system_stop = True
+  signal.signal(signal.SIGTERM, signal.SIG_IGN)
+  sys.exit(1)
+
+
 def manager_cleanup() -> None:
   # send signals to kill all procs
   for p in managed_processes.values():
@@ -301,7 +316,7 @@ def main() -> None:
     return
 
   # SystemExit on sigterm
-  signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
+  signal.signal(signal.SIGTERM, on_sigterm)
 
   try:
     manager_thread(update_status)
@@ -309,6 +324,8 @@ def main() -> None:
     traceback.print_exc()
     sentry.capture_exception()
   finally:
+    if system_stop:
+      time.sleep(SYSTEM_STOP_GRACE_S)
     manager_cleanup()
 
   params = Params()

@@ -271,8 +271,8 @@ class Session:
     self.handle = handle
     self.answered = False
 
-  def write(self, packet: bytes):
-    self.bus.call(self.write_path, GATT_CHAR, 'WriteValue', 'aya{sv}', (packet, self.options), timeout=CALL_S)
+  def write(self, packet: bytes, timeout=CALL_S):
+    self.bus.call(self.write_path, GATT_CHAR, 'WriteValue', 'aya{sv}', (packet, self.options), timeout=timeout)
 
   def receive(self, timeout):
     """The next module notification (raw bytes), or None. Raises when the module disconnected."""
@@ -392,20 +392,35 @@ class AmbientDirect:
     cannot take the module before this one let go of it, see LINK_LOCK). hurry: a system stop, all of it within
     HURRY_S from the first hurried close."""
     with self.lock:
-      if hurry and self.hurry_by is None:
-        self.hurry_by = self.monotonic() + HURRY_S
       if not self.closing:
         self.closing = True
         self.scene.shutdown()
+      if hurry and self.hurry_by is None:
+        self.hurry_by = self.monotonic() + HURRY_S
+        self.scene.queue[:] = [packet for packet in self.scene.queue if packet == OFF]   # the OFF first, nothing else
       connected = self.session is not None
       hurry_by = self.hurry_by
     if not connected:
       self.stop_event.set()   # finding or connecting: nothing to tell the module, stop now
       self.retry_wake.set()
-    if hurry_by is not None:
-      wait = min(wait, max(0., hurry_by - self.monotonic()) + 0.05)
-    if self.thread is not None and wait > 0:
+    if self.thread is None or wait <= 0:
+      return
+    if hurry_by is None:
       self.thread.join(timeout=wait)
+      return
+    self.thread.join(timeout=min(wait, max(0., hurry_by - HURRY_DISCONNECT_S - self.monotonic())))
+    if self.thread.is_alive():
+      self._disconnect_now(hurry_by)   # the worker is stuck in a BlueZ call: the Disconnect cannot wait for it
+    self.thread.join(timeout=min(wait, max(0., hurry_by - self.monotonic()) + 0.05))
+
+  def _disconnect_now(self, hurry_by):
+    session = self.session
+    if session is None:
+      return
+    try:
+      session.bus.call(session.device, DEVICE, 'Disconnect', timeout=max(0.05, hurry_by - self.monotonic()))
+    except Exception:
+      pass
 
   def status(self) -> dict:
     with self.lock:
@@ -662,7 +677,7 @@ class AmbientDirect:
           return   # the OFF went out and was answered: _run disconnects
         self._handle(session, session.receive(TICK_S), None)
         continue
-      session.write(packet)
+      session.write(packet, timeout=self._call_timeout())
       with self.lock:
         self.writes += 1
       if packet == ACK:
@@ -674,7 +689,7 @@ class AmbientDirect:
       deadline = now + (OFF_REPLY_S if packet == OFF else wait)
       answered = False
       while not answered:
-        remaining = self._until(deadline) - self.monotonic()
+        remaining = self._until(deadline, packet) - self.monotonic()
         if remaining <= 0:
           break
         # in short steps: a system stop arriving during this wait shortens it
@@ -701,12 +716,20 @@ class AmbientDirect:
           write_json(self.config, {'address': mac})   # from now on this module only
         except OSError:
           pass
-      self.stop_event.wait(WRITE_GAP_S)
+      if self.hurry_by is None:
+        self.stop_event.wait(WRITE_GAP_S)
 
-  def _until(self, deadline):
-    """The end of a reply wait: at a system stop, early enough to leave the Disconnect its share of HURRY_S."""
+  def _until(self, deadline, packet):
+    """The end of a reply wait. At a system stop the OFF's answer is waited for until the Disconnect's share of HURRY_S,
+    any other packet's not at all."""
     hurry_by = self.hurry_by
-    return deadline if hurry_by is None else min(deadline, hurry_by - HURRY_DISCONNECT_S)
+    if hurry_by is None:
+      return deadline
+    return min(deadline, hurry_by - (HURRY_DISCONNECT_S if packet == OFF else HURRY_S))
+
+  def _call_timeout(self):
+    hurry_by = self.hurry_by
+    return CALL_S if hurry_by is None else max(0.05, hurry_by - HURRY_DISCONNECT_S - self.monotonic())
 
   def _handle(self, session, value, command) -> bool:
     """React to one notification; True when it answers `command`."""

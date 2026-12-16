@@ -59,6 +59,8 @@ class FakeBus:
       self.world.disconnects.append(path)
     elif method == 'WriteValue':
       value, options = body
+      if self.world.slow_write and bytes(value) == OFF and self.world.slow_write.is_set():
+        time.sleep(1.1)   # BlueZ slow to take the write
       self.world.writes.append((bytes(value), options['type'][1]))
       for note in self.world.reply(bytes(value)):
         self.queue.put((NOTIFY, GATT_CHAR, {'Value': note}))
@@ -90,7 +92,7 @@ def world(**changes):
             'flags': ('read', 'write-without-response', 'write'), 'connected': set(), 'calls': [], 'writes': [],
             'buses': [], 'closed': 0, 'logs': [], 'reply': lambda value: [] if value == ACK else [ACK],
             'lookalike': False, 'resolves': True, 'drop_after_off': False, 'disconnects': [], 'connects': [],
-            'gate': None, 'slow_cleanup': 0.0, 'timeouts': []}
+            'gate': None, 'slow_cleanup': 0.0, 'timeouts': [], 'slow_write': None}
   values.update(changes)
   return NS(**values)
 
@@ -534,6 +536,38 @@ def test_a_system_stop_cuts_a_reply_wait_already_running(make, monkeypatch):
   started = time.monotonic()
   direct.close(hurry=True)
   assert time.monotonic() - started < ambient_direct.HURRY_S + 0.15 and 'Disconnect' in w.calls
+
+
+def test_a_system_stop_disconnects_even_while_a_write_hangs(make):
+  slow = threading.Event()
+  w = world(slow_write=slow)
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  slow.set()
+  started = time.monotonic()
+  direct.close(hurry=True)
+  took = time.monotonic() - started
+  assert took < ambient_direct.HURRY_S + 0.15 and 'Disconnect' in w.calls, 'the bridge thread sends it itself'
+  assert w.disconnects and [t for m, t in w.timeouts if m == 'WriteValue'][-1] < ambient_direct.HURRY_S
+
+
+def test_a_system_stop_sends_the_off_before_anything_queued(make):
+  quiet = threading.Event()
+  w = world(reply=lambda value: [] if value == ACK or quiet.is_set() else [ACK])
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  quiet.set()
+  shutdown = direct.scene.shutdown
+
+  def busy_shutdown():   # frames still waiting when the stop comes, put there under close()'s own lock
+    direct.scene.queue[:] = [color_packet(ORANGE, ORANGE), brightness_packet(True, 50, 60)]
+    shutdown()
+  direct.scene.shutdown = busy_shutdown
+  count = len(w.writes)
+  direct.close(hurry=True)
+  assert written(w)[count:] == [OFF]
 
 
 def test_a_second_hurried_close_keeps_the_first_deadline(make):
