@@ -14,8 +14,7 @@ RUNTIME = Path('/dev/shm/carrot-bluetooth')
 WEB_RUNTIME = Path('/dev/shm/carrot-web-commands')
 REMOTE_BUTTONS = ('accelCruise', 'decelCruise', 'gapAdjustCruise', 'lfaButton', 'cancel')
 ACTIONS = ('none', *REMOTE_BUTTONS, *(button + 'Long' for button in REMOTE_BUTTONS),
-           'laneLeft', 'laneRight', 'paddleDecel', 'carrotCruise', 'overtakeToggle',
-           'overtakeOn', 'overtakeOff')
+           'laneLeft', 'laneRight', 'paddleDecel', 'carrotCruise', 'overtakeOn', 'overtakeOff')
 DOUBLE_SECONDS = 0.35
 LONG_SECONDS = 0.7
 REPEAT_SECONDS = 0.5
@@ -98,6 +97,10 @@ def validate_config(data):
     mapping = device.get('mapping', {})
     if not isinstance(mapping, dict) or len(mapping) > 192 or len({k.split('@')[0] for k in mapping}) > 64:
       raise ValueError('invalid mapping')
+    # Migration: the removed overtakeToggle action (superseded by the separate
+    # overtakeOn/overtakeOff actions) becomes 'none' instead of invalidating
+    # the whole saved config.
+    mapping = {key: 'none' if action == 'overtakeToggle' else action for key, action in mapping.items()}
     for key, action in mapping.items():
       if not TOKEN.fullmatch(key) or action not in ACTIONS:
         raise ValueError('invalid button or action')

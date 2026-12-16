@@ -269,18 +269,12 @@ def test_multi_device_queue_keeps_all_commands_in_order_once(tmp_path):
   assert reader.read(now=11.14) is None
 
 
-def test_overtake_toggle_routes_to_cruise_channel(tmp_path):
-  assert 'overtakeToggle' in ACTIONS
+def test_removed_overtake_toggle_migrates_to_none():
+  assert 'overtakeToggle' not in ACTIONS
   device = validate_config({'devices': {'66:C0:0C:7B:6E:71': {'profile': 'yiser-j6', 'enabled': True,
-                                        'mapping': {'2': 'overtakeToggle'}}}})['devices']['66:C0:0C:7B:6E:71']
-  assert device['mapping'] == {'2': 'overtakeToggle'}
-  writer = CommandWriter(tmp_path)
-  reader = CommandReader('cruise', tmp_path)
-  lane = CommandReader('lane', tmp_path)
-  reader.started = lane.started = 10
-  writer.send('A', 'overtakeToggle', 11)
-  assert reader.read(now=11.05) == 'overtakeToggle'
-  assert lane.read(now=11.08) is None
+                                        'mapping': {'1': 'overtakeOn', '2': 'overtakeToggle',
+                                                    '2@long': 'overtakeToggle'}}}})['devices']['66:C0:0C:7B:6E:71']
+  assert device['mapping'] == {'1': 'overtakeOn', '2': 'none', '2@long': 'none'}
 
 
 def test_overtake_on_off_route_to_cruise_channel(tmp_path):
