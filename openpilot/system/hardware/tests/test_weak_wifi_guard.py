@@ -15,7 +15,7 @@ def run(policy, seconds, cellular, state, signal, t0=0.0, dt=g.PERIOD_S, failed_
         ssid=b'home', recent=None):
   """recent: what fresh scans hear, by default `signal` from network `ssid`."""
   t, out = t0, None
-  heard = recent if recent is not None else (((ssid, signal),) if signal is not None else ())
+  heard = recent if recent is not None else (((ssid, signal, 0.),) if signal is not None else ())
   for i in range(int(round(seconds / dt))):
     t += dt
     first = tuple(events) + (FAILED,) * failed_at_start if i == 0 else ()
@@ -258,6 +258,26 @@ def test_a_strength_cached_from_before_the_drop_does_not_count():
   _, t = run(p, 4, True, ACT, 70, onroad=True)
   (allow, _), _ = run(p, 40, True, DISC, 56, t0=t, onroad=True, recent=())   # 56 only from an old scan
   assert not allow
+
+
+def test_a_scan_from_before_the_drop_does_not_start_the_clock():
+  p = g.WeakWifiPolicy()
+  _, t = run(p, 4, True, ACT, 70, onroad=True)
+  _, t = run(p, 2, True, DISC, 56, t0=t, onroad=True, recent=((b'home', 56, 4.),))   # scanned 2 s before the drop
+  (allow, _), t = run(p, 28, True, DISC, 56, t0=t, onroad=True)
+  assert not allow, 'counted from the first scan after the drop (2 s later): 26 s so far'
+  (allow, _), _ = run(p, 4, True, DISC, 56, t0=t, onroad=True)
+  assert allow
+
+
+def test_a_stretch_without_reads_starts_the_clock_over():
+  p = g.WeakWifiPolicy()
+  _, t = run(p, 4, True, ACT, 70, onroad=True)
+  _, t = run(p, 2, True, DISC, 60, t0=t, onroad=True)
+  (allow, _), t = run(p, 30, True, DISC, 60, t0=t, onroad=True, dt=28)   # NetworkManager unreadable for 28 s
+  assert not allow
+  (allow, _), _ = run(p, 30, True, DISC, 60, t0=t, onroad=True)
+  assert allow
 
 
 def test_two_networks_do_not_add_up_to_one_steady_one():

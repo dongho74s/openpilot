@@ -29,8 +29,8 @@ Driving (2026-12-16): rolling through the home car park at 9-17 km/h the comma w
 times in three minutes, and every switch cut the Carrot Web remote for a few seconds ("remote control not
 responding"): after each drop a middling signal was tried again at once. So once a Wi-Fi connection is lost or an
 attempt fails while onroad on working cellular (also one that dropped and came back between two reads), the next try
-waits until one saved network has been heard in scans at STRONG_AT or more for ONROAD_REJOIN_HOLD_S, counted from the
-loss, each reading at most RECENT_S old (a strength cached from before the drop does not count). A network passed while
+waits until one saved network has been heard in scans at STRONG_AT or more for ONROAD_REJOIN_HOLD_S, from its first
+scan after the loss, with no reading below and no gap (nothing heard, or no read at all) longer than RECENT_S. A network passed while
 driving does not; a phone hotspot riding along (the Tmap bridge reaches the comma over it) does, so it comes back half
 a minute after a blip, before the parked rest after repeated failures would let it. Parked (offroad), the usual rules
 apply.
@@ -80,7 +80,7 @@ class WifiView:
   state: int                    # the Wi-Fi device's NMDeviceState
   saved_signal: int | None      # strongest freshly seen access point of a saved network (None: none in sight)
   events: tuple[int, ...] = ()  # new states from StateChanged signals since the last view, in order
-  recent: tuple[tuple[bytes, int], ...] = ()   # (SSID, strongest AP) of saved networks heard within RECENT_S
+  recent: tuple[tuple[bytes, int, float], ...] = ()   # (SSID, strongest AP, its age s) of saved networks heard within RECENT_S
 
 
 class WeakWifiPolicy:
@@ -97,7 +97,9 @@ class WeakWifiPolicy:
     self._was_connected = False             # the last view showed Wi-Fi connected
     self._last_state: int | None = None
     self.onroad_lost = False                # a Wi-Fi connection was lost or an attempt failed during this drive
+    self._lost_at = 0.0
     self._rejoin_since: dict[bytes, float] = {}   # since when each saved network has been heard at STRONG_AT, onroad
+    self._last_update: float | None = None
 
   def _track_signal(self, now: float, signal: int | None) -> None:
     if signal is None:
@@ -145,25 +147,29 @@ class WeakWifiPolicy:
       return True                           # failed with its event missed (a reconnected bus, a restarted guard)
     return connected and view.state != DEV_ACTIVATED
 
-  def _track_rejoin(self, now: float, recent: tuple[tuple[bytes, int], ...]) -> None:
-    heard = dict(recent)
-    for ssid in [ssid for ssid in self._rejoin_since if heard.get(ssid, 0) < STRONG_AT]:
+  def _track_rejoin(self, now: float, recent: tuple[tuple[bytes, int, float], ...]) -> None:
+    heard = {ssid: (strength, now - age) for ssid, strength, age in recent}
+    for ssid in [ssid for ssid in self._rejoin_since if heard.get(ssid, (0, 0.))[0] < STRONG_AT]:
       del self._rejoin_since[ssid]          # weaker, or not in a recent scan: that network starts over
-    for ssid, strength in heard.items():
-      if strength >= STRONG_AT:
-        self._rejoin_since.setdefault(ssid, now)
+    for ssid, (strength, scanned_at) in heard.items():
+      if strength >= STRONG_AT and ssid not in self._rejoin_since and scanned_at >= self._lost_at:
+        self._rejoin_since[ssid] = scanned_at   # from its first scan after the loss, not a reading from before
 
   def _rejoin_held(self, now: float) -> bool:
     return any(now - since >= ONROAD_REJOIN_HOLD_S for since in self._rejoin_since.values())
 
   def update(self, now: float, cellular: bool, view: WifiView, onroad: bool = False) -> tuple[bool, str]:
     connected = view.state == DEV_ACTIVATED
+    if self._last_update is not None and now - self._last_update > RECENT_S:
+      self._rejoin_since.clear()            # nothing read for a while (NetworkManager unreadable): no steady signal seen
+    self._last_update = now
     if not onroad:
       self.onroad_lost = False              # parked: the drive's lost connection no longer counts
       self._rejoin_since.clear()
     elif self._lost(view):
       self.onroad_lost = True               # dropped (or failed) while driving: the next try would be another flap,
-      self._rejoin_since.clear()            # unless one network is heard strongly from now on
+      self._lost_at = now                   # unless one network is heard strongly from its next scan on
+      self._rejoin_since.clear()
     self._was_connected, self._last_state = connected, view.state
     if onroad and self.onroad_lost:
       self._track_rejoin(now, view.recent)
@@ -385,7 +391,7 @@ class NMWifi:
       return WifiView(state, None, self._take_events())   # connected: left alone, no need to read the air
     saved = self.saved_ssids(now)
     best = None
-    recent: dict[bytes, int] = {}
+    recent: dict[bytes, tuple[int, float]] = {}
     boot = self._boottime()
     aps = [str(ap) for ap in self._get(dev, NM_WIRELESS_IFACE, 'AccessPoints')]
     self._ap_ssid = {ap: self._ap_ssid[ap] for ap in aps if ap in self._ap_ssid}
@@ -402,12 +408,13 @@ class NMWifi:
         best = strength if best is None else max(best, strength)
         if boot - seen <= RECENT_S:
           ssid = self._ap_ssid[ap]
-          recent[ssid] = max(recent.get(ssid, strength), strength)
+          if ssid not in recent or strength > recent[ssid][0]:
+            recent[ssid] = (strength, float(boot - seen))
       except Exception as e:
         if self._gone(e):
           continue
         raise                               # a timeout or a refusal is not "out of sight"
-    return WifiView(state, best, self._take_events(), tuple(recent.items()))
+    return WifiView(state, best, self._take_events(), tuple((ssid, *reading) for ssid, reading in recent.items()))
 
   def autoconnect(self) -> bool:
     value = self._get(self.device(), NM_DEVICE_IFACE, 'Autoconnect')
