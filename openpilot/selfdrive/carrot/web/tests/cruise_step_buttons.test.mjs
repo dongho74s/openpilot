@@ -27,11 +27,12 @@ function fakeButton(id, dir) {
 }
 
 /* Only the set-speed buttons and their group on a fake page; GET and POST answers are released by the test. */
-function page(state = "", engagement = undefined) {
+function page(state = "", engagement = undefined, shownText = "83") {
   const nodes = {
     btnCruiseDown: fakeButton("btnCruiseDown", "down"),
     btnCruiseUp: fakeButton("btnCruiseUp", "up"),
     driveRemoteCruise: { dataset: { state } },
+    driveRemoteCruiseSet: { textContent: shownText },
   };
   const gets = [];
   const posts = [];
@@ -82,6 +83,7 @@ test("a tap reads the device clock once, then posts its direction, tap time and 
   assert.equal(posts[0].body.dir, "up");
   assert.ok(Math.abs(posts[0].body.press_mono - 76.96) < 1e-9);
   assert.equal(posts[0].body.seq, 1);
+  assert.equal(posts[0].body.shown, 83);                      // the set speed the window showed
   assert.ok(nodes.btnCruiseUp.classList.contains("is-firing"));
   posts[0].resolve({ ok: true });
   await tick();
@@ -129,24 +131,33 @@ test("a refused press says why; one outranked by a newer tap says nothing", asyn
   assert.equal(toasts[1], "Could not change the set speed: boom");
 });
 
-test("a tap goes by the newest live state at that moment, not the window's last look", async () => {
-  // drawn as on, but an "off" arrived since: nothing is sent
+test("a tap is refused if either the window shows Off or the newest live state says off", async () => {
+  // Codex review 2026-12-16 round 3 A-4: never sent while Off is on screen, nor after an off not drawn yet
   let now = "off";
   const stale = page("on", () => now);
   stale.nodes.btnCruiseUp.handlers.click();
   await tick();
   assert.equal(stale.gets.length + stale.posts.length, 0);
   assert.equal(stale.toasts.length, 1);
-  // drawn as off, but engaged since: the tap goes
   now = "on";
-  const fresh = page("off", () => now);
-  fresh.nodes.btnCruiseDown.handlers.click();
+  const drawnOff = page("off", () => now);   // engaged since, but Off still on screen until the next redraw
+  drawnOff.nodes.btnCruiseDown.handlers.click();
   await tick();
-  assert.equal(fresh.gets.length, 1);
-  // unknown at the tap ("", e.g. selfdriveState not heard lately): it goes, the car decides
+  assert.equal(drawnOff.gets.length + drawnOff.posts.length, 0);
   now = "";
-  const unknown = page("off", () => now);
+  const unknown = page("", () => now);       // unknown on both: it goes, the car decides
   unknown.nodes.btnCruiseUp.handlers.click();
   await tick();
   assert.equal(unknown.gets.length, 1);
+});
+
+test("the shown set speed goes along only when the window shows a number", async () => {
+  for (const [text, want] of [["83", 83], ["-", null], ["", null], ["1234", null]]) {
+    const { nodes, gets, posts } = page("on", undefined, text);
+    nodes.btnCruiseUp.handlers.click();
+    await tick();
+    gets[0].resolve({ ok: true, mono: 5.0 });
+    await tick();
+    assert.equal(posts[0].body.shown, want, text);
+  }
 });

@@ -38,9 +38,10 @@ def feature(monkeypatch):
   monkeypatch.setattr(shared._press_age, "__defaults__", (lambda: clock["t"],))
   monkeypatch.setattr(shared, "_press_seq", {"lane": {}, "hazard": {}, "speed": {}})
   monkeypatch.setattr(api, "_started", 0.0)   # the server started long before these presses
-  sent, pressed = [], []
-  monkeypatch.setattr(api, "send_speed_step", lambda action, press: (sent.append(action), pressed.append(press)))
-  api.pressed = pressed
+  sent, pressed, shown = [], [], []
+  monkeypatch.setattr(api, "send_speed_step",
+                      lambda action, press, seen=None: (sent.append(action), pressed.append(press), shown.append(seen)))
+  api.pressed, api.shown = pressed, shown
   return api, sent, clock
 
 
@@ -73,6 +74,23 @@ def test_a_step_press_is_passed_on(feature, direction, action):
   api, sent, _ = feature
   assert call(api, "POST", "/api/cruise/speed_step", step(direction, age=0.25)) == (200, {"ok": True})
   assert sent == [action] and api.pressed == [pytest.approx(499.75)]   # with its tap time, for the engagement check
+
+
+@pytest.mark.parametrize("value, passed", [(83, 83.0), (83.4, 83.4), (None, None), ("83", None), (True, None),
+                                           (0, None), (250, None), (float("nan"), None)])
+def test_the_shown_set_speed_goes_along_when_it_is_a_usable_number(feature, value, passed):
+  # Codex review 2026-12-16 round 3 A-3: the car never steps from a value raised since the tap
+  api, sent, _ = feature
+  body = step("down")
+  if value is not None:
+    body["shown"] = value
+  data = None
+  if isinstance(value, float) and value != value:
+    import json
+    data, body = json.dumps(body).replace('"shown": NaN', '"shown": NaN'), None
+  status = call(api, "POST", "/api/cruise/speed_step", body, data=data,
+                headers={"Content-Type": "application/json"} if data else None)[0]
+  assert status == 200 and api.shown == [passed]
 
 
 @pytest.mark.parametrize("body", [{}, {"dir": "left"}, {"dir": 5}, {"dir": "speedUp5"}, {"dir": "UP"}, {"dir": []},

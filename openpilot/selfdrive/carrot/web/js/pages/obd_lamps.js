@@ -23,7 +23,7 @@
    obd_control plays the five flashes.
    ObdControl, the OBD control master switch, hides them all while off (the server also refuses presses then).
    Cruise set-speed buttons (always there, no dongle or setting needed): -5 and +5 (POST /api/cruise/speed_step
-   {dir, press_mono, page, seq}, the same tap time and numbering as a lane change; GET answers the device clock). The car
+   {dir, press_mono, page, seq, shown}, the same tap time and numbering as a lane change, plus the set speed shown; GET answers the device clock). The car
    moves the set speed to the next multiple of 5 km/h only while openpilot is engaged; while the newest live state says
    openpilot is off (CarrotDriveRemote.engagement(), js/pages/drive_remote.js) a tap only says so. */
 (function () {
@@ -474,6 +474,8 @@
       }
     }
 
+    const setOut = document.getElementById(cfg.shownId || "driveRemoteCruiseSet");
+
     function render() {
       const off = !!group && group.dataset.state === "off";
       for (const btn of buttons) btn.setAttribute("aria-disabled", off ? "true" : "false");
@@ -483,10 +485,15 @@
       btn.addEventListener("click", async (event) => {
         const dir = btn.dataset.dir;
         const tapAt = tapTime(event);
-        const remote = window.CarrotDriveRemote;   // the newest live state at this moment, else the window's last look
-        const state = remote && typeof remote.engagement === "function" ? remote.engagement()
-          : (group ? group.dataset.state : "");
-        if (state === "off") {   // openpilot is off: the car would drop it
+        // refused when either the window shows Off or the newest live state at this moment says off (the window redraws
+        // every 200 ms): never sent while Off is on screen, nor after an off that has not been drawn yet
+        const remote = window.CarrotDriveRemote;
+        const fresh = remote && typeof remote.engagement === "function" ? remote.engagement() : "";
+        const drawn = group ? group.dataset.state : "";
+        // the set speed the window shows now: the car never steps from a value raised since (a road limit, say)
+        const shownText = setOut ? String(setOut.textContent || "").trim() : "";
+        const shown = /^[0-9]{1,3}$/.test(shownText) ? Number(shownText) : null;
+        if (fresh === "off" || drawn === "off") {   // openpilot is off: the car would drop it
           shake(btn);
           if (typeof showAppToast === "function") {
             showAppToast(getUIText("cruise_step_not_engaged", "The set speed changes only while openpilot is on"),
@@ -499,7 +506,7 @@
         btn.classList.add("is-firing");
         try {
           const pressMono = await deviceTime(tapAt, cfg.api);
-          await within(postJson(cfg.api, { dir, press_mono: pressMono, page: PAGE_ID, seq: mine }));
+          await within(postJson(cfg.api, { dir, press_mono: pressMono, page: PAGE_ID, seq: mine, shown }));
         } catch (err) {
           if (!(err && err.errorCode === cfg.staleCode)) {   // stale: a newer tap took over, nothing to say
             shake(btn);

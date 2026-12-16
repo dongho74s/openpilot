@@ -1718,9 +1718,9 @@ def test_card_syncs_the_drive_every_frame_and_subscribes_device_state():
 
 class WebSpeedReader:
   """The web set-speed journal reader: records what each read was allowed and hands its presses to an allowed one."""
-  def __init__(self, *actions, pressed=1.0, written=None):
+  def __init__(self, *actions, pressed=1.0, written=None, shown=None):
     written = pressed if written is None else written
-    self.messages = [{'action': a, 'pressed': pressed, 'time': written} for a in actions if a is not None]
+    self.messages = [{'action': a, 'pressed': pressed, 'time': written, 'shown': shown} for a in actions if a is not None]
     self.calls = []
 
   def take(self, allowed=True, now=None):
@@ -1733,7 +1733,8 @@ def make_web_speed_helper(*actions, enabled=True, pressed=1.0):
   helper, CS, CC = make_remote_helper(None, enabled=enabled)
   helper.web_speed_commands = WebSpeedReader(*actions, pressed=pressed)
   helper._web_cc_ok = True          # carControl received and valid (update_v_cruise sets it from the SubMaster)
-  helper._web_blocked_at = 0.0      # nothing blocked a step since well before the presses above
+  helper._web_allowed_since = 0.0   # a step could apply since well before the presses above
+  helper.CP.openpilotLongitudinalControl = True
   CS.gasPressed = False
   return helper, CS, CC
 
@@ -1797,6 +1798,20 @@ def test_web_step_starts_from_a_carrot_command_on_the_same_frame(command, arg, r
   assert helper._update_cruise_buttons(CS, CC, results[action]) == results[action]   # consumed once, nothing later
 
 
+def test_web_down_pauses_the_speed_up_only_after_this_frame_s_rules():
+  # Codex review 2026-12-16 round 3 A-2: a lower model speed (ApplyModelSpeed < 0) on the press frame still applies
+  helper, CS, CC = make_web_speed_helper('speedDown5')
+  helper._pause_auto_speed_up = False
+  seen = []
+  helper._update_cruise_state = lambda CS, CC, v_cruise_kph: seen.append(helper._pause_auto_speed_up) or 79
+  assert helper._update_cruise_buttons(CS, CC, 83) == 79
+  assert seen == [False] and helper._pause_auto_speed_up is True
+  helper.web_speed_commands = WebSpeedReader()
+  helper._pause_auto_speed_up = False
+  helper._update_cruise_buttons(CS, CC, 79)
+  assert helper._pause_auto_speed_up is False     # no press: the flag is not left over from the last frame
+
+
 @pytest.mark.parametrize('paused', [False, True])
 def test_web_down_pauses_the_automatic_speed_up_and_up_leaves_it(paused):
   helper, CS, CC = make_web_speed_helper('speedUp5')
@@ -1845,34 +1860,74 @@ def test_web_press_made_before_this_engagement_is_dropped():
   # sent while disengaged, read after a wheel RES engaged: never applied (press times are the server-checked tap times)
   helper, CS, CC = make_web_speed_helper(enabled=False)
   assert helper._web_speed_step(CS, CC, 80, busy=False, now=100.0) is None
-  assert helper._web_blocked_at == 100.0
+  assert helper._web_allowed_since is None
   CC.enabled = True
-  helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=99.99)
-  assert helper._web_speed_step(CS, CC, 80, busy=True, now=100.05) is None    # RES held: not read yet
-  assert helper._web_speed_step(CS, CC, 80, busy=False, now=100.12) is None   # pressed while still disengaged: dropped
+  helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=100.04)
+  assert helper._web_speed_step(CS, CC, 80, busy=True, now=100.05) is None    # RES held: not read, allowed from now
+  assert helper._web_allowed_since == 100.05
+  assert helper._web_speed_step(CS, CC, 80, busy=False, now=100.12) is None   # pressed before 100.05: dropped
   helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=100.2)
   assert helper._web_speed_step(CS, CC, 80, busy=False, now=100.3) == 85      # pressed while engaged: applied
   CC.enabled = False                                                           # disengage and engage again
   helper._web_speed_step(CS, CC, 85, busy=False, now=101.0)
   CC.enabled = True
-  helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=100.9)
-  assert helper._web_speed_step(CS, CC, 85, busy=False, now=101.1) is None
-  assert helper._web_blocked_at == 101.0
+  helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=101.05)
+  assert helper._web_speed_step(CS, CC, 85, busy=False, now=101.1) is None   # allowed again only from 101.1
+  assert helper._web_allowed_since == 101.1
+
+
+@pytest.mark.parametrize('block', ['disengaged', 'gas', 'carcontrol_stale'])
+def test_web_press_between_the_last_blocked_and_first_allowed_frame_is_dropped(block):
+  # Codex review 2026-12-16 round 3 A-1: blocked at 100.030, pressed 100.033, written 100.037, first allowed 100.040
+  helper, CS, CC = make_web_speed_helper()
+  if block == 'disengaged':
+    CC.enabled = False
+  elif block == 'gas':
+    CS.gasPressed = True
+  else:
+    helper._web_cc_ok = False
+  helper._web_speed_step(CS, CC, 83, busy=False, now=100.03)
+  CC.enabled, CS.gasPressed, helper._web_cc_ok = True, False, True
+  helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=100.033, written=100.037)
+  assert helper._web_speed_step(CS, CC, 83, busy=True, now=100.04) is None
+  assert helper._web_speed_step(CS, CC, 83, busy=False, now=100.06) is None
+  helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=100.108, written=100.037)   # a future page estimate
+  assert helper._web_speed_step(CS, CC, 83, busy=False, now=100.09) is None
+  helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=100.07, written=100.075)
+  assert helper._web_speed_step(CS, CC, 83, busy=False, now=100.1) == 85
+
+
+def test_web_step_needs_openpilot_longitudinal():
+  # Codex review 2026-12-16 round 3 A-5
+  helper, CS, CC = make_web_speed_helper('speedUp5')
+  helper.CP.openpilotLongitudinalControl = False
+  assert helper._update_cruise_buttons(CS, CC, 80) == 80
+  assert helper.web_speed_commands.calls == [False]
+
+
+@pytest.mark.parametrize('action,frame,shown,expected', [
+  ('speedDown5', 105, 83, 80), ('speedUp5', 105, 83, 85),   # raised since the tap (a road limit): from what was shown
+  ('speedDown5', 55, 83, 50), ('speedUp5', 55, 83, 60),     # lowered since: from the lower value
+  ('speedDown5', 83, None, 80), ('speedUp5', 83, float('nan'), 85), ('speedUp5', 83, True, 85),
+])
+def test_web_step_starts_from_the_lower_of_the_frame_value_and_the_shown_value(action, frame, shown, expected):
+  # Codex review 2026-12-16 round 3 A-3: shown 83, raised to 105 during the network delay, -5 gives 80 (not 100)
+  helper, CS, CC = make_web_speed_helper()
+  helper.web_speed_commands = WebSpeedReader(action, shown=shown)
+  assert helper._update_cruise_buttons(CS, CC, frame) == expected
 
 
 def test_web_press_with_a_future_page_time_uses_the_server_write_time():
-  # Codex review 2026-12-16 round 2 (P1-2 residual): the page's estimate may run up to 250 ms ahead; the server wrote it
-  # while disengaged, so it is dropped even though the estimate falls after the engagement
   helper, CS, CC = make_web_speed_helper(enabled=False)
-  helper._web_speed_step(CS, CC, 80, busy=False, now=100.03)
+  helper._web_speed_step(CS, CC, 80, busy=False, now=100.0)
   CC.enabled = True
+  helper._web_speed_step(CS, CC, 80, busy=False, now=100.03)
   helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=100.108, written=100.008)
   assert helper._web_speed_step(CS, CC, 80, busy=False, now=100.08) is None
 
 
 def test_web_press_made_while_the_gas_was_pressed_is_dropped_after_release():
-  # Codex review 2026-12-16 round 2 (P2-2/P2-5 residual): every frame records a blocked moment, also the reads the
-  # journal's 20 ms poll gap skips, so a press made with the gas down never lands after the release
+  # every frame counts, also the reads the journal's 20 ms poll gap skips
   helper, CS, CC = make_web_speed_helper()
   CS.gasPressed = True
   helper._web_speed_step(CS, CC, 80, busy=False, now=100.46)
@@ -1884,15 +1939,16 @@ def test_web_press_made_while_the_gas_was_pressed_is_dropped_after_release():
   assert helper._web_speed_step(CS, CC, 80, busy=False, now=100.49) == 85
 
 
-def test_web_blocked_time_follows_carcontrol_that_is_not_current():
+def test_web_allowed_time_follows_carcontrol_that_is_not_current():
   helper, CS, CC = make_web_speed_helper()
   helper._web_cc_ok = False
   helper._web_speed_step(CS, CC, 80, busy=False, now=50.0)
   helper._web_speed_step(CS, CC, 80, busy=True, now=50.08)      # also on a busy frame
-  assert helper._web_blocked_at == 50.08
+  assert helper._web_allowed_since is None
   helper._web_cc_ok = True
   helper.web_speed_commands = WebSpeedReader('speedUp5', pressed=50.05)
   assert helper._web_speed_step(CS, CC, 80, busy=False, now=50.1) is None   # before carControl came back
+  assert helper._web_allowed_since == 50.1
 
 
 @pytest.mark.parametrize('field', ['pressed', 'time'])

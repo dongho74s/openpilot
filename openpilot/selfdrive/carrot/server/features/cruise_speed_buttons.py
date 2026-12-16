@@ -1,10 +1,12 @@
 """Carrot web remote's cruise set-speed buttons (the Drive tab's remote window, always there).
 
-POST /api/cruise/speed_step {"dir": "up"|"down", "press_mono": s, "page": str, "seq": int} passes one press to
+POST /api/cruise/speed_step {"dir": "up"|"down", "press_mono": s, "page": str, "seq": int, "shown": km/h|null} passes
+one press to
 VCruiseCarrot (selfdrive/car/cruise.py) through the web command journal's 'speed' channel (bluetooth.model.WEB_RUNTIME,
 WEB_SPEED_ACTIONS; an entry lives 0.4 s). VCruiseCarrot moves the set speed to the next multiple of 5 km/h (the unit the
 remote window shows, on any car) up or down, only while openpilot is engaged and sets the speed itself; a press it cannot
-take then is dropped, and the remote window's set speed (from the live stream) shows whether it moved.
+take then is dropped, and the remote window's set speed (from the live stream) shows whether it moved. shown, the set
+speed the window showed at the tap (optional), goes along: the step never starts above it.
 
 press_mono, page and seq work as for the lane-change buttons (features/obd_turn_buttons.py), but all three are required
 here: a press that took more than PRESS_MAX_AGE_S to get here (a slow phone network through the remote tunnel, say), that
@@ -16,6 +18,7 @@ times on. Both routes work through the remote tunnel too (remote_gate.REMOTE_ROU
 """
 from __future__ import annotations
 
+import math
 import time
 
 from aiohttp import web
@@ -29,13 +32,20 @@ _writer = None
 _started = time.monotonic()   # a press made before this server started may already have gone through the previous one
 
 
-def send_speed_step(action: str, pressed: float, now=time.monotonic) -> None:
+def send_speed_step(action: str, pressed: float, shown: float | None = None, now=time.monotonic) -> None:
   """One speedUp5/speedDown5 event in the web command journal (VCruiseCarrot reads it once, within 0.4 s)."""
   global _writer
   from openpilot.selfdrive.carrot.bluetooth.model import WEB_RUNTIME, CommandWriter
   if _writer is None:
     _writer = CommandWriter(root=WEB_RUNTIME)
-  _writer.speed("web", action, now(), pressed)
+  _writer.speed("web", action, now(), pressed, shown)
+
+
+def _shown(body) -> float | None:
+  value = body.get("shown")
+  if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value < 250:
+    return None
+  return float(value)
 
 
 def _numbered(body) -> bool:
@@ -66,7 +76,7 @@ async def api_cruise_speed_step(request: web.Request) -> web.Response:
   if age is None or not -LANE_PRESS_EARLY_S <= age <= PRESS_MAX_AGE_S or press_mono < _started:
     return _refuse("the press arrived too late" if age is not None else "press time missing", "cruise_step_late")
   try:
-    send_speed_step(action, float(press_mono))
+    send_speed_step(action, float(press_mono), _shown(body))
   except OSError as e:
     return web.json_response({"ok": False, "error": f"could not pass the press on: {e}"}, status=500)
   return web.json_response({"ok": True})

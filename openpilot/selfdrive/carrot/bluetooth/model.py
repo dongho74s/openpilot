@@ -288,12 +288,13 @@ class CommandWriter:
     channel = 'lane' if action in ('laneLeft', 'laneRight') else 'cruise'
     self._append(channel, mac, action, now, hold, repeat)
 
-  def speed(self, mac, action, now, pressed):
+  def speed(self, mac, action, now, pressed, shown=None):
     # Its own journal: only VCruiseCarrot's web set-speed reader takes these (WEB_SPEED_ACTIONS). pressed: the tap time
     # on this device's monotonic clock, so a press made before the current engagement is never applied after it.
+    # shown: the set speed (km/h) the page showed at the tap, or None; the step never starts above it.
     if action not in WEB_SPEED_ACTIONS:
       raise ValueError('not a set-speed action')
-    self._append('speed', mac, action, now, None, False, {'pressed': float(pressed)})
+    self._append('speed', mac, action, now, None, False, {'pressed': float(pressed), 'shown': shown})
 
   def attention(self, mac, action, now):
     # Independent journal: DM must not consume, synthesize or repeat cruise actions.
