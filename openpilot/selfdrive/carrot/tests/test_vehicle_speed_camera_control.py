@@ -143,6 +143,38 @@ def test_vehicle_navi_bump_countdown_follows_countdown_mode():
   assert serv._speed_countdown_distance(CS) == 120
 
 
+def test_external_navi_bump_countdown_follows_countdown_mode():
+  # Phone-navi speed bumps (SDI type 22) feed the same leftSec countdown
+  # channel as cameras, but only in countdown mode 2.
+  serv = _serv(1)
+  serv.external_navigation_active = True
+  serv.xSpdType = 22
+  serv.xSpdDist = 120
+
+  serv.autoNaviCountDownMode = 1
+  assert serv._speed_countdown_distance(None) == 0
+  serv.autoNaviCountDownMode = 2
+  assert serv._speed_countdown_distance(None) == 120
+
+
+@pytest.mark.parametrize("source", ("bump", "hda_bump"))
+def test_speed_bump_countdown_sequence_includes_start_beep(source):
+  # Same sequence as a camera: 11 (start) at max_left_sec, then the
+  # numbers, then 0 at the bump. 50 km/h -> max_left_sec 6.
+  serv = _serv(1)
+  serv.left_sec = 100
+  serv.max_left_sec = 100
+  serv.carrot_left_sec = 100
+  serv.sdi_inform = False
+
+  published = []
+  for left_sec in (6, 5, 4, 3, 2, 1, 0):
+    serv._update_countdown_alert(left_sec, source, 50)
+    published.append(serv.carrot_left_sec)
+
+  assert published == [11, 5, 4, 3, 2, 1, 0]
+
+
 @pytest.mark.parametrize(("distance", "expected"), (
   (0, False),
   (1.99, False),

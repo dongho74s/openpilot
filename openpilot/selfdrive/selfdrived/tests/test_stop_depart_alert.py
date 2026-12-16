@@ -196,7 +196,7 @@ def test_a_lead_arriving_during_the_red_owns_the_stop():
 
 
 def test_alerts():
-  for name, title, sound in ((EventName.leadDeparting, "앞차가 출발했어요", AudibleAlert.prompt),
+  for name, title, sound in ((EventName.leadDeparting, "앞차가 출발했어요", AudibleAlert.leadDeparted),
                              (EventName.greenLight, "초록불로 바뀌었어요", AudibleAlert.prompt)):
     alert = EVENTS[name][ET.PERMANENT]
     assert alert.alert_text_1 == title and alert.alert_text_2 == ""

@@ -761,7 +761,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "앞차가 출발했어요",
       "",
       AlertStatus.normal, AlertSize.small,
-      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 3.),
+      Priority.MID, VisualAlert.none, AudibleAlert.leadDeparted, 3.),
   },
   EventName.greenLight: {
     ET.PERMANENT: Alert(

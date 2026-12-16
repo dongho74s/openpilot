@@ -710,6 +710,7 @@ struct CarControl {
       radarStationaryLead @36;
       systemReady @37;
       yellowSignal @38;  # carrot: yellow-light pre-deceleration voice ("노란불, 감속합니다")
+      leadDeparted @39;  # carrot: lead car departed voice ("앞 차가 출발했어요")
     }
   }
 

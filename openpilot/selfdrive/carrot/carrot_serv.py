@@ -652,7 +652,9 @@ class CarrotServ:
       self.sdi_inform = False
       return
 
-    self.sdi_inform = source in ("cam", "hda")
+    # Speed bumps count down through this same leftSec channel (mode 2);
+    # give them the start beep (11) too, like cameras (2026-12-16).
+    self.sdi_inform = source in ("cam", "hda", "bump", "hda_bump")
     self.max_left_sec = min(11, max(6, int(v_ego_kph / 10) + 1))
     if left_sec != self.left_sec:
       if left_sec == self.max_left_sec and self.sdi_inform:

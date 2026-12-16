@@ -44,6 +44,10 @@ ButtonType = car.CarState.ButtonEvent.Type
 # Voice-only mode (2026-12-12, user request): every beep/chime is silent and
 # only spoken guidance plays. Visual alerts on the screen are unchanged.
 # yellowSignal ("노란불, 감속합니다") is also silent at the user's request.
+# Exception (2026-12-16, user request): the camera/speed-bump/turn countdown
+# beeps are back. They are let through only when derived from carrotMan.leftSec in
+# update_carrot_alert, so the same wavs arriving as other events (e.g. the
+# DM promptDistracted stage) stay silent.
 VOICE_ALERTS = frozenset({
   AudibleAlert.laneChange,
   AudibleAlert.stopStop,
@@ -52,7 +56,9 @@ VOICE_ALERTS = frozenset({
   AudibleAlert.stopping,
   AudibleAlert.trafficError,
   AudibleAlert.radarCutin,
+  AudibleAlert.leadDeparted,
 })
+COUNTDOWN_ALERT_TYPE = "carrotCountdown"
 
 
 sound_list: dict[int, tuple[str, int | None, float]] = {
@@ -96,6 +102,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.audio10: ("audio_10.wav", None, MAX_VOLUME),
   AudibleAlert.radarCutin: ("audio_radar_cutin.wav", 1, MAX_VOLUME),
   AudibleAlert.systemReady: ("prompt.wav", 1, MAX_VOLUME),
+  AudibleAlert.leadDeparted: ("audio_lead_departed.wav", 1, MAX_VOLUME),
 }
 if HARDWARE.get_device_type() == "tizi":
   sound_list.update({
@@ -290,7 +297,9 @@ class Soundd:
           loops += 1
 
     gain = dm_warning_volume(alert, alert_type, volume)
-    if alert in VOICE_ALERTS:
+    if alert in VOICE_ALERTS or alert_type == COUNTDOWN_ALERT_TYPE:
+      # Countdown beeps get the same floor as the voice alerts; at the
+      # ambient gain alone they were buried under road noise.
       gain = min(MAX_VOLUME, max(gain, VOICE_VOLUME_FLOOR * self.soundVolumeAdjust))
     return ret * gain
 
@@ -323,27 +332,32 @@ class Soundd:
       self.current_alert_type = alert_type
 
   def update_carrot_alert(self, sm, new_alert):
+    """Returns (alert, from_countdown). The countdown sequence is the
+    camera/speed-bump/turn approach beeps: 11 = promptDistracted, 10..1 = audioN,
+    0 = longDisengaged, one beep per leftSec change."""
     if new_alert == AudibleAlert.none:
       count_down = sm['carrotMan'].leftSec
       if self.carrot_count_down != count_down:
         self.carrot_count_down = count_down
         if count_down == 0:
-          new_alert = AudibleAlert.longDisengaged
+          return AudibleAlert.longDisengaged, True
         elif 0 < count_down <= 10:
-          new_alert = getattr(AudibleAlert, f'audio{count_down}')
+          return getattr(AudibleAlert, f'audio{count_down}'), True
         elif count_down == 11:
-          new_alert = AudibleAlert.promptDistracted
+          return AudibleAlert.promptDistracted, True
 
-    return new_alert
+    return new_alert, False
 
   def get_audible_alert(self, sm):
     if sm.updated['selfdriveState'] or sm.updated['carrotMan']:
       new_alert = sm['selfdriveState'].alertSound.raw
       alert_type = sm['selfdriveState'].alertType if new_alert != AudibleAlert.none else ""
-      new_alert = self.update_carrot_alert(sm, new_alert)
-      if new_alert not in VOICE_ALERTS:
-        # Voice-only mode: beeps/chimes (engage, prompt, warnings, countdown
-        # numbers, ...) are silent; only spoken guidance plays.
+      new_alert, from_countdown = self.update_carrot_alert(sm, new_alert)
+      if from_countdown:
+        alert_type = COUNTDOWN_ALERT_TYPE
+      elif new_alert not in VOICE_ALERTS:
+        # Voice-only mode: beeps/chimes (engage, prompt, warnings, ...)
+        # are silent; only spoken guidance and the countdown beeps play.
         new_alert = AudibleAlert.none
       self.update_alert(new_alert, alert_type)
     elif check_selfdrive_timeout_alert(sm):

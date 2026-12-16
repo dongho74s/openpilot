@@ -30,7 +30,7 @@ def soundd(request):
   tree = ast.parse(path.read_text())
   namespace = {"math": math, "np": np, "AudibleAlert": AudibleAlert,
                "HARDWARE": SimpleNamespace(get_device_type=lambda: request.param)}
-  constants = {"MAX_VOLUME", "MIN_VOLUME", "AMBIENT_DB", "DB_SCALE", "VOLUME_BASE", "VOICE_VOLUME_FLOOR", "VOICE_ALERTS"}
+  constants = {"MAX_VOLUME", "MIN_VOLUME", "AMBIENT_DB", "DB_SCALE", "VOLUME_BASE", "VOICE_VOLUME_FLOOR", "VOICE_ALERTS", "COUNTDOWN_ALERT_TYPE"}
   # Include the real C4-specific ambient threshold and curve base as well.
   nodes = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in constants for t in n.targets)]
   nodes += [n for n in tree.body if isinstance(n, ast.If) and any(isinstance(b, ast.Assign) and

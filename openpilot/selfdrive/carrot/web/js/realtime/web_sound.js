@@ -8,6 +8,10 @@
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
   const button = document.getElementById("btnWebSound");
 
+  // AudibleAlert number -> file, mirroring soundd.py's sound_list. Voice
+  // alerts carry their spoken Korean line as the sample-picker label.
+  // 34 (nnff) and 36 (radarStationaryLead) have no soundd entry and never
+  // play on the device, so they stay out.
   const SOUND_MAP = Object.freeze({
     1: { file: "engage.wav", once: true, engageVolume: true },
     2: { file: "disengage.wav", once: true, engageVolume: true },
@@ -22,15 +26,15 @@
     11: { file: "tici_disengaged.wav" },
     12: { file: "traffic_sign_green.wav" },
     13: { file: "traffic_sign_changed.wav" },
-    14: { file: "audio_lane_change.wav" },
-    15: { file: "audio_stopping.wav" },
+    14: { file: "audio_lane_change.wav", label: "차선변경 합니다" },
+    15: { file: "audio_speed_bump.wav", label: "방지턱 조심" },
     16: { file: "audio_auto_hold.wav" },
     17: { file: "audio_engage.wav" },
     18: { file: "audio_disengage.wav" },
-    19: { file: "audio_traffic_error.wav" },
-    20: { file: "audio_car_watchout.wav" },
-    21: { file: "audio_speed_down.wav" },
-    22: { file: "audio_stopstop.wav" },
+    19: { file: "audio_signal_stop.wav", label: "신호 정지" },
+    20: { file: "audio_car_watchout.wav", label: "옆 차 조심하세요" },
+    21: { file: "audio_speed_down.wav", label: "앞에 카메라 있어요" },
+    22: { file: "audio_stopstop.wav", label: "브레이크 브레이크" },
     23: { file: "reverse_gear.wav", once: true, engageVolume: true },
     24: { file: "audio_1.wav" },
     25: { file: "audio_2.wav" },
@@ -42,6 +46,10 @@
     31: { file: "audio_8.wav" },
     32: { file: "audio_9.wav" },
     33: { file: "audio_10.wav" },
+    35: { file: "audio_radar_cutin.wav", once: true, label: "앞에 차 조심" },
+    37: { file: "prompt.wav", once: true },
+    38: { file: "audio_yellow_signal.wav", label: "노란불, 감속합니다" },
+    39: { file: "audio_lead_departed.wav", once: true, label: "앞 차가 출발했어요" },
   });
 
   let enabled = loadEnabled();
@@ -276,8 +284,9 @@
     }
   }
 
-  // Deduplicated sound list for the dialog's sample picker: one entry per file,
-  // labelled by the file stem (engage.wav → "engage"). Language-independent.
+  // Deduplicated sound list for the dialog's sample picker: one entry per file.
+  // Voice alerts show their spoken Korean line; the rest use the file stem
+  // (engage.wav → "engage").
   function sampleEntries() {
     const seen = new Set();
     const entries = [];
@@ -285,10 +294,11 @@
       .map(Number)
       .sort((a, b) => a - b)
       .forEach((num) => {
-        const file = SOUND_MAP[num]?.file;
+        const spec = SOUND_MAP[num];
+        const file = spec?.file;
         if (!file || seen.has(file)) return;
         seen.add(file);
-        entries.push({ alert: num, label: file.replace(/\.wav$/i, "") });
+        entries.push({ alert: num, label: spec.label || file.replace(/\.wav$/i, "") });
       });
     return entries;
   }
