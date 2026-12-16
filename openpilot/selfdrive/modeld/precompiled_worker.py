@@ -26,6 +26,25 @@ def claim_gpu_owner():
       raise RuntimeError('previous eGPU worker is still exiting') from exc
 
 
+def configure_active_worker_affinity():
+  # modeld runs realtime on core 7 and the worker inherits that single-core
+  # affinity, so inference/USB-wait threads fight modeld for one core
+  # (commIssue under load, 2026-12-16). The active worker is the driving
+  # model and must keep running onroad; spread it over the big cores instead.
+  # Background recovery keeps its little-core, nice-10 scheduling.
+  if sys.platform != 'linux':
+    return False
+  try:
+    # Inherited affinity is modeld's single core; widen to the big cores that exist.
+    big = {cpu for cpu in (4, 5, 6, 7) if cpu < (os.cpu_count() or 0)}
+    if len(big) <= 1:
+      return False
+    os.sched_setaffinity(0, big)
+    return True
+  except (OSError, AttributeError):
+    return False
+
+
 def watch_parent(parent, progress):
   # PR_SET_PDEATHSIG follows the creating *thread*. modeld's loading thread exits
   # after startup, so monitor the parent process instead of killing a healthy worker.
@@ -52,6 +71,8 @@ def main():
   sys.stdout = sys.stderr  # tinygrad diagnostics must not enter the control protocol
   pkl, shared_path, width, height = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
   background_recovery = sys.argv[5:] == ['--recovery']
+  if not background_recovery:
+    configure_active_worker_affinity()
   # This entry point is executed by filename; keep early diagnostics stdlib-only.
   from egpu_worker_progress import WorkerProgress
   progress = WorkerProgress(Path(str(shared_path) + '.progress'))

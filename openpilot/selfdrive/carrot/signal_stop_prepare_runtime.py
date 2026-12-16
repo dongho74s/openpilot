@@ -14,6 +14,15 @@ ENABLE_PATH = Path('/data/signal-color-shadow/stop_prepare_enabled')
 OBSERVATION_PATH = Path('/dev/shm/carrot_signal_prepare_observation.json')
 
 
+def _json_default(value):
+  # Tracker evidence carries numpy scalars; json cannot encode np.bool_ and
+  # friends, which made every publish fail (and log a traceback) per frame.
+  item = getattr(value, 'item', None)
+  if callable(item):
+    return item()
+  raise TypeError(f'not JSON serializable: {type(value).__name__}')
+
+
 def publish_prepare_observation(record, directory=ENABLE_PATH.parent, path=OBSERVATION_PATH):
   if not requested(Path(directory)/ENABLE_PATH.name):
     return
@@ -22,7 +31,7 @@ def publish_prepare_observation(record, directory=ENABLE_PATH.parent, path=OBSER
   obj = dict(version=1, stream='road', size=[1344, 760], session=record['session'],
              frame_id=record['frame_id'], timestamp=record['timestamp_eof']/1e9,
              tracks=record['tracks'][:20])
-  data = json.dumps(obj, allow_nan=False)
+  data = json.dumps(obj, allow_nan=False, default=_json_default)
   if len(data.encode()) > MAX_BYTES:
     raise ValueError('prepare observation too large')
   path = Path(path); tmp = path.with_suffix('.tmp')

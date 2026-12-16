@@ -53,8 +53,24 @@ def publish_control_observation(result, frame_id, timestamp, session, *, compari
 
 
 def next_delay(wall, cpu):
-  # At most 20 Hz and a target <=50% of one CPU, without catching up.
-  return max(0., .05 - wall, cpu)
+  # At most 20 Hz and a target <=33% of one CPU, without catching up. The
+  # 200 ms result-age gate still holds; a slower observer must not starve
+  # modeld/locationd on the little cores (commIssue, 2026-12-16).
+  return max(0., .05 - wall, 2 * cpu)
+
+
+class ExceptionRateLimiter:
+  """Publish failures repeat every frame; a traceback log per frame is itself
+  a CPU load. Log the first, then at most one per interval per publisher."""
+  def __init__(self, interval=10.):
+    self.interval, self.last, self.suppressed = interval, {}, {}
+  def should_log(self, name, now):
+    if now - self.last.get(name, -1e18) >= self.interval:
+      self.last[name] = now
+      count = self.suppressed.pop(name, 0)
+      return count
+    self.suppressed[name] = self.suppressed.get(name, 0) + 1
+    return None
 
 
 def copy_nv12_rgb(frame):
@@ -119,12 +135,14 @@ def run(directory=DIRECTORY, duration=None, comparison_override=None):
     client = VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_ROAD, True)
     start = time.monotonic()
     cloudlog.event('signalTrackingShadowLoaded', mode='tracking_observation', algorithm_sha256=source_sha,
-                   runtime=cv2.__version__, pid=os.getpid(), max_hz=20, target_cpu_duty=.5,
+                   runtime=cv2.__version__, pid=os.getpid(), max_hz=20, target_cpu_duty=.33,
                    stream='road', reference_width=1344, reference_height=760, control_permission=False,
                    assist_transport=not comparison, daytime_comparison=comparison, revalidated=revalidated,
                    single_tracker=single, verified_lamps=single)
     previous_id = None
     last_file = 0.
+    last_log = 0.
+    publish_log_limiter = ExceptionRateLimiter()
     while (requested(directory) and tracking_requested(directory) and comparison_requested(directory) == comparison_selection
            and (single or revalidated_requested(directory) == revalidated)
            and (duration is None or time.monotonic() - start < duration)):
@@ -176,8 +194,13 @@ def run(directory=DIRECTORY, duration=None, comparison_override=None):
         publish_control_observation(result, frame_id, eof / 1e9, session_id,
                                     comparison=comparison, publisher=publish_observation)
       except (OSError, ValueError):
-        cloudlog.exception('signalObservationPublishFailed')
-      cloudlog.event('signalTrackingShadow', **record)
+        suppressed = publish_log_limiter.should_log('signalObservationPublishFailed', time.monotonic())
+        if suppressed is not None:
+          cloudlog.exception('signalObservationPublishFailed suppressed=%d', suppressed)
+      log_now = time.monotonic() - last_log >= 1
+      if log_now:
+        last_log = time.monotonic()
+        cloudlog.event('signalTrackingShadow', **record)
       comparison_record = None
       if daytime_tracker is not None:
         candidate_start, candidate_cpu = time.monotonic(), time.process_time()
@@ -190,22 +213,29 @@ def run(directory=DIRECTORY, duration=None, comparison_override=None):
                                  pair_work_ms=(time.monotonic() - work_start) * 1000,
                                  baseline_prediction=record['prediction'],
                                  **result_fields(candidate, candidate_age))
-        cloudlog.event('signalTrackingDaytimeShadow', **comparison_record)
+        if log_now:
+          cloudlog.event('signalTrackingDaytimeShadow', **comparison_record)
       try:
         publish_start_observation(comparison_record if comparison_record is not None else record, directory)
       except (OSError, ValueError, TypeError, KeyError):
-        cloudlog.exception('signalStartObservationPublishFailed')
+        suppressed = publish_log_limiter.should_log('signalStartObservationPublishFailed', time.monotonic())
+        if suppressed is not None:
+          cloudlog.exception('signalStartObservationPublishFailed suppressed=%d', suppressed)
       try:
         publish_prepare_observation(comparison_record if comparison_record is not None else record, directory)
       except (OSError, ValueError, TypeError, KeyError):
-        cloudlog.exception('signalPrepareObservationPublishFailed')
+        suppressed = publish_log_limiter.should_log('signalPrepareObservationPublishFailed', time.monotonic())
+        if suppressed is not None:
+          cloudlog.exception('signalPrepareObservationPublishFailed suppressed=%d', suppressed)
       if display_requested(directory / 'display_enabled'):
         try:
           # Independent tmpfs endpoint remains available in comparison mode.
           # It is never consumed as a control observation.
           publish_display(comparison_record if comparison_record is not None else record)
         except (OSError, ValueError, TypeError, KeyError):
-          cloudlog.exception('signalDisplayPublishFailed')
+          suppressed = publish_log_limiter.should_log('signalDisplayPublishFailed', time.monotonic())
+          if suppressed is not None:
+            cloudlog.exception('signalDisplayPublishFailed suppressed=%d', suppressed)
       if time.monotonic() - last_file >= 1:
         temp = directory / 'tracking_latest.tmp'
         temp.write_text(json.dumps(record))

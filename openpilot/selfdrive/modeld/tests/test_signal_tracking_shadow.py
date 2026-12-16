@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from openpilot.selfdrive.modeld.signal_tracking_shadow import (
-  comparison_requested, copy_nv12_rgb, new_trackers, next_delay, publish_control_observation, result_fields, tracking_requested,
+  ExceptionRateLimiter, comparison_requested, copy_nv12_rgb, new_trackers, next_delay, publish_control_observation, result_fields, tracking_requested,
 )
 
 
@@ -69,7 +69,7 @@ def test_stale_output_cannot_be_green(age):
 def test_cpu_and_rate_budget(wall, cpu):
   delay = next_delay(wall, cpu)
   assert wall + delay >= .05
-  assert cpu / (cpu + delay) <= .5
+  assert cpu / (cpu + delay) <= 1 / 3 + 1e-9
 
 
 def test_nv12_padding_and_no_input_mutation():
@@ -178,3 +178,13 @@ def test_worker_modes_select_engines_and_bound_transport(monkeypatch, tmp_path, 
   assert all(r['revalidated'] == revalidated for r in records.values())
   assert displays[0]['start_guard_transport'] == start_enabled
   assert (tmp_path / 'daytime_comparison_latest.json').exists() == (comparison and not single)
+
+
+def test_publish_exception_logging_is_rate_limited():
+  limiter = ExceptionRateLimiter(interval=10.)
+  assert limiter.should_log('prepare', 0.) == 0
+  assert limiter.should_log('prepare', 1.) is None
+  assert limiter.should_log('prepare', 2.) is None
+  assert limiter.should_log('display', 2.) == 0       # per publisher
+  assert limiter.should_log('prepare', 10.) == 2      # suppressed count reported once
+  assert limiter.should_log('prepare', 11.) is None

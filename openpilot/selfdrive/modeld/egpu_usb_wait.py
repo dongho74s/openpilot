@@ -17,7 +17,7 @@ TINYGRAD_9AE5C0BD_RUNTIME_SHA = 'f0660608e381557aa51103b8cc4c3058826caac87da707f
 VERIFIED_USB_RUNTIMES = frozenset((RUNTIME_SHA, MD_V3_RUNTIME_SHA, LIGHT_SPEED_RUNTIME_SHA, LIGHT_SPEED_2_RUNTIME_SHA,
                                    TINYGRAD_9AE5C0BD_RUNTIME_SHA))
 SPIN_MS = 1
-SLEEP_SECONDS = .0002
+SLEEP_SECONDS = .0005  # 2026-12-16: yield longer; spin window unchanged, inference budget is 50 ms
 
 
 def host_compiler_env(manifest):

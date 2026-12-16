@@ -407,6 +407,18 @@ def test_dedicated_publisher_off_by_default(tmp_path):
   assert json.loads(path.read_text())['tracks'][0]['evidence']['source']=='detected'
 
 
+def test_publisher_encodes_numpy_scalars(tmp_path):
+  # Tracker evidence carries numpy scalars (np.bool_ is not JSON serializable);
+  # every publish used to fail and log a traceback per frame.
+  path=tmp_path/'obs';o=observation(1.);record=dict(o,timestamp_eof=1_000_000_000)
+  record['tracks'][0]['evidence']['red_motion_verified']=np.bool_(True)
+  record['tracks'][0]['evidence']['red_score']=np.float64(.8)
+  (tmp_path/'stop_prepare_enabled').write_text('1')
+  publish_prepare_observation(record,tmp_path,path)
+  evidence=json.loads(path.read_text())['tracks'][0]['evidence']
+  assert evidence['red_motion_verified'] is True and evidence['red_score']==.8
+
+
 @pytest.mark.parametrize('reset,lead,gas,brake',[(False,False,False,False),(True,False,False,False),
   (False,True,False,False),(False,False,True,False),(False,False,False,True)])
 def test_final_output_cap_after_coasting(reset,lead,gas,brake):

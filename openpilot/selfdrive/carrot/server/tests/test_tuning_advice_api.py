@@ -27,10 +27,9 @@ def feature(monkeypatch, tmp_path):
   flags = {"IsOnroad": False}
   params = SimpleNamespace(get_bool=lambda key: flags.get(key, False), get=lambda key: flags.get(key, False))
   monkeypatch.setattr(F, "_params", lambda: params)
-  monkeypatch.setattr(F, "_mem_available_mb", lambda: 2000.0)
   job = F.Job()
   starts = []
-  monkeypatch.setattr(job, "start", lambda: starts.append(1) or True)
+  monkeypatch.setattr(job, "start", lambda auto=False: starts.append(1) or True)
   monkeypatch.setattr(job, "stop", lambda: starts.append("stop"))
   monkeypatch.setattr(F, "JOB", job)
   return SimpleNamespace(state=state, logs=logs, flags=flags, params=params, starts=starts, job=job)
@@ -96,7 +95,7 @@ def test_automatic_run_once_per_drive_after_a_parked_minute(feature):
   assert feature.starts == [1, 1]
 
 
-def test_the_ignition_does_not_stop_a_run(feature, monkeypatch):
+def test_the_ignition_does_not_stop_a_manual_run(feature, monkeypatch):
   monkeypatch.setattr(feature.job, "running", lambda: True)
   elapsed = [0.0]
   monkeypatch.setattr(feature.job, "elapsed", lambda: elapsed[0])
@@ -110,31 +109,25 @@ def test_the_ignition_does_not_stop_a_run(feature, monkeypatch):
   assert feature.starts == ["stop"]
 
 
-def test_without_permanent_power_the_next_drive_analyses_the_one_before(feature):
+def test_automatic_run_never_starts_with_the_ignition_on(feature):
   route(feature, "00000252--3d51466b37")
   route(feature, "00000253--121bd0b631")          # booted with the ignition: straight onroad
   feature.flags["IsOnroad"] = True
   F.tick(feature.params, 0.0)
-  assert feature.starts == []
-  F.tick(feature.params, F.ONROAD_BEFORE_START)
-  assert feature.starts == [1]
-  write_result(feature, "00000252--3d51466b37")   # done: nothing more during this drive
-  F.tick(feature.params, F.ONROAD_BEFORE_START + 1000)
-  assert feature.starts == [1]
+  F.tick(feature.params, 10000.0)
+  assert feature.starts == []                     # parked-only: no automatic start while driving
+  feature.flags["IsOnroad"] = False
+  F.tick(feature.params, 20000.0)
+  F.tick(feature.params, 20000.0 + F.PARKED_BEFORE_START)
+  assert feature.starts == [1]                    # analysed once parked
 
 
-def test_an_automatic_onroad_start_waits_for_memory(feature, monkeypatch):
-  route(feature, "00000252--3d51466b37")
-  route(feature, "00000253--121bd0b631")          # being recorded
+def test_an_automatic_run_is_stopped_when_the_ignition_comes_on(feature, monkeypatch):
+  monkeypatch.setattr(feature.job, "running", lambda: True)
+  feature.job.auto_started = True
   feature.flags["IsOnroad"] = True
-  mem = [F.ONROAD_MIN_AVAILABLE_MB - 1]
-  monkeypatch.setattr(F, "_mem_available_mb", lambda: mem[0])
-  F.tick(feature.params, 0.0)
-  F.tick(feature.params, F.ONROAD_BEFORE_START)
-  assert feature.starts == []                     # tight memory: the runner is not started at all
-  mem[0] = F.ONROAD_MIN_AVAILABLE_MB
-  F.tick(feature.params, F.ONROAD_BEFORE_START + F.AUTO_CHECK_INTERVAL)
-  assert feature.starts == [1]                    # room again: the same drive is tried, not skipped
+  F.tick(feature.params, 10.0)
+  assert feature.starts == ["stop"] and not feature.job.auto_started
 
 
 def test_a_runner_left_from_before_a_server_restart_still_counts(feature, monkeypatch):
@@ -155,14 +148,12 @@ def test_a_put_off_run_is_tried_again_after_the_ignition_changes(feature):
   route(feature, "00000253--121bd0b631")
   feature.flags["IsOnroad"] = True
   F.tick(feature.params, 0.0)
-  F.tick(feature.params, F.ONROAD_BEFORE_START)
-  assert feature.starts == [1]                     # say it was put off (memory): no result
-  F.tick(feature.params, F.ONROAD_BEFORE_START + 100)
-  assert feature.starts == [1]
+  F.tick(feature.params, 10000.0)
+  assert feature.starts == []                     # put off while driving
   feature.flags["IsOnroad"] = False                # parked: the newest drive is 253 now
-  F.tick(feature.params, 1000.0)
-  F.tick(feature.params, 1000.0 + F.PARKED_BEFORE_START)
-  assert feature.starts == [1, 1]
+  F.tick(feature.params, 20000.0)
+  F.tick(feature.params, 20000.0 + F.PARKED_BEFORE_START)
+  assert feature.starts == [1]
 
 
 class ApplyRequest:
@@ -253,23 +244,6 @@ def test_apply_refuses_when_the_state_cannot_be_read(feature, advice, monkeypatc
   monkeypatch.setattr(feature.params, "get", lambda key: None)
   assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
   assert advice.writes == []
-
-
-def test_with_the_ignition_on_a_run_waits_for_free_memory(feature, monkeypatch):
-  route(feature, "00000252--3d51466b37")
-  route(feature, "00000253--121bd0b631")
-  feature.flags["IsOnroad"] = True
-  mem = [F.ONROAD_START_MIN_AVAILABLE_MB - 1]
-  monkeypatch.setattr(runner, "mem_available_mb", lambda: mem[0])
-  F.tick(feature.params, 0.0)
-  F.tick(feature.params, F.ONROAD_BEFORE_START)
-  assert feature.starts == []                      # the models and the HUD left too little: not now
-  mem[0] = None
-  F.tick(feature.params, F.ONROAD_BEFORE_START + F.AUTO_CHECK_INTERVAL)
-  assert feature.starts == []                      # unknown is not enough
-  mem[0] = F.ONROAD_START_MIN_AVAILABLE_MB
-  F.tick(feature.params, F.ONROAD_BEFORE_START + 2 * F.AUTO_CHECK_INTERVAL)
-  assert feature.starts == [1]                     # looked at again, and enough now
 
 
 def test_parked_runs_do_not_look_at_memory(feature, monkeypatch):
