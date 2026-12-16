@@ -192,6 +192,10 @@ def test_pick_keeps_a_pair_inside_one_service_instance():
   [c("0000abcd-1111", "2a37", "notify"), c("0000abcd-1111", "2a39", "write")],           # SIG characteristics
   [c("fffd", "f1d0fff1-deb0-4c49-8a8e-de4b5f8dfc40", "notify"),
    c("fffd", "f1d0fff2-deb0-4c49-8a8e-de4b5f8dfc40", "write")],                         # FIDO U2F (SDO, not vendor)
+  [c("fff6", "18ee2ef5-263d-4559-959f-4f9c429f9d12", "notify"),
+   c("fff6", "18ee2ef5-263d-4559-959f-4f9c429f9d11", "write")],                         # Matter (SDO)
+  [c("fff0", "abcd0001-0000-1000-8000-00805f9b34fb", "notify"),
+   c("fff0", "abcd0002-0000-1000-8000-00805f9b34fb", "write")],                         # FFF0 beyond its known pair
 ])
 def test_pick_refuses_without_a_serial_pair(chars):
   with pytest.raises(OSError):

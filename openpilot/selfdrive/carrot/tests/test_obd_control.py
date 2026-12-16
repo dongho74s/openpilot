@@ -308,7 +308,7 @@ def test_a_slow_hand_back_stops_within_the_budget(tmp_path):
   r = turn_rig(tmp_path, ObdPocketLight=True)
   r.step(1.0)
   run_for(r, 0.1, model("laneChangeLeft"), car())
-  r.req_s = 0.9   # four hand-back requests: 3.6 s without the budget
+  r.req_s = 0.6   # four hand-back requests: 2.4 s without the budget
   n, start = len(r.sent), r.t
   r.ctl.stop()
   assert r.sent[n:] == [oc.TURN_RELEASE, oc.END_CONTROL, oc.POCKET_OFF]   # the last END_CONTROL is not asked

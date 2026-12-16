@@ -173,8 +173,8 @@ ADDRESS = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 LOOP_S = 1.0
 FAST_LOOP_S = 0.05          # while the turn-signal hold is on (modelV2 runs at 20 Hz)
-STOP_BUDGET_S = 2.5         # the hand-back on exit, from the stop signal: manager kills 5 s after it, and closing a BLE
-                            # link may take its 2 s Disconnect on top
+STOP_BUDGET_S = 1.5         # the hand-back's requests on exit, from the stop signal: manager kills 5 s after it, the
+                            # last write may run its 1 s past this and closing a BLE link its 2 s Disconnect on top
 PARAMS_S = 1.0              # settings and IsOnroad are read at most this often
 KEEPALIVE_S = 10.0          # the RFCOMM link to this dongle idled out after 40-80 s on the Mac
 REFRESH_S = 2.0             # resend ON this often while it should be lit: 12/14 in the car night mode and the pocket

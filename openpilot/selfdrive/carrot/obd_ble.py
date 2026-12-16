@@ -72,13 +72,16 @@ def short_uuid(uuid):
   return uuid
 
 
-SDO_16 = (0xFFFD, 0xFFFE)   # assigned to standards bodies (FIDO U2F, the Alliance for Wireless Power): not serial
+# 16-bit UUIDs assigned to standards bodies (Wi-Fi Direct FFEF; FFF1-FFFE: digital keys, FiRa, Matter, Zigbee Direct,
+# FIDO2, Remote ID, Thread, AirFuel, FIDO U2F...): not serial. FFF0 is one too (PKOC) but cheap serial modules have
+# used it for years: only its known fff1/fff2 pair (KNOWN) is taken, never the vendor fallback.
+SDO_16 = frozenset({0xFFEF, *range(0xFFF0, 0xFFFF)})
 
 
 def _vendor(uuid):
   """Not a Bluetooth SIG assigned number: a 128-bit UUID of its own, or a 16-bit one in FF00-FFFC (unassigned, what
-  cheap serial modules use). SIG services, characteristics and member or SDO services (2Axx, 18xx, FExx, FFFD-FFFE)
-  are not."""
+  cheap serial modules use). SIG services, characteristics and member or SDO services (2Axx, 18xx, FExx, FFEF,
+  FFF0-FFFE) are not."""
   if len(uuid) != 4:
     return uuid not in NOT_SERIAL
   try:
