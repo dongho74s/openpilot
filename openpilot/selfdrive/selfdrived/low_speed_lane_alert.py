@@ -15,8 +15,10 @@ sound) while all of these hold:
 
 It stays on while that holds, and at least MIN_ON_S unless the driver steers or openpilot steers again (or would no
 longer steer at all); after that it ends once the line moves away, the speed leaves the band and so on.
-A new one needs the line to have moved REARM_M further away (or gone) and COOLDOWN_S since the last one ended, so a car
-that keeps close to a line (a narrow street) is warned once, not over and over. Alert only: nothing here steers or
+A new one on a side needs that side's line seen REARM_M further away (or not seen for REARM_LOST_S while the model is
+current: a one-frame dropout does not count) and COOLDOWN_S since the last one ended, so a car that keeps close to a
+line (a narrow street) is warned once, not over and over. Only a modelV2 sample at most MODEL_MAX_AGE_S old counts, and
+nothing from before the first frame is assumed: the wheel and blinker holds count from it. Alert only: nothing here steers or
 brakes.
 """
 from openpilot.selfdrive.controls.lib.ldw import CAMERA_OFFSET
@@ -33,6 +35,8 @@ NEAR_S = 0.3
 REARM_M = 0.2
 COOLDOWN_S = 5.0
 MIN_ON_S = 1.5
+REARM_LOST_S = 3.0          # a line not seen this long (while the model is current) also re-arms its side
+MODEL_MAX_AGE_S = 0.15      # modelV2 comes at 20 Hz: an older sample is not taken as the line now
 
 
 def line_gaps(lane_lines, lane_line_probs) -> tuple[float | None, float | None]:
@@ -52,17 +56,20 @@ class LowSpeedLaneAlert:
   def __init__(self):
     self.on = False
     self.on_at = float('-inf')
-    self.armed = True
+    self.armed = [True, True]          # per side (left, right): a side that warned waits until the car moved away
+    self.seen_at = [float('-inf')] * 2
     self.near_since: float | None = None
     self.ended_at = float('-inf')
     self.lat_on_at: float | None = None
-    self.blinker_at = float('-inf')
-    self.pressed_at = float('-inf')
+    self.blinker_at: float | None = None
+    self.pressed_at: float | None = None
 
   def update(self, now: float, *, lat_expected: bool, lat_active: bool, v_ego: float, min_steer_speed: float,
              standstill: bool, drive: bool, blinker: bool, lane_change: bool, steering_pressed: bool,
-             model_ok: bool, gaps: tuple[float | None, float | None]) -> bool:
-    """One selfdrived frame; True while the alert should be raised."""
+             model_ok: bool, model_age: float, gaps: tuple[float | None, float | None]) -> bool:
+    """One selfdrived frame; True while the alert should be raised. model_age: seconds since the modelV2 sample."""
+    if self.pressed_at is None:   # nothing known from before the first frame: count from here (Codex review B-4)
+      self.pressed_at = self.blinker_at = now
     if lat_active:
       self.lat_on_at = now if self.lat_on_at is None else self.lat_on_at
     else:
@@ -72,17 +79,26 @@ class LowSpeedLaneAlert:
     if steering_pressed:
       self.pressed_at = now
 
-    known = [g for g in gaps if g is not None] if model_ok else []
-    if not known or min(known) > REARM_M:
-      self.armed = True        # the line moved well away (or is not seen): the next approach may warn again
+    # only a current model sample counts (Codex review B-2: one near sample must not fill NEAR_S while modelV2 stalls)
+    current = model_ok and 0.0 <= model_age <= MODEL_MAX_AGE_S
+    sides = gaps if current else (None, None)
+    for i, gap in enumerate(sides):
+      if not current:
+        continue
+      if gap is not None:
+        self.seen_at[i] = now
+        if gap > REARM_M:
+          self.armed[i] = True   # this side's line seen well away: the next approach may warn again
+      elif now - self.seen_at[i] >= REARM_LOST_S:
+        self.armed[i] = True     # gone for a while (not a one-frame dropout, Codex review B-1)
 
     steering_off = not lat_active or (self.lat_on_at is not None and now - self.lat_on_at < LAT_RAMP_S)
     limit = max(min_steer_speed, MIN_LATERAL_CONTROL_SPEED) + SPEED_MARGIN
     slow = MIN_SPEED < v_ego < limit and not standstill
     hands_off = now - self.pressed_at >= HANDS_OFF_S
     quiet = now - self.blinker_at >= BLINKER_HOLD_S and not lane_change
-    near = bool(known) and min(known) <= 0.0
-    holds = lat_expected and steering_off and slow and drive and hands_off and quiet and near
+    near_sides = [i for i, gap in enumerate(sides) if gap is not None and gap <= 0.0]
+    holds = lat_expected and steering_off and slow and drive and hands_off and quiet and bool(near_sides)
 
     if self.on:
       if holds or (now - self.on_at < MIN_ON_S and lat_expected and steering_off and not steering_pressed):
@@ -96,7 +112,10 @@ class LowSpeedLaneAlert:
       self.near_since = None
       return False
     self.near_since = now if self.near_since is None else self.near_since
-    if self.armed and now - self.near_since >= NEAR_S and now - self.ended_at >= COOLDOWN_S:
-      self.on, self.on_at, self.armed = True, now, False
+    if (any(self.armed[i] for i in near_sides) and now - self.near_since >= NEAR_S and
+        now - self.ended_at >= COOLDOWN_S):
+      self.on, self.on_at = True, now
+      for i in near_sides:
+        self.armed[i] = False
       return True
     return False

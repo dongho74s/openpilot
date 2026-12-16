@@ -20,7 +20,7 @@ FAR = (0.4, 0.4)
 def frame(**kw):
   args = {'lat_expected': True, 'lat_active': False, 'v_ego': 7 / 3.6, 'min_steer_speed': TRAVERSE_MIN,
           'standstill': False, 'drive': True, 'blinker': False, 'lane_change': False, 'steering_pressed': False,
-          'model_ok': True, 'gaps': NEAR}
+          'model_ok': True, 'model_age': 0.02, 'gaps': NEAR}
   args.update(kw)
   return args
 
@@ -99,6 +99,51 @@ def test_minimum_on_time_unless_the_driver_steers():
   assert a.update(100.4, **frame(steering_pressed=True)) is False   # the driver steers: it ends at once
 
 
+def test_a_one_frame_dropout_of_the_near_line_does_not_re_arm():
+  # Codex review 2026-12-16 round 3 B-1: the near line's probability dipped for one 20 Hz frame, the far line stayed
+  a = warm(LowSpeedLaneAlert())
+  run(a, 100.0, 100.32)
+  a.update(100.35, **frame(steering_pressed=True))      # the driver steered: it ends
+  run(a, 100.36, 101.0)
+  run(a, 101.0, 101.05, gaps=(None, 0.4))               # the left line missed for one model frame
+  assert run(a, 101.05, 108.0) == []                    # never moved away: no second warning
+  run(a, 108.0, 111.1, gaps=(None, 0.4))                # not seen for over 3 s while the model is current: re-armed
+  assert run(a, 111.1, 112.0)[0] == at(111.4)
+
+
+def test_the_other_side_still_warns_after_one_side_did():
+  a = warm(LowSpeedLaneAlert())
+  run(a, 100.0, 100.32)
+  a.update(100.35, **frame(steering_pressed=True))
+  assert run(a, 106.0, 107.0, gaps=(0.3, -0.05))[0] == at(106.3)   # the right line, armed all along
+
+
+def test_a_stale_model_sample_never_counts_as_near():
+  # Codex review 2026-12-16 round 3 B-2: one near sample, then modelV2 stalls for 0.4 s
+  a = warm(LowSpeedLaneAlert())
+  out = []
+  for i in range(60):
+    t = 100.0 + i * 0.01
+    out += [t] if a.update(t, **frame(model_age=round(t - 100.0, 3))) else []
+  assert out == []
+  assert run(a, 100.6, 101.0, model_age=0.2) == []      # over the 0.15 s limit throughout
+  assert run(a, 101.0, 101.5, model_age=0.05)[0] == at(101.3)
+
+
+def test_nothing_is_assumed_from_before_the_first_frame():
+  # Codex review 2026-12-16 round 3 B-4: the wheel and blinker holds count from the first frame (a restart, say)
+  a = LowSpeedLaneAlert()
+  on = run(a, 0.0, 6.0)
+  assert on and on[0] == at(5.3)                        # the 5 s blinker hold, then 0.3 s near
+
+
+def test_disengaging_or_steering_ends_it_inside_the_minimum_time():
+  # documented: the driver steering, openpilot steering for 1 s, or openpilot no longer meant to steer end it at once
+  a = warm(LowSpeedLaneAlert())
+  run(a, 100.0, 100.32)
+  assert a.update(100.5, **frame(lat_expected=False, gaps=FAR)) is False
+
+
 def test_once_per_approach_then_again_after_moving_away_and_the_cooldown():
   a = warm(LowSpeedLaneAlert())
   run(a, 100.0, 101.0)
@@ -146,5 +191,5 @@ def test_selfdrived_feeds_it_from_carcontrol_and_the_model():
   block = src[src.index('self.low_speed_lane.update('):src.index('self.events.add(EventName.lowSpeedLaneDeparture)')]
   for part in ("(self.active or CS.alwaysLateral) and CS.latEnabled", "self.sm['carControl'].latActive",
                "self.CP.minSteerSpeed", "CS.steeringPressed", "line_gaps(md.laneLines, md.laneLineProbs)",
-               "self.sm.valid['modelV2'] and self.sm.alive['modelV2']"):
+               "self.sm.valid['modelV2'] and self.sm.alive['modelV2']", "model_age=now - self.sm.logMonoTime['modelV2']"):
     assert part in block, part

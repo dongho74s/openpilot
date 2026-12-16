@@ -443,15 +443,17 @@ class SelfdriveD:
     # Below the minimum steering speed openpilot does not steer: hands off the wheel and close to a lane line, warn
     # (user request 2026-12-16; low_speed_lane_alert.py). Alert only.
     md = self.sm['modelV2']
+    now = self.car_state_time_s if REPLAY else time.monotonic()
     if self.low_speed_lane.update(
-        self.car_state_time_s if REPLAY else time.monotonic(),
+        now,
         lat_expected=bool((self.active or CS.alwaysLateral) and CS.latEnabled),
         lat_active=bool(self.sm['carControl'].latActive), v_ego=float(CS.vEgo),
         min_steer_speed=float(self.CP.minSteerSpeed), standstill=bool(CS.standstill),
         drive=CS.gearShifter not in (GearShifter.park, GearShifter.reverse, GearShifter.neutral, GearShifter.unknown),
         blinker=bool(CS.leftBlinker or CS.rightBlinker), lane_change=md.meta.laneChangeState != LaneChangeState.off,
         steering_pressed=bool(CS.steeringPressed),
-        model_ok=self.sm.valid['modelV2'] and self.sm.alive['modelV2'],
+        model_ok=self.sm.valid['modelV2'] and self.sm.alive['modelV2'] and self.sm.recv_frame['modelV2'] > 0,
+        model_age=now - self.sm.logMonoTime['modelV2'] * 1e-9,
         gaps=line_gaps(md.laneLines, md.laneLineProbs)):
       self.events.add(EventName.lowSpeedLaneDeparture)
 
