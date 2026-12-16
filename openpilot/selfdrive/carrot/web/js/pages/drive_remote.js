@@ -68,8 +68,11 @@
     out.speed = v === null ? "--" : String(Math.round(Math.max(0, v * 3.6)));
     out.gear = GEARS[String(cs.gearShifter || "").toLowerCase()] || "-";
 
-    const enabled = sd.enabled ?? ctl.enabled;
-    if (enabled === undefined) out.op = ["-", ""];
+    // what openpilot does and the set speed follow the engagement the set-speed buttons go by (a current
+    // selfdriveState), so the window never shows "Off" while a tap would still go to the car
+    const engaged = stale ? "" : engagedState(snap, ages.sdMs);
+    const enabled = engaged === "on";
+    if (!engaged) out.op = ["-", ""];
     else if (!enabled) out.op = [T("drive_remote_op_off", "Off"), "off"];
     else if (cc.latActive && cc.longActive) out.op = [T("drive_remote_op_both", "Steering + speed"), "on"];
     else if (cc.latActive) out.op = [T("drive_remote_op_lat", "Steering only"), "on"];
@@ -79,7 +82,7 @@
     const cruise = num(ctl.vCruiseCluster) || num(cs.vCruiseCluster);
     out.set = cruise && cruise > 0 && cruise < 250 && enabled ? `${Math.round(cruise)} km/h` : "-";
     // the set-speed buttons' look (js/pages/obd_lamps.js decides a tap on engagement() at that moment)
-    out.cruiseState = stale ? "" : engagedState(snap, ages.sdMs);
+    out.cruiseState = engaged;
     out.cruiseSet = cruise && cruise > 0 && cruise < 250 && enabled ? String(Math.round(cruise)) : "-";
     const limit = num(cm.nRoadLimitSpeed);
     out.limit = limit && limit > 0 && limit < 250 ? `${Math.round(limit)} km/h` : "-";

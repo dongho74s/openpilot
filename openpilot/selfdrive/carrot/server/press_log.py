@@ -6,8 +6,9 @@ processes log a press only once it reaches them, and a refused one (too late, st
 
   [press] /api/obd/lane_change side=right 409 obd_lane_change_late age=1.83s took=3ms via=remote
 
-age: from the tap (the page's estimate on the device clock, never later than the real tap) to now; took: the server's own
-time on it; via: the remote access tunnel or the local listener. Presses the remote gate turns away are logged there.
+age: from the tap (the page's estimate on the device clock, never later than the real tap) to now, from a body the
+handler read ("-" otherwise); took: the server's own time on it; via: the remote access tunnel or the local listener.
+Presses the remote gate turns away are logged there.
 """
 from __future__ import annotations
 
@@ -23,9 +24,12 @@ PRESS_PATHS = frozenset({"/api/obd/lane_change", "/api/obd/hazard", "/api/obd/hi
                          "/api/obd/reverse_lamp", "/api/obd/reverse_lamp/blink", "/api/cruise/speed_step"})
 
 
-async def _line(request: web.Request, status: int, resp, t0: float) -> str:
+def _line(request: web.Request, status: int, resp, t0: float) -> str:
+  # only a body the handler already read (aiohttp keeps it): never waits for one it did not need, as the high beam and
+  # reverse lamp flashes do not (Codex review 2026-12-16 round 2 P2-2: a slow body held their answer back)
+  raw = getattr(request, "_read_bytes", None)
   try:
-    body = await request.json() if request.body_exists else {}   # the handler's read is cached
+    body = json.loads(raw) if raw else {}
   except Exception:
     body = {}
   body = body if isinstance(body, dict) else {}
@@ -63,6 +67,6 @@ async def press_log_mw(request: web.Request, handler):
     raise
   finally:
     try:
-      print(await _line(request, status, resp, t0), flush=True)
+      print(_line(request, status, resp, t0), flush=True)
     except Exception:
       pass

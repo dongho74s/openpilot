@@ -711,40 +711,40 @@ class VCruiseCarrot:
           return button_kph, b.type, False
     return button_kph, button_type, self.long_pressed
 
-  def _web_speed_step(self, CS, CC, v_cruise_kph, start_kph, busy, now=None):
-    """The Carrot web remote's set-speed buttons (carrot/server/features/cruise_speed_buttons.py): each press moves the
-    set speed to the next multiple of WEB_SPEED_STEP km/h up or down from the set speed the driver saw (start_kph, the
-    value before this frame, rounded as the screens show it), within the set-speed range. On a frame that applies one,
-    that is the frame's result: no automatic speed rule of the same frame (a road-limit change, the lead speed-up, gas
-    sync) moves it; they act again from the next frame. v_cruise_kph, this frame's own result, stands otherwise.
-    Taken only while openpilot is engaged (carControl received, valid and enabled), sets the speed itself (not a
-    PCM-cruise car), no engagement change is under way this frame and the gas pedal is not pressed; a press refused then
-    is dropped. A press made before the current engagement began (the tap time the server checked, on the same
-    monotonic clock) is dropped too, so one sent while disengaged never lands after RES. Not read on a frame a wheel or
-    Bluetooth button acts on: presses wait in the journal for a free frame, within their 0.4 s life, and every waiting
-    one is applied then.
-    Down pauses the automatic speed-up like the wheel's decel button, so it does not undo the step; up leaves that as it
-    is. Existing rules that release that pause (standstill, a gas press) still do, as for the wheel's button."""
+  def _web_speed_step(self, CS, CC, v_cruise_kph, busy, now=None):
+    """The Carrot web remote's set-speed buttons (carrot/server/features/cruise_speed_buttons.py): the stepped set speed,
+    or None when no press applies this frame. Each press moves the set speed to the next multiple of WEB_SPEED_STEP km/h
+    up or down from the value as the screens show it (rounded), within the set-speed range; presses waiting together
+    apply in turn.
+    A press applies only if nothing blocked it from its tap to now: openpilot engaged (carControl received, valid and
+    enabled), the car sets the speed itself (not a PCM-cruise car), CAN valid, cruise available, gas not pressed and no
+    engagement change under way. That state is checked on every frame and the newest blocked moment kept, so a press
+    made while disengaged (then RES), or while the gas was pressed, never lands afterwards. The tap time is the earlier
+    of the server-checked page estimate and the server's own write time (the tap came before the server had it).
+    Not read on a frame a wheel or Bluetooth button acts on: presses wait in the journal for a free frame, within their
+    0.4 s life. Down pauses the automatic speed-up like the wheel's decel button; up leaves that as it is. Existing
+    rules that release that pause (standstill, a gas press) still do, as for the wheel's button."""
     reader = getattr(self, 'web_speed_commands', None)
     if reader is None:
-      return v_cruise_kph
+      return None
     now = time.monotonic() if now is None else now
-    engaged = bool(CC.enabled and getattr(self, '_web_cc_ok', False))
-    if not engaged:   # also while carControl is not current: an engagement it hid starts the count again
-      self._web_engaged_at = None
-    elif getattr(self, '_web_engaged_at', None) is None:
-      self._web_engaged_at = now
+    ok = bool(CC.enabled and getattr(self, '_web_cc_ok', False) and CS.canValid and CS.cruiseState.available and
+              not CS.gasPressed and not self.CP.pcmCruise and self._activate_cruise == 0)
+    if not ok:
+      self._web_blocked_at = now
+    blocked_at = getattr(self, '_web_blocked_at', float('-inf'))
     if busy:
-      return v_cruise_kph
-    ok = bool(engaged and CS.canValid and CS.cruiseState.available and not CS.gasPressed and not self.CP.pcmCruise and
-              self._activate_cruise == 0)
+      return None
     stepped = None
     for message in reader.take(allowed=ok, now=now):
-      pressed = message.get('pressed')
-      if type(pressed) not in (int, float) or not math.isfinite(pressed) or pressed < self._web_engaged_at:
-        self._add_log("Cruise speed step dropped: pressed before this engagement (web remote)")
+      pressed, written = message.get('pressed'), message.get('time')
+      if (type(pressed) not in (int, float) or type(written) not in (int, float) or
+          not math.isfinite(pressed) or not math.isfinite(written)):
         continue
-      base = start_kph if stepped is None else stepped
+      if min(pressed, written) <= blocked_at:
+        self._add_log("Cruise speed step dropped: pressed while it could not apply (web remote)")
+        continue
+      base = v_cruise_kph if stepped is None else stepped
       target = self._web_step_target(base, message.get('action'))
       if target is None:
         continue
@@ -752,7 +752,7 @@ class VCruiseCarrot:
         self._pause_auto_speed_up = True
       self._add_log(f"Cruise speed {base:.0f} -> {target:.0f} (web remote)")
       stepped = target
-    return v_cruise_kph if stepped is None else stepped
+    return stepped
 
   def _web_step_target(self, v_cruise_kph, action):
     """The next multiple of WEB_SPEED_STEP km/h above (speedUp5) or below (speedDown5) the set speed as shown (rounded
@@ -808,7 +808,6 @@ class VCruiseCarrot:
     return v_cruise_kph, button_type, long_pressed
 
   def _update_cruise_buttons(self, CS, CC, v_cruise_kph):
-    start_kph = v_cruise_kph   # the set speed as it stood (and shows) before this frame: a web step starts from it
     set_engagement = False
     self._navigation_set_applied = False
     remote = self.bluetooth_commands.read(allowed=(CS.canValid and CS.cruiseState.available and
@@ -1017,7 +1016,17 @@ class VCruiseCarrot:
       if not CC.enabled:
         self._cruise_control(1, -1, "Cruise on (paddle decel)")
 
+    # The web remote's set-speed buttons: from the set speed as this frame's buttons and commands left it, before the
+    # automatic rules; none of those may raise the frame's result above the pressed value (a road-limit change, the lead
+    # speed-up), while lower results (a lower limit, a paddle-decel release, a stop) still win.
+    stepped = self._web_speed_step(CS, CC, v_cruise_kph,
+                                   busy=bool(CS.buttonEvents) or self.button_cnt > 0 or remote is not None or
+                                   button_type != 0)
+    if stepped is not None:
+      v_cruise_kph = stepped
     updated_speed = self._update_cruise_state(CS, CC, v_cruise_kph)
+    if stepped is not None and updated_speed > stepped:
+      updated_speed = stepped
     # Keep automatic engagement/disengagement checks, but let an explicit SET/RES
     # own the speed selected on this frame (e.g. simultaneous pedal release).
     if not set_engagement and button_type not in (ButtonType.setCruise, ButtonType.resumeCruise):
@@ -1028,9 +1037,7 @@ class VCruiseCarrot:
       self._cruise_control(1, -1, 'Cruise on (Bluetooth button)', manual=True)
       if self._activate_cruise > 0:
         self._lat_enabled = True
-    # last, after every automatic speed rule of this frame: the driver's explicit step is what this frame keeps
-    return self._web_speed_step(CS, CC, v_cruise_kph, start_kph,
-                                busy=bool(CS.buttonEvents) or self.button_cnt > 0 or remote is not None or button_type != 0)
+    return v_cruise_kph
 
   ## desiredSpeed :
   #   leadCar_distance, leadCar_speed, leadCar_accel,

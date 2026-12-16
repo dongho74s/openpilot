@@ -37,17 +37,35 @@ test("the remote button opens the window that holds every car-control button", (
 
 test("speed, gear and what openpilot controls", () => {
   const describe = load();
+  const fresh = { dataMs: 100, sdMs: 100 };
   const d = describe(snap({ carState: { vEgo: 20, vEgoCluster: 20.5, gearShifter: "drive" },
                             selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 90 } },
-                          { carControl: { latActive: true, longActive: true } }));
+                          { carControl: { latActive: true, longActive: true } }), null, fresh);
   assert.equal(d.speed, "74");
   assert.equal(d.gear, "D");
   assert.deepEqual(d.op, ["Steering + speed", "on"]);
   assert.equal(d.set, "90 km/h");
-  assert.deepEqual(describe(snap({ carState: { vEgo: 0, gearShifter: "park" }, selfdriveState: { enabled: false } })).op, ["Off", "off"]);
+  assert.deepEqual(describe(snap({ carState: { vEgo: 0, gearShifter: "park" }, selfdriveState: { enabled: false } }), null, fresh).op,
+                   ["Off", "off"]);
   assert.equal(describe(snap({ carState: { vEgo: 0, gearShifter: "reverse" } })).gear, "R");
-  assert.equal(describe(snap({ carState: { vEgo: 3 }, selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } })).set, "-");
-  assert.equal(describe(snap({ carState: {}, selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 255 } })).set, "-");
+  assert.equal(describe(snap({ carState: { vEgo: 3 }, selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } }), null, fresh).set, "-");
+  assert.equal(describe(snap({ carState: {}, selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 255 } }), null, fresh).set, "-");
+});
+
+test("the window shows Off only when a set-speed tap would be refused too", () => {
+  // Codex review 2026-12-16 round 2 P2-1: an old selfdriveState, or only the compact stream's controlsState.enabled
+  const describe = load();
+  const offOld = describe(snap({ carState: { vEgo: 20 }, selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } }),
+                          null, { dataMs: 10, sdMs: 4200 });
+  assert.deepEqual(offOld.op, ["-", ""]);
+  assert.equal(offOld.cruiseState, "");
+  const ctlOnly = describe(snap({ carState: { vEgo: 20 }, controlsState: { enabled: false, vCruiseCluster: 90 } }),
+                           null, { dataMs: 10, sdMs: 10 });
+  assert.deepEqual(ctlOnly.op, ["-", ""]);
+  assert.equal(ctlOnly.cruiseState, "");
+  const onOld = describe(snap({ carState: { vEgo: 20 }, selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 90 } }),
+                         null, { dataMs: 10, sdMs: 4200 });
+  assert.deepEqual([onOld.op, onOld.set, onOld.cruiseSet], [["-", ""], "-", "-"]);
 });
 
 test("the lane-change phase and side", () => {
