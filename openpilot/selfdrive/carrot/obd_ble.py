@@ -10,7 +10,20 @@ ELM327 check, the BCM requests and the hang-up watch are the same code: BlueZ cl
 drops, which reads as a closed link.
 
 A dongle BlueZ has no D-Bus object for (none since bluetoothd started, or an unconnected one dropped after 30 s) is
-found first by an LE discovery of up to DISCOVER_S. Closing disconnects the dongle so a phone app can take it.
+found first by an LE discovery of up to DISCOVER_S. Closing disconnects the dongle so a phone app can take it, but only
+a connection this link made itself: one that was already up (another program's, or one a killed controller left) is
+used and left as it was, and a Connect BlueZ reports as already in progress (someone else's) is not cancelled.
+
+A dongle can drop its answer to a GATT discovery request sent while the connection parameters change (the IOS-Vlink
+did on its first connection, 2026-12-16), and BlueZ then waits out its 30 s ATT timeout: when the services have not
+resolved after RESOLVE_S on a connection this link made, it disconnects and connects once more for a fresh discovery
+(at most about 35 s in all, inside the registration's 38 s).
+
+Every BlueZ call is bounded, a write by WRITE_S, so one command never holds the controller much past its answer wait
+(manager allows 5 s between SIGINT and SIGKILL, and the lamps are handed back in that time). Only a known serial
+profile or a vendor-specific service is written to: never a Bluetooth SIG service such as a heart-rate control point.
+A dual-mode dongle that shows one address for both classic and BLE may get a classic connection from Device1.Connect
+(BlueZ 5.72 picks the bearer itself); dongles seen so far use two addresses (vLink: 13:E0:... classic, D2:E0:... BLE).
 """
 import socket
 import time
@@ -27,22 +40,28 @@ CHAR = "org.bluez.GattCharacteristic1"
 OBJECTS = "org.freedesktop.DBus.ObjectManager"
 PROPS = "org.freedesktop.DBus.Properties"
 
-DISCOVER_S = 6.0    # LE discovery for a dongle BlueZ has no object for yet (it advertises every 0.1–1 s)
-CONNECT_S = 10.0    # LE connect, then again for GATT discovery: a failed probe of both transports stays inside the web's 45 s
+DISCOVER_S = 6.0    # LE discovery for a dongle BlueZ has no object for yet (it advertises every 0.1-1 s)
+CONNECT_S = 10.0    # LE connect
+RESOLVE_S = 6.0     # GATT discovery after it (1-4 s when the dongle answers every request)
+RECONNECT_S = 5.0   # the one connect again after a discovery that stalled
 POLL_S = 0.2
-CALL_S = 10.0
+CALL_S = 5.0        # any other BlueZ call
+WRITE_S = 1.0       # one GATT write (WriteValue, or the AcquireWrite socket)
+DISCONNECT_S = 2.0
 CHUNK = 20          # the default ATT MTU (23) less its header: an ELM command line is under 20 bytes anyway
 
 SIG_BASE = "-0000-1000-8000-00805f9b34fb"
+NUS = "6e40000{}-b5a3-f393-e0a9-e50e24dcca9e"   # Nordic UART service
 # (service, notify, write) of the serial services ELM327 BLE dongles are known to use, tried in this order.
 KNOWN = (
   ("fff0", "fff1", "fff2"),
   ("ffe0", "ffe1", "ffe1"),
   ("18f0", "2af0", "2af1"),
   ("e7810a71-73ae-499d-8c15-faa9aef0c3f2", "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f", "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f"),
+  (NUS.format(1), NUS.format(3), NUS.format(2)),
 )
-# Bluetooth SIG services that are never the serial one (GAP, GATT, device information, battery, ...).
-STANDARD = {"1800", "1801", "1805", "180a", "180f", "1812", "fe59"}
+# Vendor-specific services that are firmware update ports, never a serial link.
+NOT_SERIAL = {"00001530-1212-efde-1523-785feabcd123", "8e400001-f315-4f60-9fb8-838830daea50"}
 
 
 def short_uuid(uuid):
@@ -50,6 +69,17 @@ def short_uuid(uuid):
   if uuid.startswith("0000") and uuid.endswith(SIG_BASE):
     return uuid[4:8]
   return uuid
+
+
+def _vendor(uuid):
+  """Not a Bluetooth SIG assigned number: a 128-bit UUID of its own, or a 16-bit one in FF00-FFFF (unassigned, what
+  cheap serial modules use). SIG services, characteristics and member services (2Axx, 18xx, FExx) are not."""
+  if len(uuid) != 4:
+    return uuid not in NOT_SERIAL
+  try:
+    return int(uuid, 16) >= 0xFF00
+  except ValueError:
+    return False
 
 
 def device_path(address, adapter=ADAPTER_PATH):
@@ -62,7 +92,7 @@ def _value(props, key, default=None):
 
 
 def characteristics(objects, dev_path):
-  """[(path, service uuid, uuid, flags)] of the device's GATT characteristics."""
+  """[(path, service path, service uuid, uuid, flags)] of the device's GATT characteristics."""
   services = {path: short_uuid(_value(ifaces[SERVICE], "UUID", "")) for path, ifaces in objects.items()
               if path.startswith(dev_path + "/") and SERVICE in ifaces}
   out = []
@@ -70,8 +100,9 @@ def characteristics(objects, dev_path):
     if not path.startswith(dev_path + "/") or CHAR not in ifaces:
       continue
     props = ifaces[CHAR]
-    service = services.get(_value(props, "Service", ""), "")
-    out.append((path, service, short_uuid(_value(props, "UUID", "")), [str(f) for f in _value(props, "Flags", [])]))
+    service_path = str(_value(props, "Service", ""))
+    out.append((path, service_path, services.get(service_path, ""), short_uuid(_value(props, "UUID", "")),
+                [str(f) for f in _value(props, "Flags", [])]))
   return out
 
 
@@ -84,18 +115,25 @@ def _writes(flags):
 
 
 def pick(chars):
-  """(notify char, write char) for the serial link: a known service first, else the first other service with a
-  notifying and a writable characteristic. Raises OSError when there is none."""
+  """(notify char, write char) of one service instance: a known serial profile first (in KNOWN order), else the first
+  vendor-specific service with a vendor-specific notifying and writable characteristic. Raises OSError when there is
+  none."""
+  instances = {}
+  for c in chars:
+    instances.setdefault(c[1], []).append(c)
   for service, notify_uuid, write_uuid in KNOWN:
-    notify = next((c for c in chars if c[1] == service and c[2] == notify_uuid and _notifies(c[3])), None)
-    write = next((c for c in chars if c[1] == service and c[2] == write_uuid and _writes(c[3])), None)
-    if notify and write:
-      return notify, write
-  for service in dict.fromkeys(c[1] for c in chars):
-    if service in STANDARD:
+    for members in instances.values():
+      if members[0][2] != service:
+        continue
+      notify = next((c for c in members if c[3] == notify_uuid and _notifies(c[4])), None)
+      write = next((c for c in members if c[3] == write_uuid and _writes(c[4])), None)
+      if notify and write:
+        return notify, write
+  for members in instances.values():
+    if not _vendor(members[0][2]):
       continue
-    notify = next((c for c in chars if c[1] == service and _notifies(c[3])), None)
-    write = next((c for c in chars if c[1] == service and _writes(c[3])), None)
+    notify = next((c for c in members if _vendor(c[3]) and _notifies(c[4])), None)
+    write = next((c for c in members if _vendor(c[3]) and _writes(c[4])), None)
     if notify and write:
       return notify, write
   raise OSError("no serial GATT characteristics (notify and write)")
@@ -135,13 +173,16 @@ def open_bus():
 
 
 class GattSerial:
-  """The notify and write characteristics as the socket ElmLink expects."""
+  """The notify and write characteristics as the socket ElmLink expects. settimeout is the read timeout; a write has
+  its own WRITE_S, and one that times out breaks the link (ElmLink sees an error mid-command and is not reused)."""
 
-  def __init__(self, bus, dev_path, notify_sock, write_sock, write_path, write_type):
-    self.bus, self.dev_path = bus, dev_path
+  def __init__(self, bus, dev_path, notify_sock, write_sock, write_path, write_type, owned=True):
+    self.bus, self.dev_path, self.owned = bus, dev_path, owned
     self.n, self.w = notify_sock, write_sock
     self.write_path, self.write_type = write_path, write_type
     self.closed = False
+    if self.w is not None:
+      self.w.settimeout(WRITE_S)
 
   def settimeout(self, t):
     self.n.settimeout(t)
@@ -156,10 +197,15 @@ class GattSerial:
     for i in range(0, len(data), CHUNK):
       chunk = bytes(data[i:i + CHUNK])
       if self.w is not None:
-        if self.w.send(chunk) != len(chunk):
+        try:
+          sent = self.w.send(chunk)
+        except TimeoutError:
+          raise OSError("BLE write timed out") from None
+        if sent != len(chunk):
           raise OSError("BLE write cut short")
       else:
-        self.bus.call(self.write_path, CHAR, "WriteValue", "aya{sv}", (chunk, {"type": ("s", self.write_type)}))
+        self.bus.call(self.write_path, CHAR, "WriteValue", "aya{sv}", (chunk, {"type": ("s", self.write_type)}),
+                      timeout=WRITE_S)
 
   def close(self):
     if self.closed:
@@ -171,13 +217,14 @@ class GattSerial:
           s.close()
         except OSError:
           pass
-    _disconnect(self.bus, self.dev_path)
+    if self.owned:
+      _disconnect(self.bus, self.dev_path)
     self.bus.close()
 
 
 def _disconnect(bus, dev_path):
   try:
-    bus.call(dev_path, DEVICE, "Disconnect", timeout=5)
+    bus.call(dev_path, DEVICE, "Disconnect", timeout=DISCONNECT_S)
   except Exception:
     pass
 
@@ -200,6 +247,16 @@ def _discover(bus, dev_path, clock, sleep):
       pass
 
 
+def _resolved(bus, dev_path, clock, sleep):
+  """True once BlueZ has the dongle's GATT services, False after RESOLVE_S."""
+  end = clock() + RESOLVE_S
+  while not bus.prop(dev_path, DEVICE, "ServicesResolved"):
+    if clock() >= end:
+      return False
+    sleep(POLL_S)
+  return True
+
+
 def _fd_socket(fd):
   """A socket from an fd BlueZ passed (jeepney FileDescriptor)."""
   return fd.to_socket() if hasattr(fd, "to_socket") else socket.socket(fileno=int(fd))
@@ -209,28 +266,39 @@ def gatt_serial(address, bus_factory=open_bus, clock=time.monotonic, sleep=time.
   """Connect to the BLE dongle at address and return its GattSerial (raises OSError)."""
   bus = bus_factory()
   dev_path = device_path(address)
-  connected = notify_sock = write_sock = None
+  owned = False
+  notify_sock = write_sock = None
   try:
     if dev_path not in bus.objects():
       _discover(bus, dev_path, clock, sleep)
-    connected = True
-    bus.call(dev_path, DEVICE, "Connect", timeout=CONNECT_S)
-    end = clock() + CONNECT_S
-    while not bus.prop(dev_path, DEVICE, "ServicesResolved"):
-      if clock() >= end:
+    if not bus.prop(dev_path, DEVICE, "Connected"):
+      try:
+        bus.call(dev_path, DEVICE, "Connect", timeout=CONNECT_S)
+        owned = True
+      except OSError as e:
+        if "AlreadyConnected" not in str(e):
+          # InProgress: another program is connecting it, leave that alone; else our own Connect may still be running
+          # in BlueZ, so cancel it
+          owned = "InProgress" not in str(e)
+          raise
+    if not _resolved(bus, dev_path, clock, sleep):
+      if not owned:
+        raise OSError("BLE services not resolved")   # not ours to drop and connect again
+      _disconnect(bus, dev_path)
+      bus.call(dev_path, DEVICE, "Connect", timeout=RECONNECT_S)
+      if not _resolved(bus, dev_path, clock, sleep):
         raise OSError("BLE services not resolved")
-      sleep(POLL_S)
     notify, write = pick(characteristics(bus.objects(), dev_path))
     fd, _mtu = bus.call(notify[0], CHAR, "AcquireNotify", "a{sv}", ({},))
     notify_sock = _fd_socket(fd)
-    write_type = "command" if "write-without-response" in write[3] else "request"
+    write_type = "command" if "write-without-response" in write[4] else "request"
     if write_type == "command":
       try:
         fd, _mtu = bus.call(write[0], CHAR, "AcquireWrite", "a{sv}", ({},))
         write_sock = _fd_socket(fd)
       except OSError:
         write_sock = None   # WriteValue calls instead
-    return GattSerial(bus, dev_path, notify_sock, write_sock, write[0], write_type)
+    return GattSerial(bus, dev_path, notify_sock, write_sock, write[0], write_type, owned)
   except BaseException:
     for s in (notify_sock, write_sock):
       if s is not None:
@@ -238,7 +306,7 @@ def gatt_serial(address, bus_factory=open_bus, clock=time.monotonic, sleep=time.
           s.close()
         except OSError:
           pass
-    if connected:
+    if owned:
       _disconnect(bus, dev_path)
     bus.close()
     raise

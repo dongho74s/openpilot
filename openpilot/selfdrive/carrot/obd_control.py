@@ -292,8 +292,8 @@ class ElmLink:
       raise OSError("ELM link was interrupted mid-command")
     self._drain()   # a late answer to an earlier command must not be read as this one's
     self.pending = True
+    buf, end = b"", time.monotonic() + wait   # one deadline for the write and the answer (a BLE write can take a while)
     self.s.sendall((text + "\r").encode())
-    buf, end = b"", time.monotonic() + wait
     while not buf.rstrip().endswith(b">"):
       if time.monotonic() >= end:
         raise OSError(f"ELM gave no prompt for {text}")
@@ -387,28 +387,41 @@ def _connector(transport):
 
 
 def saved_transport(address_path, address):
-  """How the registered dongle answered at registration ("ble" or "classic"; a registration from before BLE, or an
-  address the registration does not name, is classic)."""
+  """How the dongle at address answered when it was registered: "ble" or "classic". The registration meta names the
+  registered one ("transport") and keeps the one it replaced too ("transports"), so a replacement that stopped between
+  writing the meta and the address file still connects the old dongle its own way. A registration from before BLE, or
+  an address the meta does not name, is classic."""
   try:
     with open(address_path + ".json") as f:
       meta = json.loads(f.read(4096))
   except (OSError, ValueError, RecursionError):
     return "classic"
-  if isinstance(meta, dict) and meta.get("address") == address and meta.get("transport") == "ble":
-    return "ble"
-  return "classic"
+  if not isinstance(meta, dict):
+    return "classic"
+  if meta.get("address") == address:
+    transport = meta.get("transport")
+  else:
+    known = meta.get("transports")
+    transport = known.get(address) if isinstance(known, dict) else None
+  return "ble" if transport == "ble" else "classic"
 
 
 def dongle_connect(address, transport="classic"):
   return _connector(transport)(address)
 
 
-def probe(address, first="classic"):
-  """Registration's check: the dongle answers the ELM327 adapter commands over `first`, else over the other transport.
-  Returns the transport that answered (the link is closed again); raises the last error when neither did."""
+PROBE_SECOND_MIN_S = 15.0   # the other transport is tried only with this much of the deadline left
+
+
+def probe(address, first="classic", deadline=None, clock=time.monotonic):
+  """Registration's check: the dongle answers the ELM327 adapter commands over `first`, else over the other transport
+  (while at least PROBE_SECOND_MIN_S of the deadline is left). Returns the transport that answered (the link is closed
+  again); raises the last error when neither did."""
   order = [first, "ble" if first == "classic" else "classic"]
   error = None
   for transport in order:
+    if error is not None and deadline is not None and deadline - clock() < PROBE_SECOND_MIN_S:
+      break
     try:
       _connector(transport)(address).close()
       return transport
@@ -886,7 +899,8 @@ class ObdControl:
         self.owed_next = 0
       except (OSError, ValueError) as e:
         self.owed_next += 1
-        self._fail(t, f"connect {addr}: {e}")
+        # the retry counts from when the attempt gave up: a BLE discovery and connect can take most of RETRY_S
+        self._fail(max(t, self.now()), f"connect {addr}: {e}")
     finally:
       if self.link is None:
         self._close()

@@ -44,6 +44,10 @@ class WriteSock:
   def __init__(self, dongle):
     self.dongle = dongle
     self.closed = False
+    self.timeout = None
+
+  def settimeout(self, t):
+    self.timeout = t
 
   def send(self, data):
     self.dongle.write(data)
@@ -76,16 +80,25 @@ def chars_fff0(write_flags=("write-without-response", "write")):
 
 
 class Bus:
-  def __init__(self, objects, visible_after=0, resolved=True, acquire_write=True):
+  def __init__(self, objects, visible_after=0, resolved=True, acquire_write=True, connected=False, connect_error=None,
+               resolved_from_connect=1):
     self.objs, self.visible_after, self.resolved, self.acquire_write = objects, visible_after, resolved, acquire_write
+    self.connected, self.connect_error = connected, connect_error
+    self.resolved_from_connect = resolved_from_connect   # the Connect call (1st, 2nd, ...) whose discovery completes
+    self.timeout_log = []
     self.dongle = Dongle()
     self.calls = []
+    self.timeouts = {}
     self.polls = 0
     self.closed = False
     self.write_sock = None
 
   def call(self, path, interface, method, signature=None, body=(), timeout=ble.CALL_S):
     self.calls.append((path, method, body))
+    self.timeouts.setdefault(method, timeout)
+    self.timeout_log.append((method, timeout))
+    if method == "Connect" and self.connect_error:
+      raise OSError(f"BLE Connect: {self.connect_error}")
     if method == "AcquireNotify":
       return (FD(self.dongle.notify_mine), 23)
     if method == "AcquireWrite":
@@ -102,7 +115,9 @@ class Bus:
     return self.objs if self.polls > self.visible_after else {}
 
   def prop(self, path, interface, name):
-    return self.resolved
+    if name == "Connected":
+      return self.connected
+    return self.resolved and (self.connected or self.methods().count("Connect") >= self.resolved_from_connect)
 
   def close(self):
     self.closed = True
@@ -129,15 +144,16 @@ def connect(bus, clock=None):
 
 # --- characteristic choice ------------------------------------------------------------------------------------------
 
-def c(service, uuid, *flags, path=None):
-  return (path or f"/{service}/{uuid}", service, uuid, list(flags))
+def c(service, uuid, *flags, path=None, instance=None):
+  instance = instance or f"/{service}"
+  return (path or f"{instance}/{uuid}", instance, service, uuid, list(flags))
 
 
 def test_pick_prefers_a_known_serial_service():
   chars = [c("abcd", "abce", "notify"), c("abcd", "abcf", "write"),
            c("fff0", "fff1", "notify"), c("fff0", "fff2", "write-without-response")]
   notify, write = ble.pick(chars)
-  assert (notify[2], write[2]) == ("fff1", "fff2")
+  assert (notify[3], write[3]) == ("fff1", "fff2")
 
 
 @pytest.mark.parametrize("chars, want", [
@@ -145,12 +161,24 @@ def test_pick_prefers_a_known_serial_service():
   ([c("18f0", "2af0", "notify"), c("18f0", "2af1", "write")], ("2af0", "2af1")),
   ([c("e7810a71-73ae-499d-8c15-faa9aef0c3f2", "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f", "notify", "write")],
    ("bef8d6c9-9c21-4c9e-b632-bd58c1009f9f",) * 2),
-  # an unknown vendor service with a notifying and a writable characteristic
-  ([c("180a", "2a29", "read"), c("0000abcd-1111", "x1", "notify"), c("0000abcd-1111", "x2", "write")], ("x1", "x2")),
+  ([c(ble.NUS.format(1), ble.NUS.format(3), "notify"), c(ble.NUS.format(1), ble.NUS.format(2), "write")],
+   (ble.NUS.format(3), ble.NUS.format(2))),
+  # an unknown vendor service with a notifying and a writable characteristic of its own
+  ([c("180a", "2a29", "read"), c("0000abcd-1111", "0000abcd-1112", "notify"), c("0000abcd-1111", "0000abcd-1113", "write")],
+   ("0000abcd-1112", "0000abcd-1113")),
+  ([c("ffa0", "ffa1", "notify", "write-without-response")], ("ffa1", "ffa1")),
 ])
 def test_pick_finds_the_serial_pair(chars, want):
   notify, write = ble.pick(chars)
-  assert (notify[2], write[2]) == want
+  assert (notify[3], write[3]) == want
+
+
+def test_pick_keeps_a_pair_inside_one_service_instance():
+  first, second = "/dev/service000c", "/dev/service0020"
+  chars = [c("fff0", "fff1", "notify", instance=first),
+           c("fff0", "fff1", "notify", instance=second), c("fff0", "fff2", "write", instance=second)]
+  notify, write = ble.pick(chars)
+  assert notify[1] == write[1] == second
 
 
 @pytest.mark.parametrize("chars", [
@@ -158,6 +186,10 @@ def test_pick_finds_the_serial_pair(chars, want):
   [c("1800", "2a00", "read"), c("180f", "2a19", "read", "notify")],                     # standard services only
   [c("fff0", "fff1", "indicate"), c("fff0", "fff2", "write")],                           # indicate only: no AcquireNotify
   [c("fff0", "fff1", "notify"), c("fff1", "fff2", "write")],                             # notify and write in two services
+  [c("180d", "2a37", "notify"), c("180d", "2a39", "write")],                             # heart rate: SIG, never written
+  [c("fe59", "8ec90003-f315-4f60-9fb8-838830daea50", "indicate", "write")],              # Nordic DFU
+  [c("00001530-1212-efde-1523-785feabcd123", "00001531-1212-efde-1523-785feabcd123", "notify", "write")],   # legacy DFU
+  [c("0000abcd-1111", "2a37", "notify"), c("0000abcd-1111", "2a39", "write")],           # SIG characteristics
 ])
 def test_pick_refuses_without_a_serial_pair(chars):
   with pytest.raises(OSError):
@@ -220,9 +252,31 @@ def test_a_dongle_not_found_stops_discovery_and_never_connects():
 
 def test_services_that_never_resolve_give_up_and_disconnect():
   bus = Bus(chars_fff0(), resolved=False)
+  clock = Clock()
+  with pytest.raises(OSError, match="not resolved"):
+    connect(bus, clock)
+  # one fresh connection and discovery more, then it gives up and hangs up
+  assert bus.methods().count("Connect") == 2 and bus.methods()[-1] == "Disconnect" and bus.closed
+  assert [t for m, t in bus.timeout_log if m == "Connect"] == [ble.CONNECT_S, ble.RECONNECT_S]
+  assert clock.t <= 2 * ble.RESOLVE_S + 1
+
+
+def test_a_stalled_first_discovery_connects_once_more():
+  # IOS-Vlink, 2026-12-16: its answer to the characteristic discovery was lost in a connection update, and BlueZ would
+  # have waited out its 30 s ATT timeout; the second connection resolved at once
+  bus = Bus(chars_fff0(), resolved_from_connect=2)
+  link = connect(bus)
+  assert bus.methods()[:4] == ["Connect", "Disconnect", "Connect", "AcquireNotify"]
+  assert link.cmd("ATRV") == ["OK"]
+  link.close()
+  assert bus.methods()[-1] == "Disconnect"
+
+
+def test_someone_elses_connection_is_not_dropped_to_rediscover():
+  bus = Bus(chars_fff0(), connected=True, resolved=False)
   with pytest.raises(OSError, match="not resolved"):
     connect(bus)
-  assert bus.methods()[-1] == "Disconnect" and bus.closed
+  assert "Connect" not in bus.methods() and "Disconnect" not in bus.methods()
 
 
 def test_no_serial_characteristics_disconnects():
@@ -310,3 +364,118 @@ def test_probe_raises_when_neither_answers(monkeypatch):
   monkeypatch.setattr(oc, "ble_connect", lambda a: (_ for _ in ()).throw(OSError("ble")))
   with pytest.raises(OSError, match="ble"):
     oc.probe(ADDR)
+
+
+def test_writes_are_bounded():
+  bus = Bus(chars_fff0(write_flags=("write",)))
+  link = connect(bus)
+  assert bus.timeouts["WriteValue"] == ble.WRITE_S
+  link.close()
+  bus = Bus(chars_fff0())
+  link = connect(bus)
+  assert bus.write_sock.timeout == ble.WRITE_S
+  link.close()
+  assert bus.timeouts["Disconnect"] == ble.DISCONNECT_S
+
+
+def test_an_already_connected_dongle_is_used_and_left_connected():
+  bus = Bus(chars_fff0(), connected=True)
+  link = connect(bus)
+  assert "Connect" not in bus.methods()
+  link.close()
+  assert "Disconnect" not in bus.methods() and bus.closed
+
+
+def test_a_failure_on_someone_elses_connection_does_not_disconnect_it():
+  objs = {k: v for k, v in chars_fff0().items() if "service000c" not in k}
+  bus = Bus(objs, connected=True)
+  with pytest.raises(OSError, match="no serial"):
+    connect(bus)
+  assert "Disconnect" not in bus.methods()
+
+
+@pytest.mark.parametrize("error, disconnects", [
+  ("org.bluez.Error.InProgress", False),     # another program is connecting it
+  ("no answer from BlueZ", True),            # our own Connect may still be running: cancel it
+  ("org.bluez.Error.Failed", True),
+])
+def test_a_failed_connect(error, disconnects):
+  bus = Bus(chars_fff0(), connect_error=error)
+  with pytest.raises(OSError):
+    connect(bus)
+  assert ("Disconnect" in bus.methods()) == disconnects and bus.closed
+
+
+def test_already_connected_reported_by_connect_goes_on_without_owning_it():
+  bus = Bus(chars_fff0(), connect_error="org.bluez.Error.AlreadyConnected")
+  link = connect(bus)
+  link.close()
+  assert "Disconnect" not in bus.methods()
+
+
+def test_a_slow_write_counts_against_the_answer_wait():
+  class SlowSock:
+    def __init__(self):
+      self.answer = b""
+
+    def settimeout(self, t):
+      pass
+
+    def sendall(self, data):
+      import time
+      time.sleep(0.3)
+      self.answer = b"OK\r\r>" if not data.startswith(b"ATZ") else b"ELM327 v2.3\r\r>"
+
+    def recv(self, n):
+      d, self.answer = self.answer, b""
+      if not d:
+        raise TimeoutError()
+      return d
+
+    def close(self):
+      pass
+  link = oc.ElmLink(SlowSock())
+  with pytest.raises(OSError, match="no prompt"):
+    link.cmd("ATRV", 0.2)
+
+
+def test_saved_transport_keeps_the_replaced_dongle(tmp_path):
+  path = str(tmp_path / "dongle_address")
+  old = "13:E0:2F:8D:4A:FB"
+  (tmp_path / "dongle_address.json").write_text(json.dumps(
+    {"address": ADDR, "name": "IOS-Vlink", "transport": "classic", "transports": {old: "ble", ADDR: "classic"}}))
+  assert oc.saved_transport(path, old) == "ble"
+  assert oc.saved_transport(path, ADDR) == "classic"
+  assert oc.saved_transport(path, "66:1E:11:00:16:97") == "classic"
+
+
+def test_probe_skips_the_other_transport_near_the_deadline(monkeypatch):
+  order = []
+
+  def fail(kind):
+    def connect(address):
+      order.append(kind)
+      raise OSError(kind)
+    return connect
+  monkeypatch.setattr(oc, "rfcomm_connect", fail("classic"))
+  monkeypatch.setattr(oc, "ble_connect", fail("ble"))
+  with pytest.raises(OSError, match="classic"):
+    oc.probe(ADDR, "classic", deadline=100.0, clock=lambda: 100.0 - oc.PROBE_SECOND_MIN_S + 1)
+  assert order == ["classic"]
+
+
+def test_a_long_failed_connect_still_waits_retry_s(tmp_path):
+  clock = Clock()
+  clock.t = 100.0
+
+  def slow_fail(addr):
+    clock.t += 20.0
+    raise OSError("BLE dongle not found nearby")
+  path = tmp_path / "dongle_address"
+  path.write_text(ADDR + "\n")
+  ctl = oc.ObdControl(params=None, connect=slow_fail, model=lambda: "", now=clock.now, address_path=str(path),
+                      status_path=str(tmp_path / "s.json"), lit_path=str(tmp_path / "lit"), turn_path=str(tmp_path / "turn"),
+                      beam_path=str(tmp_path / "beam"), show_path=str(tmp_path / "show"),
+                      rev_blink_path=str(tmp_path / "rb"), hb_lamp_path=str(tmp_path / "hb"))
+  ctl._open(100.0)
+  assert ctl.link is None and ctl.next_connect == pytest.approx(120.0 + oc.RETRY_S)

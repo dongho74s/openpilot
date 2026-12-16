@@ -262,7 +262,7 @@ async def test_a_ble_dongle_is_probed_over_ble_first_and_remembered_as_ble(rig, 
   assert {"address": C, "name": "IOS-Vlink"} in (await post(client, "scan"))["devices"]
   assert (await post(client, "register", address=C))["ok"]
   assert rig.ble_calls == [C, "close"] and not rig.calls                 # never tried RFCOMM first
-  assert json.loads(rig.meta.read_text()) == {"address": C, "name": "IOS-Vlink", "transport": "ble"}
+  assert json.loads(rig.meta.read_text()) == {"address": C, "name": "IOS-Vlink", "transport": "ble", "transports": {C: "ble"}}
   assert (await (await client.get(URL)).json())["registered"] == {"address": C, "name": "IOS-Vlink", "transport": "ble"}
   # reconnect goes the saved way first
   assert (await post(client, "reconnect", C))["ok"]
@@ -290,4 +290,67 @@ async def test_a_reconnect_that_answers_the_other_way_updates_the_transport(rig,
   rig.meta.write_text(json.dumps({"address": A, "name": "Android-Vlink", "transport": "ble"}))
   assert (await post(client, "reconnect", A))["ok"]                    # BLE first (fails), then classic answers
   assert rig.ble_calls == [A] and rig.calls == [A, "close"]
-  assert json.loads(rig.meta.read_text()) == {"address": A, "name": "Android-Vlink", "transport": "classic"}
+  assert json.loads(rig.meta.read_text()) == {"address": A, "name": "Android-Vlink", "transport": "classic",
+                                              "transports": {A: "classic"}}
+
+
+@scenario
+async def test_a_device_connected_to_the_comma_is_not_offered_unless_it_is_the_registered_one(rig, client):
+  rig.saved.write_text(A + "\n")
+  rig.radio.devices.extend([{"address": C, "name": "Navdy", "rssi": -40, "connected": True},
+                            {"address": D, "name": "OBDII", "rssi": -60}])
+  for d in rig.radio.devices:
+    if d.get("address") == A:
+      d["connected"] = True   # obd_control holds the registered dongle
+  addresses = [d["address"] for d in (await post(client, "scan", A))["devices"]]
+  assert C not in addresses and A in addresses and D in addresses
+
+
+def test_a_probe_the_page_gave_up_on_saves_nothing(rig):
+  cancelled = api.threading.Event()
+  cancelled.set()
+  with pytest.raises(api.Rejected, match="probe"):
+    api.update(rig.app["params"], "register", None, B, "iCar Pro", cancelled=cancelled)
+  assert rig.calls == [B, "close"] and not rig.saved.exists() and not rig.meta.exists()
+
+
+def test_a_probe_past_the_deadline_saves_nothing(rig, monkeypatch):
+  now = [1000.0]
+
+  def slow(mac):
+    rig.calls.append(mac)
+    now[0] += api.PROBE_DEADLINE_S + 1
+    return SimpleNamespace(close=lambda: rig.calls.append("close"))
+  monkeypatch.setattr(oc, "rfcomm_connect", slow)
+  with pytest.raises(api.Rejected, match="probe"):
+    api.update(rig.app["params"], "register", None, B, "iCar Pro", clock=lambda: now[0])
+  assert not rig.saved.exists() and not rig.meta.exists()
+
+
+def test_a_replacement_cut_short_keeps_the_old_dongles_transport(rig, monkeypatch):
+  rig.saved.write_text(C + "\n")
+  rig.meta.write_text(json.dumps({"address": C, "name": "IOS-Vlink", "transport": "ble", "transports": {C: "ble"}}))
+
+  def full(path, text):
+    raise OSError(28, "No space left on device")
+  monkeypatch.setattr(oc, "_write_file", full)
+  with pytest.raises(OSError):
+    api.update(rig.app["params"], "register", C, B, "iCar Pro")
+  assert rig.saved.read_text().strip() == C                         # the address file still names the old one
+  assert oc.saved_transport(oc.ADDRESS_PATH, C) == "ble"            # and it still connects over BLE
+  assert oc.saved_transport(oc.ADDRESS_PATH, B) == "classic"
+
+
+def test_forget_removes_the_address_before_the_meta(rig, monkeypatch):
+  rig.saved.write_text(C + "\n")
+  rig.meta.write_text(json.dumps({"address": C, "name": "IOS-Vlink", "transport": "ble"}))
+  real_unlink = Path.unlink
+
+  def broken(self, missing_ok=False):
+    if self == rig.meta:
+      raise OSError(5, "I/O error")
+    return real_unlink(self, missing_ok=missing_ok)
+  monkeypatch.setattr(Path, "unlink", broken)
+  with pytest.raises(OSError):
+    api.update(rig.app["params"], "forget", C, C, "")
+  assert not rig.saved.exists()                                     # nothing registered, whatever the meta says
