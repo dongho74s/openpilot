@@ -110,7 +110,9 @@ value for up to 10 seconds, then the same car sensor takes over. The
 module takes one device at a time, so while a broken Navdy is still powered or
 the CarLED phone app holds it, the comma cannot find it and keeps retrying, at
 most a minute apart. On a normal shutdown the comma turns the light off and lets
-go of the module; if power is cut abruptly the module stays in its last state.
+go of the module. When it must finish within a second, as at a system reboot, it
+still sends the off command and the disconnect within 0.7 s, without waiting for
+the off reply. If power is cut abruptly the module stays in its last state.
 Switching to another navigation input turns the light off and frees the module so
 a Navdy can connect again.
 

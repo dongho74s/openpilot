@@ -44,6 +44,7 @@ class FakeBus:
 
   def call(self, path, interface, method, signature=None, body=(), timeout=None):
     self.world.calls.append(method)
+    self.world.timeouts.append((method, timeout))
     if method == 'StartDiscovery':
       self.world.visible = True
     elif method == 'Connect':
@@ -89,7 +90,7 @@ def world(**changes):
             'flags': ('read', 'write-without-response', 'write'), 'connected': set(), 'calls': [], 'writes': [],
             'buses': [], 'closed': 0, 'logs': [], 'reply': lambda value: [] if value == ACK else [ACK],
             'lookalike': False, 'resolves': True, 'drop_after_off': False, 'disconnects': [], 'connects': [],
-            'gate': None, 'slow_cleanup': 0.0}
+            'gate': None, 'slow_cleanup': 0.0, 'timeouts': []}
   values.update(changes)
   return NS(**values)
 
@@ -495,6 +496,64 @@ def test_an_answered_shutdown_off_stays_confirmed_when_the_link_drops_right_afte
   status = direct.status()
   assert (status['shutdownOff'], status['reason']) == ('confirmed', 'ambient_disconnected')
   assert ('ambient_link_dropped', {'reason': 'ambient_disconnected', 'shutdownOff': 'confirmed'}) in w.logs
+
+
+def test_a_system_stop_turns_it_off_and_disconnects_within_its_budget(make, monkeypatch):
+  # `sudo reboot` (12/16): systemd SIGKILLs the bridge 1 s after SIGTERM, while the real OFF wait alone is 1.5 s
+  monkeypatch.setattr(ambient_direct, 'OFF_REPLY_S', 1.5)
+  mute = threading.Event()
+  w = world(reply=lambda value: [] if value == ACK or (mute.is_set() and value == OFF) else [ACK])
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  mute.set()   # the module no longer answers: the hurried close does not wait for it
+  calls = len(w.calls)
+  started = time.monotonic()
+  direct.close(hurry=True)
+  assert time.monotonic() - started < ambient_direct.HURRY_S + 0.15 and not direct.alive()
+  assert written(w)[-1] == OFF
+  assert 'Disconnect' in w.calls[calls:] and 'StopNotify' not in w.calls[calls:], 'the Disconnect alone, no time to spare'
+  budget = [timeout for method, timeout in w.timeouts if method == 'Disconnect'][-1]
+  assert 0 < budget <= ambient_direct.HURRY_DISCONNECT_S + 0.05
+  assert ('ambient_link_dropped', {'reason': 'ambient_off_unanswered', 'shutdownOff': 'unconfirmed',
+                                   'hurried': True}) in w.logs
+
+
+def test_a_system_stop_cuts_a_reply_wait_already_running(make, monkeypatch):
+  monkeypatch.setattr(ambient_direct, 'SILENCE_GRACE_S', 5.0)
+  monkeypatch.setattr(ambient_direct, 'REPLY_WAIT_S', 5.0)
+  quiet = threading.Event()
+  w = world(reply=lambda value: [] if value == ACK or quiet.is_set() else [ACK])
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  quiet.set()
+  count = len(w.writes)
+  direct.update(DRIVE, dark=False, camera_limit=0)   # a frame the module will not answer: a 5 s wait begins
+  assert wait_for(lambda: len(w.writes) > count)
+  started = time.monotonic()
+  direct.close(hurry=True)
+  assert time.monotonic() - started < ambient_direct.HURRY_S + 0.15 and 'Disconnect' in w.calls
+
+
+def test_a_second_hurried_close_keeps_the_first_deadline(make):
+  direct = make(world(visible=False))
+  direct.close(wait=0, hurry=True)
+  first = direct.hurry_by
+  time.sleep(0.05)
+  direct.close(hurry=True)
+  assert direct.hurry_by == first, 'the bridge starts every worker at once, then waits: they share HURRY_S'
+
+
+def test_an_ordinary_close_still_stops_notifications_before_disconnecting(make):
+  w = world()
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  calls = len(w.calls)
+  direct.close()
+  assert w.calls[calls:][-2:] == ['StopNotify', 'Disconnect'] and direct.hurry_by is None
+  assert ('ambient_link_dropped', {'reason': 'stopped', 'shutdownOff': 'confirmed'}) in w.logs
 
 
 def test_any_valid_module_frame_ends_the_run_of_failures(make):
