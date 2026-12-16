@@ -1,8 +1,9 @@
-"""Screen mode is the only external-HUD layout selector (plan B, 2026-12-12).
+"""Display mode is the only external-HUD layout selector (unified 2026-12-16).
 
-The retired ClusterHudDisplayMode (0 off, 1 current, 2 3-panel, 3 3-panel+map,
-4-6 empty shells) is migrated once at HUD startup into ClusterHudScreenMode
-(9 = 3-panel, 8 = 3-panel+map) or ClusterHud=0, then reset to 1.
+ClusterHudDisplayMode carries the former screen-mode values (-1..10,
+10 = layout 3). Pre-unification values (display 0 off, 1 current, 2 3-panel,
+3 3-panel+map, 4-6 empty shells, plus the retired ClusterHudScreenMode) are
+migrated once at HUD startup, guarded by the ClusterHudDisplayUnified marker.
 """
 import importlib
 import json
@@ -22,7 +23,8 @@ from cluster_config import (
   CLUSTER_LAYOUT_3PANEL_MAP,
   CLUSTER_LAYOUT_CURRENT,
   CLUSTER_LAYOUT_LAYOUT3,
-  CLUSTER_LEGACY_DISPLAY_MODE_PARAM,
+  CLUSTER_DISPLAY_UNIFIED_PARAM,
+  CLUSTER_LEGACY_SCREEN_MODE_PARAM,
   CLUSTER_SCREEN_MODE_DEBUG,
   CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
   CLUSTER_SCREEN_MODE_DEFAULT,
@@ -32,7 +34,7 @@ from cluster_config import (
   CLUSTER_SCREEN_MODE_LAYOUT3,
   CLUSTER_SCREEN_MODE_NAVI,
   CLUSTER_SCREEN_MODE_PARAM,
-  apply_legacy_display_mode_migration,
+  apply_display_mode_unification,
   cluster_screen_layout,
   migrate_legacy_display_mode,
   normalize_cluster_screen_mode,
@@ -118,32 +120,43 @@ def test_migration_table(screen, display, expected):
   assert migrate_legacy_display_mode(screen, display) == expected
 
 
-def test_apply_migration_writes_screen_mode_and_is_idempotent():
-  params = FakeParams({CLUSTER_SCREEN_MODE_PARAM: 0, CLUSTER_LEGACY_DISPLAY_MODE_PARAM: 2, CLUSTER_HUD_PARAM: 1})
-  assert apply_legacy_display_mode_migration(params)
+def test_apply_unification_writes_display_mode_and_is_idempotent():
+  # old device: screen 0 + pre-unification display 2 (3-panel) -> unified 9
+  params = FakeParams({CLUSTER_LEGACY_SCREEN_MODE_PARAM: 0, CLUSTER_SCREEN_MODE_PARAM: 2, CLUSTER_HUD_PARAM: 1})
+  assert apply_display_mode_unification(params)
   assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 9
-  assert params.values[CLUSTER_LEGACY_DISPLAY_MODE_PARAM] == 1
+  assert params.values[CLUSTER_DISPLAY_UNIFIED_PARAM] == 1
   assert params.values[CLUSTER_HUD_PARAM] == 1
-  # second boot: legacy already consumed, and a later manual screen change is not overridden
+  # second boot: marker set, and a later manual display change is not overridden
   params.values[CLUSTER_SCREEN_MODE_PARAM] = 4
-  assert not apply_legacy_display_mode_migration(params)
+  assert not apply_display_mode_unification(params)
   assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 4
 
 
-def test_apply_migration_display_off_turns_cluster_hud_off_once():
-  params = FakeParams({CLUSTER_SCREEN_MODE_PARAM: 8, CLUSTER_LEGACY_DISPLAY_MODE_PARAM: 0, CLUSTER_HUD_PARAM: 1})
-  assert apply_legacy_display_mode_migration(params)
+def test_apply_unification_keeps_current_screen_mode_number():
+  # device already on the screen-mode selector (display reset to 1): number preserved
+  params = FakeParams({CLUSTER_LEGACY_SCREEN_MODE_PARAM: 10, CLUSTER_SCREEN_MODE_PARAM: 1, CLUSTER_HUD_PARAM: 1})
+  assert apply_display_mode_unification(params)
+  assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 10
+
+
+def test_apply_unification_display_off_turns_cluster_hud_off_once():
+  params = FakeParams({CLUSTER_LEGACY_SCREEN_MODE_PARAM: 8, CLUSTER_SCREEN_MODE_PARAM: 0, CLUSTER_HUD_PARAM: 1})
+  assert apply_display_mode_unification(params)
   assert params.values[CLUSTER_HUD_PARAM] == 0
   assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 8
   # user turns the HUD back on: the consumed legacy value must not turn it off again
   params.values[CLUSTER_HUD_PARAM] = 1
-  assert not apply_legacy_display_mode_migration(params)
+  assert not apply_display_mode_unification(params)
   assert params.values[CLUSTER_HUD_PARAM] == 1
 
 
-def test_apply_migration_tolerates_missing_params():
-  assert not apply_legacy_display_mode_migration(None)
-  assert not apply_legacy_display_mode_migration(FakeParams({}))
+def test_apply_unification_tolerates_missing_params():
+  assert not apply_display_mode_unification(None)
+  params = FakeParams({})
+  assert apply_display_mode_unification(params)
+  assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 0
+  assert params.values[CLUSTER_DISPLAY_UNIFIED_PARAM] == 1
 
 
 @pytest.fixture
@@ -163,20 +176,23 @@ def test_autorun_output_gate_no_longer_reads_display_mode(cluster_autorun):
   onroad = {"IsOnroad": True, "ClusterHudDebug": 0}
   assert cluster_autorun._hud_output_allowed(FakeParams(onroad))
   # a stale legacy 0 no longer darkens the panel by itself; migration folds it into ClusterHud
-  assert cluster_autorun._hud_output_allowed(FakeParams({**onroad, CLUSTER_LEGACY_DISPLAY_MODE_PARAM: 0}))
+  assert cluster_autorun._hud_output_allowed(FakeParams({**onroad, CLUSTER_SCREEN_MODE_PARAM: 0}))
   parked = FakeParams({"IsOnroad": False, "ClusterHudDebug": 0})
   assert not cluster_autorun._hud_output_allowed(parked)
   assert cluster_autorun._hud_output_off_reason(parked) == "ClusterHudDebug=0 and IsOnroad=0"
 
 
-def test_legacy_param_key_stays_registered_but_leaves_the_settings_ui():
+def test_unified_param_registered_and_legacy_screen_mode_leaves_the_settings_ui():
   keys = (ROOT / "common" / "params_keys.h").read_text(encoding="utf-8")
-  assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "1"}},' in keys  # needed to read/migrate old devices
+  assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "0"}},' in keys
+  assert '{"ClusterHudDisplayUnified", {PERSISTENT, INT, "0"}},' in keys
+  assert '{"ClusterHudScreenMode", {PERSISTENT, INT, "0"}},' in keys  # needed to migrate old devices
   catalog = json.loads((ROOT / "selfdrive" / "carrot_settings.json").read_text(encoding="utf-8"))
-  assert CLUSTER_LEGACY_DISPLAY_MODE_PARAM not in json.dumps(catalog)
+  assert CLUSTER_LEGACY_SCREEN_MODE_PARAM not in json.dumps(catalog)
+  assert CLUSTER_SCREEN_MODE_PARAM == "ClusterHudDisplayMode"
 
 
-def test_screen_mode_selector_exposes_6_7_8_9_10():
+def test_display_mode_selector_exposes_6_7_8_9_10():
   catalog = json.loads((ROOT / "selfdrive" / "carrot_settings.json").read_text(encoding="utf-8"))
   entries = []
 

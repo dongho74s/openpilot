@@ -581,7 +581,7 @@ intermediate copy. They also report the availability of `async_pbo` and
 `auto` falls back to ffmpeg, the run uses the software RGBA pipe.
 Changing this setting while the HUD is running makes the current HUD process
 exit so `cluster_autorun` can relaunch it with the new encoder choice.
-`ClusterHudScreenMode` controls the right-side content. `-1` uses the entire
+`ClusterHudDisplayMode` controls the right-side content. `-1` uses the entire
 display for either 3D camera view, suppresses information panels, and balances
 the clock, side gauges, TPMS, traffic image, turn signals, and status footer
 across the full width. In road-camera view it behaves exactly like mode `0`.

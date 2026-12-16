@@ -215,13 +215,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ClusterNaviMapTheme", {PERSISTENT, INT, "1"}},
     {"ClusterNaviMapType", {PERSISTENT, INT, "0"}},
     {"ClusterNaviMapFps", {PERSISTENT, INT, "1"}},
-    {"ClusterHudDisplayMode", {PERSISTENT, INT, "1"}},  // Retired: migrated into ClusterHudScreenMode at HUD startup, then reset to 1.
+    {"ClusterHudDisplayMode", {PERSISTENT, INT, "0"}},  // Unified display mode -1..10 (former screen-mode values, 10 = layout 3).
+    {"ClusterHudDisplayUnified", {PERSISTENT, INT, "0"}},  // One-time unification migration marker.
     {"ClusterScreenPreview", {CLEAR_ON_MANAGER_START, INT, "0"}},
     {"ClusterHudVehicleSlot1", {PERSISTENT, INT, "0"}},
     {"ClusterHudVehicleSlot2", {PERSISTENT, INT, "0"}},
     {"ClusterHudVehicleSlot3", {PERSISTENT, INT, "0"}},
     {"ClusterHudVehicleSlot4", {PERSISTENT, INT, "0"}},
-    {"ClusterHudScreenMode", {PERSISTENT, INT, "0"}},
+    {"ClusterHudScreenMode", {PERSISTENT, INT, "0"}},  // Retired: migrated into ClusterHudDisplayMode at HUD startup.
     {"ClusterHudPanelLayout", {PERSISTENT, INT, "0"}},
     {"ClusterHudCameraViewMode", {PERSISTENT, INT, "0"}},
     {"ClusterHudRadarInfo", {PERSISTENT, INT, "4"}},

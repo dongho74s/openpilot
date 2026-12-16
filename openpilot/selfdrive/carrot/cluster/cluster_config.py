@@ -88,17 +88,19 @@ CLUSTER_SCREEN_MODE_NAV_MODEL = 7
 CLUSTER_SCREEN_MODE_LAYOUT2_MAP = 8  # 3-panel + nav map
 CLUSTER_SCREEN_MODE_LAYOUT2 = 9  # 3-panel without the nav map (the old display mode 2)
 CLUSTER_SCREEN_MODE_LAYOUT3 = 10  # Hyuk's Navdy-style layout 3 (cluster_layout3.py): speed left, road scene centre, music right
-CLUSTER_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
-# Screen mode is the only layout selector. The 3-panel screens (8, 9) draw the
-# cluster_layout2.py rendering; every other screen mode draws the current layout.
+CLUSTER_SCREEN_MODE_PARAM = "ClusterHudDisplayMode"
+# Display mode is the only layout selector; its values are the former screen-mode
+# values (-1..10, 10 = layout 3). The 3-panel screens (8, 9) draw the
+# cluster_layout2.py rendering; every other mode draws the current layout.
+CLUSTER_LEGACY_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
+CLUSTER_DISPLAY_UNIFIED_PARAM = "ClusterHudDisplayUnified"
 CLUSTER_LAYOUT_CURRENT = 1
 CLUSTER_LAYOUT_3PANEL = 2
 CLUSTER_LAYOUT_3PANEL_MAP = 3  # 3-panel with the Carrot Navi map in its card while navigating
 CLUSTER_LAYOUT_LAYOUT3 = 4  # layout 3 (screen mode 10)
-# Retired ClusterHudDisplayMode (0 off, 1 current, 2 3-panel, 3 3-panel+map, 4-6 empty shells = current).
-# It is no longer a setting; the param is read once at startup to migrate old devices
-# (migrate_legacy_display_mode) and then reset to 1 so the migration never runs twice.
-CLUSTER_LEGACY_DISPLAY_MODE_PARAM = "ClusterHudDisplayMode"
+# Pre-unification ClusterHudDisplayMode values (0 off, 1 current, 2 3-panel, 3 3-panel+map,
+# 4-6 empty shells = current), read once at startup to migrate old devices into the
+# unified display mode (apply_display_mode_unification).
 CLUSTER_LEGACY_DISPLAY_MODE_OFF = 0
 CLUSTER_LEGACY_DISPLAY_MODE_CURRENT = 1
 CLUSTER_LEGACY_DISPLAY_MODE_3PANEL = 2
@@ -197,31 +199,32 @@ def migrate_legacy_display_mode(screen_mode: object, display_mode: object) -> tu
     return screen, False, True
 
 
-def apply_legacy_display_mode_migration(params) -> bool:
-    """One-time migration of the retired display mode into screen mode / ClusterHud.
+def apply_display_mode_unification(params) -> bool:
+    """One-time migration into the unified ClusterHudDisplayMode (-1..10).
 
-    Reads ClusterHudDisplayMode, writes the equivalent ClusterHudScreenMode (and ClusterHud=0
-    when the old value meant off), then resets the legacy param to 1. Returns True when a
+    The current screen mode is the truth on devices that already ran the
+    screen-mode selector; a pre-unification display value (0 off, 2/3 3-panel,
+    4-6 shells) is folded in with the old precedence. Writes the unified value
+    (and ClusterHud=0 when the old value meant off), then sets the unified
+    marker so a later manual change is never overwritten. Returns True when a
     migration was applied. Any params problem leaves everything untouched.
     """
     if params is None:
         return False
     try:
-        screen_mode = normalize_cluster_screen_mode(params.get(CLUSTER_SCREEN_MODE_PARAM))
-        new_screen_mode, hud_off, needs_migration = migrate_legacy_display_mode(
-            screen_mode, params.get(CLUSTER_LEGACY_DISPLAY_MODE_PARAM)
-        )
-        if not needs_migration:
+        if params.get(CLUSTER_DISPLAY_UNIFIED_PARAM) in (1, "1", b"1", True):
             return False
-        if new_screen_mode != screen_mode:
-            params.put_int(CLUSTER_SCREEN_MODE_PARAM, new_screen_mode)
+        screen_mode = normalize_cluster_screen_mode(params.get(CLUSTER_LEGACY_SCREEN_MODE_PARAM))
+        new_mode, hud_off, _ = migrate_legacy_display_mode(
+            screen_mode, params.get(CLUSTER_SCREEN_MODE_PARAM)
+        )
+        params.put_int(CLUSTER_SCREEN_MODE_PARAM, new_mode)
         if hud_off:
             params.put_int(CLUSTER_HUD_PARAM, 0)
-        params.put_int(CLUSTER_LEGACY_DISPLAY_MODE_PARAM, CLUSTER_LEGACY_DISPLAY_MODE_CURRENT)
+        params.put_int(CLUSTER_DISPLAY_UNIFIED_PARAM, 1)
         return True
     except Exception:
         return False
-
 
 CLUSTER_RADAR_INFO_NONE = 0
 CLUSTER_RADAR_INFO_VEHICLE_SPEED = 1

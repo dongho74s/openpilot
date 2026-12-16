@@ -43,7 +43,7 @@ from cluster_config import (
     DESIGN_WIDTH,
     normalize_cluster_brightness_percent,
     cluster_camera_view_is_road_camera,
-    apply_legacy_display_mode_migration,
+    apply_display_mode_unification,
     normalize_cluster_camera_view_mode,
     normalize_cluster_encoder_mode,
     normalize_cluster_panel_layout,
@@ -400,9 +400,9 @@ class ClusterScreenModeParamReader:
             from openpilot.common.params import Params
 
             self._params = Params()
-            # One-time: fold the retired ClusterHudDisplayMode into the screen mode.
-            if apply_legacy_display_mode_migration(self._params):
-                print("ClusterHudDisplayMode migrated into ClusterHudScreenMode", flush=True)
+            # One-time: fold the old screen/display modes into the unified display mode.
+            if apply_display_mode_unification(self._params):
+                print("ClusterHudDisplayMode unified (-1..10)", flush=True)
         except Exception:
             pass
 
@@ -596,8 +596,8 @@ class ClusterHudOutputGateParamReader:
         if gate is None:
             gate = self.__dict__["_screen_gate"] = ScreenGate()
         try:
-            # Screen mode is the only layout selector here: mode 10 is layout 3.
-            # ScreenGate still speaks Hyuk's display-mode numbering (LAYOUT3), so translate.
+            # Display mode is the only layout selector here: mode 10 is layout 3.
+            # ScreenGate still speaks Hyuk's old display-mode numbering (LAYOUT3), so translate.
             screen_mode = normalize_cluster_screen_mode(self._params.get_int(CLUSTER_SCREEN_MODE_PARAM))
             layout = SCREEN_LAYOUT3 if screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3 else 0
             return gate.allowed(self._params, layout, onroad)

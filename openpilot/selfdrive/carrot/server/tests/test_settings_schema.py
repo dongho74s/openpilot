@@ -562,7 +562,7 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
     "Driving left / info right",
     "Info left / driving right",
   ]
-  screen_mode = by_name["ClusterHudScreenMode"]
+  screen_mode = by_name["ClusterHudDisplayMode"]
   assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (-1, 10, 0)
   assert screen_mode["descr"].startswith("-1: 3D 전체화면\n0: 기본(내비/주행 리포트)")
   assert screen_mode["edescr"].startswith("-1: 3D fullscreen\n0: Default (navigation/driving report)")
@@ -584,7 +584,6 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
     "ClusterHudDisplayMode",
     "ClusterScreenPreview",
     "ClusterHudEncoder",
-    "ClusterHudScreenMode",
     "ClusterHudPanelLayout",
     "ClusterHudCameraViewMode",
     "ClusterHudFps",
@@ -599,9 +598,10 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   assert '{"ClusterHudBrightness", {PERSISTENT, INT, "0"}}' in params_keys
   assert '{"ClusterHudOrientation", {PERSISTENT, INT, "0"}}' in params_keys
   assert '{"ClusterHudPanelLayout", {PERSISTENT, INT, "0"}}' in params_keys
-  assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "1"}}' in params_keys
+  assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "0"}}' in params_keys
+  assert "ClusterHudScreenMode" not in by_name  # unified into the display mode
   display_mode = by_name["ClusterHudDisplayMode"]
-  assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (0, 6, 1, "select")
+  assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (-1, 10, 0, "select")
   preview = by_name["ClusterScreenPreview"]
   assert (preview["min"], preview["max"], preview["default"], preview["control"]) == (0, 3, 0, "select")
   assert preview["options"]["ko"] == ["끄기", "환영", "주행 요약", "주차"]

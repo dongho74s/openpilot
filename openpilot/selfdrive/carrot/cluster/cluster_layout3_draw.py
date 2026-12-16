@@ -1,4 +1,4 @@
-"""Raylib drawing for HUD layout 3 (ClusterHudDisplayMode 3), mixed into ClusterUiRenderer next to layout 2.
+"""Raylib drawing for HUD layout 3 (ClusterHudDisplayMode 10), mixed into ClusterUiRenderer next to layout 2.
 
 What to show and where lives in cluster_layout3.py; this file turns it into raylib calls. Gradients are quads with
 per-vertex colours on a grid of the design's gradient stops, emitted through layout 2's culling-safe triangles.

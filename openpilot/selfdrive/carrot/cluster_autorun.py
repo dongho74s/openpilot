@@ -115,13 +115,13 @@ def _read_is_onroad(params: Params) -> bool:
 
 
 def _migrate_legacy_display_mode(params: Params) -> None:
-    """One-time: fold the retired ClusterHudDisplayMode into screen mode / ClusterHud."""
+    """One-time: fold the old screen/display modes into the unified display mode."""
     try:
         _ensure_cluster_paths()
-        from cluster_config import apply_legacy_display_mode_migration
+        from cluster_config import apply_display_mode_unification
 
-        if apply_legacy_display_mode_migration(params):
-            print("[cluster_autorun] ClusterHudDisplayMode migrated into ClusterHudScreenMode", flush=True)
+        if apply_display_mode_unification(params):
+            print("[cluster_autorun] ClusterHudDisplayMode unified (-1..10)", flush=True)
     except Exception as exc:
         print(f"[cluster_autorun] display mode migration skipped: {exc}", flush=True)
 
@@ -138,8 +138,8 @@ def _screens_allowed(params: Params, onroad: bool) -> bool:
         from cluster_screens import LAYOUT3, ScreenGate
         if _SCREEN_GATE is None:
             _SCREEN_GATE = ScreenGate()
-        # Screen mode is the only layout selector here: mode 10 is layout 3, which
-        # ScreenGate expects in Hyuk's display-mode numbering (LAYOUT3).
+        # Display mode is the only layout selector here: mode 10 is layout 3, which
+        # ScreenGate expects in Hyuk's old display-mode numbering (LAYOUT3).
         screen_mode = normalize_cluster_screen_mode(params.get_int(CLUSTER_SCREEN_MODE_PARAM))
         layout = LAYOUT3 if screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3 else 0
         return _SCREEN_GATE.allowed(params, layout, onroad)
