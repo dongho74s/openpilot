@@ -54,13 +54,19 @@ class FakeBus:
         gate.wait(5)   # a slow connection attempt
       self.world.connected.add(path)
     elif method == 'Disconnect':
+      self.world.trace.append(('disconnect', None))
       time.sleep(self.world.slow_cleanup)
       self.world.connected.discard(path)
       self.world.disconnects.append(path)
     elif method == 'WriteValue':
       value, options = body
-      if self.world.slow_write and bytes(value) == OFF and self.world.slow_write.is_set():
-        time.sleep(1.1)   # BlueZ slow to take the write
+      if self.world.slow_write:
+        delay = self.world.slow_write(bytes(value))   # BlueZ slow to answer the write
+        if timeout is not None and delay > timeout:
+          time.sleep(timeout)
+          raise TimeoutError('WriteValue')   # as jeepney does
+        time.sleep(delay)
+      self.world.trace.append(('write', bytes(value)))
       self.world.writes.append((bytes(value), options['type'][1]))
       for note in self.world.reply(bytes(value)):
         self.queue.put((NOTIFY, GATT_CHAR, {'Value': note}))
@@ -92,7 +98,7 @@ def world(**changes):
             'flags': ('read', 'write-without-response', 'write'), 'connected': set(), 'calls': [], 'writes': [],
             'buses': [], 'closed': 0, 'logs': [], 'reply': lambda value: [] if value == ACK else [ACK],
             'lookalike': False, 'resolves': True, 'drop_after_off': False, 'disconnects': [], 'connects': [],
-            'gate': None, 'slow_cleanup': 0.0, 'timeouts': [], 'slow_write': None}
+            'gate': None, 'slow_cleanup': 0.0, 'timeouts': [], 'slow_write': None, 'trace': []}
   values.update(changes)
   return NS(**values)
 
@@ -540,7 +546,7 @@ def test_a_system_stop_cuts_a_reply_wait_already_running(make, monkeypatch):
 
 def test_a_system_stop_disconnects_even_while_a_write_hangs(make):
   slow = threading.Event()
-  w = world(slow_write=slow)
+  w = world(slow_write=lambda value: 1.1 if value == OFF and slow.is_set() else 0)
   direct = make(w)
   direct.start()
   assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
@@ -550,6 +556,40 @@ def test_a_system_stop_disconnects_even_while_a_write_hangs(make):
   took = time.monotonic() - started
   assert took < ambient_direct.HURRY_S + 0.15 and 'Disconnect' in w.calls, 'the bridge thread sends it itself'
   assert w.disconnects and [t for m, t in w.timeouts if m == 'WriteValue'][-1] < ambient_direct.HURRY_S
+
+
+def test_a_system_stop_still_turns_it_off_when_an_earlier_write_hangs(make, monkeypatch):
+  monkeypatch.setattr(ambient_direct, 'REPLY_WAIT_S', 5.0)
+  slow = threading.Event()
+  w = world(slow_write=lambda value: 0.55 if value not in (OFF, ACK) and slow.is_set() else 0)
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  slow.set()
+  calls = w.calls.count('WriteValue')
+  direct.update(DRIVE, dark=False, camera_limit=0)
+  assert wait_for(lambda: w.calls.count('WriteValue') > calls)   # a frame's write is stuck in BlueZ
+  mark = len(w.trace)
+  direct.close(hurry=True)
+  after = w.trace[mark:]
+  assert ('disconnect', None) in after and ('write', OFF) in after
+  assert after.index(('write', OFF)) < after.index(('disconnect', None)), 'dark first, then let go'
+
+
+def test_a_late_ff_for_a_cut_wait_does_not_answer_the_off(make, monkeypatch):
+  monkeypatch.setattr(ambient_direct, 'REPLY_WAIT_S', 5.0)
+  quiet = threading.Event()
+  # the module stays silent, then one FF arrives right after the OFF: the answer to the earlier frame, not the OFF
+  w = world(reply=lambda value: ([] if value == ACK or (quiet.is_set() and value != OFF) else [ACK]))
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  quiet.set()
+  count = len(w.writes)
+  direct.update(DRIVE, dark=False, camera_limit=0)
+  assert wait_for(lambda: len(w.writes) > count)
+  direct.close(hurry=True)
+  assert direct.status()['shutdownOff'] == 'unconfirmed'
 
 
 def test_a_system_stop_sends_the_off_before_anything_queued(make):

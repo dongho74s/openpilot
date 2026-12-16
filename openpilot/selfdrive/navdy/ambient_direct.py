@@ -337,6 +337,7 @@ class AmbientDirect:
     self.candidate = None             # address of a module picked by name, until it answers
     self.shutdown_off = None          # 'confirmed' or 'unconfirmed' once close() asked for the final OFF (v156)
     self.hurry_by = None              # a system stop: the OFF and the Disconnect are done by then (HURRY_S)
+    self.off_written = False          # the closing OFF went out (the worker's write returned)
     self.failed = {}                  # address -> when a module picked by name last failed before answering
     self.camera = CameraBrightness()
     self.brightness_source = None     # 'camera', 'car' or 'sun': where zone 1's automatic brightness came from
@@ -414,9 +415,15 @@ class AmbientDirect:
     self.thread.join(timeout=min(wait, max(0., hurry_by - self.monotonic()) + 0.05))
 
   def _disconnect_now(self, hurry_by):
+    """From the closing thread: the OFF too unless the worker got it out, then the Disconnect."""
     session = self.session
     if session is None:
       return
+    if not self.off_written:
+      try:
+        session.write(OFF, timeout=max(0.05, hurry_by - HURRY_DISCONNECT_S / 2 - self.monotonic()))
+      except Exception:
+        pass
     try:
       session.bus.call(session.device, DEVICE, 'Disconnect', timeout=max(0.05, hurry_by - self.monotonic()))
     except Exception:
@@ -655,6 +662,7 @@ class AmbientDirect:
     missed = 0
     miss_until = 0.
     last_reply = self.replies
+    owed = 0   # a system stop cut these waits short: their bare FF may still come, and must not answer the OFF
     while not self.stop_event.is_set():
       if self.monotonic() >= health_at and not self.closing:
         # Lost disconnect signals must not leave an idle worker stuck in "connected".
@@ -678,6 +686,8 @@ class AmbientDirect:
         self._handle(session, session.receive(TICK_S), None)
         continue
       session.write(packet, timeout=self._call_timeout())
+      if packet == OFF and closing:
+        self.off_written = True
       with self.lock:
         self.writes += 1
       if packet == ACK:
@@ -693,7 +703,12 @@ class AmbientDirect:
         if remaining <= 0:
           break
         # in short steps: a system stop arriving during this wait shortens it
-        answered = self._handle(session, session.receive(min(remaining, TICK_S)), packet)
+        value = session.receive(min(remaining, TICK_S))
+        answered = self._handle(session, value, packet)
+        if answered and owed and value == ACK:
+          owed, answered = owed - 1, False
+      if not answered and packet != OFF and self.hurry_by is not None:
+        owed += 1
       if self.replies != last_reply:
         last_reply, missed = self.replies, 0
       elif not answered:
