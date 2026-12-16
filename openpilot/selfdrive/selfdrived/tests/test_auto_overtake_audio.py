@@ -34,7 +34,8 @@ def load_method():
   method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'update_auto_overtake_events')
   wrapper = ast.parse('def check(self, CS): pass')
   wrapper.body[0].body = method.body
-  ns = {'log': log, 'EventName': EventName, 'LaneChangeState': log.LaneChangeState}
+  ns = {'log': log, 'EventName': EventName, 'LaneChangeState': log.LaneChangeState,
+        'ATC_FORK_VOICE_DIST_M': 350}
   exec(compile(ast.fix_missing_locations(wrapper), '<auto overtake audio>', 'exec'), ns)
   return ns['check']
 
@@ -56,23 +57,28 @@ def load_atc_block():
 class FakeSM(dict):
   def __init__(self):
     super().__init__(
-      modelV2=SimpleNamespace(meta=SimpleNamespace(desire=log.Desire.none, laneChangeState=log.LaneChangeState.off)),
-      carrotMan=SimpleNamespace(atcType='none'),
+      modelV2=SimpleNamespace(meta=SimpleNamespace(desire=log.Desire.none, laneChangeState=log.LaneChangeState.off,
+                                                   laneChangeAutoRequest=False)),
+      carrotMan=SimpleNamespace(atcType='none', xDistToTurn=1000),
     )
     self.alive = {'modelV2': True, 'carrotMan': True}
 
 
 def drive():
   return SimpleNamespace(sm=FakeSM(), events=set(), _desire_prev=log.Desire.none,
-                         _lc_state_prev=log.LaneChangeState.off, _lc_announced=False)
+                         _lc_state_prev=log.LaneChangeState.off, _lc_announced=False,
+                         _atc_voice_announced=False, _atc_voice_pending=False,
+                         _atc_voice_side='', _atc_voice_dist_prev=None)
 
 
 def step(state, desire, *, left_blinker=False, right_blinker=False, atc_type='none', model_alive=True,
-         lc_state=log.LaneChangeState.off):
+         lc_state=log.LaneChangeState.off, auto_request=False, atc_dist=1000):
   """Feed one frame; returns True if the voice event rang."""
   state.sm['modelV2'].meta.desire = desire
   state.sm['modelV2'].meta.laneChangeState = lc_state
   state.sm['carrotMan'].atcType = atc_type
+  state.sm['carrotMan'].xDistToTurn = atc_dist
+  state.sm['modelV2'].meta.laneChangeAutoRequest = auto_request
   state.sm.alive['modelV2'] = model_alive
   cs = SimpleNamespace(leftBlinker=left_blinker, rightBlinker=right_blinker)
   state.events.clear()
@@ -200,3 +206,61 @@ def test_lever_prepare_silent():
                   lc_state=log.LaneChangeState.preLaneChange)
   assert not step(state, log.Desire.laneChangeLeft, left_blinker=True,
                   lc_state=log.LaneChangeState.laneChangeStarting)
+
+
+def test_auto_request_rings_even_with_blinker_lit():
+  state = drive()
+  # Automatic change (ATC/auto-overtake) with the stalk blinker already
+  # on: the voice rings at prepare entry (2026-12-16 route 1ad: two
+  # automatic changes were silenced by the blinker alone).
+  assert step(state, log.Desire.none, left_blinker=True, auto_request=True,
+              lc_state=log.LaneChangeState.preLaneChange)
+  assert not step(state, log.Desire.laneChangeLeft, left_blinker=True, auto_request=True,
+                  lc_state=log.LaneChangeState.laneChangeStarting)
+  assert not step(state, log.Desire.none, lc_state=log.LaneChangeState.off)
+  # Desire-flip fallback with blinker + automatic request rings too.
+  assert step(state, log.Desire.laneChangeRight, right_blinker=True, auto_request=True)
+  assert not step(state, log.Desire.none, lc_state=log.LaneChangeState.off)
+  # Pure manual lever change (blinker, no automatic request): silent.
+  assert not step(state, log.Desire.none, left_blinker=True,
+                  lc_state=log.LaneChangeState.preLaneChange)
+  assert not step(state, log.Desire.laneChangeLeft, left_blinker=True,
+                  lc_state=log.LaneChangeState.laneChangeStarting)
+
+
+def test_atc_fork_prepare_rings_early_once():
+  state = drive()
+  # Fork prepare far away: no ring yet ("prepare" alone is >25 s out).
+  assert not step(state, log.Desire.none, atc_type='fork left prepare', atc_dist=800)
+  # Within the voice distance: rings at the prepare stage, once.
+  assert step(state, log.Desire.none, atc_type='fork left prepare', atc_dist=215)
+  assert not step(state, log.Desire.none, atc_type='fork left', atc_dist=180)
+  # Canceled and re-entered at the turn point: no second ring, and the
+  # preLaneChange/desire announcement it covered is suppressed.
+  assert not step(state, log.Desire.none, atc_type='fork left canceled', atc_dist=60)
+  assert not step(state, log.Desire.none, atc_type='fork left', atc_dist=0,
+                  lc_state=log.LaneChangeState.preLaneChange)
+  assert not step(state, log.Desire.laneChangeLeft, atc_type='fork left', atc_dist=0,
+                  lc_state=log.LaneChangeState.laneChangeStarting)
+  assert not step(state, log.Desire.none, atc_type='fork left', atc_dist=0,
+                  lc_state=log.LaneChangeState.off)
+  # A second lane change for the same fork announces normally.
+  assert step(state, log.Desire.none, atc_type='fork left', atc_dist=0,
+              lc_state=log.LaneChangeState.preLaneChange)
+  assert not step(state, log.Desire.none, atc_type='none', atc_dist=0,
+                  lc_state=log.LaneChangeState.off)
+  # Maneuver ended: the next fork prepare rings again.
+  assert step(state, log.Desire.none, atc_type='fork right prepare', atc_dist=300)
+
+
+def test_atc_fork_voice_rearms_on_new_guidance_and_direction_flip():
+  state = drive()
+  assert step(state, log.Desire.none, atc_type='fork left prepare', atc_dist=300)
+  # Distance jumps up: a new guidance, ring again when it comes in range.
+  assert not step(state, log.Desire.none, atc_type='fork left prepare', atc_dist=900)
+  assert step(state, log.Desire.none, atc_type='fork left prepare', atc_dist=320)
+  # Direction flip is a different maneuver.
+  assert step(state, log.Desire.none, atc_type='fork right prepare', atc_dist=300)
+  # Turn/straight prepare never rings the lane-change voice.
+  assert not step(state, log.Desire.none, atc_type='turn left prepare', atc_dist=200)
+  assert not step(state, log.Desire.none, atc_type='straight prepare', atc_dist=200)

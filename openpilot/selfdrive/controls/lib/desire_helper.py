@@ -242,6 +242,10 @@ class DesireHelper:
     self.crossing = LaneCrossing()
     self.blinker_hold_direction = LaneChangeDirection.none  # modelV2.meta.laneChangeBlinkerHold
     self.lever_turn = False  # modelV2.meta.leverTurn: the turn desire comes from a latched lever
+    # modelV2.meta.laneChangeAutoRequest: an automatic request (ATC,
+    # auto-overtake/return, remote, web button) is asking for a lane
+    # change this frame, as opposed to the driver's lever alone.
+    self.lane_change_auto_request = False
 
     # keep pulse
     self.keep_pulse_timer = 0.0
@@ -1573,6 +1577,14 @@ class DesireHelper:
           web_st = BLINKER_NONE
       if nudge:
         desire_enabled, blinker_state = True, nudge
+
+    # Automatic-request flag for the lane-change voice (selfdrived):
+    # atc_enabled covers ATC, auto-overtake/return and remote requests
+    # (all funnel through _update_atc_blinker) plus the confirmed web
+    # button. The driver's lever and a pass nudge never set it, so a
+    # purely manual change stays silent even though the stalk blinker
+    # is lit; an automatic change announces even when it is.
+    self.lane_change_auto_request = bool(atc_enabled and atc_st in (BLINKER_LEFT, BLINKER_RIGHT))
 
     # 선택된 side (FSM은 이 side만 참고)
     side = self._get_selected_side(blinker_state) if blinker_state in (BLINKER_LEFT, BLINKER_RIGHT) else None

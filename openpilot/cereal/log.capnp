@@ -1141,6 +1141,7 @@ struct ModelDataV2 {
     passNudgeAccepted @31 :UInt64; # matching advisory after a new driver nudge or BCM signal takeover
     passNudgeCancelled @32 :UInt64; # retire the advisory, including its warning
     laneChangeBsmAbort @29 :LaneChangeDirection;  # carrot: the side desire_helper turned a lane change back from for its blind-spot signal (LaneChangeBsmAbort), for 3 s or until a new lane change or turn; none otherwise
+    laneChangeAutoRequest @33 :Bool;  # carrot: an automatic lane-change request is active (ATC, auto-overtake/return, remote or web button), as opposed to the driver's lever alone; selfdrived uses it to announce automatic changes even when the stalk blinker is lit
 
     deprecated :group {
       brakeDisengageProb @2 :Float32;

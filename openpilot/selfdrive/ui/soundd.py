@@ -340,6 +340,19 @@ class Soundd:
       count_down = sm['carrotMan'].leftSec
       if self.carrot_count_down != count_down:
         self.carrot_count_down = count_down
+        # Voice protection (2026-12-16): a countdown beep must not cut
+        # a spoken alert mid-sentence. The voice event itself is only
+        # held ~0.2 s while the wav runs ~1.5 s, so a leftSec change in
+        # that window used to switch the channel to the beep and the
+        # voice never resumed. The beep is discarded, not deferred:
+        # carrot_count_down already advanced above, so the next number
+        # plays on schedule once the voice has finished. A new voice
+        # or safety alert still interrupts immediately (it arrives as
+        # new_alert != none and never reaches this branch).
+        if self.current_alert in VOICE_ALERTS and \
+           self.current_alert in self.loaded_sounds and \
+           self.current_sound_frame < len(self.loaded_sounds[self.current_alert]):
+          return AudibleAlert.none, False
         if count_down == 0:
           return AudibleAlert.longDisengaged, True
         elif 0 < count_down <= 10:

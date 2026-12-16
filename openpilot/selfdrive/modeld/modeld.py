@@ -930,6 +930,7 @@ def main(demo=False):
         DH.pass_nudge.write_meta(modelv2_send.modelV2.meta)
       modelv2_send.modelV2.meta.leverTurn = DH.lever_turn
       modelv2_send.modelV2.meta.laneChangeBsmAbort = DH.bsm_abort_alert
+      modelv2_send.modelV2.meta.laneChangeAutoRequest = DH.lane_change_auto_request
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction
 

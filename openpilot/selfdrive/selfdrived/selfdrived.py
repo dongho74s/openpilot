@@ -74,6 +74,17 @@ SPEED_CAMERA_VOICE_M = 500
 # announcement is informational and the latch keeps it to once per bump.
 SPEED_BUMP_VOICE_M = 150
 
+# ATC fork lane-change voice: announce "차선변경 합니다" once the fork
+# maneuver is within this distance (m), while it is still in its
+# "fork left/right prepare" stage (or just turned active/canceled),
+# instead of waiting for preLaneChange. On 2026-12-16 (route 1ad) the
+# ATC prepare was canceled and only re-entered at the turn point, so
+# the preLaneChange-tied voice landed after the countdown ticks had
+# finished and felt late. 350 m covers the prepare entry seen there
+# (215 m) without announcing a fork that is still kilometres away:
+# "prepare" alone only means more than ATC_TRIGGER_TIME_S (25 s) out.
+ATC_FORK_VOICE_DIST_M = 350
+
 
 class SelfdriveD:
   def __init__(self, CP=None):
@@ -192,6 +203,16 @@ class SelfdriveD:
     self._desire_prev = log.Desire.none
     self._lc_state_prev = LaneChangeState.off
     self._lc_announced = False
+    # ATC fork early voice latch (see update_auto_overtake_events):
+    # _atc_voice_announced keeps one announcement per fork maneuver
+    # (a cancel/re-enter of the same maneuver does not re-ring);
+    # _atc_voice_pending suppresses the first preLaneChange/desire
+    # announcement that the early ring already covered, so a second
+    # lane change for the same fork still announces normally.
+    self._atc_voice_announced = False
+    self._atc_voice_pending = False
+    self._atc_voice_side = ""
+    self._atc_voice_dist_prev = None
     # Speed-camera voice latch: True once "앞에 카메라 있어요" has rung for
     # the camera ahead; cleared when the target clears so the next camera
     # announces again. See _update_speed_camera_voice().
@@ -429,11 +450,12 @@ class SelfdriveD:
       atc_type = self.sm['carrotMan'].atcType
       if atc_type != self.atc_type_last:
         # fork left/right -> turn left/right: ring the turn chime. The
-        # lane-change voice is not announced here anymore: it rings in
-        # update_auto_overtake_events on the desire flip, which also covers
-        # ATC changes, so a prepare -> fork transition must not announce
-        # twice. (The turn chime still only rings for a plain fork -> turn
-        # switch, not out of a "prepare" state, same as before.)
+        # lane-change voice is not announced here: update_auto_overtake_events
+        # rings it (early, at the ATC fork prepare stage within
+        # ATC_FORK_VOICE_DIST_M, else at preLaneChange/desire flip), so a
+        # prepare -> fork transition must not announce twice. (The turn
+        # chime still only rings for a plain fork -> turn switch, not out
+        # of a "prepare" state, same as before.)
         if "turn" in atc_type and "turn" not in self.atc_type_last and \
            "prepare" not in atc_type and "prepare" not in self.atc_type_last:
           self.events.add(EventName.audioTurn)
@@ -905,14 +927,26 @@ class SelfdriveD:
     soundd plays the voice once per alert activation.
 
     Every automatic change rings, whether it comes from auto-overtake or
-    from an ATC navigation maneuver (turn, fork, or a lane disappearing):
-    the navigation only decides that a change is needed, the desire flip
-    is the change actually starting. The old fork-transition announcement
-    in update_events was removed because this covers ATC changes too —
-    keeping both would double-announce one lane change.
+    from an ATC navigation maneuver (turn, fork, or a lane disappearing).
 
-    Only the driver's own lever change is excluded: openpilot never drives
-    the physical blinker, so a lit stalk blinker means the driver.
+    Only the driver's own lever change is excluded. A lit stalk blinker
+    alone no longer proves that: on 2026-12-16 two automatic changes
+    were silenced because the left blinker was already on at prepare
+    entry. DesireHelper now publishes laneChangeAutoRequest (ATC,
+    auto-overtake/return, remote or web request active), and an
+    automatic request rings even with the blinker lit; a purely manual
+    lever change (blinker, no automatic request) stays silent.
+
+    An ATC fork maneuver rings earlier still: once it is within
+    ATC_FORK_VOICE_DIST_M in its "fork left/right prepare" stage (or
+    just turned active/canceled), before preLaneChange. The prepare
+    can be canceled and only re-enter at the turn point (route 1ad,
+    2026-12-16), which made the preLaneChange-tied voice land late.
+    One ring per maneuver: a cancel/re-enter does not re-ring, the
+    first preLaneChange/desire announcement it covered is suppressed,
+    and a second lane change for the same fork announces normally.
+    The latch clears when the maneuver ends (atcType leaves the fork
+    family), flips direction, or a new guidance jumps the distance up.
 
     The return (right, back to the original lane) rings too: it is also
     an automatic lane change the driver did not initiate. That bounds
@@ -924,24 +958,65 @@ class SelfdriveD:
     meta = self.sm['modelV2'].meta
     desire = meta.desire
     lc_state = meta.laneChangeState
-    # Driver's own lever change: the physical stalk blinker is on.
+    # Driver's own lever change: stalk blinker lit and no automatic
+    # request behind the change.
     driver_blinker = bool(CS.leftBlinker or CS.rightBlinker)
+    auto_request = bool(getattr(meta, 'laneChangeAutoRequest', False))
+    driver_only = driver_blinker and not auto_request
+
+    # ATC fork early announcement (see docstring).
+    if self.sm.alive['carrotMan']:
+      atc_type = self.sm['carrotMan'].atcType
+      atc_dist = getattr(self.sm['carrotMan'], 'xDistToTurn', 0)
+      fork_side = ""
+      if atc_type in ("fork left", "fork left prepare", "fork left canceled"):
+        fork_side = "left"
+      elif atc_type in ("fork right", "fork right prepare", "fork right canceled"):
+        fork_side = "right"
+      if not fork_side:
+        self._atc_voice_announced = False
+        self._atc_voice_pending = False
+        self._atc_voice_side = ""
+        self._atc_voice_dist_prev = None
+      else:
+        if fork_side != self._atc_voice_side:
+          self._atc_voice_announced = False
+          self._atc_voice_pending = False
+          self._atc_voice_side = fork_side
+        elif self._atc_voice_dist_prev is not None and \
+             atc_dist - self._atc_voice_dist_prev > 150:
+          # Distance jumped up: a new guidance/maneuver, re-arm.
+          self._atc_voice_announced = False
+          self._atc_voice_pending = False
+        self._atc_voice_dist_prev = atc_dist
+        if not self._atc_voice_announced and 0 <= atc_dist <= ATC_FORK_VOICE_DIST_M:
+          self.events.add(EventName.audioLaneChange)
+          self._atc_voice_announced = True
+          self._atc_voice_pending = True
+
     # Announce at the prepare stage (preLaneChange entry, blinker phase)
     # so the voice lands before the car starts moving sideways, not as
     # it does. A prepare that gets cancelled has already rung; that is
-    # the accepted trade for the earlier warning.
+    # the accepted trade for the earlier warning. If the ATC fork ring
+    # already covered this change, consume it instead of ringing twice.
     if lc_state == LaneChangeState.preLaneChange and \
        self._lc_state_prev != LaneChangeState.preLaneChange and \
-       not self._lc_announced and not driver_blinker:
-      self.events.add(EventName.audioLaneChange)
+       not self._lc_announced and not driver_only:
+      if self._atc_voice_pending:
+        self._atc_voice_pending = False
+      else:
+        self.events.add(EventName.audioLaneChange)
       self._lc_announced = True
     # Fallback: a change that reaches starting without a prepare entry
     # (or whose prepare entry was the driver's) still rings on the
     # desire flip, exactly as before.
     if desire in (log.Desire.laneChangeLeft, log.Desire.laneChangeRight) and \
        desire != self._desire_prev and not self._lc_announced:
-      if not driver_blinker:
-        self.events.add(EventName.audioLaneChange)
+      if not driver_only:
+        if self._atc_voice_pending:
+          self._atc_voice_pending = False
+        else:
+          self.events.add(EventName.audioLaneChange)
         self._lc_announced = True
     if lc_state == LaneChangeState.off and \
        desire not in (log.Desire.laneChangeLeft, log.Desire.laneChangeRight):

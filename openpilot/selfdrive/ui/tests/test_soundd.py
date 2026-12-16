@@ -171,6 +171,55 @@ class TestSoundd:
       alert=AudibleAlert.promptDistracted, alert_type='driverDistracted2/permanent'))
     assert soundd.current_alert == AudibleAlert.none
 
+  def test_countdown_beep_does_not_cut_voice(self):
+    soundd = Soundd.__new__(Soundd)
+    soundd.carrot_count_down = 100
+    soundd.current_alert = AudibleAlert.laneChange
+    soundd.current_alert_type = 'audioLaneChange/warning'
+    soundd.current_sound_frame = 0
+    soundd.current_volume = 0.1
+    soundd.soundVolumeAdjust = 1.0
+    soundd.loaded_sounds = {
+      AudibleAlert.laneChange: np.ones(48000, dtype=np.float32),
+      AudibleAlert.audio5: np.ones(4, dtype=np.float32),
+      AudibleAlert.audio4: np.ones(4, dtype=np.float32),
+    }
+    # A leftSec change while the voice wav is still playing is
+    # discarded (not deferred): the voice keeps the channel and the
+    # tracker advances so the same number never plays late.
+    soundd.current_sound_frame = 1000
+    soundd.get_audible_alert(_SoundSubMaster(5))
+    assert soundd.carrot_count_down == 5
+    assert soundd.current_alert == AudibleAlert.laneChange
+    assert soundd.current_sound_frame == 1000
+    # Once the voice has finished, the next countdown number plays.
+    soundd.current_sound_frame = 48000
+    soundd.get_audible_alert(_SoundSubMaster(4))
+    assert soundd.current_alert == AudibleAlert.audio4
+    assert soundd.current_alert_type == "carrotCountdown"
+
+  def test_voice_alert_still_interrupts_countdown_and_voice(self):
+    soundd = Soundd.__new__(Soundd)
+    soundd.carrot_count_down = 5
+    soundd.current_alert = AudibleAlert.audio5
+    soundd.current_alert_type = "carrotCountdown"
+    soundd.current_sound_frame = 0
+    soundd.loaded_sounds = {
+      AudibleAlert.audio5: np.ones(4, dtype=np.float32),
+      AudibleAlert.laneChange: np.ones(4, dtype=np.float32),
+      AudibleAlert.stopStop: np.ones(4, dtype=np.float32),
+    }
+    # Voice arriving over a countdown beep switches immediately.
+    soundd.get_audible_alert(_SoundSubMaster(
+      5, selfdrive_updated=True,
+      alert=AudibleAlert.laneChange, alert_type='audioLaneChange/warning'))
+    assert soundd.current_alert == AudibleAlert.laneChange
+    # A new voice/safety alert still interrupts a playing voice.
+    soundd.get_audible_alert(_SoundSubMaster(
+      5, selfdrive_updated=True,
+      alert=AudibleAlert.stopStop, alert_type='audioStopStop/warning'))
+    assert soundd.current_alert == AudibleAlert.stopStop
+
   def test_speed_bump_voice_passes_voice_only_filter(self):
     # "방지턱 조심" (AudibleAlert.stopping) stays a spoken alert, so the
     # voice-only filter lets it through alongside the countdown beeps.
