@@ -175,43 +175,29 @@ class GenericModelRuntime:
     self.transforms = input_view(self.device_buffer, (2, 3, 3), dtypes.float32)
     self.frames = input_view(self.device_buffer, (2, self.frame_size), dtypes.uint8, self.frames_offset)
 
+  # Rollback after one invalid output (egpu_output_recovery) needs no copy of the
+  # state. The pairs are double-buffered, so the state a call read is still intact
+  # in the other buffer of each pair until the following call writes over it.
+  # Saving a separate backup after every good frame cost about 5.5 ms of the 50 ms
+  # frame (a captured copy plus a synchronize over USB) on a comma four's eGPU and
+  # pushed the modeld loop past 50 ms, which dropped camera frames.
   def init_recovery_state(self):
-    from tinygrad import Tensor, TinyJit, Device
-    # Separate allocations from both buffers of each state pair.
-    self.recovery_state = {
-      name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize()
-      for name, (shape, dtype, device) in self.specs.items() if name in self.state_pairs
-    }
-    # Capture the copies once. Buffer.copy_from dispatches each copy through
-    # Python on every frame; on USB AMD this adds substantial host overhead.
-    # The states are explicit jit inputs, so each call copies from whichever
-    # buffer of the pair is current after advance_state().
-    backups = tuple(self.recovery_state.values())
-
-    @TinyJit
-    def save(*states):
-      Tensor.realize(*(backup.assign(state) for backup, state in zip(backups, states, strict=True)))
-
-    self._save_recovery_state = save
-    states = tuple(self.queues[name] for name in self.recovery_state)
-    # Compile/capture during initialization, never during a live frame.
-    for _ in range(3):
-      save(*states)
-    Device[self.device].synchronize()
+    self._runs_since_save = None
 
   def save_recovery_state(self):
-    from tinygrad import Device
-    started, cpu_started = time.monotonic(), time.thread_time()
-    self._save_recovery_state(*(self.queues[name] for name in self.recovery_state))
-    Device[self.device].synchronize()
-    self.last_timings = getattr(self, 'last_timings', {})
-    self.last_timings.update(state_checkpoint_ms=(time.monotonic() - started) * 1000,
-                             state_checkpoint_cpu_ms=(time.thread_time() - cpu_started) * 1000)
+    # The output just validated, so the state this call produced is good: the
+    # rollback point for the next call.
+    self._runs_since_save = 0
 
   def advance_state(self):
     # The state this call produced is what the next call reads; the buffer it
     # read becomes the next call's output. Python references only: the device
     # queue keeps the order, so in-flight work still sees the right buffers.
+    self._swap_state()
+    if getattr(self, '_runs_since_save', None) is not None:
+      self._runs_since_save += 1
+
+  def _swap_state(self):
     for name, next_name in self.state_pairs.items():
       self.queues[name], self.outputs[next_name] = self.outputs[next_name], self.queues[name]
 
@@ -226,14 +212,18 @@ class GenericModelRuntime:
     Device[self.device].synchronize()
 
   def restore_recovery_state(self):
-    from tinygrad import Device
+    # Only exactly one call after the last good one: that call read the saved
+    # state and wrote its own into the other buffer, which advance_state() then
+    # made current. Swapping back makes the saved state current again; the
+    # rejected state becomes the next output and is overwritten.
+    if getattr(self, '_runs_since_save', None) != 1:
+      raise ValueError('no eGPU recovery state for this call')
     # Download/check only on failure. Never restore non-finite hidden state.
-    for backup in self.recovery_state.values():
-      if not np.isfinite(backup.numpy()).all():
+    for next_name in self.state_pairs.values():
+      if not np.isfinite(self.outputs[next_name].numpy()).all():
         raise ValueError('invalid eGPU recovery state')
-    for name, backup in self.recovery_state.items():
-      self.queues[name]._buffer().copy_from(backup._buffer())
-    Device[self.device].synchronize()
+    self._swap_state()
+    self._runs_since_save = 0
 
   def run(self):
     progress = getattr(self, 'progress', lambda stage: None)
