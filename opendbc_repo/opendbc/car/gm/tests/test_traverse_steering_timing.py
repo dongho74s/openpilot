@@ -93,23 +93,25 @@ def test_bolt_cc_controller_sends_at_33hz_with_frogpilot_steps(runtime, monkeypa
 def test_custom_delta_ceilings_follow_the_command_rate():
   bolt_cc = CarControllerParams(NS(carFingerprint=CAR.CHEVROLET_BOLT_CC))
   equinox = CarControllerParams(NS(carFingerprint=CAR.CHEVROLET_EQUINOX))  # a 25 Hz car (the Bolt EUV was, until 2026-11-28)
-  assert (bolt_cc.STEER_STEP, bolt_cc.max_custom_steer_delta_up()) == (3, 12)
-  assert (equinox.STEER_STEP, equinox.max_custom_steer_delta_up()) == (4, 16)
+  # real-time limit 200 (128 until 2026-12-17, when these were 12 and 16)
+  assert (bolt_cc.STEER_STEP, bolt_cc.max_custom_steer_delta_up()) == (3, 20)
+  assert (equinox.STEER_STEP, equinox.max_custom_steer_delta_up()) == (4, 20)
   # the validated defaults are below the ceilings
   for p in (bolt_cc, equinox):
     assert p.STEER_DELTA_UP <= p.max_custom_steer_delta_up() and p.STEER_DELTA_DOWN <= p.PANDA_MAX_RATE_DOWN
 
 
-def panda_gm_torque_violations(messages, rt_ts_start=0, limits=CarControllerParams):
+def panda_gm_torque_violations(messages, rt_ts_start=0, limits=CarControllerParams, rt_delta=None):
   """safety.h steer_torque_cmd_checks for GM with no driver torque: driver_limit_check, rt_rate_limit_check checked
   before the 250 ms reference reset, and a violation resetting the last torque, the reference and its time as the C
   code does. The panda's reference time starts at rt_ts_start (set_safety_hooks starts it at 0)."""
   violations, last, rt_last, rt_ts = [], 0, 0, rt_ts_start
+  rt_delta = limits.PANDA_MAX_RT_DELTA if rt_delta is None else rt_delta
   for ts_us, torque in messages:
     violation = not (min(last, 0) - limits.PANDA_MAX_RATE_UP <= torque <= max(last, 0) + limits.PANDA_MAX_RATE_UP)
     violation |= abs(torque) > 300
     last = torque
-    violation |= not (min(rt_last, 0) - limits.PANDA_MAX_RT_DELTA <= torque <= max(rt_last, 0) + limits.PANDA_MAX_RT_DELTA)
+    violation |= not (min(rt_last, 0) - rt_delta <= torque <= max(rt_last, 0) + rt_delta)
     if ts_us - rt_ts > limits.PANDA_RT_INTERVAL_MS * 1000:
       rt_last, rt_ts = torque, ts_us
     if violation:
@@ -201,9 +203,15 @@ def test_guard_band():
 
 
 def test_panda_check_emulation_matches_the_c_code_on_known_cases():
-  # 15 per command every 30 ms: nine rises (135) on one reference before the 250 ms reset
-  assert panda_gm_torque_violations([(i * 30_000, min(15 * i, 300)) for i in range(30)]) != []
+  # with the real-time limit at 128 (until 2026-12-17) 15 per command every 30 ms broke it: nine rises (135) on one
+  # reference before the 250 ms reset
+  assert panda_gm_torque_violations([(i * 30_000, min(15 * i, 300)) for i in range(30)], rt_delta=128) != []
   assert violations_at_any_phase([(i * 30_000, min(12 * i, 300)) for i in range(30)]) == {}
+  # at 200 the per-message rate (20) is the limit every 30 ms, at any reference phase; 21 breaks the rate
+  assert violations_at_any_phase([(i * 30_000, min(20 * i, 300)) for i in range(30)]) == {}
+  assert panda_gm_torque_violations([(i * 30_000, min(21 * i, 300)) for i in range(30)]) != []
+  # every 20 ms, 20 per command piles up 13 rises (260) on one reference: the real-time check still catches it
+  assert panda_gm_torque_violations([(i * 20_000, min(20 * i, 300)) for i in range(30)]) != []
   # a violation resets the last torque to 0 as in C: (0,0),(30000,21),(60000,22) both 21 and 22 are violations
   assert panda_gm_torque_violations([(0, 0), (30_000, 21), (60_000, 22)]) == [(30_000, 21), (60_000, 22)]
 
@@ -232,13 +240,14 @@ def boundary_commands(guard):
 
 def test_guard_keeps_a_reference_the_panda_still_holds_at_exactly_250_ms():
   from opendbc.car.gm.torque_rt_guard import PandaRtGuard
+  # the guard's window logic at the old limit 128 (the boundary scenario was written for it)
   messages = boundary_commands(PandaRtGuard(128, 250))
   assert messages[-2] == (1_290_000, 128) and messages[-1] == (1_320_000, 128)
-  assert panda_gm_torque_violations(messages, rt_ts_start=1_040_000 - 300_000) == []
+  assert panda_gm_torque_violations(messages, rt_ts_start=1_040_000 - 300_000, rt_delta=128) == []
   # a window of exactly 250 + 40 ms drops the 0 at 1290.0005 ms and lets the next command break the C check
   late = boundary_commands(PandaRtGuard(128, 250, margin_ms=40))
   assert late[-1][1] > 128
-  assert panda_gm_torque_violations(late, rt_ts_start=1_040_000 - 300_000) != []
+  assert panda_gm_torque_violations(late, rt_ts_start=1_040_000 - 300_000, rt_delta=128) != []
 
 
 def test_guard_starts_from_the_panda_initial_zero():

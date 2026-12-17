@@ -13,10 +13,10 @@ def test_traverse_joystick_ramps_are_the_panda_maximum(runtime):
   # the controller module is loaded through the runtime fixture, which stands in for openpilot's Params on a computer
   p = CarControllerParams(NS(carFingerprint=CAR.CHEVROLET_TRAVERSE))
   fast = runtime.controller.JoystickSteerRamp(p)
-  assert (fast.STEER_DELTA_UP, fast.STEER_DELTA_DOWN) == (12, 25)
+  assert (fast.STEER_DELTA_UP, fast.STEER_DELTA_DOWN) == (20, 25)  # (12, 25) before the 2026-12-17 real-time limit 200
   assert (fast.STEER_MAX, fast.STEER_STEP) == (p.STEER_MAX, p.STEER_STEP)
   assert (p.STEER_DELTA_UP, p.STEER_DELTA_DOWN) == (10, 15)  # the normal params are left alone
-  assert ramp_commands(fast, 300) * p.STEER_STEP * DT_CTRL == pytest.approx(0.75)
+  assert ramp_commands(fast, 300) * p.STEER_STEP * DT_CTRL == pytest.approx(0.45)
   assert ramp_commands(fast, 0, start=300) * p.STEER_STEP * DT_CTRL == pytest.approx(0.36)
 
 

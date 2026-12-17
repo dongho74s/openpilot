@@ -120,7 +120,7 @@ STOP_CREEP_MAX_PCT = 300  # StopCreepBrake 0-300 %, a wide range on purpose (use
 class JoystickSteerRamp:
   """CarControllerParams as the torque limiter sees them in joystick mode (the DJI RC 2 remote control): the
   fastest ramps the panda accepts. Rising torque is capped by the panda's 250 ms real-time check
-  (max_custom_steer_delta_up: 12 at the Traverse's 3-frame step), torque falling toward zero only by its
+  (max_custom_steer_delta_up: 20 since the 2026-12-17 real-time limit of 200; 12 before), torque falling toward zero only by its
   per-message rate (PANDA_MAX_RATE_DOWN). Everything else is the normal params."""
   def __init__(self, params):
     self._params = params

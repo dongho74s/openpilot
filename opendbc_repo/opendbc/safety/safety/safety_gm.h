@@ -358,7 +358,7 @@ static bool gm_tx_hook(const CANPacket_t *to_send) {
     .max_rate_down = 25,
     .driver_torque_allowance = 65,
     .driver_torque_multiplier = 4,
-    .max_rt_delta = 128,
+    .max_rt_delta = 200,  // 128 until 2026-12-17 (GM custom torque rise up to 20 at 33 Hz)
     .max_rt_interval = 250000,
     .type = TorqueDriverLimited,
   };
