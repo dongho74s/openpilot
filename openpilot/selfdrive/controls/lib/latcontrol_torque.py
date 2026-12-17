@@ -53,18 +53,31 @@ NNFF_FROGPILOT_PARITY_CARS = tuple(str(platform) for platform in GM_CAR if str(p
 NNFF_LOW_SPEED_ERROR_BLEND_CARS = ("CHEVROLET_TRAILBLAZER",)
 LOW_SPEED_ERROR_BLEND_BP = [55. / 3.6, 65. / 3.6]  # m/s
 LOW_SPEED_ERROR_BLEND_V = [0.3, 1.0]
+# Traverse only (2026-12-18, user request): half of NNFF's high-lateral-acceleration error blend, at every speed.
+# Hands-off ramp curves in the Traverse logs (12/16-17, 41-73 km/h, 1.5-3 m/s^2) wind and unwind the wheel 5-7 deg at
+# about 1.2 Hz while the plan stays steady: the wheel sticks, then jumps ~10 deg, the angle-based measurement runs ahead
+# of the request and the blended error response pulls the command from the limit to ~0.16 within 0.2 s, and the wheel
+# springs back. Fed the same logged wheel motion, blend 0 about halves the command swing at 53-73 km/h (0.23-0.31 ->
+# 0.11-0.17) and blend 0.3 leaves ~0.7x; the steering-rate jerk input, the torque-limit P filter and Kp 1.2 change it
+# 3-15%. In the closed-loop Mac replay with plants fitted to each scene, the +20/-25 torque rate (12/17) raised that
+# wobble 40-50% in the two fast scenes and blend 0.5 took it below the logged +10/-15 level with the same or smaller
+# tracking error and outward drift; with 8 other plausible plants per fast scene it was below the +20/-25 stock blend
+# in all 24 runs. Replay only: the model's own reaction is not simulated and the road has not confirmed it yet.
+# Other cars, and the Traverse below 1 m/s^2 of desired lateral accel, are unchanged.
+NNFF_ERROR_BLEND_SCALE_CARS = {"CHEVROLET_TRAVERSE": 0.5}
 
 def get_low_speed_factor(v_ego, nn_table):
   # FrogPilot's NNFF (and twilsonco's original) uses the smaller NN low-speed table.
   return np.interp(v_ego, LOW_SPEED_X, LOW_SPEED_Y_NN if nn_table else LOW_SPEED_Y)**2
 
-def get_error_blend_factor(desired_lateral_accel, v_ego, low_speed_scale):
+def get_error_blend_factor(desired_lateral_accel, v_ego, low_speed_scale, car_scale=1.0):
   """Weight of NNFF's error-input response: 0 below 1 m/s^2 of desired lateral accel, 1 above 2 (FrogPilot/
-  sunnypilot). With low_speed_scale (Trailblazer) it is cut to 0.3x up to 55 km/h and back to 1x at 65 km/h."""
+  sunnypilot). With low_speed_scale (Trailblazer) it is cut to 0.3x up to 55 km/h and back to 1x at 65 km/h;
+  car_scale (NNFF_ERROR_BLEND_SCALE_CARS, the Traverse) scales it at every speed."""
   factor = float(np.interp(abs(desired_lateral_accel), [1.0, 2.0], [0.0, 1.0]))
   if low_speed_scale:
     factor *= float(np.interp(v_ego, LOW_SPEED_ERROR_BLEND_BP, LOW_SPEED_ERROR_BLEND_V))
-  return factor
+  return factor * car_scale
 
 def get_predicted_lateral_jerk(lat_accels, t_diffs):
   # compute finite difference between subsequent model_data.acceleration.y values
@@ -166,6 +179,8 @@ class LatControlTorque(LatControl):
     self.nnff_frogpilot_parity = CI.use_nnff and CP.carFingerprint in NNFF_FROGPILOT_PARITY_CARS
     # Trailblazer: lower error-blend weight below 55 km/h (see NNFF_LOW_SPEED_ERROR_BLEND_CARS)
     self.low_speed_error_blend = bool(CI.use_nnff and CP.carFingerprint in NNFF_LOW_SPEED_ERROR_BLEND_CARS)
+    # Traverse: half the error-blend weight at every speed (see NNFF_ERROR_BLEND_SCALE_CARS)
+    self.error_blend_scale = float(NNFF_ERROR_BLEND_SCALE_CARS.get(CP.carFingerprint, 1.0)) if CI.use_nnff else 1.0
     pid_class = FrogPilotWindupPID if self.nnff_frogpilot_parity else PIDController
     self.pid = pid_class(self.torque_params.kp, self.torque_params.ki,
                          k_f=self.torque_params.kf, pos_limit=self.steer_max, neg_limit=-self.steer_max)
@@ -388,7 +403,8 @@ class LatControlTorque(LatControl):
         torque_from_measurement = self.torque_from_nn(nnff_measurement_input)
 
         pid_log.error = float(torque_from_setpoint - torque_from_measurement)
-        error_blend_factor = get_error_blend_factor(desired_lateral_accel, CS.vEgo, self.low_speed_error_blend)
+        error_blend_factor = get_error_blend_factor(desired_lateral_accel, CS.vEgo, self.low_speed_error_blend,
+                                                    self.error_blend_scale)
         if error_blend_factor > 0.0:  # blend in stronger error response when in high lat accel
           nnff_error_input = [CS.vEgo, setpoint - measurement, lateral_jerk_setpoint - lateral_jerk_measurement, 0.0]
           torque_from_error = self.torque_from_nn(nnff_error_input)

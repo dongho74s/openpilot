@@ -33,7 +33,8 @@ def test_scale_never_raises_the_blend_and_reaches_stock_at_65_kph():
 
 def test_only_the_trailblazer_is_listed():
   assert lt.NNFF_LOW_SPEED_ERROR_BLEND_CARS == ("CHEVROLET_TRAILBLAZER",)
-  # the Traverse runs the Trailblazer's NNFF model but is a different fingerprint, so it keeps the stock blend
+  # the Traverse runs the Trailblazer's NNFF model but is a different fingerprint: no low-speed cut (it has its own
+  # every-speed scale, test_traverse_error_blend.py)
   assert "CHEVROLET_TRAVERSE" not in lt.NNFF_LOW_SPEED_ERROR_BLEND_CARS
   assert "CHEVROLET_TRAILBLAZER_CC" not in lt.NNFF_LOW_SPEED_ERROR_BLEND_CARS
 
@@ -93,7 +94,7 @@ def test_trailblazer_error_is_stock_from_65_kph(monkeypatch):
   assert err_scaled == pytest.approx(err_stock, abs=1e-12)
 
 
-def test_traverse_keeps_the_stock_blend(monkeypatch):
+def test_traverse_has_no_low_speed_cut(monkeypatch):
   v = 40 / 3.6
   lc, err = run_once("CHEVROLET_TRAVERSE", v, 2.5, -20.0)
   assert not lc.low_speed_error_blend
