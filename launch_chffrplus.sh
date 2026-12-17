@@ -161,9 +161,10 @@ function bootstrap_runtime_dependencies {
 
 function show_agnos_update_failure {
   local reason="$1"
+  local hint="${2:-Tap Reboot to try the updater again.}"
   local message
 
-  printf -v message 'AGNOS update paused.\n\n%s\n\nOpen the recovery address shown above (port 6999).\nLog: /data/agnos-updater-ui.log\n\nTap Reboot to try the updater again.' "$reason"
+  printf -v message 'AGNOS update paused.\n\n%s\n\nOpen the recovery address shown above (port 6999).\nLog: /data/agnos-updater-ui.log\n\n%s' "$reason" "$hint"
   printf '%s\n' "$message"
   python3 "$DIR/openpilot/system/ui/text.py" "$message" || true
 }
@@ -181,9 +182,36 @@ function agnos_init {
   sudo chmod 660 /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0
 
   export AGNOS_UPDATE_CONFIRMATION_FILE="${AGNOS_UPDATE_CONFIRMATION_FILE:-/data/agnos-update-confirmed}"
+  local AGNOS_VERSION_FILE="${AGNOS_VERSION_FILE:-/VERSION}"
+  local AGNOS_UPDATE_ATTEMPTS_FILE="${AGNOS_UPDATE_ATTEMPTS_FILE:-/data/agnos-update-attempts}"
+  local AGNOS_UPDATE_MAX_ATTEMPTS=3
 
   # Check if AGNOS update is required
-  if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
+  if [ "$(< "$AGNOS_VERSION_FILE")" != "$AGNOS_VERSION" ]; then
+    # Slot ping-pong guard: if AGNOS_VERSION never matches what the manifest
+    # actually flashes (e.g. "19.8" vs "19.8-carrot-bt1"), every boot would
+    # flash/activate the other slot and reboot, forever. Count attempts per
+    # target version across boots -- the current version alternates between
+    # slots, so it cannot be part of the key -- and stop after a few, leaving
+    # the failure screen (and recovery server) up instead of reboot-looping.
+    # A matching boot or a changed AGNOS_VERSION clears the count.
+    local agnos_saved_target=""
+    local agnos_attempts=0
+    if [ -f "$AGNOS_UPDATE_ATTEMPTS_FILE" ]; then
+      read -r agnos_saved_target agnos_attempts < "$AGNOS_UPDATE_ATTEMPTS_FILE" || true
+      [ "$agnos_saved_target" = "$AGNOS_VERSION" ] || agnos_attempts=0
+      case "$agnos_attempts" in ''|*[!0-9]*) agnos_attempts=0 ;; esac
+    fi
+    agnos_attempts=$((agnos_attempts + 1))
+    if ! printf '%s %s\n' "$AGNOS_VERSION" "$agnos_attempts" > "$AGNOS_UPDATE_ATTEMPTS_FILE"; then
+      echo "Warning: could not record AGNOS update attempt in ${AGNOS_UPDATE_ATTEMPTS_FILE}; ping-pong guard inactive."
+    fi
+    echo "AGNOS update attempt ${agnos_attempts}/${AGNOS_UPDATE_MAX_ATTEMPTS} for ${AGNOS_VERSION} (current: $(< "$AGNOS_VERSION_FILE"))"
+    if [ "$agnos_attempts" -gt "$AGNOS_UPDATE_MAX_ATTEMPTS" ]; then
+      show_agnos_update_failure "AGNOS ${AGNOS_VERSION} was already attempted ${AGNOS_UPDATE_MAX_ATTEMPTS} times without the version matching after reboot. Stopped to prevent slot ping-pong." \
+        "Fix AGNOS_VERSION or the manifest, then reboot. Deleting ${AGNOS_UPDATE_ATTEMPTS_FILE} also re-enables the updater."
+      return 1
+    fi
     AGNOS_PY="$DIR/openpilot/system/hardware/tici/agnos.py"
     MANIFEST="$DIR/openpilot/system/hardware/tici/agnos.json"
     MODEL="$(tr -d '\000\r\n' 2>/dev/null < /sys/firmware/devicetree/base/model | tr '[:upper:]' '[:lower:]')"
@@ -231,6 +259,7 @@ function agnos_init {
     return 1
   else
     rm -f "$AGNOS_UPDATE_CONFIRMATION_FILE"
+    rm -f "$AGNOS_UPDATE_ATTEMPTS_FILE"
   fi
 }
 

@@ -439,6 +439,7 @@ def test_auto_update_repairs_tracking_and_ignores_unrelated_fetch(web_dispatcher
   monkeypatch.setattr(auto_update, "_set_auto_update_alert", lambda *args: None)
   monkeypatch.setattr(auto_update, "write_git_pull_time", lambda: None)
   monkeypatch.setattr(auto_update, "_notify_cwp", notify)
+  monkeypatch.setattr(auto_update, "_pull_deferred_onroad", lambda: False)
   monkeypatch.setattr(auto_update, "_last_pull_at", float("-inf"))
   assert asyncio.run(auto_update._attempt_update(types.SimpleNamespace(ready=lambda: True))) == (True, True, expected)
   assert events == ["pulling", "updated"]

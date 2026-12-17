@@ -180,3 +180,45 @@ def test_agnos_update_ui_dispatch_uses_only_the_selected_device_ui() -> None:
 
   assert "tici_updater" not in imported_modules
   assert "mici_updater" not in imported_modules
+
+
+
+def test_agnos_ping_pong_guard_stops_after_max_attempts(tmp_path) -> None:
+  bash = shutil.which('bash')
+  if bash is None:
+    pytest.skip('bash is unavailable')
+  source = (Path(BASEDIR) / 'launch_chffrplus.sh').read_text(encoding='utf-8')
+  functions = source[source.index('function show_agnos_update_failure {'):source.index('function start_carrot_recovery {')]
+  # Each "boot" runs the real agnos_init with the inactive slot verifying OK
+  # but the version still mismatching after reboot (slot ping-pong). The
+  # reboot command is stubbed to fail so the harness does not loop forever.
+  harness = '''
+DIR="$PWD"
+PYDEPS="$PWD/pydeps"
+export AGNOS_VERSION="19.8-carrot-bt1"
+export AGNOS_VERSION_FILE="$PWD/VERSION"
+export AGNOS_UPDATE_ATTEMPTS_FILE="$PWD/agnos-update-attempts"
+export AGNOS_UPDATE_CONFIRMATION_FILE="$PWD/agnos-update-confirmed"
+printf '19.8\\n' > "$AGNOS_VERSION_FILE"
+sudo() { echo "sudo $*"; [ "$1" != reboot ]; }
+python3() { echo "python3 $*"; return 0; }
+''' + functions + '''
+for boot in 1 2 3 4 5; do
+  if agnos_init > "boot${boot}.log" 2>&1; then echo "boot${boot}=ok"; else echo "boot${boot}=failed"; fi
+done
+printf '19.8-carrot-bt1\\n' > "$AGNOS_VERSION_FILE"
+agnos_init > matched.log 2>&1 && echo "matched=ok"
+test ! -f "$AGNOS_UPDATE_ATTEMPTS_FILE" && echo "attempts=cleared"
+'''
+  result = subprocess.run([bash, '-c', harness], cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False)
+  assert result.returncode == 0, result.stdout + result.stderr
+  assert result.stdout.splitlines() == [f'boot{n}=failed' for n in range(1, 6)] + ['matched=ok', 'attempts=cleared']
+  for boot in (1, 2, 3):
+    log = (tmp_path / f'boot{boot}.log').read_text()
+    assert f'AGNOS update attempt {boot}/3' in log
+    assert '--verify' in log  # updater still runs for the first attempts
+  for boot in (4, 5):
+    log = (tmp_path / f'boot{boot}.log').read_text()
+    assert 'slot ping-pong' in log
+    assert '--verify' not in log  # no more flashing/activating the other slot
+    assert 'sudo reboot' not in log

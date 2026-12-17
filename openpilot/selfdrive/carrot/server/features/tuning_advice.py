@@ -3,7 +3,9 @@
 The analysis runs as its own low-priority process (runner.py) a minute after a new drive ends with the comma still on
 (permanent power), or when the card's button asks for it. Automatic runs are parked-only (2026-12-16): they never
 start with the ignition on, and an automatic run is stopped when the ignition comes on, so its CPU/memory never
-competes with driving. A manual button run is never blocked or stopped by the ignition.
+competes with driving. A manual button run is never blocked or stopped by the ignition. Whether a run was automatic
+is persisted next to the runner's lock (with its pid), so a runner that survives a carrot_server restart is still
+recognised as automatic -- and a manual one is still left alone.
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ PARKED_BEFORE_START = 60.0      # seconds offroad before a new drive is analysed
 RUN_TIMEOUT = 60 * 60
 TUNED_PARAMS = tuple(sorted({c[0] for c in CANDIDATES} | {"LateralTorqueCustom", "LatJerkMax"}))
 LOG_NAME = "tuning_advice.log"
+AUTO_STARTED_NAME = "tuning_advice_auto_started.json"   # {"auto_started": bool, "pid": int | None, "started_at": epoch}
 
 
 def _path(name: str) -> str:
@@ -90,6 +93,37 @@ class Job:
   def running(self) -> bool:
     return self.own_running() or runner.lock_held(CARROT_STATE_DIR)
 
+  def _write_auto_marker(self, auto: bool, pid: int | None) -> None:
+    try:
+      os.makedirs(CARROT_STATE_DIR, exist_ok=True)
+      runner.write_json(_path(AUTO_STARTED_NAME),
+                        {"auto_started": bool(auto), "pid": pid, "started_at": int(time.time())})
+    except Exception:
+      pass   # the in-memory flag still governs this server; an unwritable state dir surfaces at the log open
+
+  def clear_auto_marker(self) -> None:
+    try:
+      if os.path.exists(_path(AUTO_STARTED_NAME)):
+        os.remove(_path(AUTO_STARTED_NAME))
+    except OSError:
+      pass
+
+  def is_auto_started(self) -> bool:
+    """The running analysis was started automatically, including by a previous server process. The persisted
+    marker only counts for the runner it names: a stale marker must not condemn a later manual runner, and a
+    finished own process must not either. A marker without a pid was written just before spawning (the server
+    died before filling the pid in), so a runner holding the lock then is that spawn."""
+    if self.auto_started and (self.own_running() or self.proc is None):
+      return True
+    marker = runner.read_json(_path(AUTO_STARTED_NAME), {})
+    if not isinstance(marker, dict) or marker.get("auto_started") is not True:
+      return False
+    pid = marker.get("pid")
+    if pid is None:
+      return True
+    holder = self.proc.pid if self.own_running() and self.proc is not None else self.other_pid()
+    return holder == pid   # holder unknown yet: not proven automatic; the next tick re-checks
+
   def elapsed(self) -> float:
     if self.own_running():
       return time.monotonic() - self.started
@@ -101,14 +135,24 @@ class Job:
       return False
     self.auto_started = auto
     os.makedirs(CARROT_STATE_DIR, exist_ok=True)
+    # Persist the intent before spawning: it survives this server dying during
+    # or just after the spawn, and a manual start replaces a stale automatic
+    # marker before its runner exists. (start() is synchronous, so tick()
+    # cannot observe the marker in between.) The pid is filled in right after.
+    self._write_auto_marker(auto, None)
     env = dict(os.environ, CARROT_TUNING_ADVICE_PROCESS="1")
     log = open(_path(LOG_NAME), "w", encoding="utf-8")
     try:
       self.proc = subprocess.Popen([sys.executable, "-m", "openpilot.selfdrive.carrot.tuning_advice.runner",
                                     "--state-dir", CARROT_STATE_DIR],
                                    stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    except BaseException:
+      self.auto_started = False
+      self.clear_auto_marker()
+      raise
     finally:
       log.close()
+    self._write_auto_marker(auto, self.proc.pid)
     self.started = time.monotonic()
     return True
 
@@ -134,6 +178,11 @@ class Job:
     status = runner.read_json(_path(runner.STATUS_NAME), {})
     if status.get("state") == "running":
       runner.write_json(_path(runner.STATUS_NAME), dict(status, state="interrupted", step="stopped", updated_at=int(time.time())))
+    if not self.running():
+      # Only clear once it is really gone: a failed stop must stay recognisable
+      # as automatic so the next tick tries again.
+      self.auto_started = False
+      self.clear_auto_marker()
 
 
 JOB = Job()
@@ -165,6 +214,7 @@ def build_payload(params: Any | None = None) -> dict[str, Any]:
     "ok": True,
     "onroad": onroad,
     "running": running,
+    "auto_started": running and JOB.is_auto_started(),
     "status": status,
     "result": result,
     "newest_route": target,
@@ -192,9 +242,12 @@ def tick(params: Any | None, now: float) -> None:
   if onroad != JOB.last_onroad:
     JOB.last_onroad = onroad
     JOB.auto_tried = None          # a run put off is tried again after the ignition changes
+  if not JOB.running():
+    JOB.auto_started = False       # nothing running: no marker may condemn a later manual runner
+    JOB.clear_auto_marker()
   if onroad:
     JOB.offroad_since = None
-    if JOB.running() and JOB.auto_started:
+    if JOB.running() and JOB.is_auto_started():
       JOB.stop()                   # parked-only: hand the CPU back to driving; retried once parked again
       JOB.auto_started = False
     elif JOB.running() and JOB.elapsed() > RUN_TIMEOUT:

@@ -252,3 +252,51 @@ def test_parked_runs_do_not_look_at_memory(feature, monkeypatch):
   F.tick(feature.params, 1000.0)
   F.tick(feature.params, 1000.0 + F.PARKED_BEFORE_START)
   assert feature.starts == [1]                     # ignition off: the runner never waits or stops for memory
+
+
+def test_an_automatic_run_is_stopped_after_a_server_restart(feature, monkeypatch):
+  # The runner survived the restart (lock held by pid 123); this server never
+  # started it, so only the persisted marker says it was automatic.
+  feature.job._write_auto_marker(True, 123)
+  monkeypatch.setattr(feature.job, "running", lambda: True)
+  monkeypatch.setattr(feature.job, "other_pid", lambda: 123)
+  feature.flags["IsOnroad"] = True
+  F.tick(feature.params, 10.0)
+  assert feature.starts == ["stop"]
+
+
+@pytest.mark.parametrize("auto,pid", [(False, 123), (True, 999)])
+def test_a_manual_or_stale_marker_never_stops_the_runner(feature, monkeypatch, auto, pid):
+  # A manual run's marker, and a stale automatic marker naming a different
+  # (finished) runner, both leave the running analysis alone.
+  feature.job._write_auto_marker(auto, pid)
+  monkeypatch.setattr(feature.job, "running", lambda: True)
+  monkeypatch.setattr(feature.job, "other_pid", lambda: 123)
+  monkeypatch.setattr(feature.job, "elapsed", lambda: 0.0)
+  feature.flags["IsOnroad"] = True
+  F.tick(feature.params, 10.0)
+  assert feature.starts == []
+
+
+def test_start_persists_whether_the_run_is_automatic(feature, monkeypatch):
+  job = F.Job()
+  monkeypatch.setattr(F.subprocess, "Popen",
+                      lambda *a, **k: SimpleNamespace(pid=4242, poll=lambda: None))
+  assert job.start(auto=True)
+  marker = json.loads((feature.state / F.AUTO_STARTED_NAME).read_text())
+  assert marker["auto_started"] is True and marker["pid"] == 4242
+  restarted = F.Job()   # a new server process: no in-memory flag
+  monkeypatch.setattr(restarted, "other_pid", lambda: 4242)
+  assert restarted.is_auto_started()
+  monkeypatch.setattr(restarted, "other_pid", lambda: 777)   # a different runner: not this marker's
+  assert not restarted.is_auto_started()
+  job.proc = None
+  assert job.start()   # the button: the marker now says manual, before the runner exists
+  marker = json.loads((feature.state / F.AUTO_STARTED_NAME).read_text())
+  assert marker["auto_started"] is False and marker["pid"] == 4242
+
+
+def test_the_marker_is_cleared_once_nothing_is_running(feature):
+  feature.job._write_auto_marker(True, 123)
+  F.tick(feature.params, 0.0)   # parked, no runner: a stale marker must not condemn a later manual run
+  assert not (feature.state / F.AUTO_STARTED_NAME).exists()

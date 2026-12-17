@@ -236,15 +236,30 @@ class TestPowerMonitoring:
     pm.car_battery_capacity_uWh = capacity
     assert not pm.should_shutdown(False, True, 0., True)
 
-  @pytest.mark.parametrize("key", ["DisablePowerDown", "ForcePowerDown"])
-  def test_legacy_override_does_not_change_policy(self, mocker, key):
-    self.params.put_bool(key, True)
+  def test_force_power_down_does_not_change_policy(self, mocker):
+    self.params.put_bool("ForcePowerDown", True)
     self.params.put_int("MaxTimeOffroadMin", 4320)
     pm = PowerMonitoring()
     assert not pm.should_shutdown(False, True, 0., True)
     confirmed_voltage(pm, mocker, 10800)
     assert pm.should_shutdown(False, True, 0., True)
     assert not pm.should_shutdown(True, True, 0., True)
+
+  def test_disable_power_down_blocks_timer_and_low_voltage(self, mocker):
+    self.params.put_bool("DisablePowerDown", True)
+    self.params.put_int("MaxTimeOffroadMin", 6)
+    pm = PowerMonitoring()
+    clock = confirmed_voltage(pm, mocker, 10800)
+    clock.return_value += 6 * 60 + 1  # past both the timer and low-voltage confirmation
+    assert pm.shutdown_reason(False, True, 0., True) is None
+    # Turning it back off needs a fresh low-voltage confirmation, not an instant poweroff.
+    self.params.put_bool("DisablePowerDown", False)
+    pm.calculate(10800, False, True)
+    assert pm.shutdown_reason(False, True, clock.return_value, True) is None
+    for _ in range(int(LOW_VOLTAGE_CONFIRMATION_S * 2)):
+      clock.return_value += 0.5
+      pm.calculate(10800, False, True)
+    assert pm.shutdown_reason(False, True, clock.return_value, True) == "low_voltage"
 
   @pytest.mark.parametrize("voltage", [10000, 12000])
   @pytest.mark.parametrize("elapsed", [1, 4320 * 60 + 1])

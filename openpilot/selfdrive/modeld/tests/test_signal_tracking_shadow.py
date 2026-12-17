@@ -188,3 +188,36 @@ def test_publish_exception_logging_is_rate_limited():
   assert limiter.should_log('display', 2.) == 0       # per publisher
   assert limiter.should_log('prepare', 10.) == 2      # suppressed count reported once
   assert limiter.should_log('prepare', 11.) is None
+
+
+def test_stale_frame_skip_log_is_rate_limited_in_the_worker_loop(monkeypatch, tmp_path):
+  import sys
+  from openpilot.selfdrive.modeld import signal_tracking_shadow as worker
+  from tools.signal_analysis import signal_tracker
+  for name in ['enabled', 'tracking_enabled']:
+    (tmp_path / name).write_text('1')
+  events, trackers = [], []
+  class Camera:
+    frame_id = 0
+    def __init__(self, *args):
+      pass
+    def is_connected(self):
+      return True
+    def recv(self, **kwargs):
+      self.frame_id += 1
+      if self.frame_id >= 50:   # 50 stale frames at the 20 Hz loop rate, then stop
+        (tmp_path / 'tracking_enabled').write_text('0')
+      self.timestamp_eof = worker.time.monotonic_ns() - 10_000_000_000
+      return SimpleNamespace(frame_id=self.frame_id)
+  monkeypatch.setitem(sys.modules, 'fcntl', SimpleNamespace(LOCK_EX=1, LOCK_NB=2, flock=lambda *a: None))
+  monkeypatch.setitem(sys.modules, 'msgq.visionipc', SimpleNamespace(
+    VisionIpcClient=Camera, VisionStreamType=SimpleNamespace(VISION_STREAM_ROAD=0)))
+  monkeypatch.setitem(sys.modules, 'openpilot.common.swaglog', SimpleNamespace(cloudlog=SimpleNamespace(
+    event=lambda name, **record: events.append((name, record)), exception=lambda *a: pytest.fail('publish failed'))))
+  monkeypatch.setattr(worker, 'configure_worker_scheduling', lambda: None)
+  monkeypatch.setattr(worker.time, 'sleep', lambda seconds: None)
+  monkeypatch.setattr(signal_tracker, 'SignalTracker', lambda **kwargs: trackers.append(kwargs) or object())
+  worker.run(tmp_path)
+  skipped = [record for name, record in events if name == 'signalTrackingShadowSkipped']
+  assert len(skipped) == 1 and skipped[0]['reason'] == 'stale_input'   # not 50
+  assert len(trackers) >= 50   # every stale frame still resets the tracker; only the log is limited

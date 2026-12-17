@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from openpilot.selfdrive.modeld.signal_color_shadow import (
-  MODEL_SHA256, next_delay, requested, result_fields, rgb_from_nv12, scan_image, select_candidates,
-  validate_artifact, window_boxes,
+  LogRateLimiter, MODEL_SHA256, log_skipped, next_delay, requested, result_fields, rgb_from_nv12, scan_image,
+  select_candidates, validate_artifact, window_boxes,
 )
 
 
@@ -150,3 +150,18 @@ def test_scheduling_includes_preexisting_ipc_threads(monkeypatch):
     assert ('affinity', tid, {0, 1, 2, 3}) in calls
     assert ('policy', tid, 0) in calls
     assert ('nice', tid, 19) in calls
+
+
+def test_skip_log_is_at_most_once_per_second_across_reasons():
+  events = []
+  cloudlog = SimpleNamespace(event=lambda name, **fields: events.append((name, fields)))
+  limiter = LogRateLimiter(interval=1.)
+  # 20 Hz of dropped frames, alternating reasons, for just under a second.
+  for n in range(20):
+    log_skipped(cloudlog, limiter, 'signalTrackingShadowSkipped', now=n * .05,
+                frame_id=n, reason='stale_input' if n % 2 else 'buffer_reused_during_copy')
+  assert len(events) == 1 and events[0][1]['suppressed_skips'] == 0
+  # The next line after the interval reports how many were suppressed.
+  assert log_skipped(cloudlog, limiter, 'signalTrackingShadowSkipped', now=1.0,
+                     frame_id=20, reason='stale_input')
+  assert len(events) == 2 and events[1][1]['suppressed_skips'] == 19

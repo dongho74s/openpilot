@@ -127,6 +127,15 @@ class PowerMonitoring:
     return self.shutdown_reason(ignition, in_car, offroad_timestamp, started_seen) is not None
 
   def shutdown_reason(self, ignition: bool, in_car: bool, offroad_timestamp: float | None, started_seen: bool = False):
+    # DisablePowerDown is the user's explicit "stay on" switch: it blocks both
+    # automatic reasons (offroad timer and low voltage). There is no separate
+    # lower-voltage floor under it, so the car battery can drain fully while it
+    # is on; manual shutdown (DoShutdown) is unaffected. Clearing the low
+    # voltage confirmation means turning it back off needs a fresh 10 s of
+    # confirmed low voltage instead of powering off instantly.
+    if self.params.get_bool("DisablePowerDown"):
+      self.low_voltage_since = None
+      return None
     # Never let a shutdown override ignition, including on a low car battery.
     if ignition or offroad_timestamp is None:
       self.low_voltage_since = None

@@ -59,6 +59,19 @@ OFFROAD_DANGER_TEMP = 75
 prev_offroad_states: dict[str, tuple[bool, str | None]] = {}
 
 
+def update_off_ts(off_ts: float | None, ignition: bool, started: bool, now: float) -> float | None:
+  """When the current offroad stretch began, for the automatic-shutdown timer.
+
+  The clock runs from ignition-off (or never having started), not from
+  should_start going false: with ignition on but startup blocked (terms not
+  accepted, training incomplete, too hot, ...), the old should_start-based
+  off_ts aged the whole time, so turning the ignition off after a long block
+  could power the device off immediately instead of after MaxTimeOffroadMin.
+  """
+  if ignition or started:
+    return None
+  return off_ts if off_ts is not None else now
+
 
 def set_offroad_alert_if_changed(offroad_alert: str, show_alert: bool, extra_text: str | None=None):
   if prev_offroad_states.get(offroad_alert, None) == (show_alert, extra_text):
@@ -378,7 +391,6 @@ def hardware_thread(end_event, hw_queue) -> None:
     pwrsave = should_pwrsave
 
     if should_start:
-      off_ts = None
       if started_ts is None:
         started_ts = time.monotonic()
         started_seen = True
@@ -394,8 +406,8 @@ def hardware_thread(end_event, hw_queue) -> None:
         startup_blocked_ts = time.monotonic()
 
       started_ts = None
-      if off_ts is None:
-        off_ts = time.monotonic()
+
+    off_ts = update_off_ts(off_ts, onroad_conditions["ignition"], started_ts is not None, time.monotonic())
 
     # Offroad power monitoring
     power_now = time.monotonic()

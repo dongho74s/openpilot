@@ -134,3 +134,53 @@ def test_stall_diagnostic_is_bounded_and_excludes_idle(monkeypatch):
   monkeypatch.setattr(worker.faulthandler, 'dump_traceback', lambda **kw: calls.append(kw))
   worker.watch_parent(9, progress)
   assert len(calls) == 3
+
+
+def _worker_scheduling(monkeypatch, policy, priority, fail=False):
+  from openpilot.selfdrive.modeld import precompiled_worker as worker
+  calls = []
+  monkeypatch.setattr(worker.sys, 'platform', 'linux')
+  monkeypatch.setattr(worker.Path, 'iterdir', lambda p: iter([Path('10'), Path('11')]))
+  monkeypatch.setattr(worker.os, 'sched_getscheduler', lambda tid: policy, raising=False)
+  monkeypatch.setattr(worker.os, 'sched_getparam',
+                      lambda tid: SimpleNamespace(sched_priority=priority), raising=False)
+  monkeypatch.setattr(worker.os, 'sched_param', lambda p: SimpleNamespace(sched_priority=p), raising=False)
+  def setscheduler(tid, pol, param):
+    if fail:
+      raise PermissionError('denied')
+    calls.append((tid, pol, param.sched_priority))
+  monkeypatch.setattr(worker.os, 'sched_setscheduler', setscheduler, raising=False)
+  return worker, calls
+
+
+def test_active_worker_demotes_inherited_modeld_priority_below_control(monkeypatch):
+  import os
+  worker, calls = _worker_scheduling(monkeypatch, os.SCHED_FIFO, 54)   # inherited from modeld
+  assert worker.ACTIVE_WORKER_MAX_RT_PRIORITY < 51   # below plannerd/radard, hence below controlsd (53)
+  assert worker.demote_inherited_realtime_priority()
+  assert calls == [(10, os.SCHED_FIFO, worker.ACTIVE_WORKER_MAX_RT_PRIORITY),
+                   (11, os.SCHED_FIFO, worker.ACTIVE_WORKER_MAX_RT_PRIORITY)]
+
+
+@pytest.mark.parametrize('policy,priority', [(0, 0), (1, 50), (1, 5)])
+def test_worker_scheduling_is_never_raised(monkeypatch, policy, priority):
+  # SCHED_OTHER (background recovery / smoke test) and already-low realtime
+  # workers keep their scheduling exactly as inherited.
+  worker, calls = _worker_scheduling(monkeypatch, policy, priority)
+  assert worker.demote_inherited_realtime_priority()
+  assert calls == []
+
+
+def test_worker_demotion_failure_is_reported_not_raised(monkeypatch):
+  import os
+  worker, _ = _worker_scheduling(monkeypatch, os.SCHED_FIFO, 54, fail=True)
+  assert not worker.demote_inherited_realtime_priority()   # main() logs this and inference continues
+
+
+def test_only_the_active_worker_is_demoted():
+  from openpilot.selfdrive.modeld import precompiled_worker as worker
+  source = Path(worker.__file__).read_text()
+  # Background recovery already runs SCHED_OTHER on the little cores; the
+  # demotion sits in the active-worker branch, before any thread is created.
+  active = source.index('if not background_recovery:')
+  assert active < source.index('demote_inherited_realtime_priority()') < source.index('threading.Thread')

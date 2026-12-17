@@ -42,13 +42,17 @@ def automatic_shutdown_reason(request, sm, now):
 
 
 def try_automatic_shutdown(sm, params, shutdown, clock=time.monotonic, notify=None):
+  # Final gate, in case DisablePowerDown was turned on after hardwared already
+  # filed the request. Manual shutdown does not come through here.
+  if params.get_bool("DisablePowerDown"):
+    return None
   reason = automatic_shutdown_reason(params.get(REQUEST_KEY), sm, clock())
   if reason is None:
     return None
   # Keep pandad/hardwared alive until this final drain and poweroff request.
   # Do not latch DoShutdown: a recovered voltage or new ignition must win.
   sm.update(0)
-  if automatic_shutdown_reason(params.get(REQUEST_KEY), sm, clock()) != reason:
+  if params.get_bool("DisablePowerDown") or automatic_shutdown_reason(params.get(REQUEST_KEY), sm, clock()) != reason:
     return None
   if notify is not None:
     try:
@@ -59,7 +63,7 @@ def try_automatic_shutdown(sm, params, shutdown, clock=time.monotonic, notify=No
     # Network delivery can overlap ignition or voltage recovery. Drain again,
     # leaving all managed processes alive when automatic poweroff is cancelled.
     sm.update(0)
-    if automatic_shutdown_reason(params.get(REQUEST_KEY), sm, clock()) != reason:
+    if params.get_bool("DisablePowerDown") or automatic_shutdown_reason(params.get(REQUEST_KEY), sm, clock()) != reason:
       return None
   shutdown()
   return reason

@@ -133,6 +133,30 @@ def result_fields(candidates, age_ms):
           'reason': 'score_threshold' if not accepted else 'comparison_only_no_lane_association'}
 
 
+class LogRateLimiter:
+  """A repeating log line every frame is itself a CPU/log load. Log the first,
+  then at most one per interval per name; the suppressed count is reported
+  with the next line that does get through."""
+  def __init__(self, interval=10.):
+    self.interval, self.last, self.suppressed = interval, {}, {}
+  def should_log(self, name, now):
+    if now - self.last.get(name, -1e18) >= self.interval:
+      self.last[name] = now
+      return self.suppressed.pop(name, 0)
+    self.suppressed[name] = self.suppressed.get(name, 0) + 1
+    return None
+
+
+def log_skipped(cloudlog, limiter, event, now=None, **fields):
+  """Frame-skip log, at most once per limiter interval across all reasons
+  (a stale frame and a reused buffer alternating must not double the rate)."""
+  suppressed = limiter.should_log('skipped', time.monotonic() if now is None else now)
+  if suppressed is None:
+    return False
+  cloudlog.event(event, suppressed_skips=suppressed, **fields)
+  return True
+
+
 def next_delay(work_wall, work_cpu):
   # At most 1 Hz, with <=25% of one CPU average process duty after startup.
   # A slow process never catches up on queued frames.
@@ -197,6 +221,7 @@ def run(directory=DIRECTORY, duration=None):
                    max_hz=1, target_cpu_duty=.25, stream='road', nv12='bt601_limited',
                    reference_width=1344, reference_height=760, candidates=667)
     previous_id = None
+    skip_log_limiter = LogRateLimiter(interval=1.)
     while requested(directory) and (duration is None or time.monotonic() - start < duration):
       if not client.is_connected() and not client.connect(False):
         time.sleep(1)
@@ -213,14 +238,14 @@ def run(directory=DIRECTORY, duration=None):
       work_start, cpu_start = time.monotonic(), time.process_time()
       input_age = (time.monotonic_ns() - eof) / 1e6
       if input_age < 0 or input_age > 300:
-        cloudlog.event('signalColorShadowSkipped', frame_id=frame_id, timestamp_eof=eof,
-                       reason='stale_input', input_age_ms=input_age)
+        log_skipped(cloudlog, skip_log_limiter, 'signalColorShadowSkipped', frame_id=frame_id,
+                    timestamp_eof=eof, reason='stale_input', input_age_ms=input_age)
         time.sleep(1)
         continue
       rgb = rgb_from_nv12(frame.data, frame.width, frame.height, frame.stride, frame.uv_offset)
       if int(frame.frame_id) != frame_id:
-        cloudlog.event('signalColorShadowSkipped', frame_id=frame_id, timestamp_eof=eof,
-                       reason='buffer_reused_during_copy')
+        log_skipped(cloudlog, skip_log_limiter, 'signalColorShadowSkipped', frame_id=frame_id,
+                    timestamp_eof=eof, reason='buffer_reused_during_copy')
         time.sleep(1)
         continue
       candidates = scan_image(rgb, session)

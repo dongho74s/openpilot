@@ -165,6 +165,7 @@ class SelfdriveD:
     self.mismatch_counter = 0
     self.cruise_mismatch_counter = 0
     self.locationd_inputs_bad_since = None
+    self.comm_issue_invalid_since = None
     self.last_steering_pressed_frame = 0
     self.distance_traveled = 0
     self.last_functional_fan_frame = 0
@@ -269,6 +270,25 @@ class SelfdriveD:
     self.big_model_loading = loading
     self.big_model_active = active
     return loading or time.monotonic() < self.big_model_ready_t + 5.0
+
+  def _invalid_only_comm_issue_debounced(self) -> bool:
+    # A dropped camera frame under CPU contention flips cameraOdometry
+    # invalid, which cascades into liveCalibration/liveParameters/
+    # liveTorqueParameters/driverAssistance (and sometimes radarState)
+    # valid flags for a few frames while every process stays alive and on
+    # frequency (2026-12-16 commIssue flapping). Only that invalid-only
+    # case is debounced: commIssue waits 0.5s (50 control frames, like the
+    # locationdTemporaryError debounce below) and is dropped entirely if
+    # validity recovers first. A dead process (not alive) or a frequency
+    # fault is never debounced, and no other event is delayed by this --
+    # only the commIssue additions consult the return value.
+    if self.sm.all_alive() and self.sm.all_freq_ok() and not self.sm.all_valid():
+      since = getattr(self, 'comm_issue_invalid_since', None)
+      if since is None or self.sm.frame < since:
+        since = self.comm_issue_invalid_since = self.sm.frame
+      return self.sm.frame - since < int(0.5 / DT_CTRL)
+    self.comm_issue_invalid_since = None
+    return False
 
   def update_events(self, CS):
     """Compute onroadEvents from carState"""
@@ -579,6 +599,9 @@ class SelfdriveD:
       # The first model output precedes readiness of its downstream services.
       # Keep engagement blocked while they settle, without calling this a radar fault.
       self.events.add(EventName.selfdriveInitializing)
+    # Sampled once per frame so the radarState branch and the generic
+    # catch-all below share one invalid-only debounce timer.
+    comm_issue_debounced = self._invalid_only_comm_issue_debounced()
     if not self.sm.valid['radarState']:
       if self.sm['radarState'].radarErrors.canError:
         self.events.add(EventName.canError)
@@ -589,7 +612,7 @@ class SelfdriveD:
       elif model_starting:
         if EventName.selfdriveInitializing not in self.events.names:
           self.events.add(EventName.selfdriveInitializing)
-      else:
+      elif not comm_issue_debounced:
         # Aggregate input validity is independent of decoded radar hardware errors.
         self.events.add(EventName.commIssue)
     if not self.sm.valid['pandaStates']:
@@ -607,7 +630,10 @@ class SelfdriveD:
         self.events.add(EventName.commIssue)
       elif not self.sm.all_freq_ok():
         self.events.add(EventName.commIssueAvgFreq)
-      else:
+      elif not comm_issue_debounced:
+        # Invalid-only: alive and frequency are fine, so this is the
+        # debounced case; the cloudlog below still records the episode
+        # immediately even while the event itself is being held back.
         self.events.add(EventName.commIssue)
 
       logs = {

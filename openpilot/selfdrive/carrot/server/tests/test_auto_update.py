@@ -76,6 +76,7 @@ def test_update_waits_for_manager_and_checkout_lock(monkeypatch, phase):
     calls.append("pull")
     return True, True, target
 
+  monkeypatch.setattr(auto_update, "_pull_deferred_onroad", lambda: False)
   monkeypatch.setattr(auto_update, "get_git_status", status)
   monkeypatch.setattr(auto_update, "repo_lock", lock)
   monkeypatch.setattr(auto_update, "prepare_repo", prepare)
@@ -405,3 +406,60 @@ def test_manual_pull_does_not_clear_unrelated_or_reboot_errors(monkeypatch):
   ]:
     monkeypatch.setattr(auto_update, "read_auto_update_state", lambda state=state: state)
     auto_update.clear_recovered_git_ref_error()
+
+
+
+@pytest.mark.parametrize("onroad_at", ["poll", "after_fetch"])
+def test_automatic_pull_is_deferred_while_onroad(monkeypatch, onroad_at):
+  # The pull replaces working-tree files under the running processes, so it
+  # must not start (or proceed past the fetch) while driving; it is not an
+  # error and does not start the pull cooldown.
+  calls = []
+  deferred = iter([True] if onroad_at == "poll" else [False, False, True])
+  monitor = types.SimpleNamespace(ready=lambda: True)
+
+  async def status():
+    calls.append("status")
+    return {"available": True, "state": "ok", "behind": 1, "target_head": "new", "head": "old", "branch": "carrot-wip"}
+
+  async def prepare(repo):
+    calls.append("prepare")
+
+  async def git(args, timeout):
+    return 0, "carrot-wip" if args[0] == "branch" else "old"
+
+  async def pull(target):
+    calls.append("pull")
+    return True, True, target
+
+  monkeypatch.setattr(auto_update, "_pull_deferred_onroad", lambda: next(deferred))
+  monkeypatch.setattr(auto_update, "get_git_status", status)
+  monkeypatch.setattr(auto_update, "repo_lock", nullcontext)
+  monkeypatch.setattr(auto_update, "prepare_repo", prepare)
+  monkeypatch.setattr(auto_update, "prepare_git_pull", lambda repo: (0, "verified", "new"))
+  monkeypatch.setattr(auto_update, "_git", git)
+  monkeypatch.setattr(auto_update, "_run_git_pull", pull)
+  monkeypatch.setattr(auto_update, "_last_pull_at", float("-inf"))
+  monkeypatch.setattr(auto_update, "_record_error", lambda *args, **kwargs: calls.append("error"))
+  assert asyncio.run(auto_update._attempt_update(monitor)) == (False, False, "")
+  assert "pull" not in calls and "error" not in calls
+  if onroad_at == "poll":
+    assert not calls  # not even the status fetch runs while driving
+  assert auto_update._last_pull_at == float("-inf")
+
+
+def test_pull_deferred_onroad_reads_params_and_fails_closed(monkeypatch):
+  values = {"IsOnroad": False, "IsEngaged": False}
+  params_module = types.ModuleType("openpilot.common.params")
+  params_module.Params = lambda: types.SimpleNamespace(get_bool=lambda key: values[key])
+  monkeypatch.setitem(sys.modules, "openpilot.common.params", params_module)
+  assert not auto_update._pull_deferred_onroad()
+  values["IsOnroad"] = True
+  assert auto_update._pull_deferred_onroad()
+  values.update(IsOnroad=False, IsEngaged=True)
+  assert auto_update._pull_deferred_onroad()
+
+  def broken():
+    raise RuntimeError("params unavailable")
+  params_module.Params = broken
+  assert auto_update._pull_deferred_onroad()

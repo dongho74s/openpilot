@@ -54,6 +54,21 @@ def _auto_update_enabled() -> bool:
     return False
 
 
+def _pull_deferred_onroad() -> bool:
+  """True while driving (or engaged): an automatic pull replaces working-tree
+  files under the running processes, so it waits for offroad instead. The
+  manager heartbeat gate in _attempt_update means IsOnroad/IsEngaged are fresh
+  whenever this is consulted. Unreadable state defers too (fail closed); the
+  next poll retries, so a transient read failure only delays the update."""
+  try:
+    from openpilot.common.params import Params
+
+    params = Params()
+    return bool(params.get_bool("IsOnroad") or params.get_bool("IsEngaged"))
+  except Exception:
+    return True
+
+
 def _auto_reboot_mode() -> str:
   try:
     mode = str(read_web_settings().get("auto_update_reboot") or AUTO_REBOOT_OFF).strip().lower()
@@ -220,13 +235,16 @@ async def _attempt_update(monitor) -> tuple[bool, bool, str]:
   global _last_pull_at
   if not monitor.ready():
     return False, False, ""
+  if _pull_deferred_onroad():
+    print("[auto_update] pull deferred: onroad", flush=True)
+    return False, False, ""
   status = await get_git_status()
   behind, target_head = _verified_update_target(status)
   if not behind or time.monotonic() - _last_pull_at < AUTO_UPDATE_COOLDOWN:
     return False, False, ""
   try:
     with repo_lock():
-      if not monitor.ready():
+      if not monitor.ready() or _pull_deferred_onroad():
         return False, False, ""
       await prepare_repo(REPO_DIR)
       # Fetch/lock acquisition may have taken time or a manual checkout may have
@@ -241,7 +259,10 @@ async def _attempt_update(monitor) -> tuple[bool, bool, str]:
       if rc:
         _record_error("pull_failed", output)
         return False, False, ""
-      if not monitor.ready():
+      if not monitor.ready() or _pull_deferred_onroad():
+        # Ignition came on while fetching: leave the checkout untouched and
+        # retry on a later poll, without starting the pull cooldown.
+        print("[auto_update] pull deferred: onroad", flush=True)
         return False, False, ""
       _last_pull_at = time.monotonic()
       return await _run_git_pull(target_head)

@@ -1,7 +1,7 @@
 """Exercise startup event selection and state transitions without device drivers."""
 import ast
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from dataclasses import dataclass
 from collections import defaultdict
 
@@ -20,15 +20,30 @@ def load_policy():
   method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'update_events')
   start = next(i for i, n in enumerate(method.body) if isinstance(n, ast.Assign) and
                any(isinstance(t, ast.Name) and t.id == 'big_model_settling' for t in n.targets))
+  # Through the generic commIssue catch-all, so its invalid-only debounce is
+  # exercised too; num_events/CS/cloudlog are the slice's outside inputs.
   end = next(i for i, n in enumerate(method.body) if isinstance(n, ast.If) and
-             ast.unparse(n.test) == "not self.sm.valid['pandaStates']")
+             'no_system_errors' in ast.unparse(n.test)) + 1
   pose = next(n for n in method.body if isinstance(n, ast.If) and ast.unparse(n.test) == 'not self.CP.notCar')
   wrapper = ast.parse('def check(self): pass')
   wrapper.body[0].body = method.body[start:end] + [pose]
   ns = {'EventName': EventName, 'log': log, 'cal_status': log.LiveCalibrationData.Status.calibrated,
-        'TESTING_CLOSET': False, 'SIMULATION': False, 'REPLAY': False}
+        'TESTING_CLOSET': False, 'SIMULATION': False, 'REPLAY': False, 'num_events': 0,
+        'ET': SimpleNamespace(NO_ENTRY='NO_ENTRY', SOFT_DISABLE='SOFT_DISABLE', IMMEDIATE_DISABLE='IMMEDIATE_DISABLE'),
+        'CS': SimpleNamespace(canTimeout=False, canValid=True),
+        'cloudlog': SimpleNamespace(event=lambda *args, **kwargs: None),
+        'communication_snapshot': lambda sm, services: {}}
   exec(compile(ast.fix_missing_locations(wrapper), '<startup event policy>', 'exec'), ns)
   return ns['check']
+
+
+def load_debounce():
+  tree = ast.parse((ROOT / 'selfdrived.py').read_text(encoding='utf8'))
+  method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and
+                n.name == '_invalid_only_comm_issue_debounced')
+  ns = {'DT_CTRL': 0.01}
+  exec(compile(ast.Module(body=[method], type_ignores=[]), '<comm issue debounce>', 'exec'), ns)
+  return ns['_invalid_only_comm_issue_debounced']
 
 
 def event_types():
@@ -67,12 +82,14 @@ def state_machine():
 
 
 class Messages(dict):
-  def __init__(self, *, valid, healthy):
+  def __init__(self, *, valid, healthy, alive=True, freq_ok=True):
     super().__init__(radarState=SimpleNamespace(radarErrors=SimpleNamespace(
       canError=False, radarUnavailableTemporary=False, radarFault=False, wrongConfig=False)),
       livePose=SimpleNamespace(inputsOK=True, sensorsOK=True, posenetOK=True),
       liveParameters=SimpleNamespace(valid=True))
-    self.valid = {'radarState': valid}
+    self.valid = {'radarState': valid, 'pandaStates': True}
+    self.alive = {'radarState': alive}
+    self.freq_ok = {'radarState': freq_ok}
     self.seen = {'livePose': True, 'liveParameters': True}
     self.healthy = healthy
     self.frame = 0
@@ -80,12 +97,25 @@ class Messages(dict):
   def all_checks(self, services=None):
     return self.healthy
 
+  def all_alive(self, services=None):
+    return all(self.alive.values())
 
-def drive(*, valid=False, healthy=False, settling=True, enabled=False, model_switching=False):
-  return SimpleNamespace(sm=Messages(valid=valid, healthy=healthy), events=Events(), enabled=enabled, model_startup_complete=False,
-                         CP=SimpleNamespace(notCar=False), _big_model_settling=lambda: settling,
-                         params=SimpleNamespace(get_bool=lambda key: model_switching and key == "InternalModelSwitching"),
-                         internal_model_switching=False)
+  def all_freq_ok(self, services=None):
+    return all(self.freq_ok.values())
+
+  def all_valid(self, services=None):
+    # healthy=False with a valid radarState means some other service is invalid.
+    return self.healthy and all(self.valid.values())
+
+
+def drive(*, valid=False, healthy=False, settling=True, enabled=False, model_switching=False, alive=True, freq_ok=True):
+  state = SimpleNamespace(sm=Messages(valid=valid, healthy=healthy, alive=alive, freq_ok=freq_ok), events=Events(),
+                          enabled=enabled, model_startup_complete=False,
+                          CP=SimpleNamespace(notCar=False), _big_model_settling=lambda: settling,
+                          params=SimpleNamespace(get_bool=lambda key: model_switching and key == "InternalModelSwitching"),
+                          internal_model_switching=False, logged_comm_issue=None, comm_issue_invalid_since=None)
+  state._invalid_only_comm_issue_debounced = MethodType(load_debounce(), state)
+  return state
 
 
 def test_a_live_model_switch_refuses_engagement_with_its_own_event_only():
@@ -122,8 +152,14 @@ def test_cold_model_startup_blocks_enable_until_downstream_readiness():
   state.events.add(EventName.buttonEnable)
   assert machine.update(state.events) == (True, True)
   # A later dropout after readiness must not return to the startup exemption,
-  # even if the five-second settling interval has not elapsed yet.
+  # even if the five-second settling interval has not elapsed yet. It is
+  # invalid-only (alive/frequency fine), so commIssue is debounced 0.5s
+  # rather than returning as selfdriveInitializing or firing immediately.
   state.sm.healthy = state.sm.valid['radarState'] = False
+  state.events.clear()
+  check(state)
+  assert not state.events
+  state.sm.frame = 50
   state.events.clear()
   check(state)
   assert state.events == {EventName.commIssue}
@@ -149,8 +185,14 @@ def test_real_radar_faults_keep_no_entry_and_disable(fault, event, settling, ena
 
 @pytest.mark.parametrize('settling,enabled', [(False, False), (False, True), (True, True)])
 def test_unexplained_invalid_radar_is_communication_error_outside_disabled_startup(settling, enabled):
+  check = load_policy()
   state = drive(settling=settling, enabled=enabled)
-  load_policy()(state)
+  # Invalid-only (alive/frequency fine): held back for the 0.5s debounce.
+  check(state)
+  assert not state.events
+  state.sm.frame = 50
+  state.events.clear()
+  check(state)
   assert state.events == {EventName.commIssue}
   machine = state_machine()
   machine.state = State.enabled
@@ -198,6 +240,74 @@ def test_brief_inputs_dropout_is_debounced_but_sustained_failure_disables():
   state.events.clear()
   check(state)
   assert EventName.locationdTemporaryError not in state.events
+
+
+def test_brief_invalid_only_dropout_is_debounced_but_sustained_failure_disables():
+  # The 2026-12-16 flap: downstream services (liveCalibration etc.) go
+  # invalid for a few frames while everything stays alive and on frequency;
+  # radarState itself stays valid, so this is the generic catch-all path.
+  check = load_policy()
+  state = drive(valid=True, healthy=False, settling=False, enabled=True)
+  for frame in (0, 25, 49):
+    state.sm.frame = frame
+    state.events.clear()
+    check(state)
+    assert EventName.commIssue not in state.events
+  # Still invalid at 0.5s: now it soft-disables.
+  state.sm.frame = 50
+  state.events.clear()
+  check(state)
+  assert state.events == {EventName.commIssue}
+  machine = state_machine()
+  machine.state = State.enabled
+  machine.update(state.events)
+  assert machine.state == State.softDisabling
+  # Recovery resets the debounce, so the next brief dropout is forgiven again.
+  state.sm.healthy = True
+  state.sm.frame = 51
+  state.events.clear()
+  check(state)
+  assert not state.events
+  state.sm.healthy = False
+  state.sm.frame = 52
+  state.events.clear()
+  check(state)
+  assert EventName.commIssue not in state.events
+
+
+@pytest.mark.parametrize('valid', [True, False])
+def test_not_alive_is_immediate_comm_issue_without_debounce(valid):
+  check = load_policy()
+  # A dead process must not wait out the invalid-only debounce, whether the
+  # radarState branch or the generic catch-all reports it.
+  state = drive(valid=valid, healthy=False, settling=False, enabled=True, alive=False)
+  check(state)
+  assert state.events == {EventName.commIssue}
+  # Nor may an alive failure that starts mid-debounce be held back.
+  state = drive(valid=valid, healthy=False, settling=False, enabled=True)
+  check(state)
+  assert EventName.commIssue not in state.events
+  state.sm.alive['radarState'] = False
+  state.sm.frame = 10
+  state.events.clear()
+  check(state)
+  assert state.events == {EventName.commIssue}
+
+
+@pytest.mark.parametrize('valid,event', [(True, EventName.commIssueAvgFreq), (False, EventName.commIssue)])
+def test_frequency_failure_is_immediate_without_debounce(valid, event):
+  state = drive(valid=valid, healthy=False, settling=False, enabled=True, freq_ok=False)
+  load_policy()(state)
+  assert state.events == {event}
+
+
+def test_other_disable_events_are_not_delayed_by_the_debounce():
+  # Only commIssue waits; a simultaneous usbError (NO_ENTRY + SOFT_DISABLE)
+  # still fires on the first frame of an invalid-only episode.
+  state = drive(valid=True, healthy=False, settling=False, enabled=True)
+  state.sm.valid['pandaStates'] = False
+  load_policy()(state)
+  assert state.events == {EventName.usbError}
 
 
 def test_settling_ends_five_seconds_after_loading_finishes():

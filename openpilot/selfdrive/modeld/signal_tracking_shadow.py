@@ -5,7 +5,11 @@ import os
 from pathlib import Path
 import time
 
-from openpilot.selfdrive.modeld.signal_color_shadow import DIRECTORY, configure_worker_scheduling, requested
+from openpilot.selfdrive.modeld.signal_color_shadow import DIRECTORY, LogRateLimiter, configure_worker_scheduling, log_skipped, requested
+
+# Publish failures repeat every frame; a traceback log per frame is itself a
+# CPU load. Same limiter as the skip logs, kept under its established name.
+ExceptionRateLimiter = LogRateLimiter
 
 REFERENCE_SIZE = (1344, 760)
 MAX_INPUT_AGE_MS = 150
@@ -57,20 +61,6 @@ def next_delay(wall, cpu):
   # 200 ms result-age gate still holds; a slower observer must not starve
   # modeld/locationd on the little cores (commIssue, 2026-12-16).
   return max(0., .05 - wall, 2 * cpu)
-
-
-class ExceptionRateLimiter:
-  """Publish failures repeat every frame; a traceback log per frame is itself
-  a CPU load. Log the first, then at most one per interval per publisher."""
-  def __init__(self, interval=10.):
-    self.interval, self.last, self.suppressed = interval, {}, {}
-  def should_log(self, name, now):
-    if now - self.last.get(name, -1e18) >= self.interval:
-      self.last[name] = now
-      count = self.suppressed.pop(name, 0)
-      return count
-    self.suppressed[name] = self.suppressed.get(name, 0) + 1
-    return None
 
 
 def copy_nv12_rgb(frame):
@@ -143,6 +133,9 @@ def run(directory=DIRECTORY, duration=None, comparison_override=None):
     last_file = 0.
     last_log = 0.
     publish_log_limiter = ExceptionRateLimiter()
+    # Skipped frames repeat at the 20 Hz loop rate while the camera/input is
+    # stale; the skip log itself must not become a 20 Hz load.
+    skip_log_limiter = LogRateLimiter(interval=1.)
     while (requested(directory) and tracking_requested(directory) and comparison_requested(directory) == comparison_selection
            and (single or revalidated_requested(directory) == revalidated)
            and (duration is None or time.monotonic() - start < duration)):
@@ -166,15 +159,15 @@ def run(directory=DIRECTORY, duration=None, comparison_override=None):
       input_age = (time.monotonic_ns() - eof) / 1e6
       if not 0 <= input_age <= MAX_INPUT_AGE_MS:
         tracker, daytime_tracker, session_id = new_tracker()
-        cloudlog.event('signalTrackingShadowSkipped', frame_id=frame_id, timestamp_eof=eof,
-                       reason='stale_input', input_age_ms=input_age)
+        log_skipped(cloudlog, skip_log_limiter, 'signalTrackingShadowSkipped', frame_id=frame_id,
+                    timestamp_eof=eof, reason='stale_input', input_age_ms=input_age)
         time.sleep(.05)
         continue
       rgb = copy_nv12_rgb(frame)
       if int(frame.frame_id) != frame_id:
         tracker, daytime_tracker, session_id = new_tracker()
-        cloudlog.event('signalTrackingShadowSkipped', frame_id=frame_id, timestamp_eof=eof,
-                       reason='buffer_reused_during_copy')
+        log_skipped(cloudlog, skip_log_limiter, 'signalTrackingShadowSkipped', frame_id=frame_id,
+                    timestamp_eof=eof, reason='buffer_reused_during_copy')
         time.sleep(.05)
         continue
       result = tracker.process(rgb, eof / 1e9)

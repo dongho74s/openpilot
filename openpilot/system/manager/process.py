@@ -211,6 +211,33 @@ class ManagerProcess(ABC):
   name = ""
   shutting_down = False
   restart_if_crash = False
+  # Crash-loop backoff state, maintained by ensure_running(). A process that
+  # stays up for CRASH_BACKOFF_HEALTHY_UPTIME_S is healthy again: its next
+  # crash restarts immediately, as does the first crash of a fresh process.
+  # Only repeated short-lived crashes delay the restart, doubling up to the cap.
+  CRASH_BACKOFF_HEALTHY_UPTIME_S = 60.0
+  CRASH_BACKOFF_MAX_S = 30.0
+  crash_streak = 0
+  restart_not_before = 0.0
+  proc_started_at: float | None = None
+
+  def note_unexpected_exit(self, now: float) -> float:
+    """Record a crash and return how long ensure_running() must wait before restarting."""
+    uptime = now - self.proc_started_at if self.proc_started_at is not None else None
+    self.proc_started_at = None
+    if uptime is not None and uptime >= self.CRASH_BACKOFF_HEALTHY_UPTIME_S:
+      self.crash_streak = 0
+      self.restart_not_before = 0.0
+      return 0.0
+    self.crash_streak += 1
+    delay = 0.0 if self.crash_streak <= 1 else min(self.CRASH_BACKOFF_MAX_S, float(2 ** (self.crash_streak - 2)))
+    self.restart_not_before = now + delay
+    return delay
+
+  def reset_crash_backoff(self) -> None:
+    self.crash_streak = 0
+    self.restart_not_before = 0.0
+    self.proc_started_at = None
 
   @abstractmethod
   def prepare(self) -> None:
@@ -431,25 +458,51 @@ class DaemonProcess(ManagerProcess):
 
 
 def ensure_running(procs: ValuesView[ManagerProcess], started: bool, params=None, CP: car.CarParams=None,
-                   not_run: list[str] | None=None) -> list[ManagerProcess]:
+                   not_run: list[str] | None=None, now: float | None=None) -> list[ManagerProcess]:
   flush_crash_reports()
   if not_run is None:
     not_run = []
+  if now is None:
+    now = time.monotonic()
 
   running = []
   for p in procs:
-    if p.proc is not None and p.proc.exitcode is not None:
-      p.stop(block=False)
+    want = p.enabled and p.name not in not_run and p.should_run(started, params, CP)
 
-    if p.enabled and p.name not in not_run and p.should_run(started, params, CP):
+    if p.proc is not None and p.proc.exitcode is not None:
+      exitcode = p.proc.exitcode
+      intentional = getattr(p, "shutting_down", False)
+      p.stop(block=False)
+      if want and not intentional and hasattr(p, "note_unexpected_exit"):
+        delay = p.note_unexpected_exit(now)
+        if delay > 0:
+          cloudlog.error(f'{p.name} exited unexpectedly (exitcode {exitcode}, crash streak {p.crash_streak}), '
+                         f'backing off restart for {delay:.0f} s')
+
+    if want:
       if p.restart_if_crash and p.proc is not None and not p.proc.is_alive():
-        cloudlog.error(f'Restarting {p.name} (exitcode {p.proc.exitcode})')
-        p.restart()
+        # Dead but no exitcode yet (e.g. zombie): same crash accounting, and a
+        # backed-off process is stopped now and restarted once the delay passes.
+        delay = p.note_unexpected_exit(now) if hasattr(p, "note_unexpected_exit") else 0.0
+        if delay > 0:
+          cloudlog.error(f'{p.name} died (exitcode {p.proc.exitcode}, crash streak {p.crash_streak}), '
+                         f'backing off restart for {delay:.0f} s')
+          p.stop(block=False)
+        else:
+          cloudlog.error(f'Restarting {p.name} (exitcode {p.proc.exitcode})')
+          p.restart()
       running.append(p)
     else:
+      # An intentional stop is not a crash: the next start is never delayed.
+      if hasattr(p, "reset_crash_backoff"):
+        p.reset_crash_backoff()
       p.stop(block=False)
 
   for p in running:
+    if p.proc is None and now < getattr(p, "restart_not_before", 0.0):
+      continue
     p.start()
+    if p.proc is not None and getattr(p, "proc_started_at", None) is None:
+      p.proc_started_at = now
 
   return running

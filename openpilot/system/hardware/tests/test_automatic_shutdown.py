@@ -32,13 +32,19 @@ class Messages:
     return self.data[key]
 
 
+def mock_params():
+  params = Mock()
+  params.get_bool.return_value = False  # DisablePowerDown off unless a test turns it on
+  return params
+
+
 def request(reason="low_voltage", timestamp=100.):
   return {"reason": reason, "monotonicTime": timestamp}
 
 
 @pytest.mark.parametrize("reason", ["low_voltage", "offroad_timeout"])
 def test_fresh_offroad_request_can_poweroff(reason):
-  sm, params, shutdown = Messages(), Mock(), Mock()
+  sm, params, shutdown = Messages(), mock_params(), Mock()
   params.get.return_value = request(reason)
   assert try_automatic_shutdown(sm, params, shutdown, clock=lambda: 100.) == reason
   sm.update.assert_called_once_with(0)
@@ -52,7 +58,7 @@ def test_fresh_offroad_request_can_poweroff(reason):
                                     request(timestamp=True), request(timestamp=float("nan")),
                                     request(timestamp=float("inf")), request(timestamp=98.499), request(timestamp=100.001)])
 def test_bad_expired_and_future_requests_do_not_poweroff(value):
-  sm, params, shutdown = Messages(), Mock(), Mock()
+  sm, params, shutdown = Messages(), mock_params(), Mock()
   params.get.return_value = value
   assert try_automatic_shutdown(sm, params, shutdown, clock=lambda: 100.) is None
   shutdown.assert_not_called()
@@ -119,7 +125,7 @@ def test_actual_cereal_readers_and_ignition_transition():
 
 @pytest.mark.parametrize("change", ["ignitionLine", "ignitionCan", "started", "recovery", "stale", "harness", "withdraw", "expired"])
 def test_final_message_drain_cancels_pending_poweroff(change):
-  sm, params, shutdown = Messages(), Mock(), Mock()
+  sm, params, shutdown = Messages(), mock_params(), Mock()
   params.get.return_value = request()
   clock = Mock(return_value=100.)
 
@@ -221,7 +227,7 @@ def test_actual_manager_loop_uses_cancellable_auto_path(mode):
 @pytest.mark.parametrize("reason", ["low_voltage", "offroad_timeout"])
 @pytest.mark.parametrize("fails", [False, True])
 def test_notice_precedes_poweroff_but_failure_does_not_prevent_it(reason, fails):
-  sm, params, shutdown = Messages(), Mock(), Mock()
+  sm, params, shutdown = Messages(), mock_params(), Mock()
   params.get.return_value = request(reason)
   order = []
   def notify(*args):
@@ -237,7 +243,7 @@ def test_notice_precedes_poweroff_but_failure_does_not_prevent_it(reason, fails)
 
 @pytest.mark.parametrize("change", ["ignition", "onroad", "recovery", "withdraw", "stale", "reason"])
 def test_recheck_after_notice_cancels_shutdown(change):
-  sm, params, shutdown = Messages(), Mock(), Mock()
+  sm, params, shutdown = Messages(), mock_params(), Mock()
   params.get.return_value = request()
   def notify(*_):
     if change == "ignition":
@@ -257,7 +263,27 @@ def test_recheck_after_notice_cancels_shutdown(change):
 
 
 def test_invalid_request_does_not_notify():
-  sm, params, shutdown, notify = Messages(), Mock(), Mock(), Mock()
+  sm, params, shutdown, notify = Messages(), mock_params(), Mock(), Mock()
   params.get.return_value = None
   assert try_automatic_shutdown(sm, params, shutdown, clock=lambda: 100., notify=notify) is None
   notify.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["low_voltage", "offroad_timeout"])
+def test_disable_power_down_blocks_automatic_poweroff(reason):
+  sm, params, shutdown = Messages(), mock_params(), Mock()
+  params.get.return_value = request(reason)
+  params.get_bool.return_value = True
+  assert try_automatic_shutdown(sm, params, shutdown, clock=lambda: 100.) is None
+  shutdown.assert_not_called()
+  params.get_bool.assert_called_with("DisablePowerDown")
+
+
+def test_disable_power_down_turned_on_during_notice_cancels_poweroff():
+  sm, params, shutdown = Messages(), mock_params(), Mock()
+  params.get.return_value = request()
+
+  def notify(*args):
+    params.get_bool.return_value = True
+  assert try_automatic_shutdown(sm, params, shutdown, clock=lambda: 100., notify=notify) is None
+  shutdown.assert_not_called()

@@ -26,6 +26,45 @@ def claim_gpu_owner():
       raise RuntimeError('previous eGPU worker is still exiting') from exc
 
 
+# modeld is SCHED_FIFO 54 and the worker inherits it, which would let worker
+# threads on the control core (6) preempt controlsd (FIFO 53). Cap the active
+# worker below that and below plannerd/radard (FIFO 51), while staying realtime
+# so 20 Hz inference does not compete with ordinary SCHED_OTHER load.
+ACTIVE_WORKER_MAX_RT_PRIORITY = 50
+
+
+def demote_inherited_realtime_priority(max_priority=ACTIVE_WORKER_MAX_RT_PRIORITY):
+  """Lower (never raise) inherited realtime scheduling to at most max_priority.
+
+  Returns True when the worker is non-realtime or at/below the cap afterwards,
+  False when a thread is still above it. Threads created later inherit the
+  demoted main thread, so this must run before any worker thread starts.
+  A SCHED_OTHER worker (background recovery, smoke tests) is left alone.
+  """
+  if sys.platform != 'linux':
+    return True
+  try:
+    tids = [int(task.name) for task in Path('/proc/self/task').iterdir()]
+  except (OSError, ValueError):
+    tids = [0]
+  ok = True
+  for tid in tids or [0]:
+    try:
+      policy = os.sched_getscheduler(tid)
+      if policy not in (os.SCHED_FIFO, os.SCHED_RR):
+        continue
+      if os.sched_getparam(tid).sched_priority <= max_priority:
+        continue
+      # Same policy, lower priority: permitted without CAP_SYS_NICE, unlike
+      # raising a priority or entering a realtime policy from SCHED_OTHER.
+      os.sched_setscheduler(tid, policy, os.sched_param(max_priority))
+    except ProcessLookupError:
+      continue
+    except (OSError, AttributeError):
+      ok = False
+  return ok
+
+
 def configure_active_worker_affinity():
   # modeld runs realtime on core 7 and the worker inherits that single-core
   # affinity, so inference/USB-wait threads fight modeld for one core
@@ -72,6 +111,14 @@ def main():
   pkl, shared_path, width, height = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
   background_recovery = sys.argv[5:] == ['--recovery']
   if not background_recovery:
+    # Demote before widening affinity, so the worker never runs on the control
+    # core at modeld's inherited FIFO 54, even briefly.
+    if not demote_inherited_realtime_priority():
+      # Inference continues (fail-open), but leave evidence: at the inherited
+      # FIFO 54 this worker could still preempt controlsd on core 6.
+      print(json.dumps({'precompiledWorkerScheduling': {'demoted': False,
+                                                         'max_rt_priority': ACTIVE_WORKER_MAX_RT_PRIORITY}}),
+            file=sys.stderr, flush=True)
     configure_active_worker_affinity()
   # This entry point is executed by filename; keep early diagnostics stdlib-only.
   from egpu_worker_progress import WorkerProgress
