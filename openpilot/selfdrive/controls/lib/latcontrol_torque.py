@@ -62,8 +62,11 @@ LOW_SPEED_ERROR_BLEND_V = [0.3, 1.0]
 # 3-15%. In the closed-loop Mac replay with plants fitted to each scene, the +20/-25 torque rate (12/17) raised that
 # wobble 40-50% in the two fast scenes and blend 0.5 took it below the logged +10/-15 level with the same or smaller
 # tracking error and outward drift; with 8 other plausible plants per fast scene it was below the +20/-25 stock blend
-# in all 24 runs. Replay only: the model's own reaction is not simulated and the road has not confirmed it yet.
-# Other cars, and the Traverse below 1 m/s^2 of desired lateral accel, are unchanged.
+# in all 24 runs (the replay ran the Volt model these drives used, ChevroletSteerFF 2; the Trailblazer model's wobble
+# fell too). It halves the extra correction both ways, so in some replays with other plants the drift outward or
+# inward grew by up to ~5-10 cm. Replay only: the model's own reaction is not simulated and the road has not confirmed
+# it yet. Other cars are unchanged. On the Traverse the computation below 1 m/s^2 of desired lateral accel is the stock
+# one, but an integrator built up differently in a curve carries over (it has no time decay) until later errors move it.
 NNFF_ERROR_BLEND_SCALE_CARS = {"CHEVROLET_TRAVERSE": 0.5}
 
 def get_low_speed_factor(v_ego, nn_table):
