@@ -1,5 +1,5 @@
-"""Traverse only (2026-12-18): NNFF's high-lateral-acceleration error blend is halved at every speed, against the small
-wind-unwind of the wheel in fast hands-off ramp curves. Every other car keeps its blend (the Trailblazer its low-speed cut).
+"""Traverse only (2026-12-18): NNFF's high-lateral-acceleration error blend is halved from 55 km/h (stock below 45,
+linear in between), against the small wind-unwind of the wheel in fast hands-off ramp curves. Every other car keeps its blend (the Trailblazer its low-speed cut).
 Each check is one update of a fresh controller: an integrator built up in a curve carries over into gentler ones."""
 from types import SimpleNamespace as NS
 
@@ -46,8 +46,9 @@ def three_ways(monkeypatch, v, lat, angle, steer_ff):
   lc, err_half = run_once("CHEVROLET_TRAVERSE", v, lat, angle, steer_ff)
   monkeypatch.setattr(lt, "NNFF_ERROR_BLEND_SCALE_CARS", {})
   _, err_stock = run_once("CHEVROLET_TRAVERSE", v, lat, angle, steer_ff)
-  monkeypatch.setattr(lt, "NNFF_ERROR_BLEND_SCALE_CARS", {"CHEVROLET_TRAVERSE": 0.0})
-  _, err_pure = run_once("CHEVROLET_TRAVERSE", v, lat, angle, steer_ff)
+  with monkeypatch.context() as m:
+    m.setattr(lt, "get_error_blend_factor", lambda *a, **k: 0.0)
+    _, err_pure = run_once("CHEVROLET_TRAVERSE", v, lat, angle, steer_ff)
   monkeypatch.setattr(lt, "NNFF_ERROR_BLEND_SCALE_CARS", {"CHEVROLET_TRAVERSE": 0.5})
   return lc, err_half, err_stock, err_pure
 
@@ -56,12 +57,21 @@ def test_only_the_traverse_is_scaled():
   assert lt.NNFF_ERROR_BLEND_SCALE_CARS == {"CHEVROLET_TRAVERSE": 0.5}
 
 
-@pytest.mark.parametrize("v_kph", [0, 30, 55, 65, 80, 110])
+def gate(v_kph, scale=0.5):
+  return float(np.interp(v_kph, [45, 55], [1.0, scale]))
+
+
+def test_gate_points():
+  assert lt.NNFF_ERROR_BLEND_SCALE_BP == pytest.approx([45 / 3.6, 55 / 3.6])
+  assert [gate(v) for v in (0, 45, 50, 55, 120)] == [1.0, 1.0, 0.75, 0.5, 0.5]
+
+
+@pytest.mark.parametrize("v_kph", [0, 30, 44.9, 45, 50, 54, 55, 65, 80, 110])
 @pytest.mark.parametrize("lat_accel", [-3.0, -1.5, -0.5, 0.0, 0.9, 1.0, 1.5, 2.0, 2.8])
-def test_car_scale_multiplies_the_blend_at_every_speed(v_kph, lat_accel):
+def test_car_scale_applies_from_55_kph(v_kph, lat_accel):
   v = v_kph / 3.6
   assert lt.get_error_blend_factor(lat_accel, v, False) == pytest.approx(stock_blend(lat_accel), abs=1e-12)
-  assert lt.get_error_blend_factor(lat_accel, v, False, 0.5) == pytest.approx(0.5 * stock_blend(lat_accel), abs=1e-12)
+  assert lt.get_error_blend_factor(lat_accel, v, False, 0.5) == pytest.approx(gate(v_kph) * stock_blend(lat_accel), abs=1e-12)
   # the Trailblazer's low-speed cut is untouched by the default car scale
   assert lt.get_error_blend_factor(lat_accel, v, True) == pytest.approx(
     stock_blend(lat_accel) * float(np.interp(v, lt.LOW_SPEED_ERROR_BLEND_BP, lt.LOW_SPEED_ERROR_BLEND_V)), abs=1e-12)
@@ -75,23 +85,33 @@ def test_half_scale_never_raises_the_blend():
 
 # steer_ff 2 = the Volt NNFF model the Traverse drives with (ChevroletSteerFF), 0 = the NNFF toggle's Trailblazer model
 @pytest.mark.parametrize("steer_ff", [0, 2])
-@pytest.mark.parametrize("v_kph, lat, angle", [(40, 2.5, -20.0), (60, 2.5, -22.0), (80, 2.5, -14.0), (60, 1.5, -12.0),
-                                                (60, -2.5, 22.0), (80, -2.5, 14.0)])
-def test_traverse_error_mixes_half_of_the_error_response(monkeypatch, steer_ff, v_kph, lat, angle):
+@pytest.mark.parametrize("v_kph, lat, angle", [(40, 2.5, -20.0), (50, 2.5, -22.0), (60, 2.5, -22.0), (80, 2.5, -14.0),
+                                                (60, 1.5, -12.0), (60, -2.5, 22.0), (80, -2.5, 14.0)])
+def test_traverse_error_mixes_the_gated_share(monkeypatch, steer_ff, v_kph, lat, angle):
   lc, err_half, err_stock, err_pure = three_ways(monkeypatch, v_kph / 3.6, lat, angle, steer_ff)
   assert lc.error_blend_scale == 0.5 and not lc.low_speed_error_blend
   if abs(err_stock - err_pure) < 1e-6:
     pytest.skip("the blend does not mix on this input")                   # not a failure of the scale
   assert abs(err_stock) > abs(err_pure) > 0.0
-  # halving the blend weight b gives e + b/2 (t - e) = (e + stock) / 2 at any b, partial (1-2 m/s^2) or full
-  assert err_half == pytest.approx(0.5 * err_pure + 0.5 * err_stock, rel=1e-6, abs=1e-9)
+  # scaling the blend weight b by g gives e + g b (t - e) = (1 - g) e + g stock at any b, partial (1-2 m/s^2) or full
+  g = gate(v_kph)
+  assert err_half == pytest.approx((1 - g) * err_pure + g * err_stock, rel=1e-6, abs=1e-9)
 
 
 @pytest.mark.parametrize("steer_ff", [0, 2])
 def test_the_main_cases_really_mix(monkeypatch, steer_ff):
-  for v_kph, lat, angle in ((60, 2.5, -22.0), (80, 2.5, -14.0), (60, -2.5, 22.0), (60, 1.5, -12.0)):
+  for v_kph, lat, angle in ((60, 2.5, -22.0), (80, 2.5, -14.0), (60, -2.5, 22.0), (60, 1.5, -12.0), (40, 2.5, -20.0),
+                            (50, 2.5, -22.0)):
     _, _, err_stock, err_pure = three_ways(monkeypatch, v_kph / 3.6, lat, angle, steer_ff)
     assert abs(err_stock) > abs(err_pure) > 0.0, (v_kph, lat, angle)
+
+
+@pytest.mark.parametrize("steer_ff", [0, 2])
+@pytest.mark.parametrize("v_kph, angle", [(30, -40.0), (40, -20.0), (44, -20.0)])
+def test_traverse_stock_up_to_45_kph(monkeypatch, steer_ff, v_kph, angle):
+  _, err, err_stock, err_pure = three_ways(monkeypatch, v_kph / 3.6, 2.5, angle, steer_ff)
+  assert abs(err_stock - err_pure) > 1e-6        # the blend mixes here, and the Traverse keeps all of it
+  assert err == pytest.approx(err_stock, abs=1e-12)
 
 
 def test_traverse_unchanged_below_1_mps2(monkeypatch):

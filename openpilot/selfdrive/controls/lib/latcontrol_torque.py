@@ -53,21 +53,23 @@ NNFF_FROGPILOT_PARITY_CARS = tuple(str(platform) for platform in GM_CAR if str(p
 NNFF_LOW_SPEED_ERROR_BLEND_CARS = ("CHEVROLET_TRAILBLAZER",)
 LOW_SPEED_ERROR_BLEND_BP = [55. / 3.6, 65. / 3.6]  # m/s
 LOW_SPEED_ERROR_BLEND_V = [0.3, 1.0]
-# Traverse only (2026-12-18, user request): half of NNFF's high-lateral-acceleration error blend, at every speed.
-# Hands-off ramp curves in the Traverse logs (12/16-17, 41-73 km/h, 1.5-3 m/s^2) wind and unwind the wheel 5-7 deg at
-# about 1.2 Hz while the plan stays steady: the wheel sticks, then jumps ~10 deg, the angle-based measurement runs ahead
-# of the request and the blended error response pulls the command from the limit to ~0.16 within 0.2 s, and the wheel
-# springs back. Fed the same logged wheel motion, blend 0 about halves the command swing at 53-73 km/h (0.23-0.31 ->
-# 0.11-0.17) and blend 0.3 leaves ~0.7x; the steering-rate jerk input, the torque-limit P filter and Kp 1.2 change it
-# 3-15%. In the closed-loop Mac replay with plants fitted to each scene, the +20/-25 torque rate (12/17) raised that
-# wobble 40-50% in the two fast scenes and blend 0.5 took it below the logged +10/-15 level with the same or smaller
-# tracking error and outward drift; with 8 other plausible plants per fast scene it was below the +20/-25 stock blend
-# in all 24 runs (the replay ran the Volt model these drives used, ChevroletSteerFF 2; the Trailblazer model's wobble
-# fell too). It halves the extra correction both ways: with the fitted plants the fast scenes drifted the same or
-# less, but over the 24 runs with other plants the 2 s drift estimate grew in some, by up to 11 cm outward and 23 cm
-# inward. Replay only: the model's own reaction is not simulated and the road has not confirmed it yet. Other cars are unchanged. On the Traverse the computation below 1 m/s^2 of desired lateral accel is the stock
-# one, but an integrator built up differently in a curve carries over (it has no time decay) until later errors move it.
+# Traverse only (2026-12-18, user request): half of NNFF's high-lateral-acceleration error blend from 55 km/h (full
+# below 45 km/h, linear in between). In hands-off ramp curves at 58-73 km/h (Traverse logs 12/16-17, 1.5-3 m/s^2) the
+# wheel winds and unwinds 5-7 deg at about 1.2 Hz while the plan stays steady: it sticks, then jumps ~10 deg, the
+# angle-based measurement runs ahead of the request and the blended error response pulls the command from the limit to
+# ~0.16 within 0.2 s, and the wheel springs back. Fed the same logged wheel motion, blend 0 about halves the command
+# swing and blend 0.3 leaves ~0.7x; the steering-rate jerk input, the torque-limit P filter and Kp 1.2 change it 3-15%.
+# Closed-loop Mac replay (the Volt model these drives used, ChevroletSteerFF 2; plants fitted per scene): the +20/-25
+# torque rate (12/17) raised the wobble 40-50% in two fast scenes, and half blend cut the wobble beyond the request
+# 0.30 -> 0.12, 0.09 -> 0.06 and 0.26 -> 0.17 m/s^2, lower in 23 of 24 runs with other plants, in mirrored scenes
+# and in a 69 km/h left curve. It also slows the return from a drift: with the model steering back to its path
+# (pure-pursuit approximation) the offset from the logged path grew up to 6 cm in the fitted scenes and 7 cm with
+# other plants (outward it fell on average); a 1.5x Ki or keeping the slow part of the blend in full did not do
+# better overall. The 43-44 km/h ramps, whose bigger unwinds follow the model's own request, stay stock: hence the
+# speed gate. Replay only, not confirmed on the road. Other cars are unchanged; on the Traverse the computation below
+# 1 m/s^2 of desired lateral accel or 45 km/h is the stock one, but an integrator built up in a curve carries over.
 NNFF_ERROR_BLEND_SCALE_CARS = {"CHEVROLET_TRAVERSE": 0.5}
+NNFF_ERROR_BLEND_SCALE_BP = [45. / 3.6, 55. / 3.6]  # m/s: stock weight below, the car's scale above
 
 def get_low_speed_factor(v_ego, nn_table):
   # FrogPilot's NNFF (and twilsonco's original) uses the smaller NN low-speed table.
@@ -76,11 +78,13 @@ def get_low_speed_factor(v_ego, nn_table):
 def get_error_blend_factor(desired_lateral_accel, v_ego, low_speed_scale, car_scale=1.0):
   """Weight of NNFF's error-input response: 0 below 1 m/s^2 of desired lateral accel, 1 above 2 (FrogPilot/
   sunnypilot). With low_speed_scale (Trailblazer) it is cut to 0.3x up to 55 km/h and back to 1x at 65 km/h;
-  car_scale (NNFF_ERROR_BLEND_SCALE_CARS, the Traverse) scales it at every speed."""
+  car_scale (NNFF_ERROR_BLEND_SCALE_CARS, the Traverse) scales it from 55 km/h, fading in from 45 km/h."""
   factor = float(np.interp(abs(desired_lateral_accel), [1.0, 2.0], [0.0, 1.0]))
   if low_speed_scale:
     factor *= float(np.interp(v_ego, LOW_SPEED_ERROR_BLEND_BP, LOW_SPEED_ERROR_BLEND_V))
-  return factor * car_scale
+  if car_scale != 1.0:
+    factor *= float(np.interp(v_ego, NNFF_ERROR_BLEND_SCALE_BP, [1.0, car_scale]))
+  return factor
 
 def get_predicted_lateral_jerk(lat_accels, t_diffs):
   # compute finite difference between subsequent model_data.acceleration.y values
@@ -182,7 +186,7 @@ class LatControlTorque(LatControl):
     self.nnff_frogpilot_parity = CI.use_nnff and CP.carFingerprint in NNFF_FROGPILOT_PARITY_CARS
     # Trailblazer: lower error-blend weight below 55 km/h (see NNFF_LOW_SPEED_ERROR_BLEND_CARS)
     self.low_speed_error_blend = bool(CI.use_nnff and CP.carFingerprint in NNFF_LOW_SPEED_ERROR_BLEND_CARS)
-    # Traverse: half the error-blend weight at every speed (see NNFF_ERROR_BLEND_SCALE_CARS)
+    # Traverse: half the error-blend weight from 55 km/h (see NNFF_ERROR_BLEND_SCALE_CARS)
     self.error_blend_scale = float(NNFF_ERROR_BLEND_SCALE_CARS.get(CP.carFingerprint, 1.0)) if CI.use_nnff else 1.0
     pid_class = FrogPilotWindupPID if self.nnff_frogpilot_parity else PIDController
     self.pid = pid_class(self.torque_params.kp, self.torque_params.ki,
