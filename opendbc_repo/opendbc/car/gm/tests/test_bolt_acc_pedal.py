@@ -1742,37 +1742,52 @@ def brakes(sent):
 def test_a_stop_that_keeps_rolling_brakes_harder(runtime, monkeypatch, key):
   c = roll_controller(runtime, monkeypatch, key)
   t0 = warm(c)
-  sent = roll(c, t0, [0.2] * 800)
+  sent = roll(c, t0, [0.2] * 900)
   assert {r[:2] for _, r in sent} == {(0, 0xA)}  # rolling: no FullStop, no 0xD
   b = dict((f - t0, r[2]) for f, r in sent)
-  assert all(x == 26 for f, x in b.items() if f < 100)  # the first second: the -0.26 request's 26 as before
-  assert b[min(f for f in b if f >= 200)] == pytest.approx(51, abs=1)  # then +25 per second
-  assert b[min(f for f in b if f >= 300)] == pytest.approx(76, abs=1)
-  assert all(x == 100 for f, x in b.items() if f >= 400)  # at most 100
+  # the stop's own first second (the fall is measured within the stop), then the grace: the -0.26 request's 26
+  assert all(x == 26 for f, x in b.items() if f < 200)
+  assert b[min(f for f in b if f >= 300)] == pytest.approx(51, abs=1)  # then +25 per second
+  assert b[min(f for f in b if f >= 400)] == pytest.approx(76, abs=1)
+  assert all(x == 100 for f, x in b.items() if f >= 500)  # at most 100
   seq = brakes(sent)
   assert all(0 <= y - x <= 1 for x, y in zip(seq, seq[1:], strict=False))  # a count per command at most, never down
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
 def test_a_rolling_stop_keeps_its_brake_at_the_near_stop_edge(runtime, monkeypatch, key):
-  """Codex review 2026-12-17 P1: below NEAR_STOP_BRAKE_PHASE (0.1 m/s) the hold floor (40) replaced a raised brake, which
-  then came back at once above it (40 -> 74 -> 40), and nothing more came if 40 did not stop the car."""
+  """Codex review 2026-12-17 R1 P1: below NEAR_STOP_BRAKE_PHASE (0.1 m/s) the hold floor (40) replaced a raised brake,
+  which then came back at once above it (40 -> 74 -> 40), and nothing more came if 40 did not stop the car."""
   c = roll_controller(runtime, monkeypatch, key)
   t0 = warm(c, v=0.09)
-  sent = roll(c, t0, [0.09] * 300, standstill=False)  # the wheels turn, the filtered speed under 0.1
+  sent = roll(c, t0, [0.09] * 400, standstill=False)  # the wheels turn, the filtered speed under 0.1
   b = brakes(sent)
-  assert b[0] == 40 and b[-1] >= 60  # the floor first, then it goes up past it
-  edge = roll(c, t0 + 300, [0.09, 0.11] * 100, standstill=False)  # in and out of the near-stop phase
-  seq = b + brakes(edge)
-  assert all(0 <= y - x <= 1 for x, y in zip(seq[24:], seq[25:], strict=False))
+  assert b[0] == 40 and b[-1] >= 60  # the floor first, then it goes up from it, a count at a time
+  assert all(0 <= y - x <= 1 for x, y in zip(b, b[1:], strict=False))
+  # in and out of the near-stop phase, each speed held for two commands, so both branches send (R2 P3)
+  edge = roll(c, t0 + 400, ([0.09] * 8 + [0.12] * 8) * 12, standstill=False)
   assert {r[:2] for _, r in edge} == {(0, 0xA)}
+  seq = b + brakes(edge)
+  assert all(0 <= y - x <= 1 for x, y in zip(seq, seq[1:], strict=False))
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+@pytest.mark.parametrize("accel", [-0.92, -1.2])
+def test_a_strong_request_under_the_near_stop_hold_rises_from_what_is_sent(runtime, monkeypatch, key, accel):
+  """Codex review 2026-12-17 R2 P1: under the near-stop hold (40) a raise added to a strong request's brake jumped
+  40 -> 93, and one of 100 or more never rose from 40. It rises from what is sent."""
+  c = roll_controller(runtime, monkeypatch, key)
+  t0 = warm(c, v=0.09)
+  b = brakes(roll(c, t0, [0.09] * 500, accel=accel, standstill=False))
+  assert b[0] == 40 and b[-1] > 60
+  assert all(0 <= y - x <= 1 for x, y in zip(b, b[1:], strict=False))
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
 def test_standing_keeps_the_raised_brake_in_the_hold(runtime, monkeypatch, key):
   c = roll_controller(runtime, monkeypatch, key)
   t0 = warm(c)
-  raised = brakes(roll(c, t0, [0.2] * 300))[-1]
+  raised = brakes(roll(c, t0, [0.2] * 400))[-1]
   assert raised > 60
   held = {r for _, r in roll(c, t0 + 300, [0.0] * 200)}  # stopped: the 0xD hold with FullStop at what was reached, not 40
   assert len(held) == 1 and held <= {(1, 0xD, raised), (1, 0xD, raised + 1)}  # (+1: the frames after the last command)
@@ -1782,12 +1797,14 @@ def test_standing_keeps_the_raised_brake_in_the_hold(runtime, monkeypatch, key):
 
 
 @pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
-@pytest.mark.parametrize("fall", [0.1, 0.25])  # m/s per s: a stop on its way, however gentle
-def test_a_slowing_stop_is_unchanged(runtime, monkeypatch, key, fall):
-  """Codex review 2026-12-17 P2: aEgo's delay and noise around -0.1 had added up to 46-74 on gentle stops. Whether the
-  car slows is the speed's fall over the last second now; this sends exactly what the code sent before."""
+@pytest.mark.parametrize("fall", [0.07, 0.08, 0.1, 0.25])  # m/s per s: a stop on its way, however gentle
+@pytest.mark.parametrize("delay", [0, 40])  # frames the slowing waits after entering the stop
+def test_a_slowing_stop_is_unchanged(runtime, monkeypatch, key, fall, delay):
+  """Codex review 2026-12-17 R1/R2 P2: aEgo's delay and noise around -0.1, then a window reaching back to the steady
+  crawl before the stop, had added up on gentle stops. Whether the car slows is the speed's fall within the stop now;
+  this sends exactly what the code sent before. (The logged stops that came fell 0.6-0.85 m/s per second.)"""
   from opendbc.car.gm import carcontroller
-  speeds = [max(0.0, 0.45 - fall * i / 100) for i in range(600)]
+  speeds = [0.45] * delay + [max(0.0, 0.45 - fall * i / 100) for i in range(800)]
   runs = []
   for grace in (carcontroller.BOLT_STOP_ROLL_GRACE, 1e9):  # 1e9: never raised, the code before
     monkeypatch.setattr(carcontroller, "BOLT_STOP_ROLL_GRACE", grace)
@@ -1801,7 +1818,7 @@ def test_a_slowing_stop_is_unchanged(runtime, monkeypatch, key, fall):
 def test_a_stop_hardly_slowing_is_raised(runtime, monkeypatch, key):
   c = roll_controller(runtime, monkeypatch, key)
   t0 = warm(c, v=0.45)
-  sent = roll(c, t0, [0.45 - 0.05 * i / 100 for i in range(400)])  # 0.05 m/s per s: 9 s to a stop at this rate
+  sent = roll(c, t0, [0.45 - 0.03 * i / 100 for i in range(500)])  # 0.03 m/s per s, as 00000054--3178139cec--93
   assert brakes(sent)[-1] > 26 + 25
 
 
@@ -1810,7 +1827,7 @@ def test_rolling_back_counts_by_its_size(runtime, monkeypatch, key):
   """Codex review 2026-12-17 P5: the speed's size, whichever way the car rolls."""
   c = roll_controller(runtime, monkeypatch, key)
   t0 = warm(c, v=-0.2)
-  assert brakes(roll(c, t0, [-0.2] * 300))[-1] > 60  # rolling back steadily: raised
+  assert brakes(roll(c, t0, [-0.2] * 400))[-1] > 60  # rolling back steadily: raised
   c = roll_controller(runtime, monkeypatch, key)
   t0 = warm(c, v=-0.45)
   assert set(brakes(roll(c, t0, [-0.45 + 0.1 * i / 100 for i in range(400)]))) <= {26, 40}  # rolling back less and less
@@ -1822,11 +1839,11 @@ def test_leaving_the_stop_starts_it_over(runtime, monkeypatch, key):
   P3: mode 1 then also lets go of the brake and taps, as it did from 26 before); a new stop counts from nothing."""
   c = roll_controller(runtime, monkeypatch, key)
   t0 = warm(c)
-  assert brakes(roll(c, t0, [0.2] * 300))[-1] > 60
-  roll(c, t0 + 300, [0.2] * 5, state="starting", accel=0.5, cruise_standstill=False)
-  assert c.bolt_stop_roll_frames == 0
-  b = brakes(roll(c, t0 + 305, [0.2] * 100))
-  assert set(b) <= set(range(27)) and b[-1] == 26  # back to the request's own brake for at least a second
+  assert brakes(roll(c, t0, [0.2] * 400))[-1] > 60
+  roll(c, t0 + 400, [0.2] * 5, state="starting", accel=0.5)  # the ECM still in its standstill (4)
+  assert c.bolt_stop_roll_frames == 0 and c.bolt_stop_roll_from is None
+  b = brakes(roll(c, t0 + 405, [0.2] * 200))
+  assert set(b) <= set(range(27)) and b[-1] == 26  # back to the request's own brake for two seconds at least
 
 
 def test_soft_hold_does_not_count_as_rolling(runtime, monkeypatch):

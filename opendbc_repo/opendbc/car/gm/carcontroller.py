@@ -125,18 +125,22 @@ STOP_CREEP_MAX_PCT = 300  # StopCreepBrake 0-300 %, a wide range on purpose (use
 # 0xD hold here comes only at the wheels' standstill, which never came. 00000054--3178139cec--93 34.4 s was the same
 # (1.6 km/h, 10.8 s, to 2.3 m). These EVs keep their stops (smooth_stop, the creep brake above, is off for them), so:
 # once this stop has had the wheels turning (not standstill, above BOLT_STOP_ROLL_MIN_SPEED) with the speed fallen by
-# less than BOLT_STOP_ROLL_MIN_FALL over the last second for BOLT_STOP_ROLL_GRACE in all, the stop's brake goes up by
-# BOLT_STOP_ROLL_RATE per further second of that, to at most BOLT_STOP_ROLL_MAX_BRAKE (a stronger request stays its own).
-# Time slowing or standing does not count and what was reached is kept for the stop, also below NEAR_STOP_BRAKE_PHASE
-# and at standstill, where the hold floor would otherwise replace it (40 -> 74 -> 40 at the 0.1 m/s edge) and leave
-# nothing more to come if 40 does not stop the car (Codex review 2026-12-17 P1). The fall over a second, not aEgo, says
-# whether the car is slowing: aEgo's delay and noise around a gentle stop's -0.1 had added up to 46-74 (P2). Leaving the
-# stop (starting, pid, off) or soft hold starts it over. LongControl's request (and its log) is unchanged.
+# less than BOLT_STOP_ROLL_MIN_FALL over the last second of the stop for BOLT_STOP_ROLL_GRACE in all, the brake goes up
+# from what was being sent then by BOLT_STOP_ROLL_RATE per further second of that, to at most BOLT_STOP_ROLL_MAX_BRAKE
+# (a stronger brake stays its own). Time slowing or standing does not count and what was reached is kept for the stop,
+# also below NEAR_STOP_BRAKE_PHASE and at standstill, where the hold floor would otherwise replace it. Codex review
+# 2026-12-17: raising LongControl's request stepped 40 -> 74 -> 40 at the 0.1 m/s edge and had nothing more to come if
+# 40 did not stop the car (R1 P1); raising the request's brake under the near-stop hold jumped 40 -> 93 for a strong
+# request and stayed at 40 for one of 100 (R2 P1), so it rises from what is sent. Whether the car slows is the speed's
+# fall within this stop, not aEgo (whose delay and noise added up to 46-74 on gentle stops, R1 P2) nor a window reaching
+# back before the stop (a steady crawl before it counted its first second whole, R2 P2); so the first second of a stop
+# never counts. Logs: the two stops that never came fell 0.003 and 0.017-0.036 m/s per second; the 21 others of both
+# Bolts never counted. Leaving the stop (starting, pid, off) or soft hold starts it over. LongControl is unchanged.
 BOLT_STOP_ROLL_GRACE = 1.0  # s
 BOLT_STOP_ROLL_RATE = 25.  # brake counts per s (0.25 m/s^2 per s)
 BOLT_STOP_ROLL_MAX_BRAKE = 100  # counts (-1.0 m/s^2)
 BOLT_STOP_ROLL_WINDOW = 100  # frames (1 s) the fall is measured over
-BOLT_STOP_ROLL_MIN_FALL = 0.08  # m/s over that second
+BOLT_STOP_ROLL_MIN_FALL = 0.05  # m/s over that second
 BOLT_STOP_ROLL_MIN_SPEED = 0.05  # m/s
 
 
@@ -288,7 +292,8 @@ class CarController(CarControllerBase):
     self.bolt_start_seen_stop = False  # this start came out of stopping or has had the wheels still
     self.bolt_last_long_state = LongCtrlState.off  # LongControl's state in the frame before
     self.bolt_stop_roll_frames = 0  # frames of this stop rolling without slowing (BOLT_STOP_ROLL_*)
-    self.bolt_stop_speeds = deque(maxlen=BOLT_STOP_ROLL_WINDOW + 1)  # |vEgo| of the last second's frames
+    self.bolt_stop_roll_from = None  # the brake being sent when this stop's raise began
+    self.bolt_stop_speeds = deque(maxlen=BOLT_STOP_ROLL_WINDOW + 1)  # |vEgo| of this stop's last second
     # Bolt ACC with pedal, BoltPedalLongMode 2: StarPilot's whole longitudinal flow replaces the carrot one below (none of
     # carrot's SET/RES button features, 0x2CB, 0x2CD or 0x3D1), and stock ACC is cancelled toward the camera.
     self.bolt_acc_pedal = BoltAccPedalLongController(CP, self.packer_pt, self.packer_ch) \
@@ -332,23 +337,29 @@ class CarController(CarControllerBase):
 
   def update_bolt_stop_roll(self, CC, CS, actuators):
     """BOLT_STOP_ROLL_*: this stop's time with the wheels turning and not slowing, counted every frame."""
-    speed = abs(CS.out.vEgo)
-    self.bolt_stop_speeds.append(speed)
     if not (CC.longActive and actuators.longControlState == LongCtrlState.stopping) or CS.out.softHoldActive > 0:
       self.bolt_stop_roll_frames = 0
+      self.bolt_stop_roll_from = None
+      self.bolt_stop_speeds.clear()
       return
+    speed = abs(CS.out.vEgo)
+    self.bolt_stop_speeds.append(speed)
     full = len(self.bolt_stop_speeds) == self.bolt_stop_speeds.maxlen
     if full and not CS.out.standstill and speed > BOLT_STOP_ROLL_MIN_SPEED and \
        self.bolt_stop_speeds[0] - speed < BOLT_STOP_ROLL_MIN_FALL:
       self.bolt_stop_roll_frames += 1
 
-  def bolt_stop_roll_brake(self, request_brake):
-    """The stop's brake for a stop that keeps rolling (BOLT_STOP_ROLL_*): the request's brake, raised once past the
-    grace, never below the request and never raised past BOLT_STOP_ROLL_MAX_BRAKE."""
+  def bolt_stop_roll_brake(self, brake):
+    """This command's stop brake for a stop that keeps rolling (BOLT_STOP_ROLL_*): `brake` (what would be sent) until
+    the grace has passed, then what was being sent at that moment plus the raise, never below `brake` and never raised
+    past BOLT_STOP_ROLL_MAX_BRAKE."""
     rolled = self.bolt_stop_roll_frames * DT_CTRL - BOLT_STOP_ROLL_GRACE
     if rolled <= 0.:
-      return request_brake
-    return max(request_brake, min(request_brake + int(round(rolled * BOLT_STOP_ROLL_RATE)), BOLT_STOP_ROLL_MAX_BRAKE))
+      return brake
+    if self.bolt_stop_roll_from is None:
+      self.bolt_stop_roll_from = brake
+    raised = self.bolt_stop_roll_from + int(round(rolled * BOLT_STOP_ROLL_RATE))
+    return max(brake, min(raised, max(BOLT_STOP_ROLL_MAX_BRAKE, self.bolt_stop_roll_from)))
 
   def ease_stop_brake(self, CC, CS, stopping):
     """Ease the brake off just before the stop, like a driver (StopBrakeEase, user request 2026-11-26): from
@@ -692,11 +703,7 @@ class CarController(CarControllerBase):
               self.apply_brake = stop_brake
           if self.bolt_camera_long and CS.out.softHoldActive == 0:
             # a stop that kept rolling keeps what its brake has gone up to here too (BOLT_STOP_ROLL_*)
-            stop_request = brake_accel if self.long_pitch else actuators.accel
-            request_brake = int(round(np.interp(stop_request, self.params.BRAKE_LOOKUP_BP, self.params.BRAKE_LOOKUP_V)))
-            rolled_brake = self.bolt_stop_roll_brake(request_brake)
-            if rolled_brake > request_brake:  # only once raised: a strong request still gets the hold floor as before
-              self.apply_brake = int(min(max(self.apply_brake, rolled_brake), self.params.MAX_BRAKE))
+            self.apply_brake = int(min(self.bolt_stop_roll_brake(self.apply_brake), self.params.MAX_BRAKE))
           press_regen_paddle = False
         else:
           # Normal operation
