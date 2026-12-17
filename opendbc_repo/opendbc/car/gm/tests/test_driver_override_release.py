@@ -5,6 +5,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+import numpy as np
+
 from opendbc.car import apply_driver_steer_torque_limits, structs
 from opendbc.car.gm.values import CAR, DBC, CarControllerParams
 from opendbc.car.gm.tests.test_display_speed import MemoryParams, runtime, build_cp, controller_state  # noqa: F401
@@ -27,6 +29,20 @@ def test_release_uses_the_panda_rate_only_while_the_driver_overrides(runtime):
   assert apply_driver_steer_torque_limits(0, 55, 0., p) == 40
   # joystick ramps already release at 25
   assert c.DriverOverrideRelease(c.JoystickSteerRamp(p)).STEER_DELTA_DOWN == 25
+
+
+def test_only_the_driver_counts_as_an_override(runtime):
+  # Codex review 2 (2026-12-17)
+  p = traverse_params()
+  c = runtime.controller
+  # a lower CustomSteerMax while +300 was sent: the comma's own clip, not the driver
+  p.STEER_MAX = 200
+  assert not c.driver_overrides(300, 0., p) and not c.driver_overrides(-300, 0., p)
+  assert apply_driver_steer_torque_limits(300, 300, 0., p) == 285
+  # -66 raw arrives as the Float32 -0.660000026 Nm; the panda's limit is exactly 296, not below it
+  near = float(np.float32(-0.66))
+  assert not c.driver_overrides(296, near, p) and not c.driver_overrides(-296, -near, p)
+  assert c.driver_overrides(297, near, p) and c.driver_overrides(-297, -near, p)
 
 
 def panda_driver_violations(messages, driver_samples, limits=CarControllerParams):
@@ -60,18 +76,33 @@ def driver_trace(runtime, monkeypatch, candidate, up, down, push_ms, sign=1, sam
       super().__init__(*args)
       self.values.update({"CustomSteerDeltaUp": up, "CustomSteerDeltaDown": down})
 
+  class NoLeadSubMaster:   # the camera-long setup builds GMAutoResume, which subscribes to radarState
+    def __init__(self, services):
+      self.msgs = {s: NS(leadOne=NS(status=False, dRel=0., vLead=0.), signalAssistAction=0) for s in services}
+
+    def update(self, timeout=0):
+      pass
+
+    def __getitem__(self, service):
+      return self.msgs[service]
+
+  import opendbc.car.gm.auto_resume as auto_resume
   monkeypatch.setattr(runtime.controller, "Params", CustomParams)
-  controller = runtime.controller.CarController(DBC[candidate], build_cp(runtime, candidate, alpha=False))
+  monkeypatch.setattr(auto_resume, "Params", CustomParams)
+  monkeypatch.setattr(auto_resume.messaging, "SubMaster", NoLeadSubMaster)
+  cp = build_cp(runtime, candidate)   # alpha: the SDGM camera-long setup the Traverse drives with
+  controller = runtime.controller.CarController(DBC[candidate], cp)
   cc = structs.CarControl(enabled=True, latActive=True)
   state = controller_state()
   messages, samples, start = [], [], 1_000_000_000
   for tick in range(250):
     now = start + tick * 10_000_000
     t_ms = tick * 10
-    driver = -1.5 * sign if t_ms >= push_ms else 0.
     if t_ms % sample_ms == 0:
+      # the comma and the panda get the same PSCMStatus sample; the push shows from the first one after push_ms
+      driver = -1.5 * sign if t_ms >= push_ms else 0.
       samples.append((t_ms * 1000, round(driver * 100)))
-    state.out.steeringTorque = driver
+      state.out.steeringTorque = driver
     cc.actuators.torque = 0. if t_ms < 300 else float(sign)
     _, sends = controller.update(cc.as_reader(), state, now)
     state.loopback_lka_steering_cmd_updated = False

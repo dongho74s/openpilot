@@ -154,14 +154,17 @@ class DriverOverrideRelease:
 
 
 def driver_overrides(apply_torque_last, driver_torque, limits) -> bool:
-  """The driver's torque limit (as apply_driver_steer_torque_limits computes it) is below the last command."""
-  driver = driver_torque * limits.STEER_DRIVER_FACTOR
-  driver_max = limits.STEER_MAX + (limits.STEER_DRIVER_ALLOWANCE + driver) * limits.STEER_DRIVER_MULTIPLIER
-  driver_min = -limits.STEER_MAX + (-limits.STEER_DRIVER_ALLOWANCE + driver) * limits.STEER_DRIVER_MULTIPLIER
+  """The panda's driver limit is below the last command, so it demands a drop of PANDA_MAX_RATE_DOWN per command.
+  Computed as the panda does: with its own max steer (a lower CustomSteerMax alone is not the driver) and the raw
+  driver torque in 0.01 Nm (the Float32 Nm value of -66 raw is -0.660000026, which would land just below a limit of
+  296 and count as an override)."""
+  driver = int(round(driver_torque * limits.STEER_DRIVER_FACTOR))
+  driver_max = limits.PANDA_MAX_STEER + (limits.STEER_DRIVER_ALLOWANCE + driver) * limits.STEER_DRIVER_MULTIPLIER
+  driver_min = -limits.PANDA_MAX_STEER + (-limits.STEER_DRIVER_ALLOWANCE + driver) * limits.STEER_DRIVER_MULTIPLIER
   if apply_torque_last > 0:
-    return max(min(limits.STEER_MAX, driver_max), 0) < apply_torque_last
+    return max(driver_max, 0) < apply_torque_last
   if apply_torque_last < 0:
-    return min(max(-limits.STEER_MAX, driver_min), 0) > apply_torque_last
+    return min(driver_min, 0) > apply_torque_last
   return False
 
 

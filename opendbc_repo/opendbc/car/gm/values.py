@@ -74,6 +74,7 @@ class CarControllerParams:
       self.STEER_DELTA_DOWN = 15
 
   # Panda GM torque limits (safety_gm.h GM_STEERING_LIMITS); a CustomSteerDelta* setting is clipped to stay inside them.
+  PANDA_MAX_STEER = 300
   PANDA_MAX_RATE_UP = 20
   PANDA_MAX_RATE_DOWN = 25
   # 128 until 2026-12-17; raised with safety_gm.h (user request after the 12/16 ramp wobble) so a custom rise of up to
