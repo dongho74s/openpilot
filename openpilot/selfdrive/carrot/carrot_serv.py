@@ -723,13 +723,15 @@ class CarrotServ:
       if direction != self.turn_cap_direction:
         self._turn_cap_clear()
         try:
-          v_ego_kph = sm['carState'].vEgo * 3.6
+          live = sm.alive['carState'] and sm.valid['carState']
+          v_ego_kph = sm['carState'].vEgo * 3.6 if live else float('nan')
         except (KeyError, AttributeError, TypeError):
           v_ego_kph = float('nan')
         if not (math.isfinite(v_ego_kph) and v_ego_kph < TURN_CAP_ENTRY_MAX_KPH):
           return 0
-        # The accelerator floor of ATC's slowdown for this same turn carries over.
-        if self.source_last in ("atc", "atc2") and self.gas_override_speed > 0:
+        # The accelerator floor of ATC's slowdown carries over when its guidance is this same turn (xTurnInfo 1 left,
+        # 2 right, as direction), never from a fork or a turn the other way.
+        if self.source_last == "atc" and self.gas_override_speed > 0 and self.xTurnInfo == direction:
           self.turn_cap_gas_floor = float(self.gas_override_speed)
       self.turn_cap_direction = direction
       self.turn_cap_desire_seen = now
@@ -756,7 +758,7 @@ class CarrotServ:
     engaged = False
     if speed > 0 and direction:
       try:
-        engaged = bool(sm['carControl'].enabled)
+        engaged = bool(sm.alive['carControl'] and sm.valid['carControl'] and sm['carControl'].enabled)
       except (KeyError, AttributeError, TypeError):
         engaged = False
     if not engaged:

@@ -247,8 +247,8 @@ def turn_serv(monkeypatch, desire='turnRight', *, alive=True, valid=True, v_kph=
   model.meta.desire = desire
   model.meta.desireState = state(right=1.) if desire == 'turnRight' else state(left=1.) if desire == 'turnLeft' else state()
   sm['modelV2'] = model
-  sm.alive = dict(sm.alive, modelV2=alive)
-  sm.valid = {'modelV2': valid}
+  sm.alive = dict(sm.alive, modelV2=alive, carControl=True)
+  sm.valid = {'modelV2': valid, 'carState': True, 'carControl': True}
   sm.logMonoTime = {'modelV2': 0}
   return serv, sm, pm, sent
 
@@ -413,11 +413,27 @@ def test_brake_clears_the_turn_accelerator_floor(monkeypatch):
   assert publish_turn(serv, sm, pm, sent, at=0.2, brake=True).desiredSource == 'turn'
 
 
-def test_turn_inherits_the_accelerator_floor_of_atc_for_the_same_turn(monkeypatch):
+@pytest.mark.parametrize('source_last,turn_info,inherited', [
+  ('atc', 2, True), ('atc', 1, False), ('atc', 4, False), ('atc2', 2, False), ('vturn', 2, False),
+])
+def test_turn_inherits_the_accelerator_floor_of_atc_only_for_the_same_turn(monkeypatch, source_last, turn_info, inherited):
+  # Codex review 12/17: a floor taken for a left turn or a fork must not carry into a right turn.
   serv, sm, pm, sent = turn_serv(monkeypatch, 'none', v_kph=27.)
-  serv.source_last, serv.gas_override_speed = 'atc', 27.
-  result = publish_turn(serv, sm, pm, sent, at=0., desire='turnRight', state=state(right=1.))
-  assert (result.desiredSource, result.desiredSpeed) == ('gas', 27)
+  serv.source_last, serv.gas_override_speed, serv.xTurnInfo = source_last, 27., turn_info
+  serv._turn_desire_direction(sm)
+  sm.logMonoTime['modelV2'] = 0
+  sm['modelV2'].meta.desire = 'turnRight'
+  sm['modelV2'].meta.desireState = state(right=1.)
+  serv._turn_desire_direction(sm)
+  assert serv.turn_cap_gas_floor == (27. if inherited else 0.)
+
+
+@pytest.mark.parametrize('service,field', [('carState', 'alive'), ('carState', 'valid'),
+                                           ('carControl', 'alive'), ('carControl', 'valid')])
+def test_turn_cap_needs_live_vehicle_state_and_control(monkeypatch, service, field):
+  serv, sm, pm, sent = turn_serv(monkeypatch)
+  getattr(sm, field)[service] = False
+  assert serv._turn_desire_speed(sm) == 250.
 
 
 def test_turn_accelerator_floor_never_lifts_a_vehicle_school_zone(monkeypatch):
