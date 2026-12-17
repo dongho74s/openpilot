@@ -340,12 +340,12 @@ The intersection-turn slowdown below does not follow this floor.
 
 While the model is making an intersection left/right turn (turn mode on, from the blinker or automatic turn), the target speed is held at or below `AutoTurnControlSpeedTurn` (default 20 km/h). The slowdown reason shows as `turn`.
 
-- A blinker turn usually starts when you drive below 30 km/h with the blinker on and that side opens up ([Lane changes](lane-change.md)). It applies from then until the turn ends.
-- The turn signal to the model ends mid-turn once the wheel is past 80° and the turn starts to ease, but the model keeps turning after that. So the cap holds while the model still sees itself turning that way (probability 0.5 or more, and for 1 s after the signal ends whatever it is), for at most 15 s.
-- It never goes below 15 km/h: GM steering cuts out below 10-11 km/h. A setting of 5 or 10 is used as 15.
-- It applies with automatic turn (`AutoTurnControl`) off (the default) and in mode 1 (lane change only) too. It is used even below `AutoCurveSpeedLowerLimit`. `0` turns it off.
-- Pressing the accelerator holds the speed you reach; it ends with turn mode.
-- Turn mode often starts just before the corner (measured: about 15 m, 2 s ahead), so from a high speed the car cannot finish slowing before the corner and keeps slowing in the turn. Entering slowly is safer.
+- A blinker turn usually starts when you drive below 30 km/h with the blinker on and that side opens up ([Lane changes](lane-change.md)). The cap starts only when turn mode comes on below 40 km/h, and once started it applies until the turn ends.
+- The turn signal to the model ends mid-turn once the wheel is past 80° and the turn starts to ease, but the model keeps turning after that. So after the signal ends the cap holds while the model still sees itself turning that way (probability 0.5 or more), for at most 10 s. A turn cancelled at once (before the model takes it up) or turned into a lane change ends it right away.
+- It never goes below 15 km/h: GM steering cuts out below 10-11 km/h. A setting of 5 or 10 is used as 15, and so is the turn speed of the automatic-turn slowdown (modes 2 and 3).
+- It applies with automatic turn (`AutoTurnControl`) off (the default) and in mode 1 (lane change only) too. It is used even below `AutoCurveSpeedLowerLimit`. `0` turns it off. It is used only while openpilot is engaged, so it never makes automatic cruise engage during a turn you drive yourself.
+- The accelerator holds the highest speed you reach with it during that turn. A new turn to the other side or the brake starts the slowdown again. A speed held with the accelerator during the automatic-turn slowdown for the same turn carries over. Other slowdowns (speed cameras, sections, school zones and so on) keep their own rules.
+- Turn mode often comes on just before the apex (measured 20-30 m, 2.6-3.8 s), so if you come in fast the car cannot finish slowing before the apex and keeps slowing through the turn. Slow down before the turn yourself.
 - Why: on 12/17 a Bolt EUV with ATC off and the curve floor at 30 took two blinker right turns at 27-29 km/h (speeding up, even). The actual lateral acceleration was 4.9 and 6.1 m/s², and the driver did the missing steering. The model's plan was a 10-12 m radius at 19-21 km/h.
 
 ### `TurnSpeedControlMode`

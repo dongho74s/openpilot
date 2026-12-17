@@ -92,12 +92,12 @@ import collections
 
 COUNTDOWN_NEW_TARGET_MIN_JUMP_M = 20.0
 SCHOOL_ZONE_GAS_OVERRIDE_TIMEOUT_S = 3.0
-# Intersection-turn speed cap (_turn_desire_speed). GM lateral drops out below 10-11 km/h (minSteerSpeed), so the cap
-# never asks for less than 15 km/h whatever AutoTurnControlSpeedTurn says (user request 2026-12-17).
+# Intersection-turn speed cap (_turn_desire_speed). GM lateral drops out below 10-11 km/h (minSteerSpeed), so a turn
+# cap (this one and ATC's) never asks for less than 15 km/h whatever AutoTurnControlSpeedTurn says (user, 2026-12-17).
 TURN_CAP_MIN_KPH = 15.0
-TURN_CAP_HOLD_PROB = 0.5   # model desireState for the turn that keeps the cap after the desire input ends
-TURN_CAP_GRACE_S = 1.0     # after the last turn desire, before that state must hold it (it lags the input ~0.3 s)
-TURN_CAP_MAX_S = 15.0
+TURN_CAP_ENTRY_MAX_KPH = 40.0  # a turn starts the cap only below this; blinker turns start below 30-40 km/h
+TURN_CAP_HOLD_PROB = 0.5       # model desireState for the turn that keeps the cap after the desire input ends
+TURN_CAP_HOLD_MAX_S = 10.0     # longest hold after that input ends (12/17 Bolt EUV: 3.1 s)
 
 # Section hold (Navdy and the phone navigation JSON). Phone navigation stops reporting
 # a section (and the road limit) when it loses GPS, e.g. in a long tunnel with section
@@ -253,10 +253,10 @@ class CarrotServ:
 
     self.atc_paused = False
     self.atc_activate_count = 0
-    # intersection-turn speed cap (_turn_desire_direction): side, when it began and when its desire was last seen
+    # intersection-turn speed cap (_turn_desire_direction): side, when its desire was last seen, accelerator floor
     self.turn_cap_direction = 0
-    self.turn_cap_started = 0.0
     self.turn_cap_desire_seen = 0.0
+    self.turn_cap_gas_floor = 0.0
     self.gas_override_speed = 0
     self.gas_pressed_state = False
     self.speed_event_gas_pressed = False
@@ -690,25 +690,29 @@ class CarrotServ:
     elif now - self.school_zone_gas_override_started_at >= SCHOOL_ZONE_GAS_OVERRIDE_TIMEOUT_S:
       self.school_zone_suppressed = True
 
+  def _turn_cap_clear(self) -> int:
+    self.turn_cap_direction = 0
+    self.turn_cap_gas_floor = 0.0
+    return 0
+
   def _turn_desire_direction(self, sm) -> int:
     """The intersection turn the model is making: 1 left, 2 right (log.Desire numbers), 0 none.
 
-    It starts with the turn desire (modelV2.meta.desire turnLeft/turnRight: the blinker below 30 km/h once the side
-    opens up, or ATC). The desire helper drops that desire mid-turn once the wheel is past 80 degrees and the planned
-    yaw rate eases (turn_disable_count; 12/17 Bolt EUV: 0.34 s of desire for a 3 s turn), while the model goes on
-    turning from its own state. So the turn is held while the model's desireState for it stays at
-    TURN_CAP_HOLD_PROB, after a short grace for that state to rise, and for at most TURN_CAP_MAX_S.
+    It starts with the turn desire (modelV2.meta.desire turnLeft/turnRight: the blinker at low speed once the side
+    opens up, or ATC) below TURN_CAP_ENTRY_MAX_KPH. The desire helper drops that desire mid-turn once the wheel is past
+    80 degrees and the planned yaw rate eases (turn_disable_count; 12/17 Bolt EUV: 0.34 s of desire for a 3 s turn),
+    while the model goes on turning from its own state, which is at 0.99-1.0 by then. So the turn is held while the
+    model's desireState for that side stays at TURN_CAP_HOLD_PROB, for at most TURN_CAP_HOLD_MAX_S. A turn the model
+    has not taken up yet (cancelled at once) and any other desire (a lane change) end it at once.
     """
     try:
       if not (sm.alive['modelV2'] and sm.valid['modelV2']):
-        self.turn_cap_direction = 0
-        return 0
+        return self._turn_cap_clear()
       meta = sm['modelV2'].meta
       desire = meta.desire
       probs = list(meta.desireState)
     except (KeyError, AttributeError, TypeError):
-      self.turn_cap_direction = 0
-      return 0
+      return self._turn_cap_clear()
     try:
       now = sm.logMonoTime['modelV2'] * 1e-9
     except (KeyError, AttributeError, TypeError):
@@ -716,30 +720,68 @@ class CarrotServ:
 
     if desire == log.Desire.turnLeft or desire == log.Desire.turnRight:
       direction = 1 if desire == log.Desire.turnLeft else 2
-      if direction != getattr(self, 'turn_cap_direction', 0):
-        self.turn_cap_started = now
+      if direction != self.turn_cap_direction:
+        self._turn_cap_clear()
+        try:
+          v_ego_kph = sm['carState'].vEgo * 3.6
+        except (KeyError, AttributeError, TypeError):
+          v_ego_kph = float('nan')
+        if not (math.isfinite(v_ego_kph) and v_ego_kph < TURN_CAP_ENTRY_MAX_KPH):
+          return 0
+        # The accelerator floor of ATC's slowdown for this same turn carries over.
+        if self.source_last in ("atc", "atc2") and self.gas_override_speed > 0:
+          self.turn_cap_gas_floor = float(self.gas_override_speed)
       self.turn_cap_direction = direction
       self.turn_cap_desire_seen = now
-    elif getattr(self, 'turn_cap_direction', 0):
+    elif desire != log.Desire.none:
+      return self._turn_cap_clear()
+    elif self.turn_cap_direction:
       prob = probs[self.turn_cap_direction] if len(probs) > self.turn_cap_direction else 0.0
-      in_grace = now - self.turn_cap_desire_seen < TURN_CAP_GRACE_S
-      if (prob < TURN_CAP_HOLD_PROB and not in_grace) or now - self.turn_cap_started > TURN_CAP_MAX_S:
-        self.turn_cap_direction = 0
-    return getattr(self, 'turn_cap_direction', 0)
+      held = math.isfinite(prob) and TURN_CAP_HOLD_PROB <= prob <= 1.0
+      if not held or now - self.turn_cap_desire_seen > TURN_CAP_HOLD_MAX_S:
+        return self._turn_cap_clear()
+    return self.turn_cap_direction
 
   def _turn_desire_speed(self, sm) -> float:
-    """AutoTurnControlSpeedTurn (at least TURN_CAP_MIN_KPH) during an intersection turn, else 250 (no cap).
+    """AutoTurnControlSpeedTurn (at least TURN_CAP_MIN_KPH) during an intersection turn while engaged, else 250.
 
     Nothing else slowed for a blinker turn with ATC off (the default), and the curve floor (AutoCurveSpeedLowerLimit,
     30) keeps the vision curve speed from going lower: on 12/17 a Bolt EUV took two such right turns at 27-29 km/h
     (4.9 and 6.1 m/s^2, the driver turning the rest) while the model's own plan slowed to 19-21 km/h. So this cap is
-    not floored by the curve limit, and it applies with any ATC mode. 0 turns it off, as for ATC.
+    not floored by the curve limit, and it applies with any ATC mode. 0 turns it off, as for ATC. Disengaged it asks
+    for nothing (no automatic cruise engage for it).
     """
     direction = self._turn_desire_direction(sm)
     speed = self.autoTurnControlSpeedTurn
-    if speed <= 0 or direction == 0:
+    engaged = False
+    if speed > 0 and direction:
+      try:
+        engaged = bool(sm['carControl'].enabled)
+      except (KeyError, AttributeError, TypeError):
+        engaged = False
+    if not engaged:
+      self.turn_cap_gas_floor = 0.0
       return 250.0
     return float(max(speed, TURN_CAP_MIN_KPH))
+
+  def _apply_turn_cap(self, CS, desired_speed, source, turn_speed, v_ego_kph):
+    """Lower the selected speed to the turn cap; the accelerator holds the highest speed reached during the turn.
+
+    Applied after every other source and its own accelerator handling, so it only ever lowers their result (cameras,
+    sections and school zones keep their own rules).
+    """
+    if turn_speed >= 250:
+      return desired_speed, source
+    if CS.brakePressed or CS.vEgo < 0.1:
+      self.turn_cap_gas_floor = 0.0
+    elif CS.gasPressed:
+      self.turn_cap_gas_floor = max(self.turn_cap_gas_floor, v_ego_kph)
+    capped, capped_source = turn_speed, "turn"
+    if self.turn_cap_gas_floor > turn_speed:
+      capped, capped_source = self.turn_cap_gas_floor, "gas"
+    if capped < desired_speed:
+      return capped, capped_source
+    return desired_speed, source
 
   def _apply_speed_source_gas_floor(self, CS, desired_speed, source, v_ego_kph, road_speed_limit_changed):
     speed_event_gas_rising = CS.gasPressed and not self.speed_event_gas_pressed
@@ -1715,6 +1757,8 @@ class CarrotServ:
 
   def update_auto_turn(self, v_ego_kph, sm, x_turn_info, x_dist_to_turn, check_steer=False):
     turn_speed = self.autoTurnControlSpeedTurn
+    if turn_speed > 0:
+      turn_speed = max(turn_speed, TURN_CAP_MIN_KPH)   # steering stays on through the turn
     fork_speed = self.nRoadLimitSpeed
     stop_speed = 1
     turn_dist_for_speed = self.autoTurnControlTurnEnd * turn_speed / 3.6 # 5
@@ -2043,10 +2087,9 @@ class CarrotServ:
       speed_n_sources.insert(0, (section_speed, "section"))
     if self.turnSpeedControlMode in [1,2]:
       speed_n_sources.append((max(abs(vturn_speed), self.autoCurveSpeedLowerLimit), "vturn"))
-    # An intersection turn the model is steering into (blinker or ATC): not floored by the curve limit above.
+    # An intersection turn the model is steering into (blinker or ATC): not floored by the curve limit above, and
+    # applied after the others (_apply_turn_cap), so it is not in speed_n_sources.
     turn_desire_speed = self._turn_desire_speed(sm)
-    if turn_desire_speed < 250:
-      speed_n_sources.append((turn_desire_speed, "turn"))
 
     # Navdy route preview (TMAP / Naver, 400 m ahead): a curve speed by the same physics as vturn, computed in
     # carrot_man only for TurnSpeedControlMode 2-4 in Navdy mode. Not scaled by MapTurnSpeedFactor, which belongs
@@ -2100,7 +2143,9 @@ class CarrotServ:
       display_distances['section'] = section_distance
     if CS is not None:
       display_distances.update(hda=CS.speedLimitDistance, hda_bump=CS.speedBumpDistance)
-    display_candidates = deceleration_candidates(speed_n_sources, display_targets, display_distances)
+    display_candidates = deceleration_candidates(
+      speed_n_sources + ([(turn_desire_speed, "turn")] if turn_desire_speed < 250 else []),
+      display_targets, display_distances)
 
     desired_speed, source = min(speed_n_sources, key=lambda x: x[0])
 
@@ -2123,6 +2168,7 @@ class CarrotServ:
           hard_speed, hard_source = min(hard, key=lambda x: x[0])
           if hard_speed < desired_speed:
             desired_speed, source = hard_speed, hard_source
+      desired_speed, source = self._apply_turn_cap(CS, desired_speed, source, turn_desire_speed, v_ego_kph)
 
       self.debugText += f"route={route_speed:.1f}"#f"desired={desired_speed:.1f},{source},g={self.gas_override_speed:.0f}"
 

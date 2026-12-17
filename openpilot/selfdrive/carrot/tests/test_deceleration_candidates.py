@@ -235,16 +235,17 @@ def test_route_endpoint_tracks_selected_downstream_target_and_clears_offroad(cur
   assert man.route_display_target == 0.
 
 
-def turn_serv(monkeypatch, desire='turnRight', *, alive=True, valid=True, v_kph=28., **settings):
+def turn_serv(monkeypatch, desire='turnRight', *, alive=True, valid=True, v_kph=28., engaged=True, **settings):
   # 12/17 Bolt EUV 9044720b: blinker right turns below 30 km/h with ATC off and the default 30 km/h curve floor.
   from openpilot.cereal import log
   settings = {'TurnSpeedControlMode': 2, 'AutoCurveSpeedLowerLimit': 30, 'AutoTurnControl': 0,
               'AutoTurnControlSpeedTurn': 20, **settings}
   serv, sm, pm, sent = make_serv(monkeypatch, **settings)
   sm['carState'] = car.CarState.new_message(vEgo=v_kph / 3.6, vCruise=40.)
+  sm['carControl'] = car.CarControl.new_message(enabled=engaged)
   model = log.ModelDataV2.new_message()
   model.meta.desire = desire
-  model.meta.desireState = [1.] + [0.] * 7
+  model.meta.desireState = state(right=1.) if desire == 'turnRight' else state(left=1.) if desire == 'turnLeft' else state()
   sm['modelV2'] = model
   sm.alive = dict(sm.alive, modelV2=alive)
   sm.valid = {'modelV2': valid}
@@ -252,7 +253,7 @@ def turn_serv(monkeypatch, desire='turnRight', *, alive=True, valid=True, v_kph=
   return serv, sm, pm, sent
 
 
-def publish_turn(serv, sm, pm, sent, vturn=25., at=None, desire=None, state=None):
+def publish_turn(serv, sm, pm, sent, vturn=25., at=None, desire=None, state=None, v_kph=None, gas=False, brake=False):
   model = sm.get('modelV2')
   if at is not None:
     sm.logMonoTime['modelV2'] = int(at * 1e9)
@@ -260,6 +261,9 @@ def publish_turn(serv, sm, pm, sent, vturn=25., at=None, desire=None, state=None
     model.meta.desire = desire
   if state is not None:
     model.meta.desireState = state
+  if v_kph is not None or gas or brake:
+    v = v_kph if v_kph is not None else sm['carState'].vEgo * 3.6
+    sm['carState'] = car.CarState.new_message(vEgo=v / 3.6, vCruise=40., gasPressed=gas, brakePressed=brake)
   serv.update_navi('', sm, pm, vturn, [], [], 300., 'gpsLocationExternal', vturn_target=vturn)
   return sent['carrotMan'].carrotMan
 
@@ -277,14 +281,16 @@ def test_turn_desire_caps_speed_below_the_curve_floor(monkeypatch, desire):
   assert (candidates['turn'].speedKph, candidates['turn'].targetKph) == (20., 20.)
 
 
-@pytest.mark.parametrize('desire,alive,valid,speed_turn', [
-  ('none', True, True, 20), ('laneChangeRight', True, True, 20), ('keepRight', True, True, 20),
-  ('turnRight', False, True, 20), ('turnRight', True, False, 20), ('turnRight', True, True, 0),
+@pytest.mark.parametrize('desire,alive,valid,speed_turn,engaged', [
+  ('none', True, True, 20, True), ('laneChangeRight', True, True, 20, True), ('keepRight', True, True, 20, True),
+  ('turnRight', False, True, 20, True), ('turnRight', True, False, 20, True), ('turnRight', True, True, 0, True),
+  ('turnRight', True, True, 20, False),
 ])
-def test_no_turn_cap_without_a_live_turn_desire_or_when_off(monkeypatch, desire, alive, valid, speed_turn):
-  serv, sm, pm, sent = turn_serv(monkeypatch, desire, alive=alive, valid=valid, AutoTurnControlSpeedTurn=speed_turn)
+def test_no_turn_cap_without_a_live_engaged_turn_or_when_off(monkeypatch, desire, alive, valid, speed_turn, engaged):
+  serv, sm, pm, sent = turn_serv(monkeypatch, desire, alive=alive, valid=valid, engaged=engaged,
+                                 AutoTurnControlSpeedTurn=speed_turn)
   result = publish_turn(serv, sm, pm, sent)
-  # Only the floored vision curve is left, as before.
+  # Only the floored vision curve is left, as before. Disengaged, nothing asks automatic cruise to engage for it.
   assert (result.desiredSource, result.desiredSpeed) == ('vturn', 30)
   assert 'turn' not in {c.source for c in result.decelerationCandidates}
 
@@ -295,11 +301,34 @@ def test_turn_cap_without_model_in_submaster_keeps_old_behavior(monkeypatch):
   assert (result.desiredSource, result.desiredSpeed) == ('vturn', 30)
 
 
+@pytest.mark.parametrize('v_kph,capped', [(29.9, True), (35., True), (39.9, True), (40.1, False), (60., False)])
+def test_turn_cap_starts_only_below_the_entry_speed(monkeypatch, v_kph, capped):
+  serv, sm, pm, sent = turn_serv(monkeypatch, v_kph=v_kph, AutoTurnControl=1)
+  assert publish_turn(serv, sm, pm, sent, vturn=60.).desiredSource == ('turn' if capped else 'vturn')
+
+
+def test_turn_cap_entry_speed_is_checked_until_it_starts_not_after(monkeypatch):
+  serv, sm, pm, sent = turn_serv(monkeypatch, v_kph=45.)
+  assert publish_turn(serv, sm, pm, sent, vturn=60., at=0.).desiredSource == 'vturn'
+  assert publish_turn(serv, sm, pm, sent, vturn=60., at=0.1, v_kph=38.).desiredSource == 'turn'
+  assert publish_turn(serv, sm, pm, sent, vturn=60., at=0.2, v_kph=42.).desiredSource == 'turn'
+
+
 @pytest.mark.parametrize('setting,cap', [(5, 15), (10, 15), (15, 15), (25, 25)])
 def test_turn_cap_never_below_steering_speed(monkeypatch, setting, cap):
   # GM steering drops out below 10-11 km/h: the turn cap keeps 15 km/h whatever the setting (0 still turns it off).
   serv, sm, pm, sent = turn_serv(monkeypatch, AutoTurnControlSpeedTurn=setting)
   assert publish_turn(serv, sm, pm, sent, vturn=40.).desiredSpeed == cap
+
+
+@pytest.mark.parametrize('setting,speed', [(0, 0), (5, 15), (10, 15), (15, 15), (25, 25)])
+def test_atc_turn_speed_never_below_steering_speed(monkeypatch, setting, speed):
+  serv, sm, pm, sent = turn_serv(monkeypatch, 'none', AutoTurnControl=2, AutoTurnControlSpeedTurn=setting)
+  for turn_info in (1, 2, 5):
+    desired, _type, atc_speed, _dist = serv.update_auto_turn(28., sm, turn_info, 5., False)
+    assert atc_speed == speed
+    if speed:
+      assert desired >= speed
 
 
 def test_turn_cap_applies_with_atc_lane_change_only_mode(monkeypatch):
@@ -309,32 +338,50 @@ def test_turn_cap_applies_with_atc_lane_change_only_mode(monkeypatch):
 
 
 def test_turn_cap_holds_while_the_model_keeps_turning_after_the_desire_drops(monkeypatch):
-  # 12/17 Bolt EUV turn 2: the desire lasted 0.34 s (dropped past 80 degrees of wheel), the turn about 3 s.
+  # 12/17 Bolt EUV turn 2: the desire lasted 0.34 s (dropped past 80 degrees of wheel), the turn about 3 s, the
+  # model's right-turn state 0.15 on the first frame, 1.0 from the next to the apex, 0.57 then 0.29 as it straightened.
   serv, sm, pm, sent = turn_serv(monkeypatch)
   assert publish_turn(serv, sm, pm, sent, at=37.65, state=state(right=0.15)).desiredSource == 'turn'
-  # Desire gone, model state not yet up: held by the grace.
-  assert publish_turn(serv, sm, pm, sent, at=38.0, desire='none', state=state(right=0.3)).desiredSource == 'turn'
-  # Past the grace the model's own turn state holds it.
-  for t, p in ((38.8, 0.9), (40.2, 1.0), (41.0, 0.6)):
+  assert publish_turn(serv, sm, pm, sent, at=37.84, state=state(right=1.)).desiredSource == 'turn'
+  for t, p in ((37.99, 1.), (38.8, 0.99), (40.2, 0.97), (41.04, 0.57)):
     assert publish_turn(serv, sm, pm, sent, at=t, desire='none', state=state(right=p)).desiredSource == 'turn'
-  # The turn is ending.
-  assert publish_turn(serv, sm, pm, sent, at=41.2, desire='none', state=state(right=0.45)).desiredSource == 'vturn'
+  assert publish_turn(serv, sm, pm, sent, at=41.25, desire='none', state=state(right=0.29)).desiredSource == 'vturn'
   # Only a new turn desire starts it again.
   assert publish_turn(serv, sm, pm, sent, at=41.3, desire='none', state=state(right=0.9)).desiredSource == 'vturn'
 
 
-def test_turn_cap_follows_the_turn_side_and_ends_on_its_own_state(monkeypatch):
-  serv, sm, pm, sent = turn_serv(monkeypatch, 'turnLeft')
-  assert publish_turn(serv, sm, pm, sent, at=0., state=state(left=0.2)).desiredSource == 'turn'
-  # The other side's state does not hold a left turn.
-  assert publish_turn(serv, sm, pm, sent, at=1.5, desire='none', state=state(right=0.9)).desiredSource == 'vturn'
-
-
-def test_turn_cap_ends_after_the_longest_turn(monkeypatch):
+def test_a_turn_cancelled_at_once_or_turned_into_a_lane_change_ends_the_cap(monkeypatch):
+  serv, sm, pm, sent = turn_serv(monkeypatch)
+  assert publish_turn(serv, sm, pm, sent, at=0., state=state(right=0.15)).desiredSource == 'turn'
+  assert publish_turn(serv, sm, pm, sent, at=0.05, desire='none', state=state(right=0.1)).desiredSource == 'vturn'
   serv, sm, pm, sent = turn_serv(monkeypatch)
   assert publish_turn(serv, sm, pm, sent, at=0.).desiredSource == 'turn'
-  assert publish_turn(serv, sm, pm, sent, at=14.9, desire='none', state=state(right=1.)).desiredSource == 'turn'
-  assert publish_turn(serv, sm, pm, sent, at=15.1, desire='none', state=state(right=1.)).desiredSource == 'vturn'
+  assert publish_turn(serv, sm, pm, sent, at=0.3, desire='laneChangeRight', state=state(right=0.9)).desiredSource == 'vturn'
+  assert publish_turn(serv, sm, pm, sent, at=0.4, desire='none', state=state(right=0.9)).desiredSource == 'vturn'
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf'), 1.5])
+def test_turn_cap_is_not_held_by_an_invalid_model_state(monkeypatch, bad):
+  serv, sm, pm, sent = turn_serv(monkeypatch)
+  assert publish_turn(serv, sm, pm, sent, at=0.).desiredSource == 'turn'
+  assert publish_turn(serv, sm, pm, sent, at=0.1, desire='none', state=state(right=bad)).desiredSource == 'vturn'
+
+
+def test_turn_cap_follows_the_turn_side_and_ends_on_its_own_state(monkeypatch):
+  serv, sm, pm, sent = turn_serv(monkeypatch, 'turnLeft')
+  assert publish_turn(serv, sm, pm, sent, at=0., state=state(left=1.)).desiredSource == 'turn'
+  # The other side's state does not hold a left turn.
+  assert publish_turn(serv, sm, pm, sent, at=0.5, desire='none', state=state(right=0.9)).desiredSource == 'vturn'
+
+
+def test_turn_cap_hold_after_the_desire_is_limited_but_a_long_desire_is_not(monkeypatch):
+  serv, sm, pm, sent = turn_serv(monkeypatch)
+  # A long wait in turn mode (desire on for 20 s) keeps the cap, and the hold counts from the desire's end.
+  for t in (0., 10., 20.):
+    assert publish_turn(serv, sm, pm, sent, at=t).desiredSource == 'turn'
+  assert publish_turn(serv, sm, pm, sent, at=20.05, desire='none', state=state(right=1.)).desiredSource == 'turn'
+  assert publish_turn(serv, sm, pm, sent, at=29.9, desire='none', state=state(right=1.)).desiredSource == 'turn'
+  assert publish_turn(serv, sm, pm, sent, at=30.1, desire='none', state=state(right=1.)).desiredSource == 'vturn'
 
 
 def test_turn_cap_ends_when_the_model_goes_stale(monkeypatch):
@@ -346,13 +393,40 @@ def test_turn_cap_ends_when_the_model_goes_stale(monkeypatch):
   assert publish_turn(serv, sm, pm, sent, at=0.2, desire='none', state=state(right=1.)).desiredSource == 'vturn'
 
 
-def test_accelerator_during_turn_cap_holds_current_speed(monkeypatch):
+def test_accelerator_during_turn_cap_holds_the_highest_speed_for_that_turn_only(monkeypatch):
   serv, sm, pm, sent = turn_serv(monkeypatch, v_kph=28.)
   assert publish_turn(serv, sm, pm, sent, at=0.).desiredSource == 'turn'
-  sm['carState'] = car.CarState.new_message(vEgo=25. / 3.6, vCruise=40., gasPressed=True)
-  result = publish_turn(serv, sm, pm, sent, at=0.1)
+  result = publish_turn(serv, sm, pm, sent, at=0.1, v_kph=25., gas=True)
   assert (result.desiredSource, result.desiredSpeed) == ('gas', 25)
-  # The floor stays while the turn lasts, and goes with it.
-  sm['carState'] = car.CarState.new_message(vEgo=26. / 3.6, vCruise=40.)
-  assert publish_turn(serv, sm, pm, sent, at=0.2).desiredSource == 'gas'
-  assert publish_turn(serv, sm, pm, sent, at=2.0, desire='none', state=state()).desiredSource == 'vturn'
+  assert publish_turn(serv, sm, pm, sent, at=0.2, v_kph=27., gas=True).desiredSpeed == 27
+  # Released: the floor stays while the turn lasts.
+  assert (publish_turn(serv, sm, pm, sent, at=0.5, v_kph=26., desire='none', state=state(right=1.)).desiredSpeed) == 27
+  # A turn to the other side starts over.
+  result = publish_turn(serv, sm, pm, sent, at=0.6, desire='turnLeft', state=state(left=1.))
+  assert (result.desiredSource, result.desiredSpeed) == ('turn', 20)
+
+
+def test_brake_clears_the_turn_accelerator_floor(monkeypatch):
+  serv, sm, pm, sent = turn_serv(monkeypatch, v_kph=28.)
+  publish_turn(serv, sm, pm, sent, at=0., gas=True)
+  assert publish_turn(serv, sm, pm, sent, at=0.1).desiredSource == 'gas'
+  assert publish_turn(serv, sm, pm, sent, at=0.2, brake=True).desiredSource == 'turn'
+
+
+def test_turn_inherits_the_accelerator_floor_of_atc_for_the_same_turn(monkeypatch):
+  serv, sm, pm, sent = turn_serv(monkeypatch, 'none', v_kph=27.)
+  serv.source_last, serv.gas_override_speed = 'atc', 27.
+  result = publish_turn(serv, sm, pm, sent, at=0., desire='turnRight', state=state(right=1.))
+  assert (result.desiredSource, result.desiredSpeed) == ('gas', 27)
+
+
+def test_turn_accelerator_floor_never_lifts_a_vehicle_school_zone(monkeypatch):
+  # Codex review 12/17: the pedal during a turn must not carry the car past a lower vehicle event (mode 1).
+  serv, sm, pm, sent = turn_serv(monkeypatch, v_kph=27.)
+  assert publish_turn(serv, sm, pm, sent, at=0.).desiredSource == 'turn'
+  publish_turn(serv, sm, pm, sent, at=0.1, v_kph=34., gas=True)
+  cs = car.CarState.new_message(vEgo=34. / 3.6, vCruise=40., vehicleNaviActive=True, vehicleNaviAvailable=True,
+                                schoolZoneActive=True)
+  sm['carState'] = cs
+  result = publish_turn(serv, sm, pm, sent, at=0.2, vturn=50.)
+  assert (result.desiredSource, result.desiredSpeed) == ('school', 30)
