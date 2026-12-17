@@ -19,7 +19,7 @@ from openpilot.cereal import car
 from openpilot.cereal.services import SERVICE_LIST
 from msgq.visionipc import VisionIpcServer, get_endpoint_name as vipc_get_endpoint_name
 from opendbc.car.can_definitions import CanData
-from opendbc.car.car_helpers import get_car, interfaces
+from opendbc.car.car_helpers import FRAME_FINGERPRINT, LATE_FINGERPRINT_FRAMES, get_car, interfaces
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.common.timeout import Timeout
@@ -332,7 +332,9 @@ class ProcessContainer:
 def card_fingerprint_callback(rc, pm, msgs, fingerprint):
   print("start fingerprinting")
   params = Params()
-  canmsgs = list(islice((m for m in msgs if m.which() == "can"), 300))
+  # The CAN fingerprint gives up after 2 * FRAME_FINGERPRINT packets; a late-message wait (e.g. a Traverse radar that
+  # starts after it) may read LATE_FINGERPRINT_FRAMES more. Room for both, plus the packets fingerprint() drains first.
+  canmsgs = list(islice((m for m in msgs if m.which() == "can"), 3 * FRAME_FINGERPRINT + LATE_FINGERPRINT_FRAMES))
 
   # card expects one arbitrary can and pandaState
   rc.send_sync(pm, "can", messaging.new_message("can", 1))

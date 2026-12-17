@@ -40,11 +40,35 @@ NEURAL_PARAMS_PATH = os.path.join(BASEDIR, 'torque_data/neural_ff_weights.json')
 PEDAL_MSG = 0x201
 TRAVERSE_PEDAL_START_ACCEL = 1.0
 SASCM_MSG = 0x2FF  # StarPilot's SASCM_ADDRESS: seen on the powertrain bus when a SASCM is fitted
+# F_Vision_Obj_Header..Track_6_B, Header_2..Track_12_B: the camera's objects on the object bus, next to the radar's.
+# Any of them on bus 1 means this harness exposes the object bus (lengths vary: the header is 6 bytes).
+VISION_OBJ_MSGS = frozenset(range(0x420, 0x42d)) | frozenset(range(0x440, 0x44d))
+TRAVERSE_RADAR_MSGS = range(RADAR_HEADER_MSG, LAST_RADAR_MSG + 1)
+
+
+def traverse_radar_missing(fingerprint: dict[int, dict[int, int]]) -> set[int]:
+  """Stock radar messages (header and slots) not yet seen at 8 bytes on the Traverse harness's object bus (bus 1)."""
+  obstacle = fingerprint.get(CanBus.OBSTACLE, {})
+  return {msg for msg in TRAVERSE_RADAR_MSGS if obstacle.get(msg) != 8}
+
 
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
   RadarInterface = RadarInterface
+
+  @staticmethod
+  def late_fingerprint_messages(candidate: str, fingerprint: dict[int, dict[int, int]]) -> dict[int, set[int]]:
+    """The Traverse uses its stock radar only when the whole radar stream is in the fingerprint, and the radar can
+    start after the 1 s CAN fingerprint: 00000316 (2026-12-17) saw the camera's objects on bus 1 at 0.31 s but the
+    first radar header at 1.29 s, decided radarUnavailable and followed camera-only leads for the whole drive, with
+    no alert. When the object bus is on bus 1 (the camera's objects are there) but the radar stream is not complete,
+    ask get_car for the whole stream again, so the radar counts only once a full cycle of it arrives together. Harnesses
+    without the object bus decide at once, as before."""
+    obstacle = fingerprint.get(CanBus.OBSTACLE, {})
+    if candidate != CAR.CHEVROLET_TRAVERSE or VISION_OBJ_MSGS.isdisjoint(obstacle) or not traverse_radar_missing(fingerprint):
+      return {}
+    return {CanBus.OBSTACLE: set(TRAVERSE_RADAR_MSGS)}
 
   def _update_manual_hold(self, c=None, now_nanos=None):
     hold = self.CS.manual_auto_hold
@@ -184,10 +208,8 @@ class CarInterface(CarInterfaceBase):
                                        not bolt_acc_pedal_long
       ret.networkLocation = NetworkLocation.fwdCamera
       # Some Traverse harnesses expose the full stock radar stream on bus 1.
-      ret.radarUnavailable = not (
-        candidate == CAR.CHEVROLET_TRAVERSE and
-        all(fingerprint[CanBus.OBSTACLE].get(msg) == 8 for msg in range(RADAR_HEADER_MSG, LAST_RADAR_MSG + 1))
-      )
+      # get_car waits a few seconds for a radar that starts after the fingerprint (late_fingerprint_messages).
+      ret.radarUnavailable = not (candidate == CAR.CHEVROLET_TRAVERSE and not traverse_radar_missing(fingerprint))
       ret.pcmCruise = True
       ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.HW_CAM.value
       ret.minEnableSpeed = -1 * CV.KPH_TO_MS
