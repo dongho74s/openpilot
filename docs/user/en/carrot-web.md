@@ -256,9 +256,18 @@ September 2026 (the history kept inside the model).
   the ignition on with the car in P for over 5 s and openpilot not engaged, so a comma that powers off with the ignition
   gets it ready while the car waits in P. Shifting out of P or engaging stops it at once; it starts over in P or with the
   ignition off.
-  - With the ignition on, the compiler stays off the cores of the driving processes (4-7), runs at the lowest priority and
-    is the first thing ended if memory runs short. It does not start below 800 MB of available memory and stops below
-    500 MB, then waits for the ignition to go off. The stock driving model may run slower meanwhile; the car is in P.
+  - With the ignition on, the compiler stays off the cores of the driving processes (4-7), runs at the lowest CPU and
+    GPU priority and is the first thing ended if memory runs short. It also stops at once if the stock driving model
+    starts dropping frames (more than 3 points over where it was). Compiling takes up to about 770 MB more (measured on a
+    comma 4), and with the ignition on the driving programs already hold their memory, so **the compile starts only with
+    1.25 GB or more available.** Otherwise only the download and checks are done, and the compile waits for the next
+    drive (a comma that powers off with the ignition) or for the ignition to go off (always-on power); parking in P again
+    during the same drive does not retry it. It also stops below 450 MB (openpilot warns of low memory below about
+    360 MB). The stock driving model may run slower meanwhile; the car is in P.
+  - How much memory is left with the ignition on depends on the comma and the features in use. December logs show about
+    1.3-1.4 GB on a Bolt EUV and Trailblazer (comma 4), so it usually works there, but about 0.9-1.0 GB on the Traverse
+    (comma 4 with a Jetson and the external HUD) and 0.6-0.9 GB on comma 3X Bolt and Malibu cars, which cannot compile with
+    the ignition on. The card then says the compile waits.
   - Upstream published `WMI V11` only as a separate policy file, so the comma downloads that file (about 14 MB) and
     builds the model by replacing the policy weights in the stock model file. The stock file, the policy file and the
     result are all checked against pinned checksums. If an update changed the stock model file, it is not built and
@@ -401,7 +410,7 @@ Logs has `Dashcam` and `Screen Record` tabs.
 
 - View a card and time range for each drive.
 - Expand a card to see segments of about one minute each.
-- Select a segment to play its road video. `Share this stretch` at the top of the video shares a chosen range (up to 60 s) with its driving data as a link. Sharing and the remote video preview work only with the ignition off or the car in P, and stop when it moves off.
+- Select a segment to play its road video. `Share this stretch` at the top of the video shares a chosen range (up to 60 s) with its driving data as a link. Sharing works only with the ignition off or the car in P, and stops when it moves off. The remote video preview still works only with the ignition off.
 - The segment menu offers recorded-drive replay, log upload, and `qcamera`, `rlog`, or `qlog` download.
 - `Drive Report` summarizes assisted/manual driving time, distance, speed, hard acceleration/deceleration, interventions, and warnings.
 - Check segments and use `Upload selected`, Select all, or range selection for a multi-segment upload.

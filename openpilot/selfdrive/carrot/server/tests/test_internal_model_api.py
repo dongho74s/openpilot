@@ -19,9 +19,9 @@ def feature(monkeypatch, tmp_path):
   spec.loader.exec_module(module)
   module.state = {"onroad": False, "engaged": False, "live": False, "parked": False}
   params = SimpleNamespace(get_bool=lambda key: {"IsOnroad": module.state["onroad"], "IsEngaged": module.state["engaged"],
-                                                 "IsParked": module.state["parked"],
                                                  "InternalModelLiveSwitch": module.state["live"]}.get(key, False))
   monkeypatch.setattr(module, "_params", lambda: params)
+  monkeypatch.setattr(module, "_parked_fresh", lambda: module.state["parked"])   # the manager's state file
   return module
 
 

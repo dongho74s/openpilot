@@ -6,7 +6,7 @@ fcamera.hevc when the device recorded it (RecordRoadCam), cut down to the GOPs t
 whole qcamera.ts. The server cuts exactly those frames into an MP4 and serves a viewer page at
 https://clip.hyuklee.cc/<id>. The comma keeps a list of its own shares with the key that deletes each one.
 
-Nothing runs while driving: a share needs the car off or stopped in P (IsParked) and stops if that ends mid-way.
+Nothing runs while driving: a share needs the car off or stopped in P (system/manager/parked.py) and stops if that ends.
 No GPS leaves the car (share_bundle carries none), and the device is named to the server only by a hash.
 """
 from __future__ import annotations
@@ -31,6 +31,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout, web
+
+from openpilot.system.manager.parked import parked_fresh as _parked_fresh
 
 from ...config import CARROT_STATE_DIR, DASHCAM_ROOT
 from ...services.params import HAS_PARAMS, Params
@@ -111,7 +113,7 @@ def is_onroad(params: Any | None = None) -> bool:
     if _read_flag(params, "IsOffroad") is True and _read_flag(params, "IsOnroad") is False:
       return False
     # in P with the ignition on (manager, system/manager/parked.py): a share may run; leaving P stops it
-    return _read_flag(params, "IsParked") is not True
+    return not _parked_fresh()
   except Exception:
     return True
 

@@ -27,6 +27,7 @@ def feature(monkeypatch, tmp_path):
   flags = {"IsOnroad": False}
   params = SimpleNamespace(get_bool=lambda key: flags.get(key, False), get=lambda key: flags.get(key, False))
   monkeypatch.setattr(F, "_params", lambda: params)
+  monkeypatch.setattr(F, "_parked_fresh", lambda: flags.get("IsParked", False))   # the manager's state file
   job = F.Job()
   starts = []
   monkeypatch.setattr(job, "start", lambda: starts.append(1) or True)

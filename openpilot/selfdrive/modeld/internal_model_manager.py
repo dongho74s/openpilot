@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Download, check and compile the selected internal driving model while parked: offroad, or in P with the ignition on
-(manager: offroad_or_parked, system/manager/parked.py).
+"""Download, check and compile the selected internal driving model while parked: with the car off, or in P with the
+ignition on (manager: offroad_or_parked, system/manager/parked.py).
+
+With the ignition on the driving processes come first. The compiler runs off their cores at the lowest CPU and GPU
+priority, first in line for the out-of-memory killer, and stops when memory runs short, the model process starts
+dropping frames, or the car leaves P. A compile stopped for lack of room waits for the next drive or the ignition off.
 
 Nothing here touches the stock model. The compiled artifact is written next to the downloaded ONNX outside the
 git checkout and only becomes usable (compiled.json) after the compiler validated it; modeld decides at its next
@@ -16,21 +20,32 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from openpilot.selfdrive.modeld import internal_model as im
 from openpilot.selfdrive.modeld.internal_model_onnx import read_metadata
-from openpilot.system.manager.parked import job_allowed
+from openpilot.system.manager.parked import ignition_on, read_state
 
 POLL_SECONDS = 2.0
 NETWORK_RETRY_SECONDS = 30.0
 COMPILE_TIMEOUT_SECONDS = 45 * 60
 STATUS_INTERVAL_SECONDS = 1.0
-RETRYABLE = {"network", "waiting_offroad", "build", "memory"}
-# In P with the ignition on the driving processes hold their memory: the compiler stops below this much available
-# memory and waits for the ignition to go off, so the comma never runs short with the car on.
-PARKED_MIN_AVAILABLE_MB = 500
-PARKED_START_AVAILABLE_MB = 800
+RETRYABLE = {"network", "waiting_offroad", "build", "deferred", "killed"}
+# In P with the ignition on the driving processes hold their memory (measured onroad: about 0.9-1.4 GB available on a
+# comma 4, 0.6-0.9 GB on a comma 3X). Compiling takes about 770 MB more at its peak (RDF on a comma 4, 2026-12-17), and
+# selfdrived raises Low Memory below about 360 MB (90% used). So with the ignition on the work stops below
+# PARKED_MIN_AVAILABLE_MB, and the compile starts only with room for its peak above that floor; otherwise it waits for
+# the ignition to go off (the download and checks are kept).
+PARKED_MIN_AVAILABLE_MB = 450
+COMPILE_PEAK_MB = 800
+PARKED_COMPILE_START_MB = PARKED_MIN_AVAILABLE_MB + COMPILE_PEAK_MB
+# modeld's own filtered frame-drop share (modelV2.frameDropPerc, 10 s filter). It refuses to engage above 20%; with the
+# ignition on the compile stops once the share rose this much over what it was when the compile started.
+PARKED_MAX_FRAME_DROP_RISE = 3.0
+PARKED_QCOM_PRIORITY = "15"   # lowest KGSL context priority: modeld (12) is dispatched first
+MAX_KILLED_RETRIES = 2
+CAR_OFF = {"allowed": True, "started": False, "ignition": False, "parked": False, "drive": None}
 MODELD_DIR = Path(__file__).resolve().parent
 QCOM_FLAGS = {"DEV": "QCOM", "IMAGE": "1", "FLOAT16": "1", "NOLOCALS": "1", "JIT_BATCH_SIZE": "0", "OPENPILOT_HACKS": "1"}
 
@@ -117,12 +132,14 @@ def build_patched(model: im.InternalModel, part: Path, target: Path) -> None:
     raise
 
 
-def _set_parent_death_signal() -> None:
+def _set_parent_death_signal(required: bool = False) -> None:
   # The manager stops this process when the car turns on; the compiler must not outlive it onto the GPU.
   try:
-    ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    if ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL) != 0:  # PR_SET_PDEATHSIG
+      raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG)")
   except Exception:
-    pass
+    if required:
+      raise
 
 
 PARKED_CORES = {0, 1, 2, 3}
@@ -130,21 +147,36 @@ PARKED_CORES = {0, 1, 2, 3}
 
 def _parked_child_setup() -> None:
   """The compiler while the ignition is on: off the cores of the control and model processes (4-7), lowest CPU
-  priority, and first in line for the out-of-memory killer, so a short squeeze ends the compile and nothing else."""
-  _set_parent_death_signal()
+  priority, and first in line for the out-of-memory killer, so a short squeeze ends the compile and nothing else.
+  Any of these failing raises, so Popen fails and the compile waits for the ignition off."""
+  _set_parent_death_signal(required=True)
+  os.sched_setaffinity(0, PARKED_CORES)
+  if os.nice(19) < 19:
+    raise OSError("nice 19 not applied")
+  with open("/proc/self/oom_score_adj", "w") as f:
+    f.write("1000")
+
+
+def model_frame_drop_perc() -> float | None:
+  """modeld's filtered frame-drop share, or None when modeld is not publishing (or messaging is unavailable)."""
+  global _model_sm
   try:
-    os.sched_setaffinity(0, PARKED_CORES)
-  except (OSError, AttributeError):
-    pass
-  try:
-    os.nice(19)
-  except OSError:
-    pass
-  try:
-    with open("/proc/self/oom_score_adj", "w") as f:
-      f.write("1000")
-  except OSError:
-    pass
+    if _model_sm is None:
+      from openpilot.cereal import messaging
+      _model_sm = messaging.SubMaster(["modelV2"])
+    _model_sm.update(0)
+    if not _model_sm.alive["modelV2"]:
+      return None
+    return float(_model_sm["modelV2"].frameDropPerc)
+  except Exception:
+    return None
+
+
+_model_sm = None
+
+
+def block_path() -> Path:
+  return im.status_path().with_name("parked_block.json")
 
 
 def available_mb() -> float | None:
@@ -158,14 +190,16 @@ def available_mb() -> float | None:
 
 
 class Manager:
-  def __init__(self, params: Any | None = None, cameras: list[tuple[int, int]] | None = None):
-    self.params = params
+  def __init__(self, car: Callable[[], dict | None] | None = None, cameras: list[tuple[int, int]] | None = None):
+    # car: the manager's parked state (parked.read_state; None when stale). None: the car is off (tools and tests).
+    self.car = car
     self._cameras = cameras
     self.child: subprocess.Popen | None = None
     self.stopping = False
     self.last_status_write = 0.0
     self.retry_at: dict[int, float] = {}
-    self.memory_blocked = False  # ran short in P with the ignition on: wait for the ignition to go off
+    self.killed: dict[int, int] = {}
+    self.drop_base: float | None = None
 
   # --- state -----------------------------------------------------------------------------------------------
   @property
@@ -174,17 +208,38 @@ class Manager:
       self._cameras = camera_resolutions()
     return self._cameras
 
-  def onroad(self) -> bool:
-    if self.params is None:
-      return False
+  def car_state(self) -> dict | None:
+    if self.car is None:
+      return CAR_OFF
     try:
-      return bool(self.params.get_bool("IsOnroad"))
+      return self.car()
     except Exception:
-      return False
+      return None
+
+  def onroad(self) -> bool:
+    """The ignition is on (driving processes may be up), or the state is unknown."""
+    return ignition_on(self.car_state())
 
   def allowed(self) -> bool:
-    """Offroad, or in P with the ignition on (IsParked from the manager)."""
-    return True if self.params is None else job_allowed(self.params)
+    """The car off, or parked in P with the ignition on, as the manager said within the last 2 s."""
+    state = self.car_state()
+    return bool(state and state.get("allowed"))
+
+  # --- deferred to the next drive or the ignition off -----------------------------------------------------------
+  def defer(self, detail: str) -> StepError:
+    """With the ignition on there was no room to compile: no new attempt until this drive ends."""
+    state = self.car_state() or {}
+    if state.get("drive") is not None:
+      im.write_json(block_path(), {"drive": state["drive"], "detail": detail[:200]})
+    return StepError("deferred", detail)
+
+  def deferred(self) -> bool:
+    state = self.car_state()
+    if not ignition_on(state):
+      block_path().unlink(missing_ok=True)
+      return False
+    drive = (state or {}).get("drive")
+    return drive is not None and im.read_json(block_path()).get("drive") == drive
 
   def check_continue(self) -> None:
     if self.stopping:
@@ -194,8 +249,15 @@ class Manager:
     if self.onroad():
       mb = available_mb()
       if mb is not None and mb < PARKED_MIN_AVAILABLE_MB:
-        self.memory_blocked = True
-        raise StepError("memory", f"{mb:.0f} MB available with the ignition on")
+        raise self.defer(f"{mb:.0f} MB available with the ignition on")
+
+  def check_compiling(self) -> None:
+    """check_continue, plus with the ignition on: modeld must keep up while the compiler shares the GPU."""
+    self.check_continue()
+    if self.onroad():
+      drop = model_frame_drop_perc()
+      if drop is not None and drop > (self.drop_base or 0.0) + PARKED_MAX_FRAME_DROP_RISE:
+        raise self.defer(f"modeld dropping {drop:.1f}% of frames while compiling")
 
   def status(self, model: im.InternalModel, token: int, phase: str, force: bool = True, **extra: Any) -> None:
     now = time.monotonic()
@@ -282,28 +344,47 @@ class Manager:
            "--model-size", "{}x{}".format(*MEDMODEL_INPUT_SIZE),
            "--camera-resolutions", *(f"{w}x{h}" for w, h in self.cameras),
            "--onnx", str(path), "--output", str(tmp), "--frame-skip", str(frame_skip)]
-    parked_on = self.onroad()  # in P with the ignition on: modeld runs on the isolated core
-    if not parked_on and compile_core_available():
-      cmd = ["taskset", "-c", str(COMPILE_CORE), *cmd]  # the isolated core the stock build also compiles on
+    unchunked = Path(f"{path}.unchunked")   # the compiler's input copy; only its own exit handler removes it
+    unchunked.unlink(missing_ok=True)       # left by a compiler killed with its parent
     env = {**os.environ, **QCOM_FLAGS} if Path("/TICI").is_file() else dict(os.environ)
     self.status(model, token, "compiling")
     log_path = im.model_dir(model) / "compile.log"
     started = time.monotonic()
     with log_path.open("w") as log:
+      # Checked again right before the compiler starts: the car may have left P during the checks above.
+      self.check_continue()
+      parked_on = self.onroad()  # in P with the ignition on: modeld runs on the isolated core
+      if parked_on:
+        if (mb := available_mb()) is None or mb < PARKED_COMPILE_START_MB:
+          have = "unknown" if mb is None else f"{mb:.0f}"
+          raise self.defer(f"{have} MB available with the ignition on, the compile needs {PARKED_COMPILE_START_MB}")
+        env["QCOM_PRIORITY"] = PARKED_QCOM_PRIORITY
+        self.drop_base = model_frame_drop_perc()
+      elif compile_core_available():
+        cmd = ["taskset", "-c", str(COMPILE_CORE), *cmd]  # the isolated core the stock build also compiles on
       # The loop owns this reference; the signal handler only kills it (self.child), it never clears it.
-      proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=str(MODELD_DIR),
-                              preexec_fn=_parked_child_setup if parked_on else _set_parent_death_signal)
+      try:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=str(MODELD_DIR),
+                                preexec_fn=_parked_child_setup if parked_on else _set_parent_death_signal)
+      except (OSError, subprocess.SubprocessError) as e:
+        if parked_on:
+          raise self.defer(f"compiler limits not applied with the ignition on: {e}") from e
+        raise StepError("compile", f"compiler did not start: {e}") from e
       self.child = proc
       try:
         while proc.poll() is None:
           if time.monotonic() - started > COMPILE_TIMEOUT_SECONDS:
             raise StepError("compile", "compiler timed out")
-          self.check_continue()
+          if parked_on:
+            self.check_compiling()
+          else:
+            self.check_continue()
           time.sleep(1.0)
         code = proc.returncode
-      except (Stop, StepError):
+      except BaseException:
         self.kill_child()
         tmp.unlink(missing_ok=True)  # stopped mid-compile (left P, ran short of memory): keep nothing half-written
+        unchunked.unlink(missing_ok=True)
         raise
       finally:
         self.kill_child()
@@ -316,6 +397,13 @@ class Manager:
       raise
     if code != 0:
       tmp.unlink(missing_ok=True)
+      unchunked.unlink(missing_ok=True)
+      if code == -signal.SIGKILL:   # not by us (that raised above): most likely the out-of-memory killer
+        if parked_on:
+          raise self.defer("compiler killed with the ignition on (out of memory?)")
+        self.killed[token] = self.killed.get(token, 0) + 1
+        if self.killed[token] <= MAX_KILLED_RETRIES:
+          raise StepError("killed", "compiler killed (out of memory?)")
       tail = log_path.read_text(errors="replace")[-600:].strip().splitlines()
       raise StepError("compile", f"compiler exited {code}: {tail[-1] if tail else ''}")
     # compile_modeld.py already loaded the result back (validate_model_file) inside the child. Loading it again
@@ -332,12 +420,12 @@ class Manager:
       "pkl_size": out.stat().st_size, "compiled_at": time.time(), "seconds": round(time.monotonic() - started, 1),
     })
 
-  def kill_child(self) -> None:
+  def kill_child(self, timeout: float = 10.0) -> None:
     child = self.child
     if child is not None and child.poll() is None:
       child.kill()
       try:
-        child.wait(timeout=10)
+        child.wait(timeout=timeout)
       except subprocess.TimeoutExpired:
         pass
 
@@ -363,13 +451,8 @@ class Manager:
     if not stamp:
       self.status(model, token, "error", error_code="build", detail="modeld build stamp missing")
       return
-    if not self.onroad():
-      self.memory_blocked = False
-    elif self.memory_blocked:
-      return
-    elif (mb := available_mb()) is not None and mb < PARKED_START_AVAILABLE_MB:
-      self.status(model, token, "error", error_code="memory", detail=f"{mb:.0f} MB available with the ignition on")
-      self.memory_blocked = True
+    deferred = self.deferred()   # the download and checks still run once; only the compile waits
+    if deferred and previous.get("token") == token and previous.get("error_code") == "deferred":
       return
     try:
       self.check_continue()
@@ -377,6 +460,10 @@ class Manager:
       self.check_continue()
       self.validate(model, token, path)
       self.check_continue()
+      if deferred:
+        if previous.get("token") != token or previous.get("error_code") != "deferred":
+          self.status(model, token, "error", error_code="deferred", detail="waiting for the next drive or the ignition off")
+        return
       self.compile(model, token, path, stamp)
       self.status(model, token, "ready")
     except StepError as e:
@@ -391,26 +478,38 @@ class Manager:
       self.status(model, int(status.get("token") or 0), "error", error_code="waiting_offroad", detail="stopped")
 
   def run(self) -> None:
-    while not self.stopping:
-      try:
-        self.step()
-      except Stop:
-        break
-      time.sleep(POLL_SECONDS)
+    try:
+      while not self.stopping:
+        try:
+          self.step()
+        except Stop:
+          break
+        time.sleep(POLL_SECONDS)
+    except Stop:
+      pass
     self.mark_paused()
 
 
 def main() -> None:
-  from openpilot.common.params import Params
-  manager = Manager(Params())
+  manager = Manager(read_state)
 
   def stop(_signum, _frame):
+    # Leave at once wherever this lands (a sleep, a stalled download read, hashing): the manager does not wait for
+    # this process, and a half-written temporary file is removed here or by the next attempt. Writes that matter are
+    # atomic (write_json, os.replace); the download keeps its resumable .part.
+    first = not manager.stopping
     manager.stopping = True
-    manager.kill_child()
+    manager.kill_child(timeout=0.5)   # SIGKILL; a child not reaped yet still dies, and with this process (PDEATHSIG)
+    if first:
+      raise Stop()
   signal.signal(signal.SIGTERM, stop)
   signal.signal(signal.SIGINT, stop)
-  manager.run()
-  manager.kill_child()
+  try:
+    manager.run()
+  except Stop:
+    manager.mark_paused()
+  finally:
+    manager.kill_child()
 
 
 if __name__ == "__main__":

@@ -745,10 +745,6 @@ def test_a_login_waiting_in_line_is_void_after_turn_off_or_log_out_all(tmp_path,
   ({"IsOffroad": None, "IsOnroad": False}, True),
   ({"IsOffroad": "yes", "IsOnroad": "0"}, True),
   ({"IsOffroad": 1, "IsOnroad": 0}, True),               # unknown type counts as driving
-  ({"IsOffroad": False, "IsOnroad": True, "IsParked": True}, False),    # in P with the ignition on
-  ({"IsOffroad": False, "IsOnroad": True, "IsParked": b"1"}, False),
-  ({"IsOffroad": False, "IsOnroad": True, "IsParked": False}, True),
-  ({"IsOffroad": False, "IsOnroad": True, "IsParked": None}, True),     # older build without the key
 ])
 def test_offroad_flag_forms(values, onroad):
   class P:

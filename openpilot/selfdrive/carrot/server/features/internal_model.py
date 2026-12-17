@@ -6,6 +6,7 @@ from typing import Any
 from aiohttp import web
 
 from openpilot.selfdrive.modeld import internal_model as im
+from openpilot.system.manager.parked import parked_fresh as _parked_fresh
 
 from ..services.params import HAS_PARAMS, Params
 
@@ -34,7 +35,7 @@ def build_payload(params: Any | None = None) -> dict[str, Any]:
   active = im.find(runtime.get("active_id")) or im.stock_model()
   onroad = _params_bool(params, "IsOnroad")
   engaged = _params_bool(params, "IsEngaged")
-  parked = _params_bool(params, "IsParked")  # in P with the ignition on (manager, system/manager/parked.py)
+  parked = _parked_fresh()  # in P with the ignition on (manager, system/manager/parked.py)
   live_switch = _params_bool(params, "InternalModelLiveSwitch")
   downloaded, total = status.get("downloaded_bytes"), status.get("total_bytes")
   progress = None
@@ -84,7 +85,7 @@ async def api_select(request: web.Request) -> web.Response:
   if model is None:
     return web.json_response({"ok": False, "error": "unknown model"}, status=400)
   params = _params()
-  parked = not _params_bool(params, "IsOnroad") or _params_bool(params, "IsParked")
+  parked = not _params_bool(params, "IsOnroad") or _parked_fresh()
   if not _params_bool(params, "InternalModelLiveSwitch") and (not parked or _params_bool(params, "IsEngaged")):
     return web.json_response({"ok": False, "error": "stop in P (or turn the ignition off) before changing the driving model"},
                              status=409)

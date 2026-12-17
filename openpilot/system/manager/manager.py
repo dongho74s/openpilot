@@ -27,7 +27,7 @@ from openpilot.system.manager.process import ensure_running, start_forkserver, w
 from openpilot.system.manager.process_config import managed_processes, rc2_drive, controls_engaged
 from openpilot.system.manager.update_status import UpdateStatus
 from openpilot.system.manager.xiaoge_startup import XiaogeStartupGate
-from openpilot.system.manager.parked import ParkedGate
+from openpilot.system.manager.parked import ParkedGate, publish as publish_parked
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.system.version import get_build_metadata
@@ -228,7 +228,6 @@ def manager_thread(update_status: UpdateStatus) -> None:
   xiaoge_startup = XiaogeStartupGate()
   parked_gate = ParkedGate()
   parked_prev = False
-  params.put_bool("IsParked", False)
 
   write_onroad_params(False, params)
   ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
@@ -266,11 +265,12 @@ def manager_thread(update_status: UpdateStatus) -> None:
     started_prev = started
     ignition_prev = ignition
 
-    # Parked with the ignition on: offroad-only jobs (offroad_or_parked) may run; written before ensure_running so a
-    # job starts and stops in the same loop as the gear change.
+    # Parked with the ignition on: offroad-only jobs (offroad_or_parked) may run. Decided before ensure_running so a
+    # job starts and stops in the same loop as the gear change; the state file is rewritten every loop so its readers
+    # stop on their own if this loop stalls (system/manager/parked.py).
     parked = parked_gate.update(started, sm, now)
+    publish_parked(started, ignition, parked, known=sm.seen['deviceState'])
     if parked != parked_prev:
-      params.put_bool("IsParked", parked)
       cloudlog.warning(f"parked with ignition on: {parked}")
       parked_prev = parked
 

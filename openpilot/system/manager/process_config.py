@@ -275,9 +275,9 @@ procs = [
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
   PythonProcess("signalcolord", "openpilot.selfdrive.modeld.signal_color_shadow", signal_color_observer, spawn=True),
   PythonProcess("jetlinkd", "openpilot.selfdrive.modeld.jetlink.daemon", always_run, enabled=TICI, restart_if_crash=True),
-  # downloads and compiles the internal driving model selected in carrot web; parked only, so it never shares
-  # the GPU with modeld
-  PythonProcess("internal_model_manager", "openpilot.selfdrive.modeld.internal_model_manager", offroad_or_parked, enabled=TICI),
+  # downloads and compiles the internal driving model selected in carrot web: with the car off, or parked in P with the
+  # ignition on (system/manager/parked.py), where it yields the GPU, CPU and memory to the driving processes
+  PythonProcess("internal_model_manager", "openpilot.selfdrive.modeld.internal_model_manager", offroad_or_parked, enabled=TICI, spawn=True),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", enable_dm_model, enabled=(WEBCAM or not PC)),
   PythonProcess("sensord", "openpilot.system.sensord.sensord", or_(only_onroad, wayon_impact_ready), enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_if_crash=True),
