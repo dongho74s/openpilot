@@ -334,6 +334,20 @@ The relationship is approximately inverse-square-root: changing 100% to 120% pro
 
 This floor applies to vision-curve and route-turn candidates. For vision curves, it applies to the curve target before remaining distance determines the current approach ceiling. Raising it prevents those sources from selecting a lower speed, which can leave insufficient slowing for a sharp curve. It is not an automatically safe minimum.
 
+The intersection-turn slowdown below does not follow this floor.
+
+### Intersection-turn slowdown (`AutoTurnControlSpeedTurn`, 2026-12-17)
+
+While the model is making an intersection left/right turn (turn mode on, from the blinker or automatic turn), the target speed is held at or below `AutoTurnControlSpeedTurn` (default 20 km/h). The slowdown reason shows as `turn`.
+
+- A blinker turn usually starts when you drive below 30 km/h with the blinker on and that side opens up ([Lane changes](lane-change.md)). It applies from then until the turn ends.
+- The turn signal to the model ends mid-turn once the wheel is past 80° and the turn starts to ease, but the model keeps turning after that. So the cap holds while the model still sees itself turning that way (probability 0.5 or more, and for 1 s after the signal ends whatever it is), for at most 15 s.
+- It never goes below 15 km/h: GM steering cuts out below 10-11 km/h. A setting of 5 or 10 is used as 15.
+- It applies with automatic turn (`AutoTurnControl`) off (the default) and in mode 1 (lane change only) too. It is used even below `AutoCurveSpeedLowerLimit`. `0` turns it off.
+- Pressing the accelerator holds the speed you reach; it ends with turn mode.
+- Turn mode often starts just before the corner (measured: about 15 m, 2 s ahead), so from a high speed the car cannot finish slowing before the corner and keeps slowing in the turn. Entering slowly is safer.
+- Why: on 12/17 a Bolt EUV with ATC off and the curve floor at 30 took two blinker right turns at 27-29 km/h (speeding up, even). The actual lateral acceleration was 4.9 and 6.1 m/s², and the driver did the missing steering. The model's plan was a 10-12 m radius at 19-21 km/h.
+
 ### `TurnSpeedControlMode`
 
 | Value | Vision curve | Route turn |
