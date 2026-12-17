@@ -3024,7 +3024,7 @@
       "control": "select",
       "min": 0,
       "max": 3,
-      "default": 0,
+      "default": 1,
       "unit": 1,
       "options": {"ko": ["0 당근", "1 new ui", "2 시계", "3 로봇"], "en": ["0 Carrot", "1 new ui", "2 Clock", "3 Robot"], "zh": ["0 原界面", "1 new ui", "2 时钟", "3 机器人"]}
     },
