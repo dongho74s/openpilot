@@ -14,6 +14,7 @@ from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
 
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_CTRL
 from opendbc.car.gm.values import CAR as GM_CAR
 
 # At higher speeds (25+mph) we can assume:
@@ -71,7 +72,19 @@ LOW_SPEED_ERROR_BLEND_V = [0.3, 1.0]
 # cars are unchanged; on the Traverse the computation below 1 m/s^2 of desired lateral accel or 45 km/h is the stock
 # one, but an integrator built up in a curve carries over.
 NNFF_ERROR_BLEND_SCALE_CARS = {"CHEVROLET_TRAVERSE": 0.5}
-NNFF_ERROR_BLEND_SCALE_BP = [45. / 3.6, 55. / 3.6]  # m/s: stock weight below, the car's scale above
+# Traverse only (2026-12-18, same request), from 55 km/h with the same fade-in: the NN feed-forward's friction input
+# takes the lateral-accel error through a 1 s low-pass instead of as it is. That input works like a smoothed sign of
+# the error (lat_accel_friction_factor ends up 1.0 once the look-ahead jerk is 0): when the stuck wheel jumps and the
+# measurement passes the request, it flips and pulls the feed-forward down by ~0.1-0.17 within 0.2 s, about as much
+# as P. On the logged wheel motion of the fast unwinds, removing that error part cut the command swing ~30% beyond
+# the half blend. Closed-loop replay (same scenes and plants as above), on top of the half blend: wobble beyond the
+# request 0.12 -> 0.07, 0.06 -> 0.05, 0.17 -> 0.12 m/s^2 in the fitted fast scenes, lower in the left curve and the
+# mirrored scenes, 0.82x -> 0.51x of stock on average over the other plants. A sustained error still gets the full
+# friction push after ~1 s, so the strays stayed close to the half-blend ones in the fitted scenes (up to +4.5 cm
+# inward vs stock), but over the other plants the worst inward stray grew to +14 cm (half blend alone +8). Removing
+# the error part outright gave +15-23 cm, 0.3 s kept more wobble, 1.5-2 s drifted more. Replay only.
+NNFF_FRICTION_ERROR_TAU_CARS = {"CHEVROLET_TRAVERSE": 1.0}  # s
+NNFF_HIGH_SPEED_BP = [45. / 3.6, 55. / 3.6]  # m/s: stock below, the car's change above, linear in between
 
 def get_low_speed_factor(v_ego, nn_table):
   # FrogPilot's NNFF (and twilsonco's original) uses the smaller NN low-speed table.
@@ -85,7 +98,7 @@ def get_error_blend_factor(desired_lateral_accel, v_ego, low_speed_scale, car_sc
   if low_speed_scale:
     factor *= float(np.interp(v_ego, LOW_SPEED_ERROR_BLEND_BP, LOW_SPEED_ERROR_BLEND_V))
   if car_scale != 1.0:
-    factor *= float(np.interp(v_ego, NNFF_ERROR_BLEND_SCALE_BP, [1.0, car_scale]))
+    factor *= float(np.interp(v_ego, NNFF_HIGH_SPEED_BP, [1.0, car_scale]))
   return factor
 
 def get_predicted_lateral_jerk(lat_accels, t_diffs):
@@ -190,6 +203,9 @@ class LatControlTorque(LatControl):
     self.low_speed_error_blend = bool(CI.use_nnff and CP.carFingerprint in NNFF_LOW_SPEED_ERROR_BLEND_CARS)
     # Traverse: half the error-blend weight from 55 km/h (see NNFF_ERROR_BLEND_SCALE_CARS)
     self.error_blend_scale = float(NNFF_ERROR_BLEND_SCALE_CARS.get(CP.carFingerprint, 1.0)) if CI.use_nnff else 1.0
+    # Traverse: 1 s low-pass on the friction input's error from 55 km/h (see NNFF_FRICTION_ERROR_TAU_CARS)
+    self.friction_error_tau = float(NNFF_FRICTION_ERROR_TAU_CARS.get(CP.carFingerprint, 0.0)) if CI.use_nnff else 0.0
+    self.friction_error_lp = None
     pid_class = FrogPilotWindupPID if self.nnff_frogpilot_parity else PIDController
     self.pid = pid_class(self.torque_params.kp, self.torque_params.ki,
                          k_f=self.torque_params.kf, pos_limit=self.steer_max, neg_limit=-self.steer_max)
@@ -327,6 +343,7 @@ class LatControlTorque(LatControl):
       angle_steers_des = float(CS.steeringAngleDeg)
       if isinstance(self.pid, FrogPilotWindupPID):
         self.pid._p_lowpass = None   # the P filter starts fresh when steering resumes
+      self.friction_error_lp = None
     else:
       angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
       angle_steers_des += params.angleOffsetDeg
@@ -422,7 +439,14 @@ class LatControlTorque(LatControl):
 
         # compute feedforward (same as nn setpoint output)
         error = setpoint - measurement
-        friction_input = self.lat_accel_friction_factor * error + self.lat_jerk_friction_factor * lookahead_lateral_jerk
+        friction_error = error
+        if self.friction_error_tau > 0.0:
+          if self.friction_error_lp is None:
+            self.friction_error_lp = error
+          self.friction_error_lp += (error - self.friction_error_lp) * DT_CTRL / (self.friction_error_tau + DT_CTRL)
+          slow_share = float(np.interp(CS.vEgo, NNFF_HIGH_SPEED_BP, [0.0, 1.0]))
+          friction_error = (1.0 - slow_share) * error + slow_share * self.friction_error_lp
+        friction_input = self.lat_accel_friction_factor * friction_error + self.lat_jerk_friction_factor * lookahead_lateral_jerk
         nn_input = [CS.vEgo, desired_lateral_accel, friction_input, roll] \
                    + past_lateral_accels_desired + future_planned_lateral_accels \
                    + past_rolls + future_rolls
@@ -436,6 +460,7 @@ class LatControlTorque(LatControl):
         nn_log = nn_input + nnff_setpoint_input + nnff_measurement_input
 
       else:
+        self.friction_error_lp = None
         gravity_adjusted_lateral_accel = desired_lateral_accel - roll_compensation
         torque_from_setpoint = self.torque_from_lateral_accel(LatControlInputs(setpoint, roll_compensation, CS.vEgo, CS.aEgo), self.torque_params,
                                                               lateral_jerk_setpoint, lateral_accel_deadzone, friction_compensation=self.use_nnff_lite, gravity_adjusted=False)

@@ -62,7 +62,7 @@ def gate(v_kph, scale=0.5):
 
 
 def test_gate_points():
-  assert lt.NNFF_ERROR_BLEND_SCALE_BP == pytest.approx([45 / 3.6, 55 / 3.6])
+  assert lt.NNFF_HIGH_SPEED_BP == pytest.approx([45 / 3.6, 55 / 3.6])
   assert [gate(v) for v in (0, 45, 50, 55, 120)] == [1.0, 1.0, 0.75, 0.5, 0.5]
 
 
