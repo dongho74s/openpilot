@@ -44,6 +44,7 @@ class FakeBus:
 
   def call(self, path, interface, method, signature=None, body=(), timeout=None):
     self.world.calls.append(method)
+    self.world.timeouts.append((method, timeout))
     if method == 'StartDiscovery':
       self.world.visible = True
     elif method == 'Connect':
@@ -53,11 +54,19 @@ class FakeBus:
         gate.wait(5)   # a slow connection attempt
       self.world.connected.add(path)
     elif method == 'Disconnect':
+      self.world.trace.append(('disconnect', None))
       time.sleep(self.world.slow_cleanup)
       self.world.connected.discard(path)
       self.world.disconnects.append(path)
     elif method == 'WriteValue':
       value, options = body
+      if self.world.slow_write:
+        delay = self.world.slow_write(bytes(value))   # BlueZ slow to answer the write
+        if timeout is not None and delay > timeout:
+          time.sleep(timeout)
+          raise TimeoutError('WriteValue')   # as jeepney does
+        time.sleep(delay)
+      self.world.trace.append(('write', bytes(value)))
       self.world.writes.append((bytes(value), options['type'][1]))
       for note in self.world.reply(bytes(value)):
         self.queue.put((NOTIFY, GATT_CHAR, {'Value': note}))
@@ -89,7 +98,7 @@ def world(**changes):
             'flags': ('read', 'write-without-response', 'write'), 'connected': set(), 'calls': [], 'writes': [],
             'buses': [], 'closed': 0, 'logs': [], 'reply': lambda value: [] if value == ACK else [ACK],
             'lookalike': False, 'resolves': True, 'drop_after_off': False, 'disconnects': [], 'connects': [],
-            'gate': None, 'slow_cleanup': 0.0}
+            'gate': None, 'slow_cleanup': 0.0, 'timeouts': [], 'slow_write': None, 'trace': []}
   values.update(changes)
   return NS(**values)
 
@@ -495,6 +504,130 @@ def test_an_answered_shutdown_off_stays_confirmed_when_the_link_drops_right_afte
   status = direct.status()
   assert (status['shutdownOff'], status['reason']) == ('confirmed', 'ambient_disconnected')
   assert ('ambient_link_dropped', {'reason': 'ambient_disconnected', 'shutdownOff': 'confirmed'}) in w.logs
+
+
+def test_a_system_stop_turns_it_off_and_disconnects_within_its_budget(make, monkeypatch):
+  # `sudo reboot` (12/16): systemd SIGKILLs the bridge 1 s after SIGTERM, while the real OFF wait alone is 1.5 s
+  monkeypatch.setattr(ambient_direct, 'OFF_REPLY_S', 1.5)
+  mute = threading.Event()
+  w = world(reply=lambda value: [] if value == ACK or (mute.is_set() and value == OFF) else [ACK])
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  mute.set()   # the module no longer answers: the hurried close does not wait for it
+  calls = len(w.calls)
+  started = time.monotonic()
+  direct.close(hurry=True)
+  assert time.monotonic() - started < ambient_direct.HURRY_S + 0.15 and not direct.alive()
+  assert written(w)[-1] == OFF
+  assert 'Disconnect' in w.calls[calls:] and 'StopNotify' not in w.calls[calls:], 'the Disconnect alone, no time to spare'
+  budget = [timeout for method, timeout in w.timeouts if method == 'Disconnect'][-1]
+  assert 0 < budget <= ambient_direct.HURRY_DISCONNECT_S + 0.05
+  assert ('ambient_link_dropped', {'reason': 'ambient_off_unanswered', 'shutdownOff': 'unconfirmed',
+                                   'hurried': True}) in w.logs
+
+
+def test_a_system_stop_cuts_a_reply_wait_already_running(make, monkeypatch):
+  monkeypatch.setattr(ambient_direct, 'SILENCE_GRACE_S', 5.0)
+  monkeypatch.setattr(ambient_direct, 'REPLY_WAIT_S', 5.0)
+  quiet = threading.Event()
+  w = world(reply=lambda value: [] if value == ACK or quiet.is_set() else [ACK])
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  quiet.set()
+  count = len(w.writes)
+  direct.update(DRIVE, dark=False, camera_limit=0)   # a frame the module will not answer: a 5 s wait begins
+  assert wait_for(lambda: len(w.writes) > count)
+  started = time.monotonic()
+  direct.close(hurry=True)
+  assert time.monotonic() - started < ambient_direct.HURRY_S + 0.15 and 'Disconnect' in w.calls
+
+
+def test_a_system_stop_disconnects_even_while_a_write_hangs(make):
+  slow = threading.Event()
+  w = world(slow_write=lambda value: 1.1 if value == OFF and slow.is_set() else 0)
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  slow.set()
+  started = time.monotonic()
+  direct.close(hurry=True)
+  took = time.monotonic() - started
+  assert took < ambient_direct.HURRY_S + 0.15 and 'Disconnect' in w.calls, 'the bridge thread sends it itself'
+  assert w.disconnects and [t for m, t in w.timeouts if m == 'WriteValue'][-1] < ambient_direct.HURRY_S
+
+
+def test_a_system_stop_still_turns_it_off_when_an_earlier_write_hangs(make, monkeypatch):
+  monkeypatch.setattr(ambient_direct, 'REPLY_WAIT_S', 5.0)
+  slow = threading.Event()
+  w = world(slow_write=lambda value: 0.55 if value not in (OFF, ACK) and slow.is_set() else 0)
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  slow.set()
+  calls = w.calls.count('WriteValue')
+  direct.update(DRIVE, dark=False, camera_limit=0)
+  assert wait_for(lambda: w.calls.count('WriteValue') > calls)   # a frame's write is stuck in BlueZ
+  mark = len(w.trace)
+  direct.close(hurry=True)
+  after = w.trace[mark:]
+  assert ('disconnect', None) in after and ('write', OFF) in after
+  assert after.index(('write', OFF)) < after.index(('disconnect', None)), 'dark first, then let go'
+
+
+def test_a_late_ff_for_a_cut_wait_does_not_answer_the_off(make, monkeypatch):
+  monkeypatch.setattr(ambient_direct, 'REPLY_WAIT_S', 5.0)
+  quiet = threading.Event()
+  # the module stays silent, then one FF arrives right after the OFF: the answer to the earlier frame, not the OFF
+  w = world(reply=lambda value: ([] if value == ACK or (quiet.is_set() and value != OFF) else [ACK]))
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  quiet.set()
+  count = len(w.writes)
+  direct.update(DRIVE, dark=False, camera_limit=0)
+  assert wait_for(lambda: len(w.writes) > count)
+  direct.close(hurry=True)
+  assert direct.status()['shutdownOff'] == 'unconfirmed'
+
+
+def test_a_system_stop_sends_the_off_before_anything_queued(make):
+  quiet = threading.Event()
+  w = world(reply=lambda value: [] if value == ACK or quiet.is_set() else [ACK])
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  quiet.set()
+  shutdown = direct.scene.shutdown
+
+  def busy_shutdown():   # frames still waiting when the stop comes, put there under close()'s own lock
+    direct.scene.queue[:] = [color_packet(ORANGE, ORANGE), brightness_packet(True, 50, 60)]
+    shutdown()
+  direct.scene.shutdown = busy_shutdown
+  count = len(w.writes)
+  direct.close(hurry=True)
+  assert written(w)[count:] == [OFF]
+
+
+def test_a_second_hurried_close_keeps_the_first_deadline(make):
+  direct = make(world(visible=False))
+  direct.close(wait=0, hurry=True)
+  first = direct.hurry_by
+  time.sleep(0.05)
+  direct.close(hurry=True)
+  assert direct.hurry_by == first, 'the bridge starts every worker at once, then waits: they share HURRY_S'
+
+
+def test_an_ordinary_close_still_stops_notifications_before_disconnecting(make):
+  w = world()
+  direct = make(w)
+  direct.start()
+  assert wait_for(lambda: written(w)[:2] == [START, OFF] and direct.status()['state'] == 'connected')
+  calls = len(w.calls)
+  direct.close()
+  assert w.calls[calls:][-2:] == ['StopNotify', 'Disconnect'] and direct.hurry_by is None
+  assert ('ambient_link_dropped', {'reason': 'stopped', 'shutdownOff': 'confirmed'}) in w.logs
 
 
 def test_any_valid_module_frame_ends_the_run_of_failures(make):

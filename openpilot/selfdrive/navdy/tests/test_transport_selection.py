@@ -105,7 +105,8 @@ def run_selection(monkeypatch, tmp_path, *, modes, cable=True, peer=True, jetson
       self.exposures.append((exposure, frame))
     def status(self):
       return {'state': 'connected'} if self.closed is None else {'state': 'stopped', 'shutdownOff': 'unconfirmed'}
-    def close(self, wait=None):
+    def close(self, wait=None, hurry=False):
+      self.hurry = getattr(self, 'hurry', False) or hurry
       if self.closed is None:
         self.closed, self.wait = state.now, wait
         self.log('ambient_link_dropped', reason='ambient_nack', shutdownOff='unconfirmed')   # what the worker logs
@@ -400,6 +401,7 @@ def test_leaving_phone_direct_hands_the_lights_back(monkeypatch, tmp_path):
   again = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if 104 <= now < 106 else 3)
   first, second = again.ambients
   assert first.wait == 0 and second.wait is None, 'at exit close() takes its usual time'
+  assert not first.hurry and not second.hurry, 'the manager stops the bridge with SIGINT: no hurry'
   dropped = [(fields.get('transport'), fields.get('shutdownOff')) for kind, fields in again.records
              if kind == 'ambient_link_dropped']
   assert dropped == [('ambient', 'unconfirmed')] * 2, 'the mode change and the bridge exit both reach the journal'
@@ -805,3 +807,10 @@ def test_carrot_serv_waits_longer_than_the_bridge_for_the_lock(tmp_path):
   os.close(lock)
   reader.join()
   assert got == [(2, 0)]
+
+
+def test_a_system_stop_hurries_every_ambient_worker(monkeypatch, tmp_path):
+  monkeypatch.setattr(bridge.SYSTEM_STOP, 'is_set', lambda: True)   # systemd's SIGTERM at a reboot
+  state = run_selection(monkeypatch, tmp_path, modes=lambda now: 1 if 104 <= now < 106 else 3)
+  first, second = state.ambients
+  assert first.hurry and second.hurry, 'both start on their OFF and Disconnect at once and share the second'

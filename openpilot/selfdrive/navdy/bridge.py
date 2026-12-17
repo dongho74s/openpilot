@@ -13,6 +13,7 @@ import select
 import shlex
 import signal
 import subprocess
+import threading
 import time
 
 from openpilot.selfdrive.navdy.navigation import FEEDBACK_PATH, STATUS_PATH
@@ -840,11 +841,22 @@ def run(*, feedback=FEEDBACK_PATH, status=STATUS_PATH, duration=None, bluetooth_
         cleanup.callback(drain_recovery)   # what the phone and ambient workers logged while letting go (shutdown OFF, NACK)
         if phone_link is not None:
           cleanup.callback(phone_link.close)
+        hurry = SYSTEM_STOP.is_set()
         for old in retired_ambient:
           if old.alive():
-            cleanup.callback(old.close)   # still letting go after a mode change: give it the time
+            cleanup.callback(old.close, hurry=hurry)   # still letting go after a mode change: give it the time
         if ambient_direct is not None:
-          cleanup.callback(ambient_direct.close)   # first: the lights go dark before the bridge is gone
+          cleanup.callback(ambient_direct.close, hurry=hurry)   # first: the lights go dark before the bridge is gone
+        if hurry:
+          # before any of those waits: every worker starts on its OFF and Disconnect now, so they share HURRY_S
+          for direct in (ambient_direct, *retired_ambient):
+            if direct is not None:
+              cleanup.callback(direct.close, wait=0, hurry=True)
+
+
+# Set by SIGTERM. The manager stops the bridge with SIGINT and gives it 5 s; SIGTERM comes from systemd stopping
+# comma.service at a system reboot or poweroff, which SIGKILLs it 1 s later and stops bluetoothd alongside.
+SYSTEM_STOP = threading.Event()
 
 
 def main():
@@ -855,6 +867,9 @@ def main():
   args = parser.parse_args()
 
   def stop(*_args):
+    SYSTEM_STOP.set()
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)   # the manager's own SIGINT follows: it must not cut the hurried close
     raise SystemExit(0)
 
   signal.signal(signal.SIGTERM, stop)

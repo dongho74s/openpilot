@@ -1,4 +1,4 @@
-"""Traverse hazard switch, BCM 0x140 byte2 bit7 (display only)."""
+"""GM hazard switch, BCM 0x140 byte2 bit7 (four-byte frame: Traverse, Bolt)."""
 from openpilot.selfdrive.car.hazard_lights import (HAZARD_ADDRESS, HAZARD_MAX_AGE_NS, TraverseHazardLights, decode_brake_lights,
                                                   decode_exterior_lamps, decode_hazard)
 
@@ -6,7 +6,7 @@ MS = 1_000_000
 
 
 def frame(hazard, turn=0):
-  return bytes([0x00, 0x00, (0x80 if hazard else 0x00) | (turn << 2)])
+  return bytes([0x00, 0x00, (0x80 if hazard else 0x00) | (turn << 2), 0x00])
 
 
 def test_decode():
@@ -30,13 +30,13 @@ def test_track_and_stale():
 
 
 def lamp_frame(brake, hazard=False):
-  return bytes([0x40 if brake else 0x00, 0x00, 0x80 if hazard else 0x00])
+  return bytes([0x40 if brake else 0x00, 0x00, 0x80 if hazard else 0x00, 0x00])
 
 
 def test_decode_brake_lights():
   assert decode_brake_lights(lamp_frame(True)) is True
   assert decode_brake_lights(lamp_frame(False)) is False
-  assert decode_brake_lights(bytes([0xBF, 0xFF, 0xFF])) is False  # every other bit set: only byte0 bit6 is the lamp
+  assert decode_brake_lights(bytes([0xBF, 0xFF, 0xFF, 0xFF])) is False  # every other bit set: only byte0 bit6 is the lamp
   assert decode_brake_lights(b"\x40\x00") is None                 # short frame, like the hazard bit
 
 
@@ -61,10 +61,10 @@ def test_brake_lights_track_hazard_independently_and_go_stale():
 
 
 def test_decode_exterior_lamps():
-  assert decode_exterior_lamps(bytes([0x02, 0x00, 0x00])) == (True, False, False)   # bit1 tail/parking lamps
-  assert decode_exterior_lamps(bytes([0x12, 0x00, 0x00])) == (True, True, False)    # bit4 low beam
-  assert decode_exterior_lamps(bytes([0x92, 0x00, 0x00])) == (True, True, True)     # bit7 high beam
-  assert decode_exterior_lamps(bytes([0x6D, 0xFF, 0xFF])) == (False, False, False)  # brake, passing and the rest: no lamp
+  assert decode_exterior_lamps(bytes([0x02, 0x00, 0x00, 0x00])) == (True, False, False)   # bit1 tail/parking lamps
+  assert decode_exterior_lamps(bytes([0x12, 0x00, 0x00, 0x00])) == (True, True, False)    # bit4 low beam
+  assert decode_exterior_lamps(bytes([0x92, 0x00, 0x00, 0x00])) == (True, True, True)     # bit7 high beam
+  assert decode_exterior_lamps(bytes([0x6D, 0xFF, 0xFF, 0xFF])) == (False, False, False)  # brake, passing and the rest: no lamp
   assert decode_exterior_lamps(b"\x12\x00") is None
 
 
@@ -73,9 +73,36 @@ def test_exterior_lamps_track_and_go_stale_with_the_frame():
   h.update([], 0)
   assert h.exterior_lamps is None
   t = 1000 * MS
-  h.update([(t, [(HAZARD_ADDRESS, bytes([0x52, 0x00, 0x00]), 0)])], t)
+  h.update([(t, [(HAZARD_ADDRESS, bytes([0x52, 0x00, 0x00, 0x00]), 0)])], t)
   assert h.exterior_lamps == (True, True, False) and h.brake_lights is True
   h.update([], t + HAZARD_MAX_AGE_NS)
   assert h.exterior_lamps == (True, True, False)                    # held between 1 Hz frames
   h.update([], t + HAZARD_MAX_AGE_NS + 1)
   assert h.exterior_lamps is None                                   # stale: unknown, not "off"
+
+
+def test_a_three_byte_frame_without_the_hazard_bit_stays_unknown():
+  # The Malibu's 0x140 is three bytes and has no hazard bit: never read it as "no hazards" (obd_control would then take
+  # the turn lamps over the driver's hazards).
+  malibu = bytes([0x52, 0x00, 0x80])
+  assert decode_hazard(malibu) is None and decode_brake_lights(malibu) is None and decode_exterior_lamps(malibu) is None
+  h = TraverseHazardLights()
+  t = 1000 * MS
+  assert h.update([(t, [(HAZARD_ADDRESS, malibu, 0)])], t) is None
+  assert h.brake_lights is None and h.exterior_lamps is None
+
+
+def test_the_bolt_hazard_frame_from_a_real_drive():
+  # Bolt EUV 9044720b 00000006--0, parked with the hazards on: every 0x140 read 40 02 82 00 (TurnSignals 0).
+  bolt = bytes.fromhex("40028200")
+  assert decode_hazard(bolt) is True and decode_brake_lights(bolt) is True
+  assert decode_hazard(bytes.fromhex("40024600")) is False   # 00000013--3 driving with the left lever: not hazards
+
+
+def test_an_eight_byte_frame_whose_bits_were_never_checked_stays_unknown():
+  # Some GM fingerprints (Acadia, some Bolt CC) list an eight-byte 0x140: its bits were never checked against a drive.
+  eight = bytes([0x52, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00])
+  assert decode_hazard(eight) is None and decode_brake_lights(eight) is None and decode_exterior_lamps(eight) is None
+  h = TraverseHazardLights()
+  t = 1000 * MS
+  assert h.update([(t, [(HAZARD_ADDRESS, eight, 0)])], t) is None and h.exterior_lamps is None

@@ -214,7 +214,9 @@ class Car:
       MalibuVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_MALIBU_ASCM else None
     self.blindspot_approach = TraverseBlindspotApproach() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.auto_hold_session = AutoHoldSessionTracker() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
-    self.hazard_lights = TraverseHazardLights() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
+    # Every GM: the four-byte 0x140 (Traverse, Bolt) carries the hazard switch and lamps; any other length (Malibu's three
+    # bytes, unchecked eight-byte ones) is ignored, so the lamps stay unknown there (hazard_lights.FRAME_LEN).
+    self.hazard_lights = TraverseHazardLights() if self.CP.brand == 'gm' else None
     self.lane_context = TraverseLaneContext() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.xiaoge_blindspot_sources = (False, False, False, False)
     self.xiaoge_blindspot_sources_published = None

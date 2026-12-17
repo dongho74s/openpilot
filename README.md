@@ -1,311 +1,359 @@
-# carrotpilot
+# carrotpilot WIP-FR
 
-[한국어](#한국어) · [English](#english) · [简体中文](#简体中文)
+쉐보레 트래버스(GM SDGM)에 comma 4를 달고 매일 타면서 기능을 더해 온 개인 브랜치입니다.
+당근파일럿 [`carrot-wip`](https://github.com/ajouatom/openpilot)을 바탕으로 하고, 2026-10-16에 그 최신 위로 옮긴 뒤 약 930개 커밋을 더했습니다.
+대부분 트래버스를 기준으로 만들었고, 일부는 볼트·말리부·트레일블레이저 같은 다른 GM 차에도 들어갑니다.
 
-[사용 설명서](https://g4iwnl.gitbook.io/carrotpilot) · [CarrotPilot Wiki](https://github.com/ajouatom/openpilot/wiki)
+<p align="center"><img src="docs/readme/cluster-mode3.webp" alt="외장 모니터 모드 3 커스텀 계기판 주행 화면" width="100%"></p>
+<p align="center"><sub>외장 모니터 모드 3(커스텀 계기판). 2026-12-17 낮 실제 주행 기록을 콤마 4에 설치된 계기판 코드로 그렸습니다. 노래 칸에는 12/15에 폰이 실제로 보낸 곡 정보를 넣었습니다.</sub></p>
 
-![carrotpilot](https://github.com/user-attachments/assets/4d80d256-7e66-4473-a289-04a50733b7e0)
+> **먼저 읽어 주세요**
+> - 계속 바뀌는 개발 브랜치입니다. 업데이트 뒤에는 언제든 직접 운전할 수 있는 상태에서 동작을 확인하세요.
+> - 아래에 **(실차 확인 전)** 이라고 적은 기능은 기능을 넣을 때 실제 차로 확인하지 못한 것입니다. 표시는 넣은 시점 기준이라, 그 뒤에 확인된 것도 있을 수 있습니다.
+> - **(기본 꺼짐)** 기능은 당근웹 설정에서 직접 켜야 동작합니다.
 
-## 한국어
+## 설치
 
-carrotpilot은 [openpilot](https://github.com/commaai/openpilot)을 기반으로 현대·기아·제네시스 차량의 호환성, 종방향 제어 품질과 실제 주행 경험을 개선하기 위해 개발되는 독립적인 운전자 보조 소프트웨어입니다.
-
-carrotpilot은 comma.ai가 개발·검토·승인하거나 공식적으로 지원하는 openpilot 배포판이 아닙니다. upstream openpilot과 다른 차량 제어, safety 및 Driver Monitoring 정책을 포함하므로 두 프로젝트의 동작과 지원 기준이 같다고 가정하면 안 됩니다.
-
-### 설치 및 배포 정책
-
-이 포크(github.com/leehyuk1108/carrotpilot)의 `WIP-FR` 브랜치는 초기화한 장치의 설치 주소 입력 화면에 다음 주소를 넣어 설치합니다.
-
-```text
-i.hyuklee.workers.dev/WIP-FR
-```
-
-다른 브랜치는 `i.hyuklee.workers.dev/브랜치이름`입니다. comma 공식 설치기(installer.comma.ai)를 쓰고 저장소 주소만 `carrotpilot`으로 바꿔 줍니다(Cloudflare Worker, 2026-11-16).
-
-원본 carrot의 `carrot-wip`은 다음 주소입니다.
-
-```text
-i.carrotpilot.app/carrot-wip
-```
-
-`carrot-wip`은 상시 개발과 배포가 동시에 이루어지는 rolling branch입니다. 차량별 문제, 위험 요소 및 버그를 수정하기 위해 수시로 업데이트되며, 일반적인 stable release처럼 장기간 고정된 동작을 보장하지 않습니다. 업데이트 전에 변경 내용을 확인하고, 업데이트 후에는 차량을 즉시 제어할 수 있는 환경에서 동작을 확인하세요.
-
-prebuilt `carrot` branch도 공개되어 있지만 적극적으로 관리되지 않으므로 현재 권장 배포판은 `carrot-wip`입니다.
-
-### Jetson 연결과 설치 안내
-
-2026-09-27 Jetson 통합 이후 `carrot-wip`에는 Jetson 추론 연결, USB 네비 영상·계기판,
-Wi-Fi 정보 전달, IP·온도·오류 표시와 서명된 업데이트 연동이 포함됩니다.
-별도 `carrot-jetlink` 브랜치를 새로 설치할 필요는 없습니다.
-기존 eGPU의 Cinque v3와 Jetson의 별도 Cinque v2 모델은 각각 유지합니다.
-
-**[Windows 초보자 설치 안내 — 한글](https://github.com/ajouatom/carrot-jetson/blob/main/docs/INSTALL-WINDOWS-KO.md)**에서
-ZIP 하나를 받아 압축을 풀고 **01 → 02 배치 파일**을 실행하면 됩니다. 이미지 준비·USB-C 수정·기록·검증은 자동으로 처리합니다.
-M.2 NVMe SSD는 같은 이미지 기록 후 **03 공용 패치**를 적용하는 시험 경로를 제공합니다.
-[microSD·NVMe 공용 패치 안내](https://github.com/ajouatom/carrot-jetson/blob/main/docs/jetson_sd_nvme_patch.md)에서 추가 파일과 실행 순서를 확인하세요. 실제 패치 후 부팅은 검증 전입니다.
-
-> For M.2 NVMe, use the same image followed by the experimental common SD/NVMe patch. The linked guide provides the download and steps; physical patched-media boot remains unverified.
-
-[통합 범위와 검증 상태](docs/jetson_wip_integration_20260927.md)도 함께 확인합니다.
-PC 오프라인 핫픽스로 기록한 카드의 실물 첫 부팅 시험은 아직 남아 있으므로 해당 설치 경로는 시험판입니다.
-
-### 지원 장치
-
-- comma three(C3)
-- comma 3X(C3X)
-- comma four(C4)
-
-일부 비정품·클론 장치에도 제한적인 호환성을 제공하지만 하드웨어 구성과 품질이 일정하지 않습니다. 특히 운전자용 카메라가 없거나 정상적으로 지원되지 않는 장치가 있으므로 이러한 구성은 권장하지 않으며, 장치별 호환성과 Driver Monitoring 동작을 보장하지 않습니다.
-
-“실험적” 또는 “제한적 호환”이라는 표시는 기술적 성숙도와 검증 범위를 설명하는 것이며 법률, 안전기준 또는 사용자의 책임을 면제한다는 의미가 아닙니다.
-
-### 차량 지원 범위
-
-carrotpilot의 개발과 실제 피드백은 현대·기아·제네시스(HKG) 차량을 우선으로 합니다.
-
-저장소에는 upstream openpilot에서 이어받은 다른 제조사 차량 코드와 지원 목록도 포함되어 있지만, carrotpilot에서 해당 차량들을 모두 별도로 검증하거나 적극적으로 지원한다는 의미는 아닙니다. 실제 사용자 피드백이 없는 제조사와 차량은 동작 여부 및 품질을 보장할 수 없습니다.
-
-차량별 호환성, 필요한 하네스와 알려진 제한은 설치 전에 [사용 설명서](https://g4iwnl.gitbook.io/carrotpilot)와 [Wiki](https://github.com/ajouatom/openpilot/wiki)에서 확인하세요.
-
-### 현대·기아·제네시스 하네스와 롱컨
-
-| 차량 구성 | 일반적인 연결 및 제어 방식 |
-|---|---|
-| CAN 차량 | comma 정품 하네스, 카메라 연결 |
-| CAN-FD 일반 차량 | comma 정품 하네스, 카메라 연결 |
-| CAN-FD HDA2(ADAS 모듈 장착) 차량 | 별도 하네스, ADAS 모듈 연결 |
-
-지원되는 CAN-FD HDA2 구성에서는 장치를 ADAS 모듈에 연결하고, carrotpilot의 openpilot longitudinal control이 가속·감속 명령을 직접 생성합니다. 이는 순정 SCC의 종방향 제어를 그대로 사용하는 방식과 다릅니다.
-
-모든 차량과 연식이 지원되는 것은 아닙니다. 같은 차명이라도 플랫폼, ECU, 카메라 및 ADAS 구성에 따라 하네스, 연결 위치와 롱컨 지원 여부가 달라질 수 있으므로 반드시 차량별 지원 정보를 확인하세요.
-
-### upstream openpilot과 다른 점
-
-#### Vehicle safety 및 CAN 정책
-
-carrotpilot은 지원 차량에서 확인한 CAN 메시지 주기, 카운터, 제어 방식과 차량 오류 사례를 반영하기 위해 일부 safety 정책과 CAN 허용 조건을 upstream openpilot과 다르게 운용합니다. 특정 메시지나 타이밍 조건이 차량의 정상적인 제어 흐름을 중단하지 않도록 조정된 코드가 포함되어 있습니다.
-
-이 차이는 carrotpilot이 comma.ai의 공식 safety model과 동일하지 않다는 뜻입니다. 또한 carrotpilot의 변경이 모든 차량과 상황에서 더 안전하다거나 특정한 기능 안전 표준을 충족한다는 보증도 아닙니다. safety 변경은 지원 차량의 로그, 재현 사례 및 저장소의 테스트를 근거로 검토해야 합니다.
-
-#### Driver Monitoring
-
-carrotpilot은 운전자가 전방을 주시하고 있는데도 반복적으로 경고가 발생하는 사례를 줄이기 위해 Driver Monitoring 동작을 조정합니다.
-
-Driver Monitoring은 기본적으로 활성화됩니다. 다만 일부 비정품 장치처럼 운전자용 카메라를 사용할 수 없는 하드웨어를 위해 비활성화 설정도 존재합니다. 이 설정을 사용하면 카메라 기반 운전자 상태 감지와 그에 따른 경고·감속 기능이 제공되지 않으므로 권장하지 않습니다. Driver Monitoring의 활성 여부와 관계없이 운전자는 항상 전방을 주시하고 즉시 차량을 제어할 준비를 해야 합니다.
-
-### 개발 및 검증 범위
-
-이 저장소에는 openpilot에서 이어받은 테스트와 carrotpilot의 차량 제어·설정·safety 관련 테스트가 포함되어 있습니다. 그러나 이는 comma.ai의 공식 릴리스 검증이나 내부 HIL(Hardware-in-the-Loop) 체계와 동일하지 않으며, 모든 차량·하네스·장치 조합이 검증되었다는 의미도 아닙니다.
-
-`carrot-wip`은 실제 사용 피드백에 따라 계속 변경됩니다. 문서에 명시되지 않은 구성이나 피드백이 없는 차량은 미검증 상태로 간주하세요.
-
-### 법적 안내
-
-차량에 설치되는 소프트웨어의 변경 또는 사용은 국가와 지역, 차량 구성에 따라 법률, 자동차 안전기준, 검사 및 보험 조건의 적용을 받을 수 있습니다.
-
-대한민국 자동차관리법은 자동차의 안전한 운행에 지장을 줄 수 있는 소프트웨어의 임의 변경·설치·추가 또는 삭제를 제한합니다. 자세한 내용은 [국가법령정보센터의 자동차관리법](https://www.law.go.kr/lsInfoP.do?chrClsCd=010102&lsId=001747&lsiSeq=260419&viewCls=lsRvsDocInfoR)을 확인하세요.
-
-carrotpilot은 개발 중인 운전자 보조 소프트웨어이며 인증된 완성차 부품이나 자율주행 제품이 아닙니다. 이 저장소는 특정 차량에 대한 적합성, 법적 적합성 또는 안전성을 보증하지 않습니다. 사용자는 적용되는 법률과 규정을 직접 확인하고 자신의 장치, 설치, 설정 및 사용에 대한 책임을 부담합니다. 이 안내는 법률 자문이 아닙니다.
-
-### 문서
-
-- [CarrotPilot 사용 설명서](https://g4iwnl.gitbook.io/carrotpilot)
-- [CarrotPilot Wiki](https://github.com/ajouatom/openpilot/wiki)
-
-carrotpilot의 공식 공개 안내는 위 사용 설명서와 Wiki를 중심으로 제공합니다. 먼저 해당 문서에서 차량별 요구 사항과 설정 설명을 확인하세요.
-
-### 출처와 라이선스
-
-carrotpilot은 comma.ai와 openpilot 기여자들이 개발한 [openpilot](https://github.com/commaai/openpilot)을 기반으로 합니다. openpilot은 MIT License로 배포되며 일부 구성 요소에는 별도의 라이선스가 적용될 수 있습니다. 자세한 내용은 [LICENSE](LICENSE)와 각 구성 요소의 라이선스 표시를 확인하세요.
-
-“openpilot”과 comma 하드웨어 명칭은 해당 권리자의 명칭입니다. carrotpilot은 comma.ai와 제휴하거나 comma.ai의 보증을 받는 프로젝트가 아닙니다.
-
----
-
-## English
-
-carrotpilot is an independent driver-assistance software project based on [openpilot](https://github.com/commaai/openpilot). Its primary development focus is compatibility, longitudinal-control quality, and real-world driving behavior on Hyundai, Kia, and Genesis vehicles.
-
-carrotpilot is not an openpilot distribution developed, reviewed, approved, or officially supported by comma.ai. It contains vehicle-control, safety, and Driver Monitoring policies that differ from upstream openpilot. Do not assume that the two projects have identical behavior or support requirements.
-
-### Installation and release policy
-
-For this fork's `WIP-FR` branch (github.com/leehyuk1108/carrotpilot), enter the following address in the installer URL field of a reset device:
+초기화한 기기의 설치 주소 입력 화면에 다음 주소를 넣습니다.
 
 ```text
 i.hyuklee.workers.dev/WIP-FR
 ```
 
-Other branches are `i.hyuklee.workers.dev/<branch>`. It serves comma's official fork installer (installer.comma.ai) with the repository changed to `carrotpilot` (a Cloudflare Worker, 2026-11-16).
+다른 브랜치는 `i.hyuklee.workers.dev/브랜치이름`입니다. comma 공식 설치기(installer.comma.ai)를 쓰고 저장소만 이 포크로 바꿔 줍니다.
 
-Upstream carrot's `carrot-wip` is:
+설치한 뒤에는 당근웹 **도구 › 업데이트**에서 받을 업데이트마다 무엇이 바뀌는지 한국어 설명을 볼 수 있습니다.
 
-```text
-i.carrotpilot.app/carrot-wip
-```
+## 기준 차량과 장치
 
-`carrot-wip` is a rolling branch used for both continuous development and distribution. It is updated frequently to address vehicle-specific problems, potential hazards, and bugs. Its behavior is not frozen like a conventional stable release. Review changes before updating and verify operation in an environment where you can immediately take control of the vehicle.
-
-A prebuilt `carrot` branch is also public, but it is not actively maintained. The currently recommended branch is `carrot-wip`.
-
-### Supported devices
-
-- comma three (C3)
-- comma 3X (C3X)
-- comma four (C4)
-
-Limited compatibility is provided for some non-genuine or clone devices, but their hardware configuration and quality are not consistent. Some do not have a usable driver-facing camera. These configurations are not recommended, and device compatibility or Driver Monitoring operation is not guaranteed.
-
-Labels such as “experimental” or “limited compatibility” describe technical maturity and validation scope. They do not waive legal requirements, safety standards, or user responsibility.
-
-### Vehicle support scope
-
-Development and real-world feedback primarily cover Hyundai, Kia, and Genesis (HKG) vehicles.
-
-The repository also contains vehicle code and support lists inherited from upstream openpilot for other manufacturers. Their presence does not mean that every listed vehicle has been separately validated or is actively supported by carrotpilot. Vehicles and manufacturers without user feedback have no guarantee of operation or quality.
-
-Before installation, check the [manual](https://g4iwnl.gitbook.io/carrotpilot) and [Wiki](https://github.com/ajouatom/openpilot/wiki) for vehicle compatibility, required harnesses, and known limitations.
-
-### Hyundai, Kia, and Genesis harnesses and longitudinal control
-
-| Vehicle configuration | Typical connection and control path |
-|---|---|
-| CAN vehicle | Genuine comma harness connected to the camera |
-| Standard CAN-FD vehicle | Genuine comma harness connected to the camera |
-| CAN-FD HDA2 vehicle with an ADAS module | Separate harness connected to the ADAS module |
-
-On supported CAN-FD HDA2 configurations, the device connects to the ADAS module and carrotpilot's openpilot longitudinal control directly generates acceleration and deceleration commands. This differs from leaving longitudinal control entirely to the stock SCC system.
-
-Not every vehicle or model year is supported. Harness, connection point, and longitudinal-control compatibility can vary with platform, ECU, camera, and ADAS configuration even when the vehicle name is the same. Always verify the vehicle-specific support information.
-
-### Differences from upstream openpilot
-
-#### Vehicle safety and CAN policy
-
-carrotpilot uses some safety policies and CAN acceptance conditions that differ from upstream openpilot. These changes account for CAN message timing, counters, control behavior, and vehicle faults observed on supported vehicles. The repository includes adjustments intended to avoid interrupting valid vehicle-control message flows under identified timing or message conditions.
-
-This means carrotpilot does not use an identical safety model to the official comma.ai software. It is also not a guarantee that carrotpilot is safer in every vehicle or situation, or that it complies with any particular functional-safety standard. Safety changes should be evaluated against logs, reproducible cases, and the tests maintained in this repository.
-
-#### Driver Monitoring
-
-carrotpilot adjusts Driver Monitoring behavior to reduce repeated warnings observed when a driver is still looking forward.
-
-Driver Monitoring is enabled by default. A disable option exists for hardware on which the driver-facing camera cannot be used, including some non-genuine devices. Disabling it removes camera-based driver-state detection and the related warning and deceleration behavior, so this configuration is not recommended. Regardless of Driver Monitoring status, the driver must always watch the road and be ready to take immediate control.
-
-### Development and validation scope
-
-This repository contains tests inherited from openpilot as well as carrotpilot-specific tests for vehicle control, settings, and safety behavior. This is not equivalent to comma.ai's official release validation or internal Hardware-in-the-Loop infrastructure, and it does not mean that every vehicle, harness, and device combination has been validated.
-
-`carrot-wip` changes continuously in response to real-world feedback. Treat undocumented configurations and vehicles without feedback as unvalidated.
-
-### Legal notice
-
-Installing or modifying software in a vehicle may be subject to laws, vehicle-safety requirements, inspection rules, and insurance conditions depending on the jurisdiction and vehicle configuration.
-
-South Korea's Motor Vehicle Management Act restricts arbitrary modification, installation, addition, or deletion of software that may interfere with the safe operation of a vehicle. Refer to the [official Korean law database](https://www.law.go.kr/lsInfoP.do?chrClsCd=010102&lsId=001747&lsiSeq=260419&viewCls=lsRvsDocInfoR) for details.
-
-carrotpilot is driver-assistance software under active development, not a certified vehicle component or an autonomous-driving product. This repository makes no warranty of vehicle compatibility, legal compliance, or safety for a particular use. Users are responsible for the device, installation, settings, use, and compliance with applicable laws and regulations. This notice is not legal advice.
-
-### Documentation
-
-- [CarrotPilot Manual](https://g4iwnl.gitbook.io/carrotpilot)
-- [CarrotPilot Wiki](https://github.com/ajouatom/openpilot/wiki)
-
-Official public guidance for carrotpilot is provided primarily through the manual and Wiki above. Check those documents first for vehicle requirements and setting descriptions.
-
-### Attribution and license
-
-carrotpilot is based on [openpilot](https://github.com/commaai/openpilot), developed by comma.ai and openpilot contributors. openpilot is distributed under the MIT License, while some components may use other licenses. See [LICENSE](LICENSE) and the license notices in individual components for details.
-
-“openpilot” and comma hardware names belong to their respective rights holders. carrotpilot is not affiliated with or endorsed by comma.ai.
+- 차: 쉐보레 트래버스(GM SDGM, 콤마 페달 선택)
+- 콤마: comma 4 (C3·C3X도 화면 일부 지원)
+- 주행 모델: 젯슨 Orin NX(N16 모델) 또는 eGPU, 없으면 콤마 내장 모델
+- 화면: 나브디 HUD, 9.2인치 외장 모니터(TURZX 계기판), 당근웹(폰·태블릿)
+- 그 밖에: OBD 블루투스 동글(ELM327), 앰비언트 조명 모듈, 폰 내비(티맵·네이버지도)
 
 ---
 
-## 简体中文
+## 화면과 디자인
 
-carrotpilot 是一个基于 [openpilot](https://github.com/commaai/openpilot) 的独立驾驶辅助软件项目，主要面向现代·起亚·Genesis 车辆的兼容性、纵向控制质量和真实驾驶体验进行开发与改进。
+### C4 주행 화면 (new ui)
 
-carrotpilot 不是由 comma.ai 开发、审查、批准或正式支持的 openpilot 发行版。它包含与上游 openpilot 不同的车辆控制、安全策略和 Driver Monitoring 逻辑，因此不能假设这两个项目在行为和支持要求上完全相同。
+당근웹 **화면 › 정보 표시 › new ui**에서 고릅니다.
 
-### 安装与发布策略
-
-在重置设备后，在安装地址输入框中使用以下地址：
-
-```text
-i.carrotpilot.app/carrot-wip
-```
-
-`carrot-wip` 是持续开发和发布同步进行的 rolling branch。为了解决车辆特定问题、风险点和错误，代码会经常更新，它并不像传统稳定版那样长期冻结不变。更新前请确认改动内容，更新后请在能够立即接管车辆控制的环境中进行验证。
-
-公开的预构建 `carrot` 分支也存在，但没有积极维护，因此当前推荐的发布分支是 `carrot-wip`。
-
-### 支持设备
-
-- comma three (C3)
-- comma 3X (C3X)
-- comma four (C4)
-
-部分非原厂或克隆设备也提供有限兼容性，但其硬件配置和质量并不一致。特别是部分设备没有可用的驾驶员正视摄像头，或者其摄像头支持不正常。这些配置不推荐使用，也不保证设备兼容性或 Driver Monitoring 行为。
-
-“实验性”或“有限兼容”标签仅用于描述技术成熟度和验证范围，并不免除法律要求、安全标准或使用者责任。
-
-### 车辆支持范围
-
-carrotpilot 的开发和真实反馈主要聚焦现代·起亚·Genesis（HKG）车辆。
-
-仓库中也包含从 upstream openpilot 继承来的其他制造商车辆代码和支持列表，但这并不意味着这些车辆都已被 carrotpilot 单独验证或被积极支持。没有用户反馈的制造商和车型无法保证其可用性和质量。
-
-在安装前，请先查阅 [使用说明书](https://g4iwnl.gitbook.io/carrotpilot) 和 [Wiki](https://github.com/ajouatom/openpilot/wiki)，确认车辆兼容性、所需线束和已知限制。
-
-### 现代·起亚·Genesis 线束与纵向控制
-
-| 车辆配置 | 常见连接与控制方式 |
+| 값 | 화면 |
 |---|---|
-| CAN 车辆 | 使用 comma 原厂线束，连接摄像头 |
-| CAN-FD 普通车辆 | 使用 comma 原厂线束，连接摄像头 |
-| 配备 ADAS 模块的 CAN-FD HDA2 车辆 | 使用单独线束，连接 ADAS 模块 |
+| 0 | 원래 당근 화면 |
+| 1 | Wayon/sunnypilot 모양 화면. 화면 전체 폭을 쓰고, 아래에 핸들·토크 바, 감속 사유 배지, Wayon 사각지대 차 그림과 운전자 감시 그림이 나옵니다. 앞차 바는 레이더면 초록, 카메라면 파랑입니다 |
+| 2 | 큰 시계 |
+| 3 | 로봇 얼굴. 주행 상황마다 표정이 바뀌고, 조향 방향을 보며, 폰에서 노래가 나오면 춤을 춥니다. 설정 속도를 크게 보여 줍니다 |
 
-在受支持的 CAN-FD HDA2 配置中，设备连接到 ADAS 模块，carrotpilot 的 openpilot 纵向控制会直接生成加速和减速指令。这不同于完全依赖原厂 SCC 进行纵向控制的方式。
+| new ui 1 (NUI) | new ui 3 (로봇 얼굴) |
+|:-:|:-:|
+| <img src="docs/readme/c4-nui.gif" alt="C4 new ui 1 주행 화면" width="400"> | <img src="docs/readme/c4-robot-face.gif" alt="C4 new ui 3 로봇 얼굴" width="400"> |
+| 터널을 빠져나오는 장면. 감속 사유 배지(CAM, 단속 카메라)와 사각지대 차 표시(주황)가 보입니다 | 설정 속도를 70으로 올리는 순간과 표정 변화 |
 
-并非所有车辆和车型年都受支持。即使车名相同，线束、连接位置和纵向控制兼容性也可能因平台、ECU、摄像头和 ADAS 配置而不同，因此请务必确认车辆具体支持信息。
+<sub>둘 다 12/17 실제 주행 기록과 도로 카메라 영상을 콤마 4 GPU에서 설치된 화면 코드로 그렸습니다(536×240 실제 크기).</sub>
 
-### 与 upstream openpilot 的差异
+- 앞차 오른쪽 위에 상대속도와 거리가 나옵니다. 멀어지면 초록, 가까워지면 주황에서 빨강입니다.
+- 왜 감속하는지(앞차, 커브, 카메라 등)와 목표 속도를 배지로 보여 줍니다. 앞에 있음 → 줄이는 중 → 도달을 색으로 나눕니다.
+- 정차 중 앞차가 출발하거나 초록불로 바뀌면 3초 알림이 나옵니다.
+- 시동 전 인사, 시동을 끈 뒤 "수고하셨습니다"와 거리·시간 요약, 화면이 부드럽게 바뀌는 효과, 주차·오토홀드 타이머를 Wayon에서 가져왔습니다.
+- C4의 모든 글자는 Wanted Sans입니다.
+- C3·C3X는 new ui 1에서 v10-nui 화면을 쓰고, 감속 사유·목표 속도와 NAV 배지가 나옵니다.
 
-#### Vehicle safety 与 CAN 策略
+<p align="center"><img src="docs/readme/c3-nui.jpg" alt="C3 new ui 1 v10-nui 주행 화면" width="720"></p>
+<p align="center"><sub>C3·C3X new ui 1. C3 실기기가 없어 콤마 4에서 C3 화면 크기(2160×1080)로 같은 주행 기록과 콤마 4 도로 카메라 영상을 넣어 그렸습니다.</sub></p>
 
-carrotpilot 会在部分安全策略和 CAN 接受条件上与 upstream openpilot 不同。这些调整考虑了受支持车辆上已确认的 CAN 消息周期、计数器、控制方式以及车辆故障案例。仓库中包含针对特定消息或时序条件进行调优的代码，旨在避免干扰车辆正常控制流程。
+### 외장 모니터 (9.2인치 계기판)
 
-这意味着 carrotpilot 与 comma.ai 官方 safety model 并不完全一致，也不能保证它在所有车辆和场景下都更安全，或满足特定的功能安全标准。安全相关修改应基于日志、可复现案例和本仓库中的测试来评估。
+당근웹 **화면 › 외부 HUD › 표시 모드**에서 고릅니다.
 
-#### Driver Monitoring
+- **모드 1:** 원래 화면
+- **모드 2:** 세 칸 화면. 왼쪽은 속도·제한속도·기어·설정 속도, 가운데는 차선과 주변 차가 있는 도로 장면, 오른쪽은 내비 안내 또는 이번 주행 기록과 차 상태입니다. 차량 카드 네 칸에 띄울 값(배터리, 냉각수, 흡기, 발전기 부하, 연료, 오일 수명, 엔진 회전수 등)을 직접 고를 수 있습니다.
+- **모드 3:** 커스텀 계기판
+  - 큰 속도와 차간, 회전 안내, 도착 시각·남은 거리·교통 막대, 앨범 그림과 노래가 나옵니다.
+  - 앞에 단속 카메라나 위험 구간이 있으면 종류에 맞는 표지판과 남은 거리가 나옵니다.
+  - 내 차는 흰색 트래버스 그림입니다. 브레이크등·깜빡이·전조등이 실제 차를 따라 켜지고, 사각지대에 차가 있으면 옆 차로에 그립니다.
+  - 엔진 회전수가 4,000 rpm을 넘으면 변속 알림등이 켜지고, 방향지시등과 페달 상태도 보입니다.
+- **주행하지 않을 때 화면 (모드 3):** 문을 열면 환영, P에서 공회전하면 주차, 시동을 끄면 주행 요약 화면이 나옵니다. 아래에 따로 적었습니다.
+- 화면을 두 배 크기로 그린 뒤 줄여서 테두리가 매끈하고, 초당 30장 가까이 나옵니다.
+- 밝기는 콤마 카메라로 본 주변 밝기를 따라가고, 당근웹에서 고정할 수도 있습니다. 화면 FPS도 당근웹에서 정합니다.
 
-carrotpilot 会调整 Driver Monitoring 行为，以减少当驾驶员确实在看前方时仍反复触发告警的问题。
+#### 주행하지 않을 때 화면 (모드 3)
 
-Driver Monitoring 默认开启。但在一些无法使用驾驶员正视摄像头的硬件上（包括部分非原厂设备），也提供关闭选项。关闭后，将无法使用基于摄像头的驾驶员状态检测，以及相关的告警和减速功能，因此不推荐使用此配置。无论 Driver Monitoring 是否启用，驾驶员都应始终注视道路，并准备好随时接管车辆控制。
+시동 전, P에서 공회전할 때, 주행을 마쳤을 때는 계기판 전체가 그때에 맞는 화면으로 바뀝니다. 배경이 먼저 깔리고 글자와 카드가 차례로 떠오르며, 나갈 때는 거꾸로 사라집니다.
 
-### 开发与验证范围
+그림은 2026-12-17 낮 실제 주행 기록 하나(12:13~12:25, 3.2 km)를 처음부터 끝까지 콤마 4에서 다시 재생하면서, 기기에 설치된 계기판 코드로 그렸습니다. 화면이 바뀌는 시점과 숫자는 모두 그 기록에서 나왔습니다. 실제 패널에서 이 화면들을 눈으로 확인한 기록은 아직 없습니다.
 
-本仓库包含从 openpilot 继承来的测试，以及 carrotpilot 自有的车辆控制、设置和安全相关测试。但这并不等同于 comma.ai 的官方发布验证或内部 HIL（硬件在环）体系，也不意味着所有车辆、线束和设备组合都已完成验证。
+**문을 열면: 환영 화면**
 
-`carrot-wip` 会根据真实使用反馈持续更新。对于文档中未说明的配置或没有反馈的车辆，应视为未验证状态。
+<p align="center"><img src="docs/readme/cluster-welcome.webp" alt="외장 모니터 환영 화면에서 주행 화면으로 넘어가는 모습" width="100%"></p>
+<p align="center"><sub>주행 직전 문을 연 장면과 시동을 건 뒤 주행 화면으로 넘어가는 모습. 시동 전은 기록이 남지 않아 기온·연료·오일·배터리에 시동 직후 차가 보낸 값을 넣었습니다(그래서 배터리가 충전 중 전압 13.4 V입니다).</sub></p>
 
-### 法律声明
+- 시동을 끈 채 문을 열면 45초 동안 나옵니다. 주행을 마치고 3분 안에 연 문은 내리는 것으로 보고 띄우지 않습니다.
+- 바깥 기온(3°C 이하면 빙판 주의 표시), 날짜와 인사말, 문 열림 표시가 나옵니다.
+- 카드 네 칸은 연료, 주행 가능 거리, 배터리 전압, 엔진 오일 수명입니다. 트래버스는 타이어 공기압을 보내지 않아 그 자리에 주행 가능 거리를 씁니다.
+- 값은 깨어 있는 차의 CAN에서 바로 읽고, 차가 잠들어 있으면 마지막 주행 때 값을 씁니다.
+- 시동을 걸면 1.4초에 걸쳐 주행 화면으로 넘어갑니다.
 
-在车辆中安装或修改软件，可能会受到司法管辖区和车辆配置相关法律、汽车安全要求、检查规定及保险条款的约束。
+**P에서 공회전: 주차 화면**
 
-韩国《汽车管理法》限制对可能影响车辆安全运行的软件进行任意修改、安装、增设或删除。详细内容请参考 [国家法令信息센터的《汽车管理法》](https://www.law.go.kr/lsInfoP.do?chrClsCd=010102&lsId=001747&lsiSeq=260419&viewCls=lsRvsDocInfoR)。
+<p align="center"><img src="docs/readme/cluster-park.webp" alt="외장 모니터 주차 화면, 노래가 나올 때" width="100%"></p>
+<p align="center"><img src="docs/readme/cluster-park-clock.webp" alt="외장 모니터 주차 화면, 노래가 없을 때 큰 시계" width="100%"></p>
+<p align="center"><sub>주행 중 12:22에 107초 동안 P에 두고 공회전한 장면. P에 넣고 3초 뒤 화면이 바뀝니다. 위는 노래가 나올 때(12/15에 폰이 보낸 곡을 넣음), 아래는 노래가 없을 때입니다.</sub></p>
 
-carrotpilot 是一个正在开发中的驾驶辅助软件，而不是经认证的车辆零件或自动驾驶产品。本仓库不对特定场景下的车辆适配性、法律合规性或安全性做出担保。用户应自行确认适用法律法规，并对自身设备、安装、设置和使用承担责任。本声明不构成法律意见。
+- 주행 중 P에 3초 넘게 두면 나옵니다. 시동을 건 뒤 3분 동안은 띄우지 않습니다. 막 시동 건 차는 원래 P에 있기 때문입니다.
+- 폰에서 노래가 나오면 앨범 그림을 흐리게 깐 배경 위에 앨범 그림, 곡 이름, 가수, 재생 위치가 나옵니다. 노래가 4초 넘게 멈추면 날짜와 큰 시계로 바뀝니다.
+- 오른쪽에는 기어(P R N D), P에 둔 시간과 시작 시각, 공회전으로 쓴 연료와 시간당 소모량이 나옵니다.
 
-### 文档
+**시동을 끄면: 주행 요약**
 
-- [CarrotPilot 使用说明书](https://g4iwnl.gitbook.io/carrotpilot)
-- [CarrotPilot Wiki](https://github.com/ajouatom/openpilot/wiki)
+<p align="center"><img src="docs/readme/cluster-summary.webp" alt="외장 모니터 주행 요약 화면" width="100%"></p>
+<p align="center"><sub>후진으로 주차하고 P에 넣은 뒤 시동을 끈 장면. 3.2 km, 오픈파일럿 42%, 12:13 출발·12:25 도착, 쓴 연료 0.69 L 같은 숫자가 모두 이 주행 기록에서 나왔습니다.</sub></p>
 
-carrotpilot 的官方公开说明主要以上述使用说明书和 Wiki 为主。请先查阅这些文档，确认车辆要求和设置说明。
+- 300 m 넘게, 또는 1분 넘게 달린 뒤 시동을 끄면 60초 동안 나옵니다.
+- 달린 거리와 오픈파일럿으로 달린 비율, 출발·도착 시각과 걸린 시간, 평균·최고 속도, 멈춘 시간, 공회전 시간이 나옵니다.
+- 카드 네 칸은 쓴 연료, 연비, 남은 연료로 갈 수 있는 거리(최근 주행 10번의 평균 연비 기준), 급제동·급커브 횟수입니다.
 
-### 署名与许可证
+당근웹 `ClusterScreenPreview`(외부 HUD 새 화면 미리보기)로 세 화면을 바로 띄워 볼 수 있습니다.
 
-carrotpilot 基于 comma.ai 和 openpilot 贡献者开发的 [openpilot](https://github.com/commaai/openpilot)。openpilot 以 MIT License 发布，部分组件可能适用其他许可证。详细信息请查看 [LICENSE](LICENSE) 和各组件的许可证声明。
+### 당근웹
 
-“openpilot”与 comma 硬件名称均属于其相应权利人。carrotpilot 不属于 comma.ai 的关联项目，也未获得 comma.ai 的背书。
+- 디자인을 새로 바꿨습니다. 설정은 값을 한눈에 보는 목록과 값 고르기 창이고, 밝게·어둡게·자동 테마가 있습니다. 글꼴은 Wanted Sans이고, 폴드를 펼친 화면과 PC에서도 맞게 배치됩니다.
+- 설정 설명을 실제 동작에 맞게 쉬운 말로 다시 썼습니다.
+- **주행 탭**
+  - **당근비전:** C3 new ui 모양의 실시간 화면
+  - **3D 뷰:** 차 주변을 입체로 봅니다. 확대·회전이 됩니다.
+  - **이쁘니 모드:** 아래에 따로 적었습니다.
+  - **리모컨 창:** 속도·기어·조향 상태와 차 조작 버튼이 한 창에 있고, 크루즈 설정 속도를 5 단위로 올리고 내립니다.
+- 도구 탭에 재부팅·전원 끄기 버튼이 있습니다(인게이지 중에는 거절).
+- **지난 주행 추천 튜닝:** 지난 주행 기록으로 조향 설정을 바꿀지 그대로 둘지 알려 주고, 주행 평가 점수를 보여 줍니다.
+
+#### 이쁘니 모드
+
+당근웹 **주행** 탭 시작 화면의 **이쁘니 모드** 버튼으로 엽니다. 외장 모니터 모드 2와 같은 계기판을 폰이나 태블릿 브라우저가 직접 그립니다. 차에 거치한 폰이나 헤드유닛을 계기판처럼 쓰는 화면입니다.
+
+| 가로 (헤드유닛·태블릿) | 세로 폰 |
+|:-:|:-:|
+| <img src="docs/readme/pretty-mode.gif" alt="이쁘니 모드 가로 화면" width="560"> | <img src="docs/readme/pretty-mode-phone.jpg" alt="이쁘니 모드 세로 폰 화면" width="210"> |
+
+- **왼쪽:** 큰 속도, 제한속도, 설정 속도와 차간 단계, 기어, 지금 상태(자동 조향·차간 유지 등)
+- **도로 장면:** 내 차(흰색 트래버스)와 예상 경로, 앞차와 거리, 주변 차, 깜빡이
+- **오른쪽 카드:** 회전 안내와 남은 거리, 도착 시각·남은 거리·남은 시간, 차량 카드(배터리·냉각수·흡기·발전기 등), 이번 주행 기록, 노래(앨범 그림·제목·진행 막대)
+- 폰 내비가 연결돼 있으면 내비 지도도 나옵니다. "정지합니다"처럼 오픈파일럿 알림은 화면 가운데 카드로 뜹니다.
+- 화면 비율(헤드유닛, 눕힌 폰, 세로 폰 등)마다 배치가 바뀝니다. 좁은 화면에서는 일부 카드를 뺍니다.
+
+<sub>12/17 실제 주행 기록을 기기 당근웹에 재생해 찍었습니다. 노래 칸은 12/15에 폰이 보낸 곡 정보이고, 폰이 연결돼 있지 않아 지도 영상은 빠졌습니다.</sub>
+
+### 나브디 HUD
+
+- 레이더와 카메라로 본 주변 차를 그리고, 실선·점선을 구분합니다.
+- 끼어드는 차는 주황, 차로를 빠져나가는 앞차는 회색, 앞의 앞차가 세게 서면 브레이크등을 켜서 보여 줍니다.
+- 감속 표시 원은 브레이크등이 켜지면 빨강, 엔진 브레이크처럼 등이 안 켜지는 감속이면 주황입니다.
+- 차로 변경 가능 아이콘, 오토홀드 원형 타이머, 주차 브레이크 (P), 조향 상태 핸들 아이콘(색으로 구분), 바깥 온도, 연료, 주행 요약이 나옵니다.
+- 일부 표시는 나브디 HUD 앱 새 버전(v191~v197)이 있어야 보입니다.
+
+---
+
+## 쉐보레 조향 실측
+
+쉐보레 4차종 5대의 실제 주행 기록으로, 조향하는 동안 차가 모델이 원한 만큼 돌았는지 쟀습니다. 당근웹 **지난 주행 평가**와 같은 계산입니다.
+
+<p align="center"><img src="docs/readme/chevrolet-steering.png" alt="쉐보레 차별 직선·커브 조향 일치율" width="100%"></p>
+
+| 차 | 조향한 시간 / 거리 | 직선 | 커브 | 조향 설정 |
+|---|---|---|---|---|
+| 트래버스 2022-23 | 15.5분 / 13.9 km | 100.0% | 96.7% | 볼트 NNFF(2017-18 볼트 모델), P 1.6 · I 0.5 직접 조정 |
+| 말리부 2017-19 (ASCM) | 174분 / 142 km | 99.8% | 93.9% | 볼트 NNFF(2017-18 볼트 모델), 기본 이득 |
+| 볼트 EUV 2022-23 (견본 2대) | 12.9분 / 9.8 km | 99.6% | 99.3% | 볼트 EUV 자체 NNFF, 기본 이득 |
+| 트레일블레이저 2021-22 | 3.0분 / 1.6 km | 97.6% | 79.6% | 설치 첫날 기록, 아직 맞추는 중 |
+
+- **일치율:** 조향한 시간 중 모델이 요구한 횡가속과 차가 실제로 낸 횡가속의 차이가 0.3 m/s² 또는 요구의 20% 안이었던 시간의 비율입니다. 커브는 요구가 1 m/s²를 넘는 시간, 직선은 0.5 m/s² 밑인 시간입니다.
+- 기록은 2026-11-20~12-17입니다. 친구 차 기록은 문제 제보로 올린 구간이 대부분이라 평소보다 나쁜 장면이 섞였을 수 있습니다.
+- 차마다 길·속도·기록 양이 달라 차끼리 순위를 매기는 표가 아닙니다. 다른 포크와 같은 길에서 비교한 결과도 아닙니다.
+
+<p align="center"><img src="docs/readme/chevrolet-steering-curve.gif" alt="트래버스 실제 커브에서 요구 횡가속과 실제 횡가속" width="720"></p>
+<p align="center"><sub>트래버스가 실제로 돈 오른쪽 긴 커브(11/30 저녁, 시속 32~42 km). 파랑은 모델이 원한 횡가속, 주황은 차가 실제로 낸 횡가속(차체 회전×속도), 하늘색 띠는 허용 범위입니다. 기록 중 요구가 가장 큰 커브를 골랐고, 이 10초는 모두 허용 범위 안이었습니다.</sub></p>
+
+---
+
+## 차종별 기능
+
+업스트림 carrot-wip에는 없고 이 브랜치가 더한 것 가운데, 특정 차종에서만 켜지거나 그 차에서만 의미가 있는 것입니다. 괄호 안은 기본값과 실차 확인 상태입니다. 괄호가 없으면 기본으로 켜져 있습니다. "오픈파일럿 가감속"은 알파 종제어를 켰을 때를 말합니다.
+
+### 트래버스 (SDGM 하네스)
+
+- **오픈파일럿 가감속:** 업스트림은 SDGM 차의 오픈파일럿 가감속을 막아 둡니다. 트래버스는 마찰 브레이크 경로와 판다 안전 규칙을 맞춰 켤 수 있게 했습니다. (알파 종제어를 켜야 함, 실주행에서 씀)
+- **순정 전방 레이더:** 하네스가 레이더 신호를 넘겨 주면 순정 레이더로 앞차와 앞의 앞차를 잡습니다. 업스트림은 이 차의 레이더를 쓰지 않습니다. 레이더가 차를 약 0.4 m 오른쪽에 찍는 치우침은 끼어들기 판단과 화면 표시에서 보정합니다.
+- **수동 오토홀드:** 오픈파일럿이 꺼져 있어도 정차 중 브레이크를 꾹 밟으면 차를 잡아 둡니다. 가속 페달을 밟거나 브레이크를 살짝 다시 밟으면 풉니다. 오래 서서 주차 브레이크로 넘어가면 화면에 알립니다. (오픈파일럿 가감속일 때만, 실차 확인 기록 없음)
+- **RES 크루즈 고장 막기:** 시동 뒤 처음이나 MAIN을 다시 켠 직후에 RES로 켜면 ECM이 크루즈 고장을 냈습니다. 이때는 RES를 막고 "SET 버튼을 눌러 주세요"를 띄웁니다. (주행 기록 재생으로 확인)
+- **차에서 읽는 값:** 연료, 오일 수명, 주행거리, 배터리 전압, 냉각수·흡기 온도, 발전기 부하, 바깥 온도, 실제 브레이크등, 주변 어두움을 CAN에서 읽습니다. 나브디·외장 계기판·이쁘니 모드·주행 기록에 쓰고, 주행 제어에는 쓰지 않습니다.
+- **사각지대 접근 속도:** 사각지대 신호에 든 상대속도로 뒤 빠른 차 경고를 내고, 3D 화면·이쁘니 모드에서 옆 차가 그 속도로 다가오게 그립니다. (경고 기본 켜짐, 15 km/h)
+- **화면 속 내 차:** 외장 계기판과 이쁘니 모드의 내 차가 흰색 트래버스 레드라인 그림입니다. 실제 브레이크등·깜빡이·비상등을 따라 켜집니다.
+- **주차 충격 알림:** 문을 여닫는 진동은 주차 충격으로 알리지 않습니다. (실차 확인 기록 없음)
+- **그 밖에 아래 [기능](#기능) 절에 설명한 것:** 시동 직후 EPS 센서 확인 대기, 계기판 숫자에 맞춘 속도, 순정 FCW 빨간 등, 순정 카메라 실선 판단, 반자동 추월(기본 꺼짐), 콤마 페달 출발(실차 확인 전), 약한 감속 엔진 브레이크(기본 꺼짐), 오토 스톱 끄기(기본 꺼짐), 계기판 핸들 경고(기본 꺼짐).
+
+### 말리부 (ASCM 하네스)
+
+- **새 차종 `Chevrolet Malibu ASCM Harness 2017-19`:** ASCM을 차에 둔 채 ASCM과 차 사이에 콤마를 넣는 방식입니다(StarPilot의 ASCM 경유 방식). 기본은 순정 ACC로 달리고 오픈파일럿은 조향만 합니다. 자동 인식이 안 되니 차종 목록에서 골라야 합니다.
+- **SASCM이 있으면 오픈파일럿 가감속:** 운전자가 SET·RES를 눌러야만 켜지고, ASCM의 순정 충돌 경고는 그대로 차로 넘겨 줍니다. 레이더의 "센서 막힘" 표시 하나만으로는 오류로 보지 않습니다. (SASCM 필요, 친구 차 실주행 기록 있음)
+- **ASCM 고장 알림:** 가감속 중 ASCM이 경로 정보를 끊으면 "순정 전방경고·자동제동 꺼짐"을 10초 띄웁니다. (실차 확인 기록 없음)
+- **브레이크 인식:** 가속 페달 위치 신호(0xBE)가 없는 차도 브레이크 페달 위치로 브레이크를 알아챕니다.
+- **가속·회생 명령 체크섬:** 차의 ASCM과 같은 방식으로 고쳐, 약 0.6%의 명령을 엔진 쪽이 무시하던 일을 없앴습니다. (주행 기록 분석으로 고침, 고친 뒤 실차 확인 기록 없음)
+- **조향:** 트래버스와 같은 주기(약 33 Hz)와 변화량으로 보냅니다. 말리부용 NNFF 모델이 없어 트레일블레이저 것을 빌려 쓰고, 당근웹 `ChevroletSteerFF`로 볼트 NNFF·볼트 선형으로 바꿀 수 있습니다. 이 설정은 말리부의 10초 주기 흔들림 때문에 생겼습니다.
+- **계기판 숫자 속도:** 말리부 3종(ASCM 하네스·게이트웨이·No ACC) 모두 콤마 화면 속도를 계기판 숫자에 맞춥니다.
+- **차에서 읽는 값:** 냉각수·흡기 온도, 발전기 부하, 차체 모듈 전압, 바깥 온도를 외장 계기판과 HUD 차량 카드에 보여 줍니다.
+
+### 볼트 EUV·볼트 EV (2022-23)
+
+- **새 차종 `ACC w Pedal`:** 순정 카메라 ACC 볼트에 콤마 페달을 단 차를 위한 항목입니다. `BoltPedalLongMode` 1(기본)은 순정 ACC 명령으로 가감속하고 페달은 정차 뒤 출발에만 씁니다. 2는 StarPilot의 페달 종제어입니다. (견본 차 실주행 기록 있음)
+- **페달 없는 순정 ACC 볼트도 오픈파일럿 가감속:** 정차 중 크루즈 고장이 나지 않게 순정처럼 정지를 유지합니다. 시속 5 km 아래에서는 완전히 서서 브레이크를 밟아야 켜지고, 오래 섰다가 출발할 때는 RES나 가속 페달을 살짝 밟습니다. (견본 차 실주행 기록 있음)
+- **저속 브레이크 일찍 걸기:** 시속 15 km 아래로 기다 설 때 브레이크가 늦게 들었다가 세게 밟히던 것을 줄입니다. `BoltLowSpeedBrake` 0·1·2. (기본 2, 실차 확인 전)
+- **오르막 출발:** 경사 보정을 늘 켜고, 출발했는데 바퀴가 안 돌면 출발 요청을 조금씩 올립니다. 일반 주행으로 넘어갈 때 가속이 한 번에 뛰지 않게 합니다. (실차 확인 전)
+- **오르막 저속 울컥임:** 볼트는 브레이크 신호만 와도 구동력을 끊습니다. 그래서 가스를 보내는 동안에는 마찰 브레이크를 같이 보내지 않습니다. (실차 확인 전)
+- **계기판 숫자 속도:** 계기판과 맞대어 잰 표로 콤마 화면의 현재·설정 속도를 계기판 숫자에 맞춥니다. 내비 제한속도와 커브 감속도 계기판 숫자 기준입니다. (현재속도는 실차 확인 전)
+- **조향:** 볼트 3종 모두 트래버스와 같은 주기(약 33 Hz)와 변화량으로 보냅니다. NNFF를 켜면 이 브랜치가 넣은 볼트 EUV 전용 NNFF 모델을 씁니다.
+- **볼트 No-ACC:** 커브에서 토크가 늦게 올라 바깥 차선을 넘던 것을 보고 조향 주기를 바꿨고, NNFF를 켜면 볼트 EUV 모델을 씁니다. 같은 차종 이름을 쓰는 볼트 EV No-ACC(2017-23)는 확인하지 않았습니다.
+- **화면 속 내 차와 등:** 외장 계기판과 이쁘니 모드에 볼트 그림이 나오고 브레이크등·비상등·하이빔을 따라 켜집니다. 차체 모듈이 비상등 상태를 알려 줘서 OBD 동글 깜빡이 기능도 됩니다.
+
+### 트레일블레이저
+
+- **카메라 가감속 오류 수정:** 가속·회생 명령의 카운터와 권한 상태를 순정 카메라처럼 따르고, 계기판 ACC 신호의 비트를 지키고, 취소 버튼을 누름·뗌 순서대로 보냅니다. 체크섬도 순정과 같은 방식입니다. (실차 확인 기록 없음)
+- **저속 인게이지 제한:** 시속 5 km 아래에서는 완전히 서서 브레이크를 밟고 있을 때만 켭니다. 그 밖에서 켜면 ECM이 크루즈 고장을 냅니다.
+- **조향:** 트래버스와 같은 주기(약 33 Hz)와 변화량, 같은 NNFF 계산을 씁니다. 첫날 주행 결과는 위 조향 실측 표에 있습니다.
+- **저속 급커브 헌팅 줄이기:** NNFF로 달릴 때 시속 55 km 아래에서 오차 반응을 0.3배로 줄이고 65 km에서 원래대로 되돌립니다. 트레일블레이저에만 적용됩니다. (실차 효과 확인 전)
+
+### 그 밖의 GM
+
+- **트랙스:** 트레일블레이저와 같은 조향 주기를 씁니다. (실차 확인 전)
+- **볼트(Volt) 2019·볼트 LT:** 트레일블레이저 NNFF 모델을 빌려 쓰고 트래버스와 같은 조향 주기를 씁니다. 볼트 LT는 NNFF를 끈 채 인게이지하면 횡제어 계산이 오류로 멈추던 것을 고쳤습니다. (실차 확인 전)
+- **쉐보레 전체:** 당근웹 `ChevroletSteerFF`로 조향 앞먹임(트레일블레이저 NNFF·볼트 NNFF·볼트 선형)을 고릅니다. GMC·뷰익·캐딜락에는 보이지 않습니다. (기본 0)
+- **카메라 ACC 엔진차(이쿼녹스·실버라도 등):** 정차 끝 브레이크를 이어 붙이는 기능을 같이 씁니다. 전기차인 볼트는 빠집니다. (트래버스 말고는 실차 확인 기록 없음)
+- **레이더를 읽는 GM(게이트웨이 볼트·말리부 등):** "앞의 앞차 감속 미리 대비"를 켤 수 있습니다. 카메라 하네스 볼트 EUV·실버라도는 레이더를 읽지 않아 켜도 바뀌지 않습니다. (기본 꺼짐, 트래버스 말고는 실차 확인 전)
+
+---
+
+## 기능
+
+### 차량 제어 (트래버스)
+
+**조향**
+- 조향 명령 타이밍과 횡제어 로직을 FrogPilot과 같게 맞췄습니다.
+- 트래버스 전용 NNFF 모델이 없어 기본으로 트레일블레이저 것을 씁니다. 쉐보레 차는 당근웹에서 트레일블레이저 NNFF, 볼트 NNFF, 볼트 선형 중에 고를 수 있습니다. 위 실측 기간의 트래버스는 볼트 NNFF였습니다.
+- 시동 직후 조향이 "EPS 재요청 대기 중"으로 막히던 원인을 찾았습니다. 차의 센서 확인이 끝나기 전에는 조향 장치가 요청을 거부하기 때문이라, 확인이 끝날 때까지 기다렸다가 바로 조향을 켭니다.
+- 차선 없는 길(레인리스)에서 차선에 너무 붙지 않게 하는 최소거리 보정이 있습니다. 넘은 만큼만 부드럽게 보정합니다.
+- 저속에서 조향이 아직 안 들어올 때 손을 떼고 차선에 붙으면 "핸들을 잡으세요" 경고가 나옵니다.
+
+**가감속·정차**
+- 서기 직전 브레이크를 살짝 풀어 덜컥임을 줄이고, 천천히 설 때 끌리지 않게 저속 브레이크를 더했습니다. 서 있다가 뒤로 밀리면 바로 브레이크를 겁니다. 세기는 당근웹에서 조절합니다.
+- 탄력 주행에서 브레이크로 넘어갈 때 약 0.4초에 걸쳐 부드럽게 이어 붙입니다.
+- 오토홀드와 자동 재출발을 씁니다. 원하면 오토 스톱(엔진 정지)을 끌 수 있습니다. (기본 꺼짐)
+- 가속·회생 명령의 체크섬 오류(약 0.35%)를 고쳐, 엔진 쪽이 명령을 무시하던 일을 없앴습니다.
+- 콤마 페달을 달면 정차 뒤 페달을 살짝 대신 밟아 다시 출발합니다. (실차 확인 전)
+- 약한 감속은 마찰 브레이크 없이 엔진 브레이크로만 줄이는 시험 설정이 있습니다. (기본 꺼짐, 실차 확인 전)
+- 콤마 화면의 현재·설정 속도를 계기판 숫자와 맞춰 보여 줍니다.
+
+**레이더와 경고**
+- 트래버스 레이더가 차를 약 0.4 m 오른쪽에 찍는 치우침을 보정합니다.
+- **가까운 끼어들기 미리 감속:** 끼어드는 차를 약 1초 먼저 알아보고 조금 미리 줄입니다. (기본 꺼짐)
+- **앞의 앞차 감속 미리 대비:** 앞차 앞의 차가 서는 것을 레이더로 보고 미리 천천히 줄입니다. (기본 꺼짐, 실차 확인 전)
+- 순정 카메라가 전방 충돌을 경고하면 계기판 빨간 FCW 등을 켜고 콤마에도 경고를 띄웁니다.
+- 운전자 감시 경고 때 순정 카메라가 계기판에 핸들 경고를 띄우도록 요청할 수 있습니다. (실험)
+
+### 차로 변경
+
+- 앞 레이더가 옆 차로 앞 10 m 안에서 차를 보면 그쪽으로 바꾸지 않습니다.
+- 실선 판단은 트래버스 순정 카메라의 차선 종류를 씁니다.
+- **뒤 빠른 차 경고:** 깜빡이를 켠 쪽 사각지대에 뒤에서 빠르게 오는 차가 있으면 빨간 경고와 경고음을 냅니다. 사각지대 신호에 들어 있는 상대속도를 씁니다.
+- **BSM 켜지면 되돌리기:** 차로를 바꾸는 도중 사각지대 경고가 새로 켜지면, 선을 넘기 전이면 원래 차로로 돌아갑니다. (기본 꺼짐, 실차 확인 전)
+- **반자동 추월:** 고속도로에서 느린 앞차를 만나면 왼쪽 추월과 오른쪽 복귀를 제안하고 깜빡이를 켭니다. 2초 안에 핸들을 살짝 밀거나 레버를 넣어야 바꿉니다. OBD 동글과 내비의 도로 정보가 있어야 합니다. (기본 꺼짐, 실차 확인 전)
+- **캔슬 버튼 모드 2:** 캔슬을 길게 누르면 이번 주행 동안 상시 조향을 켜고 끕니다.
+
+### 내비와 감속
+
+- **내비 입력:** 당근웹 **시스템 › 내비 입력**에서 네트워크, 나브디 HUD, 블루투스 중에 고릅니다. 블루투스는 나브디 없이 폰(티맵·네이버지도 브릿지 앱)과 콤마를 바로 잇습니다.
+- 나브디와 콤마는 블루투스로 붙고 USB가 예비입니다. 블루투스가 최대 6초 멈춰도 끊지 않고, USB는 순간 빠져도 0.25초 안에 다시 붙습니다.
+- **내비 커브 감속:** 티맵·네이버 경로 미리보기로 커브 약 5초 전에 커브 속도까지 줄여 둡니다. (실차 확인 전)
+- 과속카메라는 지점을 지난 뒤에도 정한 시간(기본 2초) 동안 속도를 유지합니다.
+- 터널 등에서 GPS가 끊겨도 구간단속 제한속도를 남은 거리 동안 유지합니다.
+- SET으로 인게이지할 때 내비 제한속도 +10 km/h를 처음 설정 속도로 쓸 수 있습니다. (기본 꺼짐)
+- 젯슨의 N16 모델은 내비 경로와 안내를 입력으로 받습니다.
+
+### OBD 동글 연동 (GM)
+
+OBD 포트에 꽂은 블루투스 ELM327 동글로 차의 등을 직접 켜고 끕니다. 당근웹 **설정 › OBD 제어**에 있고, 맨 위 전체 스위치로 한 번에 끌 수 있습니다. 클래식 블루투스와 BLE 동글 모두 됩니다.
+
+- **포켓등 늘 켜기:** 도어 포켓·수납함 조명을 켜 둡니다. 주행 중 계속 켜져 있는 것을 확인했습니다.
+- **차로 변경 중 깜빡이 유지:** 레버 깜빡이가 먼저 꺼져도 새 차로에 들어갈 때까지 깜빡입니다.
+- **변태모드:** 앞 방향지시등을 켜 둡니다. 국내 등화 기준에 맞지 않을 수 있습니다.
+- **하이빔:** 켜 두기, 빠르게 다섯 번 깜빡이기
+- **리버스 하이빔:** 주행 중에도 후진등을 켭니다. 뒤차가 오해할 수 있으니 필요할 때만 쓰세요.
+- **라이트쇼:** P단에서 약 20초 동안 등을 여러 조합으로 깜빡입니다.
+- 당근웹 리모컨 창의 차로 변경·비상등 버튼 (실차 확인 전)
+- 방향지시등 기능은 비상등 상태를 알려 주는 차(트래버스·볼트)에서만 됩니다. 하이빔·리버스 하이빔·라이트쇼 등 상당수는 넣을 때 실차 확인 전이었습니다.
+
+### 앰비언트 조명
+
+- 나브디를 거치거나, 블루투스 내비 입력일 때는 콤마가 직접 조명 모듈을 켜고 끕니다.
+- 주행 조명, 하차 조명 120초, 문 열림 조명, 과속 경고 깜빡임, Wayon 색·프로필을 씁니다.
+- 가로등 없는 어두운 길에서는 끄고, 터널에서는 켜 둡니다. 밝기는 콤마 전방 카메라를 따라갑니다.
+- 캔슬 버튼을 짧게 두 번 누르면 이번 주행 동안 끄고 켭니다.
+- 콤마가 재부팅할 때도 조명을 끄고 연결을 정리한 뒤 내려갑니다.
+
+### 주행 모델 (젯슨·eGPU·내장)
+
+- **젯슨 Orin NX:** USB로 콤마에 붙어 N16 주행 모델을 돌립니다. 트래버스는 젯슨이 붙어 있으면 N16이 주행합니다.
+- **eGPU (AMD RX 9060):** 당근웹 **도구 › eGPU 주행 모델**에서 N16 Nav, Flip Flop, Light speed와 큰 모델 7개를 고릅니다. 새로 넣은 모델 대부분은 실차 확인 전입니다.
+- **내장 모델:** 콤마 GPU로 도는 모델을 고릅니다(기본, RDF, WMI V11, CH Driving, Polaris Vega, Scarab 등). 오류가 나면 기본 모델로 돌아갑니다.
+
+### 로그와 공유
+
+- 당근웹 **로그 전송**의 기본 서버는 이 브랜치 관리자의 수신기입니다. 보낼 때 "무엇이 문제였나요?"를 고르고 한 줄 적을 수 있습니다.
+- **구간 공유:** 대시캠 영상을 10~60초 잘라 누구나 여는 링크(clip.hyuklee.cc)로 만듭니다. 그 순간의 핸들 각도, 속도, 감속 사유가 함께 나옵니다.
+- 나브디 연결 문제를 콤마와 나브디 양쪽에 자동으로 기록해 둡니다.
+
+### 원격 접속과 원격 조작
+
+- **원격 접속:** 비밀번호를 정해 켜면 `https://<동글아이디>.hyuklee.cc`로 어디서든 당근웹을 엽니다. 설정 보기·바꾸기와 블랙박스 영상이 되고, 터미널·업데이트·조향 관련 위험 설정은 원격에서 막힙니다. (기본 꺼짐)
+- **DJI RC 2 조종기:** 같은 와이파이에서 조이스틱 모드로 씁니다. (실험)
+- **마이 트래버스 앱 연동:** 폰 앱으로 차·콤마 상태, 주행 기록, 블랙박스, 실시간 파노라마, 주차 사진을 봅니다.
+
+### 소리
+
+- 모든 알림 소리를 말소리 없는 Wayon 신호음으로 바꿨습니다.
+- 화면에 아무것도 없이 나던 준비 완료음과 초록불 삐 소리를 없앴습니다.
+- 소리 크기를 자동(-1)으로 둘 수 있습니다.
+
+### 안정성
+
+- 콤마 메모리 사용을 주행 중 약 90%에서 72%로 줄였고, 시간당 47 MB씩 늘던 누수를 고쳤습니다.
+- 시동을 끈 뒤 차 배터리 전압이 10초 넘게 11.0 V 아래면 콤마가 꺼집니다. 폰 충전기 같은 USB 전원에서는 저절로 꺼지지 않습니다.
+- 주차장처럼 와이파이 가장자리를 지날 때 와이파이와 LTE를 오가며 끊기던 것을 줄였습니다.
+- 차에서 연료, 오일 수명, 주행거리, 배터리, 냉각수·흡기 온도, 발전기 부하를 읽어 화면과 주행 기록에 씁니다.
+
+---
+
+## 자세한 설명
+
+- 설정별 설명: [docs/user/ko/settings.md](docs/user/ko/settings.md)
+- 차로 변경: [docs/user/ko/lane-change.md](docs/user/ko/lane-change.md)
+- 속도·감속: [docs/user/ko/speed-deceleration.md](docs/user/ko/speed-deceleration.md)
+- 당근웹: [docs/user/ko/carrot-web.md](docs/user/ko/carrot-web.md)
+- 로그 전송과 구간 공유: [docs/user/ko/dashcam-log-sharing.md](docs/user/ko/dashcam-log-sharing.md)
+- 작업·검증 기록: `docs/*_2026MMDD.md`
+- 원래 당근파일럿 안내: [사용 설명서](https://g4iwnl.gitbook.io/carrotpilot), [Wiki](https://github.com/ajouatom/openpilot/wiki)
+
+## 법적 안내
+
+차량에 설치하는 소프트웨어를 바꾸거나 쓰는 것은 나라와 지역, 차량 구성에 따라 법률, 자동차 안전기준, 검사와 보험 조건의 적용을 받을 수 있습니다.
+
+대한민국 자동차관리법은 자동차의 안전한 운행에 지장을 줄 수 있는 소프트웨어의 임의 변경·설치·추가·삭제를 제한합니다. 자세한 내용은 [국가법령정보센터의 자동차관리법](https://www.law.go.kr/lsInfoP.do?chrClsCd=010102&lsId=001747&lsiSeq=260419&viewCls=lsRvsDocInfoR)을 확인하세요.
+
+이 브랜치는 개발 중인 운전자 보조 소프트웨어이며, 인증된 차량 부품이나 자율주행 제품이 아닙니다. 특정 차량에 대한 적합성, 법적 적합성, 안전성을 보증하지 않습니다. 장치, 설치, 설정, 사용에 대한 책임은 사용자에게 있습니다. 이 안내는 법률 자문이 아닙니다.
+
+## 출처와 라이선스
+
+- comma.ai와 openpilot 기여자들의 [openpilot](https://github.com/commaai/openpilot)(MIT License)과, 그 위에 만든 [carrotpilot](https://github.com/ajouatom/openpilot)을 바탕으로 합니다.
+- 일부 화면·소리·제어 로직은 Wayon/sunnypilot, FrogPilot, StarPilot을 참고하거나 가져왔습니다. 사각지대 차 그림의 라이선스는 [docs/third_party/sunnypilot-bsm-license.md](docs/third_party/sunnypilot-bsm-license.md)에 있습니다.
+- 자세한 내용은 [LICENSE](LICENSE)와 각 구성 요소의 라이선스 표시를 확인하세요.
+- "openpilot"과 comma 하드웨어 이름은 해당 권리자의 것입니다. 이 브랜치는 comma.ai나 carrotpilot 원작자와 제휴하거나 그들의 보증을 받지 않습니다.

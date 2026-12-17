@@ -1,12 +1,12 @@
-"""Carrot web lane-change and hazard buttons (ObdTurnButtons, Traverse with the OBD dongle).
+"""Carrot web lane-change and hazard buttons (ObdTurnButtons, a GM car with the OBD dongle).
 
 POST /api/obd/lane_change {"side": "left"|"right", "press_mono": s} passes one lane-change request to DesireHelper
 through the web command journal (bluetooth.model.WEB_RUNTIME, the same CommandWriter/CommandReader pair as a Bluetooth
 remote's laneLeft/laneRight; DesireHelper drops an entry older than 0.4 s). DesireHelper takes it like a one-touch lever
 press (desire_lib/web_lane.py): the lamp first, through obd_control's turn-signal hold (ObdTurnSignalHold, required
 here), and only once the dongle reports that turn-on answered does the change go ahead, for about 4 s from the press,
-only while openpilot steers at 30 km/h or more and nothing else asks for a change, and never over a line the car's
-camera does not report dashed.
+only while openpilot steers at 30 km/h or more and nothing else asks for a change, and never over a line known to be
+solid (a car that reports no line type, every GM but the Traverse, changes lanes over any line).
 
 press_mono is the press time on this device's monotonic clock as the page estimates it: the last GET's "mono" plus the
 time the page counted since that answer arrived. The estimate is never later than the true time (the answer was already
@@ -44,7 +44,7 @@ LANE_PRESS_EARLY_S = 0.25    # the estimate is never late; a little early is a c
 HAZARD_PRESS_MAX_AGE_S = 3.0   # a hazard ON is less urgent than a lane change, but a stale one must not come back
 PRESS_MEMORY_S = 10.0          # a page's last press number is kept this long (longer than any press is let through)
 PAGES_MAX = 4096
-_press_seq: dict[str, dict[str, tuple[int, float]]] = {"lane": {}, "hazard": {}}
+_press_seq: dict[str, dict[str, tuple[int, float]]] = {"lane": {}, "hazard": {}, "speed": {}}  # speed: cruise_speed_buttons
 
 _writer = None
 
@@ -143,9 +143,12 @@ async def _json_body(request: web.Request):
 
 
 def _press_age(press_mono, now=time.monotonic) -> float | None:
-  if type(press_mono) not in (int, float) or not math.isfinite(press_mono):
+  try:
+    if type(press_mono) not in (int, float) or not math.isfinite(press_mono):
+      return None
+    return now() - float(press_mono)
+  except OverflowError:   # an integer too large for a float
     return None
-  return now() - float(press_mono)
 
 
 async def api_obd_lane_change(request: web.Request) -> web.Response:

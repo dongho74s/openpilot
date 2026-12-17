@@ -1,5 +1,8 @@
 import json
 import os
+import signal
+import sys
+import time
 from types import SimpleNamespace as NS
 
 import pytest
@@ -1375,3 +1378,24 @@ def test_a_double_click_while_the_link_is_down_is_kept_for_the_drive(monkeypatch
   bridge.run(feedback=tmp_path / 'feedback.json', status=tmp_path / 'status.json', duration=1)
   with open(ambient_toggle.STORE_PATH) as f:
     assert json.load(f) == {'drive': 42_000_000_000, 'off': True}
+
+
+def test_sigterm_is_a_system_stop(monkeypatch):
+  """systemd's SIGTERM (a reboot) asks for the hurried ambient close, and the manager's SIGINT after it cannot cut
+  that short; the manager's own stop stays SIGINT with its 5 s."""
+  def fake_run(**_kwargs):
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(2)   # the handler raises here
+  monkeypatch.setattr(bridge, 'run', fake_run)
+  monkeypatch.setattr(sys, 'argv', ['bridge'])
+  term, interrupt = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+  bridge.SYSTEM_STOP.clear()
+  try:
+    with pytest.raises(SystemExit):
+      bridge.main()
+    assert bridge.SYSTEM_STOP.is_set()
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN and signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+  finally:
+    signal.signal(signal.SIGTERM, term)
+    signal.signal(signal.SIGINT, interrupt)
+    bridge.SYSTEM_STOP.clear()

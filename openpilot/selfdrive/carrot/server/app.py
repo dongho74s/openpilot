@@ -18,7 +18,7 @@ from aiohttp import ClientSession, web
 from openpilot.cereal import messaging
 
 from ..realtime.transports import CameraWsHub, RawWsHub
-from . import features, remote_gate
+from . import features, press_log, remote_gate
 from .config import SELFDRIVE_ASSETS_DIR, WEB_DIR, migrate_legacy_carrot_state
 from .live_runtime.broker import RealtimeBroker
 from .services.auto_update import auto_update_loop
@@ -242,7 +242,8 @@ def make_app() -> web.Application:
   migrate_legacy_carrot_state()
   app = web.Application(
     # remote_gate_mw first: requests from the remote access tunnel are checked before anything else runs.
-    middlewares=[remote_gate.remote_gate_mw, log_mw, create_static_cache_middleware(str(WEB_DIR))],
+    middlewares=[remote_gate.remote_gate_mw, press_log.press_log_mw, log_mw,
+                 create_static_cache_middleware(str(WEB_DIR))],
     client_max_size=VISION_DIAG_UPLOAD_MAX_BYTES,
   )
   app.on_startup.append(on_startup)

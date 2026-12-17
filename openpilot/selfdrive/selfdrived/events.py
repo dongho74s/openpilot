@@ -771,6 +771,19 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, 3.),
   },
 
+  # Below the minimum steering speed (openpilot does not steer), hands off the wheel and close to a lane line
+  # (selfdrived low_speed_lane_alert.py; user request 2026-12-16): raised while that holds, engaged or Always Lateral.
+  # MID, above belowSteerSpeed (LOW) that is up at the same time; warningSoft loops until the driver steers or it ends
+  # (at least 1.5 s otherwise). DT_CTRL: it goes with the module, which holds it itself (soundd still finishes the
+  # sound's current loop, 0.37 s).
+  EventName.lowSpeedLaneDeparture: {
+    ET.PERMANENT: Alert(
+      "핸들을 잡으세요",
+      "저속 조향 꺼짐, 차선에 가까워요",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.steerRequired, AudibleAlert.warningSoft, DT_CTRL),
+  },
+
   # Refreshed only while the check is relevant (at most 2 s). soundd plays prompt.wav once.
   EventName.overtakeLeftCheck: {
     ET.WARNING: Alert(

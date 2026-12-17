@@ -45,6 +45,11 @@ REPLY_WAIT_S = 0.15           # a module reply usually comes within a few tens o
 OFF_REPLY_S = 1.5             # v154: a final OFF needs the module's reply, not only the ATT write
 TICK_S = 0.033
 CLOSE_S = 2.5               # at bridge exit: OFF_REPLY_S for the OFF's answer, then StopNotify and Disconnect
+# A system stop (`sudo reboot`: systemd SIGTERMs the bridge and SIGKILLs it 1 s later, and stops bluetoothd at the same
+# time) has no room for CLOSE_S: the OFF and the Disconnect go out within HURRY_S, HURRY_DISCONNECT_S of it kept for the
+# Disconnect (12/16: every ambient drop in three days was such a reboot, the module was left lit with no goodbye).
+HURRY_S = 0.7
+HURRY_DISCONNECT_S = 0.25
 RETRY_S = (5.0, 10.0, 20.0, 40.0, 60.0)
 REFRESH_S = 3.0             # bound discovery for an already registered module
 RECONNECT_S = 8.0           # shorter attempts between full connection windows
@@ -266,8 +271,8 @@ class Session:
     self.handle = handle
     self.answered = False
 
-  def write(self, packet: bytes):
-    self.bus.call(self.write_path, GATT_CHAR, 'WriteValue', 'aya{sv}', (packet, self.options), timeout=CALL_S)
+  def write(self, packet: bytes, timeout=CALL_S):
+    self.bus.call(self.write_path, GATT_CHAR, 'WriteValue', 'aya{sv}', (packet, self.options), timeout=timeout)
 
   def receive(self, timeout):
     """The next module notification (raw bytes), or None. Raises when the module disconnected."""
@@ -282,16 +287,18 @@ class Session:
       return bytes(changed['Value'])
     return b''   # some other property: nothing to act on
 
-  def close(self, disconnect=True):
+  def close(self, disconnect=True, budget=None):
+    """budget (seconds): a system stop, only the Disconnect (it ends the notifications too), bounded by it."""
     try:
       self.handle.close()
     except Exception:
       pass
-    for path, interface, method in ((self.notify_path, GATT_CHAR, 'StopNotify'), (self.device, DEVICE, 'Disconnect')):
+    calls = ((self.notify_path, GATT_CHAR, 'StopNotify'), (self.device, DEVICE, 'Disconnect'))
+    for path, interface, method in (calls if budget is None else calls[1:]):
       if method == 'Disconnect' and not disconnect:
         continue
       try:
-        self.bus.call(path, interface, method, timeout=2.0)
+        self.bus.call(path, interface, method, timeout=2.0 if budget is None else budget)
       except Exception:
         pass
 
@@ -329,6 +336,8 @@ class AmbientDirect:
     self.unanswered = 0
     self.candidate = None             # address of a module picked by name, until it answers
     self.shutdown_off = None          # 'confirmed' or 'unconfirmed' once close() asked for the final OFF (v156)
+    self.hurry_by = None              # a system stop: the OFF and the Disconnect are done by then (HURRY_S)
+    self.off_written = False          # the closing OFF went out (the worker's write returned)
     self.failed = {}                  # address -> when a module picked by name last failed before answering
     self.camera = CameraBrightness()
     self.brightness_source = None     # 'camera', 'car' or 'sun': where zone 1's automatic brightness came from
@@ -376,22 +385,49 @@ class AmbientDirect:
       except OSError:
         pass
 
-  def close(self, wait=CLOSE_S):
+  def close(self, wait=CLOSE_S, hurry=False):
     """Leave the lights dark (the module keeps its last state without us), then let go of the module.
 
     A connected worker sends the OFF, waits for its answer (at most OFF_REPLY_S) and disconnects on its own; close()
     waits up to `wait` for that (0 for a mode change: the bridge loop goes on, and the next AmbientDirect's worker
-    cannot take the module before this one let go of it, see LINK_LOCK)."""
+    cannot take the module before this one let go of it, see LINK_LOCK). hurry: a system stop, all of it within
+    HURRY_S from the first hurried close."""
     with self.lock:
       if not self.closing:
         self.closing = True
         self.scene.shutdown()
+      if hurry and self.hurry_by is None:
+        self.hurry_by = self.monotonic() + HURRY_S
+        self.scene.queue[:] = [packet for packet in self.scene.queue if packet == OFF]   # the OFF first, nothing else
       connected = self.session is not None
+      hurry_by = self.hurry_by
     if not connected:
       self.stop_event.set()   # finding or connecting: nothing to tell the module, stop now
       self.retry_wake.set()
-    if self.thread is not None and wait > 0:
+    if self.thread is None or wait <= 0:
+      return
+    if hurry_by is None:
       self.thread.join(timeout=wait)
+      return
+    self.thread.join(timeout=min(wait, max(0., hurry_by - HURRY_DISCONNECT_S - self.monotonic())))
+    if self.thread.is_alive():
+      self._disconnect_now(hurry_by)   # the worker is stuck in a BlueZ call: the Disconnect cannot wait for it
+    self.thread.join(timeout=min(wait, max(0., hurry_by - self.monotonic()) + 0.05))
+
+  def _disconnect_now(self, hurry_by):
+    """From the closing thread: the OFF too unless the worker got it out, then the Disconnect."""
+    session = self.session
+    if session is None:
+      return
+    if not self.off_written:
+      try:
+        session.write(OFF, timeout=max(0.05, hurry_by - HURRY_DISCONNECT_S / 2 - self.monotonic()))
+      except Exception:
+        pass
+    try:
+      session.bus.call(session.device, DEVICE, 'Disconnect', timeout=max(0.05, hurry_by - self.monotonic()))
+    except Exception:
+      pass
 
   def status(self) -> dict:
     with self.lock:
@@ -626,6 +662,7 @@ class AmbientDirect:
     missed = 0
     miss_until = 0.
     last_reply = self.replies
+    owed = 0   # a system stop cut these waits short: their bare FF may still come, and must not answer the OFF
     while not self.stop_event.is_set():
       if self.monotonic() >= health_at and not self.closing:
         # Lost disconnect signals must not leave an idle worker stuck in "connected".
@@ -648,7 +685,9 @@ class AmbientDirect:
           return   # the OFF went out and was answered: _run disconnects
         self._handle(session, session.receive(TICK_S), None)
         continue
-      session.write(packet)
+      session.write(packet, timeout=self._call_timeout())
+      if packet == OFF and closing:
+        self.off_written = True
       with self.lock:
         self.writes += 1
       if packet == ACK:
@@ -660,10 +699,16 @@ class AmbientDirect:
       deadline = now + (OFF_REPLY_S if packet == OFF else wait)
       answered = False
       while not answered:
-        remaining = deadline - self.monotonic()
+        remaining = self._until(deadline, packet) - self.monotonic()
         if remaining <= 0:
           break
-        answered = self._handle(session, session.receive(remaining), packet)
+        # in short steps: a system stop arriving during this wait shortens it
+        value = session.receive(min(remaining, TICK_S))
+        answered = self._handle(session, value, packet)
+        if answered and owed and value == ACK:
+          owed, answered = owed - 1, False
+      if not answered and packet != OFF and self.hurry_by is not None:
+        owed += 1
       if self.replies != last_reply:
         last_reply, missed = self.replies, 0
       elif not answered:
@@ -686,7 +731,20 @@ class AmbientDirect:
           write_json(self.config, {'address': mac})   # from now on this module only
         except OSError:
           pass
-      self.stop_event.wait(WRITE_GAP_S)
+      if self.hurry_by is None:
+        self.stop_event.wait(WRITE_GAP_S)
+
+  def _until(self, deadline, packet):
+    """The end of a reply wait. At a system stop the OFF's answer is waited for until the Disconnect's share of HURRY_S,
+    any other packet's not at all."""
+    hurry_by = self.hurry_by
+    if hurry_by is None:
+      return deadline
+    return min(deadline, hurry_by - (HURRY_DISCONNECT_S if packet == OFF else HURRY_S))
+
+  def _call_timeout(self):
+    hurry_by = self.hurry_by
+    return CALL_S if hurry_by is None else max(0.05, hurry_by - HURRY_DISCONNECT_S - self.monotonic())
 
   def _handle(self, session, value, command) -> bool:
     """React to one notification; True when it answers `command`."""
@@ -713,11 +771,14 @@ class AmbientDirect:
     if session is not None:
       # Logged before the StopNotify/Disconnect calls (up to 2 s each): at bridge exit close() may stop waiting
       # before they return, and the bridge drains these events only once more.
-      if self.closing:
+      hurry_by = self.hurry_by
+      if hurry_by is not None:
+        self.log('ambient_link_dropped', reason=reason, shutdownOff=self.shutdown_off or 'unconfirmed', hurried=True)
+      elif self.closing:
         self.log('ambient_link_dropped', reason=reason, shutdownOff=self.shutdown_off or 'unconfirmed')
       else:
         self.log('ambient_link_dropped', reason=reason)
-      session.close()
+      session.close(budget=None if hurry_by is None else max(0.05, hurry_by - self.monotonic()))
 
 
 PUBLIC_REASONS = frozenset(('ambient_adapter_off', 'ambient_not_found', 'ambient_services_timeout', 'ambient_no_service',

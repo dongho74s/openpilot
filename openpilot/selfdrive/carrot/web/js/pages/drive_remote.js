@@ -6,8 +6,10 @@
      speed, gear, what openpilot controls, set and road speed limits, the lane-change phase, the
      turn signals (the car's own and the ones the OBD dongle flashes), the blind-spot monitors, the 12 V battery and the
      OBD dongle link (carrot:obdstatus from js/pages/obd_lamps.js). Redrawn at most every RENDER_MS, and only while open.
-   - The car-control buttons (lane change, hazards, high beam, reverse high beam) live inside it; js/pages/obd_lamps.js
-     drives them and shows each while its setting is on. The window says so when all of them are off.
+   - The car-control buttons live inside it; js/pages/obd_lamps.js drives them. The cruise set-speed buttons (-5/+5) are
+     always there, with the set speed between them; this window marks their group "on"/"off" from the live state. The
+     OBD dongle ones (lane change, hazards, high beam, reverse high beam) show while their settings are on; the window
+     says so when all of those are off.
    Live drive only: CSS hides the button and the window in replay. Leaving the drive page closes the window; a hidden
    browser tab drops the lease until it shows again. */
 (function () {
@@ -30,6 +32,23 @@
     return String(text).replace("{side}", sideName);
   }
 
+  /* Milliseconds since the newest selfdriveState-carrying update (the service's own receipt, else the live runtime
+     poll that carries it), on the provider clock; null when unknown. */
+  function serviceAge(snap, clock, service) {
+    const rec = (snap && snap.receivedAtMonotonic) || {};
+    const at = Number.isFinite(rec[service]) ? rec[service] : (Number.isFinite(rec.liveRuntime) ? rec.liveRuntime : null);
+    return at === null || clock === null || !Number.isFinite(clock) ? null : Math.max(0, clock - at);
+  }
+
+  /* openpilot engaged, for the set-speed buttons: "on"/"off" from a selfdriveState no older than STALE_MS, "" when
+     there is none (a tap then goes to the car, which takes it only while engaged). Only selfdriveState counts: the
+     compact stream's controlsState.enabled is a placeholder. */
+  function engagedState(snap, sdMs) {
+    const sd = snap && snap.hudState && snap.hudState.selfdriveState;
+    if (!sd || typeof sd.enabled !== "boolean" || typeof sdMs !== "number" || !(sdMs <= STALE_MS)) return "";
+    return sd.enabled ? "on" : "off";
+  }
+
   /* What the window shows for one live snapshot, the latest OBD status and their ages. Pure, for the tests. */
   function describe(snap, obd, ages = {}) {
     const hud = (snap && snap.hudState) || {};
@@ -49,8 +68,11 @@
     out.speed = v === null ? "--" : String(Math.round(Math.max(0, v * 3.6)));
     out.gear = GEARS[String(cs.gearShifter || "").toLowerCase()] || "-";
 
-    const enabled = sd.enabled ?? ctl.enabled;
-    if (enabled === undefined) out.op = ["-", ""];
+    // what openpilot does and the set speed follow the engagement the set-speed buttons go by (a current
+    // selfdriveState), so the window never shows "Off" while a tap would still go to the car
+    const engaged = stale ? "" : engagedState(snap, ages.sdMs);
+    const enabled = engaged === "on";
+    if (!engaged) out.op = ["-", ""];
     else if (!enabled) out.op = [T("drive_remote_op_off", "Off"), "off"];
     else if (cc.latActive && cc.longActive) out.op = [T("drive_remote_op_both", "Steering + speed"), "on"];
     else if (cc.latActive) out.op = [T("drive_remote_op_lat", "Steering only"), "on"];
@@ -59,6 +81,9 @@
 
     const cruise = num(ctl.vCruiseCluster) || num(cs.vCruiseCluster);
     out.set = cruise && cruise > 0 && cruise < 250 && enabled ? `${Math.round(cruise)} km/h` : "-";
+    // the set-speed buttons' look (js/pages/obd_lamps.js decides a tap on engagement() at that moment)
+    out.cruiseState = engaged;
+    out.cruiseSet = cruise && cruise > 0 && cruise < 250 && enabled ? String(Math.round(cruise)) : "-";
     const limit = num(cm.nRoadLimitSpeed);
     out.limit = limit && limit > 0 && limit < 250 ? `${Math.round(limit)} km/h` : "-";
 
@@ -110,7 +135,7 @@
     if (stale) {   // nothing old shown as now: what openpilot does, the lane change, the lamps and the blind spots too
       out.speed = "--";
       out.gear = "-";
-      for (const k of ["op", "set", "limit", "lane", "blinker", "bsd"]) {
+      for (const k of ["op", "set", "cruiseSet", "limit", "lane", "blinker", "bsd"]) {
         if (Array.isArray(out[k])) out[k] = ["-", ""];
         else if (k in out) out[k] = "-";
       }
@@ -118,7 +143,7 @@
     return out;
   }
 
-  window.CarrotDriveRemote = { describe };
+  window.CarrotDriveRemote = { describe, engagedState, serviceAge };
 
   const btn = document.getElementById("btnDriveRemote");
   const panel = document.getElementById("driveRemote");
@@ -128,7 +153,8 @@
     speed: $("driveRemoteSpeed"), gear: $("driveRemoteGear"), op: $("driveRemoteOp"), set: $("driveRemoteSet"),
     limit: $("driveRemoteLimit"), lane: $("driveRemoteLane"), blinker: $("driveRemoteBlinker"), bsd: $("driveRemoteBsd"),
     volt: $("driveRemoteVolt"), dongle: $("driveRemoteDongle"), alert: $("driveRemoteAlert"), link: $("driveRemoteLink"),
-    close: $("driveRemoteClose"), title: $("driveRemoteTitle"),
+    close: $("driveRemoteClose"), title: $("driveRemoteTitle"), cruise: $("driveRemoteCruise"),
+    cruiseSet: $("driveRemoteCruiseSet"),
   };
   const LABELS = {
     op: ["drive_remote_op", "openpilot"], set: ["drive_remote_set", "Set speed"], limit: ["drive_remote_limit", "Speed limit"],
@@ -136,7 +162,9 @@
     bsd: ["drive_remote_bsd", "Blind spot"], volt: ["drive_remote_volt", "Battery"], dongle: ["drive_remote_dongle", "OBD dongle"],
     turnGroup: ["drive_remote_turn_group", "Lane change · hazards"], beamGroup: ["drive_remote_beam_group", "High beam"],
     reverseGroup: ["drive_remote_reverse_group", "Reverse high beam"],
-    empty: ["drive_remote_empty", "All car-control buttons are off. Turn them on in Settings › OBD control."],
+    cruiseGroup: ["drive_remote_cruise_group", "Cruise set speed (steps of 5)"],
+    empty: ["drive_remote_empty",
+      "The OBD dongle buttons (lane change, hazards, high beam) are all off. Turn them on in Settings › OBD control."],
   };
   let open = false;
   let latest = null;
@@ -188,6 +216,17 @@
     return provider && typeof provider.snapshot === "function" ? provider.snapshot() : null;
   }
 
+  function providerClock() {
+    const provider = window.CarrotDriveLiveStateProvider;
+    return provider && typeof provider.nowMs === "function" ? provider.nowMs() : null;
+  }
+
+  // the set-speed buttons ask at the tap: the newest state received, not the last drawn one
+  window.CarrotDriveRemote.engagement = () => {
+    const snap = snapshot();
+    return engagedState(snap, serviceAge(snap, providerClock(), "selfdriveState"));
+  };
+
   /* Milliseconds since the newest service arrived (null: nothing yet). The snapshot's own time moves on activity
      changes too, so it cannot tell a live stream from a stopped one. */
   function dataAge(snap, clock) {
@@ -206,13 +245,16 @@
   function render() {
     lastRender = now();
     const snap = snapshot();
-    const provider = window.CarrotDriveLiveStateProvider;
-    const clock = provider && typeof provider.nowMs === "function" ? provider.nowMs() : null;
-    const d = describe(snap, obd, { dataMs: dataAge(snap, clock), obdMs: now() - obdAt });
+    const clock = providerClock();
+    const d = describe(snap, obd, { dataMs: dataAge(snap, clock), obdMs: now() - obdAt,
+                                    sdMs: serviceAge(snap, clock, "selfdriveState") });
     setFact(el.speed, d.speed);
     setFact(el.gear, d.gear);
     if (el.gear) el.gear.dataset.gear = d.gear;
-    for (const key of ["op", "set", "limit", "lane", "blinker", "bsd", "volt", "dongle"]) setFact(el[key], d[key]);
+    for (const key of ["op", "set", "limit", "lane", "blinker", "bsd", "volt", "dongle", "cruiseSet"]) {
+      setFact(el[key], d[key]);
+    }
+    if (el.cruise && el.cruise.dataset.state !== d.cruiseState) el.cruise.dataset.state = d.cruiseState;
     if (el.alert) {
       el.alert.hidden = !d.alert;
       if (el.alert.textContent !== d.alert) el.alert.textContent = d.alert;

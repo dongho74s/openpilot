@@ -1,0 +1,121 @@
+"""Low-speed lane alert (user request 2026-12-16): below the car's minimum steering speed openpilot does not steer, so a
+car left to itself drifts out of its lane. selfdrived raises lowSpeedLaneDeparture (a "take the wheel" warning with
+sound) while all of these hold:
+
+- openpilot would steer (engaged or Always Lateral, steering allowed) but does not because the car is slow: carControl
+  latActive off, or on for less than LAT_RAMP_S (the Traverse EPS torque builds over about 0.5 s after it turns on,
+  measured 2026-12-16 over 50 starts, so steering is not really there until about 12 km/h on the cluster when pulling
+  away), at a speed from MIN_SPEED up to the car's minimum steering speed plus SPEED_MARGIN;
+- in drive and moving, no turn signal for BLINKER_HOLD_S, no lane change under way;
+- the driver is not holding the wheel: no steeringPressed for HANDS_OFF_S;
+- a lane line the model sees (probability > LINE_PROB) is within NEAR_M of the car's centre on its side (the camera
+  offset of the stock LDW, controls/lib/ldw.py), for NEAR_S. The stock LDW's 1.08 m never fired at low speed over 40
+  Traverse drives (12/11-12/16; the closest came 3 cm short); 1.15 m (the body of the 2.0 m wide Traverse about 15 cm
+  from the line's centre, 8 cm from its inner edge) fired 4 times there, at 6-11 km/h, each 0.8-1.6 s.
+
+It stays on while that holds, and at least MIN_ON_S unless the driver steers or openpilot steers again (or would no
+longer steer at all); after that it ends once the line moves away, the speed leaves the band and so on.
+A new one on a side needs that side's line seen REARM_M further away (or not seen for REARM_LOST_S while the model is
+current: a one-frame dropout does not count) and COOLDOWN_S since the last one ended, so a car that keeps close to a
+line (a narrow street) is warned once, not over and over. Only a modelV2 sample at most MODEL_MAX_AGE_S old counts, and
+nothing from before the first frame is assumed: the wheel and blinker holds count from it. Alert only: nothing here steers or
+brakes.
+"""
+from openpilot.selfdrive.controls.lib.ldw import CAMERA_OFFSET
+from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
+
+LAT_RAMP_S = 1.0
+MIN_SPEED = 3 / 3.6         # m/s: slower than a walk, a line this close is a parking manoeuvre
+SPEED_MARGIN = 1.0          # m/s (3.6 km/h) above the minimum steering speed, for the torque ramp above
+BLINKER_HOLD_S = 5.0
+HANDS_OFF_S = 1.0
+LINE_PROB = 0.5
+NEAR_M = 1.15
+NEAR_S = 0.3
+REARM_M = 0.2
+COOLDOWN_S = 5.0
+MIN_ON_S = 1.5
+REARM_LOST_S = 3.0          # a line not seen this long (while the model is current) also re-arms its side
+MODEL_MAX_AGE_S = 0.15      # modelV2 comes at 20 Hz: an older sample is not taken as the line now
+
+
+def line_gaps(lane_lines, lane_line_probs) -> tuple[float | None, float | None]:
+  """(left, right) distance past the near threshold for the two lines next to the car, in metres; > 0 is outside the
+  threshold (farther), <= 0 is near. None for a line the model does not see."""
+  if len(lane_lines) < 3 or len(lane_line_probs) < 3:
+    return None, None
+  left = right = None
+  if lane_line_probs[1] > LINE_PROB and len(lane_lines[1].y):
+    left = -float(lane_lines[1].y[0]) - (NEAR_M + CAMERA_OFFSET)
+  if lane_line_probs[2] > LINE_PROB and len(lane_lines[2].y):
+    right = float(lane_lines[2].y[0]) - (NEAR_M - CAMERA_OFFSET)
+  return left, right
+
+
+class LowSpeedLaneAlert:
+  def __init__(self):
+    self.on = False
+    self.on_at = float('-inf')
+    self.armed = [True, True]          # per side (left, right): a side that warned waits until the car moved away
+    self.seen_at = [float('-inf')] * 2
+    self.near_since: float | None = None
+    self.ended_at = float('-inf')
+    self.lat_on_at: float | None = None
+    self.blinker_at: float | None = None
+    self.pressed_at: float | None = None
+
+  def update(self, now: float, *, lat_expected: bool, lat_active: bool, v_ego: float, min_steer_speed: float,
+             standstill: bool, drive: bool, blinker: bool, lane_change: bool, steering_pressed: bool,
+             model_ok: bool, model_age: float, gaps: tuple[float | None, float | None]) -> bool:
+    """One selfdrived frame; True while the alert should be raised. model_age: seconds since the modelV2 sample."""
+    if self.pressed_at is None:   # nothing known from before the first frame: count from here (Codex review B-4)
+      self.pressed_at = self.blinker_at = now
+    if lat_active:
+      self.lat_on_at = now if self.lat_on_at is None else self.lat_on_at
+    else:
+      self.lat_on_at = None
+    if blinker:
+      self.blinker_at = now
+    if steering_pressed:
+      self.pressed_at = now
+
+    # only a current model sample counts (Codex review B-2: one near sample must not fill NEAR_S while modelV2 stalls)
+    current = model_ok and 0.0 <= model_age <= MODEL_MAX_AGE_S
+    sides = gaps if current else (None, None)
+    for i, gap in enumerate(sides):
+      if not current:
+        continue
+      if gap is not None:
+        self.seen_at[i] = now
+        if gap > REARM_M:
+          self.armed[i] = True   # this side's line seen well away: the next approach may warn again
+      elif now - self.seen_at[i] >= REARM_LOST_S:
+        self.armed[i] = True     # gone for a while (not a one-frame dropout, Codex review B-1)
+
+    steering_off = not lat_active or (self.lat_on_at is not None and now - self.lat_on_at < LAT_RAMP_S)
+    limit = max(min_steer_speed, MIN_LATERAL_CONTROL_SPEED) + SPEED_MARGIN
+    slow = MIN_SPEED < v_ego < limit and not standstill
+    hands_off = now - self.pressed_at >= HANDS_OFF_S
+    quiet = now - self.blinker_at >= BLINKER_HOLD_S and not lane_change
+    near_sides = [i for i, gap in enumerate(sides) if gap is not None and gap <= 0.0]
+    holds = lat_expected and steering_off and slow and drive and hands_off and quiet and bool(near_sides)
+
+    if self.on:
+      if holds or (now - self.on_at < MIN_ON_S and lat_expected and steering_off and not steering_pressed):
+        return True
+      self.on = False
+      self.ended_at = now
+      self.near_since = None
+      return False
+
+    if not holds:
+      self.near_since = None
+      return False
+    self.near_since = now if self.near_since is None else self.near_since
+    if (any(self.armed[i] for i in near_sides) and now - self.near_since >= NEAR_S and
+        now - self.ended_at >= COOLDOWN_S):
+      self.on, self.on_at = True, now
+      for i in near_sides:
+        self.armed[i] = False
+      return True
+    return False

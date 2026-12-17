@@ -11,7 +11,7 @@ import pytest
 from openpilot.selfdrive.carrot.server.features import obd_devices as api
 
 oc, bt = api.oc, api.bluetooth
-A, B = "02:00:00:00:00:01", "02:00:00:00:00:02"
+A, B, C, D, E = (f"02:00:00:00:00:0{i}" for i in range(1, 6))
 URL = "/api/obd/device"
 
 
@@ -47,6 +47,15 @@ def rig(tmp_path, monkeypatch):
     return SimpleNamespace(close=lambda: calls.append("close"))
 
   monkeypatch.setattr(oc, "rfcomm_connect", connect)
+  ble_calls, ble_ok = [], set()
+
+  def ble(mac):   # a BLE GATT link: answers only for addresses in ble_ok
+    ble_calls.append(mac)
+    if mac not in ble_ok:
+      raise OSError("BLE dongle not found nearby")
+    return SimpleNamespace(close=lambda: ble_calls.append("close"))
+
+  monkeypatch.setattr(oc, "ble_connect", ble)
 
   def runtime(age=0, stationary=True, started=True):
     (tmp_path / "status.json").write_text(json.dumps({"time": time.monotonic() - age, "stationary": stationary, "started": started}))
@@ -56,6 +65,7 @@ def rig(tmp_path, monkeypatch):
 
   runtime()
   return SimpleNamespace(heartbeat=heartbeat, app=app, params=params, calls=calls, runtime=runtime, radio=app[bt.CLIENT],
+                         ble_calls=ble_calls, ble_ok=ble_ok,
                          saved=Path(oc.ADDRESS_PATH), meta=Path(oc.ADDRESS_PATH + ".json"))
 
 
@@ -78,15 +88,19 @@ def scenario(fn):
 @scenario
 async def test_flow(rig, client):
   assert (await (await client.get(URL)).json())["state"] == "unregistered"
-  rig.radio.devices.extend([{"address": A, "name": "IOS-Vlink", "rssi": -32}, {"address": A, "name": "iCar", "phone": True, "rssi": -30},
-                            {"address": B, "name": "iCar"}, {"address": A, "name": "My Phone", "rssi": -41},
+  # Not filtered by name (any adapter answering the ELM327 commands at registration is fine): a phone, a remembered
+  # device that was not heard (no RSSI) and a bad address are left out; named devices come first.
+  rig.radio.devices.extend([{"address": C, "name": C.replace(":", "-").lower(), "rssi": -70},   # BlueZ Alias of no name
+                            {"address": D, "name": "OBDII", "rssi": -60},
+                            {"address": E, "name": "Galaxy", "phone": True, "rssi": -30}, {"address": E, "name": "Vgate"},
                             {"address": "bogus", "name": "Vgate", "rssi": -42}])
   assert (await post(client, "register", address=A))["error"] == "expired"
-  assert (await post(client, "scan"))["devices"] == [{"address": A, "name": "Android-Vlink"}, {"address": B, "name": "iCar Pro"}]
+  assert (await post(client, "scan"))["devices"] == [{"address": A, "name": "Android-Vlink"}, {"address": B, "name": "iCar Pro"},
+                                                     {"address": D, "name": "OBDII"}, {"address": C, "name": ""}]
   assert not rig.calls and not rig.saved.exists()
   assert (await post(client, "register", address=B, name="spoofed"))["ok"]
   assert rig.calls == [B, "close"] and rig.saved.read_text().strip() == B
-  assert (await (await client.get(URL)).json())["registered"] == {"address": B, "name": "iCar Pro"}
+  assert (await (await client.get(URL)).json())["registered"] == {"address": B, "name": "iCar Pro", "transport": "classic"}
   assert (await post(client, "forget", A))["error"] == "changed"
   assert (await post(client, "reconnect", B, address=A))["ok"]
   assert rig.calls == [B, "close", B, "close"]
@@ -101,7 +115,7 @@ async def test_legacy_status_is_read_only_and_must_match_a_live_heartbeat(rig, c
   for addr, age, state in ((A, 0, "connected"), (B, 0, "disconnected"), (A, 10, "disconnected"), (A, -2, "disconnected")):
     rig.heartbeat(addr, age)
     data = await (await client.get(URL)).json()
-    assert data["state"] == state and data["registered"] == {"address": A, "name": "Android-Vlink"}
+    assert data["state"] == state and data["registered"] == {"address": A, "name": "Android-Vlink", "transport": "classic"}
   assert rig.saved.read_text() == A.lower() and not rig.meta.exists() and not rig.calls and not rig.radio.scans
   rig.runtime(started=False)
   assert (await (await client.get(URL)).json())["state"] == "standby"
@@ -156,7 +170,7 @@ async def test_guards(rig, client):
   rig.runtime()
   rig.params["IsEngaged"] = True
   assert (await post(client, "scan"))["error"] == "stationary"
-  rig.params.update(IsEngaged=False, CarName="CHEVROLET_BOLT_EUV")
+  rig.params.update(IsEngaged=False, CarName="HYUNDAI_IONIQ_5")
   assert (await post(client, "scan"))["error"] == "unsupported"
   assert not rig.radio.scans and not rig.calls
 
@@ -219,3 +233,132 @@ def test_discovery_stops_before_return_even_if_snapshot_fails():
     assert len(commands) == 2
 
   asyncio.run(run())
+
+
+@scenario
+async def test_every_gm_car_can_register_a_scanner(rig, client):
+  rig.params["CarName"] = "CHEVROLET_BOLT_EUV"
+  assert (await (await client.get(URL)).json())["supported"]
+  assert (await post(client, "scan"))["devices"]
+  assert (await post(client, "register", address=A))["ok"]
+  assert rig.saved.read_text().strip() == A
+
+
+@scenario
+async def test_a_device_that_does_not_answer_the_elm327_commands_is_not_registered(rig, client):
+  def not_elm(mac):
+    rig.calls.append(mac)
+    raise OSError("not an ELM327: ['?']")
+  api.oc.rfcomm_connect = not_elm
+  assert (await post(client, "scan"))["devices"]
+  assert (await post(client, "register", address=B))["error"] == "probe"
+  assert not rig.saved.exists() and not rig.meta.exists() and rig.calls == [B]
+
+
+@scenario
+async def test_a_ble_dongle_is_probed_over_ble_first_and_remembered_as_ble(rig, client):
+  rig.radio.devices.append({"address": C, "name": "IOS-Vlink", "rssi": -50, "classic": False})   # no Class of Device
+  rig.ble_ok.add(C)
+  assert {"address": C, "name": "IOS-Vlink"} in (await post(client, "scan"))["devices"]
+  assert (await post(client, "register", address=C))["ok"]
+  assert rig.ble_calls == [C, "close"] and not rig.calls                 # never tried RFCOMM first
+  assert json.loads(rig.meta.read_text()) == {"address": C, "name": "IOS-Vlink", "transport": "ble", "transports": {C: "ble"}}
+  assert (await (await client.get(URL)).json())["registered"] == {"address": C, "name": "IOS-Vlink", "transport": "ble"}
+  # reconnect goes the saved way first
+  assert (await post(client, "reconnect", C))["ok"]
+  assert rig.ble_calls == [C, "close", C, "close"] and not rig.calls
+
+
+@scenario
+async def test_a_classic_looking_device_that_only_answers_over_ble_registers_as_ble(rig, client):
+  rig.radio.devices.append({"address": C, "name": "OBDII", "rssi": -50, "classic": True})
+
+  def no_rfcomm(mac):
+    rig.calls.append(mac)
+    raise OSError("Host is down")
+  api.oc.rfcomm_connect = no_rfcomm
+  rig.ble_ok.add(C)
+  await post(client, "scan")
+  assert (await post(client, "register", address=C))["ok"]
+  assert rig.calls == [C] and rig.ble_calls == [C, "close"]
+  assert json.loads(rig.meta.read_text())["transport"] == "ble"
+
+
+@scenario
+async def test_a_reconnect_that_answers_the_other_way_updates_the_transport(rig, client):
+  rig.saved.write_text(A + "\n")
+  rig.meta.write_text(json.dumps({"address": A, "name": "Android-Vlink", "transport": "ble"}))
+  assert (await post(client, "reconnect", A))["ok"]                    # BLE first (fails), then classic answers
+  assert rig.ble_calls == [A] and rig.calls == [A, "close"]
+  assert json.loads(rig.meta.read_text()) == {"address": A, "name": "Android-Vlink", "transport": "classic",
+                                              "transports": {A: "classic"}}
+
+
+@scenario
+async def test_a_device_connected_to_the_comma_is_not_offered_unless_it_is_the_registered_one(rig, client):
+  rig.saved.write_text(A + "\n")
+  rig.radio.devices.extend([{"address": C, "name": "Navdy", "rssi": -40, "connected": True},
+                            {"address": D, "name": "OBDII", "rssi": -60}])
+  for d in rig.radio.devices:
+    if d.get("address") == A:
+      d["connected"] = True   # obd_control holds the registered dongle
+  addresses = [d["address"] for d in (await post(client, "scan", A))["devices"]]
+  assert C not in addresses and A in addresses and D in addresses
+
+
+def test_a_probe_the_page_gave_up_on_saves_nothing(rig):
+  cancelled = api.threading.Event()
+  cancelled.set()
+  with pytest.raises(api.Rejected, match="probe"):
+    api.update(rig.app["params"], "register", None, B, "iCar Pro", cancelled=cancelled)
+  assert rig.calls == [B, "close"] and not rig.saved.exists() and not rig.meta.exists()
+
+
+def test_a_probe_past_the_deadline_saves_nothing(rig, monkeypatch):
+  now = [1000.0]
+
+  def slow(mac):
+    rig.calls.append(mac)
+    now[0] += api.PROBE_DEADLINE_S + 1
+    return SimpleNamespace(close=lambda: rig.calls.append("close"))
+  monkeypatch.setattr(oc, "rfcomm_connect", slow)
+  with pytest.raises(api.Rejected, match="probe"):
+    api.update(rig.app["params"], "register", None, B, "iCar Pro", clock=lambda: now[0])
+  assert not rig.saved.exists() and not rig.meta.exists()
+
+
+def test_the_deadline_counts_from_the_request_not_the_end_of_the_wait(rig, monkeypatch):
+  # the request waited for obd_control to let go of the dongle until its deadline: no probe, nothing saved
+  monkeypatch.setattr(oc, "rfcomm_connect", lambda mac: pytest.fail("probed after the deadline"))
+  with pytest.raises(api.Rejected, match="probe"):
+    api.update(rig.app["params"], "register", None, B, "iCar Pro", clock=lambda: 1000.0, deadline=1000.0)
+  assert not rig.saved.exists() and not rig.meta.exists()
+
+
+def test_a_replacement_cut_short_keeps_the_old_dongles_transport(rig, monkeypatch):
+  rig.saved.write_text(C + "\n")
+  rig.meta.write_text(json.dumps({"address": C, "name": "IOS-Vlink", "transport": "ble", "transports": {C: "ble"}}))
+
+  def full(path, text):
+    raise OSError(28, "No space left on device")
+  monkeypatch.setattr(oc, "_write_file", full)
+  with pytest.raises(OSError):
+    api.update(rig.app["params"], "register", C, B, "iCar Pro")
+  assert rig.saved.read_text().strip() == C                         # the address file still names the old one
+  assert oc.saved_transport(oc.ADDRESS_PATH, C) == "ble"            # and it still connects over BLE
+  assert oc.saved_transport(oc.ADDRESS_PATH, B) == "classic"
+
+
+def test_forget_removes_the_address_before_the_meta(rig, monkeypatch):
+  rig.saved.write_text(C + "\n")
+  rig.meta.write_text(json.dumps({"address": C, "name": "IOS-Vlink", "transport": "ble"}))
+  real_unlink = Path.unlink
+
+  def broken(self, missing_ok=False):
+    if self == rig.meta:
+      raise OSError(5, "I/O error")
+    return real_unlink(self, missing_ok=missing_ok)
+  monkeypatch.setattr(Path, "unlink", broken)
+  with pytest.raises(OSError):
+    api.update(rig.app["params"], "forget", C, C, "")
+  assert not rig.saved.exists()                                     # nothing registered, whatever the meta says

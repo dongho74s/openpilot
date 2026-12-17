@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Traverse body outputs over the Bluetooth OBD dongle. Two jobs share the one dongle link:
+"""GM body outputs over the Bluetooth OBD dongle (mapped on the Traverse). Several jobs share the one dongle link:
 
 - pocket lamps (ObdPocketLight): keep the door-pocket and storage lamps at full brightness onroad.
 - turn-signal hold (ObdTurnSignalHold): while openpilot changes lanes, keep that side's turn lamps flashing after the
@@ -28,8 +28,9 @@ storage lamps at full brightness. CPID 02 drives the exterior turn lamps: byte0 
 0x20 rear left, 0x40 front right, 0x80 rear right), byte1 lights them, and with no lamp picked the BCM drives them itself
 (`02 00FFFFFFFF` lit nothing). Found 2026-12-13, see docs/user/ko/settings.md "OBD 제어". A turn lamp driven this way
 shows nothing on the cluster and leaves the BCM turn-signal state (0x140) alone, so carState never sees it and it cannot
-feed back into the lane change. The flash rhythm is made here, one request per edge. Only the Traverse's BCM was mapped,
-so nothing is lit on another car (releasing a marker left behind is still done anywhere).
+feed back into the lane change. The flash rhythm is made here, one request per edge. The outputs were mapped on the
+Traverse; the user tried the same requests on six other Chevrolets on 2026-12-16 and they worked there too, so every GM
+platform gets them (is_gm) and nothing is lit on another brand (releasing a marker left behind is still done anywhere).
 
 An output the BCM is told to drive stays latched: it does not time out when the tester goes quiet (checked in the car on
 2026-12-13). So this process turns the lamps off itself (OFF, then end of device control, both confirmed by the BCM) when the
@@ -44,6 +45,7 @@ The dongle takes one classic Bluetooth (RFCOMM) client at a time, so the link is
 (for the turn-signal hold: the whole drive, a connect takes seconds). Only the requests below can be sent, and only to the BCM.
 """
 import fcntl
+import functools
 import json
 import os
 import re
@@ -61,6 +63,10 @@ POCKET_ON = "AE1BFFFFFFFFFF"
 POCKET_OFF = "AE1B0000000000"
 END_CONTROL = "AE00"   # GMLAN: device control ends, the BCM drives its outputs itself again
 TESTER_PRESENT = "3E"  # GMLAN TesterPresent (the BCM answers 7E): keeps its device control alive, see TESTER_S
+# Read-only BCM probe (ElmLink.probe_bcm, local addition): TesterPresent and the two module-id reads. Nothing here
+# lights or holds an output; it checks a Trailblazer BCM (answers on 0x641? module numbers?) before any lamp
+# setting is turned on. The common OBD opening has no such probe.
+PROBE_REQUESTS = (TESTER_PRESENT, "1AC1", "1ACB")
 SIDE_BITS = {"left": 0x30, "right": 0xC0, "hazard": 0xF0}   # CPID 02 lamp bits: front + rear of one side, or all four
 FRONT_BITS = {"left": 0x10, "right": 0x40}
 NIGHT_BITS = 0x50                           # both front lamps
@@ -160,7 +166,7 @@ SHOW_START_WAIT_S = 15.0      # a show asked for and not started this long after
 SHOW_INPUT_MAX_AGE_S = 0.15   # carState older than this stops the show (100 Hz; a loop with a request takes ~0.22 s and
                               # reads the newest message at its start): no new lamp lights on a P read before a shift
 SHOW_FRAMES = tuple(dict.fromkeys(f for _, f in SHOW_TIMELINE))
-REQUESTS = tuple(dict.fromkeys((POCKET_ON, POCKET_OFF, END_CONTROL, TESTER_PRESENT, *TURN_FRAMES, *TEST_FRAMES,
+REQUESTS = tuple(dict.fromkeys((POCKET_ON, POCKET_OFF, END_CONTROL, *PROBE_REQUESTS, *TURN_FRAMES, *TEST_FRAMES,
                                 *BEAM_FRAMES, *HOLD_FRAMES, TURN_RELEASE, REVERSE_ON, REVERSE_OFF, *SHOW_FRAMES)))
 # Adapter settings only; none of them puts a frame on the bus. ATRV reads the supply voltage (keeps the link busy).
 INIT = ("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATST19", "ATAT1", f"ATSH{BCM_TX:03X}", f"ATCRA{BCM_RX:03X}")
@@ -171,6 +177,8 @@ ADDRESS = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 LOOP_S = 1.0
 FAST_LOOP_S = 0.05          # while the turn-signal hold is on (modelV2 runs at 20 Hz)
+STOP_BUDGET_S = 1.5         # the hand-back's requests on exit, from the stop signal: manager kills 5 s after it, the
+                            # last write may run its 1 s past this and closing a BLE link its 2 s Disconnect on top
 PARAMS_S = 1.0              # settings and IsOnroad are read at most this often
 KEEPALIVE_S = 10.0          # the RFCOMM link to this dongle idled out after 40-80 s on the Mac
 REFRESH_S = 2.0             # resend ON this often while it should be lit: 12/14 in the car night mode and the pocket
@@ -225,7 +233,19 @@ SHOW_PATH = STATE_DIR + "/light_show"   # outputs beyond CPID 02 and the pocket 
 HOLD_CROSS_NEAR_M = 1.0       # the target-side line came this close to the car centre ...
 HOLD_CROSS_JUMP_M = 1.5       # ... then moved this far away again: the model relabelled it, the centre is across
 HOLD_RELEASE_PROGRESS = 0.6   # release once the car centre has moved this fraction of a lane width over
-TRAVERSE = "CHEVROLET_TRAVERSE"   # the only car whose BCM outputs were mapped; another GM BCM may put CPID 02 / 1B elsewhere
+TRAVERSE = "CHEVROLET_TRAVERSE"   # where the BCM outputs were mapped (2026-12-13/14)
+
+
+@functools.cache
+def _gm_models():
+  from opendbc.car.gm.values import CAR
+  return frozenset(str(c) for c in CAR)
+
+
+def is_gm(model) -> bool:
+  """Lighting is allowed on every GM platform: the requests were mapped on the Traverse and worked the same on the six
+  other Chevrolets the user tried (2026-12-16)."""
+  return bool(model) and str(model) in _gm_models()
 
 
 class Stop(BaseException):
@@ -234,7 +254,8 @@ class Stop(BaseException):
 
 
 class ElmLink:
-  """One RFCOMM connection to an ELM327 dongle, set up to talk to the BCM. Raises OSError when the dongle does not agree."""
+  """One connection to an ELM327 dongle, set up to talk to the BCM: an RFCOMM socket (classic Bluetooth) or a BLE GATT
+  pair that behaves like one (obd_ble.GattSerial). Raises OSError when the dongle does not agree."""
 
   def __init__(self, sock, address=""):
     self.s = sock
@@ -277,8 +298,8 @@ class ElmLink:
       raise OSError("ELM link was interrupted mid-command")
     self._drain()   # a late answer to an earlier command must not be read as this one's
     self.pending = True
+    buf, end = b"", time.monotonic() + wait   # one deadline for the write and the answer (a BLE write can take a while)
     self.s.sendall((text + "\r").encode())
-    buf, end = b"", time.monotonic() + wait
     while not buf.rstrip().endswith(b">"):
       if time.monotonic() >= end:
         raise OSError(f"ELM gave no prompt for {text}")
@@ -309,6 +330,23 @@ class ElmLink:
     if any(line.startswith("7FAE") for line in lines):
       return "refused"
     return "none"
+
+  def probe_bcm(self):
+    """Read-only check that the BCM answers diagnostics: TesterPresent (3E -> 7E) and the module ids
+    (1AC1 -> 5AC1..., 1ACB -> 5ACB...). Sends nothing that lights or holds an output. Returns
+    {"tester": bool, "module_c1": str, "module_cb": str, "raw": {request: [lines]}}; a request the
+    dongle/BCM does not answer reads as empty/false, never raises for that."""
+    raw = {}
+    for req in PROBE_REQUESTS:
+      try:
+        raw[req] = [line.replace(" ", "").upper() for line in self.cmd(req)]
+      except (OSError, ValueError):
+        raw[req] = []
+        break   # link interrupted mid-command: later answers could not be trusted anyway
+    def module(req, prefix):
+      return next((line for line in raw.get(req, []) if line.startswith(prefix)), "")
+    return {"tester": "7E" in raw.get(TESTER_PRESENT, []),
+            "module_c1": module("1AC1", "5AC1"), "module_cb": module("1ACB", "5ACB"), "raw": raw}
 
   def close(self):
     try:
@@ -355,6 +393,66 @@ def rfcomm_connect(address):
   except BaseException:
     s.close()
     raise
+
+
+def ble_connect(address):
+  from openpilot.selfdrive.carrot import obd_ble   # jeepney: only when a BLE dongle is used
+  serial = obd_ble.gatt_serial(address)
+  try:
+    return ElmLink(serial, address)
+  except BaseException:
+    serial.close()
+    raise
+
+
+def _connector(transport):
+  return ble_connect if transport == "ble" else rfcomm_connect   # looked up per call (tests replace them)
+
+
+def saved_transport(address_path, address):
+  """How the dongle at address answered when it was registered: "ble" or "classic". The registration meta names the
+  registered one ("transport") and keeps the one it replaced too ("transports"), so a replacement that stopped between
+  writing the meta and the address file still connects the old dongle its own way. A registration from before BLE, or
+  an address the meta does not name, is classic."""
+  try:
+    with open(address_path + ".json") as f:
+      meta = json.loads(f.read(4096))
+  except (OSError, ValueError, RecursionError):
+    return "classic"
+  if not isinstance(meta, dict):
+    return "classic"
+  if meta.get("address") == address:
+    transport = meta.get("transport")
+  else:
+    known = meta.get("transports")
+    transport = known.get(address) if isinstance(known, dict) else None
+  return "ble" if transport == "ble" else "classic"
+
+
+def dongle_connect(address, transport="classic"):
+  return _connector(transport)(address)
+
+
+# The other transport is tried only with this much of the deadline left: an RFCOMM page and the ELM327 check take up to
+# about 8 s, a BLE connect, GATT discovery and the check about 20 s (its one reconnect after a stalled discovery more).
+PROBE_SECOND_MIN_S = {"classic": 10.0, "ble": 20.0}
+
+
+def probe(address, first="classic", deadline=None, clock=time.monotonic):
+  """Registration's check: the dongle answers the ELM327 adapter commands over `first`, else over the other transport
+  (while at least its PROBE_SECOND_MIN_S of the deadline is left). Returns the transport that answered (the link is
+  closed again); raises the last error when neither did."""
+  order = [first, "ble" if first == "classic" else "classic"]
+  error = None
+  for transport in order:
+    if error is not None and deadline is not None and deadline - clock() < PROBE_SECOND_MIN_S[transport]:
+      break
+    try:
+      _connector(transport)(address).close()
+      return transport
+    except (OSError, ValueError) as e:
+      error = e
+  raise error
 
 
 def car_model(params):
@@ -505,11 +603,12 @@ class LaneChangeHold:
 
 
 class ObdControl:
-  def __init__(self, params, connect=rfcomm_connect, model=None, now=time.monotonic,
+  def __init__(self, params, connect=None, model=None, now=time.monotonic,
                lit_path=LIT_PATH, address_path=ADDRESS_PATH, status_path=STATUS_PATH, turn_path=TURN_PATH,
                beam_path=BEAM_PATH, show_path=SHOW_PATH, rev_blink_path=REV_BLINK_PATH, hb_lamp_path=HB_LAMP_PATH):
     self.params = params
-    self.connect = connect
+    # The registered dongle over the transport it answered on at registration (classic RFCOMM or BLE).
+    self.connect = connect or (lambda addr: dongle_connect(addr, saved_transport(self.address_path, addr)))
     self.link_lock = None
     self.revision = None
     self.check_revision_at = 0.0
@@ -530,7 +629,7 @@ class ObdControl:
       self.turn_addr, self.turn_held = show_addr, True   # (an unreadable turn marker does not hide a readable show one)
     self.show_owed = show_addr is not None   # a show's lamps may be lit: the hand-back is AE 00 alone, nothing first
     self.saved_addr = saved_address(self.address_path)
-    self.turn_on = False       # the hold or night mode is on, onroad, on a Traverse (needs carState, the fast loop)
+    self.turn_on = False       # the hold or night mode is on, onroad, on a GM car (needs carState, the fast loop)
     self.hold_on = self.night_on = False
     self.turn_session = False  # this process started the hold the turn marker is for, and it has not ended
     self.turn_side = None      # side being flashed now
@@ -545,10 +644,10 @@ class ObdControl:
     self.night_refresh = 0.0
     self.night_fails = 0
     self.night_gave_up = False  # the BCM kept refusing the night frame: off until night mode is turned off and on
-    self.test_on = 0            # lamp-test bits wanted (setting on, onroad, Traverse); lit only while parked
+    self.test_on = 0            # lamp-test bits wanted (setting on, onroad, GM); lit only while parked
     self.test_fails = 0
     self.test_gave_up = False   # the BCM kept refusing this test bit: off until another number is picked
-    self.beam_on = False        # the Carrot web high-beam button is on (onroad, Traverse): presses are read
+    self.beam_on = False        # the Carrot web high-beam button is on (onroad, GM): presses are read
     self.beam_seen = now()      # time.monotonic() of the last press read from beam_path: one written before this
                                 # process started (a restart within 2 s of a press) is not flashed again
     self.beam_from = 0.0        # time of the press being flashed: its first ON goes only while it is young enough
@@ -557,9 +656,9 @@ class ObdControl:
     self.beam_lit = False       # a high-beam ON went out and no frame without it was confirmed since
     self.beam_was = False       # the last _turn was flashing the high beam
     self.driver_was = False     # the last _turn saw the lever or the hazards on (or no carState)
-    self.hb_on = self.hb_wanted = False   # ObdHighBeamLamp on, onroad, Traverse: the high beam held lit
-    self.hz_on = self.hz_wanted = False   # ObdHazardLamp (with ObdTurnButtons) on, onroad, Traverse: all four flash
-    self.tb_on = self.tb_wanted = False   # ObdTurnButtons on, onroad, Traverse: the link stays up for the web buttons
+    self.hb_on = self.hb_wanted = False   # ObdHighBeamLamp on, onroad, GM: the high beam held lit
+    self.hz_on = self.hz_wanted = False   # ObdHazardLamp (with ObdTurnButtons) on, onroad, GM: all four flash
+    self.tb_on = self.tb_wanted = False   # ObdTurnButtons on, onroad, GM: the link stays up for the web buttons
     self.turn_hb = False        # the high beam is held now (in the steady frame and the turn-lamp frames)
     self.hb_fails = 0
     self.hb_gave_up = False     # the BCM kept refusing the held high beam: off until the button turns it off and on
@@ -567,7 +666,7 @@ class ObdControl:
     self.hb_waiting = False     # the held high beam was switched on and no confirmed ON has gone out since
     self.hb_asked = 0.0         # ... at this time (carrot_server's stamp, time.monotonic)
     self.hb_lit = False         # the last confirmed CPID 02 frame carried the high beam
-    self.revb_on = self.revb_wanted = False   # ObdReverseButton on, onroad, Traverse: reverse blink presses are read
+    self.revb_on = self.revb_wanted = False   # ObdReverseButton on, onroad, GM: reverse blink presses are read
     self.rev_seen = now()       # like beam_seen, for rev_blink_path
     self.rev_press = None       # a fresh reverse blink press not started yet (its time)
     self.rev_from = 0.0         # time of the press being flashed
@@ -576,13 +675,13 @@ class ObdControl:
     self.rev_blink_next = 0.0
     self.rev_blink_fails = 0
     self.rev_waited = False     # the last step had a reverse edge or hand-back due but a turn-lamp request took it
-    self.rev_on = self.rev_wanted = False   # ObdReverseLamp on, onroad, Traverse
+    self.rev_on = self.rev_wanted = False   # ObdReverseLamp on, onroad, GM
     self.rev_lit = False        # a reverse-lamp ON went out and no AE 00 was confirmed since
     self.rev_addr = None        # the dongle it went out through (only its AE 00 counts)
     self.rev_next = 0.0         # next reverse-lamp ON (the refresh, or a refused ON's retry)
     self.rev_off_next = 0.0     # next try of an unconfirmed reverse-lamp hand-back
     self.rev_fails = 0
-    self.show_on = False        # a light show is asked for (setting on, onroad, Traverse)
+    self.show_on = False        # a light show is asked for (setting on, onroad, GM)
     self.show_wanted = False
     # A show played (or cut short by a crash, the marker says) counts as the ask used up until the setting reads off:
     # a restart, or a setting write that did not go through, must not play it again.
@@ -617,10 +716,11 @@ class ObdControl:
     self.busy_until = 0.0
     self.next_tester = 0.0   # next TesterPresent while the BCM holds an output for us
     self.release_deadline = None
-    self.is_traverse = None   # read once per drive, once CarParams is there
+    self.is_gm = None   # read once per drive, once CarParams is there
     self.last_want = None
     self.stop_requested = False   # a stop signal came while an answer was in flight: stop after this step
     self.stopping = False
+    self.stop_by = None           # the hand-back's requests end by this time (set by the stop signal or stop())
     self.state = "idle"
     self.error = ""
     self._status = None
@@ -656,10 +756,10 @@ class ObdControl:
   # --- inputs ----------------------------------------------------------------------------------------------------------
   def _want(self):
     """(pocket lamps wanted on, car onroad, turn-signal hold on, night mode on, lamp-test bits, high-beam button on).
-    Lighting needs a Traverse; releasing does not."""
+    Lighting needs a GM car; releasing does not."""
     onroad = self.params.get_bool("IsOnroad")
     if not onroad:
-      self.is_traverse = None
+      self.is_gm = None
       self.show_wanted = self.rev_wanted = self.hb_wanted = self.revb_wanted = self.hz_wanted = self.tb_wanted = False
       return False, False, False, False, 0, False
     if not control_on(self.params):
@@ -685,14 +785,14 @@ class ObdControl:
     if not show:
       self.show_block = False
     show = show and not self.show_block
-    if (pocket or turn or night or test or beam or show or rev or hbl or revb or tb) and self.is_traverse is None:
+    if (pocket or turn or night or test or beam or show or rev or hbl or revb or tb) and self.is_gm is None:
       try:
         model = self.model()
       except Exception:
         model = ""
       if model:   # empty until card writes CarParams for this drive: ask again next time
-        self.is_traverse = model == TRAVERSE
-    ok = bool(self.is_traverse)
+        self.is_gm = is_gm(model)
+    ok = bool(self.is_gm)
     self.show_wanted = show and ok
     self.rev_wanted = rev and ok
     self.hb_wanted = hbl and ok
@@ -825,7 +925,8 @@ class ObdControl:
         self.owed_next = 0
       except (OSError, ValueError) as e:
         self.owed_next += 1
-        self._fail(t, f"connect {addr}: {e}")
+        # the retry counts from when the attempt gave up: a BLE discovery and connect can take most of RETRY_S
+        self._fail(max(t, self.now()), f"connect {addr}: {e}")
     finally:
       if self.link is None:
         self._close()
@@ -844,6 +945,10 @@ class ObdControl:
     return bool(self.lit or self.rev_lit or self.night_sent or self.hb_lit or self.turn_lit or self.turn_held)
 
   def _request(self, payload, wait=2.0):
+    if self.stopping and self.stop_by is not None:
+      wait = min(wait, self.stop_by - self.now())
+      if wait <= 0:
+        raise OSError("stop budget spent")   # its marker stays: the next start hands it back
     self.requests += 1
     return self.link.request(payload, wait)
 
@@ -1717,6 +1822,8 @@ class ObdControl:
     """On exit: one quick try to hand every lamp back (manager kills 5 s after asking; the BCM answers in about 30 ms).
     What does not go through keeps its marker, manager keeps the process wanted and the next start tries again."""
     self.stopping = True
+    if self.stop_by is None:
+      self.stop_by = self.now() + STOP_BUDGET_S
     if self.show_active:
       self._show_over("process stopped")   # the AE 00 below hands its lamps back (stopping: the pocket lamps too)
     if self.link is not None and not self.link.pending:
@@ -1796,6 +1903,8 @@ def _make_sm():
 
 def run(ctl, loop_s=LOOP_S, fast_s=FAST_LOOP_S, make_sm=_make_sm):
   def _stop(*_):
+    if ctl.stop_by is None:
+      ctl.stop_by = ctl.now() + STOP_BUDGET_S   # an answer still in flight comes out of the hand-back's time
     link = ctl.link
     if link is not None and link.pending:
       ctl.stop_requested = True   # let the answer in flight finish: a cut-off answer leaves no link for the hand-back

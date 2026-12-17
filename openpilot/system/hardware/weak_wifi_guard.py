@@ -24,6 +24,16 @@ Safety, as the comma is often reached only over that cellular link:
   allows, and when the guard stops (hardwared exits; a stop request cuts the step short and the restore gets
   STOP_BUDGET_S). A killed hardwared leaves it to the next start; a reboot resets it.
 - A connection the user starts from the UI still works and a connected Wi-Fi is never touched.
+
+Driving (2026-12-16): rolling through the home car park at 9-17 km/h the comma went home Wi-Fi -> LTE -> Wi-Fi five
+times in three minutes, and every switch cut the Carrot Web remote for a few seconds ("remote control not
+responding"): after each drop a middling signal was tried again at once. So once a Wi-Fi connection is lost or an
+attempt fails while onroad on working cellular (also one that dropped and came back between two reads), the next try
+waits until one saved network has been heard in scans at STRONG_AT or more for ONROAD_REJOIN_HOLD_S, from its first
+scan after the loss, with no reading below and no gap (nothing heard, or no read at all) longer than RECENT_S. A network passed while
+driving does not; a phone hotspot riding along (the Tmap bridge reaches the comma over it) does, so it comes back half
+a minute after a blip, before the parked rest after repeated failures would let it. Parked (offroad), the usual rules
+apply.
 """
 from __future__ import annotations
 
@@ -40,8 +50,10 @@ from openpilot.system.ui.lib.networkmanager import (NM, NM_PATH, NM_IFACE, NM_DE
 WEAK_BELOW = 30          # NetworkManager signal (0-100): below this a saved network is not worth trying on cellular
 STRONG_AT = 45           # and from this, held STRONG_HOLD_S, it is again
 STRONG_HOLD_S = 10.0
+ONROAD_REJOIN_HOLD_S = 30.0   # onroad, after a lost connection: a network passed while driving does not hold STRONG_AT
 ABSENT_CLEAR_S = 30.0    # no saved network in sight this long: forget the weak one
 AP_FRESH_S = 60.0        # an access point missing from scans this long is ignored (weak ones skip some scans)
+RECENT_S = 15.0          # onroad rejoin: only readings this fresh (the UI scans every 5 s while not connected)
 FAIL_LIMIT = 3           # failed attempts ...
 FAIL_WINDOW_S = 300.0    # ... within this long ...
 FAIL_REST_S = 300.0      # ... rest autoconnect this long (cellular only), then try again
@@ -68,6 +80,7 @@ class WifiView:
   state: int                    # the Wi-Fi device's NMDeviceState
   saved_signal: int | None      # strongest freshly seen access point of a saved network (None: none in sight)
   events: tuple[int, ...] = ()  # new states from StateChanged signals since the last view, in order
+  recent: tuple[tuple[bytes, int, float], ...] = ()   # (SSID, strongest AP, its age s) of saved networks heard within RECENT_S
 
 
 class WeakWifiPolicy:
@@ -81,6 +94,12 @@ class WeakWifiPolicy:
     self._absent_since: float | None = None
     self._fails: list[float] = []
     self._rest_until: float | None = None
+    self._was_connected = False             # the last view showed Wi-Fi connected
+    self._last_state: int | None = None
+    self.onroad_lost = False                # a Wi-Fi connection was lost or an attempt failed during this drive
+    self._lost_at = 0.0
+    self._rejoin_since: dict[bytes, float] = {}   # since when each saved network has been heard at STRONG_AT, onroad
+    self._last_update: float | None = None
 
   def _track_signal(self, now: float, signal: int | None) -> None:
     if signal is None:
@@ -117,17 +136,58 @@ class WeakWifiPolicy:
           self._fails.clear()
           self._rest_until = now + FAIL_REST_S
 
-  def update(self, now: float, cellular: bool, view: WifiView) -> tuple[bool, str]:
+  def _lost(self, view: WifiView) -> bool:
+    """A connection ended or an attempt failed since the last view, also one that ended and came back in between."""
+    connected = self._was_connected
+    for state in view.events:
+      if state == DEV_FAILED or (connected and state != DEV_ACTIVATED):
+        return True
+      connected = state == DEV_ACTIVATED
+    if view.state == DEV_FAILED and self._last_state != DEV_FAILED:
+      return True                           # failed with its event missed (a reconnected bus, a restarted guard)
+    return connected and view.state != DEV_ACTIVATED
+
+  def _track_rejoin(self, now: float, recent: tuple[tuple[bytes, int, float], ...]) -> None:
+    heard = {ssid: (strength, now - age) for ssid, strength, age in recent}
+    for ssid in [ssid for ssid in self._rejoin_since if heard.get(ssid, (0, 0.))[0] < STRONG_AT]:
+      del self._rejoin_since[ssid]          # weaker, or not in a recent scan: that network starts over
+    for ssid, (strength, scanned_at) in heard.items():
+      if strength >= STRONG_AT and ssid not in self._rejoin_since and scanned_at >= self._lost_at:
+        self._rejoin_since[ssid] = scanned_at   # from its first scan after the loss, not a reading from before
+
+  def _rejoin_held(self, now: float) -> bool:
+    return any(now - since >= ONROAD_REJOIN_HOLD_S for since in self._rejoin_since.values())
+
+  def update(self, now: float, cellular: bool, view: WifiView, onroad: bool = False) -> tuple[bool, str]:
+    connected = view.state == DEV_ACTIVATED
+    if self._last_update is not None and now - self._last_update > RECENT_S:
+      self._rejoin_since.clear()            # nothing read for a while (NetworkManager unreadable): no steady signal seen
+    self._last_update = now
+    if not onroad:
+      self.onroad_lost = False              # parked: the drive's lost connection no longer counts
+      self._rejoin_since.clear()
+    elif self._lost(view):
+      self.onroad_lost = True               # dropped (or failed) while driving: the next try would be another flap,
+      self._lost_at = now                   # unless one network is heard strongly from its next scan on
+      self._rejoin_since.clear()
+    self._was_connected, self._last_state = connected, view.state
+    if onroad and self.onroad_lost:
+      self._track_rejoin(now, view.recent)
     self._track_events(now, view.events)    # what happened since the last view, then what the air shows now
     self._track_signal(now, view.saved_signal)
-    if view.state == DEV_ACTIVATED:
+    if connected:
       self._connected()
     if self._rest_until is not None and now >= self._rest_until:
       self._rest_until = None
     if not cellular:
       return self._decide(True, "no working cellular data: Wi-Fi is the only way online")
-    if view.state == DEV_ACTIVATED:
+    if connected:
       return self._decide(True, "connected")
+    if onroad and self.onroad_lost:
+      if self._rejoin_held(now):
+        return self._decide(True, "saved network heard steadily since the drop")
+      held = f"{STRONG_AT} for {ONROAD_REJOIN_HOLD_S:.0f} s"
+      return self._decide(False, f"Wi-Fi lost while driving: next try once a saved network holds {held} ({view.saved_signal})")
     if self._rest_until is not None:
       return self._decide(False, "resting after repeated failed attempts")
     if self.weak:
@@ -137,6 +197,15 @@ class WeakWifiPolicy:
   def _decide(self, allow: bool, reason: str) -> tuple[bool, str]:
     self.allow, self.reason = allow, reason
     return allow, reason
+
+
+def read_onroad(path: str = "/data/params/d/IsOnroad") -> bool:
+  """hardwared's IsOnroad, read straight from its file (no Params import in this thread); unreadable: parked."""
+  try:
+    with open(path, "rb") as f:
+      return f.read(1) == b"1"
+  except OSError:
+    return False
 
 
 def cellular_default_iface(route_file: str = "/proc/net/route") -> str | None:
@@ -322,6 +391,7 @@ class NMWifi:
       return WifiView(state, None, self._take_events())   # connected: left alone, no need to read the air
     saved = self.saved_ssids(now)
     best = None
+    recent: dict[bytes, tuple[int, float]] = {}
     boot = self._boottime()
     aps = [str(ap) for ap in self._get(dev, NM_WIRELESS_IFACE, 'AccessPoints')]
     self._ap_ssid = {ap: self._ap_ssid[ap] for ap in aps if ap in self._ap_ssid}
@@ -336,11 +406,15 @@ class NMWifi:
           continue                          # not in a recent scan: its strength is stale
         strength = int(self._get(ap, NM_ACCESS_POINT_IFACE, 'Strength'))
         best = strength if best is None else max(best, strength)
+        if boot - seen <= RECENT_S:
+          ssid = self._ap_ssid[ap]
+          if ssid not in recent or strength > recent[ssid][0]:
+            recent[ssid] = (strength, float(boot - seen))
       except Exception as e:
         if self._gone(e):
           continue
         raise                               # a timeout or a refusal is not "out of sight"
-    return WifiView(state, best, self._take_events())
+    return WifiView(state, best, self._take_events(), tuple((ssid, *reading) for ssid, reading in recent.items()))
 
   def autoconnect(self) -> bool:
     value = self._get(self.device(), NM_DEVICE_IFACE, 'Autoconnect')
@@ -358,9 +432,11 @@ class WeakWifiGuard:
   """One step every PERIOD_S. Keeps, apart from any D-Bus connection, whether autoconnect may be off, so an error, a
   lost reply, a reconnect or a restart never forgets to turn it back on."""
 
-  def __init__(self, nm_factory=NMWifi, cellular=None, clock=time.monotonic, end_event: threading.Event | None = None):
+  def __init__(self, nm_factory=NMWifi, cellular=None, clock=time.monotonic, end_event: threading.Event | None = None,
+               onroad=None):
     self._nm_factory, self._clock = nm_factory, clock
     self._cellular = cellular or CellularLink().ok
+    self._onroad = onroad or read_onroad
     self._end_event = end_event
     self._restoring = False
     self.policy = WeakWifiPolicy()
@@ -430,7 +506,7 @@ class WeakWifiGuard:
       self._drop("reading NetworkManager")
       return                                # with cellular: keep what is set; without: the restore above ran
     self._wifi_connected = view.state == DEV_ACTIVATED
-    allow, reason = self.policy.update(now, cellular, view)
+    allow, reason = self.policy.update(now, cellular, view, self._onroad())
     self._try_apply(allow, reason, view, deadline)
 
   def stop(self, budget_s: float = STOP_BUDGET_S) -> None:

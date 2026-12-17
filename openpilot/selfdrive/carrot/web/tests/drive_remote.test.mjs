@@ -14,6 +14,12 @@ function load() {
   return (...args) => JSON.parse(JSON.stringify(describe(...args)));   // plain objects: the script runs in another realm
 }
 
+function helpers() {
+  const window = {};
+  vm.runInContext(source, vm.createContext({ window, document: { getElementById: () => null } }));
+  return window.CarrotDriveRemote;
+}
+
 const snap = (hud = {}, overlay = {}, extra = {}) => ({ timestampMs: 1, connectionState: "connected", hudState: hud,
                                                         overlayState: overlay, ...extra });
 
@@ -31,17 +37,35 @@ test("the remote button opens the window that holds every car-control button", (
 
 test("speed, gear and what openpilot controls", () => {
   const describe = load();
+  const fresh = { dataMs: 100, sdMs: 100 };
   const d = describe(snap({ carState: { vEgo: 20, vEgoCluster: 20.5, gearShifter: "drive" },
                             selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 90 } },
-                          { carControl: { latActive: true, longActive: true } }));
+                          { carControl: { latActive: true, longActive: true } }), null, fresh);
   assert.equal(d.speed, "74");
   assert.equal(d.gear, "D");
   assert.deepEqual(d.op, ["Steering + speed", "on"]);
   assert.equal(d.set, "90 km/h");
-  assert.deepEqual(describe(snap({ carState: { vEgo: 0, gearShifter: "park" }, selfdriveState: { enabled: false } })).op, ["Off", "off"]);
+  assert.deepEqual(describe(snap({ carState: { vEgo: 0, gearShifter: "park" }, selfdriveState: { enabled: false } }), null, fresh).op,
+                   ["Off", "off"]);
   assert.equal(describe(snap({ carState: { vEgo: 0, gearShifter: "reverse" } })).gear, "R");
-  assert.equal(describe(snap({ carState: { vEgo: 3 }, selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } })).set, "-");
-  assert.equal(describe(snap({ carState: {}, selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 255 } })).set, "-");
+  assert.equal(describe(snap({ carState: { vEgo: 3 }, selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } }), null, fresh).set, "-");
+  assert.equal(describe(snap({ carState: {}, selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 255 } }), null, fresh).set, "-");
+});
+
+test("the window shows Off only when a set-speed tap would be refused too", () => {
+  // Codex review 2026-12-16 round 2 P2-1: an old selfdriveState, or only the compact stream's controlsState.enabled
+  const describe = load();
+  const offOld = describe(snap({ carState: { vEgo: 20 }, selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } }),
+                          null, { dataMs: 10, sdMs: 4200 });
+  assert.deepEqual(offOld.op, ["-", ""]);
+  assert.equal(offOld.cruiseState, "");
+  const ctlOnly = describe(snap({ carState: { vEgo: 20 }, controlsState: { enabled: false, vCruiseCluster: 90 } }),
+                           null, { dataMs: 10, sdMs: 10 });
+  assert.deepEqual(ctlOnly.op, ["-", ""]);
+  assert.equal(ctlOnly.cruiseState, "");
+  const onOld = describe(snap({ carState: { vEgo: 20 }, selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 90 } }),
+                         null, { dataMs: 10, sdMs: 4200 });
+  assert.deepEqual([onOld.op, onOld.set, onOld.cruiseSet], [["-", ""], "-", "-"]);
 });
 
 test("the lane-change phase and side", () => {
@@ -155,4 +179,54 @@ test("the window holds a drive-data lease only while it is open and showing", ()
   assert.equal(p.leases[2].released, true);
   p.node("driveRemoteClose").click();
   assert.equal(p.leases.length, 3);
+});
+
+test("the cruise set-speed buttons sit in the remote window, first, around the set speed", () => {
+  const panel = html.slice(html.indexOf('id="driveRemote"'), html.indexOf("</section>", html.indexOf('id="driveRemote"')));
+  const at = (needle) => panel.indexOf(needle);
+  assert.ok(at('id="driveRemoteCruise"') > 0 && at('id="driveRemoteCruise"') < at('id="btnObdLaneLeft"'));
+  assert.ok(at('id="btnCruiseDown"') < at('id="driveRemoteCruiseSet"') && at('id="driveRemoteCruiseSet"') < at('id="btnCruiseUp"'));
+  assert.match(panel, /id="btnCruiseDown"[^>]*data-dir="down"/);
+  assert.match(panel, /id="btnCruiseUp"[^>]*data-dir="up"/);
+  assert.doesNotMatch(panel, /id="btnCruise(Down|Up)"[^>]*\shidden/);   // always there, no setting
+});
+
+test("the set-speed buttons' state and the set speed between them", () => {
+  const describe = load();
+  const fresh = { dataMs: 100, sdMs: 100 };
+  const engaged = snap({ selfdriveState: { enabled: true }, controlsState: { vCruiseCluster: 87.6 } });
+  assert.equal(describe(engaged, null, fresh).cruiseState, "on");
+  assert.equal(describe(engaged, null, fresh).cruiseSet, "88");
+  const off = describe(snap({ selfdriveState: { enabled: false }, controlsState: { vCruiseCluster: 90 } }), null, fresh);
+  assert.equal(off.cruiseState, "off");
+  assert.equal(off.cruiseSet, "-");
+  assert.equal(describe(snap({ carState: { vEgo: 3 } }), null, fresh).cruiseState, "");   // not known: a tap still goes
+  assert.equal(describe(engaged, null, { dataMs: 100, sdMs: 4000 }).cruiseState, "");    // selfdriveState itself is old
+  assert.equal(describe(engaged, null, { dataMs: 100 }).cruiseState, "");                // its age unknown
+  const stale = describe(engaged, null, { dataMs: 4000, sdMs: 100 });                    // updates stopped
+  assert.equal(stale.cruiseState, "");
+  assert.equal(stale.cruiseSet, "-");
+  assert.equal(describe(null).cruiseState, "");
+});
+
+test("engagement is judged on selfdriveState and its own receipt time only", () => {
+  const { engagedState, serviceAge } = helpers();
+  const on = snap({ selfdriveState: { enabled: true } });
+  assert.equal(engagedState(on, 100), "on");
+  assert.equal(engagedState(snap({ selfdriveState: { enabled: false } }), 100), "off");
+  assert.equal(engagedState(on, 3001), "");                    // older than the stale limit
+  assert.equal(engagedState(on, null), "");
+  assert.equal(engagedState(snap({ controlsState: { enabled: false } }), 100), "");   // compact placeholder: ignored
+  assert.equal(engagedState(snap({ selfdriveState: {} }), 100), "");
+  // its own receipt first; else the live runtime poll that carries it; nothing on an unknown clock
+  assert.equal(serviceAge({ receivedAtMonotonic: { selfdriveState: 900, liveRuntime: 990, carState: 999 } }, 1000,
+                          "selfdriveState"), 100);
+  assert.equal(serviceAge({ receivedAtMonotonic: { liveRuntime: 990, carState: 999 } }, 1000, "selfdriveState"), 10);
+  assert.equal(serviceAge({ receivedAtMonotonic: { carState: 999 } }, 1000, "selfdriveState"), null);
+  assert.equal(serviceAge({ receivedAtMonotonic: { selfdriveState: 900 } }, null, "selfdriveState"), null);
+});
+
+test("the remote window shows the unit of its set speed", () => {
+  const panel = html.slice(html.indexOf('id="driveRemoteCruise"'), html.indexOf('id="btnCruiseUp"'));
+  assert.match(panel, /<output id="driveRemoteCruiseSet"[^>]*>-<\/output><small>km\/h<\/small>/);
 });

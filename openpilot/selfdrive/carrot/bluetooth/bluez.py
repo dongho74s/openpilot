@@ -299,6 +299,7 @@ class Bluez:
       if DEVICE in interfaces:
         props = properties(interfaces[DEVICE])
         devices.append({'address': props.get('Address'), 'name': props.get('Name', props.get('Alias', '')), 'phone': is_phone(props),
+                        'classic': 'Class' in props,   # a Class of Device: heard over classic Bluetooth (BR/EDR)
                         'paired': props.get('Paired', False), 'connected': props.get('Connected', False),
                         # Bonded (BlueZ 5.62+) is whether the link key is kept; older BlueZ only reports Paired.
                         'bonded': props.get('Bonded', props.get('Paired', False)), 'icon': props.get('Icon', ''),

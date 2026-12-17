@@ -104,3 +104,18 @@ The inset appears while engaged or with Always On DM enabled, and hides during d
 Warnings progress from a silent visual notice to the first audible warning and then the final audible warning. **The first sound has a 70% minimum gain; the final sound always uses 100%.** General/engagement volume settings and ambient-noise attenuation cannot reduce these levels.
 
 This sound policy applies to modes 0 and 1 with camera or interaction monitoring. Navigation and other events sharing the same sound assets retain their existing volume; percentages describe software output gain, not measured speaker sound pressure.
+
+## Hands off and close to a lane line at low speed (no setting)
+
+Each car has a minimum speed for openpilot steering (the Traverse: 10 km/h actual, about 10.5 km/h on the cluster). Below it openpilot does not steer, even while engaged. On the Traverse the actual torque also takes about 0.45 s on average (0.1 to 0.8 s) to reach 80% of openpilot's command once steering turns on, so when pulling away steering can seem absent up to about 12 km/h on the cluster (measured over 50 starts in the drive logs, 2026-12-16).
+
+Then, when all of these hold, a `핸들을 잡으세요 / 저속 조향 꺼짐, 차선에 가까워요` ("Take the wheel / low speed, no steering, close to the line") warning shows with a warning sound:
+
+- openpilot would steer (engaged, or Always Lateral on) but steering is off for the low speed, or turned on less than 1 s ago
+- moving forward in a drive gear above 3 km/h and below 3.6 km/h over the minimum steering speed
+- no force on the wheel for 1 s or more (1 Nm of wheel torque on the Traverse), no turn signal within 5 s, no lane change under way. Right after openpilot starts or restarts these times count from then.
+- a lane line the model sees comes within 1.15 m of the car's centre for 0.3 s or more (on the Traverse the body is then about 15 cm from the line's centre and 8 cm from its inner edge). A model sample older than 0.15 s is not used.
+
+Turning the wheel, openpilot steering for 1 s again, or disengaging (or Always Lateral turning off) ends it at once; otherwise it stays at least 1.5 s from when it started (the sound may finish its current loop, about 0.4 s). So that a narrow street where the car keeps close to one line does not sound over and over, that side sounds again only once its line has been seen more than 20 cm further away, or has not been seen for over 3 s, and 5 s after the last warning ended. A line missed for a moment does not count. It only warns: steering and braking are unchanged.
+
+Replaying 40 Traverse drives from 12/11 to 12/16 with these conditions gives 4 warnings (6 to 11 km/h, 0.8 to 1.6 s each). At the stock lane-departure distance (1.08 m) it never sounded.

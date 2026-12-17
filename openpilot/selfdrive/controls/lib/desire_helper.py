@@ -405,9 +405,10 @@ class DesireHelper:
 
   @staticmethod
   def _web_line_ok(carstate, stock_sample_fresh, blinker_state):
-    """The line to cross is known to be dashed: the car's camera (Traverse stockLaneMarkings, fresh) where it has one,
-    else the lane-line type (mod 0 or 5, as LaneLineCheck reads it). The FSM alone does not check lines with
-    LaneLineCheck 0, and the web button must never take the car over a solid line."""
+    """The line to cross is not known to be solid: the car's camera (Traverse stockLaneMarkings, fresh) where it has
+    one, else the lane-line type (mod 0 or 5, as LaneLineCheck reads it). The FSM alone does not check lines with
+    LaneLineCheck 0. A car that reports no line type (every GM but the Traverse: leftLaneLine/rightLaneLine are never set
+    and read 0) changes lanes over any line: the owner's choice on 2026-12-16, when the OBD buttons opened to every GM."""
     i = 0 if blinker_state == BLINKER_LEFT else 1
     codes = stock_lane_codes(carstate)
     if codes is not None:

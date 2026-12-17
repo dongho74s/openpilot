@@ -189,6 +189,7 @@ class LocalWarpRuntime(GenericModelRuntime):
       self.raw[:] = 0
 
   def run(self):
+    self._begin_run()
     progress = getattr(self, 'progress', lambda stage: None)
     started, cpu_started = time.monotonic(), time.thread_time()
     progress('local_prepare')

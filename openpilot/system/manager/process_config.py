@@ -179,12 +179,12 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
 
 def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # Runs onroad on a Traverse while a setting is on (and ObdControl, the master switch, is on), and afterwards until
+  # Runs onroad on a GM car while a setting is on (and ObdControl, the master switch, is on), and afterwards until
   # the lamps it drove are confirmed handed back.
-  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TRAVERSE, TURN_PATH, _param_bool, control_on
-  traverse = started and getattr(CP, "carFingerprint", "") == TRAVERSE
+  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TURN_PATH, _param_bool, control_on, is_gm
+  gm = started and is_gm(getattr(CP, "carFingerprint", ""))
   # (_param_bool: a key newer than the Params build reads as off instead of failing manager's check)
-  wanted = traverse and control_on(params) and (any(_param_bool(params, k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
+  wanted = gm and control_on(params) and (any(_param_bool(params, k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
                                                           "ObdHighBeamButton", "ObdLightShow", "ObdReverseLamp",
                                                           "ObdHighBeamLamp", "ObdReverseButton", "ObdTurnButtons")) or
                          params.get_int("ObdLampTest") > 0)
@@ -360,7 +360,10 @@ procs = [
   PythonProcess("carrot_bluetooth", "openpilot.selfdrive.carrot.bluetooth.daemon", always_run, enabled=TICI, restart_if_crash=True),
   PythonProcess("obd_control", "openpilot.selfdrive.carrot.obd_control", obd_control, enabled=TICI, restart_if_crash=True, spawn=True),
   PythonProcess("cweb_push", "openpilot.selfdrive.carrot.cweb_push", always_run, enabled=not PC),
-  PythonProcess("carrot_cluster", "openpilot.selfdrive.carrot.cluster_autorun", enable_cluster_hud, restart_if_crash=True),
+  # ClusterHud can be turned on from Carrot Web in the middle of a drive: forking the running manager then can hang
+  # in the kernel and stop it for good (2026-12-16, comma-7dfede6f), so this starts like the other mid-drive daemons.
+  PythonProcess("carrot_cluster", "openpilot.selfdrive.carrot.cluster_autorun", enable_cluster_hud, restart_if_crash=True,
+                spawn=True),
 
   #Xiaoge data broadcaster (conditional on ShareData param)
   # Starts after onroad readiness, when manager already has live IPC mappings.
