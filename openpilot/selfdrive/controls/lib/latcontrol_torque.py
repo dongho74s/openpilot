@@ -63,11 +63,13 @@ LOW_SPEED_ERROR_BLEND_V = [0.3, 1.0]
 # torque rate (12/17) raised the wobble 40-50% in two fast scenes, and half blend cut the wobble beyond the request
 # 0.30 -> 0.12, 0.09 -> 0.06 and 0.26 -> 0.17 m/s^2, lower in 23 of 24 runs with other plants, in mirrored scenes
 # and in a 69 km/h left curve. It also slows the return from a drift: with the model steering back to its path
-# (pure-pursuit approximation) the offset from the logged path grew up to 6 cm in the fitted scenes and 7 cm with
-# other plants (outward it fell on average); a 1.5x Ki or keeping the slow part of the blend in full did not do
-# better overall. The 43-44 km/h ramps, whose bigger unwinds follow the model's own request, stay stock: hence the
-# speed gate. Replay only, not confirmed on the road. Other cars are unchanged; on the Traverse the computation below
-# 1 m/s^2 of desired lateral accel or 45 km/h is the stock one, but an integrator built up in a curve carries over.
+# (pure-pursuit approximation) the largest stray from the logged path grew by up to 4 cm inward in the fitted scenes,
+# 6 cm outward in the left curve and 7-8 cm with other plants, while outward strays fell 3-5 cm on average. A 1.5x Ki
+# or keeping the slow part of the blend in full was better on some measures and worse on others. The 43-44 km/h
+# ramps, whose bigger unwinds follow the model's own request, stay nearly stock (their extra inward drift went from
+# +5.5 to +0.4 cm; they pass 45 km/h at times): hence the speed gate. Replay only, not confirmed on the road. Other
+# cars are unchanged; on the Traverse the computation below 1 m/s^2 of desired lateral accel or 45 km/h is the stock
+# one, but an integrator built up in a curve carries over.
 NNFF_ERROR_BLEND_SCALE_CARS = {"CHEVROLET_TRAVERSE": 0.5}
 NNFF_ERROR_BLEND_SCALE_BP = [45. / 3.6, 55. / 3.6]  # m/s: stock weight below, the car's scale above
 
