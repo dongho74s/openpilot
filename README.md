@@ -17,10 +17,10 @@
 초기화한 기기의 설치 주소 입력 화면에 다음 주소를 넣습니다.
 
 ```text
-i.hyuklee.workers.dev/WIP-FR
+i.hyuklee.cc
 ```
 
-다른 브랜치는 `i.hyuklee.workers.dev/브랜치이름`입니다. comma 공식 설치기(installer.comma.ai)를 쓰고 저장소만 이 포크로 바꿔 줍니다.
+이 주소만 넣으면 WIP-FR이 설치됩니다. 다른 브랜치는 `i.hyuklee.cc/브랜치이름`입니다. comma 공식 설치기(installer.comma.ai)를 쓰고 저장소만 이 포크로 바꿔 줍니다. 예전 주소 `i.hyuklee.workers.dev/WIP-FR`도 그대로 쓸 수 있습니다.
 
 설치한 뒤에는 당근웹 **도구 › 업데이트**에서 받을 업데이트마다 무엇이 바뀌는지 한국어 설명을 볼 수 있습니다.
 
