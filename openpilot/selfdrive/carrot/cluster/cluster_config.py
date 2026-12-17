@@ -76,22 +76,33 @@ CLUSTER_WIDE_CAMERA_ZOOM_MAX = 1.55
 CLUSTER_PANEL_LAYOUT_DRIVING_LEFT = 0
 CLUSTER_PANEL_LAYOUT_DRIVING_RIGHT = 1
 CLUSTER_PANEL_LAYOUT_PARAM = "ClusterHudPanelLayout"
-CLUSTER_SCREEN_MODE_FULLSCREEN_3D = -1
+# Selectable display modes (2026-12-17): only 0, 4, 8, 10 remain. The retired
+# values (-1, 1, 2, 3, 5, 6, 7, 9) are kept below solely as internal renderer
+# states -- mode 0 still auto-shows the trip report / navigation panel -- and
+# normalize_cluster_screen_mode maps any stored retired value back to 0, so
+# they can no longer be selected.
 CLUSTER_SCREEN_MODE_DEFAULT = 0
+CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT = 4
+CLUSTER_SCREEN_MODE_LAYOUT2_MAP = 8  # 3-panel + nav map
+CLUSTER_SCREEN_MODE_LAYOUT3 = 10  # Hyuk's Navdy-style layout 3 (cluster_layout3.py): speed left, road scene centre, music right
+CLUSTER_SCREEN_MODES = (
+    CLUSTER_SCREEN_MODE_DEFAULT,
+    CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
+    CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
+    CLUSTER_SCREEN_MODE_LAYOUT3,
+)
+# Retired selectable modes, internal renderer states only (not selectable).
+CLUSTER_SCREEN_MODE_FULLSCREEN_3D = -1
 CLUSTER_SCREEN_MODE_DEBUG = 1
 CLUSTER_SCREEN_MODE_DEBUG_SYSTEM = 2
 CLUSTER_SCREEN_MODE_DEBUG_GRAPH = 3
-CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT = 4
 CLUSTER_SCREEN_MODE_TRIP_REPORT = 5
 CLUSTER_SCREEN_MODE_NAVI = 6
 CLUSTER_SCREEN_MODE_NAV_MODEL = 7
-CLUSTER_SCREEN_MODE_LAYOUT2_MAP = 8  # 3-panel + nav map
-CLUSTER_SCREEN_MODE_LAYOUT2 = 9  # 3-panel without the nav map (the old display mode 2)
-CLUSTER_SCREEN_MODE_LAYOUT3 = 10  # Hyuk's Navdy-style layout 3 (cluster_layout3.py): speed left, road scene centre, music right
+CLUSTER_SCREEN_MODE_LAYOUT2 = 9  # retired: 3-panel without the nav map
 CLUSTER_SCREEN_MODE_PARAM = "ClusterHudDisplayMode"
-# Display mode is the only layout selector; its values are the former screen-mode
-# values (-1..10, 10 = layout 3). The 3-panel screens (8, 9) draw the
-# cluster_layout2.py rendering; every other mode draws the current layout.
+# Display mode is the only layout selector. Mode 8 draws the cluster_layout2.py
+# 3-panel rendering; modes 0 and 4 draw the current layout.
 CLUSTER_LEGACY_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
 CLUSTER_DISPLAY_UNIFIED_PARAM = "ClusterHudDisplayUnified"
 CLUSTER_LAYOUT_CURRENT = 1
@@ -155,10 +166,8 @@ def normalize_legacy_display_mode(value: object) -> int:
 
 
 def cluster_screen_layout(screen_mode: object) -> int:
-    """The layout a screen mode draws: 9 the 3-panel, 8 the 3-panel with map, everything else current."""
+    """The layout a screen mode draws: 8 the 3-panel with map, 10 layout 3, else current."""
     mode = normalize_cluster_screen_mode(screen_mode)
-    if mode == CLUSTER_SCREEN_MODE_LAYOUT2:
-        return CLUSTER_LAYOUT_3PANEL
     if mode == CLUSTER_SCREEN_MODE_LAYOUT2_MAP:
         return CLUSTER_LAYOUT_3PANEL_MAP
     if mode == CLUSTER_SCREEN_MODE_LAYOUT3:
@@ -181,18 +190,11 @@ def migrate_legacy_display_mode(screen_mode: object, display_mode: object) -> tu
         return screen, False, False
     if display == CLUSTER_LEGACY_DISPLAY_MODE_OFF:
         return screen, True, True
-    debug_screens = (
-        CLUSTER_SCREEN_MODE_DEBUG,
-        CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
-        CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
-        CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
-    )
-    if display == CLUSTER_LEGACY_DISPLAY_MODE_3PANEL:
-        if screen in debug_screens or screen == CLUSTER_SCREEN_MODE_LAYOUT2_MAP:
-            return screen, False, True
-        return CLUSTER_SCREEN_MODE_LAYOUT2, False, True
-    if display == CLUSTER_LEGACY_DISPLAY_MODE_3PANEL_MAP:
-        if screen in debug_screens:
+    # Only mode 4 (debug graph right) survives of the old debug screens, and
+    # the map-less 3-panel (old 9) is retired: both legacy 3-panel values now
+    # land on the kept 3-panel + nav map (8).
+    if display in (CLUSTER_LEGACY_DISPLAY_MODE_3PANEL, CLUSTER_LEGACY_DISPLAY_MODE_3PANEL_MAP):
+        if screen in (CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT, CLUSTER_SCREEN_MODE_LAYOUT2_MAP):
             return screen, False, True
         return CLUSTER_SCREEN_MODE_LAYOUT2_MAP, False, True
     # 4-6 were empty shells drawing the current layout; just consume the value.
@@ -200,7 +202,7 @@ def migrate_legacy_display_mode(screen_mode: object, display_mode: object) -> tu
 
 
 def apply_display_mode_unification(params) -> bool:
-    """One-time migration into the unified ClusterHudDisplayMode (-1..10).
+    """One-time migration into the unified ClusterHudDisplayMode (0, 4, 8, 10).
 
     The current screen mode is the truth on devices that already ran the
     screen-mode selector; a pre-unification display value (0 off, 2/3 3-panel,
@@ -507,43 +509,23 @@ def normalize_cluster_brightness_percent(value: object) -> int:
 
 
 def normalize_cluster_screen_mode(value: object) -> int:
+    """A selectable display mode (0, 4, 8, 10); anything else falls back to 0.
+
+    Retired stored values (-1, 1, 2, 3, 5, 6, 7, 9) therefore land on the
+    default screen instead of resurrecting a deleted layout.
+    """
     if isinstance(value, str):
         normalized = value.strip().lower()
         aliases = {
-            "3d-fullscreen": CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
-            "3d_fullscreen": CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
-            "fullscreen-3d": CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
-            "fullscreen_3d": CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
             "default": CLUSTER_SCREEN_MODE_DEFAULT,
-            "debug": CLUSTER_SCREEN_MODE_DEBUG,
-            "system": CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
-            "debug-system": CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
-            "debug_system": CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
-            "graph": CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
-            "graph-full": CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
-            "graph_full": CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
             "graph-right": CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
             "graph_right": CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
-            "debug-graph": CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
-            "debug_graph": CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
             "debug-graph-right": CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
             "debug_graph_right": CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
-            "trip-report": CLUSTER_SCREEN_MODE_TRIP_REPORT,
-            "trip_report": CLUSTER_SCREEN_MODE_TRIP_REPORT,
-            "report": CLUSTER_SCREEN_MODE_TRIP_REPORT,
-            "driving-report": CLUSTER_SCREEN_MODE_TRIP_REPORT,
-            "driving_report": CLUSTER_SCREEN_MODE_TRIP_REPORT,
-            "navi": CLUSTER_SCREEN_MODE_NAVI,
-            "navigation": CLUSTER_SCREEN_MODE_NAVI,
-            "nav-model": CLUSTER_SCREEN_MODE_NAV_MODEL,
             "layout2-map": CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
             "layout2_map": CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
             "layout-2-map": CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
             "layout_2_map": CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
-            "layout2": CLUSTER_SCREEN_MODE_LAYOUT2,
-            "3panel": CLUSTER_SCREEN_MODE_LAYOUT2,
-            "3-panel": CLUSTER_SCREEN_MODE_LAYOUT2,
-            "3_panel": CLUSTER_SCREEN_MODE_LAYOUT2,
             "layout3": CLUSTER_SCREEN_MODE_LAYOUT3,
             "layout-3": CLUSTER_SCREEN_MODE_LAYOUT3,
             "layout_3": CLUSTER_SCREEN_MODE_LAYOUT3,
@@ -555,26 +537,13 @@ def normalize_cluster_screen_mode(value: object) -> int:
             value = int(normalized)
         except ValueError:
             return CLUSTER_SCREEN_MODE_DEFAULT
+    if isinstance(value, bool):
+        return CLUSTER_SCREEN_MODE_DEFAULT
     try:
         mode = int(value)
     except (TypeError, ValueError):
         return CLUSTER_SCREEN_MODE_DEFAULT
-    if mode in (
-        CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
-        CLUSTER_SCREEN_MODE_DEFAULT,
-        CLUSTER_SCREEN_MODE_DEBUG,
-        CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
-        CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
-        CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
-        CLUSTER_SCREEN_MODE_TRIP_REPORT,
-        CLUSTER_SCREEN_MODE_NAVI,
-        CLUSTER_SCREEN_MODE_NAV_MODEL,
-        CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
-        CLUSTER_SCREEN_MODE_LAYOUT2,
-        CLUSTER_SCREEN_MODE_LAYOUT3,
-    ):
-        return mode
-    return CLUSTER_SCREEN_MODE_DEFAULT
+    return mode if mode in CLUSTER_SCREEN_MODES else CLUSTER_SCREEN_MODE_DEFAULT
 
 
 def normalize_cluster_radar_info_mode(value: object) -> int:

@@ -563,12 +563,13 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
     "Info left / driving right",
   ]
   screen_mode = by_name["ClusterHudDisplayMode"]
-  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (-1, 10, 0)
-  assert screen_mode["descr"].startswith("-1: 3D 전체화면\n0: 기본(내비/주행 리포트)")
-  assert screen_mode["edescr"].startswith("-1: 3D fullscreen\n0: Default (navigation/driving report)")
-  assert screen_mode["cdescr"].startswith("-1: 3D全屏\n0: 默认(导航/驾驶报告)")
+  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (0, 10, 0)
+  assert screen_mode["values"] == [0, 4, 8, 10]
+  assert screen_mode["descr"].startswith("0: 기본(내비/주행 리포트)\n4: 디버그(그래프2)")
+  assert screen_mode["edescr"].startswith("0: Default (navigation/driving report)\n4: Debug (graph2)")
+  assert screen_mode["cdescr"].startswith("0: 默认(导航/驾驶报告)\n4: 调试(图表2)")
   assert "8: 3단+네비지도" in screen_mode["descr"] and "8: 3-panel + nav map" in screen_mode["edescr"]
-  assert "9: 3단(지도 없음)" in screen_mode["descr"] and "9: 3-panel (no map)" in screen_mode["edescr"]
+  assert "9:" not in screen_mode["descr"] and "9:" not in screen_mode["edescr"]
   assert "10: 레이아웃3" in screen_mode["descr"] and "10: Layout 3" in screen_mode["edescr"]
 
   display = next(category for category in settings["menu"] if category["id"] == "DISPLAY")
@@ -601,7 +602,8 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "0"}}' in params_keys
   assert "ClusterHudScreenMode" not in by_name  # unified into the display mode
   display_mode = by_name["ClusterHudDisplayMode"]
-  assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (-1, 10, 0, "select")
+  assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (0, 10, 0, "select")
+  assert display_mode["values"] == [0, 4, 8, 10]
   preview = by_name["ClusterScreenPreview"]
   assert (preview["min"], preview["max"], preview["default"], preview["control"]) == (0, 3, 0, "select")
   assert preview["options"]["ko"] == ["끄기", "환영", "주행 요약", "주차"]
@@ -716,12 +718,17 @@ def test_control_overrides_land_on_parameters_that_need_them(params):
 
 
 def test_declared_options_cover_every_value_in_range(params):
-  """Labels are indexed from `min`, so a short list silently blanks a choice."""
+  """Labels are indexed from `min` (or from the sparse `values` list when one
+  is declared), so a short list silently blanks a choice."""
   declared = {p["name"]: p for p in params if "options" in p}
   assert declared
 
   for name, p in declared.items():
-    span = p["max"] - p["min"] + 1
+    if "values" in p:
+      assert p["values"] and len(set(p["values"])) == len(p["values"]), f"{name}: duplicate values"
+      assert all(p["min"] <= v <= p["max"] for v in p["values"]), f"{name}: value outside min/max"
+      assert p["default"] in p["values"], f"{name}: default not in values"
+    span = len(p["values"]) if "values" in p else p["max"] - p["min"] + 1
     for language, labels in p["options"].items():
       assert language in {"ko", "en", "zh"}, f"{name}: unexpected language {language}"
       assert isinstance(labels, list), f"{name}.{language} must be a list"

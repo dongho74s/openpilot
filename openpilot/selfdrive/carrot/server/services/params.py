@@ -104,6 +104,20 @@ def infer_type_from_setting(p: Optional[Dict[str, Any]]) -> str:
 def clamp_numeric(value: float, p: Optional[Dict[str, Any]]) -> float:
   if not p:
     return value
+  values = p.get("values")
+  if isinstance(values, list) and values:
+    # Sparse choice list (e.g. display modes 0/4/8/10): a retired or otherwise
+    # unlisted value falls back to the declared default instead of being kept.
+    try:
+      allowed = [float(v) for v in values]
+    except (TypeError, ValueError):
+      allowed = []
+    if allowed and float(value) not in allowed:
+      try:
+        return float(p.get("default", allowed[0]))
+      except (TypeError, ValueError):
+        return allowed[0]
+    return value
   mn = p.get("min")
   mx = p.get("max")
   try:

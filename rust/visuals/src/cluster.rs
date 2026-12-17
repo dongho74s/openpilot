@@ -44,14 +44,20 @@ fn lateral(line: &[Point], x: f64) -> Option<f64> {
     if x <= start {
         return Some(first);
     }
-    for w in line.windows(2) {
-        let [(a, y), (b, z)] = [w[0], w[1]];
-        if b >= x {
-            let t = if b - a <= 1e-6 { 0. } else { (x - a) / (b - a) };
-            return Some(y + (z - y) * t);
-        }
+    // First point at or past x; interpolate the window ending there.
+    // Same result as scanning windows in order, without the linear walk
+    // on every sample of every ribbon.
+    let idx = line.partition_point(|p| p.0 < x);
+    if idx == 0 {
+        return Some(first);
     }
-    line.last().map(|p| p.1)
+    if idx >= line.len() {
+        return line.last().map(|p| p.1);
+    }
+    let (a, y) = line[idx - 1];
+    let (b, z) = line[idx];
+    let t = if b - a <= 1e-6 { 0. } else { (x - a) / (b - a) };
+    Some(y + (z - y) * t)
 }
 
 fn samples(start: f64, end: f64, dashed: bool) -> Vec<f64> {
@@ -68,12 +74,42 @@ fn samples(start: f64, end: f64, dashed: bool) -> Vec<f64> {
     fs
 }
 
+/// The full road sample grid is constant; compute it once instead of
+/// rebuilding the same Vec in road_surface and road_lines every frame.
+fn full_samples() -> &'static [f64] {
+    static FULL: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+    FULL.get_or_init(|| samples(NEAR, FAR, false))
+}
+
+/// The path ribbon sample grid is constant too.
+fn path_samples() -> &'static [f64] {
+    static PATH: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let mut fs = Vec::with_capacity(96);
+        let mut f = 1.5;
+        while f <= 70. + 1e-6 {
+            fs.push(f);
+            f += 0.3_f64.max(f * 0.04);
+        }
+        fs
+    })
+}
+
 #[derive(Default)]
 #[pyclass(frozen)]
 struct Mesh {
     vertices: Vec<Vertex>,
     // (reservation, end): preserve rlgl's original per-strip batch limits.
     strips: Vec<(i32, usize)>,
+}
+
+impl Mesh {
+    fn with_capacity(vertices: usize, strips: usize) -> Self {
+        Mesh {
+            vertices: Vec::with_capacity(vertices),
+            strips: Vec::with_capacity(strips),
+        }
+    }
 }
 
 impl Mesh {
@@ -134,8 +170,9 @@ impl Mesh {
 
 #[pyfunction]
 fn road_surface(left: Line, right: Line, center: Line, color: Color) -> Mesh {
-    let rows: Vec<_> = samples(NEAR, FAR, false)
-        .into_iter()
+    let rows: Vec<_> = full_samples()
+        .iter()
+        .copied()
         .map(|f| {
             let x = f.max(0.);
             let (l, r) = match (lateral(&left, x), lateral(&right, x)) {
@@ -159,7 +196,7 @@ fn road_surface(left: Line, right: Line, center: Line, color: Color) -> Mesh {
             .map(|v| vertex((v.max(first).min(last), y), color, alpha))
         })
         .collect();
-    let mut mesh = Mesh::default();
+    let mut mesh = Mesh::with_capacity(rows.len() * 30, 5);
     for i in 0..5 {
         if rows.iter().any(|row| row[i + 1].x - row[i].x > 0.01) {
             mesh.strip(rows.iter().map(|row| [row[i], row[i + 1]]));
@@ -178,8 +215,9 @@ fn road_lines(
     lane_color: Color,
     accent: Color,
 ) -> Mesh {
-    let mut mesh = Mesh::default();
-    let full = samples(NEAR, FAR, false);
+    let full = full_samples();
+    let ribbons = lanes.len() + edges.len() + 1;
+    let mut mesh = Mesh::with_capacity(ribbons * full.len() * 6, ribbons * 9);
     let phase = travel.rem_euclid(12.);
     let mut dashes = Vec::new();
     let mut start = ((NEAR + phase - 4.) / 12.).floor() * 12. - phase;
@@ -196,20 +234,14 @@ fn road_lines(
                 mesh.ribbon(&line, fs, 0.15 * 0.5, lane_color, alpha, false);
             }
         } else {
-            mesh.ribbon(&line, &full, 0.16 * 0.5, lane_color, alpha, false);
+            mesh.ribbon(&line, full, 0.16 * 0.5, lane_color, alpha, false);
         }
     }
     for (line, alpha) in edges {
-        mesh.ribbon(&line, &full, 0.12 * 0.5, lane_color, alpha * 0.45, false);
+        mesh.ribbon(&line, full, 0.12 * 0.5, lane_color, alpha * 0.45, false);
     }
     if opacity > 0. && path.len() >= 2 {
-        let mut f = 1.5;
-        let mut fs = Vec::with_capacity(96);
-        while f <= 70. + 1e-6 {
-            fs.push(f);
-            f += 0.3_f64.max(f * 0.04);
-        }
-        mesh.ribbon(&path, &fs, 0.85, accent, opacity, true);
+        mesh.ribbon(&path, path_samples(), 0.85, accent, opacity, true);
     }
     mesh
 }
@@ -343,7 +375,7 @@ fn headlights(left: Line, right: Line, beam: (f64, f64, f64), color: Color) -> O
             row[k] = Vertex { x, y, color: rgba };
         }
     }
-    let mut mesh = Mesh::default();
+    let mut mesh = Mesh::with_capacity(12 * 17 * 6, 12);
     for pair in rows.windows(2) {
         mesh.strip((0..18).map(|i| [pair[0][i], pair[1][i]]));
     }

@@ -31,8 +31,6 @@ from cluster_config import (
     CLUSTER_RADAR_INFO_PARAM,
     CLUSTER_RADAR_SOURCE_COLOR_PARAM,
     CLUSTER_SCREEN_MODE_DEFAULT,
-    CLUSTER_SCREEN_MODE_DEBUG,
-    CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
     CLUSTER_SCREEN_MODE_LAYOUT3,
     CLUSTER_SCREEN_MODE_NAVI,
@@ -138,11 +136,13 @@ except Exception:
 
 
 def live_debug_panel_enabled(screen_mode: int) -> bool:
-    return screen_mode == CLUSTER_SCREEN_MODE_DEBUG
+    # The live-debug screen (old mode 1) was retired 2026-12-17; no selectable
+    # mode shows it any more.
+    return False
 
 
 def live_debug_plot_enabled(screen_mode: int) -> bool:
-    return screen_mode in (CLUSTER_SCREEN_MODE_DEBUG_GRAPH, CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT)
+    return screen_mode == CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT
 
 
 def resolved_usb_display_fps(

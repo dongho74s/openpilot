@@ -468,9 +468,8 @@ def renderer_class():
 
 
 @pytest.mark.parametrize("screen_mode, expect_layout2", [
-  (CLUSTER_SCREEN_MODE_LAYOUT2, True), (CLUSTER_SCREEN_MODE_LAYOUT2_MAP, True),
-  (CLUSTER_SCREEN_MODE_DEFAULT, False), (CLUSTER_SCREEN_MODE_FULLSCREEN_3D, False),
-  (CLUSTER_SCREEN_MODE_DEBUG, False),
+  (CLUSTER_SCREEN_MODE_LAYOUT2_MAP, True),
+  (CLUSTER_SCREEN_MODE_DEFAULT, False),
 ])
 def test_render_uses_layout2_only_on_3panel_screens(renderer_class, screen_mode, expect_layout2):
   renderer = object.__new__(renderer_class)
@@ -496,14 +495,15 @@ def test_screen_mode_8_normalizes_to_layout2_map():
   assert normalize_cluster_screen_mode(8) == CLUSTER_SCREEN_MODE_LAYOUT2_MAP
   assert normalize_cluster_screen_mode("layout2-map") == CLUSTER_SCREEN_MODE_LAYOUT2_MAP
   assert normalize_cluster_screen_mode("layout2_map") == CLUSTER_SCREEN_MODE_LAYOUT2_MAP
-  assert normalize_cluster_screen_mode(6) == CLUSTER_SCREEN_MODE_NAVI
-  assert normalize_cluster_screen_mode(7) == CLUSTER_SCREEN_MODE_NAV_MODEL
-  assert normalize_cluster_screen_mode(9) == CLUSTER_SCREEN_MODE_LAYOUT2
+  # Retired modes fall back to the default screen.
+  assert normalize_cluster_screen_mode(6) == CLUSTER_SCREEN_MODE_DEFAULT
+  assert normalize_cluster_screen_mode(7) == CLUSTER_SCREEN_MODE_DEFAULT
+  assert normalize_cluster_screen_mode(9) == CLUSTER_SCREEN_MODE_DEFAULT
   assert normalize_cluster_screen_mode(10) == 10  # layout3 (mode 10)
 
 
-def test_screen_modes_8_and_9_select_the_3panel_layouts(renderer_class):
-  # Screen mode is the only layout selector: 8 = 3-panel + nav map, 9 = 3-panel.
+def test_screen_mode_8_selects_the_3panel_layout(renderer_class):
+  # Screen mode is the only layout selector: 8 = 3-panel + nav map (9 retired).
   renderer = object.__new__(renderer_class)
   renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT2_MAP
   assert renderer._screen_layout() == CLUSTER_LAYOUT_3PANEL_MAP
@@ -520,10 +520,7 @@ def test_screen_modes_8_and_9_select_the_3panel_layouts(renderer_class):
   renderer._draw_hud = lambda state, lights: calls.append("hud")
   renderer.render(base_state())
   assert calls == ["layout2"], "screen mode 8 draws layout 2 (with the map) instead of the world + HUD"
-  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT2
-  assert renderer._screen_layout() == CLUSTER_LAYOUT_3PANEL
-  assert renderer._layout2_active()
-  # Leaving the 3-panel screens restores the current layout.
+  # Leaving the 3-panel screen restores the current layout.
   renderer.screen_mode = CLUSTER_SCREEN_MODE_DEFAULT
   assert renderer._screen_layout() == CLUSTER_LAYOUT_CURRENT
   calls.clear()

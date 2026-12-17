@@ -447,20 +447,6 @@ def test_lane_floor_keeps_blinking_after_physical_signal_ends(monkeypatch):
   assert renderer._lane_highlight_started_at is None
 
 
-def test_navi_screen_keeps_bottom_status_footer(monkeypatch):
-  renderer = ClusterUiRenderer(screen_mode=cluster_renderer.CLUSTER_SCREEN_MODE_NAVI)
-  calls = []
-  monkeypatch.setattr(cluster_renderer.rl, "rl_push_matrix", lambda: None)
-  monkeypatch.setattr(cluster_renderer.rl, "rl_scalef", lambda *_args: None)
-  monkeypatch.setattr(cluster_renderer.rl, "rl_pop_matrix", lambda: None)
-  monkeypatch.setattr(renderer, "_draw_navi_dashboard", lambda _state: calls.append("navi"))
-  monkeypatch.setattr(renderer, "_draw_status_footer", lambda _state: calls.append("footer"))
-
-  renderer._draw_hud(object(), (False, False))
-
-  assert calls == ["navi", "footer"]
-
-
 def test_renderer_fonts_use_bilinear_filter_without_mipmaps(tmp_path, monkeypatch):
   font_path = tmp_path / "font.ttf"
   font_path.touch()

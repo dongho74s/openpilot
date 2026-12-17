@@ -786,7 +786,11 @@ function getSettingControlConfig(p) {
   const min = Number(p?.min);
   const max = Number(p?.max);
   const unit = Number(p?.unit) > 0 ? Number(p.unit) : 1;
-  const optionCount = Number.isFinite(min) && Number.isFinite(max) ? Math.floor(max - min + 1) : 0;
+  // A parameter may declare a sparse "values" list (e.g. display modes
+  // 0/4/8/10); its choices are exactly those values, not the whole range.
+  const declaredValues = Array.isArray(p?.values) ? p.values.filter((v) => Number.isFinite(Number(v))) : null;
+  const optionCount = declaredValues ? declaredValues.length
+    : (Number.isFinite(min) && Number.isFinite(max) ? Math.floor(max - min + 1) : 0);
   let kind = override.kind || "slider";
 
   if (!override.kind) {
@@ -801,7 +805,7 @@ function getSettingControlConfig(p) {
     }
   }
 
-  return { kind, min, max, unit, optionCount };
+  return { kind, min, max, unit, optionCount, values: declaredValues };
 }
 
 const SETTING_DISPLAY_UNIT_TYPES = Object.freeze({
@@ -840,8 +844,10 @@ function getDeclaredSettingOptionLabel(name, value) {
   const labels = options[language] || options.en || options.ko;
   if (!Array.isArray(labels)) return null;
 
-  const index = Number(value) - Number(item.min ?? 0);
-  return Number.isInteger(index) ? (labels[index] ?? null) : null;
+  const index = Array.isArray(item.values)
+    ? item.values.findIndex((v) => Number(v) === Number(value))
+    : Number(value) - Number(item.min ?? 0);
+  return Number.isInteger(index) && index >= 0 ? (labels[index] ?? null) : null;
 }
 
 function formatSettingDisplayValue(p, value) {
@@ -1771,6 +1777,7 @@ function getSettingOptionValues(name, config) {
   if (String(name || "") === "SoundLanguageSetting") {
     return getSoundLanguageSettingOptions().map((option) => String(option.code || "").trim()).filter(Boolean);
   }
+  if (Array.isArray(config?.values) && config.values.length) return [...config.values];
   if (!config || !Number.isInteger(config.min) || !Number.isInteger(config.max)) return [];
   const out = [];
   for (let value = config.min; value <= config.max; value += 1) out.push(value);

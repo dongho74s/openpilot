@@ -10,11 +10,15 @@ else:
 
 
 _context = local()
+_pyray = None
 
 
 def _functions(rl):
-  import pyray
-  if rl is not pyray or not rl.rl.IsWindowReady():
+  global _pyray
+  if _pyray is None:
+    import pyray
+    _pyray = pyray
+  if rl is not _pyray or not rl.rl.IsWindowReady():
     return None
   # PyO3's rlgl binding is deliberately confined to its creating thread.
   if getattr(_context, 'library', None) is not rl.rl:

@@ -1,7 +1,7 @@
 """Display mode is the only external-HUD layout selector (unified 2026-12-16).
 
-ClusterHudDisplayMode carries the former screen-mode values (-1..10,
-10 = layout 3). Pre-unification values (display 0 off, 1 current, 2 3-panel,
+ClusterHudDisplayMode carries only 0, 4, 8, 10 (10 = layout 3) since
+2026-12-17; retired values fall back to 0. Pre-unification values (display 0 off, 1 current, 2 3-panel,
 3 3-panel+map, 4-6 empty shells, plus the retired ClusterHudScreenMode) are
 migrated once at HUD startup, guarded by the ClusterHudDisplayUnified marker.
 """
@@ -19,20 +19,16 @@ sys.path.insert(0, str(CARROT_DIR / "cluster"))
 
 from cluster_config import (
   CLUSTER_HUD_PARAM,
-  CLUSTER_LAYOUT_3PANEL,
   CLUSTER_LAYOUT_3PANEL_MAP,
   CLUSTER_LAYOUT_CURRENT,
   CLUSTER_LAYOUT_LAYOUT3,
   CLUSTER_DISPLAY_UNIFIED_PARAM,
   CLUSTER_LEGACY_SCREEN_MODE_PARAM,
-  CLUSTER_SCREEN_MODE_DEBUG,
   CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
   CLUSTER_SCREEN_MODE_DEFAULT,
-  CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
-  CLUSTER_SCREEN_MODE_LAYOUT2,
   CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
   CLUSTER_SCREEN_MODE_LAYOUT3,
-  CLUSTER_SCREEN_MODE_NAVI,
+  CLUSTER_SCREEN_MODES,
   CLUSTER_SCREEN_MODE_PARAM,
   apply_display_mode_unification,
   cluster_screen_layout,
@@ -72,16 +68,17 @@ def test_legacy_display_mode_is_0_to_6_and_defaults_to_current(value, mode):
   assert normalize_legacy_display_mode(value) == mode
 
 
-def test_screen_mode_9_is_the_3panel_and_layouts_come_from_screen_mode_only():
-  assert normalize_cluster_screen_mode(9) == CLUSTER_SCREEN_MODE_LAYOUT2
-  assert normalize_cluster_screen_mode("layout2") == CLUSTER_SCREEN_MODE_LAYOUT2
-  assert normalize_cluster_screen_mode(10) == CLUSTER_SCREEN_MODE_LAYOUT3
+def test_only_0_4_8_10_are_selectable_and_retired_values_fall_back_to_default():
+  assert CLUSTER_SCREEN_MODES == (0, 4, 8, 10)
+  for mode in CLUSTER_SCREEN_MODES:
+    assert normalize_cluster_screen_mode(mode) == mode
+  for retired in (-1, 1, 2, 3, 5, 6, 7, 9, 11, "layout2", "navi", "debug", None, True):
+    assert normalize_cluster_screen_mode(retired) == CLUSTER_SCREEN_MODE_DEFAULT
+  assert normalize_cluster_screen_mode("layout2-map") == CLUSTER_SCREEN_MODE_LAYOUT2_MAP
   assert normalize_cluster_screen_mode("layout3") == CLUSTER_SCREEN_MODE_LAYOUT3
   assert cluster_screen_layout(CLUSTER_SCREEN_MODE_LAYOUT3) == CLUSTER_LAYOUT_LAYOUT3
-  assert normalize_cluster_screen_mode(11) == CLUSTER_SCREEN_MODE_DEFAULT
-  assert cluster_screen_layout(CLUSTER_SCREEN_MODE_LAYOUT2) == CLUSTER_LAYOUT_3PANEL
   assert cluster_screen_layout(CLUSTER_SCREEN_MODE_LAYOUT2_MAP) == CLUSTER_LAYOUT_3PANEL_MAP
-  for mode in (-1, 0, 1, 2, 3, 4, 5, 6, 7):
+  for mode in (-1, 0, 1, 2, 3, 4, 5, 6, 7, 9):
     assert cluster_screen_layout(mode) == CLUSTER_LAYOUT_CURRENT
 
 
@@ -94,21 +91,22 @@ def test_screen_mode_9_is_the_3panel_and_layouts_come_from_screen_mode_only():
   (0, 0, (0, True, True)),
   (4, 0, (4, True, True)),
   (8, 0, (8, True, True)),
-  # display 2 (3-panel): beats everything except debug screens; screen 8 already forced the map
-  (0, 2, (9, False, True)),
-  (-1, 2, (9, False, True)),
-  (5, 2, (9, False, True)),
-  (6, 2, (9, False, True)),
-  (7, 2, (9, False, True)),
+  # display 2 (3-panel): the map-less 3-panel is retired, so it lands on 8;
+  # only the kept debug-graph-right screen (4) and screen 8 itself win
+  (0, 2, (8, False, True)),
+  (-1, 2, (8, False, True)),
+  (5, 2, (8, False, True)),
+  (6, 2, (8, False, True)),
+  (7, 2, (8, False, True)),
   (8, 2, (8, False, True)),
-  (1, 2, (1, False, True)),
+  (1, 2, (8, False, True)),  # retired debug screen no longer wins
   (4, 2, (4, False, True)),
   # display 3 (3-panel+map): same, landing on screen 8
   (0, 3, (8, False, True)),
   (-1, 3, (8, False, True)),
   (6, 3, (8, False, True)),
   (8, 3, (8, False, True)),
-  (2, 3, (2, False, True)),
+  (2, 3, (8, False, True)),  # retired debug screen no longer wins
   (4, 3, (4, False, True)),
   # display 4-6 empty shells drew the current layout: screen kept, value consumed
   (0, 4, (0, False, True)),
@@ -121,10 +119,10 @@ def test_migration_table(screen, display, expected):
 
 
 def test_apply_unification_writes_display_mode_and_is_idempotent():
-  # old device: screen 0 + pre-unification display 2 (3-panel) -> unified 9
+  # old device: screen 0 + pre-unification display 2 (3-panel) -> unified 8
   params = FakeParams({CLUSTER_LEGACY_SCREEN_MODE_PARAM: 0, CLUSTER_SCREEN_MODE_PARAM: 2, CLUSTER_HUD_PARAM: 1})
   assert apply_display_mode_unification(params)
-  assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 9
+  assert params.values[CLUSTER_SCREEN_MODE_PARAM] == 8
   assert params.values[CLUSTER_DISPLAY_UNIFIED_PARAM] == 1
   assert params.values[CLUSTER_HUD_PARAM] == 1
   # second boot: marker set, and a later manual display change is not overridden
@@ -192,7 +190,7 @@ def test_unified_param_registered_and_legacy_screen_mode_leaves_the_settings_ui(
   assert CLUSTER_SCREEN_MODE_PARAM == "ClusterHudDisplayMode"
 
 
-def test_display_mode_selector_exposes_6_7_8_9_10():
+def test_display_mode_selector_exposes_only_0_4_8_10():
   catalog = json.loads((ROOT / "selfdrive" / "carrot_settings.json").read_text(encoding="utf-8"))
   entries = []
 
@@ -208,11 +206,16 @@ def test_display_mode_selector_exposes_6_7_8_9_10():
   walk(catalog)
   assert len(entries) == 1
   entry = entries[0]
-  assert (entry["min"], entry["max"], entry["default"], entry["control"]) == (-1, 10, 0, "select")
+  assert (entry["min"], entry["max"], entry["default"], entry["control"]) == (0, 10, 0, "select")
+  assert entry["values"] == [0, 4, 8, 10]
+  for locale in ("ko", "en", "zh"):
+    assert len(entry["options"][locale]) == len(entry["values"])
   for field, lines in (
-    ("descr", ("6: 내비", "7: 내비+모델", "8: 3단+네비지도", "9: 3단(지도 없음)", "10: 레이아웃3")),
-    ("edescr", ("6: Navigation", "7: Navigation + model", "8: 3-panel + nav map", "9: 3-panel (no map)", "10: Layout 3")),
-    ("cdescr", ("6: 导航", "7: 导航+模型", "8: 三段+导航地图", "9: 三段(无地图)")),
+    ("descr", ("0: 기본", "4: 디버그(그래프2)", "8: 3단+네비지도", "10: 레이아웃3")),
+    ("edescr", ("0: Default", "4: Debug (graph2)", "8: 3-panel + nav map", "10: Layout 3")),
+    ("cdescr", ("0: 默认", "4: 调试(图表2)", "8: 三段+导航地图", "10: 布局3")),
   ):
     for line in lines:
       assert line in entry[field], field
+    for retired in ("-1:", "1:", "2:", "3:", "5:", "6:", "7:", "9:"):
+      assert not any(line.startswith(retired) for line in entry[field].splitlines()), (field, retired)

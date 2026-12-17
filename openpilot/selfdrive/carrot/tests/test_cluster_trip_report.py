@@ -42,11 +42,11 @@ def car_state(speed_mps: float, accel_mps2: float = 0.0, steering_angle_deg: flo
   )
 
 
-def test_screen_mode_five_is_the_trip_report():
-  assert CLUSTER_SCREEN_MODE_TRIP_REPORT == 5
-  assert normalize_cluster_screen_mode(5) == CLUSTER_SCREEN_MODE_TRIP_REPORT
-  assert normalize_cluster_screen_mode("trip-report") == CLUSTER_SCREEN_MODE_TRIP_REPORT
-  assert normalize_cluster_screen_mode("report") == CLUSTER_SCREEN_MODE_TRIP_REPORT
+def test_screen_mode_five_is_retired_and_falls_back_to_default():
+  # Mode 5 was retired 2026-12-17; mode 0 still auto-shows the trip report.
+  assert normalize_cluster_screen_mode(5) == 0
+  assert normalize_cluster_screen_mode("trip-report") == 0
+  assert normalize_cluster_screen_mode("report") == 0
 
 
 def test_trip_tracker_counts_events_once_and_accumulates_summary():

@@ -11,9 +11,6 @@ from cluster_config import (
   CLUSTER_CAMERA_VIEW_MODE_WIDE_CAMERA,
   CLUSTER_PANEL_LAYOUT_DRIVING_LEFT,
   CLUSTER_PANEL_LAYOUT_DRIVING_RIGHT,
-  CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
-  CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
-  CLUSTER_SCREEN_MODE_TRIP_REPORT,
   cluster_camera_view_is_road_camera,
   cluster_camera_view_prefers_wide,
   cluster_wide_camera_zoom_factor,
@@ -40,24 +37,12 @@ def test_cluster_h264_auto_bitrate_preserves_per_frame_budget_through_60_fps():
   assert resolved_usb_h264_bitrate("12M", 60, 30) == "12M"
 
 
-def test_cluster_screen_mode_five_selects_trip_report():
-  assert normalize_cluster_screen_mode(5) == CLUSTER_SCREEN_MODE_TRIP_REPORT
-  assert normalize_cluster_screen_mode("trip-report") == CLUSTER_SCREEN_MODE_TRIP_REPORT
-  assert normalize_cluster_screen_mode("navi-debug") == 0
-
-
-def test_cluster_screen_mode_two_selects_debug_system():
-  assert CLUSTER_SCREEN_MODE_DEBUG_SYSTEM == 2
-  assert normalize_cluster_screen_mode(2) == CLUSTER_SCREEN_MODE_DEBUG_SYSTEM
-  assert normalize_cluster_screen_mode("system") == CLUSTER_SCREEN_MODE_DEBUG_SYSTEM
-  assert normalize_cluster_screen_mode("debug_system") == CLUSTER_SCREEN_MODE_DEBUG_SYSTEM
-
-
-def test_cluster_screen_mode_minus_one_selects_fullscreen_3d():
-  assert CLUSTER_SCREEN_MODE_FULLSCREEN_3D == -1
-  assert normalize_cluster_screen_mode(-1) == CLUSTER_SCREEN_MODE_FULLSCREEN_3D
-  assert normalize_cluster_screen_mode("3d-fullscreen") == CLUSTER_SCREEN_MODE_FULLSCREEN_3D
-  assert normalize_cluster_screen_mode("fullscreen_3d") == CLUSTER_SCREEN_MODE_FULLSCREEN_3D
+def test_retired_screen_modes_fall_back_to_default():
+  # -1, 1, 2, 3, 5, 6, 7, 9 were retired 2026-12-17; only 0, 4, 8, 10 remain.
+  for retired in (-1, 1, 2, 3, 5, 6, 7, 9, "trip-report", "system", "3d-fullscreen", "navi", "layout2"):
+    assert normalize_cluster_screen_mode(retired) == 0
+  for kept in (0, 4, 8, 10):
+    assert normalize_cluster_screen_mode(kept) == kept
 
 
 def test_cluster_panel_layout_accepts_named_and_numeric_sides():
