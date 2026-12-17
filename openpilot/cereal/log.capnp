@@ -186,6 +186,8 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     overtakeLeftCheck @147;   # Traverse mirror reminder only, never a lane-change request
     overtakeReturnCheck @148; # Traverse return-side mirror reminder only
     lowSpeedLaneDeparture @149;  # carrot: below the minimum steering speed, hands off and close to a lane line (selfdrived low_speed_lane_alert), warning with sound
+    compileNowActive @150;  # carrot: Compile now (Carrot Web) stopped the driving models while the internal model compiles in P (system/manager/parked.py), silent
+    compileNowRestarting @151;  # carrot: after compile now the driving model is back but its history is still filling (InternalModelSwitching), silent
   }
 }
 

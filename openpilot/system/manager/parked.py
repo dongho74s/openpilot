@@ -13,8 +13,16 @@ too hot) they do not run.
 
 Compile now: when the driving model's compile waits for memory in P, Carrot Web may ask for it anyway
 (request_compile_now). While the car stays parked the manager then stops the driving and driver-monitoring models
-(COMPILE_NOW_STOPS) so the compile gets their memory and the GPU; openpilot cannot engage meanwhile. Leaving P cancels
-the request and starts them again; so does the compile ending (the job clears the request).
+(COMPILE_NOW_STOPS) so the compile gets their memory and the GPU. Leaving P cancels the request and starts them again;
+so does the compile ending (the job clears the request).
+
+Nothing may control the car from the stop until the restarted driving model has a fresh history: the last outputs
+would otherwise drive AlwaysLateral, or an engagement, with a stale path. Before stopping the models the manager sets
+InternalModelSwitching (BLOCK_PARAM), the live model switch's block: selfdrived refuses to engage, controlsd keeps
+AlwaysLateral off and nothing actuates while it is set. The manager never clears it: the restarted modeld finds it set
+and clears it once its own outputs filled the history (modeld.LiveSwitch), and it is cleared at the next ignition. Not
+with an eGPU, whose reload at the restart can take the car's control messages away (selfdriveInitializing). The models
+come back during the drive, so they start without forking the manager (restart_spawns).
 """
 import json
 import os
@@ -33,9 +41,17 @@ STATE_NAME = "carrot_parked.json"
 COMPILE_NOW_NAME = "carrot_compile_now.json"
 COMPILE_NOW_MAX_S = 45 * 60
 COMPILE_NOW_STOPS = ("modeld", "dmonitoringmodeld")
+BLOCK_PARAM = "InternalModelSwitching"
+EGPU_PARAMS = ("UsbGpuPresent", "UsbGpuActive", "UsbGpuLoading")  # modeld: an eGPU is attached, drives or loads
+
+
+def egpu_in_use(params) -> bool:
+  """No compile now with an eGPU: modeld reloads it at the restart (selfdrived's selfdriveInitializing)."""
+  return any(params.get_bool(key) for key in EGPU_PARAMS)
 
 _allowed = False        # the manager's own latest decision (offroad_or_parked runs inside the manager)
 _drive: float | None = None   # when the ignition last came on: one drive, for jobs that wait for the next one
+_compile_now_drive: float | None = None  # the drive in which compile now last stopped the driving models
 
 
 def _shm(name: str) -> str:
@@ -115,12 +131,20 @@ def track_drive(started: bool, ignition: bool, now: float) -> float | None:
   return _drive
 
 
+def restart_spawns() -> bool:
+  """process_config spawn for COMPILE_NOW_STOPS: once compile now stopped them in this drive they start again during
+  the drive, and forking the manager mid-drive can hang it in the kernel (the spawn=True note in process.py)."""
+  return _compile_now_drive is not None and _compile_now_drive == _drive
+
+
 class CompileNow:
-  """Manager: a compile-now request from Carrot Web holds while the car stays parked in the same drive."""
+  """Manager: a compile-now request from Carrot Web holds while the car stays parked in the same drive, without an
+  eGPU."""
   def __init__(self):
     self.active = False
 
-  def update(self, parked: bool, drive: float | None, now: float, path: str | None = None) -> bool:
+  def update(self, parked: bool, drive: float | None, now: float, path: str | None = None, egpu: bool = False) -> bool:
+    global _compile_now_drive
     path = path or compile_now_path()
     req = _read_json(path)
     if req is None:
@@ -128,12 +152,15 @@ class CompileNow:
       return False
     try:
       # a request written after this loop took its time reads slightly in the future
-      ok = parked and drive is not None and req.get("drive") == drive and -1.0 <= now - float(req["t"]) <= COMPILE_NOW_MAX_S
+      ok = (parked and not egpu and drive is not None and req.get("drive") == drive and
+            -1.0 <= now - float(req["t"]) <= COMPILE_NOW_MAX_S)
     except (KeyError, TypeError, ValueError):
       ok = False
     if not ok:
       clear_compile_now(path)   # one shot: leaving P (or a new drive) ends it
     self.active = bool(ok)
+    if self.active:
+      _compile_now_drive = drive
     return self.active
 
 
@@ -148,6 +175,7 @@ def publish(started: bool, ignition: bool, parked: bool, known: bool = True, pat
   on = bool(started or ignition)
   _allowed = bool(known and (parked or not on))
   data = {"t": now, "started": bool(started), "ignition": bool(ignition), "parked": bool(parked), "allowed": _allowed,
+          "after_compile_now": restart_spawns(),
           "drive": drive, "compile_now": bool(compile_now and parked)}
   _write_json(path or state_path(), data)   # on failure readers see the old file go stale and stop
 
@@ -186,6 +214,19 @@ def web_allowed(explicitly_offroad: bool, path: str | None = None) -> bool:
   if state is not None:
     return bool(state.get("allowed"))
   return bool(explicitly_offroad)
+
+
+def state_after(t0: float, path: str | None = None) -> dict | None:
+  """Carrot Web, right before a write that matters while driving: the manager's state if it was written after t0
+  (time.monotonic, shared by every process), else None. 'missing' when there is no state file at all (no manager)."""
+  path = path or state_path()
+  if not os.path.exists(path):
+    return {"missing": True}
+  state = _read_json(path)
+  try:
+    return state if state is not None and float(state["t"]) > t0 else None
+  except (KeyError, TypeError, ValueError):
+    return None
 
 
 def request_compile_now(path: str | None = None, state_file: str | None = None) -> bool:

@@ -784,6 +784,26 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.steerRequired, AudibleAlert.warningSoft, DT_CTRL),
   },
 
+  # Compile now (Carrot Web; user request 2026-12-17): the driving and driver-monitoring models are stopped while the
+  # internal driving model compiles in P (system/manager/parked.py). Shown as long as it lasts, silent; engaging names it.
+  # Then, until the restarted model's history is full (InternalModelSwitching, which also refuses engaging and keeps
+  # AlwaysLateral off), compileNowRestarting says why nothing steers yet.
+  EventName.compileNowActive: {
+    ET.PERMANENT: Alert(
+      "주행 모델 컴파일 중",
+      "끝날 때까지 오픈파일럿을 못 켜요",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.none, .2),
+    ET.NO_ENTRY: NoEntryAlert("주행 모델 컴파일 중"),
+  },
+  EventName.compileNowRestarting: {
+    ET.PERMANENT: Alert(
+      "주행 모델 다시 켜는 중",
+      "잠시 뒤 오픈파일럿을 켤 수 있어요",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
   # Refreshed only while the check is relevant (at most 2 s). soundd plays prompt.wav once.
   EventName.overtakeLeftCheck: {
     ET.WARNING: Alert(

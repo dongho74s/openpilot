@@ -1659,6 +1659,7 @@ def test_compile_now_stops_waiting_and_clears_the_request_when_done(monkeypatch,
 
 
 def test_compile_now_waits_for_the_stopped_models_memory_then_compiles(monkeypatch):
+  monkeypatch.setattr(imm, "wait_modeld_stopped", lambda deadline, check, quiet_s=1.0: True)   # the manager stopped modeld
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
   frees = iter([900.0, 1000.0, 1600.0, 1600.0, 1600.0, 1600.0])
   monkeypatch.setattr(imm, "available_mb", lambda: next(frees, 1600.0))
@@ -1678,6 +1679,7 @@ def test_compile_now_waits_for_the_stopped_models_memory_then_compiles(monkeypat
 
 
 def test_compile_now_without_enough_memory_says_so(monkeypatch):
+  monkeypatch.setattr(imm, "wait_modeld_stopped", lambda deadline, check, quiet_s=1.0: True)   # the manager stopped modeld
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
   monkeypatch.setattr(imm, "available_mb", lambda: 1000.0)
   clock = {"t": 0.0}
@@ -1693,6 +1695,7 @@ def test_compile_now_without_enough_memory_says_so(monkeypatch):
 
 
 def test_compile_now_ending_mid_compile_stops_the_compiler(monkeypatch):
+  monkeypatch.setattr(imm, "wait_modeld_stopped", lambda deadline, check, quiet_s=1.0: True)   # the manager stopped modeld
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
   monkeypatch.setattr(imm, "available_mb", lambda: 1600.0)
   car = ParkedCar(compile_now=True)
@@ -1704,3 +1707,76 @@ def test_compile_now_ending_mid_compile_stops_the_compiler(monkeypatch):
   with pytest.raises(imm.StepError) as e:
     run_compile(monkeypatch, m, child)
   assert e.value.code == "waiting_offroad" and child.killed
+
+
+def test_compile_now_waits_until_modeld_really_stopped(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  monkeypatch.setattr(imm, "available_mb", lambda: 1600.0)
+  monkeypatch.setattr(imm, "wait_modeld_stopped", lambda deadline, check, quiet_s=1.0: False)   # still publishing
+  started = []
+  monkeypatch.setattr(imm.subprocess, "Popen", lambda *a, **k: started.append(1))
+  im.model_dir(RDF).mkdir(parents=True, exist_ok=True)
+  with pytest.raises(imm.StepError) as e:
+    imm.Manager(ParkedCar(compile_now=True), cameras=[CAM]).compile(RDF, 1, im.onnx_path(RDF), "stamp-1")
+  assert e.value.code == "deferred" and started == []
+
+
+def test_wait_modeld_stopped_needs_a_quiet_second(monkeypatch):
+  import sys
+  import types
+  clock = {"t": 0.0}
+  monkeypatch.setattr(imm.time, "monotonic", lambda: clock["t"])
+  arrivals = {0.0, 0.1, 0.2, 0.3}   # modeld still published for a moment after the stop
+
+  class FakeSM:
+    def __init__(self, services):
+      self.updated = {"modelV2": False}
+
+    def update(self, timeout):
+      clock["t"] = round(clock["t"] + timeout / 1000, 3)
+      self.updated["modelV2"] = clock["t"] in arrivals
+  fake = types.SimpleNamespace(SubMaster=FakeSM)
+  monkeypatch.setitem(sys.modules, "openpilot.cereal.messaging", fake)
+  import openpilot.cereal as cereal_pkg
+  monkeypatch.setattr(cereal_pkg, "messaging", fake, raising=False)
+  checks = []
+  assert imm.wait_modeld_stopped(20.0, lambda: checks.append(1)) is True
+  assert 1.29 <= clock["t"] <= 1.41 and checks
+  arrivals.update(round(i / 10, 1) for i in range(400))   # never stops publishing
+  clock["t"] = 0.0
+  assert imm.wait_modeld_stopped(5.0, lambda: None) is False and clock["t"] >= 5.0
+
+
+def test_parked_compile_measures_memory_again_after_the_baseline_wait(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  frees = iter([1500.0, 1500.0, 760.0])   # memory fell while waiting for modeld's first frame-drop sample
+  monkeypatch.setattr(imm, "available_mb", lambda: next(frees, 760.0))
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: 0.0)
+  started = []
+  monkeypatch.setattr(imm.subprocess, "Popen", lambda *a, **k: started.append(1))
+  im.model_dir(RDF).mkdir(parents=True, exist_ok=True)
+  with pytest.raises(imm.StepError) as e:
+    imm.Manager(ParkedCar(), cameras=[CAM]).compile(RDF, 1, im.onnx_path(RDF), "stamp-1")
+  assert e.value.code == "deferred" and started == []
+
+
+def test_stopping_waits_for_the_compiler_once_in_all(monkeypatch):
+  class Stubborn:
+    def __init__(self):
+      self.waits = []
+
+    def poll(self):
+      return None
+
+    def kill(self):
+      pass
+
+    def wait(self, timeout=None):
+      self.waits.append(timeout)
+      raise imm.subprocess.TimeoutExpired("compile", timeout)
+  m = imm.Manager(ParkedCar(), cameras=[CAM])
+  m.child = child = Stubborn()
+  m.stopping = True
+  for _ in range(3):   # signal handler, cleanup, finally
+    m.kill_child()
+  assert child.waits == [0.5, 0.0, 0.0]

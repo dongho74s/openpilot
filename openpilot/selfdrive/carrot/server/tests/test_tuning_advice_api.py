@@ -29,6 +29,8 @@ def feature(monkeypatch, tmp_path):
   monkeypatch.setattr(F, "_params", lambda: params)
   # the manager's state file (system/manager/parked.py): the car off or parked
   monkeypatch.setattr(F, "_web_allowed", lambda offroad: offroad or flags.get("IsParked", False))
+  # the manager's state written after the apply request (system/manager/parked.py state_after)
+  monkeypatch.setattr(F, "_state_after", lambda t0: {"t": t0 + 0.1, "allowed": flags.get("StateAllows", True)})
   job = F.Job()
   starts = []
   monkeypatch.setattr(job, "start", lambda: starts.append(1) or True)
@@ -282,3 +284,18 @@ def test_apply_in_p_is_refused_while_engaged_or_out_of_p(feature, advice):
   assert F.build_payload(feature.params)["can_apply"] is False
   assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
   assert advice.writes == []
+
+
+def test_apply_waits_for_a_manager_state_newer_than_the_request(feature, advice, monkeypatch):
+  # The last state still said parked, but the car left P (or the state write failed): the newer state decides.
+  route(feature, "00000253--3d51466b37")
+  feature.flags.update(IsOnroad=True, IsParked=True, StateAllows=False)
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
+  # no state written after the request within the wait: refused too
+  monkeypatch.setattr(F, "_state_after", lambda t0: None)
+  feature.flags.update(StateAllows=True)
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
+  assert advice.writes == []
+  # no state file at all (no manager): the explicit flags decide, as before
+  monkeypatch.setattr(F, "_state_after", lambda t0: {"missing": True})
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 200

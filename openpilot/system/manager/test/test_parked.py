@@ -1,5 +1,6 @@
 """In P with the ignition on (system/manager/parked.py): what lets offroad-only jobs run with the car on."""
 import json
+import time
 from types import SimpleNamespace
 
 from openpilot.cereal import car
@@ -190,3 +191,44 @@ def test_the_state_says_compile_now_only_while_parked(tmp_path):
   assert read_state(path)["compile_now"]
   publish(True, True, False, path=path, compile_now=True)
   assert not read_state(path)["compile_now"]
+
+
+def test_state_after_only_returns_a_newer_state(tmp_path):
+  path = str(tmp_path / "parked.json")
+  assert parked.state_after(5.0, path) == {"missing": True}
+  parked.publish(True, True, True, path=path, now=10.0)
+  assert parked.state_after(9.9, path)["allowed"] is True
+  assert parked.state_after(10.0, path) is None
+
+
+def test_compile_now_needs_no_egpu_and_marks_the_drive_for_spawned_restarts(tmp_path):
+  state, req = str(tmp_path / "s.json"), str(tmp_path / "r.json")
+  parked._drive = None
+  parked._compile_now_drive = None
+  t = time.monotonic()
+  drive = parked.track_drive(True, True, t)
+  parked.publish(True, True, True, path=state, now=t)
+  assert parked.request_compile_now(req, state)
+  assert not parked.restart_spawns()
+  gate = parked.CompileNow()
+  assert gate.update(True, drive, t + 0.5, req, egpu=True) is False   # an eGPU reloads at the restart: never
+  assert parked.request_compile_now(req, state)
+  assert gate.update(True, drive, t + 0.5, req) is True
+  assert parked.restart_spawns()                    # the models come back mid-drive: no fork of the manager
+  parked.track_drive(False, False, t + 100)
+  parked.track_drive(True, True, t + 200)           # the next drive starts them as usual
+  assert not parked.restart_spawns()
+
+
+def test_manager_blocks_control_before_it_stops_the_models():
+  from pathlib import Path
+  src = (Path(parked.__file__).parent / "manager.py").read_text()
+  loop = src[src.index("boost = compile_now.update("):src.index("ensure_running(managed_processes.values(), started")]
+  assert "if boost:\n      # Before the models stop" in loop and "params.put_bool(BLOCK_PARAM, True)" in loop
+  assert loop.index("params.put_bool(BLOCK_PARAM, True)") < loop.index("not_run = [*not_run, *COMPILE_NOW_STOPS]")
+  assert "put_bool(BLOCK_PARAM, False)" not in src   # only the restarted modeld clears it (modeld.LiveSwitch)
+  config = (Path(parked.__file__).parent / "process_config.py").read_text()
+  for name in parked.COMPILE_NOW_STOPS:
+    line = config[config.index(f'PythonProcess("{name}"'):].split("\n  PythonProcess", 1)[0]
+    assert "spawn=restart_spawns" in line, name
+  assert parked.BLOCK_PARAM == "InternalModelSwitching"

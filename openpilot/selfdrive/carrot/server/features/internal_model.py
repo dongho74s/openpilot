@@ -84,8 +84,11 @@ def build_payload(params: Any | None = None) -> dict[str, Any]:
     "can_select": live_switch or (allowed and not engaged),
     # the compile waits for memory with the ignition on: offer to stop the driving models and compile now (in P)
     "compile_now": compile_now,
+    # (this request's own deferral, not one left from an earlier selection; never with an eGPU, system/manager/parked.py)
     "can_compile_now": (parked and not engaged and not compile_now and not requested.stock
-                        and status.get("phase") == "error" and status.get("error_code") == "deferred"),
+                        and status.get("phase") == "error" and status.get("error_code") == "deferred"
+                        and status.get("token") == im.request_token()
+                        and not any(_params_bool(params, key) for key in _parked_state.EGPU_PARAMS)),
   }
 
 

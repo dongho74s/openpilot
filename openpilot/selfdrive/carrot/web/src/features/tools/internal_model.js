@@ -63,9 +63,9 @@ const FALLBACK_STRINGS = {
   confirm_stock_live: "Switch back to the stock driving model? It switches as soon as openpilot is disengaged.",
   applied: "Driving model selection saved.",
   compile_now: "Compile now",
-  compile_now_confirm: "Compile now? While it compiles (10-20 minutes) the driving and driver-monitoring models are off: openpilot cannot engage and the comma screen shows no lanes. Shifting out of P stops the compile and starts both models again; engaging is possible again after about 10-20 seconds.",
+  compile_now_confirm: "Compile now? While it compiles (10-20 minutes) the driving and driver-monitoring models are off: openpilot cannot engage and the comma screen shows no lanes. Shifting out of P stops the compile and starts both models again; until they are ready (about 10-20 seconds) openpilot and Always Lateral stay off. When the compile ends the new model is used right away.",
   compile_now_started: "Driving models stopped, compiling.",
-  compile_now_detail: "Compiling {name} with the driving and driver-monitoring models off (10-20 minutes). openpilot cannot engage until it ends. Shifting out of P stops it and starts both models again.",
+  compile_now_detail: "Compiling {name} with the driving and driver-monitoring models off (10-20 minutes); when it ends the new model is used right away. Shifting out of P stops it and starts both models again; openpilot and Always Lateral stay off until they are ready (about 10-20 seconds).",
   failure_deferred_now: "Not enough memory even with the driving models off, so it cannot compile with the ignition on. On an always-on comma it compiles once the ignition is off.",
 };
 

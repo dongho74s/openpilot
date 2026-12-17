@@ -17,9 +17,11 @@ def feature(monkeypatch, tmp_path):
   )
   module = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(module)
-  module.state = {"onroad": False, "engaged": False, "live": False, "parked": False, "compile_now": False, "requests": 0}
+  module.state = {"onroad": False, "engaged": False, "live": False, "parked": False, "compile_now": False, "requests": 0,
+                  "egpu": False}
   params = SimpleNamespace(get_bool=lambda key: {"IsOnroad": module.state["onroad"], "IsEngaged": module.state["engaged"],
-                                                 "InternalModelLiveSwitch": module.state["live"]}.get(key, False))
+                                                 "InternalModelLiveSwitch": module.state["live"],
+                                                 "UsbGpuActive": module.state["egpu"]}.get(key, False))
   monkeypatch.setattr(module, "_params", lambda: params)
   # the manager's state file (system/manager/parked.py)
   monkeypatch.setattr(module, "_parked_fresh", lambda: module.state["parked"])
@@ -135,8 +137,8 @@ def test_select_in_p_is_refused_while_engaged(feature):
 
 def deferred_compile():
   im.write_request(im.find("RDF"))
-  im.write_json(im.status_path(), {"model_id": "RDF", "sha256": im.find("RDF").sha256, "token": 1, "phase": "error",
-                                   "error_code": "deferred", "detail": "short"})
+  im.write_json(im.status_path(), {"model_id": "RDF", "sha256": im.find("RDF").sha256, "token": im.request_token(),
+                                   "phase": "error", "error_code": "deferred", "detail": "short"})
 
 
 def test_compile_now_is_offered_in_p_while_the_compile_waits_for_memory(feature):
@@ -150,7 +152,7 @@ def test_compile_now_is_offered_in_p_while_the_compile_waits_for_memory(feature)
   assert payload["compile_now"] is True and payload["can_compile_now"] is False
 
 
-@pytest.mark.parametrize("state", [{"parked": False}, {"engaged": True}, {"onroad": False, "parked": False}])
+@pytest.mark.parametrize("state", [{"parked": False}, {"engaged": True}, {"onroad": False, "parked": False}, {"egpu": True}])
 def test_compile_now_is_refused_out_of_p_or_engaged(feature, state):
   deferred_compile()
   feature.state.update(onroad=True, parked=True)
@@ -158,6 +160,14 @@ def test_compile_now_is_refused_out_of_p_or_engaged(feature, state):
   assert feature.build_payload(feature._params())["can_compile_now"] is False
   status, _ = call(feature.api_compile_now)
   assert status == 409 and feature.state["requests"] == 0
+
+
+def test_compile_now_is_not_offered_for_a_deferral_of_an_earlier_selection(feature):
+  deferred_compile()
+  im.write_request(im.find("RDF"), now=im.request_token() / 1000 + 5)   # the same model picked again: a new token
+  feature.state.update(onroad=True, parked=True)
+  assert feature.build_payload(feature._params())["can_compile_now"] is False
+  assert call(feature.api_compile_now)[0] == 409
 
 
 def test_compile_now_is_not_offered_unless_the_compile_waits(feature):

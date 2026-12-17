@@ -183,6 +183,27 @@ def model_frame_drop_perc(wait_s: float = 0.0) -> float | None:
 _model_sm = None
 
 
+def wait_modeld_stopped(deadline: float, check, quiet_s: float = 1.0) -> bool:
+  """Compile now: True once no modelV2 arrived for quiet_s (the manager really stopped modeld), False if it still
+  publishes at deadline or messaging is unavailable. check() runs between polls (it raises to stop waiting)."""
+  try:
+    from openpilot.cereal import messaging
+    sm = messaging.SubMaster(["modelV2"])  # a fresh subscriber: nothing queued from before
+  except Exception:
+    return False
+  last = time.monotonic()
+  while True:
+    sm.update(100)
+    check()
+    now = time.monotonic()
+    if sm.updated["modelV2"]:
+      last = now
+    if now - last >= quiet_s:
+      return True
+    if now >= deadline:
+      return False
+
+
 def block_path() -> Path:
   return im.status_path().with_name("parked_block.json")
 
@@ -204,6 +225,7 @@ class Manager:
     self._cameras = cameras
     self.child: subprocess.Popen | None = None
     self.stopping = False
+    self.stop_waited = False
     self.last_status_write = 0.0
     self.retry_at: dict[int, float] = {}
     self.killed: dict[int, int] = {}
@@ -378,24 +400,28 @@ class Manager:
       parked_on = self.onroad()  # in P with the ignition on: modeld runs on the isolated core
       boost = parked_on and self.compile_now()
       if parked_on:
+        deadline = time.monotonic() + COMPILE_NOW_MEMORY_WAIT_S
+        if boost:
+          # the manager stops the driving models: only compile once modeld is really silent
+          if not wait_modeld_stopped(deadline, self.check_continue):
+            raise self.defer("modeld kept publishing after compile now stopped it")
+        else:
+          self.drop_base = model_frame_drop_perc(wait_s=2.0)
+          if self.drop_base is None:
+            raise self.defer("modeld not publishing, so the compile could not be watched")
         mb = available_mb()
-        if boost:   # the driving models are stopping: give them a moment to hand their memory back
-          deadline = time.monotonic() + COMPILE_NOW_MEMORY_WAIT_S
-          while (mb is None or mb < PARKED_COMPILE_START_MB) and time.monotonic() < deadline:
-            time.sleep(1.0)
-            self.check_continue()
-            mb = available_mb()
+        while boost and (mb is None or mb < PARKED_COMPILE_START_MB) and time.monotonic() < deadline:
+          time.sleep(1.0)   # the stopped models hand their memory back
+          self.check_continue()
+          mb = available_mb()
+        self.check_continue()   # a stop may have landed while waiting above
+        mb = available_mb()     # measured last, right before the compiler starts
         if mb is None or mb < PARKED_COMPILE_START_MB:
           have = "unknown" if mb is None else f"{mb:.0f}"
           extra = " even with the driving models stopped" if boost else ""
           raise self.defer(f"{have} MB available with the ignition on{extra}, the compile needs {PARKED_COMPILE_START_MB}",
                            "deferred_now" if boost else "deferred")
         env["QCOM_PRIORITY"] = PARKED_QCOM_PRIORITY
-        if not boost:
-          self.drop_base = model_frame_drop_perc(wait_s=2.0)
-          if self.drop_base is None:
-            raise self.defer("modeld not publishing, so the compile could not be watched")
-        self.check_continue()   # a stop may have landed while waiting above
       elif compile_core_available():
         cmd = ["taskset", "-c", str(COMPILE_CORE), *cmd]  # the isolated core the stock build also compiles on
       # The loop owns this reference; the signal handler only kills it (self.child), it never clears it.
@@ -463,8 +489,12 @@ class Manager:
     child = self.child
     if child is not None and child.poll() is None:
       child.kill()
+      if self.stopping:
+        # one 0.5 s wait in all once stopping (signal handler, cleanup and finally all call this)
+        timeout = 0.0 if self.stop_waited else min(timeout, 0.5)
+        self.stop_waited = True
       try:
-        child.wait(timeout=min(timeout, 0.5) if self.stopping else timeout)
+        child.wait(timeout=timeout)
       except subprocess.TimeoutExpired:
         pass
 

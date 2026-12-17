@@ -20,7 +20,7 @@ from aiohttp import web
 from openpilot.selfdrive.carrot.tuning_advice import runner
 from openpilot.selfdrive.carrot.tuning_advice.advise import CANDIDATES
 from openpilot.selfdrive.carrot.tuning_advice.extract import REALDATA, list_routes
-from openpilot.system.manager.parked import web_allowed as _web_allowed
+from openpilot.system.manager.parked import state_after as _state_after, web_allowed as _web_allowed
 
 from ..config import CARROT_STATE_DIR
 from ..services.params import HAS_PARAMS, Params, get_param_values
@@ -236,6 +236,20 @@ async def tuning_advice_loop(app: web.Application) -> None:
     await asyncio.sleep(LOOP_INTERVAL)
 
 
+async def _still_parked(params: Any | None, wait_s: float = 1.3) -> bool:
+  """Right before the write: a manager state written after this point must still allow it, so neither a gear change
+  the last state did not show yet nor a failed state write can let the setting change after leaving P (the manager
+  rewrites its state every 0.5 s). Without any manager state the explicit offroad flag decides (_parked)."""
+  t0 = time.monotonic()
+  while True:
+    state = _state_after(t0)
+    if state is not None:
+      return (state.get("missing") or bool(state.get("allowed"))) and _parked(params)
+    if time.monotonic() - t0 >= wait_s:
+      return False
+    await asyncio.sleep(0.1)
+
+
 async def api_apply(request: web.Request) -> web.Response:
   """Write the recommended value: parked only, only the current recommendation, only while it is about the newest drive.
   The check is here, right before the write, not only in the browser (the ignition may come on while the confirm
@@ -263,7 +277,7 @@ async def api_apply(request: web.Request) -> web.Response:
   except Exception:
     setting = None
   previous = get_param_values([name], {name: None}).get(name)
-  if not _parked(params):   # again right before the write: the reads above take time
+  if not await _still_parked(params):   # again right before the write, confirmed by a newer manager state
     return web.json_response({"ok": False, "error": "stop in P (or turn the ignition off) first"}, status=409)
   try:
     set_param_value(name, int(value), setting)

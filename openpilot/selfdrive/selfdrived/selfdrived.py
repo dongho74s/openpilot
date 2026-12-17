@@ -40,6 +40,7 @@ from openpilot.selfdrive.controls.lib.cutin_alert import (
 )
 
 from openpilot.system.hardware import HARDWARE
+from openpilot.system.manager.parked import read_state as read_parked_state
 from openpilot.system.version import get_build_metadata
 
 REPLAY = "REPLAY" in os.environ
@@ -186,6 +187,8 @@ class SelfdriveD:
       self.ignored_processes.add('loggerd')
 
     # Determine startup event
+    self.compile_now = False  # Compile now (system/manager/parked.py): the driving models are stopped on purpose
+    self.after_compile_now = False  # compile now ran this drive: InternalModelSwitching is its restart's block
     self.startup_event = EventName.startup #if build_metadata.openpilot.comma_remote and build_metadata.tested_channel else EventName.startupMaster
     if HARDWARE.get_device_type() == 'mici':
       self.startup_event = None
@@ -229,6 +232,18 @@ class SelfdriveD:
     from openpilot.selfdrive.modeld.jetlink.link import fault_active
     if fault_active():
       self.events.add(EventName.commIssue)
+
+    # Compile now (Carrot Web): the manager stopped the driving models for a compile in P (system/manager/parked.py).
+    # Its state file is read once a second (tmpfs); a missing or stale file reads as not compiling.
+    if self.sm.frame % int(1. / DT_CTRL) == 0:
+      state = read_parked_state()
+      self.compile_now = bool(state and state.get("compile_now"))
+      self.after_compile_now = bool(state and state.get("after_compile_now"))
+    if self.compile_now:
+      self.events.add(EventName.compileNowActive)
+    elif self.after_compile_now and self.internal_model_switching:
+      # the restarted driving model's history is filling (modeld.LiveSwitch clears InternalModelSwitching after it)
+      self.events.add(EventName.compileNowRestarting)
 
     if self.sm['controlsState'].lateralControlState.which() == 'debugState':
       self.events.add(EventName.joystickDebug)
