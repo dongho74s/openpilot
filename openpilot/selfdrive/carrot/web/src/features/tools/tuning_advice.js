@@ -64,7 +64,7 @@ const FALLBACK_STRINGS = {
   applying: "Applying",
   confirm_apply: "Change {change}? It takes effect right away; check it on the next drive.",
   applied: "Saved {change}.",
-  onroad_note: "Changes can be applied only while parked with the ignition off.",
+  onroad_note: "Changes can be applied only while stopped in P or with the ignition off.",
   waiting_note: "Runs a minute after the ignition goes off, or three minutes after it comes on (with enough free memory) if the comma powers off with the car.",
   error_note: "Analysis failed: {error}",
   interrupted_note: "The analysis stopped. Analyse again runs it again.",
@@ -316,6 +316,11 @@ function recommendationText(rec, translate = t) {
   };
 }
 
+// off, or stopped in P with the ignition on (an older server sends only onroad)
+function canApply(payload) {
+  return payload?.can_apply ?? !payload?.onroad;
+}
+
 // apply button: allowed only for a suggested change, parked, and when the value is not already the suggested one
 function applyState(payload) {
   const rec = payload?.result?.recommendation;
@@ -325,7 +330,7 @@ function applyState(payload) {
   const changed = now !== undefined && now !== null && !applied && Number(now) !== Number(rec.from);
   // an older drive's advice is not applied once a newer drive exists or the latest analysis failed
   const stale = !!payload.needs_run || payload?.status?.state === "error";
-  return { visible: true, enabled: !payload.onroad && !payload.running && !applied && !stale, applied, changed, now, stale };
+  return { visible: true, enabled: canApply(payload) && !payload.running && !applied && !stale, applied, changed, now, stale };
 }
 
 function metricLines(m, translate = t) {
@@ -354,7 +359,7 @@ function statusNotes(payload, state = describe(payload).state) {
   else if (status.state === "interrupted") notes.push(status.step === "busy" ? "busy_note" : "interrupted_note");
   else if (!payload?.result && !payload?.running) notes.push("waiting_note");
   if (payload?.result?.route && payload?.needs_run && !payload?.running) notes.push("stale_note");
-  if (payload?.onroad && applyState(payload).visible) notes.push("onroad_note");
+  if (!canApply(payload) && applyState(payload).visible) notes.push("onroad_note");
   return notes;
 }
 

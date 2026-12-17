@@ -1304,3 +1304,113 @@ def test_every_backend_but_an_internal_action_head_keeps_the_previous_action_t()
   assert "self.npy['action_t'][:] = inputs['internal_action_t'] if self.bare_action_t and 'internal_action_t' in inputs else inputs['action_t']" in ms
   assert ms.count("self.npy['action_t'][:]") == 1
 
+
+
+# --- in P with the ignition on (system/manager/parked.py) ------------------------------------------------------------
+class ParkedParams:
+  def __init__(self, onroad=True, parked=True):
+    self.onroad, self.parked = onroad, parked
+
+  def get_bool(self, key):
+    return {"IsOnroad": self.onroad, "IsParked": self.parked}.get(key, False)
+
+
+def test_manager_works_in_p_with_the_ignition_on(monkeypatch):
+  im.write_request(RDF)
+  calls = []
+  m = imm.Manager(ParkedParams(), cameras=[CAM])
+  monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
+  monkeypatch.setattr(m, "download", lambda model, token: calls.append("download") or im.onnx_path(model))
+  monkeypatch.setattr(m, "validate", lambda model, token, path: calls.append("validate"))
+  monkeypatch.setattr(m, "compile", lambda model, token, path, stamp: (calls.append("compile"), compile_ok(model)))
+  m.step()
+  assert calls == ["download", "validate", "compile"] and im.read_json(im.status_path())["phase"] == "ready"
+
+
+def test_leaving_p_stops_the_compiler_and_keeps_nothing(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
+  im.write_request(RDF)
+  params = ParkedParams()
+  m = imm.Manager(params, cameras=[CAM])
+  out = im.pkl_path(RDF).with_name(im.PKL_NAME + ".tmp")
+  def shifts_out_of_p(child):
+    if child.polls == 998:
+      out.write_bytes(b"half")
+      params.parked = False
+  child = FakeChild(on_poll=shifts_out_of_p)
+  with pytest.raises(imm.StepError) as e:
+    run_compile(monkeypatch, m, child)
+  assert e.value.code == "waiting_offroad" and child.killed and m.child is None
+  assert not out.exists() and not im.pkl_path(RDF).exists() and not im.compiled_path(RDF).exists()
+
+
+def test_compiler_in_p_stays_off_the_model_core_and_yields(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
+  monkeypatch.setattr(imm, "compile_core_available", lambda: True)   # ignition on: core 7 is online, modeld is on it
+  seen = {}
+  class FakeProc(FakeChild):
+    def __init__(self, cmd, **kw):
+      super().__init__(polls_before_exit=0)
+      seen.update(cmd=cmd, preexec=kw["preexec_fn"])
+      Path(cmd[cmd.index("--output") + 1]).write_bytes(b"compiled-pkl")
+  monkeypatch.setattr(imm.subprocess, "Popen", FakeProc)
+  monkeypatch.setattr(imm.time, "sleep", lambda s: None)
+  im.model_dir(RDF).mkdir(parents=True, exist_ok=True)
+  imm.Manager(ParkedParams(), cameras=[CAM]).compile(RDF, 1, im.onnx_path(RDF), "stamp-1")
+  assert seen["cmd"][0] != "taskset" and seen["preexec"] is imm._parked_child_setup
+  assert im.compiled_path(RDF).exists()
+  # offroad the isolated core is used as before
+  imm.Manager(ParkedParams(onroad=False, parked=False), cameras=[CAM]).compile(RDF, 1, im.onnx_path(RDF), "stamp-1")
+  assert seen["cmd"][:3] == ["taskset", "-c", "7"] and seen["preexec"] is imm._set_parent_death_signal
+
+
+def test_low_memory_in_p_waits_for_the_ignition_off(monkeypatch):
+  im.write_request(RDF)
+  params = ParkedParams()
+  m = imm.Manager(params, cameras=[CAM])
+  mem = {"mb": 600.0}
+  calls = []
+  monkeypatch.setattr(imm, "available_mb", lambda: mem["mb"])
+  monkeypatch.setattr(m, "download", lambda model, token: calls.append("download") or im.onnx_path(model))
+  monkeypatch.setattr(m, "validate", lambda model, token, path: None)
+  monkeypatch.setattr(m, "compile", lambda model, token, path, stamp: compile_ok(model))
+  m.step()
+  status = im.read_json(im.status_path())
+  assert status["phase"] == "error" and status["error_code"] == "memory" and calls == []
+  mem["mb"] = 1500.0
+  m.retry_at.clear()
+  m.step()   # same ignition cycle: still waits
+  assert calls == []
+  params.onroad, params.parked = False, False
+  m.retry_at.clear()
+  m.step()
+  assert calls == ["download"] and im.read_json(im.status_path())["phase"] == "ready"
+
+
+def test_memory_running_short_mid_compile_in_p_stops_it(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  im.write_request(RDF)
+  m = imm.Manager(ParkedParams(), cameras=[CAM])
+  mem = {"mb": 1500.0}
+  monkeypatch.setattr(imm, "available_mb", lambda: mem["mb"])
+  def squeeze(child):
+    if child.polls == 998:
+      mem["mb"] = 300.0
+  child = FakeChild(on_poll=squeeze)
+  with pytest.raises(imm.StepError) as e:
+    run_compile(monkeypatch, m, child)
+  assert e.value.code == "memory" and child.killed and m.memory_blocked
+  assert not im.compiled_path(RDF).exists()
+
+
+def test_offroad_ignores_the_memory_floor(monkeypatch):
+  im.write_request(RDF)
+  m = imm.Manager(ParkedParams(onroad=False, parked=False), cameras=[CAM])
+  monkeypatch.setattr(imm, "available_mb", lambda: 100.0)
+  monkeypatch.setattr(m, "download", lambda model, token: im.onnx_path(model))
+  monkeypatch.setattr(m, "validate", lambda model, token, path: None)
+  monkeypatch.setattr(m, "compile", lambda model, token, path, stamp: compile_ok(model))
+  m.step()
+  assert im.read_json(im.status_path())["phase"] == "ready"

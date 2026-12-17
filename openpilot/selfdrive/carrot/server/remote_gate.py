@@ -61,7 +61,7 @@ REMOTE_ROUTES: dict[tuple[str, str], str] = {
   ("GET", "/api/dashcam/recent"): READ,
   ("GET", "/api/dashcam/segments/{route}"): READ,
   # Video is a remux of the small qcamera file (no re-encode) and thumbnails a single frame: fine while driving.
-  # Previews re-encode (360p, 4 fps), so they stay offroad.
+  # Previews re-encode (360p, 4 fps), so they wait for the car to be off or stopped in P.
   ("GET", "/api/dashcam/thumbnail/{segment}"): READ,
   ("GET", "/api/dashcam/preview/{segment}"): READ_OFFROAD,
   ("GET", "/api/dashcam/video/{segment}"): READ,
@@ -305,7 +305,9 @@ def _is_onroad(request: web.Request) -> bool:
   if params is None:
     return True
   try:
-    return not (_flag(params, "IsOffroad") is True and _flag(params, "IsOnroad") is not True)
+    if _flag(params, "IsOffroad") is True and _flag(params, "IsOnroad") is not True:
+      return False
+    return _flag(params, "IsParked") is not True  # in P with the ignition on (manager, system/manager/parked.py)
   except Exception:
     return True
 

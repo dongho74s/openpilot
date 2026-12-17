@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Download, check and compile the selected internal driving model while parked (manager: only_offroad).
+"""Download, check and compile the selected internal driving model while parked: offroad, or in P with the ignition on
+(manager: offroad_or_parked, system/manager/parked.py).
 
 Nothing here touches the stock model. The compiled artifact is written next to the downloaded ONNX outside the
 git checkout and only becomes usable (compiled.json) after the compiler validated it; modeld decides at its next
@@ -19,12 +20,17 @@ from typing import Any
 
 from openpilot.selfdrive.modeld import internal_model as im
 from openpilot.selfdrive.modeld.internal_model_onnx import read_metadata
+from openpilot.system.manager.parked import job_allowed
 
 POLL_SECONDS = 2.0
 NETWORK_RETRY_SECONDS = 30.0
 COMPILE_TIMEOUT_SECONDS = 45 * 60
 STATUS_INTERVAL_SECONDS = 1.0
-RETRYABLE = {"network", "waiting_offroad", "build"}
+RETRYABLE = {"network", "waiting_offroad", "build", "memory"}
+# In P with the ignition on the driving processes hold their memory: the compiler stops below this much available
+# memory and waits for the ignition to go off, so the comma never runs short with the car on.
+PARKED_MIN_AVAILABLE_MB = 500
+PARKED_START_AVAILABLE_MB = 800
 MODELD_DIR = Path(__file__).resolve().parent
 QCOM_FLAGS = {"DEV": "QCOM", "IMAGE": "1", "FLOAT16": "1", "NOLOCALS": "1", "JIT_BATCH_SIZE": "0", "OPENPILOT_HACKS": "1"}
 
@@ -119,6 +125,38 @@ def _set_parent_death_signal() -> None:
     pass
 
 
+PARKED_CORES = {0, 1, 2, 3}
+
+
+def _parked_child_setup() -> None:
+  """The compiler while the ignition is on: off the cores of the control and model processes (4-7), lowest CPU
+  priority, and first in line for the out-of-memory killer, so a short squeeze ends the compile and nothing else."""
+  _set_parent_death_signal()
+  try:
+    os.sched_setaffinity(0, PARKED_CORES)
+  except (OSError, AttributeError):
+    pass
+  try:
+    os.nice(19)
+  except OSError:
+    pass
+  try:
+    with open("/proc/self/oom_score_adj", "w") as f:
+      f.write("1000")
+  except OSError:
+    pass
+
+
+def available_mb() -> float | None:
+  try:
+    for line in Path("/proc/meminfo").read_text().splitlines():
+      if line.startswith("MemAvailable:"):
+        return int(line.split()[1]) / 1024.0
+  except (OSError, ValueError, IndexError):
+    pass
+  return None
+
+
 class Manager:
   def __init__(self, params: Any | None = None, cameras: list[tuple[int, int]] | None = None):
     self.params = params
@@ -127,6 +165,7 @@ class Manager:
     self.stopping = False
     self.last_status_write = 0.0
     self.retry_at: dict[int, float] = {}
+    self.memory_blocked = False  # ran short in P with the ignition on: wait for the ignition to go off
 
   # --- state -----------------------------------------------------------------------------------------------
   @property
@@ -143,11 +182,20 @@ class Manager:
     except Exception:
       return False
 
+  def allowed(self) -> bool:
+    """Offroad, or in P with the ignition on (IsParked from the manager)."""
+    return True if self.params is None else job_allowed(self.params)
+
   def check_continue(self) -> None:
     if self.stopping:
       raise Stop()
+    if not self.allowed():
+      raise StepError("waiting_offroad", "driving")
     if self.onroad():
-      raise StepError("waiting_offroad", "ignition on")
+      mb = available_mb()
+      if mb is not None and mb < PARKED_MIN_AVAILABLE_MB:
+        self.memory_blocked = True
+        raise StepError("memory", f"{mb:.0f} MB available with the ignition on")
 
   def status(self, model: im.InternalModel, token: int, phase: str, force: bool = True, **extra: Any) -> None:
     now = time.monotonic()
@@ -234,7 +282,8 @@ class Manager:
            "--model-size", "{}x{}".format(*MEDMODEL_INPUT_SIZE),
            "--camera-resolutions", *(f"{w}x{h}" for w, h in self.cameras),
            "--onnx", str(path), "--output", str(tmp), "--frame-skip", str(frame_skip)]
-    if compile_core_available():
+    parked_on = self.onroad()  # in P with the ignition on: modeld runs on the isolated core
+    if not parked_on and compile_core_available():
       cmd = ["taskset", "-c", str(COMPILE_CORE), *cmd]  # the isolated core the stock build also compiles on
     env = {**os.environ, **QCOM_FLAGS} if Path("/TICI").is_file() else dict(os.environ)
     self.status(model, token, "compiling")
@@ -243,7 +292,7 @@ class Manager:
     with log_path.open("w") as log:
       # The loop owns this reference; the signal handler only kills it (self.child), it never clears it.
       proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=str(MODELD_DIR),
-                              preexec_fn=_set_parent_death_signal)
+                              preexec_fn=_parked_child_setup if parked_on else _set_parent_death_signal)
       self.child = proc
       try:
         while proc.poll() is None:
@@ -252,6 +301,10 @@ class Manager:
           self.check_continue()
           time.sleep(1.0)
         code = proc.returncode
+      except (Stop, StepError):
+        self.kill_child()
+        tmp.unlink(missing_ok=True)  # stopped mid-compile (left P, ran short of memory): keep nothing half-written
+        raise
       finally:
         self.kill_child()
         self.child = None
@@ -310,6 +363,14 @@ class Manager:
     if not stamp:
       self.status(model, token, "error", error_code="build", detail="modeld build stamp missing")
       return
+    if not self.onroad():
+      self.memory_blocked = False
+    elif self.memory_blocked:
+      return
+    elif (mb := available_mb()) is not None and mb < PARKED_START_AVAILABLE_MB:
+      self.status(model, token, "error", error_code="memory", detail=f"{mb:.0f} MB available with the ignition on")
+      self.memory_blocked = True
+      return
     try:
       self.check_continue()
       path = self.download(model, token)
@@ -323,7 +384,7 @@ class Manager:
       self.status(model, token, "error", error_code=e.code, detail=e.detail[:500])
 
   def mark_paused(self) -> None:
-    """Stopped mid-work (the manager stops this process when the car turns on): say it resumes when parked."""
+    """Stopped mid-work (the manager stops this process when the car leaves P): say it resumes when parked."""
     status = im.read_json(im.status_path())
     model = im.find(status.get("model_id"))
     if model is not None and status.get("phase") in ("downloading", "verifying", "validating", "compiling"):

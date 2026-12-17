@@ -34,6 +34,7 @@ def build_payload(params: Any | None = None) -> dict[str, Any]:
   active = im.find(runtime.get("active_id")) or im.stock_model()
   onroad = _params_bool(params, "IsOnroad")
   engaged = _params_bool(params, "IsEngaged")
+  parked = _params_bool(params, "IsParked")  # in P with the ignition on (manager, system/manager/parked.py)
   live_switch = _params_bool(params, "InternalModelLiveSwitch")
   downloaded, total = status.get("downloaded_bytes"), status.get("total_bytes")
   progress = None
@@ -61,11 +62,12 @@ def build_payload(params: Any | None = None) -> dict[str, Any]:
     "fallback_reason": runtime.get("fallback_reason") if runtime.get("sha256") == requested.sha256 else None,
     "onroad": onroad,
     "engaged": engaged,
+    "parked": parked,
     # InternalModelLiveSwitch on: selecting is allowed while driving and modeld switches to a ready (compiled) model as
     # soon as nothing is engaged (modeld.LiveSwitch); a model that still has to be compiled waits for the parked
-    # manager. Off (the default): only while parked, as before.
+    # manager. Off (the default): only while parked, offroad or in P with the ignition on.
     "live_switch": live_switch,
-    "can_select": live_switch or (not onroad and not engaged),
+    "can_select": live_switch or ((not onroad or parked) and not engaged),
   }
 
 
@@ -82,8 +84,9 @@ async def api_select(request: web.Request) -> web.Response:
   if model is None:
     return web.json_response({"ok": False, "error": "unknown model"}, status=400)
   params = _params()
-  if not _params_bool(params, "InternalModelLiveSwitch") and (_params_bool(params, "IsOnroad") or _params_bool(params, "IsEngaged")):
-    return web.json_response({"ok": False, "error": "park and turn the ignition off before changing the driving model"},
+  parked = not _params_bool(params, "IsOnroad") or _params_bool(params, "IsParked")
+  if not _params_bool(params, "InternalModelLiveSwitch") and (not parked or _params_bool(params, "IsEngaged")):
+    return web.json_response({"ok": False, "error": "stop in P (or turn the ignition off) before changing the driving model"},
                              status=409)
   im.reset_runtime_block(model)
   im.write_request(model)

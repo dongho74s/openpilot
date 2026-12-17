@@ -231,7 +231,7 @@ September 2026 (the history kept inside the model).
     the best comma models (distillation) and fills the cases they all miss with human driving data. 32-frame history.
     `Vega` came out on 7 November and `Vega 2` on 22 November. The files download from StarPilot's public Hugging
     Face storage; their checksums are pinned, so if the source changes the comma does not use it and the card says why.
-- To change it, park with the ignition off, tap **Change** on the card, pick a model, then press the **Apply** button that appears. The card shows the model in use in large type with its state beneath it (`Stock model`, `Ready`, ...). With the default settings it cannot be
+- To change it, turn the ignition off or stop in P with the ignition on (not engaged), tap **Change** on the card, pick a model, then press the **Apply** button that appears. The card shows the model in use in large type with its state beneath it (`Stock model`, `Ready`, ...). With the default settings it cannot be
   changed while driving.
 - **Switching while driving (test, off by default):** with `Switch Driving Model While Driving (test)`
   (`InternalModelLiveSwitch`, Settings → System → Driving Model) on, a model can be picked while driving, and a model
@@ -252,7 +252,13 @@ September 2026 (the history kept inside the model).
   - A model that is not compiled yet is not compiled while driving (it would share the GPU with the running model).
     It is downloaded and compiled once parked and used from the next drive; after that it switches right away.
 - While parked the comma downloads the model (about 100 MB), checks it against the pinned checksum and the expected
-  inputs/outputs, then compiles it on the comma (about 10-20 minutes). Turning the ignition on pauses this until you park again.
+  inputs/outputs, then compiles it on the comma (about 10-20 minutes). Parked means the ignition off, or since 2026-12-17 also
+  the ignition on with the car in P for over 5 s and openpilot not engaged, so a comma that powers off with the ignition
+  gets it ready while the car waits in P. Shifting out of P or engaging stops it at once; it starts over in P or with the
+  ignition off.
+  - With the ignition on, the compiler stays off the cores of the driving processes (4-7), runs at the lowest priority and
+    is the first thing ended if memory runs short. It does not start below 800 MB of available memory and stops below
+    500 MB, then waits for the ignition to go off. The stock driving model may run slower meanwhile; the car is in P.
   - Upstream published `WMI V11` only as a separate policy file, so the comma downloads that file (about 14 MB) and
     builds the model by replacing the policy weights in the stock model file. The stock file, the policy file and the
     result are all checked against pinned checksums. If an update changed the stock model file, it is not built and
@@ -297,7 +303,7 @@ The **Tools → Tuning from the last drive card** shows a steering-tuning sugges
     - Steering delay: the learned delay (liveDelay) beside `SteerActuatorDelay`, as **Info**. Cars on FrogPilot-style NNFF such as the Traverse steer with the learned delay; the setting only shifts the lane-mode path (0 uses the learned one there too).
   - Friction (`LateralTorqueFriction`) and accel factor (`LateralTorqueAccelFactor`) are not used with NNFF and are not checked.
   - A tuning value changed during the drive: only the part after the change is analysed, with that value. The GM torque limits (`CustomSteerMax`, `CustomSteerDeltaUp/Down`) set back to 0 mid-drive keep their last value in the car controller for the rest of the drive, so the analysis does the same; they are read every 0.5 s, so one set back within a second may never have been used and only the part before the change is analysed.
-  - One suggestion at a time. **Apply** changes that one setting right away and records it in the settings history with source `tuning_advice`. It works only with the ignition off; the comma checks again right before writing, so switching the ignition on while the confirm dialog is open changes nothing. While a newer drive is not analysed yet or the latest analysis failed, an older suggestion cannot be applied and the card says so.
+  - One suggestion at a time. **Apply** changes that one setting right away and records it in the settings history with source `tuning_advice`. It works only with the ignition off, or in P with the ignition on and openpilot not engaged; the comma checks again right before writing, so moving off while the confirm dialog is open changes nothing. While a newer drive is not analysed yet or the latest analysis failed, an older suggestion cannot be applied and the card says so.
   - The simulation uses the drive's steer-ratio settings (`CustomSR`, `SteerRatioRate`) and the GM custom torque limits (`CustomSteerMax`, `CustomSteerDeltaUp/Down`). Stretches with steering requests it does not reproduce (lane mode, the minimum-distance clamp) are left out of the comparison.
 - **Last change:** when this drive and the drive analysed before it differ in exactly one tuning value (switching custom torque tuning on or off counts as one), the card puts their match, takeovers, torque let-go and tracking error side by side and says better / worse / unclear. Different roads give different figures, so treat it as a hint.
 - **Not enough data:** under 3 minutes of steering, fewer than 3 curves steered without the driver, or only slow city streets (no steady steering to fit the car's response): no suggestion, with the reason shown. The simulation covers GM torque steering only; other cars get the match and the drive figures.
@@ -395,7 +401,7 @@ Logs has `Dashcam` and `Screen Record` tabs.
 
 - View a card and time range for each drive.
 - Expand a card to see segments of about one minute each.
-- Select a segment to play its road video. `Share this stretch` at the top of the video shares a chosen range (up to 60 s) with its driving data as a link.
+- Select a segment to play its road video. `Share this stretch` at the top of the video shares a chosen range (up to 60 s) with its driving data as a link. Sharing and the remote video preview work only with the ignition off or the car in P, and stop when it moves off.
 - The segment menu offers recorded-drive replay, log upload, and `qcamera`, `rlog`, or `qlog` download.
 - `Drive Report` summarizes assisted/manual driving time, distance, speed, hard acceleration/deceleration, interventions, and warnings.
 - Check segments and use `Upload selected`, Select all, or range selection for a multi-segment upload.

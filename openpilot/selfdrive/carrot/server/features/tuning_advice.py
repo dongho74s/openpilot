@@ -45,12 +45,13 @@ def _params() -> Any | None:
 
 
 def _parked(params: Any | None) -> bool:
-  """True only when IsOnroad reads as an explicit False and IsEngaged is not True. Params.get returns None for a value
-  it cannot read (get_bool would turn that into False), and that is not parked."""
+  """True only when IsOnroad reads as an explicit False, or IsParked (in P with the ignition on, from the manager) as an
+  explicit True, and IsEngaged is not True. Params.get returns None for a value it cannot read (get_bool would turn
+  that into False), and that is not parked."""
   if params is None:
     return False
   try:
-    return params.get("IsOnroad") is False and params.get("IsEngaged") is not True
+    return (params.get("IsOnroad") is False or params.get("IsParked") is True) and params.get("IsEngaged") is not True
   except Exception:
     return False
 
@@ -167,6 +168,7 @@ def build_payload(params: Any | None = None) -> dict[str, Any]:
   return {
     "ok": True,
     "onroad": onroad,
+    "can_apply": _parked(params),   # off, or stopped in P with the ignition on, and not engaged
     "running": running,
     "status": status,
     "result": result,
@@ -243,14 +245,14 @@ async def api_apply(request: web.Request) -> web.Response:
     return web.json_response({"ok": False, "error": "invalid json"}, status=400)
   params = _params()
   if not _parked(params):
-    return web.json_response({"ok": False, "error": "park and turn the ignition off first"}, status=409)
+    return web.json_response({"ok": False, "error": "stop in P (or turn the ignition off) first"}, status=409)
   result = read_result()
   rec = (result or {}).get("recommendation") or {}
   name = body.get("name") if isinstance(body, dict) else None
   value = body.get("value") if isinstance(body, dict) else None
   if rec.get("status") != "change" or name != rec.get("param") or value != rec.get("to"):
     return web.json_response({"ok": False, "error": "that is not the current recommendation"}, status=409)
-  if JOB.running() or needs_run(result, _target_route(False)):
+  if JOB.running() or needs_run(result, _target_route(_bool(params, "IsOnroad"))):   # in P: the drive being recorded is not one
     return web.json_response({"ok": False, "error": "the newest drive is not analysed yet"}, status=409)
   from ..services.param_changes import append_param_change
   from ..services.params import set_param_value
@@ -261,7 +263,7 @@ async def api_apply(request: web.Request) -> web.Response:
     setting = None
   previous = get_param_values([name], {name: None}).get(name)
   if not _parked(params):   # again right before the write: the reads above take time
-    return web.json_response({"ok": False, "error": "park and turn the ignition off first"}, status=409)
+    return web.json_response({"ok": False, "error": "stop in P (or turn the ignition off) first"}, status=409)
   try:
     set_param_value(name, int(value), setting)
   except Exception as e:

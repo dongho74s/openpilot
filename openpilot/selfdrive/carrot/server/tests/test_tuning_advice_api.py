@@ -263,3 +263,20 @@ def test_parked_runs_do_not_look_at_memory(feature, monkeypatch):
   F.tick(feature.params, 1000.0)
   F.tick(feature.params, 1000.0 + F.PARKED_BEFORE_START)
   assert feature.starts == [1]                     # ignition off: the runner never waits or stops for memory
+
+
+def test_apply_in_p_with_the_ignition_on(feature, advice):
+  route(feature, "00000253--3d51466b37")   # the drive being recorded is newer than the analysed one
+  feature.flags.update(IsOnroad=True, IsParked=True)
+  assert F.build_payload(feature.params)["can_apply"] is True
+  status, _ = apply({"name": "LateralAccelLimit", "value": 40})
+  assert status == 200 and advice.writes == [("LateralAccelLimit", 40)]
+
+
+def test_apply_in_p_is_refused_while_engaged_or_out_of_p(feature, advice):
+  feature.flags.update(IsOnroad=True, IsParked=True, IsEngaged=True)
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
+  feature.flags.update(IsEngaged=False, IsParked=False)
+  assert F.build_payload(feature.params)["can_apply"] is False
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
+  assert advice.writes == []

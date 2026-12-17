@@ -6,7 +6,7 @@ fcamera.hevc when the device recorded it (RecordRoadCam), cut down to the GOPs t
 whole qcamera.ts. The server cuts exactly those frames into an MP4 and serves a viewer page at
 https://clip.hyuklee.cc/<id>. The comma keeps a list of its own shares with the key that deletes each one.
 
-Nothing runs while the car is on: a share is refused onroad and stops if the car turns on mid-way.
+Nothing runs while driving: a share needs the car off or stopped in P (IsParked) and stops if that ends mid-way.
 No GPS leaves the car (share_bundle carries none), and the device is named to the server only by a hash.
 """
 from __future__ import annotations
@@ -108,7 +108,10 @@ def is_onroad(params: Any | None = None) -> bool:
   if params is None:
     return True
   try:
-    return not (_read_flag(params, "IsOffroad") is True and _read_flag(params, "IsOnroad") is False)
+    if _read_flag(params, "IsOffroad") is True and _read_flag(params, "IsOnroad") is False:
+      return False
+    # in P with the ignition on (manager, system/manager/parked.py): a share may run; leaving P stops it
+    return _read_flag(params, "IsParked") is not True
   except Exception:
     return True
 
@@ -1060,7 +1063,7 @@ async def api_share_start(request: web.Request) -> web.Response:
   if job and job.get("phase") not in (PHASE_READY, PHASE_FAILED):
     return web.json_response({"ok": False, "error": "이미 공유를 만드는 중이에요.", "job": job_snapshot(job)}, status=409)
   if is_onroad():
-    return web.json_response({"ok": False, "error": "차가 켜져 있을 때는 공유할 수 없어요. 시동을 끈 뒤 해 주세요."}, status=409)
+    return web.json_response({"ok": False, "error": "주행 중에는 공유할 수 없어요. P에 세우거나 시동을 끈 뒤 해 주세요."}, status=409)
   _job = {
     "id": uuid.uuid4().hex[:12], "phase": PHASE_BUILDING, "message": "준비 중", "percent": 0, "url": "", "error": "",
     "segment": segment, "start": start, "end": end, "title": one_line(body.get("title"), TITLE_MAX),

@@ -206,3 +206,13 @@ test("the match box says how its time was counted and shows the curve time at th
   assert.equal(matchNotes({ match_method: 2, match_delay_s: 0.4, curve_limit_pct: null }).length, 1);
   assert.deepEqual(matchNotes(null), []);
 });
+
+test("apply is allowed in P with the ignition on when the server says so", () => {
+  const change = { status: "change", param: "LateralAccelLimit", from: 35, to: 40 };
+  const p = { ...base, result: { recommendation: change } };
+  assert.equal(applyState({ ...p, onroad: true, can_apply: true }).enabled, true);
+  assert.equal(applyState({ ...p, onroad: true, can_apply: false }).enabled, false);
+  assert.equal(applyState({ ...p, onroad: false, can_apply: false }).enabled, false);   // engaged with the car off
+  assert.deepEqual(statusNotes({ ...p, onroad: true, can_apply: true }), []);
+  assert.deepEqual(statusNotes({ ...p, onroad: true, can_apply: false }), ["onroad_note"]);
+});

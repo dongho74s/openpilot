@@ -17,8 +17,9 @@ def feature(monkeypatch, tmp_path):
   )
   module = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(module)
-  module.state = {"onroad": False, "engaged": False, "live": False}
+  module.state = {"onroad": False, "engaged": False, "live": False, "parked": False}
   params = SimpleNamespace(get_bool=lambda key: {"IsOnroad": module.state["onroad"], "IsEngaged": module.state["engaged"],
+                                                 "IsParked": module.state["parked"],
                                                  "InternalModelLiveSwitch": module.state["live"]}.get(key, False))
   monkeypatch.setattr(module, "_params", lambda: params)
   return module
@@ -109,3 +110,17 @@ def test_selected_model_is_in_use_only_after_it_produced_outputs(feature):
   assert call(feature.api_status)[1]["in_use"] is False   # loaded as the fallback behind an eGPU/Jetlink model
   im.write_json(im.runtime_path(), {"active_id": "RDF", "sha256": rdf.sha256, "used": True})
   assert call(feature.api_status)[1]["in_use"] is True
+
+
+def test_select_is_accepted_in_p_with_the_ignition_on(feature):
+  feature.state.update(onroad=True, parked=True)
+  _, payload = call(feature.api_status)
+  assert payload["can_select"] is True and payload["parked"] is True
+  status, payload = call(feature.api_select, {"id": "RDF"})
+  assert status == 200 and payload["ok"] and im.requested_model().id == "RDF"
+
+
+def test_select_in_p_is_refused_while_engaged(feature):
+  feature.state.update(onroad=True, parked=True, engaged=True)
+  status, payload = call(feature.api_select, {"id": "RDF"})
+  assert status == 409 and im.requested_model().id == im.STOCK_ID
