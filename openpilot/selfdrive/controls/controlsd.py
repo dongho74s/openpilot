@@ -23,6 +23,8 @@ from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature, get_l
                                                        lateral_accel_limit, lateral_jerk_limit, MAX_LATERAL_ACCEL_NO_ROLL, \
                                                        MAX_LATERAL_JERK
 from openpilot.selfdrive.controls.lib.min_distance_clamp import ClampSettings, ClampSteerCorrector, read_clamp_settings
+from openpilot.selfdrive.controls.lib.gm_curve_hold import CameraCurve, GmCurveHold, camera_curve, model_lane_prob
+from openpilot.selfdrive.car.stock_lane_markings import lane_boottime_ns
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl, MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
@@ -118,6 +120,10 @@ class Controls:
     self.clamp_steer = ClampSteerCorrector()
     self.clamp_steer_ran = False
     self.clamp_settings = self.read_clamp_settings()
+    # laneless: while the car's own camera still sees the curve, a passing drop of the model's curvature mid-curve is
+    # held (gm_curve_hold.py, Traverse only: the car that publishes the camera's lane curvature), GmCurveHold, 1 Hz
+    self.gm_curve_hold = GmCurveHold()
+    self.gm_curve_hold_enabled = self.read_gm_curve_hold()
     self.carrot_controls = CarrotControls(self.CP)
 
   def read_lat_accel_limit(self) -> float:
@@ -139,12 +145,20 @@ class Controls:
     except Exception:
       return ClampSettings()
 
+  def read_gm_curve_hold(self) -> bool:
+    # missing, unregistered or corrupt: off
+    try:
+      return self.params.get("GmCurveHold", return_default=True) is True
+    except Exception:
+      return False
+
   def update(self):
     self.sm.update(15)
     if self.sm.frame % 100 == 0:  # 1 Hz: these settings can change while driving (never read per 10 ms cycle)
       self.lat_accel_limit_target = self.read_lat_accel_limit()
       self.lat_jerk_limit = self.read_lat_jerk_limit()
       self.clamp_settings = self.read_clamp_settings()
+      self.gm_curve_hold_enabled = self.read_gm_curve_hold()
     # a changed setting moves the limit gradually, so lowering it in a curve does not cut the request at once
     step = LAT_ACCEL_LIMIT_RATE * DT_CTRL
     self.lat_accel_limit += float(np.clip(self.lat_accel_limit_target - self.lat_accel_limit, -step, step))
@@ -296,9 +310,19 @@ class Controls:
       clamp_kappa = self.clamp_steer.update(model_v2, CS.vEgo, clamp_lane_changing, self.clamp_settings, usable=model_ok)
       self.clamp_steer_ran = True
       new_desired_curvature = smooth_value(model_v2.action.desiredCurvature + clamp_kappa, self.desired_curvature, 0.1)
+      # a drop of the filtered request in the middle of a curve may not go below what the car's camera still sees
+      # (a ramp split misread in rain, 2026-12-16); not in a lane change or with a blinker, never against the clamp
+      hold_on = self.gm_curve_hold_enabled and model_ok and self.sm.valid['carState'] and self.sm.alive['carState'] and \
+                not clamp_lane_changing
+      cam = camera_curve(CS, lane_boottime_ns()) if hold_on else CameraCurve()
+      new_desired_curvature = self.gm_curve_hold.update(new_desired_curvature, model_v2.action.desiredCurvature,
+                                                        clamp_kappa, self.clamp_steer.demand, self.desired_curvature,
+                                                        CS.vEgo, cam, model_lane_prob(model_v2),
+                                                        self.sm.logMonoTime['carState'] * 1e-9, enabled=hold_on)
     if not self.clamp_steer_ran:
       # not steering laneless: no correction, but the lane change hold-off and the alert's end keep their history
       self.clamp_steer.update(model_v2, CS.vEgo, clamp_lane_changing, self.clamp_settings, usable=False)
+      self.gm_curve_hold.reset()
 
     # FrogPilot keeps the lateral acceleration limit (3.0 m/s^2, LateralAccelLimit) at every speed
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll,

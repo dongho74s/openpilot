@@ -297,6 +297,15 @@ struct CarState {
     left @1 :Int16 = -1;  # -1: unknown, 0: dashed, 1: solid
     right @2 :Int16 = -1;
     sampleMonoTime @3 :UInt64; # camera CAN receive timestamp in the publisher's boot clock
+    # lane line curvature from the camera's own fit (1/m, desiredCurvature's sign); valid only while the camera flags
+    # that line valid and its frame is at most 0.25 s old when published. When the publisher reads more than one frame of
+    # a line at once (it fell behind), neither line is valid until its next frame.
+    leftCurvature @4 :Float32;
+    rightCurvature @5 :Float32;
+    leftCurvatureValid @6 :Bool;
+    rightCurvatureValid @7 :Bool;
+    leftCurvatureMonoTime @8 :UInt64;   # that line's newest camera frame in the publisher's boot clock (0: none);
+    rightCurvatureMonoTime @9 :UInt64;  # a reader checks the age again when it uses the value
   }
 
   outsideAirTemp @106 :OutsideAirTemp; # display-only ECM outside air temperature (the value the cluster shows)

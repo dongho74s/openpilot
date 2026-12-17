@@ -322,7 +322,7 @@ With `NavigationSetSpeed` enabled, `WIP-FR` SET engagement uses the greater of c
 | Section | Parameters | Purpose |
 |---|---|---|
 | ONNX Lane and BSD | `ShareData`, `OnnxBsdEnabled`, `OnnxLaneThreshold`, `OnnxLaneIntervalMs`, `OnnxBsdThreshold`, `OnnxBsdSmoothingMs`, `OnnxBsdIntervalMs` | Lane-type detection plus separately controlled camera BSD and tuning |
-| Centering | `PathOffset`, `CameraYawTrimDeg`, `ClampEnable`, `ClampMinDistLane`, `ClampMinDistEdge`, `ClampSteerGain`, `ClampSteerAlert` | Lane-mode path position, camera yaw trim, the lane-line and road-edge minimum-distance clamp (lane mode and laneless) |
+| Centering | `PathOffset`, `CameraYawTrimDeg`, `ClampEnable`, `GmCurveHold`, `ClampMinDistLane`, `ClampMinDistEdge`, `ClampSteerGain`, `ClampSteerAlert` | Lane-mode path position, camera yaw trim, the lane-line and road-edge minimum-distance clamp (lane mode and laneless), holding curves on the stock camera (Traverse laneless) |
 | Steering feel | `SteerActuatorDelay`, `LatSmoothSec`, `LatSuspendAngleDeg`, `CustomSR`, `SteerRatioRate`, `LateralAccelLimit`, `LatJerkMax` | Timing, smoothing, suspension angle, steering ratio, lateral acceleration and jerk limits |
 | [Lane change](lane-change.md) and automatic turn | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeBsd`, `LaneChangeBsmAbort`, `TraversePassNudge`, `LaneChangeFastCarWarn`, `LaneLineCheck`, `BlinkerLatchedTurn`, `LaneChangeLeverWait`, `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange` | Lane-change entry, Traverse semi-automatic overtaking and return with OBD connected on navigation-confirmed motorways, urban expressways and motor vehicle-only roads, fast-car-behind warnings and ATC |
 | Lane mode | `LatMpcPathCost`, `LatMpcMotionCost`, `LatMpcAccelCost`, `LatMpcJerkCost`, `LatMpcSteeringRateCost`, `LatMpcInputOffset`, `UseLaneLineSpeed`, `UseLaneLineCurveSpeed`, `AdjustLaneOffset` | Lane-mode MPC weights and lane-line conditions |
@@ -353,6 +353,25 @@ Laneless driving steers with the model's own curvature, so `PathOffset` (lane-mo
 - `ClampSteerAlert` (default on): when the laneless correction kicks in, a small `클램프 조향 보정 작동` alert shows with a ding; it stays quiet for 5 s after one ends. Off silences the alert only.
 - Settings apply within about a second after saving. The control loop (100 Hz) reads the clamp and jerk settings once a second; the lane planner reads them with its other settings twice a second.
 - The model's view is no longer shifted, so the drawn lane lines and path and the model outputs are in the original camera frame.
+
+`GmCurveHold` (hold curves on the stock camera, default on, Traverse laneless only): if the model suddenly asks for less turning in the middle of a curve while the car's own front camera still sees the curve, the desired curvature does not fall below 75 % of the camera's curvature.
+- It holds at most 1 s per drop, counted from its first hold (a brief let-go in between counts too), then follows the model again; it holds again only after the model itself has asked for as much turning again (the clamp's correction rising and falling does not count). While holding it never makes the desired curvature larger than the last one; that does not mean the wheel angle cannot grow (second scene in the replay below).
+- It acts only while the model sees its own lines poorly (the lower of its two line probabilities below 0.7), after at least 0.5 m/s² of lateral acceleration one way for over 1 s, above 18 km/h.
+- It lets go at once when the model, or the model plus the clamp, turns the other way or goes straight, when the min-distance clamp pushes against the curve or its latest frame asks to (the clamp has priority), during lane changes, while a turn signal is on, and when the model or car state data is invalid or stops. When the clamp pushes the same way (into the curve) it acts together with it.
+- The camera's curvature is the lowest it gave over the last 0.5 s. Every frame of that 0.5 s needs a valid line curving the same way, and when both lines are seen they must agree (a splitting line is not used). A camera value older than 0.25 s when used is dropped. When the car state is read late and several frames of one line arrive at once, neither line is used that time, and when car state messages are more than 35 ms apart the 0.5 s history starts again. The 1 s and the 0.5 s are measured on the car state messages' time. The lines come from the Traverse CAN (bus 1, 0x351 and 0x352); other cars do not read them, so the setting does nothing there.
+- Why: on 2026-12-16 at 18:27:50 and 18:28:06, on a rainy-night interchange ramp (about 100 m radius, 40-45 km/h), the stock CD210 model cut its curvature within 0.4 s from 5.5 to 2.1 /km and from 9.5 to 5.9 /km as a splitting road and gore hatching passed. The wheel unwound by itself, the car drifted outward, and the model's recovery request of 14-15 /km swung the wheel to -55 deg. The stock camera's lane curvature stayed at 7-9 and 10-12 /km throughout.
+- The camera is not perfect either: at real curve ends it eases up to about 1 s later than the model, and near junctions one line can jump for a moment (early 12/17: 7 -> 9.3 /km). So it holds only to 75 %, on the lowest value of the last 0.5 s, and only while the model sees its lines poorly.
+- Replay of the 12/16 ramp (original log, that drive's clamp settings 135/40 cm and gain 0.2, lateral accel 4.0 and jerk 6.0, a torque 20/25 plant fitted to that drive). Off -> on; the clamp's correction stayed the same.
+
+| Scene | Held | Lowest desired curvature | Wheel swing | Outward drift within 2 s (against the camera's road) |
+|---|---|---|---|---|
+| 18:27:49.6 | 0.54 s | 2.3 -> 5.2 /km | 40.1 -> 31.7 deg | 60 -> 35 cm |
+| 18:28:06.0 (clamp correcting inward throughout) | 0.44 s | 6.3 -> 7.9 /km | 28.1 -> 24.5 deg | 44 -> 29 cm |
+
+  In the second scene the swing narrowed but the wheel's largest angle grew slightly, 44.7 -> 46.1 deg. The replay uses the model's requests as logged, so the smaller correction the model would ask for after a smaller drift is not included.
+- Replay of 15 drives (12/16-17 Traverse, 4.8 h, model requests only, no clamp): 6 holds, 1.5 s in all. Three were real curve ends, which it let go of 6, 3 and 1 cm later (rainy-night motorway). At 80 % it delayed real ends by up to 17 cm.
+- Not yet driven.
+- Applies within about a second after saving.
 
 A larger `SteerActuatorDelay` compensates by commanding earlier. A larger `LatSmoothSec` is smoother but may respond more slowly. Changing both together makes diagnosis difficult.
 

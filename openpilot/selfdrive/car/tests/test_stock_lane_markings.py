@@ -1,7 +1,9 @@
+import math
+
 import pytest
 
 from openpilot.selfdrive.car.stock_lane_markings import (
-  STOCK_LANE_MAX_AGE_NS, TRAVERSE_LANE_ADDRESS, TRAVERSE_LANE_BUS,
+  LANE_CURVATURE_PER_COUNT, STOCK_LANE_MAX_AGE_NS, TRAVERSE_LANE_ADDRESS, TRAVERSE_LANE_BUS, TRAVERSE_RIGHT_LANE_ADDRESS,
   UNKNOWN_LANES, TraverseStockLaneMarkings, lane_boottime_ns, stock_lane_codes, stock_lane_sample_fresh,
 )
 
@@ -73,3 +75,70 @@ def test_optional_capnp_field_preserves_legacy_and_control_lane_values():
     assert not stock_lane_sample_fresh(decoded, 9)
     assert stock_lane_sample_fresh(decoded, 10 + STOCK_LANE_MAX_AGE_NS)
     assert not stock_lane_sample_fresh(decoded, 11 + STOCK_LANE_MAX_AGE_NS)
+
+
+def curvature_frames(left_counts, right_counts, *, left_invalid=False, right_invalid=False):
+  left = bytearray(8)
+  left[1] = 0x80 if left_invalid else 0x7F
+  left[4:6] = (left_counts & 0xFFFF).to_bytes(2, "big")
+  left[6] = 0xC0 | 1 << 3 | 2
+  right = bytearray(8)
+  right[0] = 0x01 if right_invalid else 0x00
+  right[5:7] = (right_counts & 0xFFFF).to_bytes(2, "big")
+  return [(TRAVERSE_LANE_ADDRESS, bytes(left), TRAVERSE_LANE_BUS), (TRAVERSE_RIGHT_LANE_ADDRESS, bytes(right), TRAVERSE_LANE_BUS)]
+
+
+def test_line_curvature_is_negated_into_controlsd_sign():
+  lane = TraverseStockLaneMarkings()
+  now = 1_000_000_000
+  assert lane.update([(now, curvature_frames(-5000, 2000))], now) == (1, 0)
+  left, right = lane.curvatures(now)
+  assert left == pytest.approx(5000 * LANE_CURVATURE_PER_COUNT)
+  assert right == pytest.approx(-2000 * LANE_CURVATURE_PER_COUNT)
+
+
+def test_line_curvature_invalid_flag_and_age():
+  lane = TraverseStockLaneMarkings()
+  now = 1_000_000_000
+  lane.update([(now, curvature_frames(-5000, -5000, left_invalid=True))], now)
+  left, right = lane.curvatures(now)
+  assert math.isnan(left) and right == pytest.approx(5000 * LANE_CURVATURE_PER_COUNT)
+  lane.update([(now + 1, curvature_frames(-5000, -5000, right_invalid=True))], now + 1)
+  left, right = lane.curvatures(now + 1)
+  assert left == pytest.approx(5000 * LANE_CURVATURE_PER_COUNT) and math.isnan(right)
+  stale = now + 1 + STOCK_LANE_MAX_AGE_NS + 1
+  assert all(math.isnan(k) for k in lane.curvatures(stale))
+  # older or wrong-bus frames do not overwrite newer ones
+  wrong_bus = [(a, d, 0) for a, d, _ in curvature_frames(100, 100)]
+  lane.update([(now, curvature_frames(100, 100)), (now + 2, wrong_bus)], now + 2)
+  assert lane.curvatures(now + 2)[0] == pytest.approx(5000 * LANE_CURVATURE_PER_COUNT)
+
+
+def test_frames_read_together_vouch_for_neither_line():
+  now = 1_000_000_000
+  k = LANE_CURVATURE_PER_COUNT
+  lane = TraverseStockLaneMarkings()
+  lane.update([(now, curvature_frames(-5000, -5000))], now)
+  assert lane.curvatures(now) == pytest.approx((5000 * k, 5000 * k))
+  # the reader fell behind: two frames of the left line (and one of the right) in one call
+  later = now + 80_000_000
+  lane.update([(now + 40_000_000, curvature_frames(-5000, -9000)[:1]), (later, curvature_frames(-5000, -5000))], later)
+  assert all(math.isnan(x) for x in lane.curvatures(later))
+  assert lane.left_curvature[0] == later and lane.right_curvature[0] == later
+  # a call without new frames keeps that; the next single frame of each line is used again
+  lane.update([], later + 10)
+  assert all(math.isnan(x) for x in lane.curvatures(later + 10))
+  lane.update([(later + 40_000_000, curvature_frames(-7000, -7000))], later + 40_000_000)
+  assert lane.curvatures(later + 40_000_000) == pytest.approx((7000 * k, 7000 * k))
+
+
+def test_curvature_publisher_time_keeps_each_lines_age():
+  lane = TraverseStockLaneMarkings()
+  now = 1_000_000_000
+  lane.update([(now, curvature_frames(-5000, -5000))], now)
+  lane.update([(now + 30_000_000, curvature_frames(-5000, -5000)[:1])], now + 30_000_000)   # only the left line
+  # replay: input clock now + 40 ms maps to publisher clock 9e9
+  assert lane.curvature_publisher_ns(now + 40_000_000, 9_000_000_000) == (9_000_000_000 - 10_000_000,
+                                                                         9_000_000_000 - 40_000_000)
+  stale = now + STOCK_LANE_MAX_AGE_NS + 1
+  assert lane.curvature_publisher_ns(stale, 9_000_000_000)[1] == 0

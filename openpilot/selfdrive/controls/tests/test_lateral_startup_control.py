@@ -16,6 +16,8 @@ from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.interfaces import CarInterfaceBase
 from openpilot.selfdrive.controls.lib.drive_helpers import MAX_LATERAL_JERK, clip_curvature, get_lag_adjusted_curvature
 from openpilot.selfdrive.controls.lib.min_distance_clamp import ClampSettings, ClampSteerCorrector
+from openpilot.selfdrive.controls.lib.gm_curve_hold import CameraCurve, GmCurveHold, camera_curve, model_lane_prob
+from openpilot.selfdrive.car.stock_lane_markings import lane_boottime_ns
 from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
@@ -38,6 +40,8 @@ def control_fixture():
         'resolve_vehicle_model_steer_ratio': resolve_vehicle_model_steer_ratio,
         'read_live_vehicle_dynamics': read_live_vehicle_dynamics,
         'lateral_vehicle_parameters': lateral_vehicle_parameters,
+        'camera_curve': camera_curve, 'model_lane_prob': model_lane_prob, 'CameraCurve': CameraCurve,
+        'lane_boottime_ns': lane_boottime_ns,
         'cloudlog': NS(error=lambda msg: pytest.fail(msg))}
   exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), ns)
   cp = car.CarParams.new_message(brand='hyundai', steerRatio=12.81, wheelbase=2.84, mass=1600,
@@ -73,6 +77,8 @@ def control_fixture():
   control.lat_accel_limit = 3.0   # LateralAccelLimit default, as Controls.__init__
   control.lat_jerk_limit = MAX_LATERAL_JERK   # LatJerkMax default
   control.clamp_steer, control.clamp_settings, control.clamp_steer_ran = ClampSteerCorrector(), ClampSettings(), False
+  control.gm_curve_hold, control.gm_curve_hold_enabled = GmCurveHold(), True   # GmCurveHold default, as Controls.__init__
+  sm.logMonoTime = dict.fromkeys(sm, 0)
   return control, lambda: ns['state_control'](control)
 
 
