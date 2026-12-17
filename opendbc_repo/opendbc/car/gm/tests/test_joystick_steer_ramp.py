@@ -62,7 +62,7 @@ def test_controller_ramps_faster_only_in_joystick_mode(runtime, monkeypatch):
     return max(b[1] - a[1] for a, b in zip(msgs[i:], msgs[i + 1:], strict=False))
 
   assert (biggest_rise(normal), biggest_release(normal)) == (10, 15)
-  assert (biggest_rise(joystick), biggest_release(joystick)) == (12, 25)
+  assert (biggest_rise(joystick), biggest_release(joystick)) == (20, 25)  # (12, 25) before 2026-12-17
 
 
 @pytest.mark.parametrize("candidate", [CAR.CHEVROLET_TRAVERSE, CAR.CHEVROLET_BOLT_EUV])

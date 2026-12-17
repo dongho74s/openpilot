@@ -23,7 +23,6 @@ from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature, get_l
                                                        lateral_accel_limit, lateral_jerk_limit, MAX_LATERAL_ACCEL_NO_ROLL, \
                                                        MAX_LATERAL_JERK
 from openpilot.selfdrive.controls.lib.min_distance_clamp import ClampSettings, ClampSteerCorrector, read_clamp_settings
-from openpilot.selfdrive.controls.lib.curve_dip_guard import CurveDipGuard, plan_far_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl, MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
@@ -119,9 +118,6 @@ class Controls:
     self.clamp_steer = ClampSteerCorrector()
     self.clamp_steer_ran = False
     self.clamp_settings = self.read_clamp_settings()
-    # laneless: hold back a passing drop of the model's curvature mid-curve (curve_dip_guard.py), CurveDipGuard, 1 Hz
-    self.curve_dip_guard = CurveDipGuard()
-    self.curve_dip_guard_enabled = self.read_curve_dip_guard()
     self.carrot_controls = CarrotControls(self.CP)
 
   def read_lat_accel_limit(self) -> float:
@@ -143,20 +139,12 @@ class Controls:
     except Exception:
       return ClampSettings()
 
-  def read_curve_dip_guard(self) -> bool:
-    # missing, unregistered or corrupt: off
-    try:
-      return self.params.get("CurveDipGuard", return_default=True) is True
-    except Exception:
-      return False
-
   def update(self):
     self.sm.update(15)
     if self.sm.frame % 100 == 0:  # 1 Hz: these settings can change while driving (never read per 10 ms cycle)
       self.lat_accel_limit_target = self.read_lat_accel_limit()
       self.lat_jerk_limit = self.read_lat_jerk_limit()
       self.clamp_settings = self.read_clamp_settings()
-      self.curve_dip_guard_enabled = self.read_curve_dip_guard()
     # a changed setting moves the limit gradually, so lowering it in a curve does not cut the request at once
     step = LAT_ACCEL_LIMIT_RATE * DT_CTRL
     self.lat_accel_limit += float(np.clip(self.lat_accel_limit_target - self.lat_accel_limit, -step, step))
@@ -308,16 +296,9 @@ class Controls:
       clamp_kappa = self.clamp_steer.update(model_v2, CS.vEgo, clamp_lane_changing, self.clamp_settings, usable=model_ok)
       self.clamp_steer_ran = True
       new_desired_curvature = smooth_value(model_v2.action.desiredCurvature + clamp_kappa, self.desired_curvature, 0.1)
-      # a drop of the filtered request in the middle of a curve may only go slowly while the model's own plan 1.5-2.5 s
-      # ahead still curves (a ramp split misread in rain, 2026-12-16); no lane change, blinker or clamp correction
-      guard_on = self.curve_dip_guard_enabled and model_ok and not clamp_lane_changing and clamp_kappa == 0.0
-      far_curvature = plan_far_curvature(model_v2, ModelConstants.T_IDXS) if guard_on else math.nan
-      new_desired_curvature = self.curve_dip_guard.update(new_desired_curvature, self.desired_curvature, CS.vEgo,
-                                                          far_curvature, enabled=guard_on)
     if not self.clamp_steer_ran:
       # not steering laneless: no correction, but the lane change hold-off and the alert's end keep their history
       self.clamp_steer.update(model_v2, CS.vEgo, clamp_lane_changing, self.clamp_settings, usable=False)
-      self.curve_dip_guard.reset()
 
     # FrogPilot keeps the lateral acceleration limit (3.0 m/s^2, LateralAccelLimit) at every speed
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll,

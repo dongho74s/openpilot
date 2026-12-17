@@ -137,6 +137,34 @@ class JoystickSteerRamp:
     return self._params.PANDA_MAX_RATE_DOWN
 
 
+class DriverOverrideRelease:
+  """The torque limiter's params while the driver's torque holds the limit below the last command: torque falls toward
+  zero at least at the panda's per-message rate (PANDA_MAX_RATE_DOWN, 25). The panda's GM check then demands that
+  much per command, and a custom down step of 15 (the default) stayed above it while the driver held the wheel
+  against the steering (Codex review 2026-12-17; the panda only logs it, it does not drop the frame)."""
+  def __init__(self, limits):
+    self._limits = limits
+
+  def __getattr__(self, name):
+    return getattr(self._limits, name)
+
+  @property
+  def STEER_DELTA_DOWN(self):
+    return max(self._limits.STEER_DELTA_DOWN, self._limits.PANDA_MAX_RATE_DOWN)
+
+
+def driver_overrides(apply_torque_last, driver_torque, limits) -> bool:
+  """The driver's torque limit (as apply_driver_steer_torque_limits computes it) is below the last command."""
+  driver = driver_torque * limits.STEER_DRIVER_FACTOR
+  driver_max = limits.STEER_MAX + (limits.STEER_DRIVER_ALLOWANCE + driver) * limits.STEER_DRIVER_MULTIPLIER
+  driver_min = -limits.STEER_MAX + (-limits.STEER_DRIVER_ALLOWANCE + driver) * limits.STEER_DRIVER_MULTIPLIER
+  if apply_torque_last > 0:
+    return max(min(limits.STEER_MAX, driver_max), 0) < apply_torque_last
+  if apply_torque_last < 0:
+    return min(max(-limits.STEER_MAX, driver_min), 0) > apply_torque_last
+  return False
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
@@ -472,6 +500,8 @@ class CarController(CarControllerBase):
       if lat_active:
         new_torque = int(round(actuators.torque * self.params.STEER_MAX))
         limits = self.joystick_steer_params if self.joystick_mode else self.params
+        if driver_overrides(self.apply_torque_last, CS.out.steeringTorque, limits):
+          limits = DriverOverrideRelease(limits)
         apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, limits)
       else:
         apply_torque = 0

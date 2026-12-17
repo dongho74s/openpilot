@@ -161,7 +161,7 @@ def test_bolt_cc_custom_deltas_stay_inside_panda_limits(runtime, monkeypatch, up
   controller, messages = command_trace(runtime, monkeypatch, up, down)
   p = controller.params
   assert p.STEER_STEP == 3
-  assert p.STEER_DELTA_UP == (min(up, 12) if up else 10)
+  assert p.STEER_DELTA_UP == (min(up, 20) if up else 10)  # 12 before the 2026-12-17 real-time limit of 200
   assert p.STEER_DELTA_DOWN == (min(down, 25) if down else 15)
   assert max(t for _, t in messages) == 300 and min(t for _, t in messages) == -300
   assert violations_at_any_phase(messages) == {}

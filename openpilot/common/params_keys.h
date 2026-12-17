@@ -415,7 +415,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"PathOffset", {PERSISTENT, INT, "0"}},
     {"CameraYawTrimDeg", {PERSISTENT, INT, "0"}},
     {"ClampEnable", {PERSISTENT, BOOL, "1"}},
-    {"CurveDipGuard", {PERSISTENT, BOOL, "0"}},
     {"ClampMinDistLane", {PERSISTENT, INT, "135"}},
     {"ClampMinDistEdge", {PERSISTENT, INT, "115"}},
     {"ClampSteerGain", {PERSISTENT, INT, "10"}},
