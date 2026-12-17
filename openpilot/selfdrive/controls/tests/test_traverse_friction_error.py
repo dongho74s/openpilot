@@ -11,8 +11,9 @@ from openpilot.selfdrive.controls.lib import latcontrol_torque as lt
 from openpilot.selfdrive.controls.tests.test_traverse_error_blend import make
 
 
-def friction_inputs(name, v_kph, angles, active=None, desired=2.5, steer_ff=0):
-  """Friction input of the feed-forward on each update (None when inactive); constant request, varying wheel angle."""
+def friction_inputs(name, v_kph, angles, active=None, desired=2.5, steer_ff=0, model_ok=None):
+  """Friction input of the feed-forward on each update (None when inactive or off the NNFF path); constant request,
+  varying wheel angle; model_ok[k] False sends a too-short model plan (the non-NNFF path) on that update."""
   from openpilot.cereal import car, log
   from opendbc.car.vehicle_model import VehicleModel
   lc, CP, CI = make(name, True, steer_ff)
@@ -24,22 +25,25 @@ def friction_inputs(name, v_kph, angles, active=None, desired=2.5, steer_ff=0):
   VM = VehicleModel(CP.as_reader())
   params = log.LiveParametersData.new_message()
   model = NS(orientation=NS(x=[0.0] * 33, y=[0.0] * 33), acceleration=NS(y=[desired] * 33))
+  short = NS(orientation=NS(x=[0.0] * 3, y=[0.0] * 3), acceleration=NS(y=[desired] * 3))
   v = v_kph / 3.6
   out = []
   for k, ang in enumerate(angles):
     on = True if active is None else active[k]
+    ok = True if model_ok is None else model_ok[k]
     calls.clear()
     CS = car.CarState.new_message(vEgo=v, steeringAngleDeg=ang)
-    lc.update(on, CS, VM, params, False, desired / v ** 2, NS(angularVelocity=[], orientationNED=[]), False, model_data=model)
-    out.append(calls[-1][2] if on else None)
+    lc.update(on, CS, VM, params, False, desired / v ** 2, NS(angularVelocity=[], orientationNED=[]), False,
+              model_data=model if ok else short)
+    out.append(calls[-1][2] if on and ok else None)
   return lc, out
 
 
-def both(monkeypatch, v_kph, angles, active=None, steer_ff=0, desired=2.5):
-  lc, mine = friction_inputs("CHEVROLET_TRAVERSE", v_kph, angles, active, desired, steer_ff)
+def both(monkeypatch, v_kph, angles, active=None, steer_ff=0, desired=2.5, model_ok=None):
+  lc, mine = friction_inputs("CHEVROLET_TRAVERSE", v_kph, angles, active, desired, steer_ff, model_ok)
   with monkeypatch.context() as m:
     m.setattr(lt, "NNFF_FRICTION_ERROR_TAU_CARS", {})
-    _, stock = friction_inputs("CHEVROLET_TRAVERSE", v_kph, angles, active, desired, steer_ff)
+    _, stock = friction_inputs("CHEVROLET_TRAVERSE", v_kph, angles, active, desired, steer_ff, model_ok)
   return lc, mine, stock
 
 
@@ -98,12 +102,36 @@ def test_low_passed_from_55_kph(monkeypatch, steer_ff, v_kph):
   assert max(abs(m - s) for m, s in zip(mine, stock)) > 0.05   # the jump really is held back
 
 
+RESTART = [-22.0] * 3 + [-30.0] * 5 + [-16.0] + [-22.0, -30.0, -16.0, -30.0, -16.0, -22.0, -30.0]
+
+
+def check_restart(mine, stock, k):
+  """At update k the low-pass starts again from the error then, and it is in use again from k+1."""
+  assert mine[k - 1] is None and stock[k - 1] is None
+  assert mine[k] == pytest.approx(stock[k], abs=1e-12)
+  assert expected(stock[k:], 70, 2.5) == pytest.approx(mine[k:], rel=1e-9, abs=1e-12)
+  assert abs(mine[k + 1] - stock[k + 1]) > 0.05
+
+
 def test_restarts_after_inactive(monkeypatch):
   active = [True] * 8 + [False] + [True] * 7
-  _, mine, stock = both(monkeypatch, 70, ANGLES, active)
-  assert mine[8] is None and stock[8] is None
-  assert mine[9] == pytest.approx(stock[9], abs=1e-12)        # starts from the current error again
-  assert mine[10] != pytest.approx(stock[10], abs=1e-6) or stock[10] == pytest.approx(stock[9], abs=1e-9)
+  _, mine, stock = both(monkeypatch, 70, RESTART, active)
+  check_restart(mine, stock, 9)
+
+
+def test_restarts_after_leaving_the_nnff_path(monkeypatch):
+  model_ok = [True] * 8 + [False] + [True] * 7
+  _, mine, stock = both(monkeypatch, 70, RESTART, model_ok=model_ok)
+  check_restart(mine, stock, 9)
+
+
+def test_recovers_from_a_nan_frame(monkeypatch):
+  angles = list(RESTART)
+  angles[8] = float("nan")
+  _, mine, stock = both(monkeypatch, 70, angles)
+  assert all(np.isfinite(m) for k, m in enumerate(mine) if k != 8)
+  assert mine[9] == pytest.approx(stock[9], abs=1e-12)            # restarts from the first good error
+  assert expected(stock[9:], 70, 2.5) == pytest.approx(mine[9:], rel=1e-9, abs=1e-12)
 
 
 @pytest.mark.parametrize("nnff, steer_ff, tau", [(True, 0, 1.0), (False, 0, 0.0), (True, 1, 1.0), (False, 2, 1.0),

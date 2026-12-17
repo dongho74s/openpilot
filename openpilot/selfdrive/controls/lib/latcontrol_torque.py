@@ -445,7 +445,9 @@ class LatControlTorque(LatControl):
         # compute feedforward (same as nn setpoint output)
         error = setpoint - measurement
         friction_error = error
-        if self.friction_error_tau > 0.0:
+        if self.friction_error_tau > 0.0 and not math.isfinite(error):
+          self.friction_error_lp = None   # a bad frame passes as stock does and the low-pass restarts after it
+        elif self.friction_error_tau > 0.0:
           if self.friction_error_lp is None:
             self.friction_error_lp = error
           self.friction_error_lp += (error - self.friction_error_lp) * DT_CTRL / (self.friction_error_tau + DT_CTRL)
