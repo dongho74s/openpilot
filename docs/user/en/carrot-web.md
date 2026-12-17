@@ -268,6 +268,13 @@ September 2026 (the history kept inside the model).
     1.3-1.4 GB on a Bolt EUV and Trailblazer (comma 4), so it usually works there, but about 0.9-1.0 GB on the Traverse
     (comma 4 with a Jetson and the external HUD) and 0.6-0.9 GB on comma 3X Bolt and Malibu cars, which cannot compile with
     the ignition on. The card then says the compile waits.
+  - While the car stays in P the card then offers **Compile now** (from 2026-12-17). After a warning it stops the
+    driving and driver-monitoring models while it compiles, freeing their memory and the GPU (about 550 MB together in
+    drive logs). Meanwhile openpilot cannot engage and the comma screen shows no lanes. When the compile ends or the car
+    leaves P both models start again; engaging is possible after about 10-20 seconds. Parking in P again does not stop
+    them by itself; press the button again if needed. If even that leaves less than 1.25 GB, the card says so and the
+    compile needs the ignition off. The panda safety mode and the car control processes stay as they are (going fully
+    offroad would switch the harness relay and stop watching the gear).
   - Upstream published `WMI V11` only as a separate policy file, so the comma downloads that file (about 14 MB) and
     builds the model by replacing the policy weights in the stock model file. The stock file, the policy file and the
     result are all checked against pinned checksums. If an update changed the stock model file, it is not built and

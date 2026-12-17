@@ -32,7 +32,7 @@ from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout, web
 
-from openpilot.system.manager.parked import parked_fresh as _parked_fresh
+from openpilot.system.manager.parked import web_allowed as _web_allowed
 
 from ...config import CARROT_STATE_DIR, DASHCAM_ROOT
 from ...services.params import HAS_PARAMS, Params
@@ -110,10 +110,9 @@ def is_onroad(params: Any | None = None) -> bool:
   if params is None:
     return True
   try:
-    if _read_flag(params, "IsOffroad") is True and _read_flag(params, "IsOnroad") is False:
-      return False
-    # in P with the ignition on (manager, system/manager/parked.py): a share may run; leaving P stops it
-    return not _parked_fresh()
+    # the car off, or in P with the ignition on (manager, system/manager/parked.py): a share may run; leaving P stops it
+    offroad = _read_flag(params, "IsOffroad") is True and _read_flag(params, "IsOnroad") is False
+    return not _web_allowed(offroad)
   except Exception:
     return True
 

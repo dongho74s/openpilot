@@ -17,11 +17,18 @@ def feature(monkeypatch, tmp_path):
   )
   module = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(module)
-  module.state = {"onroad": False, "engaged": False, "live": False, "parked": False}
+  module.state = {"onroad": False, "engaged": False, "live": False, "parked": False, "compile_now": False, "requests": 0}
   params = SimpleNamespace(get_bool=lambda key: {"IsOnroad": module.state["onroad"], "IsEngaged": module.state["engaged"],
                                                  "InternalModelLiveSwitch": module.state["live"]}.get(key, False))
   monkeypatch.setattr(module, "_params", lambda: params)
-  monkeypatch.setattr(module, "_parked_fresh", lambda: module.state["parked"])   # the manager's state file
+  # the manager's state file (system/manager/parked.py)
+  monkeypatch.setattr(module, "_parked_fresh", lambda: module.state["parked"])
+  monkeypatch.setattr(module, "_web_allowed", lambda offroad: offroad or module.state["parked"])
+  monkeypatch.setattr(module, "_compile_now_active", lambda: module.state["compile_now"])
+  def request():
+    module.state["requests"] += 1
+    return module.state["parked"]
+  monkeypatch.setattr(module, "_request_compile_now", request)
   return module
 
 
@@ -124,3 +131,37 @@ def test_select_in_p_is_refused_while_engaged(feature):
   feature.state.update(onroad=True, parked=True, engaged=True)
   status, payload = call(feature.api_select, {"id": "RDF"})
   assert status == 409 and im.requested_model().id == im.STOCK_ID
+
+
+def deferred_compile():
+  im.write_request(im.find("RDF"))
+  im.write_json(im.status_path(), {"model_id": "RDF", "sha256": im.find("RDF").sha256, "token": 1, "phase": "error",
+                                   "error_code": "deferred", "detail": "short"})
+
+
+def test_compile_now_is_offered_in_p_while_the_compile_waits_for_memory(feature):
+  deferred_compile()
+  feature.state.update(onroad=True, parked=True)
+  assert feature.build_payload(feature._params())["can_compile_now"] is True
+  status, payload = call(feature.api_compile_now)
+  assert status == 200 and feature.state["requests"] == 1
+  feature.state.update(compile_now=True)   # the manager stopped the driving models
+  payload = feature.build_payload(feature._params())
+  assert payload["compile_now"] is True and payload["can_compile_now"] is False
+
+
+@pytest.mark.parametrize("state", [{"parked": False}, {"engaged": True}, {"onroad": False, "parked": False}])
+def test_compile_now_is_refused_out_of_p_or_engaged(feature, state):
+  deferred_compile()
+  feature.state.update(onroad=True, parked=True)
+  feature.state.update(state)
+  assert feature.build_payload(feature._params())["can_compile_now"] is False
+  status, _ = call(feature.api_compile_now)
+  assert status == 409 and feature.state["requests"] == 0
+
+
+def test_compile_now_is_not_offered_unless_the_compile_waits(feature):
+  im.write_request(im.find("RDF"))
+  feature.state.update(onroad=True, parked=True)
+  assert feature.build_payload(feature._params())["can_compile_now"] is False
+  assert call(feature.api_compile_now)[0] == 409

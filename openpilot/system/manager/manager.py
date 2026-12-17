@@ -27,7 +27,7 @@ from openpilot.system.manager.process import ensure_running, start_forkserver, w
 from openpilot.system.manager.process_config import managed_processes, rc2_drive, controls_engaged
 from openpilot.system.manager.update_status import UpdateStatus
 from openpilot.system.manager.xiaoge_startup import XiaogeStartupGate
-from openpilot.system.manager.parked import ParkedGate, publish as publish_parked
+from openpilot.system.manager.parked import COMPILE_NOW_STOPS, CompileNow, ParkedGate, publish as publish_parked, track_drive
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.system.version import get_build_metadata
@@ -228,6 +228,8 @@ def manager_thread(update_status: UpdateStatus) -> None:
   xiaoge_startup = XiaogeStartupGate()
   parked_gate = ParkedGate()
   parked_prev = False
+  compile_now = CompileNow()
+  compile_now_prev = False
 
   write_onroad_params(False, params)
   ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
@@ -269,13 +271,20 @@ def manager_thread(update_status: UpdateStatus) -> None:
     # job starts and stops in the same loop as the gear change; the state file is rewritten every loop so its readers
     # stop on their own if this loop stalls (system/manager/parked.py).
     parked = parked_gate.update(started, sm, now)
-    publish_parked(started, ignition, parked, known=sm.seen['deviceState'])
+    # Compile now (Carrot Web): while parked, the driving and driver-monitoring models stop to make room for it
+    boost = compile_now.update(parked, track_drive(started, ignition, now), now)
+    publish_parked(started, ignition, parked, known=sm.seen['deviceState'], now=now, compile_now=boost)
     if parked != parked_prev:
       cloudlog.warning(f"parked with ignition on: {parked}")
       parked_prev = parked
+    if boost != compile_now_prev:
+      cloudlog.warning(f"compile now, driving models {'stopped' if boost else 'back'}")
+      compile_now_prev = boost
 
     xiaoge_ready = xiaoge_startup.update(started, sm, sm['carParams'], params.get_bool('ControlsReady'), now)
     not_run = ignore if xiaoge_ready else [*ignore, 'xiaoge_data']
+    if boost:
+      not_run = [*not_run, *COMPILE_NOW_STOPS]
     ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=not_run)
 
     running = ' '.join("{}{}\u001b[0m".format("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)

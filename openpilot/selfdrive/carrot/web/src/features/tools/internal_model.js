@@ -7,6 +7,7 @@ let pollTimer = null;
 let lastStatus = null;
 let applying = false;
 let userChoice = null; // picked in the select but not applied yet; otherwise the select follows the server
+let requestingCompileNow = false;
 
 const FALLBACK_STRINGS = {
   title: "Driving model",
@@ -43,7 +44,7 @@ const FALLBACK_STRINGS = {
   fallback_missing: "The compiled file of {name} is missing, so the stock model was used.",
   failure_network: "The download was interrupted. It retries automatically.",
   failure_waiting_offroad: "Paused because the car moved off. It continues in P or with the ignition off.",
-  failure_deferred: "Compiling waits: with the ignition on there was not enough memory, or the driving model started falling behind. It tries again in P on the next drive, or with the ignition off on an always-on comma.",
+  failure_deferred: "Compiling waits: with the ignition on there was not enough memory, or the driving model started falling behind. It tries again in P on the next drive, or with the ignition off on an always-on comma. To skip the wait, press Compile now in P.",
   failure_killed: "The compile was killed midway (out of memory or similar). It retries automatically.",
   failure_storage: "Not enough free storage on the comma.",
   failure_sha: "The downloaded file did not match the expected checksum and was discarded.",
@@ -61,6 +62,11 @@ const FALLBACK_STRINGS = {
   confirm_live: "Switch the driving model to {name}? If it is already compiled it switches as soon as openpilot is disengaged. Otherwise it is downloaded and compiled while parked (about 10-20 minutes) and used from the next drive.",
   confirm_stock_live: "Switch back to the stock driving model? It switches as soon as openpilot is disengaged.",
   applied: "Driving model selection saved.",
+  compile_now: "Compile now",
+  compile_now_confirm: "Compile now? While it compiles (10-20 minutes) the driving and driver-monitoring models are off: openpilot cannot engage and the comma screen shows no lanes. Shifting out of P stops the compile and starts both models again; engaging is possible again after about 10-20 seconds.",
+  compile_now_started: "Driving models stopped, compiling.",
+  compile_now_detail: "Compiling {name} with the driving and driver-monitoring models off (10-20 minutes). openpilot cannot engage until it ends. Shifting out of P stops it and starts both models again.",
+  failure_deferred_now: "Not enough memory even with the driving models off, so it cannot compile with the ignition on. On an always-on comma it compiles once the ignition is off.",
 };
 
 function t(key, values = {}) {
@@ -109,7 +115,11 @@ function describe(status) {
     if (status.onroad && status.live_switch && changing) return { state: "live", detailKey: "live_detail" };
     return { state: "ready", detailKey: "ready_detail" };
   }
-  if (["downloading", "verifying", "validating", "compiling"].includes(phase)) return { state: phase, detailKey: `${phase}_detail` };
+  if (["downloading", "verifying", "validating", "compiling"].includes(phase)) {
+    // compile now: the manager stopped the driving models for it (system/manager/parked.py)
+    if (phase === "compiling" && status.compile_now) return { state: phase, detailKey: "compile_now_detail" };
+    return { state: phase, detailKey: `${phase}_detail` };
+  }
   return { state: "waiting", detailKey: "waiting_detail" };
 }
 
@@ -175,6 +185,12 @@ function render(status = lastStatus) {
     button.textContent = applying ? t("checking") : t("apply");
     button.disabled = applying || !status.can_select || !select || (select.value === status.requested && !canRetry(status));
   }
+  const nowButton = document.getElementById("btnInternalModelCompileNow");
+  if (nowButton) {
+    nowButton.textContent = requestingCompileNow ? t("checking") : t("compile_now");
+    nowButton.hidden = !status.can_compile_now && !requestingCompileNow;
+    nowButton.disabled = requestingCompileNow || !status.can_compile_now;
+  }
 }
 
 async function refresh() {
@@ -211,11 +227,33 @@ async function applySelection() {
   }
 }
 
+// The compile waits for memory in P: stop the driving models while the car stays in P and compile now.
+async function compileNow() {
+  if (!lastStatus?.can_compile_now || requestingCompileNow) return;
+  if (typeof appConfirm === "function" && !await appConfirm(t("compile_now_confirm"), { title: t("title") })) return;
+  requestingCompileNow = true;
+  render();
+  try {
+    render(await postJson("/api/internal_model/compile_now", {}));
+    if (typeof showAppToast === "function") showAppToast(t("compile_now_started"));
+  } catch (error) {
+    if (typeof showAppToast === "function") showAppToast(`${t("error")}: ${error?.message || error}`, { tone: "error", duration: 5000 });
+  } finally {
+    requestingCompileNow = false;
+    await refresh();
+  }
+}
+
 function init() {
   const button = document.getElementById("btnInternalModelApply");
   if (button && button.dataset.bound !== "1") {
     button.dataset.bound = "1";
     button.addEventListener("click", applySelection);
+  }
+  const nowButton = document.getElementById("btnInternalModelCompileNow");
+  if (nowButton && nowButton.dataset.bound !== "1") {
+    nowButton.dataset.bound = "1";
+    nowButton.addEventListener("click", compileNow);
   }
   const select = document.getElementById("internalModelSelect");
   if (select && select.dataset.bound !== "1") {

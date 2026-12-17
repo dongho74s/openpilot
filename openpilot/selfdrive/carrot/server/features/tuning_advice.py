@@ -20,7 +20,7 @@ from aiohttp import web
 from openpilot.selfdrive.carrot.tuning_advice import runner
 from openpilot.selfdrive.carrot.tuning_advice.advise import CANDIDATES
 from openpilot.selfdrive.carrot.tuning_advice.extract import REALDATA, list_routes
-from openpilot.system.manager.parked import parked_fresh as _parked_fresh
+from openpilot.system.manager.parked import web_allowed as _web_allowed
 
 from ..config import CARROT_STATE_DIR
 from ..services.params import HAS_PARAMS, Params, get_param_values
@@ -46,13 +46,13 @@ def _params() -> Any | None:
 
 
 def _parked(params: Any | None) -> bool:
-  """True only when IsOnroad reads as an explicit False, or the manager's fresh state says parked in P with the ignition
-  on (system/manager/parked.py), and IsEngaged is not True. Params.get returns None for a value it cannot read (get_bool
-  would turn that into False), and that is not parked."""
+  """True only when the manager's state from the last 0.8 s says the car is off or parked in P with the ignition on
+  (system/manager/parked.py; without it, IsOnroad must read as an explicit False), and IsEngaged is not True.
+  Params.get returns None for a value it cannot read (get_bool would turn that into False), and that is not parked."""
   if params is None:
     return False
   try:
-    return (params.get("IsOnroad") is False or _parked_fresh()) and params.get("IsEngaged") is not True
+    return _web_allowed(params.get("IsOnroad") is False) and params.get("IsEngaged") is not True
   except Exception:
     return False
 

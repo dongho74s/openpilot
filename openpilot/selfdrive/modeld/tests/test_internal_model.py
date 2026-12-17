@@ -1311,14 +1311,15 @@ def test_every_backend_but_an_internal_action_head_keeps_the_previous_action_t()
 # --- in P with the ignition on (system/manager/parked.py) ------------------------------------------------------------
 class ParkedCar:
   """The manager's parked state as the job reads it; None when it went stale."""
-  def __init__(self, onroad=True, parked=True, drive=1.0):
-    self.onroad, self.parked, self.drive, self.stale = onroad, parked, drive, False
+  def __init__(self, onroad=True, parked=True, drive=1.0, compile_now=False):
+    self.onroad, self.parked, self.drive, self.stale, self.now = onroad, parked, drive, False, compile_now
 
   def __call__(self):
     if self.stale:
       return None
     return {"allowed": self.parked or not self.onroad, "started": self.onroad, "ignition": self.onroad,
-            "parked": self.parked, "drive": self.drive if self.onroad else None}
+            "parked": self.parked, "drive": self.drive if self.onroad else None,
+            "compile_now": self.now and self.parked and self.onroad}
 
 
 def fake_pipeline(monkeypatch, m, calls):
@@ -1353,7 +1354,7 @@ def test_a_stale_manager_state_allows_nothing(monkeypatch):
 def test_leaving_p_stops_the_compiler_and_keeps_nothing(monkeypatch):
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
   monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
-  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda: None)
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: 0.0)
   im.write_request(RDF)
   car = ParkedCar()
   m = imm.Manager(car, cameras=[CAM])
@@ -1390,7 +1391,7 @@ def test_leaving_p_just_before_the_compiler_starts_does_not_start_it(monkeypatch
 def test_compiler_in_p_stays_off_the_model_core_and_yields(monkeypatch):
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
   monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
-  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda: 0.0)
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: 0.0)
   monkeypatch.setattr(imm, "compile_core_available", lambda: True)   # ignition on: core 7 is online, modeld is on it
   seen = {}
   class FakeProc(FakeChild):
@@ -1414,7 +1415,7 @@ def test_compiler_in_p_stays_off_the_model_core_and_yields(monkeypatch):
 def test_limits_not_applied_in_p_defer_the_compile(monkeypatch):
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
   monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
-  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda: 0.0)
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: 0.0)
   def refuses(*a, **k):
     raise imm.subprocess.SubprocessError("Exception occurred in preexec_fn.")
   monkeypatch.setattr(imm.subprocess, "Popen", refuses)
@@ -1441,7 +1442,7 @@ def test_low_memory_in_p_downloads_but_leaves_the_compile_for_the_next_drive(mon
   calls = []
   monkeypatch.setattr(imm, "available_mb", lambda: mem["mb"])
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
-  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda: 0.0)
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: 0.0)
   monkeypatch.setattr(m, "download", lambda model, token: calls.append("download") or im.onnx_path(model))
   monkeypatch.setattr(m, "validate", lambda model, token, path: calls.append("validate"))
   started = []
@@ -1483,7 +1484,7 @@ def test_low_memory_in_p_waits_for_the_ignition_off_on_an_always_on_comma(monkey
 def test_enough_memory_in_p_compiles(monkeypatch):
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
   monkeypatch.setattr(imm, "available_mb", lambda: float(imm.PARKED_COMPILE_START_MB))
-  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda: 0.0)
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: 0.0)
   child = FakeChild(polls_before_exit=0)
   def writes_output(*a, **k):
     cmd = a[0]
@@ -1498,7 +1499,7 @@ def test_enough_memory_in_p_compiles(monkeypatch):
 
 def test_memory_running_short_mid_compile_in_p_stops_it(monkeypatch):
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
-  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda: 0.0)
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: 0.0)
   im.write_request(RDF)
   m = imm.Manager(ParkedCar(), cameras=[CAM])
   mem = {"mb": 1500.0}
@@ -1517,7 +1518,7 @@ def test_modeld_dropping_frames_mid_compile_in_p_stops_it(monkeypatch):
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
   monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
   drop = {"perc": 1.0}   # what it was when the compile started
-  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda: drop["perc"])
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: drop["perc"])
   m = imm.Manager(ParkedCar(), cameras=[CAM])
   def lags(child):
     if child.polls == 995:
@@ -1531,7 +1532,7 @@ def test_modeld_dropping_frames_mid_compile_in_p_stops_it(monkeypatch):
 def test_compiler_killed_by_the_system_is_retried(monkeypatch):
   monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
   monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
-  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda: 0.0)
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: 0.0)
   # with the car off: retried a couple of times, then a plain compile failure
   m = imm.Manager(ParkedCar(onroad=False, parked=False), cameras=[CAM])
   codes = []
@@ -1572,3 +1573,134 @@ def test_a_stop_signal_leaves_at_once_from_a_sleep(monkeypatch):
   monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
   imm.main()
   assert m.stopping
+
+
+def test_modeld_going_quiet_mid_compile_in_p_stops_it(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
+  drop = {"perc": 0.0}
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: drop["perc"])
+  m = imm.Manager(ParkedCar(), cameras=[CAM])
+  def quiet(child):
+    if child.polls == 995:
+      drop["perc"] = None   # modelV2 stopped arriving
+  child = FakeChild(on_poll=quiet)
+  with pytest.raises(imm.StepError) as e:
+    run_compile(monkeypatch, m, child)
+  assert e.value.code == "deferred" and child.killed and m.deferred()
+
+
+def test_no_modeld_baseline_in_p_does_not_start_the_compiler(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
+  waits = []
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: waits.append(wait_s))   # None: nothing heard
+  started = []
+  monkeypatch.setattr(imm.subprocess, "Popen", lambda *a, **k: started.append(1))
+  im.model_dir(RDF).mkdir(parents=True, exist_ok=True)
+  m = imm.Manager(ParkedCar(), cameras=[CAM])
+  with pytest.raises(imm.StepError) as e:
+    m.compile(RDF, 1, im.onnx_path(RDF), "stamp-1")
+  assert e.value.code == "deferred" and started == [] and waits and waits[0] > 0
+
+
+def test_stop_is_not_swallowed_by_a_broad_except(monkeypatch):
+  assert not issubclass(imm.Stop, Exception)
+  monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
+  m = imm.Manager(ParkedCar(), cameras=[CAM])
+  def metadata(path):
+    raise imm.Stop()   # the SIGINT handler raising inside `except Exception` code
+  monkeypatch.setattr(imm, "read_metadata", metadata)
+  started = []
+  monkeypatch.setattr(imm.subprocess, "Popen", lambda *a, **k: started.append(1))
+  im.model_dir(RDF).mkdir(parents=True, exist_ok=True)
+  with pytest.raises(imm.Stop):
+    m.compile(RDF, 1, im.onnx_path(RDF), "stamp-1")
+  assert started == [] and im.read_json(im.status_path()).get("error_code") != "contract"
+
+
+def test_compiler_killed_as_the_car_leaves_p_still_blocks_this_drive(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  monkeypatch.setattr(imm, "available_mb", lambda: 1500.0)
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: 0.0)
+  car = ParkedCar()
+  m = imm.Manager(car, cameras=[CAM])
+  unchunked = Path(f"{im.onnx_path(RDF)}.unchunked")
+  def oom_then_shift(child):
+    if child.polls == 0:
+      unchunked.write_bytes(b"onnx copy")
+      car.parked = False
+  with pytest.raises(imm.StepError) as e:
+    run_compile(monkeypatch, m, FakeChild(polls_before_exit=0, returncode=-9, on_poll=oom_then_shift))
+  assert e.value.code == "waiting_offroad" and not unchunked.exists()
+  car.parked = True
+  assert imm.Manager(car, cameras=[CAM]).deferred()   # a fresh worker back in P: still this drive, still waits
+
+
+def test_compile_now_stops_waiting_and_clears_the_request_when_done(monkeypatch, tmp_path):
+  im.write_request(RDF)
+  car = ParkedCar()
+  m = imm.Manager(car, cameras=[CAM])
+  imm.block_path().parent.mkdir(parents=True, exist_ok=True)
+  im.write_json(im.status_path(), {"model_id": RDF.id, "sha256": RDF.sha256, "token": im.read_json(im.request_path())["token"],
+                                   "phase": "error", "error_code": "deferred", "detail": "short"})
+  m.defer("short")
+  m.retry_at[im.read_json(im.request_path())["token"]] = 1e18   # the 30 s retry wait does not hold compile now back
+  cleared = []
+  monkeypatch.setattr(imm, "clear_compile_now", lambda: cleared.append(1))
+  calls = []
+  fake_pipeline(monkeypatch, m, calls)
+  m.step()
+  assert calls == []          # waiting for the next drive
+  car.now = True              # Carrot Web asked, the manager stopped the driving models
+  m.step()
+  assert calls == ["download", "validate", "compile"] and cleared == [1]
+  assert im.read_json(im.status_path())["phase"] == "ready"
+
+
+def test_compile_now_waits_for_the_stopped_models_memory_then_compiles(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  frees = iter([900.0, 1000.0, 1600.0, 1600.0, 1600.0, 1600.0])
+  monkeypatch.setattr(imm, "available_mb", lambda: next(frees, 1600.0))
+  monkeypatch.setattr(imm, "model_frame_drop_perc", lambda wait_s=0.0: None)   # modeld is stopped on purpose
+  child = FakeChild(polls_before_exit=2)
+  seen = {}
+  def writes_output(*a, **k):
+    cmd = a[0]
+    seen["env"] = k["env"]
+    Path(cmd[cmd.index("--output") + 1]).write_bytes(b"compiled-pkl")
+    return child
+  monkeypatch.setattr(imm.subprocess, "Popen", writes_output)
+  monkeypatch.setattr(imm.time, "sleep", lambda s: None)
+  im.model_dir(RDF).mkdir(parents=True, exist_ok=True)
+  imm.Manager(ParkedCar(compile_now=True), cameras=[CAM]).compile(RDF, 1, im.onnx_path(RDF), "stamp-1")
+  assert im.compiled_path(RDF).exists() and seen["env"]["QCOM_PRIORITY"] == imm.PARKED_QCOM_PRIORITY
+
+
+def test_compile_now_without_enough_memory_says_so(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  monkeypatch.setattr(imm, "available_mb", lambda: 1000.0)
+  clock = {"t": 0.0}
+  monkeypatch.setattr(imm.time, "monotonic", lambda: clock["t"])
+  monkeypatch.setattr(imm.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+  started = []
+  monkeypatch.setattr(imm.subprocess, "Popen", lambda *a, **k: started.append(1))
+  im.model_dir(RDF).mkdir(parents=True, exist_ok=True)
+  m = imm.Manager(ParkedCar(compile_now=True), cameras=[CAM])
+  with pytest.raises(imm.StepError) as e:
+    m.compile(RDF, 1, im.onnx_path(RDF), "stamp-1")
+  assert e.value.code == "deferred_now" and started == [] and clock["t"] >= imm.COMPILE_NOW_MEMORY_WAIT_S
+
+
+def test_compile_now_ending_mid_compile_stops_the_compiler(monkeypatch):
+  monkeypatch.setattr(imm, "read_metadata", lambda path: stock_metadata())
+  monkeypatch.setattr(imm, "available_mb", lambda: 1600.0)
+  car = ParkedCar(compile_now=True)
+  m = imm.Manager(car, cameras=[CAM])
+  def ends(child):
+    if child.polls == 995:
+      car.now = False   # the request went away (Carrot Web, a new drive): the driving models come back
+  child = FakeChild(on_poll=ends)
+  with pytest.raises(imm.StepError) as e:
+    run_compile(monkeypatch, m, child)
+  assert e.value.code == "waiting_offroad" and child.killed

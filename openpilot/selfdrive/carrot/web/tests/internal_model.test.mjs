@@ -61,3 +61,21 @@ test("the requested model can be applied again only to retry a failure or a cras
   assert.equal(canRetry({ ...base, phase: "error", error_code: "compile" }), true);
   assert.equal(canRetry({ ...base, requested: "CD210", phase: "error" }), false);
 });
+
+test("compile now: the waiting compile and the compile with the driving models off read differently", () => {
+  const base = { ok: true, models: [{ id: "CD210", stock: true }, { id: "RDF" }], requested: "RDF", active: "CD210" };
+  assert.deepEqual(describe({ ...base, phase: "error", error_code: "deferred" }), { state: "error", detailKey: "failure_deferred" });
+  assert.deepEqual(describe({ ...base, phase: "error", error_code: "deferred_now" }), { state: "error", detailKey: "failure_deferred_now" });
+  assert.deepEqual(describe({ ...base, phase: "compiling", compile_now: true }), { state: "compiling", detailKey: "compile_now_detail" });
+  assert.deepEqual(describe({ ...base, phase: "compiling" }), { state: "compiling", detailKey: "compiling_detail" });
+});
+
+test("compile now strings exist in every language", async () => {
+  const fs = await import("node:fs");
+  for (const lang of ["ko", "en", "zh"]) {
+    const text = fs.readFileSync(new URL(`../js/translations/${lang}.js`, import.meta.url), "utf8");
+    for (const key of ["compile_now", "compile_now_confirm", "compile_now_started", "compile_now_detail", "failure_deferred", "failure_deferred_now", "failure_killed"]) {
+      assert.ok(text.includes(`internal_model_${key}:`), `${lang} ${key}`);
+    }
+  }
+});

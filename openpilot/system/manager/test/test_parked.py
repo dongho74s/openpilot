@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 from openpilot.cereal import car
 from openpilot.system.manager import parked
-from openpilot.system.manager.parked import (PARKED_HOLD_S, STALE_S, ParkedGate, ignition_on, job_allowed, offroad_or_parked,
-                                             parked_fresh, parked_now, publish, read_state)
+from openpilot.system.manager.parked import (COMPILE_NOW_MAX_S, PARKED_HOLD_S, STALE_S, WEB_STALE_S, CompileNow, ParkedGate,
+                                             ignition_on, job_allowed, offroad_or_parked, parked_fresh, parked_now, publish,
+                                             read_state, request_compile_now, web_allowed)
 
 P, D = car.CarState.GearShifter.park, car.CarState.GearShifter.drive
 
@@ -32,6 +33,7 @@ def test_parked_needs_ignition_p_standstill_and_nothing_engaged():
   assert not parked_now(True, FakeSM(gear=D))
   assert not parked_now(True, FakeSM(standstill=False))       # rolling in P (a GM reads P before stopping)
   assert not parked_now(True, FakeSM(v=0.2))                  # GM standstill is the rear wheels only
+  assert not parked_now(True, FakeSM(v=0.069))                # GM: 8 counts on all four wheels
   assert not parked_now(True, FakeSM(enabled=True))
   assert not parked_now(True, FakeSM(active=True))
   assert not parked_now(True, FakeSM(lat=True))               # AlwaysLateral steers disengaged
@@ -142,3 +144,49 @@ def test_carrot_web_reads_parked_from_the_fresh_state(tmp_path, monkeypatch):
   assert parked_fresh()
   publish(False, False, False, path=str(path))   # the car off is not "parked" (Carrot Web checks IsOnroad for that)
   assert not parked_fresh()
+
+
+def test_carrot_web_trusts_only_a_fresh_manager_state(tmp_path, monkeypatch):
+  path = tmp_path / "parked.json"
+  monkeypatch.setattr(parked, "state_path", lambda: str(path))
+  # no manager state (an older manager): an explicit IsOnroad False only, as before
+  assert web_allowed(True) and not web_allowed(False)
+  # the ignition on but not started (booting, too hot): refused even with IsOnroad False
+  publish(False, True, False, path=str(path))
+  assert not web_allowed(True)
+  # parked: allowed though IsOnroad is True
+  publish(True, True, True, path=str(path))
+  assert web_allowed(False)
+  # a parked state older than 0.8 s is not trusted before a setting is written
+  publish(True, True, True, path=str(path), now=parked.time.monotonic() - WEB_STALE_S - 0.1)
+  assert not web_allowed(False)
+
+
+def test_compile_now_holds_only_while_parked_in_the_same_drive(tmp_path, monkeypatch):
+  state, req = str(tmp_path / "parked.json"), str(tmp_path / "now.json")
+  monkeypatch.setattr(parked, "state_path", lambda: state)
+  t = parked.time.monotonic()
+  publish(True, True, False, path=state, now=t)
+  assert not request_compile_now(req)              # not parked: Carrot Web cannot ask
+  publish(True, True, True, path=state, now=t)
+  assert request_compile_now(req)
+  drive = read_state(state)["drive"]
+  gate = CompileNow()
+  assert gate.update(True, drive, t, req) and gate.update(True, drive, t + 60, req)
+  assert not gate.update(True, drive + 1, t + 61, req)   # another drive: the request is gone for good
+  assert not (tmp_path / "now.json").exists()
+  publish(True, True, True, path=state, now=t)
+  request_compile_now(req)
+  assert not gate.update(False, drive, t + 1, req)       # leaving P cancels it
+  assert not gate.update(True, drive, t + 2, req)        # and back in P it does not come back by itself
+  publish(True, True, True, path=state, now=t)
+  request_compile_now(req)
+  assert not gate.update(True, drive, t + COMPILE_NOW_MAX_S + 1, req)   # a forgotten request expires
+
+
+def test_the_state_says_compile_now_only_while_parked(tmp_path):
+  path = str(tmp_path / "parked.json")
+  publish(True, True, True, path=path, compile_now=True)
+  assert read_state(path)["compile_now"]
+  publish(True, True, False, path=path, compile_now=True)
+  assert not read_state(path)["compile_now"]

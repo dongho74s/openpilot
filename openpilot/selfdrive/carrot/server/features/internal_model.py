@@ -6,7 +6,8 @@ from typing import Any
 from aiohttp import web
 
 from openpilot.selfdrive.modeld import internal_model as im
-from openpilot.system.manager.parked import parked_fresh as _parked_fresh
+from openpilot.system.manager import parked as _parked_state
+from openpilot.system.manager.parked import parked_fresh as _parked_fresh, web_allowed as _web_allowed
 
 from ..services.params import HAS_PARAMS, Params
 
@@ -26,6 +27,16 @@ def _params_bool(params: Any | None, key: str) -> bool:
     return False
 
 
+def _compile_now_active() -> bool:
+  """The manager stopped the driving models for a compile-now request (system/manager/parked.py)."""
+  state = _parked_state.read_state(max_age=_parked_state.WEB_STALE_S)
+  return bool(state and state.get("compile_now"))
+
+
+def _request_compile_now() -> bool:
+  return _parked_state.request_compile_now()
+
+
 def build_payload(params: Any | None = None) -> dict[str, Any]:
   requested = im.requested_model()
   status = im.read_json(im.status_path())
@@ -36,6 +47,8 @@ def build_payload(params: Any | None = None) -> dict[str, Any]:
   onroad = _params_bool(params, "IsOnroad")
   engaged = _params_bool(params, "IsEngaged")
   parked = _parked_fresh()  # in P with the ignition on (manager, system/manager/parked.py)
+  allowed = _web_allowed(not onroad)   # the car off, or parked
+  compile_now = _compile_now_active()
   live_switch = _params_bool(params, "InternalModelLiveSwitch")
   downloaded, total = status.get("downloaded_bytes"), status.get("total_bytes")
   progress = None
@@ -68,7 +81,11 @@ def build_payload(params: Any | None = None) -> dict[str, Any]:
     # soon as nothing is engaged (modeld.LiveSwitch); a model that still has to be compiled waits for the parked
     # manager. Off (the default): only while parked, offroad or in P with the ignition on.
     "live_switch": live_switch,
-    "can_select": live_switch or ((not onroad or parked) and not engaged),
+    "can_select": live_switch or (allowed and not engaged),
+    # the compile waits for memory with the ignition on: offer to stop the driving models and compile now (in P)
+    "compile_now": compile_now,
+    "can_compile_now": (parked and not engaged and not compile_now and not requested.stock
+                        and status.get("phase") == "error" and status.get("error_code") == "deferred"),
   }
 
 
@@ -85,8 +102,8 @@ async def api_select(request: web.Request) -> web.Response:
   if model is None:
     return web.json_response({"ok": False, "error": "unknown model"}, status=400)
   params = _params()
-  parked = not _params_bool(params, "IsOnroad") or _parked_fresh()
-  if not _params_bool(params, "InternalModelLiveSwitch") and (not parked or _params_bool(params, "IsEngaged")):
+  allowed = _web_allowed(not _params_bool(params, "IsOnroad"))
+  if not _params_bool(params, "InternalModelLiveSwitch") and (not allowed or _params_bool(params, "IsEngaged")):
     return web.json_response({"ok": False, "error": "stop in P (or turn the ignition off) before changing the driving model"},
                              status=409)
   im.reset_runtime_block(model)
@@ -94,6 +111,20 @@ async def api_select(request: web.Request) -> web.Response:
   return web.json_response(build_payload(params))
 
 
+async def api_compile_now(_request: web.Request) -> web.Response:
+  """Stop the driving and driver-monitoring models while the car stays in P so the waiting compile gets their memory.
+  openpilot cannot engage until the compile ends or the car leaves P (system/manager/parked.py)."""
+  params = _params()
+  payload = build_payload(params)
+  if not payload["can_compile_now"]:
+    return web.json_response({"ok": False, "error": "only in P, not engaged, while the compile waits for memory"},
+                             status=409)
+  if not _request_compile_now():
+    return web.json_response({"ok": False, "error": "stop in P first"}, status=409)
+  return web.json_response(build_payload(params))
+
+
 def register(app: web.Application) -> None:
   app.router.add_get("/api/internal_model", api_status)
   app.router.add_post("/api/internal_model/select", api_select)
+  app.router.add_post("/api/internal_model/compile_now", api_compile_now)

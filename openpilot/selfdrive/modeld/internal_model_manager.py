@@ -4,7 +4,9 @@ ignition on (manager: offroad_or_parked, system/manager/parked.py).
 
 With the ignition on the driving processes come first. The compiler runs off their cores at the lowest CPU and GPU
 priority, first in line for the out-of-memory killer, and stops when memory runs short, the model process starts
-dropping frames, or the car leaves P. A compile stopped for lack of room waits for the next drive or the ignition off.
+dropping frames (or stops publishing), or the car leaves P. A compile stopped for lack of room waits for the next drive
+or the ignition off, unless Carrot Web asks to compile now: the manager then stops the driving and driver-monitoring
+models while the car stays in P (system/manager/parked.py), and the compile clears the request when it ends.
 
 Nothing here touches the stock model. The compiled artifact is written next to the downloaded ONNX outside the
 git checkout and only becomes usable (compiled.json) after the compiler validated it; modeld decides at its next
@@ -25,13 +27,14 @@ from typing import Any
 
 from openpilot.selfdrive.modeld import internal_model as im
 from openpilot.selfdrive.modeld.internal_model_onnx import read_metadata
-from openpilot.system.manager.parked import ignition_on, read_state
+from openpilot.system.manager.parked import clear_compile_now, ignition_on, read_state
 
 POLL_SECONDS = 2.0
 NETWORK_RETRY_SECONDS = 30.0
 COMPILE_TIMEOUT_SECONDS = 45 * 60
 STATUS_INTERVAL_SECONDS = 1.0
-RETRYABLE = {"network", "waiting_offroad", "build", "deferred", "killed"}
+RETRYABLE = {"network", "waiting_offroad", "build", "deferred", "deferred_now", "killed"}
+DEFERRED = {"deferred", "deferred_now"}
 # In P with the ignition on the driving processes hold their memory (measured onroad: about 0.9-1.4 GB available on a
 # comma 4, 0.6-0.9 GB on a comma 3X). Compiling takes about 770 MB more at its peak (RDF on a comma 4, 2026-12-17), and
 # selfdrived raises Low Memory below about 360 MB (90% used). So with the ignition on the work stops below
@@ -46,12 +49,13 @@ PARKED_MAX_FRAME_DROP_RISE = 3.0
 PARKED_QCOM_PRIORITY = "15"   # lowest KGSL context priority: modeld (12) is dispatched first
 MAX_KILLED_RETRIES = 2
 CAR_OFF = {"allowed": True, "started": False, "ignition": False, "parked": False, "drive": None}
+COMPILE_NOW_MEMORY_WAIT_S = 20.0   # the stopped models take a moment to hand their memory back
 MODELD_DIR = Path(__file__).resolve().parent
 QCOM_FLAGS = {"DEV": "QCOM", "IMAGE": "1", "FLOAT16": "1", "NOLOCALS": "1", "JIT_BATCH_SIZE": "0", "OPENPILOT_HACKS": "1"}
 
 
-class Stop(Exception):
-  pass
+class Stop(BaseException):
+  """The manager's stop signal. Not an Exception, so no `except Exception` on the way can swallow it."""
 
 
 class StepError(Exception):
@@ -157,17 +161,21 @@ def _parked_child_setup() -> None:
     f.write("1000")
 
 
-def model_frame_drop_perc() -> float | None:
-  """modeld's filtered frame-drop share, or None when modeld is not publishing (or messaging is unavailable)."""
+def model_frame_drop_perc(wait_s: float = 0.0) -> float | None:
+  """modeld's filtered frame-drop share, or None when modeld is not publishing (or messaging is unavailable). wait_s:
+  how long to wait for a first message (a fresh subscriber has none yet)."""
   global _model_sm
   try:
     if _model_sm is None:
       from openpilot.cereal import messaging
       _model_sm = messaging.SubMaster(["modelV2"])
-    _model_sm.update(0)
-    if not _model_sm.alive["modelV2"]:
-      return None
-    return float(_model_sm["modelV2"].frameDropPerc)
+    deadline = time.monotonic() + wait_s
+    while True:
+      _model_sm.update(0 if wait_s <= 0 else 100)
+      if _model_sm.alive["modelV2"]:
+        return float(_model_sm["modelV2"].frameDropPerc)
+      if time.monotonic() >= deadline:
+        return None
   except Exception:
     return None
 
@@ -226,20 +234,28 @@ class Manager:
     return bool(state and state.get("allowed"))
 
   # --- deferred to the next drive or the ignition off -----------------------------------------------------------
-  def defer(self, detail: str) -> StepError:
-    """With the ignition on there was no room to compile: no new attempt until this drive ends."""
+  def defer(self, detail: str, code: str = "deferred") -> StepError:
+    """With the ignition on there was no room to compile: no new attempt until this drive ends (Carrot Web may still
+    ask to compile now)."""
     state = self.car_state() or {}
     if state.get("drive") is not None:
       im.write_json(block_path(), {"drive": state["drive"], "detail": detail[:200]})
-    return StepError("deferred", detail)
+    return StepError(code, detail)
 
   def deferred(self) -> bool:
     state = self.car_state()
     if not ignition_on(state):
       block_path().unlink(missing_ok=True)
       return False
+    if self.compile_now(state):
+      return False
     drive = (state or {}).get("drive")
     return drive is not None and im.read_json(block_path()).get("drive") == drive
+
+  def compile_now(self, state: dict | None = None) -> bool:
+    """Carrot Web asked to compile now and the manager stopped the driving models for it (still parked)."""
+    state = self.car_state() if state is None else state
+    return bool(state and state.get("compile_now") and state.get("allowed"))
 
   def check_continue(self) -> None:
     if self.stopping:
@@ -251,12 +267,18 @@ class Manager:
       if mb is not None and mb < PARKED_MIN_AVAILABLE_MB:
         raise self.defer(f"{mb:.0f} MB available with the ignition on")
 
-  def check_compiling(self) -> None:
-    """check_continue, plus with the ignition on: modeld must keep up while the compiler shares the GPU."""
+  def check_compiling(self, boost: bool) -> None:
+    """check_continue, plus with the ignition on: modeld must keep publishing and keep up while the compiler shares
+    the GPU (boost: compile now, modeld is stopped on purpose)."""
     self.check_continue()
-    if self.onroad():
+    if boost:
+      if not self.compile_now():
+        raise StepError("waiting_offroad", "compile now ended")
+    elif self.onroad():
       drop = model_frame_drop_perc()
-      if drop is not None and drop > (self.drop_base or 0.0) + PARKED_MAX_FRAME_DROP_RISE:
+      if drop is None:
+        raise self.defer("modeld stopped publishing while compiling")
+      if drop > (self.drop_base or 0.0) + PARKED_MAX_FRAME_DROP_RISE:
         raise self.defer(f"modeld dropping {drop:.1f}% of frames while compiling")
 
   def status(self, model: im.InternalModel, token: int, phase: str, force: bool = True, **extra: Any) -> None:
@@ -354,12 +376,26 @@ class Manager:
       # Checked again right before the compiler starts: the car may have left P during the checks above.
       self.check_continue()
       parked_on = self.onroad()  # in P with the ignition on: modeld runs on the isolated core
+      boost = parked_on and self.compile_now()
       if parked_on:
-        if (mb := available_mb()) is None or mb < PARKED_COMPILE_START_MB:
+        mb = available_mb()
+        if boost:   # the driving models are stopping: give them a moment to hand their memory back
+          deadline = time.monotonic() + COMPILE_NOW_MEMORY_WAIT_S
+          while (mb is None or mb < PARKED_COMPILE_START_MB) and time.monotonic() < deadline:
+            time.sleep(1.0)
+            self.check_continue()
+            mb = available_mb()
+        if mb is None or mb < PARKED_COMPILE_START_MB:
           have = "unknown" if mb is None else f"{mb:.0f}"
-          raise self.defer(f"{have} MB available with the ignition on, the compile needs {PARKED_COMPILE_START_MB}")
+          extra = " even with the driving models stopped" if boost else ""
+          raise self.defer(f"{have} MB available with the ignition on{extra}, the compile needs {PARKED_COMPILE_START_MB}",
+                           "deferred_now" if boost else "deferred")
         env["QCOM_PRIORITY"] = PARKED_QCOM_PRIORITY
-        self.drop_base = model_frame_drop_perc()
+        if not boost:
+          self.drop_base = model_frame_drop_perc(wait_s=2.0)
+          if self.drop_base is None:
+            raise self.defer("modeld not publishing, so the compile could not be watched")
+        self.check_continue()   # a stop may have landed while waiting above
       elif compile_core_available():
         cmd = ["taskset", "-c", str(COMPILE_CORE), *cmd]  # the isolated core the stock build also compiles on
       # The loop owns this reference; the signal handler only kills it (self.child), it never clears it.
@@ -376,7 +412,7 @@ class Manager:
           if time.monotonic() - started > COMPILE_TIMEOUT_SECONDS:
             raise StepError("compile", "compiler timed out")
           if parked_on:
-            self.check_compiling()
+            self.check_compiling(boost)
           else:
             self.check_continue()
           time.sleep(1.0)
@@ -394,6 +430,9 @@ class Manager:
       self.check_continue()
     except (Stop, StepError):
       tmp.unlink(missing_ok=True)
+      unchunked.unlink(missing_ok=True)
+      if code == -signal.SIGKILL and parked_on and not self.stopping:
+        self.defer("compiler killed with the ignition on (out of memory?)")   # the block for this drive, then leave
       raise
     if code != 0:
       tmp.unlink(missing_ok=True)
@@ -425,12 +464,20 @@ class Manager:
     if child is not None and child.poll() is None:
       child.kill()
       try:
-        child.wait(timeout=timeout)
+        child.wait(timeout=min(timeout, 0.5) if self.stopping else timeout)
       except subprocess.TimeoutExpired:
         pass
 
   # --- loop --------------------------------------------------------------------------------------------------
   def step(self) -> None:
+    boost = self.compile_now()
+    try:
+      self._step(boost)
+    finally:
+      if boost:
+        clear_compile_now()   # done, failed or stopped: the manager starts the driving models again
+
+  def _step(self, boost: bool) -> None:
     request = im.read_json(im.request_path())
     model = im.find(request.get("id")) or im.stock_model()
     token = int(request.get("token") or 0)
@@ -446,13 +493,15 @@ class Manager:
       return
     previous = im.read_json(im.status_path())
     if previous.get("token") == token and previous.get("phase") == "error":
-      if previous.get("error_code") not in RETRYABLE or time.monotonic() < self.retry_at.get(token, 0):
+      if previous.get("error_code") not in RETRYABLE:
+        return
+      if time.monotonic() < self.retry_at.get(token, 0) and not (boost and previous.get("error_code") in DEFERRED):
         return
     if not stamp:
       self.status(model, token, "error", error_code="build", detail="modeld build stamp missing")
       return
     deferred = self.deferred()   # the download and checks still run once; only the compile waits
-    if deferred and previous.get("token") == token and previous.get("error_code") == "deferred":
+    if deferred and previous.get("token") == token and previous.get("error_code") in DEFERRED:
       return
     try:
       self.check_continue()
@@ -461,7 +510,7 @@ class Manager:
       self.validate(model, token, path)
       self.check_continue()
       if deferred:
-        if previous.get("token") != token or previous.get("error_code") != "deferred":
+        if previous.get("token") != token or previous.get("error_code") not in DEFERRED:
           self.status(model, token, "error", error_code="deferred", detail="waiting for the next drive or the ignition off")
         return
       self.compile(model, token, path, stamp)
