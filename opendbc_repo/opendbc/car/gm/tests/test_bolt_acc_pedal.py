@@ -1681,3 +1681,113 @@ def test_other_cars_start_and_hand_off_as_before(runtime, monkeypatch):
     assert loc.long_control_state == LongCtrlState.pid and loc.bolt_handoff_frames == 0, cp.carFingerprint
     if cp.startAccel < 1.0 + 1e-6:  # the Bolt EUV on pedal long (the Traverse starts at the 2.0 limit already)
       assert first_pid == pytest.approx(1.45), cp.carFingerprint  # one step, as before
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A stop that keeps rolling (user report 2026-12-17, #70, rlog 000000cb--5c634a6b9d--34 of 2efbab78: brake 26 for 27 s
+# at 0.6-0.9 km/h with aEgo about 0 and creep torque +74..+96 Nm, until the driver braked 2.6 m behind the lead)
+
+
+def roll_step(runtime, loc, cp, *, v=0.2, a_ego=0.0, stop=True, a_target=-0.1, ecm_standstill=False, soft_hold=0):
+  from openpilot.cereal import car, log
+  plan = log.LongitudinalPlan.new_message(aTarget=a_target, vTargetNow=v, shouldStop=stop, hasLead=True)
+  cs = car.CarState.new_message(vEgo=v, aEgo=a_ego, standstill=abs(v) < 0.05, softHoldActive=soft_hold)
+  cs.cruiseState.enabled = True
+  cs.cruiseState.standstill = ecm_standstill
+  limits = runtime.interface.CarInterface.get_pid_accel_limits(cp, v, 0.0)
+  return float(loc.update(True, cs, plan, limits, 0.0, log.RadarState.new_message())[0])
+
+
+def crawl_into_stop(runtime, loc, cp, output=-0.05, **kwargs):
+  """From pid with the given last output, shouldStop while crawling; returns the first stopping output."""
+  loc.long_control_state = LongCtrlState.pid
+  loc.last_output_accel = output
+  out = roll_step(runtime, loc, cp, **kwargs)
+  assert loc.long_control_state == LongCtrlState.stopping
+  return out
+
+
+def crawl(runtime, loc, cp, frames, **kwargs):
+  return [crawl_into_stop(runtime, loc, cp, **kwargs)] + [roll_step(runtime, loc, cp, **kwargs) for _ in range(frames - 1)]
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+@pytest.mark.parametrize("ecm_standstill", [False, True])  # #70's ECM went to its standstill 4.4 s into the roll
+def test_a_stop_that_keeps_rolling_brakes_harder(runtime, monkeypatch, key, ecm_standstill):
+  loc, cp = camera_long_lc(runtime, monkeypatch, key)
+  step = cp.stoppingDecelRate * 0.01 + 1e-9
+  outs = crawl(runtime, loc, cp, 800, ecm_standstill=ecm_standstill)
+  assert loc.long_control_state == LongCtrlState.stopping
+  assert all(b <= a for a, b in zip(outs, outs[1:], strict=False))  # one-way
+  assert all(-0.25 - step <= x for x in outs[:100])  # the first second rolling: the -0.25 stop as before
+  assert -0.25 - step <= outs[99] <= -0.25
+  # then 0.25 m/s^2 more per second of rolling (brake +25 per s): the stock camera's 48-49 after 2 s
+  for i, target in ((149, -0.375), (199, -0.5), (299, -0.75), (399, -1.0)):
+    assert target - step <= outs[i] <= target, i
+  assert all(-1.0 - step <= x <= -1.0 for x in outs[399:])  # not past BOLT_STOP_ROLL_FLOOR
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_only_rolling_without_slowing_counts(runtime, monkeypatch, key):
+  loc, cp = camera_long_lc(runtime, monkeypatch, key)
+  step = cp.stoppingDecelRate * 0.01 + 1e-9
+  # a stop on its way (slowing at 0.2 m/s^2), however long, and standing: the -0.25 stop as before
+  outs = crawl(runtime, loc, cp, 300, a_ego=-0.2)
+  outs += [roll_step(runtime, loc, cp, v=0.0) for _ in range(300)]
+  assert all(-0.25 - step <= x for x in outs) and outs[-1] <= -0.25
+  assert loc.bolt_stop_roll_frames == 0
+  # rolling on without slowing in the same stop: counts from there
+  outs = [roll_step(runtime, loc, cp) for _ in range(150)]
+  assert all(-0.25 - step <= x for x in outs[:100])
+  assert -0.375 - step <= outs[-1] <= -0.375
+  # standing again keeps what was reached (no growing, no unwinding), and slowing does not add to it either
+  held = [roll_step(runtime, loc, cp, v=0.0) for _ in range(200)] + [roll_step(runtime, loc, cp, a_ego=-0.15) for _ in range(200)]
+  assert all(x == pytest.approx(outs[-1]) for x in held)
+  # rolling back in the stop (vEgo below 0, its size growing) is not slowing either
+  back = [roll_step(runtime, loc, cp, v=-0.2, a_ego=-0.05) for _ in range(100)]
+  assert -0.625 - step <= back[-1] <= -0.625
+
+
+@pytest.mark.parametrize("key", CAMERA_LONG, ids=lambda k: "/".join(map(str, k)))
+def test_a_new_stop_rolls_from_nothing_again(runtime, monkeypatch, key):
+  loc, cp = camera_long_lc(runtime, monkeypatch, key)
+  step = cp.stoppingDecelRate * 0.01 + 1e-9
+  assert crawl(runtime, loc, cp, 200)[-1] <= -0.5
+  roll_step(runtime, loc, cp, stop=False, a_target=0.5)  # the plan lets go: starting (or pid) ends the stop
+  assert loc.long_control_state != LongCtrlState.stopping and loc.bolt_stop_roll_frames == 0
+  outs = crawl(runtime, loc, cp, 100)
+  assert all(-0.25 - step <= x for x in outs) and outs[-1] <= -0.25
+
+
+def test_a_weaker_stopping_accel_rolls_from_its_own_target(runtime, monkeypatch):
+  loc, cp = bolt_longcontrol(runtime, monkeypatch, memory_params(StoppingAccel=-10))
+  step = cp.stoppingDecelRate * 0.01 + 1e-9
+  outs = crawl(runtime, loc, cp, 200)
+  assert -0.1 - step <= outs[99] <= -0.1
+  assert -0.35 - step <= outs[199] <= -0.35
+
+
+def test_soft_hold_does_not_count_as_rolling(runtime, monkeypatch):
+  loc, cp = bolt_longcontrol(runtime, monkeypatch)
+  outs = crawl(runtime, loc, cp, 300, soft_hold=1)
+  assert loc.bolt_stop_roll_frames == 0
+  assert all(x == pytest.approx(cp.stopAccel) for x in outs)  # soft hold's own hold
+
+
+def test_other_cars_do_not_brake_harder_on_a_rolling_stop(runtime, monkeypatch):
+  from openpilot.selfdrive.controls.lib import longcontrol
+  monkeypatch.setattr(longcontrol, "Params", MemoryParams)
+  for cp in (bolt_cp(runtime, CAR.CHEVROLET_BOLT_EUV, True, False), bolt_cp(runtime, CAR.CHEVROLET_BOLT_EUV, False, False),
+             runtime.interface.CarInterface.get_params(CAR.CHEVROLET_TRAVERSE, bolt_fingerprint(CAR.CHEVROLET_BOLT_EUV, False),
+                                                       [], True, True, False)):
+    loc = longcontrol.LongControl(cp)
+    assert not loc.bolt_camera_long
+    outs = crawl(runtime, loc, cp, 800)
+    assert all(-0.5 - cp.stoppingDecelRate * 0.01 - 1e-9 <= x for x in outs) and outs[-1] <= -0.5, cp.carFingerprint
+
+
+def test_a_rolling_stop_brakes_in_0xa_at_its_request(runtime, monkeypatch):
+  """What the controller sends for it while the wheels turn: 0xA at the request's brake, no FullStop (as #70's 26)."""
+  for accel, brake in ((-0.26, 26), (-0.5, 50), (-1.0, 100)):
+    frames = full_stop_frames(runtime, monkeypatch, accel=accel, state="stopping", v=0.2, cruise_standstill=True)
+    assert frames and set(frames) == {(0, 0xA, brake)}, accel

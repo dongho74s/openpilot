@@ -50,6 +50,19 @@ BOLT_MODE_1_PLAN_START_MIN_ACCEL = 0.15
 #   1.85 s), so neither its end nor pid meeting it in between lets a step through; falls are free and a release after one
 #   goes up to the ceiling. --12 went 0.55 -> 1.45 m/s^2 (gas 370 -> 992) in one step and the car jumped at 1.48 m/s^2;
 #   level starts stepped 0.55 -> 0.40-0.85.
+# Stops of the same cars that never come (user report 2026-12-17, #70, rlog 000000cb--5c634a6b9d--34 of 2efbab78:
+# "it kept going at 1 km/h and did not stop"): entered at a crawl behind a creeping queue, the stop above stays at -0.25
+# (brake 26 in 0xA) while the motor's creep torque rose from +74 to +96 Nm, so the car went on at 0.6-0.9 km/h for 27 s
+# and closed from 4.7 to 2.6 m on the lead until the driver braked. The stock camera asked for 0xD with 48-49 meanwhile,
+# and the 0xD hold here comes only at the wheels' standstill, which never came. 00000054--3178139cec--93 34.4 s was the
+# same (1.6 km/h, 10.8 s, to 2.3 m). So a stop whose wheels turn without slowing (aEgo above BOLT_STOP_ROLL_SLOWING in
+# the direction of travel) for BOLT_STOP_ROLL_GRACE in all goes past -0.25 by BOLT_STOP_ROLL_RATE per second of that,
+# down to BOLT_STOP_ROLL_FLOOR; time slowing or standing does not count, and what was reached is kept for the stop.
+BOLT_STOP_ROLL_GRACE = 1.0  # s
+BOLT_STOP_ROLL_RATE = 0.25  # m/s^2 per s (brake +25 per s)
+BOLT_STOP_ROLL_FLOOR = -1.0  # m/s^2
+BOLT_STOP_ROLL_SLOWING = -0.1  # m/s^2: slowing at least this much is a stop on its way
+BOLT_STOP_ROLL_MIN_SPEED = 0.05  # m/s: below this the wheels count as still
 BOLT_START_STALL_GRACE = 1.0  # s
 BOLT_START_STALL_RATE = 0.5  # m/s^2 per s
 BOLT_START_STALL_MAX = 0.5  # m/s^2
@@ -146,6 +159,7 @@ class LongControl:
     self.bolt_handoff_frames = 0  # frames left of the starting -> pid rise limit
     self.bolt_handoff_ceiling = 0.0  # the rising ceiling of that limit
     self.bolt_start_from_stop = False  # this start has had the wheels still (only such a start eases into pid)
+    self.bolt_stop_roll_frames = 0  # frames of this stop rolling without slowing (BOLT_STOP_ROLL_*)
 
   def _refresh_stopping_accel(self):
     try:
@@ -212,6 +226,21 @@ class LongControl:
     if not starting:
       self.bolt_start_from_stop = False
 
+  def _update_bolt_stop_roll(self, CS, soft_hold_active):
+    """BOLT_STOP_ROLL_* for the Bolt on camera long: counts this stop's time rolling without slowing."""
+    if self.long_control_state != LongCtrlState.stopping or soft_hold_active:
+      self.bolt_stop_roll_frames = 0  # soft hold has its own hold (CP.stopAccel)
+      return
+    speed_change = CS.aEgo if CS.vEgo >= 0. else -CS.aEgo
+    if not CS.standstill and abs(CS.vEgo) > BOLT_STOP_ROLL_MIN_SPEED and speed_change > BOLT_STOP_ROLL_SLOWING:
+      self.bolt_stop_roll_frames += 1
+
+  def _bolt_stop_roll_target(self, stop_target):
+    rolled = self.bolt_stop_roll_frames * DT_CTRL - BOLT_STOP_ROLL_GRACE
+    if rolled <= 0.:
+      return stop_target
+    return max(stop_target - rolled * BOLT_STOP_ROLL_RATE, min(stop_target, BOLT_STOP_ROLL_FLOOR))
+
   def reset(self):
     if self.bolt_acc_pedal is not None:
       self.bolt_acc_pedal.reset()
@@ -263,6 +292,7 @@ class LongControl:
       self.long_control_state = LongCtrlState.stopping
     if self.bolt_camera_long:
       self._update_bolt_start(prev_long_control_state, CS, long_plan, radarState)
+      self._update_bolt_stop_roll(CS, soft_hold_active)
 
     if self.long_control_state == LongCtrlState.off:
       self.reset()
@@ -274,6 +304,8 @@ class LongControl:
       if soft_hold_active:
         output_accel = self.CP.stopAccel
       stop_target = max(self.stopping_accel, BOLT_MODE_1_STOP_ACCEL) if self.bolt_camera_long else self.stopping_accel
+      if self.bolt_camera_long:
+        stop_target = self._bolt_stop_roll_target(stop_target)
       # Restore the original one-way ramp. Do not unwind stronger braking.
       if output_accel > stop_target:
         output_accel = min(output_accel, 0.0)
