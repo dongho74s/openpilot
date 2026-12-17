@@ -89,7 +89,7 @@ def test_traverse_error_mixes_half_of_the_error_response(monkeypatch, steer_ff, 
 
 @pytest.mark.parametrize("steer_ff", [0, 2])
 def test_the_main_cases_really_mix(monkeypatch, steer_ff):
-  for v_kph, lat, angle in ((60, 2.5, -22.0), (80, 2.5, -14.0), (60, -2.5, 22.0)):
+  for v_kph, lat, angle in ((60, 2.5, -22.0), (80, 2.5, -14.0), (60, -2.5, 22.0), (60, 1.5, -12.0)):
     _, _, err_stock, err_pure = three_ways(monkeypatch, v_kph / 3.6, lat, angle, steer_ff)
     assert abs(err_stock) > abs(err_pure) > 0.0, (v_kph, lat, angle)
 
@@ -102,8 +102,8 @@ def test_traverse_unchanged_below_1_mps2(monkeypatch):
   assert err == pytest.approx(err_stock, abs=1e-12)
 
 
-@pytest.mark.parametrize("nnff, steer_ff, scale", [(True, 0, 0.5), (False, 0, 1.0), (False, 1, 0.5), (False, 2, 0.5),
-                                                   (True, 2, 0.5), (True, 3, 1.0), (False, 3, 1.0)])
+@pytest.mark.parametrize("nnff, steer_ff, scale", [(True, 0, 0.5), (False, 0, 1.0), (True, 1, 0.5), (False, 1, 0.5),
+                                                   (True, 2, 0.5), (False, 2, 0.5), (True, 3, 1.0), (False, 3, 1.0)])
 def test_scale_follows_whether_nnff_runs(nnff, steer_ff, scale):
   lc, _, CI = make("CHEVROLET_TRAVERSE", nnff, steer_ff)
   assert CI.use_nnff == (scale == 0.5)
