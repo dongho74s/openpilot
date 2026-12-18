@@ -17,6 +17,18 @@ from openpilot.common.params import Params
 
 
 FRAME_FINGERPRINT = 100  # 1s
+# Extra CAN read after the fingerprint for messages an interface still waits for (late_fingerprint_messages), e.g. a
+# radar that starts after the camera. Counted in CAN packets like FRAME_FINGERPRINT (pandad sends 100 a second), so a
+# log replay reads the same messages as the car did; the host-time and read-count bounds only stop a stalled CAN.
+LATE_FINGERPRINT_FRAMES = 500  # 5s
+# Every requested message must show up within this many packets of each other (one radar cycle is about 7), so pieces
+# of a radar that comes and goes seconds apart never add up to a working one.
+LATE_FINGERPRINT_WINDOW_FRAMES = 15
+# A pause this long between CAN packets (pandad normally sends one every 10 ms, CAN or not) starts the window over, so
+# a stall cannot squeeze pieces seconds apart into a few packets.
+LATE_FINGERPRINT_MAX_GAP_S = 0.2
+LATE_FINGERPRINT_TIMEOUT_S = 10.0
+LATE_FINGERPRINT_MAX_RECVS = 1000
 
 
 def format_git_source(remote: str | None, branch: str | None) -> str:
@@ -97,6 +109,57 @@ def can_fingerprint(can_recv: CanRecvCallable) -> tuple[str | None, dict[int, di
       frame += 1
 
   return car_fingerprint, finger
+
+
+def wait_for_late_fingerprint(can_recv: CanRecvCallable, CarInterface, candidate: str, fingerprints: dict[int, dict[int, int]],
+                              frames: int = LATE_FINGERPRINT_FRAMES, window: int = LATE_FINGERPRINT_WINDOW_FRAMES,
+                              max_gap: float = LATE_FINGERPRINT_MAX_GAP_S, timeout: float = LATE_FINGERPRINT_TIMEOUT_S,
+                              max_recvs: int = LATE_FINGERPRINT_MAX_RECVS, monotonic=time.monotonic) -> dict[int, set[int]]:
+  """Keep reading CAN for the messages the interface asks for, for up to `frames` packets. They count only when all of
+  them arrive within `window` packets of each other, with no pause over `max_gap` seconds in between, and the interface
+  then has nothing missing; only then are they written into fingerprints (nothing else is added). Otherwise fingerprints
+  stay as they were. Returns what is missing."""
+  late = getattr(CarInterface, "late_fingerprint_messages", None)
+  wanted = {bus: set(addrs) for bus, addrs in (late(candidate, fingerprints) if late is not None else {}).items() if addrs}
+  if not wanted:
+    return {}
+
+  start = last_packet = monotonic()
+  last_seen: dict[tuple[int, int], tuple[int, int]] = {}  # (bus, address) -> (packet, length)
+  found = False
+  frame = recvs = 0
+  while not found and frame < frames and recvs < max_recvs and monotonic() - start < timeout:
+    can_packets = can_recv(wait_for_one=True)
+    now = monotonic()
+    if can_packets and now - last_packet > max_gap:
+      last_seen.clear()
+    for can_packet in can_packets:
+      if frame >= frames:  # one read can return more packets than the budget has left
+        break
+      last_packet = now
+      frame += 1
+      for can in can_packet:
+        if can.address in wanted.get(can.src, ()):
+          last_seen[(can.src, can.address)] = (frame, len(can.dat))
+      if len(last_seen) == sum(len(addrs) for addrs in wanted.values()) and \
+         frame - min(seen_frame for seen_frame, _ in last_seen.values()) < window:
+        trial = {bus: dict(msgs) for bus, msgs in fingerprints.items()}
+        for (bus, address), (_, length) in last_seen.items():
+          trial.setdefault(bus, {})[address] = length
+        if not any(late(candidate, trial).values()):
+          found = True
+          break
+    recvs += 1
+
+  if found:
+    for (bus, address), (_, length) in last_seen.items():
+      fingerprints.setdefault(bus, {})[address] = length
+  missing = {bus: addrs for bus, addrs in late(candidate, fingerprints).items() if addrs}
+  carlog.warning({"event": "late fingerprint", "candidate": str(candidate), "packets": frame,
+                  "waited": round(monotonic() - start, 2), "found": found,
+                  "waited_for": {bus: sorted(addrs) for bus, addrs in wanted.items()},
+                  "missing": {bus: sorted(addrs) for bus, addrs in missing.items()}})
+  return missing
 
 
 # **** for use live only ****
@@ -188,11 +251,13 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
     carlog.error({"event": "car doesn't match any fingerprints", "fingerprints": repr(fingerprints)})
     candidate = "MOCK"
 
+  CarInterface = interfaces[candidate]
+  wait_for_late_fingerprint(can_recv, CarInterface, candidate, fingerprints)
+
   print(f"SelectedCar = {candidate}")
   Params().put("CarName", str(candidate))
 
   Params().put("FingerPrints", str(fingerprints))
-  CarInterface = interfaces[candidate]
   CP: CarParams = CarInterface.get_params(candidate, fingerprints, car_fw, alpha_long_allowed, is_release, docs=False)
   CP.carVin = vin
   CP.carFw = car_fw

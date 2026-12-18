@@ -480,6 +480,12 @@ class CarInterfaceBase(ABC):
     raise NotImplementedError
 
   @staticmethod
+  def late_fingerprint_messages(candidate: str, fingerprint: dict[int, dict[int, int]]) -> dict[int, set[int]]:
+    """Messages that _get_params decides on but that may start after the CAN fingerprint window, still missing from
+    fingerprint, as {bus: addresses}. get_car keeps reading CAN for these for a few more seconds; empty decides now."""
+    return {}
+
+  @staticmethod
   def init(CP: structs.CarParams, can_recv: CanRecvCallable, can_send: CanSendCallable):
     """Used to disable longitudinal ECUs as needed"""
 

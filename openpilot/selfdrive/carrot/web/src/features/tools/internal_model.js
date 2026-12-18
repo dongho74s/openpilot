@@ -7,6 +7,7 @@ let pollTimer = null;
 let lastStatus = null;
 let applying = false;
 let userChoice = null; // picked in the select but not applied yet; otherwise the select follows the server
+let requestingCompileNow = false;
 
 const FALLBACK_STRINGS = {
   title: "Driving model",
@@ -18,7 +19,7 @@ const FALLBACK_STRINGS = {
   pending: "Apply to switch to {name}",
   checking: "Checking",
   active: "In use",
-  waiting: "Starts when parked",
+  waiting: "Starts when stopped in P",
   downloading: "Downloading",
   verifying: "Verifying download",
   validating: "Checking compatibility",
@@ -28,11 +29,11 @@ const FALLBACK_STRINGS = {
   stock_detail: "The stock driving model is used.",
   stock_next_detail: "The stock driving model is used from the next drive.",
   active_detail: "{name} is the driving model now.",
-  waiting_detail: "Download and compilation start once the car is parked with the ignition off.",
+  waiting_detail: "Download and compilation start once the car is stopped in P or the ignition is off.",
   downloading_detail: "Downloading {name}. The current driving model keeps running.",
   verifying_detail: "Checking the downloaded file.",
   validating_detail: "Checking that {name} has the inputs and outputs this comma expects.",
-  compiling_detail: "Compiling {name} on the comma (about 10-20 minutes). Turning the ignition on pauses it until you park again.",
+  compiling_detail: "Compiling {name} on the comma (about 10-20 minutes). Shifting out of P pauses it until the car is in P again or the ignition is off.",
   ready_detail: "{name} is ready and is used from the next drive.",
   fallback_crashed: "{name} did not start properly twice in a row, so the stock model was used. Apply it again to retry once.",
   fallback_load_failed: "{name} could not be loaded, so the stock model was used. Apply it again to retry.",
@@ -42,7 +43,9 @@ const FALLBACK_STRINGS = {
   fallback_camera: "{name} was compiled for another camera, so the stock model was used.",
   fallback_missing: "The compiled file of {name} is missing, so the stock model was used.",
   failure_network: "The download was interrupted. It retries automatically.",
-  failure_waiting_offroad: "Paused because the ignition was turned on. It continues when parked.",
+  failure_waiting_offroad: "Paused because the car moved off. It continues in P or with the ignition off.",
+  failure_deferred: "Compiling waits: with the ignition on there was not enough memory, or the driving model started falling behind. It tries again in P on the next drive, or with the ignition off on an always-on comma. To skip the wait, press Compile now in P.",
+  failure_killed: "The compile was killed midway (out of memory or similar). It retries automatically.",
   failure_storage: "Not enough free storage on the comma.",
   failure_sha: "The downloaded file did not match the expected checksum and was discarded.",
   failure_contract: "This model's inputs or outputs differ from what this comma expects, so it cannot be used.",
@@ -53,12 +56,17 @@ const FALLBACK_STRINGS = {
   live: "Switches when disengaged",
   live_detail: "{name} is ready. It replaces the current driving model as soon as openpilot is disengaged (while a Jetson or eGPU model drives, from the next drive instead); engaging stays blocked for about 6-8 seconds after the switch.",
   live_stock_detail: "The stock model replaces the current one as soon as openpilot is disengaged (while a Jetson or eGPU model drives, from the next drive instead); engaging stays blocked for about 6 seconds after the switch.",
-  onroad_note: "The driving model can only be changed while parked with the ignition off.",
+  onroad_note: "The driving model can only be changed while stopped in P or with the ignition off.",
   confirm: "Switch the driving model to {name}? It is downloaded and compiled while parked (about 10-20 minutes) and used from the next drive.",
   confirm_stock: "Switch back to the stock driving model? It is used from the next drive.",
   confirm_live: "Switch the driving model to {name}? If it is already compiled it switches as soon as openpilot is disengaged. Otherwise it is downloaded and compiled while parked (about 10-20 minutes) and used from the next drive.",
   confirm_stock_live: "Switch back to the stock driving model? It switches as soon as openpilot is disengaged.",
   applied: "Driving model selection saved.",
+  compile_now: "Compile now",
+  compile_now_confirm: "Compile now? While it compiles (10-20 minutes) the driving and driver-monitoring models are off: openpilot cannot engage and the comma screen shows no lanes. Shifting out of P stops the compile and starts both models again; until they are ready (about 10-20 seconds) openpilot and Always Lateral stay off. When the compile ends the new model is used right away.",
+  compile_now_started: "Driving models stopped, compiling.",
+  compile_now_detail: "Compiling {name} with the driving and driver-monitoring models off (10-20 minutes); when it ends the new model is used right away. Shifting out of P stops it and starts both models again; openpilot and Always Lateral stay off until they are ready (about 10-20 seconds).",
+  failure_deferred_now: "Not enough memory even with the driving models off, so it cannot compile with the ignition on. On an always-on comma it compiles once the ignition is off.",
 };
 
 function t(key, values = {}) {
@@ -107,7 +115,11 @@ function describe(status) {
     if (status.onroad && status.live_switch && changing) return { state: "live", detailKey: "live_detail" };
     return { state: "ready", detailKey: "ready_detail" };
   }
-  if (["downloading", "verifying", "validating", "compiling"].includes(phase)) return { state: phase, detailKey: `${phase}_detail` };
+  if (["downloading", "verifying", "validating", "compiling"].includes(phase)) {
+    // compile now: the manager stopped the driving models for it (system/manager/parked.py)
+    if (phase === "compiling" && status.compile_now) return { state: phase, detailKey: "compile_now_detail" };
+    return { state: phase, detailKey: `${phase}_detail` };
+  }
   return { state: "waiting", detailKey: "waiting_detail" };
 }
 
@@ -173,6 +185,12 @@ function render(status = lastStatus) {
     button.textContent = applying ? t("checking") : t("apply");
     button.disabled = applying || !status.can_select || !select || (select.value === status.requested && !canRetry(status));
   }
+  const nowButton = document.getElementById("btnInternalModelCompileNow");
+  if (nowButton) {
+    nowButton.textContent = requestingCompileNow ? t("checking") : t("compile_now");
+    nowButton.hidden = !status.can_compile_now && !requestingCompileNow;
+    nowButton.disabled = requestingCompileNow || !status.can_compile_now;
+  }
 }
 
 async function refresh() {
@@ -209,11 +227,33 @@ async function applySelection() {
   }
 }
 
+// The compile waits for memory in P: stop the driving models while the car stays in P and compile now.
+async function compileNow() {
+  if (!lastStatus?.can_compile_now || requestingCompileNow) return;
+  if (typeof appConfirm === "function" && !await appConfirm(t("compile_now_confirm"), { title: t("title") })) return;
+  requestingCompileNow = true;
+  render();
+  try {
+    render(await postJson("/api/internal_model/compile_now", {}));
+    if (typeof showAppToast === "function") showAppToast(t("compile_now_started"));
+  } catch (error) {
+    if (typeof showAppToast === "function") showAppToast(`${t("error")}: ${error?.message || error}`, { tone: "error", duration: 5000 });
+  } finally {
+    requestingCompileNow = false;
+    await refresh();
+  }
+}
+
 function init() {
   const button = document.getElementById("btnInternalModelApply");
   if (button && button.dataset.bound !== "1") {
     button.dataset.bound = "1";
     button.addEventListener("click", applySelection);
+  }
+  const nowButton = document.getElementById("btnInternalModelCompileNow");
+  if (nowButton && nowButton.dataset.bound !== "1") {
+    nowButton.dataset.bound = "1";
+    nowButton.addEventListener("click", compileNow);
   }
   const select = document.getElementById("internalModelSelect");
   if (select && select.dataset.bound !== "1") {

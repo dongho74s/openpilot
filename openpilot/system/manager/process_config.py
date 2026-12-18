@@ -7,6 +7,7 @@ from openpilot.cereal import car
 from openpilot.common.params import Params
 from openpilot.system.hardware import PC, TICI
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
+from openpilot.system.manager.parked import offroad_or_parked, restart_spawns
 from openpilot.system.wayon_camera import (wayon_ready, wayon_offroad, wayon_impact_ready,
                                           wayon_camera_requested, wayon_panorama_requested)
 
@@ -291,13 +292,15 @@ procs = [
                 or_(iscar, enable_shock_monitor, and_(enable_webrtc, enable_parked_vision))),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
 
-  PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
+  # spawn: started again mid-drive after compile now (system/manager/parked.py restart_spawns)
+  PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad, spawn=restart_spawns),
   PythonProcess("signalcolord", "openpilot.selfdrive.modeld.signal_color_shadow", signal_color_observer, spawn=True),
   PythonProcess("jetlinkd", "openpilot.selfdrive.modeld.jetlink.daemon", always_run, enabled=TICI, restart_if_crash=True),
-  # downloads and compiles the internal driving model selected in carrot web; parked only, so it never shares
-  # the GPU with modeld
-  PythonProcess("internal_model_manager", "openpilot.selfdrive.modeld.internal_model_manager", only_offroad, enabled=TICI),
-  PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", enable_dm_model, enabled=(WEBCAM or not PC)),
+  # downloads and compiles the internal driving model selected in carrot web: with the car off, or parked in P with the
+  # ignition on (system/manager/parked.py), where it yields the GPU, CPU and memory to the driving processes
+  PythonProcess("internal_model_manager", "openpilot.selfdrive.modeld.internal_model_manager", offroad_or_parked, enabled=TICI, spawn=True),
+  PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", enable_dm_model, enabled=(WEBCAM or not PC),
+                spawn=restart_spawns),
   PythonProcess("sensord", "openpilot.system.sensord.sensord", or_(only_onroad, wayon_impact_ready, enable_shock_monitor), enabled=not PC),
   PythonProcess("carrot_shockd", "openpilot.system.carrot_shockd", enable_shock_monitor, enabled=not PC, restart_if_crash=True, spawn=True),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_if_crash=True),

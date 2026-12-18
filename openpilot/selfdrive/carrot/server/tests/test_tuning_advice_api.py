@@ -27,6 +27,10 @@ def feature(monkeypatch, tmp_path):
   flags = {"IsOnroad": False}
   params = SimpleNamespace(get_bool=lambda key: flags.get(key, False), get=lambda key: flags.get(key, False))
   monkeypatch.setattr(F, "_params", lambda: params)
+  # the manager's state file (system/manager/parked.py): the car off or parked
+  monkeypatch.setattr(F, "_web_allowed", lambda offroad: offroad or flags.get("IsParked", False))
+  # the manager's state written after the apply request (system/manager/parked.py state_after)
+  monkeypatch.setattr(F, "_state_after", lambda t0: {"t": t0 + 0.1, "allowed": flags.get("StateAllows", True)})
   job = F.Job()
   starts = []
   monkeypatch.setattr(job, "start", lambda auto=False: starts.append(1) or True)
@@ -300,3 +304,35 @@ def test_the_marker_is_cleared_once_nothing_is_running(feature):
   feature.job._write_auto_marker(True, 123)
   F.tick(feature.params, 0.0)   # parked, no runner: a stale marker must not condemn a later manual run
   assert not (feature.state / F.AUTO_STARTED_NAME).exists()
+
+
+def test_apply_in_p_with_the_ignition_on(feature, advice):
+  route(feature, "00000253--3d51466b37")   # the drive being recorded is newer than the analysed one
+  feature.flags.update(IsOnroad=True, IsParked=True)
+  assert F.build_payload(feature.params)["can_apply"] is True
+  status, _ = apply({"name": "LateralAccelLimit", "value": 40})
+  assert status == 200 and advice.writes == [("LateralAccelLimit", 40)]
+
+
+def test_apply_in_p_is_refused_while_engaged_or_out_of_p(feature, advice):
+  feature.flags.update(IsOnroad=True, IsParked=True, IsEngaged=True)
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
+  feature.flags.update(IsEngaged=False, IsParked=False)
+  assert F.build_payload(feature.params)["can_apply"] is False
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
+  assert advice.writes == []
+
+
+def test_apply_waits_for_a_manager_state_newer_than_the_request(feature, advice, monkeypatch):
+  # The last state still said parked, but the car left P (or the state write failed): the newer state decides.
+  route(feature, "00000253--3d51466b37")
+  feature.flags.update(IsOnroad=True, IsParked=True, StateAllows=False)
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
+  # no state written after the request within the wait: refused too
+  monkeypatch.setattr(F, "_state_after", lambda t0: None)
+  feature.flags.update(StateAllows=True)
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 409
+  assert advice.writes == []
+  # no state file at all (no manager): the explicit flags decide, as before
+  monkeypatch.setattr(F, "_state_after", lambda t0: {"missing": True})
+  assert apply({"name": "LateralAccelLimit", "value": 40})[0] == 200

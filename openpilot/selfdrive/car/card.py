@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import math
 import os
 import time
 import threading
@@ -290,6 +291,15 @@ class Car:
       if (stock.left, stock.right) != UNKNOWN_LANES:
         # In replay, preserve CAN sample age in the current publisher clock.
         stock.sampleMonoTime = self.stock_lane_markings.publisher_sample_ns(input_ns, publisher_ns)
+      left_k, right_k = self.stock_lane_markings.curvatures(input_ns)
+      can_ok = CS.canValid and not CS.canTimeout
+      stock.leftCurvatureValid = can_ok and math.isfinite(left_k)
+      stock.rightCurvatureValid = can_ok and math.isfinite(right_k)
+      stock.leftCurvature = left_k if stock.leftCurvatureValid else 0.0
+      stock.rightCurvature = right_k if stock.rightCurvatureValid else 0.0
+      left_ns, right_ns = self.stock_lane_markings.curvature_publisher_ns(input_ns, publisher_ns)
+      stock.leftCurvatureMonoTime = left_ns if stock.leftCurvatureValid else 0
+      stock.rightCurvatureMonoTime = right_ns if stock.rightCurvatureValid else 0
     if self.outside_air_temp is not None:
       oat_now_ns = can_list[-1][0] if REPLAY and can_list else lane_boottime_ns()
       celsius = self.outside_air_temp.update(can_list, oat_now_ns)

@@ -22,6 +22,7 @@ from aiohttp import web
 from openpilot.selfdrive.carrot.tuning_advice import runner
 from openpilot.selfdrive.carrot.tuning_advice.advise import CANDIDATES
 from openpilot.selfdrive.carrot.tuning_advice.extract import REALDATA, list_routes
+from openpilot.system.manager.parked import state_after as _state_after, web_allowed as _web_allowed
 
 from ..config import CARROT_STATE_DIR
 from ..services.params import HAS_PARAMS, Params, get_param_values
@@ -44,12 +45,13 @@ def _params() -> Any | None:
 
 
 def _parked(params: Any | None) -> bool:
-  """True only when IsOnroad reads as an explicit False and IsEngaged is not True. Params.get returns None for a value
-  it cannot read (get_bool would turn that into False), and that is not parked."""
+  """True only when the manager's state from the last 0.8 s says the car is off or parked in P with the ignition on
+  (system/manager/parked.py; without it, IsOnroad must read as an explicit False), and IsEngaged is not True.
+  Params.get returns None for a value it cannot read (get_bool would turn that into False), and that is not parked."""
   if params is None:
     return False
   try:
-    return params.get("IsOnroad") is False and params.get("IsEngaged") is not True
+    return _web_allowed(params.get("IsOnroad") is False) and params.get("IsEngaged") is not True
   except Exception:
     return False
 
@@ -213,6 +215,7 @@ def build_payload(params: Any | None = None) -> dict[str, Any]:
   return {
     "ok": True,
     "onroad": onroad,
+    "can_apply": _parked(params),   # off, or stopped in P with the ignition on, and not engaged
     "running": running,
     "auto_started": running and JOB.is_auto_started(),
     "status": status,
@@ -279,6 +282,20 @@ async def tuning_advice_loop(app: web.Application) -> None:
     await asyncio.sleep(LOOP_INTERVAL)
 
 
+async def _still_parked(params: Any | None, wait_s: float = 1.3) -> bool:
+  """Right before the write: a manager state written after this point must still allow it, so neither a gear change
+  the last state did not show yet nor a failed state write can let the setting change after leaving P (the manager
+  rewrites its state every 0.5 s). Without any manager state the explicit offroad flag decides (_parked)."""
+  t0 = time.monotonic()
+  while True:
+    state = _state_after(t0)
+    if state is not None:
+      return (state.get("missing") or bool(state.get("allowed"))) and _parked(params)
+    if time.monotonic() - t0 >= wait_s:
+      return False
+    await asyncio.sleep(0.1)
+
+
 async def api_apply(request: web.Request) -> web.Response:
   """Write the recommended value: parked only, only the current recommendation, only while it is about the newest drive.
   The check is here, right before the write, not only in the browser (the ignition may come on while the confirm
@@ -289,14 +306,14 @@ async def api_apply(request: web.Request) -> web.Response:
     return web.json_response({"ok": False, "error": "invalid json"}, status=400)
   params = _params()
   if not _parked(params):
-    return web.json_response({"ok": False, "error": "park and turn the ignition off first"}, status=409)
+    return web.json_response({"ok": False, "error": "stop in P (or turn the ignition off) first"}, status=409)
   result = read_result()
   rec = (result or {}).get("recommendation") or {}
   name = body.get("name") if isinstance(body, dict) else None
   value = body.get("value") if isinstance(body, dict) else None
   if rec.get("status") != "change" or name != rec.get("param") or value != rec.get("to"):
     return web.json_response({"ok": False, "error": "that is not the current recommendation"}, status=409)
-  if JOB.running() or needs_run(result, _target_route(False)):
+  if JOB.running() or needs_run(result, _target_route(_bool(params, "IsOnroad"))):   # in P: the drive being recorded is not one
     return web.json_response({"ok": False, "error": "the newest drive is not analysed yet"}, status=409)
   from ..services.param_changes import append_param_change
   from ..services.params import set_param_value
@@ -306,8 +323,8 @@ async def api_apply(request: web.Request) -> web.Response:
   except Exception:
     setting = None
   previous = get_param_values([name], {name: None}).get(name)
-  if not _parked(params):   # again right before the write: the reads above take time
-    return web.json_response({"ok": False, "error": "park and turn the ignition off first"}, status=409)
+  if not await _still_parked(params):   # again right before the write, confirmed by a newer manager state
+    return web.json_response({"ok": False, "error": "stop in P (or turn the ignition off) first"}, status=409)
   try:
     set_param_value(name, int(value), setting)
   except Exception as e:

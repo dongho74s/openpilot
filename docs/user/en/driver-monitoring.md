@@ -119,3 +119,12 @@ Then, when all of these hold, a `핸들을 잡으세요 / 저속 조향 꺼짐, 
 Turning the wheel, openpilot steering for 1 s again, or disengaging (or Always Lateral turning off) ends it at once; otherwise it stays at least 1.5 s from when it started (the sound may finish its current loop, about 0.4 s). So that a narrow street where the car keeps close to one line does not sound over and over, that side sounds again only once its line has been seen more than 20 cm further away, or has not been seen for over 3 s, and 5 s after the last warning ended. A line missed for a moment does not count. It only warns: steering and braking are unchanged.
 
 Replaying 40 Traverse drives from 12/11 to 12/16 with these conditions gives 4 warnings (6 to 11 km/h, 0.8 to 1.6 s each). At the stock lane-departure distance (1.08 m) it never sounded.
+
+## During Carrot Web's Compile now (no setting)
+
+- When the driving model's compile waits for memory in P with the ignition on, Carrot Web's **Compile now** also stops the
+  driver-monitoring model together with the driving model while it compiles (from 2026-12-17). That happens only while
+  the car stays in P, and openpilot cannot engage meanwhile, so nothing needs monitoring.
+- When the compile ends or the car leaves P both models start again. Until the restarted driving model is ready (about
+  10-20 seconds) engaging and Always Lateral are blocked, and engaging also waits for driver monitoring to be ready again.
+  The details are under the driving model in the [Carrot Web guide](carrot-web.md).

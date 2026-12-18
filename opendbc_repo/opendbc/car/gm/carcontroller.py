@@ -2,6 +2,8 @@ from openpilot.common.params import Params
 from openpilot.common.fcw_warning_test import FcwWarningTest
 from openpilot.common.filter_simple import FirstOrderFilter
 
+from collections import deque
+
 import numpy as np
 from opendbc.can.packer import CANPacker
 from opendbc.car import Bus, DT_CTRL, apply_driver_steer_torque_limits, structs, create_gas_interceptor_command
@@ -115,12 +117,37 @@ STOP_HOLD_DELAY_MAX_COMMANDS = 25
 STOP_CREEP_BP = [0.3, 0.6, 1.0, 1.5, 1.8]  # m/s
 STOP_CREEP_V = [25, 21, 16, 10, 0]  # brake counts at 100 %
 STOP_CREEP_MAX_PCT = 300  # StopCreepBrake 0-300 %, a wide range on purpose (user request 2026-11-26)
+# A Bolt camera-long stop that keeps rolling (BoltPedalLongMode 1 and the Bolt EUV without a pedal: is_bolt_camera_long;
+# user report 2026-12-17 #70, rlog 000000cb--5c634a6b9d--34 of 2efbab78, "it kept going at 1 km/h and did not stop").
+# Entered at a crawl behind a creeping queue, the stop's -0.25 m/s^2 (LongControl BOLT_MODE_1_STOP_ACCEL) sent brake 26
+# in 0xA while the motor's creep torque (0xD3) rose from +74 to +96 Nm: the car went on at 0.6-0.9 km/h for 27 s and
+# closed from 4.7 to 2.6 m on the lead until the driver braked. The stock camera asked for 0xD with 48-49 meanwhile; the
+# 0xD hold here comes only at the wheels' standstill, which never came. 00000054--3178139cec--93 34.4 s was the same
+# (1.6 km/h, 10.8 s, to 2.3 m). These EVs keep their stops (smooth_stop, the creep brake above, is off for them), so:
+# once this stop has had the wheels turning (not standstill, above BOLT_STOP_ROLL_MIN_SPEED) with the speed fallen by
+# less than BOLT_STOP_ROLL_MIN_FALL over the last second of the stop for BOLT_STOP_ROLL_GRACE in all, the brake goes up
+# from what was being sent then by BOLT_STOP_ROLL_RATE per further second of that, to at most BOLT_STOP_ROLL_MAX_BRAKE
+# (a stronger brake stays its own). Time slowing or standing does not count and what was reached is kept for the stop,
+# also below NEAR_STOP_BRAKE_PHASE and at standstill, where the hold floor would otherwise replace it. Codex review
+# 2026-12-17: raising LongControl's request stepped 40 -> 74 -> 40 at the 0.1 m/s edge and had nothing more to come if
+# 40 did not stop the car (R1 P1); raising the request's brake under the near-stop hold jumped 40 -> 93 for a strong
+# request and stayed at 40 for one of 100 (R2 P1), so it rises from what is sent. Whether the car slows is the speed's
+# fall within this stop, not aEgo (whose delay and noise added up to 46-74 on gentle stops, R1 P2) nor a window reaching
+# back before the stop (a steady crawl before it counted its first second whole, R2 P2); so the first second of a stop
+# never counts. Logs: the two stops that never came fell 0.003 and 0.017-0.036 m/s per second; the 21 others of both
+# Bolts never counted. Leaving the stop (starting, pid, off) or soft hold starts it over. LongControl is unchanged.
+BOLT_STOP_ROLL_GRACE = 1.0  # s
+BOLT_STOP_ROLL_RATE = 25.  # brake counts per s (0.25 m/s^2 per s)
+BOLT_STOP_ROLL_MAX_BRAKE = 100  # counts (-1.0 m/s^2)
+BOLT_STOP_ROLL_WINDOW = 100  # frames (1 s) the fall is measured over
+BOLT_STOP_ROLL_MIN_FALL = 0.05  # m/s over that second
+BOLT_STOP_ROLL_MIN_SPEED = 0.05  # m/s
 
 
 class JoystickSteerRamp:
   """CarControllerParams as the torque limiter sees them in joystick mode (the DJI RC 2 remote control): the
   fastest ramps the panda accepts. Rising torque is capped by the panda's 250 ms real-time check
-  (max_custom_steer_delta_up: 12 at the Traverse's 3-frame step), torque falling toward zero only by its
+  (max_custom_steer_delta_up: 20 since the 2026-12-17 real-time limit of 200; 12 before), torque falling toward zero only by its
   per-message rate (PANDA_MAX_RATE_DOWN). Everything else is the normal params."""
   def __init__(self, params):
     self._params = params
@@ -135,6 +162,37 @@ class JoystickSteerRamp:
   @property
   def STEER_DELTA_DOWN(self):
     return self._params.PANDA_MAX_RATE_DOWN
+
+
+class DriverOverrideRelease:
+  """The torque limiter's params while the driver's torque holds the limit below the last command: torque falls toward
+  zero at least at the panda's per-message rate (PANDA_MAX_RATE_DOWN, 25). The panda's GM check then demands that
+  much per command, and a custom down step of 15 (the default) stayed above it while the driver held the wheel
+  against the steering (Codex review 2026-12-17; the panda only logs it, it does not drop the frame)."""
+  def __init__(self, limits):
+    self._limits = limits
+
+  def __getattr__(self, name):
+    return getattr(self._limits, name)
+
+  @property
+  def STEER_DELTA_DOWN(self):
+    return max(self._limits.STEER_DELTA_DOWN, self._limits.PANDA_MAX_RATE_DOWN)
+
+
+def driver_overrides(apply_torque_last, driver_torque, limits) -> bool:
+  """The panda's driver limit is below the last command, so it demands a drop of PANDA_MAX_RATE_DOWN per command.
+  Computed as the panda does: with its own max steer (a lower CustomSteerMax alone is not the driver) and the raw
+  driver torque in 0.01 Nm (the Float32 Nm value of -66 raw is -0.660000026, which would land just below a limit of
+  296 and count as an override)."""
+  driver = int(round(driver_torque * limits.STEER_DRIVER_FACTOR))
+  driver_max = limits.PANDA_MAX_STEER + (limits.STEER_DRIVER_ALLOWANCE + driver) * limits.STEER_DRIVER_MULTIPLIER
+  driver_min = -limits.PANDA_MAX_STEER + (-limits.STEER_DRIVER_ALLOWANCE + driver) * limits.STEER_DRIVER_MULTIPLIER
+  if apply_torque_last > 0:
+    return max(driver_max, 0) < apply_torque_last
+  if apply_torque_last < 0:
+    return min(driver_min, 0) > apply_torque_last
+  return False
 
 
 class CarController(CarControllerBase):
@@ -233,6 +291,9 @@ class CarController(CarControllerBase):
     self.bolt_start_from_stop = False  # this start sent its own gas side from a stop: the hysteresis runs through it
     self.bolt_start_seen_stop = False  # this start came out of stopping or has had the wheels still
     self.bolt_last_long_state = LongCtrlState.off  # LongControl's state in the frame before
+    self.bolt_stop_roll_frames = 0  # frames of this stop rolling without slowing (BOLT_STOP_ROLL_*)
+    self.bolt_stop_roll_from = None  # the brake being sent when this stop's raise began
+    self.bolt_stop_speeds = deque(maxlen=BOLT_STOP_ROLL_WINDOW + 1)  # |vEgo| of this stop's last second
     # Bolt ACC with pedal, BoltPedalLongMode 2: StarPilot's whole longitudinal flow replaces the carrot one below (none of
     # carrot's SET/RES button features, 0x2CB, 0x2CD or 0x3D1), and stock ACC is cancelled toward the camera.
     self.bolt_acc_pedal = BoltAccPedalLongController(CP, self.packer_pt, self.packer_ch) \
@@ -273,6 +334,32 @@ class CarController(CarControllerBase):
     return bool(self.bolt_acc_pedal_sng and self.CP.enableGasInterceptorDEPRECATED and CC.longActive and not stopping and
                 CS.out.cruiseState.standstill and actuators.accel > 0. and
                 actuators.longControlState == LongCtrlState.starting and abs(CS.out.vEgo) <= self.CP.vEgoStarting)
+
+  def update_bolt_stop_roll(self, CC, CS, actuators):
+    """BOLT_STOP_ROLL_*: this stop's time with the wheels turning and not slowing, counted every frame."""
+    if not (CC.longActive and actuators.longControlState == LongCtrlState.stopping) or CS.out.softHoldActive > 0:
+      self.bolt_stop_roll_frames = 0
+      self.bolt_stop_roll_from = None
+      self.bolt_stop_speeds.clear()
+      return
+    speed = abs(CS.out.vEgo)
+    self.bolt_stop_speeds.append(speed)
+    full = len(self.bolt_stop_speeds) == self.bolt_stop_speeds.maxlen
+    if full and not CS.out.standstill and speed > BOLT_STOP_ROLL_MIN_SPEED and \
+       self.bolt_stop_speeds[0] - speed < BOLT_STOP_ROLL_MIN_FALL:
+      self.bolt_stop_roll_frames += 1
+
+  def bolt_stop_roll_brake(self, brake):
+    """This command's stop brake for a stop that keeps rolling (BOLT_STOP_ROLL_*): `brake` (what would be sent) until
+    the grace has passed, then what was being sent at that moment plus the raise, never below `brake` and never raised
+    past BOLT_STOP_ROLL_MAX_BRAKE."""
+    rolled = self.bolt_stop_roll_frames * DT_CTRL - BOLT_STOP_ROLL_GRACE
+    if rolled <= 0.:
+      return brake
+    if self.bolt_stop_roll_from is None:
+      self.bolt_stop_roll_from = brake
+    raised = self.bolt_stop_roll_from + int(round(rolled * BOLT_STOP_ROLL_RATE))
+    return max(brake, min(raised, max(BOLT_STOP_ROLL_MAX_BRAKE, self.bolt_stop_roll_from)))
 
   def ease_stop_brake(self, CC, CS, stopping):
     """Ease the brake off just before the stop, like a driver (StopBrakeEase, user request 2026-11-26): from
@@ -472,6 +559,8 @@ class CarController(CarControllerBase):
       if lat_active:
         new_torque = int(round(actuators.torque * self.params.STEER_MAX))
         limits = self.joystick_steer_params if self.joystick_mode else self.params
+        if driver_overrides(self.apply_torque_last, CS.out.steeringTorque, limits):
+          limits = DriverOverrideRelease(limits)
         apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, limits)
       else:
         apply_torque = 0
@@ -543,6 +632,7 @@ class CarController(CarControllerBase):
           elif self.bolt_start_seen_stop and abs(CS.out.vEgo) <= 2. * self.CP.vEgoStarting:
             self.bolt_start_from_stop = True
         self.bolt_last_long_state = actuators.longControlState if CC.longActive else LongCtrlState.off
+        self.update_bolt_stop_roll(CC, CS, actuators)
       # A Bolt start from a stop runs the gas/brake hysteresis through starting (on its gas side, as a start never asks
       # for regen, below), so pid takes over from that side under the hysteresis' own hold and fade-in rules: on a
       # downhill the pitch can take pid's first input below 0, which a fresh hysteresis sent straight to MAX_ACC_REGEN
@@ -611,6 +701,9 @@ class CarController(CarControllerBase):
               # STOP_HOLD_DELAY_MAX_COMMANDS; then the hold (Codex review 2026-11-26 P1).
               self.stop_hold_delay_commands += 1
               self.apply_brake = stop_brake
+          if self.bolt_camera_long and CS.out.softHoldActive == 0:
+            # a stop that kept rolling keeps what its brake has gone up to here too (BOLT_STOP_ROLL_*)
+            self.apply_brake = int(min(self.bolt_stop_roll_brake(self.apply_brake), self.params.MAX_BRAKE))
           press_regen_paddle = False
         else:
           # Normal operation
@@ -673,6 +766,8 @@ class CarController(CarControllerBase):
           # FIXME: brakes aren't applied immediately when enabling at a stop
           if stopping:
             self.apply_gas = self.params.INACTIVE_REGEN
+            if self.bolt_camera_long and CS.out.softHoldActive == 0:
+              self.apply_brake = int(min(self.bolt_stop_roll_brake(self.apply_brake), self.params.MAX_BRAKE))  # BOLT_STOP_ROLL_*
           if self.CP.carFingerprint in CC_ONLY_CAR:
             # gas interceptor only used for full long control on cars without ACC
             interceptor_gas_cmd, press_regen_paddle = self.calc_pedal_command(actuators.accel, CC.longActive, CS.out.vEgo)

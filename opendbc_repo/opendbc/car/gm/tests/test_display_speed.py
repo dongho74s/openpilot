@@ -70,7 +70,7 @@ def runtime():
     import openpilot.selfdrive.car.cruise as cruise
     for module in (state, controller, interface, interfaces, cruise):
       patch.setattr(module, "Params", MemoryParams)
-    patch.setattr(cruise, "CommandReader", lambda *args: NS(read=lambda **kwargs: None, is_repeat=False))
+    patch.setattr(cruise, "CommandReader", lambda *args, **kwargs: NS(read=lambda **kwargs: None, is_repeat=False))
     yield NS(state=state, controller=controller, interface=interface, cruise=cruise,
              CANPacker=CANPacker, CANParser=CANParser)
 

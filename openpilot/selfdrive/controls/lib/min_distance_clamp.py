@@ -190,6 +190,7 @@ class ClampSteerCorrector:
     self.lines = LineHysteresis()
     self.correcting = False      # the filtered violation is past DEADZONE (the output is heading away from 0)
     self.correction = 0.0        # the last output
+    self.demand = 0.0            # what the last frame on its own asked for (read by GmCurveHold, not used here)
     self.violation = 0.0         # the low-passed violation one second ahead (m, + = push right)
     self.alert_active = False
     self._alert_quiet_until = 0.0
@@ -202,6 +203,7 @@ class ClampSteerCorrector:
   def update(self, md, v_ego: float, lane_changing: bool, settings: ClampSettings, now: float | None = None,
              usable: bool = True) -> float:
     now = time.monotonic() if now is None else now
+    self.demand = 0.0
     measured = self._target(md, v_ego, lane_changing, settings, now, usable)
     if measured is None:                         # a protective stop: off at once
       self.correcting = False
@@ -243,6 +245,7 @@ class ClampSteerCorrector:
       k = 2.0 * strength * settings.gain / ahead ** 2
       goal = float(np.clip(k * excess, -cap, cap))
       demand = float(np.clip(k * raw_excess, -cap, cap))   # what this frame on its own asks for
+      self.demand = demand if math.isfinite(demand) else 0.0
       now_c = self.correction
       if goal * now_c < 0.0 or abs(goal) > abs(now_c):
         # away from 0, or over to the other side of it: only as far as this frame also asks (the filter may still hold
