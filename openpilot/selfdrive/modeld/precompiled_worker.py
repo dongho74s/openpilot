@@ -113,13 +113,16 @@ def main():
   if not background_recovery:
     # Demote before widening affinity, so the worker never runs on the control
     # core at modeld's inherited FIFO 54, even briefly.
-    if not demote_inherited_realtime_priority():
-      # Inference continues (fail-open), but leave evidence: at the inherited
-      # FIFO 54 this worker could still preempt controlsd on core 6.
+    if demote_inherited_realtime_priority():
+      configure_active_worker_affinity()
+    else:
+      # Fail closed on affinity: inference continues on the inherited core,
+      # but do not widen onto the control core while this worker may still
+      # run at modeld's inherited FIFO 54 and preempt controlsd (FIFO 53).
       print(json.dumps({'precompiledWorkerScheduling': {'demoted': False,
+                                                         'affinity_widened': False,
                                                          'max_rt_priority': ACTIVE_WORKER_MAX_RT_PRIORITY}}),
             file=sys.stderr, flush=True)
-    configure_active_worker_affinity()
   # This entry point is executed by filename; keep early diagnostics stdlib-only.
   from egpu_worker_progress import WorkerProgress
   progress = WorkerProgress(Path(str(shared_path) + '.progress'))
