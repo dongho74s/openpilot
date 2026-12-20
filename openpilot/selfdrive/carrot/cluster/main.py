@@ -50,6 +50,7 @@ from cluster_config import (
     normalize_cluster_radar_source_color_mode,
     normalize_cluster_screen_mode,
     normalize_cluster_theme_mode,
+    cluster_theme_brightness_percent,
     normalize_vehicle_slot,
     resolved_usb_h264_bitrate,
 )
@@ -91,6 +92,7 @@ from cluster_usb_display import TuringUsbDisplay, find_supported_usb_product, pr
 from cluster_usb_pipeline import AsyncJpegUsbPipeline
 from openpilot.common.display_scheduling import DisplayScheduler
 from openpilot.selfdrive.controls.lib.cutin_alert import CutinAlertCandidate, CutinAlertTracker
+from openpilot.selfdrive.navdy.ambient_direct import CameraBrightness
 
 DEFAULT_FPS = 0.0
 DEFAULT_USB_BRIGHTNESS = 80
@@ -120,6 +122,17 @@ def runtime_profile_requested() -> bool:
     except OSError:
         return False
 BRIGHTNESS_PARAM_POLL_SECONDS = 0.1
+# Automatic brightness (ClusterHudBrightness 0): brightness % = K / wide road camera exposure %, within MIN-MAX, in
+# steps of STEP (of 1 below FINE_BELOW). The comma 4 in the Traverse read 0.4-1 % exposure by day, 10-12 % in daylight
+# tunnels and 8-30 % at night (median 12 after sunset, 17-19 after midnight; navdy/ambient_direct.py), 21-37 % (median
+# 30) on an unlit motorway at 22:00 on 2026-12-18. K = 90: 100 % in daylight, about 8 % at the sunset median and in a
+# daylight tunnel, 5 % late at night, 3 % on that motorway, where the driver set 3 % by hand because the automatic 5 %
+# (K = 120, floor 5) was too bright. (K = 240 was too bright in a dim car park on 2026-12-12.)
+HUD_CAMERA_BRIGHTNESS_K = 90.0
+HUD_CAMERA_BRIGHTNESS_MIN = 2
+HUD_CAMERA_BRIGHTNESS_MAX = 100
+HUD_CAMERA_BRIGHTNESS_STEP = 5
+HUD_CAMERA_BRIGHTNESS_FINE_BELOW = 10
 SCREEN_MODE_PARAM_POLL_SECONDS = 1.0
 CAMERA_VIEW_PARAM_POLL_SECONDS = 1.0
 PANEL_LAYOUT_PARAM_POLL_SECONDS = 1.0
@@ -663,22 +676,43 @@ def route_overlay_for_mode(
     return replace(overlay, panel_visible=True)
 
 
+def cluster_camera_brightness() -> CameraBrightness:
+    """The automatic TURZX brightness's filter: the Navdy ambient light's (wide road camera exposure filtered in log
+    over 2 s, 5 s camera warm-up, 10 s hold) with the HUD's curve, see HUD_CAMERA_BRIGHTNESS_K."""
+    return CameraBrightness(
+        k=HUD_CAMERA_BRIGHTNESS_K,
+        low=HUD_CAMERA_BRIGHTNESS_MIN,
+        high=HUD_CAMERA_BRIGHTNESS_MAX,
+        hysteresis=HUD_CAMERA_BRIGHTNESS_STEP,
+        step=HUD_CAMERA_BRIGHTNESS_STEP,
+        fine_below=HUD_CAMERA_BRIGHTNESS_FINE_BELOW,
+    )
+
+
 def resolved_usb_brightness(
     setting: int,
     live_source: OpenpilotLiveSource | None,
     *,
     auto_enabled: bool,
+    theme_mode: str = "auto",
+    camera: CameraBrightness | None = None,
+    now: float | None = None,
 ) -> int:
+    """The TURZX brightness: ClusterHudBrightness (or --usb-brightness) 1-100 as set in Carrot Web; 0 is automatic,
+    from the wide road camera like the Navdy ambient light (`camera`, fed every call so it is ready when 0 is picked),
+    and from the theme (dark 20%, light 60%, with ClusterHudTheme's schedule) while the camera has no value.
+    Without a brightness param reader (auto_enabled False) 0 stays 0, as before."""
+    camera_brightness = None
+    if camera is not None:
+        read = getattr(live_source, "wide_camera_exposure", None)
+        exposure, frame = read() if callable(read) else (None, None)
+        camera_brightness = camera.update(exposure, time.monotonic() if now is None else now, frame)
     normalized = normalize_cluster_brightness_percent(setting)
     if normalized > 0 or not auto_enabled:
         return normalized
-
-    if live_source is not None:
-        auto_brightness = live_source.screen_brightness_percent()
-        if auto_brightness is not None:
-            return normalize_cluster_brightness_percent(auto_brightness)
-
-    return DEFAULT_USB_BRIGHTNESS
+    if camera_brightness is not None:
+        return camera_brightness
+    return cluster_theme_brightness_percent(theme_mode)
 
 
 def build_rgba_color_test_pattern(width: int, height: int) -> bytearray:
@@ -800,7 +834,8 @@ class ClusterScreenInputs:
             door_open=bool(raw.get("door_open", False)) if onroad else self._door,
             speed_mps=float(raw.get("speed_mps", 0.0) or 0.0), fuel_counter=raw.get("fuel_counter"),
             fuel_percent=fuel, outside_c=outside, oil_percent=oil, soc_percent=soc, battery_v=battery,
-            tpms=state.tpms, trip=state.trip_report if onroad else None, preview=self._preview, hold=self._hold)
+            tpms=state.tpms, trip=state.trip_report if onroad else None, preview=self._preview, hold=self._hold,
+            layout_ready=bool(live_source.layout_ready()) if onroad and hasattr(live_source, "layout_ready") else True)
         try:
             return self.director.update(frame)
         except Exception as exc:
@@ -924,10 +959,12 @@ def run_demo(
     active_hud_mirror_mode = hud_mirror_param_reader.read()
 
     usb_brightness_auto_enabled = usb_brightness_param_reader is not None
+    usb_camera_brightness = cluster_camera_brightness()
     initial_usb_brightness = resolved_usb_brightness(
         active_brightness_setting,
         None,
         auto_enabled=usb_brightness_auto_enabled,
+        theme_mode=normalize_cluster_theme_mode(theme_mode) if theme_mode is not None else "auto",
     )
     # Woken with the ignition off for a layout 3 screen: the panel starts dark and fades in (PanelFade).
     panel_wake = hud_mode_watch is not None and ClusterHudOutputGateParamReader().wakes_for_screen()
@@ -1865,6 +1902,8 @@ def run_demo(
                     active_brightness_setting,
                     live_source,
                     auto_enabled=usb_brightness_auto_enabled,
+                    theme_mode=renderer.theme_mode,
+                    camera=usb_camera_brightness,
                 )
                 lit = panel_lit(
                     renderer.cluster_screen if renderer.screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3 else None,
@@ -1874,7 +1913,9 @@ def run_demo(
                 fade = panel_fade.update(time.monotonic(), lit)
                 if fade < 1.0:
                     next_usb_brightness = int(round(next_usb_brightness * fade))
-                usb_display.set_brightness(next_usb_brightness)
+                if usb_display.set_brightness(next_usb_brightness) and active_brightness_setting == 0 and fade >= 1.0:
+                    exposure = usb_camera_brightness.exposure()
+                    print(f"TURZX auto brightness {next_usb_brightness}% (camera exposure {exposure}%)", flush=True)
                 next_orientation = usb_orientation_param_reader.read()
                 if next_orientation in (0, 2) and next_orientation != active_orientation:
                     if h264_pipeline is not None and hud_mode_watch is not None:

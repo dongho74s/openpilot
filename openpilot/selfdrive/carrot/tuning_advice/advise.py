@@ -52,7 +52,7 @@ MAX_SAT_RISE_PP = 1.0
 def as_int(values: dict, key: str, default: int) -> int:
   try:
     return int(float(values.get(key, default)))
-  except (TypeError, ValueError):
+  except (TypeError, ValueError, OverflowError):
     return default
 
 
@@ -61,11 +61,27 @@ SETTING_DEFAULTS = {   # carrot_settings.json defaults
   "LateralAccelLimit": 30, "LatJerkMax": 50, "LatTorqueLimitPFilter": 0, "CustomSteerDeltaUp": 0, "CustomSteerDeltaDown": 0,
   "CustomSR": 0, "SteerRatioRate": 100, "SteerActuatorDelay": 30,
   "CustomSteerMax": 0,   # never suggested, but it changes the replay's torque scale, so a change mid-drive must be seen
+  "TraverseCurveSmooth": 1,   # never suggested; switches the Traverse controller's fast-curve changes (latcontrol_torque)
+  "TraverseLowSpeedSmooth": 0,   # never suggested; the same changes in the Traverse's tight turns below 30 km/h
 }
+# settings that change the replay only on these cars: a change of one of them mid-drive on another car is not a reason
+# to cut the analysed part
+CAR_ONLY_SETTINGS = {"TraverseCurveSmooth": ("CHEVROLET_TRAVERSE",), "TraverseLowSpeedSmooth": ("CHEVROLET_TRAVERSE",)}
+
+
+def tracked_settings(fingerprint: str) -> set[str]:
+  """Settings whose change mid-drive splits the analysis for this car."""
+  return {k for k in SETTING_DEFAULTS if fingerprint in CAR_ONLY_SETTINGS.get(k, (fingerprint,))}
 
 
 def drive_settings(tuning: dict[str, str]) -> dict[str, int]:
   return {key: as_int(tuning, key, default) for key, default in SETTING_DEFAULTS.items()}
+
+
+def car_settings(tuning: dict[str, str], fingerprint: str) -> dict[str, int]:
+  """drive_settings without the ones that do nothing on this car (the Traverse switches off the Traverse)."""
+  keep = tracked_settings(fingerprint)
+  return {k: v for k, v in drive_settings(tuning).items() if k in keep}
 
 
 def lal_value(setting: int) -> float:

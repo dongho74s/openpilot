@@ -335,3 +335,66 @@ def test_a_positive_torque_limit_too_short_to_be_read_is_not_assumed(tmp_path):
   from_start = [{"name": "CustomSteerDeltaUp", "prev": 12, "next": 0, "at": start + 0.5}]      # 12 since the start
   _, after, note = R.settled_part(drive, {"CustomSteerDeltaUp": "12"}, from_start, lambda parts: len(parts))
   assert note["unsure"] and note["used"] == "none"     # only 0.5 s into the drive: a read may not have happened
+
+
+def test_the_traverse_curve_switch_mid_drive_splits_only_traverse_drives(tmp_path):
+  """TraverseCurveSmooth switches the Traverse controller (latcontrol_torque): switched while driving, the analysed part
+  and the replay's value follow the switch there, and another car's analysis ignores it (Codex review 2026-12-18)."""
+  import json as _json
+  from types import SimpleNamespace
+  from openpilot.selfdrive.carrot.tuning_advice import advise
+  start = 1795490331.0
+  (tmp_path / R.PARAM_CHANGES_NAME).write_text(
+    _json.dumps({"ts": start + 200, "name": "TraverseCurveSmooth", "prev": True, "next": 0}) + "\n")
+  assert "TraverseCurveSmooth" in advise.tracked_settings("CHEVROLET_TRAVERSE")
+  assert "TraverseCurveSmooth" not in advise.tracked_settings("CHEVROLET_BOLT_EUV")
+  assert advise.tracked_settings("CHEVROLET_BOLT_EUV") | {"TraverseCurveSmooth", "TraverseLowSpeedSmooth"} == \
+    set(advise.SETTING_DEFAULTS)
+  assert R.tuning_changes(str(tmp_path), start, start + 600, advise.tracked_settings("CHEVROLET_BOLT_EUV")) == []
+  changes = R.tuning_changes(str(tmp_path), start, start + 600, advise.tracked_settings("CHEVROLET_TRAVERSE"))
+  assert [c["name"] for c in changes] == ["TraverseCurveSmooth"]
+  drive = SimpleNamespace(wall_start=start, segments=[SimpleNamespace(number=n) for n in range(10)])
+  segs, after, note = R.settled_part(drive, {"TraverseCurveSmooth": "1"}, changes, lambda parts: len(parts))
+  assert [s.number for s in segs] == list(range(4, 10)) and note["used"] == "after"
+  assert str(after["TraverseCurveSmooth"]).encode() == b"0"      # what analyse() gives the replay's stand-in Params
+  assert advise.drive_settings({"TraverseCurveSmooth": "0"})["TraverseCurveSmooth"] == 0
+  assert advise.drive_settings({})["TraverseCurveSmooth"] == 1
+
+
+def test_a_restored_true_false_switch_replays_as_1_0_and_other_cars_drop_it():
+  """Codex review round 2: a backup restore logs true/false; another car's results never carry the setting."""
+  from types import SimpleNamespace
+  from openpilot.selfdrive.carrot.tuning_advice import advise
+  start = 1795490331.0
+  drive = SimpleNamespace(wall_start=start, segments=[SimpleNamespace(number=n) for n in range(10)])
+  for nxt, want in ((True, "1"), (False, "0")):
+    changes = [{"name": "TraverseCurveSmooth", "prev": not nxt, "next": nxt, "at": start + 200}]
+    _, after, _ = R.settled_part(drive, {"TraverseCurveSmooth": "0" if nxt else "1"}, changes, lambda parts: len(parts))
+    assert after["TraverseCurveSmooth"] == want
+  assert advise.as_int({"TraverseCurveSmooth": "inf"}, "TraverseCurveSmooth", 1) == 1
+  assert "TraverseCurveSmooth" not in advise.car_settings({"TraverseCurveSmooth": "0"}, "CHEVROLET_BOLT_EUV")
+  assert advise.car_settings({"TraverseCurveSmooth": "0"}, "CHEVROLET_TRAVERSE")["TraverseCurveSmooth"] == 0
+  bolt = [{"route": r, "settings": advise.car_settings({"TraverseCurveSmooth": v}, "CHEVROLET_BOLT_EUV"), "metrics": {}}
+          for r, v in (("a", "1"), ("b", "0"))]
+  assert advise.change_review(bolt[1], bolt[:1]) is None          # nothing else differs: no comparison over it
+
+
+def test_the_traverse_low_speed_switch_is_tracked_on_the_traverse_only(tmp_path):
+  """TraverseLowSpeedSmooth (default off) splits the analysis like TraverseCurveSmooth, on the Traverse only."""
+  import json as _json
+  from types import SimpleNamespace
+  from openpilot.selfdrive.carrot.tuning_advice import advise
+  start = 1795490331.0
+  (tmp_path / R.PARAM_CHANGES_NAME).write_text(
+    _json.dumps({"ts": start + 200, "name": "TraverseLowSpeedSmooth", "prev": False, "next": 1}) + "\n")
+  assert "TraverseLowSpeedSmooth" in advise.tracked_settings("CHEVROLET_TRAVERSE")
+  assert "TraverseLowSpeedSmooth" not in advise.tracked_settings("CHEVROLET_BOLT_EUV")
+  assert R.tuning_changes(str(tmp_path), start, start + 600, advise.tracked_settings("CHEVROLET_BOLT_EUV")) == []
+  changes = R.tuning_changes(str(tmp_path), start, start + 600, advise.tracked_settings("CHEVROLET_TRAVERSE"))
+  assert [c["name"] for c in changes] == ["TraverseLowSpeedSmooth"]
+  drive = SimpleNamespace(wall_start=start, segments=[SimpleNamespace(number=n) for n in range(10)])
+  _, after, note = R.settled_part(drive, {"TraverseLowSpeedSmooth": "0"}, changes, lambda parts: len(parts))
+  assert note["used"] == "after" and str(after["TraverseLowSpeedSmooth"]).encode() == b"1"
+  assert advise.drive_settings({})["TraverseLowSpeedSmooth"] == 0
+  assert "TraverseLowSpeedSmooth" not in advise.car_settings({"TraverseLowSpeedSmooth": "1"}, "CHEVROLET_BOLT_EUV")
+  assert advise.car_settings({"TraverseLowSpeedSmooth": "1"}, "CHEVROLET_TRAVERSE")["TraverseLowSpeedSmooth"] == 1

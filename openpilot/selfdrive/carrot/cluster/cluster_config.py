@@ -60,6 +60,8 @@ CLUSTER_ORIENTATION_PARAM = "ClusterHudOrientation"
 CLUSTER_ENCODER_PARAM = "ClusterHudEncoder"
 CLUSTER_HUD_MIRROR_PARAM = "ClusterHudMirror"
 CLUSTER_THEME_PARAM = "ClusterHudTheme"
+CLUSTER_DARK_BRIGHTNESS_PERCENT = 20
+CLUSTER_LIGHT_BRIGHTNESS_PERCENT = 60
 CLUSTER_RADAR_INFO_PARAM = "ClusterHudRadarInfo"
 CLUSTER_RADAR_DISPLAY_PARAM = "ClusterHudRadarDisplay"
 CLUSTER_RADAR_SOURCE_COLOR_PARAM = "ClusterHudRadarSourceColor"
@@ -650,6 +652,11 @@ def current_cluster_theme(mode: object = "auto", now: float | None = None) -> Cl
     if local_hour >= AUTO_DARK_START_HOUR or local_hour < AUTO_LIGHT_START_HOUR:
         return DARK_CLUSTER_THEME
     return LIGHT_CLUSTER_THEME
+
+
+def cluster_theme_brightness_percent(mode: object = "auto", now: float | None = None) -> int:
+    theme = current_cluster_theme(mode, now)
+    return CLUSTER_DARK_BRIGHTNESS_PERCENT if theme.is_dark else CLUSTER_LIGHT_BRIGHTNESS_PERCENT
 
 
 BG = LIGHT_CLUSTER_THEME.bg
