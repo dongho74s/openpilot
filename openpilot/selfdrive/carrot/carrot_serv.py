@@ -19,6 +19,8 @@ from openpilot.selfdrive.carrot.lane_dump import lane_dump_due
 from openpilot.selfdrive.controls.lib.desire_lib.constants import ATC_MIN_SPEED_MPS, ATC_TRIGGER_TIME_S
 from openpilot.common.filter_simple import MyMovingAverage
 from openpilot.system.hardware import PC, TICI
+from openpilot.system.timezone_helper import apply_timezone
+from openpilot.system.zone_file import LOCALTIME_PATH
 from openpilot.selfdrive.navd.helpers import Coordinate
 from openpilot.common.constants import CV
 from openpilot.common.gps import get_gps_location_service
@@ -2466,52 +2468,17 @@ class CarrotServ:
       source = 'network-v1' if self._external_navigation_connected() else 'mapbox'
     return self.model_routes.publish(source, pm)
 
-  def _update_system_time(self, epoch_time_remote, timezone_remote):
-    epoch_time = int(time.time())
-    if epoch_time_remote > 0:
-      epoch_time_offset = epoch_time_remote - epoch_time
-      print(f"epoch_time_offset = {epoch_time_offset}")
-      if abs(epoch_time_offset) > 60:
-        os.system(f"sudo timedatectl set-timezone {timezone_remote}")
-        formatted_time = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(epoch_time_remote))
-        print(f"Setting system time to: {formatted_time}")
-        os.system(f'sudo date -s "{formatted_time}"')
-
   def set_time(self, epoch_time, timezone):
     import datetime
     new_time = datetime.datetime.utcfromtimestamp(epoch_time)
-    localtime_path = "/data/etc/localtime"
-
-    no_timezone = False
-    try:
-      if os.path.getsize(localtime_path) == 0:
-        no_timezone = True
-    except (FileNotFoundError, OSError):
-      no_timezone = True
-
     diff = datetime.datetime.utcnow() - new_time
-    if abs(diff) < datetime.timedelta(seconds=10) and not no_timezone:
-      #print(f"Time diff too small: {diff}")
+    close = abs(diff) < datetime.timedelta(seconds=10)
+    if close and not LOCALTIME_PATH.is_symlink() and LOCALTIME_PATH.is_file() and LOCALTIME_PATH.stat().st_size:
       return
-
-    print(f"Setting time to {new_time}, diff={diff}")
-    zoneinfo_path = f"/usr/share/zoneinfo/{timezone}"
-    if os.path.exists(localtime_path) or os.path.islink(localtime_path):
-        try:
-            subprocess.run(["sudo", "rm", "-f", localtime_path], check=True)
-            print(f"Removed existing file or link: {localtime_path}")
-        except subprocess.CalledProcessError as e:
-            print(f"Error removing {localtime_path}: {e}")
-            return
-    try:
-        subprocess.run(["sudo", "ln", "-s", zoneinfo_path, localtime_path], check=True)
-        print(f"Timezone successfully set to: {timezone}")
-        # 앱이 보낸 타임존은 최고 우선순위로 기록 -> timed.py의 wifi/gps 추정이 덮어쓰지 않음
-        self.params.put("TimezoneName", timezone)
-        self.params.put("TimezoneSource", "app")
-    except subprocess.CalledProcessError as e:
-        print(f"Failed to set timezone to {timezone}: {e}")
-
+    if not apply_timezone(timezone, "app", self.params):
+      return
+    if close:
+      return
 
     try:
       subprocess.run(f"TZ=UTC date -s '{new_time}'", shell=True, check=True)
