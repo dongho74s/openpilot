@@ -1154,6 +1154,7 @@ def run_demo(
         live_source.set_debug_panels_enabled(
             live_debug=live_debug_panel_enabled(active_screen_mode),
             debug_plot=live_debug_plot_enabled(active_screen_mode),
+            debug_plot_dual=active_screen_mode == CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
             navi_debug=False,
         )
     route_source = None
@@ -1475,6 +1476,7 @@ def run_demo(
                         live_source.set_debug_panels_enabled(
                             live_debug=live_debug_panel_enabled(next_screen_mode),
                             debug_plot=live_debug_plot_enabled(next_screen_mode),
+                            debug_plot_dual=next_screen_mode == CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
                             navi_debug=False,
                         )
                 next_screen_mode_param_read = now + SCREEN_MODE_PARAM_POLL_SECONDS

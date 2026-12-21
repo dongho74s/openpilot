@@ -509,6 +509,33 @@ DEBUG_PLOT_RIGHT_X = NAVI_LIVE_PANEL_X
 DEBUG_PLOT_RIGHT_Y = NAVI_LIVE_PANEL_Y
 DEBUG_PLOT_RIGHT_W = NAVI_LIVE_PANEL_W
 DEBUG_PLOT_RIGHT_H = NAVI_LIVE_PANEL_H
+DEBUG_PLOT_RIGHT_GAP = 10.0
+
+
+@dataclass
+class _DebugPlotBuffer:
+  """History for one debug plot slot (mode 3 single, mode 4 top/bottom)."""
+
+  mode_prev: int = -1
+  size: int = 0
+  index: int = -1
+  values: list | None = None
+  minimum: float = -2.0
+  maximum: float = 2.0
+  last_sample_time: float | None = None
+
+  def __post_init__(self) -> None:
+    if self.values is None:
+      self.values = [[0.0] * DEBUG_PLOT_MAX_SAMPLES for _ in range(3)]
+
+  def clear(self, mode: int) -> None:
+    self.mode_prev = mode
+    self.size = 0
+    self.index = -1
+    self.values = [[0.0] * DEBUG_PLOT_MAX_SAMPLES for _ in range(3)]
+    self.minimum = -2.0
+    self.maximum = 2.0
+    self.last_sample_time = None
 GIT_STATUS_MARGIN = 2
 GIT_STATUS_BOTTOM_MARGIN = 12
 GIT_STATUS_DOT_RADIUS = 7
@@ -1533,13 +1560,7 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
         self._text_measure_cache: dict[tuple[int, str, float, float], tuple[float, float]] = {}
         self._ambient_step_errors_logged: set[str] = set()
         self._system_stats = SystemStatsSampler(SYSTEM_STATS_REFRESH_SECONDS)
-        self._debug_plot_mode_prev = -1
-        self._debug_plot_size = 0
-        self._debug_plot_index = -1
-        self._debug_plot_values = [[0.0] * DEBUG_PLOT_MAX_SAMPLES for _ in range(3)]
-        self._debug_plot_min = -2.0
-        self._debug_plot_max = 2.0
-        self._debug_plot_last_sample_time: float | None = None
+        self._debug_plot_buffers: dict[str, _DebugPlotBuffer] = {}
         self.camera_overlay_z_offset_m = CAMERA_OVERLAY_Z_OFFSET_DEFAULT_M
         self.camera_overlay_pitch_offset_deg = CAMERA_OVERLAY_PITCH_OFFSET_DEFAULT_DEG
         self.route_camera_tuning_visible = os.environ.get("CLUSTER_ROUTE_CAMERA_TUNING") == "1"
@@ -5836,12 +5857,25 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
                 self._profile_add("hud.live_debug", profile_stage)
             if screen_mode == CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT:
                 profile_stage = self._profile_start()
+                # Fixed pair regardless of ShowPlotMode: plot 1 (Accel)
+                # on top, plot 6 (Steer) below, split half/half with a gap.
+                half_h = (DEBUG_PLOT_RIGHT_H - DEBUG_PLOT_RIGHT_GAP) / 2.0
+                panel_x = self._information_panel_x(DEBUG_PLOT_RIGHT_X)
                 self._draw_debug_plot(
-                    state.debug_plot,
-                    self._information_panel_x(DEBUG_PLOT_RIGHT_X),
+                    state.debug_plot_accel,
+                    panel_x,
                     DEBUG_PLOT_RIGHT_Y,
                     DEBUG_PLOT_RIGHT_W,
-                    DEBUG_PLOT_RIGHT_H,
+                    half_h,
+                    slot="right_top",
+                )
+                self._draw_debug_plot(
+                    state.debug_plot_steer,
+                    panel_x,
+                    DEBUG_PLOT_RIGHT_Y + half_h + DEBUG_PLOT_RIGHT_GAP,
+                    DEBUG_PLOT_RIGHT_W,
+                    half_h,
+                    slot="right_bottom",
                 )
                 self._profile_add("hud.debug_plot_right", profile_stage)
                 # 2026-10-31: the right debug panel (x 1124-1916, full
@@ -6237,6 +6271,13 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
                 cache=True,
             )
 
+    def _debug_plot_buffer(self, slot: str) -> _DebugPlotBuffer:
+        buffer = self._debug_plot_buffers.get(slot)
+        if buffer is None:
+            buffer = _DebugPlotBuffer()
+            self._debug_plot_buffers[slot] = buffer
+        return buffer
+
     def _draw_debug_plot(
         self,
         plot: DebugPlotSnapshot | None,
@@ -6244,53 +6285,46 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
         panel_y: float,
         panel_w: float,
         panel_h: float,
+        slot: str = "main",
     ) -> None:
+        buffer = self._debug_plot_buffer(slot)
         if plot is None or plot.mode <= 0:
-            if self._debug_plot_mode_prev != 0:
-                self._clear_debug_plot(0)
-            self._draw_debug_plot_panel("SHOW PLOT MODE 0", None, panel_x, panel_y, panel_w, panel_h)
+            if buffer.mode_prev != 0:
+                buffer.clear(0)
+            self._draw_debug_plot_panel("SHOW PLOT MODE 0", None, panel_x, panel_y, panel_w, panel_h, buffer)
             return
 
-        if plot.mode != self._debug_plot_mode_prev:
-            self._clear_debug_plot(plot.mode)
+        if plot.mode != buffer.mode_prev:
+            buffer.clear(plot.mode)
 
         now = time.perf_counter()
-        if self._debug_plot_last_sample_time is None or now - self._debug_plot_last_sample_time >= DEBUG_PLOT_SAMPLE_SECONDS:
-            self._append_debug_plot_values(plot.values)
-            self._debug_plot_last_sample_time = now
+        if buffer.last_sample_time is None or now - buffer.last_sample_time >= DEBUG_PLOT_SAMPLE_SECONDS:
+            self._append_debug_plot_values(buffer, plot.values)
+            buffer.last_sample_time = now
 
-        self._draw_debug_plot_panel(plot.title, plot, panel_x, panel_y, panel_w, panel_h)
+        self._draw_debug_plot_panel(plot.title, plot, panel_x, panel_y, panel_w, panel_h, buffer)
 
-    def _clear_debug_plot(self, mode: int) -> None:
-        self._debug_plot_mode_prev = mode
-        self._debug_plot_size = 0
-        self._debug_plot_index = -1
-        self._debug_plot_values = [[0.0] * DEBUG_PLOT_MAX_SAMPLES for _ in range(3)]
-        self._debug_plot_min = -2.0
-        self._debug_plot_max = 2.0
-        self._debug_plot_last_sample_time = None
-
-    def _append_debug_plot_values(self, values: tuple[float, float, float]) -> None:
-        self._debug_plot_index = (self._debug_plot_index + 1) % DEBUG_PLOT_MAX_SAMPLES
-        if self._debug_plot_size < DEBUG_PLOT_MAX_SAMPLES:
-            self._debug_plot_size += 1
+    def _append_debug_plot_values(self, buffer: _DebugPlotBuffer, values: tuple[float, float, float]) -> None:
+        buffer.index = (buffer.index + 1) % DEBUG_PLOT_MAX_SAMPLES
+        if buffer.size < DEBUG_PLOT_MAX_SAMPLES:
+            buffer.size += 1
 
         for index, value in enumerate(values):
-            self._debug_plot_values[index][self._debug_plot_index] = value if math.isfinite(value) else 0.0
+            buffer.values[index][buffer.index] = value if math.isfinite(value) else 0.0
 
-        self._update_debug_plot_bounds()
+        self._update_debug_plot_bounds(buffer)
 
-    def _update_debug_plot_bounds(self) -> None:
-        if self._debug_plot_size <= 0:
-            self._debug_plot_min = -2.0
-            self._debug_plot_max = 2.0
+    def _update_debug_plot_bounds(self, buffer: _DebugPlotBuffer) -> None:
+        if buffer.size <= 0:
+            buffer.minimum = -2.0
+            buffer.maximum = 2.0
             return
 
         minimum = float("inf")
         maximum = float("-inf")
         for series_index in range(3):
-            for offset in range(self._debug_plot_size):
-                value = self._debug_plot_value(series_index, offset)
+            for offset in range(buffer.size):
+                value = self._debug_plot_value(buffer, series_index, offset)
                 minimum = min(minimum, value)
                 maximum = max(maximum, value)
 
@@ -6304,12 +6338,12 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
         if maximum - minimum < 0.001:
             minimum -= 1.0
             maximum += 1.0
-        self._debug_plot_min = minimum
-        self._debug_plot_max = maximum
+        buffer.minimum = minimum
+        buffer.maximum = maximum
 
-    def _debug_plot_value(self, series_index: int, oldest_offset: int) -> float:
-        oldest_index = (self._debug_plot_index - self._debug_plot_size + 1) % DEBUG_PLOT_MAX_SAMPLES
-        return self._debug_plot_values[series_index][(oldest_index + oldest_offset) % DEBUG_PLOT_MAX_SAMPLES]
+    def _debug_plot_value(self, buffer: _DebugPlotBuffer, series_index: int, oldest_offset: int) -> float:
+        oldest_index = (buffer.index - buffer.size + 1) % DEBUG_PLOT_MAX_SAMPLES
+        return buffer.values[series_index][(oldest_index + oldest_offset) % DEBUG_PLOT_MAX_SAMPLES]
 
     def _draw_debug_plot_panel(
         self,
@@ -6319,6 +6353,7 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
         panel_y: float,
         panel_w: float,
         panel_h: float,
+        buffer: _DebugPlotBuffer,
     ) -> None:
         theme = self._current_theme()
         compact = panel_w < 700.0
@@ -6336,7 +6371,7 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
         title = self._ellipsize_text(title, title_size, title_max_w)
         self._draw_text(title, panel_x + pad, title_y, title_size, theme.text)
         self._draw_text(
-            f"min {self._debug_plot_min:.2f}  max {self._debug_plot_max:.2f}",
+            f"min {buffer.minimum:.2f}  max {buffer.maximum:.2f}",
             panel_x + panel_w - pad,
             title_y,
             13 if compact else 17,
@@ -6356,12 +6391,12 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             y = plot_y + plot_h * index / 4.0
             rl.draw_line_ex(rl.Vector2(plot_x, y), rl.Vector2(plot_x + plot_w, y), 1.0, grid_color)
 
-        value_range = self._debug_plot_max - self._debug_plot_min
-        if self._debug_plot_min < 0.0 < self._debug_plot_max and value_range > 0.001:
-            zero_y = plot_bottom - (0.0 - self._debug_plot_min) / value_range * plot_h
+        value_range = buffer.maximum - buffer.minimum
+        if buffer.minimum < 0.0 < buffer.maximum and value_range > 0.001:
+            zero_y = plot_bottom - (0.0 - buffer.minimum) / value_range * plot_h
             rl.draw_line_ex(rl.Vector2(plot_x, zero_y), rl.Vector2(plot_x + plot_w, zero_y), 2.0, axis_color)
 
-        if plot is None or self._debug_plot_size < 2:
+        if plot is None or buffer.size < 2:
             self._draw_text("no plot data", plot_x + plot_w * 0.5, plot_y + plot_h * 0.5, 22, theme.muted, anchor="center")
             return
 
@@ -6371,10 +6406,11 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             (255, 165, 0),
         )
         for series_index, color in enumerate(colors):
-            self._draw_debug_plot_series(series_index, plot_x, plot_y, plot_w, plot_h, color)
+            self._draw_debug_plot_series(buffer, series_index, plot_x, plot_y, plot_w, plot_h, color)
 
     def _draw_debug_plot_series(
         self,
+        buffer: _DebugPlotBuffer,
         series_index: int,
         plot_x: float,
         plot_y: float,
@@ -6382,16 +6418,16 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
         plot_h: float,
         color: tuple[int, int, int],
     ) -> None:
-        value_range = max(0.001, self._debug_plot_max - self._debug_plot_min)
+        value_range = max(0.001, buffer.maximum - buffer.minimum)
         previous: rl.Vector2 | None = None
         latest: rl.Vector2 | None = None
         latest_value = 0.0
-        count = self._debug_plot_size
+        count = buffer.size
         dx = plot_w / max(1, count - 1)
         for offset in range(count):
-            value = self._debug_plot_value(series_index, offset)
+            value = self._debug_plot_value(buffer, series_index, offset)
             x = plot_x + dx * offset
-            y = plot_y + plot_h - (value - self._debug_plot_min) / value_range * plot_h
+            y = plot_y + plot_h - (value - buffer.minimum) / value_range * plot_h
             point = rl.Vector2(x, y)
             if previous is not None:
                 rl.draw_line_ex(previous, point, 3.0, rl_color(color))

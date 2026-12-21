@@ -513,6 +513,10 @@ class ClusterUiState:
     route_overlay: RouteOverlay | None = None
     live_debug: LiveDebugInfo | None = None
     debug_plot: DebugPlotSnapshot | None = None
+    # Screen mode 4 fixed pair: plot 1 (Accel) top, plot 6 (Steer) below,
+    # filled regardless of the ShowPlotMode setting.
+    debug_plot_accel: DebugPlotSnapshot | None = None
+    debug_plot_steer: DebugPlotSnapshot | None = None
     trip_report: TripReportState | None = None
     navi_debug: NaviDebugInfo | None = None
     phone_media: PhoneMediaInfo | None = None

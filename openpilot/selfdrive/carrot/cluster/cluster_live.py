@@ -265,6 +265,7 @@ class OpenpilotLiveSource:
         self._hud_debug_mode = 0
         self._live_debug_enabled = False
         self._debug_plot_enabled = False
+        self._debug_plot_dual_enabled = False
         self._navi_debug_enabled = False
         self._alert_onroad = False
         self._alert_onroad_started_t: float | None = None
@@ -360,16 +361,20 @@ class OpenpilotLiveSource:
     def set_profile_enabled(self, enabled: bool) -> None:
         self.profile_enabled = enabled
 
-    def set_debug_panels_enabled(self, *, live_debug: bool, debug_plot: bool, navi_debug: bool = False) -> None:
+    def set_debug_panels_enabled(
+        self, *, live_debug: bool, debug_plot: bool, navi_debug: bool = False, debug_plot_dual: bool = False
+    ) -> None:
         if (
             live_debug != self._live_debug_enabled
             or debug_plot != self._debug_plot_enabled
             or navi_debug != self._navi_debug_enabled
+            or debug_plot_dual != self._debug_plot_dual_enabled
         ):
             self._next_debug_param_read_t = 0.0
         self._live_debug_enabled = live_debug
         self._debug_plot_enabled = debug_plot
         self._navi_debug_enabled = navi_debug
+        self._debug_plot_dual_enabled = debug_plot_dual
 
     def set_hud_debug_mode(self, mode: int) -> None:
         try:
@@ -946,7 +951,7 @@ class OpenpilotLiveSource:
         navi_mode = self._navi_debug_enabled or self._hud_debug_mode == 3
         if force_debug_ui:
             state = replace(state, debug_ui_visible=True)
-        if not self._live_debug_enabled and not self._debug_plot_enabled and not navi_mode:
+        if not self._live_debug_enabled and not self._debug_plot_enabled and not self._debug_plot_dual_enabled and not navi_mode:
             return state
 
         profile_stage = self._profile_start()
@@ -955,6 +960,8 @@ class OpenpilotLiveSource:
 
         profile_stage = self._profile_start()
         debug_plot = self._debug_plot_snapshot() if self._debug_plot_enabled else None
+        debug_plot_accel = self._fixed_debug_plot_snapshot(1) if self._debug_plot_dual_enabled else None
+        debug_plot_steer = self._fixed_debug_plot_snapshot(6) if self._debug_plot_dual_enabled else None
         self._profile_add("source.live.debug_plot", profile_stage)
 
         profile_stage = self._profile_start()
@@ -964,7 +971,14 @@ class OpenpilotLiveSource:
         self._profile_add("source.live.navi_debug", profile_stage)
 
         profile_stage = self._profile_start()
-        state = replace(state, live_debug=live_debug, debug_plot=debug_plot, navi_debug=navi_debug)
+        state = replace(
+            state,
+            live_debug=live_debug,
+            debug_plot=debug_plot,
+            debug_plot_accel=debug_plot_accel,
+            debug_plot_steer=debug_plot_steer,
+            navi_debug=navi_debug,
+        )
         self._profile_add("source.live.debug_replace", profile_stage)
         return state
 
@@ -1061,6 +1075,10 @@ class OpenpilotLiveSource:
         mode = self._show_plot_mode
         if mode <= 0:
             return None
+        values, title = self._make_debug_plot_data(mode)
+        return DebugPlotSnapshot(mode=mode, title=title, values=values)
+
+    def _fixed_debug_plot_snapshot(self, mode: int) -> DebugPlotSnapshot:
         values, title = self._make_debug_plot_data(mode)
         return DebugPlotSnapshot(mode=mode, title=title, values=values)
 
