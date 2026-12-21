@@ -5954,16 +5954,16 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
                 detail_y = center_y + (27.0 if alert.size == CLUSTER_ALERT_SIZE_SMALL else 36.0)
                 self._draw_text_with_stroke(
                     title, panel_center_x, title_y, title_size, title_color,
-                    CLUSTER_ALERT_TEXT_STROKE, 4, anchor="center", cache=True,
+                    CLUSTER_ALERT_TEXT_STROKE, 4, anchor="center",
                 )
                 self._draw_text_with_stroke(
                     detail, panel_center_x, detail_y, detail_size, WHITE,
-                    CLUSTER_ALERT_TEXT_STROKE, 3, anchor="center", cache=True,
+                    CLUSTER_ALERT_TEXT_STROKE, 3, anchor="center",
                 )
             else:
                 self._draw_text_with_stroke(
                     title, panel_center_x, center_y, title_size, title_color,
-                    CLUSTER_ALERT_TEXT_STROKE, 4, anchor="center", cache=True,
+                    CLUSTER_ALERT_TEXT_STROKE, 4, anchor="center",
                 )
         finally:
             rl.rl_pop_matrix()
@@ -6268,7 +6268,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
                 (10, 13, 16),
                 2,
                 anchor="center",
-                cache=True,
             )
 
     def _debug_plot_buffer(self, slot: str) -> _DebugPlotBuffer:
@@ -7406,7 +7405,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
                     (10, 13, 16),
                     2,
                     anchor="right",
-                    cache=True,
                 )
             return
 
@@ -9001,7 +8999,7 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             text = self._ellipsize_text(text, text_size, GIT_STATUS_MAX_TEXT_W)
             dot_center_x = GIT_STATUS_MARGIN + GIT_STATUS_DOT_RADIUS
             rl.draw_circle_v(rl.Vector2(dot_center_x, center_y), GIT_STATUS_DOT_RADIUS, rl_color(color))
-            self._draw_text_with_stroke(text, text_x, center_y, text_size, WHITE, (5, 9, 12), 2, cache=True)
+            self._draw_text_with_stroke(text, text_x, center_y, text_size, WHITE, (5, 9, 12), 2)
             branch_width, _ = self._measure_text(text, text_size, spacing)
             data_x = text_x + branch_width + CELLULAR_DATA_GAP
         if cellular_data_text:
@@ -9043,7 +9041,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
                 WHITE,
                 (5, 9, 12),
                 2,
-                cache=True,
             )
             network_width, _ = self._measure_text(network_text, text_size, spacing)
             self._draw_actual_fps(actual_fps, text_x + network_width + 18.0, network_y)
@@ -9746,7 +9743,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             (5, 9, 12),
             2,
             anchor="center",
-            cache=True,
         )
 
     def _draw_model_traffic_state(self, traffic_state: int) -> None:
@@ -9779,6 +9775,9 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
         if cruise_gap is None:
             return
         gap = int(clamp(float(cruise_gap), 1.0, 4.0))
+        # No texture cache: release_cluster_glyphs frees the glyph images the
+        # cached-text rasterizer draws from, so cached badges render blank
+        # from the second frame on. Draw directly like the speed numbers.
         self._draw_text_with_stroke(
             str(gap),
             SPEED_GAP_CENTER_X,
@@ -9788,7 +9787,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             (5, 9, 12),
             2,
             anchor="center",
-            cache=True,
         )
 
     def _draw_speed_gear_badge(self, state: ClusterUiState) -> None:
@@ -9805,6 +9803,7 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             SPEED_GEAR_H,
         )
         self._rounded_rect(rect.x, rect.y, rect.width, rect.height, 8.0, (0, 0, 0, 0), outline, 3.0)
+        # Direct draw, not the texture cache (see _draw_cruise_gap_badge).
         self._draw_text_with_stroke(
             gear,
             SPEED_GEAR_CENTER_X,
@@ -9814,7 +9813,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             (5, 9, 12),
             2,
             anchor="center",
-            cache=True,
         )
 
     def _draw_ev_mode_indicator(
@@ -9835,7 +9833,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             (5, 9, 12),
             2,
             anchor="center",
-            cache=True,
         )
 
     def _draw_speed_panel_bg(self) -> None:
@@ -9915,7 +9912,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             (5, 9, 12),
             2,
             anchor="center",
-            cache=True,
         )
 
         energy_value = state.fuel_gauge
@@ -9976,7 +9972,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
                 (5, 9, 12),
                 2,
                 anchor="center",
-                cache=True,
             )
 
         urea_value = state.urea_gauge
@@ -10048,7 +10043,6 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
             (5, 9, 12),
             2,
             anchor="center",
-            cache=True,
         )
 
     def _draw_horizontal_level_gauge(
@@ -10091,7 +10085,7 @@ class ClusterUiRenderer(ScreensDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
                 self._draw_horizontal_level_gauge(bar_x, y, bar_w, bar_h, value, color, outline)
             else:
                 color = theme.muted
-            self._draw_text_with_stroke(label, left_x, y + bar_h * 0.5, 17, WHITE, (5, 9, 12), 2, anchor="left", cache=True)
+            self._draw_text_with_stroke(label, left_x, y + bar_h * 0.5, 17, WHITE, (5, 9, 12), 2, anchor="left")
             self._draw_text_with_stroke(value_text, right_x, y + bar_h * 0.5, 17, color, (5, 9, 12), 2, anchor="right", cache=False)
 
     def _turn_signal_lights(self, state: ClusterUiState) -> tuple[bool, bool]:

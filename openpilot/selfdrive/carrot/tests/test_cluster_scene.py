@@ -632,7 +632,7 @@ def test_ev_mode_indicator_draws_green_only_when_valid_and_active(valid, active,
       cluster_renderer.SPEED_EV_FONT_SIZE,
     )
     assert args[4] == GREEN
-    assert kwargs == {"anchor": "center", "cache": True}
+    assert kwargs == {"anchor": "center"}
 
 
 def test_ev_mode_indicator_fits_between_three_digit_speeds(monkeypatch) -> None:
@@ -751,7 +751,7 @@ def test_driving_mode_indicator_matches_c3x_style(mode, label, color) -> None:
     color,
     (5, 9, 12),
     2,
-  ), {"anchor": "center", "cache": True})]
+  ), {"anchor": "center"})]
 
 
 @pytest.mark.parametrize("mode", (None, 0, 5))
@@ -934,6 +934,38 @@ def test_speed_gear_badge_has_transparent_interior() -> None:
 
   assert len(boxes) == 1
   assert boxes[0][0][5] == (0, 0, 0, 0)
+
+
+def test_gear_and_gap_badges_draw_without_texture_cache() -> None:
+  # release_cluster_glyphs frees the glyph images the cached-text rasterizer
+  # draws from, so a cached badge is blank from the second frame on (empty
+  # gear box, missing gap number in modes 0/4). Both badges must draw
+  # directly every frame.
+  renderer = object.__new__(ClusterUiRenderer)
+  draws = []
+  renderer._current_theme = lambda: LIGHT_CLUSTER_THEME
+  renderer._rounded_rect = lambda *_args, **_kwargs: None
+  renderer._draw_text_with_stroke = lambda *args, **kwargs: draws.append((args, kwargs))
+
+  renderer._draw_speed_gear_badge(_cluster_state(gear_text="D", camera_view_mode=0))
+  renderer._draw_cruise_gap_badge(3)
+
+  assert [args[0] for args, _kwargs in draws] == ["D", "3"]
+  assert all(not kwargs.get("cache") for _args, kwargs in draws)
+
+
+def test_no_cluster_text_uses_the_texture_cache() -> None:
+  # Every cache=True text (alert title/detail, vNAVI badge, road name, git
+  # branch, network address, driving mode, EV, accel/steer/fuel/DEF labels)
+  # rendered blank from the second frame on, for the same reason as the
+  # gear/gap badges above: release_cluster_glyphs frees the glyph images
+  # rl.image_draw_text_ex rasterizes the cached texture from, while direct
+  # drawing uses the uploaded atlas and stays visible. Verified by rendering
+  # each text for three consecutive frames (frame 1 visible, frames 2-3
+  # blank). Keep all cluster text on the direct path until the cached
+  # rasterizer stops depending on the freed glyph images.
+  source = (CLUSTER_DIR / "cluster_renderer.py").read_text(encoding="utf-8")
+  assert "cache=True" not in source
 
 
 def test_speed_block_draws_driving_mode_before_traffic_state() -> None:
