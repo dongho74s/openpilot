@@ -461,6 +461,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BoltPedalLongMode", {PERSISTENT, INT, "1"}},
     {"BoltLowSpeedBrake", {PERSISTENT, INT, "2"}},
     {"Lead2Predecel", {PERSISTENT, INT, "0"}},
+    {"ExperimentalAutospeed", {PERSISTENT, INT, "0"}},
     {"CutInEarlyBrake", {PERSISTENT, INT, "0"}},
     {"CarrotVisionEnabled", {PERSISTENT, BOOL, "0"}},
     {"CarrotVisionParkedEnabled", {PERSISTENT, BOOL, "0"}},
