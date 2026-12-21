@@ -1091,3 +1091,21 @@ test("real cereal wire layout decodes the signed TBT default and drops invalid n
   send("navInstructionCarrot", instruction, false);
   assert.equal(turnAt(st, 1), null);
 });
+
+test("adjacent-lane model leads ahead are drawn in pretty mode", () => {
+  const st = new LiveState();
+  const t = 200;
+  st.onCarState({ vEgo: 20, gearShifter: "drive", cruiseState: { enabled: true } }, t);
+  st.onCarControl({ latActive: true, longActive: true });
+  st.onSelfdrive({ enabled: true });
+  const xs = Array.from({ length: 33 }, (_, i) => i * 3);
+  const flat = (y) => ({ x: xs, y: xs.map(() => y) });
+  const lead = (prob, x, y, v) => ({ prob, x: [x], y: [y], v: [v] });
+  st.onModel({ laneLines: [flat(-5.4), flat(-1.8), flat(1.8), flat(5.4)], laneLineProbs: [0.9, 0.9, 0.9, 0.9],
+    roadEdges: [flat(-7), flat(7)], position: flat(0),
+    leadsV3: [lead(0.9, 33.52, 0, 18), lead(0.8, 26.52, -3.6, 19), lead(0.7, 41.52, 3.6, 17), lead(0.4, 20, -3.6, 19)] }, t);
+  const input = prettyInput(st, t + 0.05, [0, 0, 0, 0], 0);
+  const side = input.cars.filter((c) => c.key.startsWith("M"));
+  assert.deepEqual(side.map((c) => [c.key, Math.round(c.forward), c.lateral]), [["M2", 25, -3.6], ["M3", 40, 3.6]]);
+  assert.ok(input.cars.some((c) => c.lead), "lead still drawn once");
+});

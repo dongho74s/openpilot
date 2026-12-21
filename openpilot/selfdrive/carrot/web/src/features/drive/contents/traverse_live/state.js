@@ -113,6 +113,8 @@ export class LiveState {
       re: (m.roadEdges || []).map(xy), path: xy(m.position),
       // the model's own first lead (x from the camera, y right-positive), for cars without a radar lead
       lead: modelLead(m.leadsV3?.[0]),
+      // every model lead, so adjacent-lane cars ahead can be drawn too
+      leads: (Array.isArray(m.leadsV3) ? m.leadsV3 : []).map(modelLead),
     };
     this.rx.model = t;
   }

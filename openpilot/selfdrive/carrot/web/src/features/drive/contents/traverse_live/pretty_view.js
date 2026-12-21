@@ -182,6 +182,19 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
         }
       }
     }
+    // adjacent-lane cars ahead from the driving model (leadsV3 beyond the lead):
+    // the GM camera objects above miss cars it does not track, and radarState
+    // side leads never appear on this car. Same 0.5 probability cut as the
+    // external cluster's model detections; skip anything already drawn.
+    (md?.leads || []).forEach((ml, i) => {
+      if (!ml || ml.prob < 0.5) return;
+      const forward = ml.x - RADAR_TO_CAMERA_M, lateral = ml.y;
+      if (!(forward > 0 && forward < 90) || Math.abs(lateral) >= 9) return;
+      if (lead && Math.abs(forward - lead.forward) < 4 && Math.abs(lateral - lead.lateral) < 1.8) return;
+      if (input.cars.some((c) => Math.abs(c.forward - forward) < 4 && Math.abs(c.lateral - lateral) < 1.8)) return;
+      input.cars.push({ key: 'M' + (i + 1), forward, lateral,
+        speed: Number.isFinite(ml.v) ? ml.v : Math.max(10, v), blindspot: false, kind: 'car', confirmed: true });
+    });
     if (lead) {
       const match = leadIndex >= 0 ? dets[leadIndex] : null;
       input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true,
