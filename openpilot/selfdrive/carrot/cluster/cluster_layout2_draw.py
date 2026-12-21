@@ -540,6 +540,7 @@ class Layout2DrawMixin:
       self._l2_road_surface(view, state, pal)
     else:
       mesh[0].draw(mesh[2])
+    self._l2_bsd_floor(state, pal)
     sprites = self.__dict__.get("_l2_sprites_now")
     ego_frames = sprites[0].get(L2.EGO_SPRITE_KIND) if sprites else None
     lamps = self._l2_ego_lamp_levels(state, view)
@@ -590,6 +591,30 @@ class Layout2DrawMixin:
       self._l2_sprite(0.0, L2.EGO_DEPTH, EGO_PAINT, 1.0, lamps=True, kind=L2.EGO_SPRITE_KIND, levels=lamps)
     elif not self._l2_sprite(0.0, L2.EGO_DEPTH, pal.ego, 1.0, lamps=True):
       self._l2_car(ego, pal.ego, pal.ego_top, pal, lights=EGO_TAIL_LIGHT)
+
+  def _l2_bsd_floor(self, state, pal) -> None:
+    """Blind spot: the neighbouring lane floor glows red beside the car
+    (modes 8 and 10 share this scene; the pretty view already draws it)."""
+    view = self._l2_view
+    for active, side in ((state.left_blindspot, -1), (state.right_blindspot, 1)):
+      if not active:
+        continue
+      zone = L2.bsm_floor_zone(view.lanes, side)
+      if len(zone) < 2:
+        continue
+      # Steady normally; blink only while attempting a lane change that way.
+      attempt = (state.lane_change == ("left" if side < 0 else "right")
+                 and state.lane_change_phase in ("preparing", "changing")) or \
+        ((state.left_signal if side < 0 else state.right_signal) and not state.hazard_signal)
+      pulse = 0.65 + 0.35 * math.sin(2.0 * math.pi * 1.5 * time.monotonic()) if attempt else 1.0
+      def alpha(f):
+        t = max(0.0, min(1.0, (f - L2.BSM_FLOOR_NEAR_M) / (L2.BSM_FLOOR_FAR_M - L2.BSM_FLOOR_NEAR_M)))
+        return 0.55 * (1.0 - t) * pulse
+      lefts = [s.left for s in zone]
+      rights = [s.right for s in zone]
+      cl = [_with_alpha(pal.red, alpha(s.forward_m) * L2.side_fade(p[0])) for p, s in zip(lefts, zone, strict=True)]
+      cr = [_with_alpha(pal.red, alpha(s.forward_m) * L2.side_fade(p[0])) for p, s in zip(rights, zone, strict=True)]
+      self._l2_strip(lefts, rights, cl, cr)
 
   def _l2_road_surface(self, view, state, pal):
     surface = L2.road_surface(view.left_edge, view.right_edge, view.path or state.model_path)

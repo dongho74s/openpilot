@@ -76,7 +76,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.trafficSignGreen: ("traffic_sign_green.wav", None, MAX_VOLUME),
   AudibleAlert.trafficSignChanged: ("traffic_sign_changed.wav", None, MAX_VOLUME),
   AudibleAlert.trafficError: ("audio_signal_stop.wav", None, MAX_VOLUME),
-  AudibleAlert.bsdWarning: ("audio_car_watchout.wav", None, MAX_VOLUME),
+  AudibleAlert.bsdWarning: ("audio_car_watchout.wav", 1, MAX_VOLUME),  # "뒤에 차 와요", once per attempt
   AudibleAlert.laneChange: ("audio_lane_change.wav", None, MAX_VOLUME),
   AudibleAlert.yellowSignal: ("audio_yellow_signal.wav", None, MAX_VOLUME),
   AudibleAlert.stopStop: ("audio_stopstop.wav", None, MAX_VOLUME),

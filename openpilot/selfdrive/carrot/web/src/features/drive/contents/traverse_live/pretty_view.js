@@ -544,7 +544,11 @@ export class PrettyRenderer {
       const zone = M.bsmZone(vp, view.lanes, i === 0 ? -1 : 1);
       const y0 = zone[0].l[1], y1 = zone[zone.length - 1].l[1];
       const g = ctx.createLinearGradient(0, y0, 0, Math.min(y0 - 1, y1));
-      g.addColorStop(0, M.css(pal.red, 0.5 * a)); g.addColorStop(0.55, M.css(pal.red, 0.3 * a)); g.addColorStop(1, M.css(pal.red, 0));
+      // Steady normally; blink only while signalling a lane change that way.
+      const sig = i === 0 ? view.signals?.left : view.signals?.right;
+      const attempt = (sig?.show ?? 0) > 0.05 && (view.signals?.hazard ?? 0) < 0.5;
+      const pulse = attempt ? 0.65 + 0.35 * Math.sin(2 * Math.PI * 1.5 * Date.now() / 1000) : 1;
+      g.addColorStop(0, M.css(pal.red, 0.5 * a * pulse)); g.addColorStop(0.55, M.css(pal.red, 0.3 * a * pulse)); g.addColorStop(1, M.css(pal.red, 0));
       ctx.globalAlpha = 1; p.ribbonPath(zone); ctx.fillStyle = g; ctx.fill();
       ctx.fillStyle = lane;
     });

@@ -1,4 +1,5 @@
 import colorsys
+import math
 import time
 import numpy as np
 import pyray as rl
@@ -560,8 +561,12 @@ class ModelRenderer(Widget):
     ):
       if active:
         oem, vision = blindspot_sources(car_state, side, source_packet)
-        color = rl.Color(255, 128, 128, 190) if oem and vision else \
-                rl.Color(64, 156, 255, 165) if vision else rl.Color(255, 215, 0, 150)
+        # Occupied blind spot: the neighbouring lane floor glows red, the
+        # same on every driving screen. Source no longer changes the colour.
+        # Steady normally; blink only while signalling a lane change that way.
+        attempt = (car_state.leftBlinker if side == "left" else car_state.rightBlinker) and not (car_state.leftBlinker and car_state.rightBlinker)
+        pulse = 0.65 + 0.35 * math.sin(2.0 * math.pi * 1.5 * time.monotonic()) if attempt else 1.0
+        color = rl.Color(255, 45, 45, round(150 * pulse))
         polygon = project_blindspot_barrier(self._path.raw_points[:max_idx + 1], shift, self._car_space_transform, self._clip_region)
         for quad in blindspot_barrier_quads(polygon):
           draw_polygon(self._rect, quad, color)

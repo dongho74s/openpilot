@@ -1266,3 +1266,16 @@ def test_primary_lead_car_keeps_its_offset_from_the_path() -> None:
   )
   assert lead_box.center.x == pytest.approx(expected_x)
   assert lead_box.center.x == pytest.approx(2.25 + cluster_scene.road_world_x(0.0, cluster_scene.detected_vehicle_scene_forward_m(lead, state), 1.0, 3.6))
+
+
+def test_blindspot_paints_neighbouring_lane_floor_red():
+  scene = build_cluster_scene(_cluster_state(left_blindspot=True))
+  red = [s for s in scene.highlight_lanes if s.color[:3] == cluster_scene.BSD_FLOOR_COLOR[:3]]
+  assert len(red) == 1
+  xs = [p.x for side in (red[0].left, red[0].right) for p in side]
+  assert max(xs) <= 0.1 and min(xs) < -3.0  # left neighbouring lane only
+  assert max(p.y for side in (red[0].left, red[0].right) for p in side) == 25.0  # reaches 25 m ahead
+  assert cluster_scene.bsd_floor_color(0.0)[3] == cluster_scene.bsd_floor_color(1 / 6)[3]  # steady normally
+  assert cluster_scene.bsd_floor_color(0.0, blink=True)[3] < cluster_scene.bsd_floor_color(1 / 6, blink=True)[3]
+  scene = build_cluster_scene(_cluster_state())
+  assert not [s for s in scene.highlight_lanes if s.color[:3] == cluster_scene.BSD_FLOOR_COLOR[:3]]

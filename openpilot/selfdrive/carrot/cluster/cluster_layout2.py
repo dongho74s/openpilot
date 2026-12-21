@@ -241,6 +241,37 @@ def ribbon(points: tuple[ModelPathPoint, ...], start_m: float, end_m: float, hal
   return out
 
 
+BSM_FLOOR_NEAR_M = ROAD_NEAR_M
+BSM_FLOOR_FAR_M = 25.0
+BSM_FLOOR_LANE_WIDTH_M = 3.4
+BSM_FLOOR_DEFAULT_LINE_M = 1.8
+
+
+def bsm_floor_zone(lanes, side: int) -> list[StripSample]:
+  """The neighbouring lane floor on one side (-1 left, +1 right), as the pretty
+  view draws it: between our lane line on that side (nearest ±1.8 m, else
+  ±1.8 m) and one lane width further out, from behind the car to 25 m ahead."""
+  line = None
+  best = float("inf")
+  for points, _style, _opacity in lanes or ():
+    lat = lateral_at(points, 5.0)
+    if lat is None or (lat < 0) != (side < 0):
+      continue
+    off = abs(lat - side * BSM_FLOOR_DEFAULT_LINE_M)
+    if off < best and off < 1.2:
+      best, line = off, points
+  out = []
+  x = BSM_FLOOR_NEAR_M
+  while x <= BSM_FLOOR_FAR_M + 1e-6:
+    inner = lateral_at(line, max(0.0, x)) if line else side * BSM_FLOOR_DEFAULT_LINE_M
+    outer = inner + side * BSM_FLOOR_LANE_WIDTH_M
+    depth = scene_depth(x)
+    a, b = project_depth(inner, depth), project_depth(outer, depth)
+    out.append(StripSample(b, a, x) if side < 0 else StripSample(a, b, x))
+    x += 0.5
+  return out
+
+
 def road_surface(left_edge: tuple[ModelPathPoint, ...], right_edge: tuple[ModelPathPoint, ...],
                  center: tuple[ModelPathPoint, ...]) -> list[StripSample]:
   """Road surface between the model road edges (0.3 m past each), from just behind the car to SCENE_FAR_M.

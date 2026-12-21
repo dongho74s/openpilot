@@ -178,9 +178,9 @@
     },
     "audio_car_watchout.wav": {
       "path": "selfdrive/assets/sounds/audio_car_watchout.wav",
-      "sha256": "74e83b2cd51b2099685cecc6232f6ae38bb651208d1c1435c5c460b18c332beb",
-      "bytes": 146394,
-      "frames": 73158,
+      "sha256": "51b9cecc0ad0025918c939514233a88b49e992fc97b8586bbaba96feac30a255",
+      "bytes": 116858,
+      "frames": 58390,
       "sample_rate": 48000,
       "channels": 1,
       "sample_width": 2
@@ -225,7 +225,7 @@
   "custom_voices": {
     "audio_lane_change.wav": "Custom voice saying '차선변경 합니다' (2026-12-11, user request). Re-recorded in the brighter voice the user picked ('호기심 많은 빗방울'). Not a Wayon tone; the 2026-10-26 non-verbal selection is kept for all other sounds.",
     "audio_stopstop.wav": "Custom voice saying '브레이크 브레이크' (2026-12-11, user request). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 140 (2026-12-11, the user said the first take sounded too slow/drawling). FCW/AEB collision warning; was a Wayon warning_immediate tone.",
-    "audio_car_watchout.wav": "Custom voice saying '옆 차 조심하세요' (2026-12-11, user request). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 130 (2026-12-11, the user said the first take sounded too slow/drawling). Blindspot warning; was a Wayon prompt tone.",
+    "audio_car_watchout.wav": "Custom voice saying '뒤에 차 와요' (2026-12-21, user request; replaces '옆 차 조심하세요'). Aria voice at speed 130. Blindspot warning while attempting a lane change toward the occupied side; was a Wayon prompt tone.",
     "audio_speed_down.wav": "Custom voice saying '앞에 카메라 있어요' (2026-12-11, user request). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 120 (2026-12-11, the user said the first take sounded too slow/drawling). Speed-camera approach warning (new EventName.audioSpeedCamera, one announcement per camera); was a Wayon prompt tone and its AudibleAlert.speedDown was unassigned.",
     "audio_speed_bump.wav": "Custom voice saying '방지턱 조심' (2026-12-11, user request). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 125 (2026-12-11, the user said the first take sounded too slow/drawling). Speed-bump approach warning (new EventName.audioSpeedBump, one announcement per bump, 150 m out); was a Wayon prompt tone and its AudibleAlert.stopping was unassigned.",
     "audio_signal_stop.wav": "Custom voice saying '신호 정지' (2026-12-11, user request; the user corrected the wording from '빨간불 정지'). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 140 (2026-12-11, the user said the first take sounded too slow/drawling). Red-light stop warning (new EventName.audioSignalStop, one announcement per stop); replaces the generic traffic-sign beep for red stops and its AudibleAlert.trafficError was unassigned.",

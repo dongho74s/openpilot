@@ -113,10 +113,12 @@ def project_blindspot_barrier(points: np.ndarray, y_shift: float, transform: np.
   if points.shape[0] == 0:
     return np.empty((0, 2), dtype=np.float32)
 
-  # Project the upper/lower barrier edges together. This preserves the old
-  # point and clipping rules without two Python projection calls per point.
+  # The neighbouring lane floor: from our lane line (y_shift, ±1.7 m) one
+  # lane width further out, lying on the road. Project both floor edges
+  # together, preserving the old point and clipping rules.
+  outer_shift = y_shift + (3.4 if y_shift >= 0 else -3.4)
   offsets = np.array(
-    [[0.0, y_shift, 1.15], [0.0, y_shift, 0.6]],
+    [[0.0, y_shift, 0.02], [0.0, outer_shift, 0.02]],
     dtype=np.float32,
   )
   points_3d = points[None, :, :] + offsets[:, None, :]

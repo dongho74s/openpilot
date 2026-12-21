@@ -549,6 +549,12 @@ class SelfdriveD:
         gaps=line_gaps(md.laneLines, md.laneLineProbs)):
       self.events.add(EventName.lowSpeedLaneDeparture)
 
+    # Manual lane-change attempt: single blinker toward an occupied blind spot (the red floor blinks
+    # on the screens; this raises the '뒤에 차 와요' voice), engaged or not.
+    if CS.vEgo >= 30. / 3.6 and bool(CS.leftBlinker) != bool(CS.rightBlinker) and \
+       ((CS.leftBlinker and CS.leftBlindspot) or (CS.rightBlinker and CS.rightBlindspot)):
+      self.events.add(EventName.laneChangeBlocked)
+
     # Handle lane change
     if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
       direction = self.sm['modelV2'].meta.laneChangeDirection

@@ -201,6 +201,27 @@ LANE_HIGHLIGHT_COLOR = (64, 148, 255)
 LANE_HIGHLIGHT_ALPHA = 220
 LANE_HIGHLIGHT_ROUTE_ALPHA = 170
 BSD_LANE_MARKING_MATCH_TOLERANCE = 0.45
+BSD_FLOOR_COLOR: Color = (255, 45, 45, 95)  # red wash on the neighbouring lane floor
+BSD_FLOOR_NEAR_M = -8.0
+BSD_FLOOR_FAR_M = 25.0
+
+
+def bsd_floor_pulse(now_s: float) -> float:
+  """Blind-spot floor blink: alpha factor pulsing 0.3..1.0 at 1.5 Hz."""
+  return 0.65 + 0.35 * math.sin(2.0 * math.pi * 1.5 * now_s)
+
+
+def bsd_floor_color(now_s: float | None = None, blink: bool = False) -> Color:
+  # Steady red normally; blink only while attempting a lane change that way.
+  pulse = bsd_floor_pulse(time.monotonic() if now_s is None else now_s) if blink else 1.0
+  return (*BSD_FLOOR_COLOR[:3], round(BSD_FLOOR_COLOR[3] * pulse))
+
+
+def bsd_lane_change_attempt(state, side: str) -> bool:
+  if state.lane_change == side and state.lane_change_phase in ("preparing", "changing"):
+    return True
+  signal = state.left_signal if side == "left" else state.right_signal
+  return bool(signal and not state.hazard_signal)
 LANE_DASH_LENGTH_M = 5.2
 LANE_DASH_GAP_M = 4.2
 
@@ -643,6 +664,7 @@ def lane_floor_strip(
     road_steps: int,
     route_mode: bool,
     height_m: float,
+    allow_offset_fallback: bool = False,
 ) -> MeshStrip | None:
     left_marking = marking_near_offset(state.lanes, lane_center_offset - 0.5)
     right_marking = marking_near_offset(state.lanes, lane_center_offset + 0.5)
@@ -663,7 +685,7 @@ def lane_floor_strip(
         if model_strip is not None:
             return model_strip
 
-    if route_mode:
+    if route_mode and not allow_offset_fallback:
         return None
     return strip_between_offsets(
         lane_center_offset - 0.5,
@@ -4082,6 +4104,9 @@ SCENE_STATE_FIELDS = (
     "extra_right_lane_visible",
     "left_blindspot",
     "right_blindspot",
+    "left_signal",
+    "right_signal",
+    "hazard_signal",
     "model_path",
     "route_overlay",
     "detected_vehicles",
@@ -4108,7 +4133,12 @@ SCENE_STATE_FIELDS = (
 
 
 def cluster_scene_state_key(state: ClusterUiState) -> tuple[object, ...]:
-    return tuple(getattr(state, field) for field in SCENE_STATE_FIELDS)
+    # While a blind-spot floor blinks (lane-change attempt), the pulse bucket
+    # keeps the cached scene from freezing the blink.
+    blinking = (state.left_blindspot and bsd_lane_change_attempt(state, "left")) or \
+        (state.right_blindspot and bsd_lane_change_attempt(state, "right"))
+    pulse_bucket = round(bsd_floor_pulse(time.monotonic()) * 10) if blinking else None
+    return (*tuple(getattr(state, field) for field in SCENE_STATE_FIELDS), pulse_bucket)
 
 
 def build_cluster_scene(
@@ -4207,6 +4237,20 @@ def build_cluster_scene(
         )
         if highlight_strip is not None:
             highlight_lanes.append(highlight_strip)
+    # Blind spot: paint the neighbouring lane floor red beside the car, on
+    # every driving layout that draws this scene (modes 0 and 4).
+    for active, side in ((state.left_blindspot, "left"), (state.right_blindspot, "right")):
+        if not active:
+            continue
+        offset = (state.highlight_lane_offset if state.highlight_lane == side
+                  and state.highlight_lane_offset is not None else (-1.0 if side == "left" else 1.0))
+        strip = lane_floor_strip(
+            state, offset, bsd_floor_color(blink=bsd_lane_change_attempt(state, side)), lane_width_m,
+            max(road_start_m, BSD_FLOOR_NEAR_M), min(road_end_m, BSD_FLOOR_FAR_M),
+            road_steps, route_mode, 0.008, allow_offset_fallback=True,
+        )
+        if strip is not None:
+            highlight_lanes.append(strip)
     profile_scene_add(profile_add, "scene.build.highlight_lanes", profile_stage)
 
     profile_stage = profile_scene_start(profile_add)

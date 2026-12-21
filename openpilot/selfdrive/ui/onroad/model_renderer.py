@@ -1051,9 +1051,17 @@ class ModelRenderer(Widget):
     if not (left_blindspot or right_blindspot or left_assist or right_assist):
       return
 
-    oem_color = rl.Color(255, 215, 0, 150)
-    vision_color = rl.Color(64, 156, 255, 165)
-    combined_color = rl.Color(255, 128, 128, 190)
+    # Occupied blind spot: neighbouring lane floor red on every screen.
+    # Steady normally; blink only while attempting a lane change that way.
+    blink = 0.65 + 0.35 * math.sin(2.0 * math.pi * 1.5 * time.monotonic())
+    direction = str(meta.laneChangeDirection).lower()
+    attempting = meta.laneChangeState == LaneChangeState.preLaneChange
+    hazard = car_state.leftBlinker and car_state.rightBlinker
+    left_pulse = blink if (attempting and "left" in direction) or (car_state.leftBlinker and not hazard) else 1.0
+    right_pulse = blink if (attempting and "right" in direction) or (car_state.rightBlinker and not hazard) else 1.0
+    oem_color = vision_color = combined_color = rl.Color(255, 45, 45, 150)
+    left_color = rl.Color(255, 45, 45, round(150 * left_pulse))
+    right_color = rl.Color(255, 45, 45, round(150 * right_pulse))
     assist_color = rl.Color(0, 204, 0, 150)
     source_packet = blindspot_source_packet(sm, time.monotonic_ns())
     self._update_blind_spot_barriers_carrot(
@@ -1064,14 +1072,14 @@ class ModelRenderer(Widget):
 
     if left_blindspot:
       left_oem, left_vision = blindspot_sources(car_state, "left", source_packet)
-      color = combined_color if left_oem and left_vision else vision_color if left_vision else oem_color
+      color = left_color
       self._draw_blind_spot_segments_carrot(self._carrot_lane_barrier_vertices[0], color)
     elif left_assist:
       self._draw_blind_spot_segments_carrot(self._carrot_lane_barrier_vertices[0], assist_color)
 
     if right_blindspot:
       right_oem, right_vision = blindspot_sources(car_state, "right", source_packet)
-      color = combined_color if right_oem and right_vision else vision_color if right_vision else oem_color
+      color = right_color
       self._draw_blind_spot_segments_carrot(self._carrot_lane_barrier_vertices[1], color)
     elif right_assist:
       self._draw_blind_spot_segments_carrot(self._carrot_lane_barrier_vertices[1], assist_color)

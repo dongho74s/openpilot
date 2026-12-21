@@ -317,7 +317,7 @@ export function trafficLightHud(signal, yellowPrepare = false) {
 }
 
 // Blind spot zone (as the 3D view's red patch beside the car): the neighbouring lane from behind us to a little ahead.
-export const BSM_NEAR_M = ROAD_NEAR_M, BSM_FAR_M = 14, BSM_LANE_WIDTH_M = 3.4, BSM_DEFAULT_LINE_M = 1.8;
+export const BSM_NEAR_M = ROAD_NEAR_M, BSM_FAR_M = 25, BSM_LANE_WIDTH_M = 3.4, BSM_DEFAULT_LINE_M = 1.8;
 /** Ribbon samples ({l, r, f}) of the blind spot zone on one side (-1 left, +1 right): between our lane's line on that
  * side (the lane line nearest ±1.8 m; ±1.8 m without one) and one lane width further out. */
 export function bsmZone(vp, lanes, side) {

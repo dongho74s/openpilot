@@ -54,21 +54,33 @@ export function createRoadOverlayAuxRenderer(options = {}) {
       && hasNearbyAssistLead(radarState?.leadRight, speedMps);
     if (!leftBlindspot && !rightBlindspot && !leftAssistWarn && !rightAssistWarn) return;
 
-    const goldFill = "rgba(255, 215, 0, 0.48)";
-    const goldStroke = "rgba(255, 215, 0, 0.84)";
-    const greenFill = "rgba(0, 204, 0, 0.44)";
+    // Steady normally; blink only while attempting a lane change that way.
+    const blink = 0.65 + 0.35 * Math.sin(2 * Math.PI * 1.5 * Date.now() / 1000);
+    const redFor = (side) => {
+      const attempt = (laneChangeState === 1 && laneChangeDirection === (side < 0 ? 1 : 2))
+        || (Boolean(side < 0 ? carState?.leftBlinker : carState?.rightBlinker) && !(carState?.leftBlinker && carState?.rightBlinker));
+      const pulse = attempt ? blink : 1;
+      return [`rgba(255, 45, 45, ${(0.42 * pulse).toFixed(3)})`, `rgba(255, 45, 45, ${(0.85 * pulse).toFixed(3)})`];
+    };
+    const greenFill = "rgba(0, 204, 0, 0.36)";
     const greenStroke = "rgba(0, 204, 0, 0.80)";
-    const drawRibbon = (shift, fill, stroke) => {
-      const ribbon = geometry.buildVerticalRibbon(calibTransform, modelPath, shift, 1.15, 0.60, 40);
-      if (ribbon.length < 8) return;
+    // The neighbouring lane floor beside the car (centre ±3.4 m, one lane
+    // wide), painted red while that blind spot is occupied. Falls back to
+    // the old vertical barrier when no floor ribbon builder is wired.
+    const drawFloor = (side, fill, stroke) => {
+      const built = typeof geometry.buildRibbon === "function"
+        ? geometry.buildRibbon(calibTransform, modelPath, 1.7, 0.02, 40, false, side * 3.4)
+        : geometry.buildVerticalRibbon(calibTransform, modelPath, side * 1.7, 1.15, 0.60, 40);
+      const ribbon = Array.isArray(built) ? built : built?.polygon;
+      if (!ribbon || ribbon.length < 8) return;
       geometry.drawPolygon(ribbon, fill, stroke, 1.2);
     };
 
-    if (leftBlindspot) drawRibbon(-1.7, goldFill, goldStroke);
-    else if (leftAssistWarn) drawRibbon(-1.7, greenFill, greenStroke);
+    if (leftBlindspot) drawFloor(-1, ...redFor(-1));
+    else if (leftAssistWarn) drawFloor(-1, greenFill, greenStroke);
 
-    if (rightBlindspot) drawRibbon(1.7, goldFill, goldStroke);
-    else if (rightAssistWarn) drawRibbon(1.7, greenFill, greenStroke);
+    if (rightBlindspot) drawFloor(1, ...redFor(1));
+    else if (rightAssistWarn) drawFloor(1, greenFill, greenStroke);
   }
 
   function drawProjectedTfMarker(modelPath, longitudinalPlan, calibTransform, videoWidth, videoHeight) {
