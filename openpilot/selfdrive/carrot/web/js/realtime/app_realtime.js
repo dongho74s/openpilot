@@ -862,7 +862,55 @@ async function syncStageToggles() {
   }
 }
 
+// The hotspot toggle is not a param: it flips the live NetworkManager
+// "Hotspot" connection (server/features/hotspot.py), the same one the
+// comma UI and HotspotOnBoot drive. Same two colors as the param toggles.
+async function syncHotspotToggle() {
+  const toggle = document.getElementById("btnHotspotToggle");
+  if (!toggle || toggle.disabled) return;
+  try {
+    const r = await fetch("/api/hotspot", { cache: "no-store" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || typeof j?.enabled !== "boolean") return;
+    toggle.setAttribute("aria-pressed", String(j.enabled));
+    toggle.classList.toggle("is-active", j.enabled);
+  } catch (_) {
+    // best-effort; the toggle keeps its last state
+  }
+}
+
+function bindHotspotToggle() {
+  const toggle = document.getElementById("btnHotspotToggle");
+  if (!toggle || toggle.dataset.bound === "1") return;
+  toggle.dataset.bound = "1";
+  toggle.onclick = async () => {
+    const next = toggle.getAttribute("aria-pressed") !== "true";
+    toggle.disabled = true;
+    try {
+      const r = await fetch("/api/hotspot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: next }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || typeof j?.enabled !== "boolean") throw new Error("hotspot HTTP " + r.status);
+      toggle.setAttribute("aria-pressed", String(j.enabled));
+      toggle.classList.toggle("is-active", j.enabled);
+      if (typeof showAppToast === "function") {
+        showAppToast(j.enabled ? "콤마 핫스팟을 켰어요. 폰 핫스팟 연결은 끊겨요." : "콤마 핫스팟을 껐어요.");
+      }
+    } catch (_) {
+      if (typeof showAppToast === "function") showAppToast("핫스팟 전환에 실패했어요.", { tone: "error" });
+      syncHotspotToggle().catch(() => {});
+    } finally {
+      toggle.disabled = false;
+    }
+  };
+  syncHotspotToggle().catch(() => {});
+}
+
 function bindStageToggles() {
+  bindHotspotToggle();
   for (const t of STAGE_TOGGLES) {
     const toggle = document.getElementById(t.id);
     if (!toggle || toggle.dataset.bound === "1") continue;
@@ -897,6 +945,7 @@ function bindStageToggles() {
 setInterval(() => {
   if (document.hidden || document.body?.dataset?.page !== "carrot") return;
   syncStageToggles().catch(() => {});
+  syncHotspotToggle().catch(() => {});
 }, 5000);
 window.addEventListener("carrot:paramchange", (ev) => {
   if (!STAGE_TOGGLES.some((t) => t.param === ev?.detail?.name)) return;
@@ -938,6 +987,7 @@ window.addEventListener("carrot:pagechange", (ev) => {
   if (ev?.detail?.page !== "carrot") return;
   syncCarrotVisionAvailability().catch(() => {});
   syncStageToggles().catch(() => {});
+  syncHotspotToggle().catch(() => {});
 });
 
 async function syncServerTimeOnConnect() {

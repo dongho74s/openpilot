@@ -8,6 +8,7 @@ from . import (
   cruise_speed_buttons,
   dashcam,
   egpu_model,
+  hotspot,
   internal_model,
   intro,
   mapbox_tokens,
@@ -71,6 +72,7 @@ def register_all(app: web.Application) -> None:
   remote_support.register(app)
   wayon_key.register(app)
   system.register(app)
+  hotspot.register(app)
   terminal.register(app)
   dashcam.register(app)
   egpu_model.register(app)
