@@ -62,7 +62,21 @@ async def bsm(request):
     raise web.HTTPBadRequest(text='invalid JSON') from None
   if not isinstance(body, dict) or type(body.get('left')) is not bool or type(body.get('right')) is not bool:
     raise web.HTTPBadRequest(text='left/right must be booleans') from None
-  write_b1_bsm(body['left'], body['right'])
+  for key in ('left_raw', 'right_raw'):
+    value = body.get(key)
+    if value is not None and not (isinstance(value, list) and len(value) == 2 and
+                                  all(type(b) is int and 0 <= b <= 255 for b in value)):
+      raise web.HTTPBadRequest(text=f'{key} must be [byte, byte] or null') from None
+  for key in ('left_id', 'right_id'):
+    value = body.get(key)
+    if value is not None and not (type(value) is int and 0 <= value <= 0x1FFFFFFF):
+      raise web.HTTPBadRequest(text=f'{key} must be a CAN id or null') from None
+  board_t = body.get('t')
+  if board_t is not None and type(board_t) not in (int, float):
+    raise web.HTTPBadRequest(text='t must be a number') from None
+  write_b1_bsm(body['left'], body['right'], left_raw=body.get('left_raw'),
+               right_raw=body.get('right_raw'), left_id=body.get('left_id'),
+               right_id=body.get('right_id'), board_t=board_t)
   return web.json_response({'ok': True})
 
 

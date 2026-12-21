@@ -68,6 +68,9 @@ def test_bsm_post_rejects_bad_body(b1_wifi):
   async def run():
     async with TestClient(TestServer(_app(b1_wifi))) as client:
       assert (await client.post('/api/b1/bsm', json={'left': 1, 'right': False})).status == 400
+      assert (await client.post('/api/b1/bsm', json={'left': True, 'right': False, 'left_raw': [16]})).status == 400
+      assert (await client.post('/api/b1/bsm', json={'left': True, 'right': False, 'left_raw': [16, 256]})).status == 400
+      assert (await client.post('/api/b1/bsm', json={'left': True, 'right': False, 'left_id': -1})).status == 400
       assert (await client.post('/api/b1/bsm', data='not json')).status == 400
       assert (await client.post('/api/b1/bsm', data='x' * 2000)).status == 413
   asyncio.run(run())
@@ -104,4 +107,27 @@ def test_intent_without_monitor_is_unavailable(b1_wifi):
   async def run():
     async with TestClient(TestServer(_app(b1_wifi))) as client:
       assert (await client.get('/api/b1/intent')).status == 503
+  asyncio.run(run())
+
+
+def test_bsm_post_records_raw_bytes(b1_wifi, monkeypatch, tmp_path):
+  state_path = tmp_path / 'carrot-b1-bsm.json'
+  log_path = tmp_path / 'b1_bsm_raw.jsonl'
+  monkeypatch.setattr(b1_model, 'B1_BSM_PATH', state_path)
+  monkeypatch.setattr(b1_model, 'B1_BSM_RAW_LOG_PATH', log_path)
+
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      response = await client.post('/api/b1/bsm', json={
+        'left': True, 'right': False, 't': 12.5,
+        'left_raw': [16, 42], 'right_raw': [0, 7],
+        'left_id': 0x1072C0B9, 'right_id': 0x1073205B})
+      assert response.status == 200
+      state = json.loads(state_path.read_text())
+      assert state['left_raw'] == [16, 42]
+      assert state['right_raw'] == [0, 7]
+      record = json.loads(log_path.read_text().strip())
+      assert record['left_raw'] == [16, 42]
+      assert record['left_id'] == 0x1072C0B9
+      assert record['board_t'] == 12.5
   asyncio.run(run())

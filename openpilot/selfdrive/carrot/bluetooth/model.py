@@ -67,12 +67,43 @@ def atomic_json(path, value, mode=0o600):
 # 2 s freshness window drops a dead board quickly without flapping.
 B1_BSM_PATH = Path('/dev/shm/carrot-b1-bsm.json')
 B1_BSM_TIMEOUT_S = 2.0
+# Raw 2-byte radar payloads from the B1 (2026-12-21 distance-byte hunt):
+# appended as JSON lines so a drive's byte-1 behaviour can be analysed
+# offline. Rotated by truncation past the cap; never raises into the server.
+B1_BSM_RAW_LOG_PATH = Path('/data/media/b1_bsm_raw.jsonl')
+B1_BSM_RAW_LOG_MAX_BYTES = 5 * 1024 * 1024
 
 
-def write_b1_bsm(left, right, now=None):
+def _valid_raw(value):
+  return (isinstance(value, (list, tuple)) and len(value) == 2 and
+          all(type(b) is int and 0 <= b <= 255 for b in value))
+
+
+def write_b1_bsm(left, right, now=None, left_raw=None, right_raw=None,
+                 left_id=None, right_id=None, board_t=None):
   """Record a blind-spot reading. `now` is monotonic seconds (test hook)."""
-  atomic_json(B1_BSM_PATH, {'left': bool(left), 'right': bool(right),
-                            'time': time.monotonic() if now is None else now})
+  stamp = time.monotonic() if now is None else now
+  state = {'left': bool(left), 'right': bool(right), 'time': stamp}
+  if _valid_raw(left_raw):
+    state['left_raw'] = [int(left_raw[0]), int(left_raw[1])]
+  if _valid_raw(right_raw):
+    state['right_raw'] = [int(right_raw[0]), int(right_raw[1])]
+  atomic_json(B1_BSM_PATH, state)
+  if 'left_raw' in state or 'right_raw' in state:
+    record = {'wall_time': time.time(), 'mono_time': stamp,
+              'left': state['left'], 'right': state['right'],
+              'left_raw': state.get('left_raw'), 'right_raw': state.get('right_raw'),
+              'left_id': left_id if type(left_id) is int else None,
+              'right_id': right_id if type(right_id) is int else None,
+              'board_t': board_t if type(board_t) in (int, float) else None}
+    try:
+      B1_BSM_RAW_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+      if B1_BSM_RAW_LOG_PATH.exists() and B1_BSM_RAW_LOG_PATH.stat().st_size > B1_BSM_RAW_LOG_MAX_BYTES:
+        B1_BSM_RAW_LOG_PATH.write_text('', encoding='utf-8')
+      with B1_BSM_RAW_LOG_PATH.open('a', encoding='utf-8') as f:
+        f.write(json.dumps(record) + '\n')
+    except OSError:
+      pass
 
 
 def read_b1_bsm(now=None):
