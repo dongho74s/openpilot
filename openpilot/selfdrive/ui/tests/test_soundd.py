@@ -100,50 +100,48 @@ class TestSoundd:
     soundd.current_sound_frame = 0
     soundd.loaded_sounds = {AudibleAlert.promptDistracted: np.ones(4, dtype=np.float32)}
     soundd.current_volume = 0.1
-    soundd.carrot_count_down = 100
     soundd.update_alert(AudibleAlert.promptDistracted, 'driverDistracted2/permanent')
     soundd.update_alert(AudibleAlert.none)
     # Still finish the existing sound using its original DM floor.
     np.testing.assert_allclose(soundd.get_sound_data(4), .7)
-    # The same wav arriving as a different event still drops the DM gain;
-    # only the countdown-derived promptDistracted (leftSec 11) plays.
+    # The same wav arriving as a different event still drops the DM gain.
     soundd.update_alert(AudibleAlert.promptDistracted, '')
     assert soundd.current_alert_type == ''
     np.testing.assert_allclose(soundd.get_sound_data(4), .1)
 
-  def test_countdown_reacts_to_carrot_man_update_without_selfdrive_update(self):
+  @pytest.mark.parametrize('left_sec', [11, 10, 5, 1, 0])
+  def test_countdown_leftsec_is_silent(self, left_sec):
+    # Camera/speed-bump countdown beeps removed 2026-12-21 (user request):
+    # carrotMan.leftSec changes never produce a sound.
     soundd = Soundd.__new__(Soundd)
-    soundd.carrot_count_down = 100
     soundd.current_alert = AudibleAlert.none
+    soundd.current_alert_type = ''
     soundd.current_sound_frame = 0
-    soundd.loaded_sounds = {AudibleAlert.audio10: [0] * 10}
+    soundd.loaded_sounds = {
+      AudibleAlert.promptDistracted: np.ones(4, dtype=np.float32),
+      AudibleAlert.audio10: np.ones(4, dtype=np.float32),
+      AudibleAlert.audio5: np.ones(4, dtype=np.float32),
+      AudibleAlert.audio1: np.ones(4, dtype=np.float32),
+      AudibleAlert.longDisengaged: np.ones(4, dtype=np.float32),
+    }
 
-    soundd.get_audible_alert(_SoundSubMaster(10))
+    soundd.get_audible_alert(_SoundSubMaster(left_sec, selfdrive_updated=True))
 
-    assert soundd.carrot_count_down == 10
-    # Countdown beeps are back (2026-12-16, user request).
-    assert soundd.current_alert == AudibleAlert.audio10
-    assert soundd.current_alert_type == "carrotCountdown"
-
-  def test_countdown_reset_allows_same_number_for_next_camera(self):
-    soundd = Soundd.__new__(Soundd)
-    soundd.carrot_count_down = 5
-    soundd.current_alert = AudibleAlert.audio5
-    soundd.current_sound_frame = 10
-    soundd.loaded_sounds = {AudibleAlert.audio5: [0] * 10}
-
-    soundd.get_audible_alert(_SoundSubMaster(100))
-    assert soundd.carrot_count_down == 100
     assert soundd.current_alert == AudibleAlert.none
 
-    soundd.get_audible_alert(_SoundSubMaster(5))
-    assert soundd.carrot_count_down == 5
-    assert soundd.current_alert == AudibleAlert.audio5
-    assert soundd.current_sound_frame == 0
-
-  def test_countdown_endpoints_play_but_dm_prompt_stays_silent(self):
+  def test_countdown_sequence_stays_silent_across_cameras(self):
     soundd = Soundd.__new__(Soundd)
-    soundd.carrot_count_down = 100
+    soundd.current_alert = AudibleAlert.none
+    soundd.current_alert_type = ''
+    soundd.current_sound_frame = 0
+    soundd.loaded_sounds = {AudibleAlert.audio5: np.ones(4, dtype=np.float32)}
+
+    for left_sec in (11, 10, 5, 0, 100, 5):
+      soundd.get_audible_alert(_SoundSubMaster(left_sec, selfdrive_updated=True))
+      assert soundd.current_alert == AudibleAlert.none
+
+  def test_countdown_endpoints_and_dm_prompt_stay_silent(self):
+    soundd = Soundd.__new__(Soundd)
     soundd.current_alert = AudibleAlert.none
     soundd.current_alert_type = ''
     soundd.current_sound_frame = 0
@@ -154,29 +152,24 @@ class TestSoundd:
       AudibleAlert.longDisengaged: np.ones(4, dtype=np.float32),
     }
 
-    # leftSec 11 and 0 are part of the countdown sequence.
-    soundd.get_audible_alert(_SoundSubMaster(11))
-    assert soundd.current_alert == AudibleAlert.promptDistracted
-    # Countdown beeps get the voice gain floor, not the ambient gain.
-    np.testing.assert_allclose(soundd.get_sound_data(4), .7)
-    soundd.current_sound_frame = 4
-    soundd.get_audible_alert(_SoundSubMaster(0))
-    assert soundd.current_alert == AudibleAlert.longDisengaged
+    # leftSec 11 and 0 used to be the countdown endpoints; both silent now.
+    soundd.get_audible_alert(_SoundSubMaster(11, selfdrive_updated=True))
+    assert soundd.current_alert == AudibleAlert.none
+    soundd.get_audible_alert(_SoundSubMaster(0, selfdrive_updated=True))
+    assert soundd.current_alert == AudibleAlert.none
 
-    # The same promptDistracted wav from a DM event stays silent
-    # (voice-only mode); only the countdown-derived one plays.
-    soundd.current_sound_frame = 4
+    # The promptDistracted wav from a DM event also stays silent
+    # (voice-only mode).
     soundd.get_audible_alert(_SoundSubMaster(
       100, selfdrive_updated=True,
       alert=AudibleAlert.promptDistracted, alert_type='driverDistracted2/permanent'))
     assert soundd.current_alert == AudibleAlert.none
 
-  def test_countdown_beep_does_not_cut_voice(self):
+  def test_countdown_change_does_not_cut_voice(self):
     soundd = Soundd.__new__(Soundd)
-    soundd.carrot_count_down = 100
     soundd.current_alert = AudibleAlert.laneChange
     soundd.current_alert_type = 'audioLaneChange/warning'
-    soundd.current_sound_frame = 0
+    soundd.current_sound_frame = 1000
     soundd.current_volume = 0.1
     soundd.soundVolumeAdjust = 1.0
     soundd.loaded_sounds = {
@@ -184,36 +177,25 @@ class TestSoundd:
       AudibleAlert.audio5: np.ones(4, dtype=np.float32),
       AudibleAlert.audio4: np.ones(4, dtype=np.float32),
     }
-    # A leftSec change while the voice wav is still playing is
-    # discarded (not deferred): the voice keeps the channel and the
-    # tracker advances so the same number never plays late.
-    soundd.current_sound_frame = 1000
-    soundd.get_audible_alert(_SoundSubMaster(5))
-    assert soundd.carrot_count_down == 5
+    # A leftSec change while the voice wav is playing does nothing.
+    soundd.get_audible_alert(_SoundSubMaster(5, selfdrive_updated=True))
     assert soundd.current_alert == AudibleAlert.laneChange
     assert soundd.current_sound_frame == 1000
-    # Once the voice has finished, the next countdown number plays.
+    # And after the voice finishes, the next number is still silent
+    # (the finished voice just clears to none).
     soundd.current_sound_frame = 48000
-    soundd.get_audible_alert(_SoundSubMaster(4))
-    assert soundd.current_alert == AudibleAlert.audio4
-    assert soundd.current_alert_type == "carrotCountdown"
+    soundd.get_audible_alert(_SoundSubMaster(4, selfdrive_updated=True))
+    assert soundd.current_alert == AudibleAlert.none
 
-  def test_voice_alert_still_interrupts_countdown_and_voice(self):
+  def test_voice_alert_still_interrupts_voice(self):
     soundd = Soundd.__new__(Soundd)
-    soundd.carrot_count_down = 5
-    soundd.current_alert = AudibleAlert.audio5
-    soundd.current_alert_type = "carrotCountdown"
+    soundd.current_alert = AudibleAlert.laneChange
+    soundd.current_alert_type = 'audioLaneChange/warning'
     soundd.current_sound_frame = 0
     soundd.loaded_sounds = {
-      AudibleAlert.audio5: np.ones(4, dtype=np.float32),
       AudibleAlert.laneChange: np.ones(4, dtype=np.float32),
       AudibleAlert.stopStop: np.ones(4, dtype=np.float32),
     }
-    # Voice arriving over a countdown beep switches immediately.
-    soundd.get_audible_alert(_SoundSubMaster(
-      5, selfdrive_updated=True,
-      alert=AudibleAlert.laneChange, alert_type='audioLaneChange/warning'))
-    assert soundd.current_alert == AudibleAlert.laneChange
     # A new voice/safety alert still interrupts a playing voice.
     soundd.get_audible_alert(_SoundSubMaster(
       5, selfdrive_updated=True,
@@ -222,12 +204,11 @@ class TestSoundd:
 
   def test_speed_bump_voice_passes_voice_only_filter(self):
     # "방지턱 조심" (AudibleAlert.stopping) stays a spoken alert, so the
-    # voice-only filter lets it through alongside the countdown beeps.
+    # voice-only filter lets it through.
     assert AudibleAlert.stopping in VOICE_ALERTS
     assert sound_list[AudibleAlert.stopping][0] == "audio_speed_bump.wav"
 
     soundd = Soundd.__new__(Soundd)
-    soundd.carrot_count_down = 100
     soundd.current_alert = AudibleAlert.none
     soundd.current_alert_type = ''
     soundd.current_sound_frame = 0

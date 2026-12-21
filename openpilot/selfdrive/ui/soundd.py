@@ -44,11 +44,8 @@ ButtonType = car.CarState.ButtonEvent.Type
 # Voice-only mode (2026-12-12, user request): every beep/chime is silent and
 # only spoken guidance plays. Visual alerts on the screen are unchanged.
 # yellowSignal ("노란불, 감속합니다") is also silent at the user's request.
-# Exception (2026-12-16, user request): the camera/speed-bump countdown
-# beeps are back (turn countdown beeps were removed the same day; carrot_serv
-# no longer feeds turns into leftSec). They are let through only when derived from carrotMan.leftSec in
-# update_carrot_alert, so the same wavs arriving as other events (e.g. the
-# DM promptDistracted stage) stay silent.
+# The camera/speed-bump countdown beeps (carrotMan.leftSec) were removed
+# 2026-12-21 at the user's request; the on-screen countdown is unchanged.
 VOICE_ALERTS = frozenset({
   AudibleAlert.laneChange,
   AudibleAlert.stopStop,
@@ -59,7 +56,6 @@ VOICE_ALERTS = frozenset({
   AudibleAlert.radarCutin,
   AudibleAlert.leadDeparted,
 })
-COUNTDOWN_ALERT_TYPE = "carrotCountdown"
 
 
 sound_list: dict[int, tuple[str, int | None, float]] = {
@@ -206,7 +202,6 @@ class Soundd:
   def __init__(self):
     self.params = Params()
     self.soundVolumeAdjust = 1.0
-    self.carrot_count_down = 0
 
     self.lang = read_sound_language_setting(self.params)
     self.next_language_check_time = 0.0
@@ -298,9 +293,7 @@ class Soundd:
           loops += 1
 
     gain = dm_warning_volume(alert, alert_type, volume)
-    if alert in VOICE_ALERTS or alert_type == COUNTDOWN_ALERT_TYPE:
-      # Countdown beeps get the same floor as the voice alerts; at the
-      # ambient gain alone they were buried under road noise.
+    if alert in VOICE_ALERTS:
       gain = min(MAX_VOLUME, max(gain, VOICE_VOLUME_FLOOR * self.soundVolumeAdjust))
     return ret * gain
 
@@ -332,46 +325,13 @@ class Soundd:
       # The same WAV may now belong to a different event; do not retain DM gain.
       self.current_alert_type = alert_type
 
-  def update_carrot_alert(self, sm, new_alert):
-    """Returns (alert, from_countdown). The countdown sequence is the
-    camera/speed-bump approach beeps: 11 = promptDistracted, 10..1 = audioN,
-    0 = longDisengaged, one beep per leftSec change."""
-    if new_alert == AudibleAlert.none:
-      count_down = sm['carrotMan'].leftSec
-      if self.carrot_count_down != count_down:
-        self.carrot_count_down = count_down
-        # Voice protection (2026-12-16): a countdown beep must not cut
-        # a spoken alert mid-sentence. The voice event itself is only
-        # held ~0.2 s while the wav runs ~1.5 s, so a leftSec change in
-        # that window used to switch the channel to the beep and the
-        # voice never resumed. The beep is discarded, not deferred:
-        # carrot_count_down already advanced above, so the next number
-        # plays on schedule once the voice has finished. A new voice
-        # or safety alert still interrupts immediately (it arrives as
-        # new_alert != none and never reaches this branch).
-        if self.current_alert in VOICE_ALERTS and \
-           self.current_alert in self.loaded_sounds and \
-           self.current_sound_frame < len(self.loaded_sounds[self.current_alert]):
-          return AudibleAlert.none, False
-        if count_down == 0:
-          return AudibleAlert.longDisengaged, True
-        elif 0 < count_down <= 10:
-          return getattr(AudibleAlert, f'audio{count_down}'), True
-        elif count_down == 11:
-          return AudibleAlert.promptDistracted, True
-
-    return new_alert, False
-
   def get_audible_alert(self, sm):
-    if sm.updated['selfdriveState'] or sm.updated['carrotMan']:
+    if sm.updated['selfdriveState']:
       new_alert = sm['selfdriveState'].alertSound.raw
       alert_type = sm['selfdriveState'].alertType if new_alert != AudibleAlert.none else ""
-      new_alert, from_countdown = self.update_carrot_alert(sm, new_alert)
-      if from_countdown:
-        alert_type = COUNTDOWN_ALERT_TYPE
-      elif new_alert not in VOICE_ALERTS:
+      if new_alert not in VOICE_ALERTS:
         # Voice-only mode: beeps/chimes (engage, prompt, warnings, ...)
-        # are silent; only spoken guidance and the countdown beeps play.
+        # are silent; only spoken guidance plays.
         new_alert = AudibleAlert.none
       self.update_alert(new_alert, alert_type)
     elif check_selfdrive_timeout_alert(sm):
@@ -404,7 +364,7 @@ class Soundd:
     # sounddevice must be imported after forking processes
     import sounddevice as sd
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'carrotMan', 'carState'])
+    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'carState'])
     cruise_main_toggle = CruiseMainOpenpilotToggle(ButtonType.mainCruise)
 
     with self.get_stream(sd) as stream:
