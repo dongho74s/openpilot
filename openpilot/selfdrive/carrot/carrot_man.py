@@ -1456,12 +1456,14 @@ class CarrotMan:
 
   def carrot_curve_speed_params(self):
     self.autoCurveSpeedFactor = self.params.get_int("AutoCurveSpeedFactor")*0.01
+    self.autoCurveDecelLeadTime = self.params.get_int("AutoCurveDecelLeadTime")*0.1
+    self.autoCurveExitAccelFactor = self.params.get_int("AutoCurveExitAccelFactor")*0.01
 
   def carrot_curve_speed(self, sm):
     self.carrot_curve_speed_params()
     self.vturn_display_target = 0.0
     if not all(sm.alive[name] and sm.valid[name] for name in ('carState', 'modelV2')):
-      return self.vision_curve_speed.update(None, time.monotonic())
+      return self.vision_curve_speed.update(None, time.monotonic(), exit_factor=self.autoCurveExitAccelFactor)
     return self.vturn_speed(sm['carState'], sm)
 
   def carrot_route_preview_speed(self, sm):
@@ -1503,8 +1505,8 @@ class CarrotMan:
   def vturn_speed(self, CS, sm):
     result = curve_speed(sm['modelV2'], CS.vEgo, self.autoCurveSpeedFactor,
                          self.carrot_serv.autoCurveSpeedLowerLimit,
-                         speed_ratio=CS.vCluRatio, a_ego=CS.aEgo)
-    speed = self.vision_curve_speed.update(result, time.monotonic(), model_time=sm.logMonoTime['modelV2'])
+                         speed_ratio=CS.vCluRatio, a_ego=CS.aEgo, response_time=self.autoCurveDecelLeadTime)
+    speed = self.vision_curve_speed.update(result, time.monotonic(), model_time=sm.logMonoTime['modelV2'], exit_factor=self.autoCurveExitAccelFactor)
     # A held/releasing cap must not borrow the endpoint of different geometry.
     self.vturn_display_target = result.curve_kph if result is not None and abs(abs(speed) - result.approach_kph) < 1e-3 else 0.0
     return speed

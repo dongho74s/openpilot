@@ -35,7 +35,7 @@ class CurveSpeed:
   direction: float = 1.0
 
 
-def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ratio=1.0, a_ego=0.0):
+def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ratio=1.0, a_ego=0.0, response_time=RESPONSE_TIME):
   """Find the tightest distance-adjusted speed constraint on a valid model path.
 
   A three-node median rejects isolated yaw spikes before taking any minimum.
@@ -43,7 +43,7 @@ def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ra
   relevant to the vehicle, even when the model predicts a different speed.
   Invalid/slow nodes break the neighbourhood instead of bridging missing data.
   """
-  if not all(math.isfinite(value) for value in (v_ego, sensitivity, lower_limit_kph, speed_ratio, a_ego)):
+  if not all(math.isfinite(value) for value in (v_ego, sensitivity, lower_limit_kph, speed_ratio, a_ego, response_time)):
     return None
   if sensitivity <= 0.0 or v_ego < 0.0:
     return None
@@ -67,7 +67,8 @@ def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ra
   curvature = np.divide(yaw_rate, velocity, out=np.zeros_like(yaw_rate), where=valid)
   # Include time to unwind acceleration and build gentle braking, as well as
   # controller/actuator response. The downstream planner still enforces jerk.
-  response_time = RESPONSE_TIME + (max(0.0, a_ego) + APPROACH_DECEL) / (2.0 * APPROACH_JERK)
+  # A longer lead time starts the same curve-speed envelope earlier; it does not change the curve speed itself.
+  response_time = float(np.clip(response_time, 0.0, 3.0)) + (max(0.0, a_ego) + APPROACH_DECEL) / (2.0 * APPROACH_JERK)
   response_distance = v_ego * response_time
   floor_ms = max(5.0, lower_limit_kph) * ratio / 3.6
   lateral_budget = TARGET_LAT_ACCEL / float(np.clip(sensitivity, 0.5, 3.0))
@@ -105,9 +106,13 @@ class VisionCurveSpeed:
     self.geometry = deque()
     self.last_model_time = None
 
-  def update(self, result, now, *, model_time=None):
-    if not math.isfinite(now):
+  def update(self, result, now, *, model_time=None, exit_factor=1.0):
+    if not math.isfinite(now) or not math.isfinite(exit_factor):
       return self.speed * self.direction
+    # Higher exit factor confirms a straightening path sooner and releases the ceiling faster.
+    exit_factor = float(np.clip(exit_factor, 0.5, 3.0))
+    geometry_window = GEOMETRY_RELEASE_WINDOW
+    geometry_span = GEOMETRY_MIN_SPAN / exit_factor
     dt = 0.0 if self.last_time is None else max(0.0, min(now - self.last_time, 0.2))
     self.last_time = now
     if result is not None and not math.isfinite(result.approach_kph):
@@ -126,17 +131,22 @@ class VisionCurveSpeed:
       if self.geometry and (now < self.geometry[-1][0] or now - self.geometry[-1][0] > GEOMETRY_MIN_SPAN):
         self.geometry.clear()
       self.geometry.append((now, result.approach_kph))
-      while self.geometry and now - self.geometry[0][0] > GEOMETRY_RELEASE_WINDOW + 1e-9:
+      while self.geometry and now - self.geometry[0][0] > geometry_window + 1e-9:
         self.geometry.popleft()
       target = result.approach_kph
-      confirmed = len(self.geometry) >= 3 and now - self.geometry[0][0] >= GEOMETRY_MIN_SPAN - 1e-9
+      confirmed = len(self.geometry) >= 3 and now - self.geometry[0][0] >= geometry_span - 1e-9
       if target <= self.speed:
         self.speed = target
         self.direction = result.direction
       elif confirmed:
         # Release the ceiling, not a commanded acceleration. The longitudinal
         # planner continues to enforce acceleration/jerk and other speed limits.
-        self.speed = min(value for _, value in self.geometry)
+        if exit_factor > 1.0:
+          recent = [value for stamp, value in self.geometry if now - stamp <= geometry_span + 0.051]
+          if len(recent) >= 3:
+            self.speed = max(self.speed, min(recent))
+        else:
+          self.speed = min(value for _, value in self.geometry)
       self.release_since = None
     else:
       # Missing/invalid geometry is not evidence that the road has straightened.
@@ -144,5 +154,5 @@ class VisionCurveSpeed:
       if self.release_since is None:
         self.release_since = now
       if now - self.release_since >= RELEASE_HOLD:
-        self.speed = min(NO_LIMIT_KPH, self.speed + RELEASE_RATE_KPH * dt)
+        self.speed = min(NO_LIMIT_KPH, self.speed + RELEASE_RATE_KPH * exit_factor * dt)
     return self.speed * self.direction

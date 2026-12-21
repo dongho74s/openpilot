@@ -486,7 +486,9 @@
                 "AutoCurveSpeedFactor",
                 "AutoCurveSpeedLowerLimit",
                 "TurnSpeedControlMode",
-                "MapTurnSpeedFactor"
+                "MapTurnSpeedFactor",
+                "AutoCurveDecelLeadTime",
+                "AutoCurveExitAccelFactor"
               ]
             },
             {
@@ -3105,6 +3107,39 @@
       "max": 300,
       "default": 100,
       "unit": 5,
+      "display_unit": "percent"
+    },
+    {
+      "group": "감속제어",
+      "name": "AutoCurveDecelLeadTime",
+      "title": "커브 감속 시작 앞당김(10)x0.1초",
+      "descr": "커브 속도는 그대로 두고 감속 시작만 앞당깁니다. 10=1.0초가 기본입니다. 올리면 더 일찍 부드럽게 줄이고, 내리면 더 늦게 줄입니다. 커브속도 조절비율 50의 빠른 코너 속도는 바뀌지 않습니다.",
+      "egroup": "DECEL",
+      "etitle": "Curve Decel Lead Time(10)x0.1s",
+      "edescr": "Starts slowing earlier without changing the curve speed itself. 10 = 1.0 s is the default. Higher starts earlier and more gently; lower starts later. The fast curve speed from CurveSpeedFactor 50 is unchanged.",
+      "cgroup": "减速控制",
+      "ctitle": "弯道减速提前量(10)x0.1秒",
+      "cdescr": "不改变弯道速度，只提前开始减速。10=1.0秒为默认。越高越早、越平缓地减速；越低越晚。弯道速度调节比例50的较快弯道速度不变。",
+      "min": 0,
+      "max": 30,
+      "default": 10,
+      "unit": 1
+    },
+    {
+      "group": "감속제어",
+      "name": "AutoCurveExitAccelFactor",
+      "title": "커브 탈출 가속 반응(100%)",
+      "descr": "코너를 빠져나갈 때 제한속도를 푸는 반응입니다. 100이 기본입니다. 올리면 앞길이 펴지는 것을 더 빨리 확인해 가속을 일찍 시작하고, 내리면 더 늦게 풉니다. 너무 올리면 코너 안에서 일찍 가속할 수 있으니 조금씩 올려 시험하세요.",
+      "egroup": "DECEL",
+      "etitle": "Curve Exit Accel Response(100%)",
+      "edescr": "How quickly the curve speed limit is released when exiting a corner. 100 is the default. Higher confirms the road straightening sooner and starts accelerating earlier; lower releases later. Too high can accelerate while still in the corner, so raise it in small steps.",
+      "cgroup": "减速控制",
+      "ctitle": "弯道脱离加速反应(100%)",
+      "cdescr": "出弯时解除弯道限速的反应。100为默认。越高越快确认道路变直、越早开始加速；越低解除越晚。过高可能在弯道内提前加速，请小步提高测试。",
+      "min": 50,
+      "max": 300,
+      "default": 100,
+      "unit": 10,
       "display_unit": "percent"
     },
     {

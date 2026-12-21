@@ -177,3 +177,24 @@ def test_model_loss_resets_exit_confirmation():
     state.update(CurveSpeed(100.), t)
   assert state.update(None, .2) == 30.
   assert state.update(CurveSpeed(100.), .25) == 30.
+
+
+def test_longer_decel_lead_time_starts_earlier_without_changing_curve_speed():
+  path = model(20., .025, 80.)
+  normal = curve_speed(path, 60 / 3.6, .5, response_time=1.0)
+  earlier = curve_speed(path, 60 / 3.6, .5, response_time=2.0)
+  assert earlier.approach_kph < normal.approach_kph
+  assert earlier.curve_kph == normal.curve_kph
+
+
+def test_higher_exit_factor_releases_ceiling_sooner():
+  normal = VisionCurveSpeed()
+  fast = VisionCurveSpeed()
+  for state in (normal, fast):
+    state.update(CurveSpeed(30.), 0., model_time=1)
+  assert normal.update(CurveSpeed(80.), .05, model_time=2, exit_factor=1.) == 30.
+  assert fast.update(CurveSpeed(80.), .05, model_time=2, exit_factor=3.) == 30.
+  assert normal.update(CurveSpeed(80.), .10, model_time=3, exit_factor=1.) == 30.
+  assert fast.update(CurveSpeed(80.), .10, model_time=3, exit_factor=3.) == 30.
+  assert normal.update(CurveSpeed(80.), .15, model_time=4, exit_factor=1.) == 30.
+  assert fast.update(CurveSpeed(80.), .15, model_time=4, exit_factor=3.) == 80.
