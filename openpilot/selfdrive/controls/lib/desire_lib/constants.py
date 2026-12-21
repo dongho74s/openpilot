@@ -78,6 +78,17 @@ ATC_CURVE_WINDOW_N = 10
 ATC_MIN_LEAD_DIST_M = 10.0
 ATC_MIN_LEAD_TTC_S = 3.0
 
+# Relaxed ATC start (2026-12-21): the legacy auto start also required a
+# last-lane arming plus a lane-appeared/trigger edge, and left ATC never
+# auto-started at all, so a steady clear adjacent lane could wait in
+# preLaneChange for ~10 s or until the guidance ended. If the target side
+# stays fully clear (lane_change_available, which already includes the
+# side-object and BSD holds) with the safety interlocks above passing for
+# this long, the ATC change may start without that arming/edge. All safety
+# conditions (side object, BSD, curve, lead, minimum speed, solid/stock
+# line gates, retry gate) still apply unchanged.
+ATC_CLEAR_CONFIRM_S = 1.0
+
 # Event queue (desireLog): keep the last 5 events, expire after 5 s.
 ATC_EVT_KEEP = 5
 ATC_EVT_TTL_S = 5.0

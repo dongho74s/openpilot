@@ -20,7 +20,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.constants import (
   ATC_ABANDON_S, ATC_ABANDON_RELEASE_S,
   ATC_ARRIVAL_SETTLE_S,
   ATC_MAX_CURVE_LAT_ACCEL, ATC_CURVE_WINDOW_N,
-  ATC_MIN_LEAD_DIST_M, ATC_MIN_LEAD_TTC_S,
+  ATC_MIN_LEAD_DIST_M, ATC_MIN_LEAD_TTC_S, ATC_CLEAR_CONFIRM_S,
   ATC_EVT_KEEP, ATC_EVT_TTL_S,
   BLINKER_NONE, BLINKER_LEFT, BLINKER_RIGHT,
   DESIRES, TURN_DESIRES
@@ -192,6 +192,8 @@ class DesireHelper:
     self._atc_pre_active = False  # waiting in preLaneChange under an ATC-only request
     self._atc_pre_entry_rem = -1.0  # remaining time at preLaneChange entry
     self._atc_pre_wait_s = 0.0  # time spent waiting (preLaneChange + settle)
+    self._atc_clear_side = ""  # side name the clear-confirm timer below belongs to
+    self._atc_clear_timer = 0.0  # continuous fully-clear time under an ATC-only request
 
     # auto overtake (left-lane overtake when the lead is much slower than the
     # cruise set speed). States: "off" -> "announcing" (left blinker on, the
@@ -1275,6 +1277,8 @@ class DesireHelper:
     self._atc_pre_active = False
     self._atc_pre_entry_rem = -1.0
     self._atc_pre_wait_s = 0.0
+    self._atc_clear_side = ""
+    self._atc_clear_timer = 0.0
 
   def _desire_log_event(self, msg):
     """Append one event to the recent-events queue (max 5, 5 s expiry).
@@ -1606,6 +1610,25 @@ class DesireHelper:
     # (atc_lane_change_only False) are unaffected — the safety gate is
     # ATC-only.
     atc_auto_allowed = (not atc_lane_change_only) or (self.atc_lane_change_allowed and atc_safety_ok)
+    # Relaxed start: a target side that stays fully clear (geometry +
+    # no side object + no BSD hold, all inside lane_change_available)
+    # with safety passing for ATC_CLEAR_CONFIRM_S may start without the
+    # legacy last-lane arming / lane-appeared edge (and left ATC is no
+    # longer manual-only on this path). Any break resets the timer, so a
+    # flickering detection never accumulates. The FSM start_gate, solid/
+    # stock line gates, delay, minimum speed and retry gate still apply.
+    atc_clear_confirmed = False
+    if (atc_lane_change_only and side is not None and atc_auto_allowed and
+        not below_lane_change_speed and side.lane_change_available and
+        not side.side_object_detected and side.bsd_hold_counter == 0):
+      if self._atc_clear_side != side.name:
+        self._atc_clear_side = side.name
+        self._atc_clear_timer = 0.0
+      self._atc_clear_timer += DT_MDL
+      atc_clear_confirmed = self._atc_clear_timer >= ATC_CLEAR_CONFIRM_S
+    else:
+      self._atc_clear_side = ""
+      self._atc_clear_timer = 0.0
     # Do not treat a blocked->available retry as permission to cross solid/unknown lines.
     # Geometry-based ATC at the last lane still works when the lane/road edge opens up.
     atc_lane_change_retry_line_blocked = (
@@ -1876,7 +1899,7 @@ class DesireHelper:
                   # must not start one through edge_detect or
                   # block_released_auto either. Driver torque override
                   # above is never gated.
-                  if torque_applied or ((not atc_lane_change_manual_only) and atc_auto_allowed and (
+                  if torque_applied or atc_clear_confirmed or ((not atc_lane_change_manual_only) and atc_auto_allowed and (
                     auto_lane_change_trigger or side.lane_line_info_edge_detect or block_released_auto
                   )):
                     # 여기서는 시작 직전 안전성 체크
