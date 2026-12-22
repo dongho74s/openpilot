@@ -1,0 +1,74 @@
+/* Tools > Vehicle state: live read-only GM readings, grouped like Tools > Info. */
+.tools-vehicle-state {
+  display: grid;
+  gap: var(--sp-lg);
+  min-width: 0;
+}
+
+.tools-vehicle-state__status {
+  margin: 0;
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-sm);
+  font-weight: 700;
+}
+
+.tools-vehicle-state__status[data-vehicle-state-status="live"] {
+  color: var(--md-primary);
+}
+
+.tools-vehicle-state__section {
+  display: grid;
+  gap: var(--sp-xs);
+  min-width: 0;
+}
+
+.tools-vehicle-state__sectionTitle {
+  margin: 0;
+  padding-inline: var(--sp-xs);
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-sm);
+  font-weight: 850;
+}
+
+.tools-vehicle-state__list {
+  display: grid;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--md-outline-var) 46%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--md-surface-cont) 86%, transparent);
+}
+
+.tools-vehicle-state__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-md);
+  min-height: 48px;
+  padding: var(--sp-sm) var(--sp-md);
+}
+
+.tools-vehicle-state__row + .tools-vehicle-state__row {
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-var) 32%, transparent);
+}
+
+.tools-vehicle-state__label {
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-sm);
+  font-weight: 700;
+}
+
+.tools-vehicle-state__value {
+  color: var(--md-on-surface);
+  font-size: var(--fs-label-md, var(--fs-label-sm));
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.tools-vehicle-state__unread {
+  margin: 0;
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-sm);
+  font-weight: 600;
+  line-height: 1.4;
+}

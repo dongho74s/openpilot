@@ -7,6 +7,7 @@ import {
   buildToolsDeviceInfoDialog,
   legacyToolsDeviceInfo,
 } from "./device_info.js";
+import { buildVehicleStateHtml, createVehicleStateController, VehicleStateStore } from "./vehicle_state.js";
 
 // Tools page — meta info, output console, action runners, initToolsPage which
 // binds all the tool buttons. (Branch picker modal + branch utilities live in
@@ -690,6 +691,7 @@ function syncToolsShortcutDetails() {
   set("toolsLanguageSub", languageNames[typeof LANG === "string" ? LANG : ""] || "");
   set("toolsWebSettingsSub", getUIText("tools_web_settings_sub", "Screen and start page"));
   set("toolsDeviceInfoSub", getUIText("tools_info_sub", "Version and network"));
+  set("toolsVehicleStateSub", getUIText("tools_vehicle_state_sub", "Fuel, oil, battery live"));
   set("toolsBluetoothSub", getUIText("tools_bluetooth_sub", "Remote buttons"));
   set("toolsNavigationSub", getUIText("tools_nav_sub", "Find a destination"));
   set("toolsBranchValue", String(values.GitBranch || "").trim());
@@ -1339,6 +1341,21 @@ function initToolsPage() {
       variant: "tools-device-info",
     });
     bindToolsDeviceInfoCopy(document, dialog.imeiCopyText);
+  });
+
+  bindOnce("btnVehicleState", () => {
+    const title = getUIText("tools_vehicle_state", "Vehicle state");
+    const closed = appAlert("", {
+      title,
+      html: true,
+      messageHtml: `<div id="toolsVehicleStateRoot">${buildVehicleStateHtml(new VehicleStateStore(), Date.now(), "connecting")}</div>`,
+      dialogLabel: title,
+      variant: "tools-vehicle-state",
+    });
+    const root = document.getElementById("toolsVehicleStateRoot");
+    const controller = createVehicleStateController({ root });
+    controller.start();
+    Promise.resolve(closed).finally(() => controller.stop());
   });
 
   bindOnce("btnGitPull", async () => {

@@ -264,6 +264,7 @@ function renderUIText() {
   setText("toolsLanguageLabel", getUIText("language", "Language"));
   setText("toolsWebSettingsLabel", getUIText("web_settings", "Web Settings"));
   setText("toolsDeviceInfoLabel", getUIText("tools_device_info", "Device info"));
+  setText("toolsVehicleStateLabel", getUIText("tools_vehicle_state", "Vehicle state"));
   setText("toolsNavigationLabel", getUIText("tools_nav_map", "Map search"));
   setText("toolsThemeLabel", getUIText("tools_theme", "Theme"));
   if (typeof syncToolsThemeTile === "function") syncToolsThemeTile();

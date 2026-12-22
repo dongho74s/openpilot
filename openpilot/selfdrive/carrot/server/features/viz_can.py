@@ -9,7 +9,11 @@
 /ws/viz_can  the CAN batch alone.
 
 CAN batch: the GM frames the live view needs that are not in any cereal service (front-camera object tracks and types,
-lead brake/turn lamps, stock lane-marking types, raw radar targets, ACC gap, outside temperature), every 100 ms:
+lead brake/turn lamps, stock lane-marking types, raw radar targets, ACC gap, outside temperature), plus the bus-0
+vehicle-state frames the web tools page decodes in the browser (RPM/throttle, ACC gap level, coolant/intake
+temperature, fuel level, engine oil life, odometer, battery voltage/current and state of charge), every 100 ms.
+Consumers look frames up by (bus, address) and ignore ones they do not know, so adding frames here is safe for
+the phone live view and the pretty mode:
 
   b'VC' u8 version=2, u16 count (LE), then count x 14-byte records:
   u8 bus, u16 addr LE, u16 age_ms LE, u8 len, data[8] (zero padded; frames longer than 8 bytes are not sent)
@@ -64,7 +68,10 @@ MAX_FRAMES = 4000
 WANTED: dict[int, frozenset[int]] = {
   # bus 1 (object/camera): lane info 0x350-0x356, camera objects 0x420-0x42C / 0x440-0x44C, radar 0x460-0x47F, LHT 0x135
   1: frozenset(set(range(0x350, 0x357)) | set(range(0x420, 0x42D)) | set(range(0x440, 0x44D)) | set(range(0x460, 0x480)) | {0x135}),
-  0: frozenset({0x140, 0x142, 0x3FC, 0x1F5}),   # high beam, lamps, outside air temperature, gear
+  # high beam, lamps, outside air temperature, gear, and the vehicle-state page's readings (web tools tab):
+  # 0xC9 RPM/throttle, 0x370 ACC gap level, 0x4C1 coolant/intake temperature, 0x4D1 fuel level,
+  # 0x3F9 engine oil life, 0x120 odometer, 0x3F3 battery voltage/current, 0x4EF battery state of charge
+  0: frozenset({0x140, 0x142, 0x3FC, 0x1F5, 0xC9, 0x370, 0x4C1, 0x4D1, 0x3F9, 0x120, 0x3F3, 0x4EF}),
   2: frozenset({0x510}),                         # ACC time gap / distance
 }
 ALL_ADDRS = frozenset().union(*WANTED.values())

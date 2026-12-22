@@ -63,6 +63,9 @@ def test_unexpected_layout_falls_back():
 def test_wanted_sets_cover_live_view_inputs():
   assert {0x420, 0x421, 0x426, 0x427, 0x441, 0x446, 0x350, 0x352, 0x354, 0x355, 0x135, 0x461, 0x474} <= WANTED[1]
   assert 0x3FC in WANTED[0] and 0x510 in WANTED[2]
+  # vehicle-state page (web tools tab): RPM/throttle, ACC gap level, coolant/intake, fuel, oil life,
+  # odometer, battery voltage/current and charge, all on bus 0
+  assert {0xC9, 0x370, 0x4C1, 0x4D1, 0x3F9, 0x120, 0x3F3, 0x4EF, 0x1F5} <= WANTED[0]
 
 
 class _Sock:
