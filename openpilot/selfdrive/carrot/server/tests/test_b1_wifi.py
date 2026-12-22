@@ -131,3 +131,33 @@ def test_bsm_post_records_raw_bytes(b1_wifi, monkeypatch, tmp_path):
       assert record['left_id'] == 0x1072C0B9
       assert record['board_t'] == 12.5
   asyncio.run(run())
+
+
+def test_frames_post_and_get(b1_wifi):
+  b1_wifi._b1_frames.clear()
+
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      response = await client.post('/api/b1/frames', json={'frames': [
+        {'id': 0x102E0042, 't': 1.0, 'data': [0xE0, 75, 202, 120, 0, 0, 0, 0]},
+        {'id': 0x10814001, 't': 1.0, 'data': [0x20, 128, 64, 0]},
+      ]})
+      assert response.status == 200
+      body = await (await client.get('/api/b1/frames')).json()
+      by_id = {f['id']: f for f in body['frames']}
+      assert by_id[0x102E0042]['data'][3] == 120
+      assert by_id[0x10814001]['age'] < 5
+      # Same masked id replaces the previous sample (module byte ignored)
+      await client.post('/api/b1/frames', json={'frames': [
+        {'id': 0x102E0099, 'data': [0xE0, 76, 202, 121, 0, 0, 0, 0]}]})
+      body = await (await client.get('/api/b1/frames')).json()
+      assert len(body['frames']) == 2
+      # Validation
+      assert (await client.post('/api/b1/frames', json={'frames': []})).status == 400
+      assert (await client.post('/api/b1/frames', json={'frames': [
+        {'id': -1, 'data': [0]}]})).status == 400
+      assert (await client.post('/api/b1/frames', json={'frames': [
+        {'id': 0x102E0000, 'data': [256]}]})).status == 400
+      assert (await client.post('/api/b1/frames', data='x' * 5000)).status == 413
+
+  asyncio.run(run())

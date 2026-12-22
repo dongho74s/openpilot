@@ -84,7 +84,7 @@ test("vehicle state decodes captured driving frames", () => {
   assert.match(html, /46\.1<small> km\/h<\/small>/);   // front-left wheel card
   assert.match(html, /G값/);
   assert.match(html, /저속 CAN이라 아직 못 읽음/);
-  assert.match(html, /공조·실내/);
+  assert.match(html, /공조 · 실내 \(B1\)/);  // B1 card now exists; unread is TPMS/gear step
 });
 
 test("vehicle state derives longitudinal G and fuel rate from slopes", () => {
@@ -102,4 +102,35 @@ test("vehicle state derives longitudinal G and fuel rate from slopes", () => {
   store.applyFrames([fuelFrame(1000)], 0);
   store.applyFrames([fuelFrame(1100)], 10000);   // 100 counts in 10 s
   assert.ok(Math.abs(store.get("fuelRateLh", 10000) - 1.21) < 0.05);
+});
+
+// B1 low-CAN frames (r5-expand): synthetic bytes inverse-computed from
+// gm_global_a_lowspeed_1818125.dbc formulas, not captured frames.
+test("B1 frames decode HVAC, audio and analog values", async () => {
+  const { decodeB1Frame } = await import("../src/features/tools/vehicle_state.js");
+  // Analog: validity bits 5/6/7 set; oil pressure byte1=75 -> 300 kPa,
+  // baro byte2=202 -> 101 kPa, trans oil byte3=120 -> 80 C
+  const analog = decodeB1Frame(0x102e0042, [0xe0, 75, 202, 120, 0, 0, 0, 0]);
+  assert.equal(analog.transOilTempC, 80);
+  assert.equal(analog.baroKpa, 101);
+  assert.equal(analog.oilPressureKpa, 300);
+  // Climate basic: A/C bit5 on, front blower byte1=128 -> ~50 %
+  const climate = decodeB1Frame(0x10814001, [0x20, 128, 64, 0]);
+  assert.equal(climate.acOn, 1);
+  assert.ok(Math.abs(climate.blowerFrontPct - 50.2) < 0.1);
+  // Amp: volume byte0=215 -> -20 dB
+  const amp = decodeB1Frame(0x106c6000, [215, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(amp.volumeDb, -20);
+  // Unknown id and short frames are ignored
+  assert.equal(decodeB1Frame(0x1072c0b9, [16, 0]), null);
+  assert.equal(decodeB1Frame(0x102e0000, [0xe0, 75]), null);
+
+  const store = new VehicleStateStore();
+  assert.equal(store.applyB1Frames(
+    [{ id: 0x102e0042, data: [0xe0, 75, 202, 120, 0, 0, 0, 0], age: 0 },
+     { id: 0x10814001, data: [0x20, 128, 64, 0], age: 0 }], 200_000), true);
+  const html = buildVehicleStateHtml(store, 200_000, "live");
+  for (const expected of ["미션 오일 (B1)", "80", "101.0 kPa", "공조 · 실내 (B1)", "오디오 (B1)"]) {
+    assert.match(html, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), expected);
+  }
 });

@@ -39,8 +39,20 @@
 // Derived in the store: longitudinal G from the speed slope, fuel rate from the fuel-used counter slope
 // (33.6 uL/count is the Traverse fit in vehicle_care; on this car it is an estimate and labelled so),
 // instant economy from speed / fuel rate, and peak G per direction since the page opened.
-// Not readable on bus 0 (low-speed CAN / B1 territory): tire pressure, transmission oil temperature,
-// gear step, HVAC and seat heating/ventilation. The page says so instead of inventing values.
+// Low-speed CAN via the B1 board (r5-expand firmware forwards raw frames to POST /api/b1/frames;
+// the page polls GET /api/b1/frames). Decodes follow gm_global_a_lowspeed_1818125.dbc; the wire id
+// is the DBC id with the top byte 0x80 -> 0x10 (cross-checked with Side_Blind_Zone 0x8072C000 in
+// the DBC vs the real LeftRadar 0x1072C0B9), last byte = sender module and is masked out:
+//   0x102E00xx Analog_Values_Slow: TrnOilTmp 31|8 -40, BarPrsAbs 23|8 x0.5 kPa, EngOilPrs 15|8 x4 kPa
+//   0x108140xx Climate_Control_Basic_Status: AirCndActIO bit5, front/rear blower % bytes1/3 x0.392
+//   0x107340xx Climate_Control_General_Status: ACCompNormLd byte1 x0.1 l/min, target temp 17|10
+//   0x102CE0xx Engine_Information_3: ACRfHiSdFldPrs byte2 x14 kPaG, driver requested torque 51|12
+//   0x107220xx Front_Seat_Heat_Cool_Control: mode 2 bits + level lamp bits per seat
+//   0x107080xx Humidity_Sensor_Status: cabin temp 17|10, relative humidity byte4 x0.392 %
+//   0x106C60xx Amp_Settings_Sink_Lvl_Ctrl: volume byte0 x0.5-127.5 dB, tone/fader/balance 6-bit signed
+//   0x106E00xx Audio_Source_Status: source type/status raw codes (no value table in the DBC: 확인 필요)
+//   0x102D40xx Engine_Information_5: AutoStpInhbtRsnInd byte2 raw (bit meanings 확인 필요)
+// Not readable yet: tire pressure, gear step. The page says so instead of inventing values.
 import { decodeVizCan } from "../drive/contents/traverse_live/link.js";
 
 function uiText(key, fallback) {
@@ -190,6 +202,61 @@ export function decodeVehicleFrame(bus, addr, d) {
   }
 }
 
+// One B1-forwarded low-CAN frame -> partial readings (id masked, module byte ignored).
+export function decodeB1Frame(id, d) {
+  if (!d) return null;
+  switch (id & ~0xff) {
+    case 0x102e0000: {
+      if (d.length < 8) return null;
+      return { transOilTempC: beSignal(d, 5, 1) ? beSignal(d, 31, 8) - 40 : null,
+               baroKpa: beSignal(d, 6, 1) ? beSignal(d, 23, 8) * 0.5 : null,
+               oilPressureKpa: beSignal(d, 7, 1) ? beSignal(d, 15, 8) * 4 : null };
+    }
+    case 0x10814000:
+      if (d.length < 4) return null;
+      return { acOn: beSignal(d, 5, 1), defrostOn: beSignal(d, 6, 1),
+               blowerFrontPct: beSignal(d, 15, 8) * 0.392157,
+               acLoadEstPct: beSignal(d, 23, 8) * 0.392157,
+               blowerRearPct: beSignal(d, 31, 8) * 0.392157 };
+    case 0x10734000:
+      if (d.length < 6) return null;
+      return { acCompLoadLmin: beSignal(d, 0, 1) ? beSignal(d, 15, 8) * 0.1 : null,
+               acCompModeReq: beSignal(d, 5, 2),
+               climateTargetTempC: beSignal(d, 17, 10) * 0.1 - 10 };
+    case 0x102ce000:
+      if (d.length < 8) return null;
+      return { acRefrigerantKpa: beSignal(d, 3, 1) ? beSignal(d, 23, 8) * 14 : null,
+               acCompCommand: beSignal(d, 4, 1),
+               engineReqTorqueNm: beSignal(d, 52, 1) ? beSignal(d, 51, 12) * 0.5 - 848 : null,
+               targetGearRaw: beSignal(d, 14, 4) };
+    case 0x10722000: {
+      if (d.length < 4) return null;
+      const level = (start) => [0, 1, 2, 3, 4].reduce((n, i) => n + beSignal(d, start + i, 1), 0);
+      return { seatDriverMode: beSignal(d, 4, 2), seatDriverLevel: level(16),
+               seatPassengerMode: beSignal(d, 12, 2), seatPassengerLevel: level(24) };
+    }
+    case 0x10708000:
+      if (d.length < 5) return null;
+      return { cabinTempC: beSignal(d, 17, 10) * 0.146628 - 50,
+               glassTempC: beSignal(d, 1, 10) * 0.146628 - 50,
+               cabinHumidityPct: beSignal(d, 39, 8) * 0.392157 };
+    case 0x106c6000:
+      if (d.length < 8) return null;
+      return { volumeDb: beSignal(d, 7, 8) * 0.5 - 127.5,
+               audioFader: beSignal(d, 33, 6, true), audioBalance: beSignal(d, 39, 6, true),
+               audioBass: beSignal(d, 43, 6, true), audioMid: beSignal(d, 53, 6, true),
+               audioTreble: beSignal(d, 63, 6, true) };
+    case 0x106e0000:
+      if (d.length < 2) return null;
+      return { audioSourceType: beSignal(d, 3, 5), audioSourceStatus: beSignal(d, 11, 4) };
+    case 0x102d4000:
+      if (d.length < 4) return null;
+      return { autoStopInhibitRaw: beSignal(d, 23, 8) };
+    default:
+      return null;
+  }
+}
+
 // Latest value + receive time per reading key, plus derived longitudinal G / fuel rate / peak G.
 export class VehicleStateStore {
   constructor() {
@@ -220,6 +287,18 @@ export class VehicleStateStore {
         else this.peaks.left = Math.max(this.peaks.left, -g);
       }
       if (partial.fuelCounter != null) changed = this._deriveFuelRate(partial.fuelCounter, at) || changed;
+    }
+    return changed;
+  }
+  applyB1Frames(frames, nowMs) {
+    let changed = false;
+    for (const f of frames || []) {
+      const partial = decodeB1Frame(f.id, f.data);
+      if (!partial) continue;
+      const at = nowMs - (f.age || 0) * 1000;
+      for (const [key, value] of Object.entries(partial)) {
+        if (this._set(key, value, at)) changed = true;
+      }
     }
     return changed;
   }
@@ -381,6 +460,7 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
             show("oilLifePct", (v) => `${uiText("vehicle_state_oil_life", "오일 수명")} ${fmt.pct(v)}`) ?? ""),
     bigCard(uiText("vehicle_state_intake", "흡기"), show("intakeTempC", fmt.int), " °C"),
     bigCard(uiText("vehicle_state_outside", "바깥"), show("outsideTempC", fmt.int), " °C"),
+    bigCard(uiText("vehicle_state_trans_oil", "미션 오일 (B1)"), show("transOilTempC", fmt.int), " °C"),
   ].join("");
 
   const fuelRate = get("fuelRateLh");
@@ -409,7 +489,12 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
     kv(uiText("vehicle_state_economy", "순간 연비 (추정)"),
        economy == null ? null : `${economy.toFixed(1)} km/L`) +
     kv(uiText("vehicle_state_generator", "발전기 부하"), show("generatorLoadPct", fmt.pct)) +
-    kv(uiText("vehicle_state_auto_stop_off", "오토스톱 끄기"), onOff("autoStopOff")));
+    kv(uiText("vehicle_state_auto_stop_off", "오토스톱 끄기"), onOff("autoStopOff")) +
+    kv(uiText("vehicle_state_baro", "대기압 (B1)"), show("baroKpa", (v) => `${v.toFixed(1)} kPa`)) +
+    kv(uiText("vehicle_state_oil_pressure", "오일 압력 (B1)"), show("oilPressureKpa", (v) => `${fmt.int(v)} kPa`)) +
+    kv(uiText("vehicle_state_req_torque", "엔진 요구 토크 (B1)"), show("engineReqTorqueNm", (v) => `${fmt.int(v)} Nm`)) +
+    kv(uiText("vehicle_state_autostop_inhibit", "오토스탑 금지 사유 (B1, 확인 필요)"),
+       show("autoStopInhibitRaw", (v) => `0x${v.toString(16).toUpperCase().padStart(2, "0")}`)));
   const batteryCard = card(uiText("vehicle_state_section_battery", "배터리"),
     kv(uiText("vehicle_state_battery_voltage", "배터리 전압"), show("batteryVoltage", (v) => `${v.toFixed(2)} V`)) +
     kv(uiText("vehicle_state_battery_current", "배터리 전류"),
@@ -434,29 +519,52 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
     kv(uiText("vehicle_state_intellibeam", "인텔리빔"), onOff("intellibeam")) +
     kv(uiText("vehicle_state_hands_off", "핸즈오프 감지"), onOff("handsOff")));
 
+  const seatText = (modeKey, levelKey) => {
+    const mode = get(modeKey), level = get(levelKey);
+    if (mode == null) return null;
+    if (!mode && !level) return uiText("vehicle_state_off", "꺼짐");
+    return `${uiText("vehicle_state_seat_mode", "모드")} ${mode} · ${level ?? 0}${uiText("vehicle_state_gap_step", "단계")}`;
+  };
+  const hvacCard = card(uiText("vehicle_state_section_hvac", "공조 · 실내 (B1)"),
+    kv(uiText("vehicle_state_ac", "에어컨"), onOff("acOn")) +
+    kv(uiText("vehicle_state_blower_front", "앞 송풍"), show("blowerFrontPct", fmt.pct)) +
+    kv(uiText("vehicle_state_blower_rear", "뒤 송풍"), show("blowerRearPct", fmt.pct)) +
+    kv(uiText("vehicle_state_ac_load", "압축기 부하"), show("acCompLoadLmin", (v) => `${v.toFixed(1)} L/분`)) +
+    kv(uiText("vehicle_state_refrigerant", "냉매 고압"), show("acRefrigerantKpa", (v) => `${fmt.int(v)} kPa`)) +
+    kv(uiText("vehicle_state_cabin_temp", "실내 온도"), show("cabinTempC", (v) => `${v.toFixed(1)} °C`)) +
+    kv(uiText("vehicle_state_cabin_humidity", "실내 습도"), show("cabinHumidityPct", fmt.pct)) +
+    kv(uiText("vehicle_state_seat_driver", "운전석 시트 열선·통풍"), seatText("seatDriverMode", "seatDriverLevel")) +
+    kv(uiText("vehicle_state_seat_passenger", "조수석 시트 열선·통풍"), seatText("seatPassengerMode", "seatPassengerLevel")));
+  const audioCard = card(uiText("vehicle_state_section_audio", "오디오 (B1)"),
+    kv(uiText("vehicle_state_volume", "볼륨"), show("volumeDb", (v) => `${v.toFixed(1)} dB`)) +
+    kv(uiText("vehicle_state_bass", "베이스"), show("audioBass", fmt.int)) +
+    kv(uiText("vehicle_state_mid", "중음"), show("audioMid", fmt.int)) +
+    kv(uiText("vehicle_state_treble", "고음"), show("audioTreble", fmt.int)) +
+    kv(uiText("vehicle_state_balance", "밸런스"), show("audioBalance", fmt.int)) +
+    kv(uiText("vehicle_state_fader", "페이더"), show("audioFader", fmt.int)) +
+    kv(uiText("vehicle_state_audio_source", "현재 소스 (확인 필요)"),
+       show("audioSourceType", (v) => `${uiText("vehicle_state_code", "코드")} ${v}`)));
   const unread = [
     uiText("vehicle_state_unread_tpms", "타이어 공기압"),
-    uiText("vehicle_state_unread_trans_temp", "미션오일 온도"),
     uiText("vehicle_state_unread_gear_step", "변속 단수"),
-    uiText("vehicle_state_unread_hvac", "공조·실내"),
-    uiText("vehicle_state_unread_seat", "시트 열선·통풍"),
   ].join(" · ");
   return `<article class="tools-vehicle-state">
     <p class="tools-vehicle-state__status" data-vehicle-state-status="${status}">${esc(statusText)}</p>
     <div class="vs-grid vs-grid--top">${hero}${gCard}${steerCard}</div>
     <div class="vs-grid vs-grid--4">${wheels}</div>
     <div class="vs-grid vs-grid--4">${temps}</div>
-    <div class="vs-grid vs-grid--2">${driveCard}${fuelCard}${batteryCard}${bodyCard}</div>
+    <div class="vs-grid vs-grid--2">${driveCard}${fuelCard}${batteryCard}${bodyCard}${hvacCard}${audioCard}</div>
     <p class="tools-vehicle-state__unread">${esc(uiText("vehicle_state_unread_b1", "저속 CAN이라 아직 못 읽음 (B1 확장 필요)"))}: ${esc(unread)}</p>
   </article>`;
 }
 
 // Live controller: owns the /ws/viz_can socket while the dialog is open; stop() on close.
-export function createVehicleStateController({ root, WebSocketCtor, location, now } = {}) {
+export function createVehicleStateController({ root, WebSocketCtor, location, now, fetchFn } = {}) {
   const store = new VehicleStateStore();
   const clock = now || (() => Date.now());
   let ws = null;
   let timer = null;
+  let b1Timer = null;
   let reconnect = null;
   let running = false;
   let status = "connecting";
@@ -500,10 +608,23 @@ export function createVehicleStateController({ root, WebSocketCtor, location, no
       render(true);
       open();
       timer = setInterval(() => render(true), 1000);  // stale values blank out even without new frames
+      const pollB1 = async () => {
+        try {
+          const res = await (fetchFn || globalThis.fetch)("/api/b1/frames");
+          if (res?.ok) {
+            const body = await res.json();
+            if (store.applyB1Frames(body.frames, clock())) render();
+          }
+        } catch (_) { /* B1 absent or old firmware: cards stay blank */ }
+      };
+      pollB1();
+      b1Timer = setInterval(pollB1, 1000);
     },
     stop() {
       running = false;
       if (timer) clearInterval(timer);
+      if (b1Timer) clearInterval(b1Timer);
+      b1Timer = null;
       if (reconnect) clearTimeout(reconnect);
       timer = reconnect = null;
       if (ws) { ws.onclose = null; ws.onmessage = null; try { ws.close(); } catch (_) { /* ignore */ } ws = null; }

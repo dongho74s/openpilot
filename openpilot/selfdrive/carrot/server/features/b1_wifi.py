@@ -1,4 +1,4 @@
-"""Carrot B1 WiFi endpoints: GET /api/b1/intent, POST /api/b1/bsm.
+"""Carrot B1 WiFi endpoints: GET /api/b1/intent, POST /api/b1/bsm, /api/b1/frames.
 
 The dual-transport B1 board (CarrotB1_Dual.ino) joins the comma hotspot
 and polls /api/b1/intent every 100 ms for the lane-change intent, and
@@ -17,6 +17,7 @@ any other interface.
 """
 import asyncio
 import json
+import time
 
 from aiohttp import web
 
@@ -30,6 +31,11 @@ from openpilot.selfdrive.carrot.server.features.bluetooth import B1
 HOTSPOT_IP = "192.168.43.1"
 HOTSPOT_HTTP_PORT = 80
 BSM_MAX_BYTES = 1024
+FRAMES_MAX_BYTES = 4096
+# r5-expand firmware forwards watched low-CAN frames raw (HVAC/audio/analog);
+# latest sample per masked id (last byte = sender module) is kept in memory
+# for the vehicle-state page. Display only: nothing here feeds control.
+_b1_frames = {}
 
 
 def _monitor(request):
@@ -80,6 +86,40 @@ async def bsm(request):
   return web.json_response({'ok': True})
 
 
+async def frames_post(request):
+  if request.content_length is not None and request.content_length > FRAMES_MAX_BYTES:
+    raise web.HTTPRequestEntityTooLarge(max_size=FRAMES_MAX_BYTES, actual_size=request.content_length)
+  raw = await request.content.read(FRAMES_MAX_BYTES + 1)
+  if len(raw) > FRAMES_MAX_BYTES:
+    raise web.HTTPRequestEntityTooLarge(max_size=FRAMES_MAX_BYTES, actual_size=len(raw))
+  try:
+    body = json.loads(raw)
+  except (ValueError, UnicodeDecodeError):
+    raise web.HTTPBadRequest(text='invalid JSON') from None
+  frames = body.get('frames') if isinstance(body, dict) else None
+  if not isinstance(frames, list) or not 1 <= len(frames) <= 16:
+    raise web.HTTPBadRequest(text='frames must be a list of 1..16') from None
+  now = time.monotonic()
+  for f in frames:
+    if not isinstance(f, dict):
+      raise web.HTTPBadRequest(text='frame must be an object') from None
+    fid, data = f.get('id'), f.get('data')
+    if type(fid) is not int or not 0 <= fid <= 0x1FFFFFFF:
+      raise web.HTTPBadRequest(text='id must be a CAN id') from None
+    if not (isinstance(data, list) and 1 <= len(data) <= 8 and
+            all(type(b) is int and 0 <= b <= 255 for b in data)):
+      raise web.HTTPBadRequest(text='data must be 1..8 bytes') from None
+    _b1_frames[fid & ~0xFF] = {'id': fid, 'data': data, 'at': now}
+  return web.json_response({'ok': True, 'stored': len(frames)})
+
+
+async def frames_get(request):
+  now = time.monotonic()
+  return web.json_response({'frames': [
+    {'id': f['id'], 'data': f['data'], 'age': round(now - f['at'], 3)}
+    for f in _b1_frames.values()]})
+
+
 def create_port80_app(monitor):
   """Minimal app for the hotspot-only :80 listener: B1 routes only.
 
@@ -91,6 +131,8 @@ def create_port80_app(monitor):
   app[B1] = monitor
   app.router.add_get('/api/b1/intent', intent)
   app.router.add_post('/api/b1/bsm', bsm)
+  app.router.add_post('/api/b1/frames', frames_post)
+  app.router.add_get('/api/b1/frames', frames_get)
   return app
 
 
@@ -123,6 +165,8 @@ def register(app):
   # phone on the hotspot); the board itself uses :80 (see serve_port80).
   app.router.add_get('/api/b1/intent', intent)
   app.router.add_post('/api/b1/bsm', bsm)
+  app.router.add_post('/api/b1/frames', frames_post)
+  app.router.add_get('/api/b1/frames', frames_get)
 
   async def _start_port80(app):
     monitor = app.get(B1)
