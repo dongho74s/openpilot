@@ -29,14 +29,14 @@ test("vehicle state decodes the surveyed parked readings", () => {
   const store = new VehicleStateStore();
   assert.equal(store.applyFrames(FRAMES, 100_000), true);
   const html = buildVehicleStateHtml(store, 100_000, "live");
-  for (const expected of ["845 rpm", "116,819 km", "34°C", "31%", "66%", "13.66 V", "+5.0 A", "75%",
-                          ">P<", "2단계 · 1.6초", "아직 못 읽음", "타이어 공기압"]) {
+  for (const expected of ["845 rpm", "116,819 km", "34", "31%", "66%", "13.66 V", "+5.0 A", "75%",
+                          ">P<", "2단계 · 1.6초", "아직 못 읽음", "타이어 공기압", "G값", "핸들"]) {
     assert.match(html, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), expected);
   }
 });
 
 test("vehicle state ignores unknown frames and the battery raw-sample frame", () => {
-  assert.equal(decodeVehicleFrame(0, 0x184, new Uint8Array(8)), null);
+  assert.equal(decodeVehicleFrame(0, 0x999, new Uint8Array(8)), null);
   assert.equal(decodeVehicleFrame(1, 0xc9, new Uint8Array(8)), null);
   // 0x3F3 with byte0 bits7-6 = 00 is the periodic raw sample vehicle_care skips
   assert.equal(decodeVehicleFrame(0, 0x3f3, Uint8Array.from([0, 0x20, 0x13, 0x88, 0x35, 0x5c])), null);
@@ -54,4 +54,52 @@ test("vehicle state blanks stale readings instead of holding them", () => {
   const html = buildVehicleStateHtml(store, 104_000, "no-signal");
   assert.doesNotMatch(html, /845 rpm/);
   assert.match(html, /차량 신호 없음/);
+});
+
+// Real bus-0 frames captured from route 00000118 (2026-11-29): seg0 parked, seg5 driving ~46 km/h,
+// seg15 warm. Values below are what the DBC/vehicle_care formulas give for those exact bytes.
+const hex = (s) => Uint8Array.from(s.match(/../g).map((h) => parseInt(h, 16)));
+test("vehicle state decodes captured driving frames", () => {
+  const d = (addr, s) => decodeVehicleFrame(0, addr, hex(s));
+  assert.ok(Math.abs(d(0x3e9, "0c05035e0c0e0362").speedKmh - 49.5) < 0.2);        // 30.77 mph
+  assert.ok(Math.abs(d(0x348, "05c905c909").wheelFlKmh - 46.1) < 0.2);
+  assert.ok(Math.abs(d(0x34a, "05cd05cd09").wheelRrKmh - 46.2) < 0.2);
+  assert.ok(Math.abs(d(0x1e5, "5cff3630000001fd").steerAngleDeg - -12.6) < 0.1);  // parked seg0
+  assert.equal(d(0x12a, "10f0706b00003085").systemVoltage, 13.375);
+  assert.equal(d(0x12a, "10f0706b00003085").doorFl, 0);
+  assert.equal(d(0x140, "12220180").turnSignal, 0);
+  assert.equal(d(0x140, "12220180").intellibeam, 1);
+  assert.ok(Math.abs(d(0x4d1, "006f2601904d0000").oilTempC - 71) < 0.1);          // warm seg15
+  assert.equal(d(0x3f9, "0042875e6900a917").generatorLoadPct, 0x17);
+  assert.ok(Math.abs(d(0x1c4, "2702c2e9020007ff").gasPedalPct - 0) < 0.1);
+  const store = new VehicleStateStore();
+  store.applyFrames([
+    { bus: 0, addr: 0x348, age: 0, d: hex("05c905c909") },
+    { bus: 0, addr: 0x34a, age: 0, d: hex("05cd05cd09") },
+    { bus: 0, addr: 0x1e9, age: 0, d: hex("0014000e00030000") },
+    { bus: 0, addr: 0x1e5, age: 0, d: hex("5c003610000000de") },
+  ], 200_000);
+  const html = buildVehicleStateHtml(store, 200_000, "live");
+  assert.match(html, /46<small>km\/h<\/small>/);       // hero = wheel average, not ECM speed
+  assert.match(html, /46\.1<small> km\/h<\/small>/);   // front-left wheel card
+  assert.match(html, /G값/);
+  assert.match(html, /저속 CAN이라 아직 못 읽음/);
+  assert.match(html, /공조·실내/);
+});
+
+test("vehicle state derives longitudinal G and fuel rate from slopes", () => {
+  const store = new VehicleStateStore();
+  const speedFrame = (kmh) => {
+    const raw = Math.round(kmh / 1.609344 / 0.01);
+    return { bus: 0, addr: 0x3e9, age: 0, d: Uint8Array.from([raw >> 8, raw & 0xff, 0, 0, raw >> 8, raw & 0xff, 0, 0]) };
+  };
+  store.applyFrames([speedFrame(36)], 0);
+  store.applyFrames([speedFrame(46.8)], 1000);   // +3 m/s in 1 s
+  assert.ok(Math.abs(store.get("longG", 1000) - 0.306) < 0.02);
+  assert.ok(store.peaks.accel > 0.28);
+  const fuelFrame = (counter) => ({ bus: 0, addr: 0x3f9, age: 0,
+    d: Uint8Array.from([0, counter >> 8, counter & 0xff, 0, 0, 0, 168, 30]) });
+  store.applyFrames([fuelFrame(1000)], 0);
+  store.applyFrames([fuelFrame(1100)], 10000);   // 100 counts in 10 s
+  assert.ok(Math.abs(store.get("fuelRateLh", 10000) - 1.21) < 0.05);
 });

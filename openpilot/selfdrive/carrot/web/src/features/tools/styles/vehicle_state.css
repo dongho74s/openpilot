@@ -1,74 +1,78 @@
-/* Tools > Vehicle state: live read-only GM readings, grouped like Tools > Info. */
+/* Tools > Vehicle state: dark card dashboard (like the Carrot CAN app), live read-only GM readings. */
 .tools-vehicle-state {
   display: grid;
-  gap: var(--sp-lg);
+  gap: 12px;
   min-width: 0;
-}
-
-.tools-vehicle-state__status {
-  margin: 0;
-  color: var(--md-on-surface-var);
-  font-size: var(--fs-label-sm);
-  font-weight: 700;
-}
-
-.tools-vehicle-state__status[data-vehicle-state-status="live"] {
-  color: var(--md-primary);
-}
-
-.tools-vehicle-state__section {
-  display: grid;
-  gap: var(--sp-xs);
-  min-width: 0;
-}
-
-.tools-vehicle-state__sectionTitle {
-  margin: 0;
-  padding-inline: var(--sp-xs);
-  color: var(--md-on-surface-var);
-  font-size: var(--fs-label-sm);
-  font-weight: 850;
-}
-
-.tools-vehicle-state__list {
-  display: grid;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--md-outline-var) 46%, transparent);
-  border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--md-surface-cont) 86%, transparent);
-}
-
-.tools-vehicle-state__row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-md);
-  min-height: 48px;
-  padding: var(--sp-sm) var(--sp-md);
-}
-
-.tools-vehicle-state__row + .tools-vehicle-state__row {
-  border-top: 1px solid color-mix(in srgb, var(--md-outline-var) 32%, transparent);
-}
-
-.tools-vehicle-state__label {
-  color: var(--md-on-surface-var);
-  font-size: var(--fs-label-sm);
-  font-weight: 700;
-}
-
-.tools-vehicle-state__value {
-  color: var(--md-on-surface);
-  font-size: var(--fs-label-md, var(--fs-label-sm));
-  font-weight: 850;
+  padding: 12px;
+  border-radius: 16px;
+  background: #2b2b2e;
+  color: #f2f2f4;
   font-variant-numeric: tabular-nums;
-  text-align: right;
+}
+.tools-vehicle-state__status { margin: 0; color: #a7a7ad; font-size: 12px; font-weight: 700; }
+.tools-vehicle-state__status[data-vehicle-state-status="live"] { color: #7cc4ff; }
+.tools-vehicle-state__unread { margin: 0; color: #8e8e94; font-size: 12px; font-weight: 600; line-height: 1.4; }
+
+.vs-grid { display: grid; gap: 12px; min-width: 0; }
+.vs-grid--top { grid-template-columns: minmax(0, 2fr) minmax(0, 1.1fr) minmax(0, 1fr); }
+.vs-grid--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.vs-grid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 900px) {
+  .vs-grid--top { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .vs-hero { grid-column: 1 / -1; }
+  .vs-grid--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .vs-grid--top, .vs-grid--2 { grid-template-columns: minmax(0, 1fr); }
 }
 
-.tools-vehicle-state__unread {
-  margin: 0;
-  color: var(--md-on-surface-var);
-  font-size: var(--fs-label-sm);
-  font-weight: 600;
-  line-height: 1.4;
+.vs-card {
+  min-width: 0;
+  padding: 16px;
+  border-radius: 14px;
+  background: #171719;
 }
+.vs-card__title { margin: 0 0 10px; font-size: 13px; font-weight: 800; color: #e8e8ea; }
+
+.vs-hero__top { display: flex; align-items: flex-start; justify-content: space-between; }
+.vs-hero__speed { font-size: 72px; font-weight: 800; line-height: 1; }
+.vs-hero__speed small { margin-left: 6px; font-size: 16px; font-weight: 600; color: #a7a7ad; }
+.vs-hero__gear { font-size: 40px; font-weight: 800; line-height: 1.1; }
+
+.vs-bar { margin-top: 14px; }
+.vs-bar__head { display: flex; justify-content: space-between; font-size: 12px; color: #a7a7ad; font-weight: 700; }
+.vs-bar__head b { color: #f2f2f4; }
+.vs-bar__track { height: 6px; margin-top: 5px; border-radius: 3px; background: #333338; overflow: hidden; }
+.vs-bar__fill { height: 100%; border-radius: 3px; background: #2f7bff; transition: width 120ms linear; }
+
+.vs-badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.vs-badge {
+  padding: 5px 10px; border-radius: 999px; background: #26262a; color: #8e8e94;
+  font-size: 11px; font-weight: 700;
+}
+.vs-badge--on { background: #173a5e; color: #9fd0ff; }
+.vs-badge--warn { background: #4a1712; color: #ff9d8f; }
+
+.vs-g__total { text-align: right; font-size: 18px; font-weight: 800; margin-top: -26px; }
+.vs-g__plot { display: block; width: min(100%, 220px); margin: 6px auto 0; }
+.vs-g__plot circle, .vs-g__plot line { fill: none; stroke: #4a4a50; stroke-width: 0.7; }
+.vs-g__plot .vs-g__dot { fill: #2f7bff; stroke: none; }
+.vs-g__peaks { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; text-align: left; }
+.vs-g__peaks span { display: grid; gap: 2px; font-size: 10px; color: #8e8e94; font-weight: 700; }
+.vs-g__peaks b { font-size: 13px; color: #f2f2f4; }
+
+.vs-wheel { display: block; width: 104px; margin: 4px auto 0; transition: transform 120ms linear; }
+.vs-wheel circle, .vs-wheel path { fill: none; stroke: #e8e8ea; stroke-width: 7; stroke-linecap: round; }
+.vs-steer__angle { margin: 8px 0 12px; text-align: center; font-size: 17px; font-weight: 800; }
+
+.vs-big__label { font-size: 12px; font-weight: 700; color: #a7a7ad; }
+.vs-big__value { margin-top: 4px; font-size: 30px; font-weight: 800; line-height: 1.15; }
+.vs-big__value small { font-size: 13px; font-weight: 600; color: #a7a7ad; }
+.vs-big__sub { margin-top: 2px; font-size: 11px; color: #8e8e94; font-weight: 600; }
+
+.vs-kv {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 7px 0; font-size: 12px; color: #a7a7ad; font-weight: 700;
+}
+.vs-kv + .vs-kv { border-top: 1px solid #26262a; }
+.vs-kv b { color: #f2f2f4; font-size: 13px; text-align: right; }
