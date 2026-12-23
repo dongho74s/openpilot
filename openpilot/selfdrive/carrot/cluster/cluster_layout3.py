@@ -15,7 +15,7 @@ route's traffic bar at the bottom centre. The road and vehicles stay in place as
 Openpilot engaged lights a green wash along the bottom, a blind spot an orange "horizon" wash on its side, and the
 turn signal (or a lane change) an "ambient" curtain along the top half on its side, white. Signalling into an
 occupied blind spot turns both red and pulses them every 1.3 s. Green turn arrows above the road flash with the
-turn lamps (lever, hazards or OBD dongle).
+turn lamps (lever, hazards or OBD dongle). In R another screen takes this one's place (cluster_reverse.py).
 
 The design is 1920x462; the panel is 1920x480. The washes run the full panel height and the curtain hugs the top edge,
 the content keeps the design's own positions shifted down by CONTENT_Y so its 231 px centre line sits at the panel's.

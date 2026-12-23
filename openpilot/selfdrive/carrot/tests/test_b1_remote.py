@@ -876,7 +876,7 @@ def test_while_driving_the_board_is_read_in_one_go_and_never_during_a_blink(tmp_
 
 
 def test_allowlist_by_car():
-  assert b1.allowed_commands('CHEVROLET_TRAVERSE') == frozenset((*b1.CAR_COMMANDS, *b1.MOVES))
+  assert b1.allowed_commands('CHEVROLET_TRAVERSE') == frozenset((*b1.CAR_COMMANDS, *b1.MOVES, *b1.FOLDING))
   for car_name in ('CHEVROLET_TRAILBLAZER', 'CHEVROLET_TRAILBLAZER_CC', 'CHEVROLET_EQUINOX', '', None):
     assert b1.allowed_commands(car_name) == frozenset()   # 주차 시험 전 차종은 명령 0건
 

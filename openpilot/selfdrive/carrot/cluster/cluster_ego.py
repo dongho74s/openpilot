@@ -7,6 +7,8 @@ from typing import Any
 def ego_model(fingerprint: str) -> str:
   if fingerprint == "CHEVROLET_TRAVERSE":
     return "traverse"
+  if fingerprint.startswith("CHEVROLET_TRAILBLAZER"):
+    return "trailblazer"
   # Bolt EV and EUV deliberately share this sprite, including non-ACC and pedal variants.
   if fingerprint.startswith("CHEVROLET_BOLT_") or fingerprint == "CHEVROLET_BOLT":
     return "bolt"

@@ -28,7 +28,9 @@ from cluster_layout2 import (PhoneManeuverDistance, auto_hold_from_car_state, lo
                              road_labels_from_carrot_man, route_guidance_from_carrot_man, vehicle_info_from_car_state)
 from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_speed_limit, safety_sign_ahead
 from cluster_navi_source import NaviIpcMediaSource
-from cluster_phone_media import PhoneMediaReader
+from cluster_obd_turn import ObdTurnReader, with_obd_turn
+from cluster_rear_park import RearParkReader
+from cluster_phone_media import PhoneMediaReader, PHONE_MEDIA_DEFAULT_PATHS
 from cluster_route_replay import RouteLogParser, finite_float, frame_to_state, safe_get, safe_optional_float
 from cluster_utils import clamp
 
@@ -62,6 +64,7 @@ LIVE_NAVI_IMAGE_MAX_DIMENSION = 2048
 ACCELERATION_DUE_TO_GRAVITY = 9.80665
 DEFAULT_MAX_LATERAL_ACCEL = 3.0
 DECELERATION_SKEW_S = 0.18  # independent planner and carrotMan updates can be a few cycles apart
+CAR_PARAMS_RETRY_S = 0.5
 SELFDRIVE_STATE_TIMEOUT_SECONDS = 5.0
 SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
 
@@ -252,6 +255,7 @@ class OpenpilotLiveSource:
         self._max_lateral_accel = DEFAULT_MAX_LATERAL_ACCEL
         self._next_debug_param_read_t = 0.0
         self._phone_media_reader = PhoneMediaReader()
+        self._next_car_params_read_t = 0.0
         self._custom_steer_ratio: float | None = None
         self._steer_actuator_delay_param_s: float | None = None
         self._cached_live_debug: LiveDebugInfo | None = None
@@ -309,6 +313,21 @@ class OpenpilotLiveSource:
                 self.parser.ego_model = ego_model(str(self.params.get("CarName") or ""))
         except Exception:
             pass
+
+    def _recover_car_params(self) -> None:
+        """Read the car from Params while its message has not been heard. card sends carParams once as it starts and
+        then every 50 s, and its start drops every reader until that reader's next read. A HUD already up for the
+        welcome is busy just then with the driving layout's first frame (3 s on the Traverse, 2026-12-23 18:36), so it
+        did not know the brand for the first 50 s: no turn signals held over OBD, none of the front camera's objects.
+        card writes the same to Params before it sends any carState."""
+        now = time.monotonic()
+        if self.parser.car_brand or now < self._next_car_params_read_t:
+            return
+        self._next_car_params_read_t = now + CAR_PARAMS_RETRY_S
+        self._load_cached_car_params()
+        if self.parser.car_brand:
+            self._energy_gauge_label = self._resolve_energy_gauge_label()
+            self._max_lateral_accel = self._resolve_max_lateral_accel()
 
     def _load_cached_calibration(self) -> None:
         if self.params is None or self.log is None:
@@ -419,6 +438,7 @@ class OpenpilotLiveSource:
         if onroad_state is not None:
             self.parser.trip_report_tracker.set_onroad(onroad_state)
         if self._service_alive("carState"):
+            self._recover_car_params()
             profile_stage = self._profile_start()
             self._read_gm_camera_objects()
             self._profile_add("source.live.gm_camera_objects", profile_stage)
@@ -432,7 +452,8 @@ class OpenpilotLiveSource:
             state = frame_to_state(frame)
             self._profile_add("source.live.frame_to_state", profile_stage)
 
-            self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
+            self.last_state = self._with_reversing(self._with_obd_turn(
+                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))))
             self.frames += 1
             return self.last_state
 
@@ -444,6 +465,30 @@ class OpenpilotLiveSource:
 
         self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
         return self.last_state
+
+    def _with_obd_turn(self, state: ClusterUiState) -> ClusterUiState:
+        """The turn lamps the OBD dongle flashes (obd_control's turn-signal hold) shown as a turn signal on."""
+        if self.parser.car_brand != "gm":
+            return state
+        reader = self.__dict__.get("_obd_turn_reader")
+        if reader is None:
+            reader = self.__dict__["_obd_turn_reader"] = ObdTurnReader()
+        return with_obd_turn(state, *reader.read())
+
+    def _with_reversing(self, state: ClusterUiState) -> ClusterUiState:
+        """What the reversing screen shows. The gear comes from the car itself, so it goes the moment the car leaves R.
+        The sensors need no look at the brand: their file is there only when the board heard them."""
+        car_state = self.sm["carState"]
+        rear, door, brake = None, False, False
+        if str(safe_get(car_state, "gearShifter", "") or "") == "reverse":
+            door, brake = bool(safe_get(car_state, "doorOpen", False)), bool(safe_get(car_state, "parkingBrake", False))
+            reader = self.__dict__.get("_rear_park_reader")
+            if reader is None:
+                reader = self.__dict__["_rear_park_reader"] = RearParkReader()
+            rear = reader.read()
+        if state.rear_park is rear and state.door_open is door and state.parking_brake is brake:
+            return state
+        return replace(state, rear_park=rear, door_open=door, parking_brake=brake)
 
     def _read_gm_camera_objects(self) -> None:
         """On a GM, what the front camera says each nearby object is (layout 2 draws people and motorcycles as such).
@@ -811,13 +856,13 @@ class OpenpilotLiveSource:
         return current_alert
 
     def screen_inputs(self) -> dict:
-        """Raw readings for cluster_screens.Frame that ClusterUiState does not carry: gear P, door, the fuel-used
+        """Raw readings for cluster_screens.Frame that ClusterUiState does not carry: gear P or R, door, the fuel-used
         counter, battery SOC (carState, onroad) and the panda's input voltage (peripheralState, also offroad)."""
         out: dict = {}
         if self._service_alive("carState"):
             cs = self._service_data("carState")
             gear = str(safe_get(cs, "gearShifter", "") or "")
-            out["park"] = gear == "park"
+            out["park"], out["reverse"] = gear == "park", gear == "reverse"
             out["door_open"] = bool(safe_get(cs, "doorOpen", False))
             out["speed_mps"] = finite_float(safe_get(cs, "vEgo", 0.0)) or 0.0
             care = safe_get(cs, "vehicleCare", None)
