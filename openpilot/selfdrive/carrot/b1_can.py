@@ -210,8 +210,11 @@ class Board:
           await asyncio.sleep(.5)
           for i in (await self._objects()).values():
             d = i.get('org.bluez.Device1', {})
-            if SERVICE in d.get('UUIDs', []) and 'RSSI' in d:
-              seen[d['Address']] = {'address': d['Address'], 'name': str(d.get('Name') or 'Carrot-B1')[:32], 'rssi': d['RSSI']}
+            # 이미 연결된 보드는 광고를 멈춰 RSSI가 없다. 붙어 있는 보드를 찾기에서 빼면 등록을 못 한다.
+            if SERVICE in d.get('UUIDs', []) and ('RSSI' in d or d.get('Connected')):
+              rssi = d.get('RSSI', 0)
+              if d['Address'] not in seen or rssi > seen[d['Address']]['rssi']:
+                seen[d['Address']] = {'address': d['Address'], 'name': str(d.get('Name') or 'Carrot-B1')[:32], 'rssi': rssi}
       finally:
         with suppress(Exception):
           await self._call(adapter, 'org.bluez.Adapter1', 'StopDiscovery')
