@@ -200,3 +200,11 @@ def test_traverse_reads_coolant_intake_and_generator_load_from_its_own_frames():
   assert values[ENGINE_TEMP_KEY] == (82.0, 23.0)
   assert values[GENERATOR_KEY] == 52.0
   assert values[ENGINE_KEY][1] == pytest.approx(218 * 100.0 / 255.0)
+
+
+def test_trailblazer_reads_only_fuel_counter_and_odometer():
+  from openpilot.selfdrive.car.vehicle_care import TrailblazerVehicleCare
+  now = 5_000_000_000
+  frames = [(0x3F9, ENGINE, 0), (0x120, bytes.fromhex("00071f4000"), 0), (0x4D1, FUEL, 0), (0x3F3, BATTERY, 0)]
+  values = TrailblazerVehicleCare().update([(now, frames)], now)
+  assert set(values) == {ENGINE_KEY, ODOMETER_KEY}

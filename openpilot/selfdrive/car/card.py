@@ -33,7 +33,7 @@ from openpilot.selfdrive.car.stock_lane_markings import TraverseStockLaneMarking
 from openpilot.selfdrive.car.outside_air_temp import TraverseOutsideAirTemp
 from openpilot.selfdrive.car.ambient_light import TraverseAmbientLight, TraverseCameraLights
 from openpilot.selfdrive.car.lane_context import TraverseLaneContext, clear_lane_context, fill_lane_context
-from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TraverseVehicleCare, clear_vehicle_care, fill_vehicle_care
+from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TrailblazerVehicleCare, TraverseVehicleCare, clear_vehicle_care, fill_vehicle_care
 from openpilot.selfdrive.car.blindspot_approach import B1BlindspotApproach, TraverseBlindspotApproach, fill_blindspot_approach
 from openpilot.selfdrive.car.auto_hold_session import AutoHoldSessionTracker, fill_auto_hold_session
 from openpilot.selfdrive.car.hazard_lights import TraverseHazardLights
@@ -212,7 +212,8 @@ class Car:
     self.ambient_light = TraverseAmbientLight() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.camera_lights = TraverseCameraLights() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     self.vehicle_care = TraverseVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else \
-      MalibuVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_MALIBU_ASCM else None
+      MalibuVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_MALIBU_ASCM else \
+      TrailblazerVehicleCare() if self.CP.carFingerprint in (GM_CAR.CHEVROLET_TRAILBLAZER, GM_CAR.CHEVROLET_TRAILBLAZER_CC) else None
     self.blindspot_approach = TraverseBlindspotApproach() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     # Cars without the high-speed approach speed (Trailblazer): the B1 sniffer's raw radar byte carries it.
     self.b1_blindspot_approach = B1BlindspotApproach() if self.blindspot_approach is None else None

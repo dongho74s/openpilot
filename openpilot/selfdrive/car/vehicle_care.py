@@ -122,6 +122,14 @@ MALIBU_SOURCES = {
   (0x3F9, 0): (GENERATOR_SOURCE,),
 }
 
+# Trailblazer (route 00000118 bus-0 frames, 2026-12-22/23): the same 0x3F9 fuel-used counter and
+# 0x120 odometer as the Traverse. Only those two, for per-trip economy in the phone app; the fuel
+# level/battery decoders stay off so the Traverse tank size in the snapshot cannot leak in.
+TRAILBLAZER_SOURCES = {
+  (0x3F9, 0): ((ENGINE_KEY, decode_engine, ENGINE_MAX_AGE_NS),),  # 4 Hz
+  (0x120, 0): ((ODOMETER_KEY, decode_odometer, 3_000_000_000),),  # 1 Hz
+}
+
 
 class VehicleCare:
   """Latest fresh decoded value per source, from one pass over each CAN batch."""
@@ -156,6 +164,11 @@ class TraverseVehicleCare(VehicleCare):
 class MalibuVehicleCare(VehicleCare):
   def __init__(self):
     super().__init__(MALIBU_SOURCES)
+
+
+class TrailblazerVehicleCare(VehicleCare):
+  def __init__(self):
+    super().__init__(TRAILBLAZER_SOURCES)
 
 
 def fill_vehicle_care(care, values: dict, can_ok: bool) -> None:
