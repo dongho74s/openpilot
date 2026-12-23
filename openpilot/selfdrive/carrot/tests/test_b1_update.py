@@ -440,7 +440,7 @@ def test_an_old_board_with_nothing_newer_is_left_as_before(rig, monkeypatch, tmp
 def test_a_phone_command_stops_the_update_before_it_speaks_to_the_board(rig, tmp_path, how):
   async def go():
     u, d = rig.new(), Device()
-    remote = Remote(rig.log.append, home=tmp_path)
+    remote = Remote(rig.log.append, home=tmp_path, car_name=lambda: 'CHEVROLET_TRAVERSE')   # 우리 허용 목록: 확인된 차만 명령이 나간다
     remote.updater = u
     d.wire(u)
     remote.attach(d)
