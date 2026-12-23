@@ -161,14 +161,18 @@ class Board:
     objects, = await self._call('/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')
     return {p: {i: {k: v[1] for k, v in props.items()} for i, props in ifaces.items()} for p, ifaces in objects.items()}
 
+  def _is_board(self, d):
+    # 광고에 서비스 UUID가 없을 수 있어 이름으로도 본다. 주소를 알면 그 보드만, 모르면 지금 보이는 보드만.
+    if self.address is not None:
+      return d.get('Address') == self.address
+    return (SERVICE in d.get('UUIDs', []) or d.get('Name') == 'Carrot-B1') and (d.get('Connected') or 'RSSI' in d)
+
   async def _find(self):
     plain = await self._objects()
     adapter = next((p for p, i in plain.items() if 'org.bluez.Adapter1' in i), None)
     if adapter and not plain[adapter]['org.bluez.Adapter1'].get('Powered', True):
       await self._call(adapter, 'org.freedesktop.DBus.Properties', 'Set', 'ssv', ('org.bluez.Adapter1', 'Powered', ('b', True)))
-    device = next((p for p, i in plain.items() if SERVICE in i.get('org.bluez.Device1', {}).get('UUIDs', [])
-                   and self.address in (None, i['org.bluez.Device1'].get('Address'))
-                   and (i['org.bluez.Device1'].get('Connected') or 'RSSI' in i['org.bluez.Device1'])), None)
+    device = next((p for p, i in plain.items() if self._is_board(i.get('org.bluez.Device1', {}))), None)
     chars = {i['org.bluez.GattCharacteristic1']['UUID']: p for p, i in plain.items()
              if device and plain[device]['org.bluez.Device1'].get('ServicesResolved') and p.startswith(device + '/') and 'org.bluez.GattCharacteristic1' in i}
     if device:
@@ -181,7 +185,7 @@ class Board:
     """보드가 보일 때까지 훑는다. BlueZ는 훑기를 멈추면 신호 세기를 지우므로 멈추기 전에 찾아야 한다."""
     try:
       with suppress(Exception):
-        await self._call(adapter, 'org.bluez.Adapter1', 'SetDiscoveryFilter', 'a{sv}', ({'UUIDs': ('as', [SERVICE]), 'Transport': ('s', 'le')},))
+        await self._call(adapter, 'org.bluez.Adapter1', 'SetDiscoveryFilter', 'a{sv}', ({'Transport': ('s', 'le')},))
         await self._call(adapter, 'org.bluez.Adapter1', 'StartDiscovery')
       end = time.monotonic() + seconds
       while time.monotonic() < end:
@@ -202,7 +206,7 @@ class Board:
       if adapter is None:
         raise ConnectionError('블루투스 장치 없음')
       with suppress(Exception):   # 다른 프로그램이 훑는 중이어도 그 결과를 같이 본다
-        await self._call(adapter, 'org.bluez.Adapter1', 'SetDiscoveryFilter', 'a{sv}', ({'UUIDs': ('as', [SERVICE]), 'Transport': ('s', 'le')},))
+        await self._call(adapter, 'org.bluez.Adapter1', 'SetDiscoveryFilter', 'a{sv}', ({'Transport': ('s', 'le')},))
         await self._call(adapter, 'org.bluez.Adapter1', 'StartDiscovery')
       try:
         end = time.monotonic() + seconds
@@ -211,7 +215,7 @@ class Board:
           for i in (await self._objects()).values():
             d = i.get('org.bluez.Device1', {})
             # 이미 연결된 보드는 광고를 멈춰 RSSI가 없다. 붙어 있는 보드를 찾기에서 빼면 등록을 못 한다.
-            if SERVICE in d.get('UUIDs', []) and ('RSSI' in d or d.get('Connected')):
+            if (SERVICE in d.get('UUIDs', []) or d.get('Name') == 'Carrot-B1') and ('RSSI' in d or d.get('Connected')):
               rssi = d.get('RSSI', 0)
               if d['Address'] not in seen or rssi > seen[d['Address']]['rssi']:
                 seen[d['Address']] = {'address': d['Address'], 'name': str(d.get('Name') or 'Carrot-B1')[:32], 'rssi': rssi}
@@ -230,19 +234,29 @@ class Board:
                                                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
       await asyncio.wait_for(p.wait(), 4)
 
+  async def _device(self):
+    """붙을 보드 하나. 이미 아는 주소면 그 기기, 아니면 훑어서 찾는다. 없으면 None."""
+    adapter, device, _ = await self._find()
+    if adapter is None:
+      raise ConnectionError('블루투스 장치 없음')
+    return device or await self._scan(adapter, seconds=6)
+
   async def _connect(self):
-    for _ in range(8):
+    # 연결돼 있어도 서비스 목록이 풀리기 전이면 칸이 안 보인다. 바로 포기하면 등록이 '못 찾음'으로 죽는다.
+    for attempt in range(16):
       adapter, device, chars = await self._find()
       if adapter is None:
         raise ConnectionError('블루투스 장치 없음')
       if device and {META, TX, RX} <= chars.keys():
         return device, chars
-      device = device or await self._scan(adapter)
+      if device is None and attempt < 3:
+        device = await self._scan(adapter, seconds=6)
       if device:
+        print(f'[b1] connect try {attempt} device={device} chars={len(chars)}', flush=True)
         await self._quicken()
         with suppress(Exception):
           await self._call(device, 'org.bluez.Device1', 'Connect', wait=20)
-      await asyncio.sleep(.5)
+      await asyncio.sleep(1)
     raise ConnectionError('보드를 못 찾음')
 
   async def _write(self, path, data, kind='request'):
@@ -343,14 +357,10 @@ class Board:
     from jeepney.io.asyncio import open_dbus_router
     async with open_dbus_router('SYSTEM') as self.router:
       try:
-        device, chars = await self._connect()
-        for _ in range(10):   # 등록 칸이 아직 안 보이면 서비스 목록이 다 읽힐 때까지 기다린다
-          if CLAIM in chars:
-            break
-          await asyncio.sleep(.5)
-          _, _, chars = await self._find()
-        if CLAIM not in chars:
-          raise ConnectionError(f'등록 칸(CLAIM)이 안 보임: {sorted(chars)}')
+        # 페어링이 먼저다. 암호화 전에는 서비스 목록이 안 풀려 칸이 안 보이고, 그걸 '못 찾음'으로 포기하면 등록이 죽는다.
+        device = await self._device()
+        if device is None:
+          raise ConnectionError('보드를 못 찾음')
         paired, = await self._call(device, 'org.freedesktop.DBus.Properties', 'Get', 'ss', ('org.bluez.Device1', 'Paired'))
         print(f'[b1 enroll] device={device} paired={paired[1]}', flush=True)
         if not paired[1]:
@@ -378,6 +388,14 @@ class Board:
               with suppress(Exception):
                 await self._call(adapter, 'org.freedesktop.DBus.Properties', 'Set', 'ssv', ('org.bluez.Adapter1', 'Pairable', ('b', False)))
           print('[b1 enroll] paired', flush=True)
+        device, chars = await self._connect()
+        for _ in range(10):   # 등록 칸이 아직 안 보이면 서비스 목록이 다 읽힐 때까지 기다린다
+          if CLAIM in chars:
+            break
+          await asyncio.sleep(.5)
+          _, _, chars = await self._find()
+        if CLAIM not in chars:
+          raise ConnectionError(f'등록 칸(CLAIM)이 안 보임: {sorted(chars)}')
         raw, = await self._call(chars[META], 'org.bluez.GattCharacteristic1', 'ReadValue', 'a{sv}', ({},))
         seed = os.urandom(16)
         await self._write(chars[CLAIM], bytes(raw)[:4] + seed)

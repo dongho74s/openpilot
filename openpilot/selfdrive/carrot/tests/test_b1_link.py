@@ -55,3 +55,15 @@ def test_a_board_already_connected_is_left_alone(monkeypatch):
   monkeypatch.setattr(b1_can.asyncio, 'create_subprocess_exec', helper(did))
   asyncio.run(Quiet(did, connected=True)._connect())
   assert did == []
+
+
+def test_a_board_is_found_by_name_or_address_not_only_by_service_uuid():
+  # 광고에 서비스 UUID가 없으면 이름으로, 주소를 알면 그 보드만 본다. 옛 보드 기록에 속지 않는다.
+  any_board = b1_can.Board(b'', address=None)
+  assert any_board._is_board({'Name': 'Carrot-B1', 'RSSI': -60, 'Address': ADDRESS})
+  assert any_board._is_board({'UUIDs': [b1_can.SERVICE], 'Connected': True, 'Address': ADDRESS})
+  assert not any_board._is_board({'Name': 'Carrot-B1', 'Address': ADDRESS})   # 안 보이는 옛 기록
+  assert not any_board._is_board({'Name': '다른기기', 'RSSI': -40, 'Address': ADDRESS})
+  mine = b1_can.Board(b'', address=ADDRESS)
+  assert mine._is_board({'Address': ADDRESS})   # 신호 세기가 지워져도 아는 주소는 붙어 본다
+  assert not mine._is_board({'Name': 'Carrot-B1', 'RSSI': -40, 'Address': '02:00:00:00:00:08'})
