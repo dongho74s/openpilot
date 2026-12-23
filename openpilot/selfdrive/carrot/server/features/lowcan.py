@@ -131,12 +131,14 @@ async def register_board(address):
       save_key(key)
       return firmware
   except (TimeoutError, asyncio.TimeoutError, ConnectionError) as exc:
+    print(f"[lowcan] register unreachable: {type(exc).__name__}: {getattr(exc, 'name', '')} {exc}".strip(), flush=True)
     raise Rejected("unreachable") from exc
   except OSError:
     raise
   except Rejected:
     raise
   except Exception as exc:   # BlueZ가 짝짓기나 쓰기를 거절했다
+    print(f"[lowcan] register failed: {type(exc).__name__}: {getattr(exc, 'name', '')} {exc}".strip(), flush=True)
     raise Rejected("unreachable") from exc
   finally:
     lock.free()

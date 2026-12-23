@@ -320,17 +320,70 @@ class Board:
           self._set(f'retry: {type(e).__name__} {e}'.strip())
           await asyncio.sleep(2)
 
+  async def _serve_enroll_agent(self, device):
+    """등록 페어링 동안만 여는 Just Works 에이전트. 이 보드의 확인만 자동으로 답하고 나머지는 거절한다.
+    에이전트가 없으면 BlueZ가 Pair()를 거절할 수 있다(폰 페어링 에이전트는 그때만 열린다)."""
+    from jeepney import HeaderFields, MatchRule, new_error, new_method_return
+    with self.router.filter(MatchRule(type='method_call', path='/org/carrot/B1EnrollAgent'), bufsize=16) as queue:
+      while True:
+        msg = await queue.get()
+        method = msg.header.fields.get(HeaderFields.member)
+        mine = bool(msg.body) and msg.body[0] == device
+        if method in ('Release', 'Cancel') or (mine and method in ('RequestConfirmation', 'RequestAuthorization',
+                                                                   'AuthorizeService', 'DisplayPinCode', 'DisplayPasskey')):
+          reply = new_method_return(msg)
+        else:
+          reply = new_error(msg, 'org.bluez.Error.Rejected')
+        with suppress(Exception):
+          await self.router.send(reply)
+
   async def enroll(self):
     """앱의 '콤마 등록 창 열기'(3분) 동안 새 키를 보드에 심고 돌려준다. 전에 등록한 콤마 키는 바뀐다.
     등록 칸은 암호화된 연결에서만 써지므로 먼저 BlueZ로 페어링(Just Works)한다. 심겼는지는 돌려준 키로 붙어 봐야 안다."""
     from jeepney.io.asyncio import open_dbus_router
     async with open_dbus_router('SYSTEM') as self.router:
-      device, chars = await self._connect()
-      paired, = await self._call(device, 'org.freedesktop.DBus.Properties', 'Get', 'ss', ('org.bluez.Device1', 'Paired'))
-      if not paired[1]:
-        await self._call(device, 'org.bluez.Device1', 'Pair', wait=30)
-      raw, = await self._call(chars[META], 'org.bluez.GattCharacteristic1', 'ReadValue', 'a{sv}', ({},))
-      seed = os.urandom(16)
-      await self._write(chars[CLAIM], bytes(raw)[:4] + seed)
-      await asyncio.sleep(1)   # 보드가 키를 바꿔 저장할 틈
-      return hashlib.sha256(seed).digest()
+      try:
+        device, chars = await self._connect()
+        for _ in range(10):   # 등록 칸이 아직 안 보이면 서비스 목록이 다 읽힐 때까지 기다린다
+          if CLAIM in chars:
+            break
+          await asyncio.sleep(.5)
+          _, _, chars = await self._find()
+        if CLAIM not in chars:
+          raise ConnectionError(f'등록 칸(CLAIM)이 안 보임: {sorted(chars)}')
+        paired, = await self._call(device, 'org.freedesktop.DBus.Properties', 'Get', 'ss', ('org.bluez.Device1', 'Paired'))
+        print(f'[b1 enroll] device={device} paired={paired[1]}', flush=True)
+        if not paired[1]:
+          adapter, _, _ = await self._find()
+          pairable = None
+          if adapter:
+            props, = await self._call(adapter, 'org.freedesktop.DBus.Properties', 'Get', 'ss', ('org.bluez.Adapter1', 'Pairable'))
+            pairable = bool(props[1])
+            if not pairable:
+              # Pairable이 꺼져 있으면 콤마가 시작한 페어링도 본딩 없는 임시 키가 돼 끊기면 사라진다(bluetooth/bluez.py).
+              await self._call(adapter, 'org.freedesktop.DBus.Properties', 'Set', 'ssv', ('org.bluez.Adapter1', 'Pairable', ('b', True)))
+          agent = asyncio.create_task(self._serve_enroll_agent(device))
+          try:
+            with suppress(Exception):   # 이미 등록돼 있으면 그 에이전트(우리 것)가 답한다
+              await self._call('/org/bluez', 'org.bluez.AgentManager1', 'RegisterAgent', 'os',
+                               ('/org/carrot/B1EnrollAgent', 'NoInputNoOutput'))
+            await self._call(device, 'org.bluez.Device1', 'Pair', wait=30)
+          finally:
+            with suppress(Exception):
+              await self._call('/org/bluez', 'org.bluez.AgentManager1', 'UnregisterAgent', 'o', ('/org/carrot/B1EnrollAgent',))
+            agent.cancel()
+            with suppress(asyncio.CancelledError):
+              await agent
+            if adapter and pairable is False:
+              with suppress(Exception):
+                await self._call(adapter, 'org.freedesktop.DBus.Properties', 'Set', 'ssv', ('org.bluez.Adapter1', 'Pairable', ('b', False)))
+          print('[b1 enroll] paired', flush=True)
+        raw, = await self._call(chars[META], 'org.bluez.GattCharacteristic1', 'ReadValue', 'a{sv}', ({},))
+        seed = os.urandom(16)
+        await self._write(chars[CLAIM], bytes(raw)[:4] + seed)
+        await asyncio.sleep(1)   # 보드가 키를 바꿔 저장할 틈
+        print('[b1 enroll] claim written', flush=True)
+        return hashlib.sha256(seed).digest()
+      except Exception as e:
+        print(f'[b1 enroll] failed: {type(e).__name__}: {getattr(e, "name", "")} {e}'.strip(), flush=True)
+        raise
