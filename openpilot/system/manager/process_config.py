@@ -182,14 +182,24 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
 def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
   # Runs onroad on a GM car while a setting is on (and ObdControl, the master switch, is on), and afterwards until
   # the lamps it drove are confirmed handed back.
-  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TURN_PATH, _param_bool, control_on, is_gm
+  from openpilot.selfdrive.carrot.obd_control import LIT_PATH, SHOW_PATH, TURN_PATH, _param_bool, control_on, is_gm, signal_check
   gm = started and is_gm(getattr(CP, "carFingerprint", ""))
   # (_param_bool: a key newer than the Params build reads as off instead of failing manager's check)
   wanted = gm and control_on(params) and (any(_param_bool(params, k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
                                                           "ObdHighBeamButton", "ObdLightShow", "ObdReverseLamp",
                                                           "ObdHighBeamLamp", "ObdReverseButton", "ObdTurnButtons")) or
-                         params.get_int("ObdLampTest") > 0)
+                         params.get_int("ObdLampTest") > 0 or signal_check() is not None)   # (the settings page's test)
   return wanted or any(os.path.isfile(p) for p in (LIT_PATH, TURN_PATH, SHOW_PATH))
+
+def b1_alerts(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # The Carrot-B1 board, only on the GM car this comma is paired for. Onroad: seat vibration and cluster turn arrows.
+  # Always: vehicle commands from the phone app and the car state it shows (b1_remote). Until carParams
+  # arrive the key alone says which car this is, so turning the ignition on does not cut a command short.
+  if not os.path.isfile("/data/carrot-b1/key"):
+    return False
+  from openpilot.selfdrive.carrot.obd_control import is_gm
+  model = getattr(CP, "carFingerprint", "")
+  return not model or is_gm(model)
 
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
@@ -364,6 +374,7 @@ procs = [
   PythonProcess("carrot_server", "openpilot.selfdrive.carrot.carrot_server", always_run, enabled=not CARROT_WEB_EXTERNAL),
   PythonProcess("carrot_bluetooth", "openpilot.selfdrive.carrot.bluetooth.daemon", always_run, enabled=TICI, restart_if_crash=True),
   PythonProcess("obd_control", "openpilot.selfdrive.carrot.obd_control", obd_control, enabled=TICI, restart_if_crash=True, spawn=True),
+  PythonProcess("b1_alerts", "openpilot.selfdrive.carrot.b1_alerts", b1_alerts, enabled=TICI, restart_if_crash=True),
   PythonProcess("cweb_push", "openpilot.selfdrive.carrot.cweb_push", always_run, enabled=not PC),
   # ClusterHud can be turned on from Carrot Web in the middle of a drive: forking the running manager then can hang
   # in the kernel and stop it for good (2026-12-16, comma-7dfede6f), so this starts like the other mid-drive daemons.

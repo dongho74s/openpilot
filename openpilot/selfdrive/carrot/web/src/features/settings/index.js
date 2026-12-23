@@ -1,4 +1,4 @@
-import { mountObdDevices } from "./obd_devices.js";
+import { mountConnectedDevices } from "./connected_devices.js";
 import { createSettingsAuxLoaders, createSettingsSnapshotLoader } from "./api.js";
 import { createSettingsAuxState } from "./aux_state.js";
 import { createSettingsCatalogState } from "./catalog.js";
@@ -161,7 +161,7 @@ export function installSettingsRuntimeFacade(target = globalThis, options = {}) 
       sourceLabelKeys: CHANGE_SOURCE_LABEL_KEYS,
     }),
     view: Object.freeze({
-      mountObdDevices,
+      mountConnectedDevices,
       appendItemSection: appendSettingsItemSection,
       createGroupPlan: createSettingsGroupRenderPlan,
       createItemLayoutPlan: createSettingsItemLayoutPlan,

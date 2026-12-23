@@ -3736,8 +3736,8 @@ async function renderItems(group, options = {}) {
     }
 
     currentItemContainer.appendChild(el);
-    if (!detailMode && group === "OBD_MASTER" && name === "ObdControl") {
-      settingViewRuntime.mountObdDevices(currentItemContainer, LANG);
+    if (!detailMode && group === "EXTERNAL_DEVICES" && name === "ObdControl") {
+      settingViewRuntime.mountConnectedDevices(currentItemContainer, itemsBox, LANG, { animate: animateItems });
     }
     if (contextPanel) {
       // The setting control and its supplementary information are independent

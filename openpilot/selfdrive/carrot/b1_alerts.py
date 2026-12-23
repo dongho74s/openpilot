@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""운전석 시트 진동과 계기판 깜빡이 표시를 Carrot-B1 보드에 시킨다 (차 주인 요청, 2026-12-22).
+
+시트 진동:
+- 콤마 화면에 알림이 새로 뜨면 양쪽이 울린다. 화면에 안 뜨는 것(가속 페달 덮어쓰기, 켜고 끄는 소리 등)은 세지 않는다.
+- 차선 이탈(driverAssistance, 저속 차선 알림)과, 옆 차가 감지되는데 그쪽 깜빡이가 켜진 때는 그쪽만 울린다.
+  같은 일로 뜨는 화면 알림(ldw, laneChangeBlocked 등)이 양쪽을 또 울리지 않는다.
+계기판 깜빡이: obd_control이 OBD 동글로 바깥 등만 깜빡이는 동안(차 스스로는 모른다) 같은 박자로 계기판 화살표를 켠다.
+바깥 등과 계기판은 늘 한 세트다(차 주인 규칙, AGENTS.md). 차로 변경, 웹 리모컨의 좌·우 단추와 비상등이 모두 이 길을 탄다.
+차체 제어기의 깜빡이 상태(0x140)는 그대로라서 carState에는 나타나지 않고, 차로 변경 판단에 되돌아오지 않는다
+(2026-12-22 20:11 주행 기록에서 확인).
+
+보드(펌웨어 tx13 이상)는 이 두 가지를 정해진 신호로만 만들고, 여기서 소식이 끊기면 표시를 스스로 끈다. 조향·가감속에는 쓰지 않는다.
+진동과 깜빡이는 주행 중에만 한다. 세워 둔 동안에는 같은 연결로 휴대폰 앱의 차량 명령을 하고 차 상태를 올린다(b1_remote).
+보드 키(/data/carrot-b1/key)가 있는 GM 차에서만 돈다. 키는 당근웹 설정 → 외부 연결 기기에서 보드를 등록하면 생긴다(server/features/lowcan.py).
+같은 콤마의 b1 명령이나 그 등록 화면이 보드를 쓰려 하면(want 파일) 비켜 준다.
+설정: LowCanSeatAlerts(시트 진동), LowCanPhone(휴대폰 앱). 계기판 깜빡이를 따로 끄는 설정은 없다. 바깥 등과 한 세트이기 때문이다.
+"""
+import asyncio
+import fcntl
+import json
+import os
+import re
+import time
+from contextlib import suppress
+from functools import partial
+from pathlib import Path
+
+HOME = Path('/data/carrot-b1')
+STATUS = '/dev/shm/b1-board.json'   # 당근웹 설정 화면이 읽는 연결 상태
+LEFT, RIGHT, BOTH = 1, 2, 3
+SIDES = {'left': LEFT, 'right': RIGHT, 'hazard': BOTH}   # obd_control이 알리는 이름. 비상등은 보드 tx15부터(앞 판은 받지 않는다)
+OP_SIGNAL, OP_SEAT, MIN_FIRMWARE = 0x32, 0x33, 13
+SIGNAL_TTL_MS, SIGNAL_REFRESH_S = 1200, 0.5
+LOOP_S, PARKED_LOOP_S = 0.05, 0.5
+FOLLOW_S = 0.005     # 콤마가 깜빡이를 켜는 동안 등이 바뀌는 때를 이만큼마다 본다. 늦으면 계기판이 바깥 등과 어긋나 보인다(12/23 차에서)
+REARM_S = 2.0        # 이탈·옆 차가 이만큼 사라졌다 다시 나타나야 새 일로 친다
+SAME_ALERT_S = 3.0   # 같은 알림이 깜빡이듯 다시 뜨면 한 번으로 친다
+SAME_CAUSE_S = 1.5   # 방향 진동 뒤 이 안에 같은 까닭의 화면 알림이 뜨면 또 울리지 않는다
+CONNECT_S, PAUSE_S, WANT_S = 75, 60, 20   # 보드가 안 보이면 이만큼 찾고 쉰다(계속 훑으면 다른 블루투스에 방해된다)
+PARKED_CONNECT_S, PARKED_PAUSE_S = 25, 300   # 세워 둔 동안. 폰 거리 재기를 방해하지 않게 짧게 찾고, 명령이 오면 바로 다시 찾는다
+# 방향이 있는 화면 알림. 왼쪽·오른쪽 어느 쪽인지 알 수 있으면 그쪽만 울린다.
+LANE_ALERTS = {'ldw', 'lowSpeedLaneDeparture'}
+SIDE_ALERTS = LANE_ALERTS | {'laneChangeBlocked', 'laneChangeFastCar', 'laneChangeBsmAbort'}
+
+
+class SeatRules:
+  """언제 어느 쪽을 울릴지. 시각과 값만 받는 계산이라 기록으로 그대로 되짚을 수 있다."""
+
+  def __init__(self):
+    self.seen = {}              # (까닭, 쪽) → 마지막으로 그랬던 때
+    self.alert, self.alert_at = '', {}
+    self.sided_at = -1e9
+
+  def _new(self, t, key, active):
+    """이제 막 시작됐는가."""
+    if not active:
+      return False
+    before, self.seen[key] = self.seen.get(key, -1e9), t
+    return t - before > REARM_S
+
+  def update(self, t, alert, shown, blink, near, depart, lane_side=0):
+    """alert 알림 이름(alertType), shown 화면에 뜨는가, blink·near·depart (왼쪽, 오른쪽), lane_side 저속 때 가까운 차선 쪽.
+    울릴 쪽을 돌려준다(0 없음)."""
+    side = 0
+    for n, bit in enumerate((LEFT, RIGHT)):
+      if self._new(t, ('near', bit), blink[n] and near[n]) | self._new(t, ('depart', bit), depart[n]):
+        side |= bit
+    if side:
+      self.sided_at = t
+    alert = alert if shown else ''
+    fresh = alert != self.alert and alert and t - self.alert_at.get(alert, -1e9) > SAME_ALERT_S
+    self.alert = alert
+    if alert:
+      self.alert_at[alert] = t
+    if side or not fresh:
+      return side
+    name = alert.split('/')[0]
+    if name in SIDE_ALERTS:
+      if t - self.sided_at <= SAME_CAUSE_S:
+        return 0
+      sides = [depart, (lane_side == LEFT, lane_side == RIGHT)] if name in LANE_ALERTS else [(blink[0] and near[0], blink[1] and near[1]), blink]
+      for left, right in sides:
+        if left != right:
+          self.sided_at = t
+          return LEFT if left else RIGHT
+    return BOTH
+
+
+class SignalSender:
+  """계기판 깜빡이: 바뀐 때 바로, 켜져 있는 동안은 유효 시간이 지나기 전에 다시 알린다. 보낼 것이 없으면 None."""
+
+  def __init__(self):
+    self.last, self.at = (0, False), -1e9
+
+  def update(self, t, side, lit):
+    side = SIDES.get(side, 0)
+    now = (side, bool(side and lit))
+    if now == self.last and not (now[0] and t - self.at >= SIGNAL_REFRESH_S):
+      return None
+    self.last, self.at = now, t
+    return bytes([now[0], now[1]]) + SIGNAL_TTL_MS.to_bytes(2, 'little')
+
+
+def near_line(model, limit=1.3):
+  """저속 차선 알림에는 방향이 없다. 모델이 본 두 차선 가운데 더 가까운 쪽."""
+  from openpilot.selfdrive.controls.lib.ldw import CAMERA_OFFSET
+  lines, probs = model.laneLines, model.laneLineProbs
+  if len(lines) < 3 or len(probs) < 3 or not len(lines[1].y) or not len(lines[2].y):
+    return 0
+  left = -(lines[1].y[0] + CAMERA_OFFSET) if probs[1] > .5 else 99
+  right = lines[2].y[0] + CAMERA_OFFSET if probs[2] > .5 else 99
+  return 0 if min(left, right) > limit or left == right else LEFT if left < right else RIGHT
+
+
+def new_enough(firmware):
+  m = re.match(r'tx(\d+)', firmware or '')
+  return bool(m) and int(m[1]) >= MIN_FIRMWARE
+
+
+class Switch:
+  """웹설정 스위치. 1초마다 다시 읽는다. 아직 이 설정을 모르는 빌드(재부팅해 다시 빌드되기 전)에서는 켜짐으로 친다."""
+
+  def __init__(self, params, name, clock=time.monotonic):
+    self.params, self.name, self.clock, self.on, self.at = params, name, clock, True, -1e9
+
+  def __call__(self):
+    if self.clock() - self.at >= 1:
+      self.at = self.clock()
+      try:
+        self.on = bool(self.params.get_bool(self.name))
+      except Exception:
+        self.on = True
+    return self.on
+
+
+def tell(state, firmware=None, address=None, path=None):
+  """설정 화면에 보이는 연결 상태. 붙어 있거나 찾는 동안에는 1초쯤마다 다시 쓴다."""
+  path = path or STATUS
+  with suppress(OSError):
+    with open(path + '.tmp', 'w') as f:
+      json.dump({'mono': time.monotonic(), 'state': state, 'firmware': firmware, 'address': address}, f)
+    os.replace(path + '.tmp', path)
+
+
+class Lock:
+  """b1 명령과 같은 잠금 파일. 같은 콤마에서는 한 번에 하나만 보드에 붙는다."""
+
+  def __init__(self, home=HOME):
+    self.home, self.file = home, None
+
+  def take(self):
+    f = open(self.home / 'lock', 'w')
+    try:
+      fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+      f.close()
+      return False
+    self.file = f
+    return True
+
+  def free(self):
+    if self.file:
+      self.file.close()
+      self.file = None
+
+  def wanted(self, now=None):
+    try:
+      return 0 <= (now or time.time()) - os.stat(self.home / 'want').st_mtime < WANT_S
+    except OSError:
+      return False
+
+
+class Inputs:
+  """콤마 메시지에서 규칙에 넣을 값만 꺼낸다."""
+
+  def __init__(self):
+    from openpilot.cereal import messaging
+    from openpilot.selfdrive.carrot.cluster.cluster_obd_turn import ObdTurnReader
+    self.sm, self.turn = messaging.SubMaster(['selfdriveState', 'carState', 'driverAssistance', 'modelV2', 'deviceState']), ObdTurnReader(sides=tuple(SIDES), read_s=0)
+
+  def lamps(self):
+    """콤마가 깜빡이는 쪽과 지금 켜진 순간인지."""
+    return self.turn.read()
+
+  def armed(self):
+    """콤마가 곧 운전자의 깜빡이를 이어받는가."""
+    return self.turn.armed
+
+  def onroad(self):
+    """시동이 켜져 있나. 아직 모르면 None."""
+    return bool(self.sm['deviceState'].started) if self.sm.recv_frame['deviceState'] > 0 else None
+
+  def read(self):
+    self.sm.update(0)
+    fresh = lambda name: self.sm.alive[name] and self.sm.recv_frame[name] > 0  # noqa: E731
+    ss, cs, da = self.sm['selfdriveState'], self.sm['carState'], self.sm['driverAssistance']
+    side, lit = self.lamps()
+    car, state = fresh('carState'), fresh('selfdriveState')
+    alert = ss.alertType if state else ''
+    return dict(
+      alert=alert, shown=state and str(ss.alertSize) != 'none',
+      blink=(car and cs.leftBlinker or side == 'left', car and cs.rightBlinker or side == 'right'),
+      near=(car and cs.leftBlindspot, car and cs.rightBlindspot),
+      depart=(da.leftLaneDeparture, da.rightLaneDeparture) if fresh('driverAssistance') else (False, False),
+      lane_side=near_line(self.sm['modelV2']) if alert.startswith('lowSpeedLaneDeparture') and fresh('modelV2') else 0,
+    ), side, lit
+
+
+async def rest(inputs, lamps, seconds, clock, sleep):
+  """고리가 한 번 쉬는 동안. 깜빡이는 중이거나 곧 이어받을 참이면 등이 바뀌자마자 깬다."""
+  if not lamps[0] and not inputs.armed():
+    return await sleep(seconds)
+  end = clock() + seconds
+  while clock() < end:
+    await sleep(FOLLOW_S)
+    if inputs.lamps() != lamps:
+      return
+
+
+async def drive(board, inputs, wanted, log, clock=time.monotonic, sleep=asyncio.sleep, remote=None, seat_on=lambda: True):
+  """붙어 있는 동안 도는 고리. b1 명령이 보드를 원하거나 너무 오래 못 붙으면 끝난다(까닭을 돌려준다).
+  remote가 있고 세워 둔 동안에는 천천히 돌며 연결만 지킨다. 앱 명령을 하는 중에는 끝까지 연결을 놓지 않는다."""
+  rules, signal, lost, ready, tick, told, refused = SeatRules(), SignalSender(), clock(), False, 0, None, False
+  while True:
+    t = clock()
+    refused = board.state != 'connected' and (refused or board.state == 'wrong key')
+    state = 'connected' if ready and board.state == 'connected' else 'wrong key' if refused else 'searching'
+    if told is None or told[0] != state or t - told[1] >= 1:
+      told = state, t
+      tell(state, getattr(board, 'firmware', None), getattr(board, 'found', None))
+    values, side, lit = inputs.read()
+    if remote:
+      remote.set_onroad(inputs.onroad())
+      remote.calm = lambda: not inputs.lamps()[0] and not inputs.armed()   # 깜빡이를 켜는 동안에는 상태를 읽지 않는다
+    parked = remote is not None and remote.onroad is False
+    seat = rules.update(t, **values)            # 못 붙은 동안의 일은 지나간 것으로 친다. 붙자마자 몰아 울리지 않는다
+    if board.state == 'connected':
+      lost = t
+      if not ready and getattr(board, 'firmware', None) is not None:
+        ready = new_enough(board.firmware)
+        log(f"b1_alerts: 보드 {board.firmware} {'준비됨' if ready else '펌웨어가 낮아 쓰지 않음'}")
+        if not ready:
+          return 'old firmware'
+      if ready:
+        try:
+          if seat and seat_on():
+            await board.send(OP_SEAT, bytes([seat]))
+          if (body := signal.update(t, side, lit)) is not None:
+            await board.send(OP_SIGNAL, body)
+            if remote:
+              remote.signalled(body[0], bool(body[1]))
+        except Exception as e:   # 끊김은 Board가 다시 붙인다. 놓친 진동은 다시 보내지 않는다
+          log(f'b1_alerts: 못 보냄 {type(e).__name__}')
+          signal = SignalSender()
+    elif t - lost > (PARKED_CONNECT_S if parked else CONNECT_S) and not (remote and remote.busy):
+      return 'wrong key' if refused else 'not found'
+    else:
+      signal = SignalSender()
+    tick += 1
+    if (parked or tick % 10 == 0) and wanted() and not (remote and remote.busy):
+      return 'wanted'
+    await rest(inputs, (side, lit), PARKED_LOOP_S if parked else LOOP_S, clock, sleep)
+
+
+async def run():
+  from openpilot.selfdrive.carrot.obd_control import raise_priority
+  raise_priority()   # 순서를 기다리느라 계기판이 바깥 등보다 늦지 않게
+  from openpilot.common.params import Params
+  from openpilot.common.swaglog import cloudlog
+  from openpilot.selfdrive.carrot.b1_can import Board
+  from openpilot.selfdrive.carrot.b1_remote import HighSpeed, Remote
+  log, inputs, lock = cloudlog.info, Inputs(), Lock()
+  key, params = bytes.fromhex((HOME / 'key').read_text().strip()), Params()
+  remote = Remote(log, high=HighSpeed(), phone=Switch(params, 'LowCanPhone'))
+  make = partial(Board, address=saved_address())
+  server = await remote.serve()
+  watch = asyncio.create_task(remote.watch())
+  try:
+    while True:
+      if lock.wanted() or not lock.take():
+        await asyncio.sleep(1)
+        continue
+      await hold(key, inputs, lock, log, remote, make, Switch(params, 'LowCanSeatAlerts'))
+  finally:
+    server.close()
+    watch.cancel()
+
+
+def saved_address(home=HOME):
+  """웹에서 등록한 보드의 주소. 그 전에 등록한 콤마에는 없다(None: 보이는 보드에 붙는다)."""
+  try:
+    return json.loads((home / 'board.json').read_text())['address']
+  except (OSError, ValueError, KeyError, TypeError):
+    return None
+
+
+async def hold(key, inputs, lock, log, remote, make, seat_on=lambda: True):
+  """보드에 한 번 붙어 있다가, 까닭에 따라 쉰다."""
+  why, task = '', None
+
+  def state(s):
+    log(f'b1_alerts: {s}')
+    if s != 'connected':
+      remote.lost()
+
+  def status(s):
+    board.firmware = s.firmware
+    remote.status(s)
+
+  def reply(op, code, text):
+    remote.reply(op, code, text)
+    if text.startswith('[live]'):
+      log(f'b1_alerts: {text}')
+
+  try:
+    board = make(key, on_frames=remote.frames, on_reply=reply, on_status=status, on_state=state, stream=False)
+    board.firmware = None
+    remote.attach(board)
+    remote.kick.clear()
+    task = asyncio.create_task(board.run())
+    why = await drive(board, inputs, lock.wanted, log, remote=remote, seat_on=seat_on)
+  finally:
+    remote.attach(None)
+    if task:
+      task.cancel()
+      with suppress(asyncio.CancelledError, Exception):
+        await task
+    lock.free()
+  log(f'b1_alerts: 쉼 ({why})')
+  tell({'wanted': 'searching', 'not found': 'resting'}.get(why, why), board.firmware)
+  if why == 'wanted':
+    await asyncio.sleep(3)
+    return
+  with suppress(asyncio.TimeoutError, TimeoutError):
+    await asyncio.wait_for(remote.kick.wait(), PARKED_PAUSE_S if remote.onroad is False else PAUSE_S)
+
+
+def main():
+  with suppress(KeyboardInterrupt):
+    asyncio.run(run())
+
+
+if __name__ == '__main__':
+  main()

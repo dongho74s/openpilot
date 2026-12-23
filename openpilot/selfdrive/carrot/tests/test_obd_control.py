@@ -109,7 +109,11 @@ class Rig:
                              now=lambda: self.t, lit_path=self.lit_path, address_path=self.address_path,
                              status_path=str(tmp_path / "status.json"), turn_path=self.turn_path,
                              beam_path=str(tmp_path / "beam"), show_path=self.show_path,
-                             rev_blink_path=str(tmp_path / "rev_blink"), hb_lamp_path=str(tmp_path / "hb_lamp"))
+                             rev_blink_path=str(tmp_path / "rev_blink"), hb_lamp_path=str(tmp_path / "hb_lamp"),
+                             body_path=str(tmp_path / "body"), body_result_path=str(tmp_path / "body_result"),
+                             check_path=str(tmp_path / "check"), check_result_path=str(tmp_path / "check_result"))
+    self.check_path, self.check_result_path = str(tmp_path / "check"), str(tmp_path / "check_result")
+    self.body_path, self.body_result_path = str(tmp_path / "body"), str(tmp_path / "body_result")
     self.hb_lamp_path = str(tmp_path / "hb_lamp")
     self.beam_path = str(tmp_path / "beam")
     self.rev_blink_path = str(tmp_path / "rev_blink")
@@ -141,6 +145,18 @@ class Rig:
   @property
   def turn_held(self):
     return os.path.exists(self.turn_path)
+
+  def ask_body(self, command, ident="a", wait=12.0):
+    oc._write_file(self.body_path, json.dumps({"id": ident, "command": command, "until": self.t + wait}))
+
+  def body_answer(self):
+    return json.load(open(self.body_result_path)) if os.path.isfile(self.body_result_path) else None
+
+  def ask_check(self, side, ident="c", age=0.0):
+    oc._write_file(self.check_path, json.dumps({"id": ident, "side": side, "at": self.t - age}))
+
+  def check_answer(self):
+    return json.load(open(self.check_result_path))["state"] if os.path.isfile(self.check_result_path) else None
 
   def step(self, dt=1.0, md=None, cs=None):
     self.t += dt
@@ -431,7 +447,7 @@ def test_link_sets_up_the_bcm_and_sends_nothing_else():
   assert sock.out[0] == "ATZ" and "ATSH241" in sock.out and "ATCRA641" in sock.out
   assert all(c.startswith("AT") for c in sock.out)
   for bad in ("AE15FFFFFFFFFF", "AE1BFFFFFFFF", "AE02F0F0FDFD00", "AE210000FFFF", "ATSH7E0", "3E00", "14FFFFFF", "ATMA",
-              "AE7420200", "AE742020", "AE10FFFFFFFFFF", "AE22FFFFFFFF", "AE5DFFFFFFFFFF", "AE49FFFFFFFFFF",
+              "AE7420200", "AE742020", "AE10FFFF000000", "AE3BFFFFFFFFFF", "AE4CFFFFFFFFFF", "AE22FFFFFFFF", "AE5DFFFFFFFFFF", "AE49FFFFFFFFFF",
               "ae1bffffffffff", "AE1BFFFFFFFFFF\rAE15FF"):
     with pytest.raises(ValueError):
       link.cmd(bad)
@@ -578,6 +594,15 @@ def run_for(r, seconds, md, cs, dt=0.05):
     r.step(dt, md, cs)
 
 
+def let_go(r, cs=None):
+  """The lane change is over: the flash that is lit lasts out its time, then the lamps go back."""
+  for _ in range(10):
+    r.step(0.05, model(), cs or car())
+    if r.ctl.turn_side is None:
+      return
+  raise AssertionError("the held flash does not end")
+
+
 def test_pass_readiness_detects_transport_hangup_without_writing():
   link = oc.ElmLink.__new__(oc.ElmLink)
   link.s, peer = socket.socketpair()
@@ -654,11 +679,28 @@ def test_end_of_hold_hands_the_lamps_back_and_ends_control(tmp_path):
   r = turn_rig(tmp_path)
   r.step(1.0)
   run_for(r, 1.0, model("laneChangeLeft"), car())
-  r.step(0.05, model(), car())
+  let_go(r)
   assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held and not r.ctl.turn_lit
   n = len(r.sent)
   run_for(r, 5.0, model(), car())
   assert len(r.sent) == n and r.links[-1].closed is False   # the link stays up for the next change
+
+
+def test_the_last_flash_of_a_hold_is_not_cut_short_but_the_driver_never_waits(tmp_path):
+  for k, (md, cs, setting) in enumerate([(model(), car(), True), (model(), car(right=True), True), (None, car(), True),
+                                         (model(), None, True), (model(), car(), False)]):
+    (tmp_path / str(k)).mkdir()
+    r = turn_rig(tmp_path / str(k))
+    r.step(1.0)
+    while not r.ctl.flash_lit:
+      r.step(0.05, model("laneChangeLeft"), car())
+    on = r.t
+    r.params.v["ObdTurnSignalHold"] = setting
+    while r.ctl.turn_side is not None:
+      r.step(0.01, md, cs)
+      assert json.load(open(r.ctl.status_path))["flash"] is (r.ctl.turn_side is not None)   # the cluster stays with the lamps
+    assert r.t - on == pytest.approx(oc.BLINK_ON_S if k == 0 else 0.01, abs=0.011), k
+    assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL]
 
 
 def test_end_of_hold_with_pocket_lamps_lit_keeps_device_control(tmp_path):
@@ -666,7 +708,7 @@ def test_end_of_hold_with_pocket_lamps_lit_keeps_device_control(tmp_path):
   r.step(1.0)
   assert r.sent == [oc.POCKET_ON] and r.lit
   run_for(r, 1.0, model("laneChangeRight"), car())
-  r.step(0.05, model(), car())
+  let_go(r)
   assert r.sent[-1] == oc.TURN_RELEASE and oc.END_CONTROL not in r.sent and r.lit
   assert r.turn_held and r.ctl.bcm_owed   # AE 00 is still owed: the marker stays for it
 
@@ -675,19 +717,21 @@ def test_lever_on_the_whole_change_sends_nothing(tmp_path):
   r = turn_rig(tmp_path)
   r.step(1.0)
   run_for(r, 5.0, model("laneChangeLeft"), car(left=True))
-  assert not [p for p in r.sent if p.startswith("AE")] and not r.turn_held
+  assert not [p for p in r.sent if p.startswith("AE")] and not r.ctl.turn_held
+  assert r.turn_marker() == ADDR   # ready for the lever going off ...
+  r.step(0.05, model(), car())
+  assert not r.turn_held and not [p for p in r.sent if p.startswith("AE")]   # ... and gone with the change: nothing was lit
 
 
 def test_lever_going_off_mid_change_starts_flashing_at_once(tmp_path):
   r = turn_rig(tmp_path)
   r.step(1.0)
-  run_for(r, 2.0, model("laneChangeLeft"), car(left=True))
-  r.step(0.05, model("laneChangeLeft"), car())   # marker written
-  assert r.turn_held and oc.TURN_ON["left"] not in r.sent
-  r.step(0.05, model("laneChangeLeft"), car())   # ON one step later, on inputs read after the marker sync
-  assert r.sent[-1] == oc.TURN_ON["left"]
+  run_for(r, 2.25, model("laneChangeLeft"), car(left=True))
+  assert r.turn_marker() == ADDR and not r.ctl.turn_held and oc.TURN_ON["left"] not in r.sent   # marked while the lever is on
+  r.step(0.05, model("laneChangeLeft"), car())   # so the first ON goes in the very step that sees it go off
+  assert r.sent[-1] == oc.TURN_ON["left"] and r.ctl.turn_held
   run_for(r, 0.5, model("laneChangeLeft"), car(left=True))   # pressed again: the BCM takes over
-  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.turn_held
+  assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL] and not r.ctl.turn_held
 
 
 @pytest.mark.parametrize("change", ["IsOnroad", "ObdTurnSignalHold"])
@@ -1009,7 +1053,7 @@ def test_refused_pocket_on_does_not_keep_device_control_after_a_hold(tmp_path):
   r.step(1.0)
   assert r.lit and r.ctl.state == "retry"
   run_for(r, 0.1, model("laneChangeLeft"), car())
-  r.step(0.05, model(), car())
+  let_go(r)
   assert r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL]
 
 
@@ -1166,7 +1210,7 @@ def test_a_confirmed_hand_back_survives_a_link_error_right_after(tmp_path):
   r.step(1.0)
   run_for(r, 0.1, model("laneChangeLeft"), car())
   r.raise_on = {oc.END_CONTROL}
-  r.step(0.05, model(), car())
+  let_go(r)
   assert r.turn_held and r.sent[-2:] == [oc.TURN_RELEASE, oc.END_CONTROL]   # AE 00 unconfirmed: the marker stays
   n = len(r.sent)
   run_for(r, oc.TURN_RECONNECT_S + 1.5, model(), car())
@@ -1330,27 +1374,55 @@ def test_lever_hazards_or_unknown_car_state_hand_the_lamps_back(tmp_path, cs):
   assert ae(r, n) == [oc.NIGHT_ON] and r.turn_held
 
 
-def test_lever_hand_back_ends_control_even_with_pocket_lamps_kept(tmp_path):
+def test_the_lever_gets_the_lamps_at_once_and_the_pocket_lamps_stay_lit(tmp_path):
   r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
   r.step(1.0)
   run_for(r, 0.1, model(), car())
   assert r.lit and oc.NIGHT_ON in r.sent
   n = len(r.sent)
   run_for(r, 0.1, model(), car(left=True))
+  assert ae(r, n) == [oc.TURN_RELEASE] and not r.ctl.turn_lit   # the mask gives them back (12/23), no AE 00
+  run_for(r, 5.0, model(), car(left=True))
+  assert oc.END_CONTROL not in r.sent and ae(r, n).count(oc.TURN_RELEASE) == 1 and r.ctl.state == "on"
+
+
+@pytest.mark.parametrize("answer", ["refused", "none"])
+def test_a_release_the_bcm_does_not_confirm_ends_control_at_once_for_the_lever(tmp_path, answer):
+  r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  r.answers[oc.TURN_RELEASE] = answer
+  n = len(r.sent)
+  run_for(r, 0.1, model(), car(left=True))
+  assert ae(r, n)[:2] == [oc.TURN_RELEASE, oc.END_CONTROL]
+
+
+def test_unknown_car_state_ends_control_even_with_pocket_lamps_kept(tmp_path):
+  r = night_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 0.1, model(), car())
+  n = len(r.sent)
+  run_for(r, 0.1, model(), car(lamps=False))
   assert ae(r, n)[:2] == [oc.TURN_RELEASE, oc.END_CONTROL] and oc.POCKET_ON in r.sent[n:]   # pocket lamps lit again
 
 
-def test_a_mask_only_hand_back_is_completed_when_the_lever_comes_on(tmp_path):
+def test_a_mask_only_hand_back_is_repeated_when_the_lever_comes_on(tmp_path):
   r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
   r.step(1.0)
   run_for(r, 0.1, model("laneChangeLeft"), car())
-  run_for(r, 0.1, model(), car())                 # hold over: mask-0 hand-back only, pocket lamps kept
+  let_go(r)                 # hold over: mask-0 hand-back only, pocket lamps kept
   assert ae(r)[-1] == oc.TURN_RELEASE and oc.END_CONTROL not in r.sent and r.ctl.bcm_owed
   n = len(r.sent)
   run_for(r, 0.2, model(), car(left=True))
-  assert ae(r, n).count(oc.END_CONTROL) == 1 and not r.ctl.bcm_owed
+  assert ae(r, n) == [oc.TURN_RELEASE] and r.ctl.bcm_owed and r.turn_held   # once more, and the marker stays
   run_for(r, 2.0, model(), car(left=True))
-  assert ae(r, n).count(oc.END_CONTROL) == 1
+  run_for(r, 1.0, model(), car())
+  assert ae(r, n).count(oc.TURN_RELEASE) == 1
+  run_for(r, 0.2, model(), car(hazard=True))
+  assert ae(r, n).count(oc.TURN_RELEASE) == 2 and oc.END_CONTROL not in r.sent   # the next one again
+  r.params.v["ObdPocketLight"] = False
+  run_for(r, 2.5, model(), car())
+  assert ae(r, n).count(oc.END_CONTROL) == 1 and not r.ctl.bcm_owed and not r.turn_held   # with the pocket lamps, all of it
 
 
 def test_night_mode_during_a_hold_keeps_the_other_front_lamp(tmp_path):
@@ -1456,7 +1528,7 @@ def test_pocket_lamps_lit_again_while_end_of_control_is_kept_back(tmp_path):
   r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
   r.step(1.0)
   run_for(r, 0.1, model("laneChangeLeft"), car())
-  run_for(r, 0.1, model(), car())
+  let_go(r)
   assert r.ctl.bcm_owed
   run_for(r, 0.3, model("laneChangeLeft"), car())   # a new hold may start
   assert ae(r)[-1] == oc.TURN_ON["left"] or oc.TURN_ON["left"] in ae(r)[-3:]
@@ -1624,14 +1696,14 @@ def test_a_given_up_flash_keeps_night_mode_off_until_the_change_ends(tmp_path):
 
 
 # --- night mode review round 2 -------------------------------------------------------------------------------------------
-def test_a_refused_end_of_control_for_the_lever_is_retried_before_anything_new(tmp_path):
+def test_a_refused_end_of_control_is_retried_before_anything_new(tmp_path):
   r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
   r.step(1.0)
   run_for(r, 0.1, model("laneChangeLeft"), car())
-  run_for(r, 0.1, model(), car())
+  let_go(r)
   assert r.ctl.bcm_owed
   r.answers[oc.END_CONTROL] = "refused"
-  run_for(r, 0.1, model(), car(left=True))
+  run_for(r, 0.1, model(), car(lamps=False))   # carState unknown: as far as AE 00
   assert r.turn_held and r.ctl.full_owed
   r.answers.clear()
   n = len(r.sent)
@@ -1691,9 +1763,9 @@ def test_an_unconfirmed_end_of_control_comes_before_pocket_lamps(tmp_path):
   r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
   r.step(1.0)
   run_for(r, 0.1, model("laneChangeLeft"), car())
-  run_for(r, 0.1, model(), car())
+  let_go(r)
   r.answers[oc.END_CONTROL] = "refused"
-  run_for(r, 0.1, model(), car(left=True))
+  run_for(r, 0.1, model(), car(lamps=False))
   assert r.ctl.bcm_owed and r.ctl.full_owed
   r.answers.clear()
   r.ctl.next_refresh = 0.0
@@ -1883,7 +1955,7 @@ def test_the_flash_end_frame_carries_no_test_bit(tmp_path):
   run_for(r, 0.1, model("laneChangeLeft"), car(**P))   # a flash ON goes out (test bits stay out of flash frames)
   assert ae(r)[-1] == oc.TURN_ON["left"] and r.ctl.flash_lit
   n = len(r.sent)
-  r.step(0.05, model(), car(**P))                       # hold over, parked: the flash end goes alone
+  let_go(r, car(**P))                       # hold over, parked: the flash end goes alone
   assert ae(r, n) == [oc.TURN_RELEASE] and not r.ctl.test_sent
   run_for(r, 0.2, model(), car(**P))
   assert ae(r, n)[-1] == "AE020000010100"               # then the test bit, through the check before every ON
@@ -2301,7 +2373,8 @@ def test_run_keeps_the_fast_loop_while_a_turn_lamp_session_lasts(monkeypatch):
     turn_on = turn_lit = show_active = blinking = False
     turn_session = True
     stop_requested = False
-    link = None
+    link = turn_side = None
+    hurry = False
 
     def step(self, md, cs):
       if slept:
@@ -2849,7 +2922,7 @@ def test_run_hardly_pauses_while_a_show_plays(monkeypatch):
     turn_on = turn_lit = turn_session = blinking = False
     show_active = True
     stop_requested = False
-    link = None
+    link = turn_side = None
 
     def step(self, md, cs):
       if slept:
@@ -3131,7 +3204,7 @@ def test_run_hardly_pauses_while_a_blink_plays(monkeypatch):
     turn_on = turn_lit = turn_session = show_active = False
     blinking = True
     stop_requested = False
-    link = None
+    link = turn_side = None
 
     def step(self, md, cs):
       if slept:
@@ -3507,6 +3580,407 @@ def test_hazard_flashes_all_four_at_the_flasher_rhythm(tmp_path):
   assert st["turn"] == "hazard"
 
 
+def status_at_each_request(r):
+  """What the status file (the cluster) said the moment each request went out."""
+  told = []
+  ask = FakeLink._request
+
+  def request(link, payload):
+    with open(r.ctl.status_path) as f:
+      s = json.load(f)
+    told.append((payload, s["turn"], s["flash"]))
+    return ask(link, payload)
+  return told, request
+
+
+@pytest.mark.parametrize("side", list(oc.SIDE_BITS))
+def test_the_cluster_is_told_of_an_edge_before_the_lamps_not_after_the_answer(tmp_path, monkeypatch, side):
+  r = Rig(tmp_path, IsOnroad=True)
+  r.req_s = 0.17
+  told, request = status_at_each_request(r)
+  monkeypatch.setattr(FakeLink, "_request", lambda link, payload: request(link, payload))
+  r.step(1.0)
+  r.ask_check(side)
+  run_for(r, 8.0, model(), car(gear="park", standstill=True))
+  ons = [t for t in told if t[0] == oc.TURN_ON[side]]
+  offs = [b for a, b in zip(told, told[1:]) if a[0] == oc.TURN_ON[side] and b[0].startswith("AE02")]
+  assert len(ons) == len(offs) == oc.CHECK_FLASHES and r.check_answer() == "ok"
+  assert all(t[1:] == (side, True) for t in ons) and all(t[1:] == (side, False) for t in offs)
+
+
+@pytest.mark.parametrize("cs", [car(), car(left=True)])
+def test_the_cluster_goes_dark_with_the_lamps_at_the_end_of_a_hold(tmp_path, monkeypatch, cs):
+  r = turn_rig(tmp_path)
+  told, request = status_at_each_request(r)
+  monkeypatch.setattr(FakeLink, "_request", lambda link, payload: request(link, payload))
+  r.step(1.0)
+  while not r.ctl.flash_lit:
+    r.step(0.05, model("laneChangeLeft"), car())
+  told.clear()
+  let_go(r, cs)
+  assert told[0] == (oc.TURN_RELEASE, None, False)   # told before the request, not after its answer
+
+
+def test_an_off_the_bcm_refuses_reads_as_lit_again(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  while not r.ctl.flash_lit:
+    r.step(0.05, model("laneChangeLeft"), car())
+  off = oc.turn_frame(0)
+  r.answers[off] = "7F AE 31"
+  n = len(r.sent)
+  while off not in r.sent[n:]:
+    r.step(0.05, model("laneChangeLeft"), car())
+  with open(r.ctl.status_path) as f:
+    assert json.load(f)["flash"] is True and r.ctl.flash_edge is None
+
+
+def test_a_dropped_link_leaves_no_edge_behind(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  r.raise_on.add(oc.TURN_ON["left"])
+  for _ in range(6):
+    r.step(0.05, model("laneChangeLeft"), car())
+  assert r.ctl.flash_edge is None and r.ctl.link is None
+
+
+@pytest.mark.parametrize("params", [dict(ObdPocketLight=True), dict(ObdReverseLamp=True)])
+def test_lamps_already_lit_are_not_resent_between_the_hazard_flashes(tmp_path, params):
+  """12/23 in the car: the pocket lamps' 2 s resend held a hazard flash lit 0.6 s. TesterPresent keeps them meanwhile."""
+  r = Rig(tmp_path, IsOnroad=True, ObdTurnButtons=True, **params)
+  held = oc.POCKET_ON if "ObdPocketLight" in params else oc.REVERSE_ON
+  r.req_s = 0.17
+  cs = car(gear="park", standstill=True)
+  run_for(r, 5.0, model(), cs)
+  assert held in r.sent
+  r.params.v["ObdHazardLamp"] = True
+  while not r.ctl.flash_lit:
+    r.step(0.05, model(), cs)
+  start, n, when = r.t, len(r.sent), []
+  while r.t < start + 25:
+    k = len(r.sent)
+    r.step(0.05, model(), cs)
+    when += [r.t - start for p in r.sent[k:] if p == held]
+  assert when[0] > 5 and 2 <= len(when) <= 3 and min(b - a for a, b in zip(when, when[1:])) > 8
+  assert r.sent[n:].count(oc.TESTER_PRESENT) >= 8   # ... which goes on all along
+  r.params.v["ObdHazardLamp"] = False
+  k = len(r.sent)
+  run_for(r, 4.0, model(), cs)
+  assert r.sent[k:].count(held) >= 1   # and the 2 s pace is back
+
+
+ONE_TOUCH_S = 2.27   # the lever's three flashes in the car: 0x140 read on for 2.25-2.28 s (12/23, four lane changes)
+
+
+def drive_like_the_car(r, seconds, md, cs):
+  """run()'s own pace: every step starts where the last one's request and pause ended. md / cs: functions of the time."""
+  t0 = r.t
+  while r.t - t0 < seconds:
+    c = r.ctl
+    edge = c.turn_next - r.t if c.turn_side is not None else 0.0
+    pause = oc.SHOW_LOOP_S if c.blinking or c.hurry else oc.FAST_LOOP_S
+    dt = min(pause, edge) if edge > 0 else pause
+    r.step(dt, md(r.t + dt - t0), cs(r.t + dt - t0))
+
+
+def requests_with_times(monkeypatch):
+  out, ask, cmd = [], FakeLink._request, FakeLink.cmd
+
+  def request(link, payload):
+    out.append((link.rig.t, payload))
+    return ask(link, payload)
+
+  def command(link, text, wait=2.0):
+    out.append((link.rig.t, text))
+    link.rig.t += link.rig.req_s
+    return cmd(link, text, wait)
+  monkeypatch.setattr(FakeLink, "_request", request)
+  monkeypatch.setattr(FakeLink, "cmd", command)
+  return out
+
+
+@pytest.mark.parametrize("params", [{}, {"ObdPocketLight": True}])
+def test_the_held_flash_follows_a_one_touch_signal_without_a_gap(tmp_path, monkeypatch, params):
+  """12/23 on the road: the lamps stayed dark 0.4-0.8 s between the lever's last flash and the first held one. Whatever
+  the pocket lamps' resend and TesterPresent are up to when the lever is touched, the first ON goes out at once."""
+  out = requests_with_times(monkeypatch)
+  for k in range(24):
+    (tmp_path / str(k)).mkdir()
+    r = turn_rig(tmp_path / str(k), params=params)
+    r.req_s = 0.17
+    r.step(1.0)
+    out.clear()
+    start = 4.0 + k * 0.0917
+    off = r.t + start + ONE_TOUCH_S
+    on = lambda t: start <= t < start + ONE_TOUCH_S   # noqa: E731, B023
+    change = lambda t: start + 0.1 <= t < start + ONE_TOUCH_S + 3.0   # noqa: E731, B023
+    drive_like_the_car(r, start + ONE_TOUCH_S + 5.0, lambda t: model("laneChangeLeft" if change(t) else "none"), lambda t: car(left=on(t)))
+    ons = [t for t, p in out if p == oc.TURN_ON["left"]]
+    assert 0 <= ons[0] - off <= 0.03, k
+    assert all(0.70 <= b - a <= 0.80 for a, b in zip(ons, ons[1:])) and len(ons) in (4, 5), (k, ons)
+    # every flash is lit the same time, the last one too: the change ends in the middle of some of them
+    lit = [min(t for t, p in out if t > a and p in (oc.TURN_RELEASE, oc.END_CONTROL)) - a for a in ons]
+    assert all(0.39 <= x <= 0.45 for x in lit), (k, lit)
+    if params:   # the pocket lamps stay ours: the BCM lets go ~5 s after the last TesterPresent
+      testers = [t for t, p in out if p == oc.TESTER_PRESENT]
+      assert max(b - a for a, b in zip(testers, testers[1:])) <= 4.0, k
+      assert r.lit and r.sent.count(oc.POCKET_ON) >= 2
+
+
+@pytest.mark.parametrize("params", [{}, {"ObdPocketLight": True}])
+def test_the_held_flash_keeps_the_beat_of_a_latched_lever(tmp_path, monkeypatch, params):
+  """The lever let go anywhere in the stock flasher's 0.75 s beat: the held flash goes on in that beat. 12/23 on the road
+  11 of 14 went off in the dark phase, where lighting at once shows as a 0.1 s gap."""
+  out = requests_with_times(monkeypatch)
+  for k in range(30):
+    (tmp_path / str(k)).mkdir()
+    r = turn_rig(tmp_path / str(k), params=params)
+    r.req_s = 0.17
+    r.step(1.0)
+    start, held = 4.0 + k * 0.0917, 4.5 + k * 0.05   # let go at every phase of two beats
+    begin, off = r.t + start, r.t + start + held
+    out.clear()
+    drive_like_the_car(r, start + held + 3.0, lambda t: model("laneChangeLeft" if t >= start + 0.1 else "none"),   # noqa: B023
+                       lambda t: car(left=start <= t < start + held))   # noqa: B023
+    ons = [t for t, p in out if p == oc.TURN_ON["left"]]
+    late = (off - begin) % oc.LEVER_BEAT_S
+    slack = 0.20   # the lever coming on may be seen that late: one request (ATRV, the pocket lamps' resend) was under way
+    beats = [abs((x - begin + 0.375) % oc.LEVER_BEAT_S - 0.375) for x in ons[:1]]
+    if oc.LEVER_BEAT_LATE_S + slack < late < oc.LEVER_BEAT_S - slack:
+      assert ons[0] >= off - 0.001 and beats[0] <= slack + 0.02, (k, late, beats)
+    assert 0 <= ons[0] - off <= oc.LEVER_BEAT_S, k
+    assert all(0.70 <= b - a <= 0.80 for a, b in zip(ons, ons[1:])), (k, ons)
+    if params:
+      testers = [t for t, p in out if p == oc.TESTER_PRESENT]
+      assert max(b - a for a, b in zip(testers, testers[1:])) <= 4.0, k
+
+
+def test_the_cluster_is_told_that_a_flash_is_about_to_follow_the_lever(tmp_path):
+  from openpilot.selfdrive.carrot.cluster.cluster_obd_turn import ObdTurnReader
+  r = turn_rig(tmp_path)
+  cluster = ObdTurnReader(r.ctl.status_path, mono=lambda: r.t, read_s=0)
+  r.step(1.0, model(), car())
+  assert cluster.read() == (None, False) and not cluster.armed
+  r.step(0.05, model("laneChangeLeft"), car(left=True))
+  assert cluster.read() == (None, False) and cluster.armed   # nothing shown yet: the car's own signal is on
+  r.step(0.05, model("laneChangeLeft"), car(right=True))
+  assert cluster.read() == (None, False) and not cluster.armed   # the lever is on for the other side
+  r.step(0.05, model("laneChangeLeft"), car(left=True, right=True, hazard=True))
+  assert cluster.read() == (None, False) and not cluster.armed
+  r.t += 3.0
+  assert cluster.read() == (None, False) and not cluster.armed
+
+
+def test_every_hold_leaves_one_line_about_its_rhythm(tmp_path, monkeypatch):
+  lines = []
+  monkeypatch.setattr(oc.cloudlog, "info", lines.append)
+  r = turn_rig(tmp_path)
+  r.req_s = 0.17
+  r.step(1.0)
+  for _ in range(2):
+    run_for(r, oc.ONE_TOUCH_S[0] + 0.07, model("laneChangeRight"), car(right=True), dt=0.01)
+    drive_like_the_car(r, 2.0, lambda t: model("laneChangeRight"), lambda t: car())
+    let_go(r)
+  held = [x for x in lines if "held right" in x]
+  assert len(held) == 2 and all("first flash 0.00 s after the lever, edges up to 0.0" in x and "slowest answer 0.17 s" in x for x in held)
+
+
+def test_a_marker_written_for_a_change_that_never_came_is_cleared_on_exit(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  r.step(0.05, model("laneChangeLeft"), car(left=True))
+  assert r.turn_marker() == ADDR
+  r.ctl.stop()
+  assert not r.turn_held and r.sent == []
+
+
+def test_tester_present_goes_early_in_the_lit_phase(tmp_path):
+  r = turn_rig(tmp_path)
+  r.step(1.0)
+  while not r.ctl.flash_lit:
+    r.step(0.05, model("laneChangeLeft"), car())
+  assert not r.ctl.hurry   # not due yet
+  r.ctl.next_tester = r.t
+  assert not r.ctl.hurry   # a lane change's flash puts it off a while: most are over by then
+  r.ctl.next_tester = r.t - oc.TESTER_FLASH_S
+  assert r.ctl.hurry
+  r.ctl.flash_lit = False
+  assert not r.ctl.hurry   # the dark phase is too short for it
+
+
+def test_run_hurries_only_for_a_tester_present_that_is_due(monkeypatch):
+  slept, hurry = [], [False, True, False]
+
+  class Ctl:
+    turn_on = turn_lit = turn_session = True
+    show_active = blinking = stop_requested = hurry = False
+    link, turn_side, turn_next = None, "hazard", 10.3
+
+    def now(self):
+      return 10.0
+
+    def step(self, md, cs):
+      if hurry:
+        self.hurry = hurry.pop(0)
+      else:
+        self.stop_requested = True
+
+    def stop(self):
+      pass
+  monkeypatch.setattr(oc.time, "sleep", slept.append)
+  oc.run(Ctl(), loop_s=1.0, fast_s=0.05, make_sm=None)
+  assert slept == [0.05, oc.SHOW_LOOP_S, 0.05]
+
+
+def test_run_sends_each_edge_when_it_is_due(monkeypatch):
+  """The loop looks every 0.05 s; an edge due sooner is not put off to the next look, and one overdue does not spin."""
+  slept, due = [], [0.40, 0.03, 0.0, -0.2]
+
+  class Ctl:
+    turn_on = turn_lit = turn_session = True
+    show_active = blinking = False
+    stop_requested = False
+    link, turn_side, turn_next, hurry = None, "left", 0.0, False
+
+    def now(self):
+      return 10.0
+
+    def step(self, md, cs):
+      if due:
+        self.turn_next = 10.0 + due.pop(0)
+      else:
+        self.stop_requested = True
+
+    def stop(self):
+      pass
+  monkeypatch.setattr(oc.time, "sleep", slept.append)
+  oc.run(Ctl(), loop_s=1.0, fast_s=0.05, make_sm=None)
+  assert slept == pytest.approx([0.05, 0.03, 0.05, 0.05])
+
+
+@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("side", list(oc.SIDE_BITS))
+def test_every_flash_reaches_the_cluster_too(tmp_path, side, check):
+  """The owner's rule (AGENTS.md): the exterior lamps and the car's cluster always flash together."""
+  from openpilot.selfdrive.carrot.b1_alerts import SIDES, SignalSender
+  from openpilot.selfdrive.carrot.cluster.cluster_obd_turn import ObdTurnReader
+  r = hazard_rig(tmp_path) if side == "hazard" else Rig(tmp_path, IsOnroad=True, ObdTurnSignalHold=True)
+  md = model() if side == "hazard" else model("laneChange" + side.capitalize())
+  cs = car()
+  if check:   # the settings page's test: no lane change, no hazard switch
+    r, md, cs = Rig(tmp_path, IsOnroad=True), model(), car(gear="park", standstill=True)
+    r.ask_check(side)
+  board, shown, seen, late = SignalSender(), (0, 0), [], 0
+  cluster = ObdTurnReader(r.ctl.status_path, mono=lambda: r.t, sides=tuple(SIDES))
+  r.step(1.0)
+  for n in range(100):
+    if n == 80:   # the end of the flash: both go out
+      r.params.v["ObdHazardLamp"], md = False, model()
+    r.step(0.05, md, cs)
+    os.utime(r.ctl.status_path, ns=(n * 50_000_000,) * 2)   # the steps run faster than the file clock ticks
+    if (body := board.update(r.t, *cluster.read())) is not None:
+      shown = body[0], body[1]
+    lamps = [p for p in r.sent if p.startswith("AE02")]
+    lit = bool(lamps) and lamps[-1] == oc.TURN_ON[side]
+    # the status file is read at most every 0.05 s, so an edge may show one step (0.05 s) later, never more
+    late = 0 if bool(shown[1]) == lit else late + 1
+    assert late <= 1 and (not shown[1] or shown[0] == SIDES[side]), n
+    seen.append(shown)
+  assert sum(b[1] > a[1] for a, b in zip(seen, seen[1:])) >= 4 and seen[-1] == (0, 0)
+  assert not check or r.check_answer() == "ok"
+
+
+P = dict(gear="park", standstill=True)
+
+
+@pytest.mark.parametrize("side", list(oc.SIDE_BITS))
+def test_signal_check_flashes_four_times_and_hands_the_lamps_back(tmp_path, side):
+  r = Rig(tmp_path, IsOnroad=True)   # no other OBD setting is on: the test alone brings the link up
+  r.step(1.0)
+  assert not r.connects
+  r.ask_check(side)
+  run_for(r, 8.0, model(), car(**P))
+  assert r.sent.count(oc.TURN_ON[side]) == oc.CHECK_FLASHES and r.check_answer() == "ok"
+  assert r.sent[-1] == oc.END_CONTROL and not r.turn_held and r.ctl.link is None
+  assert r.turn_when_sent[0] == (oc.TURN_ON[side], ADDR)   # marked before the first ON
+  os.unlink(r.check_result_path)
+  run_for(r, 8.0, model(), car(**P))
+  assert r.check_answer() is None and r.sent.count(oc.TURN_ON[side]) == oc.CHECK_FLASHES   # one press, one test
+
+
+@pytest.mark.parametrize("params, brand, cs, answer", [
+  (dict(IsOnroad=False), oc.TRAVERSE, car(**P), "ignition"),
+  (dict(IsOnroad=True, ObdControl=False), oc.TRAVERSE, car(**P), "obd_off"),
+  (dict(IsOnroad=True), "HYUNDAI_IONIQ_5", car(**P), "unsupported"),
+  (dict(IsOnroad=True), oc.TRAVERSE, car(), "not_parked"),
+  (dict(IsOnroad=True), oc.TRAVERSE, car(standstill=True), "not_parked"),
+  (dict(IsOnroad=True), oc.TRAVERSE, car(left=True, **P), "driver"),
+  (dict(IsOnroad=True), oc.TRAVERSE, car(hazard=True, **P), "driver"),
+  (dict(IsOnroad=True, ObdTurnButtons=True, ObdHazardLamp=True), oc.TRAVERSE, car(**P), "busy"),
+  (dict(IsOnroad=True), oc.TRAVERSE, None, "failed"), (dict(IsOnroad=True), oc.TRAVERSE, car(lamps=False, **P), "failed")])
+def test_signal_check_refusals(tmp_path, params, brand, cs, answer):
+  r = Rig(tmp_path, brand=brand, **params)
+  r.ask_check("left")
+  run_for(r, oc.CHECK_WAIT_S + 2, model(), cs)
+  assert r.check_answer() == answer and oc.TURN_ON["left"] not in r.sent
+
+
+def test_signal_check_without_the_dongle(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True)
+  r.fail_connect.add("*")
+  r.ask_check("right")
+  run_for(r, oc.CHECK_WAIT_S + 2, model(), car(**P))
+  assert r.check_answer() == "no_dongle" and not r.sent
+
+
+def test_signal_check_does_not_wait_for_the_retry_time(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True, ObdTurnButtons=True)
+  r.fail_connect.add("*")
+  r.step(1.0, model(), car(**P))
+  r.fail_connect.clear()
+  r.ask_check("left")
+  run_for(r, 1.0, model(), car(**P))
+  assert oc.TURN_ON["left"] in r.sent
+
+
+@pytest.mark.parametrize("cs, answer", [(car(), "not_parked"), (car(right=True, **P), "driver")])
+def test_signal_check_gives_way_at_once(tmp_path, cs, answer):
+  r = Rig(tmp_path, IsOnroad=True)
+  r.ask_check("left")
+  run_for(r, 1.0, model(), car(**P))
+  lit = r.sent.count(oc.TURN_ON["left"])
+  run_for(r, 5.0, model(), cs)
+  assert 0 < lit < oc.CHECK_FLASHES and r.sent.count(oc.TURN_ON["left"]) == lit and r.check_answer() == answer
+  assert r.sent[-1] == oc.END_CONTROL and not r.turn_held
+
+
+def test_signal_check_says_when_the_car_refuses(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True)
+  r.answers[oc.TURN_ON["left"]] = "NODATA"
+  r.ask_check("left")
+  run_for(r, 12.0, model(), car(**P))
+  assert r.check_answer() == "failed" and not r.turn_held
+
+
+def test_an_old_signal_check_does_nothing(tmp_path):
+  r = Rig(tmp_path, IsOnroad=True)
+  r.ask_check("left", age=oc.CHECK_WAIT_S + 1)
+  run_for(r, 3.0, model(), car(**P))
+  assert not r.connects and r.check_answer() is None
+
+
+def test_manager_runs_obd_control_for_a_signal_check(tmp_path, monkeypatch):
+  import openpilot.system.manager.process_config as pc
+  gm, path = NS(carFingerprint=oc.TRAVERSE), tmp_path / "check"
+  monkeypatch.setattr(oc, "signal_check", lambda ask=oc.signal_check: ask(str(path)))
+  for name in ("LIT_PATH", "TURN_PATH", "SHOW_PATH"):
+    monkeypatch.setattr(oc, name, str(tmp_path / name))
+  assert not pc.obd_control(True, FakeParams(), gm)
+  path.write_text(json.dumps({"id": "c", "side": "left", "at": time.monotonic()}))
+  assert pc.obd_control(True, FakeParams(), gm) and not pc.obd_control(False, FakeParams(), gm)
+  assert not pc.obd_control(True, FakeParams(ObdControl=False), gm)
+
+
 def test_hazard_needs_the_button_setting(tmp_path):
   r = hazard_rig(tmp_path, ObdTurnButtons=False)
   r.step(1.0)
@@ -3702,3 +4176,282 @@ def test_probe_bcm_is_read_only_and_parses_module_ids():
   for bad in ("AE15FFFFFFFFFF", "AE5DFFFFFFFFFF", "1A00", "22F190"):
     with pytest.raises(ValueError):
       link.cmd(bad)
+# --- windows, sunroof, horn (the phone app, through b1_remote) ------------------------------------------------------------
+WINDOW, WINDOW_OFF = "AE3B0F02020202", "AE3B0000000000"
+HORN, HORN_OFF = "AE10FFFFFFFFFF", "AE100000000000"
+
+
+def body_rig(tmp_path, **params):
+  r = Rig(tmp_path, IsOnroad=True, **(params or {"ObdPocketLight": True}))
+  r.steps(3)
+  roof = oc.ROOF_READ
+  for link in r.links:
+    cmd = link.cmd
+    link.cmd = lambda text, wait=2.0, cmd=cmd: cmd(text, wait) and (["6290E005"] if text == roof else ["7E"])
+  r.sent.clear()
+  return r
+
+
+def run_body(r, seconds, dt=0.05, cs=None, md=None):
+  for _ in range(int(seconds / dt)):
+    r.step(dt, md, cs)
+
+
+def test_a_window_is_held_and_let_go_with_the_pocket_lamps_kept(tmp_path):
+  r = body_rig(tmp_path)
+  r.ask_body("WINDOW_CLOSE")
+  r.step(.05)
+  assert r.sent.count(WINDOW) == 1 and r.body_answer() == {"id": "a", "state": "sending", "roof": None}
+  assert open(r.show_path).read().strip() == ADDR                       # a crash from here on ends in AE 00
+  run_body(r, 6.3)
+  assert WINDOW_OFF not in r.sent and oc.END_CONTROL not in r.sent and oc.POCKET_OFF not in r.sent
+  assert r.sent.count(oc.TESTER_PRESENT) >= 3
+  run_body(r, 1)
+  tail = r.sent[r.sent.index(WINDOW_OFF):]
+  assert tail[:3] == [WINDOW_OFF, oc.ROOF_READ, oc.END_CONTROL] and oc.POCKET_ON in tail[3:]   # the lamps are lit again
+  assert r.body_answer() == {"id": "a", "state": "ok", "roof": 5} and not os.path.exists(r.show_path)
+  run_body(r, 15)
+  assert r.sent.count(WINDOW) == 1 and r.sent.count(oc.END_CONTROL) == 1
+
+
+def waited_rig(tmp_path, command="WINDOW_CLOSE", **params):
+  """In P with the pocket lamps lit, one command done and its AE 00 waiting."""
+  r = turn_rig(tmp_path, params=dict(ObdPocketLight=True, **params))
+  r.step(1.0)
+  run_for(r, 1.0, model(), car(**P))
+  r.ask_body(command)
+  run_for(r, 12.0, model(), car(**P))
+  assert r.body_answer()["state"] == "ok"
+  return r
+
+
+@pytest.mark.parametrize("command", list(oc.MOVES))
+def test_a_command_from_the_phone_does_not_blink_the_pocket_lamps(tmp_path, command):
+  r = waited_rig(tmp_path, command)
+  frame = oc.MOVES[command][0]
+  assert r.sent.count(frame) == 1 and r.sent.count(oc._off(frame)) == 1
+  assert oc.END_CONTROL not in r.sent and r.ctl.state == "on" and r.ctl.show_owed   # still owed, on disk
+  r.ask_body("PANIC", "b")   # the next command does not wait for it
+  run_for(r, 3.0, model(), car(**P))
+  assert r.body_answer() == {"id": "b", "state": "ok", "roof": None} and oc.END_CONTROL not in r.sent
+  r.params.v["ObdPocketLight"] = False
+  run_for(r, 3.0, model(), car(**P))
+  assert oc.END_CONTROL in r.sent and not r.ctl.show_owed and r.ctl.body_addr is None
+
+
+def test_the_end_of_control_after_a_window_goes_when_the_car_leaves_park(tmp_path):
+  r = waited_rig(tmp_path)
+  n = len(r.sent)
+  run_for(r, 1.0, model(), car(gear="reverse", standstill=True))
+  assert ae(r, n).count(oc.END_CONTROL) == 1 and oc.POCKET_ON in r.sent[n:] and r.ctl.body_addr is None
+
+
+def test_a_window_the_bcm_does_not_let_go_by_its_mask_gets_end_of_control(tmp_path):
+  r = turn_rig(tmp_path, params=dict(ObdPocketLight=True))
+  r.step(1.0)
+  run_for(r, 1.0, model(), car(**P))
+  r.answers[oc._off(oc.MOVES["PANIC"][0])] = "refused"
+  r.ask_body("PANIC")
+  run_for(r, 5.0, model(), car(**P))
+  assert r.sent.count(oc.END_CONTROL) == 1 and r.ctl.body_addr is None and r.ctl.state == "on"
+
+
+def test_the_lever_and_a_lost_link_after_a_window(tmp_path):
+  r = waited_rig(tmp_path)
+  n = len(r.sent)
+  run_for(r, 1.0, model(), car(left=True, **P))
+  assert oc.END_CONTROL not in r.sent[n:]
+  r.raise_on.add(oc.POCKET_ON)   # the link drops on a resend: after the reconnect nothing is taken for granted
+  run_for(r, 40.0, model(), car(**P))
+  assert len(r.links) > 1 and r.sent[n:].count(oc.END_CONTROL) == 1 and r.ctl.body_addr is None
+
+
+def test_the_light_show_starts_after_a_window(tmp_path):
+  r = waited_rig(tmp_path)
+  n = len(r.sent)
+  r.params.v["ObdLightShow"] = True
+  run_for(r, 6.0, model(), car(**P))
+  assert r.ctl.show_active and ae(r, n)[0] == oc.END_CONTROL   # everything goes back first
+
+
+def test_the_horn_is_short(tmp_path):
+  r = body_rig(tmp_path)
+  r.ask_body("PANIC")
+  r.step(.05)
+  start = r.t
+  while HORN_OFF not in r.sent:
+    r.step(.05)
+  assert HORN in r.sent and .5 < r.t - start < .8
+
+
+@pytest.mark.parametrize("answer, state", [("refused", "refused"), ("none", "unknown"), ("bus", "unknown")])
+def test_an_answer_other_than_yes_is_not_sent_again(tmp_path, answer, state):
+  r = body_rig(tmp_path)
+  r.answers[WINDOW] = answer
+  r.ask_body("WINDOW_CLOSE")
+  run_body(r, 3)
+  assert r.sent.count(WINDOW) == 1 and r.body_answer()["state"] == state and oc.END_CONTROL in r.sent
+
+
+def test_a_pending_answer_counts_as_taken(tmp_path):
+  r = body_rig(tmp_path)
+  r.answers[WINDOW] = "busy"
+  r.ask_body("WINDOW_CLOSE")
+  run_body(r, 8)
+  assert r.sent.count(WINDOW) == 1 and WINDOW_OFF in r.sent and r.body_answer()["state"] == "ok"
+
+
+def test_late_unknown_or_old_requests_send_nothing(tmp_path):
+  r = body_rig(tmp_path)
+  r.ask_body("WINDOW_CLOSE", wait=-.1)
+  run_body(r, 2)
+  r.ask_body("AE15FFFFFFFFFF", "b")
+  run_body(r, 2)
+  oc._write_file(r.body_path, "{")
+  run_body(r, 2)
+  assert not any(s[2:4] in ("3B", "15") for s in r.sent) and r.body_answer() is None
+  r.ask_body("WINDOW_CLOSE", "c")
+  again = oc.ObdControl(r.params, connect=r._connect, model=r._brand, now=lambda: r.t, lit_path=r.lit_path,
+                        address_path=r.address_path, status_path=str(tmp_path / "status2.json"), turn_path=r.turn_path,
+                        show_path=r.show_path, body_path=r.body_path, body_result_path=r.body_result_path)
+  for _ in range(20):                                                   # asked before a restart: it may have gone out
+    r.t += .1
+    again.step(None, None)
+  assert WINDOW not in r.sent
+
+
+def test_a_lost_link_says_unknown_and_ends_in_ae00(tmp_path):
+  r = body_rig(tmp_path)
+  r.ask_body("PANIC")
+  r.raise_always.add(HORN_OFF)
+  run_body(r, 1)
+  assert r.body_answer()["state"] == "unknown" and os.path.exists(r.show_path)
+  n = len(r.sent)
+  run_body(r, 4)
+  assert oc.END_CONTROL in r.sent[n:] and r.sent.count(HORN) == 1 and not os.path.exists(r.show_path)
+
+
+def test_an_end_the_bcm_refuses_becomes_ae00(tmp_path):
+  r = body_rig(tmp_path)
+  r.answers[HORN_OFF] = "refused"
+  r.ask_body("PANIC")
+  run_body(r, 3)
+  assert r.sent.count(HORN_OFF) == oc.TURN_END_FORCE_TRIES and oc.END_CONTROL in r.sent and r.body_answer()["state"] == "ok"
+
+
+def test_ignition_off_does_not_stop_a_window_half_way(tmp_path):
+  r = body_rig(tmp_path)
+  r.ask_body("WINDOW_CLOSE")
+  run_body(r, 2)
+  r.params.v["IsOnroad"] = False
+  run_body(r, 4)
+  assert oc.END_CONTROL not in r.sent and oc.POCKET_OFF not in r.sent
+  run_body(r, 6)
+  assert r.sent.index(WINDOW_OFF) < r.sent.index(oc.POCKET_OFF) and r.body_answer()["state"] == "ok"
+  assert not r.lit and not os.path.exists(r.show_path) and r.links[-1].closed
+
+
+def test_stop_lets_it_go(tmp_path):
+  r = body_rig(tmp_path)
+  r.ask_body("PANIC")
+  r.step(.05)
+  r.ctl.stop()
+  assert r.sent[-1] == oc.END_CONTROL and not os.path.exists(r.show_path) and r.body_answer()["state"] == "unknown"
+  assert json.load(open(tmp_path / "status.json"))["stopped"] is True
+
+
+def test_sunroof_position_only_reads(tmp_path):
+  r = body_rig(tmp_path)
+  r.ask_body("ROOF")
+  r.step(.05)
+  assert r.sent == [oc.ROOF_READ] and r.body_answer() == {"id": "a", "state": "ok", "roof": 5}
+
+
+def test_body_frames_are_the_three_outputs_and_their_mask_0():
+  assert {f[2:4] for f in oc.BODY_FRAMES} == {"3B", "4C", "10"} and len(oc.BODY_FRAMES) == 9
+
+
+def hold_rig(tmp_path):
+  r = body_rig(tmp_path, ObdPocketLight=True, ObdTurnSignalHold=True)
+  run_body(r, 2, md=model(), cs=car())
+  r.sent.clear()
+  return r
+
+
+def test_a_window_waits_for_a_lane_change_flash(tmp_path):
+  r = hold_rig(tmp_path)
+  run_body(r, 2, md=model("laneChangeLeft"), cs=car())
+  assert oc.TURN_ON["left"] in r.sent
+  r.ask_body("WINDOW_CLOSE")
+  run_body(r, 3, md=model("laneChangeLeft"), cs=car())
+  assert WINDOW not in r.sent
+  run_body(r, 3, md=model(), cs=car())
+  assert r.sent.count(WINDOW) == 1
+
+
+@pytest.mark.parametrize("pocket", [True, False])
+def test_a_lane_change_flashes_on_while_a_window_moves(tmp_path, pocket):
+  r = hold_rig(tmp_path)
+  r.params.v["ObdPocketLight"] = pocket
+  run_body(r, 2, md=model(), cs=car())
+  r.sent.clear()
+  r.ask_body("WINDOW_CLOSE")
+  run_body(r, 1, md=model(), cs=car())
+  run_body(r, 3, md=model("laneChangeLeft"), cs=car())
+  assert r.sent.count(WINDOW) == 1 and r.sent.count(oc.TURN_ON["left"]) >= 3
+  run_body(r, 2, md=model(), cs=car())
+  assert oc.TURN_RELEASE in r.sent and oc.END_CONTROL not in r.sent       # the end of the change does not stop the window
+  run_body(r, 4, md=model(), cs=car())
+  assert r.sent.index(WINDOW_OFF) < r.sent.index(oc.END_CONTROL) and r.body_answer()["state"] == "ok"
+  assert not r.turn_held and not os.path.exists(r.show_path)
+
+
+def test_a_window_that_ends_during_a_flash_is_let_go_then_and_ae00_waits(tmp_path):
+  r = hold_rig(tmp_path)
+  r.ask_body("WINDOW_CLOSE")
+  run_body(r, 5, md=model(), cs=car())
+  run_body(r, 4, md=model("laneChangeLeft"), cs=car())
+  assert WINDOW_OFF in r.sent and oc.END_CONTROL not in r.sent
+  run_body(r, 3, md=model(), cs=car())
+  assert oc.END_CONTROL in r.sent and r.body_answer()["state"] == "ok"
+
+
+def test_the_web_hazards_do_not_keep_the_horn_waiting(tmp_path):
+  r = body_rig(tmp_path, ObdPocketLight=True, ObdTurnButtons=True, ObdHazardLamp=True)
+  run_body(r, 2, md=model(), cs=car())
+  assert oc.TURN_ON["hazard"] in r.sent
+  r.ask_body("PANIC")
+  run_body(r, 4, md=model(), cs=car())
+  assert r.sent.count(HORN) == 1 and HORN_OFF in r.sent and r.body_answer()["state"] == "ok"
+
+
+def test_b1_remote_and_this_process_understand_each_other(tmp_path, monkeypatch):
+  import asyncio
+  from openpilot.selfdrive.carrot import b1_remote as b1
+  r = body_rig(tmp_path)
+  r.ctl.now = time.monotonic
+  r.ctl.next_params = r.ctl.next_refresh = r.ctl.next_tester = 0.0
+  for name, path in (("LAMPS", "status.json"), ("LAMPS_ASK", "body"), ("LAMPS_ANSWER", "body_result")):
+    monkeypatch.setattr(b1, name, str(tmp_path / path))
+  stop = threading.Event()
+
+  def loop():
+    while not stop.is_set():
+      r.ctl.step()
+      time.sleep(.05)
+  t = threading.Thread(target=loop)
+  t.start()
+  try:
+    time.sleep(1.2)
+    assert b1.lamps_state() == "linked"
+    remote = b1.Remote(lambda s: None, cloud=object(), dongle=None, home=tmp_path)
+    remote.onroad = True
+    assert asyncio.run(remote.outcome("PANIC")) == ("done", "경적을 울렸습니다")
+    assert r.sent.count(HORN) == 1 and HORN_OFF in r.sent and remote.car.dongle["sunroof"] == 5
+    r.answers[WINDOW] = "refused"
+    assert asyncio.run(remote.outcome("WINDOW_CLOSE"))[0] == "failed" and r.sent.count(WINDOW) == 1
+  finally:
+    stop.set()
+    t.join()
+  r.ctl.stop()
+  assert b1.lamps_state() is None

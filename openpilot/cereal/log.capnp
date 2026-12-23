@@ -192,6 +192,8 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     lowSpeedLaneDeparture @153;  # carrot: below the minimum steering speed, hands off and close to a lane line (selfdrived low_speed_lane_alert), warning with sound
     compileNowActive @154;  # carrot: Compile now (Carrot Web) stopped the driving models while the internal model compiles in P (system/manager/parked.py), silent
     compileNowRestarting @155;  # carrot: after compile now the driving model is back but its history is still filling (InternalModelSwitching), silent
+    sleepWarning @156;  # commaai fa789752b sleepWarning (@106 there): eyes closed 10 s with the head still, engaged or not
+    brakeNoResponse @157;  # carrot: the friction brake was asked for and the car does not slow down (selfdrived brake_response_alert, Traverse), critical with sound
   }
 }
 

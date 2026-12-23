@@ -36,7 +36,8 @@ class Priority(IntEnum):
   LOW = 2
   MID = 3
   HIGH = 4
-  HIGHEST = 5
+  URGENT = 5   # brakeNoResponse: over every HIGH notice (speed, driver monitoring), under a collision warning
+  HIGHEST = 6
 
 
 # Event types
@@ -59,6 +60,10 @@ EVENT_NAME = {v: k for k, v in EventName.schema.enumerants.items()}
 TEMP_STEER_EVENTS = (EventName.steerTempUnavailable, EventName.steerTempUnavailableSilent)
 TEMP_STEER_WARNING_DELAY_FRAMES = round(0.12 / DT_CTRL)
 TEMP_STEER_WARNING_RESET_FRAMES = round(1.0 / DT_CTRL)
+# steerUnavailable lasts until the car is restarted: warn loudly for 4 s, then keep a silent banner. One more cycle
+# because AlertManager shows the immediate disable alert through its last frame, which would flash in between.
+STEER_FAULT_CRITICAL_FRAMES = round(4.0 / DT_CTRL) + 1
+STEER_FAULT_RESET_FRAMES = round(1.0 / DT_CTRL)
 
 
 class Events:
@@ -68,6 +73,8 @@ class Events:
     self.event_counters = dict.fromkeys(EVENTS.keys(), 0)
     self._steer_warning_fault_frames = 0
     self._steer_warning_clear_frames = 0
+    self._steer_fault_frames = 0
+    self._steer_fault_clear_frames = 0
 
   @property
   def names(self) -> list[int]:
@@ -91,6 +98,13 @@ class Events:
       self._steer_warning_clear_frames = min(self._steer_warning_clear_frames + 1, TEMP_STEER_WARNING_RESET_FRAMES)
       if self._steer_warning_clear_frames >= TEMP_STEER_WARNING_RESET_FRAMES:
         self._steer_warning_fault_frames = 0
+    # Time since the permanent fault began. Gaps under a second belong to the same fault and do not sound again.
+    fault = EventName.steerUnavailable in self.events
+    self._steer_fault_clear_frames = 0 if fault else min(self._steer_fault_clear_frames + 1, STEER_FAULT_RESET_FRAMES)
+    if self._steer_fault_clear_frames >= STEER_FAULT_RESET_FRAMES:
+      self._steer_fault_frames = 0
+    elif fault or self._steer_fault_frames > 0:
+      self._steer_fault_frames = min(self._steer_fault_frames + 1, STEER_FAULT_CRITICAL_FRAMES)
     self.event_counters = {k: (v + 1 if k in self.events else 0) for k, v in self.event_counters.items()}
     self.events = self.static_events.copy()
 
@@ -107,6 +121,9 @@ class Events:
       for et in event_types:
         if et in types:
           alert = EVENTS[e][et]
+          if (e == EventName.steerUnavailable and et == ET.PERMANENT and
+              self._steer_fault_frames >= STEER_FAULT_CRITICAL_FRAMES):
+            alert = STEER_FAULT_QUIET_ALERT
           if not isinstance(alert, Alert):
             alert = alert(*callback_args)
 
@@ -253,6 +270,9 @@ class StartupAlert(Alert):
                      alert_status, alert_size,
                      Priority.LOWER, VisualAlert.none, AudibleAlert.none, 5.),
 
+
+
+STEER_FAULT_QUIET_ALERT = NormalPermanentAlert("LKAS Fault: Restart the car to engage")
 
 
 # ********** helper functions **********
@@ -594,6 +614,26 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "Risk of Collision",
       AlertStatus.critical, AlertSize.full,
       Priority.HIGHEST, VisualAlert.fcw, AudibleAlert.stopStop, 2.),
+  },
+
+  # openpilot sends the friction brake and the car does not slow down (selfdrived brake_response_alert.py; user request
+  # 2026-12-22). Up until the driver takes over, the car slows as asked or stands: DT_CTRL, the module holds it itself.
+  # brakePressed, not fcw: it does not light the collision warning on the cluster itself. URGENT, not HIGHEST: a
+  # collision warning that is up (fcw, stockAeb) stays up, on the cluster too, and no lesser notice covers this one.
+  EventName.brakeNoResponse: {
+    ET.PERMANENT: Alert(
+      "브레이크 밟으세요",
+      "차가 제동에 반응하지 않아요",
+      AlertStatus.critical, AlertSize.full,
+      Priority.URGENT, VisualAlert.brakePressed, AudibleAlert.stopStop, DT_CTRL),
+  },
+
+  EventName.sleepWarning: {
+    ET.PERMANENT: Alert(
+      "졸음 감지",
+      "주의하세요",
+      AlertStatus.userPrompt, AlertSize.full,
+      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.prompt, 3.),
   },
 
   EventName.ldw: {
@@ -1198,6 +1238,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventName.steerUnavailable: {
     ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("LKAS Fault: Restart the Car"),
+    # The first seconds only, engaged or not (always-on lateral has no immediate disable); then STEER_FAULT_QUIET_ALERT
     ET.PERMANENT: ImmediateDisableAlert("LKAS Fault: Restart the car to engage"),
     ET.NO_ENTRY: NoEntryAlert("LKAS Fault: Restart the Car"),
   },

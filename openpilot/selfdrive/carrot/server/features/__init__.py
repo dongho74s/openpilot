@@ -11,6 +11,7 @@ from . import (
   hotspot,
   internal_model,
   intro,
+  lowcan,
   mapbox_tokens,
   navigation,
   obd_devices,
@@ -58,6 +59,7 @@ def register_all(app: web.Application) -> None:
   settings.register(app)
   params.register(app)
   obd_devices.register(app)
+  lowcan.register(app)
   obd_high_beam.register(app)
   obd_reverse_lamp.register(app)
   obd_turn_buttons.register(app)

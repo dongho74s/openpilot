@@ -147,3 +147,9 @@
 .obd-device__notice { margin: -4px 0 0; padding: 0 18px 14px; color: var(--md-success); font-size: 14px; font-weight: 600; line-height: 1.45; }
 .obd-device__notice.is-error { color: var(--c-danger); font-size: 13px; font-weight: 400; }
 .obd-device__notice:empty { display: none; }
+
+/* wide cards have two columns: the switch and the signal test take the whole row, the two devices stand side by side */
+@media (min-width: 1100px) {
+  .page--setting #settingScreenItems .setting-group-card__body:has(> .obd-device) > .setting:first-child { grid-column: 1 / -1; }
+  .setting-group-card__body > .obd-device { align-content: start; }
+}
