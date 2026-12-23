@@ -106,14 +106,22 @@ def write_b1_bsm(left, right, now=None, left_raw=None, right_raw=None,
       pass
 
 
-def read_b1_bsm(now=None):
-  """Return (left, right) if the last reading is fresh, else (False, False)."""
+def read_b1_bsm_state(now=None):
+  """The last B1 blind-spot reading (lit bits + raw radar bytes) if fresh, else None."""
   now = time.monotonic() if now is None else now
   state = read_json(B1_BSM_PATH, {})
   if not isinstance(state, dict):
-    return False, False
+    return None
   stamp = state.get('time')
   if type(stamp) not in (int, float) or not 0 <= now - stamp <= B1_BSM_TIMEOUT_S:
+    return None
+  return state
+
+
+def read_b1_bsm(now=None):
+  """Return (left, right) if the last reading is fresh, else (False, False)."""
+  state = read_b1_bsm_state(now)
+  if state is None:
     return False, False
   return bool(state.get('left')), bool(state.get('right'))
 

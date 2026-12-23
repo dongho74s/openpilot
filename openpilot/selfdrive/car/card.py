@@ -34,11 +34,11 @@ from openpilot.selfdrive.car.outside_air_temp import TraverseOutsideAirTemp
 from openpilot.selfdrive.car.ambient_light import TraverseAmbientLight, TraverseCameraLights
 from openpilot.selfdrive.car.lane_context import TraverseLaneContext, clear_lane_context, fill_lane_context
 from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TraverseVehicleCare, clear_vehicle_care, fill_vehicle_care
-from openpilot.selfdrive.car.blindspot_approach import TraverseBlindspotApproach, fill_blindspot_approach
+from openpilot.selfdrive.car.blindspot_approach import B1BlindspotApproach, TraverseBlindspotApproach, fill_blindspot_approach
 from openpilot.selfdrive.car.auto_hold_session import AutoHoldSessionTracker, fill_auto_hold_session
 from openpilot.selfdrive.car.hazard_lights import TraverseHazardLights
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate
-from openpilot.selfdrive.carrot.bluetooth.model import read_b1_bsm
+from openpilot.selfdrive.carrot.bluetooth.model import read_b1_bsm_state
 from openpilot.selfdrive.carrot.xiaoge.xiaoge_vision import (
   XiaogeVisionResult,
   apply_xiaoge_vision_result,
@@ -214,6 +214,8 @@ class Car:
     self.vehicle_care = TraverseVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else \
       MalibuVehicleCare() if self.CP.carFingerprint == GM_CAR.CHEVROLET_MALIBU_ASCM else None
     self.blindspot_approach = TraverseBlindspotApproach() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
+    # Cars without the high-speed approach speed (Trailblazer): the B1 sniffer's raw radar byte carries it.
+    self.b1_blindspot_approach = B1BlindspotApproach() if self.blindspot_approach is None else None
     self.auto_hold_session = AutoHoldSessionTracker() if self.CP.carFingerprint == GM_CAR.CHEVROLET_TRAVERSE else None
     # Every GM: the four-byte 0x140 (Traverse, Bolt) carries the hazard switch and lamps; any other length (Malibu's three
     # bytes, unchecked eight-byte ones) is ignored, so the lamps stay unknown there (hazard_lights.FRAME_LEN).
@@ -277,10 +279,23 @@ class Car:
     # bits the high-speed 0x142 never carries on this car. Freshness is
     # enforced inside read_b1_bsm (2 s; the board re-POSTs every 1 s while
     # a side is active), and the /dev/shm file vanishes on reboot.
-    left_b1, right_b1 = read_b1_bsm()
-    if left_b1 or right_b1:
-      CS.leftBlindspot = bool(CS.leftBlindspot) or left_b1
-      CS.rightBlindspot = bool(CS.rightBlindspot) or right_b1
+    b1_bsm_state = read_b1_bsm_state()
+    if b1_bsm_state is not None:
+      CS.leftBlindspot = bool(CS.leftBlindspot) or bool(b1_bsm_state.get('left'))
+      CS.rightBlindspot = bool(CS.rightBlindspot) or bool(b1_bsm_state.get('right'))
+    if self.b1_blindspot_approach is not None:
+      # Same approach-speed field the Traverse fills from CAN, from the B1 raw byte: the monitor then
+      # draws a closing car coming up from behind instead of beside us from the first lit frame.
+      try:
+        reading = self.b1_blindspot_approach.update(b1_bsm_state)
+        fill_blindspot_approach(CS.blindspotApproach, reading, CS.canValid and not CS.canTimeout)
+      except Exception:
+        cloudlog.exception("B1 blindspot approach decode failed; disabled for this card run")
+        self.b1_blindspot_approach = None
+        try:
+          CS.blindspotApproach.valid = False
+        except Exception:
+          pass
     if self.stock_lane_markings is not None:
       publisher_ns = lane_boottime_ns()
       input_ns = can_list[-1][0] if REPLAY and can_list else publisher_ns

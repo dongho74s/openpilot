@@ -1,4 +1,10 @@
-"""Receive-only Traverse blind-spot target speed, for alerts and display.
+"""Receive-only blind-spot target speed, for alerts and display.
+
+Traverse reads it from the high-speed bus (below). The Trailblazer's high-speed bus never carries it, but the
+Carrot B1 sniffer on the low-speed GMLAN posts the same radar payload's second byte (POST /api/b1/bsm raw):
+signed km/h approach speed, 0x80 = beside us without a speed, 0 = already left (2026-12-23 drive: a car
+closing 20 -> 13 km/h, then 0x80 beside us). B1BlindspotApproach decodes that with the same states, so the
+monitor draws the car coming up from behind instead of a stand-in beside us from the first frame.
 
 BCM 0x142 (BCMBlindSpotMonitor, bus 0, 10 Hz, 7 bytes) carries more than the lit bits that carstate reads
 (byte0 bit6 left / bit7 right): byte4 (left) and byte5 (right) are that zone's lane-change threat approach
@@ -73,6 +79,45 @@ class TraverseBlindspotApproach:
     # Stale: forget the latched speeds so an old car never comes back after a gap.
     self.sides = [SideReading(), SideReading()]
     return None
+
+
+def decode_b1_side(lit: bool, raw) -> tuple[bool, int, float]:
+  """(lit, state, signed km/h) of one B1 side: lit bit plus the raw radar payload's second byte.
+
+  No raw byte (older firmware posts lit bits only) reads as beside us, the old stand-in behaviour."""
+  if not lit:
+    return False, NONE, 0.0
+  if not (isinstance(raw, (list, tuple)) and len(raw) == 2 and type(raw[1]) is int and 0 <= raw[1] <= 255):
+    return True, BESIDE, 0.0
+  byte = raw[1]
+  if byte == NO_SPEED:
+    return True, BESIDE, 0.0
+  kph = byte - 256 if byte > 127 else byte
+  if kph > 0:
+    return True, APPROACHING, float(kph)
+  if kph < 0:
+    return True, RECEDING, float(kph)
+  return True, LEAVING, 0.0
+
+
+class B1BlindspotApproach:
+  """The Traverse tracker fed from B1 readings instead of CAN frames (freshness is the caller's)."""
+
+  def __init__(self):
+    self.sides = [SideReading(), SideReading()]
+
+  def update(self, state: dict | None) -> tuple[SideReading, SideReading] | None:
+    if state is None:
+      # Stale/absent board: forget the latched speeds so an old car never comes back after a gap.
+      self.sides = [SideReading(), SideReading()]
+      return None
+    for side, name in enumerate(("left", "right")):
+      lit, zone_state, kph = decode_b1_side(bool(state.get(name)), state.get(f"{name}_raw"))
+      last = self.sides[side].last_approach_kph if lit else 0.0
+      if zone_state == APPROACHING:
+        last = kph
+      self.sides[side] = SideReading(lit, zone_state, kph, last)
+    return self.sides[0], self.sides[1]
 
 
 def fill_blindspot_approach(msg, reading: tuple[SideReading, SideReading] | None, can_ok: bool) -> None:

@@ -1,8 +1,9 @@
 """Traverse 0x142 blind-spot approach speed: decoding, the latched speed, staleness, and the carState fill."""
 from openpilot.cereal import car
 from openpilot.selfdrive.car.blindspot_approach import (APPROACHING, BESIDE, BSM_ADDRESS, BSM_MAX_AGE_NS, LEAVING, NONE,
-                                                        RECEDING, SideReading, TraverseBlindspotApproach,
-                                                        decode_side, fill_blindspot_approach)
+                                                        RECEDING, B1BlindspotApproach, SideReading,
+                                                        TraverseBlindspotApproach, decode_b1_side, decode_side,
+                                                        fill_blindspot_approach)
 
 MS = 1_000_000
 
@@ -96,3 +97,29 @@ def test_fill_invalid_clears_sides():
   assert CS.blindspotApproach.left.lastApproachKph == 0.
   fill_blindspot_approach(CS.blindspotApproach, None, True)
   assert not CS.blindspotApproach.valid
+
+
+def test_b1_decode_states():
+  # raw[1] is the same signed approach speed as the Traverse byte4/5 (2026-12-23 Trailblazer drive)
+  assert decode_b1_side(False, [16, 20]) == (False, NONE, 0.)
+  assert decode_b1_side(True, [16, 20]) == (True, APPROACHING, 20.)
+  assert decode_b1_side(True, [16, 13]) == (True, APPROACHING, 13.)
+  assert decode_b1_side(True, [16, 0x80]) == (True, BESIDE, 0.)
+  assert decode_b1_side(True, [16, 0]) == (True, LEAVING, 0.)
+  assert decode_b1_side(True, [16, 249]) == (True, RECEDING, -7.)
+  # older firmware posts lit bits only: beside us, the old stand-in behaviour
+  assert decode_b1_side(True, None) == (True, BESIDE, 0.)
+  assert decode_b1_side(True, [16]) == (True, BESIDE, 0.)
+
+
+def test_b1_tracker_latches_speed_and_clears_when_stale():
+  t = B1BlindspotApproach()
+  assert t.update(None) is None
+  right = [t.update({'left': False, 'right': True, 'right_raw': [1, kph]})[1] for kph in (20, 13, 0x80, 0)]
+  assert [s.state for s in right] == [APPROACHING, APPROACHING, BESIDE, LEAVING]
+  assert [s.last_approach_kph for s in right] == [20., 13., 13., 13.]
+  assert t.update(None) is None
+  # after the gap the old car is gone even if the zone lights again beside-only
+  assert t.update({'left': False, 'right': True, 'right_raw': [1, 0x80]})[1].last_approach_kph == 0.
+  dark = t.update({'left': False, 'right': False})
+  assert dark == (SideReading(), SideReading())
