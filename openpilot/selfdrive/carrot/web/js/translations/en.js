@@ -1455,7 +1455,7 @@ window.CarrotTranslations.register("en", {
     jetson_update_checking: "Checking the Jetson",
     jetson_update_check: "Check",
     jetson_update_get: "Get",
-    jetson_update_confirm: "Replaces the programs on the Jetson with the ones for this comma. It takes a few minutes, and the Jetson driving model and a cluster on the Jetson are off meanwhile. If the new programs do not start properly, the Jetson goes back to the previous version.",
+    jetson_update_confirm: "Replaces the programs on the Jetson with the ones for this comma. It takes a few minutes, and the Jetson driving model and a cluster on the Jetson are off meanwhile. The Jetson restarts once if it has to. If the new programs do not start properly, the Jetson goes back to the previous version.",
     jetson_update_keep: "Keep the power and the cable as they are",
     jetson_update_stage_connect: "Connecting to the Jetson",
     jetson_update_stage_prepare: "Preparing the files",

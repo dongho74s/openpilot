@@ -1500,7 +1500,7 @@ window.CarrotTranslations.register("ko", {
     jetson_update_checking: "젯슨 확인 중",
     jetson_update_check: "확인",
     jetson_update_get: "받기",
-    jetson_update_confirm: "젯슨 프로그램을 이 콤마에 맞는 버전으로 바꿔요. 몇 분 걸리고, 그동안 젯슨 주행 모델과 젯슨에 꽂은 계기판이 꺼져요. 새 프로그램이 제대로 켜지지 않으면 젯슨이 이전 버전으로 돌아가요.",
+    jetson_update_confirm: "젯슨 프로그램을 이 콤마에 맞는 버전으로 바꿔요. 몇 분 걸리고, 그동안 젯슨 주행 모델과 젯슨에 꽂은 계기판이 꺼져요. 필요하면 젯슨이 한 번 다시 켜져요. 새 프로그램이 제대로 켜지지 않으면 젯슨이 이전 버전으로 돌아가요.",
     jetson_update_keep: "전원과 케이블을 그대로 두세요",
     jetson_update_stage_connect: "젯슨에 연결하는 중",
     jetson_update_stage_prepare: "보낼 파일을 만드는 중",

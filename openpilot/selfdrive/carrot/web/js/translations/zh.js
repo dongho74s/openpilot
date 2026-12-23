@@ -1386,7 +1386,7 @@ window.CarrotTranslations.register("zh", {
     jetson_update_checking: "正在检查 Jetson",
     jetson_update_check: "检查",
     jetson_update_get: "更新",
-    jetson_update_confirm: "将 Jetson 上的程序换成与此 comma 匹配的版本。需要几分钟，期间 Jetson 驾驶模型和接在 Jetson 上的仪表会关闭。如果新程序无法正常启动，Jetson 会恢复到之前的版本。",
+    jetson_update_confirm: "将 Jetson 上的程序换成与此 comma 匹配的版本。需要几分钟，期间 Jetson 驾驶模型和接在 Jetson 上的仪表会关闭。必要时 Jetson 会重新启动一次。如果新程序无法正常启动，Jetson 会恢复到之前的版本。",
     jetson_update_keep: "请保持电源和线缆不动",
     jetson_update_stage_connect: "正在连接 Jetson",
     jetson_update_stage_prepare: "正在准备文件",
