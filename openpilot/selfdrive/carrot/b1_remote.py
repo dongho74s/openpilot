@@ -40,6 +40,16 @@ MOVES = {   # 차체 모듈에 보내는 값, 붙잡는 시간, 끝난 뒤 할 �
   'WINDOW_OPEN': ('AE3B0F01010101', 6.5, '창문을 열었습니다'), 'WINDOW_CLOSE': ('AE3B0F02020202', 6.5, '창문을 닫았습니다'),
   'SUNROOF_OPEN': ('AE4C8888000000', 11, '썬루프를 열었습니다'), 'SUNROOF_CLOSE': ('AE4C4444000000', 11, '썬루프를 닫았습니다'),
   'SUNROOF_TILT': ('AE4C2222000000', 11, '썬루프를 틸트했습니다'), 'PANIC': ('AE10FFFFFFFFFF', 0.6, '경적을 울렸습니다')}   # 경적은 12/12 출력 시험 15번
+# 차종별 허용 명령. 주차 시험으로 확인한 차·명령만 넣는다. 없는 차종은 빈 목록(명령 0건)이고 읽기는 된다.
+# 트레일블레이저는 아직 시험 전이라 일부러 비워 둔다. 하나씩 확인한 뒤 여기에 더한다.
+ALLOWED_BY_CAR = {'CHEVROLET_TRAVERSE': frozenset((*CAR_COMMANDS, *MOVES)),
+                  'CHEVROLET_TRAILBLAZER': frozenset(), 'CHEVROLET_TRAILBLAZER_CC': frozenset()}
+
+
+def allowed_commands(car_name):
+  return ALLOWED_BY_CAR.get(str(car_name or '').strip().upper(), frozenset())
+
+
 WHY = {'not_in_park': '기어가 P가 아니라서 보내지 않았습니다', 'moving': '차가 움직여서 보내지 않았습니다',
        'no_vehicle_signal': '차가 깨지 않아 보내지 않았습니다', 'no_power_signal': '전원 상태를 확인하지 못해 보내지 않았습니다',
        'ignition_on': '차 전원이 켜져 있어 보내지 않았습니다', 'engine_running': '엔진이 이미 돌고 있어 보내지 않았습니다',
@@ -472,13 +482,16 @@ class Cloud:
 
 class Remote:
   """명령과 상태 올리기. 보드 연결은 b1_alerts가 쥐고 attach()로 알려 준다.
+읽기(상태 수신·올리기, LowCanPhone)와 명령 실행(LowCanCommands + 차종별 허용 목록)은 따로 켜고 끈다.
+허용 목록에 없는 차종(트레일블레이저 포함, 아직 주차 시험 전)은 명령을 하나도 보내지 않는다. 읽기는 그대로 된다.
   보드와 동글은 따로 잠근다. 앱이 동글로 상태를 새로 읽는 동안에도 문은 바로 열리고 잠긴다."""
 
   def __init__(self, log, cloud=None, dongle=Dongle.open, home=HOME, clock=time.time, sleep=asyncio.sleep, high=None,
-               phone=lambda: True):
+               phone=lambda: True, commands=lambda: True, car_name=lambda: ''):
     self.log, self.cloud, self.open_dongle, self.clock, self.sleep, self.high = log, cloud or Cloud(), dongle, clock, sleep, high
     self.car = CarState(home / 'car.json')
-    self.phone = phone   # 웹설정 '휴대폰 앱' 스위치
+    self.phone = phone   # 웹설정 '휴대폰 앱' 스위치: 상태 읽기·올리기만
+    self.commands, self.car_name = commands, car_name   # 명령 실행 스위치와 차종(CarName). 허용 목록에 없으면 보내지 않는다
     self.trial = None    # 깜빡이 연동 시험에서 지켜보는 것
     self.board, self.uptime, self.uptime_at, self.rate, self.onroad = None, None, 0., 0, None
     self.tasks, self.replies, self.kick = set(), asyncio.Queue(), asyncio.Event()
@@ -517,6 +530,14 @@ class Remote:
   def busy(self):
     return bool(self.tasks)
 
+  def allowed(self, command):
+    """REFRESH는 읽기라 명령 스위치·허용 목록과 상관없다. 나머지는 둘 다 통과해야 차로 간다."""
+    return command == 'REFRESH' or bool(self.commands()) and command in allowed_commands(self.car_name())
+
+  def blocked_why(self):
+    return '콤마 웹설정의 외부 연결 기기에서 차량 명령이 꺼져 있어 보내지 않았습니다' if not self.commands() else \
+      '이 차종은 아직 주차 시험으로 확인한 명령이 없어 보내지 않았습니다'
+
   def asleep(self):
     """보드가 방금 '차 신호가 하나도 안 온다'고 한 때만 참. 모르면 자는 것으로 치지 않는다."""
     return self.connected() and self.clock() - self.uptime_at < 10 and self.rate == 0
@@ -545,6 +566,10 @@ class Remote:
     if not self.phone():
       with suppress(Exception):
         await self.ack(ident, 'failed', '콤마 웹설정의 외부 연결 기기에서 휴대폰 앱이 꺼져 있어 보내지 않았습니다')
+      return
+    if not self.allowed(command):
+      with suppress(Exception):
+        await self.ack(ident, 'failed', self.blocked_why())
       return
     try:
       allowed = await self.ack(ident, 'running')
@@ -584,7 +609,7 @@ class Remote:
 
   async def wake(self):
     """차 신호가 하나도 없을 때만 부른다. 원격시동 끄기 요청은 꺼질 시동이 없으면 차를 깨우기만 한다."""
-    if self.board_lock.locked():
+    if self.board_lock.locked() or not self.allowed('VEHICLE_STOP'):   # 깨우기도 명령 송신이다. 허용 목록 밖 차종에서는 하지 않는다
       return
     self.waking = True
     try:
@@ -610,6 +635,8 @@ class Remote:
     return status, message
 
   async def execute(self, command):
+    if not self.allowed(command):
+      raise NotSent(self.blocked_why())
     if command == 'REFRESH':
       return await self.refresh()
     if command in CAR_COMMANDS:
@@ -771,7 +798,7 @@ class Remote:
     except (OSError, ValueError):
       pass
     self.kick.set()
-    if self.onroad is False and self.asleep():
+    if self.onroad is False and self.asleep() and self.allowed('VEHICLE_STOP'):
       # 깨우는 데는 원격시동 끄기 요청을 쓴다. 차 신호가 하나도 없으면 꺼질 시동도 없어서, 차가 깨기만 한다.
       with suppress(NotSent, Unknown):
         await self.drive_board('VEHICLE_STOP')
@@ -973,6 +1000,10 @@ class Remote:
         raise ValueError('too many')
       if cloud:
         self.begin(self.ordered(command, str(m['id'])))
+        return
+      if not self.allowed(command):   # 근접 잠금도 허용 목록을 거친다. 읽기 스위치(LowCanPhone)와는 따로다
+        writer.write((json.dumps({'status': 'failed', 'message': self.blocked_why()}, ensure_ascii=False) + '\n').encode())
+        await writer.drain()
         return
       self.asks(command, 'near')
       status, message = await self.begin(self.outcome(command))

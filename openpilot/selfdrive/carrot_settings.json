@@ -968,7 +968,8 @@
               "zh": "座椅震动·手机应用",
               "params": [
                 "LowCanSeatAlerts",
-                "LowCanPhone"
+                "LowCanPhone",
+                "LowCanCommands"
               ]
             },
             {
@@ -1443,14 +1444,46 @@
     {
       "group": "로우캔",
       "name": "LowCanPhone",
-      "title": "휴대폰 앱으로 차 상태·제어 (GM)",
-      "descr": "휴대폰 앱(My Traverse Next)이 이 콤마를 거쳐 차 상태를 보고 문 잠금, 원격시동, 창문 같은 명령을 보내게 합니다. 끄면 앱에서 온 명령을 차에 보내지 않고 차 상태도 올리지 않습니다. 시트 진동, 계기판 깜빡이, 폰을 들고 다가가면 문이 열리는 근접 잠금은 그대로 됩니다. 앱을 연결하지 않은 콤마에서는 아무 일도 하지 않습니다. 기본값은 켜짐이고, 재부팅 없이 약 1초 안에 적용됩니다.",
+      "title": "휴대폰 앱으로 차 상태 보기 (GM)",
+      "descr": "휴대폰 앱이 이 콤마를 거쳐 차 상태를 보게 합니다. 끄면 차 상태를 받지도 올리지도 않습니다. 문 잠금·원격시동 같은 명령은 아래 차량 명령 설정과 차종별 허용 목록을 따로 따릅니다. 시트 진동과 계기판 깜빡이는 그대로 됩니다. 기본값은 켜짐이고, 재부팅 없이 약 1초 안에 적용됩니다.",
       "egroup": "LOWCAN",
-      "etitle": "Phone app car status and control (GM)",
-      "edescr": "Lets the phone app (My Traverse Next) read the car's status and send commands such as door lock, remote start and windows through this comma. Off, commands from the app are not sent to the car and no status is uploaded. Seat vibration, cluster turn arrows and the proximity lock keep working. Does nothing on a comma with no app connected. On by default. Applies within about a second, no reboot.",
+      "etitle": "Phone app car status (GM)",
+      "edescr": "Lets the phone app read the car's status through this comma. Off, no status is received or uploaded. Commands such as door lock and remote start follow the separate vehicle-commands setting and the per-car allowlist. Seat vibration and cluster turn arrows keep working. On by default. Applies within about a second, no reboot.",
       "cgroup": "低速CAN",
-      "ctitle": "手机应用查看和控制车辆（GM）",
-      "cdescr": "允许手机应用（My Traverse Next）通过此 comma 查看车辆状态，并发送车门锁、远程启动、车窗等指令。关闭后，不会向车辆发送应用的指令，也不会上传车辆状态。座椅震动、仪表转向指示和靠近解锁仍照常工作。未连接应用的 comma 不会有任何动作。默认开启，无需重启，约 1 秒内生效。",
+      "ctitle": "手机应用查看车辆状态（GM）",
+      "cdescr": "允许手机应用通过此 comma 查看车辆状态。关闭后不接收也不上传状态。车门锁、远程启动等指令由单独的车辆指令设置和按车型允许列表决定。座椅震动和仪表转向指示照常。默认开启，无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": 1,
+      "control": "toggle"
+    },
+    {
+      "group": "로우캔",
+      "name": "LowCanCommands",
+      "title": "휴대폰 앱·근접 차량 명령 (GM)",
+      "descr": "문 잠금·해제, 원격시동, 창문 같은 차량 명령과 폰 근접 잠금을 허용합니다. 켜져 있어도 주차 시험으로 확인한 차종·명령만 나갑니다. 트레일블레이저는 아직 확인한 명령이 없어 아무것도 보내지 않고, 차 상태 보기는 그대로 됩니다. 끄면 명령만 막히고 상태 보기는 계속됩니다. 기본값은 켜짐이고, 재부팅 없이 약 1초 안에 적용됩니다.",
+      "egroup": "LOWCAN",
+      "etitle": "Phone app and proximity vehicle commands (GM)",
+      "edescr": "Allows vehicle commands such as door lock, remote start and windows, plus proximity lock. Even when on, only cars and commands verified in parked tests are sent. The Trailblazer has no verified commands yet, so nothing is sent while status reading keeps working. Off blocks commands only. On by default. Applies within about a second, no reboot.",
+      "cgroup": "低速CAN",
+      "ctitle": "手机应用与靠近车辆指令（GM）",
+      "cdescr": "允许车门锁、远程启动、车窗等车辆指令和靠近锁车。即使开启，也只发送已在停车测试中确认的车型和指令。Trailblazer 尚无已确认指令，因此不发送任何指令，状态查看照常。关闭只阻止指令。默认开启，无需重启，约 1 秒内生效。",
       "hidden_brands": [
         "body",
         "chrysler",

@@ -271,7 +271,7 @@ def make(tmp_path, says=None, onroad=False, rate=100, cloud=None, dongles=(), **
     if isinstance(d, Exception):
       raise d
     return d
-  r = Remote(lambda s: None, cloud or Cloud(), open_dongle, tmp_path, sleep=nap)
+  r = Remote(lambda s: None, cloud or Cloud(), open_dongle, tmp_path, sleep=nap, car_name=lambda: 'CHEVROLET_TRAVERSE')
   r.car.seen = car(**change).seen
   r.attach(Board(r, **(says or {})))
   r.status(NS(uptime=100, rate=rate))
@@ -873,3 +873,48 @@ def test_while_driving_the_board_is_read_in_one_go_and_never_during_a_blink(tmp_
     asyncio.run(r.watch())
   ops = [op for op, _ in r.board.sent]
   assert r.board.sent[0] == (b1.STREAM, 0) and ops.count(b1.STREAM) == 1 and ops.count(b1.SNAPSHOT) == 4
+
+
+def test_allowlist_by_car():
+  assert b1.allowed_commands('CHEVROLET_TRAVERSE') == frozenset((*b1.CAR_COMMANDS, *b1.MOVES))
+  for car_name in ('CHEVROLET_TRAILBLAZER', 'CHEVROLET_TRAILBLAZER_CC', 'CHEVROLET_EQUINOX', '', None):
+    assert b1.allowed_commands(car_name) == frozenset()   # 주차 시험 전 차종은 명령 0건
+
+
+@pytest.mark.parametrize('car_name', ['CHEVROLET_TRAILBLAZER', ''])
+def test_unverified_car_sends_no_command_but_reads(tmp_path, car_name):
+  r = make(tmp_path, OK)
+  r.car_name = lambda: car_name
+  acks, sent = do(r, 'DOOR_LOCK')
+  assert sent == [] and acks[-1][0] == 'failed' and '주차 시험' in acks[-1][1]
+  assert r.allowed('REFRESH') and not r.allowed('VEHICLE_START') and not r.allowed('WINDOW_OPEN')
+
+
+def test_commands_switch_off_blocks_commands_not_reading(tmp_path):
+  r = make(tmp_path, OK)
+  r.commands = lambda: False
+  acks, sent = do(r, 'DOOR_UNLOCK')
+  assert sent == [] and acks[-1][0] == 'failed' and '차량 명령이 꺼져' in acks[-1][1]
+  assert r.allowed('REFRESH')
+
+
+def test_proximity_also_goes_through_allowlist(tmp_path):
+  import shutil
+  import tempfile
+  short = tempfile.mkdtemp(dir='/tmp')
+  path = short + '/s'
+
+  async def go():
+    r = make(tmp_path, OK)
+    r.car_name = lambda: 'CHEVROLET_TRAILBLAZER'
+    server = await r.serve(path)
+    reader, writer = await asyncio.open_unix_connection(path)
+    writer.write((json.dumps({'command': 'DOOR_LOCK'}) + '\n').encode())
+    out = json.loads(await asyncio.wait_for(reader.read(), 3))
+    writer.close()
+    server.close()
+    assert out['status'] == 'failed' and '주차 시험' in out['message'] and not r.board.sent
+  try:
+    asyncio.run(go())
+  finally:
+    shutil.rmtree(short)
