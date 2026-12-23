@@ -1110,3 +1110,15 @@ test("adjacent-lane model leads ahead are drawn in pretty mode", () => {
   assert.deepEqual(side.map((c) => [c.key, Math.round(c.forward), c.lateral]), [["M2", 25, -3.6], ["M3", 40, 3.6]]);
   assert.ok(input.cars.some((c) => c.lead), "lead still drawn once");
 });
+
+test("gear row shows the step with its letter (D7), plain D without one", () => {
+  assert.deepEqual(M.gearRow("D", 7), [["P", false], ["R", false], ["N", false], ["D7", true]]);
+  assert.deepEqual(M.gearRow("D", 0).at(-1), ["D", true]);
+  assert.deepEqual(M.gearRow("P", 7)[0], ["P", true]);
+  assert.deepEqual(M.gearRow("", 7).at(-1), ["D", false]);
+  const st = new LiveState();
+  st.onCarState({ vEgo: 10, gearShifter: "drive", gearStep: 7 }, 1);
+  assert.equal(st.cs.gearStep, 7);
+  st.onCarState({ vEgo: 0, gearShifter: "park", gearStep: 15 }, 2);
+  assert.equal(st.cs.gearStep, 0);
+});

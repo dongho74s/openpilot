@@ -9809,7 +9809,7 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
             gear,
             SPEED_GEAR_CENTER_X,
             SPEED_GEAR_CENTER_Y,
-            SPEED_GEAR_FONT_SIZE,
+            SPEED_GEAR_FONT_SIZE if len(gear) < 2 else SPEED_GEAR_FONT_SIZE * 0.72,
             color,
             (5, 9, 12),
             2,

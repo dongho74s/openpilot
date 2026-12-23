@@ -907,10 +907,9 @@ export class PrettyRenderer {
     p.text(String(M.displaySpeed(data.speedKph)), 395, 194, 196, M.speedColor(data, pal), 'extralight', 'right', -5);
     p.text('km/h', 384, 317, 22, pal.fg2, 'medium', 'right', 1);
     if (data.limitKph) this.limitSign(458, 162, 40, 9, String(data.limitKph), 31, pal.red);
-    const gear = M.gearLetter(data.gear);
     let x = 102;
-    for (const letter of ['P', 'R', 'N', gear && !'PRN'.includes(gear) ? gear : 'D']) {
-      x += p.text(letter, x, 400, 26, letter === gear ? pal.fg : pal.fg3, 'semibold') + 18;
+    for (const [letter, on] of M.gearRow(data.gear, data.gearStep)) {
+      x += p.text(letter, x, 400, 26, on ? pal.fg : pal.fg3, 'semibold') + 18;
     }
     this.setSpeedPill(data, pal);
     p.rounded(102, 446, 396, 4, 2, pal.line);
@@ -1418,15 +1417,14 @@ export class PrettyRenderer {
     if (sum() + 6 * t * (rows.length - 1) > span) rows = rows.filter(([kind]) => kind !== 'accel');
     const space = Math.max(4 * t, Math.min(16 * t, (span - sum()) / Math.max(1, rows.length - 1)));
     let y = top + Math.max(0, (span - sum() - space * (rows.length - 1)) / 2);
-    const gear = M.gearLetter(data.gear);
     for (const [kind, h] of rows) {
       const mid = y + h / 2;
       if (kind === 'limit') this.limitSign(cx + r, mid, r, 5.5 * t, String(data.limitKph), 18 * t, pal.red);
       else if (kind === 'cruise') this.cruiseLine(data, pal, cx, mid, t);
       else if (kind === 'gears') {
         let gx = cx;
-        for (const letter of ['P', 'R', 'N', gear && !'PRN'.includes(gear) ? gear : 'D']) {
-          gx += p.text(letter, gx, mid, 15 * t, letter === gear ? pal.fg : pal.fg3, 'semibold') + 12 * t;
+        for (const [letter, on] of M.gearRow(data.gear, data.gearStep)) {
+          gx += p.text(letter, gx, mid, 15 * t, on ? pal.fg : pal.fg3, 'semibold') + 12 * t;
         }
       } else this.accelBar(view, pal, cx, mid, Math.min(cw, 190 * t));
       y += h + space;
@@ -1619,10 +1617,9 @@ export class PrettyRenderer {
     let y = uy + 44 * t;
     this.cruiseLine(data, pal, x, y, t);
     y += 34 * t;
-    const gear = M.gearLetter(data.gear);
     let gx = x;
-    for (const letter of ['P', 'R', 'N', gear && !'PRN'.includes(gear) ? gear : 'D']) {
-      gx += p.text(letter, gx, y, 15 * t, letter === gear ? pal.fg : pal.fg3, 'semibold') + 11 * t;
+    for (const [letter, on] of M.gearRow(data.gear, data.gearStep)) {
+      gx += p.text(letter, gx, y, 15 * t, on ? pal.fg : pal.fg3, 'semibold') + 11 * t;
     }
     if (y + 26 * t < a.y + a.h) this.accelBar(view, pal, x, y + 24 * t, Math.min(a.w - 4 * t, 230 * t));
   }
@@ -1915,7 +1912,7 @@ export function createPrettyView(options = {}) {
     const carInfo = M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null, pandaVoltageV);
     const live = t - st.rx.model < 1.5;
     const data = {
-      speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', limitKph: input.limitKph ?? null,
+      speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', gearStep: live ? st.cs.gearStep : 0, limitKph: input.limitKph ?? null,
       camLimitKph: input.camLimitKph ?? null,
       cruiseOn: live && (!!st.cs.cen || !!st.sd.en), cruiseKph: live && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
       gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),

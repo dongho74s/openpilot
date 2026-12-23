@@ -403,11 +403,8 @@ class Layout2DrawMixin:
     if limit is not None and limit > 0:
       self._l2_limit_sign(458.0, 162.0, 40.0, 9.0, str(L2.display_speed(limit, self.is_metric)), 31.0, pal.red)
 
-    gear = L2.gear_letter(state.gear_text)
-    letters = ["P", "R", "N", gear if gear and gear not in "PRN" else "D"]
     x = 102.0
-    for letter in letters:
-      on = letter == gear
+    for letter, on in L2.gear_row(state.gear_text):
       width = self._l2_text(letter, x, 400.0, 26.0, pal.fg if on else pal.fg3, "semibold")
       x += width + 18.0
 

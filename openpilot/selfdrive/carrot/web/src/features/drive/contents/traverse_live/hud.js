@@ -149,13 +149,14 @@ export class Hud {
     const nav = navParts.join('   ');
     const accel = Math.max(-3, Math.min(2, cs.a || 0));
     const accelKey = Math.round(accel * 10);
-    const key = [speed, cs.gear, mode, setSpd, limit, lead, badges.map((b) => b.join(':')).join(','), tr.join(' '), tr2.join(' '),
+    const key = [speed, cs.gear, cs.gearStep, mode, setSpd, limit, lead, badges.map((b) => b.join(':')).join(','), tr.join(' '), tr2.join(' '),
       alert, nav, T.caption, cs.lb && blink, cs.rb && blink, cs.lb, cs.rb, accelKey, ext?.traffic].join('|');
     if (key === this.last) return;
     this.last = key;
     this.speed.textContent = String(speed);
     this.unit.textContent = T.unit;
     for (const g of 'PRND') this.gears[g].className = g === cs.gear ? 'ctl-gear is-current' : 'ctl-gear';
+    this.gears.D.textContent = cs.gear === 'D' && cs.gearStep ? `D${cs.gearStep}` : 'D';
     this.arrowL.className = `ctl-arrow${cs.lb ? ' is-on' : ''}${cs.lb && !blink ? ' is-dim' : ''}`;
     this.arrowR.className = `ctl-arrow${cs.rb ? ' is-on' : ''}${cs.rb && !blink ? ' is-dim' : ''}`;
     // Acceleration: green to the right of the centre tick, red to the left (braking), full scale +2 / -3 m/s².

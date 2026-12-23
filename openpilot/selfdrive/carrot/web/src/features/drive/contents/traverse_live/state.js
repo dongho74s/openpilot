@@ -35,6 +35,7 @@ export class LiveState {
       v: c.vEgo ?? 0, a: c.aEgo ?? 0, lb: !!c.leftBlinker, rb: !!c.rightBlinker, hz: !!c.hazardLights,
       lbs: !!c.leftBlindspot, rbs: !!c.rightBlindspot, brake: !!c.brakePressed,
       gear: GEAR[String(c.gearShifter || '').toLowerCase()] || '-',
+      gearStep: Number.isInteger(c.gearStep) && c.gearStep >= 1 && c.gearStep <= 9 ? c.gearStep : 0,
       cen: !!c.cruiseState?.enabled, cspdKph: Number(c.vCruiseCluster) || 0,
       // Carrot web 3D view extras
       sa: Number.isFinite(Number(c.steeringAngleDeg)) ? Number(c.steeringAngleDeg) : 0,

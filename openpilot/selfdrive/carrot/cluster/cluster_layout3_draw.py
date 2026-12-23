@@ -693,6 +693,15 @@ class Layout3DrawMixin:
     for (px, py, pw, ph), active in zip(L3.pill_rects(), L3.gap_pills(state), strict=True):
       self._l2_pill(px, _oy(py), pw, ph, fill=L3.ACCENT if active else L3.TRACK)
 
+    # The gear row layout 3 never had, under the gap pills: P R N and the forward slot whole (D7 with a step).
+    row = L2.gear_row(state.gear_text)
+    widths = [self._l3_measure(slot, 26.0, "semibold")[0] for slot, _ in row]
+    x = L3.LEFT_CX - (sum(widths) + 18.0 * (len(row) - 1)) * 0.5
+    for (slot, lit), width in zip(row, widths, strict=True):
+      self._l3_text(slot, x + width * 0.5, _oy(L3.PILL_Y + L3.PILL_H + 30.0), 26.0,
+                    L3.WHITE if lit else L3.CRUISE_OFF, "semibold")
+      x += width + 18.0
+
   def _l3_hold(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     """The auto hold beside the speed (L3.hold_badge): the lamp and the time left on one line over a 2-minute bar whose
     bottom is the speed's baseline; after the hand-off, the red parking-brake lamp alone on that baseline."""

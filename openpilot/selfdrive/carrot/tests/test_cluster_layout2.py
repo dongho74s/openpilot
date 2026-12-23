@@ -361,6 +361,9 @@ def test_accel_bar_and_gear():
   assert L2.accel_bar(-5.0) == pytest.approx((-196.0, 196.0))
   assert L2.accel_bar(float("nan")) == (0.0, 0.0)
   assert [L2.gear_letter(g) for g in ("drive", "D", " p ", None, "S")] == ["D", "D", "P", "", "S"]
+  assert L2.gear_row("D7") == (("P", False), ("R", False), ("N", False), ("D7", True))
+  assert L2.gear_row("D")[-1] == ("D", True)
+  assert L2.gear_row("P")[0] == ("P", True) and L2.gear_row(None)[-1] == ("D", False)
 
 
 def ns(**fields):

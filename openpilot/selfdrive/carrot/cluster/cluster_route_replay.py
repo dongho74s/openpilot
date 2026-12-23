@@ -3445,8 +3445,8 @@ class RouteLogParser:
             return None
         if "drive" in gear_name:
             gear_step = safe_optional_int(car_state, "gearStep")
-            if gear_step is not None and 1 <= gear_step <= 8:
-                return str(gear_step)
+            if gear_step is not None and 1 <= gear_step <= 9:
+                return f"D{gear_step}"
             return "D"
         if "park" in gear_name:
             return "P"

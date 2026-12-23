@@ -272,6 +272,15 @@ class CarState(CarStateBase):
     else:
       ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(pt_cp.vl["ECMPRDNL2"]["PRNDL2"], None))
 
+    # Trailblazer gear step: ECMPRDNL2 byte0 low nibble is 1-8 in D (13=N 14=R 15=P; routes
+    # 000001c7/1c8, 2026-12-23, rpm/km/h stepping per gear). 9th was not reached there, so 9 is
+    # accepted but unverified. Other GM cars are not verified for this nibble, so they keep 0.
+    # Display only: gearStep feeds the cluster/pretty/HUD gear badge, never control.
+    if self.CP.carFingerprint in (CAR.CHEVROLET_TRAILBLAZER, CAR.CHEVROLET_TRAILBLAZER_CC) and \
+       ret.gearShifter in (GearShifter.drive, GearShifter.low):
+      step = int(pt_cp.vl["ECMPRDNL2"]["GearStep"])
+      ret.gearStep = step if 1 <= step <= 9 else 0
+
     if self.CP.flags & GMFlags.NO_ACCELERATOR_POS_MSG.value:
       ret.brake = pt_cp.vl["EBCMBrakePedalPosition"]["BrakePedalPosition"] / 0xd0
     else:

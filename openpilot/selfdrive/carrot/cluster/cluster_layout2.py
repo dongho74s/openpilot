@@ -1750,6 +1750,15 @@ def gear_letter(gear_text: str | None) -> str:
   return gear[:1] if gear else ""
 
 
+def gear_row(gear_text: str | None) -> tuple[tuple[str, bool], ...]:
+  """The P R N D row as (slot text, lit): a forward gear with a step (D7) takes the fourth slot whole,
+  so the step reads next to its letter instead of replacing it."""
+  gear = (gear_text or "").strip().upper()
+  letter = gear[:1]
+  fourth = gear if letter and letter not in "PRN" else "D"
+  return tuple((slot, slot == gear) for slot in ("P", "R", "N", fourth))
+
+
 def accel_bar(accel_mps2: float | None) -> tuple[float, float]:
   """(start offset, width) in px of the acceleration bar around its centre; +-2 m/s^2 fills each 196 px half."""
   try:

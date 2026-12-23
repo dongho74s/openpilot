@@ -947,6 +947,16 @@ export function gearLetter(gear) {
   return g && g !== '-' ? g[0] : '';
 }
 
+/** The P R N D row as [slot text, lit]: in D with a known step the fourth slot reads D7 whole,
+ * matching the cluster monitor and the vehicle-state page. */
+export function gearRow(gear, gearStep) {
+  const letter = gearLetter(gear);
+  const step = Number.isInteger(gearStep) && gearStep >= 1 && gearStep <= 9 ? gearStep : 0;
+  const fourth = letter === 'D' && step ? `D${step}` : (letter && !'PRN'.includes(letter) ? letter : 'D');
+  return ['P', 'R', 'N', fourth].map((slot) => [slot, slot === fourth && letter !== '' && !'PRN'.includes(letter)
+    ? true : slot === letter]);
+}
+
 /** [start offset, width] of the acceleration bar around its centre; +-2 m/s^2 fills each 196 px half. */
 export function accelBar(accel) {
   const v = Number.isFinite(Number(accel)) ? Number(accel) : 0;
