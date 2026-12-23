@@ -11,6 +11,7 @@ from . import (
   hotspot,
   internal_model,
   intro,
+  jetson_setup,
   lowcan,
   mapbox_tokens,
   navigation,
@@ -77,6 +78,7 @@ def register_all(app: web.Application) -> None:
   remote_support.register(app)
   pedal.register(app)
   pedal_calibration.register(app)
+  jetson_setup.register(app)
   wayon_key.register(app)
   system.register(app)
   hotspot.register(app)
