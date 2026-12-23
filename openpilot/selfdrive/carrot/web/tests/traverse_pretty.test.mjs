@@ -1100,7 +1100,8 @@ test("adjacent-lane model leads ahead are drawn in pretty mode", () => {
   st.onSelfdrive({ enabled: true });
   const xs = Array.from({ length: 33 }, (_, i) => i * 3);
   const flat = (y) => ({ x: xs, y: xs.map(() => y) });
-  const lead = (prob, x, y, v) => ({ prob, x: [x], y: [y], v: [v] });
+  // The live snapshot sends first samples as scalars, not prediction arrays.
+  const lead = (prob, x, y, v) => ({ prob, x, y, v });
   st.onModel({ laneLines: [flat(-5.4), flat(-1.8), flat(1.8), flat(5.4)], laneLineProbs: [0.9, 0.9, 0.9, 0.9],
     roadEdges: [flat(-7), flat(7)], position: flat(0),
     leadsV3: [lead(0.9, 33.52, 0, 18), lead(0.8, 26.52, -3.6, 19), lead(0.7, 41.52, 3.6, 17), lead(0.4, 20, -3.6, 19)] }, t);

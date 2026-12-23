@@ -76,6 +76,19 @@ def test_vision_only_lead_is_still_drawn_and_named_as_camera():
   assert L2.lead_one(base_state(detected_vehicles=(replace(lead, label="L2"),))) is None
 
 
+def test_model_adjacent_lane_cars_are_drawn_without_radar_tracks():
+  lead = DetectedVehicle("L1", 30.0, 0.0, source="radarState", primary=True, absolute_speed_kph=60.0)
+  model = (
+    DetectedVehicle("M1", 30.5, 0.2, source="modelV2.leadsV3", probability=0.9, absolute_speed_kph=60.0, primary=True),
+    DetectedVehicle("M2", 25.0, -3.6, source="modelV2.leadsV3", probability=0.8, absolute_speed_kph=65.0),
+    DetectedVehicle("M3", 40.0, 3.6, source="modelV2.leadsV3", probability=0.7, absolute_speed_kph=55.0),
+    DetectedVehicle("M4", 20.0, -3.6, source="modelV2.leadsV3", probability=0.4, absolute_speed_kph=65.0),
+  )
+  state = base_state(speed_kph=60.0, detected_vehicles=(lead, *model), radar_points=(), camera_objects=())
+  cars = L2.scene_cars(state)
+  assert [(round(c.forward_m), round(c.lateral_m, 1), c.lead) for c in cars] == [(40, 3.6, False), (30, 0.0, True), (25, -3.6, False)]
+
+
 def test_blindspot_marks_only_close_side_cars():
   state = base_state(speed_kph=80.0, left_blindspot=True,
                      radar_points=(track("A", 5.0, -3.5, 82.0), track("B", 5.0, 3.5, 82.0), track("C", 20.0, -3.5, 82.0)))

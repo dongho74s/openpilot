@@ -615,6 +615,27 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
     speed = lead_speed_kph(lead, state.speed_kph)
     out.append(CarCandidate("L1", lead.longitudinal_m, lead.lateral_m, (speed or 0.0) / 3.6, lead=True,
                             kind=kind_at(lead.longitudinal_m, lead.lateral_m) or "car"))
+  # Adjacent-lane cars ahead from the driving model. Cars without a front
+  # radar (the Trailblazer) have no radar tracks or camera objects for the
+  # next lane, so without these the 8/10 screens only ever show the lead.
+  # Same 0.5 probability cut and duplicate window as the pretty view.
+  for vehicle in state.detected_vehicles:
+    if not vehicle.source.startswith("modelV2") or vehicle.probability < 0.5:
+      continue
+    if not 0.0 < vehicle.longitudinal_m < TRACK_MAX_FORWARD_M or abs(vehicle.lateral_m) >= TRACK_MAX_LATERAL_M:
+      continue
+    if any(abs(c.forward_m - vehicle.longitudinal_m) < 4.0 and abs(c.lateral_m - vehicle.lateral_m) < 1.8 for c in out):
+      continue
+    if vehicle.absolute_speed_kph is not None:
+      speed_mps = vehicle.absolute_speed_kph / 3.6
+    elif vehicle.relative_speed_mps is not None:
+      speed_mps = ego_mps + vehicle.relative_speed_mps
+    else:
+      speed_mps = ego_mps
+    blindspot = vehicle.longitudinal_m < 8.0 and (
+      (state.left_blindspot and vehicle.lateral_m < -1.5) or (state.right_blindspot and vehicle.lateral_m > 1.5))
+    out.append(CarCandidate(vehicle.label, vehicle.longitudinal_m, vehicle.lateral_m, speed_mps,
+                            blindspot=blindspot, kind=kind_at(vehicle.longitudinal_m, vehicle.lateral_m) or "car"))
   for index, obj in enumerate(objects):
     if index in matched or not 0.0 < obj.forward_m < TRACK_MAX_FORWARD_M or abs(obj.lateral_m) >= TRACK_MAX_LATERAL_M:
       continue

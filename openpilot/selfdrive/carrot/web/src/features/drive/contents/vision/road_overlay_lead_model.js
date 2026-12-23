@@ -11,7 +11,7 @@ export function createRoadOverlayLeadModel(options = {}) {
   function getPrimaryVisionDistance(model) {
     const lead = Array.isArray(model?.leadsV3) ? model.leadsV3[0] : null;
     const prob = finiteNumber(lead?.prob, 0);
-    const distance = finiteNumber(lead?.x?.[0], 0);
+    const distance = finiteNumber(Array.isArray(lead?.x) ? lead.x[0] : lead?.x, 0);
     return prob > 0.5 && distance > 0 ? Math.max(0, distance - 1.52) : 0;
   }
 

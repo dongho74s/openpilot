@@ -9,7 +9,10 @@ const CAN_BATCH_SLACK = 0.12;
 export const NAVI_FRESH_S = 4; // local receive times, shared by the route and the phone's instruction
 
 function modelLead(l) {
-  const x = Number(l?.x?.[0]), y = Number(l?.y?.[0]), v = Number(l?.v?.[0]), prob = Number(l?.prob);
+  // The live snapshot sends each lead's first sample as a scalar; replay
+  // data carries the prediction arrays. Accept both shapes.
+  const first = (value) => Number(Array.isArray(value) ? value[0] : value);
+  const x = first(l?.x), y = first(l?.y), v = first(l?.v), prob = Number(l?.prob);
   return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(prob) ? { prob, x, y, v: Number.isFinite(v) ? v : null } : null;
 }
 
