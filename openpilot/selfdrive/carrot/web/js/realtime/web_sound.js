@@ -50,6 +50,7 @@
     37: { file: "prompt.wav", once: true },
     38: { file: "audio_yellow_signal.wav", label: "노란불, 감속합니다" },
     39: { file: "audio_lead_departed.wav", once: true, label: "앞 차가 출발했어요" },
+    40: { file: "audio_green_light.wav", once: true, label: "녹색불 들어왔어요. 출발합니다" },
   });
 
   let enabled = loadEnabled();

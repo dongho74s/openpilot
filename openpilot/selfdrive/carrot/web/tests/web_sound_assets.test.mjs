@@ -19,6 +19,7 @@ test("every web sound maps to the complete Wayon asset set", () => {
   assert.equal(context.soundMap[35].file, "audio_radar_cutin.wav");
   assert.equal(context.soundMap[38].file, "audio_yellow_signal.wav");
   assert.equal(context.soundMap[39].file, "audio_lead_departed.wav");
+  assert.equal(context.soundMap[40].file, "audio_green_light.wav");
   assert.equal(manifest.mapping["engage_tizi.wav"], "engage_tizi.wav");
   assert.equal(manifest.mapping["disengage_tizi.wav"], "disengage_tizi.wav");
 });

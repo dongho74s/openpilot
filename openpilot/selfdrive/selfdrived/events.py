@@ -808,7 +808,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "초록불로 바뀌었어요",
       "",
       AlertStatus.normal, AlertSize.small,
-      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 3.),
+      Priority.MID, VisualAlert.none, AudibleAlert.greenLight, 3.),
   },
 
   # Below the minimum steering speed (openpilot does not steer), hands off the wheel and close to a lane line

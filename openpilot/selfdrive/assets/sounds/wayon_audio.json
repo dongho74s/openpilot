@@ -26,6 +26,7 @@
     "audio_engage.wav": "engage.wav",
     "audio_lane_change.wav": "audio_lane_change.wav",
     "audio_lanechange.wav": "prompt_single_low.wav",
+    "audio_green_light.wav": "audio_green_light.wav",
     "audio_lead_departed.wav": "audio_lead_departed.wav",
     "audio_radar_cutin.wav": "audio_radar_cutin.wav",
     "audio_signal_stop.wav": "audio_signal_stop.wav",
@@ -230,6 +231,7 @@
     "audio_speed_bump.wav": "Custom voice saying '방지턱 조심' (2026-12-11, user request). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 125 (2026-12-11, the user said the first take sounded too slow/drawling). Speed-bump approach warning (new EventName.audioSpeedBump, one announcement per bump, 150 m out); was a Wayon prompt tone and its AudibleAlert.stopping was unassigned.",
     "audio_signal_stop.wav": "Custom voice saying '신호 정지' (2026-12-11, user request; the user corrected the wording from '빨간불 정지'). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 140 (2026-12-11, the user said the first take sounded too slow/drawling). Red-light stop warning (new EventName.audioSignalStop, one announcement per stop); replaces the generic traffic-sign beep for red stops and its AudibleAlert.trafficError was unassigned.",
     "audio_radar_cutin.wav": "Custom voice saying '앞에 차 조심' (2026-12-11, user request; final wording chosen by the user, replacing the provisional '끼어드는 차 조심하세요'). Same voice as the lane-change voice ('호기심 많은 빗방울'), re-recorded urgent at speed 130 (2026-12-11, the user said the first take sounded too slow/drawling). Cut-in vehicle warning (existing EventName.radarCutin / AudibleAlert.radarCutin); was a Wayon prompt tone.",
-    "audio_lead_departed.wav": "Custom voice saying '앞 차가 출발했어요' (2026-12-16, user request). Aria voice at speed 120, pending user preview vs the brighter 빗방울 voice. Lead-departed notice (existing EventName.leadDeparting / new AudibleAlert.leadDeparted); was a prompt beep, silent in voice-only mode."
+    "audio_lead_departed.wav": "Custom voice saying '앞 차가 출발했어요' (2026-12-16, user request). Aria voice at speed 120, pending user preview vs the brighter 빗방울 voice. Lead-departed notice (existing EventName.leadDeparting / new AudibleAlert.leadDeparted); was a prompt beep, silent in voice-only mode.",
+    "audio_green_light.wav": "Custom voice saying '녹색불 들어왔어요. 출발합니다' (2026-12-23, user request). Aria voice at speed 120, same voice as the lead-departed notice. Green-light notice (existing EventName.greenLight / new AudibleAlert.greenLight); was a prompt beep, silent in voice-only mode."
   }
 }

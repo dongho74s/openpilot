@@ -55,6 +55,7 @@ VOICE_ALERTS = frozenset({
   AudibleAlert.trafficError,
   AudibleAlert.radarCutin,
   AudibleAlert.leadDeparted,
+  AudibleAlert.greenLight,
 })
 
 
@@ -100,6 +101,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.radarCutin: ("audio_radar_cutin.wav", 1, MAX_VOLUME),
   AudibleAlert.systemReady: ("prompt.wav", 1, MAX_VOLUME),
   AudibleAlert.leadDeparted: ("audio_lead_departed.wav", 1, MAX_VOLUME),
+  AudibleAlert.greenLight: ("audio_green_light.wav", 1, MAX_VOLUME),
 }
 if HARDWARE.get_device_type() == "tizi":
   sound_list.update({
