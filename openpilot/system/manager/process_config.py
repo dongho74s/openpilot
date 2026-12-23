@@ -5,7 +5,7 @@ import importlib.util
 
 from openpilot.cereal import car
 from openpilot.common.params import Params
-from openpilot.system.hardware import PC, TICI
+from openpilot.system.hardware import PC, TICI, HARDWARE
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
 from openpilot.system.manager.parked import offroad_or_parked, restart_spawns
 from openpilot.system.wayon_camera import (wayon_ready, wayon_offroad, wayon_impact_ready,
