@@ -516,3 +516,26 @@ def test_traffic_signal_clears_on_source_loss_or_pause(decel_source):
   decel_source.sm.valid["carrotMan"] = True
   decel_source.sm.recv_time["carrotMan"] = 98.0
   assert decel_source._navigation_signal(cm, None, False, 100.03) is None
+
+
+def test_a_late_device_state_does_not_end_the_drive():
+  main = pytest.importorskip("main")
+  inputs = main.ClusterScreenInputs()
+  frames = []
+  inputs.director = SimpleNamespace(update=lambda frame: frames.append(frame))
+  onroad = [None, True, None, True, False, None]
+  live = SimpleNamespace(onroad_state=lambda: onroad[len(frames)], screen_inputs=lambda: {"ignition_s": 12.5})
+  inputs._offroad_values = lambda now: {}
+  for _ in onroad:
+    inputs.update(live, replace(standby_state(), vehicle_info=None))
+  assert [frame.onroad for frame in frames] == [False, True, True, True, False, False]
+  assert all(frame.ignition_s == 12.5 for frame in frames)
+
+
+def test_screen_inputs_take_the_ignition_time():
+  source = object.__new__(OpenpilotLiveSource)
+  source.sm = SimpleNamespace(alive={"deviceState": True})
+  source._service_data = lambda service: SimpleNamespace(startedMonoTime=636_400_000_000)
+  assert source.screen_inputs()["ignition_s"] == 636.4
+  source._service_data = lambda service: SimpleNamespace(startedMonoTime=0)
+  assert "ignition_s" not in source.screen_inputs()
