@@ -24,6 +24,11 @@
 //   0x1F4 SportMode: SportMode bit15, AutoStopOff bit17
 //   0x1F5 ECMPRDNL2: PRNDL2 byte3 low nibble (1=P 2=R 3=N 4=D 6=L), ManualMode bit41.
 //         TransmissionState byte6 low nibble is 8 in P and 9 in D: not a gear step, not shown.
+//         Gear step is byte0 low nibble (not in the DBC; routes 000001c7/1c8, 2026-12-23): 13=N 14=R 15=P
+//         and 1-8 in D, with rpm/km/h medians stepping 93/85/63/49/36/25/19 for gears 2-8 (gear 1 is
+//         mostly standstill creep). Byte0 bits5/6 and byte1 carry shift/lockup state (byte1 = gear,
+//         gear+1 with bit4, gear-1 with bit5), so only the byte0 low nibble is shown. 9th was not
+//         reached in those routes (max 85 km/h in 8th); 9 is accepted but unverified.
 //   0x370 ASCMActiveCruiseControlStatus: ACCGapLevel byte2 bits5-4, ACCLeadCar bit44, FCWAlert bits41-40
 //   0x510 bus2 ACC time gap byte2 low 5 bits x0.1 s (traverse_live hud.js)
 //   0x3D1 ECMCruiseControl: CruiseSetSpeed bits19-8 x0.0625 km/h, CruiseActive bit39
@@ -52,7 +57,7 @@
 //   0x106C60xx Amp_Settings_Sink_Lvl_Ctrl: volume byte0 x0.5-127.5 dB, tone/fader/balance 6-bit signed
 //   0x106E00xx Audio_Source_Status: source type/status raw codes (no value table in the DBC: 확인 필요)
 //   0x102D40xx Engine_Information_5: AutoStpInhbtRsnInd byte2 raw (bit meanings 확인 필요)
-// Not readable yet: tire pressure, gear step. The page says so instead of inventing values.
+// Not readable yet: tire pressure. The page says so instead of inventing values.
 import { decodeVizCan } from "../drive/contents/traverse_live/link.js";
 
 function uiText(key, fallback) {
@@ -160,7 +165,10 @@ export function decodeVehicleFrame(bus, addr, d) {
     case 0x1f5: {
       if (d.length < 6) return null;
       const gear = GEAR[d[3] & 0x0f];
-      return { ...(gear ? { gear } : {}), manualMode: beSignal(d, 41, 1) };
+      const step = d[0] & 0x0f;
+      return { ...(gear ? { gear } : {}),
+               ...((gear === "D" || gear === "L") && step >= 1 && step <= 9 ? { gearStep: step } : {}),
+               manualMode: beSignal(d, 41, 1) };
     }
     case 0x370:
       if (d.length < 6) return null;
@@ -395,10 +403,14 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
   const speed = wheelSpeeds.length ? wheelSpeeds.reduce((a, b) => a + Math.abs(b), 0) / wheelSpeeds.length
                                    : get("speedKmh");
   const rpm = get("rpm");
+  const gearLetter = get("gear");
+  const gearStep = get("gearStep");
+  const gearText = gearLetter == null ? "-"
+    : (gearLetter === "D" || gearLetter === "L") && gearStep != null ? `${gearLetter}${gearStep}` : gearLetter;
   const parkBrake = get("epbClosed") || get("parkBrakeEngaged");
   const hero = `<section class="vs-card vs-hero">
     <div class="vs-hero__top"><div class="vs-hero__speed">${speed == null ? "-" : Math.round(speed)}<small>km/h</small></div>
-    <div class="vs-hero__gear">${esc(get("gear") ?? "-")}</div></div>
+    <div class="vs-hero__gear">${esc(gearText)}</div></div>
     ${bar(uiText("vehicle_state_rpm", "엔진 회전수"), rpm == null ? null : rpm / 60, show("rpm", (v) => `${fmt.int(v)} rpm`))}
     ${bar(uiText("vehicle_state_gas_pedal", "가속 페달"), get("gasPedalPct"), show("gasPedalPct", fmt.pct))}
     ${bar(uiText("vehicle_state_brake_pedal", "브레이크 페달"), get("brakePedalPct"), show("brakePedalPct", fmt.pct))}
@@ -546,7 +558,6 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
        show("audioSourceType", (v) => `${uiText("vehicle_state_code", "코드")} ${v}`)));
   const unread = [
     uiText("vehicle_state_unread_tpms", "타이어 공기압"),
-    uiText("vehicle_state_unread_gear_step", "변속 단수"),
   ].join(" · ");
   return `<article class="tools-vehicle-state">
     <p class="tools-vehicle-state__status" data-vehicle-state-status="${status}">${esc(statusText)}</p>

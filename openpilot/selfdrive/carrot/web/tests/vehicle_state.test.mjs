@@ -84,7 +84,23 @@ test("vehicle state decodes captured driving frames", () => {
   assert.match(html, /46\.1<small> km\/h<\/small>/);   // front-left wheel card
   assert.match(html, /G값/);
   assert.match(html, /저속 CAN이라 아직 못 읽음/);
-  assert.match(html, /공조 · 실내 \(B1\)/);  // B1 card now exists; unread is TPMS/gear step
+  assert.match(html, /공조 · 실내 \(B1\)/);  // B1 card now exists; unread is TPMS only
+});
+
+test("vehicle state decodes the gear step from 0x1F5 byte0", () => {
+  const d = (s) => decodeVehicleFrame(0, 0x1f5, hex(s));
+  // Captured route 000001c7/1c8 (2026-12-23): byte0 low nibble is the gear, bits5/6 are state flags.
+  assert.deepEqual([d("4707000400000900").gear, d("4707000400000900").gearStep], ["D", 7]);  // 71/7, ~61 km/h
+  assert.equal(d("4602000400000900").gearStep, 6);   // 70/6 before the 6->7 upshift
+  assert.equal(d("0101000400000900").gearStep, 1);   // standstill creep in D
+  assert.equal(d("0f0f000100000800").gear, "P");     // 15/15 in P, no step
+  assert.equal(d("0f0f000100000800").gearStep, undefined);
+  assert.equal(d("0e0e000200000a00").gear, "R");     // 14/14 in R
+  assert.equal(d("0d0d000300000800").gear, "N");     // 13/13 in N
+  const store = new VehicleStateStore();
+  store.applyFrames([{ bus: 0, addr: 0x1f5, age: 0, d: hex("4707000400000900") }], 300_000);
+  assert.match(buildVehicleStateHtml(store, 300_000, "live"), />D7</);
+  assert.doesNotMatch(buildVehicleStateHtml(store, 300_000, "live"), /변속 단수/);
 });
 
 test("vehicle state derives longitudinal G and fuel rate from slopes", () => {
