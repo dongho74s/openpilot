@@ -353,7 +353,7 @@ procs = [
   # debug procs
   NativeProcess("bridge", "openpilot/cereal/messaging", ["./bridge"], notcar),
   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", notcar),
-  PythonProcess("carrot_webrtcd", "openpilot.system.webrtc.carrot_webrtcd", and_(or_(iscar, enable_parked_vision), enable_webrtc)),
+  PythonProcess("carrot_webrtcd", "openpilot.system.webrtc.carrot_webrtcd", and_(or_(iscar, enable_parked_vision), enable_webrtc), spawn=restart_spawns),
   PythonProcess("webjoystick", "openpilot.tools.bodyteleop.web", notcar, enabled=BODYTELEOP_AVAILABLE),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(gamepad_joystick, iscar)),
   PythonProcess("rc2_joystick", "openpilot.tools.joystick.rc2_receiver", rc2_receiver, spawn=True),  # starts whenever the switch is flipped
