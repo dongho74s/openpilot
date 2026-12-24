@@ -1122,3 +1122,19 @@ test("gear row shows the step with its letter (D7), plain D without one", () => 
   st.onCarState({ vEgo: 0, gearShifter: "park", gearStep: 15 }, 2);
   assert.equal(st.cs.gearStep, 0);
 });
+
+test("path accel gradient colour: teal accelerating, amber -1, red -2.2", () => {
+  assert.deepEqual(M.pathAccelColor(M.DARK, 1.2), M.DARK.accent);
+  assert.deepEqual(M.pathAccelColor(M.DARK, 0), M.DARK.accent);
+  assert.deepEqual(M.pathAccelColor(M.DARK, null), M.DARK.accent);
+  assert.deepEqual(M.pathAccelColor(M.DARK, -1), M.DARK.warn);
+  assert.deepEqual(M.pathAccelColor(M.DARK, -2.2), M.DARK.red);
+  assert.deepEqual(M.pathAccelColor(M.DARK, -4), M.DARK.red);
+  const mild = M.pathAccelColor(M.DARK, -0.5);
+  assert.ok(M.DARK.accent[0] < mild[0] && mild[0] < M.DARK.warn[0]);
+  const profile = [[0, 1], [20, 0], [40, -2]];
+  assert.equal(M.pathAccelAt(profile, 10), 0.5);
+  assert.equal(M.pathAccelAt(profile, 30), -1);
+  assert.equal(M.pathAccelAt(profile, 90), -2);
+  assert.equal(M.pathAccelAt([], 10), null);
+});

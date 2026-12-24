@@ -115,6 +115,8 @@ export class LiveState {
     this.md = {
       ll: m.laneLines.map(xy), lp: Array.from(m.laneLineProbs || [0, 0, 0, 0]),
       re: (m.roadEdges || []).map(xy), path: xy(m.position),
+      // planned acceleration per model point (same index as path), for the path's braking gradient
+      accel: Array.from(m.acceleration?.x || []),
       // the model's own first lead (x from the camera, y right-positive), for cars without a radar lead
       lead: modelLead(m.leadsV3?.[0]),
       // every model lead, so adjacent-lane cars ahead can be drawn too

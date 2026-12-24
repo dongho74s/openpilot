@@ -36,7 +36,8 @@ def road_mesh(view, model_path, pal):
   surface = _native.road_surface(left, right, path or _line(model_path), pal.road)
   lanes = [(_line(points), style in ("dashed", "dash", "broken"), alpha) for points, style, alpha in view.lanes]
   edges = [(_line(points), alpha) for points, alpha in view.edges]
-  lines = _native.road_lines(lanes, edges, path, view.travel_m, view.path_opacity, pal.lane, pal.accent)
+  lines = _native.road_lines(lanes, edges, path, view.travel_m, view.path_opacity, pal.lane, pal.accent,
+                             list(view.path_accel), pal.warn, pal.red)
   return surface, lines
 
 

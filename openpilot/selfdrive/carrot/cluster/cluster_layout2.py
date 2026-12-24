@@ -361,6 +361,41 @@ def path_ribbon(model_path: tuple[ModelPathPoint, ...]) -> list[StripSample]:
   return out
 
 
+# Planned-acceleration colouring of the path ribbon (the C3X experimental-mode idea, owner request
+# 2026-12-24): accelerating keeps the accent teal, braking ahead blends through amber to red, so the
+# braking zone is visible on the road before the car reaches it. Keep in step with pretty_model.js
+# pathAccelColor and rust/visuals/src/cluster.rs path_color.
+PATH_ACCEL_AMBER_MPS2 = -1.0
+PATH_ACCEL_RED_MPS2 = -2.2
+
+
+def _lerp_color(a: Color, b: Color, t: float) -> Color:
+  t = max(0.0, min(1.0, t))
+  return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(4))  # type: ignore[return-value]
+
+
+def path_accel_color(pal: Layout2Palette, accel_mps2: float | None) -> Color:
+  if accel_mps2 is None or accel_mps2 >= 0.0:
+    return pal.accent
+  if accel_mps2 >= PATH_ACCEL_AMBER_MPS2:
+    return _lerp_color(pal.accent, pal.warn, accel_mps2 / PATH_ACCEL_AMBER_MPS2)
+  return _lerp_color(pal.warn, pal.red,
+                     (accel_mps2 - PATH_ACCEL_AMBER_MPS2) / (PATH_ACCEL_RED_MPS2 - PATH_ACCEL_AMBER_MPS2))
+
+
+def path_accel_at(profile: tuple[tuple[float, float], ...], forward_m: float) -> float | None:
+  """Planned acceleration at a forward distance from a (forward, accel) profile; flat at the ends."""
+  if not profile:
+    return None
+  if forward_m <= profile[0][0]:
+    return profile[0][1]
+  for (x0, a0), (x1, a1) in zip(profile, profile[1:], strict=False):
+    if forward_m <= x1:
+      t = 0.0 if x1 - x0 <= 1e-6 else (forward_m - x0) / (x1 - x0)
+      return a0 + (a1 - a0) * t
+  return profile[-1][1]
+
+
 def path_alpha(forward_m: float) -> float:
   """Accent gradient along the path: 55 % at the car, 14 % at 70 % of its length, gone at the end."""
   t = max(0.0, min(1.0, (forward_m - PATH_NEAR_M) / (PATH_FAR_M - PATH_NEAR_M)))
@@ -862,6 +897,8 @@ class Layout2View:
   right_edge: tuple[ModelPathPoint, ...] = ()
   path: tuple[ModelPathPoint, ...] = ()
   path_opacity: float = 0.0
+  # (forward_m, planned accel m/s^2) along the path, for the teal-to-red braking gradient
+  path_accel: tuple[tuple[float, float], ...] = ()
   cars: tuple[SceneCar, ...] = ()
   lead: LeadView | None = None
   accel_mps2: float = 0.0
@@ -928,6 +965,7 @@ class Layout2Smoother:
     self.uid = 0
     self.now = 0.0
     self.accel = 0.0
+    self.path_accel: list[float] | None = None
     self.alert: SmoothAlert | None = None
     self.lead_radar = False
     self.travel_m = 0.0
@@ -945,6 +983,7 @@ class Layout2Smoother:
     snap = self.last_t is None or dt < 0.0 or dt > RESET_GAP_S
     if snap:
       self.lines.clear()
+      self.path_accel = None
       self.cars.clear()
       self.alias.clear()
       self.alert = None
@@ -968,9 +1007,22 @@ class Layout2Smoother:
     self._update_headings(dt, snap)
     self._update_ego_lamps(state, dt, snap)
     self.accel += (float(state.accel_mps2 or 0.0) - self.accel) * (1.0 if snap else ease(dt, ACCEL_TAU_S))
+    self._update_path_accel(state, dt, snap, engaged)
     self._update_alert(getattr(state, "alert", None), dt, snap)
     self._update_turn(getattr(state, "route_guidance", None), dt, snap)
     return self._view()
+
+  def _update_path_accel(self, state: ClusterUiState, dt: float, snap: bool, engaged: bool) -> None:
+    profile = tuple((p.forward_m, p.accel_mps2) for p in state.model_path if p.accel_mps2 is not None)
+    if not engaged or len(profile) < 2:
+      self.path_accel = None
+      return
+    grid = [path_accel_at(profile, x) or 0.0 for x in LINE_GRID_M]
+    if snap or self.path_accel is None:
+      self.path_accel = grid
+    else:
+      k = ease(dt, ACCEL_TAU_S)
+      self.path_accel = [old + (new - old) * k for old, new in zip(self.path_accel, grid, strict=True)]
 
   def _update_ego_lamps(self, state: ClusterUiState, dt: float, snap: bool) -> None:
     """The ego's lamps as the car lights them: brake from the car's own brake lamp (the pedal, or openpilot braking,
@@ -1230,6 +1282,8 @@ class Layout2Smoother:
       lanes=lanes, edges=edges, left_edge=left, right_edge=right,
       path=grid_points(path_line.lateral) if path_line is not None else (),
       path_opacity=path_line.opacity if path_line is not None else 0.0,
+      path_accel=(tuple(zip(LINE_GRID_M, self.path_accel, strict=True))
+                  if self.path_accel is not None and path_line is not None else ()),
       cars=tuple(cars), lead=lead, accel_mps2=self.accel,
       alert=self.alert.alert if self.alert is not None else None,
       alert_opacity=self.alert.opacity if self.alert is not None else 0.0,

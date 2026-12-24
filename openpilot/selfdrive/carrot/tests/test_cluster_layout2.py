@@ -1654,3 +1654,20 @@ def test_turned_and_oncoming_cars_draw_and_leave_the_ego_drawn(renderer_class, l
     assert light > 40, "the white ego is drawn"
   finally:
     renderer.close()
+
+
+def test_path_accel_gradient_colour():
+  pal = L2.DARK
+  assert L2.path_accel_color(pal, 1.2) == pal.accent
+  assert L2.path_accel_color(pal, 0.0) == pal.accent
+  assert L2.path_accel_color(pal, None) == pal.accent
+  assert L2.path_accel_color(pal, -1.0) == pal.warn
+  assert L2.path_accel_color(pal, -2.2) == pal.red
+  assert L2.path_accel_color(pal, -4.0) == pal.red
+  mild = L2.path_accel_color(pal, -0.5)
+  assert pal.accent[0] < mild[0] < pal.warn[0]  # between teal and amber
+  profile = ((0.0, 1.0), (20.0, 0.0), (40.0, -2.0))
+  assert L2.path_accel_at(profile, 10.0) == pytest.approx(0.5)
+  assert L2.path_accel_at(profile, 30.0) == pytest.approx(-1.0)
+  assert L2.path_accel_at(profile, 90.0) == pytest.approx(-2.0)
+  assert L2.path_accel_at((), 10.0) is None

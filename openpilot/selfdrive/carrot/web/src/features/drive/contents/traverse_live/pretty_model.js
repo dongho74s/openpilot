@@ -337,6 +337,25 @@ export function bsmZone(vp, lanes, side) {
   return out;
 }
 
+/** Planned-acceleration path colour (owner request 2026-12-24, the C3X experimental-mode idea):
+ * accelerating keeps the accent teal, braking ahead blends through amber (-1 m/s^2) to red
+ * (-2.2 m/s^2 and beyond). Keep in step with cluster_layout2.path_accel_color. */
+export function pathAccelColor(pal, accel) {
+  if (!Number.isFinite(accel) || accel >= 0) return pal.accent;
+  const lerp = (a, b, t) => a.map((v, i) => (i < 3 ? Math.round(v + (b[i] - v) * Math.max(0, Math.min(1, t))) : v));
+  return accel >= -1 ? lerp(pal.accent, pal.warn, accel / -1) : lerp(pal.warn, pal.red, (accel + 1) / -1.2);
+}
+/** Planned acceleration at a forward distance from a [[forward, accel], ...] profile; flat at the ends. */
+export function pathAccelAt(profile, forward) {
+  if (!profile || profile.length < 2) return null;
+  if (forward <= profile[0][0]) return profile[0][1];
+  for (let i = 0; i < profile.length - 1; i++) {
+    const [x0, a0] = profile[i], [x1, a1] = profile[i + 1];
+    if (forward <= x1) return a0 + (a1 - a0) * (x1 - x0 <= 1e-6 ? 0 : (forward - x0) / (x1 - x0));
+  }
+  return profile[profile.length - 1][1];
+}
+
 /** Accent along the path: 55 % at the car, 14 % at 70 % of its length, gone at the end. */
 export function pathAlpha(forward) {
   const t = Math.max(0, Math.min(1, (forward - PATH_NEAR_M) / (PATH_FAR_M - PATH_NEAR_M)));
@@ -561,7 +580,7 @@ export function laneKeys(lanes) {
 export class PrettySmoother {
   constructor() {
     this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
-    this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0; this.egoLamps = null; this.roadOverlay = null;
+    this.accel = 0; this.pathAccel = null; this.alert = null; this.leadRadar = false; this.travel = 0; this.egoLamps = null; this.roadOverlay = null;
     this.trafficLightHud = null;   // the top-centre traffic-light HUD: a direct passthrough, like the road overlay
     this.turnKey = null; this.turnStart = 0; this.turnProgress = 0;
     this.bsm = [0, 0];   // blind spot left, right: 0..1, faded like the side cars' glow
@@ -572,7 +591,7 @@ export class PrettySmoother {
   update(input, now) {
     let dt = this.lastT === null ? 0 : now - this.lastT;
     const snap = this.lastT === null || dt < 0 || dt > RESET_GAP_S;
-    if (snap) { this.lines.clear(); this.cars.clear(); this.alias.clear(); this.alert = null; dt = 0; }
+    if (snap) { this.lines.clear(); this.cars.clear(); this.alias.clear(); this.alert = null; this.pathAccel = null; dt = 0; }
     this.lastT = now; this.now = now;
     this.egoLamps = input.egoLamps ?? null;   // the ego car's lamps are a direct passthrough, not smoothed
     this.roadOverlay = input.roadOverlay ?? null;   // the nav's traffic signal / speed bump: same, drawn from the smoothed path
@@ -588,6 +607,11 @@ export class PrettySmoother {
     const bsm = input.bsm || [false, false];
     this.bsm = this.bsm.map((v, i) => (snap ? (bsm[i] ? 1 : 0) : approach(v, bsm[i] ? 1 : 0, dt, GLOW_FADE_S)));
     this.accel += ((input.accel || 0) - this.accel) * (snap ? 1 : ease(dt, ACCEL_TAU_S));
+    if (input.engaged && input.pathAccel && input.pathAccel.length >= 2) {
+      const grid = LINE_GRID_M.map((x) => pathAccelAt(input.pathAccel, x) ?? 0);
+      this.pathAccel = (snap || !this.pathAccel) ? grid
+        : this.pathAccel.map((old, i) => old + (grid[i] - old) * ease(dt, ACCEL_TAU_S));
+    } else this.pathAccel = null;
     this.updateAlert(input.alert, dt, snap);
     this.updateTurn(input.guidance, dt, snap);
     this.updateSignals(input.signals, dt, snap);
@@ -752,6 +776,7 @@ export class PrettySmoother {
     return {
       lanes, edges, leftEdge: el ? gridPoints(el.lateral) : [], rightEdge: er ? gridPoints(er.lateral) : [],
       path: p ? gridPoints(p.lateral) : [], pathOpacity: p ? p.opacity : 0, cars, lead, accel: this.accel,
+      pathAccel: this.pathAccel && p ? LINE_GRID_M.map((x, i) => [x, this.pathAccel[i]]) : [],
       alert: this.alert ? this.alert.alert : null, alertOpacity: this.alert ? this.alert.opacity : 0,
       travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null, egoLamps: this.egoLamps, bsm: [...this.bsm],
       roadOverlay: this.roadOverlay, trafficLightHud: this.trafficLightHud,

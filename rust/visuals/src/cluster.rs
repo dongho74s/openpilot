@@ -147,11 +147,7 @@ impl Mesh {
         opacity: f64,
         path: bool,
     ) {
-        if line.is_empty() {
-            return;
-        }
-        self.strip(fs.iter().map(|&f| {
-            let center = lateral(line, f.max(0.)).unwrap_or_default();
+        self.ribbon_colored(line, fs, half_width, opacity, |f| {
             let alpha = if path {
                 let t = ((f - 1.5) / (70. - 1.5)).clamp(0., 1.);
                 if t < 0.7 {
@@ -162,8 +158,26 @@ impl Mesh {
             } else {
                 fade(f, 95.)
             };
+            (color, opacity * alpha)
+        });
+    }
+
+    fn ribbon_colored(
+        &mut self,
+        line: &[Point],
+        fs: &[f64],
+        half_width: f64,
+        _opacity: f64,
+        color_at: impl Fn(f64) -> (Color, f64),
+    ) {
+        if line.is_empty() {
+            return;
+        }
+        self.strip(fs.iter().map(|&f| {
+            let center = lateral(line, f.max(0.)).unwrap_or_default();
+            let (color, alpha) = color_at(f);
             [center - half_width, center + half_width]
-                .map(|l| vertex(point(l, f), color, opacity * alpha))
+                .map(|l| vertex(point(l, f), color, alpha))
         }));
     }
 }
@@ -205,7 +219,26 @@ fn road_surface(left: Line, right: Line, center: Line, color: Color) -> Mesh {
     mesh
 }
 
+fn lerp_color(a: Color, b: Color, t: f64) -> Color {
+    let t = t.clamp(0., 1.);
+    std::array::from_fn(|i| {
+        (f64::from(a[i]) + (f64::from(b[i]) - f64::from(a[i])) * t).round_ties_even() as u8
+    })
+}
+
+/// Planned-acceleration path colour, in step with cluster_layout2.path_accel_color: accelerating
+/// keeps the accent teal, braking blends through amber (-1 m/s^2) to red (-2.2 m/s^2 and beyond).
+fn path_color(accent: Color, warn: Color, red: Color, accel: Option<f64>) -> Color {
+    match accel {
+        None => accent,
+        Some(a) if a >= 0. => accent,
+        Some(a) if a >= -1. => lerp_color(accent, warn, a / -1.),
+        Some(a) => lerp_color(warn, red, (a + 1.) / -1.2),
+    }
+}
+
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
 fn road_lines(
     lanes: Vec<Lane>,
     edges: Vec<(Line, f64)>,
@@ -214,6 +247,9 @@ fn road_lines(
     opacity: f64,
     lane_color: Color,
     accent: Color,
+    path_accel: Line,
+    warn: Color,
+    red: Color,
 ) -> Mesh {
     let full = full_samples();
     let ribbons = lanes.len() + edges.len() + 1;
@@ -241,7 +277,20 @@ fn road_lines(
         mesh.ribbon(&line, full, 0.12 * 0.5, lane_color, alpha * 0.45, false);
     }
     if opacity > 0. && path.len() >= 2 {
-        mesh.ribbon(&path, path_samples(), 0.85, accent, opacity, true);
+        mesh.ribbon_colored(&path, path_samples(), 0.85, opacity, |f| {
+            let t = ((f - 1.5) / (70. - 1.5)).clamp(0., 1.);
+            let alpha = if t < 0.7 {
+                0.55 + (0.14 - 0.55) * t / 0.7
+            } else {
+                0.14 * (1. - (t - 0.7) / 0.3)
+            };
+            let accel = if path_accel.len() >= 2 {
+                lateral(&path_accel, f)
+            } else {
+                None
+            };
+            (path_color(accent, warn, red, accel), opacity * alpha)
+        });
     }
     mesh
 }

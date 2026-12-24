@@ -130,9 +130,11 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   const hazard = !!cs.hz || (!!cs.lb && !!cs.rb);
   const blinkOn = (nowMs % 1000) < 500;
   input.egoLamps = { left: blinkOn && (hazard || !!cs.lb), right: blinkOn && (hazard || !!cs.rb), brake: !!cs.brake };
-  if (live && md) {
+    if (live && md) {
     const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
     input.leftEdge = left; input.rightEdge = right; input.path = modelLine(md.path);
+    input.pathAccel = (md.path?.[0] || []).map((x, i) => [Number(x), Number(md.accel?.[i])])
+      .filter(([x, a]) => Number.isFinite(x) && Number.isFinite(a) && x >= 0 && x <= 110);
     const l10 = M.lateralAt(left, 10), r10 = M.lateralAt(right, 10);
     for (let i = 0; i < 4; i++) {
       const points = modelLine(md.ll[i]);
@@ -562,7 +564,8 @@ export class PrettyRenderer {
         const g = ctx.createLinearGradient(0, y0, 0, y1);
         for (const f of [M.PATH_NEAR_M, 8, 16, 26, 36, 46, 50.55, 56, 62, M.PATH_FAR_M]) {
           const y = M.project(vp, 0, f)[1];
-          g.addColorStop(Math.max(0, Math.min(1, (y - y0) / (y1 - y0))), M.css(pal.accent, view.pathOpacity * M.pathAlpha(f)));
+          g.addColorStop(Math.max(0, Math.min(1, (y - y0) / (y1 - y0))),
+            M.css(M.pathAccelColor(pal, M.pathAccelAt(view.pathAccel, f)), view.pathOpacity * M.pathAlpha(f)));
         }
         p.ribbonPath(path); ctx.fillStyle = g; ctx.fill();
       }
