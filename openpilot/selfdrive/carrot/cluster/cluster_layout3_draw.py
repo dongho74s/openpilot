@@ -968,6 +968,7 @@ class Layout3DrawMixin:
   def _l3_music(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     song = L3.music(state)
     if song is None:
+      self._l3_map(state)
       return
     title, artist = song
     cx = L3.MUSIC_CX
@@ -984,6 +985,27 @@ class Layout3DrawMixin:
     self._l2_rounded(x, y, size, size, 16.0, line=L3.COVER_LINE, line_width=1.0)
     self._l3_marquee(title, cx, _oy(L3.TITLE_CY), L3.TITLE_SIZE, L3.WHITE, "semibold", view.t)
     self._l3_marquee(artist, cx, _oy(L3.ARTIST_CY), L3.ARTIST_SIZE, L3.TEXT_MUTED, "regular", view.t)
+
+  def _l3_map(self, state: ClusterUiState) -> None:
+    """The navigation map in the music column while no music is showing: the phone's map picture
+    (render:map_main from TMAP / Naver through the bridge, as mode 8's card draws it), cropped low
+    because the navigation app draws our position near the bottom of its picture. No live map
+    picture, no card: the column stays empty as before."""
+    frame = self._l2_map_frame(state)
+    if frame is None:
+      return
+    x, y, w, h, r = L3.MAP_X, _oy(L3.MAP_Y), L3.MAP_W, L3.MAP_H, L3.MAP_R
+    for i, spread in enumerate((18.0, 12.0, 7.0, 3.0)):  # the cover's shadow
+      self._l2_rounded(x - spread, y + 14.0 - spread, w + 2 * spread, h + 2 * spread, r + spread,
+                       fill=(0, 0, 0, 22 + 10 * i))
+    self._l2_rounded(x, y, w, h, r, fill=L3.CARD_FILL)
+    sx, sy = self._l3_scale
+    rl.begin_scissor_mode(int(round(x * sx)), int(round(y * sy)), int(round(w * sx)), int(round(h * sy)))
+    try:
+      self._draw_navi_media(frame, rl.Rectangle(x, y, w, h), cover=True, align_x=0.5, align_y=0.85)
+    finally:
+      rl.end_scissor_mode()
+    self._l2_rounded(x, y, w, h, r, line=L3.CARD_LINE, line_width=1.5)
 
   def _l3_placeholder_cover(self, x, y, size) -> None:
     top, bottom = (51, 65, 85, 255), (15, 23, 42, 255)   # #334155 -> #0F172A

@@ -9,7 +9,7 @@ Above the speed, the navigation signal and seconds left, only while timed data i
 In the middle, layout 2's road scene: the lanes, the path and the cars around (radar and camera), the ego at the
 bottom. At the top centre, only at a high engine rpm, our Navdy's shift light (five blocks, orange then red).
 Top right, one status row: fuel ring, outside temperature, 12-hour clock. Under it on the right, the
-phone's music (cover, title, artist). While navigating, a dark pill with the coming turn (TMAP's icon, distance, road,
+phone's music (cover, title, artist), or the navigation map while no music is showing. While navigating, a dark pill with the coming turn (TMAP's icon, distance, road,
 maneuver, progress; the turn after it on its right) fades in at the top centre, another card with the arrival and the
 route's traffic bar at the bottom centre. The road and vehicles stay in place as the cards fade.
 Openpilot engaged lights a green wash along the bottom, a blind spot an orange "horizon" wash on its side, and the
@@ -225,9 +225,12 @@ ROUTE_TEXT_CY = ROUTE_Y + 23.0       # with the bar; centred without it
 TRAFFIC_X_PAD, TRAFFIC_H = 22.0, 6.0
 TRAFFIC_Y = ROUTE_Y + ROUTE_H - 19.0
 
-# music: right 90, width 360, centred in the space under the top-right clock (equal room above and below)
+# music: right 90, width 360, centred in the space under the top-right clock (equal room above and below).
+# With no music to show, the same column carries the navigation map instead (the phone's map picture,
+# render:map_main, as mode 8's card draws it), filling the column under the status row.
 MUSIC_CX = DESIGN_W - 90.0 - 180.0
 MUSIC_W = 360.0
+MAP_X, MAP_Y, MAP_W, MAP_H, MAP_R = MUSIC_CX - MUSIC_W * 0.5, 84.0, MUSIC_W, 352.0, 24.0
 COVER = 180.0   # the design's 214 left the cover's top ~10 px under the top-right clock; 180 leaves ~30
 TITLE_SIZE, ARTIST_SIZE = 40.0, 28.0
 MUSIC_H = COVER + 14.0 + TITLE_SIZE * 1.15 + 6.0 + ARTIST_SIZE * 1.15
