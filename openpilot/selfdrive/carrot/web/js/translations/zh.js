@@ -1434,7 +1434,7 @@ window.CarrotTranslations.register("zh", {
     jetson_disk_unnamed: "USB 硬盘",
     jetson_disk_unreadable: "无法读取其中内容",
     jetson_disk_holds: "现有 {count} 个分区：{names}",
-    jetson_disk_holds_jetson: "目前装有 Jetson 系统",
+    jetson_disk_holds_jetson: "目前装有 Jetson 系统。制作时会清除并重新安装",
     jetson_disk_holds_nothing: "没有分区",
     jetson_disk_holds_unfinished: "这块 SSD 还没做完，再次制作会接着做",
     jetson_disk_holds_unfinished_old: "这块 SSD 还没做完，再次制作会从头开始",

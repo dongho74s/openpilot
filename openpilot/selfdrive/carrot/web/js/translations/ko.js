@@ -1544,7 +1544,7 @@ window.CarrotTranslations.register("ko", {
     jetson_disk_unnamed: "USB 디스크",
     jetson_disk_unreadable: "안에 든 내용을 읽지 못했어요",
     jetson_disk_holds: "지금 파티션 {count}개가 있어요: {names}",
-    jetson_disk_holds_jetson: "지금 젯슨 시스템이 들어 있어요",
+    jetson_disk_holds_jetson: "지금 젯슨 시스템이 들어 있어요. 만들면 지우고 새로 설치해요",
     jetson_disk_holds_nothing: "파티션이 없어요",
     jetson_disk_holds_unfinished: "만들다 멈춘 SSD예요. 다시 만들면 하던 데서 이어서 해요",
     jetson_disk_holds_unfinished_old: "만들다 멈춘 SSD예요. 다시 만들면 처음부터 해요",

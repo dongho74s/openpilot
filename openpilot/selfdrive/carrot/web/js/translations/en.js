@@ -1499,7 +1499,7 @@ window.CarrotTranslations.register("en", {
     jetson_disk_unnamed: "USB disk",
     jetson_disk_unreadable: "Could not read what is on it",
     jetson_disk_holds: "{count} partitions on it: {names}",
-    jetson_disk_holds_jetson: "Holds a Jetson system now",
+    jetson_disk_holds_jetson: "Holds a Jetson system now. Making the SSD erases it and installs a new one",
     jetson_disk_holds_nothing: "No partitions on it",
     jetson_disk_holds_unfinished: "This SSD was not finished. Make it again and it continues where it stopped",
     jetson_disk_holds_unfinished_old: "This SSD was not finished. Make it again and it starts over",
