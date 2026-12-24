@@ -6,7 +6,7 @@
 import { LiveState, detections, laneTypes, leadLights } from './state.js';
 import { LaneFilter, lineXY } from './lanes.js';
 import { Tracker } from './tracker.js';
-import { BSM_ADDR, BSM_BUS, BsmCars, sideLaneY } from './bsm_cars.js';
+import { BSM_ADDR, BSM_BUS, BsmCars, approachFrame, sideLaneY } from './bsm_cars.js';
 import { DriveScene, clampRig } from './scene.js';
 import { Hud } from './hud.js';
 import { TraverseLiveLink } from './link.js';
@@ -154,7 +154,8 @@ export function buildFrame(st, LF, TRK, t, BSC = null) {
   }
   if (BSC) {
     const laneY = [sideLaneY(fr.lines, 0), sideLaneY(fr.lines, 1)];
-    fr.bsmCars = BSC.update(t, st.frame(BSM_BUS, BSM_ADDR, t, 0.5), laneY, tracks);
+    // blindspotApproach first (Trailblazer B1 sniffer); the 0x142 frame never reaches its bus
+    fr.bsmCars = BSC.update(t, approachFrame(cs.bsmApproach) ?? st.frame(BSM_BUS, BSM_ADDR, t, 0.5), laneY, tracks);
     for (const g of fr.bsmCars) {
       // a little see-through: its place along the lane is an estimate
       fr.objs.push({ k: g.key, uid: g.uid, m: vehicleModel({ type: 0, w: 1.8, uid: g.uid }), x: g.x, y: g.y, f: 0, a: g.alpha * 0.85,

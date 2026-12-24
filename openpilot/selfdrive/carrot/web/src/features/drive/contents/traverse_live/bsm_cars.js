@@ -41,6 +41,27 @@ const SETTLE_TAU_S = 2.0;
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+/**
+ * carState.blindspotApproach as the 0x142 frame BsmCars reads, or null when it is not valid.
+ * The Trailblazer's high-speed bus never carries 0x142: card.py fills blindspotApproach from the B1
+ * low-speed sniffer instead (the Traverse fills it from 0x142 itself), so this is the one source
+ * that works on both cars. State/kph map back to the frame's byte4/5 exactly (beside = 0x80,
+ * leaving = 0, approaching/receding = signed km/h).
+ */
+export function approachFrame(approach) {
+  if (!approach?.valid) return null;
+  const frame = new Uint8Array(7);
+  [approach.left, approach.right].forEach((side, i) => {
+    if (!side?.lit) return;
+    frame[0] |= i === 0 ? 0x40 : 0x80;
+    const kph = Math.round(Number(side.approachKph) || 0);
+    frame[4 + i] = side.state === 'beside' ? NO_SPEED
+      : side.state === 'leaving' || kph === 0 ? 0
+      : Math.max(-127, Math.min(127, kph)) & 0xFF;
+  });
+  return frame;
+}
+
 /** The zone reading for one side (0 left, 1 right) of a 0x142 frame: off, gone (lit, 0), beside (lit, 0x80), speed. */
 export function bsmReading(d, side) {
   if (!d || d.length < 6) return { kind: 'off', kph: null };

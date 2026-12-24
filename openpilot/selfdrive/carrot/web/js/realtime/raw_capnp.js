@@ -95,6 +95,29 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         // Traverse hazard switch (display only, card from BCM 0x140): @112 bool bit 1360 (pycapnp on car.capnp @ e63a6860)
         hazardLights: { kind: "bool", offset: 1360 },
         brakeLightsValid: { kind: "bool", offset: 1361 },
+        // blind-spot zone approach speed (display only): Traverse from GM 0x142, Trailblazer from the B1
+        // low-speed sniffer (card.py fills the same field; the 0x142 frame itself never reaches the
+        // Trailblazer's high-speed bus, so pretty mode must read it here, not from vizCan).
+        // @110 = pointer slot 15, nested offsets from pycapnp on car.capnp.
+        blindspotApproach: {
+          kind: "struct",
+          offset: 15,
+          schema: { fields: {
+            valid: { kind: "bool", offset: 0 },
+            left: { kind: "struct", offset: 0, schema: { fields: {
+              lit: { kind: "bool", offset: 0 },
+              state: { kind: "enum", offset: 1, values: ["none", "beside", "approaching", "receding", "leaving"] },
+              approachKph: { kind: "float32", offset: 1 },
+              lastApproachKph: { kind: "float32", offset: 2 },
+            } } },
+            right: { kind: "struct", offset: 1, schema: { fields: {
+              lit: { kind: "bool", offset: 0 },
+              state: { kind: "enum", offset: 1, values: ["none", "beside", "approaching", "receding", "leaving"] },
+              approachKph: { kind: "float32", offset: 1 },
+              lastApproachKph: { kind: "float32", offset: 2 },
+            } } },
+          } },
+        },
         leftBlindspot: { kind: "bool", offset: 352 },
         rightBlindspot: { kind: "bool", offset: 353 },
         steerFaultTemporary: { kind: "bool", offset: 354 },

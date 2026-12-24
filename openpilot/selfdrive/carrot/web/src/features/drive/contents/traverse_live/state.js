@@ -51,6 +51,9 @@ export class LiveState {
       // the hazard switch itself is hz above (Traverse BCM 0x140; both blinkers stay off then)
       canReady: c.canValid !== false && !c.canTimeout,
       brakeLamp: c.brakeLightsValid ? !!c.brakeLights : null,
+      // blind-spot approach per side (Traverse 0x142 / Trailblazer B1 sniffer, via card.py): the
+      // pretty mode's beside/behind cars; the 0x142 CAN frame itself never reaches a Trailblazer
+      bsmApproach: c.blindspotApproach?.valid ? c.blindspotApproach : null,
     };
     this.rx.raw = t;
   }
@@ -108,6 +111,25 @@ export class LiveState {
     const l = r?.leadOne;
     this.rs = l ? { st: !!l.status, d: l.dRel ?? 0, vr: l.vRel ?? 0, vl: Number.isFinite(l.vLead) ? l.vLead : null, radar: !!l.radar,
       y: Number.isFinite(l.yRel) ? l.yRel : 0 } : {};
+    // every surrounding car radard tracks (the stock UI's lead groups), so pretty mode can draw
+    // the cars ahead in the next lanes and the second car in ours, not only the lead. yRel is
+    // left-positive here; prettyInput flips it. Empty on a radarless car (the Trailblazer).
+    const surround = [];
+    for (const group of ['leadsLeft', 'leadsCenter', 'leadsRight', 'leadsLeft2', 'leadsRight2', 'leadsCutIn']) {
+      (Array.isArray(r?.[group]) ? r[group] : []).forEach((lead, i) => {
+        if (!lead?.status || !Number.isFinite(lead.dRel) || !Number.isFinite(lead.yRel)) return;
+        surround.push({ key: Number.isInteger(lead.radarTrackId) && lead.radarTrackId >= 0
+            ? `R${lead.radarTrackId}` : `${group}${i}`,
+          d: lead.dRel, y: lead.yRel,
+          vl: Number.isFinite(lead.vLead) ? lead.vLead : null, vr: Number.isFinite(lead.vRel) ? lead.vRel : 0 });
+      });
+    }
+    if (r?.leadTwo?.status && Number.isFinite(r.leadTwo.dRel) && Number.isFinite(r.leadTwo.yRel)) {
+      surround.push({ key: 'L2', d: r.leadTwo.dRel, y: r.leadTwo.yRel,
+        vl: Number.isFinite(r.leadTwo.vLead) ? r.leadTwo.vLead : null,
+        vr: Number.isFinite(r.leadTwo.vRel) ? r.leadTwo.vRel : 0 });
+    }
+    this.rs.surround = surround;
   }
   onModel(m, t) {
     if (!m || !Array.isArray(m.laneLines) || m.laneLines.length !== 4) return;

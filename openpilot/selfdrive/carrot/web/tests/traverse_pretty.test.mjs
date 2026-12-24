@@ -5,6 +5,7 @@ import test from "node:test";
 import * as M from "../src/features/drive/contents/traverse_live/pretty_model.js";
 import { prettyInput } from "../src/features/drive/contents/traverse_live/pretty_view.js";
 import { LiveState } from "../src/features/drive/contents/traverse_live/state.js";
+import { BsmCars } from "../src/features/drive/contents/traverse_live/bsm_cars.js";
 import { NAVI_SERVICES, RAW_SERVICES, TraverseLiveLink } from "../src/features/drive/contents/traverse_live/link.js";
 import "../js/realtime/raw_capnp.js";
 import {
@@ -1109,6 +1110,56 @@ test("adjacent-lane model leads ahead are drawn in pretty mode", () => {
   const side = input.cars.filter((c) => c.key.startsWith("M"));
   assert.deepEqual(side.map((c) => [c.key, Math.round(c.forward), c.lateral]), [["M2", 25, -3.6], ["M3", 40, 3.6]]);
   assert.ok(input.cars.some((c) => c.lead), "lead still drawn once");
+});
+
+test("surrounding cars are drawn: beside us from blindspotApproach, ahead from radarState groups", () => {
+  const st = new LiveState();
+  const t = 300;
+  // the Trailblazer: no 0x142 CAN frame ever arrives; card.py fills blindspotApproach from the
+  // B1 sniffer. A car beside us on the right must still be drawn (2026-12-24 photo: red lane, no car).
+  st.onCarState({ vEgo: 7, gearShifter: "drive", rightBlindspot: true,
+    blindspotApproach: { valid: true,
+      left: { lit: false, state: "none", approachKph: 0 },
+      right: { lit: true, state: "beside", approachKph: 0 } } }, t);
+  const xs = Array.from({ length: 33 }, (_, i) => i * 3);
+  const flat = (y) => ({ x: xs, y: xs.map(() => y) });
+  st.onModel({ laneLines: [flat(-5.4), flat(-1.8), flat(1.8), flat(5.4)], laneLineProbs: [0.9, 0.9, 0.9, 0.9],
+    roadEdges: [flat(-7), flat(7)], position: flat(0), leadsV3: [{ prob: 0.9, x: 18.2, y: 0, v: 7 }] }, t);
+  st.onRadar({ leadOne: { status: true, dRel: 16.7, vRel: 0, vLead: 7, yRel: 0, radar: false },
+    leadTwo: { status: true, dRel: 34, vRel: 0, vLead: 7, yRel: 0.2 },
+    leadsLeft: [{ status: true, dRel: 22, vRel: 1, vLead: 8, yRel: 3.6, radarTrackId: 41 }],
+    leadsCenter: [{ status: true, dRel: 16.7, vRel: 0, vLead: 7, yRel: 0, radarTrackId: 40 }],
+    leadsRight: [{ status: true, dRel: 12, vRel: -1, vLead: 6, yRel: -3.6, radarTrackId: 42 }] });
+  const bsmMemo = { cars: new BsmCars(), hist: new Map() };
+  let input;
+  for (let i = 0; i < 10; i++) input = prettyInput(st, t + i * 0.1, [0, 0, 0, 0], 0, {}, bsmMemo);
+  const beside = input.cars.find((c) => c.key.startsWith("bsm1-"));
+  assert.ok(beside, "beside car drawn from blindspotApproach without any CAN frame");
+  assert.ok(beside.lateral > 1.5 && beside.forward > -5 && beside.forward < 3 && beside.blindspot);
+  // ahead: left-lane, right-lane and second centre cars; the lead itself only once
+  assert.deepEqual(input.cars.filter((c) => ["R41", "R42", "L2"].includes(c.key))
+    .map((c) => [c.key, c.forward, c.lateral]), [["R41", 22, -3.6], ["R42", 12, 3.6], ["L2", 34, -0.2]]);
+  assert.equal(input.cars.filter((c) => c.lead).length, 1);
+  assert.ok(!input.cars.some((c) => c.key === "R40"), "lead duplicate from leadsCenter skipped");
+});
+
+test("a fast car coming up from behind is shown from the near edge, like the monitor", () => {
+  const st = new LiveState();
+  const t = 400;
+  st.onCarState({ vEgo: 7, gearShifter: "drive", rightBlindspot: true,
+    blindspotApproach: { valid: true,
+      left: { lit: false, state: "none", approachKph: 0 },
+      right: { lit: true, state: "approaching", approachKph: 20 } } }, t);
+  const xs = Array.from({ length: 33 }, (_, i) => i * 3);
+  const flat = (y) => ({ x: xs, y: xs.map(() => y) });
+  st.onModel({ laneLines: [flat(-5.4), flat(-1.8), flat(1.8), flat(5.4)], laneLineProbs: [0.9, 0.9, 0.9, 0.9],
+    roadEdges: [flat(-7), flat(7)], position: flat(0), leadsV3: [] }, t);
+  const bsmMemo = { cars: new BsmCars(), hist: new Map() };
+  let input;
+  for (let i = 0; i < 10; i++) input = prettyInput(st, t + i * 0.1, [0, 0, 0, 0], 0, {}, bsmMemo);
+  const car = input.cars.find((c) => c.key.startsWith("bsm1-"));
+  assert.ok(car && car.forward >= -4.5 && car.lateral > 1.5, "approaching car visible at once");
+  assert.equal(input.bsmCars[0]?.kph, 20);
 });
 
 test("gear row shows the step with its letter (D7), plain D without one", () => {

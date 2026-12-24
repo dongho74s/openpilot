@@ -3,7 +3,7 @@
 // data; nothing is rendered there. Drawing follows cluster_layout2_draw.py; geometry and text live in pretty_model.js.
 import { LiveState, NAVI_FRESH_S, detections, laneTypes } from './state.js';
 import { LaneFilter } from './lanes.js';
-import { BSM_ADDR, BSM_BUS, BsmCars, sideLaneY, withHistory } from './bsm_cars.js';
+import { BSM_ADDR, BSM_BUS, BsmCars, approachFrame, sideLaneY, withHistory } from './bsm_cars.js';
 import { TraverseLiveLink } from './link.js';
 import * as M from './pretty_model.js';
 import { drawBeams, drawEgo, egoModel, egoState, loadEgo } from './pretty_ego.js';
@@ -172,16 +172,22 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       // only what this view draws can take the estimate over (the 3D view draws from 6 m behind, this one ahead)
       const drawn = dets.filter((o) => o.x > 0 && o.x < 90 && Math.abs(o.lateral) < 9 && o.type !== 4);
       const lines = md ? [0, 1, 2, 3].map((i) => ({ pts: modelLine(md.ll[i]).map(([f, l]) => [f, -l]), prob: md.lp[i] ?? 0 })) : [];
-      const est = bsmMemo.cars.update(t, st.frame(BSM_BUS, BSM_ADDR, t, 0.5), [sideLaneY(lines, 0), sideLaneY(lines, 1)],
+      // carState.blindspotApproach first: on the Trailblazer the 0x142 frame never reaches the
+      // high-speed bus (the B1 sniffer feeds card.py instead), so reading vizCan alone drew the
+      // red lane with no car in it while the external monitor showed the car (2026-12-24 photo).
+      const bsmFrame = approachFrame(cs.bsmApproach) ?? st.frame(BSM_BUS, BSM_ADDR, t, 0.5);
+      const est = bsmMemo.cars.update(t, bsmFrame, [sideLaneY(lines, 0), sideLaneY(lines, 1)],
         withHistory(bsmMemo.hist, t, drawn));
       input.bsmCars = [];
       for (const g of est) {
         if (g.alpha < 0.3) continue;   // fading: the smoother fades it out
         input.bsmCars.push({ key: g.key, side: g.side, kph: g.kph, forward: g.x, lateral: -g.y });
-        if (g.x > -8) {
-          input.cars.push({ key: g.key, forward: g.x, lateral: -g.y, speed: Math.max(10, v + (g.kph ?? 0) / 3.6), blindspot: true,
-            kind: 'car' });
-        }
+        // The estimate's x is the car's rear (beside = -4, spanning to +0.8): drawn there the
+        // sprite sits below the scene's bottom edge, invisible. Shift it like the external
+        // monitor's stand-in (beside 0.5, back -4.5, front 2.5): beside us at once, a fast car
+        // coming up from the near edge instead of seconds later.
+        input.cars.push({ key: g.key, forward: Math.max(-4.5, Math.min(2.5, g.x + 4.5)), lateral: -g.y,
+          speed: Math.max(10, v + (g.kph ?? 0) / 3.6), blindspot: true, kind: 'car' });
       }
     }
     // adjacent-lane cars ahead from the driving model (leadsV3 beyond the lead):
@@ -197,6 +203,18 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       input.cars.push({ key: 'M' + (i + 1), forward, lateral,
         speed: Number.isFinite(ml.v) ? ml.v : Math.max(10, v), blindspot: false, kind: 'car', confirmed: true });
     });
+    // surrounding cars radard tracks (leadsLeft/Center/Right, leadTwo): the cars ahead in the
+    // next lanes and the second car in ours, as the stock UI draws them. Same duplicate window
+    // as the model leads above; yRel is left-positive, lateral here is right-positive.
+    for (const s of st.rs.surround || []) {
+      const forward = s.d, lateral = -s.y;
+      if (!(forward > 0 && forward < 90) || Math.abs(lateral) >= 9) continue;
+      if (lead && Math.abs(forward - lead.forward) < 4 && Math.abs(lateral - lead.lateral) < 1.8) continue;
+      if (input.cars.some((c) => Math.abs(c.forward - forward) < 4 && Math.abs(c.lateral - lateral) < 1.8)) continue;
+      const blindspot = forward < 8 && ((cs.lbs && lateral < -1.5) || (cs.rbs && lateral > 1.5));
+      input.cars.push({ key: s.key, forward, lateral,
+        speed: Number.isFinite(s.vl) ? s.vl : Math.max(10, v + (s.vr || 0)), blindspot, kind: 'car', confirmed: true });
+    }
     if (lead) {
       const match = leadIndex >= 0 ? dets[leadIndex] : null;
       input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true,
