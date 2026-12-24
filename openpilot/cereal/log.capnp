@@ -1145,6 +1145,8 @@ struct ModelDataV2 {
     passSignalStartMonoTime @30 :UInt64; # advisory echoed while requesting its lamps
     passNudgeAccepted @31 :UInt64; # matching advisory after a new driver nudge or BCM signal takeover
     passNudgeCancelled @32 :UInt64; # retire the advisory, including its warning
+    navInputCommand @34 :UInt8; # Valhalla command used with a fresh map for this prediction, zero if inactive
+    navInputDistance @35 :Float32; # remaining meters for navInputCommand
     laneChangeBsmAbort @29 :LaneChangeDirection;  # carrot: the side desire_helper turned a lane change back from for its blind-spot signal (LaneChangeBsmAbort), for 3 s or until a new lane change or turn; none otherwise
     laneChangeAutoRequest @33 :Bool;  # carrot: an automatic lane-change request is active (ATC, auto-overtake/return, remote or web button), as opposed to the driver's lever alone; selfdrived uses it to announce automatic changes even when the stalk blinker is lit
 
