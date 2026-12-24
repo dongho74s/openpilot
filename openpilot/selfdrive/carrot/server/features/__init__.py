@@ -19,6 +19,8 @@ from . import (
   obd_reverse_lamp,
   obd_turn_buttons,
   params,
+  pedal,
+  pedal_calibration,
   phone_media,
   remote_support,
   screenrecord,
@@ -73,6 +75,8 @@ def register_all(app: web.Application) -> None:
   cars.register(app)
   phone_media.register(app)
   remote_support.register(app)
+  pedal.register(app)
+  pedal_calibration.register(app)
   wayon_key.register(app)
   system.register(app)
   hotspot.register(app)
