@@ -1,5 +1,7 @@
 """Fresh, cancellable hardware shutdown requests, separate from manual poweroff."""
+import json
 import math
+from pathlib import Path
 import time
 
 from openpilot.cereal import log
@@ -13,6 +15,17 @@ LOW_VOLTAGE_MV = 11800                   # its default: this car's fixed cutoff 
 # below 10.5 V the battery is already too flat to protect, and above 12.5 V even a healthy resting battery would
 # power the comma off soon after parking, so a stray value (say 24) must not turn into an instant shutdown.
 LOW_VOLTAGE_MIN_MV, LOW_VOLTAGE_MAX_MV = 10500, 12500
+
+
+def jetson_disk_running(status=Path("/dev/shm/hl-jetson-disk.json"), proc=Path("/proc")):
+  """tools/jetlink/jetson_disk.py is making a Jetson SSD on the USB port. Powering off or restarting by itself then leaves an
+  SSD that starts nothing. The process is checked too: a report that a killed job left behind keeps nothing awake."""
+  try:
+    value = json.loads(status.read_text())
+    return (value["state"] in ("running", "paused") and type(value["pid"]) is int and
+            b"jetson_disk.py" in (proc / str(value["pid"]) / "cmdline").read_bytes())
+  except (OSError, ValueError, KeyError, TypeError):
+    return False
 
 
 def low_voltage_mv(params):

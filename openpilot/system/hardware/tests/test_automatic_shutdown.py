@@ -1,5 +1,6 @@
 import ast
 import datetime
+import json
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -9,7 +10,7 @@ import pytest
 from openpilot.cereal import log
 from openpilot.common.logging_extra import SwagLogger
 from openpilot.system.hardware.automatic_shutdown import (LOW_VOLTAGE_KEY, LOW_VOLTAGE_MAX_MV, LOW_VOLTAGE_MIN_MV, LOW_VOLTAGE_MV, REQUEST_KEY,
-                                                           automatic_shutdown_reason, low_voltage_mv, try_automatic_shutdown)
+                                                           automatic_shutdown_reason, jetson_disk_running, low_voltage_mv, try_automatic_shutdown)
 
 PandaType = log.PandaState.PandaType
 HarnessStatus = log.PandaState.HarnessStatus
@@ -335,3 +336,20 @@ def test_disable_power_down_turned_on_during_notice_cancels_poweroff():
     params.get_bool.return_value = True
   assert try_automatic_shutdown(sm, params, shutdown, clock=lambda: 100., notify=notify) is None
   shutdown.assert_not_called()
+
+
+def test_only_a_live_ssd_job_counts(tmp_path):
+  status, proc = tmp_path / "disk.json", tmp_path / "proc"
+  assert not jetson_disk_running(status, proc)
+  (proc / "41").mkdir(parents=True)
+  (proc / "41/cmdline").write_bytes(b"python3\0/data/openpilot/tools/jetlink/jetson_disk.py\0run\0")
+  for state, pid, expected in (("running", 41, True), ("paused", 41, True), ("done", 41, False), ("error", 41, False), ("cancelled", 41, False),
+                               ("running", 42, False), ("running", None, False), ("running", "41", False)):
+    status.write_text(json.dumps({"state": state, "pid": pid}))
+    assert jetson_disk_running(status, proc) is expected
+  status.write_text(json.dumps({"state": "running", "pid": 41}))
+  (proc / "41/cmdline").write_bytes(b"another program\0")   # the number was given to another process
+  assert not jetson_disk_running(status, proc)
+  for damaged in ("{", "[]", "null", "{}"):
+    status.write_text(damaged)
+    assert not jetson_disk_running(status, proc)
