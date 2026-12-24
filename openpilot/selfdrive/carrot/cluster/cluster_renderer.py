@@ -1213,7 +1213,6 @@ EV6_REVERSE_HALF_WIDTH_M = 0.95
 TRAILBLAZER_REVERSE_HALF_WIDTH_M = 4.36 * 885.0 / 735.0 / 2.0
 EV6_REVERSE_PATH_LENGTH_M = 5.0
 EV6_REVERSE_PATH_STEPS = 60
-EV6_REVERSE_MARKS = ((1.0, (255, 59, 48)), (2.0, (255, 159, 10)), (3.0, (52, 199, 89)))
 EV6_REVERSE_WARN = (255, 149, 0)
 
 # EV6 HUD patch v17: weather on the parked screen from Open-Meteo (free, no API key). A daemon thread fetches while the
@@ -2776,6 +2775,76 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
                 if active:
                     glow(car_x + fx * car_w, car_y + fy * car_h, radius * 1.6, (255, 170, 0))
 
+
+    def _draw_reverse_sensors(self, state: ClusterUiState, sprite) -> None:
+        """Rear parking sensors as a fan under the bumper on the dedicated
+        reverse screen (all display modes), like the 2026-12-23 preview:
+        four zones, four arc bands each; the nearer the object, the more
+        bands light from the outside in and the redder they get. Only the
+        blue trajectory lines stay; the old 1/2/3 m marks are gone.
+        state.rear_park is filled in R from the B1 board file; None (no
+        board / not registered / stale) draws nothing. Zone order
+        left-to-right matches cluster_reverse (Traverse observed;
+        Trailblazer left/right still needs a capture check). The car only
+        sends the nearest distance plus each zone's level, so other zones
+        use their level's middle distance and get no cm label of their own.
+        """
+        rear = getattr(state, "rear_park", None)
+        if not sprite:
+            return
+        _texture, (car_x, car_y, car_w, car_h) = sprite
+        cx = car_x + car_w / 2.0
+        cy = car_y + car_h - 16.0
+        if rear is None:
+            # No board data yet (B1 not registered / frame not heard): show the
+            # faint fan frame so the screen is not silently empty; the panel
+            # text says the sensor is still connecting.
+            for a0, a1 in ((128.0, 160.0), (94.0, 124.0), (56.0, 86.0), (20.0, 52.0)):
+                for rx in (118.0, 168.0, 218.0, 268.0):
+                    self._reverse_fan_arc(cx, cy, rx, a0, a1, rl.Color(255, 255, 255, 42))
+            return
+        levels = [rear.zones[i] for i in (3, 2, 1, 0)]  # ZONES_LEFT_TO_RIGHT
+        nearest = min((z for z in levels if z), default=0)
+        level_cm = (22.0, 45.0, 80.0, 130.0)
+        # angle 90 = straight behind; zones left to right, small gaps between
+        spans = ((128.0, 160.0), (94.0, 124.0), (56.0, 86.0), (20.0, 52.0))
+        radii = (118.0, 168.0, 218.0, 268.0)  # inner to outer band, x radius
+        for (a0, a1), level in zip(spans, levels, strict=True):
+            if level and rear.distance_m is not None and level == nearest:
+                cm = rear.distance_m * 100.0
+            elif level:
+                cm = level_cm[level - 1]
+            else:
+                cm = None  # nothing in this zone
+            if cm is None:
+                lit, color = 0, (255, 255, 255)
+            elif cm < 30:
+                lit, color = 4, (255, 59, 48)
+            elif cm < 60:
+                lit, color = 3, (255, 159, 10)
+            elif cm < 100:
+                lit, color = 2, (255, 214, 10)
+            else:
+                lit, color = 1, (255, 255, 255)
+            for band, rx in enumerate(radii):
+                on = band >= len(radii) - lit
+                alpha = 235 if on else 42
+                self._reverse_fan_arc(cx, cy, rx, a0, a1, rl.Color(*color, alpha))
+
+    @staticmethod
+    def _reverse_fan_arc(cx, cy, rx, a0, a1, color) -> None:
+        """One elliptical arc band of the reverse sensor fan."""
+        ry = rx * 0.62
+        steps = 14
+        for i in range(steps):
+            t0 = math.radians(a0 + (a1 - a0) * i / steps)
+            t1 = math.radians(a0 + (a1 - a0) * (i + 1) / steps)
+            pts = []
+            for t, r in ((t0, rx - 13.0), (t1, rx - 13.0), (t1, rx + 13.0), (t0, rx + 13.0)):
+                pts.append(rl.Vector2(cx + math.cos(t) * r, cy + math.sin(t) * r * 0.62))
+            rl.draw_triangle(pts[0], pts[1], pts[2], color)
+            rl.draw_triangle(pts[0], pts[2], pts[3], color)
+
     def _ev6_draw_reverse_screen(self, state: ClusterUiState) -> None:
         theme = self._current_theme()
         dark = theme.is_dark
@@ -2818,12 +2887,6 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
                 for a, b in zip(points, points[1:], strict=False):
                     quad(side(a, offset - 0.07, 0.02), side(a, offset + 0.07, 0.02),
                          side(b, offset + 0.07, 0.02), side(b, offset - 0.07, 0.02), line)
-            for distance_m, color in EV6_REVERSE_MARKS:
-                point = points[self._ev6_reverse_mark_index(distance_m)]
-                ahead_x, ahead_y = -math.sin(point[2]) * 0.12, -math.cos(point[2]) * 0.12
-                a, b = side(point, -half_w - 0.05, 0.03), side(point, half_w + 0.05, 0.03)
-                quad(a, b, rl.Vector3(b.x + ahead_x, b.y + ahead_y, 0.03), rl.Vector3(a.x + ahead_x, a.y + ahead_y, 0.03),
-                     rl.Color(*color, 235))
             for active, sign in ((right_bsd, 1.0), (left_bsd, -1.0)):
                 if not active:
                     continue
@@ -2842,12 +2905,7 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
                                 rl.Rectangle(car_x, car_y, car_w, car_h), rl.Vector2(0, 0), 0.0, rl.WHITE)
         if sprite and is_trailblazer:
             self._draw_trailblazer_reverse_lights(state, sprite)
-
-        mark_labels = []
-        for distance_m, _color in EV6_REVERSE_MARKS:
-            point = points[self._ev6_reverse_mark_index(distance_m)]
-            screen = rl.get_world_to_screen_ex(side(point, -half_w - 0.45, 0.0), camera, int(self.width), int(self.height))
-            mark_labels.append((f"{distance_m:.0f}m", screen.x / sx, screen.y / sy))
+        self._draw_reverse_sensors(state, sprite)
 
         rl.rl_push_matrix()
         rl.rl_scalef(sx, sy, 1.0)
@@ -2855,8 +2913,6 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
             def text(value, x, y, size, color, anchor="left"):
                 self._draw_text(value, x, y, size, colors[color] if isinstance(color, str) else color, anchor)
 
-            for label, x, y in mark_labels:
-                text(label, x, y, 24, "muted", "center")
             korean = self.language == CLUSTER_LANGUAGE_KO
             text("R", 70, 150, 140, "text")
             text("후진" if korean else "Reverse", 190, 180, 34, "muted")
@@ -2879,15 +2935,21 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
                 cx = 1700 + i * 130
                 rl.draw_circle(cx, 200, 14, rl_color(warn if active else colors["line"]))
                 text(label, cx + 26, 200, 28, "text" if active else "muted")
+            rear = getattr(state, "rear_park", None)
+            if rear is not None:
+                if rear.distance_m is not None:
+                    cm = rear.distance_m * 100.0
+                    dist_color = (255, 59, 48) if cm < 30 else (255, 159, 10) if cm < 60 else \
+                        (255, 214, 10) if cm < 100 else colors["text"]
+                    text("후방 센서" if korean else "Rear sensor", x0, 300, 28, "muted")
+                    text(f"{cm:.0f}cm", x1, 300, 64, dist_color, "right")
+            else:
+                text("후방 센서 연결 대기" if korean else "Rear sensor connecting", x0, 300, 28, "muted")
             text("후방 카메라와 주변을 함께 확인하세요" if korean else "Check the rear camera and surroundings",
                  x0, 420, 24, "muted")
         finally:
             rl.rl_pop_matrix()
 
-    @staticmethod
-    def _ev6_reverse_mark_index(distance_m: float) -> int:
-        travelled = distance_m + EV6_REVERSE_REAR_AXLE_Y_M - EV6_REVERSE_REAR_BUMPER_Y_M  # metres behind the bumper
-        return max(0, min(EV6_REVERSE_PATH_STEPS, int(round(travelled / EV6_REVERSE_PATH_LENGTH_M * EV6_REVERSE_PATH_STEPS))))
 
     def _prepare_trip_report_cache(self, state: ClusterUiState, now: float | None = None) -> None:
         """Refresh the expensive trip-report panel outside the active frame target."""
