@@ -83,7 +83,7 @@ def step(state, desire, *, left_blinker=False, right_blinker=False, atc_type='no
   cs = SimpleNamespace(leftBlinker=left_blinker, rightBlinker=right_blinker)
   state.events.clear()
   _METHOD(state, cs)
-  return EventName.audioLaneChange in state.events
+  return bool(state.events & {EventName.audioLaneChange, EventName.audioLaneChangeRoute})
 
 
 def atc_step(state, atc_type):
@@ -264,3 +264,21 @@ def test_atc_fork_voice_rearms_on_new_guidance_and_direction_flip():
   # Turn/straight prepare never rings the lane-change voice.
   assert not step(state, log.Desire.none, atc_type='turn left prepare', atc_dist=200)
   assert not step(state, log.Desire.none, atc_type='straight prepare', atc_dist=200)
+
+
+def test_route_change_uses_route_voice_and_overtake_uses_plain():
+  # Navigation-route (ATC fork) change: route voice, not the plain one.
+  state = drive()
+  assert step(state, log.Desire.none, atc_type='fork right', atc_dist=515, auto_request=True,
+              lc_state=log.LaneChangeState.preLaneChange)
+  assert EventName.audioLaneChangeRoute in state.events
+  assert EventName.audioLaneChange not in state.events
+  # Auto-overtake (no navigation maneuver): plain voice.
+  state = drive()
+  assert step(state, log.Desire.laneChangeLeft, auto_request=True)
+  assert EventName.audioLaneChange in state.events
+  assert EventName.audioLaneChangeRoute not in state.events
+  # Fork early ring (350 m, still prepare): route voice.
+  state = drive()
+  assert step(state, log.Desire.none, atc_type='fork left prepare', atc_dist=300)
+  assert EventName.audioLaneChangeRoute in state.events

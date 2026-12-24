@@ -27,6 +27,7 @@
     12: { file: "traffic_sign_green.wav" },
     13: { file: "traffic_sign_changed.wav" },
     14: { file: "audio_lane_change.wav", label: "차선변경 합니다" },
+    41: { file: "audio_lane_change_route.wav", once: true, label: "경로 따라 차선 변경합니다" },
     15: { file: "audio_speed_bump.wav", label: "방지턱 조심" },
     16: { file: "audio_auto_hold.wav" },
     17: { file: "audio_engage.wav" },

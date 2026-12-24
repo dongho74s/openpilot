@@ -194,6 +194,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     compileNowRestarting @155;  # carrot: after compile now the driving model is back but its history is still filling (InternalModelSwitching), silent
     sleepWarning @156;  # commaai fa789752b sleepWarning (@106 there): eyes closed 10 s with the head still, engaged or not
     brakeNoResponse @157;  # carrot: the friction brake was asked for and the car does not slow down (selfdrived brake_response_alert, Traverse), critical with sound
+    audioLaneChangeRoute @158;  # carrot: navigation-route (NOO/ATC) lane change, one voice announcement ("경로 따라 차선 변경합니다")
   }
 }
 

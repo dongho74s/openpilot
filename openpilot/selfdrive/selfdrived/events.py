@@ -1351,6 +1351,13 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   EventName.audioLaneChange: {
      ET.WARNING: EngagementAlert(AudibleAlert.laneChange),
   },
+  # Navigation-route lane change: same one-frame announcement as
+  # audioLaneChange, but the voice says the change follows the route
+  # ("경로 따라 차선 변경합니다") so the driver can tell a route maneuver
+  # from an overtake/remote/web change.
+  EventName.audioLaneChangeRoute: {
+     ET.WARNING: EngagementAlert(AudibleAlert.laneChangeRoute),
+  },
   # Yellow-light pre-deceleration started: one voice announcement
   # ("노란불, 감속합니다"). Added on the prepare-entry frame only, like
   # audioLaneChange; the prepare module's own entry latch keeps it once

@@ -48,6 +48,7 @@ ButtonType = car.CarState.ButtonEvent.Type
 # 2026-12-21 at the user's request; the on-screen countdown is unchanged.
 VOICE_ALERTS = frozenset({
   AudibleAlert.laneChange,
+  AudibleAlert.laneChangeRoute,
   AudibleAlert.stopStop,
   AudibleAlert.bsdWarning,
   AudibleAlert.speedDown,
@@ -79,6 +80,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.trafficError: ("audio_signal_stop.wav", None, MAX_VOLUME),
   AudibleAlert.bsdWarning: ("audio_car_watchout.wav", 1, MAX_VOLUME),  # "뒤에 차 와요", once per attempt
   AudibleAlert.laneChange: ("audio_lane_change.wav", None, MAX_VOLUME),
+  AudibleAlert.laneChangeRoute: ("audio_lane_change_route.wav", 1, MAX_VOLUME),
   AudibleAlert.yellowSignal: ("audio_yellow_signal.wav", None, MAX_VOLUME),
   AudibleAlert.stopStop: ("audio_stopstop.wav", None, MAX_VOLUME),
   AudibleAlert.stopping: ("audio_speed_bump.wav", None, MAX_VOLUME),

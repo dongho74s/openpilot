@@ -1041,6 +1041,23 @@ class SelfdriveD:
     if not self.sm.alive['modelV2']:
       return
     meta = self.sm['modelV2'].meta
+    # Which voice: a lane change the navigation route asked for (ATC
+    # fork/atc maneuver, i.e. NOO following the route) announces
+    # "경로 따라 차선 변경합니다"; an overtake, its return, or a
+    # remote/web request keeps the plain "차선 변경합니다". The route
+    # side must match the change direction, so an overtake return
+    # during a pending fork guidance is not mislabelled as route.
+    route_side = ""
+    if self.sm.alive['carrotMan']:
+      atc_now = self.sm['carrotMan'].atcType
+      if atc_now in ("fork left", "fork left prepare", "fork left canceled", "atc left"):
+        route_side = "left"
+      elif atc_now in ("fork right", "fork right prepare", "fork right canceled", "atc right"):
+        route_side = "right"
+    lc_direction = str(getattr(meta, 'laneChangeDirection', 'none'))
+    voice_event = (EventName.audioLaneChangeRoute
+                   if route_side and lc_direction in (route_side, 'none')
+                   else EventName.audioLaneChange)
     desire = meta.desire
     lc_state = meta.laneChangeState
     # Driver's own lever change: stalk blinker lit and no automatic
@@ -1075,7 +1092,7 @@ class SelfdriveD:
           self._atc_voice_pending = False
         self._atc_voice_dist_prev = atc_dist
         if not self._atc_voice_announced and 0 <= atc_dist <= ATC_FORK_VOICE_DIST_M:
-          self.events.add(EventName.audioLaneChange)
+          self.events.add(EventName.audioLaneChangeRoute)
           self._atc_voice_announced = True
           self._atc_voice_pending = True
 
@@ -1090,7 +1107,7 @@ class SelfdriveD:
       if self._atc_voice_pending:
         self._atc_voice_pending = False
       else:
-        self.events.add(EventName.audioLaneChange)
+        self.events.add(voice_event)
       self._lc_announced = True
     # Fallback: a change that reaches starting without a prepare entry
     # (or whose prepare entry was the driver's) still rings on the
@@ -1101,7 +1118,7 @@ class SelfdriveD:
         if self._atc_voice_pending:
           self._atc_voice_pending = False
         else:
-          self.events.add(EventName.audioLaneChange)
+          self.events.add(voice_event)
         self._lc_announced = True
     if lc_state == LaneChangeState.off and \
        desire not in (log.Desire.laneChangeLeft, log.Desire.laneChangeRight):

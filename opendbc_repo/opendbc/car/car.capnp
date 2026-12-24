@@ -721,6 +721,7 @@ struct CarControl {
       yellowSignal @38;  # carrot: yellow-light pre-deceleration voice ("노란불, 감속합니다")
       leadDeparted @39;  # carrot: lead car departed voice ("앞 차가 출발했어요")
       greenLight @40;  # carrot: green light voice ("녹색불 들어왔어요. 출발합니다")
+      laneChangeRoute @41;  # carrot: navigation-route lane-change voice ("경로 따라 차선 변경합니다")
     }
   }
 
