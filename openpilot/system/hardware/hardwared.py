@@ -26,7 +26,7 @@ from openpilot.system.statsd import statlog
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.hardware.power_monitoring import PowerMonitoring
 from openpilot.system.wayon_camera import camera_request
-from openpilot.system.hardware.automatic_shutdown import REQUEST_KEY, message_is_fresh
+from openpilot.system.hardware.automatic_shutdown import REQUEST_KEY, jetson_disk_running, message_is_fresh
 from openpilot.system.hardware.car_voltage import CarVoltage, corrected_mv
 from openpilot.system.hardware.fan_controller import FanController
 from openpilot.system.hardware.tici.pins import GPIO
@@ -465,7 +465,7 @@ def hardware_thread(end_event, hw_queue) -> None:
       if not power_shutdown_pending:
         cloudlog.warning({"event": "automatic shutdown requested", "reason": power_reason, "offroad_since": off_ts,
                           "voltage": voltage, "filtered_voltage": power_monitor.car_voltage_mV})
-      params.put(REQUEST_KEY, {"reason": power_reason, "monotonicTime": time.monotonic()})
+      params.put(REQUEST_KEY, {"reason": power_reason, "monotonicTime": time.monotonic(), "jetsonDisk": jetson_disk_running()})
       power_shutdown_pending = True
     elif power_shutdown_pending:
       params.remove(REQUEST_KEY)
