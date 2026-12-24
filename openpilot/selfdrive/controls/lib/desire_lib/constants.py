@@ -5,7 +5,7 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 TurnDirection = log.Desire
 
-LANE_CHANGE_SPEED_MIN = 30 * CV.KPH_TO_MS
+LANE_CHANGE_SPEED_MIN = 30 * CV.KPH_TO_MS  # LaneChangeMinSpeed default
 LANE_CHANGE_TIME_MAX = 10.0
 
 # ATC auto lane-change retry control (3번: 실패/재시도).
