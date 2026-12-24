@@ -115,8 +115,11 @@ def near_line(model, limit=1.3):
 
 
 def new_enough(firmware):
-  m = re.match(r'tx(\d+)', firmware or '')
-  return bool(m) and int(m[1]) >= MIN_FIRMWARE
+  # rxNN은 우리 캡처판(받기 전용, aa0/aa1 등록·스트림 포함). tx가 아니라서
+  # 자동업데이트가 덮지 않고, 여기서 받아들여야 연결이 유지돼 스트림이 흐른다.
+  # 계기판·시트·문 명령은 보드가 거절 답을 보낸다(송신 없음).
+  m = re.match(r'(tx|rx)(\d+)', firmware or '')
+  return bool(m) and (m[1] == 'rx' or int(m[2]) >= MIN_FIRMWARE)
 
 
 class Switch:

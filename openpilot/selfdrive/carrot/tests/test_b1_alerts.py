@@ -213,7 +213,7 @@ def test_lock_yields_to_the_b1_command(tmp_path):
   assert not b.wanted()
 
 
-@pytest.mark.parametrize('name, ok', [('tx13-20261222', True), ('tx20', True), ('tx12-20261222', False), ('ble3-20261222', False), ('', False), (None, False)])
+@pytest.mark.parametrize('name, ok', [('tx13-20261222', True), ('tx20', True), ('tx12-20261222', False), ('ble3-20261222', False), ('rx12-20261224', True), ('', False), (None, False)])
 def test_firmware(name, ok):
   assert b1.new_enough(name) is ok
 
