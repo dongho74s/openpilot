@@ -177,6 +177,17 @@ def test_worker_demotion_failure_is_reported_not_raised(monkeypatch):
   assert not worker.demote_inherited_realtime_priority()   # main() logs this and inference continues
 
 
+def test_active_worker_affinity_excludes_control_core(monkeypatch):
+  from openpilot.selfdrive.modeld import precompiled_worker as worker
+  calls = []
+  monkeypatch.setattr(worker.sys, 'platform', 'linux')
+  monkeypatch.setattr(worker.os, 'cpu_count', lambda: 8)
+  monkeypatch.setattr(worker.os, 'sched_setaffinity', lambda pid, cores: calls.append((pid, set(cores))), raising=False)
+  assert worker.configure_active_worker_affinity()
+  # Big cores for inference/USB wait, but never core 6 (controlsd/selfdrived/UI).
+  assert calls == [(0, {4, 5, 7})]
+
+
 def test_only_the_active_worker_is_demoted():
   from openpilot.selfdrive.modeld import precompiled_worker as worker
   source = Path(worker.__file__).read_text()

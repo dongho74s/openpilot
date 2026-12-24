@@ -97,7 +97,7 @@ def test_cpu_duty_pause_and_slow_read_do_not_catch_up(tmp_path, clock, monkeypat
 
   monkeypatch.setattr(sampler, '_parse', costly_parse)
   sampler.step()
-  assert sampler.next_step == pytest.approx(10.3 + .02 * 19)
+  assert sampler.next_step == pytest.approx(10.3 + .02 * (1.0 / smaps.CPU_DUTY_FRACTION - 1.0))
   pos = sampler.file.tell()
   clock.now += .1
   sampler.step()
@@ -227,7 +227,7 @@ def test_proclog_publication_reads_cache_without_smaps_io(tmp_path, clock, monke
   proc = event.procLog.procs[0]
   assert (proc.cpuUser, proc.cpuSystem, proc.memRss) == (1, 2, 2000*4096)
   assert (proc.memPss, proc.memPssAnon, proc.memPssShmem, proc.memPssMonoTime) == (1024, 512, 256, 9_000_000_000)
-  clock.now = 130
+  clock.now = 9.0 + smaps.MAX_AGE_SECONDS + 1
   module.build_proc_log_message(log.Event.new_message(procLog={}), sampler)
   assert sampler.get(1, 123, clock.now).mono_time == 0
 

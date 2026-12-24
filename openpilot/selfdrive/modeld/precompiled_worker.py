@@ -70,12 +70,16 @@ def configure_active_worker_affinity():
   # affinity, so inference/USB-wait threads fight modeld for one core
   # (commIssue under load, 2026-12-16). The active worker is the driving
   # model and must keep running onroad; spread it over the big cores instead.
+  # Core 6 stays out: controlsd/selfdrived/UI/camerad already saturate it
+  # (92.7% mean, 2026-12-24 drive procLog) and the worker was sampled there
+  # in ~40% of procLog samples despite its FIFO-50 cap.
   # Background recovery keeps its little-core, nice-10 scheduling.
   if sys.platform != 'linux':
     return False
   try:
-    # Inherited affinity is modeld's single core; widen to the big cores that exist.
-    big = {cpu for cpu in (4, 5, 6, 7) if cpu < (os.cpu_count() or 0)}
+    # Inherited affinity is modeld's single core; widen to the big cores that
+    # exist, except the control core (6).
+    big = {cpu for cpu in (4, 5, 7) if cpu < (os.cpu_count() or 0)}
     if len(big) <= 1:
       return False
     os.sched_setaffinity(0, big)

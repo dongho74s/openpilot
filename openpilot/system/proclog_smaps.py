@@ -4,11 +4,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-REFRESH_SECONDS = 40.0
-MAX_AGE_SECONDS = 120.0
+# procLog is diagnostics only; on the 2026-12-24 drive proclogd averaged
+# 8.8% of a core, much of it this smaps scan. Refresh half as often and cap
+# the scan duty lower -- PSS values stay within MAX_AGE_SECONDS of fresh.
+REFRESH_SECONDS = 80.0
+MAX_AGE_SECONDS = 180.0
 READ_BYTES = 32 * 1024
 MIN_PAUSE_SECONDS = 0.005
-CPU_DUTY_FRACTION = 0.05
+CPU_DUTY_FRACTION = 0.025
 MIN_RSS_BYTES = 5 * 1024 * 1024
 
 
