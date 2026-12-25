@@ -20,7 +20,7 @@ from opendbc.car.gm.stock_fcw import stock_fcw_replay_supported
 from opendbc.car.gm.manual_auto_hold import manual_hold_supported
 from opendbc.car.gm.bolt_acc_pedal import BoltAccPedalLongController, supports_bolt_acc_pedal_friction_experiment
 from opendbc.car.gm.traverse_pedal import TraversePedalTap, create_traverse_pedal_command, pedal_healthy, \
-  supports_traverse_pedal, tap_command, tap_strength
+  supports_pedal_tap, supports_trailblazer_pedal, supports_traverse_pedal, tap_command, tap_strength
 from opendbc.car.gm.gas_brake_hysteresis import GasBrakeHysteresis, has_gas_brake_step
 from opendbc.car.gm.bolt_low_speed_brake import BOLT_LOW_SPEED_BRAKE_PREFILL, BOLT_LOW_SPEED_BRAKE_DEFAULT, \
   brake_prefill, read_low_speed_brake_mode
@@ -276,7 +276,11 @@ class CarController(CarControllerBase):
     self.traverse_long = CP.carFingerprint == CAR.CHEVROLET_TRAVERSE and CP.openpilotLongitudinalControl
     self.auto_resume = GMAutoResume(self.CP, self.params) if self.traverse_long else None
     # Traverse with a comma pedal: taps the accelerator out of the ECM's ACC standstill when starting (traverse_pedal.py)
-    self.traverse_pedal = TraversePedalTap() if supports_traverse_pedal(CP) else None
+    self.traverse_pedal = TraversePedalTap() if supports_pedal_tap(CP) else None
+    self.trailblazer_pedal = supports_trailblazer_pedal(CP)
+    # The Trailblazer tap reads the planner's start guard (red light) the same way AutoResume does on the Traverse;
+    # GMAutoResume itself only drives buttons/gas on the Traverse (traverse_long), here only refresh_plan is used.
+    self.pedal_start_guard = GMAutoResume(self.CP, self.params) if self.trailblazer_pedal else None
     self.pedal_counter = 0  # its own 4-bit counter: the comma pedal skips a frame whose counter does not step by one
     # Bolt ACC with pedal, BoltPedalLongMode 1: camera long, with the pedal only tapped to leave the ECM's ACC standstill
     # (see below). Mode 2 (PEDAL_LONG) runs StarPilot's whole longitudinal flow instead (self.bolt_acc_pedal).
@@ -493,7 +497,9 @@ class CarController(CarControllerBase):
         self.bolt_low_speed_brake = read_low_speed_brake_mode(params)
       if self.traverse_pedal is not None:
         # an unreadable value keeps the last one, so a tap turned off stays off (Codex review 2026-12-13 R1)
-        self.traverse_pedal.strength = tap_strength(read_int_param(params, "TraversePedalTap"), self.traverse_pedal.strength)
+        # TrailblazerPedalTap defaults to 0 (off) until turned on after the parked pedal voltage check.
+        tap_param = "TrailblazerPedalTap" if self.trailblazer_pedal else "TraversePedalTap"
+        self.traverse_pedal.strength = tap_strength(read_int_param(params, tap_param), self.traverse_pedal.strength)
       if self.smooth_stop:
         # Params.get casts in Python and gives None for a value it cannot read; get_int's C++ parse would terminate
         # the process on such a value (Codex review R3). An unreadable StopBrakeEase turns easing off.
@@ -808,11 +814,12 @@ class CarController(CarControllerBase):
           # The generic tap above never runs here (the Traverse's cruiseState.standstill is always cleared); this one
           # reads the ECM's own state. The newest plan first, so a start guard that has just arrived holds this command
           # (AutoResume reads it again below; Codex review 2026-12-13 R1).
-          self.auto_resume.refresh_plan(self.frame)  # AutoResume keeps this reading for the rest of the command (R2)
+          guard = self.auto_resume if self.auto_resume is not None else self.pedal_start_guard
+          guard.refresh_plan(self.frame)  # AutoResume keeps this reading for the rest of the command (R2)
           rest_d = getattr(CS, "traverse_pedal_rest_d", None)  # no resting D learned yet: no tap
           pedal_ok = pedal_healthy(getattr(CS, "traverse_pedal_state", -1), getattr(CS, "traverse_pedal_ts_nanos", 0),
                                    now_nanos) and rest_d is not None
-          tap = self.traverse_pedal.update(CC, CS, stopping, bool(manual_brake), self.auto_resume.start_guard_hold,
+          tap = self.traverse_pedal.update(CC, CS, stopping, bool(manual_brake), guard.start_guard_hold,
                                            pedal_ok, now_nanos)
           if tap > 0:
             # The press replaces the start's gas and brake until the ECM has left its standstill, so the start's gas

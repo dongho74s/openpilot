@@ -55,6 +55,17 @@ def supports_traverse_pedal(CP) -> bool:
               CP.enableGasInterceptorDEPRECATED)
 
 
+def supports_trailblazer_pedal(CP) -> bool:
+  # Trailblazer (camera ACC, alpha long) with a calibrated comma pedal: same tap, TrailblazerPedalTap (default 0,
+  # off until the driver turns it on after the parked voltage check). Not yet verified on the road.
+  return bool(CP.carFingerprint == CAR.CHEVROLET_TRAILBLAZER and CP.openpilotLongitudinalControl and
+              CP.enableGasInterceptorDEPRECATED)
+
+
+def supports_pedal_tap(CP) -> bool:
+  return supports_traverse_pedal(CP) or supports_trailblazer_pedal(CP)
+
+
 def tap_strength(value, current: int) -> int:
   """The stored TraversePedalTap clipped to 0..TAP_MAX; an unreadable value keeps `current` (a tap turned off stays off)."""
   try:

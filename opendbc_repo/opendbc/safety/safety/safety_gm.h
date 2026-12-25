@@ -136,6 +136,9 @@ static uint32_t gm_pedal_rx_us = 0U;
 // pedal is re-tuned to pass the sensors through at stock voltages and rests at a track average of ~425 (420-445), so the
 // driver's foot counts from 480, the host's traverse_pedal.GAS_PRESSED_THRESHOLD (2026-12-13 measurements)
 static bool gm_sdgm_pedal = false;
+// Trailblazer camera-long with a calibrated pedal (GMSafetyFlags.TRAILBLAZER_PEDAL): the same tap rules as the
+// Traverse SDGM pedal, on a non-SDGM car. Not yet verified on the road; the host tap defaults off.
+static bool gm_trailblazer_pedal = false;
 
 static bool gm_pedal_fresh(uint32_t max_age_us) {
   return gm_pedal_seen && (get_ts_elapsed(microsecond_timer_get(), gm_pedal_rx_us) <= max_age_us);
@@ -320,7 +323,7 @@ static void gm_rx_hook(const CANPacket_t *to_push) {
       int gas_interceptor = GM_GET_INTERCEPTOR(to_push);
       // The Bolt ACC with pedal takes StarPilot's 595 (~23.6 in carstate units); its carstate threshold 23 sits just below
       const int GM_SDGM_PEDAL_GAS_THRESHOLD = 480;
-      const int threshold = gm_bolt_acc_pedal ? 595 : (gm_sdgm_pedal ? GM_SDGM_PEDAL_GAS_THRESHOLD : GM_GAS_INTERCEPTOR_THRESHOLD);
+      const int threshold = gm_bolt_acc_pedal ? 595 : ((gm_sdgm_pedal || gm_trailblazer_pedal) ? GM_SDGM_PEDAL_GAS_THRESHOLD : GM_GAS_INTERCEPTOR_THRESHOLD);
       gas_pressed = gas_interceptor > threshold;
       gas_interceptor_prev = gas_interceptor;
       // Only a full frame with STATE (byte 4, high nibble) 0 keeps the pedal trusted; a fault or a short frame ends it at
@@ -402,7 +405,7 @@ static bool gm_tx_hook(const CANPacket_t *to_send) {
     // Traverse SDGM: no pedal command at all without a pedal. With one, a press on either channel or with the enable bit
     // needs control, no brake or gas just before, and the pedal's sensor of the driver's foot fresh; the shared check
     // above reads only the first channel (Codex review 2026-12-13 R1)
-    if (gm_sdgm) {
+    if (gm_sdgm || gm_trailblazer_pedal) {
       const bool press = (GET_BYTE(to_send, 0) != 0U) || (GET_BYTE(to_send, 1) != 0U) || (GET_BYTE(to_send, 2) != 0U) ||
                          (GET_BYTE(to_send, 3) != 0U) || GET_BIT(to_send, 39U);
       // The tap commands APP D (bytes 2-3) at most 450 counts over a resting D the host learns below a track average
@@ -736,7 +739,10 @@ static safety_config gm_init(uint16_t param) {
 
   const bool gm_ev = GET_FLAG(param, GM_PARAM_EV);
   gm_sdgm_pedal = enable_gas_interceptor && gm_sdgm && gm_cam_long && gm_has_acc && !gm_ev;
-  if (gm_sdgm_pedal) {
+  const uint16_t GM_PARAM_TRAILBLAZER_PEDAL = 16384;
+  gm_trailblazer_pedal = GET_FLAG(param, GM_PARAM_TRAILBLAZER_PEDAL) && enable_gas_interceptor && gm_cam_long &&
+                         gm_has_acc && !gm_ev && !gm_sdgm && !gm_cc_long && !gm_pedal_long && !gm_force_ascm;
+  if (gm_sdgm_pedal || gm_trailblazer_pedal) {
     SET_RX_CHECKS(gm_sdgm_pedal_rx_checks, ret);
   } else if (enable_gas_interceptor) {
     SET_RX_CHECKS(gm_pedal_rx_checks, ret);

@@ -295,6 +295,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"StopCreepBrake", {PERSISTENT, INT, "100"}},
     {"TraverseCoastBrake", {PERSISTENT, INT, "0"}},
     {"TraversePedalTap", {PERSISTENT, INT, "18"}},
+    {"TrailblazerPedalTap", {PERSISTENT, INT, "0"}},  // default off: turn on only after the parked pedal voltage check
     {"ObdControl", {PERSISTENT, BOOL, "1"}},              // OBD 제어 전체: 끄면 obd_control이 아무 등도 안 켜고 동글을 놓음(켜 둔 등은 먼저 돌려줌)
     {"ObdPocketLight", {PERSISTENT, BOOL, "0"}},          // 시동 켜진 동안 OBD 동글로 BCM 포켓등 최대 밝기 (obd_control)
     {"ObdTurnSignalHold", {PERSISTENT, BOOL, "0"}},       // 콤마 차로 변경 동안 OBD 동글로 그쪽 방향지시등 깜빡임 유지 (obd_control)

@@ -333,7 +333,7 @@ class CarState(CarStateBase):
                 pt_cp.vl["AcceleratorPedal2"]["AcceleratorPedal2"] > 0)
         self.bolt_gas_pressed = raw > threshold or hold
         ret.gasPressed = self.bolt_gas_pressed
-      elif self.CP.carFingerprint == CAR.CHEVROLET_TRAVERSE:
+      elif self.CP.carFingerprint in (CAR.CHEVROLET_TRAVERSE, CAR.CHEVROLET_TRAILBLAZER):
         # The Traverse with a pedal (traverse_pedal.py): the panda's own decision on the same frame (its Traverse
         # threshold, the re-tuned pedal resting at a track average of ~425), so the host and the panda never disagree
         # about the driver's foot.

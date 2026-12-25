@@ -156,6 +156,9 @@ class GMSafetyFlags(IntFlag):
   # HW_ASCM_INT on a car without ECMAcceleratorPos (StarPilot's FORCE_BRAKE_C9 there): brake from 0xC9 and the RX checks
   # take EBCMBrakePedalPosition (0xF1) instead of 0xBE
   ASCM_INT_C9_BRAKE = 8192
+  # Trailblazer camera-long with a calibrated comma pedal: the Traverse tap's panda rules (480 threshold,
+  # pedal RX checks without the EV paddle, deep-tap refusal) on a non-SDGM car
+  TRAILBLAZER_PEDAL = 16384
 
 @dataclass
 class GMCarDocs(CarDocs):

@@ -184,8 +184,14 @@ class CarInterface(CarInterfaceBase):
     # The Traverse takes its pedal only on its openpilot-long setup (SDGM, alpha long), where the pedal only taps the
     # accelerator to leave the ECM's ACC standstill (traverse_pedal.py); on the stock ACC the pedal is left alone.
     traverse_pedal = candidate == CAR.CHEVROLET_TRAVERSE and PEDAL_MSG in fingerprint[0] and alpha_long
+    # Trailblazer with a calibrated pedal on alpha long: keep the camera-long setup and only tap the pedal out of
+    # the ECM standstill (traverse_pedal.py), like the Traverse. The generic pedal block below would clear the
+    # 5 km/h engage guard this car's ECM needs and switch it to the generic SNG tap, whose cruiseState.standstill
+    # carstate clears for this car, so it never fired.
+    trailblazer_pedal = candidate == CAR.CHEVROLET_TRAILBLAZER and PEDAL_MSG in fingerprint[0] and alpha_long
     if PEDAL_MSG in fingerprint[0] and candidate not in ASCM_INT_CAR and \
-       (candidate != CAR.CHEVROLET_TRAVERSE or traverse_pedal):
+       (candidate != CAR.CHEVROLET_TRAVERSE or traverse_pedal) and \
+       (candidate != CAR.CHEVROLET_TRAILBLAZER or trailblazer_pedal):
       ret.enableGasInterceptorDEPRECATED = True
       ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.GAS_INTERCEPTOR.value
     # Bolt ACC with a comma pedal: BoltPedalLongMode 2 runs StarPilot's pedal long (as a CC-only pedal car, never camera
@@ -228,6 +234,8 @@ class CarInterface(CarInterfaceBase):
         ret.pcmCruise = False
         ret.openpilotLongitudinalControl = True
         ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.HW_CAM_LONG.value
+        if trailblazer_pedal:
+          ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.TRAILBLAZER_PEDAL.value
         if candidate == CAR.CHEVROLET_TRAVERSE:
           ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.HW_SDGM.value
           # With the pedal too: the hold's gas input is then the pedal's sensor of the driver's foot (0x201)
@@ -493,7 +501,7 @@ class CarInterface(CarInterfaceBase):
       CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
       ret.dashcamOnly = True  # Needs steerRatio, tireStiffness, and lat accel factor tuning
 
-    if ret.enableGasInterceptorDEPRECATED and not traverse_pedal:
+    if ret.enableGasInterceptorDEPRECATED and not traverse_pedal and not trailblazer_pedal:
       # (the Traverse keeps its SDGM openpilot-long setup above: its own stop/start speeds, no autoResumeSng)
       ret.networkLocation = NetworkLocation.fwdCamera
       ret.safetyConfigs[0].safetyParam |= GMSafetyFlags.HW_CAM.value
