@@ -420,7 +420,7 @@ class Layout2DrawMixin:
                        [pal.accent, pal.accent], [pal.accent_soft, pal.accent_soft])
       else:
         self._l2_strip([(left, 446.0), (left, 450.0)], [(left + width, 446.0), (left + width, 450.0)],
-                       [_a(0xFFB547), _a(0xFFB547)], [pal.warn, pal.warn])
+                       [_a(0xFF7A00), _a(0xFF7A00)], [pal.warn, pal.warn])
     self._l2_rect(299.0, 442.0, 2.0, 12.0, pal.fg3)
 
   def _l2_limit_sign(self, cx: float, cy: float, radius: float, ring: float, text: str, size: float, red) -> None:
@@ -643,8 +643,10 @@ class Layout2DrawMixin:
       path = L2.path_ribbon(view.path)
       if path:
         def path_color(p, fwd):
-          base = L2.path_accel_color(pal, L2.path_accel_at(view.path_accel, fwd))
-          return _with_alpha(base, view.path_opacity * L2.path_alpha(fwd) * L2.side_fade(p[0]))
+          accel = L2.path_accel_at(view.path_accel, fwd)
+          base = L2.path_accel_color(pal, accel)
+          return _with_alpha(base, view.path_opacity * L2.path_alpha(fwd) * L2.path_accel_alpha_scale(accel)
+                             * L2.side_fade(p[0]))
         self._l2_strip([s.left for s in path], [s.right for s in path],
                        [path_color(s.left, s.forward_m) for s in path], [path_color(s.right, s.forward_m) for s in path])
 

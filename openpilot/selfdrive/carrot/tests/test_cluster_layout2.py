@@ -1662,7 +1662,7 @@ def test_path_accel_gradient_colour():
   assert L2.path_accel_color(pal, 0.0) == pal.accent
   assert L2.path_accel_color(pal, None) == pal.accent
   assert L2.path_accel_color(pal, -1.0) == pal.warn
-  assert L2.path_accel_color(pal, -2.2) == pal.red
+  assert L2.path_accel_color(pal, -1.7) == pal.red
   assert L2.path_accel_color(pal, -4.0) == pal.red
   mild = L2.path_accel_color(pal, -0.5)
   assert pal.accent[0] < mild[0] < pal.warn[0]  # between teal and amber
@@ -1671,6 +1671,11 @@ def test_path_accel_gradient_colour():
   assert L2.path_accel_at(profile, 30.0) == pytest.approx(-1.0)
   assert L2.path_accel_at(profile, 90.0) == pytest.approx(-2.0)
   assert L2.path_accel_at((), 10.0) is None
+  assert L2.path_accel_alpha_scale(None) == 1.0
+  assert L2.path_accel_alpha_scale(0.5) == 1.0
+  assert L2.path_accel_alpha_scale(-1.7) == pytest.approx(1.9)
+  assert L2.path_accel_alpha_scale(-4.0) == pytest.approx(1.9)
+  assert 1.0 < L2.path_accel_alpha_scale(-0.85) < 1.9
 
 
 def shadow_det(kind, forward, lateral):

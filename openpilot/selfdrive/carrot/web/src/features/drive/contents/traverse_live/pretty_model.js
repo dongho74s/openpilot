@@ -11,8 +11,8 @@ export const DARK = Object.freeze({
   dark: true,
   bg0: rgba(0x07090D), bg1: rgba(0x0D1219), fg: rgba(0xF3F6F9), fg2: rgba(0x97A2B0), fg3: rgba(0x5B6575),
   line: rgba(0xFFFFFF, 0.07), card: rgba(0xFFFFFF, 0.035), cardLine: rgba(0xFFFFFF, 0.08), pill: rgba(0x07090D, 0.86),
-  accent: rgba(0x36D7BF), accentSoft: rgba(0x7CF0DD), lead: rgba(0x58A8FF), warn: rgba(0xFFB547), bsm: rgba(0xFF9858),
-  red: rgba(0xFF4D4F), road: rgba(0x141B25), lane: rgba(0xC4D0DE, 0.62), car: rgba(0x5F6B7B), carTop: rgba(0x2A323D),
+  accent: rgba(0x36D7BF), accentSoft: rgba(0x7CF0DD), lead: rgba(0x58A8FF), warn: rgba(0xFF7A00), bsm: rgba(0xFF9858),
+  red: rgba(0xF40009), road: rgba(0x141B25), lane: rgba(0xC4D0DE, 0.62), car: rgba(0x5F6B7B), carTop: rgba(0x2A323D),
   ego: rgba(0xE9EEF3), egoTop: rgba(0x9AA6B3), shadowAlpha: 0.55, alertBg: rgba(0x111821, 0.94), alertIconText: rgba(0x07090D),
   signal: rgba(0x2BD66F),   // the turn-signal tell-tale's green (the external HUD's GREEN, a little brighter)
 });
@@ -20,8 +20,8 @@ export const LIGHT = Object.freeze({
   dark: false,
   bg0: rgba(0xE9EDF2), bg1: rgba(0xF8F9FB), fg: rgba(0x0E141B), fg2: rgba(0x5D6876), fg3: rgba(0x9AA3AF),
   line: rgba(0x0A141E, 0.08), card: rgba(0xFFFFFF, 0.72), cardLine: rgba(0x0A141E, 0.08), pill: rgba(0xE9EDF2, 0.9),
-  accent: rgba(0x10A892), accentSoft: rgba(0x7CF0DD), lead: rgba(0x2F7FE6), warn: rgba(0xE08A00), bsm: rgba(0xE8711E),
-  red: rgba(0xE5383B), road: rgba(0xD9DEE5), lane: rgba(0x465262, 0.55), car: rgba(0x9AA4B1), carTop: rgba(0xC9D0D8),
+  accent: rgba(0x10A892), accentSoft: rgba(0x7CF0DD), lead: rgba(0x2F7FE6), warn: rgba(0xE85D04), bsm: rgba(0xE8711E),
+  red: rgba(0xD90429), road: rgba(0xD9DEE5), lane: rgba(0x465262, 0.55), car: rgba(0x9AA4B1), carTop: rgba(0xC9D0D8),
   ego: rgba(0xFFFFFF), egoTop: rgba(0xB8C2CD), shadowAlpha: 0.2, alertBg: rgba(0xFFFFFF, 0.95), alertIconText: rgba(0xFFFFFF),
   signal: rgba(0x12A656),
 });
@@ -339,11 +339,17 @@ export function bsmZone(vp, lanes, side) {
 
 /** Planned-acceleration path colour (owner request 2026-12-24, the C3X experimental-mode idea):
  * accelerating keeps the accent teal, braking ahead blends through amber (-1 m/s^2) to red
- * (-2.2 m/s^2 and beyond). Keep in step with cluster_layout2.path_accel_color. */
+ * (-1.7 m/s^2 and beyond). Keep in step with cluster_layout2.path_accel_color. */
 export function pathAccelColor(pal, accel) {
   if (!Number.isFinite(accel) || accel >= 0) return pal.accent;
   const lerp = (a, b, t) => a.map((v, i) => (i < 3 ? Math.round(v + (b[i] - v) * Math.max(0, Math.min(1, t))) : v));
-  return accel >= -1 ? lerp(pal.accent, pal.warn, accel / -1) : lerp(pal.warn, pal.red, (accel + 1) / -1.2);
+  return accel >= -1 ? lerp(pal.accent, pal.warn, accel / -1) : lerp(pal.warn, pal.red, (accel + 1) / -0.7);
+}
+/** Braking ribbon opacity boost (owner request 2026-12-25, stronger red): up to +90 % at full red,
+ * so the distance fade does not wash the braking zone out. Keep in step with path_accel_alpha_scale. */
+export function pathAccelAlphaScale(accel) {
+  if (!Number.isFinite(accel) || accel >= 0) return 1;
+  return 1 + 0.9 * Math.min(1, accel / -1.7);
 }
 /** Planned acceleration at a forward distance from a [[forward, accel], ...] profile; flat at the ends. */
 export function pathAccelAt(profile, forward) {

@@ -585,7 +585,8 @@ export class PrettyRenderer {
         for (const f of [M.PATH_NEAR_M, 8, 16, 26, 36, 46, 50.55, 56, 62, M.PATH_FAR_M]) {
           const y = M.project(vp, 0, f)[1];
           g.addColorStop(Math.max(0, Math.min(1, (y - y0) / (y1 - y0))),
-            M.css(M.pathAccelColor(pal, M.pathAccelAt(view.pathAccel, f)), view.pathOpacity * M.pathAlpha(f)));
+            M.css(M.pathAccelColor(pal, M.pathAccelAt(view.pathAccel, f)),
+            view.pathOpacity * M.pathAlpha(f) * M.pathAccelAlphaScale(M.pathAccelAt(view.pathAccel, f))));
         }
         p.ribbonPath(path); ctx.fillStyle = g; ctx.fill();
       }

@@ -74,8 +74,8 @@ DARK = Layout2Palette(
   bg0=_a(0x07090D), bg1=_a(0x0D1219), fg=_a(0xF3F6F9), fg2=_a(0x97A2B0), fg3=_a(0x5B6575),
   line=_a(0xFFFFFF, .07), card=_a(0xFFFFFF, .035), card_line=_a(0xFFFFFF, .08), traffic_free=_a(0x30D158),
   traffic_slow=_a(0xFF9F0A), traffic_jam=_a(0xFF453A), pill=_a(0x07090D, .86),
-  accent=_a(0x36D7BF), accent_soft=_a(0x7CF0DD), lead=_a(0x58A8FF), warn=_a(0xFFB547), bsm=_a(0xFF9858),
-  red=_a(0xFF4D4F), road=_a(0x2C3644), lane=_a(0xC4D0DE, .62), car=_a(0x5F6B7B), car_top=_a(0x2A323D),
+  accent=_a(0x36D7BF), accent_soft=_a(0x7CF0DD), lead=_a(0x58A8FF), warn=_a(0xFF7A00), bsm=_a(0xFF9858),
+  red=_a(0xF40009), road=_a(0x2C3644), lane=_a(0xC4D0DE, .62), car=_a(0x5F6B7B), car_top=_a(0x2A323D),
   ego=_a(0xE9EEF3), ego_top=_a(0x9AA6B3), shadow_alpha=.55, body_bottom_alpha=.62, glass_bottom_alpha=.9,
   alert_bg=_a(0x111821, .94), alert_icon_text=_a(0x07090D),
 )
@@ -83,8 +83,8 @@ LIGHT = Layout2Palette(
   bg0=_a(0xE9EDF2), bg1=_a(0xF8F9FB), fg=_a(0x0E141B), fg2=_a(0x5D6876), fg3=_a(0x9AA3AF),
   line=_a(0x0A141E, .08), card=_a(0xFFFFFF, .72), card_line=_a(0x0A141E, .08), traffic_free=_a(0x22A653),
   traffic_slow=_a(0xE58A00), traffic_jam=_a(0xE5383B), pill=_a(0xE9EDF2, .9),
-  accent=_a(0x10A892), accent_soft=_a(0x7CF0DD), lead=_a(0x2F7FE6), warn=_a(0xE08A00), bsm=_a(0xE8711E),
-  red=_a(0xE5383B), road=_a(0xD9DEE5), lane=_a(0x465262, .55), car=_a(0x9AA4B1), car_top=_a(0xC9D0D8),
+  accent=_a(0x10A892), accent_soft=_a(0x7CF0DD), lead=_a(0x2F7FE6), warn=_a(0xE85D04), bsm=_a(0xE8711E),
+  red=_a(0xD90429), road=_a(0xD9DEE5), lane=_a(0x465262, .55), car=_a(0x9AA4B1), car_top=_a(0xC9D0D8),
   ego=_a(0xFFFFFF), ego_top=_a(0xB8C2CD), shadow_alpha=.2, body_bottom_alpha=.82, glass_bottom_alpha=.55,
   alert_bg=_a(0xFFFFFF, .95), alert_icon_text=_a(0xFFFFFF),
 )
@@ -368,7 +368,7 @@ def path_ribbon(model_path: tuple[ModelPathPoint, ...]) -> list[StripSample]:
 # braking zone is visible on the road before the car reaches it. Keep in step with pretty_model.js
 # pathAccelColor and rust/visuals/src/cluster.rs path_color.
 PATH_ACCEL_AMBER_MPS2 = -1.0
-PATH_ACCEL_RED_MPS2 = -2.2
+PATH_ACCEL_RED_MPS2 = -1.7
 
 
 def _lerp_color(a: Color, b: Color, t: float) -> Color:
@@ -383,6 +383,15 @@ def path_accel_color(pal: Layout2Palette, accel_mps2: float | None) -> Color:
     return _lerp_color(pal.accent, pal.warn, accel_mps2 / PATH_ACCEL_AMBER_MPS2)
   return _lerp_color(pal.warn, pal.red,
                      (accel_mps2 - PATH_ACCEL_AMBER_MPS2) / (PATH_ACCEL_RED_MPS2 - PATH_ACCEL_AMBER_MPS2))
+
+
+def path_accel_alpha_scale(accel_mps2: float | None) -> float:
+  """Braking ribbon opacity boost (owner request 2026-12-25, stronger red): the distance fade washed
+  the red out, so opacity grows with braking depth, up to +90 % at full red. Keep in step with
+  pretty_model.js pathAccelAlphaScale and rust/visuals/src/cluster.rs."""
+  if accel_mps2 is None or accel_mps2 >= 0.0:
+    return 1.0
+  return 1.0 + 0.9 * min(1.0, accel_mps2 / PATH_ACCEL_RED_MPS2)
 
 
 def path_accel_at(profile: tuple[tuple[float, float], ...], forward_m: float) -> float | None:

@@ -227,13 +227,13 @@ fn lerp_color(a: Color, b: Color, t: f64) -> Color {
 }
 
 /// Planned-acceleration path colour, in step with cluster_layout2.path_accel_color: accelerating
-/// keeps the accent teal, braking blends through amber (-1 m/s^2) to red (-2.2 m/s^2 and beyond).
+/// keeps the accent teal, braking blends through amber (-1 m/s^2) to red (-1.7 m/s^2 and beyond).
 fn path_color(accent: Color, warn: Color, red: Color, accel: Option<f64>) -> Color {
     match accel {
         None => accent,
         Some(a) if a >= 0. => accent,
         Some(a) if a >= -1. => lerp_color(accent, warn, a / -1.),
-        Some(a) => lerp_color(warn, red, (a + 1.) / -1.2),
+        Some(a) => lerp_color(warn, red, (a + 1.) / -0.7),
     }
 }
 
@@ -289,7 +289,13 @@ fn road_lines(
             } else {
                 None
             };
-            (path_color(accent, warn, red, accel), opacity * alpha)
+            // Braking opacity boost, in step with cluster_layout2.path_accel_alpha_scale: up to +90 %
+            // at full red, so the distance fade does not wash the braking zone out.
+            let boost = match accel {
+                Some(a) if a < 0. => 1. + 0.9 * (a / -1.7).min(1.),
+                _ => 1.,
+            };
+            (path_color(accent, warn, red, accel), opacity * alpha * boost)
         });
     }
     mesh
