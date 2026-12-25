@@ -381,9 +381,19 @@ async def api_params_restore_json(request: web.Request) -> web.Response:
     return web.json_response({"ok": False, "error": str(e)}, status=400)
 
 
+async def api_parking_floor(request):
+  """마지막으로 세운 지하 층. parking_floor가 /data/parking-floor.json에 적어 둔다."""
+  try:
+    from openpilot.selfdrive.carrot.parking_floor import parked
+    return web.json_response({"ok": True, "parkedFloor": parked()})
+  except Exception as e:
+    return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+
 def register(app: web.Application) -> None:
   app[FCW_TEST_LOCK] = asyncio.Lock()
   app.router.add_get("/api/params_bulk", api_params_bulk)
+  app.router.add_get("/api/parking_floor", api_parking_floor)
   app.router.add_post("/api/param_set", api_param_set)
   app.router.add_get("/api/param_changes", api_param_changes)
   app.router.add_get("/api/param_changes/verify", api_param_changes_verify)

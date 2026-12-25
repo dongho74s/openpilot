@@ -213,7 +213,7 @@ class Inputs:
   def __init__(self):
     from openpilot.cereal import messaging
     from openpilot.selfdrive.carrot.cluster.cluster_obd_turn import ObdTurnReader
-    self.sm, self.turn = messaging.SubMaster(['selfdriveState', 'carState', 'driverAssistance', 'modelV2', 'deviceState']), ObdTurnReader(sides=tuple(SIDES), read_s=0)
+    self.sm, self.turn = messaging.SubMaster(['selfdriveState', 'carState', 'driverAssistance', 'modelV2', 'deviceState', 'carControl', 'gpsLocationExternal', 'gpsLocation']), ObdTurnReader(sides=tuple(SIDES), read_s=0)
 
   def lamps(self):
     """콤마가 깜빡이는 쪽과 지금 켜진 순간인지."""
@@ -336,6 +336,8 @@ async def run():
   updater = remote.updater = Updater(log, HOME)
   server = await remote.serve()
   watch = asyncio.create_task(remote.watch())
+  from openpilot.selfdrive.carrot.parking_floor import Motion, ParkingFloor
+  floor = asyncio.create_task(ParkingFloor(Motion(inputs.sm)).watch(log))  # 지하 몇 층에 세웠는지
   try:
     while True:
       if lock.wanted() or not lock.take():
