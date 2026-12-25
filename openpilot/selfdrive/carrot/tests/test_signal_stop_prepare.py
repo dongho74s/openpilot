@@ -407,6 +407,19 @@ def test_dedicated_publisher_off_by_default(tmp_path):
   assert json.loads(path.read_text())['tracks'][0]['evidence']['source']=='detected'
 
 
+def test_publisher_drops_never_seen_yellow_timestamp(tmp_path):
+  # Real tracker tracks carry yellow_last_seen=-inf until a yellow is seen.
+  # That one field used to fail every publish (allow_nan=False), leaving the
+  # prepare consumer with empty tracks and no red-stop voice on the car.
+  path=tmp_path/'obs';o=observation(1.);record=dict(o,timestamp_eof=1_000_000_000)
+  record['tracks'][0]['yellow_pattern']='unknown'
+  record['tracks'][0]['yellow_last_seen']=float('-inf')
+  (tmp_path/'stop_prepare_enabled').write_text('1')
+  publish_prepare_observation(record,tmp_path,path)
+  track=json.loads(path.read_text())['tracks'][0]
+  assert track['state']=='red' and 'yellow_last_seen' not in track
+
+
 def test_publisher_encodes_numpy_scalars(tmp_path):
   # Tracker evidence carries numpy scalars (np.bool_ is not JSON serializable);
   # every publish used to fail and log a traceback per frame.

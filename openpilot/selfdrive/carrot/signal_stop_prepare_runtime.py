@@ -23,6 +23,20 @@ def _json_default(value):
   raise TypeError(f'not JSON serializable: {type(value).__name__}')
 
 
+def _json_safe(value):
+  # Tracker tracks carry -inf for "never seen" timestamps (yellow_last_seen
+  # before any yellow). json.dumps(allow_nan=False) rejects the whole
+  # observation for that one field, so the prepare consumer only ever saw
+  # empty/stale tracks and the red-stop voice never fired. Drop non-finite
+  # fields instead; consumers already default a missing timestamp to -inf.
+  if isinstance(value, dict):
+    return {k: _json_safe(v) for k, v in value.items()
+            if not (isinstance(v, float) and not math.isfinite(v))}
+  if isinstance(value, (list, tuple)):
+    return [_json_safe(v) for v in value]
+  return value
+
+
 def publish_prepare_observation(record, directory=ENABLE_PATH.parent, path=OBSERVATION_PATH):
   if not requested(Path(directory)/ENABLE_PATH.name):
     return
@@ -30,7 +44,7 @@ def publish_prepare_observation(record, directory=ENABLE_PATH.parent, path=OBSER
   # latched moving-red assist or giving the display any control permission.
   obj = dict(version=1, stream='road', size=[1344, 760], session=record['session'],
              frame_id=record['frame_id'], timestamp=record['timestamp_eof']/1e9,
-             tracks=record['tracks'][:20])
+             tracks=_json_safe(record['tracks'][:20]))
   data = json.dumps(obj, allow_nan=False, default=_json_default)
   if len(data.encode()) > MAX_BYTES:
     raise ValueError('prepare observation too large')
