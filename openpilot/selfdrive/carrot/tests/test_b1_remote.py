@@ -903,7 +903,7 @@ def test_while_driving_the_board_is_read_in_one_go_and_never_during_a_blink(tmp_
 
 def test_allowlist_by_car():
   assert b1.allowed_commands('CHEVROLET_TRAVERSE') == frozenset((*b1.CAR_COMMANDS, *b1.MOVES, *b1.FOLDING))
-  for car_name in ('CHEVROLET_TRAILBLAZER', 'CHEVROLET_TRAILBLAZER_CC', 'CHEVROLET_EQUINOX', '', None):
+  for car_name in ('CHEVROLET_EQUINOX', '', None):
     assert b1.allowed_commands(car_name) == frozenset()   # 주차 시험 전 차종은 명령 0건
 
 
@@ -944,3 +944,30 @@ def test_proximity_also_goes_through_allowlist(tmp_path):
     asyncio.run(go())
   finally:
     shutil.rmtree(short)
+
+
+def test_trailblazer_comfort_only():
+  for car_name in ('CHEVROLET_TRAILBLAZER', 'CHEVROLET_TRAILBLAZER_CC'):
+    assert b1.allowed_commands(car_name) == frozenset(b1.COMFORT)   # 열선·통풍·앞뒤 열선만, 문·시동은 닫힘
+  assert b1.COMFORT['DRIVER_HEAT_3'][:3] == (2, 0, 3) and b1.COMFORT['PASSENGER_VENT_2'][:3] == (2, 1, 5)
+  assert b1.COMFORT['FRONT_DEFROST_ON'][:3] == (8, 1, 0) and b1.COMFORT['REAR_DEFROST_OFF'][:3] == (9, 0, 0)
+
+
+def test_comfort_command_goes_to_rx14_board(tmp_path):
+  r = make(tmp_path)
+  r.car_name = lambda: 'CHEVROLET_TRAILBLAZER'
+  r.board.firmware = 'rx14-20261225'
+  sent = []
+  async def send(op, body=b''):
+    sent.append((op, bytes(body)))
+    if op == b1.CAR:
+      r.reply(op, 0, '[tx] ARMED 15s')
+    elif op == b1.OP_COMFORT:
+      r.reply(op, 0, '[tx] SEAT_LEVEL OK req=ack id=0x10722040 len=4 sent=1')
+  r.board.send = send
+  status, message = asyncio.run(r.outcome('DRIVER_HEAT_2'))
+  assert status == 'done' and '운전석 열선 2단' in message
+  assert sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([2, 0, 2]))]
+  r.board.firmware = 'rx13-20261225'
+  status, message = asyncio.run(r.outcome('DRIVER_HEAT_2'))
+  assert status == 'failed' and 'rx14' in message and len(sent) == 2   # 옛 보드에는 안 보낸다

@@ -1,5 +1,5 @@
 // Vehicle state page (tools tab): live GM readings decoded in the browser from the /ws/viz_can CAN batch.
-// Read-only display; nothing is sent to the car. Every formula mirrors an existing decoder or the DBC
+// Display plus comfort buttons (seat heat/vent, front/rear defrost via rx14 B1, 2026-12-25); nothing else is sent to the car. Every formula mirrors an existing decoder or the DBC
 // (gm_global_a_powertrain_volt.dbc, big-endian signals), and each was checked against route 00000118
 // bus-0 frames (parked seg0, driving seg5/15) on 2026-12-22:
 //   0x3E9 ECMVehicleSpeed: VehicleSpeed bits15-0 x0.01 mph (seg5 max 38.2 mph = 61 km/h, wheel speeds agree)
@@ -418,6 +418,24 @@ function bigCard(label, value, unit, sub = "") {
 }
 
 // status: "connecting" | "live" | "no-signal" | "closed"
+// 열선·통풍·앞뒤 열선 버튼. 누르면 콤마가 rx14 보드로 캡처 확정값을 보낸다(주차 시험 전).
+export const COMFORT_BUTTONS = [
+  ["운전석 열선", ["DRIVER_HEAT_1", "DRIVER_HEAT_2", "DRIVER_HEAT_3"]],
+  ["운전석 통풍", ["DRIVER_VENT_1", "DRIVER_VENT_2", "DRIVER_VENT_3"]],
+  ["조수석 열선", ["PASSENGER_HEAT_1", "PASSENGER_HEAT_2", "PASSENGER_HEAT_3"]],
+  ["조수석 통풍", ["PASSENGER_VENT_1", "PASSENGER_VENT_2", "PASSENGER_VENT_3"]],
+];
+function comfortButtons() {
+  const btn = (cmd, label) => `<button type="button" data-comfort="${cmd}">${label}</button>`;
+  const rows = COMFORT_BUTTONS.map(([name, cmds]) =>
+    `<div class="vs-comfort-row"><span>${name}</span>${cmds.map((c, i) => btn(c, `${i + 1}단`)).join("")}</div>`).join("");
+  return `<div class="vs-comfort">${rows}
+    <div class="vs-comfort-row"><span>시트 끄기</span>${btn("DRIVER_SEAT_OFF", "운전석")}${btn("PASSENGER_SEAT_OFF", "조수석")}</div>
+    <div class="vs-comfort-row"><span>앞유리 송풍</span>${btn("FRONT_DEFROST_ON", "켜기")}${btn("FRONT_DEFROST_OFF", "끄기")}</div>
+    <div class="vs-comfort-row"><span>뒤 열선</span>${btn("REAR_DEFROST_ON", "켜기")}${btn("REAR_DEFROST_OFF", "끄기")}</div>
+    <p class="vs-comfort-result" data-comfort-result></p></div>`;
+}
+
 export function buildVehicleStateHtml(store, nowMs, status = "live") {
   const get = (key) => store.get(key, nowMs);
   const show = (key, format) => {
@@ -604,7 +622,8 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
     kv(uiText("vehicle_state_seat_driver", "운전석 시트 열선·통풍"), seatText("seatDriverMode", "seatDriverLevel")) +
     kv(uiText("vehicle_state_seat_passenger", "조수석 시트 열선·통풍"), seatText("seatPassengerMode", "seatPassengerLevel")) +
     kv(uiText("vehicle_state_front_defrost", "앞유리 송풍 (B1)"), onOff("defrostOn")) +
-    kv(uiText("vehicle_state_rear_defrost", "뒤 열선 (B1)"), onOff("rearDefrostOn")));
+    kv(uiText("vehicle_state_rear_defrost", "뒤 열선 (B1)"), onOff("rearDefrostOn")) +
+    comfortButtons());
   const audioCard = card(uiText("vehicle_state_section_audio", "오디오 (B1)"),
     kv(uiText("vehicle_state_volume", "볼륨"), show("volumeDb", (v) => `${v.toFixed(1)} dB`)) +
     kv(uiText("vehicle_state_bass", "베이스"), show("audioBass", fmt.int)) +
@@ -641,12 +660,33 @@ export function createVehicleStateController({ root, WebSocketCtor, location, no
   let status = "connecting";
   let lastRender = 0;
 
+  let comfortMsg = "";
+  async function sendComfort(command) {
+    comfortMsg = "보내는 중…";
+    render(true);
+    try {
+      const res = await (fetchFn || globalThis.fetch)("/api/lowcan/board/comfort", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ command }),
+      });
+      const body = await res.json().catch(() => ({}));
+      comfortMsg = body.message || (res.ok ? "보냈습니다" : "보내지 못했습니다");
+    } catch (_) { comfortMsg = "콤마에 붙지 못해 보내지 못했습니다"; }
+    render(true);
+  }
+  if (root?.addEventListener) root.addEventListener("click", (ev) => {
+    const cmd = ev.target?.closest?.("[data-comfort]")?.dataset?.comfort;
+    if (cmd) sendComfort(cmd);
+  });
   function render(force = false) {
     const t = clock();
     if (!force && t - lastRender < 250) return;
     lastRender = t;
     const effective = status === "live" && !store.anyFresh(t) ? "no-signal" : status;
-    if (root) root.innerHTML = buildVehicleStateHtml(store, t, effective);
+    if (root) {
+      root.innerHTML = buildVehicleStateHtml(store, t, effective);
+      const el = root.querySelector?.("[data-comfort-result]");
+      if (el) el.textContent = comfortMsg;
+    }
   }
   function open() {
     if (!running) return;

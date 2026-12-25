@@ -27,7 +27,7 @@ REAR, REAR_ID = '/dev/shm/b1-rear.json', 0x3A8000   # 후방 주차 센서. 외�
 HANDLE, HANDLE_ID = '/dev/shm/b1-handle.json', 0x66E000   # 바깥 손잡이 버튼. 폰 근접 잠금(system_phone_auto_unlock)이 읽는다
 LOCK_STATUS = '/data/wayon_cloud/door_lock_status.json'   # wayon_impact가 고속 CAN 0x130에서 읽어 둔 잠금 상태
 PREFIX = 'wayon-vehicle-command-v1.'
-STREAM, SNAPSHOT, CAR = 0x01, 0x02, 0x30
+STREAM, SNAPSHOT, CAR, OP_COMFORT = 0x01, 0x02, 0x30, 0x35   # OP_COMFORT는 우리 rx14 확장(열선·통풍·앞뒤 열선)
 TRIAL_S, TRIAL_LIT = 45, 3   # 깜빡이 연동 시험: 동글이 붙는 시간까지 기다리고, 네 번 가운데 세 번은 계기판에도 보내야 된 것으로 친다
 TRIAL_SIDES = {'left': 1, 'right': 2, 'hazard': 3}
 KST = timezone(timedelta(hours=9))
@@ -42,10 +42,23 @@ MOVES = {   # 차체 모듈에 보내는 값, 붙잡는 시간, 끝난 뒤 할 �
   'WINDOW_OPEN': ('AE3B0F01010101', 6.5, '창문을 열었습니다'), 'WINDOW_CLOSE': ('AE3B0F02020202', 6.5, '창문을 닫았습니다'),
   'SUNROOF_OPEN': ('AE4C8888000000', 11, '썬루프를 열었습니다'), 'SUNROOF_CLOSE': ('AE4C4444000000', 11, '썬루프를 닫았습니다'),
   'SUNROOF_TILT': ('AE4C2222000000', 11, '썬루프를 틸트했습니다'), 'PANIC': ('AE10FFFFFFFFFF', 0.6, '경적을 울렸습니다')}   # 경적은 12/12 출력 시험 15번
+# 열선·통풍·앞뒤 열선: 2026-12-25 트레일블레이저 캡처 확정값을 rx14 보드가 보낸다.
+# 이름: (보드 명령 코드, arg0, arg1, 보드 답 이름, 끝난 뒤 할 말). 문·시동과 달리 차가 반응하는지는
+# 주차 시험으로 확인 전이라, 결과 글은 보드가 내보냈다는 뜻으로만 읽는다.
+COMFORT = {}
+for _seat, _side, _name in ((0, 'DRIVER', '운전석'), (1, 'PASSENGER', '조수석')):
+  COMFORT[f'{_side}_SEAT_OFF'] = (2, _seat, 0, 'SEAT_LEVEL', f'{_name} 열선·통풍을 껐습니다')
+  for _level in (1, 2, 3):
+    COMFORT[f'{_side}_HEAT_{_level}'] = (2, _seat, _level, 'SEAT_LEVEL', f'{_name} 열선 {_level}단으로 보냈습니다')
+    COMFORT[f'{_side}_VENT_{_level}'] = (2, _seat, _level + 3, 'SEAT_LEVEL', f'{_name} 통풍 {_level}단으로 보냈습니다')
+COMFORT.update({'FRONT_DEFROST_ON': (8, 1, 0, 'FRONT_DEFROST', '앞유리 송풍을 켰습니다'),
+                'FRONT_DEFROST_OFF': (8, 0, 0, 'FRONT_DEFROST', '앞유리 송풍을 껐습니다'),
+                'REAR_DEFROST_ON': (9, 1, 0, 'REAR_DEFROST', '뒤 열선을 켰습니다'),
+                'REAR_DEFROST_OFF': (9, 0, 0, 'REAR_DEFROST', '뒤 열선을 껐습니다')})
 # 차종별 허용 명령. 주차 시험으로 확인한 차·명령만 넣는다. 없는 차종은 빈 목록(명령 0건)이고 읽기는 된다.
-# 트레일블레이저는 아직 시험 전이라 일부러 비워 둔다. 하나씩 확인한 뒤 여기에 더한다.
+# 트레일블레이저는 캡처 확정된 열선·통풍·앞뒤 열선만 연다(차 주인 지시 2026-12-25). 문·시동·트렁크는 계속 닫혀 있다.
 ALLOWED_BY_CAR = {'CHEVROLET_TRAVERSE': frozenset((*CAR_COMMANDS, *MOVES, 'LOCK_FOLDING_ON', 'LOCK_FOLDING_OFF')),
-                  'CHEVROLET_TRAILBLAZER': frozenset(), 'CHEVROLET_TRAILBLAZER_CC': frozenset()}
+                  'CHEVROLET_TRAILBLAZER': frozenset(COMFORT), 'CHEVROLET_TRAILBLAZER_CC': frozenset(COMFORT)}
 
 
 def allowed_commands(car_name):
@@ -665,7 +678,7 @@ class Remote:
       if 'SEAT' not in text:   # 계기판 표시는 못 내보낼 때만 말한다
         self.trial_over('failed')
       return
-    if op == CAR:
+    if op in (CAR, OP_COMFORT):
       self.replies.put_nowait((code, text))
 
   def lost(self):
@@ -798,6 +811,8 @@ class Remote:
     if command in FOLDING:
       self.mirrors.save(auto=FOLDING[command][0])
       return FOLDING[command][1]
+    if command in COMFORT:
+      return await self.drive_comfort(command)
     if command in CAR_COMMANDS:
       if command == 'VEHICLE_START':
         await self.start_check()
@@ -872,6 +887,37 @@ class Remote:
     async with self.board_lock:
       await self.wait_board()
       return await self.request(command)
+
+  async def drive_comfort(self, command):
+    """열선·통풍·앞뒤 열선 하나. rx14 보드만 이 명령을 안다."""
+    if self.board_lock.locked() and not self.waking and not self.turning:
+      raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
+    async with self.board_lock:
+      await self.wait_board()
+      m = re.match(r'rx(\d+)', getattr(self.board, 'firmware', None) or '')
+      if not m or int(m[1]) < 14:
+        raise NotSent('보드 펌웨어가 rx14가 아니라 보내지 않았습니다. rx14를 올려 주세요')
+      code, arg0, arg1, tag, done = COMFORT[command]
+      while not self.replies.empty():
+        self.replies.get_nowait()
+      try:
+        await self.board.send(CAR, b'\x80')
+      except Exception:
+        raise NotSent('보드와 연결이 끊겨 보내지 않았습니다') from None
+      while 'ARMED' not in await self.text(5, sent=False):
+        pass
+      try:
+        await self.board.send(OP_COMFORT, bytes([code, arg0, arg1]))
+      except Exception:
+        raise Unknown('보드와 연결이 끊겨 결과를 모릅니다. 차 상태를 확인하세요') from None
+      end = time.monotonic() + 15
+      while f'] {tag} ' not in (text := await self.text(max(.01, end - time.monotonic()), sent=True)):
+        pass
+      if f'] {tag} OK ' in text:
+        return done
+      if 'REFUSED' in text:
+        raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
+      raise Unknown('차가 받았다는 신호가 없습니다. 차 상태를 확인하세요')
 
   async def request(self, command):
     code, tag, done = CAR_COMMANDS[command]
@@ -1210,6 +1256,18 @@ class Remote:
           answer = 'ok'
         elif m['ask'] == 'update':   # 저장소에 든 보드 펌웨어로만 올린다. 파일을 받지 않는다
           answer = self.updater.ask(self.onroad is False, self.busy) if self.updater else 'offline'
+        elif m['ask'] == 'comfort':   # 당근웹 차량 상태·앱 공조 버튼. 열선·통풍·앞뒤 열선만
+          command = m.get('command')
+          if command not in COMFORT:
+            answer = {'status': 'failed', 'message': '모르는 명령이라 보내지 않았습니다'}
+          elif not self.allowed(command):
+            answer = {'status': 'failed', 'message': self.blocked_why()}
+          else:
+            status, message = await self.begin(self.outcome(command))
+            answer = {'status': status, 'message': message}
+          writer.write((json.dumps(answer, ensure_ascii=False) + '\n').encode())
+          await writer.drain()
+          return
         else:
           answer = await self.cluster(m.get('side')) if m['ask'] == 'signal' else 'invalid'
         writer.write((json.dumps({'answer': answer}) + '\n').encode())

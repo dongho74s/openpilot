@@ -21,7 +21,7 @@ from aiohttp import web
 from openpilot.selfdrive.carrot import b1_alerts as b1
 from openpilot.selfdrive.carrot import obd_control as oc
 from openpilot.selfdrive.carrot.b1_can import Board
-from openpilot.selfdrive.carrot.b1_remote import SOCKET
+from openpilot.selfdrive.carrot.b1_remote import COMFORT, SOCKET
 from openpilot.selfdrive.carrot.bluetooth.model import atomic_json, read_json
 
 from . import bluetooth
@@ -155,17 +155,23 @@ def forget():
 
 async def ask(message, wait=6):
   """b1_alerts에 부탁하고 한 단어 답을 받는다."""
+  answer = await ask_full(message, wait)
+  return answer.get("answer", "offline") if isinstance(answer, dict) else "offline"
+
+
+async def ask_full(message, wait=6):
+  """b1_alerts에 부탁하고 답 전체를 받는다. 못 붙으면 offline."""
   try:
     async with asyncio.timeout(wait):
       reader, writer = await asyncio.open_unix_connection(SOCKET)
       try:
         writer.write((json.dumps(message) + "\n").encode())
         await writer.drain()
-        return json.loads(await reader.readline())["answer"]
+        return json.loads(await reader.readline())
       finally:
         writer.close()
   except (OSError, TimeoutError, ValueError, KeyError, TypeError):
-    return "offline"
+    return {"status": "failed", "message": "보드에 붙지 못해 보내지 않았습니다"}
 
 
 async def lamps(ident):
@@ -223,6 +229,16 @@ async def mutate(request):
     ctx = context(app["params"])
     if not ctx["supported"]:
       raise Rejected("unsupported")
+    if operation == "comfort":   # 열선·통풍·앞뒤 열선 버튼(웹 차량 상태·앱 공조). 문·시동은 여기로 받지 않는다
+      if saved_key() is None:
+        raise Rejected("changed")
+      command = body.get("command")
+      if command not in COMFORT:
+        raise Rejected("invalid")
+      answer = await ask_full({"ask": "comfort", "command": command}, 30)
+      if answer.get("status") != "done":
+        return response({"ok": False, "error": "comfort_failed", "message": answer.get("message", "")}, 409)
+      return response({"ok": True, "message": answer.get("message", "")})
     if operation in ("find", "signal", "update"):
       if saved_key() is None:
         raise Rejected("changed")
@@ -276,4 +292,4 @@ def register(app):
   app[FOUND] = {}
   app[TESTING] = asyncio.Lock()
   app.router.add_get("/api/lowcan/board", status)
-  app.router.add_post("/api/lowcan/board/{operation:scan|register|forget|find|signal|update}", mutate)
+  app.router.add_post("/api/lowcan/board/{operation:scan|register|forget|find|signal|update|comfort}", mutate)

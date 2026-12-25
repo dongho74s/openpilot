@@ -76,3 +76,10 @@
 }
 .vs-kv + .vs-kv { border-top: 1px solid #26262a; }
 .vs-kv b { color: #f2f2f4; font-size: 13px; text-align: right; }
+.vs-comfort { display: grid; gap: 6px; margin-top: 8px; }
+.vs-comfort-row { display: flex; align-items: center; gap: 6px; }
+.vs-comfort-row span { flex: 0 0 84px; font-size: 12px; font-weight: 700; color: #a7a7ad; }
+.vs-comfort-row button { flex: 1; min-height: 34px; border-radius: 10px; border: 1px solid #2a333f; background: #12161c; color: #e8edf2; font-weight: 800; cursor: pointer; }
+.vs-comfort-row button:active { background: #1d232c; }
+.vs-comfort-result { margin: 2px 0 0; font-size: 12px; font-weight: 700; color: #7cc4ff; }
+.vs-comfort-result:empty { display: none; }
