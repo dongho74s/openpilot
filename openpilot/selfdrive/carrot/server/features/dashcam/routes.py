@@ -13,6 +13,7 @@ from openpilot.selfdrive.carrot.web_upload import check_web_upload_health, creat
 from ...config import DASHCAM_ROOT
 from . import upload, upload_jobs
 from .catalog import (
+  QLOG_SOURCE_NAMES,
   build_routes,
   compute_segment_times,
   invalidate_segment_time_cache,
@@ -27,6 +28,7 @@ from .ffmpeg import browser_video, ensure_preview, ensure_thumbnail
 from .report import build_route_report
 from .read_state import read_dashcam_read_state, write_dashcam_recent_segment
 from .summary_sources import build_route_summary_source
+from .timeline import build_route_timeline, prune_sometimes
 from .paths import (
   file_size_label,
   relative_time,
@@ -92,6 +94,10 @@ async def request_upload_segments(request: web.Request) -> tuple[list[str], bool
   include_all_files = body.get("includeAllFiles", False)
   if not isinstance(include_all_files, bool):
     raise web.HTTPBadRequest(text="includeAllFiles must be a boolean")
+  # A whole drive is not refused for one minute that is still recording, was deleted or holds no log: those are left out.
+  skip_unready = body.get("skipUnready", False)
+  if not isinstance(skip_unready, bool):
+    raise web.HTTPBadRequest(text="skipUnready must be a boolean")
   segments = body.get("segments")
   if not isinstance(segments, list):
     one = body.get("segment")
@@ -102,9 +108,9 @@ async def request_upload_segments(request: web.Request) -> tuple[list[str], bool
   incomplete = await asyncio.to_thread(
     lambda: [segment for segment in segments if not segment_is_complete(segment)]
   )
-  if incomplete:
+  if incomplete and (not skip_unready or len(incomplete) == len(segments)):
     raise web.HTTPConflict(text=f"segment is still recording or incomplete: {incomplete[0]}")
-  return segments, include_all_files
+  return [segment for segment in segments if segment not in incomplete], include_all_files
 
 
 async def request_upload_reason(request: web.Request, segments: list[str]) -> dict[str, str]:
@@ -170,7 +176,8 @@ def visible_dashcam_routes() -> list[dict]:
   routes = cached_dashcam_routes()
   hidden: set[str] = set()
   for segment in _newest_first_segments(routes):
-    if segment_is_complete(segment):
+    # One whose rlog is gone still has its video and its qlog.
+    if segment_is_complete(segment) or segment_is_complete(segment, QLOG_SOURCE_NAMES):
       break
     hidden.add(segment)
 
@@ -376,6 +383,26 @@ async def api_dashcam_summary_source(request: web.Request) -> web.Response:
     return web.json_response({"ok": False, "error": e.text or e.reason}, status=e.status)
   except Exception:
     return web.json_response({"ok": False, "error": "summary source unavailable"}, status=500)
+
+
+async def api_dashcam_timeline(request: web.Request) -> web.Response:
+  """Alerts, engagements, hard braking and bookmarks of a whole drive; the logs not read yet are read meanwhile."""
+  try:
+    route = request.match_info.get("route", "")
+
+    def build_payload():
+      entry = find_dashcam_route(visible_dashcam_routes(), route)
+      if entry is None:
+        return None
+      prune_sometimes(lambda: [segment for item in cached_dashcam_routes() for segment in item.get("segmentFolders") or []])
+      return build_route_timeline(route, list(entry.get("segmentFolders") or []))
+
+    payload = await asyncio.to_thread(build_payload)
+    if payload is None:
+      return web.json_response({"ok": False, "error": "route not found"}, status=404)
+    return web.json_response(payload, headers={"Cache-Control": "no-store"})
+  except Exception as e:
+    return web.json_response({"ok": False, "error": str(e)}, status=500)
 
 
 async def api_dashcam_recent_segments(request: web.Request) -> web.Response:
@@ -607,6 +634,7 @@ def register(app: web.Application) -> None:
   app.router.add_get("/api/dashcam/segments/{route}", api_dashcam_segments)
   app.router.add_get("/api/dashcam/report/{route}", api_dashcam_report)
   app.router.add_get("/api/dashcam/summary-source/{route}", api_dashcam_summary_source)
+  app.router.add_get("/api/dashcam/timeline/{route}", api_dashcam_timeline)
   app.router.add_get("/api/dashcam/recent", api_dashcam_recent_segments)
   app.router.add_get("/api/dashcam/thumbnail/{segment}", api_dashcam_thumbnail)
   app.router.add_get("/api/dashcam/preview/{segment}", api_dashcam_preview)

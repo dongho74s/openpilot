@@ -37,7 +37,7 @@ from openpilot.system.manager.parked import web_allowed as _web_allowed
 from ...config import CARROT_STATE_DIR, DASHCAM_ROOT
 from ...services.params import HAS_PARAMS, Params
 from . import share_bundle as sb
-from .paths import cache_path, route_name, safe_segment, segment_index
+from .paths import cache_path, route_name, safe_segment, segment_index, take_from_cache
 
 SHARE_SERVER_URL = "https://hyuklee-server.tail815b6e.ts.net/clip"
 SHARES_PATH = os.path.join(CARROT_STATE_DIR, "clip_shares.json")
@@ -442,14 +442,17 @@ def player_timeline(segment: str, root: str, eofs: list[int]) -> tuple[list[floa
   opened), one that does not read, or one that does not hold the log's frames one for one (a copy cut at the
   front). The share would otherwise start on another scene than the one on screen.
   """
-  def paths() -> Iterable[str]:   # the player's order: catalog.source_video, then ffmpeg.browser_video's copy
-    yield os.path.join(root, segment, "qcamera.mp4")
-    yield cache_path("video", segment, ".mp4")
-
+  # The player's order: catalog.source_video, then ffmpeg.browser_video's copy. Only the copy is marked as used: the
+  # recording itself is never touched.
+  path = None
   try:
-    path = next((p for p in paths() if os.path.isfile(p) and os.path.getsize(p) > 0), None)
+    recording = os.path.join(root, segment, "qcamera.mp4")
+    if os.path.isfile(recording) and os.path.getsize(recording) > 0:
+      path = recording
+    elif take_from_cache(copy := cache_path("video", segment, ".mp4")):
+      path = copy
   except OSError:
-    path = None
+    pass
   timeline = mp4_timeline(path) if path else None
   times, length = timeline or (None, None)
   if times is None or len(times) != len(eofs) or not 0 <= times[0] < 30 or (length or 0) > MAX_PLAYER_S:
