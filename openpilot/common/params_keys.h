@@ -463,6 +463,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AutoStopOff", {PERSISTENT, INT, "0"}},
     {"MaxTimeOffroadMin", {PERSISTENT, INT, "60"}},
     {"LowVoltageShutdown", {PERSISTENT, FLOAT, "11.8"}},
+    {"JetsonSleep", {PERSISTENT, INT, "0"}},  // 분, 0 = 안 재움 (common/jetson_nap.py)
     {"TeslaWakeOnCAN", {PERSISTENT, BOOL, "1"}},
 
     {"DisableDM", {PERSISTENT, INT, "0"}},  // retired; read only for one-time streaming migration
