@@ -218,10 +218,15 @@ class NaviDebugInfo:
 
 @dataclass(frozen=True, slots=True)
 class HudTrafficSignal:
-    """One timed lamp from the selected navigation source, using the comma's monotonic clock."""
+    """One timed lamp from the selected navigation source, using the comma's monotonic clock.
+
+    lamp/seconds name the countdown lamp; lamps_on carries every lamp the
+    source reports lit at once (red and the left-turn arrow together, as at
+    a Korean signal), so the housing can light them all."""
     lamp: str
     seconds: int
     received_at: float
+    lamps_on: tuple[str, ...] = ()
 
     def remaining(self, now: float) -> int:
         age = now - self.received_at

@@ -84,14 +84,19 @@ TRI_HALF_W, TRI_TOP, TRI_BOTTOM = 76.0, -72.0, 60.0   # the warning triangle aro
 CAPTION_CY = 96.0 + 140.0 + 10.0 + 54.0 + 21.0         # under the distance, on the speed bar's row
 CAPTION_SIZE = 22.0
 
-# A traffic head and timer above the speed. The middle lens is reserved for directional lamps.
-SIGNAL_CY, SIGNAL_W, SIGNAL_H = 47.0, 244.0, 66.0
+# A traffic head and timer above the speed: red, yellow, the left-turn arrow
+# and green, the Korean signal arrangement. The arrow lens is always drawn
+# (dim when off) so the left turn has its own place in the housing; right and
+# U-turn share that lens. No source reports yellow, so it stays dim.
+SIGNAL_CY, SIGNAL_W, SIGNAL_H = 47.0, 291.0, 66.0
 SIGNAL_X = LEFT_CX - SIGNAL_W * 0.5
 SIGNAL_R, SIGNAL_STEP = 18.5, 47.0
 SIGNAL_RED: Color = (255, 65, 73, 255)
+SIGNAL_YELLOW: Color = (250, 204, 21, 255)
 SIGNAL_GREEN: Color = (51, 227, 131, 255)
 SIGNAL_UNLIT: Color = (44, 49, 59, 255)
-SIGNAL_SLOT = {"red": 0, "left": 1, "right": 1, "uturn": 1, "green": 2}
+SIGNAL_SLOT = {"red": 0, "left": 2, "right": 2, "uturn": 2, "green": 3}
+SIGNAL_ARROW_SLOT = 2
 
 CLOCK_CY = 26.0 + 21.0
 

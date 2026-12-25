@@ -621,26 +621,31 @@ class Layout3DrawMixin:
 
     x, cy, h = L3.SIGNAL_X, _oy(L3.SIGNAL_CY), L3.SIGNAL_H
     self._l2_pill(x, cy - h * 0.5, L3.SIGNAL_W, h, fill=L3.CARD_FILL, line=L3.CARD_LINE, line_width=1.5)
-    color = L3.SIGNAL_RED if slot == 0 else L3.SIGNAL_GREEN
-    for i in range(3):
+    # Every lamp the source reports lit lights at once: red and the
+    # left-turn arrow together, as at the real signal.
+    lit = {L3.SIGNAL_SLOT[lamp] for lamp in (signal.lamps_on or (signal.lamp,)) if lamp in L3.SIGNAL_SLOT}
+    arrow_kind = signal.lamp if signal.lamp in ("left", "right", "uturn") else "left"
+    for i in range(4):
       cx = x + h * 0.5 + i * L3.SIGNAL_STEP
-      if i != slot:
-        rl.draw_circle_v(rl.Vector2(cx, cy), L3.SIGNAL_R, rl.Color(*L3.SIGNAL_UNLIT))
-        continue
-      self._l2_ellipse_gradient(cx, cy, 32.0, 32.0, L3.with_alpha(color, 0.55), L3.with_alpha(color, 0.0), 24)
-      if slot == 1:
+      color = (L3.SIGNAL_RED, L3.SIGNAL_YELLOW, L3.SIGNAL_GREEN, L3.SIGNAL_GREEN)[i]
+      if i in lit:
+        self._l2_ellipse_gradient(cx, cy, 32.0, 32.0, L3.with_alpha(color, 0.55), L3.with_alpha(color, 0.0), 24)
+      if i == L3.SIGNAL_ARROW_SLOT:
+        # The arrow lens is always drawn, dim when off, green only when lit.
         # The turn pictograms have asymmetric bounds inside their 100 px view box.
-        offset = 5.0 if signal.lamp == "left" else -5.0 if signal.lamp == "right" else 2.0
-        self._l2_turn_arrow(signal.lamp, cx + offset, cy - 1.5, 0.43, color)
+        offset = 5.0 if arrow_kind == "left" else -5.0 if arrow_kind == "right" else 2.0
+        self._l2_turn_arrow(arrow_kind, cx + offset, cy - 1.5, 0.43,
+                            L3.SIGNAL_GREEN if i in lit else L3.SIGNAL_UNLIT)
       else:
-        rl.draw_circle_v(rl.Vector2(cx, cy), L3.SIGNAL_R, rl.Color(*color))
+        rl.draw_circle_v(rl.Vector2(cx, cy), L3.SIGNAL_R,
+                         rl.Color(*(color if i in lit else L3.SIGNAL_UNLIT)))
 
-    self._l2_rect(x + 158.0, cy - 16.0, 1.5, 32.0, L3.STATUS_DIVIDER)
+    self._l2_rect(x + 205.0, cy - 16.0, 1.5, 32.0, L3.STATUS_DIVIDER)
     # Keep the timer centred as a group. Reserve space for a third digit without resizing the housing.
     value = str(seconds)
     size = 39.0 if seconds < 100 else 30.0
     width = self._l3_measure(value, size, "semibold_num")[0]
-    tx = x + 198.0 - (width + 14.0) * 0.5
+    tx = x + 245.0 - (width + 14.0) * 0.5
     baseline = cy + size * 0.35
     self._l3_text_baseline(value, tx, baseline, size, L3.WHITE, "semibold_num")
     self._l3_text_baseline("s", tx + width + 3.0, baseline, 21.0, L3.TEXT_MUTED, "medium")

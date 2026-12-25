@@ -1289,3 +1289,12 @@ def test_the_driving_layout_is_drawn_once_under_a_settled_welcome(monkeypatch):
   r2._draw_layout3(base_state())
   assert r2.__dict__.get("_l3_warm"), "a layout already drawn needs no early drawing"
 
+
+
+def test_signal_housing_has_a_left_turn_lens():
+  # red, yellow, left-turn arrow, green: the arrow has its own lens and
+  # right/U-turn share it instead of replacing the yellow lens.
+  assert L3.SIGNAL_SLOT == {"red": 0, "left": 2, "right": 2, "uturn": 2, "green": 3}
+  assert L3.SIGNAL_ARROW_SLOT == 2
+  # four lenses plus the timer fit the housing
+  assert L3.SIGNAL_H * 0.5 + 3 * L3.SIGNAL_STEP + L3.SIGNAL_R < 205.0 < L3.SIGNAL_W

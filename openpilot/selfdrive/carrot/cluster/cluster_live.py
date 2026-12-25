@@ -86,12 +86,13 @@ def _network_signal(navi: Any) -> HudTrafficSignal | None:
     stamp = safe_optional_float(meta, "receivedMonoTimeNanos")
     if not stamp or not math.isfinite(stamp) or stamp <= 0.0:
         return None
-    for lamp in SIGNAL_LAMPS:
-        if safe_get(item, lamp + "Valid", False) and safe_get(item, lamp + "On", False):
-            seconds = safe_get(item, lamp + "RemainSec", 0)
-            if seconds == 0 and safe_get(item, "uiCounterValid", False):
-                seconds = safe_get(item, "uiCounterRemainSec", 0)
-            return HudTrafficSignal(lamp, seconds, stamp * 1e-9) if type(seconds) is int else None
+    lamps_on = tuple(lamp for lamp in SIGNAL_LAMPS
+                     if safe_get(item, lamp + "Valid", False) and safe_get(item, lamp + "On", False))
+    for lamp in lamps_on:
+        seconds = safe_get(item, lamp + "RemainSec", 0)
+        if seconds == 0 and safe_get(item, "uiCounterValid", False):
+            seconds = safe_get(item, "uiCounterRemainSec", 0)
+        return HudTrafficSignal(lamp, seconds, stamp * 1e-9, lamps_on) if type(seconds) is int else None
     return None
 
 
@@ -106,7 +107,7 @@ def _shared_signal(params: Any, phone: bool) -> HudTrafficSignal | None:
             return None
         lamp, seconds, ts = data.get("lamp"), data.get("remain"), data.get("ts")
         if lamp in SIGNAL_LAMPS and type(seconds) is int and type(ts) in (int, float) and math.isfinite(ts):
-            return HudTrafficSignal(lamp, seconds, ts)
+            return HudTrafficSignal(lamp, seconds, ts, (lamp,))
     except Exception:  # An unavailable Params key or malformed record must not interrupt the live HUD.
         pass
     return None
@@ -777,7 +778,7 @@ class OpenpilotLiveSource:
                 signal = None
             prev = self._nav_signal
             # Duplicate heartbeat packets cannot rewind the countdown or revive a frozen phase.
-            if signal is None or prev is None or (prev.lamp, prev.seconds) != (signal.lamp, signal.seconds):
+            if signal is None or prev is None or (prev.lamp, prev.seconds, prev.lamps_on) != (signal.lamp, signal.seconds, signal.lamps_on):
                 self._nav_signal = signal
         signal = self._nav_signal
         return signal if signal and signal.remaining(now) else None

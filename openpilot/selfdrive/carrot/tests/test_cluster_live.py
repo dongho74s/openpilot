@@ -569,3 +569,21 @@ def test_live_hud_state_fills_tpms_range_and_fuel_from_b1_and_vehicle_care():
   decorated = source._with_live_hud_state(standby_state())
   assert decorated.tpms.rl == 35.4 and decorated.range_km == 224.0
   assert decorated.fuel_gauge == 0.5
+
+
+def test_network_signal_keeps_every_lit_lamp():
+  # Red and the left-turn arrow lit together (a Korean signal phase) must
+  # both reach the housing; the countdown keeps the priority lamp.
+  item = SimpleNamespace(
+    meta=SimpleNamespace(present=True, receivedMonoTimeNanos=5_000_000_000),
+    visible=True, uiCounterValid=False, uiCounterRemainSec=0,
+    redValid=True, redOn=True, redRemainSec=50,
+    leftValid=True, leftOn=True, leftRemainSec=50,
+    greenValid=True, greenOn=False, greenRemainSec=0,
+    rightValid=False, rightOn=False, rightRemainSec=0,
+    uturnValid=False, uturnOn=False, uturnRemainSec=0,
+  )
+  signal = cluster_live._network_signal(SimpleNamespace(schemaVersion=1, trafficSignal=item))
+  assert signal is not None
+  assert signal.lamps_on == ("red", "left")
+  assert (signal.lamp, signal.seconds) == ("red", 50)
