@@ -22,11 +22,13 @@ try:
   from cluster_models import (ClusterUiState, DetectedVehicle, HudAutoHold, HudRouteGuidance, HudVehicleInfo, ModelPathPoint,
                               TripReportState)
   import cluster_config as _cfg
+  from cluster_vehicle_class import vehicle_class_kind
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster.cluster_models import (
     ClusterUiState, DetectedVehicle, HudAutoHold, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, TripReportState,
   )
   from openpilot.selfdrive.carrot.cluster import cluster_config as _cfg
+  from openpilot.selfdrive.carrot.cluster.cluster_vehicle_class import vehicle_class_kind
 
 Color = tuple[int, int, int, int]
 
@@ -626,14 +628,18 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
         best, lead_index = score, index
 
   objects = tuple(getattr(state, "camera_objects", ()) or ())
+  shadow = tuple(getattr(state, "vehicle_class_detections", ()) or ())
   matched: set[int] = set()
 
   def kind_at(forward_m: float, lateral_m: float) -> str | None:
+    # The GM front camera's own class first (Traverse); where it never reaches
+    # the comma (Trailblazer), the vehicle-kind shadow's box at this bearing.
+    # Shadow boxes only relabel a drawn vehicle, never add one.
     hit = camera_kind_at(objects, forward_m, lateral_m)
-    if hit is None:
-      return None
-    matched.add(hit[0])
-    return hit[1]
+    if hit is not None:
+      matched.add(hit[0])
+      return hit[1]
+    return vehicle_class_kind(shadow, forward_m, lateral_m)
 
   out = []
   for index, (point, speed_mps) in enumerate(tracks):

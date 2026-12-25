@@ -30,6 +30,7 @@ from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_spee
 from cluster_navi_source import NaviIpcMediaSource
 from cluster_obd_turn import ObdTurnReader, with_obd_turn
 from cluster_rear_park import RearParkReader
+from cluster_vehicle_class import VehicleClassReader
 from cluster_phone_media import PhoneMediaReader, PHONE_MEDIA_DEFAULT_PATHS
 from cluster_route_replay import RouteLogParser, finite_float, frame_to_state, safe_get, safe_optional_float
 from cluster_utils import clamp
@@ -452,8 +453,8 @@ class OpenpilotLiveSource:
             state = frame_to_state(frame)
             self._profile_add("source.live.frame_to_state", profile_stage)
 
-            self.last_state = self._with_reversing(self._with_obd_turn(
-                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))))
+            self.last_state = self._with_reversing(self._with_obd_turn(self._with_vehicle_class(
+                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state))))))
             self.frames += 1
             return self.last_state
 
@@ -465,6 +466,17 @@ class OpenpilotLiveSource:
 
         self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
         return self.last_state
+
+    def _with_vehicle_class(self, state: ClusterUiState) -> ClusterUiState:
+        """Vehicle-kind shadow boxes for sprite choice on every monitor mode. Absent or
+        stale (the default: shadow off, no model installed) leaves the state untouched."""
+        reader = self.__dict__.get("_vehicle_class_reader")
+        if reader is None:
+            reader = self.__dict__["_vehicle_class_reader"] = VehicleClassReader()
+        dets = reader.read()
+        if dets == state.vehicle_class_detections:
+            return state
+        return replace(state, vehicle_class_detections=dets)
 
     def _with_obd_turn(self, state: ClusterUiState) -> ClusterUiState:
         """The turn lamps the OBD dongle flashes (obd_control's turn-signal hold) shown as a turn signal on."""

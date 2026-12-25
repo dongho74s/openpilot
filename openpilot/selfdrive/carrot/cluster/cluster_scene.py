@@ -58,6 +58,7 @@ from cluster_models import (
     radar_position_is_zero,
 )
 from cluster_utils import clamp, darken, lighten, smoothstep
+from cluster_vehicle_class import vehicle_class_kind
 
 
 Color = tuple[int, int, int, int]
@@ -2603,6 +2604,24 @@ def detected_vehicles_with_camera_kinds(
     return tuple(sorted(merged, key=lambda vehicle: vehicle.longitudinal_m))
 
 
+def detected_vehicles_with_shadow_kinds(
+    vehicles: tuple[DetectedVehicle, ...],
+    shadow_detections: tuple,
+) -> tuple[DetectedVehicle, ...]:
+    """Relabel drawn vehicles still drawn as cars with the vehicle-kind shadow's class at
+    their bearing (modes 0/4; layout 2 does the same in car_candidates). A GM camera
+    class already applied wins, and shadow boxes never add a vehicle of their own."""
+    if not shadow_detections:
+        return vehicles
+    out = []
+    for vehicle in vehicles:
+        kind = vehicle.kind
+        if kind == "car":
+            kind = vehicle_class_kind(shadow_detections, vehicle.longitudinal_m, vehicle.lateral_m) or kind
+        out.append(vehicle if kind == vehicle.kind else replace(vehicle, kind=kind))
+    return tuple(out)
+
+
 def detected_vehicle_display_priority(vehicle: DetectedVehicle) -> tuple[int, float, float]:
     if vehicle.source == "radarState":
         source_priority = 0
@@ -4112,6 +4131,7 @@ SCENE_STATE_FIELDS = (
     "detected_vehicles",
     "radar_points",
     "camera_objects",
+    "vehicle_class_detections",
     "navi_live",
     "navi_debug",
     "radar_display_mode",
@@ -4357,6 +4377,8 @@ def build_cluster_scene(
             merged_detected_vehicles = detected_vehicles_for_display(merged_detected_vehicles, state)
         render_detected_vehicles = merged_detected_vehicles
         render_detected_vehicles = detected_vehicles_with_camera_kinds(render_detected_vehicles, state.camera_objects)
+        render_detected_vehicles = detected_vehicles_with_shadow_kinds(
+            render_detected_vehicles, state.vehicle_class_detections)
         merged_radar_labels = frozenset(
             label
             for label in (merged_radar_point_label(vehicle) for vehicle in render_detected_vehicles)

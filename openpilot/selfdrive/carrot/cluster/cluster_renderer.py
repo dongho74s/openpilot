@@ -4672,7 +4672,7 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
     def _kind_vehicle_sprites(self):
         """{kind: (body texture, width_m, height_m, ground offset_m)}; None when they cannot be loaded.
         A kind that fails to load is drawn as a car; only a total failure disables the sprites."""
-        sprites = self.__dict__.get("_kind_vehicle_sprites")
+        sprites = self.__dict__.get("_kind_vehicle_sprite_cache")
         if sprites is not None or self.__dict__.get("_kind_vehicle_sprites_failed"):
             return sprites
         loaded = {}
@@ -4693,17 +4693,17 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
                     pass
             self.__dict__["_kind_vehicle_sprites_failed"] = True
             return None
-        self.__dict__["_kind_vehicle_sprites"] = loaded
+        self.__dict__["_kind_vehicle_sprite_cache"] = loaded
         return loaded
 
     def _close_kind_vehicle_sprites(self) -> None:
-        sprites = self.__dict__.get("_kind_vehicle_sprites")
+        sprites = self.__dict__.get("_kind_vehicle_sprite_cache")
         for texture, *_ in (sprites.values() if sprites else ()):
             try:
                 rl.unload_texture(texture)
             except Exception:
                 pass
-        self.__dict__["_kind_vehicle_sprites"] = None
+        self.__dict__["_kind_vehicle_sprite_cache"] = None
         self.__dict__["_kind_vehicle_sprites_failed"] = False
 
     def _draw_left_turn_arrow(self, arrow_x: float, center_y: float, color: tuple[int, int, int], lit: bool) -> None:

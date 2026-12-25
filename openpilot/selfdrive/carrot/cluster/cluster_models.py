@@ -351,6 +351,17 @@ class CameraObject:
 
 
 @dataclass(frozen=True, slots=True)
+class VehicleClassDetection:
+    """One vehicle-kind shadow box (cluster_vehicle_class.py): kind car/truck/moto/ped with its
+    centre and width as fractions of the road-camera image. Display only; it has no measured
+    range, so it only picks the sprite of a vehicle already drawn at that bearing."""
+    kind: str
+    cx: float
+    w: float
+    conf: float
+
+
+@dataclass(frozen=True, slots=True)
 class RadarPoint:
     label: str
     longitudinal_m: float
@@ -513,6 +524,7 @@ class ClusterUiState:
     detected_vehicles: tuple[DetectedVehicle, ...] = ()
     radar_points: tuple[RadarPoint, ...] = ()
     camera_objects: tuple[CameraObject, ...] = ()
+    vehicle_class_detections: tuple[VehicleClassDetection, ...] = ()
     corner_radar_supported: bool = False
     tpms: TpmsInfo = TpmsInfo()
     radar_info_mode: int = 4

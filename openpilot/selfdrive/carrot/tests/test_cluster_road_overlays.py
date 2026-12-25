@@ -666,3 +666,28 @@ def test_draw_scene_draws_overlays(monkeypatch) -> None:
   monkeypatch.setattr(renderer, "_draw_vehicle_badges", lambda *_args: None)
   renderer._draw_scene(scene, state)
   assert scene.road_overlays[0] in strips
+
+
+def test_shadow_kinds_relabel_only_cars_and_add_nothing() -> None:
+  from cluster_models import VehicleClassDetection
+  from cluster_scene import detected_vehicles_with_shadow_kinds
+  from cluster_vehicle_class import FOCAL_FRAC, WIDTH_M
+
+  def det(kind, forward, lateral):
+    return VehicleClassDetection(kind, 0.5 + FOCAL_FRAC * lateral / forward,
+                                 WIDTH_M[kind] / forward * FOCAL_FRAC, 0.9)
+
+  lead = DetectedVehicle(label="L1", longitudinal_m=30.0, lateral_m=0.0, source="radarState")
+  gm_moto = DetectedVehicle(label="M2", longitudinal_m=25.0, lateral_m=-3.6, source="modelV2.leadsV3", kind="moto")
+  out = detected_vehicles_with_shadow_kinds(
+    (lead, gm_moto), (det("truck", 30.0, 0.0), det("car", 25.0, -3.6), det("ped", 15.0, 3.6)))
+  assert [v.kind for v in out] == ["truck", "moto"], "GM class wins; unmatched ped adds no vehicle"
+  assert detected_vehicles_with_shadow_kinds((lead,), ()) == (lead,)
+
+
+def test_kind_vehicle_sprite_cache_does_not_shadow_its_loader() -> None:
+  renderer = object.__new__(ClusterUiRenderer)
+  renderer._load_icon_texture = lambda path, label: object()
+  first = renderer._kind_vehicle_sprites()
+  assert first and set(first) == {"ped", "moto", "truck"}
+  assert renderer._kind_vehicle_sprites() is first, "second frame must reuse the cache, not call it"

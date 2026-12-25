@@ -1671,3 +1671,54 @@ def test_path_accel_gradient_colour():
   assert L2.path_accel_at(profile, 30.0) == pytest.approx(-1.0)
   assert L2.path_accel_at(profile, 90.0) == pytest.approx(-2.0)
   assert L2.path_accel_at((), 10.0) is None
+
+
+def shadow_det(kind, forward, lateral):
+  from cluster_models import VehicleClassDetection
+  from cluster_vehicle_class import FOCAL_FRAC, WIDTH_M
+  return VehicleClassDetection(kind, 0.5 + FOCAL_FRAC * lateral / forward,
+                               WIDTH_M[kind] / forward * FOCAL_FRAC, 0.9)
+
+
+def test_vehicle_class_shadow_relabels_drawn_vehicles_without_adding_any():
+  lead = DetectedVehicle("L1", 30.0, 0.0, source="radarState", primary=True, absolute_speed_kph=60.0)
+  model = DetectedVehicle("M2", 25.0, -3.6, source="modelV2.leadsV3", probability=0.8, absolute_speed_kph=65.0)
+  state = base_state(speed_kph=60.0, detected_vehicles=(lead, model), radar_points=(), camera_objects=(),
+                     vehicle_class_detections=(shadow_det("truck", 30.0, 0.0), shadow_det("moto", 25.0, -3.6),
+                                               shadow_det("ped", 15.0, 3.6)))
+  by_key = {c.key: c for c in L2.car_candidates(state)}
+  assert by_key["L1"].kind == "truck" and by_key["M2"].kind == "moto"
+  assert len(by_key) == 2, "an unmatched shadow box never becomes a drawn vehicle"
+  # the GM camera's own class wins over the shadow at the same place
+  gm = base_state(speed_kph=60.0, detected_vehicles=(lead,), radar_points=(),
+                  camera_objects=(cam(1, "car", 30.5, 0.0),),
+                  vehicle_class_detections=(shadow_det("truck", 30.0, 0.0),))
+  assert L2.car_candidates(gm)[0].kind == "car"
+  # same bearing, impossible width at this range: no relabel
+  near = base_state(speed_kph=60.0, detected_vehicles=(replace(lead, longitudinal_m=8.0),), radar_points=(),
+                    camera_objects=(), vehicle_class_detections=(shadow_det("truck", 30.0, 0.0),))
+  assert L2.car_candidates(near)[0].kind == "car"
+
+
+def test_vehicle_class_reader_drops_stale_and_malformed(tmp_path):
+  import json as _json
+
+  from cluster_vehicle_class import VehicleClassReader, decode_vehicle_class
+
+  record = {"mode": "display_only", "recorded_monotonic_ns": 1_000_000_000,
+            "detections": [{"voted_kind": "truck", "cx": 0.5, "w": 0.1, "conf": 0.9},
+                           {"voted_kind": "dog", "cx": 0.5, "w": 0.1, "conf": 0.9},
+                           {"voted_kind": "moto", "cx": 2.0, "w": 0.1, "conf": 0.9}]}
+  assert [d.kind for d in decode_vehicle_class(record, 1_500_000_000)] == ["truck"]
+  assert decode_vehicle_class(record, 3_000_000_000) == (), "stale shadow data draws cars"
+  assert decode_vehicle_class({"mode": "other"}, 1_000_000_000) == ()
+  assert decode_vehicle_class(None, 1_000_000_000) == ()
+
+  path = tmp_path / "latest.json"
+  path.write_text(_json.dumps(record))
+  clock = {"mono": 10.0, "ns": 1_200_000_000}
+  reader = VehicleClassReader(str(path), mono=lambda: clock["mono"], mono_ns=lambda: clock["ns"])
+  assert [d.kind for d in reader.read()] == ["truck"]
+  clock["mono"], clock["ns"] = 12.0, 3_000_000_000
+  assert reader.read() == (), "a shadow that stops writing stops relabelling"
+  assert VehicleClassReader(str(tmp_path / "absent.json")).read() == ()
