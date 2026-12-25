@@ -235,6 +235,16 @@ class Inputs:
     """시동이 켜져 있나. 아직 모르면 None."""
     return bool(self.sm['deviceState'].started) if self.sm.recv_frame['deviceState'] > 0 else None
 
+  def update_safe(self):
+    """보드 펌웨어를 올려도 되는가. 시동 꺼짐, 또는 P단+속도 0일 때만. 모르면 안 된다."""
+    if self.sm.recv_frame['deviceState'] == 0:
+      return False
+    if not self.sm['deviceState'].started:
+      return True
+    cs = self.sm['carState']
+    return bool(self.sm.alive['carState'] and self.sm.recv_frame['carState'] > 0
+                and str(cs.gearShifter) == 'park' and abs(cs.vEgo) < 0.1)
+
   def read(self):
     self.sm.update(0)
     fresh = lambda name: self.sm.alive[name] and self.sm.recv_frame[name] > 0  # noqa: E731
@@ -289,7 +299,9 @@ async def drive(board, inputs, wanted, log, clock=time.monotonic, sleep=asyncio.
         if old and not (updater and updater.newer):   # 올릴 새 펌웨어가 있으면 붙어서 때를 기다린다
           return 'old firmware'
       if updater and board.firmware is not None:
-        updater.tick(parked, bool(remote and remote.busy))
+        if remote:
+          remote.update_safe = inputs.update_safe()
+        updater.tick(inputs.update_safe(), bool(remote and remote.busy))
       if ready:
         try:
           if remote:

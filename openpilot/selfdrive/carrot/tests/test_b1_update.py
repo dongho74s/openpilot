@@ -374,6 +374,9 @@ class Inputs:
   def onroad(self):
     return self.on
 
+  def update_safe(self):
+    return not self.on
+
 
 @pytest.mark.parametrize('firmware', [OLD, 'tx9-20261222'])
 def test_the_whole_loop_from_an_old_board_to_the_new_one(rig, monkeypatch, tmp_path, firmware):
@@ -472,3 +475,28 @@ def test_the_firmware_in_the_repository():
   data = up.image(told)
   for trace in (b'/Users/', b'/home/', b'C:\\Users'):         # 만든 컴퓨터의 흔적을 배포하지 않는다
     assert trace not in data
+
+
+def test_rx_board_updates_within_rx_only(rig, tmp_path):
+  """rx 캡처판은 rx 새 판으로만 올라가고, tx 파일에 덮이지 않는다. 반대도 마찬가지."""
+  async def go():
+    folder = tmp_path / 'fw'
+    rx = make_image('rx14-20261225')
+    (folder / 'rx.bin').write_bytes(rx)
+    (folder / 'rx.json').write_text(json.dumps(
+      {'name': 'rx14-20261225', 'build': 'aabbccdd', 'sha256': hashlib.sha256(rx).hexdigest()}))
+    u, d = rig.new(), Device('rx13-20261225')
+    d.wire(u)
+    assert u.newer and u.told()['latest'] == 'rx14-20261225'
+    start(u, rig.clock)
+    await finish(u)
+    assert d.flashed == 1 and d.got == rx
+    # rx14 보드에 tx23은 새것이 아니다
+    u2, d2 = rig.new(), Device('rx14-20261225')
+    d2.wire(u2)
+    assert not u2.newer and u2.ask(True, False) == 'latest'
+    # tx 보드는 rx 파일을 받지 않는다(tx22→tx23만)
+    u3, d3 = rig.new(), Device(OLD)
+    d3.wire(u3)
+    assert u3.told()['latest'] == NEW
+  run(go())

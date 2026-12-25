@@ -4,7 +4,8 @@
 - 주행 중에는 하지 않는다. 저절로 하는 것은 세워 두고 QUIET_S 동안 명령이 없을 때만이다.
 - 문·시동 같은 명령이 오거나 시동이 켜지면 그 자리에서 그만두고 비킨다. 보드는 쓰지 않는 칸에 받으므로 하던 펌웨어 그대로다.
 - 새 펌웨어가 제대로 켜지지 못하면 보드가 스스로 앞 펌웨어로 돌아간다. 그런 파일을 저절로 되풀이해 올리지 않는다(FAILS).
-- 번호(tx뒤 숫자)가 더 큰 것만 올린다. 받기 전용 보드(tx가 아닌 것)와 더 새 시험판은 건드리지 않는다.
+- 번호(tx/rx 뒤 숫자)가 더 큰 것만, 같은 계열끼리만 올린다. rx 캡처판 보드에 tx 펌웨어를 덮지 않고 그 반대도 하지 않는다.
+  tx는 board.json/board.bin, rx는 rx.json/rx.bin에 둔다. rx 파일도 can-ble=1 표시와 공개 검사를 거친 것만 넣는다.
 """
 import asyncio
 import hashlib
@@ -28,17 +29,26 @@ SETTLED_S = 17       # 새 펌웨어는 켜지고 15초를 버텨야 굳는다
 AHEAD = 6            # 보드가 받았다고 한 곳보다 앞서 보내는 조각 수
 
 
+def family(name):
+  """'tx23-20261224' → ('tx', 23), 'rx14-20261225' → ('rx', 14). 모르는 계열이면 None."""
+  m = re.match(r'(tx|rx)(\d+)', name or '')
+  return (m[1], int(m[2])) if m else None
+
+
 def number(name):
-  """'tx23-20261224' → 23. 보내기를 할 수 있는 펌웨어가 아니면 None."""
-  m = re.match(r'tx(\d+)', name or '')
-  return int(m[1]) if m else None
+  f = family(name)
+  return f[1] if f else None
 
 
-def release(folder=FOLDER):
-  """저장소에 든 펌웨어의 이름과 빌드. 없거나 이상하면 None(업데이트할 것이 없는 것으로 친다)."""
+FILES = {'tx': ('board.json', 'board.bin'), 'rx': ('rx.json', 'rx.bin')}
+
+
+def release(folder=FOLDER, fam='tx'):
+  """저장소에 든 그 계열 펌웨어의 이름과 빌드. 없거나 이상하면 None(업데이트할 것이 없는 것으로 친다)."""
   try:
-    told = json.loads((folder / 'board.json').read_text())
-    if number(told['name']) and re.fullmatch(r'[0-9a-f]{8}', told['build']) and re.fullmatch(r'[0-9a-f]{64}', told['sha256']):
+    told = json.loads((folder / FILES[fam][0]).read_text())
+    if (family(told['name']) or (None,))[0] == fam and re.fullmatch(r'[0-9a-f]{8}', told['build']) \
+        and re.fullmatch(r'[0-9a-f]{64}', told['sha256']):
       return {k: told[k] for k in ('name', 'build', 'sha256')}
   except (OSError, ValueError, KeyError, TypeError):
     pass
@@ -47,7 +57,7 @@ def release(folder=FOLDER):
 
 def image(told, folder=FOLDER):
   """펌웨어 내용. 이 보드용이고, 끝까지 온전하고, 올린 뒤에도 무선으로 다시 고칠 수 있는 것만 돌려준다. 아니면 ValueError."""
-  d = (folder / 'board.bin').read_bytes()
+  d = (folder / FILES[family(told['name'])[0]][1]).read_bytes()
   if hashlib.sha256(d).hexdigest() != told['sha256']:
     raise ValueError('sha256')
   if not 300_000 < len(d) <= 0x140000 or d[0] != 0xE9 or d[12] != 9 or d[32:36] != b'\x32\x54\xcd\xab':
@@ -72,27 +82,49 @@ class Updater:
 
   def __init__(self, log, home, folder=FOLDER, clock=time.monotonic):
     self.log, self.path, self.folder, self.clock = log, home / 'update.json', folder, clock
-    self.release = release(folder)
+    self.releases = {fam: release(folder, fam) for fam in FILES}
     self.board, self.firmware, self.build, self.uptime = None, None, None, 0
     self.box, self.task, self.percent = asyncio.Queue(), None, 0
     self.asked, self.quiet_from, self.not_before, self.sent_at = False, clock(), 0., None
     self.failed = False                 # 마지막으로 해 본 것이 안 됐다(화면에 보인다)
-    self.memory = self._load()          # {'build', 'fails', 'sent'}. sent: 다 올렸고 새것으로 켜졌는지 아직 모른다
+    self.memories = self._load()        # 계열마다 {'build', 'fails', 'sent'}. sent: 다 올렸고 새것으로 켜졌는지 아직 모른다
+
+  @property
+  def release(self):
+    """지금 붙은 보드와 같은 계열의 저장소 펌웨어. 보드를 모르면 tx(옛 동작)."""
+    fam = (family(self.firmware) or ('tx',))[0]
+    return self.releases.get(fam)
+
+  @release.setter
+  def release(self, value):
+    fam = (family(self.firmware) or ('tx',))[0]
+    self.releases[fam] = value
+
+  @property
+  def memory(self):
+    fam = (family(self.firmware) or ('tx',))[0]
+    return self.memories.setdefault(fam, {'build': self.releases.get(fam) and self.releases[fam]['build'],
+                                          'fails': 0, 'sent': False})
 
   def _load(self):
+    memories = {}
     try:
       m = json.loads(self.path.read_text())
-      if self.release and m['build'] == self.release['build']:
-        return {'build': m['build'], 'fails': int(m['fails']), 'sent': bool(m['sent'])}
-    except (OSError, ValueError, KeyError, TypeError):
+      if 'build' in m:                  # 옛 형식(tx 하나)
+        m = {'tx': m}
+      for fam, rel in self.releases.items():
+        saved = m.get(fam) or {}
+        if rel and saved.get('build') == rel['build']:
+          memories[fam] = {'build': saved['build'], 'fails': int(saved['fails']), 'sent': bool(saved['sent'])}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
       pass
-    return {'build': self.release and self.release['build'], 'fails': 0, 'sent': False}
+    return memories
 
   def _save(self, **change):
     self.memory.update(change)
     with suppress(OSError):
       temporary = self.path.with_suffix('.tmp')
-      temporary.write_text(json.dumps(self.memory))
+      temporary.write_text(json.dumps(self.memories))
       os.replace(temporary, self.path)
 
   # ── 보드의 소식 ──
@@ -132,8 +164,8 @@ class Updater:
   @property
   def newer(self):
     """지금 붙은 보드에 올릴 새 펌웨어가 있나."""
-    mine = number(self.firmware)
-    return bool(self.release and mine is not None and number(self.release['name']) > mine)
+    mine, rel = family(self.firmware), self.release
+    return bool(rel and mine and family(rel['name'])[0] == mine[0] and family(rel['name'])[1] > mine[1])
 
   @property
   def sending(self):

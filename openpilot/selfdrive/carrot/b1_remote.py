@@ -1255,7 +1255,7 @@ class Remote:
           self.kick.set()
           answer = 'ok'
         elif m['ask'] == 'update':   # 저장소에 든 보드 펌웨어로만 올린다. 파일을 받지 않는다
-          answer = self.updater.ask(self.onroad is False, self.busy) if self.updater else 'offline'
+          answer = self.updater.ask(getattr(self, 'update_safe', False), self.busy) if self.updater else 'offline'
         elif m['ask'] == 'comfort':   # 당근웹 차량 상태·앱 공조 버튼. 열선·통풍·앞뒤 열선만
           command = m.get('command')
           if command not in COMFORT:

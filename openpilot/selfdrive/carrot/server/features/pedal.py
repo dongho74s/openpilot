@@ -160,8 +160,15 @@ async def status():
   there = bool(live or fitted or touched or step and step != 'done' or record and record.get('state') == 'unfinished')
   offered = known and (there or EYES.seen) and (CAL_OPEN and not image and (EYES.known or obd_control.is_gm(name)) or testing)
   shown = offered or touched or step not in (None, 'done')
+  # 앱 펌웨어 카드용 요약: 지금 든 것(record)과 이 차용 새것(image), 올릴 수 있는 상태인지
+  firmware = {'current': (record or {}).get('image'), 'state': (record or {}).get('state'),
+              'latest': image, 'update_available': bool(image and (not record or record.get('image') != image
+                                or record.get('state') == 'unfinished')),
+              'ready': code or ('' if there else 'absent'),
+              'progress': (running or {}).get('percent') if running else None,
+              'job_state': (running or {}).get('state') if running else None}
   return {'connected': bool(there or running or EYES.seen), 'known': known, 'image': image, 'ready': code or ('' if there else 'absent'),
-          'live': live, 'job': running, 'record': record,
+          'live': live, 'job': running, 'record': record, 'firmware': firmware,
           'calibration': {'step': step, 'touched': touched, 'trial': step == 'done' and bool(session.get('trial'))} if shown else None}
 
 
