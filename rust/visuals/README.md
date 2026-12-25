@@ -22,7 +22,9 @@ python3 rust/visuals/build.py
 python3 -c 'from openpilot.common.visuals import native_visuals as load; print({k: bool(load(k)) for k in ("cluster", "ui", "web")})'
 ```
 
-현재 호스트용 결과는 `openpilot/common/_carrot_visuals.so`에 원자적으로 교체된다. Git에는 바이너리가 포함되지 않는다. 소스만 체크아웃하면 Rust 가속은 켜지지 않는다.
+현재 호스트용 결과는 `openpilot/common/_carrot_visuals.so`에 원자적으로 교체된다. 이 파일은 Git에 포함되지 않으며, 있으면 가장 먼저 쓴다.
+
+기기용 ARM64 빌드는 `openpilot/common/prebuilt/aarch64/_carrot_visuals.so`로 Git에 포함한다. 추적되는 파일이라 업데이트의 `git clean`에도 남는다. ARM64 Linux에서 로컬 빌드가 없거나 ABI가 다를 때 쓴다. 시작할 때 프로세스마다 로그에 `rustVisuals` 한 줄(`component`, `active`, `detail`)을 남기므로, 꺼졌다면 이유를 여기서 확인한다.
 
 Linux ARM64 교차 빌드에는 `cargo-zigbuild`와 `zig`가 PATH에 있어야 한다. 각각 0.25.0과 0.13.0으로 검증했다.
 
@@ -31,7 +33,7 @@ rustup target add aarch64-unknown-linux-gnu
 python3 rust/visuals/build.py --arm64
 ```
 
-이 명령은 glibc 2.31을 대상으로 빌드하고 `rust/visuals/target/aarch64-unknown-linux-gnu/stage/openpilot/common/_carrot_visuals.so`에 둔다. 호스트용 파일을 덮어쓰거나 기기로 전송하지 않는다. 의존성을 미리 받아 두면 두 빌드 모두 `--offline`을 지원한다. 배포본에는 해당 소스와 대상 아키텍처용 파일을 같은 상대 경로 `openpilot/common/_carrot_visuals.so`로 포함한다. 실행 시 Cargo와 Zig는 필요 없다.
+이 명령은 glibc 2.31을 대상으로 빌드하고 `rust/visuals/target/aarch64-unknown-linux-gnu/stage/openpilot/common/_carrot_visuals.so`에 둔다. 호스트용 파일을 덮어쓰거나 기기로 전송하지 않는다. 의존성을 미리 받아 두면 두 빌드 모두 `--offline`을 지원한다. Rust 소스나 `Cargo.lock`을 바꾸면 `--arm64 --install-prebuilt`로 포함된 빌드와 `manifest.json`도 새로 만들어 같이 커밋한다. 빠뜨리면 `test_prebuilt.py`가 실패한다. 함수 서명을 바꾸면 `lib.rs`와 `visuals.py`의 ABI 번호를 같이 올린다. 실행 시 Cargo와 Zig는 필요 없다.
 
 환경 변수 `CARROT_RUST_VISUALS`의 기본값은 `all`이다. `0`은 모든 Rust 연산을 끄고, `cluster,ui`는 두 표시 경로만 켠다. 프로세스를 시작하기 전에 설정한다. 이미 실행 중이면 환경을 상속하는 상위 프로세스부터 다시 시작해야 한다.
 
