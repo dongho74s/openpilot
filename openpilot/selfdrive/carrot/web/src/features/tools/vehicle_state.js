@@ -57,7 +57,9 @@
 //   0x106C60xx Amp_Settings_Sink_Lvl_Ctrl: volume byte0 x0.5-127.5 dB, tone/fader/balance 6-bit signed
 //   0x106E00xx Audio_Source_Status: source type/status raw codes (no value table in the DBC: 확인 필요)
 //   0x102D40xx Engine_Information_5: AutoStpInhbtRsnInd byte2 raw (bit meanings 확인 필요)
-// Not readable yet: tire pressure. The page says so instead of inventing values.
+//   0x103D40xx TPMS: 6 bytes, byte0 MSB = invalid, bytes2-5 = FL/RL/FR/RR x4 kPa (b1_remote.FIELDS;
+//              Trailblazer 2026-12-25: 24 24 3e 3d 3e 3f -> 248/244/248/252 kPa, every 1.5-2.5 min)
+//   0x104480xx distance-to-empty: low 17 bits / 64 km, bit17 = invalid (b1_remote.FIELDS)
 import { decodeVizCan } from "../drive/contents/traverse_live/link.js";
 
 function uiText(key, fallback) {
@@ -66,6 +68,10 @@ function uiText(key, fallback) {
 
 const GEAR = { 1: "P", 2: "R", 3: "N", 4: "D", 6: "L" };
 export const VEHICLE_STATE_STALE_MS = 3000;
+// Tire pressures arrive every 1.5-2.5 min (and distance-to-empty slowly), so they
+// stay good far longer than the 3 s live readings; 10 min matches the cluster.
+export const VEHICLE_STATE_SLOW_STALE_MS = 600_000;
+const SLOW_KEYS = new Set(["tireFlKpa", "tireFrKpa", "tireRlKpa", "tireRrKpa", "rangeKm"]);
 const MPH_TO_KMH = 1.609344;
 const FUEL_ML_PER_COUNT = 0.0336;
 
@@ -260,6 +266,16 @@ export function decodeB1Frame(id, d) {
     case 0x102d4000:
       if (d.length < 4) return null;
       return { autoStopInhibitRaw: beSignal(d, 23, 8) };
+    case 0x103d4000: {
+      if (d.length !== 6 || (d[0] & 0x80) || !d.some((b) => b)) return null;
+      return { tireFlKpa: d[2] * 4, tireRlKpa: d[3] * 4, tireFrKpa: d[4] * 4, tireRrKpa: d[5] * 4 };
+    }
+    case 0x10448000: {
+      if (d.length < 3 || !d.some((b) => b)) return null;
+      const n = d.length;
+      if (d[n - 3] & 0x02) return null;   // invalid bit17
+      return { rangeKm: (((d[n - 3] & 0x01) << 16) | (d[n - 2] << 8) | d[n - 1]) / 64 };
+    }
     default:
       return null;
   }
@@ -337,11 +353,12 @@ export class VehicleStateStore {
   }
   get(key, nowMs) {
     const entry = this.values.get(key);
-    return entry && nowMs - entry.at <= VEHICLE_STATE_STALE_MS ? entry.value : null;
+    const staleMs = SLOW_KEYS.has(key) ? VEHICLE_STATE_SLOW_STALE_MS : VEHICLE_STATE_STALE_MS;
+    return entry && nowMs - entry.at <= staleMs ? entry.value : null;
   }
   anyFresh(nowMs) {
-    for (const entry of this.values.values()) {
-      if (nowMs - entry.at <= VEHICLE_STATE_STALE_MS) return true;
+    for (const [key, entry] of this.values) {
+      if (!SLOW_KEYS.has(key) && nowMs - entry.at <= VEHICLE_STATE_STALE_MS) return true;
     }
     return false;
   }
@@ -496,6 +513,7 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
     kv(uiText("vehicle_state_manual", "수동 모드"), onOff("manualMode")));
   const fuelCard = card(uiText("vehicle_state_section_engine", "엔진 · 연료"),
     kv(uiText("vehicle_state_fuel", "연료량"), show("fuelPct", fmt.pct)) +
+    kv(uiText("vehicle_state_range", "주행 가능 거리 (B1)"), show("rangeKm", (v) => `${fmt.int(v)} km`)) +
     kv(uiText("vehicle_state_fuel_rate", "연료 소비 (추정)"),
        fuelRate == null ? null : `${fuelRate.toFixed(1)} L/시간`) +
     kv(uiText("vehicle_state_economy", "순간 연비 (추정)"),
@@ -556,16 +574,18 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
     kv(uiText("vehicle_state_fader", "페이더"), show("audioFader", fmt.int)) +
     kv(uiText("vehicle_state_audio_source", "현재 소스 (확인 필요)"),
        show("audioSourceType", (v) => `${uiText("vehicle_state_code", "코드")} ${v}`)));
-  const unread = [
-    uiText("vehicle_state_unread_tpms", "타이어 공기압"),
-  ].join(" · ");
+  const tireText = (key) => show(key, (v) => v > 0 ? `${(v * 0.145038).toFixed(1)} psi · ${fmt.int(v)} kPa` : null);
+  const tireCard = card(uiText("vehicle_state_section_tires", "타이어 공기압 (B1)"),
+    kv(uiText("vehicle_state_tire_fl", "앞 왼쪽"), tireText("tireFlKpa")) +
+    kv(uiText("vehicle_state_tire_fr", "앞 오른쪽"), tireText("tireFrKpa")) +
+    kv(uiText("vehicle_state_tire_rl", "뒤 왼쪽"), tireText("tireRlKpa")) +
+    kv(uiText("vehicle_state_tire_rr", "뒤 오른쪽"), tireText("tireRrKpa")));
   return `<article class="tools-vehicle-state">
     <p class="tools-vehicle-state__status" data-vehicle-state-status="${status}">${esc(statusText)}</p>
     <div class="vs-grid vs-grid--top">${hero}${gCard}${steerCard}</div>
     <div class="vs-grid vs-grid--4">${wheels}</div>
     <div class="vs-grid vs-grid--4">${temps}</div>
-    <div class="vs-grid vs-grid--2">${driveCard}${fuelCard}${batteryCard}${bodyCard}${hvacCard}${audioCard}</div>
-    <p class="tools-vehicle-state__unread">${esc(uiText("vehicle_state_unread_b1", "저속 CAN이라 아직 못 읽음 (B1 확장 필요)"))}: ${esc(unread)}</p>
+    <div class="vs-grid vs-grid--2">${driveCard}${fuelCard}${tireCard}${batteryCard}${bodyCard}${hvacCard}${audioCard}</div>
   </article>`;
 }
 

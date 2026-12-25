@@ -17,6 +17,7 @@ any other interface.
 """
 import asyncio
 import json
+import os
 import time
 
 from aiohttp import web
@@ -36,6 +37,42 @@ FRAMES_MAX_BYTES = 4096
 # latest sample per masked id (last byte = sender module) is kept in memory
 # for the vehicle-state page. Display only: nothing here feeds control.
 _b1_frames = {}
+
+# Tire pressures and distance-to-empty for the external cluster, which cannot
+# poll HTTP: frames_post decodes those two low-CAN frames (same fields as
+# b1_remote.FIELDS: id masked with 0x03FFFF00, an invalid bit, all-zero frames
+# dropped so a waking car does not blank the last reading) and leaves the
+# latest values in shared memory. The BLE path's car.json TPMS went stale
+# while this WiFi path stayed fresh (Trailblazer, 2026-12-25), so the cluster
+# reads this file. Display only.
+B1_CAR_PATH = "/dev/shm/b1-car.json"
+TPMS_ID, RANGE_ID = 0x3D4000, 0x448000
+_b1_car = {}
+
+
+def _decode_b1_car(fid, data):
+  """{'tiresKpa': {...}} or {'rangeKm': km} for the two frames, else None."""
+  ident = fid & 0x03FFFF00
+  if not any(data):
+    return None
+  if ident == TPMS_ID:
+    # 6 bytes; byte0 MSB is the invalid bit, bytes 2..5 are FL/RL/FR/RR x4 kPa.
+    if len(data) != 6 or data[0] & 0x80:
+      return None
+    return {'tiresKpa': {'fl': data[2] * 4, 'fr': data[4] * 4, 'rl': data[3] * 4, 'rr': data[5] * 4}}
+  if ident == RANGE_ID:
+    raw = int.from_bytes(bytes(data), 'big')
+    if raw & (1 << 17):
+      return None
+    return {'rangeKm': round((raw & 0x1FFFF) / 64.0, 1)}
+  return None
+
+
+def _write_b1_car(now):
+  tmp = B1_CAR_PATH + '.tmp'
+  with open(tmp, 'w') as f:
+    json.dump({'mono': now, **_b1_car}, f)
+  os.replace(tmp, B1_CAR_PATH)
 
 
 def _monitor(request):
@@ -110,6 +147,17 @@ async def frames_post(request):
             all(type(b) is int and 0 <= b <= 255 for b in data)):
       raise web.HTTPBadRequest(text='data must be 1..8 bytes') from None
     _b1_frames[fid & ~0xFF] = {'id': fid, 'data': data, 'at': now}
+    decoded = _decode_b1_car(fid, data)
+    if decoded is not None:
+      _b1_car.update(decoded)
+      # Each value's own stamp: a fresh range frame must not make old tire
+      # pressures look fresh (they only arrive every 1.5-2.5 min).
+      for key in decoded:
+        _b1_car[key + 'Mono'] = now
+      try:
+        _write_b1_car(now)
+      except OSError:
+        pass  # the cluster just keeps its last reading; frames still stored
   return web.json_response({'ok': True, 'stored': len(frames)})
 
 

@@ -30,7 +30,7 @@ test("vehicle state decodes the surveyed parked readings", () => {
   assert.equal(store.applyFrames(FRAMES, 100_000), true);
   const html = buildVehicleStateHtml(store, 100_000, "live");
   for (const expected of ["845 rpm", "116,819 km", "34", "31%", "66%", "13.66 V", "+5.0 A", "75%",
-                          ">P<", "2단계 · 1.6초", "아직 못 읽음", "타이어 공기압", "G값", "핸들"]) {
+                          ">P<", "2단계 · 1.6초", "타이어 공기압 (B1)", "G값", "핸들"]) {
     assert.match(html, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), expected);
   }
 });
@@ -83,8 +83,8 @@ test("vehicle state decodes captured driving frames", () => {
   assert.match(html, /46<small>km\/h<\/small>/);       // hero = wheel average, not ECM speed
   assert.match(html, /46\.1<small> km\/h<\/small>/);   // front-left wheel card
   assert.match(html, /G값/);
-  assert.match(html, /저속 CAN이라 아직 못 읽음/);
-  assert.match(html, /공조 · 실내 \(B1\)/);  // B1 card now exists; unread is TPMS only
+  assert.doesNotMatch(html, /못 읽음/);
+  assert.match(html, /공조 · 실내 \(B1\)/);
 });
 
 test("vehicle state decodes the gear step from 0x1F5 byte0", () => {
@@ -149,4 +149,32 @@ test("B1 frames decode HVAC, audio and analog values", async () => {
   for (const expected of ["미션 오일 (B1)", "80", "101.0 kPa", "공조 · 실내 (B1)", "오디오 (B1)"]) {
     assert.match(html, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), expected);
   }
+});
+
+// B1 TPMS + distance-to-empty: real Trailblazer frames, 2026-12-25 11:19-11:22.
+// TPMS 24 24 3e 3d 3e 3f -> FL248/RL244/FR248/RR252 kPa (36.0/35.4/36.0/36.5 psi);
+// range low17/64 -> 224 km. Pressures arrive every 1.5-2.5 min, so they outlive
+// the 3 s stale window but not 10 min.
+test("B1 frames decode tire pressures and range, held for minutes", async () => {
+  const { decodeB1Frame } = await import("../src/features/tools/vehicle_state.js");
+  assert.deepEqual(decodeB1Frame(0x103d4040, [0x24, 0x24, 0x3e, 0x3d, 0x3e, 0x3f]),
+                   { tireFlKpa: 248, tireRlKpa: 244, tireFrKpa: 248, tireRrKpa: 252 });
+  assert.equal(decodeB1Frame(0x103d4040, [0xa4, 0x24, 0x3e, 0x3d, 0x3e, 0x3f]), null);  // invalid bit
+  assert.equal(decodeB1Frame(0x103d4040, [0, 0, 0, 0, 0, 0]), null);
+  assert.deepEqual(decodeB1Frame(0x10448060, [0x00, 0x38, 0x00]), { rangeKm: 224 });
+  assert.equal(decodeB1Frame(0x10448060, [0x02, 0x38, 0x00]), null);  // invalid bit17
+
+  const store = new VehicleStateStore();
+  store.applyB1Frames([{ id: 0x103d4040, data: [0x24, 0x24, 0x3e, 0x3d, 0x3e, 0x3f], age: 120 },
+                       { id: 0x10448060, data: [0x00, 0x38, 0x00], age: 5 }], 1_000_000);
+  const html = buildVehicleStateHtml(store, 1_000_000, "live");
+  for (const expected of ["타이어 공기압 (B1)", "36.0 psi · 248 kPa", "35.4 psi · 244 kPa",
+                          "36.5 psi · 252 kPa", "주행 가능 거리 (B1)", "224 km"]) {
+    assert.match(html, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), expected);
+  }
+  assert.doesNotMatch(html, /못 읽음/);
+  // 2 min old on arrival + 5 min on the page: still shown; past 10 min total: blank.
+  assert.equal(store.get("tireFlKpa", 1_000_000 + 300_000), 248);
+  assert.equal(store.get("tireFlKpa", 1_000_000 + 481_000), null);
+  assert.equal(store.anyFresh(1_000_000 + 60_000), false);  // slow keys alone are not "live"
 });

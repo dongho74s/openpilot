@@ -378,22 +378,29 @@ def fuel_card(percent: float | None) -> Card:
   return Card("연료", f"{int(math.floor(percent + 0.5))}", "%", percent / 100.0)
 
 
-def range_card(percent: float | None, kml: float | None, label: str = "남은 연료로") -> Card:
-  if percent is None or kml is None or kml <= 0:
+def range_card(percent: float | None, kml: float | None, label: str = "남은 연료로",
+               range_km: float | None = None, tank_l: float | None = TANK_L) -> Card:
+  """How far the fuel goes: the car's own distance-to-empty when it sends one (B1 low CAN),
+  else an estimate from the level, economy and tank size. tank_l is the Traverse's 82 L, so
+  callers pass None for a car whose tank is not that size rather than show a wrong estimate."""
+  if range_km is not None and math.isfinite(range_km) and range_km > 0:
+    return Card(label, f"{range_km:.0f}", "km", percent / 100.0 if percent is not None else None)
+  if percent is None or kml is None or kml <= 0 or tank_l is None:
     return Card(label, "—", empty=True)
-  km = percent / 100.0 * TANK_L * kml
+  km = percent / 100.0 * tank_l * kml
   return Card(label, f"{km:.0f}", "km", percent / 100.0)
 
 
-def tyre_card(tpms, fuel_percent: float | None, kml: float | None) -> Card:
-  """The lowest tyre in psi when the car sends pressures; the Traverse does not (carState.tpms stays 0), so it shows
-  how far the fuel goes instead."""
+def tyre_card(tpms, fuel_percent: float | None, kml: float | None,
+              range_km: float | None = None, tank_l: float | None = TANK_L) -> Card:
+  """The lowest tyre in psi when the car sends pressures (carState.tpms, or the B1 board's low-CAN
+  TPMS on the Trailblazer); a car that sends none shows how far the fuel goes instead."""
   values = [getattr(tpms, k, None) for k in ("fl", "fr", "rl", "rr")] if tpms is not None else []
   values = [v for v in values if v is not None and math.isfinite(v) and v > 5.0]
   if len(values) == 4:
     low = min(values)
     return Card("타이어", f"{low:.0f}", "psi", min(1.0, low / 36.0), GREEN if low >= 30.0 else AMBER, hit=low < 30.0)
-  return range_card(fuel_percent, kml, "주행 가능")
+  return range_card(fuel_percent, kml, "주행 가능", range_km, tank_l)
 
 
 def battery_card(volts: float | None, soc: float | None) -> Card:
@@ -417,11 +424,11 @@ def economy_card(kml: float | None) -> Card:
   return Card("연비", f"{kml:.1f}", "km/L", min(1.0, kml / ECONOMY_BAR_KML), GREEN)
 
 
-def used_card(litres: float | None, fuel_after: float | None) -> Card:
+def used_card(litres: float | None, fuel_after: float | None, tank_l: float | None = TANK_L) -> Card:
   if litres is None:
     return Card("쓴 연료", "—", empty=True)
   after = (fuel_after or 0.0) / 100.0
-  used = min(1.0 - after, litres / TANK_L)
+  used = min(1.0 - after, litres / tank_l) if tank_l else 0.0
   return Card("쓴 연료", litres_text(litres), "L", after, used=(after, after + used) if fuel_after is not None else None)
 
 
@@ -431,8 +438,16 @@ def harsh_card(brakes: int, corners: int) -> Card:
 
 
 def welcome_cards(fuel: float | None, tpms, volts: float | None, soc: float | None, oil: float | None,
-                  kml: float | None) -> tuple[Card, Card, Card, Card]:
-  return (fuel_card(fuel), tyre_card(tpms, fuel, kml), battery_card(volts, soc), oil_card(oil))
+                  kml: float | None, range_km: float | None = None,
+                  tank_l: float | None = TANK_L) -> tuple[Card, Card, Card, Card]:
+  return (fuel_card(fuel), tyre_card(tpms, fuel, kml, range_km, tank_l), battery_card(volts, soc), oil_card(oil))
+
+
+def tank_l_for(car_fingerprint: str) -> float | None:
+  """The tank size behind the range estimate: only the Traverse's is known (82 L). An unknown
+  fingerprint keeps the legacy estimate; a known other car gets no estimate (its own
+  distance-to-empty still shows)."""
+  return TANK_L if car_fingerprint in ("", "CHEVROLET_TRAVERSE") else None
 
 
 def sample_welcome(epoch_s: float | None = None) -> WelcomeData:
@@ -720,6 +735,8 @@ class Frame:
   soc_percent: float | None = None
   battery_v: float | None = None
   tpms: object = None
+  range_km: float | None = None    # the car's own distance-to-empty (B1 low CAN)
+  car_fingerprint: str = ""
   trip: object = None              # cluster_models.TripReportState while onroad
   preview: int = 0
   hold: tuple[str, float] | None = None
@@ -919,8 +936,9 @@ class ScreenDirector:
       distance_km=km, op_percent=int(round(total.auto_m / total.distance_m * 100.0)) if total.distance_m > 0.0 else 0,
       started_s=total.started_s, ended_s=f.epoch_s, duration_s=total.duration_s, avg_kph=avg_kph, max_kph=total.max_kph,
       stopped_s=total.stopped_s, idle_s=total.idle_s, idle_l=total.idle_l,
-      cards=(used_card(litres, fuel_after), economy_card(kml),
-             range_card(fuel_after, self.snapshot.economy() or kml),
+      cards=(used_card(litres, fuel_after, tank_l_for(f.car_fingerprint)), economy_card(kml),
+             range_card(fuel_after, self.snapshot.economy() or kml, range_km=f.range_km,
+                        tank_l=tank_l_for(f.car_fingerprint)),
              harsh_card(int(total.hard_brakes), int(total.hard_corners))))
     self._summary_until = f.now + SUMMARY_S
     self._hold(SUMMARY, f.epoch_s + SUMMARY_S)
@@ -1067,7 +1085,8 @@ class ScreenDirector:
       soc = f.soc_percent if f.soc_percent is not None else s.soc_percent
     if preview and fuel is None and outside is None and oil is None:
       return sample_welcome(f.epoch_s)
-    return WelcomeData(outside, welcome_cards(fuel, f.tpms, f.battery_v, soc, oil, s.economy()), f.epoch_s,
+    return WelcomeData(outside, welcome_cards(fuel, f.tpms, f.battery_v, soc, oil, s.economy(),
+                                              f.range_km, tank_l_for(f.car_fingerprint)), f.epoch_s,
                        f.door_open)
 
 
@@ -1117,6 +1136,7 @@ def panel_lit(screen, onroad: bool, wake: bool) -> bool:
 
 # --- the car's readings with the ignition off --------------------------------------------------------------------------
 TRAVERSE, MALIBU = "CHEVROLET_TRAVERSE", "CHEVROLET_MALIBU_ASCM"
+TRAILBLAZER = ("CHEVROLET_TRAILBLAZER", "CHEVROLET_TRAILBLAZER_CC")
 
 
 class OffroadReadings:
@@ -1128,9 +1148,11 @@ class OffroadReadings:
 
   def __init__(self, fingerprint: str | None) -> None:
     from openpilot.selfdrive.car.outside_air_temp import TraverseOutsideAirTemp
-    from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TraverseVehicleCare
-    self.care = TraverseVehicleCare() if fingerprint == TRAVERSE else MalibuVehicleCare() if fingerprint == MALIBU else None
-    self.oat = TraverseOutsideAirTemp() if fingerprint in (TRAVERSE, MALIBU) else None
+    from openpilot.selfdrive.car.vehicle_care import MalibuVehicleCare, TrailblazerVehicleCare, TraverseVehicleCare
+    self.care = (TraverseVehicleCare() if fingerprint == TRAVERSE else
+                 MalibuVehicleCare() if fingerprint == MALIBU else
+                 TrailblazerVehicleCare() if fingerprint in TRAILBLAZER else None)
+    self.oat = TraverseOutsideAirTemp() if fingerprint in (TRAVERSE, MALIBU, *TRAILBLAZER) else None
     self._engine_since_ns: int | None = None
 
   @property

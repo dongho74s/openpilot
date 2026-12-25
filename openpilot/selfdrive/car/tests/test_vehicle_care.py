@@ -202,9 +202,20 @@ def test_traverse_reads_coolant_intake_and_generator_load_from_its_own_frames():
   assert values[ENGINE_KEY][1] == pytest.approx(218 * 100.0 / 255.0)
 
 
-def test_trailblazer_reads_only_fuel_counter_and_odometer():
+def test_trailblazer_reads_fuel_level_counter_and_odometer():
   from openpilot.selfdrive.car.vehicle_care import TrailblazerVehicleCare
   now = 5_000_000_000
   frames = [(0x3F9, ENGINE, 0), (0x120, bytes.fromhex("00071f4000"), 0), (0x4D1, FUEL, 0), (0x3F3, BATTERY, 0)]
   values = TrailblazerVehicleCare().update([(now, frames)], now)
-  assert set(values) == {ENGINE_KEY, ODOMETER_KEY}
+  # The 0x4D1 level (raw 201) feeds the cluster; the Traverse battery sensor stays unread.
+  assert set(values) == {ENGINE_KEY, ODOMETER_KEY, FUEL_LEVEL_KEY}
+  assert values[FUEL_LEVEL_KEY] == pytest.approx(201 / 255)
+
+
+def test_snapshot_litres_are_traverse_only():
+  care = builder()
+  fill_vehicle_care(care, all_values(), True)
+  trailblazer = vehicle_care_snapshot(NS(vehicleCare=care, canValid=True, canTimeout=False), "CHEVROLET_TRAILBLAZER")
+  assert trailblazer["fuelLevelPercent"] == 50.0 and "fuelLiters" not in trailblazer
+  traverse = vehicle_care_snapshot(NS(vehicleCare=care, canValid=True, canTimeout=False), "CHEVROLET_TRAVERSE")
+  assert traverse["fuelLiters"] == 41.0

@@ -161,3 +161,33 @@ def test_frames_post_and_get(b1_wifi):
       assert (await client.post('/api/b1/frames', data='x' * 5000)).status == 413
 
   asyncio.run(run())
+
+
+def test_frames_post_writes_tpms_and_range_for_the_cluster(b1_wifi, monkeypatch, tmp_path):
+  # Trailblazer 2026-12-25: TPMS 24 24 3e 3d 3e 3f -> FL248/RL244/FR248/RR252 kPa;
+  # range low17/64 -> 224 km. The cluster reads /dev/shm/b1-car.json (here tmp).
+  car_path = tmp_path / 'b1-car.json'
+  monkeypatch.setattr(b1_wifi, 'B1_CAR_PATH', str(car_path))
+  b1_wifi._b1_frames.clear()
+  b1_wifi._b1_car.clear()
+
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      response = await client.post('/api/b1/frames', json={'frames': [
+        {'id': 0x103D4040, 'data': [0x24, 0x24, 0x3e, 0x3d, 0x3e, 0x3f]},
+        {'id': 0x10448060, 'data': [0x00, 0x38, 0x00]},
+      ]})
+      assert response.status == 200
+      body = await (await client.get('/api/b1/frames')).json()
+      assert {f['id'] for f in body['frames']} == {0x103D4040, 0x10448060}  # frames path unchanged
+      # Invalid bit (byte0 MSB) and all-zero frames keep the last reading.
+      await client.post('/api/b1/frames', json={'frames': [
+        {'id': 0x103D4040, 'data': [0xa4, 0x24, 0x10, 0x10, 0x10, 0x10]},
+        {'id': 0x10448060, 'data': [0, 0, 0]},
+      ]})
+
+  asyncio.run(run())
+  car = json.loads(car_path.read_text())
+  assert car['tiresKpa'] == {'fl': 248, 'fr': 248, 'rl': 244, 'rr': 252}
+  assert car['rangeKm'] == 224.0
+  assert car['mono'] == car['tiresKpaMono'] == car['rangeKmMono']

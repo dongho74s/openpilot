@@ -1125,13 +1125,18 @@ def resolve_onroad_state(device_state_started: bool, started_override: bool | No
   return bool(device_state_started) if started_override is None else bool(started_override)
 
 
-def vehicle_care_payload(sm, started, store=None):
+def vehicle_care_payload(sm, started, store=None, params=None):
   """Fresh CAN maintenance readings while driving, else the last known ones (marked not fresh)."""
   store = VEHICLE_CARE_STORE if store is None else store
   snapshot = None
   if started and sample_fresh(sm, "carState"):
     try:
-      snapshot = vehicle_care_snapshot(sm["carState"])
+      # The snapshot's fuel litres use the Traverse tank; name the car so a
+      # Trailblazer (same fuel-level frame, smaller tank) gets percent only.
+      raw = params.get("CarParamsPersistent") if params is not None else None
+      fingerprint = next((name for name in ("CHEVROLET_TRAILBLAZER", "CHEVROLET_TRAVERSE")
+                          if isinstance(raw, bytes) and name.encode() in raw), None)
+      snapshot = vehicle_care_snapshot(sm["carState"], fingerprint)
     except Exception:
       snapshot = None
   try:
@@ -1201,7 +1206,7 @@ def telemetry_payload(sm, params, device_id, started_override: bool | None = Non
     "vehicle": vehicle,
     "openpilot": openpilot,
     "cutInRisk": radar_cutin_payload(sm) if started else cutin_risk_stage(0.0),
-    "vehicleCare": vehicle_care_payload(sm, started, care_store),
+    "vehicleCare": vehicle_care_payload(sm, started, care_store, params),
   }
 
 

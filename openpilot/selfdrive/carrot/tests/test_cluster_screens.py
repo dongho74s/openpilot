@@ -525,3 +525,27 @@ def test_a_saved_drive_survives_a_reboot_and_bad_files_do_not_matter(tmp_path):
 def test_only_the_real_hud_saves_its_drive(tmp_path):
   assert S.ScreenDirector(snapshot=S.Snapshot())._drive_paths == (S.DRIVE_LIVE_PATH, S.DRIVE_PATH)
   assert director(tmp_path)._drive_paths == ()
+
+
+def test_range_card_prefers_the_cars_own_range_and_gates_the_traverse_tank():
+  # The car's distance-to-empty wins over the estimate, whatever the tank.
+  card = S.range_card(50.0, 9.0, range_km=224.0, tank_l=None)
+  assert (card.value, card.unit, card.empty) == ("224", "km", False)
+  # A known non-Traverse car gets no 82 L estimate; the Traverse/unknown keep it.
+  assert S.range_card(50.0, 9.0, tank_l=S.tank_l_for("CHEVROLET_TRAILBLAZER")).empty
+  assert S.range_card(50.0, 9.0, tank_l=S.tank_l_for("CHEVROLET_TRAVERSE")).value == "369"
+  assert S.tank_l_for("") == S.TANK_L
+  # Welcome: B1 pressures fill the tyre card (lowest, psi); without them the range shows.
+  tpms = SimpleNamespace(fl=36.0, fr=36.0, rl=35.4, rr=36.5)
+  cards = S.welcome_cards(50.0, tpms, 12.6, None, 80.0, 9.0, 224.0, None)
+  assert (cards[1].label, cards[1].value, cards[1].unit) == ("타이어", "35", "psi")
+  cards = S.welcome_cards(50.0, None, 12.6, None, 80.0, 9.0, 224.0, None)
+  assert (cards[1].label, cards[1].value) == ("주행 가능", "224")
+
+
+def test_offroad_readings_decode_the_trailblazer_fuel():
+  r = S.OffroadReadings("CHEVROLET_TRAILBLAZER")
+  assert r.supported
+  frames = [(0x4D1, bytes.fromhex("0055000291c90000"), 0)]  # fuel level raw 201
+  out = r.update([(1_000_000_000, frames)], 1_100_000_000)
+  assert out["fuel_percent"] == pytest.approx(201 / 255 * 100)

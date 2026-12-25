@@ -527,6 +527,8 @@ class ClusterUiState:
     vehicle_class_detections: tuple[VehicleClassDetection, ...] = ()
     corner_radar_supported: bool = False
     tpms: TpmsInfo = TpmsInfo()
+    # The car's own distance-to-empty (B1 low CAN via /dev/shm/b1-car.json); None when not reported.
+    range_km: float | None = None
     radar_info_mode: int = 4
     radar_display_mode: int = 0
     radar_source_color_mode: int = 0

@@ -123,9 +123,12 @@ MALIBU_SOURCES = {
 }
 
 # Trailblazer (route 00000118 bus-0 frames, 2026-12-22/23): the same 0x3F9 fuel-used counter and
-# 0x120 odometer as the Traverse. Only those two, for per-trip economy in the phone app; the fuel
-# level/battery decoders stay off so the Traverse tank size in the snapshot cannot leak in.
+# 0x120 odometer as the Traverse, and the same 0x4D1 fuel level (byte5/255, already shown by the
+# web UI and phone app from raw CAN; GM carstate never fills fuelGauge, so the cluster was blank).
+# The level is a fraction only: the snapshot's litres stay Traverse-gated below, since this car's
+# tank size is not the Traverse's 82 L. Battery decoders stay off (no such frames confirmed here).
 TRAILBLAZER_SOURCES = {
+  (0x4D1, 0): ((FUEL_LEVEL_KEY, decode_fuel_level, 3_000_000_000),),  # 2 Hz
   (0x3F9, 0): ((ENGINE_KEY, decode_engine, ENGINE_MAX_AGE_NS),),  # 4 Hz
   (0x120, 0): ((ODOMETER_KEY, decode_odometer, 3_000_000_000),),  # 1 Hz
 }
@@ -204,8 +207,11 @@ def clear_vehicle_care(care) -> None:
   fill_vehicle_care(care, {}, False)
 
 
-def vehicle_care_snapshot(car_state) -> dict | None:
-  """JSON-ready valid readings from carState (rounded for display), or None when nothing is valid."""
+def vehicle_care_snapshot(car_state, car_fingerprint: str | None = None) -> dict | None:
+  """JSON-ready valid readings from carState (rounded for display), or None when nothing is valid.
+
+  fuelLiters uses the Traverse tank, so it is only included when the car is the Traverse (or
+  unknown, the legacy Traverse-only callers); a Trailblazer gets the percent alone."""
   care = getattr(car_state, "vehicleCare", None)
   if care is None or not bool(getattr(car_state, "canValid", True)) or getattr(car_state, "canTimeout", False):
     return None
@@ -213,7 +219,8 @@ def vehicle_care_snapshot(car_state) -> dict | None:
   try:
     if care.fuelLevelValid:
       snapshot["fuelLevelPercent"] = round(float(care.fuelLevel) * 100.0, 1)
-      snapshot["fuelLiters"] = round(float(care.fuelLevel) * TANK_LITERS, 1)
+      if car_fingerprint in (None, "CHEVROLET_TRAVERSE"):
+        snapshot["fuelLiters"] = round(float(care.fuelLevel) * TANK_LITERS, 1)
     if care.engineValid:
       snapshot["oilLifePercent"] = round(float(care.oilLifePercent))
     if care.odometerValid:

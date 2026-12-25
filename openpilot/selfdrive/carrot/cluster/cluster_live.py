@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from cluster_b1_car import B1CarReader
 from cluster_config import BLUE, DEFAULT_LANE_WIDTH_M, SHOW_PLOT_MODE_PARAM
 from cluster_ego import ego_model
 from cluster_gm_camera import GmCameraCanReader
@@ -538,7 +539,22 @@ class OpenpilotLiveSource:
         car_state = self._service_data("carState")
         fuel_gauge = safe_optional_float(car_state, "fuelGauge")
         if fuel_gauge is None or not 0.0 < fuel_gauge <= 1.0:
-            fuel_gauge = None
+            # GM carstate never fills fuelGauge; vehicleCare carries the same
+            # 0x4D1 level on the Traverse/Trailblazer (vehicle_care.py).
+            care = safe_get(car_state, "vehicleCare", None)
+            fuel_gauge = safe_optional_float(care, "fuelLevel") if bool(safe_get(care, "fuelLevelValid", False)) else None
+            if fuel_gauge is None or not 0.0 < fuel_gauge <= 1.0:
+                fuel_gauge = None
+        # Tire pressures / distance-to-empty from the B1 board (low CAN only).
+        # Only override what the car itself reported when the board has a
+        # fresh reading, so Hyundai carState.tpms cars keep theirs.
+        reader = self.__dict__.get("_b1_car_reader")
+        if reader is None:
+            reader = self.__dict__["_b1_car_reader"] = B1CarReader()
+        b1_tpms, range_km = reader.read()
+        tpms = b1_tpms if any(v is not None for v in (b1_tpms.fl, b1_tpms.fr, b1_tpms.rl, b1_tpms.rr)) else state.tpms
+        if range_km is None:
+            range_km = state.range_km
         energy_gauge_label = "battery" if bool(safe_get(car_state, "charging", False)) else self._energy_gauge_label
         urea_gauge = safe_optional_float(car_state, "ureaGauge")
         if urea_gauge is None or not 0.0 < urea_gauge <= 1.0:
@@ -707,6 +723,11 @@ class OpenpilotLiveSource:
             steering_output_normalized=steering_output_normalized,
             steering_output_kind=steering_output_kind,
             fuel_gauge=fuel_gauge,
+            tpms=tpms,
+            range_km=range_km,
+            # The standby (offroad) state has no fingerprint; the parser keeps
+            # the last car's, which the welcome screen's tank gate needs.
+            car_fingerprint=state.car_fingerprint or getattr(getattr(self, "parser", None), "car_fingerprint", ""),
             energy_gauge_label=energy_gauge_label,
             urea_gauge=urea_gauge,
             driving_mode=driving_mode,
