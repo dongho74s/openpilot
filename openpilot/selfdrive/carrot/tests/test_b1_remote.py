@@ -702,7 +702,8 @@ def test_what_the_cluster_side_of_the_test_answers(tmp_path, monkeypatch, side, 
 
 
 @pytest.mark.parametrize('firmware, side, answer', [('tx13-20261222', 'hazard', 'old'), ('tx13-20261222', 'left', 'failed'), ('tx15-20261223', 'hazard', 'failed'),
-  ('rx13-20261225', 'left', 'rx'), ('rx13-20261225', 'hazard', 'rx'), ('tx12-20261222', 'left', 'old')])
+  ('rx13-20261225', 'left', 'rx'), ('rx13-20261225', 'hazard', 'rx'), ('tx12-20261222', 'left', 'old'),
+  ('rx14-20261225', 'left', 'failed'), ('rx14-20261225', 'hazard', 'failed')])
 def test_hazards_need_newer_firmware(tmp_path, monkeypatch, firmware, side, answer):
   monkeypatch.setattr(b1, 'TRIAL_S', .01)
   r = make(tmp_path, onroad=True)

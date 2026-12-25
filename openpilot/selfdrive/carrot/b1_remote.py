@@ -1176,12 +1176,14 @@ class Remote:
       return 'invalid'
     if not self.connected():
       return 'offline'
-    # rx(받기 전용 캡처판)는 계기판 송신을 거절한다. 거절 답은 60초에 한 번만 와서
+    # rx13 이하(받기 전용 캡처판)는 계기판 송신을 거절한다. 거절 답은 60초에 한 번만 와서
     # 시험 중에 안 올 수 있으므로, 답을 기다리지 않고 펌웨어로 먼저 가른다.
+    # rx14부터는 우리 판이라 계기판(캡처 확정값)만 송신이 풀려 있다.
+    # 이름이 rx인 이유: tx로 하면 콤마 자동업데이트가 혁 tx판으로 덮는다.
     m = re.match(r'(tx|rx)(\d+)', getattr(self.board, 'firmware', None) or '')
-    if m and m[1] == 'rx':
+    if m and m[1] == 'rx' and int(m[2]) < 14:
       return 'rx'
-    if not m or int(m[2]) < (15 if side == 'hazard' else 13):
+    if not m or (m[1] == 'tx' and int(m[2]) < (15 if side == 'hazard' else 13)):
       return 'old'
     self.trial_over('failed')
     w = self.trial = {'side': TRIAL_SIDES[side], 'lit': 0, 'on': False, 'why': None, 'ended': asyncio.Event()}
