@@ -203,7 +203,7 @@ async def signal_test(params, side):
     except (asyncio.TimeoutError, TimeoutError):
       inside = "failed"
     if inside != "ok":
-      raise Rejected("cluster_" + (inside if inside in ("offline", "old") else "failed"))
+      raise Rejected("cluster_" + (inside if inside in ("offline", "old", "rx") else "failed"))
   finally:
     cluster.cancel()
     for path in (oc.CHECK_PATH, oc.CHECK_RESULT_PATH):

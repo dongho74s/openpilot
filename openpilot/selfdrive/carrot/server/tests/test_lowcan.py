@@ -164,7 +164,7 @@ LAMPS = {"ok": "ok", "busy": "lamps_busy", "failed": "lamps_failed", "뭔가": "
 
 
 @pytest.mark.parametrize("outside, inside, answer", [
-  ("ok", "ok", OK), ("ok", "failed", "cluster_failed"), ("ok", "old", "cluster_old"), ("ok", "offline", "cluster_offline"), ("ok", None, "cluster_offline"),
+  ("ok", "ok", OK), ("ok", "failed", "cluster_failed"), ("ok", "old", "cluster_old"), ("ok", "rx", "cluster_rx"), ("ok", "offline", "cluster_offline"), ("ok", None, "cluster_offline"),
   *((k, "ok", v) for k, v in LAMPS.items() if k != "ok"), (None, "ok", "lamps_failed")])
 def test_the_link_test_needs_both_the_lamps_and_the_cluster(rig, monkeypatch, tmp_path, outside, inside, answer):
   api.save_key(OLD)

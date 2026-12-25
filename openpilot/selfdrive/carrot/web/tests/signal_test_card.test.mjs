@@ -32,7 +32,7 @@ test("linked only when both lit; otherwise each device shows its own outcome", (
   assert.deepEqual(brief({ ...both, running: true }), ["running", "running", "testing", false]);
   assert.deepEqual(brief({ ...both, result: "linked" }), ["ok", "ok", "linked", true]);
   assert.equal(signalTestView({ ...both, result: "linked" }).linked, true);
-  for (const result of ["cluster_failed", "cluster_offline", "cluster_old"]) {
+  for (const result of ["cluster_failed", "cluster_offline", "cluster_old", "cluster_rx"]) {
     assert.deepEqual(brief({ ...both, result }), ["ok", "failed", result, true]);
   }
   for (const result of ["no_dongle", "lamps_failed"]) assert.deepEqual(brief({ ...both, result }), ["failed", "skipped", result, true]);
@@ -47,7 +47,7 @@ test("every state, line and server error has its words in all three languages", 
   const text = new Function(source.slice(source.indexOf("const text ="), source.indexOf("export const signalTestTitle")) + "return text;")();
   const server = readFileSync(new URL("../../server/features/lowcan.py", import.meta.url), "utf8");
   const errors = ["ignition", "obd_off", "obd_unregistered", "no_dongle", "not_parked", "driver", "lamps_busy", "lamps_failed",
-    "cluster_offline", "cluster_old", "cluster_failed"];
+    "cluster_offline", "cluster_old", "cluster_rx", "cluster_failed"];
   for (const error of errors.filter((e) => !e.startsWith("cluster_"))) assert.ok(server.includes(`"${error}"`), error);
   const keys = Object.keys(text.ko);
   for (const key of [...errors, "ready", "waiting", "loading", "unregistered", "off", "searching", "unavailable", "old", "running", "ok", "failed", "skipped",

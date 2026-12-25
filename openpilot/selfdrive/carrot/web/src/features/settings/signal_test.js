@@ -14,7 +14,7 @@ const text = {
     no_dongle: "OBD 동글에 연결하지 못해 깜빡이를 켜지 못했어요. 동글 전원과 다른 앱의 연결을 확인하세요.", not_parked: "P에 두고 세운 뒤 다시 눌러 주세요.",
     driver: "깜빡이 레버나 비상등이 켜져 있어요. 끄고 다시 눌러 주세요.", lamps_busy: "콤마가 다른 등을 쓰는 중이에요. 잠시 뒤 다시 눌러 주세요.",
     lamps_failed: "차가 바깥 깜빡이 명령을 받지 않았어요. 잠시 뒤 다시 눌러 주세요.", cluster_offline: "바깥 깜빡이는 켜졌지만 보드 연결이 끊겨 계기판에는 보내지 못했어요.",
-    cluster_old: "바깥 깜빡이는 켜졌지만 계기판 비상등은 보드 펌웨어 tx15부터 돼요.", cluster_failed: "바깥 깜빡이는 켜졌지만 보드가 계기판 신호를 내보내지 못했어요.",
+    cluster_old: "바깥 깜빡이는 켜졌지만 계기판 비상등은 보드 펌웨어 tx15부터 돼요.", cluster_rx: "바깥 깜빡이는 켜졌지만 보드가 받기 전용(rx)이라 계기판으로 보내지 못해요.", cluster_failed: "바깥 깜빡이는 켜졌지만 보드가 계기판 신호를 내보내지 못했어요.",
     ignition: "시동을 켜고 P에 둔 뒤 다시 눌러 주세요.",
   },
   en: {
@@ -39,6 +39,7 @@ const text = {
     lamps_failed: "The car did not take the exterior lamp command. Try again shortly.",
     cluster_offline: "The exterior lamps flashed, but the board lost its link, so the cluster got nothing.",
     cluster_old: "The exterior lamps flashed, but hazards on the cluster need board firmware tx15.",
+    cluster_rx: "The exterior lamps flashed, but the board is receive-only (rx), so it cannot send to the cluster.",
     cluster_failed: "The exterior lamps flashed, but the board could not send the cluster signal.",
     ignition: "Turn the ignition on, shift to Park and try again.",
   },
@@ -53,7 +54,7 @@ const text = {
     obd_unregistered: "尚未注册 OBD 扫描仪，请先在上方注册。", no_dongle: "无法连接 OBD 适配器，未能点亮转向灯。请检查适配器电源及其他应用的连接。",
     not_parked: "请停车并挂入 P 挡后再试。", driver: "转向拨杆或双闪已打开，请关闭后再试。", lamps_busy: "comma 正在使用其他车灯，请稍后再试。",
     lamps_failed: "车辆未接受车外转向灯指令，请稍后再试。", cluster_offline: "车外转向灯已闪烁，但板子连接中断，未能发送到仪表。",
-    cluster_old: "车外转向灯已闪烁，但仪表双闪需要板子固件 tx15。", cluster_failed: "车外转向灯已闪烁，但板子未能发送仪表信号。", ignition: "请启动车辆并挂入 P 挡后再试。",
+    cluster_old: "车外转向灯已闪烁，但仪表双闪需要板子固件 tx15。", cluster_rx: "车外转向灯已闪烁，但板子是只接收固件（rx），无法发送到仪表。", cluster_failed: "车外转向灯已闪烁，但板子未能发送仪表信号。", ignition: "请启动车辆并挂入 P 挡后再试。",
   },
 };
 

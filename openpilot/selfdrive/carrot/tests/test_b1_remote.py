@@ -267,7 +267,7 @@ class Cloud:
 
 class Board:
   """보드 흉내. says: 명령 바이트 → 답 글들. 답에 None이 있으면 그때 연결이 끊긴다."""
-  state = 'connected'
+  state, firmware = 'connected', 'tx24-20261224'
 
   def __init__(self, remote, **says):
     self.remote, self.sent = remote, []
@@ -701,7 +701,8 @@ def test_what_the_cluster_side_of_the_test_answers(tmp_path, monkeypatch, side, 
   assert r.trial is None and r.replies.empty() and not r.board.sent   # 보내기는 b1_alerts가 한다
 
 
-@pytest.mark.parametrize('firmware, side, answer', [('tx13-20261222', 'hazard', 'old'), ('tx13-20261222', 'left', 'failed'), ('tx15-20261223', 'hazard', 'failed')])
+@pytest.mark.parametrize('firmware, side, answer', [('tx13-20261222', 'hazard', 'old'), ('tx13-20261222', 'left', 'failed'), ('tx15-20261223', 'hazard', 'failed'),
+  ('rx13-20261225', 'left', 'rx'), ('rx13-20261225', 'hazard', 'rx'), ('tx12-20261222', 'left', 'old')])
 def test_hazards_need_newer_firmware(tmp_path, monkeypatch, firmware, side, answer):
   monkeypatch.setattr(b1, 'TRIAL_S', .01)
   r = make(tmp_path, onroad=True)

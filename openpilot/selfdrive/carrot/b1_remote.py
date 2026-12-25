@@ -1176,7 +1176,12 @@ class Remote:
       return 'invalid'
     if not self.connected():
       return 'offline'
-    if side == 'hazard' and (m := re.match(r'tx(\d+)', getattr(self.board, 'firmware', None) or '')) and int(m[1]) < 15:
+    # rx(받기 전용 캡처판)는 계기판 송신을 거절한다. 거절 답은 60초에 한 번만 와서
+    # 시험 중에 안 올 수 있으므로, 답을 기다리지 않고 펌웨어로 먼저 가른다.
+    m = re.match(r'(tx|rx)(\d+)', getattr(self.board, 'firmware', None) or '')
+    if m and m[1] == 'rx':
+      return 'rx'
+    if not m or int(m[2]) < (15 if side == 'hazard' else 13):
       return 'old'
     self.trial_over('failed')
     w = self.trial = {'side': TRIAL_SIDES[side], 'lit': 0, 'on': False, 'why': None, 'ended': asyncio.Event()}
