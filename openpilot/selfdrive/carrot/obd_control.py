@@ -180,7 +180,10 @@ REQUESTS = tuple(dict.fromkeys((POCKET_ON, POCKET_OFF, END_CONTROL, TESTER_PRESE
 # Adapter settings only; none of them puts a frame on the bus. ATRV reads the supply voltage (keeps the link busy).
 INIT = ("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATST19", "ATAT1", f"ATSH{BCM_TX:03X}", f"ATCRA{BCM_RX:03X}")
 AT_COMMANDS = ("ATZ", *INIT, "ATRV")
-BUS_ERRORS = ("CANERROR", "BUSERROR", "BUSBUSY", "RXERROR", "DATAERROR", "FBERROR", "BUFFERFULL", "STOPPED", "?")
+BUS_ERRORS = ("CANERROR", "BUSERROR", "BUSBUSY", "RXERROR", "DATAERROR", "FBERROR", "BUFFERFULL", "?")
+# STOPPED is not a bus error: the adapter aborted the request because a character arrived while it waited (or the clone
+# dongle wedged). 2026-12-25 in the car it answered STOPPED to ATZ on every reconnect while the hand-back AE 00 got no
+# prompt at all, so it is told apart from "bus" and the link is replaced instead of retried as-is.
 BUSY = "7FAE78"
 ADDRESS = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
@@ -296,8 +299,16 @@ class ElmLink:
     self.s = sock
     self.address = address
     self.pending = False   # a command was sent and its answer not read to the prompt: later answers cannot be trusted
+    self.last_lines = []   # the raw answer lines of the last request, for the hand-back failure log
     self.s.settimeout(0.05)
     reset = self.cmd("ATZ", 4.0)
+    if not any("ELM" in line.upper() for line in reset) and any("STOPPED" in line.upper() for line in reset):
+      # The previous session's last command was still running in the adapter when ATZ arrived and aborted it. Drain
+      # whatever it still sends and reset once more before giving the dongle up as not an ELM327.
+      self._drain()
+      time.sleep(0.3)
+      self._drain()
+      reset = self.cmd("ATZ", 4.0)
     if not any("ELM" in line.upper() for line in reset):
       raise OSError(f"not an ELM327: {reset}")
     for c in INIT:
@@ -352,9 +363,12 @@ class ElmLink:
     return [line.strip() for line in text_out.split("\r") if line.strip()]
 
   def request(self, payload, wait=2.0):
-    """'ok' (the BCM confirmed and said nothing else), 'busy' (only 7F AE 78), 'refused' (another 7F AE), 'bus' (an adapter
-    or CAN error) or 'none' (anything else, including no answer)."""
+    """'ok' (the BCM confirmed and said nothing else), 'busy' (only 7F AE 78), 'refused' (another 7F AE), 'stopped'
+    (the adapter aborted the request), 'bus' (an adapter or CAN error) or 'none' (anything else, including no answer)."""
     lines = [line.replace(" ", "").upper() for line in self.cmd(payload, wait)]
+    self.last_lines = lines
+    if any("STOPPED" in line for line in lines):
+      return "stopped"
     if any(err in line for line in lines for err in BUS_ERRORS):
       return "bus"
     confirm = "EE" + payload[2:4]
@@ -778,6 +792,7 @@ class ObdControl:
                                 # once the driver's lever or the hazards need the lamps
     self.turn_next = 0.0
     self.turn_end_fails = 0
+    self.turn_link_fails = 0   # hand-backs in a row the BCM never answered (bus/stopped/none): the link is replaced
     self.turn_release_fails = 0
     self.turn_gave_up = False   # the BCM kept refusing releases in this hold: no more lighting until it ends
     self.owed_next = 0   # which owed dongle to try next (they take turns while one cannot be reached)
@@ -1022,7 +1037,12 @@ class ObdControl:
     self.state = "connecting"
     self._close()
     lamp_may_be_held = self.turn_lit or self.turn_held or self.rev_lit or self.body_addr
-    self.next_connect = t + (TURN_RECONNECT_S if lamp_may_be_held and self.onroad else RETRY_S)
+    # A hand-back that keeps failing stretches the reconnect pace (2 s -> 4 -> 8 -> 15): a wedged dongle answering
+    # STOPPED to every ATZ otherwise cycles connect/fail as fast as it can and floods the Bluetooth adapter, which
+    # the other links (phone, B1 board, remote) share. The first retries stay fast: a lamp may be lit.
+    stretch = min(3, self.turn_end_fails // TURN_END_FORCE_TRIES)
+    fast = min(RETRY_S, TURN_RECONNECT_S * 2 ** stretch)
+    self.next_connect = t + (fast if lamp_may_be_held and self.onroad else RETRY_S)
 
   def _open(self, t):
     try:
@@ -1818,7 +1838,7 @@ class ObdControl:
         self.turn_lit = self.flash_lit = self.night_sent = self.beam_lit = self.hb_lit = False
         self.turn_release_fails = 0
         if keep_pocket:
-          self.bcm_owed, self.turn_end_fails, self.error = True, 0, ""
+          self.bcm_owed, self.turn_end_fails, self.turn_link_fails, self.error = True, 0, 0, ""
           self.turn_freed = self.lever
           return
       elif keep_pocket and not self.lever and self.turn_end_fails + 1 < TURN_END_FORCE_TRIES:
@@ -1863,7 +1883,7 @@ class ObdControl:
     if (others or _set_marker(self.show_path, None)) and (not self.turn_held or self._mark_turn(None)):
       self.show_owed = others
       self.turn_lit = self.flash_lit = self.night_sent = self.beam_lit = self.hb_lit = False
-      self.turn_end_fails = self.turn_release_fails = 0
+      self.turn_end_fails = self.turn_link_fails = self.turn_release_fails = 0
       self.error = ""
     else:
       self.error = "could not clear the turn marker"
@@ -1873,6 +1893,18 @@ class ObdControl:
     self.turn_end_fails += 1
     self.error = f"turn hand-back not confirmed: {st}"
     self.turn_next = t + TURN_END_RETRY_S
+    if st in ("bus", "stopped", "none"):
+      self.turn_link_fails += 1
+      raw = getattr(self.link, "last_lines", []) if self.link is not None else []
+      cloudlog.warning(f"obd_control: hand-back {st} (#{self.turn_link_fails}), adapter said {raw}")
+      if self.turn_link_fails >= TURN_END_FORCE_TRIES and not self.stopping:
+        # The same link keeps failing the hand-back without the BCM ever answering (refused/busy would prove it
+        # alive): retrying on it forever only hammers the Bluetooth adapter. Drop it; the reconnect resets the
+        # dongle (ATZ + INIT) and the owed hand-back runs again on the fresh link. The marker stays either way.
+        self.turn_link_fails = 0
+        raise OSError(f"turn hand-back {st} {TURN_END_FORCE_TRIES} times: dropping the dongle link")
+    else:
+      self.turn_link_fails = 0
 
   def _end_control_done(self, t):
     """AE 00 was confirmed: every output went back to the BCM, the reverse lamps too (lit again next if still wanted)."""

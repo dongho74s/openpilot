@@ -416,6 +416,7 @@ def elm_with(answer):
   ("7FAE78\r\r>", "busy"),
   ("7F AE 31\r\r>", "refused"),
   ("CAN ERROR\r\r>", "bus"),
+  ("STOPPED\r\r>", "stopped"),         # the adapter aborted the request: not a bus error, the link is replaced
   ("NO DATA\r\r>", "none"),
   ("EE\r1B\r\r>", "none"),             # split over two lines is not a confirmation
   ("EE1B\r7F AE 31\r\r>", "refused"),
@@ -439,6 +440,21 @@ def test_end_control_confirmation():
 def test_link_setup_must_be_accepted(refuse):
   with pytest.raises(OSError):
     oc.ElmLink(FakeSock(lambda cmd: elm_reply(cmd, refuse=refuse)))
+
+
+def test_atz_stopped_is_retried_once():
+  # 2026-12-25 in the car: the wedged dongle answered STOPPED to ATZ on every reconnect. One drained retry is owed
+  # before the dongle is given up as not an ELM327; a second STOPPED still fails the setup.
+  calls = {"ATZ": 0}
+  def reply(cmd):
+    if cmd == "ATZ":
+      calls["ATZ"] += 1
+      return "STOPPED\r\r>" if calls["ATZ"] == 1 else "\r\rELM327 v2.3\r\r>"
+    return elm_reply(cmd)
+  oc.ElmLink(FakeSock(reply))
+  assert calls["ATZ"] == 2
+  with pytest.raises(OSError):
+    oc.ElmLink(FakeSock(lambda cmd: "STOPPED\r\r>" if cmd == "ATZ" else elm_reply(cmd)))
 
 
 def test_link_sets_up_the_bcm_and_sends_nothing_else():
