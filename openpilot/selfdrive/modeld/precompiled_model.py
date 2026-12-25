@@ -169,10 +169,12 @@ def gpu_usb_link_failure(detail: str, manifest: dict) -> bool:
   # This runtime binds AMD.error_state to the USB link's error word. -1 is
   # libusb I/O failure or a short transfer; +1 is LIBUSB_TRANSFER_ERROR from
   # usb_reap copying the asynchronous transfer status, not a model prediction.
+  # -4 is LIBUSB_ERROR_NO_DEVICE: the dock vanished from USB (power/cable),
+  # which says nothing about the model file either.
   # Other runtime versions/codes need their own source verification first.
   runtime = manifest.get('runtime')
   return (isinstance(runtime, dict) and runtime.get('sha256') in VERIFIED_USB_RUNTIMES and
-          re.search(r'^(?:RuntimeError: )?AMD(?::[0-9]+)? failed with -?1\Z', detail.rstrip(), re.MULTILINE) is not None)
+          re.search(r'^(?:RuntimeError: )?AMD(?::[0-9]+)? failed with (?:-?1|-4)\Z', detail.rstrip(), re.MULTILINE) is not None)
 
 
 def gpu_restart_failure(detail: str, manifest: dict) -> bool:

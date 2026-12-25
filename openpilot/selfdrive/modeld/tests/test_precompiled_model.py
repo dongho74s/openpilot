@@ -228,7 +228,7 @@ USB_LINK_FAILURE = 'Traceback (most recent call last):\n  input_upload\nRuntimeE
 
 
 @pytest.mark.parametrize('phase', ['load', 'boot_validation', 'inference'])
-@pytest.mark.parametrize('code', [-1, 1])
+@pytest.mark.parametrize('code', [-1, 1, -4])
 def test_pinned_usb_link_error_preserves_failure_without_blacklisting(tmp_path, phase, code):
   error = USB_LINK_FAILURE.replace("with -1", f"with {code}")
   path = tmp_path / 'model.pkl'
@@ -244,7 +244,8 @@ def test_pinned_usb_link_error_preserves_failure_without_blacklisting(tmp_path, 
 
 @pytest.mark.parametrize('error', ['AMD failed with -1', 'RuntimeError: AMD failed with -1',
                                  'RuntimeError: AMD:0 failed with -1', 'RuntimeError: AMD failed with 1',
-                                 'RuntimeError: AMD:0 failed with 1', USB_LINK_FAILURE])
+                                 'RuntimeError: AMD:0 failed with 1', 'RuntimeError: AMD failed with -4',
+                                 'RuntimeError: AMD:0 failed with -4', USB_LINK_FAILURE])
 def test_usb_link_error_matches_only_verified_runtime(error):
   assert pm.gpu_usb_link_failure(error, {'runtime': {'sha256': USB_RUNTIME_SHA}})
   for manifest in ({}, {'runtime': None}, {'runtime': []}, {'runtime': {'sha256': 'b' * 64}}):
@@ -254,7 +255,8 @@ def test_usb_link_error_matches_only_verified_runtime(error):
 @pytest.mark.parametrize('error', ['RuntimeError: AMD failed with -2', 'RuntimeError: AMD failed with 2',
                                  'ValueError: AMD failed with -1', 'RuntimeError: AMD failed with -10',
                                  'RuntimeError: AMD failed with -1\nValueError: checksum mismatch',
-                                 'RuntimeError: quoted AMD failed with -1', 'RuntimeError: NV failed with -1'])
+                                 'RuntimeError: quoted AMD failed with -1', 'RuntimeError: NV failed with -1',
+                                 'RuntimeError: AMD failed with 4', 'RuntimeError: AMD failed with -40'])
 def test_ambiguous_or_other_gpu_errors_still_reject(tmp_path, error):
   (tmp_path / 'installed.json').write_text(json.dumps(
     {'pickle': {'sha256': 'a' * 64}, 'runtime': {'sha256': USB_RUNTIME_SHA}}))
@@ -266,7 +268,7 @@ def test_ambiguous_or_other_gpu_errors_still_reject(tmp_path, error):
                                           ({'boot_id': ''}, False), ({'phase': 'unknown'}, False),
                                           ({'pickle_sha256': 'b' * 64}, False), ({'rejected': False}, False)])
 @pytest.mark.parametrize('phase', ['load', 'boot_validation', 'inference'])
-@pytest.mark.parametrize('code', [-1, 1])
+@pytest.mark.parametrize('code', [-1, 1, -4])
 def test_old_usb_link_block_needs_new_boot_and_matching_artifact(tmp_path, monkeypatch, change, allowed, phase, code):
   error = USB_LINK_FAILURE.replace("with -1", f"with {code}")
   from openpilot.selfdrive.modeld import egpu_worker_progress
@@ -284,7 +286,7 @@ def test_old_usb_link_block_needs_new_boot_and_matching_artifact(tmp_path, monke
     assert not pm.retry_usb_rejection(tmp_path, 'a' * 64)
 
 
-@pytest.mark.parametrize('code', [-1, 1])
+@pytest.mark.parametrize('code', [-1, 1, -4])
 def test_previous_usb_link_block_revalidates_files_and_smoke_receipt(tmp_path, monkeypatch, code):
   error = USB_LINK_FAILURE.replace("with -1", f"with {code}")
   from openpilot.selfdrive.modeld import egpu_worker_progress
