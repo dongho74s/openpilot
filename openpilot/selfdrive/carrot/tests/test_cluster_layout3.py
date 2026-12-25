@@ -35,6 +35,12 @@ def test_screen_mode_10_is_layout_3():
   assert cluster_screen_layout(10) == CLUSTER_LAYOUT_LAYOUT3
 
 
+def test_a_speed_nobody_knows_is_not_zero():
+  state = base_state(speed_kph=0., display_speed_kph=None)
+  assert L3.speed_text(state) == "0"
+  assert L3.speed_text(replace(state, speed_known=False)) == "--"
+
+
 def sign_state(kind, distance=445, limit=None, **changes):
   return base_state(safety_sign_type=kind, safety_sign_distance_m=distance, safety_sign_limit_kph=limit, **changes)
 
