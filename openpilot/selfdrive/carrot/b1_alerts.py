@@ -33,7 +33,7 @@ HOME = Path('/data/carrot-b1')
 STATUS = '/dev/shm/b1-board.json'   # 당근웹 설정 화면이 읽는 연결 상태
 LEFT, RIGHT, BOTH = 1, 2, 3
 SIDES = {'left': LEFT, 'right': RIGHT, 'hazard': BOTH}   # obd_control이 알리는 이름. 비상등은 보드 tx15부터(앞 판은 받지 않는다)
-OP_SIGNAL, OP_SEAT, OP_BEAT, MIN_FIRMWARE, BEAT_FIRMWARE = 0x32, 0x33, 0x34, 13, 24
+OP_SIGNAL, OP_SEAT, OP_BEAT, OP_WIFI, MIN_FIRMWARE, BEAT_FIRMWARE = 0x32, 0x33, 0x34, 0x36, 13, 24
 SIGNAL_TTL_MS, SIGNAL_REFRESH_S = 1200, 0.5
 BEAT_S, BEAT_MOVED_S = 0.75, 0.02   # 바깥 등의 박자(obd_control의 BLINK_ON_S + BLINK_OFF_S). 이만큼 움직였으면 바로 다시 알린다
 LOOP_S, PARKED_LOOP_S = 0.05, 0.5
@@ -115,6 +115,24 @@ class SignalSender:
       return OP_SIGNAL, bytes([now[0], now[1]]) + ttl
     ms = lambda s: (int(s * 1000) & 0xffffffff).to_bytes(4, 'little')  # noqa: E731
     return OP_BEAT, bytes([now[0], now[1] == 'take']) + ttl + ms(t) + ms(self.beat)
+
+
+def hotspot_credentials(run=None):
+  """콤마 핫스팟 이름·암호. 보드 펌웨어(rx15부터)에는 안 들어 있어 암호화된 블루투스로 넘긴다.
+  NetworkManager의 Hotspot 연결에서 읽고, 못 읽으면 None."""
+  import subprocess
+  run = run or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout)
+  try:
+    out = run(['nmcli', '-s', '-g', '802-11-wireless.ssid,802-11-wireless-security.psk', 'connection', 'show', 'Hotspot'])
+    ssid, password = out.strip().splitlines()[:2]
+    return (ssid, password) if ssid and len(password) >= 8 else None
+  except Exception:
+    return None
+
+
+def wifi_provision_body(credentials):
+  ssid, password = credentials
+  return ssid.encode() + b'\0' + password.encode()
 
 
 def near_line(model, limit=1.3):
@@ -275,7 +293,7 @@ async def rest(inputs, lamps, seconds, clock, sleep):
 async def drive(board, inputs, wanted, log, clock=time.monotonic, sleep=asyncio.sleep, remote=None, seat_on=lambda: True, updater=None):
   """붙어 있는 동안 도는 고리. b1 명령이 보드를 원하거나 너무 오래 못 붙으면 끝난다(까닭을 돌려준다).
   remote가 있고 세워 둔 동안에는 천천히 돌며 연결만 지킨다. 앱 명령을 하는 중에는 끝까지 연결을 놓지 않는다."""
-  rules, signal, lost, ready, tick, told, refused, old = SeatRules(), SignalSender(), clock(), False, 0, None, False, False
+  rules, signal, lost, ready, tick, told, refused, old, provisioned = SeatRules(), SignalSender(), clock(), False, 0, None, False, False, False
   shown = 0, False   # 계기판에 보이는 것(쪽, 켜진 순간)
   while True:
     t = clock()
@@ -302,6 +320,15 @@ async def drive(board, inputs, wanted, log, clock=time.monotonic, sleep=asyncio.
         if remote:
           remote.update_safe = inputs.update_safe()
         updater.tick(inputs.update_safe(), bool(remote and remote.busy))
+      if ready and not provisioned:
+        provisioned = True
+        m = re.match(r'rx(\d+)', board.firmware or '')
+        if m and int(m[1]) >= 15 and (credentials := hotspot_credentials()):
+          try:
+            await board.send(OP_WIFI, wifi_provision_body(credentials))
+            log('b1_alerts: 핫스팟 정보를 보드에 넘김')
+          except Exception as e:
+            log(f'b1_alerts: 핫스팟 정보를 못 넘김 {type(e).__name__}')
       if ready:
         try:
           if remote:
