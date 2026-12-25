@@ -386,6 +386,8 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         roadEdges: { kind: "list<struct>", offset: 6, schema: XYZT_SCHEMA },
         roadEdgeStds: { kind: "list<float32>", offset: 10 },
         leadsV3: { kind: "list<struct>", offset: 12, schema: LEAD_V3_SCHEMA },
+        // acceleration @19 is the pointer after leadsV3 @18: pretty mode's path braking gradient
+        acceleration: { kind: "struct", offset: 13, schema: XYZT_SCHEMA },
         meta: { kind: "struct", offset: 8, schema: MODEL_META_SCHEMA },
       },
     },
