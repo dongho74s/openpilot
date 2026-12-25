@@ -26,6 +26,7 @@ from .services.git_status import git_status_loop
 from .services.heartbeat import heartbeat_loop
 from .services.params import HAS_PARAMS, Params
 from .services.popular_values import start_popular_value_upload
+from .services import road_map
 from .services.settings import get_settings_cached
 from .services.static_assets import create_static_cache_middleware, start_precompress
 from .features.tuning_advice import tuning_advice_loop
@@ -128,6 +129,7 @@ async def on_startup(app: web.Application) -> None:
   app["settings_warm_task"] = asyncio.create_task(_warm_settings_cache())
   app["precompress_task"] = start_precompress(str(WEB_DIR))
   app["tuning_advice_task"] = asyncio.create_task(tuning_advice_loop(app))
+  road_map.start()
 
 
 async def on_cleanup(app: web.Application) -> None:
