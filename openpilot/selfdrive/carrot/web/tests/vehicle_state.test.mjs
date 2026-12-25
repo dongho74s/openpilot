@@ -178,3 +178,27 @@ test("B1 frames decode tire pressures and range, held for minutes", async () => 
   assert.equal(store.get("tireFlKpa", 1_000_000 + 481_000), null);
   assert.equal(store.anyFresh(1_000_000 + 60_000), false);  // slow keys alone are not "live"
 });
+
+// Multipack signals, real Trailblazer capture 2026-12-25 14:34-14:41.
+test("B1 frames decode cluster turn, windows, seats, defrost, drive mode", async () => {
+  const { decodeB1Frame } = await import("../src/features/tools/vehicle_state.js");
+  assert.deepEqual(decodeB1Frame(0x1020c040, [34, 0, 0, 40, 9]),
+                   { clusterTurnLeft: 1, clusterTurnRight: 0, clusterHazard: 0 });
+  assert.deepEqual(decodeB1Frame(0x1020c040, [6, 0, 0, 42, 13]),
+                   { clusterTurnLeft: 0, clusterTurnRight: 0, clusterHazard: 1 });
+  assert.deepEqual(decodeB1Frame(0x1064a040, [46, 40]),
+                   { windowFl: 6, windowFr: 0, windowRl: 5, windowRr: 5 });
+  assert.deepEqual(decodeB1Frame(0x10722040, [12, 9, 60, 44]),
+                   { seatDriverMode: 1, seatDriverLevel: 3, seatPassengerMode: 2, seatPassengerLevel: 2 });
+  assert.deepEqual(decodeB1Frame(0x10380099, [1]), { rearDefrostOn: 1 });
+  assert.deepEqual(decodeB1Frame(0x10254040, [16, 0, 0, 0, 2, 0, 0, 112]),
+                   { driveModeBit4: 1, driveModeBit0: 0 });
+  const store = new VehicleStateStore();
+  store.applyB1Frames([{ id: 0x1064a040, data: [46, 40], age: 0 },
+                       { id: 0x10722040, data: [12, 9, 60, 44], age: 0 },
+                       { id: 0x10380099, data: [1], age: 0 }], 300_000);
+  const html = buildVehicleStateHtml(store, 300_000, "live");
+  for (const expected of ["운전석 창문 (B1)", "열림 6/6", "열선 3단계", "통풍 2단계", "뒤 열선 (B1)"]) {
+    assert.match(html, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), expected);
+  }
+});

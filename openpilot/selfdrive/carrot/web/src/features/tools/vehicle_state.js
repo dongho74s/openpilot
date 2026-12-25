@@ -60,6 +60,11 @@
 //   0x103D40xx TPMS: 6 bytes, byte0 MSB = invalid, bytes2-5 = FL/RL/FR/RR x4 kPa (b1_remote.FIELDS;
 //              Trailblazer 2026-12-25: 24 24 3e 3d 3e 3f -> 248/244/248/252 kPa, every 1.5-2.5 min)
 //   0x104480xx distance-to-empty: low 17 bits / 64 km, bit17 = invalid (b1_remote.FIELDS)
+// Trailblazer capture 2026-12-25 (multipack-signals-1225): cluster turn 0x1020C0xx byte0
+//   bit5 left / bit6 right / bit2 hazard; windows 0x1064A0xx 3-bit fields (0 closed, 6 open,
+//   rear closed baseline unconfirmed); rear defrost 0x103800xx [1]=on; seat byte 12=heat
+//   9=cool, level byte 60/44/36 = 3/2/1; drive-mode switch 0x102540xx byte0 bit4/bit0 pulses
+//   (which is 4WD vs sport is a candidate, labelled as such). Display only, no control.
 import { decodeVizCan } from "../drive/contents/traverse_live/link.js";
 
 function uiText(key, fallback) {
@@ -245,10 +250,25 @@ export function decodeB1Frame(id, d) {
                targetGearRaw: beSignal(d, 14, 4) };
     case 0x10722000: {
       if (d.length < 4) return null;
-      const level = (start) => [0, 1, 2, 3, 4].reduce((n, i) => n + beSignal(d, start + i, 1), 0);
-      return { seatDriverMode: beSignal(d, 4, 2), seatDriverLevel: level(16),
-               seatPassengerMode: beSignal(d, 12, 2), seatPassengerLevel: level(24) };
+      const mode = (b) => b === 12 ? 1 : b === 9 ? 2 : 0;   // 1 heat, 2 cool (capture 2026-12-25)
+      const level = (b) => ({ 60: 3, 44: 2, 36: 1 })[b] ?? 0;
+      return { seatDriverMode: mode(d[0]), seatDriverLevel: level(d[2]),
+               seatPassengerMode: mode(d[1]), seatPassengerLevel: level(d[3]) };
     }
+    case 0x1020c000:
+      if (d.length < 5) return null;
+      return { clusterTurnLeft: (d[0] >> 5) & 1, clusterTurnRight: (d[0] >> 6) & 1,
+               clusterHazard: (d[0] >> 2) & 1 };
+    case 0x1064a000:
+      if (d.length < 2) return null;
+      return { windowFl: d[0] & 7, windowFr: d[1] & 7,
+               windowRl: (d[0] >> 3) & 7, windowRr: (d[1] >> 3) & 7 };
+    case 0x10380000:
+      if (d.length < 1) return null;
+      return { rearDefrostOn: d[0] ? 1 : 0 };
+    case 0x10254000:
+      if (d.length < 1) return null;
+      return { driveModeBit4: (d[0] >> 4) & 1, driveModeBit0: d[0] & 1 };
     case 0x10708000:
       if (d.length < 5) return null;
       return { cabinTempC: beSignal(d, 17, 10) * 0.146628 - 50,
@@ -539,6 +559,16 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
     const v = get(key);
     return v == null ? null : (v ? uiText("vehicle_state_belt_on", "착용") : uiText("vehicle_state_belt_off", "미착용"));
   };
+  const windowText = (key) => {
+    const v = get(key);
+    return v == null ? null : v === 0 ? uiText("vehicle_state_door_closed", "닫힘")
+      : `${uiText("vehicle_state_door_open", "열림")} ${v}/6`;
+  };
+  const driveModeText = () => {
+    const a = get("driveModeBit4"), b = get("driveModeBit0");
+    if (a == null && b == null) return null;
+    return a ? "4WD 후보" : b ? "스포츠 후보" : uiText("vehicle_state_off", "꺼짐");
+  };
   const bodyCard = card(uiText("vehicle_state_section_body", "차체"),
     kv(uiText("vehicle_state_door_fl", "운전석 문"), doorText("doorFl")) +
     kv(uiText("vehicle_state_door_fr", "조수석 문"), doorText("doorFr")) +
@@ -547,13 +577,21 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
     kv(uiText("vehicle_state_belt_driver", "운전석 안전벨트"), beltText("beltDriver")) +
     kv(uiText("vehicle_state_belt_passenger", "조수석 안전벨트"), beltText("beltPassenger")) +
     kv(uiText("vehicle_state_intellibeam", "인텔리빔"), onOff("intellibeam")) +
-    kv(uiText("vehicle_state_hands_off", "핸즈오프 감지"), onOff("handsOff")));
+    kv(uiText("vehicle_state_hands_off", "핸즈오프 감지"), onOff("handsOff")) +
+    kv(uiText("vehicle_state_cluster_hazard", "비상등 (B1)"), onOff("clusterHazard")) +
+    kv(uiText("vehicle_state_window_fl", "운전석 창문 (B1)"), windowText("windowFl")) +
+    kv(uiText("vehicle_state_window_fr", "조수석 창문 (B1)"), windowText("windowFr")) +
+    kv(uiText("vehicle_state_window_rl", "뒤 왼쪽 창문 (B1)"), windowText("windowRl")) +
+    kv(uiText("vehicle_state_window_rr", "뒤 오른쪽 창문 (B1)"), windowText("windowRr")) +
+    kv(uiText("vehicle_state_drive_mode_switch", "드라이브 모드 스위치 (B1, 후보)"), driveModeText()));
 
   const seatText = (modeKey, levelKey) => {
     const mode = get(modeKey), level = get(levelKey);
     if (mode == null) return null;
     if (!mode && !level) return uiText("vehicle_state_off", "꺼짐");
-    return `${uiText("vehicle_state_seat_mode", "모드")} ${mode} · ${level ?? 0}${uiText("vehicle_state_gap_step", "단계")}`;
+    const name = mode === 1 ? uiText("vehicle_state_seat_heat", "열선")
+      : mode === 2 ? uiText("vehicle_state_seat_cool", "통풍") : uiText("vehicle_state_seat_mode", "모드");
+    return `${name} ${level ?? 0}${uiText("vehicle_state_gap_step", "단계")}`;
   };
   const hvacCard = card(uiText("vehicle_state_section_hvac", "공조 · 실내 (B1)"),
     kv(uiText("vehicle_state_ac", "에어컨"), onOff("acOn")) +
@@ -564,7 +602,9 @@ export function buildVehicleStateHtml(store, nowMs, status = "live") {
     kv(uiText("vehicle_state_cabin_temp", "실내 온도"), show("cabinTempC", (v) => `${v.toFixed(1)} °C`)) +
     kv(uiText("vehicle_state_cabin_humidity", "실내 습도"), show("cabinHumidityPct", fmt.pct)) +
     kv(uiText("vehicle_state_seat_driver", "운전석 시트 열선·통풍"), seatText("seatDriverMode", "seatDriverLevel")) +
-    kv(uiText("vehicle_state_seat_passenger", "조수석 시트 열선·통풍"), seatText("seatPassengerMode", "seatPassengerLevel")));
+    kv(uiText("vehicle_state_seat_passenger", "조수석 시트 열선·통풍"), seatText("seatPassengerMode", "seatPassengerLevel")) +
+    kv(uiText("vehicle_state_front_defrost", "앞유리 송풍 (B1)"), onOff("defrostOn")) +
+    kv(uiText("vehicle_state_rear_defrost", "뒤 열선 (B1)"), onOff("rearDefrostOn")));
   const audioCard = card(uiText("vehicle_state_section_audio", "오디오 (B1)"),
     kv(uiText("vehicle_state_volume", "볼륨"), show("volumeDb", (v) => `${v.toFixed(1)} dB`)) +
     kv(uiText("vehicle_state_bass", "베이스"), show("audioBass", fmt.int)) +
