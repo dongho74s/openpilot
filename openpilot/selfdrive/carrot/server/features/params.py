@@ -382,10 +382,11 @@ async def api_params_restore_json(request: web.Request) -> web.Response:
 
 
 async def api_parking_floor(request):
-  """마지막으로 세운 지하 층. parking_floor가 /data/parking-floor.json에 적어 둔다."""
+  """마지막으로 세운 층(지하 -N, 지상 0, 지상 N층 +N). parking_floor가 /data/parking-floor.json에 적어 둔다.
+  앱 내차 위치 찾기용이라 지하만 거르는 parked()와 달리 지상 층도 그대로 내보낸다."""
   try:
-    from openpilot.selfdrive.carrot.parking_floor import parked
-    return web.json_response({"ok": True, "parkedFloor": parked()})
+    from openpilot.selfdrive.carrot.parking_floor import Store
+    return web.json_response({"ok": True, "parkedFloor": Store().load()})
   except Exception as e:
     return web.json_response({"ok": False, "error": str(e)}, status=500)
 
