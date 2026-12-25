@@ -1,0 +1,262 @@
+"""Display-only vehicle-kind shadow: motorcycle / truck / car from the road camera.
+
+Why: the driving model's leadsV3 carries no kind, and on the Trailblazer the
+stock camera's F_Vision object frames (which do carry kind on a Traverse)
+never reach the panda (bus 1 absent in 2026-12-23/24 censuses). So a small
+detector (YOLOX-nano, COCO) runs at low rate on road frames and its boxes are
+matched to the cars the pretty mode / monitor already draw, only to pick the
+sprite. Nothing here feeds control, planning, or alerts.
+
+Safety / load rules (same pattern as signal_color_shadow):
+- Opt-in only: /data/vehicle-class-shadow/enabled == '1' AND a hash-pinned
+  model artifact installed beside it. Default off, absent model = no process.
+- Little cores only, nice 19, one OpenCV thread, <=2 Hz and <=25% of one CPU
+  average duty (next_delay). A slow frame never queues catch-up work.
+- Output is latest.json (atomic replace) + a rate-limited cloudlog event.
+  The web server serves latest.json read-only; stale data draws as 'car'.
+
+The model file is NOT in this repo (3.6 MB binary; YOLOX is Apache-2.0 but
+redistribution needs its license notice decided first). Install it as
+/data/vehicle-class-shadow/yolox_nano.onnx with the pinned sha256 below.
+"""
+import hashlib
+import json
+import os
+import time
+from pathlib import Path
+
+DIRECTORY = Path('/data/vehicle-class-shadow')
+MODEL_NAME = 'yolox_nano.onnx'
+MODEL_SHA256 = 'c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d'
+INPUT_SIZE = 416
+CONF_MIN = 0.35
+MAX_AGE_MS = 1500
+# COCO ids we keep; everything else is ignored before NMS.
+COCO_KIND = {0: 'ped', 1: 'moto', 2: 'car', 3: 'moto', 5: 'truck', 7: 'truck'}
+COCO_LABEL = {0: 'person', 1: 'bicycle', 2: 'car', 3: 'motorcycle', 5: 'bus', 7: 'truck'}
+# Road camera (ar_ox): focal 2648 px on 1928 width. Bearing of a lead at
+# (forward x, right-positive lateral y) projects to u = .5 + FOCAL_FRAC*y/x.
+# Calibration pitch/roll are ignored; matching tolerance absorbs them.
+FOCAL_FRAC = 2648.0 / 1928.0
+WIDTH_M = {'car': 1.8, 'truck': 2.45, 'moto': 0.8, 'ped': 0.6}
+
+
+def requested(directory=DIRECTORY):
+  try:
+    return (Path(directory) / 'enabled').read_text().strip() == '1'
+  except OSError:
+    return False
+
+
+def validate_artifact(directory=DIRECTORY):
+  path = Path(directory) / MODEL_NAME
+  if hashlib.sha256(path.read_bytes()).hexdigest() != MODEL_SHA256:
+    raise ValueError('vehicle-class ONNX checksum mismatch')
+  return path
+
+
+def next_delay(work_wall, work_cpu):
+  """At most 2 Hz, with <=25% of one CPU average duty."""
+  return max(0.05, 0.5 - work_wall, 3 * work_cpu)
+
+
+def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN):
+  """YOLOX raw output -> detections in image fractions. Pure (numpy only).
+
+  out: (N, 5+80) for the 416 input with letterbox top-left anchored, as in
+  the offline prototype. Returns [{kind,label,conf,cx,cy,w,h,bottom}] with
+  cx/cy/w/h/bottom as fractions of the source image.
+  """
+  import numpy as np
+  p = np.asarray(out, dtype=np.float64).copy()
+  if p.ndim != 2 or p.shape[1] < 85 or img_w <= 0 or img_h <= 0:
+    raise ValueError('malformed YOLOX output')
+  grids, strides = [], []
+  for st in (8, 16, 32):
+    g = size // st
+    yv, xv = np.meshgrid(np.arange(g), np.arange(g), indexing='ij')
+    grids.append(np.stack([xv, yv], 2).reshape(-1, 2))
+    strides.append(np.full((g * g, 1), st))
+  grid, stride = np.concatenate(grids), np.concatenate(strides)
+  if len(p) != len(grid):
+    raise ValueError('YOLOX output rows do not match input size')
+  p[:, :2] = (p[:, :2] + grid) * stride
+  p[:, 2:4] = np.exp(np.clip(p[:, 2:4], -10, 10)) * stride
+  scores = p[:, 4:5] * p[:, 5:]
+  cls = np.argmax(scores, 1)
+  conf = np.max(scores, 1)
+  scale = min(size / img_w, size / img_h)
+  cand = []
+  for i in range(len(conf)):
+    if conf[i] <= conf_min or int(cls[i]) not in COCO_KIND:
+      continue
+    cx, cy, bw, bh = (p[i, 0] / scale / img_w, p[i, 1] / scale / img_h,
+                      p[i, 2] / scale / img_w, p[i, 3] / scale / img_h)
+    if not (0 <= cx <= 1 and 0 <= cy <= 1 and 0 < bw <= 1 and 0 < bh <= 1):
+      continue
+    cand.append({'kind': COCO_KIND[int(cls[i])], 'label': COCO_LABEL[int(cls[i])],
+                 'conf': float(conf[i]), 'cx': float(cx), 'cy': float(cy),
+                 'w': float(bw), 'h': float(bh), 'bottom': float(cy + bh / 2)})
+  # Greedy NMS (IoU > 0.45), strongest first; few candidates, no cv2 needed.
+  cand.sort(key=lambda d: -d['conf'])
+  kept = []
+  for d in cand:
+    def iou(o):
+      x0, y0 = max(d['cx'] - d['w'] / 2, o['cx'] - o['w'] / 2), max(d['cy'] - d['h'] / 2, o['cy'] - o['h'] / 2)
+      x1, y1 = min(d['cx'] + d['w'] / 2, o['cx'] + o['w'] / 2), min(d['cy'] + d['h'] / 2, o['cy'] + o['h'] / 2)
+      inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+      return inter / max(1e-9, d['w'] * d['h'] + o['w'] * o['h'] - inter)
+    if all(iou(o) <= 0.45 for o in kept):
+      kept.append(d)
+  return kept[:12]
+
+
+class KindTracker:
+  """Stable ids + kind voting so sprites do not flicker frame to frame.
+
+  A track keeps its voted kind until another kind wins 2 consecutive
+  sightings; 'car' is the safe default and needs no confirmation to fall
+  back to after the track is lost (expiry drops the track entirely).
+  """
+  def __init__(self, max_age_s=2.0):
+    self.tracks = {}   # id -> {cx,bottom,kind,pending,pending_n,last,conf}
+    self.next_id = 1
+    self.max_age_s = max_age_s
+
+  def update(self, dets, now):
+    self.tracks = {k: v for k, v in self.tracks.items() if now - v['last'] <= self.max_age_s}
+    used = set()
+    out = []
+    for d in sorted(dets, key=lambda x: -x['conf']):
+      best, best_dist = None, 0.08
+      for tid, tr in self.tracks.items():
+        if tid in used:
+          continue
+        dist = abs(tr['cx'] - d['cx']) + abs(tr['bottom'] - d['bottom']) * 0.5
+        if dist < best_dist:
+          best, best_dist = tid, dist
+      if best is None:
+        best = self.next_id
+        self.next_id += 1
+        self.tracks[best] = {'kind': 'car', 'pending': None, 'pending_n': 0}
+      used.add(best)
+      tr = self.tracks[best]
+      if d['kind'] == tr['kind']:
+        tr['pending'], tr['pending_n'] = None, 0
+      elif d['kind'] == tr['pending']:
+        tr['pending_n'] += 1
+        if tr['pending_n'] >= 2:
+          tr['kind'], tr['pending'], tr['pending_n'] = d['kind'], None, 0
+      else:
+        tr['pending'], tr['pending_n'] = d['kind'], 1
+      tr.update(cx=d['cx'], bottom=d['bottom'], last=now, conf=d['conf'])
+      out.append({**d, 'id': best, 'voted_kind': tr['kind']})
+    return out
+
+
+def match_kind(dets, forward, lateral):
+  """Kind for a drawn car at (forward m, right-positive lateral m), or None.
+
+  Matches by projected bearing; the box must also be roughly the width the
+  kind would have at that range (factor 2.2 either way), which rejects a
+  distant truck box sitting behind a near car on the same bearing.
+  """
+  if forward <= 1 or forward > 90:
+    return None
+  u = 0.5 + FOCAL_FRAC * lateral / forward
+  best, best_err = None, 0.06
+  for d in dets:
+    err = abs(d['cx'] - u)
+    if err >= best_err:
+      continue
+    kind = d.get('voted_kind') or d['kind']
+    width_m = d['w'] * forward / FOCAL_FRAC
+    if not (WIDTH_M[kind] / 2.2 <= width_m <= WIDTH_M[kind] * 2.2):
+      continue
+    best, best_err = kind, err
+  return best
+
+
+def detect(net, rgb):
+  import cv2
+  import numpy as np
+  h, w = rgb.shape[:2]
+  s = min(INPUT_SIZE / w, INPUT_SIZE / h)
+  resized = cv2.resize(rgb, (int(w * s), int(h * s)))
+  canvas = np.full((INPUT_SIZE, INPUT_SIZE, 3), 114, np.uint8)
+  canvas[:resized.shape[0], :resized.shape[1]] = resized
+  net.setInput(cv2.dnn.blobFromImage(canvas, 1.0, (INPUT_SIZE, INPUT_SIZE), (0, 0, 0), swapRB=False))
+  return decode_yolox(net.forward()[0], w, h)
+
+
+def run(directory=DIRECTORY, duration=None):
+  import fcntl
+  directory = Path(directory)
+  if not requested(directory):
+    return
+  directory.mkdir(parents=True, exist_ok=True)
+  with (directory / 'worker.lock').open('w') as lock:
+    try:
+      fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+      return
+    from openpilot.selfdrive.modeld.signal_color_shadow import configure_worker_scheduling, rgb_from_nv12
+    configure_worker_scheduling()
+    for name in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS'):
+      os.environ[name] = '1'
+    import cv2
+    cv2.setNumThreads(1)
+    from msgq.visionipc import VisionIpcClient, VisionStreamType
+    from openpilot.common.swaglog import cloudlog
+    net = cv2.dnn.readNetFromONNX(str(validate_artifact(directory)))
+    net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+    net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+    client = VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_ROAD, True)
+    tracker = KindTracker()
+    start, previous_id, last_log = time.monotonic(), None, 0.0
+    cloudlog.event('vehicleClassShadowLoaded', model_sha256=MODEL_SHA256, max_hz=2,
+                   target_cpu_duty=0.25, stream='road', display_only=True)
+    while requested(directory) and (duration is None or time.monotonic() - start < duration):
+      if not client.is_connected() and not client.connect(False):
+        time.sleep(1)
+        continue
+      frame = client.recv(timeout_ms=100)
+      if frame is None or int(client.frame_id) == previous_id:
+        time.sleep(0.05)
+        continue
+      previous_id = int(client.frame_id)
+      eof = int(client.timestamp_eof)
+      if not 0 <= (time.monotonic_ns() - eof) / 1e6 <= 300:
+        time.sleep(0.5)   # stale input: skip, never chase old frames
+        continue
+      work_start, cpu_start = time.monotonic(), time.process_time()
+      rgb = rgb_from_nv12(frame.data, frame.width, frame.height, frame.stride, frame.uv_offset)
+      dets = tracker.update(detect(net, rgb), time.monotonic())
+      elapsed, cpu = time.monotonic() - work_start, time.process_time() - cpu_start
+      record = {'mode': 'display_only', 'model_sha256': MODEL_SHA256,
+                'frame_id': previous_id, 'timestamp_eof': eof,
+                'recorded_monotonic_ns': time.monotonic_ns(),
+                'work_ms': elapsed * 1000, 'cpu_ms': cpu * 1000,
+                'detections': [{k: (round(v, 4) if isinstance(v, float) else v)
+                                for k, v in d.items()} for d in dets]}
+      temporary = directory / 'latest.tmp'
+      temporary.write_text(json.dumps(record))
+      temporary.replace(directory / 'latest.json')
+      if time.monotonic() - last_log >= 10:
+        last_log = time.monotonic()
+        cloudlog.event('vehicleClassShadow', **record)
+      time.sleep(next_delay(elapsed, cpu))
+
+
+def main():
+  try:
+    run()
+  except Exception:
+    from openpilot.common.swaglog import cloudlog
+    cloudlog.exception('vehicleClassShadowDisabled; display unchanged')
+  while requested():
+    time.sleep(1)
+
+
+if __name__ == '__main__':
+  main()

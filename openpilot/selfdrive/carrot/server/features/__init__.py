@@ -35,6 +35,7 @@ from . import (
   terminal,
   tools,
   tuning_advice,
+  vehicle_class,
   vision_diag,
   vision_test,
   wayon_key,
@@ -88,4 +89,5 @@ def register_all(app: web.Application) -> None:
   navigation.register(app)
   vision_test.register(app)
   vision_diag.register(app)
+  vehicle_class.register(app)
   web_sound.register(app)

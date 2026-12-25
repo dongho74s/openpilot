@@ -27,7 +27,8 @@ export class LiveState {
     this.turnSeen = [0, -99];             // [code, t] last 0x427 turn code >= 2
     this.dist = 0; this.lastT = null;
     this.maneuver = null;             // navInstructionCarrot: { raw, received, last, driven } (phone maneuver distance)
-    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, longitudinalPlan: -99, peripheralState: -99 };
+    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, longitudinalPlan: -99, peripheralState: -99, vehicleClass: -99 };
+    this.vehicleClass = [];   // display-only kind shadow boxes {kind,cx,w,conf} (image fractions)
   }
   onCarState(c, t) {
     if (!c) return;
@@ -146,6 +147,15 @@ export class LiveState {
     };
     this.rx.model = t;
   }
+  onVehicleClass(dets, t) {
+    this.vehicleClass = Array.isArray(dets) ? dets.filter((d) => d && d.kind in VEHICLE_CLASS_WIDTH_M
+      && Number.isFinite(d.cx) && Number.isFinite(d.w)) : [];
+    this.rx.vehicleClass = t;
+  }
+  // kind for a drawn car, or null when the shadow is stale/absent (draw a car)
+  kindFor(forward, lateral, t) {
+    return t - this.rx.vehicleClass <= 1.5 ? vehicleClassKind(this.vehicleClass, forward, lateral) : null;
+  }
   onCanFrames(frames, t) {
     for (const f of frames) {
       const ft = t - f.age;
@@ -225,4 +235,24 @@ export function leadLights(st, t) {
   const brake = d427 ? ((d427[4] >> 5) & 3) === 2 : false;
   const [code, last] = st.turnSeen;
   return { brake, turn: t - last < 1.2 ? code : 0 };
+}
+
+// ---------- vehicle-kind shadow (comma camera detector, display only) ----------
+// Mirror of vehicle_class_shadow.match_kind: bearing + plausible width at range.
+// Road camera focal 2648 px on 1928 width; lateral is right-positive here.
+export const VEHICLE_CLASS_FOCAL_FRAC = 2648 / 1928;
+const VEHICLE_CLASS_WIDTH_M = { car: 1.8, truck: 2.45, moto: 0.8, ped: 0.6 };
+export function vehicleClassKind(dets, forward, lateral) {
+  if (!(forward > 1 && forward <= 90) || !Array.isArray(dets)) return null;
+  const u = 0.5 + VEHICLE_CLASS_FOCAL_FRAC * lateral / forward;
+  let best = null, bestErr = 0.06;
+  for (const d of dets) {
+    if (!d || !(d.kind in VEHICLE_CLASS_WIDTH_M)) continue;
+    const err = Math.abs(d.cx - u);
+    if (err >= bestErr) continue;
+    const widthM = d.w * forward / VEHICLE_CLASS_FOCAL_FRAC;
+    if (!(widthM >= VEHICLE_CLASS_WIDTH_M[d.kind] / 2.2 && widthM <= VEHICLE_CLASS_WIDTH_M[d.kind] * 2.2)) continue;
+    best = d.kind; bestErr = err;
+  }
+  return best;
 }

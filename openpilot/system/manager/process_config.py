@@ -212,6 +212,11 @@ def signal_color_observer(started: bool, params: Params, CP: car.CarParams) -> b
   from openpilot.selfdrive.modeld.signal_color_shadow import requested
   return started and requested()
 
+def vehicle_class_observer(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # display-only motorcycle/truck sprite shadow; opt-in file + pinned model
+  from openpilot.selfdrive.carrot.vehicle_class_shadow import requested
+  return started and requested()
+
 
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
@@ -305,6 +310,7 @@ procs = [
   # spawn: started again mid-drive after compile now (system/manager/parked.py restart_spawns)
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad, spawn=restart_spawns),
   PythonProcess("signalcolord", "openpilot.selfdrive.modeld.signal_color_shadow", signal_color_observer, spawn=True),
+  PythonProcess("vehicleclassd", "openpilot.selfdrive.carrot.vehicle_class_shadow", vehicle_class_observer, spawn=True),
   PythonProcess("jetlinkd", "openpilot.selfdrive.modeld.jetlink.daemon", always_run, enabled=TICI, restart_if_crash=True),
   # downloads and compiles the internal driving model selected in carrot web: with the car off, or parked in P with the
   # ignition on (system/manager/parked.py), where it yields the GPU, CPU and memory to the driving processes

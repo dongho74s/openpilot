@@ -7,7 +7,7 @@ import { BSM_ADDR, BSM_BUS, BsmCars, approachFrame, sideLaneY, withHistory } fro
 import { TraverseLiveLink } from './link.js';
 import * as M from './pretty_model.js';
 import { drawBeams, drawEgo, egoModel, egoState, loadEgo } from './pretty_ego.js';
-import { createMapFeed, createMusicFeed } from './pretty_feeds.js';
+import { createMapFeed, createMusicFeed, createVehicleClassFeed } from './pretty_feeds.js';
 
 export const PRETTY_STYLE_ID = 'carrot-traverse-pretty-style';
 export const PRETTY_ASSETS = '/assets/pretty/';
@@ -201,7 +201,8 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       if (lead && Math.abs(forward - lead.forward) < 4 && Math.abs(lateral - lead.lateral) < 1.8) return;
       if (input.cars.some((c) => Math.abs(c.forward - forward) < 4 && Math.abs(c.lateral - lateral) < 1.8)) return;
       input.cars.push({ key: 'M' + (i + 1), forward, lateral,
-        speed: Number.isFinite(ml.v) ? ml.v : Math.max(10, v), blindspot: false, kind: 'car', confirmed: true });
+        speed: Number.isFinite(ml.v) ? ml.v : Math.max(10, v), blindspot: false,
+        kind: st.kindFor(forward, lateral, t) || 'car', confirmed: true });
     });
     // surrounding cars radard tracks (leadsLeft/Center/Right, leadTwo): the cars ahead in the
     // next lanes and the second car in ours, as the stock UI draws them. Same duplicate window
@@ -213,12 +214,13 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       if (input.cars.some((c) => Math.abs(c.forward - forward) < 4 && Math.abs(c.lateral - lateral) < 1.8)) continue;
       const blindspot = forward < 8 && ((cs.lbs && lateral < -1.5) || (cs.rbs && lateral > 1.5));
       input.cars.push({ key: s.key, forward, lateral,
-        speed: Number.isFinite(s.vl) ? s.vl : Math.max(10, v + (s.vr || 0)), blindspot, kind: 'car', confirmed: true });
+        speed: Number.isFinite(s.vl) ? s.vl : Math.max(10, v + (s.vr || 0)), blindspot,
+        kind: st.kindFor(forward, lateral, t) || 'car', confirmed: true });
     }
     if (lead) {
       const match = leadIndex >= 0 ? dets[leadIndex] : null;
       input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true,
-        kind: match ? M.objectKind(match.type, match.w) : 'car' });
+        kind: match ? M.objectKind(match.type, match.w) : (st.kindFor(lead.forward, lead.lateral, t) || 'car') });
     }
     if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
   }
@@ -1847,6 +1849,7 @@ export function createPrettyView(options = {}) {
     if (slotsOn && mine === slotGeneration) slotTimer = target.setTimeout(pollSlots, 5000);   // one loop per start
   }
   const mapFeed = options.mapFeed || createMapFeed(target, { host: view });
+  const vehicleClassFeed = options.vehicleClassFeed || createVehicleClassFeed(target);
   const renderer = new PrettyRenderer(canvas, { insetTopRight: options.insetTopRight });
   let theme = (() => { try { return storage(target)?.getItem(THEME_KEY) || 'auto'; } catch (_) { return 'auto'; } })();
   const savedTrip = readJson(target, TRIP_KEY);
@@ -1923,6 +1926,7 @@ export function createPrettyView(options = {}) {
     st.advance(t);
     const c0 = performance.now();
     const types = laneTypes(st, t).map((x, i) => LF.stableType(i, x, t));
+    st.onVehicleClass(vehicleClassFeed.current(), t);
     const input = prettyInput(st, t, types, Date.now(), leadMemo, bsmMemo);
     const sview = smoother.update(input, t);
     lastView = sview;
@@ -1991,7 +1995,7 @@ export function createPrettyView(options = {}) {
     running = true;
     startedAt = performance.now(); everOpen = false;
     link.start();
-    musicFeed.start(); mapFeed.start();
+    musicFeed.start(); mapFeed.start(); vehicleClassFeed.start();
     if (!slotsOn) { slotsOn = true; slotGeneration += 1; void pollSlots(); }
     resize();
     renderStatus();
@@ -2002,7 +2006,7 @@ export function createPrettyView(options = {}) {
     if (!running) return false;
     running = false;
     link.stop();
-    musicFeed.stop(); mapFeed.stop();
+    musicFeed.stop(); mapFeed.stop(); vehicleClassFeed.stop();
     slotsOn = false; slotGeneration += 1; if (slotTimer) target.clearTimeout(slotTimer); slotTimer = 0;
     if (rafId) target.cancelAnimationFrame(rafId);
     rafId = 0;

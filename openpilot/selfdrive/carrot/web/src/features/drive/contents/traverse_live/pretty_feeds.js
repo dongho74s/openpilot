@@ -139,3 +139,23 @@ export function createMapFeed(target, { host, gateMs = 3000 } = {}) {
     source() { return paneVideo() || (ownVideo && playing(ownVideo) ? ownVideo : null); },
   };
 }
+
+export const VEHICLE_CLASS_POLL_MS = 500;
+/** Polls the display-only vehicle-kind shadow; empty when it is off/stale. */
+export function createVehicleClassFeed(target, { pollMs = VEHICLE_CLASS_POLL_MS } = {}) {
+  let timer = 0, running = false, dets = [], generation = 0;
+  async function poll() {
+    timer = 0;
+    const mine = generation;
+    try {
+      const r = await target.fetch('/api/vehicle_class', { cache: 'no-store' });
+      dets = r.ok ? ((await r.json())?.detections || []) : [];
+    } catch (_) { dets = []; }
+    if (running && mine === generation) timer = target.setTimeout(poll, pollMs);
+  }
+  return {
+    start() { if (running) return; running = true; generation += 1; void poll(); },
+    stop() { running = false; generation += 1; if (timer) target.clearTimeout(timer); timer = 0; dets = []; },
+    current() { return dets; },
+  };
+}
