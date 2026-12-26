@@ -51,16 +51,75 @@ def test_a_correction_that_is_no_number_is_a_fault_of_the_model(bad):
     noo_v8.Navigation().correct(raw)
 
 
-@pytest.mark.parametrize('command, distance, drawn, active, given', [
-  (10, .5, True, 10, True), (15, 1., True, 15, True), (10, 1.01, True, None, True), (10, .5, False, None, True), (8, .5, True, None, True),
-  (None, 0., True, None, True), (10, 30., True, None, True), (10, 30.1, True, None, False)])
-def test_a_route_counts_near_its_turn_and_none_is_given_beyond_3_km(command, distance, drawn, active, given):
+NOW = noo_v8.Motion(7, 10**12, 8., .02, np.inf)
+
+
+@pytest.mark.parametrize('motion', [NOW, None])
+@pytest.mark.parametrize('command, distance, drawn, active', [
+  (10, .5, True, 10), (15, 1., True, 15), (10, 1.01, True, None), (10, .5, False, None), (8, .5, True, None), (None, 0., True, None)])
+def test_a_route_counts_near_its_turn_and_none_is_given_to_a_car_that_cannot_be_followed(command, distance, drawn, active, motion):
   nav, v = noo_v8.Navigation(), views(command, distance, drawn)
   before = {k: x.copy() for k, x in v.items()}
-  nav.prepare(v)
-  assert nav.command == active
+  nav.prepare(v, motion)
+  assert nav.command == (active if motion else None) and nav.motion is motion
   for k, x in v.items():
-    np.testing.assert_array_equal(x, before[k] if given else 0)
+    np.testing.assert_array_equal(x, before[k] if motion else 0)
+
+
+# --- the guidance
+def step(distance, modifier='right', kind='turn'):
+  return NS(type=kind, modifier=modifier, distance=distance)
+
+
+def given(navigation):
+  return (int(np.argmax(navigation[:-1])), round(float(navigation[-1]) * 100, 1)) if navigation.any() else None
+
+
+def test_nothing_farther_than_3_km_and_no_notification_is_given():
+  def guide(*steps, traveled=0.):
+    return given(noo_v8.Guidance().update(steps, traveled, 100., 8., 1, True))
+
+  assert guide(step(3000.)) == (10, 3000.) and guide(step(3000.1)) is None and guide(step(3050.), traveled=60.) == (10, 2990.)
+  assert guide(step(50., 'straight', 'notification')) is None
+  assert guide(step(50., 'straight', 'notification'), step(400., 'left')) == (15, 400.)  # a tunnel on the way to a turn
+  assert guide() is None and guide(step(0.)) is None  # it was not seen ahead
+  with pytest.raises(ValueError):
+    guide(step(np.nan))
+
+
+def approach(kind='turn', modifier='right', v=8., frames=200, drawn=True, then=None, start=30.):
+  """The instruction every second, in whole metres and 0 at last, and the car that comes up to it."""
+  guidance, result = noo_v8.Guidance(), []
+  for n in range(frames):
+    said = max(0., float(np.floor(start - v * (n // 20))))
+    steps = [step(said, modifier, kind), *([step(said + 50., 'left')] if then else [])]
+    result.append(given(guidance.update(steps, v * .05 * (n % 20), 100. + n * .05, v, 1, drawn)))
+  return result
+
+
+def test_a_turn_stays_at_0_m_while_the_car_takes_it():
+  """N16's guidance ends when the distance, carried on between two messages, falls below 0: up to a second before the turn."""
+  right = approach()
+  first = next(n for n, x in enumerate(right) if x == (10, 0.))
+  last = max(n for n, x in enumerate(right) if x is not None)
+  assert right[first - 1][1] < 1 and right[first:last + 1] == [(10, 0.)] * (last + 1 - first)
+  assert (last - first) * .05 * 8. == pytest.approx(20., abs=.5)
+  left = approach(modifier='left')
+  assert (max(n for n, x in enumerate(left) if x is not None) - first) * .05 * 8. == pytest.approx(35., abs=.5)
+  assert max(n for n, x in enumerate(approach(modifier='left', drawn=False)) if x is not None) == last
+  assert max(n for n, x in enumerate(approach(v=3., start=10.)) if x is not None) * .05 == pytest.approx(10 / 3 + 4., abs=.2)
+  assert (10, 0.) not in approach(v=17.)  # straight on
+  assert (9, 0.) not in approach(modifier='slight right', then=True, start=31.)  # the next one is there already
+
+
+def test_a_new_route_or_a_pause_forgets_the_turn():
+  for change in ({'route': 2}, {'now': 103.}):
+    guidance = noo_v8.Guidance()
+    assert given(guidance.update([step(3.)], 0., 100., 8., 1, True)) == (10, 3.)
+    assert given(guidance.update([step(0.)], 0., 100.05, 8., 1, True)) == (10, 0.)
+    at = {'now': 100.1, 'route': 1, **change}
+    assert not guidance.update([step(0.)], 0., at['now'], 8., at['route'], True).any()
+# --- end
 
 
 def moving(**change):
@@ -68,12 +127,13 @@ def moving(**change):
   sm = {'carState': NS(vEgo=8., gearShifter='drive'), 'carControl': NS(currentCurvature=.02), 'liveCalibration': NS(calStatus='calibrated')}
   state = type('State', (dict,), {})(sm)
   state.valid, state.alive, state.recv_time = dict.fromkeys(sm, True), dict.fromkeys(sm, True), dict.fromkeys(sm, now)
-  camera = NS(frame_id=7, timestamp_eof=int((now - .02) * 1e9))
+  state.logMonoTime = dict.fromkeys(sm, int(now * 1e9))
+  camera = NS(frame_id=7, timestamp_eof=int((noo_v8.camera_clock() - .02) * 1e9))
   for key, value in change.items():
     where, name = key.split('__')
     if where == 'camera':
       camera.timestamp_eof -= int(value * 1e9)
-    elif where in ('valid', 'alive', 'recv_time'):
+    elif where in ('valid', 'alive', 'recv_time', 'logMonoTime'):
       getattr(state, where)[name] = value
     else:
       setattr(sm[where], name, value)
@@ -81,12 +141,20 @@ def moving(**change):
 
 
 def test_motion_needs_fresh_messages_drive_and_calibration():
-  frame, stamp, v, k = moving()
-  assert (frame, v, k) == (7, 8., .02) and stamp > 0
+  now = moving()
+  assert (now.frame, now.speed, now.curvature) == (7, 8., .02) and now.timestamp > 0
+  assert .1 < now.until - time.monotonic() < .13  # as old as its oldest part
   for bad in ({'carState__gearShifter': 'reverse'}, {'carState__vEgo': -.1}, {'carState__vEgo': np.nan}, {'carControl__currentCurvature': np.nan},
               {'liveCalibration__calStatus': 'uncalibrated'}, {'valid__carControl': False}, {'alive__carState': False},
-              {'valid__liveCalibration': False}, {'recv_time__carControl': 0.}, {'camera__eof': .2}):
+              {'valid__liveCalibration': False}, {'recv_time__carControl': 0.}, {'logMonoTime__carControl': 0}, {'camera__eof': .2}, {'camera__eof': -.1}):
     assert moving(**bad) is None, bad
+
+
+def test_a_camera_time_is_compared_with_its_own_clock(monkeypatch):
+  """CLOCK_BOOTTIME: it is ahead of monotonic() by the time that the device has slept."""
+  clock = noo_v8.camera_clock
+  monkeypatch.setattr(noo_v8, 'camera_clock', lambda: clock() + 1000.)
+  assert moving() is not None and moving(camera__eof=.2) is None
 
 
 # --- one right turn
@@ -120,33 +188,66 @@ def test_a_right_turn_is_steered_as_in_the_original():
   assert len(GOLDEN) == 28 and turn.travel > 70
 
 
-@pytest.mark.parametrize('gap', ['frame', 'time', 'motion'])
+@pytest.mark.parametrize('gap', ['frame', 'time', 'motion', 'late'])
 def test_a_gap_starts_the_turn_anew(gap):
   nav, frames = noo_v8.Navigation(), list(right_turn())
   nav.command = 10
   for *frame, row, _ in frames[:120]:
-    assert nav.steer(frame, row) is not None
+    nav.motion = noo_v8.Motion(*frame, np.inf)
+    assert nav.steer(row) is not None
   assert nav.turn.yaw > .5 and nav.turning
   (n, stamp, v, k), row = frames[120][:4], frames[120][4]
-  if gap == 'motion':
-    assert nav.steer(None, row) is None and not nav.turning
-  else:
-    nav.steer((n + (gap == 'frame'), stamp + 50_000_000 * (gap == 'time'), v, k), row)
-  assert nav.turn.yaw < .05
+  nav.motion = None if gap == 'motion' else noo_v8.Motion(n + (gap == 'frame'), stamp + 50_000_000 * (gap == 'time'), v, k,
+                                                         time.monotonic() - .01 if gap == 'late' else np.inf)
+  assert nav.steer(row) is None and not nav.turning and nav.turn.yaw == 0
+  for *frame, row, _ in frames[122:125]:
+    nav.motion = noo_v8.Motion(*frame, np.inf)
+    asked = nav.steer(row)
+  assert asked is not None and nav.turning
+
+
+def test_a_camera_without_even_50_ms_gets_no_steering_of_its_own():
+  """Ioniq 5, tests/test_camera_sync.py: 23 and 77 ms in turn. Each frame would be the first of a turn."""
+  nav, stamp = noo_v8.Navigation(), 10**12
+  nav.command = 10
+  for n, (*_, v, k, row, _) in enumerate(list(right_turn())[60:90]):
+    stamp += 23_000_000 if n % 2 else 77_000_000
+    nav.motion = noo_v8.Motion(n, stamp, v, k, np.inf)
+    assert (nav.steer(row) is None) == (n > 0)
 
 
 def test_other_models_have_none_of_this(monkeypatch):
   joining = model.JoiningModel.__new__(model.JoiningModel)
   joining.parser, joining.spec = None, contracts.N16_SPEC
   monkeypatch.setattr(model, 'parse_outputs', lambda parser, spec, output: {'plan': output[0]})
-  assert joining._parse(np.ones(3), False) == {'plan': 1.}
+  assert joining._parse(np.ones(3)) == {'plan': 1.}
   joining.spec, joining.noo = SPEC, noo_v8.Navigation()
-  joining.noo.command = 10
   frames = list(right_turn())
+  joining.views = views(10)
+  joining.prev_desire = None
+  monkeypatch.setattr(model, 'fill_inputs', lambda *args: None)
   for *frame, row, _ in frames[:3]:
-    joining.noo_motion = frame
+    joining.noo_motion = noo_v8.Motion(*frame, np.inf)
+    joining._fill({})
+    joining.noo_motion = None  # that of the next frame
     output = np.zeros(22240, np.float32)
     output[22205] = row[2062]
-    parsed = joining._parse(output, False)
-    assert set(parsed) == {'plan', '_noo_curvature'}
-  assert set(joining._parse(output, True)) == {'plan'}  # a camera frame is missing: the turn cannot be followed
+    assert set(joining._parse(output)) == {'plan', '_noo_curvature'}
+  joining._fill({})  # the car cannot be followed: no turn, and no route for the model
+  assert set(joining._parse(output)) == {'plan'} and not joining.views['navigation'].any() and not joining.views['nav_map'].any()
+
+
+def test_a_missing_camera_frame_leaves_nothing_to_follow(monkeypatch):
+  joining = model.JoiningModel.__new__(model.JoiningModel)
+  joining.phase_enabled, joining.next_status, joining.orin_v3, joining.noo = False, np.inf, False, noo_v8.Navigation()
+  monkeypatch.setattr(model, 'may_join', lambda *args: False)
+  monkeypatch.setattr(model, 'fresh_vehicle', lambda *args: False)
+  monkeypatch.setattr(noo_v8, 'motion', lambda sm, camera: camera.frame_id)
+  sm = type('State', (dict,), {})({k: NS() for k in ('carState', 'selfdriveState', 'carControl')})
+  sm.valid = sm.alive = dict.fromkeys(sm, True)
+  sm.recv_time = dict.fromkeys(sm, 0.)
+  seen = []
+  for frame in (5, 6, 7, 9, 10, 10, 11):
+    joining.update(sm, NS(frame_id=frame, timestamp_sof=0))
+    seen.append(joining.noo_motion)
+  assert seen == [None, 6, 7, None, 10, None, 11]

@@ -108,7 +108,8 @@ class Warp:
 
 class JoiningModel:
   noo = None  # Springbok NOO v8 has route corrections of its own
-  noo_motion = None
+  noo_motion = None  # None as well after a camera frame that is missing
+  noo_frame = -1
 
   def __init__(self, small, width, height):
     from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -164,7 +165,9 @@ class JoiningModel:
   def update(self, sm, metadata):
     self.sm = sm
     self.source_sof = metadata.timestamp_sof if self.phase_enabled else 0
-    self.noo_motion = noo_v8.motion(sm, metadata) if self.noo is not None else None
+    if self.noo is not None:
+      self.noo_motion = noo_v8.motion(sm, metadata) if metadata.frame_id == self.noo_frame + 1 else None
+      self.noo_frame = metadata.frame_id
     now = time.monotonic()
     messages = {k: sm[k] for k in ('carState', 'selfdriveState', 'carControl')}
     valid = {k: sm.valid[k] and sm.alive[k] for k in messages}
@@ -297,7 +300,7 @@ class JoiningModel:
         # As in the generic eGPU runtime, run the full recurrent graph for each
         # received pair. Camera gaps still propagate unchanged into pose validity.
         raw = result.copy() if os.getenv('SEND_RAW_PRED') else None
-        parsed = self._parse(result, prepare_only)
+        parsed = self._parse(result)
         if raw is not None:
           parsed['raw_pred'] = raw
         finished = time.monotonic()
@@ -336,13 +339,13 @@ class JoiningModel:
   def _fill(self, inputs):
     fill_inputs(self.views, inputs, self.prev_desire)
     if self.noo is not None:
-      self.noo.prepare(self.views)
+      self.noo.prepare(self.views, self.noo_motion)
 
-  def _parse(self, output, prepare_only):
+  def _parse(self, output):
     if self.noo is None:
       return parse_outputs(self.parser, self.spec, output)
     self.noo.correct(output)
-    curvature = self.noo.steer(None if prepare_only else self.noo_motion, output)
+    curvature = self.noo.steer(output)
     parsed = parse_outputs(self.parser, self.spec, output)
     if curvature is not None:
       parsed['_noo_curvature'] = curvature
@@ -431,7 +434,9 @@ class JoiningModel:
     else:
       try:
         if self.waiting is not None:
-          self._collect(COLLECT_TIME)
+          output = self._collect(COLLECT_TIME)
+          if output is not None and self.noo is not None:
+            self.noo.steer(self.noo.correct(output), late=True)  # a turn may have begun already when it takes over
         if self.waiting is not None or prepare_only:
           self._new_history()
         if self.waiting is None:
@@ -450,7 +455,7 @@ class JoiningModel:
         output = self._collect(started + SWITCH_TIME - time.monotonic())
         if output is not None and time.monotonic() - started <= SWITCH_TIME:  # it may have become whole after its time
           raw = output.copy() if os.getenv('SEND_RAW_PRED') else None
-          parsed = self._parse(output, prepare_only)
+          parsed = self._parse(output)
           if raw is not None:
             parsed['raw_pred'] = raw
           if self._still_disengaged():
