@@ -79,6 +79,26 @@ class Device:
     elif op == up.ABORT:
       self.busy = False
 
+  # rx 계열: 별도 OTA 칸(a94, B1Ota.h) 흉내
+  async def ota_begin(self, size, digest):
+    assert self.state == 'connected'
+    self.busy, self.got, self.size, self.digest = True, b'', size, digest
+
+  async def ota_write(self, payload):
+    if payload[0] == 2:
+      assert self.busy and struct.unpack_from('<I', payload, 1)[0] == len(self.got)
+      self.got += payload[5:]
+    elif payload[0] == 3:
+      ok = self.busy and self.sha_ok and hashlib.sha256(self.got).digest() == self.digest
+      self.busy, self.flashed = False, self.flashed + ok
+    else:
+      self.busy = False
+
+  async def ota_state(self):
+    if self.flashed:
+      return 2, len(self.got)
+    return (1 if self.busy else 3), len(self.got)
+
   def restart(self, clock, seconds=20):
     """다 받은 보드가 다시 켜진다. 못 버티면 앞 펌웨어로."""
     self.state = 'retry'

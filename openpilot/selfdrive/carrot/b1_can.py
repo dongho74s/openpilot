@@ -38,6 +38,7 @@ except ImportError:
       raise ValueError('MAC check failed') from None
 
 SERVICE = 'db340a90-804c-4ead-af37-8a0e6af754a1'
+OTA = 'db340a94-804c-4ead-af37-8a0e6af754a1'  # rx 계열 보드의 펌웨어 받기 칸(B1Ota.h). tx 계열은 암호 채널 명령 0x10-0x13을 쓴다
 META = 'db340a92-804c-4ead-af37-8a0e6af754a1'
 CLAIM = 'db340a95-804c-4ead-af37-8a0e6af754a1'
 TX = 'db340aa0-804c-4ead-af37-8a0e6af754a1'
@@ -144,6 +145,7 @@ class Board:
     self.key, self.on_frames, self.on_status, self.on_reply, self.on_ota, self.on_state = key, on_frames, on_status, on_reply, on_ota, on_state
     self.state, self.last, self.stream, self.mtu = 'idle', 0., stream, 23
     self.session = self.input = None
+    self.sid, self.ota_path = None, None
     self.order = asyncio.Lock()
 
   def _set(self, state):
@@ -274,6 +276,23 @@ class Board:
         raise ConnectionError('보드와 끊김')
       await self._write(self.input, self.session.seal(bytes([op]) + body), kind)
 
+  async def ota_begin(self, size, digest):
+    """rx 보드 펌웨어 받기 시작: 종류 4(주차 확인한 콤마만) + 세션 + 크기 + 해시, 키로 서명한다(B1Ota.h)."""
+    if self.state != 'connected' or not self.ota_path or not self.sid:
+      raise ConnectionError('보드와 끊김')
+    manifest = bytes([4]) + struct.pack('<II', self.sid, size) + digest
+    await self._write(self.ota_path, manifest + hmac.new(self.key, manifest, hashlib.sha256).digest())
+
+  async def ota_write(self, payload):
+    if self.state != 'connected' or not self.ota_path:
+      raise ConnectionError('보드와 끊김')
+    await self._write(self.ota_path, payload)
+
+  async def ota_state(self):
+    raw, = await self._call(self.ota_path, 'org.bluez.GattCharacteristic1', 'ReadValue', 'a{sv}', ({},))
+    raw = bytes(raw)
+    return raw[0], struct.unpack_from('<I', raw, 1)[0] if len(raw) >= 5 else 0
+
   async def _packet(self, raw):
     """알림 한 건. 첫 패킷이 풀리면 연결된 것이다."""
     what, value = parse(self.session.open(raw))
@@ -296,7 +315,8 @@ class Board:
     self._set('connecting')
     device, chars = await self._connect()
     raw, = await self._call(chars[META], 'org.bluez.GattCharacteristic1', 'ReadValue', 'a{sv}', ({},))
-    self.session, self.input = Session(self.key, struct.unpack_from('<I', bytes(raw))[0]), chars[RX]
+    self.sid = struct.unpack_from('<I', bytes(raw))[0]
+    self.session, self.input, self.ota_path = Session(self.key, self.sid), chars[RX], chars.get(OTA)
     rule = MatchRule(type='signal', sender='org.bluez', interface='org.freedesktop.DBus.Properties', member='PropertiesChanged', path_namespace=device)
     from jeepney.io.asyncio import Proxy
     await Proxy(message_bus, self.router).AddMatch(rule)
@@ -315,7 +335,7 @@ class Board:
             continue
           await self._packet(bytes(changed['Value'][1]))
     finally:
-      self.session = self.input = None
+      self.session = self.input = self.sid = self.ota_path = None
       with suppress(Exception):
         await Proxy(message_bus, self.router).RemoveMatch(rule)
       with suppress(Exception):

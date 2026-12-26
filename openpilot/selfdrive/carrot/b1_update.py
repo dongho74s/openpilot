@@ -242,7 +242,7 @@ class Updater:
       return
     self.log(f"b1_update: 보드 업데이트 시작 · {self.firmware} → {self.release['name']}")
     try:
-      await self._send(board, data)
+      await (self._send_a94(board, data) if family(self.firmware)[0] == 'rx' else self._send(board, data))
     except asyncio.CancelledError:
       self.not_before = self.clock() + RETRY_S
       self.log(f'b1_update: 다른 일이 먼저라 그만둠({self.percent}%)')
@@ -254,6 +254,64 @@ class Updater:
     except Exception as e:
       self.not_before, self.failed = self.clock() + RETRY_S, True
       self.log(f'b1_update: 못 올림({type(e).__name__} {e})')
+
+  async def _send_a94(self, board, data):
+    """rx 계열 보드는 암호 채널 명령(0x10)을 거절한다. 별도 OTA 칸(a94, B1Ota.h)으로 올린다.
+    보드 큐가 2칸뿐이라 조각마다 받은 위치를 확인하고 다음을 보낸다."""
+    await board.ota_begin(len(data), hashlib.sha256(data).digest())
+    at, ended = 0, False
+    try:
+      while at < len(data):
+        chunk = data[at:at + 256]
+        for attempt in range(8):
+          try:
+            await board.ota_write(bytes([2]) + struct.pack('<I', at) + chunk)
+            break
+          except Exception:
+            state, offset = await board.ota_state()
+            if offset >= at + len(chunk):
+              break
+            if state == REJECTED:
+              raise Refused(f'{offset}바이트에서')
+            if attempt == 7:
+              raise
+            await asyncio.sleep(.5)
+        want, deadline = at + len(chunk), self.clock() + ANSWER_S
+        while True:
+          state, offset = await board.ota_state()
+          if offset >= want:
+            break
+          if state == REJECTED:
+            raise Refused(f'{offset}바이트에서')
+          if self.clock() > deadline:
+            raise Stopped('보드가 받지 않음')
+          await asyncio.sleep(.01)
+        at, self.percent = want, want * 100 // len(data)
+      ended = True
+      self.sent_at = self.clock()
+      self._save(sent=True)
+      await board.ota_write(bytes([3]))
+      deadline = self.clock() + ANSWER_S
+      while True:
+        try:
+          state, offset = await board.ota_state()
+        except Exception:
+          return  # 보드가 새 펌웨어로 다시 켜지며 끊긴 것일 수 있다. 결과는 다시 붙었을 때 안다
+        if state == DONE:
+          return
+        if state == REJECTED and offset == 0:
+          return  # 다시 켜진 보드의 초기값일 수 있다. 결과는 다시 붙었을 때 안다
+        if self.clock() > deadline:
+          raise Stopped('끝 확인 없음')
+        await asyncio.sleep(.1)
+    except BaseException as e:
+      if not ended:
+        with suppress(Exception):
+          await board.ota_write(bytes([0]))  # 모르는 종류는 보드가 받던 것을 버리게 한다
+      elif isinstance(e, Refused):
+        self.sent_at = None
+        self._save(sent=False)
+      raise
 
   async def _next(self):
     what, value = await asyncio.wait_for(self.box.get(), ANSWER_S)

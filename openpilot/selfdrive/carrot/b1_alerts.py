@@ -293,7 +293,7 @@ async def rest(inputs, lamps, seconds, clock, sleep):
 async def drive(board, inputs, wanted, log, clock=time.monotonic, sleep=asyncio.sleep, remote=None, seat_on=lambda: True, updater=None):
   """붙어 있는 동안 도는 고리. b1 명령이 보드를 원하거나 너무 오래 못 붙으면 끝난다(까닭을 돌려준다).
   remote가 있고 세워 둔 동안에는 천천히 돌며 연결만 지킨다. 앱 명령을 하는 중에는 끝까지 연결을 놓지 않는다."""
-  rules, signal, lost, ready, tick, told, refused, old, provisioned = SeatRules(), SignalSender(), clock(), False, 0, None, False, False, False
+  rules, signal, lost, ready, tick, told, refused, old, provisioned, provision_try = SeatRules(), SignalSender(), clock(), False, 0, None, False, False, False, -1e9
   shown = 0, False   # 계기판에 보이는 것(쪽, 켜진 순간)
   while True:
     t = clock()
@@ -321,14 +321,17 @@ async def drive(board, inputs, wanted, log, clock=time.monotonic, sleep=asyncio.
           remote.update_safe = inputs.update_safe()
         updater.tick(inputs.update_safe(), bool(remote and remote.busy))
       if ready and not provisioned:
-        provisioned = True
+        # rx15 미만에서 기회를 소진하면 안 된다: 업데이트로 rx15가 된 뒤 같은 연결에서 다시 봐야 한다.
         m = re.match(r'rx(\d+)', board.firmware or '')
-        if m and int(m[1]) >= 15 and (credentials := hotspot_credentials()):
-          try:
-            await board.send(OP_WIFI, wifi_provision_body(credentials))
-            log('b1_alerts: 핫스팟 정보를 보드에 넘김')
-          except Exception as e:
-            log(f'b1_alerts: 핫스팟 정보를 못 넘김 {type(e).__name__}')
+        if m and int(m[1]) >= 15 and t - provision_try >= 30:
+          provision_try = t
+          if credentials := hotspot_credentials():
+            try:
+              await board.send(OP_WIFI, wifi_provision_body(credentials))
+              provisioned = True
+              log('b1_alerts: 핫스팟 정보를 보드에 넘김')
+            except Exception as e:
+              log(f'b1_alerts: 핫스팟 정보를 못 넘김 {type(e).__name__}')
       if ready:
         try:
           if remote:
