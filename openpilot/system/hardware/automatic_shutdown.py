@@ -3,6 +3,7 @@ import math
 import time
 
 from openpilot.cereal import log
+from openpilot.system.hardware.car_voltage import corrected_mv
 
 REQUEST_KEY = "AutomaticShutdownRequest"
 MAX_SAMPLE_AGE_S = 1.5
@@ -50,7 +51,7 @@ def automatic_shutdown_reason(request, sm, now, low_mv=LOW_VOLTAGE_MV):
       return None
     peripheral = sm["peripheralState"]
     if (peripheral.pandaType == log.PandaState.PandaType.unknown or
-        not 0 < peripheral.voltage < low_mv):
+        not 0 < corrected_mv(peripheral.voltage) < low_mv):
       return None
   return request["reason"]
 

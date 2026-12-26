@@ -914,8 +914,17 @@ class OpenpilotLiveSource:
         if self._service_alive("peripheralState"):
             millivolts = safe_optional_float(self._service_data("peripheralState"), "voltage")
             if millivolts is not None and 5000.0 < millivolts < 20000.0:
-                out["battery_v"] = millivolts / 1000.0
+                out["battery_v"] = self._car_voltage_mv(millivolts) / 1000.0
         return out
+
+    def _car_voltage_mv(self, raw_mv: float) -> float:
+        """The panda's reading corrected to the car's own (system/hardware/car_voltage.py); the file is read every 10 s."""
+        from openpilot.system.hardware.car_voltage import RAW_FLOOR_MV, offset_mv, read_offsets
+        now = time.monotonic()
+        read_at, offset = self.__dict__.get("_car_voltage_offset", (-math.inf, 0))
+        if now - read_at >= 10.0:
+            read_at, offset = self.__dict__["_car_voltage_offset"] = (now, offset_mv(read_offsets()))
+        return raw_mv if raw_mv < RAW_FLOOR_MV else raw_mv + offset
 
     def layout_ready(self) -> bool:
         """Whether the driving layout has what it draws: the car (carState) and the road (modelV2). Both come a few

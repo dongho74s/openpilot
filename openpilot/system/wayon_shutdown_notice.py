@@ -42,11 +42,12 @@ def notice_payload(reason, sm, params):
   if reason not in REASONS:
     raise ValueError("unsupported automatic shutdown reason")
   from openpilot.system.hardware.automatic_shutdown import message_is_fresh
+  from openpilot.system.hardware.car_voltage import corrected_mv
   voltage = None
   if message_is_fresh(sm, "peripheralState", time.monotonic()):
     raw = sm["peripheralState"].voltage
     if 0 < raw < 30000:
-      voltage = round(raw / 1000.0, 3)
+      voltage = round(corrected_mv(raw) / 1000.0, 3)
   return {
     "id": "shutdown-" + uuid.uuid4().hex,
     "eventType": "automatic_shutdown",

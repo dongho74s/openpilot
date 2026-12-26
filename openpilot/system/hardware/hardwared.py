@@ -27,6 +27,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system.hardware.power_monitoring import PowerMonitoring
 from openpilot.system.wayon_camera import camera_request
 from openpilot.system.hardware.automatic_shutdown import REQUEST_KEY, message_is_fresh
+from openpilot.system.hardware.car_voltage import CarVoltage, corrected_mv
 from openpilot.system.hardware.fan_controller import FanController
 from openpilot.system.hardware.tici.pins import GPIO
 from openpilot.system.version import terms_version, training_version
@@ -174,12 +175,21 @@ class _CarParamsCache:
     self._last_check = 0.0
     self._last_bytes: bytes | None = None
     self.is_tesla = False
+    self.fingerprint = ""
 
   def update(self, params: Params) -> None:
     now = time.monotonic()
     if (now - self._last_check) < self._refresh_s:
       return
     self._last_check = now
+
+    # parked since boot there is no CarParams yet: the last car's, for its voltage only
+    if not self.fingerprint:
+      try:
+        last = params.get("CarParamsPersistent")
+        self.fingerprint = messaging.log_from_bytes(last, car.CarParams).carFingerprint if last else ""
+      except Exception:
+        self.fingerprint = ""
 
     cp_bytes = params.get("CarParams")
     if not cp_bytes or cp_bytes == self._last_bytes:
@@ -189,6 +199,7 @@ class _CarParamsCache:
     try:
       CP = messaging.log_from_bytes(cp_bytes, car.CarParams)
       self.is_tesla = CP.brand == "tesla"
+      self.fingerprint = CP.carFingerprint
     except Exception:
       self.is_tesla = False
 
@@ -233,6 +244,18 @@ def hardware_thread(end_event, hw_queue) -> None:
   params = Params()
   cp_cache = _CarParamsCache()
   power_monitor = PowerMonitoring()
+  can_sock = None
+
+  def newest_can():
+    nonlocal can_sock
+    if can_sock is None:   # only on a car CarVoltage reads
+      can_sock = messaging.sub_sock("can")
+    # 0x12A is in one of ten 10 ms batches: the last 150 ms always hold one while the car's bus is awake
+    for raw in reversed(messaging.drain_sock_raw(can_sock)[-15:]):
+      for frame in messaging.log_from_bytes(raw).can:
+        yield frame.address, frame.dat, frame.src
+
+  car_voltage = CarVoltage(newest_can)
   power_shutdown_pending = False
 
   uptime_offroad: float = params.get("UptimeOffroad", return_default=True)
@@ -420,6 +443,9 @@ def hardware_thread(end_event, hw_queue) -> None:
     power_now = time.monotonic()
     power_data_fresh = all(message_is_fresh(sm, service, power_now) for service in ("pandaStates", "peripheralState"))
     voltage = peripheralState.voltage if power_data_fresh and peripheralState.pandaType != log.PandaState.PandaType.unknown else None
+    car_voltage.update(voltage, onroad_conditions["ignition"], cp_cache.fingerprint, power_now)
+    if voltage is not None:
+      voltage = corrected_mv(voltage)   # the panda reads below the car's own voltage
     power_monitor.calculate(voltage, onroad_conditions["ignition"], in_car)
     msg.deviceState.offroadPowerUsageUwh = power_monitor.get_power_used()
     msg.deviceState.carBatteryCapacityUwh = max(0, power_monitor.get_car_battery_capacity())
