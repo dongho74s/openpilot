@@ -7,13 +7,13 @@ import zlib
 import numpy as np
 
 from openpilot.selfdrive.navigation.helpers import ParkedPosition
-from openpilot.selfdrive.navigation.jetlink_demand import jetlink_map_demand
+from openpilot.selfdrive.navigation.jetlink_demand import jetlink_keeps_turn, jetlink_map_demand
 from openpilot.selfdrive.navigation.local_roads import KOREA_ROADS, local_roads
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.preview import diagnostic_provenance, write_preview, preview_fresh, WEB_DEMAND_PATH
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer, Position
 from openpilot.selfdrive.navigation.route import RouteTracker, route_coordinates
-from openpilot.selfdrive.navigation.provenance import context_ready, route_point_limit
+from openpilot.selfdrive.navigation.provenance import PassedTurn, context_ready, route_point_limit
 from openpilot.selfdrive.navigation.map_frame import write_frame
 
 
@@ -67,6 +67,12 @@ def main():
   roads = road_file()
   was_ready = False
   route_id = 0
+  passed, keeps_turn = PassedTurn(), False
+
+  def guided(now):
+    if keeps_turn and passed.update(sm, now, sm['carState'].vEgo if sm.valid['carState'] else None):
+      return True
+    return context_ready(sm, now)
   image = np.zeros((SIZE, SIZE), np.uint8)
   try:
     while True:
@@ -79,11 +85,12 @@ def main():
                                          and np.isfinite(route).all()) else None
         next_render = 0.
       gps = position.update(sm)
-      fresh_tbt = context_ready(sm, now)
+      fresh_tbt = guided(now)
       # Navigation without usable position/instruction immediately publishes black.
       if now >= demand_checked:
         demand = (params.get_bool('UsbGpuActive') or jetlink_map_demand(now=now) or
                   preview_fresh(WEB_DEMAND_PATH))
+        keeps_turn = jetlink_keeps_turn(now=now)
         token = os.environ.get('MAPBOX_TOKEN') or params.get('MapboxPublicKey') or ''
         if isinstance(token, bytes):
           token = token.decode('utf-8')
@@ -139,7 +146,7 @@ def main():
         finished = time.monotonic()
         # A tile request may outlive route cancellation or source replacement.
         sm.update(0)
-        if not context_ready(sm, time.monotonic()) or sm['navRoute'].carrotRouteId != route_id:
+        if not guided(time.monotonic()) or sm['navRoute'].carrotRouteId != route_id:
           image.fill(0)
           valid = False
           reason = 'context_changed'

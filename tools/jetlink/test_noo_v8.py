@@ -142,11 +142,16 @@ def moving(**change):
   return noo_v8.motion(state, camera)
 
 
+def test_a_standing_car_does_not_roll_back():
+  """Its filtered speed swings around zero, to -0.07 m/s in the logs."""
+  assert moving(carState__vEgo=-.00032).speed == moving(carState__vEgo=-.069).speed == 0
+
+
 def test_motion_needs_fresh_messages_drive_and_calibration():
   now = moving()
   assert (now.frame, now.speed, now.curvature) == (7, 8., .02) and now.timestamp > 0
   assert .1 < now.until - time.monotonic() < .13  # as old as its oldest part
-  for bad in ({'carState__gearShifter': 'reverse'}, {'carState__vEgo': -.1}, {'carState__vEgo': np.nan}, {'carControl__currentCurvature': np.nan},
+  for bad in ({'carState__gearShifter': 'reverse'}, {'carState__vEgo': -.11}, {'carState__vEgo': np.nan}, {'carControl__currentCurvature': np.nan},
               {'liveCalibration__calStatus': 'uncalibrated'}, {'valid__carControl': False}, {'alive__carState': False},
               {'valid__liveCalibration': False}, {'recv_time__carControl': 0.}, {'logMonoTime__carControl': 0}, {'camera__eof': .2}, {'camera__eof': -.1}):
     assert moving(**bad) is None, bad
@@ -229,22 +234,36 @@ def test_other_models_have_none_of_this(monkeypatch):
   joining.spec, joining.noo = SPEC, noo_v8.Navigation()
   frames = list(right_turn())
   joining.views = views(10)
-  joining.prev_desire = None
-  monkeypatch.setattr(model, 'fill_inputs', lambda *args: None)
   for *frame, row, _ in frames[:3]:
     joining.noo_motion = noo_v8.Motion(*frame, np.inf)
-    joining._fill({})
+    joining._prepare_noo()
     joining.noo_motion = None  # that of the next frame
     output = np.zeros(22240, np.float32)
     output[22205] = row[2062]
     parsed = joining._parse(output)
-    assert set(parsed) == {'plan', '_noo'} and parsed['_noo'].until == np.inf
-  assert parsed['_noo'].curvature is not None and joining.nav_input_status['nav_tbt_available']
+    assert set(parsed) == {'plan', '_noo'}
+  assert parsed['_noo'].take() is not None and joining.nav_input_status['nav_tbt_available']
   joining.noo_motion = noo_v8.Motion(*frames[3][:4], time.monotonic() - .001)  # it could still be followed when MapInput gave the route
-  joining._fill({})  # the car cannot be followed: no turn, and no route for the model
-  assert joining._parse(output)['_noo'].curvature is None and not joining.views['navigation'].any() and not joining.views['nav_map'].any()
+  joining._prepare_noo()  # the car cannot be followed: no turn, and no route for the model
+  assert joining._parse(output)['_noo'].take() is None and not joining.views['navigation'].any() and not joining.views['nav_map'].any()
   assert joining.nav_input_status == {'nav_input_reason': 'navigation_unavailable', 'nav_tbt_available': False, 'nav_map_available': False,
                                       'nav_input_not_yet_available': True}
+  for flag in ('nav_tbt_available', 'nav_map_available'):  # also one that got half of it
+    joining.nav_input_status = {'nav_input_reason': 'tbt_unavailable', flag: True}
+    joining._prepare_noo()
+    assert joining.nav_input_status[flag] is False
+
+
+def test_a_frame_that_came_too_late_steers_no_later_one():
+  """Codex 2026-12-27: its curvature was not used, but it had begun a turn for the next frame."""
+  nav = noo_v8.Navigation()
+  nav.command = 10
+  for *frame, row, _ in list(right_turn())[:70]:
+    nav.motion = noo_v8.Motion(*frame, np.inf)
+    steering = noo_v8.Steering(nav, nav.steer(row))
+  assert steering.take() is not None and nav.turn.last is not None and nav.turn.phase
+  nav.motion = replace(nav.motion, until=0.)
+  assert steering.take() is None and nav.turn.last is None and not nav.turn.phase
 
 
 def test_a_missing_camera_frame_leaves_nothing_to_follow(monkeypatch):
@@ -264,7 +283,7 @@ def test_a_missing_camera_frame_leaves_nothing_to_follow(monkeypatch):
 
 
 @pytest.mark.parametrize('noo,asked', [
-  (None, .1), (noo_v8.Steering(None, 0.), .1 / 6.25), (noo_v8.Steering(.05, np.inf), .05), (noo_v8.Steering(.05, 0.), .1 / 6.25)])
+  (None, .1), ((None, np.inf), .1 / 6.25), ((.05, np.inf), .05), ((.05, 0.), .1 / 6.25)])
 def test_modeld_steers_by_it_while_it_is_fresh(noo, asked):
   """At 1 m/s, with an action of 0.1 m/s^2. These lines of modeld.main, which cannot run here."""
   source = (Path(model.__file__).parents[1] / 'modeld.py').read_text()
@@ -273,6 +292,8 @@ def test_modeld_steers_by_it_while_it_is_fresh(noo, asked):
   block = next(body for n in ast.walk(main) for body in [getattr(n, 'body', [])] if isinstance(body, list) and first in body)
   lines = block[block.index(first):][:4]
   assert ast.unparse(lines[-1]) == 'prev_action = action'
+  if noo is not None:
+    noo = noo_v8.Steering(NS(motion=NS(until=noo[1]), turn=noo_v8.RightTurn()), noo[0])
   names = dict.fromkeys(('prev_action', 'lat_action_t', 'long_action_t', 'lat_smooth_seconds_dynamic', 'vEgoStopping'))
   names |= {'time': time, 'v_ego': 1., 'model_output': {'action': .1} if noo is None else {'action': .1, '_noo': noo},
             'get_action_from_model': lambda output, *args: NS(desiredCurvature=output['action'] / max(args[-1], args[3]) ** 2)}

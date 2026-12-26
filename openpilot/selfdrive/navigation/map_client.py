@@ -4,7 +4,7 @@ import time
 import numpy as np
 
 from openpilot.selfdrive.navigation.helpers import guidance_speed, navigation_input
-from openpilot.selfdrive.navigation.provenance import context_ready, fresh, route_point_limit
+from openpilot.selfdrive.navigation.provenance import PassedTurn, context_ready, fresh, route_point_limit
 from openpilot.selfdrive.navigation.preview import diagnostic_provenance
 
 MAP_SHAPE = (1, 1, 256, 256)
@@ -63,6 +63,7 @@ class MapInput:
     self.route_changed_at = 0.
     self.map = self.navigation = None
     self.guided = False  # noo_v8.Guidance had the guidance of this frame
+    self.passed = PassedTurn()
     self.status = {}
     self._status(False, 'unsupported_model')
 
@@ -156,7 +157,8 @@ class MapInput:
         self.route_changed_at = sm.recv_time['navRoute']
         self.image = None
       self._status(True, 'tbt_unavailable', route=True)
-      if (not sm.valid['navInstructionCarrot']
+      passed = noo is not None and self.passed.update(sm, now, speed)
+      if not passed and (not sm.valid['navInstructionCarrot']
           or not fresh(sm.recv_time['navInstructionCarrot'], now, TBT_MAX_AGE)
           or not context_ready(sm, now)
           or speed is None):
@@ -165,11 +167,12 @@ class MapInput:
       self._read_map(now)
       # Even nonblocking native calls have overhead; age at consumption, not entry.
       now = time.monotonic()
-      if not context_ready(sm, now):
+      if not passed and not context_ready(sm, now):
         self.image = None
         self._status(True, 'context_expired')
         return result
-      maneuvers, traveled = sm['navInstructionCarrot'].allManeuvers, speed * (now - sm['navInstructionCarrot'].distanceMonoTime / 1e9)
+      instruction = self.passed if passed else sm['navInstructionCarrot']
+      maneuvers, traveled = instruction.allManeuvers, speed * (now - instruction.distanceMonoTime / 1e9)
       image_valid = (self.image is not None and self.route_time == route_id
                      and fresh(self.image_time, now, MAP_MAX_AGE))
       if noo is None:
