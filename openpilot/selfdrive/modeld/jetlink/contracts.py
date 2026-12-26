@@ -8,6 +8,7 @@ import re
 
 from jetlink.spec import ModelSpec
 from openpilot.common.jetson_models import MODELS
+from openpilot.selfdrive.modeld.jetlink.noo_v8 import SPRINGBOK_NOO
 
 DEFAULT_SPEC = ModelSpec.from_dict(json.loads(Path(__file__).with_name('cinque_v2.json').read_text()))
 N16_SPEC = ModelSpec.from_dict(json.loads(Path(__file__).with_name('n16.json').read_text()))
@@ -24,6 +25,13 @@ def _navigation_specs():
     if row['name'] == 'N16 KR T6w5 (v9)':
       base = replace(base, output_shapes={**base.output_shapes, 'outputs': (1, 18597)},
                      output_slices={**base.output_slices, 'noo_aux': slice(18580, 18597)})
+    elif sha == SPRINGBOK_NOO:
+      # Springbok's outputs up to parallax_vision, then what its route branch adds (noo_v8.py)
+      own = {name: at for name, at in base.output_slices.items() if at.stop <= 18450}
+      base = replace(base, checkpoint='f22e06e5-3b3f-48d2-a6b9-2f32dc20e707/56320/96459b27-133d-440c-9c50-3eb0f95bcb58/32768',
+                     output_shapes={**base.output_shapes, 'outputs': (1, 22240)},
+                     output_slices={**own, 'pad': slice(18450, 18452), 'parallax_vision': slice(18452, 22040),
+                                    'noo_lateral': slice(22040, 22206), 'noo_steer': slice(22206, 22207), 'noo_curb': slice(22207, 22240)})
     specs[sha] = replace(base, sha256=sha, nbytes=row['size'])
   return specs
 

@@ -24,7 +24,7 @@ N16 호환 표시가 없는 옛 V3 서버와 맥에 넣는 기본 모델(Cinque 
 
 승인한 모델을 받다가 실패하거나 도중에 케이블이 거듭 빠지면 5분부터 두 배씩, 길어야 6시간 간격으로 다시 받는다. 모델을 다시 고르면 바로 받는다.
 
-N16 KR v8, N16 KR T6w5 (v9), LS2 Nav v2 A0, ETCW Driving은 콤마가 공개한 파일이 아니라 비공개 서버에만 있다. 서버에 등록되지 않은 콤마에서는 **받을 수 없음**으로 나온다. N16 KR v5와 LS2 Nav L10B는 원본 파일이 사라져 어디에서도 받을 수 없다(2026-12-23).
+N16 KR v8, N16 KR T6w5 (v9), LS2 Nav v2 A0, Springbok NOO v8, ETCW Driving은 콤마가 공개한 파일이 아니라 비공개 서버에만 있다. 서버에 등록되지 않은 콤마에서는 **받을 수 없음**으로 나온다. N16 KR v5와 LS2 Nav L10B는 원본 파일이 사라져 어디에서도 받을 수 없다(2026-12-23).
 
 Impala는 두 가지다. **Impala**는 첫 시험판(12/9, `c5a2b4de`)이고 **Impala (12/17)**는 콤마가 ONNX로 공개한 마지막 판(`0468a55e`)이다. openpilot에 정식으로 들어간 Impala(`7b28765f`)는 eGPU용으로 컴파일한 파일만 공개됐고 출력부 구조도 달라서 젯슨에서 쓸 수 없다(2026-12-25).
 
@@ -42,8 +42,16 @@ V3 서버가 보내는 온도로 상태를 판단한다. 94 °C부터 **jetSON H
 
 ## 지원 범위와 출처
 
-[모델 목록](https://github.com/ssikssik/ssikssik-jetson/blob/25132c858564ec0ea91409ad7f0582acbb7db1d4/models.json)의 43개 항목에 Impala (12/17)를 더한 44개다. 목록에 보이더라도 실제 서버가 반환한 입출력 규격이 WIP-FR과 맞지 않으면 실행되지 않는다. 개별 모델의 실기기 호환성과 주행 성능은 별도 검증이 필요하다.
+[모델 목록](https://github.com/ssikssik/ssikssik-jetson/blob/25132c858564ec0ea91409ad7f0582acbb7db1d4/models.json)의 43개 항목에 Impala (12/17)와 Springbok NOO v8을 더한 45개다. 목록에 보이더라도 실제 서버가 반환한 입출력 규격이 WIP-FR과 맞지 않으면 실행되지 않는다. 개별 모델의 실기기 호환성과 주행 성능은 별도 검증이 필요하다.
 
-내비 입력 모델은 N16 Nav, N16 KR v5, N16 KR v8, N16 KR T6w5 (v9), LS2 Nav v2 A0, LS2 Nav L10B다. T6w5와 LS2의 추가 출력 17개는 주행 제어에 연결하지 않는다. 일반 Springbok 선택에는 실험용 NOO v8이 포함되지 않는다.
+내비 입력 모델은 N16 Nav, N16 KR v5, N16 KR v8, N16 KR T6w5 (v9), LS2 Nav v2 A0, LS2 Nav L10B, Springbok NOO v8이다. T6w5와 LS2의 추가 출력 17개는 주행 제어에 연결하지 않는다. 일반 Springbok에는 내비 경로가 들어가지 않는다.
+
+## Springbok NOO v8
+
+카메라 모델 Springbok에 경로 보정을 붙여 한 파일로 만든 ssikssik의 실험용 모델이다(r2, `0e42a00e`, 2026-12-27 추가). 입력은 N16과 같은 지도와 안내값이라서 젯슨 서버를 바꾸지 않고 다른 모델처럼 고르면 된다. 씩씩 쪽도 기본으로 꺼 두는 실험 기능이고 실제 도로에서 검증하지 않았다고 밝힌다.
+
+- 경로가 없으면 일반 Springbok과 같은 값을 낸다. 경로가 있으면 모델이 낸 좌우 방향 계획과 조향값(166개)을 경로에 맞춘 값으로 바꿔 쓴다. 가감속은 그대로다.
+- 우회전에서는 콤마가 조향을 한 번 더 맞춘다. 안내가 100m 안으로 들어오면 시작하고, 회전이 끝난 뒤 최대 88m까지 이어진다. ssikssik-pilot `a928fd0e`의 `noo_readout.py`와 같은 계산이다(`openpilot/selfdrive/modeld/jetlink/noo_v8.py`). 좌회전에는 이 단계가 없다.
+- 3km보다 먼 안내는 이 모델에 넣지 않는다. 아주 먼 안내에도 조향값이 조금 움직이기 때문이다.
 
 통신과 모델 규격은 [ssikssik-pilot의 JetLink 구현](https://github.com/ssikssik/ssikssik-pilot/tree/35df95efd15a1896511c31002f952049e42f4d77/rust/crates/jetlink)을 참조했다. LS2 규격은 같은 버전의 [ls2nav.json](https://github.com/ssikssik/ssikssik-pilot/blob/35df95efd15a1896511c31002f952049e42f4d77/rust/crates/jetlink/data/ls2nav.json)에서 가져왔다. [라이선스](../LICENSE)
