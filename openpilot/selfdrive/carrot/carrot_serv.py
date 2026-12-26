@@ -2365,7 +2365,7 @@ class CarrotServ:
 
   def _stamp_model_instruction(self, inst, model_route, speed=0.):
     from openpilot.selfdrive.navigation.helpers import finite_number, guidance_speed, valhalla_type
-    from openpilot.selfdrive.navigation.provenance import TBT_MAX_AGE, PassedInstruction
+    from openpilot.selfdrive.navigation.provenance import SAME_TURN, TBT_MAX_AGE, PassedInstruction
 
     speed = guidance_speed(speed)
     if self.accepts_navigation(NAVI_SOURCE_NAVDY):
@@ -2400,10 +2400,9 @@ class CarrotServ:
     # Model inputs use immutable, independently timed observations instead.
     current = getattr(self, 'model_guidance_current', None)
     upcoming = getattr(self, 'model_guidance_next', None)
-    # What the car has come up to, for the model that keeps to a turn. left: the current turn from which that model was led on to the
-    # next one, and the command of that. It does not come back when the next one is over, unless both are the same: the phone moves the
-    # next one up to current, and tells the two apart
-    passed, gone, (left, led) = None, False, getattr(self, 'model_guidance_left', (None, None))
+    # What the car has come up to, for the model that keeps to a turn. led: the current turn and the next one when that model was last led
+    # on from the one to the other. The first does not come back when the second is over
+    passed, gone, led = None, False, getattr(self, 'model_guidance_led', None)
     for item in (current, upcoming):
       if item is None:
         break
@@ -2413,7 +2412,7 @@ class CarrotServ:
           or not finite_number(distance) or distance < 0):
         break
       if now_ns - observed >= int(TBT_MAX_AGE * 1e9):
-        if item is not current or item != left:
+        if item is not current or (current, upcoming) != led:
           break
         gone = True  # the model is at the next one already
         continue
@@ -2421,14 +2420,17 @@ class CarrotServ:
       command = valhalla_type(maneuver_type, modifier)
       if command is None:
         break
-      if command <= 6 or distance - speed * ((now_ns - observed) / 1e9) < 0:
-        if command > 6 or passed is None:  # the last turn that the car has come up to
-          passed = item, command, PassedInstruction(source, model_route.generation, observed, maneuver_type, modifier, float(distance))
+      ahead = distance - speed * ((now_ns - observed) / 1e9)
+      # The phone moves the next turn up to current, and says so before it drops the old one: they are the same turn then
+      moved_up = item is upcoming and passed is not None and command == passed[1] and abs(ahead - passed[2]) < SAME_TURN
+      if command <= 6 or ahead < 0:
+        if passed is None or (command > 6 and not moved_up):  # the last turn that the car has come up to
+          passed = item, command, ahead, PassedInstruction(source, model_route.generation, observed, maneuver_type, modifier, float(distance))
         continue
       if gone:
         return
-      if item is upcoming:
-        self.model_guidance_left = current, command
+      if item is upcoming and not moved_up:
+        self.model_guidance_led = current, upcoming
       # The wire format has one clock for all maneuvers. Emit only the selected
       # model maneuver, with its own original distance; MapInput projects it.
       instruction.allManeuvers = [{'distance': float(distance), 'type': maneuver_type, 'modifier': modifier}]
@@ -2437,12 +2439,11 @@ class CarrotServ:
       instruction.instructionMonoTime = instruction.distanceMonoTime = observed
       return
     if passed is not None:
-      item, command, turn = passed
-      if item is upcoming:
-        self.model_guidance_left = current, command
-      elif item == left and command != led:
+      if passed[0] is upcoming:
+        self.model_guidance_led = current, upcoming
+      elif led is not None and passed[0] == led[0]:
         return
-      instruction.navigationSource = turn.text()
+      instruction.navigationSource = passed[3].text()
 
   def _publish_model_route(self, sm, pm):
     if not hasattr(self, 'model_routes'):

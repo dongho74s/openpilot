@@ -551,6 +551,16 @@ def test_the_next_turn_stays_when_the_phone_moves_it_up(publisher, apart):
   assert guided(publisher, 10.95) == guided(publisher, 12.8) == ('right', True) and guided(publisher, 12.85) is None
 
 
+def test_the_next_turn_stays_when_it_is_moved_up_a_little_before_the_car_is_there(publisher):
+  svc = publisher[1]
+  start_external(publisher, turns((12, 1, 9.9), (13, 9, 9.8)))
+  assert guided(publisher, 10.75) == ('right', False)
+  svc.model_guidance_current = (*svc.model_guidance_next[:2], 10_840_000_000, 13, 0.)
+  assert guided(publisher, 10.85) == ('right', False)  # as the phone said it before: 0.6 m
+  svc.model_guidance_next = None
+  assert guided(publisher, 10.95) == guided(publisher, 12.8) == ('right', True)
+
+
 @pytest.mark.parametrize('distance', [10, 30])
 def test_the_turn_before_may_be_too_old_once_the_next_one_is_reached(publisher, distance):
   """Codex 2026-12-27: it ended the next one too. One that is still ahead is not given then, as before all this."""
@@ -564,6 +574,40 @@ def test_the_turn_before_may_be_too_old_once_the_next_one_is_reached(publisher, 
 def test_a_next_turn_that_was_not_followed_is_nothing_after_a_current_one_that_is_too_old(publisher):
   start_external(publisher, turns((12, 2, 9.), (13, 1, 9.5)))
   assert guided(publisher, 11.05) is None
+
+
+def test_two_turns_the_same_way_are_not_one(publisher):
+  """Codex 2026-12-27: the first one was at 0 m again when the second one got too old, or when the phone took it back."""
+  svc = publisher[1]
+  start_external(publisher, turns((13, 1, 9.9), (13, 180, 9.2)))
+  assert guided(publisher, 10.) == ('right', False) and guided(publisher, 10.05) == guided(publisher, 11.15) == ('right', False)
+  assert guided(publisher, 11.25) is None and guided(publisher, 11.8) is None
+  svc.model_guidance_current = (*svc.model_guidance_current[:2], 12_000_000_000, 13, 1.)
+  svc.model_guidance_next = (*svc.model_guidance_current[:2], 12_000_000_000, 13, 60.)
+  assert guided(publisher, 12.2) == ('right', False)
+  svc.model_guidance_next = None
+  assert guided(publisher, 12.25) is None and guided(publisher, 13.) is None
+
+
+def test_the_order_in_which_the_phone_says_both_again_does_not_matter(publisher):
+  """Codex 2026-12-27: the next turn is nearer, and one frame later the current one is."""
+  svc = publisher[1]
+  start_external(publisher, turns((13, 5, 9.5), (12, 60, 9.501)))
+  assert guided(publisher, 10.15) == ('left', False)
+  svc.model_guidance_next = (*svc.model_guidance_next[:2], 10_190_000_000, 12, 55.)
+  assert guided(publisher, 10.2) == ('left', False)
+  svc.model_guidance_current = (*svc.model_guidance_current[:2], 10_210_000_000, 13, 1.)
+  assert guided(publisher, 10.25) == ('right', False)
+  assert {guided(publisher, 10.35 + .05 * n) for n in range(36)} == {('left', False)}
+  assert guided(publisher, 12.2) is None
+
+
+def test_another_next_turn_is_nothing_after_a_current_one_that_is_too_old(publisher):
+  svc = publisher[1]
+  start_external(publisher, turns((12, 2, 9.), (12, 90, 9.5)))
+  assert guided(publisher, 10.) == ('left', False)
+  svc.model_guidance_next = (*svc.model_guidance_next[:2], 11_140_000_000, 13, 5.)
+  assert guided(publisher, 11.2) is None and guided(publisher, 11.9) is None
 
 
 def test_two_turns_told_alike_are_kept_to(publisher):

@@ -9,6 +9,7 @@ from openpilot.selfdrive.navigation.helpers import finite_number, navigation_inp
 
 ROUTE_MAX_AGE = 3.
 TBT_MAX_AGE = 2.
+SAME_TURN = 15.  # m between what the phone says about one turn at two times
 SOURCES = frozenset(('network-v1', 'network-v2', 'navdy'))
 NAVDY_ROUTE_MAX_POINTS = 8192
 ROUTE_WAIT_NS = 60 * 10**9  # a route the phone sends ahead of its guidance is kept this long
