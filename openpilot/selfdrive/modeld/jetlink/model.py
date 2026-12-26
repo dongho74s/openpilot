@@ -339,12 +339,16 @@ class JoiningModel:
 
   def _prepare_noo(self, bufs):
     """As late as can be: the car must be one that can still be followed when the route is sent, by both cameras as in ssikssik's."""
+    if self.noo is None:
+      return
+    routed, mapped = self.noo.prepare(self.views, self.noo_motion if len({id(buf) for buf in bufs.values()}) > 1 else None)
+    # They still could be sent when MapInput gave them. The badge and modelV2 read this one as well.
     status = self.nav_input_status
-    if (self.noo is not None and not self.noo.prepare(self.views, self.noo_motion if len({id(buf) for buf in bufs.values()}) > 1 else None)
-        and (status.get('nav_tbt_available') or status.get('nav_map_available'))):
-      # It still could when MapInput gave the route. The badge and modelV2 read this one as well.
-      status.update(nav_input_reason='navigation_unavailable', nav_tbt_available=False, nav_map_available=False,
-                                   nav_input_not_yet_available=True)
+    if not routed and (status.get('nav_tbt_available') or status.get('nav_map_available')):
+      status.update(nav_input_reason='navigation_unavailable', nav_tbt_available=False, nav_map_available=False, nav_input_not_yet_available=True)
+    elif not mapped and status.get('nav_map_available'):
+      status.update(nav_input_reason='map_not_yet_available' if status['nav_tbt_available'] else 'tbt_unavailable', nav_map_available=False,
+                    nav_input_not_yet_available=not status['nav_tbt_available'])
 
   def _parse(self, output):
     if self.noo is None:

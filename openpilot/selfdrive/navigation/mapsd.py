@@ -69,6 +69,7 @@ def main():
   route, tracker, archive, renderer = np.empty((0, 2)), None, None, None
   retry_at = next_render = next_preview = 0.
   local, local_after = False, 0.
+  kept = False  # drawn for a PassedInstruction, and there has been no other since
   roads = road_file()
   was_ready = False
   route_id = 0
@@ -94,7 +95,11 @@ def main():
         tracker.travel(driven(sm, now, now - moved_at))
       moved_at = now
       gps = position.update(sm)
-      fresh_tbt = context_ready(sm, now) or passed(now) is not None
+      guided = context_ready(sm, now)
+      fresh_tbt = guided or passed(now) is not None
+      if guided and kept and not was_ready:
+        next_render = 0.  # the next model must not wait for its map longer than without that instruction
+      kept = not guided and (kept or fresh_tbt)
       # Navigation without usable position/instruction immediately publishes black.
       if now >= demand_checked:
         demand = (params.get_bool('UsbGpuActive') or jetlink_map_demand(now=now) or

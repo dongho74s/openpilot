@@ -179,7 +179,8 @@ class MapInput:
         navigation = navigation_input(maneuvers, traveled)
       else:
         navigation = noo.guidance.update(maneuvers, traveled, now, speed, route_id, image_valid)
-        noo.until, self.guided = instruction.distanceMonoTime / 1e9 + TBT_MAX_AGE, True
+        noo.until = min(instruction.distanceMonoTime / 1e9 + TBT_MAX_AGE, sm.recv_time['navRoute'] + ROUTE_MAX_AGE)
+        noo.map_until, self.guided = self.image_time + MAP_MAX_AGE if image_valid else 0., True
         if model.noo_motion is None or now >= model.noo_motion.until:  # it cannot follow the car with this frame, and gets no route
           self._status(True, 'navigation_unavailable', route=True)
           return result

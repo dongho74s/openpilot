@@ -801,7 +801,7 @@ def test_a_reply_after_the_internal_model_took_too_long_is_not_used(monkeypatch,
   run, model_time = j.small.run, model.SWITCH_TIME + .01
   j.small.run = lambda *a: time.sleep(model_time) or run(*a)
   followed = []  # Springbok NOO v8 follows the car with every frame, also with this one (Codex 2026-12-27)
-  j.noo = NS(prepare=lambda *a: True, correct=lambda output: output, steer=lambda output: followed.append(output is not None))
+  j.noo = NS(prepare=lambda *a: (True, True), correct=lambda output: output, steer=lambda output: followed.append(output is not None))
   assert frame() == 'local' and not j.active
   assert followed == [True, True]  # that of the frame before and its own
   j.small.run, j.noo = run, None
@@ -818,7 +818,7 @@ def test_the_route_is_looked_at_again_after_the_warp(monkeypatch, tmp_path, besi
   warp = j.warp
   j.warp = lambda *a: calls.append('warp')
   j.warp.timings = warp.timings
-  j.noo = NS(prepare=lambda *a: calls.append('prepare') or True, correct=lambda output: output, steer=lambda output: None)
+  j.noo = NS(prepare=lambda *a: calls.append('prepare') or (True, True), correct=lambda output: output, steer=lambda output: None)
   j.noo.motion = None
   monkeypatch.setattr(model, 'parse_outputs', lambda *a: {})
   del calls[:]

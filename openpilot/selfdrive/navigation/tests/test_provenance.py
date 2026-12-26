@@ -461,6 +461,37 @@ def test_next_keeps_its_own_observation_and_distance_clock(publisher):
   assert not instruction.carrotRouteId and not context_ready(context, clock[0])
 
 
+@pytest.mark.parametrize('distance, seen, then, turn', [(8, 9_900_000_000, 10.95, 'left'), (100, 9_200_000_000, 11.25, None)])
+def test_a_turn_does_not_come_back_after_the_next_one(publisher, distance, seen, then, turn):
+  """Codex 2026-12-27: the left turn had been sent; when it was reached too, or too old, NOO v8 got the right one before it again."""
+  clock, svc, sm, pm, _, _ = publisher
+  navi = control(stamp=9_100_000_000)
+  navi = replace(navi, current=replace(navi.current, turn_type=13, distance_m=1, received_mono_time_ns=9_900_000_000),
+                 next=replace(navi.current, turn_type=12, distance_m=distance, received_mono_time_ns=seen))
+  start_external(publisher, navi)
+  for now, expected in ((10., 'right'), (10.05, 'left'), (then - .1, 'left'), (then, turn)):
+    clock[0] = now
+    route = svc._publish_model_route(sm, pm)
+    instruction, context = instruction_context(publisher, route, speed=8.)
+    passed = passed_instruction(context, now)
+    assert (passed or instruction).allManeuvers[0].modifier == expected if expected else passed is None and not instruction.carrotRouteId
+  # The phone says it again, or has gone on: that is new
+  clock[0] = 11.5
+  svc.model_guidance_current = (*svc.model_guidance_current[:2], 11_400_000_000, *svc.model_guidance_current[3:4], 0.)
+  svc.model_guidance_next = None
+  instruction, context = instruction_context(publisher, svc._publish_model_route(sm, pm), speed=8.)
+  assert passed_instruction(context, 11.5).modifier == 'right'
+
+
+@pytest.mark.parametrize('text', ['[]', '[1, 2]', '["network-v2", 1, "x", "turn", "right", 1.0]', '[', '["network-v2", 1, null, "turn", "right", 1.0]'])
+def test_an_instruction_of_another_version_is_none(publisher, text):
+  route = start_external(publisher, control(stamp=9_500_000_000))
+  instruction, context = instruction_context(publisher, route)
+  instruction.carrotRouteId, instruction.navigationSource = 0, text
+  context['navInstructionCarrot'] = instruction
+  assert passed_instruction(context, 10.) is None
+
+
 def test_legacy_next_does_not_survive_a_v2_current_only_update(publisher):
   clock, svc, _, _, _, _ = publisher
   navi = control(stamp=9_500_000_000)

@@ -80,13 +80,17 @@ def passed_instruction(sm, now):
   route, instruction = sm['navRoute'], sm['navInstructionCarrot']
   if instruction.carrotRouteId or not instruction.navigationSource.startswith('['):
     return None
-  passed = PassedInstruction(*json.loads(instruction.navigationSource))
+  try:
+    passed = PassedInstruction(*json.loads(instruction.navigationSource))
+    observed = passed.observed / 1e9
+  except (TypeError, ValueError):  # of another version
+    return None
   return passed if (sm.valid['navRoute'] and route.carrotRouteId > 0 and passed.route == route.carrotRouteId
                     and passed.source == route.navigationSource and passed.source in SOURCES
                     and 2 <= len(route.coordinates) <= route_point_limit(route.navigationSource)
                     and fresh(sm.recv_time['navRoute'], now, ROUTE_MAX_AGE)
                     and fresh(sm.recv_time['navInstructionCarrot'], now, TBT_MAX_AGE)
-                    and fresh(passed.observed / 1e9, now, TBT_MAX_AGE)) else None
+                    and fresh(observed, now, TBT_MAX_AGE)) else None
 
 
 @dataclass(frozen=True)
