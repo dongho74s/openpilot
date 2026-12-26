@@ -130,6 +130,13 @@ def finish(jetson, data):
   return result
 
 
+def test_the_server_gets_its_clocks_with_a_power_mode():
+  """Server 0.9 ends at once with --clocks alone, and there is no model then."""
+  settings = dict(line.split('=', 1) for line in release.ENVIRONMENT.splitlines())
+  assert settings['JETLINK_CLOCK_FLAGS'].split() == ['--clocks', 'on', '--power-mode', 'MAXN_SUPER']
+  assert release.base_files()['/etc/jetlink/server.env'] == (0o644, release.ENVIRONMENT.encode())
+
+
 def program(monkeypatch, tag=b'next'):
   """A change of a program that decides how the Jetson starts."""
   real = release.base_files
