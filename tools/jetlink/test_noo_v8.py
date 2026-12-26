@@ -1,5 +1,7 @@
 """Springbok NOO v8: the contract of its file, its route corrections, and the steering in a right turn."""
+import ast
 from dataclasses import replace
+from pathlib import Path
 import time
 from types import SimpleNamespace as NS
 
@@ -174,7 +176,7 @@ def right_turn():
 
 # from noo_readout.py of ssikssik/ssikssik-pilot a928fd0e
 GOLDEN = {
-  0: 0.0, 12: 0.0, 24: 0.0, 36: 0.0, 48: 0.0, 60: 0.0, 72: 0.019233622, 84: 0.048630311, 96: 0.068225495, 108: 0.075692899, 120: 0.068351186,
+  12: 0.0, 24: 0.0, 36: 0.0, 48: 0.0, 60: 0.0, 72: 0.019233622, 84: 0.048630311, 96: 0.068225495, 108: 0.075692899, 120: 0.068351186,
   132: 0.049602242, 144: 0.024450093, 156: 0.009397743, 168: 0.008935893, 180: 0.008487663, 192: 0.008160174, 204: 0.007919726, 216: 0.007740477,
   228: 0.007605254, 240: 0.007502322, 252: 0.00742343, 264: 0.007362646, 276: 0.007315622, 288: 0.00727913, 300: 0.007125268, 312: 0.004242123,
   324: 0.00137097,
@@ -185,7 +187,7 @@ def test_a_right_turn_is_steered_as_in_the_original():
   turn = noo_v8.RightTurn()
   asked = [turn.select(*frame) for frame in right_turn()]
   assert {n: asked[n] if asked[n] is None else round(asked[n], 9) for n in GOLDEN} == GOLDEN
-  assert len(GOLDEN) == 28 and turn.travel > 70
+  assert len(GOLDEN) == 27 and turn.travel > 70 and asked[0] is None  # the original steers by the first one as well
 
 
 @pytest.mark.parametrize('gap', ['frame', 'time', 'motion', 'late'])
@@ -194,12 +196,12 @@ def test_a_gap_starts_the_turn_anew(gap):
   nav.command = 10
   for *frame, row, _ in frames[:120]:
     nav.motion = noo_v8.Motion(*frame, np.inf)
-    assert nav.steer(row) is not None
+    assert (nav.steer(row) is not None) == (frame[0] > 100)
   assert nav.turn.yaw > .5 and nav.turning
   (n, stamp, v, k), row = frames[120][:4], frames[120][4]
   nav.motion = None if gap == 'motion' else noo_v8.Motion(n + (gap == 'frame'), stamp + 50_000_000 * (gap == 'time'), v, k,
                                                          time.monotonic() - .01 if gap == 'late' else np.inf)
-  assert nav.steer(row) is None and not nav.turning and nav.turn.yaw == 0
+  assert nav.steer(row) is None and not nav.turning and nav.turn.yaw < .05
   for *frame, row, _ in frames[122:125]:
     nav.motion = noo_v8.Motion(*frame, np.inf)
     asked = nav.steer(row)
@@ -213,7 +215,9 @@ def test_a_camera_without_even_50_ms_gets_no_steering_of_its_own():
   for n, (*_, v, k, row, _) in enumerate(list(right_turn())[60:90]):
     stamp += 23_000_000 if n % 2 else 77_000_000
     nav.motion = noo_v8.Motion(n, stamp, v, k, np.inf)
-    assert (nav.steer(row) is None) == (n > 0)
+    if n % 7 == 5:  # expired in between, which forgets the frame before as well
+      nav.motion = noo_v8.Motion(n, stamp, v, k, 0.)
+    assert nav.steer(row) is None
 
 
 def test_other_models_have_none_of_this(monkeypatch):
@@ -221,6 +225,7 @@ def test_other_models_have_none_of_this(monkeypatch):
   joining.parser, joining.spec = None, contracts.N16_SPEC
   monkeypatch.setattr(model, 'parse_outputs', lambda parser, spec, output: {'plan': output[0]})
   assert joining._parse(np.ones(3)) == {'plan': 1.}
+  joining.nav_input_status = {'nav_input_reason': 'ready', 'nav_tbt_available': True, 'nav_map_available': True}
   joining.spec, joining.noo = SPEC, noo_v8.Navigation()
   frames = list(right_turn())
   joining.views = views(10)
@@ -232,9 +237,14 @@ def test_other_models_have_none_of_this(monkeypatch):
     joining.noo_motion = None  # that of the next frame
     output = np.zeros(22240, np.float32)
     output[22205] = row[2062]
-    assert set(joining._parse(output)) == {'plan', '_noo_curvature'}
+    parsed = joining._parse(output)
+    assert set(parsed) == {'plan', '_noo'} and parsed['_noo'].until == np.inf
+  assert parsed['_noo'].curvature is not None and joining.nav_input_status['nav_tbt_available']
+  joining.noo_motion = noo_v8.Motion(*frames[3][:4], time.monotonic() - .001)  # it could still be followed when MapInput gave the route
   joining._fill({})  # the car cannot be followed: no turn, and no route for the model
-  assert set(joining._parse(output)) == {'plan'} and not joining.views['navigation'].any() and not joining.views['nav_map'].any()
+  assert joining._parse(output)['_noo'].curvature is None and not joining.views['navigation'].any() and not joining.views['nav_map'].any()
+  assert joining.nav_input_status == {'nav_input_reason': 'navigation_unavailable', 'nav_tbt_available': False, 'nav_map_available': False,
+                                      'nav_input_not_yet_available': True}
 
 
 def test_a_missing_camera_frame_leaves_nothing_to_follow(monkeypatch):
@@ -251,3 +261,20 @@ def test_a_missing_camera_frame_leaves_nothing_to_follow(monkeypatch):
     joining.update(sm, NS(frame_id=frame, timestamp_sof=0))
     seen.append(joining.noo_motion)
   assert seen == [None, 6, 7, None, 10, None, 11]
+
+
+@pytest.mark.parametrize('noo,asked', [
+  (None, .1), (noo_v8.Steering(None, 0.), .1 / 6.25), (noo_v8.Steering(.05, np.inf), .05), (noo_v8.Steering(.05, 0.), .1 / 6.25)])
+def test_modeld_steers_by_it_while_it_is_fresh(noo, asked):
+  """At 1 m/s, with an action of 0.1 m/s^2. These lines of modeld.main, which cannot run here."""
+  source = (Path(model.__file__).parents[1] / 'modeld.py').read_text()
+  main = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == 'main')
+  first = next(n for n in ast.walk(main) if isinstance(n, ast.Assign) and ast.unparse(n).startswith("noo = model_output.pop('_noo', None)"))
+  block = next(body for n in ast.walk(main) for body in [getattr(n, 'body', [])] if isinstance(body, list) and first in body)
+  lines = block[block.index(first):][:4]
+  assert ast.unparse(lines[-1]) == 'prev_action = action'
+  names = dict.fromkeys(('prev_action', 'lat_action_t', 'long_action_t', 'lat_smooth_seconds_dynamic', 'vEgoStopping'))
+  names |= {'time': time, 'v_ego': 1., 'model_output': {'action': .1} if noo is None else {'action': .1, '_noo': noo},
+            'get_action_from_model': lambda output, *args: NS(desiredCurvature=output['action'] / max(args[-1], args[3]) ** 2)}
+  exec(compile(ast.Module(lines, []), 'modeld', 'exec'), names)
+  assert names['prev_action'].desiredCurvature == pytest.approx(asked) and '_noo' not in names['model_output']

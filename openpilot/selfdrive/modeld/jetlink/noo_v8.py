@@ -70,12 +70,11 @@ class RightTurn:
 
   def select(self, frame, timestamp, v, k, row, command):
     """timestamp: ns. v: m/s. k: curvature driven, 1/m, right is positive. row: the corrected outputs. command: of an active route."""
-    if self.last is not None and (frame != self.last[0] + 1 or not 35e6 <= timestamp - self.last[1] <= 65e6):
-      # All of this counts frames of 50 ms. The original goes on with this one as a first frame, whose curvature is as noisy
-      # as the model's, and a camera with 23 and 77 ms in turn (Ioniq 5) would have nothing else.
+    # All of this counts frames of 50 ms. The original steers by a first frame too, but its curvature is as noisy as the
+    # model's, and a camera with 23 and 77 ms in turn (Ioniq 5) would have nothing else.
+    first = self.last is None or frame != self.last[0] + 1 or not 35e6 <= timestamp - self.last[1] <= 65e6
+    if first:
       self.reset()
-      self.last = (frame, timestamp)
-      return None
     self.last = (frame, timestamp)
     self.smooth = 0.11 + np.interp(np.exp(float(row[1563])), [0.15, 0.25], [0, 0.22])
     raw = float(row[2062]) / max(2.5, v) ** 2
@@ -133,7 +132,7 @@ class RightTurn:
       self.base.clear()
       self.delay = 0.29
     self.history.append([request, k])
-    return float(request) if self.phase else None
+    return float(request) if self.phase and not first else None
 
   def _recover(self, v, k, row, timed):
     """At the end of the turn, by the lane that it ends in."""
@@ -241,6 +240,14 @@ class Motion:
   until: float  # monotonic s: too old then to steer by
 
 
+@dataclass(frozen=True)
+class Steering:
+  """For modeld, with every output of this model."""
+  curvature: float | None  # to ask for in a right turn
+  until: float  # as in Motion
+  MIN_SPEED = 2.5  # m/s, by which ssikssik makes a curvature of its lateral acceleration (1 for the other models)
+
+
 class Navigation:
   """One per connection to a Jetson that runs this model."""
 
@@ -252,14 +259,17 @@ class Navigation:
     self.turning = False
 
   def prepare(self, views, motion):
-    """The route inputs of this frame, as filled for the model. motion: see motion(). They wait here for the reply."""
+    """The route inputs of this frame, as filled for the model. motion: see motion(). They wait here for the reply.
+    False: the model gets no route with this frame."""
     navigation, image = views['navigation'], views['nav_map']
-    if motion is None:  # MapInput gave none for this frame
+    motion = current(motion)
+    if motion is None:
       navigation.fill(0)
       image.fill(0)
     command = navigation[0]
     near = 0 <= command[-1] <= 1 and max(command[RIGHT], command[LEFT]) == 1 and np.count_nonzero(command[:-1]) == 1
     self.motion, self.command = motion, int(np.argmax(command[:-1])) if near and image.any() else None
+    return motion is not None
 
   def correct(self, outputs):
     """The model's raw outputs with its route corrections in place."""
@@ -272,7 +282,7 @@ class Navigation:
   def steer(self, outputs, late=False):
     """The curvature for a right turn, or None to leave the model's. late: only to follow the car, nothing is steered by it."""
     curvature, motion = None, self.motion
-    if motion is None or not late and time.monotonic() >= motion.until:
+    if motion is None or not late and current(motion) is None:
       self.turn.reset()
     else:
       curvature = self.turn.select(motion.frame, motion.timestamp, motion.speed, motion.curvature, outputs, self.command)
@@ -283,6 +293,10 @@ class Navigation:
       self.turning = curvature is not None
       cloudlog.warning('NOO v8 right turn: %s', self.turning)
     return curvature
+
+
+def current(motion):
+  return motion if motion is not None and time.monotonic() < motion.until else None
 
 
 def camera_clock():
