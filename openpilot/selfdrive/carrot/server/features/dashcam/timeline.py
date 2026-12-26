@@ -180,7 +180,8 @@ def build_route_timeline(route: str, segments: list[str]) -> dict[str, Any]:
     if data is not None and data.get("error"):
       item["error"] = True
     elif data is not None:
-      item.update(duration=data.get("duration") or 0, spans=data.get("spans") or [], events=data.get("events") or [])
+      item.update(duration=data.get("duration") or 0, spans=data.get("spans") or [], events=data.get("events") or [],
+                    series=data.get("series"))
       if start and start != previous_end and item["duration"]:
         start = end - item["duration"]     # nothing before it to start from: taken as a minute before its end until now
     else:

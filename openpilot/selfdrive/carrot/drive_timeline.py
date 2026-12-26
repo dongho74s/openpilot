@@ -16,12 +16,13 @@ import os
 import sys
 import time
 
-VERSION = 1            # results of another version are made again
+VERSION = 2            # results of another version are made again (2: graph series for the app)
 QLOG_NAMES = ("qlog.zst", "qlog.bz2", "qlog")
 FRAME_S = 0.05
 MERGE_GAP_S = 2.0      # the same alert again within this is one alert
 HARD_DECEL = -3.0      # m/s^2, the threshold of the drive report (server/features/dashcam/report.py)
 HARD_DECEL_MIN_S = 0.2
+SERIES_DT_S = 0.2      # graph samples for the app record tab
 SAMPLE_GAP_S = 0.25    # carState comes 10 times a second in a qlog: a longer gap is a break
 CHECK_S = 0.5          # how often a running read makes sure that the car is still parked
 CAUSE_BEFORE_S, CAUSE_AFTER_S = 1.0, 0.5   # what the driver did around the end of control is why it ended. After it
@@ -84,6 +85,10 @@ class Timeline:
     self.braking: dict | None = None
     self.driver: dict[str, float] = {}     # what the driver did -> when last seen
     self.ended: dict | None = None         # the end of control whose cause is still open
+    self.series: list[dict] = []           # graph rows, one every SERIES_DT_S
+    self._series_at = 0.0
+    self._vm = None
+    self._vm_source = None
 
   def add(self, msg) -> None:
     which, t = msg.which(), msg.logMonoTime * 1e-9
@@ -108,6 +113,78 @@ class Timeline:
         self.driver["button"] = t
     elif which == "bookmarkButton":
       self.events.append({"t": t, "end": t, "kind": "bookmark"})
+    self._series_add(which, t, msg)
+
+  def _series_add(self, which: str, t: float, msg) -> None:
+    # Self-contained (no server imports): newest values for the graph rows.
+    try:
+      if which == "carState":
+        cs = msg.carState
+        kph = float(getattr(cs, "vCruiseCluster", 0.0) or 0.0)
+        v_set = kph / 3.6 if 1.0 < kph < 250.0 else float(cs.cruiseState.speed)
+        self._car_s = {"v": float(cs.vEgo), "a": float(cs.aEgo), "angle": float(cs.steeringAngleDeg),
+                       "torque": float(cs.steeringTorque), "vSet": v_set if 0.3 < v_set < 70.0 else 0.0}
+      elif which == "controlsState":
+        ctl = msg.controlsState
+        lat_des = lat_act = None
+        try:
+          if ctl.lateralControlState.which() == "torqueState":
+            ts = ctl.lateralControlState.torqueState
+            lat_des, lat_act = float(ts.desiredLateralAccel), float(ts.actualLateralAccel)
+        except Exception:
+          pass
+        curv, curv_plan = float(ctl.curvature), float(ctl.desiredCurvature)
+        if lat_des is None:
+          v2 = getattr(self, "_car_s", {}).get("v", 0.0) ** 2
+          lat_des, lat_act = curv_plan * v2, curv * v2
+        self._ctl_s = {"curvPlan": curv_plan, "latDes": lat_des, "latAct": lat_act}
+      elif which == "carControl":
+        self._cc_s = {"accel": float(msg.carControl.actuators.accel)}
+      elif which == "modelV2":
+        self._model_curv = float(msg.modelV2.action.desiredCurvature)
+      elif which == "liveParameters":
+        lp = msg.liveParameters
+        self._params_s = {"steerRatio": float(lp.steerRatio), "stiffnessFactor": float(lp.stiffnessFactor) or 1.0,
+                          "angleOffsetDeg": float(lp.angleOffsetDeg), "roll": float(getattr(lp, "roll", 0.0) or 0.0)}
+      elif which == "carParams":
+        self._car_params = msg.carParams
+    except Exception:
+      return
+    if which != "carState" or t < self._series_at:
+      return
+    self._series_at = t + SERIES_DT_S
+    car = getattr(self, "_car_s", {})
+    ctl = getattr(self, "_ctl_s", {})
+    v = car.get("v", 0.0)
+    self.series.append({
+      "t": t, "angle": car.get("angle", 0.0),
+      "anglePlan": self._angle(ctl.get("curvPlan"), v),
+      "angleModel": self._angle(getattr(self, "_model_curv", None), v),
+      "v": v * 3.6, "vSet": car.get("vSet", 0.0) * 3.6,
+      "a": car.get("a", 0.0), "accelCmd": getattr(self, "_cc_s", {}).get("accel", 0.0),
+      "latAct": ctl.get("latAct"), "latDes": ctl.get("latDes"),
+      "torque": car.get("torque", 0.0),
+    })
+
+  def _angle(self, curvature, v: float):
+    """Wheel angle for a curvature, as share_bundle._angle_for_curvature does."""
+    if curvature is None:
+      return None
+    try:
+      if self._vm is None and getattr(self, "_car_params", None) is not None:
+        from opendbc.car.vehicle_model import VehicleModel
+        self._vm = VehicleModel(self._car_params)
+      if self._vm is None:
+        return None
+      import math
+      params = getattr(self, "_params_s", {})
+      if params.get("steerRatio", 0.0) > 1.0:
+        self._vm.update_params(max(0.1, params.get("stiffnessFactor", 1.0)), params["steerRatio"])
+      angle = math.degrees(self._vm.get_steer_from_curvature(-float(curvature), max(0.0, v), params.get("roll", 0.0)))
+      angle += params.get("angleOffsetDeg", 0.0)
+      return max(-900.0, min(900.0, angle)) if math.isfinite(angle) else None
+    except Exception:
+      return None
 
   def _state(self, t: float, state) -> None:
     enabled = bool(state.enabled)
@@ -175,7 +252,7 @@ class Timeline:
 
   def result(self) -> dict:
     if self.first is None:
-      return {"v": VERSION, "duration": 0, "spans": [], "events": []}
+      return {"v": VERSION, "duration": 0, "spans": [], "events": [], "series": None}
     self._close_end()
     zero = self.first if self.first_frame is None else self.first_frame
     end = self.last if self.last_frame is None else self.last_frame + FRAME_S
@@ -197,7 +274,16 @@ class Timeline:
         out["peak"] = round(out["peak"], 1)
       events.append(out)
     events.sort(key=lambda e: e["t"])
-    return {"v": VERSION, "duration": round(duration, 1), "spans": [s for s in spans if s[1] > s[0]], "events": events}
+    series = None
+    if self.series:
+      def col(key, digits):
+        return [None if r.get(key) is None else round(float(r[key]), digits) for r in self.series]
+      series = {"dt": SERIES_DT_S, "t0": at(self.series[0]["t"]),
+                "angle": col("angle", 2), "anglePlan": col("anglePlan", 2), "angleModel": col("angleModel", 2),
+                "v": col("v", 1), "vSet": col("vSet", 1), "a": col("a", 3), "accelCmd": col("accelCmd", 3),
+                "latAct": col("latAct", 3), "latDes": col("latDes", 3), "torque": col("torque", 3)}
+    return {"v": VERSION, "duration": round(duration, 1), "spans": [s for s in spans if s[1] > s[0]], "events": events,
+            "series": series}
 
 
 def segment_timeline(directory: str, watch: Callable[[], None] = lambda: None) -> dict:
