@@ -493,3 +493,46 @@ def test_egpu_n16_gets_the_same_map_and_navigation_as_the_jetson(setup, navigati
     views[name][:] = result[name]
   np.testing.assert_array_equal(views['nav_map'].ravel(), np.arange(65536, dtype=np.uint8))
   assert views['navigation'].reshape(-1)[15] == 1
+
+
+@pytest.fixture
+def springbok_noo(setup):
+  from openpilot.selfdrive.modeld.jetlink import contracts, noo_v8
+  model = setup[3]
+  model.spec, model.noo, model.noo_motion = contracts.NAV_SPECS[noo_v8.SPRINGBOK_NOO], noo_v8.Navigation(), object()
+  return setup
+
+
+def test_springbok_noo_v8_is_given_no_route_for_a_car_it_cannot_follow(springbok_noo):
+  _, _, _, model, reader = springbok_noo
+  result = reader.update(model, 10.)
+  assert result['nav_map'].any() and result['navigation'][0, 15] == 1 and reader.status['nav_input_reason'] == 'ready'
+  model.noo_motion = None
+  assert_zero(reader.update(model, 10.))
+  assert reader.status['nav_input_not_yet_available'] and reader.status['nav_input_reason'] == 'navigation_unavailable'
+  meta = NS(navInputCommand=0, navInputDistance=0.)
+  reader.write_model_meta(meta, external_output=True)
+  assert meta.navInputCommand == 0  # and nothing is shown
+  model.noo_motion = object()
+  assert reader.update(model, 10.)['nav_map'].any()  # the picture was kept
+
+
+def test_springbok_noo_v8_shows_no_route_that_it_was_not_given(springbok_noo):
+  _, context, _, model, reader = springbok_noo
+  context['navInstructionCarrot'].allManeuvers = [NS(type='turn', modifier='left', distance=5000.)]
+  assert_zero(reader.update(model, 10.))
+  assert not reader.status['nav_tbt_available'] and reader.status['nav_input_reason'] == 'tbt_unavailable'
+  del model.noo  # N16
+  assert reader.update(model, 10.)['navigation'][0, 15] == 1
+
+
+def test_springbok_noo_v8_keeps_a_turn_that_the_car_has_come_up_to(springbok_noo):
+  clock, context, _, model, reader = springbok_noo
+  context['navInstructionCarrot'].allManeuvers = [NS(type='turn', modifier='right', distance=4.)]
+  assert reader.update(model, 8.)['navigation'][0, -1] == pytest.approx(.04, abs=.03)
+  clock[0] += .45
+  result = reader.update(model, 8.)
+  assert result['navigation'][0, 10] == 1 and result['navigation'][0, -1] == 0 and reader.status['nav_tbt_available']
+  context['navRoute'].carrotRouteId = context['navInstructionCarrot'].carrotRouteId = 99
+  context['navInstructionCarrot'].allManeuvers = [NS(type='turn', modifier='right', distance=0.)]
+  assert_zero(reader.update(model, 8.))

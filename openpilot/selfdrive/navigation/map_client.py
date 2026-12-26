@@ -47,6 +47,11 @@ def _supports(model):
   return navigation_spec(getattr(model, 'spec', None))
 
 
+def _noo(model):
+  """Springbok NOO v8 (jetlink/noo_v8.py) has rules of its own for the guidance."""
+  return None if getattr(model, 'usbgpu', False) else getattr(model, 'noo', None)
+
+
 class MapInput:
   def __init__(self):
     self.sm = self.client = None
@@ -120,6 +125,7 @@ class MapInput:
     self._status(True, 'navigation_not_yet_available')
     speed = guidance_speed(speed)
     now = time.monotonic()
+    noo = _noo(model)
     try:
       if self.sm is None:
         if now < self.context_retry_at:
@@ -156,12 +162,19 @@ class MapInput:
         self.image = None
         self._status(True, 'context_expired')
         return result
-      navigation = navigation_input(sm['navInstructionCarrot'].allManeuvers, speed * (now - sm['navInstructionCarrot'].distanceMonoTime / 1e9))
+      maneuvers, traveled = sm['navInstructionCarrot'].allManeuvers, speed * (now - sm['navInstructionCarrot'].distanceMonoTime / 1e9)
+      image_valid = (self.image is not None and self.route_time == route_id
+                     and fresh(self.image_time, now, MAP_MAX_AGE))
+      if noo is None:
+        navigation = navigation_input(maneuvers, traveled)
+      else:
+        navigation = noo.guidance.update(maneuvers, traveled, now, speed, route_id, image_valid)
+        if model.noo_motion is None:  # it cannot follow the car with this frame, and steers without the route
+          self._status(True, 'navigation_unavailable', route=True)
+          return result
       if not navigation[:-1].any():
         self.image = None
         return result
-      image_valid = (self.image is not None and self.route_time == route_id
-                     and fresh(self.image_time, now, MAP_MAX_AGE))
       self.navigation[0] = navigation
       if image_valid:
         self.map[:] = self.image
