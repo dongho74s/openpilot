@@ -1317,6 +1317,7 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   cutInEarlyTrackId @72 :Int32 = -1;      # radar track id of the car it asks for (-1: off)
   e2eLong @73 :Bool;                   # E2E longitudinal control drives: the model, set speed, speed cameras, radar leads
   parallaxCut @74 :Float32;            # m/s^2 Parallax lowered aTarget by this plan (0: none)
+  parallaxStop @75 :UInt8;             # 2: Parallax wants the car to stand. 1: it brakes, or LongControl starts from its stop. 0: neither
 
   solverExecutionTime @35 :Float32;
 

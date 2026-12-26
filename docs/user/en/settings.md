@@ -290,11 +290,11 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-The current `carrot_settings.json` contains **266 parameters**. The driver-monitoring exception is search only; the remaining entries appear in these menus (`NNFF` is listed directly under Advanced Steering Tuning › Torque coefficients since 2026-12-18):
+The current `carrot_settings.json` contains **267 parameters**. The driver-monitoring exception is search only; the remaining entries appear in these menus (`NNFF` is listed directly under Advanced Steering Tuning › Torque coefficients since 2026-12-18):
 
 | Category | Count | Pages |
 |---|---:|---|
-| Driving | 162 | Start & Auto Cruise 11, Buttons & Presets 13, Steering 28, Lane Change & Auto Turn 13, Advanced Steering Tuning 20, Speed & Decel 31, Accel & Drive Mode 19, Gap & Lead Car 15, Stop & Resume 12 |
+| Driving | 163 | Start & Auto Cruise 11, Buttons & Presets 13, Steering 28, Lane Change & Auto Turn 13, Advanced Steering Tuning 20, Speed & Decel 31, Accel & Drive Mode 20, Gap & Lead Car 15, Stop & Resume 12 |
 | Vehicle | 25 | Vehicle Specs & Functions 13, Driver Monitor 4, Hyundai·Kia 8 |
 | Display | 19 | Screen Style & Brightness 3, On-screen Info 7, Path & Lane Display 9 |
 | Connected devices | 44 | OBD & ESP32 board 13, External HUD 25, Navigation & Navdy 5, Remote Controller 1 (the OBD & ESP32 page appears on GM cars only) |
@@ -304,7 +304,7 @@ One list covers every car. Settings your car does not use are not removed; they 
 
 ## Driving control
 
-These 162 settings can affect vehicle motion. Change one item at a time.
+These 163 settings can affect vehicle motion. Change one item at a time.
 
 <a id="start-auto"></a>
 ### Start & Auto Cruise — 11 settings
@@ -590,11 +590,11 @@ While external navigation is connected, deceleration, countdowns, and navigation
 
 `StopDepartAlert` (alert to go while stopped, default `3`) shows `앞차가 출발했어요` when the lead pulls away (`1`) or `초록불로 바뀌었어요` when a red light turns green (`2`) for 3 s with a sound while the car is stopped. `3` is both and `0` is off. It works engaged or not, once per stop, and looks the same on the C3, C3X, C4 and Carrot Web. See [alert to go while stopped](speed-deceleration.md#stop-depart-alert) for the exact conditions.
 
-### Accel & Drive Mode, Gap & Lead Car, Stop & Resume — 46 settings overall, 34 on Hyundai/Kia/Genesis
+### Accel & Drive Mode, Gap & Lead Car, Stop & Resume — 47 settings overall, 35 on Hyundai/Kia/Genesis
 
 | Page | Section | Parameters | Purpose |
 |---|---|---|---|
-| Accel & Drive Mode | [Drive Mode](cruise-gap.md#driving-mode) | `MyDrivingMode`, `MyDrivingModeAuto`, `ExperimentalAutospeed` | Eco, safe, normal, high-speed modes and automatic selection, E2E longitudinal control: leaves speed to the model in Experimental mode (only speed cameras lower the set speed, radar leads kept as a safety net at openpilot's spacing; unused settings greyed out; default off) |
+| Accel & Drive Mode | [Drive Mode](cruise-gap.md#driving-mode) | `MyDrivingMode`, `MyDrivingModeAuto`, `ExperimentalAutospeed`, `ParallaxDrive` | Eco, safe, normal, high-speed modes and automatic selection, E2E longitudinal control: leaves speed to the model in Experimental mode (only speed cameras lower the set speed, radar leads kept as a safety net at openpilot's spacing; unused settings greyed out; default off), and the experimental steering and speed of [Parallax V4.3](cruise-gap.md#parallax) (default off) |
 |  | [Speed Accel Table](cruise-gap.md#acceleration-table) | `CruiseMaxVals0`, `CruiseMaxVals1`, `CruiseMaxVals2`, `CruiseMaxVals3`, `CruiseMaxVals4`, `CruiseMaxVals5`, `CruiseMaxVals6` | Maximum acceleration tendency by speed band |
 |  | [Carrot Cruise](cruise-gap.md#carrot-cruise) | `CruiseEcoControl`, `CruiseCoastingPercent`, `CarrotCruiseDecel`, `CarrotCruiseAtcDecel` | Economy control, coasting margin with a fixed entry reference (default 0%: existing control), and cruise deceleration limits |
 |  | [Accel/Brake Tuning](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `LongActuatorDelay`, `TraverseCoastBrake` | Hyundai/Kia/Genesis fix/hide `100/0/100`; Toyota/Lexus fix/hide `0/0/100`; VW MEB, including ID.4, applies saved gains; Traverse: no friction brake for weak braking (off by default) |

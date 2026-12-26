@@ -1,0 +1,161 @@
+"""When Parallax drives: modelV2.action.parallax*, which modeld/parallax/drive.py makes beside the model's own action.
+
+Pedals (longitudinal_planner.apply_parallax): the lower of the plan and Parallax. It can brake harder or stop, never go faster. A car that
+stands for it stays until Parallax lets it go or the driver does: a forecast that is missing for a second is no reason to start.
+Steering (controlsd): its curvature in place of the model's, while openpilot has the pedals too, as in commaai's openpilot. A hand on the
+wheel and a lane change get the usual steering. The limits of the usual steering hold for it as well (clip_curvature, the car's own)."""
+import math
+import time
+from types import SimpleNamespace
+
+from openpilot.cereal import car, log
+from openpilot.selfdrive.modeld.constants import ModelConstants
+
+SETTING = 'ParallaxDrive'
+LONG_ONLY, LONG_AND_STEER = 1, 2  # parallaxMode
+NO_FIXED_GAS, STAY = 1, 2  # parallaxStop: LongControl's start gives no more than a target that hardly asks to go, or any
+FRESH = .15  # s, of a message
+CAMERA_FRESH = .2  # s, of the picture that the forecast is for: usually .07 to .13. The features are of the one or two before it
+MIN_ACCEL, MAX_ACCEL = -3.5, 2.
+MAX_CURVATURE = .3  # 1/m
+OFF = log.LaneChangeState.off
+LongCtrlState = car.CarControl.Actuators.LongControlState
+
+
+def camera_clock():
+  return time.clock_gettime(time.CLOCK_BOOTTIME) if hasattr(time, 'CLOCK_BOOTTIME') else time.monotonic()
+
+
+def openpilot_has_pedals(cs, long_active):
+  return (long_active and not (cs.gasPressed or cs.brakePressed or cs.softHoldActive or cs.brakeHoldActive or cs.parkingBrake) and
+          str(cs.gearShifter) == 'drive')
+
+
+def request(sm, cs, long_active, now, camera_now=None):
+  """modelV2.action when Parallax may drive with it, or None."""
+  model = sm['modelV2']
+  action = model.action
+  if (action.parallaxMode not in (LONG_ONLY, LONG_AND_STEER) or not openpilot_has_pedals(cs, long_active) or not cs.canValid or
+      not 0 <= (camera_clock() if camera_now is None else camera_now) - model.timestampEof * 1e-9 < CAMERA_FRESH or
+      not all(sm.valid[s] and sm.alive[s] and 0 <= now - sm.logMonoTime[s] * 1e-9 < FRESH for s in ('modelV2', 'carState')) or
+      not MIN_ACCEL <= action.parallaxAcceleration <= MAX_ACCEL or not abs(action.parallaxCurvature) <= MAX_CURVATURE):
+    return None
+  return action
+
+
+class ParallaxPedals:
+  """What becomes of the plan's target with it, every plan.
+
+  shouldStop is for a car that stands. In a stop LongControl no longer looks at the target, nor does the car's own code: while the wheels
+  turn, that would take braking away that the plan asks for. The end of a stop is a start for it, on many cars with a fixed gas."""
+  HARDER, SOFTER = 5., 2.5  # m/s^3: how fast its part of the braking comes and goes. The plan's own is not held up
+  STANDS = .5  # m/s: Parallax asks for a stop below .3
+  # m/s^2 at least from its stop on until that holds the car, which else creeps on (lead_stop_early.STOP_ACCEL), and m/s^3 while it still rolls
+  LAST, FIRMER, FIRMEST = -.35, .4, -1.
+  STOOD = .3  # s: GM's standstill begins at .09 m/s
+
+  def __init__(self):
+    self.cut = 0.  # m/s^2 below the plan's own target
+    self.stops = False  # it wants the car to stand
+    self.holds = False  # and the car does
+    self.stood = 0.  # s
+    self.last = self.LAST
+    self.stop = 0  # longitudinalPlan.parallaxStop
+    self.target = 0.  # the last one, with or without Parallax
+
+  def update(self, action, on, with_us, cs, state, target, should_stop, dt):
+    """action: request()'s. on: the setting. with_us: openpilot_has_pedals(). state: LongControl's. Returns the target and shouldStop."""
+    previous, cutting, held = self.target, self.cut > 0., self.holds
+    self.target, self.cut, self.holds = target, 0., False
+    self.stood = self.stood + dt if cs.standstill else 0.
+    if not on:
+      action = None  # modeld reads the setting at another moment
+    if not with_us:
+      self.stops, self.stop = False, 0
+      return target, should_stop
+    if action is not None:
+      self.stops = action.parallaxShouldStop
+    elif not on or cs.vEgo > self.STANDS:
+      self.stops = False
+
+    if not self.stops:
+      self.last = self.LAST
+    elif not cs.standstill:
+      self.last = max(self.FIRMEST, self.last - self.FIRMER * dt)
+
+    if action is not None or self.stops or cutting:
+      wanted = action.parallaxAcceleration if action is not None else math.inf
+      if self.stops:
+        wanted = min(wanted, 0. if held and cs.standstill else self.last)
+      wanted = max(wanted, previous - self.HARDER * dt)
+      if cutting:
+        wanted = min(wanted, previous + self.SOFTER * dt)
+      self.target = min(target, wanted)
+      self.cut = target - self.target
+    self.holds = cs.standstill and (self.stops and (held or self.stood > self.STOOD) or held and self.target <= 0.)
+    if self.stops or self.holds:
+      self.stop = STAY
+    elif self.cut > 0. or self.stop and state not in (LongCtrlState.pid, LongCtrlState.off):
+      self.stop = NO_FIXED_GAS
+    else:
+      self.stop = 0
+    return self.target, should_stop or self.holds
+
+
+class ParallaxSteering:
+  """Whether it steers this frame. The rules and numbers are ajouatom/openpilot's (7c927b5a0c, controls/lib/parallax_steering.py)."""
+  HANDS = .75  # s after a hand on the wheel or a lane change: both have short gaps
+  TURN_EXIT = 6.  # s after a turn desire: it ends before the wheel comes back
+  FADE_IN, FADE_OUT = .5, 1.  # s until plan() goes with the wheel, and until it no longer does
+
+  def __init__(self):
+    self.active = False
+    self.turn_sign = 0
+    self.exit_until = self.hold_until = 0.
+    self.weight = 0.  # of plan()
+
+  def select(self, now, cs, meta, action, lateral_active):
+    """Every control frame. action: request()'s."""
+    self.active = False
+    if not lateral_active:
+      self.turn_sign = 0
+      self.exit_until = self.hold_until = self.weight = 0.
+      return False
+    turning = meta.desire in (log.Desire.turnLeft, log.Desire.turnRight)
+    if turning:
+      self.turn_sign = -1 if meta.desire == log.Desire.turnLeft else 1
+      self.exit_until = now + self.TURN_EXIT
+    if cs.steeringPressed or meta.laneChangeState != OFF:
+      self.hold_until = max(self.hold_until, now + self.HANDS)
+    if action is None or action.parallaxMode != LONG_AND_STEER:
+      return False
+    # No second start of a turn that the model has finished: its path is straight again, or bends the other way.
+    if (not turning and now < self.exit_until and self.turn_sign * action.desiredCurvature <= 0. and
+        self.turn_sign * action.parallaxCurvature > .003):
+      self.hold_until = max(self.hold_until, self.exit_until)
+    self.active = now >= self.hold_until
+    return self.active
+
+  @staticmethod
+  def target(cs, meta, raw, previous, dt):
+    """A 100 ms filter above 20 m/s on a straight road. It fades out before bends and is off for a turn."""
+    if cs.vEgo <= 20. or cs.leftBlinker or cs.rightBlinker or meta.desire != log.Desire.none:
+      return raw
+    accel = max(abs(raw), abs(previous)) * cs.vEgo ** 2
+    weight = min(1., (cs.vEgo - 20.) / 2., max(0., (.8 - accel) / .4))
+    return raw + weight * math.exp(-dt / .10) * (previous - raw)
+
+  def plan(self, model, curvature, v_ego, dt):
+    """modelV2 for latcontrol_torque with this desired curvature, every control frame. Its path comes and goes as the wheel does."""
+    change = dt / self.FADE_IN if self.active else -dt / self.FADE_OUT
+    self.weight = min(1., max(0., self.weight + change))
+    return plan_for_steering(model, curvature, v_ego, self.weight) if self.weight > 0. else model
+
+
+def plan_for_steering(model, curvature, v_ego, weight=1.):
+  """modelV2 as latcontrol_torque reads it: the neural feedforward looks ahead in the model's path. While Parallax asks for another curvature than
+  the model, that path moves by the difference of now; the wheel would otherwise be steered back to where only the model wants to go."""
+  if len(model.acceleration.y) != ModelConstants.IDX_N:
+    return model
+  shift = weight * (curvature - model.action.desiredCurvature) * v_ego ** 2
+  return SimpleNamespace(orientation=model.orientation, acceleration=SimpleNamespace(y=[y + shift for y in model.acceleration.y]))

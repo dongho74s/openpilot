@@ -842,6 +842,29 @@ def test_auto_resume_that_cannot_read_the_plan_does_not_start(runtime):
   assert resume.start_guard_hold and not resume.lead_present
 
 
+def test_auto_resume_keeps_the_brake_while_parallax_keeps_the_car(runtime):
+  """Codex review 2026-12-27: the lead goes, Parallax does not let the car go: six commands went out without a brake."""
+  import opendbc.car.gm.auto_resume as auto_resume
+  CP = build_cp(runtime, CAR.CHEVROLET_TRAVERSE, True)
+
+  def brakes(**plan):
+    resume = auto_resume.GMAutoResume(CP, runtime.controller.CarControllerParams(CP))
+    resume._update_params = lambda: None
+    resume.auto_resume_enabled, resume.accel_force, resume.resumeDelay_time = True, 1346, 0.06
+    lead = SimpleNamespace(status=True, dRel=6., vRel=0.6)
+
+    class SM(dict):
+      def update(self, timeout):
+        pass
+    resume.sm = SM(radarState=SimpleNamespace(leadOne=lead), longitudinalPlan=SimpleNamespace(aTarget=-0.5, shouldStop=True, signalAssistAction=0, **plan))
+    out = SimpleNamespace(vEgo=0., standstill=True, brakePressed=False, gasPressed=False, cruiseState=SimpleNamespace(enabled=True, standstill=False))
+    cc = SimpleNamespace(enabled=True, longActive=True, cruiseControl=SimpleNamespace(resume=False),
+                         actuators=SimpleNamespace(longControlState=auto_resume.LongCtrlState.stopping, accel=-0.5))
+    return [resume.update(cc, SimpleNamespace(out=out), frame, 100, 50, False, lambda button: None, False)[1] for frame in range(1000, 1400, 4)]
+  assert 0 in brakes() and 0 in brakes(parallaxStop=1)
+  assert set(brakes(parallaxStop=2)) == {50}
+
+
 @pytest.mark.parametrize("wait", [1, 2, 3, 5, 9])
 def test_auto_resume_goes_on_from_the_wait_as_from_a_start(runtime, wait):
   """Codex review 2026-12-24 R4: a stop right after the wait lost its brake for six commands, as the creep release opened

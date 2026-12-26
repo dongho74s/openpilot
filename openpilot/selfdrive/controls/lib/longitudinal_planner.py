@@ -40,6 +40,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_preview import (
   rate_limit_preview,
 )
 from openpilot.selfdrive.controls.lib.turn_accel import get_future_curvature, limit_accel_in_turns
+from openpilot.selfdrive.controls.lib import parallax
 from openpilot.selfdrive.controls.lib.autospeed import AUTOSPEED_PARAM, Autospeed
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
@@ -176,6 +177,9 @@ class LongitudinalPlanner:
     self.lead_stop_early_accel = STOP_ACCEL  # StoppingAccel, read once a second
     self.lead_stop_early_count = 0
     self.lead_stop_early_published = 0.0  # the final target of the plan before
+    self.parallax_pedals = parallax.ParallaxPedals()
+    self.parallax_on = False
+    self.parallax_count = 0
 
   def update_lead_tracks(self, radar_state):
     for index, lead in enumerate((radar_state.leadOne, radar_state.leadTwo)):
@@ -532,6 +536,7 @@ class LongitudinalPlanner:
                                    CONTROL_N_T_IDX, action_t, sm['carState'].vEgo)
         if early < self.output_a_target_base:
           self.output_a_target = min(self.output_a_target, early)
+    self.apply_parallax(sm, reset_state)
     self.lead2_predecel_previous = float(self.output_a_target) if self.lead2_predecel_live else None
     self.cutin_early_previous = float(self.output_a_target) if self.cutin_early_live else None
     self.lead_model_stop_previous = float(self.output_a_target) if self.lead_model_stop_supported else None
@@ -718,6 +723,28 @@ class LongitudinalPlanner:
       self.coasting_target = 0.0
       self.coasting.reset()
 
+  def apply_parallax(self, sm, reset_state, now=None, camera_now=None):
+    """The lower of the final target and what Parallax asks for, and a stop when either wants one (parallax.py). As apply_lead_stop_early,
+    only aTarget, vTargetNow, jTargetNow and the MPC's next start."""
+    if self.parallax_count % 20 == 0:  # once a second
+      self.parallax_on = self.params.get_bool(parallax.SETTING)
+    self.parallax_count += 1
+    cs, long_active = sm['carState'], sm['carControl'].longActive and not reset_state
+    action = parallax.request(sm, cs, long_active, time.monotonic() if now is None else now, camera_now)
+    pedals, stopped, previous = self.parallax_pedals, self.output_should_stop, self.parallax_pedals.target
+    accel, self.output_should_stop = pedals.update(action, self.parallax_on, parallax.openpilot_has_pedals(cs, long_active), cs,
+                                                   sm['controlsState'].longControlState, self.output_a_target, stopped, self.dt)
+    if self.output_should_stop and not stopped:
+      self.output_v_target_now = 0.0
+    if accel < self.output_a_target:
+      self.output_j_target_now = (accel - previous) / self.dt  # from the last target sent, the plan's or this one
+      self.output_a_target = accel
+      self.output_v_target_now = min(self.output_v_target_now, max(0., cs.vEgo + accel * self.dt))
+      # the MPC starts its next plan from what was commanded
+      self.a_desired = min(self.a_desired, accel)
+      self.coasting_target = 0.0
+      self.coasting.reset()
+
   def update_coasting(self, sm, carrot, v_cruise_kph, v_cruise, reset_state,
                       force_slow_decel, coasting_turn_blocked, cutin_predecel_limit):
     self.coasting_target = 0.0
@@ -830,6 +857,8 @@ class LongitudinalPlanner:
     longitudinalPlan.lead2PredecelCut = float(self.lead2_predecel_cut)
     longitudinalPlan.lead2PredecelTarget = float(self.lead2_predecel.target)
     longitudinalPlan.lead2PredecelTrackId = int(self.lead2_predecel.b_track_id if self.lead2_predecel.active else -1)
+    longitudinalPlan.parallaxCut = float(self.parallax_pedals.cut)
+    longitudinalPlan.parallaxStop = int(self.parallax_pedals.stop)
     longitudinalPlan.cutInEarlyCut = float(self.cutin_early_cut)
     longitudinalPlan.cutInEarlyTarget = float(self.cutin_early.target)
     longitudinalPlan.cutInEarlyTrackId = int(self.cutin_early.track_id)

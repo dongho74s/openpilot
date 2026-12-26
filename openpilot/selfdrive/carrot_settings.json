@@ -532,7 +532,8 @@
               "params": [
                 "MyDrivingMode",
                 "MyDrivingModeAuto",
-                "ExperimentalAutospeed"
+                "ExperimentalAutospeed",
+                "ParallaxDrive"
               ]
             },
             {
@@ -7068,6 +7069,33 @@
           "1 开启"
         ]
       },
+      "inactive_when": [
+        {
+          "when": {
+            "ref": "no_op_long"
+          },
+          "ko": "이 차는 오픈파일럿이 가감속을 맡지 않습니다(지난 시동 기준).",
+          "en": "openpilot does not control this car's speed (as of the last start).",
+          "zh": "openpilot 不控制此车的加减速（以上次启动为准）。"
+        }
+      ]
+    },
+    {
+      "group": "가속설정",
+      "name": "ParallaxDrive",
+      "title": "패럴랙스 V4.3 조향·가감속(실험)",
+      "descr": "comma.ai의 실험용 주행 판단 '패럴랙스' V4.3을 조향과 가감속에 같이 씁니다. 저장하면 약 1초 안에 적용됩니다. 주행 중에 처음 켜면 차가 서거나 제어가 꺼졌을 때 시작합니다.\n• 필요한 것: 젯슨에서 'Springbok NOO v8' 모델이 달리고 있을 때만 동작합니다. 다른 모델이거나 젯슨이 없으면 켜 두어도 아무것도 바뀌지 않습니다.\n• 가감속: 기존 계획과 패럴랙스 중 더 낮은 값을 쓰고, 한쪽이라도 서라고 하면 섭니다. 앞차 간격과 설정 속도는 그대로 지키며 더 빨리 가지는 않습니다.\n• 조향: 크루즈가 켜져 있을 때 패럴랙스가 핸들을 맡습니다. 핸들을 잡거나 차로를 바꾸는 동안, 페달을 밟는 동안, 길안내의 회전·출구·분기 앞(약 100m 또는 12초)에서는 기존 방식이 맡습니다.\n⚠️ 실험 기능입니다. 보행자를 보고 서지 않습니다. 이면도로에서 저절로 돌거나 왼쪽 선을 넘을 수 있고, 회전교차로는 잘못 지나가며, 빠른 커브에서는 바깥으로 밀릴 수 있습니다. 항상 핸들과 브레이크를 바로 쓸 수 있게 하세요.\n0: 끔. 1: 켬.",
+      "egroup": "ACCEL",
+      "etitle": "Parallax V4.3 steering and speed (experimental)",
+      "edescr": "Uses Parallax V4.3, comma.ai's experimental driving head, for steering and speed together. Applies within about 1 s after saving; when it is first turned on while driving, it starts once the car stands or nothing is being controlled.\n• Needs: works only while the Jetson runs the 'Springbok NOO v8' model. With another model or without a Jetson nothing changes, even when this is on.\n• Speed: the lower of the usual plan and Parallax is used, and the car stops when either one wants to. The gap to the lead and the set speed are kept as before; it never goes faster.\n• Steering: Parallax steers while cruise is on. With a hand on the wheel, during lane changes, with a pedal pressed, and before the route's turns, exits and forks (about 100 m or 12 s), the usual steering takes over.\n⚠️ Experimental. It does not stop for pedestrians. On back roads it can turn by itself or cross the left line, it takes roundabouts wrongly, and it can run wide in fast bends. Always be ready to steer and brake.\n0: Off. 1: On.",
+      "cgroup": "加速设置",
+      "ctitle": "Parallax V4.3 转向·加减速（实验）",
+      "cdescr": "将 comma.ai 的实验性驾驶判断“Parallax”V4.3 同时用于转向和加减速。保存后约 1 秒内生效；行驶中首次开启时，会在停车或未受控制时开始。\n• 条件：仅当 Jetson 正在运行“Springbok NOO v8”模型时有效。使用其他模型或没有 Jetson 时，即使开启也不会有任何变化。\n• 加减速：取原计划与 Parallax 中较低的值，任何一方要求停车就停车。与前车的距离和设定速度照常遵守，不会开得更快。\n• 转向：巡航开启时由 Parallax 转向。手握方向盘、变道、踩踏板时，以及导航的转弯、出口、岔路之前（约 100 米或 12 秒），由原来的方式转向。\n⚠️ 实验功能。它不会为行人停车；在小路上可能自行转弯或越过左侧线，环岛会走错，快速弯道可能偏向外侧。请随时准备接管方向盘和刹车。\n0：关闭。1：开启。",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle",
       "inactive_when": [
         {
           "when": {

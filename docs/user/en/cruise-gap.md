@@ -100,6 +100,37 @@ While Experimental mode drives, normal cruise's traffic light logic still watche
 
 With the toggle off, and when the car briefly hands over to end-to-end without Experimental mode (e2ePrepare), it works as before. Nothing changes in normal cruise, while cruise is off, or while the pedals set the speed.
 
+<a id="parallax"></a>
+### `ParallaxDrive` · Parallax V4.3 steering and speed (experimental, default off)
+
+Uses Parallax V4.3, the driving head that comma.ai is experimenting with, for steering and speed together (since 27 December 2026). It is a small neural network that reads the features the driving model takes from the cameras, the recent motion, the turn signals, the blind spots and the cabin microphone, and asks directly for an acceleration and a curvature. It runs on the comma while the Jetson computes the driving model, so the model's output does not come later.
+
+**When it works**
+
+- Only while the Jetson runs the `Springbok NOO v8` model, the only one with the outputs that Parallax reads. With another model or without a Jetson, driving is unchanged even when this is on.
+- It applies within about 1 s after saving, and turning it off returns to the usual driving at once. When it is turned on while driving, it is loaded once the car stands or nothing is being controlled. It then needs about 1.5 s of recent motion before its first decision.
+- Only in D and while cruise controls the speed. Not with the accelerator or brake pressed, during Soft Hold, Auto Hold or the parking brake, or when the car's data is more than 0.15 s old.
+
+**Speed**
+
+- The lower acceleration of the usual plan and Parallax is used, and the car stops when either one wants to. The gap to the lead, the set speed, speed cameras and traffic light stops are therefore kept as before, and Parallax never makes the car go faster.
+- After a stop the car waits until Parallax agrees to go. It also stays when the forecast is lost meanwhile (the Jetson disconnects, for example). Press the accelerator to go at once.
+- Braking that Parallax adds grows by at most 5 m/s² per second and fades by at most 2.5 m/s² per second. Harder braking by the usual plan, for a lead or a signal, is not held up.
+
+**Steering**
+
+- While cruise is on, the car steers by the curvature that Parallax asks for. The lateral acceleration and jerk limits and the car's torque limits still apply. The minimum-distance clamp and the curve hold rest meanwhile.
+- The usual steering takes over with a hand on the wheel and for 0.75 s after it, during lane changes, with Always Lateral alone, and from 100 m (12 s at higher speed) before the route's turns, exits and forks until the car has left the bend. Parallax does not know the route, so the model that does steers there.
+
+**Known weaknesses (as comma.ai states them)** — always be ready to steer and brake.
+
+- It does not stop for pedestrians.
+- On back roads it can turn by itself or cross the left line.
+- It takes roundabouts wrongly.
+- It can run wide in fast bends.
+
+For 2 to 5 minutes after it is turned on for the first time, the comma prepares the networks that look at the wide camera and at the car's windows in the driver camera. Until then Parallax decides without them. Later drives use them right away. Pictures and sound are only used for this computation on the comma, never stored or sent. The new on-screen picture of V4.3 (Reality View) does not drive and is not included.
+
 <a id="acceleration-table"></a>
 ## 2. Speed-based acceleration table
 

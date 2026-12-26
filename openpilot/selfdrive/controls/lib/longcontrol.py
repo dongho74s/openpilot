@@ -11,6 +11,7 @@ from openpilot.selfdrive.controls.lib.cruise_coasting import (
 )
 from openpilot.selfdrive.controls.lib.creep_start import BRAKE_REQUEST, CreepStart, creep_start_supported
 from openpilot.selfdrive.controls.lib.longcontrol_bolt_acc_pedal import BoltAccPedalLongControl, is_bolt_acc_pedal_long
+from openpilot.selfdrive.controls.lib.parallax import NO_FIXED_GAS, STAY
 from opendbc.car.gm.values import is_bolt_camera_long
 
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
@@ -222,7 +223,7 @@ class LongControl:
     if prev_state == LongCtrlState.starting and self.long_control_state == LongCtrlState.pid and self.bolt_start_from_stop:
       # only a start from a stop: engaging or the driver's gas ending at speed also passes starting (Codex review P2)
       self.bolt_handoff_frames = int(round(BOLT_START_HANDOFF_TIME / DT_CTRL))
-      self.bolt_handoff_ceiling = float(self.last_output_accel)
+      self.bolt_handoff_ceiling = max(0.0, float(self.last_output_accel))  # below 0 only when Parallax braked in the start
     elif self.long_control_state != LongCtrlState.pid:
       self.bolt_handoff_frames = 0
     if not starting:
@@ -314,7 +315,8 @@ class LongControl:
       self._update_start_waits_for_plan(prev_long_control_state, CS.vEgo, a_target_ff)
 
     # not for a stop pid has not handed to stopping yet (Codex 2026-12-25 S1)
-    creep_go = self.creep_start is not None and not should_stop and self.creep_start.wants_gas(a_target_ff, pitch)
+    parallax_stop = getattr(long_plan, 'parallaxStop', 0)
+    creep_go = self.creep_start is not None and not should_stop and parallax_stop != STAY and self.creep_start.wants_gas(a_target_ff, pitch)
 
     if self.long_control_state == LongCtrlState.off:
       self.reset()
@@ -345,6 +347,9 @@ class LongControl:
         output_accel = float(np.clip(a_target_ff, BOLT_MODE_1_PLAN_START_MIN_ACCEL, self.CP.startAccel))
       if self.bolt_camera_long:
         output_accel += self.bolt_start_boost
+      if parallax_stop == STAY or parallax_stop == NO_FIXED_GAS and a_target_ff <= START_PLAN_MIN_ACCEL + 1e-6 and not creep_go:
+        # Parallax brakes, or this is the start from its stop: no gas against the target (lib/parallax.py)
+        output_accel = min(output_accel, float(np.clip(a_target_ff, accel_limits[0], accel_limits[1])))
       self.reset()
 
     else:  # LongCtrlState.pid

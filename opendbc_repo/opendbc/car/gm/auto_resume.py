@@ -91,8 +91,9 @@ class GMAutoResume:
     try:
       self.sm.update(0)
       lead = self.sm['radarState'].leadOne
-      # 플래너의 신호 출발 가드가 정지를 유지 중인지 (1 = 출발 금지)
-      self.start_guard_hold = self.sm['longitudinalPlan'].signalAssistAction == 1
+      # 플래너의 신호 출발 가드나 패럴랙스가 정지를 유지 중인지 (1 = 출발 금지)
+      plan = self.sm['longitudinalPlan']
+      self.start_guard_hold = plan.signalAssistAction == 1 or getattr(plan, 'parallaxStop', 0) == 2
       self.plan_accel = float(self.sm['longitudinalPlan'].aTarget)
       self.plan_stops = bool(self.sm['longitudinalPlan'].shouldStop)
     except Exception:

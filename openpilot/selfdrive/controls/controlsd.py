@@ -33,6 +33,7 @@ from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
 from openpilot.selfdrive.controls.lib.eps_fault_hold import EpsTemporaryFaultHold
+from openpilot.selfdrive.controls.lib import parallax
 
 
 from openpilot.common.realtime import DT_CTRL, DT_MDL
@@ -78,6 +79,7 @@ class Controls:
                                    'driverMonitoringState', 'onroadEvents', 'driverAssistance'], poll='selfdriveState')
     self.pm = messaging.PubMaster(['carControl', 'controlsState'])
 
+    self.parallax_steering = parallax.ParallaxSteering()
     self.steer_limited_by_safety = False
     self.eps_fault_hold = EpsTemporaryFaultHold(self.CP.brand == "gm")
     self.curvature = 0.0
@@ -283,8 +285,13 @@ class Controls:
     # stops the minimum-distance clamp; tracked every cycle so its hold-off also covers one made outside laneless
     clamp_lane_changing = model_v2.meta.desire != Desire.none or model_v2.meta.laneChangeState != LaneChangeState.off or \
                           CS.leftBlinker or CS.rightBlinker
+    now = time.monotonic()
+    parallax_action = parallax.request(self.sm, CS, CC.longActive, now)
+    parallax_steers = self.parallax_steering.select(now, CS, model_v2.meta, parallax_action, CC.latActive)
     if not CC.latActive:
       new_desired_curvature = self.curvature
+    elif parallax_steers:
+      new_desired_curvature = self.parallax_steering.target(CS, model_v2.meta, parallax_action.parallaxCurvature, self.desired_curvature, DT_CTRL)
     elif self.is_vw_meb:
       # VW MEB(ID.4/ID.5): 기본은 레인리스(raw 모델곡률 = infiniteCable2 동일).
       # carrot 횡플래너가 레인모드 활성(lat_plan.useLaneLines, UseLaneLineSpeed>0 & 차선감지)일 때만
@@ -371,7 +378,7 @@ class Controls:
     steer, steeringAngleDeg, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
                                                        self.steer_limited_by_safety, self.desired_curvature,
                                                        CC, curvature_limited,
-                                                       model_data=self.sm['modelV2'])
+                                                       model_data=self.parallax_steering.plan(model_v2, self.desired_curvature, CS.vEgo, DT_CTRL))
     actuators.torque = float(steer)
     actuators.steeringAngleDeg = float(steeringAngleDeg)
     # Ensure no NaNs/Infs
@@ -578,6 +585,7 @@ class Controls:
       cs.lateralControlState.torqueState = lac_log
 
     cs.activeLaneLine = self.lanefull_mode_enabled
+    cs.parallaxSteering = self.parallax_steering.active
     # the clamp's ding: only while its laneless correction ran this cycle and steering is active (no stale True)
     cs.clampSteerActive = bool(self.clamp_steer_ran and self.clamp_steer.alert_active and CC.latActive)
     self.pm.send('controlsState', dat)
