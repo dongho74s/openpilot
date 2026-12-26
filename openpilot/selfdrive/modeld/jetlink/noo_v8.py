@@ -15,7 +15,6 @@ import time
 import numpy as np
 
 from openpilot.selfdrive.navigation.helpers import VALHALLA_COMMAND_COUNT, guidance_speed, navigation_input, valhalla_type
-from openpilot.selfdrive.navigation.provenance import TBT_MAX_AGE
 
 SPRINGBOK_NOO = '0e42a00ec008efcce119cbafecf3f4924102316671b2625ca919a4bf8f5ba030'
 # The lateral columns of the 33 x 15 plan (position, velocity and acceleration y, yaw and yaw rate), then the curvature action
@@ -242,24 +241,6 @@ class Motion:
   until: float  # monotonic s: too old then to steer by
 
 
-@dataclass(frozen=True)
-class Turn:
-  """What the phone said about one, wherever it is in the messages."""
-  distanceMonoTime: int  # ns, when it was seen
-  type: str
-  modifier: str
-  distance: float  # m, then
-
-  @classmethod
-  def of(cls, instruction):
-    maneuver = instruction.allManeuvers[0]
-    return cls(instruction.distanceMonoTime, maneuver.type, maneuver.modifier, float(np.float32(maneuver.distance)))  # as in the message
-
-  @property
-  def allManeuvers(self):
-    return (self,)
-
-
 class Navigation:
   """One per connection to a Jetson that runs this model."""
 
@@ -270,20 +251,6 @@ class Navigation:
     self.until = self.map_until = math.inf  # monotonic s: how long the guidance and the map of this frame may be sent
     self.command = None
     self.turning = False
-    self.left = self.led = None  # the turn before, and the one that is followed
-
-  def follow(self, instruction, now):
-    """The instruction to go by. The way since a turn was seen is taken for the speed now, times the time: once the car slows down, a turn
-    that is over can be ahead again. It does not come back before the phone says so, as long as the one after it holds."""
-    if len(instruction.allManeuvers) != 1:
-      return instruction
-    turn = Turn.of(instruction)
-    if turn == self.left and 0 <= now - self.led.distanceMonoTime / 1e9 < TBT_MAX_AGE:
-      return self.led
-    if turn != self.led:  # not left for good when the phone says it anew: after it comes the other one again
-      again = self.left is not None and (turn.type, turn.modifier) == (self.left.type, self.left.modifier)
-      self.left, self.led = None if again else self.led, turn
-    return instruction
 
   def prepare(self, views, motion):
     """The route inputs of this frame, as filled for the model. motion: see motion(). They wait here for the reply.
