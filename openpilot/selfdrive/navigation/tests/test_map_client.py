@@ -519,6 +519,28 @@ def test_springbok_noo_v8_is_given_no_route_for_a_car_it_cannot_follow(springbok
   assert reader.update(model, 10.)['nav_map'].any()  # the picture was kept
 
 
+def test_springbok_noo_v8_is_not_led_back_when_the_car_slows_down(springbok_noo):
+  """Codex 2026-12-27: 10 m/s and 7 m to a turn to the right, then to the next one, and at 4 m/s there were 0.6 m to the first again."""
+  clock, context, _, model, reader = springbok_noo
+  instruction = context['navInstructionCarrot']
+
+  def said(way, distance, seen, now, speed):
+    clock[0] = now
+    context.recv_time.update(dict.fromkeys(context, now))
+    instruction.allManeuvers = [NS(type='turn', modifier=way, distance=distance)]
+    instruction.instructionMonoTime = instruction.distanceMonoTime = int(seen * 1e9)
+    navigation = reader.update(model, speed)['navigation'][0]
+    return int(navigation[:-1].argmax()) if navigation[:-1].any() else None, round(float(navigation[-1]) * 100, 1)
+
+  assert said('right', 7., 9.9, 10., 10.) == (10, 6.)
+  assert said('left', 60., 9.95, 10.65, 10.) == (15, 53.)
+  assert said('right', 7., 9.9, 11.5, 4.) == (15, 53.8)  # the first one again
+  assert said('right', 7., 9.9, 11.85, 3.) == (15, 54.3)
+  assert said('right', 5., 11.86, 11.9, 3.) == (10, 4.9)  # but this the phone has said now
+  assert said('left', 60., 9.95, 11.92, 3.) == (15, 54.1)
+  assert said('right', 5., 11.86, 11.96, 3.)[0] == 10  # the left one is too old by now
+
+
 @pytest.mark.parametrize('maneuvers', [[], [NS(type='turn', modifier='left', distance=5000.)], [NS(type='notification', modifier='', distance=50.)]])
 def test_springbok_noo_v8_has_the_map_where_there_is_no_turn_for_it(springbok_noo, maneuvers):
   _, context, _, model, reader = springbok_noo

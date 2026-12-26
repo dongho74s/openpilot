@@ -2400,28 +2400,35 @@ class CarrotServ:
     # Model inputs use immutable, independently timed observations instead.
     current = getattr(self, 'model_guidance_current', None)
     upcoming = getattr(self, 'model_guidance_next', None)
-    # left: the turns that the model was led on from. One does not come back as passed when the one after it is reached or too old
-    passed, left = None, frozenset(turn for turn in getattr(self, 'model_guidance_left', ()) if now_ns - turn.observed < int(TBT_MAX_AGE * 1e9))
+    # What the car has come up to, for the model that keeps to a turn. left: the current turn from which that model was led on to the
+    # next one, and the command of that. It does not come back when the next one is over, unless both are the same: the phone moves the
+    # next one up to current, and tells the two apart
+    passed, gone, (left, led) = None, False, getattr(self, 'model_guidance_left', (None, None))
     for item in (current, upcoming):
       if item is None:
         break
       source, session, observed, turn_type, distance = item
       if (source != model_route.source or session != model_route.session
-          or observed <= 0 or observed < model_route.observed
-          or not 0 <= now_ns - observed < int(TBT_MAX_AGE * 1e9)
+          or observed <= 0 or observed < model_route.observed or now_ns < observed
           or not finite_number(distance) or distance < 0):
         break
+      if now_ns - observed >= int(TBT_MAX_AGE * 1e9):
+        if item is not current or item != left:
+          break
+        gone = True  # the model is at the next one already
+        continue
       maneuver_type, modifier, _ = nav_type_mapping.get(turn_type, ('invalid', '', -1))
       command = valhalla_type(maneuver_type, modifier)
       if command is None:
         break
       if command <= 6 or distance - speed * ((now_ns - observed) / 1e9) < 0:
         if command > 6 or passed is None:  # the last turn that the car has come up to
-          self.model_guidance_left = left = left if passed is None else left | {passed}
-          passed = PassedInstruction(source, model_route.generation, observed, maneuver_type, modifier, float(distance))
+          passed = item, command, PassedInstruction(source, model_route.generation, observed, maneuver_type, modifier, float(distance))
         continue
-      if passed is not None:
-        self.model_guidance_left = left | {passed}
+      if gone:
+        return
+      if item is upcoming:
+        self.model_guidance_left = current, command
       # The wire format has one clock for all maneuvers. Emit only the selected
       # model maneuver, with its own original distance; MapInput projects it.
       instruction.allManeuvers = [{'distance': float(distance), 'type': maneuver_type, 'modifier': modifier}]
@@ -2429,8 +2436,13 @@ class CarrotServ:
       instruction.navigationSource = source
       instruction.instructionMonoTime = instruction.distanceMonoTime = observed
       return
-    if passed is not None and passed not in left:
-      instruction.navigationSource = passed.text()
+    if passed is not None:
+      item, command, turn = passed
+      if item is upcoming:
+        self.model_guidance_left = current, command
+      elif item == left and command != led:
+        return
+      instruction.navigationSource = turn.text()
 
   def _publish_model_route(self, sm, pm):
     if not hasattr(self, 'model_routes'):

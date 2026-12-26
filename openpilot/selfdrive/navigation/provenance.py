@@ -5,7 +5,7 @@ import json
 import threading
 import time
 
-from openpilot.selfdrive.navigation.helpers import finite_number
+from openpilot.selfdrive.navigation.helpers import finite_number, navigation_input
 
 ROUTE_MAX_AGE = 3.
 TBT_MAX_AGE = 2.
@@ -83,9 +83,8 @@ def passed_instruction(sm, now):
   try:
     passed = PassedInstruction(*json.loads(instruction.navigationSource))
     observed = passed.observed / 1e9
-  except (TypeError, ValueError):
-    return None
-  if not (finite_number(passed.distance) and isinstance(passed.type, str) and isinstance(passed.modifier, str)):  # of another version
+    navigation_input(passed.allManeuvers, 0.)
+  except (TypeError, ValueError):  # of another version
     return None
   return passed if (sm.valid['navRoute'] and route.carrotRouteId > 0 and passed.route == route.carrotRouteId
                     and passed.source == route.navigationSource and passed.source in SOURCES

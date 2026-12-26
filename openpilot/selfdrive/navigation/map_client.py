@@ -172,6 +172,8 @@ class MapInput:
         self._status(True, 'context_expired')
         return result
       instruction = self.passed or sm['navInstructionCarrot']
+      if noo is not None:
+        instruction = noo.follow(instruction, now)
       maneuvers, traveled = instruction.allManeuvers, speed * (now - instruction.distanceMonoTime / 1e9)
       image_valid = (self.image is not None and self.route_time == route_id
                      and fresh(self.image_time, now, MAP_MAX_AGE))

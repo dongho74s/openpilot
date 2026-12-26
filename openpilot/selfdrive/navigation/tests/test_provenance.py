@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 import sys
 from types import SimpleNamespace as NS
 
@@ -513,7 +514,65 @@ def test_the_next_turn_is_kept_to_though_the_phone_said_it_before_the_first(publ
     assert (instruction if ahead else passed_instruction(context, now)).allManeuvers[0].modifier == 'right'
 
 
-@pytest.mark.parametrize('text', ['["network-v2", 1, 9500000000, "turn", "right", "1.0"]', '["network-v2", 1, 9500000000, "turn", null, 1.0]',
+def guided(publisher, now, speed=8., *, route=None):
+  """The way of the turn at `now`, and whether it is passed."""
+  clock, svc, sm, pm, _, _ = publisher
+  clock[0] = now
+  instruction, context = instruction_context(publisher, route or svc._publish_model_route(sm, pm), speed)
+  if instruction.carrotRouteId:
+    return instruction.allManeuvers[0].modifier, False
+  return (json.loads(instruction.navigationSource)[4], True) if instruction.navigationSource else None
+
+
+def turns(current, following):
+  """(turn type, m, when it was seen): 12 is to the left, 13 to the right"""
+  first, second = (replace(control().current, turn_type=kind, distance_m=distance, received_mono_time_ns=int(seen * 1e9))
+                   for kind, distance, seen in (current, following))
+  return replace(control(stamp=8_900_000_000), current=first, next=second)
+
+
+def test_a_route_that_was_off_for_a_moment_does_not_bring_a_turn_back(publisher):
+  """Codex 2026-12-27: the same route has another number after it."""
+  route = start_external(publisher, turns((13, 1, 9.9), (12, 60, 9.2)))
+  assert guided(publisher, 10.05) == ('left', False)
+  assert guided(publisher, 11.35, route=replace(route, generation=route.generation + 7)) is None
+
+
+@pytest.mark.parametrize('apart', [False, True])
+def test_the_next_turn_stays_when_the_phone_moves_it_up(publisher, apart):
+  """Codex 2026-12-27: the new current turn and the end of the old next one come in two messages."""
+  svc = publisher[1]
+  start_external(publisher, turns((12, 1, 9.9), (13, 8, 9.8)))
+  assert guided(publisher, 10.75) == ('right', False) and guided(publisher, 10.82) == ('right', True)
+  svc.model_guidance_current = (*svc.model_guidance_next[:2], 10_840_000_000, 13, 0.)
+  if apart:
+    assert guided(publisher, 10.85) == ('right', True)
+  svc.model_guidance_next = None
+  assert guided(publisher, 10.95) == guided(publisher, 12.8) == ('right', True) and guided(publisher, 12.85) is None
+
+
+@pytest.mark.parametrize('distance', [10, 30])
+def test_the_turn_before_may_be_too_old_once_the_next_one_is_reached(publisher, distance):
+  """Codex 2026-12-27: it ended the next one too. One that is still ahead is not given then, as before all this."""
+  start_external(publisher, turns((12, 2, 9.), (13, distance, 9.5)))
+  assert guided(publisher, 10.) == ('right', False)
+  assert guided(publisher, 10.95) == guided(publisher, 10.99) == ('right', distance == 10)
+  assert guided(publisher, 11.05) == guided(publisher, 11.45) == (('right', True) if distance == 10 else None)
+  assert guided(publisher, 11.55) is None
+
+
+def test_a_next_turn_that_was_not_followed_is_nothing_after_a_current_one_that_is_too_old(publisher):
+  start_external(publisher, turns((12, 2, 9.), (13, 1, 9.5)))
+  assert guided(publisher, 11.05) is None
+
+
+def test_two_turns_told_alike_are_kept_to(publisher):
+  start_external(publisher, turns((13, 5, 9.5), (13, 5, 9.5)))
+  assert guided(publisher, 10.1) == ('right', False) and guided(publisher, 10.15) == guided(publisher, 11.) == ('right', True)
+
+
+@pytest.mark.parametrize('text', ['["network-v2", 1, 9500000000, "turn", "straight ahead", 1.0]',
+                                  '["network-v2", 1, 9500000000, "turn", "right", "1.0"]', '["network-v2", 1, 9500000000, "turn", null, 1.0]',
                                   '[]', '[1, 2]', '["network-v2", 1, "x", "turn", "right", 1.0]', '[', '["network-v2", 1, null, "turn", "right", 1.0]'])
 def test_an_instruction_of_another_version_is_none(publisher, text):
   route = start_external(publisher, control(stamp=9_500_000_000))
