@@ -1,7 +1,8 @@
 """USB Orin V3 model choices. No Jetlink, GPU or network imports in the web server.
 
 Catalog from ssikssik/ssikssik-jetson@25132c858564ec0ea91409ad7f0582acbb7db1d4,
-models.json, plus "Impala (12/17)" from comma's own published models: the last Impala they put out as an ONNX. The
+models.json, plus two. "Springbok NOO v8" is the r2 file of ssikssik/ssikssik-pilot@a928fd0eb68192d1a2baf641e21e0eb8f78e1bd4.
+"Impala (12/17)" is from comma's own published models: the last Impala they put out as an ONNX. The
 Impala merged into openpilot (7b28765f) has other output heads and exists only compiled for an eGPU.
 The browser cannot submit a URL or a path.
 "export": the path in comma's own published models. A file is downloaded from the

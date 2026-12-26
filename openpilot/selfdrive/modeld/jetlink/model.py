@@ -13,6 +13,7 @@ from openpilot.selfdrive.modeld.jetlink.link import ClientConnection, SPEC, FAUL
 from openpilot.selfdrive.modeld.jetlink.prepare import WarpPreparation, background, confirm_prepared, try_prepared
 from openpilot.selfdrive.modeld.jetlink.contracts import model_name, parse_outputs
 from openpilot.selfdrive.modeld.jetlink.inputs import fill_inputs
+from openpilot.selfdrive.modeld.jetlink import noo_v8
 from openpilot.selfdrive.modeld.model_join import disengaged, fresh_vehicle, may_join
 
 MODEL_STATUS = Path('/dev/shm/carrot-jetlink-model.json')
@@ -106,6 +107,9 @@ class Warp:
 
 
 class JoiningModel:
+  noo = None  # Springbok NOO v8 has route corrections of its own
+  noo_motion = None
+
   def __init__(self, small, width, height):
     from openpilot.selfdrive.modeld.parse_model_outputs import Parser
     from openpilot.system.hardware import HARDWARE
@@ -160,6 +164,7 @@ class JoiningModel:
   def update(self, sm, metadata):
     self.sm = sm
     self.source_sof = metadata.timestamp_sof if self.phase_enabled else 0
+    self.noo_motion = noo_v8.motion(sm, metadata) if self.noo is not None else None
     now = time.monotonic()
     messages = {k: sm[k] for k in ('carState', 'selfdriveState', 'carControl')}
     valid = {k: sm.valid[k] and sm.alive[k] for k in messages}
@@ -261,6 +266,7 @@ class JoiningModel:
           self.waiting = None
           self.next_status = 0  # the renderer has the map ready by the time this model takes over
           self.spec = self.client.spec
+          self.noo = noo_v8.Navigation() if self.spec.sha256 == noo_v8.SPRINGBOK_NOO else None
           self.packed = np.zeros(self.spec.packed_nelem, np.float32)
           self.views = {name: a.reshape(shape) for (name, shape), a in zip(
             self.spec.packed_shapes.items(), np.split(self.packed, np.cumsum(self.spec.packed_sizes[:-1])), strict=True)}
@@ -276,7 +282,7 @@ class JoiningModel:
       return self._run_beside(bufs, transforms, inputs, prepare_only)
     if self.client is not None:
       try:
-        fill_inputs(self.views, inputs, self.prev_desire)
+        self._fill(inputs)
         self.frame = (self.frame + 1) & 0xFFFFFFFF
         started = time.monotonic()
         images = self._images(bufs, transforms)
@@ -291,7 +297,7 @@ class JoiningModel:
         # As in the generic eGPU runtime, run the full recurrent graph for each
         # received pair. Camera gaps still propagate unchanged into pose validity.
         raw = result.copy() if os.getenv('SEND_RAW_PRED') else None
-        parsed = parse_outputs(self.parser, self.spec, result)
+        parsed = self._parse(result, prepare_only)
         if raw is not None:
           parsed['raw_pred'] = raw
         finished = time.monotonic()
@@ -326,6 +332,21 @@ class JoiningModel:
         if was_active:
           self._reset_small()
     return self._run_small(bufs, transforms, inputs, prepare_only)
+
+  def _fill(self, inputs):
+    fill_inputs(self.views, inputs, self.prev_desire)
+    if self.noo is not None:
+      self.noo.prepare(self.views)
+
+  def _parse(self, output, prepare_only):
+    if self.noo is None:
+      return parse_outputs(self.parser, self.spec, output)
+    self.noo.correct(output)
+    curvature = self.noo.steer(None if prepare_only else self.noo_motion, output)
+    parsed = parse_outputs(self.parser, self.spec, output)
+    if curvature is not None:
+      parsed['_noo_curvature'] = curvature
+    return parsed
 
   def _set_warp_aside(self, aside):
     """True once its file is where it belongs: ask again with the next frame, the realtime thread does not wait for the disk."""
@@ -414,7 +435,7 @@ class JoiningModel:
         if self.waiting is not None or prepare_only:
           self._new_history()
         if self.waiting is None:
-          fill_inputs(self.views, inputs, self.prev_desire)
+          self._fill(inputs)
           self.frame = (self.frame + 1) & 0xFFFFFFFF
           images = self._images(bufs, transforms)
           self.client.submit(images, self.packed, self.frame, self.reset, source_sof=self.source_sof,
@@ -429,7 +450,7 @@ class JoiningModel:
         output = self._collect(started + SWITCH_TIME - time.monotonic())
         if output is not None and time.monotonic() - started <= SWITCH_TIME:  # it may have become whole after its time
           raw = output.copy() if os.getenv('SEND_RAW_PRED') else None
-          parsed = parse_outputs(self.parser, self.spec, output)
+          parsed = self._parse(output, prepare_only)
           if raw is not None:
             parsed['raw_pred'] = raw
           if self._still_disengaged():

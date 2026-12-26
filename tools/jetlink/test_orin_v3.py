@@ -162,7 +162,7 @@ def test_a_state_from_before_the_question_is_not_its_answer(state, same):
 
 
 def test_catalog_and_usb_only_capability():
-  assert len(choices.MODELS) == 44 and len(NAV) == 6
+  assert len(choices.MODELS) == 45 and len(NAV) == 7
   assert choices.compatible(PEER)
   assert choices.compatible({**PEER, 'ssik_n16': 1})
   assert not choices.compatible(PEER, 'ios')
@@ -445,14 +445,14 @@ def test_models_come_only_from_the_mirror_or_from_comma(monkeypatch):
       assert url.startswith(('https://huggingface.co/commaai/', 'https://huggingface.co/buckets/commaai/', 'https://gitlab.com/commaai/'))
   # What comma does not publish has no other source, so a mirror that is away means waiting, not another person's server.
   assert sorted(name for name, count in hosts.items() if not count) == sorted(
-    ['N16 KR v5', 'N16 KR v8', 'N16 KR T6w5 (v9)', 'LS2 Nav v2 A0', 'LS2 Nav L10B', 'ETCW Driving'])
+    ['N16 KR v5', 'N16 KR v8', 'N16 KR T6w5 (v9)', 'LS2 Nav v2 A0', 'LS2 Nav L10B', 'Springbok NOO v8', 'ETCW Driving'])
   assert next(m for m in choices.MODELS.values() if m['name'] == 'N16 Nav')['export'].startswith('main/')
 
 
 def test_a_model_only_the_mirror_has_needs_an_enrolled_comma(monkeypatch):
   monkeypatch.setattr(choices.jetlink_status, '_snapshot', lambda: (0, {}, {}, {}))
   gone = lambda: [m['name'] for m in choices.web_status()['models'] if m.get('unavailable')]  # noqa: E731
-  assert gone() == ['N16 KR v5', 'N16 KR v8', 'N16 KR T6w5 (v9)', 'LS2 Nav v2 A0', 'LS2 Nav L10B', 'ETCW Driving']
+  assert gone() == ['N16 KR v5', 'N16 KR v8', 'N16 KR T6w5 (v9)', 'LS2 Nav v2 A0', 'LS2 Nav L10B', 'Springbok NOO v8', 'ETCW Driving']
   choices.MIRROR.write_text('https://host.example.ts.net:18771')
   assert gone() == ['N16 KR v5', 'LS2 Nav L10B']
   assert {k for m in choices.web_status()['models'] for k in m} == {'sha', 'name', 'size', 'nav', 'unavailable'}

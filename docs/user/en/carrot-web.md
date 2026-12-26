@@ -434,7 +434,7 @@ Under **Tools → Driving model → Jetson**, choose the model the Jetson runs.
 
 A navigation model also sees the route of the phone's navigation and steers through intersections along it. In Korea this needs these four.
 
-1. **A navigation model.** For a Jetson choose one of the "Takes the navigation route" group under **Tools → Driving model → Jetson**, **N16 Nav** when in doubt. N16 KR v8, N16 KR T6w5 (v9) and LS2 Nav v2 A0 can be chosen only when a source for them is registered or the Jetson has them ready. For an eGPU choose N16 Nav. The internal models and all others take no route.
+1. **A navigation model.** For a Jetson choose one of the "Takes the navigation route" group under **Tools → Driving model → Jetson**, **N16 Nav** when in doubt. N16 KR v8, N16 KR T6w5 (v9), LS2 Nav v2 A0 and Springbok NOO v8 (experimental) can be chosen only when a source for them is registered or the Jetson has them ready. For an eGPU choose N16 Nav. The internal models and all others take no route.
 2. **The navigation input.** Under **Settings → Connected devices → Navigation & Navdy → Navigation Input** choose `Bluetooth` (phone only) or `Navdy HUD`. Reboot if it was the network. For pairing see [the Bluetooth navigation input](settings.md).
 3. **The phone apps.** From apps.hyuklee.cc, under the Bluetooth navigation, install the bridge and the app you use, TMAP or Naver Map, **from 2026-12-25 or later**. Older ones send the turn guidance but not the route for the model. Install them over the old ones.
 4. **The road map of Korea.** Press **Download** in the "Road map of Korea" card under **Tools → Navigation map**. It is about 82 MB, once. You do not need it when you put a map file on the comma yourself.

@@ -11,6 +11,7 @@
   {"sha": "1c0b59d6b9e5a499cf491bdd7020303f30bd2b022a5fba68ca57d42f4cb2627d", "name": "Impala (12/17)", "size": 764143646, "nav": false, "export": "main/0468a55e-bf03-45c9-a32e-e5d05f42b412/24576"},
   {"sha": "4372a461bf5f28e4b85d9e9c9606f7c4d20430e195e4bba87b3db7d76c1f776d", "name": "Impala", "size": 766137036, "nav": false, "export": "main/c5a2b4de-7dd6-407d-bb01-051c67e1716e/24576"},
   {"sha": "833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432", "name": "Springbok", "size": 766137036, "nav": false, "export": "main/96459b27-133d-440c-9c50-3eb0f95bcb58/32768"},
+  {"sha": "0e42a00ec008efcce119cbafecf3f4924102316671b2625ca919a4bf8f5ba030", "name": "Springbok NOO v8", "size": 840876760, "nav": true, "server": true},
   {"sha": "4eca9a8288968bf0a7d2e0d783b2d4cf02438ed189b06d25380872f06ec7c772", "name": "Warthog", "size": 766224136, "nav": false, "export": "main/f835f455-7196-4230-b07e-b2108db6ffb5/24576"},
   {"sha": "8850f52401a6a70d0e4666dc0f2040d25fb1c331c87971bd7d659569406b9061", "name": "Behavior Conditioning", "size": 767337190, "nav": false, "export": "main/2830994e-d7c2-4b46-83df-48d01d2efcd3/24576"},
   {"sha": "909a140019050a9d7f00db22dd4f4085928d2af9474a82244672ddab964f95a8", "name": "Light Speed 2", "size": 768749892, "nav": false, "export": "main/ea2f516f-f758-42be-a245-913bb818a64f/32768"},

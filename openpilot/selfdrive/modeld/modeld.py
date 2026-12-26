@@ -891,6 +891,9 @@ def main(demo=False):
       lat_smooth_seconds_dynamic = lat_smoothing_for_output(model_output, lat_smooth_seconds, internal_output)[0]
 
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping)
+      noo_curvature = model_output.pop('_noo_curvature', None)
+      if noo_curvature is not None:
+        action.desiredCurvature = noo_curvature  # Springbok NOO v8 in a right turn (jetlink/noo_v8.py)
       prev_action = action
       model_output_valid = live_calib_seen and getattr(model, 'output_valid', True)
       fill_model_msg(modelv2_send, model_output, action,
