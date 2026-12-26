@@ -714,6 +714,19 @@ def test_the_first_frames_of_a_red_do_not_say_where_it_ends(v, wrong):
   assert step(40.0, 13) == pytest.approx(eased(40.0, x, v), abs=0.2)
 
 
+def test_a_firm_stop_is_not_let_go_at_once_when_slow():
+  """Codex 2026-12-27: the end came 1 m nearer for each metre, and at 3 m/s the obstacle went from 0 to 5.5 m within a frame."""
+  rule, lead = SignalStopLine(), NS(status=False)
+  v, x, places = 5.6, 0.0, []
+  while v > 1.0:
+    end = max(20.0 - x - min(max(x - 5.0, 0.0), 7.0), 0.3)
+    rule.update(True, True, False, v, NS(position=NS(x=[end] * 33), leadsV3=[]), NS(leadOne=lead, leadTwo=lead), end + 0.4 * v, -1.0, 100.0, 6.5, 0.05)
+    x, v = x + v * 0.05, v - (0.14 if end < 6.0 else 0.01)
+    places.append((v, rule.stop_distance(0.0, -1.0, 0.0) - 1.0))
+  steps = [after - before for (_, before), (v, after) in zip(places, places[1:], strict=False) if v < 3.5]
+  assert min(place for v, place in places if v < 3.5) < 3.0 and max(steps) < 1.5
+
+
 def test_a_slow_car_is_not_stopped_early(planner):
   """Codex 2026-12-27: a red at 10 km/h with 20 m left, and the car stopped 14.8 m before the end; 6.2 without all this."""
   pair, end = LinePair(planner), 30.0

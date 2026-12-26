@@ -220,7 +220,7 @@ class SignalStopLine:
   FIRM_MARGIN = 3.0  # m more before the end for each m/s^2 above that
   FARTHER_RATE = 5.0  # m/s the place follows an end that moves away
   FARTHER_SPEED_MIN = 5.0  # m/s, slower the end only says where this braking ends
-  SPEED_MIN = 3.0  # m/s, slower a firm stop is as good as made
+  SPEED_MIN = 3.0  # m/s, slower a firm stop is as good as made, and that margin goes until CREEP
   CREEP = 1.0  # m/s, slower the car is not told to let the brake go for a place farther on
 
   def __init__(self):
@@ -270,7 +270,7 @@ class SignalStopLine:
 
     def aim(end: float) -> float:
       ease = np.interp(end, [0.0, self.EASE_DISTANCE], [1.0, np.interp(v_ego * 3.6, [0.0, 100.0], [1.0, self.EASE_RATIO])])
-      firm = max(0.0, v_ego ** 2 / (2.0 * max(end, 0.1)) - self.FIRM_DECEL) if v_ego >= self.SPEED_MIN else 0.0
+      firm = max(0.0, v_ego ** 2 / (2.0 * max(end, 0.1)) - self.FIRM_DECEL) * np.interp(v_ego, [self.CREEP, self.SPEED_MIN], [0.0, 1.0])
       return end * ease + min(float(configured_adjust), -self.MARGIN) - self.FIRM_MARGIN * firm + stop_distance
 
     self._comfortable = v_ego ** 2 / (2.0 * self.DECEL) + stop_distance
