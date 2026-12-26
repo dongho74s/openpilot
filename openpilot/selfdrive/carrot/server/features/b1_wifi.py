@@ -47,7 +47,15 @@ _b1_frames = {}
 # reads this file. Display only.
 B1_CAR_PATH = "/dev/shm/b1-car.json"
 TPMS_ID, RANGE_ID = 0x3D4000, 0x448000
+TIRES_FRAME = 0x103D4000   # TPMS_ID as the page and _b1_frames key it
 _b1_car = {}
+# The car sends tire pressures only every 1.5-2.5 min, and both the values above and shared memory are empty after a
+# reboot or a restart of this server. The last pressures are kept on disk with their wall time, so the display starts
+# with them instead of a blank until the next frame.
+B1_TIRES_PATH = "/data/b1-tires-last.json"
+B1_TIRES_KEEP_S = 12 * 3600.0
+B1_TIRES_SAVE_S = 300.0
+_b1_tires_saved = {}
 
 # Raw capture (2026-12-26): the polling recorder missed short command
 # pulses (door lock / mirror / remote start). When the marker file
@@ -102,6 +110,41 @@ def _write_b1_car(now):
   with open(tmp, 'w') as f:
     json.dump({'mono': now, **_b1_car}, f)
   os.replace(tmp, B1_CAR_PATH)
+
+
+def _save_tires(now):
+  """Keep the newest pressures on disk: when they change, else every B1_TIRES_SAVE_S."""
+  tires = _b1_car['tiresKpa']
+  if _b1_tires_saved.get('tires') == tires and now - _b1_tires_saved['mono'] < B1_TIRES_SAVE_S:
+    return
+  tmp = B1_TIRES_PATH + '.tmp'
+  with open(tmp, 'w') as f:
+    json.dump({'wall': time.time(), 'tiresKpa': tires}, f)
+  os.replace(tmp, B1_TIRES_PATH)
+  _b1_tires_saved.update(tires=dict(tires), mono=now)
+
+
+def restore_tires():
+  """Start with the last pressures at their real age; a missing, broken or too old file changes nothing."""
+  if 'tiresKpa' in _b1_car:
+    return False
+  try:
+    with open(B1_TIRES_PATH) as f:
+      saved = json.load(f)
+    age, tires = time.time() - saved['wall'], saved['tiresKpa']
+    if not 0.0 <= age <= B1_TIRES_KEEP_S:
+      return False
+    tires = {key: tires[key] for key in ('fl', 'fr', 'rl', 'rr')}
+    if not all(type(value) is int and 0 <= value <= 1020 for value in tires.values()):
+      return False
+    now = time.monotonic()
+    _b1_car.update(tiresKpa=tires, tiresKpaMono=now - age)   # negative right after a boot: older than the clock
+    _b1_frames[TIRES_FRAME] = {'id': TIRES_FRAME, 'at': now - age,   # for the vehicle-state page
+                               'data': [0, 0, *(tires[key] // 4 for key in ('fl', 'rl', 'fr', 'rr'))]}
+    _write_b1_car(now)
+  except (OSError, ValueError, KeyError, TypeError):
+    return False
+  return True
 
 
 def _monitor(request):
@@ -177,8 +220,10 @@ async def frames_post(request):
       raise web.HTTPBadRequest(text='data must be 1..8 bytes') from None
     if f.get('t') is not None and type(f['t']) not in (int, float):
       raise web.HTTPBadRequest(text='t must be a number') from None
-    _b1_frames[fid & ~0xFF] = {'id': fid, 'data': data, 'at': now}
     decoded = _decode_b1_car(fid, data)
+    # an empty or invalid pressure frame (the car waking up) must not push the last good one out
+    if decoded is not None or fid & 0x03FFFF00 != TPMS_ID or fid & ~0xFF not in _b1_frames:
+      _b1_frames[fid & ~0xFF] = {'id': fid, 'data': data, 'at': now}
     if decoded is not None:
       _b1_car.update(decoded)
       # Each value's own stamp: a fresh range frame must not make old tire
@@ -189,6 +234,11 @@ async def frames_post(request):
         _write_b1_car(now)
       except OSError:
         pass  # the cluster just keeps its last reading; frames still stored
+      if 'tiresKpa' in decoded:
+        try:
+          _save_tires(now)
+        except OSError:
+          pass
   recorded = _record_raw_frames(frames, now)
   return web.json_response({'ok': True, 'stored': len(frames), 'recorded': recorded})
 
@@ -248,6 +298,9 @@ def register(app):
   app.router.add_post('/api/b1/frames', frames_post)
   app.router.add_get('/api/b1/frames', frames_get)
 
+  async def _restore_tires(_app):
+    restore_tires()
+
   async def _start_port80(app):
     monitor = app.get(B1)
     if monitor is None:
@@ -260,5 +313,6 @@ def register(app):
       task.cancel()
       await asyncio.gather(task, return_exceptions=True)
 
+  app.on_startup.append(_restore_tires)
   app.on_startup.append(_start_port80)
   app.on_cleanup.append(_stop_port80)

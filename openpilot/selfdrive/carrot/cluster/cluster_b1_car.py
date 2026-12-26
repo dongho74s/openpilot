@@ -3,8 +3,8 @@
 Both live only on the low-speed CAN, which the comma hears through the board. The board POSTs raw
 frames to the web server (b1_wifi.frames_post), which decodes the TPMS and range frames into
 B1_CAR_PATH stamped with time.monotonic. Tire pressures only arrive every 1.5-2.5 min while
-driving (Trailblazer, 2026-12-25), so a reading stays good for B1_CAR_MAX_AGE_S; older than that
-(board gone, car asleep) it counts as no reading instead of showing a stale pressure forever.
+driving (Trailblazer, 2026-12-25) and change slowly, so the last ones stay for B1_TIRES_MAX_AGE_S, over a
+reboot too (b1_wifi.restore_tires); the range stays for B1_CAR_MAX_AGE_S. Older counts as no reading.
 """
 from __future__ import annotations
 
@@ -20,20 +20,21 @@ except ModuleNotFoundError:
 
 B1_CAR_PATH = "/dev/shm/b1-car.json"
 B1_CAR_MAX_AGE_S = 600.0
+B1_TIRES_MAX_AGE_S = 12 * 3600.0   # b1_wifi.B1_TIRES_KEEP_S
 B1_CAR_READ_S = 1.0
 KPA_TO_PSI = 0.145038
 
 
-def _fresh(status: dict, key: str, now: float) -> bool:
+def _fresh(status: dict, key: str, now: float, max_age: float = B1_CAR_MAX_AGE_S) -> bool:
   stamp = status.get(key + "Mono", status.get("mono"))
-  return type(stamp) in (int, float) and math.isfinite(stamp) and 0.0 <= now - stamp <= B1_CAR_MAX_AGE_S
+  return type(stamp) in (int, float) and math.isfinite(stamp) and 0.0 <= now - stamp <= max_age
 
 
 def decode_b1_car(status: dict, now: float) -> tuple[TpmsInfo, float | None]:
   """(pressures in psi, range km) from one b1-car.json record; stale or nonsense parts are empty."""
   tpms = TpmsInfo()
   tires = status.get("tiresKpa")
-  if isinstance(tires, dict) and _fresh(status, "tiresKpa", now):
+  if isinstance(tires, dict) and _fresh(status, "tiresKpa", now, B1_TIRES_MAX_AGE_S):
     psi = {}
     for key in ("fl", "fr", "rl", "rr"):
       value = tires.get(key)

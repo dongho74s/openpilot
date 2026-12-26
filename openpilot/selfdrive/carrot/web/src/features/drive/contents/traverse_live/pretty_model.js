@@ -1025,9 +1025,8 @@ const finite = (v) => (v === null || v === undefined || v === '' || !Number.isFi
 /** carState's display-only readings, as the HUD reads them (cluster_layout2.vehicle_info_from_car_state). cs is
  * LiveState.cs (care = vehicleCare, oat = outsideAirTemp, fuelGauge, rpm); canOutsideC fills a missing outside reading.
  * pandaVoltageV (the panda's 12 V measurement, peripheralState.voltage in volts) fills a missing battery: cars
- * without a vehicleCare decoder (the Trailblazer: card.py gives one only to the Traverse and the Malibu) report no
- * battery, fuel, oil or coolant at all, so without it the vehicle card shows "--" for the battery. A vehicleCare
- * battery still wins over the panda reading. */
+ * without a vehicleCare voltage show "--" without it. It reads about 1 V below the car's own voltage, so a vehicleCare
+ * battery or system voltage wins over it. */
 export function vehicleInfo(cs, canOutsideC = null, pandaVoltageV = null) {
   if (!cs) return null;
   const care = cs.care || {}, oat = cs.oat || {};

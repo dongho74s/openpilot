@@ -173,9 +173,11 @@ test("B1 frames decode tire pressures and range, held for minutes", async () => 
     assert.match(html, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), expected);
   }
   assert.doesNotMatch(html, /못 읽음/);
-  // 2 min old on arrival + 5 min on the page: still shown; past 10 min total: blank.
+  // 2 min old on arrival + 5 min on the page: still shown. The range goes after 10 min, the pressures after 12 h.
   assert.equal(store.get("tireFlKpa", 1_000_000 + 300_000), 248);
-  assert.equal(store.get("tireFlKpa", 1_000_000 + 481_000), null);
+  assert.equal(store.get("rangeKm", 1_000_000 + 601_000), null);
+  assert.equal(store.get("tireFlKpa", 1_000_000 + 601_000), 248);
+  assert.equal(store.get("tireFlKpa", 1_000_000 + 12 * 3600_000), null);
   assert.equal(store.anyFresh(1_000_000 + 60_000), false);  // slow keys alone are not "live"
 });
 

@@ -74,9 +74,11 @@ function uiText(key, fallback) {
 const GEAR = { 1: "P", 2: "R", 3: "N", 4: "D", 6: "L" };
 export const VEHICLE_STATE_STALE_MS = 3000;
 // Tire pressures arrive every 1.5-2.5 min (and distance-to-empty slowly), so they
-// stay good far longer than the 3 s live readings; 10 min matches the cluster.
+// stay good far longer than the 3 s live readings; 10 min and 12 h match the cluster (cluster_b1_car.py).
 export const VEHICLE_STATE_SLOW_STALE_MS = 600_000;
-const SLOW_KEYS = new Set(["tireFlKpa", "tireFrKpa", "tireRlKpa", "tireRrKpa", "rangeKm"]);
+export const VEHICLE_STATE_TIRE_STALE_MS = 12 * 3600_000;
+const TIRE_KEYS = new Set(["tireFlKpa", "tireFrKpa", "tireRlKpa", "tireRrKpa"]);
+const SLOW_KEYS = new Set(["rangeKm"]);
 const MPH_TO_KMH = 1.609344;
 const FUEL_ML_PER_COUNT = 0.0336;
 
@@ -373,12 +375,12 @@ export class VehicleStateStore {
   }
   get(key, nowMs) {
     const entry = this.values.get(key);
-    const staleMs = SLOW_KEYS.has(key) ? VEHICLE_STATE_SLOW_STALE_MS : VEHICLE_STATE_STALE_MS;
+    const staleMs = TIRE_KEYS.has(key) ? VEHICLE_STATE_TIRE_STALE_MS : SLOW_KEYS.has(key) ? VEHICLE_STATE_SLOW_STALE_MS : VEHICLE_STATE_STALE_MS;
     return entry && nowMs - entry.at <= staleMs ? entry.value : null;
   }
   anyFresh(nowMs) {
     for (const [key, entry] of this.values) {
-      if (!SLOW_KEYS.has(key) && nowMs - entry.at <= VEHICLE_STATE_STALE_MS) return true;
+      if (!SLOW_KEYS.has(key) && !TIRE_KEYS.has(key) && nowMs - entry.at <= VEHICLE_STATE_STALE_MS) return true;
     }
     return false;
   }

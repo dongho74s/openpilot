@@ -23,12 +23,16 @@ from openpilot.selfdrive.carrot.bluetooth import model as b1_model
 
 
 @pytest.fixture
-def b1_wifi(monkeypatch):
+def b1_wifi(monkeypatch, tmp_path):
   root = Path(__file__).resolve().parents[4]
   package = ModuleType("openpilot.selfdrive.carrot.server.features")
   package.__path__ = [str(root / "selfdrive/carrot/server/features")]
   monkeypatch.setitem(sys.modules, package.__name__, package)
   from openpilot.selfdrive.carrot.server.features import b1_wifi
+  monkeypatch.setattr(b1_wifi, 'B1_CAR_PATH', str(tmp_path / 'fixture-b1-car.json'))
+  monkeypatch.setattr(b1_wifi, 'B1_TIRES_PATH', str(tmp_path / 'b1-tires-last.json'))
+  for state in (b1_wifi._b1_frames, b1_wifi._b1_car, b1_wifi._b1_tires_saved):
+    state.clear()
   return b1_wifi
 
 
@@ -223,3 +227,57 @@ def test_frames_raw_recording_appends_every_frame(b1_wifi, monkeypatch, tmp_path
   assert [x['data'] for x in lines] == [[2], [0], [8]]
   assert [x['board_t'] for x in lines] == [2.0, 2.1, 3.0]
   assert lines[0]['seq'] < lines[1]['seq'] < lines[2]['seq']
+
+
+TIRES = {'id': 0x103D4040, 'data': [0x24, 0x24, 0x3e, 0x3d, 0x3e, 0x3f]}
+RANGE = {'id': 0x10448060, 'data': [0x00, 0x38, 0x00]}
+
+
+def _forget(b1_wifi):
+  """What a reboot or a server restart loses."""
+  for state in (b1_wifi._b1_frames, b1_wifi._b1_car, b1_wifi._b1_tires_saved):
+    state.clear()
+  Path(b1_wifi.B1_CAR_PATH).unlink(missing_ok=True)
+
+
+def test_tires_survive_a_restart_and_the_range_frame_after_it(b1_wifi):
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      await client.post('/api/b1/frames', json={'frames': [TIRES]})
+    _forget(b1_wifi)
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      frames = (await (await client.get('/api/b1/frames')).json())['frames']
+      assert [(f['id'], f['data'][2:]) for f in frames] == [(0x103D4000, TIRES['data'][2:])]
+      # the first range frame rewrites the file: the pressures must still be in it
+      await client.post('/api/b1/frames', json={'frames': [RANGE]})
+      # and a waking car's empty frame does not push the good one out for the page
+      await client.post('/api/b1/frames', json={'frames': [{'id': 0x103D4040, 'data': [0] * 6}]})
+      frames = (await (await client.get('/api/b1/frames')).json())['frames']
+      assert next(f for f in frames if f['id'] == 0x103D4000)['data'][2:] == TIRES['data'][2:]
+
+  asyncio.run(run())
+  car = json.loads(Path(b1_wifi.B1_CAR_PATH).read_text())
+  assert car['tiresKpa'] == {'fl': 248, 'fr': 248, 'rl': 244, 'rr': 252} and car['rangeKm'] == 224.0
+
+
+@pytest.mark.parametrize('content', [
+  None, '', '[]', '{"wall": 1.0, "tiresKpa": {"fl": 248, "fr": 248, "rl": 244, "rr": 252}}',   # 1970: too old
+  '{"wall": 9e12, "tiresKpa": {"fl": 248, "fr": 248, "rl": 244, "rr": 252}}',                 # from the future
+  'BAD'])
+def test_a_missing_old_or_broken_tires_file_is_ignored(b1_wifi, content):
+  if content == 'BAD':
+    content = json.dumps({'wall': b1_wifi.time.time(), 'tiresKpa': {'fl': 'x', 'fr': 1, 'rl': 1, 'rr': 1}})
+  if content is not None:
+    Path(b1_wifi.B1_TIRES_PATH).write_text(content)
+  assert not b1_wifi.restore_tires()
+  assert not b1_wifi._b1_car and not b1_wifi._b1_frames
+
+
+def test_unchanged_tires_are_not_written_again_at_once(b1_wifi):
+  b1_wifi._b1_car['tiresKpa'] = {'fl': 248, 'fr': 248, 'rl': 244, 'rr': 252}
+  b1_wifi._save_tires(100.0)
+  Path(b1_wifi.B1_TIRES_PATH).unlink()
+  b1_wifi._save_tires(200.0)
+  assert not Path(b1_wifi.B1_TIRES_PATH).exists()
+  b1_wifi._save_tires(500.0)
+  assert Path(b1_wifi.B1_TIRES_PATH).exists()

@@ -545,16 +545,17 @@ def test_live_hud_state_fills_tpms_range_and_fuel_from_b1_and_vehicle_care():
   from cluster_b1_car import decode_b1_car
   from cluster_models import TpmsInfo
 
-  # Trailblazer 2026-12-25 readings; pressures stay good for 10 min, not 3 s.
+  # Trailblazer 2026-12-25 readings; pressures stay for 12 h, the range for 10 min.
   status = {"mono": 100.0, "tiresKpa": {"fl": 248, "fr": 248, "rl": 244, "rr": 252},
             "tiresKpaMono": 100.0, "rangeKm": 224.0, "rangeKmMono": 100.0}
   tpms, range_km = decode_b1_car(status, 100.0 + 300.0)
   assert tpms.fl == pytest.approx(248 * 0.145038) and tpms.rl == pytest.approx(244 * 0.145038)
   assert range_km == 224.0
-  assert decode_b1_car(status, 100.0 + 601.0) == (TpmsInfo(), None)
+  assert decode_b1_car(status, 100.0 + 601.0) == (tpms, None)
+  assert decode_b1_car(status, 100.0 + 12 * 3600 + 1) == (TpmsInfo(), None)
   # A fresh range frame does not revive stale pressures.
-  status["rangeKmMono"] = 100.0 + 601.0
-  assert decode_b1_car(status, 100.0 + 601.0) == (TpmsInfo(), 224.0)
+  status["rangeKmMono"] = 100.0 + 12 * 3600 + 1
+  assert decode_b1_car(status, 100.0 + 12 * 3600 + 1) == (TpmsInfo(), 224.0)
 
   source = object.__new__(OpenpilotLiveSource)
   source._max_lateral_accel = 3.0
