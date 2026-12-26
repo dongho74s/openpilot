@@ -4,7 +4,7 @@ from itertools import chain
 import threading
 import time
 
-from openpilot.selfdrive.navigation.helpers import finite_number
+from openpilot.selfdrive.navigation.helpers import finite_number, guidance_speed
 
 ROUTE_MAX_AGE = 3.
 TBT_MAX_AGE = 2.
@@ -39,6 +39,37 @@ def context_ready(sm, now):
               and fresh(instruction.instructionMonoTime / 1e9, now, TBT_MAX_AGE)
               and fresh(instruction.distanceMonoTime / 1e9, now, TBT_MAX_AGE)
               and instruction.instructionMonoTime <= instruction.distanceMonoTime)
+
+
+@dataclass(frozen=True)
+class Maneuver:
+  type: str
+  modifier: str
+  distance: float
+
+
+class PassedTurn:
+  """The last instruction, for Springbok NOO v8 alone (modeld/jetlink/noo_v8.py): it keeps to a turn that the car has come up to.
+  The publisher takes the instruction back there, as N16 needs it. This is it, for as long as it would have been fresh."""
+  MARGIN = 1.0  # m that the publisher may have been ahead of this process
+
+  def __init__(self):
+    self.route, self.allManeuvers, self.distanceMonoTime = 0, (), 0
+
+  def update(self, sm, now, speed):
+    """Whether the car has just come up to the turn and no other instruction has taken its place. Once per look at sm."""
+    route, instruction, speed = sm['navRoute'], sm['navInstructionCarrot'], guidance_speed(speed)
+    if context_ready(sm, now):
+      self.route, self.distanceMonoTime = route.carrotRouteId, instruction.distanceMonoTime
+      self.allManeuvers = tuple(Maneuver(m.type, m.modifier, m.distance) for m in instruction.allManeuvers)
+      return False
+    stamp = self.distanceMonoTime / 1e9
+    if (instruction.carrotRouteId or not self.allManeuvers or speed is None or not sm.valid['navRoute'] or route.carrotRouteId != self.route
+        or not fresh(sm.recv_time['navRoute'], now, ROUTE_MAX_AGE) or not fresh(stamp, now, TBT_MAX_AGE)
+        or not self.allManeuvers[-1].distance - speed * (now - stamp) <= self.MARGIN):
+      self.allManeuvers = ()
+      return False
+    return True
 
 
 @dataclass(frozen=True)

@@ -14,7 +14,7 @@ import time
 
 import numpy as np
 
-from openpilot.selfdrive.navigation.helpers import VALHALLA_COMMAND_COUNT, navigation_input, valhalla_type
+from openpilot.selfdrive.navigation.helpers import VALHALLA_COMMAND_COUNT, guidance_speed, navigation_input, valhalla_type
 
 SPRINGBOK_NOO = '0e42a00ec008efcce119cbafecf3f4924102316671b2625ca919a4bf8f5ba030'
 # The lateral columns of the 33 x 15 plan (position, velocity and acceleration y, yaw and yaw rate), then the curvature action
@@ -240,14 +240,6 @@ class Motion:
   until: float  # monotonic s: too old then to steer by
 
 
-@dataclass(frozen=True)
-class Steering:
-  """For modeld, with every output of this model."""
-  curvature: float | None  # to ask for in a right turn
-  until: float  # as in Motion
-  MIN_SPEED = 2.5  # m/s, by which ssikssik makes a curvature of its lateral acceleration (1 for the other models)
-
-
 class Navigation:
   """One per connection to a Jetson that runs this model."""
 
@@ -299,6 +291,21 @@ def current(motion):
   return motion if motion is not None and time.monotonic() < motion.until else None
 
 
+class Steering:
+  """For modeld, with every output of this model."""
+  MIN_SPEED = 2.5  # m/s, by which ssikssik makes a curvature of its lateral acceleration (1 for the other models)
+
+  def __init__(self, noo, curvature):
+    self.noo, self.curvature = noo, curvature
+
+  def take(self):
+    """The curvature to ask for now, or None to leave the model's. Too late for it, this frame counts for no later one either."""
+    if current(self.noo.motion) is None:
+      self.noo.turn.reset()
+      return None
+    return self.curvature
+
+
 def camera_clock():
   """Camera times count the time that the device slept, monotonic() does not."""
   return time.clock_gettime(time.CLOCK_BOOTTIME) if hasattr(time, 'CLOCK_BOOTTIME') else time.monotonic()
@@ -315,7 +322,7 @@ def motion(sm, camera):
   if (str(cs.gearShifter) != 'drive' or not all(0 <= age < FRESH for age in ages) or
       not (sm.valid['liveCalibration'] and sm.alive['liveCalibration'] and str(sm['liveCalibration'].calStatus) == 'calibrated')):
     return None
-  v, k = cs.vEgo, sm['carControl'].currentCurvature
-  if not (math.isfinite(v) and math.isfinite(k)) or v < 0:
+  v, k = guidance_speed(cs.vEgo), sm['carControl'].currentCurvature
+  if v is None or not math.isfinite(k):
     return None
   return Motion(camera.frame_id, camera.timestamp_eof, v, k, now + FRESH - max(ages))

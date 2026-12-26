@@ -894,8 +894,8 @@ def main(demo=False):
       noo = model_output.pop('_noo', None)  # Springbok NOO v8 drives (jetlink/noo_v8.py)
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping,
                                      1.0 if noo is None else noo.MIN_SPEED)
-      if noo is not None and noo.curvature is not None and time.monotonic() < noo.until:
-        action.desiredCurvature = noo.curvature
+      if noo is not None and (noo_curvature := noo.take()) is not None:
+        action.desiredCurvature = noo_curvature
       prev_action = action
       model_output_valid = live_calib_seen and getattr(model, 'output_valid', True)
       fill_model_msg(modelv2_send, model_output, action,

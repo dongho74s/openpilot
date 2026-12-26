@@ -76,6 +76,59 @@ def test_renderer_diagnostics_use_post_render_context_without_changing_model_fra
   assert diagnostics[0]['context']['map_valid'] == valid
 
 
+@pytest.mark.parametrize('keeps', [False, True])
+def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch, tmp_path, keeps):
+  """The instruction, 5 m before the turn at 8 m/s, is taken back after the second frame and comes back after 2.5 s."""
+  context = Context()
+  route, instruction = context['navRoute'], context['navInstructionCarrot']
+  instruction.allManeuvers[0].distance = 5.
+  frames, now = [], [10.]
+
+  class Done(Exception):
+    pass
+
+  def step():
+    now[0] += .5
+    context.recv_time['navRoute'] = context.recv_time['carState'] = now[0]
+    if now[0] == 11.:
+      instruction.carrotRouteId = 0
+    if now[0] > 13.:
+      raise Done
+
+  context.update = lambda timeout: None
+  context['carState'], context.valid['carState'], context.recv_time['carState'] = NS(vEgo=8.), True, 10.
+  messaging = NS(SubMaster=lambda _: context)
+  monkeypatch.setitem(sys.modules, 'openpilot.cereal.messaging', messaging)
+  monkeypatch.setattr(cereal, 'messaging', messaging, raising=False)
+  monkeypatch.setitem(sys.modules, 'openpilot.common.params', NS(Params=lambda: NS(get_bool=lambda _: False, get_int=lambda _: 0, get=lambda _: '')))
+  monkeypatch.setitem(sys.modules, 'msgq.visionipc', NS(
+    VisionIpcServer=lambda _: NS(create_buffers_with_sizes=lambda *_: None, start_listener=lambda: None,
+                                send=lambda *args: frames.append((now[0], args[3] == route.carrotRouteId))),
+    VisionStreamType=NS(VISION_STREAM_MAP=1)))
+  monkeypatch.setitem(sys.modules, 'openpilot.common.realtime', NS(Ratekeeper=lambda *_args, **_kw: NS(frame=1, keep_time=step)))
+  monkeypatch.setitem(sys.modules, 'openpilot.common.runtime_diagnostics', NS(RuntimeDiagnostics=lambda *_args, **_kw: NS(record=lambda **_: None)))
+  monkeypatch.setitem(sys.modules, 'openpilot.common.swaglog', NS(cloudlog=NS(event=lambda *_: None, warning=lambda *_: None)))
+  monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.navigation.tiles', NS(RemoteTiles=lambda: None))
+  monkeypatch.setattr(mapsd, 'ParkedPosition', lambda: NS(held=False, update=lambda _: NS(
+    longitude=127., latitude=37., speed=8., time=now[0], fix_time=now[0])))
+  monkeypatch.setattr(mapsd, 'RouteTracker', lambda _: NS(update_pose=lambda *_, **__: (127., 37., 0.), travel=lambda _: None))
+  monkeypatch.setattr(mapsd, 'PMTiles', lambda _: NS(close=lambda: None))
+  monkeypatch.setattr(mapsd, 'MapRenderer', lambda _: NS(render=lambda *_: NS(valid=True, image=np.full((256, 256), 128, np.uint8))))
+  monkeypatch.setattr(mapsd, 'KOREA_ROADS', tmp_path / 'none')
+  monkeypatch.setattr(mapsd, 'jetlink_map_demand', lambda **_: True)
+  monkeypatch.setattr(mapsd, 'jetlink_keeps_turn', lambda **_: keeps)
+  monkeypatch.setattr(mapsd, 'preview_fresh', lambda *_: False)
+  monkeypatch.setattr(mapsd, 'write_frame', lambda *_: None)
+  monkeypatch.setattr(mapsd, 'write_preview', lambda *_, **__: None)
+  monkeypatch.setattr(mapsd.time, 'monotonic', lambda: now[0])
+  monkeypatch.delattr(mapsd.os, 'sched_setaffinity', raising=False)
+  with pytest.raises(Done):
+    mapsd.main()
+  drawn = {at: valid for at, valid in frames}
+  assert drawn[10.] and drawn[10.5] and drawn[11.] == keeps and drawn.get(11.5, False) == keeps
+  assert not drawn.get(12., False) and not drawn.get(12.5, False)  # seen at 9.7
+
+
 @pytest.mark.parametrize('arrives', [False, True])
 def test_local_roads_that_miss_the_area_give_way_to_the_hosted_map(monkeypatch, tmp_path, arrives):
   context = Context()

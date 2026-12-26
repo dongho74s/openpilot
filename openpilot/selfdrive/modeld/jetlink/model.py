@@ -189,7 +189,7 @@ class JoiningModel:
           self.active = False
           self.small_runs = 0
       record = {'active': self.active, 'warming': self.beside, 'ready': self.ready, 'model': model_name(self.spec), 'sha256': self.spec.sha256,
-                'nav_model': 'nav_map' in self.spec.input_shapes,
+                'nav_model': 'nav_map' in self.spec.input_shapes, 'nav_keeps_turn': self.noo is not None,
                 'error': self.error, 'updated': now, **self.nav_input_status}
       tmp = MODEL_STATUS.with_suffix('.tmp')
       try:
@@ -285,10 +285,11 @@ class JoiningModel:
       return self._run_beside(bufs, transforms, inputs, prepare_only)
     if self.client is not None:
       try:
-        self._fill(inputs)
+        fill_inputs(self.views, inputs, self.prev_desire)
         self.frame = (self.frame + 1) & 0xFFFFFFFF
         started = time.monotonic()
         images = self._images(bufs, transforms)
+        self._prepare_noo()
         warped = time.monotonic()
         result = self.client.infer(images, self.packed, self.frame, self.reset, source_sof=self.source_sof)
         replied = time.monotonic()
@@ -336,19 +337,21 @@ class JoiningModel:
           self._reset_small()
     return self._run_small(bufs, transforms, inputs, prepare_only)
 
-  def _fill(self, inputs):
-    fill_inputs(self.views, inputs, self.prev_desire)
-    if self.noo is not None and not self.noo.prepare(self.views, self.noo_motion) and self.nav_input_status.get('nav_input_reason') == 'ready':
-      # The car could still be followed when MapInput gave the route. The badge and modelV2 read this one as well.
-      self.nav_input_status.update(nav_input_reason='navigation_unavailable', nav_tbt_available=False, nav_map_available=False,
+  def _prepare_noo(self):
+    """As late as can be: the car must be one that can still be followed when the route is sent."""
+    status = self.nav_input_status
+    if (self.noo is not None and not self.noo.prepare(self.views, self.noo_motion)
+        and (status.get('nav_tbt_available') or status.get('nav_map_available'))):
+      # It still could when MapInput gave the route. The badge and modelV2 read this one as well.
+      status.update(nav_input_reason='navigation_unavailable', nav_tbt_available=False, nav_map_available=False,
                                    nav_input_not_yet_available=True)
 
   def _parse(self, output):
     if self.noo is None:
       return parse_outputs(self.parser, self.spec, output)
     self.noo.correct(output)
-    steering = noo_v8.Steering(self.noo.steer(output), self.noo.motion.until if self.noo.motion is not None else 0.)
-    return {**parse_outputs(self.parser, self.spec, output), '_noo': steering}
+    curvature = self.noo.steer(output)
+    return {**parse_outputs(self.parser, self.spec, output), '_noo': noo_v8.Steering(self.noo, curvature)}
 
   def _set_warp_aside(self, aside):
     """True once its file is where it belongs: ask again with the next frame, the realtime thread does not wait for the disk."""
@@ -439,9 +442,10 @@ class JoiningModel:
         if self.waiting is not None or prepare_only:
           self._new_history()
         if self.waiting is None:
-          self._fill(inputs)
+          fill_inputs(self.views, inputs, self.prev_desire)
           self.frame = (self.frame + 1) & 0xFFFFFFFF
           images = self._images(bufs, transforms)
+          self._prepare_noo()
           self.client.submit(images, self.packed, self.frame, self.reset, source_sof=self.source_sof,
                              within=max(started + SEND_TIME - time.monotonic(), MIN_SEND_TIME))
           self.waiting = (self.frame, True)

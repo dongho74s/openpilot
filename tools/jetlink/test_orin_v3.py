@@ -808,6 +808,25 @@ def test_a_reply_after_the_internal_model_took_too_long_is_not_used(monkeypatch,
   assert frame() == 'external'
 
 
+@pytest.mark.parametrize('beside', [True, False])
+def test_the_route_is_looked_at_again_after_the_warp(monkeypatch, tmp_path, beside):
+  """Codex 2026-12-27: the camera images may take longer than the car's signals are still good for."""
+  j, sm, frame, calls = moving_join(monkeypatch, tmp_path)
+  for _ in range(1 if beside else model.WARM_FRAMES + 1):
+    frame()
+  assert j.active != beside
+  warp = j.warp
+  j.warp = lambda *a: calls.append('warp')
+  j.warp.timings = warp.timings
+  j.noo = NS(prepare=lambda *a: calls.append('prepare') or True, correct=lambda output: output, steer=lambda output, late=False: None)
+  j.noo.motion = None
+  monkeypatch.setattr(model, 'parse_outputs', lambda *a: {})
+  del calls[:]
+  frame()
+  sent = next(i for i, c in enumerate(calls) if c[0] in ('submit', 'infer'))
+  assert calls[sent - 2:sent] == ['warp', 'prepare'] and calls.count('prepare') == 1
+
+
 def test_a_reply_that_becomes_whole_after_its_time_is_not_used(monkeypatch, tmp_path):
   """Codex 2026-12-26: its first bytes after 48 ms, the others after 67, and it took over with the internal result at hand."""
   j, sm, frame, calls = moving_join(monkeypatch, tmp_path)
@@ -844,10 +863,16 @@ def test_the_map_is_asked_for_and_read_before_the_model_takes_over(monkeypatch, 
   frame()
   status = json.loads((tmp_path / 'status').read_text())
   assert status['warming'] is True and status['active'] is False
+  assert status['nav_keeps_turn'] is False and not jetlink_demand.jetlink_keeps_turn(tmp_path / 'status', status['updated'] + 1)
   value = {**status, 'nav_model': True}
   (tmp_path / 'status').write_text(json.dumps(value))
   assert jetlink_demand.jetlink_map_demand(tmp_path / 'status', status['updated'] + 1)
   assert not jetlink_demand.jetlink_map_demand(tmp_path / 'status', status['updated'] + 3)
+  assert not jetlink_demand.jetlink_keeps_turn(tmp_path / 'status', status['updated'] + 1)
+  j.noo = NS()  # Springbok NOO v8
+  j.next_status = 0
+  j.update(sm, NS(timestamp_sof=0, frame_id=7))
+  assert jetlink_demand.jetlink_keeps_turn(tmp_path / 'status', json.loads((tmp_path / 'status').read_text())['updated'] + 1)
   from openpilot.selfdrive.modeld.jetlink import contracts
   monkeypatch.setattr(contracts, 'navigation_spec', lambda spec: True)
   views = {'nav_map': np.zeros(map_client.MAP_SHAPE), 'navigation': np.zeros(map_client.NAVIGATION_SHAPE)}

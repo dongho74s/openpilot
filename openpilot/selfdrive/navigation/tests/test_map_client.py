@@ -534,6 +534,40 @@ def test_springbok_noo_v8_has_the_map_where_there_is_no_turn_for_it(springbok_no
   assert result['nav_map'].any() == result['navigation'].any() == bool(maneuvers)
 
 
+@pytest.mark.parametrize('case,command', [
+  ('passed', 10), ('n16', None), ('old', None), ('still ahead', None), ('route', None), ('other route', None), ('next', 15)])
+def test_springbok_noo_v8_keeps_a_turn_whose_instruction_was_taken_back(springbok_noo, case, command):
+  """carrot_serv takes it back as soon as the car has come up to the turn."""
+  clock, context, client, model, reader = springbok_noo
+  instruction = context['navInstructionCarrot']
+  instruction.allManeuvers = [NS(type='turn', modifier='right', distance=40. if case == 'still ahead' else 5.)]
+  if case == 'n16':
+    del model.noo
+  assert reader.update(model, 8.)['navigation'][0, 10] == 1
+  clock[0] = 11.71 if case == 'old' else 10.5
+  context.valid['navInstructionCarrot'] = False
+  instruction.carrotRouteId = instruction.instructionMonoTime = instruction.distanceMonoTime = 0
+  instruction.allManeuvers = []
+  if case == 'route':
+    context['navRoute'].carrotRouteId = 0
+  elif case == 'other route':
+    context['navRoute'].carrotRouteId = 124
+  elif case == 'next':
+    context.valid['navInstructionCarrot'], instruction.carrotRouteId = True, 123
+    instruction.instructionMonoTime = instruction.distanceMonoTime = 10_400_000_000
+    context.recv_time['navInstructionCarrot'] = 10.45
+    instruction.allManeuvers = [NS(type='turn', modifier='left', distance=80.)]
+  client.buffer = Client().buffer
+  client.timestamp_sof, client.timestamp_eof = context['navRoute'].carrotRouteId, int(clock[0] * 1e9) - 50_000_000
+  result = reader.update(model, 8.)
+  assert result['navigation'].any() == result['nav_map'].any() == (command is not None)
+  assert command is None or result['navigation'][0, command] == 1 and reader.status['nav_input_reason'] == 'ready'
+  assert case != 'passed' or result['navigation'][0, -1] == 0
+  if case == 'passed':
+    clock[0] = 11.71  # 2 s after the car was seen 5 m before it
+    assert_zero(reader.update(model, 8.))
+
+
 @pytest.mark.parametrize('lost', [None, 'invalid', 'late', 'speed', 'route', 'error'])
 def test_springbok_noo_v8_forgets_a_turn_whose_guidance_was_lost(springbok_noo, monkeypatch, lost):
   clock, context, _, model, reader = springbok_noo
