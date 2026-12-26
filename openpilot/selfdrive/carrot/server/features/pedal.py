@@ -137,9 +137,10 @@ async def status():
     live, code = await EYES.look()
     code = code or ready()   # that took a moment
   name, fitted = await asyncio.to_thread(last_start)
-  known, image = EYES.known, EYES.image
-  if not known and name:   # A car there is no image for does not have to stand in P to hear that
-    known = not any(name.startswith(value['car']) for value in pedal_flash.IMAGES.values())
+  known, image, likely = EYES.known, EYES.image, None
+  if not known and name:   # A car there is no image for does not have to stand in P to hear that, nor one that there may be one for
+    likely = next((key for key, value in pedal_flash.IMAGES.items() if name.startswith(value['car'])), None)
+    known = likely is None
   session = pedal_cal.session()
   mark = EYES.mark or session.get('car')
   touched = pedal_flash.unfit(session, record, mark)
@@ -154,7 +155,7 @@ async def status():
   offered = (there or EYES.seen) and (EYES.known or obd_control.is_gm(name))   # also where there is a verified firmware
   shown = offered or touched or step not in (None, 'done')
   kept = [{'name': value['name'], 'at': value['at']} for value in await asyncio.to_thread(pedal_flash.kept, mark)] if shown and mark else []
-  return {'connected': bool(there or running or EYES.seen), 'known': known, 'image': image, 'ready': code or ('' if there else 'absent'),
+  return {'connected': bool(there or running or EYES.seen), 'known': known, 'image': image, 'likely': likely, 'ready': code or ('' if there else 'absent'),
           'live': live, 'job': running, 'record': record,
           'calibration': {'step': step, 'touched': touched, 'kept': kept} if shown else None}
 

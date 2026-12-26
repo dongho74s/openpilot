@@ -1,5 +1,7 @@
 /* Tools › Comma pedal › calibration: one step at a time, over the whole screen on a phone. */
-.pedal-cal__row { padding: 0 var(--sp-lg) var(--sp-lg); }
+.pedal-cal__row { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); align-items: start; gap: 8px; padding: 0 var(--sp-lg) var(--sp-lg); }
+.pedal-cal__row small { display: block; margin: 6px 0 4px; }
+.pedal-cal__row .btn:disabled { opacity: .45; }
 .pedal-cal__row .btn { width: 100%; min-height: 48px; }
 #pageTools .pedal-cal__kept { width: 100%; margin: 0; padding: 0; list-style: none; }
 #pageTools .pedal-cal__kept li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }

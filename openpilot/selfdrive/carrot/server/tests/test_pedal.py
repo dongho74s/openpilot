@@ -97,7 +97,20 @@ def test_a_car_without_an_image_hears_it(comma, name, says, known):
   comma.state = {'started': True, 'ignition': True, 'parked': False, 'allowed': False} if name.startswith(('HYUNDAI', 'CHEVROLET_MALIBU')) else comma.state
   value = ask()[1]
   assert (value['connected'], value['known'], value['image']) == (True, known, None)
+  assert value['likely'] == (None if known or not name else 'bolt-2022' if 'BOLT' in name else 'traverse-2022')
   assert ask({**FLASH, 'image': None})[0] == ask(FLASH)[0] == 409 and pedal.pedal_flash.request() is None
+
+
+def test_the_firmware_for_the_model_shows_before_the_car_is_on(comma):
+  """2026-12-27: with the car off since the comma had started, the card had nothing but the calibration."""
+  comma.car, comma.says, comma.state = ('CHEVROLET_TRAVERSE', True), (False, None), {'started': False, 'ignition': False, 'allowed': True}
+  value = ask()[1]
+  assert (value['image'], value['likely'], value['known'], value['ready']) == (None, 'traverse-2022', False, 'off') and comma.looks == 0
+  assert ask({**FLASH, 'image': 'traverse-2022'})[1]['code'] == 'off'
+  comma.state = {'started': True, 'ignition': True, 'parked': True, 'allowed': True}
+  assert ask({**FLASH, 'image': 'traverse-2022'})[1]['code'] == 'car'   # only what the car itself says is flashed
+  comma.says = (True, 'traverse-2022')
+  assert (ask()[1]['image'], ask()[1]['likely']) == ('traverse-2022', None) and ask({**FLASH, 'image': 'traverse-2022'})[0] == 200
 
 
 def test_no_look_unless_parked_with_the_power_on(comma):

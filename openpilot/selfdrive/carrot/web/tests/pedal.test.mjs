@@ -38,7 +38,7 @@ function page(reply, { accept = true, language = "ko" } = {}) {
   });
   vm.runInContext(read("js/pages/pedal.js"), context);
   const settle = async () => { for (let i = 0; i < 20; i++) await null; };
-  const button = () => element("pedalPanel").all().find((item) => item.onclick);
+  const button = () => { const flash = element("btnPedalFlash"); return element("pedalFlashBox").hidden || element("pedalCalRow").hidden ? undefined : flash; };
   return { context, element, log, settle, button };
 }
 
@@ -54,7 +54,8 @@ test("the section sits in Tools, hidden until a pedal is there", async () => {
   const having = page(fitted);
   await having.settle();
   assert.equal(having.element("pedalSetup").hidden, false);
-  assert.equal(having.element("pedalSub").textContent, "연결됨");
+  assert.equal(having.element("pedalSub").textContent, "연결됨 · 볼트 EUV 2022-23 맞춤 펌웨어가 있어요");
+  assert.match(html, /<div id="pedalCalRow"[^>]*>\s*<div id="pedalFlashBox"><button id="btnPedalFlash"[^]*?<button id="btnPedalCal"/);
 });
 
 test("every code and stage the comma can report has words in every language", () => {
@@ -98,7 +99,7 @@ test("no flashing with the car off, while driving, or without firmware for the c
     const { context, element, settle, button } = page({ ...fitted, ...change });
     await settle(); context.togglePedal(); await settle();
     assert.equal(button().disabled, true);
-    assert.ok(element("pedalPanel").words().includes(words));
+    assert.ok(element("pedalFlashWhy").textContent.includes(words) && !element("pedalFlashWhy").hidden);
   }
   for (const live of [fitted.live, null]) {
     const other = page({ ...fitted, live, image: null });
@@ -107,6 +108,27 @@ test("no flashing with the car off, while driving, or without firmware for the c
     assert.equal(other.element("pedalSub").textContent, "검증된 펌웨어가 없습니다");
     assert.equal(other.element("pedalPanel").words(), "검증된 펌웨어가 없습니다");
   }
+  for (const calibration of [{ step: null, touched: false, kept: [] }, null]) {   // off since the comma started: the car has not said its year
+    const off = page({ ...fitted, live: null, known: false, image: null, likely: "traverse-2022", ready: "off", calibration });
+    await off.settle();
+    assert.equal(off.element("pedalSub").textContent, "트래버스 2022-23 맞춤 펌웨어가 있어요");
+    assert.deepEqual([off.button().textContent, off.button().disabled], ["펌웨어 굽기", true]);
+    assert.ok(off.element("pedalFlashWhy").textContent.includes("전원을 켜면"));
+    assert.equal(off.element("btnPedalCal").hidden, !calibration);
+    assert.equal(off.log.timers.at(-1)[1], 5000);
+    off.context.togglePedal(); await off.settle();
+    assert.match(off.element("pedalPanel").words(), /차대번호로 이 차에 맞는지/);
+    off.log.reply = { ...fitted, image: "traverse-2022", calibration };
+    off.context.refreshPedal(); await off.settle();
+    assert.deepEqual([off.button().disabled, off.element("pedalFlashWhy").hidden], [false, true]);
+    off.log.reply = { ...fitted, image: null, calibration };   // and it is another year
+    off.context.refreshPedal(); await off.settle();
+    assert.equal(off.button(), undefined);
+    assert.equal(off.element("pedalSub").textContent, "검증된 펌웨어가 없습니다");
+  }
+  const mute = page({ ...fitted, known: false, image: null, likely: "traverse-2022" });   // on, and it did not say
+  await mute.settle();
+  assert.deepEqual([mute.button().disabled, mute.element("pedalFlashWhy").textContent], [true, "차 상태를 확인하지 못했어요"]);
   const silent = page({ ...fitted, live: null, known: false, image: null, ready: "off" });
   await silent.settle(); silent.context.togglePedal(); await silent.settle();
   assert.equal(silent.button(), undefined);
@@ -117,7 +139,8 @@ test("progress, the end and a flash that was cut off", async () => {
   const busy = page({ ...fitted, job: { state: "running", stage: "write", percent: 42, updated: 1 } });
   await busy.settle(); busy.context.togglePedal(); await busy.settle();
   assert.equal(busy.element("pedalSub").textContent, "펌웨어를 굽는 중 · 42%");
-  assert.equal(busy.button(), undefined);
+  assert.equal(busy.button().disabled, true);
+  assert.equal(busy.element("pedalFlashWhy").hidden, true);
   assert.equal(busy.log.timers.at(-1)[1], 700);
   const measuring = page({ ...fitted, image: null, calibration: { step: "measure", touched: true }, job: { state: "running", image: "measure", stage: "write", percent: 42, updated: 1 } });
   await measuring.settle();
@@ -160,11 +183,13 @@ test("a car with a verified firmware offers both, and what was made before", asy
   assert.equal(both.element("pedalCalRow").hidden, false);
   assert.equal(both.element("btnPedalCal").textContent, "다시 캘리브레이션하기");
   const buttons = both.element("pedalPanel").all().filter((item) => item.onclick);
-  assert.deepEqual(buttons.map((item) => item.textContent), ["펌웨어 굽기", "되돌리기", "되돌리기"]);      // nobody can read what is on it: even the last one
+  assert.deepEqual(buttons.map((item) => item.textContent), ["되돌리기", "되돌리기"]);      // nobody can read what is on it: even the last one
   assert.equal((both.element("pedalPanel").words().match(/마지막으로 구웠어요/g) || []).length, 1);
-  buttons[2].onclick();
+  assert.equal(both.button().textContent, "펌웨어 굽기");
+  buttons[1].onclick();
   assert.equal(put[0][0], "aa");
   const later = page({ ...fitted, calibration: { step: "done", touched: false, kept }, record: { image: "bolt-2022", state: "done" } });      // the verified one came after it
   await later.settle(); later.context.togglePedal(); await later.settle();
-  assert.deepEqual(later.element("pedalPanel").all().filter((item) => item.onclick).map((item) => item.textContent), ["다시 굽기", "되돌리기", "되돌리기"]);
+  assert.deepEqual(later.element("pedalPanel").all().filter((item) => item.onclick).map((item) => item.textContent), ["되돌리기", "되돌리기"]);
+  assert.equal(later.button().textContent, "다시 굽기");
 });

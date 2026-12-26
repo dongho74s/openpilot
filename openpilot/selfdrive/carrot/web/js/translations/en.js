@@ -1123,6 +1123,8 @@ window.CarrotTranslations.register("en", {
     pedal_sensors_bad: "Difference between the two sensors: {off}% · too much. Do not drive",
     pedal_no_image: "There is no verified firmware for this car",
     pedal_image: "Firmware: {name}",
+    pedal_has_image: "{name} firmware is available",
+    pedal_likely: "Once the car is on, its VIN is checked first. Nothing is flashed when it does not match.",
     pedal_image_bolt_2022: "Bolt EUV 2022-23",
     pedal_image_traverse_2022: "Traverse 2022-23",
     pedal_flash: "Flash the firmware",

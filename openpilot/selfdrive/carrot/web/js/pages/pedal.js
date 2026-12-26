@@ -5,6 +5,7 @@
 const PEDAL_API = "/api/pedal";
 const PEDAL_BUSY_MS = 700;
 const PEDAL_LOOK_MS = 2000;
+const PEDAL_OFF_MS = 5000;  // until the car is on, and the button can be used
 const PEDAL_IDLE_MS = 20000;
 const PEDAL_OFF_LIMIT = 10;  // % between the two sensors; more and the car may report a fault
 
@@ -20,6 +21,15 @@ function pedalReason(code) {
 
 function pedalActive() {
   return CURRENT_PAGE === "tools" && !document.hidden && Boolean(document.getElementById("pedalSetup"));
+}
+
+/* The verified firmware for this car. Without power the car has not said its year yet: then it is the one for its model. */
+function pedalImage(value) {
+  return value?.image || value?.likely || null;
+}
+
+function pedalImageName(image) {
+  return pedalText(`image_${image.replaceAll("-", "_")}`, image);
 }
 
 /* One description for both the row and the opened panel. */
@@ -43,7 +53,10 @@ function pedalView(value, failure) {
   if (job?.state === "error") return { kind: "error", title: pedalReason(job.code) };
   if (calibration?.step === "done" && value.record?.image === "fitted") return { kind: "idle", title: pedalText("cal_fitted", "The firmware made for this car was flashed") };
   if (value?.known && !value.image) return { kind: "idle", title: pedalText("no_image", "There is no verified firmware") };
-  return { kind: "idle", title: value?.live ? pedalText("connected", "Connected") : pedalText("known", "Fitted to this car") };
+  const image = pedalImage(value);
+  const there = image ? pedalText("has_image", "There is {name} firmware", { name: pedalImageName(image) }) : "";
+  if (value?.live) return { kind: "idle", title: [pedalText("connected", "Connected"), there].filter(Boolean).join(" · ") };
+  return { kind: "idle", title: there || pedalText("known", "Fitted to this car") };
 }
 
 function pedalElement(tag, className, words) {
@@ -79,16 +92,12 @@ function renderPedalPanel(panel) {
     const bad = Math.abs(off) > PEDAL_OFF_LIMIT;
     nodes.push(pedalElement("p", bad ? "jetson-setup__title--error" : "", text(bad ? "sensors_bad" : "sensors_good", "Difference between the two sensors: {off}%", { off })));
   }
-  if (!value.image) {
-    if (view.kind !== "idle" || !value.calibration) nodes.push(pedalElement("p", "", value.known ? text("no_image", "There is no verified firmware") : pedalReason(value.ready || "unknown")));
+  if (value.image) {
+    nodes.push(pedalElement("p", "", text("image", "{name} firmware", { name: pedalImageName(value.image) })));
+  } else if (value.likely) {
+    nodes.push(pedalElement("p", "", text("likely", "Once the car is on, its VIN is checked first. Nothing is flashed when it does not match.")));
   } else {
-    nodes.push(pedalElement("p", "", text("image", "{name} firmware", { name: text(`image_${value.image.replaceAll("-", "_")}`, value.image) })));
-    if (value.ready) nodes.push(pedalElement("p", "", pedalReason(value.ready)));
-    const button = pedalElement("button", "btn btn--filled", text(value.record?.image === value.image ? "flash_again" : "flash", "Flash the firmware"));
-    button.type = "button";
-    button.disabled = Boolean(value.ready || acting);
-    button.onclick = flashPedal;
-    nodes.push(button);
+    if (view.kind !== "idle" || !value.calibration) nodes.push(pedalElement("p", "", value.known ? text("no_image", "There is no verified firmware") : pedalReason(value.ready || "unknown")));
   }
   const kept = value.calibration?.kept || [];
   if (kept.length) {
@@ -121,14 +130,24 @@ function renderPedal() {
   document.getElementById("pedalSub").textContent = view.percent != null ? `${view.title} · ${view.percent}%` : view.title;
   document.getElementById("btnPedal").setAttribute("aria-expanded", String(open));
   const { calibration } = value;
-  document.getElementById("pedalCalRow").hidden = !calibration;
+  const image = pedalImage(value);
+  const busy = value.job?.state === "running";
+  const flash = document.getElementById("btnPedalFlash");
+  document.getElementById("pedalFlashBox").hidden = !image;
+  flash.textContent = pedalText(value.record?.image === image ? "flash_again" : "flash", "Flash the firmware");
+  flash.disabled = Boolean(!value.image || value.ready || acting || busy);
+  const why = document.getElementById("pedalFlashWhy");
+  why.textContent = image && !busy && (value.ready || !value.image) ? pedalReason(value.ready || "unknown") : "";
+  why.hidden = !why.textContent;
+  document.getElementById("btnPedalCal").hidden = !calibration;
+  document.getElementById("pedalCalRow").hidden = !calibration && !image;
   document.getElementById("btnPedalCal").textContent = pedalText(!calibration || calibration.step == null ? "cal_open" : calibration.step === "done" ? "cal_again" : "cal_resume");
   document.getElementById("btnPedalCal").disabled = value.job?.state === "running" && !["measure", "fitted"].includes(value.job.image);
   const panel = document.getElementById("pedalPanel");
   panel.hidden = !open;
   if (!open) return;
   // Rebuilding the panel would take the focus away from a button that is still the same.
-  const signature = JSON.stringify([value.job && { ...value.job, updated: 0 }, value.record, value.image, value.known, value.ready, value.live?.off, value.calibration?.kept, value.calibration?.touched, acting, failure, typeof LANG === "string" ? LANG : ""]);
+  const signature = JSON.stringify([value.job && { ...value.job, updated: 0 }, value.record, value.image, value.likely, value.known, value.ready, value.live?.off, value.calibration?.kept, value.calibration?.touched, acting, failure, typeof LANG === "string" ? LANG : ""]);
   if (panel.dataset.signature === signature) return;
   panel.dataset.signature = signature;
   renderPedalPanel(panel);
@@ -158,7 +177,7 @@ async function refreshPedal() {
     refreshPedal();
     return;
   }
-  pedal.timer = setTimeout(refreshPedal, pedal.value?.job?.state === "running" ? PEDAL_BUSY_MS : pedal.open ? PEDAL_LOOK_MS : PEDAL_IDLE_MS);
+  pedal.timer = setTimeout(refreshPedal, pedal.value?.job?.state === "running" ? PEDAL_BUSY_MS : pedal.open ? PEDAL_LOOK_MS : pedal.value?.ready === "off" ? PEDAL_OFF_MS : PEDAL_IDLE_MS);
 }
 
 function pedalDate(at) {
@@ -176,7 +195,7 @@ function pedalErased() {
 async function flashPedal() {
   const text = pedalText;
   const { image, csrf } = pedal.value;
-  const lines = [text("confirm", "Writes the {name} firmware to the pedal.", { name: text(`image_${image.replaceAll("-", "_")}`, image) }), pedalErased(),
+  const lines = [text("confirm", "Writes the {name} firmware to the pedal.", { name: pedalImageName(image) }), pedalErased(),
     text("confirm_car", "Stay in P with only the power on, engine off. The accelerator does nothing for about 20 seconds, and openpilot stops and starts again."),
     text("confirm_light", "A warning light may come on. It should go off after the power was off.")];
   if (!await appConfirm(lines.join("\n\n"), { title: text("firmware", "Pedal firmware"), confirmLabel: text("flash_yes", "Flash") })) return false;
@@ -187,6 +206,7 @@ async function flashPedal() {
   try {
     await requestJson(PEDAL_API, { method: "POST", headers: { "Content-Type": "application/json", "X-HL-CSRF": csrf },
       body: JSON.stringify({ action: "flash", image, confirmed: true }) });
+    pedal.open = true;  // what to do after it is in there
     return true;
   } catch (error) {
     pedal.failure = error.payload?.code || "unexpected";
@@ -209,6 +229,7 @@ function bindPedal() {
   const row = document.getElementById("btnPedal");
   if (!row) return;
   row.onclick = togglePedal;
+  document.getElementById("btnPedalFlash").onclick = flashPedal;
   window.addEventListener("carrot:pagechange", refreshPedal);
   window.addEventListener("carrot:languagechange", renderPedal);
   document.addEventListener("visibilitychange", refreshPedal);

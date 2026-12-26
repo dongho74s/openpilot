@@ -482,7 +482,10 @@
               </span>
             </button>
             <div id="pedalPanel" class="jetson-setup" hidden aria-live="polite"></div>
-            <div id="pedalCalRow" class="pedal-cal__row" hidden><button id="btnPedalCal" class="btn" type="button"></button></div>
+            <div id="pedalCalRow" class="pedal-cal__row" hidden>
+              <div id="pedalFlashBox"><button id="btnPedalFlash" class="btn btn--filled" type="button" aria-describedby="pedalFlashWhy"></button><small id="pedalFlashWhy" class="tools-row__sub" hidden></small></div>
+              <button id="btnPedalCal" class="btn" type="button"></button>
+            </div>
           </div>
         </section>
 

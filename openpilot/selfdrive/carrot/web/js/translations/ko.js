@@ -1121,6 +1121,8 @@ window.CarrotTranslations.register("ko", {
     pedal_sensors_bad: "두 센서 어긋남 {off}% · 너무 커요. 주행하지 마세요",
     pedal_no_image: "검증된 펌웨어가 없습니다",
     pedal_image: "구울 펌웨어: {name}",
+    pedal_has_image: "{name} 펌웨어가 있어요",
+    pedal_likely: "차 전원이 켜지면 차대번호로 이 차에 맞는지 먼저 확인해요. 맞지 않으면 굽지 않아요.",
     pedal_image_bolt_2022: "볼트 EUV 2022-23 맞춤",
     pedal_image_traverse_2022: "트래버스 2022-23 맞춤",
     pedal_flash: "펌웨어 굽기",
