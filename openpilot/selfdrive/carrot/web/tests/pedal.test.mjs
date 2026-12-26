@@ -26,13 +26,13 @@ function page(reply, { accept = true, language = "ko" } = {}) {
   const words = strings(language);
   const elements = new Map();
   const element = (id) => { if (!elements.has(id)) elements.set(id, node()); return elements.get(id); };
-  const log = { posts: [], gets: [], timers: [], confirms: [], on: {}, reply };
+  const log = { posts: [], gets: [], timers: [], confirms: [], on: {}, reply, now: 1e9 };
   const context = vm.createContext({
-    CURRENT_PAGE: "tools", LANG: language, window: { addEventListener() {} },
+    CURRENT_PAGE: "tools", LANG: language, window: { addEventListener() {} }, Date: class extends Date { static now() { return log.now; } },
     document: { hidden: false, addEventListener: (name, fn) => { log.on[name] = fn; }, getElementById: element, createElement: () => node() },
     getUIText: (key, fallback = "", vars = null) => Object.entries(vars || {}).reduce((out, [k, v]) => out.replaceAll(`{${k}}`, String(v)), words[key] ?? fallback),
     setTimeout: (fn, ms) => { log.timers.push([fn, ms]); return log.timers.length; }, clearTimeout() {},
-    getJson: async (url) => { log.gets.push(url); if (log.reply instanceof Error) throw log.reply; return log.reply; },
+    getJson: async (url) => { log.gets.push(url); if (log.reply instanceof Error) throw log.reply; return { ...log.reply }; },
     requestJson: async (url, options) => { log.posts.push([url, options.headers["X-HL-CSRF"], JSON.parse(options.body)]); if (log.refuse) throw log.refuse; return { ok: true }; },
     appConfirm: async (message, options) => { log.confirms.push([message, options]); await log.meanwhile?.(); return accept; },
   });
@@ -210,11 +210,12 @@ test("a flash that has just begun never shows how the last one ended", async () 
 });
 
 test("the end of the last flash is not shown while the answer to a new request is late or lost", async () => {
-  const done = { ...fitted, job: { state: "done", tracks: [616, 305] }, record: { image: "bolt-2022", state: "done" }, calibration: { step: "done", touched: false, kept: [] } };
-  const writing = { ...done, job: { state: "running", stage: "write", percent: 28, image: "bolt-2022" } };
+  const done = { ...fitted, job: { state: "done", tracks: [616, 305], updated: 100 }, record: { image: "bolt-2022", state: "done" }, calibration: { step: "done", touched: false, kept: [] } };
+  const writing = { ...done, job: { state: "running", stage: "write", percent: 28, image: "bolt-2022", updated: 110 } };
+  const ends = { done: [{ state: "done", tracks: [616, 305], updated: 120 }, "펌웨어를 구웠어요"], error: [{ state: "error", code: "battery", updated: 120 }, "배터리 전압이 낮아요"] };
   const refused = Object.assign(new Error("refused"), { status: 409, payload: { code: "drive" } });
   for (const open of [true, false]) {
-    for (const [end, accepted] of [["ok", true], ["lost", true], ["lost", false], ["refused", false]]) {
+    for (const [end, accepted] of [["ok", true], ["lost", true], ["lost", "done"], ["lost", "error"], ["lost", false], ["refused", false]]) {
       const { context, element, log, settle, button } = page(done);
       await settle();
       if (open) { context.togglePedal(); await settle(); }
@@ -244,13 +245,28 @@ test("the end of the last flash is not shown while the answer to a new request i
       begun("answered");
       context.togglePedal(); await settle(); begun("toggled");
       context.togglePedal(); await settle(); begun("toggled again");
-      log.reply = accepted ? writing : done;
-      log.timers.at(-1)[0](); await settle();
-      assert.equal(element("pedalSub").textContent, accepted ? "펌웨어를 굽는 중 · 28%" : "문제가 생겼어요");
-      if (!accepted) continue;
-      log.reply = done;
-      log.timers.at(-1)[0](); await settle();
-      assert.equal(element("pedalSub").textContent, "펌웨어를 구웠어요");
+      const look = async (reply, ms) => { log.reply = reply; log.now += ms; assert.equal(log.timers.at(-1)[1], 700); log.timers.at(-1)[0](); await settle(); };
+      if (end === "lost") {  // the comma is still looking at the car, and has not said that it took the request
+        await look(done, 700); begun("not taken yet");
+        context.togglePedal(); await settle(); begun("not taken yet, toggled");
+        context.togglePedal(); await settle(); begun("not taken yet, toggled again");
+        await look(new Error("no answer"), 700); begun("not taken yet, and no answer");
+      }
+      if (!accepted) {
+        await look(done, 8000); begun("late");
+        await look(done, 1000);
+        assert.equal(element("pedalSub").textContent, "문제가 생겼어요");
+        assert.equal(button().disabled, false);
+        continue;
+      }
+      if (accepted === true) {
+        await look(writing, 700);
+        assert.equal(element("pedalSub").textContent, "펌웨어를 굽는 중 · 28%");
+      }
+      const [job, words] = ends[accepted === true ? "done" : accepted];
+      await look({ ...done, job }, 20000);
+      assert.match(element("pedalSub").textContent, new RegExp(words));
+      assert.equal(button().disabled, false);
     }
   }
 });

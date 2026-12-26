@@ -8,9 +8,10 @@ const PEDAL_LOOK_MS = 2000;
 const PEDAL_OFF_MS = 5000;  // until the car is on, and the button can be used
 const PEDAL_IDLE_MS = 20000;
 const PEDAL_SOON_MS = 15000;  // after it was turned on: P counts once the car has stood for 5 s
+const PEDAL_ASKED_MS = 10000;  // the comma looks at the car for a moment before it takes a request
 const PEDAL_OFF_LIMIT = 10;  // % between the two sensors; more and the car may report a fault
 
-const pedal = { value: null, open: false, timer: null, loading: false, again: false, acting: false, failure: "", turn: 0, soon: 0 };
+const pedal = { value: null, open: false, timer: null, loading: false, again: false, acting: false, asked: null, failure: "", turn: 0, soon: 0 };
 
 function pedalText(key, fallback = "", vars = null) {
   return getUIText(`pedal_${key}`, fallback, vars);
@@ -185,7 +186,15 @@ async function refreshPedal() {
   try {
     const value = await getJson(PEDAL_API);
     if (turn === pedal.turn && !pedal.acting) {  // or a flash was asked for while it was on its way: it may be from before
-      if (value.job?.state === "running") pedal.failure = "";  // only the answer to the request was lost
+      if (value.job?.state === "running") pedal.failure = "";
+      if (pedal.asked) {
+        if (value.job?.updated !== pedal.asked.updated) pedal.asked = null;  // the comma took it, and says how it goes or went
+        else if (Date.now() < pedal.asked.until) value.job = pedal.value.job;  // it may still take it: this is how the last one ended
+        else {
+          pedal.failure = pedal.asked.code;
+          pedal.asked = null;
+        }
+      }
       if (pedal.value?.ready === "off" && value.ready !== "off") pedal.soon = Date.now() + PEDAL_SOON_MS;
       pedal.value = value;
     }
@@ -228,6 +237,7 @@ async function flashPedal() {
   const before = pedal.value;
   const { csrf } = before;
   pedal.acting = true;
+  pedal.asked = null;
   pedal.failure = "";
   // From here on nothing shows how the last one ended, until the comma has said what it does now. Its answer may be late or lost
   pedal.turn += 1;
@@ -239,8 +249,13 @@ async function flashPedal() {
     pedal.open = true;  // what to do after it is in there
     return true;
   } catch (error) {
-    if (error.status >= 400 && error.status < 500) pedal.value = before;  // refused. After anything else the comma may be flashing
-    pedal.failure = error.payload?.code || "unexpected";
+    const code = error.payload?.code || "unexpected";
+    if (error.status >= 400 && error.status < 500) {
+      pedal.value = before;
+      pedal.failure = code;
+    } else {  // not refused: the comma may have it
+      pedal.asked = { updated: before.job?.updated, until: Date.now() + PEDAL_ASKED_MS, code };
+    }
     return false;
   } finally {
     pedal.acting = false;
@@ -252,7 +267,7 @@ async function flashPedal() {
 
 function togglePedal() {
   pedal.open = !pedal.open;
-  if (pedal.open && pedal.value?.job?.state !== "running") pedal.failure = "";
+  if (pedal.open) pedal.failure = "";
   renderPedal();
   refreshPedal();
 }
