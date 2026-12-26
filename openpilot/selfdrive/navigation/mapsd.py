@@ -7,13 +7,13 @@ import zlib
 import numpy as np
 
 from openpilot.selfdrive.navigation.helpers import ParkedPosition
-from openpilot.selfdrive.navigation.jetlink_demand import jetlink_keeps_turn, jetlink_map_demand
+from openpilot.selfdrive.navigation.jetlink_demand import jetlink_map_demand, jetlink_uses_passed
 from openpilot.selfdrive.navigation.local_roads import KOREA_ROADS, local_roads
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.preview import diagnostic_provenance, write_preview, preview_fresh, WEB_DEMAND_PATH
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer, Position
 from openpilot.selfdrive.navigation.route import RouteTracker, route_coordinates
-from openpilot.selfdrive.navigation.provenance import PassedTurn, context_ready, route_point_limit
+from openpilot.selfdrive.navigation.provenance import context_ready, passed_instruction, route_point_limit
 from openpilot.selfdrive.navigation.map_frame import write_frame
 
 
@@ -67,12 +67,12 @@ def main():
   roads = road_file()
   was_ready = False
   route_id = 0
-  passed, keeps_turn = PassedTurn(), False
 
-  def guided(now):
-    if keeps_turn and passed.update(sm, now, sm['carState'].vEgo if sm.valid['carState'] else None):
-      return True
-    return context_ready(sm, now)
+  def passed(now):
+    """The PassedInstruction, for the model that uses it. Asked each time: after a switch the next one must not get such a map."""
+    instruction = passed_instruction(sm, now)
+    return instruction if instruction is not None and jetlink_uses_passed(now=now) else None
+
   image = np.zeros((SIZE, SIZE), np.uint8)
   try:
     while True:
@@ -85,12 +85,11 @@ def main():
                                          and np.isfinite(route).all()) else None
         next_render = 0.
       gps = position.update(sm)
-      fresh_tbt = guided(now)
+      fresh_tbt = context_ready(sm, now) or passed(now) is not None
       # Navigation without usable position/instruction immediately publishes black.
       if now >= demand_checked:
         demand = (params.get_bool('UsbGpuActive') or jetlink_map_demand(now=now) or
                   preview_fresh(WEB_DEMAND_PATH))
-        keeps_turn = jetlink_keeps_turn(now=now)
         token = os.environ.get('MAPBOX_TOKEN') or params.get('MapboxPublicKey') or ''
         if isinstance(token, bytes):
           token = token.decode('utf-8')
@@ -110,7 +109,7 @@ def main():
       ready = demand and tracker is not None and gps is not None and fresh_tbt
       if now >= next_render or (was_ready and not ready):
         started, cpu_started = time.monotonic(), time.process_time()
-        rendered_context = diagnostic_provenance(sm, started)
+        rendered_context = diagnostic_provenance(sm, started, passed(started))
         image.fill(0)
         valid = False
         reason = 'idle' if not demand else 'route' if tracker is None else 'position' if gps is None else 'instruction' if not fresh_tbt else 'tiles'
@@ -146,7 +145,8 @@ def main():
         finished = time.monotonic()
         # A tile request may outlive route cancellation or source replacement.
         sm.update(0)
-        if not guided(time.monotonic()) or sm['navRoute'].carrotRouteId != route_id:
+        now = time.monotonic()
+        if not (context_ready(sm, now) or passed(now) is not None) or sm['navRoute'].carrotRouteId != route_id:
           image.fill(0)
           valid = False
           reason = 'context_changed'
@@ -164,7 +164,8 @@ def main():
         except OSError:
           cloudlog.warning('mapsd: model snapshot unavailable')
         if finished >= next_preview:
-          current_context = diagnostic_provenance(sm, time.monotonic())
+          now = time.monotonic()
+          current_context = diagnostic_provenance(sm, now, passed(now))
           same_context = all(rendered_context.get(key) == current_context.get(key) for key in ('source', 'route_id'))
           write_preview(image, reason=reason if same_context else 'context_changed',
                         provenance=current_context, rendered_at=started)

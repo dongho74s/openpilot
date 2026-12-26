@@ -4,7 +4,7 @@ import time
 import numpy as np
 
 from openpilot.selfdrive.navigation.helpers import guidance_speed, navigation_input
-from openpilot.selfdrive.navigation.provenance import PassedTurn, context_ready, fresh, route_point_limit
+from openpilot.selfdrive.navigation.provenance import TBT_MAX_AGE, context_ready, fresh, passed_instruction, route_point_limit
 from openpilot.selfdrive.navigation.preview import diagnostic_provenance
 
 MAP_SHAPE = (1, 1, 256, 256)
@@ -63,7 +63,7 @@ class MapInput:
     self.route_changed_at = 0.
     self.map = self.navigation = None
     self.guided = False  # noo_v8.Guidance had the guidance of this frame
-    self.passed = PassedTurn()
+    self.passed = None  # the PassedInstruction it is given
     self.status = {}
     self._status(False, 'unsupported_model')
 
@@ -75,7 +75,7 @@ class MapInput:
       'nav_tbt_available': tbt,
       'nav_map_available': image,
       'nav_input_reason': reason,
-      'nav_provenance': diagnostic_provenance(self.sm, time.monotonic()) if route and self.sm is not None else {},
+      'nav_provenance': diagnostic_provenance(self.sm, time.monotonic(), self.passed) if route and self.sm is not None else {},
     }
 
   def _read_map(self, now):
@@ -111,7 +111,7 @@ class MapInput:
       meta.navInputDistance = float(command[-1]) * 100.
 
   def update(self, model, speed=0.):
-    noo, self.guided = _noo(model), False
+    noo, self.guided, self.passed = _noo(model), False, None
     result = self._update(model, noo, speed)
     if noo is not None and not self.guided:
       noo.guidance.reset()  # what comes after this is new to it
@@ -157,21 +157,21 @@ class MapInput:
         self.route_changed_at = sm.recv_time['navRoute']
         self.image = None
       self._status(True, 'tbt_unavailable', route=True)
-      passed = noo is not None and self.passed.update(sm, now, speed)
-      if not passed and (not sm.valid['navInstructionCarrot']
+      if noo is not None:
+        self.passed = passed_instruction(sm, now)
+      if speed is None or self.passed is None and (not sm.valid['navInstructionCarrot']
           or not fresh(sm.recv_time['navInstructionCarrot'], now, TBT_MAX_AGE)
-          or not context_ready(sm, now)
-          or speed is None):
+          or not context_ready(sm, now)):
         self.image = None
         return result
       self._read_map(now)
       # Even nonblocking native calls have overhead; age at consumption, not entry.
       now = time.monotonic()
-      if not passed and not context_ready(sm, now):
+      if not context_ready(sm, now) and (noo is None or passed_instruction(sm, now) is None):
         self.image = None
         self._status(True, 'context_expired')
         return result
-      instruction = self.passed if passed else sm['navInstructionCarrot']
+      instruction = self.passed or sm['navInstructionCarrot']
       maneuvers, traveled = instruction.allManeuvers, speed * (now - instruction.distanceMonoTime / 1e9)
       image_valid = (self.image is not None and self.route_time == route_id
                      and fresh(self.image_time, now, MAP_MAX_AGE))
@@ -179,7 +179,7 @@ class MapInput:
         navigation = navigation_input(maneuvers, traveled)
       else:
         navigation = noo.guidance.update(maneuvers, traveled, now, speed, route_id, image_valid)
-        self.guided = True
+        noo.until, self.guided = instruction.distanceMonoTime / 1e9 + TBT_MAX_AGE, True
         if model.noo_motion is None or now >= model.noo_motion.until:  # it cannot follow the car with this frame, and gets no route
           self._status(True, 'navigation_unavailable', route=True)
           return result

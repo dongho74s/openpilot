@@ -234,9 +234,10 @@ def test_other_models_have_none_of_this(monkeypatch):
   joining.spec, joining.noo = SPEC, noo_v8.Navigation()
   frames = list(right_turn())
   joining.views = views(10)
+  both = {'img': object(), 'big_img': object()}
   for *frame, row, _ in frames[:3]:
     joining.noo_motion = noo_v8.Motion(*frame, np.inf)
-    joining._prepare_noo()
+    joining._prepare_noo(both)
     joining.noo_motion = None  # that of the next frame
     output = np.zeros(22240, np.float32)
     output[22205] = row[2062]
@@ -244,14 +245,18 @@ def test_other_models_have_none_of_this(monkeypatch):
     assert set(parsed) == {'plan', '_noo'}
   assert parsed['_noo'].take() is not None and joining.nav_input_status['nav_tbt_available']
   joining.noo_motion = noo_v8.Motion(*frames[3][:4], time.monotonic() - .001)  # it could still be followed when MapInput gave the route
-  joining._prepare_noo()  # the car cannot be followed: no turn, and no route for the model
+  joining._prepare_noo(both)  # the car cannot be followed: no turn, and no route for the model
   assert joining._parse(output)['_noo'].take() is None and not joining.views['navigation'].any() and not joining.views['nav_map'].any()
   assert joining.nav_input_status == {'nav_input_reason': 'navigation_unavailable', 'nav_tbt_available': False, 'nav_map_available': False,
                                       'nav_input_not_yet_available': True}
   for flag in ('nav_tbt_available', 'nav_map_available'):  # also one that got half of it
     joining.nav_input_status = {'nav_input_reason': 'tbt_unavailable', flag: True}
-    joining._prepare_noo()
+    joining._prepare_noo(both)
     assert joining.nav_input_status[flag] is False
+  for bufs in (both, dict.fromkeys(both, both['img'])):  # one camera for both, by which the original gives no route
+    joining.views, joining.noo_motion = views(10), noo_v8.Motion(*frames[4][:4], np.inf)
+    joining._prepare_noo(bufs)
+    assert joining.views['navigation'].any() == joining.views['nav_map'].any() == (joining.noo.motion is not None) == (bufs is both)
 
 
 def test_a_frame_that_came_too_late_steers_no_later_one():
@@ -264,6 +269,15 @@ def test_a_frame_that_came_too_late_steers_no_later_one():
   assert steering.take() is not None and nav.turn.last is not None and nav.turn.phase
   nav.motion = replace(nav.motion, until=0.)
   assert steering.take() is None and nav.turn.last is None and not nav.turn.phase
+
+
+def test_an_instruction_that_got_too_old_is_not_sent():
+  """Codex 2026-12-27: it was looked at 1 ms before its time was over, and sent after it."""
+  for until, sent in ((np.inf, True), (time.monotonic() + 60, True), (time.monotonic() - .001, False)):
+    nav, inputs = noo_v8.Navigation(), views(10)
+    nav.until = until
+    assert nav.prepare(inputs, noo_v8.Motion(1, 1, 5., 0., np.inf)) == inputs['navigation'].any() == inputs['nav_map'].any() == sent
+    assert (nav.command == 10) == sent and nav.motion is not None  # the car is followed all the same
 
 
 def test_a_missing_camera_frame_leaves_nothing_to_follow(monkeypatch):
