@@ -7,9 +7,10 @@ const PEDAL_BUSY_MS = 700;
 const PEDAL_LOOK_MS = 2000;
 const PEDAL_OFF_MS = 5000;  // until the car is on, and the button can be used
 const PEDAL_IDLE_MS = 20000;
+const PEDAL_SOON_MS = 15000;  // after it was turned on: P counts once the car has stood for 5 s
 const PEDAL_OFF_LIMIT = 10;  // % between the two sensors; more and the car may report a fault
 
-const pedal = { value: null, open: false, timer: null, loading: false, again: false, acting: false, failure: "" };
+const pedal = { value: null, open: false, timer: null, loading: false, again: false, acting: false, failure: "", turn: 0, soon: 0 };
 
 function pedalText(key, fallback = "", vars = null) {
   return getUIText(`pedal_${key}`, fallback, vars);
@@ -32,6 +33,16 @@ function pedalImageName(image) {
   return pedalText(`image_${image.replaceAll("-", "_")}`, image);
 }
 
+/* What can be flashed now. The button and what it does go by the same. */
+function pedalFlashable(value) {
+  return value?.connected && value.image && !value.ready && value.job?.state !== "running" && !pedal.acting ? value.image : null;
+}
+
+/* The two sensors are too far apart. What is normal is only known for the pedals with a verified firmware. */
+function pedalSensorsBad(value) {
+  return Boolean(value?.image) && Math.abs(value.live?.off ?? 0) > PEDAL_OFF_LIMIT;
+}
+
 /* One description for both the row and the opened panel. */
 function pedalView(value, failure) {
   const calibration = value?.calibration;
@@ -51,12 +62,13 @@ function pedalView(value, failure) {
   if (job?.state === "done") return { kind: "done", title: pedalText("done", "The firmware is on the pedal") };
   if (value?.record?.state === "unfinished") return { kind: "error", title: pedalText("unfinished", "The firmware is not complete. Flash it again"), code: job?.code };
   if (job?.state === "error") return { kind: "error", title: pedalReason(job.code) };
+  if (pedalSensorsBad(value)) return { kind: "error", title: pedalText("sensors_bad", "Difference between the two sensors: {off}%", { off: value.live.off }) };
   if (calibration?.step === "done" && value.record?.image === "fitted") return { kind: "idle", title: pedalText("cal_fitted", "The firmware made for this car was flashed") };
   if (value?.known && !value.image) return { kind: "idle", title: pedalText("no_image", "There is no verified firmware") };
   const image = pedalImage(value);
   const there = image ? pedalText("has_image", "There is {name} firmware", { name: pedalImageName(image) }) : "";
-  if (value?.live) return { kind: "idle", title: [pedalText("connected", "Connected"), there].filter(Boolean).join(" · ") };
-  return { kind: "idle", title: there || pedalText("known", "Fitted to this car") };
+  const title = [value?.live && pedalText("connected", "Connected"), there, there && !value.image && pedalText("unchecked", "VIN not checked yet")].filter(Boolean).join(" · ");
+  return { kind: "idle", title: title || pedalText("known", "Fitted to this car") };
 }
 
 function pedalElement(tag, className, words) {
@@ -87,14 +99,16 @@ function renderPedalPanel(panel) {
     for (const key of ["next_power", "next_press", "next_drive"]) steps.append(pedalElement("li", "", text(key)));
     nodes.push(steps);
   }
-  const off = value.image ? value.live?.off : null;  // What is normal is only known for these pedals
+  const off = value.image ? value.live?.off : null;
   if (off != null) {
-    const bad = Math.abs(off) > PEDAL_OFF_LIMIT;
-    nodes.push(pedalElement("p", bad ? "jetson-setup__title--error" : "", text(bad ? "sensors_bad" : "sensors_good", "Difference between the two sensors: {off}%", { off })));
+    const bad = pedalSensorsBad(value);
+    const words = text(bad ? "sensors_bad" : "sensors_good", "Difference between the two sensors: {off}%", { off });
+    if (words !== view.title) nodes.push(pedalElement("p", bad ? "jetson-setup__title--error" : "", words));
   }
   if (value.image) {
     nodes.push(pedalElement("p", "", text("image", "{name} firmware", { name: pedalImageName(value.image) })));
   } else if (value.likely) {
+    if (view.kind !== "idle" || value.calibration?.step === "done") nodes.push(pedalElement("p", "", text("image", "{name} firmware", { name: pedalImageName(value.likely) })));
     nodes.push(pedalElement("p", "", text("likely", "Once the car is on, its VIN is checked first. Nothing is flashed when it does not match.")));
   } else {
     if (view.kind !== "idle" || !value.calibration) nodes.push(pedalElement("p", "", value.known ? text("no_image", "There is no verified firmware") : pedalReason(value.ready || "unknown")));
@@ -135,7 +149,7 @@ function renderPedal() {
   const flash = document.getElementById("btnPedalFlash");
   document.getElementById("pedalFlashBox").hidden = !image;
   flash.textContent = pedalText(value.record?.image === image ? "flash_again" : "flash", "Flash the firmware");
-  flash.disabled = Boolean(!value.image || value.ready || acting || busy);
+  flash.disabled = !pedalFlashable(value);
   const why = document.getElementById("pedalFlashWhy");
   why.textContent = image && !busy && (value.ready || !value.image) ? pedalReason(value.ready || "unknown") : "";
   why.hidden = !why.textContent;
@@ -163,8 +177,13 @@ async function refreshPedal() {
   }
   pedal.loading = true;
   let blocked = false;
+  const { turn } = pedal;
   try {
-    pedal.value = await getJson(PEDAL_API);
+    const value = await getJson(PEDAL_API);
+    if (turn === pedal.turn) {  // or a flash was started while it was on its way: it is from before
+      if (pedal.value?.ready === "off" && value.ready !== "off") pedal.soon = Date.now() + PEDAL_SOON_MS;
+      pedal.value = value;
+    }
   } catch (error) {
     blocked = error.status === 403 || error.status === 404;  // Opened through a relay, or the server is from before the update
   } finally {
@@ -177,7 +196,7 @@ async function refreshPedal() {
     refreshPedal();
     return;
   }
-  pedal.timer = setTimeout(refreshPedal, pedal.value?.job?.state === "running" ? PEDAL_BUSY_MS : pedal.open ? PEDAL_LOOK_MS : pedal.value?.ready === "off" ? PEDAL_OFF_MS : PEDAL_IDLE_MS);
+  pedal.timer = setTimeout(refreshPedal, pedal.value?.job?.state === "running" ? PEDAL_BUSY_MS : pedal.open ? PEDAL_LOOK_MS : pedal.value?.ready === "off" || Date.now() < pedal.soon ? PEDAL_OFF_MS : PEDAL_IDLE_MS);
 }
 
 function pedalDate(at) {
@@ -194,12 +213,14 @@ function pedalErased() {
 
 async function flashPedal() {
   const text = pedalText;
-  const { image, csrf } = pedal.value;
+  const image = pedalFlashable(pedal.value);
+  if (!image) return false;
   const lines = [text("confirm", "Writes the {name} firmware to the pedal.", { name: pedalImageName(image) }), pedalErased(),
     text("confirm_car", "Stay in P with only the power on, engine off. The accelerator does nothing for about 20 seconds, and openpilot stops and starts again."),
     text("confirm_light", "A warning light may come on. It should go off after the power was off.")];
   if (!await appConfirm(lines.join("\n\n"), { title: text("firmware", "Pedal firmware"), confirmLabel: text("flash_yes", "Flash") })) return false;
-  if (pedal.acting) return false;
+  if (pedalFlashable(pedal.value) !== image) return false;  // the car has changed while the popup was open; the button says why
+  const { csrf } = pedal.value;
   pedal.acting = true;
   pedal.failure = "";
   renderPedal();
@@ -207,6 +228,8 @@ async function flashPedal() {
     await requestJson(PEDAL_API, { method: "POST", headers: { "Content-Type": "application/json", "X-HL-CSRF": csrf },
       body: JSON.stringify({ action: "flash", image, confirmed: true }) });
     pedal.open = true;  // what to do after it is in there
+    pedal.turn += 1;
+    pedal.value = { ...pedal.value, job: { state: "running", stage: "waiting", image } };  // not how the last one ended, until the comma tells
     return true;
   } catch (error) {
     pedal.failure = error.payload?.code || "unexpected";

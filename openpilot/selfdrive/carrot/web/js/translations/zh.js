@@ -1059,6 +1059,7 @@ window.CarrotTranslations.register("zh", {
     pedal_no_image: "没有适用于此车的已验证固件",
     pedal_image: "固件：{name}",
     pedal_has_image: "有{name}固件",
+    pedal_unchecked: "尚未核对车架号",
     pedal_likely: "车辆通电后会先用车架号确认是否匹配，不匹配就不会刷写。",
     pedal_image_bolt_2022: "Bolt EUV 2022-23",
     pedal_image_traverse_2022: "Traverse 2022-23",

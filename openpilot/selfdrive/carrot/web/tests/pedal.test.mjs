@@ -34,7 +34,7 @@ function page(reply, { accept = true, language = "ko" } = {}) {
     setTimeout: (fn, ms) => { log.timers.push([fn, ms]); return log.timers.length; }, clearTimeout() {},
     getJson: async (url) => { log.gets.push(url); if (log.reply instanceof Error) throw log.reply; return log.reply; },
     requestJson: async (url, options) => { log.posts.push([url, options.headers["X-HL-CSRF"], JSON.parse(options.body)]); if (log.refuse) throw log.refuse; return { ok: true }; },
-    appConfirm: async (message, options) => { log.confirms.push([message, options]); return accept; },
+    appConfirm: async (message, options) => { log.confirms.push([message, options]); await log.meanwhile?.(); return accept; },
   });
   vm.runInContext(read("js/pages/pedal.js"), context);
   const settle = async () => { for (let i = 0; i < 20; i++) await null; };
@@ -111,7 +111,7 @@ test("no flashing with the car off, while driving, or without firmware for the c
   for (const calibration of [{ step: null, touched: false, kept: [] }, null]) {   // off since the comma started: the car has not said its year
     const off = page({ ...fitted, live: null, known: false, image: null, likely: "traverse-2022", ready: "off", calibration });
     await off.settle();
-    assert.equal(off.element("pedalSub").textContent, "트래버스 2022-23 맞춤 펌웨어가 있어요");
+    assert.equal(off.element("pedalSub").textContent, "트래버스 2022-23 맞춤 펌웨어가 있어요 · 차대번호 확인 전");
     assert.deepEqual([off.button().textContent, off.button().disabled], ["펌웨어 굽기", true]);
     assert.ok(off.element("pedalFlashWhy").textContent.includes("전원을 켜면"));
     assert.equal(off.element("btnPedalCal").hidden, !calibration);
@@ -167,10 +167,70 @@ test("progress, the end and a flash that was cut off", async () => {
   assert.equal(cut.button().disabled, false);
 });
 
-test("sensors that disagree are called out", async () => {
-  const { context, element, settle } = page({ ...fitted, live: { low: 366, high: 617, off: 18.6 } });
+test("sensors that disagree are called out, with the card closed too", async () => {
+  const { context, element, settle, button } = page({ ...fitted, live: { low: 366, high: 617, off: 18.6 } });
+  await settle();
+  assert.match(element("pedalSub").textContent, /18\.6%.*주행하지 마세요/);
+  assert.equal(button().disabled, false);  // flashing may be what mends it
+  context.togglePedal(); await settle();
+  assert.equal(element("pedalPanel").words().match(/주행하지 마세요/g).length, 1);
+});
+
+test("a flash that has just begun never shows how the last one ended", async () => {
+  const done = { ...fitted, job: { state: "done", tracks: [616, 305] }, record: { image: "bolt-2022", state: "done" } };
+  const { context, element, log, settle, button } = page(done);
+  await settle();
+  const answers = [];
+  context.getJson = () => new Promise((resolve, reject) => answers.push([resolve, reject]));
+  context.refreshPedal();  // on its way when the button is pressed
+  await button().onclick();
+  const begun = () => {
+    assert.equal(element("pedalSub").textContent, "준비하는 중");
+    assert.equal(button().disabled, true);
+    assert.doesNotMatch(element("pedalPanel").words(), /구웠어요|끝까지 천천히/);
+  };
+  begun();
+  answers[0][0](done); await settle(); begun();
+  answers[1][1](new Error("no answer")); await settle(); begun();
+  assert.equal(log.timers.at(-1)[1], 700);
+  log.timers.at(-1)[0](); answers[2][0]({ ...done, job: { state: "running", stage: "write", percent: 7 } }); await settle();
+  assert.equal(element("pedalSub").textContent, "펌웨어를 굽는 중 · 7%");
+  log.timers.at(-1)[0](); answers[3][0](done); await settle();
+  assert.match(element("pedalPanel").words(), /끝까지 천천히/);
+  assert.equal(log.posts.length, 1);
+});
+
+test("nothing is asked for when the car changed while the popup was open", async () => {
+  for (const change of [{ image: null, known: false, likely: "bolt-2022" }, { ready: "drive" }, { ready: "off", live: null }, { job: { state: "running", stage: "find" } }, { image: "traverse-2022" }, { connected: false }]) {
+    const { context, log, settle, button } = page(fitted);
+    await settle();
+    log.meanwhile = async () => { log.reply = { ...fitted, ...change }; context.refreshPedal(); await settle(); };
+    await button().onclick();
+    assert.deepEqual([log.confirms.length, log.posts.length], [1, 0], JSON.stringify(change));
+  }
+  const early = page({ ...fitted, image: null, known: false, likely: "bolt-2022" });
+  await early.settle();
+  await early.context.flashPedal();
+  assert.deepEqual([early.log.confirms.length, early.log.posts.length], [0, 0]);
+});
+
+test("after the car was turned on it is looked at again soon", async () => {
+  const { context, log, settle } = page({ ...fitted, ready: "off", live: null });
+  await settle();
+  log.reply = { ...fitted, ready: "drive" };
+  context.refreshPedal(); await settle();
+  assert.equal(log.timers.at(-1)[1], 5000);
+  const driving = page({ ...fitted, ready: "drive" });
+  await driving.settle();
+  assert.equal(driving.log.timers.at(-1)[1], 20000);
+});
+
+test("the name of the firmware is there after a calibration too, with the car off", async () => {
+  const { context, element, settle } = page({ ...fitted, live: null, known: false, image: null, likely: "traverse-2022", ready: "off",
+    calibration: { step: "done", touched: false, kept: [] }, record: { image: "fitted", state: "done" } });
   await settle(); context.togglePedal(); await settle();
-  assert.ok(element("pedalPanel").words().includes("주행하지 마세요"));
+  assert.equal(element("pedalSub").textContent, "이 차에 맞춘 펌웨어를 구웠어요");
+  assert.match(element("pedalPanel").words(), /구울 펌웨어: 트래버스 2022-23 맞춤/);
 });
 
 test("a car with a verified firmware offers both, and what was made before", async () => {
