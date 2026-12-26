@@ -636,6 +636,12 @@ def main(demo=False):
       adapter_ready = True
     except Exception:
       cloudlog.exception('Jetlink camera adapter unavailable; retaining internal model')
+    if adapter_ready and use_extra_client and not main_wide_camera:
+      try:
+        from openpilot.selfdrive.modeld.parallax.drive import ParallaxDrive
+        model.parallax = ParallaxDrive()
+      except Exception:
+        cloudlog.exception('Parallax unavailable')
     cloudlog.warning("model startup Jetlink wrapper: %.3fs, created=%s", time.monotonic() - phase_start, adapter_ready)
   # Loading is not complete until the first model result is published. The
   # first eGPU execution can spend several seconds initializing queues/kernels
@@ -673,6 +679,7 @@ def main(demo=False):
   model_transform_main = np.zeros((3, 3), dtype=np.float32)
   model_transform_extra = np.zeros((3, 3), dtype=np.float32)
   live_calib_seen = False
+  device_from_calib_euler = dc = None
   calib_pending = False  # a liveCalibration update received while no camera pair arrived (live switch withdraw path)
   buf_main, buf_extra = None, None
   meta_main = FrameMeta()
@@ -827,6 +834,10 @@ def main(demo=False):
     inputs.update(map_input.update(model, sm['carState'].vEgo if sm.valid['carState'] else 0.))
     if hasattr(model, 'nav_input_status'):
       model.nav_input_status = map_input.status
+    parallax = getattr(model, 'parallax', None)
+    if parallax is not None:
+      connected = model.client is not None and model.noo is not None
+      parallax.observe(connected, connected and model.active, sm, meta_main, meta_extra, device_from_calib_euler, dc)
 
     mt1 = time.perf_counter()
     camera_age_at_run_ms = (time.monotonic() - meta_main.timestamp_eof * 1e-9) * 1000
@@ -896,6 +907,8 @@ def main(demo=False):
                                      1.0 if noo is None else noo.MIN_SPEED)
       if noo is not None and (noo_curvature := noo.take()) is not None:
         action.desiredCurvature = noo_curvature
+      if parallax is not None:
+        parallax.write(action, None if noo is None else noo.noo)
       prev_action = action
       model_output_valid = live_calib_seen and getattr(model, 'output_valid', True)
       fill_model_msg(modelv2_send, model_output, action,

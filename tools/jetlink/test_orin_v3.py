@@ -272,6 +272,10 @@ def test_hidden_state_stays_on_the_jetson(spec, monkeypatch):
     patch.setenv('SEND_RAW_PRED', '1')
     np.testing.assert_array_equal(client.infer(images, packed, 1), server.output)
   assert not client.infer(images, packed, 2)[hidden].any()
+  client.want_hidden = True  # Parallax reads them in this frame
+  np.testing.assert_array_equal(client.infer(images, packed, 2), server.output)
+  client.want_hidden = False
+  assert not client.infer(images, packed, 2)[hidden].any()
 
   server.output = np.append(server.output, np.float32(0))  # not the size of this model's outputs
   with pytest.raises(LinkError):
@@ -575,9 +579,22 @@ def test_daemon_to_modeld_over_local_socket(tmp_path, monkeypatch, fault):
         assert joining.run({}, {}, inputs, False)['plan'].shape == (1, 33, 15)
         assert joining.active and joining.spec == spec
         assert local.timings == [20000, 3, 20003]
+        # Parallax beside it: begin() while the Jetson has the frame, and this frame alone brings the hidden state
+        hidden = spec.output_slices['hidden_state']
+        server.output = np.ones(spec.output_nelem, np.float32)
+        steps = []
+        joining.parallax = NS(wanted=True, begin=lambda: steps.append(len(server.frames)), reset=lambda: steps.append('reset'),
+                              received=lambda result: steps.append(bool(result[hidden].all())))
+        joining.run({}, {}, inputs, False)
+        assert steps[-1] is True and len(steps) == 2 and struct.unpack_from('<II', server.frames[-1])[1] & P.Flag.WANT_HIDDEN
+        joining.parallax.wanted = False
+        joining.run({}, {}, inputs, False)
+        assert len(steps) == 2 and not struct.unpack_from('<II', server.frames[-1])[1] & P.Flag.WANT_HIDDEN
+        joining.parallax.wanted, server.output = True, None
         server.fault = fault
         assert joining.run({}, {}, inputs, False) == {'fallback': True}
         assert not joining.active and joining.client is None and resets == [True] and not joining.output_valid
+        assert steps[-1] == 'reset'
     finally:
       stop.set()
       if local is not None:
@@ -707,6 +724,26 @@ def test_no_newer_message_is_no_permission(monkeypatch, tmp_path, message):
   sm.invalid.clear()
   sm.newest['carControl'] = sm['carControl']
   assert frame() == 'external'  # the next frame asks again
+
+
+def test_parallax_works_between_the_question_and_the_reply(monkeypatch, tmp_path):
+  j, sm, frame, calls = moving_join(monkeypatch, tmp_path)
+  j.parallax = NS(wanted=False, state='off', begin=lambda: calls.append('begin'), received=lambda result: calls.append(('received', result.size)),
+                  reset=lambda: calls.append('forget'))
+  for _ in range(model.WARM_FRAMES + 1):
+    frame()
+  assert j.active and frame() == 'external' and calls[-1][0] == 'infer'  # off: as without it
+  waits = []
+  j.client.submit = lambda images, packed, frame, reset, source_sof, hidden: calls.append(('submit', frame, hidden))
+  j.client.ready = lambda wait=0.: waits.append(wait) or True
+  j.parallax.wanted, j.parallax.state, j.client.deadline = True, 'ready', time.monotonic() + .1
+  assert frame() == 'external' and json.loads((tmp_path / 'status').read_text())['parallax'] == 'ready'
+  n = model.WARM_FRAMES + 3
+  assert calls[-4:] == [('submit', n, True), 'begin', ('result', n), ('received', j.spec.output_nelem)] and 0 < waits[0] <= .1
+  j.client.deadline = time.monotonic() - 1  # begin() took too long, and the reply is there
+  assert frame() == 'external' and waits[-1] < 0 and calls[-1][0] == 'received'
+  j.client.ready = lambda wait=0.: False
+  assert frame() == 'local' and calls[-1] == 'small' and 'forget' in calls and calls[-3:].count('begin') == 0 and not j.active
 
 
 def test_a_late_reply_costs_the_external_model_a_frame_and_not_the_internal_one(monkeypatch, tmp_path):

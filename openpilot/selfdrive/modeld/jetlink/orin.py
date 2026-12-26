@@ -30,12 +30,13 @@ def usb_hello(version, msg_type, obj):
 class OrinClient(JetlinkClient):
   orin_v3 = False
   wanted = None  # sha256 of the model being set up
+  want_hidden = False  # modeld reads it in the reply to this frame (link.WANT_HIDDEN)
   _last_map = None
 
   @property
   def skip_hidden(self):
-    # The server keeps the history of these models. Only the raw outputs in a log would show the zeros.
-    return self.orin_v3 and not os.getenv('SEND_RAW_PRED')
+    # The server keeps the history of these models. Only Parallax and the raw outputs in a log need it.
+    return self.orin_v3 and not self.want_hidden and not os.getenv('SEND_RAW_PRED')
 
   def _dispatch(self, msg):
     if self.wanted is not None and msg.msg_type == P.Msg.ENGINE_RESP:

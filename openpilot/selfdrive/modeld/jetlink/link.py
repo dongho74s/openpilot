@@ -22,7 +22,8 @@ SOCKET = '/dev/shm/carrot-jetlink.sock'
 STATUS = Path('/dev/shm/carrot-jetlink.json')
 FAULT = Path('/dev/shm/carrot-jetlink-fault')
 FAULT_HOLD_SECONDS = 5.
-REQUEST = struct.Struct('<IIQ')
+REQUEST = struct.Struct('<IIQ')  # frame, flags, source sof
+RESET, WANT_HIDDEN = 1, 2  # flags
 REPLY = struct.Struct('<I3I')
 MAX_PACKET = 1 << 20
 
@@ -189,8 +190,9 @@ class Client:
     self.submit(image, packed, frame, reset, source_sof)
     return self.result(frame)
 
-  def submit(self, image, packed, frame, reset=False, source_sof=0, within=None):
-    """Send one frame, in at most `within` seconds. The caller may do other work before result()."""
+  def submit(self, image, packed, frame, reset=False, source_sof=0, within=None, hidden=False):
+    """Send one frame, in at most `within` seconds. The caller may do other work before result().
+    hidden: a V3 Jetson sends hidden_state with this frame too, which is zeros otherwise."""
     if image.dtype != np.uint8 or image.shape != self.spec.warped_shape or not image.flags.c_contiguous:
       raise ValueError('invalid warped image')
     if packed.dtype != np.float32 or packed.size != self.spec.packed_nelem or not packed.flags.c_contiguous or not np.all(np.isfinite(packed)):
@@ -198,7 +200,7 @@ class Client:
     now = time.monotonic()
     self.deadline = now + self.timeout
     self.sock.settimeout(self.timeout)
-    send_parts(self.sock, REQUEST.pack(frame, int(reset), source_sof), image, packed,
+    send_parts(self.sock, REQUEST.pack(frame, (RESET if reset else 0) | (WANT_HIDDEN if hidden else 0), source_sof), image, packed,
                deadline=self.deadline if within is None else now + within)
 
   def ready(self, wait=0.):

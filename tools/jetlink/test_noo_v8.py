@@ -64,6 +64,7 @@ def test_a_route_counts_near_its_turn_and_none_is_given_to_a_car_that_cannot_be_
   before = {k: x.copy() for k, x in v.items()}
   nav.prepare(v, motion)
   assert nav.command == (active if motion else None) and nav.motion is motion
+  assert nav.maneuver == ((command, pytest.approx(distance * 100, rel=1e-6)) if motion and command else None)  # as far away as the model is told
   for k, x in v.items():
     np.testing.assert_array_equal(x, before[k] if motion else 0)
 
@@ -324,12 +325,15 @@ def test_modeld_steers_by_it_while_it_is_fresh(noo, asked):
   main = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == 'main')
   first = next(n for n in ast.walk(main) if isinstance(n, ast.Assign) and ast.unparse(n).startswith("noo = model_output.pop('_noo', None)"))
   block = next(body for n in ast.walk(main) for body in [getattr(n, 'body', [])] if isinstance(body, list) and first in body)
-  lines = block[block.index(first):][:4]
+  lines = block[block.index(first):][:5]
   assert ast.unparse(lines[-1]) == 'prev_action = action'
   if noo is not None:
     noo = noo_v8.Steering(NS(motion=NS(until=noo[1]), turn=noo_v8.RightTurn()), noo[0])
+  written = []
   names = dict.fromkeys(('prev_action', 'lat_action_t', 'long_action_t', 'lat_smooth_seconds_dynamic', 'vEgoStopping'))
+  names['parallax'] = NS(write=lambda *args: written.append(args))
   names |= {'time': time, 'v_ego': 1., 'model_output': {'action': .1} if noo is None else {'action': .1, '_noo': noo},
             'get_action_from_model': lambda output, *args: NS(desiredCurvature=output['action'] / max(args[-1], args[3]) ** 2)}
   exec(compile(ast.Module(lines, []), 'modeld', 'exec'), names)
   assert names['prev_action'].desiredCurvature == pytest.approx(asked) and '_noo' not in names['model_output']
+  assert written == [(names['action'], None if noo is None else noo.noo)]

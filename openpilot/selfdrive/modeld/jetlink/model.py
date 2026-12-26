@@ -107,6 +107,7 @@ class Warp:
 
 
 class JoiningModel:
+  parallax = None  # parallax.drive.ParallaxDrive, from modeld
   noo = None  # Springbok NOO v8 has route corrections of its own
   noo_motion = None  # None as well after a camera frame that is missing
   noo_frame = -1
@@ -191,6 +192,8 @@ class JoiningModel:
       record = {'active': self.active, 'warming': self.beside, 'ready': self.ready, 'model': model_name(self.spec), 'sha256': self.spec.sha256,
                 'nav_model': 'nav_map' in self.spec.input_shapes, 'nav_uses_passed': self.noo is not None,
                 'error': self.error, 'updated': now, **self.nav_input_status}
+      if self.parallax is not None:
+        record['parallax'] = self.parallax.state
       tmp = MODEL_STATUS.with_suffix('.tmp')
       try:
         tmp.write_text(json.dumps(record))
@@ -291,7 +294,15 @@ class JoiningModel:
         images = self._images(bufs, transforms)
         self._prepare_noo(bufs)
         warped = time.monotonic()
-        result = self.client.infer(images, self.packed, self.frame, self.reset, source_sof=self.source_sof)
+        if self.parallax is not None and self.parallax.wanted:
+          self.client.submit(images, self.packed, self.frame, self.reset, source_sof=self.source_sof, hidden=True)
+          self.parallax.begin()
+          if not self.client.ready(self.client.deadline - time.monotonic()):  # a reply that is here counts, however late it is read
+            raise TimeoutError('no reply from the Jetson')
+          result = self.client.result(self.frame, ready=True)
+          self.parallax.received(result)
+        else:
+          result = self.client.infer(images, self.packed, self.frame, self.reset, source_sof=self.source_sof)
         replied = time.monotonic()
         self.reset = False
         if 'prev_feat' in self.views:
@@ -314,6 +325,8 @@ class JoiningModel:
         return parsed
       except Exception as exc:
         cloudlog.exception('Jetlink failed; restoring local model')
+        if self.parallax is not None:
+          self.parallax.reset()
         self.error = str(exc)
         was_active = self.active
         failed_at = time.monotonic()

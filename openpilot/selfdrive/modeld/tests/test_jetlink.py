@@ -274,6 +274,17 @@ def test_sending_a_frame_takes_no_longer_than_the_caller_allows(monkeypatch, wit
   assert longest - .01 < sent[0] <= longest and client.deadline - time.monotonic() > .08  # the reply has its own time
 
 
+def test_the_flags_of_a_frame(monkeypatch):
+  client = object.__new__(link.Client)
+  client.spec, client.timeout, client.sock = link.SPEC, .1, NS(settimeout=lambda t: None)
+  sent = []
+  monkeypatch.setattr(link, 'send_parts', lambda sock, head, *parts, deadline: sent.append(link.REQUEST.unpack(head)))
+  for reset in (False, True):
+    for hidden in (False, True):
+      client.submit(np.zeros(link.SPEC.warped_shape, np.uint8), np.zeros(link.SPEC.packed_nelem, np.float32), 5, reset, 6, hidden=hidden)
+  assert sent == [(5, 0, 6), (5, link.WANT_HIDDEN, 6), (5, link.RESET, 6), (5, link.RESET | link.WANT_HIDDEN, 6)]
+
+
 @pytest.mark.parametrize('ready', [False, True])
 def test_reply_that_waited_while_the_caller_was_busy_is_not_too_late(tmp_path, ready):
   if not hasattr(socket, 'AF_UNIX'):

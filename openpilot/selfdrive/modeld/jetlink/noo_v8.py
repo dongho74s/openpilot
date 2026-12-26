@@ -250,6 +250,7 @@ class Navigation:
     self.motion = None
     self.until = self.map_until = math.inf  # monotonic s: how long the guidance and the map of this frame may be sent
     self.command = None
+    self.maneuver = None  # (Valhalla command, m): what the model is told to follow with this frame, however far
     self.turning = False
 
   def prepare(self, views, motion):
@@ -264,6 +265,7 @@ class Navigation:
     if not mapped:
       image.fill(0)
     command = navigation[0]
+    self.maneuver = (int(np.argmax(command[:-1])), float(command[-1]) * 100) if np.count_nonzero(command[:-1]) == 1 else None
     near = 0 <= command[-1] <= 1 and max(command[RIGHT], command[LEFT]) == 1 and np.count_nonzero(command[:-1]) == 1
     self.motion, self.command = motion, int(np.argmax(command[:-1])) if near and image.any() else None
     return routed, mapped

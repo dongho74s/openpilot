@@ -14,7 +14,7 @@ import numpy as np
 
 from openpilot.common.jetlink_peer import classify_auto_peer, may_provision
 from openpilot.selfdrive.modeld.jetlink import VENDOR
-from openpilot.selfdrive.modeld.jetlink.link import (SOCKET, STATUS, REQUEST, REPLY, PacketReader, send, send_parts)
+from openpilot.selfdrive.modeld.jetlink.link import (SOCKET, STATUS, REQUEST, RESET, WANT_HIDDEN, REPLY, PacketReader, send, send_parts)
 from openpilot.selfdrive.modeld.jetlink.phase import Publisher as PhasePublisher
 from openpilot.selfdrive.modeld.jetlink.mac import prepare, PreparationDeferred
 from openpilot.selfdrive.modeld.jetlink.compat import ProtocolChoice
@@ -358,15 +358,16 @@ def _serve_local(listener, client, peer, publisher, phase, wifi=None):
           received = time.monotonic()
           if len(request) != REQUEST.size + spec.warped_nbytes + spec.packed_nbytes:
             raise ValueError('invalid local inference request')
-          frame, reset, source_sof = REQUEST.unpack_from(request)
-          if reset not in (0, 1):
-            raise ValueError('invalid reset flag')
+          frame, flags, source_sof = REQUEST.unpack_from(request)
+          if flags & ~(RESET | WANT_HIDDEN):
+            raise ValueError('invalid request flags')
           images = np.frombuffer(request, np.uint8, spec.warped_nbytes, REQUEST.size).reshape(spec.warped_shape)
           packed = np.frombuffer(request, np.float32, spec.packed_nelem, REQUEST.size + spec.warped_nbytes)
           if not np.all(np.isfinite(packed)):
             raise ValueError('invalid local model context')
           started = time.monotonic()
-          seq = client.infer_begin(images, packed, frame, reset=bool(reset), want_state=(frame % 20 == 0))
+          client.want_hidden = bool(flags & WANT_HIDDEN)
+          seq = client.infer_begin(images, packed, frame, reset=bool(flags & RESET), want_state=(frame % 20 == 0))
           sent = time.monotonic()
           if orin_v3 or peer.get('carrot_host') == 'jetson':
             phase.sent(source_sof)

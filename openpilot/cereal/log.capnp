@@ -890,6 +890,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   forceDecel @51 :Bool;
 
   activeLaneLine @67 : Bool;
+  parallaxSteering @69 :Bool;  # carrot: Parallax steers (controls/lib/parallax.py)
   clampSteerActive @68 :Bool;  # carrot: the laneless min-distance clamp correction is meaningfully on (selfdrived dings)
 
   lateralControlState :union {
@@ -1182,6 +1183,11 @@ struct ModelDataV2 {
     desiredAcceleration @1 :Float32;
     shouldStop @2 :Bool;
     desiredVelocity @3 :Float32;
+    # carrot: Parallax beside the model above (modeld/parallax/drive.py). Mode 0: none for this frame, 1: for the pedals only, 2: also to steer
+    parallaxMode @4 :UInt8;
+    parallaxAcceleration @5 :Float32;  # m/s^2
+    parallaxCurvature @6 :Float32;  # 1/m, right positive
+    parallaxShouldStop @7 :Bool;
   }
 
   deprecated :group {
@@ -1310,6 +1316,7 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   cutInEarlyTarget @71 :Float32;          # m/s^2 the deceleration it asks for (0: off)
   cutInEarlyTrackId @72 :Int32 = -1;      # radar track id of the car it asks for (-1: off)
   e2eLong @73 :Bool;                   # E2E longitudinal control drives: the model, set speed, speed cameras, radar leads
+  parallaxCut @74 :Float32;            # m/s^2 Parallax lowered aTarget by this plan (0: none)
 
   solverExecutionTime @35 :Float32;
 
