@@ -110,6 +110,12 @@ class Layout3DrawMixin:
       except Exception:
         pass
     fonts.clear()
+    cover = self.__dict__.pop("_l3_cover", None)
+    if cover is not None and cover[1] is not None:
+      try:
+        rl.unload_texture(cover[1])
+      except Exception:
+        pass
     for texture in (self.__dict__.pop("_l3_icons", None) or {}).values():
       if texture is not None:
         try:
@@ -967,12 +973,33 @@ class Layout3DrawMixin:
   def _l3_map(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     """The right column: the phone's map picture (CarrotNavi app, or TMAP / Naver through the bridge) whenever one
     comes in, guiding or not, as CarrotPilot's own HUD shows it. While the navigation is on without a picture, a card
-    says so; the coming turn is in the pill at the top centre."""
+    says so; the coming turn is in the pill at the top centre. With the navigation off, the phone's music."""
     frame = self._l2_map_frame(state)
     if frame is not None and self._l3_map_picture(frame):
       return
     if state.external_nav_active or L2.guidance_visible(state.route_guidance):
       self._l3_map_waiting()
+      return
+    song = L3.music(state)
+    if song is not None:
+      self._l3_music(state, view, song)
+
+  def _l3_music(self, state: ClusterUiState, view: L3.Layout3View, song: tuple[str, str]) -> None:
+    title, artist = song
+    cx = L3.RIGHT_CX
+    x, y, size = cx - L3.COVER * 0.5, _oy(L3.COVER_Y), L3.COVER
+    for i, spread in enumerate((18.0, 12.0, 7.0, 3.0)):  # box-shadow: 0 14px 36px rgba(0,0,0,0.55)
+      self._l2_rounded(x - spread, y + 14.0 - spread, size + 2 * spread, size + 2 * spread, 16.0 + spread,
+                       fill=(0, 0, 0, 22 + 10 * i))
+    texture = self._l3_cover_texture(state.phone_media)
+    if texture is not None:
+      rl.draw_texture_pro(texture, rl.Rectangle(0, 0, texture.width, texture.height), rl.Rectangle(x, y, size, size),
+                          rl.Vector2(0, 0), 0.0, rl.WHITE)
+    else:
+      self._l3_placeholder_cover(x, y, size)
+    self._l2_rounded(x, y, size, size, 16.0, line=L3.COVER_LINE, line_width=1.0)
+    self._l3_marquee(title, cx, _oy(L3.TITLE_CY), L3.TITLE_SIZE, L3.WHITE, "semibold", view.t)
+    self._l3_marquee(artist, cx, _oy(L3.ARTIST_CY), L3.ARTIST_SIZE, L3.TEXT_MUTED, "regular", view.t)
 
   def _l3_map_picture(self, frame) -> bool:
     """The phone's map picture (render:map_main, as mode 8's card draws it), cropped low because the navigation app
@@ -995,6 +1022,18 @@ class Layout3DrawMixin:
     self._l3_card(x, y, w, h, 0.0, L3.MAP_R, 1.0)
     self._l3_text("지도 영상을 기다리는 중", cx, cy - 20.0, 30.0, L3.WHITE, "regular")
     self._l3_text("폰에서 지도 화면이 오지 않고 있어요", cx, cy + 24.0, 22.0, L3.TEXT_MUTED, "regular")
+
+  def _l3_placeholder_cover(self, x, y, size) -> None:
+    top, bottom = (51, 65, 85, 255), (15, 23, 42, 255)   # #334155 -> #0F172A
+    self._l2_rounded(x, y, size, size, 16.0, fill=bottom)
+    self._l3_linear(x + 6.0, y + 6.0, size - 12.0, size - 12.0, ((0.0, top), (1.0, bottom)), horizontal=False)
+    self._l2_rounded(x + 16.0, y + 16.0, size - 32.0, size - 32.0, 18.0, line=(226, 232, 240, 56), line_width=2.2)
+    # a note: head and stem
+    rl.draw_circle_v(rl.Vector2(x + size * 0.44, y + size * 0.66), size * 0.07, rl.Color(226, 232, 240, 230))
+    rl.draw_rectangle_rec(rl.Rectangle(x + size * 0.44 + size * 0.055, y + size * 0.30, size * 0.03, size * 0.37),
+                          rl.Color(226, 232, 240, 230))
+    rl.draw_rectangle_rec(rl.Rectangle(x + size * 0.44 + size * 0.055, y + size * 0.30, size * 0.12, size * 0.04),
+                          rl.Color(226, 232, 240, 230))
 
   def _l3_marquee(self, text: str, x: float, cy: float, size: float, color, weight: str, t: float, *,
                   box_w: float = L3.RIGHT_W, fade_color=L3.BG, align: str = "center") -> None:
@@ -1023,6 +1062,48 @@ class Layout3DrawMixin:
                       ((0.0, L3.with_alpha(bg, 0.0)), (1.0, bg)), True)
     finally:
       rl.end_scissor_mode()
+
+  def _l3_cover_texture(self, media):
+    """The phone's album art at the cover's size with its 16 px corners, kept until the art changes."""
+    art = media.art_base64 if media is not None else ""
+    if not art:
+      return None
+    art_hash = media.art_hash or str(hash(art))
+    cached = self.__dict__.get("_l3_cover")
+    if cached is not None and cached[0] == art_hash:
+      return cached[1]
+    if cached is not None and cached[1] is not None:
+      flush = getattr(rl, "rl_draw_render_batch_active", None)
+      if flush is not None:
+        flush()
+      rl.unload_texture(cached[1])
+    texture = None
+    try:
+      from cluster_renderer import decode_phone_media_art_base64
+    except ModuleNotFoundError:
+      from openpilot.selfdrive.carrot.cluster.cluster_renderer import decode_phone_media_art_base64
+    image = None
+    try:
+      image, _error = self._load_phone_media_art_image(decode_phone_media_art_base64(art), media.art_mime)
+      if self._is_image_valid(image):
+        side = int(L3.COVER)
+        if image.width != side or image.height != side:
+          rl.image_resize(image, side, side)
+        self._apply_rounded_image_alpha(image, 16)
+        texture = rl.load_texture_from_image(image)
+        if not self._is_texture_valid(texture):
+          rl.unload_texture(texture)
+          texture = None
+        else:
+          rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+    except Exception as exc:
+      print(f"Layout 3 cover failed: {exc}")
+      texture = None
+    finally:
+      if image is not None and self._is_image_valid(image):
+        rl.unload_image(image)
+    self.__dict__["_l3_cover"] = (art_hash, texture)
+    return texture
 
   def _l3_curtain(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     side = view.lane_side

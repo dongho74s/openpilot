@@ -456,6 +456,13 @@ def test_the_sign_fades_over_the_background_opaque():
   assert L3.over_bg(L3.TEXT_MUTED, 1.0)[3] == 255 and L3.over_bg(L3.TEXT_MUTED, 1.0)[0] < 255
 
 
+def test_music_needs_a_title_or_artist():
+  assert L3.music(base_state(phone_media=None)) is None
+  assert L3.music(base_state(phone_media=PhoneMediaInfo(title=" ", artist=""))) is None
+  assert L3.music(base_state(phone_media=PhoneMediaInfo(title="CRASH", artist="ALLDAY PROJECT"))) == \
+    ("CRASH", "ALLDAY PROJECT")
+
+
 def test_gradient_stops():
   stops = ((0.0, (0, 0, 0, 0)), (0.5, (100, 100, 100, 100)), (1.0, (200, 200, 200, 200)))
   assert L3.stop_color(stops, -1.0) == (0, 0, 0, 0)
@@ -822,7 +829,7 @@ def test_layout3_draws_every_section(renderer_class):
     assert ink((1720, 30, 1832, 75)) > 80, "the clock in the top right corner"
     assert ink((1570, 35, 1712, 78)) > 60, "the outside temperature left of the clock"
     assert ink((1836, 0, 1920, 120)) == 0, "nothing right of the right column's edge"
-    assert ink((1470, 320, 1830, 395)) == 0, "no music, even while a song plays"
+    assert ink((1470, 320, 1830, 395)) > 200, "music title and artist with the navigation off"
     assert ink((700, 20, 1300, 80)) == 0, "the top centre is empty now"
     assert ink((1400, 30, 1565, 82)) > 60, "the fuel ring and level left of the temperature"
 
@@ -1302,7 +1309,7 @@ def png_map_frame():
 
 
 def test_the_right_column_shows_the_phones_map_whenever_one_comes_in(renderer_class):
-  """The map picture with or without a route, never music; a waiting card while the navigation sends no picture."""
+  """The map picture with or without a route; a waiting card without one; music only with the navigation off."""
   import io
   from PIL import Image
   from cluster_models import NaviDashboardState
@@ -1316,6 +1323,9 @@ def test_the_right_column_shows_the_phones_map_whenever_one_comes_in(renderer_cl
   renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
+  music_drawn = []
+  draw_music = renderer._l3_music
+  renderer._l3_music = lambda *args: (music_drawn.append(1), draw_music(*args))
   top = int(L3.MAP_Y + L3.CONTENT_Y)
   box = (int(L3.MAP_X), top, int(L3.MAP_X + L3.MAP_W), top + int(L3.MAP_H))
 
@@ -1339,7 +1349,9 @@ def test_the_right_column_shows_the_phones_map_whenever_one_comes_in(renderer_cl
     stalled = replace(live, navi_dashboard=replace(dashboard, map_stream_stalled=True))
     assert count(stalled, magenta) == 0 and count(stalled, bright) > 100, "the waiting card"
     assert count(replace(off, route_guidance=guide), bright) > 100, "guiding without a picture: the waiting card"
-    assert count(off, lambda p: sum(p) > 90) == 0, "navigation off: empty, no music either"
+    assert not music_drawn, "no music while the navigation is on"
+    assert count(off, bright) > 100 and music_drawn, "navigation off: the music"
+    assert count(replace(off, phone_media=None), lambda p: sum(p) > 90) == 0, "neither: empty"
     assert renderer._ambient_step_errors_logged == set()
   finally:
     renderer.close()

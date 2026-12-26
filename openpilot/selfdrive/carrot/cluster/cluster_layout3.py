@@ -10,7 +10,7 @@ In the middle, layout 2's road scene: the lanes, the path and the cars around (r
 bottom. At the top centre, only at a high engine rpm, our Navdy's shift light (five blocks, orange then red).
 Top right, one status row: fuel ring, outside temperature, 12-hour clock. Under it on the right, the
 navigation map: the phone's map picture (CarrotNavi app, TMAP or Naver) whenever one comes in, with or without a
-route. No music (the owner's request, 2026-12-26).
+route; with the navigation off, the phone's music (cover, title, artist).
 While navigating, a dark pill with the coming turn (TMAP's icon, distance, road,
 maneuver, progress; the turn after it on its right) fades in at the top centre, another card with the arrival and the
 route's traffic bar at the bottom centre. The road and vehicles stay in place as the cards fade.
@@ -57,6 +57,7 @@ SIGN_TEXT: Color = (17, 24, 39, 255)       # #111827
 TRACK: Color = (255, 255, 255, 36)         # rgba(255,255,255,0.14)
 TICK_TEXT: Color = (255, 255, 255, 115)    # rgba(255,255,255,0.45)
 CRUISE_OFF: Color = (255, 255, 255, 56)    # rgba(255,255,255,0.22)
+COVER_LINE: Color = (255, 255, 255, 36)
 
 # left driving group (design px): left 90, top 96, width 360
 LEFT_X, LEFT_W = 90.0, 360.0
@@ -236,6 +237,14 @@ RIGHT_CX = DESIGN_W - 90.0 - 180.0
 RIGHT_W = 360.0
 MAP_W, MAP_H, MAP_R = 440.0, 352.0, 24.0     # wider than the column, towards the road scene
 MAP_X, MAP_Y = RIGHT_CX + RIGHT_W * 0.5 - MAP_W, 84.0
+# with the navigation off, the music: centred in the space under the clock (equal room above and below)
+COVER = 180.0   # the design's 214 left the cover's top ~10 px under the top-right clock; 180 leaves ~30
+TITLE_SIZE, ARTIST_SIZE = 40.0, 28.0
+MUSIC_H = COVER + 14.0 + TITLE_SIZE * 1.15 + 6.0 + ARTIST_SIZE * 1.15
+MUSIC_CY = (CLOCK_CY + STATUS_SIZE * 0.5 + DESIGN_H) * 0.5
+COVER_Y = MUSIC_CY - MUSIC_H * 0.5
+TITLE_CY = COVER_Y + COVER + 14.0 + TITLE_SIZE * 1.15 * 0.5
+ARTIST_CY = COVER_Y + COVER + 14.0 + TITLE_SIZE * 1.15 + 6.0 + ARTIST_SIZE * 1.15 * 0.5
 
 BSD_W = 320.0
 ENGAGE_H = 76.0
@@ -615,6 +624,16 @@ def fuel_ring_color(percent: float) -> Color:
 def smoothstep(progress: float) -> float:
   t = max(0.0, min(1.0, progress))
   return t * t * (3.0 - 2.0 * t)
+
+
+def music(state: ClusterUiState) -> tuple[str, str] | None:
+  media = state.phone_media
+  if media is None:
+    return None
+  title, artist = (media.title or "").strip(), (media.artist or "").strip()
+  if not title and not artist:
+    return None
+  return title, artist
 
 
 def marquee(text_w: float, box_w: float, t: float) -> float | None:
