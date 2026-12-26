@@ -153,6 +153,71 @@ TURN_EXIT_DAMP_HANDS_FRAMES = 30  # updates (0.3 s) back after the driver lets g
 TURN_EXIT_DAMP_BP = [30. / 3.6, float(np.float32(40. / 3.6))]
 
 
+# Traverse slow turns (2026-12-27, user request after the wheel stood at ~120 deg for 2 s with 177 deg asked, 15 km/h, at
+# 0.75 of the torque). Below ~18 km/h the low-speed factor puts the setpoint and the measurement so far up the Volt NN
+# (5.0 and 3.5 there) that it gives nearly the same torque for both (1.01 and 0.97): P is ~0.06 with the wheel a third
+# short, the stock error blend only starts at 1 m/s^2 of desired lateral accel (barely reached that slowly) and the
+# integrator is frozen below 5 m/s. So the wheel stays where it is, short of the target or past it.
+# There the command gets what the error's own NN response has beyond the stock one, for more than ~35 deg of wheel (all of
+# it at ~70), all of it below 15.8 km/h, none from 17.3 (the integrator works again from 18), never against the driver:
+#   short of the target it adds torque: none up to 5% short, all of it from 25%, at 0.6 of the full command per second;
+#   judged 0.35 s on where that leaves less (the wheel on its way there, the request falling), and less of it for a wheel
+#   turning back: none from 40 deg/s
+#   far past the target it takes off the torque that holds the wheel in the turn: none up to 20% past, all of it from 40%,
+#   at 2.0 per second, down to zero, never the other way; judged against the request 0.35 s on, so that the wheel starts
+#   back in time on the way out. From 5% on, a request falling a little made the torque drop and come back (0.36 to 0.92)
+# Both are gone at once and stay out of the PID, so the integrator never has any of it. Without the look ahead a wheel let
+# go at the end of a turn got pushed back in, and one with half the fitted damping cycled at 11-14 km/h.
+# Closed loop on the Mac (this controller with the car's settings, the GM torque limits and a wheel model fitted to the
+# hands-off slow turns of 316-32a and 353-35c; 85 of these, stock -> this): below 18 km/h the wheel was 31 -> 29 deg off
+# the request on average (41 -> 38 short above 40 deg asked, 9.7 -> 9.1 past), and 19 -> 11 deg short of a steady request
+# of 50-180 deg at 11-17 km/h, with as many take-and-let-go's (3, as on the road but not in the same turns) and the same
+# wobble. The logged 15 km/h turn reached 157 deg instead of 124; on the way out it went 21 deg past the request, having got
+# further in (stock 18; 24 without the second). From 18 km/h the torque is at the EPS's 3 Nm in most of those frames
+# already. Not confirmed on the road.
+NNFF_LOW_SPEED_PUSH_CARS = ("CHEVROLET_TRAVERSE",)
+LOW_SPEED_PUSH_BP = [4.4, 4.8]                # m/s; some time for the GM command before the integrator works again (5)
+LOW_SPEED_PUSH_SETPOINT_BP = [1.0, 2.0]       # m/s^2 of the further of the two, the low-speed factor in
+LOW_SPEED_PUSH_SHORT_BP = [0.05, 0.25]        # share of it that the other is short of it
+LOW_SPEED_EASE_PAST_BP = [0.2, 0.4]           # share of the wheel that it is past the target
+LOW_SPEED_PUSH_LEAD = 0.35                    # s: how far ahead the wheel and the request are taken
+LOW_SPEED_PUSH_BACK_BP = [10., 40.]           # deg/s of a wheel turning away from the target
+LOW_SPEED_PUSH_IN = 0.6                       # of the full command per second, torque added
+LOW_SPEED_EASE_IN = 2.0                       # the same, torque taken off
+
+
+def low_speed_push(v_ego: float, setpoint: float, measurement: float, short_bp: list[float] | None = None) -> float:
+  """How much of the error's own NN response to use for a wheel short of the target in a slow turn (0 to 1); with the two
+  the other way round, how much for a wheel past it."""
+  if not (math.isfinite(setpoint) and math.isfinite(measurement)) or setpoint == 0.0:
+    return 0.0
+  short = 1.0 - measurement / setpoint   # below 0 past the target
+  return float(np.interp(v_ego, LOW_SPEED_PUSH_BP, [1.0, 0.0]) * np.interp(abs(setpoint), LOW_SPEED_PUSH_SETPOINT_BP, [0.0, 1.0]) *
+               np.interp(short, short_bp or LOW_SPEED_PUSH_SHORT_BP, [0.0, 1.0]))
+
+
+def low_speed_ahead(setpoint: float, measurement: float, setpoint_rate: float, measurement_rate: float) -> tuple[float, float]:
+  """(target, wheel) for a wheel short of the target, both LOW_SPEED_PUSH_LEAD on, but only where that leaves less to
+  push for: the wheel on its way to the target (one coming back counts where it is now) and the request falling (a rising
+  one as it is)."""
+  if not (math.isfinite(setpoint_rate) and math.isfinite(measurement_rate)):
+    return setpoint, math.nan   # no push
+  s = sign(setpoint)
+  target = s * max(0.0, abs(setpoint) + min(0.0, s * setpoint_rate * LOW_SPEED_PUSH_LEAD))
+  wheel = measurement + s * max(0.0, s * measurement_rate * LOW_SPEED_PUSH_LEAD)
+  return target, wheel
+
+
+def low_speed_past(setpoint: float, measurement: float, setpoint_rate: float, measurement_rate: float) -> tuple[float, float]:
+  """(target, wheel) for a wheel past the target: the request LOW_SPEED_PUSH_LEAD on, the wheel too if it is on its way
+  back already (one still turning in counts where it is now)."""
+  if not (math.isfinite(setpoint_rate) and math.isfinite(measurement_rate)):
+    return math.nan, measurement   # nothing off
+  s = sign(measurement)
+  wheel = s * max(0.0, abs(measurement) + min(0.0, s * measurement_rate * LOW_SPEED_PUSH_LEAD))
+  return setpoint + setpoint_rate * LOW_SPEED_PUSH_LEAD, wheel
+
+
 def turn_exit_damp(v_ego: float, angle: float, rate: float, angle_des: float, angle_offset: float) -> float:
   """Command to take off for TurnExitDamp (left positive like the command; 0 when it does not apply).
   angle and angle_des are the measured and target wheel angles (deg, both with the angle offset in), rate deg/s.
@@ -325,6 +390,11 @@ class LatControlTorque(LatControl):
     self.desired_accel_prev = None
     self.desired_accel_rate = 0.0
     self.low_share = 0.0   # this update's share of the low-speed change (speed x request rate x switch fade)
+    # Traverse: full torque for a wheel short of the target in a slow turn (see NNFF_LOW_SPEED_PUSH_CARS)
+    self.low_speed_push_car = bool(CI.use_nnff and CP.carFingerprint in NNFF_LOW_SPEED_PUSH_CARS)
+    self.low_speed_push = 0.0   # the part of the command it adds (left positive)
+    self.desired_curvature_prev = None
+    self.desired_curvature_rate = 0.0
     # TurnExitDamp: wheel-rate damping out of slow turns (see TURN_EXIT_DAMP_RATE), its own 1 s fade; GM cars only
     self.turn_exit_car = CP.brand in TURN_EXIT_DAMP_BRANDS
     self.turn_exit_on = False
@@ -505,7 +575,11 @@ class LatControlTorque(LatControl):
       self.desired_accel_prev = None
       self.desired_accel_rate = 0.0
       self.low_share = 0.0
+      self.low_speed_push = 0.0
+      self.desired_curvature_prev = None
+      self.desired_curvature_rate = 0.0
     else:
+      push_error, push_fade, easing = 0.0, 1.0, False
       angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
       angle_steers_des += params.angleOffsetDeg
 
@@ -528,6 +602,13 @@ class LatControlTorque(LatControl):
         actual_curvature = np.interp(CS.vEgo, [2.0, 5.0], [actual_curvature_vm, actual_curvature_llk])
         curvature_deadzone = 0.0
       desired_lateral_accel = desired_curvature * CS.vEgo ** 2
+      if self.low_speed_push_car:   # how fast the request turns, whatever the speed does
+        rate = (desired_curvature - self.desired_curvature_prev) / DT_CTRL if self.desired_curvature_prev is not None else 0.0
+        if math.isfinite(rate):
+          self.desired_curvature_rate += (rate - self.desired_curvature_rate) * DT_CTRL / (DESIRED_ACCEL_RATE_TAU + DT_CTRL)
+        else:
+          self.desired_curvature_rate = 0.0
+        self.desired_curvature_prev = desired_curvature
       # how fast the request moves (TraverseLowSpeedSmooth's gate); kept on every car, read only by the switch
       if self.desired_accel_prev is not None and math.isfinite(desired_lateral_accel) and math.isfinite(self.desired_accel_prev):
         rate = (desired_lateral_accel - self.desired_accel_prev) / DT_CTRL
@@ -615,6 +696,21 @@ class LatControlTorque(LatControl):
           torque_from_error = self.torque_from_nn(nnff_error_input)
           if sign(pid_log.error) == sign(torque_from_error) and abs(pid_log.error) < abs(torque_from_error):
             pid_log.error = float(pid_log.error * (1.0 - error_blend_factor) + torque_from_error * error_blend_factor)
+        if self.low_speed_push_car and CS.vEgo < LOW_SPEED_PUSH_BP[1]:
+          per_curvature = CS.vEgo ** 2 + low_speed_factor   # how the setpoint and the measurement are made above
+          wheel_rate = -VM.calc_curvature(math.radians(CS.steeringRateDeg), CS.vEgo, 0.0) * per_curvature
+          rates = (self.desired_curvature_rate * per_curvature, wheel_rate)
+          target, wheel = low_speed_ahead(setpoint, measurement, *rates)
+          share, toward = low_speed_push(CS.vEgo, target, wheel), sign(setpoint)
+          if share > 0.0:   # less against a wheel on its way back (the rate is left positive, the setpoint right)
+            push_fade = float(np.interp(toward * CS.steeringRateDeg, LOW_SPEED_PUSH_BACK_BP, [1.0, 0.0]))
+          else:
+            target, wheel = low_speed_past(setpoint, measurement, *rates)
+            share, toward, easing = low_speed_push(CS.vEgo, wheel, target, LOW_SPEED_EASE_PAST_BP), -sign(measurement), True
+          if share > 0.0:
+            torque_from_error = self.torque_from_nn([CS.vEgo, target - wheel, lateral_jerk_setpoint - lateral_jerk_measurement, 0.0])
+            # what the error's response has toward the target beyond the stock one
+            push_error = share * toward * max(0.0, max(0.0, toward * torque_from_error) - max(0.0, toward * pid_log.error))
 
         # compute feedforward (same as nn setpoint output)
         error = setpoint - measurement
@@ -679,11 +775,26 @@ class LatControlTorque(LatControl):
       pid_log.d = float(self.pid.d)
       pid_log.f = float(self.pid.f)
       steer = -output_torque
-      share = self.turn_exit_share * self.turn_exit_hands   # never against the driver's hands
+      share, damp = self.turn_exit_share * self.turn_exit_hands, 0.0   # never against the driver's hands
       if share > 0.0:   # left positive from here on, like the steering angle and its rate
-        damp = turn_exit_damp(CS.vEgo, CS.steeringAngleDeg, CS.steeringRateDeg, angle_steers_des, params.angleOffsetDeg)
-        steer = float(np.clip(steer - share * damp, -self.steer_max, self.steer_max))
-      pid_log.output = float(steer)   # output + (p + i + d + f) is the damping's share (when neither is clipped)
+        damp = share * turn_exit_damp(CS.vEgo, CS.steeringAngleDeg, CS.steeringRateDeg, angle_steers_des, params.angleOffsetDeg)
+      if self.low_speed_push_car:
+        # on top of the PID, not in its error, so that nothing of it goes into the integrator. Only
+        # what still fits under the limit counts, in over time, out at once, from nothing after the driver
+        more = (float(np.clip(steer - self.pid.k_p * push_error, -self.steer_max, self.steer_max)) - steer) * push_fade
+        if easing:   # takes the PID's command down to nothing at most, with the damping in it too, and not the damping itself
+          held = min(abs(steer), abs(steer - damp)) if steer * (steer - damp) > 0.0 else 0.0
+          more = math.copysign(min(abs(more), held), more) if more * steer < 0.0 else 0.0
+        same_way = more * self.low_speed_push > 0.0 or self.low_speed_push == 0.0
+        if CS.steeringPressed or not math.isfinite(more) or not same_way:
+          self.low_speed_push = 0.0
+        else:
+          step = (LOW_SPEED_EASE_IN if easing else LOW_SPEED_PUSH_IN) * DT_CTRL
+          self.low_speed_push = math.copysign(min(abs(more), abs(self.low_speed_push) + step), more)
+        steer += self.low_speed_push
+      if share > 0.0:
+        steer = float(np.clip(steer - damp, -self.steer_max, self.steer_max))
+      pid_log.output = float(steer)   # output + (p + i + d + f): the damping and low_speed_push (when not clipped)
       pid_log.actualLateralAccel = float(actual_lateral_accel)
       pid_log.desiredLateralAccel = float(desired_lateral_accel)
       # the command sent (with the damping): the same value as before whenever the damping is off

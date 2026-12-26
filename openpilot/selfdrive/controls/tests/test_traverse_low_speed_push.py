@@ -1,0 +1,468 @@
+"""Traverse slow turns (2026-12-27): below 17 km/h a wheel short of the target gets the torque left over (it stood at
+~120 deg for 2 s with 177 asked, at 0.75 of the torque), and one far past it is no longer held there. Only toward the target,
+in over time and out at once; the torque that holds the wheel in the turn never turns round. The stock command exactly
+close to the target, for a wheel on its way there, for gentle requests, from 17.3 km/h, with the driver's hands on, after
+the turn and on every other car. The controller runs with the settings of the car it was made for."""
+import math
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+from openpilot.selfdrive.controls.lib import latcontrol_torque as lt
+from openpilot.selfdrive.controls.tests.test_traverse_error_blend import make
+
+TRAVERSE = "CHEVROLET_TRAVERSE"
+SETTINGS = {"LateralTorqueCustom": 1, "LateralTorqueKpV": 160, "LateralTorqueKiV": 50, "LateralTorqueKf": 100,
+            "LateralTorqueKd": 0, "LateralTorqueAccelFactor": 2000, "LateralTorqueFriction": 0, "SteerActuatorDelay": 30,
+            "LatTorqueLimitPFilter": 0, "TraverseCurveSmooth": True, "TraverseLowSpeedSmooth": True, "TurnExitDamp": True}
+STEER_RATIO = 17.2   # CustomSR 172
+
+
+class Settings:
+  """lc.params stand-in: SETTINGS, the rest as stored; no writes."""
+  def __init__(self, real, values):
+    self.real, self.values = real, values
+
+  def get(self, key, *a, **k):
+    return self.values[key] if key in self.values else self.real.get(key, *a, **k)
+
+  def get_bool(self, key, *a, **k):
+    return bool(self.values[key]) if key in self.values else self.real.get_bool(key, *a, **k)
+
+  def get_int(self, key, *a, **k):
+    return int(self.values[key]) if key in self.values else self.real.get_int(key, *a, **k)
+
+  def get_float(self, key, *a, **k):
+    return float(self.values[key]) if key in self.values else self.real.get_float(key, *a, **k)
+
+
+class Rig:
+  """One controller: update() with the target and the wheel as angles (deg, left positive) at a speed. Its command and
+  its integrator, both left positive."""
+  def __init__(self, push=True, name=TRAVERSE, **settings):
+    from openpilot.cereal import log
+    from opendbc.car.vehicle_model import VehicleModel
+    saved = lt.NNFF_LOW_SPEED_PUSH_CARS
+    lt.NNFF_LOW_SPEED_PUSH_CARS = saved if push else ()
+    try:
+      self.lc, CP, CI = make(name, True, 2)   # ChevroletSteerFF 2: the Volt model, as FrogPilot
+    finally:
+      lt.NNFF_LOW_SPEED_PUSH_CARS = saved
+    if not CI.use_nnff:
+      pytest.skip(f"no NNFF model for {name} in this build")
+    self.lc.params = Settings(self.lc.params, {**SETTINGS, **settings})
+    self.VM = VehicleModel(CP.as_reader())
+    self.VM.update_params(1.0, STEER_RATIO)
+    self.params = log.LiveParametersData.new_message()
+    for _ in range(300):    # the settings are read and the switches faded in
+      self(60, 0, 0, active=False)
+    self.lc.frame = 0
+
+  def __call__(self, v_kph, target, wheel, rate=0.0, pressed=False, active=True, limited=False):
+    from openpilot.cereal import car
+    v = v_kph / 3.6
+    curvature = -self.VM.calc_curvature(math.radians(target), v, 0.0)
+    model = NS(orientation=NS(x=[0.0] * 33, y=[0.0] * 33), acceleration=NS(y=[curvature * v ** 2] * 33))
+    CS = car.CarState.new_message(vEgo=v, steeringAngleDeg=wheel, steeringRateDeg=rate, steeringPressed=pressed)
+    self.torque, _, pid_log = self.lc.update(active, CS, self.VM, self.params, limited, curvature,
+                                             NS(angularVelocity=[], orientationNED=[]), False, model_data=model)
+    assert pid_log.output == pytest.approx(self.torque, rel=1e-6, abs=1e-7, nan_ok=True)
+    return self.torque
+
+
+def pair(**settings):
+  return Rig(True, **settings), Rig(False, **settings)
+
+
+def held(*a, n=60, **k):
+  """The command after n updates of the same frame: with the push and without it."""
+  out = []
+  for rig in pair():
+    for _ in range(n):
+      last = rig(*a, **k)
+    out.append(last)
+  return out
+
+
+@pytest.mark.parametrize("v_kph, setpoint, measurement, expect", [
+  (15, 5.0, 3.75, 1.0), (15, -5.0, -3.75, 1.0),    # 25% short, either side
+  (15, 5.0, 0.0, 1.0), (15, 5.0, -2.0, 1.0),       # further short, wheel still on the other side
+  (15, 5.0, 4.25, 0.5),                            # 15% short: halfway
+  (15, 5.0, 4.75, 0.0), (15, 5.0, 5.0, 0.0),       # 5% short, there
+  (15, 5.0, 6.0, 0.0), (15, -5.0, -9.0, 0.0),      # past the target
+  (15, 1.5, 0.0, 0.5), (15, 1.0, 0.0, 0.0), (15, 0.0, 0.5, 0.0),   # gentle requests
+  (15.8, 5.0, 0.0, 1.0), (16.56, 5.0, 0.0, 0.5), (17.3, 5.0, 0.0, 0.0), (80, 5.0, 0.0, 0.0),
+  (15, math.nan, 1.0, 0.0), (15, 5.0, math.nan, 0.0), (15, math.inf, 1.0, 0.0),
+])
+def test_the_share(v_kph, setpoint, measurement, expect):
+  assert lt.low_speed_push(v_kph / 3.6, setpoint, measurement) == pytest.approx(expect, abs=1e-9)
+
+
+@pytest.mark.parametrize("s", [1, -1])
+@pytest.mark.parametrize("setpoint, measurement, target_rate, wheel_rate, expect", [
+  (5.0, 3.0, 0.0, 0.0, (5.0, 3.0)),
+  (5.0, 3.0, 0.0, 2.0, (5.0, 3.7)),       # on its way: where it will be
+  (5.0, 5.5, 0.0, -8.0, (5.0, 5.5)),      # past the target and coming back: where it is
+  (5.0, 3.0, 4.0, 0.0, (5.0, 3.0)),       # a rising request: as it is
+  (5.0, 3.0, -4.0, 0.0, (3.6, 3.0)),      # a falling one: what it will be
+  (5.0, 3.0, -40.0, 0.0, (0.0, 3.0)),     # never through zero
+])
+def test_the_look_ahead_only_ever_leaves_less(s, setpoint, measurement, target_rate, wheel_rate, expect):
+  got = lt.low_speed_ahead(s * setpoint, s * measurement, s * target_rate, s * wheel_rate)
+  assert got == pytest.approx((s * expect[0], s * expect[1]))
+
+
+@pytest.mark.parametrize("s", [1, -1])
+@pytest.mark.parametrize("setpoint, measurement, target_rate, wheel_rate, expect", [
+  (3.0, 5.0, 0.0, 0.0, (3.0, 5.0)),
+  (3.0, 5.0, 0.0, -2.0, (3.0, 4.3)),      # on its way back: where it will be
+  (3.0, 5.0, 0.0, -20.0, (3.0, 0.0)),     # never through zero
+  (3.0, 5.0, 0.0, 2.0, (3.0, 5.0)),       # still turning in: where it is
+  (3.0, 5.0, -4.0, 0.0, (1.6, 5.0)),      # the request, falling or rising: what it will be
+  (3.0, 5.0, 4.0, 0.0, (4.4, 5.0)),
+  (-1.0, 5.0, 0.0, 0.0, (-1.0, 5.0)),     # the other way already
+])
+def test_the_look_ahead_past_the_target(s, setpoint, measurement, target_rate, wheel_rate, expect):
+  got = lt.low_speed_past(s * setpoint, s * measurement, s * target_rate, s * wheel_rate)
+  assert got == pytest.approx((s * expect[0], s * expect[1]))
+
+
+@pytest.mark.parametrize("rates", [(math.nan, 0.0), (0.0, math.nan), (math.inf, 0.0), (0.0, -math.inf)])
+def test_nothing_without_the_rates(rates):
+  assert lt.low_speed_push(4.0, *lt.low_speed_ahead(5.0, 1.0, *rates)) == 0.0
+  assert lt.low_speed_push(4.0, *reversed(lt.low_speed_past(1.0, 5.0, *rates))) == 0.0
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("v_kph, target, wheel", [(15, 177, 122), (15, 150, 75), (12, 200, 120), (11, 83, 45)])
+def test_a_wheel_standing_short_of_the_target_gets_the_torque_left_over(side, v_kph, target, wheel):
+  on, off = held(v_kph, side * target, side * wheel, n=100)
+  assert side * off < 0.97          # what stood still on the road
+  assert side * on > 0.99           # all of it now
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_the_error_is_taken_where_the_wheel_will_be(side):
+  """At 60 deg/s toward the target the push works on the error 0.35 s on: that of a wheel standing 21 deg further."""
+  errors = []
+  for wheel, rate in ((90, 60), (111, 0)):
+    rig, calls = Rig(True), []
+    nn = rig.lc.torque_from_nn
+    rig.lc.torque_from_nn = lambda x, nn=nn, calls=calls: calls.append(list(x)) or nn(x)
+    rig(15, side * 177, side * wheel, side * rate)
+    # speed, error, jerk, roll: the error's own response; the push's comes after the stock blend's
+    errors.append([x[1] for x in calls if len(x) == 4][-1])
+  assert errors[0] == pytest.approx(errors[1], rel=1e-4) and abs(errors[0]) > 1.0
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in exp")   # the stock response to the wheel far on the other side
+def test_only_ever_toward_the_target_and_nothing_in_the_integrator():
+  """Short of the target: more toward it. Past it: less of what holds the wheel there, never the other way round."""
+  on, off = pair()
+  pushed = eased = 0
+  for v_kph in (10.5, 13, 15, 17, 22):
+    for target in (-200, -90, -40, 40, 90, 200):
+      for r in (on, off):
+        r(v_kph, target, target, active=False)   # a new request, not a falling one
+      for share in (-0.5, 0.0, 0.4, 0.8, 0.94, 1.0, 1.3):
+        for rate in (-200, 0, 200):
+          for _ in range(3):
+            a, b = (r(v_kph, target, share * target, rate) for r in (on, off))
+            side = math.copysign(1, target)
+            more = side * (a - b)
+            where = (v_kph, target, share, rate)
+            if share < 1.0:
+              assert more >= -1e-9, where
+            else:
+              assert more <= 1e-9, where
+              assert more == 0.0 or rate or 0.0 <= side * a < side * b, where   # with a rate the damping comes on top
+            pushed, eased = pushed + (more > 0.0), eased + (more < 0.0)
+            assert on.lc.pid.i == off.lc.pid.i
+  assert pushed > 50 and eased > 20
+
+
+# the request, the wheel and its rate (2026-12-27 review: +100/+110 at -200 deg/s once got the full command to the left,
+# and 356--8 at 14.1 km/h turned from +0.03 to -0.27)
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("v_kph, target, wheel, rate, pressed", [
+  (15, 150, 150, 0, False), (15, 150, 143, 0, False), (15, 150, 157, 0, False),       # there, or as good as
+  (15, 150, 187, 0, False),                          # past it by a fifth of the wheel
+  (15, 100, 110, -200, False), (15, 100, 100, -160, False), (10.01, 100, 100, -160, False), (14.12, 74.23, 80.91, -97, False),
+  (15, 100, 150, -160, False),                       # past it and there within 0.35 s
+  (15, 150, 100, 140, False),                        # short of it, the same
+  (15, 150, 100, -40, False), (14.72, 79.63, 66.21, -85, False),   # short, but turning back (316, the hands just off)
+  (15, 25, 5, 0, False), (15, 5, 25, 0, False),      # gentle requests, nearly straight
+  (17.3, 177, 100, 0, False), (17.3, 100, 177, 0, False), (35, 100, 40, 0, False), (60, 30, 5, 0, False),   # faster
+  (15, 177, 100, 0, True), (15, 100, 177, 0, True),  # the driver steers
+  (15, 150, 100, math.nan, False), (15, 100, 150, math.nan, False),
+])
+def test_the_stock_command_otherwise(side, v_kph, target, wheel, rate, pressed):
+  on, off = held(v_kph, side * target, side * wheel, side * rate, pressed)
+  assert on == off or (math.isnan(on) and math.isnan(off))
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("v_kph, target, wheel", [(15, 130, 182), (15, 177, 248), (15.8, 177, 248)])
+def test_a_wheel_past_the_target_is_let_go(side, v_kph, target, wheel):
+  """The stock command holds it there; now it falls to nothing, not beyond, at most at 2 of the full command per second."""
+  on, off = pair()
+  a = []
+  for _ in range(60):
+    a.append(side * on(v_kph, side * target, side * wheel))
+    last = side * off(v_kph, side * target, side * wheel)
+  assert last > 0.1
+  assert a[-1] < 0.1 * last and min(a) >= 0.0
+  assert -np.diff(a).min() <= lt.LOW_SPEED_EASE_IN * 0.01 + 1e-6
+
+
+@pytest.mark.parametrize("v_kph, target, wheel, stock", [
+  (15, 130, 182, 1),                         # held there: down to nothing
+  (12, 60, 75, -1), (11, 40, 200, -1), (15, -90, 90, -1)])   # the stock command turns it back already: nothing on top
+def test_never_the_other_way(v_kph, target, wheel, stock):
+  on, off = held(v_kph, target, wheel, n=100)
+  assert off * stock > 0.05
+  assert on == (pytest.approx(0.0, abs=1e-6) if stock > 0 else off)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("rate, share", [(5, 1.0), (10, 1.0), (25, 0.5), (39, 1 / 30), (40, 0.0)])
+def test_less_against_a_wheel_turning_back(side, rate, share):
+  """Also of what is left under the limit: at 15 km/h with 150 asked the push takes the whole command up to it."""
+  full, part = (held(15, side * 150, side * 100, side * -r, n=100) for r in (0.0, rate))
+  assert side * full[0] == pytest.approx(1.0)
+  assert side * (part[0] - part[1]) == pytest.approx(share * (1.0 - side * part[1]), abs=1e-6)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("gain", [6, 0, -6])
+def test_a_falling_request_whatever_the_speed_does(side, gain):
+  """150 deg falling at 80 deg/s with the wheel 30 short: in 0.35 s it is past the target, so nothing more, rather less
+  of what holds it (the request's rate is a 0.1 s low-pass). The rate is that of the request, not of its lateral accel,
+  which rises here at 6 km/h per second."""
+  on, off = pair()
+  for r in (on, off):
+    for _ in range(100):
+      r(11, side * 150, side * 150)
+  most = 0.0
+  for k in range(1, 60):
+    t = k / 100
+    a, b = (r(11 + gain * t, side * (150 - 80 * t), side * (120 - 26 * t), side * -5) for r in (on, off))
+    if t >= 0.2:
+      assert 0.0 <= side * a <= side * b, t
+      most = max(most, side * (b - a))
+  assert most > 0.1
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_the_wheel_is_not_let_go_for_a_request_that_falls_a_little(side):
+  """200 deg asked, falling by 60 deg/s with the wheel 10 short (as 317 did, where 0.97 fell to 0.46 and came back
+  within 0.4 s, 2026-12-27 review): the stock command."""
+  on, off = pair()
+  for r in (on, off):
+    for _ in range(100):
+      r(13, side * 200, side * 200)
+  for k in range(1, 60):
+    target = 200 - 0.6 * k
+    a, b = (r(13, side * target, side * (target - 10), side * -60) for r in (on, off))
+    assert a == b, k
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_the_damping_counts_for_not_the_other_way(side):
+  """A wheel rushing past the target at 150 deg/s: the stock command, the damping in it, still holds it a little. That is
+  all there is to take off."""
+  on, off = pair()
+  for r in (on, off):
+    for _ in range(100):
+      r(15, side * 177, side * 177)
+    for k in range(40):
+      r.last = r(15, side * 177, side * (195 + 1.5 * k), side * 150)
+      r.held = side * r.last
+  assert off.held > 0.02
+  assert -1e-6 <= on.held < 0.5 * off.held
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("target, already", [(174, False), (155, True)])
+def test_the_damping_of_a_wheel_flying_back_stays(target, already, side):
+  """316 on its way out of a turn: the wheel far past the target, coming back at 192 deg/s. The PID's hold is taken off,
+  the damping's 0.138 is not; and with the PID turning it back already, nothing is."""
+  on, off = pair()
+  for r in (on, off):
+    for _ in range(100):
+      r(12.7, side * 204, side * 204)
+    for k in range(30):
+      r.last = side * r(12.7, side * (target - k), side * (262 - 1.92 * k), side * -192)
+  assert (0.02 < off.last < 0.138) if already else off.last > 0.15
+  assert on.last == pytest.approx(min(off.last, 0.138), abs=1e-6)
+
+
+def test_the_request_before_steering_was_off_is_forgotten():
+  """150 deg asked, steering off, 100 asked: no falling request, so the wheel standing at 50 is pushed at once."""
+  on, off = pair()
+  for r in (on, off):
+    for _ in range(50):
+      r(14, 150, 150)
+    r(14, 150, 150, active=False)
+    r.last = r(14, 100, 50)
+  assert on.last - off.last == pytest.approx(lt.LOW_SPEED_PUSH_IN * 0.01, rel=1e-3)
+
+
+@pytest.mark.parametrize("gain", [6, 0, -6])
+def test_a_steady_request_whatever_the_speed_does(gain):
+  """130 deg asked and the wheel standing at 95: pushed, also while slowing down (its lateral accel falls)."""
+  on, off = pair()
+  for r in (on, off):
+    for k in range(60):
+      last = r((14, 12)[gain > 0] + gain * k / 100, 130, 95)
+    r.last = last
+  assert on.last > min(off.last + 0.1, 0.999)
+
+
+def limits(last, torque):
+  """The GM port's: 20 up and 25 down per 3 updates (CustomSteerDeltaUp/Down on the car), of 300."""
+  up, down = 20, 25
+  lo = max(last - down, -up) if last > 0 else last - up
+  hi = last + up if last > 0 else min(last + down, up)
+  return int(np.clip(int(round(torque * 300)), max(lo, -300), min(hi, 300)))
+
+
+def test_no_speed_is_no_trouble():
+  assert math.isfinite(Rig(True)(0.0, 100, 50))
+
+
+@pytest.mark.parametrize("start, peak, out", [(15, 150, 2.0), (15, 90, 2.65), (16.5, 75, 2.3), (19, 75, 2.0)])
+def test_the_stock_command_after_the_turn(start, peak, out):
+  """Into the turn with the wheel a fifth short, held, speeding up from 15 to 35 km/h and out again from `out` s on, each
+  controller told when its own torque was limited: once out of it nothing is left over, in the command or in the
+  integrator."""
+  on, off = pair()
+  most, last = 0.0, [0, 0]
+  limited = [False, False]
+  for k in range(650):
+    t = k / 100
+    turn = min(t, 1.0) if t < out else max(0.0, out + 1 - t)
+    rate = -0.8 * peak if out <= t < out + 1 else (0.8 * peak if t < 1 else 0.0)
+    v_kph = start if t < 2 else min(35.0, start + (t - 2) * (35 - start) / 3)
+    sent = []
+    for n, r in enumerate((on, off)):
+      sent.append(r(v_kph, peak * turn, 0.8 * peak * turn, rate, limited=limited[n]))
+      if k % 3 == 0:
+        last[n] = limits(last[n], sent[n])
+      limited[n] = abs(sent[n] - last[n] / 300) > 1e-2
+    most = max(most, sent[0] - sent[1])
+    if v_kph >= 18:
+      assert on.lc.pid.i == off.lc.pid.i, t
+    if t >= out + 1:
+      assert sent[0] == sent[1], t
+  assert (most > 0.03) == (start < 18)
+  assert last[0] == last[1]
+
+
+@pytest.mark.parametrize("name", ["CHEVROLET_TRAILBLAZER", "CHEVROLET_MALIBU_ASCM", "CHEVROLET_BOLT_EUV", "CHEVROLET_VOLT"])
+def test_no_other_car(name):
+  assert lt.NNFF_LOW_SPEED_PUSH_CARS == (TRAVERSE,)
+  assert not make(name, True, 0)[0].low_speed_push_car
+
+
+def test_the_torque_taken_off_comes_back_at_once_and_starts_from_nothing_after_the_driver():
+  on, off = pair()
+  step = lt.LOW_SPEED_EASE_IN * 0.01
+
+  def less(wheel, **k):
+    return off(15, 130, wheel, **k) - on(15, 130, wheel, **k)
+
+  less(130)
+  assert less(182) == pytest.approx(step, rel=1e-3)
+  for _ in range(60):
+    most = less(182)
+  assert most > 5 * step
+  assert less(182, pressed=True) == 0.0
+  assert less(182) == pytest.approx(step, rel=1e-3)
+  for _ in range(60):
+    less(182)
+  assert less(130) == 0.0
+  for _ in range(60):
+    less(90)                 # pushed now
+  assert less(182) == 0.0    # the other way: from nothing
+  assert less(182) == pytest.approx(step, rel=1e-3)
+
+
+def test_in_over_time_out_at_once_and_from_nothing_after_the_driver():
+  on, off = pair()
+  step = lt.LOW_SPEED_PUSH_IN * 0.01
+
+  def extra(wheel, **k):
+    return on(15, 177, wheel, **k) - off(15, 177, wheel, **k)
+
+  extra(177)
+  more = [extra(110) for _ in range(60)]
+  assert np.diff([0.0, *more]).max() <= step + 1e-9
+  assert more[9] == pytest.approx(10 * step, rel=1e-3) and more[-1] > 0.1
+  assert extra(177) == 0.0                        # there: out at once
+  assert extra(110) == pytest.approx(step, rel=1e-3)
+  for _ in range(60):
+    extra(110)
+  assert extra(110, pressed=True) == 0.0          # the driver: out at once
+  assert extra(110) == pytest.approx(step, rel=1e-3)
+  extra(110, active=False)
+  assert extra(110) == pytest.approx(step, rel=1e-3)
+
+
+def loop(push, v_kph, target, damping=1.0, delay=5, seconds=7.0, out=math.inf, swing=0.0):
+  """Closed loop on the wheel fitted to the logged slow turns (2026-12-27): EPS 2.957 Nm at full command, 0.05 s of dead
+  time, a spring that saturates with the angle, viscous and Coulomb friction; the GM limits of the port. In over 1.5 s,
+  from `out` s on out at 100 deg/s; `swing` deg up and down every 0.8 s from 2 s on. The wheel, the request, the torque."""
+  rig = Rig(push)
+  K, B, A0, A1, T, F, WS = 686.2, 6.19 * damping, 1.75, 0.46, 79.0, 0.31, 0.5
+  v, th, w, lag, last, hist, limited = v_kph / 3.6, 0.0, 0.0, 0.0, 0, [0.0] * delay, False
+  wheel = []
+  for k in range(int(seconds * 100)):
+    asked = max(0.0, min(abs(target), abs(target) * k / 150, abs(target) - 100 * (k / 100 - out)))
+    asked += swing * float(np.interp(k, [200, 250], [0.0, 1.0])) * math.sin(2 * math.pi * k / 80)
+    torque = rig(v_kph, math.copysign(asked, target), th, w, limited=limited)
+    if k % 3 == 0:
+      last = limits(last, torque)
+    limited = abs(torque - last / 300) > 1e-2
+    hist.append(last / 300)
+    lag += (1 - math.exp(-0.01 / 0.03)) * (hist.pop(0) - lag)
+    w += 0.01 * (K * (2.957 * lag - (A0 + A1 * (v / 5) ** 2) * math.tanh(th / T)) - B * w)
+    w = math.copysign(max(abs(w) - K * F * 0.01 * math.tanh(abs(w) / WS + 1e-9), 0.0), w)
+    th += 0.01 * w
+    wheel.append((th, asked, last / 300))
+  th, asked, sent = np.array(wheel).T
+  return th * math.copysign(1, target), asked, sent * math.copysign(1, target)
+
+
+@pytest.mark.parametrize("v_kph, target", [(12, 120), (15, 177), (16, -150)])
+def test_the_wheel_gets_closer_in_closed_loop(v_kph, target):
+  on, off = (loop(push, v_kph, target)[0] for push in (True, False))
+  short_on, short_off = (abs(target) - np.mean(x[400:]) for x in (on, off))
+  assert short_off > 12.0
+  assert short_on < 0.8 * short_off
+  assert on.max() < abs(target) * 1.1
+
+
+@pytest.mark.parametrize("v_kph, target", [(11, 80), (11, 120), (14, -80)])
+@pytest.mark.parametrize("damping, delay", [(0.5, 5), (0.7, 5), (1.0, 10)])
+def test_a_livelier_wheel_does_not_cycle(v_kph, target, damping, delay):
+  """Without the look ahead the first of these swing by 15-21 deg (standard deviation) for good."""
+  assert np.std(loop(True, v_kph, target, damping, delay)[0][400:]) < 2.0
+
+
+@pytest.mark.parametrize("v_kph, target", [(12, 120), (15, 177), (14, -90)])
+def test_out_of_the_turn_no_further_past_the_request_than_before(v_kph, target):
+  """It gets further into the turn, yet lags the falling request by less."""
+  past = [max(0.0, *(th - asked)[400:]) for th, asked, _ in (loop(push, v_kph, target, out=4.0) for push in (True, False))]
+  assert past[0] < past[1]
+
+
+@pytest.mark.parametrize("target", [200, -200])
+@pytest.mark.parametrize("v_kph", [13, 16])
+def test_no_letting_go_and_taking_hold_for_a_swinging_request(v_kph, target):
+  """200 deg give or take 12 every 0.8 s: taking the torque off as soon as the request falls made it drop to 0.36 and come
+  back to 0.92 every time (2026-12-27 review), the wheel no closer to the request."""
+  (th, asked, on), (th0, _, off) = (loop(push, v_kph, target, seconds=9.0, swing=12.0) for push in (True, False))
+  assert on[300:].min() > min(off[300:].min(), 0.55) - 0.03
+  assert np.abs(th - asked)[300:].mean() < np.abs(th0 - asked)[300:].mean() + 0.2
