@@ -36,7 +36,9 @@ SKIP = ('openpilot/system/hardware/tici/updater', 'openpilot/system/hardware/tic
         'tools/jetlink/jetson_image')
 SERVER_FILES = {'bin/jetlink-server': 0o755, 'bin/JetlinkKit_JetlinkStatusPage.resources/Resources/index.html': 0o644,
                 'LICENSE': 0o644, 'VERSION': 0o644}
-ENVIRONMENT = 'JETLINK_CACHE_DIR=/mnt/data/jetlink\nJETLINK_SLEEP_AFTER=0\nJETLINK_STATUS_PORT=0\n'
+# Without --clocks the GPU's clock falls between the frames, 20 a second, and each one waits for it to rise: 8 ms of 40 on an Orin NX.
+# The server ends at once when it gets --clocks without --power-mode, whatever its help says.
+ENVIRONMENT = 'JETLINK_CACHE_DIR=/mnt/data/jetlink\nJETLINK_SLEEP_AFTER=0\nJETLINK_STATUS_PORT=0\nJETLINK_CLOCK_FLAGS=--clocks on --power-mode MAXN_SUPER\n'
 DISPLAY_RULE = ('SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1cbe", ATTR{idProduct}=="0092", GROUP="plugdev", '
                 'MODE="0660", TAG+="systemd", ENV{SYSTEMD_WANTS}+="hl-cluster.service"\n'
                 # Its hub, for jetson_v3/socket_power.py. Not the ones that are part of the USB controller.
