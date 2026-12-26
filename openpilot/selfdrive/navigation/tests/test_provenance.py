@@ -381,7 +381,9 @@ def test_next_guidance_cannot_borrow_current_freshness_or_new_route(publisher, n
                  next=replace(navi.current, turn_type=13, distance_m=100, received_mono_time_ns=next_stamp))
   route = start_external(publisher, navi)
   instruction, context = instruction_context(publisher, route, speed=10.)
-  assert not instruction.carrotRouteId and not context_ready(context, clock[0])
+  # Only the current one, which the car has passed: nothing for N16
+  assert [(m.distance, m.modifier) for m in instruction.allManeuvers] == [(1., 'left')] and instruction.distanceMonoTime == 9_500_000_000
+  assert context_ready(context, clock[0]) and not navigation_input(instruction.allManeuvers, 10. * .5).any()
 
 
 def test_fresh_current_remains_usable_when_next_is_stale(publisher):
@@ -407,12 +409,47 @@ def test_next_keeps_its_own_observation_and_distance_clock(publisher):
     instruction, context = instruction_context(publisher, svc._publish_model_route(sm, pm), speed=10.)
     assert context_ready(context, now)
     assert instruction.instructionMonoTime == instruction.distanceMonoTime == 9_200_000_000
-    assert instruction.allManeuvers[0].distance == 100.
+    assert [m.distance for m in instruction.allManeuvers] == [pytest.approx(7.), 100.]  # the one passed was at 1 m 0.6 s later
     output = navigation_input(instruction.allManeuvers, 10. * (now - instruction.distanceMonoTime / 1e9))
     assert output[10] == 1. and output[-1] == pytest.approx((100. - 10. * (now - 9.2)) / 100.)
-  clock[0] = 11.2
-  instruction, context = instruction_context(publisher, route, speed=10.)
-  assert not instruction.carrotRouteId and not context_ready(context, clock[0])
+  clock[0] = 11.2  # the next one is too old, and the car has passed the other
+  instruction, _ = instruction_context(publisher, route, speed=10.)
+  assert [m.distance for m in instruction.allManeuvers] == [1.] and not navigation_input(instruction.allManeuvers, 10. * 1.4).any()
+
+
+@pytest.mark.parametrize('current,upcoming,speed,wire,n16', [
+  ((12, 120), (13, 400), 0., [(120, 'turn')], (15, 120)),  # the next one is of no use before the first is passed
+  ((51, 50), (13, 400), 0., [(50, 'notification'), (400, 'turn')], (28, 50)),
+  ((51, 50), None, 0., [(50, 'notification')], (28, 50)),
+  ((51, 1), (13, 400), 10., [(1, 'notification'), (400, 'turn')], (10, 395)),
+  ((12, 1), (13, 400), 10., [(1, 'turn'), (400, 'turn')], (10, 395)),
+  ((12, 1), None, 10., [(1, 'turn')], None),
+  ((12, 1), (13, 2), 10., [(1, 'turn')], None),  # both passed: the turn that comes first
+])
+def test_springbok_noo_v8_hears_of_the_turn_beside_the_one_for_n16(publisher, current, upcoming, speed, wire, n16):
+  clock, _, _, _, _, _ = publisher
+  navi = control(stamp=9_500_000_000)
+  navi = replace(navi, current=replace(navi.current, turn_type=current[0], distance_m=current[1]))
+  if upcoming is not None:
+    navi = replace(navi, next=replace(navi.current, turn_type=upcoming[0], distance_m=upcoming[1]))
+  route = start_external(publisher, navi)
+  instruction, context = instruction_context(publisher, route, speed)
+  assert [(m.distance, m.type) for m in instruction.allManeuvers] == wire and context_ready(context, clock[0])
+  given = navigation_input(instruction.allManeuvers, speed * .5)
+  assert not given.any() if n16 is None else given[n16[0]] == 1 and given[-1] == pytest.approx(n16[1] / 100)
+
+
+def test_navdy_keeps_the_turn_that_the_car_has_come_up_to(publisher, monkeypatch):
+  from openpilot.selfdrive.navdy.tests.test_model_navigation import tracker
+  clock, svc, sm, pm, _, _ = publisher
+  svc.navi_source = 1
+  source = tracker()
+  monkeypatch.setattr(svc.navdy_navigation, 'model_read', lambda: source.snapshot(clock[0]))
+  route = svc._publish_model_route(sm, pm)
+  clock[0] = 11.5
+  instruction, context = instruction_context(publisher, route, speed=100.)
+  assert context_ready(context, clock[0]) and len(instruction.allManeuvers) == 1
+  assert not navigation_input(instruction.allManeuvers, 100. * 1.6).any()  # nothing for N16
 
 
 def test_legacy_next_does_not_survive_a_v2_current_only_update(publisher):
@@ -427,7 +464,7 @@ def test_legacy_next_does_not_survive_a_v2_current_only_update(publisher):
   svc.carrot_navi_control = navi
   route = svc._publish_model_route(sm, pm)
   instruction, context = instruction_context(publisher, route, speed=20.)
-  assert not instruction.carrotRouteId and not context_ready(context, clock[0])
+  assert [m.distance for m in instruction.allManeuvers] == [1.] and not navigation_input(instruction.allManeuvers, 20. * .1).any()
   assert svc.nTBTTurnTypeNext == 13  # Existing display/control state is not rewritten.
 
 

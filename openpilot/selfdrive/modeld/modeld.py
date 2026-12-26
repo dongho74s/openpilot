@@ -110,7 +110,8 @@ def lat_smoothing_for_output(model_output: dict[str, np.ndarray], base_lat_smoot
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
-                          lat_action_t: float, long_action_t: float, v_ego: float, lat_smooth_seconds: float, vEgoStopping: float) -> log.ModelDataV2.Action:
+                          lat_action_t: float, long_action_t: float, v_ego: float, lat_smooth_seconds: float, vEgoStopping: float,
+                          min_speed: float = 1.0) -> log.ModelDataV2.Action:
   plan = model_output['plan'][0]
   desired_accel, should_stop, _, desired_velocity_now = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
                                                    plan[:,Plan.ACCELERATION][:,0],
@@ -130,7 +131,7 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                                 lat_action_t)
   else:
     desired_accel = model_output['action'][0,1]
-    desired_curvature = model_output['action'][0,0] / (max(1.0, v_ego))**2
+    desired_curvature = model_output['action'][0,0] / (max(min_speed, v_ego))**2
     #should_stop = (v_ego < 0.3 and desired_accel < 0.1)
   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
   desired_velocity_now = smooth_value(desired_velocity_now, prev_action.desiredVelocity, LONG_SMOOTH_SECONDS)
@@ -890,10 +891,11 @@ def main(demo=False):
       lat_delay_dynamic = lat_delay_base + lat_smooth_input
       lat_smooth_seconds_dynamic = lat_smoothing_for_output(model_output, lat_smooth_seconds, internal_output)[0]
 
-      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping)
-      noo_curvature = model_output.pop('_noo_curvature', None)
-      if noo_curvature is not None:
-        action.desiredCurvature = noo_curvature  # Springbok NOO v8 in a right turn (jetlink/noo_v8.py)
+      noo = model_output.pop('_noo', None)  # Springbok NOO v8 drives (jetlink/noo_v8.py)
+      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping,
+                                     1.0 if noo is None else noo.MIN_SPEED)
+      if noo is not None and noo.curvature is not None and time.monotonic() < noo.until:
+        action.desiredCurvature = noo.curvature
       prev_action = action
       model_output_valid = live_calib_seen and getattr(model, 'output_valid', True)
       fill_model_msg(modelv2_send, model_output, action,

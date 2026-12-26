@@ -1317,7 +1317,8 @@ def test_every_backend_but_an_internal_action_head_keeps_the_previous_action_t()
   decided = "internal_output = model is small_model or (getattr(model, 'small', None) is small_model and (not getattr(model, 'active', False)))"
   smooth = "lat_smooth_seconds_dynamic = lat_smoothing_for_output(model_output, lat_smooth_seconds, internal_output)[0]"
   assert decided in body and smooth in body and body.index(decided) < body.index(smooth)
-  assert "get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping)" in body
+  assert "get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping, " + \
+         "1.0 if noo is None else noo.MIN_SPEED)" in body
   # only an internal ModelState with an action head reads internal_action_t
   ms = ast.unparse(next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ModelState"))
   assert "self.bare_action_t = not usbgpu and 'action' in self.output_slices" in ms

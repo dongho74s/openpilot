@@ -661,7 +661,7 @@ def moving_join(monkeypatch, tmp_path, *, v_ego=8., enabled=False):
   def frame(prepare_only=False):
     sm.recv_time = dict.fromkeys(sm, time.monotonic())
     j.next_status = 0
-    j.update(sm, NS(timestamp_sof=0))
+    j.update(sm, NS(timestamp_sof=0, frame_id=7))
     return j.run({}, {}, inputs, prepare_only)
   return j, sm, frame, calls
 
@@ -800,8 +800,11 @@ def test_a_reply_after_the_internal_model_took_too_long_is_not_used(monkeypatch,
     frame()
   run, model_time = j.small.run, model.SWITCH_TIME + .01
   j.small.run = lambda *a: time.sleep(model_time) or run(*a)
+  followed = []  # Springbok NOO v8 follows the car with every frame, also with this one (Codex 2026-12-27)
+  j.noo = NS(prepare=lambda *a: True, correct=lambda output: output, steer=lambda output, late: followed.append(late))
   assert frame() == 'local' and not j.active
-  j.small.run = run
+  assert followed == [True, True]  # that of the frame before and its own
+  j.small.run, j.noo = run, None
   assert frame() == 'external'
 
 

@@ -62,6 +62,7 @@ class MapInput:
     self.selected_route_id = 0
     self.route_changed_at = 0.
     self.map = self.navigation = None
+    self.guided = False  # noo_v8.Guidance had the guidance of this frame
     self.status = {}
     self._status(False, 'unsupported_model')
 
@@ -109,6 +110,13 @@ class MapInput:
       meta.navInputDistance = float(command[-1]) * 100.
 
   def update(self, model, speed=0.):
+    noo, self.guided = _noo(model), False
+    result = self._update(model, noo, speed)
+    if noo is not None and not self.guided:
+      noo.guidance.reset()  # what comes after this is new to it
+    return result
+
+  def _update(self, model, noo, speed):
     if not _supports(model):
       self.sm = self.client = self.image = None
       self.map = self.navigation = None
@@ -125,7 +133,6 @@ class MapInput:
     self._status(True, 'navigation_not_yet_available')
     speed = guidance_speed(speed)
     now = time.monotonic()
-    noo = _noo(model)
     try:
       if self.sm is None:
         if now < self.context_retry_at:
@@ -169,11 +176,16 @@ class MapInput:
         navigation = navigation_input(maneuvers, traveled)
       else:
         navigation = noo.guidance.update(maneuvers, traveled, now, speed, route_id, image_valid)
-        if model.noo_motion is None:  # it cannot follow the car with this frame, and steers without the route
+        self.guided = True
+        if model.noo_motion is None or now >= model.noo_motion.until:  # it cannot follow the car with this frame, and gets no route
           self._status(True, 'navigation_unavailable', route=True)
           return result
       if not navigation[:-1].any():
-        self.image = None
+        if noo is None:
+          self.image = None
+        elif image_valid:  # it had the map without guidance in ssikssik's cars, and before a turn comes within its reach
+          self.map[:] = self.image
+          self._status(True, 'tbt_unavailable', route=True, image=True)
         return result
       self.navigation[0] = navigation
       if image_valid:

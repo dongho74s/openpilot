@@ -499,31 +499,64 @@ def test_egpu_n16_gets_the_same_map_and_navigation_as_the_jetson(setup, navigati
 def springbok_noo(setup):
   from openpilot.selfdrive.modeld.jetlink import contracts, noo_v8
   model = setup[3]
-  model.spec, model.noo, model.noo_motion = contracts.NAV_SPECS[noo_v8.SPRINGBOK_NOO], noo_v8.Navigation(), object()
+  model.spec, model.noo, model.noo_motion = contracts.NAV_SPECS[noo_v8.SPRINGBOK_NOO], noo_v8.Navigation(), NS(until=np.inf)
   return setup
 
 
-def test_springbok_noo_v8_is_given_no_route_for_a_car_it_cannot_follow(springbok_noo):
+@pytest.mark.parametrize('motion', [None, NS(until=9.99), NS(until=10.)])
+def test_springbok_noo_v8_is_given_no_route_for_a_car_it_cannot_follow(springbok_noo, motion):
   _, _, _, model, reader = springbok_noo
   result = reader.update(model, 10.)
   assert result['nav_map'].any() and result['navigation'][0, 15] == 1 and reader.status['nav_input_reason'] == 'ready'
-  model.noo_motion = None
+  model.noo_motion = motion
   assert_zero(reader.update(model, 10.))
   assert reader.status['nav_input_not_yet_available'] and reader.status['nav_input_reason'] == 'navigation_unavailable'
   meta = NS(navInputCommand=0, navInputDistance=0.)
   reader.write_model_meta(meta, external_output=True)
   assert meta.navInputCommand == 0  # and nothing is shown
-  model.noo_motion = object()
+  model.noo_motion = NS(until=np.inf)
   assert reader.update(model, 10.)['nav_map'].any()  # the picture was kept
 
 
-def test_springbok_noo_v8_shows_no_route_that_it_was_not_given(springbok_noo):
+@pytest.mark.parametrize('maneuvers', [[], [NS(type='turn', modifier='left', distance=5000.)], [NS(type='notification', modifier='', distance=50.)]])
+def test_springbok_noo_v8_has_the_map_where_there_is_no_turn_for_it(springbok_noo, maneuvers):
   _, context, _, model, reader = springbok_noo
-  context['navInstructionCarrot'].allManeuvers = [NS(type='turn', modifier='left', distance=5000.)]
-  assert_zero(reader.update(model, 10.))
-  assert not reader.status['nav_tbt_available'] and reader.status['nav_input_reason'] == 'tbt_unavailable'
+  context['navInstructionCarrot'].allManeuvers = maneuvers
+  result = reader.update(model, 10.)
+  assert result['nav_map'].any() and not result['navigation'].any()
+  assert not reader.status['nav_tbt_available'] and reader.status['nav_map_available'] and reader.status['nav_input_reason'] == 'tbt_unavailable'
+  meta = NS(navInputCommand=0, navInputDistance=0.)
+  reader.write_model_meta(meta, external_output=True)
+  assert meta.navInputCommand == 0
+  assert reader.update(model, 10.)['nav_map'].any()  # the picture is kept
   del model.noo  # N16
-  assert reader.update(model, 10.)['navigation'][0, 15] == 1
+  result = reader.update(model, 10.)
+  assert result['nav_map'].any() == result['navigation'].any() == bool(maneuvers)
+
+
+@pytest.mark.parametrize('lost', [None, 'invalid', 'late', 'speed', 'route', 'error'])
+def test_springbok_noo_v8_forgets_a_turn_whose_guidance_was_lost(springbok_noo, monkeypatch, lost):
+  clock, context, _, model, reader = springbok_noo
+  instruction = context['navInstructionCarrot']
+  instruction.allManeuvers = [NS(type='turn', modifier='right', distance=4.)]
+  assert reader.update(model, 8.)['navigation'][0, 10] == 1
+  clock[0] += .45
+  assert reader.update(model, 8.)['navigation'][0, 10] == 1  # at 0 m
+  with monkeypatch.context() as patch:
+    if lost == 'invalid':
+      patch.setitem(context.valid, 'navInstructionCarrot', False)
+    elif lost == 'late':
+      patch.setattr(instruction, 'instructionMonoTime', 0)
+    elif lost == 'route':
+      patch.setattr(context['navRoute'], 'carrotRouteId', 0)
+    elif lost == 'error':
+      patch.setattr(instruction, 'allManeuvers', [NS(type='turn', modifier='round', distance=4.)])
+    result = reader.update(model, float('nan') if lost == 'speed' else 8.)
+    assert result['navigation'].any() == (lost is None) and (lost is None or not result['nav_map'].any())
+  clock[0] += .05
+  reader.context_retry_at = 0.
+  instruction.allManeuvers = [NS(type='turn', modifier='right', distance=0.)]
+  assert reader.update(model, 8.)['navigation'].any() == (lost is None)
 
 
 def test_springbok_noo_v8_keeps_a_turn_that_the_car_has_come_up_to(springbok_noo):

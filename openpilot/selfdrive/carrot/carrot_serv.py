@@ -2376,7 +2376,8 @@ class CarrotServ:
       now = time.monotonic()
       if (state is not None and model_route.generation and model_route.source == 'navdy'
           and model_route.session == state.session and 0 <= now - state.observed < TBT_MAX_AGE
-          and speed is not None and state.distance >= speed * (now - state.observed)):
+          and speed is not None):
+        # Also one that the car has come up to since: MapInput leaves it out for N16, and Springbok NOO v8 keeps to it a while
         inst.valid = True
         instruction.carrotRouteId = model_route.generation
         instruction.navigationSource = 'navdy'
@@ -2396,28 +2397,45 @@ class CarrotServ:
     # Model inputs use immutable, independently timed observations instead.
     current = getattr(self, 'model_guidance_current', None)
     upcoming = getattr(self, 'model_guidance_next', None)
+    selected = None  # the maneuver for N16: the first one still ahead
+    beside = None  # for Springbok NOO v8, which keeps to a turn that the car has come up to, and looks past a notification
     for item in (current, upcoming):
       if item is None:
-        return
+        break
       source, session, observed, turn_type, distance = item
       if (source != model_route.source or session != model_route.session
           or observed <= 0 or observed < model_route.observed
           or not 0 <= now_ns - observed < int(TBT_MAX_AGE * 1e9)
           or not finite_number(distance) or distance < 0):
-        return
+        break
       maneuver_type, modifier, _ = nav_type_mapping.get(turn_type, ('invalid', '', -1))
       command = valhalla_type(maneuver_type, modifier)
       if command is None:
-        return
-      if command <= 6 or distance - speed * ((now_ns - observed) / 1e9) < 0:
+        break
+      if command <= 6:
         continue
-      # The wire format has one clock for all maneuvers. Emit only the selected
-      # model maneuver, with its own original distance; MapInput projects it.
-      instruction.allManeuvers = [{'distance': float(distance), 'type': maneuver_type, 'modifier': modifier}]
-      instruction.carrotRouteId = model_route.generation
-      instruction.navigationSource = source
-      instruction.instructionMonoTime = instruction.distanceMonoTime = observed
+      maneuver = observed, float(distance), maneuver_type, modifier
+      if distance - speed * ((now_ns - observed) / 1e9) < 0:
+        beside = beside or maneuver
+      elif selected is None:
+        selected = maneuver
+        if maneuver_type != 'notification':
+          break
+      else:
+        beside = maneuver
+    if selected is None and beside is None:
       return
+    # The wire format has one clock for all maneuvers: that of the selected one, which has its own original distance.
+    # MapInput projects it, and leaves out for N16 what was passed. The other one is moved to that clock.
+    clock = (selected or beside)[0]
+    maneuvers = []
+    for observed, distance, maneuver_type, modifier in sorted(filter(None, (selected, beside)), key=lambda one: one[1] + speed * one[0] / 1e9):
+      distance = distance if observed == clock else max(0., distance + speed * (observed - clock) / 1e9)
+      maneuvers.append({'distance': distance, 'type': maneuver_type, 'modifier': modifier})
+    instruction.allManeuvers = maneuvers
+    instruction.carrotRouteId = model_route.generation
+    instruction.navigationSource = model_route.source
+    instruction.instructionMonoTime = instruction.distanceMonoTime = clock
 
   def _publish_model_route(self, sm, pm):
     if not hasattr(self, 'model_routes'):

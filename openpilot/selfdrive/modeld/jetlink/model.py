@@ -338,18 +338,17 @@ class JoiningModel:
 
   def _fill(self, inputs):
     fill_inputs(self.views, inputs, self.prev_desire)
-    if self.noo is not None:
-      self.noo.prepare(self.views, self.noo_motion)
+    if self.noo is not None and not self.noo.prepare(self.views, self.noo_motion) and self.nav_input_status.get('nav_input_reason') == 'ready':
+      # The car could still be followed when MapInput gave the route. The badge and modelV2 read this one as well.
+      self.nav_input_status.update(nav_input_reason='navigation_unavailable', nav_tbt_available=False, nav_map_available=False,
+                                   nav_input_not_yet_available=True)
 
   def _parse(self, output):
     if self.noo is None:
       return parse_outputs(self.parser, self.spec, output)
     self.noo.correct(output)
-    curvature = self.noo.steer(output)
-    parsed = parse_outputs(self.parser, self.spec, output)
-    if curvature is not None:
-      parsed['_noo_curvature'] = curvature
-    return parsed
+    steering = noo_v8.Steering(self.noo.steer(output), self.noo.motion.until if self.noo.motion is not None else 0.)
+    return {**parse_outputs(self.parser, self.spec, output), '_noo': steering}
 
   def _set_warp_aside(self, aside):
     """True once its file is where it belongs: ask again with the next frame, the realtime thread does not wait for the disk."""
@@ -461,6 +460,8 @@ class JoiningModel:
           if self._still_disengaged():
             self._joined()
             return parsed
+        elif output is not None and self.noo is not None:
+          self.noo.steer(self.noo.correct(output), late=True)  # the next frame tries again, and goes on from this one
       except Exception as exc:
         error = exc
     if error is not None:
