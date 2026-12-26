@@ -3,6 +3,7 @@ import re
 import time
 from dataclasses import dataclass
 from enum import IntEnum
+from openpilot.common import restart_record
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
 from openpilot.system.hardware import HARDWARE
@@ -219,7 +220,7 @@ class MiciOffroadAlerts(Scroller):
     update_alert_data = AlertData(key="UpdateAvailable", text="", severity=-1)
     self.sorted_alerts.append(update_alert_data)
     update_alert_item = AlertItem(update_alert_data)
-    update_alert_item.set_click_callback(lambda: HARDWARE.reboot())
+    update_alert_item.set_click_callback(lambda: (restart_record.request("screen_update"), HARDWARE.reboot()))
     self.alert_items.append(update_alert_item)
     self._scroller.add_widget(update_alert_item)
 

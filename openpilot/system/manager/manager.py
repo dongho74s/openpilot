@@ -16,9 +16,10 @@ from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.stopping_params import get_stopping_speed
 from openpilot.common.repo_update import release_boot_lock
+from openpilot.common import restart_record
 from openpilot.common.text_window import TextWindow
 from openpilot.system.hardware import HARDWARE
-from openpilot.system.hardware.automatic_shutdown import try_automatic_shutdown
+from openpilot.system.hardware.automatic_shutdown import message_is_fresh, try_automatic_shutdown
 from openpilot.system.wayon_shutdown_notice import notify_automatic_shutdown
 from openpilot.system.manager.camera_config import configure_wide_camera
 from openpilot.selfdrive.monitoring.config import configure_monitoring
@@ -77,6 +78,11 @@ def manager_init() -> UpdateStatus:
   update_status = UpdateStatus(BASEDIR)
 
   params = Params()
+  # Why the comma went off last time, for the logs of this boot. Never stops the boot.
+  try:
+    restart_record.begin_session(params, build_metadata.openpilot.git_commit)
+  except Exception:
+    cloudlog.exception("restart record failed")
   params.clear_all(ParamKeyFlag.CLEAR_ON_MANAGER_START)
   params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)
   params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)
@@ -211,6 +217,13 @@ def clear_ignition_on_params(params: Params) -> None:
   params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
 
 
+def car_voltage(sm) -> tuple[int, float] | None:
+  """In mV, and when it was received."""
+  if not message_is_fresh(sm, 'peripheralState', time.monotonic()) or sm['peripheralState'].pandaType == log.PandaState.PandaType.unknown:
+    return None
+  return sm['peripheralState'].voltage, sm.recv_time['peripheralState']
+
+
 def read_rss_kb(pid: int) -> int:
   try:
     with open(f"/proc/{pid}/status") as f:
@@ -257,6 +270,7 @@ def manager_thread(update_status: UpdateStatus) -> None:
   ignition_prev = False
 
   while True:
+    restart_record.add_power_chip(params, cloudlog.warning)
     sm.update(1000)
     now = time.monotonic()
 
@@ -342,12 +356,14 @@ def manager_thread(update_status: UpdateStatus) -> None:
       if params.get_bool(param):
         shutdown = True
         params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}")
+        restart_record.note_exit(param, car_voltage(sm))
         cloudlog.warning(f"Shutting down manager - {param} set")
 
     if shutdown:
       break
 
-    automatic_reason = try_automatic_shutdown(sm, params, HARDWARE.shutdown, notify=notify_automatic_shutdown)
+    automatic_reason = try_automatic_shutdown(sm, params, HARDWARE.shutdown, notify=notify_automatic_shutdown,
+                                              note=lambda reason: restart_record.note_exit(f"AutomaticShutdown {reason}", car_voltage(sm)))
     if automatic_reason is not None:
       params.put("LastManagerExitReason", f"AutomaticShutdown {automatic_reason} {datetime.datetime.now()}")
       cloudlog.warning({"event": "Automatic poweroff requested", "reason": automatic_reason})
@@ -373,6 +389,7 @@ def main() -> None:
     sentry.capture_exception()
   finally:
     if system_stop:
+      restart_record.note_exit("system_stop", keep=True)
       time.sleep(SYSTEM_STOP_GRACE_S)
     manager_cleanup()
 

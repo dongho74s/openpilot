@@ -4,6 +4,7 @@ import pyray as rl
 from enum import IntEnum
 from collections.abc import Callable
 
+from openpilot.common import restart_record
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.time_helpers import system_time_valid
@@ -200,6 +201,7 @@ class UpdateOpenpilotBigButton(BigButton):
       if self.get_value() == "download update":
         os.system("pkill -SIGHUP -f system.updated.updated")
       elif self.get_value() == "update now":
+        restart_record.request("screen_update")
         ui_state.params.put_bool("DoReboot", True)
       else:
         os.system("pkill -SIGUSR1 -f system.updated.updated")
@@ -293,9 +295,11 @@ class DeviceLayoutMici(NavScroller):
     self._fcc_dialog: HtmlModal | None = None
 
     def power_off_callback():
+      restart_record.request("screen_poweroff")
       ui_state.params.put_bool("DoShutdown", True)
 
     def reboot_callback():
+      restart_record.request("screen_reboot")
       ui_state.params.put_bool("DoReboot", True)
 
     def reset_calibration_callback():

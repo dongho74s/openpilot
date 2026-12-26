@@ -109,7 +109,7 @@ def automatic_shutdown_reason(request, sm, now, low_mv=LOW_VOLTAGE_MV):
   return request["reason"]
 
 
-def try_automatic_shutdown(sm, params, shutdown, clock=time.monotonic, notify=None):
+def try_automatic_shutdown(sm, params, shutdown, clock=time.monotonic, notify=None, note=None):
   def current_reason():
     return automatic_shutdown_reason(params.get(REQUEST_KEY), sm, clock(), low_voltage_mv(params))
 
@@ -132,5 +132,11 @@ def try_automatic_shutdown(sm, params, shutdown, clock=time.monotonic, notify=No
     sm.update(0)
     if current_reason() != reason:
       return None
+  if note is not None:
+    # Before the poweroff, whose SIGTERM may come first. It must not wait for anything (common/restart_record.py).
+    try:
+      note(reason)
+    except Exception:
+      pass
   shutdown()
   return reason

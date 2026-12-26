@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pyray as rl
 
+from openpilot.common import restart_record
 from openpilot.common.file_chunker import get_manifest_path
 from openpilot.selfdrive.modeld.helpers import active_usbgpu_compiled_path
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
@@ -95,6 +96,7 @@ class UsbGpuLayoutMici(NavScroller):
       path = active_usbgpu_compiled_path()
       if path is not None:
         Path(get_manifest_path(path)).unlink(missing_ok=True)
+      restart_record.request("screen_egpu_compile")
       ui_state.params.put_bool("DoReboot", True, block=True)
 
     icon = gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70)

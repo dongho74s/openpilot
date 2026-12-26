@@ -139,8 +139,10 @@ def _jetson_disk_running() -> bool:
 
 
 def _request_reboot() -> None:
+  from openpilot.common import restart_record
   from openpilot.common.params import Params
 
+  restart_record.request("auto_update")
   Params().put_bool("DoReboot", True)
 
 

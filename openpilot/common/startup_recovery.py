@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 
+from openpilot.common import restart_record
 from openpilot.common.repo_update import child_lock_kwargs, recover_stale_index_lock, repo_lock
 from openpilot.common.reboot import reboot_device
 from openpilot.common.rebuild_request import request_full_rebuild
@@ -120,6 +121,7 @@ class RecoveryUpdate:
       with repo_lock():
         request_full_rebuild()
         self._set('rebuild_rebooting', 'Full rebuild requested. Rebuilding after reboot.')
+        restart_record.request('recovery_rebuild')
         self.reboot()
     except Exception as exc:
       print(f'Startup recovery rebuild failed: {exc}', flush=True)
@@ -136,6 +138,7 @@ class RecoveryUpdate:
           return
         self._pending_reboot = target
         self._set('rebooting', target[:10])
+        restart_record.request('recovery_update')
         self.reboot()
     except Exception as exc:
       print(f'Startup recovery update failed: {exc}', flush=True)

@@ -229,7 +229,7 @@ def test_actual_manager_loop_uses_cancellable_auto_path(mode):
   params = NS(get=lambda k: values.get(k), get_bool=lambda k: bool(values.get(k, False)),
               get_float=lambda k: {LOW_VOLTAGE_KEY: 11.5}[k],
               put=lambda k, v: values.update({k: v}), put_bool=lambda k, v: values.update({k: v}))
-  polls = []
+  polls, noted = [], []
 
   def update(timeout):
     polls.append(timeout)
@@ -255,6 +255,8 @@ def test_actual_manager_loop_uses_cancellable_auto_path(mode):
     "datetime": datetime, "HARDWARE": NS(shutdown=shutdown),
     "notify_automatic_shutdown": Mock(),
     "try_automatic_shutdown": lambda s, p, fn, **kw: try_automatic_shutdown(s, p, fn, clock=lambda: 100., **kw),
+    "restart_record": NS(note_exit=lambda reason, volts: noted.append((reason, volts, shutdown.called)), add_power_chip=Mock()),
+    "car_voltage": lambda s: s["peripheralState"].voltage,
   }
   exec(compile(ast.Module(body=[thread], type_ignores=[]), "manager.py", "exec"), globals_)
   globals_["manager_thread"](NS(update=lambda *_: False))
@@ -263,18 +265,21 @@ def test_actual_manager_loop_uses_cancellable_auto_path(mode):
     assert polls == [1000, 0, 0]
     globals_["notify_automatic_shutdown"].assert_called_once_with("low_voltage", sm, params)
     assert values["LastManagerExitReason"].startswith("AutomaticShutdown low_voltage ")
+    assert noted == [("AutomaticShutdown low_voltage", 11400, False)]  # before the poweroff, whose SIGTERM may come first
     assert "DoShutdown" not in values
   elif mode == "ignition_during_final_check":
     globals_["notify_automatic_shutdown"].assert_not_called()
     shutdown.assert_not_called()
     assert polls == [1000, 0, 1000]
     assert values["LastManagerExitReason"].startswith("DoReboot ")
+    assert noted == [("DoReboot", 11400, False)]
     assert globals_["ensure_running"].call_count == 3
   else:
     globals_["notify_automatic_shutdown"].assert_not_called()
     shutdown.assert_not_called()  # Manual poweroff/reboot stays in main(), after cleanup.
     assert polls == [1000]
     assert values["LastManagerExitReason"].startswith("DoShutdown " if mode == "manual_shutdown" else "DoReboot ")
+    assert noted == [("DoShutdown" if mode == "manual_shutdown" else "DoReboot", 11400, False)]
 
 
 @pytest.mark.parametrize("reason", ["low_voltage", "offroad_timeout"])
@@ -292,6 +297,19 @@ def test_notice_precedes_poweroff_but_failure_does_not_prevent_it(reason, fails)
   assert try_automatic_shutdown(sm, params, shutdown, clock=lambda: 100., notify=notify) == reason
   assert order == ["notice", "shutdown"]
   assert sm.update.call_count == 2
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_note_has_the_checked_reason_and_never_prevents_the_poweroff(fails):
+  sm, params, shutdown, noted = Messages(), Mock(), Mock(), []
+  params.get.side_effect = [request(), request(), request("offroad_timeout")]  # hardwared changes it right after the last check
+  def note(reason):
+    assert not shutdown.called
+    noted.append(reason)
+    if fails:
+      raise OSError("disk")
+  assert try_automatic_shutdown(sm, params, shutdown, clock=lambda: 100., note=note) == "low_voltage"
+  assert noted == ["low_voltage"] and shutdown.call_count == 1
 
 
 @pytest.mark.parametrize("change", ["ignition", "onroad", "recovery", "withdraw", "stale", "reason"])
