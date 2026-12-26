@@ -276,8 +276,28 @@ def test_an_instruction_that_got_too_old_is_not_sent():
   for until, sent in ((np.inf, True), (time.monotonic() + 60, True), (time.monotonic() - .001, False)):
     nav, inputs = noo_v8.Navigation(), views(10)
     nav.until = until
-    assert nav.prepare(inputs, noo_v8.Motion(1, 1, 5., 0., np.inf)) == inputs['navigation'].any() == inputs['nav_map'].any() == sent
+    assert nav.prepare(inputs, noo_v8.Motion(1, 1, 5., 0., np.inf)) == (sent, sent) == (inputs['navigation'].any(), inputs['nav_map'].any())
     assert (nav.command == 10) == sent and nav.motion is not None  # the car is followed all the same
+
+
+def test_a_map_that_got_too_old_is_not_sent():
+  """Codex 2026-12-27: ssikssik's sends the guidance alone then, and no turn is followed without the map."""
+  nav, inputs = noo_v8.Navigation(), views(10)
+  nav.map_until = time.monotonic() - .001
+  joining = model.JoiningModel.__new__(model.JoiningModel)
+  joining.noo, joining.views, joining.noo_motion = nav, inputs, noo_v8.Motion(1, 1, 5., 0., np.inf)
+  joining.nav_input_status = {'nav_input_reason': 'ready', 'nav_tbt_available': True, 'nav_map_available': True, 'nav_input_not_yet_available': False}
+  joining._prepare_noo({'img': object(), 'big_img': object()})
+  assert inputs['navigation'].any() and not inputs['nav_map'].any() and nav.command is None
+  assert joining.nav_input_status == {'nav_input_reason': 'map_not_yet_available', 'nav_tbt_available': True, 'nav_map_available': False,
+                                      'nav_input_not_yet_available': False}
+
+
+def test_a_turn_after_a_notice_is_counted_from_its_own_first_frame():
+  """Codex 2026-12-27: ssikssik's begins anew after a notification, and here the frame before counted too."""
+  guidance, turn = noo_v8.Guidance(), [NS(type='turn', modifier='right', distance=1.)]
+  assert not guidance.update([NS(type='notification', modifier='', distance=50.)], 0., 10., 3., 1, True).any()
+  assert guidance.update(turn, 1.1, 10.05, 3., 1, True)[10] == 1 and guidance.there[1] == 0.
 
 
 def test_a_missing_camera_frame_leaves_nothing_to_follow(monkeypatch):

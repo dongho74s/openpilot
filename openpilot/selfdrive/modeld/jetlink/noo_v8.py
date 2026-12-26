@@ -188,6 +188,7 @@ class Guidance:
       self.near = self.there = None
     self.turn = turn
     if turn is None:
+      self.at = None  # the next one begins anew
       return self._later(maneuvers, traveled)
     if distance > 0 and distance >= traveled:
       self.near = now if distance <= self.NEAR else None
@@ -247,23 +248,25 @@ class Navigation:
     self.guidance = Guidance()
     self.turn = RightTurn()
     self.motion = None
-    self.until = math.inf  # monotonic s: how long the guidance of this frame may be used
+    self.until = self.map_until = math.inf  # monotonic s: how long the guidance and the map of this frame may be sent
     self.command = None
     self.turning = False
 
   def prepare(self, views, motion):
     """The route inputs of this frame, as filled for the model. motion: see motion(). They wait here for the reply.
-    False: the model gets no route with this frame."""
+    Whether the model gets the guidance with this frame, and whether the map."""
     navigation, image = views['navigation'], views['nav_map']
-    motion = current(motion)
-    routed = motion is not None and time.monotonic() < self.until
+    motion, now = current(motion), time.monotonic()
+    routed = motion is not None and now < self.until
+    mapped = routed and now < self.map_until
     if not routed:
       navigation.fill(0)
+    if not mapped:
       image.fill(0)
     command = navigation[0]
     near = 0 <= command[-1] <= 1 and max(command[RIGHT], command[LEFT]) == 1 and np.count_nonzero(command[:-1]) == 1
     self.motion, self.command = motion, int(np.argmax(command[:-1])) if near and image.any() else None
-    return routed
+    return routed, mapped
 
   def correct(self, outputs):
     """The model's raw outputs with its route corrections in place."""

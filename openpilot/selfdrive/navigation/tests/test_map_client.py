@@ -572,11 +572,11 @@ def test_springbok_noo_v8_keeps_a_turn_that_the_others_no_longer_have(springbok_
   assert command is None or result['navigation'][0, command] == 1 and reader.status['nav_input_reason'] == 'ready'
   if case == 'passed':
     assert result['navigation'][0, -1] == 0 and reader.status['nav_provenance']['context_expires'] == pytest.approx(11.7)
-    assert model.noo.until == pytest.approx(11.7)
+    assert model.noo.until == pytest.approx(11.7) and model.noo.map_until == pytest.approx(clock[0] - .05 + .5)
     # The map is read, or the images are warped, while its time runs out
     views = {name: value.copy() for name, value in result.items()}
     clock[0] = 11.71
-    assert not model.noo.prepare(views, NS(until=np.inf)) and not views['navigation'].any() and not views['nav_map'].any()
+    assert model.noo.prepare(views, NS(until=np.inf)) == (False, False) and not views['navigation'].any() and not views['nav_map'].any()
     context.recv_time['navInstructionCarrot'] = context.recv_time['navRoute'] = 11.7
     assert_zero(reader.update(model, 8.))
 
