@@ -299,6 +299,8 @@ Fairy Tale, e0623b24, Mountain Dew, Train Track, Springbock, Impala, Warthog.
 그 뒤로는 인터넷 없이 eGPU로 돌립니다. 젯슨(N16)은 이 선택과 별개라 영향을 받지 않습니다. eGPU가 없거나 준비가 안 되면 내장 모델로 달립니다.
 
 - 필요한 장비: AMD RX 9060 / 9060 XT(gfx1200), tinygrad 전용 펌웨어의 ASM2464 USB 브리지(USB ID `ADD1:0001` 또는 `3801:0001`), 5Gbps 이상 연결, GPU 별도 12V 전원, AGNOS 19.8-carrot-bt1.
+- 체스트넛(ASM2464) 펌웨어: 주차하고 시동을 끈 뒤 웹 터미널에서 `carrot chestnut`으로 버전을 보고 `carrot chestnut update`로 설치합니다.
+  업데이트만으로는 보드에 설치되지 않습니다. 설치가 끝날 때까지 전원과 케이블을 건드리지 마세요. 이전 버전(`ed4e39b7`)도 계속 쓸 수 있습니다.
 - 젯슨과 eGPU를 같은 USB 포트로 동시에 쓸 수는 없습니다.
 - 은퇴한 MD v3의 eGPU 파일은 오프로드일 때 자동으로 지웁니다(사용 중이거나 고른 모델은 지우지 않음).
 - Fairy Tale부터 Warthog까지 7개는 콤마가 eGPU용으로 만든 모델을 원본 모델 서버 대신 깃허브 릴리스(`github.com/leehyuk1108/carrotpilot`)에서 받습니다.

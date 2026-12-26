@@ -10,6 +10,8 @@ carrot vision status
 carrot vision logs --lines 120
 carrot vision stop
 carrot web-intro
+carrot chestnut          # eGPU bridge firmware: show versions
+carrot chestnut update   # parked and ignition off: flash the bundled one
 ```
 
 The login-shell bootstrap exports the `carrot` function before opening Bash.

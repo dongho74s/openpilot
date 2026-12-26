@@ -47,6 +47,15 @@ def test_usbgpu_status_checks_firmware(tmp_path):
   assert usbgpu.usbgpu_status(True, False, False, False, tmp_path) == "firmware mismatch"
 
 
+def test_usbgpu_accepts_the_bundled_and_the_previous_firmware(tmp_path):
+  image = (MODULE_PATH.parent / "chestnut" / "firmware_wrapped.bin").read_bytes()
+  assert f"custom {usbgpu.USBGPU_FW_VERSION}-CLEAN".encode() in image
+  device = make_device(tmp_path)
+  for version in (usbgpu.USBGPU_FW_VERSION, "ed4e39b7"):
+    (device / "product").write_text(f"custom {version}-CLEAN")
+    assert usbgpu.usbgpu_status(True, False, False, False, tmp_path) == "ready"
+
+
 def test_usbgpu_badge_state_prioritizes_failures_and_loading():
   assert usbgpu.usbgpu_badge_state(False, False, False, False) == "not_compiled"
   assert usbgpu.usbgpu_badge_state(True, False, False, False) == "ready"

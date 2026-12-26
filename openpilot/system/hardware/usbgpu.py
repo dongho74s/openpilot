@@ -9,7 +9,9 @@ from pathlib import Path
 from openpilot.common.basedir import BASEDIR
 
 
-USBGPU_FW_VERSION = "ed4e39b7"
+USBGPU_FW_VERSION = "8516b768"
+# Boards are only flashed by hand (carrot chestnut update), so the previous build keeps working until then.
+USBGPU_SUPPORTED_FW_VERSIONS = (USBGPU_FW_VERSION, "ed4e39b7")
 USBGPU_USB_IDS = ((0xADD1, 0x0001), (0x3801, 0x0001))
 USB_DEVICES_PATH = Path("/sys/bus/usb/devices")
 USBGPU_CHECK_ATTEMPTS = 2
@@ -52,7 +54,7 @@ def _read_int(path: Path, base: int = 10) -> int:
 
 
 def is_current_usbgpu_firmware(product: str) -> bool:
-  return product == f"custom {USBGPU_FW_VERSION}-CLEAN"
+  return product in {f"custom {version}-CLEAN" for version in USBGPU_SUPPORTED_FW_VERSIONS}
 
 
 def _controller(device: Path) -> Path | None:
