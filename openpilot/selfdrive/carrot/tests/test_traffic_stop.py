@@ -594,9 +594,10 @@ class LinePair:
         continue
       # the car aims at the model's end, moved back by the setting, never past it, but for one that asks for hard braking and has not stayed
       comfortable = v * v / (2 * rule.DECEL) + keep
-      now, stays = min(self.p.xStop - 0.4 * v, float(np.median(self.ends[-5:]))), float(np.median(rule._red_ends))
+      now, stays = min(self.p.xStop - 0.4 * v, float(np.median(self.ends[-7:]))), float(np.median(rule._red_ends))
       back = min(self.adjust, -SignalStopLine.MARGIN) + keep
-      assert place <= max(min(now, stays) + back, min(comfortable, stays + back), 0.0) + 1e-6
+      if len(rule._red_ends) >= rule.ENDS_NEAR:
+        assert place <= max(min(now, stays) + back, min(comfortable, stays + back), 0.0) + 1e-6
       if rule._car:  # as before, or with little braking where the car is faster than it was before
         assert place <= max(before, comfortable) + 1e-6
       if place > before + 1e-6:
@@ -676,11 +677,11 @@ def test_the_place_follows_a_nearer_end_at_once_and_a_farther_one_slowly(v, fart
   assert held == pytest.approx((30.0 - 0.05 * v) * (1 - 0.6 * 0.3 * v * 3.6 / 100.0) - 1.5 + 6.5, abs=0.05)
   assert step(60.0, 6) == pytest.approx(held + 6 * 0.05 * (farther - v), abs=0.3)
   before = step(60.0)
-  assert step(20.0, 2, 60.0) >= before - 0.05 * v * 2 - 1e-6  # two frames may be wrong
-  comfortable = v * v / 4.0 + 6.5  # three are followed as far as that brakes with 2 m/s^2 at most, and all the way once it stays
+  assert step(20.0, 3, 60.0) >= before - 0.05 * v * 3 - 1e-6  # three frames may be wrong
+  comfortable = v * v / 4.0 + 6.5  # four are followed as far as that brakes with 2 m/s^2 at most, and all the way once it stays
   assert step(20.0, 1, 60.0) == pytest.approx(max(comfortable, 20.0 * (1 - 0.4 * 0.3 * v * 3.6 / 100.0) - 1.5 + 6.5), abs=0.5)
-  assert step(5.0, 9, 60.0) >= comfortable - 2.8  # at a speed that stays: the place on the road is kept
-  assert step(5.0, 9, 60.0) <= 5.0 - 1.5 + 6.5
+  assert step(5.0, 1, 60.0) >= comfortable - 0.5
+  assert step(5.0, 5, 60.0) <= 5.0 - 1.5 + 6.5
 
 
 def test_a_car_is_kept_in_mind_when_the_stop_was_interrupted_by_following_it(planner):
@@ -736,7 +737,37 @@ def test_a_light_not_seen_for_a_moment_does_not_move_the_stop_past_the_end(plann
   assert pair.obstacle(pair.p, 2.0) <= end - 1.0 + pair.p.stop_distance + 0.2
 
 
-@pytest.mark.parametrize("wrong", [3, 14])
+def test_the_next_red_after_a_start_does_not_end_where_the_last_one_did(planner):
+  """Codex 2026-12-27: 2.8 s after the start the median of the last red's ends, 7 m behind the car, was the place to stop: 22 m early."""
+  pair = LinePair(planner)
+  pair.frame(v=0.0, n=40, stop_x=0.5)
+  v, gone = 0.0, 0.0
+  for _ in range(56):
+    v = min(v + 0.06, 3.1)
+    gone += v * 0.05
+    pair.frame(v=v, stop_x=90.0, v_end=10.0)
+  for _ in range(20):
+    gone += v * 0.05
+    pair.frame(v=v, stop_x=(30.0 - gone) * 32 / 31)
+  assert pair.p.xState == XState.e2eStop
+  assert pair.obstacle(pair.p, v) >= pair.obstacle(pair.never, v)
+
+
+@pytest.mark.parametrize("wrong", [1, 3])
+def test_the_first_frames_of_a_red_may_be_wrong(planner, wrong):
+  """Codex 2026-12-27: one end of 20 m instead of 39 m on the frame that began the stop, and the car stopped 11 m earlier."""
+  pair, right = LinePair(planner), LinePair(planner)
+  for one in (pair, right):
+    end = drive_up(one, 75.0, 60.0, v_end=8.0)
+    n = 0
+    for _ in range(60):
+      end -= 0.4
+      one.frame(v=8.0, stop_x=(end - 18.0 if one is pair and 0 < n <= wrong else end) * 32 / 31)
+      n += one.p.xState == XState.e2eStop
+  assert pair.obstacle(pair.p, 8.0) >= right.obstacle(right.p, 8.0) - 1.0
+
+
+@pytest.mark.parametrize("wrong", [3, 5])
 def test_an_end_that_jumps_nearer_asks_for_no_hard_braking(planner, wrong):
   """Codex 2026-12-27: five frames that ended 5 m nearer made -2.8 m/s^2 of a stop that took -1.9."""
   pair = LinePair(planner)

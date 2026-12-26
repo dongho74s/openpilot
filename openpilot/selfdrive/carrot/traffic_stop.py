@@ -206,7 +206,9 @@ class SignalStopLine:
   Once a car was seen that may stand short of that place, the rest of this stop is made as before: the distance that the plan
   keeps is room for a car that is lost again. In four of those six stops, the ones looked at, none was seen."""
   MARGIN = 1.5  # m before the end at least: the plan may run past its aim by 0.6 m, and the end may still come nearer
-  KEEP = 3.0  # s that an interruption of the same stop may take, or that a car was seen before it
+  KEEP = 3.0  # s that a car is kept in mind without a red, or that it was seen before one
+  ENDS_KEEP = 1.0  # s that a light may be misread in the middle of a stop. After more the next red is another one
+  ENDS_NEAR = 11  # frames of a red that say where it ends, and more than half of which show that it has come nearer to stay
   SLOW = 2.5  # m/s
   DECEL = 2.0  # m/s^2: no more for a place that has only just come nearer, and what a slow car ahead brakes with at least
   PROBABILITY_MIN = 0.5  # of a car that only the camera sees
@@ -221,7 +223,7 @@ class SignalStopLine:
   SPEED_MIN = 3.0  # m/s, slower the stop is as good as made: the car is not told to let the brake go for the place
 
   def __init__(self):
-    self._ends = deque(maxlen=5)  # m to where the model's end was in the last frames
+    self._ends = deque(maxlen=7)  # m to where the model's end was in the last frames
     self._red_ends = deque(maxlen=31)  # the same, of this red only: up to 15 can be wrong, as with a light taken for green
     self._line = None  # m to the obstacle for a stop at the end; None: no signal stop
     self._car = False  # a car was seen on the way to this red
@@ -236,7 +238,7 @@ class SignalStopLine:
     self._since_red = 0.0 if stopping or red else self._since_red + dt
     last_end = float(model.position.x[31])
     self._ends.append(last_end)
-    if self._since_stop > self.KEEP:
+    if self._since_stop > self.ENDS_KEEP:
       self._red_ends.clear()
     if stopping and red:
       self._red_ends.append(last_end)
@@ -245,7 +247,9 @@ class SignalStopLine:
         ends[i] -= v_ego * dt
     # The filtered end is behind, and the last frames' one alone can be off: the nearer of the two
     near = min(end - v_ego * self.END_LAG, float(np.median(self._ends)))
-    stays = float(np.median(self._red_ends)) if self._red_ends else near
+    stays = near
+    if len(self._red_ends) >= self.ENDS_NEAR:
+      stays = min(float(np.median(self._red_ends)), float(np.median(list(self._red_ends)[-self.ENDS_NEAR:])))
     # With a lead the light is not looked at: a slow one counts at any time, a faster one if it could still stop for this red
     end_known = max(near, stays) if self._since_red <= self.KEEP else 0.0
     slow = any(speed <= self.SLOW or place + speed ** 2 / (2.0 * self.DECEL) <= end_known + stop_distance
