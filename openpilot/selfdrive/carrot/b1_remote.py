@@ -6,6 +6,8 @@
 - 한 명령은 한 번만 보낸다. 결과를 모르면 모른다고 하고 다시 보내지 않는다.
 - 문·잠금·시동이 바뀌면 바로 올리고, 언제 무엇이 바뀌었는지(활동 기록)를 서버가 받을 때까지 지니고 있는다.
 
+- 앱을 열었을 때 온도가 묵었으면 자는 차를 한 번 깨워 새로 듣는다. 한 시간마다 저절로 오는 새로고침(REFRESH)으로는 깨우지 않는다.
+
 - 세워 둔 동안 어두울 때 트렁크를 열면 동글로 후진등을 켜고, 열쇠 잠금 단추 두 번이면 주차 사진을 찍게 한다(b1_parked).
 - 보드 없이 OBD 동글만 있는 콤마에서도 돈다(alone). 그때는 창문·썬루프·경적과, 동글과 고속 CAN에서 읽히는 상태만 다룬다.
 
@@ -72,6 +74,13 @@ CEILING = 0x440000
 CABIN_QUIET_S = 10   # 차가 막 깨면 첫 2~3초, 시동이 걸리면 7초쯤 실내 온도가 2~6도 틀리게 온다(12/22~23 기록). 이만큼 조용하다 온 값이나
 CABIN_JUMP = 3       # 갑자기 이만큼(0.5도 단위) 바뀐 값은
 CABIN_SETTLE_S = 10  # 이만큼 지난 뒤의 값부터 믿는다
+OLD_S = 600          # 온도가 이보다 묵었으면 앱을 열 때 자는 차를 깨우고, 새 값도 덜 기다린다
+CABIN_WOKE_S = 3     # 시동을 걸지 않고 깨기만 한 차는 2.3초면 자리 잡는다(12/22~23 기록 37번 가운데 35번)
+OPENED = 'open-'     # 앱을 열 때 보내는 REFRESH의 번호는 이것으로 시작한다(CONTRACT.md). 서버는 REFRESH로만 안다
+ROUSE, ROUSE_FIRMWARE = 10, 31   # 보드의 깨우기만 하는 명령(tx31부터). 문·시동 요청이 없고, 도중에 문 명령이 오면 보드가 그 명령으로 이어 간다
+ROUSE_VOLTS = 12.2   # 마지막으로 들은 배터리 전압이 이보다 낮으면 깨우지 않는다. 이 차는 세워 둔 동안 12.5~12.8이었다
+ROUSE_WAIT_S = 8     # 깨운 뒤 새 온도를 기다리는 시간. 대개 4초 안에 온다
+ROUSED = '차를 깨웠습니다'
 SETTLE_S = 0.4       # 문·시동 명령 뒤 차체 제어기가 새 상태를 알리는 시간
 WAKE_LIMIT_S = 55   # 자던 동글에 붙기까지. 서버는 90초 안에 결과가 없으면 '모름'으로 알린다
 ALONE_LIMIT_S = 15  # 보드가 없으면 차를 깨울 수 없으니 잠깐 끊긴 것만 기다린다. 폰 앱은 그 뒤 멀티팩으로 보낸다
@@ -136,7 +145,7 @@ class CarState:
     self.path, self.seen, self.dongle = path, {}, {}
     self.alone = False   # 보드가 없는 콤마. Remote가 정한다
     self.tank = None     # 연료 탱크 크기(L). Remote가 차종을 보고 정한다
-    self.cabin = None         # 아직 믿지 않는 실내 온도: (믿을 때, 받은 때, 값)
+    self.cabin = None         # 아직 믿지 않는 실내 온도: (들고 있기 시작한 때, 그 앞에 조용했던 시간, 받은 때, 값)
     self.cabin_heard = None   # 실내 온도를 마지막으로 들은 때
     self.known, self.events, self.asked, self.opened = {}, [], {}, None   # 마지막으로 안 상태, 아직 안 올린 활동, 우리가 시킨 것, 잠긴 채 열린 문
     with suppress(OSError, ValueError, TypeError, AttributeError):
@@ -190,15 +199,19 @@ class CarState:
     before, shown = self.seen.get(CEILING, (None, None))
     heard, self.cabin_heard = self.cabin_heard or before, at
     if self.cabin:
-      self.cabin = self.cabin[0], at, data
+      self.cabin = *self.cabin[:2], at, data
     elif shown and (at - heard >= CABIN_QUIET_S or abs(data[-2] - shown[-2]) >= CABIN_JUMP):
-      self.cabin = at + CABIN_SETTLE_S, at, data
+      self.cabin = at, at - heard, at, data
     else:
       self.seen[CEILING] = at, data
 
   def settle_cabin(self, now):
-    if self.cabin and now >= self.cabin[0]:
-      self.seen[CEILING], self.cabin = self.cabin[1:], None
+    if not self.cabin:
+      return
+    since, quiet, at, data = self.cabin
+    woke = quiet >= OLD_S and self.value('power') == 0 and not self.flag('remote')
+    if now >= since + (CABIN_WOKE_S if woke else CABIN_SETTLE_S):
+      self.seen[CEILING], self.cabin = (at, data), None
 
   def hear(self, frames, now):
     """고속 CAN에서 들은 {ID: 값}."""
@@ -730,6 +743,7 @@ class Remote:
       leave_release()
       with suppress(OSError):
         self.load_mark.unlink()
+    self.roused_at = float('-inf')   # 앱을 열어서 자는 차를 깨운 마지막 때
     self.calm = lambda: True   # b1_alerts가 넣는다. 깜빡이를 켜는 중이면 거짓
     self.look, self.waking = not {'faults', 'starts'} <= self.car.dongle.keys(), False   # 고장코드나 원격시동 횟수를 읽은 적이 없으면 켜지고 나서 한 번 읽는다
 
@@ -902,12 +916,14 @@ class Remote:
     if allowed != 200:
       self.log(f'b1_remote: {command} 서버가 허락하지 않음 ({allowed})')
       return
+    if command == 'REFRESH' and ident.startswith(OPENED):
+      command = 'OPENED'
     self.asks(command, 'phone')
     status, message = await self.outcome(command)
     if status == 'failed' and command in CHANGES:
       self.car.asked.pop(CHANGES[command][0], None)
     moves = command in CAR_COMMANDS or command in MOVES
-    if not moves:
+    if not moves and command != 'OPENED':
       with suppress(Exception):
         await self.upload(force=True)   # 앱은 결과를 보고 바로 새 상태를 읽는다. 시동 걸기 전 확인이 이것을 본다
     for wait in (1, 2, 4, 0):
@@ -915,6 +931,8 @@ class Remote:
         if await self.ack(ident, status, message) < 500:
           break
       await self.sleep(wait)
+    if command == 'OPENED' and message == ROUSED:
+      await self.tell_cabin()   # 결과를 먼저 알려야, 이어서 누른 새로고침이나 원격시동을 서버가 막지 않는다
     if moves:
       if status == 'done' and command in CAR_COMMANDS:
         await self.sleep(SETTLE_S)
@@ -971,6 +989,8 @@ class Remote:
   async def execute(self, command):
     if command == 'REFRESH':
       return await self.refresh()
+    if command == 'OPENED':
+      return await self.opened()
     if self.alone and command not in MOVES:
       raise NotSent('이 콤마에는 로우캔 보드가 없어 보내지 않았습니다')
     if command in FOLDING:
@@ -1207,6 +1227,43 @@ class Remote:
     await self.read_dongle()
     return '차가 자고 있어 마지막 값을 보여 줍니다' if self.asleep() else '차 상태를 새로 읽었습니다'
 
+  def rouses(self):
+    """이 콤마의 보드가 깨우기만 하는 명령을 아나. 앱은 이것이 참일 때만 열렸다고 알려 온다."""
+    m = re.match(r'tx(\d+)', getattr(self.board, 'firmware', None) or '')
+    return not self.alone and m is not None and int(m[1]) >= ROUSE_FIRMWARE
+
+  def worth_waking(self):
+    now, volts = self.clock(), self.car.value('volts')
+    old = now - max(self.roused_at, self.car.seen.get(CEILING, (0,))[0]) >= OLD_S
+    updating = self.updater is not None and (self.updater.sending or self.updater.restarting)
+    return self.rouses() and self.onroad is False and self.asleep() and old and volts is not None and volts >= ROUSE_VOLTS and not updating
+
+  async def opened(self):
+    """폰에서 앱을 막 열었다. 온도가 묵었으면 자는 차를 깨운다. 보내기만 하고 보드를 바로 놓아, 이어서 누른 문 명령이 늦어지지 않는다."""
+    if self.board_lock.locked() or not self.worth_waking():   # 다른 명령이 하는 중이면 그것이 차를 깨운다
+      return '깨우지 않았습니다'
+    self.waking = True   # 보내는 이 잠깐 사이에 온 문 명령은 거절하지 않고 기다리게 한다
+    try:
+      async with self.board_lock:
+        self.roused_at = self.clock()
+        if self.streaming is not True:
+          await self.stream(True)
+        await self.board.send(CAR, bytes([ROUSE]))
+    finally:
+      self.waking = False
+    return ROUSED
+
+  async def tell_cabin(self):
+    """차를 깨운 뒤 새 실내 온도가 자리 잡는 대로 올린다. 앱은 이것이 오는지 지켜보고 있다."""
+    for _ in range(int(ROUSE_WAIT_S / .2)):
+      await self.sleep(.2)
+      self.car.settle_cabin(self.clock())
+      if (heard := self.car.seen.get(CEILING, (0,))[0] > self.roused_at):
+        break
+    self.log(f"b1_remote: 깨운 지 {self.clock() - self.roused_at:.1f}초, 실내 온도 {'새로 들음' if heard else '오지 않음'}")
+    with suppress(Exception):
+      await self.upload(force=True)
+
   async def read_dongle(self, faults=True):
     if self.dongle_lock.locked():
       return
@@ -1276,6 +1333,8 @@ class Remote:
     if not self.alone:
       data['details']['lockFolding'] = {'enabled': self.mirrors.auto}
       data['details']['phoneDoor'] = phone_door()
+    if self.rouses():
+      data['wakes'] = True
     # 전압·주행 가능 거리·시각은 늘 조금씩 흔들린다. 그것만 바뀌면 천천히 올린다.
     details = {k: x for k, x in data['details'].items() if k != 'fuel'}
     details['battery12v'] = {k: x for k, x in details.get('battery12v', {}).items() if k != 'voltageV'}

@@ -577,6 +577,123 @@ def test_refresh_reads_without_waking(tmp_path):
   assert r.car.dongle.pop('read_at') > 0 and r.car.dongle == {'sunroof': 0, 'faults': []}
 
 
+# ── 앱을 열면 자는 차를 깨워 온도를 새로 듣는다 ──
+OPEN_ID = b1.OPENED + 'x' * 12
+
+
+def napping(tmp_path, firmware='tx31-20261227', old=3600, answers=True, **change):
+  """자는 차. 깨우면 1.5초 뒤 틀린 실내 온도(11.0), 2초 뒤 맞는 값(14.5)을 말한다. 시계는 기다린 만큼만 간다."""
+  r = make(tmp_path, OK, rate=0, **{'0x440000': '08000000526f37', **change})
+  start, now, heard = 100_000., [100_000.], []
+  r.clock = lambda: now[0]
+  r.status(NS(uptime=100, rate=0, firmware=firmware))
+  r.board.firmware = firmware
+  r.car.seen = {k: (start - old, x) for k, (_, x) in r.car.seen.items()}
+
+  async def sleep(s):
+    now[0] += s
+    if answers and (b1.CAR, b1.ROUSE) in r.board.sent:
+      for after, raw in ((1.5, '08000000506633'), (2, '08000000506d36')):
+        if now[0] >= start + after and after not in heard:
+          heard.append(after)
+          r.frames([frame(0x440000, raw)], False)
+    await asyncio.sleep(0)
+  r.sleep = sleep
+  return r
+
+
+def opens(r, ident=OPEN_ID):
+  asyncio.run(r.ordered('REFRESH', ident))
+  return [b for op, b in r.board.sent if op == b1.CAR]
+
+
+def cabin(r):
+  return [b['data']['details']['climate']['ceilingC'] for p, b in r.cloud.posts if p == 'status']
+
+
+def test_opening_the_app_wakes_a_sleeping_car_once(tmp_path):
+  r = napping(tmp_path)
+  assert opens(r) == [b1.ROUSE] and (b1.STREAM, 1) in r.board.sent                   # 준비(0x80)도, 문·시동 요청도 없다
+  assert r.clock() - 100_000 < 5 and cabin(r) == [14.5]                              # 막 깼을 때의 틀린 값은 올리지 않는다
+  assert [p for p, _ in r.cloud.posts] == ['ack', 'ack', 'status'] and r.cloud.acks()[-1] == ('done', b1.ROUSED)   # 서버를 오래 붙들지 않는다
+  assert not r.waking and not r.board_lock.locked()
+  assert opens(r) == [b1.ROUSE]                                                      # 10분 안에 다시 열면 깨우지 않는다
+
+
+def test_a_car_that_does_not_wake_is_asked_only_every_ten_minutes(tmp_path):
+  r = napping(tmp_path, answers=False)
+  assert opens(r) == [b1.ROUSE] and r.clock() - 100_000 <= b1.ROUSE_WAIT_S + .5 and cabin(r) == [15.5]
+  r.uptime_at = r.clock()
+  assert opens(r) == [b1.ROUSE]
+  r.roused_at = r.clock() - b1.OLD_S
+  r.uptime_at = r.clock()
+  assert opens(r) == [b1.ROUSE] * 2
+
+
+def stay(r, how):
+  if how == 'awake':
+    r.rate = 300
+  elif how == 'not known to sleep':
+    r.uptime_at = r.clock() - 11
+  elif how in ('ignition on', 'ignition not known'):
+    r.onroad = True if how == 'ignition on' else None
+  elif how == 'voltage not known':
+    r.car.seen = {k: x for k, x in r.car.seen.items() if k != 0x248000}
+  elif how == 'board updating':
+    r.updater = NS(sending=True, restarting=False)
+  elif how == 'no board':
+    r.alone = True
+
+
+@pytest.mark.parametrize('how', ['hourly refresh', 'awake', 'not known to sleep', 'ignition on', 'ignition not known', 'voltage not known',
+                                 'board updating', 'no board', 'old firmware', 'fresh'])
+def test_the_car_is_left_asleep(tmp_path, how):
+  r = napping(tmp_path, **{'old firmware': {'firmware': 'tx30-20261226'}, 'fresh': {'old': 599}}.get(how, {}))
+  stay(r, how)
+  assert opens(r, 'x' * 12 if how == 'hourly refresh' else OPEN_ID) == [] and r.roused_at == float('-inf')
+
+
+@pytest.mark.parametrize('volts, wakes', [(12.1, []), (12.2, [b1.ROUSE])])
+def test_a_low_battery_is_not_used_for_it(tmp_path, monkeypatch, volts, wakes):
+  r = napping(tmp_path)
+  value = r.car.value
+  monkeypatch.setattr(r.car, 'value', lambda name: volts if name == 'volts' else value(name))
+  assert opens(r) == wakes
+
+
+def test_a_door_command_does_not_wait_for_the_temperature(tmp_path):
+  r = napping(tmp_path)
+  send, held = r.board.send, asyncio.Event()
+
+  async def slow(op, body=b''):
+    if op == b1.CAR and body[0] == b1.ROUSE:
+      held.set()                                                                    # 깨우기를 보내는 바로 그 순간에 문 명령이 온다
+      await asyncio.sleep(.02)
+    await send(op, body)
+  r.board.send = slow
+
+  async def both():
+    waking = asyncio.create_task(r.ordered('REFRESH', OPEN_ID))
+    await held.wait()
+    began = r.clock()
+    await r.ordered('DOOR_LOCK', 'y' * 12)
+    spent = r.clock() - began
+    await waking
+    return spent
+  assert asyncio.run(both()) < 3
+  assert [b for op, b in r.board.sent if op == b1.CAR] == [b1.ROUSE, 0x80, 1]
+  assert ('done', '차 문을 잠갔습니다') in r.cloud.acks()
+
+
+def test_the_phone_is_told_whether_opening_the_app_can_wake_the_car(tmp_path):
+  for firmware, wakes in (('tx31-20261227', True), ('tx30-20261226', None), (None, None)):
+    folder = tmp_path / str(firmware)
+    folder.mkdir()
+    r = napping(folder, firmware=firmware)
+    asyncio.run(r.upload(force=True))
+    assert r.cloud.posts[-1][1]['data'].get('wakes') is wakes
+
+
 def test_status_is_uploaded_when_it_changes(tmp_path):
   r = make(tmp_path)
   now = [1000.]
@@ -877,6 +994,17 @@ def test_the_wrong_cabin_value_of_a_car_that_just_woke_is_not_shown():
   assert shown() == 15.5
   c.settle_cabin(1510)                                                                                               # 그 뒤로 조용하면 마지막 값
   assert shown() == 11.0 and c.cabin is None
+
+
+@pytest.mark.parametrize('quiet, change, wait', [(599, {}, 10), (600, {}, 3), (600, {'0x242000': '02'}, 10), (600, {'0x390000': '01'}, 10)])
+def test_a_cabin_value_long_not_heard_is_believed_sooner_unless_the_engine_starts(quiet, change, wait):
+  c = car(**{'0x440000': '08000000526f37', **change})
+  c.take([frame(0x440000, '08000000506d36')], False, 1000 + quiet, None)
+  assert c.cabin
+  c.settle_cabin(1000 + quiet + wait - .1)
+  assert c.data(False)['details']['climate']['ceilingC'] == 15.5
+  c.settle_cabin(1000 + quiet + wait)
+  assert c.data(False)['details']['climate']['ceilingC'] == 14.5
 
 
 def test_a_cabin_value_that_dips_while_the_engine_starts_is_not_shown():
