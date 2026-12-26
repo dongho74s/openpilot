@@ -108,7 +108,9 @@ function renderPedalPanel(panel) {
   if (value.image) {
     nodes.push(pedalElement("p", "", text("image", "{name} firmware", { name: pedalImageName(value.image) })));
   } else if (value.likely) {
-    if (view.kind !== "idle" || value.calibration?.step === "done") nodes.push(pedalElement("p", "", text("image", "{name} firmware", { name: pedalImageName(value.likely) })));
+    if (view.kind !== "idle" || value.calibration?.step === "done") {
+      nodes.push(pedalElement("p", "", `${text("image", "{name} firmware", { name: pedalImageName(value.likely) })} · ${text("unchecked", "VIN not checked yet")}`));
+    }
     nodes.push(pedalElement("p", "", text("likely", "Once the car is on, its VIN is checked first. Nothing is flashed when it does not match.")));
   } else {
     if (view.kind !== "idle" || !value.calibration) nodes.push(pedalElement("p", "", value.known ? text("no_image", "There is no verified firmware") : pedalReason(value.ready || "unknown")));
@@ -141,7 +143,9 @@ function renderPedal() {
   const view = pedalView(value, failure);
   document.getElementById("pedalTitle").textContent = pedalText("title", "Comma pedal");
   document.getElementById("pedalLabel").textContent = pedalText("firmware", "Pedal firmware");
-  document.getElementById("pedalSub").textContent = view.percent != null ? `${view.title} · ${view.percent}%` : view.title;
+  const parts = [view.title, view.percent != null && `${view.percent}%`];
+  if (view.kind !== "job" && pedalSensorsBad(value)) parts.push(pedalText("sensors_bad", "", { off: value.live.off }));  // also after a flash
+  document.getElementById("pedalSub").textContent = [...new Set(parts.filter(Boolean))].join(" · ");
   document.getElementById("btnPedal").setAttribute("aria-expanded", String(open));
   const { calibration } = value;
   const image = pedalImage(value);
@@ -180,12 +184,13 @@ async function refreshPedal() {
   const { turn } = pedal;
   try {
     const value = await getJson(PEDAL_API);
-    if (turn === pedal.turn) {  // or a flash was started while it was on its way: it is from before
+    if (turn === pedal.turn && !pedal.acting) {  // or a flash was asked for while it was on its way: it may be from before
+      if (value.job?.state === "running") pedal.failure = "";  // only the answer to the request was lost
       if (pedal.value?.ready === "off" && value.ready !== "off") pedal.soon = Date.now() + PEDAL_SOON_MS;
       pedal.value = value;
     }
   } catch (error) {
-    blocked = error.status === 403 || error.status === 404;  // Opened through a relay, or the server is from before the update
+    blocked = turn === pedal.turn && (error.status === 403 || error.status === 404);  // Opened through a relay, or the server is from before the update
   } finally {
     pedal.loading = false;
   }
@@ -220,22 +225,26 @@ async function flashPedal() {
     text("confirm_light", "A warning light may come on. It should go off after the power was off.")];
   if (!await appConfirm(lines.join("\n\n"), { title: text("firmware", "Pedal firmware"), confirmLabel: text("flash_yes", "Flash") })) return false;
   if (pedalFlashable(pedal.value) !== image) return false;  // the car has changed while the popup was open; the button says why
-  const { csrf } = pedal.value;
+  const before = pedal.value;
+  const { csrf } = before;
   pedal.acting = true;
   pedal.failure = "";
+  // From here on nothing shows how the last one ended, until the comma has said what it does now. Its answer may be late or lost
+  pedal.turn += 1;
+  pedal.value = { ...before, job: { state: "running", stage: "waiting", image } };
   renderPedal();
   try {
     await requestJson(PEDAL_API, { method: "POST", headers: { "Content-Type": "application/json", "X-HL-CSRF": csrf },
       body: JSON.stringify({ action: "flash", image, confirmed: true }) });
     pedal.open = true;  // what to do after it is in there
-    pedal.turn += 1;
-    pedal.value = { ...pedal.value, job: { state: "running", stage: "waiting", image } };  // not how the last one ended, until the comma tells
     return true;
   } catch (error) {
+    if (error.status >= 400 && error.status < 500) pedal.value = before;  // refused. After anything else the comma may be flashing
     pedal.failure = error.payload?.code || "unexpected";
     return false;
   } finally {
     pedal.acting = false;
+    pedal.turn += 1;
     renderPedal();
     refreshPedal();
   }
@@ -243,7 +252,7 @@ async function flashPedal() {
 
 function togglePedal() {
   pedal.open = !pedal.open;
-  if (pedal.open) pedal.failure = "";
+  if (pedal.open && pedal.value?.job?.state !== "running") pedal.failure = "";
   renderPedal();
   refreshPedal();
 }
@@ -253,9 +262,10 @@ function bindPedal() {
   if (!row) return;
   row.onclick = togglePedal;
   document.getElementById("btnPedalFlash").onclick = flashPedal;
-  window.addEventListener("carrot:pagechange", refreshPedal);
+  const back = () => { renderPedal(); refreshPedal(); };  // nothing was drawn while the page was away
+  window.addEventListener("carrot:pagechange", back);
   window.addEventListener("carrot:languagechange", renderPedal);
-  document.addEventListener("visibilitychange", refreshPedal);
+  document.addEventListener("visibilitychange", back);
   refreshPedal();
 }
 
