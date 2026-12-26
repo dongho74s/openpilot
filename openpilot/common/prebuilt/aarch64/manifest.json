@@ -1,0 +1,12 @@
+{
+  "target": "aarch64-unknown-linux-gnu",
+  "sha256": "8f559df1819fdc5be0b2407b322f84f69b322c4069086fb6029da9519bc5eafb",
+  "sources": {
+    "Cargo.toml": "f4fe8436afa0757eb9d03c0d524604e938610541356f567e685b0be8d343443c",
+    "Cargo.lock": "12116b12a762ef345a91219a26f456bbe104e33f8ca49f59c0d12a6394ed98da",
+    "src/cluster.rs": "6be5bec09046d67b3328e569919ddc4e20fce43c60c13368bdb252fcf398a171",
+    "src/lib.rs": "19c0840255ecdeddcbedaefb7d254e066fcc7237e7431713bec6c44561b4ab4a",
+    "src/ui.rs": "8f0074203aeec7d61de415a8330c4f4c975968a00f793a77d52b22797333b816",
+    "src/web.rs": "fa5c76d9807d38be3168e7c394ce8b844ea5b9e70d206ac9546123708657885c"
+  }
+}

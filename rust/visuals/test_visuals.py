@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from openpilot.common import visuals
 from openpilot.common.visuals import native_visuals
 from openpilot.selfdrive.carrot.server.live_runtime.normalize import to_transport_safe
 from openpilot.selfdrive.carrot.server.services import json_response
@@ -22,6 +23,7 @@ def test_component_selection(monkeypatch):
   assert native_visuals("ui") is native and native_visuals("web") is None
   monkeypatch.setenv("CARROT_RUST_VISUALS", "0")
   assert native_visuals("cluster") is None
+  monkeypatch.setattr(visuals, "PREBUILT", ROOT / "missing.so")
   monkeypatch.setattr(native, "ABI", 0)
   monkeypatch.setenv("CARROT_RUST_VISUALS", "all")
   assert native_visuals("ui") is None
