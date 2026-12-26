@@ -220,12 +220,15 @@ class SignalStopLine:
   FIRM_MARGIN = 3.0  # m more before the end for each m/s^2 above that
   FARTHER_RATE = 5.0  # m/s the place follows an end that moves away
   FARTHER_SPEED_MIN = 5.0  # m/s, slower the end only says where this braking ends
-  SPEED_MIN = 3.0  # m/s, slower the stop is as good as made: the car is not told to let the brake go for the place
+  SPEED_MIN = 3.0  # m/s, slower a firm stop is as good as made
+  CREEP = 1.0  # m/s, slower the car is not told to let the brake go for a place farther on
 
   def __init__(self):
     self._ends = deque(maxlen=7)  # m to where the model's end was in the last frames
     self._red_ends = deque(maxlen=31)  # the same, of this red only: up to 15 can be wrong, as with a light taken for green
     self._line = None  # m to the obstacle for a stop at the end; None: no signal stop
+    self._far = np.inf  # m that it can be ahead at most: where the end was most of the time, and it does not move away at will
+    self._slowed = False  # this stop has begun faster than SPEED_MIN
     self._car = False  # a car was seen on the way to this red
     self._aim = self._comfortable = 0.0  # m to an obstacle for a stop at the end as it is now, and to one that DECEL stops for
     self._since_stop = self._since_red = self._since_car = np.inf  # s
@@ -247,9 +250,12 @@ class SignalStopLine:
         ends[i] -= v_ego * dt
     # The filtered end is behind, and the last frames' one alone can be off: the nearer of the two
     near = min(end - v_ego * self.END_LAG, float(np.median(self._ends)))
-    stays = near
+    stays, mostly = near, np.inf
     if len(self._red_ends) >= self.ENDS_NEAR:
-      stays = min(float(np.median(self._red_ends)), float(np.median(list(self._red_ends)[-self.ENDS_NEAR:])))
+      most = float(np.median(self._red_ends))
+      stays = min(most, float(np.median(list(self._red_ends)[-self.ENDS_NEAR:])))
+      if len(self._red_ends) >= 2 * self.ENDS_NEAR - 1:  # the first of a red can be wrong
+        mostly = most
     # With a lead the light is not looked at: a slow one counts at any time, a faster one if it could still stop for this red
     end_known = max(near, stays) if self._since_red <= self.KEEP else 0.0
     slow = any(speed <= self.SLOW or place + speed ** 2 / (2.0 * self.DECEL) <= end_known + stop_distance
@@ -258,7 +264,7 @@ class SignalStopLine:
     if gas or self._since_red > self.KEEP:
       self._car = False
     if not stopping:
-      self._line = None
+      self._line, self._far, self._slowed = None, np.inf, False
       return
     self._car |= self._since_car <= self.KEEP
 
@@ -268,11 +274,13 @@ class SignalStopLine:
       return end * ease + min(float(configured_adjust), -self.MARGIN) - self.FIRM_MARGIN * firm + stop_distance
 
     self._comfortable = v_ego ** 2 / (2.0 * self.DECEL) + stop_distance
-    self._aim = line = max(aim(min(near, stays)), min(self._comfortable, aim(stays)))
-    if self._line is None:
-      self._line = np.inf
+    self._aim = max(aim(min(near, stays)), min(self._comfortable, aim(stays)))
     farther = ((self.FARTHER_RATE if v_ego >= self.FARTHER_SPEED_MIN else 0.0) - v_ego) * dt
-    self._line = max(0.0, min(line, self._line + farther, follow_distance if v_ego < self.SPEED_MIN else np.inf))
+    self._far = min(aim(mostly) if mostly < np.inf else np.inf, self._far + farther)
+    self._slowed |= v_ego >= self.SPEED_MIN
+    if self._slowed and v_ego < self.CREEP:
+      self._far = min(self._far, follow_distance)
+    self._line = max(0.0, min(self._aim, self._far))
 
   def stop_distance(self, stop_distance: float, configured_adjust: float, model_lead_offset: float) -> float:
     """m to the stop point for the plan, which adds its own adjustment to it."""

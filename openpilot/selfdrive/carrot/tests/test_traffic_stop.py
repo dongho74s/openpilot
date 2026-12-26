@@ -602,7 +602,7 @@ class LinePair:
         assert place <= max(before, comfortable) + 1e-6
       if place > before + 1e-6:
         self.moved += 1
-        if v < 3.0 and not rule._car:  # and is not told to speed up for it
+        if v < rule.CREEP and rule._slowed and not rule._car:  # and is not told to speed up for it at the end of its braking
           assert place <= v * v / (2 * self.p.comfort_brake) + self.p.t_follow_last * v + keep + 1e-6
     return state
 
@@ -664,24 +664,67 @@ def test_a_car_driving_off_at_the_red_does_not_hold_the_stop_back(planner):
   assert pair.obstacle(pair.p, 8.0) == alone.obstacle(alone.p, 8.0)
 
 
-@pytest.mark.parametrize("v, farther", [(8.0, SignalStopLine.FARTHER_RATE), (4.0, 0.0)])
-def test_the_place_follows_a_nearer_end_at_once_and_a_farther_one_slowly(v, farther):
-  rule, lead = SignalStopLine(), NS(status=False)
+def place_on_the_road(v):
+  """step(end, n): n frames at v that end `end` metres after the start of the road; m on it to the obstacle, without the plan's own 1 m."""
+  rule, lead, x = SignalStopLine(), NS(status=False), [0.0]
   def step(end, n=1, filtered=None):
-    model = NS(position=NS(x=[end] * 33), leadsV3=[])
-    filtered = end if filtered is None else filtered
     for _ in range(n):
-      rule.update(True, True, False, v, model, NS(leadOne=lead, leadTwo=lead), filtered + 0.4 * v, -1.0, 100.0, 6.5, 0.05)
-    return rule.stop_distance(0.0, -1.0, 0.0) - 1.0  # m to the obstacle: the plan's own adjustment is -1
-  held = step(30.0)
-  assert held == pytest.approx((30.0 - 0.05 * v) * (1 - 0.6 * 0.3 * v * 3.6 / 100.0) - 1.5 + 6.5, abs=0.05)
-  assert step(60.0, 6) == pytest.approx(held + 6 * 0.05 * (farther - v), abs=0.3)
-  before = step(60.0)
-  assert step(20.0, 3, 60.0) >= before - 0.05 * v * 3 - 1e-6  # three frames may be wrong
-  comfortable = v * v / 4.0 + 6.5  # four are followed as far as that brakes with 2 m/s^2 at most, and all the way once it stays
-  assert step(20.0, 1, 60.0) == pytest.approx(max(comfortable, 20.0 * (1 - 0.4 * 0.3 * v * 3.6 / 100.0) - 1.5 + 6.5), abs=0.5)
-  assert step(5.0, 1, 60.0) >= comfortable - 0.5
-  assert step(5.0, 5, 60.0) <= 5.0 - 1.5 + 6.5
+      model = NS(position=NS(x=[max(end - x[0], 0.0)] * 33), leadsV3=[])
+      far = (end if filtered is None else filtered) - x[0]
+      rule.update(True, True, False, v, model, NS(leadOne=lead, leadTwo=lead), far + 0.4 * v, -1.0, 100.0, 6.5, 0.05)
+      x[0] += 0.05 * v
+    return x[0] + rule.stop_distance(0.0, -1.0, 0.0) - 1.0
+  return rule, x, step
+
+
+def eased(end, x, v):
+  left = end - x[0]
+  return x[0] + left * (1 - left / 50.0 * 0.3 * v * 3.6 / 100.0) - 1.5 + 6.5
+
+
+@pytest.mark.parametrize("v, farther", [(8.0, SignalStopLine.FARTHER_RATE), (4.0, 0.0)])
+def test_the_place_follows_a_farther_end_slowly(v, farther):
+  _, x, step = place_on_the_road(v)
+  held = step(42.0, 31)
+  assert held == pytest.approx(eased(42.0, x, v), abs=0.2)
+  assert step(72.0, 15) == pytest.approx(eased(42.0, x, v), abs=0.35)  # up to 15 may be wrong
+  held = step(72.0)
+  assert step(72.0, 20) == pytest.approx(held + 20 * 0.05 * farther, abs=0.3)
+
+
+@pytest.mark.parametrize("v", [8.0, 4.0])
+def test_the_place_follows_a_nearer_end_once_it_stays_and_lets_it_go_again(v):
+  _, x, step = place_on_the_road(v)
+  step(42.0, 31)
+  assert step(28.0, 3, 42.0) == pytest.approx(eased(42.0, x, v), abs=0.2)  # three frames may be wrong
+  comfortable = v * v / 4.0 + 6.5  # with two more it is followed as far as that brakes with 2 m/s^2 at most, and all the way once it stays
+  assert step(28.0, 2, 42.0) == pytest.approx(max(eased(28.0, x, v), x[0] + comfortable), abs=0.3)
+  assert step(28.0, 2, 42.0) <= 28.0 - 1.5 + 6.5 + 1e-6
+  assert step(42.0, 12) == pytest.approx(eased(42.0, x, v), abs=0.35)  # 7 of these frames were wrong: Codex 2026-12-27
+  assert step(28.0, 20) <= 28.0 - 1.5 + 6.5 + 1e-6
+  assert step(42.0, 12) < 42.0  # it was there most of the time
+
+
+@pytest.mark.parametrize("wrong", [4, 6])
+@pytest.mark.parametrize("v", [5.6, 11.0])
+def test_the_first_frames_of_a_red_do_not_say_where_it_ends(v, wrong):
+  """Codex 2026-12-27: four ends 8 m nearer at the start of the red, and the car stopped 12 m short of the place."""
+  _, x, step = place_on_the_road(v)
+  step(18.0, wrong)
+  assert step(40.0, 13) == pytest.approx(eased(40.0, x, v), abs=0.2)
+
+
+def test_a_slow_car_is_not_stopped_early(planner):
+  """Codex 2026-12-27: a red at 10 km/h with 20 m left, and the car stopped 14.8 m before the end; 6.2 without all this."""
+  pair, end = LinePair(planner), 30.0
+  for _ in range(300):
+    end -= 2.8 * 0.05
+    if end < 3.0:
+      break
+    pair.frame(v=2.8, stop_x=(end if end < 20.0 else 140.0) * 32 / 31, v_end=0.0 if end < 20.0 else 8.0)
+    if end < 16.0:
+      left = pair.obstacle(pair.p, 2.8) - pair.p.stop_distance
+      assert pair.p.xState == XState.e2eStop and end - 2.5 < left <= end - 1.5 + 1e-6 and left > pair.obstacle(pair.never, 2.8) - pair.p.stop_distance
 
 
 def test_a_car_is_kept_in_mind_when_the_stop_was_interrupted_by_following_it(planner):
