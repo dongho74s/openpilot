@@ -102,7 +102,7 @@ GEAR_PILL_W, GEAR_PILL_H, GEAR_PILL_R = 54.0, 48.0, 14.0
 GEAR_INK: Color = (10, 14, 22, 255)
 WARN_CY, WARN_STEP, WARN_H, WARN_SIZE, WARN_PAD, WARN_DOT = 362.0, 54.0, 44.0, 25.0, 20.0, 10.0
 # right: the steering wheel, where the music is while driving
-WHEEL_CX, WHEEL_CY, WHEEL_D = L3.MUSIC_CX, 224.0, 168.0
+WHEEL_CX, WHEEL_CY, WHEEL_D = L3.RIGHT_CX, 224.0, 168.0
 STRAIGHT, LEFT, RIGHT, DOOR, BRAKE = "핸들 똑바로", "왼쪽", "오른쪽", "문 열림", "주차 브레이크"
 CODEPOINTS = frozenset(map(ord, STRAIGHT + LEFT + RIGHT + DOOR + BRAKE + "°"))   # in the fonts from the start: adding
 #                                                                                 a glyph rebuilds the font, a hitch

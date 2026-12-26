@@ -131,9 +131,6 @@ def test_layout_matches_the_design_rhythm():
   # left group: top 96, rows 140 / 10+54 / 18+6 / 6+16 / 14+13 (design px), centred on the stage's middle
   assert L3.SPEED_CY == 166.0 and L3.CRUISE_CY == 273.0 and L3.BAR_Y == 318.0 and L3.PILL_Y == 360.0
   assert L3.CONTENT_Y == 9.0, "the 462 px design sits in the middle of the 480 px panel"
-  above = L3.COVER_Y - (L3.CLOCK_CY + L3.STATUS_SIZE * 0.5)
-  below = L3.DESIGN_H - (L3.COVER_Y + L3.MUSIC_H)
-  assert abs(above - below) < 1e-6, "music block centred in the space under the clock"
 
 
 def test_clock_is_12_hour_kst_without_am_pm():
@@ -179,7 +176,7 @@ def test_arrival_card_sits_below_the_car_on_a_full_height_road():
   assert L3.ROUTE_W <= 420.0, "compact: the traffic bar only as long as the arrival line needs"
   assert L3.ROUTE_Y + L3.ROUTE_H <= L3.DESIGN_H - 4.0
   assert L3.TBT_Y + L3.TBT_H + 150.0 <= L3.ROUTE_Y, "the scene between the turn pill and the arrival card"
-  assert L3.ROUTE_CX + L3.ROUTE_W * 0.5 < L3.MUSIC_CX - L3.MUSIC_W * 0.5, "clear of the music column"
+  assert L3.ROUTE_CX + L3.ROUTE_W * 0.5 < L3.RIGHT_CX - L3.RIGHT_W * 0.5, "clear of the music column"
   assert L3.TRAFFIC_Y + L3.TRAFFIC_H <= L3.ROUTE_Y + L3.ROUTE_H - 8.0
   tyre_y = L3.SCENE_Y + L3.SCENE_SCALE * L2.project_depth(0.0, L2.EGO_DEPTH)[1]
   assert tyre_y + 12.0 < L3.ROUTE_Y + L3.CONTENT_Y
@@ -194,7 +191,7 @@ def test_turn_pill_sits_at_the_top_centre():
   left, right = L3.DESIGN_W * 0.5 - L3.TBT_MAX_W * 0.5, L3.DESIGN_W * 0.5 + L3.TBT_MAX_W * 0.5
   # clear of the speed-camera column, the status row and the music
   assert L3.CAM_CX + 76.0 <= left
-  assert right + 100.0 <= L3.MUSIC_CX - L3.MUSIC_W * 0.5
+  assert right + 100.0 <= L3.RIGHT_CX - L3.RIGHT_W * 0.5
   assert L3.TBT_Y >= 8.0
   assert L3.CARD_FILL[3] == 255 and L3.CARD_FOOT_FILL[3] == 255
   # the next turn hangs under the pill's middle (user, 2026-12-12), clear of its rounded corners, in a darker tab
@@ -301,10 +298,11 @@ def test_navigation_cards_fade_in_and_out():
   assert view.nav == 0.0 and view.guidance is None
 
 
-def test_clock_sits_in_the_top_right_corner_over_the_music_column():
-  assert L3.CLOCK_RIGHT == L3.MUSIC_CX + L3.MUSIC_W * 0.5 == L3.DESIGN_W - 90.0
+def test_clock_sits_in_the_top_right_corner_over_the_right_column():
+  assert L3.CLOCK_RIGHT == L3.RIGHT_CX + L3.RIGHT_W * 0.5 == L3.DESIGN_W - 90.0
   clock_bottom = L3.CLOCK_CY + L3.STATUS_SIZE * 0.5
-  assert L3.COVER_Y - clock_bottom >= 20.0, "room between the clock and the album cover under it"
+  assert L3.MAP_Y - clock_bottom >= 10.0, "room between the clock and the map under it"
+  assert L3.MAP_X + L3.MAP_W == L3.CLOCK_RIGHT and L3.MAP_Y + L3.MAP_H <= L3.DESIGN_H - 20.0
 
 
 def test_ambient_curtain_grows_holds_and_fades():
@@ -456,13 +454,6 @@ def test_the_sign_fades_over_the_background_opaque():
   half = L3.over_bg(L3.WHITE, 0.5)
   assert half[3] == 255 and half[:3] == tuple(round((b + 255) / 2) for b in L3.BG[:3])
   assert L3.over_bg(L3.TEXT_MUTED, 1.0)[3] == 255 and L3.over_bg(L3.TEXT_MUTED, 1.0)[0] < 255
-
-
-def test_music_needs_a_title_or_artist():
-  assert L3.music(base_state(phone_media=None)) is None
-  assert L3.music(base_state(phone_media=PhoneMediaInfo(title=" ", artist=""))) is None
-  assert L3.music(base_state(phone_media=PhoneMediaInfo(title="CRASH", artist="ALLDAY PROJECT"))) == \
-    ("CRASH", "ALLDAY PROJECT")
 
 
 def test_gradient_stops():
@@ -785,7 +776,7 @@ def test_layout3_alert_keeps_its_gap_under_the_turn_pill_and_hides_the_shift_lig
 
 @pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
 def test_layout3_draws_every_section(renderer_class):
-  """Real raylib frames (Mac/Linux desktop): no section fails; speed, sign, music, curtain and washes show up."""
+  """Real raylib frames (Mac/Linux desktop): no section fails; speed, sign, curtain and washes show up."""
   import io
   from PIL import Image
   music = PhoneMediaInfo(title="밤하늘을 가로지르는 아주 긴 노래 제목입니다", artist="아이유 (IU)", is_playing=True)
@@ -815,7 +806,6 @@ def test_layout3_draws_every_section(renderer_class):
               if (lambda p: p[0] > 200 and p[1] < 140 and p[2] < 150)(image.getpixel((x, y))))
     assert red > 300, "overspeed: the speed is red above the camera's limit"
     assert ink((500, 110, 625, 240)) > 300, "camera sign"
-    assert ink((1470, 320, 1830, 395)) > 200, "music title and artist"
     assert image.getpixel((600, 2))[0] > 160, "the white curtain along the top of the left half"
     assert image.getpixel((1400, 2))[0] < 60, "no curtain on the right half"
     r, g, b = image.getpixel((1915, 240))
@@ -831,7 +821,8 @@ def test_layout3_draws_every_section(renderer_class):
     image = Image.open(io.BytesIO(renderer.render_to_png_bytes(quiet))).convert("RGB")
     assert ink((1720, 30, 1832, 75)) > 80, "the clock in the top right corner"
     assert ink((1570, 35, 1712, 78)) > 60, "the outside temperature left of the clock"
-    assert ink((1836, 0, 1920, 120)) == 0, "nothing right of the music column's edge"
+    assert ink((1836, 0, 1920, 120)) == 0, "nothing right of the right column's edge"
+    assert ink((1470, 320, 1830, 395)) == 0, "no music, even while a song plays"
     assert ink((700, 20, 1300, 80)) == 0, "the top centre is empty now"
     assert ink((1400, 30, 1565, 82)) > 60, "the fuel ring and level left of the temperature"
 
@@ -891,7 +882,7 @@ def test_layout3_draws_every_section(renderer_class):
     assert any(p[0] > 200 and p[1] < 110 for p in row), "a jammed (red) stretch"
     assert any(p[0] > 200 and 120 < p[1] < 200 and p[2] < 100 for p in row), "a slow (orange) stretch"
     assert ink(car_box) > 300, "the ego car stays above the arrival card"
-    assert ink((1560, 140, 1740, 320)) > 300, "the music cover stays"
+    assert ink((1480, 200, 1740, 320)) > 60, "the map's waiting card while guiding without a picture"
 
     def frame(kind, limit=None):
       sign = replace(state, safety_sign_type=kind, safety_sign_distance_m=300, safety_sign_limit_kph=limit,
@@ -931,7 +922,7 @@ def test_turn_arrows_stay_at_the_turn_pill_midline(width):
     assert max(xs) - min(xs) == pytest.approx(L3.ARROW_W) and max(ys) - min(ys) == pytest.approx(L3.ARROW_H)
     assert min(abs(px - L3.DESIGN_W / 2) for px in xs) >= width / 2 + 34.0
     assert min(abs(px - L3.DESIGN_W / 2) for px in xs) > max(L3.NEXT_TAB_W, L3.SHIFT_W) / 2
-    assert min(xs) > L3.LEFT_X + L3.LEFT_W + 40 and max(xs) < L3.MUSIC_CX - L3.MUSIC_W * 0.5 - 40
+    assert min(xs) > L3.LEFT_X + L3.LEFT_W + 40 and max(xs) < L3.RIGHT_CX - L3.RIGHT_W * 0.5 - 40
     assert min(ys) >= 0 and (min(ys) + max(ys)) / 2 == pytest.approx(cy)
     tip = head[0][0]
     assert (tip < x) if side == "left" else (tip > x + w), "pointing out"
@@ -1264,7 +1255,7 @@ def test_the_driving_layout_is_drawn_once_under_a_settled_welcome(monkeypatch):
   r = Draw()
   r.__dict__["_l3_anim"] = types.SimpleNamespace(update=lambda *a: None)
   r.__dict__["_l2_smoother"] = types.SimpleNamespace(update=lambda *a: None)
-  for step in ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "music",
+  for step in ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "map",
                "curtain", "shift", "arrows", "nav_signal", "alert"):
     setattr(r, f"_l3_{step}", lambda state, view, step=step: calls.append(step))
 
@@ -1282,7 +1273,7 @@ def test_the_driving_layout_is_drawn_once_under_a_settled_welcome(monkeypatch):
   assert frame(settled) == ["screen"], "once"
   r2 = Draw()
   r2.__dict__.update({k: r.__dict__[k] for k in ("_l3_anim", "_l2_smoother")})
-  for step in ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "music",
+  for step in ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "map",
                "curtain", "shift", "arrows", "nav_signal", "alert"):
     setattr(r2, f"_l3_{step}", lambda state, view: None)
   r2.__dict__["cluster_screen"] = None
@@ -1298,3 +1289,57 @@ def test_signal_housing_has_a_left_turn_lens():
   assert L3.SIGNAL_ARROW_SLOT == 2
   # four lenses plus the timer fit the housing
   assert L3.SIGNAL_H * 0.5 + 3 * L3.SIGNAL_STEP + L3.SIGNAL_R < 205.0 < L3.SIGNAL_W
+
+
+def png_map_frame():
+  """A phone map picture: plain magenta, a colour nothing else on the panel has."""
+  import io
+  from PIL import Image
+  from cluster_models import NaviMediaFrame
+  out = io.BytesIO()
+  Image.new("RGB", (960, 540), (255, 0, 255)).save(out, "PNG")
+  return NaviMediaFrame("render:map_main", 1, True, "image/png", 960, 540, out.getvalue())
+
+
+def test_the_right_column_shows_the_phones_map_whenever_one_comes_in(renderer_class):
+  """The map picture with or without a route, never music; a waiting card while the navigation sends no picture."""
+  import io
+  from PIL import Image
+  from cluster_models import NaviDashboardState
+  guide = HudRouteGuidance(120, 2, "군산세무서", 900, 120, "navdy", turn_type=13)
+  song = PhoneMediaInfo(title="노래", artist="가수", is_playing=True)
+  off = base_state(route_guidance=None, navi_dashboard=None, external_nav_active=False, phone_media=song)
+  dashboard = NaviDashboardState(connected=True, endpoint="", session_id="s", app_version="", manifest_revision=1,
+                                 received_count=1, last_received_age_ms=0, media=(png_map_frame(),))
+  live = replace(off, navi_dashboard=dashboard, external_nav_active=True)
+  renderer = renderer_class()
+  renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
+  clock = [0.0]
+  renderer._l2_now = lambda: clock[0]
+  top = int(L3.MAP_Y + L3.CONTENT_Y)
+  box = (int(L3.MAP_X), top, int(L3.MAP_X + L3.MAP_W), top + int(L3.MAP_H))
+
+  def count(state, test):
+    for _ in range(20):
+      clock[0] += 0.05
+      png = renderer.render_to_png_bytes(state)
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    return sum(1 for y in range(box[1], box[3], 2) for x in range(box[0], box[2], 2) if test(image.getpixel((x, y))))
+
+  def magenta(p):
+    return p[0] > 220 and p[1] < 40 and p[2] > 220
+
+  def bright(p):
+    return min(p) > 150
+  whole = (box[2] - box[0]) * (box[3] - box[1]) / 4
+  try:
+    renderer.open(hidden=True)
+    assert count(live, magenta) > whole * 0.95, "the map without a route"
+    assert count(replace(live, route_guidance=guide), magenta) > whole * 0.95, "and while guiding"
+    stalled = replace(live, navi_dashboard=replace(dashboard, map_stream_stalled=True))
+    assert count(stalled, magenta) == 0 and count(stalled, bright) > 100, "the waiting card"
+    assert count(replace(off, route_guidance=guide), bright) > 100, "guiding without a picture: the waiting card"
+    assert count(off, lambda p: sum(p) > 90) == 0, "navigation off: empty, no music either"
+    assert renderer._ambient_step_errors_logged == set()
+  finally:
+    renderer.close()
