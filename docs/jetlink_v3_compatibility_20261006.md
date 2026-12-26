@@ -36,6 +36,9 @@ The old prev_feat is not sent; the upstream v3 server maintains recurrent
 state, resetting it on HELLO/engine load/RESET_QUEUES and retaining only finite
 outputs. Carrot keeps its existing explicit reset on each modeld join.
 
+(An Orin on V3 no longer does this for models that keep their history on the
+server: docs/jetlink_latency_20261227.md.)
+
 Always request v3 WANT_HIDDEN. This returns the **actual full output vector**,
 including hidden state, so existing parsing, IPC, raw prediction diagnostics
 and validity checks are preserved without filling omitted outputs with zeros.
