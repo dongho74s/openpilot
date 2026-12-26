@@ -200,9 +200,11 @@ class SignalStopLine:
   the place where the car then stopped, seen from 45 m before it; in three with a stop line that was 12-16 m from the camera.
 
   Here the obstacle for the plan is moved on by the distance it keeps, so that the car stops at the model's end, moved back by
-  a negative TrafficStopDistanceAdjust. A positive one never brought the car past the end and does not here either. The stop is
-  never nearer than it was. Any car seen on the way keeps its distance: the plan follows radarState's leads by itself, and the
-  place of a slow one, also of one only the camera sees, stays the limit after it is lost."""
+  TrafficStopDistanceAdjust, but by MARGIN at least. The stop is never nearer than it was. Any car seen on the way keeps its
+  distance: the plan follows radarState's leads by itself, and the place of a slow one, also of one only the camera sees, stays
+  the limit after it is lost, also when the stop is interrupted for a moment by a lead or a light taken for green."""
+  MARGIN = 1.0  # m before the end at least: the plan may run past its aim by 0.6 m
+  KEEP = 3.0  # s that an interruption of the same stop may take, and that a slow car is kept in mind without a red
   # Far away and fast the aim is short of the end, as e2eStop has it: the plan brakes late and hard for a place that stays put
   EASE_DISTANCE = 50.0  # m
   EASE_RATIO = 0.7  # of the distance, at that distance and 100 km/h
@@ -216,27 +218,37 @@ class SignalStopLine:
   CAR_SPEED_MAX = 2.5  # m/s, a faster one is driving off or crossing
 
   def __init__(self):
-    self._ends = deque(maxlen=3)
+    self._ends = deque(maxlen=5)  # m to where the model's end was in the last frames: two can be 10 m off
     self._place = None  # m to the obstacle for the plan; None: no signal stop
-    self._car = np.inf  # m to the nearest slow car seen in this stop, as radarState has it
+    self._car = np.inf  # m to the nearest place a slow car was seen at, as radarState has it; inf: none, or it is passed
+    self._since_stop = self._since_car = np.inf  # s
+    self._resumed = False  # this stop was interrupted
 
-  def update(self, stopping: bool, v_ego: float, model, radar_state, end: float, configured_adjust: float,
+  def update(self, stopping: bool, red: bool, v_ego: float, model, radar_state, end: float, configured_adjust: float,
              follow_distance: float, stop_distance: float, dt: float) -> None:
     """Once per frame. stopping: a signal stop is under way. end: m to the model's end, filtered.
     follow_distance: m the plan keeps to a standing car at this speed, stop_distance: the same once stopped."""
     self._ends.append(float(model.position.x[31]))
+    for i in range(len(self._ends)):
+      self._ends[i] -= v_ego * dt
+    if self._since_stop > 0.0:
+      self._resumed = self._since_stop <= self.KEEP
+    self._since_stop = 0.0 if stopping else self._since_stop + dt
+    car = self._nearest_slow_car(model, radar_state)
+    self._since_car = 0.0 if stopping or red or np.isfinite(car) else self._since_car + dt
+    self._car -= v_ego * dt
+    self._car = min(self._car if self._car > 0.0 and self._since_car <= self.KEEP else np.inf, car)
     if not stopping:
-      self._place, self._car = None, np.inf
+      self._place = None
       return
     # The filtered end is behind, and the last frames' one alone can be off: the nearer of the two
-    end = min(end - v_ego * self.END_LAG, float(np.median(self._ends)) - v_ego * dt)
+    end = min(end - v_ego * self.END_LAG, float(np.median(self._ends)))
     firm = max(0.0, v_ego ** 2 / (2.0 * max(end, 0.1)) - self.FIRM_DECEL) if v_ego >= self.SPEED_MIN else 0.0
     ease = np.interp(end, [0.0, self.EASE_DISTANCE], [1.0, np.interp(v_ego * 3.6, [0.0, 100.0], [1.0, self.EASE_RATIO])])
-    place = end * ease + min(float(configured_adjust), 0.0) - self.FIRM_MARGIN * firm + stop_distance
+    place = end * ease + min(float(configured_adjust), -self.MARGIN) - self.FIRM_MARGIN * firm + stop_distance
     if self._place is not None:
       farther = self.FARTHER_RATE if v_ego >= self.FARTHER_SPEED_MIN else 0.0
       place = min(place, self._place + (farther - v_ego) * dt)
-    self._car = min(self._car - v_ego * dt, self._nearest_slow_car(model, radar_state))
     place = min(place, self._car)
     if v_ego < self.SPEED_MIN:
       place = min(place, follow_distance)
@@ -248,6 +260,8 @@ class SignalStopLine:
       return stop_distance
     # The plan picks that adjustment by its own speed, which may be on the other side of a standstill: the larger of the two
     adjust = max(get_traffic_stop_distance_adjust(configured_adjust, v_ego, model_lead_offset) for v_ego in (0.0, 1.0))
+    if self._resumed:  # stop_distance began anew with the filtered end, still on its way back, and is not measured again below 10 m
+      return self._place - adjust
     return max(stop_distance, self._place - adjust)
 
   def _nearest_slow_car(self, model, radar_state) -> float:

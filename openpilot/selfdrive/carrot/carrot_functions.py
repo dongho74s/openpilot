@@ -648,8 +648,8 @@ class CarrotPlanner:
       self._standing_lead_stop.update(signal_stop, self.trafficState == TrafficState.red, v_ego, model, radarstate, stop_model_x_raw,
                                       follow_distance, self.stop_distance, DT_MDL)
       if self._signal_stop_line is not None:
-        self._signal_stop_line.update(signal_stop, v_ego, model, radarstate, stop_model_x_raw, self.trafficStopDistanceAdjust,
-                                      follow_distance, self.stop_distance, DT_MDL)
+        self._signal_stop_line.update(signal_stop, self.trafficState == TrafficState.red, v_ego, model, radarstate, stop_model_x_raw,
+                                      self.trafficStopDistanceAdjust, follow_distance, self.stop_distance, DT_MDL)
 
     if signal_hold or start_hold:
       # Keep the stop even if a lead appears/moves. Radar obstacles remain in MPC.
