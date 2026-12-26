@@ -14,7 +14,7 @@ from openpilot.selfdrive.carrot.t_follow import (
 )
 from openpilot.selfdrive.carrot.radar_motion.lane_change_gap import LaneChangeGapPlan, LaneChangeGapTracker
 from openpilot.selfdrive.carrot.driving_mode import DrivingMode, DrivingModeDetector, get_mode_lead_response
-from openpilot.selfdrive.carrot.traffic_stop import (GasBeforeRed, StandingLeadStop, TrafficStopModelLeadMatcher,
+from openpilot.selfdrive.carrot.traffic_stop import (GasBeforeRed, SignalStopLine, StandingLeadStop, TrafficStopModelLeadMatcher,
                                                      gas_before_red_supported, is_traffic_stop_entry_allowed,
                                                      standing_lead_stop_supported)
 from openpilot.selfdrive.controls.radar_constants import RADAR_TO_CAMERA
@@ -195,6 +195,7 @@ class CarrotPlanner:
     self._gas_before_red = GasBeforeRed(DT_MDL) if CP is not None and gas_before_red_supported(CP) else None
     self._gas_waits_for_release = False
     self._standing_lead_stop = StandingLeadStop() if CP is not None and standing_lead_stop_supported(CP) else None
+    self._signal_stop_line = SignalStopLine() if CP is not None and standing_lead_stop_supported(CP) else None
     self.trafficStopModelLeadOffset = 0.0
     self.last_event_time = 0.0
 
@@ -640,12 +641,15 @@ class CarrotPlanner:
       red=self.trafficState == TrafficState.red or self.xState in (XState.e2eStop, XState.e2eStopped, XState.e2eStopPrepare),
       v_ego=v_ego, stop_distance=stop_model_x_raw * np.interp(stop_model_x_raw, [0, 50], [1.0, np.interp(v_ego_kph, [0, 100], [1.0, 0.7])]))
 
-    # GM engine cars: a signal stop is made behind a car standing just past the stop point (traffic_stop.py)
+    # GM engine cars: a signal stop is made at the model's stop point, or behind a car standing just past it (traffic_stop.py)
     if self._standing_lead_stop is not None:
-      self._standing_lead_stop.update(self.xState in (XState.e2eStop, XState.e2eStopped), self.trafficState == TrafficState.red,
-                                      v_ego, model, radarstate, stop_model_x_raw,
-                                      v_ego ** 2 / (2.0 * self.comfort_brake) + self.t_follow_last * v_ego + self.stop_distance,
-                                      self.stop_distance, DT_MDL)
+      signal_stop = self.xState in (XState.e2eStop, XState.e2eStopped)
+      follow_distance = v_ego ** 2 / (2.0 * self.comfort_brake) + self.t_follow_last * v_ego + self.stop_distance
+      self._standing_lead_stop.update(signal_stop, self.trafficState == TrafficState.red, v_ego, model, radarstate, stop_model_x_raw,
+                                      follow_distance, self.stop_distance, DT_MDL)
+      if self._signal_stop_line is not None:
+        self._signal_stop_line.update(signal_stop, v_ego, model, radarstate, stop_model_x_raw, self.trafficStopDistanceAdjust,
+                                      follow_distance, self.stop_distance, DT_MDL)
 
     if signal_hold or start_hold:
       # Keep the stop even if a lead appears/moves. Radar obstacles remain in MPC.
@@ -787,7 +791,8 @@ class CarrotPlanner:
 
     if self._standing_lead_stop is not None and stopping_active and stop_model_x < 1000.0 and self.user_stop_distance < 0 and \
        not (signal_hold or start_hold):
-      stop_dist = self._standing_lead_stop.stop_distance(stop_dist, self.trafficStopDistanceAdjust, self.trafficStopModelLeadOffset)
+      rule = self._standing_lead_stop if self._standing_lead_stop.confirmed or self._signal_stop_line is None else self._signal_stop_line
+      stop_dist = rule.stop_distance(stop_dist, self.trafficStopDistanceAdjust, self.trafficStopModelLeadOffset)
 
     if stopping_active and stop_dist < 300.0:
       stop_dist_soft = max(stop_dist - 1.0, 0.0)
