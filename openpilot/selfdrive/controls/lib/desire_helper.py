@@ -127,6 +127,26 @@ OVERTAKE_RETURN_AHEAD_SLOW_MAX_M = 50.0
 OVERTAKE_RETURN_AHEAD_SLOW_MARGIN_MS = 1.0
 
 
+def preparation_blinker_hold(lane_change_state, lane_change_direction, overtake_state, return_state):
+  """Side whose turn lamps to flash while an automatic lane change is only being prepared.
+
+  The lamp used to start when the change itself started (desire laneChangeLeft/Right), so an ATC /
+  auto-overtake change waited in preLaneChange with no signal at all (user report 2026-12-26).
+  Flash from the preparation on: the whole preLaneChange wait, and the auto-overtake / return
+  announcement that precedes it. Returns BLINKER_LEFT / BLINKER_RIGHT / BLINKER_NONE; the caller
+  only uses it when no explicit request (lever wait, web button, pass nudge, queued press) holds
+  a side, and obd_control still leaves the lamps to the driver while his lever flashes them.
+  """
+  if overtake_state in ("announcing", "armed"):
+    return BLINKER_LEFT
+  if return_state in ("announcing_right", "armed_right"):
+    return BLINKER_RIGHT
+  if lane_change_state == LaneChangeState.preLaneChange:
+    return {LaneChangeDirection.left: BLINKER_LEFT,
+            LaneChangeDirection.right: BLINKER_RIGHT}.get(lane_change_direction, BLINKER_NONE)
+  return BLINKER_NONE
+
+
 class DesireHelper:
   def __init__(self):
     self.params = Params()
@@ -2198,6 +2218,12 @@ class DesireHelper:
       # The lamp of a press made during a change may stop before that change ends (2026-10-05: ~2.5 s after the
       # press), which would drop the request just as it becomes due: keep it lit until the queued change starts.
       hold = self.queued_lane_change
+    if hold == BLINKER_NONE:
+      # No explicit request: an automatic change (ATC, auto-overtake/return) still signals from its
+      # preparation on, not only once it starts moving. Through obd_control like every other hold,
+      # so the outside lamps and the cluster indicator flash together.
+      hold = preparation_blinker_hold(self.lane_change_state, self.lane_change_direction,
+                                      self._overtake_state, self._return_state)
     self.blinker_hold_direction = {BLINKER_LEFT: LaneChangeDirection.left,
                                    BLINKER_RIGHT: LaneChangeDirection.right}.get(hold, LaneChangeDirection.none)
 

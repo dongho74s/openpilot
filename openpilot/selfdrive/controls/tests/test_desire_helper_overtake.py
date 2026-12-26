@@ -38,6 +38,7 @@ from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.desire_helper import (
   DesireHelper,
+  preparation_blinker_hold,
   OVERTAKE_ANNOUNCE_S,
   OVERTAKE_LEFT_BOX_M,
   OVERTAKE_RETURN_ANNOUNCE_S,
@@ -849,3 +850,27 @@ class TestAutoOvertakeReturn:
     assert timed_out
     assert self.helper.auto_lane_change_enable is False
 
+
+
+class TestPreparationBlinkerHold:
+  """Automatic lane changes flash the turn lamps from the preparation on
+  (preLaneChange wait, overtake/return announcement), not only once the
+  change starts moving. BLINKER_NONE/LEFT/RIGHT are 0/1/2."""
+
+  def test_pre_lane_change_wait_flashes_that_side(self):
+    pre = log.LaneChangeState.preLaneChange
+    assert preparation_blinker_hold(pre, LaneChangeDirection.left, "off", "off") == 1
+    assert preparation_blinker_hold(pre, LaneChangeDirection.right, "off", "off") == 2
+
+  def test_overtake_announcement_flashes_left_before_pre_lane_change(self):
+    off = log.LaneChangeState.off
+    assert preparation_blinker_hold(off, LaneChangeDirection.none, "announcing", "off") == 1
+    assert preparation_blinker_hold(off, LaneChangeDirection.none, "armed", "off") == 1
+    assert preparation_blinker_hold(off, LaneChangeDirection.none, "off", "announcing_right") == 2
+    assert preparation_blinker_hold(off, LaneChangeDirection.none, "off", "armed_right") == 2
+
+  def test_no_flash_when_idle(self):
+    off = log.LaneChangeState.off
+    pre = log.LaneChangeState.preLaneChange
+    assert preparation_blinker_hold(off, LaneChangeDirection.left, "off", "off") == 0
+    assert preparation_blinker_hold(pre, LaneChangeDirection.none, "off", "off") == 0
