@@ -119,7 +119,7 @@ def make_model_plan(stop_x_m=30.0, end_speed_kph=0.0, ego_kph=70.0, cruising=Fal
   )
 
 
-def make_radar_state(lead_speed_kph=None, lead_dist_m=50.0):
+def make_radar_state(lead_speed_kph=None, lead_dist_m=70.0):
   if lead_speed_kph is None:
     lead = SimpleNamespace(status=False, vLead=0.0, dRel=0.0)
   else:
@@ -182,6 +182,25 @@ class TestAutoOvertake:
     assert self.helper.carrot_lane_change_count == 0
     self.overtake(car, radar)
     assert self.helper._overtake_state == "announcing"
+
+  def test_no_trigger_when_too_close_behind_lead(self):
+    # 100 km/h vs a 70 km/h lead needs >= 58 m to start (closing TTC);
+    # at 30 m the overtake must not begin right behind the lead.
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    radar = make_radar_state(lead_speed_kph=70.0, lead_dist_m=30.0)
+    self.overtake(car, radar)
+    assert self.helper._overtake_state == "off"
+    # Once the gap opens past the minimum it triggers.
+    radar = make_radar_state(lead_speed_kph=70.0, lead_dist_m=60.0)
+    self.overtake(car, radar)
+    assert self.helper._overtake_state == "announcing"
+
+  def test_cancels_when_gap_closes_during_announcement(self):
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    self.overtake(car, make_radar_state(lead_speed_kph=70.0, lead_dist_m=70.0))
+    assert self.helper._overtake_state == "announcing"
+    self.overtake(car, make_radar_state(lead_speed_kph=70.0, lead_dist_m=40.0))
+    assert self.helper._overtake_state == "off"
 
   def test_no_trigger_when_ego_too_slow(self):
     car = make_car_state(v_ego_kph=50.0, v_cruise_kph=100.0)

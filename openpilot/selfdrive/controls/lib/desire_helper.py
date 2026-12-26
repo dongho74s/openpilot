@@ -70,6 +70,18 @@ OVERTAKE_ANNOUNCE_S = 2.0
 OVERTAKE_ARMED_TIMEOUT_S = 3.0
 OVERTAKE_MIN_SPEED_KPH = 60.0
 OVERTAKE_MAX_LEAD_DIST_M = 150.0
+# Minimum lead distance to START an overtake (user report 2026-12-26: the
+# lane change began too close behind the lead). The trigger used to have
+# only the 150 m upper bound, so if the left lane cleared late the change
+# could start right behind the lead. The minimum grows with ego speed
+# (headway) and with closing speed (time-to-collision), so the announce
+# time is spent far behind the lead, not closing on it:
+#   100 km/h vs 80 -> 50 m, 100 vs 70 -> 58 m, 110 vs 70 -> 78 m.
+# If the gap is already smaller, the overtake does not start (and an
+# announcement in progress cancels); it can start once the gap opens up.
+OVERTAKE_MIN_LEAD_DIST_M = 40.0
+OVERTAKE_MIN_LEAD_HEADWAY_S = 1.8
+OVERTAKE_MIN_LEAD_TTC_S = 7.0
 # Explicit left-lane box (user request): no car within this distance ahead
 # or behind in the left lane when the overtake triggers. The model only
 # sees forward and this car has no rear sensor, so "behind" is covered as
@@ -106,10 +118,10 @@ OVERTAKE_SIGNAL_STOP_LEAD_GAP_M = 2.0
 # overtake right away — stay left instead.
 OVERTAKE_RETURN_ANNOUNCE_S = 5.0
 OVERTAKE_RETURN_ARMED_TIMEOUT_S = 3.0
-OVERTAKE_RETURN_WAIT_S = 7.0
+OVERTAKE_RETURN_WAIT_S = 10.0
 OVERTAKE_RETURN_TIMEOUT_S = 30.0
 OVERTAKE_RETURN_COOLDOWN_S = 30.0
-OVERTAKE_RETURN_BOX_M = 10.0
+OVERTAKE_RETURN_BOX_M = 15.0
 OVERTAKE_RETURN_BOX_MIN_PROB = 0.5
 OVERTAKE_RETURN_AHEAD_SLOW_MAX_M = 50.0
 OVERTAKE_RETURN_AHEAD_SLOW_MARGIN_MS = 1.0
@@ -848,6 +860,11 @@ class DesireHelper:
     else:
       lead_kph = 0.0
       lead_dist = 0.0
+    # Far enough behind the lead to start: see OVERTAKE_MIN_LEAD_* above.
+    closing_ms = max(0.0, (v_ego_kph - lead_kph) * CV.KPH_TO_MS)
+    min_lead_dist = max(OVERTAKE_MIN_LEAD_DIST_M,
+                        v_ego_kph * CV.KPH_TO_MS * OVERTAKE_MIN_LEAD_HEADWAY_S,
+                        closing_ms * OVERTAKE_MIN_LEAD_TTC_S)
 
     trigger = (
       lead_ok and
@@ -856,7 +873,7 @@ class DesireHelper:
       v_ego_kph >= OVERTAKE_MIN_SPEED_KPH and
       v_cruise_kph > 0.0 and
       (v_cruise_kph - lead_kph) >= OVERTAKE_SPEED_DIFF_KPH and
-      0.0 < lead_dist <= OVERTAKE_MAX_LEAD_DIST_M and
+      min_lead_dist <= lead_dist <= OVERTAKE_MAX_LEAD_DIST_M and
       # Left lane change available: solid centre line blocks this (via
       # LaneLineCheck) and so does a blocked/occupied left lane.
       self.left.lane_change_available and
