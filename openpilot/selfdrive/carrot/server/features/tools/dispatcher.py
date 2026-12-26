@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from aiohttp import web
 
 from openpilot.common.async_process import prepare_repo, run_locked_thread
+from openpilot.common import restart_record
 from openpilot.common.reboot import spawn_reboot
 from openpilot.common.rebuild_request import request_full_rebuild
 from openpilot.common.repo_update import RepoBusyError, child_lock_kwargs, repo_lock
@@ -777,11 +778,13 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
           jobs.append(job, f"error removing {f}: {e}")
       jobs.finish(job, ok=True, result={"ok": True, "out": "calibration reset"})
       await asyncio.sleep(1)
+      restart_record.request("web_reset_calibration")
       spawn_reboot()
       return
 
     if action == "reboot":
       jobs.progress(job, message="request reboot", current=1, total=1)
+      restart_record.request("web_reboot")
       spawn_reboot()
       jobs.finish(job, ok=True, result={"ok": True, "out": "reboot requested"})
       return
@@ -797,6 +800,7 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
         return
       jobs.finish(job, ok=True, result={"ok": True, "out": "rebuild scheduled: rebooting, full clean build runs at boot"})
       await asyncio.sleep(1)
+      restart_record.request("web_rebuild")
       spawn_reboot()
       return
 
@@ -1246,10 +1250,12 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
           pass
         except Exception as e:
           out_msg.append(f"error removing {f}: {e}")
+      restart_record.request("web_reset_calibration")
       spawn_reboot(delay=1.0)
       return web.json_response({"ok": True, "out": "\n".join(out_msg) or "calibration reset"})
 
     if action == "reboot":
+      restart_record.request("web_reboot")
       spawn_reboot()
       return web.json_response({"ok": True, "out": "reboot requested"})
 
@@ -1258,6 +1264,7 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
         request_full_rebuild()
       except OSError as e:
         return web.json_response({"ok": False, "error": f"rebuild request failed: {e}"}, status=500)
+      restart_record.request("web_rebuild")
       spawn_reboot(delay=1.0)
       return web.json_response({"ok": True, "out": "rebuild scheduled: rebooting, full clean build runs at boot"})
 

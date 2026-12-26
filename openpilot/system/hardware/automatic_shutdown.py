@@ -113,7 +113,7 @@ def automatic_shutdown_reason(request, sm, now, low_mv=LOW_VOLTAGE_MV):
   return request["reason"]
 
 
-def try_automatic_shutdown(sm, params, shutdown, clock=time.monotonic, notify=None):
+def try_automatic_shutdown(sm, params, shutdown, clock=time.monotonic, notify=None, note=None):
   # Final gate, in case DisablePowerDown was turned on after hardwared already
   # filed the request. Manual shutdown does not come through here.
   if params.get_bool("DisablePowerDown"):
@@ -142,5 +142,11 @@ def try_automatic_shutdown(sm, params, shutdown, clock=time.monotonic, notify=No
     sm.update(0)
     if params.get_bool("DisablePowerDown") or current_reason() != reason:
       return None
+  if note is not None:
+    # Before the poweroff, whose SIGTERM may come first. It must not wait for anything (common/restart_record.py).
+    try:
+      note(reason)
+    except Exception:
+      pass
   shutdown()
   return reason

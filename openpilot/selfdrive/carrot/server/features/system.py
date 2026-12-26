@@ -5,6 +5,7 @@ from typing import Any
 
 from aiohttp import web
 
+from openpilot.common import restart_record
 from openpilot.common.reboot import spawn_reboot
 
 from ..live_runtime.broker import RealtimeBroker
@@ -248,6 +249,7 @@ async def api_reboot(request: web.Request) -> web.Response:
   if blocked is not None:
     return blocked
   try:
+    restart_record.request("web_reboot")
     if HAS_PARAMS:
       Params().put_bool("DoReboot", True)
     else:
@@ -338,6 +340,7 @@ async def api_poweroff(request: web.Request) -> web.Response:
   if not HAS_PARAMS:
     return web.json_response({"ok": False, "error": "params unavailable"}, status=500)
   try:
+    restart_record.request("web_poweroff")
     Params().put_bool("DoShutdown", True)
     return web.json_response({"ok": True})
   except Exception as e:
@@ -363,6 +366,7 @@ async def api_recalibrate(request: web.Request) -> web.Response:
       params.put_bool("OnroadCycleRequested", True)
     except Exception:
       pass
+    restart_record.request("web_reset_calibration")
     try:
       params.put_bool("DoReboot", True)
     except Exception:

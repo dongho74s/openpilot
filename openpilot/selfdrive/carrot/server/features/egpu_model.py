@@ -5,7 +5,7 @@ from contextlib import suppress
 from typing import Any
 
 from aiohttp import web
-from openpilot.common import jetson_models
+from openpilot.common import jetson_models, restart_record
 from openpilot.common.jetlink_status import web_status as jetlink_web_status
 from openpilot.common.egpu_recovery_status import read_status as read_egpu_recovery
 
@@ -194,6 +194,7 @@ async def api_compile_restart(_request: web.Request) -> web.Response:
   write_big_model_status(model_cache_dir(), "waiting_for_ignition", model_id=manifest.model_id,
                          sha256=manifest.sha256, downloaded_bytes=manifest.size, total_bytes=manifest.size,
                          detail="restart requested; compilation will begin during boot")
+  restart_record.request("web_egpu_compile")
   params.put_bool("DoReboot", True)
   return web.json_response({"ok": True, "reboot_requested": True})
 

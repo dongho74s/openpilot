@@ -18,6 +18,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.gpio import gpio_set
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_HW
+from openpilot.common.restart_record import SessionRecorder
 from openpilot.system.hardware import weak_wifi_guard
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.system.hardware import HARDWARE, TICI, AGNOS, PC
@@ -257,6 +258,7 @@ def hardware_thread(end_event, hw_queue) -> None:
 
   car_voltage = CarVoltage(newest_can)
   power_shutdown_pending = False
+  session_recorder = SessionRecorder()
 
   uptime_offroad: float = params.get("UptimeOffroad", return_default=True)
   uptime_onroad: float = params.get("UptimeOnroad", return_default=True)
@@ -447,6 +449,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     if voltage is not None:
       voltage = corrected_mv(voltage)   # the panda reads below the car's own voltage
     power_monitor.calculate(voltage, onroad_conditions["ignition"], in_car)
+    session_recorder.update(voltage, onroad_conditions["ignition"], started_ts is not None)
     msg.deviceState.offroadPowerUsageUwh = power_monitor.get_power_used()
     msg.deviceState.carBatteryCapacityUwh = max(0, power_monitor.get_car_battery_capacity())
     current_power_draw = HARDWARE.get_current_power_draw()

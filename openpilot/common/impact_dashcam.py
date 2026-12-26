@@ -2,6 +2,8 @@
 import json
 import math
 
+from openpilot.common import restart_record
+
 
 NOTICE_KEY = "ImpactDashcamNotice"
 FEEDBACK_KEY = "ImpactDashcamFeedback"
@@ -94,6 +96,7 @@ class ImpactDashcam:
               raise OSError("Failed to save impact reboot interlock")
             self.committed = True
             self.pending = False
+            restart_record.request("impact_dashcam")
             self.params.put_bool("DoReboot", True)
             return
 
