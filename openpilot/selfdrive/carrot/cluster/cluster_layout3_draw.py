@@ -6,6 +6,7 @@ per-vertex colours on a grid of the design's gradient stops, emitted through lay
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -17,6 +18,7 @@ try:
   import cluster_reverse as RV
   import cluster_screens as S
   from cluster_layout2_draw import _emit_tri, release_cluster_glyphs
+  from cluster_map_draw import RoadFeed, RoadMapView
   from cluster_models import ClusterUiState
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
@@ -24,6 +26,7 @@ except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_reverse as RV
   from openpilot.selfdrive.carrot.cluster import cluster_screens as S
   from openpilot.selfdrive.carrot.cluster.cluster_layout2_draw import _emit_tri, release_cluster_glyphs
+  from openpilot.selfdrive.carrot.cluster.cluster_map_draw import RoadFeed, RoadMapView
   from openpilot.selfdrive.carrot.cluster.cluster_models import ClusterUiState
 
 WANTED_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts" / "wanted"
@@ -110,6 +113,9 @@ class Layout3DrawMixin:
       except Exception:
         pass
     fonts.clear()
+    roads = self.__dict__.pop("_l3_roads", None)
+    if roads is not None:
+      roads.close()
     cover = self.__dict__.pop("_l3_cover", None)
     if cover is not None and cover[1] is not None:
       try:
@@ -971,12 +977,45 @@ class Layout3DrawMixin:
     return None   # now (tests pin a time)
 
   def _l3_right(self, state: ClusterUiState, view: L3.Layout3View) -> None:
-    """The right column: the phone's music, navigating or not; a quiet line while no track has come in."""
+    """The right column: the road map around the car (cluster_map_draw), navigating or not, over the song in one line.
+    Without the map the music has the column to itself."""
     song = L3.music(state)
-    if song is not None:
+    held = self.__dict__.get("_l3_roads")
+    if held is None:
+      held = self.__dict__["_l3_roads"] = RoadMapView(RoadFeed())
+    now = time.monotonic()   # the clock of the positions
+    shown = held.update(now)
+    if shown <= 0.0 and not held.feed.no_file and song is not None:
       self._l3_music(state, view, song)
+      return
+    if shown > 0.0:
+      held.draw(self._l3_radial, now, shown)
     else:
-      self._l3_text("재생 중인 음악이 없어요", L3.RIGHT_CX, _oy(L3.MUSIC_CY), 24.0, L3.TEXT_MUTED, "regular")
+      self._l3_text("지도 파일을 먼저 받아 주세요" if held.feed.no_file else "현재 위치를 찾고 있어요",
+                    L3.RIGHT_CX, _oy(L3.MUSIC_CY), 24.0, L3.TEXT_MUTED, "regular")
+    if song is not None:
+      self._l3_small_music(state, view, song)
+
+  def _l3_small_music(self, state: ClusterUiState, view: L3.Layout3View, song: tuple[str, str]) -> None:
+    title, artist = song
+    size, y = L3.SMALL_COVER, L3.SMALL_MUSIC_Y
+    text_w = min(L3.SMALL_TEXT_W, max(self._l3_measure(title, L3.SMALL_TITLE_SIZE, "semibold")[0],
+                                      self._l3_measure(artist, L3.SMALL_ARTIST_SIZE, "regular")[0]))
+    x = L3.RIGHT_CX - (size + L3.SMALL_GAP + text_w) * 0.5
+    texture = self._l3_cover_texture(state.phone_media)
+    if texture is not None:
+      rl.draw_texture_pro(texture, rl.Rectangle(0, 0, texture.width, texture.height), rl.Rectangle(x, y, size, size),
+                          rl.Vector2(0, 0), 0.0, rl.WHITE)
+    else:
+      self._l2_rounded(x, y, size, size, 9.0, fill=(51, 65, 85, 255))
+      note = rl.Color(226, 232, 240, 240)
+      rl.draw_circle_v(rl.Vector2(x + 20.0, y + 30.0), 5.0, note)
+      rl.draw_rectangle_rec(rl.Rectangle(x + 23.0, y + 13.0, 2.2, 17.5), note)
+      rl.draw_rectangle_rec(rl.Rectangle(x + 23.0, y + 13.0, 8.5, 3.0), note)
+    left = x + size + L3.SMALL_GAP
+    for text, cy, em, color, weight in ((title, 13.0, L3.SMALL_TITLE_SIZE, L3.WHITE, "semibold"),
+                                        (artist, 37.0, L3.SMALL_ARTIST_SIZE, L3.TEXT_MUTED, "regular")):
+      self._l3_marquee(text, left, y + cy, em, color, weight, view.t, box_w=L3.SMALL_TEXT_W, align="left")
 
   def _l3_music(self, state: ClusterUiState, view: L3.Layout3View, song: tuple[str, str]) -> None:
     title, artist = song

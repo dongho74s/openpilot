@@ -791,6 +791,8 @@ def test_layout3_draws_every_section(renderer_class):
                      left_signal=True, right_blindspot=True)
   renderer = renderer_class()
   renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
+  from cluster_map_draw import RoadFeed, RoadMapView
+  renderer.__dict__["_l3_roads"] = RoadMapView(RoadFeed(start=False))   # no position: the music has the column
   clock = [0.0]
   renderer._l2_now = lambda: clock[0]
   try:
@@ -1296,57 +1298,60 @@ def test_signal_housing_has_a_left_turn_lens():
   assert L3.SIGNAL_H * 0.5 + 3 * L3.SIGNAL_STEP + L3.SIGNAL_R < 205.0 < L3.SIGNAL_W
 
 
-def png_map_frame():
-  """A phone map picture: plain magenta, a colour nothing else on the panel has."""
-  import io
-  from PIL import Image
-  from cluster_models import NaviMediaFrame
-  out = io.BytesIO()
-  Image.new("RGB", (960, 540), (255, 0, 255)).save(out, "PNG")
-  return NaviMediaFrame("render:map_main", 1, True, "image/png", 960, 540, out.getvalue())
+def road_feed(np, now, *, known=True, no_file=False):
+  """A feed as RoadFeed holds it, without its thread: one road going north through the car's tile and a route on it."""
+  from cluster_map_draw import RoadFeed
+  from openpilot.selfdrive.navigation.vector_tile import Road
+  feed = RoadFeed(start=False)
+  feed.no_file = no_file
+  if known:
+    road = Road(np.array([[2048.0, 4096.0], [2048.0, 0.0]]), "highway", 4096)
+    for y in (999, 1000):
+      feed.map.tile((2000, y), b"road", [road])
+    feed.map.here(now, (2000.5, 1000.5), 37.5, 0.0, 0.0, now)
+    feed.map.way(np.array([[2000.5, 1000.6], [2000.5, 999.5]]), now)
+  return feed
 
 
-def test_the_right_column_shows_the_music_also_while_navigating(renderer_class):
-  """The phone's music with or without a route, never the map; a quiet line while no track has come in."""
+def test_the_right_column_shows_the_road_map_over_the_music(renderer_class):
+  """The map with or without a route and the song in one line under it; without the map the large music, or a quiet line."""
   import io
+  import time
+  import numpy as np
   from PIL import Image
-  from cluster_models import NaviDashboardState
-  guide = HudRouteGuidance(120, 2, "군산세무서", 900, 120, "navdy", turn_type=13)
+  from cluster_map_draw import MAP_CX, MAP_CY, RoadMapView
   song = PhoneMediaInfo(title="노래", artist="가수", is_playing=True)
-  off = base_state(route_guidance=None, navi_dashboard=None, external_nav_active=False, phone_media=song)
-  dashboard = NaviDashboardState(connected=True, endpoint="", session_id="s", app_version="", manifest_revision=1,
-                                 received_count=1, last_received_age_ms=0, media=(png_map_frame(),))
-  guiding = replace(off, external_nav_active=True, route_guidance=guide)
+  playing = base_state(route_guidance=None, navi_dashboard=None, external_nav_active=False, phone_media=song)
+  silent = replace(playing, phone_media=None)
   renderer = renderer_class()
   renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
-  clock = [0.0]
-  renderer._l2_now = lambda: clock[0]
-  music_drawn = []
-  draw_music = renderer._l3_music
-  renderer._l3_music = lambda *args: (music_drawn.append(1), draw_music(*args))
-  top = int(L3.COVER_Y + L3.CONTENT_Y)
-  box = (int(L3.RIGHT_CX - L3.RIGHT_W * 0.5), top, int(L3.RIGHT_CX + L3.RIGHT_W * 0.5), top + int(L3.MUSIC_H))
+  drawn = []
+  large, small = renderer._l3_music, renderer._l3_small_music
+  renderer._l3_music = lambda *args: (drawn.append("large"), large(*args))
+  renderer._l3_small_music = lambda *args: (drawn.append("small"), small(*args))
 
-  def count(state, test):
-    music_drawn.clear()
-    for _ in range(20):
-      clock[0] += 0.05
-      png = renderer.render_to_png_bytes(state)
-    image = Image.open(io.BytesIO(png)).convert("RGB")
-    return sum(1 for y in range(box[1], box[3], 2) for x in range(box[0], box[2], 2) if test(image.getpixel((x, y))))
-
-  def magenta(p):
-    return p[0] > 220 and p[1] < 40 and p[2] > 220
-
-  def bright(p):
-    return min(p) > 150
+  def shown(state, route=True, **feed):
+    now = time.monotonic()
+    held = renderer.__dict__["_l3_roads"] = RoadMapView(road_feed(np, now, **feed))
+    if not route:
+      held.feed.map.way(np.empty((0, 2)), now)
+    held.shown = 0.0 if not feed.get("known", True) else 1.0
+    drawn.clear()
+    image = np.asarray(Image.open(io.BytesIO(renderer.render_to_png_bytes(state))).convert("RGB")).astype(int)
+    held.close()
+    x, y = int(MAP_CX), int(MAP_CY)
+    return image[y - 150:y - 40, x - 20:x + 20], image[y - 14:y + 10, x - 14:x + 14], tuple(drawn)
   try:
     renderer.open(hidden=True)
-    for state in (off, guiding, replace(guiding, navi_dashboard=dashboard)):
-      assert count(state, bright) > 100 and music_drawn, "the music, navigating or not"
-    assert count(replace(guiding, navi_dashboard=dashboard), magenta) == 0, "never the map"
-    for state in (replace(off, phone_media=None), replace(guiding, phone_media=None)):
-      assert 0 < count(state, lambda p: sum(p) > 200) < 2000 and not music_drawn, "no track: the quiet line"
+    road, car, music = shown(playing)
+    assert music == ("small",) and car.min(axis=2).max() > 230, "the car, and the song in one line"
+    assert (road[..., 2] - road[..., 0]).max() > 100, "the route in blue"
+    road, _, _ = shown(playing, route=False)
+    assert (road[..., 2] - road[..., 0]).max() < 60 and road.min(axis=2).max() > 60, "the road alone without guidance"
+    assert shown(silent)[2] == ()
+    assert shown(playing, known=False)[2] == ("large",)
+    assert shown(playing, known=False, no_file=True)[2] == ("small",), "it says that the file is missing"
+    assert shown(silent, known=False)[2] == ()
     assert renderer._ambient_step_errors_logged == set()
   finally:
     renderer.close()

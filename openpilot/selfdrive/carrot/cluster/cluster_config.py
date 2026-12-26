@@ -86,7 +86,7 @@ CLUSTER_PANEL_LAYOUT_PARAM = "ClusterHudPanelLayout"
 CLUSTER_SCREEN_MODE_DEFAULT = 0
 CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT = 4
 CLUSTER_SCREEN_MODE_LAYOUT2_MAP = 8  # 3-panel + nav map
-CLUSTER_SCREEN_MODE_LAYOUT3 = 10  # Hyuk's Navdy-style layout 3 (cluster_layout3.py): speed left, road scene centre, music right
+CLUSTER_SCREEN_MODE_LAYOUT3 = 10  # Hyuk's Navdy-style layout 3 (cluster_layout3.py): speed left, road scene centre, road map and music right
 CLUSTER_SCREEN_MODES = (
     CLUSTER_SCREEN_MODE_DEFAULT,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
