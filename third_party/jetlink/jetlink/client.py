@@ -80,6 +80,9 @@ def _transport_layers(transport):
 
 
 class JetlinkClient:
+  skip_hidden = False  # nobody here reads hidden_state: leave its 64 KB out of protocol 3 replies, and zeros in its place
+  _left_out: slice | None = None  # of the output, from the reply that is due
+
   def __init__(self, transport: Transport, deadline: float = FRAME_TIMEOUT,
                name: str | None = None):
     self.t = transport
@@ -389,9 +392,7 @@ class JetlinkClient:
     if version == 3:
       packed = _protocol3_packed(self.spec, packed)
     seq = self._next_seq()
-    flags = (P.Flag.RESET_QUEUES if reset else 0) | (P.Flag.WANT_STATE if want_state else 0)
-    if version == 3:
-      flags |= P.Flag.WANT_HIDDEN
+    flags = (P.Flag.RESET_QUEUES if reset else 0) | (P.Flag.WANT_STATE if want_state else 0) | self._hidden_flag()
     try:
       self._infer_started = time.monotonic()
       self._infer_frame_id = frame_id
@@ -402,6 +403,15 @@ class JetlinkClient:
       self.dead = True
       raise
     return seq
+
+  def _hidden_flag(self) -> int:
+    """What protocol 3 is asked for with this frame, and in _left_out what its reply will lack."""
+    self._left_out = None
+    if self._protocol_version() != 3:
+      return 0
+    if self.skip_hidden and 'prev_feat' not in self.spec.packed_shapes:
+      self._left_out = self.spec.output_slices.get('hidden_state')
+    return 0 if self._left_out is not None else P.Flag.WANT_HIDDEN
 
   def infer_end(self, seq: int, deadline: float | None = None) -> np.ndarray:
     """Block for the frame's output, as modeld blocks on a chestnut.
@@ -432,7 +442,9 @@ class JetlinkClient:
     if fid != self._infer_frame_id:
       self.dead = True
       raise LinkError(f'inference response frame {fid}, expected {self._infer_frame_id}')
-    end = P.INFER_RESP_SIZE + self.spec.output_nbytes
+    left_out = self._left_out
+    nelem = self.spec.output_nelem - (left_out.stop - left_out.start if left_out is not None else 0)
+    end = P.INFER_RESP_SIZE + nelem * 4
     if msg.payload.nbytes < end:
       self.dead = True
       raise LinkError('inference response is missing model outputs')
@@ -456,11 +468,16 @@ class JetlinkClient:
                   receive['prepare'] * 1e3, receive['read_wait'] * 1e3, receive['handoff'] * 1e3,
                   gpu_us / 1e3, queue_us / 1e3, total_us / 1e3)
     # copy: the payload is a view into the transport's reusable receive buffer.
-    output = np.frombuffer(msg.payload, np.float32, self.spec.output_nelem, P.INFER_RESP_SIZE).copy()
+    output = np.frombuffer(msg.payload, np.float32, nelem, P.INFER_RESP_SIZE)
     if not np.all(np.isfinite(output)):
       self.dead = True
       raise LinkError('inference response contains non-finite model outputs')
-    return output
+    if left_out is None:
+      return output.copy()
+    whole = np.zeros(self.spec.output_nelem, np.float32)
+    whole[:left_out.start] = output[:left_out.start]
+    whole[left_out.stop:] = output[left_out.start:]
+    return whole
 
   def infer(self, warped: np.ndarray, packed: np.ndarray, frame_id: int = 0,
             reset: bool = False, deadline: float | None = None,

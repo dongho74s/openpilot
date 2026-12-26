@@ -89,8 +89,11 @@ pack only those scalars and have no caller-owned recurrent features. The server 
 state and resets it with `RESET_QUEUES`. The adapter requests `WANT_HIDDEN`,
 so its response contains the complete output specified by the selected graph
 for IPC, parsing and raw-prediction logging. Hidden state is
-never reconstructed as zero. This preserves the existing local contract,
+not reconstructed as zero there. This preserves the existing local contract,
 but does not claim the upstream compact-response bandwidth optimization.
+Since 2026-12-27 an Orin on V3 is the exception: `OrinClient.skip_hidden` leaves
+the 64 KB out and puts zeros in their place for models without `prev_feat`, unless
+`SEND_RAW_PRED` logs the raw outputs (docs/jetlink_latency_20261227.md).
 Protocol 2 keeps its original client-side recurrent inputs and refuses stateful
 graphs before sending inference.
 

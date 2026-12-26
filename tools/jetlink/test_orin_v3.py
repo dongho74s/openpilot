@@ -45,6 +45,7 @@ def isolated(tmp_path, monkeypatch):
 class Jetson:
   """Reply to the real Python JetlinkClient with deterministic in-memory V3 messages."""
   protocol_version = 3
+  output = None
 
   def __init__(self, spec, missing=False, fault=None):
     self.spec, self.missing, self.fault = spec, missing, fault
@@ -72,8 +73,9 @@ class Jetson:
     request = b''.join(parts)
     self.frames.append(request)
     frame, flags = struct.unpack_from('<II', request)
-    assert bool(flags & P.Flag.WANT_HIDDEN) == (self.protocol_version == 3)
-    data = np.zeros(self.spec.output_nelem, np.float32)
+    data = np.zeros(self.spec.output_nelem, np.float32) if self.output is None else self.output
+    if self.protocol_version == 3 and not flags & P.Flag.WANT_HIDDEN:
+      data = np.delete(data, np.s_[self.spec.output_slices['hidden_state']])
     if self.fault == 'nan':
       data[0] = np.nan
     if self.fault == 'stale':
@@ -251,6 +253,40 @@ def test_navigation_wire_map_replace_reuse_and_clear(spec):
     contracts.validate_model_spec(replace(spec, checkpoint='wrong'), orin_v3=True)
   with pytest.raises(ValueError):
     contracts.validate_model_spec(replace(spec, nbytes=1), orin_v3=True)
+
+
+@pytest.mark.parametrize('spec', NAV)
+def test_hidden_state_stays_on_the_jetson(spec, monkeypatch):
+  """64 KB less in every reply. The other outputs keep their places, and a log of the raw ones still gets them all."""
+  server = Jetson(spec)
+  server.output = np.arange(1, spec.output_nelem + 1, dtype=np.float32)
+  client = orin.OrinClient(server)
+  client.spec, client.orin_v3 = spec, True
+  hidden = spec.output_slices['hidden_state']
+  images, packed = bytes(spec.warped_nbytes), bytes(spec.packed_nbytes)
+  output = client.infer(images, packed)
+  assert server.reply.payload.nbytes == P.INFER_RESP_SIZE + spec.output_nbytes - 65536
+  assert not output[hidden].any() and output.dtype == np.float32
+  np.testing.assert_array_equal(np.delete(output, np.s_[hidden]), np.delete(server.output, np.s_[hidden]))
+  with monkeypatch.context() as patch:
+    patch.setenv('SEND_RAW_PRED', '1')
+    np.testing.assert_array_equal(client.infer(images, packed, 1), server.output)
+  assert not client.infer(images, packed, 2)[hidden].any()
+
+  server.output = np.append(server.output, np.float32(0))  # not the size of this model's outputs
+  with pytest.raises(LinkError):
+    client.infer(images, packed, 3)
+  assert client.dead
+
+
+def test_a_caller_with_the_features_of_its_own_still_gets_them():
+  spec = contracts.DEFAULT_SPEC
+  assert 'prev_feat' in spec.packed_shapes
+  server = Jetson(spec)
+  server.output = np.arange(1, spec.output_nelem + 1, dtype=np.float32)
+  client = orin.OrinClient(server)
+  client.spec, client.orin_v3 = spec, True
+  np.testing.assert_array_equal(client.infer(bytes(spec.warped_nbytes), bytes(spec.packed_nbytes)), server.output)
 
 
 def test_legacy_unchanged_even_with_pending_pick():

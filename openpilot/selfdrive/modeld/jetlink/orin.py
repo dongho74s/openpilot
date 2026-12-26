@@ -2,6 +2,7 @@
 import json
 import logging
 import math
+import os
 import time
 
 import numpy as np
@@ -31,6 +32,11 @@ class OrinClient(JetlinkClient):
   wanted = None  # sha256 of the model being set up
   _last_map = None
 
+  @property
+  def skip_hidden(self):
+    # The server keeps the history of these models. Only the raw outputs in a log would show the zeros.
+    return self.orin_v3 and not os.getenv('SEND_RAW_PRED')
+
   def _dispatch(self, msg):
     if self.wanted is not None and msg.msg_type == P.Msg.ENGINE_RESP:
       # The reply to ENGINE_REQ is matched by its number and clears this None. What comes before it is news of the model before,
@@ -57,8 +63,7 @@ class OrinClient(JetlinkClient):
     if self.dead or self._protocol_version() != 3:
       raise LinkError('V3 navigation session unavailable')
     # IPC carries 12 scalars, float pixels and 47 guidance values. V3 carries
-    # 59 floats followed by an optional byte map. Always request real hidden
-    # outputs: WIP-FR's raw output consumers expect the complete graph.
+    # 59 floats followed by an optional byte map.
     images = _as_bytes(warped, self.spec.warped_nbytes, 'warped')
     data = np.frombuffer(_as_bytes(packed, self.spec.packed_nbytes, 'packed'), np.float32)
     pixels = data[12:-47]
@@ -66,7 +71,7 @@ class OrinClient(JetlinkClient):
       raise LinkError('Invalid Orin navigation input')
     current = pixels.astype(np.uint8).tobytes()
     reuse = not reset and current == self._last_map
-    flags = (P.Flag.RESET_QUEUES if reset else 0) | (P.Flag.WANT_STATE if want_state else 0) | P.Flag.WANT_HIDDEN
+    flags = (P.Flag.RESET_QUEUES if reset else 0) | (P.Flag.WANT_STATE if want_state else 0) | self._hidden_flag()
     flags |= REUSE_MAP if reuse else NAV_MAP
     parts = (P.pack_infer_req(frame_id, flags), images, data[:12].tobytes(), data[-47:].tobytes())
     if not reuse:
