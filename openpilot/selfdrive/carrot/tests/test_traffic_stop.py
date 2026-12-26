@@ -10,6 +10,7 @@ from openpilot.selfdrive.carrot.carrot_functions import CarrotPlanner, XState
 from openpilot.selfdrive.carrot.traffic_stop import (
   MODEL_LEAD_STOP_OFFSET_M,
   SignalStopLine,
+  SlowCars,
   StandingLeadStop,
   TrafficStopModelLeadMatcher,
   get_traffic_stop_distance_adjust,
@@ -569,39 +570,38 @@ class LinePair:
   def __init__(self, make, adjust=-1.0):
     self.p, self.never = make(), make()
     self.never._signal_stop_line = None
-    self.adjust, self.car, self.ends, self.moved, self.quiet, self.state = adjust, np.inf, [], 0, 9.0, None
+    self.adjust, self.ends, self.moved = adjust, [], 0
     for one in (self.p, self.never):  # which reads its settings again every 100 frames
       one.trafficStopDistanceAdjust, number = adjust, one.params.get_float
       one.params = NS(**{**vars(one.params), "get_float": lambda key, *a, number=number: adjust * 100 if key == "TrafficStopDistanceAdjust" else number(key)})
 
   def obstacle(self, p, v):
-    return p.stop_dist + get_traffic_stop_distance_adjust(p.trafficStopDistanceAdjust, v, p.trafficStopModelLeadOffset)
+    return max(0.0, p.stop_dist + get_traffic_stop_distance_adjust(p.trafficStopDistanceAdjust, v, p.trafficStopModelLeadOffset))
 
   def frame(self, *, v=12.0, n=1, lead=False, prob=0.1, **kw):
     end = kw.get("stop_x", 36.8) * 31 / 32  # the model's end is not its last point
     for _ in range(n):
-      self.ends = [at - 0.05 * v for at in (*self.ends[-4:], end)]
+      self.ends = [at - 0.05 * v for at in (*self.ends[-8:], end)]
       state = frame(self.p, v=v, lead=lead, prob=prob, **kw)[0]
       frame(self.never, v=v, lead=lead, prob=prob, **kw)
       assert all(getattr(self.p, key) == getattr(self.never, key) for key in STATE)
-      if not self.p._signal_stop_line._resumed:
-        assert self.p.stop_dist >= self.never.stop_dist and self.p.v_cruise >= self.never.v_cruise  # never nearer than it was
-      stopping = state in (XState.e2eStop, XState.e2eStopped)
-      slow = [at for seen, at, speed in ((lead, kw.get("radar_d", kw.get("lead_x", 44.0) - 1.52), kw.get("radar_v", 0.6)),
-                                         (prob >= 0.5, kw.get("lead_x", 44.0) - 1.52, kw.get("lead_v", 0.4))) if seen and speed <= 2.5]
-      # a slow car is kept in mind while the stop or the red lasts, and for 3 s more, until its place is passed
-      watched = slow or self.state in (XState.e2eStop, XState.e2eStopped) or self.p.trafficState == carrot_functions.TrafficState.red
-      self.state, self.quiet = state, 0.0 if watched else self.quiet + 0.05
-      self.car = min([self.car - 0.05 * v if self.car > 0.05 * v and self.quiet < 2.9 else np.inf, *slow])
-      if self.p.stop_dist > self.never.stop_dist:
+      if state not in (XState.e2eStop, XState.e2eStopped):
+        assert self.p.stop_dist == self.never.stop_dist and self.p.v_cruise == self.never.v_cruise
+        continue
+      rule, keep, offset = self.p._signal_stop_line, self.p.stop_distance, self.p.trafficStopModelLeadOffset
+      adjust = max(get_traffic_stop_distance_adjust(self.adjust, speed, offset) for speed in (0.0, 1.0))
+      place, before = self.p.stop_dist + adjust, self.never.stop_dist + adjust - (max(0.0, adjust) if offset == 0.0 else 0.0)
+      if self.p._standing_lead_stop.confirmed or self.p.trafficState == carrot_functions.TrafficState.off:  # its own aim and tests; no obstacle
+        continue
+      # never nearer than it was, but for a car seen long enough, and where that is past the model's end
+      assert place >= min(before, rule._sure_car, rule._limit) - 1e-6
+      assert place <= rule._sure_car + 1e-6
+      if place > before + 1e-6:
         self.moved += 1
-        assert stopping and self.p.trafficState != carrot_functions.TrafficState.off
-        place, keep = self.obstacle(self.p, v), self.p.stop_distance
-        if not self.p._standing_lead_stop.confirmed:  # which has its own aim and tests
-          # the car aims at the model's end, moved back by the setting, never past it, and keeps its distance to any slow car seen
-          end_now = min(self.p.xStop - 0.4 * v, float(np.median(self.ends)))
-          assert place <= max(end_now + min(self.adjust, -1.0) + keep, 0.0) + 1e-6
-        assert place <= max(self.car, 0.0) + 1e-6
+        # the car aims at the model's end, moved back by the setting, never past it, and keeps its distance to any slow car seen
+        end_now = min(self.p.xStop - 0.4 * v, float(np.median(self.ends)))
+        assert place <= max(end_now + min(self.adjust, -1.0) + keep, 0.0) + 1e-6
+        assert place <= rule._car + 1e-6
         if v < 3.0:  # and is not told to speed up for it
           assert place <= v * v / (2 * self.p.comfort_brake) + self.p.t_follow_last * v + keep + 1e-6
     return state
@@ -615,7 +615,7 @@ def drive_up(pair, end, to, v=8.0, **kw):
   return end
 
 
-@pytest.mark.parametrize("adjust, short", [(-1.0, 1.0), (-1.5, 1.5), (0.0, 1.0), (4.0, 1.0)])
+@pytest.mark.parametrize("adjust, short", [(-1.0, 1.0), (-1.5, 1.5), (0.0, 1.0), (4.0, 1.0), (6.0, 1.0)])
 def test_a_signal_stop_without_a_car_is_made_at_the_models_end(planner, adjust, short):
   """0000035b 18:50:52 (2026-12-26): the car stopped 13 m before the stop line, 6.5 m and more before the model's end."""
   pair = LinePair(planner, adjust)
@@ -623,10 +623,10 @@ def test_a_signal_stop_without_a_car_is_made_at_the_models_end(planner, adjust, 
   assert pair.p.xState == XState.e2eStop
   # what is left for the car: to the model's end, less the setting and the easing in of a far stop
   left, before = (pair.obstacle(p, 8.0) - p.stop_distance for p in (pair.p, pair.never))
-  assert end - short - 2.5 < left <= max(end - short, before) + 1e-6
+  assert end - short - 2.5 < left <= end - short + 1e-6
   end = drive_up(pair, end, 8.0, v=5.0)
   left, before = (pair.obstacle(p, 5.0) - p.stop_distance for p in (pair.p, pair.never))
-  assert end - short - 0.7 < left <= max(end - short, before) + 1e-6
+  assert end - short - 0.7 < left <= end - short + 1e-6
   assert adjust > 0 or before < left - 2.0
 
 
@@ -657,14 +657,14 @@ def test_the_place_follows_a_nearer_end_at_once_and_a_farther_one_slowly(v, fart
     model = NS(position=NS(x=[end] * 33), leadsV3=[])
     filtered = end if filtered is None else filtered
     for _ in range(n):
-      rule.update(True, True, v, model, NS(leadOne=lead, leadTwo=lead), filtered + 0.4 * v, -1.0, 100.0, 6.5, 0.05)
+      rule.update(True, True, False, v, model, NS(leadOne=lead, leadTwo=lead), filtered + 0.4 * v, -1.0, 100.0, 6.5, 0.05)
     return rule.stop_distance(0.0, -1.0, 0.0) - 1.0  # m to the obstacle: the plan's own adjustment is -1
   held = step(30.0)
   assert held == pytest.approx((30.0 - 0.05 * v) * (1 - 0.6 * 0.3 * v * 3.6 / 100.0) - 1.0 + 6.5, abs=0.05)
   assert step(60.0, 6) == pytest.approx(held + 6 * 0.05 * (farther - v), abs=0.3)
   before = step(60.0)
-  assert step(20.0, 2, 60.0) >= before - 0.9  # two frames may be wrong
-  assert step(20.0, 1, 60.0) <= 20.0 - 1.0 + 6.5  # three are not
+  assert step(20.0, 4, 60.0) >= before - 1.7  # four frames may be wrong
+  assert step(20.0, 1, 60.0) <= 20.0 - 1.0 + 6.5  # five are not
 
 
 def test_a_car_is_kept_in_mind_when_the_stop_was_interrupted_by_following_it(planner):
@@ -693,7 +693,7 @@ def test_a_car_seen_only_on_the_frame_that_goes_back_to_the_stop_counts(planner)
   assert pair.p.xState == XState.e2eStop
   end -= 0.4
   pair.frame(v=8.0, stop_x=end * 32 / 31, lead=False)
-  assert pair.obstacle(pair.p, 8.0) <= end + 2.0 - 1.52 + 1e-6
+  assert pair.obstacle(pair.p, 8.0) <= max(end + 2.0 - 1.52, pair.obstacle(pair.never, 8.0)) + 1e-6  # too short to be sure of it
 
 
 def test_a_light_taken_for_green_for_a_moment_leaves_the_stop_where_it_was(planner):
@@ -720,30 +720,109 @@ def test_a_car_seen_just_before_the_red_counts(planner):
     end -= 0.4
     pair.frame(v=8.0, stop_x=end * 32 / 31, lead=False)
   assert pair.p.xState == XState.e2eStop
-  assert pair.p.stop_dist == pair.never.stop_dist  # the plan aims at the model's end less its distance, as it did
+  assert pair.obstacle(pair.p, 8.0) <= pair.never.stop_dist - 1.0 - 0.4  # nearer than the plan's own distance: it stood there for 0.5 s
+
+
+class Cars:
+  """SlowCars, fed with one lead of the radar, of the camera, or both."""
+
+  def __init__(self):
+    self.cars = SlowCars()
+
+  def step(self, n=1, *, v=4.0, radar=None, camera=None, keep=True, gas=False):
+    none = NS(status=False)
+    for _ in range(n):
+      lead = none if radar is None else NS(status=True, dRel=radar[0], vLead=radar[1])
+      leads = [] if camera is None else [NS(x=[camera[0] + 1.52], v=[camera[1]], prob=0.6)]
+      self.cars.update(keep, gas, v, NS(leadsV3=leads), NS(leadOne=lead, leadTwo=none), 0.05)
+    return self.cars.nearest(0.0), self.cars.nearest(0.0, sure=True)
 
 
 def test_a_car_is_forgotten_when_it_is_passed_or_3_s_after_the_red():
-  rule, none = SignalStopLine(), NS(status=False)
-  car = NS(status=True, dRel=30.0, vLead=0.0)
-  def step(stopping, red, n=1, lead=none):
-    for _ in range(n):
-      rule.update(stopping, red, 4.0, NS(position=NS(x=[25.0] * 33), leadsV3=[]), NS(leadOne=lead, leadTwo=none), 25.0, -1.0, 100.0, 6.5, 0.05)
-  step(True, True, 1, car)
-  assert not rule._resumed
-  step(False, False, 58)
-  assert rule._car == pytest.approx(30.0 - 58 * 0.2)
-  step(True, True)
-  assert rule._resumed and rule._car == pytest.approx(30.0 - 59 * 0.2)
-  step(False, False, 62)
-  assert rule._car == np.inf
-  step(True, True)
-  assert not rule._resumed
-  step(False, True, 1, car)  # a red behind that car
-  step(False, True, 80)
-  assert rule._car == pytest.approx(30.0 - 80 * 0.2)
-  step(False, True, 71)
-  assert rule._car == np.inf  # it drove off
+  one = Cars()
+  assert one.step(radar=(30.0, 0.0)) == (30.0, np.inf)
+  assert one.step(58, keep=False)[0] == pytest.approx(30.0 - 58 * 0.2)
+  assert one.step()[0] == pytest.approx(30.0 - 59 * 0.2)
+  assert one.step(61, keep=False)[0] == np.inf
+  one.step(radar=(30.0, 0.0))
+  assert one.step(80, v=2.0)[0] == pytest.approx(30.0 - 80 * 0.1)
+  assert one.step(230, v=2.0)[0] == np.inf
+
+
+def test_a_car_that_stood_stays_and_one_that_rolled_goes_on():
+  """Codex 2026-12-27: a car rolling at 2.4 m/s was kept where it was first seen, 4 m nearer than where it was lost."""
+  one = Cars()
+  for n in range(36):
+    place = 14.0 + 2.4 * 0.05 * n - 6.0 * 0.05 * n
+    assert one.step(v=6.0, radar=(place, 2.4)) == ((place, np.inf) if n < 9 else (place, place))
+  assert one.step(20, v=6.0) == pytest.approx((place + 20 * 0.05 * (2.4 - 6.0),) * 2)
+  assert one.cars.nearest(6.0) == pytest.approx(one.cars.nearest(0.0) + 2.4 * 6.0 / 2.0)  # by the time this car stands
+  one = Cars()
+  one.step(20, v=0.0, radar=(9.0, 0.6))
+  assert one.step(200, v=0.0) == (9.0, 9.0)
+
+
+def test_one_fast_frame_does_not_lose_a_standing_car_and_a_car_driving_off_is_lost():
+  one = Cars()
+  one.step(20, v=0.0, radar=(9.0, 0.0), camera=(9.4, 0.0))
+  one.step(3, v=0.0, camera=(9.2, 5.0))
+  assert one.step(20, v=0.0) == pytest.approx((9.2, 9.2))
+  one.step(4, v=0.0, radar=(9.5, 5.0))
+  assert one.step(v=0.0) == (np.inf, np.inf)
+
+
+def test_a_nearer_car_seen_for_a_moment_does_not_take_the_place_of_a_sure_one():
+  one = Cars()
+  one.step(20, v=0.0, radar=(14.0, 0.0))
+  assert one.step(v=0.0, radar=(8.0, 0.0)) == (8.0, 14.0)
+  assert one.step(30, v=0.0) == (8.0, 14.0)
+  assert one.step(v=0.0, radar=(12.5, 0.0)) == (8.0, 12.5)  # the same car, measured again
+  assert one.step(v=0.0, gas=True) == (np.inf, np.inf)  # the driver goes on
+
+
+def test_a_flood_of_phantoms_is_bounded():
+  one, rng = Cars(), np.random.default_rng(0)
+  for _ in range(400):
+    one.step(v=0.0, radar=(float(rng.uniform(2.0, 100.0)), 0.0), camera=(float(rng.uniform(2.0, 100.0)), 2.0))
+  assert len(one.cars._cars) <= SlowCars.COUNT
+
+
+def test_a_car_followed_for_long_is_kept_when_it_is_lost(planner):
+  """Codex 2026-12-27: a car standing 8 m before the model's end, followed for more than 3 s and then lost, was driven past."""
+  pair = LinePair(planner)
+  end = drive_up(pair, 70.0, 45.0)
+  for n in range(75):
+    end -= 0.4
+    pair.frame(v=8.0, a=-1.0, stop_x=end * 32 / 31, lead=n < 65, lead_x=end - 8.0 if n < 65 else 90.0, prob=0.9 if n < 65 else 0.1, lead_v=0.0, radar_v=0.0)
+  assert pair.p.xState == XState.e2eStop
+  assert pair.obstacle(pair.p, 8.0) == pytest.approx(end - 8.0 - 1.52, abs=0.1)
+
+
+@pytest.mark.parametrize("wrong", [3, 6, 9])
+def test_a_light_not_seen_for_a_moment_does_not_move_the_stop_past_the_end(planner, wrong):
+  """Codex 2026-12-27: with 6 frames the stop is not left, but the plan's own distance is wrong from then on."""
+  pair = LinePair(planner)
+  end = drive_up(pair, drive_up(pair, 40.0, 20.0, v=5.0), 6.0, v=4.0)
+  for n in range(40):
+    end = max(end - 0.1, 0.3)
+    pair.frame(v=2.0 if n > 20 else 4.0, stop_x=(35.0 if n < wrong else end) * 32 / 31, v_end=8.0 if n < wrong else 0.0)
+  assert pair.p.xState == XState.e2eStop
+  assert pair.obstacle(pair.p, 2.0) <= end - 1.0 + pair.p.stop_distance + 0.2
+
+
+@pytest.mark.parametrize("wrong", [3, 14])
+def test_an_end_that_jumps_nearer_leaves_the_plans_own_distance(planner, wrong):
+  """Codex 2026-12-27: after a short lead three such frames braked for a stop 10 m nearer than the plan's own."""
+  pair = LinePair(planner)
+  end = drive_up(pair, 60.0, 45.0)
+  for _ in range(5):
+    end -= 0.4
+    pair.frame(v=8.0, stop_x=end * 32 / 31, lead=True, lead_x=end + 1.0, prob=0.9, lead_v=3.6, radar_v=3.6)
+  end = drive_up(pair, end, 20.0, v=6.0)
+  for _ in range(wrong):
+    end -= 0.3
+    pair.frame(v=6.0, stop_x=(end - 10.0) * 32 / 31)
+    assert pair.obstacle(pair.p, 6.0) >= pair.obstacle(pair.never, 6.0) - 1e-6
 
 
 def test_electric_cars_keep_their_signal_stop_line(planner):
