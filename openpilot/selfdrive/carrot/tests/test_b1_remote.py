@@ -235,7 +235,10 @@ def test_dongle_says_what_it_knows():
 
 def test_every_dongle_command_is_on_the_list_and_no_forbidden_output():
   outputs = {c[2:4] for c in Dongle.ALLOWED if c.startswith('AE')}
-  assert outputs == {'3B', '4C', '10'} and not outputs & {'15', '66', '7A', '92', '7F', '83'}
+  # 2A 후진등과 00 돌려주기는 짐 싣는 불(b1_parked)이 쓴다. 앱 명령으로는 보낼 수 없다
+  assert outputs == {'3B', '4C', '10', '2A', '00'} and not outputs & {'15', '66', '7A', '92', '7F', '83'}
+  assert {c for c in Dongle.ALLOWED if c[:4] in ('AE2A', 'AE00')} == {'AE2AFFFFFFFFFF', 'AE00'}
+  assert not {'2A', '00'} & {m[0][2:4] for m in b1.MOVES.values()}
 
 
 def test_faults():

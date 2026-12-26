@@ -26,7 +26,8 @@
 같은 콤마의 b1 명령이나 그 등록 화면이 보드를 쓰려 하면(want 파일) 비켜 준다.
 지하 몇 층에 세웠는지도 여기서 센다(parking_floor). 이 프로그램이 돌지 않는 차에서는 wayon_cloud_uploader가 센다.
 세워 둔 동안 보드 펌웨어가 저장소에 든 것보다 낮으면 같은 연결로 저절로 올린다(b1_update).
-설정: LowCanSeatAlerts(시트 진동), LowCanPhone(휴대폰 앱), LowCanReverseHazard(후진 비상등 0~2, 기본 꺼짐).
+설정: LowCanSeatAlerts(시트 진동), LowCanPhone(휴대폰 앱), LowCanReverseHazard(후진 비상등 0~2, 기본 꺼짐),
+ObdTrunkLight(밤에 트렁크를 열면 후진등), LowCanKeyPhoto(열쇠 잠금 두 번이면 주차 사진). 뒤의 둘은 b1_parked가 맡는다.
 계기판 깜빡이를 따로 끄는 설정은 없다. 바깥 등과 한 세트이기 때문이다.
 """
 import asyncio
@@ -400,7 +401,8 @@ async def run():
   from openpilot.selfdrive.carrot.b1_update import Updater
   log, inputs, lock = cloudlog.info, Inputs(), Lock()
   params = Params()
-  remote = Remote(log, high=HighSpeed(), phone=Switch(params, 'LowCanPhone'), alone=read_key() is None)
+  load, obd, photo = (Switch(params, name, unknown=False) for name in ('ObdTrunkLight', 'ObdControl', 'LowCanKeyPhoto'))
+  remote = Remote(log, high=HighSpeed(), phone=Switch(params, 'LowCanPhone'), alone=read_key() is None, load=lambda: load() and obd(), photo=photo)
   updater = remote.updater = Updater(log, HOME)
   server = await remote.serve()
   watch = asyncio.create_task(remote.watch())

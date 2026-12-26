@@ -69,12 +69,12 @@ STEER_MAX_DEG = 620.0
 STEER_FOLLOW_S = 0.06
 STRAIGHT_DEG = 5.0          # the wheel this close to its middle reads "straight"
 
-# the rear parking sensors' line. The message has room for four zones, but the Traverse fills three, as its own cluster
-# shows (the owner, 2026-12-26), counted from the right: 1 the right, 2 the centre, 3 the left. In the 237 readings
-# with something near (12-22 to 12-24) 4 was never lit, not even against a wall with 1 to 3 all at one level. Until
-# 12-26 this was drawn as four, which put the left next to the centre and left the left end always empty. A fourth
-# zone, should a car have one, counts as the left. The car sends the nearest object's distance and each zone's level,
-# which changes at 30, 60 and 100 cm; nothing came beyond 200 cm.
+# the rear parking sensors' line. The message and the Traverse's own cluster have four zones side by side, counted from
+# the right, but in the 237 readings with something near (12-22 to 12-24) 4 was never lit, not even against a wall
+# with 1 to 3 all at one level. Drawn as four the left end was always empty, so the owner chose three for now
+# (2026-12-26): 1 the right, 2 the centre, 3 and 4 the left. If 4 turns out to be sent (b1_remote logs the zones after
+# each reverse), four is the truer picture. The car sends the nearest object's distance and each zone's level, which
+# changes at 30, 60 and 100 cm; nothing came beyond 200 cm.
 ZONES_LEFT_TO_RIGHT = ((3, 2), (1,), (0,))  # indices into HudRearPark.zones
 LEVEL_CM = (22.0, 45.0, 80.0, 130.0)        # where a zone other than the nearest is drawn, by its level 1..4
 CLEAR_CM = 200.0                            # where the line lies with nothing in a zone

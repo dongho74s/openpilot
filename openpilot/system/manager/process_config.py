@@ -193,7 +193,8 @@ def obd_control(started: bool, params: Params, CP: car.CarParams) -> bool:
   # (_param_bool: a key newer than the Params build reads as off instead of failing manager's check)
   wanted = gm and control_on(params) and (any(_param_bool(params, k) for k in ("ObdPocketLight", "ObdTurnSignalHold", "ObdNightMode",
                                                           "ObdHighBeamButton", "ObdLightShow", "ObdReverseLamp",
-                                                          "ObdHighBeamLamp", "ObdReverseButton", "ObdTurnButtons")) or
+                                                          "ObdHighBeamLamp", "ObdReverseButton", "ObdTurnButtons",
+                                                          "ObdTrunkLight")) or
                          params.get_int("ObdLampTest") > 0 or signal_check() is not None)   # (the settings page's test)
   return wanted or any(os.path.isfile(p) for p in (LIT_PATH, TURN_PATH, SHOW_PATH))
 

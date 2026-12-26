@@ -36,6 +36,7 @@ from openpilot.system.wayon_camera import sample_fresh
 from openpilot.system.wayon_drive_report import DriveReportAccumulator
 from openpilot.system.wayon_vehicle_care import TripFuelTracker, VehicleCareStore
 from openpilot.selfdrive.car.vehicle_care import vehicle_care_snapshot
+from openpilot.selfdrive.carrot.b1_parked import take_photo_ask
 from openpilot.selfdrive.carrot.parking_floor import parked as parked_floor, watch_everywhere as watch_parking_floor
 from openpilot.system.wayon_event_blackbox import (
   BLACKBOX_SCHEMA, CAMERA_LAYOUT, DEFAULT_BLACKBOX_ROOT, WorkAborted, WorkBudget, WorkLimits,
@@ -96,6 +97,7 @@ PARKING_BURST_PATH = CONFIG_PATH.with_name("parking_burst.json")
 CONFIG_RELOAD_INTERVAL = 60.0
 LOOP_SLEEP_ONROAD = 1.0
 LOOP_SLEEP_OFFROAD = 1.0
+PHOTO_RETRY_S = 15.0   # a photo the driver asked for could not be taken or sent: again this soon
 LOG_FILE_CANDIDATES = ("qlog.zst", "qlog.bz2", "qlog")
 ROUTE_LOG_MAX_BYTES = 8 * 1024 * 1024
 ROUTE_LOG_MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024
@@ -2285,6 +2287,7 @@ def _main_loop(route_worker):
   next_route_summary = 0.0
   next_snapshot = 0.0
   parking_burst = ParkingBurst()
+  photo_tries = 0   # a photo the driver asked for (the key's lock button twice, b1_parked): tries left
   parking_approach = ApproachSession()
   pending_approach = []
   next_impact_upload = 0.0
@@ -2413,12 +2416,19 @@ def _main_loop(route_worker):
     if not started and now >= next_route_summary and not route_worker.busy():
       route_worker.start(config, device_id)
 
+    asked = take_photo_ask()
+    if started:
+      photo_tries = 0
+    elif asked:
+      photo_tries, next_snapshot = 3, min(next_snapshot, now)
     if not started and config.get("snapshots_enabled", True) and now >= next_snapshot:
-      if upload_offroad_snapshot(config, device_id, multiframe=parking_burst.pending,
-                                 approach_frames=pending_approach):
+      sent = upload_offroad_snapshot(config, device_id, multiframe=parking_burst.pending,
+                                     approach_frames=pending_approach)
+      if sent:
         parking_burst.uploaded()
         pending_approach = []
-      next_snapshot = now + max(300.0, snapshot_interval)
+      photo_tries = 0 if sent else max(0, photo_tries - 1)
+      next_snapshot = now + (PHOTO_RETRY_S if photo_tries else max(300.0, snapshot_interval))
 
     previous_started = started
     time.sleep(LOOP_SLEEP_ONROAD if started else LOOP_SLEEP_OFFROAD)

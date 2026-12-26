@@ -1889,3 +1889,51 @@ def test_the_main_loop_keeps_the_parking_photos_on_disk():
   loop = source[source.index("def _main_loop("):source.index("def main():")]
   assert "multiframe=parking_burst.pending" in loop and loop.count("parking_burst.uploaded()") == 1
   assert "if started:\n      parking_burst.driving()" in loop
+
+
+@pytest.mark.parametrize("sends, started, shots", [
+  ([True], False, [0, 10]),                       # one right away, then the hourly wait again
+  ([False, True], False, [0, 10, 25]),            # not sent: again 15 s later
+  ([False] * 9, False, [0, 10, 25, 40]),          # three tries, then it is given up
+  ([True], True, []),                             # nothing while driving
+])
+def test_a_photo_asked_for_with_the_key(monkeypatch, sends, started, shots):
+  """The first photo is the one after the start; the key asks for another at 10 s."""
+  now, taken, left = [1000.0], [], [True, *sends]
+
+  class Done(Exception):
+    pass
+
+  def sleep(seconds):
+    now[0] += seconds
+    if now[0] > 1200:
+      raise Done
+
+  class SM(dict):
+    seen = {"deviceState": True}
+
+    def update(self, timeout):
+      pass
+
+  def shoot(config, device_id, **kw):
+    taken.append(round(now[0] - 1000))
+    return left.pop(0) if left else True
+
+  sm = SM(deviceState=SimpleNamespace(started=started))
+  monkeypatch.setattr(uploader, "messaging", SimpleNamespace(SubMaster=lambda services: sm))
+  monkeypatch.setattr(uploader, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep, time=lambda: now[0]))
+  monkeypatch.setattr(uploader, "read_config", lambda: {"device_id": "x", "snapshot_interval_offroad": 3600})
+  monkeypatch.setattr(uploader, "take_photo_ask", lambda: now[0] == 1010.0)
+  monkeypatch.setattr(uploader, "upload_offroad_snapshot", shoot)
+  monkeypatch.setattr(uploader, "ParkingBurst", lambda: SimpleNamespace(pending=False, driving=lambda: None, uploaded=lambda: None))
+  monkeypatch.setattr(uploader, "threading", SimpleNamespace(Thread=lambda **kw: SimpleNamespace(start=lambda: None)))
+  monkeypatch.setattr(uploader, "telemetry_payload", lambda *a, **kw: {})
+  monkeypatch.setattr(uploader, "health_event_from_telemetry", lambda *a: (None, None))
+  for name in ("set_core_affinity", "Params", "poll_ambient_command", "post_json", "write_json_atomic", "watch_parking_floor"):
+    monkeypatch.setattr(uploader, name, lambda *a, **kw: None)
+  for name in ("upload_pending_impacts", "upload_pending_vehicle_events"):
+    monkeypatch.setattr(uploader, name, lambda *a, **kw: 0)
+  route = SimpleNamespace(collect=lambda: None, busy=lambda: True, start=lambda *a: None)
+  with pytest.raises(Done):
+    uploader._main_loop(route)
+  assert taken == shots

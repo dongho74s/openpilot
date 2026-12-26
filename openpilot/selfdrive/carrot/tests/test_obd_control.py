@@ -111,7 +111,9 @@ class Rig:
                              beam_path=str(tmp_path / "beam"), show_path=self.show_path,
                              rev_blink_path=str(tmp_path / "rev_blink"), hb_lamp_path=str(tmp_path / "hb_lamp"),
                              body_path=str(tmp_path / "body"), body_result_path=str(tmp_path / "body_result"),
-                             check_path=str(tmp_path / "check"), check_result_path=str(tmp_path / "check_result"))
+                             check_path=str(tmp_path / "check"), check_result_path=str(tmp_path / "check_result"),
+                             load_path=str(tmp_path / "load_light"))
+    self.load_path = str(tmp_path / "load_light")
     self.check_path, self.check_result_path = str(tmp_path / "check"), str(tmp_path / "check_result")
     self.body_path, self.body_result_path = str(tmp_path / "body"), str(tmp_path / "body_result")
     self.hb_lamp_path = str(tmp_path / "hb_lamp")

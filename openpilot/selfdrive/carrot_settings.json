@@ -891,7 +891,8 @@
               "params": [
                 "ObdHighBeamButton",
                 "ObdReverseLamp",
-                "ObdReverseButton"
+                "ObdReverseButton",
+                "ObdTrunkLight"
               ]
             },
             {
@@ -901,7 +902,8 @@
               "zh": "座椅震动·手机应用",
               "params": [
                 "LowCanSeatAlerts",
-                "LowCanPhone"
+                "LowCanPhone",
+                "LowCanKeyPhoto"
               ]
             },
             {
@@ -1419,6 +1421,49 @@
     },
     {
       "group": "OBD제어",
+      "name": "ObdTrunkLight",
+      "title": "밤에 트렁크를 열면 후진등 (GM)",
+      "descr": "어두울 때 트렁크를 열면 후진등을 켜서 짐 싣는 자리를 비춥니다. 트렁크를 닫거나 5분이 지나면 꺼집니다. 밝을 때는 켜지 않습니다(차의 밝기 센서로 판단). 시동이 꺼져 있을 때, 또는 시동을 켠 채 P에 세워 두었을 때만 켭니다. 트렁크와 밝기는 등록한 ESP32 보드로 듣고 후진등은 OBD 동글로 켜므로 둘 다 필요합니다. 자던 차에서는 동글이 깨는 동안 몇 초 늦게 켜질 수 있습니다. 앱에서 창문이나 썬루프를 움직이면 그동안 잠깐 꺼졌다가 다시 켜집니다. 시동이 꺼진 차에서 켜지는 것은 아직 실차에서 확인하지 않았습니다. 기본값은 꺼짐이고, 재부팅 없이 약 1초 안에 적용됩니다.",
+      "egroup": "OBD",
+      "etitle": "Reverse lamps when the trunk opens at night (GM)",
+      "edescr": "Lights the reverse lamps over the loading area when you open the trunk in the dark. They go out when you close the trunk, or after 5 minutes. They stay off in daylight, as judged by the car's own light sensor. Works only with the ignition off, or parked in P with it on. The registered ESP32 board hears the trunk and the light sensor and the OBD dongle lights the lamps, so both are needed. On a sleeping car they can come on a few seconds late while the dongle wakes. Moving a window or the sunroof from the app puts them out for a moment. Lighting them with the ignition off has not been checked in the car yet. Off by default. Applies within about a second, no reboot.",
+      "cgroup": "OBD控制",
+      "ctitle": "夜间打开尾门时点亮倒车灯（GM）",
+      "cdescr": "天黑时打开尾门，会点亮倒车灯照亮装卸区。关闭尾门或过 5 分钟后熄灭。白天不会点亮（由车辆的亮度传感器判断）。仅在熄火时，或点火后停在 P 挡时工作。尾门和亮度由已注册的 ESP32 板读取，倒车灯由 OBD 适配器点亮，因此两者都需要。车辆休眠时，适配器唤醒需要时间，可能晚几秒点亮。用应用操作车窗或天窗时会短暂熄灭后重新点亮。熄火状态下点亮尚未在车上确认。默认关闭，无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle",
+      "inactive_when": [
+        {
+          "when": {
+            "param": "ObdControl",
+            "eq": 0
+          },
+          "ko": "OBD 제어(ObdControl)가 꺼져 있습니다.",
+          "en": "OBD control (ObdControl) is off.",
+          "zh": "OBD 控制（ObdControl）已关闭。"
+        }
+      ]
+    },
+    {
+      "group": "OBD제어",
       "name": "ObdTurnButtons",
       "title": "차로 변경·비상등 버튼 (GM)",
       "descr": "켜면 웹설정 주행 화면의 리모컨 창(버튼 줄 맨 위 리모컨 버튼)에 왼쪽 차로 변경, 비상등, 오른쪽 차로 변경 버튼이 생깁니다. 차로 변경 버튼은 깜빡이 레버를 한 번 툭 친 것과 같습니다. 그쪽 방향지시등부터 켜고, 차가 그 깜빡이에 응답한 것을 동글이 확인해야 레버로 할 때와 거의 같은 조건에서 콤마가 그쪽으로 차로를 바꿉니다(1.5초 안에 응답이 없으면 그만둠). 오픈파일럿이 조향 중이고 자동차선변경 최저속도(기본 30 km/h) 이상일 때만 되고, 옆 차(BSD)·옆 물체 때문에 바로 못 바꾸면 약 4초 동안 깜빡이며 기다리다 그만둡니다. 레버·리모컨·내비 요청이나 반대쪽 핸들 조작이 먼저이고, 실선으로 알려진 선은 넘지 않습니다. 깜빡이는 '차로 변경 중 깜빡이 유지'(ObdTurnSignalHold)로 켜므로 그 설정도 켜져 있어야 하고, 꺼져 있으면 버튼이 거절합니다. 비상등 버튼은 누를 때마다 네 방향지시등을 차의 깜빡이 박자로 함께 깜빡이거나 멈춥니다(깜빡이는 동안 버튼이 빨갛게 깜빡임). 깜빡이 레버나 차의 비상등을 켜는 동안에는 등을 차에 돌려줬다가 끄면 다시 깜빡이고, 차로 변경 깜빡이보다 비상등이 먼저입니다. 둘 다 OBD 동글로 차체 모듈(BCM)에 등 명령을 보내므로 계기판 방향지시등·비상등 표시는 안 뜹니다. 시동을 끄거나 이 설정을 끄면 비상등도 꺼집니다. 시동이 켜져 있고 동글이 연결돼 있어야 하며, 이 설정을 켜 두면 주행 중 동글 연결을 유지합니다. 원격 접속(클라우드)으로 연 웹설정에서도 되고, 누른 뒤 1.5초 넘게 늦게 도착한 차로 변경은 버립니다. GM 차에서만 됩니다. 순정 카메라가 실선·점선을 알려 주지 않는 차(트래버스 말고 다른 GM)는 선 종류와 상관없이 차로를 바꾸니(실선도 넘음) 운전자가 확인하고 누르세요. 재부팅 없이 약 1초 안에 적용됩니다.",
@@ -1641,6 +1686,38 @@
       "min": 0,
       "max": 1,
       "default": 1,
+      "unit": 1,
+      "control": "toggle"
+    },
+    {
+      "group": "로우캔",
+      "name": "LowCanKeyPhoto",
+      "title": "열쇠 잠금 두 번이면 주차 사진 새로 찍기 (GM)",
+      "descr": "차 열쇠의 잠금 단추를 3초 안에 두 번 누르면 주차 사진을 새로 찍어 휴대폰 앱에 올립니다. 문 잠금은 평소처럼 됩니다. 시동이 꺼져 있을 때만 되고, 사진을 올리는 콤마(wayon key 등록)여야 합니다. 등록한 ESP32 보드가 저속 CAN에서 열쇠 단추를 듣기만 하고 차에는 아무것도 보내지 않습니다. 단추 신호는 트래버스에서 확인했고, 이미 잠긴 차에서 두 번째로 누른 것도 신호로 나오는지는 아직 확인하지 않았습니다. 기본값은 꺼짐이고, 재부팅 없이 약 1초 안에 적용됩니다.",
+      "egroup": "LOWCAN",
+      "etitle": "New parking photo on two lock presses (GM)",
+      "edescr": "Press the lock button on the car key twice within 3 seconds to take a new parking photo and send it to the phone app. The doors lock as usual. Works only with the ignition off, on a comma that uploads parking photos (wayon key registered). The registered ESP32 board only listens for the key on the low-speed CAN and sends nothing to the car. The button signal was confirmed on the Traverse; whether a second press on an already locked car also shows up has not been checked yet. Off by default. Applies within about a second, no reboot.",
+      "cgroup": "低速CAN",
+      "ctitle": "连按两次车钥匙锁车键重新拍摄停车照片（GM）",
+      "cdescr": "在 3 秒内连按两次车钥匙的锁车键，会重新拍摄停车照片并上传到手机应用。车门照常上锁。仅在熄火时有效，且需要会上传停车照片的 comma（已注册 wayon key）。已注册的 ESP32 板只在低速 CAN 上监听钥匙按键，不向车辆发送任何内容。按键信号已在 Traverse 上确认；车辆已锁时第二次按键是否也会出现信号尚未确认。默认关闭，无需重启，约 1 秒内生效。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 1,
+      "default": 0,
       "unit": 1,
       "control": "toggle"
     },

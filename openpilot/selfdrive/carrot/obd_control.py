@@ -17,6 +17,9 @@
   telltale: b1_alerts shows it from this status file ("turn", "flash"). Lamps and cluster always go together (AGENTS.md).
 - reverse lamps (ObdReverseLamp, cleared on every on/off of the car): CPID 2A held lit in any gear, moving or not (to see
   behind in the dark); with ObdReverseButton a Carrot web press flashes them five times fast.
+- loading light (ObdTrunkLight): the same reverse lamps while the trunk is open in the dark, in P at a standstill. b1_remote
+  hears the trunk and the outside light on the low-speed CAN and asks through b1_parked.ASK; with the ignition off it
+  lights them itself over its own link.
 - light show (ObdLightShow, turns itself off when done): about 19 s of the mapped lamps switched one by one (SHOW_TIMELINE),
   in P at a standstill only, then AE 00 hands every lamp back.
 - windows, sunroof and horn for the phone app: while this process has the link, b1_remote asks here (BODY_PATH) instead
@@ -60,6 +63,7 @@ import time
 from contextlib import suppress
 
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.carrot.b1_parked import ASK as LOAD_PATH, ASK_FRESH_S as LOAD_FRESH_S, fresh
 from openpilot.selfdrive.carrot.b1_remote import MOVES
 from openpilot.selfdrive.carrot.pass_conditions import OBD_STATUS, current_highway
 
@@ -713,7 +717,7 @@ class ObdControl:
                lit_path=LIT_PATH, address_path=ADDRESS_PATH, status_path=STATUS_PATH, turn_path=TURN_PATH,
                beam_path=BEAM_PATH, show_path=SHOW_PATH, rev_blink_path=REV_BLINK_PATH, hb_lamp_path=HB_LAMP_PATH,
                body_path=BODY_PATH, body_result_path=BODY_RESULT_PATH, check_path=CHECK_PATH,
-               check_result_path=CHECK_RESULT_PATH):
+               check_result_path=CHECK_RESULT_PATH, load_path=LOAD_PATH):
     self.params = params
     # The registered dongle over the transport it answered on at registration (classic RFCOMM or BLE).
     self.connect = connect or (lambda addr: dongle_connect(addr, saved_transport(self.address_path, addr)))
@@ -729,6 +733,7 @@ class ObdControl:
     self.hb_lamp_path = hb_lamp_path
     self.body_path, self.body_result_path = body_path, body_result_path
     self.check_path, self.check_result_path = check_path, check_result_path
+    self.load_path = load_path
     self.check = None          # the settings page's turn-signal test: id, side, at, flashes sent / answered, first one's time
     self.check_seen = None
     self.link = None
@@ -792,7 +797,8 @@ class ObdControl:
     self.rev_blink_next = 0.0
     self.rev_blink_fails = 0
     self.rev_waited = False     # the last step had a reverse edge or hand-back due but a turn-lamp request took it
-    self.rev_on = self.rev_wanted = False   # ObdReverseLamp on, onroad, GM
+    self.rev_on = self.rev_wanted = False   # ObdReverseLamp on (or the loading light asked for), onroad, GM
+    self.load_on = self.load_wanted = self.load_asked = False   # ObdTrunkLight on, onroad, GM; asked for in P right now
     self.rev_lit = False        # a reverse-lamp ON went out and no AE 00 was confirmed since
     self.rev_addr = None        # the dongle it went out through (only its AE 00 counts)
     self.rev_next = 0.0         # next reverse-lamp ON (the refresh, or a refused ON's retry)
@@ -937,12 +943,12 @@ class ObdControl:
     if not onroad:
       self.is_gm = None
       self._check_over("ignition")
-      self.show_wanted = self.rev_wanted = self.hb_wanted = self.revb_wanted = self.hz_wanted = self.tb_wanted = False
+      self.show_wanted = self.rev_wanted = self.hb_wanted = self.revb_wanted = self.hz_wanted = self.tb_wanted = self.load_wanted = False
       return False, False, False, False, 0, False
     if not control_on(self.params):
       # The master switch off: as if every OBD setting were off. What is lit goes back as usual, then the link closes
       # and manager stops the process, so the dongle is free for a phone or a Mac. The other settings keep their values.
-      self.show_wanted = self.rev_wanted = self.hb_wanted = self.revb_wanted = self.hz_wanted = self.tb_wanted = False
+      self.show_wanted = self.rev_wanted = self.hb_wanted = self.revb_wanted = self.hz_wanted = self.tb_wanted = self.load_wanted = False
       self._clear_hazard()   # switched off with the rest: switching the master back on must not light it again
       self._check_over("obd_off")
       return False, True, False, False, 0, False
@@ -954,6 +960,7 @@ class ObdControl:
     rev = self.params.get_bool("ObdReverseLamp")
     hbl = self.params.get_bool("ObdHighBeamLamp")
     revb = self.params.get_bool("ObdReverseButton")
+    load = _param_bool(self.params, "ObdTrunkLight")
     show = self.params.get_bool("ObdLightShow")
     tb = _param_bool(self.params, "ObdTurnButtons")
     hz = _param_bool(self.params, "ObdHazardLamp")
@@ -963,7 +970,7 @@ class ObdControl:
     if not show:
       self.show_block = False
     show = show and not self.show_block
-    if (pocket or turn or night or test or beam or show or rev or hbl or revb or tb or self.check) and self.is_gm is None:
+    if (pocket or turn or night or test or beam or show or rev or hbl or revb or tb or load or self.check) and self.is_gm is None:
       try:
         model = self.model()
       except Exception:
@@ -977,6 +984,7 @@ class ObdControl:
     self.rev_wanted = rev and ok
     self.hb_wanted = hbl and ok
     self.revb_wanted = revb and ok
+    self.load_wanted = load and ok
     self.hz_wanted = hz and ok
     self.tb_wanted = tb and ok
     return pocket and ok, True, turn and ok, night and ok, test if ok else 0, beam and ok
@@ -986,10 +994,11 @@ class ObdControl:
     test_was = self.test_on
     self.onroad, self.hold_on, self.night_on, self.test_on, self.beam_on = self.inputs[1:6]
     self.show_on = self.show_wanted
-    self.rev_on = self.rev_wanted
+    self.load_on = self.load_wanted
+    self.rev_on = self.rev_wanted or (self.load_on and self.load_asked)
     self.hb_on, self.revb_on, self.hz_on, self.tb_on = self.hb_wanted, self.revb_wanted, self.hz_wanted, self.tb_wanted
     self.turn_on = self.hold_on or self.night_on or bool(self.test_on) or self.beam_on or self.show_on or self.rev_on or \
-      self.hb_on or self.revb_on or self.hz_on or self.tb_on or self.check is not None
+      self.hb_on or self.revb_on or self.hz_on or self.tb_on or self.load_on or self.check is not None
     if not self.night_on:
       self.night_gave_up = False
     if not self.hb_on:
@@ -1157,11 +1166,12 @@ class ObdControl:
     if self.hb_lit:
       self.hb_waiting = False   # it lit: from now on a lost link lights it again once back
     self._poll_check(t)
-    if self.inputs is None or t >= self.next_params or self.turn_lit or self.turn_session:
+    asked, self.load_asked = self.load_asked, self.load_on and parked(cs) and fresh(self.load_path, LOAD_FRESH_S, self.now)
+    if self.inputs is None or t >= self.next_params or self.turn_lit or self.turn_session or asked != self.load_asked:
       self._read_inputs(t)   # every step while a turn lamp is in play: turning it off must not wait a second
     want, onroad, hold_on, night_on, test_on, beam_on = self.inputs
     turn_on = hold_on or night_on or bool(test_on) or beam_on or self.show_on or self.rev_on or self.hb_on or \
-      self.revb_on or self.hz_on or self.tb_on or self.check is not None
+      self.revb_on or self.hz_on or self.tb_on or self.load_on or self.check is not None
     self._poll_beam(t)
     self._poll_rev(t)
     self._poll_body()
@@ -1173,7 +1183,7 @@ class ObdControl:
       elif t - self.show_asked > SHOW_START_WAIT_S:
         self._show_over("not started in time (no dongle, or not in P at a standstill)")
         turn_on = hold_on or night_on or bool(test_on) or beam_on or self.rev_on or self.hb_on or self.revb_on or \
-          self.hz_on or self.tb_on or self.check is not None
+          self.hz_on or self.tb_on or self.load_on or self.check is not None
     side = self.hold.update(md, cs, t) if hold_on else self.hold.reset()
     self._arm(t, cs, side)
     # the web hazard button flashes all four, over a lane-change hold; the driver's lever or the car's hazards (or a
@@ -1253,7 +1263,7 @@ class ObdControl:
       self.turn_next = 0.0
       want, onroad, hold_on, night_on, test_on, beam_on = self._read_inputs(t)   # connecting can take seconds: the latest
       turn_on = hold_on or night_on or bool(test_on) or beam_on or self.show_on or self.rev_on or self.hb_on or \
-        self.revb_on or self.hz_on or self.tb_on or self.check is not None   # state
+        self.revb_on or self.hz_on or self.tb_on or self.load_on or self.check is not None   # state
       side, night, driver, test, hb = None, False, True, 0, False   # inputs read before the connect: nothing new
                                                                      # lights on them
       if not hold_on:
