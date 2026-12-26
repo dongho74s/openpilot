@@ -77,32 +77,36 @@ def test_renderer_diagnostics_use_post_render_context_without_changing_model_fra
   assert diagnostics[0]['context']['map_valid'] == valid
 
 
-@pytest.mark.parametrize('keeps', [False, True, 'switched', 'next'])
-def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch, tmp_path, keeps):
-  """The instruction, 5 m before the turn, is only what was passed after the second frame. switched: at 11.5 s another model has the car.
-  next: that one has its next instruction at 12 s, and must not wait for the map longer than without all this (Codex 2026-12-27)."""
+def drive(monkeypatch, tmp_path, keeps, *, demand=lambda _: True, passed=11., following=None, until=13., every=.5, took=0.):
+  """{when a map was sent: whether there was something on it}. The instruction, 5 m before the turn, is only what was passed from
+  `passed` s on, `following` is when the next one comes, keeps(now) whether the model that has the car then keeps to a passed turn."""
   context = Context()
-  route, instruction = context['navRoute'], context['navInstructionCarrot']
+  instruction = context['navInstructionCarrot']
   instruction.allManeuvers[0].distance = 5.
-  frames, now = [], [10.]
+  frames, now = {}, [10.]
 
   class Done(Exception):
     pass
 
-  def step():
-    now[0] += .5
-    context.recv_time['navRoute'] = context.recv_time['carState'] = now[0]
-    if now[0] == 11.:
+  def update(_):
+    context.recv_time['navRoute'] = context.recv_time['carState'] = context.recv_time['navInstructionCarrot'] = now[0]
+    if following is not None and now[0] >= following:
+      instruction.carrotRouteId, instruction.navigationSource = 123, 'network-v2'
+      instruction.instructionMonoTime = instruction.distanceMonoTime = int(following * 1e9)
+    elif now[0] >= passed:
       instruction.carrotRouteId = 0
       instruction.navigationSource = PassedInstruction('network-v2', 123, 9_700_000_000, 'turn', 'right', 5.).text()
-    if now[0] == 12. and keeps == 'next':
-      instruction.carrotRouteId, instruction.navigationSource = 123, 'network-v2'
-      instruction.instructionMonoTime = instruction.distanceMonoTime = 11_900_000_000
-    context.recv_time['navInstructionCarrot'] = now[0]
-    if now[0] > 13.:
+
+  def step():
+    now[0] = round(now[0] + every, 6)
+    if now[0] > until:
       raise Done
 
-  context.update = lambda timeout: None
+  def render(*_):
+    now[0] = round(now[0] + took, 6)
+    return NS(valid=True, image=np.full((256, 256), 128, np.uint8))
+
+  context.update = update
   context['carState'], context.valid['carState'], context.recv_time['carState'] = NS(vEgo=8.), True, 10.
   messaging = NS(SubMaster=lambda _: context)
   monkeypatch.setitem(sys.modules, 'openpilot.cereal.messaging', messaging)
@@ -110,7 +114,7 @@ def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch
   monkeypatch.setitem(sys.modules, 'openpilot.common.params', NS(Params=lambda: NS(get_bool=lambda _: False, get_int=lambda _: 0, get=lambda _: '')))
   monkeypatch.setitem(sys.modules, 'msgq.visionipc', NS(
     VisionIpcServer=lambda _: NS(create_buffers_with_sizes=lambda *_: None, start_listener=lambda: None,
-                                send=lambda *args: frames.append((now[0], args[3] == route.carrotRouteId))),
+                                send=lambda *args: frames.update({now[0]: args[3] == 123})),
     VisionStreamType=NS(VISION_STREAM_MAP=1)))
   monkeypatch.setitem(sys.modules, 'openpilot.common.realtime', NS(Ratekeeper=lambda *_args, **_kw: NS(frame=1, keep_time=step)))
   monkeypatch.setitem(sys.modules, 'openpilot.common.runtime_diagnostics', NS(RuntimeDiagnostics=lambda *_args, **_kw: NS(record=lambda **_: None)))
@@ -120,10 +124,10 @@ def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch
     longitude=127., latitude=37., speed=8., time=now[0], fix_time=now[0])))
   monkeypatch.setattr(mapsd, 'RouteTracker', lambda _: NS(update_pose=lambda *_, **__: (127., 37., 0.), travel=lambda _: None))
   monkeypatch.setattr(mapsd, 'PMTiles', lambda _: NS(close=lambda: None))
-  monkeypatch.setattr(mapsd, 'MapRenderer', lambda _: NS(render=lambda *_: NS(valid=True, image=np.full((256, 256), 128, np.uint8))))
+  monkeypatch.setattr(mapsd, 'MapRenderer', lambda _: NS(render=render))
   monkeypatch.setattr(mapsd, 'KOREA_ROADS', tmp_path / 'none')
-  monkeypatch.setattr(mapsd, 'jetlink_map_demand', lambda **_: True)
-  monkeypatch.setattr(mapsd, 'jetlink_uses_passed', lambda now: now < 11.5 if isinstance(keeps, str) else keeps)
+  monkeypatch.setattr(mapsd, 'jetlink_map_demand', lambda now: demand(now))
+  monkeypatch.setattr(mapsd, 'jetlink_uses_passed', lambda now: keeps(now))
   monkeypatch.setattr(mapsd, 'preview_fresh', lambda *_: False)
   monkeypatch.setattr(mapsd, 'write_frame', lambda *_: None)
   monkeypatch.setattr(mapsd, 'write_preview', lambda *_, **__: None)
@@ -131,9 +135,34 @@ def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch
   monkeypatch.delattr(mapsd.os, 'sched_setaffinity', raising=False)
   with pytest.raises(Done):
     mapsd.main()
-  drawn = dict(frames)
+  return frames
+
+
+@pytest.mark.parametrize('keeps', [False, True, 'switched'])
+def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch, tmp_path, keeps):
+  """switched: at 11.5 s another model has the car."""
+  drawn = drive(monkeypatch, tmp_path, lambda now: now < 11.5 if keeps == 'switched' else keeps)
   assert drawn[10.] and drawn[10.5] and drawn[11.] == bool(keeps) and drawn.get(11.5, False) == (keeps is True)
-  assert drawn.get(12., False) == drawn.get(12.5, False) == (keeps == 'next')  # the other was seen at 9.7
+  assert not drawn.get(12., False) and not drawn.get(12.5, False)  # it was seen at 9.7
+
+
+@pytest.mark.parametrize('took', [0., .004])
+def test_the_next_model_does_not_wait_for_its_map_longer_for_that(monkeypatch, tmp_path, took):
+  """Codex 2026-12-27: also when nobody asked for a map in between, and when the model changed while one was drawn."""
+  def first(frames, since):
+    return next((when for when, there in frames.items() if when >= since and there), 99.)
+
+  sooner = 0
+  for off in (10.4, 10.402, 10.5, 11., 11.3):
+    for on in (0., 11.2, 11.7, 12.1):
+      for following in (10.5, 11.1, 11.5, 11.9, 12.3):
+        if following >= off:
+          rest = {'demand': lambda now, off=off, on=on: now < off or now >= on, 'passed': 10.1,
+                  'following': following, 'until': 14.2, 'every': .1, 'took': took}
+          ours, without = (first(drive(monkeypatch, tmp_path, keeps, **rest), following) for keeps in (lambda now, off=off: now < off, lambda _: False))
+          assert ours < without + .05, (off, on, following)  # within the same 10 Hz step
+          sooner += ours < without - .05
+  assert sooner
 
 
 @pytest.mark.parametrize('arrives', [False, True])

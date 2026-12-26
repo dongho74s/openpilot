@@ -83,7 +83,9 @@ def passed_instruction(sm, now):
   try:
     passed = PassedInstruction(*json.loads(instruction.navigationSource))
     observed = passed.observed / 1e9
-  except (TypeError, ValueError):  # of another version
+  except (TypeError, ValueError):
+    return None
+  if not (finite_number(passed.distance) and isinstance(passed.type, str) and isinstance(passed.modifier, str)):  # of another version
     return None
   return passed if (sm.valid['navRoute'] and route.carrotRouteId > 0 and passed.route == route.carrotRouteId
                     and passed.source == route.navigationSource and passed.source in SOURCES

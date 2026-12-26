@@ -2400,8 +2400,9 @@ class CarrotServ:
     # Model inputs use immutable, independently timed observations instead.
     current = getattr(self, 'model_guidance_current', None)
     upcoming = getattr(self, 'model_guidance_next', None)
-    passed, over = None, getattr(self, 'model_guidance_over', (0, 0))  # over: the last one that the model was led on from
-    for later, item in enumerate((current, upcoming)):
+    # left: the turns that the model was led on from. One does not come back as passed when the one after it is reached or too old
+    passed, left = None, frozenset(turn for turn in getattr(self, 'model_guidance_left', ()) if now_ns - turn.observed < int(TBT_MAX_AGE * 1e9))
+    for item in (current, upcoming):
       if item is None:
         break
       source, session, observed, turn_type, distance = item
@@ -2416,10 +2417,11 @@ class CarrotServ:
         break
       if command <= 6 or distance - speed * ((now_ns - observed) / 1e9) < 0:
         if command > 6 or passed is None:  # the last turn that the car has come up to
-          passed = (observed, later), PassedInstruction(source, model_route.generation, observed, maneuver_type, modifier, float(distance))
+          self.model_guidance_left = left = left if passed is None else left | {passed}
+          passed = PassedInstruction(source, model_route.generation, observed, maneuver_type, modifier, float(distance))
         continue
       if passed is not None:
-        self.model_guidance_over = max(over, passed[0])
+        self.model_guidance_left = left | {passed}
       # The wire format has one clock for all maneuvers. Emit only the selected
       # model maneuver, with its own original distance; MapInput projects it.
       instruction.allManeuvers = [{'distance': float(distance), 'type': maneuver_type, 'modifier': modifier}]
@@ -2427,9 +2429,8 @@ class CarrotServ:
       instruction.navigationSource = source
       instruction.instructionMonoTime = instruction.distanceMonoTime = observed
       return
-    # A turn does not come back when the one after it has been reached, or was observed too long ago
-    if passed is not None and passed[0] > over:
-      instruction.navigationSource = passed[1].text()
+    if passed is not None and passed not in left:
+      instruction.navigationSource = passed.text()
 
   def _publish_model_route(self, sm, pm):
     if not hasattr(self, 'model_routes'):

@@ -483,11 +483,43 @@ def test_a_turn_does_not_come_back_after_the_next_one(publisher, distance, seen,
   assert passed_instruction(context, 11.5).modifier == 'right'
 
 
-@pytest.mark.parametrize('text', ['[]', '[1, 2]', '["network-v2", 1, "x", "turn", "right", 1.0]', '[', '["network-v2", 1, null, "turn", "right", 1.0]'])
+def test_the_turn_before_does_not_come_back_when_the_next_one_was_never_ahead(publisher):
+  """Codex 2026-12-27: a left turn 5 m after the right one had been reached with it, was kept to for a second, and then too old."""
+  clock, svc, sm, pm, _, _ = publisher
+  navi = control(stamp=9_100_000_000)
+  navi = replace(navi, current=replace(navi.current, turn_type=13, distance_m=1, received_mono_time_ns=9_900_000_000),
+                 next=replace(navi.current, turn_type=12, distance_m=6, received_mono_time_ns=9_200_000_000))
+  start_external(publisher, navi)
+  for now, expected in ((10.05, 'left'), (11.15, 'left'), (11.25, None), (11.85, None)):
+    clock[0] = now
+    route = svc._publish_model_route(sm, pm)
+    instruction, context = instruction_context(publisher, route, speed=8.)
+    passed = passed_instruction(context, now)
+    assert not instruction.carrotRouteId and (passed.modifier if passed else None) == expected
+
+
+def test_the_next_turn_is_kept_to_though_the_phone_said_it_before_the_first(publisher):
+  """Codex 2026-12-27: the two are observed apart, and the later turn was taken for the earlier one."""
+  clock, svc, sm, pm, _, _ = publisher
+  navi = control(stamp=9_100_000_000)
+  navi = replace(navi, current=replace(navi.current, turn_type=12, distance_m=1, received_mono_time_ns=9_900_000_000),
+                 next=replace(navi.current, turn_type=13, distance_m=8, received_mono_time_ns=9_800_000_000))
+  start_external(publisher, navi)
+  for now, ahead in ((10.05, True), (10.75, True), (10.85, False), (11.7, False)):
+    clock[0] = now
+    route = svc._publish_model_route(sm, pm)
+    instruction, context = instruction_context(publisher, route, speed=8.)
+    assert bool(instruction.carrotRouteId) == ahead
+    assert (instruction if ahead else passed_instruction(context, now)).allManeuvers[0].modifier == 'right'
+
+
+@pytest.mark.parametrize('text', ['["network-v2", 1, 9500000000, "turn", "right", "1.0"]', '["network-v2", 1, 9500000000, "turn", null, 1.0]',
+                                  '[]', '[1, 2]', '["network-v2", 1, "x", "turn", "right", 1.0]', '[', '["network-v2", 1, null, "turn", "right", 1.0]'])
 def test_an_instruction_of_another_version_is_none(publisher, text):
   route = start_external(publisher, control(stamp=9_500_000_000))
   instruction, context = instruction_context(publisher, route)
-  instruction.carrotRouteId, instruction.navigationSource = 0, text
+  generation = instruction.carrotRouteId
+  instruction.carrotRouteId, instruction.navigationSource = 0, text.replace('"network-v2", 1,', f'"network-v2", {generation},')
   context['navInstructionCarrot'] = instruction
   assert passed_instruction(context, 10.) is None
 
