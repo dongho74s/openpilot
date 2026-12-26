@@ -205,10 +205,12 @@ def test_traverse_reads_coolant_intake_and_generator_load_from_its_own_frames():
 def test_trailblazer_reads_fuel_level_counter_and_odometer():
   from openpilot.selfdrive.car.vehicle_care import TrailblazerVehicleCare
   now = 5_000_000_000
-  frames = [(0x3F9, ENGINE, 0), (0x120, bytes.fromhex("00071f4000"), 0), (0x4D1, FUEL, 0), (0x3F3, BATTERY, 0)]
+  frames = [(0x3F9, ENGINE, 0), (0x120, bytes.fromhex("00071f4000"), 0), (0x4D1, FUEL, 0), (0x3F3, BATTERY, 0),
+            (0x12A, bytes.fromhex("10f0707100003085"), 0)]
   values = TrailblazerVehicleCare().update([(now, frames)], now)
   # The 0x4D1 level (raw 201) feeds the cluster; the Traverse battery sensor stays unread.
-  assert set(values) == {ENGINE_KEY, ODOMETER_KEY, FUEL_LEVEL_KEY}
+  assert set(values) == {ENGINE_KEY, ODOMETER_KEY, FUEL_LEVEL_KEY, SYSTEM_VOLTAGE_KEY}
+  assert values[SYSTEM_VOLTAGE_KEY] == 14.125   # the body module's voltage, as the car's own cluster shows
   assert values[FUEL_LEVEL_KEY] == pytest.approx(201 / 255)
 
 

@@ -126,11 +126,14 @@ MALIBU_SOURCES = {
 # 0x120 odometer as the Traverse, and the same 0x4D1 fuel level (byte5/255, already shown by the
 # web UI and phone app from raw CAN; GM carstate never fills fuelGauge, so the cluster was blank).
 # The level is a fraction only: the snapshot's litres stay Traverse-gated below, since this car's
-# tank size is not the Traverse's 82 L. Battery decoders stay off (no such frames confirmed here).
+# tank size is not the Traverse's 82 L. The battery sensor decoders stay off (no such frames confirmed here).
+# 0x12A byte3 is the body module's voltage as on the Malibu (route 00000118: 13.5 V parked, 14.0 V driving); without it
+# the displays fell back to the panda's OBD input, 13.1 V where the car's cluster showed 14.1 V (2026-12-26).
 TRAILBLAZER_SOURCES = {
   (0x4D1, 0): ((FUEL_LEVEL_KEY, decode_fuel_level, 3_000_000_000),),  # 2 Hz
   (0x3F9, 0): ((ENGINE_KEY, decode_engine, ENGINE_MAX_AGE_NS),),  # 4 Hz
   (0x120, 0): ((ODOMETER_KEY, decode_odometer, 3_000_000_000),),  # 1 Hz
+  (0x12A, 0): ((SYSTEM_VOLTAGE_KEY, decode_system_voltage, 1_000_000_000),),  # 10 Hz
 }
 
 
