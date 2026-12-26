@@ -46,7 +46,7 @@ L3_EM_TO_RAYLIB = (1950 + 494) / 2048
 L3_ASCENT = 1950 / (1950 + 494)
 LATIN = frozenset(range(0x20, 0x7F))
 # the engage wash over the scene: the road is solid down to the bottom edge, where the wash lies on it
-L3_STEPS = ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "map", "curtain",
+L3_STEPS = ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "right", "curtain",
             "shift", "arrows", "nav_signal", "alert")
 # in R (cluster_reverse) these stay and the rest gives way; the blind spots are lit beside the car there
 L3_SHARED_STEPS = ("hold", "clock", "curtain", "arrows", "alert")
@@ -970,19 +970,13 @@ class Layout3DrawMixin:
   def _l3_epoch(self) -> float | None:
     return None   # now (tests pin a time)
 
-  def _l3_map(self, state: ClusterUiState, view: L3.Layout3View) -> None:
-    """The right column: the phone's map picture (CarrotNavi app, or TMAP / Naver through the bridge) whenever one
-    comes in, guiding or not, as CarrotPilot's own HUD shows it. While the navigation is on without a picture, a card
-    says so; the coming turn is in the pill at the top centre. With the navigation off, the phone's music."""
-    frame = self._l2_map_frame(state)
-    if frame is not None and self._l3_map_picture(frame):
-      return
-    if state.external_nav_active or L2.guidance_visible(state.route_guidance):
-      self._l3_map_waiting()
-      return
+  def _l3_right(self, state: ClusterUiState, view: L3.Layout3View) -> None:
+    """The right column: the phone's music, navigating or not; a quiet line while no track has come in."""
     song = L3.music(state)
     if song is not None:
       self._l3_music(state, view, song)
+    else:
+      self._l3_text("재생 중인 음악이 없어요", L3.RIGHT_CX, _oy(L3.MUSIC_CY), 24.0, L3.TEXT_MUTED, "regular")
 
   def _l3_music(self, state: ClusterUiState, view: L3.Layout3View, song: tuple[str, str]) -> None:
     title, artist = song
@@ -1000,28 +994,6 @@ class Layout3DrawMixin:
     self._l2_rounded(x, y, size, size, 16.0, line=L3.COVER_LINE, line_width=1.0)
     self._l3_marquee(title, cx, _oy(L3.TITLE_CY), L3.TITLE_SIZE, L3.WHITE, "semibold", view.t)
     self._l3_marquee(artist, cx, _oy(L3.ARTIST_CY), L3.ARTIST_SIZE, L3.TEXT_MUTED, "regular", view.t)
-
-  def _l3_map_picture(self, frame) -> bool:
-    """The phone's map picture (render:map_main, as mode 8's card draws it), cropped low because the navigation app
-    draws our position near the bottom of its picture. False when it cannot be drawn (not decoded yet)."""
-    x, y, w, h = L3.MAP_X, _oy(L3.MAP_Y), L3.MAP_W, L3.MAP_H
-    sx, sy = self._l3_scale
-    rl.begin_scissor_mode(int(round(x * sx)), int(round(y * sy)), int(round(w * sx)), int(round(h * sy)))
-    try:
-      drawn = self._draw_navi_media(frame, rl.Rectangle(x, y, w, h), cover=True, align_x=0.5, align_y=0.85)
-    finally:
-      rl.end_scissor_mode()
-    if drawn:
-      self._l2_rounded(x, y, w, h, 2.0, line=L3.CARD_LINE, line_width=1.5)   # the picture is cropped square
-    return bool(drawn)
-
-  def _l3_map_waiting(self) -> None:
-    """The navigation is on but its map picture does not come in: say so instead of an empty column."""
-    x, y, w, h = L3.MAP_X, _oy(L3.MAP_Y), L3.MAP_W, L3.MAP_H
-    cx, cy = x + w * 0.5, y + h * 0.5
-    self._l3_card(x, y, w, h, 0.0, L3.MAP_R, 1.0)
-    self._l3_text("지도 영상을 기다리는 중", cx, cy - 20.0, 30.0, L3.WHITE, "regular")
-    self._l3_text("폰에서 지도 화면이 오지 않고 있어요", cx, cy + 24.0, 22.0, L3.TEXT_MUTED, "regular")
 
   def _l3_placeholder_cover(self, x, y, size) -> None:
     top, bottom = (51, 65, 85, 255), (15, 23, 42, 255)   # #334155 -> #0F172A

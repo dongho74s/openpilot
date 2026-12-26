@@ -9,8 +9,7 @@ Above the speed, the navigation signal and seconds left, only while timed data i
 In the middle, layout 2's road scene: the lanes, the path and the cars around (radar and camera), the ego at the
 bottom. At the top centre, only at a high engine rpm, our Navdy's shift light (five blocks, orange then red).
 Top right, one status row: fuel ring, outside temperature, 12-hour clock. Under it on the right, the
-navigation map: the phone's map picture (CarrotNavi app, TMAP or Naver) whenever one comes in, with or without a
-route; with the navigation off, the phone's music (cover, title, artist).
+phone's music (cover, title, artist), navigating or not.
 While navigating, a dark pill with the coming turn (TMAP's icon, distance, road,
 maneuver, progress; the turn after it on its right) fades in at the top centre, another card with the arrival and the
 route's traffic bar at the bottom centre. The road and vehicles stay in place as the cards fade.
@@ -232,12 +231,10 @@ ROUTE_TEXT_CY = ROUTE_Y + 23.0       # with the bar; centred without it
 TRAFFIC_X_PAD, TRAFFIC_H = 22.0, 6.0
 TRAFFIC_Y = ROUTE_Y + ROUTE_H - 19.0
 
-# the right column, 90 from the right edge: the navigation fills it under the status row
+# the right column, 90 from the right edge: the music
 RIGHT_CX = DESIGN_W - 90.0 - 180.0
 RIGHT_W = 360.0
-MAP_W, MAP_H, MAP_R = 440.0, 352.0, 24.0     # wider than the column, towards the road scene
-MAP_X, MAP_Y = RIGHT_CX + RIGHT_W * 0.5 - MAP_W, 84.0
-# with the navigation off, the music: centred in the space under the clock (equal room above and below)
+# centred in the space under the clock (equal room above and below)
 COVER = 180.0   # the design's 214 left the cover's top ~10 px under the top-right clock; 180 leaves ~30
 TITLE_SIZE, ARTIST_SIZE = 40.0, 28.0
 MUSIC_H = COVER + 14.0 + TITLE_SIZE * 1.15 + 6.0 + ARTIST_SIZE * 1.15

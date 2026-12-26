@@ -300,9 +300,7 @@ def test_navigation_cards_fade_in_and_out():
 
 def test_clock_sits_in_the_top_right_corner_over_the_right_column():
   assert L3.CLOCK_RIGHT == L3.RIGHT_CX + L3.RIGHT_W * 0.5 == L3.DESIGN_W - 90.0
-  clock_bottom = L3.CLOCK_CY + L3.STATUS_SIZE * 0.5
-  assert L3.MAP_Y - clock_bottom >= 10.0, "room between the clock and the map under it"
-  assert L3.MAP_X + L3.MAP_W == L3.CLOCK_RIGHT and L3.MAP_Y + L3.MAP_H <= L3.DESIGN_H - 20.0
+  assert L3.COVER_Y - (L3.CLOCK_CY + L3.STATUS_SIZE * 0.5) >= 10.0, "room between the clock and the cover under it"
 
 
 def test_ambient_curtain_grows_holds_and_fades():
@@ -1262,7 +1260,7 @@ def test_the_driving_layout_is_drawn_once_under_a_settled_welcome(monkeypatch):
   r = Draw()
   r.__dict__["_l3_anim"] = types.SimpleNamespace(update=lambda *a: None)
   r.__dict__["_l2_smoother"] = types.SimpleNamespace(update=lambda *a: None)
-  for step in ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "map",
+  for step in ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "right",
                "curtain", "shift", "arrows", "nav_signal", "alert"):
     setattr(r, f"_l3_{step}", lambda state, view, step=step: calls.append(step))
 
@@ -1280,7 +1278,7 @@ def test_the_driving_layout_is_drawn_once_under_a_settled_welcome(monkeypatch):
   assert frame(settled) == ["screen"], "once"
   r2 = Draw()
   r2.__dict__.update({k: r.__dict__[k] for k in ("_l3_anim", "_l2_smoother")})
-  for step in ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "map",
+  for step in ("bsd", "scene", "engage", "left", "hold", "pedals", "sign", "clock", "turn", "route", "right",
                "curtain", "shift", "arrows", "nav_signal", "alert"):
     setattr(r2, f"_l3_{step}", lambda state, view: None)
   r2.__dict__["cluster_screen"] = None
@@ -1308,8 +1306,8 @@ def png_map_frame():
   return NaviMediaFrame("render:map_main", 1, True, "image/png", 960, 540, out.getvalue())
 
 
-def test_the_right_column_shows_the_phones_map_whenever_one_comes_in(renderer_class):
-  """The map picture with or without a route; a waiting card without one; music only with the navigation off."""
+def test_the_right_column_shows_the_music_also_while_navigating(renderer_class):
+  """The phone's music with or without a route, never the map; a quiet line while no track has come in."""
   import io
   from PIL import Image
   from cluster_models import NaviDashboardState
@@ -1318,7 +1316,7 @@ def test_the_right_column_shows_the_phones_map_whenever_one_comes_in(renderer_cl
   off = base_state(route_guidance=None, navi_dashboard=None, external_nav_active=False, phone_media=song)
   dashboard = NaviDashboardState(connected=True, endpoint="", session_id="s", app_version="", manifest_revision=1,
                                  received_count=1, last_received_age_ms=0, media=(png_map_frame(),))
-  live = replace(off, navi_dashboard=dashboard, external_nav_active=True)
+  guiding = replace(off, external_nav_active=True, route_guidance=guide)
   renderer = renderer_class()
   renderer.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
   clock = [0.0]
@@ -1326,10 +1324,11 @@ def test_the_right_column_shows_the_phones_map_whenever_one_comes_in(renderer_cl
   music_drawn = []
   draw_music = renderer._l3_music
   renderer._l3_music = lambda *args: (music_drawn.append(1), draw_music(*args))
-  top = int(L3.MAP_Y + L3.CONTENT_Y)
-  box = (int(L3.MAP_X), top, int(L3.MAP_X + L3.MAP_W), top + int(L3.MAP_H))
+  top = int(L3.COVER_Y + L3.CONTENT_Y)
+  box = (int(L3.RIGHT_CX - L3.RIGHT_W * 0.5), top, int(L3.RIGHT_CX + L3.RIGHT_W * 0.5), top + int(L3.MUSIC_H))
 
   def count(state, test):
+    music_drawn.clear()
     for _ in range(20):
       clock[0] += 0.05
       png = renderer.render_to_png_bytes(state)
@@ -1341,17 +1340,13 @@ def test_the_right_column_shows_the_phones_map_whenever_one_comes_in(renderer_cl
 
   def bright(p):
     return min(p) > 150
-  whole = (box[2] - box[0]) * (box[3] - box[1]) / 4
   try:
     renderer.open(hidden=True)
-    assert count(live, magenta) > whole * 0.95, "the map without a route"
-    assert count(replace(live, route_guidance=guide), magenta) > whole * 0.95, "and while guiding"
-    stalled = replace(live, navi_dashboard=replace(dashboard, map_stream_stalled=True))
-    assert count(stalled, magenta) == 0 and count(stalled, bright) > 100, "the waiting card"
-    assert count(replace(off, route_guidance=guide), bright) > 100, "guiding without a picture: the waiting card"
-    assert not music_drawn, "no music while the navigation is on"
-    assert count(off, bright) > 100 and music_drawn, "navigation off: the music"
-    assert count(replace(off, phone_media=None), lambda p: sum(p) > 90) == 0, "neither: empty"
+    for state in (off, guiding, replace(guiding, navi_dashboard=dashboard)):
+      assert count(state, bright) > 100 and music_drawn, "the music, navigating or not"
+    assert count(replace(guiding, navi_dashboard=dashboard), magenta) == 0, "never the map"
+    for state in (replace(off, phone_media=None), replace(guiding, phone_media=None)):
+      assert 0 < count(state, lambda p: sum(p) > 200) < 2000 and not music_drawn, "no track: the quiet line"
     assert renderer._ambient_step_errors_logged == set()
   finally:
     renderer.close()
