@@ -9,7 +9,9 @@ Above the speed, the navigation signal and seconds left, only while timed data i
 In the middle, layout 2's road scene: the lanes, the path and the cars around (radar and camera), the ego at the
 bottom. At the top centre, only at a high engine rpm, our Navdy's shift light (five blocks, orange then red).
 Top right, one status row: fuel ring, outside temperature, 12-hour clock. Under it on the right, the
-phone's music (cover, title, artist), or the navigation map while no music is showing. While navigating, a dark pill with the coming turn (TMAP's icon, distance, road,
+navigation map: the phone's map picture (CarrotNavi app, TMAP or Naver) whenever one comes in, with or without a
+route. No music (the owner's request, 2026-12-26).
+While navigating, a dark pill with the coming turn (TMAP's icon, distance, road,
 maneuver, progress; the turn after it on its right) fades in at the top centre, another card with the arrival and the
 route's traffic bar at the bottom centre. The road and vehicles stay in place as the cards fade.
 Openpilot engaged lights a green wash along the bottom, a blind spot an orange "horizon" wash on its side, and the
@@ -55,7 +57,6 @@ SIGN_TEXT: Color = (17, 24, 39, 255)       # #111827
 TRACK: Color = (255, 255, 255, 36)         # rgba(255,255,255,0.14)
 TICK_TEXT: Color = (255, 255, 255, 115)    # rgba(255,255,255,0.45)
 CRUISE_OFF: Color = (255, 255, 255, 56)    # rgba(255,255,255,0.22)
-COVER_LINE: Color = (255, 255, 255, 36)
 
 # left driving group (design px): left 90, top 96, width 360
 LEFT_X, LEFT_W = 90.0, 360.0
@@ -121,8 +122,8 @@ SHIFT_H, SHIFT_GAP, SHIFT_R = 13.0, 10.0, 3.0   # the follow-gap pills' height a
 SHIFT_CY = CLOCK_CY
 SHIFT_NAV_GAP = 10.0                       # under the turn pill or its tab
 SHIFT_BLINK_S = 0.2
-# the top-right status row, one style for all three: fuel | outside temperature | clock, right-aligned to the music
-# column's edge (90 from the panel edge, as the speed column sits 90 from the left). Same text size and colour, the
+# the top-right status row, one style for all three: fuel | outside temperature | clock, right-aligned to the map's
+# edge (90 from the panel edge, as the speed column sits 90 from the left). Same text size and colour, the
 # same icon height and tint (both SF Symbols), thin dividers between them.
 CLOCK_RIGHT = DESIGN_W - 90.0
 STATUS_SIZE = 32.0                         # every text in the row
@@ -147,7 +148,7 @@ SCENE_Y = PANEL_H * (1.0 - SCENE_SCALE) - 42.0
 NAV_FADE_S = 0.5
 
 # the coming turn while navigating: a dark pill at the top centre, over the road scene, so the turn, the scene and the
-# arrival card under it make one centred column between the speed and the music: TMAP's icon, the distance, a
+# arrival card under it make one centred column between the speed and the map: TMAP's icon, the distance, a
 # hairline, the road over the maneuver, the progress to the turn along the bottom. The turn after it, when there is
 # one, hangs under the pill's middle in a small darker tab. The alert banner moves under them while they show.
 # The pill is as wide as what it says (it was the scene's full width, mostly empty: user, 2026-12-12): the distance
@@ -230,19 +231,11 @@ ROUTE_TEXT_CY = ROUTE_Y + 23.0       # with the bar; centred without it
 TRAFFIC_X_PAD, TRAFFIC_H = 22.0, 6.0
 TRAFFIC_Y = ROUTE_Y + ROUTE_H - 19.0
 
-# music: right 90, width 360, centred in the space under the top-right clock (equal room above and below).
-# With no music to show, the same column carries the navigation map instead (the phone's map picture,
-# render:map_main, as mode 8's card draws it), filling the column under the status row.
-MUSIC_CX = DESIGN_W - 90.0 - 180.0
-MUSIC_W = 360.0
-MAP_X, MAP_Y, MAP_W, MAP_H, MAP_R = MUSIC_CX - MUSIC_W * 0.5, 84.0, MUSIC_W, 352.0, 24.0
-COVER = 180.0   # the design's 214 left the cover's top ~10 px under the top-right clock; 180 leaves ~30
-TITLE_SIZE, ARTIST_SIZE = 40.0, 28.0
-MUSIC_H = COVER + 14.0 + TITLE_SIZE * 1.15 + 6.0 + ARTIST_SIZE * 1.15
-MUSIC_CY = (CLOCK_CY + STATUS_SIZE * 0.5 + DESIGN_H) * 0.5
-COVER_Y = MUSIC_CY - MUSIC_H * 0.5
-TITLE_CY = COVER_Y + COVER + 14.0 + TITLE_SIZE * 1.15 * 0.5
-ARTIST_CY = COVER_Y + COVER + 14.0 + TITLE_SIZE * 1.15 + 6.0 + ARTIST_SIZE * 1.15 * 0.5
+# the right column, 90 from the right edge: the navigation fills it under the status row
+RIGHT_CX = DESIGN_W - 90.0 - 180.0
+RIGHT_W = 360.0
+MAP_W, MAP_H, MAP_R = 440.0, 352.0, 24.0     # wider than the column, towards the road scene
+MAP_X, MAP_Y = RIGHT_CX + RIGHT_W * 0.5 - MAP_W, 84.0
 
 BSD_W = 320.0
 ENGAGE_H = 76.0
@@ -622,16 +615,6 @@ def fuel_ring_color(percent: float) -> Color:
 def smoothstep(progress: float) -> float:
   t = max(0.0, min(1.0, progress))
   return t * t * (3.0 - 2.0 * t)
-
-
-def music(state: ClusterUiState) -> tuple[str, str] | None:
-  media = state.phone_media
-  if media is None:
-    return None
-  title, artist = (media.title or "").strip(), (media.artist or "").strip()
-  if not title and not artist:
-    return None
-  return title, artist
 
 
 def marquee(text_w: float, box_w: float, t: float) -> float | None:
