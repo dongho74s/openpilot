@@ -157,7 +157,9 @@ def gpu_transport_failure(detail: str) -> bool:
   These do not establish artifact corruption and must not blacklist its hash.
   """
   return re.search(
-    r'^(?:RuntimeError: )?(?:libusb_(?:control_transfer|bulk_transfer|interrupt_transfer|open|claim_interface)|' +
+    r'^(?:RuntimeError: )?(?:libusb_(?:control_transfer|bulk_transfer|interrupt_transfer|open|claim_interface|' +
+    r'get_device_descriptor|get_string_descriptor_ascii|kernel_driver_active|detach_kernel_driver|reset_device|' +
+    r'set_configuration|set_interface_alt_setting)|' +
     r'bulk (?:OUT|IN) 0x[0-9a-f]+ failed): ' +
     r'(?:No such device \(it may have been disconnected\)|Input/Output Error|Operation timed out|' +
     r'Pipe error|Resource busy|System call interrupted(?: \(perhaps due to signal\))?)\Z',

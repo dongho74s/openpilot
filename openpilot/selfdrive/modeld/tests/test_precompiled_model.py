@@ -153,7 +153,8 @@ def test_generic_install_reuses_verified_download(tmp_path, monkeypatch):
   ({'error': 'OSError: Input/Output Error reading model.pkl'}, False),
 ])
 @pytest.mark.parametrize('error', ['RuntimeError: bulk OUT 0x02 failed: Input/Output Error', BOOTLOADER_TIMEOUT,
-                                 'RuntimeError: libusb_control_transfer: No such device (it may have been disconnected)'])
+                                 'RuntimeError: libusb_control_transfer: No such device (it may have been disconnected)',
+                                 'RuntimeError: libusb_get_string_descriptor_ascii: Input/Output Error'])
 def test_old_usb_rejection_requires_matching_previous_boot_evidence(tmp_path, monkeypatch, change, allowed, error):
   from openpilot.selfdrive.modeld import egpu_worker_progress
   if change.get('phase') == 'inference' and error == BOOTLOADER_TIMEOUT:
@@ -205,7 +206,8 @@ def test_bootloader_timeout_is_retryable_only_during_startup(tmp_path, phase, al
 
 
 @pytest.mark.parametrize('phase', ['load', 'boot_validation', 'inference'])
-@pytest.mark.parametrize('operation', ['libusb_control_transfer', 'libusb_bulk_transfer', 'libusb_open'])
+@pytest.mark.parametrize('operation', ['libusb_control_transfer', 'libusb_bulk_transfer', 'libusb_open',
+                                     'libusb_get_string_descriptor_ascii', 'libusb_set_configuration'])
 @pytest.mark.parametrize('reason', ['No such device (it may have been disconnected)', 'Input/Output Error', 'Operation timed out'])
 def test_transport_failure_never_blacklists_model(tmp_path, phase, operation, reason):
   (tmp_path / 'installed.json').write_text(json.dumps({'pickle': {'sha256': 'a' * 64}}))
