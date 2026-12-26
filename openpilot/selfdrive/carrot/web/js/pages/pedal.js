@@ -183,13 +183,14 @@ async function refreshPedal() {
   pedal.loading = true;
   let blocked = false;
   const { turn } = pedal;
+  const sent = Date.now();
   try {
     const value = await getJson(PEDAL_API);
     if (turn === pedal.turn && !pedal.acting) {  // or a flash was asked for while it was on its way: it may be from before
       if (value.job?.state === "running") pedal.failure = "";
       if (pedal.asked) {
         if (value.job?.updated !== pedal.asked.updated) pedal.asked = null;  // the comma took it, and says how it goes or went
-        else if (Date.now() < pedal.asked.until) value.job = pedal.value.job;  // it may still take it: this is how the last one ended
+        else if (sent < pedal.asked.until) value.job = pedal.value.job;  // it may take it after this answer: that is how the last one ended
         else {
           pedal.failure = pedal.asked.code;
           pedal.asked = null;

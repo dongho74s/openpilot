@@ -253,8 +253,12 @@ test("the end of the last flash is not shown while the answer to a new request i
         await look(new Error("no answer"), 700); begun("not taken yet, and no answer");
       }
       if (!accepted) {
-        await look(done, 8000); begun("late");
-        await look(done, 1000);
+        await look(done, 7000); begun("late");
+        const { getJson } = context;
+        context.getJson = async (url) => { log.now += 5000; return getJson(url); };
+        await look(done, 1000); begun("from before the ten seconds were over, and read after them");  // Codex 2026-12-27
+        context.getJson = getJson;
+        await look(done, 0);
         assert.equal(element("pedalSub").textContent, "문제가 생겼어요");
         assert.equal(button().disabled, false);
         continue;
