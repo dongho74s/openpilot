@@ -191,3 +191,35 @@ def test_frames_post_writes_tpms_and_range_for_the_cluster(b1_wifi, monkeypatch,
   assert car['tiresKpa'] == {'fl': 248, 'fr': 248, 'rl': 244, 'rr': 252}
   assert car['rangeKm'] == 224.0
   assert car['mono'] == car['tiresKpaMono'] == car['rangeKmMono']
+
+
+def test_frames_raw_recording_appends_every_frame(b1_wifi, monkeypatch, tmp_path):
+  # Raw capture: with the marker present every POSTed frame is appended
+  # (same id twice = two lines, no latest-only collapse, no polling).
+  marker = tmp_path / 'b1-raw-record.on'
+  log = tmp_path / 'b1-raw-capture.jsonl'
+  monkeypatch.setattr(b1_wifi, 'B1_RAW_MARKER', str(marker))
+  monkeypatch.setattr(b1_wifi, 'B1_RAW_LOG', str(log))
+  b1_wifi._b1_frames.clear()
+
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      # No marker: nothing recorded.
+      body = await (await client.post('/api/b1/frames', json={'frames': [
+        {'id': 0x10414040, 't': 1.0, 'data': [1]}]})).json()
+      assert body['recorded'] == 0 and not log.exists()
+      marker.touch()
+      body = await (await client.post('/api/b1/frames', json={'frames': [
+        {'id': 0x10414040, 't': 2.0, 'data': [2]},
+        {'id': 0x10414040, 't': 2.1, 'data': [0]},
+      ]})).json()
+      assert body['recorded'] == 2
+      body = await (await client.post('/api/b1/frames', json={'frames': [
+        {'id': 0x10630040, 't': 3.0, 'data': [8]}]})).json()
+      assert body['recorded'] == 1
+
+  asyncio.run(run())
+  lines = [json.loads(x) for x in log.read_text().splitlines()]
+  assert [x['data'] for x in lines] == [[2], [0], [8]]
+  assert [x['board_t'] for x in lines] == [2.0, 2.1, 3.0]
+  assert lines[0]['seq'] < lines[1]['seq'] < lines[2]['seq']

@@ -32,7 +32,7 @@ from openpilot.selfdrive.carrot.server.features.bluetooth import B1
 HOTSPOT_IP = "192.168.43.1"
 HOTSPOT_HTTP_PORT = 80
 BSM_MAX_BYTES = 1024
-FRAMES_MAX_BYTES = 4096
+FRAMES_MAX_BYTES = 8192
 # r5-expand firmware forwards watched low-CAN frames raw (HVAC/audio/analog);
 # latest sample per masked id (last byte = sender module) is kept in memory
 # for the vehicle-state page. Display only: nothing here feeds control.
@@ -48,6 +48,35 @@ _b1_frames = {}
 B1_CAR_PATH = "/dev/shm/b1-car.json"
 TPMS_ID, RANGE_ID = 0x3D4000, 0x448000
 _b1_car = {}
+
+# Raw capture (2026-12-26): the polling recorder missed short command
+# pulses (door lock / mirror / remote start). When the marker file
+# exists, every frame the board POSTs is appended frame-by-frame to a
+# jsonl log instead of only keeping the latest sample per id. Touch
+# the marker to start, remove it to stop; nothing is recorded by
+# default so the disk does not fill during normal driving.
+B1_RAW_MARKER = "/data/b1-raw-record.on"
+B1_RAW_LOG = "/data/b1-raw-capture.jsonl"
+_b1_raw_seq = 0
+
+
+def _record_raw_frames(frames, now):
+  global _b1_raw_seq
+  if not os.path.exists(B1_RAW_MARKER):
+    return 0
+  wall = time.time()
+  lines = []
+  for f in frames:
+    _b1_raw_seq += 1
+    lines.append(json.dumps({'seq': _b1_raw_seq, 'wall': round(wall, 3),
+                             'mono': round(now, 3), 'id': f['id'],
+                             'board_t': f.get('t'), 'data': f['data']}))
+  try:
+    with open(B1_RAW_LOG, 'a') as fh:
+      fh.write('\n'.join(lines) + '\n')
+  except OSError:
+    return 0
+  return len(lines)
 
 
 def _decode_b1_car(fid, data):
@@ -134,8 +163,8 @@ async def frames_post(request):
   except (ValueError, UnicodeDecodeError):
     raise web.HTTPBadRequest(text='invalid JSON') from None
   frames = body.get('frames') if isinstance(body, dict) else None
-  if not isinstance(frames, list) or not 1 <= len(frames) <= 16:
-    raise web.HTTPBadRequest(text='frames must be a list of 1..16') from None
+  if not isinstance(frames, list) or not 1 <= len(frames) <= 32:
+    raise web.HTTPBadRequest(text='frames must be a list of 1..32') from None
   now = time.monotonic()
   for f in frames:
     if not isinstance(f, dict):
@@ -146,6 +175,8 @@ async def frames_post(request):
     if not (isinstance(data, list) and 1 <= len(data) <= 8 and
             all(type(b) is int and 0 <= b <= 255 for b in data)):
       raise web.HTTPBadRequest(text='data must be 1..8 bytes') from None
+    if f.get('t') is not None and type(f['t']) not in (int, float):
+      raise web.HTTPBadRequest(text='t must be a number') from None
     _b1_frames[fid & ~0xFF] = {'id': fid, 'data': data, 'at': now}
     decoded = _decode_b1_car(fid, data)
     if decoded is not None:
@@ -158,7 +189,8 @@ async def frames_post(request):
         _write_b1_car(now)
       except OSError:
         pass  # the cluster just keeps its last reading; frames still stored
-  return web.json_response({'ok': True, 'stored': len(frames)})
+  recorded = _record_raw_frames(frames, now)
+  return web.json_response({'ok': True, 'stored': len(frames), 'recorded': recorded})
 
 
 async def frames_get(request):
