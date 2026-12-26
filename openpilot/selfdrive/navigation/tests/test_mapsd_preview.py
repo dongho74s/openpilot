@@ -8,6 +8,7 @@ import pytest
 
 import openpilot.cereal as cereal
 from openpilot.selfdrive.navigation import mapsd, preview
+from openpilot.selfdrive.navigation.provenance import PassedInstruction
 from openpilot.selfdrive.navigation.tests.test_map_client import Context
 
 
@@ -76,9 +77,9 @@ def test_renderer_diagnostics_use_post_render_context_without_changing_model_fra
   assert diagnostics[0]['context']['map_valid'] == valid
 
 
-@pytest.mark.parametrize('keeps', [False, True])
+@pytest.mark.parametrize('keeps', [False, True, 'switched'])
 def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch, tmp_path, keeps):
-  """The instruction, 5 m before the turn at 8 m/s, is taken back after the second frame and comes back after 2.5 s."""
+  """The instruction, 5 m before the turn, is only what was passed after the second frame. switched: at 11.5 s another model has the car."""
   context = Context()
   route, instruction = context['navRoute'], context['navInstructionCarrot']
   instruction.allManeuvers[0].distance = 5.
@@ -92,6 +93,8 @@ def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch
     context.recv_time['navRoute'] = context.recv_time['carState'] = now[0]
     if now[0] == 11.:
       instruction.carrotRouteId = 0
+      instruction.navigationSource = PassedInstruction('network-v2', 123, 9_700_000_000, 'turn', 'right', 5.).text()
+    context.recv_time['navInstructionCarrot'] = now[0]
     if now[0] > 13.:
       raise Done
 
@@ -116,7 +119,7 @@ def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch
   monkeypatch.setattr(mapsd, 'MapRenderer', lambda _: NS(render=lambda *_: NS(valid=True, image=np.full((256, 256), 128, np.uint8))))
   monkeypatch.setattr(mapsd, 'KOREA_ROADS', tmp_path / 'none')
   monkeypatch.setattr(mapsd, 'jetlink_map_demand', lambda **_: True)
-  monkeypatch.setattr(mapsd, 'jetlink_keeps_turn', lambda **_: keeps)
+  monkeypatch.setattr(mapsd, 'jetlink_uses_passed', lambda now: now < 11.5 if keeps == 'switched' else keeps)
   monkeypatch.setattr(mapsd, 'preview_fresh', lambda *_: False)
   monkeypatch.setattr(mapsd, 'write_frame', lambda *_: None)
   monkeypatch.setattr(mapsd, 'write_preview', lambda *_, **__: None)
@@ -124,8 +127,8 @@ def test_the_map_stays_at_a_turn_only_for_the_model_that_keeps_to_it(monkeypatch
   monkeypatch.delattr(mapsd.os, 'sched_setaffinity', raising=False)
   with pytest.raises(Done):
     mapsd.main()
-  drawn = {at: valid for at, valid in frames}
-  assert drawn[10.] and drawn[10.5] and drawn[11.] == keeps and drawn.get(11.5, False) == keeps
+  drawn = dict(frames)
+  assert drawn[10.] and drawn[10.5] and drawn[11.] == bool(keeps) and drawn.get(11.5, False) == (keeps is True)
   assert not drawn.get(12., False) and not drawn.get(12.5, False)  # seen at 9.7
 
 

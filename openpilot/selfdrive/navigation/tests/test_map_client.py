@@ -11,6 +11,7 @@ from openpilot.selfdrive.modeld.jetlink.contracts import DEFAULT_SPEC, N16_SPEC
 from openpilot.selfdrive.navigation import map_client
 from openpilot.selfdrive.navigation.helpers import MAX_MANEUVERS
 from openpilot.selfdrive.navigation.map_client import MAP_SHAPE, NAVIGATION_SHAPE, MapInput
+from openpilot.selfdrive.navigation.provenance import PassedInstruction
 
 
 class Context(dict):
@@ -534,38 +535,72 @@ def test_springbok_noo_v8_has_the_map_where_there_is_no_turn_for_it(springbok_no
   assert result['nav_map'].any() == result['navigation'].any() == bool(maneuvers)
 
 
-@pytest.mark.parametrize('case,command', [
-  ('passed', 10), ('n16', None), ('old', None), ('still ahead', None), ('route', None), ('other route', None), ('next', 15)])
-def test_springbok_noo_v8_keeps_a_turn_whose_instruction_was_taken_back(springbok_noo, case, command):
-  """carrot_serv takes it back as soon as the car has come up to the turn."""
+def passed(route=123, source='network-v2', observed=9_700_000_000, kind='turn', modifier='right', distance=5.):
+  """What the publisher leaves of an instruction that the car has come up to (test_provenance.py)."""
+  return dict(carrotRouteId=0, instructionMonoTime=0, distanceMonoTime=0, allManeuvers=[],
+              navigationSource=PassedInstruction(source, route, observed, kind, modifier, distance).text())
+
+
+@pytest.mark.parametrize('case,command,image', [
+  ('passed', 10, True), ('superseded', None, True), ('arrive', None, True), ('n16', None, False), ('taken back', None, False), ('old', None, False),
+  ('no route', None, False), ('other route', None, False), ('other source', None, False), ('next', 15, True)])
+def test_springbok_noo_v8_keeps_a_turn_that_the_others_no_longer_have(springbok_noo, case, command, image):
   clock, context, client, model, reader = springbok_noo
   instruction = context['navInstructionCarrot']
-  instruction.allManeuvers = [NS(type='turn', modifier='right', distance=40. if case == 'still ahead' else 5.)]
+  instruction.allManeuvers = [NS(type='turn', modifier='right', distance=5.)]
   if case == 'n16':
     del model.noo
   assert reader.update(model, 8.)['navigation'][0, 10] == 1
   clock[0] = 11.71 if case == 'old' else 10.5
   context.valid['navInstructionCarrot'] = False
-  instruction.carrotRouteId = instruction.instructionMonoTime = instruction.distanceMonoTime = 0
-  instruction.allManeuvers = []
-  if case == 'route':
+  vars(instruction).update({
+    'superseded': passed(observed=10_400_000_000, modifier='left', distance=0.), 'arrive': passed(observed=10_400_000_000, kind='arrive', modifier=''),
+    'taken back': {**passed(), 'navigationSource': ''}, 'other source': passed(source='network-v1')}.get(case, passed()))
+  if case == 'no route':
     context['navRoute'].carrotRouteId = 0
   elif case == 'other route':
     context['navRoute'].carrotRouteId = 124
   elif case == 'next':
-    context.valid['navInstructionCarrot'], instruction.carrotRouteId = True, 123
+    context.valid['navInstructionCarrot'], instruction.carrotRouteId, instruction.navigationSource = True, 123, 'network-v2'
     instruction.instructionMonoTime = instruction.distanceMonoTime = 10_400_000_000
-    context.recv_time['navInstructionCarrot'] = 10.45
     instruction.allManeuvers = [NS(type='turn', modifier='left', distance=80.)]
+  context.recv_time['navInstructionCarrot'] = context.recv_time['navRoute'] = clock[0] - .05
   client.buffer = Client().buffer
   client.timestamp_sof, client.timestamp_eof = context['navRoute'].carrotRouteId, int(clock[0] * 1e9) - 50_000_000
   result = reader.update(model, 8.)
-  assert result['navigation'].any() == result['nav_map'].any() == (command is not None)
+  assert result['nav_map'].any() == image and result['navigation'].any() == (command is not None)
   assert command is None or result['navigation'][0, command] == 1 and reader.status['nav_input_reason'] == 'ready'
-  assert case != 'passed' or result['navigation'][0, -1] == 0
   if case == 'passed':
-    clock[0] = 11.71  # 2 s after the car was seen 5 m before it
+    assert result['navigation'][0, -1] == 0 and reader.status['nav_provenance']['context_expires'] == pytest.approx(11.7)
+    assert model.noo.until == pytest.approx(11.7)
+    # The map is read, or the images are warped, while its time runs out
+    views = {name: value.copy() for name, value in result.items()}
+    clock[0] = 11.71
+    assert not model.noo.prepare(views, NS(until=np.inf)) and not views['navigation'].any() and not views['nav_map'].any()
+    context.recv_time['navInstructionCarrot'] = context.recv_time['navRoute'] = 11.7
     assert_zero(reader.update(model, 8.))
+
+
+def test_springbok_noo_v8_keeps_a_turn_to_which_the_car_slows_down(springbok_noo):
+  """Codex 2026-12-27: 7 m before it when seen, at 4.75 m/s. The phone is late, and the car brakes: 1 m again by its speed then."""
+  clock, context, client, model, reader = springbok_noo
+  instruction = context['navInstructionCarrot']
+  instruction.allManeuvers, instruction.instructionMonoTime = [NS(type='turn', modifier='right', distance=7.)], 9_000_000_000
+  instruction.distanceMonoTime, speed = 9_000_000_000, 4.75
+  assert reader.update(model, speed)['navigation'][0, 10] == 1
+  ahead = vars(instruction).copy()
+  while clock[0] < 10.94:
+    clock[0] += .05
+    speed -= .2 if clock[0] > 10.51 else 0.
+    age = clock[0] - 9.
+    vars(instruction).update(passed(observed=9_000_000_000, distance=7.) if 7. < speed * age else ahead)  # as the publisher does
+    context.valid['navInstructionCarrot'] = instruction.carrotRouteId > 0
+    context.recv_time['navInstructionCarrot'] = context.recv_time['navRoute'] = clock[0]
+    client.buffer = Client().buffer
+    client.timestamp_eof = int(clock[0] * 1e9) - 10_000_000
+    result = reader.update(model, speed)
+    assert result['nav_map'].any() and result['navigation'][0, 10] == 1
+    assert result['navigation'][0, -1] == pytest.approx(max(0., 7. - speed * age) / 100, abs=1e-6)
 
 
 @pytest.mark.parametrize('lost', [None, 'invalid', 'late', 'speed', 'route', 'error'])

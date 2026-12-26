@@ -2365,7 +2365,7 @@ class CarrotServ:
 
   def _stamp_model_instruction(self, inst, model_route, speed=0.):
     from openpilot.selfdrive.navigation.helpers import finite_number, guidance_speed, valhalla_type
-    from openpilot.selfdrive.navigation.provenance import TBT_MAX_AGE
+    from openpilot.selfdrive.navigation.provenance import TBT_MAX_AGE, PassedInstruction
 
     speed = guidance_speed(speed)
     if self.accepts_navigation(NAVI_SOURCE_NAVDY):
@@ -2376,7 +2376,11 @@ class CarrotServ:
       now = time.monotonic()
       if (state is not None and model_route.generation and model_route.source == 'navdy'
           and model_route.session == state.session and 0 <= now - state.observed < TBT_MAX_AGE
-          and speed is not None and state.distance >= speed * (now - state.observed)):
+          and speed is not None):
+        if state.distance < speed * (now - state.observed):
+          instruction.navigationSource = PassedInstruction('navdy', model_route.generation, int(state.observed * 1e9), state.maneuver_type,
+                                                           state.modifier, state.distance).text()
+          return
         inst.valid = True
         instruction.carrotRouteId = model_route.generation
         instruction.navigationSource = 'navdy'
@@ -2396,20 +2400,22 @@ class CarrotServ:
     # Model inputs use immutable, independently timed observations instead.
     current = getattr(self, 'model_guidance_current', None)
     upcoming = getattr(self, 'model_guidance_next', None)
+    passed = None
     for item in (current, upcoming):
       if item is None:
-        return
+        break
       source, session, observed, turn_type, distance = item
       if (source != model_route.source or session != model_route.session
           or observed <= 0 or observed < model_route.observed
           or not 0 <= now_ns - observed < int(TBT_MAX_AGE * 1e9)
           or not finite_number(distance) or distance < 0):
-        return
+        break
       maneuver_type, modifier, _ = nav_type_mapping.get(turn_type, ('invalid', '', -1))
       command = valhalla_type(maneuver_type, modifier)
       if command is None:
-        return
+        break
       if command <= 6 or distance - speed * ((now_ns - observed) / 1e9) < 0:
+        passed = passed or PassedInstruction(source, model_route.generation, observed, maneuver_type, modifier, float(distance))
         continue
       # The wire format has one clock for all maneuvers. Emit only the selected
       # model maneuver, with its own original distance; MapInput projects it.
@@ -2418,6 +2424,8 @@ class CarrotServ:
       instruction.navigationSource = source
       instruction.instructionMonoTime = instruction.distanceMonoTime = observed
       return
+    if passed is not None:
+      instruction.navigationSource = passed.text()
 
   def _publish_model_route(self, sm, pm):
     if not hasattr(self, 'model_routes'):

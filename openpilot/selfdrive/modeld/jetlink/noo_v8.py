@@ -247,6 +247,7 @@ class Navigation:
     self.guidance = Guidance()
     self.turn = RightTurn()
     self.motion = None
+    self.until = math.inf  # monotonic s: how long the guidance of this frame may be used
     self.command = None
     self.turning = False
 
@@ -255,13 +256,14 @@ class Navigation:
     False: the model gets no route with this frame."""
     navigation, image = views['navigation'], views['nav_map']
     motion = current(motion)
-    if motion is None:
+    routed = motion is not None and time.monotonic() < self.until
+    if not routed:
       navigation.fill(0)
       image.fill(0)
     command = navigation[0]
     near = 0 <= command[-1] <= 1 and max(command[RIGHT], command[LEFT]) == 1 and np.count_nonzero(command[:-1]) == 1
     self.motion, self.command = motion, int(np.argmax(command[:-1])) if near and image.any() else None
-    return motion is not None
+    return routed
 
   def correct(self, outputs):
     """The model's raw outputs with its route corrections in place."""
@@ -271,10 +273,10 @@ class Navigation:
     outputs[LATERAL] = corrected
     return outputs
 
-  def steer(self, outputs, late=False):
-    """The curvature for a right turn, or None to leave the model's. late: only to follow the car, nothing is steered by it."""
-    curvature, motion = None, self.motion
-    if motion is None or not late and current(motion) is None:
+  def steer(self, outputs):
+    """The curvature for a right turn, or None to leave the model's."""
+    curvature, motion = None, current(self.motion)
+    if motion is None:
       self.turn.reset()
     else:
       curvature = self.turn.select(motion.frame, motion.timestamp, motion.speed, motion.curvature, outputs, self.command)

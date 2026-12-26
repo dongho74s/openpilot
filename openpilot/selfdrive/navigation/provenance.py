@@ -1,10 +1,11 @@
 """Bind model navigation to one selected route and original guidance observation."""
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from itertools import chain
+import json
 import threading
 import time
 
-from openpilot.selfdrive.navigation.helpers import finite_number, guidance_speed
+from openpilot.selfdrive.navigation.helpers import finite_number
 
 ROUTE_MAX_AGE = 3.
 TBT_MAX_AGE = 2.
@@ -48,28 +49,44 @@ class Maneuver:
   distance: float
 
 
-class PassedTurn:
-  """The last instruction, for Springbok NOO v8 alone (modeld/jetlink/noo_v8.py): it keeps to a turn that the car has come up to.
-  The publisher takes the instruction back there, as N16 needs it. This is it, for as long as it would have been fresh."""
-  MARGIN = 1.0  # m that the publisher may have been ahead of this process
+@dataclass(frozen=True)
+class PassedInstruction:
+  """What the phone still says where there is no turn ahead for the other models: a turn that the car has come up to, or the
+  destination. Springbok NOO v8 alone uses it (modeld/jetlink/noo_v8.py); it keeps to such a turn, and has the map without one.
 
-  def __init__(self):
-    self.route, self.allManeuvers, self.distanceMonoTime = 0, (), 0
+  It is in navigationSource of an instruction without a route id, which is nothing to every other reader. So the publisher, who
+  sees what the phone says next, decides for modeld and mapsd alike."""
+  source: str
+  route: int
+  observed: int  # ns
+  type: str
+  modifier: str
+  distance: float  # m, when observed
 
-  def update(self, sm, now, speed):
-    """Whether the car has just come up to the turn and no other instruction has taken its place. Once per look at sm."""
-    route, instruction, speed = sm['navRoute'], sm['navInstructionCarrot'], guidance_speed(speed)
-    if context_ready(sm, now):
-      self.route, self.distanceMonoTime = route.carrotRouteId, instruction.distanceMonoTime
-      self.allManeuvers = tuple(Maneuver(m.type, m.modifier, m.distance) for m in instruction.allManeuvers)
-      return False
-    stamp = self.distanceMonoTime / 1e9
-    if (instruction.carrotRouteId or not self.allManeuvers or speed is None or not sm.valid['navRoute'] or route.carrotRouteId != self.route
-        or not fresh(sm.recv_time['navRoute'], now, ROUTE_MAX_AGE) or not fresh(stamp, now, TBT_MAX_AGE)
-        or not self.allManeuvers[-1].distance - speed * (now - stamp) <= self.MARGIN):
-      self.allManeuvers = ()
-      return False
-    return True
+  def text(self):
+    return json.dumps(astuple(self))
+
+  @property
+  def allManeuvers(self):
+    return (Maneuver(self.type, self.modifier, self.distance),)
+
+  @property
+  def distanceMonoTime(self):
+    return self.observed
+
+
+def passed_instruction(sm, now):
+  """The PassedInstruction of the route in use, or None."""
+  route, instruction = sm['navRoute'], sm['navInstructionCarrot']
+  if instruction.carrotRouteId or not instruction.navigationSource.startswith('['):
+    return None
+  passed = PassedInstruction(*json.loads(instruction.navigationSource))
+  return passed if (sm.valid['navRoute'] and route.carrotRouteId > 0 and passed.route == route.carrotRouteId
+                    and passed.source == route.navigationSource and passed.source in SOURCES
+                    and 2 <= len(route.coordinates) <= route_point_limit(route.navigationSource)
+                    and fresh(sm.recv_time['navRoute'], now, ROUTE_MAX_AGE)
+                    and fresh(sm.recv_time['navInstructionCarrot'], now, TBT_MAX_AGE)
+                    and fresh(passed.observed / 1e9, now, TBT_MAX_AGE)) else None
 
 
 @dataclass(frozen=True)

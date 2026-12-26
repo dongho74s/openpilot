@@ -7,9 +7,9 @@ import time
 STATUS = Path('/dev/shm/carrot-jetlink-model.json')
 
 
-def jetlink_keeps_turn(path=STATUS, now=None):
-  """Whether that model keeps to a turn that the car has come up to (provenance.PassedTurn)."""
-  return jetlink_map_demand(path, now, 'nav_keeps_turn')
+def jetlink_uses_passed(path=STATUS, now=None):
+  """Whether that model takes a provenance.PassedInstruction."""
+  return jetlink_map_demand(path, now, 'nav_uses_passed')
 
 
 def jetlink_map_demand(path=STATUS, now=None, key='nav_model'):

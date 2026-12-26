@@ -801,7 +801,7 @@ def test_a_reply_after_the_internal_model_took_too_long_is_not_used(monkeypatch,
   run, model_time = j.small.run, model.SWITCH_TIME + .01
   j.small.run = lambda *a: time.sleep(model_time) or run(*a)
   followed = []  # Springbok NOO v8 follows the car with every frame, also with this one (Codex 2026-12-27)
-  j.noo = NS(prepare=lambda *a: True, correct=lambda output: output, steer=lambda output, late: followed.append(late))
+  j.noo = NS(prepare=lambda *a: True, correct=lambda output: output, steer=lambda output: followed.append(output is not None))
   assert frame() == 'local' and not j.active
   assert followed == [True, True]  # that of the frame before and its own
   j.small.run, j.noo = run, None
@@ -818,7 +818,7 @@ def test_the_route_is_looked_at_again_after_the_warp(monkeypatch, tmp_path, besi
   warp = j.warp
   j.warp = lambda *a: calls.append('warp')
   j.warp.timings = warp.timings
-  j.noo = NS(prepare=lambda *a: calls.append('prepare') or True, correct=lambda output: output, steer=lambda output, late=False: None)
+  j.noo = NS(prepare=lambda *a: calls.append('prepare') or True, correct=lambda output: output, steer=lambda output: None)
   j.noo.motion = None
   monkeypatch.setattr(model, 'parse_outputs', lambda *a: {})
   del calls[:]
@@ -863,16 +863,16 @@ def test_the_map_is_asked_for_and_read_before_the_model_takes_over(monkeypatch, 
   frame()
   status = json.loads((tmp_path / 'status').read_text())
   assert status['warming'] is True and status['active'] is False
-  assert status['nav_keeps_turn'] is False and not jetlink_demand.jetlink_keeps_turn(tmp_path / 'status', status['updated'] + 1)
+  assert status['nav_uses_passed'] is False and not jetlink_demand.jetlink_uses_passed(tmp_path / 'status', status['updated'] + 1)
   value = {**status, 'nav_model': True}
   (tmp_path / 'status').write_text(json.dumps(value))
   assert jetlink_demand.jetlink_map_demand(tmp_path / 'status', status['updated'] + 1)
   assert not jetlink_demand.jetlink_map_demand(tmp_path / 'status', status['updated'] + 3)
-  assert not jetlink_demand.jetlink_keeps_turn(tmp_path / 'status', status['updated'] + 1)
+  assert not jetlink_demand.jetlink_uses_passed(tmp_path / 'status', status['updated'] + 1)
   j.noo = NS()  # Springbok NOO v8
   j.next_status = 0
   j.update(sm, NS(timestamp_sof=0, frame_id=7))
-  assert jetlink_demand.jetlink_keeps_turn(tmp_path / 'status', json.loads((tmp_path / 'status').read_text())['updated'] + 1)
+  assert jetlink_demand.jetlink_uses_passed(tmp_path / 'status', json.loads((tmp_path / 'status').read_text())['updated'] + 1)
   from openpilot.selfdrive.modeld.jetlink import contracts
   monkeypatch.setattr(contracts, 'navigation_spec', lambda spec: True)
   views = {'nav_map': np.zeros(map_client.MAP_SHAPE), 'navigation': np.zeros(map_client.NAVIGATION_SHAPE)}

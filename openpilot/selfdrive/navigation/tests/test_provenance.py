@@ -8,7 +8,7 @@ from openpilot.cereal import log
 from openpilot.selfdrive.carrot.tests.test_navigation_source import services as services, packet
 from openpilot.selfdrive.carrot.carrot_navi_control import parse_carrot_navi_control
 from openpilot.selfdrive.navigation.helpers import navigation_input
-from openpilot.selfdrive.navigation.provenance import PHONE_GONE_NS, ROUTE_WAIT_NS, RoutePublication, context_ready
+from openpilot.selfdrive.navigation.provenance import PHONE_GONE_NS, ROUTE_WAIT_NS, RoutePublication, context_ready, passed_instruction
 from openpilot.selfdrive.navigation.tests.test_map_client import setup as setup, assert_zero
 
 
@@ -329,6 +329,52 @@ def test_a_standing_car_keeps_its_guidance(publisher, monkeypatch, source, speed
   assert bool(instruction.carrotRouteId) == guided
   if guided:
     assert instruction.carrotRouteId == route.generation and len(instruction.allManeuvers) == 1
+
+
+def passed_by(publisher, route, speed):
+  """The instruction for the other models, which have none there, and what Springbok NOO v8 has instead."""
+  instruction, context = instruction_context(publisher, route, speed)
+  assert not (instruction.carrotRouteId or instruction.instructionMonoTime or instruction.distanceMonoTime)
+  assert not context_ready(context, publisher[0][0])
+  return passed_instruction(context, publisher[0][0])
+
+
+def test_a_turn_that_the_car_has_come_up_to_is_named_for_the_model_that_keeps_to_it(publisher, monkeypatch):
+  clock, svc, sm, pm, _, _ = publisher
+  navi = control(stamp=9_500_000_000)
+  route = start_external(publisher, navi)
+  turn = passed_by(publisher, route, 300.)
+  assert (turn.route, turn.source, turn.observed, turn.distance) == (route.generation, 'network-v2', 9_500_000_000, 120.)
+  kind = navigation_input(turn.allManeuvers, 0.)
+  assert kind[15] == 1.
+  instruction, context = instruction_context(publisher, route, 0.)
+  assert instruction.carrotRouteId and passed_instruction(context, clock[0]) is None  # it is ahead, for all
+
+  for sequence, turn_type, distance, kind in ((2, 13, 0, 'turn'), (3, 201, 120, 'arrive')):
+    current = replace(navi.current, sequence=sequence, turn_type=turn_type, distance_m=distance, received_mono_time_ns=9_900_000_000)
+    now = replace(navi, current=current)
+    svc.carrot_navi_control = now
+    svc._apply_carrot_navi_guidance(now)
+    turn = passed_by(publisher, svc._publish_model_route(sm, pm), 8.)
+    assert (turn.type, turn.observed) == (kind, 9_900_000_000)  # what the phone says now, not the turn before
+    assert kind != 'turn' or navigation_input(turn.allManeuvers, 0.)[10] == 1.
+    assert passed_by(publisher, replace(route, session='restarted'), 8.) is None
+  clock[0] = 11.91
+  assert passed_by(publisher, svc._publish_model_route(sm, pm), 8.) is None
+
+
+def test_a_turn_from_navdy_that_the_car_has_come_up_to(publisher, monkeypatch):
+  from openpilot.selfdrive.navdy.tests.test_model_navigation import tracker
+  clock, svc, sm, pm, _, _ = publisher
+  svc.navi_source = 1
+  state = tracker()
+  monkeypatch.setattr(svc.navdy_navigation, 'model_read', lambda: state.snapshot(clock[0]))
+  route = svc._publish_model_route(sm, pm)
+  clock[0] = 10.5
+  turn = passed_by(publisher, route, 1000.)
+  assert (turn.route, turn.source, turn.observed) == (route.generation, 'navdy', 9_900_000_000)
+  assert navigation_input(turn.allManeuvers, 0.)[15] == 1.
+  assert passed_by(publisher, route, float('nan')) is None
 
 
 def start_external(publisher, navi):
