@@ -622,6 +622,27 @@ class TestAutoOvertakeReturn:
     h._return_pending = False
     h._return_change_started = False
     h.lane_change_state = log.LaneChangeState.off
+    # Pass guard satisfied: the overtaken car has already been fully passed
+    # (ego pulled far enough ahead). Return-condition tests below exercise
+    # the BOX/AHEAD/WAIT gates, not the pass guard.
+    h._overtake_pass_gap0 = 0.0
+    h._overtake_rel_adv = 999.0
+
+  def test_not_fully_passed_blocks_return(self):
+    # PASS guard: even with the wait met and the right lane clear, the return
+    # stays in the left lane until ego has pulled ahead of the overtaken car
+    # by the entry gap + margin (the car this fork runs on reports no rear
+    # BSM and no radar side leads, so this is the only beside-car protection).
+    self.arm_return()
+    self.helper._return_left_lane_timer = OVERTAKE_RETURN_WAIT_S
+    self.helper._overtake_pass_gap0 = 50.0
+    self.helper._overtake_rel_adv = 10.0  # only 10 m ahead: not yet past a 50 m entry gap
+    car = make_car_state(v_ego_kph=100.0, v_cruise_kph=100.0)
+    model = make_model_data()
+    radar_clear = make_radar_state(lead_speed_kph=None)
+    self.helper._update_overtake_return(car, model, radar_clear, True, self.carrot_man)
+    assert self.helper._return_state == "overtaking"
+    assert self.helper.carrot_blinker_state != 2  # no right blinker yet
 
   def test_full_return_flow(self):
     car, radar, model = self.drive_to_announcing_right()

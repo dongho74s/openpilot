@@ -125,6 +125,13 @@ OVERTAKE_RETURN_BOX_M = 15.0
 OVERTAKE_RETURN_BOX_MIN_PROB = 0.5
 OVERTAKE_RETURN_AHEAD_SLOW_MAX_M = 50.0
 OVERTAKE_RETURN_AHEAD_SLOW_MARGIN_MS = 1.0
+# DRAFT (for review): extra geometric 'fully passed' guard for the return.
+# This car gives no stock rear BSM and no radar side leads, so the camera
+# model is the only sensor and it misses a car right beside you -> the return
+# could start before the overtaken car was fully passed. Independently of any
+# sensor, require that ego has pulled ahead by the entry gap plus two car
+# lengths + buffer before confirming the return.
+OVERTAKE_PASS_MARGIN_M = 15.0
 
 
 def preparation_blinker_hold(lane_change_state, lane_change_direction, overtake_state, return_state):
@@ -263,6 +270,9 @@ class DesireHelper:
     self._return_change_started = False
     self._return_left_lane_timer = 0.0
     self._return_cooldown_timer = 0.0
+    self._overtake_pass_gap0 = 0.0   # entry gap (m) to the overtaken lead, latched at trigger
+    self._overtake_lead_v = 0.0      # overtaken lead speed (m/s) latched at trigger
+    self._overtake_rel_adv = 0.0     # relative distance (m) ego has pulled ahead since entering the left lane
 
 
     # turn-signal lever presses (carState.*BlinkerStalkCount): an explicit request for the next lane change
@@ -908,6 +918,9 @@ class DesireHelper:
       if trigger and self._return_state == "off" and self._return_cooldown_timer <= 0.0:
         self._overtake_state = "announcing"
         self._overtake_timer = 0.0
+        # Latch the overtaken car's gap and speed for the return's pass guard.
+        self._overtake_pass_gap0 = lead_dist
+        self._overtake_lead_v = lead_kph * CV.KPH_TO_MS
         # Announce with the existing lane-change notification: left blinker.
         # Refresh the count every frame while announcing so it stays on.
         self.carrot_blinker_state = BLINKER_LEFT
@@ -1135,7 +1148,11 @@ class DesireHelper:
     box_ok = (not self._adjacent_box_occupied(modeldata, left=False, box_m=OVERTAKE_RETURN_BOX_M)
               and self._return_right_rear_clear(carstate))
     ahead_ok = not self._return_right_ahead_slow(modeldata, carstate)
-    return wait_ok and box_ok and ahead_ok
+    # PASS (draft): ego must have pulled ahead of the overtaken car by the
+    # entry gap + two car lengths + buffer, so the return never starts while
+    # still alongside a car the model/radar did not report.
+    pass_ok = self._overtake_rel_adv >= self._overtake_pass_gap0 + OVERTAKE_PASS_MARGIN_M
+    return wait_ok and box_ok and ahead_ok and pass_ok
 
   def _update_overtake_return(self, carstate, modeldata, radarState, lateral_active, carrotMan):
     """Return to the original (right) lane after an automatic overtake.
@@ -1166,6 +1183,9 @@ class DesireHelper:
     # Left-lane time (WAIT).
     if self._return_state in ("overtaking", "announcing_right", "armed_right"):
       self._return_left_lane_timer += DT_MDL
+      # Sensor-independent 'fully passed' accumulator: integrate how far ego
+      # has pulled ahead of the (assumed steady) overtaken car.
+      self._overtake_rel_adv += max(0.0, float(carstate.vEgo) - self._overtake_lead_v) * DT_MDL
 
     if self._return_state == "off":
       if self._return_pending:
@@ -1182,6 +1202,7 @@ class DesireHelper:
           self._return_state = "overtaking"
           self._return_timer = 0.0
           self._return_left_lane_timer = 0.0
+          self._overtake_rel_adv = 0.0
           self._desire_log_event("OVERTAKE_RETURN:overtaking")
       return
 
