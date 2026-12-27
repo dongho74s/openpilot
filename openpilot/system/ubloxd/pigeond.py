@@ -25,6 +25,44 @@ UBLOX_SOS_NACK = b"\xb5\x62\x09\x14\x08\x00\x02\x00\x00\x00\x00\x00\x00\x00"
 UBLOX_BACKUP_RESTORE_MSG = b"\xb5\x62\x09\x14\x08\x00\x03"
 UBLOX_ASSIST_ACK = b"\xb5\x62\x13\x60\x08\x00"
 
+NAV_SAT = b"\xb5\x62\x01\x35"
+BLIND_DRIVE_S = 5 * 60.   # driven for so long without one satellite: no tunnel, no garage
+
+
+class BlindReceiver:
+  """The almanac kept in the receiver's flash is given back to it at every start. When that is bad it sees no satellite at
+  all, and a restart does not help. Once per start, after minutes of driving without one, it is time to clear it."""
+  def __init__(self):
+    self.tail = b''
+    self.done = False
+    self.driven = 0.
+    self.last = None
+
+  def saw_satellite(self, dat: bytes) -> bool:
+    """Any in the NAV-SAT reports: header, class, id, length (2), iTOW (4), version, number of satellites."""
+    dat = self.tail + dat
+    self.tail = dat[-11:]
+    at = dat.find(NAV_SAT)
+    while at >= 0:
+      if len(dat) > at + 11 and dat[at + 10] == 1 and dat[at + 11] > 0:
+        return True
+      at = dat.find(NAV_SAT, at + 1)
+    return False
+
+  def update(self, dat: bytes, moving: bool, now: float) -> bool:
+    """True once: clear the receiver."""
+    if self.done:
+      return False
+    if self.saw_satellite(dat):
+      self.done = True
+      return False
+    if moving and self.last is not None:
+      self.driven += min(1., max(0., now - self.last))
+    self.last = now
+    self.done = self.driven >= BLIND_DRIVE_S
+    return self.done
+
+
 def set_power(enabled: bool) -> None:
   gpio_init(GPIO.UBLOX_SAFEBOOT_N, True)
   gpio_init(GPIO.GNSS_PWR_EN, True)
@@ -276,6 +314,7 @@ def run_receiving(duration: int = 0):
 
   pigeon = TTYPigeon()
   init(pigeon)
+  blind, sm = BlindReceiver(), messaging.SubMaster(['carState'])
 
   start_time = time.monotonic()
   last_almanac_save = time.monotonic()
@@ -286,6 +325,19 @@ def run_receiving(duration: int = 0):
         cloudlog.warning("received invalid data from ublox, re-initing!")
         init(pigeon)
         continue
+
+      if not blind.done:
+        sm.update(0)
+        moving = sm.alive['carState'] and sm.valid['carState'] and sm['carState'].vEgo > 5.
+        if blind.update(dat, moving, time.monotonic()):
+          cloudlog.error("ublox sees no satellite at all, clearing its almanac")
+          try:
+            cloudlog.warning(f"ublox cleared: {pigeon.reset_device()}")
+          except TimeoutError:
+            cloudlog.exception("clearing ublox failed")
+          init(pigeon)
+          last_almanac_save = time.monotonic()
+          continue
 
       # send out to socket
       msg = messaging.new_message('ubloxRaw', len(dat), valid=True)
