@@ -173,7 +173,8 @@ class Finder:
       m = sm['modelV2']
       lines = [*m.laneLines, *m.roadEdges]
       whole = len(m.laneLines) == 4 and len(m.roadEdges) == 2 and {len(line.y) for line in lines} == {len(m.laneLines[0].x)} != {0}
-      if whole and m.timestampEof * 1e-9 != self.modelled:       # the same picture told again is no other look
+      late = 1. if self.modelled is None else self.modelled - m.timestampEof * 1e-9
+      if whole and not 0 <= late < 1:             # a picture told again is no other look; when 1, the clock was set back
         def left(lines):
           return -np.array([line.y for line in lines], np.float32)
         model = [np.array(m.laneLines[0].x, np.float32), left(m.laneLines), np.array(m.laneLineProbs, np.float32),

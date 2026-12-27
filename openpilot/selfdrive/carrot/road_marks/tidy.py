@@ -55,7 +55,7 @@ class Row:
   def __init__(self, name, p, **what):
     self.name, self.p, self.alpha, self.lost, self.moved = name, p, 0., False, 0
     self.first = 0                                # the line its bars are counted from: that remains the same one
-    self.seen = p                                 # where it was found, whichever lane it is counted from
+    self.seen = np.array([p, p])                  # the nearest and the farthest of what was found, whichever lane it is counted from
     self.__dict__.update(what)
 
 
@@ -294,7 +294,8 @@ class Tidy:
     found = []
     for w in walks:
       p = np.array([b[1] for b in w['bars']])
-      q = self.of(marks.ahead(p))
+      far = marks.ahead(p)
+      q = self.of(far)
       m = float(np.interp(np.median(q[:, 0]), ALONG, np.gradient(self.middle, ALONG)))
       turn = (w['head'] - marks.pose[2] - math.atan(m) + math.pi / 2) % math.pi - math.pi / 2
       if abs(turn) > .6:                          # that of another road
@@ -305,11 +306,12 @@ class Tidy:
       a, b = (q[:, 1].max(), q[:, 1].min())
       if not marks.road.count:
         left, right = min(left, round(.5 - a / self.width)), max(right, round(.5 - b / self.width))
-      found.append(['crosswalk', at, dict(bars=len(p), length=4., skew=skew, color=w['bars'][0][4], left=left, right=right, seen=p.mean(0))])
+      found.append(['crosswalk', at, dict(bars=len(p), length=4., skew=skew, color=w['bars'][0][4], left=left, right=right,
+                                                 seen=p[[far[:, 0].argmin(), far[:, 0].argmax()]])])
     for _, p, heading, _, _, color in marks.stops():
       at = float(self.of(marks.ahead(p))[0, 0])
       if not any(k == 'crosswalk' and abs(at - a) < w['length'] / 2 + .6 for k, a, w in found):
-        found.append(['stopLine', at, dict(length=.45, skew=0., color=color, left=self.first, right=self.last, seen=p)])
+        found.append(['stopLine', at, dict(length=.45, skew=0., color=color, left=self.first, right=self.last, seen=np.array([p, p]))])
     for n, (kind, at, what) in enumerate(found):  # one crosswalk seen in two pieces
       for other in found[n + 1:]:
         if kind == other[0] == 'crosswalk' and abs(at - other[1]) < APART:
@@ -359,7 +361,7 @@ class Tidy:
     for n, r in enumerate(walks):                 # the same one again
       r.lost = r.lost or any(not v.lost and np.hypot(*(v.p - r.p)) < APART for v in walks[:n])
     for n, r in enumerate(self.rows):
-      if n not in met and 10 < marks.ahead(r.seen)[0] < 26:
+      if n not in met and 10 < marks.ahead(r.seen)[0, 0] and marks.ahead(r.seen)[1, 0] < 26:
         r.bad += 1
         r.lost = r.lost or r.bad > 4
 

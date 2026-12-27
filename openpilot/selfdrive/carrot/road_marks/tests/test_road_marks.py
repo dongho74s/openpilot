@@ -392,7 +392,13 @@ def test_a_picture_told_again_by_the_model_is_the_same_look(core):
   finder.car(car)
   assert finder.model is once
   finder.car(Car(100.1))
-  assert finder.model is not once
+  newer = finder.model
+  assert newer is not once
+  car['modelV2'].timestampEof -= 50_000_000       # and one from before it, out of turn
+  finder.car(car)
+  assert finder.model is newer
+  finder.car(Car(50.))                            # the clock was set back
+  assert finder.model is not newer
 
 
 @pytest.mark.parametrize('broken', ['valid', 'nan', 'rare'])
@@ -567,20 +573,21 @@ def test_a_crosswalk_is_never_shown_twice(core):
   assert shown([walk(8.5), walk(8.5 + 14)])[0] == [8] and [shown([walk(8.5), walk(8.5 + 14)])[0] for _ in range(5)][-1] == [8, 22]     # two of them
 
 
-def test_a_slanted_crosswalk_that_is_not_seen_while_the_car_stands_stays(core):
-  """It is counted from another lane, seen once more, and then no more: it lies nearer than where one must be seen."""
+@pytest.mark.parametrize('bars, shift', [(6, 1), (8, 0)])
+def test_a_slanted_crosswalk_that_is_not_seen_while_the_car_stands_stays(core, bars, shift):
+  """It is seen up to the other side, or counted from another lane, and then no more: some of it lies nearer than where one must be seen."""
   road = Straight()
   road.world, road.stops = lambda x, y: np.array([x, y]) + road.pose[:2], list
   road.go(2., [.9] * 4, LOOKS)
-  walks = [dict(head=0., length=4., sure=True, bars=[(n, np.array([9 + .6 * (2.2 - .9 * n), 2.2 - .9 * n]), 4., .45, 'white') for n in range(6)])]
+  walks = [dict(head=0., length=4., sure=True, bars=[(n, np.array([9 + .6 * (.9 * n - 1.35), .9 * n - 1.35]), 4., .45, 'white') for n in range(bars)])]
   for _ in range(4):
     road.tidy.across(road, walks)
   row, = road.tidy.rows
   assert row.tilted
-  road.tidy.middle = road.tidy.middle + road.tidy.width
-  road.tidy.recount(road, 1)
-  road.tidy.across(road, walks)
-  assert road.ahead(row.p)[0] > 10.5
+  if shift:
+    road.tidy.middle = road.tidy.middle + road.tidy.width
+    road.tidy.recount(road, 1)
+    road.tidy.across(road, walks)
   for _ in range(9):
     road.tidy.across(road, [])
   assert road.tidy.rows == [row] and not row.lost
