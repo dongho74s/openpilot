@@ -20,6 +20,7 @@ from jetlink.registry.lfs import LFS_ENDPOINTS, Pointer, lfs_resolve
 CACHE = Path('/data/media/0/models/hl-jetlink-v3')
 MIRROR_PEER = Path('/data/hl-jetson/v3/mirror-peer.json')
 EXPORTS = 'https://huggingface.co/commaai/openpilot_driving_models/resolve/'
+RELEASE = 'https://github.com/leehyuk1108/carrotpilot/releases/download/extra-files-1/'  # <sha256>.onnx
 CHUNK = 1 << 20
 BEHAVIOR = '8850f52401a6a70d0e4666dc0f2040d25fb1c331c87971bd7d659569406b9061'
 BEHAVIOR_SOURCE = 'ef60867c007aae2da342f84fb5689e2801a1ff9affacecb32acd9f0a89614332'
@@ -48,7 +49,7 @@ def _open(url, timeout=12, check=lambda: None):
 
 
 def sources(row, check):
-  """comma's own published files. A model that comma does not publish comes only from the private mirror."""
+  """comma's own published files, then ours. A model that neither of us publishes comes only from the private mirror."""
   # Keep upstream download links out of the UI, persisted state and logs.
   check()
   if export := row.get('export'):
@@ -56,6 +57,8 @@ def sources(row, check):
     if not re.fullmatch(r'(main|[0-9a-f]{40})/[a-f0-9-]{36}/[0-9]+', export):
       raise ValueError('Unexpected export path')
     yield f'{EXPORTS}{export}/big_driving_supercombo.onnx'
+  if row.get('release'):
+    yield f"{RELEASE}{row['sha']}.onnx"
   if row.get('server') or row.get('unavailable'):
     return
   oid = BEHAVIOR_SOURCE if row['sha'] == BEHAVIOR else row['sha']
