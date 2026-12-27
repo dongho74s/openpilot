@@ -18,13 +18,13 @@ try:
   import cluster_roadmarks as M
   from cluster_ffsd_camera import Spring
   from cluster_ffsd_world import AHEAD_S, KEEP_S, ModelTold, Motion, settle
-  from cluster_road import clip
+  from cluster_road import clip, steady
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
   from openpilot.selfdrive.carrot.cluster import cluster_roadmarks as M
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_camera import Spring
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_world import AHEAD_S, KEEP_S, ModelTold, Motion, settle
-  from openpilot.selfdrive.carrot.cluster.cluster_road import clip
+  from openpilot.selfdrive.carrot.cluster.cluster_road import clip, steady
 
 STEP_M, BACK_M, AHEAD_M = 2.5, 25.0, 130.0
 COUNT = int((BACK_M + AHEAD_M) / STEP_M) + 1
@@ -356,10 +356,12 @@ class Route:
 
   def tell(self, t: float, path: np.ndarray, motion: Motion, ahead: float) -> None:
     """ahead: which way (to the right) the road runs there, for a car that stands and says nothing of where it will go."""
+    path = steady(path)
     p = path[np.concatenate([[True], np.diff(np.maximum.accumulate(path[:, 0])) > 0.02])] if len(path) > 1 else path
     step = np.hypot(*np.diff(p, axis=0).T) if len(p) > 1 else np.zeros(0)
     length = float(step.sum())
-    back = p[max(0, len(p) - 1 - max(1, len(p) // 4))]
+    # its last quarter, and not less than 5 m of it: where it means to stop, that quarter is one of centimetres
+    back = p[max(0, min(len(p) - 1 - max(1, len(p) // 4), int(np.count_nonzero(np.cumsum(step[::-1])[::-1] > 5.0)) - 1))] if len(p) else np.zeros(2)
     way = p[-1] - back
     turn = math.atan2(way[1], way[0]) if length > 1.0 else 0.0
     k = min(1.0, max(0.0, (length - 3.0) / 9.0))

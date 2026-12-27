@@ -575,6 +575,20 @@ def test_a_way_that_comes_back_a_little_is_a_way():
 
 
 # --- our way ---------------------------------------------------------------------------------------------------------
+def test_our_way_stops_where_the_models_jumps_aside_at_the_end_of_a_stop():
+  """And keeps every turn that a car can make (the web's test of steadyPath in traverse_pretty.test.mjs)."""
+  stop = np.array([[0, 0], [1.2, 0], [4.6, 0.01], [9.8, 0.01], [15.9, 0.02], [21.9, 0.02], [26.2, -0.03], [27.1, 0.1], [27.6, 0.5], [28, 1.29], [28.5, 5.21]])
+  assert len(R.steady(stop)) == 8
+  a = np.pi / 2 * (np.arange(33) / 32) ** 2
+  turn = np.stack([6 * np.sin(a), 6 - 6 * np.cos(a)], axis=1)
+  assert len(R.steady(turn)) == 33 and len(R.steady(np.array([[0, 0], [0.1, 0], [0.1, 0.3]]))) in (2, 3) and len(R.steady(np.zeros((0, 2)))) == 0
+  way = NS(x=stop[:, 0], y=stop[:, 1])
+  drive = Drive(speed=8.0)
+  drive.run(1.5, modelV2=lambda t: model(position=way))
+  route = drive.scene.ground.route
+  assert abs(route.at(np.linspace(0.0, 60.0, 30))[:, 1]).max() < 1.0 and route.length < 28.0
+
+
 def way_seen(scene, ahead):
   """How much of our way is seen so far ahead of the camera, 0..1."""
   points, colors, _first = SC.route(scene, EYE, 1.0)

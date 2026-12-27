@@ -306,6 +306,27 @@ class Sight(Eye):
     return (*px, *py, *deep, *z)
 
 
+def steady(path: np.ndarray) -> np.ndarray:
+  """The model's path up to where no car could follow it: when it means to stop, its last points jump metres to the side within one.
+  (Our tightest turn, 6 m, is 0.17 rad a metre.) As steadyPath in the web's pretty_model.js."""
+  heading, last = 0.0, 0
+  for i in range(1, len(path)):
+    dx, dy = path[i] - path[last]
+    far = math.hypot(dx, dy)
+    if far < 0.5:
+      continue
+    now = math.atan2(dy, dx)
+    if abs(now - heading) > 0.1 + 0.2 * far:
+      return path[:last + 1] if last else path[:2]
+    heading, last = now, i
+  return path
+
+
+def steady_way(points) -> Way:
+  """The same of the model's points, as a line."""
+  return Way(steady(np.array([(p.forward_m, p.lateral_m) for p in points], float)))
+
+
 class Way:
   """A line along the road: its lateral at any distance, straight on after its end."""
   __slots__ = ("slope", "x", "y")

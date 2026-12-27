@@ -227,9 +227,9 @@ class RoadDrawMixin:
     if middle is not None:
       self._road_told_lines(canvas, eye, middle, marks, solid, dashed, told)
       self._road_lines(canvas, eye, unseen_lines(view.lanes, middle, marks), solid, dashed, told)
-    way = R.Way(view.path) if view.path_opacity > 0.0 and len(view.path) > 1 else None
+    way = R.steady_way(view.path) if view.path_opacity > 0.0 and len(view.path) > 1 else None
     under = self._road_shapes(canvas, eye, marks, marks.paint, way) if painted else None
-    self._road_path(canvas, eye, view, dt, state, marks.end_now() if painted else None)
+    self._road_path(canvas, eye, view, way, dt, state, marks.end_now() if painted else None)
     if under is not None:
       canvas.add(under)
     self._road_things(canvas, eye, state, view, light, marks if painted else None)
@@ -452,18 +452,18 @@ class RoadDrawMixin:
     index = index[np.concatenate([near, near[:shapes.edge]])[index].any(axis=1)].reshape(-1)
     return points[index], paint[index] * (1.0, 1.0, 1.0, R.MARK_UNDER)
 
-  def _road_path(self, canvas, eye, view, dt: float, state, stop) -> None:
-    if view.path_opacity <= 0.0 or len(view.path) < 2:
+  def _road_path(self, canvas, eye, view, way: R.Way | None, dt: float, state, stop) -> None:
+    if way is None:
       self.__dict__.pop("_road_path_end", None)
       return
-    way = state.model_path
-    wanted = min(R.PATH_MAX_M, max(R.PATH_MIN_M, way[-1].forward_m)) if way else R.PATH_MIN_M
+    told = state.model_path
+    wanted = min(R.PATH_MAX_M, max(R.PATH_MIN_M, float(R.steady_way(told).x[-1]))) if told else R.PATH_MIN_M
     lead = view.lead
     if lead is not None and abs(lead.lateral_m) < 1.8:
       wanted = min(wanted, max(R.PATH_MIN_M, lead.forward_m + R.FRONT_M + 1.0))    # it ends under the car we follow
     end = self.__dict__.get("_road_path_end")
     end = self.__dict__["_road_path_end"] = wanted if end is None else end + (wanted - end) * L2.ease(dt, 0.35)
-    canvas.grid(*R.path_strip(eye, R.Way(view.path), end, view.path_opacity, stop))
+    canvas.grid(*R.path_strip(eye, way, end, view.path_opacity, stop))
 
   # --- what stands on the road -------------------------------------------------------------------------------------
   def _road_things(self, canvas, eye, state, view, light: SignalView | None, marks) -> None:
