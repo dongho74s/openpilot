@@ -121,7 +121,7 @@ class Finder:
     self.marks = RoadMarks(lib)
     self.way = deque(maxlen=40)  # s, m/s, rad/s (left positive), not used yet
     self.model = self.angles = self.view = None
-    self.others, self.standing, self.height = [], False, HEIGHT
+    self.others, self.standing, self.height, self.signal = [], False, HEIGHT, 0
     self.heard = self.modelled = None  # s, the newest of either
     self.pace, self.wheels = Pace(), deque(maxlen=20)  # s, m/s
     self.stood = self.tracked = self.read = -1e9  # s, when the last word of the car, the radar and the map came
@@ -140,14 +140,15 @@ class Finder:
       self.wheels.clear()
     elif sm.updated['carState'] and sm.alive['carState']:
       c = sm['carState']
-      self.standing, self.stood = bool(c.standstill), now
+      self.standing, self.stood, self.signal = bool(c.standstill), now, int(c.leftBlinker) - int(c.rightBlinker)
       at, speed = sm.generations['carState'] * 1e-9, float(c.vEgo)      # not every car tells that it goes back
       speed = -abs(speed) if str(c.gearShifter) == 'reverse' else speed
       if self.wheels and at < self.wheels[-1][0] or not abs(speed) < 100:
         self.wheels.clear()
       if abs(speed) < 100:                        # it is no NaN
         self.wheels.append((at, speed))
-    self.standing = self.standing and now - self.stood < FRESH
+    if now - self.stood >= FRESH:
+      self.standing, self.signal = False, 0
     if self.standing:
       self.pace.stand()
     if now - self.tracked > FRESH:
@@ -184,7 +185,9 @@ class Finder:
             (np.abs(model[1][:, 0]) < BESIDE).all() and
             (np.diff(model[0]) > 0).all() and (np.diff(model[0]) < 15).all()):  # some of a cut off one would do for the whole way
           leads = [(lead.x[0], -lead.y[0]) for lead in m.leadsV3 if lead.prob > .5 and len(lead.x) and len(lead.y)]
-          self.model = *model, [lead for lead in leads if abs(lead[0]) < FAR and abs(lead[1]) < FAR]
+          way = np.array([m.position.x, m.position.y], float) * ((1.,), (-1.,)) if len(m.position.x) == len(m.position.y) > 9 else None
+          way = way if way is not None and (np.abs(way) < 1e3).all() else None      # none is NaN
+          self.model = *model, way, [lead for lead in leads if abs(lead[0]) < FAR and abs(lead[1]) < FAR]
           self.modelled = m.timestampEof * 1e-9
 
   def speed(self, seen):
@@ -275,8 +278,8 @@ class Finder:
     raw[:stride * height] = picture.planes[0][:stride * height]
     raw[stride * height::2], raw[stride * height + 1::2] = (plane[:half * (height // 2)] for plane in picture.planes[1:])
     self.marks.place(self.view[1], np.array([[focal, 0., width / 2], [0., focal, height / 2], [0., 0., 1.]]), width, height, stride, 2 * half)
-    x, lines, probs, edges, stds, leads = self.model
-    self.marks.see(raw, stride * height, x, lines, probs, edges, stds, leads + self.others)
+    x, lines, probs, edges, stds, way, leads = self.model
+    self.marks.see(raw, stride * height, x, lines, probs, edges, stds, leads + self.others, way, self.signal)
 
 
 def serve(run):

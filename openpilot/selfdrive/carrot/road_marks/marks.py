@@ -85,6 +85,7 @@ class RoadMarks:
     self.rows, self.cols = round((X1 - X0) / CELL), round(2 * SIDE / CELL)
     self.pose = np.zeros(3)
     self.time, self.speed, self.turn = None, 0., 0.
+    self.plan, self.signal = None, 0             # the way the model is going to take, in the world, and since when; where the driver signals to
     self.scale, self.way, self.looked = .95, 0., 0.
     self.gray = [np.array([-.03, -.015])] * 12      # what color the road had lately
     self.things, self.lines, self.names = [], [], 0
@@ -104,7 +105,7 @@ class RoadMarks:
     self.posts.posts = []
     self.road.reset()
     self.tidy.reset()
-    self.tidy.crossroads.all = []                 # their places were in the world of before
+    self.tidy.crossroads.all, self.plan = [], None      # their places were in the world of before
     self.calm.reset()
 
   # ---- where the camera sees what ----
@@ -156,9 +157,11 @@ class RoadMarks:
     return np.stack([c * d[..., 0] + s * d[..., 1], c * d[..., 1] - s * d[..., 0]], -1)
 
   # ---- one picture ----
-  def see(self, picture, uv_offset, x, lines, probs, edges, stds, cars):
+  def see(self, picture, uv_offset, x, lines, probs, edges, stds, cars, way=None, signal=0):
     """picture: its bytes (NV12), the color plane from uv_offset on. x: places of the model's points; lines, edges: their y (left
-    positive); cars: x, y (left positive) of the others"""
+    positive); cars: x, y (left positive) of the others. way: x, y (left positive) of the model's own; signal: 1 left, -1 right"""
+    self.plan = (self.time or 0., self.world(*way)) if way is not None else None
+    self.signal = signal
     if self.core is None or self.placed is None:
       return False
     grid = X0 + (np.arange(self.rows) + .5) * CELL

@@ -17,7 +17,8 @@ class Drive:
   def __init__(self, kerb=lambda x: np.full(len(x), 6.)):
     self.kerb, self.tidy, self.time, self.pose = kerb, Tidy(), 0., np.zeros(3)
     self.road, self.light, self.things, self.lines = SimpleNamespace(count=2, index=1), 100., [], []
-    self.posts, self.speed, self.turn = SimpleNamespace(posts=[]), 0., 0.
+    self.posts, self.speed, self.turn, self.plan, self.signal = SimpleNamespace(posts=[]), 0., 0., None, 0
+    self.way = None                               # what the model means to do, in the world
 
   world, ahead = RoadMarks.world, RoadMarks.ahead
 
@@ -32,6 +33,7 @@ class Drive:
         self.tidy.middle = np.zeros(len(ALONG))
       self.tidy.pose, self.tidy.want = self.pose.copy(), {0, 1}
       at = self.pose[0]
+      self.plan = None if self.way is None else (self.time, self.way[np.argmin(np.hypot(*(self.way - self.pose[:2]).T)):])
       for edge in self.tidy.edges:
         edge.see(X, self.kerb(X + at), .3, 1.7, False)
       if told is not None:
@@ -172,6 +174,90 @@ def test_a_junction_comes_to_where_the_car_turns_off(turn, begins, off):
   assert said['sides'] and most < .8
   middle = (near[-1, 0] + far[-1, 0]) / 2
   assert (drive.pose[0] - middle) * sign > (1 if off * sign <= 0 else -.5) and abs(c.p[1]) < .1      # it is still in the corner there
+
+
+def turns_off(at, side, radius=9., on=25., lane=0.):
+  """a way that turns off by 90 degrees, onto a line at x = at, as the model gives it; side: 1 left"""
+  a = np.linspace(0, math.pi / 2, 20)
+  arc = np.stack([at - radius + radius * np.sin(a), side * radius * (1 - np.cos(a))], 1)
+  return np.vstack([np.stack([np.arange(0, at - radius, .5), np.zeros(len(np.arange(0, at - radius, .5)))], 1), arc,
+                    arc[-1] + np.stack([np.zeros(50), side * np.linspace(.5, on, 50)], 1)]) + (0, lane)
+
+
+def crosses(said, drive, side):
+  """whether the car's way, 1 m to either side of it, is over the kerb of the side road it turns into, or over ours beside that"""
+  way = drive.ahead(drive.plan[1]) * (1, -1)
+  one = next(s for s in said['sides'] if np.sign(s['near'][1]) == -side)
+  near, far = points(one['near']), points(one['far'])
+  gap = points(said['leftOpen' if side > 0 else 'rightOpen'])
+  for m in (-1, 1):
+    h = np.arctan2(*np.gradient(way, axis=0).T[::-1])
+    p = way + m * np.stack([-np.sin(h), np.cos(h)], 1)
+    y = p[:, 1] * -side
+    over = np.interp(p[(y > near[0, 1] * -side + .1), 1] * -side, near[:, 1] * -side, near[:, 0]) - p[y > near[0, 1] * -side + .1, 0]
+    beyond = p[y > far[0, 1] * -side + .1, 0] - np.interp(p[y > far[0, 1] * -side + .1, 1] * -side, far[:, 1] * -side, far[:, 0])
+    kerb = p[np.argmax(y > near[0, 1] * -side), 0]
+    if max(over.max(), beyond.max()) > 0 or not (gap[:, 0] - .1 < kerb).any() or not (gap[:, 1] > kerb).any():
+      return True
+  return False
+
+
+@pytest.mark.parametrize('off', [-9., 0., 9., 14.])
+@pytest.mark.parametrize(('side', 'arms', 'on'), [(-1, CROSS, 0.), (1, CROSS, 0.), (-1, CROSS, None), (-1, [(-1.57, 5., 0)], 0.)])
+def test_the_corner_is_where_the_car_means_to_turn_off(side, arms, on, off):
+  """Long before it turns; off: how much farther the map has it. The way is not over the kerb, which goes there without a jump."""
+  drive, told = Drive(), [(75. + off, arms, on)]
+  drive.way, drive.signal = turns_off(75 + (3.5 if side > 0 and len(arms) > 1 else -3.5 if len(arms) > 1 else 0.), side), side
+  drive.go(2.5, speed=8., told=told)
+  last, most, over = None, 0., 0
+  for _ in range(40):
+    said = drive.go(.1, speed=8., told=told)
+    one = next(s for s in said['sides'] if np.sign(s['near'][1]) == -side)
+    p = drive.world(*(points(one['near']) * (1, -1)).T)
+    most, last = max(most, np.hypot(*(p - last).T).max() if last is not None else 0.), p
+    over += crosses(said, drive, side)
+  assert over == 0 and most < 1.2
+
+
+def test_a_small_road_is_drawn_for_the_car_that_turns_into_it():
+  small = [(60., [(-1.57, 5., 0)], 0.)]
+  plain, signals, only = (Drive() for _ in range(3))
+  assert plain.go(3., told=small)['sides'] == []
+  signals.signal = -1
+  assert signals.go(3., told=small)['sides'] == []            # to change lanes, or for one farther on
+  only.way, only.signal = turns_off(60., -1), -1
+  said = only.go(3., told=small)
+  assert len(said['sides']) == 1 and said['sides'][0]['alpha'] == 1. and said['rightOpen']
+
+
+@pytest.mark.parametrize('signal', [-1, 0, 1])
+def test_where_the_map_has_none_the_driver_must_say_so_too(signal):
+  drive = Drive()
+  drive.way, drive.signal = turns_off(50., -1), signal
+  said = drive.go(3., told=[])
+  assert bool(said['sides']) == (signal == -1) == bool(said['rightOpen'])
+  if signal == -1:
+    assert not crosses(said, drive, -1)
+    drive.way, drive.signal = None, 0                         # it goes straight on after all
+    assert drive.go(2.5, speed=2., told=[])['sides'] == []
+
+
+def test_a_way_no_car_can_take_is_where_the_model_means_to_stop():
+  """There it often ends in a hook."""
+  drive, same = Drive(), Drive()
+  drive.way, drive.signal = turns_off(45., -1, radius=2., on=4.), -1
+  said, plain = (d.go(3., told=[(80., CROSS, 0.)]) for d in (drive, same))
+  assert len(said['sides']) == 2 and said['sides'] == plain['sides']
+
+
+def test_the_road_stays_until_the_car_has_turned_off():
+  """In a turn no line is seen any more."""
+  for signal in (0, -1):
+    drive = Drive()
+    drive.way, drive.signal = turns_off(60., -1) if signal else None, signal
+    drive.go(2.5, told=[(60., CROSS, 0.)])
+    drive.tidy.blind = 35.
+    assert bool(drive.tidy.lost) != bool(signal)
 
 
 def test_a_car_that_goes_straight_on_moves_no_junction():

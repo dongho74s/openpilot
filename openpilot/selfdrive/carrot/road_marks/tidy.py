@@ -196,7 +196,7 @@ class Tidy:
   @property
   def lost(self):
     """The way is not known any more. Before a crosswalk the lines end, but it does not."""
-    return self.blind > (30 if self.before else 14)
+    return self.blind > (45 if self.crossroads.near else 30 if self.before else 14)
 
   def lanes(self, at):
     """left and right side of the lanes around, at places ahead"""

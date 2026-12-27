@@ -100,11 +100,13 @@ class Car(dict):
     def lines(places):
       return [SimpleNamespace(x=x, y=np.full(33, -y)) for y in places]
     super().__init__(
-      carState=SimpleNamespace(standstill=speed == 0, vEgo=abs(speed), gearShifter='reverse' if speed < 0 else 'drive'),
+      carState=SimpleNamespace(standstill=speed == 0, vEgo=abs(speed), gearShifter='reverse' if speed < 0 else 'drive',
+                               leftBlinker=False, rightBlinker=False),
       liveCalibration=SimpleNamespace(rpyCalib=ANGLES, height=[HEIGHT]),
       cameraOdometry=SimpleNamespace(trans=[speed, 0., 0.], rot=[0., 0., 0.], timestampEof=round(t * 1e9)), liveTracks=SimpleNamespace(points=[]),
       modelV2=SimpleNamespace(laneLines=lines((1.5 * LANE, LANE / 2, -LANE / 2, -1.5 * LANE)), roadEdges=lines((edge, -1.5 * LANE - .5)),
-                              laneLineProbs=[.3, .95, .95, .9], roadEdgeStds=[.3, .3], leadsV3=[], timestampEof=round(t * 1e9)))
+                              laneLineProbs=[.3, .95, .95, .9], roadEdgeStds=[.3, .3], leadsV3=[], timestampEof=round(t * 1e9),
+                              position=SimpleNamespace(x=x, y=np.zeros(33))))
     self.updated, self.valid, self.alive = (dict.fromkeys(self, True) for _ in range(3))
     self.generations = dict.fromkeys(self, round(t * 1e9))
 
@@ -218,7 +220,8 @@ def test_a_line_stays_for_a_moment_without_a_sign_of_it(moved):
   tidy, x = Tidy(), np.linspace(0, 100, 33)
   lines = [np.full(33, v) for v in (5.1, 1.7, -1.7, -5.1)]
   road = SimpleNamespace(shown={}, count=0, index=0)
-  this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=road, time=0., ahead=lambda p: np.asarray(p, float),
+  this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=road, time=0., plan=None, signal=0,
+                         ahead=lambda p: np.asarray(p, float),
                          posts=SimpleNamespace(posts=[]))
   shown = []
   for n in range(400):
@@ -258,6 +261,26 @@ def test_what_is_no_number_goes_no_further(core):
   before = finder.model
   finder.car(car)
   assert finder.model is before
+
+
+def test_the_way_of_the_model_and_the_blinker_go_along(core):
+  """y to the left; what is no way does not keep the lines from being used, and an old word of the car tells of no blinker"""
+  finder, seen = hud_marks.Finder(core), []
+  road, x = Road(min(FOCAL)), np.linspace(0., 40., 33)
+  for n, y in enumerate((x / 10, x * math.nan, x[:20], x / 10)):
+    car = Car(100 + n * .1)
+    car['modelV2'].position, car['carState'].rightBlinker = SimpleNamespace(x=x, y=y), True
+    if n == 3:
+      finder.stood -= 9.
+      car.updated['carState'] = False
+    finder.car(car)
+    assert math.isclose(finder.modelled, 100 + n * .1)
+    seen.append((finder.model[-2], finder.signal))
+    if n == 0:
+      finder.picture(road.picture(0, 100., 0.))
+      assert finder.marks.signal == -1 and np.allclose(finder.marks.ahead(finder.marks.plan[1])[-1], (40., -4.))
+  assert [signal for _, signal in seen] == [-1, -1, -1, 0]
+  assert [way is None for way, _ in seen] == [False, True, True, False]
 
 
 def test_a_model_cut_off_or_out_of_this_world_is_not_used(core):
@@ -500,7 +523,7 @@ class Straight:
   def __init__(self):
     from openpilot.selfdrive.carrot.road_marks.tidy import Tidy
     self.tidy, self.x, self.time, self.pose, self.light, self.things = Tidy(), np.linspace(0, 100, 33), 0., np.zeros(3), 100., []
-    self.road, self.posts = SimpleNamespace(shown={}, count=0, index=0), SimpleNamespace(posts=[])
+    self.road, self.posts, self.plan, self.signal = SimpleNamespace(shown={}, count=0, index=0), SimpleNamespace(posts=[]), None, 0
 
   def ahead(self, p):
     return np.asarray(p, float) - self.pose[:2]
@@ -613,7 +636,7 @@ def test_an_arrow_and_a_crosswalk_have_different_names(core):
   tidy.rows = [Row(1, np.array([32., 0.]), kind='crosswalk', length=4., skew=0., tilted=False, color='white', left=0, right=1, bad=0, good=9)]
   tidy.arrows = [Row(1, np.array([14., 0.]), kind='arrow', thing=1, lane=0, votes={}, shape='straight')]
   tidy.rows[0].alpha = tidy.arrows[0].alpha = 1.
-  names = [mark['id'] for mark in tidy.tell(SimpleNamespace(pose=np.zeros(3), time=1., ahead=lambda p: np.asarray(p, float)))['marks']]
+  names = [mark['id'] for mark in tidy.tell(SimpleNamespace(pose=np.zeros(3), time=1., plan=None, signal=0, ahead=lambda p: np.asarray(p, float)))['marks']]
   assert len(names) > 3 and len(set(names)) == len(names)
 
 
@@ -623,7 +646,7 @@ def test_a_crosswalk_does_not_go_with_the_lines(row):
   from openpilot.selfdrive.carrot.road_marks.tidy import Row, Tidy
   tidy, x = Tidy(), np.linspace(0, 100, 33)
   this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=SimpleNamespace(shown={}, count=0, index=0), time=0.,
-                         ahead=lambda p: np.asarray(p, float), posts=SimpleNamespace(posts=[]))
+                         ahead=lambda p: np.asarray(p, float), posts=SimpleNamespace(posts=[]), plan=None, signal=0)
   for n in range(300):
     this.time = n * .1
     lines, edges = ([np.full(33, v) for v in side] for side in ((5.1, 1.7, -1.7, -5.1), (9., -9.)))
