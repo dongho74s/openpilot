@@ -94,6 +94,12 @@ test("the path stops where the model's jumps aside at the end of a stop, and kee
   assert.deepEqual(M.steadyPath(stop), stop.slice(0, 8));
   const turn = Array.from({ length: 33 }, (_, i) => { const a = Math.PI / 2 * (i / 32) ** 2; return [6 * Math.sin(a), 6 - 6 * Math.cos(a)]; });
   assert.deepEqual(M.steadyPath(turn).at(-1), turn.at(-1));
+  for (const side of [1, -1]) {
+    // As the camera goes in it, 1.7 m before the rear axle: right from the start to the side.
+    const camera = turn.map((_, i) => { const a = Math.PI / 2 * (i / 32) ** 2; return [6 * Math.sin(a) - 1.7 * (1 - Math.cos(a)), side * (6 - 6 * Math.cos(a) + 1.7 * Math.sin(a))]; });
+    assert.deepEqual(M.steadyPath(camera).at(-1), camera.at(-1));
+  }
+  assert.equal(M.steadyPath([[0, 0], [0.2, 0], [0.4, 0.8], [0.5, 2]]).length, 2, "no way of a car that stands");
   assert.equal(M.steadyPath([[0, 0], [0.1, 0], [0.1, 0.3]]).length, 2, "standing still");
   assert.deepEqual(M.steadyPath([]), []);
   const st = new LiveState();

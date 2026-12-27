@@ -263,7 +263,8 @@ export const bsmZone = (vp, lanes, side) => bsmSides(lanes, side).map(([f, inner
 });
 
 /** The model's path up to where no car could follow it: when it means to stop, its last points jump metres to the side
- * within one. (Our tightest turn, 6 m, is 0.17 rad a metre.) */
+ * within one. (Our tightest turn, 6 m, is 0.17 rad a metre, and there the camera, far before the rear axle, itself goes up
+ * to 0.27 rad to the side.) */
 export function steadyPath(points) {
   const out = [];
   let heading = 0;
@@ -273,7 +274,7 @@ export function steadyPath(points) {
       const dx = p[0] - last[0], dy = p[1] - last[1], far = Math.hypot(dx, dy);
       if (far < 0.5) continue;
       const now = Math.atan2(dy, dx);
-      if (Math.abs(now - heading) > 0.1 + 0.2 * far) break;
+      if (Math.abs(now - heading) > (out.length > 1 ? 0.1 : 0.35) + 0.2 * far) break;
       heading = now;
     }
     out.push(p);
