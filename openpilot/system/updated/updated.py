@@ -243,6 +243,12 @@ def handle_agnos_update() -> None:
     print(f"[agnos] device model: {model}", flush=True)
 
     if model in ("c3", "tici"):
+      # While a C3 tries AGNOS 20.8, its other slot is the 19.8 it returns to (scripts/c3_agnos20.py).
+      if os.path.exists("/data/hlpilot/agnos20-c3"):
+        with open("/data/hlpilot/agnos20-c3") as f:
+          if '"confirmed"' not in f.read():
+            set_offroad_alert("Offroad_NeosUpdate", False)
+            raise RuntimeError("AGNOS 20.8 is still being tried on this C3")
       manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/tici/agnos-tici.json")
       print(f"[agnos] manifest_path: {manifest_path}", flush=True)
     elif model not in ("tizi", "mici", "c3x", "c4"):

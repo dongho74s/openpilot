@@ -1,0 +1,707 @@
+"""scripts/c3_agnos20.py and its hooks in the launcher: one C3 tries AGNOS 20.8, nobody else is affected."""
+import ast
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from openpilot.common.basedir import BASEDIR
+
+SCRIPT = Path(BASEDIR) / "scripts/c3_agnos20.py"
+TICI_DIR = Path(BASEDIR) / "openpilot/system/hardware/tici"
+OLD, NEW = "19.8-carrot-bt1", "20.8-carrot-bt1"
+
+
+def manifest(name):
+  return {p["name"]: p for p in json.loads((TICI_DIR / name).read_text(encoding="utf-8"))}
+
+
+def test_manifest_changes_only_kernel_and_system():
+  trial, c3, c4 = manifest("agnos-tici-20.json"), manifest("agnos-tici.json"), manifest("agnos.json")
+  assert set(trial) == set(c3)
+  for name in ("xbl", "xbl_config", "abl", "aop", "devcfg"):
+    assert trial[name] == c3[name]  # the bootloader that starts either slot stays the one 19.8 has
+  assert trial["system"] == c4["system"]
+  assert trial["boot"]["hash_raw"] == "b4663a5133097dd6c0d2afba0526106eee71d0794b732078282ee6e04007dfeb"
+  assert trial["boot"]["hash_raw"] not in (c3["boot"]["hash_raw"], c4["boot"]["hash_raw"])
+  assert trial["boot"]["url"].endswith(f"/boot-c3-c3clone-{trial['boot']['hash_raw']}.img.xz")
+
+
+class Device:
+  def __init__(self, root, monkeypatch, version=OLD, model="comma tici"):
+    spec = importlib.util.spec_from_file_location("c3_agnos20", SCRIPT)
+    self.m = m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    self.root, self.calls, self.slot, self.other_version = root, [], "_b" if version == NEW else "_a", OLD
+    self.active = self.slot
+    for name in ("TRIAL", "LOG", "LOCK", "PACKAGES", "STAGING", "PARAMS", "MODEL", "VERSION", "GPIO", "USB", "PARTITIONS", "BOOT_ID", "PROC"):
+      monkeypatch.setattr(m, name, root / str(getattr(m, name)).lstrip("/"))
+    monkeypatch.setattr(m, "REPO", root / "data/openpilot")
+    for path in (m.GPIO, m.PARAMS, m.PARTITIONS, m.TRIAL.parent, m.MODEL.parent, m.BOOT_ID.parent, m.PROC, m.REPO / "pydeps"):
+      path.mkdir(parents=True, exist_ok=True)
+    m.MODEL.write_bytes(model.encode() + b"\0")
+    self.start(version)
+    # 19.8 on the slot 20.8 did not take; only the parts a real slot is checked by
+    part = {"name": "boot", "size": 4, "hash_raw": m.hashlib.sha256(b"boot").hexdigest(), "full_check": True}
+    (root / "old.json").write_text(json.dumps([part, {"name": "system", "size": 1000, "full_check": False}]))
+    monkeypatch.setattr(m, "MANIFESTS", {OLD: root / "old.json", NEW: TICI_DIR / "agnos-tici-20.json"})
+    for slot in "ab":
+      (m.PARTITIONS / f"boot_{slot}").write_bytes(b"boot and more")
+      (m.PARTITIONS / f"system_{slot}").write_bytes(b"s" * 1000 + b"m" * 64 + b"s" * 100)
+    monkeypatch.setattr(m, "sudo", self.sudo)
+    monkeypatch.setattr(m, "openpilot_python", self.openpilot_python)
+    monkeypatch.setattr(m.time, "sleep", self.sleep)
+    monkeypatch.setattr(m.time, "monotonic", lambda: self.now)
+    self.now, self.on_sleep, self.mount_fails, self.panda_answers, self.on_panda_check = 1000.0, lambda: None, False, True, lambda: None
+
+  def start(self, version, boot_id="first"):
+    self.m.VERSION.write_text(version + "\n")
+    self.m.BOOT_ID.write_text(boot_id + "\n")
+    shutil.rmtree(self.m.GPIO)
+    self.m.GPIO.mkdir()
+
+  def trial(self, **trial):
+    self.m.save_trial(**trial)
+
+  @property
+  def phase(self):
+    return self.m.load_trial().get("phase") if self.m.TRIAL.exists() else None
+
+  def sleep(self, seconds):
+    self.now += seconds
+    self.on_sleep()
+
+  def openpilot_python(self, code):
+    self.calls.append("DoReboot" if "DoReboot" in code else "listen")
+    if "pandaStates" in code:
+      self.on_panda_check()
+      return self.panda_answers
+    return True
+
+  def sudo(self, *args, text=None):
+    self.calls.append(" ".join(args) + (f" <{text}" if text else ""))
+    out, code = "", 0
+    if args[0] == "tee":
+      path = Path(args[1])
+      if path.name == "export":
+        node = path.parent / f"gpio{text}"
+        node.mkdir()
+        for name, value in (("direction", "in"), ("value", "0")):
+          (node / name).write_text(value)
+      elif text == "high":
+        path.write_text("out")
+        (path.parent / "value").write_text("1")
+    elif args[:2] == ("abctl", "--boot_slot"):
+      out = self.slot
+    elif args[:2] == ("abctl", "--set_active"):
+      self.active = "_" + "ab"[int(args[2])]
+      out = "set lun as boot lun"
+    elif args[0] == "mount" and self.mount_fails:
+      out, code = "busy", 32
+    elif args[0] == "mount":
+      Path(args[-1]).mkdir(exist_ok=True)
+      (Path(args[-1]) / "VERSION").write_text(self.other_version)
+    return subprocess.CompletedProcess(args, code, out)
+
+  def process(self, pid, *cmdline):
+    (self.m.PROC / str(pid)).mkdir(exist_ok=True)
+    (self.m.PROC / str(pid) / "cmdline").write_bytes(b"\0".join(c.encode() for c in cmdline) + b"\0\0")
+
+  def openpilot(self, onroad="0"):
+    self.process(500, "python3", "./manager.py")
+    self.process(501, "python3", "./manager.py")
+    self.process(600, "openpilot.selfdrive.ui.ui")
+    self.process(650, "./pandad", "serial")
+    (self.m.PARAMS / "IsOnroad").write_text(onroad)
+
+
+@pytest.fixture
+def device(tmp_path, monkeypatch):
+  return lambda **kw: Device(tmp_path, monkeypatch, **kw)
+
+
+def test_pins_19_8_had_are_set_up_once(device):
+  d = device(version=NEW)
+  assert d.m.setup_pins() == []
+  assert (d.m.GPIO / "gpio30/direction").read_text() == "out" and (d.m.GPIO / "gpio30/value").read_text() == "1"
+  assert (d.m.GPIO / "gpio32/direction").read_text() == "in"  # pigeond drives the GPS pins
+  assert {p.name for p in d.m.GPIO.glob("gpio*")} == {"gpio30", "gpio32", "gpio33", "gpio1264"}
+  assert any("restart power_drop_monitor" in c for c in d.calls)
+  d.calls.clear()
+  assert d.m.setup_pins() == [] and d.calls == []  # a running hub is never touched again
+
+
+def test_a_pin_that_does_not_appear_is_reported(device, monkeypatch):
+  d = device(version=NEW)
+  monkeypatch.setattr(d.m, "sudo", lambda *a, **kw: subprocess.CompletedProcess(a, 1, "busy"))
+  assert d.m.setup_pins() == ["30", "32", "33", "1264"]
+
+
+def test_works_and_is_confirmed(device):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=0, boot_id="19.8")
+  assert d.m.boot() == d.m.UNCONFIRMED and d.m.load_trial()["boots"] == 1
+  assert d.m.boot() == d.m.UNCONFIRMED and d.m.load_trial()["boots"] == 1  # restarted openpilot, same boot
+
+  seen = []
+  def progress():
+    n = len(seen)
+    seen.append(n)
+    if n == 1:
+      d.openpilot()
+      shutil.rmtree(d.m.PROC / "650")
+    elif n == 5:
+      d.process(650, "./pandad", "serial")
+    elif n == 8:  # the panda stopped answering and came back between two looks
+      shutil.rmtree(d.m.PROC / "650")
+      d.process(660, "./pandad", "serial")
+    elif n == 10:  # the UI crashed
+      shutil.rmtree(d.m.PROC / "600")
+      d.process(700, "openpilot.selfdrive.ui.ui")
+    assert n < 60
+  d.on_sleep = progress
+  d.m.watch()
+  assert 10 + 12 <= len(seen) <= 10 + 15  # a minute after the last crash
+  assert d.calls[-2:] == ["listen", "abctl --set_success"] and d.phase == "confirmed"
+  d.start(NEW, "later")
+  assert d.m.boot() == 0  # the launcher marks it good as usual from now on
+  assert (d.m.GPIO / "gpio30").is_dir()
+
+
+@pytest.mark.parametrize("missing", ["pandad", "gpio32", "hub off", "answer"])
+def test_without_a_panda_or_pins_it_is_never_confirmed(device, missing):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=0)
+  assert d.m.boot() == d.m.UNCONFIRMED
+  d.openpilot()
+  (d.m.PARAMS / "PandaSignatures").write_text("left from the last time")
+  d.panda_answers = missing != "answer"
+  if missing == "pandad":
+    shutil.rmtree(d.m.PROC / "650")
+  elif missing == "gpio32":
+    shutil.rmtree(d.m.GPIO / "gpio32")
+  elif missing == "hub off":
+    (d.m.GPIO / "gpio30/value").write_text("0")
+  ticks = []
+  def stop():
+    ticks.append(1)
+    if len(ticks) == 200:
+      d.m.TRIAL.unlink()
+  d.on_sleep = stop
+  d.m.watch()
+  assert "abctl --set_success" not in d.calls
+
+
+@pytest.mark.parametrize("name", ["500", "600", "650"])
+def test_a_program_that_ends_while_the_panda_is_asked_starts_the_minute_again(device, name):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=0)
+  d.m.boot()
+  d.openpilot()
+  asked = []
+  def ask():
+    asked.append(d.now)
+    if len(asked) == 1:
+      (d.m.PROC / name).rename(d.m.PROC / f"9{name}")
+  d.on_panda_check = ask
+  d.m.watch()
+  assert len(asked) == 2 and asked[1] - asked[0] >= 60 and d.phase == "confirmed"
+
+
+def test_the_launcher_does_not_undo_off(device):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=2, boot_id="before")
+  def off():
+    d.m.go_back()
+    with pytest.raises(d.m.TrialError, match="다른 곳에서"):
+      d.m.boot()
+  d.m.only_one(off)
+  assert d.phase == "returning" and d.active == "_a"
+
+
+@pytest.mark.parametrize("devnull", [os.devnull, "/nonexistent/null"])
+def test_a_closed_terminal_does_not_stop_the_way_back(device, monkeypatch, devnull):
+  monkeypatch.setattr(sys, "stdout", sys.stdout)
+  monkeypatch.setattr(os, "devnull", devnull)
+  def broken(*args, **kwargs):
+    raise BrokenPipeError
+  monkeypatch.setattr("builtins.print", broken)
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=3, boot_id="before")
+  assert d.m.boot() == d.m.REBOOT and d.active == "_a"
+  d.m.off()
+  assert d.phase == "returning" and d.calls[-1] == "reboot"
+
+
+def test_turning_it_off_wins_over_confirming(device):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=0)
+  d.m.boot()
+  d.openpilot()
+  d.on_panda_check = d.m.go_back  # "off" from another terminal while the watch listens to the panda
+  d.m.watch()
+  assert d.phase == "returning" and d.active == "_a" and "abctl --set_success" not in d.calls
+
+
+def test_three_starts_without_confirmation_go_back(device):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=0, boot_id="19.8")
+  packages = ("raylib", "pyray", "comma_deps_raylib-6.0.0.1.post103.dist-info", "serial")
+  for name in packages:
+    (d.m.REPO / "pydeps" / name).mkdir()
+  for n in range(3):
+    d.start(NEW, f"boot{n}")
+    assert d.m.boot() == d.m.UNCONFIRMED
+  assert d.active == "_b"
+  d.start(NEW, "boot3")
+  assert d.m.boot() == d.m.REBOOT
+  assert d.active == "_a" and d.phase == "returning"  # the updater leaves that slot alone until 19.8 runs
+  assert len(list((d.m.REPO / "pydeps").iterdir())) == len(packages)  # 20.8 still runs until the reboot
+  d.start(OLD, "back")
+  shutil.rmtree(d.m.REPO / "pydeps/raylib")  # an earlier start was cut short here
+  assert d.m.boot() == 0 and not d.m.TRIAL.exists() and not d.m.PACKAGES.exists()
+  assert [p.name for p in (d.m.REPO / "pydeps").iterdir()] == ["serial"]  # 19.8 uses its own raylib again
+
+
+def test_once_19_8_is_selected_the_device_is_restarted(device, monkeypatch):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=3, boot_id="before")
+  real = d.m.save_trial
+  def save(**trial):
+    if trial["phase"] == "returning":
+      raise OSError("no space")
+    real(**trial)
+  monkeypatch.setattr(d.m, "save_trial", save)
+  assert d.m.boot() == d.m.REBOOT and d.active == "_a" and d.m.TRIAL.exists()
+
+
+@pytest.mark.parametrize("problem", ["mount", "no VERSION", "short partition"])
+def test_a_read_error_is_not_taken_for_another_image(device, monkeypatch, problem):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=3, boot_id="before")
+  if problem == "mount":
+    d.mount_fails = True
+  elif problem == "short partition":
+    (d.m.PARTITIONS / "boot_a").write_bytes(b"bo")
+  else:
+    real = d.sudo
+    def sudo(*args, **kw):
+      result = real(*args, **kw)
+      if args[0] == "mount":
+        (Path(args[-1]) / "VERSION").unlink()
+      return result
+    monkeypatch.setattr(d.m, "sudo", sudo)
+  with pytest.raises((d.m.TrialError, OSError)) as e:  # the launcher does not mark the slot good
+    d.m.boot()
+  assert not isinstance(e.value, d.m.NotOld) and d.active == "_b" and d.phase == "testing"
+
+  d.mount_fails = False
+  (d.m.PARTITIONS / "boot_a").write_bytes(b"boot and more")
+  monkeypatch.setattr(d.m, "sudo", d.sudo)
+  d.start(NEW, "next")
+  assert d.m.boot() == d.m.REBOOT and d.active == "_a"
+
+
+@pytest.mark.parametrize("broken", ["boot", "system", "19.8 did not start"])
+def test_20_8_is_kept_when_nothing_else_starts(device, broken):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=3, boot_id="before")
+  if broken == "boot":
+    (d.m.PARTITIONS / "boot_a").write_bytes(b"something else")
+  elif broken == "system":
+    d.other_version = NEW
+  else:
+    d.m.go_back()
+    d.active = "_b"  # the bootloader gave up on it
+    assert d.m.boot() == d.m.UNCONFIRMED  # openpilot was only restarted
+    d.start(NEW, "again")
+  assert d.m.boot() == 0
+  assert d.active == "_b" and d.phase == "confirmed"
+  (d.m.PARTITIONS / "boot_a").write_bytes(b"boot and more")
+  d.other_version = OLD
+  d.m.off()  # that slot failed once, so 19.8 is installed again rather than started again
+  assert d.active == "_b" and not d.m.TRIAL.exists() and d.calls[-1] == "reboot"
+
+
+@pytest.mark.parametrize("content", ['{"phase": "testing", "boots": 1, "boot_id": "20.8"}', '{"phase": "confirmed"}',
+                                     '{"phase": "returning", "boot_id": "20.8"}', "", "[]", "{"])
+def test_19_8_starting_again_ends_the_trial(device, content):
+  d = device(version=OLD)
+  d.m.TRIAL.write_text(content)
+  assert d.m.boot() == 0
+  assert not d.m.TRIAL.exists() and d.calls == []
+
+
+@pytest.mark.parametrize("content", ["", "[]", "{", '{"phase": "?"}'])
+def test_an_unreadable_trial_is_not_confirmed(device, content):
+  d = device(version=NEW)
+  d.m.TRIAL.write_text(content)
+  assert d.m.boot() == d.m.UNCONFIRMED and d.phase == "testing"
+
+
+@pytest.mark.parametrize("missing", ["MODEL", "VERSION", "BOOT_ID"])
+def test_an_unreadable_device_is_not_confirmed(device, missing):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=0)
+  getattr(d.m, missing).unlink()
+  with pytest.raises((d.m.TrialError, OSError)):
+    d.m.boot()
+  assert d.phase == "testing"
+
+
+def test_a_trial_that_cannot_be_read_now_is_kept(device, monkeypatch):
+  d = device(version=OLD)
+  d.trial(phase="testing", boots=0, boot_id="first")
+  d.m.TRIAL.chmod(0)
+  try:
+    with pytest.raises(OSError):
+      d.m.boot()
+    assert d.m.TRIAL.exists()
+  finally:
+    d.m.TRIAL.chmod(0o644)
+  assert d.m.boot() == 0 and d.phase == "testing"
+
+
+def test_19_8_that_never_ran_20_8_keeps_its_packages(device):
+  d = device(version=OLD)
+  (d.m.REPO / "pydeps/comma_deps_raylib-6.0.0.1.post103.dist-info").mkdir()
+  d.trial(phase="testing", boots=0, boot_id="first")
+  assert d.m.boot() == 0 and list((d.m.REPO / "pydeps").iterdir())
+
+
+@pytest.mark.parametrize("unreadable", ["VERSION", "TRIAL"])
+def test_off_changes_nothing_when_it_cannot_tell(device, unreadable):
+  d = device(version=NEW)
+  d.trial(phase="confirmed")
+  path = getattr(d.m, unreadable)
+  path.chmod(0)
+  try:
+    with pytest.raises(OSError):
+      d.m.off()
+    assert d.calls == [] and d.m.TRIAL.exists() and d.active == "_b"
+  finally:
+    path.chmod(0o644)
+
+
+def test_the_exit_code_survives_a_closed_pipe():
+  code = f"import importlib.util as u, sys; s = u.spec_from_file_location('c', {str(SCRIPT)!r}); m = u.module_from_spec(s); s.loader.exec_module(m); " \
+         "sys.stdin.read(); m.say('x' * 100000); m.say('y'); sys.exit(m.REBOOT)"
+  with subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+    process.stdout.close()
+    process.stdin.close()
+    assert process.wait(20) == 11
+
+
+def test_without_a_trial_20_8_only_gets_its_pins(device):
+  # Turned off with nothing to go back to, or 20.8 from elsewhere: the launcher installs 19.8 as it always did.
+  d = device(version=NEW)
+  for n in range(6):
+    d.start(NEW, f"boot{n}")
+    assert d.m.boot() == 0 and not d.m.TRIAL.exists()
+  assert (d.m.GPIO / "gpio30").is_dir() and d.active == "_b"
+
+
+@pytest.mark.parametrize("model", ["comma tizi", "comma mici", ""])
+def test_other_devices_are_left_alone(device, model):
+  d = device(version=NEW, model=model)
+  for command in (d.m.boot, d.m.on, d.m.off):
+    with pytest.raises(d.m.TrialError):
+      command()
+  assert d.calls == [] and not list(d.m.GPIO.iterdir())
+
+
+@pytest.fixture
+def install(monkeypatch):
+  def fake(d, reachable=True, installs=True, switches=True, during=lambda: None):
+    d.urls, d.runs = [], []
+    def urlopen(request, timeout):
+      d.urls.append(request.full_url)
+      if not reachable:
+        raise OSError("offline")
+      return open(os.devnull)
+    def run(command, **kw):
+      d.runs.append(command[2:])
+      assert command[-1] == str(TICI_DIR / "agnos-tici-20.json")
+      if "--verify" in command:
+        assert d.phase == "testing"  # on record before the slot changes
+        d.active = "_b"
+        return subprocess.CompletedProcess(command, 0 if switches else 1)
+      assert not d.m.TRIAL.exists()
+      during()
+      return subprocess.CompletedProcess(command, 0 if installs else 1)
+    monkeypatch.setattr(d.m.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(d.m.subprocess, "run", run)
+    monkeypatch.setattr(d.m.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(9e9, 1e9, 8e9))
+  return fake
+
+
+def overlay(d, finalized=True, git_changed=False, backup=False):
+  git, waiting = d.m.REPO / ".git", d.m.STAGING / "finalized/.overlay_consistent"
+  (git / "refs").mkdir(parents=True)
+  (git / "refs/head").touch()
+  waiting.parent.mkdir(parents=True)
+  (d.m.REPO / ".overlay_init").touch()
+  for path in (git / "refs/head", git / "refs", git):
+    os.utime(path, (1, 1))
+  if git_changed:
+    os.utime(git / "refs/head")
+    os.utime(d.m.REPO / ".overlay_init", (2, 2))
+  if backup:
+    (d.m.STAGING / "old_openpilot").mkdir()
+  if finalized:
+    waiting.touch()
+  return waiting
+
+
+@pytest.mark.parametrize(("state", "waits"), [
+  ({}, True), ({"finalized": False}, False), ({"backup": True}, False),
+  ({"git_changed": True}, False),  # left behind on every device that is updated with git
+])
+def test_update_waits_as_the_launcher_sees_it(device, state, waits):
+  d = device(version=OLD)
+  assert not d.m.update_waits()
+  overlay(d, **state)
+  assert d.m.update_waits() is waits
+  bash = shutil.which("bash")
+  source = (Path(BASEDIR) / "launch_chffrplus.sh").read_text(encoding="utf-8")
+  start = source.index('  if [ -f "${DIR}/.overlay_init" ]; then')
+  source = source[start:source.index('\n  fi\n', start) + 6].replace("/data/safe_staging", str(d.m.STAGING))
+  source = source.replace("mv ", "echo WAITS mv ").replace("exec ", "echo ").replace("cd ", "echo ")
+  result = subprocess.run([bash, "-c", source], env={**os.environ, "DIR": str(d.m.REPO), "STAGING_ROOT": str(d.m.STAGING)}, capture_output=True, text=True)
+  assert ("WAITS" in result.stdout) is waits, result.stdout + result.stderr
+
+
+def test_on(device, install):
+  d = device(version=OLD)
+  d.openpilot()
+  install(d)
+  d.m.on()
+  assert d.active == "_b" and d.phase == "testing" and d.calls[-2:] == ["DoReboot", "reboot"]
+  assert len(d.urls) == 2 and [r[:-1] for r in d.runs] == [[], ["--verify"]]
+  # The mark of an earlier 19.8 on that slot is gone, nothing else changed.
+  assert (d.m.PARTITIONS / "system_b").read_bytes() == b"s" * 1000 + b"\0" * 64 + b"s" * 100
+  assert (d.m.PARTITIONS / "system_a").read_bytes() == b"s" * 1000 + b"m" * 64 + b"s" * 100
+
+  assert d.m.boot() == 0 and d.phase == "testing"  # openpilot restarted before the device
+  with pytest.raises(d.m.TrialError, match="이미 설치"):
+    d.m.on()
+  d.m.off()  # changed their mind
+  assert d.active == "_a" and not d.m.TRIAL.exists()
+
+
+@pytest.mark.parametrize("problem", ["offline", "install", "switch", "starts driving", "other kernel", "slot", "no manager", "no IsOnroad",
+                                     "no boot id", "updating", "update waits", "update came"])
+def test_on_leaves_19_8_selected_when_anything_fails(device, install, problem):
+  d = device(version=OLD)
+  if problem != "no manager":
+    d.openpilot()
+  if problem == "no IsOnroad":
+    (d.m.PARAMS / "IsOnroad").unlink()
+  if problem == "other kernel":
+    (d.m.PARTITIONS / "boot_a").write_bytes(b"something else")
+  if problem == "slot":
+    d.slot = "?"
+  if problem == "no boot id":
+    d.m.BOOT_ID.unlink()
+  if problem == "updating":
+    (d.m.PARAMS / "UpdaterState").write_text("downloading...")
+  waiting = overlay(d, finalized=problem == "update waits")
+  def during():
+    if problem == "starts driving":
+      d.openpilot(onroad="1")
+    if problem == "update came":
+      waiting.touch()
+  install(d, reachable=problem != "offline", installs=problem != "install", switches=problem != "switch", during=during)
+  with pytest.raises((d.m.TrialError, OSError)):
+    d.m.on()
+  assert "reboot" not in d.calls and not d.m.TRIAL.exists() and d.active == "_a"
+  assert len(d.runs) == {"install": 1, "starts driving": 1, "update came": 1, "switch": 2}.get(problem, 0)
+  untouched = (d.m.PARTITIONS / "system_b").read_bytes() == (d.m.PARTITIONS / "system_a").read_bytes()
+  assert untouched is not bool(d.runs)
+
+
+def test_on_and_off_refuse_while_driving(device):
+  d = device(version=NEW)
+  d.openpilot(onroad="1")
+  for command in (d.m.on, d.m.off):
+    with pytest.raises(d.m.TrialError, match="주행 중"):
+      command()
+  assert d.calls == []
+
+
+def test_off_waits_for_the_updater(device):
+  d = device(version=NEW)
+  d.openpilot()
+  d.trial(phase="confirmed")
+  (d.m.PARAMS / "UpdaterState").write_text("downloading...")
+  with pytest.raises(d.m.TrialError, match="업데이트가 진행 중"):
+    d.m.off()
+  shutil.rmtree(d.m.PROC)  # left over from before, nothing runs
+  d.m.PROC.mkdir()
+  d.m.off()
+  assert d.active == "_a"
+
+
+def test_off_uses_the_19_8_that_is_still_there(device):
+  # Also from a terminal when openpilot never came up, whatever IsOnroad was left at.
+  d = device(version=NEW)
+  (d.m.PARAMS / "IsOnroad").write_text("1")
+  d.trial(phase="confirmed")
+  d.m.off()
+  assert d.active == "_a" and d.phase == "returning" and d.calls[-1] == "reboot"
+
+
+@pytest.mark.parametrize("when", ["before", "while waiting"])
+def test_a_car_that_just_started_is_not_restarted(device, monkeypatch, when):
+  d = device(version=NEW)
+  d.openpilot()
+  d.trial(phase="confirmed")
+  if when == "before":
+    real = d.m.set_active
+    monkeypatch.setattr(d.m, "set_active", lambda slot: (real(slot), d.openpilot(onroad="1")))
+  else:
+    d.on_sleep = lambda: d.openpilot(onroad="1")
+  d.m.off()
+  assert d.active == "_a" and "reboot" not in d.calls and ("DoReboot" in d.calls) is (when != "before")
+
+
+def test_off_installs_19_8_again_when_the_other_slot_cannot_be_used(device):
+  d = device(version=NEW)
+  d.trial(phase="confirmed")
+  d.other_version = NEW
+  d.m.off()
+  assert d.active == "_b" and not d.m.TRIAL.exists() and d.calls[-1] == "reboot"
+  d.calls.clear()
+  d.process(300, "python3", "agnos.py", "--swap", "--retry-network", "agnos-tici.json")
+  d.other_version = OLD  # half written
+  with pytest.raises(d.m.TrialError, match="설치하는 중"):
+    d.m.off()
+  assert d.calls == [] and d.active == "_b"
+
+
+def test_on_and_off_do_not_run_together(device):
+  d = device(version=OLD)
+  def second():
+    with pytest.raises(d.m.TrialError, match="다른 곳에서"):
+      d.m.only_one(lambda: pytest.fail("ran"))
+    d.calls.append("tried")
+  d.m.only_one(second)
+  assert d.calls == ["tried"]
+
+
+VERSION_READS = 5  # in launch_env.sh and agnos_init
+
+
+@pytest.mark.parametrize(("model", "version", "trial", "code", "expected"), [
+  ("comma tizi", NEW, True, 0, ["success"]),
+  ("comma mici", NEW, True, 0, ["success"]),
+  ("comma mici", OLD, True, 0, ["success", "agnos.json"]),
+  ("comma tici", OLD, False, 0, ["success"]),                   # every C3 that never tried it
+  # 19.8 never leads to 20.8, whatever is left of a trial and whether or not the script works
+  ("comma tici", OLD, True, 0, ["boot", "success"]),
+  ("comma tici", OLD, True, 1, ["boot", "success"]),
+  ("comma tici", OLD, True, 10, ["boot", "success"]),
+  ("comma tici", NEW, True, 10, ["boot", "watch"]),             # not marked good yet
+  ("comma tici", NEW, True, 0, ["boot", "success"]),
+  ("comma tici", NEW, True, 1, ["boot", "watch"]),              # the script itself failed
+  ("comma tici", NEW, True, 127, ["boot", "watch"]),
+  ("comma tici", NEW, True, 11, ["boot", "no reboot", "reboot"]),
+  ("comma tici", NEW, False, 0, ["boot", "success", "agnos-tici.json"]),  # turned off, 19.8 must be downloaded
+  ("comma tici", NEW, False, 1, ["boot", "success", "agnos-tici.json"]),
+])
+@pytest.mark.parametrize("passed_on", ["", "19.8-carrot-bt1"])
+def test_launcher(tmp_path, model, version, trial, code, expected, passed_on):
+  if passed_on and expected != ["boot", "watch"]:
+    pytest.skip("AGNOS_VERSION from outside wins, as before, unless 20.8 is being tried")
+  assert launch(tmp_path, model, version, trial, code, passed_on) == expected
+
+
+@pytest.mark.parametrize("read", range(VERSION_READS))
+def test_launcher_keeps_19_8_when_one_read_of_the_version_fails(tmp_path, read):
+  assert launch(tmp_path, "comma tici", NEW, True, 10, fails=read) == ["boot", "watch"]
+
+
+def launch(tmp_path, model, version, trial, code, passed_on="", fails=None):
+  bash = shutil.which("bash")
+  if bash is None:
+    pytest.skip("bash is unavailable")
+  env_source = (Path(BASEDIR) / "launch_env.sh").read_text(encoding="utf-8")
+  source = (Path(BASEDIR) / "launch_chffrplus.sh").read_text(encoding="utf-8")
+  source = source[source.index("function agnos_init {"):source.index("function start_carrot_recovery {")]
+  for path in ("/VERSION", "/AGNOS", "/sys/firmware/devicetree/base/model", "/data/"):
+    env_source, source = (s.replace(f" {path}", f" {tmp_path}{path}").replace(f'"{path}', f'"{tmp_path}{path}').replace(f":-{path}", f":-{tmp_path}{path}")
+                          for s in (env_source, source))
+  for name, text in (("VERSION", version + "\n"), ("AGNOS", ""), ("sys/firmware/devicetree/base/model", model + "\0")):
+    (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / name).write_text(text)
+  (tmp_path / "data/hlpilot").mkdir(parents=True)
+  if trial:
+    (tmp_path / "data/hlpilot/agnos20-c3").touch()
+  harness = """
+DIR="$PWD"; PYDEPS="$DIR/pydeps"
+say() { echo "$1" >> calls; }
+sudo() {
+  case "$*" in
+    "abctl --set_success") say success ;;
+    reboot) if grep -q "no reboot" calls; then say reboot; exit 0; fi; say "no reboot"; return 1 ;;  # works the second time
+  esac
+}
+ensure_agnos_update_dependencies() { :; }
+apply_hlpilot_boot_logo() { :; }
+show_agnos_update_failure() { :; }
+sleep() { :; }
+python3() {
+  case "$*" in
+    *"c3_agnos20.py boot") say boot; return "$CODE" ;;
+    *--verify*) say "$(basename "${@: -1}")"; exit 0 ;;
+  esac
+}
+exec() { case "$*" in *"c3_agnos20.py watch"*) say watch ;; esac; }
+""" + env_source + source + "\nagnos_init\nwait\n"
+  parts = harness.split(f"< {tmp_path}/VERSION")
+  assert len(parts) - 1 == VERSION_READS
+  if fails is not None:
+    harness = f"< {tmp_path}/VERSION".join(parts[:fails + 1]) + f"< {tmp_path}/unreadable" + f"< {tmp_path}/VERSION".join(parts[fails + 1:])
+  subprocess.run([bash, "-c", harness], cwd=tmp_path, env={**os.environ, "CODE": str(code), "AGNOS_VERSION": passed_on}, timeout=20, check=False)
+  return (tmp_path / "calls").read_text().splitlines()
+
+
+def test_script_runs_without_openpilot(tmp_path):
+  # The launcher calls it before any package is installed.
+  result = subprocess.run([sys.executable, "-I", "-S", str(SCRIPT)], cwd=tmp_path, capture_output=True, text=True, timeout=20)
+  assert result.returncode == 2 and "scripts/c3_agnos20.py on" in result.stdout, result.stderr
+
+
+@pytest.mark.parametrize(("model", "content", "flashes"), [
+  ("tici", None, True), ("tici", '{"phase": "confirmed"}', True), ("tici", '{"phase": "testing", "boots": 1}', False),
+  ("tici", '{"phase": "returning"}', False), ("tici", "", False), ("mici", '{"phase": "testing"}', True),
+])
+def test_updater_leaves_the_19_8_slot_alone_until_20_8_is_confirmed(tmp_path, monkeypatch, model, content, flashes):
+  # updated.py needs the compiled Params library, so only this function is run.
+  source = (Path(BASEDIR) / "openpilot/system/updated/updated.py").read_text(encoding="utf-8")
+  source = source.replace("/data/hlpilot", str(tmp_path)).replace("/sys/firmware/devicetree/base/model", str(tmp_path / "model"))
+  function = next(f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef) and f.name == "handle_agnos_update")
+  flash = Mock()
+  fake = SimpleNamespace(flash_agnos_update=flash, get_target_slot_number=lambda: 0)
+  monkeypatch.setitem(sys.modules, "openpilot.system.hardware.tici.agnos", fake)
+  scope = {"os": os, "HARDWARE": SimpleNamespace(get_os_version=lambda: NEW), "run": lambda *a: OLD, "OVERLAY_MERGED": BASEDIR,
+           "cloudlog": Mock(), "set_consistent_flag": Mock(), "set_offroad_alert": Mock()}
+  exec(compile(ast.Module(body=[function], type_ignores=[]), __file__, "exec"), scope)
+  (tmp_path / "model").write_text(f"comma {model}\0")
+  if content is not None:
+    (tmp_path / "agnos20-c3").write_text(content)
+  if flashes:
+    scope["handle_agnos_update"]()
+    assert flash.call_args.args[0].endswith("/agnos-tici.json" if model == "tici" else "/agnos.json")
+  else:
+    with pytest.raises(RuntimeError, match="still being tried"):
+      scope["handle_agnos_update"]()
+    flash.assert_not_called()
+    assert scope["set_offroad_alert"].call_args.args == ("Offroad_NeosUpdate", False)

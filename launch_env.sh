@@ -19,7 +19,14 @@ if [ -z "${AGNOS_VERSION:-}" ]; then
   # Only C3 and C3 clones need the QMI/ModemManager image.
   agnos_model="$(tr -d '\000\r\n' 2>/dev/null < /sys/firmware/devicetree/base/model | tr '[:upper:]' '[:lower:]')"
   case "${agnos_model#comma }" in
-    tici|c3) export AGNOS_VERSION="19.8-carrot-bt1" ;;
+    tici|c3)
+      # A C3 that scripts/c3_agnos20.py put on 20.8 stays there. Nothing here ever brings a C3 on 19.8 to it.
+      if [ -f /data/hlpilot/agnos20-c3 ] && [ "$(< /VERSION)" = "20.8-carrot-bt1" ]; then
+        export AGNOS_VERSION="20.8-carrot-bt1"
+      else
+        export AGNOS_VERSION="19.8-carrot-bt1"
+      fi
+      ;;
     tizi|c3x|mici|c4) export AGNOS_VERSION="20.8-carrot-bt1" ;;
     *)
       if [ -f /AGNOS ]; then

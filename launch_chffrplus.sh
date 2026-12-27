@@ -341,7 +341,31 @@ function agnos_init {
   sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta
   # Cache repair runs under the common cache guard before any Params build.
 
-  sudo abctl --set_success
+  # Only a C3 that runs AGNOS 20.8, tries it, or has its packages left (scripts/c3_agnos20.py). It sets up the C3 pins
+  # 20.8 leaves out. Until 20.8 is seen working, the slot is not marked good (exit 10, or the script failed) and the
+  # 19.8 on the other slot is not touched.
+  local c3_trial=0
+  if tr -d '\000\r\n' 2>/dev/null < /sys/firmware/devicetree/base/model | grep -qiE '^(comma )?(tici|c3)$' && \
+     { [ -f /data/hlpilot/agnos20-c3 ] || [ "$(< /VERSION)" = "20.8-carrot-bt1" ] || \
+       [ -f /data/hlpilot/agnos20-c3.packages ]; }; then
+    python3 "$DIR/scripts/c3_agnos20.py" boot
+    c3_trial=$?
+    if [ ! -f /data/hlpilot/agnos20-c3 ] || [ "$(< /VERSION)" = "19.8-carrot-bt1" ]; then
+      c3_trial=0
+    fi
+  fi
+  if [ "$c3_trial" = "11" ]; then
+    until sudo reboot; do sleep 5; done
+    while true; do sleep 1; done
+  elif [ "$c3_trial" != "0" ]; then
+    (
+      exec 9>&-
+      unset CARROT_BOOT_LOCK_FD
+      exec python3 "$DIR/scripts/c3_agnos20.py" watch > /dev/null 2>&1 < /dev/null
+    ) &
+  else
+    sudo abctl --set_success
+  fi
 
   # TODO: do this without udev in AGNOS
   # udev does this, but sometimes we startup faster
@@ -351,7 +375,7 @@ function agnos_init {
   export AGNOS_UPDATE_CONFIRMATION_FILE="${AGNOS_UPDATE_CONFIRMATION_FILE:-/data/agnos-update-confirmed}"
 
   # Check if AGNOS update is required
-  if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
+  if [ "$c3_trial" = "0" ] && [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
     # Not fatal here: a verified slot can still be activated without the UI, whose log names a missing package.
     ensure_agnos_update_dependencies || true
     AGNOS_PY="$DIR/openpilot/system/hardware/tici/agnos.py"
