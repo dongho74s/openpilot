@@ -132,6 +132,7 @@ class Layout3DrawMixin:
         except Exception:
           pass
     self._sp_close()
+    self._close_road()
     for key in ("_l3_anim", "_l3_turn_width", "_l3_road_scroll", "_rv_anim", "_rv_view", "_rv_pictures",
                 "_sp_anim", "_sp_view", "_l3_warm"):
       self.__dict__.pop(key, None)
@@ -397,7 +398,8 @@ class Layout3DrawMixin:
   def _l3_scene(self, state: ClusterUiState, view: L3.Layout3View) -> None:
     """Keep the road and all vehicles fixed while navigation cards fade in and out."""
     camera = self._ar_amount()
-    if camera < 1.0:
+    own_road = not getattr(self, "ar_mode", False) and camera <= 0.0       # mode 4 keeps layout 2's under the camera's picture
+    if camera < 1.0 and not (own_road and self._road_scene_safe(state, view)):
       self._l3_drawn_scene(state)
     if camera > 0.0:
       self._ar_scene(state, view, camera)

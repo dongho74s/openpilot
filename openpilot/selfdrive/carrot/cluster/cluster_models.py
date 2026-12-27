@@ -701,6 +701,8 @@ class ClusterUiState:
     # Current planner cap (km/h) and C4 badge text, only for a confirmed navigation/curve reduction.
     cruise_deceleration: tuple[float, str] | None = None
     nav_signal: HudTrafficSignal | None = None
+    road_marks: object | None = None          # what is painted on the road (cluster_roadmarks.RoadMarksInput)
+    road_signal: tuple[int, int] = (0, 0)     # longitudinalPlan.trafficState and signalObservationColor
     speed_known: bool = True   # False while the panel at the Jetson has no data from the comma: "--", not a standing car's 0
     ar: object | None = None   # cluster_ar.ArInput, in ClusterHudDisplayMode 4 on a Jetson
     guiding: bool = False      # navigation has a way to go: route_guidance is None for up to 1.3 s in the middle of a turn

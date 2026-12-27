@@ -588,6 +588,11 @@ def read_cluster_display_mode(params) -> int:
         return normalize_cluster_display_mode(None)
 
 
+def custom_cluster_road(renderer: ClusterUiRenderer) -> bool:
+    """ClusterHudDisplayMode 3, which draws the road and what is painted on it (mode 4 shows the camera's picture)."""
+    return renderer.display_layout == CLUSTER_DISPLAY_MODE_LAYOUT3 and not renderer.ar_mode
+
+
 class ClusterDisplayLayoutParamReader:
     """The layout ClusterHudDisplayMode draws (cluster_display_layout), and in ar whether it is over the comma's camera
     picture. CLUSTER_DISPLAY_MODE overrides the setting on a PC/Mac."""
@@ -1215,6 +1220,7 @@ def run_demo(
         live_source.set_profile_enabled(profile_render)
         live_source.set_hud_debug_mode(active_hud_debug_mode)
         live_source.ar_mode = display_layout_param_reader.ar
+        live_source.road_marks_mode = custom_cluster_road(renderer)
         live_source.set_debug_panels_enabled(
             live_debug=live_debug_panel_enabled(active_screen_mode),
             debug_plot=live_debug_plot_enabled(active_screen_mode),
@@ -1561,6 +1567,8 @@ def run_demo(
                     renderer.set_ar_mode(display_layout_param_reader.ar)
                     if live_source is not None:
                         live_source.ar_mode = renderer.ar_mode
+                if live_source is not None:
+                    live_source.road_marks_mode = custom_cluster_road(renderer)
                 next_vehicle_slots = vehicle_slots_param_reader.read()
                 if next_vehicle_slots != renderer.vehicle_slots:
                     print(f"ClusterHudVehicleSlot1..4 updated: {renderer.vehicle_slots} -> {next_vehicle_slots}", flush=True)

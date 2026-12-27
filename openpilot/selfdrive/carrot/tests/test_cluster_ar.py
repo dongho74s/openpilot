@@ -411,6 +411,7 @@ def screen(renderer_class, monkeypatch):  # noqa: F811
     renderer = renderer_class(1920, 480)
     renderer.set_display_layout(3)
     renderer._l2_now, renderer._l3_epoch = lambda: clock[0], lambda: 1766685600.0
+    renderer._road_scene_safe = lambda *_: False      # with the camera's picture off, the road that this mode keeps (not mode 3's own)
     renderer.open(hidden=True)
     made.append(renderer)
 
@@ -431,7 +432,7 @@ def screen(renderer_class, monkeypatch):  # noqa: F811
 
 
 @RENDER
-def test_without_a_picture_the_mode_is_the_custom_cluster(screen):
+def test_without_a_picture_the_mode_is_the_custom_cluster_with_the_drawn_road(screen):
   state = base_state(speed_kph=50.0, right_blindspot=True)
   renderer, draw, _ = screen(video=False)
   plain = draw(state, 30)
