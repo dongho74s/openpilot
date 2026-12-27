@@ -39,6 +39,18 @@ test("it says when, why it was not sent and how much it is, with the button righ
   assert.doesNotMatch(bookmarkOffersHtml([item('"><img src=x>')], text), /<img/);
 });
 
+test("mobile data is said with the size", () => {
+  assert.match(bookmarkOffersHtml([item("a", { mobile: true })], text), /90 B · over mobile data/);
+  assert.doesNotMatch(bookmarkOffersHtml([item("a", { mobile: false })], text), /mobile/);
+});
+
+test("one refused but not saved can only be refused again", () => {
+  const html = bookmarkOffersHtml([item("a", { why: "unsaved", mobile: true })], text);
+  assert.match(html, /could not be saved yet/);
+  assert.match(html, /data-bookmark-action="dismiss"/);
+  assert.doesNotMatch(html, /data-bookmark-action="send"|Send the log|mobile/);
+});
+
 test("more than one is folded behind a line until it is pressed", async () => {
   const { host, offers, press } = page([{ bookmarks: [item("a"), item("b"), item("c")] }]);
   await offers.refresh();

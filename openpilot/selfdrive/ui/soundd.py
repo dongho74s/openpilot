@@ -289,9 +289,10 @@ class Soundd:
       self.current_alert_type = alert_type
     elif self.current_alert == new_alert:
       # On C4 a blind-spot warning can replace a mirror check without changing the WAV; on every comma a warning can
-      # come up while the bookmark notice still shows.
+      # come up while the bookmark notice still shows, or the notice when a warning ends.
       if (new_alert == AudibleAlert.prompt and self.current_alert_type != alert_type and
-          self.current_alert_type in ("overtakeLeftCheck/warning", "overtakeReturnCheck/warning", "userBookmark/permanent")):
+          (alert_type == "userBookmark/permanent" or
+           self.current_alert_type in ("overtakeLeftCheck/warning", "overtakeReturnCheck/warning", "userBookmark/permanent"))):
         self.current_sound_frame = 0
       # The same WAV may now belong to a different event; do not retain DM gain.
       self.current_alert_type = alert_type

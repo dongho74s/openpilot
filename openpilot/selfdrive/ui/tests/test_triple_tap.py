@@ -77,9 +77,9 @@ def test_only_a_quick_tap_near_the_last_one_goes_on_with_it():
   taps = TripleTap(WIDTH)
   assert not taps.follows(event(0))
   run(taps, tap(1, 100, 100))
-  assert taps.follows(event(1.4, 130, 90)) and not taps.follows(event(1.4, 150, 100)) and not taps.follows(event(1.7, 100, 100))
-  run(taps, tap(1.3, 100, 100))
-  assert taps.follows(event(1.95, 100, 100)) and not taps.follows(event(2.05, 100, 100))     # the third within the second
+  assert taps.follows(event(1.2, 130, 90)) and not taps.follows(event(1.2, 150, 100)) and not taps.follows(event(1.3, 100, 100))
+  run(taps, tap(1.2, 100, 100))
+  assert taps.follows(event(1.4, 100, 100)) and not taps.follows(event(1.5, 100, 100))
 
 
 def method(path, name):
@@ -98,7 +98,7 @@ def tici(monkeypatch):
   settings, web = rl.Rectangle(50, 35, 200, 117), rl.Rectangle(60, 860, 180, 180)
   ns = {"time": NS(monotonic=lambda: clock.now), "ui_state": ui, "gui_app": gui, "rl": rl, "NEW_UI_WAYON": 1, "SIDEBAR_AUTO_HIDE_S": 10.,
         "MainState": NS(ONROAD=2, SETTINGS=1), "SIDEBAR_WIDTH": 300, "SETTINGS_BTN": settings, "HOME_BTN": web, "MousePos": MousePos,
-        "messaging": NS(new_message=lambda name, valid: (name, valid)), "nui_active": lambda: ui.new_ui_mode == 1}
+        "messaging": NS(new_message=lambda name, valid: (name, valid))}
 
   def real(path, *names):
     body = [method(path, name) for name in names]
@@ -123,12 +123,15 @@ def tici(monkeypatch):
     locals().update(real("onroad/augmented_road_view.py", "button_at", "_handle_mouse_press", "_handle_mouse_release"))
     set_cluster_hud_connected = prewarm_nui = lambda *_: None
 
+    prepared = True      # NewUi 1: until then the Carrot screen stays
+
     def __init__(self):
       super().__init__()
       self._hud_renderer = Hud()
 
     def _render(self, rect):
-      if ui.new_ui_mode != 1:
+      self._drawing_nui = ui.new_ui_mode == 1 and self.prepared
+      if not self._drawing_nui:
         self._hud_renderer._exp_button.render(rl.Rectangle(rect.x + rect.width - 30 - 192, rect.y + 30, 192, 192))
 
   class Sidebar(widgets.Widget):
@@ -172,11 +175,9 @@ def tici(monkeypatch):
   return NS(frame=frame, taps=taps, sidebar=layout._sidebar, clicked=clicked, layout=layout, sent=sent, ui=ui, buttons=buttons)
 
 
-@pytest.mark.parametrize("x", [100., 1500.])
+@pytest.mark.parametrize("x", [270., 1500.])
 @pytest.mark.parametrize("before", [False, True])
 def test_c3_sends_it_and_leaves_the_sidebar_as_it_was(tici, x, before):
-  if before and x < 300:
-    pytest.skip("on the open sidebar")
   tici.sidebar.set_visible(before)
   for t in (1., 1.3, 1.6):
     for ev in tap(t, x, 900.):
@@ -212,8 +213,15 @@ def test_c3_the_left_side_takes_the_same_rhythm(tici, times, before):
 
 
 def test_c3_three_where_the_sidebar_has_a_button(tici):
-  tici.taps((1., 100.), (1.3, 100.), (1.95, 100.))       # the third comes late, but in time
+  tici.taps((1., 100.), (1.2, 100.), (1.4, 100.))        # too quick for a button that came up with the first
   assert len(tici.sent) == 1 and not tici.clicked and not tici.sidebar.is_visible
+  tici.taps((3., 100.), (3.3, 100.))                     # else the button takes it
+  assert len(tici.sent) == 1 and tici.clicked == ["web"]
+
+
+def test_c3_settings_pressed_twice_beside_where_the_sidebar_was_opened(tici):
+  tici.taps((1., 310.), (1.3, 230.), (1.6, 230.), y=100.)
+  assert tici.clicked == ["settings"] * 2 and not tici.sent and tici.sidebar.is_visible
 
 
 def test_c3_a_tap_on_the_experimental_mode_button_is_not_one_of_the_three(tici):
@@ -241,6 +249,14 @@ def test_c3_all_of_it_in_one_slow_frame(tici):
   assert len(tici.buttons) == 1 and not tici.sent
   tici.frame(tap(3., 1500.) + tap(3.3, 1500.) + tap(3.6, 1500.))
   assert len(tici.sent) == 1
+
+
+@pytest.mark.parametrize("one_frame", [False, True])
+def test_c3_the_button_still_there_while_the_new_ui_is_prepared(tici, one_frame):
+  tici.ui.new_ui_mode, tici.layout._layouts[2].prepared = 1, False
+  tici.taps((1., 1500.), (1.3, 1500.))
+  tici.frame(tap(1.6, 1990., 145.)) if one_frame else tici.taps((1.6, 1990.))
+  assert len(tici.buttons) == 1 and not tici.sent
 
 
 def test_c3_the_corner_is_road_in_the_new_ui(tici):

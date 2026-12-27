@@ -45,7 +45,7 @@ class MainLayout(Widget):
     self._pm = messaging.PubMaster(['bookmarkButton'])
     self._bookmark_taps = TripleTap(gui_app.width)
     self._road_pressed = False
-    self._taps_go_on = False     # a press of this frame goes on with the taps before it
+    self._taps_go_on = False     # a press of this frame only goes on with the tap before it
     self._sidebar_before: tuple[bool, float | None] = (False, None)
 
     # Set callbacks
@@ -139,7 +139,7 @@ class MainLayout(Widget):
     self._layouts[MainState.HOME].set_settings_callback(lambda: self.open_settings(PanelType.TOGGLES))
     self._layouts[MainState.SETTINGS].set_callbacks(on_close=self._set_mode_for_state)
     self._layouts[MainState.ONROAD].set_click_callback(self._on_onroad_clicked)
-    # The sidebar that the first tap opened must not take the next ones at the same place for its buttons.
+    # The sidebar that a tap has just opened must not take the next one at the same place for its buttons.
     self._sidebar.set_touch_valid_callback(lambda: not self._taps_go_on)
     device.add_interactive_timeout_callback(self._set_mode_for_state)
 

@@ -8,13 +8,16 @@ const WHY = Object.freeze({
   wifi: ["bookmark_why_wifi", "It goes by itself once the comma is on Wi-Fi."],
   failed: ["bookmark_why_failed", "Sending it broke off."],
   stopped: ["bookmark_why_stopped", "Sending it was stopped."],
+  unsaved: ["bookmark_why_unsaved", "\"Don't send\" could not be saved yet. After a restart it may be sent: press it once more."],
 });
 
 export function bookmarkOffersHtml(items, { escapeHtml, getUIText, when, size, open = false, busy = "" }) {
   const shown = open ? items : items.slice(0, 1);
   const cards = shown.map((item) => {
     const minutes = Number(item.minutes) || 0;
-    const what = getUIText("bookmark_ask", "Send the log? {minutes} min around it, {size}", { minutes, size: size(Number(item.bytes) || 0) });
+    const refused = item.why === "unsaved";
+    const what = refused ? "" : [getUIText("bookmark_ask", "Send the log? {minutes} min around it, {size}", { minutes, size: size(Number(item.bytes) || 0) }),
+      item.mobile ? getUIText("bookmark_mobile", "over mobile data") : ""].filter(Boolean).join(" · ");
     const lines = [WHY[item.why] ? getUIText(...WHY[item.why]) : "", what].filter(Boolean);
     const off = busy ? " disabled" : "";
     return `<section class="bookmark-offer" data-bookmark="${escapeHtml(item.id)}">
@@ -24,7 +27,7 @@ export function bookmarkOffersHtml(items, { escapeHtml, getUIText, when, size, o
         ${lines.map((line) => `<span>${escapeHtml(line)}</span>`).join("")}
       </div>
       <div class="bookmark-offer__actions">
-        <button class="smallBtn btn--filled" type="button" data-bookmark-action="send"${off}>${escapeHtml(getUIText("bookmark_send", "Send log"))}</button>
+        ${refused ? "" : `<button class="smallBtn btn--filled" type="button" data-bookmark-action="send"${off}>${escapeHtml(getUIText("bookmark_send", "Send log"))}</button>`}
         <button class="smallBtn" type="button" data-bookmark-action="dismiss"${off}>${escapeHtml(getUIText("bookmark_dismiss", "Don't send"))}</button>
       </div>
     </section>`;

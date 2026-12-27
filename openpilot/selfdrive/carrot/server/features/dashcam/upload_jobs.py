@@ -638,6 +638,7 @@ async def run_upload_segments(
       phase_current=1,
       phase_total=2,
     )
+  ensure_not_canceled(job)
   response_payload["discord"] = await upload.send_discord_webhook(
     upload.discord_webhook_url(params, base_url=base_url),
     response_payload,

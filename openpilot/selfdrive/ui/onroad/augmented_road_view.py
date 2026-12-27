@@ -240,8 +240,8 @@ class AugmentedRoadView(CameraView):
     self._nui_was_active = False  # settings or home took the screen; NewUi 1 restarts its timers when it returns
 
   def button_at(self, pos) -> bool:
-    """A press here is for a button of the road view, also when it has ended within the same frame."""
-    return not nui_active() and self._hud_renderer.button_at(pos)
+    """A press here is for a button of the road view as it was drawn, also when it has ended within the same frame."""
+    return not self._drawing_nui and self._hud_renderer.button_at(pos)
 
   def _handle_mouse_press(self, pos):
     if not self.button_at(pos) and self._click_callback is not None:

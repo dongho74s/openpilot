@@ -3,7 +3,9 @@
 feedbackd writes one when it happens. The web server (server/features/dashcam/bookmark_upload.py) sends the minutes around it, or
 asks on the logs page, and says so in the file. Until then the deleter keeps those minutes to the last. Only the standard library:
 the deleter imports this."""
+import itertools
 import json
+import logging
 import math
 import os
 import re
@@ -14,7 +16,7 @@ BOOKMARK_DIR = os.path.join(os.environ.get("CARROT_DATA_DIR", "/data/carrot"), "
 BEFORE, AFTER = 5, 1            # the minutes that are sent, as with "Send this scene" of the logs page
 WAITING, HELD, SENT, DISMISSED = "waiting", "held", "sent", "dismissed"     # held: sent only when asked to
 KEPT = 5                        # the newest bookmarks still to send hold their minutes back from the deleter
-READ_MAX = 200
+READ_MAX = 200                  # read in one go: with more of them they take turns
 MINUTE_S = 60.
 ID = re.compile(r"[0-9A-Za-z_-]{1,80}\Z")
 SEGMENT = re.compile(r"([0-9A-Za-z_-]+)--(\d+)\Z")
@@ -70,12 +72,15 @@ def write(record: dict, directory: str | None = None) -> None:
     json.dump(record, f, ensure_ascii=False, separators=(",", ":"))
     f.flush()
     os.fsync(f.fileno())        # the car may be switched off right after
-  os.replace(tmp, path)
-  folder = os.open(directory, os.O_RDONLY)
+  os.replace(tmp, path)         # from here on it is there for everyone
   try:
-    os.fsync(folder)            # the name is in the folder
-  finally:
-    os.close(folder)
+    folder = os.open(directory, os.O_RDONLY)
+    try:
+      os.fsync(folder)          # the name is in the folder
+    finally:
+      os.close(folder)
+  except OSError as e:
+    logging.getLogger(__name__).warning("%s: the folder could not be synced: %s", path, e)
 
 
 def add(log_root: str, route: str, at: float | None = None, directory: str | None = None) -> dict | None:
@@ -118,13 +123,26 @@ def names(directory: str | None = None) -> list[tuple[str, int, int, str]]:
   return sorted((match["route"], int(match["index"]), int(match["tenths"]), match[1]) for match in found)
 
 
-def read_all(directory: str | None = None, near: str | None = None) -> list[dict]:
-  """The oldest first. near: only those that this minute belongs to."""
-  found = names(directory)
-  if near is not None:
-    route, index = split(near)
-    found = [item for item in found if item[0] == route and -AFTER <= item[1] - index <= BEFORE]
-  return [record for *_, bookmark in found[-READ_MAX:] if (record := read(bookmark, directory)) is not None]
+def near(segment: str, found: list[tuple]) -> list[tuple]:
+  """Those of names() that this minute belongs to."""
+  route, index = split(segment)
+  return [item for item in found if item[0] == route and -AFTER <= item[1] - index <= BEFORE]
+
+
+def portions(found: list[tuple]) -> list[list[tuple]]:
+  """names() in parts of READ_MAX or a little more, the newest first. A drive stays whole: what went with one bookmark counts for
+  the others of it."""
+  parts: list[list[tuple]] = [[]]
+  for _, drive in reversed([(route, list(items)) for route, items in itertools.groupby(found, lambda item: item[0])]):
+    if len(parts[-1]) >= READ_MAX:
+      parts.append([])
+    parts[-1] = drive + parts[-1]
+  return parts
+
+
+def read_all(directory: str | None = None, found: list[tuple] | None = None) -> list[dict]:
+  """The oldest first. found: only these of names()."""
+  return [record for *_, bookmark in (names(directory) if found is None else found) if (record := read(bookmark, directory)) is not None]
 
 
 def remove(bookmark: str, directory: str | None = None) -> bool:
