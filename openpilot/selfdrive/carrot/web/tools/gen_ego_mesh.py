@@ -1,40 +1,36 @@
 #!/usr/bin/env python3
-"""The user's 2023 Traverse Redline as a light 3D model for the FFSD views: assets/pretty/ego_traverse_mesh.bin, from the
-detailed model that was made for it (Traverse-Redline-2023.glb, 516,000 triangles, not in the repository).
+"""The user's 2023 Traverse Redline as a light 3D model for the FFSD views, from the detailed one that was made for it
+(Traverse-Redline-2023.glb and .blend, 1,420,902 triangles, not in the repository).
 
-  python3 openpilot/selfdrive/carrot/web/tools/gen_ego_mesh.py <Traverse-Redline-2023.glb>
-(needs numpy and clang++; about ten seconds)
+  python3 openpilot/selfdrive/carrot/web/tools/gen_ego_mesh.py <folder with both files> <python that has bpy 4.3>
+(needs numpy, cv2 and clang++; two minutes)
 
-Letters, bolts, sensors and what is behind the wheels are left out, then gen_ego_mesh.cc drops every triangle that nobody can
-see from outside, merges what is left within 4 mm and works out how much sky each corner sees. The file: 'HLM1', the length of
-the header (uint32), the header (JSON: unit, length, width, height, parts) and the data that the header points into. A part
-has one colour (sRGB), a gloss, perhaps a lamp ('left', 'right', 'brake', 'head'), and pos (int16 x4, times unit), nrm (int8 x4
-/ 127), light (uint8 / 255: the sky) and idx (uint16 x3 per triangle). x ahead, y left, z up, metres, from the ground
-under the middle of the car.
+Hundreds of small parts would flicker at the size of a screen's car. So gen_ego_mesh.cc puts one closed shell around the
+detailed car, gen_ego_bake.py (in Blender) bakes how it looks under an even sky onto that shell, and this packs the two:
+
+ego_traverse_mesh.bin: 'HLM1', the length of the header (uint32), the header (JSON: unit, length, width, height, skin, glow,
+parts) and the data that the header points into. A part has a lamp (None: the whole car) and pos (int16 x4, times unit), nrm
+(int8 x4 / 127), uv (uint16 x2 / 65535, from the pictures' top left), shine (uint8 / 255) and idx (uint16 x3 per triangle).
+x ahead, y left, z up, metres, from the ground under the middle of the car.
+ego_traverse_skin.jpg: its colours, light and shade included. ego_traverse_glow.png: what its lamps add; the parts 'left',
+'right', 'brake' and 'head' are the triangles where they are.
 """
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE.parent / 'assets/pretty/ego_traverse_mesh.bin'
-TOLERANCE_MM, CREASE, UNIT = 4., np.cos(np.radians(38)), .0001
-PEARL, OPTIC, SMOKED = 'G1W • Abalone White Pearl', 'Optic • lightguide', 'Windshield • smoked'
-LENS, RUBY = 'Tail lens • reflector', 'Tail lens • dark ruby'
-SMALL = re.compile(r'lettering|letter|badge|Lug recess|Six lug|Hub bowtie|Sidewall grip|tread blocks|Park sensor|Keyless|Plate fixing|AWD|'
-                   r'Fuel filler lid$|medallion|Surround camera|Front camera|Reverse camera|Disc ring|brake disc|Brake caliper|'
-                   r'Axle boss|Heated rear glass|Projector element', re.I)
-FINE = re.compile(r'gasket|gap|seam|shut line|seal|joint|inner edge|glint|highlight|fin$|rib|Spoke bevel|Sidewalls|Rim protector|lip|reflection', re.I)
-# Thin things that lie on each other keep their shape, or one would show through the other.
-THIN = re.compile(r'SkyScape|rain channel|roof rail|Windshield ceramic|laminated glass|solar glass|privacy glass|glazing$|window surround|'
-                  r'quarter window|pillar|Hood . roof|cant rail|Lower lamp|garnish|crystal|contour lens|swept tip|Twin LED|LED sweep|high stop', re.I)
-LIFT = {'SkyScape • panoramic panel': .006, 'Front laminated glass': .003, 'Liftgate solar glass': .003}
+OUT = HERE.parent / 'assets/pretty'
+GAP, TOLERANCE = .035, .002                       # m: narrower gaps are closed; how far the shell may be off
+SIZE, UNIT, EXPOSURE = 2048, .0001, .87
+LEFT_OUT = re.compile(r'Infinity|cove|floor$|wiper|demister|Panel split|Handle hinge|badge|formed roof rail|Rail • flush gasket', re.I)
+RAIL = 'Traverse • formed roof rail'
 
 
 def matrix(node):
@@ -53,7 +49,7 @@ def normals(v, f):
 
 
 def read_glb(path):
-  """Every object as (name, name of its parents too, material, corners, triangles), and the colour of each material."""
+  """Every object as (name, corners, triangles)."""
   raw = Path(path).read_bytes()
   size = int(np.frombuffer(raw, '<u4', 1, 12)[0])
   scene, data = json.loads(raw[20:20 + size]), raw[20 + size + 8:]
@@ -66,124 +62,162 @@ def read_glb(path):
 
   found = []
 
-  def walk(index, parent, names):
+  def walk(index, parent):
     node = scene['nodes'][index]
-    m, names = parent @ matrix(node), [*names, node.get('name', '')]
+    m = parent @ matrix(node)
     for part in scene['meshes'][node['mesh']]['primitives'] if 'mesh' in node else ():
       v = (m[:3, :3] @ values(part['attributes']['POSITION']).T).T + m[:3, 3]
       f = values(part['indices']).reshape(-1, 3).astype(np.int32)
       if np.linalg.det(m[:3, :3]) < 0:
         f = f[:, ::-1]
-      if names[-1].startswith('Gloss black roof rail') and np.einsum('ij,ij->', v[f[:, 0]] - v.mean(0), normals(v, f)) < 0:
-        f = f[:, ::-1]    # one of the two is inside out in the model
-      found.append((re.sub(r'\.\d+$', '', names[-1]), ' > '.join(names[-3:]), scene['materials'][part['material']]['name'],
-                    np.stack([-v[:, 0], v[:, 2], v[:, 1]], 1), f))
+      found.append((re.sub(r'\.\d+$', '', node.get('name', '')), np.stack([-v[:, 0], v[:, 2], v[:, 1]], 1), f))
     for child in node.get('children', ()):
-      walk(child, m, names)
+      walk(child, m)
   for root in scene['scenes'][0]['nodes']:
-    walk(root, np.eye(4), [])
-  linear = {m['name']: np.array(m['pbrMetallicRoughness'].get('baseColorFactor', [1, 1, 1, 1])[:3]) for m in scene['materials']}
-  return found, {k: [round(float(12.92*x if x <= .0031308 else 1.055*x**(1/2.4) - .055), 3) for x in c] for k, c in linear.items()}
+    walk(root, np.eye(4))
+  return found
 
 
-def lifted(name, v, f):
-  n = np.zeros_like(v)
-  if by := LIFT.get(name, 0.):
-    for k in range(3):
-      np.add.at(n, f[:, k], normals(v, f))
-    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
-  return v + by * n
+def rails(objects):
+  """Each roof rail every 2 cm along the car: x, the y of its middle, half its width and the z of its top."""
+  for name, v, _ in objects:
+    if name == RAIL:
+      x = np.arange(v[:, 0].min() + .005, v[:, 0].max(), .02)
+      cut = [v[abs(v[:, 0] - a) < .025] for a in x]
+      low, high, top = (np.array([pick(c[:, k]) for c in cut]) for pick, k in ((np.min, 1), (np.max, 1), (np.max, 2)))
+      smooth = [np.convolve(np.pad(a, 2, 'edge'), np.ones(5) / 5, 'valid') for a in ((low + high) / 2, (high - low) / 2, top)]
+      yield np.column_stack([x, *smooth])
 
 
-def tolerance(name, path):
-  if THIN.search(name):
-    return .45
-  if FINE.search(name):
-    return 2.2
-  return 1.6 if 'wheel' in path.lower() or 'spoke' in name.lower() or 'tyre' in name.lower() else 1.
+def solid(rail):
+  """It stands on arches a few cm above the roof, too fine for the shell: a bar down into the roof instead."""
+  side = np.array([(-1, 0, 1.6), (-1, -.018, 0), (-.72, -.005, 0), (0, 0, 0), (.72, -.005, 0), (1, -.018, 0), (1, 0, 1.6)])
+  v = np.concatenate([[(x, y + a * half, z or top + down) for a, down, z in side] for x, y, half, top in rail])
+  n, k = len(side), len(rail)
+  quads = [(i * n + a, i * n + (a + 1) % n, i * n + n + (a + 1) % n, i * n + n + a) for i in range(k - 1) for a in range(n)]
+  f = [t for a, b, c, d in quads for t in ((a, b, c), (a, c, d))]
+  f += [t for a in range(1, n - 1) for t in ((0, a + 1, a), ((k - 1) * n, (k - 1) * n + a, (k - 1) * n + a + 1))]
+  f = np.array(f)
+  return v, f if np.einsum('ij,ij->', v[f[:, 0]] - v.mean(0), normals(v, f)) > 0 else f[:, ::-1]
 
 
-def part_of(name, path, material, middle, colors):
-  """(part, colour, gloss, lamp) of an object."""
-  low, kind = (name + ' ' + path).lower(), material.split(' • ')[0]
-  if middle[0] < 0 and (kind == 'Tail lens' or kind == 'Signature'):
-    if 'high stop' in low:
-      return 'stop', colors[material], .6, 'brake'
-    return ('reflector', colors[LENS], .5, None) if middle[2] < .72 else ('tail', colors[LENS], .7, 'tail')
-  if middle[0] > 1.6 and abs(middle[1]) < .98 and ('ice white' in material or 'lightguide' in material):
-    return 'head', colors[OPTIC], .8, 'head'
-  if 'Pearl' in material or 'Handle cup' in material:
-    return 'body', colors[PEARL], .55, None
-  for kinds, part, color, gloss in ((('Windshield', 'Solar glass', 'Optic'), 'glass', SMOKED, 1.), (('Sidewalls', 'Tread'), 'tyre', 'Tread • satin', .05),
-                                    (('Torch red',), 'red', material, .4), (('Reflector',), 'amber', material, .4),
-                                    (('Brightwork', 'Rotor'), 'chrome', material, .9), (('EPDM', 'Apertures'), 'seam', 'Apertures • deep black', .1),
-                                    (('Black ice', 'Titanium'), 'dark_chrome', 'Black ice • dark chrome', .8)):
-    if kind in kinds:
-      return part, colors[color], gloss, None
-  return 'black', colors['Onyx • gloss black'], .5, None
-
-
-def light_model(objects):
-  """(corners, triangles with their object, sky per corner of each triangle) of gen_ego_mesh.cc."""
-  keep = [o for o in objects if not SMALL.search(o[0])]
-  starts = np.cumsum([0] + [len(o[3]) for o in keep])
-  corners = np.concatenate([lifted(o[0], o[3], o[4]) for o in keep]).astype('<f4')
-  triangles = np.concatenate([np.column_stack([o[4] + s, np.full(len(o[4]), i)]) for i, (o, s) in enumerate(zip(keep, starts, strict=False))]).astype('<i4')
-  with tempfile.TemporaryDirectory() as folder:
-    tool, before, after = (Path(folder) / name for name in ('cut', 'before', 'after'))
-    sdk = []
-    if shutil.which('xcrun'):
-      root = subprocess.check_output(['xcrun', '--show-sdk-path'], text=True).strip()
-      sdk = ['-isysroot', root, '-I' + root + '/usr/include/c++/v1']
-    subprocess.run(['clang++', '-std=c++17', '-O3', '-ffast-math', '-pthread', *sdk, str(HERE / 'gen_ego_mesh.cc'), '-o', str(tool)], check=True)
-    before.write_bytes(np.array([len(corners), len(triangles), len(keep)], '<i4').tobytes() + corners.tobytes() + triangles.tobytes() +
-                       np.array([tolerance(o[0], o[1]) for o in keep], '<f4').tobytes())
-    subprocess.run([str(tool), str(before), str(after), str(TOLERANCE_MM)], check=True)
-    raw = after.read_bytes()
+def shell(objects, folder):
+  """corners and triangles"""
+  keep = [o[1:] for o in objects if not LEFT_OUT.search(o[0])] + [solid(rail) for rail in rails(objects)]
+  corners, sizes = [v for v, _ in keep], np.cumsum([0] + [len(v) for v, _ in keep])
+  triangles = [f + k for (_, f), k in zip(keep, sizes, strict=False)]
+  corners.append(np.array([[-2.2, -.8, .24], [2.2, -.8, .24], [2.2, .8, .24], [-2.2, .8, .24]]))       # closed below
+  triangles.append(np.array([[0, 1, 2], [0, 2, 3]]) + sizes[-1])
+  v, f = np.concatenate(corners).astype('<f4'), np.concatenate(triangles).astype('<i4')
+  (folder / 'in.bin').write_bytes(np.array([len(v), len(f)], '<i4').tobytes() + v.tobytes() + f.tobytes())
+  build = ['clang++', '-std=c++17', '-O3', '-ffast-math', '-pthread', str(HERE / 'gen_ego_mesh.cc'), '-o', str(folder / 'shell')]
+  if sys.platform == 'darwin':
+    sdk = subprocess.check_output(['xcrun', '--show-sdk-path'], text=True).strip()
+    build[1:1] = ['-isysroot', sdk, f'-I{sdk}/usr/include/c++/v1']
+  subprocess.run(build, check=True)
+  subprocess.run([folder / 'shell', folder / 'in.bin', folder / 'shell.bin', str(GAP), str(TOLERANCE)], check=True)
+  raw = (folder / 'shell.bin').read_bytes()
   nv, nt = np.frombuffer(raw, '<i4', 2)
-  v = np.frombuffer(raw, '<f4', nv * 3, 8).reshape(-1, 3).astype(float)
-  t = np.frombuffer(raw, '<i4', nt * 4, 8 + nv * 12).reshape(-1, 4)
-  return keep, v, t, np.frombuffer(raw, '<f4', nt * 3, 8 + nv * 12 + nt * 16).reshape(-1, 3).clip(0, 1)
+  return np.frombuffer(raw, '<f4', nv * 3, 8).reshape(-1, 3), np.frombuffer(raw, '<i4', nt * 3, 8 + nv * 12).reshape(-1, 3)
 
 
-def smooth(v, f, sky):
-  """Corners with their normals: shared over round shapes, split at edges. (positions, normals, sky, indices)"""
-  n = normals(v, f)
-  area = np.linalg.norm(n, axis=1)
-  f, sky, n = f[area > 1e-9], sky[area > 1e-9], n[area > 1e-9]
-  unit, around = n / np.linalg.norm(n, axis=1)[:, None], {}
-  for k, corners in enumerate(f):
-    for c, q in enumerate(corners):
-      around.setdefault(int(q), []).append((k, c))
-  position, normal, light, index, seen = [], [], [], [], {}
-  for k, corners in enumerate(f):
-    for q in corners:
-      near = [(e, c) for e, c in around[int(q)] if unit[e] @ unit[k] > CREASE]
-      m = n[[e for e, _ in near]].sum(0)
-      m /= max(np.linalg.norm(m), 1e-12)
-      key = (int(q), *np.round(m * 48).astype(int))
-      if key not in seen:
-        seen[key] = len(position)
-        position.append(v[q])
-        normal.append(m)
-        light.append(np.mean([sky[e][c] for e, c in near]))
-      index.append(seen[key])
-  assert len(position) < 65536
-  return np.array(position), np.array(normal), np.array(light), np.array(index, '<u2')
+def srgb(x):
+  x = np.clip(x, 0, 1)
+  return np.where(x <= .0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - .055)
 
 
-def main():
-  objects, colors = read_glb(sys.argv[1])
-  keep, v, t, sky = light_model(objects)
-  parts = {}
-  for i in np.unique(t[:, 3]):
-    mine = t[:, 3] == i
-    f, s = t[mine][:, :3], sky[mine]
-    name, color, gloss, lamp = part_of(*keep[i][:3], v[f].reshape(-1, 3).mean(0), colors)
-    left = v[f].mean(1)[:, 1] > 0
-    for part, which in ((name + '_left', left), (name + '_right', ~left)) if lamp == 'tail' else ((name, np.ones(len(f), bool)),):
-      if which.any():
-        parts.setdefault(part, (color, gloss, part.split('_')[-1] if lamp == 'tail' else lamp, []))[3].append((f[which], s[which]))
+def sized(a, size=SIZE):
+  k = a.shape[0] // size
+  return a.reshape(size, k, size, k, -1).mean((1, 3)) if k > 1 else a
+
+
+def paint(uv, values, size=SIZE):
+  """each triangle in one value"""
+  out, q = np.zeros((size, size), np.float32), np.stack([uv[..., 0] * size, (1 - uv[..., 1]) * size], -1)
+  for t, value in zip(q, values, strict=True):
+    if value:
+      cv2.fillConvexPoly(out, np.round(t * 16).astype(np.int32), float(value), shift=4)
+  return out
+
+
+def filled(a, sure):
+  """where nothing was hit: from what lies around it"""
+  steps = [(a * sure, sure)]
+  while steps[-1][0].shape[0] > 4:
+    c, w = (v.reshape(v.shape[0] // 2, 2, v.shape[1] // 2, 2, -1).sum((1, 3)) for v in steps[-1])
+    steps.append((c / np.maximum(w, 1e-9) * np.minimum(w, 1.), np.minimum(w, 1.)))
+  out = steps[-1][0] / np.maximum(steps[-1][1], 1e-9)
+  for c, w in steps[-2::-1]:
+    out = c + (1 - np.minimum(w, 1.)) * np.repeat(np.repeat(out, 2, 0), 2, 1)
+  return out
+
+
+def on_rails(corners, uv, size, along):
+  """The pixels on a rail and beside it: rows, columns, how far from it (below 0: on it) and how far below its top."""
+  found = [np.zeros((4, 0))]
+  for rail in along:
+    x, y, z = np.moveaxis(corners, -1, 0)
+    near = (abs(y - np.interp(x, rail[:, 0], rail[:, 1])).min(1) < .12) & (z.max(1) > 1.6) & (x.max(1) > rail[0, 0] - .04) & (x.min(1) < rail[-1, 0] + .04)
+    for corner, place in zip(corners[near], np.stack([uv[near][..., 0], 1 - uv[near][..., 1]], -1) * size - .5, strict=True):
+      (x0, y0), (x1, y1) = np.floor(place.min(0)).astype(int) - 1, np.ceil(place.max(0)).astype(int) + 2
+      column, row = (a.ravel() for a in np.meshgrid(np.arange(max(x0, 0), min(x1, size)), np.arange(max(y0, 0), min(y1, size))))
+      share = np.linalg.pinv(np.vstack([place.T, np.ones(3)])) @ np.stack([column, row, np.ones(len(row))])
+      inside = (share > -1.5 / max(1., np.ptp(place, 0).min())).all(0)      # and the pixels at its rim
+      (px, py, pz), row, column = share[:, inside].T.dot(corner).T, row[inside], column[inside]
+      middle, half, top = (np.interp(px, rail[:, 0], rail[:, k]) for k in (1, 2, 3))
+      off = np.maximum(abs(py - middle) - half, np.maximum(rail[0, 0] - px, px - rail[-1, 0]))
+      found.append(np.stack([row, column, off - .006, top - pz]))
+  return np.concatenate(found, 1)
+
+
+def pictures(v, f, uv, along, baked):
+  """the skin, the glow (both sRGB, 0 to 1), how strong a lamp is and where there is glass"""
+  light, hit = baked['lit'], (baked['hit'][..., :1] > .5).astype(np.float32)
+  middle = v[f].mean(1)
+  light = filled(light, hit)
+  row, column, off, below = on_rails(v[f], uv, len(light), along)      # not those of the detailed car: painted, with their shade
+  at, on, beside = (row.astype(int), column.astype(int)), off < 0, (off > .03) & (off < .06)
+  roof, shade = np.median(light[at][beside], 0), .7 + .3 * np.clip(off / .03, 0, 1)[:, None] ** .7
+  color = np.where(on[:, None], (.008 + .014 * np.clip((.03 - below) / .025, 0, 1))[:, None], roof * shade)
+  use = off < .03
+  light[at[0][use], at[1][use]] = color[use]
+  skin = srgb(sized(light) * EXPOSURE).astype(np.float32)
+  skin = np.clip(cv2.bilateralFilter(skin, 5, .035, 1.6), 0, 1)                  # the grain of the baking
+  dark = np.clip((.30 - cv2.GaussianBlur(skin.max(2), (0, 0), 1.5)) / .08, 0, 1)      # a lamp is behind black glass
+  lamp = cv2.morphologyEx(sized(baked['lamp']), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41)))
+  front = paint(uv, np.where(middle[:, 0] > 1.9, middle[:, 2], 0))      # and nothing of what lies beside it in the picture alone
+  rear, ahead = paint(uv, (middle[:, 0] < -1.7) & (middle[:, 2] > .8)), front > 0
+  red, white = lamp[..., 0] * dark * rear, np.where(front > .86, lamp[..., 1] * dark * .45, sized(baked['mask'])[..., 1] * ahead)
+  red, white = (np.clip(1.1 * a + .55 * cv2.GaussianBlur(a, (0, 0), 4.4) + .25 * cv2.GaussianBlur(a, (0, 0), 10), 0, 1) * there
+                for a, there in ((red.astype(np.float32), rear), (white.astype(np.float32), ahead)))
+  return skin, np.clip(red[..., None] * [1., .10, .08] + white[..., None] * [1., .97, .9], 0, 1), np.maximum(red, white), sized(baked['mask'])[..., 2]
+
+
+def pack(v, f, uv, along, baked):
+  skin, glow, strong, glass = pictures(v, f, uv, along, baked)
+  cv2.imwrite(str(OUT / 'ego_traverse_skin.jpg'), np.round(skin * 255).astype(np.uint8)[..., ::-1],
+              [cv2.IMWRITE_JPEG_QUALITY, 88, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+  cv2.imwrite(str(OUT / 'ego_traverse_glow.png'), np.round(glow * 255).astype(np.uint8)[..., ::-1], [cv2.IMWRITE_PNG_COMPRESSION, 9])
+
+  def at(picture, places):                        # places: 0 to 1 from the top left
+    q = np.clip((places * SIZE).astype(int), 0, SIZE - 1)
+    return picture[q[..., 1], q[..., 0]]
+
+  uv = uv * (1, -1) + (0, 1)
+  steps = np.array([(a, b, 8 - a - b) for a in range(9) for b in range(9 - a)]) / 8
+  lit = at(strong, np.einsum('kc,tcd->tkd', steps, uv)).max(1) > .03
+  x, y, z = v[f].mean(1).T
+  tail = lit & (x < -1.7) & (z < 1.4)
+  lamps = {None: np.ones(len(f), bool), 'left': tail & (y > 0), 'right': tail & (y < 0), 'brake': lit & (x < -1.7) & (z > 1.4), 'head': lit & (x > 1.5)}
+  # a corner has a place of its own in each piece of the picture
+  corners, index = np.unique(np.column_stack([f.ravel(), np.round(uv.reshape(-1, 2) * 65535).astype(int)]), axis=0, return_inverse=True)
+  of, uv, index = corners[:, 0], corners[:, 1:], index.reshape(-1, 3)
+  n, across = np.zeros_like(v), normals(v, f)
+  for k in range(3):
+    np.add.at(n, f[:, k], across)
+  n = (n / np.maximum(np.linalg.norm(n, axis=1), 1e-9)[:, None])[of]
+  shine = np.where(at(cv2.GaussianBlur(glass, (0, 0), 1.5), uv / 65535) > .5, .95, np.where(at(skin.mean(2), uv / 65535) > .45, .42, .12))
+  assert len(of) < 65536 and all(part.any() for part in lamps.values())
   data, listed = bytearray(), []
 
   def put(values):
@@ -191,17 +225,29 @@ def main():
     data.extend(values.tobytes())
     return len(data) - values.nbytes
 
-  for part in ('body', 'glass', 'black', 'tyre', 'dark_chrome', 'chrome', 'seam', 'red', 'amber', 'reflector', 'tail_left', 'tail_right', 'stop', 'head'):
-    color, gloss, lamp, pieces = parts[part]
-    p, n, l, index = smooth(v, np.concatenate([f for f, _ in pieces]), np.concatenate([s for _, s in pieces]))
-    four = np.zeros((len(p), 1))
-    listed.append({'name': part, 'color': color, 'gloss': gloss, 'lamp': lamp, 'vertices': len(p), 'triangles': len(index) // 3,
-                   'pos': put(np.round(np.hstack([p / UNIT, four])).astype('<i2')), 'nrm': put(np.round(np.hstack([n * 127, four])).astype(np.int8)),
-                   'light': put(np.round(l * 255).astype(np.uint8)), 'idx': put(index)})
-  head = json.dumps({'unit': UNIT, 'length': 5.23, 'width': 2., 'height': 1.78, 'parts': listed}, separators=(',', ':')).encode()
+  for lamp, mine in lamps.items():
+    use, idx = np.unique(index[mine], return_inverse=True)
+    none = np.zeros((len(use), 1))
+    listed.append({'name': lamp or 'body', 'lamp': lamp, 'vertices': len(use), 'triangles': int(mine.sum()),
+                   'pos': put(np.round(np.hstack([v[of[use]] / UNIT, none])).astype('<i2')),
+                   'nrm': put(np.round(np.hstack([n[use] * 127, none])).astype(np.int8)),
+                   'uv': put(uv[use].astype('<u2')), 'shine': put(np.round(shine[use] * 255).astype(np.uint8)), 'idx': put(idx.astype('<u2'))})
+  head = json.dumps({'unit': UNIT, 'length': 5.23, 'width': 2., 'height': 1.8, 'skin': 'ego_traverse_skin.jpg', 'glow': 'ego_traverse_glow.png',
+                     'parts': listed}, separators=(',', ':')).encode()
   head += b' ' * (-len(head) % 4)
-  OUT.write_bytes(b'HLM1' + np.array([len(head)], '<u4').tobytes() + head + bytes(data))
-  print(f"{OUT.name}: {sum(p['triangles'] for p in listed)} triangles, {OUT.stat().st_size} bytes")
+  (OUT / 'ego_traverse_mesh.bin').write_bytes(b'HLM1' + np.array([len(head)], '<u4').tobytes() + head + bytes(data))
+  print({p['name']: p['triangles'] for p in listed}, *((p.name, p.stat().st_size) for p in OUT.glob('ego_traverse_[msg]*')))
+
+
+def main():
+  model, blender = Path(sys.argv[1]).resolve(), sys.argv[2]
+  with tempfile.TemporaryDirectory() as folder:
+    folder = Path(folder)
+    objects = read_glb(model / 'Traverse-Redline-2023.glb')
+    v, f = shell(objects, folder)
+    subprocess.run([blender, HERE / 'gen_ego_bake.py', model / 'Traverse-Redline-2023.blend', folder], check=True, stdout=subprocess.DEVNULL)
+    baked = {k: np.load(folder / f'{k}.npy')[..., :3] for k in ('lit', 'mask', 'hit', 'lamp')}
+    pack(v, f, np.load(folder / 'uv.npy').astype(float), list(rails(objects)), baked)
 
 
 if __name__ == '__main__':

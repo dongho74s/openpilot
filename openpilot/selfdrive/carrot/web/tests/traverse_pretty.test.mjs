@@ -16,17 +16,23 @@ import {
 
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
 
-test("the HUD's own scene is the viewport fit for its 880 x 480 panel", () => {
-  const vp = M.sceneViewport(520, 0, 880, 480);
-  assert.ok(near(vp.focal, 520) && near(vp.camH, 3.9, 0.01) && near(vp.horizon, 74, 0.6) && near(vp.cx, 960));
-  // the road ends at the bottom edge and the projection matches the HUD's numbers
-  assert.ok(near(M.project(vp, 0, M.ROAD_NEAR_M)[1], 485, 0.6));
+test("the road is seen as on the external HUD: from 7 m over it, 13.2 m behind our car, in true perspective", () => {
+  const vp = M.prettyLayout(1920, 480).scene, at = (lateral, forward) => M.project(vp, lateral, forward).map(Math.round);
+  // cluster_road.py: horizon at 112, our rear bumper at 370, 36.9 px a metre there; its road reaches from 604 to 1316
+  assert.deepEqual([vp.cx, vp.horizon, vp.scale, vp.left, vp.right, Math.round(vp.fade)], [960, 112, 1, 604, 1316, 118]);
+  assert.deepEqual([at(0, M.REAR_M), at(1.75, M.REAR_M), at(-5.25, 20), at(0, M.SCENE_FAR_M)], [[960, 370], [1025, 370], [890, 206], [960, 135]]);
+  assert.ok(near(M.farFade(10), 1) && near(M.farFade(78), 0.5 ** 1.7) && M.farFade(130) === 0);
+  assert.ok(M.sideFade(vp, 604) === 0 && near(M.sideFade(vp, 663), 0.5) && M.sideFade(vp, 960) === 1);
+  // the road runs on behind the car, past the bottom edge, and a screen height maps back to its distance
+  assert.ok(M.project(vp, 0, M.ROAD_NEAR_M)[1] > 485);
   assert.ok(near(M.forwardAtY(vp, M.project(vp, 1, 37)[1]), 37, 1e-6));
-  // a tall narrow viewport raises the camera so the road still reaches the top; a short wide one keeps the HUD camera
-  assert.ok(M.sceneViewport(0, 0, 400, 600).camH > 6);
-  assert.ok(near(M.sceneViewport(0, 0, 1400, 200).camH, 3.9, 0.15));
-  // a short wide viewport keeps the HUD proportions instead of zooming the road in
-  assert.ok(near(M.sceneViewport(0, 0, 600, 252).focal, 520 * 252 / 480));
+  for (const [w, h] of [[880, 480], [400, 600], [1280, 720], [560, 420], [390, 520], [600, 252], [1400, 200]]) {
+    const v = M.sceneViewport(0, 0, w, h), lanes = w / (v.focal * 3.5 / M.EGO_DEPTH), [, y] = M.projectDepth(v, 0, M.EGO_DEPTH);
+    assert.ok(near(v.focal / v.scale, 486.5, 0.1) && v.left >= 0 && v.right <= w, `${w}x${h}: the same picture, ${v.scale.toFixed(2)} of its size`);
+    assert.ok(lanes > 3.2, `${w}x${h}: ${lanes.toFixed(1)} lanes`);
+    assert.ok(v.horizon >= 0 && v.horizon <= h * 0.45, `${w}x${h}: horizon ${v.horizon}`);
+    assert.ok(y > h * 0.55 && y < h, `${w}x${h}: our car stands low in the picture, ${y}`);
+  }
 });
 
 test("one reading order on every shape: this car and the road on the left (or top left), the way on the right", () => {
@@ -56,13 +62,50 @@ test("one reading order on every shape: this car and the road on the left (or to
   }
 });
 
+test("a painted line is as wide as on the road by our car, never thinner than a pixel far away, and wider when it runs aslant", () => {
+  const vp = M.prettyLayout(1920, 480).scene, big = M.sceneViewport(0, 0, 1424, 960, 112);
+  assert.ok(near(2 * M.lineHalf(vp, M.EGO_DEPTH, 0), 0.11 * 36.86 + 0.5, 0.01));
+  assert.ok(near(2 * M.lineHalf(vp, 140, 0), 1.15 + 3.475 / 60 + 0.5, 0.01));
+  assert.ok(near(M.lineHalf(vp, 140, 7) / M.lineHalf(vp, 140, 0), Math.SQRT2, 1e-6));
+  assert.ok(near(M.lineHalf(big, 60, 3), 2 * M.lineHalf(vp, 60, 3), 1e-9), "twice as large a picture has lines twice as wide");
+});
+
+test("the road's soft edge is brightest 0.87 m outside the last line and gone at 0.07 and 1.92 m", () => {
+  const light = (d) => M.EDGE_BANDS.find(({ from, to }) => d >= from && d < to)?.light ?? 0;
+  assert.deepEqual([light(0.05), light(1.95)], [0, 0]);
+  assert.ok(near(light(0.87), 1, 0.06) && near(light(0.47), 0.62, 0.06) && near(light(1.22), 0.55, 0.06));
+  M.EDGE_BANDS.forEach((b, i) => assert.ok(i === 0 || near(b.from, M.EDGE_BANDS[i - 1].to, 1e-9), "side by side, no gap"));
+});
+
+test("a road user stands where the radar has it; one beside our rear end is drawn there", () => {
+  assert.equal(M.carPlace(20, 0), 22);
+  assert.equal(M.carPlace(3, 0.5), 5);
+  assert.ok(near(M.carPlace(0.5, 3.5), M.REAR_M) && near(M.carPlace(-6, -3.5), M.REAR_M - 5.2) && near(M.carPlace(7, 3.5), 9));
+});
+
+test("the path ends under the car we follow, not beside one in the next lane", () => {
+  const end = (lateral) => { const s = new M.PrettySmoother(); return s.update({ speedKph: 40, engaged: true, pathEnd: 80, cars: [{ key: "L1", forward: 25, lateral, speed: 10, lead: true }] }, 0).pathEnd; };
+  assert.deepEqual([end(0.2), end(3)], [28, 80]);
+  assert.ok(M.pathAlpha(20, 28) < M.pathAlpha(10, 28) && M.pathAlpha(28, 28) === 0 && near(M.pathAlpha(10, 28), 0.96));
+});
+
+test("the path stops where the model's jumps aside at the end of a stop, and keeps every turn a car can make", () => {
+  const stop = [[0, 0], [1.2, 0], [4.6, 0.01], [9.8, 0.01], [15.9, 0.02], [21.9, 0.02], [26.2, -0.03], [27.1, 0.1], [27.6, 0.5], [28, 1.29], [28.5, 5.21]];
+  assert.deepEqual(M.steadyPath(stop), stop.slice(0, 8));
+  const turn = Array.from({ length: 33 }, (_, i) => { const a = Math.PI / 2 * (i / 32) ** 2; return [6 * Math.sin(a), 6 - 6 * Math.cos(a)]; });
+  assert.deepEqual(M.steadyPath(turn).at(-1), turn.at(-1));
+  assert.equal(M.steadyPath([[0, 0], [0.1, 0], [0.1, 0.3]]).length, 2, "standing still");
+  assert.deepEqual(M.steadyPath([]), []);
+  const st = new LiveState();
+  st.onModel({ laneLines: [{}, {}, {}, {}], laneLineProbs: [0, 0, 0, 0], roadEdges: [], position: { x: stop.map((p) => p[0]), y: stop.map((p) => p[1]) } }, 1);
+  assert.equal(prettyInput(st, 1, [0, 0, 0, 0], 0).path.length, 8, "and that is what is drawn");
+});
+
 test("dashes stay on the road: after driving one dash period they are back where they were", () => {
-  const vp = M.sceneViewport(520, 0, 880, 480);
-  const line = [[0, -1.8], [100, -1.8]];
-  const at = (travel) => M.laneSegments(vp, line, "dashed", travel).map((s) => s.samples[0].f.toFixed(3)).join(",");
+  const at = (travel) => M.laneSpans("dashed", travel).map(([a, b]) => `${a.toFixed(3)}-${b.toFixed(3)}`).join(",");
   assert.equal(at(0), at(M.LANE_DASH_PERIOD_M));
   assert.notEqual(at(0), at(3));
-  assert.equal(M.laneSegments(vp, line, "solid").length, 1);
+  assert.deepEqual(M.laneSpans("solid"), [[M.ROAD_NEAR_M, M.SCENE_FAR_M]]);
 });
 
 test("the lead glides between the radar and camera estimates instead of blinking", () => {
@@ -547,9 +590,18 @@ test("the atlas has every kind at every angle, with lamp boxes inside the lamp a
   const rect = (kind) => M.spriteRect(vp, M.spriteBlend(index, vp, 0, M.carDepth(20, 0), 0, kind)[0][0], 0, M.carDepth(20, 0));
   assert.ok(rect("truck")[3] > rect("car")[3] * 1.6);
   assert.ok(rect("ped")[2] < rect("car")[2] * 0.5);
+  // the clay atlas (web/tools/gen_clay_sprites.py): from six distances, mirrored to the left, cars and motorcycles also from the front
+  const clay = JSON.parse(readFileSync(new URL("../assets/pretty/clay.json", import.meta.url), "utf8")), models = M.indexSprites(clay);
+  assert.deepEqual(Object.keys(models.kinds).sort(), ["car", "carFront", "moto", "motoFront", "ped", "truck", "truckFront"]);
+  for (const k of Object.values(models.kinds)) assert.deepEqual([k.elevs.length, k.yaws.length, k.byAngle.size], [6, 19, 114]);
+  for (const f of clay.frames) assert.ok(f.x + f.w <= clay.width && f.y + f.h <= clay.height && f.ax > 0 && f.ax < f.w);
+  const depth = M.sceneDepth(10), [frame] = M.spriteBlend(models, vp, 3.5, depth)[0], [left] = M.spriteBlend(models, vp, -3.5, depth)[0];
+  assert.deepEqual([left.x, left.y, left.yaw, !!left.mirrored, !!frame.mirrored], [frame.x, frame.y, -frame.yaw, true, false]);
+  const a = M.spriteRect(vp, frame, 3.5, depth), b = M.spriteRect(vp, left, -3.5, depth);
+  assert.ok(near(a[0] - 960, 960 - b[0] - b[2]), "the left one is the right one's mirror image");
   // an old car-only atlas still draws every kind (as a car)
   const old = M.indexSprites({ frames: meta.frames.filter((f) => f.kind === "car").map(({ kind, ...f }) => f) });
-  assert.equal(M.spriteBlend(old, vp, 0, M.carDepth(20, 0), 0, "ped")[0][0].w, rect("car")[2] / (vp.focal / M.carDepth(20, 0) / 80));
+  assert.equal(M.spriteBlend(old, vp, 0, M.carDepth(20, 0), 0, "ped")[0][0].w, rect("car")[2] / (vp.focal / M.carDepth(20, 0) / 80 * M.CAR_SCALE));
 });
 
 test("the atlases are fetched under the stamp of the frame table that places them", async () => {

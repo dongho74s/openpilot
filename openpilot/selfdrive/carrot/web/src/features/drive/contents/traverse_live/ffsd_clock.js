@@ -1,0 +1,204 @@
+// FFSD mode's one clock and one place: where our car is at any moment, worked out from what the comma last said and carried on until
+// it says more. Everything on the road is kept on the ground and drawn from there (ffsd_motion.js), so that all of it moves as one.
+//
+// The ground: x, y in metres, h our heading (rad, to the left), s metres driven. Seen from the car, x is forward and y to the right.
+const STEP_S = 0.02, KEEP_S = 2, DRIFT_S = 0.001, ANOTHER_RUN_S = 3;
+const ON_S = 0.5, TURN_ON_S = 0.6;            // a speed goes on with its acceleration this long; the model's own turn too
+const SCALE_FROM = 3, SCALE_GAIN = 0.03, SCALE_LATE_S = 0.05, SCALE_NOISE = 0.01, SCALE_PRIOR = 0.3;
+const WHEEL_LATE_S = 0.14, WHEEL_BEND = 3e-4;      // the car turns so long after its steering wheel, by so much (1/m) for a degree of it (measured on logs)
+const HOME = 6;                               // how fast a corrected place is reached (1/s)
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/** What is left of a way, x[i], and its speed v[i], `dt` later: critically damped toward 0, so that neither jumps. most: never faster than
+ * about this (m/s); what is too much for that waits. */
+export function settle(x, v, i, rate, dt, most = Infinity) {
+  const all = x[i], a = most < Infinity ? clamp(all, -2 * most / rate, 2 * most / rate) : all, push = v[i] + rate * a, fade = Math.exp(-rate * dt);
+  x[i] = all - a + (a + push * dt) * fade; v[i] = (v[i] - rate * push * dt) * fade;
+}
+/** One number that follows another the same way. speed: how fast the other one goes by itself. */
+export class Follow {
+  constructor(value = null) { this.x = [0]; this.v = [0]; this.value = value; }
+  jump(value) { this.value = value; this.v[0] = 0; return value; }
+  to(target, rate, dt, most = Infinity, speed = 0) {
+    if (this.value === null) return this.jump(target);
+    this.x[0] = this.value - (target - speed * dt); this.v[0] -= speed;
+    settle(this.x, this.v, 0, rate, dt, most);
+    this.v[0] += speed; this.value = target + this.x[0];
+    return this.value;
+  }
+}
+
+/** The comma's clock on ours. The shortest way from it to us is steady: placing everything by the comma's own times takes the jitter of
+ * its ticks and of the network out of the motion. */
+export class CommaTime {
+  constructor() { this.offset = null; this.at = 0; }
+  /** mono: the comma's seconds when it sent something that came at `at`. */
+  hear(mono, at) {
+    if (!(mono > 0)) return;
+    const offset = at - mono;
+    this.offset = this.offset === null || Math.abs(offset - this.offset) > ANOTHER_RUN_S ? offset : Math.min(offset, this.offset + DRIFT_S * Math.max(0, at - this.at));
+    this.at = at;
+  }
+  /** Our time of the comma's `mono`; `otherwise` where that is not known. */
+  ours(mono, otherwise) { return mono > 0 && this.offset !== null ? Math.min(otherwise, mono + this.offset) : otherwise; }
+}
+
+/** Where our car is. Speeds and turns are told for moments a little ago; from the last of them on it goes on as it would. When a new one
+ * shows that it went otherwise, the way since then is worked out again, and what is drawn glides over to it. */
+export class EgoClock {
+  constructor() { this.reset(); }
+  reset() {
+    this.t = null; this.first = 0; this.nodes = []; this.speed = null; this.turn = null; this.wheel = []; this.scale = 1; this.scales = 0;
+    this.left = new Float64Array(4); this.going = new Float64Array(4);      // what is left of the way over: x, y, h, s
+    this.x = this.y = this.h = this.s = this.v = this.w = 0;
+  }
+  /** Less than 0 in reverse. Braking ends where we stand: only a message makes us go the other way. */
+  speedAt(t) {
+    const o = this.speed;
+    if (!o) return 0;
+    const v = o.v + o.a * clamp(t - o.t, 0, ON_S);
+    return o.v < 0 ? Math.min(0, v) : Math.max(0, v);
+  }
+  turnAt(t) {
+    const o = this.turn;
+    if (!o) return 0;
+    const on = Math.max(0, t - o.t), { times, rates } = o, stays = 1 - clamp((on - TURN_ON_S) / 1, 0, 1);
+    const wheel = this.wheel.length ? o.w + WHEEL_BEND * this.speedAt(t) * (this.wheelAt(t - WHEEL_LATE_S) - this.wheelAt(o.t - WHEEL_LATE_S)) : null;
+    if (!times) return (wheel ?? o.w) * stays;
+    const to = Math.min(on, TURN_ON_S);
+    let i = 1;
+    while (i < times.length - 1 && times[i] < to) i++;
+    const plan = rates[i - 1] + (rates[i] - rates[i - 1]) * clamp((to - times[i - 1]) / (times[i] - times[i - 1]), 0, 1);
+    return wheel === null ? plan : (plan + wheel) / 2;      // together they are nearer than either
+  }
+  /** The steering wheel (degrees, to the left) at `t`, the last one from then on. */
+  wheelAt(t) {
+    const { wheel } = this;
+    let i = wheel.length - 1;
+    if (t >= wheel[i].t) return wheel[i].angle;
+    while (i > 0 && wheel[i].t > t) i--;
+    const a = wheel[i], b = wheel[i + 1];
+    return b && t > a.t ? a.angle + (b.angle - a.angle) * (t - a.t) / (b.t - a.t) : a.angle;
+  }
+  /** The way from the node before k on. */
+  relay(k) {
+    const { nodes } = this;
+    for (let i = Math.max(1, k); i < nodes.length; i++) {
+      const p = nodes[i - 1], n = nodes[i], ds = (p.v + n.v) / 2 * STEP_S, dh = (p.w + n.w) / 2 * STEP_S, mid = p.h + dh / 2;
+      n.x = p.x + ds * Math.cos(mid); n.y = p.y - ds * Math.sin(mid); n.h = p.h + dh; n.s = p.s + ds;
+    }
+  }
+  /** Where it was, as well as is known now: { x, y, h, s, v, w }. */
+  at(t) {
+    const { nodes, first } = this;
+    if (!nodes.length) return { x: 0, y: 0, h: 0, s: 0, v: 0, w: 0 };
+    const u = t / STEP_S - first, i = Math.floor(clamp(u, 0, nodes.length - 1.000001)), a = nodes[i], b = nodes[Math.min(i + 1, nodes.length - 1)], f = u - i, g = 1 - f;
+    return { x: a.x * g + b.x * f, y: a.y * g + b.y * f, h: a.h * g + b.h * f, s: a.s * g + b.s * f, v: a.v * g + b.v * f, w: a.w * g + b.w * f };
+  }
+  /** Changes something about the way; what is drawn stays where it is and goes on as fast, and then over to the new way. */
+  change(from, make) {
+    const { t, nodes } = this, before = t === null || !nodes.length ? null : this.at(t);
+    make();
+    if (!before) return;
+    this.relay(Math.floor(from / STEP_S) - this.first);
+    const now = this.at(t), { left, going } = this;
+    left[0] += before.x - now.x; left[1] += before.y - now.y; left[2] += before.h - now.h; left[3] += before.s - now.s;
+    going[0] += before.v * Math.cos(before.h) - now.v * Math.cos(now.h); going[1] -= before.v * Math.sin(before.h) - now.v * Math.sin(now.h); going[2] += before.w - now.w; going[3] += before.v - now.v;
+  }
+  /** `name` of the nodes after the last time it was told, up to `t`: straight over to `value`; from there on as it would go on. */
+  tell(name, last, t, value, on) {
+    const { nodes, first } = this, from = last ? last.t : -Infinity, was = last ? last.value : value;
+    for (let i = Math.max(0, Math.floor(from / STEP_S) - first); i < nodes.length; i++) {
+      const at = (first + i) * STEP_S;
+      if (at <= from) continue;
+      nodes[i][name] = at >= t ? on(at) : from === -Infinity ? value : was + (value - was) * (at - from) / (t - from);
+    }
+  }
+  hearSpeed(t, v, a) {
+    const last = this.speed;
+    if (!Number.isFinite(v) || (last && t <= last.t)) return;
+    v *= this.scale;
+    this.change(last ? last.t : t, () => { this.speed = { t, v, value: v, a: Number.isFinite(a) ? clamp(a, -8, 5) : 0 }; this.tell('v', last, t, v, (at) => this.speedAt(at)); });
+  }
+  hearWheel(t, angle) {
+    const { wheel, turn } = this;
+    if (!Number.isFinite(angle) || (wheel.length && t <= wheel[wheel.length - 1].t)) return;
+    if (!turn) { wheel.push({ t, angle }); return; }
+    this.change(turn.t, () => { wheel.push({ t, angle }); if (wheel.length > 30) wheel.shift(); this.tell('w', turn, turn.t, turn.w, (at) => this.turnAt(at)); });
+  }
+  /** The picture's metre is not quite that of our wheels. speed: how fast the road went by at `t`, in the metres of what is painted on it. */
+  hearGround(t, speed) {
+    const { v } = this.at(t);
+    if (!Number.isFinite(speed) || !(v > SCALE_FROM)) return;
+    // while we speed up or brake a moment too early or late counts for more: all of what they said is weighed by that
+    const calm = 1 / (1 + ((this.speed?.a ?? 0) * SCALE_LATE_S / (v * SCALE_NOISE)) ** 2);
+    this.scales += calm;
+    this.scale += (clamp(speed / v * this.scale, 0.85, 1.12) - this.scale) * calm * Math.max(SCALE_GAIN, 1 / (SCALE_PRIOR + this.scales));
+  }
+  /** rates: how fast we turn (rad/s, to the left) now and `times` seconds on, as the model means to; or one number. */
+  hearTurn(t, rates, times = null) {
+    const last = this.turn, w = times ? rates[0] : rates;
+    if (!Number.isFinite(w) || Math.abs(w) > 3 || (last && t <= last.t)) return;
+    this.change(last ? last.t : t, () => { this.turn = { t, w, value: w, rates, times }; this.tell('w', last, t, w, (at) => this.turnAt(at)); });
+  }
+  /** Once a drawn frame. */
+  advance(t) {
+    if (this.t !== null && (t < this.t || t - this.t > 1)) this.reset();
+    const { nodes } = this, dt = this.t === null ? 0 : t - this.t, to = Math.ceil(t / STEP_S) + 1;
+    if (!nodes.length) { this.first = Math.floor(t / STEP_S) - 1; nodes.push({ x: 0, y: 0, h: 0, s: 0, v: this.speedAt(t), w: this.turnAt(t) }); }
+    const from = nodes.length;
+    for (let i = this.first + from; i <= to; i++) nodes.push({ x: 0, y: 0, h: 0, s: 0, v: this.speedAt(i * STEP_S), w: this.turnAt(i * STEP_S) });
+    this.relay(from);
+    const old = nodes.length - Math.round(KEEP_S / STEP_S);
+    if (old > 20) { nodes.splice(0, old); this.first += old; }
+    this.t = t;
+    const p = this.at(t), { left, going } = this;
+    for (let i = 0; i < 4; i++) settle(left, going, i, HOME, dt);
+    this.x = p.x + left[0]; this.y = p.y + left[1]; this.h = p.h + left[2]; this.s = p.s + left[3];
+    this.cos = Math.cos(this.h); this.sin = Math.sin(this.h);
+    this.v = p.v + going[0] * this.cos - going[1] * this.sin; this.w = p.w + going[2];
+    return dt;
+  }
+}
+
+/** Points on the ground that follow what the messages say of them: each message moves them only a little, and what is drawn glides there.
+ * pts: x, y, x, y, ... */
+export class Shape {
+  constructor(pts) { this.pts = pts; this.off = new Float64Array(pts.length); this.speed = new Float64Array(pts.length); this.heard = 1; this.astray = 0; this.still = true; }
+  /** The same points once more, a share `gain` of it taken over. Returns how far they lie from it (the worst of them). */
+  hear(pts, gain) {
+    this.heard++;
+    const g = Math.max(gain, 1 / this.heard);
+    let worst = 0;
+    for (let i = 0; i < pts.length; i += 2) {
+      const dx = pts[i] - this.pts[i], dy = pts[i + 1] - this.pts[i + 1];
+      worst = Math.max(worst, Math.hypot(dx - this.off[i], dy - this.off[i + 1]));
+      this.pts[i] += dx * g; this.pts[i + 1] += dy * g; this.off[i] -= dx * g; this.off[i + 1] -= dy * g;
+      if (Math.abs(dx) + Math.abs(dy) > 1e-6) this.still = false;
+    }
+    return worst;
+  }
+  /** Seen from our car now, into out. on, side: how fast it may glide along our way and across it (m/s). */
+  seen(ego, out, dt, rate, on, side) {
+    const { pts, off, speed } = this, { x, y, cos: c, sin: s } = ego;
+    let most = 0;
+    if (!this.still && dt > 0) {
+      const a = W, v = Z;
+      for (let i = 0; i < pts.length; i += 2) {
+        a[0] = off[i] * c - off[i + 1] * s; a[1] = off[i] * s + off[i + 1] * c; v[0] = speed[i] * c - speed[i + 1] * s; v[1] = speed[i] * s + speed[i + 1] * c;
+        settle(a, v, 0, rate, dt, on); settle(a, v, 1, rate, dt, side);
+        off[i] = a[0] * c + a[1] * s; off[i + 1] = -a[0] * s + a[1] * c; speed[i] = v[0] * c + v[1] * s; speed[i + 1] = -v[0] * s + v[1] * c;
+        most = Math.max(most, Math.abs(a[0]) + Math.abs(a[1]) + Math.abs(v[0]) + Math.abs(v[1]));
+      }
+      if (most < 1e-5) { off.fill(0); speed.fill(0); this.still = true; }
+    }
+    for (let i = 0; i < pts.length; i += 2) { const dx = pts[i] + off[i] - x, dy = pts[i + 1] + off[i + 1] - y; out[i] = dx * c - dy * s; out[i + 1] = dx * s + dy * c; }
+  }
+}
+const W = new Float64Array(2), Z = new Float64Array(2);
+/** [x, y, ...] seen from the pose p, on the ground. */
+export function onGround(xy, p, out = new Float64Array(xy.length)) {
+  const c = Math.cos(p.h), s = Math.sin(p.h);
+  for (let i = 0; i + 1 < xy.length; i += 2) { const x = xy[i], y = xy[i + 1]; out[i] = p.x + x * c + y * s; out[i + 1] = p.y - x * s + y * c; }
+  return out;
+}

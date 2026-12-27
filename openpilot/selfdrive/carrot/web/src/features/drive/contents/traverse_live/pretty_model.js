@@ -1,5 +1,6 @@
 // Pretty mode (이쁘니 모드): the external HUD's layout 2 drawn by the viewing device. Pure geometry, smoothing and text,
-// ported from openpilot/selfdrive/carrot/cluster/cluster_layout2.py (2026-11-30); keep the two in step.
+// ported from openpilot/selfdrive/carrot/cluster/cluster_layout2.py (2026-11-30); keep the two in step, except the road
+// picture: since 2026-12-28 it is the one of cluster_road.py (camera, widths, fades, colours), by day in light colours.
 //
 // Units follow the HUD: lateral metres right-positive, forward metres from the comma camera. The web's live state
 // keeps y left-positive (state.js), so callers negate y before it gets here. Screen positions are design pixels of the
@@ -15,6 +16,15 @@ export const DARK = Object.freeze({
   red: rgba(0xFF4D4F), road: rgba(0x141B25), lane: rgba(0xC4D0DE, 0.62), car: rgba(0x5F6B7B), carTop: rgba(0x2A323D),
   ego: rgba(0xE9EEF3), egoTop: rgba(0x9AA6B3), shadowAlpha: 0.55, alertBg: rgba(0x111821, 0.94), alertIconText: rgba(0x07090D),
   signal: rgba(0x2BD66F),   // the turn-signal tell-tale's green (the external HUD's GREEN, a little brighter)
+  // the road picture at night: cluster_road.py's own colours
+  scene: Object.freeze({
+    road: rgba(0x101114, 0.55), edge: rgba(0x807262, 0.42), kerb: rgba(0xA89E92, 0.5), beam: [255, 247, 232],
+    line: { white: rgba(0xEEE8DE, 0.95), yellow: rgba(0xEEAC28, 0.95), blue: rgba(0x468CFF, 0.95) },
+    mark: { white: rgba(0xEEE8DE, 0.92), yellow: rgba(0xEEAC28, 0.92), blue: rgba(0x468CFF, 0.92) },
+    path: rgba(0x1470FF), pathFar: rgba(0x1A68EC), car: [190, 179, 164, 0], lead: [232, 222, 208, 0], shadow: 0.75,
+    post: { red: rgba(0xE24824), band: rgba(0xFFFCF4), grey: rgba(0x8E8A84), shadow: 0.75 },
+    strip: { back: rgba(0x06090F, 0.75), field: rgba(0x626872), words: rgba(0xE2E5EA) },
+  }),
 });
 export const LIGHT = Object.freeze({
   dark: false,
@@ -24,6 +34,15 @@ export const LIGHT = Object.freeze({
   red: rgba(0xE5383B), road: rgba(0xD9DEE5), lane: rgba(0x465262, 0.55), car: rgba(0x9AA4B1), carTop: rgba(0xC9D0D8),
   ego: rgba(0xFFFFFF), egoTop: rgba(0xB8C2CD), shadowAlpha: 0.2, alertBg: rgba(0xFFFFFF, 0.95), alertIconText: rgba(0xFFFFFF),
   signal: rgba(0x12A656),
+  // by day: the same picture in light colours
+  scene: Object.freeze({
+    road: rgba(0xFFFFFF, 0.72), edge: rgba(0x868C96, 0.5), kerb: rgba(0x868C96, 0.5), beam: null,
+    line: { white: rgba(0x8F97A3, 0.95), yellow: rgba(0xE29C0C, 0.95), blue: rgba(0x2F74F0, 0.95) },
+    mark: { white: rgba(0x9CA3AE, 0.92), yellow: rgba(0xE29C0C, 0.92), blue: rgba(0x2F74F0, 0.92) },
+    path: rgba(0x1F86F2), pathFar: rgba(0x2C8FF0), car: [226, 229, 234, 0.3], lead: [164, 170, 179, 0.08], shadow: 0.34,
+    post: { red: rgba(0xE8502A), band: rgba(0xFFFFFF), grey: rgba(0xA7ABB0), shadow: 0.34 },
+    strip: { back: rgba(0xFFFFFF, 0.8), field: rgba(0xC0C6CF), words: rgba(0x0E141B) },
+  }),
 });
 export const palette = (dark) => (dark ? DARK : LIGHT);
 export function css(c, alpha = 1) {
@@ -32,58 +51,68 @@ export function css(c, alpha = 1) {
 }
 
 // ---------- scene projection ----------
-export const Z_NEAR = 6.2;
-export const Z_SCALE = 0.3;
-export const ROAD_NEAR_M = -4.2;
-export const SCENE_FAR_M = 92.0;
-export const PATH_FAR_M = 70.0;
-export const PATH_NEAR_M = 1.5;
-export const LINE_FADE_M = 95.0;
-export const SIDE_FADE_FRACTION = 0.16;
+// The external HUD's drawn road (cluster_road.py): true perspective from 7 m over the road and 13.2 m behind our rear
+// bumper. Distances ahead (`forward`) count from the camera in the car, `depth` from the eye.
+export const EYE_M = 7;
+export const EGO_DEPTH = 13.2;             // our rear bumper
+export const REAR_M = -3.2, FRONT_M = 2;   // our bumpers from the camera in the car
+export const Z_NEAR = EGO_DEPTH - REAR_M;
+const HUD = { horizon: 112, ego: 370, h: 480, half: 356, fade: 118 };      // on its 480 px high panel
+const HUD_FOCAL = (HUD.ego - HUD.horizon) * EGO_DEPTH / EYE_M;
+export const ROAD_NEAR_M = -13;            // the road goes on behind our car, past the bottom of any picture
+export const SCENE_FAR_M = 130;
+export const FADE_FROM_M = 26;             // bright up to here, then softly gone toward the horizon
+export const PATH_NEAR_M = 1.2;            // under our bonnet
+export const PATH_MIN_END_M = 9;           // the path ends where the model means to be, or under the car we follow
+export const PATH_FAR_M = 95;
+export const PATH_HALF_WIDTH_M = 0.86;
 export const CAR_WIDTH_M = 1.86;
 export const CAR_HEIGHT_M = 1.44;
-export const EGO_DEPTH = Z_NEAR - 0.1;
-export const NEAR_DRAW_FORWARD_M = 7.0;
-export const NEAR_DRAW_LATERAL_M = 2.2;
-export const LANE_DASH_PERIOD_M = 12.0;
-export const LANE_DASH_LENGTH_M = 4.0;
-export const LANE_WIDTH_SOLID_M = 0.16;
-export const LANE_WIDTH_DASHED_M = 0.15;
-export const ROAD_EDGE_WIDTH_M = 0.12;
-export const ROAD_EDGE_ALPHA = 0.45;
-export const PATH_HALF_WIDTH_M = 0.85;
+export const CAR_SCALE = 0.95, EGO_SCALE = 0.92;     // drawn at this share of their true size
+export const LANE_DASH_PERIOD_M = 8.0;     // every dashed line alike: 3 m of paint, 5 m of gap
+export const LANE_DASH_LENGTH_M = 3.0;
+export const LINE_WIDTH_M = 0.11;
+const LINE_MIN_PX = 1.15;                  // (of the HUD's) a far line does not get thinner, only fainter
 export const FALLBACK_ROAD_HALF_WIDTH_M = 5.4;
-const NEAR_DEPTH = Z_NEAR + ROAD_NEAR_M * Z_SCALE;      // 4.94: the bottom edge of the road
+export const EDGE_OUT_M = 0.42;            // the road goes on a little past its last line
+export const KERB_PARTS = [[0.11, 0.4], [0.05, 0.65]];     // the kerb where the road ends, a soft thin line: [half its width (m), part of its strength]
+export const OPEN_SIDE_M = 3;              // where its end is not known it is gone after this much more
 
-export const HUD_SCENE = Object.freeze({ x: 520, y: 0, w: 880, h: 480, cx: 960, horizon: 74, focal: 520, camH: 3.9 });
-
-/** The HUD's projection fitted to any viewport: the road keeps its size relative to the viewport (never zoomed past
- * the HUD's own 880 x 480 proportions), and a taller viewport raises the camera (a steeper, more top-down view) so the
- * road still fills it from the horizon to the bottom edge. */
-export function sceneViewport(x, y, w, h, maxCamH = 9.5) {
-  const focal = 520 * Math.min(w / 880, h / 480);
-  const want = NEAR_DEPTH * (h * (406 / 480) + 5) / focal;
-  const camH = Math.max(2.6, Math.min(maxCamH, want));
-  const bottom = y + h + 5;
-  const horizon = bottom - focal * camH / NEAR_DEPTH;
-  return { x, y, w, h, cx: x + w / 2, horizon, focal, camH };
+/** The camera for any viewport. `scale`: design pixels to one of the HUD's. sky: how much of the HUD's 112 px over the
+ * horizon to keep. The picture is as high as the viewport; a narrow one is cropped at its sides, and an upright one shows
+ * more road behind our car. [left, right]: what is shown of the road, `fade` px at either side of it melting away. */
+export function sceneViewport(x, y, w, h, sky = 62) {
+  const high = HUD.h - HUD.horizon + sky, scale = Math.min(h / high, w / 445), extra = h - high * scale;
+  const cx = x + w / 2, half = Math.min(w / 2, HUD.half * scale);
+  return { x, y, w, h, cx, horizon: y + sky * scale + extra * 0.5, focal: HUD_FOCAL * scale, camH: EYE_M, scale,
+    left: cx - half, right: cx + half, fade: HUD.fade / HUD.half * half };
 }
 
-export const sceneDepth = (forward) => Z_NEAR + forward * Z_SCALE;
-export function carDepth(forward, lateral) {
-  if (Math.abs(lateral) < NEAR_DRAW_LATERAL_M) forward = Math.max(forward, NEAR_DRAW_FORWARD_M);
-  return sceneDepth(forward);
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+export const smooth = (v, lo, hi) => { const t = clamp01((v - lo) / (hi - lo)); return t * t * (3 - 2 * t); };
+export const sceneDepth = (forward) => Z_NEAR + forward;
+/** How far ahead of the camera a road user's near end is drawn; forward is measured from our front bumper. In the next lane
+ * a car the blind spot radar puts beside us goes on back to beside our rear end. */
+export function carPlace(forward, lateral) {
+  const straight = forward + FRONT_M;
+  if (forward >= 7) return straight;
+  const beside = forward <= 0.5 ? REAR_M - 5.2 * (1 - clamp01((forward + 4.5) / 5)) : REAR_M + (7 + FRONT_M - REAR_M) * (forward - 0.5) / 6.5;
+  return straight + (beside - straight) * smooth(Math.abs(lateral), 1.7, 2.6);
 }
+export const carDepth = (forward, lateral) => sceneDepth(carPlace(forward, lateral));
 export const projectDepth = (vp, lateral, depth) => [vp.cx + vp.focal * lateral / depth, vp.horizon + vp.focal * vp.camH / depth];
 export const project = (vp, lateral, forward) => projectDepth(vp, lateral, sceneDepth(forward));
-export function sideFade(vp, x) {
-  const t = (x - vp.x) / vp.w;
-  if (t <= 0 || t >= 1) return 0;
-  return Math.min(1, Math.min(t, 1 - t) / SIDE_FADE_FRACTION);
-}
-export const distanceFade = (forward) => Math.max(0, Math.min(1, 1.1 - forward / LINE_FADE_M));
+export const sideFade = (vp, x) => smooth(Math.min(x - vp.left, vp.right - x), 0, vp.fade);
+/** Bright near the car, softly gone towards the horizon. */
+export const farFade = (forward) => (1 - clamp01((forward - FADE_FROM_M) / (SCENE_FAR_M - FADE_FROM_M))) ** 1.7;
 /** Forward distance seen at a screen y (the inverse of the projection), for the vertical fades. */
-export const forwardAtY = (vp, y) => ((vp.focal * vp.camH / Math.max(1e-3, y - vp.horizon)) - Z_NEAR) / Z_SCALE;
+export const forwardAtY = (vp, y) => vp.focal * vp.camH / Math.max(1e-3, y - vp.horizon) - Z_NEAR;
+/** Half the width across the screen of a painted line at `depth`: as wide as it is on the road, seen from its side, but
+ * never thinner than a pixel or so. off: how far to the right of the eye's own track the line passes the eye (m). */
+export function lineHalf(vp, depth, off, width = LINE_WIDTH_M, least = 1) {
+  const lean = Math.min(8, Math.sqrt(1 + (off / vp.camH) ** 2)) * vp.scale * least, k = vp.focal / depth;
+  return Math.max(width * k, (LINE_MIN_PX + Math.min(0.6, k / vp.scale / 60)) * lean) / 2 + 0.25 * lean;
+}
 
 // A model line is [[forward, lateral], ...] with forward ascending.
 export function lateralAt(points, forward, shift = 0) {
@@ -120,68 +149,94 @@ export function ribbon(vp, points, start, end, halfWidth, stepFloor = 0.3, stepS
   return out;
 }
 
-export function roadSurface(vp, leftEdge, rightEdge, center) {
+/** [{l, r, f}] of a painted line along a model line. */
+export function paintedLine(vp, points, start, end, width = LINE_WIDTH_M, least = 1) {
   const out = [];
-  for (const x of forwardSamples(ROAD_NEAR_M, SCENE_FAR_M)) {
+  for (const x of forwardSamples(start, end, 1.5, 0.08)) {
+    const at = Math.max(0, x), lat = lateralAt(points, at), depth = sceneDepth(x);
+    if (lat === null) return [];
+    const slope = x > 0 ? (lateralAt(points, at + 1) - lateralAt(points, Math.max(0, at - 1))) / (at + 1 - Math.max(0, at - 1)) : 0;
+    const [px, py] = projectDepth(vp, lat, depth), half = lineHalf(vp, depth, lat - slope * depth, width, least);
+    out.push({ l: [px - half, py], r: [px + half, py], f: x });
+  }
+  return out;
+}
+
+/** The road between its edges, wide enough for every lane line on it: [[forward, left, right], ...]. */
+export function roadSides(leftEdge, rightEdge, center, lanes = [], samples = forwardSamples(ROAD_NEAR_M, SCENE_FAR_M)) {
+  const out = [];
+  for (const x of samples) {
     const fx = Math.max(0, x);
     let left = lateralAt(leftEdge, fx), right = lateralAt(rightEdge, fx);
     if (left === null || right === null || right - left < 2) {
       const mid = lateralAt(center, fx) ?? 0;
       left = mid - FALLBACK_ROAD_HALF_WIDTH_M; right = mid + FALLBACK_ROAD_HALF_WIDTH_M;
     }
-    const depth = sceneDepth(x);
-    out.push({ l: projectDepth(vp, left - 0.3, depth), r: projectDepth(vp, right + 0.3, depth), f: x });
-  }
-  return out;
-}
-
-/** The HUD's vertical road gradient: clear at the far end, 75 % at 45 % of the way down, opaque near the car. */
-export function roadAlpha(t) {
-  t = Math.max(0, Math.min(1, t));
-  return t < 0.45 ? t / 0.45 * 0.75 : 0.75 + (t - 0.45) / 0.55 * 0.25;
-}
-
-/** Solid: one ribbon. Dashed: 4 m dashes every 12 m fixed to the road, moved travel metres toward the car. */
-export function laneSegments(vp, points, style, travel = 0) {
-  if (style !== 'dashed') {
-    const s = ribbon(vp, points, ROAD_NEAR_M, SCENE_FAR_M, LANE_WIDTH_SOLID_M / 2, 0.5, 0.04);
-    return s.length ? [{ samples: s, alpha: 1 }] : [];
-  }
-  const out = [];
-  const phase = ((travel % LANE_DASH_PERIOD_M) + LANE_DASH_PERIOD_M) % LANE_DASH_PERIOD_M;
-  let start = Math.floor((ROAD_NEAR_M + phase - LANE_DASH_LENGTH_M) / LANE_DASH_PERIOD_M) * LANE_DASH_PERIOD_M - phase;
-  while (start < SCENE_FAR_M) {
-    const a = Math.max(start, ROAD_NEAR_M), b = Math.min(start + LANE_DASH_LENGTH_M, SCENE_FAR_M);
-    if (b - a > 0.05 && distanceFade(a) > 0) {
-      const s = ribbon(vp, points, a, b, LANE_WIDTH_DASHED_M / 2);
-      if (s.length) out.push({ samples: s, alpha: 1 });
+    const l0 = left, r0 = right;
+    for (const lane of lanes) {
+      const lat = lateralAt(lane.points, fx), w = lane.opacity ?? 1;
+      if (lat === null) continue;
+      left = Math.min(left, l0 + (lat - 0.5 - l0) * w); right = Math.max(right, r0 + (lat + 0.5 - r0) * w);
     }
-    start += LANE_DASH_PERIOD_M;
+    out.push([x, left - 0.3, right + 0.3]);
+  }
+  return out;
+}
+export const roadSurface = (vp, leftEdge, rightEdge, center, lanes = []) => roadSides(leftEdge, rightEdge, center, lanes)
+  .map(([f, left, right]) => ({ l: projectDepth(vp, left, sceneDepth(f)), r: projectDepth(vp, right, sceneDepth(f)), f }));
+
+/** The painted stretches [[from, to]] (m ahead) of a plain lane line: a solid one whole, a dashed one in pieces,
+ * fixed to the road and moved `travel` metres toward the car. */
+export function laneSpans(style, travel = 0, near = ROAD_NEAR_M, { length, period } = SHAPE.dash) {
+  if (style !== 'dashed') return [[near, SCENE_FAR_M]];
+  const out = [];
+  const phase = ((travel % period) + period) % period;
+  let start = Math.floor((near + phase - length) / period) * period - phase;
+  for (; start < SCENE_FAR_M; start += period) {
+    const a = Math.max(start, near), b = Math.min(start + length, SCENE_FAR_M);
+    if (b - a > 0.05) out.push([a, b]);
   }
   return out;
 }
 
-export function roadEdgeSegments(vp, points) {
-  const s = ribbon(vp, points, ROAD_NEAR_M, SCENE_FAR_M, ROAD_EDGE_WIDTH_M / 2, 0.5, 0.04);
-  return s.length ? [{ samples: s, alpha: ROAD_EDGE_ALPHA }] : [];
+/** The blurred band just outside of the road's last lines, as cluster_road.py shades it: how light it is so many metres past
+ * the line. Here it is strips side by side: { from, to } in metres outside the line and their part of its strength. (They are
+ * added up on the empty layer: laid over each other so thinly, they would lose their colour to rounding.) */
+const EDGE_LIGHT = [[0.07, 0], [0.47, 0.62], [0.87, 1], [1.22, 0.55], [1.92, 0]], EDGE_STRIPS = 23;
+const edgeLight = (d) => {
+  const i = EDGE_LIGHT.findIndex(([at]) => at > d), [a, la] = EDGE_LIGHT[i - 1], [b, lb] = EDGE_LIGHT[i];
+  return la + (lb - la) * (d - a) / (b - a);
+};
+export const EDGE_BANDS = Array.from({ length: EDGE_STRIPS }, (_, i) => {
+  const at = (k) => EDGE_LIGHT[0][0] + (EDGE_LIGHT[EDGE_LIGHT.length - 1][0] - EDGE_LIGHT[0][0]) * k / EDGE_STRIPS;
+  return { from: at(i), to: at(i + 1), light: edgeLight(at(i + 0.5)) };
+});
+/** How the road is painted. FFSD mode has its own (ffsd_look.js). dash: metres of paint, how often, how much of either end is soft; width:
+ * of the lines; least: how thick a far one stays; bands and kerb: where the road ends; path: half our way's width; fade: with the
+ * distance; aside: how much is left of a line so far from the middle of our lane (null: all). */
+export const SHAPE = Object.freeze({ dash: Object.freeze({ length: LANE_DASH_LENGTH_M, period: LANE_DASH_PERIOD_M }), width: Object.freeze({ solid: LINE_WIDTH_M, dashed: LINE_WIDTH_M }),
+  least: 1, bands: EDGE_BANDS, kerb: KERB_PARTS, path: PATH_HALF_WIDTH_M, fade: farFade, aside: null });
+/** The strips as ribbons along the model's road edge (side -1 left, +1 right), which is that line's outer side. */
+export function roadEdgeSegments(vp, points, side = 1, bands = EDGE_BANDS) {
+  return bands.map(({ from, to, light }) => ({ light, samples: ribbon(vp, points.map(([x, y]) => [x, y + side * (from + to) / 2 - side * EDGE_OUT_M]), ROAD_NEAR_M, SCENE_FAR_M, (to - from) / 2, 1.5, 0.08) }))
+    .filter(({ samples }) => samples.length);
 }
 
-export function pathRibbon(vp, path) {
+export function pathRibbon(vp, path, end = PATH_FAR_M, wide = PATH_HALF_WIDTH_M) {
   if (!path || path.length < 2) return [];
   const out = [];
-  for (let x = PATH_NEAR_M; x <= PATH_FAR_M + 1e-6; x += Math.max(0.3, x * 0.04)) {
-    const lat = lateralAt(path, x);
-    const depth = sceneDepth(x);
-    out.push({ l: projectDepth(vp, lat - PATH_HALF_WIDTH_M, depth), r: projectDepth(vp, lat + PATH_HALF_WIDTH_M, depth), f: x });
-  }
+  const add = (x) => {
+    const [px, py] = projectDepth(vp, lateralAt(path, x), sceneDepth(x)), half = Math.max(wide * vp.focal / sceneDepth(x), 2.2 * vp.scale);
+    out.push({ l: [px - half, py], r: [px + half, py], f: x });
+  };
+  for (let x = vp.pathNear ?? PATH_NEAR_M; x < end; x += Math.max(0.3, x * 0.04)) add(x);
+  add(end);
   return out;
 }
-
 // Blind spot zone (as the 3D view's red patch beside the car): the neighbouring lane from behind us to a little ahead.
 export const BSM_NEAR_M = ROAD_NEAR_M, BSM_FAR_M = 14, BSM_LANE_WIDTH_M = 3.4, BSM_DEFAULT_LINE_M = 1.8;
-/** Ribbon samples ({l, r, f}) of the blind spot zone on one side (-1 left, +1 right): between our lane's line on that
- * side (the lane line nearest ±1.8 m; ±1.8 m without one) and one lane width further out. */
-export function bsmZone(vp, lanes, side) {
+/** The points of our lane's line on one side (-1 left, +1 right): the lane line nearest ±1.8 m, or null. */
+export function bsmLine(lanes, side) {
   let line = null, best = Infinity;
   for (const l of lanes || []) {
     const lat = lateralAt(l.points, 5);
@@ -189,20 +244,44 @@ export function bsmZone(vp, lanes, side) {
     const off = Math.abs(lat - side * BSM_DEFAULT_LINE_M);
     if (off < best && off < 1.2) { best = off; line = l.points; }
   }
-  const out = [];
+  return line;
+}
+/** [[forward, inner, outer], ...] of the blind spot zone on one side (-1 left, +1 right): between our lane's line on that
+ * side (±1.8 m without one) and one lane width further out. */
+export function bsmSides(lanes, side) {
+  const line = bsmLine(lanes, side), out = [];
   for (let x = BSM_NEAR_M; x <= BSM_FAR_M + 1e-6; x += 0.5) {
     const inner = line ? lateralAt(line, Math.max(0, x)) : side * BSM_DEFAULT_LINE_M, outer = inner + side * BSM_LANE_WIDTH_M;
-    const depth = sceneDepth(x), a = projectDepth(vp, inner, depth), b = projectDepth(vp, outer, depth);
-    out.push(side < 0 ? { l: b, r: a, f: x } : { l: a, r: b, f: x });
+    out.push([x, inner, outer]);
   }
   return out;
 }
+/** The same as ribbon samples ({l, r, f}) on the screen. */
+export const bsmZone = (vp, lanes, side) => bsmSides(lanes, side).map(([f, inner, outer]) => {
+  const depth = sceneDepth(f), a = projectDepth(vp, inner, depth), b = projectDepth(vp, outer, depth);
+  return side < 0 ? { l: b, r: a, f } : { l: a, r: b, f };
+});
 
-/** Accent along the path: 55 % at the car, 14 % at 70 % of its length, gone at the end. */
-export function pathAlpha(forward) {
-  const t = Math.max(0, Math.min(1, (forward - PATH_NEAR_M) / (PATH_FAR_M - PATH_NEAR_M)));
-  return t < 0.7 ? 0.55 + (0.14 - 0.55) * t / 0.7 : 0.14 * (1 - (t - 0.7) / 0.3);
+/** The model's path up to where no car could follow it: when it means to stop, its last points jump metres to the side
+ * within one. (Our tightest turn, 6 m, is 0.17 rad a metre.) */
+export function steadyPath(points) {
+  const out = [];
+  let heading = 0;
+  for (const p of points) {
+    const last = out[out.length - 1];
+    if (last) {
+      const dx = p[0] - last[0], dy = p[1] - last[1], far = Math.hypot(dx, dy);
+      if (far < 0.5) continue;
+      const now = Math.atan2(dy, dx);
+      if (Math.abs(now - heading) > 0.1 + 0.2 * far) break;
+      heading = now;
+    }
+    out.push(p);
+  }
+  return out.length > 1 ? out : points.slice(0, 2);
 }
+/** The path's strength along it: solid from the car, dissolving over its last part. */
+export const pathAlpha = (forward, end = PATH_FAR_M, near = PATH_NEAR_M) => 0.96 * (1 - smooth((forward - near) / (end - near), 0.62, 1)) * smooth(forward, near - 0.1, near + 1);
 
 /** What the camera says an object is, as the 3D view draws it (view.js vehicleModel): GM camera type 3 motorcycle,
  * 4 pedestrian, 2 truck when wider than 2.1 m (a narrower one is a pickup, drawn as a car); radar-only is a car. */
@@ -216,8 +295,8 @@ export function objectKind(type, width = 1.8) {
 export const KIND_SIZE_M = Object.freeze({ car: [CAR_WIDTH_M, CAR_HEIGHT_M], truck: [2.45, 3.3], moto: [0.8, 1.75], ped: [0.6, 1.75] });
 const KIND_FAMILY = { car: 'vehicle', truck: 'vehicle', moto: 'moto', ped: 'ped' };
 
-export function carBox(vp, lateral, depth, kind = 'car') {
-  const k = vp.focal / depth;
+export function carBox(vp, lateral, depth, kind = 'car', size = CAR_SCALE) {
+  const k = vp.focal / depth * size;
   const [x, y] = projectDepth(vp, lateral, depth);
   const [w, h] = KIND_SIZE_M[kind] || KIND_SIZE_M.car;
   return { cx: x, gy: y, w: w * k, h: h * k, scale: k };
@@ -263,9 +342,8 @@ export function roadSlopeAt(lines, forward) {
   }
   return n ? sum / n : 0;
 }
-/** The road's heading in scene space: the scene draws 1 m forward as Z_SCALE of depth, so a bend turns more on
- * screen than on the road, and a car on it is drawn turned as much as its lane lines. */
-export const sceneHeading = (slope) => Math.atan2(slope, Z_SCALE);
+/** The road's heading there: the scene is in true perspective. */
+export const sceneHeading = (slope) => Math.atan(slope);
 
 
 function indexKind(frames) {
@@ -282,6 +360,7 @@ export function indexSprites(meta) {
     const kind = f.kind || 'car';
     if (!groups.has(kind)) groups.set(kind, []);
     groups.get(kind).push(f);
+    if (meta.mirror && f.yaw > 0) groups.get(kind).push({ ...f, yaw: -f.yaw, mirrored: true });   // seen from the other side
   }
   const kinds = {};
   for (const [kind, frames] of groups) kinds[kind] = indexKind(frames);
@@ -315,16 +394,12 @@ export function spriteBlend(index, vp, lateral, depth, heading = 0, kind = 'car'
 }
 
 /** [x, y, w, h]: the frame's rear ground point on the car's ground point, at the scene's scale for that depth. */
-export function spriteRect(vp, frame, lateral, depth) {
-  const scale = vp.focal / depth / frame.ppm;
+export function spriteRect(vp, frame, lateral, depth, size = CAR_SCALE) {
+  const scale = vp.focal / depth / frame.ppm * size;
   const [gx, gy] = projectDepth(vp, lateral, depth);
-  return [gx - frame.ax * scale, gy - frame.ay * scale, frame.w * scale, frame.h * scale];
+  return [gx - (frame.mirrored ? frame.w - frame.ax : frame.ax) * scale, gy - frame.ay * scale, frame.w * scale, frame.h * scale];
 }
 
-const BODY_TONES = {
-  dark: [[214, 219, 225, 1], [168, 174, 182, 1], [128, 134, 142, 1]],
-  light: [[150, 157, 166, 1], [118, 125, 134, 1], [92, 98, 107, 1]],
-};
 export function crc32(text) {
   let c = ~0;
   for (const byte of new TextEncoder().encode(text)) {
@@ -333,11 +408,8 @@ export function crc32(text) {
   }
   return (~c) >>> 0;
 }
-/** Neutral paints only, so the blue lead stays the one colour on the road; a car keeps its paint by its key. */
-export function bodyTone(key, dark) {
-  const tones = BODY_TONES[dark ? 'dark' : 'light'];
-  return tones[(crc32(String(key)) >>> 4) % tones.length];
-}
+/** Matte clay only, so the path stays the one colour on the road. [r, g, b, how far it is lifted toward white] */
+export const bodyTone = (lead, dark) => (lead ? palette(dark).scene.lead : palette(dark).scene.car);
 
 // ---------- smoothing over time (cluster_layout2.Layout2Smoother) ----------
 export const LINE_GRID_M = Object.freeze([...Array.from({ length: 20 }, (_, i) => i), ...Array.from({ length: 33 }, (_, i) => 20 + 2.5 * i)]);
@@ -361,6 +433,7 @@ export function approach(value, target, dt, seconds) {
   const step = Math.max(0, dt) / seconds;
   return target > value ? Math.min(target, value + step) : Math.max(target, value - step);
 }
+const clampEnd = (end) => (Number.isFinite(end) ? Math.max(PATH_MIN_END_M, Math.min(PATH_FAR_M, end)) : PATH_FAR_M);
 const lineOnGrid = (points) => (points && points.length ? LINE_GRID_M.map((x) => lateralAt(points, x)) : null);
 export const gridPoints = (lateral) => LINE_GRID_M.map((x, i) => [x, lateral[i]]);
 
@@ -404,18 +477,18 @@ export function laneKeys(lanes) {
   for (const lane of lanes) {
     if (!lane.points || !lane.points.length) continue;
     const lat = lateralAt(lane.points, 10);
-    if (lat !== null) placed.push([lat, lane.points, lane.style]);
+    if (lat !== null) placed.push([lat, lane.points, lane.style, lane.index]);
   }
   const left = placed.filter((p) => p[0] < 0).sort((a, b) => b[0] - a[0]);
   const right = placed.filter((p) => p[0] >= 0).sort((a, b) => a[0] - b[0]);
   const out = {};
-  left.forEach((p, i) => { out[`L${i + 1}`] = [p[1], p[2]]; });
-  right.forEach((p, i) => { out[`R${i + 1}`] = [p[1], p[2]]; });
+  left.forEach((p, i) => { out[`L${i + 1}`] = [p[1], p[2], p[3]]; });
+  right.forEach((p, i) => { out[`R${i + 1}`] = [p[1], p[2], p[3]]; });
   return out;
 }
 
 /** Display-only easing; update() once per drawn frame with a monotonic time in seconds.
- * input: { speedKph, engaged, lanes:[{points, style}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
+ * input: { speedKph, engaged, lanes:[{points, style, index: its place in modelV2.laneLines}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
  *   speed, lead, blindspot, kind, confirmed}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null,
  *   bsm:[left, right], signals:{left, right, hazard} }; a car with confirmed false (a radar-only target) is drawn after
  *   RADAR_HOLD_S. */
@@ -424,6 +497,7 @@ export class PrettySmoother {
     this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
     this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0;
     this.turnKey = null; this.turnStart = 0; this.turnProgress = 0;
+    this.pathEnd = null;
     this.bsm = [0, 0];   // blind spot left, right: 0..1, faded like the side cars' glow
     // turn signals: when each side came on (null: off), how much of its tell-tale shows, its lamp now; hazards
     this.sigSince = [null, null]; this.sigShow = [0, 0]; this.sigLit = [0, 0]; this.hazardShow = 0; this.hazardOn = false;
@@ -436,12 +510,18 @@ export class PrettySmoother {
     this.lastT = now; this.now = now;
     this.travel += Math.max(0, input.speedKph || 0) / 3.6 * Math.min(dt, 0.2);
     const targets = new Map(Object.entries(laneKeys(input.lanes || [])));
+    this.edgeStds = input.edgeStds ?? null;
     targets.set('EL', [input.leftEdge || [], 'solid']);
     targets.set('ER', [input.rightEdge || [], 'solid']);
     targets.set('P', [input.engaged && input.path && input.path.length >= 2 ? input.path : [], 'solid']);
     this.updateLines(targets, dt, snap);
     if (input.leadRadar !== undefined && input.cars?.some((c) => c.lead)) this.leadRadar = !!input.leadRadar;
     this.updateCars(input.cars || [], dt, snap);
+    let end = clampEnd(input.pathEnd);
+    for (const car of this.cars.values()) {      // it ends under the car we follow
+      if (car.lead && car.present && Math.abs(car.lateral) < 1.8) end = Math.min(end, Math.max(PATH_MIN_END_M, car.forward + FRONT_M + 1));
+    }
+    this.pathEnd = snap || this.pathEnd === null ? end : this.pathEnd + (end - this.pathEnd) * ease(dt, 0.35);
     const bsm = input.bsm || [false, false];
     this.bsm = this.bsm.map((v, i) => (snap ? (bsm[i] ? 1 : 0) : approach(v, bsm[i] ? 1 : 0, dt, GLOW_FADE_S)));
     this.accel += ((input.accel || 0) - this.accel) * (snap ? 1 : ease(dt, ACCEL_TAU_S));
@@ -478,20 +558,20 @@ export class PrettySmoother {
   }
 
   updateLines(targets, dt, snap) {
-    for (const [key, [points, style]] of targets) {
+    for (const [key, [points, style, index]] of targets) {
       const grid = lineOnGrid(points);
       const line = this.lines.get(key);
       if (!grid) { if (line) line.present = false; continue; }
       if (!line || (!line.present && line.opacity <= 0) || Math.abs(grid[I5] - line.lateral[I5]) > LINE_SNAP_M) {
         // new, fully faded, or a different line taking this place (a lane change): start from the new line
-        this.lines.set(key, { lateral: grid, opacity: snap ? 1 : (line && line.present ? line.opacity : 0), style, present: true });
+        this.lines.set(key, { lateral: grid, opacity: snap ? 1 : (line && line.present ? line.opacity : 0), style, index, present: true });
         continue;
       }
       for (let i = 0; i < LINE_GRID_M.length; i++) {
         const tau = LINE_TAU_NEAR_S + (LINE_TAU_FAR_S - LINE_TAU_NEAR_S) * Math.min(1, Math.max(0, LINE_GRID_M[i]) / LINE_TAU_FAR_AT_M);
         line.lateral[i] += (grid[i] - line.lateral[i]) * ease(dt, tau);
       }
-      line.style = style; line.present = true;
+      line.style = style; line.index = index; line.present = true;
     }
     for (const [key, line] of [...this.lines]) {
       if (!targets.has(key)) line.present = false;
@@ -586,11 +666,11 @@ export class PrettySmoother {
     const lanes = [], edges = [];
     for (const [key, line] of this.lines) {
       if (line.opacity <= 0) continue;
-      if (key[0] === 'L' || key[0] === 'R') lanes.push({ points: gridPoints(line.lateral), style: line.style, opacity: line.opacity });
+      if (key[0] === 'L' || key[0] === 'R') lanes.push({ points: gridPoints(line.lateral), style: line.style, opacity: line.opacity, key, index: line.index });
     }
     for (const key of ['EL', 'ER']) {
       const line = this.lines.get(key);
-      if (line && line.opacity > 0) edges.push({ points: gridPoints(line.lateral), opacity: line.opacity });
+      if (line && line.opacity > 0) edges.push({ points: gridPoints(line.lateral), opacity: line.opacity, side: key === 'EL' ? -1 : 1 });
     }
     const el = this.lines.get('EL'), er = this.lines.get('ER'), p = this.lines.get('P');
     const cars = [];
@@ -607,8 +687,8 @@ export class PrettySmoother {
     }
     cars.sort((a, b) => b.depth - a.depth);
     return {
-      lanes, edges, leftEdge: el ? gridPoints(el.lateral) : [], rightEdge: er ? gridPoints(er.lateral) : [],
-      path: p ? gridPoints(p.lateral) : [], pathOpacity: p ? p.opacity : 0, cars, lead, accel: this.accel,
+      lanes, edges, edgeStds: this.edgeStds, leftEdge: el ? gridPoints(el.lateral) : [], rightEdge: er ? gridPoints(er.lateral) : [],
+      path: p ? gridPoints(p.lateral) : [], pathOpacity: p ? p.opacity : 0, pathEnd: this.pathEnd ?? PATH_FAR_M, now: this.now, cars, lead, accel: this.accel,
       alert: this.alert ? this.alert.alert : null, alertOpacity: this.alert ? this.alert.opacity : 0,
       travel: this.travel, turnProgress: this.turnKey !== null ? this.turnProgress : null, bsm: [...this.bsm],
       // per side: show (the tell-tale's presence 0..1) and lit (the lamp now 0..1); hazard: the hazard sign's presence
@@ -904,7 +984,7 @@ export function prettyLayout(w, h, { map = false } = {}) {
       speed: { variant: 'hud', box: COMPONENT_BOX.speed.hud, tx: ox, ty: 0, k: 1 },
       card: { variant: 'hud', box: COMPONENT_BOX.card.hud, tx: ox + inner - 1920, ty: 0, k: 1 },
       music: fitBox('music', 'compact', { x: ox + 100, y: 12, w: 400, h: 68 }, { kMax: 0.8, alignX: 0 }),
-      scene: sceneViewport(ox + 520, 0, inner - 1040, 480),
+      scene: sceneViewport(ox + 520, 0, inner - 1040, 480, 112),
       chip: { x: ox + inner / 2, y: 26, anchor: 'center' }, status: { x: ox + inner - 44, y: 44 }, info: { x: ox + inner / 2, y: 434 },
       alert: { cx: ox + inner / 2, top: null },
     };
@@ -920,7 +1000,7 @@ export function prettyLayout(w, h, { map = false } = {}) {
     const stripH = Math.round(clamp(0.37 * H, 180, 236));
     const a = { x: m, y: 0, w: lw - m - 12, h: stripH }, c = { x: lw + gap, y: 0, w: W - lw - gap - m, h: H - 8 };
     // the road's own sky starts under the speed, so its horizon sits just below the strip
-    const scene = sceneViewport(0, stripH - 60, lw, H - stripH + 60, 13);
+    const scene = sceneViewport(0, stripH - 60, lw, H - stripH + 60);
     return { kind: 'row', W, H, scale: h / H, ui: 0.85, t: 1, a, c, scene, music: { x: c.x, y: H - 30, w: c.w },
       status: { x: W - m, y: 44 }, alert: { cx: lw / 2, top: stripH + 2 } };   // status: the HUD's clock corner
   }
@@ -935,7 +1015,7 @@ export function prettyLayout(w, h, { map = false } = {}) {
   const W = 600, H = 600 / aspect, top = 268;
   const mapH = map ? clamp(0.22 * H, 170, 320) : 0;
   const bottom = H - 50 - (mapH ? mapH + 14 : 0);
-  const scene = sceneViewport(0, top - 8, W, bottom - top + 8, 13);
+  const scene = sceneViewport(0, top - 8, W, bottom - top + 8);
   return { kind: 'portrait', W, H, scale: w / W, ui: 0.85, t: 1, a: { x: 24, y: 0, w: 290, h: top }, c: { x: 330, y: 0, w: 246, h: top },
     scene, mapRect: mapH ? { x: 24, y: bottom + 10, w: W - 48, h: mapH } : null, music: { x: 24, y: H - 28, w: W - 48 },
     alert: { cx: W / 2, top: top + 8 } };

@@ -1,6 +1,6 @@
 // The same ego frames and lamp regions as the external HUD (cluster_layout2_draw.py).
 // CarName comes with the existing vehicle-card request. No CarParams or VIN is streamed.
-import { EGO_DEPTH, project, signalSides, spriteRect } from './pretty_model.js';
+import { EGO_DEPTH, EGO_SCALE, FRONT_M, Z_NEAR, project, signalSides, spriteRect } from './pretty_model.js';
 
 export function egoModel(name) {
   if (name === 'CHEVROLET_TRAVERSE') return 'traverse';
@@ -52,11 +52,11 @@ export async function loadEgo(doc, base, model, loadImage) {
     ctx.fillStyle = 'rgb(218,236,255)';
     ctx.fillRect(0, 270, w, h - 270);
   }
-  return { model, body, glow, w, h, ax: w / 2, ay: h, ppm: 160 / 0.88 };
+  return { model, body, glow, w, h, ax: w / 2, ay: h, ppm: 160 };
 }
 
 export function drawEgo(ctx, vp, sprite, state, signals) {
-  const [x, y, w, h] = spriteRect(vp, sprite, 0, EGO_DEPTH);
+  const [x, y, w, h] = spriteRect(vp, sprite, 0, EGO_DEPTH, EGO_SCALE);
   const l = lampLevels(state, signals);
   ctx.drawImage(sprite.body, x, y, w, h);
   ctx.save();
@@ -82,19 +82,52 @@ export function drawEgo(ctx, vp, sprite, state, signals) {
   ctx.restore();
 }
 
-export function drawBeams(ctx, vp, lamps) {
-  if (!(lamps >= 2)) return;
-  const high = lamps === 3, reach = high ? 92 : 52, spread = high ? 6.5 : 4.6;
-  const [cx, near] = project(vp, 0, 1.5), [edge, far] = project(vp, spread, reach);
-  const half = Math.max(Math.abs(edge - cx), Math.abs(project(vp, high ? 3.5 : 2.8, 9)[0] - cx));
-  ctx.save();
-  ctx.translate(cx, near);
-  ctx.scale(half, near - far);
-  const gradient = ctx.createRadialGradient(0, -0.5, 0, 0, -0.5, 0.5);
-  gradient.addColorStop(0, high ? 'rgba(198,224,255,0.27)' : 'rgba(213,230,255,0.19)');
-  gradient.addColorStop(1, 'rgba(210,230,255,0)');
-  ctx.fillStyle = gradient;
-  ctx.scale(2, 1);
-  ctx.fillRect(-0.5, -1, 1, 1);
-  ctx.restore();
+/** The light in front of our headlamps, as cluster_road.beams spreads it: [reach (m), strength]; how light at an angle to
+ * the outside (degrees). */
+const LOW = [22, 0.6], HIGH = [36, 0.72], LAMP_X = FRONT_M - 0.7, LAMP_Y = 0.66;
+const SPREAD = [[-16, 0], [-9, 0.42], [-2, 0.85], [6, 1], [13, 0.5], [20, 0]];
+export function beamLight(lamps, x, y) {
+  const [reach, strength] = lamps >= 3 ? HIGH : LOW;
+  let dark = 1;
+  for (const side of [-1, 1]) {
+    const dx = x - LAMP_X, dy = side * y - LAMP_Y, t = Math.max(0, Math.hypot(dx, dy) - 0.15) / reach;
+    let level = 0;
+    for (let again = 0; again < 3; again++) {      // the brighter it is, the further out it is spread
+      const angle = Math.atan2(dy - 0.12 * level, dx) * 180 / Math.PI;
+      level = 0;
+      for (let i = 1; i < SPREAD.length; i++) {
+        const [a, la] = SPREAD[i - 1], [b, lb] = SPREAD[i];
+        if (angle >= a && angle < b) level = la + (lb - la) * (angle - a) / (b - a);
+      }
+    }
+    if (t < 1 && dx > 0) dark *= 1 - strength * (1 - t) ** 2.6 * level;
+  }
+  return 1 - dark;
+}
+const beamArt = new Map();
+/** Our beams on the road: worked out once for a picture's size, then one small image a frame. */
+export function drawBeams(ctx, vp, lamps, color, doc) {
+  if (!(lamps >= 2) || !doc) return;
+  const reach = lamps >= 3 ? HIGH[0] : LOW[0], half = vp.focal * 0.24, top = project(vp, 0, LAMP_X + reach)[1], bottom = project(vp, 0, LAMP_X)[1];
+  const key = `${lamps >= 3}|${vp.focal}|${vp.horizon}|${color}`;
+  let art = beamArt.get(key);
+  if (art === undefined) {
+    const w = 200, h = 160;
+    art = doc.createElement('canvas'); art.width = w; art.height = h;
+    const g = art.getContext('2d'), image = g.createImageData?.(w, h);
+    if (image) {
+      for (let j = 0; j < h; j++) {
+        const depth = vp.focal * vp.camH / (top + (bottom - top) * (j + 0.5) / h - vp.horizon);
+        for (let i = 0; i < w; i++) {
+          const at = 4 * (j * w + i), y = ((i + 0.5) / w * 2 - 1) * half * depth / vp.focal;
+          image.data[at] = color[0]; image.data[at + 1] = color[1]; image.data[at + 2] = color[2];
+          image.data[at + 3] = Math.round(255 * beamLight(lamps, depth - Z_NEAR, y));
+        }
+      }
+      g.putImageData(image, 0, 0);
+    } else art = null;
+    if (beamArt.size > 8) beamArt.clear();
+    beamArt.set(key, art);
+  }
+  if (art) ctx.drawImage(art, vp.cx - half, top, half * 2, bottom - top);
 }

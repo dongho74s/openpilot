@@ -13,21 +13,28 @@
       "kind": "bundle",
       "source": "src/entries/drive.js",
       "path": "js/generated/drive.js",
-      "hash": "167d7362e896789e5d71716059decec2a99c7c845c72b91e5ae7e46856fa0cb2"
+      "hash": "e8e63f8f19c4832c72eb96cf88db2adae5994c959d0acf8ea5fa0be17ee131b0"
     },
     {
       "id": "drive.traverse-live",
       "kind": "bundle",
       "source": "src/entries/traverse_live.js",
       "path": "js/generated/traverse-live.js",
-      "hash": "5a8c1a4c4052e2283e70e87e5a3614852828ac60bc7d1eae2ce5bdfca547c05c"
+      "hash": "ac7b39e5696cde1caa210b41cb857a07cfa32ea0542a1adb71748f8c340f58f4"
     },
     {
       "id": "drive.traverse-pretty",
       "kind": "bundle",
       "source": "src/entries/traverse_pretty.js",
       "path": "js/generated/traverse-pretty.js",
-      "hash": "12592e522ac377ba92226f647ae7fc359af647f3681a3e85780981f309ebe3f1"
+      "hash": "679478fcc7f628307074fc973a7a5acc8c06d6722c197f4127596286fc7b1e5b"
+    },
+    {
+      "id": "drive.traverse-ffsd3d",
+      "kind": "bundle",
+      "source": "src/entries/traverse_ffsd3d.js",
+      "path": "js/generated/traverse-ffsd3d.js",
+      "hash": "354e8382ce279872e6fc82faabf1e55931245383c4d55c29274aa04b0378e898"
     },
     {
       "id": "replay.runtime",

@@ -1,0 +1,281 @@
+// FFSD mode's camera on its 3D road: where it stands by itself (the rules it shares with the external HUD's FFSD cluster), where
+// fingers put it, and what it sees. Plain calculation: nothing here draws or touches the page.
+//
+// Metres: `lateral` to the right, `forward` from the comma camera, height up. A pose is what the camera looks at (`ahead`, `side`
+// from the middle of our car, on the road), how far away it is (`ln`: the logarithm of its share of the design's distance), how
+// far down it looks (`pitch`), which way (`yaw`, to the right), and where that point is on the screen (`aim`, a share of its height).
+import { REAR_M } from './pretty_model.js';
+import { CAR_SCALE, EGO_LENGTH_M } from './ffsd_look.js';
+
+const RAD = Math.PI / 180, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), lerp = (a, b, t) => a + (b - a) * t;
+/** Along [[x, y], ...], straight between the points. */
+export function along(table, x) {
+  if (!(x > table[0][0])) return table[0][1];
+  for (let i = 1; i < table.length; i++) if (x <= table[i][0]) return lerp(table[i - 1][1], table[i][1], (x - table[i - 1][0]) / (table[i][0] - table[i - 1][0]));
+  return table[table.length - 1][1];
+}
+
+// ---------- what it sees ----------
+export { EGO_LENGTH_M };
+export const EGO_MIDDLE_M = REAR_M + EGO_LENGTH_M / 2;      // our car's middle, forward of the comma camera
+const DESIGN_SCALE = 0.92;                                   // the size our car has in the design's lens: it stays as large on the screen, the camera comes nearer
+const LOOK_DOWN = 72 * RAD;                                  // looking down this far, the camera looks straight at its target
+/** The design's lens (ffsd_layout ffsdScene) as a base for poses: { W, H, cx, focal, pitch, tilt, dist, aim, low }. */
+export function viewBase(vp) {
+  const { eye, back, tilt, focal, cy } = vp.lens, near = CAR_SCALE / DESIGN_SCALE, far = back + EGO_LENGTH_M / near / 2, pitch = Math.atan2(eye, far);
+  return { W: vp.w, H: vp.h, cx: vp.cx, focal, pitch, tilt, dist: Math.hypot(far, eye) * near, aim: (cy + focal * Math.tan(pitch - tilt)) / vp.h, low: Math.min(vp.h, vp.low ?? vp.h), wide: vp.w > vp.h };
+}
+/** The design's own pose: from behind. */
+export const basePose = (base) => ({ ln: 0, pitch: base.pitch, yaw: 0, ahead: 0, side: 0, aim: base.aim });
+
+/** The camera of a pose. From behind it looks down less than its target is below it, and its lens is moved for the rest; the further
+ * down it looks, the more it turns to its target. */
+export class Sight {
+  constructor(base, pose) {
+    const { pitch, yaw } = pose, dist = base.dist * Math.exp(pose.ln), over = clamp((pitch - base.pitch) / (LOOK_DOWN - base.pitch), 0, 1);
+    const off = (1 - base.tilt / base.pitch) * (pitch <= base.pitch ? pitch : base.pitch * (1 - over * over * (3 - 2 * over))), tilt = pitch - off;     // off: how far below the lens's axis the target is
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), ct = Math.cos(tilt), st = Math.sin(tilt), back = dist * Math.cos(pitch);
+    this.W = base.W; this.H = base.H; this.focal = base.focal; this.cx = base.cx; this.cy = pose.aim * base.H - base.focal * Math.tan(off);
+    this.pitch = pitch; this.yaw = yaw; this.tilt = tilt; this.dist = dist;
+    /** How much it is a view from above: 0 from behind, 1 from over the road. */
+    this.above = over * over * (3 - 2 * over);
+    // [lateral, height, forward]
+    this.eye = [pose.side - back * sy, dist * Math.sin(pitch), EGO_MIDDLE_M + pose.ahead - back * cy];
+    this.right = [cy, 0, -sy]; this.up = [sy * st, ct, cy * st]; this.axis = [sy * ct, -st, cy * ct];
+  }
+  /** Where a point is on the screen (design pixels), its depth, and pixels to a metre there. seen: false behind the eye. */
+  at(lateral, forward, height = 0) {
+    const { eye, right, up, axis } = this, a = lateral - eye[0], b = height - eye[1], c = forward - eye[2];
+    const depth = a * axis[0] + b * axis[1] + c * axis[2], k = this.focal / Math.max(0.05, depth);
+    return { x: this.cx + k * (a * right[0] + c * right[2]), y: this.cy - k * (a * up[0] + b * up[1] + c * up[2]), depth, k, seen: depth > 0.3 };
+  }
+  /** Its view and projection as column-major 4 x 4 matrices, for x to the right, y up and z backward (three.js). */
+  matrices(near = 0.3, far = 900) {
+    const { eye, right: r, up: u, axis: a } = this, n = near / this.focal, x = [r[0], r[1], -r[2]], y = [u[0], u[1], -u[2]], z = [-a[0], -a[1], a[2]], e = [eye[0], eye[1], -eye[2]];
+    const dot = (p) => -(p[0] * e[0] + p[1] * e[1] + p[2] * e[2]);
+    const left = -this.cx * n, right = (this.W - this.cx) * n, top = this.cy * n, bottom = (this.cy - this.H) * n;
+    return { view: [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, dot(x), dot(y), dot(z), 1],
+      projection: [2 * near / (right - left), 0, 0, 0, 0, 2 * near / (top - bottom), 0, 0,
+        (right + left) / (right - left), (top + bottom) / (top - bottom), -(far + near) / (far - near), -1, 0, 0, -2 * far * near / (far - near), 0] };
+  }
+}
+
+// ---------- by itself: the same rules as the external HUD's FFSD cluster ----------
+const STOP_KPH = 1, STOP_AFTER_S = 1.5, GO_KPH = 3, GO_AFTER_S = 0.4, GO_AT_ONCE_KPH = 8, REVERSE_AFTER_S = 0.3, STAY_S = 3;
+const STOP_WITHIN_S = 2, GO_WITHIN_S = 1.8, SETTLED = 4.744;         // a critically damped spring is 95 % there after 4.744 / its rate
+const REDUCED_S = 0.3, SLOW = 0.7, WIDTH_AFTER_S = 2, MAX_DT_S = 0.25;
+export const ROAD_WIDTH_M = 10.5;                                     // the design's: three lanes
+const SPEED_SHARE = [[0, 0.82], [30, 0.90], [55, 1], [80, 1.14], [110, 1.35]], WIDTH_SHARE = [[3.5, 0.90], [7, 0.95], [10.5, 1], [14, 1.07], [17.5, 1.14]];
+const SPEED_PITCH = [[30, 3], [55, 0], [110, -4]], SPEED_AHEAD = [[55, 0], [110, 3]];
+export const ZOOM = Object.freeze({ auto: [0.8, 1.45], hand: [0.35, 3] });
+const JUNCTION_M = 60, JUNCTION_PAST_M = 3, JUNCTION_MOST = Math.log(1 / 0.62), JUNCTION_AIM = 0.75, JUNCTION = 2.2;      // (SLOW, JUNCTION: rates of a spring, 1/s)
+const TOP_PITCH = 78 * RAD, TOP_AHEAD_M = 25, REVERSE_BEHIND_M = 14, BEND_SIDE_M = 1.5, BEND_YAW = 4 * RAD;
+
+/** The road's width in metres: the lanes our way where they are known, else from one end of it to the other; null when neither is. */
+export function roadWidth(view) {
+  const strip = view.road?.strip, lines = view.road?.lines;
+  if (strip?.now) return strip.now.count * (lines?.width || 3.4);
+  if (!lines) return null;
+  const [l, r] = lines.rims, at = (values) => lines.at(values, 12);
+  return at(l.glow) > 0.5 && at(r.glow) > 0.5 ? at(l.dist) + at(r.dist) : null;
+}
+/** Where the road goes on: -1 far to the left .. 1 far to the right; a turn signal counts too. */
+export function bendAhead(view) {
+  const s = view.signals, lines = view.road?.lines, blink = s && !(s.hazard > 0) ? 0.6 * (s.right.show - s.left.show) : 0;
+  const off = lines ? lines.lateral(0.5, 40) - lines.lateral(0.5, 0) : 0, turn = Math.sign(off) * clamp((Math.abs(off) - 2) / 10, 0, 1);
+  return clamp(turn + blink, -1, 1);
+}
+/** The junction ahead of us: metres from our car's middle to its far kerb, or null when there is none near enough. */
+export function junctionAhead(view) {
+  let at = JUNCTION_M, to = null;
+  for (const o of view.road?.sides || []) if (o.alpha > 0.3 && o.at > 0 && o.at < at) { at = o.at; to = o.to; }
+  return to === null ? null : to - EGO_MIDDLE_M;
+}
+/** How far away it stands from the road's width and our speed, as a share of the design's distance. */
+export const driveZoom = (kph, width) => clamp(along(SPEED_SHARE, kph) * along(WIDTH_SHARE, width), ...ZOOM.auto);
+
+/** The poses from above, for this screen: at a stop the road ahead of us fits between the top and our car, in reverse the road
+ * behind us between it and what is written at the bottom. */
+export function topPoses(base) {
+  const pose = (aim) => ({ ln: 0, pitch: TOP_PITCH, yaw: 0, ahead: 0, side: 0, aim });
+  /** The nearest distance from which `forward` metres from our car's middle are at least `share` of the screen's height away from it. */
+  const fit = (one, forward, y) => {
+    let lo = Math.log(0.4), hi = Math.log(4);
+    for (let i = 0; i < 24; i++) {
+      const ln = (lo + hi) / 2, at = new Sight(base, { ...one, ln }).at(0, EGO_MIDDLE_M + forward).y / base.H;
+      if (forward > 0 ? at < y : at > y) lo = ln; else hi = ln;
+    }
+    return { ...one, ln: hi };
+  };
+  const half = EGO_LENGTH_M / 2, stop = fit(pose(0.6), half + TOP_AHEAD_M, base.wide ? 0.07 : 0.2), low = Math.min(0.94, base.low / base.H + 0.04);
+  // with a junction ahead: our car lower on the screen and its far kerb still on it, but never nearer than without one nor much further
+  const lower = pose(Math.max(0.6, Math.min(JUNCTION_AIM, low - 0.1)));
+  const junction = (to) => { const one = fit(lower, to + JUNCTION_PAST_M, base.wide ? 0.07 : 0.2); one.ln = clamp(one.ln, stop.ln, stop.ln + JUNCTION_MOST); return one; };
+  return { stop, junction, reverse: fit(pose(base.wide ? 0.4 : 0.42), -half - REVERSE_BEHIND_M, low) };
+}
+
+/** A critically damped spring: it never goes past its target, whatever the time between two frames. */
+class Spring {
+  constructor(value = 0) { this.value = value; this.speed = 0; }
+  to(target, rate, dt) {
+    const from = this.value - target, push = this.speed + rate * from, fade = Math.exp(-rate * dt);
+    this.value = target + (from + push * dt) * fade;
+    this.speed = (this.speed - rate * push * dt) * fade;
+    if (Math.abs(this.value - target) < 1e-5 && Math.abs(this.speed) < 1e-5) this.jump(target);
+    return this.value;
+  }
+  jump(value) { this.value = value; this.speed = 0; }
+}
+
+/** Where the camera stands when nobody touches it: behind us on the way, over us at a stop. */
+export class AutoView {
+  constructor() { this.reset(); }
+  reset() {
+    this.state = null; this.since = STAY_S; this.slowFor = this.goFor = this.gearFor = 0;
+    this.top = new Spring(); this.reverse = new Spring(); this.rate = SETTLED / GO_WITHIN_S;
+    this.width = ROAD_WIDTH_M; this.newWidth = null; this.newFor = 0;
+    this.slow = null; this.pull = {}; this.cross = 0; this.crossAt = 30; this.over = new Spring(); this.overAt = new Spring(30); this.crossFor = 0; this.crossOn = false;
+  }
+  /** now: { kph (null: not known), reverse (the gear), width (m, null: not known), bend (-1 left .. 1 right), junction (metres ahead or null), reduced }. */
+  update(now, dt) {
+    dt = clamp(dt, 0, MAX_DT_S);
+    const known = Number.isFinite(now.kph), kph = Math.abs(now.kph);
+    if (known) this.choose(kph, !!now.reverse, dt);
+    this.widen(now.width, dt); this.meet(now.junction ?? null, dt);
+    // from speed and width, slowly
+    const to = known || !this.slow ? this.aims(known ? kph : 55, known ? now.bend : 0) : null;
+    if (to && (!this.slow || this.fresh)) { this.slow = to; for (const k of Object.keys(to)) this.pull[k] = new Spring(to[k]); if (known) this.fresh = false; else this.fresh = true; }
+    else if (to) for (const k of Object.keys(to)) this.slow[k] = this.pull[k].to(to[k], SLOW, dt);
+    const rate = now.reduced ? SETTLED / REDUCED_S : this.rate, top = this.state === 'stop' || this.state === 'reverse' ? 1 : 0;
+    this.top.to(top, rate, dt);
+    this.reverse.to(this.state === 'reverse' ? 1 : 0, rate, dt);
+  }
+  /** A junction ahead counts once it has been there for a moment. */
+  meet(at, dt) {
+    this.crossFor = (at !== null) === this.crossOn ? 0 : this.crossFor + dt;
+    if (this.crossFor > 0.5) { this.crossOn = at !== null; this.crossFor = 0; }
+    if (this.top.value <= 0) { this.cross = this.crossOn ? 1 : 0; this.crossAt = at ?? this.crossAt; this.over.jump(this.cross); this.overAt.jump(this.crossAt); return; }       // nothing of it is seen yet
+    if (at !== null) { if (this.cross < 0.01) this.overAt.jump(at); this.crossAt = this.overAt.to(at, JUNCTION, dt); }
+    this.cross = this.over.to(this.crossOn ? 1 : 0, JUNCTION, dt);
+  }
+  aims(kph, bend) {
+    const turn = clamp(Number(bend) || 0, -1, 1);
+    return { ln: Math.log(driveZoom(kph, this.width)), wide: Math.log(along(WIDTH_SHARE, this.width)), pitch: along(SPEED_PITCH, kph) * RAD,
+      ahead: along(SPEED_AHEAD, kph), side: turn * BEND_SIDE_M, yaw: turn * BEND_YAW };
+  }
+  choose(kph, back, dt) {
+    if (!this.state) {        // the first speed decides, without a move
+      this.state = back ? 'reverse' : kph < STOP_KPH ? 'stop' : 'drive';
+      this.top.jump(this.state === 'drive' ? 0 : 1); this.reverse.jump(back ? 1 : 0); this.fresh = true;
+      return;
+    }
+    this.since += dt;
+    this.slowFor = kph < STOP_KPH ? this.slowFor + dt : 0;
+    this.goFor = kph > GO_KPH ? this.goFor + dt : 0;
+    this.gearFor = back !== (this.state === 'reverse') ? this.gearFor + dt : 0;
+    let next = this.state;
+    if (back) next = this.gearFor >= REVERSE_AFTER_S ? 'reverse' : next;
+    else if (this.state === 'reverse') next = this.gearFor >= REVERSE_AFTER_S ? (kph > GO_KPH ? 'drive' : 'stop') : next;
+    else if (this.state === 'drive' && this.slowFor >= STOP_AFTER_S) next = 'stop';
+    else if (this.state === 'stop' && this.goFor >= GO_AFTER_S) next = 'drive';
+    if (next === this.state) return;
+    const gear = next === 'reverse' || this.state === 'reverse', off = this.state === 'stop' && next === 'drive' && kph > GO_AT_ONCE_KPH;
+    if (this.since < STAY_S && !gear && !off) return;
+    this.rate = SETTLED / (next === 'drive' ? GO_WITHIN_S : STOP_WITHIN_S);
+    this.state = next; this.since = 0; this.gearFor = 0;
+  }
+  /** Another width counts only once it has held: the number of lanes jumps now and then. */
+  widen(width, dt) {
+    if (!(width > 2)) { this.newFor = 0; this.newWidth = null; return; }
+    if (this.newWidth === null || Math.abs(width - this.newWidth) > 1) { this.newWidth = width; this.newFor = 0; } else this.newFor += dt;
+    if (Math.abs(this.newWidth - this.width) <= 1 || this.newFor >= WIDTH_AFTER_S) this.width = width;
+  }
+  /** The pose for this screen. tops: topPoses(base). */
+  pose(base, tops) {
+    const s = this.slow || this.aims(55, 0), m = clamp(this.top.value, 0, 1), r = clamp(this.reverse.value, 0, 1);
+    const drive = { ln: s.ln, pitch: base.pitch + s.pitch, ahead: s.ahead, side: s.side, yaw: s.yaw, aim: base.aim };
+    const under = new Sight(base, drive).at(0, REAR_M).y / base.H - base.low / base.H;      // our car stays above what is written at the bottom
+    if (under > 0) drive.aim -= under;
+    const top = {}, out = {}, over = this.cross > 0.001 && m > 0 ? tops.junction(this.crossAt) : tops.stop;
+    for (const k of Object.keys(tops.stop)) top[k] = lerp(lerp(tops.stop[k], over[k], this.cross), tops.reverse[k], r);
+    top.ln += s.wide;
+    for (const k of Object.keys(top)) out[k] = lerp(drive[k], top[k], m);
+    return out;
+  }
+}
+
+// ---------- by hand ----------
+export const HAND = Object.freeze({ pitch: [5 * RAD, 89 * RAD], ahead: 60, side: 30, idle: 10, home: 1.2, homeNow: 0.6 });
+const GLIDE_S = 0.13, TURN_PER_PX = 0.35 * RAD, TILT_PER_PX = 0.28 * RAD;
+const soft = (t) => t * t * t * (t * (6 * t - 15) + 10);
+
+/** The camera as it is shown: by itself, or where fingers put it until it goes back. */
+export class Camera {
+  constructor() { this.auto = new AutoView(); this.hand = null; this.home = null; this.held = false; this.glide = null; this.idle = 0; this.t = null; this.shown = null; }
+  /** Someone has moved it (it does not follow by itself). */
+  get touched() { return !!this.hand; }
+  /** Once per drawn frame. vp: the flat drawing's camera; returns the pose. */
+  update(vp, now, t) {
+    const dt = this.t === null ? 0 : clamp(t - this.t, 0, MAX_DT_S);
+    this.t = t; this.reduced = !!now.reduced;
+    if (this.vp !== vp) { this.vp = vp; this.base = viewBase(vp); this.tops = topPoses(this.base); }
+    this.auto.update(now, dt);
+    const own = this.auto.pose(this.base, this.tops);
+    if (this.hand) {
+      this.coast(dt);
+      // a pose set by hand stays while we stand; on the way it goes back once it has been left alone for a while
+      if (this.held || (Number.isFinite(now.kph) && Math.abs(now.kph) < STOP_KPH)) this.idle = 0;
+      else if (Number.isFinite(now.kph) && (this.idle > 0 || Math.abs(now.kph) > GO_KPH)) this.idle += dt;
+      if (this.idle >= HAND.idle) this.release(HAND.home);
+    }
+    if (this.hand) return (this.shown = { ...this.hand });
+    if (this.home) {
+      this.home.at += dt / this.home.within;
+      if (this.home.at >= 1) this.home = null;
+      else { const left = 1 - soft(this.home.at); for (const k of Object.keys(own)) own[k] += this.home.from[k] * left; }
+    }
+    return (this.shown = own);
+  }
+  sight() { return new Sight(this.base, this.shown); }
+  /** Fingers are on it: it stops where it is. */
+  grab() { if (!this.shown) return false; if (!this.hand) { this.hand = { ...this.shown }; this.home = null; } this.held = true; this.glide = null; this.idle = 0; return true; }
+  /** The fingers left it. glide: how fast they went, { turn, tilt, right, down (px a second), ln (a second), twist (rad a second) }. */
+  let(glide = null) { this.held = false; this.glide = glide && !this.reduced ? { ...glide } : null; }
+  /** Back to where it stands by itself. */
+  release(within = HAND.homeNow) {
+    if (!this.hand) return;
+    const own = this.auto.pose(this.base, this.tops), from = {};
+    for (const k of Object.keys(own)) from[k] = this.hand[k] - own[k];
+    from.yaw = Math.atan2(Math.sin(from.yaw), Math.cos(from.yaw));      // the short way round
+    this.hand = null; this.glide = null; this.idle = 0;
+    this.home = { from, at: 0, within: this.reduced ? REDUCED_S : within };
+  }
+  /** The wheel: so much nearer (the logarithm), not at once but sliding there. */
+  push(ln) { this.held = false; if (this.reduced) this.zoom(Math.exp(ln)); else this.glide = { ln: (this.glide?.ln || 0) + ln / GLIDE_S }; }
+  /** One finger, in CSS pixels: around our car, and up and down. */
+  orbit(dx, dy) { const h = this.hand; if (h) { h.yaw += dx * TURN_PER_PX; h.pitch = clamp(h.pitch + dy * TILT_PER_PX, ...HAND.pitch); } }
+  /** Two fingers apart (more than 1) or together. */
+  zoom(times) { const h = this.hand; if (h && times > 0) h.ln = clamp(h.ln - Math.log(times), Math.log(ZOOM.hand[0]), Math.log(ZOOM.hand[1])); }
+  twist(angle) { if (this.hand) this.hand.yaw -= angle; }
+  /** Two fingers along the screen, in design pixels: the road goes with them. */
+  pan(dx, dy) {
+    const h = this.hand;
+    if (!h) return;
+    const metre = this.base.dist * Math.exp(h.ln) / this.base.focal, right = -dx * metre, on = dy * metre / Math.max(0.35, Math.sin(h.pitch)), c = Math.cos(h.yaw), s = Math.sin(h.yaw);
+    h.side = clamp(h.side + right * c + on * s, -HAND.side, HAND.side);
+    h.ahead = clamp(h.ahead - right * s + on * c, -HAND.ahead, HAND.ahead);
+  }
+  /** Lets it slide on a little after the fingers left. */
+  coast(dt) {
+    const g = this.glide;
+    if (!g || !(dt > 0)) return;
+    const way = GLIDE_S * (1 - Math.exp(-dt / GLIDE_S)), left = Math.exp(-dt / GLIDE_S);
+    if (g.turn || g.tilt) this.orbit((g.turn || 0) * way, (g.tilt || 0) * way);
+    if (g.right || g.down) this.pan((g.right || 0) * way, (g.down || 0) * way);
+    if (g.ln) this.zoom(Math.exp(g.ln * way));
+    if (g.twist) this.twist(g.twist * way);
+    let most = 0;
+    for (const k of Object.keys(g)) { g[k] *= left; most = Math.max(most, Math.abs(g[k]) * (k === 'ln' || k === 'twist' ? 300 : 1)); }
+    if (most < 4) this.glide = null;
+  }
+}

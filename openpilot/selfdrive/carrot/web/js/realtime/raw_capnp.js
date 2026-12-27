@@ -203,6 +203,12 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         externalNavigationSource: { kind: "text", offset: 10 },
         externalNavigationActive: { kind: "bool", offset: 644 },
         nTBTTurnType: { kind: "int32", offset: 27, xorDefault: -1 },
+        // @39/@40, slot offsets from pycapnp (2026-12-28): the route's traffic, each section to endM metres from its start (FFSD mode)
+        routeTrafficTotalMeters: { kind: "uint32", offset: 26 },
+        routeTrafficSegments: { kind: "list<struct>", offset: 11, schema: { fields: {
+          endM: { kind: "uint32", offset: 0 },
+          status: { kind: "text", offset: 0 },
+        } } },
       },
     },
     selfdriveState: {
@@ -245,6 +251,8 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         hasLead: { kind: "bool", offset: 2 },
         fcw: { kind: "bool", offset: 3 },
         shouldStop: { kind: "bool", offset: 12 },
+        // the light the camera sees now: 0 unknown, 1 red, 2 green, 3 mixed (@65 UInt8, byte slot from pycapnp)
+        signalObservationColor: { kind: "int8", offset: 168 },
       },
     },
   };
@@ -353,8 +361,10 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
       fields: {
         frameId: { kind: "uint32", offset: 0 },
         frameIdExtra: { kind: "uint32", offset: 7 },
+        timestampEof: { kind: "uint64", offset: 2 },
         position: { kind: "struct", offset: 0, schema: XYZT_SCHEMA },
         velocity: { kind: "struct", offset: 2, schema: XYZT_SCHEMA },
+        orientationRate: { kind: "struct", offset: 3, schema: XYZT_SCHEMA },
         laneLines: { kind: "list<struct>", offset: 4, schema: XYZT_SCHEMA },
         laneLineProbs: { kind: "list<float32>", offset: 5 },
         roadEdges: { kind: "list<struct>", offset: 6, schema: XYZT_SCHEMA },
@@ -577,6 +587,19 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
       rightOn: { kind: "bool", offset: 8 },
       uturnValid: { kind: "bool", offset: 9 },
       uturnOn: { kind: "bool", offset: 10 },
+      // remaining seconds (int16 slots from pycapnp, 2026-12-28); pretty mode shows them beside its light
+      meta: {
+        kind: "struct",
+        offset: 0,
+        schema: { fields: { present: { kind: "bool", offset: 0 }, receivedMonoTimeNanos: { kind: "uint64", offset: 3 } } },
+      },
+      redRemainSec: { kind: "int16", offset: 1 },
+      leftRemainSec: { kind: "int16", offset: 4 },
+      greenRemainSec: { kind: "int16", offset: 5 },
+      rightRemainSec: { kind: "int16", offset: 6 },
+      uturnRemainSec: { kind: "int16", offset: 7 },
+      uiCounterValid: { kind: "bool", offset: 11 },
+      uiCounterRemainSec: { kind: "int16", offset: 8 },
     },
   };
 
@@ -632,6 +655,75 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     },
   };
 
+  // custom.capnp RoadMarks: what is painted on the road (pretty mode). Slots from pycapnp, 2026-12-28.
+  const ROAD_PAINT_COLORS = ["white", "yellow", "blue"];
+  const ROAD_MARKS_SCHEMA = {
+    fields: {
+      timestampEof: { kind: "uint64", offset: 1 },
+      valid: { kind: "bool", offset: 32 },
+      speed: { kind: "float32", offset: 4 },
+      yawRate: { kind: "float32", offset: 5 },
+      laneCount: { kind: "int8", offset: 5 },    // UInt8 (byte slots): lanes our way and the one we are in, 0 not sure
+      laneIndex: { kind: "int8", offset: 6 },
+      marks: {
+        kind: "list<struct>",
+        offset: 0,
+        schema: { fields: {
+          id: { kind: "uint32", offset: 0 },
+          kind: { kind: "enum", offset: 2, values: ["crosswalk", "stopLine", "arrow", "symbol"] },
+          color: { kind: "enum", offset: 3, values: ROAD_PAINT_COLORS },
+          alpha: { kind: "float32", offset: 2 },
+          xy: { kind: "list<float32>", offset: 0 },
+        } },
+      },
+      lines: {   // the lines of the road, side by side along `center`, from left to right
+        kind: "list<struct>",
+        offset: 1,
+        schema: { fields: {
+          place: { kind: "int8", offset: 0 },
+          style: { kind: "enum", offset: 1, values: ["solid", "dashed", "doubleSolid", "solidDashed", "dashedSolid"] },
+          color: { kind: "enum", offset: 2, values: ROAD_PAINT_COLORS },
+          alpha: { kind: "float32", offset: 2 },
+          edge: { kind: "bool", offset: 8 },
+        } },
+      },
+      laneWidth: { kind: "float32", offset: 6 },
+      center: { kind: "list<float32>", offset: 3 },   // the middle of our lane: x0, y0, x1, y1, ...
+      open: { kind: "list<float32>", offset: 4 },     // where no line is drawn: from x0 to x1, from x2 to x3, ...
+      leftEdge: { kind: "list<float32>", offset: 5 },        // at each point of `center`: metres from it to the road's end,
+      leftEdgeAlpha: { kind: "list<float32>", offset: 6 },   // and how much of that end is drawn there, 0..1
+      rightEdge: { kind: "list<float32>", offset: 7 },
+      rightEdgeAlpha: { kind: "list<float32>", offset: 8 },
+      leftOpen: { kind: "list<float32>", offset: 10 },       // where no kerb is drawn on that side, as `open`
+      rightOpen: { kind: "list<float32>", offset: 11 },
+      roadEnd: { kind: "float32", offset: 7 },               // our road ends so far ahead, 0: it goes on
+      sides: {   // the roads that go off to a side
+        kind: "list<struct>",
+        offset: 9,
+        schema: { fields: {
+          id: { kind: "uint32", offset: 0 },
+          alpha: { kind: "float32", offset: 1 },
+          near: { kind: "list<float32>", offset: 0 },   // its two kerbs, from ours round the corner and out: x0, y0, x1, y1, ...
+          far: { kind: "list<float32>", offset: 1 },
+          centerLine: { kind: "bool", offset: 64 },
+          inner: { kind: "list<float32>", offset: 2 },  // on the middle of our road before and behind the junction
+        } },
+      },
+      posts: {   // delineators and bollards standing on the road
+        kind: "list<struct>",
+        offset: 2,
+        schema: { fields: {
+          id: { kind: "uint32", offset: 0 },
+          x: { kind: "float32", offset: 1 },
+          y: { kind: "float32", offset: 2 },
+          height: { kind: "float32", offset: 3 },
+          alpha: { kind: "float32", offset: 4 },
+          striped: { kind: "bool", offset: 160 },
+        } },
+      },
+    },
+  };
+
   const ONROAD_EVENT_SCHEMA = {
     fields: {
       // Keep this numeric. Summary policy owns the small set of EventName
@@ -653,6 +745,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     },
     onroadEvents: { rootKind: "list<struct>", schema: ONROAD_EVENT_SCHEMA },
     carrotNavi: CARROT_NAVI_SCHEMA,
+    roadMarks: ROAD_MARKS_SCHEMA,
     navInstructionCarrot: { fields: { maneuverDistance: { kind: "float32", offset: 0 } } },
     driverMonitoringState: DRIVER_MONITORING_SCHEMA,
     qRoadEncodeIdx: {
@@ -696,6 +789,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     [128, "selfdriveState"],
     [129, "liveTracks"],
     [132, "onroadEvents"],
+    [134, "roadMarks"],   // @136
     [144, "liveDelay"],
     [149, "driverMonitoringState"],
   ]);
@@ -844,6 +938,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
   }
 
   function readListSlot(message, structRef, slotIndex) {
+    if (slotIndex >= structRef.pointerCount) return null;   // older, shorter structs
     const pointerWordOffset = structRef.dataWordOffset + structRef.dataWords + slotIndex;
     const resolved = resolvePointerWord(message, structRef.segmentIndex, pointerWordOffset);
     if (!resolved) return null;
@@ -881,8 +976,10 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     const base = structDataByteOffset(message, structRef);
     switch (kind) {
       case "int8":
+        if (offset >= structRef.dataWords * 8) return 0;   // older, shorter structs
         return message.view.getInt8(base + offset);
       case "int16":
+        if (offset >= structRef.dataWords * 4) return 0;
         return message.view.getInt16(base + offset * 2, true);
       case "uint16":
         return message.view.getUint16(base + offset * 2, true);
@@ -1090,6 +1187,12 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         if (!value || typeof value !== "object") continue;
         value.present = value.meta?.present === true;
         delete value.meta;
+      }
+      const signal = decoded?.trafficSignal;
+      if (signal) {
+        signal.present = signal.meta?.present === true;
+        signal.receivedMonoTimeNanos = signal.meta?.receivedMonoTimeNanos ?? 0;
+        delete signal.meta;
       }
     }
     return { service, logMonoTime, valid, decoded };

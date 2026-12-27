@@ -7,8 +7,23 @@ export const RAW_SERVICES = ['carState', 'selfdriveState', 'carControl', 'modelV
 // Asked for only by views that draw the route (options.navi, the pretty mode): carrotNavi carries the whole route
 // polyline, so /ws/viz sends it once a second and only on ?navi=1.
 export const NAVI_SERVICES = ['carrotNavi', 'navInstructionCarrot'];
-const HUD = new Set(['carState', 'selfdriveState', 'carrotMan']);
+// Also only on ?navi=1: the paint on the road and the light's state for the pretty mode (custom.capnp RoadMarks,
+// longitudinalPlan). An older comma without them, or without /ws/viz, just never sends them.
+export const PRETTY_SERVICES = ['roadMarks', 'longitudinalPlan'];
+const HUD = new Set(['carState', 'selfdriveState', 'carrotMan', 'longitudinalPlan']);
+// What moves by itself: the view places these by when the comma sent them (seconds of its own clock, 0 where that is not known).
+const TIMED = new Set(['carState', 'modelV2', 'radarState']);
 const td = new TextDecoder();
+/** Event.logMonoTime, the first number of a capnp Event, in seconds; 0 where it cannot be read. */
+export function eventTime(u8) {
+  if (u8.length < 24) return 0;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), segments = dv.getUint32(0, true) + 1, root = 4 * (segments + 1 + (segments + 1) % 2);
+  if (root + 8 > u8.length) return 0;
+  const low = dv.getUint32(root, true);        // a struct pointer to where its numbers are, right after it in the same segment
+  if ((low & 3) !== 0) return 0;
+  const at = root + 8 + 8 * (low >> 2), nanos = at + 8 <= u8.length ? Number(dv.getBigUint64(at, true)) : 0;
+  return nanos > 0 && nanos < 1e17 ? nanos * 1e-9 : 0;
+}
 
 export function sameOriginSocketBase(location = globalThis.location) {
   const secure = String(location?.protocol || '') === 'https:';
@@ -86,16 +101,23 @@ export class TraverseLiveLink {
     if (svc === 'vizCan') { this.onCan(payload, t); return; }
     const C = this.decoder();
     if (!C) return;
-    let d = null;
+    let d = null, made = 0;
     try {
       if (NAVI_SERVICES.includes(svc)) {
         const event = C.decodeReplayEvent?.(payload, svc);
         if (!event) return;
         // An explicitly invalid instruction must clear the last maneuver immediately.
         d = event.valid === false ? null : event.decoded;
-      } else d = HUD.has(svc) ? C.decodeHudEvent(svc, payload) : C.decodeOverlayEvent(svc, payload);
+      } else if (svc === 'roadMarks') {      // carries its own valid; madeAt: when the comma made it, by the clock of timestampEof
+        const event = C.decodeReplayEvent?.(payload, svc);
+        d = event?.decoded ? { ...event.decoded, madeAt: Number(event.logMonoTime) } : null;
+      }
+      else {
+        d = HUD.has(svc) ? C.decodeHudEvent(svc, payload) : C.decodeOverlayEvent(svc, payload);
+        if (TIMED.has(svc)) made = eventTime(payload);
+      }
     } catch (e) { return; }
-    this.h.raw?.(svc, d, t);
+    this.h.raw?.(svc, d, t, made);
   }
   onCan(u8, t) {
     const frames = decodeVizCan(u8);

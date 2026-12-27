@@ -13,6 +13,13 @@ function modelLead(l) {
   return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(prob) ? { prob, x, y, v: Number.isFinite(v) ? v : null } : null;
 }
 
+const TURN_FOR_S = 1.2;
+function turnPlan(rate) {
+  const times = [], rates = [], n = Math.min(rate?.z?.length || 0, rate?.t?.length || 0);
+  for (let i = 0; i < n && rate.t[i] <= TURN_FOR_S; i++) { if (!Number.isFinite(rate.z[i])) return null; times.push(rate.t[i]); rates.push(-rate.z[i]); }
+  return times.length > 1 && times[0] === 0 ? { times, rates } : null;
+}
+
 export function signed(v, bits) { return (v & (1 << (bits - 1))) ? v - (1 << bits) : v; }
 
 export class LiveState {
@@ -20,12 +27,19 @@ export class LiveState {
     this.cs = {}; this.sd = {}; this.cc = {}; this.md = null; this.rs = {}; this.cm = null; this.cn = null;
     this.can = new Map();                 // (bus << 16 | addr) -> { t, d }
     this.turnSeen = [0, -99];             // [code, t] last 0x427 turn code >= 2
+    this.seen = null;                     // FFSD mode puts a list here: every camera and radar object frame, for its tracks (ffsd_tracks.js)
     this.dist = 0; this.lastT = null;
     this.maneuver = null;
-    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99 };
+    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, roadMarks: -99, plan: -99 };
+    this.rm = null; this.plan = null;     // pretty mode: what is painted on the road, the plan's traffic light state
+    // FFSD mode (ffsd_motion.js): when the comma sent the last carState, modelV2 and radarState (`made`, seconds of its own clock, 0
+    // where that is not known), when each came (`at`), and how many of them there were
+    this.told = { cs: { made: 0, at: -99, n: 0 }, md: { made: 0, at: -99, n: 0 }, rs: { made: 0, at: -99, n: 0 } };
   }
-  onCarState(c, t) {
+  tell(name, t, made) { const o = this.told[name]; o.made = made; o.at = t; o.n++; }
+  onCarState(c, t, made = 0) {
     if (!c) return;
+    this.tell('cs', t, made);
     this.cs = {
       v: c.vEgo ?? 0, a: c.aEgo ?? 0, lb: !!c.leftBlinker, rb: !!c.rightBlinker,
       lbs: !!c.leftBlindspot, rbs: !!c.rightBlindspot, brake: !!c.brakePressed,
@@ -77,6 +91,19 @@ export class LiveState {
       this.maneuver = { raw, received: t, last: t, driven: 0 };
     } else m.received = t;
   }
+  /** The same picture sent again, or one from just before it, is nothing new and keeps nothing on the screen. */
+  onRoadMarks(m, t) {
+    if (!m) return;
+    const eof = m.valid === true ? Number(m.timestampEof) || 0 : 0, back = (this.rmEof || 0) - eof;
+    if (eof > 0 && this.rmEof > 0 && back >= 0 && back < 1e9) return;
+    if (eof > 0) this.rmEof = eof;
+    this.rm = m; this.rx.roadMarks = t;
+  }
+  onLongitudinalPlan(p, t) {
+    if (!p) return;
+    this.plan = { traffic: Number(p.trafficState) || 0, observed: Number(p.signalObservationColor) || 0 };
+    this.rx.plan = t;
+  }
   phoneManeuverDistance(t) {
     const m = this.maneuver;
     if (!m || t - m.received >= NAVI_FRESH_S) return 0;
@@ -86,19 +113,23 @@ export class LiveState {
     m.last = t;
     return Math.max(0, Math.round(m.raw - m.driven));
   }
-  onRadar(r) {
+  onRadar(r, t = 0, made = 0) {
     const l = r?.leadOne;
+    this.tell('rs', t, made);
     this.rs = l ? { st: !!l.status, d: l.dRel ?? 0, vr: l.vRel ?? 0, vl: Number.isFinite(l.vLead) ? l.vLead : null, radar: !!l.radar,
       y: Number.isFinite(l.yRel) ? l.yRel : 0 } : {};
   }
-  onModel(m, t) {
+  onModel(m, t, made = 0) {
     if (!m || !Array.isArray(m.laneLines) || m.laneLines.length !== 4) return;
+    this.tell('md', t, made);
     const xy = (l) => [Array.from(l?.x || []), Array.from(l?.y || [])];
     this.md = {
       ll: m.laneLines.map(xy), lp: Array.from(m.laneLineProbs || [0, 0, 0, 0]),
-      re: (m.roadEdges || []).map(xy), path: xy(m.position),
+      re: (m.roadEdges || []).map(xy), rs: Array.from(m.roadEdgeStds || []), path: xy(m.position),
       // the model's own first lead (x from the camera, y right-positive), for cars without a radar lead
       lead: modelLead(m.leadsV3?.[0]),
+      // when its picture was taken (seconds of the comma's clock) and how it means to turn: [seconds on, rad/s to the left]
+      eof: Number(m.timestampEof) * 1e-9 || 0, turn: turnPlan(m.orientationRate),
     };
     this.rx.model = t;
   }
@@ -106,6 +137,7 @@ export class LiveState {
     for (const f of frames) {
       const ft = t - f.age;
       this.can.set((f.bus << 16) | f.addr, { t: ft, d: f.d });
+      if (this.seen && f.bus === 1 && f.d.length === 8 && f.addr > 0x420 && f.addr < 0x475) { this.seen.push({ addr: f.addr, t: ft, d: f.d }); if (this.seen.length > 4000) this.seen.splice(0, 2000); }
       if (f.bus === 1 && f.addr === 0x427 && f.d.length === 8) {
         const code = ((f.d[3] & 3) << 1) | (f.d[4] >> 7);
         if (code >= 2) this.turnSeen = [code, ft];
@@ -130,19 +162,32 @@ export function visionObjects(st, t) {
   if (h) cipv = (h[3] >> 1) & 0x3F;
   const addrs = [0x421, 0x422, 0x423, 0x424, 0x425, 0x426, 0x441, 0x442, 0x443, 0x444, 0x445, 0x446];
   for (const a of addrs) {
-    const d = st.frame(1, a, t, 0.15);
-    if (!d || d.length !== 8) continue;
-    const oid = d[0] >> 2;
-    if (oid === 0) continue;
-    const typ = (d[1] >> 3) & 0xF;
-    const az = signed(((d[1] & 7) << 7) | (d[2] >> 1), 10) * 0.1 * Math.PI / 180;
-    const rng = (((d[2] & 1) << 11) | (d[3] << 3) | (d[4] >> 5)) * 0.1;
-    if (rng < 1) continue;
-    objs.push({ id: oid, type: [1, 2, 3, 4].includes(typ) ? typ : 1, x: rng * Math.cos(az), y: rng * Math.sin(az),
-      w: (d[7] & 0x3F) * 0.25, cipv: oid === cipv && a === 0x421, oncoming: (d[1] >> 7) === 0 });
+    const d = st.frame(1, a, t, 0.15), o = d && d.length === 8 ? cameraObject(d) : null;
+    if (o) objs.push({ ...o, cipv: o.id === cipv && a === 0x421 });
   }
   return objs;
 }
+/** One F_Vision_Obj_Track frame: { id, type (1 car, 2 truck or bus, 3 two wheels, 4 person), x, y (left), w, oncoming } or null. */
+export function cameraObject(d) {
+  const oid = d[0] >> 2;
+  if (oid === 0) return null;
+  const typ = (d[1] >> 3) & 0xF;
+  const az = signed(((d[1] & 7) << 7) | (d[2] >> 1), 10) * 0.1 * Math.PI / 180;
+  const rng = (((d[2] & 1) << 11) | (d[3] << 3) | (d[4] >> 5)) * 0.1;
+  if (rng < 1) return null;
+  return { id: oid, type: [1, 2, 3, 4].includes(typ) ? typ : 1, x: rng * Math.cos(az), y: rng * Math.sin(az),
+    w: (d[7] & 0x3F) * 0.25, oncoming: (d[1] >> 7) === 0 };
+}
+/** One F_LRR_Obj_Track frame: { id, x (from the comma camera), y (left), rate (m/s, how fast it goes away), dyn (1 stands, 2 stopped, 3 our
+ * way, 4 toward us), sure } or null. */
+export function radarObject(d) {
+  const meas = d[0] >> 6, oid = d[7] & 0x3F;
+  if (meas === 0 || oid === 0) return null;
+  const rng = (((d[0] & 0x3F) << 5) | (d[1] >> 3)) * 0.125, az = signed(((d[4] & 0xF) << 8) | d[5], 12) * 0.125 * Math.PI / 180;
+  if (rng > 140) return null;
+  return { id: oid, x: rng * Math.cos(az) + RADAR_AHEAD_M, y: rng * Math.sin(az), rate: signed(((d[1] & 7) << 8) | d[2], 11) * 0.125, dyn: (d[4] >> 4) & 7, sure: (d[6] & 3) >= 2 };
+}
+export const RADAR_AHEAD_M = 1.6;         // the front radar is so far ahead of the comma camera
 
 // camera objects + moving radar targets that the camera does not already cover
 export function detections(st, t) {
@@ -151,15 +196,11 @@ export function detections(st, t) {
   for (let a = 0x461; a < 0x475; a++) {
     const d = st.frame(1, a, t, 0.25);
     if (!d || d.length !== 8) continue;
-    const meas = d[0] >> 6, oid = d[7] & 0x3F;
-    if (meas === 0 || oid === 0) continue;
-    const rng = (((d[0] & 0x3F) << 5) | (d[1] >> 3)) * 0.125;
-    const dyn = (d[4] >> 4) & 7, conf = d[6] & 3;
-    const az = signed(((d[4] & 0xF) << 8) | d[5], 12) * 0.125 * Math.PI / 180;
-    if (rng > 140 || conf < 2 || ![2, 3, 4].includes(dyn)) continue;
-    const x = rng * Math.cos(az) + 1.6, y = rng * Math.sin(az);
+    const o = radarObject(d);
+    if (!o || !o.sure || ![2, 3, 4].includes(o.dyn)) continue;
+    const { x, y } = o;
     if (vis.some((o) => Math.abs(o.x - x) < 5 && Math.abs(o.y - y) < 1.8)) continue;
-    dets.push({ key: 'r' + oid, src: 'r', type: 0, x, y, w: 1.8, cipv: false, oncoming: dyn === 4 });
+    dets.push({ key: 'r' + o.id, src: 'r', type: 0, x, y, w: 1.8, cipv: false, oncoming: o.dyn === 4 });
   }
   return dets;
 }

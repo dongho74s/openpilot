@@ -4,7 +4,8 @@
              [len(name)][name utf-8][payload]
              - cereal services as raw Event capnp, read from conflated sockets once per 100 ms tick
                (carState/modelV2/radarState 10 Hz, carControl 5 Hz, selfdriveState 2.5 Hz, carrotMan 2 Hz,
-               navInstructionCarrot 2 Hz and carrotNavi 1 Hz for navigation clients; the app smooths lanes).
+               navInstructionCarrot 2 Hz, carrotNavi 1 Hz, roadMarks 10 Hz and longitudinalPlan 5 Hz only for the
+               web's pretty mode, /ws/viz?navi=1; the app smooths lanes).
              - name "vizCan": the CAN batch below.
 /ws/viz_can  the CAN batch alone.
 
@@ -31,6 +32,7 @@ import asyncio
 import json
 import struct
 import time
+from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
@@ -47,11 +49,20 @@ IDLE_AFTER_S = 2.0
 #               only to clients that ask for it with /ws/viz?navi=1 (the pretty mode; not the 3D view or the phone app).
 #   carrotMan and navInstructionCarrot are published together. The latter carries the phone's distance even
 #   when the turn type has no xDistToTurn. Only the pretty view needs this extra message.
+# What is painted on the road and the traffic light, also for the pretty mode only:
+#   roadMarks         crosswalks, stop lines, arrows, the lines of the road beside the middle of our lane, which lane of how
+#                     many we are in, posts (10 Hz; silent without a Jetson or when it is off). The whole event, as it is.
+#                     While somebody looks at them and the car is on, MARKS_WANTED is touched every second: the Jetson works
+#                     them out only while that file is fresh (its reader looks at its age).
+#   longitudinalPlan  only trafficState and signalObservationColor are used. Sent as it is: the event is about 0.5 KB
+#                     (2.6 KB/s here), less work than decoding it and packing the two values for every client.
 SERVICE_INTERVALS = {'carState': 0.1, 'modelV2': 0.1, 'radarState': 0.1, 'carControl': 0.2, 'selfdriveState': 0.4,
-                     'carrotMan': 0.5, 'navInstructionCarrot': 0.5, 'carrotNavi': 1.0}
-OPT_IN_SERVICES = frozenset({'carrotNavi', 'navInstructionCarrot'})
+                     'carrotMan': 0.5, 'navInstructionCarrot': 0.5, 'carrotNavi': 1.0, 'roadMarks': 0.1, 'longitudinalPlan': 0.2}
+OPT_IN_SERVICES = frozenset({'carrotNavi', 'navInstructionCarrot', 'roadMarks', 'longitudinalPlan'})
 VIZ_KINDS = ('viz', 'viz+navi')
 CAN_NAME = 'vizCan'
+MARKS_WANTED = Path('/dev/shm/road-marks-wanted')
+MARKS_WANTED_S = 1.0
 MAX_FRAMES = 4000
 WANTED: dict[int, frozenset[int]] = {
   # bus 1 (object/camera): lane info 0x350-0x356, camera objects 0x420-0x42C / 0x440-0x44C, radar 0x460-0x47F, LHT 0x135
@@ -221,6 +232,13 @@ def _release(sock: Any) -> None:
       pass
 
 
+def _want_marks() -> None:
+  try:
+    MARKS_WANTED.touch()
+  except OSError:
+    pass
+
+
 def mux(name: str, payload: bytes) -> bytes:
   raw = name.encode()
   return bytes([len(raw)]) + raw + payload
@@ -265,6 +283,7 @@ class VizHub:
     next_read: dict[str, float] = {}
     can_sock = None
     last_data = time.monotonic()
+    next_want = 0.0
     try:
       while self.clients:
         now = time.monotonic()
@@ -301,6 +320,9 @@ class VizHub:
             await self._send(VIZ_KINDS, mux(CAN_NAME, payload))
         if got:
           last_data = now
+          if want_navi and now >= next_want:           # somebody looks at the road marks, and the car is on
+            next_want = now + MARKS_WANTED_S
+            _want_marks()
         tick = IDLE_TICK_S if now - last_data > IDLE_AFTER_S else TICK_S
         await asyncio.sleep(max(0.005, tick - (time.monotonic() - now)))
     finally:

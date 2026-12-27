@@ -1,6 +1,7 @@
 /* Drive tab content "traverse_live", shown as "3D 뷰" / "3D View": the Traverse Live phone app's driving scene in a drive slot.
- * The same content also runs pretty mode ("이쁘니 모드"): the external HUD's layout 2 drawn with Canvas 2D
- * (js/generated/traverse-pretty.js, no three.js), from the same /ws/viz stream.
+ * The same content also runs pretty mode ("이쁘니 모드"), the external HUD's layout 2 drawn with Canvas 2D, and FFSD mode
+ * ("FFSD 모드"), the same road over the whole screen: both in js/generated/traverse-pretty.js (no three.js), from the same
+ * /ws/viz stream. FFSD mode draws its road in 3D with js/generated/traverse-ffsd3d.js (three.js), loaded with it alone.
  *
  * This module is part of the always-loaded drive bundle and stays small: the
  * three.js scene, HUD and socket live in js/generated/traverse-live.js and are
@@ -18,12 +19,20 @@ export const TRAVERSE_LIVE_SUPPORTED_SLOTS = Object.freeze(["primary", "secondar
 export const TRAVERSE_LIVE_SUPPORTED_SOURCES = Object.freeze(["live"]);
 export const TRAVERSE_LIVE_BUNDLE_ID = "drive.traverse-live";
 export const TRAVERSE_LIVE_MODELS_URL = "/assets/traverse_live/models_kenney.json";
-// Workers pin older copies with their own ?v=. This version includes brakeLightsValid.
-export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-6";
+// Workers pin older copies with their own ?v=. This version includes the route's traffic (carrotMan routeTraffic*).
+export const TRAVERSE_LIVE_DECODER_URL = "/js/realtime/raw_capnp.js?v=traverse-live-7";
 export const TRAVERSE_LIVE_START_BUTTON_ID = "btnStartTraverseLive";
 export const TRAVERSE_PRETTY_BUNDLE_ID = "drive.traverse-pretty";
+export const TRAVERSE_FFSD3D_BUNDLE_ID = "drive.traverse-ffsd3d";
 export const TRAVERSE_PRETTY_START_BUTTON_ID = "btnStartTraversePretty";
-export const TRAVERSE_LIVE_MODES = Object.freeze(["3d", "pretty"]);
+export const TRAVERSE_FFSD_START_BUTTON_ID = "btnStartTraverseFfsd";
+export const TRAVERSE_LIVE_MODES = Object.freeze(["3d", "pretty", "ffsd"]);
+/** The buttons, in their order: the mode, the start screen's button, its label (js/translations) and what to say when it does not load. */
+const MODE_BUTTONS = Object.freeze([
+  { mode: "3d", id: TRAVERSE_LIVE_START_BUTTON_ID, label: ["start_traverse_live", "3D View"], failed: ["traverse_live_load_failed", "Could not load the 3D view."] },
+  { mode: "pretty", id: TRAVERSE_PRETTY_START_BUTTON_ID, label: ["start_traverse_pretty", "Pretty mode"], failed: ["traverse_pretty_load_failed", "Could not load pretty mode."] },
+  { mode: "ffsd", id: TRAVERSE_FFSD_START_BUTTON_ID, label: ["start_traverse_ffsd", "FFSD mode"], failed: ["traverse_ffsd_load_failed", "Could not load FFSD mode."] },
+]);
 
 const STYLE_ID = "carrot-traverse-live-content-style";
 const CSS = `
@@ -51,13 +60,17 @@ const CSS = `
   font-weight:700;box-shadow:none}
 .vision-start-overlay .vision-start-overlay__alt:hover{background:rgba(40,45,50,.86)}
 .vision-start-overlay .vision-start-overlay__alt:focus-visible{outline:2px solid #eef1f4;outline-offset:2px}
+/* a phone's 16:9 slot is 220 px high: all the buttons still fit */
+.ctl-content,.vision-start-overlay{container-type:size}
+@container (max-height:240px){.vision-start-overlay__alt{margin-top:-6px}}
+@container (max-height:359px){.ctl-panel{gap:8px;padding:10px 16px}.ctl-panel__desc,.ctl-panel__message:empty{display:none}}
 `;
 
 const contentSingletons = new WeakMap();
 const scriptLoads = new Map();
 let modelsLoad = null;
-let pendingAutoStart = null;   // the mode to start when the content next activates ("3d" | "pretty")
-const normalizeMode = (mode) => (mode === "pretty" ? "pretty" : "3d");
+let pendingAutoStart = null;   // the mode to start when the content next activates (TRAVERSE_LIVE_MODES)
+const normalizeMode = (mode) => (TRAVERSE_LIVE_MODES.includes(mode) ? mode : "3d");
 
 function uiText(target, key, fallback) {
   try {
@@ -146,6 +159,17 @@ export async function loadTraversePrettyRuntime(target = globalThis) {
   return { runtime: target.CarrotTraversePretty, models: null };
 }
 
+/** FFSD mode's 3D road (js/generated/traverse-ffsd3d.js, three.js), or null: it then draws the road flat. */
+export async function loadFfsdRoad3d(target = globalThis) {
+  try {
+    if (!target.CarrotTraverseFfsd3d) await loadScript(target.document, resolveBundleUrl(target, TRAVERSE_FFSD3D_BUNDLE_ID, "/js/generated/traverse-ffsd3d.js"));
+    return target.CarrotTraverseFfsd3d?.createRoad || null;
+  } catch (error) {
+    target.console?.warn?.("[traverse live] FFSD mode without its 3D road", error);
+    return null;
+  }
+}
+
 // The workspace shows the 3D view where Carrot Vision was, and back again.
 function workspaceRuntime(target) {
   return target.DriveWorkspaceRuntime || null;
@@ -185,16 +209,16 @@ export function createTraverseLiveContent(options = {}) {
   title.textContent = "3D View";
   const desc = doc.createElement("div");
   desc.className = "ctl-panel__desc";
-  const startButton = doc.createElement("button");
-  startButton.type = "button";
-  startButton.className = "btn btn--filled";
-  const prettyButton = doc.createElement("button");
-  prettyButton.type = "button";
-  prettyButton.className = "btn ctl-panel__alt";
+  const startButtons = MODE_BUTTONS.map(({ mode: own }) => {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = own === "3d" ? "btn btn--filled" : "btn ctl-panel__alt";
+    return button;
+  });
   const message = doc.createElement("div");
   message.className = "ctl-panel__message";
   message.setAttribute("aria-live", "polite");
-  panel.append(title, desc, startButton, prettyButton, message);
+  panel.append(title, desc, ...startButtons, message);
   const closeButton = doc.createElement("button");
   closeButton.type = "button";
   closeButton.className = "ctl-close";
@@ -208,7 +232,7 @@ export function createTraverseLiveContent(options = {}) {
   actions.hidden = true;
   actions.append(fullscreenButton, closeButton);
   root.append(host, panel, actions);
-  // pretty mode draws its clock in the top-right corner: the buttons there show for a few seconds after a tap
+  // pretty and FFSD mode draw their clock in the top-right corner: the buttons there show for a few seconds after a tap
   let actionsTimer = 0;
   root.addEventListener("pointerdown", () => {
     if (!actions.classList.contains("ctl-actions--auto")) return;
@@ -230,22 +254,20 @@ export function createTraverseLiveContent(options = {}) {
     title.textContent = uiText(target, "traverse_live_title", "3D View");
     desc.textContent = uiText(target, "traverse_live_desc",
       "Road, lanes and nearby cars in 3D. This device draws it; the comma only sends data.");
-    startButton.textContent = loading && mode === "3d"
-      ? uiText(target, "traverse_live_loading", "Loading…")
-      : `▶ ${uiText(target, "start_traverse_live", "3D View")}`;
-    prettyButton.textContent = loading && mode === "pretty"
-      ? uiText(target, "traverse_live_loading", "Loading…")
-      : `▶ ${uiText(target, "start_traverse_pretty", "Pretty mode")}`;
-    startButton.disabled = loading;
-    prettyButton.disabled = loading;
-    startButton.hidden = prettyButton.hidden = blocked;
+    MODE_BUTTONS.forEach(({ mode: own, label }, i) => {
+      startButtons[i].textContent = loading && mode === own
+        ? uiText(target, "traverse_live_loading", "Loading…")
+        : `▶ ${uiText(target, ...label)}`;
+      startButtons[i].disabled = loading;
+      startButtons[i].hidden = blocked;
+    });
     message.textContent = blocked
       ? uiText(target, "remote_access_drive_views", "Not shown over remote access. Open this page on the comma's own network.")
       : error;
     closeButton.textContent = uiText(target, "traverse_live_close", "Close");
     panel.hidden = Boolean(view);
     actions.hidden = !view;
-    actions.classList.toggle("ctl-actions--auto", Boolean(view) && mode === "pretty");
+    actions.classList.toggle("ctl-actions--auto", Boolean(view) && mode !== "3d");
     syncDriveFullscreenButtons(target);
   }
 
@@ -259,18 +281,17 @@ export function createTraverseLiveContent(options = {}) {
     error = "";
     render();
     try {
-      const { runtime, models } = mode === "pretty" ? await loadTraversePrettyRuntime(target) : await loadTraverseLiveRuntime(target);
+      const [{ runtime, models }, createRoad] = await Promise.all([mode === "3d" ? loadTraverseLiveRuntime(target) : loadTraversePrettyRuntime(target),
+        mode === "ffsd" ? loadFfsdRoad3d(target) : null]);
       if (token !== startToken || !active) return false;
       // Same origin by default; CarrotTraverseLiveSocketBase (e.g. "ws://127.0.0.1:8790") is for a local preview / mock comma.
       const socketBase = typeof target.CarrotTraverseLiveSocketBase === "string" ? target.CarrotTraverseLiveSocketBase : undefined;
-      // pretty mode's clock sits in the top-right corner; its buttons there show only after a tap (ctl-actions--auto)
-      view = runtime.createView({ root: host, models, target, socketBase, insetTopRight: 0 });
+      // pretty and FFSD mode's clock sits in the top-right corner; the buttons there show only after a tap (ctl-actions--auto)
+      view = runtime.createView({ mode, root: host, models, target, socketBase, insetTopRight: 0, createRoad });
       view.start();
       return true;
     } catch (caught) {
-      error = mode === "pretty"
-        ? uiText(target, "traverse_pretty_load_failed", "Could not load pretty mode.")
-        : uiText(target, "traverse_live_load_failed", "Could not load the 3D view.");
+      error = uiText(target, ...MODE_BUTTONS.find((one) => one.mode === mode).failed);
       target.console?.warn?.("[traverse live] start failed", caught);
       return false;
     } finally {
@@ -282,7 +303,7 @@ export function createTraverseLiveContent(options = {}) {
   function stop() {
     startToken += 1;
     loading = false;
-    taps["3d"].cancel(); taps.pretty.cancel();
+    for (const one of Object.values(taps)) one.cancel();
     const slot = driveSlotFor(root);
     if (slot) exitSlotFullscreen(slot, target);
     if (view) {
@@ -303,8 +324,7 @@ export function createTraverseLiveContent(options = {}) {
     const slot = driveSlotFor(root);
     if (slot) Promise.resolve(enterSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
   };
-  startButton.addEventListener("click", () => { fullscreenSlot(); start("3d"); });
-  prettyButton.addEventListener("click", () => { fullscreenSlot(); start("pretty"); });
+  MODE_BUTTONS.forEach(({ mode: own }, i) => startButtons[i].addEventListener("click", () => { fullscreenSlot(); start(own); }));
 
   // A tap on the running view switches between fullscreen and the slot. The 3D view keeps its double tap (camera
   // reset), drag (look around) and pinch (zoom); capture-phase listeners see taps before the view stops them.
@@ -312,8 +332,9 @@ export function createTraverseLiveContent(options = {}) {
     const slot = driveSlotFor(root);
     if (view && slot) Promise.resolve(toggleSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
   };
-  const taps = { "3d": createTapDetector({ onTap: toggleTap, waitForDoubleMs: 330 }), pretty: createTapDetector({ onTap: toggleTap }) };
-  const tapFor = () => taps[mode] || taps.pretty;
+  // FFSD mode's 3D road is handled by fingers too (view.handled)
+  const taps = { "3d": createTapDetector({ onTap: toggleTap, waitForDoubleMs: 330 }), hand: createTapDetector({ onTap: toggleTap, waitForDoubleMs: 330, slopPx: 8 }), flat: createTapDetector({ onTap: toggleTap }) };
+  const tapFor = () => taps[mode] || (view?.handled?.() ? taps.hand : taps.flat);
   const onTapDown = (e) => { if (view) tapFor().down(e); };
   const onTapMove = (e) => tapFor().move(e);
   const onTapUp = (e) => tapFor().up(e);
@@ -398,27 +419,28 @@ export function installTraverseLiveContentGlobal(target = globalThis, content = 
   return content;
 }
 
-/* The "3D 뷰 시작" (3D View) and "이쁘니 모드" (pretty mode) buttons under "Carrot Vision" on the drive start screen. */
+/* The "3D 뷰 시작" (3D View), "이쁘니 모드" (pretty mode) and "FFSD 모드" (FFSD mode) buttons under "Carrot Vision" on the drive
+ * start screen. */
 export function installTraverseLiveLauncher(target = globalThis) {
   const doc = target.document;
   if (!doc || target.__carrotTraverseLiveLauncher) return false;
   target.__carrotTraverseLiveLauncher = true;
   injectStyle(doc);
   const label = () => {
-    const button = doc.getElementById(TRAVERSE_LIVE_START_BUTTON_ID);
-    if (button) button.textContent = `▶ ${uiText(target, "start_traverse_live", "3D View")}`;
-    const pretty = doc.getElementById(TRAVERSE_PRETTY_START_BUTTON_ID);
-    if (pretty) pretty.textContent = `▶ ${uiText(target, "start_traverse_pretty", "Pretty mode")}`;
+    for (const { id, label: words } of MODE_BUTTONS) {
+      const button = doc.getElementById(id);
+      if (button) button.textContent = `▶ ${uiText(target, ...words)}`;
+    }
   };
   doc.addEventListener("click", (event) => {
-    const pretty = event.target?.closest?.(`#${TRAVERSE_PRETTY_START_BUTTON_ID}`);
-    const button = pretty || event.target?.closest?.(`#${TRAVERSE_LIVE_START_BUTTON_ID}`);
-    if (!button) return;
+    const chosen = MODE_BUTTONS.find(({ id }) => event.target?.closest?.(`#${id}`));
+    if (!chosen) return;
+    const button = event.target.closest(`#${chosen.id}`);
     event.preventDefault();
     // fill the screen with the slot the view is about to take (inside the tap, where fullscreen is allowed)
     const slot = driveSlotFor(button);
     if (slot) Promise.resolve(enterSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
-    requestTraverseLiveInPlaceOfVision(target, pretty ? "pretty" : "3d");
+    requestTraverseLiveInPlaceOfVision(target, chosen.mode);
   });
   target.addEventListener?.("carrot:languagechange", label);
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", label, { once: true });

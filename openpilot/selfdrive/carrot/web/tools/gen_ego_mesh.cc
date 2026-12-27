@@ -1,6 +1,5 @@
-// The heavy part of gen_ego_mesh.py: gen_ego_mesh <in> <out> <tolerance mm>
-// in: int32 corners, triangles, objects; float32 xyz; int32 a, b, c, object; float32 tolerance factor per object.
-// out: int32 corners, triangles; float32 xyz; int32 a, b, c, object; float32 sky per corner of each triangle (0..1).
+// The heavy part of gen_ego_mesh.py: gen_ego_mesh <in> <out> <gap m> <tolerance m>
+// in: int32 corners, triangles; float32 xyz; int32 a, b, c. out: int32 corners, triangles; float32 xyz; int32 a, b, c; int32 nearest triangle of `in` per corner.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -10,7 +9,6 @@
 #include <queue>
 #include <set>
 #include <thread>
-#include <tuple>
 #include <vector>
 
 struct V { double x, y, z; };
@@ -20,16 +18,38 @@ static V operator*(V a, double k) { return {a.x * k, a.y * k, a.z * k}; }
 static double dot(V a, V b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 static V cross(V a, V b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 static double len(V a) { return std::sqrt(dot(a, a)); }
-struct T { int a, b, c, object; };
+struct T { int a, b, c; };
 static const V MIDDLE = {0, 0, .9};
 static const int THREADS = 6;
+static const double EDGE = 6;     // how much more an open edge counts (there are none in a closed shell)
 
 template <class F> static void parallel(int n, F work) {
   std::atomic<int> next{0};
   std::vector<std::thread> threads;
   for (int k = 0; k < THREADS; k++)
-    threads.emplace_back([&, k] { for (int i; (i = next++) < n;) work(i, k); });
+    threads.emplace_back([&] { for (int i; (i = next++) < n;) work(i); });
   for (auto &t : threads) t.join();
+}
+
+// The point of a triangle nearest to p (Ericson, Real-Time Collision Detection 5.1.5).
+static V nearest(V p, V a, V b, V c) {
+  V ab = b - a, ac = c - a, ap = p - a;
+  double d1 = dot(ab, ap), d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return a;
+  V bp = p - b;
+  double d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return b;
+  double vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + ab * (d1 / (d1 - d3));
+  V cp = p - c;
+  double d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return c;
+  double vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + ac * (d2 / (d2 - d6));
+  double va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+  double k = va + vb + vc;
+  return std::fabs(k) < 1e-30 ? a : a + ab * (vb / k) + ac * (vc / k);
 }
 
 // The car seen from far away in one direction: the depth and the triangle of every pixel.
@@ -103,13 +123,17 @@ static void simplify(std::vector<V> &v, std::vector<T> &t, double error) {
   std::vector<std::vector<int>> at(v.size());
   std::vector<char> dead(t.size(), 0);
   std::vector<int> stamp(v.size(), 0);
+  std::vector<V> faced(t.size());
   std::map<std::pair<int, int>, int> edges;
   for (size_t i = 0; i < t.size(); i++) {
     int k[3] = {t[i].a, t[i].b, t[i].c};
     V n = cross(v[k[1]] - v[k[0]], v[k[2]] - v[k[0]]);
     double area = len(n);
-    if (area < 1e-12) { dead[i] = 1; continue; }
-    n = n * (1 / area);
+    if (area < 1e-12) {                                    // flat, but there would be a hole without it
+      for (int e = 0; e < 3; e++) { at[k[e]].push_back(i); if (k[e] != k[(e + 1) % 3]) edges[std::minmax(k[e], k[(e + 1) % 3])]++; }
+      continue;
+    }
+    n = faced[i] = n * (1 / area);
     for (int e = 0; e < 3; e++) {
       quadric[k[e]].plane(n, -dot(n, v[k[0]]), area / 6);
       at[k[e]].push_back(i);
@@ -119,6 +143,7 @@ static void simplify(std::vector<V> &v, std::vector<T> &t, double error) {
   for (size_t i = 0; i < t.size(); i++) if (!dead[i]) {    // open edges stay where they are
     int k[3] = {t[i].a, t[i].b, t[i].c};
     V n = cross(v[k[1]] - v[k[0]], v[k[2]] - v[k[0]]);
+    if (len(n) < 1e-12) continue;
     n = n * (1 / len(n));
     for (int e = 0; e < 3; e++) {
       int a = k[e], b = k[(e + 1) % 3];
@@ -126,8 +151,10 @@ static void simplify(std::vector<V> &v, std::vector<T> &t, double error) {
       double l = len(s);
       if (edges[std::minmax(a, b)] != 1 || l < 1e-9) continue;
       V m = cross(s * (1 / l), n);
-      quadric[a].plane(m, -dot(m, v[a]), l * l * .5);
-      quadric[b].plane(m, -dot(m, v[a]), l * l * .5);
+      for (int q : {a, b}) {
+        quadric[q].plane(m, -dot(m, v[a]), l * l * .5 * EDGE);
+        quadric[q].weight -= l * l * .5 * (EDGE - 1);
+      }
     }
   }
   std::priority_queue<Merge> queue;
@@ -158,7 +185,10 @@ static void simplify(std::vector<V> &v, std::vector<T> &t, double error) {
       V now[3], then[3];
       for (int x = 0; x < 3; x++) { now[x] = v[k[x]]; then[x] = k[x] == m.a || k[x] == m.b ? m.place : now[x]; }
       V n = cross(now[1] - now[0], now[2] - now[0]), o = cross(then[1] - then[0], then[2] - then[0]);
-      folds = dot(n, o) < .5 * len(n) * len(o) || len(o) < 1e-10;
+      if (len(faced[i]) < .5) continue;
+      double most = std::max({len(then[1] - then[0]), len(then[2] - then[1]), len(then[0] - then[2])}), was = std::max({len(now[1] - now[0]), len(now[2] - now[1]), len(now[0] - now[2])});
+      folds = dot(n, o) < .5 * len(n) * len(o) || dot(faced[i], o) < .3 * len(o) || len(o) < 1e-10 ||
+              (len(o) < .03 * most * most && len(o) * was * was < len(n) * most * most);      // nor into a splinter
     }
     int shared = 0;
     for (int x : near_a) shared += x != m.a && x != m.b && near_b.count(x);
@@ -188,88 +218,178 @@ static void simplify(std::vector<V> &v, std::vector<T> &t, double error) {
   t = out;
 }
 
+// The distance to the car around it, and which triangle that is.
+struct Grid {
+  static constexpr double H = .012;
+  static constexpr int NX = 462, NY = 212, NZ = 168;
+  V from = {-2.77, -1.27, -.1};
+  std::vector<float> d = std::vector<float>((size_t)NX * NY * NZ, 1e9f);
+  std::vector<int> who = std::vector<int>((size_t)NX * NY * NZ, -1);
+  size_t at(int x, int y, int z) const { return ((size_t)x * NY + y) * NZ + z; }
+  V place(int x, int y, int z) const { return from + V{x * H, y * H, z * H}; }
+
+  Grid(const std::vector<V> &v, const std::vector<T> &t, double reach) {
+    const int slab = 14;
+    parallel((NX + slab - 1) / slab, [&](int s) {
+      const int lo = s * slab, hi = std::min(NX, lo + slab) - 1;
+      for (size_t i = 0; i < t.size(); i++) {
+        const V a = v[t[i].a], b = v[t[i].b], c = v[t[i].c];
+        auto range = [&](double p, double q, double r, double o, int n, int &x0, int &x1) {
+          x0 = std::max(0, (int)std::ceil((std::min({p, q, r}) - reach - o) / H));
+          x1 = std::min(n - 1, (int)std::floor((std::max({p, q, r}) + reach - o) / H));
+        };
+        int x0, x1, y0, y1, z0, z1;
+        range(a.x, b.x, c.x, from.x, NX, x0, x1);
+        x0 = std::max(x0, lo);
+        x1 = std::min(x1, hi);
+        if (x0 > x1) continue;
+        range(a.y, b.y, c.y, from.y, NY, y0, y1);
+        range(a.z, b.z, c.z, from.z, NZ, z0, z1);
+        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) {
+          V p = place(x, y, z);
+          float l = len(p - nearest(p, a, b, c));
+          if (size_t k = at(x, y, z); l < d[k]) { d[k] = l; who[k] = i; }
+        }
+      }
+    });
+  }
+};
+
 int main(int argc, char **argv) {
-  FILE *file = argc == 4 ? std::fopen(argv[1], "rb") : nullptr;
-  int head[3];
-  if (!file || std::fread(head, 4, 3, file) != 3) return 1;
-  std::vector<float> raw(head[0] * 3), factor(head[2]);
+  FILE *file = argc == 5 ? std::fopen(argv[1], "rb") : nullptr;
+  int head[2];
+  if (!file || std::fread(head, 4, 2, file) != 2) return 1;
+  std::vector<float> raw(head[0] * 3);
   std::vector<T> t(head[1]);
-  if (std::fread(raw.data(), 4, raw.size(), file) != raw.size() || std::fread(t.data(), 16, t.size(), file) != t.size() ||
-      std::fread(factor.data(), 4, factor.size(), file) != factor.size()) return 1;
+  if (std::fread(raw.data(), 4, raw.size(), file) != raw.size() || std::fread(t.data(), 12, t.size(), file) != t.size()) return 1;
   std::fclose(file);
   std::vector<V> v(head[0]);
   for (size_t i = 0; i < v.size(); i++) v[i] = {raw[3 * i], raw[3 * i + 1], raw[3 * i + 2]};
+  const double gap = std::atof(argv[3]) / 2;
 
-  // What can be seen from outside.
-  std::vector<std::atomic<int>> seen(t.size());
-  for (auto &s : seen) s = 0;
-  const auto all = directions(140, -.12);
-  parallel(all.size(), [&](int i, int) {
-    View view(v, t, 1500, all[i]);
-    for (int k : view.triangle) if (k >= 0) seen[k]++;
-  });
-  std::vector<std::vector<T>> objects(head[2]);
-  for (size_t i = 0; i < t.size(); i++) if (seen[i] >= 2) objects[t[i].object].push_back(t[i]);
-
-  std::vector<std::vector<V>> corners(head[2]);
-  parallel(head[2], [&](int o, int) {
-    std::map<std::tuple<long, long, long>, int> known;
-    auto &w = corners[o];
-    auto same = [&](int i) {    // corners in one place are one corner
-      auto [it, fresh] = known.try_emplace({std::lround(v[i].x * 2e4), std::lround(v[i].y * 2e4), std::lround(v[i].z * 2e4)}, (int)w.size());
-      if (fresh) w.push_back(v[i]);
-      return it->second;
-    };
-    std::vector<T> s;
-    for (T &x : objects[o]) {
-      T y = {same(x.a), same(x.b), same(x.c), o};
-      if (y.a != y.b && y.b != y.c && y.a != y.c) s.push_back(y);
+  Grid grid(v, t, gap + 3 * Grid::H);
+  const int NX = grid.NX, NY = grid.NY, NZ = grid.NZ;
+  // Outside is where a ball of the size of the gaps gets to: panel gaps, the grille and the inside are closed by that.
+  std::vector<char> out(grid.d.size(), 0);
+  std::vector<int> todo = {0};
+  out[0] = 1;
+  const int step[3] = {NY * NZ, NZ, 1};
+  while (!todo.empty()) {
+    int k = todo.back(), x = k / step[0], y = k / NZ % NY, z = k % NZ;
+    todo.pop_back();
+    auto go = [&](int q) { if (!out[q] && grid.d[q] > gap) { out[q] = 1; todo.push_back(q); } };
+    if (x > 0) go(k - step[0]);
+    if (x < NX - 1) go(k + step[0]);
+    if (y > 0) go(k - step[1]);
+    if (y < NY - 1) go(k + step[1]);
+    if (z > 0) go(k - 1);
+    if (z < NZ - 1) go(k + 1);
+  }
+  // Surface nets on the ball's surface.
+  auto value = [&](int k) { return out[k] ? (double)grid.d[k] - gap : std::min((double)grid.d[k] - gap, -1e-4); };
+  std::vector<int> name(grid.d.size(), -1);
+  std::vector<V> w;
+  std::vector<int> cell;
+  for (int x = 0; x < NX - 1; x++) for (int y = 0; y < NY - 1; y++) for (int z = 0; z < NZ - 1; z++) {
+    const int k = grid.at(x, y, z);
+    double g[8];
+    int sign = 0;
+    for (int c = 0; c < 8; c++) sign += (g[c] = value(k + (c & 1 ? step[0] : 0) + (c & 2 ? step[1] : 0) + (c & 4 ? 1 : 0))) > 0;
+    if (!sign || sign == 8) continue;
+    V sum = {0, 0, 0};
+    int n = 0;
+    for (int c = 0; c < 8; c++) for (int bit : {1, 2, 4}) if (!(c & bit) && (g[c] > 0) != (g[c | bit] > 0)) {
+      double s = g[c] / (g[c] - g[c | bit]);
+      sum = sum + V{(c & 1) + (bit == 1 ? s : 0), ((c >> 1) & 1) + (bit == 2 ? s : 0), ((c >> 2) & 1) + (bit == 4 ? s : 0)};
+      n++;
     }
-    simplify(w, s, std::atof(argv[3]) * 1e-3 * factor[o]);
-    objects[o] = s;
-  });
-  std::vector<V> out;
-  std::vector<T> triangles;
-  for (int o = 0; o < head[2]; o++) {
-    std::vector<int> place(corners[o].size(), -1);
-    for (T x : objects[o]) {
-      for (int *q : {&x.a, &x.b, &x.c}) {
-        if (place[*q] < 0) { place[*q] = out.size(); out.push_back(corners[o][*q]); }
-        *q = place[*q];
-      }
-      triangles.push_back(x);
+    name[k] = w.size();
+    w.push_back(grid.place(x, y, z) + sum * (Grid::H / n));
+    cell.push_back(k);
+  }
+  std::vector<T> f;
+  for (int x = 1; x < NX - 1; x++) for (int y = 1; y < NY - 1; y++) for (int z = 1; z < NZ - 1; z++) {
+    const int k = grid.at(x, y, z);
+    for (int a = 0; a < 3; a++) {
+      const int u = step[(a + 1) % 3], s = step[(a + 2) % 3];
+      const bool here = value(k) > 0, there = value(k + step[a]) > 0;
+      if (here == there) continue;
+      int q[4] = {name[k], name[k - u], name[k - u - s], name[k - s]};
+      if (here) std::swap(q[1], q[3]);
+      f.push_back({q[0], q[1], q[2]});
+      f.push_back({q[0], q[2], q[3]});
     }
   }
-
-  // How much of the sky each corner sees.
-  const auto sky = directions(180, .02);
-  std::vector<std::vector<float>> open(THREADS, std::vector<float>(triangles.size() * 3, 0));
-  parallel(sky.size(), [&](int i, int thread) {
-    View view(out, triangles, 900, sky[i]);
-    for (size_t q = 0; q < triangles.size(); q++) {
-      int k[3] = {triangles[q].a, triangles[q].b, triangles[q].c};
-      V n = cross(out[k[1]] - out[k[0]], out[k[2]] - out[k[0]]), middle = (out[k[0]] + out[k[1]] + out[k[2]]) * (1 / 3.);
-      if (len(n) < 1e-14) continue;
-      n = n * (1 / len(n));
-      double facing = -dot(n, view.ahead);
-      if (facing <= .02) continue;
-      for (int j = 0; j < 3; j++) {
-        V p = view.place(out[k[j]] * .8 + middle * .2 + n * .012);
-        int x = p.x, y = p.y;
-        if (x < 0 || y < 0 || x >= view.n || y >= view.n || view.depth[y * view.n + x] > p.z - .012) open[thread][3 * q + j] += facing;
+  // Back in by the size of the ball: every corner to the nearest place of the car.
+  std::vector<int> who(w.size(), -1);
+  std::vector<std::set<int>> next(w.size());
+  for (T x : f) for (auto [a, b] : {std::pair{x.a, x.b}, {x.b, x.c}, {x.c, x.a}}) { next[a].insert(b); next[b].insert(a); }
+  auto pull = [&](double most) {
+    parallel((w.size() + 999) / 1000, [&](int s) {
+      for (size_t i = s * 1000; i < std::min(w.size(), (size_t)(s + 1) * 1000); i++) {
+        V r = (w[i] - grid.from) * (1 / Grid::H), best = w[i];
+        double least = 1e9;
+        const int x = std::clamp((int)r.x, 1, NX - 3), y = std::clamp((int)r.y, 1, NY - 3), z = std::clamp((int)r.z, 1, NZ - 3);
+        for (int a = -1; a < 3; a++) for (int b = -1; b < 3; b++) for (int c = -1; c < 3; c++) {
+          int k = grid.who[grid.at(x + a, y + b, z + c)];
+          if (k < 0) continue;
+          V q = nearest(w[i], v[t[k].a], v[t[k].b], v[t[k].c]);
+          if (double l = len(q - w[i]); l < least) { least = l; best = q; who[i] = k; }
+        }
+        if (least < most) w[i] = best;
       }
+    });
+  };
+  auto even = [&](double k) {
+    std::vector<V> now = w;
+    for (size_t i = 0; i < w.size(); i++) {
+      V sum = {0, 0, 0};
+      for (int q : next[i]) sum = sum + w[q];
+      now[i] = w[i] + (sum * (1. / next[i].size()) - w[i]) * k;
     }
-  });
-  std::vector<float> light(triangles.size() * 3, 0), place;
-  for (auto &part : open) for (size_t i = 0; i < light.size(); i++) light[i] += part[i] * 2 / sky.size();
-  for (V p : out) { place.push_back(p.x); place.push_back(p.y); place.push_back(p.z); }
+    w = now;
+  };
+  pull(1);
+  for (int i = 0; i < 6; i++) { even(.5); pull(.004); }
+  even(.5);
+  even(-.52);
+  even(.5);
+  std::printf("shell: %zu corners, %zu triangles\n", w.size(), f.size());
+  simplify(w, f, std::atof(argv[4]));
 
+  // Nobody sees the rest: from below, behind the wheels.
+  std::vector<std::atomic<int>> seen(f.size());
+  for (auto &s : seen) s = 0;
+  const auto all = directions(200, .03);
+  parallel(all.size(), [&](int i) {
+    std::vector<T> facing;                                 // both sides of a sheet lie in one place: only that towards us
+    std::vector<int> which;
+    for (size_t k = 0; k < f.size(); k++) if (dot(cross(w[f[k].b] - w[f[k].a], w[f[k].c] - w[f[k].a]), all[i]) < 0) { facing.push_back(f[k]); which.push_back(k); }
+    View view(w, facing, 1400, all[i]);
+    for (int k : view.triangle) if (k >= 0) seen[which[k]]++;
+  });
+  std::vector<T> shown;
+  for (size_t i = 0; i < f.size(); i++) if (seen[i] > 4) shown.push_back(f[i]);
+  std::printf("seen: %zu of %zu\n", shown.size(), f.size());
+  f = shown;
+
+  std::vector<int> place(w.size(), -1), from;
+  std::vector<float> xyz;
+  for (T &x : f) for (int *q : {&x.a, &x.b, &x.c}) {
+    if (place[*q] < 0) {
+      place[*q] = from.size();
+      from.push_back(who[*q]);
+      for (double c : {w[*q].x, w[*q].y, w[*q].z}) xyz.push_back(c);
+    }
+    *q = place[*q];
+  }
+  std::printf("light: %zu corners, %zu triangles\n", from.size(), f.size());
   file = std::fopen(argv[2], "wb");
   if (!file) return 1;
-  int sizes[2] = {(int)out.size(), (int)triangles.size()};
+  int sizes[2] = {(int)from.size(), (int)f.size()};
   std::fwrite(sizes, 4, 2, file);
-  std::fwrite(place.data(), 4, place.size(), file);
-  std::fwrite(triangles.data(), 16, triangles.size(), file);
-  std::fwrite(light.data(), 4, light.size(), file);
+  std::fwrite(xyz.data(), 4, xyz.size(), file);
+  std::fwrite(f.data(), 12, f.size(), file);
+  std::fwrite(from.data(), 4, from.size(), file);
   return std::fclose(file) ? 1 : 0;
 }

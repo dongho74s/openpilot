@@ -8,6 +8,9 @@ import { TraverseLiveLink } from './link.js';
 import * as M from './pretty_model.js';
 import { drawBeams, drawEgo, egoModel, egoState, loadEgo } from './pretty_ego.js';
 import { createMapFeed, createMusicFeed } from './pretty_feeds.js';
+import { LINE_NEAR_M, PLAN_FRESH_S, RoadPaint, comes, leaves, markFade, naviSignal } from './pretty_marks.js';
+import { PATH_ENDS_M, pathLeft } from './pretty_sides.js';
+import { drawCrossing } from './pretty_crossing.js';
 
 export const PRETTY_STYLE_ID = 'carrot-traverse-pretty-style';
 export const PRETTY_ASSETS = '/assets/pretty/';
@@ -22,6 +25,16 @@ const SIGNAL_LAMP = [255, 170, 40];   // our car's rear turn lamp, amber
 const LIMIT_TEXT = [17, 17, 17, 1];
 const WHITE = [255, 255, 255, 1];
 const SHADOW = [0, 0, 0, 1];
+// the traffic light, as cluster_road_draw.py draws it: red, yellow, green
+const SIGNAL_LAMPS = [[255, 58, 48], [255, 190, 40], [44, 226, 118]];
+export const SIGNAL_W_M = 2.9, SIGNAL_MIN_PX = 54, SIGNAL_MAX_PX = 80, SIGNAL_UP_M = 5.2;     // px: the HUD's
+// a post's picture: its size, the tube's width in it, where its foot is; the white bands from the foot (0) to the top (1)
+const POST_ART = { w: 100, h: 212, d: 20, foot: 196 }, POST_BANDS = [[0.40, 0.55], [0.68, 0.83]];
+const POST_WIDTH_M = 0.10, POST_MIN_PX = 2, POST_BESIDE_M = 4.6;
+const FAR_STOPS = [M.FADE_FROM_M, 29, 33, 37, 42, 47, 52, 58, 64, 70, 76, 86, 98, 112, M.SCENE_FAR_M];   // the fades with distance, as gradients
+const PATH_SHOWS = 0.33;     // what is painted on the road under our path shows through it this much
+const MARK_SOFT_PX = 0.4;  // the HUD's marks have soft edges that reach this far out
+const MARK_NEAR_M = -14;   // corners further back than this are off the screen anyway
 
 export const PRETTY_CSS = `
 .ctp-view{position:absolute;inset:0;overflow:hidden;background:#07090d;touch-action:manipulation;
@@ -60,11 +73,11 @@ const TEXT = {
 };
 const viewText = (doc) => TEXT[String(doc.documentElement?.lang || 'ko').toLowerCase().split(/[-_]/)[0]] || TEXT.en;
 
-export function injectPrettyStyle(doc) {
-  if (!doc || doc.getElementById(PRETTY_STYLE_ID)) return;
+export function injectPrettyStyle(doc, id = PRETTY_STYLE_ID, css = PRETTY_CSS) {
+  if (!doc || doc.getElementById(id)) return;
   const style = doc.createElement('style');
-  style.id = PRETTY_STYLE_ID;
-  style.textContent = PRETTY_CSS;
+  style.id = id;
+  style.textContent = css;
   (doc.head || doc.documentElement).appendChild(style);
 }
 
@@ -109,6 +122,13 @@ export function pickLead(st, t, memo = {}) {
   return null;
 }
 
+/** The network navigation (carrotNavi) when it is the one in use. 'navdy' includes direct phone input. The separate network
+ * receiver can still publish an older route in that mode. Keep the source selection even when its guidance expires or the
+ * driver ends the route. */
+export function networkNavi(st, t) {
+  return st.cm?.externalNavigationSource !== 'navdy' && t - st.rx.carrotNavi < NAVI_FRESH_S ? st.cn : null;
+}
+
 /** The smoother's input from the live state at time t (seconds): model lines, nearby cars and the lead, alert, route.
  * bsmMemo ({cars: BsmCars, hist: Map}, optional): cars beside and behind us estimated from the blind spot message
  * (bsm_cars.js, as in the 3D view), added to the cars and listed in input.bsmCars for their speed labels. */
@@ -126,7 +146,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   };
   if (live && md) {
     const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
-    input.leftEdge = left; input.rightEdge = right; input.path = modelLine(md.path);
+    input.leftEdge = left; input.rightEdge = right; input.edgeStds = md.rs; input.path = M.steadyPath(modelLine(md.path));
     const l10 = M.lateralAt(left, 10), r10 = M.lateralAt(right, 10);
     for (let i = 0; i < 4; i++) {
       const points = modelLine(md.ll[i]);
@@ -134,12 +154,12 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       const lat = M.lateralAt(points, 10);
       if (l10 !== null && r10 !== null && r10 - l10 > 2 && (lat < l10 - 0.3 || lat > r10 + 0.3)) continue;   // outside the road
       const typ = types?.[i] ?? 0;
-      input.lanes.push({ points, style: typ === 1 || typ === 6 ? 'solid' : 'dashed' });
+      input.lanes.push({ points, style: typ === 1 || typ === 6 ? 'solid' : 'dashed', index: i });
     }
   }
   if (live) {
     const v = cs.v || 0;
-    const lead = pickLead(st, t, leadMemo);
+    const lead = input.lead = pickLead(st, t, leadMemo);
     if (lead) input.leadRadar = lead.radar;
     let leadIndex = -1, best = 4.0;
     const dets = detections(st, t).map((o) => ({ ...o, lateral: -o.y }));
@@ -183,10 +203,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     }
     if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
   }
-  // 'navdy' includes direct phone input. The separate network receiver can still publish an older route
-  // in that mode. Keep the source selection even when its guidance expires or the driver ends the route.
-  const direct = st.cm?.externalNavigationSource === 'navdy';
-  const cn = !direct && t - st.rx.carrotNavi < NAVI_FRESH_S ? st.cn : null;
+  const cn = networkNavi(st, t);
   const cm = t - st.rx.carrotMan < NAVI_FRESH_S ? st.cm : null;
   const guidance = M.guidanceFromCarrotMan(cm, st.phoneManeuverDistance(t));
   // Prefer the HUD's actively selected route. Older network publishers can supply carrotNavi alone.
@@ -195,6 +212,12 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   input.limitKph = M.roadLimitFromCarrotNavi(cn) ?? (limit > 0 && limit < 200 ? Math.round(limit) : null);
   input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? M.cameraLimitFromCarrotMan(cm);
   input.nowMs = nowMs;
+  const px = live ? md?.path?.[0] : null;
+  input.pathEnd = px?.length ? Number(px[px.length - 1]) : NaN;   // where the model means to be at the end of its horizon
+  // what is painted on the road, and the light (pretty_marks.js); nothing to add while none of it arrives
+  const plan = live && t - st.rx.plan < PLAN_FRESH_S ? st.plan : null;
+  input.road = { marks: live ? st.rm : null, marksAt: st.rx.roadMarks, speed: cs.v || 0, plan,
+    navi: live && cn ? naviSignal(cn, st.rx.carrotNavi, t) : null, modelStop: Number.isFinite(input.pathEnd) ? input.pathEnd : null };
   return input;
 }
 
@@ -320,6 +343,10 @@ class Sprites {
     g.globalCompositeOperation = 'multiply';
     g.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
     g.fillRect(0, 0, frame.w, frame.h);
+    if (!lampMask && rgb[3] > 0 && rgb[3] < 1) {   // pale clay: lifted toward white, the shading kept but softer
+      g.globalCompositeOperation = 'source-over'; g.fillStyle = `rgba(255,255,255,${rgb[3]})`;
+      g.fillRect(0, 0, frame.w, frame.h);
+    }
     g.globalCompositeOperation = 'destination-in';
     g.drawImage(src, sx, sy, sw, sh, dx, dy, sw, sh);
     this.cache.set(key, c);
@@ -361,18 +388,26 @@ export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
       return { cell: info.cell, map: info.icons || {}, image: await loadImage(doc, base + info.image) };
     } catch (_) { return null; }
   })();
+  const clay = (async () => {   // the other road users; without it they are drawn from the older atlas
+    try {
+      const r = await target.fetch(`${base}clay.json`, { cache: 'no-cache' });
+      if (!r.ok) return null;
+      const info = await r.json();
+      return new Sprites(doc, info, await loadImage(doc, `${base}${info.body}?v=${encodeURIComponent(info.stamp)}`), null);
+    } catch (_) { return null; }
+  })();
   const stamp = meta.stamp ? `?v=${encodeURIComponent(meta.stamp)}` : '';
   const [body, lamp] = await Promise.all([loadImage(doc, base + meta.body + stamp), loadImage(doc, base + meta.lamp + stamp)]);
   await font;
   const sprites = new Sprites(doc, meta, body, lamp);
-  sprites.icons = await icons;
+  sprites.icons = await icons; sprites.clay = await clay;
   return sprites;
 }
 
 export class PrettyRenderer {
   constructor(canvas, options = {}) {
     this.canvas = canvas; this.doc = canvas.ownerDocument; this.ctx = canvas.getContext('2d');
-    this.layer = this.doc.createElement('canvas'); this.lctx = this.layer.getContext('2d');
+    this.layer = this.doc.createElement('canvas'); this.lctx = this.layer.getContext('2d'); this.floor = null;      // floor: pretty_crossing.js
     this.p = new Painter(this.ctx); this.lp = new Painter(this.lctx);
     this.sprites = options.sprites || null; this.dpr = 1; this.cssW = 1; this.cssH = 1; this.layout = M.prettyLayout(1, 1);
     this.insetTopRight = Math.max(0, Number(options.insetTopRight) || 0);   // CSS px kept free for a host button
@@ -383,9 +418,11 @@ export class PrettyRenderer {
     if (this.canvas.width !== pw || this.canvas.height !== ph) { this.canvas.width = pw; this.canvas.height = ph; }
     if (this.layer.width !== pw || this.layer.height !== ph) { this.layer.width = pw; this.layer.height = ph; }
     this.layoutMap = false;
-    this.layout = M.prettyLayout(this.cssW, this.cssH);
+    this.layout = this.place(false);
     this.p.measures.clear(); this.lp.measures.clear();
   }
+  /** Where everything goes on this screen (FFSD mode has its own). */
+  place(map) { return M.prettyLayout(this.cssW, this.cssH, { map }); }
   base(ctx) {
     const L = this.layout, s = L.scale * this.dpr;
     // centre the design canvas (it is sized to the viewport aspect, so this only absorbs rounding)
@@ -396,7 +433,7 @@ export class PrettyRenderer {
   draw(view, data, pal) {
     if (this.layoutMap !== Boolean(data.map)) {   // an upright phone gives a showing map its own band
       this.layoutMap = Boolean(data.map);
-      this.layout = M.prettyLayout(this.cssW, this.cssH, { map: this.layoutMap });
+      this.layout = this.place(this.layoutMap);
     }
     const ctx = this.ctx, L = this.layout;
     this.dark = pal === M.DARK;
@@ -412,6 +449,7 @@ export class PrettyRenderer {
     this.drawSignals(view, pal);
     this.drawLeadLabel(view, pal);
     this.drawBsmLabels(view, data, pal);
+    if (view.road?.strip) this.drawLaneStrip(view.road.strip, data.laneText, pal);
     if (L.kind !== 'wide') { this.drawDashboard(view, data, pal); return; }
     this.group(L.speed, () => this.drawSpeed(view, data, pal));
     this.group(L.card, () => this.drawCard(view, data, pal));
@@ -440,94 +478,400 @@ export class PrettyRenderer {
     try { fn(); } finally { ctx.restore(); }
   }
 
+  /** How the road is painted (pretty_model.js SHAPE). */
+  get shape() { return M.SHAPE; }
   // --- road scene: drawn on a layer, faded at its left and right edges as one ---
   drawScene(view, pal, ego) {
-    const vp = this.layout.scene, ctx = this.lctx, p = this.lp;
+    const vp = this.layout.scene, ctx = this.lctx, p = this.lp, look = pal.scene, day = !pal.dark;
+    const yFar = M.project(vp, 0, M.SCENE_FAR_M)[1];
+    // only the road's own part of the layer is cleared, drawn on and copied
+    const [x0, y0, w, h] = this.scenePixels(vp, yFar - 8);
+    ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
-    ctx.clearRect(0, 0, this.layer.width, this.layer.height);
+    ctx.clearRect(x0, y0, w, h);
+    ctx.beginPath(); ctx.rect(x0, y0, w, h); ctx.clip();
     this.base(ctx);
-    const surface = M.roadSurface(vp, view.leftEdge, view.rightEdge, view.path);
-    if (surface.length) {
-      let top = Infinity, bottom = -Infinity;
-      for (const s of surface) { top = Math.min(top, s.l[1]); bottom = Math.max(bottom, s.l[1]); }
-      const g = ctx.createLinearGradient(0, top, 0, Math.max(top + 1, bottom));
-      g.addColorStop(0, M.css(pal.road, 0)); g.addColorStop(0.45, M.css(pal.road, 0.75)); g.addColorStop(1, M.css(pal.road, 1));
-      p.ribbonPath(surface); ctx.fillStyle = g; ctx.fill();
-    }
-    if (pal.dark && ego) drawBeams(ctx, vp, ego.lamps);
-    // lane lines and road edges: one colour, faded with distance (a vertical gradient: distance only depends on y)
-    const yNear = M.project(vp, 0, M.ROAD_NEAR_M)[1], yFar = M.project(vp, 0, 104.5)[1];
-    const lane = ctx.createLinearGradient(0, yNear, 0, yFar);
-    for (const f of [M.ROAD_NEAR_M, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 104.5]) {
-      const y = M.project(vp, 0, f)[1];
-      lane.addColorStop(Math.max(0, Math.min(1, (y - yNear) / (yFar - yNear))), M.css(pal.lane, M.distanceFade(f)));
-    }
-    ctx.fillStyle = lane;
-    const fill = (segments, opacity) => {
-      for (const seg of segments) {
-        ctx.globalAlpha = Math.max(0, Math.min(1, opacity * seg.alpha));
-        p.ribbonPath(seg.samples); ctx.fill();
+    // the road as the comma tells it (lines), or as the model sees it; while one takes over from the other, both
+    const road = view.road, lines = road?.lines || null, plain = lines ? leaves(lines.show) : 1, told = lines ? comes(lines.show) : 0;
+    const { shape } = this, paint = this.roadFill(ctx, vp), surface = M.css(look.road), edge = M.css([...look.edge.slice(0, 3), 1]);
+    const quiet = plain * (road?.quiet ?? 1);      // near a junction its kerbs tell more than the model's edges
+    const crossing = !!road?.sides || (!!lines && !lines.whole);        // another road meets ours: their grounds are one (pretty_crossing.js)
+    this.roadColor = look.road; this.edgeColor = [...look.edge.slice(0, 3), 1];
+    // the soft bands at its ends first, their strips added to each other, then the road's surface under them
+    ctx.globalCompositeOperation = 'lighter';
+    if (plain > 0) {
+      ctx.fillStyle = edge;
+      for (const e of view.edges) for (const { light, samples } of M.roadEdgeSegments(vp, e.points, e.side, shape.bands)) {
+        ctx.globalAlpha = look.edge[3] * e.opacity * quiet * light;
+        p.ribbonPath(samples); ctx.fill();
       }
+    }
+    if (told > 0) this.drawRoadEdges(lines, edge, look.edge[3] * told);
+    if (crossing) drawCrossing(this, { view, look, plain, told, lines, sides: road.sides || [], wall: road.wall, box: [x0, y0, w, h] });
+    ctx.globalCompositeOperation = 'destination-over';
+    if (plain > 0 && !crossing) {
+      ctx.globalAlpha = plain; ctx.fillStyle = surface;
+      p.ribbonPath(M.roadSurface(vp, view.leftEdge, view.rightEdge, view.path, view.lanes)); ctx.fill();
+    }
+    if (told > 0) this.drawRoadSurface(lines, surface, look.road[3], told, !crossing);
+    // both fade with distance here, at once
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = paint([0, 0, 0, 1], (f) => 1 - shape.fade(f));
+    ctx.fillRect(vp.x - 4, yFar - 8, vp.w + 8, M.project(vp, 0, M.FADE_FROM_M)[1] - yFar + 8);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    if (look.beam) this.drawBeam(vp, ego ? ego.lamps : 2, look.beam);
+    this.drawBsm(vp, view, lines, told, pal);
+    if (plain > 0) for (const l of view.lanes) this.drawLane(vp, l, view.travel, paint(look.line.white, shape.fade), plain);
+    if (told > 0) this.drawKerbs(lines, look.kerb, told);
+    if (told > 0) this.drawLines(lines, paint, look.line, told);
+    this.drawBsmLines(vp, view, plain, told, pal);
+    if (road) this.drawMarks(road.marks, paint, pal);
+    if (view.pathOpacity > 0) this.drawPath(vp, view, look, road ? () => this.drawMarks(road.marks, paint, pal, PATH_SHOWS) : null);
+    if (look.beam) this.drawFlares(vp, ego ? ego.lamps : 2, view.pathOpacity);
+    // the road melts away at its left and right ends
+    ctx.globalCompositeOperation = 'destination-out';
+    const bottom = vp.y + vp.h;
+    const melt = (ax, ay, bx, by, x, y, wide, tall, soft) => {     // all gone at a, all there at b
+      const g = ctx.createLinearGradient(ax, ay, bx, by);
+      for (let i = 0; i <= 8; i++) g.addColorStop(i / 8, `rgba(0,0,0,${1 - (soft ? M.smooth(i / 8, 0, 1) : i / 8)})`);
+      ctx.fillStyle = g; ctx.fillRect(x, y, wide, tall);
     };
-    // blind spot: the neighbouring lane glows red beside us, as in the 3D view
+    this.meltSides(ctx, vp, yFar - 20, bottom - yFar + 40, melt);
+    // where the road ends above the panels: its near end melts away instead of being cut straight
+    if (bottom < this.layout.H - 1) melt(0, bottom + 4, 0, bottom - 56, vp.x - 4, bottom - 56, vp.w + 8, 80, false);
+    ctx.restore();
+    const main = this.ctx;
+    main.save(); main.setTransform(1, 0, 0, 1, 0, 0); main.drawImage(this.layer, x0, y0, w, h, x0, y0, w, h); main.restore();
+  }
+  /** The road's left and right ends, from design height `top` down (FFSD mode keeps them as pictures). */
+  meltSides(ctx, vp, top, high, melt) {
+    melt(vp.left, 0, vp.left + vp.fade, 0, vp.x - 4, top, vp.left + vp.fade - vp.x + 4, high, true);
+    melt(vp.right, 0, vp.right - vp.fade, 0, vp.right - vp.fade, top, vp.x + vp.w + 4 - vp.right + vp.fade, high, true);
+  }
+  /** [x, y, width, height] in the canvas's pixels of the road picture from design height `top` down. */
+  scenePixels(vp, top) {
+    const L = this.layout, s = L.scale * this.dpr, ox = (this.cssW - L.W * L.scale) / 2 * this.dpr, oy = (this.cssH - L.H * L.scale) / 2 * this.dpr;
+    const end = vp.y + vp.h < L.H - 1 ? (vp.y + vp.h + 4) * s + oy : this.layer.height;
+    const x0 = Math.max(0, Math.floor(vp.x * s + ox)), y0 = Math.max(0, Math.floor(top * s + oy));
+    return [x0, y0, Math.max(1, Math.min(this.layer.width, Math.ceil((vp.x + vp.w) * s + ox)) - x0), Math.max(1, Math.min(this.layer.height, Math.ceil(end)) - y0)];
+  }
+
+  /** The way the car means to go: one clear band, about half a lane wide, dissolving at its end. under: draws what is
+   * painted on the road there once more, to show through it. */
+  drawPath(vp, view, look, under = null) {
+    const ctx = this.lctx, end = view.pathEnd ?? M.PATH_FAR_M, near = vp.pathNear ?? M.PATH_NEAR_M, path = M.pathRibbon(vp, view.path, end, this.shape.path), turn = this.shape.turn;
+    const y0 = path.length ? path[0].l[1] : 0, y1 = path.length ? path[path.length - 1].l[1] : 0;
+    if (!(y0 - y1 > 1)) return;
+    const g = ctx.createLinearGradient(0, y0, 0, y1), long = end - near, stop = view.road?.lines?.end || null;
+    const stops = stop ? [0, 0.25, 0.5, 0.75, 1].map((x) => stop.x - PATH_ENDS_M * (1 - x)).filter((f) => f > near) : [];
+    for (const f of [0, 0.5, 1].map((x) => near + x).concat([0.2, 0.35, 0.5, 0.62, 0.68, 0.74, 0.81, 0.88, 0.94, 1].map((x) => near + long * x), stops, turn ? [near + 3, near + 5.5, near + 8, near + turn[1]] : []).filter((f) => f <= end).sort((a, b) => a - b)) {
+      const far = turn ? M.smooth(f - near, ...turn) : M.smooth((f - near) / long, 0.1, 0.9), color = look.path.map((v, i) => (i < 3 ? Math.round(v + (look.pathFar[i] - v) * far) : v));
+      g.addColorStop(Math.max(0, Math.min(1, (M.project(vp, 0, f)[1] - y0) / (y1 - y0))), M.css(color, view.pathOpacity * M.pathAlpha(f, end, near) * pathLeft(stop, f)));
+    }
+    this.lp.ribbonPath(path); ctx.fillStyle = g; ctx.fill();
+    if (!under) return;
+    ctx.save(); this.lp.ribbonPath(path); ctx.clip(); under(); ctx.restore();
+  }
+
+  // --- what is painted on the road (pretty_marks.js): on the scene layer, under the path and the cars ---
+  /** A fill of one color that fades with distance as the road does; kept for the frame. */
+  roadFill(ctx, vp) {
+    const kept = new Map(), yNear = M.project(vp, 0, M.FADE_FROM_M)[1], yFar = M.project(vp, 0, M.SCENE_FAR_M)[1];
+    return (color, fade) => {
+      let g = kept.get(color);
+      if (g) return g;
+      g = ctx.createLinearGradient(0, yNear, 0, yFar);
+      for (const f of FAR_STOPS) g.addColorStop(Math.max(0, Math.min(1, (M.project(vp, 0, f)[1] - yNear) / (yFar - yNear))), M.css(color, fade(f)));
+      kept.set(color, g);
+      return g;
+    };
+  }
+  /** Marks of one color and strength go in one fill. */
+  drawMarks(marks, paint, pal, strength = 1) {
+    const ctx = this.lctx, vp = this.layout.scene, groups = new Map(), at = this.corners ||= new Float64Array(256);
+    for (const m of marks) {
+      const a = Math.round(m.alpha * 20) / 20, color = pal.scene.mark[m.color] || pal.scene.mark.white;
+      if (!(a > 0)) continue;
+      let byAlpha = groups.get(color);
+      if (!byAlpha) groups.set(color, byAlpha = new Map());
+      if (byAlpha.has(a)) byAlpha.get(a).push(m.pts); else byAlpha.set(a, [m.pts]);
+    }
+    for (const [color, byAlpha] of groups) {
+      ctx.fillStyle = paint(color, markFade);
+      for (const [a, list] of byAlpha) {
+        ctx.globalAlpha = a * strength;
+        ctx.beginPath();
+        for (const pts of list) {
+          const n = Math.min(pts.length, at.length);
+          for (let i = 0; i < n; i += 2) {
+            const k = vp.focal / M.sceneDepth(Math.max(MARK_NEAR_M, pts[i]));
+            at[i] = vp.cx + k * pts[i + 1]; at[i + 1] = vp.horizon + k * vp.camH;
+          }
+          for (let i = 0; i < n; i += 2) {     // every corner a little outward (outlines turn one way, pretty_marks toGround)
+            const a = i ? i - 2 : n - 2, b = i + 2 < n ? i + 2 : 0, dx = at[b] - at[a], dy = at[b + 1] - at[a + 1], out = MARK_SOFT_PX * vp.scale / Math.max(1e-6, Math.hypot(dx, dy));
+            if (i) ctx.lineTo(at[i] + dy * out, at[i + 1] - dx * out); else ctx.moveTo(at[i] + dy * out, at[i + 1] - dx * out);
+          }
+          ctx.closePath();
+        }
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+  drawBeam(vp, lamps, color) { drawBeams(this.lctx, vp, lamps, color, this.doc); }
+  /** What FFSD mode has instead, over our path. */
+  drawFlares() {}
+  /** Blind spot: the neighbouring lane glows red beside us, as in the 3D view. */
+  drawBsm(vp, view, lines, told, pal) {
+    const ctx = this.lctx, p = this.lp;
     (view.bsm || []).forEach((a, i) => {
       if (!(a > 0.01)) return;
-      const zone = M.bsmZone(vp, view.lanes, i === 0 ? -1 : 1);
+      const zone = M.bsmZone(vp, told >= 1 ? [{ points: lines.beside(i) }] : view.lanes, i === 0 ? -1 : 1);
       const y0 = zone[0].l[1], y1 = zone[zone.length - 1].l[1];
       const g = ctx.createLinearGradient(0, y0, 0, Math.min(y0 - 1, y1));
       g.addColorStop(0, M.css(pal.red, 0.5 * a)); g.addColorStop(0.55, M.css(pal.red, 0.3 * a)); g.addColorStop(1, M.css(pal.red, 0));
-      ctx.globalAlpha = 1; p.ribbonPath(zone); ctx.fillStyle = g; ctx.fill();
-      ctx.fillStyle = lane;
+      p.ribbonPath(zone); ctx.fillStyle = g; ctx.fill();
     });
-    for (const l of view.lanes) fill(M.laneSegments(vp, l.points, l.style, view.travel), l.opacity);
-    for (const e of view.edges) fill(M.roadEdgeSegments(vp, e.points), e.opacity);
+  }
+  /** What FFSD mode has instead (ffsd_view.js), over the lane lines. */
+  drawBsmLines() {}
+  /** One of the model's own lane lines, solid or dashed, in one fill. */
+  drawLane(vp, line, travel, fill, strength) {
+    const ctx = this.lctx, { dash, width, least, aside } = this.shape, dashed = line.style === 'dashed', alpha = Math.min(1, line.opacity * strength) * (aside ? aside(M.lateralAt(line.points, 0)) : 1);
+    if (!(alpha > 0.01)) return;
+    ctx.fillStyle = fill;
+    ctx.globalAlpha = alpha; ctx.beginPath();
+    for (const [from, to] of M.laneSpans(line.style, travel, M.ROAD_NEAR_M, dash)) {
+      const samples = M.paintedLine(vp, line.points, from, to, width[dashed ? 'dashed' : 'solid'], least);
+      samples.forEach(({ l }, i) => (i ? ctx.lineTo(l[0], l[1]) : ctx.moveTo(l[0], l[1])));
+      for (let i = samples.length - 1; i >= 0; i--) ctx.lineTo(samples[i].r[0], samples[i].r[1]);
+      ctx.closePath();
+    }
+    ctx.fill();
     ctx.globalAlpha = 1;
-    if (view.pathOpacity > 0) {
-      const path = M.pathRibbon(vp, view.path);
-      const y0 = path.length ? path[0].l[1] : 0, y1 = path.length ? path[path.length - 1].l[1] : 0;
-      if (path.length && y0 - y1 > 1) {
-        const g = ctx.createLinearGradient(0, y0, 0, y1);
-        for (const f of [M.PATH_NEAR_M, 8, 16, 26, 36, 46, 50.55, 56, 62, M.PATH_FAR_M]) {
-          const y = M.project(vp, 0, f)[1];
-          g.addColorStop(Math.max(0, Math.min(1, (y - y0) / (y1 - y0))), M.css(pal.accent, view.pathOpacity * M.pathAlpha(f)));
+  }
+  /** The road's lines from roadMarks (RoadLines): everything of one color and strength in one fill. */
+  drawLines(lines, paint, colors, strength) {
+    const ctx = this.lctx, vp = this.layout.scene, { strokes } = lines;
+    for (const o of strokes) o.drawn = false;
+    for (let i = 0; i < strokes.length; i++) {
+      const { drawn, color, alpha } = strokes[i];
+      if (drawn) continue;
+      const same = strokes.filter((o) => !o.drawn && o.color === color && o.alpha === alpha);
+      ctx.fillStyle = paint(colors[color] || colors.white, this.shape.fade);
+      ctx.globalAlpha = alpha * strength; ctx.beginPath();
+      for (const o of same) { o.drawn = true; lines.stroke(ctx, vp, o); }
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  /** The road between its outermost lines, whole: its fill's alpha. Where it ends it goes on a little past the line, and on a
+   * side where that is not known it dissolves beyond the last one. */
+  drawRoadSurface(lines, fill, whole, strength, inside = true) {
+    const ctx = this.lctx, vp = this.layout.scene, steps = 10, [left, right] = lines.rims;
+    ctx.fillStyle = fill; ctx.globalAlpha = strength;
+    if (inside) { ctx.beginPath(); lines.between(ctx, vp, (j) => -left.out[j], (j) => right.out[j]); ctx.fill(); }
+    for (const { side, out, shut, flat, open } of lines.rims) {
+      if (open < 0.01) continue;
+      ctx.globalAlpha = (1 - (1 - whole) ** (1 / steps)) / whole * strength * (flat ? open : 1);
+      ctx.fillStyle = flat ? fill : this.alongFill(lines, this.roadColor, (j) => 1 - shut[j]);
+      for (let i = 1; i <= steps; i++) { const more = M.OPEN_SIDE_M * (i - 0.5) / steps; ctx.beginPath(); this.alongRuns(lines, null, (j) => side * out[j], (j) => side * (out[j] + more)); ctx.fill(); }
+    }
+  }
+  /** Between two offsets all along our road, as far as it goes: into the path. rim: without the mouths of the roads on that side too. */
+  alongRuns(lines, rim, d0, d1) {
+    const { runs, cuts, whole } = rim || lines, ctx = this.lctx, vp = this.layout.scene;
+    if (whole || !cuts) { lines.between(ctx, vp, d0, d1); return; }
+    for (let i = 0; i < cuts; i += 3) if (runs[i + 2] > 0.5) lines.betweenRun(ctx, vp, d0, d1, runs[i], runs[i + 1]);
+  }
+  /** A colour whose strength changes along the road: at(j) of it at the middle's step j. */
+  alongFill(lines, color, at) {
+    const vp = this.layout.scene, { along, n } = lines, y = (j) => M.project(vp, 0, along[j])[1], y0 = y(0), y1 = y(n - 1), g = this.lctx.createLinearGradient(0, y0, 0, y1);
+    for (let j = 0; j < n; j++) g.addColorStop(Math.max(0, Math.min(1, (y(j) - y0) / (y1 - y0))), M.css(color, color[3] * Math.max(0, Math.min(1, at(j)))));
+    return g;
+  }
+  /** The kerbs where the comma knows them, and with ffsd_edges.js the model's. */
+  drawKerbs(lines, color, strength) {
+    const ctx = this.lctx, vp = this.layout.scene;
+    for (const { side, dist, glow, most, whole, runs, cuts } of lines.rims) {
+      if (most < 0.01) continue;
+      ctx.fillStyle = this.alongFill(lines, [...color.slice(0, 3), 1], (j) => glow[j] * this.shape.fade(lines.along[j]));
+      for (const [half, part] of this.shape.kerb) {
+        ctx.globalAlpha = color[3] * part * strength;
+        if (whole) { ctx.beginPath(); lines.thread(ctx, vp, (j) => side * dist[j], half, 0.5 * vp.scale * this.shape.least); ctx.fill(); continue; }
+        for (let i = 0; i < cuts; i += 3) {
+          ctx.globalAlpha = color[3] * part * strength * runs[i + 2];
+          ctx.beginPath(); lines.threadRun(ctx, vp, (j) => side * dist[j], half, 0.5 * vp.scale * this.shape.least, runs[i], runs[i + 1]); ctx.fill();
         }
-        p.ribbonPath(path); ctx.fillStyle = g; ctx.fill();
       }
     }
-    // side fade: the scene dissolves into the background at its left and right ends
-    ctx.globalCompositeOperation = 'destination-in';
-    const side = ctx.createLinearGradient(vp.x, 0, vp.x + vp.w, 0);
-    side.addColorStop(0, 'rgba(0,0,0,0)'); side.addColorStop(M.SIDE_FADE_FRACTION, 'rgba(0,0,0,1)');
-    side.addColorStop(1 - M.SIDE_FADE_FRACTION, 'rgba(0,0,0,1)'); side.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = side;
-    ctx.fillRect(-10000, -10000, 30000, 30000);
-    if (vp.y + vp.h < this.layout.H - 1) {
-      // the road ends above the panels: fade its near end out instead of cutting it straight
-      const bottom = ctx.createLinearGradient(0, vp.y + vp.h - 56, 0, vp.y + vp.h + 4);
-      bottom.addColorStop(0, 'rgba(0,0,0,1)'); bottom.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = bottom;
-      ctx.fillRect(-10000, -10000, 30000, 30000);
+    ctx.globalAlpha = 1;
+  }
+  /** The blurred band just outside the lines where the road ends. */
+  drawRoadEdges(lines, fill, strength) {
+    const ctx = this.lctx, vp = this.layout.scene, { shape } = this;
+    ctx.fillStyle = fill;
+    for (const o of lines.tracks) {
+      const side = o.place > 0.5 ? 1 : -1, at = lines.offset(o.place), w = o.edge * o.alpha * strength * (1 - lines.rims[side < 0 ? 0 : 1].show);
+      if (w < 0.01) continue;
+      for (const { from, to, light } of shape.bands) { ctx.globalAlpha = w * light; ctx.beginPath(); lines.trace(ctx, vp, LINE_NEAR_M, M.SCENE_FAR_M, at + side * from, at + side * to); ctx.fill(); }
     }
-    ctx.globalCompositeOperation = 'source-over';
-    const main = this.ctx;
-    main.save(); main.setTransform(1, 0, 0, 1, 0, 0); main.drawImage(this.layer, 0, 0); main.restore();
+    for (const rim of lines.rims) {     // where the road's end itself is known, outside of that
+      const { side, dist, glow, most, even } = rim;
+      if (most < 0.01) continue;
+      if (!even) ctx.fillStyle = this.alongFill(lines, this.edgeColor, (j) => glow[j]);
+      for (const { from, to, light } of shape.bands) { ctx.globalAlpha = strength * light * (even ? most : 1); ctx.beginPath(); this.alongRuns(lines, rim, (j) => side * (dist[j] + from), (j) => side * (dist[j] + to)); ctx.fill(); }
+      ctx.fillStyle = fill;
+    }
   }
 
-  drawCars(view, pal, state) {
-    const vp = this.layout.scene;
-    for (const car of view.cars) {
-      const box = M.carBox(vp, car.lateral, car.depth, car.kind);
-      const fade = M.sideFade(vp, box.cx) * car.opacity;
-      if (fade <= 0) continue;
-      const ring = car.lead ? pal.lead : (car.glow > 0 ? pal.bsm : null);
-      const opacity = (car.oncoming ? 0.55 : 1) * fade;
-      this.decals(box, pal, ring, car.lead ? 1 : car.glow, car.glow, opacity);
-      const paint = car.lead ? pal.lead : M.bodyTone(car.key, pal.dark);
-      this.sprite(car.lateral, car.depth, paint, opacity, !car.oncoming, box, car.heading || 0, car.kind);
+  // --- the traffic light: a Korean one, red, yellow and green side by side, over the stop line ---
+  /** { cx, cy, w } of its box. */
+  signalBox(signal) {
+    const vp = this.layout.scene, k = vp.focal / M.sceneDepth(signal.forward), w = Math.max(SIGNAL_MIN_PX * vp.scale, Math.min(SIGNAL_MAX_PX * vp.scale, SIGNAL_W_M * k));
+    const cx = Math.max(vp.left + 70 * vp.scale, Math.min(vp.right - 70 * vp.scale, vp.cx + k * signal.lateral));
+    return { cx, cy: Math.max(vp.horizon + k * (vp.camH - SIGNAL_UP_M), vp.horizon + 5 * vp.scale + w * 0.2), w };
+  }
+  drawTrafficLight(signal, pal) {
+    const vp = this.layout.scene, ctx = this.ctx, p = this.p, a = signal.show, u = this.layout.ui || 1;
+    if (!(a > 0.01)) return;
+    const { cx, cy, w } = this.signalBox(signal), h = w * 0.37, r = w * 0.125, deep = Math.max(1.5 * vp.scale, w * 0.05);
+    const box = (y, wide, high, round, color) => p.rounded(cx - wide / 2, y - high / 2, wide, high, round, M.css(color));
+    const disc = (x, y, size, stops) => {
+      const g = ctx.createRadialGradient(x, y, 0, x, y, size);
+      for (const [at, c, alpha] of stops) g.addColorStop(at, `rgba(${c.map(Math.round).join(',')},${alpha})`);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, size, 0, Math.PI * 2); ctx.fill();
+    };
+    ctx.save();
+    ctx.globalAlpha = a;
+    // its body: the back a little higher and further off, then the face with a light upper edge
+    box(cy - deep, w - deep * 1.2, h, h * 0.3, [30, 32, 36, 1]);
+    box(cy, w, h, h * 0.3, [52, 55, 61, 1]);
+    box(cy + 0.1 * vp.scale, w - 1.6 * vp.scale, h - 1.7 * vp.scale, h * 0.27, [20, 21, 24, 1]);
+    SIGNAL_LAMPS.forEach((lamp, i) => {
+      const x = cx + (i - 1) * w * 0.305, on = signal.lit[i], hot = lamp.map((v) => v + (255 - v) * 0.45), dim = lamp.map((v) => v * 0.16 + 14);
+      ctx.globalAlpha = a;
+      disc(x, cy, r, [[0, dim, 1], [0.86, dim, 1], [1, dim, 0]]);
+      if (on > 0) {
+        ctx.globalAlpha = a * on;
+        disc(x, cy, r * 3.1, [[0, lamp, 0.59], [0.34, lamp, 0.36], [1, lamp, 0]]);
+        disc(x, cy, r, [[0, hot, 1], [0.5, lamp, 1], [0.88, lamp, 1], [1, lamp, 0]]);
+      }
+      // the hood over it
+      ctx.globalAlpha = a * 0.92; ctx.lineWidth = r * 0.17; ctx.strokeStyle = 'rgb(8,9,11)';
+      ctx.beginPath(); ctx.arc(x, cy - r * 0.2, r * 1.03, 188 * Math.PI / 180, 352 * Math.PI / 180); ctx.stroke();
+    });
+    ctx.restore();
+    if (signal.secondsShow > 0.01 && signal.seconds > 0) {
+      p.text(String(signal.seconds), cx + w / 2 + 7 * vp.scale, cy + 1, 20 * Math.max(u, vp.scale), pal.fg, 'semibold', 'left', 0, a * signal.secondsShow);
     }
-    const ego = M.carBox(vp, 0, M.EGO_DEPTH);
-    this.decals(ego, pal, null, 1, 0, 1);
+  }
+
+  /** Where the lane strip goes: centred under our car, above what the layout has at the bottom. u: its size to the HUD's. */
+  lanePlace() {
+    const L = this.layout, vp = L.scene, [cx, gy] = M.projectDepth(vp, 0, M.EGO_DEPTH), u = Math.max(vp.scale, (L.ui || 1) * 0.9), h = 22 * u;
+    const floor = (L.info ? L.info.y : vp.y + vp.h) - 6;
+    return { cx, y: Math.min(gy + 4.5 * u, floor - h), h, u, car: gy, floor };
+  }
+  /** A field for each lane our way, ours filled in the path's blue, and the same in words. */
+  drawLaneStrip(strip, laneText, pal) {
+    const p = this.p, ctx = this.ctx, { cx, y, h, u } = this.lanePlace(), size = 15 * u, say = laneText || ((lane, count) => `${lane} / ${count}`), look = pal.scene.strip;
+    const cw = 14 * u, ch = 8 * u, pitch = 17 * u, words = say(strip.now.index, strip.now.count);
+    const before = strip.old ? say(strip.old.index, strip.old.count) : '', wide = (s) => p.measure(s, size, 'semibold');
+    const tw = before ? wide(before) + (wide(words) - wide(before)) * strip.mix : wide(words), cells = strip.count * pitch - (pitch - cw);
+    const whole = cells + 9 * u + tw, x = cx - whole / 2, cy = y + h / 2;
+    ctx.save();
+    ctx.globalAlpha = strip.show;
+    p.pill(x - 9 * u, y, whole + 18 * u, h, look.back);
+    const cell = (i, alpha, color) => { ctx.globalAlpha = strip.show * alpha; p.rounded(x + i * pitch, cy - ch / 2, cw, ch, 2.4 * u, color); };
+    for (let i = 0; i < Math.ceil(strip.count - 1e-6); i++) cell(i, Math.min(1, strip.count - i), look.field);
+    cell(Math.max(0, Math.min(strip.index, strip.count) - 1), 1, pal.scene.path);
+    ctx.restore();
+    const tx = x + cells + 9 * u;
+    if (before) p.text(before, tx, cy + 0.5 * u, size, look.words, 'semibold', 'left', 0, strip.show * (1 - strip.mix));
+    p.text(words, tx, cy + 0.5 * u, size, look.words, 'semibold', 'left', 0, strip.show * strip.mix);
+    return { x: x - 9 * u, y, w: whole + 18 * u, h };
+  }
+
+  // --- posts between the lanes: one small picture each of a striped and a plain one, drawn at each post's size ---
+  postArt(striped, look) {
+    const key = `${striped}|${look.red}`;
+    this.posts ||= new Map();
+    let art = this.posts.get(key);
+    if (art) return art;
+    const { w, h, d, foot } = POST_ART, c = this.doc.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d'), x0 = (w - d) / 2, tall = foot - 4;
+    // its soft shadow on the road
+    g.save(); g.translate(w / 2, foot); g.scale(1, 0.3);
+    const shade = g.createRadialGradient(0, 0, 0, 0, 0, w / 2);
+    shade.addColorStop(0, `rgba(0,0,0,${look.shadow})`); shade.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = shade; g.beginPath(); g.arc(0, 0, w / 2, 0, Math.PI * 2); g.fill(); g.restore();
+    // the tube with a rounded top, lit from the left
+    g.save();
+    g.beginPath(); g.moveTo(x0, foot); g.lineTo(x0, foot - tall * 0.97); g.lineTo(x0 + d * 0.22, foot - tall); g.lineTo(x0 + d * 0.78, foot - tall);
+    g.lineTo(x0 + d, foot - tall * 0.97); g.lineTo(x0 + d, foot); g.closePath(); g.clip();
+    const lit = (color) => {
+      const round = g.createLinearGradient(x0, 0, x0 + d, 0);
+      for (const [at, k] of [[0, 0.78], [0.45, 1.12], [1, 0.6]]) round.addColorStop(at, `rgb(${color.slice(0, 3).map((v) => Math.min(255, Math.round(v * k))).join(',')})`);
+      return round;
+    };
+    g.fillStyle = lit(striped ? look.red : look.grey); g.fillRect(0, 0, w, h);
+    if (striped) { g.fillStyle = lit(look.band); for (const [from, to] of POST_BANDS) g.fillRect(x0, foot - tall * to, d, tall * (to - from)); }
+    g.restore();
+    art = c;
+    this.posts.set(key, art);
+    return art;
+  }
+  drawPost(post, look) {
+    const vp = this.layout.scene, ctx = this.ctx, k = vp.focal / M.sceneDepth(post.x), cx = vp.cx + k * post.y, gy = vp.horizon + k * vp.camH;
+    const floor = vp.y + vp.h, low = floor < this.layout.H - 1 ? Math.max(0, Math.min(1, (floor + 4 - gy) / 60)) : 1;   // as the road's near end
+    const alpha = post.alpha * M.farFade(post.x) ** 0.6 * M.sideFade(vp, cx) * low;
+    if (!(alpha > 0.01)) return;
+    // POST_WIDTH_M across, never thinner than a hair; the picture stretches to the post's own height
+    const { w, h, d, foot } = POST_ART, across = (Math.max(POST_WIDTH_M * k, POST_MIN_PX * vp.scale) + 0.7 * vp.scale) / d, up = post.height * k / (foot - 4);
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(this.postArt(post.striped, look), cx - w / 2 * across, gy - foot * up, w * across, h * up);
+    ctx.globalAlpha = 1;
+  }
+
+  /** Everything standing on the road, far to near, so what is nearer covers what is behind it: cars, posts, the light. */
+  drawCars(view, pal, state) {
+    const vp = this.layout.scene, posts = view.road?.posts || [], light = view.road?.signal || null, things = [];
+    for (const car of view.cars) things.push([car.depth, () => this.drawCar(car, pal)]);
+    if (light) things.push([M.sceneDepth(light.forward), () => this.drawTrafficLight(light, pal)]);
+    let i = 0;
+    for (; i < posts.length && M.sceneDepth(posts[i].x) > M.EGO_DEPTH; i++) {
+      const post = posts[i];
+      let depth = M.sceneDepth(post.x);
+      // a car stands at its rear end and reaches ahead of it: a post beside it on our side is still in front of it
+      for (const car of view.cars) {
+        const ahead = depth - car.depth;
+        if (ahead >= 0 && ahead < POST_BESIDE_M && car.lateral * post.y > -0.5 && Math.abs(post.y) < Math.abs(car.lateral)) depth = Math.min(depth, car.depth - 1e-4);
+      }
+      things.push([depth, () => this.drawPost(post, pal.scene.post)]);
+    }
+    things.sort((a, b) => b[0] - a[0]);
+    for (const [, draw] of things) draw();
+    this.drawEgoCar(view, pal, state);
+    for (; i < posts.length; i++) this.drawPost(posts[i], pal.scene.post);   // already behind our car: nearer to the eye
+  }
+  drawCar(car, pal) {
+    const vp = this.layout.scene, box = M.carBox(vp, car.lateral, car.depth, car.kind), opacity = this.carFade(car);
+    if (opacity <= 0) return;
+    this.shadow(car.lateral, car.depth, box, opacity, pal);
+    this.decals(box, pal, car.glow > 0 ? pal.bsm : null, car.glow, car.glow, opacity);
+    this.sprite(car.lateral, car.depth, pal.scene[car.lead ? 'lead' : 'car'], opacity, false, box, car.heading || 0, car.kind, this.sprites?.clay, car.oncoming);
+  }
+  /** Road users melt away toward the sides and the horizon as the road does. */
+  carFade(car) {
+    const vp = this.layout.scene;
+    return M.sideFade(vp, M.projectDepth(vp, car.lateral, car.depth)[0]) * Math.sqrt(M.farFade(car.depth - M.Z_NEAR)) * car.opacity;
+  }
+  drawEgoCar(view, pal, state) {
+    const vp = this.layout.scene, ego = M.carBox(vp, 0, M.EGO_DEPTH, 'car', M.EGO_SCALE);
+    this.shadow(0, M.EGO_DEPTH, ego, 1, pal);
     if (this.egoSprite && this.egoSprite.model === state?.model) {
       drawEgo(this.ctx, vp, this.egoSprite, state, view.signals);
       return;
@@ -550,63 +894,98 @@ export class PrettyRenderer {
     }
   }
 
+  /** The soft shadow under a road user, of which the part behind it is seen. */
+  shadow(lateral, depth, box, opacity, pal) {
+    const ctx = this.ctx, vp = this.layout.scene, [x, y] = M.projectDepth(vp, lateral, depth + 0.7), rx = box.w * 0.68, ry = M.projectDepth(vp, lateral, depth - 0.65)[1] - y;
+    ctx.save(); ctx.translate(x, y); ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+    for (const [at, a] of [[0, 1], [0.6, 0.9], [0.8, 0.45], [1, 0]]) g.addColorStop(at, M.css(SHADOW, pal.scene.shadow * opacity * a));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, rx, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
   decals(box, pal, ring, ringAlpha, glow, opacity) {
     const p = this.p, { w, h, gy } = box;
     if (glow > 0) p.ellipseGradient(box.cx, gy - h * 0.2, w * 0.95, h * 0.75, M.css(pal.bsm, 0.55 * glow * opacity), M.css(pal.bsm, 0));
-    p.ellipseGradient(box.cx, gy + 1, w * 0.6 + 6, Math.max(3, w * 0.08) + 5, M.css(SHADOW, pal.shadowAlpha * opacity), M.css(SHADOW, 0));
     if (ring) {
       const y = gy + Math.max(5, box.scale * 0.1), thick = Math.max(2.5, box.scale * 0.06), left = box.cx - w / 2;
       p.stroke([[left + w * 0.04, y], [left + w * 0.96, y]], thick, [ring[0], ring[1], ring[2], 0.95 * ringAlpha * opacity]);
     }
   }
 
-  sprite(lateral, depth, paint, opacity, lamps, box, heading = 0, kind = 'car') {
+  sprite(lateral, depth, paint, opacity, lamps, box, heading = 0, kind = 'car', sprites = this.sprites, oncoming = false) {
     if (opacity <= 0) return;
-    if (!this.sprites) {
+    sprites ||= this.sprites;
+    if (!sprites) {
       // assets still loading: a plain rounded body
-      this.p.rounded(box.cx - box.w / 2, box.gy - box.h * 0.6, box.w, box.h * 0.6, box.h * 0.12, M.css(paint, opacity));
+      this.p.rounded(box.cx - box.w / 2, box.gy - box.h * 0.6, box.w, box.h * 0.6, box.h * 0.12, M.css([paint[0], paint[1], paint[2], 1], opacity));
       return;
     }
-    const layers = this.spriteFrames(lateral, depth, heading, kind);
-    this.spriteLayers(layers, lateral, depth, paint, false, opacity);
+    if (oncoming && sprites.index.kinds[`${kind}Front`]) kind += 'Front';
+    const layers = this.spriteFrames(lateral, depth, heading, kind, sprites);
+    this.spriteLayers(layers, lateral, depth, paint, false, opacity, sprites);
     if (lamps) this.spriteLayers(layers, lateral, depth, TAIL_LIGHT, true, opacity * 0.85);
   }
   /** The frames around the viewing angle, cross-faded: frame k over the ones before it with alpha w_k / (w_1 + .. + w_k). */
-  spriteFrames(lateral, depth, heading, kind) {
+  spriteFrames(lateral, depth, heading, kind, sprites = this.sprites) {
     let cumulative = 0;
-    return M.spriteBlend(this.sprites.index, this.layout.scene, lateral, depth, heading, kind)
+    return M.spriteBlend(sprites.index, this.layout.scene, lateral, depth, heading, kind)
       .map(([frame, w]) => { cumulative += w; return [frame, w / cumulative]; });
   }
   /** One layer of a sprite: the body in `rgb`, or (lamp) its lamp mask in `rgb`. */
-  spriteLayers(layers, lateral, depth, rgb, lamp, alpha) {
+  spriteLayers(layers, lateral, depth, rgb, lamp, alpha, sprites = this.sprites) {
     const ctx = this.ctx, vp = this.layout.scene, [gx, gy] = M.projectDepth(vp, lateral, depth);
     for (const [frame, mix] of layers) {
-      if (lamp && this.sprites.index.meta.version >= 2 && !frame.lamp) continue;   // a pedestrian has no lamps
+      if (lamp && sprites.index.meta.version >= 2 && !frame.lamp) continue;   // a pedestrian has no lamps
       const [x, y, w, h] = M.spriteRect(vp, frame, lateral, depth);
-      // the frame has no perspective: level its bumper and keep it upright, as the scene would draw the car
-      const [a, b] = M.spriteAffine(frame.yaw, frame.elev);
+      // an older frame has no perspective: level its bumper and keep it upright, as the scene would draw the car
+      const [a, b] = sprites.index.meta.level ? [1, 0] : M.spriteAffine(frame.yaw, frame.elev);
       ctx.save(); ctx.translate(gx, gy); ctx.transform(a, b, 0, 1, 0, 0); ctx.translate(-gx, -gy);
+      if (frame.mirrored) { ctx.translate(2 * x + w, 0); ctx.scale(-1, 1); }
       ctx.globalAlpha = Math.max(0, Math.min(1, alpha * mix));
-      ctx.drawImage(this.sprites.painted(frame, rgb, lamp), x, y, w, h);
+      ctx.drawImage(sprites.painted(frame, rgb, lamp), x, y, w, h);
       ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
 
-  drawLeadLabel(view, pal) {
+  /** A road user on the screen: { x: its middle, ground, w, h, fade: 0 at the sides }. */
+  carSpot(car) {
+    const vp = this.layout.scene, [x, ground] = M.projectDepth(vp, car.lateral, car.depth), { w, h } = M.carBox(vp, car.lateral, car.depth, car.kind);
+    return { x, ground, w, h, fade: M.sideFade(vp, x) };
+  }
+  /** The top of its picture there. */
+  carTop(car, { ground, h }) {
     const vp = this.layout.scene;
-    const car = view.cars.find((c) => c.lead);
-    if (!car || !view.lead) return;
-    const [x, ground] = M.projectDepth(vp, car.lateral, car.depth);
-    const fade = M.sideFade(vp, x) * car.opacity;
-    if (fade <= 0) return;
-    let top = ground - M.carBox(vp, car.lateral, car.depth, car.kind).h;
-    if (this.sprites) {
-      const [frame] = M.spriteBlend(this.sprites.index, vp, car.lateral, car.depth, car.heading || 0, car.kind)[0];
-      top = M.spriteRect(vp, frame, car.lateral, car.depth)[1] + 4;
+    let top = ground - h;
+    const sprites = this.sprites?.clay || this.sprites;
+    if (sprites) {
+      const [frame] = M.spriteBlend(sprites.index, vp, car.lateral, car.depth, car.heading || 0, car.kind)[0];
+      top = M.spriteRect(vp, frame, car.lateral, car.depth)[1] + (sprites.index.meta.level ? 0 : 4);
     }
-    const u = this.layout.ui || 1;
-    this.p.text(`${view.lead.forward.toFixed(1)} m`, x, top - 21 * u, 24 * u, pal.fg, 'semibold', 'center', 0, fade);
+    return top;
+  }
+  /** Where the distance to the car ahead is written: { x, y: its middle, fade } or null. */
+  leadLabel(view) {
+    const vp = this.layout.scene, u = this.layout.ui || 1;
+    const car = view.cars.find((c) => c.lead);
+    if (!car || !view.lead) return null;
+    const box = this.carSpot(car), { x, ground } = box, fade = box.fade * car.opacity;
+    if (fade <= 0) return null;
+    const top = this.carTop(car, box);
+    const at = { x, y: top - 21 * u, fade, aside: 0 }, light = view.road?.signal;
+    if (light) {    // the light hangs where this is written: it moves over to the car's right side
+      const { cx, cy, w } = this.signalBox(light), wide = this.p.measure(`${view.lead.forward.toFixed(1)} m`, 24 * u, 'semibold');
+      const free = Math.max(Math.abs(cx - x) - (w + wide) / 2, Math.abs(cy - at.y) - w * 0.185 - 13 * u);
+      at.aside = light.show * Math.max(0, Math.min(1, 1 - free / (12 * u)));
+      const beside = ground - box.h * 0.45, seconds = light.seconds > 0 ? light.secondsShow : 0;      // clear of its seconds too
+      const y = beside + Math.max(0, cy + 25 * Math.max(u, vp.scale) - beside) * seconds;
+      at.x += (x + box.w / 2 + 10 * u + wide / 2 - at.x) * at.aside; at.y += (y - at.y) * at.aside;
+    }
+    return at;
+  }
+  drawLeadLabel(view, pal) {
+    const at = this.leadLabel(view), u = this.layout.ui || 1;
+    if (at) this.p.text(`${view.lead.forward.toFixed(1)} m`, at.x, at.y, 24 * u, pal.fg, 'semibold', 'center', 0, at.fade);
   }
 
   // How much faster a car beside / behind us goes (blind spot message): over it, or on its side at the road's near end
@@ -618,12 +997,13 @@ export class PrettyRenderer {
       const car = view.cars.find((c) => c.key === b.key);
       let x, y = Infinity, alpha = 1;
       if (car && car.opacity > 0.3) {
-        const [cx, ground] = M.projectDepth(vp, car.lateral, car.depth);
-        x = cx; y = ground - M.carBox(vp, car.lateral, car.depth, car.kind).h - 22 * u; alpha = Math.max(0.6, M.sideFade(vp, cx)) * car.opacity;
+        const at = this.carSpot(car);
+        x = at.x; y = at.ground - at.h - 22 * u; alpha = Math.max(0.6, at.fade) * car.opacity;
       }
-      if (!(y < vp.y + vp.h - 40 * u)) {   // the car (or its top) not in view yet
+      const floor = vp.floor ?? vp.y + vp.h;
+      if (!(y < floor - 40 * u)) {   // the car (or its top) not in view yet
         x = M.projectDepth(vp, b.lateral, M.sceneDepth(M.ROAD_NEAR_M))[0];
-        y = vp.y + vp.h - 34 * u; alpha = 1;
+        y = floor - 34 * u; alpha = 1;
       }
       x = Math.min(vp.x + vp.w * 0.78, Math.max(vp.x + vp.w * 0.22, x));
       if (!(alpha > 0)) continue;
@@ -642,7 +1022,7 @@ export class PrettyRenderer {
    * under the bumper the HUD's lead line). r: the badges' radius. */
   signalPlaces() {
     const vp = this.layout.scene, ego = M.carBox(vp, 0, M.EGO_DEPTH);
-    const r = Math.max(16, Math.min(40, ego.h * 0.27)), y = ego.gy - ego.h * 0.4, dx = ego.w / 2 + r * 1.55;
+    const r = Math.max(18, Math.min(40, ego.h * 0.36)), y = ego.gy - ego.h * 0.4, dx = ego.w / 2 + r * 1.55;
     return { r, left: [ego.cx - dx, y], right: [ego.cx + dx, y], hazard: [ego.cx, ego.gy - ego.h * 0.8] };
   }
   drawSignals(view, pal) {
@@ -1483,15 +1863,20 @@ export class PrettyRenderer {
 }
 
 // ---------- the view ----------
+/** options.design: another look on the same feeds (ffsd_view.js): { mode, Renderer, palette, themeKey, className, styleId, css,
+ * motion() -> moves the road and the cars (ffsd_motion.js), open({ target, view, renderer, motion, options }) -> { data(live state) -> more for the renderer, settle() on a new size and once a
+ * second, drawn(), handled(), close() } }. */
+const PRETTY = { mode: 'pretty', Renderer: PrettyRenderer, palette: M.palette, themeKey: THEME_KEY };
 export function createPrettyView(options = {}) {
-  const root = options.root;
+  const root = options.root, design = options.design || PRETTY;
   if (!root) throw new TypeError('Pretty mode needs a root element');
   const doc = root.ownerDocument;
   const target = options.target || doc.defaultView || globalThis;
   injectPrettyStyle(doc);
+  if (design.css) injectPrettyStyle(doc, design.styleId, design.css);
   const maxFps = Number(options.maxFps) > 0 ? Number(options.maxFps) : 60;
 
-  const view = doc.createElement('div'); view.className = 'ctp-view';
+  const view = doc.createElement('div'); view.className = design.className ? `ctp-view ${design.className}` : 'ctp-view';
   const canvas = doc.createElement('canvas'); canvas.className = 'ctp-canvas';
   const idle = doc.createElement('div'); idle.className = 'ctp-idle'; idle.hidden = true;
   const idleTitle = doc.createElement('b'), idleBody = doc.createElement('span');
@@ -1501,7 +1886,7 @@ export function createPrettyView(options = {}) {
   view.append(canvas, idle, conn, themeButton);
   root.append(view);
 
-  const st = new LiveState(), LF = new LaneFilter(), smoother = new M.PrettySmoother();
+  const st = new LiveState(), LF = new LaneFilter(), smoother = new M.PrettySmoother(), roadPaint = new RoadPaint();
   const musicFeed = options.musicFeed || createMusicFeed(target);
   // what each cell of the vehicle card shows: the external HUD's own ClusterHudVehicleSlot1..4 (carrot web Connected devices >
   // External HUD > Vehicle Card), read every 5 s so a change shows here too
@@ -1526,18 +1911,24 @@ export function createPrettyView(options = {}) {
     if (slotsOn && mine === slotGeneration) slotTimer = target.setTimeout(pollSlots, 5000);   // one loop per start
   }
   const mapFeed = options.mapFeed || createMapFeed(target, { host: view });
-  const renderer = new PrettyRenderer(canvas, { insetTopRight: options.insetTopRight });
-  let theme = (() => { try { return storage(target)?.getItem(THEME_KEY) || 'auto'; } catch (_) { return 'auto'; } })();
+  const renderer = new design.Renderer(canvas, { insetTopRight: options.insetTopRight });
+  const motion = design.motion?.() || null, own = design.open?.({ target, view, renderer, motion, options }) || null;       // motion: what moves the road and the cars in place of the smoother and the paint
+  let theme = (() => { try { return storage(target)?.getItem(design.themeKey) || 'auto'; } catch (_) { return 'auto'; } })();
   const savedTrip = readJson(target, TRIP_KEY);
   const trip = new M.TripTracker(savedTrip && Date.now() - Number(savedTrip.savedAt) < TRIP_RESET_GAP_MS ? savedTrip.trip : null);
   let lastCarState = 0, lastTripSave = 0, startedAt = 0, everOpen = false;
   const leadMemo = {};
+  // the lane strip's words, in the page's language
+  const laneText = (lane, count) => {
+    const words = target.getUIText?.('traverse_pretty_lane', '') || '{lane} / {count}';
+    return words.replace('{lane}', lane).replace('{count}', count);
+  };
   const bsmMemo = { cars: new BsmCars(), hist: new Map() };
 
   const link = new TraverseLiveLink({
-    raw(svc, d, t) {
+    raw(svc, d, t, made) {
       if (svc === 'carState') {
-        st.onCarState(d, t);
+        st.onCarState(d, t, made);
         const nowMs = Date.now();
         if (lastCarState && nowMs - lastCarState > TRIP_RESET_GAP_MS) trip.reset();
         lastCarState = nowMs;
@@ -1545,11 +1936,13 @@ export function createPrettyView(options = {}) {
         if (nowMs - lastTripSave > 5000) { lastTripSave = nowMs; writeJson(target, TRIP_KEY, { savedAt: nowMs, trip: trip.s }); }
       } else if (svc === 'selfdriveState') st.onSelfdrive(d);
       else if (svc === 'carControl') st.onCarControl(d);
-      else if (svc === 'modelV2') st.onModel(d, t);
-      else if (svc === 'radarState') st.onRadar(d);
+      else if (svc === 'modelV2') st.onModel(d, t, made);
+      else if (svc === 'radarState') st.onRadar(d, t, made);
       else if (svc === 'carrotMan') st.onCarrotMan(d, t);
       else if (svc === 'carrotNavi') st.onCarrotNavi(d, t);
       else if (svc === 'navInstructionCarrot') st.onNavInstructionCarrot(d, t);
+      else if (svc === 'roadMarks') st.onRoadMarks(d, t);
+      else if (svc === 'longitudinalPlan') st.onLongitudinalPlan(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },
@@ -1576,6 +1969,7 @@ export function createPrettyView(options = {}) {
     const w = Math.max(1, Math.round(rect.width)), h = Math.max(1, Math.round(rect.height));
     if (w === size.w && h === size.h) return false;
     size = { w, h };
+    own?.settle();
     renderer.resize(w, h, Math.min(target.devicePixelRatio || 1, 2));
     return true;
   }
@@ -1591,6 +1985,7 @@ export function createPrettyView(options = {}) {
     const failed = running && !open && !everOpen && performance.now() - startedAt > 5000;
     idleTitle.textContent = failed ? T.failTitle : T.idleTitle; idleBody.textContent = failed ? T.failBody : T.idleBody;
     if (open) everOpen = true;
+    own?.settle();
     idle.hidden = !((open && !live) || failed);
     themeButton.title = T.theme; themeButton.setAttribute('aria-label', T.theme);
   }
@@ -1601,7 +1996,8 @@ export function createPrettyView(options = {}) {
     const c0 = performance.now();
     const types = laneTypes(st, t).map((x, i) => LF.stableType(i, x, t));
     const input = prettyInput(st, t, types, Date.now(), leadMemo, bsmMemo);
-    const sview = smoother.update(input, t);
+    const sview = motion ? motion.update(input, st, t, types) : smoother.update(input, t);
+    if (!motion) sview.road = roadPaint.update(input.road, sview, t);
     lastView = sview;
     const d3fc = st.frame(0, 0x3FC, t, 2.0), tripNow = trip.snapshot();
     const carInfo = M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null);
@@ -1616,11 +2012,13 @@ export function createPrettyView(options = {}) {
       music: musicFeed.current(), map: mapFeed.source(),
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
       vehicleCard: M.vehicleCardCells(carInfo, tripNow, vehicleSlots), fuelPct: carInfo?.fuel ?? null,
-      bsmCars: live ? input.bsmCars || [] : [],
+      bsmCars: live ? input.bsmCars || [] : [], laneText,
     };
+    if (own) Object.assign(data, own.data({ st, input, cn: networkNavi(st, t), live, t }));
     const dark = isDark();
     view.classList.toggle('is-light', !dark);
-    renderer.draw(sview, data, M.palette(dark));
+    renderer.draw(sview, data, design.palette(dark));
+    own?.drawn();
     perf.ms += performance.now() - c0; perf.n++;
     frames++;
     if (!fpsT) fpsT = nowMs;
@@ -1655,7 +2053,7 @@ export function createPrettyView(options = {}) {
     e.stopPropagation();
     showControls();
     theme = isDark() ? 'light' : 'dark';
-    try { storage(target)?.setItem(THEME_KEY, theme); } catch (_) { /* private mode */ }
+    try { storage(target)?.setItem(design.themeKey, theme); } catch (_) { /* private mode */ }
     if (!running) frame(performance.now());
   }
   themeButton.addEventListener('click', onTheme);
@@ -1688,6 +2086,7 @@ export function createPrettyView(options = {}) {
     if (destroyed) return false;
     stop();
     destroyed = true;
+    own?.close?.();
     resizeObserver?.disconnect();
     if (controlsTimer) target.clearTimeout(controlsTimer);
     view.removeEventListener('pointerdown', showControls);
@@ -1698,14 +2097,19 @@ export function createPrettyView(options = {}) {
   function status() {
     const t = performance.now() / 1000;
     return Object.freeze({
-      mode: 'pretty', running, destroyed, socket: { ...link.stat }, legacy: link.legacy, bytes: link.bytes,
+      mode: design.mode, running, destroyed, socket: { ...link.stat }, legacy: link.legacy, bytes: link.bytes,
       receiving: t - st.rx.model < 1.5, canReceiving: t - st.rx.can < 1.5, carrotMan: t - st.rx.carrotMan < NAVI_FRESH_S,
       carrotNavi: t - st.rx.carrotNavi < NAVI_FRESH_S,
       egoModel: renderer.egoSprite?.model ?? 'generic',
       fps: Math.round(fps), size: { ...size }, layout: renderer.layout.kind, dark: isDark(), sprites: !!renderer.sprites,
       cars: lastView ? lastView.cars.length : 0, lanes: lastView ? lastView.lanes.length : 0,
+      roadMarks: lastView?.road ? lastView.road.marks.length : 0, posts: lastView?.road ? lastView.road.posts.length : 0, signal: !!lastView?.road?.signal,
+      lane: lastView?.road?.strip ? `${lastView.road.strip.now.index}/${lastView.road.strip.now.count}` : '',
     });
   }
 
-  return Object.freeze({ root: view, start, stop, destroy, resize, status, state: st, renderer });
+  /** Whether fingers on it move something (then one tap has to wait for a second one). */
+  const handled = () => !!own?.handled?.();
+
+  return Object.freeze({ root: view, start, stop, destroy, resize, status, handled, state: st, renderer });
 }

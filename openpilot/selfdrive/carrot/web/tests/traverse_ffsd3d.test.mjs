@@ -1,0 +1,266 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import * as M from "../src/features/drive/contents/traverse_live/pretty_model.js";
+import { AutoView, Camera, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, driveZoom, junctionAhead, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
+import { ffsdLayout } from "../src/features/drive/contents/traverse_live/ffsd_layout.js";
+import { CAR_SCALE } from "../src/features/drive/contents/traverse_live/ffsd_look.js";
+import { LAMPS, readMesh } from "../src/features/drive/contents/traverse_live/ffsd_mesh.js";
+import { followFingers } from "../src/features/drive/contents/traverse_live/ffsd_touch.js";
+import { FfsdRenderer } from "../src/features/drive/contents/traverse_live/ffsd_view.js";
+import { loadFfsdRoad3d } from "../src/features/drive/contents/traverse_live/content.js";
+
+const near = (a, b, e = 1e-6) => Math.abs(a - b) <= e, RAD = Math.PI / 180;
+const scene = (w = 1170, h = 540) => ffsdLayout(w, h, { cards: 2 }).scene;
+const SCREENS = [[1170, 540], [844, 390], [1920, 480], [390, 844], [768, 1024], [880, 800]];
+
+// ---------- what it sees ----------
+test("the first view is the lens the layout asks for, as near as our smaller car wants it: its height, distance and tilt, the horizon and our rear wheels where they belong", () => {
+  for (const [w, h] of SCREENS) {
+    const L = ffsdLayout(w, h, { cards: 2 }), vp = L.scene, base = viewBase(vp), sight = new Sight(base, basePose(base)), { eye, back, tilt, focal, cy } = vp.lens, size = CAR_SCALE / 0.92;
+    assert.ok(near(sight.tilt, tilt, 1e-9) && near(sight.at(0, 1e7).y, vp.horizon, 0.01) && near(vp.horizon, L.H * (w > h ? 0.18 : w / h < 0.8 ? 0.28 : 0.18), 1e-6), `${w}x${h}`);
+    const wheels = sight.at(0, M.REAR_M).y; assert.ok(wheels <= vp.low + 1e-6 && wheels / L.H > 0.5 && wheels / L.H <= (w / h < 0.8 ? 0.68 : 0.64) + 1e-6, `${w}x${h}: ${wheels / L.H}`);
+    for (const forward of [-3.2, 0, 8, 30, 74, 140]) for (const lateral of [-9, 0, 5.1]) for (const height of [0, 1.7, 5.2]) {
+      const far = (forward - M.REAR_M) / size + back, down = eye - height / size, depth = far * Math.cos(tilt) + down * Math.sin(tilt), at = sight.at(lateral, forward, height);
+      assert.ok(near(at.x, vp.cx + focal * lateral / size / depth, 1e-6) && near(at.y, cy + focal * (down * Math.cos(tilt) - far * Math.sin(tilt)) / depth, 1e-6), `${w}x${h} ${forward} ${lateral} ${height}`);
+    }
+  }
+});
+
+test("three.js gets the same camera: its matrices put a point where Sight does, whichever way it looks", () => {
+  const vp = scene(), base = viewBase(vp);
+  for (const pose of [{}, { yaw: 1.1, pitch: 0.3 }, { yaw: -2.5, pitch: 1.4, ln: 0.6, ahead: 9, side: -4 }]) {
+    const sight = new Sight(base, { ...basePose(base), ...pose }), { view, projection } = sight.matrices();
+    const times = (m, v) => [0, 1, 2, 3].map((r) => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r] * v[3]);
+    for (const [lateral, forward, height] of [[0, 20, 0], [3, 12, 1.5], [-2, 30, 0]]) {
+      const at = sight.at(lateral, forward, height), clip = times(projection, times(view, [lateral, height, -forward, 1]));
+      if (!at.seen) continue;
+      assert.ok(near((clip[0] / clip[3] + 1) / 2 * vp.w, at.x, 1e-6) && near((1 - clip[1] / clip[3]) / 2 * vp.h, at.y, 1e-6));
+    }
+  }
+});
+
+test("from above our car is a little below the middle and the road shows 25 m ahead of it", () => {
+  for (const [w, h] of SCREENS) {
+    const base = viewBase(scene(w, h)), { stop, reverse } = topPoses(base), at = new Sight(base, stop), back = new Sight(base, reverse);
+    assert.ok(stop.pitch >= 74 * RAD && stop.pitch <= 80 * RAD);
+    const car = at.at(0, EGO_MIDDLE_M).y / base.H, ahead = at.at(0, EGO_MIDDLE_M + 2.4 + 25).y / base.H;
+    assert.ok(car > 0.5 && car < 0.7 && ahead > 0.02 && ahead < 0.3, `${w}x${h}: ${car} ${ahead}`);
+    assert.ok(back.at(0, EGO_MIDDLE_M - 10).y < base.H, "in reverse the road behind us shows");
+  }
+});
+
+// ---------- by itself ----------
+test("with a junction ahead the view from above goes further away, our car lower, until its far kerb is on the screen", () => {
+  for (const [w, h] of SCREENS) {
+    const base = viewBase(scene(w, h)), tops = topPoses(base), y = (pose, x) => new Sight(base, pose).at(0, x).y / base.H;
+    for (const to of [25, 45, 60]) {
+      const one = tops.junction(to);
+      assert.ok(one.ln >= tops.stop.ln - 1e-9 && one.ln <= tops.stop.ln + Math.log(1 / 0.62) + 1e-9, `${w}x${h}, ${to} m: ${one.ln - tops.stop.ln}`);
+      assert.ok(y(one, EGO_MIDDLE_M) > y(one, EGO_MIDDLE_M + 5), "ahead is up");
+    }
+    assert.ok(tops.junction(60).ln >= tops.junction(25).ln);
+    const car = y(tops.junction(45), EGO_MIDDLE_M), far = y(tops.junction(25), EGO_MIDDLE_M + 25);
+    assert.ok(car > y(tops.stop, EGO_MIDDLE_M) && car > 0.55 && car < 0.8, `our car stands lower: ${car}`);
+    assert.ok(far > 0.02 && far < 0.5, `${w}x${h}: the far kerb is there, ${far}`);
+  }
+  assert.equal(junctionAhead({ road: null }), null);
+  const side = (at, over) => ({ alpha: 1, at, to: at + 12, ...over });
+  assert.equal(junctionAhead({ road: { sides: [side(-3), side(70), side(20, { alpha: 0.1 })] } }), null, "behind us, too far, hardly there");
+  assert.ok(near(junctionAhead({ road: { sides: [side(50), side(30)] } }), 42 - EGO_MIDDLE_M));
+});
+
+const drive = (auto, kph, seconds, over = {}, dt = 1 / 60) => { for (let i = 0; i < Math.round(seconds / dt); i++) auto.update({ kph, reverse: false, width: 10.5, bend: 0, ...over }, dt); return auto; };
+
+test("the first speed decides where it starts, without a move", () => {
+  for (const [kph, reverse, state, top] of [[60, false, "drive", 0], [0, false, "stop", 1], [3, true, "reverse", 1]]) {
+    const auto = drive(new AutoView(), kph, 1 / 60, { reverse });
+    assert.deepEqual([auto.state, auto.top.value], [state, top]);
+  }
+});
+
+test("it goes up after 1.5 s of standing, and back behind us 0.4 s after we drive off", () => {
+  const auto = drive(new AutoView(), 50, 5);
+  assert.equal(drive(auto, 0, 1.4).state, "drive");
+  assert.equal(drive(auto, 0, 0.2).state, "stop");
+  assert.ok(drive(auto, 0, 1.9).top.value >= 0.945, "95 % there within 2 s");
+  drive(auto, 0, 3);
+  assert.equal(drive(auto, 5, 0.3).state, "stop");
+  assert.equal(drive(auto, 5, 0.2).state, "drive");
+  assert.ok(drive(auto, 20, 1.75).top.value <= 0.055, "and back within 1.8 s");
+});
+
+test("creeping along in a queue does not make it swing: a view stays 3 s, unless we really drive off", () => {
+  const auto = drive(new AutoView(), 30, 5);
+  drive(auto, 0, 1.7); assert.equal(auto.state, "stop");
+  assert.equal(drive(auto, 5, 1).state, "stop", "3 s are not over yet");
+  assert.equal(drive(auto, 0, 1).state, "stop");
+  const quick = drive(drive(new AutoView(), 30, 5), 0, 1.7);
+  assert.equal(drive(quick, 12, 0.5).state, "drive", "over 8 km/h it follows at once");
+  let changes = 0, last = auto.state;
+  for (let i = 0; i < 40; i++) { drive(auto, i % 2 ? 0 : 2, 1); if (auto.state !== last) { changes++; last = auto.state; } }
+  assert.equal(changes, 0, "below 3 km/h it stays above us");
+});
+
+test("reverse shows the road behind us after 0.3 s, and the speed decides again when the gear is left", () => {
+  const auto = drive(new AutoView(), 0, 5);
+  assert.equal(drive(auto, 0, 0.2, { reverse: true }).state, "stop");
+  assert.equal(drive(auto, 4, 0.2, { reverse: true }).state, "reverse");
+  drive(auto, 4, 4, { reverse: true }); assert.ok(auto.reverse.value > 0.99);
+  assert.equal(drive(auto, 0, 0.4).state, "stop");
+  drive(auto, 5, 1, { reverse: true }); assert.equal(drive(auto, 9, 0.4).state, "drive");
+});
+
+test("faster and on a wider road it stands further away, within its limits; the width counts once it has held 2 s", () => {
+  assert.equal(driveZoom(55, 10.5), 1);
+  const zooms = [0, 20, 40, 60, 80, 110].map((kph) => driveZoom(kph, 10.5));
+  assert.ok(zooms.every((z, i) => !i || z > zooms[i - 1]) && zooms[0] >= ZOOM.auto[0] && driveZoom(140, 21) <= ZOOM.auto[1]);
+  assert.ok(driveZoom(55, 3.5) < driveZoom(55, 10.5) && driveZoom(55, 10.5) < driveZoom(55, 17.5));
+  const auto = drive(new AutoView(), 55, 3);
+  drive(auto, 55, 1.5, { width: 17 }); assert.equal(auto.width, 10.5);
+  drive(auto, 55, 1, { width: 17 }); assert.equal(auto.width, 17);
+  drive(auto, 55, 1, { width: null }); assert.equal(auto.width, 17, "not known: as it was");
+  const size = (kph) => { const base = viewBase(scene()), a = drive(new AutoView(), kph, 0.1); return new Sight(base, a.pose(base, topPoses(base))).at(0, EGO_MIDDLE_M).k; };
+  assert.ok(size(30) > size(55) && size(55) > size(110) * 1.05, "our car gets smaller with speed");
+});
+
+test("the width is that of the lanes our way, or else from one end of the road to the other", () => {
+  const rim = (dist, glow) => ({ dist, glow }), lines = (l, r) => ({ width: 3.5, at: (value) => value, rims: [rim(8, l), rim(6, r)] });
+  assert.equal(roadWidth({ road: { strip: { now: { count: 3 } }, lines: lines(1, 1) } }), 10.5);
+  assert.equal(roadWidth({ road: { strip: null, lines: lines(1, 1) } }), 14);
+  assert.equal(roadWidth({ road: { strip: null, lines: lines(1, 0) } }), null, "an end nobody sees");
+  assert.equal(roadWidth({ road: null }), null);
+});
+
+test("without data it stays as it is; the time between frames changes nothing; it never looks past straight down", () => {
+  const auto = drive(new AutoView(), 80, 5), base = viewBase(scene()), tops = topPoses(base), was = auto.pose(base, tops);
+  assert.deepEqual(drive(auto, NaN, 5).pose(base, tops), was);
+  const pose = (dt) => { const a = drive(new AutoView(), 50, 3, {}, dt); drive(a, 0, 3, {}, dt); return a.pose(base, tops); };
+  const fine = pose(1 / 120), coarse = pose(1 / 10);
+  for (const k of Object.keys(fine)) assert.ok(near(fine[k], coarse[k], 0.02 * Math.max(1, Math.abs(fine[k]))), `${k}: ${fine[k]} ${coarse[k]}`);
+  const still = drive(drive(new AutoView(), 50, 3), 0, 60).pose(base, tops);
+  assert.ok(still.pitch <= 89 * RAD);
+  let last = 0;
+  const up = drive(new AutoView(), 50, 3);
+  for (let i = 0; i < 300; i++) { drive(up, 0, 1 / 60); assert.ok(up.top.value >= last - 1e-9 && up.top.value <= 1 + 1e-9, "never past its goal"); last = up.top.value; }
+});
+
+// ---------- by hand ----------
+/** A camera on the way, with someone's fingers. */
+class Hands {
+  constructor(kph = 60, reduced = false) {
+    this.t = 100; this.kph = kph; this.reduced = reduced; this.vp = scene(); this.camera = new Camera(); this.listeners = {}; this.stopped = 0; this.prevented = 0; this.run(0.5);
+    const view = { addEventListener: (name, call) => { this.listeners[name] = call; }, removeEventListener: (name) => { delete this.listeners[name]; }, setPointerCapture() {} };
+    this.off = followFingers(view, { camera: this.camera, active: () => true, scale: () => 1, clock: () => this.t * 1000 });
+  }
+  run(seconds) { for (let i = 0; i < Math.round(seconds * 60); i++) { this.t += 1 / 60; this.pose = this.camera.update(this.vp, { kph: this.kph, reverse: false, width: 10.5, bend: 0, reduced: this.reduced }, this.t); } return this.pose; }
+  send(type, id, x, y, over = {}) { this.listeners[type]?.({ type, pointerId: id, clientX: x, clientY: y, pointerType: "touch", button: 0, target: null, stopPropagation: () => { this.stopped++; }, preventDefault: () => { this.prevented++; }, ...over }); }
+  drag(x, y, over = {}, hold = 0.2) {
+    this.send("pointerdown", 1, 500, 300, over);
+    for (let i = 1; i <= 10; i++) { this.run(1 / 60); this.send("pointermove", 1, 500 + x * i / 10, 300 + y * i / 10, over); }
+    this.run(hold); this.send("pointerup", 1, 500 + x, 300 + y, over);
+  }
+  tap(x = 500, y = 300) { this.send("pointerdown", 1, x, y); this.run(0.05); this.send("pointerup", 1, x, y); }
+  /** Two fingers from `a` pixels apart to `b`, turning by `turn` rad and going (dx, dy). */
+  two(a, b, turn = 0, dx = 0, dy = 0) {
+    const at = (f) => { const d = (a + (b - a) * f) / 2, w = turn * f, x = 500 + dx * f, y = 300 + dy * f; return [[x - d * Math.cos(w), y - d * Math.sin(w)], [x + d * Math.cos(w), y + d * Math.sin(w)]]; };
+    const [p, q] = at(0);
+    this.send("pointerdown", 1, ...p); this.send("pointerdown", 2, ...q);
+    for (let i = 1; i <= 40; i++) { this.run(1 / 60); const [r, s] = at(i / 40); this.send("pointermove", 1, ...r); this.send("pointermove", 2, ...s); }
+    this.run(0.2); this.send("pointerup", 1, 0, 0); this.send("pointerup", 2, 0, 0);
+  }
+}
+
+test("one finger turns all the way around our car, and between 5 and 89 degrees up and down", () => {
+  const h = new Hands(), was = h.pose;
+  h.drag(120, 0); assert.ok(h.pose.yaw > was.yaw + 0.3 && near(h.run(1 / 60).pitch, was.pitch, 0.02));
+  h.drag(1500, 0); assert.ok(h.run(1 / 60).yaw > 2 * Math.PI, "no end to it");
+  h.drag(0, 900); assert.ok(near(h.run(1 / 60).pitch, HAND.pitch[1]));
+  h.drag(0, -1500); assert.ok(near(h.run(1 / 60).pitch, HAND.pitch[0]));
+});
+
+test("two fingers zoom from 0.35 to 3 times, turn, and move at most 60 m along and 30 m across", () => {
+  const h = new Hands(), was = h.pose;
+  h.two(100, 200); assert.ok(near(h.run(1 / 60).ln, was.ln - Math.log(2), 0.12) && near(h.pose.yaw, was.yaw, 1e-3), `${h.pose.ln}`);
+  h.two(60, 900); assert.ok(near(Math.exp(h.run(1 / 60).ln), ZOOM.hand[0]));
+  h.two(900, 40); h.two(900, 40); assert.ok(near(Math.exp(h.run(1 / 60).ln), ZOOM.hand[1]));
+  const yaw = h.pose.yaw; h.two(300, 300, 1); assert.ok(near(Math.abs(h.run(1 / 60).yaw - yaw), 0.85, 0.12), `${h.pose.yaw - yaw}`);
+  for (let i = 0; i < 12; i++) h.two(300, 300, 0, 600, 900);
+  assert.ok(Math.abs(h.pose.ahead) <= HAND.ahead && Math.abs(h.pose.side) <= HAND.side && Math.max(Math.abs(h.pose.ahead) / HAND.ahead, Math.abs(h.pose.side) / HAND.side) > 0.99);
+});
+
+test("the mouse: dragging turns, with the right button or Shift moves, the wheel zooms and the page does not scroll", () => {
+  const h = new Hands(), mouse = { pointerType: "mouse" }, was = h.pose;
+  h.drag(100, 0, mouse); assert.ok(h.pose.yaw > 0.3);
+  const yaw = h.pose.yaw; h.drag(0, 80, { ...mouse, button: 2 }); assert.ok(h.pose.yaw === yaw && (Math.abs(h.pose.ahead) > 0.5));
+  const at = h.pose.ahead; h.drag(0, 80, { ...mouse, shiftKey: true }); assert.ok(h.pose.ahead !== at && h.pose.yaw === yaw);
+  h.send("wheel", 0, 0, 0, { deltaY: -200, deltaMode: 0 }); assert.equal(h.prevented, 1); assert.ok(h.run(1).ln < was.ln - 0.2);
+});
+
+test("under 8 pixels it is no drag, on a button it is not for the camera, and once let go it slides on a little and stops", () => {
+  const h = new Hands();
+  h.drag(7, 0); assert.ok(!h.camera.touched);
+  h.send("pointerdown", 1, 500, 300, { target: { closest: () => ({}) } }); h.send("pointermove", 1, 700, 300); assert.ok(!h.camera.touched);
+  h.drag(200, 0, {}, 0); const left = h.pose.yaw, on = h.run(0.5).yaw; assert.ok(on > left + 0.05, "slides on");
+  const end = h.run(1.5).yaw; assert.equal(h.run(0.5).yaw, end, "and stops");
+  const calm = new Hands(60, true); calm.drag(200, 0, {}, 0); const y = calm.run(1 / 60).yaw; assert.equal(calm.run(0.5).yaw, y, "not when less motion is wanted");
+});
+
+test("two taps go back to the camera that moves by itself; one tap does nothing to it", () => {
+  const h = new Hands(), own = h.pose;
+  h.drag(200, 60); h.run(1); assert.ok(h.camera.touched);
+  h.tap(); h.run(0.6); assert.ok(h.camera.touched);
+  h.tap(); h.run(0.1); h.tap(); assert.ok(!h.camera.touched);
+  const back = h.run(HAND.homeNow + 0.05);
+  for (const k of Object.keys(own)) assert.ok(near(back[k], own[k], 1e-3), k);
+  h.off(); assert.deepEqual(Object.keys(h.listeners), []);
+});
+
+test("on the way it goes back by itself after 10 s; at a stop it stays, and counts from when we drive off", () => {
+  const h = new Hands(60); h.drag(200, 0); h.run(9.5); assert.ok(h.camera.touched);
+  h.run(0.7); assert.ok(!h.camera.touched && Math.abs(h.pose.yaw) > 0.2, "not all at once");
+  assert.ok(near(h.run(HAND.home).yaw, 0, 1e-3));
+  const s = new Hands(0); s.drag(200, 0); s.run(60); assert.ok(s.camera.touched, "standing");
+  s.kph = 20; s.run(9.5); assert.ok(s.camera.touched); s.run(0.8); assert.ok(!s.camera.touched);
+  const f = new Hands(60); f.send("pointerdown", 1, 500, 300); f.run(0.1); f.send("pointermove", 1, 560, 300); f.send("pointermove", 1, 600, 300); f.run(15); assert.ok(f.camera.touched, "a finger that rests on it holds it");
+});
+
+// ---------- vehicles ----------
+test("the vehicles' files: our Traverse with its lamps, four kinds of clay ones, all inside their size", () => {
+  const open = (name) => { const b = readFileSync(new URL(`../assets/pretty/${name}_mesh.bin`, import.meta.url)); return readMesh(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
+  for (const [name, own] of [["ego_traverse", true], ["clay_car"], ["clay_truck"], ["clay_moto"], ["clay_ped"]]) {
+    const m = open(name), half = [m.length / 2, m.width / 2 * 1.35, m.height];
+    assert.equal(!!m.skin, !!own); assert.equal(!!m.over, !!own, "only ours has lamps that light up");
+    for (const part of [m.body, m.over]) {
+      if (!part) continue;
+      const count = part.position.length / 4;
+      assert.ok(count > 20 && part.index.length % 3 === 0 && part.index.every((v) => v < count), name);
+      if (own) assert.ok(part.uv.length === 2 * count && part.normal.length === 4 * count && part.shine.length === count && part.lamp.length === count);
+      for (let i = 0; i < count; i += 7) {
+        const [x, y, z] = [0, 1, 2].map((k) => part.position[i * 4 + k] * m.scale);
+        assert.ok(Math.abs(x) < half[0] + 0.05 && Math.abs(y) < half[1] + 0.05 && z > -0.05 && z < half[2] + 0.05, `${name} ${x} ${y} ${z}`);
+      }
+    }
+  }
+  const ego = open("ego_traverse");
+  assert.ok(ego.lamps.left[1] > 0.4 && ego.lamps.right[1] < -0.4 && ego.lamps.left[0] < -2 && ego.lamps.brake[2] > 1, "left is left, at the back");
+  assert.ok([LAMPS.left, LAMPS.right, LAMPS.brake, LAMPS.head].every((lamp) => ego.over.lamp.includes(lamp)) && ego.body.lamp.every((lamp) => !lamp));
+  for (const name of [ego.skin, ego.glow]) assert.ok(readFileSync(new URL(`../assets/pretty/${name}`, import.meta.url)).length > 1e4, `${name} is there`);
+  assert.throws(() => readMesh(new ArrayBuffer(16)), /not a vehicle mesh/);
+});
+
+// ---------- without WebGL ----------
+test("where the 3D road cannot be had FFSD mode draws it flat", async () => {
+  const quiet = { warn() {} }, target = { console: quiet, document: { createElement: () => ({ remove() {} }), head: { appendChild: (script) => setTimeout(() => script.onerror(), 0) } } };
+  assert.equal(await loadFfsdRoad3d(target), null);
+  assert.equal(await loadFfsdRoad3d({ CarrotTraverseFfsd3d: { createRoad: "it" } }), "it");
+  const r = Object.create(FfsdRenderer.prototype), failed = [];
+  Object.assign(r, { layout: { scene: scene(), scale: 1 }, dpr: 1, camera: new Camera(), no3d: (e) => { failed.push(e.message); r.road3d = null; } });
+  const view = { now: 1, leftEdge: [], rightEdge: [], lanes: [], road: null, signals: null };
+  assert.equal(r.drawRoad3d(view, { speedKph: 50 }, {}), false, "none was made");
+  r.road3d = { draw: () => false }; assert.equal(r.drawRoad3d(view, { speedKph: 50 }, {}), false, "lost for now"); assert.equal(r.sight, null);
+  r.road3d = { draw: () => { throw new Error("shaders do not work here"); } };
+  assert.equal(r.drawRoad3d(view, { speedKph: 50 }, {}), false); assert.deepEqual([failed, r.road3d], [["shaders do not work here"], null]);
+  r.road3d = { draw: () => true }; assert.equal(r.drawRoad3d(view, { speedKph: 50 }, {}), true); assert.ok(r.sight instanceof Sight);
+});

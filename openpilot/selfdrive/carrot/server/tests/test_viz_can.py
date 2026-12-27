@@ -4,7 +4,8 @@ import asyncio
 import struct
 
 from openpilot.cereal import log
-from openpilot.selfdrive.carrot.server.features.viz_can import (CAN_NAME, SERVICE_INTERVALS, WANTED, VizHub, extract, mux,
+from openpilot.selfdrive.carrot.server.features import viz_can
+from openpilot.selfdrive.carrot.server.features.viz_can import (CAN_NAME, OPT_IN_SERVICES, SERVICE_INTERVALS, WANTED, VizHub, extract, mux,
                                                             pack_raw, pack_raw_fast, pack_records)
 
 
@@ -119,7 +120,12 @@ def test_viz_hub_multiplexes_services_and_can_at_fixed_cadence():
   navi_names = [_demux(f)[0] for f in viz_navi.sent]
   assert 'carrotNavi' not in names and SERVICE_INTERVALS['carrotNavi'] >= 1.0 and navi_names.count('carrotNavi') == 1
   assert 'navInstructionCarrot' not in names and navi_names.count('navInstructionCarrot') == names.count('carrotMan')
-  assert [n for n in navi_names if n not in ('carrotNavi', 'navInstructionCarrot')] == names
+  # what is painted on the road and the plan's light: only for the pretty mode too
+  assert not {'roadMarks', 'longitudinalPlan'} & set(names)
+  assert navi_names.count('roadMarks') == names.count('carState')
+  assert {_demux(f)[1] for f in viz_navi.sent if _demux(f)[0] == 'roadMarks'} == {b'roadMarks'}   # the event untouched
+  assert 1 <= navi_names.count('longitudinalPlan') <= 0.45 / SERVICE_INTERVALS['longitudinalPlan'] + 1
+  assert [n for n in navi_names if n not in OPT_IN_SERVICES] == names
   assert mux('carState', b'xy') == b'\x08carStatexy'
 
 
@@ -139,10 +145,45 @@ def test_viz_hub_slows_down_when_the_car_is_off():
   assert fake.drains <= 22 and fake.socks['modelV2'].reads <= 22
 
 
+def test_viz_hub_says_that_the_road_marks_are_looked_at(tmp_path, monkeypatch):
+  touched = []
+
+  class Wanted:
+    def touch(self):
+      touched.append(1)
+      raise PermissionError                               # whatever happens, the stream goes on
+
+  async def run(kinds, messaging, seconds):
+    hub, clients = VizHub(messaging, log), [_WS() for _ in kinds]
+    for ws, kind in zip(clients, kinds, strict=True):
+      await hub.register(ws, kind)
+    await asyncio.sleep(seconds)
+    for ws in clients:
+      hub.unregister(ws)
+    await asyncio.wait_for(hub.task, 1.0)
+    return clients
+
+  def on():
+    return _Messaging(lambda name: name.encode(), [])
+
+  wanted = tmp_path / 'road-marks-wanted'
+  monkeypatch.setattr(viz_can, 'MARKS_WANTED', wanted)
+  asyncio.run(run(['viz', 'can'], on(), 0.25))
+  assert not wanted.exists()                              # the 3D view and the phone app do not draw them
+  asyncio.run(run(['viz+navi'], _Messaging(lambda name: None, []), 0.25))
+  assert not wanted.exists()                              # the car is off
+  asyncio.run(run(['viz', 'viz+navi'], on(), 0.25))
+  assert wanted.exists()                                  # and it stays there: its reader looks at its age
+  monkeypatch.setattr(viz_can, 'MARKS_WANTED', tmp_path / 'nowhere' / 'road-marks-wanted')
+  assert asyncio.run(run(['viz+navi'], on(), 0.25))[0].sent
+  monkeypatch.setattr(viz_can, 'MARKS_WANTED', Wanted())
+  assert len(asyncio.run(run(['viz+navi'], on(), 1.35))[0].sent) > 20
+  assert len(touched) == 2                                # once a second
+
+
 def test_ws_viz_sends_carrot_navi_only_when_asked():
   from aiohttp import web
   from aiohttp.test_utils import TestClient, TestServer
-  from openpilot.selfdrive.carrot.server.features import viz_can
 
   async def run():
     app = web.Application()
@@ -173,3 +214,6 @@ def test_ws_viz_sends_carrot_navi_only_when_asked():
   assert 'navInstructionCarrot' not in plain_hello['services'] and 'navInstructionCarrot' not in plain
   assert navi_hello['services']['navInstructionCarrot'] == SERVICE_INTERVALS['carrotMan']
   assert navi.count('navInstructionCarrot') == navi.count('carrotMan') >= 1
+  for name in ('roadMarks', 'longitudinalPlan'):
+    assert name not in plain_hello['services'] and name not in plain
+    assert navi_hello['services'][name] == SERVICE_INTERVALS[name] and name in navi
