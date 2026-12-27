@@ -785,7 +785,8 @@ class Layout2Smoother:
     self.zone_key = ["", ""]                               # its key: a new one for every car the zone reports
     self.zone_count = 0
 
-  def update(self, state: ClusterUiState, now: float) -> Layout2View:
+  def update(self, state: ClusterUiState, now: float, scene: bool = True) -> Layout2View:
+    """scene: False when somebody else follows the lines and the cars (the FFSD cluster's road): only how much is seen of our way then."""
     dt = 0.0 if self.last_t is None else now - self.last_t
     snap = self.last_t is None or dt < 0.0 or dt > RESET_GAP_S
     if snap:
@@ -800,17 +801,23 @@ class Layout2Smoother:
     self.travel_m += max(0.0, float(state.speed_kph or 0.0)) / 3.6 * min(dt, 0.2)
 
     _chip, engaged = status_chip(state)
-    targets = {key: (pts, style) for key, (pts, style) in lane_keys(state.lanes).items()}
-    targets["EL"] = (state.left_road_edge_points, "solid")
-    targets["ER"] = (state.right_road_edge_points, "solid")
+    targets = {}
+    if scene:
+      targets = {key: (pts, style) for key, (pts, style) in lane_keys(state.lanes).items()}
+      targets["EL"] = (state.left_road_edge_points, "solid")
+      targets["ER"] = (state.right_road_edge_points, "solid")
     targets["P"] = (state.model_path if engaged and len(state.model_path) >= 2 else (), "solid")
     self._update_lines(targets, dt, snap)
     lead = lead_one(state)
     if lead is not None:
       self.lead_radar = lead_is_radar(lead)
-    candidates = car_candidates(state)
-    self._update_cars(candidates + self._bsm_candidates(state, candidates, dt), dt, snap)
-    self._update_headings(dt, snap)
+    if scene:
+      candidates = car_candidates(state)
+      self._update_cars(candidates + self._bsm_candidates(state, candidates, dt), dt, snap)
+      self._update_headings(dt, snap)
+    elif self.cars:
+      self.cars.clear()
+      self.alias.clear()
     self._update_ego_lamps(state, dt, snap)
     self.accel += (float(state.accel_mps2 or 0.0) - self.accel) * (1.0 if snap else ease(dt, ACCEL_TAU_S))
     self._update_alert(getattr(state, "alert", None), dt, snap)

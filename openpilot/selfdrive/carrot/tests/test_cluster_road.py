@@ -13,6 +13,7 @@ import pytest
 CARROT_DIR = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(CARROT_DIR / "cluster"), str(CARROT_DIR / "cluster/tests"), str(Path(__file__).resolve().parent)]
 
+import cluster_layout3 as L3
 import cluster_road as R
 import cluster_roadmarks as M
 from cluster_models import HudRouteGuidance, HudTrafficSignal, LaneMarking, ModelPathPoint
@@ -44,10 +45,11 @@ def middle(offset=0.0, curve=0.0):
   return [v for x in range(-10, 101, 5) for v in (float(x), offset + curve * x * x)]
 
 
-def message(eof=100.0, speed=0.0, yaw=0.0, marks=(), lines=(), count=0, index=0, posts=(), valid=True, center=None, gaps=()):
+def message(eof=100.0, speed=0.0, yaw=0.0, marks=(), lines=(), count=0, index=0, posts=(), valid=True, center=None, gaps=(), **more):
+  """more: fields that a Jetson of before does not send."""
   return dict(frameId=1, timestampEof=int(eof * 1e9), valid=valid, speed=speed, yawRate=yaw, marks=list(marks), lines=list(lines),
-              laneCount=count, laneIndex=index, posts=list(posts), laneWidth=WIDTH, center=(middle() if center is None else center) if lines else [],
-              open=list(gaps))
+              laneCount=count, laneIndex=index, posts=list(posts), laneWidth=WIDTH, center=center if center is not None else middle() if lines else [],
+              open=list(gaps), **more)
 
 
 def told(eof=100.0, lag=0.0, **parts):
@@ -100,6 +102,46 @@ def test_what_is_not_sound_is_left_out():
   assert told(lines=[line(0, "unheardOf"), line(1), line(1, "dashed"), line(2, alpha=0.0)]).lines == (M.LineTold(1, "solid", "white", 1.0, False),)
   for center in ([], [0.0, 0.0, 5.0, math.nan], [0.0, 0.0, 3.0, 0.0]):       # no way to put the lines beside
     assert told(lines=ROAD, center=center).lines == ()
+
+
+def test_a_mark_with_too_many_points_is_not_even_read():
+  class Endless:
+    """Reading it would be a mistake."""
+    def __init__(self, n):
+      self.n = n
+
+    def __len__(self):
+      return self.n
+
+    def __iter__(self):
+      raise AssertionError("read")
+  got = told(marks=[mark(1, "arrow", Endless(20000)), mark(2, "arrow", Endless(2 * M.MAX_MARK_POINTS + 2)), mark(3, "arrow", box(1, 2, 0, 1)),
+                    mark(4, "stopLine", box(1, 2, -40, 40))])
+  assert [m.id for m in got.marks] == [3]                                  # and nothing painted is 80 m wide
+  ring = [v for a in np.linspace(0, 2 * np.pi, M.MAX_MARK_POINTS, endpoint=False) for v in (10 + 2 * np.cos(a), 2 * np.sin(a))]
+  got = told(marks=[mark(i, "symbol", ring) for i in range(150)])
+  assert len(got.marks) == M.MAX_POINTS // M.MAX_MARK_POINTS              # all of them together are looked at before each is added
+  assert told(lines=ROAD, center=Endless(100000)).center is None
+
+
+def comb(teeth, high):
+  """An outline that has to be cut into ever more pieces."""
+  x = np.linspace(0.0, 30.0, 2 * teeth)
+  top = np.stack([x, np.where(np.arange(2 * teeth) % 2, high, 0.2)], axis=1)
+  return np.concatenate([top, [(30.0, -0.2), (0.0, -0.2)]])
+
+
+def test_cutting_up_a_wild_outline_has_a_limit(monkeypatch):
+  bar = np.array(box(10, 20, 0, 2)).reshape(-1, 2)
+  assert M.cut(comb(190, 25.0), 100) is None and M.cells(comb(190, 25.0)) < 400 * 420
+  sizes, cut = [], M.cut
+  monkeypatch.setattr(M, "cut", lambda ring, most: sizes.append(M.cells(ring)) or cut(ring, most))
+  shapes = M.Shapes([comb(199, 25.0) + (0, i) for i in range(30)] + [bar])
+  assert sum(sizes) <= M.MAX_CELLS and len(shapes.points) < 4 * M.MAX_PIECES + 31 * 4000
+  shapes = M.Shapes([comb(199, 25.0), bar])
+  assert 1 in shapes.owner                                                 # the sound ones stay
+  before = len(M.Shapes([bar]).points)
+  assert (shapes.owner == 1).sum() == before
 
 
 def test_the_middle_of_the_lane_is_made_smooth():
@@ -157,15 +199,40 @@ def test_without_new_messages_all_of_it_goes():
   assert not M.RoadMarksView().update(road(), 100.0)      # and there was nothing without one
 
 
+def test_a_picture_that_is_sent_again_does_not_stay():
+  """The same timestampEof with new times of sending: nothing new, for as long as it goes on."""
+  view, marks = M.RoadMarksView(), [mark(1, "crosswalk", box(30, 34, -1, 1))]
+  seen = []
+  for i in range(150):
+    now = 100.0 + 0.02 * i
+    sent = 100.0 + 0.1 * (i // 5)
+    view.update(road(road_marks=M.read_message(message(100.0, marks=marks, lines=ROAD), sent)), now)
+    seen.append(view.amount)
+  assert seen[20] == 1.0 and seen[int(0.9 / 0.02)] == 0.0 and max(seen[45:]) == 0.0
+
+
+def test_an_old_picture_is_not_believed_and_a_late_one_is_moved_by_its_real_age():
+  assert told(lag=0.71) is None and told(lag=-0.05) is None
+  got = told(lag=0.65, speed=20.0, marks=[mark(1, "crosswalk", box(40, 44, -1, 1))])
+  assert got.at == pytest.approx(100.0) and got.received == pytest.approx(100.65)
+  view = M.RoadMarksView()
+  view.update(road(road_marks=got), 100.65)
+  assert view.now.seen(view.paint.shapes.points)[:, 0].min() == pytest.approx(40.0 - 0.65 * 20.0, abs=0.01)
+  run(view, road(road_marks=got), 100.65, 0.3)
+  assert view.amount < 0.5                                                 # it was nearly too old when it came
+  late = M.RoadMarksView()
+  assert not late.update(road(road_marks=got), 100.8)
+
+
 # --- the lines -------------------------------------------------------------------------------------------------------
 def strands(view, travel=0.0):
   """What cluster_road_draw paints beside the middle: ({off: (dashed, colour, alpha)}, solid runs, dashed runs)."""
   from cluster_road_draw import RoadDrawMixin
   got = []
   keep = R.road_lines
-  R.road_lines = lambda _middle, given, _solid, _dashed: got.extend(given) or []
+  R.road_lines = lambda _eye, _middle, given, _solid, _dashed: got.extend(given) or []
   try:
-    RoadDrawMixin._road_told_lines(None, None, None, view, None, None, view.road)
+    RoadDrawMixin._road_told_lines(None, None, R.PANEL, None, view, None, None, view.road)
   finally:
     R.road_lines = keep
   runs = [[(a, b, seen) for a, b, seen in M.without(whole, view.open_now())] for whole in ([(R.NEAR_M, R.FAR_M, 1.0)], R.dash_runs(travel))]
@@ -270,6 +337,162 @@ def test_without_a_lane_the_models_own_lines_come_back():
   assert set(view.lines) == {0, 1} and places(view)["white", 0] == pytest.approx(1.0 - 1.75, abs=0.02)      # afresh, from nowhere
 
 
+def test_the_road_stays_without_a_single_line():
+  """In front of a crosswalk none may be seen: the middle of the lane is still known."""
+  view = after(lines=ROAD)
+  state = road(road_marks=told(100.4, center=middle(), marks=[mark(1, "crosswalk", box(4, 8, 0, 1))]))
+  run(view, state, 100.4, 0.4)
+  assert view.road == 1.0 and view.lines == {} and view.sides == pytest.approx([-2.0, 3.0])
+  alone = after(center=middle(), count=3, index=2)                                     # and from the beginning
+  assert alone.road == 1.0 and alone.sides == [-1.0, 2.0]
+
+
+def test_our_lanes_lines_that_the_picture_does_not_show_are_the_models():
+  from cluster_road_draw import unseen_lines
+  lanes = [(straight(y), "solid", 0.8) for y in SIDES]
+
+  def missing(view, lanes=lanes):
+    return [(points[0].lateral_m, style, round(opacity, 2)) for points, style, opacity in unseen_lines(lanes, R.Middle(view.middle()), view)]
+  assert missing(after(lines=ROAD)) == []
+  assert missing(after(lines=[v for v in ROAD if v["place"] != 1])) == [(1.75, "solid", 0.8)]
+  assert missing(after(center=middle())) == [(-1.75, "solid", 0.8), (1.75, "solid", 0.8)]
+  assert missing(after(center=middle(1.5))) == []                                       # none of them is where ours would be
+  assert missing(after(center=middle()), []) == []
+
+
+# --- the road's kerbs ------------------------------------------------------------------------------------------------
+STATIONS = len(middle()) // 2
+
+
+def kerbs(left=9.0, right=7.0, alpha=1.0):
+  def row(v):
+    return [float(v)] * STATIONS if np.ndim(v) == 0 else [float(w) for w in v]
+  return dict(leftEdge=row(left), leftEdgeAlpha=row(alpha), rightEdge=row(right), rightEdgeAlpha=row(alpha))
+
+
+def test_kerbs_are_read_only_when_there_is_one_number_for_each_point():
+  got = told(lines=ROAD, **kerbs()).kerbs
+  assert all(np.allclose(kerb, (off, 1.0)) for kerb, off in zip(got, (9.0, 7.0), strict=True))
+  assert told(lines=ROAD).kerbs == (None, None)
+  for bad in ([9.0] * (STATIONS - 1), [-1.0] * STATIONS, [math.nan] * STATIONS, [M.MAX_KERB_M + 1.0] * STATIONS):
+    left, right = told(lines=ROAD, **{**kerbs(), "leftEdge": bad}).kerbs
+    assert left is None and right is not None                                           # and the other one stays
+  assert told(lines=ROAD, center=[], **kerbs()).kerbs == (None, None)
+
+
+def test_a_kerb_comes_goes_and_moves_softly():
+  view = after(lines=ROAD)
+  state = road(road_marks=told(100.4, lines=ROAD, **kerbs()))
+  now = run(view, state, 100.4, 0.14)
+  assert 0.3 < view.kerbs[0].shown < 0.7
+  now = run(view, state, now, 0.3)
+  assert view.kerbs[0].shown == 1.0 and np.allclose(view.kerbs[1].off, 7.0)
+  state = road(road_marks=told(now, lines=ROAD, **kerbs(right=7.5)))
+  now = run(view, state, now, 0.1)
+  assert ((view.kerbs[1].off > 7.05) & (view.kerbs[1].off < 7.45)).all()
+  run(view, road(road_marks=told(now, lines=ROAD)), now, 0.4)
+  assert view.kerbs == [None, None]
+
+
+def test_a_kerb_that_is_far_elsewhere_does_not_sweep_across_the_road():
+  view = after(lines=ROAD, **kerbs())
+  now, state = 100.4, road(road_marks=told(100.4, lines=ROAD, **kerbs(right=12.0)))
+  for _ in range(40):
+    now = run(view, state, now, 0.02)
+    between = (view.kerbs[1].off > 7.1) & (view.kerbs[1].off < 11.9)
+    assert (view.kerbs[1].seen[between] < 0.06).all()
+  assert np.allclose(view.kerbs[1].off, 12.0, atol=0.05) and view.kerbs[1].seen.min() > 0.9
+
+
+def test_kerbs_stay_where_they_are_when_the_lane_changes():
+  view = after(lines=ROAD, center=middle(1.7), **kerbs())
+  over = [{**v, "place": v["place"] - 1} for v in ROAD]                                 # we are in the lane to the right now
+  run(view, road(road_marks=told(100.4, lines=over, center=middle(5.2), **kerbs(12.5, 3.5))), 100.4, 0.02)
+  assert np.allclose(view.kerbs[0].off, 12.5) and np.allclose(view.kerbs[1].off, 3.5)
+
+
+# --- where roads meet --------------------------------------------------------------------------------------------------
+def side(name, x0, x1, y0, left=False, alpha=1.0, line=True, reach=30.0, r=5.0):
+  """A road that goes off at y0, straight across ours, between x0 and x1 where its kerbs leave ours."""
+  a = np.linspace(0.0, np.pi / 2, 7)
+  out = np.concatenate([r * (1.0 - np.cos(a)), [r + reach / 2, r + reach]])
+  along = np.concatenate([r * np.sin(a), [r, r]])
+  y = y0 - out if left else y0 + out
+  near, far = np.stack([x0 + along, y], axis=1), np.stack([x1 - along, y], axis=1)
+  return dict(id=name, alpha=alpha, near=near.reshape(-1).tolist(), far=far.reshape(-1).tolist(), centerLine=line, inner=[x0, 0.0, x1, 0.0])
+
+
+CROSS = dict(sides=[side(1, 20, 42, 7.0), side(2, 20, 42, -9.0, True)], leftOpen=[20.0, 42.0], rightOpen=[20.0, 42.0])
+
+
+def test_side_roads_are_read_and_only_the_sound_ones():
+  got = told(center=middle(), **CROSS, roadEnd=42.0)
+  assert [s.id for s in got.sides] == [1, 2] and got.mouths == (((20.0, 42.0),), ((20.0, 42.0),)) and got.end == 42.0
+  one = got.sides[0]
+  n = 8 * M.SIDE_STEPS + 1
+  assert one.near.shape == one.far.shape == (n, 2) and one.fade[-1] == 0.0 and one.fade[-1 - M.SIDE_STEPS] == 1.0
+  assert one.line_from == 6 * M.SIDE_STEPS
+  # the corner is round, and what follows it straight
+  assert np.abs(np.hypot(one.near[:25, 0] - 20.0, one.near[:25, 1] - 12.0) - 5.0).max() < 0.03 and np.ptp(one.near[24:, 0]) < 0.05
+  good = side(5, 20, 42, 7.0)
+  bad = [{**good, "near": good["near"][:-2]}, {**good, "near": good["near"][:-1]}, {**good, "far": [math.nan] * 18}, {**good, "alpha": 0.0},
+         {**good, "near": [0.0] * 50, "far": [0.0] * 50}, {**good, "near": [], "far": []}, {**good, "near": [1e3] * 18}]
+  assert [s.id for s in told(sides=[*bad, good]).sides] == [5]
+  assert len(told(sides=[side(i, 20, 42, 7.0) for i in range(20)]).sides) == M.MAX_SIDES
+  assert told(sides=[good], center=[]).sides and told(sides=[good]).center is None       # also while the car turns
+  old = told(lines=ROAD)
+  assert old.sides == () and old.mouths == ((), ()) and old.end is None
+  assert told(lines=ROAD, leftOpen=[30.0, 1000.0], roadEnd=math.nan).mouths[0] == ((30.0, 1000.0),) and told(roadEnd=math.nan).end is None
+
+
+def test_side_roads_stay_on_the_ground_while_the_car_turns():
+  view = M.RoadMarksView()
+  state = road(road_marks=told(sides=CROSS["sides"], speed=5.0, yaw=-0.4))
+  run(view, state, 100.0 - 0.02, 0.42)
+  near, far, _inner = view.roads[1].seen(view.now)
+  c, s = math.cos(0.16), math.sin(0.16)                                                 # 0.4 s to the right
+  way = 5.0 / 0.4 * np.array([s, 1.0 - c])
+  want = np.array([20.0, 7.0]) - way
+  assert near[0] == pytest.approx([want[0] * c + want[1] * s, want[1] * c - want[0] * s], abs=0.05)
+  assert np.hypot(*(far[0] - near[0])) == pytest.approx(22.0, abs=1e-6) and view.road == 0.0
+
+
+def test_side_roads_glide_to_where_a_new_message_has_them():
+  def ahead(view):
+    return float(view.roads[1].seen(view.now)[0][0, 0])
+  view = after(center=middle(), sides=[side(1, 20, 42, 7.0)])
+  assert view.roads[1].shown > 0.9
+  state = road(road_marks=told(100.4, center=middle(), sides=[side(1, 22, 44, 7.0)]))
+  now, seen = 100.4, [ahead(view)]
+  for _ in range(40):
+    now = run(view, state, now, 0.02)
+    seen.append(ahead(view))
+  assert np.all(np.diff(seen) >= 0.0) and np.diff(seen).max() < 0.3 and seen[10] == pytest.approx(22.0 - 2.0 * math.exp(-1.0), abs=0.15) and seen[-1] > 21.95
+  gone = road(road_marks=told(now, center=middle()))
+  now = run(view, gone, now, 0.1)
+  assert 0.2 < view.roads[1].shown < 0.6 and view.crossing() is None
+  run(view, gone, now, 0.7)
+  assert view.roads == {}
+  other = side(1, 25, 47, 7.0)
+  other = {**other, "near": other["near"][2:], "far": other["far"][2:]}
+  view = after(center=middle(), sides=[side(1, 20, 42, 7.0)])
+  run(view, road(road_marks=told(100.4, center=middle(), sides=[other])), 100.4, 0.02)
+  assert ahead(view) == pytest.approx(other["near"][0])                               # another shape: there at once
+
+
+def test_kerbs_have_gaps_where_roads_go_off_and_our_road_an_end():
+  view = after(lines=ROAD, **kerbs(), **CROSS, speed=10.0)
+  assert view.open_now(view.mouths[0]) == [(pytest.approx(16.0, abs=0.05), pytest.approx(38.0, abs=0.05), 1.0)] and view.open_now() == []
+  assert view.end_now() is None and view.crossing() == pytest.approx(27.0, abs=0.05)
+  view = after(0.12, lines=ROAD, **kerbs(), leftOpen=[20.0, 1000.0], rightOpen=[20.0, 1000.0], roadEnd=42.0)
+  end, seen = view.end_now()
+  assert end == pytest.approx(42.0) and 0.1 < seen < 0.7
+  assert view.open_now()[-1][0] == pytest.approx(42.0)                                  # nor is there any line behind it
+  turning = road(road_marks=told(100.2, sides=CROSS["sides"], roadEnd=30.0))
+  run(view, turning, 100.2, 0.4)
+  assert view.end_now() is None and view.joined == 1.0 and view.road == 0.0             # the way that we go does not end then
+
+
 # --- the traffic light -----------------------------------------------------------------------------------------------
 def test_green_is_shown_only_when_it_is_known_to_be_one():
   """trafficState 2 only says that the model means to drive on, on an open road nearly always."""
@@ -282,6 +505,15 @@ def test_green_is_shown_only_when_it_is_known_to_be_one():
   assert rule.lamp(0, 0, "green", 14.0) == M.GREEN                        # the navigation says so
   assert rule.lamp(0, 0, "red", 15.0) is None and rule.lamp(0, 1, None, 15.1) is None
   assert rule.lamp(2, 0, None, 16.0) is None
+
+
+def test_no_green_while_the_camera_sees_red():
+  rule = M.SignalRule()
+  assert rule.lamp(1, 1, None, 0.0) == M.RED
+  assert rule.lamp(2, 1, None, 0.1) is None and rule.lamp(2, 1, None, 1.0) is None       # the model means to go: the light is still red
+  assert rule.lamp(2, 0, None, 1.2) == M.GREEN and rule.lamp(2, 0, None, 2.2) is None    # and the 2 s run from the change
+  assert rule.lamp(0, 1, "green", 3.0) is None and rule.lamp(2, 1, "green", 3.1) is None  # the navigation is not believed over it
+  assert rule.lamp(2, 0, "green", 3.2) == M.GREEN
 
 
 def lit(view, state, now, seconds):
@@ -342,11 +574,11 @@ def test_the_posts_move_and_go_like_the_marks():
   view = M.RoadMarksView()
   state = road(road_marks=told(speed=10.0, posts=[post(1, 12.0), post(2, 15.0)]))
   run(view, state, 100.0 - 0.02, 0.32)
-  place, alpha = R.post_order(view)
+  place, alpha = R.post_order(R.PANEL, view)
   assert place[:, 0].tolist() == pytest.approx([9.0, 12.0], abs=0.05) and alpha.min() > 0.9
   state = road(road_marks=told(100.3, speed=10.0, posts=[post(2, 12.0)]))
   run(view, state, 100.3, 0.4)
-  place, alpha = R.post_order(view)
+  place, alpha = R.post_order(R.PANEL, view)
   assert view.posts.ids[0] == 2 and alpha[0] > 0.95 and (len(alpha) == 1 or alpha[1] < 0.2)
 
 
@@ -406,13 +638,63 @@ def test_the_messages_are_read_only_in_that_mode():
 
 
 def test_a_message_that_cannot_be_read_leaves_the_road(capsys):
-  live = live_source({"valid": True, "timestampEof": 0}, trafficState=0)
+  live = live_source({"valid": True, "timestampEof": int(100e9)}, trafficState=0)
   live.road_marks_mode = True
   for _ in range(3):
     assert live._with_road_marks(base_state()).road_marks is None
   live.sm.logMonoTime["roadMarks"] += 1
   live._with_road_marks(base_state())
   assert capsys.readouterr().out.count("roadMarks cannot be read") == 1
+
+
+class BrokenSub(dict):
+  """As a Jetson's (tools/jetlink/hud.py): the Event is only looked into when the service is asked for."""
+  def __getitem__(self, name):
+    from openpilot.cereal import log
+    held = dict.__getitem__(self, name)
+    if isinstance(held, bytes):
+      with log.Event.from_bytes(held) as event:
+        return getattr(event.as_builder(), name)
+    return held
+
+
+@pytest.mark.parametrize("raw", ["another", "cut"])
+def test_a_broken_message_stops_nothing_else(raw, monkeypatch, capsys):
+  from openpilot.cereal import log
+  live = live_source(None, trafficState=1, signalObservationColor=0)
+  whole = log.Event.new_message(carState={"vEgo": 3.0}).to_bytes()
+  live.sm = BrokenSub({**live.sm, "roadMarks": whole if raw == "another" else whole[:20]})
+  live.sm.logMonoTime = {"roadMarks": int(100.08e9), "longitudinalPlan": 1}
+  live.sm.recv_time = {"roadMarks": 100.09, "longitudinalPlan": 100.0}
+  live.sm.alive, live.sm.valid, live.sm.updated = (dict.fromkeys(live.sm, True) for _ in range(3))
+  live.sm.update = lambda timeout=0: None
+  live.services, live.timeout_ms, live.profile_enabled, live.road_marks_mode = ["roadMarks", "longitudinalPlan"], 0, False, True
+  applied = []
+  monkeypatch.setattr(type(live), "_apply_service_update", lambda self, name, _t: applied.append((name, self.sm[name])))
+  monkeypatch.setattr(type(live), "_update_current_speed", lambda self: None)
+  monkeypatch.setattr(type(live), "onroad_state", lambda self: None)
+
+  class Went(Exception):
+    pass
+
+  def alive(self, name):
+    if name == "carState":
+      raise Went
+    return True
+  monkeypatch.setattr(type(live), "_service_alive", alive)
+  with pytest.raises(Went):                                                # it got past the messages
+    live.update()
+  assert [name for name, _data in applied] == ["longitudinalPlan"]
+  got = live._with_road_marks(base_state())
+  assert got.road_marks is None and got.road_signal == (1, 0) and "roadMarks cannot be read" in capsys.readouterr().out
+
+
+def test_an_event_that_is_not_valid_is_as_good_as_none():
+  live = live_source(as_objects(message(marks=[mark(1, "arrow", box(1, 2, 0, 1))])), trafficState=0)
+  live.road_marks_mode = True
+  assert live._with_road_marks(base_state()).road_marks is not None
+  live.sm.valid["roadMarks"] = False
+  assert live._with_road_marks(base_state()).road_marks is None
 
 
 def test_the_live_source_subscribes():
@@ -461,13 +743,13 @@ def screen(renderer_class):  # noqa: F811
     renderer.close()
 
 
-def crossing(now, **changes):
+def crossing(now, more=None, **changes):
   """A new message ten times a second, of a standing car before a crosswalk."""
   eof = math.floor(now * 10.0) / 10.0
   walk = [mark(10 + i, "crosswalk", box(16, 20, -5 + 0.9 * i, -4.55 + 0.9 * i)) for i in range(12)]
   parts = told(eof, marks=[*walk, mark(1, "stopLine", box(13, 13.45, -5, 5))],
                lines=ROAD, gaps=(15.6, 20.4),
-               count=4, index=2, posts=[dict(id=100 + i, x=3.0 * i + 4, y=-5.25, height=0.75, alpha=1.0, striped=True) for i in range(10)])
+               count=4, index=2, posts=[dict(id=100 + i, x=3.0 * i + 4, y=-5.25, height=0.75, alpha=1.0, striped=True) for i in range(10)], **(more or {}))
   return road(road_marks=parts, road_signal=(1, 1), cruise_display_state="engaged", left_road_edge_points=straight(-9.0), right_road_edge_points=straight(9.0),
               **changes)
 
@@ -507,6 +789,43 @@ def test_the_other_parts_of_the_panel_stay(screen):
   other[:, int(R.LEFT) - 1:int(R.RIGHT) + 2] = 0
   assert other.max() <= 1
   assert np.abs(got - plain)[20:110, 790:1130].max() <= 1                                   # the turn
+
+
+@RENDER
+@pytest.mark.parametrize("ffsd", [False, True])
+def test_a_message_without_junctions_is_drawn_as_before_there_were_any(screen, ffsd):
+  pictures = []
+  for more in ({}, dict(sides=[], leftOpen=[], rightOpen=[], roadEnd=0.0)):
+    renderer, draw = screen()
+    renderer.set_ffsd_mode(ffsd)
+    pictures.append(draw(lambda now, more=more: crossing(now, more={**kerbs(), **more}), 12))
+  assert np.array_equal(*pictures)
+
+
+@RENDER
+def test_where_roads_meet_there_is_one_ground_and_one_kerb(screen):
+  _renderer, draw = screen()
+
+  def scene(now, **more):
+    eof = math.floor(now * 10.0) / 10.0
+    return road(road_marks=told(eof, lines=[line(0, "dashed"), line(1, "solid")], gaps=(18.0, 44.0), **kerbs(5.0, 5.0), **more), model_path=())
+  roads = [side(1, 20, 42, 5.0, line=False), side(2, 20, 42, -5.0, True, line=False)]
+  plain = draw(scene, 30)
+  got = draw(lambda now: scene(now, sides=roads, leftOpen=[20.0, 42.0], rightOpen=[20.0, 42.0]), 30)
+
+  def pixel(picture, x, y):
+    px, py = R.project(x, y)
+    return picture[int(round(float(py))), int(round(float(px)))]
+  row = np.array([pixel(got, 31.0, y) for y in np.linspace(3.5, 7.5, 60)])               # out of our road into the other
+  assert np.ptp(row, axis=0).max() <= 1 and row.min() > pixel(plain, 31.0, 11.0).min()
+  assert np.array([pixel(plain, 31.0, y) for y in np.linspace(4.7, 5.3, 20)]).max() > row.max() + 15             # our kerb was there
+  assert max(pixel(got, x, 5.0).max() for x in np.linspace(12.0, 14.0, 9)) > row.max() + 15                        # and still is before it
+  assert pixel(got, 26.0, 20.0)[0] > pixel(plain, 26.0, 20.0)[0]
+  far = draw(lambda now: scene(now, sides=roads, leftOpen=[20.0, 1000.0], rightOpen=[20.0, 1000.0], roadEnd=42.0), 30)
+  at = R.project(42.0, 0.0)
+  across = far[int(at[1]) - 2:int(at[1]) + 3, 940:980].max(axis=0)
+  assert across.min() > 25                                                               # the kerb of the road that ours meets
+  assert (far[int(R.project(60.0, 0.0)[1]), 940:980] == L3.BG[:3]).all()                    # and nothing of ours behind it
 
 
 @RENDER

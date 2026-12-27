@@ -1,10 +1,11 @@
 """Draws the custom cluster's road (cluster_road.py) with what is painted on it and its traffic light (cluster_roadmarks.py),
-mixed into ClusterUiRenderer. Only ClusterHudDisplayMode 3 comes here: layout 2, and mode 4 while it has no picture, keep
+mixed into ClusterUiRenderer. Only ClusterHudDisplayMode 3 and 5 come here: layout 2, and mode 4 while it has no picture, keep
 cluster_layout2_draw._l2_scene.
 
 All flat things go to the GPU in a few calls (cluster_ar_draw.Canvas). The road users are clay models: their corners stay on
-the GPU and the projection does the rest. The panel's render target has no depth buffer, so a model's faces are put in order,
-the far ones first, once for each direction that it is seen from.
+the GPU and the projection does the rest. Mode 3's render target has no depth buffer, so a model's faces are put in order,
+the far ones first, once for each direction that it is seen from. Mode 5's camera moves and its target has one
+(cluster_ffsd_draw.py, where our car is a model too).
 """
 from __future__ import annotations
 
@@ -35,6 +36,8 @@ CLAY_LENGTH_M = {"car": 4.12, "truck": 5.01, "moto": 2.0, "ped": 0.3}
 TURN_STEP_DEG = 12           # one order of faces for this much of turning
 COVER_CELL_M = 0.11
 MARKS_FAR_FADE = (30.0, 74.0)
+OWN_LINE_M = 10.0            # how far ahead the model's line is looked for beside our lane
+OWN_LINE_OFF_M = 1.0
 SOFT_PX = 0.75
 RETRY_S = 10.0
 
@@ -55,6 +58,44 @@ def uncovered(places: np.ndarray, look: np.ndarray, right: np.ndarray) -> np.nda
   return deep <= around[row, col] + 0.10
 
 
+def upload(points: np.ndarray, colors: np.ndarray, faces: np.ndarray, changes: bool = False, normals: np.ndarray | None = None,
+           places: np.ndarray | None = None):
+  """A mesh on the GPU: n x 3 float32, n x 4 uint8, 3 m uint16, and n x 3 and n x 2 float32 (in a picture). changes: its colours will."""
+  ffi, mesh = rl.ffi, rl.Mesh()
+  mesh.vertexCount, mesh.triangleCount = len(points), len(faces) // 3
+  for field, kind_of, values in (("vertices", "float *", points), ("colors", "unsigned char *", colors), ("indices", "unsigned short *", faces),
+                                 ("normals", "float *", normals), ("texcoords", "float *", places)):
+    if values is None:
+      continue
+    values = np.ascontiguousarray(values)
+    memory = rl.mem_alloc(values.nbytes)
+    ffi.memmove(memory, ffi.from_buffer(values), values.nbytes)
+    setattr(mesh, field, ffi.cast(kind_of, memory))
+  held = ffi.new("Mesh *", mesh)
+  rl.upload_mesh(held, changes)
+  return held
+
+
+def draw_deep(meshes: list, matrix, sheer: bool) -> None:
+  """With the depth buffer. sheer: it is half transparent, and must not show what is inside it."""
+  rl.rl_enable_depth_test()
+  rl.rl_enable_depth_mask()
+  rl.rl_disable_backface_culling()
+  try:
+    if sheer:
+      rl.rl_color_mask(False, False, False, False)
+      try:
+        for mesh, material in meshes:
+          rl.draw_mesh(mesh, material, matrix)
+      finally:
+        rl.rl_color_mask(True, True, True, True)
+    for mesh, material in meshes:
+      rl.draw_mesh(mesh, material, matrix)
+  finally:
+    rl.rl_enable_backface_culling()
+    rl.rl_disable_depth_test()
+
+
 class ClayModels:
   """The road users' models; one is made ready when it is first seen from a direction."""
 
@@ -62,13 +103,14 @@ class ClayModels:
     with np.load(CLAY) as f:
       self.data = {name: f[name] for name in f.files}
     self.kinds = {name.split("_")[0] for name in self.data}
-    self.meshes: dict[tuple[str, int], object] = {}
+    self.meshes: dict[tuple[str, int | None], object] = {}
     self.material = None
 
-  def _mesh(self, kind: str, turn: int):
+  def _mesh(self, kind: str, turn: int | None):
+    """turn None: all of its faces, for a target with a depth buffer."""
     held = self.meshes.get((kind, turn))
     if held is None:
-      held = self.meshes[(kind, turn)] = self._make(kind, math.radians(turn * TURN_STEP_DEG))
+      held = self.meshes[(kind, turn)] = self._make(kind, None if turn is None else math.radians(turn * TURN_STEP_DEG))
     return held
 
   def _faces(self, kind: str, points: np.ndarray, turn: float) -> np.ndarray:
@@ -89,35 +131,33 @@ class ClayModels:
     order = np.argsort(-(points[quads].mean(axis=1) @ look), kind="stable")
     return quads[order][:, [0, 1, 2, 0, 2, 3]].reshape(-1).astype(np.uint16)
 
-  def _make(self, kind: str, turn: float):
+  def _make(self, kind: str, turn: float | None):
     points = (self.data[f"{kind}_points"].astype(np.float32) * (float(self.data[f"{kind}_scale"]) / 32767.0)).astype(np.float32)
-    faces = self._faces(kind, points, turn)
+    faces = self._faces(kind, points, turn) if turn is not None else self.data[f"{kind}_quads"][:, [0, 1, 2, 0, 2, 3]].reshape(-1).astype(np.uint16)
     color = np.full((len(points), 4), 255, np.uint8)
     color[:, :3] = self.data[f"{kind}_light"][:, None]
-    ffi, mesh = rl.ffi, rl.Mesh()
-    mesh.vertexCount, mesh.triangleCount = len(points), len(faces) // 3
-    for field, kind_of, values in (("vertices", "float *", points), ("colors", "unsigned char *", color), ("indices", "unsigned short *", faces)):
-      memory = rl.mem_alloc(values.nbytes)
-      ffi.memmove(memory, ffi.from_buffer(np.ascontiguousarray(values)), values.nbytes)
-      setattr(mesh, field, ffi.cast(kind_of, memory))
-    held = ffi.new("Mesh *", mesh)
-    rl.upload_mesh(held, False)
-    return held
+    return upload(points, color, faces)
 
-  def draw(self, kind: str, x: float, y: float, right: float, ahead: float, color, alpha: float, by_front: bool) -> None:
+  def draw(self, eye: R.Eye, kind: str, x: float, y: float, right: float, ahead: float, color, alpha: float, by_front: bool,
+           scale: float = R.CAR_SCALE) -> None:
     if kind not in self.kinds:
       kind = "car"
     if self.material is None:
       self.material = rl.load_material_default()
-    # where we look at it from, as the model sees it
-    seen = math.atan2(y, x - R.EYE_X) - math.atan2(right, ahead)
-    turn = round(math.degrees((seen + math.pi) % (2.0 * math.pi) - math.pi) / TURN_STEP_DEG)
+    turn = None
+    if not eye.moves:
+      # where we look at it from, as the model sees it
+      seen = math.atan2(y, x - R.EYE_X) - math.atan2(right, ahead)
+      turn = round(math.degrees((seen + math.pi) % (2.0 * math.pi) - math.pi) / TURN_STEP_DEG)
     held = self._mesh(kind, turn)
     self.material.maps[0].color = rl.Color(*(int(v) for v in color), int(round(255 * alpha)))
-    back = CLAY_LENGTH_M[kind] if by_front else 0.0
+    matrix = rl.Matrix(*eye.matrix(x, y, right, ahead, scale, CLAY_LENGTH_M[kind] if by_front else 0.0))
+    if turn is None:
+      draw_deep([(held[0], self.material)], matrix, alpha < 1.0)
+      return
     rl.rl_disable_backface_culling()
     try:
-      rl.draw_mesh(held[0], self.material, rl.Matrix(*R.model_matrix(x, y, right, ahead, R.CAR_SCALE, back)))
+      rl.draw_mesh(held[0], self.material, matrix)
     finally:
       rl.rl_enable_backface_culling()
 
@@ -138,7 +178,10 @@ class RoadDrawMixin:
       return False
     self.__dict__["_road_l3_view"] = view
     try:
-      self._road_scene(state)
+      if self.ffsd_mode:
+        self._ffsd_scene(state, view)
+      else:
+        self._road_scene(state, R.PANEL)
     except Exception:
       print(f"Custom cluster road failed, drawing the old one for {RETRY_S:.0f} s:\n{traceback.format_exc()}", flush=True)
       self._close_road()
@@ -146,7 +189,7 @@ class RoadDrawMixin:
       return False
     return True
 
-  def _road_scene(self, state) -> None:
+  def _road_scene(self, state, eye: R.Eye) -> None:
     """The whole drawn road, in panel coordinates."""
     view, now = self._l2_view, self._l2_now()
     canvas = self.__dict__.get("_road_canvas")
@@ -164,26 +207,36 @@ class RoadDrawMixin:
     told = marks.road if painted else 0.0
     middle = R.Middle(marks.middle()) if told > 0.0 else None
     gaps = marks.open_now() if painted else []
-    solid, dashed = R.cut_up(without([(R.NEAR_M, R.FAR_M, 1.0)], gaps)), R.cut_up(without(R.dash_runs(view.travel_m), gaps))
+    solid, dashed = (R.cut_up(eye, without(runs, gaps)) for runs in ([(eye.near, R.FAR_M, 1.0)], R.dash_runs(view.travel_m)))
+    # as one ground where roads meet: what lies over other ground must not be darker there
+    united = painted and bool(marks.roads or marks.ends)
+    if united:
+      self._road_union(canvas, eye, lambda: self._road_all_ground(canvas, eye, view, state, middle, marks, told))
     if told < 1.0:
-      self._road_ground(canvas, view, state, 1.0 - told)
+      self._road_ground(canvas, eye, view, state, 1.0 - told, not united)
     if middle is not None:
-      self._road_told_ground(canvas, middle, marks, told)
+      if not united:
+        self._road_told_ground(canvas, eye, middle, marks, told)
+      self._road_told_ends(canvas, eye, middle, marks, told)
+    if painted and marks.roads:
+      self._road_sides(canvas, eye, marks)
     if lamps >= 2:
-      canvas.grid(*R.beams(lamps))
+      canvas.grid(*R.beams(eye, lamps))
     if told < 1.0:
-      self._road_lines(canvas, view, solid, dashed, 1.0 - told)
+      self._road_lines(canvas, eye, view.lanes, solid, dashed, 1.0 - told)
     if middle is not None:
-      self._road_told_lines(canvas, middle, marks, solid, dashed, told)
-    under = self._road_shapes(canvas, marks, marks.paint, R.Way(view.path) if view.path_opacity > 0.0 and len(view.path) > 1 else None) if painted else None
-    self._road_path(canvas, view, dt, state)
+      self._road_told_lines(canvas, eye, middle, marks, solid, dashed, told)
+      self._road_lines(canvas, eye, unseen_lines(view.lanes, middle, marks), solid, dashed, told)
+    way = R.Way(view.path) if view.path_opacity > 0.0 and len(view.path) > 1 else None
+    under = self._road_shapes(canvas, eye, marks, marks.paint, way) if painted else None
+    self._road_path(canvas, eye, view, dt, state, marks.end_now() if painted else None)
     if under is not None:
       canvas.add(under)
-    self._road_things(canvas, state, view, light, marks if painted else None)
+    self._road_things(canvas, eye, state, view, light, marks if painted else None)
     if painted and marks.strip.alpha > 0.0:
-      self._road_lane_strip(canvas, marks.strip)
+      self._road_lane_strip(canvas, marks.strip, eye.bumper + R.LANES_Y)
 
-  def _road_lane_strip(self, canvas, strip) -> None:
+  def _road_lane_strip(self, canvas, strip, cy: float) -> None:
     """Under our car: a field for each lane of our way, ours filled, and which one it is in words."""
     a = strip.alpha
     size, gap = 15.0, 9.0
@@ -192,7 +245,7 @@ class RoadDrawMixin:
     pitch, field, h = 17.0, 14.0, 8.0
     fields_w = sum(strip.fields) * pitch - (pitch - field)
     width = fields_w + gap + text_w
-    x0, cy = R.CENTER_X - width * 0.5, R.LANES_Y
+    x0 = R.CENTER_X - width * 0.5
     back, plain, words = (6, 9, 15), (98, 104, 114), (226, 229, 234)
     canvas.add(R.box(x0 + width * 0.5, cy, width + 18.0, 22.0, 11.0, back, 0.75 * a))
     x = x0
@@ -209,53 +262,162 @@ class RoadDrawMixin:
         self._l3_text(word, tx, cy, size, (*words, int(255 * a * seen)), "semibold", anchor="left")
 
   # --- the ground: as the message has the road, or without one from the model's own lines and edges ------------------
-  def _road_told_ground(self, canvas, middle, marks, amount: float) -> None:
-    width, fade = marks.width, R.GRID_FADE * R.ROAD_ALPHA * amount
-    sides, edges = [], []
-    for place, out in zip(marks.sides, (-1.0, 1.0), strict=True):
+  def _road_union(self, canvas, eye, draw) -> None:
+    """All ground that draw puts on the canvas as one: where several of it lie over each other there is no more than the most of
+    them. It goes into the target's alpha first, of which the panel makes no use, and that says how much ground is painted."""
+    field = rl.Rectangle(eye.left - 2.0, 0.0, eye.right - eye.left + 4.0, R.PANEL_H)
+    canvas.draw()
+    rl.rl_draw_render_batch_active()
+
+    def blend(*factors) -> None:
+      rl.rl_set_blend_factors_separate(*factors)
+      rl.begin_blend_mode(rl.BlendMode.BLEND_CUSTOM_SEPARATE)
+    keep = rl.RL_ZERO, rl.RL_ONE
+    try:
+      blend(*keep, rl.RL_ZERO, rl.RL_ZERO, rl.RL_FUNC_ADD, rl.RL_FUNC_ADD)
+      rl.draw_rectangle_rec(field, rl.BLACK)
+      blend(*keep, rl.RL_ONE, rl.RL_ONE, rl.RL_FUNC_ADD, rl.RL_MAX)
+      draw()
+      canvas.draw()
+      blend(rl.RL_DST_ALPHA, rl.RL_ONE_MINUS_DST_ALPHA, rl.RL_ONE, rl.RL_ZERO, rl.RL_FUNC_ADD, rl.RL_FUNC_ADD)
+      rl.draw_rectangle_rec(field, rl.Color(*R.ROAD, 255))
+    finally:
+      rl.end_blend_mode()
+
+  def _road_all_ground(self, canvas, eye, view, state, middle, marks, told: float) -> None:
+    if told < 1.0:
+      left, right, _seen = R.road_sides(view, state, eye.grid)
+      canvas.grid(*R.surface(eye, eye.project(eye.grid, left), eye.project(eye.grid, right), R.ROAD, eye.grid_fade * (1.0 - told) * R.ROAD_ALPHA))
+    if middle is not None:
+      self._road_told_ground(canvas, eye, middle, marks, told)
+    for side in marks.roads.values():
+      near, far, inner = side.seen(marks.now)
+      alpha = side.shown * marks.amount
+      canvas.grid(*R.ground_between(eye, near, far, alpha * side.told.fade))
+      # on to the middle of our road: no gap at its side, and while the car turns, when it has no middle, none there
+      canvas.grid(*R.ground_between(eye, np.stack([near[0], inner[0]]), np.stack([far[0], inner[1]]), np.full(2, alpha)))
+
+  def _road_sides(self, canvas, eye, marks) -> None:
+    """The kerbs of the roads that go off to a side, and the yellow lines in their middle."""
+    lines, outs, seen, paint = [], [], [], []
+    for side in marks.roads.values():
+      near, far, _inner = side.seen(marks.now)
+      alpha = side.shown * marks.amount * side.told.fade
+      # to which side of the line as it runs the other one is
+      right = 1.0 if float((R.normals(near[None])[0] * (far - near)).sum()) > 0.0 else -1.0
+      lines += [near, far]
+      outs += [-right, right]
+      seen += [alpha, alpha]
+      at = side.told.line_from
+      if at < len(near) - 1:
+        paint.append(((near[at:] + far[at:]) * 0.5, alpha[at:]))
+    if marks.joined > 0.0 and len(lines) == 4:
+      line = np.linspace(lines[1][0], lines[3][0], 17)
+      way = R.normals(line[None])[0, 0] @ (lines[0][0] - lines[1][0])       # the near side of it is where the road is
+      alpha = np.full((1, 17), marks.joined * min(seen[0][0], seen[2][0]))
+      for points, tint in R.ground_kerbs(eye, line[None], np.array([-1.0 if way > 0.0 else 1.0]), alpha):
+        canvas.grid(points, tint)
+    for n in sorted({len(line) for line in lines}):
+      mine = [i for i, line in enumerate(lines) if len(line) == n]
+      for points, tint in R.ground_kerbs(eye, np.stack([lines[i] for i in mine]), np.array([outs[i] for i in mine]), np.stack([seen[i] for i in mine])):
+        canvas.grid(points, tint)
+    for p, alpha in paint:
+      canvas.grid(*R.stroke(eye, p[None], eye.look.paint["yellow"], alpha[None] * eye.look.line_alpha, eye.look.line_m, R.LINE_MIN_PX))
+
+  def _road_rims(self, eye, middle, marks) -> list[tuple[float, np.ndarray | float, np.ndarray | float]]:
+    """Where our road reaches to on the left and on the right: (which side, metres to the right of the middle of our lane, how
+    much of that end is known), the latter two one number or one for each row of the grid."""
+    rims = []
+    for place, out, kerb in zip(marks.sides, (-1.0, 1.0), marks.kerbs, strict=True):
       line = marks.lines.get(round(place))
       edge = line.edge * line.seen if line is not None else 0.0
-      sides.append((middle.side((place - 0.5) * width + out * R.EDGE_OUT_M * edge), out, edge))
-    left, right = sides[0][0], sides[1][0]
-    canvas.grid(*R.surface(left, right, R.ROAD, fade))
-    for y, out, edge in sides:
-      if edge < 1.0:
-        canvas.grid(*R.band(y[:, None] + out * np.array([0.0, R.OPEN_SIDE_M]), R.ROAD, fade[:, None] * (1.0 - edge) * np.array([1.0, 0.0])))
-    for place, line in marks.lines.items():
-      if line.edge > 0.0:
-        edges.append(((place - 0.5) * width, 1.0 if place > 0 else -1.0, line.edge * line.seen * line.alpha * amount))
-    if edges:
-      canvas.grid(*R.road_edges(middle, edges))
+      off = (place - 0.5) * marks.width + out * R.EDGE_OUT_M * edge
+      if kerb is not None:
+        there, seen = out * middle.along(eye.grid, kerb.off), middle.along(eye.grid, kerb.seen)
+        off, edge = off + (there - off) * kerb.shown, (edge + (seen - edge) * kerb.shown)[:, None]
+      rims.append((out, off, edge))
+    return rims
 
-  def _road_told_lines(self, canvas, middle, marks, solid, dashed, amount: float) -> None:
+  def _road_told_ground(self, canvas, eye, middle, marks, amount: float) -> None:
+    fade, rims, end = eye.grid_fade * R.ROAD_ALPHA * amount, self._road_rims(eye, middle, marks), marks.end_now()
+    if end is not None:
+      s = np.minimum(eye.grid, end[0])
+      a, b = (R.on_ground(eye, np.stack(middle.beside(s, np.interp(s, eye.grid, np.broadcast_to(off, s.shape)))[:2], axis=-1)) for _out, off, _edge in rims)
+      canvas.grid(*R.surface(eye, a, b, R.ROAD, eye.far_fade(s) * R.ROAD_ALPHA * amount))
+      fade = fade * (1.0 - end[1] * (eye.grid > end[0]))
+    sides = [middle.side(off, eye.grid) for _out, off, _edge in rims]
+    canvas.grid(*R.surface(eye, eye.project(eye.grid, sides[0]), eye.project(eye.grid, sides[1]), R.ROAD, fade))
+    for y, (out, _off, edge) in zip(sides, rims, strict=True):
+      if np.min(edge) < 1.0:
+        canvas.grid(*R.band(eye, y[:, None] + out * np.array([0.0, R.OPEN_SIDE_M]), R.ROAD, fade[:, None] * (1.0 - edge) * np.array([1.0, 0.0])))
+
+  def _road_told_ends(self, canvas, eye, middle, marks, amount: float) -> None:
+    """The kerbs, or the bands beside the last lines. Where a road goes off there are none: its own are there."""
+    edges = [[], []]
+    for place, line in marks.lines.items():
+      kerb = marks.kerbs[int(place > 0)]
+      alpha = line.edge * line.seen * line.alpha * amount * (1.0 - (kerb.shown if kerb is not None else 0.0))
+      if alpha > 0.0:
+        edges[int(place > 0)].append(((place - 0.5) * marks.width, 1.0 if place > 0 else -1.0, alpha))
+    outs = np.array([-1.0, 1.0])
+    gaps = [marks.open_now(mouths) for mouths in marks.mouths]
+    if not gaps[0] and not gaps[1]:
+      if edges[0] or edges[1]:
+        canvas.grid(*R.road_edges(eye, middle, edges[0] + edges[1]))
+      known = [i for i in (0, 1) if marks.kerbs[i] is not None]
+      if known:
+        off = np.stack([outs[i] * middle.along(eye.grid, marks.kerbs[i].off) for i in known])
+        alpha = np.stack([middle.along(eye.grid, marks.kerbs[i].seen) * marks.kerbs[i].shown * amount for i in known])
+        for points, tint in R.kerbs(eye, middle, eye.grid[None], off, outs[known], alpha):
+          canvas.grid(points, tint)
+      return
+    for i, kerb in enumerate(marks.kerbs):
+      for s, share in R.cut_up(eye, without([(eye.near, R.FAR_M, 1.0)], gaps[i])):
+        s = np.clip(s, s[:, 1:2], s[:, -2:-1])                    # no soft ends: another kerb goes on there
+        seen = np.repeat(share[:, None], s.shape[1], axis=1)
+        for off, out, alpha in edges[i]:
+          canvas.grid(*R.road_edges(eye, middle, [(off, out, alpha)] * len(s), s, seen))
+        if kerb is not None:
+          alpha = middle.along(s, kerb.seen) * seen * (kerb.shown * amount)
+          for points, tint in R.kerbs(eye, middle, s, outs[i] * middle.along(s, kerb.off), np.full(len(s), outs[i]), alpha):
+            canvas.grid(points, tint)
+    end = marks.end_now()
+    if end is not None:                             # the far kerb of the road that ours meets there
+      left, right = (np.interp(end[0], eye.grid, np.broadcast_to(off, eye.grid.shape)) for _out, off, _edge in self._road_rims(eye, middle, marks))
+      line = np.stack(middle.beside(np.float64(end[0]), np.linspace(left, right, 17))[:2], axis=-1)
+      for points, tint in R.ground_kerbs(eye, line[None], np.array([-1.0]), np.full((1, 17), end[1] * amount)):
+        canvas.grid(points, tint)
+
+  def _road_told_lines(self, canvas, eye, middle, marks, solid, dashed, amount: float) -> None:
     strands = []
     for place, line in marks.lines.items():
-      at, alpha = (place - 0.5) * marks.width, line.seen * line.alpha * amount * R.LINE_ALPHA
+      at, alpha = (place - 0.5) * marks.width, line.seen * line.alpha * amount * eye.look.line_alpha
       whole = sum(line.colors.values())
-      color = [sum(R.PAINT[name][i] * share for name, share in line.colors.items()) / whole for i in range(3)]
+      color = [sum(eye.look.paint[name][i] * share for name, share in line.colors.items()) / whole for i in range(3)]
       for style, share in line.styles.items():
         strands += [(at + off * R.DOUBLE_M, dashes, color, alpha * share) for off, dashes in STRANDS[style]]
-    for points, tint in R.road_lines(middle, strands, solid, dashed):
+    for points, tint in R.road_lines(eye, middle, strands, solid, dashed):
       canvas.grid(points, tint)
 
-  def _road_ground(self, canvas, view, state, amount: float) -> None:
-    left, right, seen = R.road_sides(view, state)
-    fade = R.GRID_FADE * amount
-    canvas.grid(*R.surface(left, right, R.ROAD, fade * R.ROAD_ALPHA))
+  def _road_ground(self, canvas, eye, view, state, amount: float, ground: bool = True) -> None:
+    left, right, seen = R.road_sides(view, state, eye.grid)
+    fade = eye.grid_fade * amount
+    if ground:
+      canvas.grid(*R.surface(eye, eye.project(eye.grid, left), eye.project(eye.grid, right), R.ROAD, fade * R.ROAD_ALPHA))
     if seen:
       opacity = max((o for _points, o in view.edges), default=0.0)
       for edge, out in ((left, -1.0), (right, 1.0)):
-        canvas.grid(*R.band(edge[:, None] + out * R.EDGE_ACROSS, R.EDGE, opacity * R.EDGE_ALPHA * fade[:, None] * R.EDGE_LIGHT))
+        canvas.grid(*R.band(eye, edge[:, None] + out * R.EDGE_ACROSS, R.EDGE, opacity * R.EDGE_ALPHA * fade[:, None] * R.EDGE_LIGHT))
 
-  def _road_lines(self, canvas, view, solid, dashed, amount: float) -> None:
+  def _road_lines(self, canvas, eye, lanes, solid, dashed, amount: float) -> None:
     for dashes, runs in ((False, solid), (True, dashed)):
-      mine = [(R.Way(points), opacity) for points, style, opacity in view.lanes if (style in ("dashed", "dash", "broken")) == dashes and opacity > 0.0]
+      mine = [(R.Way(points), opacity) for points, style, opacity in lanes if (style in ("dashed", "dash", "broken")) == dashes and opacity > 0.0]
       for x, seen in runs if mine else ():
         y = np.concatenate([way.at(x) for way, _opacity in mine])
-        alpha = np.concatenate([seen * opacity for _way, opacity in mine]) * (R.LINE_ALPHA * amount)
-        canvas.grid(*R.ribbon(np.tile(x, (len(mine), 1)), y, np.array([R.PAINT["white"]], float), np.broadcast_to(alpha[:, None], y.shape)))
+        alpha = np.concatenate([seen * opacity for _way, opacity in mine]) * (eye.look.line_alpha * amount)
+        canvas.grid(*R.ribbon(eye, np.tile(x, (len(mine), 1)), y, np.array([eye.look.paint["white"]], float), np.broadcast_to(alpha[:, None], y.shape)))
 
-  def _road_shapes(self, canvas, marks, layer, way) -> tuple[np.ndarray, np.ndarray] | None:
+  def _road_shapes(self, canvas, eye, marks, layer, way) -> tuple[np.ndarray, np.ndarray] | None:
     """All marks in one go: the surfaces, and their soft edges a little outside. way: the one we are going to drive, drawn over
     them. What of them lies there comes back, to show through it."""
     if layer is None or not len(layer.shapes.points):
@@ -263,15 +425,15 @@ class RoadDrawMixin:
     shapes = layer.shapes
     world = shapes.points + layer.off[shapes.owner]
     place = marks.now.seen(world)
-    x = np.maximum(place[:, 0], R.EYE_X + 4.0)
-    p = R.project(x, place[:, 1])
+    x = np.maximum(place[:, 0], eye.least)
+    p = eye.project(x, place[:, 1])
     edge = p[:shapes.edge]
     d = edge[shapes.after] - edge[shapes.before]
     size = np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-6)
     away = np.stack([d[:, 1], -d[:, 0]], axis=1) * (shapes.side * SOFT_PX / size)[:, None]
-    base = np.array([paint_color(m) for m in layer.marks], float)
+    base = np.array([paint_color(m, eye.look.paint) for m in layer.marks], float)
     alpha = marks.amount * layer.shown[shapes.owner] * base[shapes.owner, 3]
-    alpha *= (1.0 - R.smooth(x, *MARKS_FAR_FADE)) * R.side_fade(p[:, 0])
+    alpha *= (1.0 - R.smooth(x, *MARKS_FAR_FADE)) * eye.side_fade(p[:, 0])
     colors = np.empty((len(p), 4))
     colors[:, :3] = base[shapes.owner, :3]
     colors[:, 3] = alpha * 255.0
@@ -283,14 +445,14 @@ class RoadDrawMixin:
     canvas.add((points[shapes.index], paint[shapes.index]))
     if way is None:
       return None
-    near = np.abs(way.at(place[:, 0]) - place[:, 1]) < R.PATH_HALF_M + 0.1
+    near = np.abs(way.at(place[:, 0]) - place[:, 1]) < eye.look.path_half_m + 0.1
     if not near.any():
       return None
     index = shapes.index.reshape(-1, 3)
     index = index[np.concatenate([near, near[:shapes.edge]])[index].any(axis=1)].reshape(-1)
     return points[index], paint[index] * (1.0, 1.0, 1.0, R.MARK_UNDER)
 
-  def _road_path(self, canvas, view, dt: float, state) -> None:
+  def _road_path(self, canvas, eye, view, dt: float, state, stop) -> None:
     if view.path_opacity <= 0.0 or len(view.path) < 2:
       self.__dict__.pop("_road_path_end", None)
       return
@@ -301,10 +463,10 @@ class RoadDrawMixin:
       wanted = min(wanted, max(R.PATH_MIN_M, lead.forward_m + R.FRONT_M + 1.0))    # it ends under the car we follow
     end = self.__dict__.get("_road_path_end")
     end = self.__dict__["_road_path_end"] = wanted if end is None else end + (wanted - end) * L2.ease(dt, 0.35)
-    canvas.grid(*R.path_strip(R.Way(view.path), end, view.path_opacity))
+    canvas.grid(*R.path_strip(eye, R.Way(view.path), end, view.path_opacity, stop))
 
   # --- what stands on the road -------------------------------------------------------------------------------------
-  def _road_things(self, canvas, state, view, light: SignalView | None, marks) -> None:
+  def _road_things(self, canvas, eye, state, view, light: SignalView | None, marks) -> None:
     pal = L2.layout2_palette(True)
     things = []
     shadows, glows = [], []
@@ -312,7 +474,7 @@ class RoadDrawMixin:
     for car in view.cars:
       x = R.car_place(car.forward_m, car.lateral_m)
       right, ahead = R.car_direction(car, lanes)
-      alpha, near = car.opacity, float(R.side_fade(R.project(x, car.lateral_m)[0])) * float(R.far_fade(x) ** 0.5)
+      alpha, near = car.opacity, float(eye.side_fade(eye.project(x, car.lateral_m)[0])) * float(eye.far_fade(x) ** 0.5)
       if alpha * near <= 0.004:
         continue
       kind = car.kind if car.kind in CLAY_LENGTH_M else "car"
@@ -324,22 +486,22 @@ class RoadDrawMixin:
         glows.append((*middle, alpha * near * car.glow))
       things.append((x, "car", (car, kind, right, ahead, alpha, near)))
     if glows:
-      canvas.grid(*R.shadow_rings(glows, 0.62, pal.bsm[:3], 1.75))
+      canvas.grid(*R.shadow_rings(eye, glows, 0.62, pal.bsm[:3], 1.75))
     ego_middle = ((R.REAR_M + R.FRONT_M) * 0.5, 0.0, 0.0, 1.0, 0.98 * R.EGO_SCALE, 2.5)
-    canvas.grid(*R.shadow_rings([*shadows, (*ego_middle, 1.0)], R.SHADOW))
+    canvas.grid(*R.shadow_rings(eye, [*shadows, (*ego_middle, 1.0)], R.SHADOW))
     things.append((R.REAR_M, "ego", None))
     if light is not None:
       things.append((light.forward, "light", light))
     posts = marks.posts if marks is not None else None
     if posts is not None:
-      place, alpha = R.post_order(marks)
+      place, alpha = R.post_order(eye, marks)
       seen = np.flatnonzero(alpha > 0.01)
       seen = seen[np.argsort(-place[seen, 0], kind="stable")]
       if len(seen):
         # their feet's shadows, then the posts themselves in runs between what else stands on the road
-        canvas.add(R.post_shadows(place[seen], alpha[seen]))
+        canvas.add(R.post_shadows(eye, place[seen], alpha[seen]))
         where = place[seen, 0]
-        points, colors = R.post_shapes(place[seen], posts.height[seen], posts.striped[seen], alpha[seen])
+        points, colors = R.post_shapes(eye, place[seen], posts.height[seen], posts.striped[seen], alpha[seen])
         others = sorted((x for x, _name, _thing in things), reverse=True)
         ends = [int(np.searchsorted(-where, -x)) for x in others]
         first = 0
@@ -350,10 +512,10 @@ class RoadDrawMixin:
     clay = self.__dict__.get("_road_clay")
     if clay is None:
       clay = self.__dict__["_road_clay"] = ClayModels()
-    k = R.FOCAL / R.EGO_BEHIND_M * R.EGO_SCALE       # our car's own contact shadow, and the red of its lamps on the road
-    canvas.glow(R.CENTER_X, R.EGO_Y - 1.0, k * 1.10, 5.0, ((0.0, (0, 0, 0, 205)), (1.0, (0, 0, 0, 0))))
     lamps = self._l2_ego_lamp_levels(state, view)
     spill = L2D.EGO_LAMP_SPILL * max(lamps[0], lamps[2])
+    k = R.FOCAL / R.EGO_BEHIND_M * R.EGO_SCALE       # our car's own contact shadow, and the red of its lamps on the road
+    canvas.glow(R.CENTER_X, R.EGO_Y - 1.0, k * 1.10, 5.0, ((0.0, (0, 0, 0, 205)), (1.0, (0, 0, 0, 0))))
     if spill > 0.0:
       canvas.glow(R.CENTER_X, R.EGO_Y + k * 0.11, k * 1.3, k * 0.24, ((0.0, (*L2D.TAIL_LIGHT[:3], int(255 * spill))), (1.0, (*L2D.TAIL_LIGHT[:3], 0))))
     canvas.draw()
@@ -362,23 +524,20 @@ class RoadDrawMixin:
       if name == "car":
         car, kind, right, ahead, alpha, near = thing
         # towards the dark around the road it gets dark, not transparent: one would see into it
-        clay.draw(kind, _x, car.lateral_m, right, ahead, [v * near for v in (R.LEAD if car.lead else R.CAR)], alpha * min(1.0, near * 5.0), car.oncoming)
+        color = eye.look.lead if car.lead else eye.look.car
+        clay.draw(eye, kind, _x, car.lateral_m, right, ahead, [v * near for v in color], alpha * min(1.0, near * 5.0), car.oncoming)
       elif name == "light":
-        self._road_light(canvas, thing, view)
+        self._road_light(canvas, eye, thing, view)
       elif name == "posts":
         canvas.grid(*thing)
         canvas.draw()
       else:
-        self._road_ego(state, clay, lamps)
+        self._road_ego(eye, state, clay, lamps)
 
-  def _road_ego(self, state, clay, lamps) -> None:
+  def _road_ego(self, eye, state, clay, lamps) -> None:
     sprites = self._road_ego_picture(state.ego_model)
     if sprites is None:
-      clay.draw("car", R.REAR_M, 0.0, 0.0, 1.0, (255, 255, 255), 1.0, False)
-      for side, level in ((-1.0, lamps[0]), (1.0, lamps[2])):
-        if level > 0.0:
-          x, y = R.project(R.REAR_M, side * 0.66, 0.86)
-          rl.draw_ellipse(int(x), int(y), 7.0, 2.4, rl.Color(255, 50, 44, int(255 * min(1.0, level))))
+      self._road_clay_ego(eye, clay, lamps)
       return
     # layout 2's picture of our car, from its place and size there to ours
     size = R.FOCAL / R.EGO_BEHIND_M * R.EGO_SCALE / (L2.FOCAL / L2.EGO_DEPTH * L2.EGO_SPRITE_SCALE)
@@ -394,6 +553,13 @@ class RoadDrawMixin:
     finally:
       rl.rl_pop_matrix()
       self._l2_sprites_now = held
+
+  def _road_clay_ego(self, eye, clay, lamps) -> None:
+    clay.draw(eye, "car", R.REAR_M, 0.0, 0.0, 1.0, (255, 255, 255), 1.0, False)
+    for side, level in ((-1.0, lamps[0]), (1.0, lamps[2])):
+      if level > 0.0:
+        x, y = eye.project(R.REAR_M, side * 0.66, 0.86)
+        rl.draw_ellipse(int(x), int(y), 7.0, 2.4, rl.Color(255, 50, 44, int(255 * min(1.0, level))))
 
   def _road_ego_picture(self, model: str):
     """({"ego": frames}, textures) of our car alone: the other pictures of layout 2 are not needed here. None: no picture."""
@@ -412,10 +578,12 @@ class RoadDrawMixin:
     self.__dict__["_road_ego_held"] = (model, sprites, atlas)
     return sprites
 
-  def _road_light(self, canvas, light: SignalView, view) -> None:
+  def _road_light(self, canvas, eye, light: SignalView, view) -> None:
     """A Korean traffic light: red, yellow and green side by side."""
     a = light.alpha
-    cx, cy, w = R.signal_box(light.forward, light.lateral, 117.0, L3.NEXT_TAB_W * 0.5 * self._road_next_turn())
+    # the turn pill ends there; without one there is room above it when we stand nearer
+    top = 117.0 if not eye.moves else 40.0 + 77.0 * L3.smoothstep(self.__dict__["_road_l3_view"].nav)
+    cx, cy, w = R.signal_box(eye, light.forward, light.lateral, top, L3.NEXT_TAB_W * 0.5 * self._road_next_turn())
     h, r = w * 0.37, w * 0.125
     deep = max(1.5, w * 0.05)
     # its body: the back a little higher and further off, then the face with a light upper edge
@@ -453,9 +621,27 @@ class RoadDrawMixin:
       held = self.__dict__.pop(name, None)
       if held is not None:
         held.close()
+    self._ffsd_close()
     for name in ("_road_marks", "_road_last", "_road_path_end", "_road_l3_view"):
       self.__dict__.pop(name, None)
 
 
-def paint_color(mark) -> tuple[float, float, float, float]:
-  return (*R.PAINT.get(mark.color, R.PAINT["white"]), R.MARK_ALPHA)
+def unseen_lines(lanes, middle: R.Middle, marks: RoadMarksView) -> list:
+  """The lines beside us that the message does not have, because the picture did not show them, as the model sees them: only
+  where it is sure of one. [(points, style, opacity)]"""
+  out = []
+  for place in (0, 1):
+    line = marks.lines.get(place)
+    missing = 1.0 - (line.seen if line is not None else 0.0)
+    if missing <= 0.0:
+      continue
+    want = float(np.interp(OWN_LINE_M, R.GRID, middle.side((place - 0.5) * marks.width)))
+    near = min(((abs((L2.lateral_at(points, OWN_LINE_M) or 0.0) - want), points, style, opacity) for points, style, opacity in lanes),
+               key=lambda own: own[0], default=None)
+    if near is not None and near[0] < OWN_LINE_OFF_M:
+      out.append((near[1], near[2], near[3] * missing))
+  return out
+
+
+def paint_color(mark, paint=R.PAINT) -> tuple[float, float, float, float]:
+  return (*paint.get(mark.color, paint["white"]), R.MARK_ALPHA)

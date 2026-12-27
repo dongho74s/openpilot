@@ -17,6 +17,7 @@ from cluster_config import (
     CLUSTER_CAMERA_VIEW_MODE_ROAD_CAMERA,
     CLUSTER_DISPLAY_MODE_LAYOUT3,
     CLUSTER_DISPLAY_MODE_AR,
+    CLUSTER_DISPLAY_MODE_FFSD,
     CLUSTER_DISPLAY_MODE_OFF,
     CLUSTER_DISPLAY_MODE_PARAM,
     CLUSTER_ENCODER_AUTO,
@@ -589,17 +590,18 @@ def read_cluster_display_mode(params) -> int:
 
 
 def custom_cluster_road(renderer: ClusterUiRenderer) -> bool:
-    """ClusterHudDisplayMode 3, which draws the road and what is painted on it (mode 4 shows the camera's picture)."""
+    """ClusterHudDisplayMode 3 and 5, which draw the road and what is painted on it (mode 4 shows the camera's picture)."""
     return renderer.display_layout == CLUSTER_DISPLAY_MODE_LAYOUT3 and not renderer.ar_mode
 
 
 class ClusterDisplayLayoutParamReader:
-    """The layout ClusterHudDisplayMode draws (cluster_display_layout), and in ar whether it is over the comma's camera
-    picture. CLUSTER_DISPLAY_MODE overrides the setting on a PC/Mac."""
+    """The layout ClusterHudDisplayMode draws (cluster_display_layout), in ar whether it is over the comma's camera
+    picture, and in ffsd whether a moving camera sees its road. CLUSTER_DISPLAY_MODE overrides the setting on a PC/Mac."""
 
     def __init__(self) -> None:
         self._params = None
         self.ar = False
+        self.ffsd = False
         try:
             from openpilot.common.params import Params
 
@@ -611,6 +613,7 @@ class ClusterDisplayLayoutParamReader:
         override = os.environ.get("CLUSTER_DISPLAY_MODE", "").strip()
         mode = normalize_cluster_display_mode(override) if override else read_cluster_display_mode(self._params)
         self.ar = mode == CLUSTER_DISPLAY_MODE_AR
+        self.ffsd = mode == CLUSTER_DISPLAY_MODE_FFSD
         return cluster_display_layout(mode)
 
 
@@ -1174,6 +1177,7 @@ def run_demo(
     display_layout_param_reader = ClusterDisplayLayoutParamReader()
     renderer.set_display_layout(display_layout_param_reader.read())
     renderer.set_ar_mode(display_layout_param_reader.ar)
+    renderer.set_ffsd_mode(display_layout_param_reader.ffsd)
     print(f"{CLUSTER_DISPLAY_MODE_PARAM} layout initial: {renderer.display_layout}", flush=True)
     vehicle_slots_param_reader = ClusterVehicleSlotsParamReader()
     renderer.set_vehicle_slots(vehicle_slots_param_reader.read())
@@ -1221,6 +1225,7 @@ def run_demo(
         live_source.set_hud_debug_mode(active_hud_debug_mode)
         live_source.ar_mode = display_layout_param_reader.ar
         live_source.road_marks_mode = custom_cluster_road(renderer)
+        live_source.ffsd_mode = display_layout_param_reader.ffsd
         live_source.set_debug_panels_enabled(
             live_debug=live_debug_panel_enabled(active_screen_mode),
             debug_plot=live_debug_plot_enabled(active_screen_mode),
@@ -1567,8 +1572,10 @@ def run_demo(
                     renderer.set_ar_mode(display_layout_param_reader.ar)
                     if live_source is not None:
                         live_source.ar_mode = renderer.ar_mode
+                renderer.set_ffsd_mode(display_layout_param_reader.ffsd)
                 if live_source is not None:
                     live_source.road_marks_mode = custom_cluster_road(renderer)
+                    live_source.ffsd_mode = display_layout_param_reader.ffsd
                 next_vehicle_slots = vehicle_slots_param_reader.read()
                 if next_vehicle_slots != renderer.vehicle_slots:
                     print(f"ClusterHudVehicleSlot1..4 updated: {renderer.vehicle_slots} -> {next_vehicle_slots}", flush=True)

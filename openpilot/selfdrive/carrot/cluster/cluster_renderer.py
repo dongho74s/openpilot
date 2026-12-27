@@ -89,6 +89,7 @@ from cluster_screens_draw import ScreensDrawMixin
 from cluster_sport_draw import SportDrawMixin
 from cluster_ar_draw import ArDrawMixin
 from cluster_road_draw import RoadDrawMixin
+from cluster_ffsd_draw import FfsdDrawMixin
 from cluster_models import (
     ClusterAlert,
     ClusterUiState,
@@ -1175,7 +1176,7 @@ def format_duration_ms(value: int | None) -> str:
     return f"{minutes:02d}:{seconds:02d}"
 
 
-class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, SportDrawMixin, ArDrawMixin, RoadDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
+class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, SportDrawMixin, ArDrawMixin, FfsdDrawMixin, RoadDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
     # Class defaults also keep lightweight object.__new__ render probes on the
     # original Korean/metric presentation without running the GPU-heavy init.
     language = CLUSTER_LANGUAGE_KO
@@ -3113,11 +3114,14 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, SportDrawMixin, ArDr
     def _get_supersample_target(self, factor: int):
         width, height = self.width * factor, self.height * factor
         current = getattr(self, "_supersample_target", None)
-        if current is not None and (current.texture.width, current.texture.height) == (width, height):
+        # only mode 5's road users are drawn with a depth buffer
+        make = rl.load_render_texture if self.ffsd_mode and self.display_layout == CLUSTER_DISPLAY_MODE_LAYOUT3 else load_color_render_texture
+        kept = self.__dict__.get("_supersample_made")
+        if current is not None and (current.texture.width, current.texture.height) == (width, height) and kept in (None, make):
             return current
         if current is not None:
             rl.unload_render_texture(current)
-        self._supersample_target = load_color_render_texture(width, height)
+        self._supersample_target, self.__dict__["_supersample_made"] = make(width, height), make
         rl.set_texture_filter(self._supersample_target.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
         return self._supersample_target
 

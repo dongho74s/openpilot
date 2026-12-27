@@ -1,6 +1,6 @@
 """What is painted on the road (cereal RoadMarks, made in selfdrive/carrot/road_marks) for the custom cluster's drawn road.
 
-Only for ClusterHudDisplayMode 3. No raylib here: this reads the message, moves what it says along with the car between two
+Only for ClusterHudDisplayMode 3 and 5. No raylib here: this reads the message, moves what it says along with the car between two
 messages, and says where the drawn traffic light stands and which lamp is lit. cluster_road_draw.py draws it.
 Positions are modelV2's: metres, x forward, y to the right. The message has the road tidied up: all its lines run beside one
 curve, the middle of our lane, a lane's width apart; a line is named by its place, 0 left of us and 1 right of us.
@@ -21,11 +21,15 @@ except ModuleNotFoundError:
 
 STALE_S = 0.5            # without a message for this long only the model's own lines are drawn
 FADE_S = 0.3             # what comes, goes or gets another style
-LAG_MAX_S = 0.5          # from the camera's picture to the message; more than this is not believed
+PICTURE_MAX_S = 0.7      # and a picture older than this says nothing any more, however late or often its message comes
 RESET_S = 1.0            # two messages further apart than this have nothing to do with each other
-MAX_MARKS, MAX_POINTS = 200, 6000
+MAX_MARKS, MAX_POINTS, MAX_MARK_POINTS = 200, 6000, 64
+MAX_MARK_M = 60.0        # nothing painted is longer or wider
+MAX_PIECES, MAX_CELLS = 6000, 1_500_000      # what cutting up all marks of a message may take: pieces, and steps on the way to them
 MAX_LINES, MAX_PLACE, MAX_CENTER_POINTS, MAX_OPEN = 24, 12, 200, 8
 MAX_LANE_COUNT, MAX_POSTS = 9, 120
+MAX_SIDES, MAX_SIDE_POINTS = 8, 24
+FOR_GOOD_M = 1000.0      # an opening that ends there does not end
 LANE_MIN_M, LANE_MAX_M = 2.0, 6.0
 KINDS = ("crosswalk", "stopLine", "arrow", "symbol")
 COLORS = ("white", "yellow", "blue")
@@ -36,6 +40,9 @@ STRANDS = {"solid": ((0.0, False),), "dashed": ((0.0, True),), "doubleSolid": ((
 MARK_FADE_S = 0.12       # time constant; the message fades them itself, ten times a second
 GLIDE_S = 0.15           # time constant: what a new message puts a little elsewhere gets there
 GLIDE_MAX_M = 1.0        # further away it is another one
+KERB_S = 0.2             # time constant
+MAX_KERB_M = 60.0
+SIDE_STEPS = 4           # a side road's kerbs are drawn with as many pieces between two of their points
 NEAR_M = -7.5            # the panel's lower edge
 FAN_LENGTH_M, FAN_WIDTH_M = 6.0, 1.5  # larger marks are cut up, so that the scene's fades run across them
 CUT_LENGTH_M, CUT_WIDTH_M = 1.6, 1.2
@@ -88,21 +95,40 @@ class Post:
 
 
 @dataclass(frozen=True, slots=True)
+class SideTold:
+  """A road that goes off to a side. near, far: n x 2, its two kerbs from ours round the corner and out, smooth; fade: how much of
+  each of these points is seen; inner: 2 x 2, on the middle of our road before and behind the junction."""
+  id: int
+  alpha: float
+  near: np.ndarray
+  far: np.ndarray
+  fade: np.ndarray
+  line_from: int         # from this point on there is a yellow line in its middle; as many as there are points: none
+  inner: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
 class RoadMarksInput:
-  """One message. eof is by the comma's clock, at and received by this computer's (they differ on a Jetson)."""
+  """One message. eof, when its picture was taken, is by the comma's clock; at, the same, and received by this computer's (they
+  differ on a Jetson)."""
   eof: float
   at: float
   received: float
   speed: float = 0.0
   yaw_rate: float = 0.0
   marks: tuple[Mark, ...] = ()
-  lines: tuple[LineTold, ...] = ()      # none: the road is not known, only what lies on it
+  lines: tuple[LineTold, ...] = ()
   lane_width: float = 0.0
-  center: np.ndarray | None = None      # n x 2, the middle of our lane
+  center: np.ndarray | None = None      # n x 2, the middle of our lane; none: the road is not known
+  kerbs: tuple[np.ndarray | None, np.ndarray | None] = (None, None)      # left and right, n x 2: how far the road reaches from
+  #                                       there to that side, and how much of its end is seen
   open: tuple[tuple[float, float], ...] = ()       # from, to: no line there
   lane_count: int = 0                   # lanes our way, and ours of them from the left; 0: not known
   lane_index: int = 0
   posts: tuple[Post, ...] = ()
+  sides: tuple[SideTold, ...] = ()
+  mouths: tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]] = ((), ())      # as open, for the left and the right kerb
+  end: float | None = None              # so far ahead our road ends; without a center only that it does
 
 
 def _get(obj, name: str):
@@ -118,12 +144,14 @@ def _marks(told) -> list[Mark]:
   """All their points in one array: a message brings hundreds, ten times a second."""
   heads, flat = [], []
   for m in told:
-    if len(heads) >= MAX_MARKS or len(flat) > 2 * MAX_POINTS:
+    kind, alpha, xy = str(_get(m, "kind")), float(_get(m, "alpha")), _get(m, "xy")
+    size = len(xy)               # looked at before any of it is read
+    if kind not in KINDS or not alpha > 0.0 or not 6 <= size <= 2 * MAX_MARK_POINTS or size % 2:
+      continue
+    if len(heads) >= MAX_MARKS or len(flat) + size > 2 * MAX_POINTS:
       break
-    kind, alpha, xy = str(_get(m, "kind")), float(_get(m, "alpha")), list(_get(m, "xy"))
-    if kind in KINDS and alpha > 0.0 and len(xy) >= 6 and len(xy) % 2 == 0:
-      heads.append((int(_get(m, "id")), kind, str(_get(m, "color")), min(1.0, alpha), len(xy) // 2))
-      flat += xy
+    heads.append((int(_get(m, "id")), kind, str(_get(m, "color")), min(1.0, alpha), size // 2))
+    flat += list(xy)
   if not heads:
     return []
   points = np.array(flat, float).reshape(-1, 2)
@@ -131,6 +159,7 @@ def _marks(told) -> list[Mark]:
   first = np.cumsum(count) - count
   middle = np.add.reduceat(points, first, axis=0) / count[:, None]
   sound = np.logical_and.reduceat((np.abs(points) < 300.0).all(axis=1), first)        # a nan is not
+  sound &= (np.maximum.reduceat(points, first, axis=0) - np.minimum.reduceat(points, first, axis=0) <= MAX_MARK_M).all(axis=1)
   return [Mark(name, kind, color, alpha, points[at:at + n], float(cx), float(cy))
           for (name, kind, color, alpha, n), at, (cx, cy), good in zip(heads, first, middle, sound, strict=True) if good]
 
@@ -144,23 +173,90 @@ def _posts(told) -> Iterable[Post]:
       yield Post(int(_get(post, "id")), x, y, min(height, 3.0), min(1.0, alpha), bool(_get(post, "striped")))
 
 
-def _center(flat) -> np.ndarray | None:
-  """x0, y0, x1, y1 .. as a smooth curve with a point every CENTER_STEP_M, or None."""
-  xy = np.array(list(flat), float)
-  if not 4 <= len(xy) <= 2 * MAX_CENTER_POINTS or len(xy) % 2 or not np.abs(xy).max() < 300.0:
-    return None
-  xy = xy.reshape(-1, 2)
-  xy = xy[np.concatenate([[True], np.diff(np.maximum.accumulate(xy[:, 0])) > 0.05])]       # only ever ahead
-  if xy[-1, 0] - xy[0, 0] < 10.0:
-    return None
-  x, y = xy[:, 0], xy[:, 1]
+def _curve(x: np.ndarray, y: np.ndarray, at: np.ndarray) -> np.ndarray:
+  """The smooth curve through the points, there."""
   slope = np.gradient(y, x)
-  at = np.linspace(x[0], x[-1], max(2, round((x[-1] - x[0]) / CENTER_STEP_M) + 1))
   k = np.clip(np.searchsorted(x, at, side="right") - 1, 0, len(x) - 2)
   h = x[k + 1] - x[k]
   t = (at - x[k]) / h
   u = 1.0 - t
-  return np.stack([at, (1.0 + 2.0 * t) * u * u * y[k] + t * u * u * h * slope[k] + t * t * (3.0 - 2.0 * t) * y[k + 1] - t * t * u * h * slope[k + 1]], axis=1)
+  return (1.0 + 2.0 * t) * u * u * y[k] + t * u * u * h * slope[k] + t * t * (3.0 - 2.0 * t) * y[k + 1] - t * t * u * h * slope[k + 1]
+
+
+def _smooth(p: np.ndarray) -> np.ndarray:
+  """A line through the points, SIDE_STEPS pieces between two of them: round where they are close together, straight along the
+  long pieces."""
+  d = np.diff(p, axis=0)
+  size = np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-6)[:, None]
+  way = d / size
+  slope = np.empty_like(p)
+  slope[1:-1] = (way[1:] * size[1:] + way[:-1] * size[:-1]) / (size[1:] + size[:-1])       # the longer of the two says more
+  slope[0], slope[-1] = way[0], way[-1]
+  if len(p) > 2:
+    slope[0] = 2.0 * way[0] - slope[1]
+  t = (np.arange(SIDE_STEPS) / SIDE_STEPS)[None, :, None]
+  u, a, b = 1.0 - t, slope[:-1, None] * size[:, None], slope[1:, None] * size[:, None]
+  inside = (1.0 + 2.0 * t) * u * u * p[:-1, None] + t * u * u * a + t * t * (3.0 - 2.0 * t) * p[1:, None] - t * t * u * b
+  return np.concatenate([inside.reshape(-1, 2), p[-1:]])
+
+
+def _pairs(flat) -> np.ndarray | None:
+  """x0, y0, x1, y1, ... as n x 2, or None."""
+  if not 4 <= len(flat) <= 2 * MAX_SIDE_POINTS or len(flat) % 2:
+    return None
+  p = np.array(list(flat), float).reshape(-1, 2)
+  return p if np.abs(p).max() < 300.0 else None          # a nan is not
+
+
+def _sides(told) -> Iterable[SideTold]:
+  names = set()
+  for i, side in enumerate(told):
+    if i >= MAX_SIDES:
+      break
+    name, alpha = int(_get(side, "id")), float(_get(side, "alpha"))
+    near, far, inner = (_pairs(_get(side, end)) for end in ("near", "far", "inner"))
+    if not alpha > 0.0 or name in names or near is None or far is None or near.shape != far.shape:
+      continue
+    names.add(name)
+    n = len(near)
+    last = (n - 2) * SIDE_STEPS
+    near, far = _smooth(near), _smooth(far)
+    fade = np.concatenate([np.ones(last), np.linspace(1.0, 0.0, SIDE_STEPS + 1)])
+    if inner is None or len(inner) != 2:
+      inner = np.stack([near[0], far[0]])                # nothing to fill
+    yield SideTold(name, min(1.0, alpha), near, far, fade, max(0, n - 3) * SIDE_STEPS if bool(_get(side, "centerLine")) else len(near), inner)
+
+
+def _spans(flat) -> tuple[tuple[float, float], ...]:
+  """from, to, from, to, ... """
+  ends = [float(v) for _i, v in zip(range(2 * MAX_OPEN), flat, strict=False)]
+  return tuple(sorted((a, b) for a, b in zip(ends[::2], ends[1::2], strict=False) if abs(a) < 300.0 and -300.0 < b <= FOR_GOOD_M and b - a > RUN_MIN_M))
+
+
+def _center(flat, kerbs=()) -> tuple[np.ndarray | None, tuple[np.ndarray | None, np.ndarray | None]]:
+  """x0, y0, x1, y1 .. as a smooth curve with a point every CENTER_STEP_M, or None. kerbs: for the left and the right a
+  distance and an alpha for each of the points; they come back for the curve's, or None."""
+  none = None, (None, None)
+  if not 4 <= len(flat) <= 2 * MAX_CENTER_POINTS or len(flat) % 2:
+    return none
+  xy = np.array(list(flat), float)
+  if not np.abs(xy).max() < 300.0:
+    return none
+  xy = xy.reshape(-1, 2)
+  ahead = np.concatenate([[True], np.diff(np.maximum.accumulate(xy[:, 0])) > 0.05])       # only ever ahead
+  size, xy = len(xy), xy[ahead]
+  if xy[-1, 0] - xy[0, 0] < 10.0:
+    return none
+  x = xy[:, 0]
+  at = np.linspace(x[0], x[-1], max(2, round((x[-1] - x[0]) / CENTER_STEP_M) + 1))
+  sides: list[np.ndarray | None] = [None, None]
+  for i, (off, alpha) in enumerate(kerbs):
+    if len(off) != size or len(alpha) != size:
+      continue
+    off, alpha = np.array(list(off), float), np.array(list(alpha), float)
+    if ((off >= 0.0) & (off <= MAX_KERB_M)).all() and np.isfinite(alpha).all():
+      sides[i] = np.stack([_curve(x, off[ahead], at), np.interp(at, x, np.clip(alpha[ahead], 0.0, 1.0))], axis=1)
+  return np.stack([at, _curve(x, xy[:, 1], at)], axis=1), (sides[0], sides[1])
 
 
 def stations(p: np.ndarray) -> np.ndarray:
@@ -182,24 +278,28 @@ def _lines(told) -> Iterable[LineTold]:
 
 def read_message(data, received: float, lag_s: float | None = None, at: float | None = None) -> RoadMarksInput | None:
   """data: RoadMarks, or the same as a dict. lag_s: from the picture to the message, by the comma's clock; at: when the
-  message was made, by this computer's. None when it says that it is not valid."""
-  if not bool(_get(data, "valid")):
+  message was made, by this computer's. None when it says that it is not valid, or its picture is too old."""
+  if not bool(_get(data, "valid")) or (lag_s is not None and not 0.0 <= lag_s <= PICTURE_MAX_S):
     return None
   speed, yaw_rate = float(_get(data, "speed")), float(_get(data, "yawRate"))
   if not (math.isfinite(speed) and math.isfinite(yaw_rate) and abs(speed) < 90.0 and abs(yaw_rate) < 3.0):
     return None
   marks = _marks(_get(data, "marks"))
-  center, width = _center(_added(data, "center", ())), float(_added(data, "laneWidth", 0.0))
-  lines = tuple(_lines(_added(data, "lines", ()))) if center is not None and LANE_MIN_M <= width <= LANE_MAX_M else ()
-  ends = [float(v) for v in _added(data, "open", ())][:2 * MAX_OPEN]
-  gaps = tuple(sorted((a, b) for a, b in zip(ends[::2], ends[1::2], strict=False) if abs(a) < 300.0 and abs(b) < 300.0 and b - a > RUN_MIN_M))
+  width, lines = float(_added(data, "laneWidth", 0.0)), ()
+  center, kerbs = _center(_added(data, "center", ()), [(_added(data, f"{side}Edge", ()), _added(data, f"{side}EdgeAlpha", ())) for side in ("left", "right")])
+  if not LANE_MIN_M <= width <= LANE_MAX_M:
+    center, kerbs = None, (None, None)
+  if center is not None:
+    lines = tuple(_lines(_added(data, "lines", ())))
   count, index = int(_added(data, "laneCount", 0)), int(_added(data, "laneIndex", 0))
   if not 1 <= index <= count <= MAX_LANE_COUNT:
     count = index = 0
+  end = float(_added(data, "roadEnd", 0.0))
   made = received if at is None else at
-  lag = lag_s if lag_s is not None and 0.0 <= lag_s <= LAG_MAX_S else 0.1
-  return RoadMarksInput(int(_get(data, "timestampEof")) * 1e-9, made - lag, received, speed, yaw_rate, tuple(marks), lines,
-                        width, center, gaps, count, index, tuple(_posts(_added(data, "posts", ()))))
+  return RoadMarksInput(int(_get(data, "timestampEof")) * 1e-9, made - (0.1 if lag_s is None else lag_s), received, speed, yaw_rate, tuple(marks), lines,
+                        width, center, kerbs, _spans(_added(data, "open", ())), count, index, tuple(_posts(_added(data, "posts", ()))),
+                        tuple(_sides(_added(data, "sides", ()))), (_spans(_added(data, "leftOpen", ())), _spans(_added(data, "rightOpen", ()))),
+                        end if end != 0.0 and abs(end) < 300.0 else None)
 
 
 # --- the car's way ---------------------------------------------------------------------------------------------------
@@ -222,6 +322,11 @@ class Pose:
   def place(self, x: float, y: float) -> tuple[float, float]:
     c, s = math.cos(self.heading), math.sin(self.heading)
     return self.x + x * c + y * s, self.y - x * s + y * c
+
+  def sight(self, x: float, y: float) -> tuple[float, float]:
+    """seen(), of one place."""
+    c, s, x, y = math.cos(self.heading), math.sin(self.heading), x - self.x, y - self.y
+    return x * c - y * s, x * s + y * c
 
   def seen(self, w: np.ndarray) -> np.ndarray:
     c, s = math.cos(self.heading), math.sin(self.heading)
@@ -263,8 +368,14 @@ def finer(ring: np.ndarray) -> np.ndarray:
   return ring[of] + d[of] * t[:, None]
 
 
-def cut(ring: np.ndarray) -> np.ndarray:
-  """q x 4 x 2: any outline as pieces between two distances ahead, none wider than CUT_WIDTH_M. A concave one is right too."""
+def cells(ring: np.ndarray) -> int:
+  """How much work cut() has with it, before it does any."""
+  return len(ring) * (len(ring) + 1 + int(np.ptp(ring[:, 0]) / CUT_LENGTH_M))
+
+
+def cut(ring: np.ndarray, most: int = MAX_PIECES) -> np.ndarray | None:
+  """q x 4 x 2: any outline as pieces between two distances ahead, none wider than CUT_WIDTH_M. A concave one is right too.
+  None: it would be more than so many pieces."""
   a, b = ring, np.roll(ring, -1, axis=0)
   swap = a[:, 0] > b[:, 0]
   lo, hi = np.where(swap[:, None], b, a), np.where(swap[:, None], a, b)
@@ -287,6 +398,8 @@ def cut(ring: np.ndarray) -> np.ndarray:
   near, far = across(x0), across(x1)
   l0, r0, l1, r1 = near[row, left], near[row, right], far[row, left], far[row, right]
   n = np.maximum(1, np.ceil(np.maximum(r0 - l0, r1 - l1) / CUT_WIDTH_M)).astype(int)
+  if n.sum() > most:
+    return None
   of = np.repeat(np.arange(len(row)), n)
   j = np.arange(len(of)) - np.repeat(np.cumsum(n) - n, n)
   t0, t1 = j / n[of], (j + 1) / n[of]
@@ -305,7 +418,7 @@ class Shapes:
 
   def __init__(self, rings: list[np.ndarray]) -> None:
     outline, inner, surface, around, owner, inner_owner, sides = [], [], [], [], [], [], []
-    at, parts = 0, []
+    at, parts, work, room = 0, [], MAX_CELLS, MAX_PIECES
     alike: dict[int, list[int]] = {}
     for i, ring in enumerate(rings):
       alike.setdefault(len(ring), []).append(i)
@@ -331,7 +444,12 @@ class Shapes:
       if whole.any():
         add(group[whole], names[whole], area[whole], True)
       for ring, i, a in zip(group[~whole], names[~whole], area[~whole], strict=True):
-        parts.append((i, cut(ring)))
+        work -= cells(ring)
+        quads = cut(ring, room) if work >= 0 else None
+        if quads is None:              # no paint is like that: it is left out, the others are not
+          continue
+        room -= len(quads)
+        parts.append((i, quads))
         add(finer(ring)[None], np.array([i]), np.array([a]), False)
     self.edge = at
     for i, quads in parts:
@@ -403,9 +521,54 @@ def _over(shares: dict[str, float], to: str, dt: float) -> None:
       del shares[name]
 
 
+class Kerb:
+  """Where the road ends on one side, beside the middle of our lane at each of its points. shown: how much of it has taken over
+  from the end that the last line has."""
+  __slots__ = ("off", "seen", "shown", "told")
+
+  def __init__(self, told: np.ndarray, shown: float) -> None:
+    self.told: np.ndarray | None = told
+    self.off, self.seen, self.shown = told[:, 0].copy(), told[:, 1].copy(), shown
+
+  def step(self, dt: float) -> bool:
+    """False: it has gone."""
+    self.shown = L2.approach(self.shown, float(self.told is not None), dt, FADE_S)
+    if self.told is not None:
+      # where it is suddenly somewhere else it goes and comes again there; it does not sweep across the road
+      moved = np.abs(self.told[:, 0] - self.off) > GLIDE_MAX_M
+      if moved.any():
+        moved = np.convolve(moved, np.ones(5), "same") > 0.0
+      self.seen += (np.where(moved, 0.0, self.told[:, 1]) - self.seen) * L2.ease(dt, KERB_S * 0.5)
+      k = np.where(moved, self.seen < 0.05, L2.ease(dt, KERB_S))
+      self.off += (self.told[:, 0] - self.off) * k
+    return self.shown > 0.0
+
+
+class Side:
+  """A road that goes off to a side, where the last message had it in the world."""
+  __slots__ = ("off", "points", "shown", "told")
+
+  def __init__(self, told: SideTold, pose: Pose) -> None:
+    self.told: SideTold | None = None
+    self.shown, self.off = 0.0, np.zeros(0)
+    self.tell(told, pose, None)
+
+  def tell(self, told: SideTold, pose: Pose, before: Pose | None) -> None:
+    """before: where the car was thought to be until this message."""
+    points = pose.world(np.concatenate([told.near, told.far, told.inner]))
+    same = before is not None and points.shape == self.points.shape
+    self.off = pose.world(before.seen(self.points + self.off)) - points if same else np.zeros_like(points)
+    self.points, self.told = points, told
+
+  def seen(self, now: Pose) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """near, far and inner from where the car is now."""
+    p, n = now.seen(self.points + self.off), len(self.told.near)
+    return p[:n], p[n:2 * n], p[2 * n:]
+
+
 @dataclass(slots=True)
 class Gap:
-  """Where no line is drawn, by the way driven. opened: 0..1."""
+  """Where no line, or no kerb, is drawn, by the way driven. opened: 0..1."""
   a: float
   b: float
   told: tuple[float, float] | None
@@ -443,7 +606,9 @@ class LaneStrip:
 # --- the traffic light -----------------------------------------------------------------------------------------------
 class SignalRule:
   """Which lamp to show. trafficState 1 is a red light. 2 is not a green one: it only says that the model means to drive on,
-  which it does on every open road, so green has to come right after red, be seen by the camera or be told by the navigation."""
+  which it does on every open road, so green has to come right after red, be seen by the camera or be told by the navigation.
+  And never while the camera sees a red one, whoever says green. Less than 0: there is no plan, or none to go by, and nothing
+  that comes later is right after what was before."""
 
   def __init__(self) -> None:
     self.red_at = self.green_at = -math.inf
@@ -456,9 +621,13 @@ class SignalRule:
       self.green_at = now if now - self.red_at <= SIGNAL_RED_GAP_S else -math.inf
     elif traffic != 2:
       self.green_at = -math.inf
+      if traffic < 0:
+        self.red_at = -math.inf
     self.state = traffic
     if traffic == 1:
       return RED
+    if seen == 1:
+      return None
     if seen == 2 or navigation == "green" or 0.0 <= now - self.green_at < SIGNAL_GREEN_S:
       return GREEN
     return None
@@ -563,6 +732,7 @@ class RoadMarksView:
     self.strip = LaneStrip()
     self.last: float | None = None
     self.amount = 0.0
+    self.heard: RoadMarksInput | None = None     # the last picture's message as it first came
     self._forget()
 
   def _forget(self) -> None:
@@ -575,7 +745,13 @@ class RoadMarksView:
     self.width = 0.0
     self.center = self.slide = np.zeros(0)   # the middle of our lane in the world, and its way over from where it was, m to the right
     self.sides = [0.0, 0.0]      # the places of the outermost lines
+    self.kerbs: list[Kerb | None] = [None, None]
     self.gaps: list[Gap] = []
+    self.mouths: list[list[Gap]] = [[], []]  # in our left and our right kerb
+    self.ends: list[Gap] = []                # from where our road ends on
+    self.roads: dict[int, Side] = {}         # those that go off to a side; the ones that go are still told what they were
+    self.going: set[int] = set()
+    self.joined = 0.0            # while the car turns where our road ends: the far kerb goes on from one of them to the other
     self.paint: Layer | None = None
     self.posts: Posts | None = None
     self.shift: float | None = None
@@ -588,7 +764,12 @@ class RoadMarksView:
     if not 0.0 <= dt <= RESET_S:
       self._forget()
       self.signal, self.strip, self.amount, dt = Signal(), LaneStrip(), 0.0, 0.0
-    fresh = message is not None and now - message.received <= STALE_S
+    if message is not None:
+      # the same picture sent again, or one from before it, is nothing new and does not keep what is shown alive
+      if self.heard is not None and -RESET_S <= message.eof - self.heard.eof <= 0.0:
+        message = self.heard
+      self.heard = message
+    fresh = message is not None and now - message.received <= STALE_S and now - message.at <= PICTURE_MAX_S
     if not fresh and self.amount <= 0.0:
       if self.message is not None:
         self._forget()
@@ -599,30 +780,39 @@ class RoadMarksView:
     self.amount = L2.approach(self.amount, 1.0 if fresh else 0.0, dt, FADE_S)
     known = self.message
     # The way since then. Not much further than the messages go: without them the last speed is only a guess.
-    since = min(max(0.0, now - (self.shift or 0.0) - known.eof), STALE_S + LAG_MAX_S)
-    self.now = self.pose.moved(known.speed if known.speed > 0.1 else 0.0, known.yaw_rate, since)
+    since = min(max(0.0, now - (self.shift or 0.0) - known.eof), STALE_S + PICTURE_MAX_S)
+    self.now = self.pose.moved(known.speed if abs(known.speed) > 0.1 else 0.0, known.yaw_rate, since)
     for layer in (self.paint, self.posts):
       if layer is not None:
         layer.shown += (layer.told - layer.shown) * L2.ease(dt, MARK_FADE_S)
         layer.off *= math.exp(-dt / GLIDE_S)
-    self.road = L2.approach(self.road, float(fresh and bool(known.lines)), dt, FADE_S)
-    if self.lines:
+    told = known.center is not None
+    self.road = L2.approach(self.road, float(fresh and told), dt, FADE_S)
+    if len(self.center):
       self.slide *= math.exp(-dt / GLIDE_S)
       self.lines = {place: line for place, line in self.lines.items() if line.step(dt)}
-      self.width += (known.lane_width - self.width) * L2.ease(dt, GLIDE_S) if known.lines else 0.0
+      self.kerbs = [kerb if kerb is not None and kerb.step(dt) else None for kerb in self.kerbs]
+      self.width += (known.lane_width - self.width) * L2.ease(dt, GLIDE_S) if told else 0.0
       ends = [place for place, line in self.lines.items() if line.told is not None]
       for i, to in enumerate((min(ends), max(ends)) if ends else ()):
         self.sides[i] += (to - self.sides[i]) * L2.ease(dt, GLIDE_S)
-    for gap in self.gaps:
-      gap.opened = L2.approach(gap.opened, float(gap.told is not None), dt, FADE_S)
-      if gap.told is not None:
-        gap.a, gap.b = (v + (to - v) * L2.ease(dt, GLIDE_S) for v, to in zip((gap.a, gap.b), gap.told, strict=True))
-    self.gaps = [gap for gap in self.gaps if gap.told is not None or gap.opened > 0.0]
+    for gaps in (self.gaps, *self.mouths, self.ends):
+      for gap in gaps:
+        gap.opened = L2.approach(gap.opened, float(gap.told is not None), dt, FADE_S)
+        if gap.told is not None:
+          gap.a, gap.b = (v + (to - v) * L2.ease(dt, GLIDE_S) for v, to in zip((gap.a, gap.b), gap.told, strict=True))
+      gaps[:] = [gap for gap in gaps if gap.told is not None or gap.opened > 0.0]
+    self.joined = L2.approach(self.joined, float(known.center is None and known.end is not None), dt, FADE_S)
+    for name, side in list(self.roads.items()):
+      side.shown += ((0.0 if name in self.going else side.told.alpha) - side.shown) * L2.ease(dt, MARK_FADE_S)
+      side.off *= math.exp(-dt / KERB_S)
+      if name in self.going and side.shown < 0.01:
+        del self.roads[name]
     self.strip.update(known.lane_count if fresh else 0, known.lane_index if fresh else 0, dt)
     return True
 
   def _take(self, message: RoadMarksInput) -> None:
-    before = self.message
+    before, old = self.message, None
     if before is None or not 0.0 < message.eof - before.eof <= RESET_S:
       amount = self.amount
       self._forget()
@@ -658,9 +848,17 @@ class RoadMarksView:
         self.marks[name] = held
     self.paint = self._layer()
     self._posts(message)
-    self._open(message)
-    if message.lines:
-      self._lines(message)
+    for told in message.sides:
+      if told.id in self.roads:
+        self.roads[told.id].tell(told, self.pose, old)
+      else:
+        self.roads[told.id] = Side(told, self.pose)
+    self.going = self.roads.keys() - {told.id for told in message.sides}
+    self.gaps = self._open(message, self.gaps, message.open)
+    self.mouths = [self._open(message, gaps, told) for gaps, told in zip(self.mouths, message.mouths, strict=True)]
+    self.ends = self._open(message, self.ends, () if message.end is None or message.center is None else ((message.end, FOR_GOOD_M),))
+    if message.center is not None:
+      self._road(message)
 
   def _posts(self, message: RoadMarksInput) -> None:
     old, new = self.posts, message.posts
@@ -698,9 +896,10 @@ class RoadMarksView:
     shapes.points = pose.world(shapes.points)
     return Layer(shapes, marks, np.array([m.alpha for m in marks]), np.array([m.told for m in marks]), np.array([(m.ox, m.oy) for m in marks]))
 
-  def _open(self, message: RoadMarksInput) -> None:
-    old, self.gaps = self.gaps, []
-    ends = np.array(message.open, float).reshape(-1)
+  def _open(self, message: RoadMarksInput, old: list[Gap], told: tuple[tuple[float, float], ...]) -> list[Gap]:
+    """The gaps that there are now: those of before that are still told of, new ones, and the ones that go."""
+    gaps = []
+    ends = np.array(told, float).reshape(-1)
     if message.center is not None and len(ends):
       x = message.center[:, 0]
       ends = np.interp(ends, x, stations(message.center)) + np.minimum(0.0, ends - x[0]) + np.maximum(0.0, ends - x[-1])
@@ -711,31 +910,46 @@ class RoadMarksView:
         gap.told = a, b
       else:
         gap = Gap(a, b, (a, b))
-      self.gaps.append(gap)
+      gaps.append(gap)
     for gap in old:
       gap.told = None
-      self.gaps.append(gap)
+      gaps.append(gap)
+    return gaps
 
-  def _lines(self, message: RoadMarksInput) -> None:
-    """The message's lines and the curve that they run beside. Over a line the car gets into another lane: the message then
+  def _road(self, message: RoadMarksInput) -> None:
+    """The message's lines, the road's ends and the curve that they run beside. Over a line the car gets into another lane: the message then
     counts the places from there, and its curve is that lane's. On the screen the lines stay where they are."""
     new = message.center
     slide = np.zeros(len(new))
-    if self.road > 0.0 and self.lines:
+    kerbs, self.kerbs = self.kerbs, [None, None]
+    first = self.road <= 0.0 or not len(self.center)                 # then all of the road comes at once
+    if not first:
       old = self.pose.seen(self.center)
       old[:, 1] += self.slide
       at = np.clip(new[:, 0], old[0, 0], old[-1, 0])            # past the end of the old one as there
       slide = np.interp(at, old[:, 0], old[:, 1]) - np.interp(at, new[:, 0], new[:, 1])
       lanes = round(-float(np.interp(LANE_CHANGE_AT_M, new[:, 0], slide)) / message.lane_width)
+      for side, kerb in zip((1.0, -1.0), kerbs, strict=True):
+        if kerb is not None:
+          kerb.off = np.interp(new[:, 0], old[:, 0], kerb.off) + side * lanes * message.lane_width
+          kerb.seen = np.interp(new[:, 0], old[:, 0], kerb.seen)
       if lanes:
         slide += lanes * message.lane_width * np.hypot(1.0, np.gradient(new[:, 1], new[:, 0]))
         self.lines = {place - lanes: line for place, line in self.lines.items()}
         self.sides = [side - lanes for side in self.sides]
     else:
-      self.lines, self.width = {}, message.lane_width
-      self.sides = [float(min(line.place for line in message.lines)), float(max(line.place for line in message.lines))]
+      self.lines, self.width, kerbs = {}, message.lane_width, [None, None]
+      # in front of a crosswalk no line may be seen
+      count, index = (message.lane_count, message.lane_index) if message.lane_count else (1, 1)
+      places = [line.place for line in message.lines] or [1 - index, 1 + count - index]
+      self.sides = [float(min(places)), float(max(places))]
     self.center, self.slide = self.pose.world(new), slide
-    first = not self.lines                 # then all of the road comes at once
+    for i, (kerb, now) in enumerate(zip(kerbs, message.kerbs, strict=True)):
+      if kerb is not None:
+        kerb.told = now
+      elif now is not None:
+        kerb = Kerb(now, float(first))
+      self.kerbs[i] = kerb
     told = {line.place: line for line in message.lines}
     for place, line in self.lines.items():
       line.told = told.pop(place, None)
@@ -748,10 +962,26 @@ class RoadMarksView:
     p[:, 1] += self.slide
     return p
 
-  def open_now(self) -> list[tuple[float, float, float]]:
-    """[(from, to, how far it has opened)] along the road ahead."""
+  def open_now(self, gaps: list[Gap] | None = None) -> list[tuple[float, float, float]]:
+    """[(from, to, how far it has opened)] along the road ahead, for the lines or for others. Where it ends there is nothing more."""
     way = self.now.travel
-    return [(gap.a - way, gap.b - way, gap.opened * self.amount) for gap in self.gaps]
+    return [(gap.a - way, gap.b - way, gap.opened * self.amount) for gap in (*(self.gaps if gaps is None else gaps), *self.ends)]
+
+  def end_now(self) -> tuple[float, float] | None:
+    """(how far along the road ahead it ends, how much of that is seen)"""
+    gap = max(self.ends, key=lambda gap: gap.opened, default=None)
+    return None if gap is None else (gap.a - self.now.travel, gap.opened * self.amount)
+
+  def crossing(self) -> float | None:
+    """How far ahead the middle of the nearest junction is."""
+    ahead = []
+    for name, side in self.roads.items():
+      if name not in self.going:
+        n = len(side.told.near)
+        x = float(self.now.seen(side.points[[0, n]])[:, 0].mean())
+        if x > 0.0:
+          ahead.append(x)
+    return min(ahead, default=None)
 
   def stop_line(self, center) -> tuple[float, float] | None:
     """(x, y) of the nearest stop line across our way. center: the way's lateral at a distance ahead."""

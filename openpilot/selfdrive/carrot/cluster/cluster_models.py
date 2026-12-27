@@ -703,6 +703,7 @@ class ClusterUiState:
     nav_signal: HudTrafficSignal | None = None
     road_marks: object | None = None          # what is painted on the road (cluster_roadmarks.RoadMarksInput)
     road_signal: tuple[int, int] = (0, 0)     # longitudinalPlan.trafficState and signalObservationColor
+    ffsd: object | None = None                # what moves on the road, each with its time (cluster_ffsd_world.Told), in ClusterHudDisplayMode 5
     speed_known: bool = True   # False while the panel at the Jetson has no data from the comma: "--", not a standing car's 0
     ar: object | None = None   # cluster_ar.ArInput, in ClusterHudDisplayMode 4 on a Jetson
     guiding: bool = False      # navigation has a way to go: route_guidance is None for up to 1.3 s in the middle of a turn

@@ -168,6 +168,7 @@ test("a choice that only the Jetson can show is there but cannot be pressed on t
     const buttons = nodes.appDialogChoices.children;
     assert.deepEqual(buttons.map((button) => button.disabled), [0, 1, 2, 3, 4, 5, 6].map((value) => disabled && value === 4));
     assert.equal(buttons[4].textContent, mode.options.en[4] + (disabled ? " (Jetson output only)" : ""));
+    assert.equal(buttons[5].textContent, "FFSD cluster");
     await dialog.cancelAppDialog();
     await completion;
   }

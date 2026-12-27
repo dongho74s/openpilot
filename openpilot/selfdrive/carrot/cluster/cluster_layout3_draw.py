@@ -228,6 +228,10 @@ class Layout3DrawMixin:
     rl.rl_end()
 
   # --- frame -------------------------------------------------------------------------------------------------------
+  def _ffsd_drives(self, now: float) -> bool:
+    """Whether another road than layout 2's is drawn (cluster_ffsd_draw), which then needs not be worked out."""
+    return False
+
   def _draw_layout3(self, state: ClusterUiState) -> None:
     anim = self.__dict__.get("_l3_anim")
     if anim is None:
@@ -246,7 +250,7 @@ class Layout3DrawMixin:
     smoother = self.__dict__.get("_l2_smoother")
     if smoother is None:
       smoother = self.__dict__["_l2_smoother"] = L2.Layout2Smoother()
-    self._l2_view = smoother.update(state, now)
+    self._l2_view = smoother.update(state, now, not self._ffsd_drives(now))
     rl.clear_background(rl.Color(*L3.BG))
     k = float(getattr(self, "_render_scale", 1.0) or 1.0)   # supersampled frames: the target is k times the panel
     self._l3_scale = (self.width * k / L3.DESIGN_W, self.height * k / L3.PANEL_H)

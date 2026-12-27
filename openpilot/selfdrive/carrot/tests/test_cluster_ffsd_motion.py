@@ -1,0 +1,615 @@
+"""The FFSD cluster's road (ClusterHudDisplayMode 5) frame by frame: what the comma's messages do to it, sound ones and others."""
+import math
+import sys
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+CARROT_DIR = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(CARROT_DIR / "cluster"), str(CARROT_DIR / "cluster/tests"), str(Path(__file__).resolve().parent)]
+
+import cluster_ffsd_cars as CARS
+import cluster_ffsd_camera as C
+import cluster_ffsd_draw as F
+import cluster_ffsd_road as RD
+import cluster_ffsd_scene as SC
+import cluster_ffsd_world as W
+import cluster_layout2 as L2
+import cluster_road as R
+import cluster_roadmarks as M
+from cluster_models import CameraObject, DetectedVehicle, HudTrafficSignal, RadarPoint
+from test_cluster_road import box, mark, message, road
+
+BLANK = road(lanes=(), model_path=())
+EYE = R.Sight(C.Pose(0.0, R.pitch_for(F.BUMPER_Y[0], F.HORIZON_Y[0]), 0.0), F.BUMPER_Y[0])
+X = np.linspace(0.0, 150.0, 33)
+NAN = float("nan")
+
+
+def line(y=0.0, x=X, bend=0.0):
+  return NS(x=x.tolist(), y=(y + bend * x * x).tolist())
+
+
+def model(lead=None, bend=0.0, probs=(0.0, 0.95, 0.95, 0.0), sides=(-6.0, 6.0), stds=(0.2, 0.2), offs=(-5.1, -1.7, 1.7, 5.1), **changes):
+  leads = [NS(prob=lead[1], x=[lead[0]] * 6, y=[0.0] * 6, v=[lead[2]] * 6)] if lead else []
+  return NS(**dict(position=line(bend=bend), laneLines=[line(y, bend=bend) for y in offs], laneLineProbs=list(probs),
+                   roadEdges=[line(y, bend=bend) for y in sides], roadEdgeStds=list(stds), leadsV3=leads) | changes)
+
+
+class Drive:
+  """A comma that sends its messages, and the picture. what: the services that send nothing are left out."""
+
+  def __init__(self, speed=10.0, turn=0.0, clock=0.0):
+    self.now, self.eof, self.speed, self.turn, self.clock = 100.0, 0.0, speed, turn, clock
+    self.reader, self.scene = W.Reader(), SC.Scene()
+    self.data, self.stamps, self.marks, self.sent = {}, {}, None, {}
+    self.frame = 0
+    self.x = 0.0                                                     # how far we have driven
+
+  def send(self, name, data, t=None):
+    self.data[name], self.stamps[name] = data, round((self.now + self.clock if t is None else t) * 1e9)
+
+  def run(self, seconds, fps=20, state=None, **messages):
+    """messages: a service and what it says, called with the time, or None for one that is silent. -> the frames' scenes' values"""
+    out = []
+    say = {"carState": lambda t: NS(vEgo=self.speed, aEgo=0.0, gearShifter="drive"),
+           "livePose": lambda t: NS(angularVelocityDevice=NS(valid=True, z=-self.turn)), "modelV2": lambda t: model(), "marks": None} | messages
+    every = {"carState": 2, "livePose": 1, "modelV2": 1, "marks": 2, "radarState": 1, "liveTracks": 1}
+    for _ in range(round(seconds * fps)):
+      self.now += 1.0 / fps
+      self.x += self.speed / fps
+      self.frame += 1
+      at = self.now + self.clock
+      for name, words in say.items():
+        if words is None or self.frame % every[name]:
+          continue
+        if name == "marks":
+          self.marks = M.read_message(words(at) | {"timestampEof": round((at - 0.1) * 1e9)}, self.now, 0.1, self.now)
+          continue
+        data = words(at)
+        if name == "modelV2":
+          data.timestampEof = round((at - 0.06) * 1e9)
+        self.send(name, data)
+      dead = {name for name in self.stamps if at - self.stamps[name] * 1e-9 > 1.0}
+      told = self.reader.read(lambda name, dead=dead: None if name in dead else self.data.get(name), lambda name: self.stamps.get(name, 0), self.now)
+      shown = replace(BLANK, ffsd=told, road_marks=self.marks, **(state(at) if callable(state) else state or {}))
+      self.scene.update(shown, self.now)
+      surfaces = [*SC.road_lines(self.scene, EYE), SC.marks(self.scene, EYE), SC.route(self.scene, EYE, 1.0)]
+      for surface in surfaces:
+        if surface is not None:
+          assert np.isfinite(surface[0]).all() and np.isfinite(surface[1]).all()
+      out.append((self.scene.motion.speed, self.scene.motion.pose, [(car.x, car.y, car.alpha) for car in self.scene.cars], self.scene.light))
+    return out
+
+
+def sound(thing, seen=None, depth=0):
+  """Whether there is no nan and nothing endless anywhere in it but where it means that something has never been."""
+  seen = set() if seen is None else seen
+  if id(thing) in seen or depth > 12:
+    return True
+  seen.add(id(thing))
+  if isinstance(thing, float):
+    return not math.isnan(thing)
+  if isinstance(thing, np.ndarray):
+    return thing.dtype.kind != "f" or bool(np.isfinite(thing).all())
+  if isinstance(thing, dict):
+    return all(sound(v, seen, depth + 1) for v in thing.values())
+  if isinstance(thing, (list, tuple, set)):
+    return all(sound(v, seen, depth + 1) for v in thing)
+  names = [*getattr(thing, "__dict__", {}), *(n for c in type(thing).__mro__ for n in getattr(c, "__slots__", ()))]
+  return all(sound(getattr(thing, n, None), seen, depth + 1) for n in names) if type(thing).__module__.startswith("cluster_") else True
+
+
+# --- one bad word ----------------------------------------------------------------------------------------------------
+def bad_line(change):
+  def make(_t):
+    told = model()
+    change(told)
+    return told
+  return make
+
+
+STEEP = np.array([0.0, 0.0, 0.0, 1.0, 5.0, 20.0, 35.0])
+
+
+@pytest.mark.parametrize("bad", [
+  dict(carState=lambda t: NS(vEgo=NAN, aEgo=0.0, gearShifter="drive")),
+  dict(carState=lambda t: NS(vEgo=10.0, aEgo=NAN, gearShifter="drive")),
+  dict(carState=lambda t: NS(vEgo=1e30, aEgo=-math.inf, gearShifter="drive")),
+  dict(livePose=lambda t: NS(angularVelocityDevice=NS(valid=True, z=NAN))),
+  dict(livePose=lambda t: NS(angularVelocityDevice=NS(valid=True, z=1e20))),
+  dict(modelV2=lambda t: model(probs=(NAN, NAN, 0.9, NAN))),
+  dict(modelV2=lambda t: model(stds=(NAN, 0.2))),
+  dict(modelV2=lambda t: model(lead=(NAN, 0.98, 10.0))),
+  dict(modelV2=bad_line(lambda m: m.position.y.__setitem__(4, NAN))),
+  dict(modelV2=bad_line(lambda m: m.laneLines[1].y.__setitem__(4, NAN))),
+  dict(modelV2=bad_line(lambda m: m.roadEdges[0].y.__setitem__(4, math.inf))),
+  dict(modelV2=bad_line(lambda m: m.laneLines[2].y.__setitem__(4, 1e17))),
+  dict(modelV2=bad_line(lambda m: m.laneLines[1].x.__setitem__(0, -1e12))),
+  dict(modelV2=bad_line(lambda m: m.position.x.__setitem__(-1, 1e17))),
+  dict(modelV2=bad_line(lambda m: setattr(m.position, "x", [0.0] * 33))),
+  dict(modelV2=lambda t: model(laneLines=[line(y, np.linspace(0.0, 1e-6, 33)) for y in (-5.1, -1.7, 1.7, 5.1)])),
+  dict(modelV2=lambda t: model(laneLines=[NS(x=np.arange(0.0, 35.0, 5.0).tolist(), y=(STEEP + y).tolist()) for y in (-5.1, -1.7, 1.7, 5.1)])),
+  dict(marks=lambda t: message(center=[1.0, 0.0, 2.0, 1e17])),
+  dict(marks=lambda t: message(center=[1.0, 0.0, 1.0 + 2.0 ** -20, 1.0, 50.0, 0.0])),
+  dict(marks=lambda t: message(center=[0.0, -299.0, 0.06, 299.0, 50.0, -299.0])),
+  dict(marks=lambda t: message(center=[-10.0, 0.0, 0.0, 0.0, 50.0, 0.0, 100.0, 0.0], leftEdge=[5.0, 5.0, NAN, 5.0], leftEdgeAlpha=[1.0] * 4)),
+  dict(marks=lambda t: message(center=[-10.0, 0.0, 0.0, 0.0, 50.0, NAN, 100.0, 0.0])),
+  dict(marks=lambda t: message(center=[-10.0, 0.0, 0.0, 0.0, 50.0, 0.0], gaps=[NAN, 20.0], roadEnd=NAN)),
+  dict(marks=lambda t: message(speed=NAN)),
+  dict(marks=lambda t: message(marks=[mark(1, "stopLine", box(9.0, 9.4, -1.7, NAN))])),
+  dict(state=dict(radar_points=(RadarPoint("T1", 20.0, NAN, "liveTracks", relative_speed_mps=0.0),))),
+  dict(state=dict(radar_points=(RadarPoint("T1", 20.0, 0.0, "liveTracks", relative_speed_mps=NAN),))),
+  dict(state=dict(detected_vehicles=(DetectedVehicle("L1", 20.0, NAN, "radarState", relative_speed_mps=0.0),))),
+], ids=str)
+def test_one_bad_word_stops_nothing_and_does_not_stay(bad):
+  """The whole panel hangs on this road: nothing in it may go on for ever, and what was wrong is gone with the next good word."""
+  drive, good = Drive(), Drive()
+  both = dict(liveTracks=lambda t: NS(), radarState=lambda t: NS())
+  for one in (drive, good):
+    one.run(1.5, **both)
+  drive.run(0.1, **both | bad)
+  good.run(0.1, **both)
+  assert sound(drive.scene)
+  drive.run(4.0, **both)
+  good.run(4.0, **both)
+  assert sound(drive.scene) and drive.scene.motion.speed == pytest.approx(10.0, abs=0.01)
+  assert drive.scene.motion.pose.travel == pytest.approx(good.scene.motion.pose.travel, abs=0.6)
+  a, b = drive.scene.ground, good.scene.ground
+  assert a.known == b.known == 1.0 and [line.place for line in a.lines] == [line.place for line in b.lines]
+  assert np.abs(np.interp([5.0, 20.0, 60.0], a.q[:, 0], a.q[:, 1])).max() < 0.05
+
+
+def test_the_same_word_and_the_same_time_twice():
+  drive = Drive()
+  drive.run(1.0)
+  twice = W.Rate()
+  for t, v in ((1.0, 5.0), (1.0, 9.0), (1.0 + 1e-12, 7.0), (0.5, 3.0), (1.1, 6.0)):
+    twice.hear(1.0, t, v)
+  assert all(math.isfinite(twice.at(t)) for t in np.linspace(0.0, 3.0, 301)) and abs(twice.told[-1][2]) < 60.0
+  many = len(drive.scene.motion.times)
+  for _ in range(50):                                                # the panel asks for the same moment again
+    drive.scene.motion.step(drive.now, drive.reader.read(drive.data.get, lambda name: drive.stamps.get(name, 0), drive.now))
+  assert sound(drive.scene) and len(drive.scene.motion.times) <= many + 1
+
+
+# --- messages that come late, or no more -----------------------------------------------------------------------------
+def test_one_late_or_early_message_does_not_move_the_clock():
+  for name, wrong in (("carState", -5.0), ("carState", 0.9), ("carState", 1e4), ("livePose", 1e4), ("modelV2", 1e4), ("modelV2", -5.0),
+                      ("radarState", 1e4), ("liveTracks", 1e4)):
+    drive, good = Drive(), Drive()
+    seen = dict(liveTracks=lambda t: NS(), radarState=lambda t: NS(),
+                state=lambda t: dict(radar_points=(RadarPoint("T1", 30.0, 0.2, "liveTracks", relative_speed_mps=0.0),)))
+    for one in (drive, good):
+      one.run(2.0, **seen)
+    before = drive.stamps[name], drive.data[name]
+    late = model() if name == "modelV2" else before[1]
+    if name == "modelV2":
+      late.timestampEof = round((drive.now + wrong) * 1e9)
+    drive.send(name, late, drive.now + wrong)
+    drive.run(0.05, **seen | {name: None})
+    good.run(0.05, **seen)
+    drive.run(2.0, **seen)
+    good.run(2.0, **seen)
+    a, b = drive.scene, good.scene
+    assert a.motion.t == pytest.approx(b.motion.t, abs=0.002) and a.motion.pose.travel == pytest.approx(b.motion.pose.travel, abs=0.05), name
+    assert len(a.cars) == 1 and a.cars[0].alpha == 1.0 and a.cars[0].x == pytest.approx(b.cars[0].x, abs=0.05), name
+    before = a.ground.model_t
+    drive.run(0.5, **seen)
+    assert a.ground.known == 1.0 and a.ground.model_t > before + 0.3, name
+
+
+def test_another_comma_is_believed_after_some_words():
+  drive = Drive()
+  drive.run(1.0)
+  drive.clock = -50.0                                                 # it began anew
+  drive.run(3.0)
+  assert drive.scene.motion.speed == pytest.approx(10.0, abs=0.01) and drive.scene.ground.known == 1.0
+  assert drive.scene.motion.t == pytest.approx(drive.now - 50.0 - W.DELAY_S, abs=0.06)
+
+
+def test_a_late_picture_of_the_road_shows_nothing_that_is_past():
+  """A stop line that we passed does not come back when an old message arrives after the newer ones."""
+  drive = Drive()
+  drive.run(2.0, marks=lambda t: message(speed=10.0, center=[-10.0, 0.0, 40.0, 0.0, 100.0, 0.0]))
+  drive.marks = M.read_message(message(eof=drive.now - 5.2, speed=10.0, marks=[mark(7, "stopLine", box(25, 25.4, -1.7, 1.7))]), drive.now, 0.2, drive.now - 5.0)
+  drive.run(0.3)
+  assert "stopLine" not in drive.scene.ground.paint.kinds
+  drive.run(1.0, marks=lambda t: message(speed=10.0, center=[-10.0, 0.0, 40.0, 0.0, 100.0, 0.0]))
+  assert drive.scene.ground.amount == 1.0
+
+
+def test_the_ground_comes_to_a_stand_when_the_car_says_nothing():
+  drive = Drive()
+  drive.run(2.0)
+  before = drive.scene.motion.pose.travel
+  drive.run(10.0, carState=None)
+  assert drive.scene.motion.speed == 0.0 and 8.0 < drive.scene.motion.pose.travel - before < 16.0
+  out = drive.run(1.0, fps=60)
+  assert max(b[0] - a[0] for a, b in zip(out, out[1:], strict=False)) < 4.0          # and it goes on without a jerk
+  assert drive.scene.motion.speed == pytest.approx(10.0, abs=0.01)
+
+
+def test_backwards_only_by_the_lever_and_only_after_it_stood():
+  for sign in (1.0, -1.0):                                            # some cars tell the wheels' way, others do not
+    drive = Drive(speed=2.0)
+    reverse = dict(carState=lambda t, sign=sign: NS(vEgo=2.0 * sign, aEgo=0.0, gearShifter="reverse"))
+    lines = dict(marks=lambda t: message(speed=-2.0, center=[-10.0, 0.0, 40.0, 0.0, 100.0, 0.0]))
+    drive.run(1.0, **reverse, **lines)
+    before = drive.scene.motion.pose
+    drive.run(2.0, **reverse, **lines)
+    assert drive.scene.motion.speed == pytest.approx(-2.0, abs=0.01)
+    assert before.place(10.0, 0.0)[0] - drive.scene.motion.pose.place(10.0, 0.0)[0] == pytest.approx(4.0, abs=0.05)      # what stands goes away from us
+  drive = Drive(speed=3.0)
+  drive.run(1.0)
+  drive.run(0.3, carState=lambda t: NS(vEgo=3.0, aEgo=0.0, gearShifter="reverse"))
+  assert drive.scene.motion.speed == pytest.approx(3.0, abs=0.01)
+  drive.run(0.5, carState=lambda t: NS(vEgo=0.0, aEgo=0.0, gearShifter="reverse"))
+  drive.run(1.0, carState=lambda t: NS(vEgo=1.0, aEgo=0.0, gearShifter="reverse"))
+  assert drive.scene.motion.speed == pytest.approx(-1.0, abs=0.01)
+  drive.run(0.5, carState=lambda t: NS(vEgo=0.0, aEgo=0.0, gearShifter="reverse"))
+  drive.run(1.0, carState=lambda t: NS(vEgo=1.0, aEgo=0.0, gearShifter="drive"))
+  assert drive.scene.motion.speed == pytest.approx(1.0, abs=0.01)
+
+
+# --- who is ahead of us ----------------------------------------------------------------------------------------------
+LEAD = DetectedVehicle("L1", 28.0, 0.0, "radarState", relative_speed_mps=0.0, absolute_speed_kph=36.0)
+
+
+def shown(out):
+  return [car for car in out[-1][2] if car[2] > 0.0]
+
+
+def test_a_lead_that_is_only_kept_is_no_news():
+  drive, kept = Drive(), dict(detected_vehicles=(LEAD,))
+  assert len(shown(drive.run(2.0, radarState=lambda t: NS(), state=kept))) == 1
+  assert not shown(drive.run(5.0, state=kept))                        # radarState is silent, the state still has its last word
+  assert not shown(drive.run(2.0, radarState=lambda t: NS()))         # and then says that there is nobody
+
+
+def test_the_models_lead_when_there_is_no_radar():
+  seen = dict(detected_vehicles=(replace(LEAD, label="M1", source="modelV2.leadsV3", probability=0.98),))
+  drive = Drive()
+  cars = shown(drive.run(4.0, state=seen))
+  assert len(cars) == 1 and cars[0][0] == pytest.approx(30.0, abs=0.3) and cars[0][2] == 1.0
+  lead = CARS.ahead_of_us(drive.scene.cars, drive.scene.ground)
+  assert lead is not None and lead.lead and drive.scene.end.value == pytest.approx(30.0 - RD.BUMPER_M, abs=0.8)
+  assert not shown(Drive().run(4.0, radarState=lambda t: NS(), state=seen))          # the planner looked, and says that there is nobody
+
+
+def test_an_echo_that_was_trusted_once_does_not_become_a_car():
+  """Standing: the radar tells once of one that drives, then on and on of something at the same place that stands."""
+  drive = Drive(speed=0.0)
+  drive.run(1.0)
+  def echo(speed):
+    return dict(liveTracks=lambda t: NS(), state=dict(radar_points=(RadarPoint("T7", 20.0, 0.0, "liveTracks", relative_speed_mps=speed),)))
+  drive.run(0.05, **echo(5.0))
+  assert not any(car[2] > 0.0 for frame in drive.run(7.0, **echo(0.0)) for car in frame[2])
+  assert len(shown(drive.run(2.0, **echo(5.0)))) == 1                 # one that drives is one
+  assert not shown(drive.run(3.0, **echo(0.0)))
+
+
+def test_one_car_that_two_sensors_begin_apart_is_one_car():
+  """After a silence the camera's first word and the radar's can start two of them: one is drawn, and soon it is one again."""
+  drive = Drive()
+  drive.run(1.0)
+  def frames(seconds, camera=True, radar=True, speed=0.0):
+    out = []
+    for _ in range(round(seconds * 20)):
+      drive.now += 0.05
+      drive.send("carState", NS(vEgo=10.0, aEgo=0.0, gearShifter="drive"))
+      if radar:
+        drive.send("liveTracks", NS())
+      points = (RadarPoint("T5", 30.0, 0.0, "liveTracks", relative_speed_mps=speed),)
+      told = drive.reader.read(drive.data.get, lambda name: drive.stamps.get(name, 0), drive.now,
+                               ((0x461, drive.now - 0.02, CameraObject(9, 28.5, 0.1, 1.8, "truck")),) if camera else ())
+      drive.scene.update(replace(BLANK, ffsd=told, radar_points=points), drive.now)
+      out.append([car for car in drive.scene.cars if car.alpha > 0.5])
+    return out
+  frames(1.0, radar=False)
+  drive.scene.traffic.tracks[0].vx = 0.0                              # its first guess of a speed was far off
+  drive.scene.traffic.tracks[0].along = CARS.Axis(1.0, 0.0, 0.5)
+  assert max(len(cars) for cars in frames(3.0)[8:]) == 1
+  assert len(drive.scene.traffic.tracks) == 1 and set(drive.scene.traffic.keys) == {("r", "T5"), ("c", 9)}
+  assert drive.scene.cars[0].kinds == (("truck", 1.0),)
+
+
+def test_a_car_that_the_camera_loses_stays_while_the_radar_tells_of_him():
+  """Also when he is seen for less long than a car needs that only the radar has ever told of."""
+  drive, alphas = Drive(), []
+  drive.run(1.0)
+  for k in range(60):
+    drive.now += 0.05
+    drive.send("carState", NS(vEgo=10.0, aEgo=0.0, gearShifter="drive"))
+    drive.send("liveTracks", NS())
+    seen = ((0x461, drive.now - 0.02, CameraObject(9, 30.0, 0.1, 1.8, "car")),) if k < 3 else ()
+    told = drive.reader.read(drive.data.get, lambda name: drive.stamps.get(name, 0), drive.now, seen)
+    drive.scene.update(replace(BLANK, ffsd=told, radar_points=(RadarPoint("T5", 30.0, 0.0, "liveTracks", relative_speed_mps=0.0),)), drive.now)
+    alphas.append(max((car.alpha for car in drive.scene.cars), default=0.0))
+  first = next(i for i, alpha in enumerate(alphas) if alpha > 0.0)
+  assert first < 12 and all(b >= a for a, b in zip(alphas[first:], alphas[first + 1:], strict=False)) and alphas[-1] == 1.0
+
+
+# --- the lines without the marks -------------------------------------------------------------------------------------
+def test_the_marks_look_does_not_stay_without_them():
+  from cluster_models import LaneMarking
+  from test_cluster_road import line as mark_line, middle, straight
+  lanes = tuple(LaneMarking(0.0, style=style, model_points=straight(y)) for y, style in ((-1.7, "dashed"), (1.7, "solid")))
+  yellow = dict(marks=lambda t: message(speed=15.0, center=middle(), lines=[mark_line(0, "doubleSolid", "yellow"), mark_line(1, "dashed")], count=2, index=1))
+  drive = Drive(speed=15.0)
+  drive.run(2.0, **yellow, state=dict(lanes=lanes))
+  looks = {line.place: (max(line.styles, key=line.styles.get), max(line.colors, key=line.colors.get)) for line in drive.scene.ground.lines}
+  assert looks[0] == ("doubleSolid", "yellow") and looks[1] == ("dashed", "white")
+  drive.run(1.5, state=dict(lanes=lanes))                             # a short silence changes nothing
+  assert {line.place: set(line.styles) for line in drive.scene.ground.lines} == {0: {"doubleSolid"}, 1: {"dashed"}}
+  drive.run(3.0, state=dict(lanes=lanes))                             # then they look like the car's own camera says
+  assert {line.place: (set(line.styles), set(line.colors)) for line in drive.scene.ground.lines} == {0: ({"dashed"}, {"white"}), 1: ({"solid"}, {"white"})}
+
+
+def test_nothing_grows_with_messages_that_change_all_the_time():
+  from test_cluster_road import line as mark_line, middle
+  styles, turns = ("solid", "dashed", "doubleSolid", "doubleDashed"), [0]
+  def changing(t):
+    turns[0] += 1
+    k = turns[0]
+    return message(speed=10.0, center=middle(), lines=[mark_line(0, styles[k % 4], ("white", "yellow", "blue")[k % 3]), mark_line(1, styles[k % 2])],
+                   count=2, index=1, marks=[mark(k, "stopLine", box(30.0, 30.4, -1.7, 1.7))])
+  def echoes(t):
+    k = round(t * 20)
+    return dict(radar_points=(RadarPoint(f"T{k}", 30.0, 4.0 * (-1) ** k, "liveTracks", relative_speed_mps=0.0),))
+  points = dict(liveTracks=lambda t: NS(), state=echoes)
+  drive, sizes = Drive(), []
+  for _ in range(10):
+    drive.run(2.0, marks=changing, **points)
+    scene = drive.scene
+    ground, motion = scene.ground, scene.motion
+    sizes.append((sum(len(surface[0]) for surface in SC.road_lines(scene, EYE)), len(ground.paint.kinds), len(scene.traffic.tracks), len(motion.times),
+                  len(motion.speeds.told), len(motion.turns.told), max(len(line.styles) + len(line.colors) for line in ground.lines)))
+  assert all(max(later) <= 1.2 * max(first) for first, later in zip(zip(*sizes[:4], strict=True), zip(*sizes[4:], strict=True), strict=True)), sizes
+  assert sizes[-1][6] <= 7 and sizes[-1][3] < 60
+
+
+# --- the traffic light -----------------------------------------------------------------------------------------------
+def lamps(drive, seconds, plan, signal=None):
+  out = drive.run(seconds, state=lambda t: dict(road_signal=plan, nav_signal=signal(t) if callable(signal) else signal))
+  return [frame[3] and tuple(round(v) for v in frame[3].lamps) for frame in out]
+
+
+def test_no_green_light_that_nobody_saw():
+  drive = Drive(speed=0.0)
+  lamps(drive, 1.0, (2, 0))
+  red = HudTrafficSignal("red", 60, drive.now)                        # the navigation says red once and then nothing; the plan is to drive on
+  assert not any(seen and seen[2] for seen in lamps(drive, 6.0, (2, 0), red))
+  assert lamps(drive, 1.0, (1, 1))[-1] == (1, 0, 0)
+  assert not any(seen and seen[2] for seen in lamps(drive, 0.5, (-1, 0)))            # the plan is no longer one to go by
+  assert not any(seen and seen[2] for seen in lamps(drive, 3.0, (2, 0)))
+  assert lamps(drive, 1.0, (1, 1))[-1] == (1, 0, 0)
+  assert lamps(drive, 0.8, (2, 0))[-1] == (0, 0, 1)                   # right after red it is green
+
+
+# --- the panel's state -----------------------------------------------------------------------------------------------
+def panel(now):
+  """The panel's source in this mode, with a comma that says that it drives."""
+  from cluster_live import OpenpilotLiveSource
+  live = object.__new__(OpenpilotLiveSource)
+
+  class Sub(dict):
+    pass
+  live.sm = Sub(carState=NS(vEgo=10.0, aEgo=0.0, gearShifter="drive"), selfdriveState=NS(), carControl=NS(),
+                longitudinalPlan=NS(trafficState=1, signalObservationColor=0))
+  live.services = tuple(live.sm)
+  live.sm.logMonoTime = dict.fromkeys(live.sm, round(now * 1e9))
+  live.sm.alive, live.sm.valid = dict.fromkeys(live.sm, True), dict.fromkeys(live.sm, True)
+  live.parser = NS(gm_camera=NS(trail=None), car_brand="gm")
+  live.road_marks_mode = live.ffsd_mode = True
+  return live, replace(BLANK, cruise_display_state="engaged", lfa_active=True)
+
+
+def test_what_nobody_says_any_more_is_not_shown_as_on():
+  live, state = panel(100.0)
+  got = live._with_ffsd(state)
+  assert L2.status_chip(got)[1] and got.ffsd.car[1] == 10.0
+  live.sm.valid["carState"] = False                                   # the panel's speed goes on by it, and so does the road
+  live.sm.logMonoTime["carState"] += 10 ** 8
+  live.sm["carState"].vEgo = 9.0
+  assert live._with_ffsd(state).ffsd.car[1] == 9.0
+  live.sm.alive["carControl"] = False
+  assert L2.status_chip(live._with_ffsd(state)) == ("차간 유지", True)
+  live.sm.alive["selfdriveState"] = False
+  assert L2.status_chip(live._with_ffsd(state)) == ("수동 운전", False)
+  live.ffsd_mode = False                                              # the other modes are as they were
+  assert live._with_ffsd(state) is state
+
+
+def test_a_plan_that_is_not_valid_says_nothing_of_the_light():
+  live, state = panel(100.0)
+  assert live._with_road_marks(state).road_signal == (1, 0)
+  live.sm.valid["longitudinalPlan"] = False
+  live.sm["longitudinalPlan"].trafficState = 2
+  assert live._with_road_marks(state).road_signal == (-1, 0)
+
+
+def test_the_cameras_frames_that_come_again_are_heard_once():
+  reader, car = W.Reader(), CameraObject(5, 20.0, 0.0, 1.8, "car")
+  told = [reader.read(lambda name: None, lambda name: 0, 0.0, ((0x461, t, car),)).objects for t in (10.0, 10.0, 10.1, 10.05, 10.1, 3.0)]
+  assert [len(one) for one in told] == [1, 0, 1, 0, 0, 1]             # the last one: another comma's clock
+
+
+# --- how it goes from one word to the next ---------------------------------------------------------------------------
+def test_a_speed_changes_without_a_jump():
+  rate, seen = W.Rate(), []
+  for k in range(600):                                                # 100 frames a second, a word every 0.1 s that comes 0.12 s late
+    now = k * 0.01
+    if k % 10 == 0:
+      rate.hear(now - 0.12, now, 10.0 + 3.0 * math.sin(now) + 0.1 * (-1) ** (k // 10))
+    seen.append(rate.step(now - 0.12, 0.01))
+  assert np.abs(np.diff(seen[30:])).max() < 0.055                     # the words themselves change by 0.05 in that time
+
+
+def test_the_way_over_is_the_same_whatever_the_frames_are():
+  ends = []
+  for fps in (20, 60, 240):
+    off, speed = 1.0, 2.0
+    for _ in range(fps):
+      off, speed = W.settle(off, speed, 3.0, 1.0 / fps)
+    ends.append((off, speed))
+  assert ends[0] == pytest.approx(ends[1], rel=1e-6) and ends[0] == pytest.approx(ends[2], rel=1e-6)
+
+
+def test_a_far_road_that_bends_a_little_otherwise_does_not_go():
+  """At 60 m two metres are what half a metre is before us: it goes over. What is elsewhere before us goes, and comes again there."""
+  for bend, goes in ((2.0 / 60.0 ** 2, False), (1.2 / 14.0 ** 2, True)):
+    drive = Drive(speed=0.0)
+    drive.run(2.0)
+    least = 1.0
+    for _ in range(40):
+      drive.run(0.05, modelV2=lambda t, bend=bend: model(bend=bend))
+      least = min(least, float(drive.scene.ground.clear.min()), drive.scene.ground.known)
+    assert (least < 0.2) == goes and drive.scene.ground.clear.min() == drive.scene.ground.known == 1.0
+
+
+def test_a_kerb_that_is_less_sure_for_a_moment_stays():
+  drive = Drive()
+  drive.run(3.0)
+  assert drive.scene.ground.kerb_now(0).max() > 0.9
+  least = 1.0
+  for _ in range(6):
+    drive.run(0.05, modelV2=lambda t: model(stds=(1.9, 0.2)))
+    least = min(least, float(drive.scene.ground.kerb_now(0)[30:60].max()))
+  assert least > 0.6
+  drive.run(2.0, modelV2=lambda t: model(stds=(1.9, 0.2)))
+  assert drive.scene.ground.kerb_now(0)[30:60].max() < 0.05
+
+
+def test_lines_of_different_lengths_are_one_road():
+  short = np.linspace(0.0, 60.0, 17)
+  drive = Drive()
+  drive.run(1.5, modelV2=lambda t: model(laneLines=[line(-5.1), line(-1.7, short), line(1.7), line(5.1, short)], roadEdges=[line(-6.0, short), line(6.0)]))
+  assert drive.scene.ground.known == 1.0 and {one.place for one in drive.scene.ground.lines} >= {0, 1}
+
+
+def test_the_camera_guesses_a_distance_anew_and_he_is_the_same():
+  drive = Drive()
+  at = [35.0]
+  def frames(seconds):
+    out = []
+    for _ in range(round(seconds * 20)):
+      drive.now += 0.05
+      drive.frame += 1
+      drive.send("carState", NS(vEgo=10.0, aEgo=0.0, gearShifter="drive"))
+      drive.send("modelV2", model())
+      drive.data["modelV2"].timestampEof = round((drive.now - 0.06) * 1e9)
+      objects = (0x461, drive.now - 0.02, CameraObject(9, at[0], 0.1, 1.8, "car")),
+      told = drive.reader.read(drive.data.get, lambda name: drive.stamps.get(name, 0), drive.now, objects)
+      drive.scene.update(replace(BLANK, ffsd=told), drive.now)
+      out.append([(car.uid, car.x) for car in drive.scene.cars])
+    return out
+  frames(2.0)
+  before = drive.scene.cars[0]
+  at[0] = 46.0
+  out = frames(3.0)
+  assert {uid for frame in out for uid, _x in frame} == {before.uid}
+  xs = [frame[0][1] for frame in out]
+  assert xs[-1] == pytest.approx(48.0, abs=0.6) and max(b - a for a, b in zip(xs, xs[1:], strict=False)) < 1.5
+
+
+def test_a_car_does_not_jump_when_the_road_is_not_known_any_more():
+  """It is drawn nearer to the middle of its lane; where nobody knows the lanes it goes to its own place, on the ground, also in a turn."""
+  drive = Drive(turn=0.1)
+  seen = dict(liveTracks=lambda t: NS(), state=dict(radar_points=(RadarPoint("T1", 15.0, 1.1, "liveTracks", relative_speed_mps=0.0),)))
+  drive.run(3.0, **seen)
+  out = drive.run(3.0, fps=60, **seen, modelV2=None)
+  assert drive.scene.ground.known == 0.0
+  ys = [frame[2][0][1] for frame in out]
+  assert np.abs(np.diff(ys, n=2)).max() < 0.02
+
+
+def test_a_car_ahead_that_turns_as_we_do_stays_where_it_is_seen():
+  drive = Drive(speed=8.0, turn=0.3)
+  seen = dict(liveTracks=lambda t: NS(), state=dict(radar_points=(RadarPoint("T1", 12.0, -1.5, "liveTracks", relative_speed_mps=0.0),)))
+  drive.run(2.0, **seen, modelV2=None)
+  assert max(abs(frame[2][0][1] + 1.5) for frame in drive.run(3.0, **seen, modelV2=None)) < 0.9          # 3 m before it was let turn
+
+
+def test_a_corner_and_the_gap_in_the_kerb_go_by_together():
+  from test_cluster_road import CROSS, middle
+  drive = Drive()
+  marks = dict(marks=lambda t: message(speed=10.0, center=middle(), leftEdge=[8.0] * 23, rightEdge=[8.0] * 23, **moved(CROSS, (t - 102.1) * 10.0)))
+  drive.run(2.6, **marks)
+  ground = drive.scene.ground
+  for right in (0, 1):
+    a, b, opened, _least = max(ground.mouths_now(right), key=lambda span: span[2] * (span[1] - span[0]))
+    near, far, _inner = next(side for name, side in ground.roads.items() if name % 2 != right).seen(ground.now)
+    assert opened == 1.0 and a - ground.at == pytest.approx(near[0, 0], abs=0.15) and b - ground.at == pytest.approx(far[0, 0], abs=0.15)
+
+
+def moved(cross, way):
+  """The same junction, so much nearer."""
+  def nearer(flat):
+    return [v - way if i % 2 == 0 else v for i, v in enumerate(flat)]
+  return dict(sides=[one | dict(near=nearer(one["near"]), far=nearer(one["far"]), inner=nearer(one["inner"])) for one in cross["sides"]],
+              leftOpen=[v - way for v in cross["leftOpen"]], rightOpen=[v - way for v in cross["rightOpen"]])
+
+
+def test_the_other_modes_road_is_not_worked_out_here_and_comes_back():
+  smoother, state = L2.Layout2Smoother(), road(cruise_display_state="engaged")
+  for k in range(20):
+    full = smoother.update(state, 1.0 + k * 0.05)
+  for k in range(20):
+    none = smoother.update(state, 2.0 + k * 0.05, False)
+  for k in range(20):
+    again = smoother.update(state, 3.0 + k * 0.05)
+  assert len(full.lanes) == len(again.lanes) == 4 and all(alpha < 0.1 for _points, _style, alpha in none.lanes)
+  assert none.path_opacity == full.path_opacity == again.path_opacity == 1.0
+
+
+def test_a_way_that_comes_back_a_little_is_a_way():
+  """Where we stand or turn off sharply the model's way goes back by some decimetres at its end: most of its words at a stop do."""
+  way = NS(x=[0.0, 0.1, 0.2, *np.linspace(0.3, 6.0, 20), *np.linspace(5.9, 4.0, 10)], y=[0.0, 0.0, 0.0, *np.linspace(0.0, 4.0, 20), *np.linspace(4.2, 9.0, 10)])
+  drive = Drive(speed=3.0)
+  drive.run(1.0, modelV2=lambda t: model(position=way))
+  assert drive.scene.ground.route.told is not None and drive.scene.ground.known == 1.0
+
+
+# --- our way ---------------------------------------------------------------------------------------------------------
+def way_seen(scene, ahead):
+  """How much of our way is seen so far ahead of the camera, 0..1."""
+  points, colors, _first = SC.route(scene, EYE, 1.0)
+  x = scene.ground.route.at(SC.PATH_STEPS ** 1.35 * max(2.0, scene.end.value))[:, 0]
+  assert len(x) == len(points)
+  return float(np.interp(ahead, x, colors[..., 3].max(axis=1), right=0.0)) / 255.0
+
+
+def test_our_way_ends_at_the_car_ahead_as_he_is_drawn_whatever_speed_he_is_told_to_have():
+  drive = Drive()
+  drive.run(1.0)
+  scene = drive.scene
+  scene.cars = [CARS.Seen(5, 30.0, 0.0, 0.0, 1.0, (("car", 1.0),), 1.0, 0.0, True, -22.8)]
+  for _ in range(80):
+    scene._route_end(0.05)
+  assert scene.end.value == pytest.approx(30.0 - RD.BUMPER_M + 0.4, abs=0.1)
+  for k in range(40):                         # and goes with him at once
+    scene.cars = [replace(scene.cars[0], x=30.0 - 0.3 * k)]
+    scene._route_end(0.05)
+    assert scene.end.value == pytest.approx(scene.cars[0].x - RD.BUMPER_M + 0.4, abs=0.1)
+
+
+def test_the_roads_end_hides_our_way_beyond_it_but_not_when_we_go_over_it():
+  for end, hidden in ((40.0, True), (2.0, False)):
+    drive = Drive(speed=0.0)
+    drive.run(3.0, marks=lambda t, end=end: message(center=[-10.0, 0.0, 0.0, 0.0, 100.0, 0.0], roadEnd=end))
+    assert drive.scene.ground.end_now()[1] == 1.0
+    assert (way_seen(drive.scene, 55.0) < 0.05) == hidden and way_seen(drive.scene, 25.0) > 0.6
+
+
+def test_both_sides_of_the_field_go_over_into_the_dark():
+  xs = sorted((x, w, one.a, other.a) for x, _y, w, _h, one, other in F.FIELD_SIDES)
+  left, right = [v for v in xs if v[0] < R.CENTER_X], [v for v in xs if v[0] > R.CENTER_X]
+  assert left[0][0] == R.LEFT - F.FIELD_EDGE and right[-1][0] + right[-1][1] == R.RIGHT + F.FIELD_EDGE
+  for side in (left, right):
+    assert all(a[0] + a[1] == b[0] and a[3] == b[2] for a, b in zip(side, side[1:], strict=False))        # no gap and no step
+  assert left[0][2] == right[-1][3] == 255 and left[-1][3] == right[0][2] == 0
+  assert 40 <= left[-1][0] + left[-1][1] - R.LEFT <= 60

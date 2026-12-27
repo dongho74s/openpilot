@@ -1,5 +1,6 @@
 """ClusterHudDisplayMode (same name and range as huni6 cluster_egpu): which external HUD layout to show. 0 off,
-1 the current layout (default), 2 the speed / road scene / guidance layout; 3-6 draw layout 1 until they exist."""
+1 the current layout (default), 2 the speed / road scene / guidance layout, 3 the custom cluster, which 4 (over the camera's
+picture) and 5 (with a road whose view moves) are too; 6 draws layout 1 until it exists."""
 import importlib
 import json
 import sys
@@ -49,7 +50,7 @@ def test_display_mode_is_0_to_6_and_defaults_to_the_current_layout(value, mode):
 
 def test_slots_without_a_layout_draw_the_current_one():
   assert cluster_display_layout(0) == CLUSTER_DISPLAY_MODE_OFF
-  assert [cluster_display_layout(m) for m in range(1, 7)] == [1, 2, 3, 3, 1, 1]
+  assert [cluster_display_layout(m) for m in range(1, 7)] == [1, 2, 3, 3, 3, 1]
   assert cluster_display_layout(None) == 1
 
 

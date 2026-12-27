@@ -1,0 +1,456 @@
+"""ClusterHudDisplayMode 5, the FFSD cluster: layout 3 with a road in its middle that a camera sees which moves by itself."""
+import math
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+CARROT_DIR = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(CARROT_DIR / "cluster"), str(CARROT_DIR / "cluster/tests"), str(Path(__file__).resolve().parent)]
+
+import cluster_ffsd_camera as C
+import cluster_ffsd_draw as F
+import cluster_ffsd_ego as EGO
+import cluster_ffsd_scene as SC
+import cluster_layout3 as L3
+import cluster_road as R
+from cluster_ffsd_cars import Seen
+from cluster_models import HudLaunchInput, HudRouteGuidance, HudVehicleInfo, PhoneMediaInfo
+from test_cluster_layout3 import renderer_class  # noqa: F401  (the fixture)
+from test_cluster_road import CROSS, RENDER, ROAD, box, crossing, mark, middle, road, screen, straight, told  # noqa: F401
+
+BASE = C.Pose(0.0, R.pitch_for(F.BUMPER_Y[0], F.HORIZON_Y[0]), 0.0)
+
+
+def drive(view, kph, seconds, now=0.0, width=None, bend=0.0, dt=0.05):
+  """The frames until then; kph and width: numbers, or what they are after so many seconds. -> (time, share seen from above)"""
+  tops = []
+  for i in range(round(seconds / dt)):
+    now += dt
+    view.update(now, kph(i * dt) if callable(kph) else kph, width(i * dt) if callable(width) else width, bend)
+    tops.append(view.top.value)
+  return now, np.array(tops)
+
+
+# --- where the camera stands -----------------------------------------------------------------------------------------
+def test_a_stop_is_seen_from_above_after_a_while_and_the_way_from_behind():
+  view = C.AutoView()
+  now, tops = drive(view, 50.0, 3.0)
+  assert not view.stopped and tops.max() == 0.0
+  now, tops = drive(view, 0.0, 1.4, now)
+  assert tops.max() == 0.0                                                   # not yet
+  now, tops = drive(view, 0.0, 2.3, now)
+  assert view.stopped and tops[-1] == pytest.approx(0.96, abs=0.02) and np.all(np.diff(tops) >= 0.0)
+  now, _ = drive(view, 0.0, 3.0, now)
+  now, tops = drive(view, 5.0, 0.3, now)
+  assert view.stopped
+  now, tops = drive(view, 5.0, 2.0, now)
+  assert not view.stopped and tops[-1] < 0.06 and np.all(np.diff(tops) <= 0.0) and tops.min() >= 0.0
+  assert np.abs(np.diff(tops)).max() < 0.08                                  # and never in one jump
+
+
+def test_creeping_along_in_a_jam_changes_nothing():
+  view = C.AutoView()
+  now, _ = drive(view, 20.0, 5.0)
+  now, tops = drive(view, lambda t: 0.0 if t % 2.4 < 1.2 else 6.0, 30.0, now)
+  assert tops.max() == 0.0
+  now, tops = drive(view, 0.0, 1.6, now)
+  assert view.stopped
+  now, _ = drive(view, 6.0, 1.0, now)
+  assert view.stopped                                                        # it has only just been changed
+  now, _ = drive(view, 9.0, 0.5, now)
+  assert not view.stopped                                                    # but we are clearly off
+
+
+def test_the_first_speed_decides_at_once():
+  view = C.AutoView()
+  view.update(10.0, 0.0)
+  assert view.stopped and view.top.value == 1.0
+  view.update(12.5, 60.0)                                                    # it was not on the screen for a while
+  assert not view.stopped and view.top.value == 0.0
+
+
+def test_faster_and_on_a_wider_road_it_is_further_away():
+  assert np.all(np.diff([C.drive_zoom(v, 10.5) for v in (0, 30, 55, 80, 110)]) > 0.0)
+  assert np.all(np.diff([C.drive_zoom(55, w) for w in (3.5, 7, 10.5, 14, 17.5)]) > 0.0)
+  assert C.drive_zoom(200, 40) == C.ZOOM_MAX and C.drive_zoom(0, 2) == C.ZOOM_MIN
+  view = C.AutoView()
+  now, _ = drive(view, 30.0, 10.0, width=7.0)
+  near = view.pose(BASE, F.OVER)
+  now, _ = drive(view, 100.0, 0.05, now, 7.0)
+  assert 0.0 < view.pose(BASE, F.OVER).ln - near.ln < 0.02                    # slowly
+  now, _ = drive(view, 100.0, 20.0, now, 7.0)
+  far = view.pose(BASE, F.OVER)
+  assert far.ln > near.ln + 0.2 and far.pitch < near.pitch
+
+
+def test_a_number_of_lanes_that_jumps_does_not_move_it():
+  view = C.AutoView()
+  now, _ = drive(view, 50.0, 10.0, width=10.5)
+  before = view.pose(BASE, F.OVER)
+  now, _ = drive(view, 50.0, 12.0, now, lambda t: 10.5 if t % 2.0 < 1.0 else 14.0)
+  assert view.width == 10.5 and view.pose(BASE, F.OVER).ln == pytest.approx(before.ln, abs=1e-3)
+  now, _ = drive(view, 50.0, 12.0, now)                                       # and none is no other
+  assert view.width == 10.5
+  drive(view, 50.0, 15.0, now, 14.0)
+  assert view.width == 14.0 and view.pose(BASE, F.OVER).ln > before.ln + 0.05
+
+
+def test_without_a_speed_all_stays_as_it_is():
+  view = C.AutoView()
+  now, _ = drive(view, 80.0, 10.0)
+  before = view.pose(BASE, F.OVER)
+  now, tops = drive(view, None, 10.0, now)
+  assert tops.max() == 0.0 and view.pose(BASE, F.OVER).ln == pytest.approx(before.ln, abs=0.02)
+  now, _ = drive(view, math.nan, 1.0, now)
+  assert view.pose(BASE, F.OVER).ln == pytest.approx(before.ln, abs=0.02)
+  drive(view, 80.0, 1.0, now)
+  assert view.pose(BASE, F.OVER).ln == pytest.approx(before.ln, abs=0.02)
+
+
+def test_it_turns_a_little_to_where_we_go():
+  view = C.AutoView()
+  drive(view, 40.0, 15.0, bend=5.0)
+  assert view.pose(BASE, F.OVER).yaw == pytest.approx(math.radians(C.YAW_DEG), rel=0.02)
+  assert view.pose(BASE, F.OVER, (0.5, 0.6)).pitch == pytest.approx(max(0.5, min(0.6, BASE.pitch)), abs=0.06)
+
+
+def test_it_is_at_the_same_place_however_many_frames_there_are():
+  ends = []
+  for dt in (0.01, 0.05, 0.1):
+    view = C.AutoView()
+    now, _ = drive(view, 60.0, 4.0, dt=dt)
+    now, _ = drive(view, 0.0, 2.5, now, dt=dt)
+    ends.append(view.top.value)
+  assert max(ends) - min(ends) < 0.06 and 0.3 < ends[0] < 0.8
+
+
+# --- what it sees ----------------------------------------------------------------------------------------------------
+POSES = [BASE, C.Pose(0.24, BASE.pitch - 0.05, 0.07), C.Pose(-0.2, BASE.pitch + 0.05, -0.07), F.OVER, F.OVER_NAV, C.Pose(0.6, F.OVER.pitch, 0.0),
+         C.mix(BASE, F.OVER, 0.5)]
+
+
+@pytest.mark.parametrize("pose", POSES)
+def test_our_rear_bumper_is_always_on_its_row(pose):
+  eye = R.Sight(pose, 400.0)
+  assert eye.project(R.REAR_M, 0.0) == pytest.approx([R.CENTER_X, 400.0], abs=1e-6)
+  assert eye.project(eye.near, 0.0)[1] > R.PANEL_H and np.all(np.diff(eye.grid) > 0.0)
+  x = np.array([0.0, 5.0, 50.0])
+  assert np.allclose(eye.ahead(eye.deep(x)), x)
+  # the models are projected as the ground is, and the depth buffer has what is nearer in front
+  m = np.array(eye.matrix(12.0, 3.0, 0.6, 0.8, 0.9)).reshape(4, 4)
+  out = m @ np.array([1.0, 1.5, 2.0, 1.0])                                   # right, up, ahead of a car that points to the right
+  place = 12.0 + 0.9 * (2.0 * 0.8 - 1.0 * 0.6), 3.0 + 0.9 * (2.0 * 0.6 + 1.0 * 0.8), 0.9 * 1.5
+  assert out[:2] / out[3] == pytest.approx(eye.project(*place), abs=1e-6)
+  back = m @ np.array([1.0, 1.5, 4.0, 1.0])
+  assert back[2] / back[3] < out[2] / out[3] <= 0.0
+
+
+def test_from_behind_the_horizon_is_where_it_should_be_and_the_axis_as_far_down_as_an_fsd_screens():
+  for bumper, horizon in ((F.BUMPER_Y[0], F.HORIZON_Y[0]), (F.BUMPER_Y[1], F.HORIZON_Y[1]), (F.BUMPER_Y[1], F.HORIZON_Y[1] + F.HORIZON_Y[2])):
+    eye = R.Sight(C.Pose(0.0, R.pitch_for(bumper, horizon), 0.0), bumper)
+    assert eye.project(1e7, 0.0)[1] == pytest.approx(horizon, abs=0.01)
+    assert math.degrees(math.asin(-eye.axis[2])) == pytest.approx(23.0)
+  assert 30.0 < math.degrees(BASE.pitch) < 35.0
+
+
+def car_box(eye):
+  """Our car's (left, right, top, bottom) on the panel."""
+  points = np.concatenate([part.points for part in EGO.read().parts]) * R.EGO_SCALE
+  p = eye.project(R.EGO_MIDDLE_M + points[:, 2], points[:, 0], points[:, 1])
+  return p[:, 0].min(), p[:, 0].max(), p[:, 1].min(), p[:, 1].max()
+
+
+def test_our_car_is_large_enough():
+  if not EGO.MESH.is_file():
+    pytest.skip("our car's model is not there")
+  left, right, *_ = car_box(R.Sight(BASE, F.BUMPER_Y[0]))
+  assert 115.0 < right - left < 150.0
+  left, right, *_ = car_box(R.Sight(replace(BASE, ln=math.log(C.ZOOM_MAX)), F.BUMPER_Y[0]))
+  assert right - left > 85.0
+  _left, _right, top, bottom = car_box(R.Sight(F.OVER, F.BUMPER_Y[0]))
+  assert 165.0 < bottom - top < 210.0 and bottom < R.PANEL_H
+
+
+def test_a_junction_ahead_of_us_at_a_stop_is_seen_from_further_away():
+  for over, bumper in ((F.OVER, F.BUMPER_Y[0]), (F.OVER_NAV, F.BUMPER_Y[1])):
+    ln = R.to_see(over, bumper, 25.0, 100.0)
+    assert R.Sight(replace(over, ln=ln), bumper).project(25.0, 0.0)[1] == pytest.approx(100.0, abs=1e-6)
+  ends = []
+  for see in (-math.inf, 0.2, 5.0):
+    view = C.AutoView()
+    for i in range(400):
+      view.update(i * 0.05, 0.0, see_ln=see)
+    ends.append(view.pose(BASE, F.OVER).ln - F.OVER.ln)
+    now = 20.0
+    for i in range(400):
+      view.update(now + i * 0.05, 50.0, see_ln=see)
+    assert view.pose(BASE, F.OVER).ln == pytest.approx(math.log(C.drive_zoom(50.0, C.ROAD_WIDTH_M)), abs=0.01)     # only then
+  assert ends == pytest.approx([0.0, 0.2, -math.log(0.62)], abs=0.01)
+
+
+def test_the_width_is_the_messages_or_the_models():
+  from types import SimpleNamespace as NS
+  x = np.linspace(-10.0, 60.0, 29)
+  sides = np.stack([np.full(29, -6.0), np.full(29, 5.0)])
+  seen = dict(known=1.0, kerb_told=[True, True], q=np.stack([x, np.zeros(29)], axis=1), beside_now=lambda: sides)
+  marks = told(lines=ROAD, count=4, index=2)
+  assert F.road_width(NS(message=marks, amount=1.0, **seen)) == 14.0
+  assert F.road_width(NS(message=marks, amount=0.0, **seen)) == F.road_width(NS(message=None, amount=0.0, **seen)) == 11.0
+  assert F.road_width(NS(message=None, amount=0.0, **seen | {"kerb_told": [False, True]})) is None
+
+
+def test_our_car_file_is_read_and_lit():
+  if not EGO.MESH.is_file():
+    pytest.skip("our car's model is not there")
+  model = EGO.read()
+  points = np.concatenate([part.points for part in model.parts])
+  assert 1.7 < np.ptp(points[:, 0]) < 2.4 and 4.8 < np.ptp(points[:, 2]) < 5.5
+  assert model.parts[0].lamp is None and {0, 1, 2} <= {part.lamp for part in model.parts[1:]}
+  assert (model.skin is None) == (model.glow is None) == (model.parts[0].places is None)
+  for part in model.parts:
+    if model.skin is not None:
+      assert model.skin.is_file() and model.glow.is_file()
+      assert part.places.shape == (len(part.points), 2) and 0.0 <= part.places.min() <= part.places.max() <= 1.0
+      continue
+    paint = EGO.shade(part, np.array([0.0, 4.0, -8.0]))
+    assert paint.dtype == np.uint8 and paint.shape == (len(part.points), 4)
+
+
+def mesh(path, pictures):
+  """A car of one triangle with a brake lamp, as an older file (a colour for each part) or as one with pictures."""
+  import json
+  corners = np.array([[1000, 900, 0, 0], [1000, -900, 0, 0], [-1000, 0, 1500, 0]], "<i2")            # ahead, left, up, mm
+  arrays = {"pos": corners.tobytes(), "nrm": np.array([[0, 0, 127, 0]] * 3, np.int8).tobytes(), "idx": np.array([0, 1, 2], "<u2").tobytes() + b"\0\0",
+            "light": b"\xff\xff\xff\0", "uv": np.array([[0, 0], [65535, 0], [0, 65535]], "<u2").tobytes(), "shine": b"\0\x80\xff\0"}
+  at, data = {}, b""
+  for name, held in arrays.items():
+    at[name], data = len(data), data + held
+  part = dict(vertices=3, triangles=1, color=[1.0, 0.5, 0.0], gloss=0.5, **at)
+  head = dict(unit=0.001, parts=[part | {"lamp": None}, part | {"lamp": "brake"}, *([part | {"lamp": "head"}] if pictures else [])])
+  if pictures:
+    head |= {"skin": "a/../skin.png", "glow": "glow.png"}
+  head = json.dumps(head).encode()
+  path.write_bytes(b"HLM1" + np.array(len(head), "<u4").tobytes() + head + data)
+  return EGO.read(path)
+
+
+def test_a_file_with_pictures_and_an_older_one(tmp_path):
+  old = mesh(tmp_path / "old.bin", False)
+  assert old.skin is None is old.glow and [part.lamp for part in old.parts] == [None, 1] and old.parts[0].places is None
+  assert np.allclose(old.parts[0].points, [[-0.9, 0.0, 1.0], [0.9, 0.0, 1.0], [0.0, 1.5, -1.0]])      # right, up, ahead
+  dark, lit = (EGO.shade(old.parts[1], np.array([0.0, 4.0, -8.0]), level) for level in (0.0, 1.0))
+  assert np.all(lit[:, 0] >= dark[:, 0]) and lit[:, 0].min() == 255 and np.all(dark[:, 3] == 255)
+  new = mesh(tmp_path / "new.bin", True)
+  assert (new.skin, new.glow) == (tmp_path / "skin.png", tmp_path / "glow.png")                    # beside it, wherever it says they are
+  assert [part.lamp for part in new.parts] == [None, 1, EGO.HEAD] and new.parts[0].places.tolist() == [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+  assert new.parts[0].gloss.tolist() == pytest.approx([0.0, 128 / 255, 1.0])
+  (tmp_path / "bad.bin").write_bytes(b"nothing of the kind")
+  with pytest.raises(ValueError):
+    EGO.read(tmp_path / "bad.bin")
+
+
+# --- how it looks ----------------------------------------------------------------------------------------------------
+def test_mode_3_keeps_its_own_look():
+  assert R.PANEL.look is R.CUSTOM is not R.Sight.look
+  look = R.CUSTOM
+  assert (look.line_m, look.dash_line_m, look.dash_m, look.dash_period_m, look.path_half_m) == (0.11, 0.11, 3.0, 8.0, 0.86)
+  assert look.paint is R.PAINT and look.thin == 1.0 and look.aside is None is look.band_px
+
+
+def test_lines_are_as_wide_to_our_car_as_on_an_fsd_screen():
+  look, wide = R.FFSD, 2.0 * R.EGO_SCALE
+  assert look.line_m / wide == pytest.approx(0.06, abs=0.006) and look.dash_line_m / wide == pytest.approx(0.10, abs=0.006)
+  eye, x = R.Sight(BASE, F.BUMPER_Y[0]), np.linspace(0.0, 4.0, 9)
+  for width in (look.line_m, look.dash_line_m):
+    row = strand(eye, x, np.zeros(9), width)
+    assert (row[1] - row[0]) / float(eye.metre(2.0)) == pytest.approx(width, rel=0.12)
+  soft = strand(eye, x, np.zeros(9), look.line_m, blur=0.4)                    # moving sideways it gets soft, and stays where it is
+  assert soft[1] - soft[0] > 2.0 * (row[1] - row[0]) and soft.mean() == pytest.approx(R.CENTER_X, abs=0.1)
+
+
+def strand(eye, x, y, width, blur=0.0):
+  """Where a line is half as bright as in its middle, to the left and to the right, px."""
+  p = np.stack([x, y], axis=1)
+  rows = SC.Rows([len(x)])
+  points, colors = SC.strands(eye, rows, p, rows.across(p), width, np.array([214, 202, 186]), np.ones(len(x)), blur, 0.6)
+  row, seen = points[4, :, 0], colors[4, :, 3]
+  half = seen.max() / 2.0
+  return np.array([np.interp(half, seen[:2], row[:2]), np.interp(-half, -seen[2:], row[2:])])
+
+
+@pytest.mark.parametrize("kph", [0.0, 60.0, 100.0])
+def test_dashes_swell_and_go_as_on_a_film(kph):
+  """However fast we go there is as much paint on the road, and it is where the dashes are."""
+  look = R.FFSD
+  s = np.linspace(0.0, 10.0 * look.dash_period_m, 6401)
+  blur = np.full(len(s), float(SC.dash_blur(kph / 3.6, 0.0)))
+  share = SC.dash_share(s, blur, look.dash_m, look.dash_period_m)
+  assert share.min() >= 0.0 and share.max() == pytest.approx(1.0) and share[:-1].mean() == pytest.approx(look.dash_m / look.dash_period_m, abs=0.002)
+  assert share[(s % look.dash_period_m) == look.dash_m * 0.5].min() == pytest.approx(1.0)
+  assert np.interp([look.dash_period_m, look.dash_period_m + look.dash_m], s, share) == pytest.approx([0.5, 0.5], abs=0.01)
+  assert np.abs(np.diff(share)).max() / (s[1] - s[0]) == pytest.approx(2.0 / blur[0], rel=0.02)
+  assert SC.STILL_M <= blur[0] <= SC.BLUR_MAX_M and SC.dash_blur(-20.0, 0.0) == SC.dash_blur(20.0, 0.0)
+  far = SC.dash_share(s, np.full(len(s), 40.0), look.dash_m, look.dash_period_m)      # no longer dashes but a faint line
+  assert np.ptp(far) < 0.1 and far.mean() == pytest.approx(look.dash_m / look.dash_period_m, abs=0.01)
+
+
+def test_lines_get_dark_far_ahead_and_far_beside():
+  eye = R.Sight(BASE, F.BUMPER_Y[0])
+  assert np.all(eye.far_fade([-5.0, 10.0, 40.0]) == 1.0) and eye.far_fade(80.0) < 0.6 and eye.far_fade(R.FAR_M) == 0.0
+  assert R.aside(eye, np.array([0.0, -9.0, 13.5, 18.0, -30.0])).tolist() == pytest.approx([1.0, 1.0, 0.75, 0.5, 0.5])
+
+
+def test_the_roads_end_is_a_thin_line_with_little_beside_it():
+  eye = R.Sight(BASE, F.BUMPER_Y[0])
+  middle = R.Middle(np.array([[float(x), 0.0] for x in range(-10, 101, 5)]))
+  (points, band), (_line, paint) = R.kerbs(eye, middle, eye.grid[None], np.full((1, R.ROWS), 4.0), np.array([1.0]), np.ones((1, R.ROWS)))
+  before = R.kerbs(R.PANEL, middle, R.GRID[None], np.full((1, R.ROWS), 4.0), np.array([1.0]), np.ones((1, R.ROWS)))[0][1]
+  assert band[..., 3].max() <= 0.41 * before[..., 3].max() and max(R.FFSD.band_across) <= 0.9
+  assert 100.0 < paint[..., 3].max() and np.all(paint[..., :3] < 80.0)
+  far = eye.grid > 60.0
+  assert band[0][far][..., 3].max() < 0.2 * band[..., 3].max()                  # the band is gone before the line
+
+
+# --- drawn -----------------------------------------------------------------------------------------------------------
+NAV = HudRouteGuidance(130, 2, "국제대로", 38900, 2820, "navdy", turn_type=13)
+SONG = PhoneMediaInfo(title="아주 길어서 흘러가는 노래 제목 하나", artist="가수", is_playing=False, position_ms=61000, duration_ms=213000,
+                      received_at_ms=1)
+SIDES = slice(0, int(R.LEFT - F.FIELD_EDGE)), slice(int(R.RIGHT + F.FIELD_EDGE), 1920)
+
+
+@RENDER
+@pytest.mark.parametrize("changes", [
+  dict(speed_kph=50.0, display_speed_kph=50.0), dict(speed_kph=0.0, display_speed_kph=0.0), dict(speed_kph=100.0, display_speed_kph=100.0, route_guidance=NAV),
+  dict(speed_kph=0.0, display_speed_kph=0.0, route_guidance=NAV, phone_media=SONG),
+  dict(speed_kph=30.0, phone_media=SONG, left_blindspot=True, left_signal=True),
+  dict(speed_kph=30.0, safety_sign_type=1, safety_sign_distance_m=300, safety_sign_limit_kph=50)], ids=["drive", "stop", "nav", "all", "bsm", "sign"])
+def test_beside_the_middle_field_it_is_layout_3(screen, changes):  # noqa: F811
+  pictures = []
+  for ffsd in (False, True):
+    renderer, draw = screen()
+    renderer.set_ffsd_mode(ffsd)
+    pictures.append(draw(lambda now: crossing(now, **changes), 60))
+  for field in SIDES:
+    assert np.array_equal(pictures[0][:, field], pictures[1][:, field])
+  assert np.abs(pictures[0] - pictures[1])[:, 700:1220].max() > 100                      # and in it another picture
+
+
+@RENDER
+def test_reversing_and_the_sport_screen_are_layout_3s(screen):  # noqa: F811
+  """Both take the driving layout's place, road and all."""
+  def launch(now):
+    state = crossing(now, gear_text="D", speed_kph=0.0, display_speed_kph=0.0, vehicle_info=HudVehicleInfo(engine_rpm=2000.0))
+    return replace(state, launch=HudLaunchInput(now, 0.0, True, True, True, 0.6))
+  for scene in (lambda now: crossing(now, gear_text="R", speed_kph=0.0, display_speed_kph=0.0), launch):
+    pictures = []
+    for ffsd in (False, True):
+      renderer, draw = screen()
+      renderer.set_ffsd_mode(ffsd)
+      pictures.append(draw(scene, 60))
+    assert np.array_equal(*pictures)
+
+
+@RENDER
+def test_a_stop_and_an_arrow_under_our_car(screen):  # noqa: F811
+  """From above with our car on it an arrow of our lane goes before we drive over it; layout 3 keeps it."""
+  def arrow(now):
+    eof = math.floor(now * 10.0) / 10.0
+    return road(speed_kph=0.0, road_marks=told(eof, marks=[mark(1, "arrow", box(2.5, 7.0, -0.3, 0.3)), mark(2, "arrow", box(2.5, 7.0, 3.2, 3.8))],
+                                               lines=ROAD), cruise_display_state="engaged", model_path=())
+  left = {}
+  for ffsd in (False, True):
+    renderer, draw = screen()
+    renderer.set_ffsd_mode(ffsd)
+    draw(arrow, 60)
+    left[ffsd] = renderer._ffsd_held.ground.paint.left.tolist() if ffsd else renderer._road_marks.paint.shown.tolist()
+  assert left[False] == pytest.approx([1.0, 1.0]) and left[True] == pytest.approx([0.0, 1.0])
+
+
+@RENDER
+def test_the_ground_is_as_dark_as_beside_the_road_and_the_lamps_shine_only_when_on(screen):  # noqa: F811
+  from cluster_layout3 import BG
+  bare = dict(lanes=(), left_road_edge_points=(), right_road_edge_points=(), speed_kph=50.0)
+  pictures = {}
+  for lamps in (0, 2, 3):
+    renderer, draw = screen()
+    renderer.set_ffsd_mode(True)
+    renderer._l2_exterior_lamps = lambda state, lamps=lamps: lamps
+    pictures[lamps] = draw(road(**bare), 30)
+  eye = renderer._ffsd_eye(road(**bare), renderer._road_l3_view, renderer._ffsd_now())
+  px, py = eye.project(9.0, 3.5)
+  assert np.abs(pictures[0][int(py), int(px)] - np.array(BG[:3])).max() <= 3
+  left, top = eye.project(R.LAMP_AT_M[0] + 0.3, -1.25, R.LAMP_UP_M)
+  at = int(top), int(left)
+  assert pictures[0][at].max() < 40 < 170 < pictures[2][at].min()
+  assert pictures[3].astype(int).sum() > pictures[2].astype(int).sum()
+
+
+@RENDER
+def test_our_white_car_is_white_without_blotches(screen):  # noqa: F811
+  if not EGO.MESH.is_file():
+    pytest.skip("our car's model is not there")
+  renderer, draw = screen()
+  renderer.set_ffsd_mode(True)
+  got = draw(road(speed_kph=50.0, model_path=(), ego_model="traverse"), 30)
+  eye = renderer._ffsd_eye(road(speed_kph=50.0), renderer._road_l3_view, renderer._ffsd_now())
+  left, right, top, bottom = (int(v) for v in car_box(eye))
+  car = got[top:bottom, left:right]
+  white = car[(car.min(axis=2) > 110) & (np.ptp(car, axis=2) < 22)]
+  assert len(white) > 0.35 * car.shape[0] * car.shape[1] and 160 < np.median(white) < 240 and np.percentile(white, 95) > 185
+
+
+@RENDER
+def test_another_car_and_a_missing_file_are_clay(screen, monkeypatch, capsys):  # noqa: F811
+  renderer, draw = screen()
+  renderer.set_ffsd_mode(True)
+  clay = draw(lambda now: crossing(now, ego_model="another"), 20)
+  assert "_ffsd_car" not in vars(renderer)
+  monkeypatch.setattr(EGO, "MESH", Path("/nowhere/at/all.bin"))
+  monkeypatch.setattr(EGO.read, "__defaults__", (Path("/nowhere/at/all.bin"),))
+  renderer, draw = screen()
+  renderer.set_ffsd_mode(True)
+  got = draw(lambda now: crossing(now, ego_model="traverse"), 20)
+  assert np.abs(got - clay).max() <= 1 and capsys.readouterr().out.count("our car's model is unavailable") == 1
+
+
+@RENDER
+def test_without_a_jetson_it_is_the_models_road(screen):  # noqa: F811
+  renderer, draw = screen()
+  renderer.set_ffsd_mode(True)
+  got = draw(road(speed_kph=50.0, cruise_display_state="engaged"), 30)
+  eye = renderer._ffsd_eye(road(speed_kph=50.0), renderer._road_l3_view, renderer._ffsd_now())
+  px, py = eye.project(6.0, -1.75)
+  assert got[int(py), int(px) - 3:int(px) + 4].max() > 150
+
+
+@RENDER
+def test_a_junction_before_us_is_seen_whole(screen):  # noqa: F811
+  def stop(now, **more):
+    eof = math.floor(now * 10.0) / 10.0
+    return road(speed_kph=0.0, road_marks=told(eof, center=middle(), lines=ROAD, **more))
+  renderer, draw = screen()
+  renderer.set_ffsd_mode(True)
+  draw(stop, 80)
+  near = renderer._ffsd_eye(stop(0.0), renderer._road_l3_view, renderer._ffsd_now())
+  draw(lambda now: stop(now, **CROSS), 200)
+  far = renderer._ffsd_eye(stop(0.0), renderer._road_l3_view, renderer._ffsd_now())
+  assert near.project(31.0, 0.0)[1] < -20.0 < 0.0 < far.project(31.0, 0.0)[1]
+  assert float(far.metre(R.REAR_M)) == pytest.approx(0.62 * float(near.metre(R.REAR_M)), rel=0.03)
+
+
+@RENDER
+def test_nothing_on_the_road_is_cut_off_at_the_sides_of_the_field(screen):  # noqa: F811
+  """Cars that are half beside it, on both sides of us."""
+  renderer, draw = screen()
+  renderer.set_ffsd_mode(True)
+  state = road(speed_kph=54.0, display_speed_kph=54.0, route_guidance=NAV)
+  draw(lambda now: replace(state), 30)
+  cars = [Seen(i, 0.0, y, 0.0, 1.0, (("car", 1.0),), 1.0, 0.0, False, 0.0) for i, y in enumerate((5.6, -5.6))]
+  renderer._ffsd_held.traffic.update = lambda *_words: cars
+  picture = draw(lambda now: replace(state), 2)
+  bright = np.abs(picture[90:400] - np.array(L3.BG[:3])).max(axis=(0, 2))
+  for edge, inwards in ((int(R.LEFT), 1), (int(R.RIGHT) - 1, -1)):
+    assert bright[edge] <= 2 and bright[edge + 8 * inwards] <= 20 and bright[edge + 70 * inwards] > 100

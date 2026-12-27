@@ -1,0 +1,556 @@
+"""Who else is on the road of the FFSD cluster (ClusterHudDisplayMode 5): cars, trucks, motorcycles and people. No raylib here.
+
+The radar knows well how far away something is and how fast that changes, the front camera where it is across the road and what it
+is. Here both tell of the same one, whichever of them sees it: a place and a speed on the ground, where the car's own way
+(cluster_ffsd_world.Motion) is taken out, so that it goes on by itself between two words of it and when one of them loses it.
+What is new goes over with settle(). A radar echo that stands still is drawn only when the camera or the planner's lead says
+that it is somebody.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+try:
+  import cluster_layout2 as L2
+  from cluster_ffsd_camera import Spring
+  from cluster_ffsd_road import Ground
+  from cluster_ffsd_world import AHEAD_S, KEEP_S, SPEED_MAX_MPS, Motion, _rise, settle
+except ModuleNotFoundError:
+  from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
+  from openpilot.selfdrive.carrot.cluster.cluster_ffsd_camera import Spring
+  from openpilot.selfdrive.carrot.cluster.cluster_ffsd_road import Ground
+  from openpilot.selfdrive.carrot.cluster.cluster_ffsd_world import AHEAD_S, KEEP_S, SPEED_MAX_MPS, Motion, _rise, settle
+
+BUMPER_M = 2.0               # the radar measures from there, ahead of the camera in the car
+RADAR_LAG_S, CAMERA_LAG_S = 0.05, 0.09
+FAR_M, SIDE_M, CAMERA_SIDE_M = 90.0, 9.0, 15.0
+FADE_S = 0.35
+GLIDE_RATE = 5.0
+FAMILY = {"car": "vehicle", "truck": "vehicle", "moto": "moto", "ped": "ped"}
+HOLD_S = {"car": 0.4, "truck": 0.4, "moto": 0.5, "ped": 0.6}       # unseen for longer than this it goes
+GONE_S = 2.5
+RADAR_ALONE_S = L2.RADAR_HOLD_S
+KIND_S, KIND_FADE_S = L2.KIND_HOLD_S, 0.3
+CAMERA_FRESH_S = 0.35
+LEAD_SILENT_S = 0.7
+CORRECTED_M = 3.0
+PUSH = {"car": (2.5, 0.8), "truck": (2.0, 0.6), "moto": (3.0, 1.2), "ped": (1.2, 1.2)}      # m/s2 along and across, what they may do on their own
+PUSH_TURN, PUSH_TURN_RPS = 4.0, (0.05, 0.2)       # more across where we turn: whoever is there turns as well
+LANE_IN_M, LANE_OVER_S, PULL_RATE = 0.45, 0.5, 3.0
+TURN_MAX = math.radians(60.0)  # a second
+TURN_RATE = 5.0
+HEADING_MPS = (2.0, 6.0)
+PED_MPS = 0.4
+WALK_MAX_MPS = 3.5
+ZONE_S = 0.1
+ZONE_M, ZONE_COVER_M = (-8.4, -3.2, 0.6), 14.0       # his rear: coming from behind, beside us, going ahead
+TWIN_S = 0.6
+ONE_PLACE_M = (3.5, 1.3), (5.0, 1.7)         # nearer to each other than this they are one; and as long as he is not shown
+SAME_KIND_M = {"truck": (9.0, 1.8), "car": (4.5, 1.5)}       # as close to one that the camera or the lead confirms: an echo of it
+
+
+@dataclass(slots=True)
+class Axis:
+  """How sure we are of a place and a speed along one way."""
+  a: float
+  b: float
+  c: float
+
+  def wait(self, dt: float, push: float) -> None:
+    q = push * push
+    self.a += (2.0 * self.b + self.c * dt) * dt + q * dt ** 4 * 0.25
+    self.b += self.c * dt + q * dt ** 3 * 0.5
+    self.c += q * dt * dt
+
+  def place(self, spread: float) -> tuple[float, float]:
+    """What a place that is known that well counts for the place and for the speed."""
+    s = self.a + spread * spread
+    p, v = self.a / s, self.b / s
+    self.c -= v * self.b
+    self.a, self.b = self.a * (1.0 - p), self.b * (1.0 - p)
+    return p, v
+
+  def speed(self, spread: float) -> tuple[float, float]:
+    s = self.c + spread * spread
+    p, v = self.b / s, self.c / s
+    self.a -= p * self.b
+    self.b, self.c = self.b * (1.0 - v), self.c * (1.0 - v)
+    return p, v
+
+
+@dataclass(slots=True)
+class Heard:
+  """One word of somebody: from where the car was at t, ahead of the camera and to the right."""
+  key: tuple
+  t: float
+  x: float
+  y: float
+  spread: tuple[float, float]                 # m along and across
+  speed: float | None = None                  # m/s on the ground, along the way we look at it
+  speed_spread: float = 0.6
+  kind: str | None = None
+  oncoming: bool = False
+  lead: bool = False
+
+
+@dataclass(slots=True)
+class Track:
+  uid: int
+  t: float
+  x: float
+  y: float
+  vx: float
+  vy: float
+  along: Axis
+  across: Axis
+  kind: str
+  born: float
+  heading: float                              # to the right, on the ground; as it is drawn
+  kinds: dict = field(default_factory=dict)
+  next_kind: str = ""
+  next_since: float = 0.0
+  off: np.ndarray = field(default_factory=lambda: np.zeros(2))
+  speed: np.ndarray = field(default_factory=lambda: np.zeros(2))
+  vis: float = 0.0
+  shown: bool = False
+  moving: bool = False
+  radar_t: float = -math.inf
+  camera_t: float = -math.inf
+  lead_t: float = -math.inf
+  zone_t: float = -math.inf
+  lane: int | None = None
+  over_since: float | None = None
+  pull: tuple[Spring, Spring] = field(default_factory=lambda: (Spring(), Spring()))      # to his lane, on the ground
+  glow: float = 0.0
+  place: tuple[float, float] = (0.0, 0.0)     # as it is drawn, ahead of the camera and to the right
+
+  @property
+  def last(self) -> float:
+    return max(self.radar_t, self.camera_t, self.lead_t, self.zone_t)
+
+  def at(self, t: float) -> tuple[float, float]:
+    dt = t - self.t
+    return self.x + self.vx * dt, self.y + self.vy * dt
+
+
+@dataclass(frozen=True, slots=True)
+class Seen:
+  """Somebody as he is drawn: his end that is nearer to us, ahead of the camera and to the right."""
+  uid: int
+  x: float
+  y: float
+  right: float                                # where he goes
+  ahead: float
+  kinds: tuple[tuple[str, float], ...]
+  alpha: float
+  glow: float
+  lead: bool
+  speed: float                                # along the road, m/s, seen from our car
+
+
+class Traffic:
+  def __init__(self) -> None:
+    self.count = 0
+    self._forget()
+
+  def _forget(self) -> None:
+    self.tracks: list[Track] = []
+    self.keys: dict[tuple, Track] = {}
+    self.radar_t = self.lead_t = self.zone_at = -math.inf
+    self.camera_t: dict[object, float] = {}
+    self.aside = 0.0                          # how far to the right of the camera's the radar's places are
+    self.zone_x: list[float | None] = [None, None]       # who is in our blind spots, left and right, as far as only their lamps know him
+    self.zone_count = [0, 0]
+
+  def update(self, state, told, motion: Motion, ground: Ground, dt: float) -> list[Seen]:
+    if dt <= 0.0:
+      self._forget()
+    self.motion = motion
+    for heard in self._words(state, told, self._zones(state, ground, dt)):
+      if math.isfinite(heard.x + heard.y + (heard.speed or 0.0)) and abs(heard.speed or 0.0) < SPEED_MAX_MPS and -AHEAD_S < motion.t - heard.t < KEEP_S:
+        self._hear(heard)
+    t = motion.t
+    self._weigh(state)
+    out = []
+    for track in self.tracks:
+      if FADE_S > 0.0:
+        track.vis = L2.approach(track.vis, float(track.shown), dt, FADE_S)
+      track.off, track.speed = settle(track.off, track.speed, GLIDE_RATE, dt)
+      self._place(track, ground, t, dt)
+      self._kind(track, t, dt)
+      if track.vis > 0.0:
+        out.append(self._seen(track, state, dt))
+    self.tracks = [track for track in self.tracks if t - track.last < GONE_S and (track.vis > 0.0 or t - track.last < HOLD_S[track.kind])]
+    alive = {id(track) for track in self.tracks}
+    self.keys = {key: track for key, track in self.keys.items() if id(track) in alive}
+    return out
+
+  # --- what the messages say ---
+  def _zones(self, state, ground: Ground, dt: float) -> list[tuple[str, float, float, float]]:
+    """A blind spot's lamp tells that there is somebody, and how fast he closes in, but not where: beside us then, in the middle of
+    his lane. The same rule as cluster_layout2._bsm_candidates. (name, x, y, how fast he closes in)"""
+    out = []
+    for i, name in enumerate(("left", "right")):
+      sign, said = (-1.0, 1.0)[i], getattr(state, f"{name}_blindspot_state", "none")
+      beside = [track for track in self.tracks if 1.6 < sign * track.place[1] < 6.0 and -9.0 < track.place[0] < ZONE_COVER_M]
+      seen = any(self.motion.t - max(track.radar_t, track.camera_t, track.lead_t) < 0.5 and track.shown for track in beside)
+      if seen or not getattr(state, f"{name}_blindspot"):
+        self.zone_x[i] = None
+        continue
+      moves = said in ("approaching", "receding")
+      closing = float(getattr(state, f"{name}_blindspot_kph", 0.0) or 0.0) / 3.6 if moves else 0.0
+      closing = closing if abs(closing) < SPEED_MAX_MPS else 0.0
+      x = self.zone_x[i]
+      if x is None:
+        self.zone_count[i] += 1
+        first = ZONE_M[{"approaching": 0, "receding": 2}.get(said, 1)]
+        x = min((track.place[0] for track in beside if track.shown), key=lambda v: abs(v - ZONE_M[1]), default=first)
+      start = x
+      x = x + closing * dt if moves or said == "leaving" else x + (ZONE_M[1] - x) * L2.ease(dt, L2.BSM_BESIDE_TAU_S)
+      self.zone_x[i] = x = max(ZONE_M[0], min(max(ZONE_M[2], start), x))
+      middle = float(ground.middle_at(x)) + sign * ground.width if ground.known > 0.5 else sign * L2.BSM_LANE_M
+      out.append((f"{name}{self.zone_count[i]}", x, middle, closing))
+    return out
+
+  def _words(self, state, told, zones):
+    out = []
+    motion = self.motion
+    lead = L2.lead_one(state)
+    if told.radar_t != self.radar_t:
+      self.radar_t = told.radar_t
+      t = told.radar_t - RADAR_LAG_S
+      ours = motion.speeds.at(t)
+      for point in state.radar_points:
+        if not 0.0 < point.longitudinal_m < FAR_M + 10.0 or abs(point.lateral_m) > SIDE_M + 3.0:
+          continue
+        x, y = point.longitudinal_m, point.lateral_m
+        reach = math.hypot(x, y)
+        if point.relative_speed_mps is not None:
+          speed = point.relative_speed_mps + ours * x / reach
+        elif point.absolute_speed_kph is not None:
+          speed = point.absolute_speed_kph / 3.6
+        else:
+          continue
+        out.append(Heard(("r", point.label), t, x + BUMPER_M, y - self.aside, (0.35 + 0.006 * reach, 0.45 + 0.02 * reach), speed))
+    lead_t, t = told.lead_t, told.lead_t - RADAR_LAG_S
+    if not -AHEAD_S < motion.t - lead_t < LEAD_SILENT_S:       # the planner says nothing: what the model sees
+      lead = next((one for one in state.detected_vehicles if one.label == "M1" and one.longitudinal_m > 0.0), None) if told.model is not None else None
+      lead_t = t = told.model.t if told.model is not None else -math.inf
+    if lead is not None and lead_t != self.lead_t:
+      self.lead_t = lead_t
+      named = ("r", f"T{lead.radar_track_id}") if L2.lead_is_radar(lead) else None
+      track = self.keys.get(named) if named is not None else None
+      if track is not None and t - track.radar_t < 0.4:
+        track.lead_t = t
+      else:
+        speed = L2.lead_speed_kph(lead, motion.speed * 3.6)
+        radar = named is not None
+        out.append(Heard(("l", 1), t, lead.longitudinal_m + BUMPER_M, lead.lateral_m - (self.aside if radar else 0.0),
+                         (0.6, 0.8) if radar else (1.5 + 0.03 * lead.longitudinal_m, 0.35), None if speed is None else speed / 3.6, 1.0, lead=True))
+    for slot, t, obj in told.objects:
+      if obj is None or t == self.camera_t.get(slot):
+        continue
+      self.camera_t[slot] = t
+      if not 0.0 < obj.forward_m < FAR_M + 10.0 or abs(obj.lateral_m) > CAMERA_SIDE_M + 5.0:
+        continue
+      out.append(Heard(("c", obj.object_id), t - CAMERA_LAG_S, obj.forward_m + BUMPER_M, obj.lateral_m,
+                       (0.8 + 0.035 * obj.forward_m, 0.25 + 0.012 * obj.forward_m), kind=obj.kind, oncoming=obj.oncoming and obj.kind != "ped"))
+    if zones and motion.t - self.zone_at > ZONE_S:
+      self.zone_at = motion.t
+      for key, x, y, closing in zones:
+        out.append(Heard(("z", key), motion.t, x, y, (2.5, 0.6), motion.speed + closing, 2.0))
+    return sorted(out, key=lambda heard: heard.t)
+
+  # --- one word more ---
+  def _hear(self, heard: Heard) -> None:
+    pose = self.motion.at(heard.t)
+    track = self.keys.get(heard.key)
+    far = math.hypot(heard.x, heard.y)
+    if track is not None and not self._fits(track, heard, pose, (max(5.0, 0.18 * far), 1.8 + 0.03 * far)):
+      if self._corrected(track, heard, pose):
+        return
+      del self.keys[heard.key]                # the sensor says this of another one now
+      track = None
+    if track is None:
+      track = self._find(heard, pose, far)
+      if track is None:
+        track = self._new(heard, pose)
+      self.keys[heard.key] = track
+    else:
+      twin = self._twin(track, heard, pose, far) if heard.key[0] == "c" else None
+      if twin is not None:                    # he had two names: the other one is not told of any more, and goes
+        if track.kind != twin.kind:
+          twin.kind = twin.next_kind = track.kind
+        track.camera_t = min(track.camera_t, heard.t - HOLD_S["ped"])
+        self.keys[heard.key] = track = twin
+      self._learn(track, heard, pose)
+    sensor = heard.key[0]
+    if sensor == "r":
+      track.radar_t = heard.t
+    elif sensor == "c":
+      track.camera_t = heard.t
+      self._class(track, heard)
+    elif sensor == "l":
+      track.lead_t = heard.t
+    else:
+      track.zone_t = heard.t
+
+  def _twin(self, track: Track, heard: Heard, pose, far: float) -> Track | None:
+    """The one that only the radar tells of, where only the camera tells of this one, and who drives as he does: the same one."""
+    if FAMILY[track.kind] != "vehicle" or heard.t - max(track.radar_t, track.lead_t) < TWIN_S:
+      return None
+    best, room = None, SAME_KIND_M[track.kind if track.kind in SAME_KIND_M else "car"]
+    for other in self.tracks:
+      if other is track or FAMILY[other.kind] != "vehicle" or heard.t - other.camera_t < TWIN_S or heard.t - max(other.radar_t, other.lead_t) > 0.3:
+        continue
+      ex, ey = self._error(other, heard, pose)
+      if abs(ex) < max(room[0], 0.1 * far) and abs(ey) < room[1] and math.hypot(track.vx - other.vx, track.vy - other.vy) < 2.5 and \
+         (best is None or abs(ex) + 3.0 * abs(ey) < best[0]):
+        best = abs(ex) + 3.0 * abs(ey), other
+    return None if best is None else best[1]
+
+  def _corrected(self, track: Track, heard: Heard, pose) -> bool:
+    """The camera guesses a distance anew, by metres at once, of one that only it knows: he is still the same."""
+    if heard.key[0] != "c" or FAMILY[heard.kind] != FAMILY[track.kind] or heard.t - track.camera_t > 0.5 or \
+       heard.t - max(track.radar_t, track.lead_t, track.zone_t) < 1.0 or abs(self._error(track, heard, pose)[1]) > CORRECTED_M:
+      return False
+    before = track.at(self.motion.t)
+    track.t, track.camera_t = heard.t, heard.t
+    track.x, track.y = pose.place(heard.x, heard.y)
+    track.along.a, track.along.b, track.across.a, track.across.b = heard.spread[0] ** 2, 0.0, heard.spread[1] ** 2, 0.0
+    after = track.at(self.motion.t)
+    track.off = track.off + (before[0] - after[0], before[1] - after[1])
+    self._class(track, heard)
+    return True
+
+  def _error(self, track: Track, heard: Heard, pose) -> tuple[float, float]:
+    """How far from where we think that he is, ahead and to the right."""
+    x, y = pose.sight(*track.at(heard.t))
+    return heard.x - x, heard.y - y
+
+  def _along(self, track: Track, pose) -> tuple[float, float]:
+    """His speed ahead and to the right, as the car looks then."""
+    c, s = math.cos(pose.heading), math.sin(pose.heading)
+    return track.vx * c - track.vy * s, track.vx * s + track.vy * c
+
+  def _fits(self, track: Track, heard: Heard, pose, room: tuple[float, float]) -> bool:
+    ex, ey = self._error(track, heard, pose)
+    if abs(ex) > room[0] or abs(ey) > room[1]:
+      return False
+    # an echo that stands beside a car that drives is not that car
+    return heard.speed is None or heard.key[0] != "r" or abs(heard.speed - self._along(track, pose)[0]) < 4.0 + 2.0 * math.sqrt(max(0.0, track.along.c))
+
+  def _find(self, heard: Heard, pose, far: float) -> Track | None:
+    """Whom this is about when the sensor has a new name for him, or when only the other one knew him till now."""
+    best, sensor = None, heard.key[0]
+    room = {"z": (9.0, 2.2), "l": (max(5.0, 0.15 * far), 2.0)}.get(sensor, (max(4.0, 0.12 * far), 1.6 + 0.01 * far))
+    for track in self.tracks:
+      told = {"r": track.radar_t, "c": track.camera_t, "l": track.lead_t, "z": track.zone_t}[sensor]
+      if (sensor != "l" and heard.t - told < 0.12) or (heard.kind is not None and FAMILY[heard.kind] != FAMILY[track.kind] and track.camera_t > heard.t - 1.0):
+        continue                              # it knows him by another name, or he is something else
+      if heard.kind == "ped" and track.moving and track.camera_t < heard.t - 1.0:
+        continue
+      ex, ey = self._error(track, heard, pose)
+      if abs(ex) < room[0] and abs(ey) < room[1] and self._fits(track, heard, pose, room) and (best is None or abs(ex) + 3.0 * abs(ey) < best[0]):
+        best = abs(ex) + 3.0 * abs(ey), track
+    if best is not None:
+      self._learn(best[1], heard, pose)
+      return best[1]
+    return None
+
+  def _new(self, heard: Heard, pose) -> Track:
+    self.count += 1
+    kind = heard.kind or "car"
+    x, y = pose.place(heard.x, heard.y)
+    if heard.speed is not None:
+      ahead, spread = heard.speed, 1.5
+    elif kind == "ped":
+      ahead, spread = 0.0, 1.5
+    else:
+      ahead, spread = (-L2.CAMERA_ONLY_SPEED_MPS, 6.0) if heard.oncoming else (self.motion.speed * 0.6, 7.0)
+    c, s = math.cos(pose.heading), math.sin(pose.heading)
+    track = Track(self.count, heard.t, x, y, ahead * c, -ahead * s, Axis(heard.spread[0] ** 2, 0.0, spread ** 2),
+                  Axis(heard.spread[1] ** 2, 0.0, (1.5 if kind == "ped" else 0.8) ** 2), kind, heard.t,
+                  -pose.heading + (math.pi if heard.oncoming or ahead < -2.0 else 0.0), {kind: 1.0}, kind, heard.t)
+    self.tracks.append(track)
+    return track
+
+  def _learn(self, track: Track, heard: Heard, pose) -> None:
+    t = self.motion.t
+    before, was = track.at(t), (track.vx, track.vy)
+    ex, ey = self._error(track, heard, pose)
+    dt = max(0.0, heard.t - track.t)
+    if dt > 0.0:
+      track.x, track.y = track.at(heard.t)
+      track.t = heard.t
+      push = PUSH[track.kind]
+      track.along.wait(dt, push[0])
+      track.across.wait(dt, push[1] + (PUSH_TURN * _rise(abs(self.motion.turn), *PUSH_TURN_RPS) if FAMILY[track.kind] != "ped" else 0.0))
+    if heard.key[0] == "r" and heard.t - track.camera_t < CAMERA_FRESH_S:
+      # the camera knows better where he is across the road; from both together we learn how far the radar's places are off
+      self.aside += max(-0.02, min(0.02, ey * 0.02))
+      self.aside = max(-0.9, min(0.9, self.aside))
+      spread_y = heard.spread[1] * 3.0
+    else:
+      spread_y = heard.spread[1]
+    px, vx = track.along.place(heard.spread[0])
+    py, vy = track.across.place(spread_y)
+    dx, dy, ax, ay = px * ex, py * ey, vx * ex, vy * ey
+    if heard.speed is not None and heard.x > abs(heard.y):
+      reach = math.hypot(heard.x, heard.y)
+      ahead, right = self._along(track, pose)
+      off = (heard.speed - (right + ay) * heard.y / reach) * reach / heard.x - (ahead + ax) if heard.key[0] == "r" else heard.speed - (ahead + ax)
+      p, v = track.along.speed(heard.speed_spread)
+      dx, ax = dx + p * off, ax + v * off
+    c, s = math.cos(pose.heading), math.sin(pose.heading)
+    track.x, track.y = track.x + dx * c + dy * s, track.y - dx * s + dy * c
+    track.vx, track.vy = track.vx + ax * c + ay * s, track.vy - ax * s + ay * c
+    if track.kind == "ped":
+      size = math.hypot(track.vx, track.vy)
+      if size > WALK_MAX_MPS:
+        track.vx, track.vy = track.vx * WALK_MAX_MPS / size, track.vy * WALK_MAX_MPS / size
+    after = track.at(t)
+    track.off = track.off + (before[0] - after[0], before[1] - after[1])
+    track.speed = track.speed + (was[0] - track.vx, was[1] - track.vy)
+
+  def _class(self, track: Track, heard: Heard) -> None:
+    if heard.kind == track.kind:
+      track.next_kind = track.kind
+    elif track.vis <= 0.0 and track.camera_t - track.born < 0.1:
+      track.kind = track.next_kind = heard.kind
+      track.kinds = {heard.kind: 1.0}
+    elif heard.kind != track.next_kind:
+      track.next_kind, track.next_since = heard.kind, heard.t
+    elif heard.t - track.next_since >= KIND_S:
+      track.kind = heard.kind
+
+  # --- who is drawn, and how ---
+  def _weigh(self, state) -> None:
+    t, pose = self.motion.t, self.motion.pose
+    sure = []
+    for track in self.tracks:
+      track.place = pose.sight(*track.at(t))
+      if t - track.camera_t < 1.0 or t - track.lead_t < 1.0:
+        sure.append(track)
+    for track in self.tracks:
+      x, y = track.place
+      speed = math.hypot(track.vx, track.vy)
+      track.moving = speed >= (L2.MOVING_HIDE_MPS if track.moving else L2.MOVING_SHOW_MPS)
+      camera, lead, zone = (t - told < HOLD_S[track.kind] for told in (track.camera_t, track.lead_t, track.zone_t))
+      radar = t - track.radar_t < HOLD_S[track.kind] and track.moving and (track.shown or track.t - track.born >= RADAR_ALONE_S)
+      beside = x < BUMPER_M + 7.0 and abs(y) > 1.5         # the sensors look ahead: he goes on beside us, out of the picture
+      going = beside and track.shown and t - track.last < 1.6
+      known = lead or camera or zone or radar or going
+      if known and track not in sure and not zone:
+        for other in sure:
+          room = SAME_KIND_M.get(other.kind)
+          if room is not None and abs(other.place[0] - x) < room[0] and abs(other.place[1] - y) < room[1]:
+            known = False
+            break
+      if known and FAMILY[track.kind] == "vehicle":        # no two of them are at one place: the better known one is
+        room = ONE_PLACE_M[not track.shown]
+        rank = lead, t - track.radar_t < 0.5, -track.uid
+        for other in sure:
+          if other is not track and FAMILY[other.kind] == "vehicle" and abs(other.place[0] - x) < room[0] and abs(other.place[1] - y) < room[1] and \
+             (t - other.lead_t < HOLD_S["car"], t - other.radar_t < 0.5, -other.uid) > rank and t - other.last < HOLD_S["car"]:
+            known = False
+            break
+      side = CAMERA_SIDE_M if t - track.camera_t < 2.0 else SIDE_M
+      inside = -14.0 < x < FAR_M + (6.0 if track.shown else 0.0) and abs(y) < side + (1.0 if track.shown else 0.0)
+      track.shown = known and inside
+
+  def _place(self, track: Track, ground: Ground, t: float, dt: float) -> None:
+    """Where he is drawn: near the middle of his lane, and only when he has been over its line for a while in the next one."""
+    x, y = track.at(t)
+    x, y = self.motion.pose.sight(x + float(track.off[0]), y + float(track.off[1]))
+    road = ground.road_at(x, y) if ground.known > 0.5 and track.kind != "ped" else None
+    ahead = aside = 0.0
+    if road is None:
+      track.lane = track.over_since = None
+    else:
+      off, turn, right = road
+      lane = round(off / ground.width) - ground.shifted
+      if track.lane is None:
+        track.lane = lane
+      elif lane == track.lane:
+        track.over_since = None
+      elif track.over_since is None:
+        track.over_since = t
+      elif t - track.over_since > LANE_OVER_S:
+        track.lane, track.over_since = lane, None
+      mine = track.lane + ground.shifted
+      if FAMILY[track.kind] == "vehicle" and ground.has_lane(mine) and self._runs_along(track, turn):
+        middle = mine * ground.width
+        want = max(middle - LANE_IN_M, min(middle + LANE_IN_M, off)) - off
+        ahead, aside = float(right[0]) * want, float(right[1]) * want
+    c, s = math.cos(self.motion.pose.heading), math.sin(self.motion.pose.heading)
+    ahead, aside = ahead * c + aside * s, aside * c - ahead * s
+    if track.vis <= 0.0:
+      track.pull = Spring(ahead), Spring(aside)
+    ahead, aside = (spring.to(want, PULL_RATE, dt) for spring, want in zip(track.pull, (ahead, aside), strict=True))
+    track.place = x + ahead * c - aside * s, y + ahead * s + aside * c
+    self._turn(track, road[1] if road is not None else 0.0, dt)
+
+  def _runs_along(self, track: Track, turn: float) -> bool:
+    if math.hypot(track.vx, track.vy) < HEADING_MPS[0]:
+      return True
+    off = math.atan2(track.vy, track.vx) + self.motion.pose.heading - turn
+    return abs(math.sin(off)) < 0.5
+
+  def _turn(self, track: Track, road: float, dt: float) -> None:
+    """road: which way the road runs there, to the right of where we look."""
+    ground = road - self.motion.pose.heading            # on the ground
+    speed = math.hypot(track.vx, track.vy)
+    way = math.atan2(track.vy, track.vx)
+    if track.kind == "ped":
+      if speed < PED_MPS:
+        return
+      want = way
+    else:
+      off = _short(way - ground)
+      back = abs(off) > math.pi / 2 if speed > HEADING_MPS[0] else abs(_short(track.heading - ground)) > math.pi / 2
+      line = ground + (math.pi if back else 0.0)
+      k = min(1.0, max(0.0, (speed - HEADING_MPS[0]) / (HEADING_MPS[1] - HEADING_MPS[0])))
+      off = _short(way - line)
+      off = math.copysign(max(0.0, abs(off) - math.radians(2.0)), off)       # what the sensors shake is no turn
+      want = line + off * k * k * (3.0 - 2.0 * k)
+    step = _short(want - track.heading)
+    if track.vis <= 0.0:
+      track.heading = want
+    else:
+      track.heading += max(-TURN_MAX * dt, min(TURN_MAX * dt, step * (1.0 - math.exp(-TURN_RATE * dt))))
+
+  def _kind(self, track: Track, t: float, dt: float) -> None:
+    if len(track.kinds) > 1 or track.kind not in track.kinds:
+      track.kinds.setdefault(track.kind, 0.0)
+      for name in list(track.kinds):
+        track.kinds[name] = L2.approach(track.kinds[name], float(name == track.kind), dt, KIND_FADE_S)
+        if track.kinds[name] <= 0.0 and name != track.kind:
+          del track.kinds[name]
+
+  def _seen(self, track: Track, state, dt: float) -> Seen:
+    x, y = track.place
+    lit = FAMILY[track.kind] != "ped" and x < BUMPER_M + 8.0 and ((state.left_blindspot and y < -1.5) or (state.right_blindspot and y > 1.5))
+    track.glow = L2.approach(track.glow, float(bool(lit)), dt, L2.GLOW_FADE_S)
+    heading = track.heading + self.motion.pose.heading
+    ahead, _right = self._along(track, self.motion.pose)
+    v = track.vis
+    return Seen(track.uid, x, y, math.sin(heading), math.cos(heading), tuple(track.kinds.items()), v * v * (3.0 - 2.0 * v), track.glow,
+                self.motion.t - track.lead_t < HOLD_S["car"], ahead - self.motion.speed)
+
+
+def _short(angle: float) -> float:
+  return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def ahead_of_us(cars: list[Seen], ground: Ground) -> Seen | None:
+  """The nearest one on the way that we are going to drive."""
+  best = None
+  for car in cars:
+    if car.alpha > 0.3 and car.x > BUMPER_M and car.kinds[0][0] != "ped" and (best is None or car.x < best.x) and \
+       abs(car.y - float(ground.route.beside(car.x))) < 1.4:
+      best = car
+  return best

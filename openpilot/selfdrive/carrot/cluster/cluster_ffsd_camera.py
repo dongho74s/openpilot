@@ -1,0 +1,162 @@
+"""Where the FFSD cluster's camera stands (ClusterHudDisplayMode 5): behind our car on the way, over it at a stop, further away
+the faster we drive and the wider the road is. Plain calculation: no raylib, nothing of the panel.
+
+The web's FFSD mode follows the same rules with the same numbers (web/src/features/drive/contents/traverse_live/ffsd_camera.js),
+but that the camera looks at our rear bumper instead of a little ahead of us at speed: under it are the lanes and the arrival.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import astuple, dataclass, replace
+
+STOP_KPH, STOP_AFTER_S = 1.0, 1.5
+GO_KPH, GO_AFTER_S, GO_AT_ONCE_KPH = 3.0, 0.4, 8.0
+STAY_S = 3.0                        # after a change none for this long, unless we are clearly off already
+SPEED_STALE_S = 1.0                 # the last speed holds this long; then all stays as it is until there is one again
+STOP_WITHIN_S, GO_WITHIN_S = 2.0, 1.8
+SETTLED = 4.744                     # a critically damped spring is 95 % there after 4.744 / its rate
+SLOW_S = 2.5                        # what speed and width ask for on the way
+WIDTH_AFTER_S, WIDTH_SAME_M = 2.0, 1.0
+FURTHER_MAX = -math.log(0.62)       # as much further away, at most, for a junction ahead of us at a stop
+MAX_DT_S, RESET_S = 0.25, 1.0
+
+ROAD_WIDTH_M = 10.5                 # three lanes: with 55 km/h the design's own view
+SPEED_ZOOM = ((0.0, 0.82), (30.0, 0.90), (55.0, 1.0), (80.0, 1.14), (110.0, 1.35))
+WIDTH_ZOOM = ((3.5, 0.90), (7.0, 0.95), (10.5, 1.0), (14.0, 1.07), (17.5, 1.14))
+ZOOM_MIN, ZOOM_MAX = 0.8, 1.27        # our car is no less than 90 px wide
+SPEED_PITCH_DEG = ((30.0, 3.0), (55.0, 0.0), (110.0, -4.0))
+YAW_DEG = 4.0                       # to where the road or the turn signal goes; our rear bumper stays where it is
+
+
+@dataclass(frozen=True, slots=True)
+class Pose:
+  """Of a camera that looks at our rear bumper: how far away it is (the logarithm of its share of the design's distance), and
+  how far down and to the right it looks."""
+  ln: float
+  pitch: float            # radians, as yaw
+  yaw: float
+
+
+def mix(a: Pose, b: Pose, t: float) -> Pose:
+  return Pose(*(p + (q - p) * t for p, q in zip(astuple(a), astuple(b), strict=True)))
+
+
+def between(table, x: float) -> float:
+  """Along ((x, y), ...), straight between the points."""
+  if x <= table[0][0]:
+    return table[0][1]
+  for (x0, y0), (x1, y1) in zip(table, table[1:], strict=False):
+    if x <= x1:
+      return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+  return table[-1][1]
+
+
+def drive_zoom(kph: float, width_m: float) -> float:
+  return max(ZOOM_MIN, min(ZOOM_MAX, between(SPEED_ZOOM, kph) * between(WIDTH_ZOOM, width_m)))
+
+
+class Spring:
+  """A critically damped spring from 0 to 1: never past its target, and at the same place whatever the time between two frames."""
+
+  def __init__(self, value: float = 0.0) -> None:
+    self.value, self.speed = value, 0.0
+
+  def to(self, target: float, rate: float, dt: float) -> float:
+    away, push = self.value - target, self.speed + rate * (self.value - target)
+    fade = math.exp(-rate * dt)
+    self.value, self.speed = target + (away + push * dt) * fade, (self.speed - rate * push * dt) * fade
+    if abs(self.value - target) < 1e-4 and abs(self.speed) < 1e-4:
+      self.value, self.speed = target, 0.0
+    return self.value
+
+
+class AutoView:
+  """stopped: seen from above. Call update once a frame, then pose."""
+
+  def __init__(self) -> None:
+    self.last: float | None = None
+    self._start()
+
+  def _start(self) -> None:
+    self.stopped: bool | None = None
+    self.top = Spring()
+    self.rate = SETTLED / GO_WITHIN_S
+    self.since, self.slow_for, self.go_for = STAY_S, 0.0, 0.0
+    self.kph: float | None = None
+    self.heard = -math.inf
+    self.width, self.new_width, self.new_for = ROAD_WIDTH_M, None, 0.0
+    self.wide_known = False
+    self.slow: list[float] | None = None      # ln, ln of the width alone, pitch, yaw
+    self.further: float | None = None
+
+  def update(self, now: float, kph: float | None, width_m: float | None = None, bend: float = 0.0, see_ln: float = -math.inf) -> None:
+    """kph: None while the car does not tell it; width_m: of our side of the road or of all that is known, None: not known;
+    bend: -1 the road or we go left .. 1 right; see_ln: Pose.ln from above that a junction ahead asks for."""
+    dt = 0.0 if self.last is None else now - self.last
+    self.last = now
+    if not 0.0 <= dt <= RESET_S:                # it was not on the screen: afresh
+      self._start()
+      dt = 0.0
+    dt = min(dt, MAX_DT_S)
+    if kph is not None and math.isfinite(kph):
+      self.kph, self.heard = abs(kph), now
+    known = self.kph if now - self.heard <= SPEED_STALE_S else None
+    if known is not None:
+      self._choose(known, dt)
+    self._widen(width_m, dt)
+    if known is not None:
+      to = self._aims(known, bend)
+      if self.slow is None:
+        self.slow = to
+      k = 1.0 - math.exp(-dt / SLOW_S)
+      self.slow = [v + (t - v) * k for v, t in zip(self.slow, to, strict=True)]
+    want = max(0.0, min(FURTHER_MAX, see_ln - self.wide))
+    self.further = want if self.further is None else self.further + (want - self.further) * (1.0 - math.exp(-dt / SLOW_S))
+    self.top.to(1.0 if self.stopped else 0.0, self.rate, dt)
+
+  @property
+  def wide(self) -> float:
+    """What the road's width alone makes of the distance."""
+    return self.slow[1] if self.slow is not None else 0.0
+
+  def _aims(self, kph: float, bend: float) -> list[float]:
+    turn = max(-1.0, min(1.0, bend))
+    return [math.log(drive_zoom(kph, self.width)), math.log(between(WIDTH_ZOOM, self.width)), math.radians(between(SPEED_PITCH_DEG, kph)),
+            math.radians(turn * YAW_DEG)]
+
+  def _choose(self, kph: float, dt: float) -> None:
+    if self.stopped is None:                    # the first speed decides, without a move
+      self.stopped = kph < STOP_KPH
+      self.top = Spring(1.0 if self.stopped else 0.0)
+      return
+    self.since += dt
+    self.slow_for = self.slow_for + dt if kph < STOP_KPH else 0.0
+    self.go_for = self.go_for + dt if kph > GO_KPH else 0.0
+    if self.stopped:
+      change = self.go_for >= GO_AFTER_S - 1e-9 and (self.since >= STAY_S or kph > GO_AT_ONCE_KPH)
+    else:
+      change = self.slow_for >= STOP_AFTER_S - 1e-9 and self.since >= STAY_S
+    if change:
+      self.stopped, self.since = not self.stopped, 0.0
+      self.rate = SETTLED / (STOP_WITHIN_S if self.stopped else GO_WITHIN_S)
+
+  def _widen(self, width_m: float | None, dt: float) -> None:
+    """Another width counts only once it has held: the number of lanes jumps now and then."""
+    if width_m is None or not 2.0 < width_m < 80.0:
+      self.new_width, self.new_for = None, 0.0
+      return
+    if not self.wide_known:                     # the first one there is
+      self.width, self.wide_known = width_m, True
+      return
+    if self.new_width is None or abs(width_m - self.new_width) > WIDTH_SAME_M:
+      self.new_width, self.new_for = width_m, 0.0
+    else:
+      self.new_for += dt
+    if abs(width_m - self.width) <= WIDTH_SAME_M or self.new_for >= WIDTH_AFTER_S:
+      self.width = width_m
+
+  def pose(self, base: Pose, over: Pose, pitches: tuple[float, float] = (0.0, math.radians(89.0))) -> Pose:
+    """base: the design's view from behind; over: the one from above; pitches: from behind no less and no more."""
+    ln, wide, pitch, yaw = self.slow if self.slow is not None else self._aims(55.0, 0.0)
+    drive = Pose(base.ln + ln, max(pitches[0], min(pitches[1], base.pitch + pitch)), base.yaw + yaw)
+    return mix(drive, replace(over, ln=over.ln + wide + (self.further or 0.0)), max(0.0, min(1.0, self.top.value)))

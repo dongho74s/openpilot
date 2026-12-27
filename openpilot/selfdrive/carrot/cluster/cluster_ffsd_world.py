@@ -1,0 +1,309 @@
+"""One clock for all that the FFSD cluster (ClusterHudDisplayMode 5) draws on the road: where our car is at the moment that is
+shown, and what the comma's messages say, each with the time it is about. No raylib here.
+
+The picture shows the road DELAY_S ago. Speed and turning come a few times a second; a little later they are known on both
+sides of the moment shown and need no guess, so that lines, marks, junctions and cars all go by as the car really moved.
+Whatever a message puts elsewhere than it was drawn goes over with settle(): neither its place nor its speed jumps.
+"""
+from __future__ import annotations
+
+import math
+from bisect import bisect_right
+from dataclasses import dataclass, field
+
+import numpy as np
+
+try:
+  from cluster_roadmarks import Pose
+except ModuleNotFoundError:
+  from openpilot.selfdrive.carrot.cluster.cluster_roadmarks import Pose
+
+DELAY_S = 0.12
+RESET_S = 1.0                # not drawn for this long: afresh
+KEEP_S = 1.4                 # how far back a message may be placed
+HOLD_S = 0.3                 # after its last message a speed goes on changing for this long
+QUIET_S = (1.0, 1.5)         # and then nobody knows it any more: what we see comes to a stand
+AHEAD_S = 1.0                # nothing is told of what comes later than this after the moment shown
+SPEED_MAX_MPS, TURN_MAX_RPS = 100.0, 3.0      # faster than any car: a broken word
+LAG_ODD_S, LAG_WORDS = 0.1, 8       # a clock that is said to be so much earlier is believed after as many words that agree
+RATE_FADE = 25.0             # 1/s: the way over of the speeds themselves
+SHIFT_LEAK, SHIFT_SLEW = 0.001, 0.02      # s a second
+POSE_LAG_S = 0.023           # a livePose is about this long before its stamp (2026-12-28, against the gyroscope)
+STANDING_MPS = (0.05, 0.4)   # the car does not turn while it stands
+BACK_MPS = 0.5
+
+
+def settle(off, speed, rate, dt: float):
+  """What is left, dt later, of a way over and of its speed: critically damped, so that it never swings past its end. Numbers or
+  arrays; the same whatever the time between two frames is."""
+  push = speed + rate * off
+  fade = np.exp(-rate * dt) if isinstance(rate, np.ndarray) else math.exp(-rate * dt)
+  return (off + push * dt) * fade, (speed - rate * push * dt) * fade
+
+
+@dataclass(slots=True)
+class ModelTold:
+  """One modelV2, in its own metres: ahead of the camera and to the right."""
+  t: float                                       # when its picture was taken
+  path: np.ndarray                               # n x 2
+  lanes: tuple[np.ndarray, ...] = ()             # from left to right; the middle two are ours
+  probs: tuple[float, ...] = ()
+  edges: tuple[np.ndarray, ...] = ()             # left, right
+  sure: tuple[float, ...] = ()                   # of the edges, 0..1
+
+
+@dataclass(slots=True)
+class Told:
+  """What the messages say now. Every time is by the comma's clock, s."""
+  car: tuple[float, float, float] | None = None  # when, m/s (less than 0: back), m/s2
+  turn: tuple[float, float] | None = None        # when, rad/s to the left
+  model: ModelTold | None = None
+  radar_t: float = 0.0
+  lead_t: float = 0.0
+  objects: tuple = ()                            # (slot, when, CameraObject | None), the oldest first; each only once
+  lag: float | None = None                       # this computer's clock was so far ahead of the comma's when the last carState came, at most
+
+
+class Rate:
+  """A speed that is told now and then: straight from one to the next, and after the last on as it went."""
+  __slots__ = ("off", "told")
+
+  def __init__(self) -> None:
+    self.told: list[tuple[float, float, float]] = []       # when, how much, how it changes after that
+    self.off = 0.0
+
+  def at(self, t: float) -> float:
+    told = self.told
+    if not told:
+      return 0.0
+    if t >= told[-1][0]:
+      when, value, slope = told[-1]
+      after = t - when
+      return (value + slope * min(after, HOLD_S)) * (1.0 if after < QUIET_S[0] else 1.0 - _rise(after, *QUIET_S))
+    for (t0, v0, _s), (t1, v1, _s1) in zip(reversed(told[:-1]), reversed(told), strict=False):
+      if t >= t0:
+        return v0 + (v1 - v0) * (t - t0) / (t1 - t0)
+    return told[0][1]
+
+  def hear(self, now: float, t: float, value: float, slope: float | None = None) -> None:
+    """now: the moment that is shown. What is no number, or of another time, is as if it had not been said."""
+    if not (math.isfinite(value) and t <= now + AHEAD_S) or self.told and t <= self.told[-1][0]:
+      return
+    before = self.at(now) if self.told else value
+    if self.told and t - self.told[-1][0] > RESET_S:
+      self.told.clear()
+    if slope is None:
+      slope = 0.8 * (value - self.told[-1][1]) / max(0.02, t - self.told[-1][0]) if self.told else 0.0
+    self.told.append((t, value, slope))
+    while len(self.told) > 3 and self.told[1][0] < now:
+      del self.told[0]
+    self.off += before - self.at(now)
+
+  def step(self, t: float, dt: float) -> float:
+    self.off *= math.exp(-RATE_FADE * dt)
+    return self.at(t) + self.off
+
+
+class Motion:
+  """Our car's way on the ground, and the moment that is shown."""
+
+  def __init__(self) -> None:
+    self.last: float | None = None       # this computer's clock
+    self._start()
+
+  def _start(self) -> None:
+    self.t = 0.0                         # the moment shown, by the comma's clock
+    self.lag: float | None = None        # as it is, and as it is used
+    self.odd = (0.0, 0)                  # another one that was said last, and how many times
+    self.shift = 0.0
+    self.speeds, self.turns = Rate(), Rate()
+    self.speed = self.turn = 0.0         # m/s and rad/s to the left, now
+    self.pose = Pose()
+    self.times: list[float] = []
+    self.poses: list[Pose] = []
+
+  def step(self, now: float, told: Told) -> float:
+    """One frame; how long it is after the one before, s. 0 when all begins anew."""
+    dt = 0.0 if self.last is None else now - self.last
+    self.last = now
+    fresh = not self.times or not 0.0 <= dt <= RESET_S
+    if fresh:
+      self._start()
+      dt = 0.0
+    if told.lag is not None:
+      self._clock(told.lag, dt)
+    lag = self.lag or 0.0
+    slew = SHIFT_SLEW * dt
+    self.shift = lag if fresh or abs(lag - self.shift) > RESET_S else self.shift + max(-slew, min(slew, lag - self.shift))
+    t = now - self.shift - DELAY_S
+    if self.times and not -0.5 < t - self.t < 1.5:          # another comma, or it began anew
+      self._start()
+      self.lag, self.shift, dt = lag, lag, 0.0
+      t = now - lag - DELAY_S
+    way = max(0.0, t - self.t) if self.times else 0.0
+    if told.car is not None:
+      self.speeds.hear(t, *told.car)
+    if told.turn is not None:
+      self.turns.hear(t, *told.turn)
+    before = self.speed, self.turn
+    self.speed = self._forward(self.speeds.step(t, dt))
+    self.turn = self.turns.step(t, dt) * _rise(abs(self.speed), *STANDING_MPS)
+    if self.times:
+      self.pose = self.pose.moved((before[0] + self.speed) * 0.5, (before[1] + self.turn) * 0.5, way)
+    if self.times and t <= self.t:                          # the same moment again
+      self.poses[-1] = self.pose
+    else:
+      self.t = t
+      self.times.append(t)
+      self.poses.append(self.pose)
+    if self.times[0] < self.t - KEEP_S - 0.5:
+      cut = bisect_right(self.times, self.t - KEEP_S)
+      del self.times[:cut], self.poses[:cut]
+    return dt
+
+  def _clock(self, lag: float, dt: float) -> None:
+    """A message can come late, but none before it was sent. One word of quite another time is a broken one, or came very late; many
+    that agree are another comma, or one that began anew."""
+    if self.lag is None:
+      self.lag = lag
+    elif -LAG_ODD_S < lag - self.lag < RESET_S:
+      self.lag, self.odd = min(lag, self.lag + SHIFT_LEAK * dt), (0.0, 0)
+    else:
+      self.odd = lag, self.odd[1] + 1 if abs(lag - self.odd[0]) < LAG_ODD_S else 1
+      if self.odd[1] >= LAG_WORDS:
+        self.lag, self.odd = lag, (0.0, 0)
+
+  def _forward(self, speed: float) -> float:
+    """It stops, and does not go back unless it was told to."""
+    told = self.speeds.told
+    return min(0.0, speed) if told and told[-1][1] < 0.0 else max(0.0, speed)
+
+  def at(self, t: float) -> Pose:
+    """Where the car was then; after the moment shown, where it will be as it goes now."""
+    if t >= self.t:
+      after = min(t - self.t, 1.0)
+      middle = self.t + after * 0.5
+      return self.pose.moved(self._forward(self.speeds.at(middle)), self.turns.at(middle) if abs(self.speed) > STANDING_MPS[1] else 0.0, after)
+    i = bisect_right(self.times, t)
+    if i == 0:
+      return self.poses[0]
+    a, b, k = self.poses[i - 1], self.poses[i], (t - self.times[i - 1]) / max(1e-6, self.times[i] - self.times[i - 1])
+    return Pose(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.heading + (b.heading - a.heading) * k, a.travel + (b.travel - a.travel) * k)
+
+
+def _rise(v: float, lo: float, hi: float) -> float:
+  t = min(1.0, max(0.0, (v - lo) / (hi - lo)))
+  return t * t * (3.0 - 2.0 * t)
+
+
+# --- from the messages -----------------------------------------------------------------------------------------------
+def _line(line) -> np.ndarray:
+  return np.stack([np.asarray(line.x, float), np.asarray(line.y, float)], axis=1)
+
+
+def _sound(line: np.ndarray) -> bool:
+  """Whether it can be a line on the road: numbers, none of them absurd. (A way that turns off may come back a little.)"""
+  return len(line) >= 5 and bool(np.isfinite(line).all()) and float(np.abs(line).max()) < 1000.0
+
+
+def _part(v: float) -> float:
+  """A share, 0..1. What is no number is no share of anything."""
+  return max(0.0, min(1.0, v)) if math.isfinite(v) else 0.0
+
+
+def read_model(model) -> ModelTold | None:
+  path = _line(model.position)
+  if not _sound(path):
+    return None
+  lanes, probs = tuple(_line(line) for line in model.laneLines), tuple(_part(float(p)) for p in model.laneLineProbs)
+  edges, sure = tuple(_line(line) for line in model.roadEdges), tuple(_part(1.0 - float(std) * 0.5) for std in model.roadEdgeStds)
+  if len(lanes) != 4 or len(probs) != 4 or not all(_sound(line) for line in lanes):
+    lanes, probs = (), ()
+  if len(edges) != 2 or len(sure) != 2 or not all(_sound(line) for line in edges):
+    edges, sure = (), ()
+  return ModelTold(int(model.timestampEof) * 1e-9, path, lanes, probs, edges, sure)
+
+
+@dataclass
+class Reader:
+  """Reads what is new in the messages, for each frame."""
+  model: ModelTold | None = None
+  stamps: dict[str, int] = field(default_factory=dict)
+  turn: tuple[float, float] | None = None
+  car: tuple[float, float, float] | None = None
+  back: bool = False
+  heard: dict[int, float] = field(default_factory=dict)      # the camera's objects: which, and when last
+
+  def read(self, get, stamp, now: float, objects: tuple = ()) -> Told:
+    """get: the service's data, None when it is not alive or not valid; stamp: when the comma sent it, ns by its clock; now: by
+    this computer's; objects: the camera's, (slot, when, what): the same ones may come again and again."""
+    fresh = []
+    for one in sorted(objects, key=lambda one: one[1]):
+      if one[1] > self.heard.get(one[0], 0.0) or one[1] < self.heard[one[0]] - RESET_S:      # or another comma's clock
+        self.heard[one[0]] = one[1]
+        fresh.append(one)
+    told = Told(objects=tuple(fresh), radar_t=stamp("liveTracks") * 1e-9, lead_t=stamp("radarState") * 1e-9)
+    if self._new("carState", stamp):
+      data = get("carState")
+      if data is not None:
+        t = stamp("carState") * 1e-9
+        speed, more = abs(float(data.vEgo)), float(data.aEgo)
+        if self.car is None or min(speed, abs(self.car[1])) < BACK_MPS:      # the wheels do not say which way they turn, and the lever only when they stood
+          self.back = str(getattr(data, "gearShifter", "")) == "reverse"
+        way = -1.0 if self.back else 1.0
+        if speed <= SPEED_MAX_MPS:
+          self.car = t, way * speed, way * max(-6.0, min(4.0, more)) if math.isfinite(more) else 0.0
+        told.lag = now - t
+    told.car = self.car
+    # the gyroscope's word when the pose has it, else what the pictures say
+    for name in ("livePose", "cameraOdometry"):
+      data = get(name)
+      if data is None:
+        continue
+      if self._new(name, stamp):
+        if name == "livePose":
+          way = data.angularVelocityDevice
+          turn = (stamp(name) * 1e-9 - POSE_LAG_S, -float(way.z)) if way.valid else None
+        else:
+          turn = (int(data.timestampEof) * 1e-9, -float(data.rot[2])) if len(data.rot) > 2 else None
+        if turn is not None and abs(turn[1]) <= TURN_MAX_RPS:
+          self.turn = turn
+      break
+    told.turn = self.turn
+    if self._new("modelV2", stamp):
+      data = get("modelV2")
+      self.model = read_model(data) if data is not None else None
+    told.model = self.model
+    return told
+
+  def _new(self, name: str, stamp) -> bool:
+    now = stamp(name)
+    if not now or now == self.stamps.get(name):
+      return False
+    self.stamps[name] = now
+    return True
+
+
+def _points(points) -> np.ndarray:
+  return np.array([(p.forward_m, p.lateral_m) for p in points], float).reshape(-1, 2)
+
+
+def told_of(state, now: float, before: ModelTold | None = None) -> Told:
+  """The same from a state without them (a recording, the demo): as if all of it came this very moment."""
+  lanes = [_points(lane.model_points) for lane in state.lanes if lane.visible]
+  lanes = sorted((line for line in lanes if len(line) > 4), key=lambda line: float(np.interp(10.0, line[:, 0], line[:, 1])))
+  left = [line for line in lanes if float(np.interp(10.0, line[:, 0], line[:, 1])) < 0.0][-2:]
+  right = [line for line in lanes if float(np.interp(10.0, line[:, 0], line[:, 1])) >= 0.0][:2]
+  blank = np.array([(x, 0.0) for x in range(5)], float)
+  four = ([blank] * (2 - len(left)) + left, right + [blank] * (2 - len(right)))
+  probs = ([0.0] * (2 - len(left)) + [1.0] * len(left), [1.0] * len(right) + [0.0] * (2 - len(right)))
+  edges = [_points(points) for points in (state.left_road_edge_points, state.right_road_edge_points)]
+  path = _points(state.model_path)
+  model = None
+  if len(path) > 1 or lanes:
+    model = ModelTold(now, path if len(path) > 1 else blank, tuple(four[0] + four[1]), tuple(probs[0] + probs[1]),
+                      tuple(line if len(line) > 4 else blank for line in edges), tuple(float(len(line) > 4) for line in edges))
+  speed = max(0.0, float(state.speed_kph or 0.0)) / 3.6 * (-1.0 if getattr(state, "gear_text", None) == "R" else 1.0)
+  objects = tuple((i, now, obj) for i, obj in enumerate(getattr(state, "camera_objects", ()) or ()))
+  marks = getattr(state, "road_marks", None)
+  return Told((now, speed, 0.0), (now, marks.yaw_rate if marks is not None else 0.0), model, now, now, objects, 0.0)

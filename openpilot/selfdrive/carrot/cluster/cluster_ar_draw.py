@@ -167,18 +167,20 @@ class Canvas:
     *count, r, c = points.shape[:-1]
     if r < 2 or c < 2 or colors[..., 3].max() < 0.5:
       return
-    index = corners(r, c, math.prod(count))
-    self.points.append(points.reshape(-1, 2)[index])
-    self.colors.append(colors.reshape(-1, 4)[index])
+    self._take(points, colors, corners(r, c, math.prod(count)))
 
   def strips(self, points: np.ndarray, colors: np.ndarray, first: np.ndarray) -> None:
     """Many lines at once: R x C points as in grid, with a surface only from the rows in first to the next one."""
     seen = colors[..., 3].max(axis=1) >= 0.5
     first = first[seen[first] | seen[first + 1]]
     c = points.shape[1]
-    index = (first[:, None] * c + corners(2, c)).reshape(-1)
-    self.points.append(points.reshape(-1, 2)[index])
-    self.colors.append(colors.reshape(-1, 4)[index])
+    self._take(points, colors, (first[:, None] * c + corners(2, c)).reshape(-1))
+
+  def _take(self, points: np.ndarray, colors: np.ndarray, index: np.ndarray) -> None:
+    """As the GPU wants them before they are many."""
+    self.points.append(np.take(points.reshape(-1, 2).astype(np.float32), index, axis=0))
+    colors = colors.reshape(-1, 4)
+    self.colors.append(np.take(colors if self.alpha < 1.0 else colors.astype(np.uint8), index, axis=0))
 
   def stroke(self, points: np.ndarray, width, colors: np.ndarray, glow=0.0, glow_alpha=0.38, feather: float = 1.0) -> None:
     """A line (or L x n x 2: several) of its own width at each point, with soft edges and, if asked, light around it.
@@ -806,10 +808,10 @@ class ArDrawMixin:
     return float(smoothstep(ar.map_shown)) * ar.over if ar is not None and ar.car.place is not None else 0.0
 
   def _ar_glow(self, *glow) -> bool:
-    """Draws an _l3_radial while the camera's picture is there, which leaves no time to do it a triangle at a time."""
-    if self._ar_amount() <= 0.0:
+    """Draws an _l3_radial while the camera's picture or mode 5's road is there, which leaves no time to do it a triangle at a time."""
+    canvas = self.__dict__["_ar"].canvas if self._ar_amount() > 0.0 else self.__dict__.get("_road_canvas") if self.ffsd_mode else None
+    if canvas is None:
       return False
-    canvas = self.__dict__["_ar"].canvas
     canvas.at(1.0)
     canvas.glow(*glow)
     canvas.draw()

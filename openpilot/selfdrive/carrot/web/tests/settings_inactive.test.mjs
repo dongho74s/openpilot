@@ -194,6 +194,7 @@ test("the display mode over the camera picture can be chosen only with the Jetso
   assert.equal(blocked(4, { ClusterHudOutput: 1 }), null);
   assert.equal(blocked(4, {}), null);   // not read yet
   assert.equal(blocked(3, { ClusterHudOutput: 0 }), null);
+  assert.equal(blocked(5, { ClusterHudOutput: 0 }), null);   // its road is the model's own then
   assert.equal(evaluateSettingInactive(item, context({ ClusterHudOutput: 0 }, {}, conditions)), null);
   assert.ok(settingInactiveDependencies(item, conditions).includes("ClusterHudOutput"));
 });

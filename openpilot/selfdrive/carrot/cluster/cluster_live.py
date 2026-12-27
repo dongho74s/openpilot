@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Any
 
 import cluster_ar
+import cluster_ffsd_world
 import cluster_roadmarks
 from cluster_config import BLUE, DEFAULT_LANE_WIDTH_M, SHOW_PLOT_MODE_PARAM
 from cluster_ego import ego_model
-from cluster_gm_camera import GmCameraCanReader
+from cluster_gm_camera import GmCameraCanReader, decode_gm_camera_object
 from cluster_models import (
     ClusterAlert,
     ClusterUiState,
@@ -379,7 +380,8 @@ class OpenpilotLiveSource:
 
         profile_stage = self._profile_start()
         for service in self.services:
-            if not self._service_updated(service):
+            # roadMarks is read where it is drawn (_read_road_marks): one that is broken must not stop the others
+            if service == "roadMarks" or not self._service_updated(service):
                 continue
             event_t = self._service_time(service)
             self._apply_service_update(service, event_t)
@@ -403,8 +405,8 @@ class OpenpilotLiveSource:
             state = frame_to_state(frame)
             self._profile_add("source.live.frame_to_state", profile_stage)
 
-            self.last_state = self._with_road_marks(self._with_ar(self._with_launch(self._with_reversing(self._with_obd_turn(
-                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state))))))))
+            self.last_state = self._with_ffsd(self._with_road_marks(self._with_ar(self._with_launch(self._with_reversing(self._with_obd_turn(
+                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))))))))
             self.frames += 1
             return self.last_state
 
@@ -458,19 +460,24 @@ class OpenpilotLiveSource:
                 self._ar_service("cameraOdometry"), self._ar_service("longitudinalPlan"), speed)
         return replace(state, ar=held) if held is not None else state
 
-    road_marks_mode = False   # ClusterHudDisplayMode 3, set by main
+    road_marks_mode = False   # ClusterHudDisplayMode 3 and 5, set by main
 
     def _with_road_marks(self, state: ClusterUiState) -> ClusterUiState:
         """What is painted on the road, and what the planner sees of a traffic light."""
         if not self.road_marks_mode:
             return state
         plan = self._ar_service("longitudinalPlan")
-        signal = (0, 0) if plan is None else (safe_optional_int(plan, "trafficState") or 0, safe_optional_int(plan, "signalObservationColor") or 0)
-        if self._ar_service("roadMarks") is None:
-            self.__dict__["_road_marks_held"] = (0, None)
-            return replace(state, road_marks=None, road_signal=signal)
+        signal = (-1, 0) if plan is None else (safe_optional_int(plan, "trafficState") or 0, safe_optional_int(plan, "signalObservationColor") or 0)
+        return replace(state, road_marks=self._read_road_marks(), road_signal=signal)
+
+    def _read_road_marks(self) -> cluster_roadmarks.RoadMarksInput | None:
+        """None: no message, one that nobody vouches for, or one that cannot be read (broken, another message in its place, a
+        comma of another version). The road is then drawn without it, and everything else goes on."""
         # when the comma made it: on a Jetson logMonoTime is by its own clock (tools/jetlink/hud.py)
         stamp = getattr(self.sm, "generations", self.sm.logMonoTime).get("roadMarks") or 0
+        if not (self._service_alive("roadMarks") and self._service_valid("roadMarks")):
+            self.__dict__["_road_marks_held"] = (0, None)
+            return None
         held = self.__dict__.get("_road_marks_held")
         if held is None or held[0] != stamp:
             message = None
@@ -478,12 +485,43 @@ class OpenpilotLiveSource:
                 data = self.sm["roadMarks"]
                 message = cluster_roadmarks.read_message(data, self._service_receive_time("roadMarks") or time.monotonic(),
                                                          (stamp - int(data.timestampEof)) * 1e-9, self._service_time("roadMarks"))
-            except Exception as exc:   # a comma of another version: the road is drawn without it
+            except Exception as exc:
                 if not self.__dict__.get("_road_marks_told"):
                     self.__dict__["_road_marks_told"] = True
                     print(f"roadMarks cannot be read: {exc}", flush=True)
             held = self.__dict__["_road_marks_held"] = (stamp, message)
-        return replace(state, road_marks=held[1], road_signal=signal)
+        return held[1]
+
+    ffsd_mode = False         # ClusterHudDisplayMode 5, set by main
+
+    def _with_ffsd(self, state: ClusterUiState) -> ClusterUiState:
+        """What moves on the road, each with the time that it is about by the comma's clock (generations on a Jetson)."""
+        camera = self.parser.gm_camera
+        if not self.ffsd_mode:
+            camera.trail = None
+            self.__dict__.pop("_ffsd_reader", None)
+            return state
+        reader = self.__dict__.get("_ffsd_reader")
+        if reader is None:
+            reader = self.__dict__["_ffsd_reader"] = cluster_ffsd_world.Reader()
+        stamps = getattr(self.sm, "generations", self.sm.logMonoTime)
+        objects, camera.trail = tuple(camera.trail or ()), []
+        frames = getattr(self.sm, "gm_camera_frames", None)       # a Jetson has no CAN: the comma sends it these frames
+        if frames is not None and self.parser.car_brand == "gm":
+            objects = tuple((address, t * 1e-9, decode_gm_camera_object(address, data)) for address, data, t in frames())
+        try:
+            # the ground goes by as fast as the panel's speed says, which asks no more than that carState comes
+            told = reader.read(lambda name: self.sm[name] if name == "carState" and self._service_alive(name) else self._ar_service(name),
+                               lambda name: stamps.get(name) or 0, time.monotonic(), objects)
+        except Exception as exc:        # a comma of another version: the road goes by the state alone
+            if not self.__dict__.get("_ffsd_told"):
+                self.__dict__["_ffsd_told"] = True
+                print(f"FFSD cluster: the messages cannot be read: {exc}", flush=True)
+            return state
+        # who steers and who keeps the distance is only known as long as they say so
+        silent = {name for name in ("selfdriveState", "carControl") if name in self.services and not self._service_alive(name)}
+        cruise = "off" if "selfdriveState" in silent and state.cruise_display_state == "engaged" else state.cruise_display_state
+        return replace(state, ffsd=told, cruise_display_state=cruise, lfa_active=None if "carControl" in silent else state.lfa_active)
 
     def _ar_service(self, name: str):
         return self.sm[name] if self._service_alive(name) and self._service_valid(name) else None
