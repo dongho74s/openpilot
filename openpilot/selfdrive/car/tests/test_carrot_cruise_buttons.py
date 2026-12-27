@@ -6,7 +6,8 @@ import re
 import pytest
 
 from openpilot.cereal import car
-from openpilot.selfdrive.car.cruise import GM_GAP_MENU_FRAMES, ButtonType, VCruiseCarrot, has_gm_gap_menu, is_hold_interlock_active
+from openpilot.selfdrive.car.cruise import GAS_TAP_MIN_FRAMES, GAS_TAP_MIN_REST_FRAMES, GM_GAP_MENU_FRAMES, ButtonType, VCruiseCarrot, \
+  has_gm_gap_menu, is_hold_interlock_active
 from openpilot.selfdrive.carrot.cruise_gap import cruise_gap_levels
 from openpilot.selfdrive.carrot.bluetooth.model import BLUETOOTH_CANCEL
 from opendbc.car.gm.carstate import create_stock_long_cancel_button_events
@@ -613,7 +614,7 @@ def make_pedal_speed_helper(auto_cruise, speed=50, enabled=False):
   helper.enabled_last = enabled
   helper.v_cruise_kph = 80
   helper.v_ego_kph_set = speed
-  helper._gas_pressed_count = -10
+  helper._gas_pressed_count = -100
   helper._gas_pressed_count_last = 0
   helper._gas_pressed_value = 0
   helper._gas_tok_timer = 40
@@ -684,8 +685,8 @@ def test_engaged_gas_tap_changes_speed_without_automatic_activation(auto_cruise,
     assert helper._activate_cruise == 0
 
 
-@pytest.mark.parametrize('pressed_frames', [0, 1, 20, 39, 40, 41, 100])
-def test_engaged_gas_tap_keeps_existing_duration_boundary(pressed_frames):
+@pytest.mark.parametrize('pressed_frames', [0, 1, 9, 10, 20, 39, 40, 41, 100])
+def test_engaged_gas_tap_duration_boundaries(pressed_frames):
   helper, CS, CC = make_pedal_speed_helper(0, 50, True)
   CS.gasPressed, CS.gas = True, 0.1
   for _ in range(pressed_frames):
@@ -693,10 +694,108 @@ def test_engaged_gas_tap_keeps_existing_duration_boundary(pressed_frames):
     assert helper._update_cruise_state(CS, CC, 80) == 80
   CS.gasPressed, CS.gas = False, 0
   helper._prepare_brake_gas(CS, CC)
-  is_tap = 0 < pressed_frames < helper._gas_tok_timer
-  assert helper._gas_tok == is_tap
+  is_tap = GAS_TAP_MIN_FRAMES <= pressed_frames < helper._gas_tok_timer
+  assert (helper._gas_tok and not helper._gas_bounce) == is_tap
   assert helper._update_cruise_state(CS, CC, 80) == (90 if is_tap else 80)
   assert helper._activate_cruise == 0
+
+
+def play_gas(helper, CS, CC, runs, set_speed):
+  """Runs of (gasPressed, frames) through the pedal and cruise-state steps of each frame: every set speed they gave."""
+  speeds = [set_speed]
+  for pressed, frames in runs:
+    CS.gasPressed, CS.gas = pressed, 0.1 if pressed else 0
+    for _ in range(frames):
+      helper._prepare_brake_gas(CS, CC)
+      set_speed = helper._update_cruise_state(CS, CC, set_speed)
+      if set_speed != speeds[-1]:
+        speeds.append(set_speed)
+  return speeds
+
+
+# gasPressed runs (frames of 10 ms) of two drives whose set speed ran up by itself, both while engaged
+RESTING_FOOT = [(True, 89), (False, 10), (True, 6), (False, 8), (True, 3), (False, 1), (True, 11), (False, 2), (True, 4),
+                (False, 2), (True, 4), (False, 4), (True, 4), (False, 2), (True, 4), (False, 2), (True, 2), (False, 94),
+                (True, 148)]  # Bolt without ACC, rlog 0000001a--096289e150--43, 28.0-32.0 s: 70 -> 150
+JUMPING_PEDAL = [(False, 23), (True, 4), (False, 35), (True, 2), (False, 2), (True, 6), (False, 2), (True, 2), (False, 2),
+                 (True, 2), (False, 4), (True, 4), (False, 2), (True, 4), (False, 2), (True, 2), (False, 3),
+                 (True, 59)]  # Bolt EUV with a faulty pedal, rlog 00000116--9366dae51b--9, 25.4-27.0 s
+
+
+@pytest.mark.parametrize('runs', [RESTING_FOOT, JUMPING_PEDAL])
+def test_a_flickering_gas_press_is_no_tap(runs):
+  helper, CS, CC = make_pedal_speed_helper(0, 9, True)
+  assert play_gas(helper, CS, CC, runs, 70) == [70]
+  # and the driver's own taps right after it still count
+  assert play_gas(helper, CS, CC, [(False, 60), (True, 20), (False, 35), (True, 20), (False, 5)], 70) == [70, 80, 90]
+
+
+@pytest.mark.parametrize('rest,expected', [(1, [80]), (29, [80]), (30, [80, 90]), (100, [80, 90])])
+def test_a_tap_needs_the_foot_off_first(rest, expected):
+  assert GAS_TAP_MIN_REST_FRAMES == 30
+  helper, CS, CC = make_pedal_speed_helper(0, 50, True)
+  assert play_gas(helper, CS, CC, [(True, 100), (False, rest), (True, 20), (False, 5)], 80) == expected
+
+
+def test_a_pedal_pressed_from_the_first_frame_is_no_tap():
+  helper, CS, CC = make_pedal_speed_helper(0, 50, True)
+  helper._gas_pressed_count = 0
+  assert play_gas(helper, CS, CC, [(True, 20), (False, 40), (True, 20), (False, 5)], 80) == [80, 90]
+
+
+@pytest.mark.parametrize('enabled,speed', [(True, 20), (True, 50), (False, 50)])
+def test_a_bounce_neither_engages_nor_cancels_with_auto_cruise(enabled, speed):
+  """Where a tap would act (AutoGasTokSpeed 0) it does nothing, also at 20 km/h, below AutoGasCancelSpeed."""
+  helper, CS, CC = make_pedal_speed_helper(1, speed, enabled)
+  CS.gasPressed, CS.gas = True, 0.1
+  for _ in range(GAS_TAP_MIN_FRAMES - 1):
+    helper._prepare_brake_gas(CS, CC)
+  CS.gasPressed, CS.gas = False, 0
+  helper._prepare_brake_gas(CS, CC)
+  assert helper._gas_bounce
+  assert helper._update_cruise_state(CS, CC, 80) == 80
+  assert helper._activate_cruise == 0
+  helper._prepare_brake_gas(CS, CC)
+  assert not helper._gas_bounce
+
+
+def test_below_the_tap_speed_a_bounce_is_a_pedal_release_like_any_other():
+  """Codex review 2026-12-27: held for 1 s at 30 km/h, off for 0.05 s, pressed again for 0.2 s and released at 29, below
+  AutoGasCancelSpeed. The second release still turns cruise off."""
+  helper, CS, CC = make_pedal_speed_helper(1, 30, True)
+  helper.autoGasTokSpeed = 200
+  assert play_gas(helper, CS, CC, [(True, 100), (False, 5), (True, 20)], 80) == [80]
+  assert helper._activate_cruise == 0
+  helper.v_ego_kph_set = 29
+  assert play_gas(helper, CS, CC, [(False, 1)], 80) == [80]
+  assert helper._activate_cruise == -1
+
+
+def test_a_bounce_released_with_the_brake_does_not_turn_cruise_on():
+  """Codex review 2026-12-27: gas for 0.05 s with the brake held, both released in one frame behind a near lead."""
+  helper, CS, CC = make_pedal_speed_helper(1, 20, False)
+  helper.autoGasTokSpeed = 30
+  helper.d_rel = 18
+  CS.steeringAngleDeg = 0
+  CS.brakePressed = True
+  play_gas(helper, CS, CC, [(False, 50), (True, 5)], 80)
+  helper._activate_cruise = 0
+  CS.brakePressed = False
+  play_gas(helper, CS, CC, [(False, 1)], 80)
+  assert helper._gas_pressed_count == helper._brake_pressed_count == -1
+  assert helper._activate_cruise == -1
+
+
+def test_the_release_of_a_real_press_keeps_its_auto_cruise_action():
+  helper, CS, CC = make_pedal_speed_helper(1, 20, True)
+  CS.gasPressed, CS.gas = True, 0.1
+  for _ in range(helper._gas_tok_timer):
+    helper._prepare_brake_gas(CS, CC)
+  CS.gasPressed, CS.gas = False, 0
+  helper._prepare_brake_gas(CS, CC)
+  assert not helper._gas_bounce
+  helper._update_cruise_state(CS, CC, 80)
+  assert helper._activate_cruise == -1  # below AutoGasCancelSpeed
 
 
 @pytest.mark.parametrize('auto_cruise', [0, 1, 2, 3])

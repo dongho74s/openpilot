@@ -47,10 +47,13 @@ def create_stock_long_cancel_button_events() -> list[structs.CarState.ButtonEven
 INTERCEPTOR_GAS_SCALE = ((0.125677, -75.909), (0.251976, -76.601))
 GM_PANDA_INTERCEPTOR_GAS_THRESHOLD = 550  # safety_gm.h GM_GAS_INTERCEPTOR_THRESHOLD
 BOLT_ACC_PEDAL_PANDA_GAS_THRESHOLD = 595  # safety_gm.h, Bolt ACC with pedal in StarPilot mode (bit 2048)
-# Bolt ACC with pedal: a press may be held down to this many raw counts below the panda's threshold. A light foot sits
+# Bolt with a pedal: a press may be held down to this many raw counts below the panda's threshold. A light foot sits
 # right on 550 (rlog 00000023--f5c4a454cd--13: 535-565, the ECM's AcceleratorPedal2 1-13), so the panda-exact threshold
 # flipped gasPressed every 20-120 ms; carrot took each flip as a gas tap (+10 km/h, 30 -> 140) and the panda dropped
 # the gas frames sent in the gaps. The pedal rests at ~475 (450-486 in both logged segments, AcceleratorPedal2 0).
+# The Bolt without ACC (BOLT_CC) had only its own scaled threshold (20, raw 569) above the panda's 550: a foot resting at
+# 566-570 flipped it 22 times in a minute and took the set speed 70 -> 150 in 0.53 s, while the panda saw one press
+# (rlog 0000001a--096289e150--43, 2026-12-27; rest 467-484 with AcceleratorPedal2 0, 3 or more from raw 530 up).
 BOLT_ACC_PEDAL_GAS_RELEASE_MARGIN = 35
 # Malibu ASCM harness without 0xBE: the pedal position in 0xF1 (raw) from which openpilot also counts the brake as
 # pressed. The brake switch in 0xC9 came a median 0.1 s (up to 1.5 s) after the pedal reached 8, and the ECM faulted
@@ -96,6 +99,9 @@ class CarState(CarStateBase):
     self.is_bolt_starpilot = self.is_bolt_acc_pedal and is_bolt_acc_pedal_starpilot(CP)
     # The Bolt on camera long, with the pedal (mode 1) or without one: keeps the ECM's standstill (see update)
     self.bolt_camera_long = is_bolt_camera_long(CP)
+    # Bolts whose pedal press is the panda's own decision, held just under it (BOLT_ACC_PEDAL_GAS_RELEASE_MARGIN)
+    self.is_bolt_pedal = self.is_bolt_acc_pedal or \
+      (CP.carFingerprint == CAR.CHEVROLET_BOLT_CC and CP.enableGasInterceptorDEPRECATED)
     self.bolt_gas_pressed = False
     self.cc_only = is_cc_only(CP)
     self.stock_fcw_alert = 0
@@ -304,7 +310,7 @@ class CarState(CarStateBase):
       ret.gas = (pt_cp.vl["GAS_SENSOR"]["INTERCEPTOR_GAS"] + pt_cp.vl["GAS_SENSOR"]["INTERCEPTOR_GAS2"]) / 2.
       threshold = 20 if self.CP.carFingerprint in CAMERA_ACC_CAR else 4
       ret.gasPressed = ret.gas > threshold
-      if self.is_bolt_acc_pedal:
+      if self.is_bolt_pedal:
         # The panda's own decision (raw track average > 550, or StarPilot's 595 in mode 2) on the same frame is always a
         # press, so the host never releases while the panda sees one. Just under it a press is held (down to
         # BOLT_ACC_PEDAL_GAS_RELEASE_MARGIN below) only while

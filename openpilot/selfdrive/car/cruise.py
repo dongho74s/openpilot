@@ -198,6 +198,15 @@ def has_gm_gap_menu(CP) -> bool:
   return getattr(CP, "brand", "") == "gm" and not (int(getattr(CP, "flags", 0)) & GMFlags.NO_CAMERA.value)
 
 
+# A gas tap (set speed +10, or cruise on) is a short press of its own: at least 0.1 s long, after at least 0.3 s with the
+# foot off. A foot resting on the press threshold, or a pedal sensor that jumps, makes presses of 0.02-0.1 s with gaps
+# just as short: each counted as a tap and the set speed ran 70 -> 150 in 0.53 s (Bolt without ACC, rlog
+# 0000001a--096289e150--43) and 30 -> 100 -> 150 (Bolt EUV, rlog 00000116--9366dae51b--9). Neither limit alone stops the
+# second one.
+GAS_TAP_MIN_FRAMES = 10  # 0.1 s
+GAS_TAP_MIN_REST_FRAMES = 30  # 0.3 s
+
+
 class VCruiseCarrot:
   button_frame_ts: int | None = None  # newest wheel-button frame time, set by card each frame (GM)
   # this drive's Always Lateral from a long cancel press (CancelButtonMode 2), None until one: card's own value, sent
@@ -205,6 +214,8 @@ class VCruiseCarrot:
   _always_lateral_drive: bool | None = None
   _always_lateral_saved = False  # the saved AlwaysLateral, read with the other settings
   _drive_id = 0  # deviceState.startedMonoTime of the drive card is in; 0 until known and while offroad
+  _gas_rest_frames = GAS_TAP_MIN_REST_FRAMES  # frames the foot was off before the current press
+  _gas_bounce = False  # the press _gas_tok reports was too short, or too soon after the last one, to be a tap
   _had_drive = False  # card has been in a drive (a later drive id is one card was not restarted for)
   # card was started within a drive another card had already reached its loop in (card.py: CarParams was already
   # there); _restart_off: the first drive it learns is that drive, so it cannot know what a long cancel set before
@@ -1209,7 +1220,9 @@ class VCruiseCarrot:
       pass
 
     if not self.disengage_on_accelerator and self._gas_tok and self.v_ego_kph_set >= self.autoGasTokSpeed:
-      if not CC.enabled:
+      if self._gas_bounce:
+        pass  # no tap: neither faster nor on. Below autoGasTokSpeed it is a pedal release like any other (next branch)
+      elif not CC.enabled:
         #self._cruise_cancel_state = False
         self._cruise_control(1, -1, "Cruise on (gas tok)")
         if auto_cruise_enabled and self.v_ego_kph_set > v_cruise_kph:
@@ -1301,12 +1314,14 @@ class VCruiseCarrot:
   def _prepare_brake_gas(self, CS, CC):
     if CS.gasPressed:
       gas_pressed_start = self._gas_pressed_count <= 0
+      if gas_pressed_start:
+        self._gas_rest_frames = -self._gas_pressed_count  # 0: the foot was on the pedal from the first frame
       cancel_soft_hold = gas_pressed_start and self._soft_hold_active > 0 and self._cruise_cancel_state
       self._paddle_decel_active = False
       self._gas_pressed_count = max(1, self._gas_pressed_count + 1)
       self._gas_pressed_count_last = self._gas_pressed_count
       self._gas_pressed_value = max(CS.gas, self._gas_pressed_value) if self._gas_pressed_count > 1 else CS.gas
-      self._gas_tok = False
+      self._gas_tok = self._gas_bounce = False
       self._soft_hold_active = 0
       if cancel_soft_hold:
         self._cruise_ready = False
@@ -1318,6 +1333,8 @@ class VCruiseCarrot:
         self._cruise_control(-1, 0, "Cruise off (gas pressed)")
     else:
       self._gas_tok = True if 0 < self._gas_pressed_count < self._gas_tok_timer and not self.speedcam_gas_tok_consumed else False
+      self._gas_bounce = self._gas_tok and (self._gas_pressed_count < GAS_TAP_MIN_FRAMES or
+                                            self._gas_rest_frames < GAS_TAP_MIN_REST_FRAMES)
       self._gas_pressed_count = min(-1, self._gas_pressed_count - 1)
       if self._gas_pressed_count < -1:
         self._gas_pressed_count_last = 0

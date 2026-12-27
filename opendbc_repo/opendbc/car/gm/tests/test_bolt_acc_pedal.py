@@ -512,13 +512,13 @@ def test_carstate_without_pedal_keeps_the_standstill_only_on_camera_long(runtime
   assert not any(r["cruise_standstill"] for r in carstate_stream(runtime, monkeypatch, car, False, False))
 
 
-def gas_pressed_for(runtime, raw1, raw2):
-  cp = bolt_cp(runtime, BOLT, True, False)
+def gas_pressed_for(runtime, raw1, raw2, car=BOLT):
+  cp = bolt_cp(runtime, car, True, False)
   ci = runtime.interface.CarInterface.__new__(runtime.interface.CarInterface)
   ci.CS = runtime.state.CarState(cp)
   ci.can_parsers = ci.CS.get_can_parsers(cp)
   ci.v_ego_cluster_seen = False
-  packer = runtime.CANPacker(DBC[BOLT][Bus.pt])
+  packer = runtime.CANPacker(DBC[car][Bus.pt])
   gas1, gas2 = raw1 * 0.125677 - 75.909, raw2 * 0.251976 - 76.601
   ret = None
   for tick in range(5):
@@ -528,30 +528,36 @@ def gas_pressed_for(runtime, raw1, raw2):
   return bool(ret.gasPressed)
 
 
+# The Bolt without ACC (BOLT_CC) reads its pedal the same way since 2026-12-27 (rlog 0000001a--096289e150--43)
+PEDAL_BOLTS = [BOLT, CAR.CHEVROLET_BOLT_CC]
+
+
+@pytest.mark.parametrize('car', PEDAL_BOLTS)
 @pytest.mark.parametrize('raw1,raw2', [(733, 367), (734, 367), (734, 368), (735, 368), (700, 400), (700, 403), (760, 342),
                                        (1100, 0), (1102, 1), (764, 384), (765, 384)])
-def test_gas_pressed_matches_the_panda_raw_average(runtime, raw1, raw2):
+def test_gas_pressed_matches_the_panda_raw_average(runtime, raw1, raw2, car):
   """The panda's (track1 + track2) // 2 > 550 on the same frame, so host and panda see the same gas edges."""
-  assert gas_pressed_for(runtime, raw1, raw2) == ((raw1 + raw2) // 2 > 550)
+  assert gas_pressed_for(runtime, raw1, raw2, car) == ((raw1 + raw2) // 2 > 550)
 
 
-def gas_pressed_series(runtime, samples, disengage_on_gas=False):
+def gas_pressed_series(runtime, samples, disengage_on_gas=False, car=BOLT):
   """gasPressed from one CarState fed one (raw track average, ECM AcceleratorPedal2) per 10 ms frame, track1 = track2 =
-  raw. DisengageOnAccelerator off (carrot's default) sets DISABLE_DISENGAGE_ON_GAS, as card.py does."""
+  raw unless raw is a pair (track1, track2). DisengageOnAccelerator off (carrot's default) sets DISABLE_DISENGAGE_ON_GAS, as card.py does."""
   from opendbc.safety import ALTERNATIVE_EXPERIENCE
-  cp = bolt_cp(runtime, BOLT, True, False)
+  cp = bolt_cp(runtime, car, True, False)
   cp.alternativeExperience = 0 if disengage_on_gas else ALTERNATIVE_EXPERIENCE.DISABLE_DISENGAGE_ON_GAS
   ci = runtime.interface.CarInterface.__new__(runtime.interface.CarInterface)
   ci.CS = runtime.state.CarState(cp)
   ci.can_parsers = ci.CS.get_can_parsers(cp)
   ci.v_ego_cluster_seen = False
-  packer = runtime.CANPacker(DBC[BOLT][Bus.pt])
+  packer = runtime.CANPacker(DBC[car][Bus.pt])
   pressed = []
   for tick, (raw, ecm) in enumerate(samples):
+    raw1, raw2 = raw if isinstance(raw, tuple) else (raw, raw)
     frames = [f for f in carstate_frames(packer, 0, False) if f[0] != 0x1C4]
     frames.append(packer.make_can_msg("AcceleratorPedal2", 0, {"CruiseState": 0, "AcceleratorPedal2": ecm}))
-    frames.append(packer.make_can_msg("GAS_SENSOR", 0, {"INTERCEPTOR_GAS": raw * 0.125677 - 75.909,
-                                                         "INTERCEPTOR_GAS2": raw * 0.251976 - 76.601}))
+    frames.append(packer.make_can_msg("GAS_SENSOR", 0, {"INTERCEPTOR_GAS": raw1 * 0.125677 - 75.909,
+                                                         "INTERCEPTOR_GAS2": raw2 * 0.251976 - 76.601}))
     pressed.append(bool(ci.update([(1_000_000_000 + tick * 10_000_000, frames)]).gasPressed))
   return pressed
 
@@ -562,26 +568,50 @@ LIGHT_FOOT = [(raw, 8) for raw in (544, 552, 547, 551, 542, 554, 548, 557, 549, 
                                          538, 554, 545, 564)]
 
 
-def test_a_light_foot_on_the_threshold_stays_one_press(runtime):
+@pytest.mark.parametrize('car', PEDAL_BOLTS)
+def test_a_light_foot_on_the_threshold_stays_one_press(runtime, car):
   """A press starts above the panda's 550 and is held down to 515 while the ECM still reads the pedal pressed."""
   samples = LIGHT_FOOT + [(530, 8), (516, 8), (515, 8), (475, 0), (551, 9), (516, 9), (475, 0), (550, 0)]
-  pressed = gas_pressed_series(runtime, samples)
+  pressed = gas_pressed_series(runtime, samples, car=car)
   assert pressed == [False] + [True] * (len(LIGHT_FOOT) - 1) + [True, True, False, False, True, True, False, False]
   assert all(host or raw <= 550 for host, (raw, _) in zip(pressed, samples))  # never released while the panda sees a press
 
 
-def test_the_ecm_pedal_ends_a_held_press(runtime):
+# rlog 0000001a--096289e150--43, 28.70-29.72 s, the 0x201 frames as sent (track 1, track 2, the ECM's AcceleratorPedal2):
+# a foot resting where the Bolt without ACC had its own threshold (raw 569). The set speed went 70 -> 150.
+RESTING_FOOT = [(809, 423, 20), (795, 415, 20), (782, 408, 18), (772, 403, 15), (765, 398, 14), (758, 395, 12), (754, 392, 12),
+                (751, 392, 11), (748, 391, 11), (748, 389, 11), (748, 389, 11), (746, 389, 11), (748, 389, 10), (748, 389, 10),
+                (749, 391, 10), (749, 391, 10), (748, 391, 10), (746, 391, 10), (744, 389, 10), (749, 389, 10), (748, 389, 10),
+                (748, 391, 10), (748, 389, 10), (748, 391, 10), (749, 391, 10), (748, 391, 10), (749, 391, 10), (748, 391, 10),
+                (746, 389, 10), (749, 391, 10), (749, 392, 10), (746, 391, 10), (749, 391, 10), (748, 391, 10), (746, 391, 10),
+                (746, 391, 10), (748, 391, 10), (749, 391, 10), (746, 391, 10), (748, 391, 10), (748, 391, 10), (744, 391, 10),
+                (748, 391, 10), (746, 391, 10), (744, 389, 10), (746, 389, 10), (744, 389, 10), (744, 389, 10), (744, 389, 10),
+                (743, 389, 10)]
+
+
+def test_a_resting_foot_is_one_press_on_the_bolt_without_acc(runtime):
+  # its old threshold on the same frames: a new press every few of them
+  old = [(d * 0.125677 - 75.909 + e * 0.251976 - 76.601) / 2 > 20 for d, e, _ in RESTING_FOOT]
+  assert sum(b and not a for a, b in zip(old, old[1:], strict=False)) >= 7
+  samples = [((d, e), ecm) for d, e, ecm in RESTING_FOOT]
+  pressed = gas_pressed_series(runtime, [(475, 0), *samples, (515, 2), (475, 0)], car=CAR.CHEVROLET_BOLT_CC)
+  assert pressed == [False] + [True] * len(RESTING_FOOT) + [False, False]
+
+
+@pytest.mark.parametrize('car', PEDAL_BOLTS)
+def test_the_ecm_pedal_ends_a_held_press(runtime, car):
   """A pedal resting inside the band (or a foot the ECM reads as off) cannot hold a press: AcceleratorPedal2 0 ends it."""
   samples = [(475, 0), (551, 9), (540, 9), (540, 0), (540, 0), (551, 9), (540, 0)]
-  assert gas_pressed_series(runtime, samples) == [False, True, True, False, False, True, False]
+  assert gas_pressed_series(runtime, samples, car=car) == [False, True, True, False, False, True, False]
 
 
-def test_disengage_on_gas_keeps_the_panda_edges(runtime):
+@pytest.mark.parametrize('car', PEDAL_BOLTS)
+def test_disengage_on_gas_keeps_the_panda_edges(runtime, car):
   """With DisengageOnAccelerator on the panda drops control on each press edge of its own, so the host must see exactly
   its edges (Codex review 2026-11-19: a held press hid the panda's second edge after a re-engage)."""
   samples = LIGHT_FOOT + [(475, 0), (565, 20), (535, 15), (535, 15), (565, 20), (475, 0)]
-  assert gas_pressed_series(runtime, samples, disengage_on_gas=True) == [raw > 550 for raw, _ in samples]
-  assert gas_pressed_series(runtime, samples[-6:]) == [False, True, True, True, True, False]
+  assert gas_pressed_series(runtime, samples, disengage_on_gas=True, car=car) == [raw > 550 for raw, _ in samples]
+  assert gas_pressed_series(runtime, samples[-6:], car=car) == [False, True, True, True, True, False]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
