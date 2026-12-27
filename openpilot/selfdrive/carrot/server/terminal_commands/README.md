@@ -12,6 +12,7 @@ carrot vision stop
 carrot web-intro
 carrot chestnut          # eGPU bridge firmware: show versions
 carrot chestnut update   # parked and ignition off: flash the bundled one
+carrot drivelog          # lane-change extracts to the owner's private GitHub repository: status, setup, test, off
 ```
 
 The login-shell bootstrap exports the `carrot` function before opening Bash.

@@ -1,3 +1,4 @@
+import json
 import os
 import time
 import platform
@@ -218,6 +219,15 @@ def vehicle_class_observer(started: bool, params: Params, CP: car.CarParams) -> 
   return started and requested()
 
 
+def drive_log_sync(started: bool, params: Params, CP: car.CarParams) -> bool:
+  if not offroad_or_parked(started, params, CP):
+    return False
+  try:
+    with open("/data/carrot-drive-logs/config.json") as f:
+      return bool(json.load(f).get("enabled"))
+  except (OSError, ValueError, AttributeError):
+    return False
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
@@ -315,6 +325,8 @@ procs = [
   # downloads and compiles the internal driving model selected in carrot web: with the car off, or parked in P with the
   # ignition on (system/manager/parked.py), where it yields the GPU, CPU and memory to the driving processes
   PythonProcess("internal_model_manager", "openpilot.selfdrive.modeld.internal_model_manager", offroad_or_parked, enabled=TICI, spawn=True),
+  # lane-change extracts of finished drives to the owner's private repository, once set up (carrot drivelog)
+  PythonProcess("drive_log_sync", "openpilot.selfdrive.carrot.drive_log_sync", drive_log_sync, enabled=TICI, spawn=True),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", enable_dm_model, enabled=(WEBCAM or not PC),
                 spawn=restart_spawns),
   PythonProcess("sensord", "openpilot.system.sensord.sensord", or_(only_onroad, wayon_impact_ready, enable_shock_monitor), enabled=not PC),
