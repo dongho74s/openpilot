@@ -354,9 +354,11 @@ export class FfsdMotion {
     view.modelAt = modelAt; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
     const { road, roads } = this.paint.step(input.road || {}, marks, this.takenAt, st, types, view, t, dt), lines = road?.lines || null;
     view.road = road; view.roads = roads;
-    // the cars; while no radarState comes the model tells whom we follow
-    if (told.rs.n !== heard.rs) { heard.rs = told.rs.n; this.follow(input, time.ours(told.rs.made, told.rs.at - CS_LATE_S), t); }
-    else if (live && pictured && t - told.rs.at >= RADAR_STALE_S) this.follow(input, time.ours(told.md.made, told.md.at - CS_LATE_S), t);
+    // the cars; where radarState tells of nobody, or does not come, it is the model that says whom we follow: with each of its pictures, no
+    // matter how often a radarState comes meanwhile
+    const radar = told.rs.n !== heard.rs, byModel = !!input.lead?.model || t - told.rs.at >= RADAR_STALE_S; heard.rs = told.rs.n;
+    if (byModel ? live && pictured : radar) this.follow(input, byModel ? time.ours(told.md.made, told.md.at - CS_LATE_S) : time.ours(told.rs.made, told.rs.at - CS_LATE_S), t);
+    else if (byModel && radar && t - this.leadAt > 0.5) this.tracks.nobody();
     const beside = live ? (input.bsmCars || []).map((b) => ({ key: b.key, side: b.side, forward: b.forward })) : [];
     if (!live) st.seen.length = 0;
     view.cars = this.tracks.update(st.seen, clock, t, beside, lines, input.bsm || [false, false]);

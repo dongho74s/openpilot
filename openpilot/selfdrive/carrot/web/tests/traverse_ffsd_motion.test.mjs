@@ -406,6 +406,17 @@ test("one picture of the model, however often it is sent, is one look at the car
   assert.equal(st.rx.model, 59, "but the screen stays on");
 });
 
+test("the model's car ahead is as old as the picture it was seen in, however often the radar says that it has none", () => {
+  const run = (eof) => { const seen = [];
+    drive(6, { v: 0, told: () => null, model: (t) => ({ timestampEof: (49.9 + eof(t)) * 1e9, leadsV3: [{ x: [31.52], y: [0], v: [0], prob: 0.98 }] }), also: (st, now, t) => { if (Math.round(t * 20) % 2 === 0) st.onRadar({ leadOne: { status: false } }, now); },
+      each: ({ cars }, t) => seen.push([t, cars.length ? cars[0].opacity : 0, cars[0]?.forward]) });
+    return seen; };
+  assert.ok(run(() => 0).every(([, alpha]) => alpha === 0), "one picture over and over");
+  const on = run((t) => t), steady = on.filter(([t]) => t > 1), stopped = run((t) => Math.min(t, 3));
+  assert.ok(steady.every(([, alpha, x]) => alpha === 1 && Math.abs(x - steady[0][2]) < 0.05), JSON.stringify(steady.find(([, alpha]) => alpha < 1)));
+  assert.ok(stopped.every(([t, alpha]) => (t < 1 || (t < 3.2 ? alpha === 1 : t < 4.2 || alpha === 0))), "the pictures stop at 3 s");
+});
+
 test("a picture that is not drawn does not tell which way we go either", () => {
   for (const [eof, made] of [[45.8, 46], [50.8, 49]]) {
     let least = 9, drawn = 0;
@@ -441,13 +452,14 @@ test("one picture from the future holds up none of those that come after it", ()
 });
 
 test("a message with something that is no number in any of its lists counts for nothing: the one that puts it right is taken", () => {
-  const side = { id: 1, alpha: 1, near: [10, 3, 10, 9], far: [18, 3, 18, 9], inner: [] }, st = new LiveState();
-  for (const bad of [{ open: [NaN, 35] }, { leftOpen: [NaN, 3] }, { rightOpen: [1, Infinity] }, { roadEnd: NaN }, { marks: [{ ...STOP[0], xy: [5, 0, NaN, 1, 6, 1] }] }, { sides: [{ ...side, far: [18, 3, 18, NaN] }] }, { sides: [{ ...side, inner: [NaN] }] }]) {
+  const side = { id: 1, alpha: 1, near: [10, 3, 10, 9], far: [18, 3, 18, 9], inner: [] }, post = { id: 1, x: 20, y: 2, height: 0.8, alpha: 1, striped: false }, st = new LiveState();
+  for (const bad of [{ open: [NaN, 35] }, { leftOpen: [NaN, 3] }, { rightOpen: [1, Infinity] }, { roadEnd: NaN }, { marks: [{ ...STOP[0], xy: [5, 0, NaN, 1, 6, 1] }] }, { sides: [{ ...side, far: [18, 3, 18, NaN] }] }, { sides: [{ ...side, inner: [NaN] }] },
+    ...["x", "y", "height", "alpha"].map((name) => ({ posts: [post, { ...post, id: 2, [name]: NaN }] })), { marks: [STOP[0], { ...STOP[0], id: 2, alpha: NaN }] }, { lines: [...LINES.slice(1), { ...LINES[0], alpha: NaN }] }, { sides: [{ ...side, alpha: -Infinity }] }]) {
     const seen = [], told = (t) => (t < 1.05 ? { marks: STOP, timestampEof: (50 + t) * 1e9, ...(at(t, 1) ? bad : {}) } : { timestampEof: 51e9 });      // the last picture again, without the line
     both(1.6, { v: 0, told, each: (pretty, ffsd, t) => { if (t > 1.55) seen.push(line25(pretty), line25(ffsd)); } });
     assert.ok(seen.length && seen.every((alpha) => alpha === 0), `${JSON.stringify(bad)}: ${seen}`);
   }
-  st.onRoadMarks({ valid: true, timestampEof: 10e9, center: [], marks: STOP, sides: [side], open: [3, 9], leftOpen: [], rightOpen: null, roadEnd: 0 }, 1); assert.equal(st.rx.roadMarks, 1);
+  st.onRoadMarks({ valid: true, timestampEof: 10e9, center: [], marks: STOP, sides: [side], posts: [post, { id: 2 }], lines: LINES, open: [3, 9], leftOpen: [], rightOpen: null, roadEnd: 0 }, 1); assert.equal(st.rx.roadMarks, 1);
 });
 
 test("a line ends as it was last told, also when that came while it was still changing", () => {
@@ -462,13 +474,29 @@ test("a line ends as it was last told, also when that came while it was still ch
 });
 
 test("a green light from before the red one is none", () => {
-  const navi = (when, lamp) => ({ connected: true, publishMonoTimeNanos: 1e9, trafficSignal: { visible: true, present: true, distanceM: 30, receivedMonoTimeNanos: 1e9, [`${lamp}Valid`]: true, [`${lamp}On`]: true }, when });
+  const navi = (when, lamp) => ({ connected: true, publishMonoTimeNanos: (50 + when) * 1e9, trafficSignal: { visible: true, present: true, distanceM: 30, receivedMonoTimeNanos: (50 + when) * 1e9, [`${lamp}Valid`]: true, [`${lamp}On`]: true } });
   const run = (greens) => { const lit = [0, 0], red = [0, 0];
     both(5, { v: 0, told: () => null, also: (st, now, t) => { if (greens.some((g) => at(t, g))) st.onCarrotNavi(navi(t, "green"), now); if (t > 0.19 && t < 0.81) st.onLongitudinalPlan({ trafficState: 1, signalObservationColor: 1 }, now); },
       each: (...views) => { for (const i of [0, 1]) { lit[i] = Math.max(lit[i], views[i].road?.signal?.lit[2] ?? 0); red[i] = Math.max(red[i], views[i].road?.signal?.lit[0] ?? 0); } } });
     return [red, lit]; };
   assert.deepEqual(run([0]), [[1, 1], [0, 0]], "the navigation's green was there first");
   assert.deepEqual(run([0, 1]), [[1, 1], [1, 1]], "it said so again after the red");
+});
+
+test("a red light told of after the green one puts it out, and its seconds; one from before that is only still around does not", () => {
+  // the camera sees red to 0.7 s and green at 0.8 (and on, or not); red(t): when the phone last told of its red one, sent again every 0.2 s
+  const run = (red, on, slow = () => 0) => { const lit = [[], []];
+    both(4, { v: 0, told: () => null, also: (st, now, t) => {
+      if (t < 0.71) st.onLongitudinalPlan({ trafficState: 2, signalObservationColor: 1 }, now); else if (at(t, 0.8) || (on && t > 0.8)) st.onLongitudinalPlan({ trafficState: 2, signalObservationColor: 2 }, now);
+      const got = red(t);
+      if (got !== null && Math.round(t * 20) % 4 === 0) st.onCarrotNavi({ connected: true, publishMonoTimeNanos: (50 + t - slow(t)) * 1e9, trafficSignal: { visible: true, present: true, distanceM: 30, receivedMonoTimeNanos: (50 + got) * 1e9, redValid: true, redOn: true, redRemainSec: 30 } }, now); },
+      each: (...views) => { for (const i of [0, 1]) { const o = views[i].road?.signal; lit[i].push([t0(o?.lit[0]), t0(o?.lit[2]), t0(o?.secondsShow)]); } } });
+    return lit; }, t0 = (v) => v ?? 0;
+  const before = 0.5, each = (lit, from, good) => { for (const seen of lit) assert.ok(seen.slice(Math.round(from * FPS)).every(good), JSON.stringify(seen.slice(Math.round(from * FPS)).find((o) => !good(o)))); };
+  for (const on of [false, true]) {
+    each(run((t) => (t < before ? null : t < 1 ? before : Math.floor(t)), on), 1.5, ([red, green, seconds]) => red === 1 && green === 0 && seconds === 1);      // told anew every second
+    for (const slow of [() => 0, (t) => (t > 0.9 ? 0.4 : 0)]) for (const seen of run((t) => (t < before ? null : before), on, slow)) assert.ok(seen.slice(FPS * 1.4, FPS * 2).every(([red, green, seconds]) => red === 0 && green === 1 && seconds === 0), `still around: ${seen[FPS * 1.5]}`);
+  }
 });
 
 test("a radar that says there is no car ahead is believed, whatever else it says of it", () => {

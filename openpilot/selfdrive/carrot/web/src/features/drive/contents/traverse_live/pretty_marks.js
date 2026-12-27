@@ -589,8 +589,8 @@ export const SIGNAL_FADE_S = 0.3;
 const SIGNAL_FAR_M = 60, SIGNAL_NAVI_M = 150, SIGNAL_TAU_S = 0.5, SIGNAL_RED_HOLD_S = 0.6, SIGNAL_GREEN_SHOW_S = 2, SIGNAL_PASS_M = -2;
 const NAVI_SIGNAL_FRESH_S = 2.5;         // as the external HUD (cluster_models.HudTrafficSignal)
 
-/** The navigation's lamp now: { lamp: 'red'|'green'|..., seconds (0 unknown), distance, at: when it was told } or null. The comma republishes
- * an old value on its heartbeat, so its age is counted from when the comma got it. */
+/** The navigation's lamp now: { lamp: 'red'|'green'|..., seconds (0 unknown), distance, at: when it was told, id: the same for as long as it
+ * was not told anew } or null. The comma republishes an old value on its heartbeat, so its age is counted from when the comma got it. */
 export function naviSignal(cn, receivedAt, t) {
   const sig = cn?.connected === false ? null : cn?.trafficSignal;
   if (!sig?.visible || sig.present === false) return null;
@@ -600,7 +600,7 @@ export function naviSignal(cn, receivedAt, t) {
   for (const lamp of ['red', 'left', 'green', 'right', 'uturn']) {   // the external HUD's order
     if (!sig[`${lamp}Valid`] || !sig[`${lamp}On`]) continue;
     const raw = finite(sig[`${lamp}RemainSec`]) || (sig.uiCounterValid ? finite(sig.uiCounterRemainSec) : 0);
-    return { lamp, seconds: raw >= 1 && raw <= 999 ? Math.max(0, raw - Math.floor(age)) : 0, distance: finite(sig.distanceM), at: t - age };
+    return { lamp, seconds: raw >= 1 && raw <= 999 ? Math.max(0, raw - Math.floor(age)) : 0, distance: finite(sig.distanceM), at: t - age, id: Number(sig.receivedMonoTimeNanos) || 0 };
   }
   return null;
 }
@@ -608,17 +608,24 @@ export function naviSignal(cn, receivedAt, t) {
 /** The light ahead. longitudinalPlan.trafficState 1 (red) means the model stops for one; 2 only means the model wants to
  * go on: on an open road it is 2 all the time, and also once whatever told of a red light has fallen silent. It is no green
  * light. Green is drawn for 2 s after a red, and only when it was seen: by the camera (signalObservationColor) or by the
- * navigation, and after the red (whoever told of that). Without that a red one that is over just goes out. */
+ * navigation, and after the red (whoever told of that). Without that a red one that is over just goes out.
+ * A red the navigation told of before the camera began to see green is over. One it tells of after that (a new one, or the same once
+ * more) counts for as long as it holds, also while the camera goes on seeing green: the two of them do not take turns. */
 export class SignalLight {
-  constructor() { this.show = 0; this.lit = [0, 0, 0]; this.x = null; this.color = null; this.redAt = this.redSaid = -99; this.greenAt = -99; this.seconds = 0; this.secShow = 0; }
+  constructor() { this.show = 0; this.lit = [0, 0, 0]; this.x = null; this.color = null; this.redAt = this.redSaid = -99; this.greenAt = -99; this.seconds = 0; this.secShow = 0;
+    this.greenFrom = this.greenSaid = -99; this.naviId = 0; this.naviAt = -99; }      // since when the camera has seen green, and when last
   /** state: { traffic, observed, planAt: when the plan said so, navi, stopX, modelStop } with distances in metres or null; v: m/s. */
   update(state, t, dt, v) {
-    const { navi } = state, near = navi && navi.distance <= SIGNAL_NAVI_M ? navi : null, planAt = state.planAt ?? t, naviAt = near?.at ?? t;
+    const { navi } = state, near = navi && navi.distance <= SIGNAL_NAVI_M ? navi : null, planAt = state.planAt ?? t;
+    // told once, however late it comes again
+    if (navi) { const said = navi.at ?? t; this.naviAt = navi.id && navi.id === this.naviId ? Math.min(this.naviAt, said) : said; this.naviId = navi.id || 0; }
     // while the camera sees a red light there is no green one, whoever says so
-    const seesRed = state.observed === 1, toldRed = near?.lamp === 'red' && state.observed !== 2;
-    if (state.traffic === 1 || seesRed) this.redSaid = Math.max(this.redSaid, planAt);
-    if (toldRed) this.redSaid = Math.max(this.redSaid, naviAt);
-    const go = !seesRed && ((state.observed === 2 && planAt > this.redSaid) || (near?.lamp === 'green' && naviAt > this.redSaid));
+    const seesRed = state.observed === 1, seesGreen = state.observed === 2 && state.traffic !== 1;
+    if (state.traffic === 1 || seesRed) { this.redSaid = Math.max(this.redSaid, planAt); this.greenFrom = this.greenSaid = -99; }
+    if (seesGreen && planAt > this.greenSaid) { if (planAt - this.greenSaid >= NAVI_SIGNAL_FRESH_S) this.greenFrom = planAt; this.greenSaid = planAt; }
+    const toldRed = near?.lamp === 'red' && this.naviAt > this.greenFrom;
+    if (toldRed) this.redSaid = Math.max(this.redSaid, this.naviAt);
+    const go = !seesRed && ((seesGreen && planAt > this.redSaid) || (near?.lamp === 'green' && this.naviAt > this.redSaid));
     let color = null;
     if (state.traffic === 1 || toldRed || (seesRed && this.color === 'red')) { color = 'red'; this.redAt = t; }
     else if (this.color === 'red') color = go ? 'green' : (t - this.redAt < SIGNAL_RED_HOLD_S ? 'red' : null);
@@ -635,7 +642,7 @@ export class SignalLight {
     const passed = this.x !== null && this.x < SIGNAL_PASS_M;
     this.show = approach(this.show, color && !passed ? 1 : 0, dt, SIGNAL_FADE_S);
     if (color) this.lit = this.lit.map((l, i) => approach(l, i === (color === 'red' ? 0 : 2) ? 1 : 0, dt, SIGNAL_FADE_S));
-    const seconds = navi && navi.lamp === color ? navi.seconds : 0;
+    const seconds = navi && navi.lamp === color && this.naviAt > (color === 'green' ? this.redSaid : this.greenFrom) ? navi.seconds : 0;
     if (seconds > 0) this.seconds = seconds;
     this.secShow = approach(this.secShow, seconds > 0 ? 1 : 0, dt, SIGNAL_FADE_S);
     if (this.show <= 0) { this.lit = [0, 0, 0]; this.secShow = 0; if (!color) this.x = null; return null; }

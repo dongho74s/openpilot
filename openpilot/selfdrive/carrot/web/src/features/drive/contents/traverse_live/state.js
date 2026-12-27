@@ -27,13 +27,13 @@ export function soundMiddle(xy) {
   }
   return true;
 }
-/** Whether a roadMarks message holds together: no list in it with something that is no number, and no picture taken after it was sent (that
- * is from another run of the comma). The marks, posts and side roads that are left are looked at one by one where they are drawn. */
-export function soundMarks(m) {
-  const numbers = (list) => every(list, Number.isFinite), made = Number(m.madeAt) || 0;
-  return below(m.speed, SPEED_MOST) && below(m.yawRate, TURN_MOST) && below(m.laneWidth, PLACE_MOST) && below(m.roadEnd, Infinity) && soundMiddle(m.center || [])
-    && [m.leftEdge, m.leftEdgeAlpha, m.rightEdge, m.rightEdgeAlpha, m.open, m.leftOpen, m.rightOpen].every(numbers)
-    && every(m.marks, (o) => numbers(o?.xy)) && every(m.sides, (o) => numbers(o?.near) && numbers(o?.far) && numbers(o?.inner))
+/** Whether every number in it is one, however deep: a list, or something with numbers and lists in it. */
+const numbers = (o) => (typeof o === 'number' ? Number.isFinite(o) : !o || typeof o !== 'object' || every(Array.isArray(o) || ArrayBuffer.isView(o) ? o : Object.values(o), numbers));
+/** Whether a roadMarks message holds together: nothing in it that is no number, be it of a single post, and no picture taken after it was
+ * sent (that is from another run of the comma). What is a number but cannot be drawn is left out one by one where it is drawn. */
+export function soundMarks({ madeAt, ...m }) {
+  const made = Number(madeAt) || 0;      // (0: not known)
+  return numbers(m) && below(m.speed, SPEED_MOST) && below(m.yawRate, TURN_MOST) && below(m.laneWidth, PLACE_MOST) && soundMiddle(m.center || [])
     && !(made > 0 && made < Number(m.timestampEof));
 }
 /** times: seconds, ever later. */

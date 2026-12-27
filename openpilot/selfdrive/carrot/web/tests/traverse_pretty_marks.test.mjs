@@ -96,7 +96,7 @@ test("roadMarks, the plan's light and the navigation's seconds decode from the c
   const s = got.carrotNavi.trafficSignal;
   assert.deepEqual([s.present, s.redRemainSec, s.leftRemainSec, s.greenRemainSec, s.uiCounterValid, s.uiCounterRemainSec, s.distanceM], [true, 17, 9, 5, true, 16, 42]);
   // the lamp was received a second before this message went out: a second is already gone
-  const told = R.naviSignal(got.carrotNavi, 50, 50.1); assert.deepEqual({ ...told, at: Math.round(told.at * 10) / 10 }, { lamp: "red", seconds: 16, distance: 42, at: 49 }, "told a second before it was sent");
+  const told = R.naviSignal(got.carrotNavi, 50, 50.1); assert.deepEqual({ ...told, at: Math.round(told.at * 10) / 10 }, { lamp: "red", seconds: 16, distance: 42, at: 49, id: Number(s.receivedMonoTimeNanos) }, "told a second before it was sent");
   assert.equal(R.naviSignal(got.carrotNavi, 50, 52), null, "an old lamp is not shown");
   // not in the list the raw fallback asks for: only /ws/viz?navi=1 sends them
   for (const name of PRETTY_SERVICES) assert.ok(!RAW_SERVICES.includes(name));
@@ -148,7 +148,7 @@ test("a mark fades in, a corrected place is reached gently, and broken outlines 
   const steps = place.slice(1).map((x, i) => x - place[i]);
   assert.ok(Math.max(...steps) < 0.12, `no jump: ${Math.max(...steps)}`);
   assert.ok(place[11] > 30.4);
-  v = d.run(1, () => ({ marks: [{ id: 1, kind: "arrow", color: "white", alpha: 1, xy: [1, 2, 3] }, { id: 2, kind: "arrow", color: "white", alpha: NaN, xy: rect(9, 12, 0, 1) }, { id: 3, kind: "arrow", color: "white", alpha: 1, xy: rect(5, 8, 0, 1) }] }), { v: 0 });
+  v = d.run(1, () => ({ marks: [{ id: 1, kind: "arrow", color: "white", alpha: 1, xy: [1, 2, 3] }, { id: 2, kind: "arrow", color: "white", alpha: 1, xy: [] }, { id: 3, kind: "arrow", color: "white", alpha: 1, xy: rect(5, 8, 0, 1) }] }), { v: 0 });
   assert.deepEqual(v.road.marks.map((m) => m.kind), ["arrow"]);
 });
 
@@ -427,7 +427,7 @@ test("a side road's kerbs are round at the corners, pass its points and fade ove
 });
 
 test("a side road that cannot be drawn is left out, the others are not", () => {
-  const good = sideAt(40, 1), bad = [{ near: good.near.slice(2) }, { near: [], far: [] }, { near: Array(60).fill(1), far: Array(60).fill(1) }, { near: null }, { alpha: NaN }];
+  const good = sideAt(40, 1), bad = [{ near: good.near.slice(2) }, { near: [], far: [] }, { near: Array(60).fill(1), far: Array(60).fill(1) }, { near: null }];
   const sides = [...bad.map((o, i) => ({ ...good, ...o, id: 10 + i })), good], v = new Drive().run(1, () => ({ ...cross(40)(0), sides }), { v: 0 });
   assert.deepEqual(v.road.sides.map((s) => Math.round(s.at)), [40]);
   assert.equal(new Drive().run(1, () => ({ ...cross(40)(0), sides: Array.from({ length: 12 }, (_, i) => ({ ...good, id: i })) }), { v: 0 }).road.sides.length, 8);
@@ -526,11 +526,11 @@ test("a picture older than 0.7 s, the same one again, or one from before it, say
   st.onRoadMarks(m(3.1), 7.1); st.onRoadMarks(m(3.2), 7.2); assert.equal(st.rx.roadMarks, 7.2, "a comma that started again");
 });
 
-test("what is no number or far too much of it is left out", () => {
+test("what cannot be drawn or is far too much of it is left out", () => {
   const ring = (n) => Array.from({ length: n }, (_, i) => [10 + Math.cos(i / n * 6.283), Math.sin(i / n * 6.283)]).flat(), mark = (id, xy, alpha = 1) => ({ id, kind: "symbol", color: "white", alpha, xy });
-  const v = new Drive().run(1, () => ({ ...road([...CITY.slice(0, 6), { ...CITY[6], alpha: NaN }]), open: [10, 5, 10], marks: [mark(1, ring(400)), mark(2, ring(401)), mark(3, ring(9), Infinity)],
-    posts: [{ id: 1, x: 5, y: 2, height: 0.8, alpha: NaN }, { id: 2, x: NaN, y: 2, height: 0.8, alpha: 1 }, { id: 3, x: 5, y: 2, height: Infinity, alpha: 1 }, { id: 4, x: 5, y: 2, height: 0.8, alpha: 1 }] }), { v: 0 }).road;
-  assert.deepEqual([v.marks.map((m) => m.pts.length), v.posts.length, v.lines.tracks.length, v.lines.openings.list.length], [[800], 1, 6, 0]);
+  const v = new Drive().run(1, () => ({ ...road(CITY), open: [10, 5, 10], marks: [mark(1, ring(400)), mark(2, ring(401))],
+    posts: [{ id: 1, x: 5, y: 99, height: 0.8, alpha: 1 }, { id: 2, x: 999, y: 2, height: 0.8, alpha: 1 }, { id: 3, x: 5, y: 2, height: 1000, alpha: 1 }, { id: 4, x: 5, y: 2, height: 0.8, alpha: 1 }] }), { v: 0 }).road;
+  assert.deepEqual([v.marks.map((m) => m.pts.length), v.posts.length, v.lines.tracks.length, v.lines.openings.list.length], [[800], 1, 7, 0]);
   const many = new Drive().run(1, () => ({ marks: Array.from({ length: 30 }, (_, i) => mark(i, ring(390))) }), { v: 0 }).road.marks;
   assert.equal(many.length, Math.floor(6000 / 390), "all of them together have a limit");
   assert.equal(new Drive().run(1, () => ({ ...road(CITY), speed: 200 }), { v: 0 }).road, null);
@@ -690,7 +690,7 @@ test("posts are carried by the car's motion like the marks, and fade in and out"
   for (let i = 0; i < 60; i++) { const p = d.frame((s) => post(s), { v: 10 }).road.posts[0]; if (last !== null) worst = Math.max(worst, Math.abs(last - p.x - 10 / 60)); last = p.x; }
   assert.ok(worst < 0.02, `off by ${worst}`);
   assert.equal(d.run(1.2, null, { v: 0 }).road, null);
-  const bad = new Drive().run(1, () => ({ posts: [{ id: 1, x: NaN, y: 0, height: 1, alpha: 1 }, { id: 2, x: 5, y: 0, height: 0, alpha: 1 }] }), { v: 0 });
+  const bad = new Drive().run(1, () => ({ posts: [{ id: 1, x: 500, y: 0, height: 1, alpha: 1 }, { id: 2, x: 5, y: 0, height: 0, alpha: 1 }] }), { v: 0 });
   assert.equal(bad.road, null);
 });
 

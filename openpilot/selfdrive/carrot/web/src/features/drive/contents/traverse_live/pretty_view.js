@@ -114,7 +114,7 @@ export function pickLead(st, t, memo = {}) {
   if (rs.st && rs.d > 0) {
     lead = { forward: rs.d, lateral: -(rs.y || 0), speed: Number.isFinite(rs.vl) ? rs.vl : v + (rs.vr || 0), radar: !!rs.radar };
   } else if (memo.modelOn) {
-    lead = { forward: ml.x - RADAR_TO_CAMERA_M, lateral: ml.y, speed: Number.isFinite(ml.v) ? ml.v : v, radar: false };
+    lead = { forward: ml.x - RADAR_TO_CAMERA_M, lateral: ml.y, speed: Number.isFinite(ml.v) ? ml.v : v, radar: false, model: true };
   }
   if (lead) { memo.last = { ...lead, t }; return lead; }
   const last = memo.last;
