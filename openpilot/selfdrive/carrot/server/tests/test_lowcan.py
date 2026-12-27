@@ -260,5 +260,41 @@ def test_another_site_cannot_post(rig):
   async def go():
     async with serve(rig) as c:
       return [(await c.post(URL + "/scan", json={}, headers={"Origin": "http://evil.example"})).status,
-              (await c.post(URL + "/scan", data="{}")).status, (await c.post(URL + "/unlock", json={})).status]
-  assert asyncio.run(go()) == [403, 415, 404]
+              (await c.post(URL + "/scan", data="{}")).status, (await c.post(URL + "/unlock", json={}, headers={"Origin": "http://evil.example"})).status]
+  assert asyncio.run(go()) == [403, 415, 403]   # 잠금·해제도 다른 출처는 막힌다
+
+
+@pytest.mark.parametrize("operation, command, daemon, code, ok", [
+  ("lock", "DOOR_LOCK", {"status": "done", "message": "차 문을 잠갔습니다"}, 200, True),
+  ("unlock", "DOOR_UNLOCK", {"status": "done", "message": "차 문 잠금을 풀었습니다"}, 200, True),
+  ("lock", "DOOR_LOCK", {"status": "failed", "message": "차가 깨지 않아 보내지 않았습니다"}, 409, False),
+  ("unlock", "DOOR_UNLOCK", {"status": "unknown", "message": "차 상태를 확인하세요"}, 409, False)])
+def test_the_app_lock_button_asks_the_daemon(rig, monkeypatch, operation, command, daemon, code, ok):
+  assert play(rig, (operation, {}))[0] == (409, {"ok": False, "error": "changed"})   # 등록한 보드가 없으면 안 보낸다
+  api.save_key(OLD)
+  short = tempfile.mkdtemp(dir="/tmp")
+  monkeypatch.setattr(api, "SOCKET", short + "/s")
+  heard = []
+
+  async def go():
+    async def client(reader, writer):
+      heard.append(json.loads(await reader.readline()))
+      writer.write((json.dumps(daemon) + "\n").encode())
+      writer.close()
+    server = await asyncio.start_unix_server(client, api.SOCKET)
+    async with serve(rig) as c:
+      r = await c.post(f"{URL}/{operation}", json={})
+      got = r.status, await r.json()
+    server.close()
+    return got
+  try:
+    got_code, payload = asyncio.run(go())
+  finally:
+    shutil.rmtree(short)
+  assert got_code == code and payload["ok"] is ok and payload["message"] == daemon["message"]
+  assert heard == [{"ask": "car", "command": command}]   # 확정된 잠금·해제만 넘긴다
+
+
+def test_remote_start_has_no_web_route(rig):
+  api.save_key(OLD)   # 보드가 등록돼 있어도 시동·끄기는 웹 라우트 자체가 없다
+  assert play(rig, ("start", {}))[0][0] == 404 and play(rig, ("stop", {}))[0][0] == 404

@@ -239,6 +239,15 @@ async def mutate(request):
       if answer.get("status") != "done":
         return response({"ok": False, "error": "comfort_failed", "message": answer.get("message", "")}, 409)
       return response({"ok": True, "message": answer.get("message", "")})
+    if operation in ("lock", "unlock"):   # 앱의 문 잠금·해제 버튼(차 주인 선택 2026-12-27). 실차 확인된 잠금·해제만, 시동은 여기로 받지 않는다
+      if saved_key() is None:
+        raise Rejected("changed")
+      command = "DOOR_LOCK" if operation == "lock" else "DOOR_UNLOCK"
+      answer = await ask_full({"ask": "car", "command": command}, 45)
+      if answer.get("status") != "done":
+        return response({"ok": False, "error": "car_" + answer.get("status", "failed"),
+                         "message": answer.get("message", "")}, 409)
+      return response({"ok": True, "message": answer.get("message", "")})
     if operation in ("find", "signal", "update"):
       if saved_key() is None:
         raise Rejected("changed")
@@ -292,4 +301,4 @@ def register(app):
   app[FOUND] = {}
   app[TESTING] = asyncio.Lock()
   app.router.add_get("/api/lowcan/board", status)
-  app.router.add_post("/api/lowcan/board/{operation:scan|register|forget|find|signal|update|comfort}", mutate)
+  app.router.add_post("/api/lowcan/board/{operation:scan|register|forget|find|signal|update|comfort|lock|unlock}", mutate)

@@ -1054,6 +1054,40 @@ def test_app_start_stays_blocked_on_trailblazer(tmp_path, command):
   assert [s for s, _ in r.cloud.acks()] == ['failed'] and sent == []   # 허락 요청도 안 간다
 
 
+def _socket_car(tmp_path, r, sent, payload):
+  import shutil
+  import tempfile
+  short = tempfile.mkdtemp(dir='/tmp')
+
+  async def go():
+    server = await r.serve(short + '/s')
+    reader, writer = await asyncio.open_unix_connection(short + '/s')
+    writer.write((json.dumps(payload) + '\n').encode())
+    out = json.loads(await asyncio.wait_for(reader.readline(), 3))
+    writer.close()
+    server.close()
+    return out
+  try:
+    return asyncio.run(go()), sent
+  finally:
+    shutil.rmtree(short)
+
+
+@pytest.mark.parametrize('command, code, tag', [('DOOR_LOCK', 1, 'LOCK'), ('DOOR_UNLOCK', 2, 'UNLOCK')])
+def test_web_car_lock_over_the_socket(tmp_path, command, code, tag):
+  r, sent = frameapp(tmp_path, f'[tx] {tag} OK bcm=yes id=0x1024E097 len=3 sent=2')
+  out, sent = _socket_car(tmp_path, r, sent, {'ask': 'car', 'command': command})
+  assert out['status'] == 'done'
+  assert sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([0x7E, code]))]
+
+
+@pytest.mark.parametrize('command', ['VEHICLE_START', 'VEHICLE_STOP', 'TRUNK_OPEN', 'open', None])
+def test_web_car_sends_nothing_but_lock_unlock(tmp_path, command):
+  r, sent = frameapp(tmp_path, '')
+  out, sent = _socket_car(tmp_path, r, sent, {'ask': 'car', 'command': command})
+  assert out['status'] == 'failed' and sent == []   # 시동·트렁크·엉뚱한 명령은 웹 car 통로로 안 나간다
+
+
 def test_app_lock_refusal_reads_the_board_reason(tmp_path):
   r, sent = frameapp(tmp_path, '[tx] LOCK REFUSED ignition_on id=0x1024E097 len=3 sent=0')
   asyncio.run(r.ordered('DOOR_LOCK', 'x' * 12))

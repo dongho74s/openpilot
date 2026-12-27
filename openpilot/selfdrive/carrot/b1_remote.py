@@ -1353,6 +1353,19 @@ class Remote:
           writer.write((json.dumps(answer, ensure_ascii=False) + '\n').encode())
           await writer.drain()
           return
+        elif m['ask'] == 'car':   # ChevyCar 로컬 웹의 문 잠금·해제 버튼. 실차 확인된 잠금·해제만, 시동·끄기는 여기로 받지 않는다
+          command = m.get('command')
+          if command not in ('DOOR_LOCK', 'DOOR_UNLOCK'):
+            answer = {'status': 'failed', 'message': '모르는 명령이라 보내지 않았습니다'}
+          elif not self.allowed(command):
+            answer = {'status': 'failed', 'message': self.blocked_why()}
+          else:
+            self.asks(command, 'web')
+            status, message = await self.begin(self.outcome(command))
+            answer = {'status': status, 'message': message}
+          writer.write((json.dumps(answer, ensure_ascii=False) + '\n').encode())
+          await writer.drain()
+          return
         elif m['ask'] == 'bench':   # 콤마 터미널의 b1_bench만 부른다. 당근웹에는 이 길을 내지 않는다(로그인이 없다)
           status, message = await self.begin(self.bench(m['name'])) if m.get('name') in BENCH else ('failed', '모르는 시험입니다')
           writer.write((json.dumps({'status': status, 'message': message}, ensure_ascii=False) + '\n').encode())
