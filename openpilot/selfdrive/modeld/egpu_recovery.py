@@ -23,10 +23,30 @@ MAX_PUBLICATION_GAP = .1
 MAX_INTERNAL_WORK = .05
 READY_SECONDS = 30.
 TASK_SECONDS = 150.
+# N16 on a comma 4 (822 MB PKL): the worker peaked at 920 MB, its weights once and 97 MB of its own.
+WORKER_BYTES = 192 * 1024**2
+RESERVE_BYTES = 384 * 1024**2       # stays free for the programs that drive the car
+LOW_MEMORY_BYTES = 256 * 1024**2    # less than this while preparing: the attempt ends, not the driving
 
 
 class ReadyExpired(RuntimeError):
   pass
+
+
+class LowMemory(RuntimeError):
+  pass
+
+
+def available_memory():
+  return next(int(line.split()[1]) * 1024 for line in Path('/proc/meminfo').read_text().splitlines()
+              if line.startswith('MemAvailable:'))
+
+
+def memory_low():
+  try:
+    return available_memory() < LOW_MEMORY_BYTES
+  except (OSError, ValueError, StopIteration):
+    return False
 
 
 def background_scheduling():
@@ -44,7 +64,7 @@ def retryable(error, manifest):
 
 
 def retryable_preparation(error, manifest):
-  return (retryable(error, manifest) or isinstance(error, ReadyExpired) or
+  return (retryable(error, manifest) or isinstance(error, (ReadyExpired, LowMemory)) or
           gpu_worker_busy(str(error)) or
           gpu_bootloader_timeout(str(error), 'load') or gpu_mapping_timeout(str(error), 'load') or
           re.search(r'^(?:RuntimeError: )?PCIe link not up \(LTSSM=0x[0-9a-f]+\)\Z', str(error).rstrip(), re.MULTILINE) is not None)
@@ -55,10 +75,9 @@ def prepare_candidate(path, width, height, cancel, manifest):
   from openpilot.selfdrive.modeld.precompiled_runner import PrecompiledModelState
   if json.loads((path.parent / 'installed.json').read_text()) != manifest or (path.parent / 'rejected').exists():
     raise ValueError('eGPU recovery artifact changed or rejected')
-  available = next(int(line.split()[1]) * 1024 for line in Path('/proc/meminfo').read_text().splitlines()
-                   if line.startswith('MemAvailable:'))
-  if available < max(2 * 1024**3, 2 * path.stat().st_size + 512 * 1024**2):
-    raise RuntimeError('insufficient memory for background eGPU recovery')
+  available, needed = available_memory(), path.stat().st_size + WORKER_BYTES + RESERVE_BYTES
+  if available < needed:
+    raise LowMemory(f'insufficient memory for background eGPU recovery: {available >> 20} of {needed >> 20} MB')
   model = PrecompiledModelState(width, height, path, recovery_cancel=cancel)
   try:
     frames = {name: SimpleNamespace(data=np.zeros(model.frame_size, np.uint8)) for name in ('img', 'big_img')}
@@ -96,8 +115,14 @@ class RecoveryTask:
     self.thread.start()
 
   def _watch(self):
+    looks = 0
     while not self.done.wait(.02):
       if self.claimed:
+        return
+      looks += 1
+      if looks % 5 == 0 and memory_low():
+        self.error = LowMemory('memory ran low during background eGPU recovery')
+        self.cancel.set()
         return
       if not self.healthy():
         self.error = RuntimeError('internal model publication delayed')
@@ -126,7 +151,8 @@ class RecoveryTask:
           self.error = RuntimeError('eGPU prepared worker exited')
           break
     except Exception as exc:
-      self.error = exc
+      if self.error is None:   # else the watch cancelled it and has said why
+        self.error = exc
     finally:
       with self.lock:
         self.model = None

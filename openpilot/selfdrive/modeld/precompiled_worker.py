@@ -88,6 +88,18 @@ def configure_active_worker_affinity():
     return False
 
 
+def oom_score(value=None):
+  """Read, or best-effort set, how early the kernel kills this process when memory runs out."""
+  path = Path('/proc/self/oom_score_adj')
+  try:
+    if value is None:
+      return path.read_text().strip()
+    path.write_text(value)
+  except OSError:
+    pass
+  return None
+
+
 def watch_parent(parent, progress):
   # PR_SET_PDEATHSIG follows the creating *thread*. modeld's loading thread exits
   # after startup, so monitor the parent process instead of killing a healthy worker.
@@ -114,6 +126,10 @@ def main():
   sys.stdout = sys.stderr  # tinygrad diagnostics must not enter the control protocol
   pkl, shared_path, width, height = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
   background_recovery = sys.argv[5:] == ['--recovery']
+  # While it is only being prepared it goes first, never the programs that drive the car.
+  normal_oom_score = oom_score()
+  if background_recovery and normal_oom_score is not None:
+    oom_score('1000')
   if not background_recovery:
     # Demote before widening affinity, so the worker never runs on the control
     # core at modeld's inherited FIFO 54, even briefly.
@@ -231,6 +247,8 @@ def main():
         if command == b'z' and background_recovery:
           adapter.reset_state()
           recovery.last_good, recovery.failures = None, 0
+          if normal_oom_score is not None:
+            oom_score(normal_oom_score)   # from here on it may drive
           control.write(b'Z\n')
           control.flush()
           continue

@@ -326,3 +326,48 @@ def test_preparation_requires_five_outputs_and_resets_synthetic_history(tmp_path
   else:
     assert isinstance(recovery.prepare_candidate(path, 10, 10, cancel, manifest), Model)
     assert calls == ['run'] * 5 + ['reset']
+
+
+@pytest.mark.parametrize('available_kb,starts', [(1534472, True), (1300000, False)])
+def test_preparation_needs_what_the_worker_uses_and_a_reserve(tmp_path, monkeypatch, available_kb, starts):
+  """The first is what a comma 4 had when it gave up after its USB hub had dropped out for a second."""
+  from openpilot.selfdrive.modeld import precompiled_runner
+  path = tmp_path / 'model.pkl'
+  with path.open('wb') as f:
+    f.truncate(822465506)
+  (tmp_path / 'installed.json').write_text('{}')
+  monkeypatch.setattr(recovery, 'available_memory', lambda: available_kb * 1024)
+  def model(*args, **kwargs):
+    raise InterruptedError('started')
+  monkeypatch.setattr(precompiled_runner, 'PrecompiledModelState', model)
+  with pytest.raises(InterruptedError if starts else recovery.LowMemory):
+    recovery.prepare_candidate(path, 10, 10, threading.Event(), {})
+
+
+def test_too_little_memory_leaves_the_next_attempts(manager):
+  value, clock = manager
+  value.failed(USB_ERROR)
+  advance(manager, 11)
+  for attempt in (1, 2):
+    assert value.attempts == attempt
+    value.task.error = recovery.LowMemory('insufficient memory for background eGPU recovery')
+    value.task.done.set()
+    value.tick(Messages(clock.now), True)
+    assert value.state == 'waiting' and not value.exhausted
+    advance(manager, 61)
+  value.task.error = recovery.LowMemory('insufficient memory for background eGPU recovery')
+  value.task.done.set()
+  value.tick(Messages(clock.now), True)
+  assert value.state == 'stopped' and value.reason == 'attempts_exhausted'
+
+
+def test_memory_running_low_ends_the_attempt_and_says_so(monkeypatch):
+  monkeypatch.setattr(recovery, 'background_scheduling', lambda: None)
+  monkeypatch.setattr(recovery, 'available_memory', lambda: 200 * 1024**2)
+
+  def prepare(cancel):
+    assert cancel.wait(5)
+    raise InterruptedError('eGPU recovery cancelled')
+  task = recovery.RecoveryTask(prepare, lambda: True)
+  assert task.done.wait(5)
+  assert isinstance(task.error, recovery.LowMemory) and recovery.retryable_preparation(task.error, {})
