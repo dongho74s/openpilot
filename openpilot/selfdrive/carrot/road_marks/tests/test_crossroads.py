@@ -345,7 +345,37 @@ def test_the_road_is_not_given_up_for_one_odd_look():
   assert tidy.measure(there, lines, (.9,) * 4, 0.) == 0
   assert tidy.measure(there, [y + 10 for y in lines], (.9,) * 4, 0.) is None
   assert tidy.measure(there, lines, (.9,) * 4, 0.) == 0
-  assert len(tidy.rows) == 1 and np.abs(tidy.middle).max() < .1 and tidy.odd == 0
+  assert len(tidy.rows) == 1 and np.abs(tidy.middle).max() < .1 and tidy.odd == []
+  once = [y + 10 for y in lines]
+  for _ in range(4):                              # one answer of the model for some pictures
+    assert tidy.measure(there, once, (.9,) * 4, 0.) is None
+  for aside in (-12, 15, -14):                    # and each time elsewhere
+    assert tidy.measure(there, [y + aside for y in lines], (.9,) * 4, 0.) is None
+  assert len(tidy.rows) == 1
   for _ in range(3):                              # but it may really be elsewhere
     tidy.measure(there, [y + 10 for y in lines], (.9,) * 4, 0.)
   assert not tidy.rows and tidy.middle == pytest.approx(10, abs=.1)
+
+
+def test_a_side_road_stays_where_it_is_while_the_car_turns_into_it():
+  drive = Calmed(kerb=lambda x: np.full(len(x), 6.))
+  drive.go(8.6, speed=5., told=[(60., CROSS, 0.)])
+  was, most, seen = {}, 0., 0
+  for _ in range(45):
+    said = drive.go(.1, speed=5., turn=-.6 if drive.pose[2] > -math.pi / 2 else 0.)
+    now = {(s['id'], name): drive.world(*points(s[name])[:4].T * [[1], [-1]]) for s in said['sides'] if s['alpha'] > .3 for name in ('near', 'far')}
+    for key in now.keys() & was.keys():
+      most, seen = max(most, np.linalg.norm(now[key] - was[key], axis=-1).max()), seen + 1
+    was = now
+  assert seen > 60 and most < .8
+
+
+def test_a_junction_told_anew_at_the_same_moment_breaks_nothing():
+  drive = Calmed()
+  drive.go(2., speed=5., told=[(75., CROSS, 0.)])
+  once = drive.said[-1]['open']
+  assert once and once[-1] < 900
+  within = [once[0], 1000.]
+  assert drive.calm.holes(within, 0., 0.) == once                       # no time has gone by
+  assert drive.calm.holes(within, .05, 0.)[0] == pytest.approx(once[0], abs=.1)
+  assert drive.calm.holes(within, 1., 0.)[:2] == pytest.approx(once[:2], abs=.2)

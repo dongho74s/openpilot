@@ -20,6 +20,7 @@ ASKED = b'"road_marks":true'  # in the comma's snapshot. No other text in it can
 LOOKED_AT = Path('/dev/shm/road-marks-wanted')  # on the comma: server/features/viz_can.py touches it while somebody has that page open
 SERVICES = 'modelV2', 'cameraOdometry', 'liveCalibration', 'liveTracks', 'carState'
 FRESH = .5     # s
+NEAR = .15     # s from what the wheels said to the moment it is taken for
 MOST = 1 << 16  # bytes of a message: a crowded road has 10 KB
 AGAIN = 20.    # s until it is started once more after it has ended by itself
 APART = 4, 3., 10  # it looks at a picture this many after the one before and so many metres on, or after so many when it stands
@@ -138,7 +139,8 @@ class Finder:
     if sm.updated['carState'] and sm.valid['carState'] and sm.alive['carState']:
       c = sm['carState']
       self.standing, self.stood = bool(c.standstill), now
-      at, speed = sm.generations['carState'] * 1e-9, abs(float(c.vEgo)) * (-1 if str(c.gearShifter) == 'reverse' else 1)
+      at, speed = sm.generations['carState'] * 1e-9, float(c.vEgo)      # not every car tells that it goes back
+      speed = -abs(speed) if str(c.gearShifter) == 'reverse' else speed
       if self.wheels and at < self.wheels[-1][0]:
         self.wheels.clear()
       if speed == speed and abs(speed) < 100:
@@ -182,8 +184,11 @@ class Finder:
   def speed(self, seen):
     """seen: by the camera, at self.heard; made as even as the wheels are"""
     import numpy as np
-    t, v = zip(*self.wheels, strict=True) if self.wheels else ((-1e9,), (0.,))
-    return self.pace(seen, float(np.interp(self.heard, t, v)) if abs(self.heard - t[-1]) < FRESH else None)
+    before = max((w for w in self.wheels if w[0] <= self.heard), default=None)
+    after = min((w for w in self.wheels if w[0] > self.heard), default=None)
+    (a, v), (b, w) = before or after or (-1e9, 0.), after or before or (-1e9, 0.)
+    known = b - a < 2 * NEAR and min(abs(self.heard - a), abs(self.heard - b)) < NEAR
+    return self.pace(seen, float(np.interp(self.heard, (a, b), (v, w))) if known else None)
 
   def junctions(self, told):
     """what the comma reads in its map (road_marks/junctions.Reader)"""

@@ -15,6 +15,8 @@ END = 12.                             # m the end of the road comes closer, unti
 NONE = 100.                           # it is as far as nothing is drawn any more
 OTHER = 2                             # lanes to the side at once: that is another road
 TOUCH = .5                            # m a corner may slip to stay at its kerb
+SAME = 4.                             # m from a corner to the kerb: farther away it is the kerb of another road
+ACROSS = 1.5                          # a way that goes more to the side than that is no longer the one ahead
 OUTER = 2                             # points of a side road beyond its corner (Crossroads.place)
 
 
@@ -109,6 +111,7 @@ class Calm:
     self.things['posts'] = {p['id']: (dict(p, xy=[p['x'], p['y']]), {'xy': marks.world(*pairs([p['x'], p['y']]).T)}) for p in told['posts']}
     ranges = list(zip(told['open'][::2], told['open'][1::2], strict=True))
     self.gaps = [[a, b, 1.] for a, b in ranges if b < ON]
+    self.off = {(side['id'], name): np.zeros(2) for side in told['sides'] for name in ('near', 'far')}
     self.last, self.end = End(next((a for a, b in ranges if b >= ON), None)), End(told['roadEnd'] or None)
 
   def keep(self, told, marks, along):
@@ -197,24 +200,33 @@ class Calm:
 
   def touch(self, told, sides, still, along, steps):
     """They begin at the kerb, as it is shown: with it, the more the nearer to it. still: those that are told now"""
-    if not told['center'] or not all(name in told for name in KERBS):
-      self.off = {(side['id'], name): 0. for side in sides for name in ('near', 'far')}
-      return sides
-    before, self.off = self.off, {}
-    y = pairs(told['center'])[:, 1]
-    slope, out = np.gradient(y, along), []
+    before, self.off, out = self.off, {}, []
+    c, s = np.cos(self.pose[2]), np.sin(self.pose[2])
+    turned = np.array([[c, -s], [s, c]])              # how far each is moved is kept as it lies on the ground
+    known = told['center'] and all(name in told for name in KERBS)
+    y = pairs(told['center'])[:, 1] if known else None
+    slope = np.gradient(y, along) if known else None
     for side in sides:
       sign, edge, moved = (1, 'leftEdge', {}) if side['id'] % 2 else (-1, 'rightEdge', {})
       for name in ('near', 'far'):
-        p = pairs(side[name])
-        x, m = p[0, 0], float(np.interp(p[0, 0], along, slope))
-        long = np.sqrt(1 + m * m)                   # of the way to the kerb, square to the road, how much is to the side
-        far = (p[0, 1] - np.interp(x, along, y)) / long * sign
-        off = float(np.clip(np.interp(x, along, told[edge]) - far, -4, 4)) if along[0] <= x <= along[-1] else 0.
-        was = before.get((side['id'], name), off)
-        off = self.off[side['id'], name] = float(toward(was, off, TOUCH, steps)) if side['id'] in still else was      # else it goes as it was
+        p, key, off = pairs(side[name]), (side['id'], name), None
+        if known and side['id'] in still:
+          m = float(np.interp(p[0, 0], along, slope))
+          x = p[0, 0] + m * (p[0, 1] - np.interp(p[0, 0], along, y)) / (1 + m * m)      # along the way, as Tidy.of has it
+          m = float(np.interp(x, along, slope))
+          if along[0] <= x <= along[-1] and abs(m) < ACROSS:
+            square = np.array([-m, 1.]) / np.sqrt(1 + m * m)
+            far = np.interp(x, along, told[edge]) - (p[0] - (x, np.interp(x, along, y))) @ square * sign
+            off = square * sign * far if abs(far) < SAME else None
+        was = before.get(key)
+        was = was @ turned if was is not None else off if off is not None else np.zeros(2)
+        if off is not None:                           # else it goes as it was
+          gap = off - was
+          size = float(np.hypot(*gap))
+          was = was + gap * min(max(TOUCH * steps, part(steps) * size) / max(size, 1e-9), 1)
+        self.off[key] = turned @ was
         less = np.clip(1 - np.arange(len(p)) / max(len(p) - OUTER, 1), 0, 1)
-        moved[name] = flat(p + (off * sign * less)[:, None] * (0, long))
+        moved[name] = flat(p + less[:, None] * was)
       out.append(dict(side, **moved))
     return out
 
@@ -236,7 +248,7 @@ class Calm:
     within, last = last, self.last(last, steps, gone)
     for a, b, share in old:
       if within is not None and b > within:
-        if last > a:
+        if last is None or last > a:
           self.gaps.append([float(toward(a, max(a, within), MOVE, steps)), b, min(share + FADE * steps, 1.)])
       elif share > FADE * steps + .01 and b > -12:
         self.gaps.append([a, b, share - FADE * steps])

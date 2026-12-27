@@ -354,6 +354,40 @@ def test_the_car_goes_as_evenly_as_its_wheels(core):
   assert pace(-2., -2.) == pytest.approx(-2 * pace.metre)
 
 
+def test_wheels_that_slip_do_not_change_their_metre(core):
+  pace = Pace()
+  for _ in range(20):
+    pace(20., 26.)
+  assert pace.metre == 1. and pace(20., 20.) == 20.
+
+
+def test_a_car_that_rolls_back_in_drive_goes_back(core):
+  finder = hud_marks.Finder(core)
+  for n in range(60):
+    car = Car(100 + n * .05, -.5)
+    if n >= 20:
+      car['carState'].gearShifter = 'drive'
+      car['carState'].vEgo = -.5 if n < 40 else .5                        # some cars tell which way, some do not
+    finder.car(car)
+    if not 40 <= n < 50:
+      assert finder.way[-1][1] == pytest.approx(-.5, abs=.1), n
+
+
+@pytest.mark.parametrize('broken', ['valid', 'nan', 'rare'])
+def test_what_the_wheels_said_long_ago_does_not_count(core, broken):
+  finder, shown = hud_marks.Finder(core), []
+  for n in range(80):
+    speed = 20. if n < 40 else 20 - (n - 40) * .3
+    car = Car(100 + n * .05, speed)
+    if n >= 40:
+      car.valid['carState'] = broken != 'valid' and (broken != 'rare' or n % 20 == 0)
+      car['carState'].vEgo = math.nan if broken == 'nan' else 20.          # and what comes is wrong
+    finder.car(car)
+    shown.append(finder.way[-1][1] - speed)
+  late = [n for n in range(45, 80) if broken != 'rare' or n % 20 > 3]
+  assert np.abs(np.array(shown)[late]).max() < 1e-6 and finder.pace.metre > .99
+
+
 def test_after_a_gap_in_time_nothing_of_before_is_told(core):
   marks = hud_marks.Finder(core).marks
   marks.calm.gaps, marks.calm.time = [[10., 20., 1.]], 100.

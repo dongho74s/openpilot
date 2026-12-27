@@ -16,7 +16,7 @@ HOLD = .8                             # s something must look otherwise before i
 KEEP = 6., 80.                        # s and m a line stays without a sign of it: for as long as the car stands
 PITCH = .9                            # from one bar of a crosswalk to the next
 APART = 8.                            # two crosswalks closer than this are one, placed anew: from further away it was placed worse
-ODD = 3                               # looks in a row that see the way in quite another place, before that is believed
+ODD = 3                               # of the model's looks in a row see the way in the same other place, before that is believed
 LAST = 60.                            # up to where marks are told
 
 
@@ -55,6 +55,7 @@ class Row:
   def __init__(self, name, p, **what):
     self.name, self.p, self.alpha, self.lost, self.moved = name, p, 0., False, 0
     self.first = 0                                # the line its bars are counted from: that remains the same one
+    self.seen = p                                 # where it was found, whichever lane it is counted from
     self.__dict__.update(what)
 
 
@@ -65,7 +66,7 @@ class Tidy:
 
   def reset(self):
     self.middle, self.width, self.pose = None, 3.4, None
-    self.on, self.blind, self.before, self.time, self.odd = 0., 0., False, None, 0
+    self.on, self.blind, self.before, self.time, self.odd, self.looked = 0., 0., False, None, [], None
     self.lines, self.rows, self.arrows, self.posts, self.beside, self.oncoming = {}, [], [], {}, {}, 0.
     self.facing = 0.                              # how sure there is a lane the other way
     self.edges = Edge(), Edge()                   # left, right
@@ -97,6 +98,7 @@ class Tidy:
       self.width += .06 * (min(max(here[1] - here[2], 2.8), 3.9) - self.width)
     if max(p1, p2) < (.35 if self.middle is None or self.blind else .22):
       self.blind += moved * 1.2
+      self.odd = []
       return 0
     self.blind = 0.
     if min(p1, p2) > .22:
@@ -113,15 +115,18 @@ class Tidy:
     if self.middle is None:
       self.middle = new
       return 0
-    n = round((np.interp(8., ALONG, new) - np.interp(8., ALONG, self.middle)) / self.width)
+    aside = float(np.interp(8., ALONG, new) - np.interp(8., ALONG, self.middle))
+    n = round(aside / self.width)
     if abs(n) > 2:                                # that is another road, or none: once it says so again and again
-      self.odd += 1
-      if self.odd < ODD:
+      if lines is not self.looked:                # more than one picture is looked at by one of the model's answers
+        self.odd = [v for v in self.odd if abs(v - aside) < self.width] + [aside]
+      self.looked = lines
+      if len(self.odd) < ODD:
         return None
       self.reset()
       self.middle = new
       return 0
-    self.odd = 0
+    self.odd = []
     if n:                                         # into another lane: the road stays where it is, only counted from there
       self.middle = self.middle + n * self.width
       self.lines = {k + n: v for k, v in self.lines.items()}
@@ -340,7 +345,7 @@ class Tidy:
       r = self.rows[n]
       new = marks.world(*self.to(at, 0.))
       r.moved = 0
-      r.p = r.p + .3 * (new - r.p)
+      r.p = r.seen = r.p + .3 * (new - r.p)
       r.length += .3 * (what['length'] - r.length)
       r.color, r.skew, r.bad, r.lost = what['color'], r.skew + .15 * (what['skew'] - r.skew), 0, r.lost and r.bad == 0
       r.tilted = abs(r.skew) > (.27 if r.tilted else .4)
@@ -354,7 +359,7 @@ class Tidy:
     for n, r in enumerate(walks):                 # the same one again
       r.lost = r.lost or any(not v.lost and np.hypot(*(v.p - r.p)) < APART for v in walks[:n])
     for n, r in enumerate(self.rows):
-      if n not in met and 10 < marks.ahead(r.p)[0] < 26:
+      if n not in met and 10 < marks.ahead(r.seen)[0] < 26:
         r.bad += 1
         r.lost = r.lost or r.bad > 4
 
