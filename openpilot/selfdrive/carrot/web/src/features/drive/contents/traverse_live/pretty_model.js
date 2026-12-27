@@ -914,6 +914,21 @@ export function laneGuidanceFromCarrotNavi(cn) {
   return { cells: laneGuidanceCells(lane), distanceM: Math.max(0, Math.trunc(Number(lane.distanceM) || 0)) };
 }
 
+/** Lane guidance from carrotMan's lane estimate (Bluetooth/navdy feed): the navi lane strip when
+ * present, else a plain strip marking the estimated current lane. Null when neither is known. */
+export function laneGuidanceFromCarrotMan(cm) {
+  const le = cm?.laneEstimate;
+  if (!le) return null;
+  const navi = le.naviPresent && le.navi ? { present: true, visible: !!le.navi.visible, count: le.navi.count,
+    currentLane: le.navi.hasCurrentLane ? le.navi.currentLane : -1,
+    turnInfo: le.navi.turnInfo, available: le.navi.available, distanceM: le.navi.distanceM } : null;
+  const cells = navi ? laneGuidanceCells(navi) : [];
+  if (cells.length) return { cells, distanceM: Math.max(0, Math.trunc(Number(navi.distanceM) || 0)) };
+  const count = Math.trunc(Number(le.laneCount) || 0), cur = Math.trunc(Number(le.laneFromLeft) || 0);
+  if (count < 1 || count > 8 || cur < 1 || cur > count) return null;
+  return { cells: Array.from({ length: count }, (_, i) => ({ dirs: [], recommended: false, current: i + 1 === cur })),
+    distanceM: 0 };
+}
 /** The speed of the camera (or average-speed section) ahead that a connected Carrot Navi reports, or null. */
 export function cameraLimitFromCarrotNavi(cn) {
   const sp = cn?.connected ? cn.speed : null;

@@ -822,6 +822,19 @@ test("prettyInput hands the nav's traffic signal and the nearer speed bump to th
   assert.deepEqual(prettyInput(st, t + 0.05, [], 0).roadOverlay, { signal: null, bump: null });
 });
 
+test("prettyInput falls back to the Bluetooth feed: traffic light, bump, current lane", () => {
+  const st = new LiveState(); const t = 100;
+  st.onCarrotMan({ externalNavigationSource: "navdy", externalNavigationActive: true, sdiType: 22, sdiDist: 55,
+    laneEstimate: { laneFromLeft: 2, laneCount: 3, naviPresent: false } }, t);
+  st.onTrafficLight({ lamp: "red", remain: 12, distance: 40, source: "navdy" }, t);
+  const input = prettyInput(st, t + 0.05, [], 0);
+  assert.equal(input.roadOverlay.signal.distanceM, 40);
+  assert.equal(input.roadOverlay.signal.redOn, true);
+  assert.deepEqual(input.roadOverlay.bump, { distanceM: 55 });
+  assert.deepEqual(input.trafficLightHud, { redOn: true, greenOn: false, leftOn: false, remainS: 12 });
+  assert.deepEqual(input.laneGuidance.cells.map((c) => c.current), [false, true, false]);
+});
+
 test("prettyInput hands the nav's traffic signal to the top-centre HUD, with the countdown", () => {
   const st = new LiveState();
   const t = 100;

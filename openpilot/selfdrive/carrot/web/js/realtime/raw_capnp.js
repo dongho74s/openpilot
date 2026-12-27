@@ -226,6 +226,20 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         externalNavigationSource: { kind: "text", offset: 10 },
         externalNavigationActive: { kind: "bool", offset: 644 },
         nTBTTurnType: { kind: "int32", offset: 27, xorDefault: -1 },
+        // @49..51 display sign (speed bump = 22) and @43 current-lane estimate (offsets from pycapnp)
+        sdiType: { kind: "int32", offset: 30, xorDefault: -1 },
+        sdiDist: { kind: "int32", offset: 31 },
+        sdiSpeedLimit: { kind: "int32", offset: 32 },
+        laneEstimate: { kind: "struct", offset: 13, schema: { fields: {
+          laneFromLeft: { kind: "int8", offset: 0 }, laneFromRight: { kind: "int8", offset: 1 },
+          laneCount: { kind: "int8", offset: 2 }, naviPresent: { kind: "bool", offset: 49 },
+          navi: { kind: "struct", offset: 2, schema: { fields: {
+            count: { kind: "int8", offset: 0 }, distanceM: { kind: "int32", offset: 1 },
+            currentLane: { kind: "int32", offset: 2 }, visible: { kind: "bool", offset: 8 },
+            hasCurrentLane: { kind: "bool", offset: 10 },
+            available: { kind: "list<int32>", offset: 0 }, turnInfo: { kind: "list<int32>", offset: 1 },
+          } } },
+        } } },
       },
     },
     selfdriveState: {
@@ -975,6 +989,15 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     return out;
   }
 
+  function readInt32List(message, structRef, slotIndex) {
+    const listRef = readListSlot(message, structRef, slotIndex);
+    if (!listRef) return [];
+    if (listRef.elementSizeCode !== 4) throw new Error(`unexpected int32 list size code ${listRef.elementSizeCode}`);
+    const segment = getSegment(message, listRef.segmentIndex);
+    const byteOffset = segment.byteOffset + listRef.wordOffset * 8;
+    return Array.from({ length: listRef.elementCount }, (_, i) => message.view.getInt32(byteOffset + i * 4, true));
+  }
+
   function readStructList(message, structRef, slotIndex) {
     const listRef = readListSlot(message, structRef, slotIndex);
     if (!listRef) return [];
@@ -1055,6 +1078,8 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         return readFloat32List(message, structRef, fieldSpec.offset);
       case "list<int16>":
         return readInt16List(message, structRef, fieldSpec.offset);
+      case "list<int32>":
+        return readInt32List(message, structRef, fieldSpec.offset);
       case "struct": {
         const nestedRef = readStructSlot(message, structRef, fieldSpec.offset);
         return nestedRef ? decodeStruct(message, nestedRef, fieldSpec.schema) : null;

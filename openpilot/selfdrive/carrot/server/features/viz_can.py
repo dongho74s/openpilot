@@ -242,6 +242,29 @@ def _release(sock: Any) -> None:
       pass
 
 
+def traffic_light_payload(params: Any = None) -> bytes | None:
+  """The Bluetooth/navdy traffic light (TrafficLight param, as the external monitor reads it) as JSON
+  for pretty mode; None when absent/stale (>10 s, the monitor's hold)."""
+  try:
+    if params is None:
+      from openpilot.common.params import Params
+      params = Params()
+    raw = params.get("TrafficLight")
+    if not raw or len(raw) > 1024:
+      return None
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("lamp") not in ("red", "left", "green", "right", "uturn"):
+      return None
+    age = time.monotonic() - float(data.get("ts") or 0)
+    if not 0 <= age <= 10:
+      return None
+    return json.dumps({"lamp": data["lamp"], "remain": max(0, int(data.get("remain") or 0) - int(age)),
+                       "distance": max(0, int(data.get("distance") or 0)),
+                       "source": str(data.get("source") or "")}).encode()
+  except Exception:
+    return None
+
+
 def mux(name: str, payload: bytes) -> bytes:
   raw = name.encode()
   return bytes([len(raw)]) + raw + payload
@@ -320,6 +343,12 @@ class VizHub:
             got = True
             await self._send(('can',), payload)
             await self._send(VIZ_KINDS, mux(CAN_NAME, payload))
+        if want_navi and now >= next_read.get('trafficLight', 0.0):
+          next_read['trafficLight'] = now + 0.5
+          payload = traffic_light_payload()
+          if payload:
+            got = True
+            await self._send(('viz+navi',), mux('trafficLight', payload))
         if got:
           last_data = now
         tick = IDLE_TICK_S if now - last_data > IDLE_AFTER_S else TICK_S

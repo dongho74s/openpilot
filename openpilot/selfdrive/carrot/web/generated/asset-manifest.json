@@ -20,14 +20,14 @@
       "kind": "bundle",
       "source": "src/entries/traverse_live.js",
       "path": "js/generated/traverse-live.js",
-      "hash": "d624cd2ea20c4767fdc2a47a74748edd394b96d6f482053543039a66d04ac5b6"
+      "hash": "ff6742fce67bf8e9b703195f0b71bf3ed97bed1e1cf49b2bbb9c6c9b15813711"
     },
     {
       "id": "drive.traverse-pretty",
       "kind": "bundle",
       "source": "src/entries/traverse_pretty.js",
       "path": "js/generated/traverse-pretty.js",
-      "hash": "ac08c44cc60471dcbabe98de452ceb4152f02ab87d9674de1ecb70e68fc517a7"
+      "hash": "1f003a67925fb02b35175cb8ede7a416a61358d2a85a1e8a5119356f3912546d"
     },
     {
       "id": "replay.runtime",

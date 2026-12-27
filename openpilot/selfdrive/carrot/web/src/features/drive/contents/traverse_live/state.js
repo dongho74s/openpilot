@@ -27,7 +27,8 @@ export class LiveState {
     this.turnSeen = [0, -99];             // [code, t] last 0x427 turn code >= 2
     this.dist = 0; this.lastT = null;
     this.maneuver = null;             // navInstructionCarrot: { raw, received, last, driven } (phone maneuver distance)
-    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, longitudinalPlan: -99, peripheralState: -99, vehicleClass: -99 };
+    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, longitudinalPlan: -99, peripheralState: -99, vehicleClass: -99, trafficLight: -99 };
+    this.tl = null;  // Bluetooth/navdy traffic light {lamp, remain, distance, source, ageS} via /ws/viz
     this.vehicleClass = [];   // display-only kind shadow boxes {kind,cx,w,conf} (image fractions)
   }
   onCarState(c, t) {
@@ -70,6 +71,7 @@ export class LiveState {
   // carrotMan: the fallback (Navdy, or an app posting to carrot_man with network input selected).
   // An explicitly invalid carrotNavi clears the last route at once (c null), like navInstructionCarrot.
   onCarrotNavi(c, t) { this.cn = c; this.rx.carrotNavi = c ? t : -99; }
+  onTrafficLight(c, t) { this.tl = c; this.rx.trafficLight = c ? t : -99; }
   onCarrotMan(c, t) {
     if (!c) return;
     const prev = this.cm;

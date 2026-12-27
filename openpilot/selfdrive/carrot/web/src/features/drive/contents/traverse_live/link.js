@@ -88,6 +88,7 @@ export class TraverseLiveLink {
   onRaw(u8, t) {
     const n = u8[0]; const svc = td.decode(u8.subarray(1, 1 + n)); const payload = u8.subarray(1 + n);
     if (svc === 'vizCan') { this.onCan(payload, t); return; }
+    if (svc === 'trafficLight') { try { this.h.raw?.(svc, JSON.parse(td.decode(payload)), t); } catch (e) {} return; }
     const C = this.decoder();
     if (!C) return;
     let d = null;

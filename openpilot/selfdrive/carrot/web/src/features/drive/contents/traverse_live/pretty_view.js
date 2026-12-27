@@ -234,7 +234,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   // Prefer the HUD's actively selected route; otherwise Carrot Navi first (navigation apps without Navdy,
   // TMAP Bridge relaying Android Auto), with carrotMan as the fallback when it has nothing.
   input.guidance = cm?.externalNavigationActive && cmGuidance ? cmGuidance : M.guidanceFromCarrotNavi(cn) ?? cmGuidance;
-  input.laneGuidance = M.laneGuidanceFromCarrotNavi(cn);
+  input.laneGuidance = M.laneGuidanceFromCarrotNavi(cn) ?? M.laneGuidanceFromCarrotMan(cm);
   const limit = Number(cm?.nRoadLimitSpeed);
   input.limitKph = M.roadLimitFromCarrotNavi(cn) ?? (limit > 0 && limit < 200 ? Math.round(limit) : null);
   // the top-right NAVI badge (the cluster's navigation_status_presentation): only live navigation data
@@ -247,7 +247,15 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   // road overlay: the phone nav's traffic signal and the nearer speed-bump distance, drawn on the road in drawScene
   // (the cluster's road_overlay_strips + traffic_light_sign_for_state). The bump takes the nearer of the primary
   // and the secondary SDI when either is a speed bump, like the cluster. Stale nav (cn null) draws nothing.
-  const sig = cn?.trafficSignal, spd = cn?.speed;
+  const spd = cn?.speed;
+  // Bluetooth (navdy) feed: the monitor reads the TrafficLight param; pretty gets it on /ws/viz.
+  const tl = st.tl && t - st.rx.trafficLight < NAVI_FRESH_S ? st.tl : null;
+  const sig = cn?.trafficSignal ?? (tl?.lamp ? { visible: true, distanceM: Number(tl.distance) || 0,
+    redOn: tl.lamp === 'red', greenOn: tl.lamp === 'green', leftOn: tl.lamp === 'left',
+    redValid: tl.lamp === 'red', greenValid: tl.lamp === 'green', leftValid: tl.lamp === 'left',
+    redRemainSec: tl.lamp === 'red' ? tl.remain : undefined,
+    greenRemainSec: tl.lamp === 'green' ? tl.remain : undefined,
+    leftRemainSec: tl.lamp === 'left' ? tl.remain : undefined } : null);
   let bumpM = null;
   if (spd) {
     for (const [type, dist] of [[spd.sdiType, spd.sdiDistanceM], [spd.secondarySdiType, spd.secondarySdiDistanceM]]) {
@@ -255,6 +263,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       if (Number(type) === M.OVERLAY_BUMP_SDI_TYPE && Number.isFinite(d) && d > 0 && (bumpM === null || d < bumpM)) bumpM = d;
     }
   }
+  if (bumpM === null && cm && Number(cm.sdiType) === M.OVERLAY_BUMP_SDI_TYPE && Number(cm.sdiDist) > 0) bumpM = Number(cm.sdiDist);
   input.roadOverlay = {
     signal: sig && sig.visible ? { visible: true, distanceM: Number(sig.distanceM) || 0, redOn: !!sig.redOn, greenOn: !!sig.greenOn } : null,
     bump: bumpM !== null ? { distanceM: bumpM } : null,
@@ -1877,6 +1886,7 @@ export function createPrettyView(options = {}) {
       else if (svc === 'longitudinalPlan') st.onLongitudinalPlan(d, t);
       else if (svc === 'peripheralState') st.onPeripheralState(d, t);
       else if (svc === 'navInstructionCarrot') st.onNavInstructionCarrot(d, t);
+      else if (svc === 'trafficLight') st.onTrafficLight(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },
