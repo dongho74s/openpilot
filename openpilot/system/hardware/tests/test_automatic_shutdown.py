@@ -349,11 +349,13 @@ def test_a_jetson_that_woke_for_an_errand_is_put_to_sleep_first(tmp_path, monkey
     status.write_text(json.dumps(value))
     assert jetson_working(status, lambda: 1000.) is expected
   module = "openpilot.system.hardware.automatic_shutdown."
-  for disk, errand in ((False, False), (True, False), (False, True)):
+  for disk, errand, agnos in ((False, False, False), (True, False, False), (False, True, False), (False, False, True)):
+    monkeypatch.setattr(module + "agnos_trial_running", lambda agnos=agnos: agnos)
     monkeypatch.setattr(module + "jetson_disk_running", lambda disk=disk: disk)
     monkeypatch.setattr(module + "jetson_working", lambda errand=errand: errand)
-    assert jetson_busy() is (disk or errand)
-    assert automatic_shutdown_reason(request("offroad_timeout"), Messages(), 100.) == (None if disk or errand else "offroad_timeout")
+    busy = disk or errand or agnos
+    assert jetson_busy() is busy
+    assert automatic_shutdown_reason(request("offroad_timeout"), Messages(), 100.) == (None if busy else "offroad_timeout")
 
 
 def test_only_a_live_ssd_job_counts(tmp_path):

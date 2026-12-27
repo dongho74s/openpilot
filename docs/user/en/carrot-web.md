@@ -530,12 +530,12 @@ Good to know when making the SSD:
 
 1. Park, turn the car off, leave openpilot running and connect to Wi-Fi.
 2. Open the card and press **Install 20.8 and restart**. About 500 MB is downloaded and installed to the storage that is not in use, then the device restarts by itself. The 19.8 in use is not erased. It goes on when you close the page.
-3. The first start takes long. 20.8 is kept once the screen and the panda have worked for a minute. If three starts pass without that, the fourth goes back to 19.8.
+3. The first start takes long. 20.8 is kept once the screen and the panda have worked for a minute. If three starts pass without that, the fourth goes back to 19.8. It may not come back by itself when it stops early in the start.
 
 - **Go back to 19.8** restarts with 19.8. If the 19.8 that was kept cannot be used, about 1 GB is downloaded.
 - Once it is installed and before the restart, **Cancel the installation** stops it.
-- **Show the result** and **Copy the result** read the state for you to send. It holds no address and no VIN.
-- The buttons do not work in a drive or during a software update.
+- **Show the result** and **Copy the result** read the state for you to send. What looks like an IP address or a VIN is hidden.
+- The buttons do not work with the ignition on, during a software update or while a downloaded update is waiting. The automatic shutdown waits for the installation, except at a low battery voltage.
 - If the web settings cannot be opened because the screen stays dark, turn the power off and on repeatedly, or run `python3 /data/openpilot/scripts/c3_agnos20.py off` over SSH. More is in [the C3 AGNOS 20.8 trial](../../c3_agnos20_trial_20261227.md) (Korean).
 
 ### Flash the comma pedal

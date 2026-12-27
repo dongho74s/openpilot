@@ -69,7 +69,8 @@ function renderC3AgnosPanel(panel) {
     const wrong = failure ? c3AgnosReason(failure) : value.failure;
     if (wrong) nodes.push(c3AgnosElement("strong", "jetson-setup__title--error", wrong));
     if (value.reason) nodes.push(c3AgnosElement("p", "", value.reason));
-    const about = text(`about_${value.phase}`, "", value);
+    // With a reason the way back failed: the 19.8 on the other slot does not start.
+    const about = text(value.phase === "confirmed" && value.reason ? "about_confirmed_only" : `about_${value.phase}`, "", value);
     if (about) nodes.push(c3AgnosElement("p", "", about));
     if (value.phase === "ready") nodes.push(c3AgnosElement("p", "", text("about_ready_back", "", value)), c3AgnosElement("p", "", text("about_risk")));
     if (value.offer) {
@@ -132,7 +133,11 @@ async function refreshC3Agnos() {
   let over = false;
   try {
     const value = await getJson(C3_AGNOS_API);
-    if (turn === c3Agnos.turn && !c3Agnos.acting) c3Agnos.value = value;  // not one from before the tap
+    if (turn === c3Agnos.turn && !c3Agnos.acting) {  // not one from before the tap
+      if (value.job || value.blocked) c3Agnos.failure = "";  // the panel says it itself, and it ends some time
+      if (value.job || value.phase !== c3Agnos.value?.phase) c3Agnos.report = null;  // no longer what a tester should send
+      c3Agnos.value = value;
+    }
     over = !value.c3;
   } catch (error) {
     over = error.status === 403 || error.status === 404;  // Opened through a relay, or the server is from before the update
@@ -179,13 +184,16 @@ async function runC3Agnos() {
 
 async function readC3AgnosReport() {
   if (c3Agnos.report?.busy) return;
-  c3Agnos.report = { ...c3Agnos.report, busy: true, note: "" };
+  const asked = c3Agnos.report = { ...c3Agnos.report, busy: true, note: "" };
   renderC3Agnos();
+  let report;
   try {
-    c3Agnos.report = { text: (await getJson(`${C3_AGNOS_API}/report`)).text };
+    report = { text: (await getJson(`${C3_AGNOS_API}/report`)).text };
   } catch {
-    c3Agnos.report = { note: c3AgnosReason("report") };
+    report = { note: c3AgnosReason("report") };
   }
+  if (c3Agnos.report !== asked) return;  // the state has changed meanwhile
+  c3Agnos.report = report;
   renderC3Agnos();
 }
 

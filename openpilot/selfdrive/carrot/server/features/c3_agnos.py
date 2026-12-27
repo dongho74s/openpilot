@@ -89,7 +89,9 @@ def status():
   try:
     kept = t.TRIAL.exists()
     record = t.load_trial() if kept else {}
-    if version == t.NEW_VERSION:
+    if not version:
+      phase = 'unknown'
+    elif version == t.NEW_VERSION:
       phase = 'leaving' if not kept else record.get('phase') or 'testing'
     elif version == t.OLD_VERSION:
       phase = 'installed' if kept else 'ready'
@@ -99,15 +101,18 @@ def status():
     phase = 'unknown'
   offer, blocked = OFFERS.get(phase), ''
   if offer and not action:
-    for code, check in (('drive', lambda: t.require_parked(manager_needed=offer == 'on')), ('update', t.require_no_update)):
-      try:
-        check()
-      except t.TrialError:
-        blocked = code
-        break
+    try:
+      blocked = 'drive'
+      t.require_parked(manager_needed=offer == 'on')
+      blocked = 'update'
+      t.require_no_update()
+      blocked = 'waits' if offer == 'on' and t.update_waits() else ''
+    except (t.TrialError, OSError):
+      pass
   job = None
   if action:
-    stage, percent = ('reboot', None) if phase in ('installed', 'returning', 'leaving') else progress() if ours else ('prepare', None)
+    ends = phase in ('returning', 'leaving') or (phase == 'installed' and action == 'on')   # off then only takes it back
+    stage, percent = ('reboot', None) if ends else progress() if ours else ('prepare', None)
     job = {'action': action, 'stage': stage, 'percent': percent}
   return {'c3': True, 'version': version.split('-')[0], 'phase': phase, 'starts': record.get('boots', 0), 'limit': t.MAX_UNCONFIRMED_BOOTS,
           'reason': record.get('reason', ''), 'offer': offer, 'blocked': blocked, 'job': job, 'failure': None if action else Job.failure,

@@ -36,7 +36,7 @@ async function page(reply, { accept = true, language = "ko", open = true } = {})
     setTimeout: (fn, ms) => { log.timers.push([fn, ms]); return log.timers.length; }, clearTimeout() {},
     getJson: async (url) => {
       log.gets.push(url);
-      const answer = url.endsWith("/report") ? log.report : log.reply;
+      const answer = url.endsWith("/report") ? await log.report : log.reply;
       if (answer instanceof Error) throw answer;
       return { ...answer };
     },
@@ -88,13 +88,13 @@ test("a lost answer does not end the looking: the comma restarts in between", as
 test("every state, stage and refusal of the comma has words in every language", () => {
   const phases = ["ready", "installed", "testing", "confirmed", "returning", "leaving", "other", "unknown"];
   for (const phase of phases) assert.ok(server.includes(`'${phase}'`), phase);
-  const codes = [...server.matchAll(/return '([a-z0-9]+)'\n/g), ...server.matchAll(/'code': '([a-z]+)'/g), ...server.matchAll(/\('(drive|update)'/g)].map((m) => `error_${m[1]}`);
-  assert.deepEqual([...new Set(codes)].sort(), ["c3", "changed", "drive", "report", "running", "start", "update"].map((code) => `error_${code}`));
+  const codes = [...server.matchAll(/return '([a-z0-9]+)'\n/g), ...server.matchAll(/'code': '([a-z]+)'/g), ...server.matchAll(/blocked = '([a-z]+)'/g)].map((m) => `error_${m[1]}`);
+  assert.deepEqual([...new Set(codes)].sort(), ["c3", "changed", "drive", "report", "running", "start", "update", "waits"].map((code) => `error_${code}`));
   const stages = ["prepare", "download", "install", "reboot"];
   for (const stage of stages) assert.ok(server.includes(`'${stage}'`), stage);
   const used = [...read("js/pages/c3_agnos.js").matchAll(/(?:text|c3AgnosText)\("([a-z_0-9]+)"/g)].map((m) => m[1]);
   assert.ok(used.length > 10);
-  const keys = [...phases, ...codes, ...stages.map((stage) => `stage_${stage}`), ...used, "stage_off", "error_unexpected", "copied", "copy_failed", "report_busy", "report_again",
+  const keys = [...phases, ...codes, ...stages.map((stage) => `stage_${stage}`), ...used, "about_confirmed_only", "stage_off", "error_unexpected", "copied", "copy_failed", "report_busy", "report_again",
     ...["ready", "installed", "testing", "confirmed", "returning", "leaving"].map((phase) => `about_${phase}`),
     ...["on", "off", "cancel"].flatMap((offer) => [offer, `${offer}_yes`, `confirm_${offer}`])];
   for (const language of ["ko", "en", "zh"]) {
@@ -146,6 +146,10 @@ test("a refusal and a failed installation say why, and it can be tried again", a
   await p.settle();
   assert.match(p.panel.words(), /소프트웨어 업데이트가 끝난 뒤에/);
   assert.equal(p.button("20.8 설치하고 재부팅").disabled, false);
+  await p.again({ ...ready, blocked: "update" });
+  assert.equal(p.panel.words().match(/소프트웨어 업데이트가/g).length, 1);
+  await p.again(ready);
+  assert.doesNotMatch(p.panel.words(), /소프트웨어 업데이트가/);
   const failed = await page({ ...ready, failure: "설치하지 못했어요. 계속 19.8로 켜져요." });
   assert.match(failed.panel.words(), /설치하지 못했어요/);
   assert.ok(failed.button("20.8 설치하고 재부팅"));
@@ -159,6 +163,40 @@ test("going back and taking back an installation have their own words, but both 
   await cancel.button("설치 취소").onclick();
   assert.match(cancel.log.confirms[0][0], /계속 19.8로 켜져요/);
   for (const p of [back, cancel]) assert.deepEqual(p.log.posts.map((post) => post[2].action), ["off"]);
+});
+
+test("the page that tapped second shows how the first one ended", async () => {
+  const p = await page(ready);
+  p.log.refuse = fail(409, "running");
+  await p.button("20.8 설치하고 재부팅").onclick();
+  await p.again({ ...ready, job: { action: "on", stage: "download", percent: 12 } });
+  await p.again({ ...ready, failure: "설치하지 못했어요. 계속 19.8로 켜져요." });
+  assert.match(p.panel.words(), /설치하지 못했어요/);
+  assert.doesNotMatch(p.panel.words(), /이미 진행 중/);
+});
+
+test("a result from before a change is not left to be sent", async () => {
+  const p = await page({ ...on20, phase: "testing" });
+  await p.button("시험 결과 보기").onclick();
+  await p.again({ ...on20, phase: "testing" });
+  assert.ok(p.button("결과 복사"));
+  await p.again(on20);
+  assert.equal(p.button("결과 복사"), undefined);
+  let answer;
+  p.log.report = new Promise((resolve) => { answer = resolve; });
+  const reading = p.button("시험 결과 보기").onclick();
+  p.log.reply = { ...on20, phase: "returning", offer: null };
+  await p.button("19.8로 되돌리기").onclick();
+  await p.settle();
+  answer({ text: "20.8 시험: confirmed" });
+  await reading;
+  assert.doesNotMatch(p.panel.words(), /confirmed/);
+});
+
+test("19.8 is not promised after it did not start", async () => {
+  const p = await page({ ...on20, reason: "19.8을 골랐는데 켜지지 않았어요" });
+  assert.match(p.panel.words(), /약 1GB를 새로 받아야/);
+  assert.doesNotMatch(p.panel.words(), /언제든 되돌릴 수/);
 });
 
 test("a state with nothing to do has no button for it", async () => {

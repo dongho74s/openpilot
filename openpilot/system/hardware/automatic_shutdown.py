@@ -43,9 +43,18 @@ def jetson_working(status=Path("/dev/shm/carrot-jetlink.json"), clock=time.monot
     return False
 
 
+def agnos_trial_running(lock=Path("/data/hlpilot/agnos20-c3.lock"), proc=Path("/proc")):
+  """scripts/c3_agnos20.py is downloading and installing AGNOS 20.8 on a C3 and restarts it itself. The file stays behind, so the
+  process counts."""
+  try:
+    return b"/c3_agnos20.py\0on\0" in b"/" + (proc / str(int(lock.read_text())) / "cmdline").read_bytes()
+  except (OSError, ValueError):
+    return False
+
+
 def jetson_busy():
   """What the offroad timer waits for."""
-  return jetson_disk_running() or jetson_working()
+  return jetson_disk_running() or jetson_working() or agnos_trial_running()
 
 
 @contextlib.contextmanager

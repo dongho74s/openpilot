@@ -132,10 +132,10 @@ class AutoRebootCondition:
 
 
 def _jetson_disk_running() -> bool:
-  """A Jetson SSD being made waits for nobody: the reboot comes after it."""
-  from openpilot.system.hardware.automatic_shutdown import jetson_disk_running
+  """A Jetson SSD being made waits for nobody: the reboot comes after it. The same for AGNOS on a C3."""
+  from openpilot.system.hardware.automatic_shutdown import agnos_trial_running, jetson_disk_running
 
-  return jetson_disk_running()
+  return jetson_disk_running() or agnos_trial_running()
 
 
 def _request_reboot() -> None:

@@ -13,14 +13,17 @@ is left again after three starts without that: here when Linux comes up, by the 
 One file, TRIAL, holds it all. Only "on" creates it, right before it switches slots, and 19.8 starting again removes it.
 Without it the launcher and the updater want 19.8 on every C3, as before.
 """
+from contextlib import contextmanager
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import time
+import traceback
 import urllib.request
 import hashlib
 
@@ -33,10 +36,14 @@ MANIFESTS = {OLD_VERSION: TICI_DIR / "agnos-tici.json", NEW_VERSION: TICI_DIR / 
 # phase: testing, confirmed (the slot is marked good) or returning (19.8 is selected for the next start)
 TRIAL = Path("/data/hlpilot/agnos20-c3")  # also read by launch_env.sh, launch_chffrplus.sh and updated.py
 LOG = Path("/data/hlpilot/agnos20-c3.log")
-LOCK = Path("/data/hlpilot/agnos20-c3.lock")
+LOCK = Path("/data/hlpilot/agnos20-c3.lock")  # holds the process id too, for openpilot/system/hardware/automatic_shutdown.py
 PACKAGES = Path("/data/hlpilot/agnos20-c3.packages")  # 20.8 ran here, so pydeps may hold its raylib
 STAGING = Path("/data/safe_staging")
 PARAMS = Path("/data/params/d")
+PARKED = Path("/dev/shm/carrot_parked.json")  # openpilot/system/manager/parked.py rewrites it twice a second
+PARKED_FRESH_S = 2
+REPO_LOCK = Path("/tmp/carrot_repo_update.lock")  # openpilot/common/repo_update.py
+REPO_LOCK_WAIT_S = 30  # the web settings also take it for a moment to look for an update
 MODEL = Path("/sys/firmware/devicetree/base/model")
 VERSION = Path("/VERSION")
 GPIO = Path("/sys/class/gpio")
@@ -55,6 +62,9 @@ PANDA_IDS = {(v, p) for v in ("bbaa", "3801") for p in ("ddcc", "ddee")} | {("04
 MAX_UNCONFIRMED_BOOTS = 3
 HEALTHY_SECONDS = 60
 MIN_FREE_BYTES = 2_000_000_000
+# What a report must not pass on: a login in an address, an IPv4 address, an IPv6 or hardware address (a time has fewer colons), a VIN
+PRIVATE = re.compile(r"(?<=://)[^/\s@]+(?=@)|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<![\w:])(?:[0-9a-fA-F]{0,4}:){3,7}[0-9a-fA-F]{0,4}(?![\w:])|"
+                     r"(?<![\w:])[0-9a-fA-F:]*::[0-9a-fA-F:]*(?![\w:])|\b[A-HJ-NPR-Z0-9]{17}\b")
 # Exit codes of "boot", read by launch_chffrplus.sh. While 20.8 is tried, a crash counts as UNCONFIRMED.
 UNCONFIRMED, REBOOT = 10, 11
 # ./pandad also runs while it is still looking for its panda, so listen for one.
@@ -373,10 +383,21 @@ def require_c3() -> None:
     raise TrialError("sudo 없이 실행해 주세요.")
 
 
-def require_parked(manager_needed: bool = True) -> None:
-  # IsOnroad survives a reboot; only a running manager keeps it true. Going back must also work without one.
+def parked() -> bool | None:
+  """Whether the manager says the car is off or in P; None when it says nothing now. IsOnroad is also 0 with the ignition on
+  while something keeps openpilot from starting, such as the heat."""
+  try:
+    state = json.loads(PARKED.read_text())
+    return bool(state["allowed"]) if 0 <= time.monotonic() - state["t"] <= PARKED_FRESH_S else None
+  except (OSError, ValueError, KeyError, TypeError):
+    return None
+
+
+def require_parked(manager_needed: bool = True, manager_stopping: bool = False) -> None:
+  # IsOnroad survives a reboot; only a running manager keeps it true. Going back must also work without one: then nothing
+  # drives the car.
   if pids_of("./manager.py"):
-    if read(PARAMS / "IsOnroad") != "0":
+    if read(PARAMS / "IsOnroad") != "0" or parked() not in ((True, None) if manager_stopping else (True,)):
       raise TrialError("주행 중이거나 주차 상태를 알 수 없어요. 시동을 끄고 다시 해 주세요.")
   elif manager_needed:
     raise TrialError("오픈파일럿이 켜진 뒤에 다시 해 주세요.")
@@ -402,7 +423,7 @@ def reboot() -> None:
     say("재부팅할게요.")
     if pids_of("./manager.py") and openpilot_python(REQUEST_REBOOT):
       time.sleep(60)
-      require_parked(manager_needed=False)
+      require_parked(manager_needed=False, manager_stopping=True)
   except TrialError:
     say("시동이 켜져 있어서 지금은 재부팅하지 않아요. 다음에 다시 켜질 때 적용돼요.")
     return
@@ -489,21 +510,45 @@ def off() -> None:
   reboot()
 
 
+@contextmanager
+def no_git():
+  """The updates from the web settings replace these files under this lock, without the updater. Not without a manager: a start
+  that hangs holds the lock, and going back must work then too."""
+  if not pids_of("./manager.py"):
+    yield
+    return
+  with os.fdopen(os.open(REPO_LOCK, os.O_CREAT | os.O_RDWR, 0o600), "r+") as f:
+    end = time.monotonic() + REPO_LOCK_WAIT_S
+    while True:
+      try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+      except BlockingIOError:
+        if time.monotonic() >= end:
+          raise TrialError("소프트웨어 업데이트가 진행 중이에요. 끝난 뒤에 다시 해 주세요.") from None
+        time.sleep(1)
+    yield
+
+
 def only_one(command):
   LOCK.parent.mkdir(parents=True, exist_ok=True)
-  with LOCK.open("w") as f:
+  with LOCK.open("a") as f:
     try:
       fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
       raise TrialError("다른 곳에서 설치하거나 끄는 중이에요. 끝난 뒤에 다시 해 주세요.") from None
-    return command()
+    f.truncate(0)
+    f.write(str(os.getpid()))
+    f.flush()
+    with no_git():
+      return command()
 
 
 def status() -> None:
   ids = usb_ids()
   net = {p.name for p in Path("/sys/class/net").glob("*")}
   pins = {pin: f"{read(GPIO / f'gpio{pin}/direction') or '없음'}/{read(GPIO / f'gpio{pin}/value') or '-'}" for pin in C3_PINS}
-  for name, value in (
+  lines = [f"{name}: {value}" for name, value in (
     ("기기", read(MODEL)), ("AGNOS", read(VERSION)), ("커널", os.uname().release + " " + os.uname().version),
     ("슬롯", sudo("abctl", "--boot_slot").stdout.strip()), ("20.8 시험", load_trial() if TRIAL.exists() else "끔"),
     ("핀", pins), ("판다 USB", sorted(ids & PANDA_IDS)), ("프로세스", health()),
@@ -512,9 +557,8 @@ def status() -> None:
     ("실패한 서비스", sudo("systemctl", "--failed", "--no-legend", "--plain").stdout.split("\n")[:8]),
     ("부팅 오류", [l[-150:] for l in sudo("journalctl", "-b", "-u", "boot", "-o", "cat", "--no-pager").stdout.split("\n")
                if "failed" in l or "timed out" in l][:8]),
-  ):
-    print(f"{name}: {value}")
-  print("기록:\n" + "\n".join(read(LOG).split("\n")[-15:]))
+  )]
+  print(PRIVATE.sub("(가림)", "\n".join([*lines, "기록:", *read(LOG).split("\n")[-15:]])))
 
 
 def main() -> int:
@@ -536,6 +580,10 @@ def main() -> int:
         return 2
   except (TrialError, OSError) as e:
     log(str(e))
+    return 1
+  except Exception as e:  # who started it from the web settings has no terminal to read it in
+    traceback.print_exc()
+    log(f"예상하지 못한 오류예요: {type(e).__name__}: {e}")
     return 1
   return 0
 

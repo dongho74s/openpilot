@@ -21,7 +21,7 @@ def c3(monkeypatch, tmp_path):
   """The real script, looking at a made-up C3 that is parked with openpilot running."""
   script = c3_agnos.trial.__wrapped__()
   monkeypatch.setattr(c3_agnos, 'trial', lambda: script)
-  for name in ('TRIAL', 'LOG', 'LOCK', 'PACKAGES', 'MODEL', 'VERSION', 'PARAMS', 'PROC'):
+  for name in ('TRIAL', 'LOG', 'LOCK', 'PACKAGES', 'MODEL', 'VERSION', 'PARAMS', 'PARKED', 'STAGING', 'PROC'):
     monkeypatch.setattr(script, name, tmp_path / name)
   monkeypatch.setattr(c3_agnos, 'validate_request', lambda request, mutate=False, jetson=False: False)
   monkeypatch.setattr(c3_agnos, 'OUTPUT', tmp_path / 'hlpilot/out')
@@ -31,7 +31,8 @@ def c3(monkeypatch, tmp_path):
   class Device:
     module = script
     calls = started
-    def set(self, version=OLD, model='comma tici', onroad='0', updater='idle', **trial):
+    def set(self, version=OLD, model='comma tici', onroad='0', updater='idle', allowed=True, age=0, **trial):
+      script.PARKED.write_text(json.dumps({'t': time.monotonic() - age, 'allowed': allowed}))
       script.MODEL.write_text(model + '\0')
       script.VERSION.write_text(version + '\n')
       (script.PARAMS / 'IsOnroad').write_text(onroad)
@@ -94,6 +95,18 @@ def test_each_state_offers_what_the_script_would_do(c3, version, trial, phase, o
     assert answer.get('code', 'changed') == 'changed'
 
 
+def test_an_update_that_waits_for_the_restart_comes_first(c3, monkeypatch):
+  monkeypatch.setattr(c3.module, 'update_waits', lambda: True)
+  assert ask()[1]['blocked'] == 'waits' and ask(ON)[1]['code'] == 'waits' and c3.calls == []
+  c3.set(NEW, phase='confirmed')
+  assert ask(OFF)[0] == 200   # going back does not wait for it
+
+
+def test_an_unreadable_version_is_no_other_version(c3):
+  c3.module.VERSION.unlink()
+  assert (ask()[1]['phase'], ask()[1]['offer']) == ('unknown', None)
+
+
 def test_an_unreadable_trial_offers_nothing(c3):
   c3.set(NEW, phase='confirmed')
   c3.module.TRIAL.chmod(0)
@@ -103,7 +116,8 @@ def test_an_unreadable_trial_offers_nothing(c3):
     c3.module.TRIAL.chmod(0o644)
 
 
-@pytest.mark.parametrize(('state', 'code'), [({'onroad': '1'}, 'drive'), ({'onroad': ''}, 'drive'), ({'updater': 'downloading...'}, 'update')])
+@pytest.mark.parametrize(('state', 'code'), [({'onroad': '1'}, 'drive'), ({'onroad': ''}, 'drive'), ({'allowed': False}, 'drive'),
+                                              ({'age': 9}, 'drive'), ({'updater': 'downloading...'}, 'update')])
 def test_nothing_starts_in_a_drive_or_during_an_update(c3, state, code):
   for version, trial, body in ((OLD, {}, ON), (NEW, {'phase': 'confirmed'}, OFF)):
     c3.set(version, **state, **trial)
@@ -133,6 +147,12 @@ def test_one_started_over_ssh_counts_but_not_the_output_of_an_older_one(c3):
   assert ask()[1]['job'] == {'action': 'on', 'stage': 'prepare', 'percent': None}
   c3.set(OLD, phase='testing', boots=0)   # it is done and waits for the restart
   assert ask()[1]['job']['stage'] == 'reboot'
+
+
+def test_taking_it_back_before_the_restart_restarts_nothing(c3):
+  c3.set(OLD, phase='testing', boots=0)
+  c3.runs('off')
+  assert ask()[1]['job'] == {'action': 'off', 'stage': 'prepare', 'percent': None}
 
 
 def test_the_checks_of_the_launcher_are_not_a_job(c3):
