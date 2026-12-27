@@ -71,6 +71,10 @@ LOAD_READ_S = 2      # 시동을 켠 P에서 짐 싣는 불을 기다릴 때는 
 LOAD_DEAF_S = 5      # 보드가 이만큼 끊겨 있으면 짐 싣는 불을 끈다. 트렁크를 닫아도 모르기 때문이다
 LOAD_REACH_S = 45    # 트렁크를 연 뒤 이 안에 동글에 못 붙으면 그만둔다. 자던 동글은 차가 깬 뒤 9초쯤 걸린 적이 있다
 CEILING = 0x440000
+DIALS, DIAL_FIRMWARE = 0xB02000, 32   # 공조가 가운데 화면에 알리는 값(00 06 07 항목 값4). 3이 운전석, 4가 조수석에 맞춰 둔 온도다.
+# 97가지가 한 번호로 이어서 와서, 두 온도를 따로 기억하는 보드(tx32)가 아니면 시동을 켠 동안 바꾼 것을 놓친다
+DIAL_C = (16, 24)    # 값은 도수가 아니라 화면 숫자의 번호다. 번호 1을 16도, 하나에 0.5도로 본다.
+# 꺼짐(38)과 이 사이를 벗어난 번호는 몇 도인지 몰라 말하지 않는다
 CABIN_QUIET_S = 10   # 차가 막 깨면 첫 2~3초, 시동이 걸리면 7초쯤 실내 온도가 2~6도 틀리게 온다(12/22~23 기록). 이만큼 조용하다 온 값이나
 CABIN_JUMP = 3       # 갑자기 이만큼(0.5도 단위) 바뀐 값은
 CABIN_SETTLE_S = 10  # 이만큼 지난 뒤의 값부터 믿는다
@@ -101,6 +105,7 @@ FIELDS = {
   'light': (0x20C000, 0xC00, 1, 0, 1 << 32),   # 바깥 밝기: 1 어두움, 2 밝음(12/16~24 기록에서 낮·밤과 맞음, 시동이 꺼져 있어도 옴)
   # 바깥은 계기판에 나오는 보정값, 천장은 공조가 셈한 추정값이다. 세워 둔 동안에는 차가 깰 때마다 새로 온다
   'outside': (0x424000, 0xFF00, 0.5, -40, 1 << 16), 'ceiling': (0x440000, 0xFF00, 0.5, -40, 0),
+  'setLeft': (DIALS + 3, 0xFF, 0.5, 15.5, 0), 'setRight': (DIALS + 4, 0xFF, 0.5, 15.5, 0),   # 맞춰 둔 온도. 한 번호를 항목마다 나눠 담는다
   # 공조. 바람은 송풍기 세기(%), 히터는 히터로 들어가는 물의 온도
   'fan': (0x814000, 0xFF << 16, 100 / 255, 0, 0), 'rearFan': (0x814000, 0xFF, 100 / 255, 0, 0), 'ac': (0x814000, 1 << 29, 1, 0, 0),
   'rearDefrost': (0x814000, 1 << 30, 1, 0, 0), 'heater': (0x6D4000, 0xFF, 1, -40, 1 << 20), 'wheelHeat': (0x720000, 0x6 << 32, 1, 0, 0),
@@ -145,6 +150,7 @@ class CarState:
     self.path, self.seen, self.dongle = path, {}, {}
     self.alone = False   # 보드가 없는 콤마. Remote가 정한다
     self.tank = None     # 연료 탱크 크기(L). Remote가 차종을 보고 정한다
+    self.dials = False   # 맞춰 둔 온도를 믿어도 되는 보드인가. Remote가 판을 보고 정한다
     self.cabin = None         # 아직 믿지 않는 실내 온도: (들고 있기 시작한 때, 그 앞에 조용했던 시간, 받은 때, 값)
     self.cabin_heard = None   # 실내 온도를 마지막으로 들은 때
     self.known, self.events, self.asked, self.opened = {}, [], {}, None   # 마지막으로 안 상태, 아직 안 올린 활동, 우리가 시킨 것, 잠긴 채 열린 문
@@ -182,6 +188,10 @@ class CarState:
       ident = f.address & 0x03FFFF00
       if not f.extended or f.remote:
         continue
+      if ident == DIALS:
+        if len(f.data) != 8 or bytes(f.data[1:3]) != b'\x06\x07' or f.data[3] not in (3, 4):
+          continue
+        ident += f.data[3]
       at = now
       if snapshot:
         if uptime is None:
@@ -289,6 +299,8 @@ class CarState:
     out = {k: None if x is None else round(x, 1) for k, x in out.items()}
     if 0x440000 in self.seen:
       out['cabinAt'] = round(self.seen[0x440000][0] * 1000)
+    if self.dials and not remote:   # 시동을 끈 뒤에도 남는다. 원격시동 중에는 차가 스스로 정하고 이 값은 마지막에 맞춘 그대로라 말하지 않는다
+      out |= {k: c for k, name in (('setLeftC', 'setLeft'), ('setRightC', 'setRight')) if (c := v(name)) is not None and DIAL_C[0] <= c <= DIAL_C[1]}
     fan = v('fan')
     if running is None or fan is None:
       return known(out)
@@ -1229,8 +1241,7 @@ class Remote:
 
   def rouses(self):
     """이 콤마의 보드가 깨우기만 하는 명령을 아나. 앱은 이것이 참일 때만 열렸다고 알려 온다."""
-    m = re.match(r'tx(\d+)', getattr(self.board, 'firmware', None) or '')
-    return not self.alone and m is not None and int(m[1]) >= ROUSE_FIRMWARE
+    return self.firmware() >= ROUSE_FIRMWARE
 
   def worth_waking(self):
     now, volts = self.clock(), self.car.value('volts')
@@ -1328,7 +1339,7 @@ class Remote:
       self.car.dongle.pop('ends_at', None)
       if self.car.known['remote'] and not self.busy:   # 차 열쇠로 건 원격시동. 앱으로 건 것은 명령이 끝나고 읽는다
         self.begin(self.read_dongle(faults=False))
-    self.car.tank = tank_liters()
+    self.car.tank, self.car.dials = tank_liters(), self.firmware() >= DIAL_FIRMWARE
     data = self.car.data(self.asleep(), self.live())
     if not self.alone:
       data['details']['lockFolding'] = {'enabled': self.mirrors.auto}

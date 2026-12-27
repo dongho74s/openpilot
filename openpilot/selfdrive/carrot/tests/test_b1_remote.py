@@ -953,6 +953,55 @@ def test_climate_while_the_engine_runs():
   assert still['on'] is False and 'mode' not in still and still['seats']['frontLeft']['level'] == 2
 
 
+def dial(item, value, ms=0, page=6):
+  return NS(address=0x10B02099, data=bytes([0, page, 7, item, 0, 0, 0, value]), extended=True, remote=False, seq=0, board_ms=ms)
+
+
+def test_the_temperature_the_driver_set():
+  c = car(**RUN)
+  shown = lambda: {k: x for k, x in c.data(False)['details']['climate'].items() if k.startswith('set')}  # noqa: E731
+  c.take([dial(i, 13 if i in (3, 4) else 99) for i in range(1, 98)], False, 1000, None)  # 화면이 켜질 때 97가지가 이어서 온다
+  assert shown() == {}  # 두 온도를 따로 기억하지 않는 보드
+  c.dials = True
+  assert shown() == {'setLeftC': 22, 'setRightC': 22}
+  c.take([dial(3, 11), dial(4, 15), dial(3, 1, page=4), dial(79, 1)], False, 1001, None)
+  assert shown() == {'setLeftC': 21, 'setRightC': 23}
+  c.take([frame(0x242000, '00')], False, 1002, None)
+  assert shown() == {'setLeftC': 21, 'setRightC': 23}  # 시동을 꺼도 맞춰 둔 온도는 남는다
+  c.take([frame(0x390000, '03')], False, 1002, None)
+  assert shown() == {}                                                                                                # 원격시동 중에는 차가 스스로 정한다
+  c.take([frame(0x390000, '00')], False, 1002, None)
+  for value in (38, 0, 19, 32):  # 38은 공조 꺼짐, 나머지는 몇 도인지 모르는 번호
+    c.take([dial(3, value)], False, 1003, None)
+    assert shown() == {'setRightC': 23}
+  c.take([NS(**vars(dial(4, 9)) | {'data': b'\0\6\7'}), NS(**vars(dial(4, 9)) | {'remote': True})], False, 1004, None)
+  assert shown() == {'setRightC': 23}
+
+
+def test_the_set_temperature_from_what_the_board_remembers(tmp_path):
+  """시동이 켜진 동안에는 보드가 기억한 것만 읽는다. tx32는 두 온도를 앞에, 같은 번호의 맨 끝 줄을 뒤에 준다."""
+  c = car(**RUN)
+  c.dials, c.path = True, tmp_path / 'car.json'
+  c.take([dial(3, 9, 40_000), dial(4, 9, 40_001), dial(97, 0, 90_000)], True, 2000, 100)
+  assert c.data(False)['details']['climate']['setLeftC'] == 20 and c.seen[b1.DIALS + 3][0] == 1940
+  c.save()
+  again = CarState(c.path)
+  again.dials = True
+  assert again.data(True)['details']['climate']['setRightC'] == 20
+  again.take([dial(3, 13, 30_000)], True, 2000, 100)  # 이미 아는 것보다 옛 값
+  assert again.data(True)['details']['climate']['setLeftC'] == 20
+
+
+def test_only_a_board_that_keeps_both_dials_is_trusted(tmp_path):
+  for firmware, want in (('tx31-20261227', None), ('tx32-20261227', 22), ('ble3-20261222', None), (None, None)):
+    r = make(tmp_path)
+    r.board.firmware = firmware
+    r.car.take([dial(3, 13), dial(4, 13)], False, r.clock(), None)
+    asyncio.run(r.upload(force=True))
+    assert [b['data']['details'].get('climate', {}).get('setLeftC') for p, b in r.cloud.posts if p == 'status'] == [want], firmware
+    assert r.rouses() is (firmware is not None and firmware.startswith('tx'))
+
+
 def test_climate_of_a_remote_start():
   c = car(**RUN | {'0x242000': '00', '0x390000': '03', '0x814000': '00680000', '0x720000': '0600000000', '0x722000': '00000000', '0x768000': '00000000', '0x42a000': '1840'})
   d = c.data(False)['details']
