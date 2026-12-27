@@ -71,17 +71,53 @@ def test_drive_start_is_moved_to_the_clock_of_the_jetson(monkeypatch):
 def test_the_front_cameras_objects_come_along(monkeypatch):
   from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
   empty = {'valid': {}, 'alive': {}, 'received': {}, 'mono': {}, 'events': {}}
-  snapshot = [(10., {'sent': 10., **empty,
-                      'gm_camera': [[0x421, '00' * 7 + 'ff', 7], [1, 'zz', 7], [2, '00', 7], 3, [4, '00' * 8, 1e999], [True, '00' * 8, 7]]})]
+  good, now, old = '00' * 7 + 'ff', int(9.95e9), int(9.9e9)
+  told = [[0x421, good, now], [0x422, 'zz', now], [0x423, '00', now], 3, [0x424, good, 1e999], [True, good, now], [0x140, good, now], [-1, good, now],
+          [0x425, good, int(8.9e9)], [0x426, good, int(10.2e9)], [0x441, good, 10 ** 400], [0x421, '11' * 8, old]]
+  snapshot = [(10., {'sent': 10., **empty, 'gm_camera': told})]
   monkeypatch.setattr(hud, 'read_snapshot', lambda: snapshot[0])
   sm = hud.RemoteSubMaster(['carState'])
   assert sm.gm_camera_frames() == []
   sm.update()
-  assert sm.gm_camera_frames() == [(0x421, bytes(7) + b'\xff', 7)]
+  assert sm.gm_camera_frames() == [(0x421, bytes(7) + b'\xff', now)]
+  told.reverse()                                    # in whatever order: the newest one counts
+  snapshot[0] = 10.1, dict(snapshot[0][1])
+  sm.update()
+  assert sm.gm_camera_frames() == [(0x421, bytes(7) + b'\xff', now)]
   for other in (None, (11., {'sent': None}), (12., {'sent': 12., **empty}), (13., {'sent': 13., **empty, 'gm_camera': 'no'})):
     sm.objects, snapshot[0] = [1], other
     sm.update()
     assert sm.gm_camera_frames() == []
+
+
+def test_the_front_cameras_addresses_are_those_of_the_cluster(monkeypatch):
+  from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
+  monkeypatch.syspath_prepend(str(hud.ROOT / 'openpilot/selfdrive/carrot/cluster'))
+  from cluster_gm_camera import GM_CAMERA_OBJECT_ADDRS
+  assert hud.GM_CAMERA == GM_CAMERA_OBJECT_ADDRS
+
+
+@pytest.mark.parametrize('name,time', [('sent', 1e300), ('sent', 10 ** 350), ('sent', -5.), ('mono', 10 ** 350), ('mono', -1), ('received', 1e200)])
+def test_a_time_that_is_none_stops_only_its_own_service(monkeypatch, capsys, name, time):
+  from openpilot.cereal import log
+  from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
+  names = {'modelV2': True, 'carState': True}
+  events = {'carState': {'vEgo': 12.}, 'modelV2': {}}
+  value = {'sent': 10., 'valid': names, 'alive': names, 'received': dict.fromkeys(names, 10.), 'mono': dict.fromkeys(names, int(10e9)),
+           'events': {k: base64.b64encode(log.Event.new_message(**{k: v}).to_bytes()).decode() for k, v in events.items()}}
+  if name == 'sent':
+    value['sent'] = time
+  else:
+    value[name]['modelV2'] = time
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: (20., value))
+  clock = p.Clock()
+  monkeypatch.setattr(hud, 'clock', clock)
+  sm = hud.RemoteSubMaster(['modelV2', 'carState'])
+  sm.update()
+  if name == 'sent':
+    assert clock.shift is None and not any(sm.alive.values())
+  else:
+    assert clock.shift == 10. and not sm.alive['modelV2'] and sm.alive['carState'] and sm['carState'].vEgo == 12
 
 
 def test_after_a_gap_only_what_the_comma_still_says_is_there(monkeypatch):
@@ -138,7 +174,16 @@ def test_the_junctions_go_first_when_there_is_too_much_to_send(monkeypatch):
     builder = Builder()
     builder.junctions, builder.objects = junctions, objects
     record = json.loads(builder.packet())
-    assert (bool(record['junctions']), bool(record['gm_camera'])) == left and set(record['events']) == {'navRoute', 'carState'} and record['cameras']
+    assert ('junctions' in record, 'gm_camera' in record) == left and set(record['events']) == {'navRoute', 'carState'} and record['cameras']
+
+  full = Builder()
+  full.extend = lambda record: None
+  size = len(full.packet())
+  for limit in range(size, size + 60):              # and nothing of them is left that would push the car's data out
+    builder = Builder()
+    builder.limit = limit
+    record = json.loads(builder.packet())
+    assert set(record['events']) == {'navRoute', 'carState'} and record['cameras']
 
 
 @pytest.mark.parametrize('broken', [{'sent': None}, {'sent': 'now'}, {'sent': 1e999}, {'valid': 3}, {'alive': None}, {'events': []}, {'mono': 'x'},

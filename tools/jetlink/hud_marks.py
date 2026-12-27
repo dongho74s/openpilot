@@ -25,6 +25,7 @@ AGAIN = 20.    # s until it is started once more after it has ended by itself
 APART = 4, 3., 10  # it looks at a picture this many after the one before and so many metres on, or after so many when it stands
 EVERY = 2      # pictures for one answer
 WAIT = .25     # s that a picture waits for what the car did meanwhile
+BESIDE = 25.   # m from the car to the model's lines where the car is: farther aside it is not on that road
 FAR = 300.     # m: nothing the model or the radar tells is farther aside
 TURNED = .002  # rad the camera's angles may be off before all is laid out anew
 HEIGHT = 1.34  # m, of the camera when nobody knows
@@ -121,7 +122,7 @@ class Finder:
     self.others, self.standing, self.height = [], False, HEIGHT
     self.heard = self.modelled = None  # s, the newest of either
     self.stood = self.tracked = self.read = -1e9  # s, when the last word of the car, the radar and the map came
-    self.frame, self.far, self.since, self.count = None, 0., 99, 0
+    self.frame, self.last, self.far, self.since, self.count = None, None, 0., 99, 0
 
   @property
   def known(self):
@@ -131,7 +132,7 @@ class Finder:
   def car(self, sm):
     """Nothing that is no number goes further: it would stay in the map, and the finder's C++ makes places in arrays of it."""
     import numpy as np
-    now = time.monotonic()
+    now, before = time.monotonic(), self.heard
     if sm.updated['carState'] and sm.valid['carState'] and sm.alive['carState']:
       self.standing, self.stood = bool(sm['carState'].standstill), now
     self.standing = self.standing and now - self.stood < FRESH
@@ -141,7 +142,9 @@ class Finder:
       o = sm['cameraOdometry']
       if len(o.trans) == 3 and len(o.rot) == 3 and abs(o.trans[0]) < 100 and abs(o.rot[2]) < 5:  # neither is NaN
         self.heard = o.timestampEof * 1e-9
-        self.way.append((self.heard, 0. if self.standing else max(float(o.trans[0]), 0.), 0. if self.standing else -float(o.rot[2])))
+        if before is not None and self.heard < before:  # the clock was set back: what was before that is still to come
+          self.way.clear()
+        self.way.append((self.heard, 0. if self.standing else float(o.trans[0]), 0. if self.standing else -float(o.rot[2])))
     if sm.updated['liveCalibration'] and sm.valid['liveCalibration']:
       c = sm['liveCalibration']
       if len(c.rpyCalib) == 3 and np.isfinite(c.rpyCalib).all():
@@ -162,6 +165,7 @@ class Finder:
                  left(m.roadEdges), np.array(m.roadEdgeStds, np.float32)]
         if (all(np.isfinite(part).all() and (np.abs(part) < 1e4).all() for part in model) and len(model[2]) == 4 and len(model[4]) == 2 and
             len(model[0]) >= 10 and model[0][0] < 3 and model[0][-1] > 50 and
+            (np.abs(model[1][:, 0]) < BESIDE).all() and
             (np.diff(model[0]) > 0).all() and (np.diff(model[0]) < 15).all()):  # some of a cut off one would do for the whole way
           leads = [(lead.x[0], -lead.y[0]) for lead in m.leadsV3 if lead.prob > .5 and len(lead.x) and len(lead.y)]
           self.model = *model, [lead for lead in leads if abs(lead[0]) < FAR and abs(lead[1]) < FAR]
@@ -199,6 +203,10 @@ class Finder:
       return None
     if picture.t - min(self.heard, self.modelled) > FRESH:  # Nobody knows where the car is by now. Only the camera still works.
       return None
+    if self.last is not None and picture.t < self.last:  # the clock was set back
+      self.marks.reset()
+      self.marks.time = self.marks.placed = None
+    self.last = picture.t
     now = self.marks.speed, self.marks.turn
     while self.way and self.way[0][0] <= picture.t:
       t, *now = self.way.popleft()
@@ -209,7 +217,7 @@ class Finder:
     passed = 99 if self.frame is None or picture.frame_id <= self.frame else picture.frame_id - self.frame
     self.frame = picture.frame_id
     self.since += passed
-    self.far += now[0] * .05 * passed
+    self.far += abs(now[0]) * .05 * passed
     least, metres, standing = APART
     looks = self.since >= least and (self.far >= metres or self.since >= standing)
     if looks:

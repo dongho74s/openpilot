@@ -1,8 +1,10 @@
+import base64
 from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -897,35 +899,97 @@ def test_without_its_map_the_comma_tells_all_else(monkeypatch):
   assert link.Vehicle.junctions(SimpleNamespace(map=None), True) is None
 
 
-def test_the_comma_sends_what_a_gm_front_camera_sees(monkeypatch):
-  from types import SimpleNamespace
-  from openpilot.cereal import log, messaging
-  cluster = str(link.TOOLS.parents[1] / 'openpilot/selfdrive/carrot/cluster')
-  monkeypatch.syspath_prepend(cluster)
+class Can:
+  """what comes on 'can', and how often somebody began to listen to it"""
+  def __init__(self, monkeypatch):
+    from openpilot.cereal import messaging
+    monkeypatch.syspath_prepend(str(link.TOOLS.parents[1] / 'openpilot/selfdrive/carrot/cluster'))
+    self.waiting, self.opened, self.read = [], [], 0
+    monkeypatch.setattr(messaging, 'sub_sock', lambda name, **k: self.opened.append(name) or self, raising=False)
+    monkeypatch.setattr(link, 'front_camera', link.FrontCamera())
+    monkeypatch.setattr(link.time, 'monotonic', lambda: self.now)
+    self.now = 50.
 
-  def can(mono, *frames):
-    event = log.Event.new_message(logMonoTime=mono)
+  def say(self, t, *frames):
+    from openpilot.cereal import log
+    event = log.Event.new_message(logMonoTime=round(t * 1e9))
     event.can = [{'address': a, 'dat': d, 'src': bus} for a, d, bus in frames]
-    return event.to_bytes()
-  waiting, opened, clock = [], [], [50.]
-  monkeypatch.setattr(messaging, 'sub_sock', lambda name, **k: opened.append(name) or name, raising=False)
-  monkeypatch.setattr(messaging, 'drain_sock_raw', lambda sock: [waiting.pop(0) for _ in range(len(waiting))], raising=False)
-  monkeypatch.setattr(link.time, 'monotonic', lambda: clock[0])
-  vehicle = SimpleNamespace(connected=True, objects=None, seen={}, sm={'carParams': SimpleNamespace(brand='gm')})
-  waiting += [can(10, (0x421, b'1' * 8, 1), (0x421, b'x' * 8, 0), (0x500, b'y' * 8, 1)), can(20, (0x421, b'2' * 8, 1), (0x446, b'3' * 8, 1))]
-  told = link.Vehicle.gm_camera(vehicle, True)
-  assert sorted(told) == [(0x421, b'2'.hex() * 8, 20), (0x446, b'3'.hex() * 8, 20)] and opened == ['can']
-  clock[0] += .4
-  waiting.append(can(30, (0x446, b'4' * 8, 1)))
-  assert len(link.Vehicle.gm_camera(vehicle, True)) == 2 and opened == ['can']
-  clock[0] += .4                                    # one is not there any more
-  assert link.Vehicle.gm_camera(vehicle, True) == [(0x446, b'4'.hex() * 8, 30)]
-  assert link.Vehicle.gm_camera(vehicle, False) is None and vehicle.objects is None and vehicle.seen == {}
-  vehicle.sm['carParams'].brand = 'hyundai'         # there it would be something else
-  assert link.Vehicle.gm_camera(vehicle, True) is None and opened == ['can']
-  vehicle.sm['carParams'].brand = 'gm'
-  monkeypatch.setattr(messaging, 'drain_sock_raw', None, raising=False)
-  assert link.Vehicle.gm_camera(vehicle, True) is None
+    self.waiting.append(event.to_bytes())
+
+  def receive(self, non_blocking):
+    assert non_blocking
+    self.read += 1
+    return self.waiting.pop(0) if self.waiting else None
+
+
+def gm(brand='gm', **k):
+  return SimpleNamespace(**{'connected': True, 'brand': lambda: brand, **k})
+
+
+def seen(vehicle, onroad=True):
+  told = link.Vehicle.gm_camera(vehicle, onroad)
+  return told and sorted((a, bytes.fromhex(d)[:1], round(t / 1e9, 2)) for a, d, t in told)
+
+
+def test_the_comma_sends_what_a_gm_front_camera_sees(monkeypatch):
+  can = Can(monkeypatch)
+  can.say(49.8, (0x421, b'1' * 8, 1), (0x421, b'x' * 8, 0), (0x500, b'y' * 8, 1))
+  can.say(49.9, (0x421, b'2' * 8, 1), (0x446, b'3' * 8, 1))
+  assert seen(gm()) == [(0x421, b'2', 49.9), (0x446, b'3', 49.9)] and can.opened == ['can']
+  can.now += .3
+  can.say(50.2, (0x446, b'4' * 8, 1))
+  assert len(seen(gm())) == 2
+  can.now += .3                                     # one is not there any more
+  assert seen(gm()) == [(0x446, b'4', 50.2)]
+  assert seen(gm(), False) is None and seen(gm('hyundai')) is None and seen(gm(connected=False)) is None      # there it would be something else
+  monkeypatch.setattr(can, 'receive', None)
+  assert seen(gm()) is None
+
+
+def test_the_front_camera_is_listened_to_once_however_often_the_panel_comes_and_goes(monkeypatch):
+  can = Can(monkeypatch)
+  for n in range(50):
+    seen(gm(connected=n % 2 == 0))
+  assert can.opened == ['can']
+
+
+def test_what_nobody_read_for_long_goes_by_and_takes_no_time(monkeypatch):
+  can = Can(monkeypatch)
+  for n in range(1200):
+    can.say(38 + n / 100, (0x421, bytes([n % 256]) * 8, 1))
+  counts, picker = [], None
+  for _ in range(3):
+    can.read = 0
+    told = seen(gm())
+    counts.append(can.read)
+    if picker is None:
+      picker, fast = link.front_camera.picker, link.front_camera.picker.pick_fast
+      monkeypatch.setattr(picker, 'pick_fast', lambda raws, fast=fast: counts.append(-len(raws)) or fast(raws))
+      monkeypatch.setattr(picker, 'pick_capnp', None)
+  assert max(counts) <= link.FrontCamera.READ and min(counts) >= -link.FrontCamera.LOOK and told == [(0x421, bytes([1199 % 256]), 49.99)]
+
+
+def test_an_older_or_a_broken_frame_takes_no_newer_ones_place(monkeypatch):
+  can = Can(monkeypatch)
+  can.say(49.9, (0x421, b'1' * 8, 1))
+  can.say(48., (0x421, b'2' * 8, 1), (0x422, b'2' * 8, 1))
+  can.say(49.95, (0x421, b'33', 1))
+  can.waiting.append(b'no message')
+  can.say(60., (0x423, b'4' * 8, 1))
+  assert seen(gm()) == [(0x421, b'1', 49.9)]
+  can.now += .6
+  assert seen(gm()) == []
+
+
+def test_the_brand_is_known_before_the_car_says_it_again(monkeypatch):
+  from openpilot.cereal import car
+  saved = base64.b64encode(car.CarParams.new_message(brand='gm').to_bytes()).decode()
+  vehicle = SimpleNamespace(sm={'carParams': SimpleNamespace(brand='')}, settings={}, car=(None, ''))
+  assert link.Vehicle.brand(vehicle) == ''
+  vehicle.settings['CarParams'] = saved
+  assert link.Vehicle.brand(vehicle) == 'gm' and vehicle.car[0] is saved
+  vehicle.sm['carParams'].brand = 'hyundai'
+  assert link.Vehicle.brand(vehicle) == 'hyundai'
 
 
 @pytest.mark.parametrize('before', [None, 'here', 'nap'])

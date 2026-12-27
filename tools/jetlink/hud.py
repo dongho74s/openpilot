@@ -1,7 +1,6 @@
 """Run the existing Carrot renderer using read-only, USB-forwarded cereal data."""
 import base64
 import json
-import math
 import os
 from pathlib import Path
 import sys
@@ -13,6 +12,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'openpilot/selfdrive/carrot/cluster'))
 import hud_marks
 from hud_protocol import clock, read_snapshot, SERVICES, PhoneMediaReceiver
+
+GM_CAMERA = frozenset((*range(0x421, 0x427), *range(0x441, 0x447)))  # cluster_gm_camera.GM_CAMERA_OBJECT_ADDRS
+MOST = 1e9  # s since a comma was started: more is no time
 
 
 def require_usb_display(scan, expected):
@@ -114,17 +116,19 @@ class RemoteSubMaster:
     return self.objects
 
   @staticmethod
-  def _objects(told):
-    out = []
-    for one in told[:12] if isinstance(told, list) else ():
+  def _objects(told, sent):
+    """sent: s by the comma's clock, as are the frames' times"""
+    out = {}
+    for one in told[:len(GM_CAMERA)] if isinstance(told, list) else ():
       try:
         address, data, mono = one
         data = bytes.fromhex(data)
-        if type(address) is int and type(mono) is int and len(data) == 8 and 0 < mono < 1 << 63:
-          out.append((address, data, mono))
-      except (TypeError, ValueError):
+        if type(address) is int and address in GM_CAMERA and type(mono) is int and len(data) == 8 and \
+            -.1 < sent - mono / 1e9 < 1 and (address not in out or out[address][2] < mono):
+          out[address] = address, data, mono
+      except (OverflowError, TypeError, ValueError):
         pass
-    return out
+    return list(out.values())
 
   def say(self, name, exc):
     if self.said.get(name) != repr(exc):
@@ -168,21 +172,21 @@ class RemoteSubMaster:
     self.last_received = received
     sent = value.get('sent')
     parts = 'valid', 'alive', 'received', 'mono', 'events'
-    if not isinstance(sent, (int, float)) or not math.isfinite(sent) or not all(isinstance(value.get(k), dict) for k in parts):
+    if not isinstance(sent, (int, float)) or not 0 <= sent < MOST or not all(isinstance(value.get(k), dict) for k in parts):
       self.valid, self.alive = dict.fromkeys(self.services, False), dict.fromkeys(self.services, False)
       self.objects = []
       self.say('snapshot', ValueError('broken'))
       return
     shift = received - sent
     clock.heard(shift)
-    self.objects = self._objects(value.get('gm_camera'))
+    self.objects = self._objects(value.get('gm_camera'), sent)
     for name in self.services:
       if name not in SERVICES:
         continue
       self.valid[name] = bool(value['valid'].get(name, False))
       self.alive[name] = bool(value['alive'].get(name, False))
       came, mono = value['received'].get(name, 0.), value['mono'].get(name, 0)
-      if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (came, mono)):
+      if not all(isinstance(v, (int, float)) and 0 <= v < most for v, most in ((came, MOST), (mono, MOST * 1e9))):
         self.valid[name] = self.alive[name] = False
         continue
       self.recv_time[name], self.logMonoTime[name] = came + shift, int(mono + shift * 1e9)

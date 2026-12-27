@@ -306,6 +306,45 @@ def test_the_last_word_of_a_car_that_stood_expires(core, monkeypatch):
   assert not finder.standing and finder.others == []
 
 
+def test_a_car_that_goes_back_goes_back(core):
+  finder = hud_marks.Finder(core)
+  finder._look = lambda picture: setattr(finder.marks, 'placed', True)
+  for n in range(41):
+    finder.car(Car(100 + n * .05, -2.))
+    finder.picture(SimpleNamespace(frame_id=n, t=100 + n * .05))
+  assert finder.marks.pose[0] == pytest.approx(-4 * finder.marks.scale, abs=.11) and finder.marks.message()['speed'] == pytest.approx(-2 * finder.marks.scale)
+
+
+def test_a_clock_that_is_set_back_stops_nothing(core):
+  finder, said = hud_marks.Finder(core), []
+  finder._look = lambda picture: setattr(finder.marks, 'placed', True)
+  finder.marks.message = dict
+  for n in range(40):
+    t = 100 + n * .05 - .7 * (n > 20)
+    finder.car(Car(t))
+    if finder.picture(SimpleNamespace(frame_id=n, t=t)):
+      said.append(n)
+  assert max(np.diff(said)) <= 3 and finder.marks.time == pytest.approx(100 + 39 * .05 - .7)
+
+
+def test_after_a_gap_in_time_nothing_of_before_is_told(core):
+  marks = hud_marks.Finder(core).marks
+  marks.calm.gaps, marks.calm.time = [[10., 20., 1.]], 100.
+  marks.move(100., 8., 0.)
+  marks.move(100.51, 8., 0.)
+  assert marks.calm.gaps == [] and marks.calm.time is None
+
+
+def test_a_model_far_off_the_road_is_not_taken(core):
+  finder = hud_marks.Finder(core)
+  finder.car(Car(100.))
+  good, car = finder.model, Car(100.05)
+  for line in car['modelV2'].laneLines:
+    line.y = [y + 500. for y in line.y]
+  finder.car(car)
+  assert finder.model is good and finder.modelled == 100.
+
+
 def test_an_answer_that_took_too_long_is_none(core):
   finder = hud_marks.Finder(core)
   finder.car(Car(100.))

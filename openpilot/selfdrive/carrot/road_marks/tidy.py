@@ -53,6 +53,7 @@ class Row:
   """something right across the road, or an arrow in its lane; p: its place in the world"""
   def __init__(self, name, p, **what):
     self.name, self.p, self.alpha, self.lost, self.moved = name, p, 0., False, 0
+    self.first = 0                                # the line its bars are counted from: that remains the same one
     self.__dict__.update(what)
 
 
@@ -82,7 +83,7 @@ class Tidy:
       return
     way = -float(marks.ahead(self.pose[:2])[0])
     for edge in self.edges:
-      edge.move(max(way, 0.))
+      edge.move(way)
     end = p[-1] + (p[-1] - p[-2]) * 20
     self.middle = np.interp(ALONG, np.append(p[:, 0], end[0]), np.append(p[:, 1], end[1]))
     self.pose = marks.pose.copy()
@@ -112,6 +113,10 @@ class Tidy:
       self.middle = new
       return
     n = round((np.interp(8., ALONG, new) - np.interp(8., ALONG, self.middle)) / self.width)
+    if abs(n) > 2:                                # that is another road, or none
+      self.reset()
+      self.middle = new
+      return
     if n:                                         # into another lane: the road stays where it is, only counted from there
       self.middle = self.middle + n * self.width
       self.lines = {k + n: v for k, v in self.lines.items()}
@@ -123,6 +128,7 @@ class Tidy:
       for a in self.rows:
         a.left += n
         a.right += n
+        a.first += n
     off = abs(np.interp(50., ALONG, new - self.middle))     # the road begins to bend: along with it, not after it
     self.middle = self.middle + min(.35 + .25 * off, .8) * (new - self.middle)
 
@@ -426,8 +432,9 @@ class Tidy:
         self.outline(marked, number(r.kind, r.name), r.kind, r.color, alpha, x, [(-.22, a), (-.22, b), (.22, b), (.22, a)])
         continue
       free += [round(x - r.length / 2 - .5, 2), round(x + r.length / 2 + .5, 2)]
-      for n in range(math.ceil(r.left * self.width / PITCH - .25), math.floor(r.right * self.width / PITCH + .25)):
-        d = self.side(0) - (n + .5) * PITCH              # the same bars, however many lanes it has
+      left, right = ((k - r.first) * self.width / PITCH for k in (r.left, r.right))
+      for n in range(math.ceil(left - .25), math.floor(right + .25)):
+        d = self.side(r.first) - (n + .5) * PITCH        # the same bars, however many lanes it has
         a, b, h = d + PITCH / 4, d - PITCH / 4, r.length / 2
         self.outline(marked, number(r.kind, r.name, n), r.kind, r.color, alpha, x + r.skew * d * r.tilted, [(-h, a), (-h, b), (h, b), (h, a)])
     at = {id(a): float(self.of(marks.ahead(a.p))[0, 0]) for a in self.arrows}

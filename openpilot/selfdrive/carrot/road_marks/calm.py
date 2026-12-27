@@ -2,14 +2,18 @@
 by the car's own way since; small differences pass, larger ones are spread over some looks. Nothing comes or goes at once."""
 import numpy as np
 
+from openpilot.selfdrive.carrot.road_marks.crossroads import ON
+from openpilot.selfdrive.carrot.road_marks.edges import BESIDE
+
+KERBS = 'leftEdge', 'rightEdge'
 LOOK = .1                             # s; all steps are for this long
 MOVE = .1                             # m a thing may slip over the ground
 FAR = .005                            # and the way, more for each metre ahead
 PART = .2                             # of a large difference at once
 FADE = .2                             # of an alpha
-GROW = 1.2                            # m at each end of where no line is drawn
-END = 12.                             # m the end of the road comes closer
+END = 12.                             # m the end of the road comes closer, until it is there
 NONE = 100.                           # it is as far as nothing is drawn any more
+OTHER = 2                             # lanes to the side at once: that is another road
 
 
 def part(steps):
@@ -31,24 +35,53 @@ def flat(points):
   return (points * (1, -1)).round(3).ravel().tolist()
 
 
+def least(lines, wide):
+  """m from the middle of the lane to the kerb on the left and on the right, at least: beside the last line, as far as that is shown"""
+  out = []
+  for sign in (-1, 1):
+    at = -wide / 2                                # that of the other side
+    for line in sorted(lines, key=lambda line: sign * line['place']):
+      at += min(line['alpha'], 1.) * max(sign * (line['place'] - .5) * wide - at, 0)
+    out.append(at + BESIDE)
+  return out
+
+
+def opened(a, b, share):
+  return [(a + b) / 2 - (b - a) / 2 * share, (a + b) / 2 + (b - a) / 2 * share]
+
+
+class End:
+  """a place ahead from which on there is nothing: it comes from afar and goes there again"""
+  def __init__(self, at=None):
+    self.at, self.there = NONE if at is None else at, at is not None
+
+  def __call__(self, new, steps, gone):
+    if self.at < NONE:
+      self.at -= gone
+    self.there = self.there and new is not None
+    self.at = float(toward(self.at, NONE if new is None else new, MOVE if self.there else END, steps))
+    self.there = self.there or self.at == new
+    return self.at if self.at < NONE - 1 else None
+
+
 class Calm:
   def __init__(self):
     self.reset()
 
   def reset(self):
     self.time = self.pose = self.way = None
-    self.lines, self.things, self.gaps, self.end = {}, {}, {}, NONE
+    self.lines, self.things, self.gaps, self.end, self.last = {}, {}, [], End(), End()
 
   def __call__(self, told, marks, along):
     """told: what Tidy.tell gives; marks: RoadMarks, for where the car is"""
     now, pose = marks.time or 0., marks.pose.copy()
-    if self.time is None or not 0 <= now - self.time < .6 or np.hypot(*(pose - self.pose)[:2]) > 25:
+    if self.time is None or not 0 <= now - self.time < .5 or np.hypot(*(pose - self.pose)[:2]) > 25 or self.another(told, marks, along):
       self.reset()
       self.time, self.pose = now, pose
       self.first(told, marks, along)
       return told
     steps, self.time = max((now - self.time) / LOOK, 0.), now
-    gone = float(np.hypot(*(pose - self.pose)[:2]))
+    gone = -float(marks.ahead(self.pose[:2])[0])  # m ahead; back, when it is less than nothing
     self.pose = pose
     told = dict(told)
     self.middle(told, marks, along, steps, gone)
@@ -56,13 +89,13 @@ class Calm:
     told['posts'] = [dict({k: v for k, v in p.items() if k != 'xy'}, x=p['xy'][0], y=p['xy'][1]) for p in self.follow(
       'posts', [dict(p, xy=[p['x'], p['y']]) for p in told['posts']], marks, steps, ('xy',))]
     told['sides'] = self.follow('sides', told['sides'], marks, steps, ('near', 'far', 'inner'))
-    for name in ('open', 'leftOpen', 'rightOpen'):
-      told[name] = self.holes(name, told.get(name, []), steps, gone)
-    self.end = float(toward(self.end - gone if self.end < NONE else NONE, told['roadEnd'] or NONE, END, steps)) if told['center'] or self.end < NONE else NONE
+    told['open'] = self.holes(told['open'], steps, gone)
     if told['center']:
-      told['roadEnd'] = round(self.end, 2) if self.end < NONE - 1 else 0.
+      end = self.end(told['roadEnd'] or None, steps, gone)
+      told['roadEnd'] = 0. if end is None else round(end, 2) or .01
+      told['leftOpen'], told['rightOpen'] = self.kerbs(told, end, along)
     else:                                         # a T-junction in a turn: that is only yes or no
-      self.end = NONE
+      self.end, told['leftOpen'], told['rightOpen'] = End(), [], []
     return told
 
   def first(self, told, marks, along):
@@ -71,37 +104,48 @@ class Calm:
     for kind, names in (('marks', ('xy',)), ('sides', ('near', 'far', 'inner'))):
       self.things[kind] = {o['id']: (o, {k: marks.world(*pairs(o[k]).T) for k in names}) for o in told[kind]}
     self.things['posts'] = {p['id']: (dict(p, xy=[p['x'], p['y']]), {'xy': marks.world(*pairs([p['x'], p['y']]).T)}) for p in told['posts']}
-    self.gaps = {name: [[a, b] for a, b in zip(told.get(name, [])[::2], told.get(name, [])[1::2], strict=True)] for name in ('open', 'leftOpen', 'rightOpen')}
-    self.end = told['roadEnd'] or NONE
+    ranges = list(zip(told['open'][::2], told['open'][1::2], strict=True))
+    self.gaps = [[a, b, 1.] for a, b in ranges if b < ON]
+    self.last, self.end = End(next((a for a, b in ranges if b >= ON), None)), End(told['roadEnd'] or None)
 
   def keep(self, told, marks, along):
     self.lines = {line['place']: line for line in told['lines']}
     if told['center']:
-      kerbs = 'leftEdge', 'leftEdgeAlpha', 'rightEdge', 'rightEdgeAlpha'
-      self.way = marks.world(*pairs(told['center']).T), {k: np.array(told[k]) for k in kerbs if k in told}
+      self.way = marks.world(*pairs(told['center']).T), {k + a: np.array(told[k + a]) for k in KERBS for a in ('', 'Alpha') if k + a in told}
     else:
       self.way = None
 
   # ---- the way, its lines and kerbs ----
+  def before(self, told, marks, along):
+    """(the way as it was shown, by what is now so far ahead; how many lanes that is to the side of what is told), or None"""
+    if not told['center'] or self.way is None:
+      return None
+    p = marks.ahead(self.way[0])
+    if not (np.diff(p[:, 0]) > .5).all():
+      return None
+    end = p[-1] + (p[-1] - p[-2]) * 20
+    was = np.interp(along, np.append(p[:, 0], end[0]), np.append(p[:, 1], end[1]))
+    aside = float(np.interp(8., along, pairs(told['center'])[:, 1] - was))
+    return was, round(aside / told['laneWidth']) if told['laneWidth'] else 0
+
+  def another(self, told, marks, along):
+    before = self.before(told, marks, along)
+    return before is not None and abs(before[1]) > OTHER
+
   def middle(self, told, marks, along, steps, gone):
+    before, kept = self.before(told, marks, along), None
     if told['center'] and self.way is not None:
-      p, edges = marks.ahead(self.way[0]), dict(self.way[1])
-      if (np.diff(p[:, 0]) > .5).all():
+      if before is not None:
+        (was, n), edges = before, self.way[1]
         new, wide = pairs(told['center'])[:, 1], told['laneWidth']
-        end = p[-1] + (p[-1] - p[-2]) * 20
-        was = np.interp(along, np.append(p[:, 0], end[0]), np.append(p[:, 1], end[1]))
-        n = round(float(np.interp(8., along, new - was)) / wide) if wide else 0       # counted from another lane now
-        was = was + n * wide
+        was = was + n * wide                      # counted from another lane now
         self.lines = {k + n: line for k, line in self.lines.items()}
         shown = toward(was, new, MOVE + FAR * np.maximum(along, 0), steps)
         told['center'] = flat(np.column_stack([along, shown]))
-        for name, sign in (('leftEdge', -1), ('rightEdge', 1)):
-          if name in edges and name in told:
-            old, seen = (np.interp(along + gone, along, edges[name + k]) for k in ('', 'Alpha'))
-            far, alpha = np.array(told[name]), np.array(told[name + 'Alpha'])
-            hidden = seen < .05                   # nobody saw where it was
-            told[name] = np.where(hidden, far, toward(old + sign * n * wide, far, 2 * MOVE, steps)).round(3).tolist()
-            told[name + 'Alpha'] = np.clip(seen + np.clip(alpha - seen, -FADE * steps, FADE * steps), 0, 1).round(3).tolist()
+        kept = {name: [np.interp(along + gone, along, edges[name + k]) for k in ('', 'Alpha')] for name in KERBS if name in edges and name in told}
+        for name, sign in zip(KERBS, (-1, 1), strict=True):      # where they were on the ground
+          if name in kept:
+            kept[name][0] = kept[name][0] + sign * n * wide
       else:
         self.lines = {}
     if told['center']:
@@ -112,6 +156,13 @@ class Calm:
         if line or alpha > .01:
           lines[k] = dict(line or self.lines[k], place=k, alpha=round(alpha, 3))
       told['lines'] = [lines[k] for k in sorted(lines)]
+    for name, beside in zip(KERBS, least(told['lines'], told['laneWidth']), strict=True) if kept else ():
+      if name in kept:
+        old, seen = kept[name]
+        far, alpha = np.array(told[name]), np.array(told[name + 'Alpha'])
+        hidden = seen < .05                       # nobody saw where it was
+        told[name] = np.maximum(np.where(hidden, far, toward(old, far, 2 * MOVE, steps)), beside).round(3).tolist()
+        told[name + 'Alpha'] = np.clip(seen + np.clip(alpha - seen, -FADE * steps, FADE * steps), 0, 1).round(3).tolist()
     self.keep(told, marks, along)
 
   # ---- what is on it ----
@@ -141,29 +192,47 @@ class Calm:
         out.append(dict(o, **{k: flat(p) for k, p in points.items()}))
     return out
 
-  # ---- where no line is ----
-  def holes(self, name, new, steps, gone):
-    """They open from their middle, and close there."""
-    old = [[a - gone, b - gone] for a, b in self.gaps.get(name, ())]
-    now, used = [], set()
+  # ---- where no line is, and no kerb ----
+  def holes(self, new, steps, gone):
+    """They open from their middle and close there, as fast as all else comes and goes. One without an end begins afar."""
+    last, old = None, [[a - gone, b - gone, share] for a, b, share in self.gaps]
+    self.gaps = []
     for a, b in zip(new[::2], new[1::2], strict=True):
-      n = next((n for n, (c, d) in enumerate(old) if n not in used and min(b, d) > max(a, c)), None)
-      if n is None:
-        middle = (a + b) / 2
-        c = d = middle
+      if b >= ON:
+        last = a
+        continue
+      was = next((v for v in old if min(b, v[1]) > max(a, v[0])), None)
+      if was is None:
+        self.gaps.append([a, b, min(FADE * steps, 1.)])
       else:
-        used.add(n)
-        c, d = old[n]
-      now.append([float(toward(c, a, GROW, steps)), float(toward(d, b, GROW, steps))])
-    for n, (c, d) in enumerate(old):
-      if n not in used and d - c > 2 * GROW * steps and d > -12:
-        now.append([c + GROW * steps, d - GROW * steps])
-    now.sort()
-    self.gaps[name] = now
+        old.remove(was)
+        self.gaps.append([float(toward(was[0], a, MOVE, steps)), float(toward(was[1], b, MOVE, steps)), min(was[2] + FADE * steps, 1.)])
+    self.gaps += [[a, b, share - FADE * steps] for a, b, share in old if share > FADE * steps + .01 and b > -12]
+    last = self.last(last, steps, gone)
+    return self.apart([opened(a, b, share) for a, b, share in self.gaps] + ([[last, ON]] if last is not None else []))
+
+  def kerbs(self, told, end, along):
+    """where the sides go off, as they are shown; and none is beyond the end of the road"""
+    y = pairs(told['center'])[:, 1]
+    slope, out = np.gradient(y, along), []
+    for left in (1, 0):
+      gaps = [[end, ON]] if end is not None else []
+      for side in told['sides']:
+        if side['id'] % 2 == left:
+          p = pairs([*side['near'][:2], *side['far'][:2]])      # along the way, as Tidy.of has it
+          m = np.interp(p[:, 0], along, slope)
+          x = p[:, 0] + m * (p[:, 1] - np.interp(p[:, 0], along, y)) / (1 + m * m)
+          gaps.append(opened(float(x.min()), float(x.max()), side['alpha']))
+      out.append(self.apart(gaps))
+    return out
+
+  @staticmethod
+  def apart(ranges):
+    """in order, none within another, and no metre of a line between two"""
     out = []
-    for a, b in now:                              # in order, none within another
-      if out and a <= out[-1]:
+    for a, b in sorted(ranges):
+      if out and a <= out[-1] + 1:
         out[-1] = max(out[-1], b)
       else:
         out += [a, b]
-    return [round(v, 2) for v in out]
+    return [round(float(v), 2) for v in out]

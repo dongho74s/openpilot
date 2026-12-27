@@ -137,7 +137,7 @@ def test_the_end_of_the_road_comes_from_afar():
   ends = [drive.go(speed=0., end=50.)['roadEnd'] for _ in range(20)]
   assert ends[0] > 75 and ends[-1] == 50. and all(a >= b for a, b in zip(ends, ends[1:], strict=False))
   back = [drive.go(speed=0.)['roadEnd'] for _ in range(20)]
-  assert back[0] < 65 and back[-1] == 0. and drive.calm.end == NONE
+  assert back[0] < 65 and back[-1] == 0. and drive.calm.end.at == NONE
 
 
 def test_the_side_road_is_eased_too_and_is_told_without_a_way():
@@ -150,6 +150,61 @@ def test_the_side_road_is_eased_too_and_is_told_without_a_way():
   drive.time += .1
   said = drive.calm(nothing(), drive, ALONG)
   assert said['sides'][0]['alpha'] == .8
+
+
+@pytest.mark.parametrize('speed', [10., -2.])
+def test_what_is_where_no_line_is_stays_on_the_ground(speed):
+  drive = Drive()
+  drive.go(speed=0., holes=[20., 25.])
+  for n in range(1, 8):
+    at = 20. - .1 * speed * n
+    said = drive.go(speed=speed, holes=[at, at + 5])
+    assert said['open'] == pytest.approx([at, at + 5], abs=.02)
+
+
+def test_the_end_of_the_road_goes_by_the_car():
+  """Nothing is the word for none. It is no place."""
+  drive, ends = Drive(), []
+  drive.go(speed=0., end=6.)
+  for n in range(1, 12):
+    ends.append(drive.go(end=round(6. - n, 2) or .01)['roadEnd'])
+  assert ends == pytest.approx([5., 4., 3., 2., 1., 0., -1., -2., -3., -4., -5.], abs=.02) and 0. not in ends
+
+
+@pytest.mark.parametrize('n', [1, -1])
+def test_from_the_next_lane_the_kerbs_stay_where_they_are(n):
+  drive = Drive()
+  drive.go(edge=9.)
+  told = road(middle=3.5 * n, edge=9. - 3.5 * n, lines=(n, n + 1))
+  told['rightEdge'] = (EDGE + 3.5 * n).tolist()
+  drive.time += .1
+  said = drive.calm(dict(told), drive, ALONG)
+  assert said['leftEdge'] == pytest.approx(told['leftEdge']) and said['rightEdge'] == pytest.approx(told['rightEdge'])
+
+
+def test_a_kerb_is_never_within_the_lines():
+  drive = Drive()
+  drive.go(edge=2.4)
+  before = 2.4
+  for n in range(12):                             # one more line to the left, 5.25 m from the middle
+    said = drive.go(edge=5.5, lines=(-1, 0, 1))
+    line, kerb = said['lines'][0], np.array(said['leftEdge'])
+    assert (kerb >= 1.75 + .25 + 3.5 * line['alpha'] - .01).all() and kerb.max() - before < .9
+    before = kerb.max()
+  drive = Drive()
+  drive.go(middle=-1.7, edge=2.4)
+  shown = [2.4 - 3.5]
+  for _ in range(6):                              # into a lane beyond what was told as the kerb: along with its line
+    said = drive.go(middle=1.8, edge=6., lines=(0, 1))
+    shown.append(min(said['leftEdge']))
+  assert shown[5] >= 2. and max(np.diff(shown)) < 1.5
+
+
+def test_another_road_is_told_as_it_is():
+  drive = Drive()
+  drive.go(marks=[drive.mark(30)], holes=[10., 20.])
+  told = road(middle=-500.)
+  assert drive.go(middle=-500.) == told and [line['place'] for line in drive.go(middle=-500.)['lines']] == [0, 1]
 
 
 def test_after_a_gap_all_is_new():

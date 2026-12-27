@@ -33,15 +33,20 @@ class Edge:
     self.meant = np.zeros(n, bool)                           # by the lines only, not measured
 
   def move(self, way):
-    """m ahead"""
+    """m ahead, or back"""
     self.rest += way
-    n = min(int(self.rest // STEP), len(PLACES))
-    if n > 0:
-      self.rest -= n * STEP
+    n = int(self.rest // STEP)
+    self.rest -= n * STEP
+    n = min(max(n, -len(PLACES)), len(PLACES))
+    if n:
+      new, end = slice(len(PLACES) - n, None) if n > 0 else slice(None, -n), -1 if n > 0 else 0
       for v in (self.y, self.other, self.shown, self.alpha):
-        v[:] = np.append(v[n:], np.full(n, v[-1]))
+        last = v[end]
+        v[:] = np.roll(v, -n)
+        v[new] = last
       for v in (self.w, self.but, self.gone, self.meant):
-        v[:] = np.append(v[n:], np.zeros(n))
+        v[:] = np.roll(v, -n)
+        v[new] = 0
 
   def aside(self, d):
     """counted from another lane now"""

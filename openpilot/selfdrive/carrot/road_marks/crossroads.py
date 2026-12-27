@@ -24,14 +24,18 @@ def faded(alpha, there, step):
 class Junction:
   def __init__(self, name, p, arms, on):
     self.name, self.p, self.n, self.missed, self.lost, self.alpha = name, p, 0, 0, False, 0.
-    self.arms, self.on = arms, on
-    wide, rank = max((a[1], a[2]) for a in arms if a[2] == max(v[2] for v in arms))
-    self.low, self.high = -wide / 2 - CORNER[rank], wide / 2 + CORNER[rank]       # from where to where the kerbs turn, m from p
     self.sure = False                                     # the camera agrees
+    self.goes(arms, on)
     self.sides, self.lines = {}, None                     # what is drawn, in the world: {1 left, -1 right: (near, far, rank)}
     self.there, self.part, self.other = set(), {}, 0      # the sides the map has, how much of each is shown, how often it had fewer
     self.head = 0.                                        # of this road there
     self.turned = False                                   # the car turns off there, on the way it was moved to
+
+  def goes(self, arms, on):
+    self.arms, self.on = arms, on
+    if not self.sure:
+      wide, rank = max((a[1], a[2]) for a in arms if a[2] == max(v[2] for v in arms))
+      self.low, self.high = -wide / 2 - CORNER[rank], wide / 2 + CORNER[rank]     # from where to where the kerbs turn, m from p
 
 
 class Crossroads:
@@ -58,7 +62,7 @@ class Crossroads:
         c.missed, fewer = 0, {a[0] > 0 for a in c.arms} - {a[0] > 0 for a in arms} or (on is None) != (c.on is None)
         c.other = c.other + 1 if fewer else 0
         if c.other != 1:                          # it must say so twice
-          c.arms, c.on = arms, on
+          c.goes(arms, on)
       elif s > 12:                                # not one the car stands in already
         self.names += 1
         n, c = len(self.all), Junction(self.names, p, arms, on)
@@ -148,7 +152,7 @@ class Crossroads:
         elif ends:
           out[name] += [round(float(tidy.of(marks.ahead(c.lines[1]))[0, 0]), 2), ON]
       if ends:
-        out['roadEnd'] = round(float(tidy.of(marks.ahead(c.lines[1]))[0, 0]), 2)
+        out['roadEnd'] = round(float(tidy.of(marks.ahead(c.lines[1]))[0, 0]), 2) or .01      # nothing is none
       if ends or len(c.sides) > 1 or max(s[2] for s in c.sides.values()) > 1:
         a, b = (float(tidy.of(marks.ahead(p))[0, 0]) for p in c.lines)
         a = min(a, x + c.low) if c.sure and not c.turned else a       # the crosswalk may be further away from the corner

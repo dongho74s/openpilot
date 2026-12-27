@@ -79,6 +79,28 @@ def test_two_alleys_are_no_wide_road():
   assert all(wide < 10 for _, arms, _ in Map(OURS, *alleys).north() for _, wide, _ in arms)
 
 
+@pytest.mark.parametrize('back', [False, True])
+def test_two_alleys_are_two_whichever_way_they_were_drawn(back):
+  second = [(0, 70), (60, 70)]
+  told = Map(OURS, ('residential', 0, [(0, 45), (60, 45)]), ('residential', 0, second[::-1] if back else second)).north()
+  assert [(round(s), [wide for _, wide, _ in arms]) for s, arms, _ in told] == [(45, [6.5]), (70, [6.5])]
+
+
+@pytest.mark.parametrize('order', [1, -1])
+def test_the_car_right_where_one_piece_of_the_road_ends(order):
+  pieces = [('tertiary', 0, [(0, -100), (0, 0)]), ('tertiary', 0, [(0, 0), (0, 200)])]
+  (s, arms, on), = Map(*pieces[::order], ('primary', 0, [(-100, 50), (100, 50)])).north()
+  assert s == pytest.approx(50, abs=1.5) and len(arms) == 2 and on is not None
+
+
+def test_a_road_of_too_many_pieces_is_none(monkeypatch):
+  """Only those beside ours are compared with it, and never more than so many."""
+  far = ('primary', 0, [(4000 * t, 60) for t in np.linspace(0, 1, 50000)])
+  assert [round(s) for s, _, _ in Map(OURS, far).north()] == [60]
+  monkeypatch.setattr(junctions, 'MOST', 3)
+  assert Map(('tertiary', 0, [(0, y) for y in range(-100, 201, 20)]), ('primary', 0, [(-100, 60), (100, 60)])).north() == []
+
+
 def test_an_archive_with_too_fine_tiles_is_not_read():
   with pytest.raises(ValueError):
     Junctions(SimpleNamespace(max_zoom=20))
@@ -109,7 +131,7 @@ def comma(monkeypatch):
     return SimpleNamespace(source=SimpleNamespace(close=lambda: setattr(now, 'closed', now.closed + 1))) if now.map else None
   for name, module in {'openpilot.cereal.messaging': SimpleNamespace(SubMaster=lambda names: sm),
                        'openpilot.common.swaglog': SimpleNamespace(cloudlog=SimpleNamespace(exception=lambda text: None)),
-                       'openpilot.selfdrive.navigation.helpers': SimpleNamespace(navigation_position=position),
+                       'openpilot.selfdrive.navigation.helpers': SimpleNamespace(navigation_position=position, latest_gps_source=lambda sm: 'gpsLocation'),
                        'openpilot.selfdrive.navigation.local_roads': SimpleNamespace(KOREA_ROADS=None, local_roads=roads)}.items():
     monkeypatch.setitem(sys.modules, name, module)
     parent, _, child = name.rpartition('.')
@@ -169,5 +191,17 @@ def test_a_place_of_the_gps_is_as_old_as_the_gps_says(comma, monkeypatch):
   comma.late = .8
   reader = Reader()
   assert wait(lambda: reader.read(True)) and reader.latest['at'][0][0] == pytest.approx(52., abs=1.6)
-  comma.late = 1.2
-  assert not wait(lambda: Reader().read(True), .3)
+  for comma.late in (1.2, 61., -5.):
+    assert not wait(lambda: Reader().read(True), .3)
+
+
+def test_the_time_is_that_of_the_receiver_whose_place_it_is(comma, monkeypatch):
+  """Two receivers are read at the same moment. The one that says no more than that it has no place is the newer one."""
+  def position(sm):
+    now = time.monotonic()
+    for name, late in (('gpsLocation', .8), ('gpsLocationExternal', .02)):
+      sm.recv_time[name], sm.logMonoTime[name] = now, int((now - late) * 1e9)
+    return SimpleNamespace(latitude=LAT, longitude=LON, bearing=0., speed=15., time=now, fix_time=now)
+  monkeypatch.setattr(sys.modules['openpilot.selfdrive.navigation.helpers'], 'navigation_position', position)
+  reader = Reader()
+  assert wait(lambda: reader.read(True)) and reader.latest['at'][0][0] == pytest.approx(48., abs=1.6)

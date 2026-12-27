@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from openpilot.selfdrive.carrot.road_marks.calm import Calm
 from openpilot.selfdrive.carrot.road_marks.marks import RoadMarks
 from openpilot.selfdrive.carrot.road_marks.tidy import ALONG, Row, Tidy
 
@@ -200,3 +201,100 @@ def test_when_the_map_moves_a_junction_its_corners_and_gaps_move_with_it():
       places.append(np.array([near[0, 0], near[-1, 0], far[0, 0], said['open'][0], said['open'][1]]) + drive.pose[0])
   steps = np.diff(places, axis=0)
   assert np.ptp(places, axis=0).min() > 1. and np.abs(steps).max() < 1. and np.ptp(steps, axis=1).max() < .35
+
+
+# ---- as it goes out: with the last step, calm.py ----
+class Calmed(Drive):
+  def __init__(self):
+    super().__init__()
+    self.calm, self.said = Calm(), []
+
+  def go(self, seconds, speed=10., told=None, turn=0.):
+    """told as the map does: once a second"""
+    for _ in range(round(seconds * 10)):
+      once = told if len(self.said) % 10 == 0 else None
+      self.said.append(self.calm(dict(super().go(.1, speed, once, turn)), self, ALONG))
+    return self.said[-1]
+
+
+def meets(said):
+  """[(the kerbs' gap, where the side road's corners are)] of each side"""
+  out = []
+  for side in said['sides']:
+    near, far = points(side['near']), points(side['far'])
+    gaps = points(said['rightOpen' if near[0, 1] > 0 else 'leftOpen'])
+    out.append((gaps, near[0, 0], far[0, 0], side['alpha']))
+  return out
+
+
+def test_an_end_of_the_road_that_was_none_leaves_nothing_behind():
+  drive = Calmed()
+  drive.go(2., speed=12., told=[(55., CROSS, None)])
+  assert any(s['roadEnd'] for s in drive.said) and any(s['open'] and s['open'][-1] >= 900 for s in drive.said)
+  drive.go(3., speed=12., told=[])
+  assert all(not s[k] for s in drive.said[-8:] for k in ('sides', 'open', 'leftOpen', 'rightOpen', 'roadEnd'))
+  gone = next(n for n, s in enumerate(drive.said) if n > 20 and not s['sides'])
+  assert all(not drive.said[gone + 9][k] for k in ('open', 'leftOpen', 'rightOpen', 'roadEnd'))
+
+
+def test_nothing_goes_on_beyond_the_end_of_the_road():
+  drive = Calmed()
+  said = drive.go(2.5, speed=12., told=[(55., CROSS, None)])
+  corner = min(points(s['near'])[0, 0] for s in said['sides'])
+  assert said['open'][-1] >= 900 and said['open'][0] < corner + .5
+  for name in ('leftOpen', 'rightOpen'):
+    assert len(said[name]) == 2 and said[name][0] == pytest.approx(corner, abs=.1) and said[name][1] >= 900
+  assert said['roadEnd'] == pytest.approx(max(points(s['far'])[0, 0] for s in said['sides']), abs=.1)
+
+
+def test_the_end_of_the_road_goes_by_with_its_sides():
+  drive = Calmed()
+  drive.go(8.5, told=[(55., CROSS, None)])
+  ends = [(s['roadEnd'], points(s['sides'][0]['far'])[0, 0]) for s in drive.said[25:] if s['sides'] and s['center'] and s['sides'][0]['alpha'] == 1.]
+  assert len(ends) > 30 and min(e for e, _ in ends) < -1 and all(e == pytest.approx(f, abs=.35) for e, f in ends)
+
+
+def test_the_kerbs_end_where_the_corners_begin():
+  """The map tells of another place, then that there is no road to the right."""
+  drive = Calmed()
+  drive.go(2., speed=6., told=[(80., CROSS, 0.)])
+  drive.go(2., speed=6., told=[(90., CROSS, 0.)])
+  drive.go(4., speed=6., told=[(90., CROSS[:1], 0.)])
+  assert max(len(s['sides']) for s in drive.said) == 2 and len(drive.said[-1]['sides']) == 1
+  whole = 0
+  for said in drive.said:
+    for gaps, near, far, alpha in meets(said):
+      middle, half = (near + far) / 2, (far - near) / 2 * alpha
+      assert gaps.tolist() == [pytest.approx([middle - half, middle + half], abs=.12)]
+      whole += alpha == 1.
+    for sign, name in ((-1, 'leftOpen'), (1, 'rightOpen')):
+      assert bool(said.get(name)) == any(points(s['near'])[0, 1] * sign > 0 for s in said['sides'])
+  assert whole > 80
+
+
+def test_the_map_corrects_how_wide_a_side_road_is():
+  alley = [(1.57, 6.5, 1)]
+  first, then = Calmed(), Calmed()
+  first.go(2., told=[(80., [(1.57, 14., 3), (-1.57, 14., 3)], 0.)])
+  first.go(3., told=[(80., alley, 0.)])
+  then.go(5., told=[(80., alley, 0.)])
+  assert first.said[-1]['leftOpen'] == pytest.approx(then.said[-1]['leftOpen'], abs=.3) and first.said[-1]['rightOpen'] == []
+
+
+def test_the_bars_of_a_crosswalk_stay_when_the_lanes_are_counted_anew():
+  drive = Calmed()
+  drive.go(.3)
+  drive.walk(22 + drive.pose[0])
+  drive.tidy.rows[0].left, drive.tidy.rows[0].right = -1, 2
+  drive.go(1., speed=0.)
+
+  def bars():
+    return {m['id']: np.array(m['xy'][1::2]).mean() for m in drive.said[-1]['marks'] if m['alpha'] > 0}
+  before = bars()
+  tidy, there = drive.tidy, np.array([0., 9., 20., 80.])
+  lines = [np.full(4, y) for y in (tidy.width * 2.5, tidy.width * 1.5, tidy.width * .5, -tidy.width * .5)]
+  tidy.measure(there, lines, (.9, .9, .9, .9), 0.)                      # the lane to the left is the car's now
+  assert tidy.rows[0].left == 0 and tidy.rows[0].right == 3
+  drive.go(.6, speed=0.)
+  after = bars()
+  assert len(before) == len(after) > 9 and set(before) == set(after) and max(abs(before[k] - after[k]) for k in before) < .15

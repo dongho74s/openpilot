@@ -15,6 +15,7 @@ AWRY = .6                             # rad between them
 REACH = 25.                           # m a side road must go on
 ONE = 30.                             # m: nearer to each other they are one junction, when the same road crosses in two halves
 SKIP = 'motorway', 'motorway_link'
+MOST = 200000                         # pairs of pieces of two roads that are looked at: more is no map
 # how wide: a road of its own for each direction, one for both; how much of a road it is
 ROADS = {'trunk': (10.5, 20., 4), 'primary': (10.5, 20., 4), 'secondary': (9., 14., 3), 'tertiary': (7., 10., 2), 'residential': (6., 6.5, 1),
          'unclassified': (6., 6.5, 1), 'living_street': (5.5, 5.5, 1), 'service': (5., 5., 0), 'trunk_link': (5., 6., 1), 'primary_link': (5., 6., 1),
@@ -104,16 +105,16 @@ class Junctions:
     s = s if sign > 0 else way.s[-1] - s
     here, used, starts = point_at(p, along(p), s), [way], [0.]
     out = [here, *p[along(p) > s + .01]]
+    came = p[-1] - point_at(p, along(p), along(p)[-1] - 12.)
     while True:
       points = np.array(out)
       length = along(points)
       if length[-1] >= reach:
         end = point_at(points, length, reach)
         return np.vstack([points[length < reach - .01], end]), used, starts, False
-      if len(points) < 2:
-        return points, used, starts, True
-      back = point_at(points, length, max(length[-1] - 12., 0.))
-      heading, found = math.atan2(*(points[-1] - back)[::-1]), []
+      if length[-1] > 1:                          # else it ends right where the car is
+        came = points[-1] - point_at(points, length, max(length[-1] - 12., 0.))
+      heading, found = math.atan2(*came[::-1]), []
       for other in self.within(points[-1], points[-1], 1.6):
         if any(other is u for u in used):
           continue
@@ -140,7 +141,9 @@ class Junctions:
       out += list(on[3])
 
   def halves(self, way):
-    """whether each direction has a road of its own there"""
+    """whether each direction has a road of its own there; two alleys side by side are only that, whichever way they were drawn"""
+    if ROADS[way.detail][2] < 2:
+      return False
     n = len(way.p) // 2
     a, b = way.p[max(n - 1, 0)], way.p[min(n, len(way.p) - 1)]
     if (a == b).all():
@@ -160,11 +163,14 @@ class Junctions:
   def meets(self, path, used, levels):
     """[m along the path, the way, m along that way]: where others touch or cross it on the same level; levels: [(from, to, level), ...]"""
     out, way = [], along(path)
-    a, d = path[:-1], np.diff(path, axis=0)
-    for other in self.within(path.min(0), path.max(0), 2.):
+    a, d, low, high = path[:-1], np.diff(path, axis=0), path.min(0) - 2, path.max(0) + 2
+    for other in self.within(low, high, 0.):
       if any(other is u for u in used) or other.detail in SKIP:
         continue
-      b, e = other.p[:-1], np.diff(other.p, axis=0)
+      close = ((np.maximum(other.p[1:], other.p[:-1]) >= low) & (np.minimum(other.p[1:], other.p[:-1]) <= high)).all(1)
+      b, e, begins = other.p[:-1][close], np.diff(other.p, axis=0)[close], other.s[:-1][close]
+      if not 0 < len(a) * len(b) < MOST:
+        continue
       det = d[:, None, 0] * e[None, :, 1] - d[:, None, 1] * e[None, :, 0]
       r = b[None] - a[:, None]
       with np.errstate(divide='ignore', invalid='ignore'):
@@ -173,8 +179,8 @@ class Junctions:
         hit = (t >= -slack) & (t <= 1 + slack) & (u >= -loose) & (u <= 1 + loose) & (np.abs(det) > .2 / (slack * loose))
       for i, j in zip(*np.nonzero(hit), strict=True):
         s = way[i] + float(np.clip(t[i, j], 0, 1)) / slack[i, 0]
-        o = other.s[j] + float(np.clip(u[i, j], 0, 1)) / loose[0, j]
-        level = any(low - 2 < s < high + 2 and other.level == there for low, high, there in levels)      # else it goes over or under it
+        o = begins[j] + float(np.clip(u[i, j], 0, 1)) / loose[0, j]
+        level = any(begin - 2 < s < end + 2 and other.level == there for begin, end, there in levels)      # else it goes over or under it
         if level and not any(v[1] is other and abs(v[0] - s) < 3 for v in out):
           out.append((s, other, o))
     return out
@@ -275,7 +281,7 @@ class Reader:
   def _run(self):
     from openpilot.cereal import messaging
     from openpilot.common.swaglog import cloudlog
-    from openpilot.selfdrive.navigation.helpers import navigation_position
+    from openpilot.selfdrive.navigation.helpers import latest_gps_source, navigation_position
     from openpilot.selfdrive.navigation.local_roads import KOREA_ROADS, local_roads
     gps = 'gpsLocation', 'gpsLocationExternal'
     sm, archive, junctions, after = messaging.SubMaster(['carrotMan', *gps]), None, None, 0.
@@ -285,10 +291,10 @@ class Reader:
           sm.update(0)
           at = navigation_position(sm)
           fixed, seen = (at.fix_time, at.time) if at is not None else (0., 0.)
-          if at is not None and at.time == at.fix_time:      # straight from the GPS: that is when it was read here, once a second
-            told = [sm.logMonoTime[s] * 1e-9 for s in gps if sm.recv_time[s] == at.time]
-            fixed = seen = max((t for t in told if 0 <= now - t < 60), default=seen)
-          if at is not None and at.speed > self.SLOW and now - fixed < 1 and now >= after:
+          source = latest_gps_source(sm)
+          if source and seen == fixed == sm.recv_time[source]:      # straight from the GPS: that is when it was read here, once a second
+            fixed = seen = sm.logMonoTime[source] * 1e-9
+          if at is not None and at.speed > self.SLOW and 0 <= now - fixed < 1 and now >= after:
             if junctions is None:
               archive = local_roads(at.latitude, at.longitude, self.path or KOREA_ROADS)
               if archive is None:

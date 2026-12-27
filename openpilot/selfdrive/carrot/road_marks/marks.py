@@ -105,6 +105,7 @@ class RoadMarks:
     self.road.reset()
     self.tidy.reset()
     self.tidy.crossroads.all = []                 # their places were in the world of before
+    self.calm.reset()
 
   # ---- where the camera sees what ----
   def place(self, view_from_road, intrinsics, width, height, stride, uv_stride=None):
@@ -171,7 +172,7 @@ class RoadMarks:
     at = picture.ctypes.data
     self.lib.rm_see(self.core, at, at + uv_offset, self.pose.astype(np.float32), side, cars, len(cars), usual, now)
     self.light, self.usual = float(now[0]), usual
-    way, turn = self.way, self.pose[2] - self.looked
+    way, turn = self.way, self.pose[2] - self.looked           # back, when it is less than nothing
     self.looked = self.pose[2]
     if .5 < way < 6 and now[4] > 250 and self.light > 30:      # the picture's metre is not quite that of the wheels: the camera's height is a guess
       self.scale = min(max(self.scale + .03 * float(np.clip(now[3] / now[4] / way, -.2, .2)), .88), 1.03)
@@ -183,7 +184,7 @@ class RoadMarks:
     self.posts.see(picture, uv_offset, self.stride, self.uv_stride, self, x, lines, probs, edges, stds, cars)
     own = [(line.full, line.close > 3 and line.color[0] > .5, line.close < 4 or line.tint > .08) for line in self.lines]
     standing = [tuple(self.ahead(b.p)) for b in self.posts.posts if b.alpha > 0]
-    moved = min(way, 10.)
+    moved = min(abs(way), 10.)
     self.road.see(picture, uv_offset, self.stride, self.uv_stride, self.view, self.limits, x, lines, probs, edges, stds, self.light, usual[0], own,
                   standing, moved, turn)
     for line, here, prob in zip(self.lines, self.road.here, probs, strict=True) if self.road.found else ():

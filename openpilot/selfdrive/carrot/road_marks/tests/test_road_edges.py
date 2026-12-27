@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from openpilot.selfdrive.carrot.road_marks.edges import BESIDE, Edge
+from openpilot.selfdrive.carrot.road_marks.edges import BESIDE, Edge, PLACES
 from openpilot.selfdrive.carrot.road_marks.tidy import ALONG
 
 X = np.linspace(0, 192, 33)
@@ -81,3 +81,17 @@ def test_an_opening_is_where_it_is_right_after_the_car_moved():
   assert middle == pytest.approx(72.5 - at, abs=3.) and 15 <= length <= 30
   edge.move(5.)
   assert edge.hole(67.5 - at, 10.)[0] == pytest.approx(middle - 5, abs=.01)
+
+
+def test_a_car_that_goes_back_sees_its_kerb_where_it_was():
+  edge = Edge()
+  edge.w[:] = 5.
+  edge.y[:] = 4. + np.arange(len(PLACES)) / 10
+  there = edge.y.copy()
+  edge.move(-6.)
+  assert (edge.y[3:] == there[:-3]).all() and (edge.w[:3] == 0).all() and edge.rest == pytest.approx(1.5)
+  edge.move(7.)
+  assert (edge.y[:-3] == there[:-3]).all() and (edge.w[:-3] == 5).all() and edge.rest == pytest.approx(1.) and (edge.w[-3:] == 0).all()
+  edge.move(1e4)
+  edge.move(-1e4)
+  assert not edge.w.any()

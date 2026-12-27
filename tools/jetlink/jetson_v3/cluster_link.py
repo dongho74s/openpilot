@@ -1,4 +1,5 @@
 """WIP-FR display data over the enrolled USB SSH connection, independent of model inference."""
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,44 @@ EXTRA = ('ClusterHudOutput', 'ClusterHudDisplayMode', 'ClusterHudEncoder', 'Clus
          'NavdyAmbientDarkOff', 'IsOffroad', 'JetsonSleep')
 
 
+class FrontCamera:
+  """Cars, trucks, motorcycles and people, as a GM's front camera tells them on the car's bus 1: the newest CAN frame of each, for
+  the Jetson has none. It listens once and for as long as this program runs: only so many may listen to 'can' at all, a listener that
+  goes is still counted, and with one too many everybody has to begin again."""
+  READ, LOOK = 500, 40  # messages at once: the last ones of a drive that nobody asked for go by unread, and are not looked into
+
+  def __init__(self):
+    self.sock = self.picker = None
+    self.seen = {}
+
+  def read(self):
+    """[[address, 8 bytes in hex, logMonoTime], ...]"""
+    if self.sock is None:
+      from cluster_gm_camera import GM_CAMERA_BUS, GM_CAMERA_OBJECT_ADDRS
+      from cluster_raw_can import RawCanPicker
+      from openpilot.cereal import messaging
+      self.picker = RawCanPicker({GM_CAMERA_BUS: GM_CAMERA_OBJECT_ADDRS})
+      self.sock = messaging.sub_sock('can', conflate=False, timeout=0)
+    raws = deque(maxlen=self.LOOK)
+    for _ in range(self.READ):
+      raw = self.sock.receive(non_blocking=True)
+      if raw is None:
+        break
+      raws.append(raw)
+    frames = self.picker.pick_fast(list(raws))
+    if frames is None:  # one is not as they always are: without it, for the slow way takes too long here
+      frames = [frame for raw in raws for frame in self.picker.pick_fast([raw]) or ()]
+    for _, address, mono, data in frames:
+      if len(data) == 8 and (address not in self.seen or self.seen[address][2] < mono):
+        self.seen[address] = address, data.hex(), mono
+    now = time.monotonic()
+    self.seen = {k: v for k, v in self.seen.items() if -.1 < now - v[2] / 1e9 < GAP}
+    return list(self.seen.values())
+
+
+front_camera = FrontCamera()
+
+
 class Vehicle(hud.SnapshotBuilder):
   keys = hud.PARAMS + EXTRA
   limit = hud.MAX_HUD_BYTES
@@ -56,7 +95,7 @@ class Vehicle(hud.SnapshotBuilder):
     self.can = None
     self.connected = False
     self.map = None
-    self.objects, self.seen = None, {}
+    self.car = None, ''
 
   def junctions(self, wanted):
     """What the road map has ahead, for the road marks alone: the panel must not wait for it, nor fail with it."""
@@ -68,23 +107,24 @@ class Vehicle(hud.SnapshotBuilder):
     except Exception:
       return None
 
+  def brand(self):
+    """The car's. It is said once a minute only, and may have been said just before this was started."""
+    if said := self.sm['carParams'].brand:
+      return said
+    saved = self.settings.get('CarParams')
+    if saved != self.car[0]:
+      self.car = saved, ''
+      if saved:
+        import base64
+        from openpilot.cereal import car
+        with car.CarParams.from_bytes(base64.b64decode(saved)) as told:
+          self.car = saved, told.brand
+    return self.car[1]
+
   def gm_camera(self, onroad):
-    """What a GM's front camera says is ahead (cars, trucks, motorcycles, people): its newest CAN frames, of which the Jetson
-    has none. [address, 8 bytes in hex, logMonoTime]"""
+    """What a GM's front camera says is ahead: see FrontCamera"""
     try:
-      if not (onroad and self.connected and self.sm['carParams'].brand == 'gm'):
-        self.objects, self.seen = None, {}
-        return None
-      from openpilot.cereal import log, messaging
-      if self.objects is None:
-        from cluster_gm_camera import GM_CAMERA_BUS, GM_CAMERA_OBJECT_ADDRS
-        from cluster_raw_can import RawCanPicker
-        self.objects = messaging.sub_sock('can', conflate=False), RawCanPicker({GM_CAMERA_BUS: GM_CAMERA_OBJECT_ADDRS})
-      sock, picker = self.objects
-      now, raws = time.monotonic(), messaging.drain_sock_raw(sock)
-      for _, address, mono, data in picker.pick(raws, log) if raws else ():
-        self.seen[address] = address, data.hex(), mono, now
-      return [v[:3] for v in self.seen.values() if now - v[3] < GAP]
+      return front_camera.read() if onroad and self.connected and self.brand() == 'gm' else None
     except Exception:  # the panel goes on without it, as with the map
       return None
 
