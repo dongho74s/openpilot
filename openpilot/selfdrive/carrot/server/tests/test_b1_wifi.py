@@ -162,7 +162,12 @@ def test_frames_post_and_get(b1_wifi):
         {'id': -1, 'data': [0]}]})).status == 400
       assert (await client.post('/api/b1/frames', json={'frames': [
         {'id': 0x102E0000, 'data': [256]}]})).status == 400
-      assert (await client.post('/api/b1/frames', data='x' * 5000)).status == 413
+      assert (await client.post('/api/b1/frames', data='x' * 40000)).status == 413
+      # rx18: a full 128-frame batch is accepted, 129 is not.
+      batch = [{'id': 0x102E0000 + i, 't': 1.0, 'data': [1, 2, 3]} for i in range(128)]
+      assert (await client.post('/api/b1/frames', json={'frames': batch, 'dropped': 7})).status == 200
+      assert (await client.post('/api/b1/frames', json={'frames': batch + batch[:1]})).status == 400
+      assert (await client.post('/api/b1/frames', json={'frames': batch[:1], 'dropped': -1})).status == 400
 
   asyncio.run(run())
 
@@ -213,7 +218,7 @@ def test_frames_raw_recording_appends_every_frame(b1_wifi, monkeypatch, tmp_path
         {'id': 0x10414040, 't': 1.0, 'data': [1]}]})).json()
       assert body['recorded'] == 0 and not log.exists()
       marker.touch()
-      body = await (await client.post('/api/b1/frames', json={'frames': [
+      body = await (await client.post('/api/b1/frames', json={'dropped': 42, 'frames': [
         {'id': 0x10414040, 't': 2.0, 'data': [2]},
         {'id': 0x10414040, 't': 2.1, 'data': [0]},
       ]})).json()
@@ -226,6 +231,7 @@ def test_frames_raw_recording_appends_every_frame(b1_wifi, monkeypatch, tmp_path
   lines = [json.loads(x) for x in log.read_text().splitlines()]
   assert [x['data'] for x in lines] == [[2], [0], [8]]
   assert [x['board_t'] for x in lines] == [2.0, 2.1, 3.0]
+  assert [x['dropped'] for x in lines] == [42, 42, None]
   assert lines[0]['seq'] < lines[1]['seq'] < lines[2]['seq']
 
 

@@ -32,7 +32,13 @@ from openpilot.selfdrive.carrot.server.features.bluetooth import B1
 HOTSPOT_IP = "192.168.43.1"
 HOTSPOT_HTTP_PORT = 80
 BSM_MAX_BYTES = 1024
-FRAMES_MAX_BYTES = 8192
+# rx18 (2026-12-27): batches grow 32 -> 128 frames. The low-speed bus runs
+# ~150 frames/s, so 32-frame batches needed ~5 POST/s over a modem-sleeping
+# WiFi link with a 150 ms timeout; most POSTs timed out and the capture kept
+# only ~4% of frames (one 32-frame batch every ~3 s). 128-frame batches need
+# ~1.2 POST/s. Old boards sending <=32 still work unchanged.
+FRAMES_MAX_COUNT = 128
+FRAMES_MAX_BYTES = 32768
 # r5-expand firmware forwards watched low-CAN frames raw (HVAC/audio/analog);
 # latest sample per masked id (last byte = sender module) is kept in memory
 # for the vehicle-state page. Display only: nothing here feeds control.
@@ -68,7 +74,7 @@ B1_RAW_LOG = "/data/b1-raw-capture.jsonl"
 _b1_raw_seq = 0
 
 
-def _record_raw_frames(frames, now):
+def _record_raw_frames(frames, now, dropped=None):
   global _b1_raw_seq
   if not os.path.exists(B1_RAW_MARKER):
     return 0
@@ -76,9 +82,13 @@ def _record_raw_frames(frames, now):
   lines = []
   for f in frames:
     _b1_raw_seq += 1
+    # 'dropped' is the board's cumulative queue-overflow counter at POST
+    # time; recording it per frame makes capture gaps attributable after
+    # the fact instead of silently looking like a quiet bus.
     lines.append(json.dumps({'seq': _b1_raw_seq, 'wall': round(wall, 3),
                              'mono': round(now, 3), 'id': f['id'],
-                             'board_t': f.get('t'), 'data': f['data']}))
+                             'board_t': f.get('t'), 'data': f['data'],
+                             'dropped': dropped}))
   try:
     with open(B1_RAW_LOG, 'a') as fh:
       fh.write('\n'.join(lines) + '\n')
@@ -206,8 +216,11 @@ async def frames_post(request):
   except (ValueError, UnicodeDecodeError):
     raise web.HTTPBadRequest(text='invalid JSON') from None
   frames = body.get('frames') if isinstance(body, dict) else None
-  if not isinstance(frames, list) or not 1 <= len(frames) <= 32:
-    raise web.HTTPBadRequest(text='frames must be a list of 1..32') from None
+  if not isinstance(frames, list) or not 1 <= len(frames) <= FRAMES_MAX_COUNT:
+    raise web.HTTPBadRequest(text=f'frames must be a list of 1..{FRAMES_MAX_COUNT}') from None
+  dropped = body.get('dropped')
+  if dropped is not None and not (type(dropped) is int and dropped >= 0):
+    raise web.HTTPBadRequest(text='dropped must be a non-negative integer') from None
   now = time.monotonic()
   for f in frames:
     if not isinstance(f, dict):
@@ -239,7 +252,7 @@ async def frames_post(request):
           _save_tires(now)
         except OSError:
           pass
-  recorded = _record_raw_frames(frames, now)
+  recorded = _record_raw_frames(frames, now, dropped=dropped)
   return web.json_response({'ok': True, 'stored': len(frames), 'recorded': recorded})
 
 
