@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import struct
+import time
+import weakref
 
 from openpilot.cereal import log
 from openpilot.selfdrive.carrot.server.features import viz_can
@@ -294,6 +297,69 @@ def test_a_slow_web_page_gets_the_newest_and_the_phone_does_not_wait_for_it():
   marks, models = [[int(a.split()[1]) for a in after if a.startswith(name)] for name in ('roadMarks', 'modelV2')]
   assert marks[0] == 1 and marks[1] >= 7 and models[0] == 1 and models[1] >= 7      # then the newest at once
   assert not hub.clients and not hub.outboxes
+
+
+def test_a_socket_that_cannot_be_read_is_let_go_of_at_once(monkeypatch):
+  monkeypatch.setattr(viz_can, 'RETRY_S', 0.15)
+  made = []
+
+  class Watched(_Messaging):
+    def sub_sock(self, name, conflate=False):
+      sock = _Sock(name, self.feed)                         # msgq frees one with its last reference: nobody but the hub has it here
+      if name == 'roadMarks':
+        made.append(weakref.ref(sock))
+      return sock
+
+  def feed(name):
+    if name == 'roadMarks' and len(made) == 1:
+      raise RuntimeError('cannot be read')
+    return name.encode()
+
+  hub, phone, page = VizHub(Watched(feed, []), log), _WS(), _WS()
+
+  async def run():
+    await hub.register(phone, 'viz'); await hub.register(page, 'viz+navi')
+    await asyncio.sleep(0.45)
+    gc.collect()
+    alive = [ref() is not None for ref in made]
+    hub.unregister(phone); hub.unregister(page)
+    await asyncio.wait_for(hub.task, 1.0)
+    return alive
+  assert asyncio.run(run()) == [False, True] and 'roadMarks' in _names(page)
+
+
+def test_the_time_a_can_batch_waits_for_a_slow_web_page_makes_its_frames_older():
+  class Slow(_WS):
+    async def send_bytes(self, data):
+      if _demux(data)[0] == 'carState':
+        await gate.wait()
+      await super().send_bytes(data)
+
+  can, frame = [], bytes.fromhex('1108000000000000')
+  hub, phone, page = VizHub(_Messaging(lambda name: name.encode(), can), log), _WS(), Slow()
+
+  async def run():
+    global gate
+    gate = asyncio.Event()
+    await hub.register(phone, 'viz'); await hub.register(page, 'viz+navi')
+    now = time.monotonic_ns()
+    can.extend(_can_event(now - ms * 1_000_000, [(0x421, 1, frame)]) for ms in (90, 50, 10))
+    await asyncio.sleep(0.5)
+    assert CAN_NAME in _names(phone) and CAN_NAME not in _names(page)
+    gate.set()
+    await asyncio.sleep(0.02)
+    can.append(_can_event(time.monotonic_ns(), [(0x421, 1, frame)]))
+    await asyncio.sleep(0.15)
+    hub.unregister(phone); hub.unregister(page)
+    await asyncio.wait_for(hub.task, 1.0)
+  asyncio.run(run())
+  (own, own2), (late, prompt) = ([_unpack(_demux(f)[1]) for f in ws.sent if _demux(f)[0] == CAN_NAME] for ws in (phone, page))
+  assert [r[:2] + r[3:] for r in late] == [r[:2] + r[3:] for r in own] == [(1, 0x421, frame)] * 3      # only their age is another one
+  waited = [a[2] - b[2] for a, b in zip(late, own, strict=True)]
+  assert len(set(waited)) == 1 and 400 <= waited[0] <= 1500 and own[0][2] - own[2][2] == 80
+  assert 0 <= prompt[0][2] - own2[0][2] <= 50
+  batch = mux(CAN_NAME, pack_records([(0, [(0x421, frame, 1)])], 65_530_000_000))
+  assert viz_can._older(batch, 0) is batch and _unpack(_demux(viz_can._older(batch, 2000))[1])[0][2] == 65535
 
 
 def test_a_web_page_that_is_gone_is_forgotten_and_the_order_is_the_loops():

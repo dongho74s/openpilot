@@ -10,6 +10,8 @@ import { ffsdLayout } from "../src/features/drive/contents/traverse_live/ffsd_la
 import { FFSD_SHAPE } from "../src/features/drive/contents/traverse_live/ffsd_look.js";
 import { FfsdMotion } from "../src/features/drive/contents/traverse_live/ffsd_motion.js";
 import { eventTime } from "../src/features/drive/contents/traverse_live/link.js";
+import { RoadPaint } from "../src/features/drive/contents/traverse_live/pretty_marks.js";
+import { PrettySmoother } from "../src/features/drive/contents/traverse_live/pretty_model.js";
 import { LiveState } from "../src/features/drive/contents/traverse_live/state.js";
 import "../js/realtime/raw_capnp.js";
 
@@ -17,8 +19,9 @@ const near = (a, b, e = 1e-6) => Math.abs(a - b) <= e, FPS = 60;
 const XS = Array.from({ length: 33 }, (_, i) => 192 * (i / 32) ** 2), line = (y) => ({ x: XS, y: XS.map((x) => (typeof y === "function" ? y(x) : y)) });
 const LINES = [-1, 0, 1, 2, 3].map((place) => ({ place, style: "dashed", color: "white", alpha: 1, edge: false }));
 /** Drives for `seconds`: messages every 0.05 or 0.1 s, a picture 60 times a second. told(t): what roadMarks says besides, or null for none;
- * car(t): the same for carState; silent(t): the services that do not come then; also(st, now, t): what comes besides. */
-function drive(seconds, { v = 15, told = () => ({}), model = () => ({}), car = () => ({}), late = () => 0, each = () => {}, silent = () => [], also = () => {}, types = () => [2, 2, 2, 1] } = {}) {
+ * car(t): the same for carState; silent(t): the services that do not come then; also(st, now, t): what comes besides; stamped: carState
+ * tells when it was sent. */
+function drive(seconds, { v = 15, told = () => ({}), model = () => ({}), car = () => ({}), late = () => 0, each = () => {}, silent = () => [], also = () => {}, types = () => [2, 2, 2, 1], stamped = false } = {}) {
   const st = new LiveState(), motion = new FfsdMotion(), due = [], memo = {};
   let next = 0;
   for (let i = 0; i <= seconds * FPS; i++) {
@@ -27,7 +30,7 @@ function drive(seconds, { v = 15, told = () => ({}), model = () => ({}), car = (
       const at = 50 + next * 0.05, marks = next % 2 ? null : told(at - 50);
       due.push([at + late(next), (now) => {
         const off = silent(at - 50), says = (name, tell) => { if (!off.includes(name)) tell(); };
-        says("carState", () => st.onCarState({ vEgo: v, vEgoCluster: v, gearShifter: "drive", cruiseState: { enabled: true }, ...car(at - 50) }, now));
+        says("carState", () => st.onCarState({ vEgo: v, vEgoCluster: v, gearShifter: "drive", cruiseState: { enabled: true }, ...car(at - 50) }, now, stamped ? at : 0));
         says("carControl", () => st.onCarControl({ latActive: true, longActive: true }, now)); says("selfdriveState", () => st.onSelfdrive({ enabled: true }, now));
         says("modelV2", () => st.onModel({ laneLines: [-5.1, -1.7, 1.7, 5.1].map(line), laneLineProbs: [0.9, 0.9, 0.9, 0.9], roadEdges: [line(-8), line(8)], position: line(0), ...model(at - 50) }, now));
         also(st, now, at - 50);
@@ -39,6 +42,12 @@ function drive(seconds, { v = 15, told = () => ({}), model = () => ({}), car = (
     const kinds = types(t - 50), input = prettyInput(st, t, kinds, 0, memo, null), view = motion.update(input, st, t, kinds);
     each(view, t - 50, motion, input, st);
   }
+}
+
+/** The same drive on both screens: each(pretty mode's view, FFSD mode's, t). */
+function both(seconds, { each, ...over }) {
+  const smoother = new PrettySmoother(), paint = new RoadPaint();
+  drive(seconds, { ...over, each: (view, t, _, input) => { const pretty = smoother.update(input, 50 + t); pretty.road = paint.update(input.road, pretty, 50 + t); each(pretty, view, t); } });
 }
 
 test("a dash is whole only in its middle; the paint is all still there, however long the shutter is open", () => {
@@ -313,9 +322,9 @@ test("each service counts only while it comes itself: with nothing but the model
     last = { bsm: input.bsm[0], lat: input.latActive, long: input.longActive, kph: Math.round(input.speedKph), way: Math.round(view.pathOpacity * 10) / 10, v: Math.round(clock.v * 100) / 100, travel: view.travel };
   } }); return last; };
   const { travel, ...left } = run(all);
-  assert.deepEqual(left, { bsm: false, lat: false, long: false, kph: 0, way: 0, v: 0 }); assert.ok(travel > 24 + 12 && travel < 24 + 12 * 2.7, `${travel} m`);
+  assert.deepEqual(left, { bsm: false, lat: false, long: false, kph: 43, way: 0, v: 0 }, "(how fast we were last stays to be read)"); assert.ok(travel > 24 + 12 && travel < 24 + 12 * 2.7, `${travel} m`);
   for (const one of all) { const { travel: _, ...rest } = run([one]); seen[one] = rest; }
-  assert.deepEqual(seen, { carState: { bsm: false, lat: true, long: true, kph: 0, way: 1, v: 0 }, carControl: { bsm: true, lat: false, long: true, kph: 43, way: 1, v: 12 }, selfdriveState: { bsm: true, lat: true, long: true, kph: 43, way: 1, v: 12 } });
+  assert.deepEqual(seen, { carState: { bsm: false, lat: true, long: true, kph: 43, way: 1, v: 0 }, carControl: { bsm: true, lat: false, long: true, kph: 43, way: 1, v: 12 }, selfdriveState: { bsm: true, lat: true, long: true, kph: 43, way: 1, v: 12 } });
 });
 
 const LEAD = (dRel, over = {}) => ({ leadOne: { status: true, dRel, vRel: 0, vLead: 10, yRel: 0, radar: true, ...over } });
@@ -379,6 +388,94 @@ test("one message that comes seconds late changes nothing; a comma that began an
   let last = null;
   drive(3, { v: 10, told: (t) => ({ timestampEof: (t + 50 - (t < 0.05 ? 5.2 : 0.2)) * 1e9, madeAt: (t + 50 - (t < 0.05 ? 5 : 0)) * 1e9 }), each: (_, t, { clock, time: own }) => { last = [clock.scale, own.ours(50 + t, 999) - 50 - t]; } });
   assert.ok(near(last[0], 1, 0.02) && Math.abs(last[1]) < 0.05, `${last}`);
+});
+
+test("pretty mode goes on showing the speed we had last when the car says no more, on a road that stands still", () => {
+  const seen = [];
+  both(6, { v: 12, car: () => ({ aEgo: 0.5 }), told: () => null, silent: (t) => (t > 1 ? ["carState"] : []), each: (pretty, _, t) => seen.push([t, pretty.travel, pretty.accel]) });
+  const [, far] = seen.at(-1), [, was] = seen.find(([t]) => t >= 3); assert.equal(far, was, "it stands"); assert.ok(far > 12 * 2.4 && far < 12 * 2.6, `${far} m`);
+  const st = new LiveState(); st.onModel({ laneLines: [line(0), line(0), line(0), line(0)], position: line(0) }, 53); st.onCarState({ vEgo: 12, aEgo: 0.5 }, 50);
+  const { speedKph, rollKph, accel, road } = prettyInput(st, 53, [2, 2, 2, 2]); assert.deepEqual([Math.round(speedKph * 10) / 10, rollKph, accel, road.speed], [43.2, 0, 0.5, 0]);
+});
+
+test("one picture of the model, however often it is sent, is one look at the car ahead", () => {
+  const leads = [], st = new LiveState(), model = { laneLines: [line(0), line(0), line(0), line(0)], position: line(0) };
+  drive(7.5, { v: 0, told: () => null, model: () => ({ timestampEof: 49.9e9, leadsV3: [{ x: [30], y: [0], v: [0], prob: 0.98 }] }), each: ({ lead, cars, road }, t) => { leads.push(!!lead || cars.length > 0); if (t > 1) assert.ok(road.lines.show > 0, "the road stays"); } });
+  assert.ok(leads.every((one) => !one));
+  assert.deepEqual([10, 10, 9.95, 10.05, 10, 10.1, 3, 3.05, 0, 0].map((eof, i) => { st.onModel({ ...model, timestampEof: eof * 1e9 }, 50 + i); return st.told.md.n; }), [1, 1, 1, 2, 2, 3, 4, 5, 6, 7]);
+  assert.equal(st.rx.model, 59, "but the screen stays on");
+});
+
+test("a picture that is not drawn does not tell which way we go either", () => {
+  for (const [eof, made] of [[45.8, 46], [50.8, 49]]) {
+    let least = 9, drawn = 0;
+    drive(3, { v: 2, stamped: true, told: (t) => (at(t, 1) ? { timestampEof: eof * 1e9, madeAt: made * 1e9, speed: -2, marks: [{ id: 1, kind: "stopLine", color: "white", alpha: 1, xy: [20, -1.7, 20.4, -1.7, 20.4, 1.7, 20, 1.7] }] } : null),
+      each: ({ road }, t, { clock }) => { if (t > 0.5) least = Math.min(least, clock.v); drawn += road?.marks.length || 0; } });
+    assert.deepEqual([Math.round(least * 10) / 10, drawn], [2, 0], `taken at ${eof}, sent at ${made}`);
+  }
+});
+
+test("carState lost for seconds and back again: the road goes on from where it stood, no faster than we are", () => {
+  let most = 0, was = null, last = null; const slow = [];
+  drive(9, { v: 15, told: () => null, silent: (t) => (t > 1 && t < 5 ? ["carState"] : []), each: ({ travel, speed }, t, { clock }) => {
+    if (was !== null && t > 1) most = Math.max(most, (travel - was) * FPS, speed); was = travel; last = speed; if (t > 4 && t < 5) slow.push(speed); assert.ok(picture({ road: null, cars: [], path: [], travel, speed }).every(Number.isFinite) && clock.t > 0);
+  } });
+  assert.ok(slow.every((v) => near(v, 0, 0.01)) && near(last, 15, 0.01)); assert.ok(most < 17.5, `${most} m/s`);
+  // a turn that was lost meanwhile is not made up for either
+  const clock = new EgoClock(); let turned = 0;
+  for (let i = 0; i <= 480; i++) { const t = 50 + i / FPS; if (i % 6 === 0) { clock.hearSpeed(t, 15, 0); if (i <= 60 || i >= 360) clock.hearTurn(t, 0.3); } clock.advance(t); turned = Math.max(turned, clock.w); }
+  assert.ok(turned < 0.36, `${turned} rad/s`);
+});
+
+test("a plan of our turn that is thrown away leaves the last good one, but only for its time", () => {
+  let last = null;
+  drive(7.5, { v: 15, told: () => null, car: () => ({ steeringAngleDeg: 0 }), model: (t) => ({ orientationRate: t < 1 ? { t: [0, 0.5, 1], z: [-0.3, -0.3, -0.3] } : { t: [0, 0.2, 0.6, 0.6], z: [0, 0, 0, 0] } }), each: (_, t, { clock }) => { last = [clock.w, clock.h]; } });
+  assert.ok(near(last[0], 0, 0.001) && last[1] > 0.29 && last[1] < 0.3 * (1 + 0.6 + 0.5 + 0.1), `${last}`);
+});
+
+const STOP = [{ id: 1, kind: "stopLine", color: "white", alpha: 1, xy: [25, -1.7, 25.4, -1.7, 25.4, 1.7, 25, 1.7] }], line25 = ({ road }) => Math.round((road?.marks.find((m) => m.kind === "stopLine")?.alpha ?? 0) * 100) / 100;
+test("one picture from the future holds up none of those that come after it", () => {
+  const seen = [];
+  both(3, { v: 0, stamped: true, told: (t) => ({ marks: STOP, timestampEof: (50 + t + (at(t, 1) ? 1.05 : -0.1)) * 1e9, madeAt: (50 + t) * 1e9 }), each: (pretty, ffsd, t) => { if (t > 0.9) seen.push([line25(pretty), line25(ffsd)]); } });
+  assert.ok(seen.length > 100 && seen.every(([a, b]) => a === 1 && b === 1), JSON.stringify(seen.find(([a, b]) => a < 1 || b < 1)));
+});
+
+test("a message with something that is no number in any of its lists counts for nothing: the one that puts it right is taken", () => {
+  const side = { id: 1, alpha: 1, near: [10, 3, 10, 9], far: [18, 3, 18, 9], inner: [] }, st = new LiveState();
+  for (const bad of [{ open: [NaN, 35] }, { leftOpen: [NaN, 3] }, { rightOpen: [1, Infinity] }, { roadEnd: NaN }, { marks: [{ ...STOP[0], xy: [5, 0, NaN, 1, 6, 1] }] }, { sides: [{ ...side, far: [18, 3, 18, NaN] }] }, { sides: [{ ...side, inner: [NaN] }] }]) {
+    const seen = [], told = (t) => (t < 1.05 ? { marks: STOP, timestampEof: (50 + t) * 1e9, ...(at(t, 1) ? bad : {}) } : { timestampEof: 51e9 });      // the last picture again, without the line
+    both(1.6, { v: 0, told, each: (pretty, ffsd, t) => { if (t > 1.55) seen.push(line25(pretty), line25(ffsd)); } });
+    assert.ok(seen.length && seen.every((alpha) => alpha === 0), `${JSON.stringify(bad)}: ${seen}`);
+  }
+  st.onRoadMarks({ valid: true, timestampEof: 10e9, center: [], marks: STOP, sides: [side], open: [3, 9], leftOpen: [], rightOpen: null, roadEnd: 0 }, 1); assert.equal(st.rx.roadMarks, 1);
+});
+
+test("a line ends as it was last told, also when that came while it was still changing", () => {
+  const style = (name) => ({ lines: LINES.map((l) => ({ ...l, style: name })) }), looks = (o) => o.looks.at(-1).style, last = {};
+  both(10, { v: 0, types: () => [1, 1, 1, 1], told: (t) => (t < 0.95 ? style("solid") : at(t, 1) ? style("dashed") : at(t, 1.1) ? style("solid") : null), each: (pretty, ffsd, t) => {
+    for (const { road } of [pretty, ffsd]) for (const o of road?.lines?.tracks || []) assert.ok(o.looks.length <= 2);
+    if (t > 1.05 && t < 1.08) last.between = ffsd.road.lines.tracks.map(looks);
+    if (at(t, 1.5)) last.soon = [pretty, ffsd].map(({ road }) => [...new Set(road.lines.tracks.map(looks))]);
+    if (t > 9.9) last.late = [...new Set(ffsd.road.lines.paints().map((o) => o.dashed))];
+  } });
+  assert.deepEqual(last, { between: Array(5).fill("dashed"), soon: [["solid"], ["solid"]], late: [false] });
+});
+
+test("a green light from before the red one is none", () => {
+  const navi = (when, lamp) => ({ connected: true, publishMonoTimeNanos: 1e9, trafficSignal: { visible: true, present: true, distanceM: 30, receivedMonoTimeNanos: 1e9, [`${lamp}Valid`]: true, [`${lamp}On`]: true }, when });
+  const run = (greens) => { const lit = [0, 0], red = [0, 0];
+    both(5, { v: 0, told: () => null, also: (st, now, t) => { if (greens.some((g) => at(t, g))) st.onCarrotNavi(navi(t, "green"), now); if (t > 0.19 && t < 0.81) st.onLongitudinalPlan({ trafficState: 1, signalObservationColor: 1 }, now); },
+      each: (...views) => { for (const i of [0, 1]) { lit[i] = Math.max(lit[i], views[i].road?.signal?.lit[2] ?? 0); red[i] = Math.max(red[i], views[i].road?.signal?.lit[0] ?? 0); } } });
+    return [red, lit]; };
+  assert.deepEqual(run([0]), [[1, 1], [0, 0]], "the navigation's green was there first");
+  assert.deepEqual(run([0, 1]), [[1, 1], [1, 1]], "it said so again after the red");
+});
+
+test("a radar that says there is no car ahead is believed, whatever else it says of it", () => {
+  const st = new LiveState(); st.onRadar(LEAD(30), 1); assert.equal(st.rs.st, true);
+  st.onRadar({ leadOne: { status: false, dRel: 1001 } }, 1.1); assert.deepEqual([st.rs.st, st.told.rs.at], [false, 1.1]);
+  st.onRadar(LEAD(1001), 1.2); assert.equal(st.told.rs.at, 1.1, "a car a kilometre away is none");
+  st.onRadar({ leadOne: undefined }, 1.3); assert.equal(!!st.rs.st, false);
 });
 
 test("a message that says it knows nothing does not tell how fast the road goes by", () => {

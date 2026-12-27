@@ -488,7 +488,8 @@ export function laneKeys(lanes) {
 }
 
 /** Display-only easing; update() once per drawn frame with a monotonic time in seconds.
- * input: { speedKph, engaged, lanes:[{points, style, index: its place in modelV2.laneLines}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
+ * input: { speedKph, rollKph (how fast the road goes by, where that is another speed), engaged,
+ *   lanes:[{points, style, index: its place in modelV2.laneLines}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
  *   speed, lead, blindspot, kind, confirmed}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null,
  *   bsm:[left, right], signals:{left, right, hazard} }; a car with confirmed false (a radar-only target) is drawn after
  *   RADAR_HOLD_S. */
@@ -508,7 +509,7 @@ export class PrettySmoother {
     const snap = this.lastT === null || dt < 0 || dt > RESET_GAP_S;
     if (snap) { this.lines.clear(); this.cars.clear(); this.alias.clear(); this.alert = null; dt = 0; }
     this.lastT = now; this.now = now;
-    this.travel += Math.max(0, input.speedKph || 0) / 3.6 * Math.min(dt, 0.2);
+    this.travel += Math.max(0, (input.rollKph ?? input.speedKph) || 0) / 3.6 * Math.min(dt, 0.2);
     const targets = new Map(Object.entries(laneKeys(input.lanes || [])));
     this.edgeStds = input.edgeStds ?? null;
     targets.set('EL', [input.leftEdge || [], 'solid']);

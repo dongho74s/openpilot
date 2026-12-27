@@ -6,11 +6,14 @@ import { ANOTHER_FOR, STALE_S, rising } from './state.js';
 
 const STEP_S = 0.02, KEEP_S = 2, DRIFT_S = 0.001, ANOTHER_RUN_S = 3;
 const ON_S = 0.5, TURN_ON_S = 0.6;            // a speed goes on with its acceleration this long; the model's own turn too
+const TURN_STALE_S = 1;                       // a turn nobody has told anew for so long is one that was lost, as a speed after STALE_S
 const SPEED_MOST = 100, TURN_MOST = 3, WHEELS = 30;
 const SCALE_FROM = 3, SCALE_GAIN = 0.03, SCALE_LATE_S = 0.05, SCALE_NOISE = 0.01, SCALE_PRIOR = 0.3;
 const WHEEL_LATE_S = 0.14, WHEEL_BEND = 3e-4;      // the car turns so long after its steering wheel, by so much (1/m) for a degree of it (measured on logs)
 const HOME = 6;                               // how fast a corrected place is reached (1/s)
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+/** What was told last, to go on from at `t`; { t } alone where that is so long ago that it was lost in between. */
+const since = (last, t, stale) => (last && t - last.t > stale ? { t } : last);
 
 /** What is left of a way, x[i], and its speed v[i], `dt` later: critically damped toward 0, so that neither jumps. most: never faster than
  * about this (m/s); what is too much for that waits. */
@@ -79,7 +82,7 @@ export class EgoClock {
     let i = 1;
     while (i < times.length - 1 && times[i] < to) i++;
     const plan = rates[i - 1] + (rates[i] - rates[i - 1]) * clamp((to - times[i - 1]) / (times[i] - times[i - 1]), 0, 1);
-    return wheel === null ? plan : (plan + wheel) / 2;      // together they are nearer than either
+    return (wheel === null ? plan : (plan + wheel) / 2) * stays;      // together they are nearer than either
   }
   /** The steering wheel (degrees, to the left) at `t`, the last one from then on. */
   wheelAt(t) {
@@ -115,7 +118,8 @@ export class EgoClock {
     left[0] += before.x - now.x; left[1] += before.y - now.y; left[2] += before.h - now.h; left[3] += before.s - now.s;
     going[0] += before.v * Math.cos(before.h) - now.v * Math.cos(now.h); going[1] -= before.v * Math.sin(before.h) - now.v * Math.sin(now.h); going[2] += before.w - now.w; going[3] += before.v - now.v;
   }
-  /** `name` of the nodes after the last time it was told, up to `t`: straight over to `value`; from there on as it would go on. */
+  /** `name` of the nodes after the last time it was told, up to `t`: straight over to `value`; from there on as it would go on. Where it was
+   * lost in between (since) nobody knows how it went meanwhile: what was drawn then stays. */
   tell(name, last, t, value, on) {
     const { nodes, first } = this, from = last ? last.t : -Infinity, was = last ? last.value : value;
     for (let i = Math.max(0, Math.floor(from / STEP_S) - first); i < nodes.length; i++) {
@@ -125,8 +129,8 @@ export class EgoClock {
     }
   }
   hearSpeed(t, v, a) {
-    const last = this.speed;
-    if (!(Math.abs(v) < SPEED_MOST) || (last && t <= last.t)) return;
+    const last = since(this.speed, t, STALE_S);
+    if (!(Math.abs(v) < SPEED_MOST) || t <= this.speed?.t) return;
     v *= this.scale;
     this.change(last ? last.t : t, () => { this.speed = { t, v, value: v, a: Number.isFinite(a) ? clamp(a, -8, 5) : 0 }; this.tell('v', last, t, v, (at) => this.speedAt(at)); });
   }
@@ -148,8 +152,8 @@ export class EgoClock {
   }
   /** rates: how fast we turn (rad/s, to the left) now and `times` seconds on, as the model means to; or one number. */
   hearTurn(t, rates, times = null) {
-    const last = this.turn, w = times ? rates[0] : rates;
-    if (!(times ? times.length > 1 && rising(times) && rates.every((v) => Math.abs(v) < TURN_MOST) : Math.abs(w) < TURN_MOST) || (last && t <= last.t)) return;
+    const last = since(this.turn, t, TURN_STALE_S), w = times ? rates[0] : rates;
+    if (!(times ? times.length > 1 && rising(times) && rates.every((v) => Math.abs(v) < TURN_MOST) : Math.abs(w) < TURN_MOST) || t <= this.turn?.t) return;
     this.change(last ? last.t : t, () => { this.turn = { t, w, value: w, rates, times }; this.tell('w', last, t, w, (at) => this.turnAt(at)); });
   }
   /** Once a drawn frame. */

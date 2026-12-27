@@ -288,14 +288,21 @@ export class RoadLines {
     rim.lay(j, i, kx[i + 1] - kx[i], (along[j] - kx[i]) / (kx[i + 1] - kx[i]));
   }
   /** What a line looks like: the last of its looks, coming in over the one before it. While that is still to be seen another change has to
-   * wait (the next message tells it again): however often a line changes, there are two at most. Returns whether it looks like that now. */
+   * wait, the last one that was asked for (o.next): however often a line changes, there are two at most, and it ends as it was last told. */
   look(o, style, color) {
     const now = o.looks[o.looks.length - 1];
-    if (now?.style === style && now.color === color) return true;
-    if (now && comes(now.w) < 1) return false;
+    o.next = null;
+    if (now?.style === style && now.color === color) return;
+    if (now && comes(now.w) < 1) { o.next = { style, color }; return; }
     if (now) now.w = 1;
     o.looks = now ? [now, { style, color, w: 0 }] : [{ style, color, w: 1 }];
-    return true;
+  }
+  /** Once a drawn frame. */
+  lookOn(o, dt, fade) {
+    const now = o.looks[o.looks.length - 1];
+    now.w = approach(now.w, 1, dt, fade);
+    if (o.next) this.look(o, o.next.style, o.next.color);
+    if (now.w >= 1 && o.looks.length > 1 && o.looks[1] === now) o.looks = [now];
   }
 
   /** Returns whether there is anything to draw. */
@@ -310,9 +317,7 @@ export class RoadLines {
     for (const o of this.tracks) {
       o.alpha = approach(o.alpha, o.on ? o.target : 0, dt, FADE_IN_S);
       o.edge = approach(o.edge, o.ends ? 1 : 0, dt, FADE_IN_S);
-      const now = o.looks[o.looks.length - 1];
-      now.w = approach(now.w, 1, dt, LOOK_FADE_S);
-      if (now.w >= 1 && o.looks.length > 1) o.looks = [now];
+      this.lookOn(o, dt, LOOK_FADE_S);
     }
     this.show = approach(this.show, this.on ? 1 : 0, dt, ROAD_FADE_S);
     if (this.tracks.some((o) => !o.on && o.alpha <= 0)) this.tracks = this.tracks.filter((o) => o.on || o.alpha > 0);
@@ -584,7 +589,7 @@ export const SIGNAL_FADE_S = 0.3;
 const SIGNAL_FAR_M = 60, SIGNAL_NAVI_M = 150, SIGNAL_TAU_S = 0.5, SIGNAL_RED_HOLD_S = 0.6, SIGNAL_GREEN_SHOW_S = 2, SIGNAL_PASS_M = -2;
 const NAVI_SIGNAL_FRESH_S = 2.5;         // as the external HUD (cluster_models.HudTrafficSignal)
 
-/** The navigation's lamp now: { lamp: 'red'|'green'|..., seconds (0 unknown), distance } or null. The comma republishes
+/** The navigation's lamp now: { lamp: 'red'|'green'|..., seconds (0 unknown), distance, at: when it was told } or null. The comma republishes
  * an old value on its heartbeat, so its age is counted from when the comma got it. */
 export function naviSignal(cn, receivedAt, t) {
   const sig = cn?.connected === false ? null : cn?.trafficSignal;
@@ -595,7 +600,7 @@ export function naviSignal(cn, receivedAt, t) {
   for (const lamp of ['red', 'left', 'green', 'right', 'uturn']) {   // the external HUD's order
     if (!sig[`${lamp}Valid`] || !sig[`${lamp}On`]) continue;
     const raw = finite(sig[`${lamp}RemainSec`]) || (sig.uiCounterValid ? finite(sig.uiCounterRemainSec) : 0);
-    return { lamp, seconds: raw >= 1 && raw <= 999 ? Math.max(0, raw - Math.floor(age)) : 0, distance: finite(sig.distanceM) };
+    return { lamp, seconds: raw >= 1 && raw <= 999 ? Math.max(0, raw - Math.floor(age)) : 0, distance: finite(sig.distanceM), at: t - age };
   }
   return null;
 }
@@ -603,16 +608,19 @@ export function naviSignal(cn, receivedAt, t) {
 /** The light ahead. longitudinalPlan.trafficState 1 (red) means the model stops for one; 2 only means the model wants to
  * go on: on an open road it is 2 all the time, and also once whatever told of a red light has fallen silent. It is no green
  * light. Green is drawn for 2 s after a red, and only when it was seen: by the camera (signalObservationColor) or by the
- * navigation. Without that a red one that is over just goes out. */
+ * navigation, and after the red (whoever told of that). Without that a red one that is over just goes out. */
 export class SignalLight {
-  constructor() { this.show = 0; this.lit = [0, 0, 0]; this.x = null; this.color = null; this.redAt = -99; this.greenAt = -99; this.seconds = 0; this.secShow = 0; }
-  /** state: { traffic, observed, navi, stopX, modelStop } with distances in metres or null; v: m/s. */
+  constructor() { this.show = 0; this.lit = [0, 0, 0]; this.x = null; this.color = null; this.redAt = this.redSaid = -99; this.greenAt = -99; this.seconds = 0; this.secShow = 0; }
+  /** state: { traffic, observed, planAt: when the plan said so, navi, stopX, modelStop } with distances in metres or null; v: m/s. */
   update(state, t, dt, v) {
-    const { navi } = state, near = navi && navi.distance <= SIGNAL_NAVI_M ? navi : null;
+    const { navi } = state, near = navi && navi.distance <= SIGNAL_NAVI_M ? navi : null, planAt = state.planAt ?? t, naviAt = near?.at ?? t;
     // while the camera sees a red light there is no green one, whoever says so
-    const seesRed = state.observed === 1, go = !seesRed && (state.observed === 2 || near?.lamp === 'green');
+    const seesRed = state.observed === 1, toldRed = near?.lamp === 'red' && state.observed !== 2;
+    if (state.traffic === 1 || seesRed) this.redSaid = Math.max(this.redSaid, planAt);
+    if (toldRed) this.redSaid = Math.max(this.redSaid, naviAt);
+    const go = !seesRed && ((state.observed === 2 && planAt > this.redSaid) || (near?.lamp === 'green' && naviAt > this.redSaid));
     let color = null;
-    if (state.traffic === 1 || (near?.lamp === 'red' && state.observed !== 2) || (seesRed && this.color === 'red')) { color = 'red'; this.redAt = t; }
+    if (state.traffic === 1 || toldRed || (seesRed && this.color === 'red')) { color = 'red'; this.redAt = t; }
     else if (this.color === 'red') color = go ? 'green' : (t - this.redAt < SIGNAL_RED_HOLD_S ? 'red' : null);
     else if (this.color === 'green' && !seesRed && t - this.greenAt < SIGNAL_GREEN_SHOW_S) color = 'green';
     if (color === 'green' && this.color !== 'green') this.greenAt = t;
@@ -668,7 +676,7 @@ export class RoadPaint {
       // cars stand along the lines that are drawn
       for (const car of scene.cars || []) car.heading += (sceneHeading(lines.slopeAt(car.forward + 2)) - car.heading) * lines.show;
     }
-    const signal = this.light.update({ traffic: input.plan?.traffic ?? 0, observed: input.plan?.observed ?? 0, navi: input.navi ?? null,
+    const signal = this.light.update({ traffic: input.plan?.traffic ?? 0, observed: input.plan?.observed ?? 0, planAt: input.planAt, navi: input.navi ?? null,
       stopX: this.stopAhead(marks, scene), modelStop: input.modelStop ?? null }, t, dt, v);
     if (signal) signal.lateral = lateralAt(scene.path, Math.max(0, signal.forward)) ?? 0;
     const strip = this.strip.update(fresh ? input.marks.laneCount : 0, fresh ? input.marks.laneIndex : 0, dt);
@@ -681,7 +689,6 @@ export class RoadPaint {
   pictureTime(msg, receivedAt) {
     const eof = finite(msg.timestampEof) * 1e-9, made = finite(msg.madeAt) * 1e-9;
     if (!(eof > 0)) return receivedAt;
-    if (made > 0 && made < eof) return -Infinity;         // from another run of the comma
     const offset = receivedAt - (made || eof);
     this.offset = this.offset === null || Math.abs(offset - this.offset) > OFFSET_RESET_S ? offset : Math.min(offset, this.offset + OFFSET_DRIFT_S);
     return eof + this.offset;

@@ -472,6 +472,20 @@ test("a view that cannot start leaves nothing behind: the buttons are there agai
 });
 
 /** FFSD mode itself in a page of our own. road3d: what stands in for the 3D road. */
+test("a start that was called off and fails later touches nothing of the view that is on the screen by then", async () => {
+  const { doc, made, element } = page(), did = [], view = { start() { did.push("start"); }, destroy() { did.push("destroy"); }, status: () => ({ running: true }), resize() {} };
+  let fail; const models = new Promise((_, no) => { fail = no; });
+  const target = { document: doc, addEventListener() {}, removeEventListener() {}, getUIText: (_key, fallback) => fallback, setTimeout: () => 0, clearTimeout() {}, CarrotRawCapnp: {}, console: { warn() { did.push("warn"); } },
+    CarrotTraverseLive: { createView: () => assert.fail("no 3D view") }, CarrotTraversePretty: { createView: () => view }, CarrotTraverseFfsd3d: { createRoad: "3D" }, fetch: () => models };
+  const content = createTraverseLiveContent({ target, driveContentApi: { create: (_id, spec) => spec } }), press = (label) => made.find((el) => el.textContent === `▶ ${label}`).listeners.click[0](), soon = () => new Promise((ok) => setTimeout(ok, 0));
+  content.mount(element("div")); content.activate();
+  press("3D View"); await soon(); content.deactivate(); content.activate();       // away and back again while its models still load
+  press("FFSD mode"); await soon();
+  assert.deepEqual([did, content.status().mode], [["start"], "ffsd"]);
+  fail(new Error("the network is gone")); await soon();
+  assert.deepEqual([did, content.status().mode, content.status().error, content.status().view], [["start"], "ffsd", "", { running: true }]);
+});
+
 function ffsdPage(road3d, over = {}) {
   const { doc, made, element } = page(), sockets = [], frames = [], warned = [], make = doc.createElement;
   doc.createElement = (tag) => { const el = make(tag); return Object.assign(el, { prepend(one) { this.children.unshift(one); }, remove() { this.gone = true; }, setPointerCapture() {} }, tag === "canvas" ? { getContext: screen().canvas.getContext } : {}, over[tag]); };

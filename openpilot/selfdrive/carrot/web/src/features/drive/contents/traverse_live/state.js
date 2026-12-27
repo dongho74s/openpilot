@@ -27,9 +27,15 @@ export function soundMiddle(xy) {
   }
   return true;
 }
-/** Whether a roadMarks message holds together (its marks, posts, side roads and gaps are looked at one by one where they are used). */
-export const soundMarks = (m) => below(m.speed, SPEED_MOST) && below(m.yawRate, TURN_MOST) && below(m.laneWidth, PLACE_MOST) && soundMiddle(m.center || [])
-  && [m.leftEdge, m.leftEdgeAlpha, m.rightEdge, m.rightEdgeAlpha].every((list) => every(list, Number.isFinite));
+/** Whether a roadMarks message holds together: no list in it with something that is no number, and no picture taken after it was sent (that
+ * is from another run of the comma). The marks, posts and side roads that are left are looked at one by one where they are drawn. */
+export function soundMarks(m) {
+  const numbers = (list) => every(list, Number.isFinite), made = Number(m.madeAt) || 0;
+  return below(m.speed, SPEED_MOST) && below(m.yawRate, TURN_MOST) && below(m.laneWidth, PLACE_MOST) && below(m.roadEnd, Infinity) && soundMiddle(m.center || [])
+    && [m.leftEdge, m.leftEdgeAlpha, m.rightEdge, m.rightEdgeAlpha, m.open, m.leftOpen, m.rightOpen].every(numbers)
+    && every(m.marks, (o) => numbers(o?.xy)) && every(m.sides, (o) => numbers(o?.near) && numbers(o?.far) && numbers(o?.inner))
+    && !(made > 0 && made < Number(m.timestampEof));
+}
 /** times: seconds, ever later. */
 export function rising(times) { for (let i = 0; i < times.length; i++) if (!Number.isFinite(times[i]) || (i && !(times[i] > times[i - 1]))) return false; return true; }
 
@@ -56,10 +62,10 @@ export class LiveState {
     this.dist = 0; this.lastT = null;
     this.maneuver = null;
     this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, roadMarks: -99, plan: -99, selfdrive: -99, control: -99 };
-    this.rmLate = 0;
+    this.rmLate = 0; this.mdEof = 0;      // roadMarks' pictures from long before the last one; the newest picture of modelV2
     this.rm = null; this.plan = null;     // pretty mode: what is painted on the road, the plan's traffic light state
     // FFSD mode (ffsd_motion.js): when the comma sent the last carState, modelV2 and radarState (`made`, seconds of its own clock, 0
-    // where that is not known), when each came (`at`), and how many of them there were
+    // where that is not known), when each came (`at`), and how many of them there were (of modelV2: how many pictures)
     this.told = { cs: { made: 0, at: -99, n: 0 }, md: { made: 0, at: -99, n: 0 }, rs: { made: 0, at: -99, n: 0 } };
   }
   tell(name, t, made) { const o = this.told[name]; o.made = made; o.at = t; o.n++; }
@@ -143,8 +149,8 @@ export class LiveState {
     return Math.max(0, Math.round(m.raw - m.driven));
   }
   onRadar(r, t, made = 0) {
-    const l = r?.leadOne;
-    if (l && (unlikely(l.dRel, PLACE_MOST) || unlikely(l.yRel, PLACE_MOST) || unlikely(l.vRel, SPEED_MOST) || unlikely(l.vLead, SPEED_MOST))) return;
+    const l = r?.leadOne;      // (where it says there is none, the rest of it means nothing)
+    if (l?.status && (unlikely(l.dRel, PLACE_MOST) || unlikely(l.yRel, PLACE_MOST) || unlikely(l.vRel, SPEED_MOST) || unlikely(l.vLead, SPEED_MOST))) return;
     this.tell('rs', t, made);
     this.rs = l ? { st: !!l.status, d: l.dRel ?? 0, vr: l.vRel ?? 0, vl: Number.isFinite(l.vLead) ? l.vLead : null, radar: !!l.radar,
       y: Number.isFinite(l.yRel) ? l.yRel : 0 } : {};
@@ -152,7 +158,9 @@ export class LiveState {
   onModel(m, t, made = 0) {
     if (!m || !Array.isArray(m.laneLines) || m.laneLines.length !== 4) return;
     if (![...m.laneLines, ...(m.roadEdges || []), m.position].every((l) => every(l?.x, (v) => !unlikely(v, PLACE_MOST)) && every(l?.y, (v) => !unlikely(v, PLACE_MOST)))) return;
-    this.tell('md', t, made);
+    // the same picture sent again, or one from just before it, keeps the screen on, but nothing in it is seen once more
+    const eof = Number(m.timestampEof) * 1e-9 || 0, back = this.mdEof - eof;
+    if (!(eof > 0 && back >= 0 && back < 1)) { this.mdEof = eof; this.tell('md', t, made); }
     const xy = (l) => [Array.from(l?.x || []), Array.from(l?.y || [])];
     this.md = {
       ll: m.laneLines.map(xy), lp: Array.from(m.laneLineProbs || [0, 0, 0, 0]),
@@ -160,7 +168,7 @@ export class LiveState {
       // the model's own first lead (x from the camera, y right-positive), for cars without a radar lead
       lead: modelLead(m.leadsV3?.[0]),
       // when its picture was taken (seconds of the comma's clock) and how it means to turn: [seconds on, rad/s to the left]
-      eof: Number(m.timestampEof) * 1e-9 || 0, turn: turnPlan(m.orientationRate),
+      eof, turn: turnPlan(m.orientationRate),
     };
     this.rx.model = t;
   }

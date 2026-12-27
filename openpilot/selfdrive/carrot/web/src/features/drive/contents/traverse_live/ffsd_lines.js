@@ -348,7 +348,7 @@ export class SteadyLines extends RoadLines {
       if (!o) { o = { place: l.place, alpha: 0, past: null, beyond: false, target: 0, edge: l.edge ? 1 : 0, ends: false, on: true, looks: [] }; this.tracks.push(o); }
       o.on = true; o.target = clamp(finite(l.alpha, 1), 0, 1); o.ends = l.edge === true;
       // the model does not see what a line looks like: it keeps the look a message told for as far as that saw it, then the stock camera's
-      if (road.told || !o.looks.length || (seen && (l.known || o.told))) { if (this.look(o, l.style, l.color)) o.told = road.told; }
+      if (road.told || !o.looks.length || (seen && (l.known || o.told))) { this.look(o, l.style, l.color); o.told = road.told; }
     }
     this.tracks.sort((a, b) => a.place - b.place);
     const zero = this.along_(0), pairs = (list) => (list || []).map((x) => (Number.isFinite(x) ? this.along_(x) - zero : x));
@@ -450,9 +450,7 @@ export class SteadyLines extends RoadLines {
     this.width = this.wideNow.to(this.wide, WIDTH_RATE, dt, 0.4);
     for (const o of this.tracks) {
       o.alpha = approach(o.alpha, o.on ? o.target : 0, dt, FADE_S); o.edge = approach(o.edge, o.ends ? 1 : 0, dt, FADE_S);
-      const now = o.looks[o.looks.length - 1];
-      now.w = approach(now.w, 1, dt, FADE_S);
-      if (now.w >= 1 && o.looks.length > 1) o.looks = [now];
+      this.lookOn(o, dt, FADE_S);
     }
     this.show = approach(this.show, this.on ? 1 : 0, dt, SHOW_S);
     if (this.tracks.some((o) => !o.on && o.alpha <= 0)) this.tracks = this.tracks.filter((o) => o.on || o.alpha > 0);

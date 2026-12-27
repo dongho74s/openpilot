@@ -135,14 +135,15 @@ export function networkNavi(st, t) {
 export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsmMemo = null) {
   const cs = st.cs, sd = st.sd, cc = st.cc, md = st.md;
   const live = t - st.rx.model < 1.5;
-  // each service counts by when it came itself: one that has fallen silent says nothing, whatever still comes from the others
+  // each service counts by when it came itself: one that has fallen silent says nothing, whatever still comes from the others. Only how
+  // fast we were last stays to be read (speedKph, accel; FFSD mode says that it is not known): the road below us stands still (rollKph, road.speed)
   const car = t - st.rx.raw < STALE_S, says = t - st.rx.selfdrive < STALE_S, steers = t - st.rx.control < STALE_S, bsm = live && car ? [!!cs.lbs, !!cs.rbs] : [false, false];
   const ego = egoState(st, t);
   const longActive = (steers && !!cc.lon) || (car && says && !!cs.cen && !!sd.en);
-  const latActive = steers && !!cc.lat;
+  const latActive = steers && !!cc.lat, speedKph = ((cs.vc ?? cs.v) || 0) * 3.6;
   const input = {
-    speedKph: car ? ((cs.vc ?? cs.v) || 0) * 3.6 : 0, engaged: live && (longActive || latActive), longActive, latActive,
-    lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: t - st.told.rs.at < RADAR_STALE_S && !!st.rs.radar, accel: car ? cs.a || 0 : 0,
+    speedKph, rollKph: car ? speedKph : 0, engaged: live && (longActive || latActive), longActive, latActive,
+    lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: t - st.told.rs.at < RADAR_STALE_S && !!st.rs.radar, accel: cs.a || 0,
     alert: null, guidance: null, bsm, camLimitKph: null,
     ego, signals: ego ?? (live && car ? { left: !!cs.lb, right: !!cs.rb, hazard: !!cs.hz } : null),
   };
@@ -218,7 +219,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   input.pathEnd = px?.length ? Number(px[px.length - 1]) : NaN;   // where the model means to be at the end of its horizon
   // what is painted on the road, and the light (pretty_marks.js); nothing to add while none of it arrives
   const plan = live && t - st.rx.plan < PLAN_FRESH_S ? st.plan : null;
-  input.road = { marks: live ? st.rm : null, marksAt: st.rx.roadMarks, speed: car ? cs.v || 0 : 0, plan,
+  input.road = { marks: live ? st.rm : null, marksAt: st.rx.roadMarks, speed: car ? cs.v || 0 : 0, plan, planAt: st.rx.plan,
     navi: live && cn ? naviSignal(cn, st.rx.carrotNavi, t) : null, modelStop: Number.isFinite(input.pathEnd) ? input.pathEnd : null };
   return input;
 }
@@ -2005,7 +2006,7 @@ export function createPrettyView(options = {}) {
     const carInfo = M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null);
     const live = t - st.rx.model < 1.5, car = t - st.rx.raw < STALE_S, says = t - st.rx.selfdrive < STALE_S;
     const data = {
-      speedKph: live ? input.speedKph : 0, gear: live && car ? st.cs.gear : '', limitKph: input.limitKph ?? null,
+      speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', limitKph: input.limitKph ?? null,
       camLimitKph: input.camLimitKph ?? null,
       cruiseOn: live && ((car && !!st.cs.cen) || (says && !!st.sd.en)), cruiseKph: live && car && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
       gap: (car && st.cs.gap) || (says && Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),

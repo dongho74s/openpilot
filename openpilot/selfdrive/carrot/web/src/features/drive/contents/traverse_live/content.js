@@ -280,6 +280,7 @@ export function createTraverseLiveContent(options = {}) {
     loading = true;
     error = "";
     render();
+    let mine = null;
     try {
       const [{ runtime, models }, createRoad] = await Promise.all([mode === "3d" ? loadTraverseLiveRuntime(target) : loadTraversePrettyRuntime(target),
         mode === "ffsd" ? loadFfsdRoad3d(target) : null]);
@@ -287,11 +288,12 @@ export function createTraverseLiveContent(options = {}) {
       // Same origin by default; CarrotTraverseLiveSocketBase (e.g. "ws://127.0.0.1:8790") is for a local preview / mock comma.
       const socketBase = typeof target.CarrotTraverseLiveSocketBase === "string" ? target.CarrotTraverseLiveSocketBase : undefined;
       // pretty and FFSD mode's clock sits in the top-right corner; the buttons there show only after a tap (ctl-actions--auto)
-      view = runtime.createView({ mode, root: host, models, target, socketBase, insetTopRight: 0, createRoad });
+      view = mine = runtime.createView({ mode, root: host, models, target, socketBase, insetTopRight: 0, createRoad });
       view.start();
       return true;
     } catch (caught) {
-      try { view?.destroy(); } catch (_) { /* as much of it as there was */ }       // half a view would hide the start buttons and go on receiving
+      try { mine?.destroy(); } catch (_) { /* as much of it as there was */ }       // half a view would hide the start buttons and go on receiving
+      if (token !== startToken) return false;      // called off long ago: what is on the screen, or being loaded, is another one's
       view = null;
       error = uiText(target, ...MODE_BUTTONS.find((one) => one.mode === mode).failed);
       target.console?.warn?.("[traverse live] start failed", caught);

@@ -210,7 +210,7 @@ class SteadyPaint extends RoadPaint {
     this.toldAt = this.sureAt = -99; this.near = this.lines.near; this.heardModel = 0; this.lightAt = new Follow(); this.lightSide = new Follow();
   }
   reset() {
-    this.msg = this.heard = null; this.t = null; this.takenAt = 0; this.toldAt = -99; this.leaving = [];
+    this.msg = null; this.t = null; this.takenAt = 0; this.toldAt = -99; this.leaving = [];
     this.lines.reset(); this.sides.clear(); this.onRoad?.clear(); this.standing?.clear();
   }
   reach(near) { this.near = near; this.lines.reach(near); for (const one of this.leaving) one.reach(near); }
@@ -224,13 +224,11 @@ class SteadyPaint extends RoadPaint {
     const next = new SteadyLines(); next.reach(this.near); next.shape = this.lines.shape;
     this.lines = next; next.hear(road, pose);
   }
-  /** input: prettyInput's road; st: the live state; when: when a picture was taken, by our clock. */
-  step(input, st, types, view, t, dt, pictureAt) {
+  /** input: prettyInput's road; marks: the roadMarks that count now, or null, their picture taken at `takenAt` by our clock; st: the live state. */
+  step(input, marks, takenAt, st, types, view, t, dt) {
     const { clock } = this;
-    this.t = t;
-    if (input.marks && input.marks !== this.heard) { this.heard = input.marks; this.takenAt = pictureAt; }
-    const fresh = marksFresh(input.marks, input.marksAt, t) && t - this.takenAt < PICTURE_MAX_S;
-    if (!fresh) { if (this.msg) { this.onRoad.lose(); this.standing.lose(); this.sides.lose(); } this.msg = null; } else if (input.marks !== this.msg) { this.msg = input.marks; this.observe(input.marks); }
+    this.t = t; this.takenAt = takenAt;
+    if (!marks) { if (this.msg) { this.onRoad.lose(); this.standing.lose(); this.sides.lose(); } this.msg = null; } else if (marks !== this.msg) { this.msg = marks; this.observe(marks); }
     // while nobody tells the road, it goes on as the model sees it: the same road, by its own lines
     const { md, told } = st, live = md && t - st.rx.model < MARKS_FRESH_S;
     if (live && told.md.n !== this.heardModel) {
@@ -247,12 +245,12 @@ class SteadyPaint extends RoadPaint {
     for (const one of this.leaving) roads.push({ lines: one, w: easy(one.show) * one.square });
     if (lines) roads.push({ lines, w: easy(lines.show) * lines.square });
     const middle = lines ? (x) => lines.at(lines.lat, x) : (x) => lateralAt(view.path, Math.max(0, x)) ?? 0;
-    const marks = this.moveMarks(dt, middle), posts = this.movePosts(dt), sides = this.sides.update(clock, dt);
+    const paint = this.moveMarks(dt, middle), posts = this.movePosts(dt), sides = this.sides.update(clock, dt);
     this.sides.join(sides, lines, clock, dt);
-    const wall = this.sides.wall(sides, dt), signal = this.shine(input, marks, view, t, dt, middle);
-    const strip = this.strip.update(fresh ? input.marks.laneCount : 0, fresh ? input.marks.laneIndex : 0, dt);
+    const wall = this.sides.wall(sides, dt), signal = this.shine(input, paint, view, t, dt, middle);
+    const strip = this.strip.update(marks ? marks.laneCount : 0, marks ? marks.laneIndex : 0, dt);
     const quiet = 1 - sides.reduce((most, o) => Math.max(most, o.alpha * smooth(o.at, -30, -18) * (1 - smooth(o.at, 40, 55))), 0);
-    return { road: marks.length || posts.length || lines || signal || strip || sides.length ? { marks, posts, lines, signal, strip, sides: sides.length ? sides : null, wall, quiet } : null, roads };
+    return { road: paint.length || posts.length || lines || signal || strip || sides.length ? { marks: paint, posts, lines, signal, strip, sides: sides.length ? sides : null, wall, quiet } : null, roads };
   }
   observe(msg) {
     const pose = this.clock.at(this.takenAt), used = new Set(), road = toldRoad(msg);
@@ -298,7 +296,7 @@ class SteadyPaint extends RoadPaint {
   }
   /** The light stays where it is while we drive up to it. */
   shine(input, marks, view, t, dt, middle) {
-    const { clock } = this, before = this.light.show, signal = this.light.update({ traffic: input.plan?.traffic ?? 0, observed: input.plan?.observed ?? 0, navi: input.navi ?? null, stopX: this.stopAhead(marks, view), modelStop: input.modelStop ?? null }, t, dt, clock.v);
+    const { clock } = this, before = this.light.show, signal = this.light.update({ traffic: input.plan?.traffic ?? 0, observed: input.plan?.observed ?? 0, planAt: input.planAt, navi: input.navi ?? null, stopX: this.stopAhead(marks, view), modelStop: input.modelStop ?? null }, t, dt, clock.v);
     if (!signal) return null;
     if (before <= 0) { this.lightAt.jump(signal.forward); this.lightSide.jump(middle(signal.forward)); }
     const held = signal.forward <= 7 || signal.forward >= 60;
@@ -311,33 +309,41 @@ class SteadyPaint extends RoadPaint {
 export class FfsdMotion {
   constructor() {
     this.time = new CommaTime(); this.clock = new EgoClock(); this.paint = new SteadyPaint(this.clock); this.tracks = new Tracks(); this.way = new Way(); this.quiet = new PrettySmoother();
-    this.t = null; this.heard = { cs: 0, md: 0, rs: 0 }; this.leadAt = -99; this.signed = false;
+    this.t = null; this.heard = { cs: 0, md: 0, rs: 0 }; this.leadAt = -99; this.signed = false; this.marks = null; this.takenAt = 0;
   }
   reach(near) { this.paint.reach(near); }
   reset() { this.clock.reset(); this.paint.reset(); this.tracks.reset(); this.way = new Way(); this.heard = { cs: 0, md: 0, rs: 0 }; }
+
+  /** The roadMarks that count now, or null. This is the one place where that is decided: what is not drawn does not tell how we go either. */
+  marksNow({ marks, marksAt } = {}, t) {
+    if (!marksFresh(marks, marksAt, t)) return null;
+    if (marks !== this.marks) {
+      const eof = finite(marks.timestampEof) * 1e-9;
+      this.time.hear(finite(marks.madeAt) * 1e-9 || eof, marksAt);
+      this.marks = marks; this.takenAt = this.time.ours(eof, marksAt);
+    }
+    return t - this.takenAt < PICTURE_MAX_S ? marks : null;
+  }
 
   /** Once a drawn frame. input: prettyInput's; st: LiveState; types: the kinds of line the stock camera tells. */
   update(input, st, t, types = null) {
     if (this.t !== null && (t < this.t || t - this.t > 1)) this.reset();
     st.seen ||= [];
-    const { clock, time, heard } = this, { told, md } = st, marks = input.road?.marks, first = this.t === null, before = this.t;
+    const { clock, time, heard } = this, { told, md } = st, first = this.t === null, before = this.t;
     this.t = t;
     // our own way first: everything else lies on it
-    const marksSay = marks && marksFresh(marks, input.road.marksAt, t);
-    if (told.cs.n !== heard.cs) {
-      heard.cs = told.cs.n; time.hear(told.cs.made, told.cs.at);
-      const at = time.ours(told.cs.made, told.cs.at - CS_LATE_S), way = this.forth(st.cs, marksSay ? finite(marks.speed) : 0);
-      clock.hearSpeed(at, way * st.cs.v, way * st.cs.a); clock.hearWheel(at, st.cs.sa);
-    }
-    const modelAt = md ? time.ours(md.eof, told.md.at - MODEL_LATE_S) : t, pictured = md && told.md.n !== heard.md;
+    const moved = told.cs.n !== heard.cs, pictured = md && told.md.n !== heard.md;
+    if (moved) time.hear(told.cs.made, told.cs.at);
+    const movedAt = time.ours(told.cs.made, told.cs.at - CS_LATE_S), modelAt = md ? time.ours(md.eof, told.md.at - MODEL_LATE_S) : t;
     if (pictured) time.hear(told.md.made, told.md.at);
-    if (pictured && md.turn) clock.hearTurn(modelAt, md.turn.rates, md.turn.times);
-    const madeAt = finite(marks?.madeAt) * 1e-9, eof = finite(marks?.timestampEof) * 1e-9, wrong = madeAt > 0 && madeAt < eof;      // wrong: from another run of the comma
-    if (marksSay && marks !== this.paint.heard && !wrong) {      // (what is not drawn does not tell how we go either)
-      time.hear(madeAt || eof, input.road.marksAt);
-      const taken = time.ours(eof, input.road.marksAt);
-      if (t - taken < PICTURE_MAX_S) { clock.hearGround(taken, finite(marks.speed, NaN)); if (!md?.turn) clock.hearTurn(taken, finite(marks.yawRate)); }
+    const marks = this.marksNow(input.road, t);
+    if (moved) {
+      heard.cs = told.cs.n;
+      const way = this.forth(st.cs, marks ? finite(marks.speed) : 0);
+      clock.hearSpeed(movedAt, way * st.cs.v, way * st.cs.a); clock.hearWheel(movedAt, st.cs.sa);
     }
+    if (pictured && md.turn) clock.hearTurn(modelAt, md.turn.rates, md.turn.times);
+    if (marks && marks !== this.paint.msg) { clock.hearGround(this.takenAt, finite(marks.speed, NaN)); if (!md?.turn) clock.hearTurn(this.takenAt, finite(marks.yawRate)); }
     clock.advance(t);
     const dt = first ? 0 : t - before;
     // words, blinkers, alerts and the like as in pretty mode
@@ -346,8 +352,7 @@ export class FfsdMotion {
     if (pictured) heard.md = told.md.n;
     if (live && pictured && along.length > 1 && (along[along.length - 1][0] > WAY_LEAST_M || !this.way.now)) this.way.hear(along, clock.at(modelAt), clock);
     view.modelAt = modelAt; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
-    const pictureAt = marks ? (wrong ? -Infinity : time.ours(eof, input.road.marksAt)) : 0;
-    const { road, roads } = this.paint.step(input.road || {}, st, types, view, t, dt, pictureAt), lines = road?.lines || null;
+    const { road, roads } = this.paint.step(input.road || {}, marks, this.takenAt, st, types, view, t, dt), lines = road?.lines || null;
     view.road = road; view.roads = roads;
     // the cars; while no radarState comes the model tells whom we follow
     if (told.rs.n !== heard.rs) { heard.rs = told.rs.n; this.follow(input, time.ours(told.rs.made, told.rs.at - CS_LATE_S), t); }

@@ -25,7 +25,7 @@ shares one 100 ms tick. After 2 s without any data (car off) the tick slows to 5
 the latest carState is checked to notice the car starting. The shared raw hub, by
 contrast, polls carState at 60 Hz and retries silent services every 10 ms (+3.2 % with the car off).
 The clients of /ws/viz and /ws/viz_can are sent to one after the other, as ever. One of /ws/viz?navi=1 has a queue of its own with
-the newest of each service: however slow it is, the phone does not wait for it.
+the newest of each service: however slow it is, the phone does not wait for it. The time a CAN batch waits there counts as its frames' age.
 Everything runs only while a client is connected. Read-only: never publishes cereal messages and never sends CAN.
 """
 from __future__ import annotations
@@ -247,17 +247,30 @@ def mux(name: str, payload: bytes) -> bytes:
   return bytes([len(raw)]) + raw + payload
 
 
+_CAN_AT = len(mux(CAN_NAME, b'VC' + bytes([VERSION]))) + 2     # where the records of a multiplexed CAN batch begin
+
+
+def _older(data: bytes, ms: int) -> bytes:
+  """A multiplexed CAN batch that has waited so long: its frames are as much older."""
+  if ms <= 0:
+    return data
+  out = bytearray(data)
+  rec = np.frombuffer(out, dtype=REC, offset=_CAN_AT)
+  rec['age'] = np.minimum(rec['age'].astype(np.int64) + ms, 65535)
+  return bytes(out)
+
+
 class _Outbox:
   """What waits for one web client. Its connection may be slow: then it gets the newest of each service, and nobody else waits for it."""
 
   def __init__(self, ws: Any, failed: Any) -> None:
     self.ws, self.failed = ws, failed
-    self.waiting: dict[str, bytes] = {}
+    self.waiting: dict[str, tuple[bytes, float]] = {}      # and since when
     self.ready = asyncio.Event()
     self.task = asyncio.create_task(self._run())
 
   def put(self, name: str, data: bytes) -> None:
-    self.waiting[name] = data                        # one that still waits keeps its place in the queue
+    self.waiting[name] = data, time.monotonic()      # one that still waits keeps its place in the queue
     self.ready.set()
 
   async def _run(self) -> None:
@@ -265,7 +278,11 @@ class _Outbox:
       while True:
         await self.ready.wait()
         while self.waiting:
-          await self.ws.send_bytes(self.waiting.pop(next(iter(self.waiting))))
+          name = next(iter(self.waiting))
+          data, since = self.waiting.pop(name)
+          if name == CAN_NAME:                       # the other services carry the time they were made; here only the age tells it
+            data = _older(data, int((time.monotonic() - since) * 1000))
+          await self.ws.send_bytes(data)
         self.ready.clear()
     except Exception:
       self.failed(self.ws)
@@ -352,10 +369,9 @@ class VizHub:
             if svc not in failed:
               failed.add(svc)
               print(f"[viz] {svc}: {error!r}, tried again every {RETRY_S:g} s")
-            broken = socks.pop(svc, None)              # it rests a while; the phone's own services and CAN go on
-            if broken is not None:
-              _release(broken)
-            next_read[svc] = now + RETRY_S
+            if svc in socks:
+              _release(socks.pop(svc))                 # let go of it here: no other name may hold it on
+            next_read[svc] = now + RETRY_S             # it rests a while; the phone's own services and CAN go on
             continue
           if payload:
             got = True
