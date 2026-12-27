@@ -223,7 +223,9 @@ def cause(reason, by, facts):
     return "poweroff" if reason == "DoShutdown" else "reboot"
   if by and (reason or kernel):
     return "poweroff" if by.endswith("_poweroff") else "reboot"
-  if facts.get("agnosPowerDrop") or not (reason or kernel) and ("SMPL" in facts.get("powerOn", "") or "UVLO" in facts.get("powerOff", "")):
+  # On a 'warm' boot the power never went: the power chip still tells of an earlier cut (seen on a comma 3X, 12/27/2026)
+  cut = "'warm'" not in facts.get("powerOn", "") and ("SMPL" in facts.get("powerOn", "") or "UVLO" in facts.get("powerOff", ""))
+  if facts.get("agnosPowerDrop") or not (reason or kernel) and cut:
     return "power_loss"
   if reason or kernel or facts.get("agnosShutdown"):
     return "system_stop"                         # the OS: `sudo reboot`, its update or its own power monitor
