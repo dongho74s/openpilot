@@ -193,6 +193,22 @@ test("a result from before a change is not left to be sent", async () => {
   assert.doesNotMatch(p.panel.words(), /confirmed/);
 });
 
+test("a job nobody saw here still replaces the old result and the refusal", async () => {
+  const old = { ...ready, records: ["2026-12-27 15:01:02 처음"] };
+  const p = await page(old);
+  await p.button("시험 결과 보기").onclick();
+  assert.ok(p.button("결과 복사"));
+  await p.again({ ...old, records: [...old.records, "2026-12-27 15:09:00 /data에 2GB가 넘는 여유가 있어야 해요."] });
+  assert.equal(p.button("결과 복사"), undefined);
+  const late = await page(ready);
+  late.log.refuse = fail(409, "running");
+  late.log.reply = { ...ready, failure: "/data에 2GB가 넘는 여유가 있어야 해요." };
+  await late.button("20.8 설치하고 재부팅").onclick();
+  await late.settle();
+  assert.match(late.panel.words(), /2GB가 넘는/);
+  assert.doesNotMatch(late.panel.words(), /이미 진행 중/);
+});
+
 test("19.8 is not promised after it did not start", async () => {
   const p = await page({ ...on20, reason: "19.8을 골랐는데 켜지지 않았어요" });
   assert.match(p.panel.words(), /약 1GB를 새로 받아야/);

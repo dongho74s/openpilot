@@ -31,8 +31,8 @@ def c3(monkeypatch, tmp_path):
   class Device:
     module = script
     calls = started
-    def set(self, version=OLD, model='comma tici', onroad='0', updater='idle', allowed=True, age=0, **trial):
-      script.PARKED.write_text(json.dumps({'t': time.monotonic() - age, 'allowed': allowed}))
+    def set(self, version=OLD, model='comma tici', onroad='0', updater='idle', allowed=True, heard=True, age=0, **trial):
+      script.PARKED.write_text(json.dumps({'t': time.monotonic() - age, 'allowed': allowed, 'ignition_heard': heard}))
       script.MODEL.write_text(model + '\0')
       script.VERSION.write_text(version + '\n')
       (script.PARAMS / 'IsOnroad').write_text(onroad)
@@ -117,12 +117,27 @@ def test_an_unreadable_trial_offers_nothing(c3):
 
 
 @pytest.mark.parametrize(('state', 'code'), [({'onroad': '1'}, 'drive'), ({'onroad': ''}, 'drive'), ({'allowed': False}, 'drive'),
-                                              ({'age': 9}, 'drive'), ({'updater': 'downloading...'}, 'update')])
+                                              ({'updater': 'downloading...'}, 'update')])
 def test_nothing_starts_in_a_drive_or_during_an_update(c3, state, code):
   for version, trial, body in ((OLD, {}, ON), (NEW, {'phase': 'confirmed'}, OFF)):
     c3.set(version, **state, **trial)
     assert ask()[1]['blocked'] == code
     assert ask(body) == (409, {'ok': False, 'code': code, 'error': code}) and c3.calls == []
+
+
+@pytest.mark.parametrize('state', [{'age': 9}, {'heard': False}])
+def test_going_back_does_not_need_a_manager_or_a_panda_that_answers(c3, state):
+  c3.set(**state)
+  assert ask()[1]['blocked'] == 'drive' and ask(ON)[1]['code'] == 'drive'
+  c3.set(NEW, phase='confirmed', **state)
+  assert ask()[1]['blocked'] == '' and ask(OFF)[0] == 200
+
+
+@pytest.mark.parametrize(('args', 'action'), [(('c3_agnos20.py', 'on'), 'on'), (('scripts/c3_agnos20.py', 'off', '--now'), 'off'),
+                                             (('scripts/c3_agnos20.py', 'watch'), None), (('nano', 'c3_agnos20.py'), None)])
+def test_it_is_also_seen_when_it_runs_in_a_terminal(c3, args, action):
+  c3.process(78, 'python3', *args)
+  assert (ask()[1]['job'] or {}).get('action') == action
 
 
 @pytest.mark.parametrize(('lines', 'stage', 'percent'), [

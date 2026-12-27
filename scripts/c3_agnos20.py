@@ -4,6 +4,7 @@
   python3 scripts/c3_agnos20.py on       write 20.8 to the unused slot, then reboot into it
   python3 scripts/c3_agnos20.py off      go back to 19.8 (still on the other slot, nothing to download)
   python3 scripts/c3_agnos20.py status   what runs now, for a report
+  python3 scripts/c3_agnos20.py off --now   the same as off when openpilot hangs, over SSH only
 
 The kernel is the C3 build of the AGNOS 20.8 that C3X and C4 already run; the system image is the same file. The five
 bootloader images are the ones of 19.8. AGNOS 20.8 no longer sets up the C3's own pins, so launch_chffrplus.sh calls
@@ -13,13 +14,15 @@ is left again after three starts without that: here when Linux comes up, by the 
 One file, TRIAL, holds it all. Only "on" creates it, right before it switches slots, and 19.8 starting again removes it.
 Without it the launcher and the updater want 19.8 on every C3, as before.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+import ctypes
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -43,6 +46,7 @@ PARAMS = Path("/data/params/d")
 PARKED = Path("/dev/shm/carrot_parked.json")  # openpilot/system/manager/parked.py rewrites it twice a second
 PARKED_FRESH_S = 2
 REPO_LOCK = Path("/tmp/carrot_repo_update.lock")  # openpilot/common/repo_update.py
+INSTALL_POLL_S = 5
 REPO_LOCK_WAIT_S = 30  # the web settings also take it for a moment to look for an update
 MODEL = Path("/sys/firmware/devicetree/base/model")
 VERSION = Path("/VERSION")
@@ -62,8 +66,8 @@ PANDA_IDS = {(v, p) for v in ("bbaa", "3801") for p in ("ddcc", "ddee")} | {("04
 MAX_UNCONFIRMED_BOOTS = 3
 HEALTHY_SECONDS = 60
 MIN_FREE_BYTES = 2_000_000_000
-# What a report must not pass on: a login in an address, an IPv4 address, an IPv6 or hardware address (a time has fewer colons), a VIN
-PRIVATE = re.compile(r"(?<=://)[^/\s@]+(?=@)|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<![\w:])(?:[0-9a-fA-F]{0,4}:){3,7}[0-9a-fA-F]{0,4}(?![\w:])|"
+# What a report must not pass on: a login or the query in an address, an IPv4 address, an IPv6 or hardware address (a time has fewer colons), a VIN
+PRIVATE = re.compile(r"(?<=://)[^/\s@]+(?=@)|(?<=\S)[?#]\S+|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<![\w:])(?:[0-9a-fA-F]{0,4}:){3,7}[0-9a-fA-F]{0,4}(?![\w:])|"
                      r"(?<![\w:])[0-9a-fA-F:]*::[0-9a-fA-F:]*(?![\w:])|\b[A-HJ-NPR-Z0-9]{17}\b")
 # Exit codes of "boot", read by launch_chffrplus.sh. While 20.8 is tried, a crash counts as UNCONFIRMED.
 UNCONFIRMED, REBOOT = 10, 11
@@ -287,7 +291,7 @@ def pids_of(name: str) -> list[int]:
 def health() -> dict:
   hub = GPIO / f"gpio{HUB_RST_N}"
   return {
-    "manager": pids_of("./manager.py"),
+    "manager": pids_of("./manager.py") if parked() else [],  # one that hangs says nothing
     "ui": pids_of("openpilot.selfdrive.ui.ui"),
     "pandad": pids_of("./pandad"),
     "pins": (read(hub / "direction"), read(hub / "value")) == ("out", "1") and
@@ -345,9 +349,11 @@ def stay(reason: str) -> int:
   return 0
 
 
-def confirm() -> None:
+def confirm(seen: dict) -> None:
   if load_trial().get("phase") != "testing":
     return
+  if health() != seen:
+    raise TrialError("프로그램이 다시 켜져서 아직 확정하지 않아요")
   result = sudo("abctl", "--set_success")
   if result.returncode != 0:
     raise TrialError(f"슬롯을 확정하지 못했어요: {result.stdout.strip()}")
@@ -367,10 +373,10 @@ def watch(poll: float = 5.0) -> None:
     elif time.monotonic() - since >= HEALTHY_SECONDS:
       seen = None
       try:
-        if openpilot_python(PANDA_ANSWERS) and health() == now:
-          only_one(confirm)
+        if openpilot_python(PANDA_ANSWERS):
+          only_one(lambda now=now: confirm(now))
           continue
-        log("판다가 대답하지 않거나 프로그램이 다시 켜져서 아직 확정하지 않아요")
+        log("판다가 대답하지 않아서 아직 확정하지 않아요")
       except TrialError as e:
         log(str(e))
     time.sleep(poll)
@@ -383,24 +389,39 @@ def require_c3() -> None:
     raise TrialError("sudo 없이 실행해 주세요.")
 
 
-def parked() -> bool | None:
-  """Whether the manager says the car is off or in P; None when it says nothing now. IsOnroad is also 0 with the ignition on
-  while something keeps openpilot from starting, such as the heat."""
+def parked() -> dict | None:
+  """What the manager says about the car now, or None when it says nothing. "allowed": off or in P. IsOnroad is also 0 with the
+  ignition on while something keeps openpilot from starting, such as the heat."""
   try:
     state = json.loads(PARKED.read_text())
-    return bool(state["allowed"]) if 0 <= time.monotonic() - state["t"] <= PARKED_FRESH_S else None
+    return state if 0 <= time.monotonic() - state["t"] <= PARKED_FRESH_S and "allowed" in state else None
   except (OSError, ValueError, KeyError, TypeError):
     return None
 
 
-def require_parked(manager_needed: bool = True, manager_stopping: bool = False) -> None:
-  # IsOnroad survives a reboot; only a running manager keeps it true. Going back must also work without one: then nothing
-  # drives the car.
-  if pids_of("./manager.py"):
-    if read(PARAMS / "IsOnroad") != "0" or parked() not in ((True, None) if manager_stopping else (True,)):
-      raise TrialError("주행 중이거나 주차 상태를 알 수 없어요. 시동을 끄고 다시 해 주세요.")
-  elif manager_needed:
+def require_parked(back: bool = False, hung: bool = False) -> None:
+  """back: going back must work without a manager and with one that hangs. Neither starts to drive the car. hung: IsOnroad may be
+  from before the reboot, since only a running manager keeps it true."""
+  manager, state = pids_of("./manager.py"), parked()
+  if not (manager or back):
     raise TrialError("오픈파일럿이 켜진 뒤에 다시 해 주세요.")
+  # Without a panda the ignition reads as off, which must not keep a C3 on a 20.8 that does not find its panda.
+  fine = (state is None or state["allowed"]) if back else state and state["allowed"] and state.get("ignition_heard")
+  if not fine or (manager and not hung and read(PARAMS / "IsOnroad") != "0"):
+    raise TrialError("주행 중이거나 주차 상태를 알 수 없어요. 시동을 끄고 다시 해 주세요.")
+
+
+def require_no_restart() -> None:
+  """Who restarts the comma by itself looks for LOCK and asks for the restart under this lock (automatic_shutdown.restart_lock).
+  LOCK is already ours, so one of the two sees the other."""
+  fd = os.open(PARAMS, os.O_RDONLY | os.O_DIRECTORY)
+  try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    asked = any(read(PARAMS / name) == "1" for name in ("DoReboot", "DoShutdown", "DoUninstall"))
+  finally:
+    os.close(fd)
+  if asked:
+    raise TrialError("콤마가 곧 다시 켜져요. 켜진 뒤에 다시 해 주세요.")
 
 
 def require_no_update() -> None:
@@ -417,13 +438,33 @@ def update_waits() -> bool:
   return not any(path.lstat().st_mtime > init.stat().st_mtime for path in (git, *git.rglob("*")))
 
 
+def end_with_parent() -> None:
+  if sys.platform == "linux":
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+
+
+def install(command: list[str]) -> bool:
+  """Never longer than this process, whose locks tell the others that something is written, and not without a manager: a start of
+  openpilot waits five minutes for REPO_LOCK and then stays on its recovery page."""
+  process, alone = subprocess.Popen(command, cwd=REPO, preexec_fn=end_with_parent), 0
+  while True:
+    try:
+      return process.wait(INSTALL_POLL_S) == 0
+    except subprocess.TimeoutExpired:
+      alone = 0 if pids_of("./manager.py") else alone + 1
+    if alone >= 3:
+      process.terminate()
+      process.wait()
+      raise TrialError("오픈파일럿이 꺼지거나 다시 켜져서 설치를 멈췄어요. 계속 19.8로 켜져요. 다시 하면 이어서 받아요.")
+
+
 def reboot() -> None:
   try:
-    require_parked(manager_needed=False)
+    require_parked(back=True)
     say("재부팅할게요.")
     if pids_of("./manager.py") and openpilot_python(REQUEST_REBOOT):
       time.sleep(60)
-      require_parked(manager_needed=False, manager_stopping=True)
+      require_parked(back=True)
   except TrialError:
     say("시동이 켜져 있어서 지금은 재부팅하지 않아요. 다음에 다시 켜질 때 적용돼요.")
     return
@@ -432,8 +473,8 @@ def reboot() -> None:
 
 
 def on() -> None:
-  require_c3()
   require_parked()
+  require_no_restart()
   require_no_update()
   version, boot_id = read(VERSION), BOOT_ID.read_text(encoding="utf-8").strip()
   if version == NEW_VERSION:
@@ -458,13 +499,14 @@ def on() -> None:
     raise TrialError(f"지금 쓰는 19.8이 배포판과 달라서, 20.8이 안 될 때 돌아올 곳을 확인할 수 없어요: {problem}")
 
   require_parked()
+  require_no_update()
   # agnos.py knows a system image by a mark behind it. 19.8 is larger, so its mark would outlive 20.8 in front of it.
   old_system = next(p for p in json.loads(MANIFESTS[OLD_VERSION].read_text(encoding="utf-8")) if p["name"] == "system")
   with (PARTITIONS / f"system{target}").open("r+b") as f:
     f.seek(old_system["size"])
     f.write(b"\0" * 64)
   say("20.8을 쓰지 않는 슬롯에 받아 설치해요(약 500MB). 지금 쓰는 19.8 슬롯은 그대로예요.")
-  if subprocess.run([*agnos, str(manifest)], cwd=REPO).returncode != 0:
+  if not install([*agnos, str(manifest)]):
     raise TrialError("설치하지 못했어요. 계속 19.8로 켜져요. 같은 명령을 다시 하면 이어서 받아요.")
 
   require_parked()
@@ -481,9 +523,8 @@ def on() -> None:
   reboot()
 
 
-def off() -> None:
-  require_c3()
-  require_parked(manager_needed=False)
+def off(hung: bool = False) -> None:
+  require_parked(back=True, hung=hung)
   require_no_update()
   version = VERSION.read_text(encoding="utf-8").strip()
   if version != NEW_VERSION:
@@ -512,11 +553,7 @@ def off() -> None:
 
 @contextmanager
 def no_git():
-  """The updates from the web settings replace these files under this lock, without the updater. Not without a manager: a start
-  that hangs holds the lock, and going back must work then too."""
-  if not pids_of("./manager.py"):
-    yield
-    return
+  """The updates from the web settings replace these files under this lock, without the updater."""
   with os.fdopen(os.open(REPO_LOCK, os.O_CREAT | os.O_RDWR, 0o600), "r+") as f:
     end = time.monotonic() + REPO_LOCK_WAIT_S
     while True:
@@ -525,12 +562,13 @@ def no_git():
         break
       except BlockingIOError:
         if time.monotonic() >= end:
-          raise TrialError("소프트웨어 업데이트가 진행 중이에요. 끝난 뒤에 다시 해 주세요.") from None
+          raise TrialError("소프트웨어 업데이트나 오픈파일럿 시작이 진행 중이에요. 끝난 뒤에 다시 해 주세요. " +
+                           "시작이 멈춘 상태에서 off를 하려면 SSH에서 off --now를 쓰세요.") from None
         time.sleep(1)
     yield
 
 
-def only_one(command):
+def only_one(command, files=nullcontext):
   LOCK.parent.mkdir(parents=True, exist_ok=True)
   with LOCK.open("a") as f:
     try:
@@ -540,7 +578,7 @@ def only_one(command):
     f.truncate(0)
     f.write(str(os.getpid()))
     f.flush()
-    with no_git():
+    with files():
       return command()
 
 
@@ -562,17 +600,21 @@ def status() -> None:
 
 
 def main() -> int:
-  command = sys.argv[1] if len(sys.argv) == 2 else ""
+  command = " ".join(sys.argv[1:])
   try:
+    if command.startswith("o"):
+      require_c3()  # before LOCK, which others wait for
     match command:
       case "boot":
         return boot()
       case "watch":
         watch()
       case "on":
-        only_one(on)
+        only_one(on, no_git)
       case "off":
-        only_one(off)
+        only_one(off, no_git)
+      case "off --now":
+        only_one(lambda: off(hung=True))  # a start that hangs holds the lock
       case "status":
         status()
       case _:

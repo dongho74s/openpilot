@@ -63,11 +63,12 @@ def running():
   t = trial()
   for path in t.PROC.glob('[0-9]*/cmdline'):
     args = t.read(path).split('\0')
-    if args[-1] in ('on', 'off') and any(Path(arg).name == SCRIPT.name for arg in args[:-1]):
+    action = next((after for arg, after in zip(args, args[1:], strict=False) if Path(arg).name == SCRIPT.name), None)
+    if action in ('on', 'off'):
       try:
-        return args[-1], os.readlink(path.parent / 'fd/1') == str(OUTPUT)
+        return action, os.readlink(path.parent / 'fd/1') == str(OUTPUT)
       except OSError:
-        return args[-1], False
+        return action, False
   return None, False
 
 
@@ -103,7 +104,7 @@ def status():
   if offer and not action:
     try:
       blocked = 'drive'
-      t.require_parked(manager_needed=offer == 'on')
+      t.require_parked(back=offer == 'off')
       blocked = 'update'
       t.require_no_update()
       blocked = 'waits' if offer == 'on' and t.update_waits() else ''

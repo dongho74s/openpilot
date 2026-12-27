@@ -134,8 +134,10 @@ async function refreshC3Agnos() {
   try {
     const value = await getJson(C3_AGNOS_API);
     if (turn === c3Agnos.turn && !c3Agnos.acting) {  // not one from before the tap
-      if (value.job || value.blocked) c3Agnos.failure = "";  // the panel says it itself, and it ends some time
-      if (value.job || value.phase !== c3Agnos.value?.phase) c3Agnos.report = null;  // no longer what a tester should send
+      const before = c3Agnos.value;
+      const news = value.phase !== before?.phase || value.failure !== before?.failure || String(value.records) !== String(before?.records);
+      if (value.job || value.blocked || c3Agnos.failure === "running") c3Agnos.failure = "";  // the panel says it itself, and it ends some time
+      if (value.job || news) c3Agnos.report = null;  // no longer what a tester should send. A short job is only seen by what it left
       c3Agnos.value = value;
     }
     over = !value.c3;

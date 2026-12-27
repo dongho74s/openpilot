@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -81,12 +82,12 @@ class Device:
   def sleep(self, seconds):
     self.now += seconds
     if self.m.pids_of("./manager.py"):
-      self.parked(self.allowed)
+      self.parked(self.allowed, self.heard)
     self.on_sleep()
 
-  def parked(self, allowed):
-    self.allowed = allowed
-    self.m.PARKED.write_text(json.dumps({"t": self.now, "allowed": allowed}))
+  def parked(self, allowed, heard=True):
+    self.allowed, self.heard = allowed, heard
+    self.m.PARKED.write_text(json.dumps({"t": self.now, "allowed": allowed, "ignition_heard": heard}))
 
   def openpilot_python(self, code):
     self.calls.append("DoReboot" if "DoReboot" in code else "listen")
@@ -420,33 +421,48 @@ def test_without_a_trial_20_8_only_gets_its_pins(device):
 
 
 @pytest.mark.parametrize("model", ["comma tizi", "comma mici", ""])
-def test_other_devices_are_left_alone(device, model):
+def test_other_devices_are_left_alone(device, monkeypatch, model):
   d = device(version=NEW, model=model)
-  for command in (d.m.boot, d.m.on, d.m.off):
-    with pytest.raises(d.m.TrialError):
-      command()
-  assert d.calls == [] and not list(d.m.GPIO.iterdir())
+  for arguments in (["on"], ["off"], ["off", "--now"]):
+    monkeypatch.setattr(d.m.sys, "argv", ["c3_agnos20.py", *arguments])
+    assert d.m.main() == 1
+  with pytest.raises(d.m.TrialError):
+    d.m.boot()
+  assert d.calls == [] and not list(d.m.GPIO.iterdir()) and not d.m.LOCK.exists()  # the shutdown timer waits for LOCK
 
 
 @pytest.fixture
 def install(monkeypatch):
-  def fake(d, reachable=True, installs=True, switches=True, during=lambda: None):
+  def fake(d, reachable=True, installs=True, switches=True, during=lambda: None, before=lambda: None):
     d.urls, d.runs = [], []
     def urlopen(request, timeout):
       d.urls.append(request.full_url)
+      before()
       if not reachable:
         raise OSError("offline")
       return open(os.devnull)
     def run(command, **kw):
       d.runs.append(command[2:])
-      assert command[-1] == str(TICI_DIR / "agnos-tici-20.json")
-      if "--verify" in command:
-        assert d.phase == "testing"  # on record before the slot changes
-        d.active = "_b"
-        return subprocess.CompletedProcess(command, 0 if switches else 1)
-      assert not d.m.TRIAL.exists()
-      during()
-      return subprocess.CompletedProcess(command, 0 if installs else 1)
+      assert command[-1] == str(TICI_DIR / "agnos-tici-20.json") and "--verify" in command
+      assert d.phase == "testing"  # on record before the slot changes
+      d.active = "_b"
+      return subprocess.CompletedProcess(command, 0 if switches else 1)
+    class Installer:
+      def __init__(self, command, **kw):
+        d.runs.append(command[2:])
+        assert command[-1] == str(TICI_DIR / "agnos-tici-20.json") and not d.m.TRIAL.exists()
+        self.waits, self.ended = 0, False
+      def wait(self, timeout=None):
+        self.waits += 1
+        if self.waits == 1:
+          during()
+        if not self.ended and (self.waits < 4 or not d.m.pids_of("./manager.py")):
+          assert timeout and self.waits < 9
+          raise subprocess.TimeoutExpired("agnos.py", timeout)
+        return 0 if installs else 1
+      def terminate(self):
+        self.ended = True
+    monkeypatch.setattr(d.m.subprocess, "Popen", Installer)
     monkeypatch.setattr(d.m.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(d.m.subprocess, "run", run)
     monkeypatch.setattr(d.m.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(9e9, 1e9, 8e9))
@@ -508,7 +524,8 @@ def test_on(device, install):
 
 
 @pytest.mark.parametrize("problem", ["offline", "install", "switch", "starts driving", "ignition", "ignition on", "other kernel", "slot", "no manager",
-                                     "no IsOnroad", "no boot id", "updating", "update waits", "update came"])
+                                     "no IsOnroad", "no boot id", "updating", "update waits", "update came", "update starts", "no ignition signal",
+                                     "restart asked", "openpilot restarts"])
 def test_on_leaves_19_8_selected_when_anything_fails(device, install, problem):
   d = device(version=OLD)
   if problem != "no manager":
@@ -525,19 +542,29 @@ def test_on_leaves_19_8_selected_when_anything_fails(device, install, problem):
     d.m.BOOT_ID.unlink()
   if problem == "updating":
     (d.m.PARAMS / "UpdaterState").write_text("downloading...")
+  if problem == "no ignition signal":  # without a panda it reads as off
+    d.parked(True, heard=False)
+  if problem == "restart asked":
+    (d.m.PARAMS / "DoReboot").write_text("1")
   waiting = overlay(d, finalized=problem == "update waits")
+  def before():
+    if problem == "update starts":
+      (d.m.PARAMS / "UpdaterState").write_text("downloading...")
   def during():
+    if problem == "openpilot restarts":
+      shutil.rmtree(d.m.PROC)
+      d.m.PROC.mkdir()
     if problem == "starts driving":
       d.openpilot(onroad="1")
     if problem == "ignition":
       d.parked(False)
     if problem == "update came":
       waiting.touch()
-  install(d, reachable=problem != "offline", installs=problem != "install", switches=problem != "switch", during=during)
+  install(d, reachable=problem != "offline", installs=problem != "install", switches=problem != "switch", during=during, before=before)
   with pytest.raises((d.m.TrialError, OSError)):
     d.m.on()
   assert "reboot" not in d.calls and not d.m.TRIAL.exists() and d.active == "_a"
-  assert len(d.runs) == {"install": 1, "starts driving": 1, "ignition": 1, "update came": 1, "switch": 2}.get(problem, 0)
+  assert len(d.runs) == {"install": 1, "starts driving": 1, "ignition": 1, "update came": 1, "openpilot restarts": 1, "switch": 2}.get(problem, 0)
   untouched = (d.m.PARTITIONS / "system_b").read_bytes() == (d.m.PARTITIONS / "system_a").read_bytes()
   assert untouched is not bool(d.runs)
 
@@ -551,22 +578,49 @@ def test_on_and_off_refuse_while_driving(device):
   assert d.calls == []
 
 
-@pytest.mark.parametrize("says", ["ignition on", "stopped", "nothing", "broken"])
-def test_off_refuses_when_the_manager_does_not_say_parked(device, says):
+@pytest.mark.parametrize("manager", [True, False])
+def test_off_refuses_while_the_car_is_on(device, manager):
+  d = device(version=NEW)
+  if manager:
+    d.openpilot()
+  d.trial(phase="confirmed")
+  d.parked(False)
+  for hung in (False, True):
+    with pytest.raises(d.m.TrialError, match="주차 상태"):
+      d.m.off(hung=hung)
+  assert d.calls == [] and d.phase == "confirmed"
+
+
+@pytest.mark.parametrize("says", ["stopped", "nothing", "broken", "no ignition signal"])
+def test_a_manager_that_hangs_or_finds_no_panda_does_not_keep_from_going_back(device, says):
   d = device(version=NEW)
   d.openpilot()
   d.trial(phase="confirmed")
-  if says == "ignition on":
-    d.parked(False)
-  elif says == "stopped":
+  if says == "stopped":
     d.now += 5
   elif says == "nothing":
     d.m.PARKED.unlink()
-  else:
+  elif says == "broken":
     d.m.PARKED.write_text("[]")
-  with pytest.raises(d.m.TrialError, match="주차 상태"):
-    d.m.off()
-  assert d.calls == [] and d.phase == "confirmed"
+  else:
+    d.parked(True, heard=False)
+  d.m.off()
+  assert d.active == "_a" and d.phase == "returning"
+
+
+def test_a_manager_that_hangs_is_not_confirmed(device):
+  d = device(version=NEW)
+  d.trial(phase="testing", boots=1, boot_id="first")
+  d.openpilot()
+  start = d.now
+  def silent():
+    d.m.PARKED.unlink(missing_ok=True)
+    if d.now - start > 300:
+      raise KeyboardInterrupt
+  d.on_sleep = silent
+  with pytest.raises(KeyboardInterrupt):
+    d.m.watch()
+  assert d.phase == "testing" and not any("--set_success" in call for call in d.calls)
 
 
 def test_a_manager_that_hangs_while_it_stops_does_not_keep_it_on(device):
@@ -590,22 +644,30 @@ def test_an_update_from_the_web_settings_is_waited_for(device):
   d.openpilot()
   with git_runs(d) as f:
     start = d.now
-    with pytest.raises(d.m.TrialError, match="업데이트가 진행 중"):
-      d.m.only_one(lambda: pytest.fail("ran"))
+    with pytest.raises(d.m.TrialError, match="업데이트나 오픈파일럿 시작이 진행 중"):
+      d.m.only_one(lambda: pytest.fail("ran"), d.m.no_git)
     assert 30 <= d.now - start < 35
     d.on_sleep = lambda: fcntl.flock(f, fcntl.LOCK_UN)  # only looked for one
     def again():
       fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     with pytest.raises(BlockingIOError):  # and none starts meanwhile
-      d.m.only_one(again)
+      d.m.only_one(again, d.m.no_git)
     again()
 
 
-def test_a_start_that_hangs_does_not_keep_from_going_back(device):
+@pytest.mark.parametrize("manager", [True, False])
+def test_a_start_that_hangs_does_not_keep_from_going_back(device, monkeypatch, manager):
   d = device(version=NEW)
   d.trial(phase="testing", boots=1)
-  with git_runs(d):  # launch_chffrplus.sh holds it until the manager is up
-    d.m.only_one(d.m.off)
+  if manager:  # hangs in its preparations, with IsOnroad from before the reboot
+    d.openpilot(onroad="1")
+    d.m.PARKED.unlink()
+    d.on_sleep = lambda: d.m.PARKED.unlink(missing_ok=True)
+  with git_runs(d):  # launch_chffrplus.sh holds it until the manager is up. It may also be an update
+    monkeypatch.setattr(d.m.sys, "argv", ["c3_agnos20.py", "off"])
+    assert d.m.main() == 1 and d.calls == [] and "off --now" in d.m.LOG.read_text()
+    monkeypatch.setattr(d.m.sys, "argv", ["c3_agnos20.py", "off", "--now"])
+    assert d.m.main() == 0
   assert d.active == "_a" and d.phase == "returning"
 
 
@@ -619,8 +681,11 @@ def test_the_car_does_not_shut_down_during_the_installation(device):
   assert d.m.only_one(running)
   d.process(os.getpid(), "/usr/local/venv/bin/python3", "/data/openpilot/scripts/c3_agnos20.py", "on")
   assert d.m.only_one(running)
-  d.process(os.getpid(), "bash", "another")
-  assert not running()
+  d.process(os.getpid(), "python3", "c3_agnos20.py", "on")
+  assert d.m.only_one(running)
+  for other in (["bash", "another"], ["python3", "scripts/c3_agnos20.py", "off"], ["python3", "scripts/c3_agnos20.py"]):
+    d.process(os.getpid(), *other)
+    assert not running()
   shutil.rmtree(d.m.PROC / str(os.getpid()))
   assert not running()
 
@@ -628,13 +693,14 @@ def test_the_car_does_not_shut_down_during_the_installation(device):
 def test_a_report_hides_addresses_and_the_vin(device, monkeypatch, capsys):
   d = device(version=NEW)
   journal = "\n".join(["network failed to reach 192.0.2.53", "[2001:db8::7]:443 timed out", "aa:bb:cc:dd:ee:ff failed",
-                       "https://me:secret@example.com/x.git failed", "car 1G1FAKE0000000001 failed", "std::thread failed at 10:20:30"])
+                       "https://me:secret@example.com/x.git failed", "car 1G1FAKE0000000001 failed", "std::thread failed at 10:20:30",
+                       "https://example.com/status?token=hidden1&x=2 failed", "GET /a?key=hidden2 failed"])
   monkeypatch.setattr(d.m, "sudo", lambda *a, **kw: subprocess.CompletedProcess(a, 0, journal if a[0] == "journalctl" else "_b"))
   d.m.log("20.8로 켜졌어요 (10.0.0.5)")
   capsys.readouterr()
   d.m.status()
   text = capsys.readouterr().out
-  for private in ("192.0.2", "2001", "db8", "aa:bb", "ee:ff", "secret", "1G1FAKE", "10.0.0"):
+  for private in ("192.0.2", "2001", "db8", "aa:bb", "ee:ff", "secret", "1G1FAKE", "10.0.0", "hidden"):
     assert private not in text
   assert "example.com" in text and "std::thread failed at 10:20:30" in text and NEW in text and "20.8로 켜졌어요" in text
 
@@ -694,6 +760,20 @@ def test_off_installs_19_8_again_when_the_other_slot_cannot_be_used(device):
   with pytest.raises(d.m.TrialError, match="설치하는 중"):
     d.m.off()
   assert d.calls == [] and d.active == "_b"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux ends a child with its parent")
+def test_the_installer_ends_with_the_script():
+  code = f"import importlib.util as u, subprocess; s = u.spec_from_file_location('c', {str(SCRIPT)!r}); m = u.module_from_spec(s); " \
+         "s.loader.exec_module(m); p = subprocess.Popen(['sleep', '60'], preexec_fn=m.end_with_parent); print(p.pid, flush=True); p.wait()"
+  with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as process:
+    child = Path(f"/proc/{process.stdout.readline().strip()}/stat")
+    process.kill()
+    process.wait()
+  end = time.monotonic() + 5
+  while child.exists() and child.read_text().split()[2] != "Z" and time.monotonic() < end:
+    time.sleep(0.05)
+  assert not child.exists() or child.read_text().split()[2] == "Z"
 
 
 def test_on_and_off_do_not_run_together(device):

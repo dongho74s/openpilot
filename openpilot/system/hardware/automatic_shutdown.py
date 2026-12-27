@@ -47,7 +47,8 @@ def agnos_trial_running(lock=Path("/data/hlpilot/agnos20-c3.lock"), proc=Path("/
   """scripts/c3_agnos20.py is downloading and installing AGNOS 20.8 on a C3 and restarts it itself. The file stays behind, so the
   process counts."""
   try:
-    return b"/c3_agnos20.py\0on\0" in b"/" + (proc / str(int(lock.read_text())) / "cmdline").read_bytes()
+    args = (proc / str(int(lock.read_text())) / "cmdline").read_bytes().split(b"\0")
+    return any(os.path.basename(name) == b"c3_agnos20.py" and command == b"on" for name, command in zip(args, args[1:], strict=False))
   except (OSError, ValueError):
     return False
 
