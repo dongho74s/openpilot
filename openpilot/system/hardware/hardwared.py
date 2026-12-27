@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import contextlib
 import fcntl
 import os
 import queue
@@ -160,7 +161,8 @@ def usb_power_thread(end_event):
     except Exception:
       if not failed:
         failed = True
-        cloudlog.exception("Error refusing usb power")
+        with contextlib.suppress(Exception):
+          cloudlog.exception("Error refusing usb power")
     end_event.wait(1.)
 
 
@@ -532,10 +534,11 @@ def main():
 
   for t in threads + ([wifi_guard] if wifi_guard else []):
     t.start()
-  if TICI:
-    threading.Thread(target=usb_power_thread, args=(end_event,), daemon=True).start()
 
   try:
+    if TICI:
+      with contextlib.suppress(Exception):
+        threading.Thread(target=usb_power_thread, args=(end_event,), daemon=True).start()
     while True:
       time.sleep(1)
       if not all(t.is_alive() for t in threads) or (wifi_guard and not wifi_guard.is_alive()):
