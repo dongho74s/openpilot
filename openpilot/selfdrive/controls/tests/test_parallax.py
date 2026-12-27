@@ -602,6 +602,20 @@ def test_the_path_does_not_jump_when_the_wheel_comes_back_soon():
   assert .001 < w.shifts[back - 1] < .006 and np.abs(np.diff(w.shifts[back - 5:])).max() < .0004
 
 
+def test_no_edge_where_little_is_left():
+  """One late picture: at .01997 m/s^2 between the two the weight was 0 after it, at .02002 it was .99 (Codex review)."""
+  weights = []
+  for difference in np.arange(0., .03, .0005):
+    s, m = ParallaxSteering(NO_LINES), model(0.)
+    s.active = True
+    for _ in range(100):
+      s.plan(m, difference / 16 ** 2, 16., DT_CTRL)
+    s.active = False
+    s.plan(m, difference / 16 ** 2, 16., DT_CTRL)
+    weights.append(s.weight)
+  assert weights[0] == 0. and weights[-1] == pytest.approx(.99) and 0. <= min(np.diff(weights)) and max(np.diff(weights)) < .03
+
+
 def test_a_change_of_the_setting_does_not_move_the_path_at_once():
   w = Wheel(EVERYWHERE).go(1.5, .1, 0., .002)
   for where in (NO_LINES, EVERYWHERE, NOWHERE):

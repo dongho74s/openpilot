@@ -142,7 +142,7 @@ class ParallaxSteering:
   LINE, NO_LINE = .4, .3  # line_beside() above or below it. A line that the car was over still had .4 to .5
   LINE_AFTER, NO_LINE_AFTER = .1, .3  # s of it: the wheel does not change hands for a line that flickers, and sooner to the model
   TAKE_OVER = .5  # s from the curvature of before to its own, where the lines end
-  GONE = .02  # m/s^2 between the two paths, of what is left after a hand-back
+  LITTLE = .02  # m/s^2 between the two paths after a hand-back: below it the weight goes too, the sooner the less it is
   SMOOTH = .1  # s, controlsd's filter of the model's curvature: both come in steps of 50 ms
 
   def __init__(self):
@@ -219,8 +219,8 @@ class ParallaxSteering:
     if not self.active and self.where != EVERYWHERE:
       # What is left only gets less, and once it has gone the next way over starts anew: the model may see a bend by now, which the request
       # follows later.
-      gone = shift * self.shift <= 0. or abs(shift) * v_ego ** 2 < self.GONE
-      self.weight = 0. if gone else min(self.weight, self.shift / shift)
+      same_side = shift * self.shift > 0.
+      self.weight = min(self.weight, self.shift / shift) * min(1., abs(shift) * v_ego ** 2 / self.LITTLE) if same_side else 0.
     self.shift = self.weight * shift
     return plan_for_steering(model, curvature, v_ego, self.weight) if self.weight > 0. else model
 
