@@ -31,6 +31,19 @@ Note as much of the following as possible:
 
 “At about 14:32, the vehicle unexpectedly decelerated from about 80 km/h as a car merged from the right, and I disengaged with the brake” is much more useful than “It behaved strangely.”
 
+## Bookmark while driving
+
+When something odd happens, **tap an empty part of the driving screen three times within a second** to bookmark that moment (C3, C3X, and C4). A sound plays and `Bookmark Saved` appears. On the graph page of the C4 there is only the sound. A more urgent alert is shown first, but the bookmark is still saved. Taps on a button (such as the experimental mode button at the top right of the C3 and C3X, or those of the menu on the left) and on the settings and menu screens do not count. On a device that does not record, nothing is saved and no notice appears. You do not need to look at the screen; tap only when it does not distract you from driving.
+
+- It covers **5 minutes before to 1 minute after**: seven one-minute segments (qcamera and rlog), about 80 MB. A shorter drive keeps what there is. Without video of the bookmarked minute only its log goes, and the note that goes along says so.
+- In `Logs > Dashcam` the bar of the drive shows a pink bookmark and an outline around those minutes. Tap the bookmark to play from that moment. `Show minute by minute` marks the segment too.
+- When a bookmark has not been sent, the top of the logs page asks whether to send it. `Send log` sends those minutes right away over the connection there is, mobile data included, whatever the setting. After `Don't send` it does not ask again; the mark on the bar and the logs stay. If the storage is full and this could not be saved, it shows an error.
+- To send them by themselves, choose `1 On Wi-Fi` or `2 Right away` in `Settings > Recording & Camera View > Send bookmark logs` (`BookmarkUpload`). The default is `0 Ask first`. Once the minute after is saved, one segment goes at a time; without internet it continues when there is a connection. With `1` it pauses when the comma leaves Wi-Fi and goes on when it is back. A change of the setting applies at once to what goes by itself. After six failures the logs page asks.
+- When the power was cut and the last segment was not closed, the others are sent, or asked about, once the next drive has begun.
+- The logs of the 5 newest bookmarks not sent yet are deleted as late as possible when storage runs low. If it stays low they can still be deleted.
+
+The logs hold video and where you drove. Read [Privacy and sharing](#privacy-and-sharing) first.
+
 ## Fastest method: send a symptom that just occurred
 
 1. Park safely and wait for the drive to finish.

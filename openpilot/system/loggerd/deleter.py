@@ -4,6 +4,7 @@ import shutil
 import threading
 from openpilot.system.hardware.hw import Paths
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.carrot import bookmarks
 from openpilot.system.loggerd.config import get_available_bytes, get_available_percent
 from openpilot.system.loggerd.uploader import listdir_by_creation
 from openpilot.system.loggerd.xattr_cache import getxattr
@@ -41,6 +42,12 @@ def get_preserved_segments(dirs_by_creation: list[str]) -> set[str]:
     # preserve segment and two prior
     for _seg_num in range(max(0, seg_num - 2), seg_num + 1):
       preserved.add(f"{date_str}--{_seg_num}")
+
+  # the minutes around the newest bookmarks that were not sent yet
+  try:
+    preserved |= bookmarks.kept_segments()
+  except Exception:
+    cloudlog.exception("bookmarks could not be read")
 
   return preserved
 

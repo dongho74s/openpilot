@@ -463,3 +463,10 @@ def test_robot_face_hides_all_but_critical_alerts(monkeypatch, status, shown):
   ns['ui_state'].robot_ui = False                           # the other layouts still show it
   assert renderer.will_render()[0] is alert
 
+
+def test_robot_face_still_answers_three_taps(monkeypatch):
+  renderer, ns, _, _, _ = make_renderer(monkeypatch)
+  ns['ui_state'].robot_ui = True
+  alert = ns['Alert']('북마크 저장됨', '', size=1, status=ns['AlertStatus'].normal, alert_type='userBookmark/permanent')
+  renderer.get_alert = lambda _: alert
+  assert renderer.will_render()[0] is alert

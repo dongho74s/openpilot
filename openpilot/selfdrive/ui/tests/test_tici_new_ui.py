@@ -777,7 +777,8 @@ def sidebar_layout():
     def set_visible(self, visible):
       self.is_visible = visible
 
-  layout = NS(_sidebar=Sidebar(), _sidebar_hide_at=None, _current_mode=2, _sidebar_rect=NS(x=0, width=300))
+  layout = NS(_sidebar=Sidebar(), _sidebar_hide_at=None, _current_mode=2, _sidebar_rect=NS(x=0, width=300),
+              _bookmark_taps=NS(going=lambda now: False))
   layout.click = lambda: ns["_on_onroad_clicked"](layout)
   layout.tick = lambda: ns["_auto_hide_sidebar"](layout, clock.now)
   return NS(layout=layout, clock=clock, ui=ui, gui=gui)

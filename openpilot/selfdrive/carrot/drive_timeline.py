@@ -106,7 +106,7 @@ class Timeline:
     elif which == "onroadEvents":
       if any(str(e.name) == "buttonCancel" for e in msg.onroadEvents):
         self.driver["button"] = t
-    elif which == "bookmarkButton":
+    elif which == "userBookmark":      # not bookmarkButton: feedbackd sends this one once it is saved
       self.events.append({"t": t, "end": t, "kind": "bookmark"})
 
   def _state(self, t: float, state) -> None:

@@ -270,10 +270,11 @@ class EngagementAlert(Alert):
 
 
 class NormalPermanentAlert(Alert):
-  def __init__(self, alert_text_1: str, alert_text_2: str = "", duration: float = 0.2, priority: Priority = Priority.LOWER, creation_delay: float = 0.):
+  def __init__(self, alert_text_1: str, alert_text_2: str = "", duration: float = 0.2, priority: Priority = Priority.LOWER, creation_delay: float = 0.,
+               audible_alert: car.CarControl.HUDControl.AudibleAlert = AudibleAlert.none):
     super().__init__(alert_text_1, alert_text_2,
                      AlertStatus.normal, AlertSize.mid if len(alert_text_2) else AlertSize.small,
-                     priority, VisualAlert.none, AudibleAlert.none, duration, creation_delay=creation_delay),
+                     priority, VisualAlert.none, audible_alert, duration, creation_delay=creation_delay),
 
 
 class StartupAlert(Alert):
@@ -1328,7 +1329,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.userBookmark: {
-    ET.PERMANENT: NormalPermanentAlert("Bookmark Saved", duration=1.5),
+    ET.PERMANENT: NormalPermanentAlert("Bookmark Saved", duration=2.5, audible_alert=AudibleAlert.prompt),
   },
 
   EventName.audioFeedback: {

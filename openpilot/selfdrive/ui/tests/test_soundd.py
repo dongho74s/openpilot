@@ -24,7 +24,7 @@ AudibleAlert = car.CarControl.HUDControl.AudibleAlert
 
 class _SoundSubMaster:
   def __init__(self, countdown, *, selfdrive_updated=False, carrot_updated=True):
-    self.updated = {"selfdriveState": selfdrive_updated, "carrotMan": carrot_updated}
+    self.updated = {"selfdriveState": selfdrive_updated, "carrotMan": carrot_updated, "userBookmark": False}
     self.services = {
       "selfdriveState": SimpleNamespace(alertSound=SimpleNamespace(raw=AudibleAlert.none), alertType=""),
       "carrotMan": SimpleNamespace(leftSec=countdown),
@@ -66,7 +66,7 @@ class TestSoundd:
     assert dm_warning_volume(AudibleAlert.stopStop, 'brakeNoResponse/permanent', volume) == 1.0
     assert dm_warning_volume(AudibleAlert.stopStop, 'fcw/permanent', volume) == volume
 
-  @pytest.mark.parametrize("check", ["overtakeLeftCheck/warning", "overtakeReturnCheck/warning"])
+  @pytest.mark.parametrize("check", ["overtakeLeftCheck/warning", "overtakeReturnCheck/warning", "userBookmark/permanent"])
   def test_blindspot_prompt_interrupts_mirror_check_with_same_wav(self, check):
     soundd = Soundd.__new__(Soundd)
     soundd.current_alert, soundd.current_alert_type = AudibleAlert.none, ""
@@ -77,6 +77,19 @@ class TestSoundd:
       np.testing.assert_allclose(soundd.get_sound_data(4), .2)
       soundd.update_alert(AudibleAlert.prompt, name)
       np.testing.assert_allclose(soundd.get_sound_data(4), 0.)
+
+  @pytest.mark.parametrize("shown", ["userBookmark/permanent", "laneChangeBlocked/warning"])
+  def test_another_bookmark_sounds_again_while_the_notice_of_the_last_shows(self, shown):
+    soundd = Soundd.__new__(Soundd)
+    soundd.current_alert, soundd.current_alert_type = AudibleAlert.none, ""
+    soundd.current_sound_frame, soundd.current_volume, soundd.carrot_count_down = 0, .2, 0
+    soundd.loaded_sounds = {AudibleAlert.prompt: np.ones(4, dtype=np.float32)}
+    sm = _SoundSubMaster(0, selfdrive_updated=True)
+    sm['selfdriveState'].alertSound.raw, sm['selfdriveState'].alertType = AudibleAlert.prompt, shown
+    for bookmark, volume in ((True, .2), (False, 0.), (True, .2 if shown.startswith("userBookmark") else 0.), (False, 0.)):
+      sm.updated["userBookmark"] = bookmark
+      soundd.get_audible_alert(sm)
+      np.testing.assert_allclose(soundd.get_sound_data(4), volume)
 
   def test_reused_wav_and_navigation_do_not_inherit_dm_gain(self):
     soundd = Soundd.__new__(Soundd)

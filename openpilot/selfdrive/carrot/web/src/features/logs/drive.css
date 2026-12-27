@@ -1,14 +1,16 @@
 /* A whole drive as one line, on the cards and in the player (drive_view.js, drive_player.js). */
 .drive-line,
 .drive-player,
-.drive-card__counts {
+.drive-card__counts,
+.dashcam-segment-tile,
+.bookmark-offers {
   --drive-engaged: var(--md-success-strong);
   --drive-steering: var(--md-info);
   --drive-manual: var(--c-fill-press);
   --drive-critical: var(--c-danger);
   --drive-warn: var(--md-warning);
   --drive-brake: #8f6ae0;
-  --drive-bookmark: var(--md-on-surface);
+  --drive-bookmark: #e0408f;
   --drive-info: var(--c-ink3);
   --drive-ink: var(--md-on-surface);
   --drive-edge: var(--c-ink3);
@@ -25,6 +27,7 @@
   background: var(--drive-info);
 }
 
+.drive-mark[hidden] { display: none; }
 .drive-mark--critical { background: var(--drive-critical); border-radius: 2px; rotate: 45deg; }
 .drive-mark--warn { background: var(--drive-warn); }
 .drive-mark--brake { background: var(--drive-brake); border-radius: 2px; }
@@ -78,8 +81,28 @@
 }
 
 .drive-line .drive-mark--critical { height: 17px; }
-.drive-line .drive-mark--bookmark { height: 14px; }
+.drive-line .drive-mark--bookmark {
+  z-index: 1;
+  width: 11px;
+  height: 18px;
+  margin-left: -5.5px;
+  border-radius: 0;
+  clip-path: polygon(8% 0, 92% 0, 92% 100%, 50% 72%, 8% 100%);
+}
 .drive-line .drive-mark--info { height: 6px; }
+
+/* the minutes that are saved with a bookmark */
+.drive-line__saved {
+  position: absolute;
+  bottom: 1px;
+  box-sizing: border-box;
+  min-width: 8px;
+  height: 20px;
+  border: 1.5px solid var(--drive-bookmark);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--drive-bookmark) 24%, transparent);
+  pointer-events: none;
+}
 
 .drive-line__scene {
   position: absolute;
@@ -752,3 +775,61 @@
 
 .is-full.is-idle .drive-stage { cursor: none; }
 .is-full.is-idle .drive-stage__caption { bottom: 24px; }
+
+/* --- bookmarks that were not sent, above the drives */
+.bookmark-offers {
+  flex: none;
+  display: grid;
+  gap: 8px;
+  max-height: 45%;
+  padding: 6px var(--logs-content-inline) 4px;
+  overflow-y: auto;
+}
+
+.bookmark-offers[hidden] { display: none; }
+
+.bookmark-offer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  align-items: start;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--drive-bookmark) 45%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--drive-bookmark) 10%, var(--md-surface-cont));
+}
+
+.bookmark-offer > .drive-mark { width: 12px; height: 16px; margin-top: 3px; }
+
+.bookmark-offer__copy {
+  display: grid;
+  gap: 2px;
+  color: var(--md-on-surface);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.bookmark-offer__copy strong { font-size: 15px; }
+.bookmark-offer__copy span { color: var(--md-on-surface-var); }
+
+.bookmark-offer__actions {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.bookmark-offer__more {
+  padding: 8px;
+  border: 0;
+  background: none;
+  color: var(--md-on-surface-var);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+#pageLogs .dashcam-segment-tile.is-bookmarked {
+  box-shadow: inset 0 0 0 1.5px var(--drive-bookmark);
+}

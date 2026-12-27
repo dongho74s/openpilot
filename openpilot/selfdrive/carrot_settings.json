@@ -1102,6 +1102,7 @@
               "zh": "录制·摄像头画面",
               "params": [
                 "RecordRoadCam",
+                "BookmarkUpload",
                 "CarrotVisionEnabled"
               ]
             },
@@ -4190,6 +4191,39 @@
       "default": 0,
       "unit": 1,
       "options": {"ko": ["0 저장 안 함", "1 일반 카메라", "2 일반 + 광각"], "en": ["0 Off", "1 Road camera", "2 Road + wide"], "zh": ["0 不保存", "1 普通摄像头", "2 普通 + 广角"]}
+    },
+    {
+      "group": "시작",
+      "name": "BookmarkUpload",
+      "title": "북마크 로그 보내기",
+      "descr": "주행 화면을 1초 안에 세 번 두드리면 그 순간이 북마크됩니다. 5분 전부터 1분 뒤까지의 로그(약 80 MB)를 저절로 보낼지 정합니다.\n0: 저절로 보내지 않음. 웹설정 로그 화면에서 보낼지 물어봅니다.\n1: 와이파이에 붙었을 때만 보냄\n2: 바로 보냄. 휴대전화 데이터나 유심도 씁니다.\n인터넷이 없으면 붙을 때까지 기다렸다가 보내고, 여러 번 실패하면 로그 화면에서 물어봅니다. 아직 안 보낸 최근 북마크 5개의 로그는 되도록 늦게 지웁니다.\n로그에는 영상과 다닌 위치가 들어 있습니다. B1 보드를 단 차는 차량 와이파이 이름과 비밀번호도 들어 있을 수 있습니다. 데이터 요금제로 표시된 핫스팟은 와이파이로 치지 않습니다.",
+      "egroup": "START",
+      "etitle": "Send bookmark logs",
+      "edescr": "Three taps on the driving screen within a second bookmark that moment. Sets whether the log from 5 minutes before to 1 minute after (about 80 MB) is sent by itself.\n0: Not by itself. The logs page of the web settings asks whether to send it.\n1: Only on Wi-Fi\n2: Right away, also over mobile data\nWithout internet it waits until there is a connection; after several failures the logs page asks. The logs of the 5 newest bookmarks not sent yet are deleted as late as possible.\nThe logs hold video and where you drove. On cars with a B1 board they may also hold the name and password of the car's Wi-Fi. A hotspot marked as metered does not count as Wi-Fi.",
+      "cgroup": "启动设置",
+      "ctitle": "发送书签日志",
+      "cdescr": "行驶画面一秒内连点三下即可为该时刻添加书签。设置是否自动发送前 5 分钟到后 1 分钟的日志（约 80 MB）。\n0：不自动发送，由网页设置的日志页面询问是否发送\n1：仅在连接 Wi-Fi 时发送\n2：立即发送，也使用移动数据\n没有网络时会等到连接后再发送，多次失败后由日志页面询问。最近 5 个未发送书签的日志会尽量晚删除。\n日志包含视频和行驶位置。装有 B1 板的车辆，日志中还可能包含车载 Wi-Fi 的名称和密码。标记为按流量计费的热点不算作 Wi-Fi。",
+      "min": 0,
+      "max": 2,
+      "default": 0,
+      "unit": 1,
+      "options": {
+        "ko": [
+          "0 물어보고 보내기",
+          "1 와이파이에서만",
+          "2 바로 보내기"
+        ],
+        "en": [
+          "0 Ask first",
+          "1 On Wi-Fi",
+          "2 Right away"
+        ],
+        "zh": [
+          "0 先询问",
+          "1 仅 Wi-Fi",
+          "2 立即发送"
+        ]
+      }
     },
     {
       "group": "시작",

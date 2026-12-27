@@ -151,7 +151,8 @@ def test_hard_braking_is_one_event_with_its_peak_and_who_braked():
 def test_bookmark():
   drive = Log()
   drive.video(10)
-  drive.add("bookmarkButton", 4.0)
+  drive.add("bookmarkButton", 3.9)      # not yet, or never, saved
+  drive.add("userBookmark", 4.0)
   assert drive.result()["events"] == [{"t": 4.0, "end": 4.0, "kind": "bookmark"}]
 
 
@@ -185,7 +186,7 @@ def test_command_writes_one_file_per_segment_and_reads_what_a_cut_off_log_still_
 def test_reads_every_stream_of_a_joined_log(compress):
   drive = Log()
   drive.video(10)
-  drive.add("bookmarkButton", 9.0)
+  drive.add("userBookmark", 9.0)
   data = drive.bytes()
   half = len(data) // 2
   assert dt.decompress(compress(data[:half]) + compress(data[half:])) == data

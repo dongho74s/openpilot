@@ -1,12 +1,14 @@
 import time
 import pyray as rl
 from enum import IntEnum
+import openpilot.cereal.messaging as messaging
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.sidebar import Sidebar, SIDEBAR_WIDTH
 from openpilot.selfdrive.ui.layouts.home import HomeLayout
 from openpilot.selfdrive.ui.layouts.settings.settings import SettingsLayout, PanelType
 from openpilot.selfdrive.ui.onroad.augmented_road_view import AugmentedRoadView
 from openpilot.selfdrive.ui.carrot_param_cache import TimedSnapshotCache, read_screen_record
+from openpilot.selfdrive.ui.triple_tap import TripleTap
 from openpilot.selfdrive.ui.ui_state import device, ui_state, NEW_UI_WAYON
 from openpilot.selfdrive.ui.widgets.carrot_web_dialog import CarrotWebDialog
 from openpilot.system.ui.widgets import Widget
@@ -37,6 +39,14 @@ class MainLayout(Widget):
     self._sidebar_rect = rl.Rectangle(0, 0, 0, 0)
     self._sidebar_hide_at: float | None = None  # NewUi 1 onroad auto-hide deadline
     self._content_rect = rl.Rectangle(0, 0, 0, 0)
+
+    # Three taps on the road view bookmark the moment. Each tap also opens or closes the sidebar at once, as ever: the
+    # three leave it as it was before the first.
+    self._pm = messaging.PubMaster(['bookmarkButton'])
+    self._bookmark_taps = TripleTap(gui_app.width)
+    self._road_pressed = False
+    self._taps_go_on = False     # a press of this frame goes on with the taps before it
+    self._sidebar_before: tuple[bool, float | None] = (False, None)
 
     # Set callbacks
     self._setup_callbacks()
@@ -115,7 +125,10 @@ class MainLayout(Widget):
     elif ui_state.new_ui_mode == NEW_UI_WAYON:
       self._layouts[MainState.ONROAD].prewarm_nui()  # NewUi 1 picked offroad: ready before driving
     self._auto_hide_sidebar(time.monotonic())
+    self._sidebar_before = (self._sidebar.is_visible, self._sidebar_hide_at)
+    self._taps_go_on = any(event.left_pressed and self._bookmark_taps.follows(event) for event in gui_app.mouse_events)
     self._render_main_content()
+    self._handle_bookmark_taps()
     self._handle_carrot_record_cmd(ui_state.sm)
 
   def _setup_callbacks(self):
@@ -126,6 +139,8 @@ class MainLayout(Widget):
     self._layouts[MainState.HOME].set_settings_callback(lambda: self.open_settings(PanelType.TOGGLES))
     self._layouts[MainState.SETTINGS].set_callbacks(on_close=self._set_mode_for_state)
     self._layouts[MainState.ONROAD].set_click_callback(self._on_onroad_clicked)
+    # The sidebar that the first tap opened must not take the next ones at the same place for its buttons.
+    self._sidebar.set_touch_valid_callback(lambda: not self._taps_go_on)
     device.add_interactive_timeout_callback(self._set_mode_for_state)
 
   def _update_layout_rects(self):
@@ -169,7 +184,26 @@ class MainLayout(Widget):
   def _on_settings_clicked(self):
     self.open_settings(PanelType.DEVICE)
 
+  def _handle_bookmark_taps(self):
+    pressed, self._road_pressed = self._road_pressed, False
+    onroad = ui_state.started and self._current_mode == MainState.ONROAD
+    sidebar_shown = self._sidebar_before[0]
+
+    def on_road(event) -> bool:
+      # Anywhere but on a button, which takes it for itself.
+      if sidebar_shown and event.pos.x < SIDEBAR_WIDTH:
+        return onroad and (self._taps_go_on or not self._sidebar.button_at(event.pos))
+      return onroad and pressed and not self._layouts[MainState.ONROAD].button_at(event.pos)
+
+    if self._bookmark_taps.update(gui_app.mouse_events, on_road, self._sidebar_before):
+      self._pm.send('bookmarkButton', messaging.new_message('bookmarkButton', valid=True))
+      visible, self._sidebar_hide_at = self._bookmark_taps.before
+      self._sidebar.set_visible(visible)
+
   def _on_onroad_clicked(self):
+    self._road_pressed = True
+    if any(event.left_pressed and self._bookmark_taps.extra(event.t) for event in gui_app.mouse_events):
+      return
     self._sidebar.set_visible(not self._sidebar.is_visible)
     self._sidebar_hide_at = (time.monotonic() + SIDEBAR_AUTO_HIDE_S
                              if self._sidebar.is_visible and ui_state.new_ui_mode == NEW_UI_WAYON else None)

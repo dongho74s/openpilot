@@ -8,6 +8,7 @@ from openpilot.selfdrive.ui.offroad_presentation import ScreenFade, SurfaceFade,
 from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
 from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
+from openpilot.selfdrive.ui.triple_tap import TripleTap
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.widgets.carrot_web_dialog import CarrotWebDialog
 from openpilot.selfdrive.ui.mici.layouts.onboarding import OnboardingWindow
@@ -26,6 +27,7 @@ class MiciMainLayout(Scroller):
     super().__init__(snap_items=True, spacing=0, pad=0, scroll_indicator=False, edge_shadows=False)
 
     self._pm = messaging.PubMaster(['bookmarkButton'])
+    self._bookmark_taps = TripleTap(gui_app.width)
 
     self._prev_onroad = False
     self._prev_standstill = False
@@ -225,7 +227,17 @@ class MiciMainLayout(Scroller):
     if alpha > 0:
       rl.draw_rectangle_rec(self._rect, rl.Color(0, 0, 0, int(255 * alpha)))
 
+    if self._bookmark_taps.update(gui_app.mouse_events, lambda _: self._road_shown()):
+      self._on_bookmark_clicked()
     self._handle_carrot_record_cmd(ui_state.sm)
+
+  def _road_shown(self) -> bool:
+    """The road view or the plot fills the screen. Taps are read from the touch events themselves: the pages take a finger
+    that moves 12 px for a swipe, and one in a moving car does."""
+    if not ui_state.started or self._surface.start_time is not None or gui_app.get_active_widget() is not self:
+      return False
+    return any(page.is_visible and abs(page.rect.x - self._rect.x) < 0.1 * self._rect.width
+               for page in (self._onroad_layout, self._debug_layout))
 
   def _handle_transitions(self):
     now = time.monotonic()

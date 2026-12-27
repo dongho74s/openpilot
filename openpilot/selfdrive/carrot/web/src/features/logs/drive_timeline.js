@@ -148,6 +148,25 @@ export function minutesToSend(drive, item, before = SEND_BEFORE, after = SEND_AF
   return drive.segments.filter(({ index }) => index >= item.index - before && index <= item.index + after);
 }
 
+// The minutes with a bookmark: by the log it is in, since one at the very end of a minute has the time of the next.
+export function bookmarkedSegments(drive) {
+  return new Set((drive?.events || []).filter((event) => event.group === "bookmark").map((event) => event.segment));
+}
+
+// What is saved with the bookmarks of the drive: the same minutes as for a scene, as stretches of the line.
+export function bookmarkedStretches(drive) {
+  const out = [];
+  const bookmarked = bookmarkedSegments(drive);
+  drive.segments.filter(({ segment }) => bookmarked.has(segment)).forEach((item) => {
+    const minutes = minutesToSend(drive, item);
+    const [start, end] = [minutes[0].start, minutes[minutes.length - 1].end];
+    const last = out[out.length - 1];
+    if (last && start <= last.end) last.end = Math.max(last.end, end);
+    else out.push({ start, end });
+  });
+  return out;
+}
+
 export function countGroups(events) {
   const counts = {};
   events.forEach((event) => { counts[event.group] = (counts[event.group] || 0) + 1; });
@@ -170,13 +189,13 @@ export function neighbourEvent(events, time, direction) {
 
 /**
  * The moment a tap on the line means, `share` being how far along the line it was (0 to 1): on a mark, a little before
- * what it stands for (the gravest of the marks within `reach` of the tap); elsewhere the moment itself.
+ * what it stands for (of the marks within `reach` of the tap a bookmark, which lies on top, else the gravest); elsewhere the moment itself.
  */
 export function momentAt(drive, share, reach) {
   const at = Math.max(0, Math.min(1, number(share))) * drive.duration;
   const mark = drive.events
     .filter((event) => event.group !== "cruise" && Math.abs(event.start - at) <= reach * drive.duration)
-    .sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || Math.abs(a.start - at) - Math.abs(b.start - at))[0];
+    .sort((a, b) => (b.group === "bookmark") - (a.group === "bookmark") || GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || Math.abs(a.start - at) - Math.abs(b.start - at))[0];
   return mark ? Math.max(0, mark.start - LEAD_IN_S) : at;
 }
 

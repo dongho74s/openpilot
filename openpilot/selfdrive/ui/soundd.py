@@ -288,9 +288,10 @@ class Soundd:
       self.current_sound_frame = 0
       self.current_alert_type = alert_type
     elif self.current_alert == new_alert:
-      # On C4 a blind-spot warning can replace a mirror check without changing the WAV.
+      # On C4 a blind-spot warning can replace a mirror check without changing the WAV; on every comma a warning can
+      # come up while the bookmark notice still shows.
       if (new_alert == AudibleAlert.prompt and self.current_alert_type != alert_type and
-          self.current_alert_type in ("overtakeLeftCheck/warning", "overtakeReturnCheck/warning")):
+          self.current_alert_type in ("overtakeLeftCheck/warning", "overtakeReturnCheck/warning", "userBookmark/permanent")):
         self.current_sound_frame = 0
       # The same WAV may now belong to a different event; do not retain DM gain.
       self.current_alert_type = alert_type
@@ -310,6 +311,8 @@ class Soundd:
     return new_alert
 
   def get_audible_alert(self, sm):
+    if sm.updated['userBookmark'] and self.current_alert_type == "userBookmark/permanent":
+      self.current_sound_frame = 0      # another one while the notice of the last still shows
     if sm.updated['selfdriveState'] or sm.updated['carrotMan']:
       new_alert = sm['selfdriveState'].alertSound.raw
       alert_type = sm['selfdriveState'].alertType if new_alert != AudibleAlert.none else ""
@@ -345,7 +348,7 @@ class Soundd:
     # sounddevice must be imported after forking processes
     import sounddevice as sd
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'carrotMan', 'carState'])
+    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'carrotMan', 'carState', 'userBookmark'])
     cruise_main_toggle = CruiseMainOpenpilotToggle(ButtonType.mainCruise)
 
     with self.get_stream(sd) as stream:

@@ -25,7 +25,8 @@ import { dashcamUploadStats } from "./upload_summary.js";
 import { bindUploadReasonForm, uploadProblemAt, uploadReasonFormHtml } from "./upload_reason.js";
 import { bindUploadRanges, uploadRangeInfoHtml, uploadRangesHtml } from "./upload_range.js";
 import { openClipShareSheet, scenePlace } from "./share_clip.js";
-import { epochAt, formatElapsed, minutesToSend, momentAt, timeIn } from "./drive_timeline.js";
+import { createBookmarkOffers } from "./bookmarks.js";
+import { bookmarkedSegments, epochAt, formatElapsed, minutesToSend, momentAt, timeIn } from "./drive_timeline.js";
 import { clockLabel, dayLabel, driveCountsHtml, driveLineHtml, lengthLabel, pendingText } from "./drive_view.js";
 import { MARK_REACH_PX, openDrivePlayer } from "./drive_player.js";
 import { createTimelineFeed } from "./timeline_feed.js";
@@ -62,6 +63,21 @@ let dashcamPlayerSeq = 0;
 const dashcamTimelines = createTimelineFeed({
   load: (route) => getJson(`/api/dashcam/timeline/${encodeURIComponent(route)}`),
 });
+const dashcamBookmarks = createBookmarkOffers({
+  load: () => getJson("/api/dashcam/bookmarks"),
+  send: ({ id, segments, bytes }) => uploadDashcamSegments(segments, {
+    confirm: false, bytes, start: () => postJson("/api/dashcam/bookmarks/send", { id }),
+  }),
+  dismiss: ({ id }) => postJson("/api/dashcam/bookmarks/dismiss", { id }),
+  onError: (error) => showAppToast(`${getUIText("error", "Error")}: ${error?.message || error}`, { tone: "error", duration: 4200 }),
+  text: {
+    escapeHtml: (value) => escapeHtml(value),
+    getUIText: (...args) => getUIText(...args),
+    size: (bytes) => (bytes > 0 ? formatLogBytes(bytes) : getUIText("upload_size_unknown", "size unknown")),
+    when: (epoch) => [dayLabel(epoch), clockLabel(epoch, { seconds: false })].filter(Boolean).join(" "),
+  },
+});
+dashcamBookmarks.mount(document.getElementById("dashcamBookmarks"));
 const dashcamCardWatches = new Map();     // route -> what stops its card from being kept up to date
 
 const dashcamState = {
@@ -726,7 +742,8 @@ function dashcamSegmentTileHtml(route, segment, segmentIndex, options = {}) {
   const timeLabel = escapeHtml(formatDashcamSegmentTimeLabel(entry, segment));
   const readStatus = dashcamSegmentReadStatusHtml(segment);
   const checked = dashcamState.selected.has(segment) ? " checked" : "";
-  return `<div class="dashcam-segment-tile${animate ? " dashcam-segment-tile--append" : ""}" style="--i:${segmentIndex}" data-action="play" data-route="${routeAttr}" data-segment="${segAttr}">
+  const bookmarked = bookmarkedSegments(dashcamTimelines.get(route)).has(segment);
+  return `<div class="dashcam-segment-tile${bookmarked ? " is-bookmarked" : ""}${animate ? " dashcam-segment-tile--append" : ""}" style="--i:${segmentIndex}" data-action="play" data-route="${routeAttr}" data-segment="${segAttr}">
     <div class="dashcam-segment-thumb">
       <img class="logs-lazy-img" loading="lazy" decoding="async" fetchpriority="low" data-src="${dashcamApiPath("thumbnail", segment)}" alt="">
       <label class="dashcam-segment-check" title="${escapeHtml(getUIText("select_all", "Select"))}" onclick="event.stopPropagation()">
@@ -736,6 +753,7 @@ function dashcamSegmentTileHtml(route, segment, segmentIndex, options = {}) {
     <div class="dashcam-segment-body">
       <div class="dashcam-segment-topline">
         <div class="dashcam-segment-badge">${timeLabel}</div>
+        <b class="drive-mark drive-mark--bookmark" role="img" aria-label="${escapeHtml(getUIText("drive_event_bookmark", "Bookmark"))}"${bookmarked ? "" : " hidden"}></b>
         <span class="dashcam-segment-read-status"${readStatus ? "" : " hidden"}>${readStatus}</span>
       </div>
       <div class="dashcam-segment-name">${segAttr}</div>
@@ -834,6 +852,12 @@ function syncDashcamCardWatches() {
       if (!card) return;
       card.querySelector("[data-drive-line]").innerHTML = driveLineHtml(drive);
       card.querySelector("[data-drive-counts]").innerHTML = dashcamDriveCountsHtml(drive);
+      const bookmarked = bookmarkedSegments(drive);
+      card.querySelectorAll(".dashcam-segment-tile").forEach((tile) => {
+        const on = bookmarked.has(tile.dataset.segment);
+        tile.classList.toggle("is-bookmarked", on);
+        tile.querySelector(".drive-mark--bookmark").hidden = !on;
+      });
     }));
   });
 }
@@ -1047,6 +1071,7 @@ async function loadDashcamSegments(route) {
 
 async function loadDashcamRoutes({ silent = false, append = false } = {}) {
   if (append && (!dashcamState.hasMore || dashcamState.loading || dashcamState.loadingMore)) return;
+  if (!append) void dashcamBookmarks.refresh();
   const seq = ++dashcamState.loadSeq;
   if (append) {
     dashcamState.loadingMore = true;
@@ -1689,7 +1714,7 @@ async function uploadDashcamSegments(segments, options = {}) {
     files: 0,
     qcamera: 0,
     rlog: 0,
-    bytes: 0,
+    bytes: Number(options.bytes) || 0,
   };
   let includeAllFiles = false;
   let reason = null;
@@ -1815,12 +1840,12 @@ async function uploadDashcamSegments(segments, options = {}) {
       progress: null,
     }, targets.length);
     if (cancelRequested) throw makeDashcamUploadCanceledError();
-    const started = await postJson("/api/dashcam/upload/start", {
+    const started = await (options.start?.() ?? postJson("/api/dashcam/upload/start", {
       segments: targets,
       includeAllFiles,
       ...skipping,
       ...(reason ? { reason } : {}),
-    });
+    }));
     jobId = started.job_id;
     rememberDashcamUploadJob(jobId);
     if (cancelRequested) {

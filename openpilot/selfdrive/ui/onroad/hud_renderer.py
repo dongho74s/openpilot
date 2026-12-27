@@ -329,8 +329,8 @@ class HudRenderer(Widget):
     self._draw_tpms(rect)
     self._draw_noo_badge(rect, self._draw_egpu_badge(rect))
 
-  def user_interacting(self) -> bool:
-    return self._exp_button.is_pressed
+  def button_at(self, pos) -> bool:
+    return rl.check_collision_point_rec(pos, self._exp_button.rect)
 
   def _draw_noo_badge(self, rect: rl.Rectangle, beside) -> None:
     """Left of the big model's badge: the route goes into that model."""

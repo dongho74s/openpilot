@@ -90,6 +90,22 @@ class TestDeleter(UploaderTestCase):
       self.make_file_with_data("crash", self.seg_format2[:-4]),
     ])
 
+  def test_unsent_bookmark_is_deleted_last(self, monkeypatch, tmp_path):
+    monkeypatch.setattr(deleter.bookmarks, "BOOKMARK_DIR", str(tmp_path))
+    route, later = "00000006--0123456789", "00000007--0123456789"     # not those of the tests above, whose attributes stay cached
+    deleter.bookmarks.write({"id": f"{route}--1-0-a1", "segment": f"{route}--1", "offset": 0, "epoch": 0, "state": "waiting"}, str(tmp_path))
+    self.assertDeleteOrder([
+      self.make_file_with_data(f"{route}--3", self.f_type),
+      self.make_file_with_data(f"{later}--0", self.f_type),
+      self.make_file_with_data(f"{route}--0", self.f_type),
+    ])
+
+  def test_unreadable_bookmarks_do_not_stop_deleting(self, monkeypatch):
+    def broken():
+      raise RuntimeError
+    monkeypatch.setattr(deleter.bookmarks, "kept_segments", broken)
+    self.assertDeleteOrder([self.make_file_with_data(self.seg_format.format(0), self.f_type)])
+
   def test_no_delete_when_available_space(self):
     f_path = self.make_file_with_data(self.seg_dir, self.f_type)
 

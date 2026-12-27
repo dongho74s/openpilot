@@ -1,6 +1,6 @@
 "use strict";
 
-import { countGroups, GROUPS, SPAN } from "./drive_timeline.js";
+import { bookmarkedStretches, countGroups, GROUPS, SPAN } from "./drive_timeline.js";
 
 // The words, the marks and the line that the drive cards and the whole-drive player share.
 
@@ -92,7 +92,10 @@ export function driveLineHtml(drive) {
     .sort((a, b) => GROUPS.indexOf(b.group) - GROUPS.indexOf(a.group))
     .map((event) => `<b class="drive-mark drive-mark--${event.group}" style="left:${percent(event.start, drive.duration)}"></b>`)
     .join("");
-  return `<span class="drive-line__track">${spans}${unread}</span>${marks}`;
+  const saved = bookmarkedStretches(drive)
+    .map(({ start, end }) => `<i class="drive-line__saved" style="left:${percent(start, drive.duration)};width:${percent(end - start, drive.duration)}"></i>`)
+    .join("");
+  return `${saved}<span class="drive-line__track">${spans}${unread}</span>${marks}`;
 }
 
 // "Warnings 5 · Hard braking 1": what is worth opening the drive for. Cruise and plain notices are not counted here.

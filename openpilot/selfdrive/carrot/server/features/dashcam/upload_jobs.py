@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import os
 import time
+import traceback
 import uuid
 from collections import deque
 from datetime import datetime
@@ -25,6 +27,7 @@ from .paths import route_name, segment_dir, segment_index
 UPLOAD_JOB_KEEP_COUNT = 12
 UPLOAD_JOB_MAX_LOG_CHARS = 60000
 UPLOAD_JOB_STALE_SECONDS = 30 * 60
+COMPLETE_AGAIN_S = 2.0
 UPLOAD_PHASE_QUEUED = "queued"
 UPLOAD_PHASE_PREPARING = "preparing"
 UPLOAD_PHASE_UPLOADING = "uploading"
@@ -48,6 +51,9 @@ UPLOAD_PHASES = frozenset({
   UPLOAD_PHASE_FAILED,
 })
 _jobs: dict[str, dict[str, Any]] = {}
+# bookmark_upload.py marks what went: called off the event loop with a segment that arrived, and with a job that has ended.
+on_arrived: list[Callable[[str], None]] = []
+on_ended: list[Callable[[dict[str, Any]], None]] = []
 
 
 class UploadCanceled(Exception):
@@ -157,6 +163,8 @@ def progress(
 
 
 def is_cancel_requested(job: dict[str, Any] | None) -> bool:
+  if job and not job.get("cancel_requested") and job.get("stay") and not job["stay"]():
+    pause_job(job)
   return bool(job and job.get("cancel_requested"))
 
 
@@ -175,6 +183,12 @@ def cancel_job(job_id: str) -> dict[str, Any]:
   progress(job, message="Canceling upload", phase=UPLOAD_PHASE_CANCELING)
   append(job, "Cancel requested")
   return {"ok": True, **snapshot(job)}
+
+
+def pause_job(job: dict[str, Any]) -> None:
+  """Stopped by the comma itself, which goes on with it later (bookmark_upload.py)."""
+  job["paused"] = True
+  cancel_job(job["id"])
 
 
 def snapshot(job: dict[str, Any]) -> dict[str, Any]:
@@ -284,7 +298,9 @@ def prune() -> None:
 
 def create_job(
   segments: list[str], *, include_all_files: bool = False, reason_meta: dict[str, str] | None = None,
+  concurrency: int | None = None, stay: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
+  """stay: asked again and again while files go out; the upload pauses when it says no."""
   job_id = uuid.uuid4().hex[:12]
   now = time.time()  # noqa: TID251
   job = {
@@ -293,6 +309,8 @@ def create_job(
     "segments": list(segments),
     "include_all_files": include_all_files,
     "reason_meta": dict(reason_meta or {}),
+    "concurrency": concurrency,
+    "stay": stay,
     "status": "running",
     "log": "",
     "progress": 0,
@@ -344,13 +362,14 @@ async def run_upload_segments(
 ) -> dict[str, Any]:
   params = Params() if HAS_PARAMS else None
   base_url, token = upload.upload_target_settings()
-  meta = upload.upload_metadata(params)
+  meta = await asyncio.to_thread(upload.upload_metadata, params)     # asks git
   if reason_supported(base_url):   # only the WIP-FR receiver reads the picked car and the uploader's note
     model = await asyncio.to_thread(upload.car_model, params, meta.get("carName"))
     meta = {**meta, **({"carModel": model} if model else {}), **(reason_meta or {})}
   device_id = upload_device_id(meta)
   car_selected = meta.get("carName") or "none"
   storage_directory = f"{car_selected} {device_id}".strip()
+  ensure_not_canceled(job)     # the session already says which car it is
   if not token:
     token = await create_web_upload_session(base_url, meta, "dashcam")
   remote_base_path = f"{base_url}/routes/{storage_directory}/".replace("\\", "/")
@@ -382,6 +401,7 @@ async def run_upload_segments(
     concurrency = max(1, min(6, int(os.environ.get("CARROT_WEB_UPLOAD_CONCURRENCY", "3") or "3")))
   except Exception:
     concurrency = 3
+  concurrency = (job or {}).get("concurrency") or concurrency
 
   prepare_sem = asyncio.Semaphore(concurrency)
 
@@ -540,6 +560,7 @@ async def run_upload_segments(
         }
         if job:
           append(job, f"[{idx}/{total}] {segment} OK")
+        await tell(on_arrived, segment)
       except Exception as e:
         if is_cancel_requested(job):
           return  # canceled mid-upload — handled after gather
@@ -601,11 +622,11 @@ async def run_upload_segments(
       phase_total=2,
     )
   ensure_not_canceled(job)
-  response_payload["webComplete"] = await send_web_upload_complete(
-    base_url,
-    token,
-    response_payload,
-  )
+  response_payload["webComplete"] = await send_web_upload_complete(base_url, token, response_payload)
+  if not response_payload["webComplete"].get("ok"):     # the note is in it, and the files are not sent again: once more
+    await asyncio.sleep(COMPLETE_AGAIN_S)
+    ensure_not_canceled(job)
+    response_payload["webComplete"] = await send_web_upload_complete(base_url, token, response_payload)
   if job:
     progress(
       job,
@@ -635,7 +656,20 @@ async def run_upload_segments(
   return response_payload
 
 
+async def tell(listeners: list[Callable], value: Any) -> None:
+  for listener in listeners:
+    try:
+      await asyncio.to_thread(listener, value)
+    except Exception:
+      traceback.print_exc()
+
+
 async def run_job(job: dict[str, Any]) -> None:
+  await _run_job(job)
+  await tell(on_ended, job)
+
+
+async def _run_job(job: dict[str, Any]) -> None:
   try:
     result = await run_upload_segments(
       list(job.get("segments") or []), job, include_all_files=bool(job.get("include_all_files")),

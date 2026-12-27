@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   LEAD_IN_S,
   SPAN,
+  bookmarkedSegments,
+  bookmarkedStretches,
   buildDrive,
   countGroups,
   currentEvent,
@@ -119,6 +121,18 @@ test("a scene is sent with the five minutes before it and the one after it, as f
   assert.deepEqual(sent(holes, 7), [2, 4, 7]);                          // a deleted minute does not cut off those before it
 });
 
+test("what is saved with a bookmark is one stretch, also for two bookmarks close together", () => {
+  const mark = (t) => ({ kind: "bookmark", t, end: t });
+  const minutes = (marks) => Array.from({ length: 20 }, (_, index) => segment(index, { events: (marks[index] || []).map(mark) }));
+  assert.deepEqual(bookmarkedStretches(drive(...minutes({}))), []);
+  assert.deepEqual(bookmarkedStretches(drive(...minutes({ 9: [20] }))), [{ start: 240, end: 660 }]);
+  assert.deepEqual(bookmarkedStretches(drive(...minutes({ 1: [5], 4: [50], 19: [1] }))), [{ start: 0, end: 360 }, { start: 840, end: 1200 }]);
+  const last = drive(...minutes({ 9: [60] }));      // at the very end of a minute, where the next one begins
+  assert.deepEqual(bookmarkedStretches(last), [{ start: 240, end: 660 }]);
+  assert.deepEqual([...bookmarkedSegments(last)], [last.segments[9].segment]);
+  assert.equal(bookmarkedSegments(null).size, 0);
+});
+
 test("marks are filed by how grave they are", () => {
   assert.equal(eventGroup({ kind: "alert", level: "critical" }), "critical");
   assert.equal(eventGroup({ kind: "alert", level: "warn" }), "warn");
@@ -138,6 +152,11 @@ test("a tap on a mark starts a little before it, the gravest one within reach", 
   assert.equal(momentAt(built, 90 / 120, 0.03), 90);
   assert.equal(momentAt(built, 1 / 120, 0.03), 0);
   assert.equal(momentAt(built, 2, 0), 120);
+});
+
+test("a tap on a bookmark means it, whatever lies under it", () => {
+  const built = drive(segment(0, { events: [alert(29, 31), { kind: "bookmark", t: 30, end: 30 }] }));
+  assert.equal(momentAt(built, 0.49, 0.05), 30 - LEAD_IN_S);
 });
 
 test("next and previous go from mark to mark", () => {

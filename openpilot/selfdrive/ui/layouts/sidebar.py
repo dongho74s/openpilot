@@ -142,6 +142,10 @@ class Sidebar(Widget):
     else:
       self._panda_status.update(tr_noop("VEHICLE"), tr_noop("ONLINE"), Colors.GOOD)
 
+  def button_at(self, pos) -> bool:
+    buttons = [SETTINGS_BTN, HOME_BTN] + ([self._mic_indicator_rect] if self._recording_audio else [])
+    return any(rl.check_collision_point_rec(pos, button) for button in buttons)
+
   def _handle_mouse_release(self, mouse_pos: MousePos):
     if rl.check_collision_point_rec(mouse_pos, SETTINGS_BTN):
       if self._on_settings_click:
