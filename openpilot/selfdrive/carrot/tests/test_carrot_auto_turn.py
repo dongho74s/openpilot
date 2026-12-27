@@ -72,8 +72,10 @@ except ModuleNotFoundError:
 
 from openpilot.selfdrive.carrot.carrot_serv import CarrotServ
 from openpilot.selfdrive.controls.lib.desire_lib.constants import (
-  ATC_MIN_SPEED_MPS, ATC_TRIGGER_TIME_S,
+  ATC_MIN_SPEED_MPS, ATC_TOLLGATE_WINDOW_M, ATC_TRIGGER_TIME_S,
 )
+
+from openpilot.selfdrive.controls.lib.desire_lib.merge_assist import TollgatePassed
 
 # x_turn_info values (carrot_serv.py): 1 turn left, 2 turn right,
 # 3 fork left, 4 fork right, 5 rotary, 6 toll gate, 7/8 arrive/uturn.
@@ -182,3 +184,36 @@ def test_unknown_turn_info_stays_none():
   desired, atc_type, atc_speed, atc_dist = _call(serv, 100, 0, 100)
   assert atc_type == "none"
   assert (desired, atc_speed, atc_dist) == (250, 0, 0)
+
+
+def _tollgate_serv(turn_info, dist, next_info=-1, next_dist=0):
+  serv = _serv()
+  serv.tollgate = TollgatePassed()
+  serv.tollgate_left_m = 0.
+  serv.xTurnInfo, serv.xDistToTurn = turn_info, dist
+  serv.xTurnInfoNext, serv.xDistToTurnNext = next_info, next_dist
+  return serv
+
+
+def test_turn_after_tollgate_is_taken_up_once_past_the_gate():
+  serv = _tollgate_serv(6, 20, TURN_LEFT, 320)
+  serv._update_tollgate(0.)
+  assert serv._atc_guidance() == (6, 20)   # never before the gate
+  assert serv.tollgate_left_m == 0.
+  serv.xDistToTurn, serv.xDistToTurnNext = -1, 299
+  serv._update_tollgate(21.)
+  assert serv._atc_guidance() == (TURN_LEFT, 299)
+  # 30 km/h: 25 s is only 208 m, but right after the gate 400 m counts
+  assert _type(serv, 30, *serv._atc_guidance()) == "atc left"
+  assert _type(serv, 30, FORK_LEFT, 401) == "fork left prepare"
+
+
+def test_tollgate_window_ends():
+  serv = _tollgate_serv(6, 5)
+  serv._update_tollgate(0.)
+  serv.xTurnInfo, serv.xDistToTurn = FORK_LEFT, 1500
+  serv._update_tollgate(5.)
+  assert serv.tollgate_left_m == ATC_TOLLGATE_WINDOW_M
+  serv._update_tollgate(ATC_TOLLGATE_WINDOW_M)
+  assert serv.tollgate_left_m == 0.
+  assert _type(serv, 30, FORK_LEFT, 300) == "fork left prepare"

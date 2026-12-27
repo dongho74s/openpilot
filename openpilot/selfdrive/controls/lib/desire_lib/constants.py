@@ -43,6 +43,10 @@ ATC_ABANDON_RELEASE_S = 10.0
 # when a lane disappeared ahead (dangerous); start 10 s earlier.
 ATC_TRIGGER_TIME_S = 25.0
 ATC_MIN_SPEED_MPS = 5.0
+# After a toll gate (carrot_serv._update_tollgate): for this stretch a turn or fork starts at least START_M ahead, as
+# 25 s at the speed out of a gate is only ~200 m.
+ATC_TOLLGATE_WINDOW_M = 1000.0
+ATC_TOLLGATE_START_M = 400.0
 
 # Arrival determination (2번: 도착 판정). A lane change only counts as
 # arrived once the model keeps saying the change is over

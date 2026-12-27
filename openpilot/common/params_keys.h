@@ -415,6 +415,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AutoOvertakeNoExpressway", {PERSISTENT, BOOL, "0"}},
     {"AutoOvertakeNoUrbanExpressway", {PERSISTENT, BOOL, "0"}},
     {"AutoOvertakeNoNationalRoad", {PERSISTENT, BOOL, "1"}},
+    {"HighwayMergeAssist", {PERSISTENT, BOOL, "0"}},  // 톨게이트·진입로에서 고속도로 본선으로 왼쪽 차로 변경
     {"AtcRetryDisabled", {PERSISTENT, BOOL, "0"}},
     {"ComfortBrake", {PERSISTENT, FLOAT, "2.0"}},
     {"FollowDecelStrength", {PERSISTENT, INT, "1"}},

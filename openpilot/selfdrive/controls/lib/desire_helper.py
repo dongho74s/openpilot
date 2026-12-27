@@ -28,6 +28,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.constants import (
 from openpilot.selfdrive.controls.lib.desire_lib.side_state import SideState
 from openpilot.selfdrive.controls.lib.desire_lib.maneuver_classifier import classify_maneuver_type
 from openpilot.selfdrive.controls.lib.desire_lib.lever import LEVER_REQUEST_WAIT_S, LaneCrossing, LeverForcedTurn, LeverRequestWait, lever_maneuver
+from openpilot.selfdrive.controls.lib.desire_lib.merge_assist import MergeAssist
 from openpilot.selfdrive.controls.lib.desire_lib.web_lane import WebLaneRequest
 
 # Without a model-detected crossing, a lever press this early in laneChangeFinishing is still the driver
@@ -163,6 +164,9 @@ class DesireHelper:
     self.web_commands = CommandReader('lane', root=WEB_RUNTIME)
     self.web_lane = WebLaneRequest()   # a Carrot web lane-change button press (desire_lib/web_lane.py)
     self.web_change = False            # the change under way started from it: its side stays for the counter-steer cancel
+    self.merge_assist = MergeAssist()  # left change out of a motorway entry lane (desire_lib/merge_assist.py)
+    self.merge_assist_enabled = False
+    self.merge_change = False          # the change under way started from it (counter-steer cancels it)
     self.params_read = False           # no web request before the lane-change settings were read once
     self.frame = 0
 
@@ -344,6 +348,10 @@ class DesireHelper:
       self.blinkerLatchedTurn = self.params.get_int("BlinkerLatchedTurn") * CV.KPH_TO_MS
       self.laneChangeLeverWait = self.params.get_bool("LaneChangeLeverWait")
       self.auto_overtake_enabled = self.params.get_bool("AutoOvertake")
+      try:
+        self.merge_assist_enabled = self.params.get_bool("HighwayMergeAssist")
+      except Exception:   # Python updated without a rebuild: the key is not registered yet
+        self.merge_assist_enabled = False
       # Per-road-type overtake toggles. A device whose Python was pulled
       # without a rebuild has no registered key and get_bool raises (same
       # as AtcRetryDisabled below): keep the defaults then, i.e. suppress
@@ -1406,6 +1414,46 @@ class DesireHelper:
     v_rel = v_ego - v_lead  # closing speed; <= 0 means the lead pulls away
     return v_rel > 0.0 and d_rel / v_rel < ATC_MIN_LEAD_TTC_S
 
+  @staticmethod
+  def _model_car_on_left(modeldata) -> bool:
+    """The model sees a car close ahead in the lane to the left. Model y is to the right, so the left is negative."""
+    for lead in getattr(modeldata, "leadsV3", None) or ():
+      if (len(lead.x) and len(lead.y) and lead.prob >= OVERTAKE_RETURN_BOX_MIN_PROB and
+          abs(lead.x[0]) < OVERTAKE_LEFT_BOX_M and -5.6 < lead.y[0] < -1.6):
+        return True
+    return False
+
+  def _update_merge_assist(self, carstate, modeldata, carrotMan, lateral_active, atc_safety_ok, road_category):
+    """Feed MergeAssist; True while it wants the left change to start."""
+    left, right = self.left, self.right
+    enabled = self.merge_assist_enabled and self.laneChangeNeedTorque >= 0 and not carstate.trailerConnected
+    waiting = self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange)
+    if not waiting and self.lane_change_direction == LaneChangeDirection.left:
+      self.merge_assist.finish()   # moved left already, whoever asked
+    clear = bool(
+      enabled and waiting and lateral_active and carstate.canValid and atc_safety_ok and
+      # nothing else asks for a change or a turn
+      not self._atc_side(carrotMan.atcType) and self.turn_direction == TurnDirection.none and
+      self._overtake_state == "off" and self._return_state == "off" and not self.web_lane.active and
+      (self.carrot_lane_change_count == 0 or self.merge_assist.requesting) and
+      # rightmost lane, with a real lane on the left
+      right.lane_exist_count.counter <= 0 and right.dist_to_edge < 4.0 and
+      left.lane_exist_count.counter > 0 and left.lane_available and
+      # not over a line reported solid, nothing seen beside us (whatever LaneChangeBsd ignores)
+      left.lane_change_available and left.lane_line_info_mod in (0, 5) and
+      not left.side_object_detected and left.bsd_hold_counter == 0 and not carstate.leftBlindspot and
+      not self._model_car_on_left(modeldata)
+    )
+    self.merge_assist.update(
+      enabled=enabled,
+      v_ego=carstate.vEgo, category=road_category,
+      turn_info=getattr(carrotMan, "xTurnInfo", -1), turn_dist=getattr(carrotMan, "xDistToTurn", 0),
+      driver_cancel=(self.merge_assist.active and
+                     bool(carstate.leftBlinker or carstate.rightBlinker or self._against(carstate, BLINKER_LEFT))),
+      clear=clear, start_delay=self.laneChangeDelay,
+    )
+    return self.merge_assist.requesting
+
   # ─────────────────────────────────────────────
   # main update
   # ─────────────────────────────────────────────
@@ -1464,7 +1512,11 @@ class DesireHelper:
     # announcement (left blinker) is picked up in this same frame. A
     # model-planned signal stop (red / solid yellow light, stop line) blocks
     # the overtake; a stopped lead on the open road still triggers it.
-    if not trailer_maneuver_blocked:
+    if self._update_merge_assist(carstate, modeldata, carrotMan, lateral_active, atc_safety_ok, road_category):
+      # Announced and still clear: to the FSM like a remote request, renewed only while all conditions hold.
+      self.carrot_blinker_state = BLINKER_LEFT
+      self.carrot_lane_change_count = 1
+    if not trailer_maneuver_blocked and not self.merge_assist.active:
       signal_stop = self._model_signal_stop(modeldata, carstate, radarState)
       self._update_auto_overtake(carstate, modeldata, radarState, lateral_active, signal_stop=signal_stop,
                                  road_category=road_category)
@@ -2048,6 +2100,19 @@ class DesireHelper:
     self.right.commit_last()
 
     self.prev_desire_enabled = desire_enabled
+    if (atc_lane_change_only and self.lane_change_state == LaneChangeState.off and
+        lateral_active and (below_lane_change_speed or atc_abort_safety)):
+      # An ATC request that could not be taken up yet (slow at a toll gate, a change turned back for safety) stays a new
+      # request: it used to be lost for the whole guidance once it had been seen here. Not after steering was off:
+      # engaging again must not start an old change by itself.
+      self.prev_desire_enabled = False
+
+    if (self.lane_change_state == LaneChangeState.laneChangeStarting and
+        prev_lane_change_state == LaneChangeState.preLaneChange and self.merge_assist.requesting and not driver_enabled):
+      self.merge_change = True
+      self.merge_assist.finish()
+    elif self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange):
+      self.merge_change = False
 
     if nudge:
       self.nudged_change = self.lane_change_state == LaneChangeState.laneChangeStarting
@@ -2057,7 +2122,7 @@ class DesireHelper:
     if self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange):
       self.nudged_change = False
     # Preserve counter-steer cancellation when there is no stalk held.
-    if self.nudged_change:
+    if self.nudged_change or (self.merge_change and not driver_enabled):
       blinker_state = BLINKER_LEFT if self.lane_change_direction == LaneChangeDirection.left else BLINKER_RIGHT
 
     # The web request is used once its change starts; the FSM leaving preLaneChange any other way (counter-steer,
@@ -2239,6 +2304,8 @@ class DesireHelper:
       # The lamp of a press made during a change may stop before that change ends (2026-10-05: ~2.5 s after the
       # press), which would drop the request just as it becomes due: keep it lit until the queued change starts.
       hold = self.queued_lane_change
+    if hold == BLINKER_NONE and self.merge_assist.active:
+      hold = BLINKER_LEFT
     if hold == BLINKER_NONE:
       # No explicit request: an automatic change (ATC, auto-overtake/return) still signals from its
       # preparation on, not only once it starts moving. Through obd_control like every other hold,

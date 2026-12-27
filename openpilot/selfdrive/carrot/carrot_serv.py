@@ -16,7 +16,10 @@ from openpilot.common.realtime import Ratekeeper
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.carrot.lane_dump import lane_dump_due
-from openpilot.selfdrive.controls.lib.desire_lib.constants import ATC_MIN_SPEED_MPS, ATC_TRIGGER_TIME_S
+from openpilot.selfdrive.controls.lib.desire_lib.constants import (
+  ATC_MIN_SPEED_MPS, ATC_TOLLGATE_START_M, ATC_TOLLGATE_WINDOW_M, ATC_TRIGGER_TIME_S,
+)
+from openpilot.selfdrive.controls.lib.desire_lib.merge_assist import TOLLGATE, TollgatePassed
 from openpilot.common.filter_simple import MyMovingAverage
 from openpilot.system.hardware import PC, TICI
 from openpilot.system.timezone_helper import apply_timezone
@@ -234,6 +237,8 @@ class CarrotServ:
 
     self.xTurnInfo = -1
     self.xDistToTurn = 0
+    self.tollgate = TollgatePassed()
+    self.tollgate_left_m = 0.
     self.xTurnInfoNext = -1
     self.xDistToTurnNext = 0
 
@@ -1816,6 +1821,19 @@ class CarrotServ:
 
     return new_lat, new_lon
 
+  def _update_tollgate(self, delta_dist):
+    """How much of the stretch after a toll gate is left (m)."""
+    passed = self.tollgate.update(self.xTurnInfo, self.xDistToTurn)
+    self.tollgate_left_m = ATC_TOLLGATE_WINDOW_M if passed else max(0., self.tollgate_left_m - max(0., delta_dist))
+
+  def _atc_guidance(self):
+    """The maneuver ATC steers for: the coming one, or the one after it once the car is past a toll gate whose
+    guidance the navigation still shows. Never before the gate: its lanes are the driver's choice."""
+    if (self.xTurnInfo == TOLLGATE and self.xDistToTurn <= 0 and
+        self.xTurnInfoNext in (1, 2, 3, 4) and self.xDistToTurnNext > 0):
+      return self.xTurnInfoNext, self.xDistToTurnNext
+    return self.xTurnInfo, self.xDistToTurn
+
   def update_auto_turn(self, v_ego_kph, sm, x_turn_info, x_dist_to_turn, check_steer=False):
     turn_speed = self.autoTurnControlSpeedTurn
     if turn_speed > 0:
@@ -1853,10 +1871,14 @@ class CarrotServ:
     # atc_start_dist는 포크 조향 체크가 같은 시간 기준 창을 쓰도록 둔다.
     v_ego_mps = v_ego_kph / 3.6
     v_ego_floor_mps = max(v_ego_mps, ATC_MIN_SPEED_MPS)
-    time_to_turn_s = x_dist_to_turn / v_ego_floor_mps
     atc_start_dist = v_ego_floor_mps * ATC_TRIGGER_TIME_S
 
-    if time_to_turn_s > ATC_TRIGGER_TIME_S:
+    # Just out of a toll gate the car is slow, so 25 s is a short way: a turn or fork right after the gate starts at
+    # least this far ahead (user report 2026-12-27: a left turn right after the gate came too late).
+    if getattr(self, "tollgate_left_m", 0.) > 0 and x_turn_info in (1, 2, 3, 4):
+      atc_start_dist = max(atc_start_dist, ATC_TOLLGATE_START_M)
+
+    if x_dist_to_turn > atc_start_dist:
       atc_type += " prepare"
       if check_steer:
         self.atc_activate_count = min(0, self.atc_activate_count - 1)
@@ -2099,7 +2121,8 @@ class CarrotServ:
 
     #print(f"sdi_speed: {sdi_speed}, vehicle_speed_camera_active: {vehicle_speed_camera_active}, xSpdType: {self.xSpdType}, xSpdDist: {self.xSpdDist}, active_carrot: {self.active_carrot}, v_ego_kph: {v_ego_kph}, nRoadLimitSpeed: {self.nRoadLimitSpeed}")
     ### TBT 속도제어
-    atc_desired, self.atcType, self.atcSpeed, self.atcDist = self.update_auto_turn(v_ego*3.6, sm, self.xTurnInfo, self.xDistToTurn, True)
+    self._update_tollgate(delta_dist)
+    atc_desired, self.atcType, self.atcSpeed, self.atcDist = self.update_auto_turn(v_ego*3.6, sm, *self._atc_guidance(), True)
     atc_desired_next, _, atc_speed_next, _ = self.update_auto_turn(v_ego*3.6, sm, self.xTurnInfoNext, self.xDistToTurnNext, False)
 
     if self.nSdiType  >= 0: # or self.active_carrot > 0:
