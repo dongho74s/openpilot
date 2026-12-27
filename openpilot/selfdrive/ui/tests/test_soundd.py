@@ -98,6 +98,7 @@ class TestSoundd:
     [("", 1, 0), ("b", 0, 1), ("b", 0, 0), ("w", 0, 1), ("w", 0, 0), ("b", 0, 0), ("b", 0, 0)],     # only the notice is back
     [("b", 1, 1), ("w", 0, 1), ("b", 0, 0), ("b", 1, 1), ("b", 0, 0)],                     # back, and then another one
     [("b", 1, 1), ("w", 0, 1), ("w", 1, 0), ("b", 0, 1), ("w", 0, 1), ("b", 0, 0)],        # another one behind the warning
+    [("b", 1, None), ("b", 0, None), ("w", 0, 1), ("w", 0, 0), ("b", 0, 1), ("b", 0, 0), ("w", 0, 1), ("b", 0, 0)],     # the warning is faster
   ])
   def test_each_bookmark_sounds_once(self, steps, warning):
     soundd = Soundd.__new__(Soundd)
@@ -107,13 +108,30 @@ class TestSoundd:
     sm = _SoundSubMaster(0, selfdrive_updated=True)
     alerts = {"": (AudibleAlert.none, ""), "w": (warning, "radarStationaryLead/warning"), "b": (AudibleAlert.prompt, "userBookmark/permanent")}
     heard = []
-    for shown, saved, _ in steps:
+    for shown, saved, sound in steps:
       sm['selfdriveState'].alertSound.raw, sm['selfdriveState'].alertType = alerts[shown]
       sm.updated["userBookmark"] = bool(saved)
       soundd.get_audible_alert(sm)
-      heard.append(int(soundd.get_sound_data(4).any()))
+      heard.append(None if sound is None else int(soundd.get_sound_data(4).any()))      # None: the audio device has not asked yet
     looped = warning != AudibleAlert.prompt      # until it ends
     assert heard == [1 if looped and shown == "w" else sound for shown, _, sound in steps]
+
+  def test_another_bookmark_is_not_taken_for_the_one_that_still_sounds(self):
+    soundd = Soundd.__new__(Soundd)
+    soundd.current_alert, soundd.current_alert_type, soundd.bookmark_saved = AudibleAlert.none, "", False
+    soundd.current_sound_frame, soundd.current_volume, soundd.carrot_count_down, soundd.selfdrive_timeout_alert = 0, 1., 0, False
+    soundd.loaded_sounds = {AudibleAlert.prompt: np.arange(1, 9, dtype=np.float32)}
+    sm = _SoundSubMaster(0, selfdrive_updated=True)
+    sm['selfdriveState'].alertSound.raw, sm['selfdriveState'].alertType = AudibleAlert.prompt, "userBookmark/permanent"
+    heard = []
+    for saved in (True, True, False, False):
+      sm.updated["userBookmark"] = saved
+      if saved and heard:      # it comes before the next state, and the audio device asks in between
+        soundd.bookmark_saved = True
+        heard += soundd.get_sound_data(4).tolist()
+      soundd.get_audible_alert(sm)
+      heard += soundd.get_sound_data(4).tolist()
+    assert heard == [1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0]
 
   def test_reused_wav_and_navigation_do_not_inherit_dm_gain(self):
     soundd = Soundd.__new__(Soundd)

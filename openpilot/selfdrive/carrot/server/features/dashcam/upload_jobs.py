@@ -182,16 +182,17 @@ def cancel_job(job_id: str) -> dict[str, Any]:
     return {"ok": False, "error": "job not found"}
   if job.get("status") in ("done", "failed", "canceled"):
     return {"ok": True, "already_done": True, **snapshot(job)}
-  job["cancel_requested"] = True
+  job["cancel_requested"], job["paused"] = True, False
   progress(job, message="Canceling upload", phase=UPLOAD_PHASE_CANCELING)
   append(job, "Cancel requested")
   return {"ok": True, **snapshot(job)}
 
 
 def pause_job(job: dict[str, Any]) -> None:
-  """Stopped by the comma itself, which goes on with it later (bookmark_upload.py)."""
-  job["paused"] = True
-  cancel_job(job["id"])
+  """Stopped by the comma itself, which goes on with it later (bookmark_upload.py). Not when a person has stopped it."""
+  if not job["cancel_requested"]:
+    cancel_job(job["id"])
+    job["paused"] = True
 
 
 def snapshot(job: dict[str, Any]) -> dict[str, Any]:
@@ -691,6 +692,8 @@ async def _run_job(job: dict[str, Any]) -> None:
       list(job.get("segments") or []), job, include_all_files=bool(job.get("include_all_files")),
       reason_meta=job.get("reason_meta") or None,
     )
+    if not result.get("ok"):
+      ensure_not_canceled(job)     # what is left does not go
     finish(job, ok=bool(result.get("ok")), result=result)
   except UploadCanceled as exc:
     results = list(job.get("partial_results") or [])

@@ -66,21 +66,21 @@ def test_a_finger_in_a_moving_car_wobbles():
 def test_taps_elsewhere_do_not_count():
   taps = TripleTap(WIDTH)
   run(taps, tap(0), tap(.3))
-  assert run(taps, tap(.6), allowed=False) == [False] and taps.first(event(.8)) is None
+  assert run(taps, tap(.6), allowed=False) == [False] and taps.burst(event(.8)) == []
   assert run(taps, tap(.8), tap(.95)) == [False, False]
   # A tap that began on the road view may end after the view has gone.
   run(taps, tap(3), tap(3.3), [event(3.6)])
   assert run(taps, [event(3.7, kind="release")], allowed=False) == [True]
 
 
-def test_only_a_quick_tap_goes_on_with_the_first_one():
+def test_only_a_quick_tap_goes_on_with_the_others():
   taps = TripleTap(WIDTH)
-  assert taps.first(event(0)) is None
+  assert taps.burst(event(0)) == []
   run(taps, tap(0, 10, 10))
   run(taps, tap(1.3, 100, 100))      # the one before is too long ago
-  assert taps.first(event(1.5)).start == 1.3 and taps.first(event(1.6)) is None and taps.first(event(1.5, slot=1)) is None
+  assert [tap.start for tap in taps.burst(event(1.5))] == [1.3] and taps.burst(event(1.6)) == taps.burst(event(1.5, slot=1)) == []
   run(taps, tap(1.5, 100, 100))
-  assert taps.first(event(1.7)).start == 1.3 and taps.first(event(1.8)) is None
+  assert [tap.start for tap in taps.burst(event(1.7))] == [1.3, 1.5] and taps.burst(event(1.8)) == []
 
 
 def method(path, name):
@@ -258,6 +258,21 @@ def test_c3_a_menu_opened_there_long_ago_was_open_all_the_same(tici):
   tici.taps((1., 100.), y=100.)                               # opens it
   tici.taps((5., 1500.), y=900.)                              # closes it
   tici.taps((5.2, 100.), (5.4, 100.), y=100.)                 # opens it again: these three began with the open menu
+  assert tici.clicked == ["settings"] and not tici.sent and tici.sidebar.is_visible
+
+
+@pytest.mark.parametrize("second", [(.65, 270.), (.65, 1500.), (.2, 270.), (.2, 180.)])     # elsewhere, and too far from the third
+def test_c3_a_tap_elsewhere_ends_it_and_the_button_wins(tici, second):
+  t, x = second
+  tici.taps((1., 130.), (1. + t, x), (1.2 + t, 130. if x != 180. else 80.), y=100.)
+  if x == 1500.:                                              # on the road: that closed the menu, the third opened it again
+    assert not tici.clicked and len(tici.sent) == 1
+  else:
+    assert tici.clicked == ["settings"] and not tici.sent and tici.sidebar.is_visible
+
+
+def test_c3_a_finger_that_wanders_over_the_button_ends_it_too(tici):
+  tici.taps((1., 80.), (1.2, 130.), (1.4, 180.), y=100.)     # each near the one before, the third not near the first
   assert tici.clicked == ["settings"] and not tici.sent and tici.sidebar.is_visible
 
 

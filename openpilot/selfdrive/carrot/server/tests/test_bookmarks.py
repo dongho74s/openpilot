@@ -430,6 +430,7 @@ class Sent:
       failed = False
       for segment in segments:
         if self.cancel:
+          upload_jobs.cancel_job(job["id"])
           raise upload_jobs.UploadCanceled
         if int(segment.rsplit("--", 1)[1]) in self.fail:
           failed = True
@@ -584,6 +585,50 @@ def test_the_last_notice_stays_on_the_wifi_too_and_the_upload_is_done(comma, mon
   assert told == (["wifi"] if stays else []) and state(bookmark)[0] == "sent"
   job, = upload_jobs.jobs().values()
   assert job["status"] == "done" and job["progress"] == 100 and job["result"]["webComplete"] == {"ok": True} and not job["cancel_requested"]
+
+
+@pytest.mark.parametrize("arrived", [6, 7])
+@pytest.mark.parametrize(("how", "held"), [("p", True), ("pn", True), ("np", True), ("n", False)])      # a person, the network
+def test_canceled_while_it_reports_what_is_left_waits_for_a_person(comma, monkeypatch, how, held, arrived):
+  comma.params["BookmarkUpload"] = 1
+  comma.drive(12)
+  bookmark = comma.tap(9)
+  stop = {"p": lambda job: upload_jobs.cancel_job(job["id"]), "n": upload_jobs.pause_job}
+
+  async def folder(path, *_, **__):
+    if arrived == 6 and path.endswith("--10"):
+      raise RuntimeError("upload HTTP 500")
+    return True
+
+  async def complete(*_):
+    for who in how:
+      stop[who](upload_jobs.running_job())
+    return {"ok": True}
+  real_upload(comma, monkeypatch, folder)
+  monkeypatch.setattr(upload_jobs, "send_web_upload_complete", complete)
+  asyncio.run(send(comma))
+  job, = upload_jobs.jobs().values()
+  comma.uploader.next_try.clear()
+  if arrived == 7:
+    assert job["status"] == "done" and state(bookmark)[0] == "sent"
+  else:
+    assert job["status"] == "canceled" and state(bookmark) == ("held" if held else "waiting", [4, 5, 6, 7, 8, 9], 0)
+    assert comma.offers() == ([(bookmark, "stopped", 1)] if held else []) and comma.look() == (None if held else [10])
+
+
+def test_canceled_before_a_request_that_fails_waits_for_a_person_too(comma, monkeypatch):
+  comma.drive(12)
+  bookmark = comma.tap(9)
+
+  async def session(*_):
+    upload_jobs.cancel_job(upload_jobs.running_job()["id"])
+    raise RuntimeError("upload session HTTP 500")
+  real_upload(comma, monkeypatch, None)
+  monkeypatch.setattr(upload_jobs, "create_web_upload_session", session)
+  monkeypatch.setattr(bookmark_upload.upload, "upload_target_settings", lambda: ("https://upload.example", ""))
+  asyncio.run(send(comma))
+  comma.uploader.next_try.clear()
+  assert state(bookmark)[0] == "held" and comma.look() is None
 
 
 def test_the_wifi_goes_away_before_the_first_request(comma, monkeypatch):
@@ -764,6 +809,25 @@ def test_not_wanted_whose_folder_cannot_be_synced_is_not_saved(comma, monkeypatc
     assert comma.look() is None and comma.offers() == [(bookmark, "unsaved", 7)] and (comma.dir / f"{bookmark}.json").exists()
   bookmark_upload.write_again()
   assert not bookmark_upload._unwritten and state(bookmark)[0] == "dismissed" and comma.offers() == []
+
+
+def test_the_same_written_again_in_vain_is_not_a_change(comma, monkeypatch):
+  comma.drive(12)
+  comma.tap(9)
+  route = "00000400--0000000000"
+  comma.drive(12, route=route)
+  refused = comma.tap(3, route=route)
+  no_folder_sync(monkeypatch)
+  assert bookmark_upload.put_away(refused) is False
+  looks = []
+
+  def look():
+    looks.append(1)
+    if len(looks) < 5:
+      bookmark_upload.write_again()
+    return bookmark_upload.choose(f"{ROUTE}--9-200-a1")
+  assert len(asyncio.run(bookmark_upload.latest(look)).segments) == 7
+  assert len(looks) == 1 and refused in bookmark_upload._unwritten
 
 
 def test_not_wanted_pressed_again_when_there_is_room(comma, monkeypatch):

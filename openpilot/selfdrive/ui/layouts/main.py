@@ -186,12 +186,14 @@ class MainLayout(Widget):
     self.open_settings(PanelType.DEVICE)
 
   def _goes_on(self, press) -> bool:
-    """A press on a button of the sidebar that only goes on with the tap that opened it, made at the very place of the button.
+    """A press on a button of the sidebar that only goes on with the tap that opened it: all of them at one place on that button.
     With any doubt the button gets it: a missed bookmark does less harm than one that nobody made."""
-    first, button = self._bookmark_taps.first(press), self._sidebar.button_at(press.pos)
-    if first is None or button is None or first.before[0] or not rl.check_collision_point_rec(first.pos, button):
+    taps, button = self._bookmark_taps.burst(press), self._sidebar.button_at(press.pos)
+    if not taps or button is None or taps[0].before[0]:
       return False
-    return max(abs(press.pos.x - first.pos.x), abs(press.pos.y - first.pos.y)) < min(button.width, button.height) / 2
+    near = min(button.width, button.height) / 2
+    return all(rl.check_collision_point_rec(tap.pos, button) and
+               max(abs(press.pos.x - tap.pos.x), abs(press.pos.y - tap.pos.y)) < near for tap in taps)
 
   def _handle_bookmark_taps(self):
     pressed, self._road_pressed = self._road_pressed, False

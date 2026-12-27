@@ -36,7 +36,7 @@ RETRY_S = (30.0, 60.0, 300.0, 900.0, 1800.0)
 TRIES = len(RETRY_S) + 1
 _lock = threading.Lock()     # what is in a file is read and written back under it
 _unwritten: dict[str, dict] = {}     # what a full disk did not take: true all the same, or it would be sent again and again
-_changes = 0     # of bookmarks by save()
+_changes = 0     # of what the bookmarks say, by save()
 
 
 def mode() -> int:
@@ -70,6 +70,7 @@ def of_drive(route: str) -> list[dict]:
 def save(record: dict) -> bool:
   """With _lock held. Whether it is on the disk."""
   global _changes
+  changed = record != merged(record["id"])      # not when it is only written again
   try:
     bookmarks.write(record)
     _unwritten.pop(record["id"], None)
@@ -80,7 +81,7 @@ def save(record: dict) -> bool:
     _unwritten[record["id"]] = {key: record[key] for key in ("state", "tries", "sent")}
     return False
   finally:
-    _changes += 1
+    _changes += changed
 
 
 async def latest(read: Callable, *args: Any) -> Any:
@@ -387,8 +388,8 @@ def ended(job: dict) -> None:
       settle(of_drive(route), logs)
   except OSError:
     pass      # the next look does it
-  if job.get("bookmark") and job["status"] == "canceled" and not job.get("paused"):
-    change(job["bookmark"], state=bookmarks.HELD)      # stopped by hand: not again by itself
+  if job.get("bookmark") and job.get("cancel_requested") and not job.get("paused"):
+    change(job["bookmark"], state=bookmarks.HELD)      # stopped by hand, however it ended: what is left does not go by itself
 
 
 def offers(uploader: Uploader) -> dict:

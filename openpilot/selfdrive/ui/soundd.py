@@ -247,6 +247,8 @@ class Soundd:
 
     ret = np.zeros(frames, dtype=np.float32)
     alert, alert_type, volume = self.current_alert, self.current_alert_type, self.current_volume
+    if alert_type == BOOKMARK_NOTICE and self.current_sound_frame == 0:
+      self.bookmark_saved = False      # it is heard from here on. Before that a warning may still come in between
 
     if alert != AudibleAlert.none:
       num_loops = sound_list[alert][1]
@@ -304,8 +306,6 @@ class Soundd:
         self.current_sound_frame = 0
       # The same WAV may now belong to a different event; do not retain DM gain.
       self.current_alert_type = alert_type
-    if notice:
-      self.bookmark_saved = False
 
   def update_carrot_alert(self, sm, new_alert):
     if new_alert == AudibleAlert.none:

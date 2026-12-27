@@ -28,11 +28,11 @@ class TripleTap:
     self._made = False
     self.before: Any = None      # what update() was given with the first tap of the three
 
-  def first(self, press: MouseEvent) -> Tap | None:
-    """The first of the taps that this press goes on with too soon to be aimed at what the last one brought up."""
+  def burst(self, press: MouseEvent) -> list[Tap]:
+    """The taps that this press goes on with, when it comes too soon to be aimed at what the last one brought up."""
     if press.slot != 0 or self._last is None or press.t - self._last[0] > QUICK_S:
-      return None
-    return next((tap for tap in self._taps if press.t - tap.start <= SPAN_S), None)
+      return []
+    return [tap for tap in self._taps if press.t - tap.start <= SPAN_S]
 
   def extra(self, t: float) -> bool:
     """A tap at this time only goes on with three that already made a bookmark."""
