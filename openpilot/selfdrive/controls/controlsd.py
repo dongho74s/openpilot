@@ -80,6 +80,7 @@ class Controls:
     self.pm = messaging.PubMaster(['carControl', 'controlsState'])
 
     self.parallax_steering = parallax.ParallaxSteering()
+    self.parallax_steering.where = parallax.read_where(self.params)  # 1 Hz below
     self.steer_limited_by_safety = False
     self.eps_fault_hold = EpsTemporaryFaultHold(self.CP.brand == "gm")
     self.curvature = 0.0
@@ -161,6 +162,7 @@ class Controls:
       self.lat_jerk_limit = self.read_lat_jerk_limit()
       self.clamp_settings = self.read_clamp_settings()
       self.gm_curve_hold_enabled = self.read_gm_curve_hold()
+      self.parallax_steering.where = parallax.read_where(self.params)
     # a changed setting moves the limit gradually, so lowering it in a curve does not cut the request at once
     step = LAT_ACCEL_LIMIT_RATE * DT_CTRL
     self.lat_accel_limit += float(np.clip(self.lat_accel_limit_target - self.lat_accel_limit, -step, step))
@@ -287,11 +289,11 @@ class Controls:
                           CS.leftBlinker or CS.rightBlinker
     now = time.monotonic()
     parallax_action = parallax.request(self.sm, CS, CC.longActive, now)
-    parallax_steers = self.parallax_steering.select(now, CS, model_v2.meta, parallax_action, CC.latActive)
+    parallax_steers = self.parallax_steering.select(now, CS, model_v2.meta, parallax_action, CC.latActive, parallax.line_beside(model_v2))
     if not CC.latActive:
       new_desired_curvature = self.curvature
     elif parallax_steers:
-      new_desired_curvature = self.parallax_steering.target(CS, model_v2.meta, parallax_action.parallaxCurvature, self.desired_curvature, DT_CTRL)
+      new_desired_curvature = self.parallax_steering.curvature(CS, model_v2.meta, parallax_action, self.desired_curvature, DT_CTRL)
     elif self.is_vw_meb:
       # VW MEB(ID.4/ID.5): 기본은 레인리스(raw 모델곡률 = infiniteCable2 동일).
       # carrot 횡플래너가 레인모드 활성(lat_plan.useLaneLines, UseLaneLineSpeed>0 & 차선감지)일 때만

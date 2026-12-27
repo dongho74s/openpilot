@@ -469,6 +469,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Lead2Predecel", {PERSISTENT, INT, "0"}},
     {"ExperimentalAutospeed", {PERSISTENT, INT, "0"}},
     {"ParallaxDrive", {PERSISTENT, BOOL, "0"}},
+    {"ParallaxSteer", {PERSISTENT, INT, "1"}},
     {"CutInEarlyBrake", {PERSISTENT, INT, "0"}},
     {"CarrotVisionEnabled", {PERSISTENT, BOOL, "0"}},
     {"Rc2RemoteControl", {CLEAR_ON_MANAGER_START, BOOL, "0"}},

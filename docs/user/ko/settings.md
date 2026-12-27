@@ -510,7 +510,7 @@ GM 차량의 `CustomSteerMax`는 300을 넘겨도 300으로 제한됩니다. 트
 
 | 화면 | 세부 구역 | 파라미터 | 용도 |
 |---|---|---|---|
-| 가속·드라이브 모드 | [드라이브 모드](cruise-gap.md#driving-mode) | `MyDrivingMode`, `MyDrivingModeAuto`, `ExperimentalAutospeed`, `ParallaxDrive` | 연비, 안전, 일반, 고속 모드와 자동 전환, E2E 가감속 제어: 실험 모드에서 가감속을 모델에 맡김(과속카메라만 설정 속도를 낮추고 레이더 앞차는 공식 간격으로 안전망, 안 쓰는 설정은 회색으로 잠금, 기본 끔), [패럴랙스 V4.3](cruise-gap.md#parallax)의 실험용 조향·가감속(기본 끔) |
+| 가속·드라이브 모드 | [드라이브 모드](cruise-gap.md#driving-mode) | `MyDrivingMode`, `MyDrivingModeAuto`, `ExperimentalAutospeed`, `ParallaxDrive`, `ParallaxSteer` | 연비, 안전, 일반, 고속 모드와 자동 전환, E2E 가감속 제어: 실험 모드에서 가감속을 모델에 맡김(과속카메라만 설정 속도를 낮추고 레이더 앞차는 공식 간격으로 안전망, 안 쓰는 설정은 회색으로 잠금, 기본 끔), [패럴랙스 V4.3](cruise-gap.md#parallax)의 실험용 조향·가감속(기본 끔)과 패럴랙스가 조향할 곳(기본: 차선이 안 보이는 곳에서만) |
 |  | [속도별 가속값](cruise-gap.md#acceleration-table) | `CruiseMaxVals0`, `CruiseMaxVals1`, `CruiseMaxVals2`, `CruiseMaxVals3`, `CruiseMaxVals4`, `CruiseMaxVals5`, `CruiseMaxVals6` | 속도 구간별 최대 가속 성향 |
 |  | [가속 멈춤·연비](cruise-gap.md#carrot-cruise) | `CruiseEcoControl`, `CruiseCoastingPercent`, `CarrotCruiseDecel`, `CarrotCruiseAtcDecel` | 연비 제어, 진입 기준속도를 고정하는 코스팅 여유(기본 0%: 기존 제어), 가속 멈춤 크루즈 감속 특성 |
 |  | [가감속 튜닝](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `LongActuatorDelay`, `TraverseCoastBrake` | 현기차 `100/0/100`, 토요타·렉서스 `0/0/100` 고정·숨김; VW MEB(ID.4 포함)는 저장 게인 적용; 트래버스는 약한 감속에 마찰 브레이크 안 씀(기본 끔) |

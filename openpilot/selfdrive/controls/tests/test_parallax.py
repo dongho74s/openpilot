@@ -3,6 +3,7 @@ complete state_control (test_lateral_startup_control.py)."""
 import math
 import time
 from types import SimpleNamespace as NS
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -11,7 +12,7 @@ from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib import parallax
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.selfdrive.controls.lib.parallax import LONG_AND_STEER, LONG_ONLY, ParallaxSteering
+from openpilot.selfdrive.controls.lib.parallax import EVERYWHERE, LONG_AND_STEER, LONG_ONLY, NO_LINES, NOWHERE
 from openpilot.selfdrive.controls.tests.test_cutin_early_brake import hooks
 from openpilot.selfdrive.controls.tests.test_lateral_startup_control import control_fixture
 from openpilot.selfdrive.controls.tests.test_longcontrol_start_plan import control  # noqa: F401
@@ -335,6 +336,12 @@ def test_it_brakes_and_lets_go_without_a_jump():
 
 # Steering
 
+def ParallaxSteering(where=EVERYWHERE):
+  s = parallax.ParallaxSteering()
+  s.where = where
+  return s
+
+
 def meta(desire=Desire.none, change=LCS.off):
   return NS(desire=desire, laneChangeState=change)
 
@@ -373,7 +380,7 @@ def test_a_finished_turn_does_not_start_again():
 
 
 def test_filter_on_a_fast_straight_road_only():
-  t = ParallaxSteering.target
+  t = parallax.ParallaxSteering.target
   assert t(car_state(vEgo=15.), meta(), .001, 0., DT_CTRL) == .001
   assert t(car_state(vEgo=30., leftBlinker=True), meta(), .0001, 0., DT_CTRL) == .0001
   assert t(car_state(vEgo=30.), meta(Desire.turnLeft), .0001, 0., DT_CTRL) == .0001
@@ -418,13 +425,90 @@ def test_the_path_comes_and_goes_with_the_wheel():
   assert s.weight == 0.
 
 
-def drive(mode, long_active=True, curvature=.004, model_curvature=.001, seconds=3., frog_parity=True, **cs):
+def looks(s, line, seconds, now, **kw):
+  """select() at 100 Hz with this line_beside(). Returns whether it steered in each frame, and the time."""
+  seen = [s.select(now + i * DT_CTRL, car_state(), meta(), kw.get('action', action()), True, line) for i in range(round(seconds / DT_CTRL))]
+  return seen, now + seconds
+
+
+def test_it_steers_where_no_line_can_be_seen():
+  s, now = ParallaxSteering(NO_LINES), 10.
+  seen, now = looks(s, .9, 1., now)
+  assert not any(seen)
+  seen, now = looks(s, .1, 1., now)
+  assert not any(seen[:30]) and all(seen[32:])  # .3 s
+  seen, now = looks(s, .39, 1., now)  # neither: as before
+  assert all(seen)
+  seen, now = looks(s, .41, 1., now)
+  assert all(seen[:10]) and not any(seen[12:])  # .1 s
+  seen, now = looks(s, .31, 1., now)
+  assert not any(seen)
+
+
+def test_a_line_that_flickers_does_not_change_hands():
+  s, now = ParallaxSteering(NO_LINES), 10.
+  for _ in range(20):
+    for line in (.05, .9):  # as seen in the snow: a few pictures each
+      seen, now = looks(s, line, .15, now)
+      assert not any(seen)
+  _, now = looks(s, 0., 1., now)
+  for _ in range(20):
+    for line, seconds in ((.9, .05), (.1, .1)):
+      seen, now = looks(s, line, seconds, now)
+      assert all(seen)
+
+
+def test_the_setting_says_where():
+  for where, without, with_line in ((NOWHERE, False, False), (NO_LINES, True, False), (EVERYWHERE, True, True)):
+    assert looks(ParallaxSteering(where), 0., 1., 10.)[0][-1] is without
+    assert looks(ParallaxSteering(where), 1., 1., 10.)[0][-1] is with_line
+  s = ParallaxSteering(NO_LINES)
+  looks(s, 0., 1., 10.)
+  assert not s.select(11., car_state(steeringPressed=True), meta(), action(), True, 0.)  # hands first
+  assert not s.select(11.5, car_state(), meta(), action(), True, 0.) and s.select(11.8, car_state(), meta(), action(), True, 0.)
+
+
+@pytest.mark.parametrize('probs, want', (([.9, .2, .1, .9], .2), ([0., .1, .6, 0.], .6), ([], 1.), ([.1, .1], 1.), ([0., math.nan, .1, 0.], 1.),
+                                         ([0., .1, math.nan, 0.], 1.), ([0., -.1, .1, 0.], 1.), ([0., .1, 1.2, 0.], 1.), (None, 1.)))
+def test_the_clearer_line_beside_the_car(probs, want):
+  assert parallax.line_beside(NS(laneLineProbs=probs)) == want
+  assert parallax.line_beside(NS()) == 1.
+
+
+@pytest.mark.parametrize('value, want', ((0, NOWHERE), (1, NO_LINES), (2, EVERYWHERE), (3, NO_LINES), (-1, NO_LINES), (None, NO_LINES), ('x', NO_LINES)))
+def test_reading_the_setting(value, want):
+  assert parallax.read_where(NS(get=lambda key, return_default: value if key == 'ParallaxSteer' else 1 / 0)) == want
+
+
+def test_an_unknown_setting_is_the_default():
+  def get(*_a, **_kw):
+    raise KeyError
+  assert parallax.read_where(NS(get=get)) == NO_LINES
+
+
+def test_the_wheel_goes_over_where_the_lines_end():
+  s, a = ParallaxSteering(NO_LINES), action(curvature=.01)
+  _, now = looks(s, 0., 1., 10., action=a)
+  got = [.002]
+  for _ in range(100):
+    got.append(s.curvature(car_state(), meta(), a, got[-1], DT_CTRL))
+  assert got[25] == pytest.approx(.0045, abs=.0003) and got[50] == pytest.approx(.0085, abs=.0003) and got[100] == pytest.approx(.01, abs=.0001)
+  assert 0. < min(np.diff(got)) and max(np.diff(got)) < .008 / 48  # no faster than in .48 s
+  assert not s.select(now, car_state(steeringPressed=True), meta(), a, True, 0.)
+  s.select(now + 1., car_state(), meta(), a, True, 0.)
+  assert s.curvature(car_state(), meta(), a, -.01, DT_CTRL) == pytest.approx(-.01, abs=.0001)  # again from where the wheel is
+  assert ParallaxSteering(EVERYWHERE).curvature(car_state(), meta(), a, .002, DT_CTRL) == a.parallaxCurvature  # as before
+
+
+def drive(mode, long_active=True, curvature=.004, model_curvature=.001, seconds=3., frog_parity=True, where=EVERYWHERE, lines=(), **cs):
   control, step = control_fixture()
+  control.parallax_steering.where = where
   control.lat_frog_parity = frog_parity  # as the Traverse
   sm = control.sm
   seen = []
   control.LaC = NS(update=lambda *args, model_data: seen.append(model_data) or (0., 0., None), reset=lambda: None, update_live_torque_params=lambda *a: None)
   sm['modelV2'] = model(model_curvature)
+  sm['modelV2'].laneLineProbs = list(lines)
   a = sm['modelV2'].action
   a.parallaxMode, a.parallaxAcceleration, a.parallaxCurvature = mode, 0., curvature
   sm['selfdriveState'].enabled = sm['selfdriveState'].active = long_active
@@ -433,11 +517,13 @@ def drive(mode, long_active=True, curvature=.004, model_curvature=.001, seconds=
   for name, value in cs.items():
     setattr(sm['carState'], name, value)
   control.lateral_startup.ready = True
-  for _ in range(int(seconds / DT_CTRL)):
-    now = time.monotonic()
-    sm.logMonoTime = dict.fromkeys(sm, int((now - .01) * 1e9))
-    sm['modelV2'].timestampEof = int((parallax.camera_clock() - .08) * 1e9)
-    cc, _ = step()
+  start = time.monotonic()
+  for i in range(int(seconds / DT_CTRL)):
+    now = start + i * DT_CTRL
+    with mock.patch.object(time, 'monotonic', lambda now=now: now):  # 100 Hz: the loop here is faster
+      sm.logMonoTime = dict.fromkeys(sm, int((now - .01) * 1e9))
+      sm['modelV2'].timestampEof = int((parallax.camera_clock() - .08) * 1e9)
+      cc, _ = step()
   assert cc.latActive
   return control, cc, seen[-1]
 
@@ -455,6 +541,15 @@ def test_controlsd_steers_by_the_model_without_it(kw):
   control, cc, read = drive(**kw)
   assert not control.parallax_steering.active and cc.actuators.curvature == pytest.approx(.001, abs=1e-6)
   assert control.clamp_steer_ran and read is control.sm['modelV2']
+
+
+@pytest.mark.parametrize('where, lines, parallax_steers', (
+  (NOWHERE, (0., 0., 0., 0.), False), (NO_LINES, (0., .1, .1, 0.), True), (NO_LINES, (0., .9, .1, 0.), False), (NO_LINES, (0., .1, .9, 0.), False),
+  (NO_LINES, (.9, .1, .1, .9), True), (NO_LINES, (), False), (EVERYWHERE, (0., .9, .9, 0.), True)))
+def test_controlsd_steers_by_it_where_the_setting_says(where, lines, parallax_steers):
+  control, cc, _ = drive(LONG_AND_STEER, where=where, lines=lines)
+  assert control.parallax_steering.active is parallax_steers and control.clamp_steer_ran is not parallax_steers
+  assert cc.actuators.curvature == pytest.approx(.004 if parallax_steers else .001, abs=1e-6)
 
 
 def test_the_limits_of_the_usual_steering_hold():

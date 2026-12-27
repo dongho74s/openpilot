@@ -3,7 +3,9 @@
 Pedals (longitudinal_planner.apply_parallax): the lower of the plan and Parallax. It can brake harder or stop, never go faster. A car that
 stands for it stays until Parallax lets it go or the driver does: a forecast that is missing for a second is no reason to start.
 Steering (controlsd): its curvature in place of the model's, while openpilot has the pedals too, as in commaai's openpilot. A hand on the
-wheel and a lane change get the usual steering. The limits of the usual steering hold for it as well (clip_curvature, the car's own)."""
+wheel and a lane change get the usual steering. The limits of the usual steering hold for it as well (clip_curvature, the car's own).
+ParallaxSteer says where: it hardly comes back to the middle of its lane (on 2026-12-27 an eighth of what the model does, 22 s of 3 min over a
+line), so by default it steers only where no lane line beside the car can be seen."""
 import math
 import time
 from types import SimpleNamespace
@@ -12,6 +14,8 @@ from openpilot.cereal import car, log
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 SETTING = 'ParallaxDrive'
+STEER_SETTING = 'ParallaxSteer'
+NOWHERE, NO_LINES, EVERYWHERE = 0, 1, 2
 LONG_ONLY, LONG_AND_STEER = 1, 2  # parallaxMode
 NO_FIXED_GAS, STAY = 1, 2  # parallaxStop: LongControl's start gives no more than a target that hardly asks to go, or any
 FRESH = .15  # s, of a message
@@ -102,21 +106,62 @@ class ParallaxPedals:
     return self.target, should_stop or self.holds
 
 
+def read_where(params):
+  """ParallaxSteer. Missing, not registered or out of range: the default."""
+  try:
+    where = params.get(STEER_SETTING, return_default=True)
+  except Exception:  # e.g. the native params registry is not rebuilt yet
+    where = None
+  return where if where in (NOWHERE, NO_LINES, EVERYWHERE) else NO_LINES
+
+
+def line_beside(model):
+  """How sure the model is of the clearer one of the two lines beside the car; 1 when it does not say."""
+  try:
+    left, right = float(model.laneLineProbs[1]), float(model.laneLineProbs[2])
+  except (AttributeError, IndexError, TypeError, ValueError):
+    return 1.
+  return max(left, right) if 0. <= left <= 1. and 0. <= right <= 1. else 1.
+
+
 class ParallaxSteering:
-  """Whether it steers this frame. The rules and numbers are ajouatom/openpilot's (7c927b5a0c, controls/lib/parallax_steering.py)."""
+  """Whether it steers this frame. The rules and numbers are ajouatom/openpilot's (7c927b5a0c, controls/lib/parallax_steering.py), but for
+  those of the lane lines."""
   HANDS = .75  # s after a hand on the wheel or a lane change: both have short gaps
   TURN_EXIT = 6.  # s after a turn desire: it ends before the wheel comes back
   FADE_IN, FADE_OUT = .5, 1.  # s until plan() goes with the wheel, and until it no longer does
+  LINE, NO_LINE = .4, .3  # line_beside() above or below it. A line that the car was over still had .4 to .5
+  LINE_AFTER, NO_LINE_AFTER = .1, .3  # s of it: the wheel does not change hands for a line that flickers, and sooner to the model
+  TAKE_OVER = .5  # s from the curvature of before to its own, where the lines end
+  SMOOTH = .1  # s, controlsd's filter of the model's curvature: both come in steps of 50 ms
 
   def __init__(self):
     self.active = False
+    self.where = NO_LINES  # controlsd reads the setting
+    self.line = True  # a line beside the car can be seen
+    self.line_changes = None  # time from which on that has been otherwise
+    self.taken, self.gap = 0., None  # s it steers, and what the curvature of before was beside its own
     self.turn_sign = 0
     self.exit_until = self.hold_until = 0.
     self.weight = 0.  # of plan()
 
-  def select(self, now, cs, meta, action, lateral_active):
-    """Every control frame. action: request()'s."""
-    self.active = False
+  def _look_for_lines(self, now, line):
+    if (line > (self.NO_LINE if self.line else self.LINE)) == self.line:
+      self.line_changes = None
+    elif self.line_changes is None:
+      self.line_changes = now
+    elif now - self.line_changes >= (self.NO_LINE_AFTER if self.line else self.LINE_AFTER):
+      self.line, self.line_changes = not self.line, None
+
+  def select(self, now, cs, meta, action, lateral_active, line=1.):
+    """Every control frame. action: request()'s. line: line_beside()."""
+    self.active = self._select(now, cs, meta, action, lateral_active, line)
+    if not self.active:
+      self.taken, self.gap = 0., None
+    return self.active
+
+  def _select(self, now, cs, meta, action, lateral_active, line):
+    self._look_for_lines(now, line)
     if not lateral_active:
       self.turn_sign = 0
       self.exit_until = self.hold_until = self.weight = 0.
@@ -133,8 +178,17 @@ class ParallaxSteering:
     if (not turning and now < self.exit_until and self.turn_sign * action.desiredCurvature <= 0. and
         self.turn_sign * action.parallaxCurvature > .003):
       self.hold_until = max(self.hold_until, self.exit_until)
-    self.active = now >= self.hold_until
-    return self.active
+    return now >= self.hold_until and (self.where == EVERYWHERE or self.where == NO_LINES and not self.line)
+
+  def curvature(self, cs, meta, action, previous, dt):
+    """What the wheel gets while it steers. Where the lines end, that goes over from the curvature of before, and as smoothly as the model's."""
+    if self.where == EVERYWHERE:
+      return self.target(cs, meta, action.parallaxCurvature, previous, dt)
+    if self.gap is None:
+      self.gap = previous - action.parallaxCurvature
+    self.taken += dt
+    wanted = action.parallaxCurvature + max(0., 1. - self.taken / self.TAKE_OVER) * self.gap
+    return wanted + math.exp(-dt / self.SMOOTH) * (previous - wanted)
 
   @staticmethod
   def target(cs, meta, raw, previous, dt):
