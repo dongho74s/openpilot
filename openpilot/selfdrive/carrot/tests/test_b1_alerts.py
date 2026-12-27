@@ -152,8 +152,11 @@ class Board:
 
 class Script:
   """시각에 따라 정한 값을 돌려주는 입력."""
-  def __init__(self, clock, steps):
-    self.clock, self.steps = clock, steps
+  def __init__(self, clock, steps, lights=lambda t: False):
+    self.clock, self.steps, self.lights = clock, steps, lights
+
+  def lights_off(self):
+    return not self.lights(self.clock.t)
 
   def read(self):
     v = dict(alert='', shown=False, blink=OFF, near=OFF, depart=OFF, lane_side=0)
@@ -177,10 +180,10 @@ class Script:
     return None, 'left' if self.armed() else None
 
 
-def play(board, steps, until, **more):
+def play(board, steps, until, lights=lambda t: False, **more):
   clock = Clock()
   log = []
-  why = asyncio.run(b1.drive(board, Script(clock, steps), lambda: clock.t >= until, log.append, clock, clock.sleep, **more))
+  why = asyncio.run(b1.drive(board, Script(clock, steps, lights), lambda: clock.t >= until, log.append, clock, clock.sleep, **more))
   return why, clock.t, log
 
 
@@ -189,6 +192,35 @@ def test_loop_sends_seat_and_arrow():
   why, _, _ = play(b, [(1, 2, dict(blink=L, near=L), None), (3, 3.4, {}, ('left', True)), (3.4, 3.8, {}, ('left', False))], 6)
   assert why == 'wanted' and b.sent[0] == (b1.OP_SEAT, bytes([LEFT]))
   assert [s[1][:2] for s in b.sent[1:]] == [b'\1\1', b'\1\0', b'\0\0'] and {s[0] for s in b.sent[1:]} == {b1.OP_SIGNAL}
+
+
+@pytest.mark.parametrize('firmware, lights, arrows', [
+  ('rx14-20261225', True, []),                              # 고정값을 보내는 보드: 밤에는 끄기 프레임도 내보내지 않는다
+  ('rx14-20261225', False, [b'\1\1', b'\1\0', b'\0\0']),   # 등이 꺼진 낮에는 그대로 뜬다
+  ('tx13-20261222', True, [b'\1\1', b'\1\0', b'\0\0'])])   # 차의 값을 베끼는 보드는 밤에도 뜬다
+def test_a_board_that_drops_the_light_telltales_stays_quiet_with_the_lights_on(firmware, lights, arrows):
+  b = Board(firmware)
+  play(b, [(1, 1.4, {}, ('left', True)), (1.4, 1.8, {}, ('left', False))], 4, lights=lambda t: lights)
+  assert [s[1][:2] for s in b.sent if s[0] == b1.OP_SIGNAL] == arrows
+
+
+def test_the_lights_coming_on_mid_signal_end_the_arrow_once():
+  b = Board('rx14-20261225')
+  play(b, [(1, 3, {}, ('left', True))], 5, lights=lambda t: t >= 2)
+  sent = [s[1][:2] for s in b.sent if s[0] == b1.OP_SIGNAL]
+  assert sent[0] == b'\1\1' and sent[-1] == b'\0\0' and sent.count(b'\0\0') == 1
+
+
+@pytest.mark.parametrize('lamps, known, off', [
+  ((True, False, False, False), True, True), ((True, True, False, False), True, False), ((True, False, True, False), True, False),
+  ((True, False, False, True), True, False), ((False, False, False, False), True, False), ((True, False, False, False), False, False)])
+def test_lights_count_as_off_only_when_known(lamps, known, off):
+  from types import SimpleNamespace as NS
+  class Sm(dict):
+    alive, recv_frame = {'carState': known}, {'carState': 1}
+  inputs = b1.Inputs.__new__(b1.Inputs)
+  inputs.sm = Sm(carState=NS(exteriorLamps=NS(**dict(zip(('valid', 'parkingLights', 'lowBeam', 'highBeam'), lamps, strict=True)))))
+  assert inputs.lights_off() is off
 
 
 def test_loop_follows_the_lamps_closely_only_while_they_flash():

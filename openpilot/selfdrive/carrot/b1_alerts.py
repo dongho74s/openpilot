@@ -155,6 +155,15 @@ def new_enough(firmware, least=MIN_FIRMWARE):
   return bool(m) and ((m[1] == 'rx' and least <= MIN_FIRMWARE) or (m[1] == 'tx' and int(m[2]) >= least))
 
 
+def drops_lights(firmware):
+  """이 보드가 계기판 깜빡이를 보내면 라이트 표시가 꺼지는가 (2026-12-27).
+  계기판 깜빡이 프레임 0x1020C040에는 미등·하이빔·오토라이트 표시도 들어 있다. tx판은 차가 마지막에 보낸 값을 베껴 깜빡이만
+  바꾸지만, rx판(rx15~rx19를 풀어 확인)은 낮에 캡처한 고정값을 보낸다: 끔 00 00 00 08 01, 왼쪽 22 00 00 28 09, 오른쪽 42 00 00 0A 05,
+  비상등 06 00 00 2A 0D. 밤에는 라이트 표시 칸(바이트 1·2)이 0이라 깜빡일 때마다, 끝날 때도 표시가 꺼진다.
+  rx 펌웨어가 차의 값을 베끼게 고쳐지면 그 판부터 여기서 뺀다."""
+  return (firmware or '').startswith('rx')
+
+
 class Switch:
   """웹설정 스위치. 1초마다 다시 읽는다. 아직 이 설정을 모르는 빌드(재부팅해 다시 빌드되기 전)에서는 켜짐으로 친다."""
 
@@ -240,6 +249,13 @@ class Inputs:
   def armed(self):
     """콤마가 곧 운전자의 깜빡이를 이어받는가."""
     return self.turn.armed
+
+  def lights_off(self):
+    """미등·하향등·하이빔이 모두 꺼진 것이 확실한가. 모르면 아니다."""
+    cs = self.sm['carState']
+    lamps = cs.exteriorLamps
+    return bool(self.sm.alive['carState'] and self.sm.recv_frame['carState'] > 0 and lamps.valid
+                and not (lamps.parkingLights or lamps.lowBeam or lamps.highBeam))
 
   def rhythm(self):
     """바깥 등이 켜지는 때와, 곧 이어받을 준비가 된 쪽."""
@@ -339,9 +355,11 @@ async def drive(board, inputs, wanted, log, clock=time.monotonic, sleep=asyncio.
           if seat and seat_on():
             await board.send(OP_SEAT, bytes([seat]))
           signal.beats = new_enough(board.firmware, BEAT_FIRMWARE)
-          if (message := signal.update(clock(), side, lit, *inputs.rhythm())) is not None:
+          # 라이트 표시를 지우는 보드에는 등이 꺼진 낮에만 계기판 깜빡이를 시킨다
+          arrow = None if side and drops_lights(board.firmware) and not inputs.lights_off() else side
+          if (message := signal.update(clock(), arrow, lit, *inputs.rhythm())) is not None:
             await board.send(*message)
-          if shown != (shown := (SIDES.get(side, 0), bool(side and lit))) and remote:
+          if shown != (shown := (SIDES.get(arrow, 0), bool(arrow and lit))) and remote:
             remote.signalled(*shown)
         except Exception as e:   # 끊김은 Board가 다시 붙인다. 놓친 진동은 다시 보내지 않는다
           log(f'b1_alerts: 못 보냄 {type(e).__name__}')
