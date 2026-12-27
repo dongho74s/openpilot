@@ -409,17 +409,25 @@ class Tici(HardwareBase):
     A Jetson there gives 4.5 W at most. The comma 3X then takes that instead of the car's power, and loses its own power for a moment
     when it needs more (12/27/2026: 18 restarts in six days, "SMPL" and "UVLO" in the kernel log). Without the car's power USB may be
     all it has, so it is left alone then. It lasts until the next restart."""
-    try:
-      if self.get_device_type() != "tizi" or is_c3x_lite():
-        return False
+    def should_refuse():
       # "Source attached": the other end gives power. With a hub or an eGPU the comma is the one that does
-      if not Path(USB_TYPEC_MODE_PATH).read_text().startswith("Source attached") or Path(USB_INPUT_SUSPEND_PATH).read_text().strip() != "0":
+      return Path(USB_INPUT_SUSPEND_PATH).read_text().strip() == "0" and Path(USB_TYPEC_MODE_PATH).read_text().startswith("Source attached") and \
+             self.get_voltage() >= CAR_POWER_MIN_MV
+
+    if self.get_device_type() != "tizi":
+      return False
+    try:
+      if not should_refuse() or is_c3x_lite():
         return False
-      if self.get_voltage() < CAR_POWER_MIN_MV:
-        return False
-      sudo_write("1", USB_INPUT_SUSPEND_PATH)
+      if not os.access(USB_INPUT_SUSPEND_PATH, os.W_OK):
+        subprocess.run(["sudo", "-n", "chmod", "a+w", str(USB_INPUT_SUSPEND_PATH)], capture_output=True, timeout=5)
+      for _ in range(3):   # the car's power stays, and nothing changed while the command ran
+        time.sleep(0.05)
+        if not should_refuse():
+          return False
+      Path(USB_INPUT_SUSPEND_PATH).write_text("1")
       return Path(USB_INPUT_SUSPEND_PATH).read_text().strip() == "1"
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.SubprocessError):
       return False
 
   def get_networks(self):

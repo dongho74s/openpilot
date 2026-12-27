@@ -111,9 +111,6 @@ def hw_state_thread(end_event, hw_queue):
   modem_version = None
 
   while not end_event.is_set():
-    if (count % int(1. / DT_HW)) == 0 and HARDWARE.refuse_usb_power():
-      cloudlog.event("usb power refused")
-
     # these are expensive calls. update every 10s
     if (count % int(10. / DT_HW)) == 0:
       try:
@@ -151,6 +148,20 @@ def hw_state_thread(end_event, hw_queue):
 
     count += 1
     time.sleep(DT_HW)
+
+
+def usb_power_thread(end_event):
+  """On its own and not watched by main(): neither an error nor a slow command here may stop hardwared"""
+  failed = False
+  while not end_event.is_set():
+    try:
+      if HARDWARE.refuse_usb_power():
+        cloudlog.event("usb power refused")
+    except Exception:
+      if not failed:
+        failed = True
+        cloudlog.exception("Error refusing usb power")
+    end_event.wait(1.)
 
 
 class _CarParamsCache:
@@ -521,6 +532,8 @@ def main():
 
   for t in threads + ([wifi_guard] if wifi_guard else []):
     t.start()
+  if TICI:
+    threading.Thread(target=usb_power_thread, args=(end_event,), daemon=True).start()
 
   try:
     while True:
