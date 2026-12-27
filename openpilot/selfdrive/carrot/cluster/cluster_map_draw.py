@@ -27,6 +27,8 @@ REDRAW_S = 0.09          # the roads are laid out anew so often, not at every fr
 MAP_CX, MAP_CY = 1650.0, 340.0     # the car on the map
 MAP_EYE_M = 170.0                  # the map is seen from this far behind the car
 MAP_ROAD = (206, 216, 232)
+# On this panel in daylight cluster_map's roads were too faint and thin (seen in the car 2026-12-27): times, plus
+ROAD_LIGHT, ROAD_WIDTH = (1.1, 0.19), (1.25, 0.7)
 MAP_ROUTE = (92, 170, 255)
 NO_ROUTE = np.empty((0, 2))
 
@@ -177,10 +179,10 @@ def map_roads(c: Canvas, car: MAP.CarOnMap, roads: MAP.Roads) -> None:
   nx, ny = roads.normals[used].T
   side = on_map(ahead + nx * s - ny * k, right + nx * k + ny * s)[0] - points
   side /= np.maximum(np.hypot(side[:, 0], side[:, 1]), 1e-6)[:, None]
-  half = roads.widths[used] * np.clip(size * 1.25, 0.35, 2.0) * 0.5
+  half = (roads.widths[used] * ROAD_WIDTH[0] + ROAD_WIDTH[1]) * np.clip(size * 1.25, 0.35, 2.0) * 0.5
   across = np.stack([-half - 1.0, -half, half, half + 1.0], axis=1)
   grid = points[:, None, :] + side[:, None, :] * across[:, :, None]
-  light = roads.lights[used][:, None]
+  light = np.minimum(roads.lights[used] * ROAD_LIGHT[0] + ROAD_LIGHT[1], 1.0)[:, None]
   color = np.asarray(L3.BG[:3], float) + (np.asarray(MAP_ROAD, float) - L3.BG[:3]) * light   # mixed here, not by the GPU: no knots at the crossings
   paint = np.empty((len(used), 4, 4))
   paint[:, :, :3], paint[:, :, 3] = color[:, None, :], 255.0 * seen[:, None] * np.array([0.0, 1.0, 1.0, 0.0])
@@ -194,7 +196,7 @@ def map_route(c: Canvas, car: MAP.CarOnMap, route: np.ndarray) -> None:
   points, size, seen = on_map(line[:, 0], line[:, 1])
   if (last := int(np.count_nonzero(np.cumsum(seen <= 0.0) == 0))) >= 2:
     size = np.clip(size, 0.3, 2.0)[:last]
-    c.stroke(points[:last], 11.0 * size, rgba(MAP_ROUTE, seen[:last]), glow=9.0 * size, glow_alpha=0.28)
+    c.stroke(points[:last], 13.0 * size, rgba(MAP_ROUTE, seen[:last]), glow=9.0 * size, glow_alpha=0.28)
 
 
 def map_car(c: Canvas) -> None:
