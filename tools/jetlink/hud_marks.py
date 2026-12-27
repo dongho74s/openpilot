@@ -132,27 +132,27 @@ class Finder:
     """Nothing that is no number goes further: it would stay in the map, and the finder's C++ makes places in arrays of it."""
     import numpy as np
     now = time.monotonic()
-    if sm.updated['carState'] and sm.valid['carState']:
+    if sm.updated['carState'] and sm.valid['carState'] and sm.alive['carState']:
       self.standing, self.stood = bool(sm['carState'].standstill), now
     self.standing = self.standing and now - self.stood < FRESH
     if now - self.tracked > FRESH:
       self.others = []
-    if sm.updated['cameraOdometry'] and sm.valid['cameraOdometry']:
+    if sm.updated['cameraOdometry'] and sm.valid['cameraOdometry'] and sm.alive['cameraOdometry']:
       o = sm['cameraOdometry']
-      if len(o.trans) == 3 and len(o.rot) == 3 and np.isfinite([o.trans[0], o.rot[2]]).all():
+      if len(o.trans) == 3 and len(o.rot) == 3 and abs(o.trans[0]) < 100 and abs(o.rot[2]) < 5:  # neither is NaN
         self.heard = o.timestampEof * 1e-9
         self.way.append((self.heard, 0. if self.standing else max(float(o.trans[0]), 0.), 0. if self.standing else -float(o.rot[2])))
-    if sm.updated['liveCalibration']:
+    if sm.updated['liveCalibration'] and sm.valid['liveCalibration']:
       c = sm['liveCalibration']
       if len(c.rpyCalib) == 3 and np.isfinite(c.rpyCalib).all():
         self.angles = tuple(c.rpyCalib)
         self.height = float(c.height[0]) if len(c.height) and 1. < c.height[0] < 2. else HEIGHT
-    if sm.updated['liveTracks'] and sm.valid['liveTracks']:
+    if sm.updated['liveTracks'] and sm.valid['liveTracks'] and sm.alive['liveTracks']:
       self.tracked = now
       speed = self.way[-1][1] if self.way else self.marks.speed
       self.others = [(p.dRel + 1.52, p.yRel) for p in sm['liveTracks'].points
                      if abs(p.vRel + speed) > 2.5 and -5 < p.dRel < 45 and abs(p.yRel) < FAR]
-    if sm.updated['modelV2'] and sm.valid['modelV2']:
+    if sm.updated['modelV2'] and sm.valid['modelV2'] and sm.alive['modelV2']:
       m = sm['modelV2']
       lines = [*m.laneLines, *m.roadEdges]
       if len(m.laneLines) == 4 and len(m.roadEdges) == 2 and {len(line.y) for line in lines} == {len(m.laneLines[0].x)} != {0}:
@@ -161,7 +161,8 @@ class Finder:
         model = [np.array(m.laneLines[0].x, np.float32), left(m.laneLines), np.array(m.laneLineProbs, np.float32),
                  left(m.roadEdges), np.array(m.roadEdgeStds, np.float32)]
         if (all(np.isfinite(part).all() and (np.abs(part) < 1e4).all() for part in model) and len(model[2]) == 4 and len(model[4]) == 2 and
-            len(model[0]) >= 10 and (np.diff(model[0]) > 0).all() and model[0][-1] > 50):  # some of a cut off one would do for the whole way
+            len(model[0]) >= 10 and model[0][0] < 3 and model[0][-1] > 50 and
+            (np.diff(model[0]) > 0).all() and (np.diff(model[0]) < 15).all()):  # some of a cut off one would do for the whole way
           leads = [(lead.x[0], -lead.y[0]) for lead in m.leadsV3 if lead.prob > .5 and len(lead.x) and len(lead.y)]
           self.model = *model, [lead for lead in leads if abs(lead[0]) < FAR and abs(lead[1]) < FAR]
           self.modelled = m.timestampEof * 1e-9
@@ -218,7 +219,7 @@ class Finder:
     if self.marks.placed is None or not (looks or self.count >= EVERY):
       return None
     self.count = 0
-    return dict(frameId=picture.frame_id, timestampEof=round(picture.t * 1e9), valid=True, speed=now[0], yawRate=now[1], **self.marks.message())
+    return dict(frameId=picture.frame_id, timestampEof=round(picture.t * 1e9), valid=True, **self.marks.message())
 
   def _look(self, picture):
     import numpy as np

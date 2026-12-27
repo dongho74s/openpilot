@@ -30,6 +30,7 @@ class Edge:
     self.other, self.but = np.zeros(n), np.zeros(n)          # the same for one elsewhere, which may take its place
     self.shown, self.alpha, self.rest = np.zeros(n), np.zeros(n), 0.
     self.gone = np.zeros(n, bool)                            # where it opens, as told last
+    self.meant = np.zeros(n, bool)                           # by the lines only, not measured
 
   def move(self, way):
     """m ahead"""
@@ -39,7 +40,7 @@ class Edge:
       self.rest -= n * STEP
       for v in (self.y, self.other, self.shown, self.alpha):
         v[:] = np.append(v[n:], np.full(n, v[-1]))
-      for v in (self.w, self.but):
+      for v in (self.w, self.but, self.gone, self.meant):
         v[:] = np.append(v[n:], np.zeros(n))
 
   def aside(self, d):
@@ -50,15 +51,17 @@ class Edge:
   def see(self, x, y, doubt, line, ends):
     """x, y: the model's edge; line: m to the last line on this side; ends: the road ends there"""
     at = PLACES - self.rest
-    if doubt < SURE and (np.diff(x) > 0).all():
+    measured = doubt < SURE and bool((np.diff(x) > 0).all())
+    if measured:
       weight = np.where((at >= SEEN[0]) & (at <= SEEN[1]), 1 / (.2 + max(doubt, .1)) ** 2 / (1 + (at / 30) ** 2), 0.)
       new = np.maximum(np.interp(at, x, y), line + BESIDE)
     elif ends:
-      weight = np.where((at >= SEEN[0]) & (at <= SEEN[1]) & (self.w < 2 * KNOWN), .3, 0.)      # not instead of one that was seen
+      weight = np.where((at >= SEEN[0]) & (at <= SEEN[1]) & ((self.w <= KNOWN) | self.meant), .3, 0.)      # not instead of one that was seen
       new = np.full(len(at), line + .45)
     else:
       return
     same = (weight > 0) & ((self.w == 0) | (np.abs(new - self.y) < OTHER))
+    self.meant[same] = not measured
     not_same = (weight > 0) & ~same
     self.w[same] += weight[same]
     self.y[same] += (weight / np.maximum(self.w, 1e-9) * (new - self.y))[same]
@@ -69,7 +72,7 @@ class Edge:
     self.but[not_same] += weight[not_same]
     self.other[not_same] += (weight / np.maximum(self.but, 1e-9) * (new - self.other))[not_same]
     swap = self.but > .6 * self.w
-    self.y[swap], self.w[swap], self.but[swap] = self.other[swap], self.but[swap], 0.
+    self.y[swap], self.w[swap], self.but[swap], self.meant[swap] = self.other[swap], self.but[swap], 0., not measured
 
   def tell(self, at, line, step):
     """m from the middle of the lane and how much of it is there, at places ahead"""

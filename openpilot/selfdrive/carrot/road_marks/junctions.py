@@ -43,6 +43,8 @@ class Way:
 
 class Junctions:
   def __init__(self, archive):
+    if not 12 <= archive.max_zoom <= 16:          # of finer ones there would be thousands around the car
+      raise ValueError(f'zoom {archive.max_zoom}')
     self.archive, self.zoom = archive, archive.max_zoom
     self.lines = lru_cache(maxsize=24)(self._lines)
     self.around, self.ways, self.boxes = None, [], np.zeros((0, 4))
@@ -96,41 +98,45 @@ class Junctions:
     return best[1:] if best else None
 
   def follow(self, way, s, sign, reach, turn=1.):
-    """(the points of the way from there on, the ways it consists of, whether it ends there): at a fork as straight as possible"""
+    """(the points of the way from there on, the ways it consists of, [m where each begins], whether it ends there): at a fork as straight
+    as possible"""
     p = way.p if sign > 0 else way.p[::-1]
     s = s if sign > 0 else way.s[-1] - s
-    here, used = point_at(p, along(p), s), [way]
+    here, used, starts = point_at(p, along(p), s), [way], [0.]
     out = [here, *p[along(p) > s + .01]]
     while True:
       points = np.array(out)
       length = along(points)
       if length[-1] >= reach:
         end = point_at(points, length, reach)
-        return np.vstack([points[length < reach - .01], end]), used, False
+        return np.vstack([points[length < reach - .01], end]), used, starts, False
       if len(points) < 2:
-        return points, used, True
+        return points, used, starts, True
       back = point_at(points, length, max(length[-1] - 12., 0.))
       heading, found = math.atan2(*(points[-1] - back)[::-1]), []
       for other in self.within(points[-1], points[-1], 1.6):
         if any(other is u for u in used):
           continue
         for q in (other.p, other.p[::-1]):
-          gap = np.hypot(*(q[0] - points[-1]))
-          inside = 0
-          if gap > 1.5:                           # the same road once more, from the next tile: it begins somewhere before
-            gaps = np.hypot(*(q - points[-1]).T)
-            inside = int(gaps.argmin())
-            if gaps[inside] > 1.5 or inside == len(q) - 1 or other.detail != used[-1].detail:
+          again = np.hypot(*(q[0] - points[-1])) > 1.5
+          if again:                               # the same road once more, from the next tile: it begins somewhere before
+            a, d = q[:-1], np.diff(q, axis=0)
+            spots = a + np.clip(((points[-1] - a) * d).sum(1) / (d ** 2).sum(1), 0, 1)[:, None] * d
+            gaps = np.hypot(*(spots - points[-1]).T)
+            n = int(gaps.argmin())
+            q = np.vstack([spots[n], q[n + 1:]])
+            if gaps[n] > 1.5 or along(q)[-1] < 1 or other.detail != used[-1].detail:
               continue
-          ways = along(q[inside:])
-          bend = abs(turned(math.atan2(*(point_at(q[inside:], ways, 12.) - q[inside])[::-1]) - heading))
-          found.append((bend + .3 * (other.detail != used[-1].detail), bend, other, q[inside + 1:]))
+          bend = abs(turned(math.atan2(*(point_at(q, along(q), 12.) - q[0])[::-1]) - heading))
+          if not again or bend < .3:
+            found.append((bend + .3 * (other.detail != used[-1].detail), bend, other, q[1:]))
       # where only one road goes on it is the same one round a bend; where there are several, that at an angle is another
       found = [f for f in found if f[1] < (turn if len(found) == 1 else min(turn, .6))]
       if not found:
-        return points, used, True
+        return points, used, starts, True
       on = min(found, key=lambda f: f[0])
       used.append(on[2])
+      starts.append(float(length[-1]))
       out += list(on[3])
 
   def halves(self, way):
@@ -151,12 +157,12 @@ class Junctions:
         return True
     return False
 
-  def meets(self, path, used, end):
-    """[m along the path, the way, m along that way]: where others touch or cross it on the same level"""
+  def meets(self, path, used, levels):
+    """[m along the path, the way, m along that way]: where others touch or cross it on the same level; levels: [(from, to, level), ...]"""
     out, way = [], along(path)
     a, d = path[:-1], np.diff(path, axis=0)
     for other in self.within(path.min(0), path.max(0), 2.):
-      if any(other is u for u in used) or other.detail in SKIP or other.level != used[0].level:
+      if any(other is u for u in used) or other.detail in SKIP:
         continue
       b, e = other.p[:-1], np.diff(other.p, axis=0)
       det = d[:, None, 0] * e[None, :, 1] - d[:, None, 1] * e[None, :, 0]
@@ -168,40 +174,45 @@ class Junctions:
       for i, j in zip(*np.nonzero(hit), strict=True):
         s = way[i] + float(np.clip(t[i, j], 0, 1)) / slack[i, 0]
         o = other.s[j] + float(np.clip(u[i, j], 0, 1)) / loose[0, j]
-        if not any(v[1] is other and abs(v[0] - s) < 3 for v in out):
+        level = any(low - 2 < s < high + 2 and other.level == there for low, high, there in levels)      # else it goes over or under it
+        if level and not any(v[1] is other and abs(v[0] - s) < 3 for v in out):
           out.append((s, other, o))
     return out
 
   def ahead(self, latitude, longitude, bearing):
     """[(m to it, [(direction, width, rank) of a side road, ...], the direction in which the way goes on or None), ...]; directions in
-    rad, left positive, from that in which the way comes there"""
+    rad, left positive, from that in which the way comes there. None: it is not known on which road the car is"""
     at, heading = self.near(latitude, longitude), math.pi / 2 - math.radians(bearing)
     on = self.match(at, heading)
-    if on is None or on[0].detail in SKIP:
+    if on is None:
+      return None
+    if on[0].detail in SKIP:
       return []
     way, s, sign = on
-    front, used, end = self.follow(way, s, sign, AHEAD)
-    back, before, _ = self.follow(way, s, -sign, BEHIND)
+    front, used, starts, end = self.follow(way, s, sign, AHEAD)
+    back, before, since, _ = self.follow(way, s, -sign, BEHIND)
     path = np.vstack([back[::-1], front[1:]])
     if len(path) < 2:
       return []
-    used = used + before[1:]
     behind = along(back)[-1]
+    levels = [(behind + a, behind + b, w.level) for w, a, b in zip(used, starts, [*starts[1:], 1e3], strict=True)]
+    levels += [(behind - b, behind - a, w.level) for w, a, b in zip(before, since, [*since[1:], 1e3], strict=True)]
+    used = used + before[1:]
     length, spots = along(path), {}
-    for s, other, o in self.meets(path, used, end):
+    for s, other, o in self.meets(path, used, levels):
       before, after = point_at(path, length, s - 15), point_at(path, length, s)
       if np.hypot(*(after - before)) < 1:
         continue
       came = math.atan2(*(after - before)[::-1])
       for sign in (1, -1):
-        side, ways, _ = self.follow(other, o, sign, REACH + 5, .9)
+        side, *_ = self.follow(other, o, sign, REACH + 5, .9)
         reach = along(side)
         if len(side) < 2 or reach[-1] < REACH:
           continue
         a = turned(math.atan2(*(point_at(side, reach, 18.) - side[0])[::-1]) - came)
         if .5 < abs(a) < 2.65 or end and length[-1] - s < 3 and abs(a) < 2.65:
-          wide = ROADS[other.detail]
-          spots.setdefault(round(s, 1), []).append((a, wide[0] if self.halves(other) else wide[1], wide[2]))
+          wide, half = ROADS[other.detail], self.halves(other)
+          spots.setdefault(round(s, 1), []).append((a, wide[0] if half else wide[1], wide[2], half))
     return [(s - behind, arms, on) for s, arms, on in self.joined(sorted(spots.items()), path, length, end)]
 
   def joined(self, spots, path, length, end):
@@ -210,7 +221,7 @@ class Junctions:
     for s, arms in spots:
       last = groups[-1] if groups else None
       if last is not None:
-        same = any(abs(a[0] - b[0]) < .45 and a[2] == b[2] for _, before in last for a in before for b in arms)
+        same = any(abs(a[0] - b[0]) < .45 and a[2] == b[2] and a[3] and b[3] for _, before in last for a in before for b in arms)
         if s - last[-1][0] < (ONE if same and s - last[0][0] < 45 else 10):
           last.append((s, arms))
           continue
@@ -219,7 +230,7 @@ class Junctions:
     for group in groups:
       roads = []
       for s, arms in group:
-        for a, wide, rank in arms:
+        for a, wide, rank, _ in arms:
           old = next((r for r in roads if abs(r['a'] - a) < .5), None)
           if old is None:
             roads.append(dict(a=a, low=s - wide / 2, high=s + wide / 2, rank=rank, n=1))
@@ -240,11 +251,11 @@ class Junctions:
 
 class Reader:
   """Looks at the map in a thread of its own, once a second while somebody asks. No map, no fix or a car that hardly moves: nothing new."""
-  EVERY, UNASKED, AGAIN = 1., 5., 30.     # s
+  EVERY, UNASKED, AGAIN, START = 1., 5., 30., 4.      # s; START: from one start of the thread to the next
   SLOW = 3.                               # m/s: the direction of the GPS is worth nothing below
 
   def __init__(self, path=None):
-    self.path, self.thread, self.asked, self.latest = path, None, 0., None
+    self.path, self.thread, self.asked, self.latest, self.started = path, None, 0., None, -1e9
 
   def read(self, wanted):
     """{'t': by the comma's clock, 'at': [[m ahead, [[direction, width, rank], ...], onward or None], ...]}, or None"""
@@ -252,9 +263,12 @@ class Reader:
     if not wanted:
       return None
     self.asked = now
-    if self.thread is None or not self.thread.is_alive():
-      self.thread = threading.Thread(target=self._run, name='junctions', daemon=True)
-      self.thread.start()
+    if (self.thread is None or not self.thread.is_alive()) and now - self.started > self.START:
+      self.started, self.thread = now, threading.Thread(target=self._run, name='junctions', daemon=True)
+      try:
+        self.thread.start()
+      except RuntimeError:                        # no thread to be had: later
+        self.thread = None
     latest = self.latest
     return latest if latest is not None and now - latest['t'] < 2 else None
 
@@ -263,13 +277,18 @@ class Reader:
     from openpilot.common.swaglog import cloudlog
     from openpilot.selfdrive.navigation.helpers import navigation_position
     from openpilot.selfdrive.navigation.local_roads import KOREA_ROADS, local_roads
-    sm, archive, junctions, after = messaging.SubMaster(['carrotMan', 'gpsLocation', 'gpsLocationExternal']), None, None, 0.
+    gps = 'gpsLocation', 'gpsLocationExternal'
+    sm, archive, junctions, after = messaging.SubMaster(['carrotMan', *gps]), None, None, 0.
     try:
       while (now := time.monotonic()) - self.asked < self.UNASKED:
         try:
           sm.update(0)
           at = navigation_position(sm)
-          if at is not None and at.speed > self.SLOW and now - at.fix_time < 1 and now >= after:
+          fixed, seen = (at.fix_time, at.time) if at is not None else (0., 0.)
+          if at is not None and at.time == at.fix_time:      # straight from the GPS: that is when it was read here, once a second
+            told = [sm.logMonoTime[s] * 1e-9 for s in gps if sm.recv_time[s] == at.time]
+            fixed = seen = max((t for t in told if 0 <= now - t < 60), default=seen)
+          if at is not None and at.speed > self.SLOW and now - fixed < 1 and now >= after:
             if junctions is None:
               archive = local_roads(at.latitude, at.longitude, self.path or KOREA_ROADS)
               if archive is None:
@@ -277,8 +296,9 @@ class Reader:
               else:
                 junctions = Junctions(archive)
             if junctions is not None:
-              way = at.speed * (now - at.time)
-              self.latest = {'t': now, 'at': [[round(s - way, 1), arms, on] for s, arms, on in junctions.ahead(at.latitude, at.longitude, at.bearing)]}
+              way, told = at.speed * (now - seen), junctions.ahead(at.latitude, at.longitude, at.bearing)
+              if told is not None:
+                self.latest = {'t': now, 'at': [[round(s - way, 1), arms[:6], on] for s, arms, on in told[:12]]}
         except Exception:
           cloudlog.exception('junctions')
           junctions, after = None, now + self.AGAIN

@@ -875,11 +875,57 @@ def test_the_comma_says_who_is_there(monkeypatch, tmp_path, record, errand, driv
   if record is not None:
     link.LINK.write_text(record)
   vehicle = SimpleNamespace(params=SimpleNamespace(get_bool=lambda key: False, get_int=lambda key: 0), snapshot='s', offroad=dict, connected=False,
-                            junctions=SimpleNamespace(read=lambda wanted: None),
+                            junctions=lambda wanted: None, gm_camera=lambda onroad: None,
                             screens=SimpleNamespace(read_preview=lambda params, onroad: 0, read_door=lambda: False))
   data = {'params': {}}
   link.Vehicle.extend(vehicle, data)
   assert data['errand'] is errand and data['driver'] is driver and data['door'] is False
+
+
+def test_without_its_map_the_comma_tells_all_else(monkeypatch):
+  from types import SimpleNamespace
+  from openpilot.selfdrive.carrot.road_marks import junctions
+  vehicle = SimpleNamespace(map=None)
+  assert link.Vehicle.junctions(vehicle, False) is None and vehicle.map is None      # nor is it looked for unasked
+
+  class Broken:
+    def read(self, wanted):
+      raise MemoryError
+  monkeypatch.setattr(junctions, 'Reader', Broken)
+  assert link.Vehicle.junctions(vehicle, True) is None
+  monkeypatch.setattr(junctions, 'Reader', None)
+  assert link.Vehicle.junctions(SimpleNamespace(map=None), True) is None
+
+
+def test_the_comma_sends_what_a_gm_front_camera_sees(monkeypatch):
+  from types import SimpleNamespace
+  from openpilot.cereal import log, messaging
+  cluster = str(link.TOOLS.parents[1] / 'openpilot/selfdrive/carrot/cluster')
+  monkeypatch.syspath_prepend(cluster)
+
+  def can(mono, *frames):
+    event = log.Event.new_message(logMonoTime=mono)
+    event.can = [{'address': a, 'dat': d, 'src': bus} for a, d, bus in frames]
+    return event.to_bytes()
+  waiting, opened, clock = [], [], [50.]
+  monkeypatch.setattr(messaging, 'sub_sock', lambda name, **k: opened.append(name) or name, raising=False)
+  monkeypatch.setattr(messaging, 'drain_sock_raw', lambda sock: [waiting.pop(0) for _ in range(len(waiting))], raising=False)
+  monkeypatch.setattr(link.time, 'monotonic', lambda: clock[0])
+  vehicle = SimpleNamespace(connected=True, objects=None, seen={}, sm={'carParams': SimpleNamespace(brand='gm')})
+  waiting += [can(10, (0x421, b'1' * 8, 1), (0x421, b'x' * 8, 0), (0x500, b'y' * 8, 1)), can(20, (0x421, b'2' * 8, 1), (0x446, b'3' * 8, 1))]
+  told = link.Vehicle.gm_camera(vehicle, True)
+  assert sorted(told) == [(0x421, b'2'.hex() * 8, 20), (0x446, b'3'.hex() * 8, 20)] and opened == ['can']
+  clock[0] += .4
+  waiting.append(can(30, (0x446, b'4' * 8, 1)))
+  assert len(link.Vehicle.gm_camera(vehicle, True)) == 2 and opened == ['can']
+  clock[0] += .4                                    # one is not there any more
+  assert link.Vehicle.gm_camera(vehicle, True) == [(0x446, b'4'.hex() * 8, 30)]
+  assert link.Vehicle.gm_camera(vehicle, False) is None and vehicle.objects is None and vehicle.seen == {}
+  vehicle.sm['carParams'].brand = 'hyundai'         # there it would be something else
+  assert link.Vehicle.gm_camera(vehicle, True) is None and opened == ['can']
+  vehicle.sm['carParams'].brand = 'gm'
+  monkeypatch.setattr(messaging, 'drain_sock_raw', None, raising=False)
+  assert link.Vehicle.gm_camera(vehicle, True) is None
 
 
 @pytest.mark.parametrize('before', [None, 'here', 'nap'])

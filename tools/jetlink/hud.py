@@ -1,6 +1,7 @@
 """Run the existing Carrot renderer using read-only, USB-forwarded cereal data."""
 import base64
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -93,6 +94,7 @@ class RemoteSubMaster:
     self.logMonoTime = dict.fromkeys(self.services, 0)
     self.generations = {}
     self.last_received = self.last_marks = 0.
+    self.objects = []
     for name in self.services:
       if name != 'roadMarks' or name in self.log.Event.schema.fields:  # not with an older cereal beside a newer cluster
         self.data[name] = self.log.Event.new_message(**{name: {}})
@@ -105,6 +107,24 @@ class RemoteSubMaster:
     self._car()
     if 'roadMarks' in self.data:
       self._marks()
+
+  def gm_camera_frames(self):
+    """[(address, its 8 bytes, logMonoTime by the comma's clock)]: the newest frame of each object of a GM's front camera (bus 1,
+    cluster_gm_camera.py). The same ones again until the comma sends newer ones; none when it says nothing."""
+    return self.objects
+
+  @staticmethod
+  def _objects(told):
+    out = []
+    for one in told[:12] if isinstance(told, list) else ():
+      try:
+        address, data, mono = one
+        data = bytes.fromhex(data)
+        if type(address) is int and type(mono) is int and len(data) == 8 and 0 < mono < 1 << 63:
+          out.append((address, data, mono))
+      except (TypeError, ValueError):
+        pass
+    return out
 
   def say(self, name, exc):
     if self.said.get(name) != repr(exc):
@@ -140,21 +160,32 @@ class RemoteSubMaster:
     if snapshot is None:
       self.valid = dict.fromkeys(self.services, False)
       self.alive = dict.fromkeys(self.services, False)
+      self.objects = []
       return
     received, value = snapshot
     if received == self.last_received:
       return
     self.last_received = received
-    shift = received - value['sent']
+    sent = value.get('sent')
+    parts = 'valid', 'alive', 'received', 'mono', 'events'
+    if not isinstance(sent, (int, float)) or not math.isfinite(sent) or not all(isinstance(value.get(k), dict) for k in parts):
+      self.valid, self.alive = dict.fromkeys(self.services, False), dict.fromkeys(self.services, False)
+      self.objects = []
+      self.say('snapshot', ValueError('broken'))
+      return
+    shift = received - sent
     clock.heard(shift)
+    self.objects = self._objects(value.get('gm_camera'))
     for name in self.services:
       if name not in SERVICES:
         continue
       self.valid[name] = bool(value['valid'].get(name, False))
       self.alive[name] = bool(value['alive'].get(name, False))
-      self.recv_time[name] = value['received'].get(name, 0.) + shift
-      mono = value['mono'].get(name, 0)
-      self.logMonoTime[name] = int(mono + shift * 1e9)
+      came, mono = value['received'].get(name, 0.), value['mono'].get(name, 0)
+      if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (came, mono)):
+        self.valid[name] = self.alive[name] = False
+        continue
+      self.recv_time[name], self.logMonoTime[name] = came + shift, int(mono + shift * 1e9)
       if mono == self.generations.get(name) or name not in value['events']:
         continue
       try:  # One that is broken is as good as none: the others go on.

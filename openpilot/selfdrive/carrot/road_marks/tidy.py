@@ -13,8 +13,9 @@ from openpilot.selfdrive.carrot.road_marks.shapes import outlines
 ALONG = np.arange(-10., 101., 5.)     # where the middle of the lane is told, metres ahead
 FIT = np.arange(0., 81., 4.)
 HOLD = .8                             # s something must look otherwise before it is shown so
-KEEP = 2., 15.                        # s and m a line stays without a sign of it: for as long as the car stands
+KEEP = 6., 80.                        # s and m a line stays without a sign of it: for as long as the car stands
 PITCH = .9                            # from one bar of a crosswalk to the next
+APART = 8.                            # two crosswalks closer than this are one, placed anew: from further away it was placed worse
 LAST = 60.                            # up to where marks are told
 
 
@@ -37,6 +38,7 @@ class Line:
   def __init__(self, look):
     self.look, self.other, self.since, self.alpha = look, None, 0., 0.
     self.met = 0., 0.                             # when there was last a sign of it, and m since
+    self.known = False                            # what it looks like was seen in the picture
 
   def hold(self, look, now):
     if look == self.look:
@@ -50,7 +52,7 @@ class Line:
 class Row:
   """something right across the road, or an arrow in its lane; p: its place in the world"""
   def __init__(self, name, p, **what):
-    self.name, self.p, self.alpha, self.lost = name, p, 0., False
+    self.name, self.p, self.alpha, self.lost, self.moved = name, p, 0., False, 0
     self.__dict__.update(what)
 
 
@@ -124,19 +126,28 @@ class Tidy:
     off = abs(np.interp(50., ALONG, new - self.middle))     # the road begins to bend: along with it, not after it
     self.middle = self.middle + min(.35 + .25 * off, .8) * (new - self.middle)
 
+  def at(self, x):
+    """how far to the left it is there, and how much it goes to the left; straight on beyond its end"""
+    slope = np.gradient(self.middle, ALONG)
+    return np.interp(x, ALONG, self.middle) + slope[-1] * np.maximum(np.subtract(x, ALONG[-1]), 0), np.interp(x, ALONG, slope)
+
   def of(self, p):
     """car's frame -> along the way, to the left of it"""
     p = np.asarray(p, float).reshape(-1, 2)
-    slope = np.gradient(self.middle, ALONG)
-    m = np.interp(p[:, 0], ALONG, slope)
-    x = p[:, 0] + m * (p[:, 1] - np.interp(p[:, 0], ALONG, self.middle)) / (1 + m * m)
-    m = np.interp(x, ALONG, slope)
-    return np.stack([x, (p[:, 1] - np.interp(x, ALONG, self.middle) - m * (p[:, 0] - x)) / np.sqrt(1 + m * m)], 1)
+    y, m = self.at(p[:, 0])
+    x = p[:, 0] + m * (p[:, 1] - y) / (1 + m * m)
+    y, m = self.at(x)
+    return np.stack([x, (p[:, 1] - y - m * (p[:, 0] - x)) / np.sqrt(1 + m * m)], 1)
 
   def to(self, x, d):
-    m = np.interp(x, ALONG, np.gradient(self.middle, ALONG))
+    y, m = self.at(x)
     k = 1 / np.sqrt(1 + m * m)
-    return np.stack([x - m * k * d, np.interp(x, ALONG, self.middle) + k * d], -1)
+    return np.stack([x - m * k * d, y + k * d], -1)
+
+  def ways(self):
+    """m along the way from beside the car to each of ALONG: more than straight ahead, where it bends"""
+    way = np.append(0., np.cumsum(np.hypot(np.diff(ALONG), np.diff(self.middle))))
+    return way - np.interp(0., ALONG, way)
 
   # ---- one look ----
   def follow(self, marks, x, lines, probs, edges, stds, moved):
@@ -210,7 +221,8 @@ class Tidy:
     ends = [self.of([(12., np.interp(12., x, e))])[0, 1] for e in edges]
     want = {}
     for k in range(first, last + 1):
-      style, color = seen.get(k) or ('dashed' if first < k < last else 'solid', 'white')
+      line = self.lines.get(k)
+      style, color = seen.get(k) or (line.look[:2] if line is not None and line.known else ('dashed' if first < k < last else 'solid', 'white'))
       if road.count and first < k < last and color == 'yellow':      # lanes in one direction have white lines between them
         color = 'white'
       ends_here = bool(road.count) and k in (first, last)
@@ -234,11 +246,12 @@ class Tidy:
         want[k] = (*want[k][:2], bool(want[k][2] or std < .9 and sign * (end - self.side(k)) < .5 * self.width))
     self.span, self.want = (min(want), max(want)), set()
     for k, look in want.items():
-      line, sign = self.lines.get(k), road.count or k in seen or k < 0 or k > 1
+      line, sign = self.lines.get(k), road.count or k in seen or k < first      # not for being kept: that would be for good
       if line is None and sign:
         line = self.lines[k] = Line(look)
       if line is None:                            # neither the picture nor the model knows of one there
         continue
+      line.known = line.known or bool(seen.get(k))
       if road.count or k in seen:
         line.hold(look, now)
       line.met = (now, 0.) if sign else (line.met[0], line.met[1] + moved)
@@ -274,10 +287,12 @@ class Tidy:
         found.append(['stopLine', at, dict(length=.45, skew=0., color=color, left=self.first, right=self.last)])
     for n, (kind, at, what) in enumerate(found):  # one crosswalk seen in two pieces
       for other in found[n + 1:]:
-        if kind == other[0] == 'crosswalk' and abs(at - other[1]) < (what['length'] + other[2]['length']) / 2 + 1:
-          a, b = sorted((what, other[2]), key=lambda v: v['bars'])
-          other[2].update(b, left=min(a['left'], b['left']), right=max(a['right'], b['right']))
-          other[1] = at if b is what else other[1]
+        if kind == other[0] == 'crosswalk' and abs(at - other[1]) < APART:
+          (_, low), (_, high) = ends = sorted(((at, what), (other[1], other[2])), key=lambda v: v[0])
+          pieces = ends[1][0] - ends[0][0] < (what['length'] + other[2]['length']) / 2 + 1
+          at, a = ends[high['bars'] > low['bars'] * (1 if pieces else 2)]       # apart: the nearer one, unless it is but a bit of one
+          sides = dict(left=min(low['left'], high['left']), right=max(low['right'], high['right'])) if pieces else {}
+          other[1], other[2] = at, dict(a, **sides)
           found[n] = None
           break
     found = [f for f in found if f]
@@ -288,7 +303,13 @@ class Tidy:
     for kind, at, what in found:
       what.pop('bars', None)
       old = [(abs(at - self.of(marks.ahead(r.p))[0, 0]), n) for n, r in enumerate(self.rows) if r.kind == kind and n not in met]
-      gap, n = min(old, default=(9., -1))
+      gap, n = min(old, default=(99., -1))
+      if gap > 3. and gap < APART and kind == 'crosswalk':       # never both: the new place once it holds, the old one until then
+        met.add(n)
+        self.rows[n].moved += 1
+        if self.rows[n].moved < 3:
+          continue
+        self.rows[n].lost = True
       if gap > 3.:
         self.names += 1
         r = Row(self.names, marks.world(*self.to(at, 0.)), kind=kind, bad=0, good=1, tilted=abs(what['skew']) > .4, **what)
@@ -298,6 +319,7 @@ class Tidy:
       met.add(n)
       r = self.rows[n]
       new = marks.world(*self.to(at, 0.))
+      r.moved = 0
       r.p = r.p + .3 * (new - r.p)
       r.length += .3 * (what['length'] - r.length)
       r.color, r.skew, r.bad, r.lost = what['color'], r.skew + .15 * (what['skew'] - r.skew), 0, r.lost and r.bad == 0
@@ -306,9 +328,11 @@ class Tidy:
       r.left, r.right = min(what['left'], r.left), max(what['right'], r.right)
       if marks.road.count:
         r.left, r.right = what['left'], what['right']
+    if any(self.rows[n].kind == 'crosswalk' for n in met):
+      self.blind = min(self.blind, 20.)           # it is still there, and so is the road
     walks = sorted((r for r in self.rows if r.kind == 'crosswalk'), key=lambda r: -r.good)
     for n, r in enumerate(walks):                 # the same one again
-      r.lost = r.lost or any(not v.lost and np.hypot(*(v.p - r.p)) < (v.length + r.length) / 2 + 1.5 for v in walks[:n])
+      r.lost = r.lost or any(not v.lost and np.hypot(*(v.p - r.p)) < APART for v in walks[:n])
     for n, r in enumerate(self.rows):
       if n not in met and 10 < marks.ahead(r.p)[0] < 26:
         r.bad += 1

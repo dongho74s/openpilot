@@ -55,8 +55,38 @@ class Vehicle(hud.SnapshotBuilder):
     self.readings = screens.OffroadReadings(screens.read_fingerprint(self.params))
     self.can = None
     self.connected = False
-    from openpilot.selfdrive.carrot.road_marks.junctions import Reader
-    self.junctions = Reader()
+    self.map = None
+    self.objects, self.seen = None, {}
+
+  def junctions(self, wanted):
+    """What the road map has ahead, for the road marks alone: the panel must not wait for it, nor fail with it."""
+    try:
+      if self.map is None and wanted:
+        from openpilot.selfdrive.carrot.road_marks.junctions import Reader
+        self.map = Reader()
+      return self.map.read(wanted) if self.map is not None else None
+    except Exception:
+      return None
+
+  def gm_camera(self, onroad):
+    """What a GM's front camera says is ahead (cars, trucks, motorcycles, people): its newest CAN frames, of which the Jetson
+    has none. [address, 8 bytes in hex, logMonoTime]"""
+    try:
+      if not (onroad and self.connected and self.sm['carParams'].brand == 'gm'):
+        self.objects, self.seen = None, {}
+        return None
+      from openpilot.cereal import log, messaging
+      if self.objects is None:
+        from cluster_gm_camera import GM_CAMERA_BUS, GM_CAMERA_OBJECT_ADDRS
+        from cluster_raw_can import RawCanPicker
+        self.objects = messaging.sub_sock('can', conflate=False), RawCanPicker({GM_CAMERA_BUS: GM_CAMERA_OBJECT_ADDRS})
+      sock, picker = self.objects
+      now, raws = time.monotonic(), messaging.drain_sock_raw(sock)
+      for _, address, mono, data in picker.pick(raws, log) if raws else ():
+        self.seen[address] = address, data.hex(), mono, now
+      return [v[:3] for v in self.seen.values() if now - v[3] < GAP]
+    except Exception:  # the panel goes on without it, as with the map
+      return None
 
   def camera_previews(self):
     # In normal Layout 3 no camera frames need to be resized or encoded on the comma.
@@ -92,7 +122,7 @@ class Vehicle(hud.SnapshotBuilder):
     marks = hud_marks.wanted(onroad, self.params.get_int('ClusterHudDisplayMode'), self.connected)
     record.update(door=self.screens.read_door(), saved=self.snapshot, readings=self.offroad(),
                   errand=link.get('errand') is True, driver=link.get('driver') is True,
-                  road_marks=marks, junctions=self.junctions.read(marks))
+                  road_marks=marks, junctions=self.junctions(marks), gm_camera=self.gm_camera(onroad))
     active = onroad or self.params.get_int('ClusterHudDebug') > 0 or preview
     self.interval = 1 / min(20, max(5, self.params.get_int('ClusterHudFps'))) if active else .2
 

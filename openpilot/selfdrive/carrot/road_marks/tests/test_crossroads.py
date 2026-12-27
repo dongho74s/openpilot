@@ -16,13 +16,13 @@ class Drive:
   def __init__(self, kerb=lambda x: np.full(len(x), 6.)):
     self.kerb, self.tidy, self.time, self.pose = kerb, Tidy(), 0., np.zeros(3)
     self.road, self.light, self.things, self.lines = SimpleNamespace(count=2, index=1), 100., [], []
-    self.posts = SimpleNamespace(posts=[])
+    self.posts, self.speed, self.turn = SimpleNamespace(posts=[]), 0., 0.
 
   world, ahead = RoadMarks.world, RoadMarks.ahead
 
   def go(self, seconds, speed=10., told=None, turn=0.):
     """told: the junctions by their place in the world"""
-    out = None
+    out, self.speed, self.turn = None, speed, turn
     for _ in range(round(seconds * 10)):
       self.time += .1
       self.pose = self.pose + (speed * .1 * math.cos(self.pose[2]), speed * .1 * math.sin(self.pose[2]), turn * .1)
@@ -106,16 +106,35 @@ def test_a_lane_beside_a_house_only_where_the_kerb_is_open():
   assert not side['centerLine'] and points(side['near'])[0, 1] < 0 and said['rightOpen'] == [] == said['open']
 
 
-def test_what_the_map_no_longer_tells_goes():
+@pytest.mark.parametrize('begins', [90., 34.])
+def test_what_the_map_no_longer_tells_goes(begins):
   drive = Drive()
-  assert drive.go(2.5, told=[(90., CROSS, 0.)])['sides']
+  assert drive.go(2.5, told=[(begins, CROSS, 0.)])['sides']
   assert drive.go(1.5, told=[])['sides'] == []
 
 
 def test_it_goes_once_the_car_is_through():
+  drive, cross = Drive(), [(80., CROSS, 0.)]
+  drive.go(7., told=cross)
+  assert drive.go(1.2, told=cross)['sides'] and drive.go(3., told=cross)['sides'] == []
+
+
+def test_one_side_that_is_not_there_after_all_goes_alone():
   drive = Drive()
-  drive.go(7., told=[(80., CROSS, 0.)])
-  assert drive.go(1.2, told=[])['sides'] and drive.go(3., told=[])['sides'] == []
+  assert len(drive.go(3., told=[(80., CROSS, 0.)])['sides']) == 2
+  assert len(drive.go(.1, told=[(80., CROSS[:1], 0.)])['sides']) == 2       # said once
+  said = drive.go(2., told=[(80., CROSS[:1], 0.)])
+  assert len(said['sides']) == 1 and points(said['sides'][0]['near'])[0, 1] < 0 and said['rightOpen'] == []
+
+
+def test_a_junction_on_a_bend_is_told_by_the_way_to_it():
+  """The map tells m along the road; the road here bends, so that it is less straight ahead."""
+  drive = Drive()
+  drive.tidy.middle = ALONG ** 2 / 200
+  drive.tidy.crossroads.hear([(60., CROSS, 0.)], drive.tidy, drive)
+  x, y = drive.tidy.crossroads.all[0].p
+  way = np.linspace(0, x, 500)
+  assert np.hypot(np.diff(way), np.diff(way ** 2 / 200)).sum() == pytest.approx(60, abs=.6) and y == pytest.approx(x * x / 200, abs=.2)
 
 
 def test_in_a_turn_the_ground_is_still_there():
@@ -127,3 +146,57 @@ def test_in_a_turn_the_ground_is_still_there():
   assert said['center'] == [] == said['leftOpen'] and said['roadEnd'] != 0. and len(said['sides']) == 2
   inner = points(said['sides'][0]['inner'])
   assert inner.shape == (2, 2) and np.hypot(*(inner[1] - inner[0])) == pytest.approx(87 - 64.7, abs=2.)
+
+
+@pytest.mark.parametrize(('turn', 'begins', 'off'), [(-.5, 9., 0.), (-.5, 9., 8.), (-.5, 9., -6.), (.35, 6., 0.), (.35, 6., 8.), (.35, 6., -7.)])
+def test_a_junction_comes_to_where_the_car_turns_off(turn, begins, off):
+  """off: how far the map has it from where it is; in the end the car is on the right half of the side road, and all the way on the ground"""
+  drive = Drive()
+  drive.go(3., speed=10., told=[(60. + off, CROSS, 0.)])
+  drive.go((60. - begins - 7. - drive.pose[0]) / 5, speed=5., told=[(60. + off, CROSS, 0.)])
+  drive.tidy.middle, drive.tidy.blind = None, 9.
+  sign, most = math.copysign(1, turn), 0.
+  for n in range(round(1.5 / abs(turn) * 10)):
+    before = drive.tidy.crossroads.all[0].p.copy()
+    drive.time, drive.speed, drive.turn = drive.time + .1, 5., turn
+    drive.pose = drive.pose + (.5 * math.cos(drive.pose[2]), .5 * math.sin(drive.pose[2]), turn * .1)
+    said = drive.tidy.tell(drive)
+    c = drive.tidy.crossroads.all[0]
+    most = max(most, np.hypot(*(c.p - before)))
+    near, far, _ = c.sides[sign]
+    y = drive.pose[1] * sign
+    if y > near[0, 1] * sign and n > 8:
+      low, high = (float(np.interp(y, e[:, 1] * sign, e[:, 0])) for e in (near, far))
+      assert low + 1 < drive.pose[0] < high - 1
+  assert said['sides'] and most < .8
+  middle = (near[-1, 0] + far[-1, 0]) / 2
+  assert (drive.pose[0] - middle) * sign > (1 if off * sign <= 0 else -.5) and abs(c.p[1]) < .1      # it is still in the corner there
+
+
+def test_a_car_that_goes_straight_on_moves_no_junction():
+  drive = Drive()
+  drive.go(3., told=[(60., CROSS, 0.)])
+  p = drive.tidy.crossroads.all[0].p.copy()
+  for turn in (.05, -.05):
+    drive.go(1., speed=10., turn=turn)
+  assert np.abs(drive.tidy.crossroads.all[0].p - p).max() < .2
+
+
+def test_once_a_second_is_often_enough_to_take_a_junction_back():
+  """At 12 m/s, 55 m before a road's end the map tells twice; then that there is none."""
+  drive, end = Drive(), [(55., CROSS, None)]
+  for told in (end, end, [], [], []):
+    drive.go(.1, speed=12., told=told)
+    said = drive.go(.9, speed=12.)
+  assert (said['sides'], said['roadEnd'], said['open']) == ([], 0., [])
+
+
+def test_when_the_map_moves_a_junction_its_corners_and_gaps_move_with_it():
+  drive, places = Drive(), []
+  for n in range(50):
+    said = drive.go(.1, speed=6., told=[(80. if n < 20 else 90., CROSS, 0.)] if n % 10 == 0 else None)
+    if said['sides'] and n > 12:
+      near, far = (points(said['sides'][0][k]) for k in ('near', 'far'))
+      places.append(np.array([near[0, 0], near[-1, 0], far[0, 0], said['open'][0], said['open'][1]]) + drive.pose[0])
+  steps = np.diff(places, axis=0)
+  assert np.ptp(places, axis=0).min() > 1. and np.abs(steps).max() < 1. and np.ptp(steps, axis=1).max() < .35

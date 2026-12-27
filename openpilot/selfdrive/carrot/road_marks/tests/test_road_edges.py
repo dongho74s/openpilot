@@ -72,3 +72,12 @@ def test_into_the_next_lane_the_road_stays():
   before = edge.tell(ALONG, LINE, .1)[0]
   edge.aside(3.4)
   assert edge.tell(ALONG, LINE, 0.)[0] == pytest.approx(before + 3.4, abs=.05)
+
+
+def test_an_opening_is_where_it_is_right_after_the_car_moved():
+  edge = Edge()
+  at = drive(edge, lambda x: np.where((x > 60) & (x < 85), 30., 4.), 4.6, noise=0.)[-1][0]
+  middle, length = edge.hole(72.5 - at, 10.)
+  assert middle == pytest.approx(72.5 - at, abs=3.) and 15 <= length <= 30
+  edge.move(5.)
+  assert edge.hole(67.5 - at, 10.)[0] == pytest.approx(middle - 5, abs=.01)

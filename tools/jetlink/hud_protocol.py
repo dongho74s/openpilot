@@ -278,6 +278,10 @@ class SnapshotBuilder:
     record.update(turn=self.lamps.read(), turn_rhythm=self.lamps.rhythm(), rear=None if rear is None else [rear.distance_m, rear.zones])
     self.extend(record)
     data = json.dumps(record, separators=(',', ':')).encode()
+    for name in ('junctions', 'gm_camera'):       # only for the drawing
+      if len(data) > self.limit and record.get(name) is not None:
+        record[name] = None
+        data = json.dumps(record, separators=(',', ':')).encode()
     if len(data) > self.limit:
       record['cameras'] = {}
       data = json.dumps(record, separators=(',', ':')).encode()

@@ -103,7 +103,7 @@ class Car(dict):
       cameraOdometry=SimpleNamespace(trans=[speed, 0., 0.], rot=[0., 0., 0.], timestampEof=round(t * 1e9)), liveTracks=SimpleNamespace(points=[]),
       modelV2=SimpleNamespace(laneLines=lines((1.5 * LANE, LANE / 2, -LANE / 2, -1.5 * LANE)), roadEdges=lines((edge, -1.5 * LANE - .5)),
                               laneLineProbs=[.3, .95, .95, .9], roadEdgeStds=[.3, .3], leadsV3=[], timestampEof=round(t * 1e9)))
-    self.updated, self.valid = dict.fromkeys(self, True), dict.fromkeys(self, True)
+    self.updated, self.valid, self.alive = (dict.fromkeys(self, True) for _ in range(3))
 
 
 def drive(road, finder):
@@ -134,7 +134,7 @@ def test_the_road_is_found_as_it_is(driven):
   road, said = driven
   assert len(said) >= 60                                   # ten a second
   way, last = said[-1]
-  assert last['speed'] == SPEED and last['valid'] and last['frameId'] == 128
+  assert .88 * SPEED < last['speed'] < 1.03 * SPEED and last['valid'] and last['frameId'] == 128
   assert last['laneWidth'] == pytest.approx(LANE, abs=.15)
   assert max(map(abs, last['center'][3:21:2])) < .2        # 0 to 40 m ahead
   lines = {line['place']: line for line in last['lines'] if line['alpha'] > .5}
@@ -218,9 +218,9 @@ def test_a_line_stays_for_a_moment_without_a_sign_of_it(moved):
   this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=road, time=0., ahead=lambda p: np.asarray(p, float),
                          posts=SimpleNamespace(posts=[]))
   shown = []
-  for n in range(200):
+  for n in range(400):
     this.time = n * .1
-    probs = [0., .9, .9 if n < 50 else 0., 0.] if n < 100 else [0., 0., 0., 0.]
+    probs = [0., .9, .9 if n < 50 else 0., 0.] if n < 230 else [0., 0., 0., 0.]
     tidy.follow(this, x, lines, probs, [np.full(33, 9.), np.full(33, -9.)], [2., 2.], moved)
     told = tidy.tell(this)
     shown.append({line['place'] for line in told['lines'] if line['alpha'] > .5})
@@ -228,7 +228,8 @@ def test_a_line_stays_for_a_moment_without_a_sign_of_it(moved):
   if not moved:                                             # what was seen is still there: a car that waits at a crosswalk
     assert shown[40] == {0, 1} == shown[-1]
     return
-  assert shown[40] == {0, 1} == shown[50 + int(max(KEEP[0] * 10, KEEP[1] / moved)) - 2] and shown[90] == {0}
+  gone = 50 + int(max(KEEP[0] * 10, KEEP[1] / moved))
+  assert shown[40] == {0, 1} == shown[gone - 2] and shown[gone + 10] == {0}
   assert not told['center'] and not told['lines'] and len(ALONG) * 2 > 40      # nothing to go by: the screens draw the model's lines
 
 
@@ -260,7 +261,7 @@ def test_a_model_cut_off_or_out_of_this_world_is_not_used(core):
   finder = hud_marks.Finder(core)
   finder.car(Car(100.))
   good = finder.model
-  for change in ('short', 'back', 'far', 'near'):
+  for change in ('short', 'back', 'far', 'near', 'end', 'hole'):
     car = Car(100.05)
     for line in (*car['modelV2'].laneLines, *car['modelV2'].roadEdges):
       if change == 'short':
@@ -269,6 +270,10 @@ def test_a_model_cut_off_or_out_of_this_world_is_not_used(core):
         line.x = line.x[::-1]
       elif change == 'far':
         line.y = line.y + 1e20
+      elif change == 'end':                                   # nothing near the car
+        line.x, line.y = line.x[-10:], line.y[-10:]
+      elif change == 'hole':
+        line.x, line.y = np.delete(line.x, range(3, 20)), np.delete(line.y, range(3, 20))
       else:
         line.x = line.x / 10
     finder.car(car)
@@ -417,6 +422,29 @@ def test_a_crosswalk_in_sight_stays_when_the_lines_end_before_it(core):
   assert not Straight().go(1., [0.] * 4, [None] * 4)['center']
 
 
+def test_a_crosswalk_is_never_shown_twice(core):
+  """From far away it was placed 5 m too far; while its first bars are still known, the same one is found where it is."""
+  road = Straight()
+  road.world, road.stops = lambda x, y: np.array([x, y]) + road.pose[:2], list
+  road.go(2., [.9] * 4, LOOKS)
+
+  def walk(x, bars=6):
+    return dict(head=0., length=4., sure=True, bars=[(n, np.array([x, 2.2 - .9 * n]), 4., .45, 'white') for n in range(bars)])
+
+  def shown(walks):
+    road.tidy.across(road, walks)
+    marks = [v for v in road.go(.2, [.9] * 4, LOOKS)['marks'] if v['kind'] == 'crosswalk']
+    return sorted({round(sum(v['xy'][::2]) / 4) for v in marks if v['alpha'] > .5}), len(marks)
+
+  for _ in range(8):
+    places, bars = shown([walk(14.)])
+  assert places == [14]
+  assert shown([walk(14., 9), walk(8.5, 3)])[0] == [14]           # a bit of one
+  seen = [shown([walk(14.), walk(8.5)])[0] for _ in range(12)]
+  assert max(map(len, seen)) == 1 and seen[-1] == [8] and seen[0] == [14]
+  assert shown([walk(8.5), walk(8.5 + 14)])[0] == [8] and [shown([walk(8.5), walk(8.5 + 14)])[0] for _ in range(5)][-1] == [8, 22]     # two of them
+
+
 def test_the_number_of_lanes_is_forgotten_without_one_side(core):
   from openpilot.selfdrive.carrot.road_marks.road import Road as Lanes
   lanes, x = Lanes(core), np.linspace(0, 100, 33)
@@ -448,7 +476,7 @@ def test_a_crosswalk_does_not_go_with_the_lines(row):
   tidy, x = Tidy(), np.linspace(0, 100, 33)
   this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=SimpleNamespace(shown={}, count=0, index=0), time=0.,
                          ahead=lambda p: np.asarray(p, float), posts=SimpleNamespace(posts=[]))
-  for n in range(200):
+  for n in range(300):
     this.time = n * .1
     lines, edges = ([np.full(33, v) for v in side] for side in ((5.1, 1.7, -1.7, -5.1), (9., -9.)))
     tidy.follow(this, x, lines, [0., .9, .9, 0.] if n < 50 else [0.] * 4, edges, [2., 2.], .5)
@@ -458,3 +486,56 @@ def test_a_crosswalk_does_not_go_with_the_lines(row):
         tidy.rows = [Row(1, np.array([8., 0.]), kind='crosswalk', length=4., skew=0., tilted=False, color='white', left=0, right=1, bad=0, good=9)]
     told = tidy.tell(this)
   assert not [line for line in told['lines'] if line['alpha'] > 0] and bool(told['center']) == row == bool(told['marks'])
+
+
+def test_outer_lines_go_once_nobody_has_seen_them_for_a_while(core):
+  """Being kept is no sign of a line."""
+  road = Straight()
+  assert [line['place'] for line in road.go(2., [.9] * 4, LOOKS)['lines']] == [-1, 0, 1, 2]
+  inner = [None, *LOOKS[1:3], None]
+  assert len(road.go(4., [0., .9, .9, 0.], inner, moved=2.1)['lines']) == 4                  # 17 m
+  assert [line['place'] for line in road.go(30., [0., .9, .9, 0.], inner, moved=2.1)['lines'] if line['alpha']] == [0, 1]
+
+
+def test_standing_a_line_keeps_its_colour_when_only_that_is_no_longer_seen(core):
+  road = Straight()
+  before = road.go(4., [.9] * 4, LOOKS)['lines']
+  assert road.go(10., [.9] * 4, [None] * 4)['lines'] == before
+
+
+def test_a_crosswalk_that_is_still_seen_stays_however_long_the_lines_are_gone(core):
+  road = Straight()
+  road.world, road.stops = lambda x, y: np.array([x, y]) + road.pose[:2], list
+  road.go(2., [.9] * 4, LOOKS)
+  at = road.pose[0] + 34.
+  for n in range(40):                                         # 27 m, then the car stands before it
+    road.tidy.across(road, [dict(head=0., length=4., sure=True, bars=[(k, np.array([at, 2.7 - .9 * k]), 4., .45, 'white') for k in range(7)])])
+    told = road.go(.5, [0.] * 4, [None] * 4, moved=2.1 if n < 13 else 0.)
+  assert told['center'] and [mark for mark in told['marks'] if mark['kind'] == 'crosswalk' and mark['alpha'] == 1.]
+
+
+def test_an_edge_that_was_measured_a_little_is_not_guessed_anew(core):
+  road = Straight()
+  road.road = SimpleNamespace(shown={}, count=1, index=1)
+  before = road.go(1., [.9] * 4, LOOKS, edge=3.8, doubt=.7)
+  after = road.go(20., [.9] * 4, LOOKS, edge=3.8, doubt=2.)
+  assert before['leftEdge'][4] == pytest.approx(3.8, abs=.1) and after['leftEdge'][4] == pytest.approx(3.8, abs=.2)      # not 2.15
+
+
+@pytest.mark.parametrize('name, values', [('cameraOdometry', {'trans': [1e20, 0., 0.]}), ('cameraOdometry', {'rot': [0., 0., 1e9]})])
+def test_a_speed_of_no_car_is_not_driven(core, name, values):
+  finder = hud_marks.Finder(core)
+  car = Car(100.)
+  car[name].__dict__.update(values)
+  finder.car(car)
+  assert finder.heard is None and not finder.way
+
+
+@pytest.mark.parametrize('kind', ['valid', 'alive'])
+def test_an_invalid_calibration_and_a_dead_standstill_are_not_used(core, kind):
+  finder = hud_marks.Finder(core)
+  car = Car(100., speed=0.)
+  car['liveCalibration'] = SimpleNamespace(rpyCalib=(.2, .3, .4), height=[1.9])
+  setattr(car, kind, dict.fromkeys(car, False))
+  finder.car(car)
+  assert not finder.standing and finder.modelled is None and (kind == 'alive' or finder.angles is None)

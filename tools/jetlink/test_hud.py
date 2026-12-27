@@ -5,6 +5,7 @@ import sys
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import hud_protocol as p
@@ -67,6 +68,22 @@ def test_drive_start_is_moved_to_the_clock_of_the_jetson(monkeypatch):
   assert p.clock.shift == -3500.  # the camera's pictures go by it (hud_road.py)
 
 
+def test_the_front_cameras_objects_come_along(monkeypatch):
+  from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
+  empty = {'valid': {}, 'alive': {}, 'received': {}, 'mono': {}, 'events': {}}
+  snapshot = [(10., {'sent': 10., **empty,
+                      'gm_camera': [[0x421, '00' * 7 + 'ff', 7], [1, 'zz', 7], [2, '00', 7], 3, [4, '00' * 8, 1e999], [True, '00' * 8, 7]]})]
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: snapshot[0])
+  sm = hud.RemoteSubMaster(['carState'])
+  assert sm.gm_camera_frames() == []
+  sm.update()
+  assert sm.gm_camera_frames() == [(0x421, bytes(7) + b'\xff', 7)]
+  for other in (None, (11., {'sent': None}), (12., {'sent': 12., **empty}), (13., {'sent': 13., **empty, 'gm_camera': 'no'})):
+    sm.objects, snapshot[0] = [1], other
+    sm.update()
+    assert sm.gm_camera_frames() == []
+
+
 def test_after_a_gap_only_what_the_comma_still_says_is_there(monkeypatch):
   from openpilot.cereal import log
   from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
@@ -93,3 +110,60 @@ def test_after_a_gap_only_what_the_comma_still_says_is_there(monkeypatch):
   snapshot[0] = told  # the same connection only late: its packet has the messages from before as well
   sm.update()
   assert sm['carState'].vEgo == 22 and sm['carOutput'].actuatorsOutput.torque == .5
+
+
+def test_the_junctions_go_first_when_there_is_too_much_to_send(monkeypatch):
+  """They are for the drawing alone; the car's data are not."""
+  monkeypatch.setattr(p, 'SERVICES', ())
+  monkeypatch.setitem(sys.modules, 'openpilot.common.jetlink_status', SimpleNamespace(badge=lambda: None))
+  empty = SimpleNamespace(read=lambda: None, rhythm=lambda: None, address=lambda: '', encode=lambda media: None)
+  sm = SimpleNamespace(update=lambda timeout: None, recv_time={}, logMonoTime={}, valid={}, alive={})
+
+  class Builder(p.SnapshotBuilder):
+    keys, limit, junctions, objects = (), 4000, 0, 0
+
+    def __init__(self):
+      self.sm, self.cached, self.settings, self.host_release = sm, {'navRoute': 'n' * 1000, 'carState': 'c' * 1000}, {}, None
+      self.next_params = self.next_send = 0.
+      self.network = self.phone_media = self.phone_encoder = self.lamps = self.rear = empty
+
+    def camera_previews(self):
+      return {'road': 'r' * 500}
+
+    def extend(self, record):
+      record['junctions'] = {'t': 1., 'at': [[50., [[1.57, 9., 2]], 0.]] * self.junctions}
+      record['gm_camera'] = [[0x421, '00' * 8, 7]] * self.objects
+
+  for junctions, objects, left in ((1, 1, (True, True)), (500, 1, (False, True)), (1, 500, (False, False))):
+    builder = Builder()
+    builder.junctions, builder.objects = junctions, objects
+    record = json.loads(builder.packet())
+    assert (bool(record['junctions']), bool(record['gm_camera'])) == left and set(record['events']) == {'navRoute', 'carState'} and record['cameras']
+
+
+@pytest.mark.parametrize('broken', [{'sent': None}, {'sent': 'now'}, {'sent': 1e999}, {'valid': 3}, {'alive': None}, {'events': []}, {'mono': 'x'},
+                                    {'received': [1.]}])
+def test_a_broken_snapshot_is_none_of_the_cars(monkeypatch, capsys, broken):
+  import time
+  from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
+  value = {'sent': 1., 'valid': {'carState': True}, 'alive': {'carState': True}, 'received': {'carState': 1.}, 'mono': {'carState': 5}, 'events': {}}
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: (time.monotonic(), {**value, **broken}))
+  monkeypatch.setattr(hud, 'clock', SimpleNamespace(shift=0., heard=lambda shift: None))
+  sm = hud.RemoteSubMaster(['carState'])
+  for _ in range(3):
+    sm.update()
+  assert not sm.alive['carState'] and not sm.valid['carState'] and capsys.readouterr().err.count('snapshot') == 1
+
+
+@pytest.mark.parametrize('name, odd', [('received', 'x'), ('received', None), ('mono', 1e999), ('mono', [5])])
+def test_a_broken_time_of_one_service_is_not_that_of_the_others(monkeypatch, name, odd):
+  import time
+  from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
+  both = {'carState': True, 'modelV2': True}
+  value = {'sent': 1., 'valid': both, 'alive': both, 'received': {'carState': 1., 'modelV2': 1.}, 'mono': {'carState': 5, 'modelV2': 5}, 'events': {}}
+  value[name] = {**value[name], 'modelV2': odd}
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: (time.monotonic(), value))
+  monkeypatch.setattr(hud, 'clock', SimpleNamespace(shift=0., heard=lambda shift: None))
+  sm = hud.RemoteSubMaster(['modelV2', 'carState'])
+  sm.update()
+  assert sm.alive['carState'] and sm.valid['carState'] and not sm.alive['modelV2'] and not sm.valid['modelV2']

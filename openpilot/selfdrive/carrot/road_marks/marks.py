@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from openpilot.selfdrive.carrot.road_marks import posts, road, tidy
+from openpilot.selfdrive.carrot.road_marks import calm, posts, road, tidy
 from openpilot.selfdrive.carrot.road_marks.shapes import CELL as FINE, COLS, ROWS, Finder
 
 CELL, X0, X1, SIDE = .1, 7., 43., 10.
@@ -81,7 +81,7 @@ class RoadMarks:
   def __init__(self, lib):
     self.lib, self.core, self.finder, self.posts = lib, None, Finder(), posts.Posts(lib)
     self.road = road.Road(lib)
-    self.tidy = tidy.Tidy()
+    self.tidy, self.calm = tidy.Tidy(), calm.Calm()
     self.rows, self.cols = round((X1 - X0) / CELL), round(2 * SIDE / CELL)
     self.pose = np.zeros(3)
     self.time, self.speed, self.turn = None, 0., 0.
@@ -616,7 +616,8 @@ class RoadMarks:
 
   def message(self):
     """the drawing as plain values, as of the last move()"""
-    return dict(self.tidy.tell(self), laneCount=self.road.count, laneIndex=self.road.index)
+    told = self.calm(dict(self.tidy.tell(self)), self, tidy.ALONG)
+    return dict(told, laneCount=self.road.count, laneIndex=self.road.index, speed=self.speed * self.scale, yawRate=self.turn)
 
   def lane(self, line):
     """what kind of line it is, and its color"""

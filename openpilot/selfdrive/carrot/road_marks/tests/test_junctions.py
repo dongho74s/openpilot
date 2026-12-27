@@ -3,6 +3,7 @@ import json
 import math
 import sys
 import time
+from collections import defaultdict
 from types import SimpleNamespace
 
 import numpy as np
@@ -54,13 +55,42 @@ def test_a_bend_and_a_road_over_it_are_no_junctions():
   assert Map(OURS, ('primary', 1, [(-100, 60), (100, 60)])).north() == []
 
 
+def test_a_bridge_of_ours_crosses_only_what_is_on_its_level():
+  """The road's level is the one it has where the other one comes, not where the car is."""
+  ours = [('tertiary', 0, [(0, -100), (0, 40)]), ('tertiary', 1, [(0, 40), (0, 80)]), ('tertiary', 0, [(0, 80), (0, 200)])]
+  river, street = ('primary', 0, [(-100, 60), (100, 60)]), ('primary', 0, [(-100, 110), (100, 110)])
+  assert [round(s) for s, _, _ in Map(*ours, river, street).north()] == [110]
+  (s, _, _), = Map(*ours, ('primary', 1, [(-100, 60), (100, 60)])).north()
+  assert s == pytest.approx(60, abs=1.5)
+
+
+@pytest.mark.parametrize('begins', [(0., 20.), (.4, 5.), (0., 49.)])
+def test_a_road_goes_on_in_the_next_tile_wherever_its_points_are(begins):
+  """The next tile has the same road once more, from somewhere before the end of this one."""
+  ours, cross = ('tertiary', 0, [(0, -100), (0, 50)]), ('primary', 0, [(-100, 90), (100, 90)])
+  (s, _, on), = Map(ours, ('tertiary', 0, [begins, (0, 200)]), cross).north()
+  assert s == pytest.approx(90, abs=1.5) and on is not None
+
+
+def test_two_alleys_are_no_wide_road():
+  """Two arms at one side are one road only if they are the halves of a divided one."""
+  alleys = [('residential', 0, [(0, y), (80, y)]) for y in (52, 74)]
+  assert [round(s) for s, _, _ in Map(OURS, *alleys).north()] == [52, 74]
+  assert all(wide < 10 for _, arms, _ in Map(OURS, *alleys).north() for _, wide, _ in arms)
+
+
+def test_an_archive_with_too_fine_tiles_is_not_read():
+  with pytest.raises(ValueError):
+    Junctions(SimpleNamespace(max_zoom=20))
+
+
 def test_the_car_the_other_way_round():
   (s, arms, _), = Map(OURS, ('residential', 0, [(0, -40), (80, -40)])).ahead(LAT, LON, 180.)
   assert s == pytest.approx(40, abs=1.5) and [round(a[0], 1) for a in arms] == [1.6]      # east is on the left
 
 
 def test_no_road_nearby_and_a_motorway():
-  assert Map(('tertiary', 0, [(50, -100), (50, 200)])).north() == []
+  assert Map(('tertiary', 0, [(50, -100), (50, 200)])).north() is None                   # that says nothing about the road
   assert Map(('motorway', 0, OURS[2]), ('tertiary', 0, [(-100, 60), (100, 60)])).north() == []
 
 
@@ -68,7 +98,7 @@ def test_no_road_nearby_and_a_motorway():
 def comma(monkeypatch):
   """A comma that drives north with 10 m/s, and what its reader got."""
   now = SimpleNamespace(speed=10., opened=0, closed=0, map=True)
-  sm = SimpleNamespace(update=lambda timeout: None)
+  sm = SimpleNamespace(update=lambda timeout: None, recv_time=defaultdict(float), logMonoTime=defaultdict(int))
 
   def position(sm):
     t = time.monotonic()
@@ -87,6 +117,7 @@ def comma(monkeypatch):
   monkeypatch.setattr(junctions, 'Junctions', lambda archive: Map(OURS, ('primary', 0, [(-100, 60), (100, 60)])))
   monkeypatch.setattr(Reader, 'EVERY', .01)
   monkeypatch.setattr(Reader, 'UNASKED', .3)
+  monkeypatch.setattr(Reader, 'START', .01)
   return now
 
 
@@ -114,3 +145,29 @@ def test_the_reader_without_a_map_or_in_a_car_that_stands(comma):
   assert not wait(lambda: Reader().read(True), .2)
   comma.map, comma.speed = True, 0.
   assert not wait(lambda: Reader().read(True), .2)
+
+
+def test_a_thread_that_cannot_be_started_is_tried_again_later(comma, monkeypatch):
+  begun = []
+
+  def start(self):
+    begun.append(time.monotonic())
+    raise RuntimeError("can't start new thread")
+  monkeypatch.setattr(junctions.threading.Thread, 'start', start)
+  monkeypatch.setattr(Reader, 'START', .1)
+  reader = Reader()
+  assert not wait(lambda: reader.read(True), .35) and 2 <= len(begun) <= 4 and min(np.diff(begun)) >= .1
+
+
+def test_a_place_of_the_gps_is_as_old_as_the_gps_says(comma, monkeypatch):
+  """The comma's position counts from when it was read here."""
+  def position(sm):
+    now = time.monotonic()
+    sm.recv_time['gpsLocation'], sm.logMonoTime['gpsLocation'] = now, int((now - comma.late) * 1e9)
+    return SimpleNamespace(latitude=LAT, longitude=LON, bearing=0., speed=10., time=now, fix_time=now)
+  monkeypatch.setattr(sys.modules['openpilot.selfdrive.navigation.helpers'], 'navigation_position', position)
+  comma.late = .8
+  reader = Reader()
+  assert wait(lambda: reader.read(True)) and reader.latest['at'][0][0] == pytest.approx(52., abs=1.6)
+  comma.late = 1.2
+  assert not wait(lambda: Reader().read(True), .3)
