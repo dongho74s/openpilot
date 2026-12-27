@@ -305,11 +305,11 @@ class Tidy:
       a, b = (q[:, 1].max(), q[:, 1].min())
       if not marks.road.count:
         left, right = min(left, round(.5 - a / self.width)), max(right, round(.5 - b / self.width))
-      found.append(['crosswalk', at, dict(bars=len(p), length=4., skew=skew, color=w['bars'][0][4], left=left, right=right)])
+      found.append(['crosswalk', at, dict(bars=len(p), length=4., skew=skew, color=w['bars'][0][4], left=left, right=right, seen=p.mean(0))])
     for _, p, heading, _, _, color in marks.stops():
       at = float(self.of(marks.ahead(p))[0, 0])
       if not any(k == 'crosswalk' and abs(at - a) < w['length'] / 2 + .6 for k, a, w in found):
-        found.append(['stopLine', at, dict(length=.45, skew=0., color=color, left=self.first, right=self.last)])
+        found.append(['stopLine', at, dict(length=.45, skew=0., color=color, left=self.first, right=self.last, seen=p)])
     for n, (kind, at, what) in enumerate(found):  # one crosswalk seen in two pieces
       for other in found[n + 1:]:
         if kind == other[0] == 'crosswalk' and abs(at - other[1]) < APART:
@@ -345,7 +345,7 @@ class Tidy:
       r = self.rows[n]
       new = marks.world(*self.to(at, 0.))
       r.moved = 0
-      r.p = r.seen = r.p + .3 * (new - r.p)
+      r.p, r.seen = r.p + .3 * (new - r.p), what['seen']
       r.length += .3 * (what['length'] - r.length)
       r.color, r.skew, r.bad, r.lost = what['color'], r.skew + .15 * (what['skew'] - r.skew), 0, r.lost and r.bad == 0
       r.tilted = abs(r.skew) > (.27 if r.tilted else .4)

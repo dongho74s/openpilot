@@ -136,16 +136,20 @@ class Finder:
     """Nothing that is no number goes further: it would stay in the map, and the finder's C++ makes places in arrays of it."""
     import numpy as np
     now, before = time.monotonic(), self.heard
-    if sm.updated['carState'] and sm.valid['carState'] and sm.alive['carState']:
+    if sm.updated['carState'] and not sm.valid['carState']:
+      self.wheels.clear()
+    elif sm.updated['carState'] and sm.alive['carState']:
       c = sm['carState']
       self.standing, self.stood = bool(c.standstill), now
       at, speed = sm.generations['carState'] * 1e-9, float(c.vEgo)      # not every car tells that it goes back
       speed = -abs(speed) if str(c.gearShifter) == 'reverse' else speed
-      if self.wheels and at < self.wheels[-1][0]:
+      if self.wheels and at < self.wheels[-1][0] or not abs(speed) < 100:
         self.wheels.clear()
-      if speed == speed and abs(speed) < 100:
+      if abs(speed) < 100:                        # it is no NaN
         self.wheels.append((at, speed))
     self.standing = self.standing and now - self.stood < FRESH
+    if self.standing:
+      self.pace.stand()
     if now - self.tracked > FRESH:
       self.others = []
     if sm.updated['cameraOdometry'] and sm.valid['cameraOdometry'] and sm.alive['cameraOdometry']:
@@ -168,7 +172,8 @@ class Finder:
     if sm.updated['modelV2'] and sm.valid['modelV2'] and sm.alive['modelV2']:
       m = sm['modelV2']
       lines = [*m.laneLines, *m.roadEdges]
-      if len(m.laneLines) == 4 and len(m.roadEdges) == 2 and {len(line.y) for line in lines} == {len(m.laneLines[0].x)} != {0}:
+      whole = len(m.laneLines) == 4 and len(m.roadEdges) == 2 and {len(line.y) for line in lines} == {len(m.laneLines[0].x)} != {0}
+      if whole and m.timestampEof * 1e-9 != self.modelled:       # the same picture told again is no other look
         def left(lines):
           return -np.array([line.y for line in lines], np.float32)
         model = [np.array(m.laneLines[0].x, np.float32), left(m.laneLines), np.array(m.laneLineProbs, np.float32),
@@ -188,7 +193,7 @@ class Finder:
     after = min((w for w in self.wheels if w[0] > self.heard), default=None)
     (a, v), (b, w) = before or after or (-1e9, 0.), after or before or (-1e9, 0.)
     known = b - a < 2 * NEAR and min(abs(self.heard - a), abs(self.heard - b)) < NEAR
-    return self.pace(seen, float(np.interp(self.heard, (a, b), (v, w))) if known else None)
+    return self.pace(seen, float(np.interp(self.heard, (a, b), (v, w))) if known else None, a < b)
 
   def junctions(self, told):
     """what the comma reads in its map (road_marks/junctions.Reader)"""

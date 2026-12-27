@@ -13,17 +13,21 @@ class Pace:
   def __init__(self):
     self.metre, self.looks, self.same = 1., SURE, 1.
 
-  def __call__(self, seen, wheels):
-    """seen: m/s from the camera, back when negative; wheels: the same from them, or None"""
+  def stand(self):
+    """whichever way it goes next, the lever is right about it at first"""
+    self.same = 1.
+
+  def __call__(self, seen, wheels, then=True):
+    """seen: m/s from the camera, back when negative; wheels: the same from them, or None; then: that was so in that moment, not before"""
     if wheels is None or not math.isfinite(wheels):
       return seen
-    if abs(wheels) < SEEN:                        # it stands: whichever way it goes next, the lever is right about it at first
-      self.same = 1.
+    if abs(wheels) < SEEN:
+      self.stand()
     elif abs(seen) > SEEN:
       self.same += .2 * (math.copysign(1, seen * wheels) - self.same)
     wheels *= math.copysign(1, self.same)         # it rolls the other way than the lever says
     most, off = FAR[0] + FAR[1] * abs(seen), wheels * self.metre - seen
-    if min(seen, wheels) > SLOW and abs(off) < most:
+    if then and min(seen, wheels) > SLOW and abs(off) < most:
       self.looks = min(self.looks + 1, LONG)
       self.metre += (seen / wheels - self.metre) / self.looks
     return seen + min(max(off, -most), most)

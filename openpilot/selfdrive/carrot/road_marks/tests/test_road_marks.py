@@ -373,6 +373,28 @@ def test_a_car_that_rolls_back_in_drive_goes_back(core):
       assert finder.way[-1][1] == pytest.approx(-.5, abs=.1), n
 
 
+def test_the_lever_is_right_again_after_the_car_has_stood(core):
+  """It rolls on in R, stands, and goes back then."""
+  finder = hud_marks.Finder(core)
+  for n in range(60):
+    car = Car(100 + n * .05, .5 if n < 30 else 0. if n < 50 else -.5)
+    car['carState'].gearShifter = 'reverse'
+    finder.car(car)
+    if not n < 10:
+      assert finder.way[-1][1] == pytest.approx(car['cameraOdometry'].trans[0], abs=.1), n
+
+
+def test_a_picture_told_again_by_the_model_is_the_same_look(core):
+  finder = hud_marks.Finder(core)
+  finder.car(Car(100.))
+  once, car = finder.model, Car(100.05)
+  car['modelV2'].timestampEof = Car(100.)['modelV2'].timestampEof
+  finder.car(car)
+  assert finder.model is once
+  finder.car(Car(100.1))
+  assert finder.model is not once
+
+
 @pytest.mark.parametrize('broken', ['valid', 'nan', 'rare'])
 def test_what_the_wheels_said_long_ago_does_not_count(core, broken):
   finder, shown = hud_marks.Finder(core), []
@@ -384,8 +406,8 @@ def test_what_the_wheels_said_long_ago_does_not_count(core, broken):
       car['carState'].vEgo = math.nan if broken == 'nan' else 20.          # and what comes is wrong
     finder.car(car)
     shown.append(finder.way[-1][1] - speed)
-  late = [n for n in range(45, 80) if broken != 'rare' or n % 20 > 3]
-  assert np.abs(np.array(shown)[late]).max() < 1e-6 and finder.pace.metre > .99
+  late = [n for n in range(40, 80) if broken != 'rare' or n % 20 > 3]
+  assert np.abs(np.array(shown)[late]).max() < 1e-6 and finder.pace.metre == 1.
 
 
 def test_after_a_gap_in_time_nothing_of_before_is_told(core):
@@ -543,6 +565,25 @@ def test_a_crosswalk_is_never_shown_twice(core):
   seen = [shown([walk(14.), walk(8.5)])[0] for _ in range(12)]
   assert max(map(len, seen)) == 1 and seen[-1] == [8] and seen[0] == [14]
   assert shown([walk(8.5), walk(8.5 + 14)])[0] == [8] and [shown([walk(8.5), walk(8.5 + 14)])[0] for _ in range(5)][-1] == [8, 22]     # two of them
+
+
+def test_a_slanted_crosswalk_that_is_not_seen_while_the_car_stands_stays(core):
+  """It is counted from another lane, seen once more, and then no more: it lies nearer than where one must be seen."""
+  road = Straight()
+  road.world, road.stops = lambda x, y: np.array([x, y]) + road.pose[:2], list
+  road.go(2., [.9] * 4, LOOKS)
+  walks = [dict(head=0., length=4., sure=True, bars=[(n, np.array([9 + .6 * (2.2 - .9 * n), 2.2 - .9 * n]), 4., .45, 'white') for n in range(6)])]
+  for _ in range(4):
+    road.tidy.across(road, walks)
+  row, = road.tidy.rows
+  assert row.tilted
+  road.tidy.middle = road.tidy.middle + road.tidy.width
+  road.tidy.recount(road, 1)
+  road.tidy.across(road, walks)
+  assert road.ahead(row.p)[0] > 10.5
+  for _ in range(9):
+    road.tidy.across(road, [])
+  assert road.tidy.rows == [row] and not row.lost
 
 
 def test_the_number_of_lanes_is_forgotten_without_one_side(core):
