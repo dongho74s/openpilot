@@ -47,7 +47,8 @@ PARKED = Path("/dev/shm/carrot_parked.json")  # openpilot/system/manager/parked.
 PARKED_FRESH_S = 2
 REPO_LOCK = Path("/tmp/carrot_repo_update.lock")  # openpilot/common/repo_update.py
 AGNOS_LOCK = Path("/tmp/agnos-update.lock")  # agnos.py holds it until it has switched slots
-CONTROLS = "openpilot.selfdrive.car.card"  # sends to the car, and goes on when the manager is killed
+# These go on when the manager is killed: one sends to the car, the other downloads an update.
+CONTROLS, UPDATED = "openpilot.selfdrive.car.card", "openpilot.system.updated.updated"
 INSTALL_POLL_S = 5
 LOCK_WAIT_S = 30  # the web settings also take REPO_LOCK for a moment to look for an update
 MODEL = Path("/sys/firmware/devicetree/base/model")
@@ -408,7 +409,8 @@ def require_parked(back: bool = False, hung: bool = False) -> None:
   manager, state = pids_of("./manager.py"), parked()
   if not (manager or back):
     raise TrialError("오픈파일럿이 켜진 뒤에 다시 해 주세요.")
-  if back and not hung and state is None and (pids_of(CONTROLS) or not (parked(fresh=False) or {"allowed": True})["allowed"]):
+  last = state or parked(fresh=False)
+  if back and not hung and not (manager and state) and (pids_of(CONTROLS) or last and not last["allowed"]):
     raise TrialError("오픈파일럿이 주행 중에 멈춰서 지금 주차했는지 알 수 없어요. 콤마 전원을 껐다 켠 뒤 다시 해 주세요.")
   # Without a panda the ignition reads as off, which must not keep a C3 on a 20.8 that does not find its panda.
   fine = (state is None or state["allowed"]) if back else state and state["allowed"] and state.get("ignition_heard")
@@ -431,7 +433,7 @@ def require_no_restart() -> None:
 
 def require_no_update() -> None:
   # The updater writes to the other slot too, and an update that waits for the next start may not know this script.
-  if pids_of("./manager.py") and read(PARAMS / "UpdaterState") not in ("", "idle"):
+  if (pids_of("./manager.py") or pids_of(UPDATED)) and read(PARAMS / "UpdaterState") not in ("", "idle"):
     raise TrialError("소프트웨어 업데이트가 진행 중이에요. 끝난 뒤에 다시 해 주세요.")
 
 
@@ -534,6 +536,8 @@ def off(hung: bool = False) -> None:
   require_no_update()
   # Whatever installs may have outlived the "on" that started it, and selects the other slot at its end.
   with taken(AGNOS_LOCK, "AGNOS를 설치하는 중이에요. 끝날 때까지 기다린 뒤 다시 해 주세요."):
+    require_parked(back=True, hung=hung)
+    require_no_update()
     back_to_old()
 
 

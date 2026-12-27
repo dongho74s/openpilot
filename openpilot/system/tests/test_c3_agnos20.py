@@ -586,7 +586,7 @@ def test_off_refuses_while_the_car_is_on(device, manager):
   d.trial(phase="confirmed")
   d.parked(False)
   for hung in (False, True):
-    with pytest.raises(d.m.TrialError, match="주차 상태"):
+    with pytest.raises(d.m.TrialError, match="주차"):
       d.m.off(hung=hung)
   assert d.calls == [] and d.phase == "confirmed"
 
@@ -608,18 +608,21 @@ def test_a_manager_that_hangs_or_finds_no_panda_does_not_keep_from_going_back(de
   assert d.active == "_a" and d.phase == "returning"
 
 
+@pytest.mark.parametrize("later", [1, 600])
 @pytest.mark.parametrize("left", ["in a drive", "in P, then driven on"])
-def test_going_back_does_not_restart_a_car_whose_manager_ended_in_a_drive(device, left):
+def test_going_back_does_not_restart_a_car_whose_manager_ended_in_a_drive(device, left, later):
   d = device(version=NEW)
   d.trial(phase="confirmed")
   (d.m.PARAMS / "IsOnroad").write_text("1")
   d.parked(left != "in a drive")
   if left != "in a drive":
     d.process(700, d.m.CONTROLS)  # not ended with the manager
-  d.now += 600  # long after the last word of the manager, nobody knows where the car is
+  d.now += later  # nobody looks at the car since then
   with pytest.raises(d.m.TrialError, match="전원을 껐다 켠 뒤"):
     d.m.off()
   assert d.calls == [] and d.active == "_b" and d.phase == "confirmed"
+  if later == 1 and left == "in a drive":
+    return  # still known to drive, which also stops --now
   d.m.off(hung=True)  # over SSH only
   assert d.active == "_a" and d.phase == "returning" and "reboot" not in d.calls and "DoReboot" not in d.calls
 
@@ -766,10 +769,34 @@ def test_off_waits_for_the_updater(device):
   (d.m.PARAMS / "UpdaterState").write_text("downloading...")
   with pytest.raises(d.m.TrialError, match="업데이트가 진행 중"):
     d.m.off()
+  shutil.rmtree(d.m.PROC)
+  d.m.PROC.mkdir()
+  d.process(800, d.m.UPDATED)  # not ended with the manager
+  with pytest.raises(d.m.TrialError, match="업데이트가 진행 중"):
+    d.m.off()
   shutil.rmtree(d.m.PROC)  # left over from before, nothing runs
   d.m.PROC.mkdir()
   d.m.off()
   assert d.active == "_a"
+
+
+@pytest.mark.parametrize("meanwhile", ["drives", "updates"])
+def test_off_looks_again_after_it_waited(device, meanwhile):
+  d = device(version=NEW)
+  d.openpilot()
+  d.trial(phase="confirmed")
+  with d.m.AGNOS_LOCK.open("w") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    def goes_on():
+      if meanwhile == "drives":
+        d.openpilot(onroad="1")
+      else:
+        (d.m.PARAMS / "UpdaterState").write_text("downloading...")
+      fcntl.flock(f, fcntl.LOCK_UN)
+    d.on_sleep = goes_on
+    with pytest.raises(d.m.TrialError, match="주행 중" if meanwhile == "drives" else "업데이트가 진행 중"):
+      d.m.off()
+  assert d.calls == [] and d.active == "_b" and d.phase == "confirmed"
 
 
 def test_off_uses_the_19_8_that_is_still_there(device):
