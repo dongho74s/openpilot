@@ -2,6 +2,7 @@ from aiohttp import web
 
 from . import (
   bluetooth,
+  c3_agnos,
   carrot_navi,
   cars,
   cruise_speed_buttons,
@@ -48,6 +49,7 @@ from . import (
 
 def register_all(app: web.Application) -> None:
   bluetooth.register(app)
+  c3_agnos.register(app)
   static.register(app)
   intro.register(app)
   carrot_navi.register(app)

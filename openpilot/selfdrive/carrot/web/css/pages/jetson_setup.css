@@ -1,9 +1,9 @@
-/* Tools › Jetson, and the comma pedal like it. The rows are the ordinary tools rows; only the opened panel is new. */
-#pageTools :is(#jetsonSetup, #pedalSetup) [hidden], #pageTools :is(#jetsonSetup, #pedalSetup)[hidden] { display: none !important; }
+/* Tools › Jetson, and the comma pedal and the C3 AGNOS trial like it. The rows are the ordinary tools rows; only the opened panel is new. */
+#pageTools :is(#jetsonSetup, #pedalSetup, #c3Agnos) [hidden], #pageTools :is(#jetsonSetup, #pedalSetup, #c3Agnos)[hidden] { display: none !important; }
 #pageTools .jetson-setup__sub { white-space: normal; }
-#pageTools :is(#jetsonSetup, #pedalSetup) .tools-list > .jetson-setup__row.btn { padding-top: 14px; padding-bottom: 14px; }
+#pageTools :is(#jetsonSetup, #pedalSetup, #c3Agnos) .tools-list > .jetson-setup__row.btn { padding-top: 14px; padding-bottom: 14px; }
 #pageTools #jetsonUpdateAction { margin-left: 12px; }
-#pageTools :is(#jetsonSetup, #pedalSetup) .tools-list > .jetson-setup__row.btn[aria-expanded="true"]::after { transform: rotate(135deg); }
+#pageTools :is(#jetsonSetup, #pedalSetup, #c3Agnos) .tools-list > .jetson-setup__row.btn[aria-expanded="true"]::after { transform: rotate(135deg); }
 /* A line above every row but the first one that shows, also after an opened panel. */
 #pageTools #jetsonSetup .tools-list > #btnJetsonUpdate[hidden] + .jetson-setup__row.btn { background-image: none; }
 #pageTools #jetsonSetup .tools-list > :is(#btnJetsonUpdate, #btnJetsonLink):not([hidden]) ~ #btnJetsonDisk {
@@ -31,3 +31,4 @@
 #pageTools .jetson-setup__facts dt { color: var(--tl-ink3); }
 #pageTools .jetson-setup__facts dd { margin: 0; color: var(--tl-ink); overflow-wrap: anywhere; }
 #pageTools .jetson-setup__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#pageTools .c3-agnos__report { width: 100%; max-height: 320px; margin: 0; padding: 12px 14px; box-sizing: border-box; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--tl-line); border-radius: 12px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }

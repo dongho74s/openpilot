@@ -522,6 +522,22 @@ Good to know when making the SSD:
 - The Jetson board's own firmware (QSPI) is not changed. It has to be from JetPack 6 (L4T 36). An old developer kit may need NVIDIA's one-time update first.
 - If the SSD keeps appearing and disappearing, the comma's USB port may not supply enough power. Try a powered hub or an enclosure with its own power.
 
+### Try AGNOS 20.8 on a C3
+
+**Tools → AGNOS → AGNOS 20.8 trial** shows on a comma three (C3) and C3 clones only.
+
+> It has not run on a real C3 yet. Only use it if you can recover the device yourself over USB with a computer.
+
+1. Park, turn the car off, leave openpilot running and connect to Wi-Fi.
+2. Open the card and press **Install 20.8 and restart**. About 500 MB is downloaded and installed to the storage that is not in use, then the device restarts by itself. The 19.8 in use is not erased. It goes on when you close the page.
+3. The first start takes long. 20.8 is kept once the screen and the panda have worked for a minute. If three starts pass without that, the fourth goes back to 19.8.
+
+- **Go back to 19.8** restarts with 19.8. If the 19.8 that was kept cannot be used, about 1 GB is downloaded.
+- Once it is installed and before the restart, **Cancel the installation** stops it.
+- **Show the result** and **Copy the result** read the state for you to send. It holds no address and no VIN.
+- The buttons do not work in a drive or during a software update.
+- If the web settings cannot be opened because the screen stays dark, turn the power off and on repeatedly, or run `python3 /data/openpilot/scripts/c3_agnos20.py off` over SSH. More is in [the C3 AGNOS 20.8 trial](../../c3_agnos20_trial_20261227.md) (Korean).
+
 ### Flash the comma pedal
 
 In a car with a comma pedal, **Tools → Comma pedal** says whether there is firmware made for that car, with a button to flash it and one to calibrate the pedal. Tap the card to see whether the two sensors agree. There is no need to take the pedal out, and no DFU key or computer: the comma flashes it over the car's CAN. Cars without a pedal do not show this item.
