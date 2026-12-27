@@ -35,6 +35,7 @@ LEFT, RIGHT, BOTH = 1, 2, 3
 SIDES = {'left': LEFT, 'right': RIGHT, 'hazard': BOTH}   # obd_control이 알리는 이름. 비상등은 보드 tx15부터(앞 판은 받지 않는다)
 OP_SIGNAL, OP_SEAT, OP_BEAT, OP_WIFI, MIN_FIRMWARE, BEAT_FIRMWARE = 0x32, 0x33, 0x34, 0x36, 13, 24
 SIGNAL_TTL_MS, SIGNAL_REFRESH_S = 1200, 0.5
+COPIES_LIGHTS_RX = 20  # 이 rx판부터 계기판 깜빡이가 차의 라이트 표시를 그대로 둔다
 BEAT_S, BEAT_MOVED_S = 0.75, 0.02   # 바깥 등의 박자(obd_control의 BLINK_ON_S + BLINK_OFF_S). 이만큼 움직였으면 바로 다시 알린다
 LOOP_S, PARKED_LOOP_S = 0.05, 0.5
 FOLLOW_S = 0.005     # 콤마가 깜빡이를 켜는 동안 등이 바뀌는 때를 이만큼마다 본다. 늦으면 계기판이 바깥 등과 어긋나 보인다(12/23 차에서)
@@ -160,8 +161,9 @@ def drops_lights(firmware):
   계기판 깜빡이 프레임 0x1020C040에는 미등·하이빔·오토라이트 표시도 들어 있다. tx판은 차가 마지막에 보낸 값을 베껴 깜빡이만
   바꾸지만, rx판(rx15~rx19를 풀어 확인)은 낮에 캡처한 고정값을 보낸다: 끔 00 00 00 08 01, 왼쪽 22 00 00 28 09, 오른쪽 42 00 00 0A 05,
   비상등 06 00 00 2A 0D. 밤에는 라이트 표시 칸(바이트 1·2)이 0이라 깜빡일 때마다, 끝날 때도 표시가 꺼진다.
-  rx 펌웨어가 차의 값을 베끼게 고쳐지면 그 판부터 여기서 뺀다."""
-  return (firmware or '').startswith('rx')
+  rx20부터는 rx판도 차의 마지막 값을 베껴 깜빡이 칸만 바꾸므로 여기서 뺀다."""
+  m = re.match(r'rx(\d+)', firmware or '')
+  return bool(m) and int(m[1]) < COPIES_LIGHTS_RX
 
 
 class Switch:

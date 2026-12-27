@@ -196,6 +196,8 @@ def test_loop_sends_seat_and_arrow():
 
 @pytest.mark.parametrize('firmware, lights, arrows', [
   ('rx14-20261225', True, []),                              # 고정값을 보내는 보드: 밤에는 끄기 프레임도 내보내지 않는다
+  ('rx19-20261227', True, []),
+  ('rx20-20261227', True, [b'\1\1', b'\1\0', b'\0\0']),    # rx20부터는 차의 값을 베낀다
   ('rx14-20261225', False, [b'\1\1', b'\1\0', b'\0\0']),   # 등이 꺼진 낮에는 그대로 뜬다
   ('tx13-20261222', True, [b'\1\1', b'\1\0', b'\0\0'])])   # 차의 값을 베끼는 보드는 밤에도 뜬다
 def test_a_board_that_drops_the_light_telltales_stays_quiet_with_the_lights_on(firmware, lights, arrows):
