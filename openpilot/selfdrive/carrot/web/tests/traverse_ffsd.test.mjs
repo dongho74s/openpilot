@@ -58,8 +58,8 @@ function roadView({ marks = true, alert = null, v = 15, pretty = false } = {}) {
   for (let i = 0; i <= 60; i++) {
     const t = 50 + i * 0.05;
     st.onCarState({ vEgo: v, vEgoCluster: v, gearShifter: "drive", pcmCruiseGap: 2, vCruiseCluster: 60, cruiseState: { enabled: true } }, t);
-    st.onCarControl({ latActive: true, longActive: true });
-    st.onSelfdrive({ enabled: true, ...(alert ? { alertText1: alert, alertText2: "", alertStatus: 1, alertSize: 1 } : {}) });
+    st.onCarControl({ latActive: true, longActive: true }, t);
+    st.onSelfdrive({ enabled: true, ...(alert ? { alertText1: alert, alertText2: "", alertStatus: 1, alertSize: 1 } : {}) }, t);
     st.onModel({ laneLines: [-5, -1.7, 1.7, 5].map(line), laneLineProbs: [0.9, 0.9, 0.9, 0.9], roadEdges: [line(-8), line(8)], position: line(0) }, t);
     st.onRadar({ leadOne: { status: true, dRel: 30, vRel: 0, vLead: v, yRel: 0, radar: true } }, t);
     if (marks) st.onRoadMarks({ valid: true, timestampEof: t * 1e9, speed: v, yawRate: 0, marks: [], posts: [], laneCount: 4, laneIndex: 2, laneWidth: 3.4,
@@ -385,6 +385,12 @@ test("the way ahead is seen from our car, heading up, and glides between two pos
   assert.ok(east.some(([x, y]) => near(x, 0, 1) && near(y, 500, 1)) && east.some(([x, y]) => x > 1000 && near(y, 500, 1)), "heading west, north is to the right");
 });
 
+test("a new way that begins and ends where the old one did is a new way all the same", () => {
+  const way = new WayAhead(), left = [[0, 0], [-300, 500], [0, 1000]], right = [[0, 0], [300, 500], [0, 1000]], beside = (line) => line.find(([, y], i) => i && y >= 400)[0];
+  assert.ok(way.update(navi([0, 0, 0], left), 20, 10) && beside(way.update(navi([0, 0, 0], left), 20, 10.1)) < -100);
+  assert.ok(beside(way.update(navi([0, 0, 0], right), 20, 11)) > 100);
+});
+
 test("no line without a way, without a position, or far off it; the phone's own guidance puts the network's away", () => {
   const points = [[0, 0], [0, 1000]], way = new WayAhead();
   assert.equal(way.update(null, 20, 10), null);
@@ -450,6 +456,49 @@ test("its buttons start it: the pretty bundle with mode ffsd, the buttons at the
   assert.ok(actions.classList.contains("ctl-actions--auto") && !actions.hidden);
   content.deactivate();
   assert.deepEqual(asked, ["ffsd", "3D", "gone"]);
+});
+
+test("a view that cannot start leaves nothing behind: the buttons are there again, and nothing goes on receiving", async () => {
+  const { doc, made, element } = page(), did = [];
+  const target = { document: doc, addEventListener() {}, removeEventListener() {}, getUIText: (_key, fallback) => fallback, setTimeout: () => 0, clearTimeout() {}, CarrotRawCapnp: {}, console: { warn() {} },
+    CarrotTraversePretty: { createView: () => ({ start() { did.push("start"); throw new Error("no"); }, destroy() { did.push("destroy"); }, status: () => ({}), resize() {} }) }, CarrotTraverseFfsd3d: { createRoad: "3D" } };
+  const content = createTraverseLiveContent({ target, driveContentApi: { create: (_id, spec) => spec } });
+  content.mount(element("div")); content.activate();
+  const button = made.find((el) => el.textContent === "▶ FFSD mode"), panel = made.find((el) => el.className === "ctl-panel");
+  button.listeners.click[0](); await new Promise((ok) => setTimeout(ok, 0));
+  assert.deepEqual(did, ["start", "destroy"]); assert.ok(!panel.hidden && !button.disabled && content.status().error);
+  button.listeners.click[0](); await new Promise((ok) => setTimeout(ok, 0));
+  assert.deepEqual(did, ["start", "destroy", "start", "destroy"], "it can be tried again");
+});
+
+/** FFSD mode itself in a page of our own. road3d: what stands in for the 3D road. */
+function ffsdPage(road3d, over = {}) {
+  const { doc, made, element } = page(), sockets = [], frames = [], warned = [], make = doc.createElement;
+  doc.createElement = (tag) => { const el = make(tag); return Object.assign(el, { prepend(one) { this.children.unshift(one); }, remove() { this.gone = true; }, setPointerCapture() {} }, tag === "canvas" ? { getContext: screen().canvas.getContext } : {}, over[tag]); };
+  class WebSocket { constructor(url) { this.url = url; sockets.push(this); } close() { this.closed = true; } }
+  const target = { document: doc, addEventListener() {}, removeEventListener() {}, getUIText: (key) => words("ko")[key] || "", setTimeout: () => 0, clearTimeout() {}, console: { warn: (...said) => warned.push(said.at(-1)) }, devicePixelRatio: 1,
+    requestAnimationFrame: (call) => frames.push(call), cancelAnimationFrame() {}, fetch: async () => ({ ok: false }) }, was = globalThis.WebSocket;
+  globalThis.WebSocket = WebSocket;
+  try { return { made, sockets, frames, warned, view: createFfsdView({ target, root: doc.createElement("div"), socketBase: "ws://comma", sprites: {}, createRoad: ({ canvas }) => Object.assign(road3d, { canvas, behind: -10 }) }) }; } finally { globalThis.WebSocket = was; }
+}
+test("a 3D road that fails, be it at its first size or while it draws, is put away with all it holds, and the road is drawn flat", () => {
+  for (const [name, broken] of [["resize", { resize() { throw new Error("resize"); } }], ["draw", { draw() { throw new Error("draw"); } }]]) {
+    let gone = 0;
+    const { view, sockets, frames, warned } = ffsdPage({ resize() {}, draw: () => true, dispose() { gone++; }, ...broken });
+    view.renderer.sprites = null;
+    assert.equal(view.start(), true, name); assert.equal(sockets.length, 1);
+    frames.pop()(performance.now() + 50);
+    assert.deepEqual([gone, view.renderer.road3d, view.renderer.sight, warned.map((e) => e.message)], [1, null, null, [name]]);
+    frames.pop()(performance.now() + 100); assert.ok(view.status().running);
+    view.destroy(); assert.deepEqual([gone, sockets[0].closed], [1, true]);
+  }
+});
+
+test("a view that has no size to begin with asks the comma for nothing", () => {
+  const { view, sockets } = ffsdPage({ resize() {}, draw: () => true, dispose() {} });
+  view.renderer.place = () => { throw new Error("no place"); };
+  assert.throws(() => view.start(), /no place/); assert.deepEqual([sockets.length, view.status().running], [0, false]);
+  assert.equal(view.destroy(), true);
 });
 
 test("the start screen's button opens it in the vision slot", () => {

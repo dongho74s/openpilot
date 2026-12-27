@@ -21,7 +21,7 @@ const plainWords = ffsdWords(null);
 
 export class FfsdRenderer extends PrettyRenderer {
   constructor(canvas, options) { super(canvas, options); this.road3d = null; this.camera = new Camera(); this.sight = null; }
-  resize(w, h, dpr) { super.resize(w, h, dpr); this.road3d?.resize(w, h, dpr); }
+  resize(w, h, dpr) { super.resize(w, h, dpr); try { this.road3d?.resize(w, h, dpr); } catch (error) { this.no3d?.(error); } }
   get shape() { return FFSD_SHAPE[this.dark === false ? 'light' : 'dark']; }
   place() { return ffsdLayout(this.cssW, this.cssH, { cards: this.cards || 0, insets: this.insets }); }
   draw(view, data, pal) {
@@ -180,7 +180,8 @@ export class FfsdRenderer extends PrettyRenderer {
   }
   drawScene(view, pal, ego) { this.chevron = pal.chevron; super.drawScene(view, pal, ego); }
   drawPath(vp, view, look, under = null) {
-    if (view.path?.length > 2) { const { m, x, y } = rounded(view.path, 0, view.path[view.path.length - 1][0]); view = { ...view, path: Array.from({ length: m }, (_, k) => [x[k], y[k]]) }; }
+    const { m, x, y } = view.path?.length > 2 ? rounded(view.path, 0, view.path[view.path.length - 1][0]) : { m: 0 };
+    if (m > 1) { view = { ...view, path: Array.from({ length: m }, (_, k) => [x[k], y[k]]) }; }
     super.drawPath(vp, view, look, under);
     const color = this.chevron;
     if (!color) return;
@@ -477,9 +478,11 @@ const FFSD = {
     home.addEventListener('click', (e) => { e.stopPropagation(); camera.release(HAND.homeNow); });
     const still = () => { try { return !!target.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches; } catch (_) { return false; } };
     const active = () => !!renderer.sight, leave = followFingers(view, { camera, active, scale: () => renderer.layout.scale });
+    /** The 3D road goes with everything it holds; nothing of it is looked for again. */
+    const putAway = () => { const { road3d } = renderer; renderer.road3d = null; try { road3d?.dispose(); } catch (_) { /* gone already */ } };
     renderer.no3d = (error) => {
       if (error) target.console?.warn?.('[ffsd mode] drawing the road flat', error);
-      renderer.road3d = null; motion.reach(LINE_NEAR_M); canvas.remove(); home.classList.remove('is-shown'); view.classList.remove('is-3d');
+      putAway(); renderer.sight = null; motion.reach(LINE_NEAR_M); canvas.remove(); home.classList.remove('is-shown'); view.classList.remove('is-3d');
     };
     if (options?.createRoad) {
       view.prepend(canvas); view.append(home);
@@ -488,7 +491,7 @@ const FFSD = {
     return {
       data: ffsdFeeds(target),
       handled: active,
-      close() { leave(); try { renderer.road3d?.dispose(); } catch (_) { /* gone already */ } renderer.road3d = null; },
+      close() { leave(); putAway(); },
       settle() {
         renderer.reduced = still(); home.textContent = say('autoView');
         const now = edgeInsets(target, view, probe), old = renderer.insets;

@@ -1,6 +1,8 @@
 // What FFSD mode shows besides pretty mode's data, all of it from messages that come anyway: the way to go (the navigation's own
 // points), how much of it is done, its traffic, and the words.
 
+import { STALE_S } from './state.js';
+
 // ---------- words ----------
 /** Every word on the screen: its translation key (js/translations) and what is written without one. */
 export const FFSD_WORDS = Object.freeze({
@@ -76,11 +78,10 @@ export class WayAhead {
   read(cn) {
     const car = cn?.connected ? cn.vehicle : null, points = cn?.route?.present ? cn.route.polyline : null;
     if (!(points?.length > 1) || !car || !Number.isFinite(car.latitude) || !Number.isFinite(car.longitude) || !(Math.abs(car.latitude) + Math.abs(car.longitude) > 0)) return false;
-    const first = points[0], last = points[points.length - 1];
-    const same = this.first && first.latitude === this.first.latitude && first.longitude === this.first.longitude
-      && last.latitude === this.last.latitude && last.longitude === this.last.longitude && points.length === this.line.length;
+    const first = points[0], old = this.points;
+    const same = old && points.length === old.length && points.every((p, i) => p.latitude === old[i].latitude && p.longitude === old[i].longitude);      // (another way may begin and end where this one does)
     if (!same) {      // the way is kept in metres from its own beginning
-      this.first = first; this.last = last;
+      this.points = points;
       const k = RAD * EARTH_M, c = Math.cos(first.latitude * RAD);
       this.metres = (p) => [(p.longitude - first.longitude) * k * c, (p.latitude - first.latitude) * k];
       this.line = points.map(this.metres);
@@ -91,7 +92,7 @@ export class WayAhead {
     return true;
   }
   update(cn, speed, t, ahead = 1000) {
-    if (!cn) { this.message = null; this.pose = null; this.first = null; return null; }
+    if (!cn) { this.message = null; this.pose = null; this.points = null; return null; }
     if (cn !== this.message) { this.message = cn; this.known = this.read(cn); }
     if (!this.known) return null;
     const dt = Math.max(0, Math.min(0.5, t - (this.t ?? t))), go = Math.max(0, speed || 0) * dt, to = this.target;
@@ -141,12 +142,11 @@ export class WayAhead {
   }
 }
 
-const SPEED_STALE_S = 1.5;
 /** For each frame: what FFSD mode adds to pretty mode's data. cn: the network navigation in use (pretty_view.js networkNavi). */
 export function ffsdFeeds(target) {
   const say = ffsdWords(target), done = new WayDone(), way = new WayAhead();
   return ({ st, input, cn, live, t }) => {
-    const g = input.guidance, network = g?.source === 'carrotnavi', known = live && t - st.rx.raw < SPEED_STALE_S;
+    const g = input.guidance, network = g?.source === 'carrotnavi', known = live && t - st.rx.raw < STALE_S;
     const sections = g?.goalDistance > 0 && !network ? routeTraffic(st.cm) : null;
     const share = g ? done.update(g.goalDistance, network ? cn?.route?.totalDistanceM : sections?.[0].from, t) : 0;
     const traffic = sections && sections.map((s) => ({ from: done.at(s.from), to: done.at(s.to), level: s.level }));

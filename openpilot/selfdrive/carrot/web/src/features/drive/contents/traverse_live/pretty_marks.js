@@ -287,15 +287,15 @@ export class RoadLines {
     while (i < count - 2 && kx[i + 1] < along[j]) i++;
     rim.lay(j, i, kx[i + 1] - kx[i], (along[j] - kx[i]) / (kx[i + 1] - kx[i]));
   }
-  /** What a line looks like: the last of its looks, coming in over the ones before it. */
+  /** What a line looks like: the last of its looks, coming in over the one before it. While that is still to be seen another change has to
+   * wait (the next message tells it again): however often a line changes, there are two at most. Returns whether it looks like that now. */
   look(o, style, color) {
     const now = o.looks[o.looks.length - 1];
-    if (now?.style === style && now.color === color) return;
-    if (!now) { o.looks.push({ style, color, w: 1 }); return; }
-    o.looks = o.looks.filter((k) => k === now || now.w < 0.5);     // those already covered are gone
-    for (const k of o.looks) if (k !== now) k.w *= leaves(now.w);
-    now.w = comes(now.w);
-    o.looks.push({ style, color, w: 0 });
+    if (now?.style === style && now.color === color) return true;
+    if (now && comes(now.w) < 1) return false;
+    if (now) now.w = 1;
+    o.looks = now ? [now, { style, color, w: 0 }] : [{ style, color, w: 1 }];
+    return true;
   }
 
   /** Returns whether there is anything to draw. */
@@ -342,7 +342,7 @@ export class RoadLines {
     const { solid, dash, shape: { dash: { length, period } } } = this;
     let n = 0;
     this.solids = runsWithout(solid, [...this.openings.list, ...ends], s, this.near);
-    for (let a = Math.floor((s + this.near) / period) * period - s; a < SCENE_FAR_M; a += period) {
+    for (let a = Math.floor((s + this.near) / period) * period - s, k = 0; a < SCENE_FAR_M && k < dash.length; a += period, k++) {
       for (let i = 0; i < this.solids && n < dash.length; i += 3) {
         const from = Math.max(a, solid[i]), to = Math.min(a + length, solid[i + 1]);
         if (to - from > 0.02) { dash[n] = from; dash[n + 1] = to; dash[n + 2] = solid[i + 2]; n += 3; }
@@ -601,15 +601,16 @@ export function naviSignal(cn, receivedAt, t) {
 }
 
 /** The light ahead. longitudinalPlan.trafficState 1 (red) means the model stops for one; 2 only means the model wants to
- * go on, so on an open road it is 2 all the time. Green is therefore drawn only for the first 2 s after a red, as the
- * comma four's own screen does (ui/mici/onroad/traffic_light.py). */
+ * go on: on an open road it is 2 all the time, and also once whatever told of a red light has fallen silent. It is no green
+ * light. Green is drawn for 2 s after a red, and only when it was seen: by the camera (signalObservationColor) or by the
+ * navigation. Without that a red one that is over just goes out. */
 export class SignalLight {
   constructor() { this.show = 0; this.lit = [0, 0, 0]; this.x = null; this.color = null; this.redAt = -99; this.greenAt = -99; this.seconds = 0; this.secShow = 0; }
   /** state: { traffic, observed, navi, stopX, modelStop } with distances in metres or null; v: m/s. */
   update(state, t, dt, v) {
     const { navi } = state, near = navi && navi.distance <= SIGNAL_NAVI_M ? navi : null;
     // while the camera sees a red light there is no green one, whoever says so
-    const seesRed = state.observed === 1, go = !seesRed && (state.traffic === 2 || state.observed === 2 || near?.lamp === 'green');
+    const seesRed = state.observed === 1, go = !seesRed && (state.observed === 2 || near?.lamp === 'green');
     let color = null;
     if (state.traffic === 1 || (near?.lamp === 'red' && state.observed !== 2) || (seesRed && this.color === 'red')) { color = 'red'; this.redAt = t; }
     else if (this.color === 'red') color = go ? 'green' : (t - this.redAt < SIGNAL_RED_HOLD_S ? 'red' : null);

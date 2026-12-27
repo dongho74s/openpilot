@@ -9,12 +9,14 @@ import { CommaTime, EgoClock, Follow, Shape, onGround, settle } from './ffsd_clo
 import { ModelRoad, SteadyLines, toldRoad } from './ffsd_lines.js';
 import { Tracks } from './ffsd_tracks.js';
 import { NOSE_M } from './ffsd_look.js';
+import { RADAR_STALE_S } from './state.js';
 
 const CS_LATE_S = 0.015, MODEL_LATE_S = 0.09;       // how old they are when they come, where the comma's times are not known
 const MODEL_AFTER_S = 0.45, SURE_S = 1.5;
 const FADE_S = 0.4, GAIN = 0.25, MOVE_ON = 0.35, MOVE_SIDE = 0.25, TIE_ON = 0.25, TIE_SIDE = 0.4, LATE_M = 2.5, LATE_FOR = 5, GLIDE = 5, AWAY_M = 1.6;
 const PATH_AT = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 23, 26, 30, 36, 43, 51, 60, 70, 81, 95], PATH_GLIDE = 4, PATH_FADE_S = 0.35, ANCHOR_M = 14, WAY_ON_M = 6, WAY_LEAST_M = 8, WAY_FAR_M = 130, WAY_STEEP = 1.7;
 const ARROW_AHEAD_M = 3, ARROW_BESIDE_M = 1;
+const BACKWARD_MPS = -0.3, CREEP_MPS = 0.2;
 const finite = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback), clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const easy = (v) => v * v * (3 - 2 * v);
 
@@ -309,7 +311,7 @@ class SteadyPaint extends RoadPaint {
 export class FfsdMotion {
   constructor() {
     this.time = new CommaTime(); this.clock = new EgoClock(); this.paint = new SteadyPaint(this.clock); this.tracks = new Tracks(); this.way = new Way(); this.quiet = new PrettySmoother();
-    this.t = null; this.heard = { cs: 0, md: 0, rs: 0 }; this.leadAt = -99;
+    this.t = null; this.heard = { cs: 0, md: 0, rs: 0 }; this.leadAt = -99; this.signed = false;
   }
   reach(near) { this.paint.reach(near); }
   reset() { this.clock.reset(); this.paint.reset(); this.tracks.reset(); this.way = new Way(); this.heard = { cs: 0, md: 0, rs: 0 }; }
@@ -321,42 +323,61 @@ export class FfsdMotion {
     const { clock, time, heard } = this, { told, md } = st, marks = input.road?.marks, first = this.t === null, before = this.t;
     this.t = t;
     // our own way first: everything else lies on it
-    if (told.cs.n !== heard.cs) { heard.cs = told.cs.n; time.hear(told.cs.made, told.cs.at); const at = time.ours(told.cs.made, told.cs.at - CS_LATE_S); clock.hearSpeed(at, st.cs.v, st.cs.a); clock.hearWheel(at, st.cs.sa); }
-    const modelAt = md ? time.ours(md.eof, told.md.at - MODEL_LATE_S) : t;
-    if (md && told.md.n !== heard.md) time.hear(told.md.made, told.md.at);
-    if (md && told.md.n !== heard.md && md.turn) clock.hearTurn(modelAt, md.turn.rates, md.turn.times);
+    const marksSay = marks && marksFresh(marks, input.road.marksAt, t);
+    if (told.cs.n !== heard.cs) {
+      heard.cs = told.cs.n; time.hear(told.cs.made, told.cs.at);
+      const at = time.ours(told.cs.made, told.cs.at - CS_LATE_S), way = this.forth(st.cs, marksSay ? finite(marks.speed) : 0);
+      clock.hearSpeed(at, way * st.cs.v, way * st.cs.a); clock.hearWheel(at, st.cs.sa);
+    }
+    const modelAt = md ? time.ours(md.eof, told.md.at - MODEL_LATE_S) : t, pictured = md && told.md.n !== heard.md;
+    if (pictured) time.hear(told.md.made, told.md.at);
+    if (pictured && md.turn) clock.hearTurn(modelAt, md.turn.rates, md.turn.times);
     const madeAt = finite(marks?.madeAt) * 1e-9, eof = finite(marks?.timestampEof) * 1e-9, wrong = madeAt > 0 && madeAt < eof;      // wrong: from another run of the comma
-    if (marks && marks !== this.paint.heard && !wrong) { time.hear(madeAt || eof, input.road.marksAt); const taken = time.ours(eof, input.road.marksAt); clock.hearGround(taken, finite(marks.speed, NaN)); if (!md?.turn) clock.hearTurn(taken, finite(marks.yawRate)); }
+    if (marksSay && marks !== this.paint.heard && !wrong) {      // (what is not drawn does not tell how we go either)
+      time.hear(madeAt || eof, input.road.marksAt);
+      const taken = time.ours(eof, input.road.marksAt);
+      if (t - taken < PICTURE_MAX_S) { clock.hearGround(taken, finite(marks.speed, NaN)); if (!md?.turn) clock.hearTurn(taken, finite(marks.yawRate)); }
+    }
     clock.advance(t);
     const dt = first ? 0 : t - before;
     // words, blinkers, alerts and the like as in pretty mode
     const view = this.quiet.update({ ...input, lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], edgeStds: null }, t);
     const live = md && t - st.rx.model < 1.5, along = live ? steadyPath(pathOf(md.path)) : [];
-    if (live && told.md.n !== heard.md) { heard.md = told.md.n; if (along.length > 1 && (along[along.length - 1][0] > WAY_LEAST_M || !this.way.now)) this.way.hear(along, clock.at(modelAt), clock); }
+    if (pictured) heard.md = told.md.n;
+    if (live && pictured && along.length > 1 && (along[along.length - 1][0] > WAY_LEAST_M || !this.way.now)) this.way.hear(along, clock.at(modelAt), clock);
     view.modelAt = modelAt; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
     const pictureAt = marks ? (wrong ? -Infinity : time.ours(eof, input.road.marksAt)) : 0;
     const { road, roads } = this.paint.step(input.road || {}, st, types, view, t, dt, pictureAt), lines = road?.lines || null;
     view.road = road; view.roads = roads;
-    // the cars
-    if (told.rs.n !== heard.rs) { heard.rs = told.rs.n; this.follow(st, input, t); }
+    // the cars; while no radarState comes the model tells whom we follow
+    if (told.rs.n !== heard.rs) { heard.rs = told.rs.n; this.follow(input, time.ours(told.rs.made, told.rs.at - CS_LATE_S), t); }
+    else if (live && pictured && t - told.rs.at >= RADAR_STALE_S) this.follow(input, time.ours(told.md.made, told.md.at - CS_LATE_S), t);
     const beside = live ? (input.bsmCars || []).map((b) => ({ key: b.key, side: b.side, forward: b.forward })) : [];
     if (!live) st.seen.length = 0;
     view.cars = this.tracks.update(st.seen, clock, t, beside, lines, input.bsm || [false, false]);
     for (const b of input.bsmCars || []) b.key = this.tracks.named(b.key);
     const lead = view.cars.find((c) => c.lead);
-    if (lead) view.lead = { forward: Math.max(0, lead.forward - 1.6), lateral: lead.lateral, speedKph: lead.speed * 3.6, radar: !!st.rs.radar, opacity: lead.opacity }; else view.lead = null;
+    if (lead) view.lead = { forward: Math.max(0, lead.forward - 1.6), lateral: lead.lateral, speedKph: lead.speed * 3.6, radar: !!input.leadRadar, opacity: lead.opacity }; else view.lead = null;
     // our way ends behind the car we follow
     const ahead = lead && Math.abs(lead.lateral - (lateralAt(view.path, Math.max(0, lead.forward)) ?? 0)) < 2 ? { forward: lead.forward, speed: lead.speed - clock.v } : null;
     const way = this.way.step(clock, dt, input.engaged && along.length > 1, input.pathEnd, ahead);
     view.path = way.path; view.pathOpacity = way.opacity; view.pathEnd = way.end; view.travel = clock.s; view.speed = clock.v; view.turning = clock.w; view.lanes = []; view.edges = []; view.leftEdge = []; view.rightEdge = [];
     return view;
   }
-  /** Whom we follow: what radarState says, or the model where that says nothing. */
-  follow(st, input, t) {
+  /** Whom we follow: what radarState says, or the model where that says nothing (told at `at`). One that is only kept for a moment is
+   * nothing new: its track goes on by itself. */
+  follow(input, at, t) {
     const lead = input.lead;
     if (!lead) { if (t - this.leadAt > 0.5) this.tracks.nobody(); return; }
     this.leadAt = t;
-    this.tracks.follow({ x: lead.forward + 1.6, y: lead.lateral, speed: lead.speed, radar: lead.radar }, this.time.ours(st.told.rs.made, st.told.rs.at - CS_LATE_S), this.clock, t);
+    if (lead.held) this.tracks.hold(at); else this.tracks.follow({ x: lead.forward + 1.6, y: lead.lateral, speed: lead.speed, radar: lead.radar }, at, this.clock, t);
+  }
+  /** -1 where our wheels tell how fast but not that it is backward (GM's do tell): the road says it (`ground`: how fast we go over it,
+   * 0 unknown), else the gear. */
+  forth({ v, gear }, ground) {
+    if (v < BACKWARD_MPS) this.signed = true;
+    if (this.signed || !(v > 0)) return 1;
+    return (Math.abs(ground) > CREEP_MPS ? ground < 0 : gear === 'R') ? -1 : 1;
   }
 }
 function pathOf(xy) {

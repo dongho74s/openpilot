@@ -291,6 +291,8 @@ export function createTraverseLiveContent(options = {}) {
       view.start();
       return true;
     } catch (caught) {
+      try { view?.destroy(); } catch (_) { /* as much of it as there was */ }       // half a view would hide the start buttons and go on receiving
+      view = null;
       error = uiText(target, ...MODE_BUTTONS.find((one) => one.mode === mode).failed);
       target.console?.warn?.("[traverse live] start failed", caught);
       return false;

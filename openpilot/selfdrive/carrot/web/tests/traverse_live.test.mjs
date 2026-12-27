@@ -103,7 +103,7 @@ test("buildFrame turns a model into road, four lanes and the path (view.js)", as
   const xs = Array.from({ length: 33 }, (_, i) => i * 3);
   const line = (y) => ({ x: xs, y: xs.map(() => y) });
   st.onCarState({ vEgo: 15, rightBlinker: true, gearShifter: "drive" }, 1);
-  st.onCarControl({ latActive: true, longActive: true });
+  st.onCarControl({ latActive: true, longActive: true }, 1);
   st.onModel({ laneLines: [line(-5.4), line(-1.8), line(1.8), line(5.4)], laneLineProbs: [0.6, 0.9, 0.9, 0.6],
     roadEdges: [line(-7), line(7)], position: line(0) }, 1);
   const { fr } = buildFrame(st, new LaneFilter(), new Tracker(), 1);

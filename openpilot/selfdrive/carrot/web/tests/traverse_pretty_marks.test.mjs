@@ -56,8 +56,8 @@ class Drive {
     if (t >= this.next) {
       this.next = t + 0.1;
       st.onCarState({ vEgo: v, aEgo: 0, gearShifter: "drive", vEgoCluster: v, cruiseState: { enabled: engaged } }, t);
-      st.onSelfdrive({ enabled: engaged });
-      st.onCarControl({ latActive: engaged, longActive: engaged });
+      st.onSelfdrive({ enabled: engaged }, t);
+      st.onCarControl({ latActive: engaged, longActive: engaged }, t);
       st.onModel({ laneLines: [flat(-5.2), flat(-1.75), flat(1.75), flat(5.2)], laneLineProbs: [0.8, 0.9, 0.9, 0.8], roadEdges: [flat(-7), flat(7)], position: flat(0) }, t);
       if (plan) st.onLongitudinalPlan({ trafficState: plan.traffic ?? 0, signalObservationColor: plan.observed ?? 0 }, t);
       const m = send ? msg?.(this.s) : null;
@@ -522,7 +522,8 @@ test("a picture older than 0.7 s, the same one again, or one from before it, say
   const st = new LiveState(), m = (eof, valid = true) => ({ valid, timestampEof: eof * 1e9 });
   st.onRoadMarks(m(10), 1); st.onRoadMarks(m(10), 2); st.onRoadMarks(m(9.8), 3); assert.equal(st.rx.roadMarks, 1);
   st.onRoadMarks(m(10, false), 4); assert.equal(st.rm.valid, false); st.onRoadMarks(m(10), 5); assert.equal(st.rm.valid, false);
-  st.onRoadMarks(m(10.2), 6); st.onRoadMarks(m(3), 7); assert.equal(st.rx.roadMarks, 7, "a comma that started again");
+  st.onRoadMarks(m(10.2), 6); st.onRoadMarks(m(3), 7); assert.equal(st.rx.roadMarks, 6, "one that came late");
+  st.onRoadMarks(m(3.1), 7.1); st.onRoadMarks(m(3.2), 7.2); assert.equal(st.rx.roadMarks, 7.2, "a comma that started again");
 });
 
 test("what is no number or far too much of it is left out", () => {
@@ -579,12 +580,53 @@ test("the light: red while the plan stops for one, green for two seconds after a
   assert.deepEqual([v.road.signal.show, v.road.signal.lit.map(Math.round)], [1, [1, 0, 0]]);
   assert.ok(near(v.road.signal.forward, 40.2, 0.6), `over the stop line: ${v.road.signal.forward}`);
   const seen = { green: 0 };
-  for (let i = 0; i < 60 * 4; i++) { v = d.frame(null, { v: 0, plan: { traffic: 2 }, send: false }); if (v.road?.signal && v.road.signal.lit[2] > 0.5) seen.green += 1 / 60; }
+  for (let i = 0; i < 60 * 4; i++) { v = d.frame(null, { v: 0, plan: { traffic: 2, observed: 2 }, send: false }); if (v.road?.signal && v.road.signal.lit[2] > 0.5) seen.green += 1 / 60; }
   assert.ok(seen.green > 1.7 && seen.green < 2.5, `${seen.green.toFixed(2)} s`);
   assert.equal(v.road, null);
   // released without a green ahead: it goes out
   d.run(1, null, { v: 0, plan: { traffic: 1 } });
   assert.equal(d.run(1.5, null, { v: 0, plan: { traffic: 0 } }).road, null);
+});
+
+test("a red light that is over goes out; green is shown only where it was seen, by the camera or by the navigation", () => {
+  const seen = (steps) => {      // steps: [seconds, state]; what was lit in each of them
+    const light = new R.SignalLight(); let t = 10; light.update({ traffic: 0, observed: 0, navi: null, stopX: 20, modelStop: null }, t, 0, 0);
+    return steps.map(([seconds, state]) => { let red = 0, green = 0; for (let i = 0; i < seconds * 60; i++) { const out = light.update({ traffic: 2, observed: 0, navi: null, stopX: 20, modelStop: null, ...state }, t += 1 / 60, 1 / 60, 0); if (out?.lit[0] > 0.5) red++; if (out?.lit[2] > 0.5) green++; } return [red > 0, green > 0]; });
+  };
+  const RED = { lamp: "red", seconds: 9, distance: 40 }, GREEN = { ...RED, lamp: "green" }, off = [false, false], red = [true, false];
+  assert.deepEqual(seen([[1, { navi: RED }], [1, {}], [4, {}]]), [red, red, off], "the navigation fell silent: nobody saw green");
+  assert.deepEqual(seen([[1, { traffic: 1 }], [1, {}], [4, {}]]), [red, red, off], "the plan goes on: nobody saw green");
+  assert.deepEqual(seen([[1, { navi: RED }], [1, { navi: GREEN }]])[1][1], true);
+  assert.deepEqual(seen([[1, { traffic: 1 }], [1, { observed: 2 }]])[1][1], true);
+  assert.deepEqual(seen([[3, { observed: 2 }], [3, { navi: GREEN }]]), [off, off], "there was no red one before");
+  // the same through the whole view: at a stop the navigation tells of a red light 40 m on, once
+  const d = new Drive(), navi = { connected: true, publishMonoTimeNanos: 1e9, trafficSignal: { visible: true, present: true, receivedMonoTimeNanos: 1e9, redValid: true, redOn: true, redRemainSec: 9, distanceM: 40 } }, lit = [0, 0, 0];
+  d.run(0.2, null, { v: 0, plan: { traffic: 2 } }); d.st.onCarrotNavi(navi, d.t);
+  for (let i = 0; i < 300; i++) (d.frame(null, { v: 0, plan: { traffic: 2 } }).road?.signal?.lit || []).forEach((v, k) => { lit[k] = Math.max(lit[k], v); });
+  assert.deepEqual(lit, [1, 0, 0]);
+});
+
+test("a plan or a roadMarks message that the comma itself calls invalid says nothing", () => {
+  const flip = (b64) => { const raw = Buffer.from(b64, "base64"); raw[26] ^= 1; return raw.toString("base64"); };      // Event.valid: bit 80 of its data, kept the other way round
+  for (const [service, b64] of [["roadMarks", ROAD_MARKS_BASE64], ["longitudinalPlan", PLAN_BASE64]]) {
+    const decode = (text) => globalThis.CarrotRawCapnp.decodeReplayEvent(bytes(text), service);
+    assert.deepEqual([decode(b64).valid, decode(flip(b64)).valid], [true, false], service);
+    assert.ok(receive([[service, b64]])[service]); assert.equal(receive([[service, flip(b64)]])[service] ?? null, null, service);
+  }
+});
+
+test("a line that changes back and forth has two looks at most, and none of them comes or goes in one go", () => {
+  // seen(k): how much one sees of it, under what lies over it
+  const lines = new R.RoadLines(), o = { looks: [] }, seen = (k) => { const last = o.looks.length - 1; let left = 1, sum = 0; for (let i = last; i >= 0; i--) { const a = i < last ? o.looks[i].w * R.leaves(o.looks[last].w) : last ? R.comes(o.looks[i].w) : 1; if (o.looks[i].style === k) sum += left * a; left *= 1 - a; } return sum; };
+  const kinds = ["dashed", "solid", "doubleSolid"]; let was = null, most = 0, step = 0;
+  for (let i = 0; i < 1200; i++) {
+    lines.look(o, kinds[Math.floor(i / 6) % (i < 600 ? 2 : 3)], "white");
+    const now = o.looks[o.looks.length - 1]; now.w = Math.min(1, now.w + 1 / 18); if (now.w >= 1) o.looks = [now];
+    const list = kinds.map(seen); if (was) step = Math.max(step, ...list.map((v, k) => Math.abs(v - was[k]))); was = list; most = Math.max(most, o.looks.length);
+  }
+  assert.ok(most <= 2, `${most} looks at once`); assert.ok(step < 0.12, `${step} in one frame`);
+  for (let i = 0; i < 30; i++) { lines.look(o, "solid", "yellow"); o.looks.at(-1).w = Math.min(1, o.looks.at(-1).w + 1 / 18); }
+  assert.deepEqual([o.looks.at(-1).style, o.looks.at(-1).color], ["solid", "yellow"], "what is told in the end is what it looks like");
 });
 
 test("the light hangs where the model stops, or 30 m ahead, never so near that it leaves the picture", () => {

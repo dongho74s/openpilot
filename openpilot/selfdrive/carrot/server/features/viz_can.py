@@ -24,6 +24,8 @@ Wakeups dominate on the comma CPU: an asyncio task that only sleeps 50 ms costs 
 shares one 100 ms tick. After 2 s without any data (car off) the tick slows to 500 ms, CAN is not read at all and only
 the latest carState is checked to notice the car starting. The shared raw hub, by
 contrast, polls carState at 60 Hz and retries silent services every 10 ms (+3.2 % with the car off).
+The clients of /ws/viz and /ws/viz_can are sent to one after the other, as ever. One of /ws/viz?navi=1 has a queue of its own with
+the newest of each service: however slow it is, the phone does not wait for it.
 Everything runs only while a client is connected. Read-only: never publishes cereal messages and never sends CAN.
 """
 from __future__ import annotations
@@ -41,6 +43,7 @@ from aiohttp import WSMsgType, web
 VERSION = 2
 INTERVAL_S = 0.1                 # CAN batch period = tick; camera objects come at 25 Hz
 TICK_S = 0.1
+RETRY_S = 2.0                    # one of OPT_IN_SERVICES that cannot be read rests so long
 IDLE_TICK_S = 0.5
 IDLE_AFTER_S = 2.0
 # Navigation for the web's pretty mode (next turn, distance, road speed limit, arrival):
@@ -244,34 +247,76 @@ def mux(name: str, payload: bytes) -> bytes:
   return bytes([len(raw)]) + raw + payload
 
 
+class _Outbox:
+  """What waits for one web client. Its connection may be slow: then it gets the newest of each service, and nobody else waits for it."""
+
+  def __init__(self, ws: Any, failed: Any) -> None:
+    self.ws, self.failed = ws, failed
+    self.waiting: dict[str, bytes] = {}
+    self.ready = asyncio.Event()
+    self.task = asyncio.create_task(self._run())
+
+  def put(self, name: str, data: bytes) -> None:
+    self.waiting[name] = data                        # one that still waits keeps its place in the queue
+    self.ready.set()
+
+  async def _run(self) -> None:
+    try:
+      while True:
+        await self.ready.wait()
+        while self.waiting:
+          await self.ws.send_bytes(self.waiting.pop(next(iter(self.waiting))))
+        self.ready.clear()
+    except Exception:
+      self.failed(self.ws)
+
+
 class VizHub:
   """One poll loop shared by all live-view clients; it exists only while a client is connected."""
 
   def __init__(self, messaging: Any = None, log_module: Any = None) -> None:
     # ws -> 'viz' (services + CAN) | 'viz+navi' (also OPT_IN_SERVICES) | 'can' (CAN batch only)
     self.clients: dict[Any, str] = {}
+    self.outboxes: dict[Any, _Outbox] = {}           # of the 'viz+navi' ones
     self.task: asyncio.Task | None = None
     self._messaging, self._log = messaging, log_module
 
   async def register(self, ws: Any, kind: str) -> None:
+    self.unregister(ws)
     self.clients[ws] = kind
+    if kind == 'viz+navi':
+      self.outboxes[ws] = _Outbox(ws, self.unregister)
     if self.task is None or self.task.done():
       self.task = asyncio.create_task(self._loop())
 
   def unregister(self, ws: Any) -> None:
     self.clients.pop(ws, None)
+    outbox = self.outboxes.pop(ws, None)
+    if outbox is not None:
+      outbox.task.cancel()
 
-  async def _send(self, kinds: tuple[str, ...], data: bytes) -> None:
+  async def _send(self, kinds: tuple[str, ...], name: str, data: bytes) -> None:
     for ws, k in list(self.clients.items()):
       if k not in kinds:
         continue
       if ws.closed:
-        self.clients.pop(ws, None)
+        self.unregister(ws)
+        continue
+      outbox = self.outboxes.get(ws)
+      if outbox is not None:
+        outbox.put(name, data)
         continue
       try:
         await ws.send_bytes(data)
       except Exception:
-        self.clients.pop(ws, None)
+        self.unregister(ws)
+
+  @staticmethod
+  def _read(messaging: Any, socks: dict[str, Any], svc: str) -> bytes | None:
+    sock = socks.get(svc)
+    if sock is None:
+      sock = socks[svc] = messaging.sub_sock(svc, conflate=True)
+    return sock.receive(non_blocking=True)
 
   async def _loop(self) -> None:
     messaging, log = self._messaging, self._log
@@ -281,6 +326,7 @@ class VizHub:
       from openpilot.cereal import log
     socks: dict[str, Any] = {}
     next_read: dict[str, float] = {}
+    failed: set[str] = set()
     can_sock = None
     last_data = time.monotonic()
     next_want = 0.0
@@ -298,14 +344,23 @@ class VizHub:
           if svc in OPT_IN_SERVICES and not want_navi:
             continue
           next_read[svc] = now + interval - 0.02       # fixed cadence even when the service is silent
-          sock = socks.get(svc)
-          if sock is None:
-            sock = socks[svc] = messaging.sub_sock(svc, conflate=True)
-          payload = sock.receive(non_blocking=True)
+          try:
+            payload = self._read(messaging, socks, svc)
+          except Exception as error:
+            if svc not in OPT_IN_SERVICES:
+              raise
+            if svc not in failed:
+              failed.add(svc)
+              print(f"[viz] {svc}: {error!r}, tried again every {RETRY_S:g} s")
+            broken = socks.pop(svc, None)              # it rests a while; the phone's own services and CAN go on
+            if broken is not None:
+              _release(broken)
+            next_read[svc] = now + RETRY_S
+            continue
           if payload:
             got = True
             if want_services:
-              await self._send(('viz+navi',) if svc in OPT_IN_SERVICES else VIZ_KINDS, mux(svc, payload))
+              await self._send(('viz+navi',) if svc in OPT_IN_SERVICES else VIZ_KINDS, svc, mux(svc, payload))
         if idle and not got:
           if can_sock is not None:                     # stop reading CAN entirely while the car is off
             _release(can_sock); can_sock = None
@@ -316,8 +371,8 @@ class VizHub:
           payload = pack_raw(raws, log, time.monotonic_ns()) if raws else None
           if payload:
             got = True
-            await self._send(('can',), payload)
-            await self._send(VIZ_KINDS, mux(CAN_NAME, payload))
+            await self._send(('can',), CAN_NAME, payload)
+            await self._send(VIZ_KINDS, CAN_NAME, mux(CAN_NAME, payload))
         if got:
           last_data = now
           if want_navi and now >= next_want:           # somebody looks at the road marks, and the car is on

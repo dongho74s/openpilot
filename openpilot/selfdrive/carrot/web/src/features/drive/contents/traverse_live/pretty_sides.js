@@ -20,7 +20,7 @@ export class Gaps {
     for (const o of this.list) o.on = false;
     for (let i = 0; i + 1 < (pairs?.length || 0); i += 2) {
       const from = pairs[i] + s, to = Math.min(pairs[i + 1], ENDLESS_M) + s;
-      if (!(to - from > 0.05 && Number.isFinite(pairs[i + 1]))) continue;
+      if (!(to - from > 0.05 && Number.isFinite(from) && Number.isFinite(pairs[i + 1]))) continue;
       let o = null, most = -SAME_M;          // the one it lies over the most, or was just beside
       for (const k of this.list) { const over = Math.min(k.to, to) - Math.max(k.from, from); if (!k.on && over > most) { most = over; o = k; } }
       if (!o) { o = { a: from, b: to, from, to, w: known ? 0 : 1, on: true }; this.list.push(o); }

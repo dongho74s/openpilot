@@ -1,7 +1,7 @@
 // Pretty mode (이쁘니 모드): the external HUD's layout 2 (speed, road scene with the Navdy cars, navigation or trip
 // card) drawn with Canvas 2D by the viewing device, from the same /ws/viz stream as the 3D view. The comma only streams
 // data; nothing is rendered there. Drawing follows cluster_layout2_draw.py; geometry and text live in pretty_model.js.
-import { LiveState, NAVI_FRESH_S, detections, laneTypes } from './state.js';
+import { LiveState, NAVI_FRESH_S, RADAR_STALE_S, STALE_S, detections, laneTypes } from './state.js';
 import { LaneFilter } from './lanes.js';
 import { BSM_ADDR, BSM_BUS, BsmCars, sideLaneY, withHistory } from './bsm_cars.js';
 import { TraverseLiveLink } from './link.js';
@@ -108,7 +108,7 @@ function modelLine(xy) {
 const RADAR_TO_CAMERA_M = 1.52;
 const MODEL_LEAD_ON = 0.35, MODEL_LEAD_OFF = 0.25, LEAD_HOLD_S = 0.8;
 export function pickLead(st, t, memo = {}) {
-  const rs = st.rs, ml = st.md?.lead, v = st.cs.v || 0;
+  const rs = t - st.told.rs.at < RADAR_STALE_S ? st.rs : {}, ml = st.md?.lead, v = st.cs.v || 0;
   memo.modelOn = !!ml && ml.x > 2 && ml.prob >= (memo.modelOn ? MODEL_LEAD_OFF : MODEL_LEAD_ON);
   let lead = null;
   if (rs.st && rs.d > 0) {
@@ -118,7 +118,7 @@ export function pickLead(st, t, memo = {}) {
   }
   if (lead) { memo.last = { ...lead, t }; return lead; }
   const last = memo.last;
-  if (last && t - last.t < LEAD_HOLD_S) return { ...last, forward: Math.max(0.5, last.forward + (last.speed - v) * Math.max(0, t - last.t)) };
+  if (last && t - last.t < LEAD_HOLD_S) return { ...last, held: true, forward: Math.max(0.5, last.forward + (last.speed - v) * Math.max(0, t - last.t)) };
   return null;
 }
 
@@ -135,14 +135,16 @@ export function networkNavi(st, t) {
 export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsmMemo = null) {
   const cs = st.cs, sd = st.sd, cc = st.cc, md = st.md;
   const live = t - st.rx.model < 1.5;
+  // each service counts by when it came itself: one that has fallen silent says nothing, whatever still comes from the others
+  const car = t - st.rx.raw < STALE_S, says = t - st.rx.selfdrive < STALE_S, steers = t - st.rx.control < STALE_S, bsm = live && car ? [!!cs.lbs, !!cs.rbs] : [false, false];
   const ego = egoState(st, t);
-  const longActive = !!cc.lon || (!!cs.cen && !!sd.en);
-  const latActive = !!cc.lat;
+  const longActive = (steers && !!cc.lon) || (car && says && !!cs.cen && !!sd.en);
+  const latActive = steers && !!cc.lat;
   const input = {
-    speedKph: ((cs.vc ?? cs.v) || 0) * 3.6, engaged: live && (longActive || latActive), longActive, latActive,
-    lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: !!st.rs.radar, accel: cs.a || 0,
-    alert: null, guidance: null, bsm: live ? [!!cs.lbs, !!cs.rbs] : [false, false], camLimitKph: null,
-    ego, signals: ego ?? (live ? { left: !!cs.lb, right: !!cs.rb, hazard: !!cs.hz } : null),
+    speedKph: car ? ((cs.vc ?? cs.v) || 0) * 3.6 : 0, engaged: live && (longActive || latActive), longActive, latActive,
+    lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], leadRadar: t - st.told.rs.at < RADAR_STALE_S && !!st.rs.radar, accel: car ? cs.a || 0 : 0,
+    alert: null, guidance: null, bsm, camLimitKph: null,
+    ego, signals: ego ?? (live && car ? { left: !!cs.lb, right: !!cs.rb, hazard: !!cs.hz } : null),
   };
   if (live && md) {
     const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
@@ -173,7 +175,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       if (i === leadIndex || !(o.x > 0 && o.x < 90) || Math.abs(o.lateral) >= 9) return;
       // drawn as what the camera says it is, as in the 3D view: car, truck, motorcycle, pedestrian
       const kind = M.objectKind(o.type, o.w);
-      const blindspot = kind !== 'ped' && o.x < 8 && ((cs.lbs && o.lateral < -1.5) || (cs.rbs && o.lateral > 1.5));
+      const blindspot = kind !== 'ped' && o.x < 8 && ((bsm[0] && o.lateral < -1.5) || (bsm[1] && o.lateral > 1.5));
       // the camera gives no speeds: oncoming cars count as moving toward us, the rest (and people) as moving with traffic
       const oncoming = o.oncoming && kind !== 'ped';
       // a radar target the camera does not cover waits RADAR_HOLD_S before it is drawn (barrier and wall returns)
@@ -201,7 +203,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true,
         kind: match ? M.objectKind(match.type, match.w) : 'car' });
     }
-    if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
+    if (says && (sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
   }
   const cn = networkNavi(st, t);
   const cm = t - st.rx.carrotMan < NAVI_FRESH_S ? st.cm : null;
@@ -216,7 +218,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   input.pathEnd = px?.length ? Number(px[px.length - 1]) : NaN;   // where the model means to be at the end of its horizon
   // what is painted on the road, and the light (pretty_marks.js); nothing to add while none of it arrives
   const plan = live && t - st.rx.plan < PLAN_FRESH_S ? st.plan : null;
-  input.road = { marks: live ? st.rm : null, marksAt: st.rx.roadMarks, speed: cs.v || 0, plan,
+  input.road = { marks: live ? st.rm : null, marksAt: st.rx.roadMarks, speed: car ? cs.v || 0 : 0, plan,
     navi: live && cn ? naviSignal(cn, st.rx.carrotNavi, t) : null, modelStop: Number.isFinite(input.pathEnd) ? input.pathEnd : null };
   return input;
 }
@@ -1934,8 +1936,8 @@ export function createPrettyView(options = {}) {
         lastCarState = nowMs;
         trip.update(t, st.cs.v, st.cs.a, !!st.sd.en);
         if (nowMs - lastTripSave > 5000) { lastTripSave = nowMs; writeJson(target, TRIP_KEY, { savedAt: nowMs, trip: trip.s }); }
-      } else if (svc === 'selfdriveState') st.onSelfdrive(d);
-      else if (svc === 'carControl') st.onCarControl(d);
+      } else if (svc === 'selfdriveState') st.onSelfdrive(d, t);
+      else if (svc === 'carControl') st.onCarControl(d, t);
       else if (svc === 'modelV2') st.onModel(d, t, made);
       else if (svc === 'radarState') st.onRadar(d, t, made);
       else if (svc === 'carrotMan') st.onCarrotMan(d, t);
@@ -2001,12 +2003,12 @@ export function createPrettyView(options = {}) {
     lastView = sview;
     const d3fc = st.frame(0, 0x3FC, t, 2.0), tripNow = trip.snapshot();
     const carInfo = M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null);
-    const live = t - st.rx.model < 1.5;
+    const live = t - st.rx.model < 1.5, car = t - st.rx.raw < STALE_S, says = t - st.rx.selfdrive < STALE_S;
     const data = {
-      speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', limitKph: input.limitKph ?? null,
+      speedKph: live ? input.speedKph : 0, gear: live && car ? st.cs.gear : '', limitKph: input.limitKph ?? null,
       camLimitKph: input.camLimitKph ?? null,
-      cruiseOn: live && (!!st.cs.cen || !!st.sd.en), cruiseKph: live && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
-      gap: st.cs.gap || (Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
+      cruiseOn: live && ((car && !!st.cs.cen) || (says && !!st.sd.en)), cruiseKph: live && car && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
+      gap: (car && st.cs.gap) || (says && Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),
       longActive: live && input.longActive, latActive: live && input.latActive,
       ego: input.ego, guidance: input.guidance, trip: tripNow, clock: M.clock12(new Date()), nowMs: Date.now(),
       music: musicFeed.current(), map: mapFeed.source(),
@@ -2060,12 +2062,12 @@ export function createPrettyView(options = {}) {
 
   function start() {
     if (destroyed || running) return false;
+    resize();        // first: where that fails nothing has been asked for yet
     running = true;
     startedAt = performance.now(); everOpen = false;
     link.start();
     musicFeed.start(); mapFeed.start();
     if (!slotsOn) { slotsOn = true; slotGeneration += 1; void pollSlots(); }
-    resize();
     renderStatus();
     rafId = target.requestAnimationFrame(loop);
     return true;

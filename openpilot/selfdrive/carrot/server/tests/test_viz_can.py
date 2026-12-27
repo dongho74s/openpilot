@@ -217,3 +217,103 @@ def test_ws_viz_sends_carrot_navi_only_when_asked():
   for name in ('roadMarks', 'longitudinalPlan'):
     assert name not in plain_hello['services'] and name not in plain
     assert navi_hello['services'][name] == SERVICE_INTERVALS[name] and name in navi
+
+
+def _names(ws):
+  return [_demux(f)[0] for f in ws.sent]
+
+
+def test_a_web_service_that_cannot_be_read_rests_and_the_phone_goes_on(monkeypatch):
+  monkeypatch.setattr(viz_can, 'RETRY_S', 0.3)
+
+  class Broken(_Messaging):
+    tries, broken = 0, True
+    def sub_sock(self, name, conflate=False):
+      if name == 'roadMarks':
+        self.tries += 1
+        if self.broken:
+          raise RuntimeError('no such service')
+      return super().sub_sock(name, conflate)
+
+  def feed(name):
+    if name == 'longitudinalPlan' and fake.broken:
+      raise RuntimeError('cannot be read')
+    return name.encode()
+
+  fake = Broken(feed, [])
+  hub, phone, page = VizHub(fake, log), _WS(), _WS()
+
+  async def run():
+    await hub.register(phone, 'viz'); await hub.register(page, 'viz+navi')
+    await asyncio.sleep(0.75)
+    assert not hub.task.done()
+    before = list(_names(page)), fake.tries
+    fake.broken = False
+    await asyncio.sleep(0.75)
+    hub.unregister(phone); hub.unregister(page)
+    await asyncio.wait_for(hub.task, 1.0)
+    return before
+  (names, tries) = asyncio.run(run())
+  assert 13 <= _names(phone).count('carState') <= 16
+  assert names.count('carState') >= 6 and not {'roadMarks', 'longitudinalPlan'} & set(names)
+  assert 2 <= tries <= 3                                  # not every tick
+  assert _names(page).count('roadMarks') >= 3 and 'longitudinalPlan' in _names(page)
+
+
+def test_a_slow_web_page_gets_the_newest_and_the_phone_does_not_wait_for_it():
+  count: dict[str, int] = {}
+
+  def feed(name):
+    count[name] = count.get(name, 0) + 1
+    return f'{name} {count[name]}'.encode()
+
+  class Slow(_WS):
+    async def send_bytes(self, data):
+      if _demux(data)[0] == 'roadMarks':
+        await gate.wait()
+      await super().send_bytes(data)
+
+  can = [_can_event(1_000_000, [(0x421, 1, b'\x11' * 8)])]
+  hub, phone, page = VizHub(_Messaging(feed, can), log), _WS(), Slow()
+
+  async def run():
+    global gate
+    gate = asyncio.Event()
+    await hub.register(page, 'viz+navi'); await hub.register(phone, 'viz')
+    await asyncio.sleep(0.75)
+    during = _names(phone).count('carState'), len(page.sent), len(hub.outboxes[page].waiting)
+    gate.set()
+    await asyncio.sleep(0.02)
+    after = [_demux(f)[1].decode() for f in page.sent if _demux(f)[0] in ('roadMarks', 'modelV2')]
+    hub.unregister(phone); hub.unregister(page)
+    await asyncio.wait_for(hub.task, 1.0)
+    return during, after
+  (seen, sent, waiting), after = asyncio.run(run())
+  assert 7 <= seen <= 9 and CAN_NAME in _names(phone)
+  assert sent < 12 and waiting <= len(SERVICE_INTERVALS) + 1      # nothing piles up
+  marks, models = [[int(a.split()[1]) for a in after if a.startswith(name)] for name in ('roadMarks', 'modelV2')]
+  assert marks[0] == 1 and marks[1] >= 7 and models[0] == 1 and models[1] >= 7      # then the newest at once
+  assert not hub.clients and not hub.outboxes
+
+
+def test_a_web_page_that_is_gone_is_forgotten_and_the_order_is_the_loops():
+  class Gone(_WS):
+    async def send_bytes(self, data):
+      raise ConnectionResetError
+
+  hub, gone, page, phone = VizHub(_Messaging(lambda name: name.encode(), []), log), Gone(), _WS(), _WS()
+
+  async def run():
+    for ws, kind in ((gone, 'viz+navi'), (page, 'viz+navi'), (phone, 'viz')):
+      await hub.register(ws, kind)
+    await asyncio.sleep(0.25)
+    left = set(hub.clients)
+    page.closed = True
+    await asyncio.sleep(0.15)
+    now = set(hub.clients), dict(hub.outboxes)
+    hub.unregister(phone)
+    await asyncio.wait_for(hub.task, 1.0)
+    return left, now
+  left, (clients, outboxes) = asyncio.run(run())
+  assert left == {page, phone} and clients == {phone} and not outboxes
+  assert _names(page)[:len(SERVICE_INTERVALS)] == list(SERVICE_INTERVALS)

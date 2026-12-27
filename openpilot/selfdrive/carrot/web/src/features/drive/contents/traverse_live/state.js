@@ -7,6 +7,31 @@ const GEAR = { park: 'P', drive: 'D', reverse: 'R', neutral: 'N', sport: 'D', lo
 // The comma forwards CAN in 100 ms batches: a frame can be up to one batch older when it is drawn than on the car.
 const CAN_BATCH_SLACK = 0.12;
 export const NAVI_FRESH_S = 4; // local receive times, shared by the route and the phone's instruction
+export const STALE_S = 1.5;    // what a service said counts no longer than this (each by when it came itself)
+export const RADAR_STALE_S = 0.5;
+
+// ---------- what cannot be ----------
+// A message is looked at once, where it comes in. One with numbers that cannot be is dropped whole: the last good one goes on for as long
+// as it is fresh, and nothing of the bad one is kept anywhere.
+export const ANOTHER_FOR = 3;         // so many in a row from another time: the comma has begun anew
+const SPEED_MOST = 100, TURN_MOST = 3, WHEEL_MOST = 1500, PLACE_MOST = 1000, STEP_LEAST_M = 0.1, STEEP_MOST = 5;
+const every = (list, good) => { for (let i = 0; i < (list?.length || 0); i++) if (!good(list[i])) return false; return true; };
+const unlikely = (v, most) => Math.abs(v) >= most;      // (one that is no number is left out where it is read)
+const below = (v, most) => v === undefined || Math.abs(v) < most;
+/** A road's middle [x, y, x, y, ...]: ever further ahead, and no steeper than a road can run away to the side. */
+export function soundMiddle(xy) {
+  if (xy.length % 2) return false;
+  for (let i = 0; i < xy.length; i += 2) {
+    if (!(Math.abs(xy[i]) < PLACE_MOST && Math.abs(xy[i + 1]) < PLACE_MOST)) return false;
+    if (i && !(xy[i] - xy[i - 2] >= STEP_LEAST_M && Math.abs(xy[i + 1] - xy[i - 1]) <= STEEP_MOST * (xy[i] - xy[i - 2]))) return false;
+  }
+  return true;
+}
+/** Whether a roadMarks message holds together (its marks, posts, side roads and gaps are looked at one by one where they are used). */
+export const soundMarks = (m) => below(m.speed, SPEED_MOST) && below(m.yawRate, TURN_MOST) && below(m.laneWidth, PLACE_MOST) && soundMiddle(m.center || [])
+  && [m.leftEdge, m.leftEdgeAlpha, m.rightEdge, m.rightEdgeAlpha].every((list) => every(list, Number.isFinite));
+/** times: seconds, ever later. */
+export function rising(times) { for (let i = 0; i < times.length; i++) if (!Number.isFinite(times[i]) || (i && !(times[i] > times[i - 1]))) return false; return true; }
 
 function modelLead(l) {
   const x = Number(l?.x?.[0]), y = Number(l?.y?.[0]), v = Number(l?.v?.[0]), prob = Number(l?.prob);
@@ -16,8 +41,8 @@ function modelLead(l) {
 const TURN_FOR_S = 1.2;
 function turnPlan(rate) {
   const times = [], rates = [], n = Math.min(rate?.z?.length || 0, rate?.t?.length || 0);
-  for (let i = 0; i < n && rate.t[i] <= TURN_FOR_S; i++) { if (!Number.isFinite(rate.z[i])) return null; times.push(rate.t[i]); rates.push(-rate.z[i]); }
-  return times.length > 1 && times[0] === 0 ? { times, rates } : null;
+  for (let i = 0; i < n && !(rate.t[i] > TURN_FOR_S); i++) { if (!(Math.abs(rate.z[i]) < TURN_MOST)) return null; times.push(rate.t[i]); rates.push(-rate.z[i]); }
+  return times.length > 1 && times[0] === 0 && rising(times) ? { times, rates } : null;
 }
 
 export function signed(v, bits) { return (v & (1 << (bits - 1))) ? v - (1 << bits) : v; }
@@ -30,7 +55,8 @@ export class LiveState {
     this.seen = null;                     // FFSD mode puts a list here: every camera and radar object frame, for its tracks (ffsd_tracks.js)
     this.dist = 0; this.lastT = null;
     this.maneuver = null;
-    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, roadMarks: -99, plan: -99 };
+    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, roadMarks: -99, plan: -99, selfdrive: -99, control: -99 };
+    this.rmLate = 0;
     this.rm = null; this.plan = null;     // pretty mode: what is painted on the road, the plan's traffic light state
     // FFSD mode (ffsd_motion.js): when the comma sent the last carState, modelV2 and radarState (`made`, seconds of its own clock, 0
     // where that is not known), when each came (`at`), and how many of them there were
@@ -38,7 +64,7 @@ export class LiveState {
   }
   tell(name, t, made) { const o = this.told[name]; o.made = made; o.at = t; o.n++; }
   onCarState(c, t, made = 0) {
-    if (!c) return;
+    if (!c || !(Math.abs(c.vEgo ?? 0) < SPEED_MOST) || unlikely(c.steeringAngleDeg, WHEEL_MOST)) return;
     this.tell('cs', t, made);
     this.cs = {
       v: c.vEgo ?? 0, a: c.aEgo ?? 0, lb: !!c.leftBlinker, rb: !!c.rightBlinker,
@@ -62,13 +88,14 @@ export class LiveState {
     };
     this.rx.raw = t;
   }
-  onSelfdrive(s) {
+  onSelfdrive(s, t) {
     if (!s) return;
+    this.rx.selfdrive = t;
     const personality = Number.isFinite(Number(s.personality)) ? Number(s.personality) : null;
     this.sd = { a1: s.alertText1 || '', a2: s.alertText2 || '', en: !!s.enabled, state: String(s.state || ''),
       exp: !!s.experimentalMode, personality, alertStatus: Number(s.alertStatus) || 0, alertSize: Number(s.alertSize) || 0 };
   }
-  onCarControl(c) { if (c) this.cc = { lat: !!c.latActive, lon: !!c.longActive }; }
+  onCarControl(c, t) { if (c) { this.cc = { lat: !!c.latActive, lon: !!c.longActive }; this.rx.control = t; } }
   // navigation (next turn, road speed limit, arrival); only the pretty mode draws it.
   onCarrotNavi(c, t) { this.cn = c; this.rx.carrotNavi = c ? t : -99; }
   onCarrotMan(c, t) {
@@ -91,11 +118,13 @@ export class LiveState {
       this.maneuver = { raw, received: t, last: t, driven: 0 };
     } else m.received = t;
   }
-  /** The same picture sent again, or one from just before it, is nothing new and keeps nothing on the screen. */
+  /** The same picture sent again, or one from just before it, is nothing new and keeps nothing on the screen. One from long before it came
+   * late; only when the next ones are from then as well has the comma begun anew. */
   onRoadMarks(m, t) {
-    if (!m) return;
+    if (!m || (m.valid === true && !soundMarks(m))) return;
     const eof = m.valid === true ? Number(m.timestampEof) || 0 : 0, back = (this.rmEof || 0) - eof;
-    if (eof > 0 && this.rmEof > 0 && back >= 0 && back < 1e9) return;
+    if (eof > 0 && this.rmEof > 0 && back >= 0 && (back < 1e9 || ++this.rmLate < ANOTHER_FOR)) return;
+    this.rmLate = 0;
     if (eof > 0) this.rmEof = eof;
     this.rm = m; this.rx.roadMarks = t;
   }
@@ -113,14 +142,16 @@ export class LiveState {
     m.last = t;
     return Math.max(0, Math.round(m.raw - m.driven));
   }
-  onRadar(r, t = 0, made = 0) {
+  onRadar(r, t, made = 0) {
     const l = r?.leadOne;
+    if (l && (unlikely(l.dRel, PLACE_MOST) || unlikely(l.yRel, PLACE_MOST) || unlikely(l.vRel, SPEED_MOST) || unlikely(l.vLead, SPEED_MOST))) return;
     this.tell('rs', t, made);
     this.rs = l ? { st: !!l.status, d: l.dRel ?? 0, vr: l.vRel ?? 0, vl: Number.isFinite(l.vLead) ? l.vLead : null, radar: !!l.radar,
       y: Number.isFinite(l.yRel) ? l.yRel : 0 } : {};
   }
   onModel(m, t, made = 0) {
     if (!m || !Array.isArray(m.laneLines) || m.laneLines.length !== 4) return;
+    if (![...m.laneLines, ...(m.roadEdges || []), m.position].every((l) => every(l?.x, (v) => !unlikely(v, PLACE_MOST)) && every(l?.y, (v) => !unlikely(v, PLACE_MOST)))) return;
     this.tell('md', t, made);
     const xy = (l) => [Array.from(l?.x || []), Array.from(l?.y || [])];
     this.md = {

@@ -7,14 +7,16 @@ import { SCENE_FAR_M, approach, lateralAt, sceneDepth, smooth, steadyPath } from
 import { Gaps, runsWithout } from './pretty_sides.js';
 import { Follow, settle } from './ffsd_clock.js';
 import { dashAlpha, dashSoft, dashWide, edgeSoft } from './ffsd_blur.js';
+import { soundMiddle } from './state.js';
 
-const STEP_M = 2.5, MOST = 100, BACK_M = 56, ON_M = SCENE_FAR_M + 6, NEAR_X = 25;
+const STEP_M = 2.5, MOST = 100, BACK_MOST = 40, BACK_M = 56, ON_M = SCENE_FAR_M + 6, NEAR_X = 25;
 const FADE_S = 0.3, SHOW_S = 0.4, GONE_S = 3, LANE_MAX = 12;
 const ODD_SHARE = 0.36, ODD_FOR = 5;             // so far off (of a lane) it is another road, once that many messages say so
 const EDGE_JUMP_M = 0.9, EDGE_FOR = 3;           // an end of the road that is somewhere else goes and comes again there
 const WAVER_S = 0.3, CALM_S = 0.8, SWING = [1, 2.4], SURE_M = 25, TAIL_M = 12, ASKEW = [0.45, 0.68];      // m/s across the road; the cosine of how far it has turned from us
 const ALONE = 1e4;                                // metres to the next dash, where each is drawn by itself
 const GLIDE = 4, WIDTH_RATE = 3, JOIN = 0.16;
+const LOOK_M = 60;                                // so far on we are past what a message saw of a line
 const MESSAGE_S = 0.1, OPENS_MPS = 30, CLOSED_M = 6, ENDLESS_M = 1000, PASSED_M = [-2, 4], CORNER_M = 1.5, OVER = 10;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const finite = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
@@ -52,10 +54,12 @@ class Middle {
 }
 
 /** How the model's path runs is told unevenly from point to point: evened out over so many metres of it. */
-const EVEN_M = 1.5, FIRST = 7;
+const EVEN_M = 1.5, FIRST = 7, ROOM = 8, PLACE_MOST = 1000;
 /** The curve along `points` ([ahead, to the right], ...) as places `step` metres apart on it from near to end: { m, x, y, s, c } (s, c: sin
- * and cos of the way it runs). It is a cubic spline through them whose direction is evened out, so that its edges have no corners. */
+ * and cos of the way it runs). It is a cubic spline through them whose direction is evened out, so that its edges have no corners. There
+ * are none of points that are no numbers or do not lie ever further ahead. */
 export function rounded(points, near, end, step = 0.5) {
+  if (points.length < 2 || !(end - near < PLACE_MOST) || !points.every(([x, y], i) => Number.isFinite(x + y) && (!i || x > points[i - 1][0]))) return { m: 0, x: [], y: [], s: [], c: [] };
   const n = points.length, X = (i) => points[i][0], Y = (i) => points[i][1], bend = new Float64Array(n), up = new Float64Array(n);
   for (let i = 1; i < n - 1; i++) {      // (it runs straight at both its ends)
     const a = X(i) - X(i - 1), b = X(i + 1) - X(i), d = 2 * (a + b) - a * up[i - 1];
@@ -73,8 +77,8 @@ export function rounded(points, near, end, step = 0.5) {
   // which way it runs, also a little beyond end; before near it bends as it does after it
   const wide = Math.ceil(2.5 * EVEN_M / step), share = Array.from({ length: wide + 1 }, (_, k) => Math.exp(-((k * step / EVEN_M) ** 2) / 2)), way = [];
   at(near);
-  const from = lateral;
-  for (let x = near, more = -1; more < 2 * wide; more += x > end || more >= 0 ? 1 : 0) { at(x); way.push(Math.atan(slope)); x += step / Math.sqrt(1 + slope * slope); }
+  const from = lateral, most = 2 * wide + 1 + ROOM * Math.max(0, end - near) / step;       // (however steep it is: only so far along it)
+  for (let x = near, more = -1; more < 2 * wide && way.length < most; more += x > end || more >= 0 ? 1 : 0) { at(x); way.push(Math.atan(slope)); x += step / Math.sqrt(1 + slope * slope); }
   let first = 0;       // the way it sets out: of a straight run through the first few of them
   for (let k = 0; k < FIRST; k++) first += way[Math.min(way.length - 1, k)] * (4 * FIRST - 2 - 6 * k) / (FIRST * (FIRST + 1));
   const even = (k) => {
@@ -83,9 +87,9 @@ export function rounded(points, near, end, step = 0.5) {
     return sum / all;
   };
   const out = { m: 0, x: [], y: [], s: [], c: [] };
-  for (let k = 0, x = near, y = from, turn = even(0), last = false; ; k++) {
+  for (let k = 0, x = near, y = from, turn = even(0), last = false; k < way.length; k++) {
     out.x.push(x); out.y.push(y); out.s.push(Math.sin(turn)); out.c.push(Math.cos(turn));
-    if (last || k >= way.length - 1) break;
+    if (last) break;
     const next = even(k + 1), mid = (turn + next) / 2, go = Math.min(step, (end - x) / Math.cos(mid));
     last = go < step || !(go > 0); x += go * Math.cos(mid); y += go * Math.sin(mid); turn += (next - turn) * go / step;
   }
@@ -96,8 +100,7 @@ export function rounded(points, near, end, step = 0.5) {
 /** A roadMarks message's road, or null when there is none in it. */
 export function toldRoad(msg) {
   const xy = msg?.center || [], wide = finite(msg?.laneWidth);
-  if (xy.length < 4 || xy.length % 2 || !(wide > 1.5 && wide < 6)) return null;
-  for (let i = 0; i < xy.length; i++) if (!Number.isFinite(xy[i]) || (i > 1 && i % 2 === 0 && xy[i] <= xy[i - 2])) return null;
+  if (xy.length < 4 || !(wide > 1.5 && wide < 6) || !soundMiddle(xy)) return null;
   return { middle: new Middle(xy), wide, lines: msg.lines || [], left: [msg.leftEdge, msg.leftEdgeAlpha], right: [msg.rightEdge, msg.rightEdgeAlpha],
     open: msg.open, leftOpen: msg.leftOpen, rightOpen: msg.rightOpen, end: Number.isFinite(msg.roadEnd) && msg.roadEnd < SCENE_FAR_M ? msg.roadEnd : 0, told: true };
 }
@@ -133,10 +136,12 @@ export class ModelRoad {
     else if (sure) middle = left && !(right && Math.abs(at(r, 10) - width / 2) < Math.abs(at(l, 10) + width / 2)) ? (x) => at(l, x) + wide / 2 : (x) => at(r, x) - wide / 2;
     else if (path.length > 3 && path[path.length - 1][0] > 15) { middle = (x) => at(path, x); to = AT.filter((x) => x <= path[path.length - 1][0]); }
     else return null;
-    const xy = to.flatMap((x) => [x, middle(x)]), road = { middle: new Middle(xy), wide, lines: [], left: null, right: null, open: [], leftOpen: [], rightOpen: [], end: 0, told: false, sure };
+    const xy = to.flatMap((x) => [x, middle(x)]);
+    if (!soundMiddle(xy)) return null;
+    const road = { middle: new Middle(xy), wide, lines: [], left: null, right: null, open: [], leftOpen: [], rightOpen: [], end: 0, told: false, sure };
     for (let i = 0; i < 4; i++) {
       if (!this.lines[i] || Math.abs(at(all[i], 10) - middle(10) - (i - 1.5) * wide) > 1) continue;
-      road.lines.push({ place: i - 1, style: types?.[i] === 1 || types?.[i] === 6 ? 'solid' : 'dashed', color: 'white', alpha: 1, edge: false });
+      road.lines.push({ place: i - 1, style: types?.[i] === 1 || types?.[i] === 6 ? 'solid' : 'dashed', known: types?.[i] > 0, color: 'white', alpha: 1, edge: false });
     }
     [-1, 1].forEach((side, i) => {
       const line = pts(md.re?.[i]), far = line.length > 3 ? Array.from({ length: 11 }, (_, k) => side * (at(line, k * 4) - middle(k * 4))) : null, std = md.rs?.[i];
@@ -238,7 +243,7 @@ export class SteadyLines extends RoadLines {
     this.total = 0; this.first = 0; this.openings = new ToldGaps(); this.finish = new SoftGaps(); this.wideNow = new Follow(3.4); this.odd = 0; this.silent = 0;
     this.sigma = new Float64Array(this.n); this.trust = new Float64Array(this.n).fill(1); this.square = 1; this.numbers = []; this.gaps = { ends: [], open: [] };
   }
-  reset() { super.reset(); this.total = 0; this.odd = 0; this.told = false; this.sure = false; }
+  reset() { super.reset(); this.total = 0; this.odd = 0; this.sure = false; this.toldS = null; }
   reach(near) { super.reach(near); this.sigma = new Float64Array(this.n); this.trust = new Float64Array(this.n).fill(1); }
   /** Metres along the road of place i. */
   mark(i) { return (this.first + i) * STEP_M; }
@@ -247,7 +252,7 @@ export class SteadyLines extends RoadLines {
   hear(road, pose) {
     const { middle } = road, c = Math.cos(pose.h), s = Math.sin(pose.h);
     this.silent = 0; this.sure = road.told || !!road.sure;
-    if (!this.total) { this.lay(road, pose, c, s); this.take(road, false); return true; }
+    if (!this.total) { this.lay(road, pose, c, s); this.take(road, false, pose.s); return true; }
     const { bx, by, nx, ny, ax, ad, rims, width } = this, near = [];
     for (let i = 0; i < this.total; i++) {
       const dx = bx[i] - pose.x, dy = by[i] - pose.y, x = dx * c - dy * s, y = dx * s + dy * c, sin = nx[i] * c - ny[i] * s, cos = nx[i] * s + ny[i] * c;
@@ -277,7 +282,7 @@ export class SteadyLines extends RoadLines {
       this.ends(road, i, x, ad[i] - way, g, false);
     }
     this.extend(road, pose, c, s);
-    this.take(road, true);
+    this.take(road, true, pose.s);
     return true;
   }
   /** Where the road ends beside place i, x metres ahead: the message measures from its own middle, `off` metres to the right of the place. */
@@ -298,7 +303,7 @@ export class SteadyLines extends RoadLines {
     const { middle } = road;
     this.reset(); this.first = 0; this.piece = null;
     let x = middle.from;
-    while (x > -BACK_M) { middle.at(x); x -= STEP_M / Math.sqrt(1 + middle.slope * middle.slope); }
+    for (let k = 0; x > -BACK_M && k < BACK_MOST; k++) { middle.at(x); x -= STEP_M / Math.sqrt(1 + middle.slope * middle.slope); }
     middle.at(x);
     this.put(0, x, middle.lateral, middle.slope, pose, c, s); this.ends(road, 0, x, 0, 1, true); this.total = 1;
     this.extend(road, pose, c, s);
@@ -330,9 +335,11 @@ export class SteadyLines extends RoadLines {
       if (l < 0.3) break;
     }
   }
-  /** Its lines, and where nothing of them is. */
-  take(road, known) {
+  /** Its lines, and where nothing of them is. s: how far we had driven then. */
+  take(road, known, s) {
     this.lose(); this.on = true; this.silent = 0;
+    if (road.told) this.toldS = s;
+    const seen = !road.told && (this.toldS === null || Math.abs(s - this.toldS) > LOOK_M);       // the stock camera's word for the kind of line
     if (road.told || road.lines.length > 1) this.wide = road.wide;
     for (const rim of this.rims) rim.on = Array.isArray(road[rim.side < 0 ? 'left' : 'right']?.[0]);
     for (const l of road.lines) {
@@ -340,7 +347,8 @@ export class SteadyLines extends RoadLines {
       let o = this.tracks.find((k) => k.place === l.place);
       if (!o) { o = { place: l.place, alpha: 0, past: null, beyond: false, target: 0, edge: l.edge ? 1 : 0, ends: false, on: true, looks: [] }; this.tracks.push(o); }
       o.on = true; o.target = clamp(finite(l.alpha, 1), 0, 1); o.ends = l.edge === true;
-      if (road.told || !o.looks.length) this.look(o, l.style, l.color);       // the model does not see what a line looks like: it keeps its look
+      // the model does not see what a line looks like: it keeps the look a message told for as far as that saw it, then the stock camera's
+      if (road.told || !o.looks.length || (seen && (l.known || o.told))) { if (this.look(o, l.style, l.color)) o.told = road.told; }
     }
     this.tracks.sort((a, b) => a.place - b.place);
     const zero = this.along_(0), pairs = (list) => (list || []).map((x) => (Number.isFinite(x) ? this.along_(x) - zero : x));
@@ -527,7 +535,7 @@ export class SteadyLines extends RoadLines {
       this.point(vp, off, x, i, m, wide); pa[m] = much * this.strength(x) * left(ends, x, edge) * left(open, x, edge); most = Math.max(most, pa[m++]);
     };
     if (!dashed) { for (let j = 0; j < n; j++) if (along[j] >= this.near) add(along[j], 1, width.solid); if (most > 0.01) put(m); return; }
-    for (let k = Math.floor(this.sigmaAt(this.near) / period) - 1; this.ahead(k * period) < far; k++) {
+    for (let k = Math.floor(this.sigmaAt(this.near) / period) - 1, to = Math.ceil(this.sigmaAt(far) / period); k <= to; k++) {
       // a pixel far ahead covers more of the road than the shutter
       const depth = Math.max(1, sceneDepth(this.ahead(k * period))), soft = Math.hypot(dashSoft(speed), 1.5 * depth * depth / (vp.focal * vp.camH)), h = soft / 2, steps = depth < 60 ? 14 : 6;
       i = 1; m = 0; most = 0;

@@ -203,10 +203,10 @@ export function createTraverseLiveView(options = {}) {
   const link = new TraverseLiveLink({
     raw(svc, d, t) {
       if (svc === 'carState') st.onCarState(d, t);
-      else if (svc === 'selfdriveState') st.onSelfdrive(d);
-      else if (svc === 'carControl') st.onCarControl(d);
+      else if (svc === 'selfdriveState') st.onSelfdrive(d, t);
+      else if (svc === 'carControl') st.onCarControl(d, t);
       else if (svc === 'modelV2') st.onModel(d, t);
-      else if (svc === 'radarState') st.onRadar(d);
+      else if (svc === 'radarState') st.onRadar(d, t);
       else if (svc === 'carrotMan') st.onCarrotMan(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },

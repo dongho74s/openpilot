@@ -11,6 +11,8 @@ const KIND_AFTER_S = 0.6, KIND_FADE_S = 0.3, LANE_AFTER_S = 0.5, LANE_ROOM_M = 0
 const FAR_M = 90, BACK_M = -7, SIDE_M = 9, SIDE_SMALL_M = 14, SIDE_FADE_M = 2;
 const GLIDE = 5, GLIDE_MPS = 4, TURN = 4, TURN_MOST = Math.PI / 3;
 const FAMILY = { car: 1, truck: 1, moto: 2, ped: 3 };
+/** A radar target that is a car by the radar's own word: sure, and it moves or has moved. */
+const ALONE_S = 1, good = (o) => o.sure && o.dyn >= 2 && o.dyn <= 4;
 /** How far to the side they are drawn: people and motorcycles (only the camera tells those) further than the others, but thinner and thinner. */
 const sideOf = (kind) => (kind === 'ped' || kind === 'moto' ? SIDE_SMALL_M : SIDE_M);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), RAD = Math.PI / 180;
@@ -114,9 +116,11 @@ export class Tracks {
       let k = o.track;
       if (!k) {
         // what stands beside the road is no car: it takes the camera's word, or the lead's
-        if (!o.sure || !(o.dyn >= 2 && o.dyn <= 4) || !(o.x < FAR_M && Math.abs(o.y) < SIDE_M + 1)) continue;
+        if (!good(o) || !(o.x < FAR_M && Math.abs(o.y) < SIDE_M + 1)) continue;
         k = this.start(t - RADAR_LATE_S, p, o, 'car', p.v + o.rate, true); o.dx = o.dy = 0;
       } else if (k.radar < 0 && k.camera > -99) k.off = -o.dx;
+      // where nobody but the radar knows it, it goes on only as it began: what stands there, or may be nothing, says no more of a car
+      if (!good(o) && t - Math.max(k.camera, k.told) > ALONE_S) continue;
       const c = Math.cos(p.h), s = Math.sin(p.h), side = o.y / Math.max(3, o.x);
       // it tells how fast that goes away along the ray: that much of it is along our way
       const on = p.v + o.rate * Math.sqrt(1 + side * side) - (k.vx * s + k.vy * c) * side;
@@ -142,6 +146,8 @@ export class Tracks {
     k.told = t;
   }
   nobody() { for (const k of this.all) k.lead = false; }
+  /** Nobody tells the one we follow just now (t): it is not gone yet. */
+  hold(t) { for (const k of this.all) if (k.lead) k.told = Math.max(k.told, t); }
 
   /** Once a drawn frame. frames: LiveState.seen, emptied here; beside: the cars the blind spot radar means [{ key, side (0 left), forward }];
    * lines: our road (ffsd_lines.js) or null. Returns view.cars. */

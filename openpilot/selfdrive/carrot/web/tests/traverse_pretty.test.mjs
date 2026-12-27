@@ -142,9 +142,9 @@ test("live state becomes the HUD's input: lead from radarState, cars from the GM
   const st = new LiveState();
   const t = 100;
   st.onCarState({ vEgo: 20, aEgo: -0.5, gearShifter: "drive", vEgoCluster: 20.2, pcmCruiseGap: 3, cruiseState: { enabled: true } }, t);
-  st.onCarControl({ latActive: true, longActive: true });
-  st.onSelfdrive({ enabled: true, alertText1: "핸들을 잡으세요", alertText2: "", alertStatus: 1, alertSize: 1 });
-  st.onRadar({ leadOne: { status: true, dRel: 32, vRel: -2, vLead: 18, yRel: 0.6, radar: true } });
+  st.onCarControl({ latActive: true, longActive: true }, t);
+  st.onSelfdrive({ enabled: true, alertText1: "핸들을 잡으세요", alertText2: "", alertStatus: 1, alertSize: 1 }, t);
+  st.onRadar({ leadOne: { status: true, dRel: 32, vRel: -2, vLead: 18, yRel: 0.6, radar: true } }, t);
   const xs = Array.from({ length: 33 }, (_, i) => i * 3);
   const flat = (y) => ({ x: xs, y: xs.map(() => y) });
   st.onModel({ laneLines: [flat(-5.4), flat(-1.8), flat(1.8), flat(5.4)], laneLineProbs: [0.2, 0.9, 0.9, 0.6],
@@ -286,11 +286,11 @@ test("without a radar lead the model's own lead is drawn, with hysteresis and a 
     roadEdges: [], position: { x: [0, 50], y: [0, 0] }, leadsV3: [{ prob, x: [x], y: [y], v: [8] }] }, 0);
   const memo = {};
   // radarState has a lead: it wins (yRel left-positive -> lateral right-positive)
-  st.onRadar({ leadOne: { status: true, dRel: 30, vRel: -1, vLead: 9, yRel: 0.5, radar: true } });
+  st.onRadar({ leadOne: { status: true, dRel: 30, vRel: -1, vLead: 9, yRel: 0.5, radar: true } }, 1);
   model(0.9);
   assert.deepEqual(pickLead(st, 1, memo), { forward: 30, lateral: -0.5, speed: 9, radar: true });
   // radarless car below radarState's 0.5: the model lead (x from the camera, y right-positive)
-  st.onRadar({ leadOne: { status: false } });
+  st.onRadar({ leadOne: { status: false } }, 2);
   model(0.4);
   const lead = pickLead(st, 2, memo);
   assert.ok(near(lead.forward, 21.5 - 1.52) && near(lead.lateral, 0.3) && lead.speed === 8 && lead.radar === false);

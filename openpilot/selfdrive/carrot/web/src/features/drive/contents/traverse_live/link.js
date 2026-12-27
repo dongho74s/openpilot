@@ -10,7 +10,7 @@ export const NAVI_SERVICES = ['carrotNavi', 'navInstructionCarrot'];
 // Also only on ?navi=1: the paint on the road and the light's state for the pretty mode (custom.capnp RoadMarks,
 // longitudinalPlan). An older comma without them, or without /ws/viz, just never sends them.
 export const PRETTY_SERVICES = ['roadMarks', 'longitudinalPlan'];
-const HUD = new Set(['carState', 'selfdriveState', 'carrotMan', 'longitudinalPlan']);
+const HUD = new Set(['carState', 'selfdriveState', 'carrotMan']);
 // What moves by itself: the view places these by when the comma sent them (seconds of its own clock, 0 where that is not known).
 const TIMED = new Set(['carState', 'modelV2', 'radarState']);
 const td = new TextDecoder();
@@ -108,9 +108,10 @@ export class TraverseLiveLink {
         if (!event) return;
         // An explicitly invalid instruction must clear the last maneuver immediately.
         d = event.valid === false ? null : event.decoded;
-      } else if (svc === 'roadMarks') {      // carries its own valid; madeAt: when the comma made it, by the clock of timestampEof
+      } else if (PRETTY_SERVICES.includes(svc)) {      // one the comma itself calls invalid says nothing (roadMarks has a valid of its own besides)
         const event = C.decodeReplayEvent?.(payload, svc);
-        d = event?.decoded ? { ...event.decoded, madeAt: Number(event.logMonoTime) } : null;
+        d = event?.decoded && event.valid !== false ? event.decoded : null;
+        if (d && svc === 'roadMarks') d = { ...d, madeAt: Number(event.logMonoTime) };      // when the comma made it, by the clock of timestampEof
       }
       else {
         d = HUD.has(svc) ? C.decodeHudEvent(svc, payload) : C.decodeOverlayEvent(svc, payload);

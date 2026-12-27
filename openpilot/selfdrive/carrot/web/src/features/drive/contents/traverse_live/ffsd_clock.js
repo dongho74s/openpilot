@@ -2,8 +2,11 @@
 // it says more. Everything on the road is kept on the ground and drawn from there (ffsd_motion.js), so that all of it moves as one.
 //
 // The ground: x, y in metres, h our heading (rad, to the left), s metres driven. Seen from the car, x is forward and y to the right.
+import { ANOTHER_FOR, STALE_S, rising } from './state.js';
+
 const STEP_S = 0.02, KEEP_S = 2, DRIFT_S = 0.001, ANOTHER_RUN_S = 3;
 const ON_S = 0.5, TURN_ON_S = 0.6;            // a speed goes on with its acceleration this long; the model's own turn too
+const SPEED_MOST = 100, TURN_MOST = 3, WHEELS = 30;
 const SCALE_FROM = 3, SCALE_GAIN = 0.03, SCALE_LATE_S = 0.05, SCALE_NOISE = 0.01, SCALE_PRIOR = 0.3;
 const WHEEL_LATE_S = 0.14, WHEEL_BEND = 3e-4;      // the car turns so long after its steering wheel, by so much (1/m) for a degree of it (measured on logs)
 const HOME = 6;                               // how fast a corrected place is reached (1/s)
@@ -31,13 +34,19 @@ export class Follow {
 /** The comma's clock on ours. The shortest way from it to us is steady: placing everything by the comma's own times takes the jitter of
  * its ticks and of the network out of the motion. */
 export class CommaTime {
-  constructor() { this.offset = null; this.at = 0; }
-  /** mono: the comma's seconds when it sent something that came at `at`. */
+  constructor() { this.offset = null; this.at = 0; this.other = 0; this.others = 0; }
+  /** mono: the comma's seconds when it sent something that came at `at`. One that is far off only came late; when several in a row are,
+   * by as much, the comma has begun anew. */
   hear(mono, at) {
     if (!(mono > 0)) return;
-    const offset = at - mono;
-    this.offset = this.offset === null || Math.abs(offset - this.offset) > ANOTHER_RUN_S ? offset : Math.min(offset, this.offset + DRIFT_S * Math.max(0, at - this.at));
-    this.at = at;
+    const offset = at - mono, far = (from) => Math.abs(offset - from) > ANOTHER_RUN_S;
+    if (this.offset !== null && far(this.offset)) {
+      this.others = this.others && !far(this.other) ? this.others + 1 : 1; this.other = offset;
+      if (this.others < ANOTHER_FOR) return;
+      this.offset = null;
+    }
+    this.offset = this.offset === null ? offset : Math.min(offset, this.offset + DRIFT_S * Math.max(0, at - this.at));
+    this.at = at; this.others = 0;
   }
   /** Our time of the comma's `mono`; `otherwise` where that is not known. */
   ours(mono, otherwise) { return mono > 0 && this.offset !== null ? Math.min(otherwise, mono + this.offset) : otherwise; }
@@ -52,11 +61,12 @@ export class EgoClock {
     this.left = new Float64Array(4); this.going = new Float64Array(4);      // what is left of the way over: x, y, h, s
     this.x = this.y = this.h = this.s = this.v = this.w = 0;
   }
-  /** Less than 0 in reverse. Braking ends where we stand: only a message makes us go the other way. */
+  /** Less than 0 in reverse. Braking ends where we stand: only a message makes us go the other way. When none comes any more nobody knows
+   * how fast we are: the road comes to rest. */
   speedAt(t) {
     const o = this.speed;
     if (!o) return 0;
-    const v = o.v + o.a * clamp(t - o.t, 0, ON_S);
+    const v = (o.v + o.a * clamp(t - o.t, 0, ON_S)) * (1 - clamp(t - o.t - STALE_S, 0, 1));
     return o.v < 0 ? Math.min(0, v) : Math.max(0, v);
   }
   turnAt(t) {
@@ -116,15 +126,16 @@ export class EgoClock {
   }
   hearSpeed(t, v, a) {
     const last = this.speed;
-    if (!Number.isFinite(v) || (last && t <= last.t)) return;
+    if (!(Math.abs(v) < SPEED_MOST) || (last && t <= last.t)) return;
     v *= this.scale;
     this.change(last ? last.t : t, () => { this.speed = { t, v, value: v, a: Number.isFinite(a) ? clamp(a, -8, 5) : 0 }; this.tell('v', last, t, v, (at) => this.speedAt(at)); });
   }
   hearWheel(t, angle) {
     const { wheel, turn } = this;
     if (!Number.isFinite(angle) || (wheel.length && t <= wheel[wheel.length - 1].t)) return;
-    if (!turn) { wheel.push({ t, angle }); return; }
-    this.change(turn.t, () => { wheel.push({ t, angle }); if (wheel.length > 30) wheel.shift(); this.tell('w', turn, turn.t, turn.w, (at) => this.turnAt(at)); });
+    const add = () => { wheel.push({ t, angle }); if (wheel.length > WHEELS) wheel.shift(); };
+    if (!turn) { add(); return; }
+    this.change(turn.t, () => { add(); this.tell('w', turn, turn.t, turn.w, (at) => this.turnAt(at)); });
   }
   /** The picture's metre is not quite that of our wheels. speed: how fast the road went by at `t`, in the metres of what is painted on it. */
   hearGround(t, speed) {
@@ -138,7 +149,7 @@ export class EgoClock {
   /** rates: how fast we turn (rad/s, to the left) now and `times` seconds on, as the model means to; or one number. */
   hearTurn(t, rates, times = null) {
     const last = this.turn, w = times ? rates[0] : rates;
-    if (!Number.isFinite(w) || Math.abs(w) > 3 || (last && t <= last.t)) return;
+    if (!(times ? times.length > 1 && rising(times) && rates.every((v) => Math.abs(v) < TURN_MOST) : Math.abs(w) < TURN_MOST) || (last && t <= last.t)) return;
     this.change(last ? last.t : t, () => { this.turn = { t, w, value: w, rates, times }; this.tell('w', last, t, w, (at) => this.turnAt(at)); });
   }
   /** Once a drawn frame. */

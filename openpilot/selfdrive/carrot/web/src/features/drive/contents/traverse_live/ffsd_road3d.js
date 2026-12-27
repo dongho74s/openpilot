@@ -318,7 +318,8 @@ export class Road3d {
     this.canvas = canvas; this.behind = BEHIND_M; this.lost = false; this.checked = false;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: true });
     this.renderer.autoClear = true; this.renderer.setPixelRatio(1);
-    canvas.addEventListener('webglcontextlost', () => { this.lost = true; }); canvas.addEventListener('webglcontextrestored', () => { this.lost = false; });
+    this.listens = [['webglcontextlost', () => { this.lost = true; }], ['webglcontextrestored', () => { this.lost = false; }]];
+    for (const [name, on] of this.listens) canvas.addEventListener(name, on);
     this.scene = new THREE.Scene(); this.scene.matrixWorldAutoUpdate = false;
     this.camera = new THREE.Camera(); this.camera.matrixAutoUpdate = this.camera.matrixWorldAutoUpdate = false;
     const v = (n) => ({ value: n === 1 ? 0 : n === 2 ? new THREE.Vector2() : n === 3 ? new THREE.Vector3() : new THREE.Vector4() }), U = this.uniforms = {
@@ -681,6 +682,8 @@ export class Road3d {
     return true;
   }
   dispose() {
+    for (const [name, on] of this.listens) this.canvas.removeEventListener(name, on);
+    this.lost = true;
     for (const one of Object.values(this.meshes)) for (const part of [one.geometry, one.over, one.skin, one.glow]) part?.dispose();
     this.scene.traverse((o) => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
     this.renderer.dispose(); this.renderer.forceContextLoss();
