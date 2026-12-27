@@ -971,3 +971,78 @@ def test_comfort_command_goes_to_rx14_board(tmp_path):
   r.board.firmware = 'rx13-20261225'
   status, message = asyncio.run(r.outcome('DRIVER_HEAT_2'))
   assert status == 'failed' and 'rx14' in message and len(sent) == 2   # 옛 보드에는 안 보낸다
+
+
+def bench(tmp_path, name, answer, firmware='rx18-20261227', car='CHEVROLET_TRAILBLAZER', **change):
+  r = make(tmp_path)
+  r.car_name, r.board.firmware, sent = lambda: car, firmware, []
+  for k, v in change.items():
+    setattr(r, k, v)
+  async def send(op, body=b''):
+    sent.append((op, bytes(body)))
+    r.reply(op, 0, '[tx] ARMED 15s' if op == b1.CAR else answer)
+  r.board.send = send
+  return asyncio.run(r.bench(name)), sent
+
+
+@pytest.mark.parametrize('name, code, tag', [('lock', 1, 'LOCK'), ('unlock', 2, 'UNLOCK'), ('start', 3, 'RSON'), ('stop', 4, 'RSOFF')])
+def test_bench_sends_one_request(tmp_path, name, code, tag):
+  (status, _), sent = bench(tmp_path, name, f'[tx] {tag} OK bcm=yes id=0x1024E097 len=3 sent=2')
+  assert status == 'done' and sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([0x7E, code]))]
+
+
+@pytest.mark.parametrize('answer, status, words', [
+  ('[tx] RSON REFUSED door_open id=0x1024E097 len=3 sent=0', 'failed', '문이 열려'),
+  ('[tx] RSON REFUSED gear_unknown id=0x1024E097 len=3 sent=0', 'failed', 'P인지'),
+  ('[tx] RSON REFUSED low_power id=0x1024E097 len=3 sent=0', 'failed', '전압'),
+  ('[tx] BENCH REFUSED bad_arg', 'failed', '거절'),
+  ('[tx] REFUSED not_armed', 'failed', '거절'),
+  ('[tx] RSON NO_REACTION id=0x1024E097 len=3 sent=2', 'unknown', '반응'),
+  ('[tx] RSON ABORTED reason=request_no_ack id=0x1024E097 len=3', 'unknown', '전달')])
+def test_bench_tells_what_happened(tmp_path, answer, status, words):
+  told, sent = bench(tmp_path, 'start', answer)
+  assert told[0] == status and words in told[1] and len(sent) == 2
+
+
+@pytest.mark.parametrize('change', [{'firmware': 'rx17-20261226'}, {'firmware': 'tx24-20261224'}, {'car': 'CHEVROLET_TRAVERSE'}, {'car': ''},
+                                    {'onroad': True}, {'onroad': None}, {'commands': lambda: False}])
+def test_bench_sends_nothing_when_not_allowed(tmp_path, change):
+  told, sent = bench(tmp_path, 'start', '', **change)
+  assert told[0] == 'failed' and sent == []
+
+
+def test_bench_does_not_open_the_app_or_web():
+  for car in b1.BENCH_CARS:
+    assert not {'VEHICLE_START', 'VEHICLE_STOP', 'DOOR_LOCK', 'DOOR_UNLOCK'} & b1.allowed_commands(car)
+
+
+def test_bench_command_line(tmp_path, capsys, monkeypatch):
+  from openpilot.selfdrive.carrot import b1_bench
+  asked = []
+  monkeypatch.setattr(b1_bench, 'ask', lambda name, path: asked.append(name) or {'status': 'done', 'message': 'ok'})
+  assert b1_bench.main(['x']) == 2 and b1_bench.main(['x', 'open']) == 2
+  assert b1_bench.main(['x', 'start'], read=lambda _: 'y') == 1 and asked == []
+  assert b1_bench.main(['x', 'start'], read=lambda _: 'start') == 0 and b1_bench.main(['x', 'lock']) == 0 and asked == ['start', 'lock']
+
+
+@pytest.mark.parametrize('name, status', [('lock', 'done'), ('open', 'failed'), (None, 'failed')])
+def test_bench_over_the_socket(tmp_path, name, status):
+  import shutil
+  import tempfile
+  from openpilot.selfdrive.carrot import b1_bench
+  short = tempfile.mkdtemp(dir='/tmp')
+
+  async def go():
+    r = make(tmp_path)
+    r.car_name, r.board.firmware = lambda: 'CHEVROLET_TRAILBLAZER', 'rx18-20261227'
+    async def send(op, body=b''):
+      r.reply(op, 0, '[tx] ARMED 15s' if op == b1.CAR else '[tx] LOCK OK bcm=yes id=0x1024E097 len=3 sent=2')
+    r.board.send = send
+    server = await r.serve(short + '/s')
+    answer = await asyncio.to_thread(b1_bench.ask, name, short + '/s')
+    server.close()
+    assert answer['status'] == status
+  try:
+    asyncio.run(go())
+  finally:
+    shutil.rmtree(short)

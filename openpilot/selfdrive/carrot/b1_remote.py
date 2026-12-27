@@ -60,6 +60,12 @@ COMFORT.update({'FRONT_DEFROST_ON': (8, 1, 0, 'FRONT_DEFROST', '앞유리 송풍
 ALLOWED_BY_CAR = {'CHEVROLET_TRAVERSE': frozenset((*CAR_COMMANDS, *MOVES, 'LOCK_FOLDING_ON', 'LOCK_FOLDING_OFF')),
                   'CHEVROLET_TRAILBLAZER': frozenset(COMFORT), 'CHEVROLET_TRAILBLAZER_CC': frozenset(COMFORT)}
 
+# 주차 시험(b1_bench)으로만 보내는 명령. 허용 목록과는 따로다. 트래버스 보드에서 읽어 낸 값이라 이 차가 듣는지 아직 모른다.
+# 보드(rx18부터)가 보내기 직전에 전원 꺼짐·정차를, 시동이면 P·후드·문까지 보고 하나라도 모르면 거절한다.
+BENCH_CARS = ('CHEVROLET_TRAILBLAZER', 'CHEVROLET_TRAILBLAZER_CC')
+BENCH_OP, BENCH_RX = 0x7E, 18
+BENCH = {'lock': 'DOOR_LOCK', 'unlock': 'DOOR_UNLOCK', 'start': 'VEHICLE_START', 'stop': 'VEHICLE_STOP'}
+
 
 def allowed_commands(car_name):
   return ALLOWED_BY_CAR.get(str(car_name or '').strip().upper(), frozenset())
@@ -68,7 +74,12 @@ def allowed_commands(car_name):
 WHY = {'not_in_park': '기어가 P가 아니라서 보내지 않았습니다', 'moving': '차가 움직여서 보내지 않았습니다',
        'no_vehicle_signal': '차가 깨지 않아 보내지 않았습니다', 'no_power_signal': '전원 상태를 확인하지 못해 보내지 않았습니다',
        'ignition_on': '차 전원이 켜져 있어 보내지 않았습니다', 'engine_running': '엔진이 이미 돌고 있어 보내지 않았습니다',
-       'send_failed': '보드가 신호를 내보내지 못했습니다'}
+       'send_failed': '보드가 신호를 내보내지 못했습니다',
+       # rx18부터
+       'no_speed_signal': '차가 멈춰 있는지 확인하지 못해 보내지 않았습니다', 'low_power': '차 배터리 전압이 낮아 보내지 않았습니다',
+       'gear_unknown': '기어가 P인지 확인하지 못해 보내지 않았습니다. 시동을 한 번 켰다 꺼 주세요',
+       'hood_unknown': '후드 상태를 몰라 보내지 않았습니다', 'hood_open': '후드가 열려 있어 보내지 않았습니다',
+       'door_unknown': '문 상태를 몰라 보내지 않았습니다. 네 문을 한 번씩 열었다 닫아 주세요', 'door_open': '문이 열려 있어 보내지 않았습니다'}
 REFUSED = {'cooldown': '앞 명령 뒤 3초가 지나지 않아 보내지 않았습니다', 'busy': '보드가 다른 명령을 보내는 중이라 보내지 않았습니다',
            'board_busy': '보드가 업데이트 중이라 보내지 않았습니다'}
 FOLDING = {'LOCK_FOLDING_ON': (True, '이제 문을 잠그면 미러를 접고, 풀면 폅니다'),
@@ -919,6 +930,55 @@ class Remote:
         raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
       raise Unknown('차가 받았다는 신호가 없습니다. 차 상태를 확인하세요')
 
+  async def bench(self, name):
+    """주차 시험 하나. (done | failed | unknown, 사람에게 보일 글). 한 번만 보내고 다시 보내지 않는다."""
+    try:
+      return await self.drive_bench(name)
+    except NotSent as e:
+      return 'failed', str(e)
+    except Unknown as e:
+      return 'unknown', str(e)
+
+  async def drive_bench(self, name):
+    code, tag, done = CAR_COMMANDS[BENCH[name]]
+    if str(self.car_name() or '').strip().upper() not in BENCH_CARS:
+      raise NotSent('트레일블레이저가 아니라 보내지 않았습니다')
+    if not self.commands():
+      raise NotSent(self.blocked_why())
+    if self.onroad is not False:
+      raise NotSent('시동이 켜져 있어 보내지 않았습니다')
+    if self.board_lock.locked():
+      raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
+    async with self.board_lock:
+      await self.wait_board()
+      m = re.match(r'rx(\d+)', getattr(self.board, 'firmware', None) or '')
+      if not m or int(m[1]) < BENCH_RX:
+        raise NotSent(f'보드 펌웨어가 rx{BENCH_RX}보다 낮아 보내지 않았습니다')
+      while not self.replies.empty():
+        self.replies.get_nowait()
+      try:
+        await self.board.send(CAR, b'\x80')
+      except Exception:
+        raise NotSent('보드와 연결이 끊겨 보내지 않았습니다') from None
+      while 'ARMED' not in await self.text(5, sent=False):
+        pass
+      try:
+        await self.board.send(OP_COMFORT, bytes([BENCH_OP, code]))
+      except Exception:
+        raise Unknown('보드와 연결이 끊겨 결과를 모릅니다. 차 상태를 확인하세요') from None
+      end = time.monotonic() + 15
+      while f'] {tag} ' not in (text := await self.text(max(.01, end - time.monotonic()), sent=True)):
+        if 'BENCH REFUSED' in text or 'REFUSED not_armed' in text:
+          raise NotSent('보드가 거절해 보내지 않았습니다')
+    self.log(f'b1_remote: 주차 시험 {name} · {text}')
+    if f'] {tag} OK ' in text:
+      return 'done', done
+    if f'] {tag} REFUSED' in text:
+      raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
+    if f'] {tag} NO_REACTION' in text:
+      raise Unknown('신호는 나갔지만 차가 반응했다는 신호가 없습니다. 차를 직접 보세요')
+    raise Unknown('차에 전달됐는지 확인하지 못했습니다. 차를 직접 보세요')
+
   async def request(self, command):
     code, tag, done = CAR_COMMANDS[command]
     while not self.replies.empty():
@@ -1266,6 +1326,11 @@ class Remote:
             status, message = await self.begin(self.outcome(command))
             answer = {'status': status, 'message': message}
           writer.write((json.dumps(answer, ensure_ascii=False) + '\n').encode())
+          await writer.drain()
+          return
+        elif m['ask'] == 'bench':   # 콤마 터미널의 b1_bench만 부른다. 당근웹에는 이 길을 내지 않는다(로그인이 없다)
+          status, message = await self.begin(self.bench(m['name'])) if m.get('name') in BENCH else ('failed', '모르는 시험입니다')
+          writer.write((json.dumps({'status': status, 'message': message}, ensure_ascii=False) + '\n').encode())
           await writer.drain()
           return
         else:
