@@ -310,7 +310,7 @@ void MapRenderer::initLayers() {
     nav["type"] = "line";
     nav["source"] = "navSource";
     m_map->addLayer("navLayer", nav, "road-intersection");
-    m_map->setPaintProperty("navLayer", "line-color", QColor("grey"));
+    m_map->setPaintProperty("navLayer", "line-color", QColor("#00E676"));  // bright green: the grey route blended into the dark map (2026-12-27)
     m_map->setPaintProperty("navLayer", "line-width", 5);
     m_map->setLayoutProperty("navLayer", "line-cap", "round");
   }
