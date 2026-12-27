@@ -42,7 +42,8 @@ navigation route for the driving model from it, exactly as it used to get them
 through the HUD. The phone has to be paired with the comma once; the comma never
 pairs by itself. Pair it in Carrot Web under **Tools > Bluetooth** while stationary
 with cruise off: press `Allow` on the 'Add a phone' row of the Phones card and
-tap the comma's name (starting with `comma-`) under 'Pair new device' in the
+tap the comma's name as Carrot Web shows it (usually starting with `comma-`)
+under 'Pair new device' in the
 phone's Bluetooth settings, or keep that phone screen open for about 15 seconds
 while pressing `Scan` under Nearby devices in Carrot Web and `Pair` the phone in
 the list.

@@ -646,6 +646,74 @@ def test_a_passkey_from_an_earlier_window_is_not_shown_in_a_later_one():
   asyncio.run(run())
 
 
+def test_the_default_bluez_name_becomes_the_commas_before_a_phone_can_see_it(monkeypatch):
+  monkeypatch.setattr(bluez.socket, 'gethostname', lambda: 'comma-2f81e08')
+
+  async def run():
+    client = Fake()
+    client.adapter['Alias'] = 'BlueZ 5.72'
+    await client.set_visible(True)
+    assert client.adapter['Alias'] == 'comma-2f81e08'
+    assert (await client.snapshot())['adapters'][0]['name'] == 'comma-2f81e08'
+    writes = [name for _, method, name in client.calls if method == 'Set']
+    assert writes.index('Alias') < writes.index('Pairable') < writes.index('Discoverable')
+    await client.close()
+    # The scan here and Pair from the list: the phone's question names the comma too.
+    client = Fake()
+    client.adapter['Alias'] = 'BlueZ 5.72'
+    await client.start_pair(PHONE_MAC)
+    await client.pair_task
+    assert client.adapter['Alias'] == 'comma-2f81e08' and client.pair['state'] == 'paired'
+    names = [name or method for _, method, name in client.calls]
+    assert names.index('Alias') < names.index('Pair')
+    await client.close()
+  asyncio.run(run())
+
+
+def test_a_chosen_name_or_an_unknown_host_name_changes_nothing(monkeypatch):
+  async def run(alias, host):
+    monkeypatch.setattr(bluez.socket, 'gethostname', lambda: host)
+    client = Fake()
+    client.adapter['Alias'] = alias
+    await client.set_visible(True)
+    assert client.adapter['Alias'] == alias and client.adapter['Discoverable']
+    assert 'Alias' not in [name for _, method, name in client.calls if method == 'Set']
+    await client.close()
+  for alias, host in (('My car', 'comma-2f81e08'), ('comma-old', 'comma-2f81e08'), ('BlueZ Garage', 'comma-2f81e08'),
+                      ('BlueZ 5.72 car', 'comma-2f81e08'), ('BlueZ 5.72', 'localhost')):
+    asyncio.run(run(alias, host))
+
+
+def test_a_refused_name_does_not_stop_the_window(monkeypatch):
+  monkeypatch.setattr(bluez.socket, 'gethostname', lambda: 'comma-2f81e08')
+
+  async def run():
+    client = Fake()
+    client.adapter['Alias'] = 'BlueZ 5.72'
+    client.refuse_set[('Alias', 'comma-2f81e08')] = Refused('org.bluez.Error.Failed')
+    await client.set_visible(True)
+    assert client.adapter['Alias'] == 'BlueZ 5.72' and client.adapter['Discoverable'] and client.window_open()
+    await client.close()
+  asyncio.run(run())
+
+
+def test_an_unreadable_host_name_does_not_stop_the_window_or_a_pairing(monkeypatch):
+  def unreadable():
+    raise OSError('no host name')
+  monkeypatch.setattr(bluez.socket, 'gethostname', unreadable)
+
+  async def run():
+    client = Fake()
+    client.adapter['Alias'] = 'BlueZ 5.72'
+    await client.set_visible(True)
+    assert client.window_open() and client.adapter['Discoverable']
+    await client.start_pair(PHONE_MAC)
+    await client.pair_task
+    assert client.pair['state'] == 'paired' and client.adapter['Alias'] == 'BlueZ 5.72'
+    await client.close()
+  asyncio.run(run())
+
+
 def test_an_adapter_already_discoverable_has_its_timer_restarted():
   async def run():
     client = Fake(discoverable=True)

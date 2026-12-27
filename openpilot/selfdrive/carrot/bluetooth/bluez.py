@@ -1,6 +1,8 @@
 """BlueZ D-Bus client and application-scoped pairing agent (no shell parsing)."""
 import asyncio
 from contextlib import suppress
+import re
+import socket
 import uuid
 
 from jeepney import DBusAddress, HeaderFields, MatchRule, new_method_call, new_method_return, new_error
@@ -93,6 +95,14 @@ class Bluez:
 
   async def set_flag(self, path, interface, name, value):
     await self.call(path, PROPERTIES, 'Set', 'ssv', (interface, name, ('b', value)))
+
+  async def _show_name(self, adapter):
+    """Let phones see the comma's own name (comma-<serial>). BlueZ would take it from systemd-hostnamed, which AGNOS
+    masks, so they saw "BlueZ 5.72". A name somebody chose stays, and a refusal does not stop the pairing."""
+    with suppress(Exception):
+      name = socket.gethostname()
+      if name.startswith('comma-') and re.fullmatch(r'BlueZ \d+(\.\d+)+', (await self.props(adapter, ADAPTER)).get('Alias', '')):
+        await self.call(adapter, PROPERTIES, 'Set', 'ssv', (ADAPTER, 'Alias', ('s', name)))
 
   # The put-back state is recorded before a flag is written (a write that times out may still have applied) and kept
   # until a put-back succeeds, so a failed or interrupted one is retried by the next release or by close().
@@ -210,6 +220,7 @@ class Bluez:
       generation = self.visible_generation
       try:
         await self.register_agent(default=True)
+        await self._show_name(adapter)   # before the phone can find it: phones keep the first name they see for a while
         if 'visible' not in self.pairable_holders:
           await self._hold_pairable(adapter, 'visible')
         state = await self.props(adapter, ADAPTER)
@@ -358,6 +369,7 @@ class Bluez:
       self.visible_generation += 1   # callbacks from before this pairing (a phone's own, from the window) are stale
       try:
         await self.register_agent()
+        await self._show_name(path.rsplit('/', 1)[0])   # the phone's pairing question names the comma
         await self._hold_pairable(path.rsplit('/', 1)[0], 'pair')
       except BaseException:
         await self._unregister_agent()
