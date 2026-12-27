@@ -56,9 +56,10 @@ COMFORT.update({'FRONT_DEFROST_ON': (8, 1, 0, 'FRONT_DEFROST', '앞유리 송풍
                 'REAR_DEFROST_ON': (9, 1, 0, 'REAR_DEFROST', '뒤 열선을 켰습니다'),
                 'REAR_DEFROST_OFF': (9, 0, 0, 'REAR_DEFROST', '뒤 열선을 껐습니다')})
 # 차종별 허용 명령. 주차 시험으로 확인한 차·명령만 넣는다. 없는 차종은 빈 목록(명령 0건)이고 읽기는 된다.
-# 트레일블레이저는 캡처 확정된 열선·통풍·앞뒤 열선만 연다(차 주인 지시 2026-12-25). 문·시동·트렁크는 계속 닫혀 있다.
+# 트레일블레이저는 캡처 확정된 열선·통풍·앞뒤 열선과, 실차 확인된 문 잠금·해제를 연다(2026-12-25·2026-12-27). 시동·트렁크는 계속 닫혀 있다.
 ALLOWED_BY_CAR = {'CHEVROLET_TRAVERSE': frozenset((*CAR_COMMANDS, *MOVES, 'LOCK_FOLDING_ON', 'LOCK_FOLDING_OFF')),
-                  'CHEVROLET_TRAILBLAZER': frozenset(COMFORT), 'CHEVROLET_TRAILBLAZER_CC': frozenset(COMFORT)}
+                  'CHEVROLET_TRAILBLAZER': frozenset((*COMFORT, 'DOOR_LOCK', 'DOOR_UNLOCK')),
+                  'CHEVROLET_TRAILBLAZER_CC': frozenset((*COMFORT, 'DOOR_LOCK', 'DOOR_UNLOCK'))}
 
 # 주차 시험(b1_bench)으로만 보내는 명령. 허용 목록과는 따로다. 트래버스 보드에서 읽어 낸 값이라 이 차가 듣는지 아직 모른다.
 # 보드(rx18부터)가 보내기 직전에 전원 꺼짐·정차를, 시동이면 P·후드·문까지 보고 하나라도 모르면 거절한다.
@@ -825,9 +826,12 @@ class Remote:
     if command in COMFORT:
       return await self.drive_comfort(command)
     if command in CAR_COMMANDS:
-      if command == 'VEHICLE_START':
-        await self.start_check()
-      message = await self.drive_board(command)
+      if command in ('DOOR_LOCK', 'DOOR_UNLOCK') and str(self.car_name() or '').strip().upper() in BENCH_CARS:
+        message = await self.drive_frame(command)   # 트레일블레이저: 실차 확인된 텔레매틱스 프레임으로. 시동은 여기로 오지 않는다
+      else:
+        if command == 'VEHICLE_START':
+          await self.start_check()
+        message = await self.drive_board(command)
       await self.sleep(.4)   # 차체 제어기가 새 상태를 알리는 시간
       return message
     if command in MOVES:
@@ -930,6 +934,45 @@ class Remote:
         raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
       raise Unknown('차가 받았다는 신호가 없습니다. 차 상태를 확인하세요')
 
+  async def frame_command(self, command):
+    """실차 확인된 텔레매틱스 프레임(0x7E)으로 보드에 명령 하나를 보내고 보드 답 한 줄을 돌려준다.
+    보드(rx18부터)가 보내기 직전에 전원 꺼짐·정차를 다시 본다. board_lock을 쥐고 wait_board를 마친 뒤 부른다."""
+    code, tag, done = CAR_COMMANDS[command]
+    m = re.match(r'rx(\d+)', getattr(self.board, 'firmware', None) or '')
+    if not m or int(m[1]) < BENCH_RX:
+      raise NotSent(f'보드 펌웨어가 rx{BENCH_RX}보다 낮아 보내지 않았습니다')
+    while not self.replies.empty():
+      self.replies.get_nowait()
+    try:
+      await self.board.send(CAR, b'\x80')
+    except Exception:
+      raise NotSent('보드와 연결이 끊겨 보내지 않았습니다') from None
+    while 'ARMED' not in await self.text(5, sent=False):
+      pass
+    try:
+      await self.board.send(OP_COMFORT, bytes([BENCH_OP, code]))
+    except Exception:
+      raise Unknown('보드와 연결이 끊겨 결과를 모릅니다. 차 상태를 확인하세요') from None
+    end = time.monotonic() + 15
+    while f'] {tag} ' not in (text := await self.text(max(.01, end - time.monotonic()), sent=True)):
+      if 'BENCH REFUSED' in text or 'REFUSED not_armed' in text:
+        raise NotSent('보드가 거절해 보내지 않았습니다')
+    return text, tag, done
+
+  async def drive_frame(self, command):
+    """앱·근접에서 온 트레일블레이저 문 잠금·해제. 실차 확인된 프레임으로 보낸다(2026-12-27).
+    시동·끄기는 여기로 오지 않는다. 자는 차는 깨우지 않으므로, 차가 깨어 있을 때만 보드가 받는다."""
+    if self.board_lock.locked() and not self.waking and not self.turning:
+      raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
+    async with self.board_lock:
+      await self.wait_board()
+      text, tag, done = await self.frame_command(command)
+    if f'] {tag} OK ' in text:
+      return done
+    if f'] {tag} REFUSED' in text:
+      raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
+    raise Unknown('차가 받았다는 신호가 없습니다. 차 상태를 확인하세요')
+
   async def bench(self, name):
     """주차 시험 하나. (done | failed | unknown, 사람에게 보일 글). 한 번만 보내고 다시 보내지 않는다."""
     try:
@@ -940,7 +983,7 @@ class Remote:
       return 'unknown', str(e)
 
   async def drive_bench(self, name):
-    code, tag, done = CAR_COMMANDS[BENCH[name]]
+    command = BENCH[name]
     if str(self.car_name() or '').strip().upper() not in BENCH_CARS:
       raise NotSent('트레일블레이저가 아니라 보내지 않았습니다')
     if not self.commands():
@@ -951,25 +994,7 @@ class Remote:
       raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
     async with self.board_lock:
       await self.wait_board()
-      m = re.match(r'rx(\d+)', getattr(self.board, 'firmware', None) or '')
-      if not m or int(m[1]) < BENCH_RX:
-        raise NotSent(f'보드 펌웨어가 rx{BENCH_RX}보다 낮아 보내지 않았습니다')
-      while not self.replies.empty():
-        self.replies.get_nowait()
-      try:
-        await self.board.send(CAR, b'\x80')
-      except Exception:
-        raise NotSent('보드와 연결이 끊겨 보내지 않았습니다') from None
-      while 'ARMED' not in await self.text(5, sent=False):
-        pass
-      try:
-        await self.board.send(OP_COMFORT, bytes([BENCH_OP, code]))
-      except Exception:
-        raise Unknown('보드와 연결이 끊겨 결과를 모릅니다. 차 상태를 확인하세요') from None
-      end = time.monotonic() + 15
-      while f'] {tag} ' not in (text := await self.text(max(.01, end - time.monotonic()), sent=True)):
-        if 'BENCH REFUSED' in text or 'REFUSED not_armed' in text:
-          raise NotSent('보드가 거절해 보내지 않았습니다')
+      text, tag, done = await self.frame_command(command)
     self.log(f'b1_remote: 주차 시험 {name} · {text}')
     if f'] {tag} OK ' in text:
       return 'done', done

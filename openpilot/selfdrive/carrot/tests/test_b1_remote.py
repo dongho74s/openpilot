@@ -907,7 +907,7 @@ def test_allowlist_by_car():
     assert b1.allowed_commands(car_name) == frozenset()   # 주차 시험 전 차종은 명령 0건
 
 
-@pytest.mark.parametrize('car_name', ['CHEVROLET_TRAILBLAZER', ''])
+@pytest.mark.parametrize('car_name', ['CHEVROLET_EQUINOX', ''])
 def test_unverified_car_sends_no_command_but_reads(tmp_path, car_name):
   r = make(tmp_path, OK)
   r.car_name = lambda: car_name
@@ -932,7 +932,7 @@ def test_proximity_also_goes_through_allowlist(tmp_path):
 
   async def go():
     r = make(tmp_path, OK)
-    r.car_name = lambda: 'CHEVROLET_TRAILBLAZER'
+    r.car_name = lambda: 'CHEVROLET_EQUINOX'   # 잠금 미확인 차종은 근접도어도 허용 목록에서 막힌다
     server = await r.serve(path)
     reader, writer = await asyncio.open_unix_connection(path)
     writer.write((json.dumps({'command': 'DOOR_LOCK'}) + '\n').encode())
@@ -946,9 +946,11 @@ def test_proximity_also_goes_through_allowlist(tmp_path):
     shutil.rmtree(short)
 
 
-def test_trailblazer_comfort_only():
+def test_trailblazer_comfort_and_confirmed_locks():
   for car_name in ('CHEVROLET_TRAILBLAZER', 'CHEVROLET_TRAILBLAZER_CC'):
-    assert b1.allowed_commands(car_name) == frozenset(b1.COMFORT)   # 열선·통풍·앞뒤 열선만, 문·시동은 닫힘
+    # 열선·통풍·앞뒤 열선과 실차 확인된 문 잠금·해제. 시동·트렁크·창문은 계속 닫힘
+    assert b1.allowed_commands(car_name) == frozenset((*b1.COMFORT, 'DOOR_LOCK', 'DOOR_UNLOCK'))
+    assert not {'VEHICLE_START', 'VEHICLE_STOP', 'TRUNK_OPEN', 'WINDOW_OPEN'} & b1.allowed_commands(car_name)
   assert b1.COMFORT['DRIVER_HEAT_3'][:3] == (2, 0, 3) and b1.COMFORT['PASSENGER_VENT_2'][:3] == (2, 1, 5)
   assert b1.COMFORT['FRONT_DEFROST_ON'][:3] == (8, 1, 0) and b1.COMFORT['REAR_DEFROST_OFF'][:3] == (9, 0, 0)
 
@@ -1011,9 +1013,52 @@ def test_bench_sends_nothing_when_not_allowed(tmp_path, change):
   assert told[0] == 'failed' and sent == []
 
 
-def test_bench_does_not_open_the_app_or_web():
+def test_start_stays_closed_lock_is_open_to_the_app(tmp_path):
+  # 트레일블레이저: 시동·끄기는 앱·근접·웹 어디에도 안 연다. 문 잠금·해제는 실차 확인되어 연다(2026-12-27).
   for car in b1.BENCH_CARS:
-    assert not {'VEHICLE_START', 'VEHICLE_STOP', 'DOOR_LOCK', 'DOOR_UNLOCK'} & b1.allowed_commands(car)
+    assert not {'VEHICLE_START', 'VEHICLE_STOP'} & b1.allowed_commands(car)
+    assert {'DOOR_LOCK', 'DOOR_UNLOCK'} <= b1.allowed_commands(car)
+
+
+def frameapp(tmp_path, answer, car='CHEVROLET_TRAILBLAZER', firmware='rx18-20261227', cloud=None, **change):
+  r = make(tmp_path, cloud=cloud)
+  r.car_name, r.board.firmware, sent = lambda: car, firmware, []
+  for k, v in change.items():
+    setattr(r, k, v)
+  async def send(op, body=b''):
+    sent.append((op, bytes(body)))
+    r.reply(op, 0, '[tx] ARMED 15s' if op == b1.CAR else answer)
+  r.board.send = send
+  return r, sent
+
+
+@pytest.mark.parametrize('command, code, tag, done', [('DOOR_LOCK', 1, 'LOCK', '차 문을 잠갔습니다'),
+                                                      ('DOOR_UNLOCK', 2, 'UNLOCK', '차 문 잠금을 풀었습니다')])
+def test_app_lock_on_trailblazer_uses_confirmed_frame(tmp_path, command, code, tag, done):
+  r, sent = frameapp(tmp_path, f'[tx] {tag} OK bcm=yes id=0x1024E097 len=3 sent=2')
+  asyncio.run(r.ordered(command, 'x' * 12))
+  assert r.cloud.acks()[-1] == ('done', done)
+  assert sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([0x7E, code]))]   # 시동 시험과 같은 확정 프레임
+
+
+def test_proximity_unlock_on_trailblazer_uses_confirmed_frame(tmp_path):
+  r, sent = frameapp(tmp_path, '[tx] UNLOCK OK bcm=yes id=0x1024E097 len=3 sent=2')
+  status, _ = asyncio.run(r.outcome('DOOR_UNLOCK'))   # 근접 도어가 타는 길
+  assert status == 'done' and sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([0x7E, 2]))]
+
+
+@pytest.mark.parametrize('command', ['VEHICLE_START', 'VEHICLE_STOP'])
+def test_app_start_stays_blocked_on_trailblazer(tmp_path, command):
+  r, sent = frameapp(tmp_path, '')
+  asyncio.run(r.ordered(command, 'x' * 12))
+  assert [s for s, _ in r.cloud.acks()] == ['failed'] and sent == []   # 허락 요청도 안 간다
+
+
+def test_app_lock_refusal_reads_the_board_reason(tmp_path):
+  r, sent = frameapp(tmp_path, '[tx] LOCK REFUSED ignition_on id=0x1024E097 len=3 sent=0')
+  asyncio.run(r.ordered('DOOR_LOCK', 'x' * 12))
+  assert r.cloud.acks()[-1] == ('failed', '차 전원이 켜져 있어 보내지 않았습니다')
+  assert sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([0x7E, 1]))]
 
 
 def test_bench_command_line(tmp_path, capsys, monkeypatch):
