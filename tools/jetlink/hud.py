@@ -10,6 +10,7 @@ import types
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'openpilot/selfdrive/carrot/cluster'))
+import hud_marks
 from hud_protocol import clock, read_snapshot, SERVICES, PhoneMediaReceiver
 
 
@@ -91,7 +92,7 @@ class RemoteSubMaster:
     self.recv_time = dict.fromkeys(self.services, 0.)
     self.logMonoTime = dict.fromkeys(self.services, 0)
     self.generations = {}
-    self.last_received = 0.
+    self.last_received = self.last_marks = 0.
     for name in self.services:
       self.data[name] = self.log.Event.new_message(**{name: {}}) if name != 'liveTracks' else self.log.Event.new_message(liveTracks={})
 
@@ -100,6 +101,24 @@ class RemoteSubMaster:
 
   def update(self, timeout=0):
     self.updated = dict.fromkeys(self.services, False)
+    self._car()
+    if 'roadMarks' in self.data:
+      self._marks()
+
+  def _marks(self):
+    """Not from the comma: found here by a program of its own (hud_marks.py)."""
+    new = hud_marks.told(hud_marks.RUN) if clock.shift is not None and any(self.alive[name] for name in self.services if name in SERVICES) else None
+    self.alive['roadMarks'] = self.valid['roadMarks'] = new is not None
+    if new is None or new[0] == self.last_marks:
+      return
+    self.last_marks, raw = new
+    with self.log.Event.from_bytes(raw) as reader:
+      self.data['roadMarks'] = reader.as_builder()
+    mono = self.data['roadMarks'].logMonoTime
+    self.generations['roadMarks'], self.logMonoTime['roadMarks'] = mono, int(mono + clock.shift * 1e9)
+    self.recv_time['roadMarks'], self.updated['roadMarks'] = self.last_marks, True
+
+  def _car(self):
     snapshot = read_snapshot()
     if snapshot is None:
       self.valid = dict.fromkeys(self.services, False)

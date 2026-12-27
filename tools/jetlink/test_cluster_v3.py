@@ -162,7 +162,7 @@ def test_the_road_is_sent_as_long_as_the_jetson_asks_for_it(monkeypatch):
   monkeypatch.setattr(link, 'Vehicle', lambda: SimpleNamespace(packet=lambda: b'x', close=lambda: None))
   monkeypatch.setattr(link, 'send_frame', lambda proc, data, limit=0: next(answers))
   monkeypatch.setattr(link, 'say_off', lambda proc, vehicle: None)
-  monkeypatch.setattr(link, 'Road', lambda: said.append('open') or SimpleNamespace(
+  monkeypatch.setattr(link, 'Road', lambda roads: said.append('open') or SimpleNamespace(
     ready=lambda wait, way: [b'picture'], send=lambda pipe, ready: said.append((pipe, *ready)), close=lambda: said.append('close')))
   link.session([], params)
   sent = 'pipe', b'picture'
@@ -176,7 +176,7 @@ def test_a_camera_that_cannot_be_read_leaves_the_rest_as_it_is(monkeypatch, caps
   def ready(wait, way):
     raise RuntimeError('no such stream')
   monkeypatch.setattr(link.time, 'monotonic', lambda: now[0])
-  monkeypatch.setattr(link, 'Road', lambda: opened.append(now[0]) or SimpleNamespace(ready=ready, close=lambda: closed.append(now[0])))
+  monkeypatch.setattr(link, 'Road', lambda roads: opened.append(now[0]) or SimpleNamespace(ready=ready, close=lambda: closed.append(now[0])))
   road = link.RoadLink()
   for _ in range(120):
     road.want(True)
@@ -184,7 +184,7 @@ def test_a_camera_that_cannot_be_read_leaves_the_rest_as_it_is(monkeypatch, caps
     now[0] += .1
   assert len(opened) == 2 == len(closed) and opened[1] >= opened[0] + 10. and 'no such stream' in capsys.readouterr().out
 
-  def broken():
+  def broken(roads):
     raise OSError('no memory')
   monkeypatch.setattr(link, 'Road', broken)
   now[0] += 20.

@@ -1,0 +1,391 @@
+"""The road as a tidy drawing: lanes of one width side by side along one smooth curve, and what was found on the road set
+straight into them. What it looks like counts here, not where exactly each stripe is."""
+import math
+import zlib
+from collections import defaultdict
+
+import numpy as np
+
+from openpilot.selfdrive.carrot.road_marks.shapes import outlines
+
+ALONG = np.arange(-10., 101., 5.)     # where the middle of the lane is told, metres ahead
+FIT = np.arange(0., 81., 4.)
+HOLD = .8                             # s something must look otherwise before it is shown so
+PITCH = .9                            # from one bar of a crosswalk to the next
+LAST = 60.                            # up to where marks are told
+
+
+def number(*name):
+  return zlib.crc32(repr(name).encode())
+
+
+class Line:
+  def __init__(self, look):
+    self.look, self.other, self.since, self.alpha = look, None, 0., 0.
+
+  def hold(self, look, now):
+    if look == self.look:
+      self.other = None
+    elif look != self.other:
+      self.other, self.since = look, now
+    elif now - self.since > HOLD:
+      self.look, self.other = look, None
+
+
+class Row:
+  """something right across the road, or an arrow in its lane; p: its place in the world"""
+  def __init__(self, name, p, **what):
+    self.name, self.p, self.alpha, self.lost = name, p, 0., False
+    self.__dict__.update(what)
+
+
+class Tidy:
+  def __init__(self):
+    self.names = 0
+    self.reset()
+
+  def reset(self):
+    self.middle, self.width, self.pose = None, 3.4, None
+    self.on, self.blind, self.time = 0., 0., None
+    self.lines, self.rows, self.arrows, self.posts, self.beside, self.oncoming = {}, [], [], {}, {}, 0.
+    self.facing = 0.                              # how sure there is a lane the other way
+    self.want, self.stand, self.first, self.last, self.more = set(), [], 0, 1, 0
+
+  # ---- the way, as y (left positive) at ALONG ----
+  def carry(self, marks):
+    """the car has moved: the same way seen from where it is now"""
+    if self.middle is None or np.array_equal(self.pose, marks.pose):
+      return
+    c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+    p = self.pose[:2] + np.stack([c * ALONG - s * self.middle, s * ALONG + c * self.middle], 1)
+    p = marks.ahead(p)
+    if (np.diff(p[:, 0]) < .5).any():             # turned too far away from it
+      self.reset()
+      return
+    end = p[-1] + (p[-1] - p[-2]) * 20
+    self.middle = np.interp(ALONG, np.append(p[:, 0], end[0]), np.append(p[:, 1], end[1]))
+    self.pose = marks.pose.copy()
+
+  def measure(self, x, lines, probs, moved):
+    """the middle of the lane from the model's lines"""
+    here = [float(np.interp(0., x, y)) for y in lines]
+    p1, p2 = float(probs[1]), float(probs[2])
+    if min(p1, p2) > .5:
+      self.width += .06 * (min(max(here[1] - here[2], 2.8), 3.9) - self.width)
+    if max(p1, p2) < (.35 if self.middle is None or self.blind else .22):
+      self.blind += moved * 1.2
+      return
+    self.blind = 0.
+    if min(p1, p2) > .22:
+      at = (here[1] + here[2]) / 2
+    else:
+      at = here[1] - self.width / 2 if p1 > p2 else here[2] + self.width / 2
+    w = np.array(probs) ** 2
+    shape = sum(k * (np.interp(FIT, x, y) - h) for k, y, h in zip(w, lines, here, strict=True)) / w.sum()
+    fit = np.polynomial.polynomial.polyfit(FIT / 50, shape, 3, w=1 / (1 + FIT / 25))
+    # straight on from where it was measured last: a cubic turns back there
+    end, turn = FIT[-1], np.polynomial.polynomial.polyder(fit)
+    new = at + np.polynomial.polynomial.polyval(np.minimum(ALONG, end) / 50, fit) - fit[0]
+    new += np.polynomial.polynomial.polyval(end / 50, turn) / 50 * np.maximum(ALONG - end, 0)
+    if self.middle is None:
+      self.middle = new
+      return
+    n = round((np.interp(8., ALONG, new) - np.interp(8., ALONG, self.middle)) / self.width)
+    if n:                                         # into another lane: the road stays where it is, only counted from there
+      self.middle = self.middle + n * self.width
+      self.lines = {k + n: v for k, v in self.lines.items()}
+      self.beside = {k + n: v for k, v in self.beside.items()}
+      for a in self.arrows:
+        a.lane -= n
+      for a in self.rows:
+        a.left += n
+        a.right += n
+    off = abs(np.interp(50., ALONG, new - self.middle))     # the road begins to bend: along with it, not after it
+    self.middle = self.middle + min(.35 + .25 * off, .8) * (new - self.middle)
+
+  def of(self, p):
+    """car's frame -> along the way, to the left of it"""
+    p = np.asarray(p, float).reshape(-1, 2)
+    slope = np.gradient(self.middle, ALONG)
+    m = np.interp(p[:, 0], ALONG, slope)
+    x = p[:, 0] + m * (p[:, 1] - np.interp(p[:, 0], ALONG, self.middle)) / (1 + m * m)
+    m = np.interp(x, ALONG, slope)
+    return np.stack([x, (p[:, 1] - np.interp(x, ALONG, self.middle) - m * (p[:, 0] - x)) / np.sqrt(1 + m * m)], 1)
+
+  def to(self, x, d):
+    m = np.interp(x, ALONG, np.gradient(self.middle, ALONG))
+    k = 1 / np.sqrt(1 + m * m)
+    return np.stack([x - m * k * d, np.interp(x, ALONG, self.middle) + k * d], -1)
+
+  # ---- one look ----
+  def follow(self, marks, x, lines, probs, edges, stds, moved):
+    """the road itself, first"""
+    self.carry(marks)
+    self.measure(x, lines, probs, moved)
+    if self.middle is None:
+      return
+    self.pose = marks.pose.copy()
+    self.road_lines(marks, x, probs, lines, edges, stds, marks.road, marks.time or 0., moved)
+
+  def lanes(self, at):
+    """left and right side of the lanes around, at places ahead"""
+    if self.middle is None or self.blind > 14:
+      return None
+    y = np.interp(at, ALONG, self.middle)
+    return {k: (y + self.side(k), y + self.side(k + 1)) for k in range(max(self.first, -1), min(self.last, 2))}
+
+  def look(self, marks):
+    """and what is on it"""
+    if self.middle is None:
+      return
+    self.across(marks, [w for w in marks.crosswalks() if w['sure']])
+    self.in_lanes(marks)
+    self.standing(marks)
+
+  def side(self, place):
+    return (.5 - place) * self.width
+
+  def road_lines(self, marks, x, probs, lines, edges, stds, road, now, moved):
+    seen = {}
+    for (side, n), (_, yellow, share, on) in road.shown.items():
+      if on > .45:
+        seen[1 + n if side else -n] = 'solid' if share > .5 else 'dashed', 'yellow' if yellow > .5 else 'white'
+    for n, line in enumerate(marks.lines):
+      d = self.of([(8., np.interp(8., x, lines[n]))])[0, 1]
+      if probs[n] > (.4 if n in (0, 3) else .2) and abs(d - self.side(n - 1)) < .35 * self.width:
+        look = marks.lane(line)
+        if look:
+          seen[n - 1] = look
+        else:
+          seen.setdefault(n - 1, None)
+    first, last = (1 - road.index, 1 + road.count - road.index) if road.count else (0, 1)
+    if not road.count:                            # not sure how many: those that are seen, without a gap
+      while first - 1 in seen:
+        first -= 1
+      while last + 1 in seen:
+        last += 1
+    self.first, self.last = first, last
+    ends = [self.of([(12., np.interp(12., x, e))])[0, 1] for e in edges]
+    want = {}
+    for k in range(first, last + 1):
+      style, color = seen.get(k) or ('dashed' if first < k < last else 'solid', 'white')
+      if road.count and first < k < last and color == 'yellow':      # lanes in one direction have white lines between them
+        color = 'white'
+      ends_here = bool(road.count) and k in (first, last)
+      if style == 'dashed' and (ends_here or color == 'yellow'):
+        style = 'solid'
+      want[k] = style, color, ends_here
+    yellow = want[first][1] == 'yellow' and stds[0] < 1.
+    room = (ends[0] - self.side(first)) / self.width if yellow else 0.
+    quick = min(max(moved, .1) / 25, .3)
+    self.oncoming += quick * (room - self.oncoming)
+    self.facing += quick * (float(probs[0] > .4 or first - 1 in seen) - self.facing)
+    if abs(self.oncoming - self.more) > .7:
+      self.more = min(max(round(self.oncoming), 0), 4)
+    more = self.more if yellow and self.facing > (.15 if first - 1 in self.want else .4) else 0      # else it is only a verge or a median
+    if more:
+      want[first] = (*want[first][:2], False)
+      for k in range(1, more + 1):
+        want[first - k] = 'solid' if k == more else 'dashed', 'white', k == more
+    if not road.count:
+      for k, end, std, sign in ((first - more, ends[0], stds[0], 1), (last, ends[1], stds[1], -1)):
+        want[k] = (*want[k][:2], bool(want[k][2] or std < .9 and sign * (end - self.side(k)) < .5 * self.width))
+    self.want = set(want)
+    for k, look in want.items():
+      line = self.lines.get(k)
+      if line is None:
+        self.lines[k] = Line(look)
+      else:
+        line.hold(look, now)
+
+  def across(self, marks, walks):
+    """crosswalks and stop lines: from one side of the road to the other"""
+    met = set()
+    left, right = min(self.want), max(self.want)
+    found = []
+    for w in walks:
+      p = np.array([b[1] for b in w['bars']])
+      q = self.of(marks.ahead(p))
+      m = float(np.interp(np.median(q[:, 0]), ALONG, np.gradient(self.middle, ALONG)))
+      turn = (w['head'] - marks.pose[2] - math.atan(m) + math.pi / 2) % math.pi - math.pi / 2
+      if abs(turn) > .6:                          # that of another road
+        continue
+      skew = float(np.polyfit(q[:, 1], q[:, 0], 1)[0]) if np.ptp(q[:, 1]) > 3 else 0.
+      skew = min(max(skew, -.8), .8)
+      at = float(np.median(q[:, 0] - skew * q[:, 1]))
+      a, b = (q[:, 1].max(), q[:, 1].min())
+      if not marks.road.count:
+        left, right = min(left, round(.5 - a / self.width)), max(right, round(.5 - b / self.width))
+      found.append(['crosswalk', at, dict(bars=len(p), length=4., skew=skew, color=w['bars'][0][4], left=left, right=right)])
+    for _, p, heading, _, _, color in marks.stops():
+      at = float(self.of(marks.ahead(p))[0, 0])
+      if not any(k == 'crosswalk' and abs(at - a) < w['length'] / 2 + .6 for k, a, w in found):
+        found.append(['stopLine', at, dict(length=.45, skew=0., color=color, left=self.first, right=self.last)])
+    for n, (kind, at, what) in enumerate(found):  # one crosswalk seen in two pieces
+      for other in found[n + 1:]:
+        if kind == other[0] == 'crosswalk' and abs(at - other[1]) < (what['length'] + other[2]['length']) / 2 + 1:
+          a, b = sorted((what, other[2]), key=lambda v: v['bars'])
+          other[2].update(b, left=min(a['left'], b['left']), right=max(a['right'], b['right']))
+          other[1] = at if b is what else other[1]
+          found[n] = None
+          break
+    found = [f for f in found if f]
+    for f in found:                               # the stop line keeps its usual distance to the crosswalk
+      gaps = [a - w['length'] / 2 - f[1] for k, a, w in found if k == 'crosswalk' and 0 < a - w['length'] / 2 - f[1] < 6] if f[0] == 'stopLine' else []
+      if gaps:
+        f[1] += min(gaps) - min(max(min(gaps), 2.), 3.5)
+    for kind, at, what in found:
+      what.pop('bars', None)
+      old = [(abs(at - self.of(marks.ahead(r.p))[0, 0]), n) for n, r in enumerate(self.rows) if r.kind == kind and n not in met]
+      gap, n = min(old, default=(9., -1))
+      if gap > 3.:
+        self.names += 1
+        r = Row(self.names, marks.world(*self.to(at, 0.)), kind=kind, bad=0, good=1, tilted=abs(what['skew']) > .4, **what)
+        self.rows.append(r)
+        met.add(len(self.rows) - 1)
+        continue
+      met.add(n)
+      r = self.rows[n]
+      new = marks.world(*self.to(at, 0.))
+      r.p = r.p + .3 * (new - r.p)
+      r.length += .3 * (what['length'] - r.length)
+      r.color, r.skew, r.bad, r.lost = what['color'], r.skew + .15 * (what['skew'] - r.skew), 0, r.lost and r.bad == 0
+      r.tilted = abs(r.skew) > (.27 if r.tilted else .4)
+      r.good += 1
+      r.left, r.right = min(what['left'], r.left), max(what['right'], r.right)
+      if marks.road.count:
+        r.left, r.right = what['left'], what['right']
+    walks = sorted((r for r in self.rows if r.kind == 'crosswalk'), key=lambda r: -r.good)
+    for n, r in enumerate(walks):                 # the same one again
+      r.lost = r.lost or any(not v.lost and np.hypot(*(v.p - r.p)) < (v.length + r.length) / 2 + 1.5 for v in walks[:n])
+    for n, r in enumerate(self.rows):
+      if n not in met and 10 < marks.ahead(r.p)[0] < 26:
+        r.bad += 1
+        r.lost = r.lost or r.bad > 4
+
+  def in_lanes(self, marks):
+    """arrows and diamonds: in the middle of their lane, of one size"""
+    met = set()
+    for b in sorted((b for b in marks.things if b.shape is not None and b.hits > 1), key=lambda b: -b.hits * b.shape[2]):
+      x, d = self.of(marks.ahead(b.p))[0]
+      lane = round(d / self.width)
+      if abs(d - lane * self.width) > .33 * self.width or not self.first <= -lane < self.last:
+        continue
+      if any(a.lane == lane and abs(self.of(marks.ahead(a.p))[0, 0] - x) < 7 and a.thing != b.name for a in self.arrows):
+        continue
+      a = next((a for a in self.arrows if a.thing == b.name), None)
+      if a is None:
+        a = Row(b.name, b.p, kind=b.kind, thing=b.name, lane=lane, votes=defaultdict(float), shape=b.shape[0])
+        self.arrows.append(a)
+      a.p, a.lane, a.lost = b.p, lane, False
+      a.votes[b.shape[0]] += b.shape[2] * (1 + b.hits / 4)
+      best = max(a.votes, key=a.votes.get)
+      if a.votes[best] > 1.3 * a.votes[a.shape]:
+        a.shape, a.kind = best, b.kind
+      met.add(a.name)
+    alive = {b.name for b in marks.things if b.shape is not None}
+    for a in self.arrows:
+      a.lost = a.lost or a.name not in met and a.thing not in alive and marks.ahead(a.p)[0] > 4
+
+  def standing(self, marks):
+    """posts: in one row along their line"""
+    posts = [b for b in marks.posts.posts if b.alpha > 0 and (b.red > .25 or marks.light > 25)]
+    self.stand = []
+    if not posts:
+      return
+    q = self.of(marks.ahead(np.array([b.p for b in posts])))
+    place = .5 - q[:, 1] / self.width
+    near = np.round(place).astype(int)
+    off = (place - near) * self.width
+    low, high = min(self.want) - 1.2 / self.width, max(self.want) + 1.2 / self.width
+    for k in sorted(set(near)):
+      row = [n for n in np.argsort(q[:, 0]) if near[n] == k and abs(off[n]) < .9 and low < place[n] < high]
+      if not row:
+        continue
+      if len(row) > 1:
+        aside = float(np.clip(np.median(off[row]), -.4, .4))
+        self.beside[k] = self.beside.get(k, aside) + .15 * (aside - self.beside.get(k, aside))
+      aside = self.beside.get(k, float(np.clip(off[row[0]], -.4, .4)))
+      tall, striped = float(np.median([posts[n].high for n in row])), np.mean([posts[n].red > .25 for n in row]) >= .5
+      gaps = np.diff(q[row, 0])
+      usual = float(np.median(gaps)) if len(gaps) >= 3 else 0.
+      for n, after in zip(row, [*row[1:], None], strict=True):
+        self.stand.append((posts[n].name, posts[n].p, k, aside, tall, striped))
+        holes = round((q[after, 0] - q[n, 0]) / usual) if after is not None and 1.5 < usual < 15 else 1
+        for j in range(1, holes if holes < 4 else 1):      # one was missed between them
+          self.stand.append((number(posts[n].name, j), posts[n].p + (posts[after].p - posts[n].p) * j / holes, k, aside, tall, striped))
+
+  # ---- what a screen gets ----
+  def tell(self, marks):
+    """lines, middle, places without lines, marks, posts; y right positive"""
+    self.carry(marks)
+    now = marks.time or 0.
+    step = min(max(now - self.time, 0.), .5) if self.time is not None else 0.
+    self.time = now
+    if self.middle is None:
+      return dict(lines=[], center=[], open=[], marks=[], posts=[], laneWidth=0.)
+    if self.blind > 14 and self.on <= 0:
+      self.reset()
+      return self.tell(marks)
+    up, down = step / .4, step / .5
+    self.on = max(self.on - down, 0.) if self.blind > 14 else min(self.on + up, 1.)
+    for k in list(self.lines):
+      line = self.lines[k]
+      line.alpha = min(line.alpha + up, 1.) if k in self.want else line.alpha - down
+      if line.alpha <= 0 and k not in self.want:
+        del self.lines[k]
+    lines = [dict(place=k, style=v.look[0], color=v.look[1], alpha=round(max(v.alpha, 0.) * self.on, 3), edge=v.look[2]) for k, v in sorted(self.lines.items())]
+    marked, free = [], []
+    for r in [*self.rows, *self.arrows]:
+      r.alpha = r.alpha - down if r.lost else min(r.alpha + up, 1.)
+    behind = marks.ahead
+    self.rows = [r for r in self.rows if r.alpha > 0 and behind(r.p)[0] > -20]
+    self.arrows = [r for r in self.arrows if r.alpha > 0 and behind(r.p)[0] > -20]
+    for r in self.rows:
+      x = float(self.of(marks.ahead(r.p))[0, 0])
+      if x > LAST:
+        continue
+      alpha = round(r.alpha * self.on, 3)
+      if r.kind == 'stopLine':
+        a, b = self.side(r.left), self.side(r.right)
+        self.outline(marked, number(r.name), r.kind, r.color, alpha, x, [(-.22, a), (-.22, b), (.22, b), (.22, a)])
+        continue
+      free += [round(x - r.length / 2 - .5, 2), round(x + r.length / 2 + .5, 2)]
+      for n in range(math.ceil(r.left * self.width / PITCH - .25), math.floor(r.right * self.width / PITCH + .25)):
+        d = self.side(0) - (n + .5) * PITCH              # the same bars, however many lanes it has
+        a, b, h = d + PITCH / 4, d - PITCH / 4, r.length / 2
+        self.outline(marked, number(r.name, n), r.kind, r.color, alpha, x + r.skew * d * r.tilted, [(-h, a), (-h, b), (h, b), (h, a)])
+    at = {id(a): float(self.of(marks.ahead(a.p))[0, 0]) for a in self.arrows}
+    for a in self.arrows:
+      beside = [v for v in at.values() if abs(v - at[id(a)]) < 3]      # those of the lanes side by side in one row
+      x = sum(beside) / len(beside)
+      if x < LAST:
+        for k, ring in enumerate(outlines(a.shape)):
+          self.outline(marked, number(a.name, k), a.kind, 'white', round(a.alpha * self.on, 3), x, ring + (0., a.lane * self.width))
+    free = [v for a in sorted(zip(free[::2], free[1::2], strict=True)) for v in a]
+    return dict(lines=lines, laneWidth=round(self.width, 3), center=np.column_stack([ALONG, -self.middle]).round(3).ravel().tolist(), open=free,
+                marks=marked, posts=self.row_posts(marks, step))
+
+  def outline(self, out, name, kind, color, alpha, x, ring):
+    ring = np.asarray(ring, float)
+    p = self.to(x + ring[:, 0], ring[:, 1])
+    out.append(dict(id=name, kind=kind, color=color, alpha=alpha, xy=(p * (1, -1)).round(3).ravel().tolist()))
+
+  def row_posts(self, marks, step):
+    now = {v[0]: v for v in self.stand}
+    for name, v in now.items():
+      self.posts[name] = [*v[1:], min((self.posts[name][-1] if name in self.posts else 0.) + step / .4, 1.)]
+    out = []
+    for name, (p, k, aside, tall, striped, alpha) in list(self.posts.items()):
+      if name not in now:
+        alpha -= step / .4
+        self.posts[name][-1] = alpha
+      x = float(self.of(marks.ahead(p))[0, 0])
+      if alpha <= 0 or x < -15:
+        del self.posts[name]
+        continue
+      if x < LAST:
+        q = self.to(x, self.side(k) - aside)
+        out.append(dict(id=name, x=round(float(q[0]), 3), y=round(-float(q[1]), 3), height=round(min(max(tall, .6), 1.), 2),
+                        alpha=round(alpha * self.on, 3), striped=bool(striped)))
+    return out

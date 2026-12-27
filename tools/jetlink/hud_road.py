@@ -134,12 +134,15 @@ class RoadVideo:
 
 class RoadReader:
   """Reads them, in the program of its own."""
-  def __init__(self, wanted, address=ADDRESS, road_map=None, shift=lambda: clock.shift):
-    from cluster_map import RoadMap
+  def __init__(self, wanted, address=ADDRESS, road_map=None, shift=lambda: clock.shift, plain=False):
+    """plain: only the pictures (hud_marks.py), not what it takes to show them, nor the map"""
     self.wanted = wanted
     self.frame = None
     self.failed = False  # it has ended by itself
-    self.map = road_map or RoadMap()
+    self.plain = plain
+    if not plain:
+      from cluster_map import RoadMap
+      self.map = road_map or RoadMap()
     self.shift = shift
     self.stopped, self.lock = threading.Event(), threading.Lock()
     self.pending = queue.Queue(WAITING)
@@ -207,7 +210,8 @@ class RoadReader:
         continue
       try:
         if hud_map.is_map(raw):
-          hud_map.read(raw, self.map, arrived)
+          if not self.plain:
+            hud_map.read(raw, self.map, arrived)
           continue
         with log.Event.from_bytes(raw) as event:
           if event.which() != 'roadEncodeData':
@@ -235,7 +239,7 @@ class RoadReader:
             if picture.is_corrupt:
               raise ValueError('Damaged')
             now = time.monotonic()
-            until, settled = flow.came(t, taken, now)
+            until, settled = (0., False) if self.plain else flow.came(t, taken, now)
             if now - taken > LATE:  # by now
               continue
             if picture.format.name != 'yuv420p':
@@ -243,6 +247,9 @@ class RoadReader:
             planes = tuple(np.frombuffer(plane, np.uint8) for plane in picture.planes)
             strides = tuple(plane.line_size for plane in picture.planes)
             width, height = picture.width, picture.height
+            if self.plain:
+              self.show(Picture(int(index.frameId), t, (width, height), planes, strides, taken=taken))
+              continue
             luma = planes[0][:strides[0] * height].reshape(height, strides[0])[:, :width]
             lift = steady.update(luma, t - last_t)
             last_t = t

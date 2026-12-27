@@ -1,0 +1,252 @@
+import io
+import os
+from pathlib import Path
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / part) for part in ('tools/jetlink', 'tools/jetlink/jetson_v3', 'openpilot/selfdrive/carrot/cluster')]
+import cluster_link as link
+import hud_marks
+import hud_protocol
+from openpilot.cereal import log
+
+
+def until(condition, seconds=5.):
+  end = time.monotonic() + seconds
+  while not condition() and time.monotonic() < end:
+    time.sleep(.005)
+  return condition()
+
+
+def message(count=4):
+  return log.Event.new_message(logMonoTime=int(9e9), valid=True, roadMarks={'valid': True, 'timestampEof': int(8.9e9), 'laneCount': count}).to_bytes()
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+  monkeypatch.setattr(time, 'CLOCK_BOOTTIME', getattr(time, 'CLOCK_BOOTTIME', time.CLOCK_MONOTONIC), raising=False)  # not on a Mac
+
+
+def write(run, raw, ago=0.):
+  (run / 'marks').write_bytes(hud_protocol.HEADER.pack(time.monotonic() - ago) + raw)
+
+
+def test_only_somebody_who_looks_has_it_done(monkeypatch, tmp_path):
+  stamp = tmp_path / 'stamp'
+  monkeypatch.setattr(hud_marks, 'LOOKED_AT', stamp)
+  assert hud_marks.wanted(True, 3) and not hud_marks.wanted(True, 4) and not hud_marks.wanted(False, 3)
+  stamp.touch()
+  assert hud_marks.wanted(True, 4) and hud_marks.wanted(True, 0) and not hud_marks.wanted(False, 4)
+  os.utime(stamp, (time.time() - 10,) * 2)
+  assert not hud_marks.wanted(True, 4)
+
+
+def test_the_page_and_the_jetson_mean_the_same_file():
+  from openpilot.selfdrive.carrot.server.features import viz_can
+  assert Path(viz_can.MARKS_WANTED) == hud_marks.LOOKED_AT
+
+
+@pytest.fixture
+def program(tmp_path, monkeypatch):
+  """Stands in for the program: takes pictures at once, and ends when its input is closed."""
+  python = tmp_path / 'python'
+  python.write_text(f'#!{sys.executable}\nimport pathlib, sys\nrun = pathlib.Path(sys.argv[-1])\n(run / "marks-ready").touch()\n'
+                    f'open(run / "started", "a").write("x")\nsys.stdin.read()\n(run / "ended").touch()\n')
+  python.chmod(0o755)
+  monkeypatch.setattr(hud_marks, 'PYTHON', str(python))
+  keepers = []
+
+  def keeper():
+    keepers.append(hud_marks.Keeper(tmp_path, str(python)))
+    return keepers[-1]
+  yield SimpleNamespace(run=tmp_path, keeper=keeper)
+  for made in keepers:
+    made.close()
+
+
+def test_the_program_runs_as_long_as_it_is_asked_for(program):
+  keeper = program.keeper()
+  keeper.want(False)
+  assert keeper.process is None and not keeper.ready and keeper.answer() == b''
+  keeper.want(True)
+  assert until(lambda: keeper.ready)
+  write(program.run, message(3))
+  assert keeper.answer() == message(3) and keeper.answer() == b''     # each only once
+  write(program.run, message(2), ago=2.)
+  assert keeper.answer() == b''                                       # too old
+  process = keeper.process
+  keeper.want(False)
+  assert process.poll() is not None and not (program.run / 'marks').exists() and not (program.run / 'marks-ready').exists()
+
+
+def test_a_program_that_ends_by_itself_is_not_started_at_once(program, monkeypatch):
+  keeper = program.keeper()
+  keeper.want(True)
+  assert until(lambda: keeper.ready)
+  keeper.process.kill()
+  keeper.process.wait()
+  keeper.want(True)
+  assert keeper.process is None and not keeper.ready
+  keeper.want(True)
+  assert keeper.process is None
+  keeper.retry = 0.
+  keeper.want(True)
+  assert keeper.process is not None
+
+
+def test_a_jetson_without_that_python_goes_on(tmp_path, capsys):
+  keeper = hud_marks.Keeper(tmp_path, str(tmp_path / 'nothing'))
+  keeper.want(True)
+  assert keeper.process is None and 'Road marks' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('connected, mode', [(True, b'4'), (False, b'5')])
+def test_the_answer_brings_back_what_was_found(program, monkeypatch, connected, mode):
+  run, sent, output = program.run, [], io.BytesIO()
+  monkeypatch.setattr(link.signal, 'setitimer', lambda *_: None)      # this comma waits for the program
+  monkeypatch.setattr(link, 'RUN', run)
+  monkeypatch.setattr(link, 'PACKET', run / 'snapshot')
+  monkeypatch.setattr(hud_marks.Keeper.__init__, '__defaults__', (run, hud_marks.PYTHON))
+  monkeypatch.setattr(link.hud_navi, 'HostForwarder', lambda address=link.hud_navi.ADDRESS, patience=0.: SimpleNamespace(
+    send=lambda data: sent.append((address, data)), close=lambda: None))
+  for name in ('active', *(['connected'] if connected else [])):
+    (run / name).touch()
+  car = b'{"road_marks":true}'
+
+  class Source(io.BytesIO):
+    turn = 0
+
+    def read(self, size):
+      if size == link.SIZE.size:
+        self.turn += 1
+        if self.turn == 2:
+          assert until(lambda: (run / 'marks-ready').exists())
+        if self.turn == 3:
+          write(run, message())
+        if self.turn == 5:
+          assert until(lambda: len(sent) >= 2)
+      return super().read(size)
+  frame = link.SIZE.pack(len(car)) + car
+  source = Source(frame * 3 + link.SIZE.pack(link.ROAD | 5) + b'roads' + link.SIZE.pack(18) + b'{"road_marks":fal}')
+  link.receive(source, output, True)
+  plain = b'2' if connected else b'1'
+  said = message()
+  assert output.getvalue() in [first + mode + link.SIZE.pack(0) + mode + link.SIZE.pack(len(said)) + said + plain
+                               for first in (plain, mode + link.SIZE.pack(0))]
+  assert sorted(sent) == sorted([(link.hud_road.ADDRESS, b'roads'), (hud_marks.ADDRESS, b'roads')])
+  assert (run / 'started').read_text() == 'x'
+
+
+def test_a_comma_of_before_is_answered_as_before(program, monkeypatch):
+  monkeypatch.setattr(link, 'RUN', program.run)
+  monkeypatch.setattr(link, 'PACKET', program.run / 'snapshot')
+  for name in ('active', 'connected', 'marks-ready'):
+    (program.run / name).touch()
+  output = io.BytesIO()
+  car = b'{"saved":""}'
+  link.receive(io.BytesIO(link.SIZE.pack(len(car)) + car), output, True)
+  assert output.getvalue() == b'2' and not (program.run / 'started').exists()
+
+
+def jetson(said):
+  """A process whose answers come in small pieces."""
+  import threading
+  ours, theirs = os.pipe()
+  taken, given = os.pipe()
+
+  def give():
+    for n in range(0, len(said), 7):
+      os.write(theirs, said[n:n + 7])
+      time.sleep(.001)
+    os.close(theirs)
+  threading.Thread(target=give, daemon=True).start()
+  return SimpleNamespace(stdin=os.fdopen(given, 'wb', 0), stdout=os.fdopen(ours, 'rb', 0), other=os.fdopen(taken, 'rb', 0))
+
+
+def test_a_long_answer_is_taken_whole():
+  said = message()
+  proc = jetson(b'2' + b'4' + link.SIZE.pack(len(said)) + said + b'5' + link.SIZE.pack(0) + b'1')
+  assert [link.send_frame(proc, b'x') for _ in range(4)] == [b'2', b'4' + said, b'5', b'1']
+  with pytest.raises(ConnectionError):
+    link.send_frame(proc, b'x')
+  with pytest.raises(ValueError):
+    link.send_frame(jetson(b'4' + link.SIZE.pack(1 << 30)), b'x')
+  with pytest.raises(ConnectionError):
+    link.send_frame(jetson(b'4' + link.SIZE.pack(50) + b'half'), b'x')
+
+
+@pytest.mark.parametrize('mode, roads', [(3, False), (4, True)])
+def test_the_pictures_are_sent_and_what_comes_back_is_published(monkeypatch, mode, roads):
+  said, on, published = [], iter([True] * 3 + [False] * 2), []
+  answers = iter([b'2', b'4' + message(), b'5'])
+  connected = []
+  params = SimpleNamespace(get_int=lambda key: mode if key == 'ClusterHudDisplayMode' else 0, get_bool=lambda key: False,
+                           put_bool=lambda key, value: connected.append(value))
+  monkeypatch.setattr(link.subprocess, 'Popen', lambda *a, **k: SimpleNamespace(terminate=lambda: None, wait=lambda timeout: None, stdin='pipe'))
+  monkeypatch.setattr(link, 'enabled', lambda params: next(on))
+  monkeypatch.setattr(link, 'Vehicle', lambda: SimpleNamespace(packet=lambda: b'x', close=lambda: None))
+  monkeypatch.setattr(link, 'send_frame', lambda proc, data, limit=0: next(answers))
+  monkeypatch.setattr(link, 'say_off', lambda proc, vehicle: None)
+  monkeypatch.setattr(link, 'publish_marks', published.append)
+  monkeypatch.setattr(link, 'Road', lambda with_roads: said.append(with_roads) or SimpleNamespace(
+    ready=lambda wait, way: [b'picture'], send=lambda pipe, ready: said.append(ready[0]), close=lambda: said.append('close')))
+  answers = iter([b'2', b'2', b'4' + message(), b'5'])
+  on = iter([True] * 3 + [False] * 2)
+  link.session([], params)
+  assert said == [roads, b'picture', b'picture', 'close'] and published == [b'', message(), b''] and connected == [True, False]
+
+
+def test_what_comes_back_is_published_as_if_found_here(monkeypatch, capsys):
+  sent, made = [], []
+  monkeypatch.setattr(link, 'print', print, raising=False)
+  from openpilot.cereal import messaging
+  monkeypatch.setattr(messaging, 'PubMaster', lambda names: made.append(names) or SimpleNamespace(send=lambda name, raw: sent.append((name, raw))))
+  publish = link.Marks()
+  publish(b'')
+  publish(b'nonsense')
+  publish(b'nonsense')
+  publish(log.Event.new_message(carState={}).to_bytes())
+  assert not made and capsys.readouterr().out.count('Road marks') == 2
+  publish(message())
+  publish(message(2))
+  assert made == [['roadMarks']] and sent == [('roadMarks', message()), ('roadMarks', message(2))]
+
+
+def test_the_panel_reads_them_as_a_message_of_the_car(monkeypatch, tmp_path):
+  import hud
+  monkeypatch.setattr(hud_marks, 'RUN', tmp_path)
+  hud_protocol.clock.__init__()
+  now = time.monotonic()
+  packet = {'sent': now - 100., 'events': {}, 'mono': {}, 'received': {}, 'valid': {'carState': True}, 'alive': {'carState': True}}
+  snapshot = [(now, packet)]
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: snapshot[0])
+  sm = hud.RemoteSubMaster(['carState', 'roadMarks'])
+  sm.update()
+  assert not sm.alive['roadMarks'] and not sm.updated['roadMarks']
+  write(tmp_path, message())
+  sm.update()                                                         # the car's data are the same as before
+  assert sm.alive['roadMarks'] and sm.valid['roadMarks'] and sm.updated['roadMarks'] and sm['roadMarks'].laneCount == 4
+  assert sm.generations['roadMarks'] == int(9e9) and sm.logMonoTime['roadMarks'] == pytest.approx(109e9, abs=1e6)
+  assert sm.recv_time['roadMarks'] == pytest.approx(time.monotonic(), abs=.2)
+  sm.update()
+  assert sm.alive['roadMarks'] and not sm.updated['roadMarks']
+  write(tmp_path, message(2), ago=1.)
+  sm.update()
+  assert not sm.alive['roadMarks'] and sm['roadMarks'].laneCount == 4
+  write(tmp_path, message(2))
+  snapshot[0] = None                                                  # nothing from the comma any more
+  sm.update()
+  assert not sm.alive['roadMarks']
+  hud_protocol.clock.__init__()
+
+
+def test_the_jetson_gets_what_the_program_needs():
+  from tools.jetlink.build_host_bundle import PATHS  # noqa: TID251 - top-level JetLink tools
+  assert 'openpilot/selfdrive/carrot/road_marks' in PATHS
+  assert set(hud_marks.SERVICES) <= set(hud_protocol.SERVICES) and 'roadMarks' not in hud_protocol.SERVICES
+  assert link.REMOTE.endswith('/cluster_link.py video')               # a Jetson's nap.py of before knows only this one
+  assert hud_marks.PYTHON in (ROOT / 'tools/jetlink/jetson_v3/hl-cluster.service').read_text()

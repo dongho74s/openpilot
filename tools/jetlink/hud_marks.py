@@ -1,0 +1,232 @@
+"""What is painted on the road and stands on it, found on the Jetson in the road camera's recording (selfdrive/carrot/road_marks):
+for the cluster's drawn road here, and for the web page's on the comma, which gets it back (cluster_link). Drawing only.
+
+A program of its own, so that neither the panel nor the driving model has to wait for it: cluster_link.receive runs it as long as
+the comma asks for it. The recording comes as for the AR view (hud_road), what the car does out of the snapshots.
+"""
+from collections import deque
+import os
+from pathlib import Path
+import select
+import struct
+import subprocess
+import sys
+import time
+
+ADDRESS = '\0carrot-jetlink-marks'
+PYTHON = '/opt/carrot-jetlink/venv/bin/python3'  # hl-cluster.service's
+RUN = Path('/run/hl-cluster')
+ASKED = b'"road_marks":true'  # in the comma's snapshot. No other text in it can hold these quotes.
+LOOKED_AT = Path('/dev/shm/road-marks-wanted')  # on the comma: server/features/viz_can.py touches it while somebody has that page open
+SERVICES = 'modelV2', 'cameraOdometry', 'liveCalibration', 'liveTracks', 'carState'
+FRESH = .5     # s
+AGAIN = 20.    # s until it is started once more after it has ended by itself
+APART = 4, 3., 10  # it looks at a picture this many after the one before and so many metres on, or after so many when it stands
+EVERY = 2      # pictures for one answer
+WAIT = .25     # s that a picture waits for what the car did meanwhile
+TURNED = .002  # rad the camera's angles may be off before all is laid out anew
+HEIGHT = 1.34  # m, of the camera when nobody knows
+
+
+def told(run, after=0.):
+  """(when by this computer's clock, the message), one newer than after, or None."""
+  from hud_protocol import HEADER
+  try:
+    data = (Path(run) / 'marks').read_bytes()
+    at, = HEADER.unpack_from(data)
+  except (OSError, struct.error):
+    return None
+  return (at, data[HEADER.size:]) if at != after and 0 <= time.monotonic() - at < FRESH else None
+
+
+def wanted(onroad, mode):
+  """On the comma: whether there is somebody to see it."""
+  if not onroad:
+    return False
+  try:
+    return mode == 3 or 0 <= time.time() - LOOKED_AT.stat().st_mtime < 3
+  except OSError:
+    return False
+
+
+class Keeper:
+  """Has the program run while it is asked for. It ends with the one that has started it, as its input is closed then."""
+  def __init__(self, run=RUN, python=PYTHON):
+    self.run, self.python, self.process, self.retry = Path(run), python, None, 0.
+    self.told = 0.
+
+  def want(self, asked):
+    if self.process is not None and self.process.poll() is not None:
+      self._end()
+      self.retry = time.monotonic() + AGAIN
+    if asked and self.process is None and time.monotonic() >= self.retry:
+      try:
+        self.process = subprocess.Popen([self.python, '-Bsu', str(Path(__file__).resolve()), str(self.run)], stdin=subprocess.PIPE,
+                                        stdout=subprocess.DEVNULL, env={**os.environ, 'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'})
+      except OSError as exc:
+        print(f'Road marks: {exc!r}', file=sys.stderr, flush=True)
+        self.retry = time.monotonic() + AGAIN
+    elif not asked and self.process is not None:
+      self._end()
+
+  @property
+  def ready(self):
+    """Whether it takes pictures now."""
+    return self.process is not None and (self.run / 'marks-ready').exists()
+
+  def answer(self):
+    """The message if there is a new one, else b''."""
+    if self.process is None or (new := told(self.run, self.told)) is None:
+      return b''
+    self.told = new[0]
+    return new[1]
+
+  def _end(self):
+    process, self.process = self.process, None
+    process.stdin.close()
+    process.kill()
+    process.wait()
+    for name in ('marks-ready', 'marks'):
+      (self.run / name).unlink(missing_ok=True)
+
+  def close(self):
+    if self.process is not None:
+      self._end()
+
+
+class Finder:
+  """Takes what the car does and the pictures, both by the comma's clock, and says what is on the road at the moment of a picture."""
+  def __init__(self, lib):
+    from openpilot.selfdrive.carrot.road_marks.marks import RoadMarks
+    self.marks = RoadMarks(lib)
+    self.way = deque(maxlen=40)  # s, m/s, rad/s (left positive), not used yet
+    self.model = self.angles = self.view = None
+    self.others, self.standing, self.height = [], False, HEIGHT
+    self.frame, self.far, self.since, self.count = None, 0., 99, 0
+
+  @property
+  def known(self):
+    """Up to when it is known what the car did."""
+    return self.way[-1][0] if self.way else self.marks.time
+
+  def car(self, sm):
+    import numpy as np
+    if sm.updated['carState']:
+      self.standing = bool(sm['carState'].standstill)
+    if sm.updated['cameraOdometry']:
+      o = sm['cameraOdometry']
+      if len(o.trans) == 3 and len(o.rot) == 3:
+        self.way.append((o.timestampEof * 1e-9, 0. if self.standing else max(float(o.trans[0]), 0.), 0. if self.standing else -float(o.rot[2])))
+    if sm.updated['liveCalibration']:
+      c = sm['liveCalibration']
+      if len(c.rpyCalib) == 3:
+        self.angles = tuple(c.rpyCalib)
+        self.height = float(c.height[0]) if len(c.height) and 1. < c.height[0] < 2. else HEIGHT
+    if sm.updated['liveTracks']:
+      speed = self.way[-1][1] if self.way else self.marks.speed
+      self.others = [(p.dRel + 1.52, p.yRel) for p in sm['liveTracks'].points if abs(p.vRel + speed) > 2.5 and p.dRel < 45]
+    if sm.updated['modelV2']:
+      m = sm['modelV2']
+      if len(m.laneLines) == 4 and len(m.roadEdges) == 2 and len(m.laneLines[0].x) == len(m.laneLines[0].y) == len(m.roadEdges[0].y) > 9:
+        def left(lines):
+          return -np.array([line.y for line in lines], np.float32)
+        self.model = (np.array(m.laneLines[0].x, np.float32), left(m.laneLines), np.array(m.laneLineProbs, np.float32), left(m.roadEdges),
+                      np.array(m.roadEdgeStds, np.float32), [(lead.x[0], -lead.y[0]) for lead in m.leadsV3 if lead.prob > .5 and len(lead.x)])
+
+  def _to(self, t, speed, turn):
+    marks = self.marks
+    if marks.time is None or not 0 <= marks.time - t < 1:
+      marks.move(t, speed, turn)
+    else:
+      marks.speed, marks.turn = speed, turn
+
+  def picture(self, picture):
+    """The answer as plain values, or None: not at every picture, or it is not known enough yet."""
+    if self.model is None or self.angles is None:
+      return None
+    now = self.marks.speed, self.marks.turn
+    while self.way and self.way[0][0] <= picture.t:
+      t, *now = self.way.popleft()
+      self._to(t, *now)
+    if self.marks.time is None or not -.1 < picture.t - self.marks.time < FRESH:
+      return None
+    self._to(picture.t, *now)
+    passed = 99 if self.frame is None or picture.frame_id <= self.frame else picture.frame_id - self.frame
+    self.frame = picture.frame_id
+    self.since += passed
+    self.far += now[0] * .05 * passed
+    least, metres, standing = APART
+    looks = self.since >= least and (self.far >= metres or self.since >= standing)
+    if looks:
+      self.far, self.since = 0., 0
+      self._look(picture)
+    self.count += passed
+    if self.marks.placed is None or not (looks or self.count >= EVERY):
+      return None
+    self.count = 0
+    return dict(frameId=picture.frame_id, timestampEof=round(picture.t * 1e9), valid=True, speed=now[0], yawRate=now[1], **self.marks.message())
+
+  def _look(self, picture):
+    import numpy as np
+    from cluster_ar import FOCAL
+    from openpilot.common.transformations.camera import get_view_frame_from_road_frame
+    (width, height), focal = picture.size, FOCAL.get(picture.size)
+    if focal is None:
+      raise ValueError(f'Camera {picture.size}')
+    if self.view is None or max(abs(a - b) for a, b in zip(self.angles, self.view[0], strict=True)) > TURNED:
+      self.view = self.angles, get_view_frame_from_road_frame(*self.angles, self.height)
+    stride, half = picture.strides[:2]
+    # as the camera has it: Y, then U and V by turns
+    raw = np.empty(stride * height + 2 * half * (height // 2), np.uint8)
+    raw[:stride * height] = picture.planes[0][:stride * height]
+    raw[stride * height::2], raw[stride * height + 1::2] = (plane[:half * (height // 2)] for plane in picture.planes[1:])
+    self.marks.place(self.view[1], np.array([[focal, 0., width / 2], [0., focal, height / 2], [0., 0., 1.]]), width, height, stride, 2 * half)
+    x, lines, probs, edges, stds, leads = self.model
+    self.marks.see(raw, stride * height, x, lines, probs, edges, stds, leads + self.others)
+
+
+def serve(run):
+  """The program: ends with the one that has started it."""
+  import hud
+  import hud_protocol
+  import hud_road
+  from openpilot.cereal import log
+  from openpilot.selfdrive.carrot.road_marks.marks import library
+  os.nice(5)
+  hud_protocol.HUD_PACKET = run / 'snapshot'
+  finder, sm, pictures = Finder(library()), hud.RemoteSubMaster(SERVICES), deque(maxlen=8)
+  reader = hud_road.RoadReader(run / 'marks-ready', ADDRESS, plain=True)
+  reader.show = pictures.append
+  temporary, said = run / 'marks.tmp', None
+  try:
+    while not reader.failed and not select.select([sys.stdin], [], [], 0)[0]:
+      sm.update()
+      finder.car(sm)
+      if not pictures:
+        time.sleep(.005)
+        continue
+      picture, known = pictures[0], finder.known
+      if (known is None or known < picture.t - .03) and time.monotonic() - picture.taken < WAIT:
+        time.sleep(.005)
+        continue
+      pictures.popleft()
+      try:
+        answer = finder.picture(picture)
+        if answer is not None:
+          made = time.monotonic()
+          event = log.Event.new_message(logMonoTime=round((made - hud_protocol.clock.shift) * 1e9), valid=True, roadMarks=answer)
+          temporary.write_bytes(hud_protocol.HEADER.pack(made) + event.to_bytes())
+          os.replace(temporary, run / 'marks')
+      except Exception as exc:
+        finder = Finder(finder.marks.lib)
+        if repr(exc) != said:
+          said = repr(exc)
+          print(f'Road marks: {said}', file=sys.stderr, flush=True)
+  finally:
+    reader.close()
+    temporary.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+  sys.path[:0] = [str(Path(__file__).resolve().parents[2] / part) for part in ('', 'tools/jetlink', 'openpilot/selfdrive/carrot/cluster')]
+  serve(Path(sys.argv[1]))

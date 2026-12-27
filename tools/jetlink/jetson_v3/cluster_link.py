@@ -15,11 +15,14 @@ import time
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import hud_map
+import hud_marks
 import hud_navi
 import hud_protocol as hud
 import hud_road
 
 # 'video' says that this comma can send the camera's pictures. A Jetson of before that takes no notice of it, and never answers b'3'.
+# That it takes back what was found on the road in them is in its snapshots (hud_marks.ASKED), not here: a Jetson with an older nap.py
+# would take another command for somebody else's, and never sleep.
 REMOTE = '/usr/bin/python3 -IB /opt/hl-cluster/tools/jetlink/jetson_v3/cluster_link.py video'
 RUN = Path('/run/hl-cluster')
 LINK = Path('/dev/shm/carrot-jetlink.json')  # jetlinkd
@@ -85,7 +88,8 @@ class Vehicle(hud.SnapshotBuilder):
     record['params']['ClusterScreenPreview'] = base64.b64encode(str(preview).encode()).decode()
     link = jetlinkd()
     record.update(door=self.screens.read_door(), saved=self.snapshot, readings=self.offroad(),
-                  errand=link.get('errand') is True, driver=link.get('driver') is True)
+                  errand=link.get('errand') is True, driver=link.get('driver') is True,
+                  road_marks=hud_marks.wanted(onroad, self.params.get_int('ClusterHudDisplayMode')))
     active = onroad or self.params.get_int('ClusterHudDebug') > 0 or preview
     self.interval = 1 / min(20, max(5, self.params.get_int('ClusterHudFps'))) if active else .2
 
@@ -120,32 +124,48 @@ def put_messages(pipe, kind, messages, patience):
       put(pipe, SIZE.pack(kind | len(fragment)) + fragment, max(left, .4))  # one that has begun has to be finished
 
 
+def take(pipe, size, end):
+  data = b''
+  while len(data) < size:
+    if not select.select([pipe], [], [], max(0., end - time.monotonic()))[0]:
+      raise TimeoutError('HUD response')
+    if not (part := pipe.read(size - len(data))):
+      raise ConnectionError('HUD disconnected')
+    data += part
+  return data
+
+
 def send_frame(proc, data, limit=1.5):
+  """b'0': no display wanted, b'1': not connected, b'2': connected, b'3': and it shows the road camera. b'4' and b'5' are b'2' and b'1' with
+  what is on the road, if there is something new: the road camera's pictures are looked at."""
   end = time.monotonic() + limit
   put(proc.stdin, SIZE.pack(len(data)) + data, limit)
-  if not select.select([proc.stdout], [], [], max(0., end - time.monotonic()))[0]:
-    raise TimeoutError('HUD response')
-  response = proc.stdout.read(1)
-  if response not in (b'0', b'1', b'2', b'3'):  # no display wanted, not connected, connected, and it shows the road camera
+  response = take(proc.stdout, 1, end)
+  if response not in (b'0', b'1', b'2', b'3', b'4', b'5'):
     raise ConnectionError('HUD disconnected')
+  if response in (b'4', b'5'):
+    size, = SIZE.unpack(take(proc.stdout, SIZE.size, end))
+    if size > hud.MAX_HUD_BYTES:
+      raise ValueError('HUD size')
+    response += take(proc.stdout, size, end)
   return response
 
 
 class Road:
   """The road camera's recording, sent on as encoderd makes it for the drive: no more work here than to pass it on. And the
-  roads around the car (hud_map.py)."""
-  def __init__(self):
+  roads around the car (hud_map.py), which only the AR view shows."""
+  def __init__(self, roads=True):
     from openpilot.cereal import messaging
     self.poller = messaging.Poller()
     self.sock = messaging.sub_sock('roadEncodeData', self.poller, conflate=False)
     self.epoch, self.seq = time.monotonic_ns(), 0
-    self.map = hud_map.MapSource()
+    self.map = hud_map.MapSource() if roads else None
 
   def ready(self, wait=0., way=0.):
     """What is there, or the first that comes within wait s. way: s that it takes to the panel at present."""
     seen = self.poller.poll(int(wait * 1000))
     ready = [raw for _ in range(8 if seen else 0) if (raw := self.sock.receive(non_blocking=True)) is not None and not self.old(raw, way)]
-    if (raw := self.map.take()) is not None:
+    if self.map is not None and (raw := self.map.take()) is not None:
       ready.append(raw)
     return ready
 
@@ -161,19 +181,21 @@ class Road:
     put_messages(pipe, ROAD, ((raw, self.epoch, first + n) for n, raw in enumerate(ready)), .1)
 
   def close(self):
-    self.map.close()
+    if self.map is not None:
+      self.map.close()
 
 
 class RoadLink:
-  """Road while the Jetson shows it. It is an extra: when it fails, the rest of the cluster goes on without it."""
+  """Road while the Jetson shows it or looks at it. It is an extra: when it fails, the rest of the cluster goes on without it."""
   def __init__(self):
-    self.road, self.retry = None, 0.
+    self.road, self.retry, self.roads = None, 0., True
     self.way = 0.  # s that the last snapshot and its answer took
 
-  def want(self, wanted):
-    if not wanted:
+  def want(self, wanted, roads=True):
+    if not wanted or roads != self.roads:
       self.close()
-    elif self.road is None and time.monotonic() >= self.retry:
+      self.roads = roads
+    if wanted and self.road is None and time.monotonic() >= self.retry:
       self._try(self._open)
 
   def pump(self, proc, wait=0.):
@@ -183,7 +205,7 @@ class RoadLink:
     return ready is not None
 
   def _open(self):
-    self.road = Road()
+    self.road = Road(self.roads)
 
   def _try(self, action):
     try:
@@ -197,6 +219,31 @@ class RoadLink:
     road, self.road = self.road, None
     if road is not None:
       road.close()
+
+
+class Marks:
+  """What the Jetson has found on the road, for the programs here (the web page): as if it had been found here."""
+  def __init__(self):
+    self.pub, self.said = None, None
+
+  def __call__(self, raw):
+    if not raw:
+      return
+    try:
+      from openpilot.cereal import log, messaging
+      with log.Event.from_bytes(raw) as event:
+        if event.which() != 'roadMarks':
+          raise ValueError(event.which())
+      if self.pub is None:
+        self.pub = messaging.PubMaster(['roadMarks'])
+      self.pub.send('roadMarks', raw)
+    except Exception as exc:
+      if repr(exc) != self.said:
+        self.said = repr(exc)
+        print(f'Road marks: {self.said}', flush=True)
+
+
+publish_marks = Marks()
 
 
 class Stop:
@@ -220,7 +267,7 @@ def say_off(proc, vehicle):
     data = vehicle.packet()
     if data is None:
       time.sleep(.02)
-    elif send_frame(proc, data, max(.1, end - time.monotonic())) == b'0':
+    elif send_frame(proc, data, max(.1, end - time.monotonic()))[:1] == b'0':
       return
 
 
@@ -232,7 +279,7 @@ def session(command, params):
   try:
     stop.busy = True
     while enabled(params) and not stop.asked:
-      state = send_frame(proc, b'') if vehicle is None else None
+      state = send_frame(proc, b'')[:1] if vehicle is None else None
       if state == b'0':
         time.sleep(.5)
         continue
@@ -246,16 +293,19 @@ def session(command, params):
         continue
       # At most one outstanding snapshot. Never replay an old SSH backlog after a disconnect.
       began = time.monotonic()
-      state = send_frame(proc, data)
+      answer = send_frame(proc, data)
+      state, looks = answer[:1], answer[:1] in (b'4', b'5')
       road.way = time.monotonic() - began
-      if (state in (b'2', b'3')) != connected:
-        vehicle.connected = connected = state in (b'2', b'3')
+      if (state in (b'2', b'3', b'4')) != connected:
+        vehicle.connected = connected = state in (b'2', b'3', b'4')
         params.put_bool('ClusterHudConnected', connected)
       if state == b'0':
         return
       if stop.asked:
         continue
-      road.want(state == b'3' and params.get_int('ClusterHudDisplayMode') == 4)
+      publish_marks(answer[1:])
+      camera = (looks or state == b'3') and params.get_int('ClusterHudDisplayMode') == 4
+      road.want(looks or camera, camera)
       road.pump(proc)
       need_media = connected and (params.get_bool('IsOnroad') or params.get_int('ClusterHudDebug') > 0)
       if need_media and media is None:
@@ -349,9 +399,9 @@ class RoadForwarder:
   PACKETS = 128  # of 32 KB at most: 2 s and more
   PATIENCE = 1.5  # s. With no picture for this long the panel shows the drawn road anyway.
 
-  def __init__(self):
+  def __init__(self, address=hud_road.ADDRESS):
     self.packets, self.closing = queue.Queue(self.PACKETS), False
-    self.forward = hud_navi.HostForwarder(hud_road.ADDRESS, patience=self.PATIENCE)
+    self.forward = hud_navi.HostForwarder(address, patience=self.PATIENCE)
     self.thread = threading.Thread(target=self._run, name='road-forward', daemon=True)
     try:
       self.thread.start()
@@ -379,21 +429,23 @@ class RoadForwarder:
     self.forward.close()
 
 
-def road_forwarder(video):
+def road_forwarder(video, address=hud_road.ADDRESS):
   if video:
     try:
-      return RoadForwarder()
+      return RoadForwarder(address)
     except RuntimeError as exc:  # The car's data are what counts.
       print(f'Road pictures: {exc!r}', file=sys.stderr, flush=True)
-  return hud_navi.HostForwarder(hud_road.ADDRESS, patience=.02)
+  return hud_navi.HostForwarder(address, patience=.02)
 
 
 def receive(source, output, video=False):
-  """video: the comma can send the road camera's pictures, and does when it is answered b'3'."""
+  """video: the comma can send the road camera's pictures, and does when it is answered b'3'. One whose snapshots ask for what is found in
+  them (hud_marks.ASKED) gets that with b'4', or b'5' without a panel."""
   import fcntl
   with (RUN / 'receiver.lock').open('w') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     media, road = hud_navi.HostForwarder(), road_forwarder(video)
+    keeper, seer = hud_marks.Keeper(RUN), None
     first = True
     last = 0.
     try:
@@ -409,8 +461,17 @@ def receive(source, output, video=False):
         signal.setitimer(signal.ITIMER_REAL, STARTING if first and not data else SILENT)
         if length != size:
           (media if length & MEDIA else road).send(data)
+          if seer is not None and not length & MEDIA:
+            seer.send(data)
           continue
         if data:
+          keeper.want(video and hud_marks.ASKED in data)
+          if (keeper.process is not None) != (seer is not None):
+            if seer is None:
+              seer = road_forwarder(video, hud_marks.ADDRESS)
+            else:
+              seer.close()
+              seer = None
           tmp = PACKET.with_suffix('.tmp')
           now = time.monotonic()
           if now - last >= GAP:
@@ -423,13 +484,20 @@ def receive(source, output, video=False):
             first = False
         active = (RUN / 'active').exists()
         connected = (RUN / 'connected').exists()
-        output.write(b'0' if not active else b'1' if not connected else b'3' if video and (RUN / 'road').exists() else b'2')
+        if active and keeper.ready:
+          found = keeper.answer()
+          output.write((b'4' if connected else b'5') + SIZE.pack(len(found)) + found)
+        else:
+          output.write(b'0' if not active else b'1' if not connected else b'3' if video and (RUN / 'road').exists() else b'2')
         output.flush()
     finally:
       signal.setitimer(signal.ITIMER_REAL, 0)
       PACKET.unlink(missing_ok=True)
+      keeper.close()
       media.close()
       road.close()
+      if seer is not None:
+        seer.close()
 
 
 if __name__ == '__main__':

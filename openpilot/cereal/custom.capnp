@@ -323,7 +323,50 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
 struct CustomReserved9 @0xa1680744031fdb2d {
 }
 
-struct CustomReserved10 @0xcb9fd56c7057593a {
+struct RoadMarks @0xcb9fd56c7057593a {
+  # The road as a tidy drawing, made on the Jetson from the road camera's recording (tools/jetlink/hud_marks.py): parallel lanes
+  # of one width, and what is painted or stands on the road set straight into them. Drawing only: no control code reads it.
+  # Positions are in modelV2's frame (metres; x forward from the camera, y to the right) at timestampEof.
+  frameId @0 :UInt32;
+  timestampEof @1 :UInt64;
+  valid @2 :Bool;
+  speed @3 :Float32;         # m/s and rad/s (positive turns left) at that moment, so a screen can move the drawing on
+  yawRate @4 :Float32;       # between two messages
+  marks @5 :List(Mark);
+  lines @6 :List(Line);      # the lines of the road from left to right. Empty: not known, then modelV2's own are all there is
+  laneCount @7 :UInt8;       # lanes in the driving direction, 0: not sure
+  laneIndex @8 :UInt8;       # the one the car is in, 1: the leftmost (at the center line), 0: not sure
+  posts @9 :List(Post);      # posts standing on the road (lane delineators, bollards)
+  laneWidth @10 :Float32;    # metres, the same for all lanes
+  center @11 :List(Float32); # the middle of the car's lane: x0, y0, x1, y1, ...
+  open @12 :List(Float32);   # where no line is drawn (crosswalks): from x0 to x1, from x2 to x3, ...
+
+  struct Mark {
+    id @0 :UInt32;           # stays the same while the mark is followed
+    kind @1 :Kind;
+    color @2 :Color;
+    alpha @3 :Float32;       # 0..1, fades in and out
+    xy @4 :List(Float32);    # a closed outline: x0, y0, x1, y1, ...
+  }
+  struct Line {
+    place @0 :Int8;          # 0: the left line of the car's lane, 1: its right line, 2: the next one to the right, -1: ... It
+                             # runs (place - 0.5) * laneWidth to the right of the center
+    style @1 :Style;
+    color @2 :Color;
+    alpha @3 :Float32;       # 0..1, fades in and out
+    edge @4 :Bool;           # the road ends here
+  }
+  struct Post {
+    id @0 :UInt32;           # stays the same while the post is followed
+    x @1 :Float32;           # its foot
+    y @2 :Float32;
+    height @3 :Float32;      # metres
+    alpha @4 :Float32;       # 0..1, fades in and out
+    striped @5 :Bool;        # red (orange) with white bands; otherwise plain grey
+  }
+  enum Kind { crosswalk @0; stopLine @1; arrow @2; symbol @3; }
+  enum Color { white @0; yellow @1; blue @2; }
+  enum Style { solid @0; dashed @1; doubleSolid @2; solidDashed @3; dashedSolid @4; }   # left to right
 }
 
 struct CustomReserved11 @0xc2243c65e0340384 {
