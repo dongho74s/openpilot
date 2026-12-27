@@ -73,7 +73,8 @@ def save(record: dict) -> bool:
   changed = record != merged(record["id"])      # not when it is only written again
   try:
     bookmarks.write(record)
-    _unwritten.pop(record["id"], None)
+    if _unwritten.pop(record["id"], None):
+      changed = True      # who read the old file a moment ago no longer finds here what it lacks
     return True
   except OSError as e:
     if record["id"] not in _unwritten:

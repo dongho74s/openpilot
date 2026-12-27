@@ -830,6 +830,24 @@ def test_the_same_written_again_in_vain_is_not_a_change(comma, monkeypatch):
   assert len(looks) == 1 and refused in bookmark_upload._unwritten
 
 
+def test_not_wanted_written_at_last_reaches_who_read_the_old_file(comma, monkeypatch):
+  comma.drive(12)
+  bookmark = comma.tap(9)
+  with monkeypatch.context() as full:
+    full.setattr(bookmarks, "write", lambda *_, **__: (_ for _ in ()).throw(OSError("no space left")))
+    assert bookmark_upload.put_away(bookmark) is False
+  read, again = bookmarks.read, []
+
+  def slow(name):
+    record = read(name)
+    if not again:
+      again.append(1)
+      assert bookmark_upload.put_away(bookmark) is True
+    return record
+  monkeypatch.setattr(bookmarks, "read", slow)
+  assert asyncio.run(bookmark_upload.latest(bookmark_upload.find, bookmark)) is None and again
+
+
 def test_not_wanted_pressed_again_when_there_is_room(comma, monkeypatch):
   comma.drive(12, writing=True)
   bookmark = comma.tap(9)
