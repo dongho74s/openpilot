@@ -874,7 +874,7 @@ def test_the_comma_says_who_is_there(monkeypatch, tmp_path, record, errand, driv
   monkeypatch.setattr(link, 'LINK', tmp_path / 'link')
   if record is not None:
     link.LINK.write_text(record)
-  vehicle = SimpleNamespace(params=SimpleNamespace(get_bool=lambda key: False, get_int=lambda key: 0), snapshot='s', offroad=dict,
+  vehicle = SimpleNamespace(params=SimpleNamespace(get_bool=lambda key: False, get_int=lambda key: 0), snapshot='s', offroad=dict, connected=False,
                             screens=SimpleNamespace(read_preview=lambda params, onroad: 0, read_door=lambda: False))
   data = {'params': {}}
   link.Vehicle.extend(vehicle, data)

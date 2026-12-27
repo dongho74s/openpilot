@@ -89,7 +89,7 @@ class Vehicle(hud.SnapshotBuilder):
     link = jetlinkd()
     record.update(door=self.screens.read_door(), saved=self.snapshot, readings=self.offroad(),
                   errand=link.get('errand') is True, driver=link.get('driver') is True,
-                  road_marks=hud_marks.wanted(onroad, self.params.get_int('ClusterHudDisplayMode')))
+                  road_marks=hud_marks.wanted(onroad, self.params.get_int('ClusterHudDisplayMode'), self.connected))
     active = onroad or self.params.get_int('ClusterHudDebug') > 0 or preview
     self.interval = 1 / min(20, max(5, self.params.get_int('ClusterHudFps'))) if active else .2
 
@@ -438,6 +438,15 @@ def road_forwarder(video, address=hud_road.ADDRESS):
   return hud_navi.HostForwarder(address, patience=.02)
 
 
+def marks_forwarder():
+  """None: it cannot be. The panel gets all else."""
+  try:
+    return road_forwarder(True, hud_marks.ADDRESS)
+  except OSError as exc:
+    print(f'Road marks: {exc!r}', file=sys.stderr, flush=True)
+    return None
+
+
 def receive(source, output, video=False):
   """video: the comma can send the road camera's pictures, and does when it is answered b'3'. One whose snapshots ask for what is found in
   them (hud_marks.ASKED) gets that with b'4', or b'5' without a panel."""
@@ -468,7 +477,9 @@ def receive(source, output, video=False):
           keeper.want(video and hud_marks.ASKED in data)
           if (keeper.process is not None) != (seer is not None):
             if seer is None:
-              seer = road_forwarder(video, hud_marks.ADDRESS)
+              seer = marks_forwarder()
+              if seer is None:
+                keeper.give_up()
             else:
               seer.close()
               seer = None

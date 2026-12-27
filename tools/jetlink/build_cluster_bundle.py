@@ -8,7 +8,7 @@ import subprocess
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
-HOST_TOOLS = ('server.py', 'hud.py', 'hud_protocol.py', 'host_reader.py', 'host_usb.py', 'host_health.py',
+HOST_TOOLS = ('server.py', 'hud.py', 'hud_marks.py', 'hud_protocol.py', 'host_reader.py', 'host_usb.py', 'host_health.py',
               'display_owner.py', 'wifi_protocol.py', 'install_cluster.py', 'update_guard.py')
 
 

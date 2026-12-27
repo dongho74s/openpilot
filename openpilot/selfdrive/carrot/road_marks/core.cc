@@ -230,12 +230,13 @@ extern "C" int rm_posts(const uint8_t *y, const uint8_t *uv, int width, int heig
       if (v1 <= v0) continue;
       const int32_t *p1 = &a[size_t(v1) * W], *p0 = &a[size_t(v0) * W], *q1 = &r[size_t(v1) * W], *q0 = &r[size_t(v0) * W]; const float n = 1.f / (v1 - v0);
       const int lean = int(std::lround(f[B + 1] * (k - .5f)));
-      const float *P = A.data() + lean, *Q = R.data() + lean; const int from = std::max(lo, w + t + 1 - lean), to = std::min(hi, W - w - t - 2 - lean);
+      const float *P = A.data(), *Q = R.data(); const int from = std::max(lo, w + t + 1 - lean), to = std::min(hi, W - w - t - 2 - lean);
       float *__restrict aa = A.data(), *__restrict rr = R.data(), *__restrict ss = S.data(); int32_t *__restrict oo = on.data(), *__restrict ee = red.data();
       for (int j = from + lean - w - t; j < to + lean + w + t; j++) { aa[j] = float(p1[j] - p0[j]) * (n * .25f) - 16.f; rr[j] = float(q1[j] - q0[j]) * (n * .5f); }
       const int32_t bit = 1 << k;      // written so that the compiler does several places at once
       for (int j = from; j < to; j++) {
-        const float c = (P[j - t] + P[j] + P[j + t]) * (1 / 3.f), side = std::max(P[j - w], P[j + w]), e = std::max(Q[j - z], Q[j + z]), d = (Q[j - t] + Q[j] + Q[j + t]) * (1 / 3.f);
+        const int g = j + lean;
+        const float c = (P[g - t] + P[g] + P[g + t]) * (1 / 3.f), side = std::max(P[g - w], P[g + w]), e = std::max(Q[g - z], Q[g + z]), d = (Q[g - t] + Q[g] + Q[g + t]) * (1 / 3.f);
         const float bright = (c - side) / (side + 9.f), color = (d - e) / (std::max(c, 0.f) + 12.f), s = std::max(bright, 2.2f * color);
         oo[j] |= s > .2f ? bit : 0; ee[j] |= color > .08f ? bit : 0; ss[j] += std::min(s, 1.f);
       }

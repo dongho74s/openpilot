@@ -82,7 +82,7 @@ class RemoteSubMaster:
   def __init__(self, services):
     from openpilot.cereal import log
     self.log = log
-    self.services = services
+    self.services, self.marks_said = services, None
     self.forget()
 
   def forget(self):
@@ -94,7 +94,8 @@ class RemoteSubMaster:
     self.generations = {}
     self.last_received = self.last_marks = 0.
     for name in self.services:
-      self.data[name] = self.log.Event.new_message(**{name: {}}) if name != 'liveTracks' else self.log.Event.new_message(liveTracks={})
+      if name != 'roadMarks' or name in self.log.Event.schema.fields:  # not with an older cereal beside a newer cluster
+        self.data[name] = self.log.Event.new_message(**{name: {}})
 
   def __getitem__(self, key):
     return getattr(self.data[key], key)
@@ -112,8 +113,17 @@ class RemoteSubMaster:
     if new is None or new[0] == self.last_marks:
       return
     self.last_marks, raw = new
-    with self.log.Event.from_bytes(raw) as reader:
-      self.data['roadMarks'] = reader.as_builder()
+    try:  # The panel shows all else without it.
+      with self.log.Event.from_bytes(raw) as reader:
+        if reader.which() != 'roadMarks' or not reader.valid:
+          raise ValueError(f'{reader.which()} valid={reader.valid}')
+        self.data['roadMarks'] = reader.as_builder()
+    except Exception as exc:
+      self.alive['roadMarks'] = self.valid['roadMarks'] = False
+      if repr(exc) != self.marks_said:
+        self.marks_said = repr(exc)
+        print(f'Road marks: {self.marks_said}', file=sys.stderr, flush=True)
+      return
     mono = self.data['roadMarks'].logMonoTime
     self.generations['roadMarks'], self.logMonoTime['roadMarks'] = mono, int(mono + clock.shift * 1e9)
     self.recv_time['roadMarks'], self.updated['roadMarks'] = self.last_marks, True

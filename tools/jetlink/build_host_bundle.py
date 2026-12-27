@@ -12,6 +12,7 @@ PATHS = ['LICENSE', 'opendbc_repo/LICENSE', 'openpilot/__init__.py', 'openpilot/
          'openpilot/selfdrive/car/outside_air_temp.py', 'openpilot/selfdrive/car/stock_lane_markings.py',
          'openpilot/selfdrive/car/vehicle_care.py',
          'openpilot/selfdrive/carrot/cluster', 'openpilot/selfdrive/carrot/road_marks',
+         'openpilot/selfdrive/carrot/web/assets/pretty/ego_traverse_mesh.bin',  # the car of ClusterHudDisplayMode 5
          'openpilot/selfdrive/navdy', 'openpilot/selfdrive/carrot/carrot_navi.py',
          'openpilot/selfdrive/carrot/carrot_navi_cereal.py', 'openpilot/selfdrive/carrot/deceleration_source.py',
          'openpilot/selfdrive/carrot/deceleration_display.py', 'openpilot/selfdrive/carrot/carrot_man_input.py',

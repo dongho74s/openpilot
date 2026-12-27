@@ -1,4 +1,5 @@
 """The road camera's pictures are drawn here, of a road that is known, and what is found in them has to be that road."""
+from dataclasses import replace
 import hashlib
 import math
 from pathlib import Path
@@ -101,7 +102,7 @@ class Car(dict):
       carState=SimpleNamespace(standstill=speed == 0), liveCalibration=SimpleNamespace(rpyCalib=ANGLES, height=[HEIGHT]),
       cameraOdometry=SimpleNamespace(trans=[speed, 0., 0.], rot=[0., 0., 0.], timestampEof=round(t * 1e9)), liveTracks=SimpleNamespace(points=[]),
       modelV2=SimpleNamespace(laneLines=lines((1.5 * LANE, LANE / 2, -LANE / 2, -1.5 * LANE)), roadEdges=lines((edge, -1.5 * LANE - .5)),
-                              laneLineProbs=[.3, .95, .95, .9], roadEdgeStds=[.3, .3], leadsV3=[]))
+                              laneLineProbs=[.3, .95, .95, .9], roadEdgeStds=[.3, .3], leadsV3=[], timestampEof=round(t * 1e9)))
     self.updated = dict.fromkeys(self, True)
 
 
@@ -141,6 +142,8 @@ def test_the_road_is_found_as_it_is(driven):
   assert (lines[1]['style'], lines[1]['color']) == ('dashed', 'white')
   assert (lines[2]['style'], lines[2]['color'], lines[2]['edge']) == ('solid', 'white', True)
   assert (last['laneIndex'], last['laneCount']) == (1, 2)
+  assert len(last['leftEdge']) == len(last['rightEdgeAlpha']) == len(last['center']) // 2 and min(last['rightEdgeAlpha']) > .9
+  assert np.abs(np.array(last['rightEdge']) - 1.5 * LANE - .5).max() < .3
 
 
 def test_what_is_painted_is_found_in_its_place(driven):
@@ -184,3 +187,132 @@ def test_nothing_is_said_of_what_is_not_known(core):
   finder._look = lambda picture: None
   assert finder.picture(picture) is None                    # nothing has been looked at yet
   assert math.isclose(finder.known, 100.)
+
+
+class Bare(Road):
+  """Nothing is painted on it."""
+  def picture(self, frame, t, way):
+    width, height = self.size
+    color = np.full(width * height // 4, 128, np.uint8)
+    return Picture(frame, t, self.size, (np.full(width * height, 92, np.uint8), color, color), (width, width // 2, width // 2))
+
+
+@pytest.mark.parametrize('probs, places', [([0., .95, 0., 0.], {0}), ([0., .95, .95, 0.], {0, 1}), ([0., .3, 0., 0.], set())])
+def test_a_line_that_nobody_sees_is_not_drawn(core, probs, places):
+  finder, answer = hud_marks.Finder(core), None
+  road = Bare(min(FOCAL))
+  for n in range(0, 40, 2):
+    car = Car(100 + n * .05)
+    car['modelV2'].laneLineProbs = probs
+    finder.car(car)
+    answer = finder.picture(road.picture(n, 100 + n * .05, 0.)) or answer
+  assert {line['place'] for line in answer['lines'] if line['alpha'] > 0} == places and bool(answer['center']) == bool(places)
+
+
+@pytest.mark.parametrize('moved', [.5, 0.])
+def test_a_line_stays_for_a_moment_without_a_sign_of_it(moved):
+  from openpilot.selfdrive.carrot.road_marks.tidy import ALONG, KEEP, Tidy
+  tidy, x = Tidy(), np.linspace(0, 100, 33)
+  lines = [np.full(33, v) for v in (5.1, 1.7, -1.7, -5.1)]
+  road = SimpleNamespace(shown={}, count=0, index=0)
+  this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=road, time=0., ahead=lambda p: np.asarray(p, float),
+                         posts=SimpleNamespace(posts=[]))
+  shown = []
+  for n in range(200):
+    this.time = n * .1
+    probs = [0., .9, .9 if n < 50 else 0., 0.] if n < 100 else [0., 0., 0., 0.]
+    tidy.follow(this, x, lines, probs, [np.full(33, 9.), np.full(33, -9.)], [2., 2.], moved)
+    told = tidy.tell(this)
+    shown.append({line['place'] for line in told['lines'] if line['alpha'] > .5})
+    assert bool(told['center']) or not told['lines']
+  if not moved:                                             # what was seen is still there: a car that waits at a crosswalk
+    assert shown[40] == {0, 1} == shown[-1]
+    return
+  assert shown[40] == {0, 1} == shown[50 + int(max(KEEP[0] * 10, KEEP[1] / moved)) - 2] and shown[90] == {0}
+  assert not told['center'] and not told['lines'] and len(ALONG) * 2 > 40      # nothing to go by: the screens draw the model's lines
+
+
+def test_what_is_no_number_goes_no_further(core):
+  finder = hud_marks.Finder(core)
+  finder.car(Car(100.))
+  good = finder.model
+  odd = [('cameraOdometry', {'trans': [math.inf, 0., 0.]}), ('cameraOdometry', {'rot': [0., 0., math.nan]}),
+         ('liveCalibration', {'rpyCalib': (math.nan, 0., 0.)}), ('modelV2', {'laneLineProbs': [math.nan] * 4}), ('modelV2', {'laneLineProbs': [.5] * 3})]
+  for name, values in odd:
+    car = Car(100.05)
+    car[name].__dict__.update(values)
+    car.updated = {key: key == name for key in car}
+    finder.car(car)
+    assert finder.heard == 100. and finder.angles == ANGLES and finder.model is good
+  car = Car(100.1)
+  lead = [SimpleNamespace(prob=.9, x=x, y=y) for x, y in (([14.], []), ([9.], [math.nan]), ([20.], [1.]))]
+  car['modelV2'].leadsV3 = lead
+  car['liveTracks'] = SimpleNamespace(points=[SimpleNamespace(dRel=9., yRel=math.nan, vRel=9.)])
+  finder.car(car)
+  assert finder.model[-1] == [(20., -1.)] and finder.others == [] and math.isclose(finder.heard, 100.1)
+  car['modelV2'].laneLines[2].y = car['modelV2'].laneLines[2].y[:20]
+  before = finder.model
+  finder.car(car)
+  assert finder.model is before
+
+
+@pytest.mark.parametrize('silent', ['cameraOdometry', 'modelV2'])
+def test_pictures_alone_are_not_enough(core, silent):
+  finder, said = hud_marks.Finder(core), []
+  finder._look = lambda picture: setattr(finder.marks, 'placed', True)
+  finder.marks.message = dict
+  for n in range(60):
+    car = Car(100 + n * .05)
+    if n > 20:
+      car.updated[silent] = False
+    finder.car(car)
+    if finder.picture(SimpleNamespace(frame_id=n, t=100 + n * .05)):
+      said.append(n)
+  assert 20 < max(said) <= 30
+
+
+def test_the_picture_is_laid_out_anew_when_its_measures_change(core):
+  finder, road, placed = hud_marks.Finder(core), Bare(min(FOCAL)), []
+  finder.marks.see = lambda *_: None
+  finder.car(Car(100.))
+  picture = road.picture(0, 100., 0.)
+  finder._look(picture)
+  placed.append(finder.marks.placed)
+  finder.height = HEIGHT + .3                               # the angles are the same
+  finder._look(picture)
+  placed.append(finder.marks.placed)
+  width, height = road.size
+  wide = np.full((width // 2 + 32) * (height // 2), 128, np.uint8)
+  finder._look(replace(picture, planes=(picture.planes[0], wide, wide), strides=(width, width // 2 + 32, width // 2 + 32)))
+  placed.append(finder.marks.placed)
+  assert len(set(placed)) == 3 and finder.marks.uv_stride == width + 64
+
+
+def test_an_arrow_and_a_crosswalk_have_different_names(core):
+  from openpilot.selfdrive.carrot.road_marks.tidy import Row, Tidy
+  tidy = Tidy()
+  tidy.middle, tidy.on, tidy.want, tidy.pose = np.zeros(23), 1., {0, 1}, np.zeros(3)
+  tidy.rows = [Row(1, np.array([32., 0.]), kind='crosswalk', length=4., skew=0., tilted=False, color='white', left=0, right=1, bad=0, good=9)]
+  tidy.arrows = [Row(1, np.array([14., 0.]), kind='arrow', thing=1, lane=0, votes={}, shape='straight')]
+  tidy.rows[0].alpha = tidy.arrows[0].alpha = 1.
+  names = [mark['id'] for mark in tidy.tell(SimpleNamespace(pose=np.zeros(3), time=1., ahead=lambda p: np.asarray(p, float)))['marks']]
+  assert len(names) > 3 and len(set(names)) == len(names)
+
+
+@pytest.mark.parametrize('row', [True, False])
+def test_a_crosswalk_does_not_go_with_the_lines(row):
+  """Nobody sees a line any more where the crosswalk begins."""
+  from openpilot.selfdrive.carrot.road_marks.tidy import Row, Tidy
+  tidy, x = Tidy(), np.linspace(0, 100, 33)
+  this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=SimpleNamespace(shown={}, count=0, index=0), time=0.,
+                         ahead=lambda p: np.asarray(p, float), posts=SimpleNamespace(posts=[]))
+  for n in range(200):
+    this.time = n * .1
+    lines, edges = ([np.full(33, v) for v in side] for side in ((5.1, 1.7, -1.7, -5.1), (9., -9.)))
+    tidy.follow(this, x, lines, [0., .9, .9, 0.] if n < 50 else [0.] * 4, edges, [2., 2.], .5)
+    if row:
+      tidy.blind = 0.
+      if not tidy.rows:
+        tidy.rows = [Row(1, np.array([8., 0.]), kind='crosswalk', length=4., skew=0., tilted=False, color='white', left=0, right=1, bad=0, good=9)]
+    told = tidy.tell(this)
+  assert not [line for line in told['lines'] if line['alpha'] > 0] and bool(told['center']) == row == bool(told['marks'])

@@ -340,6 +340,10 @@ struct RoadMarks @0xcb9fd56c7057593a {
   laneWidth @10 :Float32;    # metres, the same for all lanes
   center @11 :List(Float32); # the middle of the car's lane: x0, y0, x1, y1, ...
   open @12 :List(Float32);   # where no line is drawn (crosswalks): from x0 to x1, from x2 to x3, ...
+  leftEdge @13 :List(Float32);       # how far the road reaches (its kerb) to the left of the center, in metres at each of the center's
+  leftEdgeAlpha @14 :List(Float32);  # points, and how much of that is to be drawn there, 0..1: nothing where a side street opens
+  rightEdge @15 :List(Float32);      # to the right, positive too
+  rightEdgeAlpha @16 :List(Float32);
 
   struct Mark {
     id @0 :UInt32;           # stays the same while the mark is followed

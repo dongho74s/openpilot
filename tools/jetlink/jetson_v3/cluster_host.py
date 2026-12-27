@@ -459,7 +459,7 @@ def start(cluster):
       if alone:
         dismiss(screens)
       hold = screens.read_hold()
-      if (not alone and not onroad and params.get_int('ClusterHudDisplayMode') in (3, 4) and not screens.read_quiet()
+      if (not alone and not onroad and params.get_int('ClusterHudDisplayMode') in (3, 4, 5) and not screens.read_quiet()
           and (hold is None or hold[0] == screens.WELCOME)):
         screens.write_hold(screens.WELCOME, time.time() + screens.WELCOME_S)  # noqa: TID251
         if waits := woke > 0 and not told:

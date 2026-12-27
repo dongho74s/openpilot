@@ -108,7 +108,7 @@ class RoadMarks:
   # ---- where the camera sees what ----
   def place(self, view_from_road, intrinsics, width, height, stride, uv_stride=None):
     """view_from_road: 3 x 4, x ahead, y left, z up from the road under the camera"""
-    key = np.round(view_from_road, 4).tobytes(), width, height, stride
+    key = np.round(view_from_road, 4).tobytes(), width, height, stride, uv_stride
     if key == self.placed:
       return
     if self.core is None:

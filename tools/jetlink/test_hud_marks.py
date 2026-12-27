@@ -38,11 +38,13 @@ def write(run, raw, ago=0.):
 def test_only_somebody_who_looks_has_it_done(monkeypatch, tmp_path):
   stamp = tmp_path / 'stamp'
   monkeypatch.setattr(hud_marks, 'LOOKED_AT', stamp)
-  assert hud_marks.wanted(True, 3) and not hud_marks.wanted(True, 4) and not hud_marks.wanted(False, 3)
+  assert hud_marks.wanted(True, 3, True) and hud_marks.wanted(True, 5, True)
+  assert not hud_marks.wanted(True, 4, True) and not hud_marks.wanted(False, 3, True) and not hud_marks.wanted(False, 5, True)
+  assert not hud_marks.wanted(True, 3, False)                         # no panel there
   stamp.touch()
-  assert hud_marks.wanted(True, 4) and hud_marks.wanted(True, 0) and not hud_marks.wanted(False, 4)
+  assert hud_marks.wanted(True, 4, True) and hud_marks.wanted(True, 1, False) and not hud_marks.wanted(False, 4, True)
   os.utime(stamp, (time.time() - 10,) * 2)
-  assert not hud_marks.wanted(True, 4)
+  assert not hud_marks.wanted(True, 4, True)
 
 
 def test_the_page_and_the_jetson_mean_the_same_file():
@@ -78,6 +80,8 @@ def test_the_program_runs_as_long_as_it_is_asked_for(program):
   assert keeper.answer() == message(3) and keeper.answer() == b''     # each only once
   write(program.run, message(2), ago=2.)
   assert keeper.answer() == b''                                       # too old
+  write(program.run, bytes(hud_marks.MOST + 1))
+  assert keeper.answer() == b''                                       # the comma would not take it, and hang up
   process = keeper.process
   keeper.want(False)
   assert process.poll() is not None and not (program.run / 'marks').exists() and not (program.run / 'marks-ready').exists()
@@ -141,6 +145,43 @@ def test_the_answer_brings_back_what_was_found(program, monkeypatch, connected, 
   assert (run / 'started').read_text() == 'x'
 
 
+def test_without_its_socket_the_rest_goes_on(program, monkeypatch, capsys):
+  monkeypatch.setattr(link, 'RUN', program.run)
+  monkeypatch.setattr(link, 'PACKET', program.run / 'snapshot')
+  monkeypatch.setattr(hud_marks.Keeper.__init__, '__defaults__', (program.run, hud_marks.PYTHON))
+  for name in ('active', 'connected'):
+    (program.run / name).touch()
+
+  def forwarder(address=link.hud_navi.ADDRESS, patience=0.):
+    if address == hud_marks.ADDRESS:
+      raise OSError('no socket')
+    return SimpleNamespace(send=lambda data: None, close=lambda: None)
+  monkeypatch.setattr(link.hud_navi, 'HostForwarder', forwarder)
+  car, output = b'{"road_marks":true}', io.BytesIO()
+  link.receive(io.BytesIO((link.SIZE.pack(len(car)) + car) * 3), output, True)
+  assert output.getvalue() == b'222' and capsys.readouterr().err.count('no socket') == 1
+
+
+@pytest.mark.parametrize('raw', [
+  b'12345678', message()[:40], log.Event.new_message(carState={}).to_bytes(), log.Event.new_message(valid=False, roadMarks={}).to_bytes()])
+def test_the_panel_gets_all_else_when_a_message_is_broken(monkeypatch, tmp_path, capsys, raw):
+  import hud
+  monkeypatch.setattr(hud.hud_marks, 'RUN', tmp_path)
+  monkeypatch.setattr(hud, 'clock', SimpleNamespace(shift=1.))
+  sm = hud.RemoteSubMaster(['carState', 'roadMarks'])
+  monkeypatch.setattr(sm, '_car', lambda: sm.alive.update(carState=True))
+  write(tmp_path, raw)
+  sm.update()
+  assert sm.alive == {'carState': True, 'roadMarks': False} and not sm.valid['roadMarks'] and not sm.updated['roadMarks']
+  time.sleep(.002)
+  write(tmp_path, raw)
+  sm.update()
+  assert capsys.readouterr().err.count('Road marks') == 1
+  write(tmp_path, message(3))
+  sm.update()
+  assert sm.alive['roadMarks'] and sm.valid['roadMarks'] and sm.updated['roadMarks'] and sm['roadMarks'].laneCount == 3
+
+
 def test_a_comma_of_before_is_answered_as_before(program, monkeypatch):
   monkeypatch.setattr(link, 'RUN', program.run)
   monkeypatch.setattr(link, 'PACKET', program.run / 'snapshot')
@@ -179,7 +220,7 @@ def test_a_long_answer_is_taken_whole():
     link.send_frame(jetson(b'4' + link.SIZE.pack(50) + b'half'), b'x')
 
 
-@pytest.mark.parametrize('mode, roads', [(3, False), (4, True)])
+@pytest.mark.parametrize('mode, roads', [(3, False), (4, True), (5, False)])
 def test_the_pictures_are_sent_and_what_comes_back_is_published(monkeypatch, mode, roads):
   said, on, published = [], iter([True] * 3 + [False] * 2), []
   answers = iter([b'2', b'4' + message(), b'5'])

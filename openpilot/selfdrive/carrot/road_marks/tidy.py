@@ -6,11 +6,13 @@ from collections import defaultdict
 
 import numpy as np
 
+from openpilot.selfdrive.carrot.road_marks.edges import Edge
 from openpilot.selfdrive.carrot.road_marks.shapes import outlines
 
 ALONG = np.arange(-10., 101., 5.)     # where the middle of the lane is told, metres ahead
 FIT = np.arange(0., 81., 4.)
 HOLD = .8                             # s something must look otherwise before it is shown so
+KEEP = 2., 15.                        # s and m a line stays without a sign of it: for as long as the car stands
 PITCH = .9                            # from one bar of a crosswalk to the next
 LAST = 60.                            # up to where marks are told
 
@@ -22,6 +24,7 @@ def number(*name):
 class Line:
   def __init__(self, look):
     self.look, self.other, self.since, self.alpha = look, None, 0., 0.
+    self.met = 0., 0.                             # when there was last a sign of it, and m since
 
   def hold(self, look, now):
     if look == self.look:
@@ -49,7 +52,8 @@ class Tidy:
     self.on, self.blind, self.time = 0., 0., None
     self.lines, self.rows, self.arrows, self.posts, self.beside, self.oncoming = {}, [], [], {}, {}, 0.
     self.facing = 0.                              # how sure there is a lane the other way
-    self.want, self.stand, self.first, self.last, self.more = set(), [], 0, 1, 0
+    self.edges = Edge(), Edge()                   # left, right
+    self.want, self.span, self.stand, self.first, self.last, self.more = set(), (0, 1), [], 0, 1, 0
 
   # ---- the way, as y (left positive) at ALONG ----
   def carry(self, marks):
@@ -62,6 +66,9 @@ class Tidy:
     if (np.diff(p[:, 0]) < .5).any():             # turned too far away from it
       self.reset()
       return
+    way = -float(marks.ahead(self.pose[:2])[0])
+    for edge in self.edges:
+      edge.move(max(way, 0.))
     end = p[-1] + (p[-1] - p[-2]) * 20
     self.middle = np.interp(ALONG, np.append(p[:, 0], end[0]), np.append(p[:, 1], end[1]))
     self.pose = marks.pose.copy()
@@ -95,6 +102,8 @@ class Tidy:
       self.middle = self.middle + n * self.width
       self.lines = {k + n: v for k, v in self.lines.items()}
       self.beside = {k + n: v for k, v in self.beside.items()}
+      self.edges[0].aside(-n * self.width)
+      self.edges[1].aside(n * self.width)
       for a in self.arrows:
         a.lane -= n
       for a in self.rows:
@@ -126,6 +135,14 @@ class Tidy:
       return
     self.pose = marks.pose.copy()
     self.road_lines(marks, x, probs, lines, edges, stds, marks.road, marks.time or 0., moved)
+    if self.blind <= 14:
+      for n, (edge, line) in enumerate(zip(self.edges, self.last_lines(), strict=True)):
+        p, end = self.of(np.stack([x, edges[n]], 1)), self.lines.get(self.span[n])
+        edge.see(p[:, 0], p[:, 1] * (1 - 2 * n), float(stds[n]), line, end is not None and end.look[2] and self.span[n] in self.want)
+
+  def last_lines(self):
+    """m from the middle of the lane to the last line on the left and on the right"""
+    return self.side(self.span[0]), -self.side(self.span[1])
 
   def lanes(self, at):
     """left and right side of the lanes around, at places ahead"""
@@ -190,18 +207,22 @@ class Tidy:
     if not road.count:
       for k, end, std, sign in ((first - more, ends[0], stds[0], 1), (last, ends[1], stds[1], -1)):
         want[k] = (*want[k][:2], bool(want[k][2] or std < .9 and sign * (end - self.side(k)) < .5 * self.width))
-    self.want = set(want)
+    self.span, self.want = (min(want), max(want)), set()
     for k, look in want.items():
-      line = self.lines.get(k)
-      if line is None:
-        self.lines[k] = Line(look)
-      else:
-        line.hold(look, now)
+      line, sign = self.lines.get(k), road.count or k in seen or k < 0 or k > 1
+      if line is None and sign:
+        line = self.lines[k] = Line(look)
+      if line is None:                            # neither the picture nor the model knows of one there
+        continue
+      line.hold(look, now)
+      line.met = (now, 0.) if sign else (line.met[0], line.met[1] + moved)
+      if now - line.met[0] < KEEP[0] or line.met[1] < KEEP[1]:
+        self.want.add(k)
 
   def across(self, marks, walks):
     """crosswalks and stop lines: from one side of the road to the other"""
     met = set()
-    left, right = min(self.want), max(self.want)
+    left, right = self.span
     found = []
     for w in walks:
       p = np.array([b[1] for b in w['bars']])
@@ -297,7 +318,7 @@ class Tidy:
     place = .5 - q[:, 1] / self.width
     near = np.round(place).astype(int)
     off = (place - near) * self.width
-    low, high = min(self.want) - 1.2 / self.width, max(self.want) + 1.2 / self.width
+    low, high = self.span[0] - 1.2 / self.width, self.span[1] + 1.2 / self.width
     for k in sorted(set(near)):
       row = [n for n in np.argsort(q[:, 0]) if near[n] == k and abs(off[n]) < .9 and low < place[n] < high]
       if not row:
@@ -328,7 +349,7 @@ class Tidy:
       self.reset()
       return self.tell(marks)
     up, down = step / .4, step / .5
-    self.on = max(self.on - down, 0.) if self.blind > 14 else min(self.on + up, 1.)
+    self.on = max(self.on - down, 0.) if self.blind > 14 or not (self.want or self.rows or self.arrows) else min(self.on + up, 1.)
     for k in list(self.lines):
       line = self.lines[k]
       line.alpha = min(line.alpha + up, 1.) if k in self.want else line.alpha - down
@@ -348,23 +369,30 @@ class Tidy:
       alpha = round(r.alpha * self.on, 3)
       if r.kind == 'stopLine':
         a, b = self.side(r.left), self.side(r.right)
-        self.outline(marked, number(r.name), r.kind, r.color, alpha, x, [(-.22, a), (-.22, b), (.22, b), (.22, a)])
+        self.outline(marked, number(r.kind, r.name), r.kind, r.color, alpha, x, [(-.22, a), (-.22, b), (.22, b), (.22, a)])
         continue
       free += [round(x - r.length / 2 - .5, 2), round(x + r.length / 2 + .5, 2)]
       for n in range(math.ceil(r.left * self.width / PITCH - .25), math.floor(r.right * self.width / PITCH + .25)):
         d = self.side(0) - (n + .5) * PITCH              # the same bars, however many lanes it has
         a, b, h = d + PITCH / 4, d - PITCH / 4, r.length / 2
-        self.outline(marked, number(r.name, n), r.kind, r.color, alpha, x + r.skew * d * r.tilted, [(-h, a), (-h, b), (h, b), (h, a)])
+        self.outline(marked, number(r.kind, r.name, n), r.kind, r.color, alpha, x + r.skew * d * r.tilted, [(-h, a), (-h, b), (h, b), (h, a)])
     at = {id(a): float(self.of(marks.ahead(a.p))[0, 0]) for a in self.arrows}
     for a in self.arrows:
       beside = [v for v in at.values() if abs(v - at[id(a)]) < 3]      # those of the lanes side by side in one row
       x = sum(beside) / len(beside)
       if x < LAST:
         for k, ring in enumerate(outlines(a.shape)):
-          self.outline(marked, number(a.name, k), a.kind, 'white', round(a.alpha * self.on, 3), x, ring + (0., a.lane * self.width))
+          self.outline(marked, number('arrow', a.name, k), a.kind, 'white', round(a.alpha * self.on, 3), x, ring + (0., a.lane * self.width))
     free = [v for a in sorted(zip(free[::2], free[1::2], strict=True)) for v in a]
-    return dict(lines=lines, laneWidth=round(self.width, 3), center=np.column_stack([ALONG, -self.middle]).round(3).ravel().tolist(), open=free,
-                marks=marked, posts=self.row_posts(marks, step))
+    posts = self.row_posts(marks, step)
+    if self.on <= 0:                              # the screens draw the model's lines then
+      return dict(lines=[], center=[], open=[], marks=[], posts=[], laneWidth=0.)
+    told = {}
+    for name, edge, line in zip(('leftEdge', 'rightEdge'), self.edges, self.last_lines(), strict=True):
+      far, alpha = edge.tell(ALONG, line, step)
+      told |= {name: far.round(3).tolist(), name + 'Alpha': (alpha * self.on).round(3).tolist()}
+    return dict(told, lines=lines, laneWidth=round(self.width, 3), center=np.column_stack([ALONG, -self.middle]).round(3).ravel().tolist(), open=free,
+                marks=marked, posts=posts)
 
   def outline(self, out, name, kind, color, alpha, x, ring):
     ring = np.asarray(ring, float)

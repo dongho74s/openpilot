@@ -5,6 +5,7 @@ A program of its own, so that neither the panel nor the driving model has to wai
 the comma asks for it. The recording comes as for the AR view (hud_road), what the car does out of the snapshots.
 """
 from collections import deque
+import math
 import os
 from pathlib import Path
 import select
@@ -20,6 +21,7 @@ ASKED = b'"road_marks":true'  # in the comma's snapshot. No other text in it can
 LOOKED_AT = Path('/dev/shm/road-marks-wanted')  # on the comma: server/features/viz_can.py touches it while somebody has that page open
 SERVICES = 'modelV2', 'cameraOdometry', 'liveCalibration', 'liveTracks', 'carState'
 FRESH = .5     # s
+MOST = 1 << 16  # bytes of a message: a crowded road has 10 KB
 AGAIN = 20.    # s until it is started once more after it has ended by itself
 APART = 4, 3., 10  # it looks at a picture this many after the one before and so many metres on, or after so many when it stands
 EVERY = 2      # pictures for one answer
@@ -36,15 +38,17 @@ def told(run, after=0.):
     at, = HEADER.unpack_from(data)
   except (OSError, struct.error):
     return None
-  return (at, data[HEADER.size:]) if at != after and 0 <= time.monotonic() - at < FRESH else None
+  if at == after or len(data) > HEADER.size + MOST or not 0 <= time.monotonic() - at < FRESH:
+    return None
+  return at, data[HEADER.size:]
 
 
-def wanted(onroad, mode):
-  """On the comma: whether there is somebody to see it."""
+def wanted(onroad, mode, panel):
+  """On the comma: whether there is somebody to see it, on the panel or in the web page."""
   if not onroad:
     return False
   try:
-    return mode == 3 or 0 <= time.time() - LOOKED_AT.stat().st_mtime < 3
+    return panel and mode in (3, 5) or 0 <= time.time() - LOOKED_AT.stat().st_mtime < 3
   except OSError:
     return False
 
@@ -85,9 +89,17 @@ class Keeper:
     process, self.process = self.process, None
     process.stdin.close()
     process.kill()
-    process.wait()
+    try:
+      process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+      pass  # The car's data must not wait for it.
     for name in ('marks-ready', 'marks'):
       (self.run / name).unlink(missing_ok=True)
+
+  def give_up(self):
+    """It cannot be given pictures: not before some time again."""
+    self.close()
+    self.retry = time.monotonic() + AGAIN
 
   def close(self):
     if self.process is not None:
@@ -102,36 +114,45 @@ class Finder:
     self.way = deque(maxlen=40)  # s, m/s, rad/s (left positive), not used yet
     self.model = self.angles = self.view = None
     self.others, self.standing, self.height = [], False, HEIGHT
+    self.heard = self.modelled = None  # s, the newest of either
     self.frame, self.far, self.since, self.count = None, 0., 99, 0
 
   @property
   def known(self):
     """Up to when it is known what the car did."""
-    return self.way[-1][0] if self.way else self.marks.time
+    return self.heard
 
   def car(self, sm):
+    """Nothing that is no number goes further: it would stay in the map, and the finder's C++ makes places in arrays of it."""
     import numpy as np
     if sm.updated['carState']:
       self.standing = bool(sm['carState'].standstill)
     if sm.updated['cameraOdometry']:
       o = sm['cameraOdometry']
-      if len(o.trans) == 3 and len(o.rot) == 3:
-        self.way.append((o.timestampEof * 1e-9, 0. if self.standing else max(float(o.trans[0]), 0.), 0. if self.standing else -float(o.rot[2])))
+      if len(o.trans) == 3 and len(o.rot) == 3 and np.isfinite([o.trans[0], o.rot[2]]).all():
+        self.heard = o.timestampEof * 1e-9
+        self.way.append((self.heard, 0. if self.standing else max(float(o.trans[0]), 0.), 0. if self.standing else -float(o.rot[2])))
     if sm.updated['liveCalibration']:
       c = sm['liveCalibration']
-      if len(c.rpyCalib) == 3:
+      if len(c.rpyCalib) == 3 and np.isfinite(c.rpyCalib).all():
         self.angles = tuple(c.rpyCalib)
         self.height = float(c.height[0]) if len(c.height) and 1. < c.height[0] < 2. else HEIGHT
     if sm.updated['liveTracks']:
       speed = self.way[-1][1] if self.way else self.marks.speed
-      self.others = [(p.dRel + 1.52, p.yRel) for p in sm['liveTracks'].points if abs(p.vRel + speed) > 2.5 and p.dRel < 45]
+      self.others = [(p.dRel + 1.52, p.yRel) for p in sm['liveTracks'].points
+                     if abs(p.vRel + speed) > 2.5 and -5 < p.dRel < 45 and math.isfinite(p.yRel)]
     if sm.updated['modelV2']:
       m = sm['modelV2']
-      if len(m.laneLines) == 4 and len(m.roadEdges) == 2 and len(m.laneLines[0].x) == len(m.laneLines[0].y) == len(m.roadEdges[0].y) > 9:
+      lines = [*m.laneLines, *m.roadEdges]
+      if len(m.laneLines) == 4 and len(m.roadEdges) == 2 and {len(line.y) for line in lines} == {len(m.laneLines[0].x)} != {0}:
         def left(lines):
           return -np.array([line.y for line in lines], np.float32)
-        self.model = (np.array(m.laneLines[0].x, np.float32), left(m.laneLines), np.array(m.laneLineProbs, np.float32), left(m.roadEdges),
-                      np.array(m.roadEdgeStds, np.float32), [(lead.x[0], -lead.y[0]) for lead in m.leadsV3 if lead.prob > .5 and len(lead.x)])
+        model = [np.array(m.laneLines[0].x, np.float32), left(m.laneLines), np.array(m.laneLineProbs, np.float32),
+                 left(m.roadEdges), np.array(m.roadEdgeStds, np.float32)]
+        if all(np.isfinite(part).all() for part in model) and len(model[2]) == 4 and len(model[4]) == 2:
+          leads = [(lead.x[0], -lead.y[0]) for lead in m.leadsV3 if lead.prob > .5 and len(lead.x) and len(lead.y)]
+          self.model = *model, [lead for lead in leads if np.isfinite(lead).all()]
+          self.modelled = m.timestampEof * 1e-9
 
   def _to(self, t, speed, turn):
     marks = self.marks
@@ -142,7 +163,9 @@ class Finder:
 
   def picture(self, picture):
     """The answer as plain values, or None: not at every picture, or it is not known enough yet."""
-    if self.model is None or self.angles is None:
+    if self.model is None or self.angles is None or self.heard is None:
+      return None
+    if picture.t - min(self.heard, self.modelled) > FRESH:  # Nobody knows where the car is by now. Only the camera still works.
       return None
     now = self.marks.speed, self.marks.turn
     while self.way and self.way[0][0] <= picture.t:
@@ -173,9 +196,12 @@ class Finder:
     (width, height), focal = picture.size, FOCAL.get(picture.size)
     if focal is None:
       raise ValueError(f'Camera {picture.size}')
-    if self.view is None or max(abs(a - b) for a, b in zip(self.angles, self.view[0], strict=True)) > TURNED:
-      self.view = self.angles, get_view_frame_from_road_frame(*self.angles, self.height)
-    stride, half = picture.strides[:2]
+    angles = *self.angles, self.height / 10  # 2 cm count as much
+    if self.view is None or max(abs(a - b) for a, b in zip(angles, self.view[0], strict=True)) > TURNED:
+      self.view = angles, get_view_frame_from_road_frame(*self.angles, self.height)
+    stride, half, other = picture.strides
+    if half != other:
+      raise ValueError(f'Strides {picture.strides}')
     # as the camera has it: Y, then U and V by turns
     raw = np.empty(stride * height + 2 * half * (height // 2), np.uint8)
     raw[:stride * height] = picture.planes[0][:stride * height]
@@ -198,10 +224,20 @@ def serve(run):
   reader = hud_road.RoadReader(run / 'marks-ready', ADDRESS, plain=True)
   reader.show = pictures.append
   temporary, said = run / 'marks.tmp', None
+
+  def say(exc):
+    nonlocal said
+    if repr(exc) != said:
+      said = repr(exc)
+      print(f'Road marks: {said}', file=sys.stderr, flush=True)
+
   try:
     while not reader.failed and not select.select([sys.stdin], [], [], 0)[0]:
-      sm.update()
-      finder.car(sm)
+      try:
+        sm.update()
+        finder.car(sm)
+      except Exception as exc:
+        say(exc)
       if not pictures:
         time.sleep(.005)
         continue
@@ -210,18 +246,20 @@ def serve(run):
         time.sleep(.005)
         continue
       pictures.popleft()
+      if time.monotonic() - picture.taken > FRESH:
+        continue
       try:
         answer = finder.picture(picture)
         if answer is not None:
           made = time.monotonic()
           event = log.Event.new_message(logMonoTime=round((made - hud_protocol.clock.shift) * 1e9), valid=True, roadMarks=answer)
-          temporary.write_bytes(hud_protocol.HEADER.pack(made) + event.to_bytes())
+          if len(raw := event.to_bytes()) > MOST:
+            raise ValueError(f'{len(raw)} bytes')
+          temporary.write_bytes(hud_protocol.HEADER.pack(made) + raw)
           os.replace(temporary, run / 'marks')
       except Exception as exc:
         finder = Finder(finder.marks.lib)
-        if repr(exc) != said:
-          said = repr(exc)
-          print(f'Road marks: {said}', file=sys.stderr, flush=True)
+        say(exc)
   finally:
     reader.close()
     temporary.unlink(missing_ok=True)
