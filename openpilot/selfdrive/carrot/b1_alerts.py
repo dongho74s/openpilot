@@ -25,6 +25,7 @@
 보드 없이 OBD 동글과 wayon key만 있으면, 동글로 되는 앱 명령(창문·썬루프·경적)과 상태만 맡는다(without_board).
 같은 콤마의 b1 명령이나 그 등록 화면이 보드를 쓰려 하면(want 파일) 비켜 준다.
 지하 몇 층에 세웠는지도 여기서 센다(parking_floor). 이 프로그램이 돌지 않는 차에서는 wayon_cloud_uploader가 센다.
+시동이 켜진 동안 보드가 듣는 저속 CAN은 주행 로그(rlog)에 같이 남는다(b1_log). 따로 켜는 설정은 없다.
 세워 둔 동안 보드 펌웨어가 저장소에 든 것보다 낮으면 같은 연결로 저절로 올린다(b1_update).
 설정: LowCanSeatAlerts(시트 진동), LowCanPhone(휴대폰 앱), LowCanReverseHazard(후진 비상등 0~2, 기본 꺼짐),
 ObdTrunkLight(밤에 트렁크를 열면 후진등), LowCanKeyPhoto(열쇠 잠금 두 번이면 주차 사진). 뒤의 둘은 b1_parked가 맡는다.
@@ -397,6 +398,7 @@ async def run():
   from openpilot.common.params import Params
   from openpilot.common.swaglog import cloudlog
   from openpilot.selfdrive.carrot.b1_can import Board
+  from openpilot.selfdrive.carrot.b1_log import Tape
   from openpilot.selfdrive.carrot.b1_remote import HighSpeed, Remote
   from openpilot.selfdrive.carrot.b1_update import Updater
   log, inputs, lock = cloudlog.info, Inputs(), Lock()
@@ -404,6 +406,7 @@ async def run():
   load, obd, photo = (Switch(params, name, unknown=False) for name in ('ObdTrunkLight', 'ObdControl', 'LowCanKeyPhoto'))
   remote = Remote(log, high=HighSpeed(), phone=Switch(params, 'LowCanPhone'), alone=read_key() is None, load=lambda: load() and obd(), photo=photo)
   updater = remote.updater = Updater(log, HOME)
+  remote.tape = Tape(log)
   server = await remote.serve()
   watch = asyncio.create_task(remote.watch())
   floor = asyncio.create_task(ParkingFloor(Motion(inputs.sm)).watch(log))   # 지하 몇 층에 세웠는지

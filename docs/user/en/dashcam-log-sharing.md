@@ -151,6 +151,8 @@ Use the segment menu's `qcamera`, `rlog`, or `qlog` download only when a special
 
 Uploaded data may include road video, location and vehicle-state logs, device identifiers, vehicle name, branch, and commit information. With the WIP-FR default it is stored on the branch maintainer's server, and a log upload creates no public viewer link. Only clips you share yourself with `Share` above get a public link. Recheck the selected time and segments before uploading. The default upload sends only `qcamera` and `rlog`; choosing `All files in selected folders` also uploads the driver-facing `dcamera`, which can show the driver's face.
 
+On a GM car with the ESP32 board connected, `rlog` also holds every low-speed CAN signal the board hears while the ignition is on (since 2026-12-27). It is used for problems the comma cannot hear by itself, such as cluster telltales and doors. Nothing is filtered out, so **it includes the car's Wi-Fi name and password, the VIN, the location, and smart key and immobilizer signals.** Do not hand an `rlog` to anyone but the maintainer or post it in public. If you use the car's Wi-Fi and worry about the password, change it on the car's screen after sending a log. Older logs, and logs from cars without the board, do not contain it.
+
 ## Related guides
 
 - [Carrot Web User Guide](carrot-web.md)

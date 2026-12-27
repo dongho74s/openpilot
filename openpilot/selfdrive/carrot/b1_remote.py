@@ -9,6 +9,7 @@
 - 앱을 열었을 때 온도가 묵었으면 자는 차를 한 번 깨워 새로 듣는다. 한 시간마다 저절로 오는 새로고침(REFRESH)으로는 깨우지 않는다.
 
 - 세워 둔 동안 어두울 때 트렁크를 열면 동글로 후진등을 켜고, 열쇠 잠금 단추 두 번이면 주차 사진을 찍게 한다(b1_parked).
+- 시동이 켜진 동안 보드가 듣는 저속 CAN을 주행 로그에 남긴다(b1_log). 그것만 하려고 받는 동안(streaming == LOG)에는 여기서 풀어 쓰지 않는다.
 - 보드 없이 OBD 동글만 있는 콤마에서도 돈다(alone). 그때는 창문·썬루프·경적과, 동글과 고속 CAN에서 읽히는 상태만 다룬다.
 
 b1_alerts가 보드 연결을 쥐고 이 모듈을 부른다. 형식은 앱과 클라우드의 CONTRACT(2026-12-22)와 같다.
@@ -65,7 +66,8 @@ FOLD_TRY_S = 10       # 보드가 앞 명령(비상등 깜빡임)을 마칠 때�
 HANDLE_AGAIN_S = 1    # 뗐다는 신호를 놓쳤어도 이만큼 지나면 새로 누른 것으로 본다
 HANDLE_OPENS_S = 5    # 누른 뒤 이 안에 풀리면 차가 스스로 연 것이다(열쇠가 곁에 있을 때)
 REAR_AGAIN_S = 0.3   # 후진하는 동안 값이 그대로여도 이만큼마다 다시 적는다. 외장 계기판은 1초 넘은 값을 버린다
-DRIVE_READ_S = 10    # 시동이 켜진 동안 보드의 값을 한 번에 읽는 사이. 실시간으로 받지 않아 진동·깜빡이에 자리가 남는다
+DRIVE_READ_S = 10    # 시동이 켜진 동안 보드의 값을 한 번에 읽는 사이. 실시간으로 오는 것은 로그에만 남긴다
+LOG = 'log'          # 실시간으로 받되 주행 로그에만 남기는 중(streaming의 값)
 FORCED_S = 3         # 잠긴 채 문이 열리고 이만큼 지나도 잠겨 있으면 알린다. 안에서 열면 그 사이에 잠금이 풀린다
 LOAD_READ_S = 2      # 시동을 켠 P에서 짐 싣는 불을 기다릴 때는 이만큼마다 읽는다. 트렁크를 연 것을 바로 알게 한다
 LOAD_DEAF_S = 5      # 보드가 이만큼 끊겨 있으면 짐 싣는 불을 끈다. 트렁크를 닫아도 모르기 때문이다
@@ -746,6 +748,7 @@ class Remote:
     self.sent, self.sent_at, self.streaming, self.poll_at = None, 0., None, 0.
     self.sent_quick, self.roof_at, self.linked_at, self.missed = None, 0., 0., False   # missed: 마지막 올리기가 안 됐다
     self.reversing, self.rear, self.handle = False, RearPark(), Handle()
+    self.tape = None   # 주행 로그에 저속 CAN을 남기는 것(b1_log.Tape). b1_alerts가 넣는다
     self.mirrors, self.turning = Mirrors(home / 'mirrors.json'), False   # turning: 저절로 접거나 펴는 중. 사람이 시킨 명령은 이것을 기다렸다 한다
     self.mirrors.door = self.locked()
     self.load, self.keys = LoadLight(load, clock), KeyPresses(photo, log)   # load, photo: 웹설정 스위치
@@ -773,6 +776,10 @@ class Remote:
     self.board, self.streaming, self.uptime = board, None, None
 
   def frames(self, frames, snapshot):
+    if self.tape and self.onroad:
+      self.tape.take(frames, snapshot)
+    if self.streaming == LOG and not snapshot:   # 로그에만 남기려고 받는 것. 상태는 전처럼 가끔 한 번에 읽는다
+      return
     now, was_locked = self.clock(), self.locked()
     self.car.take(frames, snapshot, now, None if self.uptime is None else self.uptime + now - self.uptime_at)
     self.handle.take(frames, snapshot, was_locked, self.locked())
@@ -1239,6 +1246,11 @@ class Remote:
     await self.read_dongle()
     return '차가 자고 있어 마지막 값을 보여 줍니다' if self.asleep() else '차 상태를 새로 읽었습니다'
 
+  def firmware(self):
+    """이 콤마에 붙은 보드의 판 번호. 보드가 없거나 모르면 0."""
+    m = re.match(r'tx(\d+)', getattr(self.board, 'firmware', None) or '')
+    return 0 if self.alone or m is None else int(m[1])
+
   def rouses(self):
     """이 콤마의 보드가 깨우기만 하는 명령을 아나. 앱은 이것이 참일 때만 열렸다고 알려 온다."""
     return self.firmware() >= ROUSE_FIRMWARE
@@ -1307,9 +1319,9 @@ class Remote:
         await asyncio.to_thread(dongle.close)
 
   async def stream(self, on):
-    """켜면 보드가 기억하는 전체 값과 실시간 CAN을 보낸다."""
+    """켜면(True, LOG) 보드가 기억하는 전체 값과 실시간 CAN을 보낸다."""
     self.streaming = on
-    await self.board.send(STREAM, bytes([on]))
+    await self.board.send(STREAM, bytes([bool(on)]))
 
   async def follow_reverse(self, reversing):
     """R에 있는 동안만 실시간으로 받는다. R에서 나오면 watch가 1초 안에 다시 끈다. 휴대폰 앱 스위치와는 상관없다."""
@@ -1383,8 +1395,16 @@ class Remote:
   def read_every(self):
     return LOAD_READ_S if self.load.on() and self.car.value('gear') == 1 and self.car.value('light') == 1 else DRIVE_READ_S
 
+  async def drive_stream(self):
+    """시동이 켜진 동안 받는 방식. 로그에 남기려고 실시간으로 받거나(LOG), 남길 곳이 없으면 끈다. 후진 중에는 그대로 둔다."""
+    want = LOG if self.tape and not self.tape.broken else False
+    if self.streaming == want or self.reversing or want and not self.calm():   # 막 켜면 전체 값이 몰려온다. 깜빡이는 동안에는 미룬다
+      return False
+    await self.stream(want)
+    return True
+
   async def watch(self):
-    """붙어 있는 동안 상태를 받고, 바뀌면 올린다. 시동이 켜진 동안에는 실시간으로 받지 않고 보드가 기억한 값만 가끔 읽어 진동·깜빡이에 자리를 비운다."""
+    """붙어 있는 동안 상태를 받고, 바뀌면 올린다. 시동이 켜진 동안에는 보드가 기억한 값만 가끔 읽어 쓰고, 실시간으로 오는 것은 로그에만 남긴다."""
     while True:
       await self.sleep(1)
       try:
@@ -1395,7 +1415,9 @@ class Remote:
         if not self.phone():   # 꺼 두면 상태를 받지도 올리지도 않는다. 보드 연결은 시트 진동·계기판·근접 잠금이 쓴다
           if self.connected() and not self.reversing:
             listen = self.onroad is False and (self.load.on() or self.keys.on())   # 짐 싣는 불과 열쇠 단추는 그래도 듣는다
-            if self.streaming is not listen and (listen or self.streaming):
+            if self.onroad and self.tape:
+              await self.drive_stream()
+            elif self.streaming is not listen and (listen or self.streaming):
               await self.stream(listen)
             if self.onroad and self.load.on() and self.clock() >= self.poll_at and self.calm():
               self.poll_at = self.clock() + self.read_every()
@@ -1408,9 +1430,8 @@ class Remote:
           if not self.onroad and self.streaming is not True:
             await self.stream(True)
           elif self.onroad:
-            if self.streaming is not False and not self.reversing:
-              await self.stream(False)
-              self.poll_at = 0
+            if await self.drive_stream():
+              self.poll_at = now + self.read_every() if self.streaming else 0   # 실시간을 켜면 전체 값이 저절로 먼저 온다
             if now >= self.poll_at and self.calm():
               self.poll_at = now + self.read_every()
               await self.board.send(SNAPSHOT)
