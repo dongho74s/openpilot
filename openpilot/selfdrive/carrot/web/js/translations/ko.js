@@ -1138,7 +1138,7 @@ window.CarrotTranslations.register("ko", {
     c3_agnos_stage_reboot: "곧 재부팅해요",
     c3_agnos_stage_off: "되돌리는 중",
     c3_agnos_keep: "시동을 걸거나 전원을 끄지 마세요. 이 화면은 닫아도 돼요.",
-    c3_agnos_error_drive: "시동을 끄고 오픈파일럿이 켜진 상태에서 할 수 있어요",
+    c3_agnos_error_drive: "시동을 끄고 오픈파일럿이 켜진 상태에서 할 수 있어요. 그래도 안 되면 콤마 전원을 껐다 켜 주세요",
     c3_agnos_error_update: "소프트웨어 업데이트가 끝난 뒤에 할 수 있어요",
     c3_agnos_error_waits: "받아 둔 업데이트가 있어요. 재부팅해서 적용한 뒤에 할 수 있어요",
     c3_agnos_error_running: "이미 진행 중이에요",

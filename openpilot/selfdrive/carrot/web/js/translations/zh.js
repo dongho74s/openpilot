@@ -1075,7 +1075,7 @@ window.CarrotTranslations.register("zh", {
     c3_agnos_stage_reboot: "即将重启",
     c3_agnos_stage_off: "恢复中",
     c3_agnos_keep: "请勿启动车辆或断电。可以关闭此页面。",
-    c3_agnos_error_drive: "请先熄火，并保持 openpilot 运行",
+    c3_agnos_error_drive: "请先熄火，并保持 openpilot 运行。如果仍然不行，请将 comma 断电后重新开机",
     c3_agnos_error_update: "请等待软件更新完成",
     c3_agnos_error_waits: "有已下载的更新。请先重启以应用",
     c3_agnos_error_running: "已在进行中",

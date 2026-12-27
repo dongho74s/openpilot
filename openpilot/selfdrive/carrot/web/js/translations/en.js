@@ -1140,7 +1140,7 @@ window.CarrotTranslations.register("en", {
     c3_agnos_stage_reboot: "Restarting soon",
     c3_agnos_stage_off: "Going back",
     c3_agnos_keep: "Do not start the car or cut the power. You can close this page.",
-    c3_agnos_error_drive: "Turn the car off and have openpilot running first",
+    c3_agnos_error_drive: "Turn the car off and have openpilot running first. If this stays, turn the comma's power off and on",
     c3_agnos_error_update: "Wait until the software update is done",
     c3_agnos_error_waits: "An update is waiting. Restart to apply it first",
     c3_agnos_error_running: "It is already running",

@@ -133,6 +133,12 @@ def test_going_back_does_not_need_a_manager_or_a_panda_that_answers(c3, state):
   assert ask()[1]['blocked'] == '' and ask(OFF)[0] == 200
 
 
+def test_nobody_restarts_a_car_whose_manager_ended_in_a_drive(c3):
+  c3.set(NEW, phase='confirmed', allowed=False, age=600)
+  (c3.module.PROC / '1/cmdline').unlink()
+  assert ask()[1]['blocked'] == 'drive' and ask(OFF) == (409, {'ok': False, 'code': 'drive', 'error': 'drive'}) and c3.calls == []
+
+
 @pytest.mark.parametrize(('args', 'action'), [(('c3_agnos20.py', 'on'), 'on'), (('scripts/c3_agnos20.py', 'off', '--now'), 'off'),
                                              (('scripts/c3_agnos20.py', 'watch'), None), (('nano', 'c3_agnos20.py'), None)])
 def test_it_is_also_seen_when_it_runs_in_a_terminal(c3, args, action):

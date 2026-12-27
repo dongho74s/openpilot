@@ -45,7 +45,7 @@ class Device:
     self.root, self.calls, self.slot, self.other_version = root, [], "_b" if version == NEW else "_a", OLD
     self.active = self.slot
     for name in ("TRIAL", "LOG", "LOCK", "PACKAGES", "STAGING", "PARAMS", "MODEL", "VERSION", "GPIO", "USB", "PARTITIONS", "BOOT_ID",
-                 "PROC", "PARKED", "REPO_LOCK"):
+                 "PROC", "PARKED", "REPO_LOCK", "AGNOS_LOCK"):
       monkeypatch.setattr(m, name, root / str(getattr(m, name)).lstrip("/"))
     monkeypatch.setattr(m, "REPO", root / "data/openpilot")
     for path in (m.GPIO, m.PARAMS, m.PARTITIONS, m.TRIAL.parent, m.MODEL.parent, m.BOOT_ID.parent, m.PROC, m.REPO / "pydeps",
@@ -608,6 +608,22 @@ def test_a_manager_that_hangs_or_finds_no_panda_does_not_keep_from_going_back(de
   assert d.active == "_a" and d.phase == "returning"
 
 
+@pytest.mark.parametrize("left", ["in a drive", "in P, then driven on"])
+def test_going_back_does_not_restart_a_car_whose_manager_ended_in_a_drive(device, left):
+  d = device(version=NEW)
+  d.trial(phase="confirmed")
+  (d.m.PARAMS / "IsOnroad").write_text("1")
+  d.parked(left != "in a drive")
+  if left != "in a drive":
+    d.process(700, d.m.CONTROLS)  # not ended with the manager
+  d.now += 600  # long after the last word of the manager, nobody knows where the car is
+  with pytest.raises(d.m.TrialError, match="전원을 껐다 켠 뒤"):
+    d.m.off()
+  assert d.calls == [] and d.active == "_b" and d.phase == "confirmed"
+  d.m.off(hung=True)  # over SSH only
+  assert d.active == "_a" and d.phase == "returning" and "reboot" not in d.calls and "DoReboot" not in d.calls
+
+
 def test_a_manager_that_hangs_is_not_confirmed(device):
   d = device(version=NEW)
   d.trial(phase="testing", boots=1, boot_id="first")
@@ -705,11 +721,42 @@ def test_a_report_hides_addresses_and_the_vin(device, monkeypatch, capsys):
   assert "example.com" in text and "std::thread failed at 10:20:30" in text and NEW in text and "20.8로 켜졌어요" in text
 
 
+@pytest.mark.parametrize("line", ["https://example.com/a?signature={}&token=hidden failed", "https://{}:hidden@example.com/a failed"])
+def test_a_report_hides_what_starts_before_the_part_it_shows(device, monkeypatch, capsys, line):
+  d = device(version=NEW)
+  journal = line.format("x" * 300)
+  monkeypatch.setattr(d.m, "sudo", lambda *a, **kw: subprocess.CompletedProcess(a, 0, journal if a[0] == "journalctl" else "_b"))
+  d.m.status()
+  text = capsys.readouterr().out
+  assert "hidden" not in text and "xxx" not in text and "example.com/a" in text and "failed" in text
+
+
 def test_an_error_nobody_expected_is_kept_in_the_log(device, monkeypatch):
   d = device(version=OLD)
   monkeypatch.setattr(d.m, "on", lambda: json.loads("{"))
   monkeypatch.setattr(d.m.sys, "argv", ["c3_agnos20.py", "on"])
   assert d.m.main() == 1 and "JSONDecodeError" in d.m.LOG.read_text()
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_off_waits_for_an_installer_that_outlived_the_script(device, ends):
+  d = device(version=OLD)
+  d.openpilot()
+  d.trial(phase="testing", boots=0)
+  with d.m.AGNOS_LOCK.open("w") as f:  # agnos.py --verify, between two tries to switch slots
+    fcntl.flock(f, fcntl.LOCK_EX)
+    def switched():
+      if ends:
+        d.active = "_b"
+        fcntl.flock(f, fcntl.LOCK_UN)
+    d.on_sleep = switched
+    if ends:
+      d.m.off()
+    else:
+      with pytest.raises(d.m.TrialError, match="설치하는 중"):
+        d.m.off()
+  assert d.phase == (None if ends else "testing") and d.active == "_a"
+  assert ends or not any("--set_active" in call for call in d.calls)
 
 
 def test_off_waits_for_the_updater(device):
@@ -755,10 +802,11 @@ def test_off_installs_19_8_again_when_the_other_slot_cannot_be_used(device):
   d.m.off()
   assert d.active == "_b" and not d.m.TRIAL.exists() and d.calls[-1] == "reboot"
   d.calls.clear()
-  d.process(300, "python3", "agnos.py", "--swap", "--retry-network", "agnos-tici.json")
   d.other_version = OLD  # half written
-  with pytest.raises(d.m.TrialError, match="설치하는 중"):
-    d.m.off()
+  with d.m.AGNOS_LOCK.open("w") as f:  # agnos.py --swap
+    fcntl.flock(f, fcntl.LOCK_EX)
+    with pytest.raises(d.m.TrialError, match="설치하는 중"):
+      d.m.off()
   assert d.calls == [] and d.active == "_b"
 
 

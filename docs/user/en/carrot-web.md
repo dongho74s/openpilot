@@ -536,7 +536,7 @@ Good to know when making the SSD:
 - Once it is installed and before the restart, **Cancel the installation** stops it.
 - **Show the result** and **Copy the result** read the state for you to send. What looks like an IP address or a VIN and what follows an address are hidden.
 - The buttons do not work with the ignition on, during a software update or while a downloaded update is waiting. The automatic shutdown waits up to four hours for the installation, except at a low battery voltage. Restarting openpilot during the installation stops it; press the button again to go on with it.
-- If the web settings cannot be opened because the screen stays dark, turn the power off and on repeatedly, or run `python3 /data/openpilot/scripts/c3_agnos20.py off` over SSH. If openpilot hangs while it starts and the command only tells you to wait, add ` --now`. More is in [the C3 AGNOS 20.8 trial](../../c3_agnos20_trial_20261227.md) (Korean).
+- If the web settings cannot be opened because the screen stays dark, turn the power off and on repeatedly, or run `python3 /data/openpilot/scripts/c3_agnos20.py off` over SSH. If openpilot hangs while it starts and the command only tells you to wait, add ` --now`. If openpilot stopped in a drive, turn the comma's power off and on first. More is in [the C3 AGNOS 20.8 trial](../../c3_agnos20_trial_20261227.md) (Korean).
 
 ### Flash the comma pedal
 

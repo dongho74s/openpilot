@@ -46,8 +46,10 @@ PARAMS = Path("/data/params/d")
 PARKED = Path("/dev/shm/carrot_parked.json")  # openpilot/system/manager/parked.py rewrites it twice a second
 PARKED_FRESH_S = 2
 REPO_LOCK = Path("/tmp/carrot_repo_update.lock")  # openpilot/common/repo_update.py
+AGNOS_LOCK = Path("/tmp/agnos-update.lock")  # agnos.py holds it until it has switched slots
+CONTROLS = "openpilot.selfdrive.car.card"  # sends to the car, and goes on when the manager is killed
 INSTALL_POLL_S = 5
-REPO_LOCK_WAIT_S = 30  # the web settings also take it for a moment to look for an update
+LOCK_WAIT_S = 30  # the web settings also take REPO_LOCK for a moment to look for an update
 MODEL = Path("/sys/firmware/devicetree/base/model")
 VERSION = Path("/VERSION")
 GPIO = Path("/sys/class/gpio")
@@ -389,22 +391,25 @@ def require_c3() -> None:
     raise TrialError("sudo 없이 실행해 주세요.")
 
 
-def parked() -> dict | None:
+def parked(fresh: bool = True) -> dict | None:
   """What the manager says about the car now, or None when it says nothing. "allowed": off or in P. IsOnroad is also 0 with the
-  ignition on while something keeps openpilot from starting, such as the heat."""
+  ignition on while something keeps openpilot from starting, such as the heat. Not fresh: the last thing it said since the reboot."""
   try:
     state = json.loads(PARKED.read_text())
-    return state if 0 <= time.monotonic() - state["t"] <= PARKED_FRESH_S and "allowed" in state else None
+    return state if (not fresh or 0 <= time.monotonic() - state["t"] <= PARKED_FRESH_S) and "allowed" in state else None
   except (OSError, ValueError, KeyError, TypeError):
     return None
 
 
 def require_parked(back: bool = False, hung: bool = False) -> None:
-  """back: going back must work without a manager and with one that hangs. Neither starts to drive the car. hung: IsOnroad may be
-  from before the reboot, since only a running manager keeps it true."""
+  """back: going back must work without a manager and with one that hangs. Neither starts to drive the car, but one that went away
+  in a drive leaves the car moving, and what controls it running. hung: IsOnroad may be from before the reboot, since only a running
+  manager keeps it true, and the person at the terminal knows about the car."""
   manager, state = pids_of("./manager.py"), parked()
   if not (manager or back):
     raise TrialError("오픈파일럿이 켜진 뒤에 다시 해 주세요.")
+  if back and not hung and state is None and (pids_of(CONTROLS) or not (parked(fresh=False) or {"allowed": True})["allowed"]):
+    raise TrialError("오픈파일럿이 주행 중에 멈춰서 지금 주차했는지 알 수 없어요. 콤마 전원을 껐다 켠 뒤 다시 해 주세요.")
   # Without a panda the ignition reads as off, which must not keep a C3 on a 20.8 that does not find its panda.
   fine = (state is None or state["allowed"]) if back else state and state["allowed"] and state.get("ignition_heard")
   if not fine or (manager and not hung and read(PARAMS / "IsOnroad") != "0"):
@@ -466,7 +471,7 @@ def reboot() -> None:
       time.sleep(60)
       require_parked(back=True)
   except TrialError:
-    say("시동이 켜져 있어서 지금은 재부팅하지 않아요. 다음에 다시 켜질 때 적용돼요.")
+    say("시동이 켜져 있거나 주차했는지 알 수 없어서 지금은 재부팅하지 않아요. 콤마 전원을 껐다 켜면 적용돼요.")
     return
   if sudo("reboot").returncode != 0:
     raise TrialError("재부팅하지 못했어요. 전원을 껐다 켜 주세요.")
@@ -514,7 +519,8 @@ def on() -> None:
   if update_waits():
     raise TrialError("그 사이에 업데이트를 받았어요. 재부팅해서 적용한 뒤 다시 해 주세요.")
   save_trial(phase="testing", boots=0, boot_id=boot_id)  # first, so that 20.8 never starts without it
-  if subprocess.run([*agnos, "--verify", str(manifest)], cwd=REPO).returncode != 0:  # switches slots when all is in place
+  # Switches slots when all is in place.
+  if subprocess.run([*agnos, "--verify", str(manifest)], cwd=REPO, preexec_fn=end_with_parent).returncode != 0:
     set_active(slot)
     end_trial("20.8로 바꾸지 못했어요. 계속 19.8을 써요")
     raise TrialError("같은 명령을 다시 해 보세요.")
@@ -526,6 +532,12 @@ def on() -> None:
 def off(hung: bool = False) -> None:
   require_parked(back=True, hung=hung)
   require_no_update()
+  # Whatever installs may have outlived the "on" that started it, and selects the other slot at its end.
+  with taken(AGNOS_LOCK, "AGNOS를 설치하는 중이에요. 끝날 때까지 기다린 뒤 다시 해 주세요."):
+    back_to_old()
+
+
+def back_to_old() -> None:
   version = VERSION.read_text(encoding="utf-8").strip()
   if version != NEW_VERSION:
     if TRIAL.exists():
@@ -533,8 +545,6 @@ def off(hung: bool = False) -> None:
       end_trial("사용자가 20.8 시험을 껐어요")
     say(f"시험은 꺼져 있어요. 지금 AGNOS: {version}")
     return
-  if pids_of("--swap"):
-    raise TrialError("업데이트 화면이 AGNOS를 설치하는 중이에요. 끝날 때까지 기다려 주세요.")
   if TRIAL.exists():
     failed = load_trial().get("reason")
     try:
@@ -552,20 +562,27 @@ def off(hung: bool = False) -> None:
 
 
 @contextmanager
-def no_git():
-  """The updates from the web settings replace these files under this lock, without the updater."""
-  with os.fdopen(os.open(REPO_LOCK, os.O_CREAT | os.O_RDWR, 0o600), "r+") as f:
-    end = time.monotonic() + REPO_LOCK_WAIT_S
+def taken(lock: Path, refusal: str):
+  fd = os.open(lock, os.O_CREAT | os.O_RDONLY, 0o600)
+  try:
+    end = time.monotonic() + LOCK_WAIT_S
     while True:
       try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         break
       except BlockingIOError:
         if time.monotonic() >= end:
-          raise TrialError("소프트웨어 업데이트나 오픈파일럿 시작이 진행 중이에요. 끝난 뒤에 다시 해 주세요. " +
-                           "시작이 멈춘 상태에서 off를 하려면 SSH에서 off --now를 쓰세요.") from None
+          raise TrialError(refusal) from None
         time.sleep(1)
     yield
+  finally:
+    os.close(fd)
+
+
+def no_git():
+  """The updates from the web settings replace these files under this lock, without the updater."""
+  return taken(REPO_LOCK, "소프트웨어 업데이트나 오픈파일럿 시작이 진행 중이에요. 끝난 뒤에 다시 해 주세요. " +
+                          "시작이 멈춘 상태에서 off를 하려면 SSH에서 off --now를 쓰세요.")
 
 
 def only_one(command, files=nullcontext):
@@ -593,7 +610,7 @@ def status() -> None:
     ("모뎀", sorted(i for i in ids if i[0] in ("2c7c", "05c6"))), ("와이파이", "wlan0" in net), ("GPS 포트", Path("/dev/ttyHS0").exists()),
     ("SSD", Path("/dev/nvme0n1").exists()), ("터치", Path("/dev/input/by-path/platform-894000.i2c-event").exists()),
     ("실패한 서비스", sudo("systemctl", "--failed", "--no-legend", "--plain").stdout.split("\n")[:8]),
-    ("부팅 오류", [l[-150:] for l in sudo("journalctl", "-b", "-u", "boot", "-o", "cat", "--no-pager").stdout.split("\n")
+    ("부팅 오류", [PRIVATE.sub("(가림)", l)[-150:] for l in sudo("journalctl", "-b", "-u", "boot", "-o", "cat", "--no-pager").stdout.split("\n")
                if "failed" in l or "timed out" in l][:8]),
   )]
   print(PRIVATE.sub("(가림)", "\n".join([*lines, "기록:", *read(LOG).split("\n")[-15:]])))
