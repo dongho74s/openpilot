@@ -70,11 +70,11 @@ class FrontCamera:
     frames = self.picker.pick_fast(list(raws))
     if frames is None:  # one is not as they always are: without it, for the slow way takes too long here
       frames = [frame for raw in raws for frame in self.picker.pick_fast([raw]) or ()]
-    for _, address, mono, data in frames:
-      if len(data) == 8 and (address not in self.seen or self.seen[address][2] < mono):
-        self.seen[address] = address, data.hex(), mono
     now = time.monotonic()
     self.seen = {k: v for k, v in self.seen.items() if -.1 < now - v[2] / 1e9 < GAP}
+    for _, address, mono, data in frames:  # of those that came at once the last one is the newest
+      if len(data) == 8 and -.1 < now - mono / 1e9 < GAP and (address not in self.seen or self.seen[address][2] <= mono):
+        self.seen[address] = address, data.hex(), mono
     return list(self.seen.values())
 
 

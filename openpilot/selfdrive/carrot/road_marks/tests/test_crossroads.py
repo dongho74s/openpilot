@@ -205,8 +205,8 @@ def test_when_the_map_moves_a_junction_its_corners_and_gaps_move_with_it():
 
 # ---- as it goes out: with the last step, calm.py ----
 class Calmed(Drive):
-  def __init__(self):
-    super().__init__()
+  def __init__(self, **kwargs):
+    super().__init__(**kwargs)
     self.calm, self.said = Calm(), []
 
   def go(self, seconds, speed=10., told=None, turn=0.):
@@ -281,20 +281,71 @@ def test_the_map_corrects_how_wide_a_side_road_is():
   assert first.said[-1]['leftOpen'] == pytest.approx(then.said[-1]['leftOpen'], abs=.3) and first.said[-1]['rightOpen'] == []
 
 
-def test_the_bars_of_a_crosswalk_stay_when_the_lanes_are_counted_anew():
+@pytest.mark.parametrize('skew', [0., .6])
+def test_the_bars_of_a_crosswalk_stay_when_the_lanes_are_counted_anew(skew):
   drive = Calmed()
   drive.go(.3)
   drive.walk(22 + drive.pose[0])
+  drive.tidy.rows[0].skew, drive.tidy.rows[0].tilted = skew, skew > 0
   drive.tidy.rows[0].left, drive.tidy.rows[0].right = -1, 2
   drive.go(1., speed=0.)
 
   def bars():
-    return {m['id']: np.array(m['xy'][1::2]).mean() for m in drive.said[-1]['marks'] if m['alpha'] > 0}
+    return {m['id']: points(m['xy']).mean(0) for m in drive.said[-1]['marks'] if m['alpha'] > 0}
   before = bars()
   tidy, there = drive.tidy, np.array([0., 9., 20., 80.])
   lines = [np.full(4, y) for y in (tidy.width * 2.5, tidy.width * 1.5, tidy.width * .5, -tidy.width * .5)]
-  tidy.measure(there, lines, (.9, .9, .9, .9), 0.)                      # the lane to the left is the car's now
+  tidy.recount(drive, tidy.measure(there, lines, (.9, .9, .9, .9), 0.))  # the lane to the left is the car's now
   assert tidy.rows[0].left == 0 and tidy.rows[0].right == 3
   drive.go(.6, speed=0.)
   after = bars()
-  assert len(before) == len(after) > 9 and set(before) == set(after) and max(abs(before[k] - after[k]) for k in before) < .15
+  assert len(before) == len(after) > 9 and set(before) == set(after) and max(np.abs(before[k] - after[k]).max() for k in before) < .15
+
+
+def test_no_line_comes_back_on_a_crosswalk_when_the_road_is_told_to_end_behind_it():
+  drive = Calmed()
+  drive.go(.3, speed=5.)
+  drive.walk(40.)
+  drive.go(1., speed=5.)
+  drive.go(2.2, speed=5., told=[(65., CROSS, None)])
+  drive.go(2., speed=5.)
+  drive.go(4., speed=1., told=[])
+  for said in drive.said[20:]:                    # its bars are whole by now
+    at = [points(m['xy'])[:, 0] for m in said['marks']]
+    a, b = min(v.min() for v in at), max(v.max() for v in at)
+    assert any(low <= a + .1 and b - .1 <= high for low, high in points(said['open'])), (a, b, said['open'])
+  assert any(s['open'][-1] >= 900 for s in drive.said[20:]) and drive.said[-1]['open'][-1] < 900
+
+
+def test_a_corner_goes_with_the_kerb_it_begins_at():
+  """One more lane is seen beside it: the kerb makes way, and the side road with it."""
+  drive = Calmed(kerb=lambda x: np.full(len(x), 2.4))
+  drive.go(2., speed=5., told=[(65., CROSS, 0.)])
+  drive.kerb = lambda x: np.full(len(x), 5.35)
+  drive.go(2., speed=5.)
+  whole = 0
+  for said in drive.said[10:]:
+    for side in said['sides']:
+      kerb = said['leftEdge' if side['id'] % 2 else 'rightEdge']
+      for name in ('near', 'far'):
+        p = points(side[name])
+        assert abs(p[0, 1]) == pytest.approx(np.interp(p[0, 0], ALONG, kerb), abs=.06) and (np.diff(np.abs(p[:, 1])) > 0).all()
+        whole += side['alpha'] == 1.
+  assert whole > 60 and np.interp(20, ALONG, drive.said[-1]['leftEdge']) > 4.5
+
+
+def test_the_road_is_not_given_up_for_one_odd_look():
+  """All of the model's lines 10 m aside once, while the car stands before a crosswalk it does not see any more."""
+  drive = Calmed()
+  drive.go(.3)
+  drive.walk(9 + drive.pose[0])
+  drive.go(1., speed=0.)
+  tidy, there, usual = drive.tidy, np.array([0., 9., 20., 80.]), np.array([1.5, .5, -.5, -1.5])
+  lines = [np.full(4, y * tidy.width) for y in usual]
+  assert tidy.measure(there, lines, (.9,) * 4, 0.) == 0
+  assert tidy.measure(there, [y + 10 for y in lines], (.9,) * 4, 0.) is None
+  assert tidy.measure(there, lines, (.9,) * 4, 0.) == 0
+  assert len(tidy.rows) == 1 and np.abs(tidy.middle).max() < .1 and tidy.odd == 0
+  for _ in range(3):                              # but it may really be elsewhere
+    tidy.measure(there, [y + 10 for y in lines], (.9,) * 4, 0.)
+  assert not tidy.rows and tidy.middle == pytest.approx(10, abs=.1)

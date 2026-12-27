@@ -975,8 +975,10 @@ def test_an_older_or_a_broken_frame_takes_no_newer_ones_place(monkeypatch):
   can.say(48., (0x421, b'2' * 8, 1), (0x422, b'2' * 8, 1))
   can.say(49.95, (0x421, b'33', 1))
   can.waiting.append(b'no message')
-  can.say(60., (0x423, b'4' * 8, 1))
+  can.say(60., (0x423, b'4' * 8, 1), (0x421, b'4' * 8, 1))        # of no time that has been
   assert seen(gm()) == [(0x421, b'1', 49.9)]
+  can.say(49.95, (0x421, b'5' * 8, 1), (0x421, b'6' * 8, 1))      # two at once: in the order they came
+  assert seen(gm()) == [(0x421, b'6', 49.95)]
   can.now += .6
   assert seen(gm()) == []
 

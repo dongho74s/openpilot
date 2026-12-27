@@ -124,7 +124,7 @@ class RemoteSubMaster:
         address, data, mono = one
         data = bytes.fromhex(data)
         if type(address) is int and address in GM_CAMERA and type(mono) is int and len(data) == 8 and \
-            -.1 < sent - mono / 1e9 < 1 and (address not in out or out[address][2] < mono):
+            -1 < sent - mono / 1e9 < 1 and (address not in out or out[address][2] <= mono):  # it may have come while the rest was packed
           out[address] = address, data, mono
       except (OverflowError, TypeError, ValueError):
         pass

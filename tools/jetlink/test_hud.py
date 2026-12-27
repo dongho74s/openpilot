@@ -73,7 +73,7 @@ def test_the_front_cameras_objects_come_along(monkeypatch):
   empty = {'valid': {}, 'alive': {}, 'received': {}, 'mono': {}, 'events': {}}
   good, now, old = '00' * 7 + 'ff', int(9.95e9), int(9.9e9)
   told = [[0x421, good, now], [0x422, 'zz', now], [0x423, '00', now], 3, [0x424, good, 1e999], [True, good, now], [0x140, good, now], [-1, good, now],
-          [0x425, good, int(8.9e9)], [0x426, good, int(10.2e9)], [0x441, good, 10 ** 400], [0x421, '11' * 8, old]]
+          [0x425, good, int(8.9e9)], [0x426, good, int(11.2e9)], [0x441, good, 10 ** 400], [0x421, '11' * 8, old]]
   snapshot = [(10., {'sent': 10., **empty, 'gm_camera': told})]
   monkeypatch.setattr(hud, 'read_snapshot', lambda: snapshot[0])
   sm = hud.RemoteSubMaster(['carState'])
@@ -176,6 +176,7 @@ def test_the_junctions_go_first_when_there_is_too_much_to_send(monkeypatch):
     record = json.loads(builder.packet())
     assert ('junctions' in record, 'gm_camera' in record) == left and set(record['events']) == {'navRoute', 'carState'} and record['cameras']
 
+  monkeypatch.setattr(p.time, 'monotonic', lambda: 100.)       # else the time itself may be longer than that before
   full = Builder()
   full.extend = lambda record: None
   size = len(full.packet())

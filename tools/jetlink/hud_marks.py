@@ -116,11 +116,13 @@ class Finder:
   """Takes what the car does and the pictures, both by the comma's clock, and says what is on the road at the moment of a picture."""
   def __init__(self, lib):
     from openpilot.selfdrive.carrot.road_marks.marks import RoadMarks
+    from openpilot.selfdrive.carrot.road_marks.pace import Pace
     self.marks = RoadMarks(lib)
     self.way = deque(maxlen=40)  # s, m/s, rad/s (left positive), not used yet
     self.model = self.angles = self.view = None
     self.others, self.standing, self.height = [], False, HEIGHT
     self.heard = self.modelled = None  # s, the newest of either
+    self.pace, self.wheels = Pace(), deque(maxlen=20)  # s, m/s
     self.stood = self.tracked = self.read = -1e9  # s, when the last word of the car, the radar and the map came
     self.frame, self.last, self.far, self.since, self.count = None, None, 0., 99, 0
 
@@ -134,7 +136,13 @@ class Finder:
     import numpy as np
     now, before = time.monotonic(), self.heard
     if sm.updated['carState'] and sm.valid['carState'] and sm.alive['carState']:
-      self.standing, self.stood = bool(sm['carState'].standstill), now
+      c = sm['carState']
+      self.standing, self.stood = bool(c.standstill), now
+      at, speed = sm.generations['carState'] * 1e-9, abs(float(c.vEgo)) * (-1 if str(c.gearShifter) == 'reverse' else 1)
+      if self.wheels and at < self.wheels[-1][0]:
+        self.wheels.clear()
+      if speed == speed and abs(speed) < 100:
+        self.wheels.append((at, speed))
     self.standing = self.standing and now - self.stood < FRESH
     if now - self.tracked > FRESH:
       self.others = []
@@ -144,7 +152,7 @@ class Finder:
         self.heard = o.timestampEof * 1e-9
         if before is not None and self.heard < before:  # the clock was set back: what was before that is still to come
           self.way.clear()
-        self.way.append((self.heard, 0. if self.standing else float(o.trans[0]), 0. if self.standing else -float(o.rot[2])))
+        self.way.append((self.heard, 0. if self.standing else self.speed(float(o.trans[0])), 0. if self.standing else -float(o.rot[2])))
     if sm.updated['liveCalibration'] and sm.valid['liveCalibration']:
       c = sm['liveCalibration']
       if len(c.rpyCalib) == 3 and np.isfinite(c.rpyCalib).all():
@@ -170,6 +178,12 @@ class Finder:
           leads = [(lead.x[0], -lead.y[0]) for lead in m.leadsV3 if lead.prob > .5 and len(lead.x) and len(lead.y)]
           self.model = *model, [lead for lead in leads if abs(lead[0]) < FAR and abs(lead[1]) < FAR]
           self.modelled = m.timestampEof * 1e-9
+
+  def speed(self, seen):
+    """seen: by the camera, at self.heard; made as even as the wheels are"""
+    import numpy as np
+    t, v = zip(*self.wheels, strict=True) if self.wheels else ((-1e9,), (0.,))
+    return self.pace(seen, float(np.interp(self.heard, t, v)) if abs(self.heard - t[-1]) < FRESH else None)
 
   def junctions(self, told):
     """what the comma reads in its map (road_marks/junctions.Reader)"""
@@ -203,9 +217,12 @@ class Finder:
       return None
     if picture.t - min(self.heard, self.modelled) > FRESH:  # Nobody knows where the car is by now. Only the camera still works.
       return None
-    if self.last is not None and picture.t < self.last:  # the clock was set back
-      self.marks.reset()
+    if self.last is not None and picture.t < self.last:
+      if self.heard > self.last - .03:  # only this one is late
+        return None
+      self.marks.reset()  # the clock was set back
       self.marks.time = self.marks.placed = None
+      self.far, self.since = APART[1], APART[0]
     self.last = picture.t
     now = self.marks.speed, self.marks.turn
     while self.way and self.way[0][0] <= picture.t:

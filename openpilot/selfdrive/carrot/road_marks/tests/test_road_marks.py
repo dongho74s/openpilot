@@ -19,6 +19,7 @@ sys.path[:0] = [str(ROOT / part) for part in ('tools/jetlink', 'openpilot/selfdr
 import hud_marks  # noqa: E402
 from cluster_ar import FOCAL, Picture  # noqa: E402
 from openpilot.selfdrive.carrot.road_marks import marks  # noqa: E402
+from openpilot.selfdrive.carrot.road_marks.pace import Pace  # noqa: E402
 
 HERE = Path(marks.__file__).parent
 PREBUILT = HERE / 'road_marks_aarch64.so'
@@ -99,11 +100,13 @@ class Car(dict):
     def lines(places):
       return [SimpleNamespace(x=x, y=np.full(33, -y)) for y in places]
     super().__init__(
-      carState=SimpleNamespace(standstill=speed == 0), liveCalibration=SimpleNamespace(rpyCalib=ANGLES, height=[HEIGHT]),
+      carState=SimpleNamespace(standstill=speed == 0, vEgo=abs(speed), gearShifter='reverse' if speed < 0 else 'drive'),
+      liveCalibration=SimpleNamespace(rpyCalib=ANGLES, height=[HEIGHT]),
       cameraOdometry=SimpleNamespace(trans=[speed, 0., 0.], rot=[0., 0., 0.], timestampEof=round(t * 1e9)), liveTracks=SimpleNamespace(points=[]),
       modelV2=SimpleNamespace(laneLines=lines((1.5 * LANE, LANE / 2, -LANE / 2, -1.5 * LANE)), roadEdges=lines((edge, -1.5 * LANE - .5)),
                               laneLineProbs=[.3, .95, .95, .9], roadEdgeStds=[.3, .3], leadsV3=[], timestampEof=round(t * 1e9)))
     self.updated, self.valid, self.alive = (dict.fromkeys(self, True) for _ in range(3))
+    self.generations = dict.fromkeys(self, round(t * 1e9))
 
 
 def drive(road, finder):
@@ -325,6 +328,30 @@ def test_a_clock_that_is_set_back_stops_nothing(core):
     if finder.picture(SimpleNamespace(frame_id=n, t=t)):
       said.append(n)
   assert max(np.diff(said)) <= 3 and finder.marks.time == pytest.approx(100 + 39 * .05 - .7)
+
+
+def test_one_late_picture_is_left_out(core):
+  finder, said, looked = hud_marks.Finder(core), [], []
+  finder._look = lambda picture: (looked.append(picture.frame_id), setattr(finder.marks, 'placed', True))
+  finder.marks.message = dict
+  for n in range(30):
+    finder.car(Car(100 + n * .05, 0.))
+    if finder.picture(SimpleNamespace(frame_id=n, t=100 + n * .05 - .1 * (n == 11))):
+      said.append(n)
+  assert max(np.diff(said)) <= 3 and max(np.diff(looked)) <= 11 and finder.marks.time == pytest.approx(100 + 29 * .05)
+
+
+def test_the_car_goes_as_evenly_as_its_wheels(core):
+  """The camera's odometry is off by 1 m/s now and then, and its metre is another one."""
+  rng, pace, shown = np.random.default_rng(1), Pace(), []
+  for n in range(1200):
+    real = 15 + 3 * math.sin(n / 100)
+    shown.append((pace(.95 * real + np.interp(n, range(0, 1201, 20), rng.normal(0, .7, 61)) if n % 1200 else 0., real), .95 * real))
+  a, b = np.array(shown[400:]).T
+  assert np.abs(a - b).max() < .25 and np.abs(np.diff(a - b)).max() < .01
+  assert pace(12., None) == 12. and pace(12., math.nan) == 12.
+  assert pace(12., 40.) == pytest.approx(12 + .8 + .12 * 12)               # they slip
+  assert pace(-2., -2.) == pytest.approx(-2 * pace.metre)
 
 
 def test_after_a_gap_in_time_nothing_of_before_is_told(core):

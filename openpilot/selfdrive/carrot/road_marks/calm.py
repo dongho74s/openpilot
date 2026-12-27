@@ -14,6 +14,8 @@ FADE = .2                             # of an alpha
 END = 12.                             # m the end of the road comes closer, until it is there
 NONE = 100.                           # it is as far as nothing is drawn any more
 OTHER = 2                             # lanes to the side at once: that is another road
+TOUCH = .5                            # m a corner may slip to stay at its kerb
+OUTER = 2                             # points of a side road beyond its corner (Crossroads.place)
 
 
 def part(steps):
@@ -70,7 +72,7 @@ class Calm:
 
   def reset(self):
     self.time = self.pose = self.way = None
-    self.lines, self.things, self.gaps, self.end, self.last = {}, {}, [], End(), End()
+    self.lines, self.things, self.gaps, self.end, self.last, self.off = {}, {}, [], End(), End(), {}
 
   def __call__(self, told, marks, along):
     """told: what Tidy.tell gives; marks: RoadMarks, for where the car is"""
@@ -88,7 +90,8 @@ class Calm:
     told['marks'] = self.follow('marks', told['marks'], marks, steps, ('xy',))
     told['posts'] = [dict({k: v for k, v in p.items() if k != 'xy'}, x=p['xy'][0], y=p['xy'][1]) for p in self.follow(
       'posts', [dict(p, xy=[p['x'], p['y']]) for p in told['posts']], marks, steps, ('xy',))]
-    told['sides'] = self.follow('sides', told['sides'], marks, steps, ('near', 'far', 'inner'))
+    still = {side['id'] for side in told['sides']}
+    told['sides'] = self.touch(told, self.follow('sides', told['sides'], marks, steps, ('near', 'far', 'inner')), still, along, steps)
     told['open'] = self.holes(told['open'], steps, gone)
     if told['center']:
       end = self.end(told['roadEnd'] or None, steps, gone)
@@ -192,23 +195,51 @@ class Calm:
         out.append(dict(o, **{k: flat(p) for k, p in points.items()}))
     return out
 
+  def touch(self, told, sides, still, along, steps):
+    """They begin at the kerb, as it is shown: with it, the more the nearer to it. still: those that are told now"""
+    if not told['center'] or not all(name in told for name in KERBS):
+      self.off = {(side['id'], name): 0. for side in sides for name in ('near', 'far')}
+      return sides
+    before, self.off = self.off, {}
+    y = pairs(told['center'])[:, 1]
+    slope, out = np.gradient(y, along), []
+    for side in sides:
+      sign, edge, moved = (1, 'leftEdge', {}) if side['id'] % 2 else (-1, 'rightEdge', {})
+      for name in ('near', 'far'):
+        p = pairs(side[name])
+        x, m = p[0, 0], float(np.interp(p[0, 0], along, slope))
+        long = np.sqrt(1 + m * m)                   # of the way to the kerb, square to the road, how much is to the side
+        far = (p[0, 1] - np.interp(x, along, y)) / long * sign
+        off = float(np.clip(np.interp(x, along, told[edge]) - far, -4, 4)) if along[0] <= x <= along[-1] else 0.
+        was = before.get((side['id'], name), off)
+        off = self.off[side['id'], name] = float(toward(was, off, TOUCH, steps)) if side['id'] in still else was      # else it goes as it was
+        less = np.clip(1 - np.arange(len(p)) / max(len(p) - OUTER, 1), 0, 1)
+        moved[name] = flat(p + (off * sign * less)[:, None] * (0, long))
+      out.append(dict(side, **moved))
+    return out
+
   # ---- where no line is, and no kerb ----
   def holes(self, new, steps, gone):
-    """They open from their middle and close there, as fast as all else comes and goes. One without an end begins afar."""
-    last, old = None, [[a - gone, b - gone, share] for a, b, share in self.gaps]
-    self.gaps = []
+    """They open from their middle and close there, as fast as all else comes and goes. One without an end begins afar: what is open
+    already remains so until that is there, and what is left of it when it goes was open before."""
+    last, old = next((a for a, b in zip(new[::2], new[1::2], strict=True) if b >= ON), None), [[a - gone, b - gone, share] for a, b, share in self.gaps]
+    self.gaps, before = [], self.last.at - gone
     for a, b in zip(new[::2], new[1::2], strict=True):
       if b >= ON:
-        last = a
         continue
       was = next((v for v in old if min(b, v[1]) > max(a, v[0])), None)
       if was is None:
-        self.gaps.append([a, b, min(FADE * steps, 1.)])
+        self.gaps.append([a, b, 1. if a >= before else min(FADE * steps, 1.)])
       else:
         old.remove(was)
         self.gaps.append([float(toward(was[0], a, MOVE, steps)), float(toward(was[1], b, MOVE, steps)), min(was[2] + FADE * steps, 1.)])
-    self.gaps += [[a, b, share - FADE * steps] for a, b, share in old if share > FADE * steps + .01 and b > -12]
-    last = self.last(last, steps, gone)
+    within, last = last, self.last(last, steps, gone)
+    for a, b, share in old:
+      if within is not None and b > within:
+        if last > a:
+          self.gaps.append([float(toward(a, max(a, within), MOVE, steps)), b, min(share + FADE * steps, 1.)])
+      elif share > FADE * steps + .01 and b > -12:
+        self.gaps.append([a, b, share - FADE * steps])
     return self.apart([opened(a, b, share) for a, b, share in self.gaps] + ([[last, ON]] if last is not None else []))
 
   def kerbs(self, told, end, along):

@@ -16,6 +16,7 @@ HOLD = .8                             # s something must look otherwise before i
 KEEP = 6., 80.                        # s and m a line stays without a sign of it: for as long as the car stands
 PITCH = .9                            # from one bar of a crosswalk to the next
 APART = 8.                            # two crosswalks closer than this are one, placed anew: from further away it was placed worse
+ODD = 3                               # looks in a row that see the way in quite another place, before that is believed
 LAST = 60.                            # up to where marks are told
 
 
@@ -64,7 +65,7 @@ class Tidy:
 
   def reset(self):
     self.middle, self.width, self.pose = None, 3.4, None
-    self.on, self.blind, self.before, self.time = 0., 0., False, None
+    self.on, self.blind, self.before, self.time, self.odd = 0., 0., False, None, 0
     self.lines, self.rows, self.arrows, self.posts, self.beside, self.oncoming = {}, [], [], {}, {}, 0.
     self.facing = 0.                              # how sure there is a lane the other way
     self.edges = Edge(), Edge()                   # left, right
@@ -89,14 +90,14 @@ class Tidy:
     self.pose = marks.pose.copy()
 
   def measure(self, x, lines, probs, moved):
-    """the middle of the lane from the model's lines"""
+    """the middle of the lane from the model's lines; how many lanes to the left that is of the last one, or None: not to be believed"""
     here = [float(np.interp(0., x, y)) for y in lines]
     p1, p2 = float(probs[1]), float(probs[2])
     if min(p1, p2) > .5:
       self.width += .06 * (min(max(here[1] - here[2], 2.8), 3.9) - self.width)
     if max(p1, p2) < (.35 if self.middle is None or self.blind else .22):
       self.blind += moved * 1.2
-      return
+      return 0
     self.blind = 0.
     if min(p1, p2) > .22:
       at = (here[1] + here[2]) / 2
@@ -111,12 +112,16 @@ class Tidy:
     new += np.polynomial.polynomial.polyval(end / 50, turn) / 50 * np.maximum(ALONG - end, 0)
     if self.middle is None:
       self.middle = new
-      return
+      return 0
     n = round((np.interp(8., ALONG, new) - np.interp(8., ALONG, self.middle)) / self.width)
-    if abs(n) > 2:                                # that is another road, or none
+    if abs(n) > 2:                                # that is another road, or none: once it says so again and again
+      self.odd += 1
+      if self.odd < ODD:
+        return None
       self.reset()
       self.middle = new
-      return
+      return 0
+    self.odd = 0
     if n:                                         # into another lane: the road stays where it is, only counted from there
       self.middle = self.middle + n * self.width
       self.lines = {k + n: v for k, v in self.lines.items()}
@@ -131,6 +136,13 @@ class Tidy:
         a.first += n
     off = abs(np.interp(50., ALONG, new - self.middle))     # the road begins to bend: along with it, not after it
     self.middle = self.middle + min(.35 + .25 * off, .8) * (new - self.middle)
+    return n
+
+  def recount(self, marks, n):
+    """what is not square to the road is placed by where it is in the middle of the lane: that is n lanes farther to the left now"""
+    for r in self.rows:
+      if r.tilted:
+        r.p = marks.world(*self.to(float(self.of(marks.ahead(r.p))[0, 0]) + r.skew * n * self.width, 0.))
 
   def at(self, x):
     """how far to the left it is there, and how much it goes to the left; straight on beyond its end"""
@@ -159,10 +171,12 @@ class Tidy:
   def follow(self, marks, x, lines, probs, edges, stds, moved):
     """the road itself, first"""
     self.carry(marks)
-    self.measure(x, lines, probs, moved)
-    if self.middle is None:
+    n = self.measure(x, lines, probs, moved)
+    if self.middle is None or n is None:
       return
     self.pose = marks.pose.copy()
+    if n:
+      self.recount(marks, n)
     self.road_lines(marks, x, probs, lines, edges, stds, marks.road, marks.time or 0., moved)
     self.before = any(not r.lost and -2 < marks.ahead(r.p)[0] < 40 for r in self.rows)
     if not self.lost:
