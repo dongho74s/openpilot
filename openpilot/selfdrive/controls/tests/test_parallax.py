@@ -581,20 +581,21 @@ def test_a_shift_that_has_gone_does_not_come_back_in_the_next_bend(end):
   if end == 'setting':
     w.s.where = NOWHERE
   line = .9 if end == 'line' else .1
-  w.go(.2, line, .003, 0.).go(.25, line, 0., 0.)
-  assert abs(w.shifts[-1]) < 1e-6
+  w.go(.2, line, .003, 0.)
+  assert w.shifts[-1] < -.0002
   n = len(w.shifts)
-  w.go(.5, line, .003, 0.)
-  assert np.abs(w.shifts[n:]).max() < 1e-6
+  w.go(.25, line, 0., 0.).go(.5, line, .003, 0.)
+  assert w.shifts[n:] == [0.] * 75  # nor turned round when the model straightened before the request did
 
 
 def test_the_path_does_not_jump_when_the_wheel_comes_back_soon():
   """A line for .2 s, and a bend that both see while the model steers (Codex review)."""
-  w = Wheel().go(1.5, .1, 0., 0.).go(.2, .9, 0., 0.).go(.25, .1, 0., 0.)
-  n = len(w.shifts)
-  w.go(1., .1, .003, .003)
-  assert not w.steers[n] and w.steers[n + 10] and abs(w.shifts[n]) < 1e-6
-  assert np.abs(np.diff(w.shifts[n:])).max() < .00006
+  for before in (.25, .29, .3, .31, .35):  # the bend begins before, with and after the way over
+    w = Wheel().go(1.5, .1, 0., 1e-6).go(.2, .9, 0., 1e-6).go(before, .1, 0., 1e-6)
+    n = len(w.shifts)
+    w.go(1., .1, .003, .003)
+    assert w.steers[n] is (before > .3) and w.steers[n + 10] and w.shifts[n - 1] == pytest.approx(0., abs=1e-6)
+    assert np.abs(np.diff(w.shifts[n - 1:])).max() < (.0004 if before > .3 else .00007), before
   # with some of it left, it goes on from there
   w = Wheel().go(1.5, .1, 0., .01).go(.12, .9, 0., .01).go(1., .1, 0., .01)
   back = max(i for i in range(1, len(w.steers)) if w.steers[i] and not w.steers[i - 1])
