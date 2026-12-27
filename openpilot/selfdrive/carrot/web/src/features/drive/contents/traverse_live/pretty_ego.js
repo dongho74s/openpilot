@@ -36,7 +36,7 @@ export function lampLevels(state, signals) {
 export async function loadEgo(doc, base, model, loadImage) {
   if (model !== 'bolt' && model !== 'traverse') return null;
   const root = base + 'ego_' + model;
-  const [body, mask] = await Promise.all([loadImage(doc, root + '.png?v=1'), loadImage(doc, root + '_lamp.png?v=1')]);
+  const [body, mask] = await Promise.all([loadImage(doc, root + '.png?v=2'), loadImage(doc, root + '_lamp.png?v=2')]);
   const w = body.naturalWidth, h = body.naturalHeight;
   if (w !== mask.naturalWidth || h !== mask.naturalHeight || !w || !h) return null;
   // Tint once on load. The dashboard composites only the active strips at frame time.

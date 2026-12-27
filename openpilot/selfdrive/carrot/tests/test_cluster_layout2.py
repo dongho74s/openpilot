@@ -963,11 +963,11 @@ def test_the_ego_is_lit_for_the_night_scene_with_its_two_tail_lamps_as_a_glowing
   # lit from above: the roof is brighter than the shaded lower rear face, which is not lit like a studio picture
   h = frame.height
 
-  def mean_lum(y0, y1):
+  def paint_lum(y0, y1):      # of the paint: there is a sunroof in the roof
     rows = body[int(h * y0):int(h * y1), frame.width // 4:frame.width * 3 // 4]
     solid = rows[..., 3] == 255
-    return rows[..., :3][solid].mean()
-  assert mean_lum(0.04, 0.2) > mean_lum(0.6, 0.78) * 1.2
+    return np.percentile(rows[..., :3][solid].mean(axis=1), 80)
+  assert paint_lum(0.04, 0.2) > paint_lum(0.6, 0.78) * 1.2
   # the mask is white: the two tail lamps left and right in the middle band (not at the bumper), and the high stop
   # lamp in the middle above them, at the top of the rear window (the scene splits the mask at EGO_LAMP_SPLIT)
   import cluster_layout2_draw as D

@@ -27,7 +27,7 @@
       "kind": "bundle",
       "source": "src/entries/traverse_pretty.js",
       "path": "js/generated/traverse-pretty.js",
-      "hash": "6ecace921d76053e010174ee0bccd070ed6de3c7c4d8c0fa5c1a7e43007c1e9c"
+      "hash": "6bc34eb8b145fc88e0053214128b97629a01ed88c50855c1c182ee6732d94a78"
     },
     {
       "id": "drive.traverse-ffsd3d",

@@ -15,7 +15,8 @@ light, the rear face is shaded down to the bumper with the night's cool tint. Th
 lamp (the red piece in the middle above them) are cut out into ego_traverse_lamp.png, a white mask with a soft bloom
 that the scene adds on in tail-light red as the car lights them (left and right lamps: tail, brake and the red North
 American turn signals; the middle one: brake only), and their lenses in the body are turned off (dark smoked red).
-The reflectors stay in the body. The detail and the angle are kept.
+The reflectors stay in the body. The detail and the angle are kept. --lamps takes a second picture of the same view, the
+lamps white and all else black, instead of looking for the red ones.
 
   python3 openpilot/selfdrive/carrot/cluster/tools/gen_layout2_ego_sprite.py <picture.png> [--width-m 2.2]
 (needs Pillow, numpy and scipy)
@@ -49,23 +50,28 @@ def with_alpha(image: Image.Image, tolerance: float) -> Image.Image:
 ROOF_LIGHT = 1.0        # the roof faces the sky: it keeps the picture's light
 FACE_LIGHT = (0.90, 0.62)  # the rear face, shaded from under the spoiler down to the bumper
 SHADE_TINT = np.array([0.94, 0.97, 1.03], np.float32)  # the night's cool ambient where it is shaded most
+REFLECTORS = 0.8        # they are in the bumper, the lowest part of the picture
 LAMP_BLOOM = (5.0, 0.55)   # the lamp glow: blur radius in px and its strength
 LENS_OFF = np.array([0.30, 0.19, 0.21], np.float32)  # an unlit lamp lens: the lit red picture darkened to smoked red
 
 
 def roof_rows(pixels: np.ndarray) -> int:
-  """The rows of the roof: down to the rear window, the first dark row of the middle band below the top tenth."""
+  """The rows of the roof: down to the rear window, the longest run of dark rows in the middle band (a sunroof is a shorter one)."""
   h, w = pixels.shape[:2]
   band = pixels[:, int(w * 0.4):int(w * 0.6)].astype(np.float32)
   lum = band[..., :3].mean(axis=2)
   solid = band[..., 3] > 128
-  for y in range(int(h * 0.1), int(h * 0.6)):
-    if solid[y].any() and lum[y][solid[y]].mean() < 80:
-      return y
-  return 0
+  runs, last = [[0, 0]], False
+  for y in range(int(h * 0.05), int(h * 0.6)):
+    dark = solid[y].any() and lum[y][solid[y]].mean() < 80
+    if dark and not last:
+      runs.append([0, y])
+    runs[-1][0] += bool(dark)
+    last = dark
+  return max(runs, key=lambda run: run[0])[1]
 
 
-def hud_style(car: Image.Image) -> tuple[Image.Image, Image.Image]:
+def hud_style(car: Image.Image, lamps: Image.Image | None = None) -> tuple[Image.Image, Image.Image]:
   """(body, lamp mask): the scaled car lit for the night scene, and its two tail lamps as a white glowing mask."""
   pixels = np.asarray(car).astype(np.float32)
   alpha = pixels[..., 3]
@@ -78,7 +84,12 @@ def hud_style(car: Image.Image) -> tuple[Image.Image, Image.Image]:
   labels, count = ndimage.label((red > 0.12) & (alpha > 128))
   lamp = np.zeros((h, w), np.float32)
   lens = np.zeros((h, w), bool)
-  if count:
+  core = None
+  if lamps is not None:
+    core = np.asarray(lamps.convert("L")).astype(np.float32) / 255.0
+    core[int(h * REFLECTORS):] = 0.0
+    core, lens = ndimage.gaussian_filter(core, 0.6), core > 0.3
+  elif count:
     sizes = ndimage.sum(np.ones_like(labels), labels, range(1, count + 1))
     order = [1 + int(i) for i in np.argsort(sizes)[::-1]]
     sides = ndimage.binary_dilation(np.isin(labels, order[:2]), iterations=1)
@@ -93,6 +104,7 @@ def hud_style(car: Image.Image) -> tuple[Image.Image, Image.Image]:
         core = np.maximum(core, ndimage.gaussian_filter(stop.astype(np.float32), 0.6))
         lens = lens | stop
         break
+  if core is not None:
     radius, strength = LAMP_BLOOM
     bloom = ndimage.gaussian_filter(core, radius)
     lamp = np.maximum(core, np.clip(bloom / max(bloom.max(), 1e-6), 0.0, 1.0) * strength)
@@ -121,6 +133,7 @@ def main() -> None:
   ap.add_argument("--width-m", type=float, default=2.2, help="the car's width in the picture, mirrors included")
   ap.add_argument("--anchor-up", type=float, default=0.0, help="output pixels from the car's bottom to the anchor")
   ap.add_argument("--key-tolerance", type=float, default=18.0)
+  ap.add_argument("--lamps", help="a picture of the lamps alone, in the same view")
   ap.add_argument("--raw", action="store_true", help="keep the picture's own look and draw no lamp mask")
   ap.add_argument("--out", default=OUT)
   args = ap.parse_args()
@@ -135,7 +148,8 @@ def main() -> None:
   alpha = pixels[..., 3]
   ys, xs = np.nonzero(alpha > 8)
   x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
-  car = image.crop((int(x0), int(y0), int(x1), int(y1)))
+  box = int(x0), int(y0), int(x1), int(y1)
+  car = image.crop(box)
   scale = args.width_m * PPM / car.width
   size = (max(1, round(car.width * scale)), max(1, round(car.height * scale)))
   # resize premultiplied so the transparent background does not bleed into the edge
@@ -146,7 +160,8 @@ def main() -> None:
     if os.path.exists(lamp_path):
       os.remove(lamp_path)
   else:
-    car, lamp = hud_style(car)
+    lamps = Image.open(args.lamps).convert("RGB").crop(box).resize(size, Image.Resampling.LANCZOS) if args.lamps else None
+    car, lamp = hud_style(car, lamps)
     lamp.save(lamp_path, optimize=True)
   size = car.size
   car.save(os.path.join(args.out, "ego_traverse.png"), optimize=True)
