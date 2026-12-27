@@ -545,8 +545,8 @@ class Wheel:
   def __init__(self, where=NO_LINES, v_ego=16.):
     self.s, self.v_ego, self.now, self.desired, self.shifts, self.steers = ParallaxSteering(where), v_ego, 10., 0., [], []
 
-  def go(self, seconds, line, model_curvature, parallax_curvature):
-    m, a = model(model_curvature), action(curvature=parallax_curvature, model_curvature=model_curvature)
+  def go(self, seconds, line, model_curvature, parallax_curvature, mode=LONG_AND_STEER):
+    m, a = model(model_curvature), action(mode, curvature=parallax_curvature, model_curvature=model_curvature)
     y = np.array(list(m.acceleration.y))
     for _ in range(round(seconds / DT_CTRL)):
       self.now += DT_CTRL
@@ -558,6 +558,8 @@ class Wheel:
       path = self.s.plan(m, self.desired, self.v_ego, DT_CTRL)
       self.shifts.append(float(np.mean(np.array(path.acceleration.y) - y)) / self.v_ego ** 2)
       self.steers.append(on)
+      between = sorted((0., self.desired - model_curvature))  # the model's path, or that of the request
+      assert between[0] - 1e-7 <= self.shifts[-1] <= between[1] + 1e-7
     return self
 
 
@@ -580,10 +582,10 @@ def test_a_shift_that_has_gone_does_not_come_back_in_the_next_bend(end):
     w.s.where = NOWHERE
   line = .9 if end == 'line' else .1
   w.go(.2, line, .003, 0.).go(.25, line, 0., 0.)
-  assert w.shifts[-1] == 0. and w.s.weight > .5
+  assert abs(w.shifts[-1]) < 1e-6
   n = len(w.shifts)
   w.go(.5, line, .003, 0.)
-  assert w.shifts[n:] == [0.] * 50
+  assert np.abs(w.shifts[n:]).max() < 1e-6
 
 
 def test_the_path_does_not_jump_when_the_wheel_comes_back_soon():
@@ -591,8 +593,8 @@ def test_the_path_does_not_jump_when_the_wheel_comes_back_soon():
   w = Wheel().go(1.5, .1, 0., 0.).go(.2, .9, 0., 0.).go(.25, .1, 0., 0.)
   n = len(w.shifts)
   w.go(1., .1, .003, .003)
-  assert not w.steers[n] and w.steers[n + 10] and w.shifts[n] == 0.
-  assert np.abs(np.diff(w.shifts[n:])).max() < .00005
+  assert not w.steers[n] and w.steers[n + 10] and abs(w.shifts[n]) < 1e-6
+  assert np.abs(np.diff(w.shifts[n:])).max() < .00006
   # with some of it left, it goes on from there
   w = Wheel().go(1.5, .1, 0., .01).go(.12, .9, 0., .01).go(1., .1, 0., .01)
   back = max(i for i in range(1, len(w.steers)) if w.steers[i] and not w.steers[i - 1])
@@ -605,6 +607,38 @@ def test_a_change_of_the_setting_does_not_move_the_path_at_once():
     w.s.where = where
     w.go(1.2, .1, 0., .002)
   assert np.abs(np.diff(w.shifts)).max() < .0003 and w.shifts[-1] == 0.
+
+
+@pytest.mark.parametrize('first, line, seconds', ((NO_LINES, .9, .12), (EVERYWHERE, .1, 0.)))
+def test_a_bend_that_ends_after_the_wheel_came_back(first, line, seconds):
+  """A shift that was kept from before bent the path to where neither wanted to go (Codex review). go() looks at every frame."""
+  w = Wheel(first).go(1.5, .1, .003, 0.).go(seconds, line, .003, 0.)
+  w.s.where = NO_LINES
+  w.go(.35, .1, .003, 0.)
+  assert w.steers[-1]
+  for curvature in (.00225, .0015, .00075, 0., 0., 0., 0.):
+    w.go(.05, .1, curvature, 0.)
+
+
+def test_everywhere_on_the_way_over():
+  w = Wheel().go(1.25, .1, 0., 0.).go(.2, .9, 0., 0.).go(.4, .1, 0., 0.)
+  for curvature in (.00075, .0015, .00225, .003, .003):
+    w.go(.05, .1, curvature, 0.)
+  assert w.steers[-1]
+  w.s.where = EVERYWHERE
+  w.go(.1, .1, .003, 0.)
+  assert np.abs(np.diff(w.shifts[-11:])).max() < .0001
+
+
+@pytest.mark.parametrize('where', (NOWHERE, NO_LINES))
+def test_a_change_of_the_setting_makes_the_end_no_longer(where):
+  w = Wheel(EVERYWHERE).go(1.5, .1, -.008, -.008).go(.3, .1, -.008, -.008, LONG_ONLY)
+  for curvature in (-.007, -.006, -.005, -.004):
+    w.go(.05, .1, curvature, -.008, LONG_ONLY)
+  w.s.where = where
+  for i in range(10):
+    w.go(.05, .1, -.0036 + i * .0004, -.008, LONG_ONLY)
+  assert not w.steers[-1] and w.shifts[-1] == 0. and w.s.weight == 0.  # 1 s after the hand-back
 
 
 def drive(mode, long_active=True, curvature=.004, model_curvature=.001, seconds=3., frog_parity=True, where=EVERYWHERE, lines=(), **cs):

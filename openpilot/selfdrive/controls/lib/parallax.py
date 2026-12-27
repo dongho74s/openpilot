@@ -150,9 +150,7 @@ class ParallaxSteering:
     self.line = True  # a line beside the car can be seen
     self.line_changes = None  # time from which on that has been otherwise
     self.taken, self.before = 0., None  # s it steers, and the curvature of before
-    # 1/m that plan() moves the path by, what that was when the wheel last changed hands, and whose hands plan() last saw
-    self.shift = self.shift_then = 0.
-    self.had_wheel = False
+    self.shift = 0.  # 1/m that plan() moved the path by
     self.turn_sign = 0
     self.exit_until = self.hold_until = 0.
     self.weight = 0.  # of plan()
@@ -176,7 +174,7 @@ class ParallaxSteering:
     self._look_for_lines(now, line)
     if not lateral_active:
       self.turn_sign = 0
-      self.exit_until = self.hold_until = self.weight = self.shift = self.shift_then = 0.
+      self.exit_until = self.hold_until = self.weight = self.shift = 0.
       return False
     turning = meta.desire in (log.Desire.turnLeft, log.Desire.turnRight)
     if turning:
@@ -217,20 +215,11 @@ class ParallaxSteering:
     change = dt / self.FADE_IN if self.active else -dt / self.FADE_OUT
     self.weight = min(1., max(0., self.weight + change))
     shift = curvature - model.action.desiredCurvature
-    if self.where == EVERYWHERE:
-      self.shift = self.shift_then = self.weight * shift
-      self.had_wheel = self.active
-      return plan_for_steering(model, curvature, v_ego, self.weight) if self.weight > 0. else model
-
-    if self.active != self.had_wheel:
-      self.had_wheel, self.shift_then = self.active, self.shift
-    if self.active:  # with the wheel (curvature()), from what was left of it
-      share = min(1., self.taken / self.FADE_IN)
-      self.shift = share * shift + (1. - share) * self.shift_then
-    else:  # what is left only gets less: the model's path may bend by now, and the request follows that later
-      left = math.copysign(max(0., abs(self.shift) - abs(self.shift_then) * dt / self.FADE_OUT), self.shift)
-      self.shift = min(max(shift, min(0., left)), max(0., left))
-    return plan_for_steering(model, model.action.desiredCurvature + self.shift, v_ego) if self.shift else model
+    if not self.active and self.where != EVERYWHERE and self.weight * abs(shift) > abs(self.shift):
+      # What is left only gets less: the model may see a bend by now, which the request follows later.
+      self.weight = max(0., self.shift / shift)
+    self.shift = self.weight * shift
+    return plan_for_steering(model, curvature, v_ego, self.weight) if self.weight > 0. else model
 
 
 def plan_for_steering(model, curvature, v_ego, weight=1.):
