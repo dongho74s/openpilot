@@ -9,6 +9,7 @@ from openpilot.common import restart_record as rr
 
 SMPL = "[    1.22] qcom,qpnp-power-on c440000.qcom,spmi:qcom,pm8998@0:qcom,power-on@800: PMIC@SID0 Power-on reason: Triggered from SMPL " + \
        "(sudden momentary power loss) and 'cold' boot\n... PMIC@SID0: Unknown power-off reason\n... PMIC@SID2 Power-on reason: Triggered from PON1"
+UVLO = "\n... PMIC@SID0: Power-off reason: Triggered from UVLO (Under Voltage Lock Out)"
 CABLE = "PMIC@SID0 Power-on reason: Triggered from CBL (external power supply) and 'cold' boot\n" + \
         "PMIC@SID0: Power-off reason: Triggered from PS_HOLD (PS_HOLD/MSM controlled shutdown)\n" + \
         "PMIC@SID2: Power-off reason: Triggered from GP1 (Keypad_Reset1)"
@@ -115,7 +116,9 @@ def test_update_shows_in_the_commit(comma):
   assert (record["cause"], record["by"], record["updated"], record["commit"]) == ("reboot", "auto_update", True, "a" * 9)
 
 
-@pytest.mark.parametrize("journal,cause", [(SMPL, "power_loss"), (CABLE, "unexpected"), ("", "unexpected")])
+@pytest.mark.parametrize("journal,cause", [(SMPL, "power_loss"), (CABLE, "unexpected"), ("", "unexpected"),
+                                           (SMPL.replace("'cold'", "'warm'"), "unexpected"), (SMPL.replace("'cold'", "'warm'") + UVLO, "unexpected"),
+                                           (SMPL + UVLO, "power_loss"), (UVLO, "power_loss")])
 def test_sudden_cut_keeps_the_last_voltage(comma, journal, cause):
   comma.boot("one")
   assert comma.feed(comma.drive(300), 9430)  # the last sample before it went dark
