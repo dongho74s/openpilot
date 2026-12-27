@@ -16,6 +16,7 @@
 진동과 깜빡이는 주행 중에만 한다. 세워 둔 동안에는 같은 연결로 휴대폰 앱의 차량 명령을 하고 차 상태를 올린다(b1_remote).
 보드 키(/data/carrot-b1/key)가 있는 GM 차에서만 돈다. 키는 당근웹 설정 → 외부 연결 기기에서 보드를 등록하면 생긴다(server/features/lowcan.py).
 같은 콤마의 b1 명령이나 그 등록 화면이 보드를 쓰려 하면(want 파일) 비켜 준다.
+시동이 켜진 동안 보드가 듣는 저속 CAN은 주행 로그(rlog)에 같이 남는다(b1_log). 따로 켜는 설정은 없다.
 세워 둔 동안 보드 펌웨어가 저장소에 든 것보다 낮으면 같은 연결로 저절로 올린다(b1_update).
 설정: LowCanSeatAlerts(시트 진동), LowCanPhone(휴대폰 앱 상태 읽기), LowCanCommands(차량 명령 실행, 차종별 허용 목록도 함께). 계기판 깜빡이를 따로 끄는 설정은 없다. 바깥 등과 한 세트이기 때문이다.
 """
@@ -383,6 +384,7 @@ async def run():
   from openpilot.common.params import Params
   from openpilot.common.swaglog import cloudlog
   from openpilot.selfdrive.carrot.b1_can import Board
+  from openpilot.selfdrive.carrot.b1_log import Tape
   from openpilot.selfdrive.carrot.b1_remote import HighSpeed, Remote
   from openpilot.selfdrive.carrot.b1_update import Updater
   log, inputs, lock = cloudlog.info, Inputs(), Lock()
@@ -396,6 +398,7 @@ async def run():
   remote = Remote(log, high=HighSpeed(), phone=Switch(params, 'LowCanPhone'),
                   commands=Switch(params, 'LowCanCommands'), car_name=car_name)
   updater = remote.updater = Updater(log, HOME)
+  remote.tape = Tape(log)
   server = await remote.serve()
   watch = asyncio.create_task(remote.watch())
   from openpilot.selfdrive.carrot.parking_floor import Motion, ParkingFloor

@@ -73,6 +73,49 @@ B1_RAW_MARKER = "/data/b1-raw-record.on"
 B1_RAW_LOG = "/data/b1-raw-capture.jsonl"
 _b1_raw_seq = 0
 
+# Drive log (2026-12-27, from leehyuk1108): while the ignition is on, every
+# frame the board POSTs also goes into the rlog (b1_log.Tape), unfiltered.
+# The rx board sends all frames only over this WiFi path (BLE carries a
+# watched subset), so this is where the full low-speed CAN is taped; the
+# BLE side tapes only for tx boards (b1_remote.drive_stream). The log then
+# contains the car Wi-Fi password and smart-key signals: do not share it
+# (docs/user/ko/dashcam-log-sharing.md).
+_tape = None
+_b1_log_seq = 0
+_params = None
+
+
+def _onroad():
+  global _params
+  try:
+    if _params is None:
+      from openpilot.common.params import Params
+      _params = Params()
+    return bool(_params.get_bool("IsOnroad"))
+  except Exception:
+    return False
+
+
+def _tape_frames(frames, now):
+  global _tape, _b1_log_seq
+  if not _onroad():
+    return 0
+  try:
+    if _tape is None:
+      from openpilot.selfdrive.carrot.b1_log import Tape
+      _tape = Tape()
+    from openpilot.selfdrive.carrot.b1_can import Frame
+    out = []
+    for f in frames:
+      _b1_log_seq += 1
+      t = f.get('t')
+      out.append(Frame(f['id'], bytes(f['data']), f['id'] > 0x7FF, False,
+                       _b1_log_seq, int(t * 1000) if t is not None else int(now * 1000)))
+    _tape.take(out, False)
+    return len(out)
+  except Exception:
+    return 0   # logging must never break frame reception
+
 
 def _record_raw_frames(frames, now, dropped=None):
   global _b1_raw_seq
@@ -253,6 +296,7 @@ async def frames_post(request):
         except OSError:
           pass
   recorded = _record_raw_frames(frames, now, dropped=dropped)
+  _tape_frames(frames, now)
   return web.json_response({'ok': True, 'stored': len(frames), 'recorded': recorded})
 
 

@@ -113,8 +113,8 @@
     },
     "customReservedRawData2": {
       "domain": "custom_reserved",
-      "purpose": "services registry에는 있으나 현재 Event schema에는 없는 예약 슬롯 2다.",
-      "recommendedView": "비활성/호환성 진단",
+      "purpose": "Carrot-B1 보드가 시동이 켜진 동안 들은 저속 CAN을 거르지 않고 기록한다(b1_log.py). 차 와이파이 암호와 스마트키 신호까지 들어 있다.",
+      "recommendedView": "b1_log.py로 CSV 추출",
       "privacy": "unknown"
     },
     "deviceState": {

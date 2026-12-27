@@ -6,6 +6,7 @@
 - 한 명령은 한 번만 보낸다. 결과를 모르면 모른다고 하고 다시 보내지 않는다.
 - 문·잠금·시동이 바뀌면 바로 올리고, 언제 무엇이 바뀌었는지(활동 기록)를 서버가 받을 때까지 지니고 있는다.
 
+- 시동이 켜진 동안 보드가 듣는 저속 CAN을 주행 로그에 남긴다(b1_log). 그것만 하려고 받는 동안(streaming == LOG)에는 여기서 풀어 쓰지 않는다.
 b1_alerts가 보드 연결을 쥐고 이 모듈을 부른다. 형식은 앱과 클라우드의 CONTRACT(2026-12-22)와 같다.
 """
 import asyncio
@@ -91,7 +92,8 @@ FOLD_TRY_S = 10       # 보드가 앞 명령(비상등 깜빡임)을 마칠 때�
 HANDLE_AGAIN_S = 1    # 뗐다는 신호를 놓쳤어도 이만큼 지나면 새로 누른 것으로 본다
 HANDLE_OPENS_S = 5    # 누른 뒤 이 안에 풀리면 차가 스스로 연 것이다(열쇠가 곁에 있을 때)
 REAR_AGAIN_S = 0.3   # 후진하는 동안 값이 그대로여도 이만큼마다 다시 적는다. 외장 계기판은 1초 넘은 값을 버린다
-DRIVE_READ_S = 10    # 시동이 켜진 동안 보드의 값을 한 번에 읽는 사이. 실시간으로 받지 않아 진동·깜빡이에 자리가 남는다
+DRIVE_READ_S = 10    # 시동이 켜진 동안 보드의 값을 한 번에 읽는 사이. 실시간으로 오는 것은 로그에만 남긴다
+LOG = 'log'          # 실시간으로 받되 주행 로그에만 남기는 중(streaming의 값)
 FORCED_S = 3         # 잠긴 채 문이 열리고 이만큼 지나도 잠겨 있으면 알린다. 안에서 열면 그 사이에 잠금이 풀린다
 WAKE_LIMIT_S = 55   # 자던 동글에 붙기까지. 서버는 90초 안에 결과가 없으면 '모름'으로 알린다
 # 이름: (ID, 자리, 배율, 더하기, 무효 표시). ID는 우선순위와 보낸 모듈을 뺀 29비트 가운데 부분이다. 맥 앱 CarStatus와 같은 자리.
@@ -657,6 +659,7 @@ class Remote:
     self.sent, self.sent_at, self.streaming, self.poll_at = None, 0., None, 0.
     self.sent_quick, self.roof_at, self.linked_at, self.missed = None, 0., 0., False   # missed: 마지막 올리기가 안 됐다
     self.reversing, self.rear, self.handle = False, RearPark(), Handle()
+    self.tape = None   # 주행 로그에 저속 CAN을 남기는 것(b1_log.Tape). b1_alerts가 넣는다
     self.mirrors, self.turning = Mirrors(home / 'mirrors.json'), False   # turning: 저절로 접거나 펴는 중. 사람이 시킨 명령은 이것을 기다렸다 한다
     self.mirrors.door = self.locked()
     self.calm = lambda: True   # b1_alerts가 넣는다. 깜빡이를 켜는 중이면 거짓
@@ -667,6 +670,10 @@ class Remote:
     self.board, self.streaming, self.uptime = board, None, None
 
   def frames(self, frames, snapshot):
+    if self.tape and self.onroad:
+      self.tape.take(frames, snapshot)
+    if self.streaming == LOG and not snapshot:   # 로그에만 남기려고 받는 것. 상태는 전처럼 가끔 한 번에 읽는다
+      return
     now, was_locked = self.clock(), self.locked()
     self.car.take(frames, snapshot, now, None if self.uptime is None else self.uptime + now - self.uptime_at)
     self.handle.take(frames, snapshot, was_locked, self.locked())
@@ -1183,9 +1190,9 @@ class Remote:
         await asyncio.to_thread(dongle.close)
 
   async def stream(self, on):
-    """켜면 보드가 기억하는 전체 값과 실시간 CAN을 보낸다."""
+    """켜면(True, LOG) 보드가 기억하는 전체 값과 실시간 CAN을 보낸다."""
     self.streaming = on
-    await self.board.send(STREAM, bytes([on]))
+    await self.board.send(STREAM, bytes([bool(on)]))
 
   async def follow_reverse(self, reversing):
     """R에 있는 동안만 실시간으로 받는다. R에서 나오면 watch가 1초 안에 다시 끈다. 휴대폰 앱 스위치와는 상관없다."""
@@ -1248,15 +1255,27 @@ class Remote:
         self.look = True                       # 시동을 막 껐다. 차가 깨어 있을 때 썬루프와 고장코드를 한 번 읽는다
       self.onroad = onroad
 
+  async def drive_stream(self):
+    """시동이 켜진 동안 받는 방식. 로그에 남기려고 실시간으로 받거나(LOG), 남길 곳이 없으면 끈다. 후진 중에는 그대로 둔다.
+    rx 보드는 블루투스로 일부만 보내고 전프레임은 와이파이로 오므로(b1_wifi가 로그에 남긴다) 여기서 받지 않는다."""
+    rx = (getattr(self.board, 'firmware', None) or '').startswith('rx')
+    want = LOG if self.tape and not self.tape.broken and not rx else False
+    if self.streaming == want or self.reversing or want and not self.calm():   # 막 켜면 전체 값이 몰려온다. 깜빡이는 동안에는 미룬다
+      return False
+    await self.stream(want)
+    return True
+
   async def watch(self):
-    """붙어 있는 동안 상태를 받고, 바뀌면 올린다. 시동이 켜진 동안에는 실시간으로 받지 않고 보드가 기억한 값만 가끔 읽어 진동·깜빡이에 자리를 비운다."""
+    """붙어 있는 동안 상태를 받고, 바뀌면 올린다. 시동이 켜진 동안에는 보드가 기억한 값만 가끔 읽어 쓰고, 실시간으로 오는 것은 로그에만 남긴다."""
     while True:
       await self.sleep(1)
       try:
         if self.high:
           self.car.hear(self.high.read(), self.clock())
         if not self.phone():   # 꺼 두면 상태를 받지도 올리지도 않는다. 보드 연결은 시트 진동·계기판·근접 잠금이 쓴다
-          if self.streaming and self.connected() and not self.reversing:
+          if self.onroad and self.tape:
+            await self.drive_stream()
+          elif self.streaming and self.connected() and not self.reversing:
             await self.stream(False)
           continue
         if self.connected() and self.folding_allowed() and self.mirrors.driving(self.onroad) and not self.turning:
@@ -1266,9 +1285,8 @@ class Remote:
           if not self.onroad and self.streaming is not True:
             await self.stream(True)
           elif self.onroad:
-            if self.streaming is not False and not self.reversing:
-              await self.stream(False)
-              self.poll_at = 0
+            if await self.drive_stream():
+              self.poll_at = now + DRIVE_READ_S if self.streaming else 0   # 실시간을 켜면 전체 값이 저절로 먼저 온다
             if now >= self.poll_at and self.calm():
               self.poll_at = now + DRIVE_READ_S
               await self.board.send(SNAPSHOT)

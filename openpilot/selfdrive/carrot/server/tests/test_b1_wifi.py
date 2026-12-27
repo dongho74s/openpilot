@@ -287,3 +287,27 @@ def test_unchanged_tires_are_not_written_again_at_once(b1_wifi):
   assert not Path(b1_wifi.B1_TIRES_PATH).exists()
   b1_wifi._save_tires(500.0)
   assert Path(b1_wifi.B1_TIRES_PATH).exists()
+
+
+def test_frames_go_to_the_drive_log_only_while_onroad(b1_wifi, monkeypatch):
+  got = []
+
+  class Tape:
+    broken = False
+    def take(self, frames, snapshot):
+      got.append(([(f.address, f.data, f.extended, f.board_ms) for f in frames], snapshot))
+
+  monkeypatch.setattr(b1_wifi, '_tape', Tape())
+  onroad = [False]
+  monkeypatch.setattr(b1_wifi, '_onroad', lambda: onroad[0])
+
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      await client.post('/api/b1/frames', json={'frames': [{'id': 0x1020C040, 't': 1.5, 'data': [1, 2]}]})
+      assert got == []   # parked: nothing taped
+      onroad[0] = True
+      await client.post('/api/b1/frames', json={'frames': [
+        {'id': 0x1020C040, 't': 2.0, 'data': [3]},
+        {'id': 0x123, 'data': [4]}]})
+  asyncio.run(run())
+  assert got == [([(0x1020C040, b'\x03', True, 2000), (0x123, b'\x04', False, got[0][0][1][3])], False)]

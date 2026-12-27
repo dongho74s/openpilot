@@ -906,6 +906,71 @@ def test_allowlist_by_car():
   for car_name in ('CHEVROLET_EQUINOX', '', None):
     assert b1.allowed_commands(car_name) == frozenset()   # 주차 시험 전 차종은 명령 0건
 
+class Tape:
+  broken = False
+
+  def __init__(self):
+    self.got = []
+
+  def take(self, frames, snapshot):
+    self.got.append((len(frames), snapshot))
+
+
+@pytest.mark.parametrize('phone', [True, False])
+def test_while_driving_live_frames_go_to_the_log_only(tmp_path, monkeypatch, phone):
+  """주행 로그에 남기려고 실시간으로 받는다. 상태는 전처럼 한 번에 읽은 값으로만 바뀐다. 휴대폰 앱 스위치와는 상관없다."""
+  r = make(tmp_path, onroad=True)
+  r.tape, r.phone, r.calm = Tape(), (lambda: phone), lambda: True
+  now, naps = [1000.], [0]
+  r.clock = lambda: now[0]
+  monkeypatch.setattr(b1, 'lamps_state', lambda: None)
+
+  async def nap(s):
+    now[0] += s
+    naps[0] += 1
+    r.status(NS(uptime=100, rate=50))
+    if naps[0] > 30:
+      raise asyncio.CancelledError
+  r.sleep = nap
+  with pytest.raises(asyncio.CancelledError):
+    asyncio.run(r.watch())
+  ops = [op for op, _ in r.board.sent]
+  assert r.board.sent[0] == (b1.STREAM, 1) and ops.count(b1.STREAM) == 1 and r.streaming == b1.LOG
+  assert ops.count(b1.SNAPSHOT) == (2 if phone else 0)                                    # 켤 때는 보드가 전체 값을 먼저 준다
+  before = dict(r.car.seen)
+  r.uptime, r.uptime_at = 100, now[0]
+  r.frames([frame(0x414000, '00010000', 99_900)], False)
+  assert r.tape.got == [(1, False)] and r.car.seen == before                              # 로그에만
+  r.frames([frame(0x414000, '00010000', 99_900)], True)
+  assert r.tape.got[-1] == (1, True) and r.locked() is True
+
+
+def test_the_log_stream_waits_for_a_blink_and_yields_to_reverse(tmp_path):
+  r, calm = make(tmp_path, onroad=True), [False]
+  r.tape, r.streaming, r.calm = Tape(), None, lambda: calm[0]
+  assert asyncio.run(r.drive_stream()) is False and not r.board.sent                      # 켜면 전체 값이 몰려오므로 깜빡이가 끝난 뒤에
+  calm[0] = True
+  assert asyncio.run(r.drive_stream()) is True and r.streaming == b1.LOG
+  calm[0] = False
+  assert asyncio.run(r.drive_stream()) is False and r.streaming == b1.LOG                 # 받던 것은 깜빡이는 동안에도 이어진다
+  asyncio.run(r.follow_reverse(True))
+  assert r.streaming is True and r.board.sent[-1] == (b1.STREAM, 1)                       # 후진 센서는 그 자리에서 풀어 쓴다
+  assert asyncio.run(r.drive_stream()) is False and r.streaming is True
+  calm[0] = True
+  asyncio.run(r.follow_reverse(False))
+  assert asyncio.run(r.drive_stream()) is True and r.streaming == b1.LOG
+  r.tape.broken = True                                                                    # 남길 수 없으면 받지도 않는다
+  assert asyncio.run(r.drive_stream()) is True and r.streaming is False and r.board.sent[-1] == (b1.STREAM, 0)
+
+
+def test_nothing_is_logged_with_the_car_off(tmp_path):
+  r = make(tmp_path)
+  r.tape, r.streaming = Tape(), True
+  r.frames([frame(0x414000, '00010000')], False)
+  assert not r.tape.got and r.locked() is True
+
+
+
 
 @pytest.mark.parametrize('car_name', ['CHEVROLET_EQUINOX', ''])
 def test_unverified_car_sends_no_command_but_reads(tmp_path, car_name):
