@@ -17,6 +17,7 @@ from openpilot.selfdrive.car.openpilot_toggle import CruiseMainOpenpilotToggle
 from openpilot.system import micd
 from openpilot.system.hardware import HARDWARE
 
+BOOKMARK_NOTICE = "userBookmark/permanent"
 SAMPLE_RATE = 48000
 SAMPLE_BUFFER = 4096 # (approx 100ms)
 MAX_VOLUME = 1.0
@@ -191,6 +192,7 @@ class Soundd:
     self.current_sound_frame = 0
 
     self.selfdrive_timeout_alert = False
+    self.bookmark_saved = False      # and its sound has not begun
 
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
 
@@ -283,19 +285,27 @@ class Soundd:
       self.current_alert not in self.loaded_sounds or
       self.current_sound_frame >= len(self.loaded_sounds[self.current_alert])
     )
+    # The sound of the bookmark notice says that one has just been saved: once for each, and not again when only the notice is
+    # back after a warning.
+    notice = alert_type == BOOKMARK_NOTICE
     if self.current_alert != new_alert and (new_alert != AudibleAlert.none or current_alert_played_once):
       self.current_alert = new_alert
-      self.current_sound_frame = 0
+      self.current_sound_frame = len(self.loaded_sounds[new_alert]) if notice and not self.bookmark_saved else 0
       self.current_alert_type = alert_type
     elif self.current_alert == new_alert:
-      # On C4 a blind-spot warning can replace a mirror check without changing the WAV; on every comma a warning can
-      # come up while the bookmark notice still shows, or the notice when a warning ends.
-      if (new_alert == AudibleAlert.prompt and self.current_alert_type != alert_type and
-          (alert_type == "userBookmark/permanent" or
-           self.current_alert_type in ("overtakeLeftCheck/warning", "overtakeReturnCheck/warning", "userBookmark/permanent"))):
+      if notice:
+        again = self.bookmark_saved
+      else:
+        # On C4 a blind-spot warning can replace a mirror check without changing the WAV; on every comma a warning can
+        # come up while the bookmark notice still shows.
+        again = (new_alert == AudibleAlert.prompt and self.current_alert_type != alert_type and
+                 self.current_alert_type in ("overtakeLeftCheck/warning", "overtakeReturnCheck/warning", BOOKMARK_NOTICE))
+      if again:
         self.current_sound_frame = 0
       # The same WAV may now belong to a different event; do not retain DM gain.
       self.current_alert_type = alert_type
+    if notice:
+      self.bookmark_saved = False
 
   def update_carrot_alert(self, sm, new_alert):
     if new_alert == AudibleAlert.none:
@@ -312,8 +322,8 @@ class Soundd:
     return new_alert
 
   def get_audible_alert(self, sm):
-    if sm.updated['userBookmark'] and self.current_alert_type == "userBookmark/permanent":
-      self.current_sound_frame = 0      # another one while the notice of the last still shows
+    if sm.updated['userBookmark']:
+      self.bookmark_saved = True
     if sm.updated['selfdriveState'] or sm.updated['carrotMan']:
       new_alert = sm['selfdriveState'].alertSound.raw
       alert_type = sm['selfdriveState'].alertType if new_alert != AudibleAlert.none else ""

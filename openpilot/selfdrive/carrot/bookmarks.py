@@ -63,7 +63,9 @@ def place(log_root: str, route: str, when: float) -> tuple[str, float] | None:
   return segment, round(offset, 1) if 0. <= offset <= 90. else 0.     # else the clock was set since
 
 
-def write(record: dict, directory: str | None = None) -> None:
+def write(record: dict, directory: str | None = None, new: bool = False) -> None:
+  """OSError: not saved for good. A new one counts as soon as it is there for everyone: before that there was nothing. A change
+  whose folder was not synced may be gone after a power cut, and what was before it back."""
   directory = directory or BOOKMARK_DIR
   os.makedirs(directory, exist_ok=True)
   path = os.path.join(directory, f"{record['id']}.json")
@@ -72,7 +74,7 @@ def write(record: dict, directory: str | None = None) -> None:
     json.dump(record, f, ensure_ascii=False, separators=(",", ":"))
     f.flush()
     os.fsync(f.fileno())        # the car may be switched off right after
-  os.replace(tmp, path)         # from here on it is there for everyone
+  os.replace(tmp, path)
   try:
     folder = os.open(directory, os.O_RDONLY)
     try:
@@ -80,6 +82,8 @@ def write(record: dict, directory: str | None = None) -> None:
     finally:
       os.close(folder)
   except OSError as e:
+    if not new:
+      raise
     logging.getLogger(__name__).warning("%s: the folder could not be synced: %s", path, e)
 
 
@@ -93,7 +97,7 @@ def add(log_root: str, route: str, at: float | None = None, directory: str | Non
   segment, offset = found
   record = {"v": 1, "id": f"{segment}-{int(offset * 10)}-{secrets.token_hex(4)}", "segment": segment, "offset": offset,
             "epoch": round(when, 1), "state": WAITING, "tries": 0, "sent": []}
-  write(record, directory)
+  write(record, directory, new=True)
   return record
 
 

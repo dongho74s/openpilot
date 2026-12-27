@@ -45,7 +45,7 @@ class MainLayout(Widget):
     self._pm = messaging.PubMaster(['bookmarkButton'])
     self._bookmark_taps = TripleTap(gui_app.width)
     self._road_pressed = False
-    self._taps_go_on = False     # a press of this frame only goes on with the tap before it
+    self._taps_go_on = False     # the presses of this frame only go on with the tap before
     self._sidebar_before: tuple[bool, float | None] = (False, None)
 
     # Set callbacks
@@ -126,7 +126,8 @@ class MainLayout(Widget):
       self._layouts[MainState.ONROAD].prewarm_nui()  # NewUi 1 picked offroad: ready before driving
     self._auto_hide_sidebar(time.monotonic())
     self._sidebar_before = (self._sidebar.is_visible, self._sidebar_hide_at)
-    self._taps_go_on = any(event.left_pressed and self._bookmark_taps.follows(event) for event in gui_app.mouse_events)
+    presses = [event for event in gui_app.mouse_events if event.left_pressed]
+    self._taps_go_on = bool(presses) and all(self._goes_on(press) for press in presses)
     self._render_main_content()
     self._handle_bookmark_taps()
     self._handle_carrot_record_cmd(ui_state.sm)
@@ -184,6 +185,14 @@ class MainLayout(Widget):
   def _on_settings_clicked(self):
     self.open_settings(PanelType.DEVICE)
 
+  def _goes_on(self, press) -> bool:
+    """A press on a button of the sidebar that only goes on with the tap that opened it, made at the very place of the button.
+    With any doubt the button gets it: a missed bookmark does less harm than one that nobody made."""
+    first, button = self._bookmark_taps.first(press), self._sidebar.button_at(press.pos)
+    if first is None or button is None or first.before[0] or not rl.check_collision_point_rec(first.pos, button):
+      return False
+    return max(abs(press.pos.x - first.pos.x), abs(press.pos.y - first.pos.y)) < min(button.width, button.height) / 2
+
   def _handle_bookmark_taps(self):
     pressed, self._road_pressed = self._road_pressed, False
     onroad = ui_state.started and self._current_mode == MainState.ONROAD
@@ -192,7 +201,7 @@ class MainLayout(Widget):
     def on_road(event) -> bool:
       # Anywhere but on a button, which takes it for itself.
       if sidebar_shown and event.pos.x < SIDEBAR_WIDTH:
-        return onroad and (self._taps_go_on or not self._sidebar.button_at(event.pos))
+        return onroad and (self._taps_go_on or self._sidebar.button_at(event.pos) is None)
       return onroad and pressed and not self._layouts[MainState.ONROAD].button_at(event.pos)
 
     if self._bookmark_taps.update(gui_app.mouse_events, on_road, self._sidebar_before):

@@ -66,20 +66,21 @@ def test_a_finger_in_a_moving_car_wobbles():
 def test_taps_elsewhere_do_not_count():
   taps = TripleTap(WIDTH)
   run(taps, tap(0), tap(.3))
-  assert run(taps, tap(.6), allowed=False) == [False] and not taps.follows(event(.8))
+  assert run(taps, tap(.6), allowed=False) == [False] and taps.first(event(.8)) is None
   assert run(taps, tap(.8), tap(.95)) == [False, False]
   # A tap that began on the road view may end after the view has gone.
   run(taps, tap(3), tap(3.3), [event(3.6)])
   assert run(taps, [event(3.7, kind="release")], allowed=False) == [True]
 
 
-def test_only_a_quick_tap_near_the_last_one_goes_on_with_it():
+def test_only_a_quick_tap_goes_on_with_the_first_one():
   taps = TripleTap(WIDTH)
-  assert not taps.follows(event(0))
-  run(taps, tap(1, 100, 100))
-  assert taps.follows(event(1.2, 130, 90)) and not taps.follows(event(1.2, 150, 100)) and not taps.follows(event(1.3, 100, 100))
-  run(taps, tap(1.2, 100, 100))
-  assert taps.follows(event(1.4, 100, 100)) and not taps.follows(event(1.5, 100, 100))
+  assert taps.first(event(0)) is None
+  run(taps, tap(0, 10, 10))
+  run(taps, tap(1.3, 100, 100))      # the one before is too long ago
+  assert taps.first(event(1.5)).start == 1.3 and taps.first(event(1.6)) is None and taps.first(event(1.5, slot=1)) is None
+  run(taps, tap(1.5, 100, 100))
+  assert taps.first(event(1.7)).start == 1.3 and taps.first(event(1.8)) is None
 
 
 def method(path, name):
@@ -147,7 +148,7 @@ def tici(monkeypatch):
       pass
 
   class Layout:
-    locals().update(real("layouts/main.py", "_render", "_handle_bookmark_taps", "_on_onroad_clicked", "_auto_hide_sidebar", "_render_main_content"))
+    locals().update(real("layouts/main.py", "_render", "_goes_on", "_handle_bookmark_taps", "_on_onroad_clicked", "_auto_hide_sidebar", "_render_main_content"))
     _handle_onroad_transition = _handle_carrot_record_cmd = lambda *_: None
     _setup_gate = NS(update=lambda blocked: None)
     _rect = rl.Rectangle(0, 0, 2160, 1080)
@@ -222,6 +223,48 @@ def test_c3_three_where_the_sidebar_has_a_button(tici):
 def test_c3_settings_pressed_twice_beside_where_the_sidebar_was_opened(tici):
   tici.taps((1., 310.), (1.3, 230.), (1.6, 230.), y=100.)
   assert tici.clicked == ["settings"] * 2 and not tici.sent and tici.sidebar.is_visible
+
+
+@pytest.mark.parametrize("gap", [.2, .24, .3])
+def test_c3_the_menu_gets_what_is_not_on_the_same_button_from_the_first_tap(tici, gap):
+  tici.taps((1., 310.), (1. + gap, 230.), (1. + 2 * gap, 230.), y=100.)           # opened beside the button
+  assert tici.clicked == ["settings"] * 2 and not tici.sent and tici.sidebar.is_visible
+  tici.sidebar.set_visible(False)
+  tici.taps((5., 260.), (5. + gap, 240.), (5. + 2 * gap, 240.), y=100.)           # right beside it
+  assert tici.clicked == ["settings"] * 4 and not tici.sent
+  tici.sidebar.set_visible(False)
+  tici.taps((9., 70.), (9. + gap, 140.), (9. + 2 * gap, 140.), y=100.)            # on it, but more than half of it away
+  assert tici.clicked == ["settings"] * 6 and not tici.sent and tici.sidebar.is_visible
+
+
+@pytest.mark.parametrize("gap", [.1, .2, .3])
+@pytest.mark.parametrize("first", [100., 270.])       # on the button, and beside it
+def test_c3_a_button_of_a_menu_that_was_open_is_never_a_tap(tici, gap, first):
+  tici.sidebar.set_visible(True)
+  tici.taps((1., first), (1. + gap, 100.), (1. + 2 * gap, 100.), y=100.)
+  assert tici.clicked == ["settings"] * (3 if first == 100. else 2) and not tici.sent and tici.sidebar.is_visible
+
+
+def test_c3_a_button_that_comes_up_in_the_open_menu_is_not_a_tap(tici):
+  tici.sidebar.set_visible(True)
+  tici.sidebar._open_settings_callback = lambda: tici.clicked.append("microphone")
+  tici.taps((1., 200.), y=260.)
+  tici.sidebar._recording_audio = True
+  tici.taps((1.2, 200.), (1.4, 200.), y=260.)
+  assert tici.clicked == ["microphone"] * 2 and not tici.sent and tici.sidebar.is_visible
+
+
+def test_c3_a_menu_opened_there_long_ago_was_open_all_the_same(tici):
+  tici.taps((1., 100.), y=100.)                               # opens it
+  tici.taps((5., 1500.), y=900.)                              # closes it
+  tici.taps((5.2, 100.), (5.4, 100.), y=100.)                 # opens it again: these three began with the open menu
+  assert tici.clicked == ["settings"] and not tici.sent and tici.sidebar.is_visible
+
+
+@pytest.mark.parametrize("x", [150., 100.])
+def test_c3_three_quick_ones_at_the_very_place_of_the_settings_button(tici, x):
+  tici.taps((1., 130.), (1.2, x), (1.4, 130.), y=100.)
+  assert len(tici.sent) == 1 and not tici.clicked and not tici.sidebar.is_visible
 
 
 def test_c3_a_tap_on_the_experimental_mode_button_is_not_one_of_the_three(tici):

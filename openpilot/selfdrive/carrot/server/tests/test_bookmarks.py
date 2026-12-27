@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import shutil
+import stat
 import threading
 import time
 
@@ -62,8 +63,7 @@ class Comma:
     found = self.uploader.look()
     if found is None:
       return None
-    record, logs, _ = found
-    return [int(name.rsplit("--", 1)[1]) for name in bookmark_upload.unsent(record, bookmark_upload.of_drive(paths.route_name(record["segment"])), logs)]
+    return [int(name.rsplit("--", 1)[1]) for name in bookmark_upload.choose(found[0]["id"]).segments]
 
   def offers(self):
     self.uploader.known = ("none", None, -1e9)
@@ -170,15 +170,19 @@ def test_however_many_there_are_those_without_a_log_go(comma, monkeypatch, wante
   assert [bookmark for bookmark, _, _ in comma.offers()] == [bookmark for drive in reversed(drives[4:7]) for bookmark in reversed(drive)]
 
 
-def test_a_folder_that_cannot_be_synced_is_saved_all_the_same(comma, monkeypatch):
-  comma.drive(4, writing=True)
+def no_folder_sync(monkeypatch):
   sync = os.fsync
 
   def refuse(file):
-    if os.path.isdir(f"/dev/fd/{file}"):
+    if stat.S_ISDIR(os.fstat(file).st_mode):
       raise OSError("input/output error")
     sync(file)
   monkeypatch.setattr(os, "fsync", refuse)
+
+
+def test_a_new_one_whose_folder_cannot_be_synced_is_saved_all_the_same(comma, monkeypatch):
+  comma.drive(4, writing=True)
+  no_folder_sync(monkeypatch)
   record = bookmarks.add(str(comma.logs), ROUTE)
   assert record is not None and bookmarks.read(record["id"]) == record
 
@@ -301,6 +305,31 @@ def test_a_minute_that_cannot_be_read_now_is_looked_at_again(comma, monkeypatch,
   assert state(bookmark)[0] == "waiting" and comma.look() == [10]
 
 
+@pytest.mark.parametrize("missing", [9, 10])
+def test_a_minute_that_is_there_but_not_in_the_list_is_not_done_with(comma, monkeypatch, missing):
+  Sent(monkeypatch)
+  comma.drive(11)
+  bookmark = comma.tap(9, sent=[f"{ROUTE}--{i}" for i in range(4, 10)])
+  listing = os.listdir
+  with monkeypatch.context() as short:
+    short.setattr(os, "listdir", lambda path: [name for name in listing(path) if name != f"{ROUTE}--{missing}"])
+    assert comma.look() is None and comma.offers() == []
+    bookmark_upload.ended({"status": "done", "segments": [f"{ROUTE}--9"]})
+    assert call(comma, monkeypatch, ("POST", "/send", {"id": bookmark}))[0][0] == 503
+  assert state(bookmark)[0] == "waiting" and comma.look() == [10]
+
+
+def test_what_another_one_sent_is_kept_while_it_is_not_in_the_list(comma, monkeypatch):
+  comma.drive(12)
+  sent = comma.tap(8, state="sent", sent=[f"{ROUTE}--{i}" for i in range(3, 10)])
+  comma.tap(9)
+  listing = os.listdir
+  with monkeypatch.context() as short:
+    short.setattr(os, "listdir", lambda path: [name for name in listing(path) if name != f"{ROUTE}--9"])
+    assert comma.look() is None
+  assert state(sent)[0] == "sent" and comma.look() == [9, 10]
+
+
 def test_a_log_that_is_only_not_listed_is_not_gone(comma, monkeypatch):
   comma.drive(3)
   there, gone = comma.tap(1), comma.tap(9)
@@ -391,12 +420,13 @@ def test_done_ones_are_cleared_away_after_the_drive(comma, wanted):
 class Sent:
   """upload_jobs with a server that takes what it is told to."""
   def __init__(self, monkeypatch):
-    self.jobs, self.fail, self.cancel = [], set(), False
+    self.jobs, self.notes, self.fail, self.cancel = [], [], set(), False
     monkeypatch.setattr(upload_jobs, "on_arrived", [bookmark_upload.arrived])
     monkeypatch.setattr(upload_jobs, "on_ended", [bookmark_upload.ended])
 
     async def run(segments, job=None, *, include_all_files=False, reason_meta=None):
       self.jobs.append(job)
+      self.notes.append(await reason_meta() if callable(reason_meta) else reason_meta)
       failed = False
       for segment in segments:
         if self.cancel:
@@ -407,6 +437,11 @@ class Sent:
           await upload_jobs.tell(upload_jobs.on_arrived, segment)
       return {"ok": not failed, "results": []}
     monkeypatch.setattr(upload_jobs, "run_upload_segments", run)
+
+
+def note(job):
+  """As the request that is sent now would carry it."""
+  return asyncio.run(job["reason_meta"]())
 
 
 async def send(comma):
@@ -422,7 +457,7 @@ def test_all_minutes_arrive_and_the_bookmark_is_sent(comma, monkeypatch):
   assert state(bookmark) == ("sent", [4, 5, 6, 7, 8, 9, 10], 0)
   assert comma.look() is None and comma.offers() == [] and bookmarks.kept_segments() == set()
   job, = server.jobs
-  assert job["concurrency"] == 1 and "북마크" in json.dumps(job["reason_meta"], ensure_ascii=False)
+  assert job["concurrency"] == 1 and "북마크" in note(job)["reason"]
 
 
 def test_a_broken_connection_costs_only_what_did_not_arrive(comma, monkeypatch):
@@ -525,7 +560,7 @@ def test_the_setting_changed_while_it_goes_out(comma, monkeypatch, wanted, net, 
 
 
 @pytest.mark.parametrize("stays", [True, False])
-def test_the_last_notice_stays_on_the_wifi_too(comma, monkeypatch, stays):
+def test_the_last_notice_stays_on_the_wifi_too_and_the_upload_is_done(comma, monkeypatch, stays):
   comma.params["BookmarkUpload"] = 1
   comma.drive(12)
   bookmark = comma.tap(9)
@@ -547,6 +582,8 @@ def test_the_last_notice_stays_on_the_wifi_too(comma, monkeypatch, stays):
   monkeypatch.setattr(bookmark_upload.upload, "send_discord_webhook", notify)
   asyncio.run(send(comma))
   assert told == (["wifi"] if stays else []) and state(bookmark)[0] == "sent"
+  job, = upload_jobs.jobs().values()
+  assert job["status"] == "done" and job["progress"] == 100 and job["result"]["webComplete"] == {"ok": True} and not job["cancel_requested"]
 
 
 def test_the_wifi_goes_away_before_the_first_request(comma, monkeypatch):
@@ -670,7 +707,7 @@ def test_a_full_disk_does_not_send_it_again_and_again(comma, monkeypatch):
   comma.tap(9)
   write = bookmarks.write
 
-  def full(*_):
+  def full(*_, **__):
     raise OSError("no space left")
   monkeypatch.setattr(bookmarks, "write", full)
   asyncio.run(send(comma))
@@ -687,7 +724,7 @@ def test_not_wanted_on_a_full_disk_is_said_and_written_later(comma, monkeypatch)
   monkeypatch.setattr(bookmark_upload, "WAIT_S", 0.01)
   write = bookmarks.write
 
-  def full(*_):
+  def full(*_, **__):
     raise OSError("no space left")
   monkeypatch.setattr(bookmarks, "write", full)
   (status, answer), (_, asked) = call(comma, monkeypatch, ("POST", "/dismiss", {"id": bookmark}), ("GET", "", None))
@@ -716,11 +753,24 @@ def test_not_wanted_on_a_full_disk_is_said_and_written_later(comma, monkeypatch)
   assert state(bookmark)[0] == "dismissed" and not bookmark_upload._unwritten and comma.offers() == []
 
 
+def test_not_wanted_whose_folder_cannot_be_synced_is_not_saved(comma, monkeypatch):
+  comma.drive(12)
+  bookmark = comma.tap(9)
+  with monkeypatch.context() as broken:
+    no_folder_sync(broken)
+    assert call(comma, monkeypatch, ("POST", "/dismiss", {"id": bookmark}))[0][0] == 507      # a power cut may bring the old one back
+    assert bookmark in bookmark_upload._unwritten and comma.offers() == [(bookmark, "unsaved", 7)]
+    bookmark_upload.write_again()
+    assert comma.look() is None and comma.offers() == [(bookmark, "unsaved", 7)] and (comma.dir / f"{bookmark}.json").exists()
+  bookmark_upload.write_again()
+  assert not bookmark_upload._unwritten and state(bookmark)[0] == "dismissed" and comma.offers() == []
+
+
 def test_not_wanted_pressed_again_when_there_is_room(comma, monkeypatch):
   comma.drive(12, writing=True)
   bookmark = comma.tap(9)
   with monkeypatch.context() as full:
-    full.setattr(bookmarks, "write", lambda *_: (_ for _ in ()).throw(OSError("no space left")))
+    full.setattr(bookmarks, "write", lambda *_, **__: (_ for _ in ()).throw(OSError("no space left")))
     assert call(comma, monkeypatch, ("POST", "/dismiss", {"id": bookmark}))[0][0] == 507
   assert call(comma, monkeypatch, *(("POST", "/dismiss", {"id": bookmark}),) * 2)[0][0] == 200
   bookmark_upload._unwritten.clear()                                    # a restart
@@ -732,7 +782,7 @@ def test_a_full_disk_does_not_forget_how_often_it_failed(comma, monkeypatch):
   comma.drive(12)
   comma.tap(9)
   server.fail = set(range(12))
-  monkeypatch.setattr(bookmarks, "write", lambda *_: (_ for _ in ()).throw(OSError("no space left")))
+  monkeypatch.setattr(bookmarks, "write", lambda *_, **__: (_ for _ in ()).throw(OSError("no space left")))
   for _ in range(bookmark_upload.TRIES):
     comma.uploader.next_try.clear()
     asyncio.run(send(comma))
@@ -747,7 +797,7 @@ def test_another_bookmark_in_the_same_minutes_is_named_in_the_note(comma, monkey
   comma.tap(2)
   comma.uploader.next_try[f"{ROUTE}--2-200-a1"] = 1e12
   asyncio.run(send(comma))
-  meta = server.jobs[0]["reason_meta"]
+  meta = server.notes[0]
   assert meta["reasonOffset"].startswith("20") and meta["reason"].endswith("(같이 북마크한 순간: 9번 43초)")
   assert state(first)[0] == state(second)[0] == "sent"
 
@@ -758,7 +808,7 @@ def test_the_rest_goes_with_the_moment_too(comma, monkeypatch):
   comma.tap(9, sent=[f"{ROUTE}--{i}" for i in range(4, 10)])
   asyncio.run(send(comma))
   job, = server.jobs
-  assert job["segments"] == [f"{ROUTE}--10"] and job["reason_meta"]["reasonSegment"] == f"{ROUTE}--9" and job["reason_meta"]["reasonOffset"] == "20"
+  assert job["segments"] == [f"{ROUTE}--10"] and server.notes[0]["reasonSegment"] == f"{ROUTE}--9" and server.notes[0]["reasonOffset"] == "20"
 
 
 @pytest.mark.parametrize("video", ["gone", "empty", "there"])
@@ -772,7 +822,7 @@ def test_a_minute_without_video_goes_and_says_so(comma, monkeypatch, video):
     (comma.logs / f"{ROUTE}--9" / "qcamera.ts").touch()
     os.utime(comma.logs / f"{ROUTE}--9" / "qcamera.ts", (time.time() - 100.0,) * 2)
   asyncio.run(send(comma))
-  assert ("영상 없음" in server.jobs[0]["reason_meta"]["reason"]) is (video != "there") and state(bookmark)[0] == "sent"
+  assert ("영상 없음" in server.notes[0]["reason"]) is (video != "there") and state(bookmark)[0] == "sent"
 
 
 def test_put_away_between_looking_and_sending(comma, monkeypatch):
@@ -807,7 +857,49 @@ def test_another_one_put_away_just_before_it_starts_is_not_named(comma, monkeypa
     await comma.uploader.send(*await look)
   asyncio.run(run())
   job, = server.jobs
-  assert "43" not in json.dumps(job["reason_meta"]) and len(job["segments"]) == 7      # the minutes are the other one's too
+  assert "43" not in server.notes[0]["reason"] and len(job["segments"]) == 7      # the minutes are the other one's too
+
+
+@pytest.mark.parametrize("when", ["starting", "session", "folder", "complete", "never"])
+def test_another_one_put_away_while_it_goes_out_is_not_named_any_more(comma, monkeypatch, when):
+  comma.drive(12)
+  bookmark, refused = comma.tap(9, offset=20.0), comma.tap(9, offset=43.2)
+  told = []
+
+  def put_away(now):
+    if now == when:
+      assert asyncio.run(dismiss(refused))[0] == 200
+
+  async def folder(path, *_, **__):
+    if path.endswith("--10"):
+      await asyncio.to_thread(put_away, "folder")
+    return True
+
+  async def session(url, meta, purpose):
+    told.append(meta["reason"])
+    await asyncio.to_thread(put_away, "session")
+    return "x"
+
+  async def complete(url, token, payload):
+    told.append(payload["meta"]["reason"])
+    await asyncio.to_thread(put_away, "complete")
+    return {"ok": len(told) == 3}
+  real_upload(comma, monkeypatch, folder)
+  monkeypatch.setattr(upload_jobs, "COMPLETE_AGAIN_S", 0.0)
+  monkeypatch.setattr(upload_jobs, "reason_supported", lambda url: True)
+  monkeypatch.setattr(upload_jobs, "create_web_upload_session", session)
+  monkeypatch.setattr(upload_jobs, "send_web_upload_complete", complete)
+  monkeypatch.setattr(bookmark_upload.upload, "upload_target_settings", lambda: ("https://upload.example", ""))
+
+  def metadata(params):      # asks git: the job is there, nothing has been sent
+    put_away("starting")
+    return {"carName": "CAR", "dongleId": "0"}
+  monkeypatch.setattr(bookmark_upload.upload, "upload_metadata", metadata)
+  asyncio.run(send(comma))
+  named = ["43초" in reason for reason in told]
+  assert named == {"starting": [False] * 3, "session": [True, False, False], "folder": [True, False, False], "complete": [True, True, False],
+                   "never": [True] * 3}[when]
+  assert all("북마크한 순간" in reason for reason in told) and state(bookmark)[0] == "sent"
 
 
 def test_a_minute_sent_while_driving_is_not_yet_the_whole(comma):
@@ -938,7 +1030,7 @@ def test_not_wanted_while_it_goes_out_stops_it(comma, monkeypatch):
     app = web.Application()
     app.router.add_post("/dismiss", bookmark_upload.api_bookmark_dismiss)
     async with TestClient(TestServer(app)) as client:
-      job, task = bookmark_upload.start(bookmark, bookmark_upload.Logs())
+      job, task = bookmark_upload.start(bookmark_upload.choose(bookmark))
       other = upload_jobs.create_job([f"{ROUTE}--9"])      # however it came to a second one
       other["bookmark"] = bookmark
       theirs = upload_jobs.create_job([f"{ROUTE}--9"])
@@ -999,6 +1091,53 @@ def test_two_that_want_to_send_it_at_once_make_one_upload(comma, monkeypatch, th
     ("dismissed" if then == "dismiss" else "sent")
 
 
+@pytest.mark.parametrize("by", ["button", "comma"])
+def test_no_file_of_the_bookmarks_is_read_on_the_event_loop(comma, monkeypatch, by):
+  Sent(monkeypatch)
+  comma.drive(12)
+  for offset in range(5, 55, 5):
+    comma.tap(9, offset=float(offset))
+  bookmark = comma.tap(9, offset=2.0)
+  found, threads = comma.uploader.look(), []
+  for module, name in ((bookmarks, "read"), (bookmarks, "names"), (os, "scandir"), (os, "lstat")):
+    real = getattr(module, name)
+    monkeypatch.setattr(module, name, lambda *args, real=real, name=name: threads.append((name, threading.get_ident())) or real(*args))
+
+  async def run():
+    app = web.Application()
+    app.router.add_post("/send", bookmark_upload.api_bookmark_send)
+    async with TestClient(TestServer(app)) as client:
+      threads.clear()
+      if by == "comma":
+        await comma.uploader.send(*found)
+      else:
+        assert (await client.post("/send", json={"id": bookmark})).status == 200
+        while upload_jobs.running_job() is not None:      # noqa: ASYNC110
+          await asyncio.sleep(0.01)
+      return threading.get_ident()
+  loop = asyncio.run(run())
+  assert {name for name, _ in threads} >= {"read", "names", "scandir"} and loop not in {thread for _, thread in threads}
+
+
+@pytest.mark.parametrize("by", ["button", "comma"])
+def test_refused_while_its_files_are_read_does_not_start(comma, monkeypatch, by):
+  server = Sent(monkeypatch)
+  comma.drive(12)
+  bookmark = comma.tap(9)
+  found, choose = comma.uploader.look(), bookmark_upload.choose
+
+  def slowly(*args):
+    out = choose(*args)
+    bookmark_upload.put_away(bookmark)      # after the last file was read
+    return out
+  monkeypatch.setattr(bookmark_upload, "choose", slowly)
+  if by == "comma":
+    asyncio.run(comma.uploader.send(*found))
+  else:
+    assert call(comma, monkeypatch, ("POST", "/send", {"id": bookmark}))[0][0] == 404
+  assert server.jobs == [] and state(bookmark)[0] == "dismissed"
+
+
 def test_the_button_and_the_comma_itself_at_once_make_one_upload(comma, monkeypatch):
   comma.drive(12)
   bookmark = comma.tap(9)
@@ -1013,7 +1152,7 @@ def test_the_button_and_the_comma_itself_at_once_make_one_upload(comma, monkeypa
 
   async def run():
     found = comma.uploader.look()                        # chosen by the comma, not started yet
-    job, task = bookmark_upload.start(bookmark, bookmark_upload.Logs())
+    job, task = bookmark_upload.start(bookmark_upload.choose(bookmark))
     await asyncio.wait_for(comma.uploader.send(*found), 5)
     assert jobs == [job] or not jobs
     upload_jobs.cancel_job(job["id"])
@@ -1038,6 +1177,13 @@ def test_the_newest_comes_first_with_its_size(comma):
   answer = bookmark_upload.offers(comma.uploader)["bookmarks"]
   assert [offer["id"] for offer in answer] == [second, first]
   assert answer[0]["bytes"] == 7 * 2000 and answer[0]["segments"] == [f"{ROUTE}--{i}" for i in range(20, 27)]
+
+
+async def dismiss(bookmark):
+  app = web.Application()
+  app.router.add_post("/dismiss", bookmark_upload.api_bookmark_dismiss)
+  async with TestClient(TestServer(app)) as client, client.post("/dismiss", json={"id": bookmark}) as answer:
+    return answer.status, await answer.json()
 
 
 def call(comma, monkeypatch, *requests):

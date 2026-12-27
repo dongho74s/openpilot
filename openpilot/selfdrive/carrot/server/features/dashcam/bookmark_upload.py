@@ -11,7 +11,7 @@ import logging
 import os
 import threading
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
@@ -36,6 +36,7 @@ RETRY_S = (30.0, 60.0, 300.0, 900.0, 1800.0)
 TRIES = len(RETRY_S) + 1
 _lock = threading.Lock()     # what is in a file is read and written back under it
 _unwritten: dict[str, dict] = {}     # what a full disk did not take: true all the same, or it would be sent again and again
+_changes = 0     # of bookmarks by save()
 
 
 def mode() -> int:
@@ -68,6 +69,7 @@ def of_drive(route: str) -> list[dict]:
 
 def save(record: dict) -> bool:
   """With _lock held. Whether it is on the disk."""
+  global _changes
   try:
     bookmarks.write(record)
     _unwritten.pop(record["id"], None)
@@ -77,6 +79,18 @@ def save(record: dict) -> bool:
       LOG.warning("bookmark %s could not be written: %s", record["id"], e)
     _unwritten[record["id"]] = {key: record[key] for key in ("state", "tries", "sent")}
     return False
+  finally:
+    _changes += 1
+
+
+async def latest(read: Callable, *args: Any) -> Any:
+  """What it reads off the event loop, read again when a bookmark was changed meanwhile. For what the loop does next without
+  waiting it is as good as the files: it knows every "Don't send" that was answered."""
+  while True:
+    before = _changes
+    out = await asyncio.to_thread(read, *args)
+    if before == _changes:
+      return out
 
 
 def write_again() -> None:
@@ -113,8 +127,8 @@ def recording(route: str) -> bool:
 
 
 class Logs:
-  """The minutes on the comma now, each looked into once. OSError: they, or that one, cannot be read, which says nothing about a
-  bookmark: it stays as it is until the next look."""
+  """The minutes on the comma now, each looked into once. OSError: they, or that one, cannot be read, or it is there but was not
+  in the list. That says nothing about a bookmark: it stays as it is until the next look."""
   def __init__(self):
     self.names = {name for name in os.listdir(DASHCAM_ROOT) if bookmarks.SEGMENT.match(name)}
     if not self.names:
@@ -122,12 +136,22 @@ class Logs:
     self._files: dict[str, dict[str, os.stat_result]] = {}
 
   def files(self, segment: str) -> dict[str, os.stat_result]:
-    if segment not in self.names:
-      return {}
     if segment not in self._files:
-      with os.scandir(os.path.join(DASHCAM_ROOT, segment)) as entries:
-        self._files[segment] = {entry.name: entry.stat() for entry in entries}
+      if segment not in self.names:
+        self.gone(segment)
+        self._files[segment] = {}
+      else:
+        with os.scandir(os.path.join(DASHCAM_ROOT, segment)) as entries:
+          self._files[segment] = {entry.name: entry.stat() for entry in entries}
     return self._files[segment]
+
+  def gone(self, segment: str) -> None:
+    """Not only missing from the list, or OSError."""
+    try:
+      os.lstat(os.path.join(DASHCAM_ROOT, segment))
+    except FileNotFoundError:
+      return
+    raise OSError(f"{segment} was not in the list")
 
   def has(self, segment: str, names: tuple[str, ...]) -> bool:
     files = self.files(segment)
@@ -164,13 +188,37 @@ def unsent(record: dict, records: list[dict], logs: Logs) -> list[str]:
           if segment not in gone and segment not in record["sent"] and logs.complete(segment)]
 
 
-def reason(record: dict, segments: list[str], records: list[dict], logs: Logs) -> dict[str, str]:
-  """The note that goes with the log. It has one moment, also when its minute went before; other bookmarks whose minute goes
-  along are named in words."""
-  also = [f"{segment_index(other['segment'])}번 {other['offset']:.0f}초" for other in records
+class Choice(NamedTuple):
+  record: dict
+  segments: list[str]
+  video: bool      # of the bookmarked minute, when that goes along
+
+
+NOT_FOUND, RECORDING, NO_LOG = "bookmark not found", "still recording", "no finished log"
+
+
+def choose(bookmark: str, states: tuple[str, ...] = OPEN) -> Choice | str:
+  """What there is to send for it, or why there is nothing. Off the event loop."""
+  record = find(bookmark)
+  if record is None or record["state"] not in states:
+    return NOT_FOUND
+  logs = Logs()
+  if not ready(record, logs):
+    return RECORDING
+  segments = unsent(record, of_drive(route_name(record["segment"])), logs)
+  if not segments:
+    return NO_LOG
+  return Choice(record, segments, record["segment"] not in segments or logs.has(record["segment"], QCAMERA_UPLOAD_NAMES))
+
+
+def reason(choice: Choice) -> dict[str, str]:
+  """The note that goes with the log, as the bookmarks are now. It has one moment, also when its minute went before; others whose
+  minute goes along are named in words. Off the event loop."""
+  record, segments, video = choice
+  also = [f"{segment_index(other['segment'])}번 {other['offset']:.0f}초" for other in of_drive(route_name(record["segment"]))
           if other["id"] != record["id"] and other["state"] in OPEN and other["segment"] in segments]
   text = "화면에서 북마크한 순간" + (f" (같이 북마크한 순간: {', '.join(also)})" if also else "")
-  if record["segment"] in segments and not logs.has(record["segment"], QCAMERA_UPLOAD_NAMES):
+  if not video:
     text += " (북마크한 구간에 영상 없음)"
   return upload.upload_reason_meta({"text": text, "at": {key: record[key] for key in ("segment", "offset", "epoch")}}, [record["segment"]])
 
@@ -202,19 +250,18 @@ def forget(found: list[tuple], logs: Logs) -> None:
     if (segment := f"{route}--{index}") in logs.names:
       continue
     try:
-      os.lstat(os.path.join(DASHCAM_ROOT, segment))
-    except FileNotFoundError:
-      drop(bookmark)
+      logs.gone(segment)
     except OSError:
       continue
+    drop(bookmark)
 
 
-def clear(records: list[dict], logs: Logs) -> None:
-  """Those that are done with. One stays while what it sent may spare another one of the drive."""
-  wanted = {route_name(record["segment"]) for record in records if record["state"] in OPEN and record["segment"] in logs.names}
+def clear(records: list[dict]) -> None:
+  """Those that are done with, once that is on the disk. One stays while what it sent may spare another one of the drive."""
+  wanted = {route_name(record["segment"]) for record in records if record["state"] in OPEN}
   for record in records:
     route = route_name(record["segment"])
-    if record["state"] not in OPEN and route not in wanted and not recording(route):
+    if record["state"] not in OPEN and record["id"] not in _unwritten and route not in wanted and not recording(route):
       drop(record["id"])
 
 
@@ -239,8 +286,8 @@ class Uploader:
       self.known = kind, route, now
     return kind, route
 
-  def look(self) -> tuple[dict, Logs, tuple[str, Any]] | None:
-    """The bookmark to send now, the logs it was found with, and the connection. Off the event loop."""
+  def look(self) -> tuple[dict, tuple[str, Any]] | None:
+    """The bookmark to send now, and the connection. Off the event loop."""
     found = bookmarks.names()
     if not found:
       return None
@@ -253,7 +300,7 @@ class Uploader:
     self.turn += 1
     records = every(parts[self.turn % len(parts)])
     settle(records, logs)
-    clear(records, logs)
+    clear(records)
     wanted = mode()
     if wanted == OFF:
       return None
@@ -268,7 +315,7 @@ class Uploader:
       connection = self.connection()
       if connection[0] == "none" or wanted == WIFI and connection[0] != "wifi":
         return None
-      return record, logs, connection
+      return record, connection
     return None
 
   def may_go_on(self) -> bool:
@@ -290,7 +337,7 @@ class Uploader:
         LOG.exception("bookmark upload")
       await asyncio.sleep(wait)
 
-  async def send(self, record: dict, logs: Logs, connection: tuple[str, Any]) -> None:
+  async def send(self, record: dict, connection: tuple[str, Any]) -> None:
     kind, route = connection
 
     def stay() -> bool:
@@ -298,7 +345,8 @@ class Uploader:
       # the first request, every file, every new try and every megabyte.
       wanted = mode()
       return wanted == ALWAYS or wanted == WIFI and kind == "wifi" and road_map.route() == route
-    started = start(record["id"], logs, (bookmarks.WAITING,), stay, concurrency=1)     # one minute at a time: the car may be driving
+    choice = await latest(choose, record["id"], (bookmarks.WAITING,))
+    started = None if isinstance(choice, str) else start(choice, stay, concurrency=1)     # one minute at a time: the car may be driving
     if started is None:
       return
     job, task = started
@@ -314,19 +362,13 @@ class Uploader:
       await asyncio.to_thread(change, record["id"], tries=tries, **({"state": bookmarks.HELD} if tries >= TRIES else {}))
 
 
-def start(bookmark: str, logs: Logs, states: tuple[str, ...] = OPEN, stay: Callable[[], bool] | None = None,
-          **options: Any) -> tuple[dict, asyncio.Task] | None:
-  """In one go on the event loop, from what the bookmarks say now: "Don't send" for this one or another one of the drive, another
-  setting and another upload either came before, or find the job and stop it."""
-  record = find(bookmark)
-  if record is None or record["state"] not in states or upload_jobs.running_job() is not None or stay is not None and not stay():
+def start(choice: Choice, stay: Callable[[], bool] | None = None, **options: Any) -> tuple[dict, asyncio.Task] | None:
+  """On the event loop, right after latest(choose): nothing is waited for in between, so another upload either runs already or
+  finds this one, and "Don't send" either is in the choice or stops the job."""
+  if upload_jobs.running_job() is not None or stay is not None and not stay():
     return None
-  records = of_drive(route_name(record["segment"]))
-  segments = unsent(record, records, logs)
-  if not segments:
-    return None
-  job = upload_jobs.create_job(segments, reason_meta=reason(record, segments, records, logs), stay=stay, **options)
-  job["bookmark"] = bookmark
+  job = upload_jobs.create_job(choice.segments, reason_meta=lambda: latest(reason, choice), stay=stay, **options)
+  job["bookmark"] = choice.record["id"]
   return job, upload_jobs.start_job(job)
 
 
@@ -417,29 +459,21 @@ async def _bookmark(request: web.Request) -> str:
 async def api_bookmark_send(request: web.Request) -> web.Response:
   """What the driver asks for goes over the connection there is, whatever the setting says."""
   bookmark = await _bookmark(request)
-
-  def look() -> tuple[bool | None, Logs | None]:
-    record = find(bookmark)
-    if record is None:
-      return None, None
-    logs = Logs()
-    return ready(record, logs), logs
   try:
-    finished, logs = await asyncio.to_thread(look)
-    if finished is False:
-      return web.json_response({"ok": False, "error": "still recording"}, status=409)
-    started = start(bookmark, logs) if finished else None      # nothing is waited for after this
+    choice = await latest(choose, bookmark)
   except OSError:
     return web.json_response({"ok": False, "error": "log cannot be read", "error_code": "BOOKMARK_LOG_UNREADABLE"}, status=503)
-  if started is not None:
-    return web.json_response({"ok": True, "job_id": started[0]["id"], "status": started[0]["status"], "segments": started[0]["segments"]})
-  if find(bookmark) is None:
-    return web.json_response({"ok": False, "error": "bookmark not found"}, status=404)
+  if choice in (NOT_FOUND, RECORDING):
+    return web.json_response({"ok": False, "error": choice}, status=404 if choice == NOT_FOUND else 409)
   running = upload_jobs.running_job()
   if running:
     return web.json_response({"ok": False, "error": "upload already running", "job_id": running["id"],
                               "job": upload_jobs.snapshot(running)}, status=409)
-  return web.json_response({"ok": False, "error": "no finished log"}, status=409)
+  started = None if isinstance(choice, str) else start(choice)
+  if started is None:
+    return web.json_response({"ok": False, "error": NO_LOG}, status=409)
+  job, _ = started
+  return web.json_response({"ok": True, "job_id": job["id"], "status": job["status"], "segments": job["segments"]})
 
 
 async def api_bookmark_dismiss(request: web.Request) -> web.Response:

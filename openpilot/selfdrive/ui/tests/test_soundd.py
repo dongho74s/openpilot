@@ -69,7 +69,7 @@ class TestSoundd:
   @pytest.mark.parametrize("check", ["overtakeLeftCheck/warning", "overtakeReturnCheck/warning", "userBookmark/permanent"])
   def test_blindspot_prompt_interrupts_mirror_check_with_same_wav(self, check):
     soundd = Soundd.__new__(Soundd)
-    soundd.current_alert, soundd.current_alert_type = AudibleAlert.none, ""
+    soundd.current_alert, soundd.current_alert_type, soundd.bookmark_saved = AudibleAlert.none, "", True
     soundd.current_sound_frame, soundd.current_volume = 0, .2
     soundd.loaded_sounds = {AudibleAlert.prompt: np.ones(4, dtype=np.float32)}
     for name in (check, "laneChangeBlocked/warning"):
@@ -91,14 +91,29 @@ class TestSoundd:
       soundd.get_audible_alert(sm)
       np.testing.assert_allclose(soundd.get_sound_data(4), volume)
 
-  def test_the_bookmark_notice_sounds_after_a_warning_with_the_same_wav(self):
+  @pytest.mark.parametrize("warning", [AudibleAlert.prompt, AudibleAlert.warningSoft])     # the same WAV, and another one
+  @pytest.mark.parametrize("steps", [
+    [("w", 0, 1), ("w", 0, 0), ("b", 1, 1), ("b", 0, 0)],                                  # as a warning ends
+    [("w", 0, 1), ("w", 1, 0), ("b", 0, 1), ("b", 0, 0)],                                  # saved while the warning still shows
+    [("", 1, 0), ("b", 0, 1), ("b", 0, 0), ("w", 0, 1), ("w", 0, 0), ("b", 0, 0), ("b", 0, 0)],     # only the notice is back
+    [("b", 1, 1), ("w", 0, 1), ("b", 0, 0), ("b", 1, 1), ("b", 0, 0)],                     # back, and then another one
+    [("b", 1, 1), ("w", 0, 1), ("w", 1, 0), ("b", 0, 1), ("w", 0, 1), ("b", 0, 0)],        # another one behind the warning
+  ])
+  def test_each_bookmark_sounds_once(self, steps, warning):
     soundd = Soundd.__new__(Soundd)
-    soundd.current_alert, soundd.current_alert_type = AudibleAlert.none, ""
-    soundd.current_sound_frame, soundd.current_volume = 0, .2
-    soundd.loaded_sounds = {AudibleAlert.prompt: np.ones(4, dtype=np.float32)}
-    for name, volume in (("ldw/permanent", .2), ("ldw/permanent", 0.), ("userBookmark/permanent", .2), ("userBookmark/permanent", 0.)):
-      soundd.update_alert(AudibleAlert.prompt, name)
-      np.testing.assert_allclose(soundd.get_sound_data(4), volume)
+    soundd.current_alert, soundd.current_alert_type, soundd.bookmark_saved = AudibleAlert.none, "", False
+    soundd.current_sound_frame, soundd.current_volume, soundd.carrot_count_down = 0, .2, 0
+    soundd.loaded_sounds = {AudibleAlert.prompt: np.ones(4, dtype=np.float32), warning: np.ones(4, dtype=np.float32)}
+    sm = _SoundSubMaster(0, selfdrive_updated=True)
+    alerts = {"": (AudibleAlert.none, ""), "w": (warning, "radarStationaryLead/warning"), "b": (AudibleAlert.prompt, "userBookmark/permanent")}
+    heard = []
+    for shown, saved, _ in steps:
+      sm['selfdriveState'].alertSound.raw, sm['selfdriveState'].alertType = alerts[shown]
+      sm.updated["userBookmark"] = bool(saved)
+      soundd.get_audible_alert(sm)
+      heard.append(int(soundd.get_sound_data(4).any()))
+    looped = warning != AudibleAlert.prompt      # until it ends
+    assert heard == [1 if looped and shown == "w" else sound for shown, _, sound in steps]
 
   def test_reused_wav_and_navigation_do_not_inherit_dm_gain(self):
     soundd = Soundd.__new__(Soundd)

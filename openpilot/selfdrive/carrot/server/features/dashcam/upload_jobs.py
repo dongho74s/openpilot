@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 import os
 import time
 import traceback
@@ -54,6 +54,9 @@ _jobs: dict[str, dict[str, Any]] = {}
 # bookmark_upload.py marks what went: called off the event loop with a segment that arrived, and with a job that has ended.
 on_arrived: list[Callable[[str], None]] = []
 on_ended: list[Callable[[dict[str, Any]], None]] = []
+
+
+ReasonMeta = dict[str, str] | Callable[[], Awaitable[dict[str, str]]] | None
 
 
 class UploadCanceled(Exception):
@@ -297,10 +300,11 @@ def prune() -> None:
 
 
 def create_job(
-  segments: list[str], *, include_all_files: bool = False, reason_meta: dict[str, str] | None = None,
+  segments: list[str], *, include_all_files: bool = False, reason_meta: ReasonMeta = None,
   concurrency: int | None = None, stay: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-  """stay: asked again and again while files go out; the upload pauses when it says no."""
+  """stay: asked again and again while files go out; the upload pauses when it says no. reason_meta: the note, or what makes it
+  right before each request that carries it."""
   job_id = uuid.uuid4().hex[:12]
   now = time.time()  # noqa: TID251
   job = {
@@ -308,7 +312,7 @@ def create_job(
     "action": "dashcam_upload",
     "segments": list(segments),
     "include_all_files": include_all_files,
-    "reason_meta": dict(reason_meta or {}),
+    "reason_meta": reason_meta if callable(reason_meta) else dict(reason_meta or {}),
     "concurrency": concurrency,
     "stay": stay,
     "status": "running",
@@ -357,27 +361,38 @@ def start_job(job: dict[str, Any]) -> asyncio.Task:
 
 
 async def run_upload_segments(
-  segments: list[str], job: dict[str, Any] | None = None, *, include_all_files: bool = False,
-  reason_meta: dict[str, str] | None = None,
+  segments: list[str], job: dict[str, Any] | None = None, *, include_all_files: bool = False, reason_meta: ReasonMeta = None,
 ) -> dict[str, Any]:
   params = Params() if HAS_PARAMS else None
   base_url, token = upload.upload_target_settings()
   meta = await asyncio.to_thread(upload.upload_metadata, params)     # asks git
-  if reason_supported(base_url):   # only the WIP-FR receiver reads the picked car and the uploader's note
+  with_note = reason_supported(base_url)   # only the WIP-FR receiver reads the picked car and the uploader's note
+  if with_note:
     model = await asyncio.to_thread(upload.car_model, params, meta.get("carName"))
-    meta = {**meta, **({"carModel": model} if model else {}), **(reason_meta or {})}
+    meta = {**meta, **({"carModel": model} if model else {})}
+
+  async def told() -> dict[str, str]:
+    """With the note as it is now, for the request that follows without waiting for anything else."""
+    note = await reason_meta() if with_note and callable(reason_meta) else reason_meta
+    return {**meta, **(note or {})} if with_note else meta
+
+  async def report() -> dict[str, Any]:
+    response_payload["meta"] = await told()
+    ensure_not_canceled(job)
+    return await send_web_upload_complete(base_url, token, response_payload)
   device_id = upload_device_id(meta)
   car_selected = meta.get("carName") or "none"
   storage_directory = f"{car_selected} {device_id}".strip()
+  details = await told()
   ensure_not_canceled(job)     # the session already says which car it is
   if not token:
-    token = await create_web_upload_session(base_url, meta, "dashcam")
+    token = await create_web_upload_session(base_url, details, "dashcam")
   remote_base_path = f"{base_url}/routes/{storage_directory}/".replace("\\", "/")
   total = len(segments)
   results: list[Any] = [None] * total  # filled by index so order matches input
 
   if job:
-    job["upload_meta"] = meta
+    job["upload_meta"] = details
     job["remote_base_path"] = remote_base_path
     job["upload_target"] = "web"
     job["partial_results"] = []
@@ -604,7 +619,7 @@ async def run_upload_segments(
     "target": "web",
     "deviceId": device_id,
     "remoteBasePath": remote_base_path,
-    "meta": meta,
+    "meta": details,
     "results": results,
     "message": f"{ok_count}/{len(results)} uploaded",
   }
@@ -621,12 +636,10 @@ async def run_upload_segments(
       phase_current=0,
       phase_total=2,
     )
-  ensure_not_canceled(job)
-  response_payload["webComplete"] = await send_web_upload_complete(base_url, token, response_payload)
+  response_payload["webComplete"] = await report()
   if not response_payload["webComplete"].get("ok"):     # the note is in it, and the files are not sent again: once more
     await asyncio.sleep(COMPLETE_AGAIN_S)
-    ensure_not_canceled(job)
-    response_payload["webComplete"] = await send_web_upload_complete(base_url, token, response_payload)
+    response_payload["webComplete"] = await report()
   if job:
     progress(
       job,
@@ -638,11 +651,13 @@ async def run_upload_segments(
       phase_current=1,
       phase_total=2,
     )
-  ensure_not_canceled(job)
-  response_payload["discord"] = await upload.send_discord_webhook(
-    upload.discord_webhook_url(params, base_url=base_url),
-    response_payload,
-  )
+  if job and (job["cancel_requested"] or job.get("stay") and not job["stay"]()):
+    response_payload["discord"] = {"ok": False, "skipped": True}     # all of it has arrived: only the last notice is left out
+  else:
+    response_payload["discord"] = await upload.send_discord_webhook(
+      upload.discord_webhook_url(params, base_url=base_url),
+      response_payload,
+    )
   if job:
     progress(
       job,
