@@ -72,7 +72,7 @@ class S3WifiDisplay(TuringUsbDisplay):
     def _write_payload_checked(self, payload: bytes, error_message: str, timeout_ms: int) -> bytes:
         return self._transaction(payload)
 
-    def _write_payload_no_ack(self, payload: bytes, error_message: str, timeout_ms: int) -> None:
+    def _write_payload_no_ack(self, payload: bytes, error_message: str, timeout_ms: int, drain_timeout_ms: int = 0) -> None:
         self._transaction(payload, expect_reply=False)
 
     def _drain_input(self, **kwargs) -> None:

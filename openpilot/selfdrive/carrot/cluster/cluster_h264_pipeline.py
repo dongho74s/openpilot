@@ -834,6 +834,8 @@ class H264UsbPipeline:
         self._debug_usb_bytes = 0
         self._debug_max_packet_bytes = 0
         self._debug_max_chunk_bytes = 0
+        self._sent_at: float | None = None
+        self._longest_gap_s = 0.0
         self._debug_dropped_access_units = 0
         self._debug_dropped_chunks = 0
         self._diag_window_started_at = now
@@ -2239,6 +2241,7 @@ class H264UsbPipeline:
                 self._record_h264_unit(self.backend_name, chunk, chunks)
                 for packet_chunk in chunks:
                     self._send_h264_chunk(packet_chunk, chunk_size, source=self.backend_name)
+                self.usb_display.h264_frame_sent()
         except BaseException as exc:
             with self._condition:
                 if not self._closing:
@@ -2262,6 +2265,7 @@ class H264UsbPipeline:
                     return
                 for chunk in item.chunks:
                     self._send_h264_chunk(chunk, chunk_size, source="native")
+                self.usb_display.h264_frame_sent()
         except BaseException as exc:
             with self._condition:
                 if not self._closing:
@@ -2293,8 +2297,17 @@ class H264UsbPipeline:
             require_ack_response=not self.soft_ack,
         )
         elapsed_ms = (time.perf_counter() - profile_stage) * 1000.0
+        sent_at = time.perf_counter()
+        if self._sent_at is not None:
+            self._longest_gap_s = max(self._longest_gap_s, sent_at - self._sent_at)
+        self._sent_at = sent_at
         self._add_sample_value("usb_h264.send_chunk", elapsed_ms)
         self._record_h264_send(source, len(chunk), elapsed_ms)
+
+    def take_longest_gap_ms(self) -> float:
+        """The longest that the panel waited for a chunk since this was last asked, or still waits."""
+        longest, self._longest_gap_s, sent_at = self._longest_gap_s, 0.0, self._sent_at
+        return max(longest, time.perf_counter() - sent_at if sent_at is not None else 0.0) * 1000.0
 
     def _read_stderr(self) -> None:
         proc = self._proc

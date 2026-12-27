@@ -167,6 +167,89 @@ def test_runtime_brightness_uses_captured_sync_then_command_14(monkeypatch):
   assert display.brightness == 64
 
 
+def streaming_display(monkeypatch, brightness=65):
+  display, calls = recording_display(brightness=brightness)
+  clock = SimpleNamespace(now=100.0)
+  monkeypatch.setattr("cluster_usb_display.time.sleep", lambda _seconds: None)
+  monkeypatch.setattr("cluster_usb_display.time.monotonic", lambda: clock.now)
+  display._send_h264_chunk_no_ack = lambda chunk, **_kwargs: calls.append((121, chunk))
+  display.send_h264_chunk(b"first", wait_for_ack=False)
+  return display, calls, clock
+
+
+def test_brightness_goes_right_after_the_next_frame_of_a_video(monkeypatch):
+  display, calls, _ = streaming_display(monkeypatch)
+
+  assert display.set_brightness(64)
+  assert display.set_brightness(63)
+  assert not display.set_brightness(63)
+  assert [call[0] for call in calls] == [121]        # the drawing has not waited for the panel
+
+  display.send_h264_chunk(b"next", wait_for_ack=False)
+  display.send_h264_chunk(b"its rest", wait_for_ack=False)
+  assert [call[0] for call in calls] == [121, 121, 121]
+  display.h264_frame_sent()
+  display.send_h264_chunk(b"another", wait_for_ack=False)
+  display.h264_frame_sent()
+  assert [call[0] for call in calls] == [121, 121, 121, 10, 14, 121]       # once, with the last value
+  assert calls[4][2] == {8: int(63 / 100 * TURZX_BRIGHTNESS_COMMAND_MAX)}
+
+
+def test_brightness_does_not_wait_for_a_video_that_has_ended(monkeypatch):
+  display, calls, clock = streaming_display(monkeypatch)
+
+  assert display.set_brightness(0)
+  assert [call[0] for call in calls] == [121]
+  clock.now += 0.25
+  assert not display.set_brightness(0)
+  assert [call[0] for call in calls] == [121, 10, 14]
+  assert calls[2][2] == {8: 0}
+
+
+def test_brightness_that_still_waits_does_not_light_a_closed_panel(monkeypatch):
+  display, calls, _ = streaming_display(monkeypatch)
+  monkeypatch.setattr("cluster_usb_display._set_cluster_hud_connected", lambda _value: None)
+
+  assert display.set_brightness(64)
+  display.close()
+  assert [call[0] for call in calls] == [121, 14]
+  assert calls[1][2] == {8: 0}
+  assert not display._brightness_waits
+
+
+@pytest.mark.parametrize("acked, drain_ms", [(False, 2), (True, 20)])
+def test_a_video_whose_answers_count_gets_no_late_one_of_a_setting(monkeypatch, acked, drain_ms):
+  display, calls, _ = streaming_display(monkeypatch)
+  display._send_h264_chunk_ack = lambda _chunk, **_kwargs: successful_response(121)
+  display.send_h264_chunk(b"next", wait_for_ack=acked)
+  display.set_brightness(64)
+  display.h264_frame_sent()
+  assert [call[3]["drain_timeout_ms"] for call in calls if call[0] in (10, 14)] == [drain_ms, drain_ms]
+
+
+def test_a_setting_fits_between_two_frames(monkeypatch):
+  """A panel that has nothing to say lets every read run into its timeout. It was 62 ms, of 33 from frame to frame."""
+  clock = SimpleNamespace(now=0.0)
+  def wait(seconds):
+    clock.now += seconds
+  def read(_size, timeout_ms):
+    wait(timeout_ms / 1000.0)
+    raise usb.core.USBTimeoutError("nothing")
+  display = TuringUsbDisplay(brightness=65)
+  written = []
+  display.dev = object()
+  display._ep_in = SimpleNamespace(read=read, bEndpointAddress=0x81)
+  display._ep_out = SimpleNamespace(write=lambda packet, _timeout: written.append((packet[0], clock.now)), bEndpointAddress=1)
+  display._build_command_packet_header = lambda command: bytearray([command] + [0] * 15)
+  display._encrypt_command_packet = bytes
+  monkeypatch.setattr("cluster_usb_display.time.sleep", wait)
+
+  assert display.set_brightness(64)
+  assert [command for command, _ in written] == [10, 14]
+  assert written[1][1] - written[0][1] >= 0.020       # the captured gap stays
+  assert clock.now <= 0.026
+
+
 def test_runtime_orientation_uses_captured_sync_then_command_13(monkeypatch):
   display, calls = recording_display(orientation=0)
   monkeypatch.setattr("cluster_usb_display.time.sleep", lambda _seconds: None)
@@ -312,3 +395,18 @@ def test_reconnect_keeps_device_reset_when_egpu_is_not_in_use(monkeypatch):
   display._reset_and_reconnect()
 
   assert calls == ["reset", "dispose", "connect"]
+
+
+def test_a_frame_in_several_chunks_is_not_torn_by_a_setting(monkeypatch):
+  import queue
+  from cluster_h264_pipeline import H264UsbPipeline, _NativeAccessUnit
+
+  sent = []
+  pipeline = H264UsbPipeline.__new__(H264UsbPipeline)
+  pipeline.usb_display = SimpleNamespace(h264_frame_sent=lambda: sent.append("frame"))
+  pipeline.chunk_size, pipeline._packet_queue = 4, queue.Queue()
+  pipeline._send_h264_chunk = lambda chunk, _size, source: sent.append(chunk)
+  for item in (_NativeAccessUnit((b"1a", b"1b"), False, True), _NativeAccessUnit((b"2",), False, True), None):
+    pipeline._packet_queue.put(item)
+  pipeline._send_queued_packets()
+  assert sent == [b"1a", b"1b", "frame", b"2", "frame"]

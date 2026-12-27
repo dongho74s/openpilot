@@ -35,6 +35,9 @@ USB_SETUP_ATTEMPTS = 3
 USB_FRAME_TIMEOUT_MS = 2000
 USB_COMMAND_GAP_S = 0.2
 USB_SETTING_SYNC_GAP_S = 0.020
+USB_DRAIN_TIMEOUT_MS = 20
+USB_SETTING_DRAIN_TIMEOUT_MS = 2      # as between frames: a setting has to fit between two of them
+H264_STREAMS_S = 0.2                  # after its last chunk a video takes no setting along any more
 USB_H264_SETUP_GAPS_S = (0.020, 0.020, 0.080, 0.125, 0.360, 0.025)
 USB_H264_CLEAR_GAP_S = 0.070
 USB_H264_FRAME_RATE_GAP_S = 0.015
@@ -278,6 +281,9 @@ class TuringUsbDisplay:
         self._turbojpeg_unavailable = False
         self._jpeg_buffer = BytesIO()
         self._h264_chunk_gap_s = 0.0
+        self._h264_sent_at: float | None = None
+        self._h264_acked = False
+        self._brightness_waits = False
         # Keep sync + setting atomic with frame writes.
         self._usb_lock = threading.RLock()
         self.profile_enabled = os.environ.get("CLUSTER_PROFILE_USB") == "1"
@@ -371,6 +377,7 @@ class TuringUsbDisplay:
             self._ep_in = None
             return
 
+        self._brightness_waits = False
         if not self._disconnected:
             try:
                 self._send_brightness(0, "brightness-off")
@@ -395,15 +402,26 @@ class TuringUsbDisplay:
         self._frame_error_count = 0
 
     def set_brightness(self, brightness: int, *, force: bool = False) -> bool:
+        """During a video the thread that sends it tells the panel, right after a frame (h264_frame_sent). Told from the
+        drawing it held up that and the video for 60 ms and more, 11 times a minute between street lamps (2026-12-27)."""
         next_brightness = int(clamp(brightness, 0, 100))
-        if next_brightness == self.brightness and not force:
-            return False
+        changed = (next_brightness != self.brightness or force) and self.dev is not None
         self.brightness = next_brightness
-        if self.dev is not None:
-            value = int(self.brightness / 100 * TURZX_BRIGHTNESS_COMMAND_MAX)
-            self._send_display_setting(14, "brightness", {8: value})
-            return True
-        return False
+        if changed:
+            self._brightness_waits = True
+        if self._brightness_waits and self.dev is not None and not self._h264_streams():
+            self._send_waiting_brightness()
+        return changed
+
+    def _h264_streams(self) -> bool:
+        return self._h264_sent_at is not None and time.monotonic() - self._h264_sent_at < H264_STREAMS_S
+
+    def _send_waiting_brightness(self) -> None:
+        with self._usb_lock:
+            if self._brightness_waits:
+                self._brightness_waits = False  # before the value is read: a newer one is told again
+                value = int(self.brightness / 100 * TURZX_BRIGHTNESS_COMMAND_MAX)
+                self._send_display_setting(14, "brightness", {8: value})
 
     def set_orientation(self, orientation: int, *, force: bool = False) -> bool:
         if orientation not in (0, 2):
@@ -538,6 +556,8 @@ class TuringUsbDisplay:
         name: str,
         fields: dict[int, int],
     ) -> None:
+        # A late answer must not pass for the one to a chunk, where those are waited for.
+        drain_timeout_ms = USB_DRAIN_TIMEOUT_MS if self._h264_acked else USB_SETTING_DRAIN_TIMEOUT_MS
         with self._usb_lock:
             self._send_optional_command(
                 10,
@@ -545,6 +565,7 @@ class TuringUsbDisplay:
                 log=False,
                 no_ack_gap_s=0.0,
                 no_ack_drain_attempts=0,
+                drain_timeout_ms=drain_timeout_ms,
             )
             time.sleep(USB_SETTING_SYNC_GAP_S)
             self._send_optional_command(
@@ -554,6 +575,7 @@ class TuringUsbDisplay:
                 log=False,
                 no_ack_gap_s=0.0,
                 no_ack_drain_attempts=0,
+                drain_timeout_ms=drain_timeout_ms,
             )
 
     def _send_command(
@@ -566,6 +588,7 @@ class TuringUsbDisplay:
         log: bool = True,
         no_ack_gap_s: float = USB_COMMAND_GAP_S,
         no_ack_drain_attempts: int = 5,
+        drain_timeout_ms: int = USB_DRAIN_TIMEOUT_MS,
     ) -> bytes:
         if self._build_command_packet_header is None or self._encrypt_command_packet is None:
             raise RuntimeError("USB command helpers are not initialized")
@@ -581,6 +604,7 @@ class TuringUsbDisplay:
                 payload,
                 f"TURZX USB {name} command write failed",
                 timeout_ms=USB_COMMAND_TIMEOUT_MS,
+                drain_timeout_ms=drain_timeout_ms,
             )
             if no_ack_gap_s > 0.0:
                 time.sleep(no_ack_gap_s)
@@ -631,6 +655,7 @@ class TuringUsbDisplay:
         log: bool = True,
         no_ack_gap_s: float = USB_COMMAND_GAP_S,
         no_ack_drain_attempts: int = 5,
+        drain_timeout_ms: int = USB_DRAIN_TIMEOUT_MS,
     ) -> None:
         try:
             self._send_command(
@@ -641,6 +666,7 @@ class TuringUsbDisplay:
                 log=log,
                 no_ack_gap_s=no_ack_gap_s,
                 no_ack_drain_attempts=no_ack_drain_attempts,
+                drain_timeout_ms=drain_timeout_ms,
             )
         except RuntimeError as exc:
             print(f"Warning: optional TURZX USB {name} command skipped: {exc}")
@@ -822,6 +848,7 @@ class TuringUsbDisplay:
             raise RuntimeError("USB display is not open")
         if not chunk:
             return
+        self._h264_acked = wait_for_ack
         try:
             if wait_for_ack:
                 try:
@@ -841,8 +868,14 @@ class TuringUsbDisplay:
                 self._send_h264_chunk_no_ack(chunk, is_last=is_last, drain_input=not self.fast_write)
             if self._h264_chunk_gap_s > 0.0:
                 time.sleep(self._h264_chunk_gap_s)
+            self._h264_sent_at = time.monotonic()
         except Exception as exc:
             raise RuntimeError(f"TURZX USB H264 chunk upload failed: {exc}") from exc
+
+    def h264_frame_sent(self) -> None:
+        """All chunks of a frame are with the panel: the time for what has waited for the video."""
+        if self._brightness_waits and self.dev is not None:
+            self._send_waiting_brightness()
 
     def encode_jpeg(self, rgba: Any, width: int, height: int) -> bytes:
         if self.jpeg_encoder == "turbojpeg" or (
@@ -953,7 +986,7 @@ class TuringUsbDisplay:
         if self._ep_in is None:
             raise RuntimeError("Could not find USB IN endpoint")
 
-    def _drain_input(self, attempts: int = 3, timeout_ms: int = 20) -> None:
+    def _drain_input(self, attempts: int = 3, timeout_ms: int = USB_DRAIN_TIMEOUT_MS) -> None:
         if self._ep_in is None or attempts <= 0:
             return
         for _ in range(attempts):
@@ -996,13 +1029,15 @@ class TuringUsbDisplay:
             except Exception as exc:
                 self._raise_usb_error(error_message, exc)
 
-    def _write_payload_no_ack(self, payload: bytes, error_message: str, timeout_ms: int) -> None:
+    def _write_payload_no_ack(
+        self, payload: bytes, error_message: str, timeout_ms: int, drain_timeout_ms: int = USB_DRAIN_TIMEOUT_MS
+    ) -> None:
         if self._ep_out is None:
             raise RuntimeError("USB OUT endpoint is not open")
         with self._usb_lock:
             profile_stage = self._profile_start()
             self._clear_endpoint_halt()
-            self._drain_input()
+            self._drain_input(timeout_ms=drain_timeout_ms)
             self._profile_add("usb.write_no_ack.prepare", profile_stage)
             try:
                 profile_stage = self._profile_start()

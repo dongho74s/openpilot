@@ -331,6 +331,9 @@ class _FakePanel:
   def send_h264_chunk(self, chunk, **_kwargs):
     self.chunks.append(bytes(chunk))
 
+  def h264_frame_sent(self):
+    pass
+
 
 def _new_ffmpeg_pipeline(panel, *, nv12: bool, width=462, height=1920, ffmpeg="ffmpeg") -> H264UsbPipeline:
   return H264UsbPipeline(

@@ -1283,6 +1283,8 @@ def run_demo(
     next_hud_output_gate_param_read = start_time
     next_hud_mirror_param_read = start_time + HUD_MIRROR_PARAM_POLL_SECONDS
     report_frames = 0
+    frame_end: float | None = None
+    longest_frame = 0.0
     display_actual_fps: float | None = None
     frame_interval = 1.0 / target_fps if target_fps > 0 else 0.0
     h264_test_pattern_rgba: bytearray | None = None
@@ -2314,6 +2316,9 @@ def run_demo(
                     profile.add_elapsed("main.sleep", profile_stage)
 
             now = time.perf_counter()
+            if frame_end is not None:
+                longest_frame = max(longest_frame, now - frame_end)
+            frame_end = now
             profile.add_elapsed("main.frame_total", frame_start_time)
             profile.frame_done()
             should_print_status = now - last_report_time >= 2.0
@@ -2340,9 +2345,11 @@ def run_demo(
                     f"theme={renderer.theme_mode} "
                     f"cam={state.camera_view_mode} "
                     f"view_yaw={state.surround_yaw_deg:+.0f} "
+                    f"frame_max={longest_frame * 1000.0:.0f}ms "
+                    f"{f'sent_max={h264_pipeline.take_longest_gap_ms():.0f}ms ' if h264_pipeline is not None else ''}"
                     f"{source_status}"
                 )
-                report_frames = 0
+                report_frames, longest_frame = 0, 0.0
                 last_report_time = now
     finally:
         try:
