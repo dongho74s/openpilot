@@ -540,28 +540,71 @@ def test_a_change_of_the_setting_on_the_way_over():
   assert got[10:] == pytest.approx([.004] * 200)
 
 
-@pytest.mark.parametrize('where', (NOWHERE, NO_LINES))
-def test_after_it_the_path_of_the_model_is_the_models(where):
-  """Both went straight when the wheel went back. The bend that the model saw then was cut by two thirds (Codex review)."""
-  s = ParallaxSteering(where)
-  s.active = True
-  straight, bend = model(0.), model(.003)
-  for _ in range(100):
-    s.plan(straight, 0., 16., DT_CTRL)
-  s.active = False
-  for _ in range(30):
-    s.plan(straight, 0., 16., DT_CTRL)
-  assert s.weight > .6
-  np.testing.assert_allclose(s.plan(bend, .0002, 16., DT_CTRL).acceleration.y, list(bend.acceleration.y), atol=1e-6)
-  # and what it did ask for goes away without a jump
-  s.active = True
-  for _ in range(100):
-    s.plan(straight, .002, 16., DT_CTRL)
-  s.active, y, desired, seen = False, np.array(list(straight.acceleration.y)), .002, []
-  for _ in range(120):
-    desired *= math.exp(-.1)
-    seen.append(float(np.mean(np.array(s.plan(straight, desired, 16., DT_CTRL).acceleration.y) - y)))
-  assert seen[0] == pytest.approx(.002 * 16 ** 2 * math.exp(-.1) * .99, rel=1e-3) and seen[-1] == 0. and max(np.diff(seen)) <= 1e-6
+class Wheel:
+  """The frames of controlsd: who steers, the request, and what plan() moves the model's path by (1/m)."""
+  def __init__(self, where=NO_LINES, v_ego=16.):
+    self.s, self.v_ego, self.now, self.desired, self.shifts, self.steers = ParallaxSteering(where), v_ego, 10., 0., [], []
+
+  def go(self, seconds, line, model_curvature, parallax_curvature):
+    m, a = model(model_curvature), action(curvature=parallax_curvature, model_curvature=model_curvature)
+    y = np.array(list(m.acceleration.y))
+    for _ in range(round(seconds / DT_CTRL)):
+      self.now += DT_CTRL
+      cs = car_state(vEgo=self.v_ego)
+      on = self.s.select(self.now, cs, meta(), a, True, line)
+      wanted = self.s.curvature(cs, meta(), a, self.desired, DT_CTRL) if on else model_curvature + math.exp(-.1) * (self.desired - model_curvature)
+      limit = 5. / self.v_ego ** 2 * DT_CTRL  # clip_curvature
+      self.desired += min(limit, max(-limit, wanted - self.desired))
+      path = self.s.plan(m, self.desired, self.v_ego, DT_CTRL)
+      self.shifts.append(float(np.mean(np.array(path.acceleration.y) - y)) / self.v_ego ** 2)
+      self.steers.append(on)
+    return self
+
+
+def test_the_path_goes_over_with_the_wheel_and_back():
+  w = Wheel().go(1., .9, .001, .003)
+  assert not any(w.steers) and w.shifts == [0.] * 100
+  w.go(1.5, .1, .001, .003)
+  assert w.steers[-1] and w.shifts[-1] == pytest.approx(.002, abs=1e-5)
+  w.go(1.5, .9, .001, .003)
+  assert not w.steers[-1] and w.shifts[-1] == 0.
+  assert np.abs(np.diff(w.shifts)).max() < .0003 and min(w.shifts) >= 0.
+
+
+@pytest.mark.parametrize('end', ('line', 'setting'))
+def test_a_shift_that_has_gone_does_not_come_back_in_the_next_bend(end):
+  """Parallax went straight where the model bent; then the model straightened and bent again (Codex review)."""
+  w = Wheel().go(1.5, .1, .003, 0.)
+  assert w.shifts[-1] == pytest.approx(-.003, abs=1e-5)
+  if end == 'setting':
+    w.s.where = NOWHERE
+  line = .9 if end == 'line' else .1
+  w.go(.2, line, .003, 0.).go(.25, line, 0., 0.)
+  assert w.shifts[-1] == 0. and w.s.weight > .5
+  n = len(w.shifts)
+  w.go(.5, line, .003, 0.)
+  assert w.shifts[n:] == [0.] * 50
+
+
+def test_the_path_does_not_jump_when_the_wheel_comes_back_soon():
+  """A line for .2 s, and a bend that both see while the model steers (Codex review)."""
+  w = Wheel().go(1.5, .1, 0., 0.).go(.2, .9, 0., 0.).go(.25, .1, 0., 0.)
+  n = len(w.shifts)
+  w.go(1., .1, .003, .003)
+  assert not w.steers[n] and w.steers[n + 10] and w.shifts[n] == 0.
+  assert np.abs(np.diff(w.shifts[n:])).max() < .00005
+  # with some of it left, it goes on from there
+  w = Wheel().go(1.5, .1, 0., .01).go(.12, .9, 0., .01).go(1., .1, 0., .01)
+  back = max(i for i in range(1, len(w.steers)) if w.steers[i] and not w.steers[i - 1])
+  assert .001 < w.shifts[back - 1] < .006 and np.abs(np.diff(w.shifts[back - 5:])).max() < .0004
+
+
+def test_a_change_of_the_setting_does_not_move_the_path_at_once():
+  w = Wheel(EVERYWHERE).go(1.5, .1, 0., .002)
+  for where in (NO_LINES, EVERYWHERE, NOWHERE):
+    w.s.where = where
+    w.go(1.2, .1, 0., .002)
+  assert np.abs(np.diff(w.shifts)).max() < .0003 and w.shifts[-1] == 0.
 
 
 def drive(mode, long_active=True, curvature=.004, model_curvature=.001, seconds=3., frog_parity=True, where=EVERYWHERE, lines=(), **cs):
