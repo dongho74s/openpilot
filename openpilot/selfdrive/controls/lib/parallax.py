@@ -35,13 +35,19 @@ def openpilot_has_pedals(cs, long_active):
           str(cs.gearShifter) == 'drive')
 
 
+def fresh(sm, service, now):
+  return sm.valid[service] and sm.alive[service] and 0 <= now - sm.logMonoTime[service] * 1e-9 < FRESH
+
+
+def model_is_fresh(sm, now, camera_now=None):
+  return fresh(sm, 'modelV2', now) and 0 <= (camera_clock() if camera_now is None else camera_now) - sm['modelV2'].timestampEof * 1e-9 < CAMERA_FRESH
+
+
 def request(sm, cs, long_active, now, camera_now=None):
   """modelV2.action when Parallax may drive with it, or None."""
-  model = sm['modelV2']
-  action = model.action
+  action = sm['modelV2'].action
   if (action.parallaxMode not in (LONG_ONLY, LONG_AND_STEER) or not openpilot_has_pedals(cs, long_active) or not cs.canValid or
-      not 0 <= (camera_clock() if camera_now is None else camera_now) - model.timestampEof * 1e-9 < CAMERA_FRESH or
-      not all(sm.valid[s] and sm.alive[s] and 0 <= now - sm.logMonoTime[s] * 1e-9 < FRESH for s in ('modelV2', 'carState')) or
+      not model_is_fresh(sm, now, camera_now) or not fresh(sm, 'carState', now) or
       not MIN_ACCEL <= action.parallaxAcceleration <= MAX_ACCEL or not abs(action.parallaxCurvature) <= MAX_CURVATURE):
     return None
   return action
@@ -115,10 +121,13 @@ def read_where(params):
   return where if where in (NOWHERE, NO_LINES, EVERYWHERE) else NO_LINES
 
 
-def line_beside(model):
-  """How sure the model is of the clearer one of the two lines beside the car; 1 when it does not say."""
+def line_beside(sm, now, camera_now=None):
+  """How sure the model is of the clearer one of the two lines beside the car; 1 when it does not say, or said it too long ago."""
+  if not model_is_fresh(sm, now, camera_now):
+    return 1.
   try:
-    left, right = float(model.laneLineProbs[1]), float(model.laneLineProbs[2])
+    probs = sm['modelV2'].laneLineProbs
+    left, right = float(probs[1]), float(probs[2])
   except (AttributeError, IndexError, TypeError, ValueError):
     return 1.
   return max(left, right) if 0. <= left <= 1. and 0. <= right <= 1. else 1.
@@ -140,7 +149,8 @@ class ParallaxSteering:
     self.where = NO_LINES  # controlsd reads the setting
     self.line = True  # a line beside the car can be seen
     self.line_changes = None  # time from which on that has been otherwise
-    self.taken, self.gap = 0., None  # s it steers, and what the curvature of before was beside its own
+    self.taken, self.before = 0., None  # s it steers, and the curvature of before
+    self.shift = 0.  # 1/m that plan() last moved the path by while it steered
     self.turn_sign = 0
     self.exit_until = self.hold_until = 0.
     self.weight = 0.  # of plan()
@@ -156,8 +166,8 @@ class ParallaxSteering:
   def select(self, now, cs, meta, action, lateral_active, line=1.):
     """Every control frame. action: request()'s. line: line_beside()."""
     self.active = self._select(now, cs, meta, action, lateral_active, line)
-    if not self.active:
-      self.taken, self.gap = 0., None
+    if not self.active or self.where == EVERYWHERE:
+      self.taken, self.before = 0., None
     return self.active
 
   def _select(self, now, cs, meta, action, lateral_active, line):
@@ -184,10 +194,11 @@ class ParallaxSteering:
     """What the wheel gets while it steers. Where the lines end, that goes over from the curvature of before, and as smoothly as the model's."""
     if self.where == EVERYWHERE:
       return self.target(cs, meta, action.parallaxCurvature, previous, dt)
-    if self.gap is None:
-      self.gap = previous - action.parallaxCurvature
+    if self.before is None:
+      self.before = previous
     self.taken += dt
-    wanted = action.parallaxCurvature + max(0., 1. - self.taken / self.TAKE_OVER) * self.gap
+    share = min(1., self.taken / self.TAKE_OVER)
+    wanted = share * action.parallaxCurvature + (1. - share) * self.before  # between the two, wherever its own goes meanwhile
     return wanted + math.exp(-dt / self.SMOOTH) * (previous - wanted)
 
   @staticmethod
@@ -203,7 +214,14 @@ class ParallaxSteering:
     """modelV2 for latcontrol_torque with this desired curvature, every control frame. Its path comes and goes as the wheel does."""
     change = dt / self.FADE_IN if self.active else -dt / self.FADE_OUT
     self.weight = min(1., max(0., self.weight + change))
-    return plan_for_steering(model, curvature, v_ego, self.weight) if self.weight > 0. else model
+    if self.weight <= 0.:
+      return model
+    shift = curvature - model.action.desiredCurvature
+    if self.active:
+      self.shift = shift
+    elif self.where != EVERYWHERE:  # what is left of its own shift only: the model's path may bend meanwhile, and the request follows that later
+      shift = min(max(shift, min(0., self.shift)), max(0., self.shift))
+    return plan_for_steering(model, model.action.desiredCurvature + shift, v_ego, self.weight)
 
 
 def plan_for_steering(model, curvature, v_ego, weight=1.):

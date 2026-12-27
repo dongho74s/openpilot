@@ -289,7 +289,7 @@ class Controls:
                           CS.leftBlinker or CS.rightBlinker
     now = time.monotonic()
     parallax_action = parallax.request(self.sm, CS, CC.longActive, now)
-    parallax_steers = self.parallax_steering.select(now, CS, model_v2.meta, parallax_action, CC.latActive, parallax.line_beside(model_v2))
+    parallax_steers = self.parallax_steering.select(now, CS, model_v2.meta, parallax_action, CC.latActive, parallax.line_beside(self.sm, now))
     if not CC.latActive:
       new_desired_curvature = self.curvature
     elif parallax_steers:

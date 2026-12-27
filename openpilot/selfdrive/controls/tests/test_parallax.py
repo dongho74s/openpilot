@@ -471,8 +471,24 @@ def test_the_setting_says_where():
 @pytest.mark.parametrize('probs, want', (([.9, .2, .1, .9], .2), ([0., .1, .6, 0.], .6), ([], 1.), ([.1, .1], 1.), ([0., math.nan, .1, 0.], 1.),
                                          ([0., .1, math.nan, 0.], 1.), ([0., -.1, .1, 0.], 1.), ([0., .1, 1.2, 0.], 1.), (None, 1.)))
 def test_the_clearer_line_beside_the_car(probs, want):
-  assert parallax.line_beside(NS(laneLineProbs=probs)) == want
-  assert parallax.line_beside(NS()) == 1.
+  assert parallax.line_beside(seen_lines(probs), NOW, NOW) == want
+
+
+def seen_lines(probs):
+  sm = SM(action())
+  sm['modelV2'].laneLineProbs = probs
+  return sm
+
+
+@pytest.mark.parametrize('what', ('valid', 'alive', 'logMonoTime', 'picture'))
+def test_an_old_or_invalid_model_does_not_say_that_the_lines_ended(what):
+  sm = seen_lines([0.] * 4)
+  assert parallax.line_beside(sm, NOW, NOW) == 0.
+  if what == 'picture':
+    sm['modelV2'].timestampEof -= int(.13 * 1e9)
+  else:
+    getattr(sm, what)['modelV2'] = (NOW - .2) * 1e9 if what == 'logMonoTime' else False
+  assert parallax.line_beside(sm, NOW, NOW) == 1.
 
 
 @pytest.mark.parametrize('value, want', ((0, NOWHERE), (1, NO_LINES), (2, EVERYWHERE), (3, NO_LINES), (-1, NO_LINES), (None, NO_LINES), ('x', NO_LINES)))
@@ -498,6 +514,54 @@ def test_the_wheel_goes_over_where_the_lines_end():
   s.select(now + 1., car_state(), meta(), a, True, 0.)
   assert s.curvature(car_state(), meta(), a, -.01, DT_CTRL) == pytest.approx(-.01, abs=.0001)  # again from where the wheel is
   assert ParallaxSteering(EVERYWHERE).curvature(car_state(), meta(), a, .002, DT_CTRL) == a.parallaxCurvature  # as before
+
+
+def test_on_the_way_over_the_wheel_stays_between_the_two():
+  """The model wants .0002 all the time, Parallax .004 and soon less. The difference of the first moment took it to -.0011 (Codex review)."""
+  s, desired, got = ParallaxSteering(NO_LINES), .0002, []
+  looks(s, 0., 1., 10.)
+  for i in range(80):
+    desired = s.curvature(car_state(), meta(), action(curvature=max(.0005, .004 - i // 5 * .001)), desired, DT_CTRL)
+    got.append(desired)
+  assert .0002 <= min(got) and max(got) < .002 and got[-1] == pytest.approx(.0005, abs=.00002)
+
+
+def test_a_change_of_the_setting_on_the_way_over():
+  s, a, desired = ParallaxSteering(NO_LINES), action(curvature=.004), 0.
+  _, now = looks(s, 0., 1., 10., action=a)
+  got = []
+  for where, frames in ((NO_LINES, 10), (EVERYWHERE, 100), (NO_LINES, 100)):
+    s.where = where
+    for _ in range(frames):
+      now += DT_CTRL
+      assert s.select(now, car_state(), meta(), a, True, 0.)
+      desired = s.curvature(car_state(), meta(), a, desired, DT_CTRL)
+      got.append(desired)
+  assert got[10:] == pytest.approx([.004] * 200)
+
+
+@pytest.mark.parametrize('where', (NOWHERE, NO_LINES))
+def test_after_it_the_path_of_the_model_is_the_models(where):
+  """Both went straight when the wheel went back. The bend that the model saw then was cut by two thirds (Codex review)."""
+  s = ParallaxSteering(where)
+  s.active = True
+  straight, bend = model(0.), model(.003)
+  for _ in range(100):
+    s.plan(straight, 0., 16., DT_CTRL)
+  s.active = False
+  for _ in range(30):
+    s.plan(straight, 0., 16., DT_CTRL)
+  assert s.weight > .6
+  np.testing.assert_allclose(s.plan(bend, .0002, 16., DT_CTRL).acceleration.y, list(bend.acceleration.y), atol=1e-6)
+  # and what it did ask for goes away without a jump
+  s.active = True
+  for _ in range(100):
+    s.plan(straight, .002, 16., DT_CTRL)
+  s.active, y, desired, seen = False, np.array(list(straight.acceleration.y)), .002, []
+  for _ in range(120):
+    desired *= math.exp(-.1)
+    seen.append(float(np.mean(np.array(s.plan(straight, desired, 16., DT_CTRL).acceleration.y) - y)))
+  assert seen[0] == pytest.approx(.002 * 16 ** 2 * math.exp(-.1) * .99, rel=1e-3) and seen[-1] == 0. and max(np.diff(seen)) <= 1e-6
 
 
 def drive(mode, long_active=True, curvature=.004, model_curvature=.001, seconds=3., frog_parity=True, where=EVERYWHERE, lines=(), **cs):

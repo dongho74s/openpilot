@@ -124,7 +124,7 @@ Uses Parallax V4.3, the driving head that comma.ai is experimenting with, for st
 | `ParallaxSteer` | Where Parallax steers |
 |---|---|
 | 0 Speed only | Nowhere. The usual driving model always steers. |
-| 1 Only without lane lines (default) | Where neither line right beside the car can be seen for at least 0.3 s: junctions, bends without lines. When either one can be seen for 0.1 s, the usual model steers again. The change to Parallax takes 0.5 s, smoothly. |
+| 1 Only without lane lines (default) | Where neither line right beside the car can be seen for at least 0.3 s: junctions, roads without lines. When either one can be seen for 0.1 s, the usual model steers again. The change to Parallax takes 0.5 s, smoothly. |
 | 2 Always | Everywhere but in the cases below. It hardly brings the car back to the middle of the lane, so the car can cross the centre line or the line on the other side. |
 
   The speed is the same at every value. In a Traverse on 27 December 2026, the side of the car was over a line for about 22 s of the 3 minutes that Parallax steered, and it brought the car back to the middle of the lane with about an eighth of what the usual model does. That is why 1 is the default. At 1, worn lines and lines hidden by snow or rain cannot be seen either, so Parallax steers there.
