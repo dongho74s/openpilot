@@ -189,14 +189,19 @@ class RoadDrawMixin:
       return False
     return True
 
-  def _road_scene(self, state, eye: R.Eye) -> None:
-    """The whole drawn road, in panel coordinates."""
-    view, now = self._l2_view, self._l2_now()
+  def _road_canvas_held(self) -> Canvas:
+    """What the road is drawn with, in this mode and in the FFSD cluster."""
     canvas = self.__dict__.get("_road_canvas")
     if canvas is None:
       canvas = self.__dict__["_road_canvas"] = Canvas()
-      self.__dict__["_road_marks"] = RoadMarksView()
-    marks: RoadMarksView = self.__dict__["_road_marks"]
+    return canvas
+
+  def _road_scene(self, state, eye: R.Eye) -> None:
+    """The whole drawn road, in panel coordinates."""
+    view, now = self._l2_view, self._l2_now()
+    canvas, marks = self._road_canvas_held(), self.__dict__.get("_road_marks")
+    if marks is None:
+      marks = self.__dict__["_road_marks"] = RoadMarksView()
     before = self.__dict__.get("_road_last")
     self.__dict__["_road_last"] = now
     dt = 0.0 if before is None or not 0.0 <= now - before <= 1.0 else now - before

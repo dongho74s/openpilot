@@ -26,8 +26,11 @@ QUIET_S = (1.0, 1.5)         # and then nobody knows it any more: what we see co
 AHEAD_S = 1.0                # nothing is told of what comes later than this after the moment shown
 SPEED_MAX_MPS, TURN_MAX_RPS = 100.0, 3.0      # faster than any car: a broken word
 LAG_ODD_S, LAG_WORDS = 0.1, 8       # a clock that is said to be so much earlier is believed after as many words that agree
+NONE_LATE = math.inf, 0, 0.0
+LATE_S = 0.6                 # and one that is so much later when for so long no word has come sooner
 RATE_FADE = 25.0             # 1/s: the way over of the speeds themselves
 SHIFT_LEAK, SHIFT_SLEW = 0.001, 0.02      # s a second
+SHIFT_CATCH, SHIFT_MOST = 2.0, 0.9        # and faster by this much a second of what is more than LAG_ODD_S away, but time never stands still for it
 POSE_LAG_S = 0.023           # a livePose is about this long before its stamp (2026-12-28, against the gyroscope)
 STANDING_MPS = (0.05, 0.4)   # the car does not turn while it stands
 BACK_MPS = 0.5
@@ -115,8 +118,10 @@ class Motion:
     self.t = 0.0                         # the moment shown, by the comma's clock
     self.lag: float | None = None        # as it is, and as it is used
     self.odd = (0.0, 0)                  # another one that was said last, and how many times
+    self.late = NONE_LATE                # the least of those that were all later than it, how many, and since when
     self.shift = 0.0
     self.speeds, self.turns = Rate(), Rate()
+    self.ways = False, False             # whether it was told lately to go back, and ahead
     self.speed = self.turn = 0.0         # m/s and rad/s to the left, now
     self.pose = Pose()
     self.times: list[float] = []
@@ -133,8 +138,9 @@ class Motion:
     if told.lag is not None:
       self._clock(told.lag, dt)
     lag = self.lag or 0.0
-    slew = SHIFT_SLEW * dt
-    self.shift = lag if fresh or abs(lag - self.shift) > RESET_S else self.shift + max(-slew, min(slew, lag - self.shift))
+    away = lag - self.shift
+    slew = min(SHIFT_MOST, SHIFT_SLEW + SHIFT_CATCH * max(0.0, abs(away) - LAG_ODD_S)) * dt
+    self.shift = lag if fresh or abs(away) > RESET_S else self.shift + max(-slew, min(slew, away))
     t = now - self.shift - DELAY_S
     if self.times and not -0.5 < t - self.t < 1.5:          # another comma, or it began anew
       self._start()
@@ -145,6 +151,8 @@ class Motion:
       self.speeds.hear(t, *told.car)
     if told.turn is not None:
       self.turns.hear(t, *told.turn)
+    said = [v for _t, v, _slope in self.speeds.told]
+    self.ways = bool(said) and min(said) < 0.0, bool(said) and max(said) > 0.0
     before = self.speed, self.turn
     self.speed = self._forward(self.speeds.step(t, dt))
     self.turn = self.turns.step(t, dt) * _rise(abs(self.speed), *STANDING_MPS)
@@ -163,20 +171,24 @@ class Motion:
 
   def _clock(self, lag: float, dt: float) -> None:
     """A message can come late, but none before it was sent. One word of quite another time is a broken one, or came very late; many
-    that agree are another comma, or one that began anew."""
+    that agree are another comma, or one that began anew. When none is on time any more its clock was set back."""
     if self.lag is None:
       self.lag = lag
     elif -LAG_ODD_S < lag - self.lag < RESET_S:
+      least, words, since = self.late
+      self.late = (min(least, lag), words + 1, since if words else self.last) if lag - self.lag > LAG_ODD_S else NONE_LATE
       self.lag, self.odd = min(lag, self.lag + SHIFT_LEAK * dt), (0.0, 0)
+      if self.late[1] >= LAG_WORDS and self.last - self.late[2] >= LATE_S:
+        self.lag, self.late = self.late[0], NONE_LATE
     else:
       self.odd = lag, self.odd[1] + 1 if abs(lag - self.odd[0]) < LAG_ODD_S else 1
       if self.odd[1] >= LAG_WORDS:
         self.lag, self.odd = lag, (0.0, 0)
 
   def _forward(self, speed: float) -> float:
-    """It stops, and does not go back unless it was told to."""
-    told = self.speeds.told
-    return min(0.0, speed) if told and told[-1][1] < 0.0 else max(0.0, speed)
+    """It stops, and goes on the other way only if it was told to."""
+    back, ahead = self.ways
+    return max(0.0, speed) if not back else speed if ahead else min(0.0, speed)
 
   def at(self, t: float) -> Pose:
     """Where the car was then; after the moment shown, where it will be as it goes now."""
@@ -198,7 +210,9 @@ def _rise(v: float, lo: float, hi: float) -> float:
 
 # --- from the messages -----------------------------------------------------------------------------------------------
 def _line(line) -> np.ndarray:
-  return np.stack([np.asarray(line.x, float), np.asarray(line.y, float)], axis=1)
+  """n x 2; without any points when there is not an x for every y."""
+  x, y = np.asarray(line.x, float), np.asarray(line.y, float)
+  return np.stack([x, y], axis=1) if x.shape == y.shape else np.zeros((0, 2))
 
 
 def _sound(line: np.ndarray) -> bool:
@@ -231,7 +245,9 @@ class Reader:
   stamps: dict[str, int] = field(default_factory=dict)
   turn: tuple[float, float] | None = None
   car: tuple[float, float, float] | None = None
-  back: bool = False
+  back: bool = False                                          # so says the lever
+  wheels: bool = False                                        # they tell which way they turn, as a GM's do: we saw them turn back
+  posed: bool = False                                         # the pose's last word had the turning
   heard: dict[int, float] = field(default_factory=dict)      # the camera's objects: which, and when last
 
   def read(self, get, stamp, now: float, objects: tuple = ()) -> Told:
@@ -247,34 +263,42 @@ class Reader:
       data = get("carState")
       if data is not None:
         t = stamp("carState") * 1e-9
-        speed, more = abs(float(data.vEgo)), float(data.aEgo)
-        if self.car is None or min(speed, abs(self.car[1])) < BACK_MPS:      # the wheels do not say which way they turn, and the lever only when they stood
+        speed, more = float(data.vEgo), float(data.aEgo)
+        self.wheels = self.wheels or -SPEED_MAX_MPS <= speed < -BACK_MPS
+        # most cars' wheels do not say which way they turn, and the lever only when they stood, or when nothing was heard for a while
+        if self.car is None or min(abs(speed), abs(self.car[1])) < BACK_MPS or not 0.0 <= t - self.car[0] <= RESET_S:
           self.back = str(getattr(data, "gearShifter", "")) == "reverse"
-        way = -1.0 if self.back else 1.0
-        if speed <= SPEED_MAX_MPS:
-          self.car = t, way * speed, way * max(-6.0, min(4.0, more)) if math.isfinite(more) else 0.0
+        if self.back and speed >= 0.0 and not self.wheels:
+          speed, more = -speed, -more
+        if abs(speed) <= SPEED_MAX_MPS:
+          least, most = (-4.0, 6.0) if speed < 0.0 else (-6.0, 4.0)
+          self.car = t, speed, max(least, min(most, more)) if math.isfinite(more) else 0.0
         told.lag = now - t
     told.car = self.car
     # the gyroscope's word when the pose has it, else what the pictures say
-    for name in ("livePose", "cameraOdometry"):
-      data = get(name)
-      if data is None:
-        continue
-      if self._new(name, stamp):
-        if name == "livePose":
-          way = data.angularVelocityDevice
-          turn = (stamp(name) * 1e-9 - POSE_LAG_S, -float(way.z)) if way.valid else None
-        else:
-          turn = (int(data.timestampEof) * 1e-9, -float(data.rot[2])) if len(data.rot) > 2 else None
-        if turn is not None and abs(turn[1]) <= TURN_MAX_RPS:
-          self.turn = turn
-      break
+    pose = get("livePose")
+    if pose is None:
+      self.posed = False
+    elif self._new("livePose", stamp):
+      way = pose.angularVelocityDevice
+      self.posed = bool(way.valid) and self._turns(stamp("livePose") * 1e-9 - POSE_LAG_S, way.z)
+    if not self.posed:
+      data = get("cameraOdometry")
+      if data is not None and self._new("cameraOdometry", stamp) and len(data.rot) > 2:
+        self._turns(int(data.timestampEof) * 1e-9, data.rot[2])
     told.turn = self.turn
     if self._new("modelV2", stamp):
       data = get("modelV2")
       self.model = read_model(data) if data is not None else None
     told.model = self.model
     return told
+
+  def _turns(self, t: float, right: float) -> bool:
+    """right: how fast, rad/s. Whether that can be."""
+    if not abs(float(right)) <= TURN_MAX_RPS:
+      return False
+    self.turn = t, -float(right)
+    return True
 
   def _new(self, name: str, stamp) -> bool:
     now = stamp(name)

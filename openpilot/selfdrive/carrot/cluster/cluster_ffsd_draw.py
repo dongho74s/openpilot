@@ -17,7 +17,6 @@ try:
   import cluster_ffsd_scene as SC
   import cluster_layout2_draw as L2D
   import cluster_road as R
-  from cluster_ar_draw import Canvas
   from cluster_ffsd_camera import AutoView, Pose, mix
   from cluster_ffsd_road import BUMPER_M
   from cluster_road_draw import CLAY_LENGTH_M, ClayModels, draw_deep, upload
@@ -28,7 +27,6 @@ except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_ffsd_scene as SC
   from openpilot.selfdrive.carrot.cluster import cluster_layout2_draw as L2D
   from openpilot.selfdrive.carrot.cluster import cluster_road as R
-  from openpilot.selfdrive.carrot.cluster.cluster_ar_draw import Canvas
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_camera import AutoView, Pose, mix
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_road import BUMPER_M
   from openpilot.selfdrive.carrot.cluster.cluster_road_draw import CLAY_LENGTH_M, ClayModels, draw_deep, upload
@@ -110,7 +108,8 @@ class SkinnedEgo:
     self.held, self.pictures, self.shader = [], [], None
     self.lamps = [part.lamp for part in model.parts]
     try:
-      self.pictures = [picture(path) for path in (model.skin, model.glow)]
+      for path in (model.skin, model.glow):
+        self.pictures.append(picture(path))
       self.shader = skin_shader()
       self.places = {name: rl.get_shader_location(self.shader, name) for name in ("eye", "level", "over")}
       if min(self.places.values()) < 0:
@@ -220,8 +219,9 @@ class FfsdDrawMixin:
   def set_ffsd_mode(self, on: bool) -> None:
     if on != self.ffsd_mode:
       self.ffsd_mode = on
-      self.__dict__.pop("_ffsd_view", None)
-      self.__dict__.pop("_ffsd_held", None)
+      # either road begins anew, and is tried even if the other one could not be drawn
+      for name in ("_ffsd_view", "_ffsd_held", "_road_marks", "_road_last", "_road_path_end", "_road_off_until"):
+        self.__dict__.pop(name, None)
 
   def _ffsd_drives(self, now: float) -> bool:
     """Whether the road is drawn here, and not layout 2's because something is wrong with this one."""
@@ -264,10 +264,7 @@ class FfsdDrawMixin:
 
   def _ffsd_road(self, state, eye: R.Sight, scene: SC.Scene) -> None:
     """The whole drawn road, in panel coordinates."""
-    canvas = self.__dict__.get("_road_canvas")
-    if canvas is None:
-      canvas = self.__dict__["_road_canvas"] = Canvas()
-    ground = scene.ground
+    canvas, ground = self._road_canvas_held(), scene.ground
     for surface in SC.road_lines(scene, eye):
       canvas.strips(*surface)
     painted = SC.marks(scene, eye)

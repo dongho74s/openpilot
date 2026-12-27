@@ -46,6 +46,7 @@ HEADING_MPS = (2.0, 6.0)
 PED_MPS = 0.4
 WALK_MAX_MPS = 3.5
 ZONE_S = 0.1
+ZONE_GAP_S = 0.5             # a lamp that goes out for less than this tells of the same one
 ZONE_M, ZONE_COVER_M = (-8.4, -3.2, 0.6), 14.0       # his rear: coming from behind, beside us, going ahead
 TWIN_S = 0.6
 ONE_PLACE_M = (3.5, 1.3), (5.0, 1.7)         # nearer to each other than this they are one; and as long as he is not shown
@@ -158,12 +159,14 @@ class Traffic:
 
   def _forget(self) -> None:
     self.tracks: list[Track] = []
-    self.keys: dict[tuple, Track] = {}
+    self.keys: dict[tuple, Track] = {}        # what the sensors call them
+    self.said: dict[tuple, float] = {}        # and when they last did
     self.radar_t = self.lead_t = self.zone_at = -math.inf
     self.camera_t: dict[object, float] = {}
     self.aside = 0.0                          # how far to the right of the camera's the radar's places are
     self.zone_x: list[float | None] = [None, None]       # who is in our blind spots, left and right, as far as only their lamps know him
     self.zone_count = [0, 0]
+    self.zone_lit = [-math.inf, -math.inf]
 
   def update(self, state, told, motion: Motion, ground: Ground, dt: float) -> list[Seen]:
     if dt <= 0.0:
@@ -185,7 +188,8 @@ class Traffic:
         out.append(self._seen(track, state, dt))
     self.tracks = [track for track in self.tracks if t - track.last < GONE_S and (track.vis > 0.0 or t - track.last < HOLD_S[track.kind])]
     alive = {id(track) for track in self.tracks}
-    self.keys = {key: track for key, track in self.keys.items() if id(track) in alive}
+    self.keys = {key: track for key, track in self.keys.items() if id(track) in alive and t - self.said[key] < GONE_S}
+    self.said = {key: self.said[key] for key in self.keys}
     return out
 
   # --- what the messages say ---
@@ -197,8 +201,12 @@ class Traffic:
       sign, said = (-1.0, 1.0)[i], getattr(state, f"{name}_blindspot_state", "none")
       beside = [track for track in self.tracks if 1.6 < sign * track.place[1] < 6.0 and -9.0 < track.place[0] < ZONE_COVER_M]
       seen = any(self.motion.t - max(track.radar_t, track.camera_t, track.lead_t) < 0.5 and track.shown for track in beside)
-      if seen or not getattr(state, f"{name}_blindspot"):
+      lit = getattr(state, f"{name}_blindspot")
+      if lit:
+        self.zone_lit[i] = self.motion.t
+      if seen or self.motion.t - self.zone_lit[i] > ZONE_GAP_S:
         self.zone_x[i] = None
+      if seen or not lit:
         continue
       moves = said in ("approaching", "receding")
       closing = float(getattr(state, f"{name}_blindspot_kph", 0.0) or 0.0) / 3.6 if moves else 0.0
@@ -266,6 +274,7 @@ class Traffic:
 
   # --- one word more ---
   def _hear(self, heard: Heard) -> None:
+    self.said[heard.key] = self.motion.t
     pose = self.motion.at(heard.t)
     track = self.keys.get(heard.key)
     far = math.hypot(heard.x, heard.y)

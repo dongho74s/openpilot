@@ -3,6 +3,7 @@ import math
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -253,6 +254,20 @@ def test_a_file_with_pictures_and_an_older_one(tmp_path):
 
 
 # --- how it looks ----------------------------------------------------------------------------------------------------
+def test_a_picture_that_cannot_be_loaded_leaves_none_behind(monkeypatch):
+  held = []
+  def picture(path):
+    if path == "glow":
+      raise RuntimeError("no texture")
+    held.append(path)
+    return path
+  monkeypatch.setattr(F, "picture", picture)
+  monkeypatch.setattr(F.rl, "unload_texture", held.remove)
+  with pytest.raises(RuntimeError):
+    F.SkinnedEgo(SimpleNamespace(parts=(), skin="skin", glow="glow"))
+  assert held == []
+
+
 def test_mode_3_keeps_its_own_look():
   assert R.PANEL.look is R.CUSTOM is not R.Sight.look
   look = R.CUSTOM
@@ -351,6 +366,45 @@ def test_reversing_and_the_sport_screen_are_layout_3s(screen):  # noqa: F811
       renderer.set_ffsd_mode(ffsd)
       pictures.append(draw(scene, 60))
     assert np.array_equal(*pictures)
+
+
+@RENDER
+def test_from_one_mode_to_another_while_the_panel_runs(screen):  # noqa: F811
+  """Each of them draws its own road at once, and in the end the same as one that was there from the beginning."""
+  modes = {3: (3, False, False), 5: (3, False, True), 2: (2, False, False), 4: (3, True, False)}
+  def change(renderer, mode):
+    layout, camera, ffsd = modes[mode]                                                    # in the order that main has
+    if layout != renderer.display_layout:
+      renderer.set_display_layout(layout)
+    if camera != renderer.ar_mode:
+      renderer.set_ar_mode(camera)
+    renderer.set_ffsd_mode(ffsd)
+  own = {}
+  for mode in (3, 5):
+    renderer, draw = screen()
+    change(renderer, mode)
+    own[mode] = draw(crossing, 80)
+  for order in ((5, 3, 5, 3), (3, 5, 3, 5), (5, 4, 3, 2, 5, 3)):
+    renderer, draw = screen()
+    for mode in order:
+      change(renderer, mode)
+      draw(crossing, 2)                                                                   # draw says when a road could not be drawn
+      got = draw(crossing, 78)
+      if mode in own:
+        assert np.abs(got - own[mode]).max() <= 2, (order, mode)
+
+
+@RENDER
+def test_a_road_that_failed_in_one_mode_is_tried_at_once_in_the_other(screen, capsys):  # noqa: F811
+  renderer, draw = screen()
+  renderer.set_ffsd_mode(True)
+  draw(crossing, 3)
+  renderer._ffsd_things = lambda *_a: 1 / 0
+  with pytest.raises(AssertionError):
+    draw(crossing)
+  assert "Custom cluster road failed" in capsys.readouterr().out
+  renderer.set_ffsd_mode(False)
+  draw(crossing, 3)
 
 
 @RENDER

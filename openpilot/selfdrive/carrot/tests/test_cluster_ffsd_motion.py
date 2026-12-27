@@ -57,7 +57,7 @@ class Drive:
     out = []
     say = {"carState": lambda t: NS(vEgo=self.speed, aEgo=0.0, gearShifter="drive"),
            "livePose": lambda t: NS(angularVelocityDevice=NS(valid=True, z=-self.turn)), "modelV2": lambda t: model(), "marks": None} | messages
-    every = {"carState": 2, "livePose": 1, "modelV2": 1, "marks": 2, "radarState": 1, "liveTracks": 1}
+    every = {"carState": 2, "livePose": 1, "cameraOdometry": 1, "modelV2": 1, "marks": 2, "radarState": 1, "liveTracks": 1}
     for _ in range(round(seconds * fps)):
       self.now += 1.0 / fps
       self.x += self.speed / fps
@@ -211,6 +211,31 @@ def test_another_comma_is_believed_after_some_words():
   assert drive.scene.motion.t == pytest.approx(drive.now - 50.0 - W.DELAY_S, abs=0.06)
 
 
+def test_a_clock_that_is_set_back_a_little_is_believed_soon_and_a_stall_is_not():
+  for back in (0.3, 0.6, 0.9, 0.99):
+    drive = Drive()
+    drive.run(2.0)
+    drive.clock = -back                                               # every word of the comma from now on
+    drive.run(2.0)
+    scene = drive.scene
+    assert scene.motion.t == pytest.approx(drive.now - back - W.DELAY_S, abs=0.25), back
+    assert scene.motion.t - scene.ground.model_t < 0.4, back
+    drive.run(1.0)
+    assert scene.ground.known == scene.way == 1.0, back
+  drive, good = Drive(), Drive()
+  for one in (drive, good):
+    one.run(2.0)
+  drive.clock = -0.4                                                  # some words come late, and then they are on time again
+  drive.run(0.5)
+  good.run(0.5)
+  assert drive.scene.motion.t == pytest.approx(good.scene.motion.t, abs=0.002)
+  drive.clock = 0.0
+  drive.run(1.0)
+  good.run(1.0)
+  assert drive.scene.motion.t == pytest.approx(good.scene.motion.t, abs=0.002)
+  assert drive.scene.motion.pose.travel == pytest.approx(good.scene.motion.pose.travel, abs=0.05)
+
+
 def test_a_late_picture_of_the_road_shows_nothing_that_is_past():
   """A stop line that we passed does not come back when an old message arrives after the newer ones."""
   drive = Drive()
@@ -253,6 +278,62 @@ def test_backwards_only_by_the_lever_and_only_after_it_stood():
   drive.run(0.5, carState=lambda t: NS(vEgo=0.0, aEgo=0.0, gearShifter="reverse"))
   drive.run(1.0, carState=lambda t: NS(vEgo=1.0, aEgo=0.0, gearShifter="drive"))
   assert drive.scene.motion.speed == pytest.approx(1.0, abs=0.01)
+
+
+def test_wheels_that_tell_their_way_are_believed():
+  """A GM's speed is less than 0 when it rolls back, whatever the lever says; and more when it goes ahead."""
+  def rolls(speed, gear, more=0.0):
+    return dict(carState=lambda t: NS(vEgo=speed, aEgo=more, gearShifter=gear))
+  drive = Drive(speed=0.0)
+  drive.run(1.0)
+  drive.run(1.0, **rolls(-1.25, "drive"))
+  assert drive.scene.motion.speed == pytest.approx(-1.25, abs=0.01)
+  drive.run(1.0, **rolls(1.25, "reverse"))
+  assert drive.scene.motion.speed == pytest.approx(1.25, abs=0.01)
+  drive.run(0.1, **rolls(-2.0, "reverse", -1.0))                     # and faster and faster back
+  assert drive.reader.car[1:] == (-2.0, -1.0)
+  drive = Drive(speed=0.0)                                            # what shakes about 0 tells nothing of the wheels
+  drive.run(1.0, **rolls(-0.05, "drive"))
+  drive.run(1.0, **rolls(1.0, "reverse"))
+  assert drive.scene.motion.speed == pytest.approx(-1.0, abs=0.01)
+
+
+def test_it_stops_and_turns_back_without_a_jerk():
+  """A GM's speed goes a little below 0 when it stops."""
+  def stop(t):
+    return 3.0 - 2.0 * t if t < 1.5 else -0.05 * math.sin(min(math.pi, (t - 1.5) * 8.0))
+  for gear, way in (("drive", stop), ("reverse", lambda t: -stop(t)), ("drive", lambda t: 1.2 * math.cos(1.5 * t))):
+    drive = Drive(speed=way(0.0))
+    drive.run(1.0, fps=60, carState=lambda t, gear=gear, way=way: NS(vEgo=way(0.0), aEgo=0.0, gearShifter=gear))
+    start = drive.now
+    out = drive.run(4.0, fps=60, carState=lambda t, gear=gear, way=way, start=start: NS(
+      vEgo=way(t - start), aEgo=(way(t - start + 1e-3) - way(t - start - 1e-3)) * 500.0, gearShifter=gear))
+    speeds = np.array([frame[0] for frame in out])
+    assert np.abs(np.diff(speeds)).max() * 60.0 < 2.6 and speeds[-1] == pytest.approx(way(4.0 - W.DELAY_S), abs=0.05)
+
+
+def test_after_a_silence_the_lever_is_asked_again():
+  for sign in (1.0, -1.0):
+    drive = Drive(speed=0.0)
+    drive.run(1.0)
+    drive.run(1.0, carState=lambda t, sign=sign: NS(vEgo=2.0 * sign, aEgo=0.0, gearShifter="reverse"))
+    assert drive.scene.motion.speed == pytest.approx(-2.0, abs=0.01)
+    drive.run(3.0, carState=None)                                     # it stopped, and the lever went to D
+    drive.run(1.0, carState=lambda t: NS(vEgo=3.0, aEgo=0.0, gearShifter="drive"))
+    assert drive.scene.motion.speed == pytest.approx(3.0, abs=0.01)
+
+
+# --- how it turns ----------------------------------------------------------------------------------------------------
+def test_the_pictures_tell_of_a_turn_when_the_pose_does_not():
+  turns = dict(cameraOdometry=lambda t: NS(timestampEof=round((t - 0.05) * 1e9), rot=[0.0, 0.0, -0.25]))
+  for pose in (None, lambda t: NS(angularVelocityDevice=NS(valid=False, z=0.0)), lambda t: NS(angularVelocityDevice=NS(valid=True, z=1e20)),
+               lambda t: NS(angularVelocityDevice=NS(valid=True, z=NAN))):
+    drive = Drive()
+    drive.run(1.0, **turns, livePose=pose)
+    assert drive.scene.motion.turn == pytest.approx(0.25, abs=0.01)
+  drive = Drive(turn=0.1)                                             # but a pose that has it knows it better
+  drive.run(1.0, **turns)
+  assert drive.scene.motion.turn == pytest.approx(0.1, abs=0.005)
 
 
 # --- who is ahead of us ----------------------------------------------------------------------------------------------
@@ -333,6 +414,35 @@ def test_a_car_that_the_camera_loses_stays_while_the_radar_tells_of_him():
   assert first < 12 and all(b >= a for a, b in zip(alphas[first:], alphas[first + 1:], strict=False)) and alphas[-1] == 1.0
 
 
+def zone(now, closing=0.0, **changes):
+  return dict(left_blindspot=True, left_blindspot_state="approaching" if closing else "beside", left_blindspot_kph=closing * 3.6) | changes
+
+
+def test_a_lamp_of_a_blind_spot_that_goes_out_for_a_moment_is_the_same_car():
+  for gap in (1, 5):
+    drive, most = Drive(speed=15.0), 0
+    drive.run(2.5, fps=30, state=lambda t: zone(t, 6.0))
+    drive.run(gap / 30, fps=30)
+    for frame in drive.run(3.0, fps=30, state=lambda t: zone(t, 6.0)):
+      most = max(most, len(frame[2]))
+    assert most == 1 and len(drive.scene.traffic.tracks) == 1, gap
+
+
+def test_a_car_does_not_collect_names():
+  drive, names = Drive(speed=15.0), []
+  for k in range(40):                                                 # his lamp goes out now and then, for a moment or for longer
+    drive.run(0.8, fps=30, state=lambda t: zone(t))
+    drive.run(1 / 30 if k % 2 else 0.6, fps=30)
+    names.append(len(drive.scene.traffic.keys))
+  assert max(names) <= 5
+  drive, turns = Drive(speed=15.0), [0]
+  def renamed(t):                                                     # and a radar that loses him every second and calls him by another name then
+    turns[0] += 1
+    return dict(radar_points=(RadarPoint(f"T{turns[0] // 20}", 30.0, 0.0, "liveTracks", relative_speed_mps=0.0),) if turns[0] % 20 > 3 else ())
+  drive.run(20.5, state=renamed, liveTracks=lambda t: NS())
+  assert len(drive.scene.traffic.tracks) == 1 and len(drive.scene.traffic.keys) <= 5
+
+
 # --- the lines without the marks -------------------------------------------------------------------------------------
 def test_the_marks_look_does_not_stay_without_them():
   from cluster_models import LaneMarking
@@ -390,6 +500,26 @@ def test_no_green_light_that_nobody_saw():
   assert lamps(drive, 0.8, (2, 0))[-1] == (0, 0, 1)                   # right after red it is green
 
 
+def test_no_green_light_when_a_red_one_was_seen_later():
+  def told(lamp, seconds, at):
+    return lambda t: HudTrafficSignal(lamp, seconds, at)
+  # the plan means to drive on, and the navigation says anew that it is red
+  drive = Drive(speed=0.0)
+  assert lamps(drive, 1.0, (1, 1))[-1] == (1, 0, 0)
+  start = drive.now
+  assert not any(seen and seen[2] for seen in lamps(drive, 3.0, (2, 0), lambda t: HudTrafficSignal("red", 9 - int(t - start), start + int(t - start) + 0.02)))
+  # an older green one is not believed again when the plan is lost
+  drive = Drive(speed=0.0)
+  drive.run(0.2)
+  green = told("green", 20, drive.now)
+  drive.run(0.1, state=dict(road_signal=(1, 1)))
+  assert lamps(drive, 0.8, (1, 1), green)[-1] == (1, 0, 0)
+  out = drive.run(1.4, state=lambda t: dict(road_signal=(-1, 0), nav_signal=green(t)))
+  assert not any(frame[3] and (round(frame[3].lamps[2]) or frame[3].seconds) for frame in out)
+  out = drive.run(0.8, state=dict(road_signal=(-1, 0), nav_signal=HudTrafficSignal("green", 18, drive.now)))      # and a newer one is
+  assert out[-1][3].lamps == (0.0, 0.0, 1.0) and out[-1][3].seconds in (17, 18)
+
+
 # --- the panel's state -----------------------------------------------------------------------------------------------
 def panel(now):
   """The panel's source in this mode, with a comma that says that it drives."""
@@ -422,6 +552,44 @@ def test_what_nobody_says_any_more_is_not_shown_as_on():
   assert L2.status_chip(live._with_ffsd(state)) == ("수동 운전", False)
   live.ffsd_mode = False                                              # the other modes are as they were
   assert live._with_ffsd(state) is state
+
+
+def test_who_is_not_valid_does_not_steer(monkeypatch):
+  clock = [100.0]
+  monkeypatch.setattr("time.monotonic", lambda: clock[0])
+  live, state = panel(100.0)
+  def chip(seconds, **valid):
+    out = set()
+    live.sm.valid.update(valid)
+    for _ in range(max(1, round(seconds / 0.02))):
+      clock[0] += 0.02
+      out.add(L2.status_chip(live._with_ffsd(state)))
+    return out
+  assert chip(0.5) == {("자동 조향 · 차간 유지", True)}
+  for _ in range(5):                                                  # one message or two change nothing
+    assert chip(0.04, carControl=False, selfdriveState=False) == {("자동 조향 · 차간 유지", True)}
+    assert chip(0.1, carControl=True, selfdriveState=True) == {("자동 조향 · 차간 유지", True)}
+  chip(0.6, carControl=False)
+  assert chip(1.0) == {("차간 유지", True)}
+  chip(0.6, selfdriveState=False)
+  assert chip(1.0) == {("수동 운전", False)}
+  live.ffsd_mode = False
+  assert live._with_ffsd(state) is state
+  live, state = panel(100.0)                                          # never valid: at once
+  assert chip(0.02, carControl=False, selfdriveState=False) == {("수동 운전", False)}
+
+
+def test_a_model_that_cannot_be_read_does_not_bring_back_who_steers(capsys):
+  live, state = panel(100.0)
+  live.sm["modelV2"] = model(position=NS(x=[0.0, 1.0], y=[0.0]))
+  live.sm.logMonoTime["modelV2"], live.sm.alive["modelV2"], live.sm.valid["modelV2"] = round(100e9), True, True
+  live.sm.alive["carControl"] = live.sm.alive["selfdriveState"] = False
+  got = live._with_ffsd(state)
+  assert L2.status_chip(got) == ("수동 운전", False) and got.ffsd is not None and got.ffsd.model is None
+  live.sm["modelV2"] = NS()                                           # of another version
+  live.sm.logMonoTime["modelV2"] += 1
+  got = live._with_ffsd(state)
+  assert L2.status_chip(got) == ("수동 운전", False) and "the messages cannot be read" in capsys.readouterr().out
 
 
 def test_a_plan_that_is_not_valid_says_nothing_of_the_light():
@@ -489,6 +657,23 @@ def test_lines_of_different_lengths_are_one_road():
   drive = Drive()
   drive.run(1.5, modelV2=lambda t: model(laneLines=[line(-5.1), line(-1.7, short), line(1.7), line(5.1, short)], roadEdges=[line(-6.0, short), line(6.0)]))
   assert drive.scene.ground.known == 1.0 and {one.place for one in drive.scene.ground.lines} >= {0, 1}
+
+
+@pytest.mark.parametrize("x", [[0.0, 7.0, 14.0, 21.0, 28.0], [0.0, 133.0, 140.0, 150.0, 180.0], [0.0, 5.0, 10.0, 10.0, 20.0, 35.0, 45.0, 60.0],
+                               [0.0, 30.0, 131.0, 132.0, 133.0], [131.0, 140.0, 150.0, 160.0, 170.0], [9.0, 8.0, 7.0, 6.0, 5.0], [0.0] * 5,
+                               [0.0, 40.0, 40.0, 40.0, 40.0, 80.0]], ids=str)
+@pytest.mark.parametrize("sees", [(0.0, 0.0, 0.0, 0.0), (0.9, 0.9, 0.9, 0.9), (0.0, 0.9, 0.0, 0.0)], ids=str)
+def test_short_and_doubled_lines_make_no_broken_road(x, sees):
+  x = np.array(x)
+  bent = 0.002 * x * x
+  parts = dict(position=NS(x=x.tolist(), y=bent.tolist()), laneLines=[NS(x=x.tolist(), y=(bent + y).tolist()) for y in (-5.1, -1.7, 1.7, 5.1)],
+               roadEdges=[NS(x=x.tolist(), y=(bent + y).tolist()) for y in (-6.0, 6.0)])
+  for one in (("position",), ("laneLines",), ("roadEdges",), tuple(parts)):
+    drive = Drive()
+    with np.errstate(divide="raise", invalid="raise", over="raise"):
+      drive.run(1.0, modelV2=lambda t, one=one: model(probs=sees, **{name: parts[name] for name in one}))
+      drive.run(0.5, modelV2=lambda t: model())
+    assert sound(drive.scene)
 
 
 def test_the_camera_guesses_a_distance_anew_and_he_is_the_same():
@@ -582,6 +767,11 @@ def test_our_way_stops_where_the_models_jumps_aside_at_the_end_of_a_stop():
   a = np.pi / 2 * (np.arange(33) / 32) ** 2
   turn = np.stack([6 * np.sin(a), 6 - 6 * np.cos(a)], axis=1)
   assert len(R.steady(turn)) == 33 and len(R.steady(np.array([[0, 0], [0.1, 0], [0.1, 0.3]]))) in (2, 3) and len(R.steady(np.zeros((0, 2)))) == 0
+  # and as the camera goes in it, 1.7 m before the rear axle: right from the start to the side
+  for side in (1, -1):
+    camera = np.stack([6 * np.sin(a) - 1.7 * (1 - np.cos(a)), side * (6 - 6 * np.cos(a) + 1.7 * np.sin(a))], axis=1)
+    assert len(R.steady(camera)) == 33
+  assert len(R.steady(np.array([[0, 0], [0.2, 0], [0.4, 0.8], [0.5, 2.0]]))) == 2      # no way of a car that stands
   way = NS(x=stop[:, 0], y=stop[:, 1])
   drive = Drive(speed=8.0)
   drive.run(1.5, modelV2=lambda t: model(position=way))
@@ -617,6 +807,47 @@ def test_the_roads_end_hides_our_way_beyond_it_but_not_when_we_go_over_it():
     drive.run(3.0, marks=lambda t, end=end: message(center=[-10.0, 0.0, 0.0, 0.0, 100.0, 0.0], roadEnd=end))
     assert drive.scene.ground.end_now()[1] == 1.0
     assert (way_seen(drive.scene, 55.0) < 0.05) == hidden and way_seen(drive.scene, 25.0) > 0.6
+
+
+def test_without_the_marks_nothing_of_a_junction_stays():
+  from test_cluster_road import line as mark_line, middle, side
+  junction = dict(marks=lambda t: message(center=middle(), lines=[mark_line(0), mark_line(1)], count=1, index=1, gaps=(17.0, 22.0), roadEnd=42.0,
+                                          marks=[mark(1, "stopLine", box(13.0, 13.45, -1.7, 1.7))], sides=[side(1, 17.0, 22.0, -1.8, left=True, r=1.0)]))
+  for speed in (0.0, 3.0):
+    drive, plain = Drive(speed=speed), Drive(speed=speed)
+    drive.run(1.5, **junction)
+    assert drive.scene.ground.stop_line() is not None and drive.scene.ground.end_now()[1] == 1.0 and drive.scene.ground.roads
+    plain.run(1.5)
+    amounts = []
+    for _ in range(12):
+      drive.run(0.1)
+      ground = drive.scene.ground
+      amounts.append((ground.amount, max((gap[2] for gap in ground.open_now()), default=0.0), (ground.end_now() or (0.0, 0.0))[1]))
+    assert any(0.0 < end < 1.0 for _amount, _gap, end in amounts)       # it goes bit by bit, with all that was painted
+    drive.run(3.0)
+    plain.run(4.2)
+    ground = drive.scene.ground
+    assert ground.amount == 0.0 and ground.known == 1.0
+    assert not any(gap[2] for gap in ground.open_now()) and ground.end_now() is None and ground.stop_line() is None
+    assert not any(b - a > 0.01 for right in (0, 1) for a, b, _opened, _soft in ground.mouths_now(right))
+    assert [way_seen(drive.scene, x) for x in (35.0, 45.0, 55.0)] == pytest.approx([way_seen(plain.scene, x) for x in (35.0, 45.0, 55.0)], abs=0.02)
+
+
+def test_our_way_goes_when_the_model_does_not_tell_it_any_more():
+  for gone in (None, lambda t: model(position=NS(x=[], y=[]))):
+    drive = Drive(speed=5.0)
+    drive.run(1.5, modelV2=lambda t: model(bend=0.004))
+    assert drive.scene.way == 1.0 and way_seen(drive.scene, 20.0) > 0.6
+    drive.run(0.4, modelV2=gone)                                       # some words that are lost change nothing
+    assert drive.scene.way == 1.0
+    ways = []
+    for _ in range(40):
+      drive.run(0.05, modelV2=gone)
+      ways.append(drive.scene.way)
+    assert ways[-1] == 0.0 and all(a - b < 0.2 for a, b in zip(ways, ways[1:], strict=False))       # softly
+    assert drive.scene.ground.route.told is None and SC.route(drive.scene, EYE, 1.0) is None
+    drive.run(1.0)                                                     # and comes again where it is
+    assert drive.scene.way == 1.0 and abs(drive.scene.ground.route.at(40.0)[1]) < 0.1
 
 
 def test_both_sides_of_the_field_go_over_into_the_dark():

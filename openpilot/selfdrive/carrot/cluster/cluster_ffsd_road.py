@@ -54,6 +54,7 @@ PROB = (0.12, 0.40)          # of the model's own lines; as much as it takes to 
 PROB_FAR = (0.35, 0.60)      # and of those one lane further
 EDGE_SURE = (0.05, 0.45)
 UNDER_M, UNDER_HALF_M = 3.0, 1.0
+LEAST_STEP_M = 0.02          # two points of a line that are nearer to each other are one
 BUMPER_M = 1.5               # our car is drawn a little smaller, so its front is here
 
 
@@ -375,6 +376,10 @@ class Route:
     if before is not None:
       self.off = self.off + before - self._now(motion.pose)
 
+  def known(self, t: float) -> bool:
+    """Whether the model told of it lately. If not, where it was is no way that we are going to drive."""
+    return self.told is not None and t - self.t < MODEL_STALE_S
+
   def step(self, motion: Motion, dt: float) -> None:
     if self.told is None:
       return
@@ -446,6 +451,8 @@ class Ground:
     if fresh and (self.message is None or message.eof != self.message.eof):
       self._take(message, told)
     self.amount = L2.approach(self.amount, 1.0 if fresh else 0.0, dt, FADE_S)
+    if not fresh and self.amount <= 0.0 and self.message is not None:
+      self._forget_marks()
     model = told.model if told.model is not None and -AHEAD_S < motion.t - told.model.t < MODEL_STALE_S else None
     if model is not None and model.t > self.model_t and now - self.marks_at > MARKS_HOLD_S:
       road = self._model_road(model, state)
@@ -562,12 +569,14 @@ class Ground:
     return math.atan2(-self.n[i, 0], self.n[i, 1])
 
   # --- a message ---
+  def _forget_marks(self) -> None:
+    """What only the marks' messages tell of; nothing of it is seen any more."""
+    self.message = None
+    self.paint, self.posts, self.roads, self.going = Paint(), None, {}, set()
+    self.gaps, self.ends, self.joined = [], [], 0.0
+
   def _take(self, message: M.RoadMarksInput, told) -> None:
     before = self.message
-    if before is not None and not 0.0 < message.eof - before.eof <= M.RESET_S:
-      if self.amount <= 0.0:
-        self.paint, self.posts, self.roads, self.going = Paint(), None, {}, set()
-        self.gaps, self.ends = [], []
     speed = self.motion.speeds.at(message.eof)
     if speed > SCALE_MPS and message.speed > SCALE_MPS * 0.7:
       ratio = min(1.2, max(0.85, speed / message.speed))
@@ -616,8 +625,10 @@ class Ground:
     if not model.lanes:
       return None
     x = max((line[:, 0] for line in model.lanes), key=lambda x: float(x[-1]))
-    x = x[x <= 130.0]
+    x = x[(x <= 130.0) & np.concatenate([[True], x[1:] > np.maximum.accumulate(x)[:-1] + LEAST_STEP_M])]
     n = len(x)
+    if n < 2:
+      return None
     ys = [_at(line, x) for line in model.lanes]
     left, right = (_share(model.probs[i], *PROB) for i in (1, 2))
     near = (x > 3.0) & (x < 25.0)
@@ -633,7 +644,8 @@ class Ground:
       if far < 20.0:
         return None
       middle = np.interp(x, model.path[:, 0], model.path[:, 1])
-      slope = float(model.path[-1, 1] - model.path[-6, 1]) / max(1.0, float(model.path[-1, 0] - model.path[-6, 0]))
+      back = model.path[max(0, len(model.path) - 6)]
+      slope = float(model.path[-1, 1] - back[1]) / max(1.0, float(model.path[-1, 0] - back[0]))
       middle = middle + np.maximum(0.0, x - far) * slope
     lean = 1.0 / np.hypot(1.0, _slope(middle, x))
     kerbs, edges = [None, None], []
@@ -897,24 +909,24 @@ class Ground:
   def open_now(self) -> list[tuple[float, float, float, float]]:
     """Where no line is: [(from, to, how far it has opened, over which length its ends go at least)] by the stations. Where our road
     ends there is nothing more."""
-    return [(span.a.value, span.b.value, span.opened, max(OPEN_SOFT_M, span.fast * OPEN_SOFT_S)) for span in (*self.gaps, *self.ends)]
+    return [(span.a.value, span.b.value, span.opened * self.amount, max(OPEN_SOFT_M, span.fast * OPEN_SOFT_S)) for span in (*self.gaps, *self.ends)]
 
   def mouths_now(self, right: int) -> list[tuple[float, float, float, float]]:
     """The same for our kerb on that side: it ends where the corners of the roads that go off there begin, as they are drawn now,
     and opens from the middle as they come."""
-    out = [(span.a.value, span.b.value, span.opened, OPEN_SOFT_M) for span in self.ends]
+    out = [(span.a.value, span.b.value, span.opened * self.amount, OPEN_SOFT_M) for span in self.ends]
     for name, side in self.roads.items():
-      if name % 2 == right or side.shown <= 0.004:             # an odd one goes off to the left
+      if name % 2 == right or side.shown * self.amount <= 0.004:             # an odd one goes off to the left
         continue
       near, far, _inner = side.seen(self.now)
       a, b = sorted(self._station(np.stack([near[0], far[0]])).tolist())
-      middle, half = (a + b) * 0.5, (b - a) * 0.5 * side.shown
+      middle, half = (a + b) * 0.5, (b - a) * 0.5 * side.shown * self.amount
       out.append((middle - half, middle + half, 1.0, OPEN_SOFT_M))
     return out
 
   def end_now(self) -> tuple[float, float] | None:
     span = max(self.ends, key=lambda span: span.opened, default=None)
-    return None if span is None else (span.a.value, span.opened)
+    return None if span is None else (span.a.value, span.opened * self.amount)
 
   def crossing(self) -> float | None:
     """How far ahead the middle of the nearest junction is."""
@@ -942,14 +954,10 @@ class Ground:
 
   def light(self, state, now: float, dt: float) -> M.SignalView | None:
     """The traffic light, with a message or without: the planner and the navigation tell of it."""
-    signal = getattr(state, "nav_signal", None)
-    seconds = signal.remaining(now) if signal is not None else 0
-    navigation = (signal.lamp, seconds) if seconds else None
-    told = getattr(getattr(state, "navi_live", None), "traffic_light", None) if navigation else None
-    metres = getattr(told, "distance_m", None)
+    navigation, metres = M.navigation_light(state, now)
     way = state.model_path
     return self.signal.update(now, dt, self.motion.speed, state.road_signal, navigation, self.stop_line(), way[-1].forward_m + M.BUMPER_M if way else None,
-                              float(metres) if metres is not None and 0 < metres <= 150 else None, self.route.beside)
+                              metres, self.route.beside)
 
 
 @dataclass(slots=True)
@@ -983,11 +991,10 @@ class Light(M.Signal):
     self.aside = Spring()
 
   def update(self, now: float, dt: float, speed: float, plan, navigation, line, stop, told_m, side) -> M.SignalView | None:
-    word = navigation[0] if navigation else None
-    lamp = self.rule.lamp(plan[0], plan[1], word, now)
+    lamp = self.rule.lamp(plan[0], plan[1], navigation, now)
     if lamp is None or lamp != self.passed:
       self.passed = None
-    place = line[0] if line else stop if lamp == M.RED and stop is not None else told_m
+    place = line[0] if line else stop if plan[0] == 1 and stop is not None else told_m
     way = speed * dt
     if self.alpha <= 0.0 or self.ahead is None:
       self.ahead, self.fixed = Glide(M.SIGNAL_M if place is None else place), line is not None
@@ -1018,8 +1025,7 @@ class Light(M.Signal):
     if self.alpha < 0.1:
       self.aside = Spring(want)
     self.lateral = self.aside.to(want, 3.0, dt)
-    agrees = (lamp, word) in ((M.RED, "red"), (M.GREEN, "green"))
-    return M.SignalView(at, self.lateral, self.alpha, (self.lamps[0], self.lamps[1], self.lamps[2]), navigation[1] if agrees else 0)
+    return M.SignalView(at, self.lateral, self.alpha, (self.lamps[0], self.lamps[1], self.lamps[2]), self.rule.seconds(lamp, navigation))
 
 
 # --- small things ----------------------------------------------------------------------------------------------------

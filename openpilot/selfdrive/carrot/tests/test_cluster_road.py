@@ -502,18 +502,37 @@ def test_green_is_shown_only_when_it_is_known_to_be_one():
   assert rule.lamp(2, 0, None, 10.1) == M.GREEN and rule.lamp(2, 0, None, 12.0) == M.GREEN       # just after red, for 2 s
   assert rule.lamp(2, 0, None, 12.2) is None
   assert rule.lamp(2, 2, None, 13.0) == M.GREEN                           # the camera sees it
-  assert rule.lamp(0, 0, "green", 14.0) == M.GREEN                        # the navigation says so
-  assert rule.lamp(0, 0, "red", 15.0) is None and rule.lamp(0, 1, None, 15.1) is None
-  assert rule.lamp(2, 0, None, 16.0) is None
+  assert rule.lamp(0, 0, ("green", 9, 14.0), 14.0) == M.GREEN             # the navigation says so
+  assert rule.lamp(0, 0, ("red", 9, 19.0), 19.0) is None and rule.lamp(0, 1, None, 19.1) is None
+  assert rule.lamp(2, 0, None, 20.0) is None
 
 
 def test_no_green_while_the_camera_sees_red():
   rule = M.SignalRule()
   assert rule.lamp(1, 1, None, 0.0) == M.RED
   assert rule.lamp(2, 1, None, 0.1) is None and rule.lamp(2, 1, None, 1.0) is None       # the model means to go: the light is still red
-  assert rule.lamp(2, 0, None, 1.2) == M.GREEN and rule.lamp(2, 0, None, 2.2) is None    # and the 2 s run from the change
-  assert rule.lamp(0, 1, "green", 3.0) is None and rule.lamp(2, 1, "green", 3.1) is None  # the navigation is not believed over it
-  assert rule.lamp(2, 0, "green", 3.2) == M.GREEN
+  assert rule.lamp(2, 0, None, 1.2) is None                               # nor is it another one when nobody sees it any more
+  assert rule.lamp(0, 1, ("green", 9, 2.9), 3.0) is None and rule.lamp(2, 1, ("green", 9, 2.9), 3.1) is None      # the navigation is not believed over it
+  assert rule.lamp(2, 0, ("green", 9, 2.9), 3.2) is None and rule.lamp(2, 0, ("green", 8, 3.9), 4.0) == M.GREEN   # but what it says after that is
+
+
+def test_a_red_one_that_the_navigation_tells_of_later_wins_over_the_cameras_green():
+  """The web has the same rule and the same test (traverse_pretty_marks.test.mjs)."""
+  rule = M.SignalRule()
+  old = ("red", 9, 9.5)
+  assert rule.lamp(2, 2, old, 10.0) == M.GREEN and rule.lamp(2, 2, old, 10.4) == M.GREEN     # told before the camera began to see green: over
+  assert rule.seconds(M.GREEN, old) == rule.seconds(M.RED, old) == 0
+  for k in range(100):                                                    # and then anew every second, while the camera goes on seeing green
+    now = 10.5 + 0.05 * k
+    word = ("red", 8 - int(k / 20), 10.5 + int(k / 20))
+    assert rule.lamp(2, 2 if k % 30 else 0, word, now) == M.RED and rule.seconds(M.RED, word) == word[1]
+  assert rule.lamp(2, 1, word, now + 0.1) == M.RED and rule.lamp(2, 0, word, now + 0.2) == M.RED
+  assert rule.lamp(2, 2, None, now + 1.0) == M.GREEN                      # it is over
+  rule = M.SignalRule()
+  assert rule.lamp(2, 2, None, 20.0) == M.GREEN and rule.lamp(2, 0, None, 21.0) is None and rule.lamp(2, 2, None, 22.0) == M.GREEN
+  assert rule.lamp(2, 2, ("red", 5, 21.5), 22.1) == M.RED                 # what it lost sight of for a moment is the same green one
+  rule = M.SignalRule()
+  assert rule.lamp(1, 0, old, 10.0) == M.RED and rule.seconds(M.RED, old) == 9
 
 
 def lit(view, state, now, seconds):
@@ -548,6 +567,37 @@ def test_the_seconds_left_are_the_navigations():
   assert light.seconds == 12
   light, _now = lit(M.RoadMarksView(), replace(state, nav_signal=HudTrafficSignal("green", 12, 100.0)), 100.0, 0.4)
   assert light.lamps[0] == 1.0 and light.seconds == 0                     # not the seconds of another lamp
+
+
+def test_a_red_one_far_away_is_not_the_light_ahead():
+  def seen(plan, metres):
+    view, now, light = M.RoadMarksView(), 100.0, None
+    navi = SimpleNamespace(traffic_light=SimpleNamespace(distance_m=metres))
+    for k in range(3):                                                    # the navigation counts down
+      state = replace(road(), road_signal=plan, navi_live=navi, nav_signal=HudTrafficSignal("red", 30 - k, now + 0.01))
+      light, now = lit(view, state, now, 1.0)
+    return light
+  for metres in (None, 80):
+    assert seen((2, 2), metres).lamps == (1.0, 0.0, 0.0) and seen((2, 2), metres).seconds > 0
+  assert seen((2, 2), 400).lamps == (0.0, 0.0, 1.0) and seen((2, 2), 400).seconds == 0       # the camera sees a green one before that
+  assert seen((1, 0), 400).seconds == seen((1, 0), 80).seconds > 0
+
+
+def test_an_older_green_is_not_believed_after_a_red():
+  view, state = M.RoadMarksView(), road()
+  light, now = lit(view, replace(state, road_signal=(1, 1)), 100.0, 1.0)
+  assert light.lamps == (1.0, 0.0, 0.0)
+  for k in range(3):                                                      # the plan means to drive on, the navigation says anew that it is red
+    light, now = lit(view, replace(state, road_signal=(2, 0), nav_signal=HudTrafficSignal("red", 9 - k, now)), now, 1.0)
+    assert light is None or light.lamps[2] == 0.0
+  view, green = M.RoadMarksView(), HudTrafficSignal("green", 20, 100.0)
+  _light, now = lit(view, replace(state, road_signal=(1, 1), nav_signal=green), 100.1, 0.8)
+  light, now = lit(view, replace(state, road_signal=(-1, 0), nav_signal=green), now, 0.8)
+  assert light is None
+  light, now = lit(view, replace(state, road_signal=(2, 2), nav_signal=green), now, 0.4)      # the camera sees it: green, but whose seconds?
+  assert light.lamps[2] > 0.9 and light.seconds == 0
+  light, now = lit(view, replace(state, road_signal=(2, 2), nav_signal=replace(green, received_at=now)), now, 0.4)
+  assert light.seconds == 20
 
 
 # --- which lane ------------------------------------------------------------------------------------------------------

@@ -68,6 +68,7 @@ DECELERATION_SKEW_S = 0.18  # independent planner and carrotMan updates can be a
 CAR_PARAMS_RETRY_S = 0.5
 SELFDRIVE_STATE_TIMEOUT_SECONDS = 5.0
 SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
+FFSD_INVALID_SECONDS = 0.3
 
 
 # Match the navigation lamp priority used by CarrotServ. Never derive a signal from the driving model,
@@ -500,6 +501,7 @@ class OpenpilotLiveSource:
         if not self.ffsd_mode:
             camera.trail = None
             self.__dict__.pop("_ffsd_reader", None)
+            self.__dict__.pop("_ffsd_vouched", None)
             return state
         reader = self.__dict__.get("_ffsd_reader")
         if reader is None:
@@ -514,12 +516,19 @@ class OpenpilotLiveSource:
             told = reader.read(lambda name: self.sm[name] if name == "carState" and self._service_alive(name) else self._ar_service(name),
                                lambda name: stamps.get(name) or 0, time.monotonic(), objects)
         except Exception as exc:        # a comma of another version: the road goes by the state alone
+            told = None
             if not self.__dict__.get("_ffsd_told"):
                 self.__dict__["_ffsd_told"] = True
                 print(f"FFSD cluster: the messages cannot be read: {exc}", flush=True)
-            return state
-        # who steers and who keeps the distance is only known as long as they say so
-        silent = {name for name in ("selfdriveState", "carControl") if name in self.services and not self._service_alive(name)}
+        # who steers and who keeps the distance is only known as long as they say so, and vouch for it but for a moment
+        now, vouched = time.monotonic(), self.__dict__.setdefault("_ffsd_vouched", {})
+        silent = set()
+        for name in ("selfdriveState", "carControl"):
+            if name in self.services:
+                if self._service_valid(name):
+                    vouched[name] = now
+                if not self._service_alive(name) or now - vouched.get(name, -math.inf) > FFSD_INVALID_SECONDS:
+                    silent.add(name)
         cruise = "off" if "selfdriveState" in silent and state.cruise_display_state == "engaged" else state.cruise_display_state
         return replace(state, ffsd=told, cruise_display_state=cruise, lfa_active=None if "carControl" in silent else state.lfa_active)
 

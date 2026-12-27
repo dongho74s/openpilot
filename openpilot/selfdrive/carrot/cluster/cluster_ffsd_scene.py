@@ -15,14 +15,14 @@ try:
   import cluster_road as R
   from cluster_ffsd_camera import Spring
   from cluster_ffsd_cars import Seen, Traffic, ahead_of_us
-  from cluster_ffsd_road import BUMPER_M, OPEN_SOFT_M, Glide, Ground
+  from cluster_ffsd_road import BUMPER_M, OPEN_SOFT_M, Glide, Ground, Route
   from cluster_ffsd_world import Motion, told_of
   from cluster_roadmarks import STRANDS
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_road as R
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_camera import Spring
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_cars import Seen, Traffic, ahead_of_us
-  from openpilot.selfdrive.carrot.cluster.cluster_ffsd_road import BUMPER_M, OPEN_SOFT_M, Glide, Ground
+  from openpilot.selfdrive.carrot.cluster.cluster_ffsd_road import BUMPER_M, OPEN_SOFT_M, Glide, Ground, Route
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_world import Motion, told_of
   from openpilot.selfdrive.carrot.cluster.cluster_roadmarks import STRANDS
 
@@ -67,7 +67,10 @@ class Scene:
   def _route_end(self, dt: float) -> None:
     """How far from our bumper the way that we are going to drive is drawn: as far as the model knows it, or to the car ahead."""
     route = self.ground.route
-    self.way = R.L2.approach(0.0 if dt <= 0.0 else self.way, float(route.told is not None), dt, R.L2.GLOW_FADE_S)
+    known = route.known(self.motion.t)
+    self.way = R.L2.approach(0.0 if dt <= 0.0 else self.way, float(known), dt, R.L2.GLOW_FADE_S)
+    if route.told is not None and not known and self.way <= 0.0:
+      route = self.ground.route = Route()
     if route.told is None:
       self.end, self.led = None, (-1, 0.0)
       return
