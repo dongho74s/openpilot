@@ -111,6 +111,9 @@ def hw_state_thread(end_event, hw_queue):
   modem_version = None
 
   while not end_event.is_set():
+    if (count % int(1. / DT_HW)) == 0 and HARDWARE.refuse_usb_power():
+      cloudlog.event("usb power refused")
+
     # these are expensive calls. update every 10s
     if (count % int(10. / DT_HW)) == 0:
       try:

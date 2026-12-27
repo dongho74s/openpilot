@@ -18,6 +18,10 @@ from openpilot.system.hardware.tici.amplifier import Amplifier
 
 MODEM_STATE_PATH = "/dev/shm/modem"
 
+USB_TYPEC_MODE_PATH = "/sys/class/power_supply/usb/typec_mode"
+USB_INPUT_SUSPEND_PATH = "/sys/class/power_supply/battery/input_suspend"
+CAR_POWER_MIN_MV = 11000
+
 NetworkType = log.DeviceState.NetworkType
 NetworkStrength = log.DeviceState.NetworkStrength
 
@@ -398,6 +402,25 @@ class Tici(HardwareBase):
       subprocess.call(["sudo", "taskset", "-pc", "3", pid])
     except subprocess.CalledProcessError as e:
       print(str(e))
+
+  def refuse_usb_power(self) -> bool:
+    """True when this call made the comma 3X stop taking power from its USB-C port; the port's data goes on.
+
+    A Jetson there gives 4.5 W at most. The comma 3X then takes that instead of the car's power, and loses its own power for a moment
+    when it needs more (12/27/2026: 18 restarts in six days, "SMPL" and "UVLO" in the kernel log). Without the car's power USB may be
+    all it has, so it is left alone then. It lasts until the next restart."""
+    try:
+      if self.get_device_type() != "tizi" or is_c3x_lite():
+        return False
+      # "Source attached": the other end gives power. With a hub or an eGPU the comma is the one that does
+      if not Path(USB_TYPEC_MODE_PATH).read_text().startswith("Source attached") or Path(USB_INPUT_SUSPEND_PATH).read_text().strip() != "0":
+        return False
+      if self.get_voltage() < CAR_POWER_MIN_MV:
+        return False
+      sudo_write("1", USB_INPUT_SUSPEND_PATH)
+      return Path(USB_INPUT_SUSPEND_PATH).read_text().strip() == "1"
+    except (OSError, ValueError):
+      return False
 
   def get_networks(self):
     r = {}

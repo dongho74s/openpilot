@@ -199,6 +199,9 @@ class HardwareBase(ABC):
   def initialize_hardware(self):
     pass
 
+  def refuse_usb_power(self) -> bool:
+    return False
+
   def get_networks(self):
     return None
 
