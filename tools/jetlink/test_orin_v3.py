@@ -438,7 +438,7 @@ def test_changed_upload_size_is_rejected_before_first_chunk(monkeypatch, tmp_pat
   assert not server.chunks and not choices.read('approved')
 
 
-def test_models_come_only_from_the_mirror_or_from_comma(monkeypatch):
+def test_models_come_only_from_the_mirror_from_comma_or_from_us(monkeypatch):
   asked = []
   monkeypatch.setattr(orin_download, 'lfs_resolve', lambda endpoint, pointer, **_: asked.append(endpoint) or f'{endpoint}/{pointer.oid}')
   hosts = {}
@@ -446,17 +446,18 @@ def test_models_come_only_from_the_mirror_or_from_comma(monkeypatch):
     urls = list(orin_download.sources(row, lambda: None))
     hosts[row['name']] = len(urls)
     for url in urls:
-      assert url.startswith(('https://huggingface.co/commaai/', 'https://huggingface.co/buckets/commaai/', 'https://gitlab.com/commaai/'))
-  # What comma does not publish has no other source, so a mirror that is away means waiting, not another person's server.
-  assert sorted(name for name, count in hosts.items() if not count) == sorted(
-    ['N16 KR v5', 'N16 KR v8', 'N16 KR T6w5 (v9)', 'LS2 Nav v2 A0', 'LS2 Nav L10B', 'Springbok NOO v8', 'ETCW Driving'])
-  assert next(m for m in choices.MODELS.values() if m['name'] == 'N16 Nav')['export'].startswith('main/')
+      assert url.startswith(('https://huggingface.co/commaai/', 'https://huggingface.co/buckets/commaai/', 'https://gitlab.com/commaai/')) or (
+        row['nav'] and url == f"https://github.com/leehyuk1108/carrotpilot/releases/download/extra-files-1/{row['sha']}.onnx")
+  # What neither comma nor we publish has no other source, so a mirror that is away means waiting, not another person's server.
+  assert [name for name, count in hosts.items() if not count] == ['N16 KR v5', 'LS2 Nav L10B', 'ETCW Driving']
+  assert [hosts[name] for name in ('N16 KR v8', 'N16 KR T6w5 (v9)', 'LS2 Nav v2 A0', 'Springbok NOO v8')] == [1] * 4
+  assert {m['name'] for m in choices.MODELS.values() if m.get('release')} == {'N16 KR v8', 'N16 KR T6w5 (v9)', 'LS2 Nav v2 A0', 'Springbok NOO v8'}
 
 
 def test_a_model_only_the_mirror_has_needs_an_enrolled_comma(monkeypatch):
   monkeypatch.setattr(choices.jetlink_status, '_snapshot', lambda: (0, {}, {}, {}))
   gone = lambda: [m['name'] for m in choices.web_status()['models'] if m.get('unavailable')]  # noqa: E731
-  assert gone() == ['N16 KR v5', 'N16 KR v8', 'N16 KR T6w5 (v9)', 'LS2 Nav v2 A0', 'LS2 Nav L10B', 'Springbok NOO v8', 'ETCW Driving']
+  assert gone() == ['N16 KR v5', 'LS2 Nav L10B', 'ETCW Driving']
   choices.MIRROR.write_text('https://host.example.ts.net:18771')
   assert gone() == ['N16 KR v5', 'LS2 Nav L10B']
   assert {k for m in choices.web_status()['models'] for k in m} == {'sha', 'name', 'size', 'nav', 'unavailable'}

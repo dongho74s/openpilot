@@ -6,8 +6,9 @@ models.json, plus two. "Springbok NOO v8" is the r2 file of ssikssik/ssikssik-pi
 Impala merged into openpilot (7b28765f) has other output heads and exists only compiled for an eGPU.
 The browser cannot submit a URL or a path.
 "export": the path in comma's own published models. A file is downloaded from the
-private mirror or from comma, never from another person's server.
-"server" rows are not published by comma, so only the private mirror has them.
+private mirror, from comma or from our own published files, never from another person's server.
+"server" rows are not published by comma, so only the private mirror has them, and our own published
+files ("release") for the navigation models: most commas cannot reach the mirror.
 "unavailable" rows have no file anywhere (2026-12-23). Both still work on a Jetson
 that already has the engine.
 """
@@ -225,7 +226,7 @@ def selection():
 
 def missing(model):
   """No file to download: it is gone, or only the private mirror has it and this comma is not enrolled there."""
-  return bool(model.get('unavailable') or (model.get('server') and not MIRROR.is_file()))
+  return bool(model.get('unavailable') or (model.get('server') and not model.get('release') and not MIRROR.is_file()))
 
 
 def obtainable(sha):
