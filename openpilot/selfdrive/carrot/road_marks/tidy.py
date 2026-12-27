@@ -6,6 +6,7 @@ from collections import defaultdict
 
 import numpy as np
 
+from openpilot.selfdrive.carrot.road_marks.crossroads import Crossroads
 from openpilot.selfdrive.carrot.road_marks.edges import Edge
 from openpilot.selfdrive.carrot.road_marks.shapes import outlines
 
@@ -19,6 +20,17 @@ LAST = 60.                            # up to where marks are told
 
 def number(*name):
   return zlib.crc32(repr(name).encode())
+
+
+def joined(ranges):
+  """x0, x1, x2, x3, ...: in order, none within another"""
+  out = []
+  for a, b in sorted(zip(ranges[::2], ranges[1::2], strict=True)):
+    if out and a <= out[-1]:
+      out[-1] = max(out[-1], b)
+    else:
+      out += [a, b]
+  return out
 
 
 class Line:
@@ -44,12 +56,12 @@ class Row:
 
 class Tidy:
   def __init__(self):
-    self.names = 0
+    self.names, self.crossroads = 0, Crossroads()
     self.reset()
 
   def reset(self):
     self.middle, self.width, self.pose = None, 3.4, None
-    self.on, self.blind, self.time = 0., 0., None
+    self.on, self.blind, self.before, self.time = 0., 0., False, None
     self.lines, self.rows, self.arrows, self.posts, self.beside, self.oncoming = {}, [], [], {}, {}, 0.
     self.facing = 0.                              # how sure there is a lane the other way
     self.edges = Edge(), Edge()                   # left, right
@@ -135,7 +147,8 @@ class Tidy:
       return
     self.pose = marks.pose.copy()
     self.road_lines(marks, x, probs, lines, edges, stds, marks.road, marks.time or 0., moved)
-    if self.blind <= 14:
+    self.before = any(not r.lost and -2 < marks.ahead(r.p)[0] < 40 for r in self.rows)
+    if not self.lost:
       for n, (edge, line) in enumerate(zip(self.edges, self.last_lines(), strict=True)):
         p, end = self.of(np.stack([x, edges[n]], 1)), self.lines.get(self.span[n])
         edge.see(p[:, 0], p[:, 1] * (1 - 2 * n), float(stds[n]), line, end is not None and end.look[2] and self.span[n] in self.want)
@@ -144,9 +157,14 @@ class Tidy:
     """m from the middle of the lane to the last line on the left and on the right"""
     return self.side(self.span[0]), -self.side(self.span[1])
 
+  @property
+  def lost(self):
+    """The way is not known any more. Before a crosswalk the lines end, but it does not."""
+    return self.blind > (30 if self.before else 14)
+
   def lanes(self, at):
     """left and right side of the lanes around, at places ahead"""
-    if self.middle is None or self.blind > 14:
+    if self.middle is None or self.lost:
       return None
     y = np.interp(at, ALONG, self.middle)
     return {k: (y + self.side(k), y + self.side(k + 1)) for k in range(max(self.first, -1), min(self.last, 2))}
@@ -158,6 +176,7 @@ class Tidy:
     self.across(marks, [w for w in marks.crosswalks() if w['sure']])
     self.in_lanes(marks)
     self.standing(marks)
+    self.crossroads.settle(self, marks)
 
   def side(self, place):
     return (.5 - place) * self.width
@@ -180,6 +199,12 @@ class Tidy:
       while first - 1 in seen:
         first -= 1
       while last + 1 in seen:
+        last += 1
+    if not road.count:                            # and those seen just now, while it stands above all
+      stays = {k for k, v in self.lines.items() if k in self.want and self.stays(v, now, moved)}
+      while first - 1 in stays:
+        first -= 1
+      while last + 1 in stays:
         last += 1
     self.first, self.last = first, last
     ends = [self.of([(12., np.interp(12., x, e))])[0, 1] for e in edges]
@@ -214,10 +239,15 @@ class Tidy:
         line = self.lines[k] = Line(look)
       if line is None:                            # neither the picture nor the model knows of one there
         continue
-      line.hold(look, now)
+      if road.count or k in seen:
+        line.hold(look, now)
       line.met = (now, 0.) if sign else (line.met[0], line.met[1] + moved)
-      if now - line.met[0] < KEEP[0] or line.met[1] < KEEP[1]:
+      if self.stays(line, now):
         self.want.add(k)
+
+  @staticmethod
+  def stays(line, now, moved=0.):
+    return now - line.met[0] < KEEP[0] or line.met[1] + moved < KEEP[1]
 
   def across(self, marks, walks):
     """crosswalks and stop lines: from one side of the road to the other"""
@@ -344,12 +374,12 @@ class Tidy:
     step = min(max(now - self.time, 0.), .5) if self.time is not None else 0.
     self.time = now
     if self.middle is None:
-      return dict(lines=[], center=[], open=[], marks=[], posts=[], laneWidth=0.)
-    if self.blind > 14 and self.on <= 0:
+      return dict(self.crossroads.tell(self, marks, step, None)[0], lines=[], center=[], open=[], marks=[], posts=[], laneWidth=0.)
+    if self.lost and self.on <= 0:
       self.reset()
       return self.tell(marks)
     up, down = step / .4, step / .5
-    self.on = max(self.on - down, 0.) if self.blind > 14 or not (self.want or self.rows or self.arrows) else min(self.on + up, 1.)
+    self.on = max(self.on - down, 0.) if self.lost or not (self.want or self.rows or self.arrows) else min(self.on + up, 1.)
     for k in list(self.lines):
       line = self.lines[k]
       line.alpha = min(line.alpha + up, 1.) if k in self.want else line.alpha - down
@@ -383,13 +413,13 @@ class Tidy:
       if x < LAST:
         for k, ring in enumerate(outlines(a.shape)):
           self.outline(marked, number('arrow', a.name, k), a.kind, 'white', round(a.alpha * self.on, 3), x, ring + (0., a.lane * self.width))
-    free = [v for a in sorted(zip(free[::2], free[1::2], strict=True)) for v in a]
     posts = self.row_posts(marks, step)
+    kerbs = [edge.tell(ALONG, line, step) for edge, line in zip(self.edges, self.last_lines(), strict=True)]
+    told, without = self.crossroads.tell(self, marks, step, kerbs)
     if self.on <= 0:                              # the screens draw the model's lines then
-      return dict(lines=[], center=[], open=[], marks=[], posts=[], laneWidth=0.)
-    told = {}
-    for name, edge, line in zip(('leftEdge', 'rightEdge'), self.edges, self.last_lines(), strict=True):
-      far, alpha = edge.tell(ALONG, line, step)
+      return dict(sides=told['sides'], roadEnd=told['roadEnd'], lines=[], center=[], open=[], marks=[], posts=[], laneWidth=0.)
+    free = joined(free + without)
+    for name, (far, alpha) in zip(('leftEdge', 'rightEdge'), kerbs, strict=True):
       told |= {name: far.round(3).tolist(), name + 'Alpha': (alpha * self.on).round(3).tolist()}
     return dict(told, lines=lines, laneWidth=round(self.width, 3), center=np.column_stack([ALONG, -self.middle]).round(3).ravel().tolist(), open=free,
                 marks=marked, posts=posts)

@@ -344,6 +344,10 @@ struct RoadMarks @0xcb9fd56c7057593a {
   leftEdgeAlpha @14 :List(Float32);  # points, and how much of that is to be drawn there, 0..1: nothing where a side street opens
   rightEdge @15 :List(Float32);      # to the right, positive too
   rightEdgeAlpha @16 :List(Float32);
+  sides @17 :List(Side);             # roads that go off to a side, also while there is no center (the car turns)
+  leftOpen @18 :List(Float32);       # where no left kerb is drawn, as open for the lines: the corners of the sides are there
+  rightOpen @19 :List(Float32);
+  roadEnd @20 :Float32;              # so far ahead the road ends at the far kerb of the one it meets, 0: it goes on
 
   struct Mark {
     id @0 :UInt32;           # stays the same while the mark is followed
@@ -367,6 +371,15 @@ struct RoadMarks @0xcb9fd56c7057593a {
     height @3 :Float32;      # metres
     alpha @4 :Float32;       # 0..1, fades in and out
     striped @5 :Bool;        # red (orange) with white bands; otherwise plain grey
+  }
+  struct Side {
+    id @0 :UInt32;           # stays the same while it is followed
+    alpha @1 :Float32;       # 0..1, fades in and out
+    near @2 :List(Float32);  # its kerb on the near side: x0, y0, x1, y1, ... from this road's kerb round the corner and out
+    far @3 :List(Float32);   # that on the far side, as many points; the ground is between the two. Beyond the last but one it fades
+    centerLine @4 :Bool;     # a road for both directions, large enough for a yellow line in its middle
+    inner @5 :List(Float32); # x0, y0, x1, y1: on the middle of this road, before and behind the junction. While there is no center the
+                             # ground is drawn from there on
   }
   enum Kind { crosswalk @0; stopLine @1; arrow @2; symbol @3; }
   enum Color { white @0; yellow @1; blue @2; }

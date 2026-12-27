@@ -104,6 +104,7 @@ class RoadMarks:
     self.posts.posts = []
     self.road.reset()
     self.tidy.reset()
+    self.tidy.crossroads.all = []                 # their places were in the world of before
 
   # ---- where the camera sees what ----
   def place(self, view_from_road, intrinsics, width, height, stride, uv_stride=None):

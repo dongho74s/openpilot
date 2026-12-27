@@ -84,7 +84,8 @@ def test_the_program_runs_as_long_as_it_is_asked_for(program):
   assert keeper.answer() == b''                                       # the comma would not take it, and hang up
   process = keeper.process
   keeper.want(False)
-  assert process.poll() is not None and not (program.run / 'marks').exists() and not (program.run / 'marks-ready').exists()
+  assert not (program.run / 'marks').exists() and not (program.run / 'marks-ready').exists()
+  assert until(lambda: process.poll() is not None)
 
 
 def test_a_program_that_ends_by_itself_is_not_started_at_once(program, monkeypatch):
@@ -176,10 +177,42 @@ def test_the_panel_gets_all_else_when_a_message_is_broken(monkeypatch, tmp_path,
   time.sleep(.002)
   write(tmp_path, raw)
   sm.update()
-  assert capsys.readouterr().err.count('Road marks') == 1
+  assert capsys.readouterr().err.count('roadMarks: ') == 1
+  sm.update()                                                          # the same file once more
+  assert not sm.alive['roadMarks'] and not sm.valid['roadMarks']
   write(tmp_path, message(3))
   sm.update()
   assert sm.alive['roadMarks'] and sm.valid['roadMarks'] and sm.updated['roadMarks'] and sm['roadMarks'].laneCount == 3
+
+
+def test_one_broken_service_does_not_stop_the_others(monkeypatch, capsys):
+  import base64
+  import hud
+  good = base64.b64encode(log.Event.new_message(carState={'vEgo': 7.}).to_bytes()).decode()
+  value = {'sent': 1., 'valid': {'carState': True, 'modelV2': True}, 'alive': {'carState': True, 'modelV2': True}, 'received': {},
+           'mono': {'carState': 5, 'modelV2': 5}, 'events': {'modelV2': base64.b64encode(b'12345678').decode(), 'carState': good}}
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: (time.monotonic(), value))
+  monkeypatch.setattr(hud, 'clock', SimpleNamespace(shift=0., heard=lambda shift: None))
+  sm = hud.RemoteSubMaster(['modelV2', 'carState'])
+  for _ in range(3):
+    sm.update()
+  assert sm['carState'].vEgo == 7. and sm.valid['carState'] and not sm.valid['modelV2'] and not sm.alive['modelV2']
+  assert capsys.readouterr().err.count('modelV2') == 1
+
+
+def test_a_finder_that_does_not_end_holds_nothing_up(program, capsys):
+  keeper = program.keeper()
+  ending = SimpleNamespace(stdin=io.BytesIO(), kill=lambda: None, poll=lambda: None)
+  keeper.process = ending
+  (program.run / 'marks').mkdir()                                      # nor a file that cannot be removed
+  began = time.monotonic()
+  keeper.want(False)
+  assert time.monotonic() - began < .2 and keeper.process is None and 'Road marks' in capsys.readouterr().err
+  keeper.want(True)
+  assert keeper.process is None                                        # not a second one beside it
+  ending.poll = lambda: -9
+  keeper.want(True)
+  assert keeper.process is not None
 
 
 def test_a_comma_of_before_is_answered_as_before(program, monkeypatch):

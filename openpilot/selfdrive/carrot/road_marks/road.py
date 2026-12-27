@@ -88,6 +88,8 @@ class Road:
       v *= math.exp(-way / 45)
     self.still += way + 60 * abs(turn)            # another road after a turn
     if min(probs[1:3]) < .3:
+      if self.still > 90:                         # nor is it known any more how many there are
+        self.count = self.index = 0
       return
     own = self.here[1], self.here[2]
     if self.last is not None:                     # changed lanes: the same road, another place in it

@@ -29,6 +29,7 @@ class Edge:
     self.y, self.w = np.zeros(n), np.zeros(n)                # m from the middle of the lane, and how much speaks for it
     self.other, self.but = np.zeros(n), np.zeros(n)          # the same for one elsewhere, which may take its place
     self.shown, self.alpha, self.rest = np.zeros(n), np.zeros(n), 0.
+    self.gone = np.zeros(n, bool)                            # where it opens, as told last
 
   def move(self, way):
     """m ahead"""
@@ -53,7 +54,8 @@ class Edge:
       weight = np.where((at >= SEEN[0]) & (at <= SEEN[1]), 1 / (.2 + max(doubt, .1)) ** 2 / (1 + (at / 30) ** 2), 0.)
       new = np.maximum(np.interp(at, x, y), line + BESIDE)
     elif ends:
-      weight, new = np.where((at >= SEEN[0]) & (at <= SEEN[1]), .3, 0.), np.full(len(at), line + .45)
+      weight = np.where((at >= SEEN[0]) & (at <= SEEN[1]) & (self.w < 2 * KNOWN), .3, 0.)      # not instead of one that was seen
+      new = np.full(len(at), line + .45)
     else:
       return
     same = (weight > 0) & ((self.w == 0) | (np.abs(new - self.y) < OTHER))
@@ -88,4 +90,15 @@ class Edge:
       self.shown += np.where(self.alpha <= 0, 1., ease) * (smooth - self.shown)
     self.alpha += np.clip(want - self.alpha, -step / .5, step / .5)
     places = PLACES - self.rest
-    return np.interp(at, places, self.shown), np.interp(at, places, self.alpha)
+    self.gone = gone
+    return np.interp(at, places, np.maximum(self.shown, line + BESIDE)), np.interp(at, places, self.alpha)
+
+  def hole(self, x, reach):
+    """(middle, length) of an opening no farther than that from x, or None"""
+    at = np.flatnonzero(self.gone)
+    if not len(at):
+      return None
+    runs = np.split(at, np.flatnonzero(np.diff(at) > 2) + 1)
+    middles = [(PLACES[r[0]] + PLACES[r[-1]]) / 2 - self.rest for r in runs]
+    n = int(np.argmin([abs(m - x) for m in middles]))
+    return (middles[n], (runs[n][-1] - runs[n][0] + 1) * STEP) if abs(middles[n] - x) < reach else None

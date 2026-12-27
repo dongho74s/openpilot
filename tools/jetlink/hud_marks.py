@@ -5,7 +5,6 @@ A program of its own, so that neither the panel nor the driving model has to wai
 the comma asks for it. The recording comes as for the AR view (hud_road), what the car does out of the snapshots.
 """
 from collections import deque
-import math
 import os
 from pathlib import Path
 import select
@@ -26,6 +25,7 @@ AGAIN = 20.    # s until it is started once more after it has ended by itself
 APART = 4, 3., 10  # it looks at a picture this many after the one before and so many metres on, or after so many when it stands
 EVERY = 2      # pictures for one answer
 WAIT = .25     # s that a picture waits for what the car did meanwhile
+FAR = 300.     # m: nothing the model or the radar tells is farther aside
 TURNED = .002  # rad the camera's angles may be off before all is laid out anew
 HEIGHT = 1.34  # m, of the camera when nobody knows
 
@@ -57,13 +57,15 @@ class Keeper:
   """Has the program run while it is asked for. It ends with the one that has started it, as its input is closed then."""
   def __init__(self, run=RUN, python=PYTHON):
     self.run, self.python, self.process, self.retry = Path(run), python, None, 0.
+    self.ending = []  # those told to end, until they have
     self.told = 0.
 
   def want(self, asked):
     if self.process is not None and self.process.poll() is not None:
       self._end()
       self.retry = time.monotonic() + AGAIN
-    if asked and self.process is None and time.monotonic() >= self.retry:
+    self.ending = [process for process in self.ending if process.poll() is None]
+    if asked and self.process is None and not self.ending and time.monotonic() >= self.retry:
       try:
         self.process = subprocess.Popen([self.python, '-Bsu', str(Path(__file__).resolve()), str(self.run)], stdin=subprocess.PIPE,
                                         stdout=subprocess.DEVNULL, env={**os.environ, 'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'})
@@ -87,14 +89,17 @@ class Keeper:
 
   def _end(self):
     process, self.process = self.process, None
-    process.stdin.close()
-    process.kill()
     try:
-      process.wait(timeout=1)
-    except subprocess.TimeoutExpired:
-      pass  # The car's data must not wait for it.
+      process.stdin.close()
+      process.kill()
+    except OSError:
+      pass
+    self.ending.append(process)  # The car's data must not wait for it.
     for name in ('marks-ready', 'marks'):
-      (self.run / name).unlink(missing_ok=True)
+      try:
+        (self.run / name).unlink(missing_ok=True)
+      except OSError as exc:
+        print(f'Road marks: {exc!r}', file=sys.stderr, flush=True)
 
   def give_up(self):
     """It cannot be given pictures: not before some time again."""
@@ -115,6 +120,7 @@ class Finder:
     self.model = self.angles = self.view = None
     self.others, self.standing, self.height = [], False, HEIGHT
     self.heard = self.modelled = None  # s, the newest of either
+    self.stood = self.tracked = self.read = -1e9  # s, when the last word of the car, the radar and the map came
     self.frame, self.far, self.since, self.count = None, 0., 99, 0
 
   @property
@@ -125,9 +131,13 @@ class Finder:
   def car(self, sm):
     """Nothing that is no number goes further: it would stay in the map, and the finder's C++ makes places in arrays of it."""
     import numpy as np
-    if sm.updated['carState']:
-      self.standing = bool(sm['carState'].standstill)
-    if sm.updated['cameraOdometry']:
+    now = time.monotonic()
+    if sm.updated['carState'] and sm.valid['carState']:
+      self.standing, self.stood = bool(sm['carState'].standstill), now
+    self.standing = self.standing and now - self.stood < FRESH
+    if now - self.tracked > FRESH:
+      self.others = []
+    if sm.updated['cameraOdometry'] and sm.valid['cameraOdometry']:
       o = sm['cameraOdometry']
       if len(o.trans) == 3 and len(o.rot) == 3 and np.isfinite([o.trans[0], o.rot[2]]).all():
         self.heard = o.timestampEof * 1e-9
@@ -137,11 +147,12 @@ class Finder:
       if len(c.rpyCalib) == 3 and np.isfinite(c.rpyCalib).all():
         self.angles = tuple(c.rpyCalib)
         self.height = float(c.height[0]) if len(c.height) and 1. < c.height[0] < 2. else HEIGHT
-    if sm.updated['liveTracks']:
+    if sm.updated['liveTracks'] and sm.valid['liveTracks']:
+      self.tracked = now
       speed = self.way[-1][1] if self.way else self.marks.speed
       self.others = [(p.dRel + 1.52, p.yRel) for p in sm['liveTracks'].points
-                     if abs(p.vRel + speed) > 2.5 and -5 < p.dRel < 45 and math.isfinite(p.yRel)]
-    if sm.updated['modelV2']:
+                     if abs(p.vRel + speed) > 2.5 and -5 < p.dRel < 45 and abs(p.yRel) < FAR]
+    if sm.updated['modelV2'] and sm.valid['modelV2']:
       m = sm['modelV2']
       lines = [*m.laneLines, *m.roadEdges]
       if len(m.laneLines) == 4 and len(m.roadEdges) == 2 and {len(line.y) for line in lines} == {len(m.laneLines[0].x)} != {0}:
@@ -149,10 +160,30 @@ class Finder:
           return -np.array([line.y for line in lines], np.float32)
         model = [np.array(m.laneLines[0].x, np.float32), left(m.laneLines), np.array(m.laneLineProbs, np.float32),
                  left(m.roadEdges), np.array(m.roadEdgeStds, np.float32)]
-        if all(np.isfinite(part).all() for part in model) and len(model[2]) == 4 and len(model[4]) == 2:
+        if (all(np.isfinite(part).all() and (np.abs(part) < 1e4).all() for part in model) and len(model[2]) == 4 and len(model[4]) == 2 and
+            len(model[0]) >= 10 and (np.diff(model[0]) > 0).all() and model[0][-1] > 50):  # some of a cut off one would do for the whole way
           leads = [(lead.x[0], -lead.y[0]) for lead in m.leadsV3 if lead.prob > .5 and len(lead.x) and len(lead.y)]
-          self.model = *model, [lead for lead in leads if np.isfinite(lead).all()]
+          self.model = *model, [lead for lead in leads if abs(lead[0]) < FAR and abs(lead[1]) < FAR]
           self.modelled = m.timestampEof * 1e-9
+
+  def junctions(self, told):
+    """what the comma reads in its map (road_marks/junctions.Reader)"""
+    marks = self.marks
+    try:
+      if told is None or told['t'] == self.read or marks.time is None or not abs(marks.time - told['t']) < 1:
+        return
+      self.read, way, all_ = told['t'], marks.speed * (marks.time - told['t']), []
+      for s, arms, on in told['at'][:12]:
+        arms = [(float(a), float(wide), int(rank)) for a, wide, rank in arms[:6]]
+        if abs(s) < 1e3 and all(abs(a) < 4 and 2 < wide < 60 and 0 <= rank <= 5 for a, wide, rank in arms) and (on is None or abs(on) < 4):
+          all_.append((s - way, arms, on))
+      marks.tidy.crossroads.hear(all_, marks.tidy, marks)
+    except (KeyError, TypeError, ValueError):
+      pass
+
+  def fresh(self, picture, now):
+    """now: by the comma's clock. Whether what is known of this picture is still true."""
+    return max(abs(now - t) for t in (picture.t, self.heard, self.modelled)) <= FRESH
 
   def _to(self, t, speed, turn):
     marks = self.marks
@@ -200,7 +231,7 @@ class Finder:
     if self.view is None or max(abs(a - b) for a, b in zip(angles, self.view[0], strict=True)) > TURNED:
       self.view = angles, get_view_frame_from_road_frame(*self.angles, self.height)
     stride, half, other = picture.strides
-    if half != other:
+    if half != other or stride < width or half < width // 2:
       raise ValueError(f'Strides {picture.strides}')
     # as the camera has it: Y, then U and V by turns
     raw = np.empty(stride * height + 2 * half * (height // 2), np.uint8)
@@ -236,6 +267,8 @@ def serve(run):
       try:
         sm.update()
         finder.car(sm)
+        snapshot = hud_protocol.read_snapshot()
+        finder.junctions(snapshot[1].get('junctions') if snapshot else None)
       except Exception as exc:
         say(exc)
       if not pictures:
@@ -250,8 +283,8 @@ def serve(run):
         continue
       try:
         answer = finder.picture(picture)
-        if answer is not None:
-          made = time.monotonic()
+        made = time.monotonic()
+        if answer is not None and finder.fresh(picture, made - hud_protocol.clock.shift):
           event = log.Event.new_message(logMonoTime=round((made - hud_protocol.clock.shift) * 1e9), valid=True, roadMarks=answer)
           if len(raw := event.to_bytes()) > MOST:
             raise ValueError(f'{len(raw)} bytes')

@@ -55,6 +55,8 @@ class Vehicle(hud.SnapshotBuilder):
     self.readings = screens.OffroadReadings(screens.read_fingerprint(self.params))
     self.can = None
     self.connected = False
+    from openpilot.selfdrive.carrot.road_marks.junctions import Reader
+    self.junctions = Reader()
 
   def camera_previews(self):
     # In normal Layout 3 no camera frames need to be resized or encoded on the comma.
@@ -87,9 +89,10 @@ class Vehicle(hud.SnapshotBuilder):
     preview = self.screens.read_preview(self.params, onroad=onroad)
     record['params']['ClusterScreenPreview'] = base64.b64encode(str(preview).encode()).decode()
     link = jetlinkd()
+    marks = hud_marks.wanted(onroad, self.params.get_int('ClusterHudDisplayMode'), self.connected)
     record.update(door=self.screens.read_door(), saved=self.snapshot, readings=self.offroad(),
                   errand=link.get('errand') is True, driver=link.get('driver') is True,
-                  road_marks=hud_marks.wanted(onroad, self.params.get_int('ClusterHudDisplayMode'), self.connected))
+                  road_marks=marks, junctions=self.junctions.read(marks))
     active = onroad or self.params.get_int('ClusterHudDebug') > 0 or preview
     self.interval = 1 / min(20, max(5, self.params.get_int('ClusterHudFps'))) if active else .2
 

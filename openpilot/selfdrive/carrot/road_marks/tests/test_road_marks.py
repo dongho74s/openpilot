@@ -103,7 +103,7 @@ class Car(dict):
       cameraOdometry=SimpleNamespace(trans=[speed, 0., 0.], rot=[0., 0., 0.], timestampEof=round(t * 1e9)), liveTracks=SimpleNamespace(points=[]),
       modelV2=SimpleNamespace(laneLines=lines((1.5 * LANE, LANE / 2, -LANE / 2, -1.5 * LANE)), roadEdges=lines((edge, -1.5 * LANE - .5)),
                               laneLineProbs=[.3, .95, .95, .9], roadEdgeStds=[.3, .3], leadsV3=[], timestampEof=round(t * 1e9)))
-    self.updated = dict.fromkeys(self, True)
+    self.updated, self.valid = dict.fromkeys(self, True), dict.fromkeys(self, True)
 
 
 def drive(road, finder):
@@ -256,6 +256,80 @@ def test_what_is_no_number_goes_no_further(core):
   assert finder.model is before
 
 
+def test_a_model_cut_off_or_out_of_this_world_is_not_used(core):
+  finder = hud_marks.Finder(core)
+  finder.car(Car(100.))
+  good = finder.model
+  for change in ('short', 'back', 'far', 'near'):
+    car = Car(100.05)
+    for line in (*car['modelV2'].laneLines, *car['modelV2'].roadEdges):
+      if change == 'short':
+        line.x, line.y = line.x[:1], line.y[:1]
+      elif change == 'back':
+        line.x = line.x[::-1]
+      elif change == 'far':
+        line.y = line.y + 1e20
+      else:
+        line.x = line.x / 10
+    finder.car(car)
+    assert finder.model is good and finder.modelled == 100., change
+  car = Car(100.1)
+  car['modelV2'].leadsV3 = [SimpleNamespace(prob=.9, x=[9.], y=[1e20])]
+  car['liveTracks'] = SimpleNamespace(points=[SimpleNamespace(dRel=9., yRel=1e20, vRel=9.)])
+  finder.car(car)
+  assert finder.model[-1] == [] == finder.others and finder.modelled == pytest.approx(100.1)
+
+
+def test_what_the_comma_calls_invalid_is_not_used(core):
+  finder = hud_marks.Finder(core)
+  car = Car(100., speed=0.)
+  car.valid = dict.fromkeys(car, False)
+  finder.car(car)
+  assert finder.heard is finder.modelled is None and not finder.standing
+
+
+def test_the_last_word_of_a_car_that_stood_expires(core, monkeypatch):
+  finder, now = hud_marks.Finder(core), SimpleNamespace(t=50.)
+  monkeypatch.setattr(hud_marks, 'time', SimpleNamespace(monotonic=lambda: now.t))
+  car = Car(100., speed=0.)
+  car['liveTracks'] = SimpleNamespace(points=[SimpleNamespace(dRel=9., yRel=1., vRel=9.)])
+  finder.car(car)
+  assert finder.standing and finder.others
+  car.updated = {key: key == 'cameraOdometry' for key in car}
+  now.t += 1.
+  finder.car(car)
+  assert not finder.standing and finder.others == []
+
+
+def test_an_answer_that_took_too_long_is_none(core):
+  finder = hud_marks.Finder(core)
+  finder.car(Car(100.))
+  picture = SimpleNamespace(t=100.1)
+  assert finder.fresh(picture, 100.4) and not finder.fresh(picture, 100.55) and not finder.fresh(picture, 99.4)
+
+
+@pytest.mark.parametrize('told', [
+  None, {}, {'t': 100.}, {'t': 'x', 'at': []}, {'t': 100., 'at': 3}, {'t': 100., 'at': [[50.]]}, {'t': 100., 'at': [[50., [[1.5, 'x', 1]], 0.]]},
+  {'t': 100., 'at': [[50., [[1.5, 1e9, 1]], 0.]]}, {'t': 100., 'at': [[50., [[1.5, 9., 99]], 0.]]}, {'t': 90., 'at': [[50., [[1.5, 9., 2]], 0.]]}])
+def test_junctions_that_make_no_sense_are_not_taken(core, told):
+  finder, heard = hud_marks.Finder(core), []
+  finder.marks.time, finder.marks.speed = 100.2, 10.
+  finder.marks.tidy.crossroads.hear = lambda all_, *_: heard.extend(all_)
+  finder.junctions(told)
+  assert heard == []
+  finder.junctions({'t': 100.1, 'at': [[50., [[1.5, 9., 2]], None]]})
+  assert heard == [(pytest.approx(49.), [(1.5, 9., 2)], None)]
+
+
+def test_rows_shorter_than_the_picture_are_refused(core):
+  finder = hud_marks.Finder(core)
+  finder.car(Car(100.))
+  picture = Bare(min(FOCAL)).picture(0, 100., 0.)
+  for strides in ((picture.strides[0], 1, 1), (100, 50, 50)):
+    with pytest.raises(ValueError, match='Strides'):
+      finder._look(replace(picture, strides=strides))
+
+
 @pytest.mark.parametrize('silent', ['cameraOdometry', 'modelV2'])
 def test_pictures_alone_are_not_enough(core, silent):
   finder, said = hud_marks.Finder(core), []
@@ -286,6 +360,74 @@ def test_the_picture_is_laid_out_anew_when_its_measures_change(core):
   finder._look(replace(picture, planes=(picture.planes[0], wide, wide), strides=(width, width // 2 + 32, width // 2 + 32)))
   placed.append(finder.marks.placed)
   assert len(set(placed)) == 3 and finder.marks.uv_stride == width + 64
+
+
+class Straight:
+  """a straight road for tidy.Tidy, without pictures; looks: what the picture says of the model's four lines"""
+  def __init__(self):
+    from openpilot.selfdrive.carrot.road_marks.tidy import Tidy
+    self.tidy, self.x, self.time, self.pose, self.light, self.things = Tidy(), np.linspace(0, 100, 33), 0., np.zeros(3), 100., []
+    self.road, self.posts = SimpleNamespace(shown={}, count=0, index=0), SimpleNamespace(posts=[])
+
+  def ahead(self, p):
+    return np.asarray(p, float) - self.pose[:2]
+
+  def lane(self, line):
+    return line
+
+  def go(self, seconds, probs, looks, moved=0., edge=9., doubt=2.):
+    told = None
+    self.lines = looks
+    for n in range(round(seconds * 10)):
+      self.time += .1
+      self.pose = self.pose + (moved / 5, 0., 0.)
+      if n % 5 == 0:
+        self.tidy.follow(self, self.x, [np.full(33, v) for v in (5.1, 1.7, -1.7, -5.1)], probs, [np.full(33, edge), np.full(33, -edge)], [doubt] * 2, moved)
+      told = self.tidy.tell(self)
+    return told
+
+
+LOOKS = [('solid', 'yellow'), ('dashed', 'white'), ('dashed', 'white'), ('solid', 'white')]
+
+
+def test_standing_all_lines_stay_as_they_were_seen(core):
+  road = Straight()
+  before = road.go(4., [.9] * 4, LOOKS)['lines']
+  assert [(line['place'], line['style'], line['color']) for line in before] == [(k - 1, *look) for k, look in enumerate(LOOKS)]
+  assert road.go(20., [0.] * 4, [None] * 4)['lines'] == before
+
+
+def test_standing_an_edge_that_was_seen_is_not_guessed_anew(core):
+  road = Straight()
+  road.road = SimpleNamespace(shown={}, count=1, index=1)
+  before = road.go(6., [.9] * 4, LOOKS, edge=3.8, doubt=.3)
+  after = road.go(20., [.9] * 4, LOOKS, edge=3.8, doubt=2.)
+  assert before['leftEdge'][4] == pytest.approx(3.8, abs=.1) == pytest.approx(after['leftEdge'][4], abs=.1)
+
+
+def test_a_crosswalk_in_sight_stays_when_the_lines_end_before_it(core):
+  from openpilot.selfdrive.carrot.road_marks.tidy import Row
+  road = Straight()
+  road.go(2., [.9] * 4, LOOKS)
+  at = np.array([road.pose[0] + 23.5, 0.])
+  road.tidy.rows = [Row(1, at, kind='crosswalk', length=4., skew=0., tilted=False, color='white', left=0, right=1, bad=0, good=9)]
+  road.go(4., [0.] * 4, [None] * 4, moved=2.1)              # 17 m
+  told = road.go(3., [0.] * 4, [None] * 4)
+  assert told['center'] and [mark for mark in told['marks'] if mark['kind'] == 'crosswalk' and mark['alpha'] == 1.]
+  assert not Straight().go(1., [0.] * 4, [None] * 4)['center']
+
+
+def test_the_number_of_lanes_is_forgotten_without_one_side(core):
+  from openpilot.selfdrive.carrot.road_marks.road import Road as Lanes
+  lanes, x = Lanes(core), np.linspace(0, 100, 33)
+  lanes.here, lanes.ahead, lanes.shape, lanes.white = [5.1, 1.7, -1.7, -5.1], x, np.zeros(33), True
+  own = [(.9, False, True)] * 4
+  for probs, seconds in (([.1, .95, .95, .1], 5), ([.1, .95, 0., .1], 15)):
+    counts = []
+    for _ in range(seconds * 2):
+      lanes.count_lanes(x, probs, [2.4, -2.4], [.3 if probs[2] else 2.] * 2, own, [], 100., 5., 0.)
+      counts.append(lanes.count)
+    assert (counts[-1] == 1) == bool(probs[2]) and (probs[2] or counts[5] == 1)
 
 
 def test_an_arrow_and_a_crosswalk_have_different_names(core):

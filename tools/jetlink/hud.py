@@ -82,7 +82,7 @@ class RemoteSubMaster:
   def __init__(self, services):
     from openpilot.cereal import log
     self.log = log
-    self.services, self.marks_said = services, None
+    self.services, self.said, self.marks_broken = services, {}, False
     self.forget()
 
   def forget(self):
@@ -106,13 +106,21 @@ class RemoteSubMaster:
     if 'roadMarks' in self.data:
       self._marks()
 
+  def say(self, name, exc):
+    if self.said.get(name) != repr(exc):
+      self.said[name] = repr(exc)
+      print(f'{name}: {exc!r}', file=sys.stderr, flush=True)
+
   def _marks(self):
     """Not from the comma: found here by a program of its own (hud_marks.py)."""
     new = hud_marks.told(hud_marks.RUN) if clock.shift is not None and any(self.alive[name] for name in self.services if name in SERVICES) else None
     self.alive['roadMarks'] = self.valid['roadMarks'] = new is not None
     if new is None or new[0] == self.last_marks:
+      if self.marks_broken:
+        self.alive['roadMarks'] = self.valid['roadMarks'] = False
       return
     self.last_marks, raw = new
+    self.marks_broken = True
     try:  # The panel shows all else without it.
       with self.log.Event.from_bytes(raw) as reader:
         if reader.which() != 'roadMarks' or not reader.valid:
@@ -120,10 +128,9 @@ class RemoteSubMaster:
         self.data['roadMarks'] = reader.as_builder()
     except Exception as exc:
       self.alive['roadMarks'] = self.valid['roadMarks'] = False
-      if repr(exc) != self.marks_said:
-        self.marks_said = repr(exc)
-        print(f'Road marks: {self.marks_said}', file=sys.stderr, flush=True)
+      self.say('roadMarks', exc)
       return
+    self.marks_broken = False
     mono = self.data['roadMarks'].logMonoTime
     self.generations['roadMarks'], self.logMonoTime['roadMarks'] = mono, int(mono + clock.shift * 1e9)
     self.recv_time['roadMarks'], self.updated['roadMarks'] = self.last_marks, True
@@ -150,11 +157,15 @@ class RemoteSubMaster:
       self.logMonoTime[name] = int(mono + shift * 1e9)
       if mono == self.generations.get(name) or name not in value['events']:
         continue
-      raw = base64.b64decode(value['events'][name])
-      with self.log.Event.from_bytes(raw) as reader:
-        if reader.which() != name:
-          raise ValueError('display service identity mismatch')
-        self.data[name] = reader.as_builder()
+      try:  # One that is broken is as good as none: the others go on.
+        with self.log.Event.from_bytes(base64.b64decode(value['events'][name])) as reader:
+          if reader.which() != name:
+            raise ValueError('display service identity mismatch')
+          self.data[name] = reader.as_builder()
+      except Exception as exc:
+        self.valid[name] = self.alive[name] = False
+        self.say(name, exc)
+        continue
       if name == 'deviceState' and self.data[name].deviceState.startedMonoTime:
         state = self.data[name].deviceState
         state.startedMonoTime = max(0, int(state.startedMonoTime + shift * 1e9))
