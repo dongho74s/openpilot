@@ -36,7 +36,16 @@ STOP_MAX_M = 60.0            # beyond, the model does not know yet where it will
 STOP_CONFIRM_S = 0.3
 BUMPER_M = 2.0               # the car's front, and with it the line it stops at, ahead of the camera
 STALE_S = 0.5                # the road is not drawn from a model older than this
-PICTURE_STALE_S = 0.45       # and a picture taken this long ago, or this far behind the model, gives way to the drawn scene
+PICTURE_STALE_S = 0.45       # one taken this long ago when it comes, or this far behind the model, is late and not shown
+# Only every 20th picture is a whole one, so after one that was lost it takes up to 1 s until the next can be shown. For that long the last
+# one stays, if they have come one after the other before: each second of video is worth PICTURE_GAIN s without any, up to PICTURE_HOLD_S.
+# When that is used up the drawn scene takes over until PICTURE_BACK_S have come together again. So a link that lets only a few through
+# neither changes the screen again and again nor leaves pictures that stand still on it.
+PICTURE_HOLD_S, PICTURE_BACK_S, PICTURE_GAIN = 1.5, 1.0, 3.0
+PICTURE_JOIN_S = 0.11        # from one picture to the next one: 0.05 s
+PICTURE_BURST_S = 0.2        # of video that came all at once counts, as the panel draws only the last of them
+PICTURE_SETTLED_S = 1.0      # after a gap or a late one it may be older than it seems: the comma's clock is known only as well as the
+                             # link is quick now and then. Nothing is drawn on the road until they have come in time for so long.
 PICTURE_PAUSE_S = 0.3        # on one older than this nothing is drawn; it is up to 0.2 s old before the next one comes
 KEPT = 12                    # model frames, to draw on a picture only what was known of its moment
 # The brakes it takes to end up behind the car ahead. In 136 minutes of driving (2026-12) it never took over 1.5 m/s^2.
@@ -164,6 +173,30 @@ class ArInput:
   yaw_known: bool = True                      # else yaw_rate is 0 because nobody told it
 
 
+class Flow:
+  """How well the pictures come. Told of each one that was decoded, as the panel may draw only 5 times a second."""
+  def __init__(self):
+    self.t = self.now = -math.inf             # of the one before
+    self.spare = 0.0                          # s that have passed without any
+    self.until, self.here = 0.0, False
+    self.since = self.length = 0.0            # when the last gap or late one was, and s of video since
+
+  def came(self, t: float, taken: float, now: float) -> tuple[float, bool]:
+    """Picture.until and .settled of this one."""
+    step, self.t = t - self.t, t
+    self.here = self.here and now < self.until
+    self.spare, self.now = min(PICTURE_BURST_S, self.spare + now - self.now), now
+    if 0.0 < step <= PICTURE_JOIN_S and now - taken < PICTURE_STALE_S:
+      self.length += step
+      step = min(step, self.spare)
+      self.spare -= step
+      self.until = min(now + PICTURE_HOLD_S, max(self.until, now) + PICTURE_GAIN * step)
+    else:
+      self.since, self.length = now, 0.0
+    self.here = self.here or self.until - now >= PICTURE_BACK_S
+    return self.until if self.here else 0.0, min(now - self.since, self.length) >= PICTURE_SETTLED_S
+
+
 @dataclass(eq=False)
 class Picture:
   """One picture of the comma's road camera."""
@@ -175,6 +208,8 @@ class Picture:
   lift: float = 0.0                           # Steady.offset
   light: float = 128.0                        # how bright the road is, 0-255
   taken: float = 0.0                          # t by this computer's time.monotonic()
+  until: float = 0.0                          # by time.monotonic(): it may stand still so long, 0: they do not come well enough
+  settled: bool = False                       # its age can be relied on
 
 
 @dataclass(eq=False)

@@ -27,7 +27,7 @@ from hud_protocol import clock
 ADDRESS = '\0carrot-jetlink-road'
 KEYFRAME = 8  # V4L2_BUF_FLAG_KEYFRAME
 WAITING = 40  # messages not read yet
-LATE = .5  # s from the camera to here: this one was held up on its way or waited to be decoded, so go on with the next whole one
+LATE = .5  # s from the camera to here: held up on its way, or waited to be decoded. It is not shown, but the ones after it need it
 
 
 SLOTS, SLOT = 6, 4 << 20  # pictures at a time in the shared memory, bytes for one: 1928x1208 takes 3.6 MB
@@ -191,7 +191,7 @@ class RoadReader:
   def _decode(self):
     import av
     import numpy as np
-    from cluster_ar import Picture, Steady
+    from cluster_ar import Flow, Picture, Steady
     from openpilot.cereal import log
     av.CodecContext.create('hevc', 'r')  # an error if this computer cannot read them
     with self.lock:
@@ -199,7 +199,7 @@ class RoadReader:
         return
       self.wanted.touch()
     codec = last = said = None
-    steady, last_t = Steady(), 0.
+    steady, last_t, flow = Steady(), 0., Flow()
     while not self.stopped.is_set():
       try:
         epoch, _, raw, arrived = self.pending.get(timeout=.2)
@@ -222,9 +222,6 @@ class RoadReader:
             codec = None
             continue
           taken = min(arrived, t + shift)
-          if time.monotonic() - taken > LATE:
-            codec = None
-            continue
           if len(road.data) != index.len:
             raise ValueError('Length')
           if key and codec is None:
@@ -237,6 +234,10 @@ class RoadReader:
           for picture in codec.decode(packet):
             if picture.is_corrupt:
               raise ValueError('Damaged')
+            now = time.monotonic()
+            until, settled = flow.came(t, taken, now)
+            if now - taken > LATE:  # by now
+              continue
             if picture.format.name != 'yuv420p':
               picture = picture.reformat(format='yuv420p')
             planes = tuple(np.frombuffer(plane, np.uint8) for plane in picture.planes)
@@ -246,7 +247,7 @@ class RoadReader:
             lift = steady.update(luma, t - last_t)
             last_t = t
             light = float(luma[int(height * .26):int(height * .74):8, ::8].mean())
-            self.show(Picture(int(index.frameId), t, (width, height), planes, strides, lift, light, taken))
+            self.show(Picture(int(index.frameId), t, (width, height), planes, strides, lift, light, taken, until, settled))
       except Exception as exc:  # a damaged packet: go on with the next whole picture
         if not hud_map.is_map(raw):
           codec = None

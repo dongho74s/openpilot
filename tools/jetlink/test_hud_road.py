@@ -18,6 +18,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'tools/jetlink'), str(ROOT / 'openpilot/selfdrive/carrot/cluster')]
+import cluster_ar
 import cluster_map as MAP
 import hud_map
 import hud_navi
@@ -117,6 +118,22 @@ def test_the_pictures_come_with_their_own_time(road, recording):
   assert not road.wanted.exists() and not any(thread.is_alive() for thread in road.video.threads)
 
 
+def test_how_well_they_come_is_told_with_them(road, recording, monkeypatch):
+  """The panel goes by this: what was drawn alone does not tell whether the ones in between came."""
+  monkeypatch.setattr(cluster_ar, 'PICTURE_BACK_S', .4)
+  monkeypatch.setattr(cluster_ar, 'PICTURE_SETTLED_S', .3)
+  for n in range(16):
+    road.picture(recording, n)
+    time.sleep(.05)
+    assert shown(road.video, n)
+    assert n > 1 or road.video.frame.until == 0. and not road.video.frame.settled
+  frame = road.video.frame
+  assert .4 < frame.until - time.monotonic() <= cluster_ar.PICTURE_HOLD_S and frame.settled
+  road.picture(recording, 24, recording[16])       # a whole one after a gap
+  assert shown(road.video, 24)
+  assert road.video.frame.until == frame.until and not road.video.frame.settled
+
+
 def test_after_a_lost_or_damaged_one_it_waits_for_the_next_whole_picture(road, recording):
   for n in (1, 2):              # it joins in the middle of the recording
     road.picture(recording, n)
@@ -136,7 +153,8 @@ def test_after_a_lost_or_damaged_one_it_waits_for_the_next_whole_picture(road, r
   assert shown(road.video, 18)
 
 
-def test_pictures_that_waited_too_long_are_not_shown(road, recording, monkeypatch):
+def test_pictures_that_waited_too_long_are_not_shown_but_the_next_one_is(road, recording, monkeypatch):
+  """One that was left out took all up to the next whole one with it: up to a second without a picture (2026-12)."""
   road.picture(recording, 0)
   assert shown(road.video, 0)
   began = road.video.frame.taken
@@ -147,9 +165,35 @@ def test_pictures_that_waited_too_long_are_not_shown(road, recording, monkeypatc
   time.sleep(.1)
   assert road.video.frame.frame_id == 500
   monkeypatch.undo()
-  road.picture(recording, 9)                 # it needs a whole one now
-  road.picture(recording, 16)
-  assert shown(road.video, 16) and road.video.frame.taken > began
+  road.picture(recording, 9)
+  assert shown(road.video, 9) and road.video.frame.taken > began
+  frame = road.video.frame
+  luma = frame.planes[0][:frame.strides[0] * 192].reshape(192, -1)[:, :320]
+  assert abs(float(luma.mean()) - (60 + 4 * 9)) < 3
+
+
+def test_a_picture_that_got_old_while_it_was_decoded_is_not_shown(road, recording, monkeypatch):
+  import av
+  create, slow = av.CodecContext.create, []
+
+  class Codec:
+    def __init__(self, *what):
+      self.codec = create(*what)
+
+    def decode(self, packet):
+      time.sleep(slow.pop() if slow else 0.)
+      return self.codec.decode(packet)
+  monkeypatch.setattr(av, 'CodecContext', SimpleNamespace(create=Codec))
+  road.picture(recording, 0)
+  assert shown(road.video, 0)
+  monkeypatch.setattr(hud_road, 'LATE', .3)
+  slow.append(.35)
+  road.picture(recording, 1)
+  time.sleep(.5)
+  assert not slow and road.video.frame.frame_id == 500
+  monkeypatch.setattr(hud_road, 'LATE', 9.)
+  road.picture(recording, 2)
+  assert shown(road.video, 2)
 
 
 @pytest.mark.parametrize('which', ['receive', 'decode'])
@@ -227,7 +271,8 @@ def test_pictures_that_were_held_up_are_not_shown(road, recording):
     road.picture(recording, n)
   time.sleep(.1)
   assert road.video.frame.frame_id == 500
-  road.picture(recording, 16)                      # .8 s: the link has caught up
+  for n in range(9, 17):                           # .8 s: the link has caught up
+    road.picture(recording, n)
   assert shown(road.video, 16)
   assert .2 <= time.monotonic() - road.video.frame.taken < 1.
 
@@ -282,6 +327,7 @@ def test_the_other_program_hands_on_the_pictures_and_the_map(road, recording):
     assert abs(float(luma[:frames[-1].strides[0] * 192].reshape(192, -1)[:, :320].mean()) - (60 + 4 * n)) < 3
     assert len(blue) == frames[-1].strides[1] * 96 and abs(float(blue[:160].mean()) - 128) < 3
   assert frames[3].size == (320, 192) and frames[3].t == pytest.approx(100.15) and 0 < time.monotonic() - frames[9].taken < 5
+  assert not frames[0].settled and len(frames[9].planes) == 3 and frames[9].until == 0.
   known = road.video.map
   assert known.known(place) and len(known.roads.first) and known.at.bearing == 90. and len(known.route) == 2
   assert road.video.shift == pytest.approx(hud_protocol.clock.shift)

@@ -1,4 +1,5 @@
 """ClusterHudDisplayMode 4: the custom cluster over the comma's camera picture, on a Jetson only."""
+import itertools
 import math
 import os
 import sys
@@ -327,10 +328,57 @@ def test_the_messages_are_read_only_in_that_mode(monkeypatch):
   assert live._with_ar(state).ar is None
 
 
+# --- how well the pictures come -------------------------------------------------------------------------------------------------
+def told(coming, flow=None):
+  """What Flow says of pictures (number, s when it was decoded); each is taken at its number * 0.05 s."""
+  flow = flow or AR.Flow()
+  return [(now, *flow.came(100.0 + n * 0.05, n * 0.05, now)) for n, now in coming]
+
+
+@pytest.mark.parametrize("together", [1, 4, 6])
+def test_pictures_that_come_steadily_are_there_soon(together):
+  """The comma sends a few at a time."""
+  said = told([(n, ((n // together + 1) * together + n % together / 25) * 0.05) for n in range(200)])
+  assert next(now for now, until, _ in said if until) < 1.0 and all(until - now > 0.8 for now, until, _ in said[30:])
+  assert next(now for now, _, settled in said if settled) < 1.6 and all(settled for _, _, settled in said[30:])
+
+
+def test_a_second_of_video_at_once_is_one_picture_for_the_panel():
+  said = told([(n, n // 20 + 0.98 + n % 20 * 0.002) for n in range(200)])
+  assert not any(until for _, until, _ in said) and not any(settled for _, _, settled in said)
+  flow = AR.Flow()                                 # and if they were there before
+  told([(n, n * 0.05 + 0.02) for n in range(40)], flow)
+  said = told([(n, n // 20 + 0.98 + n % 20 * 0.002) for n in range(40, 200)], flow)
+  assert not any(until for now, until, _ in said if now > 6.0)
+
+
+@pytest.mark.parametrize("left", [1, 4, 7])
+def test_after_the_last_one_has_stood_too_long_they_have_to_come_steadily_again(left):
+  """The panel may not have drawn just then, so it is told with the picture."""
+  flow = AR.Flow()
+  assert told([(n, n * 0.05 + 0.02) for n in range(40)], flow)[-1][1] > 3.4
+  said = told([(n, n * 0.05 + 0.02) for n in range(40, 800) if n % 20 < left], flow)
+  over = next(k for k, (_, until, _) in enumerate(said) if until == 0.0)
+  assert said[over][0] < 18.0 and not any(until for _, until, _ in said[over:])
+
+
+def test_after_a_late_one_nothing_is_drawn_on_the_road_for_a_while():
+  """The clock may be wrong by as much as the link has been slow all the time: then those right after a late one are late too."""
+  late = [(n, n * 0.05 + (0.5 if n % 20 == 0 else max(0.29, 0.5 - n % 20 * 0.048))) for n in range(400)]
+  assert not any(settled for _, _, settled in told(late))
+  assert told([(n, n * 0.05 + 0.29) for n in range(400)])[-1][2]
+
+
+def test_less_than_a_second_of_video_is_not_enough_because_its_last_one_was_held_up():
+  late = {17: 0.2, 0: 0.06, 1: 0.03}                # the ones after it wait too
+  assert not any(settled for _, _, settled in told([(n, n * 0.05 + late.get(n % 20, 0.02)) for n in range(400) if n % 20 < 18]))
+
+
 # --- drawn --------------------------------------------------------------------------------------------------------------------
 class Video:
-  def __init__(self):
-    self.frame, self.closed, self.map, self.shift = None, False, MAP.RoadMap(), None
+  def __init__(self, now=time.monotonic):
+    self.frame, self.closed, self.map, self.shift, self.now = None, False, MAP.RoadMap(), None, now
+    self.flow = AR.Flow()
 
   def latest(self):
     return self.frame
@@ -338,34 +386,44 @@ class Video:
   def close(self):
     self.closed = True
 
-  def show(self, n, light=90.0, size=(1344, 760)):
+  def show(self, n, light=90.0, size=(1344, 760), age=0.0, ago=0.0):
+    """It came `ago` s ago and was `age` old then."""
     w, h = size
     luma = np.tile(np.linspace(40, 200, w, dtype=np.uint8), (h, 1))
     chroma = np.full((h // 2, w // 2), 128, np.uint8)
-    self.frame = AR.Picture(n, 100.0 + n * 0.05, size, (luma, chroma, chroma), (w, w // 2, w // 2), 0.0, light, time.monotonic())
+    now = self.now() - ago
+    well = (now + AR.PICTURE_HOLD_S, True) if self.now is time.monotonic else self.flow.came(100.0 + n * 0.05, now - age, now)
+    self.frame = AR.Picture(n, 100.0 + n * 0.05, size, (luma, chroma, chroma), (w, w // 2, w // 2), 0.0, light, now - age, *well)
 
 
 @pytest.fixture
 def screen(renderer_class, monkeypatch):  # noqa: F811
   made, videos = [], []
 
-  def make(video=True):
-    monkeypatch.setattr(AR, "open_video", (lambda: videos.append(Video()) or videos[-1]) if video else None)
+  def make(video=True, timed=False):
+    """timed: a frame takes 0.05 s for the pictures too, and not only as long as it takes here. Without, all of them are well."""
+    clock = [100.0]
+    now = (lambda: clock[0]) if timed else time.monotonic
+    if timed:
+      import cluster_ar_draw as D
+      monkeypatch.setattr(D, "time", SimpleNamespace(monotonic=now))
+    monkeypatch.setattr(AR, "open_video", (lambda: videos.append(Video(now)) or videos[-1]) if video else None)
     renderer = renderer_class(1920, 480)
     renderer.set_display_layout(3)
-    clock = [100.0]
     renderer._l2_now, renderer._l3_epoch = lambda: clock[0], lambda: 1766685600.0
     renderer.open(hidden=True)
     made.append(renderer)
 
-    def draw(state, frames=1, show=None):
+    def draw(state, frames=1, show=None, dt=0.05):
+      """show: the number of the newest picture, or all that came since the frame before."""
       for _ in range(frames):
-        clock[0] += 0.05
-        if show is not None:
-          videos[-1].show(show)
+        clock[0] += dt
+        for n in show if isinstance(show, range) else [] if show is None else [show]:
+          videos[-1].show(n, ago=(show[-1] - n) * 0.05 if isinstance(show, range) else 0.0)
         with renderer.render_to_rgba_buffer(state) as (buffer, w, h):
           picture = np.frombuffer(buffer, np.uint8, w * h * 4).reshape(h, w, 4)[..., :3].astype(int)
       return picture
+    draw.clock = clock
     return renderer, draw, videos
   yield make
   for renderer in made:
@@ -385,19 +443,22 @@ def test_without_a_picture_the_mode_is_the_custom_cluster(screen):
 @RENDER
 def test_the_picture_comes_and_goes(screen):
   state = base_state(speed_kph=50.0)
-  renderer, draw, videos = screen()
+  renderer, draw, videos = screen(timed=True)
   plain = draw(state, 30)
   renderer.set_ar_mode(True)
   assert np.abs(draw(state, 3) - plain).max() <= 1  # asked for, but none there yet
-  withit = draw(replace(state, ar=seen(1)), 20, show=1)
+  for n in range(25):
+    withit = draw(replace(state, ar=seen(n)), show=n)
   assert np.abs(withit - plain)[150:300, 700:1200].mean() > 20 and renderer._ar_amount() == 1.0
-  videos[0].frame = replace(videos[0].frame, taken=time.monotonic() - 5.0)
-  assert np.abs(draw(state, 20) - plain).max() <= 1  # no pictures any more: the drawn scene is back
-  draw(replace(state, ar=seen(2)), 20, show=2)
+  videos[0].frame = None
+  assert np.abs(draw(state, 36) - plain).max() <= 1  # no pictures any more: the drawn scene is back
+  for n in range(60, 85):
+    draw(replace(state, ar=seen(n)), show=n)
+  assert renderer._ar_amount() == 1.0
   renderer.set_ar_mode(False)
   assert np.abs(draw(state, 20) - plain).max() <= 1 and videos[0].closed
   renderer.set_ar_mode(True)
-  draw(state)
+  assert np.abs(draw(state) - plain).max() <= 1      # the last picture is gone with the video, however short ago it came
   assert len(videos) == 2
 
 
@@ -641,29 +702,190 @@ def test_the_map_leaves_the_row_over_it_clear(screen):
 @RENDER
 def test_a_picture_that_stands_still_or_lags_is_not_shown_as_if_it_were_now(screen):
   state = base_state(speed_kph=50.0)
-  renderer, draw, videos = screen()
+  renderer, draw, videos = screen(timed=True)
   plain = draw(state, 30)
   renderer.set_ar_mode(True)
   draw(state)
-  for n in range(20):
+  for n in range(-20, 20):
     draw(replace(state, ar=seen(n, lead=(30.0, 0.0, 0.0))), show=n)
   ar = renderer._ar
   assert renderer._ar_amount() == 1.0 and ar.on_road == 1.0
-  for n in range(20, 23):                           # 0.15 s without a new one, while the car ahead brakes hard
+  for n in range(20, 25):                           # 0.25 s without a new one, while the car ahead brakes hard
     draw(replace(state, ar=seen(n, lead=(12.0, 0.0, 0.0))))
     assert ar.on_road == 1.0 and ar.road.lead_m == 30
-  videos[0].frame = replace(videos[0].frame, taken=time.monotonic() - 0.32)
-  draw(replace(state, ar=seen(23, lead=(12.0, 0.0, 0.0))))
-  assert renderer._ar_amount() == 1.0 and ar.on_road == 0.0 and not ar.marks           # at once
-  videos[0].frame = replace(videos[0].frame, taken=time.monotonic() - 0.48)
-  assert np.abs(draw(state, 10) - plain).max() <= 1
-  for n in range(30, 60):                           # they come 0.4 s late: the road behind the panel, nothing drawn on it
-    videos[0].show(n - 8)
+  for n in range(25, 49):                           # nothing is drawn on it any more at once, but a gap of 1.45 s does not change the screen
+    draw(replace(state, ar=seen(n, lead=(12.0, 0.0, 0.0))))
+    assert n < 26 or renderer._ar_amount() == 1.0 and ar.on_road == 0.0 and not ar.marks
+  assert np.abs(draw(state, 6) - plain).max() <= 1  # this one does
+  for n in range(60, 90):                           # they come 0.4 s late: the road behind it, nothing drawn on it
+    videos[0].show(n - 8, age=0.35)               # and a frame takes 0.05 s
     draw(replace(state, ar=seen(n, lead=(12.0, 0.0, 0.0))))
   assert renderer._ar_amount() == 1.0 and ar.on_road == 0.0 and not ar.marks
-  for n in range(60, 90):                           # they come, but 1.75 s late
-    videos[0].show(n - 35)
+  last = ar.frame
+  for n in range(90, 130):                          # they come, but 1.75 s late: by their time, or only by the model
+    videos[0].show(n - 35, age=1.75 if n % 2 else 0.0)
     draw(replace(state, ar=seen(n)))
+    assert ar.frame is last
+  assert renderer._ar_amount() == 0.0
+
+
+@RENDER
+def test_a_short_gap_does_not_change_the_screen(screen):
+  """A second without a picture after one was lost is nothing unusual: the next whole one is up to 1 s away."""
+  state = base_state(speed_kph=50.0)
+  renderer, draw, videos = screen(timed=True)
+  renderer.set_ar_mode(True)
+  draw(state)
+  for n in range(-20, 20):
+    draw(replace(state, ar=seen(n)), show=n)
+  for n in range(20, 240):
+    if n % 50 == 12:
+      videos[0].frame = None                       # until then it is still there; and a new video has none yet
+    if n % 50 >= 24:
+      videos[0].show(n)
+    draw(replace(state, ar=seen(n)))
+    assert renderer._ar_amount() == 1.0
+    assert renderer._ar.on_road == 0.0 or renderer._ar.frame.frame_id > n - 7
+
+
+@RENDER
+@pytest.mark.parametrize("each, some", [(20, 1), (20, 4), (10, 1)])
+def test_a_few_pictures_now_and_then_are_no_video(screen, each, some):
+  """As when a slow link lets only the whole ones through: they neither stay on the screen nor come back to it with each one."""
+  state = base_state(speed_kph=50.0)
+  renderer, draw, videos = screen(timed=True)
+  renderer.set_ar_mode(True)
+  draw(state)
+  for n in range(-20, 20):
+    draw(replace(state, ar=seen(n)), show=n)
+  assert renderer._ar_amount() == 1.0
+  for n in range(20, 240):
+    if n % each < some:
+      videos[0].show(n)
+    draw(replace(state, ar=seen(n)))
+    assert n < 100 or renderer._ar_amount() == 0.0
+    assert n < 30 or some > 1 or renderer._ar.on_road == 0.0  # one alone may be older than it seems
+  for n in range(240, 275):
+    draw(replace(state, ar=seen(n)), show=n)
+    assert n > 255 or renderer._ar.on_road == 0.0
+  assert renderer._ar_amount() == 1.0 and renderer._ar.on_road == 1.0
+
+
+@RENDER
+@pytest.mark.parametrize("beat", [(4,), (1,), (8, 1), (7, 1, 4)])
+def test_it_does_not_depend_on_how_often_the_panel_draws(screen, beat):
+  """5 times a second, and with a long frame now and then: the same video is there, and the same broken one is not."""
+  state = base_state(speed_kph=50.0)
+  renderer, draw, videos = screen(timed=True)
+  renderer.set_ar_mode(True)
+  draw(state)
+  n, beats = -40, itertools.cycle(beat)
+  while n < 60:                                    # all come
+    step = next(beats)
+    n += step
+    draw(replace(state, ar=seen(n - 1)), show=range(n - step, n), dt=0.05 * step)
+    assert n < 10 or renderer._ar_amount() == 1.0 and renderer._ar.on_road == 1.0
+  while n < 340:                                   # one in every second is lost, and with it the 13 after it
+    step = next(beats)
+    n += step
+    for k in range(n - step, n):
+      if k % 20 < 6:
+        videos[0].show(k, ago=(n - 1 - k) * 0.05)
+    draw(replace(state, ar=seen(n - 1)), dt=0.05 * step)
+    assert n < 220 or renderer._ar_amount() == 0.0
+
+
+@RENDER
+def test_pictures_that_all_get_old_on_the_graphics_card_do_not_stay(screen):
+  state = base_state(speed_kph=50.0)
+  renderer, draw, videos = screen(timed=True)
+  renderer.set_ar_mode(True)
+  draw(state)
+  prepare = renderer._ar.picture.prepare
+
+  def slow(picture):
+    prepare(picture)
+    draw.clock[0] += 0.08
+  renderer._ar.picture.prepare = slow
+  for n in range(40):
+    videos[0].show(n, age=0.42)
+    draw(replace(state, ar=seen(n)), dt=0.02)
+    assert renderer._ar_amount() == 0.0
+
+
+@RENDER
+def test_the_pictures_of_a_new_video_may_have_the_same_numbers(screen):
+  state = base_state(speed_kph=50.0)
+  renderer, draw, videos = screen(timed=True)
+  renderer.set_ar_mode(True)
+  draw(state)
+  for n in range(30):
+    before = draw(state, show=n)
+  videos[0].show(29)                               # another picture
+  videos[0].frame = replace(videos[0].frame, planes=(videos[0].frame.planes[0] // 4, *videos[0].frame.planes[1:]))
+  after = draw(state)
+  assert renderer._ar_amount() == 1.0 and (before - after)[150:300, 700:1200].mean() > 20
+
+
+@RENDER
+@pytest.mark.parametrize("dt, frames", [(0.05, 10), (0.05, 14), (0.2, 3), (0.2, 4)])
+def test_turned_off_and_on_again_the_last_picture_is_gone(screen, dt, frames):
+  """Also after a video that has ended by itself, while no other one may be made yet; and with the frame right after it is gone."""
+  state = base_state(speed_kph=50.0)
+  renderer, draw, videos = screen(timed=True)
+  plain = draw(state, 30)
+  renderer.set_ar_mode(True)
+  draw(state)
+  for n in range(30):
+    draw(state, show=n)
+  assert renderer._ar_amount() == 1.0
+  videos[0].failed = True
+  draw(state)
+  renderer.set_ar_mode(False)
+  draw(state, frames, dt=dt)
+  assert renderer._ar_amount() < 1e-6
+  renderer.set_ar_mode(True)
+  for _ in range(20):
+    after = draw(state)
+    assert renderer._ar_amount() < 1e-6
+  assert np.abs(after - plain).max() <= 1
+  assert len(videos) == 1
+
+
+@RENDER
+def test_a_picture_that_got_old_on_its_way_to_the_graphics_card(screen):
+  state = base_state(speed_kph=50.0)
+  renderer, draw, videos = screen(timed=True)
+  renderer.set_ar_mode(True)
+  draw(state)
+  for n in range(30):
+    draw(replace(state, ar=seen(n)), show=n)
+  ar = renderer._ar
+  assert ar.on_road == 1.0
+  prepare = ar.picture.prepare
+
+  def slow(picture):
+    prepare(picture)
+    draw.clock[0] += 0.08
+  ar.picture.prepare = slow
+  videos[0].show(30, age=0.2)
+  draw(replace(state, ar=seen(30)))
+  assert ar.frame.frame_id == 30 and ar.on_road == 0.0 and renderer._ar_amount() == 1.0
+
+
+@RENDER
+def test_a_picture_that_cannot_be_shown_does_not_make_the_last_one_new(screen):
+  state = base_state(speed_kph=50.0)
+  renderer, draw, videos = screen(timed=True)
+  renderer.set_ar_mode(True)
+  draw(state)
+  for n in range(-20, 20):
+    draw(replace(state, ar=seen(n, lead=(30.0, 0.0, 0.0))), show=n)
+  assert renderer._ar_amount() == 1.0
+  for n in range(20, 60):
+    videos[0].show(n, size=(640, 480))
+    draw(replace(state, ar=seen(n, lead=(12.0, 0.0, 0.0))))
+    assert renderer._ar.frame.frame_id == 19 and (n < 26 or renderer._ar.on_road == 0.0)
   assert renderer._ar_amount() == 0.0
 
 
@@ -707,9 +929,9 @@ def test_a_graphics_card_that_cannot_draw_it_keeps_the_drawn_road(screen, monkey
   draw(state, 15, show=1)
   assert renderer._ar_amount() == 1.0
   renderer._ar.picture.close()
-  monkeypatch.setattr(D, "PICTURE_FRAGMENT", D.PICTURE_FRAGMENT.replace("night", "other"))
-  assert np.abs(draw(state, 5, show=2) - plain).max() <= 1
-  monkeypatch.undo()
+  with monkeypatch.context() as broken:
+    broken.setattr(D, "PICTURE_FRAGMENT", D.PICTURE_FRAGMENT.replace("night", "other"))
+    assert np.abs(draw(state, 5, show=2) - plain).max() <= 1
   renderer._ar.broken = 0.0
   draw(state, 15, show=3)
   assert renderer._ar_amount() == 1.0

@@ -2,12 +2,14 @@
 import json
 import os
 from pathlib import Path
+import queue
 import select
 import signal
 import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -340,12 +342,58 @@ def publish():
     time.sleep(.4)
 
 
+class RoadForwarder:
+  """On to the reader of the panel's program, by a thread of its own. The socket holds only a few packets, and only every 20th picture is
+  a whole one: with one packet lost there is none for up to a second (2026-12: the panel changed to the drawn road and back). A reader
+  that is behind for a moment gets all of them, and does not hold the car's data up."""
+  PACKETS = 128  # of 32 KB at most: 2 s and more
+  PATIENCE = 1.5  # s. With no picture for this long the panel shows the drawn road anyway.
+
+  def __init__(self):
+    self.packets, self.closing = queue.Queue(self.PACKETS), False
+    self.forward = hud_navi.HostForwarder(hud_road.ADDRESS, patience=self.PATIENCE)
+    self.thread = threading.Thread(target=self._run, name='road-forward', daemon=True)
+    try:
+      self.thread.start()
+    except RuntimeError:
+      self.forward.close()
+      raise
+
+  def _run(self):
+    while (packet := self.packets.get()) is not None and not self.closing:
+      self.forward.send(packet)
+
+  def send(self, packet):
+    try:
+      self.packets.put_nowait(packet)
+    except queue.Full:
+      pass  # The reader goes on with the next whole picture.
+
+  def close(self):
+    self.closing = True
+    try:
+      self.packets.put_nowait(None)
+    except queue.Full:
+      pass  # It sees closing at the next one.
+    self.thread.join(timeout=.05)  # The next link needs the lock of this one.
+    self.forward.close()
+
+
+def road_forwarder(video):
+  if video:
+    try:
+      return RoadForwarder()
+    except RuntimeError as exc:  # The car's data are what counts.
+      print(f'Road pictures: {exc!r}', file=sys.stderr, flush=True)
+  return hud_navi.HostForwarder(hud_road.ADDRESS, patience=.02)
+
+
 def receive(source, output, video=False):
   """video: the comma can send the road camera's pictures, and does when it is answered b'3'."""
   import fcntl
   with (RUN / 'receiver.lock').open('w') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    media, road = hud_navi.HostForwarder(), hud_navi.HostForwarder(hud_road.ADDRESS, patience=.02)
+    media, road = hud_navi.HostForwarder(), road_forwarder(video)
     first = True
     last = 0.
     try:

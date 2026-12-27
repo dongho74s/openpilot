@@ -61,8 +61,16 @@ def test_handshake_does_not_report_an_unplugged_panel(monkeypatch, tmp_path, sta
 @pytest.mark.parametrize('video, wanted, answer', [(True, True, b'3'), (True, False, b'2'), (False, True, b'2')])
 def test_the_road_pictures_are_asked_for_only_while_they_are_shown(monkeypatch, tmp_path, video, wanted, answer):
   """And only of a comma that can send them. They go to the panel program, apart from the navigation app's pictures."""
+  import time
   from types import SimpleNamespace
   sent = []
+
+  class Source(BytesIO):
+    def read(self, size):
+      end = time.monotonic() + 5
+      while not (data := super().read(size)) and len(sent) < 2 and time.monotonic() < end:
+        time.sleep(.001)                      # what is not passed on yet when the link ends is left out
+      return data
   monkeypatch.setattr(link, 'RUN', tmp_path)
   monkeypatch.setattr(link, 'PACKET', tmp_path / 'snapshot')
   monkeypatch.setattr(link.hud_navi, 'HostForwarder', lambda address=link.hud_navi.ADDRESS, patience=0.: SimpleNamespace(
@@ -70,9 +78,78 @@ def test_the_road_pictures_are_asked_for_only_while_they_are_shown(monkeypatch, 
   for name in ('active', 'connected', *(['road'] if wanted else [])):
     (tmp_path / name).touch()
   output = BytesIO()
-  link.receive(BytesIO(link.SIZE.pack(link.ROAD | 4) + b'road' + link.SIZE.pack(link.MEDIA | 4) + b'navi' + link.SIZE.pack(0)), output, video)
+  link.receive(Source(link.SIZE.pack(link.ROAD | 4) + b'road' + link.SIZE.pack(link.MEDIA | 4) + b'navi' + link.SIZE.pack(0)), output, video)
   assert output.getvalue() == answer
-  assert sent == [(link.hud_road.ADDRESS, b'road'), (link.hud_navi.ADDRESS, b'navi')]
+  assert sorted(sent) == sorted([(link.hud_road.ADDRESS, b'road'), (link.hud_navi.ADDRESS, b'navi')])
+
+
+class Behind:
+  """A reader's socket that takes nothing until it may."""
+  def __init__(self, *_, **__):
+    import threading
+    self.go, self.got, self.closed = threading.Event(), [], False
+
+  def send(self, packet):
+    self.go.wait(5)
+    self.got.append(packet)
+
+  def close(self):
+    self.closed = True
+
+
+def test_a_reader_that_is_behind_loses_nothing_and_holds_nothing_up(monkeypatch):
+  import time
+  monkeypatch.setattr(link.hud_navi, 'HostForwarder', Behind)
+  forward = link.RoadForwarder()
+  behind = forward.forward
+  began = time.monotonic()
+  for n in range(forward.PACKETS):
+    forward.send(n)
+  assert time.monotonic() - began < .5 and not behind.got
+  behind.go.set()
+  while len(behind.got) < forward.PACKETS and time.monotonic() - began < 3:
+    time.sleep(.01)
+  assert behind.got == list(range(forward.PACKETS))
+  forward.close()
+  assert behind.closed and not forward.thread.is_alive()
+
+
+def test_a_reader_that_takes_nothing_at_all_does_not_hold_the_end_up(monkeypatch):
+  import time
+  monkeypatch.setattr(link.hud_navi, 'HostForwarder', Behind)
+  forward = link.RoadForwarder()
+  behind = forward.forward
+  for n in range(forward.PACKETS + 50):       # what is too much is left out
+    forward.send(n)
+  began = time.monotonic()
+  forward.close()
+  assert time.monotonic() - began < .5 and behind.closed
+  behind.go.set()
+  forward.thread.join(2)
+  assert not forward.thread.is_alive() and len(behind.got) <= 1
+
+
+@pytest.mark.parametrize('video', [True, False])
+def test_the_car_data_need_no_thread(monkeypatch, tmp_path, capsys, video):
+  """If the Jetson can make none, the pictures go on as before."""
+  from types import SimpleNamespace
+  made = []
+
+  def start(thread):
+    raise RuntimeError("can't start new thread")
+  monkeypatch.setattr(link, 'RUN', tmp_path)
+  monkeypatch.setattr(link, 'PACKET', tmp_path / 'snapshot')
+  monkeypatch.setattr(link.threading.Thread, 'start', start)
+  monkeypatch.setattr(link.hud_navi, 'HostForwarder', lambda address=link.hud_navi.ADDRESS, patience=0.: made.append((address, patience)) or
+                      SimpleNamespace(send=lambda data: None, close=lambda: made.append('closed')))
+  for name in ('active', 'connected'):
+    (tmp_path / name).touch()
+  output = BytesIO()
+  link.receive(BytesIO(link.SIZE.pack(link.ROAD | 4) + b'road' + link.SIZE.pack(0)), output, video)
+  assert output.getvalue() == b'2'
+  road = link.hud_road.ADDRESS
+  assert made == [(link.hud_navi.ADDRESS, 0.), *([(road, 1.5), 'closed'] if video else []), (road, .02), 'closed', 'closed']
+  assert ('new thread' in capsys.readouterr().err) == video
 
 
 def test_the_road_is_sent_as_long_as_the_jetson_asks_for_it(monkeypatch):

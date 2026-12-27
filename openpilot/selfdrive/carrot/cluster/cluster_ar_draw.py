@@ -497,7 +497,6 @@ class CameraPicture:
     self.textures: list = []
     self.shader = None
     self.key = None
-    self.frame_id = None
     self.gamma = None
 
   def prepare(self, picture: AR.Picture) -> None:
@@ -537,10 +536,8 @@ class CameraPicture:
         rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
         rl.set_texture_wrap(texture, rl.TextureWrap.TEXTURE_WRAP_CLAMP)
       self.key = key
-    if picture.frame_id != self.frame_id:
-      for texture, plane in zip(self.textures, picture.planes, strict=True):
-        rl.update_texture(texture, rl.ffi.cast("void *", rl.ffi.from_buffer("const unsigned char[]", plane)))
-      self.frame_id = picture.frame_id
+    for texture, plane in zip(self.textures, picture.planes, strict=True):
+      rl.update_texture(texture, rl.ffi.cast("void *", rl.ffi.from_buffer("const unsigned char[]", plane)))
 
   def _make_shader(self) -> None:
     from cluster_renderer import RAYLIB_DESKTOP_CORE_GL_VERSIONS, desktop_core_glsl
@@ -557,7 +554,7 @@ class CameraPicture:
   def _drop(self) -> None:
     for texture in self.textures:
       rl.unload_texture(texture)
-    self.textures, self.key, self.frame_id = [], None, None
+    self.textures, self.key = [], None
 
   def close(self) -> None:
     self._drop()
@@ -582,6 +579,7 @@ class ArView:
     self.shown = 0.0                         # the picture's share
     self.over = 0.0                          # that of the driving screen over the reversing and the sport one
     self.last: float | None = None
+    self.until = 0.0                         # how long the picture may stand still
     self.retry = self.broken = 0.0
     self.turn: tuple[float, float] | None = None   # how far the turn is by now, and as last told
     self.car, self.near = MAP.CarOnMap(), MAP.Nearby()
@@ -615,28 +613,33 @@ class ArView:
       except OSError as exc:
         self.retry = clock + 5.0
         print(f"No camera picture: {exc!r}", flush=True)
-    elif not wanted and self.video is not None and self.shown <= 0.0 and self.map_shown <= 0.0:
-      self.video.close()
-      self.video = self.frame = self.ground = None
     frame = self.video.latest() if self.video is not None else None
     if state.ar is not None and (self.roads.last is None or state.ar.frame_id != self.roads.last.frame_id):
       self.roads.update(state.ar)
-    age = clock - frame.taken if frame is not None else math.inf
-    if frame is not None and self.roads.last is not None:
-      age = max(age, self.roads.last.t - frame.t)      # the model is further already: the pictures come late
-    fresh = age < AR.PICTURE_STALE_S and frame.size in AR.FOCAL and self._prepared(frame, clock)
-    if fresh:
+    if (frame is not None and frame is not self.frame and frame.size in AR.FOCAL and self._age(frame, clock) < AR.PICTURE_STALE_S
+        and self._prepared(frame, clock)):
+      clock = time.monotonic()                         # that may have taken a while, and there is no way back to the one before
+      if self._age(frame, clock) < AR.PICTURE_STALE_S:
+        self.until = max(self.until, frame.until)
       self.frame = frame
-    if wanted and fresh:
+    here = self.frame is not None and clock < self.until
+    age = self._age(self.frame, clock) if self.frame is not None and self.frame.settled else math.inf
+    if wanted and here:
       self.shown = min(1.0, self.shown + dt / FADE_S)
     else:
-      self.shown = max(0.0, self.shown - dt / (FADE_S if fresh else FADE_STALE_S))
+      self.shown = max(0.0, self.shown - dt / (FADE_S if here else FADE_STALE_S))
     road = self.roads.at(self.frame.t) if self.frame is not None and age < AR.PICTURE_PAUSE_S else None
     self.road = road
     if road is not None:
       self.rpy = road.rpy
     self._turn(state, dt)
     self._map(state, wanted, clock, dt)
+    if not wanted and self.shown < 1e-6:               # the mode begins anew with new pictures
+      self.frame, self.road, self.until, self.shown = None, None, 0.0, 0.0
+      if self.map_shown <= 0.0:
+        if self.video is not None:
+          self.video.close()
+        self.video = self.ground = None
     light = AR.alert_light(state.alert)
     has = self.road is not None
     self.ease.update(dt, road=road is not None, engaged=state.cruise_display_state == "engaged",
@@ -645,6 +648,12 @@ class ArView:
                      close=has and self.road.close, crash=light == "red", driver=light == "orange")
     if not has:      # at once: a distance must not stand on a picture it is not true of
       self.ease.values["road"] = 0.0
+
+  def _age(self, frame, clock: float) -> float:
+    if frame is None:
+      return math.inf
+    behind = self.roads.last.t - frame.t if self.roads.last is not None else 0.0   # the model is further already: it came late
+    return max(clock - frame.taken, behind)
 
   def _prepared(self, frame, clock: float) -> bool:
     """On the graphics card, ready to be drawn. While that fails the drawn scene stays."""
