@@ -119,6 +119,7 @@ SECTION_HOLD_MIN_SPEED_KPH = 30.0
 SECTION_HOLD_GNSS_SOURCES = ('phone', 'device')
 SECTION_HOLD_GNSS_FRESH_S = 3.0
 SDI_SPEED_TYPES = (0, 1, 2, 3, 4, 7, 8, 75, 76)  # SDI types whose speed limit _update_sdi uses
+SDI_TRANSPORT_LAG_S = 0.0  # extra phone-internal lag (s) to subtract as v*lag; tune after a parked/road check
 # Point cameras held after the pass (AutoNaviCameraPassHoldTime), section start/end (2/3) included; not inside a
 # section (4, its own hold), bumps (22) or police/Waze reports (100/101).
 CAMERA_PASS_HOLD_TYPES = (0, 1, 2, 3, 7, 8, 75, 76)
@@ -221,6 +222,9 @@ class CarrotServ:
     self.phone_gps_frame = 0
 
     self.totalDistance = 0
+    self.v_ego_ms = 0.0
+    self._sdi_dist_anchor = 0.0   # comma odometry (m) when the last SDI packet arrived
+    self._sdi_received_ns = 0     # received_mono_time_ns of that packet (0 = none yet)
     self.xSpdLimit = 0
     self.xSpdDist = 0
     self.xSpdType = -1
@@ -1198,6 +1202,20 @@ class CarrotServ:
       self.xSpdLimit = 0
       self.xSpdType = -1
       self.xSpdDist = 0
+    # Camera distance arrives straight from the phone packet, measured ~1 s ago,
+    # uncorrected for the metres driven since -> reads long (late) and the error
+    # grows with speed. Subtract the odometry travelled since the packet.
+    self.xSpdDist = self._live_sdi_distance(self.xSpdDist)
+
+  def _live_sdi_distance(self, raw):
+    if raw <= 0 or self._sdi_received_ns == 0:
+      return raw
+    travelled = self.totalDistance - self._sdi_dist_anchor
+    age_s = max(0.0, (time.monotonic_ns() - self._sdi_received_ns) / 1e9)
+    if not (0.0 <= travelled <= 300.0) or age_s > 4.0:
+      return raw  # no/implausible odometry or a stale packet: keep the raw value
+    lag_m = max(0.0, self.v_ego_ms) * SDI_TRANSPORT_LAG_S
+    return max(0.0, raw - travelled - min(lag_m, raw))
 
   def _reset_carrot_navi_sequences(self, session_id):
     self.rear_camera_events = []
@@ -1473,6 +1491,12 @@ class CarrotServ:
 
   def _apply_carrot_navi_speed(self, navi: CarrotNaviControl, *, preserve_navdy_distance=False):
     speed = navi.speed
+    # Fresh SDI packet (new receive stamp): anchor comma odometry so the shown
+    # camera distance can be kept current as the car moves between packets.
+    received_ns = getattr(speed, 'received_mono_time_ns', 0) or 0
+    if received_ns and received_ns != self._sdi_received_ns:
+      self._sdi_received_ns = received_ns
+      self._sdi_dist_anchor = self.totalDistance
     navdy_selected = self.accepts_navigation(NAVI_SOURCE_NAVDY)
     if navdy_selected:
       self._apply_navdy_section(speed, preserve_navdy_distance)
@@ -1961,6 +1985,7 @@ class CarrotServ:
       distanceTraveled = sm['selfdriveState'].distanceTraveled
       delta_dist = distanceTraveled - self.totalDistance
       self.totalDistance = distanceTraveled
+      self.v_ego_ms = v_ego
     else:
       v_ego = v_ego_kph = 0
       delta_dist = 0
