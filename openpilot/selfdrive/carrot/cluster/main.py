@@ -1626,6 +1626,8 @@ def run_demo(
             center_clock_text: str | None = None
             if live_source is not None:
                 profile_stage = time.perf_counter()
+                live_source.ar_mode = (renderer.screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3
+                                       and cluster_camera_view_is_road_camera(active_camera_view_mode))
                 state = live_source.update()
                 scheduler.update(
                     live_source.onroad_state() is True,

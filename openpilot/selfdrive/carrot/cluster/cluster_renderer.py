@@ -84,6 +84,7 @@ from cluster_config import (
     normalize_cluster_theme_mode,
 )
 from cluster_layout2_draw import Layout2DrawMixin, release_cluster_glyphs
+from cluster_ar_draw import ArDrawMixin
 from cluster_layout3_draw import Layout3DrawMixin
 from cluster_reverse_draw import ReverseDrawMixin
 from cluster_screens_draw import ScreensDrawMixin
@@ -1412,7 +1413,7 @@ def phone_media_image_extensions(data: bytes, mime: str) -> tuple[str, ...]:
     return tuple(extensions)
 
 
-class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
+class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, ArDrawMixin, Layout3DrawMixin, Layout2DrawMixin):
     # Class defaults also keep lightweight object.__new__ render probes on the
     # original Korean/metric presentation without running the GPU-heavy init.
     language = CLUSTER_LANGUAGE_KO
@@ -1958,6 +1959,7 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
             rl.unload_texture(self._route_video_texture)
             self._route_video_texture = None
         self._close_live_road_camera()
+        self._ar_close()
         if self._speed_bg_texture is not None:
             rl.unload_texture(self._speed_bg_texture)
             self._speed_bg_texture = None
@@ -2182,6 +2184,8 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, Layout3DrawMixin, La
 
     def render(self, state: ClusterUiState, signal_lights: tuple[bool, bool] | None = None) -> None:
         """Draw one frame into the currently active raylib render target."""
+        if "_ar" in self.__dict__ and not (self._layout3_active() and state.onroad):
+            self._ar_close()   # another layout, or the car is off: the camera is not needed
         if self._ev6_park_screen_active(state):  # EV6 HUD patch v13: parked screen replaces the road view in P
             self._ev6_draw_park_screen(state)
         elif self._ev6_reverse_screen_active(state):

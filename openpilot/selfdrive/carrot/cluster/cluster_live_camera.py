@@ -14,8 +14,10 @@ in vec2 vertexTexCoord;
 in vec4 vertexColor;
 uniform mat4 mvp;
 out vec2 fragTexCoord;
+out float fragAlpha;
 void main() {
   fragTexCoord = vertexTexCoord;
+  fragAlpha = vertexColor.a;
   gl_Position = mvp * vec4(vertexPosition, 1.0);
 }
 """
@@ -25,12 +27,13 @@ EXTERNAL_FRAGMENT_SHADER = """
 #extension GL_OES_EGL_image_external_essl3 : enable
 precision mediump float;
 in vec2 fragTexCoord;
+in float fragAlpha;
 uniform samplerExternalOES texture0;
 out vec4 fragColor;
 void main() {
   vec3 rgb = texture(texture0, fragTexCoord).rgb;
   rgb = clamp((rgb - 0.5) * 1.08 + 0.5, 0.0, 1.0);
-  fragColor = vec4(rgb, 1.0);
+  fragColor = vec4(rgb, fragAlpha);
 }
 """
 
@@ -38,6 +41,7 @@ NV12_FRAGMENT_SHADER = """
 #version 300 es
 precision mediump float;
 in vec2 fragTexCoord;
+in float fragAlpha;
 uniform sampler2D texture0;
 uniform sampler2D texture1;
 out vec4 fragColor;
@@ -50,7 +54,7 @@ void main() {
     y + 1.772 * uv.x
   );
   rgb = clamp((rgb - 0.5) * 1.08 + 0.5, 0.0, 1.0);
-  fragColor = vec4(rgb, 1.0);
+  fragColor = vec4(rgb, fragAlpha);
 }
 """
 
@@ -268,7 +272,7 @@ class LiveRoadCamera:
         self._texture_needs_update = True
         print("Cluster road camera EGL import failed; falling back to NV12 GPU upload", flush=True)
 
-    def _draw_zero_copy(self, source: "rl.Rectangle", destination: "rl.Rectangle") -> bool:
+    def _draw_zero_copy(self, source: "rl.Rectangle", destination: "rl.Rectangle", tint=None) -> bool:
         from openpilot.system.ui.lib.egl import bind_egl_image_to_texture, create_egl_image
 
         if self._frame is None or self._texture is None:
@@ -288,7 +292,7 @@ class LiveRoadCamera:
                 self._egl_import_failures += 1
                 if self._egl_import_failures >= EGL_IMPORT_FAILURE_LIMIT:
                     self._fallback_to_copy()
-                    return self._draw_copy(source, destination)
+                    return self._draw_copy(source, destination, tint)
                 return False
             self._egl_images[frame_index] = egl_image
             self._egl_import_failures = 0
@@ -308,13 +312,13 @@ class LiveRoadCamera:
                 destination,
                 rl.Vector2(0.0, 0.0),
                 0.0,
-                rl.WHITE,
+                tint or rl.WHITE,
             )
         finally:
             rl.end_shader_mode()
         return True
 
-    def _draw_copy(self, source: "rl.Rectangle", destination: "rl.Rectangle") -> bool:
+    def _draw_copy(self, source: "rl.Rectangle", destination: "rl.Rectangle", tint=None) -> bool:
         if self._frame is None:
             return False
         self._ensure_copy_textures()
@@ -335,7 +339,7 @@ class LiveRoadCamera:
                 destination,
                 rl.Vector2(0.0, 0.0),
                 0.0,
-                rl.WHITE,
+                tint or rl.WHITE,
             )
         finally:
             rl.end_shader_mode()
@@ -387,3 +391,42 @@ class LiveRoadCamera:
         self._target_client = None
         self._target_stream_type = None
         self._available_streams.clear()
+
+
+class ArRoadVideo:
+    """The road camera for cluster_ar_draw: latest() takes the newest picture, draw() puts that one on the panel."""
+
+    def __init__(self) -> None:
+        self._camera = LiveRoadCamera()
+        if not hasattr(self._camera, "_poll_frame"):
+            raise OSError("not this computer's camera")   # tools/jetlink/hud.py puts another one in
+        self._picture = None
+        self.failed = False
+
+    def latest(self):
+        """A cluster_ar.Picture without planes (it stays on the GPU), or None."""
+        from cluster_ar import Picture
+
+        camera, now = self._camera, time.monotonic()
+        if not camera._ensure_connection(now):
+            return self._picture
+        camera._last_frame_poll = 0.0   # one look per frame of the panel
+        camera._poll_frame(now)
+        if camera._frame is None:
+            return self._picture
+        if self._picture is None or self._picture.frame_id != camera._frame_id:
+            size = int(camera._frame.width), int(camera._frame.height)
+            self._picture = Picture(camera._frame_id, camera._frame_eof, size, (), (), taken=camera._last_frame_at)
+        return self._picture
+
+    def draw(self, destination: "rl.Rectangle", alpha: float) -> bool:
+        camera = self._camera
+        if camera._frame is None:
+            return False
+        source = rl.Rectangle(0.0, 0.0, float(camera._frame.width), float(camera._frame.height))
+        draw = camera._draw_zero_copy if camera._zero_copy else camera._draw_copy
+        return draw(source, destination, rl.Color(255, 255, 255, int(255 * alpha)))
+
+    def close(self) -> None:
+        self._camera.close()
+        self._picture = None

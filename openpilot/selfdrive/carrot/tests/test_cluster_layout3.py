@@ -1250,6 +1250,9 @@ def test_the_driving_layout_is_drawn_once_under_a_settled_welcome(monkeypatch):
   class Draw(D3.Layout3DrawMixin):
     width, height = 1920, 480
 
+    def _ar_begin(self, state):
+      pass
+
     def _l2_now(self):
       return 0.0
 

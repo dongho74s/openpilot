@@ -514,6 +514,7 @@ class ClusterUiState:
     car_fingerprint: str = ""
     active_lane_line: bool | None = None
     camera_view_mode: int = 0
+    ar: object | None = None   # cluster_ar.ArInput: what is drawn on the camera's picture in display mode 10
     extra_left_lane_visible: bool = False
     extra_right_lane_visible: bool = False
     left_road_edge_offset: float | None = None

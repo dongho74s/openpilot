@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import cluster_ar
 from cluster_b1_car import B1CarReader
 from cluster_config import BLUE, DEFAULT_LANE_WIDTH_M, SHOW_PLOT_MODE_PARAM
 from cluster_ego import ego_model
@@ -455,8 +456,8 @@ class OpenpilotLiveSource:
             state = frame_to_state(frame)
             self._profile_add("source.live.frame_to_state", profile_stage)
 
-            self.last_state = self._with_reversing(self._with_obd_turn(self._with_vehicle_class(
-                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state))))))
+            self.last_state = self._with_ar(self._with_reversing(self._with_obd_turn(self._with_vehicle_class(
+                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))))))
             self.frames += 1
             return self.last_state
 
@@ -468,6 +469,24 @@ class OpenpilotLiveSource:
 
         self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
         return self.last_state
+
+    ar_mode = False   # display mode 10 with the real camera chosen, set by main
+
+    def _with_ar(self, state: ClusterUiState) -> ClusterUiState:
+        """What is drawn on the road in the camera's picture. The model's own time goes with it, to match the picture's."""
+        model = self._ar_service("modelV2") if self.ar_mode else None
+        if model is None:
+            return state if state.ar is None else replace(state, ar=None)
+        held = self.__dict__.get("_ar_input")
+        if held is None or held.frame_id != int(model.frameId):
+            speed = safe_optional_float(self.sm["carState"], "vEgo") or 0.0
+            held = self._ar_input = cluster_ar.read_input(
+                model, self._ar_service("radarState"), self._ar_service("liveCalibration"),
+                self._ar_service("cameraOdometry"), self._ar_service("longitudinalPlan"), speed)
+        return replace(state, ar=held)
+
+    def _ar_service(self, name: str):
+        return self.sm[name] if self._service_alive(name) and self._service_valid(name) else None
 
     def _with_vehicle_class(self, state: ClusterUiState) -> ClusterUiState:
         """Vehicle-kind shadow boxes for sprite choice on every monitor mode. Absent or
