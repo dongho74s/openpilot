@@ -1032,29 +1032,23 @@ class DesireHelper:
       # The right-blinker notification was ours: take it down.
       self.carrot_lane_change_count = 0
 
-  def _adjacent_lane_edges(self, modeldata, left: bool):
-    """Lateral bounds (model y, +left) of the adjacent lane at the ego position.
+  @staticmethod
+  def _adjacent_lane_edges(modeldata, left: bool):
+    """Near and far edge of the adjacent lane at the ego position, as distances (m) toward that side.
 
-    Returns (near, far): for the left lane (1.8, 5.4), for the right lane
-    (-1.8, -5.4) with the fake lane lines the tests use.
+    Model y is to the right (laneLines[1], the left line, is negative), for the lane lines and leadsV3 alike. This
+    used to read it as + to the left, so each side's check looked at the other side (fixed 2026-12-27).
     """
     lines = getattr(modeldata, "laneLines", None) or ()
     if len(lines) >= 4:
       try:
-        if left:
-          y_cur = float(lines[1].y[0])
-          y_out = float(lines[0].y[0])
-          if 0.0 < y_cur < y_out:
-            return y_cur, y_out
-        else:
-          y_cur = float(lines[2].y[0])
-          y_out = float(lines[3].y[0])
-          if y_out < y_cur < 0.0:
-            return y_cur, y_out
+        near, far = (-float(lines[1].y[0]), -float(lines[0].y[0])) if left else (float(lines[2].y[0]), float(lines[3].y[0]))
+        if 0.0 < near < far:
+          return near, far
       except (TypeError, ValueError, IndexError, AttributeError):
         pass
     # Fallback when the lane lines are missing: one lane width to the side.
-    return (1.6, 5.6) if left else (-1.6, -5.6)
+    return 1.6, 5.6
 
   def _adjacent_box_occupied(self, modeldata, left: bool, box_m: float) -> bool:
     """True if the model sees a car in the adjacent lane within box_m ahead
@@ -1067,7 +1061,7 @@ class DesireHelper:
     rear once a feed exists.
     """
     leads = getattr(modeldata, "leadsV3", None) or ()
-    y_cur, y_out = self._adjacent_lane_edges(modeldata, left)
+    near, far = self._adjacent_lane_edges(modeldata, left)
     for lead in leads:
       try:
         prob = float(getattr(lead, "prob", 0.0) or 0.0)
@@ -1083,12 +1077,8 @@ class DesireHelper:
         continue
       if not -box_m < x < box_m:
         continue
-      if left:
-        if y_cur - 0.5 <= y <= y_out + 0.5:
-          return True
-      else:
-        if y_out - 0.5 <= y <= y_cur + 0.5:
-          return True
+      if near - 0.5 <= (-y if left else y) <= far + 0.5:
+        return True
     return False
 
   def _return_right_ahead_slow(self, modeldata, carstate) -> bool:
@@ -1098,7 +1088,7 @@ class DesireHelper:
     speed reported counts as slow (conservative).
     """
     leads = getattr(modeldata, "leadsV3", None) or ()
-    y_cur, y_out = self._adjacent_lane_edges(modeldata, left=False)
+    near, far = self._adjacent_lane_edges(modeldata, left=False)
     v_ego = float(carstate.vEgo)
     for lead in leads:
       try:
@@ -1117,7 +1107,7 @@ class DesireHelper:
         continue
       if not 0.2 < x < OVERTAKE_RETURN_AHEAD_SLOW_MAX_M:
         continue
-      if not y_out - 0.5 <= y <= y_cur + 0.5:
+      if not near - 0.5 <= y <= far + 0.5:
         continue
       if v_lead is None or v_lead < v_ego - OVERTAKE_RETURN_AHEAD_SLOW_MARGIN_MS:
         return True
@@ -1226,12 +1216,8 @@ class DesireHelper:
       self._overtake_return_reset()
       return
 
-    # The FSM took over the return's own right lane change. It can start
-    # during "announcing_right": the announcement refreshes
-    # carrot_lane_change_count (which forces the FSM trigger) and the FSM's
-    # own lane_change_delay gate opens first, so the 5 s announcement does
-    # not gate the start — exactly like the overtake's left change, which
-    # can also start during its announcement. Hand over (do not cancel:
+    # The FSM took over the return's own right lane change (it holds the
+    # start back until the announcement is over). Hand over (do not cancel:
     # cancelling here would skip the re-overtake cooldown and the car would
     # immediately re-overtake the same slow lead).
     if self._return_state in ("announcing_right", "armed_right") and lane_change_busy and \
@@ -1414,15 +1400,6 @@ class DesireHelper:
     v_rel = v_ego - v_lead  # closing speed; <= 0 means the lead pulls away
     return v_rel > 0.0 and d_rel / v_rel < ATC_MIN_LEAD_TTC_S
 
-  @staticmethod
-  def _model_car_on_left(modeldata) -> bool:
-    """The model sees a car close ahead in the lane to the left. Model y is to the right, so the left is negative."""
-    for lead in getattr(modeldata, "leadsV3", None) or ():
-      if (len(lead.x) and len(lead.y) and lead.prob >= OVERTAKE_RETURN_BOX_MIN_PROB and
-          abs(lead.x[0]) < OVERTAKE_LEFT_BOX_M and -5.6 < lead.y[0] < -1.6):
-        return True
-    return False
-
   def _update_merge_assist(self, carstate, modeldata, carrotMan, lateral_active, atc_safety_ok, road_category):
     """Feed MergeAssist; True while it wants the left change to start."""
     left, right = self.left, self.right
@@ -1442,7 +1419,7 @@ class DesireHelper:
       # not over a line reported solid, nothing seen beside us (whatever LaneChangeBsd ignores)
       left.lane_change_available and left.lane_line_info_mod in (0, 5) and
       not left.side_object_detected and left.bsd_hold_counter == 0 and not carstate.leftBlindspot and
-      not self._model_car_on_left(modeldata)
+      not self._adjacent_box_occupied(modeldata, left=True, box_m=OVERTAKE_LEFT_BOX_M)
     )
     self.merge_assist.update(
       enabled=enabled,
@@ -1990,6 +1967,10 @@ class DesireHelper:
                 start_gate = start_gate and self.lane_change_delay == 0
               if web_driving and not (self.web_lane.ready and self._web_line_ok(carstate, stock_sample_fresh, blinker_state)):
                 start_gate = False   # never over a line not known to be dashed, never without its lamp seen answered
+              if (self._overtake_state == "announcing" or self._return_state == "announcing_right") and not driver_enabled:
+                # Signal first: the request that lights the lamp also satisfies the auto trigger, so the change used to
+                # start ~0.1 s into the announcement (2026-12-27). The wait in preLaneChange keeps the voice and HUD notice.
+                start_gate = False
               if start_gate and not lever_undecided:
                 if nudge:
                   # No torque override of a solid marking, radar obstacle or BSD.
