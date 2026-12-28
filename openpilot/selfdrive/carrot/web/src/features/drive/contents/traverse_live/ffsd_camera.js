@@ -19,11 +19,12 @@ export function along(table, x) {
 export { EGO_LENGTH_M };
 export const EGO_MIDDLE_M = REAR_M + EGO_LENGTH_M / 2;      // our car's middle, forward of the comma camera
 const DESIGN_SCALE = 0.92;                                   // the size our car has in the design's lens: it stays as large on the screen, the camera comes nearer
+const CLOSER = Object.freeze({ wide: 2.2, upright: 1.3 });      // and so much nearer than the design's the camera stands, for our car and the road to fill the screen
 const LOOK_DOWN = 72 * RAD;                                  // looking down this far, the camera looks straight at its target
 /** The design's lens (ffsd_layout ffsdScene) as a base for poses: { W, H, cx, focal, pitch, tilt, dist, aim, low }. */
 export function viewBase(vp) {
-  const { eye, back, tilt, focal, cy } = vp.lens, near = CAR_SCALE / DESIGN_SCALE, far = back + EGO_LENGTH_M / near / 2, pitch = Math.atan2(eye, far);
-  return { W: vp.w, H: vp.h, cx: vp.cx, focal, pitch, tilt, dist: Math.hypot(far, eye) * near, aim: (cy + focal * Math.tan(pitch - tilt)) / vp.h, low: Math.min(vp.h, vp.low ?? vp.h), wide: vp.w > vp.h };
+  const { eye, back, tilt, focal, cy } = vp.lens, near = CAR_SCALE / DESIGN_SCALE, far = back + EGO_LENGTH_M / near / 2, closer = CLOSER[vp.w > vp.h ? 'wide' : 'upright'], pitch = Math.atan2(eye, far);
+  return { W: vp.w, H: vp.h, cx: vp.cx, focal, pitch, tilt, dist: Math.hypot(far, eye) * near / closer, closer, aim: (cy + focal * Math.tan(pitch - tilt)) / vp.h, low: Math.min(vp.h, vp.low ?? vp.h), wide: vp.w > vp.h };
 }
 /** The design's own pose: from behind. */
 export const basePose = (base) => ({ ln: 0, pitch: base.pitch, yaw: 0, ahead: 0, side: 0, aim: base.aim });
@@ -68,8 +69,8 @@ export const ROAD_WIDTH_M = 10.5;                                     // the des
 const SPEED_SHARE = [[0, 0.82], [30, 0.90], [55, 1], [80, 1.14], [110, 1.35]], WIDTH_SHARE = [[3.5, 0.90], [7, 0.95], [10.5, 1], [14, 1.07], [17.5, 1.14]];
 const SPEED_PITCH = [[30, 3], [55, 0], [110, -4]], SPEED_AHEAD = [[55, 0], [110, 3]];
 export const ZOOM = Object.freeze({ auto: [0.8, 1.45], hand: [0.35, 3] });
-const JUNCTION_M = 60, JUNCTION_PAST_M = 3, JUNCTION_MOST = Math.log(1 / 0.62), JUNCTION_AIM = 0.75, JUNCTION = 2.2;      // (SLOW, JUNCTION: rates of a spring, 1/s)
-const TOP_PITCH = 78 * RAD, TOP_AHEAD_M = 25, REVERSE_BEHIND_M = 14, BEND_SIDE_M = 1.5, BEND_YAW = 4 * RAD;
+const JUNCTION_M = 60, JUNCTION_PAST_M = 3, JUNCTION_MOST = Math.log(1 / 0.55), JUNCTION_AIM = 0.75, JUNCTION = 2.2;      // (SLOW, JUNCTION: rates of a spring, 1/s)
+const STOP_PITCH = 52 * RAD, REVERSE_PITCH = 78 * RAD, TOP_AHEAD_M = { wide: 12, upright: 15 }, REVERSE_BEHIND_M = { wide: 7, upright: 11 }, BEND_SIDE_M = 1.5, BEND_YAW = 4 * RAD;
 const CURVE_M = [6, 14], CURVE_S = 1.6, CURVE_LEAST_M = 4, CURVE_SHARE = 1.7, CURVE_MOST = 40 * RAD, CURVE_FREE = 4 * RAD, CURVE_LAG_S = 0.7;
 const CURVE_CHANGE = [12 * RAD, 20 * RAD];                                   // into the next lane: a way less to the side than that is no curve, more than that is one
 const CURVE_MPS = [[2.24, 0], [4.47, 1]], STILL_MPS = 0.3, STILL_S = 0.8;       // slower than that it stays as far round as it is, until we have stood for a while
@@ -114,21 +115,28 @@ export const driveZoom = (kph, width) => clamp(along(SPEED_SHARE, kph) * along(W
 /** The poses from above, for this screen: at a stop the road ahead of us fits between the top and our car, in reverse the road
  * behind us between it and what is written at the bottom. */
 export function topPoses(base) {
-  const pose = (aim) => ({ ln: 0, pitch: TOP_PITCH, yaw: 0, ahead: 0, side: 0, aim });
+  const pose = (aim, pitch = STOP_PITCH) => ({ ln: 0, pitch, yaw: 0, ahead: 0, side: 0, aim });
   /** The nearest distance from which `forward` metres from our car's middle are at least `share` of the screen's height away from it. */
   const fit = (one, forward, y) => {
-    let lo = Math.log(0.4), hi = Math.log(4);
+    let lo = Math.log(0.2), hi = Math.log(4 * base.closer);
     for (let i = 0; i < 24; i++) {
       const ln = (lo + hi) / 2, at = new Sight(base, { ...one, ln }).at(0, EGO_MIDDLE_M + forward).y / base.H;
       if (forward > 0 ? at < y : at > y) lo = ln; else hi = ln;
     }
     return { ...one, ln: hi };
   };
-  const half = EGO_LENGTH_M / 2, stop = fit(pose(0.6), half + TOP_AHEAD_M, base.wide ? 0.07 : 0.2), low = Math.min(0.94, base.low / base.H + 0.04);
+  /** The same, and our car above what is written at the bottom: no higher than that takes. */
+  const under = (one) => (new Sight(base, one).at(0, REAR_M).y - base.low) / base.H;
+  const clear = (one, forward, y) => {
+    let now = fit(one, forward, y), lo = 0, hi = 0.3;
+    if (under(now) > 0) { for (let i = 0; i < 12; i++) { const up = (lo + hi) / 2; if (under(fit({ ...one, aim: one.aim - up }, forward, y)) > 0) lo = up; else hi = up; } now = fit({ ...one, aim: one.aim - hi }, forward, y); }
+    return now;
+  };
+  const kind = base.wide ? 'wide' : 'upright', half = EGO_LENGTH_M / 2, stop = clear(pose(0.6), half + TOP_AHEAD_M[kind], base.wide ? 0.07 : 0.2), low = Math.min(0.94, base.low / base.H + 0.04);
   // with a junction ahead: our car lower on the screen and its far kerb still on it, but never nearer than without one nor much further
   const lower = pose(Math.max(0.6, Math.min(JUNCTION_AIM, low - 0.1)));
-  const junction = (to) => { const one = fit(lower, to + JUNCTION_PAST_M, base.wide ? 0.07 : 0.2); one.ln = clamp(one.ln, stop.ln, stop.ln + JUNCTION_MOST); return one; };
-  return { stop, junction, reverse: fit(pose(base.wide ? 0.4 : 0.42), -half - REVERSE_BEHIND_M, low) };
+  const junction = (to) => { const one = clear(lower, to + JUNCTION_PAST_M, base.wide ? 0.07 : 0.2); one.ln = clamp(one.ln, stop.ln, stop.ln + JUNCTION_MOST); one.aim -= Math.max(0, under(one)); return one; };
+  return { stop, junction, reverse: fit(pose(base.wide ? 0.4 : 0.42, REVERSE_PITCH), -half - REVERSE_BEHIND_M[kind], low) };
 }
 
 /** A critically damped spring: it never goes past its target, whatever the time between two frames. */
@@ -218,7 +226,7 @@ export class AutoView {
   /** The pose for this screen. tops: topPoses(base). */
   pose(base, tops) {
     const s = this.slow || this.aims(55, 0), m = clamp(this.top.value, 0, 1), r = clamp(this.reverse.value, 0, 1);
-    const drive = { ln: s.ln, pitch: base.pitch + s.pitch, ahead: s.ahead, side: s.side, yaw: s.yaw, aim: base.aim };
+    const drive = { ln: s.ln, pitch: base.pitch + s.pitch, ahead: s.ahead / base.closer, side: s.side / base.closer, yaw: s.yaw, aim: base.aim };
     const under = new Sight(base, drive).at(0, REAR_M).y / base.H - base.low / base.H;      // our car stays above what is written at the bottom
     if (under > 0) drive.aim -= under;
     // with the curve it goes around the back of our car, which stays where it is on the screen: the eye to the outside
@@ -283,7 +291,7 @@ export class Camera {
   /** One finger, in CSS pixels: around our car, and up and down. */
   orbit(dx, dy) { const h = this.hand; if (h) { h.yaw += dx * TURN_PER_PX; h.pitch = clamp(h.pitch + dy * TILT_PER_PX, ...HAND.pitch); } }
   /** Two fingers apart (more than 1) or together. */
-  zoom(times) { const h = this.hand; if (h && times > 0) h.ln = clamp(h.ln - Math.log(times), Math.log(ZOOM.hand[0]), Math.log(ZOOM.hand[1])); }
+  zoom(times) { const h = this.hand; if (h && times > 0) h.ln = clamp(h.ln - Math.log(times), Math.log(ZOOM.hand[0]), Math.log(ZOOM.hand[1] * this.base.closer)); }
   twist(angle) { if (this.hand) this.hand.yaw -= angle; }
   /** Two fingers along the screen, in design pixels: the road goes with them. */
   pan(dx, dy) {

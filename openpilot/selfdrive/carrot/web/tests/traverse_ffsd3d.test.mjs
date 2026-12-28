@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import * as M from "../src/features/drive/contents/traverse_live/pretty_model.js";
-import { AutoView, Camera, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, curveAhead, driveZoom, junctionAhead, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
+import { AutoView, Camera, EGO_LENGTH_M, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, curveAhead, driveZoom, junctionAhead, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
 import { ffsdLayout } from "../src/features/drive/contents/traverse_live/ffsd_layout.js";
 import { CAR_SCALE } from "../src/features/drive/contents/traverse_live/ffsd_look.js";
 import { LAMPS, readMesh } from "../src/features/drive/contents/traverse_live/ffsd_mesh.js";
@@ -16,13 +16,12 @@ const scene = (w = 1170, h = 540) => ffsdLayout(w, h, { cards: 2 }).scene;
 const SCREENS = [[1170, 540], [844, 390], [1920, 480], [390, 844], [768, 1024], [880, 800]];
 
 // ---------- what it sees ----------
-test("the first view is the lens the layout asks for, as near as our smaller car wants it: its height, distance and tilt, the horizon and our rear wheels where they belong", () => {
+test("the first view is the lens the layout asks for, but nearer: its tilt and the horizon where they belong, our car's middle where it was, and all so much larger", () => {
   for (const [w, h] of SCREENS) {
-    const L = ffsdLayout(w, h, { cards: 2 }), vp = L.scene, base = viewBase(vp), sight = new Sight(base, basePose(base)), { eye, back, tilt, focal, cy } = vp.lens, size = CAR_SCALE / 0.92;
+    const L = ffsdLayout(w, h, { cards: 2 }), vp = L.scene, base = viewBase(vp), sight = new Sight(base, basePose(base)), { eye, back, tilt, focal, cy } = vp.lens, size = CAR_SCALE / 0.92 / (w > h ? 2.2 : 1.3), middle = back + EGO_LENGTH_M / (CAR_SCALE / 0.92) / 2;
     assert.ok(near(sight.tilt, tilt, 1e-9) && near(sight.at(0, 1e7).y, vp.horizon, 0.01) && near(vp.horizon, L.H * (w > h ? 0.18 : w / h < 0.8 ? 0.28 : 0.18), 1e-6), `${w}x${h}`);
-    const wheels = sight.at(0, M.REAR_M).y; assert.ok(wheels <= vp.low + 1e-6 && wheels / L.H > 0.5 && wheels / L.H <= (w / h < 0.8 ? 0.68 : 0.64) + 1e-6, `${w}x${h}: ${wheels / L.H}`);
     for (const forward of [-3.2, 0, 8, 30, 74, 140]) for (const lateral of [-9, 0, 5.1]) for (const height of [0, 1.7, 5.2]) {
-      const far = (forward - M.REAR_M) / size + back, down = eye - height / size, depth = far * Math.cos(tilt) + down * Math.sin(tilt), at = sight.at(lateral, forward, height);
+      const far = (forward - EGO_MIDDLE_M) / size + middle, down = eye - height / size, depth = far * Math.cos(tilt) + down * Math.sin(tilt), at = sight.at(lateral, forward, height);
       assert.ok(near(at.x, vp.cx + focal * lateral / size / depth, 1e-6) && near(at.y, cy + focal * (down * Math.cos(tilt) - far * Math.sin(tilt)) / depth, 1e-6), `${w}x${h} ${forward} ${lateral} ${height}`);
     }
   }
@@ -41,13 +40,21 @@ test("three.js gets the same camera: its matrices put a point where Sight does, 
   }
 });
 
-test("from above our car is a little below the middle and the road shows 25 m ahead of it", () => {
+test("our car is large on every screen, on the way and at a stop, and stays above what is written at the bottom", () => {
+  for (const [w, h] of SCREENS) for (const [kph, least] of [[30, 0.19], [55, 0.17], [110, 0.12], [0, 0.11]]) {
+    const vp = scene(w, h), base = viewBase(vp), auto = new AutoView(); for (let i = 0; i < 60; i++) auto.update({ kph, reverse: false, width: 10.5, bend: 0 }, 1 / 60);
+    const S = new Sight(base, auto.pose(base, topPoses(base))), end = S.at(0, M.REAR_M).y, nose = S.at(0, M.REAR_M + EGO_LENGTH_M, kph ? 1.4 : 0.8).y, wide = 2 * S.at(0, EGO_MIDDLE_M).k * CAR_SCALE;
+    assert.ok((end - nose) / base.H > least, `${w}x${h}, ${kph} km/h: ${(end - nose) / base.H} of the height`); assert.ok(end <= base.low + 0.5, `${w}x${h}, ${kph} km/h: over the words`); assert.ok(wide / base.W < 0.45, `${w}x${h}, ${kph} km/h: ${wide / base.W} of the width`);
+  }
+});
+
+test("at a stop we look down on our car, a little below the middle, and the road shows ahead of it", () => {
   for (const [w, h] of SCREENS) {
     const base = viewBase(scene(w, h)), { stop, reverse } = topPoses(base), at = new Sight(base, stop), back = new Sight(base, reverse);
-    assert.ok(stop.pitch >= 74 * RAD && stop.pitch <= 80 * RAD);
-    const car = at.at(0, EGO_MIDDLE_M).y / base.H, ahead = at.at(0, EGO_MIDDLE_M + 2.4 + 25).y / base.H;
+    assert.ok(near(stop.pitch, 52 * RAD) && near(reverse.pitch, 78 * RAD));
+    const car = at.at(0, EGO_MIDDLE_M).y / base.H, ahead = at.at(0, EGO_MIDDLE_M + 2.4 + (w > h ? 12 : 15)).y / base.H;
     assert.ok(car > 0.5 && car < 0.7 && ahead > 0.02 && ahead < 0.3, `${w}x${h}: ${car} ${ahead}`);
-    assert.ok(back.at(0, EGO_MIDDLE_M - 10).y < base.H, "in reverse the road behind us shows");
+    assert.ok(back.at(0, EGO_MIDDLE_M - 2.4 - 7).y < base.H, "in reverse the road behind us shows");
   }
 });
 
@@ -57,7 +64,7 @@ test("with a junction ahead the view from above goes further away, our car lower
     const base = viewBase(scene(w, h)), tops = topPoses(base), y = (pose, x) => new Sight(base, pose).at(0, x).y / base.H;
     for (const to of [25, 45, 60]) {
       const one = tops.junction(to);
-      assert.ok(one.ln >= tops.stop.ln - 1e-9 && one.ln <= tops.stop.ln + Math.log(1 / 0.62) + 1e-9, `${w}x${h}, ${to} m: ${one.ln - tops.stop.ln}`);
+      assert.ok(one.ln >= tops.stop.ln - 1e-9 && one.ln <= tops.stop.ln + Math.log(1 / 0.55) + 1e-9, `${w}x${h}, ${to} m: ${one.ln - tops.stop.ln}`);
       assert.ok(y(one, EGO_MIDDLE_M) > y(one, EGO_MIDDLE_M + 5), "ahead is up");
     }
     assert.ok(tops.junction(60).ln >= tops.junction(25).ln);
@@ -226,11 +233,11 @@ test("one finger turns all the way around our car, and between 5 and 89 degrees 
   h.drag(0, -1500); assert.ok(near(h.run(1 / 60).pitch, HAND.pitch[0]));
 });
 
-test("two fingers zoom from 0.35 to 3 times, turn, and move at most 60 m along and 30 m across", () => {
+test("two fingers zoom from 0.35 of its distance to as far away as before, turn, and move at most 60 m along and 30 m across", () => {
   const h = new Hands(), was = h.pose;
   h.two(100, 200); assert.ok(near(h.run(1 / 60).ln, was.ln - Math.log(2), 0.12) && near(h.pose.yaw, was.yaw, 1e-3), `${h.pose.ln}`);
   h.two(60, 900); assert.ok(near(Math.exp(h.run(1 / 60).ln), ZOOM.hand[0]));
-  h.two(900, 40); h.two(900, 40); assert.ok(near(Math.exp(h.run(1 / 60).ln), ZOOM.hand[1]));
+  h.two(900, 40); h.two(900, 40); assert.ok(near(Math.exp(h.run(1 / 60).ln), ZOOM.hand[1] * h.camera.base.closer));
   const yaw = h.pose.yaw; h.two(300, 300, 1); assert.ok(near(Math.abs(h.run(1 / 60).yaw - yaw), 0.85, 0.12), `${h.pose.yaw - yaw}`);
   for (let i = 0; i < 12; i++) h.two(300, 300, 0, 600, 900);
   assert.ok(Math.abs(h.pose.ahead) <= HAND.ahead && Math.abs(h.pose.side) <= HAND.side && Math.max(Math.abs(h.pose.ahead) / HAND.ahead, Math.abs(h.pose.side) / HAND.side) > 0.99);
