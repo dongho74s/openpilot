@@ -9,6 +9,7 @@ A line stays the same line when we change lanes, when lanes come and go, and whe
 from __future__ import annotations
 
 import math
+from copy import copy
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -146,6 +147,7 @@ class Side:
 
 
 # --- what is painted -------------------------------------------------------------------------------------------------
+LINE_NEAR_M = 0.4            # hatched ground that begins no farther from a line belongs to it
 WIDE_M = 1.6                 # a mark is cut into pieces no wider than this
 
 
@@ -207,6 +209,37 @@ def pieces(ring: np.ndarray) -> np.ndarray:
   return np.array(parts, float).reshape(-1, 12)
 
 
+def nearest(places: np.ndarray, known: np.ndarray, gaps: np.ndarray) -> np.ndarray:
+  """The gaps (k x 2) of those of the known places that are nearest to the m x 4 x 2 ones."""
+  d = places[:, :, None] - known
+  return gaps[np.argmin(d[..., 0] ** 2 + d[..., 1] ** 2, axis=2)]
+
+
+def joined(rings: np.ndarray) -> np.ndarray:
+  """m x 2: which of the m x 4 x 2 outlines ends where this one begins, and which begins where it ends (-1: none)."""
+  a, b = (rings[:, 0] + rings[:, 3]) * 0.5, (rings[:, 1] + rings[:, 2]) * 0.5
+  d = np.abs(b[:, None] - a).max(axis=2) + 9.0 * np.eye(len(rings))           # the end of each (rows) to the beginning of each (columns)
+  near = d < 0.03
+  return np.stack([np.where(near.any(axis=0), near.argmax(axis=0), -1), np.where(near.any(axis=1), near.argmax(axis=1), -1)], axis=1)
+
+
+class Held:
+  """Corners (m x 4) that belong to a line: by which station they are, and how far to the right of it."""
+  __slots__ = ("aside", "gap", "line", "pace", "s")
+
+  def __init__(self, s: np.ndarray, aside: np.ndarray, line: np.ndarray) -> None:
+    self.s, self.aside, self.line = s, aside, line         # RoadLine.uid; -1: the middle of our lane
+    self.gap, self.pace = np.zeros((2, *s.shape, 2))       # what is left of the way over, along the road and to the right
+
+  def more(self, other: Held, rows: np.ndarray) -> Held:
+    out = Held(*(np.concatenate([getattr(self, name), getattr(other, name)[rows]]) for name in ("s", "aside", "line")))
+    out.gap, out.pace = (np.concatenate([getattr(self, name), getattr(other, name)[rows]]) for name in ("gap", "pace"))
+    return out
+
+
+NO_CORNERS = Held(np.zeros((0, 4)), np.zeros((0, 4)), np.zeros(0, int))
+
+
 class Paint:
   """All marks on the road, in arrays: one row for each mark, and one for each of their pieces."""
 
@@ -221,11 +254,18 @@ class Paint:
     self.told = self.shown = self.left = np.zeros(0)       # left: of an arrow that our car drives over
     self.faint = np.ones(0)                               # how much is seen of such paint at most
     self.under = np.zeros(0, bool)
-    self.of = np.zeros(0, int)
-    self.piece = np.zeros((0, 12))                        # as bars() has them, in the world
+    self.of = self.still_of = np.zeros(0, int)
+    self.piece = self.still_piece = np.zeros((0, 12))     # as bars() has them, in the world
     self.cuts: dict[int, tuple[np.ndarray, np.ndarray]] = {}       # the pieces of other shapes than bars, from their middle
+    # Hatched ground is one piece of many bars that begins at a line: it goes where that one is drawn, and what else there is of a way
+    # over each of the corners goes by itself, so that those which touch stay together
+    self.pose = M.Pose()
+    self.hatch = np.zeros(0, int)                         # which marks these are
+    self.held = NO_CORNERS                                # what their corners are beside
+    self.corners = np.zeros((0, 4, 2))                    # where these are now, in the world
+    self.beside = np.zeros((0, 2), int)                   # and the marks that go on before and behind each mark, or -1
 
-  def tell(self, marks, pose: M.Pose) -> None:
+  def tell(self, marks, pose: M.Pose, road: Ground | None = None) -> None:
     row = {name: i for i, name in enumerate(self.names)}
     n = len(marks)
     middle = pose.world(np.array([(mark.cx, mark.cy) for mark in marks], float).reshape(-1, 2))
@@ -233,12 +273,15 @@ class Paint:
     same = np.array([k if k >= 0 and self.kinds[k] == mark.kind else -1 for k, mark in zip(same.tolist(), marks, strict=True)], int).reshape(-1)
     off, speed = np.zeros((n, 2)), np.zeros((n, 2))
     shown, left, under = np.zeros(n), np.ones(n), np.zeros(n, bool)
+    hatch = np.array([i for i, mark in enumerate(marks) if mark.kind == "hatch" and len(mark.xy) == 4], int)
+    before = {self.uids[k]: j for j, k in enumerate(self.hatch.tolist())}
     if len(self.names) and n:
       way = self.middle[same] + self.off[same] - middle
       same = np.where(np.hypot(way[:, 0], way[:, 1]) > M.GLIDE_MAX_M, -1, same)
       old = same >= 0
       was = same[old]
       off[old], speed[old], shown[old], left[old], under[old] = way[old], self.speed[was], self.shown[was], self.left[was], self.under[was]
+      off[hatch] = speed[hatch] = 0.0
     else:
       same[:] = -1
     of, cut, rings = [], [], [None] * n
@@ -247,7 +290,20 @@ class Paint:
     for i, mark in enumerate(marks):
       rings[i] = flat[at:at + len(mark.xy)]
       at += len(mark.xy)
-    four = [i for i, mark in enumerate(marks) if len(mark.xy) == 4]
+    corners, tied, beside = np.zeros((0, 4, 2)), NO_CORNERS, np.full((n, 2), -1)
+    if len(hatch):
+      corners = np.stack([rings[i] for i in hatch])
+      ends = joined(corners)
+      beside[hatch] = np.where(ends >= 0, hatch[ends], -1)
+      if road is not None:
+        tied = road.hold(corners)
+        rows = np.array([before.get(self.uids[same[i]], -1) if same[i] >= 0 else -1 for i in hatch.tolist()], int)
+        kept = np.flatnonzero((rows >= 0) & (rows < len(self.held.s)))
+        if len(kept):
+          road.go_over(tied, kept, self.held, rows[kept], self.corners[rows[kept]])
+        corners = road.beside_line(tied)
+    is_hatch = set(hatch.tolist())
+    four = [i for i, mark in enumerate(marks) if len(mark.xy) == 4 and i not in is_hatch]
     if four:
       piece, whose = bars(np.stack([marks[i].xy for i in four]))
       cut.append(_in_world(piece, pose))
@@ -282,6 +338,13 @@ class Paint:
       place = np.full(len(self.names), -1)
       place[gone] = n + np.arange(len(gone))
       mine = place[self.of] >= 0
+      mine[len(self.still_of):] = False                   # hatched ground is cut up anew
+      left_over = np.array([j for j, k in enumerate(self.hatch.tolist()) if place[k] >= 0], int)
+      hatch = np.concatenate([hatch, place[self.hatch[left_over]]])
+      corners = np.concatenate([corners, self.corners[left_over]])
+      if len(self.held.s) and (road is not None or not len(tied.s)):
+        tied = tied.more(self.held, left_over)
+      beside = np.concatenate([beside, np.full((len(gone), 2), -1)])
       of.append(place[self.of[mine]])
       cut.append(self.piece[mine])
       names += [("gone", self.uids[k]) for k in gone]
@@ -295,12 +358,28 @@ class Paint:
     self.names, self.uids, self.kinds, self.colors, self.rings, self.cuts = names, uids, kinds, colors, rings, cuts
     self.faint = np.array([M.FAINT.get(kind, 1.0) for kind in kinds], float)
     self.middle, self.off, self.speed, self.told, self.shown, self.left, self.under = middle, off, speed, told, shown, left, under
-    self.of, self.piece = (np.concatenate(of), np.concatenate(cut)) if of else (np.zeros(0, int), np.zeros((0, 12)))
+    self.hatch, self.held, self.corners, self.beside, self.pose = hatch, tied, corners, beside, pose
+    self.still_of, self.still_piece = (np.concatenate(of), np.concatenate(cut)) if of else (np.zeros(0, int), np.zeros((0, 12)))
+    self._cut_hatch()
 
-  def step(self, dt: float) -> None:
+  def _cut_hatch(self) -> None:
+    """The pieces of the hatched ground, with its corners where they are now, behind those of the other marks."""
+    if not len(self.hatch):
+      self.of, self.piece = self.still_of, self.still_piece
+      return
+    piece, whose = bars(self.pose.seen(self.corners.reshape(-1, 2)).reshape(-1, 4, 2))
+    self.of = np.concatenate([self.still_of, self.hatch[whose]])
+    self.piece = np.concatenate([self.still_piece, _in_world(piece, self.pose)])
+
+  def step(self, dt: float, road: Ground | None = None) -> None:
     if self.names:
       self.shown = self.shown + (self.told - self.shown) * L2.ease(dt, ALPHA_S)
       self.off, self.speed = settle(self.off, self.speed, MARK_RATE, dt)
+    held = self.held
+    if len(held.s) and road is not None:                  # (without a road they lie where they were told)
+      held.gap, held.pace = settle(held.gap, held.pace, MARK_RATE, dt)
+      self.corners = road.beside_line(held, self.corners)
+      self._cut_hatch()
 
 
 def _in_world(piece: np.ndarray, pose: M.Pose) -> np.ndarray:
@@ -533,7 +612,7 @@ class Ground:
     if model is not None and model.t > self.route.t:
       self.route.tell(model.t, model.path, motion, self._heading(20.0))
     self.route.step(motion, dt)
-    self.paint.step(dt)
+    self.paint.step(dt, self)
     self._run_over(dt)
     if self.posts is not None:
       self.posts.shown = self.posts.shown + (self.posts.told - self.posts.shown) * L2.ease(dt, ALPHA_S)
@@ -659,7 +738,7 @@ class Ground:
       own = self._own_lines(message, told.model)
       lines = [(line, (line.place - 0.5) * message.lane_width) for line in (*message.lines, *own)]
       self._lay(RoadTold(message.eof, message.center, lines, message.kerbs, message.lane_width))
-    self.paint.tell(message.marks, pose)
+    self.paint.tell(message.marks, pose, None if message.center is None or self.leaving else self)
     self._posts(message, pose)
     for side in message.sides:
       if side.id in self.roads:
@@ -942,6 +1021,81 @@ class Ground:
     self.lines = [line for line, _row in lines]
     self.want, self.off, self.speed = np.stack(want), np.stack(way), np.stack(speed)
     self.width = road.width if fresh else self.width + (road.width - self.width) * 0.3
+
+  def _feet(self, p: np.ndarray, way: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """By which station of that way each of these places (n x 2) is, and how far to the right of it."""
+    d = np.gradient(way, axis=0)
+    n = np.stack([-d[:, 1], d[:, 0]], axis=1) / np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-6)[:, None]
+    off, rows = p[:, None] - way, np.arange(len(way))
+    u = np.argmin((off * off).sum(axis=2), axis=1).astype(float)
+    for _ in range(3):                    # to the one that they are right beside
+      at, right = (np.stack([np.interp(u, rows, v[:, k]) for k in (0, 1)], axis=1) for v in (way, n))
+      u = clip(u + ((p - at)[:, 0] * right[:, 1] - (p - at)[:, 1] * right[:, 0]) / STEP_M, 0.0, len(rows) - 1.001)
+    return (self.first + u) * STEP_M, ((p - at) * right).sum(axis=1)
+
+  def hold(self, corners: np.ndarray) -> Held:
+    """Hatched ground (m x 4 x 2, in the world) as it was told just now, with the line that it begins at."""
+    s, aside = (v.reshape(-1, 4) for v in self._feet(corners.reshape(-1, 2), self.point))
+    held = Held(s, aside, np.full(len(s), -1))
+    m, inner, middle = np.arange(len(s)), np.abs(aside).argmin(axis=1), aside.mean(axis=1)
+    stripe = np.ptp(aside, axis=1) > 0.6
+    for mine in (middle < 0.0, middle >= 0.0):
+      use = mine & stripe
+      if not use.any():
+        continue
+      at, near = s[m, inner][use], aside[m, inner][use]
+      away, _uid, line = min(((float(np.median(np.abs(near - self._line_at(line, at, self.want, True)))), line.uid, line) for line in self.lines
+                              if line.told is not None), default=(9.0, 0, None))
+      if away < LINE_NEAR_M:
+        held.line[mine] = line.uid
+        held.aside[mine] -= self._line_at(line, s[mine], self.want, True)
+    return held
+
+  def go_over(self, new: Held, rows: np.ndarray, old: Held, were: np.ndarray, corners: np.ndarray) -> None:
+    """These rows of new are what these of old were, whose corners are drawn there; the others came with them."""
+    s, aside = old.s[were] + old.gap[were, :, 0], old.aside[were] + old.gap[were, :, 1]
+    other = (old.line[were] != new.line[rows]) | (new.line[rows] < 0)
+    if other.any():
+      at, off = (v.reshape(-1, 4) for v in self._feet(corners[other].reshape(-1, 2), self.point + self.way))
+      s[other], aside[other] = at, off - self._beside(new.line[rows][other], at)
+    gap = np.stack([s - new.s[rows], aside - new.aside[rows]], axis=2)
+    new.gap[rows], new.pace[rows] = gap, old.pace[were]
+    fresh = np.setdiff1d(np.arange(len(new.s)), rows)
+    if len(fresh):
+      place, known = (np.stack([new.s[k], new.aside[k]], axis=2) for k in (fresh, rows))
+      new.gap[fresh], new.pace[fresh] = (nearest(place, known.reshape(-1, 2), v[rows].reshape(-1, 2)) for v in (new.gap, new.pace))
+
+  def _line_at(self, line: RoadLine, s: np.ndarray, beside: np.ndarray, told: bool = False) -> np.ndarray:
+    """How far to the right of the middle a line is at those stations, as it was told or as it is drawn."""
+    out = np.interp(s, (self.first + np.arange(beside.shape[1])) * STEP_M, beside[line.row])
+    if line.course is None:
+      return out
+    course = copy(line.course)
+    if told:
+      course.off = np.zeros(len(course.told))
+    return out + M.courses([course], s, np.zeros(1))[0][0]
+
+  def _beside(self, uids: np.ndarray, s: np.ndarray) -> np.ndarray:
+    """How far to the right of the middle these lines are drawn, each at its stations (m x 4)."""
+    out, beside = np.zeros(s.shape), self.beside_now()
+    for line in self.lines:
+      mine = uids == line.uid
+      if mine.any():
+        out[mine] = self._line_at(line, s[mine], beside)
+    return out
+
+  def beside_line(self, held: Held, before: np.ndarray | None = None) -> np.ndarray:
+    """Where these corners are in the world, beside their lines as those are drawn now. before: where they were in the last frame."""
+    lost = ~np.isin(held.line, [-1, *(line.uid for line in self.lines)])
+    if lost.any():                        # that line is no more
+      if before is not None:
+        s, aside = (v.reshape(-1, 4) for v in self._feet(before[lost].reshape(-1, 2), self.point + self.way))
+        held.s[lost], held.aside[lost] = s - held.gap[lost, :, 0], aside - held.gap[lost, :, 1]
+      held.line[lost] = -1
+    s = held.s + held.gap[..., 0]
+    at = self.sample(s)
+    p = at.p + at.n * (held.aside + held.gap[..., 1] + self._beside(held.line, s))[..., None]
+    return self.now.world(p.reshape(-1, 2)).reshape(-1, 4, 2)
 
   def _station(self, p: np.ndarray) -> np.ndarray:
     """Which stations those places (n x 2) are beside."""

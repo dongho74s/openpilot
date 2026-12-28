@@ -457,7 +457,7 @@ class RoadDrawMixin:
     if layer is None or not len(layer.shapes.points):
       return None
     shapes = layer.shapes
-    world = shapes.points + layer.off[shapes.owner]
+    world = shapes.points + layer.off[shapes.owner] + layer.gap * layer.left
     place = marks.now.seen(world)
     x = np.maximum(place[:, 0], eye.least)
     p = eye.project(x, place[:, 1])

@@ -1003,13 +1003,14 @@ class Signal:
 # --- all of it, frame by frame ---------------------------------------------------------------------------------------
 class Held:
   """A mark that is shown: as the message had it, from where the car was then."""
-  __slots__ = ("alpha", "color", "cx", "cy", "kind", "ox", "oy", "pose", "told", "wx", "wy", "xy")
+  __slots__ = ("alpha", "color", "cx", "cy", "gap", "kind", "ox", "oy", "pose", "told", "wx", "wy", "xy")
 
   def __init__(self, mark: Mark, pose: Pose) -> None:
     self.kind, self.color, self.told, self.xy = mark.kind, mark.color, mark.alpha, mark.xy
     self.cx, self.cy, self.pose = mark.cx, mark.cy, pose
     self.wx, self.wy = pose.place(mark.cx, mark.cy)       # its middle in the world
     self.alpha = self.ox = self.oy = 0.0                  # how much of it is seen; its way over from another place, m
+    self.gap = np.zeros_like(self.xy) if mark.kind == "hatch" else None      # of hatched ground the way over of each corner: its pieces stay together
 
 
 @dataclass(slots=True)
@@ -1031,6 +1032,8 @@ class Layer:
   shown: np.ndarray      # per mark
   told: np.ndarray
   off: np.ndarray        # per mark, m
+  gap: np.ndarray        # per point: hatched ground is one piece of many bars, whose corners go over by themselves
+  left: float = 1.0      # of these ways
 
 
 class RoadMarksView:
@@ -1093,6 +1096,8 @@ class RoadMarksView:
       if layer is not None:
         layer.shown += (layer.told - layer.shown) * L2.ease(dt, MARK_FADE_S)
         layer.off *= math.exp(-dt / GLIDE_S)
+    if self.paint is not None:
+      self.paint.left *= math.exp(-dt / GLIDE_S)
     told = known.center is not None
     self.road = L2.approach(self.road, float(fresh and told), dt, FADE_S)
     if len(self.center):
@@ -1129,10 +1134,15 @@ class RoadMarksView:
       if self.paint is not None:
         for held, alpha, off in zip(self.paint.marks, self.paint.shown, self.paint.off, strict=True):
           held.alpha, held.ox, held.oy = float(alpha), float(off[0]), float(off[1])
+          if held.gap is not None:
+            held.gap = held.gap * self.paint.left
       old = self.pose.moved(before.speed, before.yaw_rate, message.eof - before.eof)
       self.pose = self.pose.moved((before.speed + message.speed) * 0.5, (before.yaw_rate + message.yaw_rate) * 0.5, message.eof - before.eof)
       dx, dy = self.pose.x - old.x, self.pose.y - old.y        # the same place looked this much nearer until now
       for held in self.marks.values():
+        if held.gap is not None:
+          held.gap = held.gap + (dx, dy)
+          continue
         held.ox += dx
         held.oy += dy
       if self.posts is not None:
@@ -1140,11 +1150,18 @@ class RoadMarksView:
     shift = message.at - message.eof
     self.shift = shift if self.shift is None or abs(shift - self.shift) > 0.1 else self.shift + (shift - self.shift) * 0.1
     self.message = message
+    known = {name for name, held in self.marks.items() if held.gap is not None}
     gone, self.marks = self.marks, {}
     for mark in message.marks:
       held, last = Held(mark, self.pose), gone.pop(mark.id, None)
       if last is not None and last.kind == held.kind:
         held.alpha = last.alpha
+        if held.gap is not None:
+          if len(last.xy) == len(held.xy):
+            gap = last.pose.world(last.xy) + last.gap - held.pose.world(held.xy)
+            held.gap = gap if np.abs(gap).max() <= GLIDE_MAX_M else held.gap
+          self.marks[mark.id] = held
+          continue
         ox, oy = last.wx + last.ox - held.wx, last.wy + last.oy - held.wy
         if math.hypot(ox, oy) <= GLIDE_MAX_M:
           held.ox, held.oy = ox, oy
@@ -1153,6 +1170,7 @@ class RoadMarksView:
       held.told = 0.0
       if held.alpha > 0.02 and name not in self.marks:
         self.marks[name] = held
+    self._together(known)
     self.paint = self._layer()
     self._posts(message)
     for told in message.sides:
@@ -1194,6 +1212,17 @@ class RoadMarksView:
       out.striped[i], out.shown[i] = old.striped[before], old.shown[before]
     self.posts = out
 
+  def _together(self, known: set[int]) -> None:
+    """What comes anew of hatched ground goes over with that beside it."""
+    hatch = [(name in known, held) for name, held in self.marks.items() if held.gap is not None]
+    old, new = [held for was, held in hatch if was], [held for was, held in hatch if not was]
+    if not old or not new:
+      return
+    places, gaps = np.concatenate([held.pose.world(held.xy) for held in old]), np.concatenate([held.gap for held in old])
+    for held in new:
+      d = held.pose.world(held.xy)[:, None] - places
+      held.gap = gaps[np.argmin(d[..., 0] ** 2 + d[..., 1] ** 2, axis=1)]
+
   def _layer(self) -> Layer | None:
     marks = list(self.marks.values())
     if not marks:
@@ -1201,7 +1230,13 @@ class RoadMarksView:
     pose = self.pose
     shapes = Shapes([m.xy if m.pose is pose else pose.seen(m.pose.world(m.xy)) for m in marks])      # cut up as we see it now
     shapes.points = pose.world(shapes.points)
-    return Layer(shapes, marks, np.array([m.alpha for m in marks]), np.array([m.told for m in marks]), np.array([(m.ox, m.oy) for m in marks]))
+    gap = np.zeros_like(shapes.points)
+    for i, held in enumerate(marks):
+      if held.gap is not None and held.gap.any():
+        mine = np.flatnonzero(shapes.owner == i)
+        d = shapes.points[mine][:, None] - held.pose.world(held.xy)
+        gap[mine] = held.gap[np.argmin(d[..., 0] ** 2 + d[..., 1] ** 2, axis=1)]
+    return Layer(shapes, marks, np.array([m.alpha for m in marks]), np.array([m.told for m in marks]), np.array([(m.ox, m.oy) for m in marks]), gap)
 
   def _open(self, message: RoadMarksInput, old: list[Gap], told: tuple[tuple[float, float], ...]) -> list[Gap]:
     """The gaps that there are now: those of before that are still told of, new ones, and the ones that go."""

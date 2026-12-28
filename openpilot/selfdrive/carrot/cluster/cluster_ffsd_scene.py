@@ -30,9 +30,10 @@ SHUTTER_S = 1.0 / 12.0
 STILL_M, BLUR_MAX_M = 0.9, 2.4         # a dash's end goes over this length while we stand, and at most
 PIXELS = 1.5                           # and over as many pixels, however far away
 DASH_THIN = 0.35                       # as wide as this share of it where it begins
+HATCH_SOFT_M = 0.05                     # hatched ground stays sharp: its stripes would run into one, and its rim fall into pieces
 MARK_STILL_M, MARK_BLUR, MARK_BLUR_MAX_M, MARK_LEAST = 0.25, 0.6, 1.2, 0.6
 SIDE_BLUR_MAX_M, SIDE_LEAST = 0.8, 0.45
-BEND_BLUR_M = 0.06                     # a line that bends goes aside slowly: it is to stay a line, and hatches are to stay hatches
+BEND_BLUR_M = 0.06                     # a line that bends goes aside slowly: it is to stay a line
 FEATHER_PX = 1.5
 DASH_ROWS = np.array([-1.0, -0.66, -0.36, -0.08, 0.2, 0.52, 1.0])       # of a dash's end, as shares of half of its length
 DASH_ROWS_FAR = np.array([-1.0, -0.35, 0.3, 1.0])
@@ -412,20 +413,28 @@ def marks(scene: Scene, eye: R.Sight) -> tuple[np.ndarray, np.ndarray, np.ndarra
   deep = np.maximum(eye.deep(np.maximum(start[..., 0].mean(axis=0), eye.least)), 1.0)
   pixel = deep * deep / (eye.focal * eye.eye[2])
   hatch = paint.faint[of] < 1.0
-  blur = np.where(hatch, MARK_STILL_M, min(MARK_BLUR_MAX_M, MARK_STILL_M + MARK_BLUR * abs(scene.motion.speed) * SHUTTER_S))
+  blur = np.where(hatch, HATCH_SOFT_M, min(MARK_BLUR_MAX_M, MARK_STILL_M + MARK_BLUR * abs(scene.motion.speed) * SHUTTER_S))
   soft = np.sqrt(blur * blur + pixel * pixel)
   outer, inner = (length + soft) * 0.5, np.abs(length - soft) * 0.5
   at = outer[..., None] + (inner - outer)[..., None] * MARK_ROWS
   at = np.concatenate([-at, at[..., ::-1]], axis=-1) + length[..., None] * 0.5                     # 2 x K x 8, along each side
   level = MARK_ROWS * MARK_ROWS * (3.0 - 2.0 * MARK_ROWS)
   peak = R.clip(length / soft, MARK_LEAST, 1.0)[..., None] * np.concatenate([level, level[::-1]])
+  if hatch.any():                       # where the next one of a rim begins this one does not end: no softness between them, and as strong as both there
+    whole = paint.shown
+    for end, rows, place in ((0, slice(0, 4), 0.0), (1, slice(4, 8), length)):
+      other = paint.beside[of, end]
+      on = other >= 0
+      if on.any():
+        at[:, on, rows] = place if end == 0 else place[:, on, None]
+        peak[:, on, rows] = (0.5 + 0.5 * whole[other[on]] / np.maximum(whole[of[on]], 1e-3))[:, None]
   sides = start[:, :, None] + way[:, :, None] * at[..., None]                                          # 2 x K x 8 x 2
   across = sides[1] - sides[0]
   wide = np.maximum(np.hypot(across[..., 0], across[..., 1]), 1e-3)[..., None]
   across = across / wide
   metre = eye.metre(np.maximum(sides[0][..., 0], eye.least))[..., None]
   moved = side_blur(aside_speed(scene.motion, sides[0], across))[..., None]
-  moved = np.where(hatch[:, None, None], np.minimum(moved, wide), moved)
+  moved = np.where(hatch[:, None, None], 0.0, moved)
   rim = np.hypot(moved, FEATHER_PX / metre) * 0.5
   ends = piece[:, 10:12, None, None]
   left, right = rim * ends[:, 0], rim * ends[:, 1]

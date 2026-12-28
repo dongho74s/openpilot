@@ -450,6 +450,36 @@ def test_with_a_lane_that_opens_we_change_lanes_as_ever(monkeypatch):
   assert np.abs(np.diff(y)).max() < 0.12
 
 
+def test_the_pieces_of_a_hatch_stay_together_while_they_go_over():
+  """Each message tells the ground a little elsewhere, and with its far side leaning a little otherwise."""
+  view, rng, before, worst, step = M.RoadMarksView(), np.random.default_rng(1), None, 0.0, 0.0
+  for i in range(120):
+    if i % 5 == 0:
+      side, lean = rng.uniform(-0.3, 0.3), rng.uniform(-0.01, 0.01)
+
+      def far(x, side=side, lean=lean):
+        return -4.0 + side + lean * x
+      rims = [mark(k, "hatch", [x, far(x) - 0.08, x + 5.0, far(x + 5.0) - 0.08, x + 5.0, far(x + 5.0) + 0.08, x, far(x) + 0.08], "yellow")
+              for k, x in enumerate((5.0, 10.0, 15.0, 20.0))]
+      words = told(100.0 + i * 0.02, marks=rims)
+    view.update(road(road_marks=words), 100.0 + i * 0.02)
+    if view.paint is None:
+      continue
+    layer = view.paint
+    place = view.now.seen(layer.shapes.points + layer.off[layer.shapes.owner] + layer.gap * layer.left)
+    ends = []
+    for k, held in enumerate(layer.marks):
+      p = place[layer.shapes.owner == k]
+      ends.append([p[np.abs(p[:, 0] - x) < 0.5][:, 1].mean() for x in (held.xy[:, 0].min(), held.xy[:, 0].max())])
+    ends = np.array(ends)
+    worst = max(worst, float(np.abs(ends[1:, 0] - ends[:-1, 1]).max()))
+    if before is not None and len(before) == len(ends):
+      step = max(step, float(np.abs(ends - before).max()))
+    before = ends
+  assert before is not None and worst < 0.01
+  assert 0.005 < step < 0.12
+
+
 def test_a_hatch_is_a_mark_and_fainter_than_the_others():
   from cluster_road_draw import paint_color
   got = told(marks=[mark(1, "hatch", box(10, 10.4, -3, -1), "yellow"), mark(2, "symbol", box(10, 10.4, 1, 3), "yellow")]).marks

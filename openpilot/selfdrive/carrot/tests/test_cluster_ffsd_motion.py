@@ -1482,6 +1482,62 @@ def test_hatches_are_fainter_than_other_paint_and_stay_sharp():
   assert most[20.0, "hatch"] > 0.95 * most[0.0, "hatch"] and most[20.0, "symbol"] < 0.8 * most[0.0, "symbol"]
 
 
+def hatched(x0, x1, z, off, aside, along):
+  """Stripes and the rim of hatched ground left of our left line, whose places lie still on the ground: z m ahead of us. The road's middle is told off m
+  to the right, how far the ground reaches aside m wrong, and all of it along m too far ahead."""
+  near, far = off - 0.5 * WIDTH - 0.05, off - 0.5 * WIDTH - 2.2 + aside
+  out = [mark(int(x), "hatch", [v + z + along if i % 2 == 0 else v for i, v in enumerate((x, near, x + 0.4, near, x - 1.8, far + 0.07, x - 2.2, far + 0.07))],
+              "yellow") for x in np.arange(x0, x1, 2.5)]
+  return out + [mark(1000 + int(x), "hatch", box(x + z + along, x + 5.0 + z + along, far - 0.08, far + 0.08), "yellow") for x in np.arange(x0, x1, 5.0)]
+
+
+def test_hatches_begin_at_their_line_and_their_rim_is_one_whatever_is_told():
+  """Every message puts the road, how wide the ground is and where its stripes are a little elsewhere."""
+  drive, rng, start = Drive(12.0), np.random.default_rng(3), None
+  worst, step, seen, before = 0.0, 0.0, 0, {}
+
+  def words(t):
+    off, aside, along = rng.uniform(-0.3, 0.3), rng.uniform(-0.2, 0.2), rng.uniform(-0.3, 0.3)
+    center = [v for x in range(-10, 101, 5) for v in (float(x), off)]
+    return message(speed=12.0, lines=[said_line(0, "solid", "yellow"), said_line(1, "dashed")], center=center,
+                   marks=hatched(0.0, 80.0, 20.0 - 12.0 * (t - 0.1 - start), off, aside, along))
+  start = drive.now
+  for i in range(200):
+    drive.run(0.02, fps=50, **PLAIN, marks=words)
+    ground, paint = drive.scene.ground, drive.scene.ground.paint
+    if i < 30:
+      continue
+    yellow = next(line for line in ground.lines if line.place == 0)
+    s = np.arange(ground.first + 1, ground.first + 40, 0.05) * RD.STEP_M
+    at = ground.sample(s)
+    line = at.p + at.n * at.along(ground.beside_now()[yellow.row])[:, None]
+    for k, name, corners in zip(paint.hatch.tolist(), [paint.names[k] for k in paint.hatch], paint.corners, strict=True):
+      p = ground.now.seen(corners)
+      if not -8.0 < p[:, 0].min() < p[:, 0].max() < 45.0 or not isinstance(name, int):
+        continue
+      if name < 1000:
+        away = np.hypot(*(line - p[0]).T).min()
+        worst, seen = max(worst, abs(away - 0.05)), seen + 1
+      elif paint.beside[k, 1] >= 0:
+        after = ground.now.seen(paint.corners[paint.hatch.tolist().index(paint.beside[k, 1])])
+        assert np.abs(p[[1, 2]] - after[[0, 3]]).max() < 0.02          # its pieces touch
+      if name in before:
+        step = max(step, float(np.abs(corners - before[name]).max()))
+      before[name] = corners
+  assert seen > 1000 and worst < 0.03
+  assert step < 0.06                                                  # a frame, on the ground: what was told moves nothing at once
+
+
+def test_a_line_that_goes_leaves_its_hatches_where_they_are():
+  drive = Drive(0.0)
+  said = [said_line(0, "solid", "yellow"), said_line(1, "dashed")]
+  drive.run(1.5, **PLAIN, marks=lambda _t: message(lines=said, marks=hatched(0.0, 40.0, 0.0, 0.0, 0.0, 0.0)))
+  was = drive.scene.ground.paint.corners.copy()
+  drive.run(0.6, modelV2=lambda _t: model(probs=(0.0,) * 4), marks=lambda _t: message(lines=said[1:], center=[-10.0, 0.0, 100.0, 0.0]))
+  drive.run(0.04, **PLAIN, marks=lambda _t: message(lines=said[1:], marks=hatched(0.0, 40.0, 0.0, 0.0, 0.0, 0.0)))
+  assert len(drive.scene.ground.paint.corners) and np.abs(drive.scene.ground.paint.corners[:3] - was[:3]).max() < 0.05
+
+
 @pytest.mark.parametrize("bad", [dict(bends=[20.0, 10.0, 3.5, 0.0]), dict(bends=[10.0, NAN, 3.5, 0.0]), dict(begin=NAN), dict(end=math.inf),
                                  dict(begin=1e300, end=1e301), dict(bends=[1e30, 1e31, 3.5, 0.0])], ids=str)
 def test_a_line_told_badly_does_not_stop_the_road(bad):
