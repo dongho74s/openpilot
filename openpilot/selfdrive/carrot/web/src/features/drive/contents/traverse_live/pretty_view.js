@@ -165,7 +165,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
     const lead = input.lead = pickLead(st, t, leadMemo);
     if (lead) input.leadRadar = lead.radar;
     let leadIndex = -1, best = 4.0;
-    const dets = detections(st, t).map((o) => ({ ...o, lateral: -o.y }));
+    const dets = detections(st, t, lead).map((o) => ({ ...o, lateral: -o.y }));
     if (lead) {
       dets.forEach((o, i) => {
         const score = Math.abs(o.x - lead.forward) + Math.abs(o.lateral - lead.lateral) * 3;

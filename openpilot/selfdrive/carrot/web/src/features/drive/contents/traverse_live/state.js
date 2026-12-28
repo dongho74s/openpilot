@@ -38,6 +38,16 @@ export function soundMarks({ madeAt, ...m }) {
   return numbers(m) && below(m.speed, SPEED_MOST) && below(m.yawRate, TURN_MOST) && below(m.laneWidth, PLACE_MOST) && soundMiddle(m.center || [])
     && !(made > 0 && made < Number(m.timestampEof));
 }
+const WHO = { car: 1, truck: 2, moto: 3, ped: 4 };
+/** roadMarks.others that can be drawn: [{ id, kind, x (ahead of the camera), y (right), speed, across }]. */
+export function soundOthers(all) {
+  const out = [];
+  for (const o of all || []) {
+    if (!WHO[o.kind] || !(o.x > 0 && o.x < 200) || !(Math.abs(o.y) < 60) || !(Math.max(Math.abs(o.speed), Math.abs(o.across)) < SPEED_MOST) || out.some((k) => k.id === o.id)) continue;
+    out.push({ id: o.id, kind: o.kind, x: o.x, y: o.y, speed: o.speed, across: o.across });
+  }
+  return out;
+}
 /** times: seconds, ever later. */
 export function rising(times) { for (let i = 0; i < times.length; i++) if (!Number.isFinite(times[i]) || (i && !(times[i] > times[i - 1]))) return false; return true; }
 
@@ -234,7 +244,8 @@ export function radarObject(d) {
 export const RADAR_AHEAD_M = 1.6;         // the front radar is so far ahead of the comma camera
 
 // camera objects + moving radar targets that the camera does not already cover
-export function detections(st, t) {
+/** lead: whom the comma follows, { forward, lateral (right) }, where he is drawn anyway */
+export function detections(st, t, lead = null) {
   const vis = visionObjects(st, t);
   const dets = vis.map((o) => ({ key: 'v' + o.id, src: 'v', type: o.type, x: o.x, y: o.y, w: o.w, cipv: o.cipv, oncoming: o.oncoming }));
   for (let a = 0x461; a < 0x475; a++) {
@@ -246,7 +257,23 @@ export function detections(st, t) {
     if (vis.some((o) => Math.abs(o.x - x) < 5 && Math.abs(o.y - y) < 1.8)) continue;
     dets.push({ key: 'r' + o.id, src: 'r', type: 0, x, y, w: 1.8, cipv: false, oncoming: o.dyn === 4 });
   }
-  return dets;
+  const followed = lead && !dets.some((o) => Math.abs(o.x - lead.forward) + Math.abs(o.y + lead.lateral) * 3 < 4) ? [{ x: lead.forward, y: -lead.lateral, type: 0 }] : [];
+  return dets.concat(seenByJetson(st, t, [...dets, ...followed]));
+}
+/** Whom only the Jetson sees, in the road camera's picture (roadMarks.others): in a car without a radar and a camera of its own that is
+ * everybody. Its directions are good, its distances a tenth off: whoever is in line with a known one, and about as far, is him. */
+function seenByJetson(st, t, known) {
+  const m = st.rm, late = m && m.valid ? t - st.rx.roadMarks + Math.max(0, (Number(m.madeAt) || Number(m.timestampEof) || 0) - Number(m.othersEof || 0)) * 1e-9 : 9;
+  if (!m || !(Number(m.othersEof) > 0) || !(late < 0.7)) return [];
+  const met = new Set(), out = [];
+  for (const o of soundOthers(m.others)) {
+    const x = o.x + (o.speed - (st.cs.v || 0)) * Math.max(0, late), y = -o.y;
+    if (!(x > 0.5)) continue;
+    const same = known.find((k) => !met.has(k) && (k.type === 4) === (o.kind === 'ped') && Math.abs(y - k.y * x / Math.max(2, k.x)) < 1.3 + 0.015 * x && Math.abs(x - k.x) < 3 + 0.3 * x);
+    if (same) { met.add(same); if (!same.type) same.type = WHO[o.kind]; continue; }
+    out.push({ key: 'j' + o.id, src: 'j', type: WHO[o.kind], x, y, w: o.kind === 'truck' ? 2.5 : 1.9, cipv: false, oncoming: o.speed < -2 });
+  }
+  return out;
 }
 
 // stock camera lane marking types for [left-left, left, right, right-right] (0x352/0x350/0x354/0x355)

@@ -9,7 +9,7 @@ import { CommaTime, EgoClock, Follow, Shape, onGround, settle } from './ffsd_clo
 import { ModelRoad, PASSED_M, SteadyLines, toldRoad } from './ffsd_lines.js';
 import { Tracks } from './ffsd_tracks.js';
 import { NOSE_M } from './ffsd_look.js';
-import { RADAR_STALE_S } from './state.js';
+import { RADAR_STALE_S, soundOthers } from './state.js';
 import { LaneChange } from './lane_change.js';
 
 const CS_LATE_S = 0.015, MODEL_LATE_S = 0.09;       // how old they are when they come, where the comma's times are not known
@@ -342,10 +342,10 @@ class SteadyPaint extends RoadPaint {
 export class FfsdMotion {
   constructor() {
     this.time = new CommaTime(); this.clock = new EgoClock(); this.paint = new SteadyPaint(this.clock); this.tracks = new Tracks(); this.way = new Way(); this.stop = new WayStop(); this.quiet = new PrettySmoother();
-    this.t = null; this.heard = { cs: 0, md: 0, rs: 0 }; this.leadAt = -99; this.signed = false; this.marks = null; this.takenAt = 0;
+    this.t = null; this.heard = { cs: 0, md: 0, rs: 0, others: 0 }; this.leadAt = -99; this.signed = false; this.marks = null; this.takenAt = 0;
   }
   reach(near) { this.paint.reach(near); }
-  reset() { this.seen = { way: [], changing: false }; this.clock.reset(); this.paint.reset(); this.tracks.reset(); this.way = new Way(); this.stop = new WayStop(); this.heard = { cs: 0, md: 0, rs: 0 }; }
+  reset() { this.seen = { way: [], changing: false }; this.clock.reset(); this.paint.reset(); this.tracks.reset(); this.way = new Way(); this.stop = new WayStop(); this.heard = { cs: 0, md: 0, rs: 0, others: 0 }; }
 
   /** The roadMarks that count now, or null. This is the one place where that is decided: what is not drawn does not tell how we go either. */
   marksNow({ marks, marksAt } = {}, t) {
@@ -356,6 +356,14 @@ export class FfsdMotion {
       this.marks = marks; this.takenAt = this.time.ours(eof, marksAt);
     }
     return t - this.takenAt < PICTURE_MAX_S ? marks : null;
+  }
+
+  /** Whom the Jetson has seen in a picture that has not been told of yet: { at, all }, or null. */
+  others(marks, t) {
+    const eof = marks ? finite(marks.othersEof) * 1e-9 : 0;
+    if (!(eof > 0) || eof === this.heard.others) return null;
+    this.heard.others = eof;
+    return { at: Math.min(t, this.time.ours(eof, this.takenAt)), all: soundOthers(marks.others) };
   }
 
   /** Once a drawn frame. input: prettyInput's; st: LiveState; types: the kinds of line the stock camera tells. */
@@ -396,7 +404,7 @@ export class FfsdMotion {
     else if (byModel && radar && t - this.leadAt > 0.5) this.tracks.nobody();
     const beside = live ? (input.bsmCars || []).map((b) => ({ key: b.key, side: b.side, forward: b.forward })) : [];
     if (!live) st.seen.length = 0;
-    view.cars = this.tracks.update(st.seen, clock, t, beside, lines, input.bsm || [false, false]);
+    view.cars = this.tracks.update(st.seen, clock, t, beside, lines, input.bsm || [false, false], this.others(marks, t));
     for (const b of input.bsmCars || []) b.key = this.tracks.named(b.key);
     const lead = view.cars.find((c) => c.lead);
     if (lead) view.lead = { forward: Math.max(0, lead.forward - 1.6), lateral: lead.lateral, speedKph: lead.speed * 3.6, radar: !!input.leadRadar, opacity: lead.opacity }; else view.lead = null;

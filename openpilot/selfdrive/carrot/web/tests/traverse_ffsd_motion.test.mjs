@@ -906,3 +906,50 @@ test("a car that only the blind spot's lamp tells of is never drawn into ours wh
     assert.ok(least >= 2.6 - 1e-9, `${least} m from the middle of ours`); assert.ok(step < 0.08, `${step} m in one frame`); assert.ok(near(end, W, 0.02));
   }
 });
+
+// --- whom only the Jetson sees ---------------------------------------------------------------------------------------
+/** roadMarks with others, [id, kind, x at first, y, speed, across], seen by a Jetson six times a second. */
+const looks = (who, v = 15) => (t) => { const at = Math.floor(t / 0.15) * 0.15; return { othersEof: (50 + at) * 1e9, others: who.map(([id, kind, x, y, speed, across = 0]) => ({ id, kind, x: x + (speed - v) * at, y: y + across * at, speed, across })).filter((o) => o.x > 0.5) }; };
+
+test("a car without a radar and a camera of its own shows whom the Jetson sees, and they move evenly", () => {
+  let was = null, worst = 0, last = null;
+  drive(5, { stamped: true, told: looks([[1, "car", 30, 3.4, 17], [2, "truck", 50, -3.4, 15], [3, "ped", 90, 6, 0], [4, "moto", 20, -3.2, 16]]), each: ({ cars }, t) => {
+    if (t < 1.5) return;
+    last = cars.filter((c) => c.opacity > 0.9); const one = last.find((c) => c.kind === "car");
+    assert.ok(one, `no car at ${t}`); if (was !== null) worst = Math.max(worst, Math.abs((one.forward - was) * FPS - 2)); was = one.forward;
+  } });
+  assert.deepEqual(last.map((c) => c.kind).sort(), ["car", "moto", "ped", "truck"]);
+  assert.ok(Math.abs(was - 40) < 1.5 && worst < 1, `${was} m, ${worst} m/s off`);
+});
+
+test("whom a sensor knows is there once, where the sensor says; when it loses him he goes on", () => {
+  let most = 0, least = 9, at = 0;
+  const lead = { leadOne: { status: true, dRel: 30, vRel: 0, vLead: 15, yRel: 0, radar: true } };
+  drive(6, { stamped: true, told: looks([[1, "car", 35, 0.2, 15], [2, "car", 34, 3.5, 15]]), also: (st, now, t) => st.onRadar(t < 4 ? lead : { leadOne: { status: false } }, now), each: ({ cars }, t) => {
+    if (t < 1.5) return;
+    const there = cars.filter((c) => c.opacity > 0.05); most = Math.max(most, there.length); least = Math.min(least, cars.filter((c) => c.opacity > 0.6).length);
+    if (t < 4) at = there.find((c) => Math.abs(c.lateral) < 1.5).forward;
+  } });
+  assert.deepEqual([most, least], [2, 2]); assert.ok(at > 30 && at < 33.5, `${at}`);
+});
+
+test("one the Jetson tells badly is left out alone, and what is old is no news", () => {
+  for (const bad of [{ speed: 400 }, { across: -200 }, { kind: "ufo" }, { x: -3 }, { y: 99 }]) {
+    let last = null; const say = looks([[1, "car", 30, 3.4, 15]]);
+    drive(2, { stamped: true, told: (t) => { const m = say(t); return { ...m, others: [{ ...m.others[0], id: 9, ...bad }, ...m.others] }; }, each: ({ cars }) => { last = cars; } });
+    assert.deepEqual(last.map((c) => [c.kind, Math.round(c.lateral)]), [["car", 3]], JSON.stringify(bad));
+  }
+  let last = null; drive(4, { stamped: true, told: (t) => looks([[1, "car", 30, 3.4, 15]])(Math.min(t, 2)), each: ({ cars }) => { last = cars; } });
+  assert.equal(last.length, 0);
+});
+
+test("pretty mode shows them too, and nobody twice", () => {
+  const st = new LiveState(); st.advance(50); st.onCarState({ vEgo: 15, vEgoCluster: 15, gearShifter: "drive" }, 50, 0);
+  st.onModel({ laneLines: [-5.1, -1.7, 1.7, 5.1].map(line), laneLineProbs: [0.9, 0.9, 0.9, 0.9], roadEdges: [line(-8), line(8)], position: line(0) }, 50);
+  st.onRadar({ leadOne: { status: true, dRel: 30, vRel: 0, vLead: 15, yRel: 0, radar: true } }, 50);
+  const others = [[1, "car", 34, 0.2, 15], [2, "truck", 34, 3.5, 15], [3, "car", 40, -3.5, -12], [4, "ped", 12, 5, 0]].map(([id, kind, x, y, speed]) => ({ id, kind, x, y, speed, across: 0 }));
+  st.onRoadMarks({ valid: true, timestampEof: 50e9, othersEof: 49.9e9, others }, 50);
+  const cars = prettyInput(st, 50.02, [2, 2, 2, 1], 0, {}, null).cars.map((c) => [c.key, c.kind, Math.round(c.lateral) + 0, Math.sign(c.speed)]).sort();
+  assert.deepEqual(cars, [["L1", "car", 0, 1], ["j2", "truck", 4, 1], ["j3", "car", -3, -1], ["j4", "ped", 5, 1]]);  // L1: the radar's, and 1 is him
+  assert.equal(prettyInput(st, 51, [2, 2, 2, 1], 0, {}, null).cars.filter((c) => c.key.startsWith("j")).length, 0);
+});

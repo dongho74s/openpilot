@@ -1,12 +1,16 @@
 // FFSD mode's road users: one track each, on the ground (ffsd_clock.js), from the front radar and the stock camera together. The radar says
-// how far and how fast, the camera what it is, how wide and how far to the side; when one of them loses it the other goes on alone. Between
-// what they say a track goes on at its own speed; what is drawn glides to it.
+// how far and how fast, the camera what it is, how wide and how far to the side; when one of them loses it the other goes on alone. Whom
+// neither tells of is where the Jetson sees him in the road camera's picture (roadMarks.others): in a car without these sensors that is
+// everybody but the one we follow. Between what they say a track goes on at its own speed; what is drawn glides to it.
 import { SCENE_FAR_M, Z_NEAR, approach, objectKind, smooth } from './pretty_model.js';
 import { cameraObject, radarObject } from './state.js';
 import { Follow, settle } from './ffsd_clock.js';
 
 const CAMERA_LATE_S = 0.07, RADAR_LATE_S = 0.11, LEAD_LATE_S = 0.06;       // measured on logs: when what they say was so
 const FADE_S = 0.35, WAIT_S = 0.2, RADAR_WAIT_S = 0.6, HOLD_S = 0.45, PERSON_HOLD_S = 0.6;
+/** What the Jetson sees comes 6 times a second. Its directions are good, its distances a tenth off: where a sensor has spoken in this time it
+ * is not asked, and whoever is in line with him, and not much farther or nearer, is him. */
+const SEEN_HOLD_S = 0.7, SEEN_BETTER_S = 0.5, SEEN_FAR = 0.3, SEEN_ASIDE_M = 1.3;
 const KIND_AFTER_S = 0.6, KIND_FADE_S = 0.3, LANE_AFTER_S = 0.5, LANE_ROOM_M = 0.45;
 const FAR_M = 90, BACK_M = -7, SIDE_M = 9, SIDE_SMALL_M = 14, SIDE_FADE_M = 2, CLEAR_M = 2.6;
 const GLIDE = 5, GLIDE_MPS = 4, TURN = 4, TURN_MOST = Math.PI / 3;
@@ -30,13 +34,15 @@ class Track {
   constructor(t, x, y, vx, vy, kind, sure) {
     this.key = `t${++made}`; this.t = t; this.born = t; this.x = x; this.y = y; this.vx = vx; this.vy = vy;
     this.on = new Doubt(1.5, sure ? 1 : 6); this.side = new Doubt(0.8, 1.5);
-    this.camera = this.radar = this.told = -99; this.cameraId = this.radarId = 0; this.off = 0;     // off: how much further the camera puts it than the radar
+    this.camera = this.radar = this.told = this.seen = -99; this.cameraId = this.radarId = this.seenId = 0; this.off = 0;     // off: how much further the camera puts it than the radar
     this.kind = kind; this.next = kind; this.nextFor = 0; this.old = null; this.mix = 1; this.width = 0;
     this.left = new Float64Array(2); this.going = new Float64Array(2); this.show = 0; this.shown = false; this.lead = false; this.oncoming = false;
     this.turn = new Follow(); this.lane = null; this.laneFor = 0; this.shift = new Follow(); this.glow = 0; this.confirmed = false; this.heard = 0;
   }
   at(t) { const d = t - this.t; return [this.x + this.vx * d, this.y + this.vy * d]; }
-  get last() { return Math.max(this.camera, this.radar, this.told); }
+  get last() { return Math.max(this.camera, this.radar, this.told, this.seen); }
+  /** When somebody told of it last who measures. */
+  get measured() { return Math.max(this.camera, this.radar, this.told); }
   /** What was seen at `t` from the pose p: dx, dy (metres on and to the right of where it should have been), noise of either, rate: how much
    * faster it goes on than it should (or null) and its noise. */
   correct(t, p, now, dx, dy, noise, noiseSide, rate = null, noiseRate = 1) {
@@ -67,7 +73,7 @@ class Track {
 }
 
 export class Tracks {
-  constructor() { this.all = []; this.t = null; this.beside = new Map(); this.names = new Map(); this.sin = 0; this.cos = 1; }
+  constructor() { this.all = []; this.t = null; this.beside = new Map(); this.names = new Map(); this.sin = 0; this.cos = 1; this.ox = this.oy = 0; }
   /** The name under which a car of the blind spot radar's is drawn now. */
   named(key) { return this.names.get(key) ?? key; }
   reset() { this.all = []; this.t = null; this.beside.clear(); }
@@ -128,6 +134,32 @@ export class Tracks {
       k.radar = t; k.radarId = o.id; k.dyn = o.dyn;
     }
   }
+  /** What the Jetson has seen in the picture taken at t: [{ id, kind, x, y (right), speed, across }]. */
+  look(seen, t, clock, now) {
+    const p = clock.at(t), c = Math.cos(p.h), s = Math.sin(p.h), sure = (k) => t - k.measured < SEEN_BETTER_S;
+    const apart = (k, o, x, y) => {
+      const mine = FAMILY[k.kind], other = FAMILY[o.kind], known = Math.max(k.camera, k.seen) > t - 1;
+      if ((mine !== other && (known || mine === 3 || other === 3)) || x < 1) return 1;
+      const aside = Math.abs(o.y - y * o.x / Math.max(2, x)) / (SEEN_ASIDE_M + 0.015 * o.x), far = Math.abs(Math.log(o.x / x)) / (SEEN_FAR + 3 / o.x);
+      if (aside < 1 && far < 1) return (aside + far) / 2.01;
+      return k.seenId === o.id && !sure(k) && aside < 4 && far < 2 ? 0.99 : 1;      // it has followed him from picture to picture
+    };
+    this.pair(seen, t, p, 'seen', (k, o, dx, dy) => { const far = apart(k, o, o.x - dx, o.y - dy); return far < 1 && sure(k) ? far - 0.25 : far; });
+    for (const o of seen) {
+      let k = o.track;
+      if (!k) {
+        if (!(o.x < FAR_M && Math.abs(o.y) < sideOf(o.kind) + 1)) continue;
+        // in line with one whom a sensor knows, who is somebody else in the picture already: him again
+        if (this.all.some((other) => { if (!sure(other)) return false; const [gx, gy] = other.at(t), ax = gx - p.x, ay = gy - p.y; return apart(other, o, ax * c - ay * s, ax * s + ay * c) < 1; })) continue;
+        k = this.start(t, p, o, o.kind, o.kind === 'ped' ? 0 : o.speed, o.kind === 'ped'); o.dx = o.dy = 0;
+        k.on = new Doubt(0.6 + 0.07 * o.x, o.kind === 'ped' ? 1.5 : 4);
+        if (o.kind !== 'ped') { k.vx += o.across * s; k.vy += o.across * c; k.side = new Doubt(0.8, 3); }      // he may cross our way
+      }
+      if (!sure(k)) k.correct(t, p, now, o.dx, o.dy, 0.6 + 0.07 * o.x, 0.25 + 0.012 * o.x, o.kind === 'ped' ? null : o.speed - (k.vx * c - k.vy * s), 3);
+      if (k.camera < t - 1) { k.seenAs = o.kind; k.width = o.kind === 'truck' ? 2.5 : 1.9; k.toUs = o.speed < -2; }
+      k.seen = t; k.seenId = o.id; k.confirmed = true;
+    }
+  }
   /** Whom the comma follows: { x, y (right), speed, radar }, told at t. */
   follow(lead, t, clock, now) {
     const p = clock.at(t - LEAD_LATE_S), c = Math.cos(p.h), s = Math.sin(p.h);
@@ -150,19 +182,20 @@ export class Tracks {
   hold(t) { for (const k of this.all) if (k.lead) k.told = Math.max(k.told, t); }
 
   /** Once a drawn frame. frames: LiveState.seen, emptied here; beside: the cars the blind spot radar means [{ key, side (0 left), forward }];
-   * lines: our road (ffsd_lines.js) or null. Returns view.cars. */
-  update(frames, clock, t, beside, lines, lamps) {
+   * lines: our road (ffsd_lines.js) or null; others: what the Jetson has seen meanwhile, { at, all }, or null. Returns view.cars. */
+  update(frames, clock, t, beside, lines, lamps, others = null) {
     const dt = this.t === null ? 0 : t - this.t; this.t = t;
-    this.sin = clock.sin; this.cos = clock.cos;
+    this.sin = clock.sin; this.cos = clock.cos; this.ox = clock.x; this.oy = clock.y;
     this.take(frames, clock, t);
+    if (others && t - others.at < 1) this.look(others.all, others.at, clock, t);
     const out = [], { cos: c, sin: s } = clock;
     for (const k of this.all) {
       const age = t - k.last, alone = k.camera < 0 && !k.confirmed, [gx, gy] = k.drawn(t, dt), dx = gx - clock.x, dy = gy - clock.y;
       let x = dx * c - dy * s, y = dx * s + dy * c;
       const on = k.vx * c - k.vy * s, across = k.vx * s + k.vy * c, speed = Math.hypot(on, across);
-      if (age < 0.3) k.become(k.camera > t - 1 ? objectKind({ car: 1, truck: 2, moto: 3, ped: 4 }[k.seenAs], k.width) : k.kind, dt);
+      if (age < 0.3) k.become(Math.max(k.camera, k.seen) > t - 1 ? objectKind({ car: 1, truck: 2, moto: 3, ped: 4 }[k.seenAs], k.width) : k.kind, dt);
       k.mix = approach(k.mix, 1, dt, KIND_FADE_S); if (k.mix >= 1) k.old = null;
-      const room = k.show > 0 ? 1.5 : 0, here = x > BACK_M - room && x < FAR_M + 3 * room && Math.abs(y) < sideOf(k.kind) + room && age < (k.kind === 'ped' ? PERSON_HOLD_S : HOLD_S);
+      const room = k.show > 0 ? 1.5 : 0, here = x > BACK_M - room && x < FAR_M + 3 * room && Math.abs(y) < sideOf(k.kind) + room && age < (t - k.seen < SEEN_HOLD_S ? SEEN_HOLD_S : k.kind === 'ped' ? PERSON_HOLD_S : HOLD_S);
       const wanted = here && k.heard > 2 && (t - k.born > (alone ? RADAR_WAIT_S : k.on.c < 9 ? WAIT_S : 2 * WAIT_S) || k.lead) && !this.covered(k, t);
       if (wanted && !k.shown) { k.shown = true; k.left.fill(0); k.going.fill(0); [x, y] = this.adopt(k, clock, t, beside, lines, [x, y]); }
       k.show = approach(k.show, wanted ? 1 : 0, dt, FADE_S);
@@ -202,13 +235,13 @@ export class Tracks {
   }
   /** Two of them where only one can be: the one the camera knows stays, or the older. */
   covered(k, t) {
-    const [x, y] = k.at(t);
+    const [x, y] = k.at(t), only = k.measured < t - SEEN_BETTER_S, away = only ? Math.hypot(x - this.ox, y - this.oy) : 0;      // (whom only the Jetson sees may be as far off as his distance is)
     for (const o of this.all) {
       if (o === k || t - o.last > 0.3 || o.kind === 'ped' || k.kind === 'ped') continue;
-      const better = (o.lead - k.lead) || ((o.camera > t - 0.5) - (k.camera > t - 0.5)) || (k.born - o.born) || (o.key < k.key ? 1 : -1);
+      const better = (o.lead - k.lead) || ((o.measured > t - 0.5) - (k.measured > t - 0.5)) || (only && o.seen - k.seen) || ((o.camera > t - 0.5) - (k.camera > t - 0.5)) || (k.born - o.born) || (o.key < k.key ? 1 : -1);
       if (!(better > 0)) continue;
       const [a, b] = o.at(t), dx = a - x, dy = b - y;
-      if (Math.hypot(dx, dy) < 2.2 || (Math.hypot(dx, dy) < 6 && Math.abs(dx * this.sin + dy * this.cos) < 1.6)) return true;
+      if (Math.hypot(dx, dy) < 2.2 || (Math.hypot(dx, dy) < 6 + 0.12 * away && Math.abs(dx * this.sin + dy * this.cos) < 1.6 + 0.015 * away)) return true;
     }
     return false;
   }

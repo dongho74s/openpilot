@@ -709,6 +709,19 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
           inner: { kind: "list<float32>", offset: 2 },  // on the middle of our road before and behind the junction
         } },
       },
+      othersEof: { kind: "uint64", offset: 4 },     // when the picture was taken that shows them, 0: nobody looks
+      others: {   // who else is on the road, as the Jetson sees them in the road camera's picture
+        kind: "list<struct>",
+        offset: 12,
+        schema: { fields: {
+          id: { kind: "uint32", offset: 0 },
+          kind: { kind: "enum", offset: 2, values: ["car", "truck", "moto", "ped"] },
+          x: { kind: "float32", offset: 2 },         // the near end, ahead of the camera and to the right
+          y: { kind: "float32", offset: 3 },
+          speed: { kind: "float32", offset: 4 },     // over the ground along our way
+          across: { kind: "float32", offset: 5 },    // and across it, to the right
+        } },
+      },
       posts: {   // delineators and bollards standing on the road
         kind: "list<struct>",
         offset: 2,
