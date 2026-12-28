@@ -64,15 +64,16 @@ export const PRETTY_CSS = `
 
 const TEXT = {
   ko: { connecting: '연결 중…', receiving: '수신 중', open: '연결됨 · 시동을 켜면 표시', idleTitle: '콤마에 연결됨',
-    idleBody: '시동을 켜면 주행 화면이 나옵니다', theme: '밝게·어둡게 바꾸기', failTitle: '주행 데이터에 연결하지 못했습니다',
+    idleBody: '시동을 켜면 주행 화면이 나옵니다', waitTitle: '주행 데이터를 기다리는 중', waitBody: '연결이 느리면 늦게 나올 수 있습니다', theme: '밝게·어둡게 바꾸기', failTitle: '주행 데이터에 연결하지 못했습니다',
     failBody: '원격 접속에서는 볼 수 없습니다. 콤마와 같은 망(핫스팟·와이파이)에서 열어 주세요.' },
   en: { connecting: 'Connecting…', receiving: 'Receiving', open: 'Connected · shows when the car is on', idleTitle: 'Connected to the comma',
-    idleBody: 'The drive view appears when the car is on', theme: 'Switch light / dark', failTitle: 'Cannot reach the drive data',
+    idleBody: 'The drive view appears when the car is on', waitTitle: 'Waiting for the drive data', waitBody: 'It may come late over a slow connection', theme: 'Switch light / dark', failTitle: 'Cannot reach the drive data',
     failBody: 'Not available over remote access. Open it on the same network as the comma (hotspot or Wi-Fi).' },
   zh: { connecting: '正在连接…', receiving: '接收中', open: '已连接 · 车辆启动后显示', idleTitle: '已连接 comma',
-    idleBody: '车辆启动后显示行驶画面', theme: '切换明暗', failTitle: '无法连接行驶数据',
+    idleBody: '车辆启动后显示行驶画面', waitTitle: '正在等待行驶数据', waitBody: '连接较慢时可能会延迟', theme: '切换明暗', failTitle: '无法连接行驶数据',
     failBody: '远程访问时不可用。请在与 comma 相同的网络（热点或 Wi-Fi）中打开。' },
 };
+const CAR_ON_S = 4;              // the last word of the car or of the model counts so long for what is said while nothing comes
 const viewText = (doc) => TEXT[String(doc.documentElement?.lang || 'ko').toLowerCase().split(/[-_]/)[0]] || TEXT.en;
 
 export function injectPrettyStyle(doc, id = PRETTY_STYLE_ID, css = PRETTY_CSS) {
@@ -2020,10 +2021,12 @@ export function createPrettyView(options = {}) {
     conn.className = live ? 'ctp-conn is-live' : (open ? 'ctp-conn is-idle' : 'ctp-conn');
     // never connected after a few seconds: most often remote access, which does not carry /ws/viz
     const failed = running && !open && !everOpen && performance.now() - startedAt > 5000;
-    idleTitle.textContent = failed ? T.failTitle : T.idleTitle; idleBody.textContent = failed ? T.failBody : T.idleBody;
+    // the car is on as long as its speed comes: then what is missing is only late. A short gap says nothing at all
+    const on = open && t - st.rx.raw < CAR_ON_S, gap = open && t - st.rx.model < CAR_ON_S;
+    idleTitle.textContent = failed ? T.failTitle : on ? T.waitTitle : T.idleTitle; idleBody.textContent = failed ? T.failBody : on ? T.waitBody : T.idleBody;
     if (open) everOpen = true;
     own?.settle();
-    idle.hidden = !((open && !live) || failed);
+    idle.hidden = !((open && !live && !gap) || failed);
     themeButton.title = T.theme; themeButton.setAttribute('aria-label', T.theme);
   }
 

@@ -26,6 +26,10 @@ the latest carState is checked to notice the car starting. The shared raw hub, b
 contrast, polls carState at 60 Hz and retries silent services every 10 ms (+3.2 % with the car off).
 The clients of /ws/viz and /ws/viz_can are sent to one after the other, as ever. One of /ws/viz?navi=1 has a queue of its own with
 the newest of each service: however slow it is, the phone does not wait for it. The time a CAN batch waits there counts as its frames' age.
+The kernel alone holds up to 4 MB for a slow connection, half a minute of all this, and what is in there goes out in order: the page fell
+behind more and more (measured on the comma: 6 s after 23 s at 100 KB/s, 13 s at 60). So the page says how many messages it has got
+("got 123"), and only so much is on its way to it as gets there without waiting; what is newest goes next. For one that has to wait the
+big messages are compressed: half as much to send, for 2 % of one core, and only then.
 Everything runs only while a client is connected. Read-only: never publishes cereal messages and never sends CAN.
 """
 from __future__ import annotations
@@ -34,6 +38,7 @@ import asyncio
 import json
 import struct
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -67,6 +72,10 @@ CAN_NAME = 'vizCan'
 MARKS_WANTED = Path('/dev/shm/road-marks-wanted')
 MARKS_WANTED_S = 1.0
 MAX_FRAMES = 4000
+# How much may be on its way to a page that says what it has got, in bytes: more while it gets there as fast as ever, less when it has to wait
+ROOM_LEAST, ROOM_FIRST, ROOM_MOST, ROOM_STEP = 6_000, 24_000, 200_000, 1_000
+WAITS_S = 0.15                   # longer than the fastest way there and back: it waits somewhere
+SLOW_S, BIG = 30., 1000          # so long after that, messages of so many bytes are compressed
 WANTED: dict[int, frozenset[int]] = {
   # bus 1 (object/camera): lane info 0x350-0x356, camera objects 0x420-0x42C / 0x440-0x44C, radar 0x460-0x47F, LHT 0x135
   1: frozenset(set(range(0x350, 0x357)) | set(range(0x420, 0x42D)) | set(range(0x440, 0x44D)) | set(range(0x460, 0x480)) | {0x135}),
@@ -263,11 +272,31 @@ def _older(data: bytes, ms: int) -> bytes:
 class _Outbox:
   """What waits for one web client. Its connection may be slow: then it gets the newest of each service, and nobody else waits for it."""
 
-  def __init__(self, ws: Any, failed: Any) -> None:
-    self.ws, self.failed = ws, failed
+  def __init__(self, ws: Any, failed: Any, squeeze: int = 0) -> None:
+    self.ws, self.failed, self.squeeze = ws, failed, squeeze      # squeeze: as deflate's window was agreed upon, 0: it cannot
     self.waiting: dict[str, tuple[bytes, float]] = {}      # and since when
     self.ready = asyncio.Event()
+    # what is on its way: how manieth it is, when it was sent and its size. told: the page says what it has got (an older one does not)
+    self.told, self.count, self.sent, self.away = False, 0, deque(), 0
+    self.room, self.fastest, self.less = float(ROOM_FIRST), float('inf'), 0
+    self.slow = -SLOW_S
+    self.free = asyncio.Event()
     self.task = asyncio.create_task(self._run())
+
+  def got(self, count: int) -> None:
+    """The page has got so many of them."""
+    self.told, took, now = True, None, time.monotonic()
+    while self.sent and self.sent[0][0] <= count:
+      number, when, size = self.sent.popleft()
+      self.away -= size
+      took = now - when
+    if took is not None:
+      self.fastest = min(took, self.fastest * 1.002)         # it may get slower for good
+      if took < self.fastest + WAITS_S:
+        self.room = min(self.room + ROOM_STEP, ROOM_MOST)
+      elif number > self.less:                               # once for all that is on its way now
+        self.room, self.less, self.slow = max(self.room * .6, ROOM_LEAST), self.count, now
+    self.free.set()
 
   def put(self, name: str, data: bytes) -> None:
     self.waiting[name] = data, time.monotonic()      # one that still waits keeps its place in the queue
@@ -279,10 +308,21 @@ class _Outbox:
         await self.ready.wait()
         while self.waiting:
           name = next(iter(self.waiting))
+          while self.told and self.away and self.away + len(self.waiting[name][0]) > self.room:
+            self.free.clear()
+            await self.free.wait()
           data, since = self.waiting.pop(name)
           if name == CAN_NAME:                       # the other services carry the time they were made; here only the age tells it
             data = _older(data, int((time.monotonic() - since) * 1000))
-          await self.ws.send_bytes(data)
+          self.count += 1
+          self.sent.append((self.count, time.monotonic(), len(data)))
+          self.away += len(data)
+          if not self.told and len(self.sent) > 1000:        # nobody counts them
+            self.away -= self.sent.popleft()[2]
+          if self.squeeze and len(data) >= BIG and time.monotonic() < self.slow + SLOW_S:
+            await self.ws.send_bytes(data, self.squeeze)
+          else:
+            await self.ws.send_bytes(data)
         self.ready.clear()
     except Exception:
       self.failed(self.ws)
@@ -298,11 +338,11 @@ class VizHub:
     self.task: asyncio.Task | None = None
     self._messaging, self._log = messaging, log_module
 
-  async def register(self, ws: Any, kind: str) -> None:
+  async def register(self, ws: Any, kind: str, squeeze: int = 0) -> None:
     self.unregister(ws)
     self.clients[ws] = kind
     if kind == 'viz+navi':
-      self.outboxes[ws] = _Outbox(ws, self.unregister)
+      self.outboxes[ws] = _Outbox(ws, self.unregister, squeeze)
     if self.task is None or self.task.done():
       self.task = asyncio.create_task(self._loop())
 
@@ -311,6 +351,12 @@ class VizHub:
     outbox = self.outboxes.pop(ws, None)
     if outbox is not None:
       outbox.task.cancel()
+
+  def heard(self, ws: Any, text: str) -> None:
+    """"got 123" from a page: so many messages have come there."""
+    word, _, count = text[:32].partition(' ')
+    if word == 'got' and count.isascii() and count.isdigit() and ws in self.outboxes:
+      self.outboxes[ws].got(int(count))
 
   async def _send(self, kinds: tuple[str, ...], name: str, data: bytes) -> None:
     for ws, k in list(self.clients.items()):
@@ -403,16 +449,27 @@ class VizHub:
       socks.clear(); can_sock = None
 
 
+def _on_demand(ws: Any) -> int:
+  """Of a connection that agreed to compress: from now on only what is asked for is. Returns with which window, 0 if it cannot."""
+  writer = getattr(ws, '_writer', None)
+  if not getattr(ws, 'compress', 0) or not getattr(writer, 'compress', 0):
+    return 0
+  window, writer.compress = writer.compress, 0
+  return window
+
+
 async def _serve(request: web.Request, kind: str, hello: dict) -> web.WebSocketResponse:
   hub: VizHub = request.app['viz_hub']
-  ws = web.WebSocketResponse(heartbeat=20, compress=False)
+  ws = web.WebSocketResponse(heartbeat=20, compress=kind == 'viz+navi')
   await ws.prepare(request)
   await ws.send_str(json.dumps(hello))
-  await hub.register(ws, kind)
+  await hub.register(ws, kind, _on_demand(ws))
   try:
     async for msg in ws:
       if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.ERROR):
         break
+      if msg.type == WSMsgType.TEXT:
+        hub.heard(ws, msg.data)
   finally:
     hub.unregister(ws)
   return ws
@@ -421,7 +478,7 @@ async def _serve(request: web.Request, kind: str, hello: dict) -> web.WebSocketR
 async def ws_viz(request: web.Request) -> web.WebSocketResponse:
   navi = request.query.get('navi') == '1'
   services = {k: v for k, v in SERVICE_INTERVALS.items() if navi or k not in OPT_IN_SERVICES}
-  return await _serve(request, 'viz+navi' if navi else 'viz', {'type': 'hello', 'stream': 'viz', 'version': 1, 'services': services,
+  return await _serve(request, 'viz+navi' if navi else 'viz', {'type': 'hello', 'stream': 'viz', 'version': 1, 'services': services, 'got': navi,
                                                               'can': CAN_NAME, 'canVersion': VERSION,
                                                               'canIntervalMs': int(INTERVAL_S * 1000)})
 

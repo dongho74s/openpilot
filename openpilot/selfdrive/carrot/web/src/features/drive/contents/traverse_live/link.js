@@ -14,6 +14,9 @@ const HUD = new Set(['carState', 'selfdriveState', 'carrotMan']);
 // What moves by itself: the view places these by when the comma sent them (seconds of its own clock, 0 where that is not known).
 const TIMED = new Set(['carState', 'modelV2', 'radarState']);
 const td = new TextDecoder();
+// The comma wants to know how much of what it sent has come (its hello says so): it sends no more than gets here without waiting, so that a
+// slow connection shows less often what is, and not in full what was. Said at once after so many bytes, else a little later.
+const GOT_BYTES = 8000, GOT_MS = 40;
 /** Event.logMonoTime, the first number of a capnp Event, in seconds; 0 where it cannot be read. */
 export function eventTime(u8) {
   if (u8.length < 24) return 0;
@@ -75,8 +78,21 @@ export class TraverseLiveLink {
     ws.binaryType = 'arraybuffer';
     this.stat[kind] = 'connecting'; this.h.status?.(this.stat);
     ws.onopen = () => { opened = true; this.stat[kind] = 'open'; this.h.status?.(this.stat); };
+    let count = 0, bytes = 0, asks = false, timer = 0;
+    const got = () => {
+      if (timer) { clearTimeout(timer); this.timers.delete(timer); timer = 0; }
+      bytes = 0;
+      try { ws.send(`got ${count}`); } catch (_) { /* it is closing */ }
+    };
     ws.onmessage = (ev) => {
-      if (typeof ev.data === 'string') return;            // hello
+      if (typeof ev.data === 'string') {                  // hello
+        try { asks = kind === 'viz' && JSON.parse(ev.data).got === true; } catch (_) { asks = false; }
+        if (asks) got();
+        return;
+      }
+      count += 1; bytes += ev.data.byteLength;
+      if (asks && bytes >= GOT_BYTES) got();
+      else if (asks && !timer) { timer = setTimeout(got, GOT_MS); this.timers.add(timer); }
       const t = performance.now() / 1000; const u8 = new Uint8Array(ev.data); this.bytes += u8.length;
       if (kind === 'can') this.onCan(u8, t); else this.onRaw(u8, t);
     };

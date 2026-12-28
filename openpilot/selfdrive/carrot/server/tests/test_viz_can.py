@@ -383,3 +383,58 @@ def test_a_web_page_that_is_gone_is_forgotten_and_the_order_is_the_loops():
   left, (clients, outboxes) = asyncio.run(run())
   assert left == {page, phone} and clients == {phone} and not outboxes
   assert _names(page)[:len(SERVICE_INTERVALS)] == list(SERVICE_INTERVALS)
+
+
+def test_a_page_that_says_what_it_has_got_is_sent_no_more_than_gets_there():
+  """a connection for 25 KB/s with room for a minute of it on the way: what comes out of there is new, and the big ones are compressed"""
+  size = {'modelV2': 8800, 'roadMarks': 2500}
+
+  class Pipe(_WS):
+    way, squeezed = [], 0
+
+    async def send_bytes(self, data, compress=None):       # it takes everything at once, as the kernel does
+      self.squeezed += compress == 15
+      self.way.append((data, len(data) // 2 if compress else len(data)))
+
+  def feed(name):
+    return f'{time.monotonic()} '.encode().ljust(size.get(name, 500), b'.')
+
+  hub, page, late = VizHub(_Messaging(feed, []), log), Pipe(), []
+
+  async def arrive(says):
+    for count in range(1, 10_000):
+      while not page.way:
+        await asyncio.sleep(.002)
+      data, much = page.way.pop(0)
+      await asyncio.sleep(much / 25_000)
+      late.append(time.monotonic() - float(_demux(data)[1].split()[0]))
+      if says:
+        hub.heard(page, f'got {count}')
+
+  async def run(says):
+    late.clear(); page.way.clear()
+    await hub.register(page, 'viz+navi', 15)
+    if says:
+      hub.heard(page, 'got 0')
+    there = asyncio.create_task(arrive(says))
+    await asyncio.sleep(4)
+    there.cancel(); hub.unregister(page)
+    await asyncio.wait_for(hub.task, 1.0)
+    return late[-10:]
+  assert min(asyncio.run(run(False))) > 2 and not page.squeezed      # an older page: as before
+  assert max(asyncio.run(run(True))) < 1.2 and page.squeezed > 5
+
+
+def test_nothing_else_from_a_page_counts():
+  hub, page = VizHub(_Messaging(lambda name: None, []), log), _WS()
+
+  async def run():
+    await hub.register(page, 'viz+navi')
+    for text in ('', 'got', 'got x', 'got -1', 'hello 3', 'got \u0663'):
+      hub.heard(page, text)
+    hub.heard(_WS(), 'got 3')                                # nobody we know
+    told = hub.outboxes[page].told
+    hub.unregister(page)
+    await asyncio.wait_for(hub.task, 1.0)
+    return told
+  assert asyncio.run(run()) is False

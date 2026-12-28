@@ -228,3 +228,38 @@ test("3D view: a raw radar target is shown only after 0.8 s without a break, cam
   out = t2.update(0.05, [camera("v4", 20.5, 0.3), camera("v5")]);
   assert.equal(out.length, 2);
 });
+
+test("the page says how much has come, at once or soon after, and only to a comma that wants to know", async () => {
+  const messages = [], decoder = { decodeHudEvent: () => null, decodeOverlayEvent: () => null, decodeReplayEvent: () => null };
+  class Socket extends FakeSocket { send(text) { messages.push(text); } }
+  const frame = (length) => { const out = new Uint8Array(length); out[0] = 1; out[1] = 97; return out.buffer; };
+  const open = (hello) => {
+    FakeSocket.all = []; messages.length = 0;
+    const link = new TraverseLiveLink({}, { base: "ws://c:7000", WebSocket: Socket, decoder: () => decoder, navi: true });
+    link.start();
+    const ws = FakeSocket.all[0];
+    ws.onopen(); ws.onmessage({ data: hello });
+    return { link, ws };
+  };
+  const { link, ws } = open(JSON.stringify({ type: "hello", got: true }));
+  assert.deepEqual(messages, ["got 0"]);
+  for (let i = 0; i < 3; i++) ws.onmessage({ data: frame(100) });
+  assert.deepEqual(messages, ["got 0"]);                        // not one for each
+  ws.onmessage({ data: frame(9000) });
+  assert.deepEqual(messages, ["got 0", "got 4"]);
+  ws.onmessage({ data: frame(100) });
+  await new Promise((done) => setTimeout(done, 90));
+  assert.deepEqual(messages, ["got 0", "got 4", "got 5"]);      // the last one is told, too, or the comma would wait for it
+  ws.onmessage({ data: frame(100) });
+  link.stop();
+  await new Promise((done) => setTimeout(done, 90));
+  assert.equal(messages.length, 3);
+
+  for (const hello of [JSON.stringify({ type: "hello" }), "no JSON"]) {
+    const older = open(hello);
+    older.ws.onmessage({ data: frame(9000) });
+    await new Promise((done) => setTimeout(done, 60));
+    assert.deepEqual(messages, []);
+    older.link.stop();
+  }
+});
