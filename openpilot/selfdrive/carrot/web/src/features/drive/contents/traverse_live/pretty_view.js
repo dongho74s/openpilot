@@ -3,6 +3,7 @@
 // data; nothing is rendered there. Drawing follows cluster_layout2_draw.py; geometry and text live in pretty_model.js.
 import { LiveState, NAVI_FRESH_S, RADAR_STALE_S, STALE_S, detections, laneTypes } from './state.js';
 import { LaneFilter } from './lanes.js';
+import { LaneKeeper } from './pretty_change.js';
 import { BSM_ADDR, BSM_BUS, BsmCars, sideLaneY, withHistory } from './bsm_cars.js';
 import { TraverseLiveLink } from './link.js';
 import * as M from './pretty_model.js';
@@ -1912,7 +1913,7 @@ export function createPrettyView(options = {}) {
   view.append(canvas, idle, conn, themeButton);
   root.append(view);
 
-  const st = new LiveState(), LF = new LaneFilter(), smoother = new M.PrettySmoother(), roadPaint = new RoadPaint();
+  const st = new LiveState(), LF = new LaneFilter(), smoother = new M.PrettySmoother(), keeper = new LaneKeeper(), roadPaint = new RoadPaint();
   const musicFeed = options.musicFeed || createMusicFeed(target);
   // what each cell of the vehicle card shows: the external HUD's own ClusterHudVehicleSlot1..4 (carrot web Connected devices >
   // External HUD > Vehicle Card), read every 5 s so a change shows here too
@@ -2022,7 +2023,7 @@ export function createPrettyView(options = {}) {
     const c0 = performance.now();
     const types = laneTypes(st, t).map((x, i) => LF.stableType(i, x, t));
     const input = prettyInput(st, t, types, Date.now(), leadMemo, bsmMemo);
-    const sview = motion ? motion.update(input, st, t, types) : smoother.update(input, t);
+    const sview = motion ? motion.update(input, st, t, types) : smoother.update(keeper.update(input, st, t, types), t);
     if (!motion) sview.road = roadPaint.update(input.road, sview, t);
     lastView = sview;
     const d3fc = st.frame(0, 0x3FC, t, 2.0), tripNow = trip.snapshot();

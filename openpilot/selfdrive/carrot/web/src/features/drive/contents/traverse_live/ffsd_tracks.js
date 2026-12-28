@@ -8,7 +8,7 @@ import { Follow, settle } from './ffsd_clock.js';
 const CAMERA_LATE_S = 0.07, RADAR_LATE_S = 0.11, LEAD_LATE_S = 0.06;       // measured on logs: when what they say was so
 const FADE_S = 0.35, WAIT_S = 0.2, RADAR_WAIT_S = 0.6, HOLD_S = 0.45, PERSON_HOLD_S = 0.6;
 const KIND_AFTER_S = 0.6, KIND_FADE_S = 0.3, LANE_AFTER_S = 0.5, LANE_ROOM_M = 0.45;
-const FAR_M = 90, BACK_M = -7, SIDE_M = 9, SIDE_SMALL_M = 14, SIDE_FADE_M = 2;
+const FAR_M = 90, BACK_M = -7, SIDE_M = 9, SIDE_SMALL_M = 14, SIDE_FADE_M = 2, CLEAR_M = 2.6;
 const GLIDE = 5, GLIDE_MPS = 4, TURN = 4, TURN_MOST = Math.PI / 3;
 const FAMILY = { car: 1, truck: 1, moto: 2, ped: 3 };
 /** A radar target that is a car by the radar's own word: sure, and it moves or has moved. */
@@ -240,19 +240,22 @@ export class Tracks {
     }
     return [x, y];
   }
-  /** Cars beside and behind us: in the middle of the lane next to ours. */
+  /** Cars beside and behind us: in the middle of the lane next to ours, but never nearer to us than CLEAR_M: while we change lanes that middle
+   * comes under our car. When we are over the line another lane is next to ours: they glide over to it. */
   behind(beside, clock, t, dt, lines) {
     const out = [], heard = new Set();
     for (const b of beside) {
       heard.add(b.key);
       let o = this.beside.get(b.key);
-      if (!o) { o = { x: b.forward, speed: 0, show: 0, glow: 0, follow: new Follow(b.forward), last: b.forward, taken: false, side: b.side }; this.beside.set(b.key, o); }
+      if (!o) { o = { x: b.forward, speed: 0, show: 0, glow: 0, follow: new Follow(b.forward), last: b.forward, taken: false, side: b.side, over: new Follow(0) }; this.beside.set(b.key, o); }
       if (dt > 0) o.speed += ((b.forward - o.last) / dt - o.speed) * Math.min(1, dt / 0.3);
       o.last = b.forward; o.x = o.follow.to(b.forward, 3, dt, 12);
     }
     for (const [key, o] of this.beside) {
       const side = o.side ? 1 : -1, x = o.x, w = lines?.width || 3.4;
-      o.y = lines ? lines.at(lines.lat, Math.max(-20, x + 2)) + side * w / lines.at(lines.cos, Math.max(-20, x + 2)) : side * w;
+      if (lines && o.road === lines && o.lanes !== lines.lanes) o.over.jump(o.over.value + (lines.lanes - o.lanes) * -w);
+      o.road = lines; o.lanes = lines?.lanes;
+      o.y = side * Math.max(CLEAR_M, side * ((lines ? lines.at(lines.lat, Math.max(-20, x + 2)) + side * w / lines.at(lines.cos, Math.max(-20, x + 2)) : side * w) + o.over.to(0, 3, dt)));
       if (o.taken) { this.beside.delete(key); continue; }
       o.show = approach(o.show, heard.has(key) ? 1 : 0, dt, FADE_S); o.glow = approach(o.glow, heard.has(key) ? 1 : 0, dt, 0.25);
       if (o.show <= 0 && !heard.has(key)) { this.beside.delete(key); continue; }

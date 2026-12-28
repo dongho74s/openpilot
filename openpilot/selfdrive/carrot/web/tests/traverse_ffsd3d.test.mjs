@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import * as M from "../src/features/drive/contents/traverse_live/pretty_model.js";
-import { AutoView, Camera, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, driveZoom, junctionAhead, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
+import { AutoView, Camera, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, curveAhead, driveZoom, junctionAhead, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
 import { ffsdLayout } from "../src/features/drive/contents/traverse_live/ffsd_layout.js";
 import { CAR_SCALE } from "../src/features/drive/contents/traverse_live/ffsd_look.js";
 import { LAMPS, readMesh } from "../src/features/drive/contents/traverse_live/ffsd_mesh.js";
@@ -131,6 +131,42 @@ test("the width is that of the lanes our way, or else from one end of the road t
   assert.equal(roadWidth({ road: { strip: null, lines: lines(1, 1) } }), 14);
   assert.equal(roadWidth({ road: { strip: null, lines: lines(1, 0) } }), null, "an end nobody sees");
   assert.equal(roadWidth({ road: null }), null);
+});
+
+/** A way that bends evenly with this radius (m; to the right, less than 0 to the left), so many metres of it. */
+const bend = (radius, long = 40) => Array.from({ length: Math.round(long) + 1 }, (_, i) => [Math.abs(radius) * Math.sin(i / Math.abs(radius)), radius * (1 - Math.cos(i / Math.abs(radius)))]);
+test("how far it turns with the curve ahead: 1.7 times the way 6 to 14 m on, less 4 degrees, up to 36", () => {
+  const says = (v, radius) => { const s = Math.min(14, Math.max(6, 1.6 * v)); return Math.max(0, Math.min(40, 1.7 * s / radius / 2 / RAD) - 4); };       // (seen from where it begins a bow of s metres lies half as far round as it runs then)
+  for (const [v, radius] of [[2, 30], [5, 12], [8, 40], [12, 60], [20, 25], [15, 400]]) for (const side of [-1, 1]) assert.ok(near(curveAhead(bend(side * radius), v) / RAD, side * says(v, radius), 0.05), `${v} m/s, ${side * radius} m: ${curveAhead(bend(side * radius), v) / RAD}`);
+  assert.equal(curveAhead(bend(400), 15), 0);
+  assert.ok(near(curveAhead(bend(12, 5), 8) / RAD, 1.7 * 5 / 12 / 2 / RAD - 4, 0.1), "no further on than it goes");
+  for (const none of [bend(12, 3), [], [[0, 0]], undefined]) assert.equal(curveAhead(none, 8), 0);
+});
+
+test("in a curve the eye goes around our car to its outside: the back of the car stays where it is on the screen", () => {
+  for (const [w, h] of SCREENS) for (const side of [-1, 1]) {
+    const base = viewBase(scene(w, h)), tops = topPoses(base), auto = new AutoView(), rear = () => new Sight(base, auto.pose(base, tops)).at(0, M.REAR_M);
+    const run = (now, seconds) => { for (let i = 0; i < seconds * 60; i++) auto.update({ kph: 25, reverse: false, width: 10.5, bend: 0, speed: 7, ...now }, 1 / 60); };
+    run({}, 1);
+    const before = rear(), eye = new Sight(base, auto.pose(base, tops)).eye;
+    run({ curve: side * 0.5 }, 0.7); const part = auto.pose(base, tops).yaw; assert.ok(near(part, side * 0.5 * (1 - Math.exp(-1)), 0.005), `${part} after 0.7 s`);
+    let now = rear(); assert.ok(near(now.x, before.x, 1e-6) && near(now.y, before.y, 1e-6) && near(now.k, before.k, 1e-6));
+    run({ curve: side * 0.5 }, 5); now = rear(); assert.ok(near(now.x, before.x, 1e-6) && near(now.y, before.y, 1e-6));
+    const sight = new Sight(base, auto.pose(base, tops)); assert.ok(near(sight.yaw, side * 0.5, 0.005) && (sight.eye[0] - eye[0]) * side < -2, `the eye went ${sight.eye[0] - eye[0]} m`);
+    run({ curve: 0 }, 5); assert.ok(near(auto.pose(base, tops).yaw, 0, 0.001));
+  }
+});
+
+test("slower than 5 mph it stays as far round as it is, and goes back when we stand; from above, with less motion and where fingers put it there is none of it", () => {
+  const base = viewBase(scene()), tops = topPoses(base), auto = new AutoView(), run = (now, seconds, one = auto) => { for (let i = 0; i < seconds * 60; i++) one.update({ kph: now.speed * 3.6, reverse: false, width: 10.5, bend: 0, ...now }, 1 / 60); return one.curve; };
+  assert.ok(near(run({ speed: 7, curve: 0.4 }, 6), 0.4, 0.001)); assert.ok(near(run({ speed: 2, curve: 0 }, 4), 0.4, 0.001), "held");
+  const half = new AutoView(); run({ speed: 7, curve: 0 }, 1, half); run({ speed: 3.355, curve: 0.4 }, 0.7, half); assert.ok(near(half.curve, 0.4 * (1 - Math.exp(-0.5)), 0.004), `half as fast between: ${half.curve}`);
+  assert.ok(run({ speed: 0, curve: 0.4 }, 0.7) > 0.399); assert.ok(run({ speed: 0, curve: 0.4 }, 5) < 0.002, "we stand");
+  assert.ok(near(run({ speed: 7, curve: 0.4 }, 9), 0.4, 0.001)); auto.top.jump(1); assert.equal(auto.pose(base, tops).yaw, 0);
+  assert.equal(run({ speed: 7, curve: 0.4, reduced: true }, 3, new AutoView()), 0);
+  assert.equal(run({ speed: 7, curve: 0.4 }, 1 / 60, new AutoView()), 0.4, "it begins there");
+  const vp = scene(), camera = new Camera(); let t = 0; const go = (curve, seconds) => { let pose; for (let i = 0; i < seconds * 60; i++) pose = camera.update(vp, { kph: 40, speed: 11, reverse: false, width: 10.5, bend: 0, curve }, t += 1 / 60); return pose; };
+  go(0, 1); camera.grab(); const held = go(0, 0.1).yaw; assert.ok(near(go(0.5, 4).yaw, held, 1e-9)); camera.let(); camera.release(); assert.ok(near(go(0.5, 3).yaw, 0.5, 0.02));
 });
 
 test("without data it stays as it is; the time between frames changes nothing; it never looks past straight down", () => {

@@ -70,6 +70,8 @@ const SPEED_PITCH = [[30, 3], [55, 0], [110, -4]], SPEED_AHEAD = [[55, 0], [110,
 export const ZOOM = Object.freeze({ auto: [0.8, 1.45], hand: [0.35, 3] });
 const JUNCTION_M = 60, JUNCTION_PAST_M = 3, JUNCTION_MOST = Math.log(1 / 0.62), JUNCTION_AIM = 0.75, JUNCTION = 2.2;      // (SLOW, JUNCTION: rates of a spring, 1/s)
 const TOP_PITCH = 78 * RAD, TOP_AHEAD_M = 25, REVERSE_BEHIND_M = 14, BEND_SIDE_M = 1.5, BEND_YAW = 4 * RAD;
+const CURVE_M = [6, 14], CURVE_S = 1.6, CURVE_LEAST_M = 4, CURVE_SHARE = 1.7, CURVE_MOST = 40 * RAD, CURVE_FREE = 4 * RAD, CURVE_LAG_S = 0.7;
+const CURVE_MPS = [[2.24, 0], [4.47, 1]], STILL_MPS = 0.3, STILL_S = 0.8;       // slower than that it stays as far round as it is, until we have stood for a while
 
 /** The road's width in metres: the lanes our way where they are known, else from one end of it to the other; null when neither is. */
 export function roadWidth(view) {
@@ -84,6 +86,20 @@ export function bendAhead(view) {
   const s = view.signals, lines = view.road?.lines, blink = s && !(s.hazard > 0) ? 0.6 * (s.right.show - s.left.show) : 0;
   const off = lines ? lines.lateral(0.5, 40) - lines.lateral(0.5, 0) : 0, turn = Math.sign(off) * clamp((Math.abs(off) - 2) / 10, 0, 1);
   return clamp(turn + blink, -1, 1);
+}
+/** How far the camera turns with the curve we drive into (radians, to the right): more than the way itself does, but nothing while that is
+ * nearly straight. way: [[ahead, to the right], ...] that the model means to go; speed: m/s. */
+export function curveAhead(way, speed) {
+  let left = clamp(CURVE_S * Math.abs(speed), ...CURVE_M), gone = 0;
+  for (let i = 1; i < (way?.length || 0); i++) {
+    const [x0, y0] = way[i - 1], [x1, y1] = way[i], step = Math.hypot(x1 - x0, y1 - y0), u = step > left ? left / step : 1;
+    gone += step * u; left -= step * u;
+    if (u < 1 || i === way.length - 1) {
+      const turn = clamp(CURVE_SHARE * Math.atan2(lerp(y0, y1, u), Math.max(lerp(x0, x1, u), 0.3)), -CURVE_MOST, CURVE_MOST);
+      return gone < CURVE_LEAST_M ? 0 : Math.sign(turn) * Math.max(Math.abs(turn) - CURVE_FREE, 0);
+    }
+  }
+  return 0;
 }
 /** The junction ahead of us: metres from our car's middle to its far kerb, or null when there is none near enough. */
 export function junctionAhead(view) {
@@ -133,15 +149,16 @@ export class AutoView {
   reset() {
     this.state = null; this.since = STAY_S; this.slowFor = this.goFor = this.gearFor = 0;
     this.top = new Spring(); this.reverse = new Spring(); this.rate = SETTLED / GO_WITHIN_S;
-    this.width = ROAD_WIDTH_M; this.newWidth = null; this.newFor = 0;
+    this.width = ROAD_WIDTH_M; this.newWidth = null; this.newFor = 0; this.curve = 0; this.stillFor = 0;
     this.slow = null; this.pull = {}; this.cross = 0; this.crossAt = 30; this.over = new Spring(); this.overAt = new Spring(30); this.crossFor = 0; this.crossOn = false;
   }
-  /** now: { kph (null: not known), reverse (the gear), width (m, null: not known), bend (-1 left .. 1 right), junction (metres ahead or null), reduced }. */
+  /** now: { kph (null: not known), reverse (the gear), width (m, null: not known), bend (-1 left .. 1 right), junction (metres ahead or null),
+   * curve (curveAhead), speed (m/s), reduced }. */
   update(now, dt) {
     dt = clamp(dt, 0, MAX_DT_S);
-    const known = Number.isFinite(now.kph), kph = Math.abs(now.kph);
+    const known = Number.isFinite(now.kph), kph = Math.abs(now.kph), first = !this.state;
     if (known) this.choose(kph, !!now.reverse, dt);
-    this.widen(now.width, dt); this.meet(now.junction ?? null, dt);
+    this.widen(now.width, dt); this.meet(now.junction ?? null, dt); this.round(now, first ? Infinity : dt);
     // from speed and width, slowly
     const to = known || !this.slow ? this.aims(known ? kph : 55, known ? now.bend : 0) : null;
     if (to && (!this.slow || this.fresh)) { this.slow = to; for (const k of Object.keys(to)) this.pull[k] = new Spring(to[k]); if (known) this.fresh = false; else this.fresh = true; }
@@ -149,6 +166,13 @@ export class AutoView {
     const rate = now.reduced ? SETTLED / REDUCED_S : this.rate, top = this.state === 'stop' || this.state === 'reverse' ? 1 : 0;
     this.top.to(top, rate, dt);
     this.reverse.to(this.state === 'reverse' ? 1 : 0, rate, dt);
+  }
+  /** Round the curve that we drive into (at first without a move). */
+  round({ curve = 0, speed = NaN, reduced }, dt) {
+    const v = Math.abs(speed);
+    this.stillFor = v < STILL_MPS ? this.stillFor + Math.min(dt, MAX_DT_S) : 0;
+    const to = reduced || this.stillFor > STILL_S ? 0 : Number.isFinite(v) ? lerp(this.curve, curve, along(CURVE_MPS, v)) : this.curve;
+    this.curve += (to - this.curve) * (1 - Math.exp(-dt / CURVE_LAG_S));
   }
   /** A junction ahead counts once it has been there for a moment. */
   meet(at, dt) {
@@ -196,6 +220,9 @@ export class AutoView {
     const drive = { ln: s.ln, pitch: base.pitch + s.pitch, ahead: s.ahead, side: s.side, yaw: s.yaw, aim: base.aim };
     const under = new Sight(base, drive).at(0, REAR_M).y / base.H - base.low / base.H;      // our car stays above what is written at the bottom
     if (under > 0) drive.aim -= under;
+    // with the curve it goes around the back of our car, which stays where it is on the screen: the eye to the outside
+    const long = drive.ahead + EGO_MIDDLE_M - REAR_M, across = drive.side, c = Math.cos(this.curve), n = Math.sin(this.curve);
+    drive.yaw += this.curve; drive.side = across * c + long * n; drive.ahead = long * c - across * n - EGO_MIDDLE_M + REAR_M;
     const top = {}, out = {}, over = this.cross > 0.001 && m > 0 ? tops.junction(this.crossAt) : tops.stop;
     for (const k of Object.keys(tops.stop)) top[k] = lerp(lerp(tops.stop[k], over[k], this.cross), tops.reverse[k], r);
     top.ln += s.wide;

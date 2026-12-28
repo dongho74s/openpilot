@@ -242,8 +242,8 @@ export class SteadyLines extends RoadLines {
     this.uid = ++made; this.rims = [new SteadyRim(-1), new SteadyRim(1)]; for (const rim of this.rims) rim.room(this.n);
     for (const name of ['kx', 'ky', 'km']) this[name] = new Float64Array(MOST);
     // the places: bx, by on the ground (the messages'), nx, ny across the road to the right, left, going: what is left of the way there
-    for (const name of ['bx', 'by', 'nx', 'ny', 'left_', 'going', 'doubt', 'waver', 'ax', 'ad', 'gx', 'gy']) this[name] = new Float64Array(MOST);
-    this.total = 0; this.first = 0; this.openings = new ToldGaps(); this.finish = new SoftGaps(); this.wideNow = new Follow(3.4); this.odd = 0; this.silent = 0;
+    for (const name of ['bx', 'by', 'nx', 'ny', 'left_', 'going', 'doubt', 'waver', 'ax', 'ay', 'ad', 'gx', 'gy']) this[name] = new Float64Array(MOST);
+    this.total = 0; this.first = 0; this.lanes = 0; this.openings = new ToldGaps(); this.finish = new SoftGaps(); this.wideNow = new Follow(3.4); this.odd = 0; this.silent = 0;
     this.sigma = new Float64Array(this.n); this.trust = new Float64Array(this.n).fill(1); this.square = 1; this.numbers = []; this.gaps = { ends: [], open: [] };
   }
   reset() { super.reset(); this.total = 0; this.odd = 0; this.sure = false; this.toldS = null; }
@@ -256,7 +256,7 @@ export class SteadyLines extends RoadLines {
     const { middle } = road, c = Math.cos(pose.h), s = Math.sin(pose.h);
     this.silent = 0; this.sure = road.told || !!road.sure;
     if (!this.total) { this.lay(road, pose, c, s); this.take(road, false, pose.s); return true; }
-    const { bx, by, nx, ny, ax, ad, rims, width } = this, near = [];
+    const { bx, by, nx, ny, ax, ad, width } = this, near = [];
     for (let i = 0; i < this.total; i++) {
       const dx = bx[i] - pose.x, dy = by[i] - pose.y, x = dx * c - dy * s, y = dx * s + dy * c, sin = nx[i] * c - ny[i] * s, cos = nx[i] * s + ny[i] * c;
       ax[i] = x; ad[i] = NaN;
@@ -271,12 +271,7 @@ export class SteadyLines extends RoadLines {
     const all = near.length >= 5, off = all ? near[near.length >> 1] : 0, lanes = all ? Math.round(off / width) : 0;
     if (!all || Math.abs(off - lanes * width) > ODD_SHARE * width || near[near.length - 1] - near[0] > 2.2) { this.odd++; return this.odd < ODD_FOR; }
     this.odd = 0;
-    if (lanes) {        // we are in another lane now: the places go over to its middle, and every line keeps its own
-      const way = lanes * width;
-      for (let i = 0; i < this.total; i++) { bx[i] += nx[i] * way; by[i] += ny[i] * way; ad[i] -= way; for (const rim of rims) rim.far[i] -= rim.side * way; }
-      for (const o of this.tracks) o.place -= lanes;
-      this.left -= lanes; this.right -= lanes;
-    }
+    if (lanes) { this.over(lanes); for (let i = 0; i < this.total; i++) ad[i] -= lanes * width; }
     for (let i = 0; i < this.total; i++) {
       if (!Number.isFinite(ad[i])) continue;
       const x = ax[i], wide = off_(x), p = this.doubt[i] + drift(x), g = p / (p + wide * wide), way = g * clamp(ad[i], -3 * wide - 0.1, 3 * wide + 0.1);
@@ -284,8 +279,45 @@ export class SteadyLines extends RoadLines {
       bx[i] += nx[i] * way; by[i] += ny[i] * way; this.left_[i] -= way;
       this.ends(road, i, x, ad[i] - way, g, false);
     }
+    // where one far ahead has come next to the one before it (they went to the side on a road that turned) nothing beyond it can be drawn: laid anew from there
+    for (let i = 1; i < this.total; i++) if (ax[i] > NEAR_X && (bx[i] - bx[i - 1]) * ny[i - 1] - (by[i] - by[i - 1]) * nx[i - 1] < 0.4 * STEP_M) { this.total = i; break; }
     this.extend(road, pose, c, s);
     this.take(road, true, pose.s);
+    return true;
+  }
+  /** We are in another lane now, so many to the right: the places go over to its middle, and every line keeps its own. */
+  over(lanes) {
+    const { bx, by, nx, ny, rims } = this, way = lanes * this.width;
+    for (let i = 0; i < this.total; i++) { bx[i] += nx[i] * way; by[i] += ny[i] * way; for (const rim of rims) rim.far[i] -= rim.side * way; }
+    for (const o of this.tracks) o.place -= lanes;
+    this.left -= lanes; this.right -= lanes; this.lanes += lanes;
+  }
+  /** Where the middle of our lane is x metres ahead of where ax, ay were counted: by what was told, not by what is drawn on its way there. */
+  toldAt(x) {
+    const { ax, ay } = this;
+    let best = NaN;
+    for (let i = 1; i < this.total; i++) if (ax[i - 1] <= x && ax[i] > x) { const y = ay[i - 1] + (ay[i] - ay[i - 1]) * (x - ax[i - 1]) / (ax[i] - ax[i - 1]); if (!(Math.abs(y) >= Math.abs(best))) best = y; }
+    return best;
+  }
+  /** The model's picture (md, seen from `pose`) while we may be changing lanes: the road stays where it lies (lane_change.js). road: as the
+   * model sees it, only for how it goes on far ahead. Returns false when we are not. */
+  keep(change, md, pose, told, road) {
+    if (!this.total || !this.sure) { change.reset(); return false; }      // (nothing lies there but where we meant to go)
+    const { bx, by, nx, ny, ax, ay, left_, total } = this, c = Math.cos(pose.h), s = Math.sin(pose.h);
+    for (let i = 0; i < total; i++) { const dx = bx[i] - pose.x, dy = by[i] - pose.y; ax[i] = dx * c - dy * s; ay[i] = dx * s + dy * c; }
+    const now = change.hear(md, pose.t, { ...told, width: this.width, wide: this.wide }, (x) => this.toldAt(x));
+    if (!now) return false;
+    if (now.lanes) this.over(now.lanes);
+    this.wide += now.wider;
+    for (let i = 0; i < total; i++) { bx[i] += nx[i] * now.by; by[i] += ny[i] * now.by; left_[i] -= now.by; this.doubt[i] += drift(ax[i]); }
+    this.extend(road, pose, c, s, true);
+    this.odd = 0; this.on = true; this.silent = 0;
+    if (change.crossed) for (const place of [0, 1]) {      // the lane that we went into has two lines, seen or not
+      let o = this.tracks.find((k) => k.place === place);
+      if (!o) { o = { place, alpha: 0, past: null, beyond: false, target: 1, edge: 0, ends: false, on: true, looks: [], told: false }; this.look(o, 'dashed', 'white'); this.tracks.push(o); }
+      o.on = true; if (!(o.target > 0)) o.target = 1;
+    }
+    this.tracks.sort((a, b) => a.place - b.place);
     return true;
   }
   /** Where the road ends beside place i, x metres ahead: the message measures from its own middle, `off` metres to the right of the place. */
@@ -318,9 +350,10 @@ export class SteadyLines extends RoadLines {
     this.nx[i] = -sin * c + cos * s; this.ny[i] = sin * s + cos * c;
     this.left_[i] = this.going[i] = this.waver[i] = 0; this.doubt[i] = off_(x) ** 2; this.ax[i] = x;
   }
-  /** Places we left far behind go, new ones come at the far end: from the last one on along the message's middle. */
-  extend(road, pose, c, s) {
-    const { middle, rims } = road.middle ? { middle: road.middle, rims: this.rims } : this;
+  /** Places we left far behind go, new ones come at the far end: from the last one on along the message's middle. beside: only the way it runs
+   * there counts, not where it is (null: straight on). */
+  extend(road, pose, c, s, beside = false) {
+    const { rims, nx, ny } = this, last = this.total - 1, middle = road?.middle || { at() {}, lateral: 0, slope: (ny[last] * s - nx[last] * c) / Math.max(0.3, nx[last] * s + ny[last] * c) };
     let gone = 0;
     while (gone < this.total - 2 && this.ax[gone] < -BACK_M) gone++;
     if (gone) {
@@ -331,9 +364,9 @@ export class SteadyLines extends RoadLines {
       const i = this.total, k = i - 1, dx = this.bx[k] - pose.x, dy = this.by[k] - pose.y, x0 = dx * c - dy * s, y0 = dx * s + dy * c;
       middle.at(x0); const l0 = 1 / Math.sqrt(1 + middle.slope * middle.slope);
       middle.at(x0 + l0 * STEP_M / 2); const { slope } = middle, l = 1 / Math.sqrt(1 + slope * slope), x = x0 + l * STEP_M, told = y0 + slope * l * STEP_M;
-      middle.at(x); const off = told + (middle.lateral - told) * JOIN;      // (what the last one is off by is soon left behind)
+      middle.at(x); const off = beside ? told : told + (middle.lateral - told) * JOIN;      // (what the last one is off by is soon left behind)
       this.put(i, x, off, middle.slope, pose, c, s); this.left_[i] = this.left_[k]; this.going[i] = this.going[k]; this.waver[i] = this.waver[k]; this.doubt[i] = Math.min(off_(x) ** 2, this.doubt[k] + 0.02);
-      this.ends(road, i, x, (middle.lateral - off) / Math.sqrt(1 + middle.slope * middle.slope), 1, true);
+      if (beside) for (const rim of rims) rim.move(k, i); else this.ends(road, i, x, (middle.lateral - off) / Math.sqrt(1 + middle.slope * middle.slope), 1, true);
       this.total++;
       if (l < 0.3) break;
     }

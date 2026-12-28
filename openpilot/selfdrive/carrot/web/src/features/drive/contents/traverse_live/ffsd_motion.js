@@ -10,6 +10,7 @@ import { ModelRoad, PASSED_M, SteadyLines, toldRoad } from './ffsd_lines.js';
 import { Tracks } from './ffsd_tracks.js';
 import { NOSE_M } from './ffsd_look.js';
 import { RADAR_STALE_S } from './state.js';
+import { LaneChange } from './lane_change.js';
 
 const CS_LATE_S = 0.015, MODEL_LATE_S = 0.09;       // how old they are when they come, where the comma's times are not known
 const MODEL_AFTER_S = 0.45, SURE_S = 1.5;
@@ -236,7 +237,7 @@ class WayStop {
 class SteadyPaint extends RoadPaint {
   constructor(clock) {
     super();
-    this.clock = clock; this.ego = clock; this.lines = new SteadyLines(); this.leaving = []; this.model = new ModelRoad(); this.sides = new SteadySides(); this.onRoad = new Ground(); this.standing = new Ground();
+    this.clock = clock; this.ego = clock; this.lines = new SteadyLines(); this.leaving = []; this.model = new ModelRoad(); this.change = new LaneChange(); this.sides = new SteadySides(); this.onRoad = new Ground(); this.standing = new Ground();
     this.toldAt = this.sureAt = -99; this.near = this.lines.near; this.heardModel = 0; this.lightAt = new Follow(); this.lightSide = new Follow();
   }
   reset() {
@@ -264,7 +265,9 @@ class SteadyPaint extends RoadPaint {
     if (live && told.md.n !== this.heardModel) {
       this.heardModel = told.md.n;
       const quiet = t - this.toldAt > MODEL_AFTER_S, road = quiet ? this.model.read(md, types, this.lines.width || 3.4) : null, pose = clock.at(view.modelAt);
-      if (road?.sure) { this.road(road, pose); this.sureAt = t; }
+      pose.t = view.modelAt;
+      if (quiet && this.lines.keep(this.change, md, pose, { signal: +!!st.cs.rb - +!!st.cs.lb, speed: clock.v }, road)) this.sureAt = t;
+      else if (road?.sure) { this.road(road, pose); this.sureAt = t; }
       else if (quiet && !(this.lines.total && this.lines.sure && t - Math.max(this.toldAt, this.sureAt) < SURE_S)) {      // only where we mean to go: a lane's width along it
         if (!road) this.lines.lose(); else if (this.lines.total && this.lines.sure) this.instead(road, pose); else this.road(road, pose);
       }
@@ -382,7 +385,7 @@ export class FfsdMotion {
     if (pictured) heard.md = told.md.n;
     // (one that ends near ahead of us because we stop may point anywhere: the last one stays; not where it ends there because it turns off)
     if (live && pictured && along.length > 1 && (along[along.length - 1][0] > WAY_LEAST_M || turnsOff(along, Math.abs(clock.v) < 0.5) || !this.way.now)) this.way.hear(along, clock.at(modelAt), clock);
-    view.modelAt = modelAt; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
+    view.modelAt = modelAt; view.way = along; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
     const { road, roads } = this.paint.step(input.road || {}, marks, this.takenAt, st, types, view, t, dt), lines = road?.lines || null;
     view.road = road; view.roads = roads;
     // the cars; where radarState tells of nobody, or does not come, it is the model that says whom we follow: with each of its pictures, no

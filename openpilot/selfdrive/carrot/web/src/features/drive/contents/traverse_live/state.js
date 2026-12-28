@@ -2,6 +2,8 @@
 // Live vehicle state fed by the comma streams, and the GM camera/radar CAN decoding (ported from drive_viz render.py / render2.py).
 // World frame everywhere: x forward (m, from the comma camera), y left, z up.
 
+import { changeOf } from './lane_change.js';
+
 const GEAR = { park: 'P', drive: 'D', reverse: 'R', neutral: 'N', sport: 'D', low: 'D', manumatic: 'D', eco: 'D', brake: 'D' };
 
 // The comma forwards CAN in 100 ms batches: a frame can be up to one batch older when it is drawn than on the car.
@@ -169,6 +171,7 @@ export class LiveState {
       lead: modelLead(m.leadsV3?.[0]),
       // when its picture was taken (seconds of the comma's clock) and how it means to turn: [seconds on, rad/s to the left]
       eof, turn: turnPlan(m.orientationRate),
+      change: changeOf(m.meta),      // into the next lane: -1 left, 1 right
     };
     this.rx.model = t;
   }

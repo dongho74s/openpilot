@@ -7,7 +7,7 @@ import { WARN_FROM_M, WARN_TO_M, warnAt, warnLines } from './ffsd_bsm.js';
 import { PATH_ENDS_M, pathLeft, pathStop } from './pretty_sides.js';
 import { FFSD_CARD, ffsdLayout, ffsdPalette, pathChevrons } from './ffsd_layout.js';
 import { ffsdFeeds, ffsdWords, stateWord, timeParts, turnWord } from './ffsd_data.js';
-import { Camera, HAND, bendAhead, junctionAhead, roadWidth } from './ffsd_camera.js';
+import { Camera, HAND, bendAhead, curveAhead, junctionAhead, roadWidth } from './ffsd_camera.js';
 import { followFingers } from './ffsd_touch.js';
 import { rounded } from './ffsd_lines.js';
 import { FfsdMotion } from './ffsd_motion.js';
@@ -115,7 +115,7 @@ export class FfsdRenderer extends PrettyRenderer {
     this.sight = null;
     if (!this.road3d) return false;
     const vp = this.layout.scene;
-    this.camera.update(vp, { kph: data.speedKph, reverse: data.gear === 'R', width: roadWidth(view), bend: bendAhead(view), junction: junctionAhead(view), reduced: this.reduced }, view.now);
+    this.camera.update(vp, { kph: data.speedKph, reverse: data.gear === 'R', width: roadWidth(view), bend: bendAhead(view), junction: junctionAhead(view), curve: curveAhead(view.way, view.speed), speed: view.speed, reduced: this.reduced }, view.now);
     const sight = this.camera.sight();
     try {
       if (!this.road3d.draw({ view, pal, ego: data.ego, sight, vp, scale: this.layout.scale * this.dpr })) return false;

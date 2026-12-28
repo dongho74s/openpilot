@@ -515,7 +515,7 @@ export function laneKeys(lanes) {
  * input: { speedKph, rollKph (how fast the road goes by, where that is another speed), engaged,
  *   lanes:[{points, style, index: its place in modelV2.laneLines}], leftEdge, rightEdge, path, cars:[{key, forward, lateral,
  *   speed, lead, blindspot, kind, confirmed}], leadRadar, accel, alert:{text1,text2,status,size}|null, guidance|null,
- *   bsm:[left, right], signals:{left, right, hazard} }; a car with confirmed false (a radar-only target) is drawn after
+ *   bsm:[left, right], signals:{left, right, hazard}, held: the lanes stay where they lie on the ground (pretty_change.js) }; a car with confirmed false (a radar-only target) is drawn after
  *   RADAR_HOLD_S. */
 export class PrettySmoother {
   constructor() {
@@ -535,6 +535,7 @@ export class PrettySmoother {
     this.lastT = now; this.now = now;
     this.travel += Math.max(0, (input.rollKph ?? input.speedKph) || 0) / 3.6 * Math.min(dt, 0.2);
     const targets = new Map(Object.entries(laneKeys(input.lanes || [])));
+    if (input.held) this.follow(targets);
     this.edgeStds = input.edgeStds ?? null;
     targets.set('EL', [input.leftEdge || [], 'solid']);
     targets.set('ER', [input.rightEdge || [], 'solid']);
@@ -580,6 +581,15 @@ export class PrettySmoother {
     }
     const target = Math.max(0, Math.min(1, 1 - g.turnDistance / Math.max(1, this.turnStart)));
     this.turnProgress += (target - this.turnProgress) * (snap ? 1 : ease(dt, 0.3));
+  }
+
+  /** We drive over a line that stays where it is (pretty_change.js): each keeps how it is drawn when its place beside us becomes another. */
+  follow(targets) {
+    const lane = (key) => key[0] === 'L' || key[0] === 'R', had = [...this.lines].filter(([key]) => lane(key)), pairs = [], to = new Map();
+    for (const [key, [points]] of targets) if (lane(key)) for (const [old, line] of had) { const off = Math.abs(lateralAt(points, 5) - line.lateral[I5]); if (off <= LINE_SNAP_M) pairs.push([off, key, old]); }
+    for (const [, key, old] of pairs.sort((a, b) => a[0] - b[0])) if (!to.has(old) && ![...to.values()].includes(key)) to.set(old, key);
+    for (const [key] of had) this.lines.delete(key);
+    for (const [key, line] of had) this.lines.set(to.get(key) ?? (targets.has(key) || this.lines.has(key) ? `${key[0]}-${this.gone = (this.gone || 0) + 1}` : key), line);
   }
 
   updateLines(targets, dt, snap) {

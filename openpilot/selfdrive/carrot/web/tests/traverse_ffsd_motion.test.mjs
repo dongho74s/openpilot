@@ -9,7 +9,10 @@ import { curveThrough, rounded } from "../src/features/drive/contents/traverse_l
 import { ffsdLayout } from "../src/features/drive/contents/traverse_live/ffsd_layout.js";
 import { FFSD_SHAPE } from "../src/features/drive/contents/traverse_live/ffsd_look.js";
 import { FfsdMotion } from "../src/features/drive/contents/traverse_live/ffsd_motion.js";
+import { Tracks } from "../src/features/drive/contents/traverse_live/ffsd_tracks.js";
 import { eventTime } from "../src/features/drive/contents/traverse_live/link.js";
+import { changeOf } from "../src/features/drive/contents/traverse_live/lane_change.js";
+import { LaneKeeper } from "../src/features/drive/contents/traverse_live/pretty_change.js";
 import { RoadPaint } from "../src/features/drive/contents/traverse_live/pretty_marks.js";
 import { PrettySmoother, lateralAt } from "../src/features/drive/contents/traverse_live/pretty_model.js";
 import { LiveState } from "../src/features/drive/contents/traverse_live/state.js";
@@ -46,8 +49,8 @@ function drive(seconds, { v = 15, told = () => ({}), model = () => ({}), car = (
 
 /** The same drive on both screens: each(pretty mode's view, FFSD mode's, t). */
 function both(seconds, { each, ...over }) {
-  const smoother = new PrettySmoother(), paint = new RoadPaint();
-  drive(seconds, { ...over, each: (view, t, _, input) => { const pretty = smoother.update(input, 50 + t); pretty.road = paint.update(input.road, pretty, 50 + t); each(pretty, view, t); } });
+  const smoother = new PrettySmoother(), keeper = new LaneKeeper(), paint = new RoadPaint();
+  drive(seconds, { ...over, each: (view, t, _, input, st) => { const pretty = smoother.update(keeper.update(input, st, 50 + t, [2, 2, 2, 1]), 50 + t); pretty.road = paint.update(input.road, pretty, 50 + t); each(pretty, view, t); } });
 }
 
 test("a dash is whole only in its middle; the paint is all still there, however long the shutter is open", () => {
@@ -607,4 +610,96 @@ test("a way that goes straight on ends with our road; one that turns off instead
   const going = w.filter((v) => v > 0.001 && v < 0.999).length / FPS;
   assert.ok(near(w[0], 1, 1e-3) && w.at(-1) === 0, `${w[0]} to ${w.at(-1)}`); assert.ok(going > 0.25 && going < 0.6, `${going} s`);
   assert.ok(w.every((v, i) => !i || Math.abs(v - w[i - 1]) < 0.06), "never in one go");
+});
+
+// ---------- into the next lane, by the model alone ----------
+const W = 3.4, glide = (t, from, long) => { const u = Math.max(0, Math.min(1, (t - from) / long)); return u * u * u * (u * (6 * u - 15) + 10); };
+/** As the model tells of it on logs: from when we leave the middle until we are nearly in the next one's it is not sure of any line; it has the
+ * lines right until we are over one, and then those of the next lane, nearer to where they are for a car in the middle. at(t): how far to the
+ * right of our first lane's middle we are. */
+const changing = (at, side, from, to) => (now) => {
+  const t = now - 0.09, way = (u) => (at(u + 0.01) - at(u - 0.01)) / 0.02 / 15, y = at(t), h = way(t), own = Math.round(y / W), off = y - own * W, unsure = Math.abs(y) > 0.45 && Math.abs(y - side * W) > 0.45;      // (its picture is 0.09 s old when it comes)
+  const lines = [-1.5, -0.5, 0.5, 1.5].map((k) => line((x) => k * W - (own ? off * 0.5 : off) - h * x)), times = [0, 0.1, 0.2, 0.4, 0.7, 1];
+  return { laneLines: lines, laneLineProbs: unsure ? [0.05, 0.08, 0.08, 0.05] : [0.9, 0.9, 0.9, 0.9], roadEdges: [line((x) => -8 - y - h * x), line((x) => 8 - y - h * x)], roadEdgeStds: [0.3, 0.3],
+    position: line((x) => at(t + x / 15) - y - h * x), orientationRate: { t: times, z: times.map((u) => (way(t + u + 0.05) - way(t + u - 0.05)) / 0.1) },
+    meta: now >= from && now < to ? { laneChangeState: now < to - 1 ? 2 : 3, laneChangeDirection: side < 0 ? 1 : 2 } : { laneChangeState: 0, laneChangeDirection: 0 } };
+};
+/** The line that we go over (or towards), followed from frame to frame: where it is at the end, for how long it was not there, how far it went back, how fast it went. */
+function followed(side) {
+  const o = { y: null, lost: 0, back: 0, fast: 0, far: 0 };
+  o.see = (lines) => {
+    const seen = lines.filter((l) => l.alpha > 0.85);
+    if (o.y === null) { o.y = seen.map((l) => l.at).filter((y) => y * side > 0).sort((a, b) => Math.abs(a) - Math.abs(b))[0]; o.top = o.y * side; return; }
+    const next = seen.sort((a, b) => Math.abs(a.at - o.y) - Math.abs(b.at - o.y))[0];
+    if (!next || Math.abs(next.at - o.y) > 0.5) { o.lost++; return; }
+    o.fast = Math.max(o.fast, Math.abs(next.at - o.y) * FPS); o.y = next.at; o.top = Math.min(o.top, o.y * side); o.back = Math.max(o.back, o.y * side - o.top);
+  };
+  return o;
+}
+const linesOf = { ffsd: (view) => (view.road?.lines ? view.road.lines.tracks.map((o) => ({ at: view.road.lines.lateral(o.place, 1), alpha: o.alpha * view.road.lines.show * view.road.lines.strength(1) })) : []), pretty: (view) => view.lanes.map((l) => ({ at: lateralAt(l.points, 1), alpha: l.opacity })) };
+
+for (const side of [-1, 1]) test(`into the next lane to the ${side < 0 ? "left" : "right"} by the model alone: the road goes over to the other side by one lane, evenly, and the line we go over is always there`, () => {
+  const at = (t) => side * W * glide(t, 3, 5), seen = { pretty: followed(side), ffsd: followed(side) }, own = {};
+  both(12, { told: () => null, model: changing(at, side, 2.5, 8), car: (t) => ({ [side < 0 ? "leftBlinker" : "rightBlinker"]: t > 2 && t < 7 }), each: (pretty, ffsd, t) => {
+    if (t < 2) return;
+    seen.pretty.see(linesOf.pretty(pretty)); seen.ffsd.see(linesOf.ffsd(ffsd));
+    if (t > 5.8 && t < 11) for (const [name, view] of [["pretty", pretty], ["ffsd", ffsd]]) { const y = linesOf[name](view).filter((l) => l.alpha > 0.85).map((l) => l.at); if (t > 7 && !(y.some((v) => v < 0 && v > -W) && y.some((v) => v > 0 && v < W))) own[name] = (own[name] || 0) + 1; }
+  } });
+  for (const name of ["ffsd", "pretty"]) {
+    const o = seen[name];
+    assert.equal(o.lost, 0, `${name}: gone for ${o.lost} frames`); assert.ok(o.back < 0.1, `${name}: ${o.back} m back`); assert.ok(o.fast < 2.2, `${name}: ${o.fast} m/s`);
+    assert.ok(near(o.y, -side * W / 2, 0.25), `${name}: at ${o.y} in the end`); assert.equal(own[name] || 0, 0, `${name}: the lane we are in has its two lines`);
+  }
+});
+
+test("a change of lanes that is given up goes back to where it was, and counts for none", () => {
+  const at = (t) => W * 0.4 * (glide(t, 3, 2.5) - glide(t, 6, 2.5)), least = { pretty: 9, ffsd: 9 }, last = {}; let lost = 0, places = null;
+  both(13, { told: () => null, model: changing(at, 1, 2.5, 6.5), car: (t) => ({ rightBlinker: t > 2 && t < 6 }), each: (pretty, ffsd, t) => {
+    if (t < 2) return;
+    for (const [name, view] of [["pretty", pretty], ["ffsd", ffsd]]) { const y = linesOf[name](view).filter((l) => l.alpha > 0.85 && l.at > -0.4).map((l) => l.at).sort((a, b) => a - b)[0]; if (y === undefined) lost++; else { least[name] = Math.min(least[name], y); last[name] = y; } }
+    places = ffsd.road.lines.tracks.map((o) => o.place);
+  } });
+  assert.equal(lost, 0);
+  for (const name of ["ffsd", "pretty"]) assert.ok(near(least[name], W / 2 - W * 0.4, 0.3) && near(last[name], W / 2, 0.1), `${name}: ${least[name]}, then ${last[name]}`);
+  assert.deepEqual(places, [-1, 0, 1, 2]);
+});
+
+test("a road where no line was ever seen is not kept while we turn off: the model's lines count from when it sees them", () => {
+  let first = null;
+  drive(6, { v: 7, told: () => null, car: () => ({ rightBlinker: true }), model: (t) => ({ laneLineProbs: t < 3 ? [0, 0, 0, 0] : [0.9, 0.9, 0.9, 0.9], position: line((x) => 0.4 * x) }), each: (view, t) => { if (first === null && linesOf.ffsd(view).some((l) => l.alpha > 0.5)) first = t; } });
+  assert.ok(first > 3 && first < 3.6, `there at ${first} s`);
+});
+
+test("with the signal left on the lane still gets its width", () => {
+  const lanes = (w) => [-1.5, -0.5, 0.5, 1.5].map((k) => line(k * w)); let wide = null, apart = null;
+  drive(9, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: lanes(t < 2 ? 3.4 : 2.8), laneLineProbs: [0.9, 0.9, 0.9, 0.9], position: line(0) }), each: (view, t) => {
+    if (t < 8.5) return; wide = view.road.lines.width; const at = linesOf.ffsd(view).map((l) => l.at).sort((a, b) => a - b), k = at.findIndex((v) => v > 0); apart = at[k] - at[k - 1]; } });
+  assert.ok(near(wide, 2.8, 0.05) && near(apart, 2.8, 0.05), `${wide} m, drawn ${apart} m`);
+});
+
+test("that we change lanes is read from the model's message, and nothing else in it means that", () => {
+  for (const [state, to, says] of [[0, 1, 0], [1, 2, 0], [2, 1, -1], [2, 2, 1], [3, 1, -1], [3, 2, 1], [2, 0, 0], ["laneChangeStarting", "left", -1], ["laneChangeFinishing", "right", 1], ["preLaneChange", "right", 0]]) assert.equal(changeOf({ laneChangeState: state, laneChangeDirection: to }), says, `${state} ${to}`);
+  for (const meta of [undefined, null, {}]) assert.equal(changeOf(meta), 0);
+  const st = new LiveState(), told = { laneLines: [-5, -2, 2, 5].map(line), laneLineProbs: [1, 1, 1, 1], roadEdges: [], position: line(0) };
+  st.onModel({ ...told, meta: { laneChangeState: 2, laneChangeDirection: 1 } }, 1); assert.equal(st.md.change, -1);
+  st.onModel(told, 1.1); assert.equal(st.md.change, 0);
+});
+
+test("roadMarks that go one lane over when we do: every line goes on without a step", () => {
+  const at = (t) => W * glide(t, 2, 5), o = followed(1); let places = null;
+  drive(9, { told: (t) => { const y = at(t), h = (at(t + 0.01) - y) / 0.15, own = Math.round(y / W); return { center: [-10, 0, 50, 100].flatMap((x) => [x, own * W - y - h * x]), lines: LINES.map((l) => ({ ...l, place: l.place - own })) }; }, model: changing(at, 1, 1.5, 7),
+    each: (view, t) => { if (t < 1) return; o.see(linesOf.ffsd(view)); places = view.road.lines.tracks.map((k) => k.place); } });
+  assert.equal(o.lost, 0); assert.ok(o.back < 0.05 && o.fast < 1.8 && near(o.y, -W / 2, 0.1), `${o.back} ${o.fast} ${o.y}`); assert.deepEqual(places, [-2, -1, 0, 1, 2]);
+});
+
+test("a car that only the blind spot's lamp tells of is never drawn into ours while we change lanes, and does not step to the side when we are over the line", () => {
+  for (const side of [-1, 1]) {      // we go away from it: over into the lane on the other side
+    const tracks = new Tracks(), lines = { width: W, lanes: 0, lat: 0, cos: 1, at: (value) => value, slopeAt: () => 0 }, at = (t) => -side * W * glide(t, 1, 4), clock = { v: 15 }; let least = 9, step = 0, was = null, end = 0;
+    for (let i = 0; i <= 7 * FPS; i++) {
+      const t = i / FPS, own = Math.round(at(t) / W); lines.lanes = own; lines.lat = own * W - at(t);
+      const [car] = tracks.behind([{ key: "b", side: side < 0 ? 0 : 1, forward: -4 }], clock, t, i ? 1 / FPS : 0, lines), y = car.lateral * side;
+      least = Math.min(least, y); if (was !== null) step = Math.max(step, Math.abs(y - was)); was = end = y;
+    }
+    assert.ok(least >= 2.6 - 1e-9, `${least} m from the middle of ours`); assert.ok(step < 0.08, `${step} m in one frame`); assert.ok(near(end, W, 0.02));
+  }
 });
