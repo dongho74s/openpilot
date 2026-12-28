@@ -134,9 +134,9 @@ export class LiveState {
     if (eof > 0) this.rmEof = eof;
     this.rm = m; this.rx.roadMarks = t;
   }
-  onLongitudinalPlan(p, t) {
+  onLongitudinalPlan(p, t, made = 0) {
     if (!p) return;
-    this.plan = { traffic: Number(p.trafficState) || 0, observed: Number(p.signalObservationColor) || 0 };
+    this.plan = { traffic: Number(p.trafficState) || 0, observed: Number(p.signalObservationColor) || 0, made };
     this.rx.plan = t;
   }
   phoneManeuverDistance(t) {

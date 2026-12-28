@@ -281,6 +281,29 @@ export function steadyPath(points) {
   }
   return out.length > 1 ? out : points.slice(0, 2);
 }
+const OFF_RAD = 0.7, OFF_LONG_M = 4, OFF_LEAST_M = 0.7, OFF_STANDING_M = 1;
+/** Whether a path (steadyPath's) turns off to a side. How far ahead of us it ends says nothing of how long it is then: it may even come back.
+ * (One that is short because we stop points up to 0.52 rad to a side on logs, standing.) */
+export function turnsOff(points, standing = false) {
+  let long = 0, off = 0;
+  for (let i = 1; i < points.length; i++) {
+    const dx = points[i][0] - points[i - 1][0], dy = points[i][1] - points[i - 1][1];
+    const step = Math.hypot(dx, dy); long += step; if (Math.abs(Math.atan2(dy, dx)) > OFF_RAD) off += step;
+  }
+  return off >= (standing ? OFF_STANDING_M : OFF_LEAST_M) && long > OFF_LONG_M;
+}
+/** A path as far as it leads ahead: what comes back towards us, after more than a right angle, is left out, and what is `steep`er than that (metres
+ * to a side for each one ahead). */
+export function aheadOnly(points, steep = Infinity) {
+  if (!turnsOff(points)) return points;
+  let far = 1;
+  for (let i = 2; i < points.length; i++) {
+    const [x, y] = points[i], [x0, y0] = points[i - 1];
+    if (Math.abs(y - y0) > steep * Math.max(x - x0, 1e-6)) break;
+    if (x > points[far][0]) far = i;
+  }
+  return points.slice(0, far + 1);
+}
 /** The path's strength along it: solid from the car, dissolving over its last part. */
 export const pathAlpha = (forward, end = PATH_FAR_M, near = PATH_NEAR_M) => 0.96 * (1 - smooth((forward - near) / (end - near), 0.62, 1)) * smooth(forward, near - 0.1, near + 1);
 

@@ -3,7 +3,7 @@
 // model's own lines while there is none) moves it a little across the road, the less the further ahead it is, and what is drawn glides there.
 // Pretty mode's RoadLines gives the rest: the same numbers for the same drawing.
 import { PARTS, Rim, RoadLines, comes, leaves } from './pretty_marks.js';
-import { SCENE_FAR_M, approach, lateralAt, sceneDepth, smooth, steadyPath } from './pretty_model.js';
+import { SCENE_FAR_M, aheadOnly, approach, lateralAt, sceneDepth, smooth, steadyPath } from './pretty_model.js';
 import { Gaps, runsWithout } from './pretty_sides.js';
 import { Follow, settle } from './ffsd_clock.js';
 import { dashAlpha, dashSoft, dashWide, edgeSoft } from './ffsd_blur.js';
@@ -120,7 +120,7 @@ export function curveThrough(values) {
 }
 
 
-const LINE_ON = 0.5, LINE_OFF = 0.3, EDGE_ON = 1.1, EDGE_OFF = 1.5, AT = Array.from({ length: 21 }, (_, i) => i * 5), FIT_M = 40;
+const LINE_ON = 0.5, LINE_OFF = 0.3, EDGE_ON = 1.1, EDGE_OFF = 1.5, AT = Array.from({ length: 21 }, (_, i) => i * 5), FIT_M = 40, PATH_STEEP = 1.7;
 /** The road as the model sees it, while nobody tells it better. It says how sure it is of every line; one counts until it is much less so. */
 export class ModelRoad {
   constructor() { this.lines = [false, false, false, false]; this.edges = [false, false]; }
@@ -131,10 +131,12 @@ export class ModelRoad {
     for (let i = 0; i < 4; i++) this.lines[i] = all[i].length > 3 && (md.lp[i] ?? 0) >= (this.lines[i] ? LINE_OFF : LINE_ON);
     const [, l, r] = all, [, left, right] = this.lines, path = steadyPath(pts(md.path)), gaps = l.length > 3 && r.length > 3 ? [5, 10, 15, 20, 25].map((x) => at(r, x) - at(l, x)).sort((a, b) => a - b) : null;
     const own = gaps ? gaps[2] : 0, whole = own > 2.4 && own < 4.8, wide = left && right && whole ? own : width, sure = left || right;
+    // where no line is seen the road is where we mean to go; one that comes back towards us ends near, but it led further ahead
+    const reach = path.length > 3 ? Math.max(path[path.length - 1][0], aheadOnly(path, PATH_STEEP).at(-1)[0]) : 0;
     let to = AT, middle = null;
     if (left && right && whole) middle = (x) => (at(l, x) + at(r, x)) / 2;
     else if (sure) middle = left && !(right && Math.abs(at(r, 10) - width / 2) < Math.abs(at(l, 10) + width / 2)) ? (x) => at(l, x) + wide / 2 : (x) => at(r, x) - wide / 2;
-    else if (path.length > 3 && path[path.length - 1][0] > 15) { middle = (x) => at(path, x); to = AT.filter((x) => x <= path[path.length - 1][0]); }
+    else if (reach > 15) { middle = (x) => at(path, x); to = AT.filter((x) => x <= reach); }
     else return null;
     const xy = to.flatMap((x) => [x, middle(x)]);
     if (!soundMiddle(xy)) return null;

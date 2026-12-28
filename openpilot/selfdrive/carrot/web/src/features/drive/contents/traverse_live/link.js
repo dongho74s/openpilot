@@ -112,6 +112,7 @@ export class TraverseLiveLink {
         const event = C.decodeReplayEvent?.(payload, svc);
         d = event?.decoded && event.valid !== false ? event.decoded : null;
         if (d && svc === 'roadMarks') d = { ...d, madeAt: Number(event.logMonoTime) };      // when the comma made it, by the clock of timestampEof
+        made = eventTime(payload);
       }
       else {
         d = HUD.has(svc) ? C.decodeHudEvent(svc, payload) : C.decodeOverlayEvent(svc, payload);

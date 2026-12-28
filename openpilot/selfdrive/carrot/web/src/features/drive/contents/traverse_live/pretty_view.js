@@ -149,7 +149,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   };
   if (live && md) {
     const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
-    input.leftEdge = left; input.rightEdge = right; input.edgeStds = md.rs; input.path = M.steadyPath(modelLine(md.path));
+    input.leftEdge = left; input.rightEdge = right; input.edgeStds = md.rs; input.path = M.aheadOnly(M.steadyPath(modelLine(md.path)));
     const l10 = M.lateralAt(left, 10), r10 = M.lateralAt(right, 10);
     for (let i = 0; i < 4; i++) {
       const points = modelLine(md.ll[i]);
@@ -216,7 +216,8 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   input.camLimitKph = M.cameraLimitFromCarrotNavi(cn) ?? M.cameraLimitFromCarrotMan(cm);
   input.nowMs = nowMs;
   const px = live ? md?.path?.[0] : null;
-  input.pathEnd = px?.length ? Number(px[px.length - 1]) : NaN;   // where the model means to be at the end of its horizon
+  input.pathEnd = px?.length ? Number(px[px.length - 1]) : NaN;   // where the model means to be at the end of its horizon,
+  if (M.turnsOff(input.path)) input.pathEnd = Math.max(input.pathEnd, input.path[input.path.length - 1][0]);      // or, where that is on its way back, where it is the furthest ahead
   // what is painted on the road, and the light (pretty_marks.js); nothing to add while none of it arrives
   const plan = live && t - st.rx.plan < PLAN_FRESH_S ? st.plan : null;
   input.road = { marks: live ? st.rm : null, marksAt: st.rx.roadMarks, speed: car ? cs.v || 0 : 0, plan, planAt: st.rx.plan,
@@ -1945,7 +1946,7 @@ export function createPrettyView(options = {}) {
       else if (svc === 'carrotNavi') st.onCarrotNavi(d, t);
       else if (svc === 'navInstructionCarrot') st.onNavInstructionCarrot(d, t);
       else if (svc === 'roadMarks') st.onRoadMarks(d, t);
-      else if (svc === 'longitudinalPlan') st.onLongitudinalPlan(d, t);
+      else if (svc === 'longitudinalPlan') st.onLongitudinalPlan(d, t, made);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },

@@ -11,7 +11,7 @@ import { FFSD_SHAPE } from "../src/features/drive/contents/traverse_live/ffsd_lo
 import { FfsdMotion } from "../src/features/drive/contents/traverse_live/ffsd_motion.js";
 import { eventTime } from "../src/features/drive/contents/traverse_live/link.js";
 import { RoadPaint } from "../src/features/drive/contents/traverse_live/pretty_marks.js";
-import { PrettySmoother } from "../src/features/drive/contents/traverse_live/pretty_model.js";
+import { PrettySmoother, lateralAt } from "../src/features/drive/contents/traverse_live/pretty_model.js";
 import { LiveState } from "../src/features/drive/contents/traverse_live/state.js";
 import "../js/realtime/raw_capnp.js";
 
@@ -497,6 +497,55 @@ test("a red light told of after the green one puts it out, and its seconds; one 
     each(run((t) => (t < before ? null : t < 1 ? before : Math.floor(t)), on), 1.5, ([red, green, seconds]) => red === 1 && green === 0 && seconds === 1);      // told anew every second
     for (const slow of [() => 0, (t) => (t > 0.9 ? 0.4 : 0)]) for (const seen of run((t) => (t < before ? null : before), on, slow)) assert.ok(seen.slice(FPS * 1.4, FPS * 2).every(([red, green, seconds]) => red === 0 && green === 1 && seconds === 0), `still around: ${seen[FPS * 1.5]}`);
   }
+});
+
+test("which light was told of last goes by the comma's clock, however late either comes; where it is not known, by when they came", () => {
+  // the camera sees red to 0.7 s, and green at 0.8, which comes at `green`; the comma gets the phone's red one at `got` and sends it on at 1.1
+  const run = (green, got, timed) => { let lit = null;
+    both(1.8, { v: 0, told: () => null, also: (st, now, t) => {
+      if (t < 0.71 || at(t, green)) { const seen = t < 0.71 ? 1 : 2; st.onLongitudinalPlan({ trafficState: seen, signalObservationColor: seen }, now, timed ? 50 + (seen === 1 ? t : 0.8) : 0); }
+      if (at(t, 1.1)) st.onCarrotNavi({ connected: true, publishMonoTimeNanos: (got < 0.9 ? got + 0.01 : 1.1) * 1e9 + 50e9, trafficSignal: { visible: true, present: true, distanceM: 30, receivedMonoTimeNanos: (50 + got) * 1e9, redValid: true, redOn: true } }, now); },
+      each: (pretty, ffsd) => { lit = [pretty, ffsd].map(({ road }) => road?.signal?.lit.map((v) => Math.round(v))); } });
+    return lit; }, RED = [[1, 0, 0], [1, 0, 0]], GREEN = [[0, 0, 1], [0, 0, 1]];
+  assert.deepEqual(run(1.05, 1, true), RED, "the green one came late"); assert.deepEqual(run(0.8, 1, true), RED);
+  assert.deepEqual(run(0.8, 0.75, true), GREEN, "the red one came late");
+  assert.deepEqual([run(1.05, 1, false), run(0.8, 0.75, false)], [GREEN, RED], "no time of the plan's own");
+});
+
+/** The way of the camera, 1.7 m before the rear axle, round a corner of this radius. */
+const corner = (radius, degrees, side = 1) => { const all = Array.from({ length: 33 }, (_, i) => degrees * Math.PI / 180 * (i / 32) ** 2); return { x: all.map((a) => radius * Math.sin(a) - 1.7 * (1 - Math.cos(a))), y: all.map((a) => side * (radius * (1 - Math.cos(a)) + 1.7 * Math.sin(a))) }; };
+test("a way that turns off is taken however near ahead of us it ends; one that is short because we stop leaves the last one", () => {
+  const run = (position, v = 2) => { let last = null; drive(5, { v, told: () => null, model: (t) => ({ timestampEof: (49.91 + t) * 1e9, position: position(t) }), each: (view) => { last = view; } }); return [3, 4, 5, 6].map((x) => lateralAt(last.path, x)).concat(last.pathOpacity); };
+  for (const [radius, degrees] of [[6, 90], [9, 90], [6, 180], [15, 150], [6, 50]]) for (const side of [1, -1]) {
+    const way = corner(radius, degrees, side), seen = run((t) => (t < 1 ? line(0) : way)), alone = run(() => way);
+    assert.ok(seen.every((v, i) => near(v, alone[i], 0.05)) && seen[1] * side > 1 && seen[4] === 1, `${radius} m, ${degrees * side}: ${seen} for ${alone}`);
+  }
+  const stop = { x: [0, 1, 2.5, 4, 5.57], y: [0, 0, -0.2, -0.9, -1.9] };
+  assert.ok(run((t) => (t < 1 ? line(0) : stop)).slice(0, 4).every((y) => near(y, 0, 0.01)), "standing, the model's way may point anywhere");
+  // only its last bit points far aside, while we stand
+  for (const more of [[0.6], [0.4, 0.4]]) {
+    const last = { x: [0], y: [0] };
+    for (const [a, long] of [[0, 0.6], [0, 0.6], [0, 0.6], [0.16, 0.6], [0.35, 0.6], [0.54, 0.6], ...more.map((m) => [0.72, m])]) for (let i = 0; i < 4; i++) {
+      last.x.push(last.x.at(-1) + long / 4 * Math.cos(a)); last.y.push(last.y.at(-1) + long / 4 * Math.sin(a));
+    }
+    while (last.x.length < 33) { last.x.push(last.x.at(-1)); last.y.push(last.y.at(-1)); }
+    assert.ok(run((t) => (t < 1 ? line(0) : last), 0).slice(0, 4).every((y) => near(y, 0, 0.01)), "nor is that a turn");
+  }
+  // but a short bend that we drive is one
+  const bend = corner(10.5, 40);
+  assert.ok(run((t) => (t < 1 ? line(0) : bend))[3] > 1);
+});
+
+test("a way that comes back towards us ends where it is the furthest ahead, on both screens", () => {
+  const way = corner(15, 150), reach = Math.max(...way.x), aside = way.y[way.x.indexOf(reach)]; let views = null;
+  assert.ok(reach > 13 && way.x.at(-1) < 5);
+  both(5, { v: 2, told: () => null, model: (t) => ({ timestampEof: (49.91 + t) * 1e9, position: way }), each: (...now) => { views = now; } });
+  assert.ok(near(views[0].pathEnd, reach, 0.1) && views[1].pathEnd > 11 && views[1].pathEnd < reach, `${views.map((v) => v.pathEnd)} of ${reach}`);
+  assert.ok(Math.abs(lateralAt(views[0].path, reach)) < aside + 0.5, "it does not sweep aside to where the way ends");
+  // the road is where we go when the model sees no line: as far as the way leads ahead
+  let road = null; const wide = corner(20, 135);
+  assert.ok(wide.x.at(-1) < 15); drive(3, { v: 0, told: () => null, model: (t) => ({ timestampEof: (49.91 + t) * 1e9, position: wide, laneLineProbs: [0, 0, 0, 0], roadEdges: [] }), each: (view) => { road = view.road; } });
+  assert.ok(road?.lines?.show === 1 && near(road.lines.at(road.lines.lat, 10), lateralAt(wide.x.map((x, i) => [x, wide.y[i]]), 10), 0.3), `${road?.lines?.show}`);
 });
 
 test("a radar that says there is no car ahead is believed, whatever else it says of it", () => {

@@ -2,7 +2,7 @@
 // says and carried on in between; the road (ffsd_lines.js), what is painted on it, side roads, posts, the light and the cars
 // (ffsd_tracks.js) all lie on the ground and are drawn from there. A message that puts something elsewhere moves nothing at once: it glides,
 // at the speed it had. What this gives is a view like pretty mode's (PrettySmoother and RoadPaint), with the roads there are in `roads`.
-import { FRONT_M, PATH_FAR_M, PATH_MIN_END_M, PrettySmoother, ROAD_NEAR_M, SCENE_FAR_M, approach, lateralAt, smooth, steadyPath } from './pretty_model.js';
+import { FRONT_M, PATH_FAR_M, PATH_MIN_END_M, PrettySmoother, ROAD_NEAR_M, SCENE_FAR_M, approach, lateralAt, smooth, steadyPath, turnsOff } from './pretty_model.js';
 import { MARKS_FRESH_S, PICTURE_MAX_S, RoadPaint, marksFresh } from './pretty_marks.js';
 import { JOIN_LONG_M, JOIN_M, SideRoads } from './pretty_sides.js';
 import { CommaTime, EgoClock, Follow, Shape, onGround, settle } from './ffsd_clock.js';
@@ -296,7 +296,7 @@ class SteadyPaint extends RoadPaint {
   }
   /** The light stays where it is while we drive up to it. */
   shine(input, marks, view, t, dt, middle) {
-    const { clock } = this, before = this.light.show, signal = this.light.update({ traffic: input.plan?.traffic ?? 0, observed: input.plan?.observed ?? 0, planAt: input.planAt, navi: input.navi ?? null, stopX: this.stopAhead(marks, view), modelStop: input.modelStop ?? null }, t, dt, clock.v);
+    const { clock } = this, before = this.light.show, signal = this.light.update({ traffic: input.plan?.traffic ?? 0, observed: input.plan?.observed ?? 0, planAt: input.planAt, planMade: input.plan?.made, navi: input.navi ?? null, stopX: this.stopAhead(marks, view), modelStop: input.modelStop ?? null }, t, dt, clock.v);
     if (!signal) return null;
     if (before <= 0) { this.lightAt.jump(signal.forward); this.lightSide.jump(middle(signal.forward)); }
     const held = signal.forward <= 7 || signal.forward >= 60;
@@ -350,7 +350,8 @@ export class FfsdMotion {
     const view = this.quiet.update({ ...input, lanes: [], leftEdge: [], rightEdge: [], path: [], cars: [], edgeStds: null }, t);
     const live = md && t - st.rx.model < 1.5, along = live ? steadyPath(pathOf(md.path)) : [];
     if (pictured) heard.md = told.md.n;
-    if (live && pictured && along.length > 1 && (along[along.length - 1][0] > WAY_LEAST_M || !this.way.now)) this.way.hear(along, clock.at(modelAt), clock);
+    // (one that ends near ahead of us because we stop may point anywhere: the last one stays; not where it ends there because it turns off)
+    if (live && pictured && along.length > 1 && (along[along.length - 1][0] > WAY_LEAST_M || turnsOff(along, Math.abs(clock.v) < 0.5) || !this.way.now)) this.way.hear(along, clock.at(modelAt), clock);
     view.modelAt = modelAt; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
     const { road, roads } = this.paint.step(input.road || {}, marks, this.takenAt, st, types, view, t, dt), lines = road?.lines || null;
     view.road = road; view.roads = roads;

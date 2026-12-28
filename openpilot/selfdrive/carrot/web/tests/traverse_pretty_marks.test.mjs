@@ -8,7 +8,7 @@ import { pathLeft } from "../src/features/drive/contents/traverse_live/pretty_si
 import { PrettyRenderer, prettyInput } from "../src/features/drive/contents/traverse_live/pretty_view.js";
 import { beamLight } from "../src/features/drive/contents/traverse_live/pretty_ego.js";
 import { LiveState } from "../src/features/drive/contents/traverse_live/state.js";
-import { PRETTY_SERVICES, RAW_SERVICES, TraverseLiveLink } from "../src/features/drive/contents/traverse_live/link.js";
+import { PRETTY_SERVICES, RAW_SERVICES, TraverseLiveLink, eventTime } from "../src/features/drive/contents/traverse_live/link.js";
 import "../js/realtime/raw_capnp.js";
 
 // Real cereal bytes from pycapnp with this repository's schema (2026-12-28).
@@ -37,7 +37,7 @@ const drawn = (l) => ({ solid: spans(l.solid, l.solids), dash: spans(l.dash, l.d
 
 /** What the live link hands on for [[service, base64], ...] as /ws/viz frames. */
 function receive(list) {
-  const got = {}, link = new TraverseLiveLink({ raw: (svc, d) => { got[svc] = d; } }, { decoder: () => globalThis.CarrotRawCapnp });
+  const got = {}, link = new TraverseLiveLink({ raw: (svc, d, _, made) => { got[svc] = d; got[`${svc} made`] = made; } }, { decoder: () => globalThis.CarrotRawCapnp });
   for (const [service, b64] of list) {
     const name = new TextEncoder().encode(service), payload = bytes(b64), frame = new Uint8Array(1 + name.length + payload.length);
     frame[0] = name.length; frame.set(name, 1); frame.set(payload, 1 + name.length);
@@ -96,8 +96,9 @@ test("roadMarks, the plan's light and the navigation's seconds decode from the c
   const s = got.carrotNavi.trafficSignal;
   assert.deepEqual([s.present, s.redRemainSec, s.leftRemainSec, s.greenRemainSec, s.uiCounterValid, s.uiCounterRemainSec, s.distanceM], [true, 17, 9, 5, true, 16, 42]);
   // the lamp was received a second before this message went out: a second is already gone
-  const told = R.naviSignal(got.carrotNavi, 50, 50.1); assert.deepEqual({ ...told, at: Math.round(told.at * 10) / 10 }, { lamp: "red", seconds: 16, distance: 42, at: 49, id: Number(s.receivedMonoTimeNanos) }, "told a second before it was sent");
+  const told = R.naviSignal(got.carrotNavi, 50, 50.1); assert.deepEqual({ ...told, at: Math.round(told.at * 10) / 10 }, { lamp: "red", seconds: 16, distance: 42, at: 49, made: s.receivedMonoTimeNanos * 1e-9 }, "told a second before it was sent");
   assert.equal(R.naviSignal(got.carrotNavi, 50, 52), null, "an old lamp is not shown");
+  assert.ok(got["longitudinalPlan made"] > 0 && got["longitudinalPlan made"] === eventTime(bytes(PLAN_BASE64)), "when the plan was made, by the same clock");
   // not in the list the raw fallback asks for: only /ws/viz?navi=1 sends them
   for (const name of PRETTY_SERVICES) assert.ok(!RAW_SERVICES.includes(name));
 });
@@ -606,6 +607,12 @@ test("a red light that is over goes out; green is shown only where it was seen, 
   assert.deepEqual(lit, [1, 0, 0]);
 });
 
+test("a comma that started again counts from the beginning: its lights are later than those of before", () => {
+  const light = new R.SignalLight(), show = (seconds, from, made, observed, traffic = 2) => { let s; for (let i = 0; i < seconds * 60; i++) s = light.update({ traffic, observed, planAt: from + i / 60, planMade: made + i / 60, navi: null, stopX: 20, modelStop: null }, from + i / 60, 1 / 60, 0); return s?.lit; };
+  assert.deepEqual(show(1, 100, 5000, 1, 1), [1, 0, 0]); show(1, 130, 20, 1, 1);
+  assert.deepEqual(show(1, 131, 21, 2), [0, 0, 1]);
+});
+
 test("a plan or a roadMarks message that the comma itself calls invalid says nothing", () => {
   const flip = (b64) => { const raw = Buffer.from(b64, "base64"); raw[26] ^= 1; return raw.toString("base64"); };      // Event.valid: bit 80 of its data, kept the other way round
   for (const [service, b64] of [["roadMarks", ROAD_MARKS_BASE64], ["longitudinalPlan", PLAN_BASE64]]) {
@@ -644,6 +651,8 @@ test("the navigation's seconds stand beside the lamp they belong to", () => {
   assert.deepEqual([s.seconds, s.secondsShow], [12, 1]);
   for (let i = 60; i < 120; i++) s = light.update({ ...base, traffic: 1, navi: { lamp: "left", seconds: 5, distance: 40 } }, i / 60, 1 / 60, 0);
   assert.equal(s.secondsShow, 0, "the left arrow's seconds are not the red's");
+  for (let i = 120; i < 180; i++) s = light.update({ ...base, traffic: 1, navi: { lamp: "red", seconds: 7, distance: 400 } }, i / 60, 1 / 60, 0);
+  assert.equal(s.secondsShow, 0, "nor are those of a light farther on");
 });
 
 test("the lane strip: only when both numbers are known, sliding over when they change", () => {
