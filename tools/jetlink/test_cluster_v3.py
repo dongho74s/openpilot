@@ -182,6 +182,11 @@ def test_the_roads_around_go_without_the_pictures_when_only_they_are_shown(monke
     road.want(False, True)
     assert not road.pump(proc, .01)                # it has not waited: session() has to
   assert road.road.sock is None and said == ['open', b'Here', b'Way ']
+  road.want(False, False)                          # one answer without them while the panel changes over
+  road.want(False, True)
+  assert said[3:] == []
+  road.want(False, False)
+  road.roads_at -= link.ROADS_KEPT
   road.want(False, False)
   assert road.road is None and said[3:] == ['close']
 
@@ -204,8 +209,12 @@ def test_the_map_goes_on_while_the_pictures_come_and_go_and_they_while_it_does(m
   road.want(True, True)
   sock = road.road.sock
   road.want(True, False)
+  road.roads_at -= link.ROADS_KEPT
+  road.want(True, False)
   road.want(True, True)
   assert road.road.epoch == stream and road.road.sock is sock and len(sockets) == 2 and said == ['open', 'close', 'open']
+  road.want(False, False)
+  road.roads_at -= link.ROADS_KEPT
   road.want(False, False)
   assert road.road is None and said[3:] == ['close']
 

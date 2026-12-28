@@ -36,6 +36,7 @@ MEDIA, ROAD = 0x80000000, 0x40000000  # added to the size of what is no snapshot
 SILENT = 3.
 STARTING = 15.
 LATE = .4  # s after the camera took it, with the way to the panel: a picture this late is not sent any more
+ROADS_KEPT = 3.  # s that the roads around go on after the panel does not ask for them any more: it may be changing over
 GAP = .5  # s between two packets: the display takes one this old for no data (hud_protocol.read_snapshot)
 EXTRA = ('ClusterHudOutput', 'ClusterHudDisplayMode', 'ClusterHudEncoder', 'ClusterHudFps',
          'ClusterScreenPreview', 'ClusterNaviMapTheme', 'ClusterNaviMapType', 'ClusterNaviMapFps',
@@ -274,10 +275,15 @@ class RoadLink:
   """Road while the Jetson shows it or looks at it. It is an extra: when it fails, the rest of the cluster goes on without it."""
   def __init__(self):
     self.road, self.retry, self.pictures = None, 0., False
+    self.roads_at = 0.
     self.way = 0.  # s that the last snapshot and its answer took
 
   def want(self, pictures, roads=True):
-    self.pictures = pictures
+    self.pictures, now = pictures, time.monotonic()
+    if roads:
+      self.roads_at = now
+    else:                                         # without the map's source the way through a tunnel would be lost
+      roads = getattr(self.road, 'map', None) is not None and now - self.roads_at < ROADS_KEPT
     if not (pictures or roads):
       self.close()
     elif self.road is not None or time.monotonic() >= self.retry:
