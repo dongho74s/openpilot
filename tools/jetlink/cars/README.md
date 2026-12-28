@@ -32,7 +32,7 @@ alone (`Turns`), which is where the greatest times come from. It needs 400 MB. M
 
 ## How well it does
 
-Three recorded minutes of a Traverse with a comma four against its front radar: distances come out 1 to 5 % too short, and scatter by 3 % at
-10 to 20 m, 8 % at 20 to 55 m and 12 % at 55 to 90 m; sideways by 0.2 to 0.65 m; speeds by 1 to 3 m/s. Bollards and the ends of guard rails
+Three recorded minutes of a Traverse with a comma four against its front radar: distances come out up to 2 % too short, and scatter by 4 % at
+10 to 20 m, 6 % at 20 to 55 m and 10 % at 55 to 90 m; sideways by 0.2 to 0.6 m; speeds by 1 to 3 m/s. Bollards and the ends of guard rails
 look like people to it, and `cars.py` sorts most of them out by their size. It sees only what the road camera sees: on a comma 3X, whose
 picture is narrower, a car in the next lane from about 8 m ahead. Not tried: a comma 3X's own pictures, a drive with it, heavy rain.

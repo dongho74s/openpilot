@@ -42,11 +42,11 @@ def shrink(picture, out):
   import numpy as np
   (width, height), (stride, half, other) = picture.size, picture.strides
   k = -(-width // WIDE)
+  if half != other or stride < width or half < width // 2 or k < 1 or height < 2 * k:
+    raise ValueError(f'Size {picture.size}, {picture.strides}')
   w, h = width // k, height // k
   above = max(0, h - HIGH)  # rather the sky than the road
   h = min(h, HIGH)
-  if half != other or stride < width or half < width // 2 or k < 1:
-    raise ValueError(f'Size {picture.size}, {picture.strides}')
   y, u, v = (np.frombuffer(plane, np.uint8)[:line * rows].reshape(rows, line) for plane, line, rows in
              zip(picture.planes, picture.strides, (height, height // 2, height // 2), strict=True))
   bright = np.zeros((h, w), np.uint16)
@@ -75,14 +75,14 @@ def boxes(found):
   vehicle = sure[:, 3] + sure[:, 4]  # it often cannot tell a van from a truck, but that there is one
   best = sure.argmax(1)
   value = np.where(best >= 3, np.minimum(vehicle, 1), sure.max(1))
-  keep = np.flatnonzero(value >= LEAST)
+  keep = np.flatnonzero((value >= LEAST) & np.isfinite(found).all(1))
   keep = keep[np.argsort(-value[keep], kind='stable')][:600]
   middle, size, cell = found[keep, :2], np.exp(np.minimum(found[keep, 2:4], 8)), cells[keep]
   at, size = (middle + cell[:, :2]) * cell[:, 2:], size * cell[:, 2:] / 2
   box, value, best = np.concatenate([at - size, at + size], 1), value[keep], best[keep]
   box[:, ::2], box[:, 1::2] = box[:, ::2].clip(0, WIDE), box[:, 1::2].clip(0, HIGH)
   area, out, family = (box[:, 2] - box[:, 0]) * (box[:, 3] - box[:, 1]), [], np.array([0, 1, 1, 2, 2])[best]
-  left = np.isfinite(box).all(1) & np.isfinite(value) & (area > 0)
+  left = area > 0
   while left.any() and len(out) < MOST:
     i = int(np.argmax(left))
     out.append(i)
@@ -90,15 +90,16 @@ def boxes(found):
     left &= ~((family == family[i]) & (common > SAME * (area + area[i] - common)))
     left[i] = False
   told = np.concatenate([best[out][:, None], value[out][:, None], box[out]], 1).astype(np.float32)
-  # who sits on a motorcycle or a bicycle is no person that walks
-  riders = [i for i, one in enumerate(told) if one[0] == 0 and any(
-    b[0] in (1, 2) and b[2] - 2 < (one[2] + one[4]) / 2 < b[4] + 2 and one[3] < b[5] and b[3] < one[5] + 2 for b in told)]
-  for b in told:
-    if b[0] in (1, 2):
-      for i in riders:
-        if b[2] - 2 < (told[i][2] + told[i][4]) / 2 < b[4] + 2:
-          b[3] = min(b[3], told[i][3])
-  return np.delete(told, riders, 0)
+  # who sits on a motorcycle or a bicycle is no person that walks, and he sits on one of them
+  riders, bikes = [], [b for b in told if b[0] in (1, 2)]
+  for i, one in enumerate(told):
+    middle = (one[2] + one[4]) / 2
+    under = [b for b in bikes if one[0] == 0 and b[2] - 2 < middle < b[4] + 2 and one[3] < b[5] and b[3] < one[5] + 2]
+    if under:
+      riders.append((i, min(under, key=lambda b: abs(b[5] - one[5]) + abs((b[2] + b[4]) / 2 - middle))))
+  for i, b in riders:
+    b[3] = min(b[3], told[i][3])
+  return np.delete(told, [i for i, _ in riders], 0)
 
 
 class Eye:
@@ -106,6 +107,7 @@ class Eye:
   def __init__(self, python=sys.executable):
     self.python, self.process, self.retry, self.wait = python, None, 0., AGAIN
     self.heard, self.since, self.ready, self.asked = b'', 0., False, None  # asked: of which picture it is to tell, (t, size, k, above)
+    self.quiet = None  # since when it has closed its end
     self.frame = None
     self.ending = []
 
@@ -115,7 +117,7 @@ class Eye:
     self.file.truncate(SIZE)
     self.memory = mmap.mmap(self.file.fileno(), SIZE)
     self.input = np.frombuffer(self.memory, np.uint8).reshape(3, HIGH, WIDE)
-    self.heard, self.ready, self.asked, self.since = b'', False, None, time.monotonic()
+    self.heard, self.ready, self.asked, self.quiet, self.since = b'', False, None, None, time.monotonic()
     self.process = subprocess.Popen([self.python, '-Bsu', str(Path(__file__).resolve()), str(self.file.fileno())], stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, pass_fds=(self.file.fileno(),))
     os.set_blocking(self.process.stdout.fileno(), False)
@@ -129,7 +131,7 @@ class Eye:
         return
       try:
         self._start()
-      except (OSError, ValueError) as exc:
+      except (OSError, ValueError, MemoryError) as exc:
         self._failed(exc)
       return
     if not self.ready or self.asked is not None or self.frame is not None and 0 <= picture.frame_id - self.frame < APART:
@@ -138,7 +140,7 @@ class Eye:
       k, above = shrink(picture, self.input)
       self.process.stdin.write(WHEN.pack(picture.t))
       self.process.stdin.flush()
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, MemoryError) as exc:
       self._failed(exc)
       return
     self.asked, self.frame, self.since = (picture.t, picture.size, k, above), picture.frame_id, now
@@ -151,28 +153,31 @@ class Eye:
       while True:
         said = os.read(self.process.stdout.fileno(), 1 << 14)
         if not said:
-          code = self.process.wait(1) if self.process.poll() is None else self.process.returncode
-          self._failed('' if code == BUSY else f'ended with {code}')
+          code, self.quiet = self.process.poll(), self.quiet or time.monotonic()
+          if code is not None or time.monotonic() - self.quiet > 1:  # it tells why in a moment, which nobody waits for
+            self._failed('' if code == BUSY else f'ended with {code}')
           return None
         self.heard += said
     except BlockingIOError:
       pass
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
       self._failed(exc)
       return None
     if len(self.heard) >= COUNT.size:
       count, = COUNT.unpack_from(self.heard)
       if count == READY:
         self.heard, self.ready, self.wait = self.heard[COUNT.size:], True, AGAIN
-      elif not 0 <= count <= MOST or self.asked is None:
+        return None
+      if not 0 <= count <= MOST or self.asked is None:
         self._failed(f'{count} boxes')
-      elif len(self.heard) >= COUNT.size + count * BOX.size:
+        return None
+      if len(self.heard) >= COUNT.size + count * BOX.size:
         (t, size, k, above), self.asked = self.asked, None
         all_ = [BOX.unpack_from(self.heard, COUNT.size + i * BOX.size) for i in range(count)]
         self.heard = self.heard[COUNT.size + count * BOX.size:]
         return t, size, [(KINDS[int(kind)], sure, left * k, (top + above) * k, right * k, (bottom + above) * k)
                          for kind, sure, left, top, right, bottom in all_]
-    elif time.monotonic() - self.since > (SILENT if self.asked is not None else STARTS) and (self.asked is not None or not self.ready):
+    if time.monotonic() - self.since > (SILENT if self.asked is not None else STARTS) and (self.asked is not None or not self.ready):
       self._failed('no answer')
     return None
 
@@ -226,9 +231,10 @@ class Turns:
   """When to look. The driving model is at work for half of every 50 ms, and whoever wants the GPU then holds it up. How long a look takes
   tells: longer when the two are at it together. So each part of these 50 ms is tried, and then the one amid the fastest is kept to. The
   display draws at times of its own and slows down a look now and then, so what counts is the fastest of a part's last ones. Others are
-  tried again only once looks have become slower than they were."""
+  tried again once looks have become slower than they were, and one every now and then all the same: it may have had bad luck."""
   PARTS, EVERY = 8, .05
   FIRST, LAST, AGAIN = 1, 5, 6  # looks for a start, those that are remembered, and those until another part is tried
+  SELDOM = 60                   # and until one is although all is well: 9 s
   SLOWER = 1.12
   ROUND, DRIFT = 100, .003       # 15 s
 
@@ -259,6 +265,8 @@ class Turns:
       self.part = min(range(self.PARTS), key=lambda i: took[i] + (took[i - 1] + took[(i + 1) % self.PARTS]) / 2)
       if self.count % self.AGAIN == 0 and took[self.part] > self.SLOWER * self.least:
         self.part = self.count // self.AGAIN % self.PARTS
+      elif self.count % self.SELDOM == 0:
+        self.part = self.count // self.SELDOM % self.PARTS
     begin = t + self.offset + self.part * self.EVERY / self.PARTS
     return begin + math.ceil((now - begin) / self.EVERY) * self.EVERY
 

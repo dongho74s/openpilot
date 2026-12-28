@@ -143,3 +143,106 @@ def test_what_was_seen_goes_with_the_road_as_long_as_it_is_fresh():
   message = log.Event.new_message(roadMarks=dict(valid=True, timestampEof=round(100.5e9), others=others, othersEof=round(when * 1e9))).roadMarks
   message = read_message(message, 7., .1, 7.)
   assert message.others[0].x == pytest.approx(20., rel=.1) and message.others[0].y == pytest.approx(3.4, abs=.4) and message.others_t == pytest.approx(100.45)
+
+
+# ---- which way he faces ----
+CAR, ROAD = (4.6, 1.9, 1.55), (np.array([0., 100.]), np.array([1.75, 1.75]))      # the others drive to the left of that
+
+
+@pytest.mark.parametrize('y, own, faces', [(0., 15., 1), (-3.5, 11., 1), (-3.5, 19., 1), (3.5, -13., -1), (7., -16., -1)])
+@pytest.mark.parametrize('edge', [None, ROAD], ids=['unmarked', 'yellow'])
+def test_he_faces_the_way_he_drives_and_does_not_turn_round(y, own, faces, edge):
+  cars, cam, said = C.Cars(), camera(), []
+  start = 70. if own < 0 else 25.
+  for n in range(40):
+    x = start + (own - 15.) * n * STEP
+    if not 5 < x < 80:
+      break
+    one = box(cam, x, y, CAR, 0. if faces > 0 else math.pi)
+    said += [(told['faces'], told['speed']) for told in cars.see(100 + n * STEP, [one], cam, 15., 0., None, edge)]
+  told = [one for one, _ in said]
+  assert len(told) > 5 and told[-1] == faces
+  # nothing known of the road, and somebody in the lane beside us: at first he may be taken for one of ours
+  assert told == [faces] * len(told) or edge is None and y == 3.5 and (np.diff(told) != 0).sum() == 1 and told.count(1) < 11
+  assert said[-1][1] == pytest.approx(own, abs=4.)
+
+
+def test_one_who_stands_on_the_other_side_faces_us():
+  for y, faces in ((5.2, -1), (-3.5, 1)):
+    cars, cam, said = C.Cars(), camera(), []
+    for n in range(20):
+      said += cars.see(100 + n * STEP, [box(cam, 25., y, CAR, 0. if faces > 0 else math.pi)], cam, 0., 0., None, ROAD)
+    assert said and {one['faces'] for one in said} == {faces}
+
+
+def test_one_seen_from_the_side_goes_neither_our_way_nor_toward_us():
+  cars, cam = C.Cars(), camera()
+  for n in range(10):
+    said = look(cars, cam, n, box(cam, 25., 12. - 8. * n * STEP, CAR, -math.pi / 2), speed=0.)
+  assert [one['faces'] for one in said] == [0] and said[0]['across'] == pytest.approx(8., abs=2.5)
+
+
+def test_the_others_are_beyond_the_yellow_line():
+  center = [v for x in range(-10, 101, 5) for v in (x, .01 * x)]                   # to the right is positive
+  road = dict(center=center, laneWidth=3.4, laneIndex=2, lines=[dict(place=k, color='yellow' if k == -1 else 'white') for k in (-1, 0, 1)])
+  x, y = C.border(road)
+  assert y[x == 0.][0] == pytest.approx(1.5 * 3.4) and y[x == 100.][0] == pytest.approx(1.5 * 3.4 - 1.)
+  _, y = C.border(dict(road, lines=[]))           # by the number of our lane
+  assert y[2] == pytest.approx(1.5 * 3.4)
+  assert C.border(dict(road, lines=[], laneIndex=0)) is None and C.border(dict(road, center=[])) is None
+
+
+# ---- how far off he is ----
+def test_the_road_may_lie_lower_ahead():
+  x = np.linspace(0., 100., 33)
+  hill = C.lower(x, [1.3 + .015 * x, 1.3 + .015 * x], [.9, .8])
+  assert np.interp(60., *hill) == pytest.approx(.9, abs=.02)
+  assert C.lower(x, [x[:5]], [.9]) is None and C.lower(x, [x * np.nan, x], [.9, .9]) is None
+  at = {}
+  for name, known in (('known', hill), ('not', None)):
+    cars, cam = C.Cars(), camera(nod=0.)
+    down = camera(nod=-.015)                      # so he is lower in the picture, and seems nearer
+    for n in range(8):
+      said = cars.see(100 + n * STEP, [box(down, 50., 0., CAR)], cam, 15., 0., None, None, known)
+    at[name] = said[0]['x']
+  assert at['known'] == pytest.approx(50., rel=.08) and abs(at['known'] - 50) < abs(at['not'] - 50)
+
+
+def test_where_somebody_stands_before_him_his_box_ends_but_not_he():
+  boxes = np.array([(100., 100., 200., 160.), (180., 90., 330., 220.), (600., 100., 700., 160.)])
+  assert C.hidden(boxes).tolist() == [[False, False, True, False], [False] * 4, [False] * 4]
+  assert not C.hidden(boxes[:1]).any()
+  cam, cars, places = camera(), C.Cars(), []
+  for n in range(12):
+    behind, before = box(cam, 30., 3.4, CAR), box(cam, 14., .6, CAR)
+    cut = (*behind[:4], min(behind[4], before[2] + 2), behind[5]) if behind[4] > before[2] else behind
+    places = [one for one in look(cars, cam, n, cut, before) if one['x'] > 20]
+  assert places and places[0]['x'] == pytest.approx(30., rel=.15) and places[0]['y'] == pytest.approx(-3.4, abs=.8)
+
+
+def test_who_is_parked_at_our_side_does_not_come_toward_us():
+  """from afar his box said he came nearer twice as fast as we drive (a van at the kerb, as it was seen)"""
+  cars, cam, way = C.Cars(), camera(), []
+  for n, x in enumerate((94, 90, 83, 73, 71, 62, 59, 53, 49, 44, 41, 37, 36, 36, 33, 31, 29, 27, 25, 22)):
+    way += [one['faces'] for one in look(cars, cam, n, box(cam, float(x), -6.4, (4.6, 1.9, 1.9)))]
+  assert len(way) > 15 and set(way) == {1}
+
+
+def test_one_who_was_not_so_far_off_does_not_drive_into_our_lane():
+  """in a queue on the other side: as long as he was half hidden he seemed farther off, and so farther to the side"""
+  cars, cam, across = C.Cars(), camera(), []
+  for n, (x, y) in enumerate(((96, 23.3), (49, 12.4), (36, 9.7), (32, 8.7), (28, 8.1), (26, 8.), (24, 8.), (21, 7.8), (19, 7.8), (18, 7.9))):
+    across += [one['across'] for one in look(cars, cam, n, box(cam, float(x), y, (4.6, 1.9, 1.55)))]
+  assert len(across) > 6 and max(map(abs, across)) < 3.
+
+
+def test_who_waits_on_our_side_of_the_border_goes_our_way():
+  """where a lane for those who turn opens at our left: the others came along beyond the yellow line, he stands before it"""
+  cars, cam, at = C.Cars(), camera(), np.arange(-10., 130., 5.)
+  edge = at, np.full(len(at), 4.7)
+  for n in range(30):
+    others = [box(cam, 70. - 27. * n * STEP, 5.6, (4.6, 1.9, 1.55))] if n < 15 else []
+    he = [box(cam, 75. - 10. * n * STEP, 3.1, (4.6, 1.9, 1.55))]
+    said = cars.see(100 + n * STEP, others + he, cam, 10., 0., None, edge)
+  one, = said
+  assert one['y'] == pytest.approx(-3.1, abs=.5) and one['faces'] == 1

@@ -122,7 +122,8 @@ class Finder:
     from openpilot.selfdrive.carrot.road_marks.pace import Pace
     self.marks, self.cars, self.others_seen = RoadMarks(lib), Cars(), ([], None)  # (as plain values, when)
     self.way = deque(maxlen=40)  # s, m/s, rad/s (left positive), not used yet
-    self.model = self.meant = self.angles = self.view = None
+    self.model = self.meant = self.angles = self.view = self.hill = None
+    self.told = -FRESH, None      # what the last message said of the road, and when
     self.others, self.standing, self.height, self.signal, self.changes = [], False, HEIGHT, 0, 0
     self.heard = self.modelled = None  # s, the newest of either
     self.pace, self.wheels = Pace(), deque(maxlen=20)  # s, m/s
@@ -137,6 +138,7 @@ class Finder:
   def car(self, sm):
     """Nothing that is no number goes further: it would stay in the map, and the finder's C++ makes places in arrays of it."""
     import numpy as np
+    from openpilot.selfdrive.carrot.road_marks.cars import lower
     now, before = time.monotonic(), self.heard
     if sm.updated['carState'] and not sm.valid['carState']:
       self.wheels.clear()
@@ -190,6 +192,8 @@ class Finder:
           way = np.array([m.position.x, m.position.y], float) * ((1.,), (-1.,)) if len(m.position.x) == len(m.position.y) > 9 else None
           way = way if way is not None and (np.abs(way) < 1e3).all() else None      # none is NaN
           self.model = *model, way, [lead for lead in leads if abs(lead[0]) < FAR and abs(lead[1]) < FAR]
+          heights = [list(line.z) for line in m.laneLines]
+          self.hill = lower(model[0], heights[1:3], model[2][1:3]) if len(heights[1]) == len(heights[2]) else None
           self.modelled = m.timestampEof * 1e-9
           on = str(m.meta.laneChangeState) in ('laneChangeStarting', 'laneChangeFinishing')
           self.changes = {'left': 1, 'right': -1}.get(str(m.meta.laneChangeDirection), 0) if on else 0
@@ -268,16 +272,18 @@ class Finder:
     self.marks.signal, self.marks.changes = self.signal, self.changes
     others, when = self.others_seen
     others = dict(others=others, othersEof=round(when * 1e9)) if when is not None and 0 <= picture.t - when < FRESH else {}
-    return dict(frameId=picture.frame_id, timestampEof=round(picture.t * 1e9), valid=True, **self.marks.message(), **others)
+    self.told = picture.t, self.marks.message()
+    return dict(frameId=picture.frame_id, timestampEof=round(picture.t * 1e9), valid=True, **self.told[1], **others)
 
   def see(self, t, size, found):
     """found: hud_cars.Eye.found"""
     from cluster_ar import FOCAL
-    from openpilot.selfdrive.carrot.road_marks.cars import Camera
+    from openpilot.selfdrive.carrot.road_marks.cars import Camera, border
     if self.view is None or self.model is None or size not in FOCAL or self.marks.time is None or not abs(self.marks.time - t) < FRESH:
       return
     camera = Camera(self.view[1], FOCAL[size], *size)
-    self.others_seen = self.cars.see(t, found, camera, self.marks.speed, self.marks.turn, self.model[-2]), t
+    edge = border(self.told[1]) if abs(t - self.told[0]) < FRESH else None
+    self.others_seen = self.cars.see(t, found, camera, self.marks.speed, self.marks.turn, self.model[-2], edge, self.hill), t
 
   def _look(self, picture):
     import numpy as np
@@ -348,8 +354,8 @@ def serve(run):
       pictures.popleft()
       if time.monotonic() - picture.taken > FRESH:
         continue
-      eye.look(picture)
       try:
+        eye.look(picture)
         answer = finder.picture(picture)
         made = time.monotonic()
         if answer is not None and finder.fresh(picture, made - hud_protocol.clock.shift):

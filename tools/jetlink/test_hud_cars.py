@@ -72,12 +72,21 @@ def test_who_rides_is_no_person_of_his_own():
   assert next(one for one in told if H.KINDS[int(one[0])] == 'moto')[3] == pytest.approx(160, abs=.1)       # as high as the two of them
 
 
+def test_a_rider_makes_only_the_motorcycle_he_sits_on_taller():
+  """two behind each other: the one behind him ends above where the other begins"""
+  all_ = H.boxes(said((300, 219, 340, 270, .9, {3: .9}), (305, 185, 335, 212, .9, {3: .9}), (308, 176, 332, 208, .9, {0: .9})))
+  assert sorted((round(b[3]), round(b[5])) for b in all_) == [(176, 212), (219, 270)]
+
+
 def test_nothing_that_is_no_number_comes_out():
   found = said((100, 200, 160, 240, .9, {2: .9}))
   found[5], found[6, 4:], found[7, :4] = np.nan, np.inf, 1e30
   with np.errstate(all='ignore'):
     told = H.boxes(found)
   assert np.isfinite(told).all() and len(told) <= 2
+  endless = said((100, 200, 160, 240, .9, {2: np.inf}), (300, 200, 360, 240, .9, {2: .9}))
+  with np.errstate(all='ignore'):
+    assert [round(one[2]) for one in H.boxes(endless)] == [300]
 
 
 PROGRAM = '''#!{python}
@@ -88,9 +97,11 @@ how = (run / "how").read_text()
 say = lambda raw: (sys.stdout.buffer.write(raw), sys.stdout.buffer.flush())
 if how.startswith("exit"): sys.exit(int(how[4:]))
 if how == "never": time.sleep(60)
+if how == "slow": os.close(1); time.sleep(1.4); os._exit(0)
 say(struct.pack("<i", -1))
 while len(sys.stdin.buffer.read(8)) == 8:
   if how == "hang": time.sleep(60)
+  if how == "half": say(struct.pack("<i", 1)); time.sleep(60)
   if how == "rubbish": say(struct.pack("<i", 9999)); continue
   one = struct.pack("<i6f", 1, 3, .9, 10, 20, 30, memory[0])
   say(one[:9]); time.sleep(.01); say(one[9:])
@@ -132,7 +143,8 @@ def test_it_tells_of_a_picture_in_the_cameras_own_pixels(eye):
   assert (eye.run / 'started').read_text() == 'x'
 
 
-@pytest.mark.parametrize('how, said', [('exit1', 'ended with 1'), ('exit75', ''), ('rubbish', '9999 boxes'), ('hang', 'no answer'), ('never', 'no answer')])
+@pytest.mark.parametrize('how, said', [('exit1', 'ended with 1'), ('exit75', ''), ('rubbish', '9999 boxes'),
+                                       ('hang', 'no answer'), ('half', 'no answer'), ('never', 'no answer')])
 def test_one_that_fails_is_tried_again_after_a_while_only(eye, monkeypatch, capsys, how, said):
   monkeypatch.setattr(H, 'SILENT', .3)
   monkeypatch.setattr(H, 'STARTS', .6)
@@ -157,6 +169,35 @@ def test_a_broken_picture_stops_nobody_else(eye):
     eye.found()
   eye.look(one)
   assert eye.process is None and eye.found() is None
+
+
+def test_a_picture_without_a_size_or_no_memory_is_the_eyes_own_trouble(eye, monkeypatch):
+  assert eye.go('well')
+  while eye.asked:
+    eye.found()
+  eye.look(picture(1000, (0, 760), 64))
+  assert eye.process is None
+  eye.retry = 0.
+  assert eye.go('well')
+  monkeypatch.setattr(H, 'shrink', lambda *_: bytearray(1 << 62))
+  while eye.asked:
+    eye.found()
+  eye.look(picture(2000))
+  assert eye.process is None
+
+
+def test_nobody_waits_for_one_that_ends_slowly(eye, monkeypatch):
+  monkeypatch.setattr(H, 'STARTS', 9.)
+  (eye.run / 'how').write_text('slow')
+  slowest, end = 0., time.monotonic() + 5
+  while eye.retry == 0 and time.monotonic() < end:
+    began = time.monotonic()
+    eye.look(picture(0))
+    eye.found()
+    if (eye.run / 'started').exists():
+      slowest = max(slowest, time.monotonic() - began)
+    time.sleep(.005)
+  assert eye.retry > 0 and slowest < .3
 
 
 def test_nobody_is_left_behind(eye):
@@ -201,12 +242,25 @@ def test_it_learns_only_once_however_late_the_pictures_are(apart):
     due = n * .15
     now = 70. + due + .08 + rng.choice([0., .003, .02, .04])
     begin = turns.start(500. + due * (1 + apart), now)
-    tried += n >= 8 and turns.count % turns.AGAIN == 0 and turns.part == turns.count // turns.AGAIN % 8
+    tried += n >= 8 and turns.count % turns.AGAIN == 0 and turns.count % turns.SELDOM > 0 and turns.part == turns.count // turns.AGAIN % 8
     phase = (begin - 70. - due - .08) % .05
     common = max(0, .031 - phase) + max(0, phase + .012 - .05)
     turns.done(.012 + min(common, .012))
     held.append(common > .002)
   assert np.mean(held[8:]) < .02 and sum(held[:40]) < 9
+
+
+@pytest.mark.parametrize('unlucky', range(8))
+def test_bad_luck_in_its_first_looks_is_not_for_ever(unlucky):
+  """the driving model takes 30 ms and a look 13: only one part is free. The display holds up one of the first looks, maybe the one there"""
+  turns, rng, held = H.Turns(), np.random.default_rng(3), []
+  for n in range(1200):
+    now = 70. + n * .15 + .08 + abs(rng.normal(0, .001))
+    phase = (turns.start(500. + n * .15, now) - 70. - n * .15 - .08) % .05
+    common = max(0, .030 - phase) + max(0, phase + .013 - .05)
+    turns.done(.013 + min(common, .013) + abs(rng.normal(0, .0003)) + .008 * (n == unlucky))
+    held.append(common > .001)
+  assert np.mean(held[500:]) < .05
 
 
 @pytest.mark.parametrize('jump, late, begins', [(8500., .023, 0), (0., 0., 300), (0., .0, 0)])
