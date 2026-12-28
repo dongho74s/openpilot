@@ -480,6 +480,33 @@ def test_the_pieces_of_a_hatch_stay_together_while_they_go_over():
   assert 0.005 < step < 0.12
 
 
+@pytest.mark.parametrize("off, lean, gap", [(0.37, 0.012, 0.1), (-0.37, -0.012, 0.1), (0.6, 0.02, 0.1), (0.3, 0.03, 0.06)])
+def test_the_pieces_of_a_hatch_stay_together_also_where_one_is_told_far_off(off, lean, gap):
+  """The ground goes over faster than it is drawn: for some of its corners that is more than another place of the same mark may be away."""
+  view, worst, over = M.RoadMarksView(), 0.0, False
+  for i in range(80):
+    n = min(8, int(i * 0.02 / gap)) if i * 0.02 >= gap else 0
+
+    def far(x, n=n):
+      return -4.0 + min(n, 4) * (off + lean * x)
+    rims = [mark(k, "hatch", [x, far(x) - 0.08, x + 5.0, far(x + 5.0) - 0.08, x + 5.0, far(x + 5.0) + 0.08, x, far(x) + 0.08], "yellow")
+            for k, x in enumerate((5.0, 10.0, 15.0, 20.0))]
+    view.update(road(road_marks=told(100.0 + int(i * 0.02 / gap) * gap, marks=rims)), 100.0 + i * 0.02)
+    if view.paint is None:
+      continue
+    held = view.paint.marks
+    ends = np.array([(one.pose.world(one.xy) + one.gap * view.paint.left)[:, 1] for one in held])
+    worst = max(worst, float(np.abs(ends[1:, [0, 3]] - ends[:-1, [1, 2]]).max()))
+    layer = view.paint
+    place = view.now.seen(layer.shapes.points + layer.gap * layer.left)
+    drawn = np.array([[place[layer.shapes.owner == k][:, 1][np.abs(place[layer.shapes.owner == k][:, 0] - x) < 0.5].mean()
+                       for x in (one.xy[:, 0].min(), one.xy[:, 0].max())] for k, one in enumerate(held)])
+    worst = max(worst, float(np.abs(drawn[1:, 0] - drawn[:-1, 1]).max()))
+    over = over or n >= 2
+  assert over and worst < 0.01
+  assert np.abs(ends[:, 0] - [far(x) - 0.08 for x in (5.0, 10.0, 15.0, 20.0)]).max() < 0.02
+
+
 def test_a_hatch_is_a_mark_and_fainter_than_the_others():
   from cluster_road_draw import paint_color
   got = told(marks=[mark(1, "hatch", box(10, 10.4, -3, -1), "yellow"), mark(2, "symbol", box(10, 10.4, 1, 3), "yellow")]).marks

@@ -1157,9 +1157,11 @@ class RoadMarksView:
       if last is not None and last.kind == held.kind:
         held.alpha = last.alpha
         if held.gap is not None:
-          if len(last.xy) == len(held.xy):
-            gap = last.pose.world(last.xy) + last.gap - held.pose.world(held.xy)
-            held.gap = gap if np.abs(gap).max() <= GLIDE_MAX_M else held.gap
+          gap = last.pose.world(last.xy) + last.gap - held.pose.world(held.xy) if len(last.xy) == len(held.xy) else None
+          if gap is not None and np.abs(gap).max() <= GLIDE_MAX_M:
+            held.gap = gap
+          else:                           # it is another one: it comes with those beside it, which may go on where it begins
+            known.discard(mark.id)
           self.marks[mark.id] = held
           continue
         ox, oy = last.wx + last.ox - held.wx, last.wy + last.oy - held.wy

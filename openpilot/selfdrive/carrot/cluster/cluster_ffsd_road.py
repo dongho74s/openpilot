@@ -224,17 +224,31 @@ def joined(rings: np.ndarray) -> np.ndarray:
 
 
 class Held:
-  """Corners (m x 4) that belong to a line: by which station they are, and how far to the right of it."""
-  __slots__ = ("aside", "gap", "line", "pace", "s")
+  """Corners (m x 4) that belong to a line: by which station they are, and how far to the right of it. free: there is no road that any of
+  them could belong to, and s and aside are their places in the world."""
+  __slots__ = ("aside", "free", "gap", "line", "pace", "s")
 
-  def __init__(self, s: np.ndarray, aside: np.ndarray, line: np.ndarray) -> None:
-    self.s, self.aside, self.line = s, aside, line         # RoadLine.uid; -1: the middle of our lane
+  def __init__(self, s: np.ndarray, aside: np.ndarray, line: np.ndarray, free: bool = False) -> None:
+    self.s, self.aside, self.line, self.free = s, aside, line, free         # RoadLine.uid; -1: the middle of our lane
     self.gap, self.pace = np.zeros((2, *s.shape, 2))       # what is left of the way over, along the road and to the right
 
   def more(self, other: Held, rows: np.ndarray) -> Held:
-    out = Held(*(np.concatenate([getattr(self, name), getattr(other, name)[rows]]) for name in ("s", "aside", "line")))
+    out = Held(*(np.concatenate([getattr(self, name), getattr(other, name)[rows]]) for name in ("s", "aside", "line")), other.free)
     out.gap, out.pace = (np.concatenate([getattr(self, name), getattr(other, name)[rows]]) for name in ("gap", "pace"))
     return out
+
+  def over(self, rows: np.ndarray, gap: np.ndarray, pace: np.ndarray) -> None:
+    """These rows go over from so far off, and the others come with them."""
+    self.gap[rows], self.pace[rows] = gap, pace
+    fresh = np.setdiff1d(np.arange(len(self.s)), rows)
+    if len(fresh):
+      place, known = (np.stack([self.s[k], self.aside[k]], axis=2) for k in (fresh, rows))
+      self.gap[fresh], self.pace[fresh] = (nearest(place, known.reshape(-1, 2), v[rows].reshape(-1, 2)) for v in (self.gap, self.pace))
+
+
+def lying(corners: np.ndarray) -> Held:
+  """Corners (m x 4 x 2, in the world) as long as there is no road."""
+  return Held(corners[..., 0], corners[..., 1], np.full(len(corners), -1), True)
 
 
 NO_CORNERS = Held(np.zeros((0, 4)), np.zeros((0, 4)), np.zeros(0, int))
@@ -261,7 +275,7 @@ class Paint:
     # over each of the corners goes by itself, so that those which touch stay together
     self.pose = M.Pose()
     self.hatch = np.zeros(0, int)                         # which marks these are
-    self.held = NO_CORNERS                                # what their corners are beside
+    self.held = NO_CORNERS                                # what their corners are beside, as many rows as there are of hatch
     self.corners = np.zeros((0, 4, 2))                    # where these are now, in the world
     self.beside = np.zeros((0, 2), int)                   # and the marks that go on before and behind each mark, or -1
 
@@ -290,18 +304,22 @@ class Paint:
     for i, mark in enumerate(marks):
       rings[i] = flat[at:at + len(mark.xy)]
       at += len(mark.xy)
-    corners, tied, beside = np.zeros((0, 4, 2)), NO_CORNERS, np.full((n, 2), -1)
+    corners, tied, beside, held = np.zeros((0, 4, 2)), NO_CORNERS, np.full((n, 2), -1), self.held
+    if len(held.s) and held.free != (road is None):       # since the last message there is a road, or none any more: from where they are now
+      held = lying(self.corners) if road is None else road.beside_it(self.corners)
     if len(hatch):
       corners = np.stack([rings[i] for i in hatch])
       ends = joined(corners)
       beside[hatch] = np.where(ends >= 0, hatch[ends], -1)
-      if road is not None:
-        tied = road.hold(corners)
-        rows = np.array([before.get(self.uids[same[i]], -1) if same[i] >= 0 else -1 for i in hatch.tolist()], int)
-        kept = np.flatnonzero((rows >= 0) & (rows < len(self.held.s)))
-        if len(kept):
-          road.go_over(tied, kept, self.held, rows[kept], self.corners[rows[kept]])
-        corners = road.beside_line(tied)
+      tied = lying(corners) if road is None else road.hold(corners)
+      rows = np.array([before.get(self.uids[same[i]], -1) if same[i] >= 0 else -1 for i in hatch.tolist()], int)
+      kept = np.flatnonzero(rows >= 0)
+      rows = rows[kept]
+      if len(kept) and road is None:
+        tied.over(kept, self.corners[rows] - corners[kept], held.pace[rows])
+      elif len(kept):
+        road.go_over(tied, kept, held, rows, self.corners[rows])
+      corners = corners + tied.gap if road is None else road.beside_line(tied)
     is_hatch = set(hatch.tolist())
     four = [i for i, mark in enumerate(marks) if len(mark.xy) == 4 and i not in is_hatch]
     if four:
@@ -312,15 +330,15 @@ class Paint:
     for i, mark in enumerate(marks):
       if len(mark.xy) == 4:
         continue
-      held, shape = self.cuts.get(mark.id), rings[i] - middle[i]
-      if held is None or held[0].shape != shape.shape or np.abs(held[0] - shape).max() > 0.04:
+      cut_up, shape = self.cuts.get(mark.id), rings[i] - middle[i]
+      if cut_up is None or cut_up[0].shape != shape.shape or np.abs(cut_up[0] - shape).max() > 0.04:
         room -= M.cells(mark.xy)
         piece = _in_world(pieces(mark.xy), pose) if room >= 0 else np.zeros((0, 12))       # no paint takes more than that
         piece[:, :2] -= middle[i]
         piece[:, 5:7] -= middle[i]
-        held = shape, piece
-      cuts[mark.id] = held
-      piece = held[1].copy()
+        cut_up = shape, piece
+      cuts[mark.id] = cut_up
+      piece = cut_up[1].copy()
       piece[:, :2] += middle[i]
       piece[:, 5:7] += middle[i]
       cut.append(piece)
@@ -342,8 +360,8 @@ class Paint:
       left_over = np.array([j for j, k in enumerate(self.hatch.tolist()) if place[k] >= 0], int)
       hatch = np.concatenate([hatch, place[self.hatch[left_over]]])
       corners = np.concatenate([corners, self.corners[left_over]])
-      if len(self.held.s) and (road is not None or not len(tied.s)):
-        tied = tied.more(self.held, left_over)
+      if len(left_over):
+        tied = tied.more(held, left_over)
       beside = np.concatenate([beside, np.full((len(gone), 2), -1)])
       of.append(place[self.of[mine]])
       cut.append(self.piece[mine])
@@ -376,9 +394,9 @@ class Paint:
       self.shown = self.shown + (self.told - self.shown) * L2.ease(dt, ALPHA_S)
       self.off, self.speed = settle(self.off, self.speed, MARK_RATE, dt)
     held = self.held
-    if len(held.s) and road is not None:                  # (without a road they lie where they were told)
+    if len(held.s) and (held.gap.any() if held.free else road is not None):
       held.gap, held.pace = settle(held.gap, held.pace, MARK_RATE, dt)
-      self.corners = road.beside_line(held, self.corners)
+      self.corners = np.stack([held.s, held.aside], axis=2) + held.gap if held.free else road.beside_line(held, self.corners)
       self._cut_hatch()
 
 
@@ -1051,6 +1069,10 @@ class Ground:
         held.aside[mine] -= self._line_at(line, s[mine], self.want, True)
     return held
 
+  def beside_it(self, corners: np.ndarray) -> Held:
+    """Corners (m x 4 x 2, in the world) that lie there, beside the road as it is drawn."""
+    return Held(*(v.reshape(-1, 4) for v in self._feet(corners.reshape(-1, 2), self.point + self.way)), np.full(len(corners), -1))
+
   def go_over(self, new: Held, rows: np.ndarray, old: Held, were: np.ndarray, corners: np.ndarray) -> None:
     """These rows of new are what these of old were, whose corners are drawn there; the others came with them."""
     s, aside = old.s[were] + old.gap[were, :, 0], old.aside[were] + old.gap[were, :, 1]
@@ -1058,12 +1080,7 @@ class Ground:
     if other.any():
       at, off = (v.reshape(-1, 4) for v in self._feet(corners[other].reshape(-1, 2), self.point + self.way))
       s[other], aside[other] = at, off - self._beside(new.line[rows][other], at)
-    gap = np.stack([s - new.s[rows], aside - new.aside[rows]], axis=2)
-    new.gap[rows], new.pace[rows] = gap, old.pace[were]
-    fresh = np.setdiff1d(np.arange(len(new.s)), rows)
-    if len(fresh):
-      place, known = (np.stack([new.s[k], new.aside[k]], axis=2) for k in (fresh, rows))
-      new.gap[fresh], new.pace[fresh] = (nearest(place, known.reshape(-1, 2), v[rows].reshape(-1, 2)) for v in (new.gap, new.pace))
+    new.over(rows, np.stack([s - new.s[rows], aside - new.aside[rows]], axis=2), old.pace[were])
 
   def _line_at(self, line: RoadLine, s: np.ndarray, beside: np.ndarray, told: bool = False) -> np.ndarray:
     """How far to the right of the middle a line is at those stations, as it was told or as it is drawn."""

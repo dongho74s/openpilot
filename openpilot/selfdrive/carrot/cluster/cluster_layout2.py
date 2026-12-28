@@ -506,7 +506,8 @@ def _seen_candidates(state: ClusterUiState, known: list[CarCandidate], ego_mps: 
     met.add(n)
     told.add(i)
     kind = known[i].kind if camera_kind_at(state.camera_objects or (), known[i].forward_m, known[i].lateral_m) else seen[n][0].kind
-    known[i] = replace(known[i], kind=kind, confirmed=True, seen=True)
+    # which way he faces his speed tells; where he stands, or nearly, the Jetson sees it
+    known[i] = replace(known[i], kind=kind, confirmed=True, seen=True, faces=seen[n][0].faces if abs(known[i].speed_mps) <= ONCOMING_MPS else 0)
   out = []
   for n, (one, forward_m, lateral_m) in enumerate(seen):
     if n in met:
@@ -1040,10 +1041,10 @@ class Layout2Smoother:
             car.round_t = now
           elif now - car.round_t > SEEN_ROUND_S or car.vis <= 0.0:
             car.oncoming = c.faces < 0
-        elif c.speed_mps < -ONCOMING_MPS:
-          car.oncoming = not c.lead
-        elif c.speed_mps > ONCOMING_MPS:
-          car.oncoming = False
+        else:
+          car.round_t = now
+          if abs(c.speed_mps) > ONCOMING_MPS:
+            car.oncoming = c.speed_mps < 0.0 and not c.lead
         car.glow = approach(car.glow, 1.0 if c.blindspot else 0.0, dt, GLOW_FADE_S)
         if c.kind != car.kind_cand:
           car.kind_cand, car.kind_since = c.kind, now

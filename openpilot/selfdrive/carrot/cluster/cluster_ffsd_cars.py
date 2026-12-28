@@ -622,22 +622,26 @@ class Traffic:
     else:
       only, new = self.motion.t - track.measured > SEEN_BETTER_S and self.motion.t - track.seen_t < 1.0, track.back is None
       crosses = only and track.faces == 0
-      line = ground + math.pi * self._back(track, speed * math.cos(way - ground), ground, only)
-      off, aside = _short(way - line), speed * math.sin(way - ground)
-      if crosses and speed < HEADING_MPS[0]:
-        # he is seen from the side: where he creeps to, or else where he looks already, or away from the side where he stands
-        looks = _short(track.heading - ground)
-        side = aside if abs(aside) > 0.4 else looks if abs(math.sin(looks)) > 0.5 and not new else -track.place[1]
+      along = speed * math.cos(way - ground)
+      told = track.faces != 0 and self.motion.t - track.seen_t < 1.0 and (only or abs(along) <= L2.ONCOMING_MPS)      # which way he looks
+      line = ground + math.pi * self._back(track, along, ground, told)
+      k = max(0.0, min(1.0, (speed - HEADING_MPS[0]) / (HEADING_MPS[1] - HEADING_MPS[0])))
+      k = k * k * (3.0 - 2.0 * k)               # how much his way tells
+      if crosses:
+        # he is seen from the side: straight across, to where he creeps, or else where he looks already, or away from the side where he stands
+        looks, aside = _short(track.heading - ground), speed * math.sin(way - ground)
+        side = aside if abs(aside) > max(0.4, 0.2 * speed) else looks if abs(math.sin(looks)) > 0.5 * (1.0 - k) and not new else -track.place[1]
         want = ground + math.copysign(math.pi / 2, side)
+        want += _short(way - want) * k          # and the faster he goes, the more his way
       elif speed < HEADING_MPS[0]:
         # he stands, or nearly: he looks where he did, along the road if that was his way
-        want = line if abs(_short(track.heading - line)) < CROSSES or only or new or track.vis <= 0.0 else track.heading
+        looks = abs(_short(track.heading - line))
+        want = line if looks < CROSSES or told and looks > math.pi - CROSSES or only or new or track.vis <= 0.0 else track.heading
       else:
-        if abs(off) > math.radians(110.0) or only and not crosses and abs(off) > CROSSES:
+        off = _short(way - line)
+        if abs(off) > (CROSSES if only else math.radians(110.0)):
           off = 0.0                             # (not his way: how fast he goes is not known better)
-        off = math.copysign(max(0.0, abs(off) - (SEEN_SHAKES if only and not crosses else math.radians(2.0))), off)      # what the sensors shake is no turn
-        k = min(1.0, (speed - HEADING_MPS[0]) / (HEADING_MPS[1] - HEADING_MPS[0]))
-        want = line + off * k * k * (3.0 - 2.0 * k)
+        want = line + math.copysign(max(0.0, abs(off) - (SEEN_SHAKES if only else math.radians(2.0))), off) * k      # what the sensors shake is no turn
     step = _short(want - track.heading)
     if track.vis <= 0.0 or track.kind != "ped" and (new or abs(step) > math.radians(130.0)):      # (the other way round: no car turns like that)
       track.heading = want
@@ -645,9 +649,9 @@ class Traffic:
       most = (TURN_MAX if track.kind == "ped" else min(TURN_MAX, speed / TURN_ROOM_M + TURN_STILL)) * dt
       track.heading += max(-most, min(most, step * (1.0 - math.exp(-TURN_RATE * dt))))
 
-  def _back(self, track: Track, along: float, ground: float, only: bool) -> bool:
-    """Whether he drives toward us. along: his speed the way the road goes."""
-    toward = track.faces < 0 if only and track.faces else along < 0.0 if abs(along) > ROUND_MPS else None
+  def _back(self, track: Track, along: float, ground: float, told: bool) -> bool:
+    """Whether he drives toward us. along: his speed the way the road goes; told: the Jetson knows better which way he looks."""
+    toward = track.faces < 0 if told else along < 0.0 if abs(along) > ROUND_MPS else None
     if track.back is None:
       track.back = abs(_short(track.heading - ground)) > math.pi / 2 if toward is None else toward
     if toward is None or toward == track.back:

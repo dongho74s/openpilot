@@ -1319,6 +1319,56 @@ def test_who_crosses_is_seen_from_the_side(across):
   assert math.degrees(math.atan2(car.right, car.ahead)) == pytest.approx(math.copysign(90.0, across), abs=20.0)
 
 
+@pytest.mark.parametrize("own", [0.0, 8.0])
+@pytest.mark.parametrize("faces, his, ahead", [(-1, 0.0, -1.0), (1, 0.0, 1.0), (0, 0.0, 1.0), (-1, 6.0, 1.0), (1, -6.0, -1.0)])
+def test_who_stands_faces_as_the_jetson_sees_him_also_where_the_radar_knows_him(own, faces, his, ahead):
+  drive, base = Drive(speed=own), looks((1, "car", 41.5, -3.4, his), speed=own)
+  begin = drive.now
+
+  def words(at):
+    said = base(at)
+    return said | {"others": [one | dict(faces=faces) for one in said["others"]]}
+  drive.run(2.4, marks=words, liveTracks=lambda t: NS(), state=lambda t: dict(radar_points=(
+    RadarPoint("T7", 40.0 + (his - own) * (t - begin), -3.4, "liveTracks", relative_speed_mps=his - own),)))
+  car, = (car for car in drive.scene.cars if car.alpha > 0.9)
+  assert car.ahead == pytest.approx(ahead, abs=0.05)
+
+
+def crossing(speed, slant=90.0, x=20.0, y=-6.0):
+  """Our car stands, and another one crosses our way at so many degrees, only the Jetson sees him. speed: his, of the seconds. -> how he is
+  drawn picture by picture, degrees to the right"""
+  drive, begun, out = Drive(speed=0.0), [], []
+  c, s = math.cos(math.radians(slant)), math.sin(math.radians(slant))
+
+  def words(at):
+    begun.append(at) if not begun else None
+    t = at - 0.12 - begun[0]
+    way, v = sum(speed(0.01 * i) for i in range(int(t * 100.0))) * 0.01, speed(max(0.0, t))
+    he = dict(id=1, kind="car", x=x + way * c, y=y + way * s, speed=v * c, across=v * s, faces=0)
+    return message() | {"others": [he], "othersEof": round((at - 0.12) * 1e9)}
+  for _ in range(100):
+    drive.run(0.05, marks=words, carState=lambda t: NS(vEgo=0.0, aEgo=0.0, gearShifter="drive"))
+    out += [math.degrees(math.atan2(car.right, car.ahead)) for car in drive.scene.cars if car.alpha > 0.3 and abs(car.y) < 12.0]
+  return np.array(out)
+
+
+@pytest.mark.parametrize("slow", [0.6, 1.9, 2.1, 3.0, 5.0])
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_who_crosses_is_seen_from_the_side_however_fast(slow, sign):
+  drawn = crossing(lambda t: slow, slant=90.0 * sign, y=-6.0 * sign)
+  assert len(drawn) > 30 and np.abs(drawn - 90.0 * sign).max() < 10.0
+
+
+def test_who_crosses_and_drives_off_does_not_look_along_the_road():
+  drawn = crossing(lambda t: 0.5 + 1.5 * t, y=-8.0)
+  assert len(drawn) > 50 and np.abs(drawn - 90.0).max() < 10.0
+
+
+def test_who_crosses_at_a_slant_goes_over_to_his_way_from_straight_across():
+  drawn = crossing(lambda t: 0.5 + 1.5 * t, slant=60.0, y=-8.0)
+  assert drawn[0] > 80.0 and drawn[-1] == pytest.approx(60.0, abs=5.0) and 55.0 < drawn.min() and drawn.max() < 95.0
+
+
 def test_one_whom_a_sensor_knows_and_the_jetson_tells_twice_is_one():
   drive = Drive()
   radar = dict(liveTracks=lambda t: NS(), state=dict(radar_points=(RadarPoint("T7", 30.0, 3.4, "liveTracks", relative_speed_mps=0.0),)))
@@ -1358,6 +1408,23 @@ def test_the_custom_cluster_shows_whom_the_jetson_sees_and_nobody_twice(monkeypa
   assert cars["v2"].kind == "truck" and cars["v4"].kind == "ped" and cars["v3"].forward_m == pytest.approx(25.0 - 1.52 - 22.0 * 0.2, abs=0.3)
   monkeypatch.setattr(L2, "time", NS(monotonic=lambda: 51.0))
   assert {car.key for car in L2.car_candidates(state)} == {"T7"}     # a second later it is no news any more
+
+
+@pytest.mark.parametrize("speed, faces, oncoming", [(0.0, -1, True), (0.4, -1, True), (0.0, 1, False), (0.0, 0, False), (8.0, -1, False), (-8.0, 1, True)])
+def test_the_custom_cluster_shows_who_stands_as_the_jetson_sees_him_also_with_a_radar_point(monkeypatch, speed, faces, oncoming):
+  """How fast a sensor says that he goes tells which way he faces; where that is nothing, the Jetson does."""
+  clock, view = NS(now=50.0), L2.Layout2Smoother()
+  monkeypatch.setattr(L2, "time", NS(monotonic=lambda: clock.now))
+  for i in range(60):
+    clock.now = 50.0 + i / 30.0
+    say = message() | {"timestampEof": round((clock.now - 0.1) * 1e9), "othersEof": round((clock.now - 0.1) * 1e9), "others": [
+      dict(id=1, kind="car", x=20.0 + L2.SEEN_BUMPER_M, y=-3.4, speed=0.0, across=0.0, faces=faces)]}
+    state = replace(BLANK, speed_kph=0.0, detected_vehicles=(), radar_points=(RadarPoint("T7", 20.0, -3.4, "liveTracks", absolute_speed_kph=speed * 3.6),),
+                    road_marks=M.read_message(say, clock.now, 0.1, clock.now))
+    view.update(state, clock.now)
+  car, = view.cars.values()
+  assert car.vis == 1.0 and car.oncoming is oncoming
+  assert [one.oncoming for one in L2.scene_cars(state)] == [oncoming]
 
 
 # --- a lane that begins, and one that ends ---------------------------------------------------------------------------
@@ -1536,6 +1603,31 @@ def test_a_line_that_goes_leaves_its_hatches_where_they_are():
   drive.run(0.6, modelV2=lambda _t: model(probs=(0.0,) * 4), marks=lambda _t: message(lines=said[1:], center=[-10.0, 0.0, 100.0, 0.0]))
   drive.run(0.04, **PLAIN, marks=lambda _t: message(lines=said[1:], marks=hatched(0.0, 40.0, 0.0, 0.0, 0.0, 0.0)))
   assert len(drive.scene.ground.paint.corners) and np.abs(drive.scene.ground.paint.corners[:3] - was[:3]).max() < 0.05
+
+
+@pytest.mark.parametrize("center", [[], [v for x in range(-10, 101, 5) for v in (float(x), 0.007 * max(0.0, x) ** 2)]], ids=["no way", "another road"])
+def test_hatches_that_go_one_by_one_while_the_road_is_lost(center):
+  """The finder begins anew: it tells no way any more, or one that runs elsewhere, and its hatches fade by and by. Then the road is there again."""
+  drive, whole, before, step, counts = Drive(0.0), hatched(0.0, 40.0, 0.0, 0.0, 0.0, 0.0), {}, 0.0, []
+  there = dict(lines=[said_line(0, "solid", "yellow"), said_line(1, "dashed")])
+  arrow = [mark(5000, "arrow", [12.0, -0.1, 14.0, -0.1, 14.0, -0.4, 16.0, 0.0, 14.0, 0.4, 14.0, 0.1, 12.0, 0.1])]      # it stays
+  whole = whole + arrow
+  aside = hatched(0.0, 40.0, 0.0, 0.0, 0.2, 0.0)                          # and tells them a little elsewhere
+  drive.run(1.5, **PLAIN, marks=lambda _t: message(**there, marks=whole))
+  lost = [aside[1:], aside[3:], aside[3:18], aside[4:14], aside[4:14], aside[6:9], aside[7:9], *[[]] * 10]
+  for words in [*(there | dict(center=center) | dict(marks=marks + arrow) for marks in lost), *(there | dict(marks=whole) for _ in range(20))]:
+    for _ in range(5):
+      drive.run(0.02, fps=50, **PLAIN, marks=lambda _t, words=words: message(**words))
+      paint = drive.scene.ground.paint
+      assert len(paint.corners) == len(paint.hatch) and sound(drive.scene)
+      now = {paint.uids[k]: corners for k, corners in zip(paint.hatch.tolist(), paint.corners, strict=True)}
+      step = max([step, *(float(np.abs(corners - before[k]).max()) for k, corners in now.items() if k in before)])
+      before = now
+      counts.append(len(now))
+  assert min(counts) < 6 and counts[-1] == len(whole) - 1
+  told = {mark["id"]: np.array(mark["xy"]).reshape(-1, 2) for mark in whole}
+  assert max(np.abs(drive.scene.ground.now.seen(paint.corners[j]) - told[paint.names[k]]).max() for j, k in enumerate(paint.hatch.tolist())) < 0.05
+  assert step < 0.06                                                       # a frame, on the ground
 
 
 @pytest.mark.parametrize("bad", [dict(bends=[20.0, 10.0, 3.5, 0.0]), dict(bends=[10.0, NAN, 3.5, 0.0]), dict(begin=NAN), dict(end=math.inf),
