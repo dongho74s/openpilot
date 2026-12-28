@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import * as M from './pretty_model.js';
 import { lampLevels } from './pretty_ego.js';
 import { CHEVRON_STEP_M } from './ffsd_layout.js';
-import { EGO_MIDDLE_M, carMelt, hushed } from './ffsd_camera.js';
+import { EGO_MIDDLE_M, hushed } from './ffsd_camera.js';
 import { warnAt, warnLines } from './ffsd_bsm.js';
 import { CAR_SCALE, CLEAR_M, EDGE_RISE, EDGE_WIDE_M, EGO_LENGTH_M, FFSD_SHAPE, KIND_SCALE, LAMP, NOSE_M, TURN_M } from './ffsd_look.js';
 import { DASH_GLSL, SHUTTER_S, dashSoft, edgeSoft, sweep, tailOf } from './ffsd_blur.js';
@@ -28,11 +28,13 @@ const COMMON = `
 precision highp float;
 uniform vec3 uSide;      // the picture's left and right end and how far the road melts away toward them, in the screen's pixels
 uniform vec3 uQuiet; uniform float uHush; uniform vec2 uTop;    // the corner with the words (its right end, its lower end from below, how soft) and how much of the road goes there; where the road is gone at the top and where it is whole
+uniform vec4 uCard; uniform float uCardShow;      // the next turn's card beside them (its left, right and lower end, how soft), and whether it is there
 float soft(float t) { t = clamp(t, 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
 float sides() {
   vec2 p = gl_FragCoord.xy;
   return soft(min(p.x - uSide.x, uSide.y - p.x) / uSide.z) * soft((uTop.x - p.y) / (uTop.x - uTop.y))
-    * (1.0 - uHush * soft((uQuiet.x + uQuiet.z - p.x) / uQuiet.z) * soft((p.y - uQuiet.y + uQuiet.z) / uQuiet.z));
+    * (1.0 - uHush * soft((uQuiet.x + uQuiet.z - p.x) / uQuiet.z) * soft((p.y - uQuiet.y + uQuiet.z) / uQuiet.z))
+    * (1.0 - uHush * uCardShow * soft((p.x - uCard.x) / uCard.w + 1.0) * soft((uCard.y - p.x) / uCard.w + 1.0) * soft((p.y - uCard.z) / uCard.w + 1.0));
 }
 float away(float f) { return 1.0 - soft((f - ${CLEAR_M.toFixed(1)}) / ${(M.SCENE_FAR_M - CLEAR_M).toFixed(1)}); }
 float behind(float f) { return soft((f + ${(-BEHIND_M).toFixed(1)}) / 30.0); }
@@ -169,7 +171,7 @@ void main() { vLight = light; gl_Position = projectionMatrix * modelViewMatrix *
 const CLAY = `
 uniform vec4 uTone; uniform float uOpacity;
 varying float vLight;
-void main() { gl_FragColor = vec4(mix(uTone.rgb * pow(vLight, 1.45), vec3(1.0), uTone.a), uOpacity); }
+void main() { gl_FragColor = vec4(mix(uTone.rgb * pow(vLight, 1.45), vec3(1.0), uTone.a), uOpacity * sides()); }      // (as the road does, where the words are: only what is under them goes)
 `;
 const EGO_VERTEX = `
 uniform float uUnit;
@@ -317,10 +319,10 @@ export class Road3d {
     this.camera = new THREE.Camera(); this.camera.matrixAutoUpdate = this.camera.matrixWorldAutoUpdate = false;
     const v = (n) => ({ value: n === 1 ? 0 : n === 2 ? new THREE.Vector2() : n === 3 ? new THREE.Vector3() : new THREE.Vector4() }), U = this.uniforms = {
       uSide: v(3), uQuiet: v(3), uTop: v(2), uScreen: v(2), uHair: v(1), uFocal: v(1), uFar: v(3), uNear: v(3), uGround: v(3), uRoad: v(4), uEdge: v(4), uRise: v(4),
-      uPath: v(3), uPathFar: v(3), uChevron: v(4), uWay: v(4), uStop: v(2), uShare: v(1), uField: v(4), uSoft: v(1), uHush: v(1), uRed: v(3), uBand: v(3), uGrey: v(3),
+      uPath: v(3), uPathFar: v(3), uChevron: v(4), uWay: v(4), uStop: v(2), uShare: v(1), uField: v(4), uSoft: v(1), uHush: v(1), uCard: v(4), uCardShow: v(1), uRed: v(3), uBand: v(3), uGrey: v(3),
     };
     this.material = (vertexShader, fragmentShader, names, more = {}, own = {}) => new THREE.ShaderMaterial({ vertexShader, fragmentShader: COMMON + fragmentShader,
-      uniforms: { uSide: U.uSide, uQuiet: U.uQuiet, uHush: U.uHush, uTop: U.uTop, ...Object.fromEntries(names.map((n) => [n, U[n]])), ...own }, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, ...more });
+      uniforms: { uSide: U.uSide, uQuiet: U.uQuiet, uHush: U.uHush, uTop: U.uTop, uCard: U.uCard, uCardShow: U.uCardShow, ...Object.fromEntries(names.map((n) => [n, U[n]])), ...own }, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, ...more });
     const line = ['uScreen', 'uHair'], kept = { stencilWrite: true, stencilRef: 1 };
     const quad = (material, order) => {
       const g = new THREE.BufferGeometry(); g.setAttribute('at', new THREE.BufferAttribute(new Float32Array(8), 2)); g.setIndex([0, 1, 2, 1, 3, 2]);
@@ -392,12 +394,12 @@ export class Road3d {
     const s = Math.sin(heading), c = Math.cos(heading), half = mesh.length / 2 * size, k = mesh.scale * size * (oncoming ? -1 : 1), up = mesh.scale * size;
     return matrix.set(s * k, -c * k, 0, lateral + s * half, 0, 0, up, 0, -c * k, -s * k, 0, -(forward + c * half), 0, 0, 0, 1);
   }
-  drawCars(view, pal, sight, vp) {
+  drawCars(view, pal, sight) {
     let used = 0;
     const seen = [];
     for (const car of view.cars) {
       const forward = car.depth - M.Z_NEAR, at = sight.at(car.lateral, forward + 2 * Math.cos(car.heading || 0));
-      const opacity = car.opacity * Math.sqrt(M.farFade(forward)) * carMelt(vp, sight, at);
+      const opacity = at.seen ? car.opacity * Math.sqrt(M.farFade(forward)) : 0;
       if (opacity > 0.01) seen.push([at.depth, car, forward, opacity]);
     }
     seen.sort((a, b) => b[0] - a[0]);
@@ -419,13 +421,13 @@ export class Road3d {
   }
   carSlot() {
     const tone = { value: new THREE.Vector4() }, opacity = { value: 1 }, solid = { depthTest: true, depthWrite: true, side: THREE.FrontSide };
-    // one that fades is drawn into the depth first: only its outside shows then, not what is behind it in itself
+    // it is drawn into the depth first: where it fades, or goes for the words, only its outside shows then, not what is behind it in itself
     const body = new THREE.Mesh(undefined, this.material(CLAY_VERTEX, CLAY, [], solid, { uTone: tone, uOpacity: opacity }));
     const first = new THREE.Mesh(undefined, this.material(CLAY_VERTEX, CLAY, [], { ...solid, colorWrite: false }, { uTone: tone, uOpacity: opacity }));
     for (const m of [first, body]) { m.frustumCulled = false; this.scene.add(m); }
     return { body, first, tone, opacity,
       show(mesh, order, alpha, trail) {
-        body.geometry = first.geometry = mesh.geometry; body.visible = true; first.visible = alpha < 0.995 && !trail; first.renderOrder = order; body.renderOrder = order + 1;
+        body.geometry = first.geometry = mesh.geometry; body.visible = true; first.visible = !trail; first.renderOrder = order; body.renderOrder = order + 1;
         body.material.depthWrite = !trail; body.material.polygonOffset = trail; body.material.polygonOffsetFactor = 1; body.material.polygonOffsetUnits = 8;      // (a trail lies in the car's own planes: under them)
       },
       hide() { body.visible = first.visible = false; } };
@@ -637,8 +639,9 @@ export class Road3d {
   // --- a frame ---
   /** w, h: CSS pixels. */
   resize(w, h, dpr) { this.renderer.setSize(Math.max(1, Math.round(w * dpr)), Math.max(1, Math.round(h * dpr)), false); }
-  /** sight: ffsd_camera.js Sight, for the flat drawing's camera vp; scale: the screen's pixels to one of its. Returns false when nothing was drawn. */
-  draw({ view, pal, ego, sight, vp, scale }) {
+  /** sight: ffsd_camera.js Sight, for the flat drawing's camera vp; scale: the screen's pixels to one of its; card: the next turn's, { x, y, w, h, show }.
+   * Returns false when nothing was drawn. */
+  draw({ view, pal, ego, sight, vp, scale, card = null }) {
     if (this.lost) return false;
     const U = this.uniforms, look = pal.scene, { width, height } = this.renderer.domElement, road = view.road;
     const { view: seen, projection } = sight.matrices(), ox = (width - vp.w * scale) / 2;
@@ -647,6 +650,7 @@ export class Road3d {
     U.uSide.value.set(vp.left * scale + ox, vp.right * scale + ox, Math.max(1, vp.fade * scale)); U.uScreen.value.set(width, height);
     const q = vp.quiet, up = (y) => height - y * scale;        // the screen's pixels are counted from below
     U.uHush.value = hushed(sight); U.uQuiet.value.set(q.x * scale + ox, up(q.y), q.soft * scale); U.uTop.value.set(up(q.top), up(q.from));
+    U.uCardShow.value = card?.show || 0; if (card?.show) U.uCard.value.set(card.x * scale + ox, (card.x + card.w) * scale + ox, up(card.y + card.h), q.soft * scale / 2);
     U.uFocal.value = sight.focal * scale; U.uHair.value = LEAST * Math.max(0.6, 0.9 * vp.scale * scale);
     set3(U.uFar, pal.bg0); set3(U.uNear, pal.bg1); U.uGround.value.set(50, 150, EGO_MIDDLE_M);
     set4(U.uRoad, look.road); set4(U.uEdge, look.edge); U.uRise.value.fromArray(EDGE_RISE[pal.dark ? 'dark' : 'light']);
@@ -660,7 +664,7 @@ export class Road3d {
     if (road) this.drawMarks(road.marks, look, (x) => { const p = sight.at(0, x), q = sight.at(0, x + 1); return p.seen && q.seen ? Math.min(3, 1 / (scale * Math.max(0.01, Math.hypot(q.x - p.x, q.y - p.y)))) : 0; });
     this.drawPath(view, vp, pal);
     this.drawBeam(ego ? ego.lamps : 2, look.beam, view.path.length > 1 ? view.pathOpacity : 0);
-    this.drawCars(view, pal, sight, vp);
+    this.drawCars(view, pal, sight);
     this.drawEgo(view, pal, ego, sight);
     this.drawPosts(road?.posts || [], pal);
     for (const sheet of this.sheets) sheet.end();

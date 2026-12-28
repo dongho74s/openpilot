@@ -114,7 +114,7 @@ class SteadySides extends SideRoads {
       if (alpha < 0.004 || x1 < -70 || x0 > SCENE_FAR_M) continue;
       if (!o.near) { const [near, far_, middle] = this.curves(); o.near = near; o.far = far_; o.middle = middle; }
       o.here = here; this.shape(o);
-      out.push({ key: o.key, alpha, near: o.near, far: o.far, middle: o.middle, line: o.line, inner: o.inner ? here.subarray(4 * n, 4 * n + 4) : null, at: (here[0] + here[2 * n]) / 2, to: Math.max(here[0], here[2 * n]) });
+      out.push({ key: o.key, alpha, near: o.near, far: o.far, middle: o.middle, line: o.line, inner: o.inner ? here.subarray(4 * n, 4 * n + 4) : null, from: Math.min(here[0], here[2 * n]), at: (here[0] + here[2 * n]) / 2, to: Math.max(here[0], here[2 * n]) });
     }
     this.ground.sweep();
     return out;

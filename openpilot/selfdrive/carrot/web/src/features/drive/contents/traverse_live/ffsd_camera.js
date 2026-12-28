@@ -4,7 +4,7 @@
 // Metres: `lateral` to the right, `forward` from the comma camera, height up. A pose is what the camera looks at (`ahead`, `side`
 // from the middle of our car, on the road), how far away it is (`ln`: the logarithm of its share of the design's distance), how
 // far down it looks (`pitch`), which way (`yaw`, to the right), and where that point is on the screen (`aim`, a share of its height).
-import { REAR_M, sideFade, smooth } from './pretty_model.js';
+import { REAR_M } from './pretty_model.js';
 import { CAR_SCALE, EGO_LENGTH_M } from './ffsd_look.js';
 
 const RAD = Math.PI / 180, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), lerp = (a, b, t) => a + (b - a) * t;
@@ -69,7 +69,7 @@ export const ROAD_WIDTH_M = 10.5;                                     // the des
 const SPEED_SHARE = [[0, 0.82], [30, 0.90], [55, 1], [80, 1.14], [110, 1.35]], WIDTH_SHARE = [[3.5, 0.90], [7, 0.95], [10.5, 1], [14, 1.07], [17.5, 1.14]];
 const SPEED_PITCH = [[30, 3], [55, 0], [110, -4]], SPEED_AHEAD = [[55, 0], [110, 3]];
 export const ZOOM = Object.freeze({ auto: [0.8, 1.45], hand: [0.35, 3] });
-const JUNCTION_M = 60, JUNCTION_PAST_M = 3, JUNCTION_MOST = Math.log(1 / 0.55), JUNCTION_AIM = 0.75, JUNCTION = 2.2, JUNCTION_PITCH = 38 * RAD, CROSSING_M = 40;      // (SLOW, JUNCTION: rates of a spring, 1/s)
+const JUNCTION_M = 60, JUNCTION_PAST_M = 3, JUNCTION_MOST = Math.log(1 / 0.55), JUNCTION_AIM = 0.75, JUNCTION = 2.2, JUNCTION_PITCH = 38 * RAD, CROSSING_M = 40, SAME_M = 1.5, ANOTHER_S = 0.5;      // (SLOW, JUNCTION: rates of a spring, 1/s)
 const STOP_PITCH = 52 * RAD, REVERSE_PITCH = 78 * RAD, TOP_AHEAD_M = { wide: 12, upright: 15 }, REVERSE_BEHIND_M = { wide: 7, upright: 11 }, BEND_SIDE_M = 1.5, BEND_YAW = 4 * RAD;
 const CURVE_M = [6, 14], CURVE_S = 1.6, CURVE_LEAST_M = 4, CURVE_SHARE = 1.7, CURVE_MOST = 40 * RAD, CURVE_FREE = 4 * RAD, CURVE_LAG_S = 0.7;
 const CURVE_CHANGE = [12 * RAD, 20 * RAD];                                   // into the next lane: a way less to the side than that is no curve, more than that is one
@@ -103,15 +103,15 @@ export function curveAhead(way, speed, changing = false) {
   }
   return 0;
 }
-/** The junction ahead of us: metres from our car's middle to its far kerb, and to the end of the crosswalk before or behind it; that of a
- * crosswalk alone where no junction is told. null when there is none near enough. */
+/** The junction ahead of us: metres from our car's middle to its far kerb (that of the wider of its side roads), and to the end of the
+ * crosswalk before or behind it; that of the farthest crosswalk where no junction is told. null when there is none near enough. */
 export function junctionAhead(view) {
-  let at = JUNCTION_M, to = null;
-  for (const o of view.road?.sides || []) if (o.alpha > 0.3 && o.at > 0 && o.at < at) { at = o.at; to = o.to; }
+  let to = null;
+  const from = (o) => o.from ?? o.at, sides = (view.road?.sides || []).filter((o) => o.alpha > 0.3 && o.at > 0 && o.at < JUNCTION_M).sort((a, b) => from(a) - from(b));
+  for (const o of sides) if (to === null || from(o) < to) to = Math.max(to ?? 0, o.to);
   const walks = (view.road?.marks || []).filter((o) => o.kind === 'crosswalk' && o.alpha > 0.3 && o.x1 > REAR_M + EGO_LENGTH_M && o.x0 < JUNCTION_M && o.y0 < 3 && o.y1 > -3);
-  const near = to ?? Math.min(...walks.map((o) => (o.x0 < CROSSING_M ? o.x1 : Infinity)));
-  if (near === Infinity) return null;
-  for (const o of walks) if (o.x0 < near + 6) to = Math.max(to ?? 0, o.x1);
+  const within = to === null ? CROSSING_M : to + 6;
+  for (const o of walks) if (o.x0 < within) to = Math.max(to ?? 0, o.x1);
   return to === null ? null : to - EGO_MIDDLE_M;
 }
 /** How far away it stands from the road's width and our speed, as a share of the design's distance. */
@@ -139,19 +139,25 @@ export function topPoses(base) {
   };
   const kind = base.wide ? 'wide' : 'upright', half = EGO_LENGTH_M / 2, stop = clear(pose(0.6), half + TOP_AHEAD_M[kind], base.wide ? 0.07 : 0.2), low = Math.min(0.94, base.low / base.H + 0.04);
   // with a junction ahead: our car as large, but lower on the screen, and we look less far down until the far kerb is on it. Only where that is
-  // not enough it goes further away, and not much
+  // not enough it goes further away, and not much. One way from the pose at any stop (0) over the flattest one (1) to the farthest (2), without a jerk
   const high = base.wide ? 0.07 : 0.2, lower = Math.max(0.6, Math.min(JUNCTION_AIM, low - 0.1));
-  const from = (pitch, ln) => { const one = { ...pose(lower, pitch), ln }; one.aim -= Math.max(0, under(one)); return one; };
-  const shows = (one, forward) => new Sight(base, one).at(0, EGO_MIDDLE_M + forward).y / base.H >= high;
-  /** Between two values of which only the second will do: the first that does. */
-  const least = (no, yes, does) => { for (let i = 0; i < 16; i++) { const v = (no + yes) / 2; if (does(v)) yes = v; else no = v; } return yes; };
-  const junction = (to) => {
-    const goal = to + JUNCTION_PAST_M, most = stop.ln + JUNCTION_MOST, down = from(STOP_PITCH, stop.ln), flat = from(JUNCTION_PITCH, stop.ln);
-    if (shows(down, goal)) return down;
-    if (shows(flat, goal)) return from(least(STOP_PITCH, JUNCTION_PITCH, (v) => shows(from(v, stop.ln), goal)), stop.ln);
-    return from(JUNCTION_PITCH, least(stop.ln, most, (v) => shows(from(JUNCTION_PITCH, v), goal)));
+  /** wide: how much further away it is on a wide road, less than 0 on a narrow one (as ln). */
+  const along_ = (u, wide = 0) => {
+    const flat = 1 - (1 - clamp(u, 0, 1)) ** 2, far = clamp(u - 1, 0, 1) ** 2, ln = stop.ln + wide;
+    const one = { ...pose(lerp(stop.aim, lower, flat), lerp(STOP_PITCH, JUNCTION_PITCH, flat)), ln: lerp(ln, Math.max(ln, stop.ln + JUNCTION_MOST), far) };
+    one.aim -= Math.max(0, under(one));
+    return one;
   };
-  return { stop, junction, reverse: fit(pose(base.wide ? 0.4 : 0.42, REVERSE_PITCH), -half - REVERSE_BEHIND_M[kind], low) };
+  const shows = (one, forward) => new Sight(base, one).at(0, EGO_MIDDLE_M + forward).y / base.H >= high;
+  /** How far along that way it has to go for `to` metres from our car's middle to be on the screen. */
+  const reach = (to, wide = 0) => {
+    const does = (u) => shows(along_(u, wide), to + JUNCTION_PAST_M);
+    if (does(0) || !does(2)) return does(0) ? 0 : 2;
+    let no = 0, yes = 2;
+    for (let i = 0; i < 16; i++) { const u = (no + yes) / 2; if (does(u)) yes = u; else no = u; }
+    return yes;
+  };
+  return { stop, along: along_, reach, reverse: fit(pose(base.wide ? 0.4 : 0.42, REVERSE_PITCH), -half - REVERSE_BEHIND_M[kind], low) };
 }
 
 /** A critically damped spring: it never goes past its target, whatever the time between two frames. */
@@ -174,15 +180,15 @@ export class AutoView {
     this.state = null; this.since = STAY_S; this.slowFor = this.goFor = this.gearFor = 0;
     this.top = new Spring(); this.reverse = new Spring(); this.rate = SETTLED / GO_WITHIN_S;
     this.width = ROAD_WIDTH_M; this.newWidth = null; this.newFor = 0; this.curve = 0; this.stillFor = 0;
-    this.slow = null; this.pull = {}; this.cross = 0; this.crossAt = 30; this.over = new Spring(); this.overAt = new Spring(30); this.crossFor = 0; this.crossOn = false;
+    this.slow = null; this.pull = {}; this.crossAt = null; this.crossFor = 0; this.cross = new Spring(); this.tops = null;
   }
   /** now: { kph (null: not known), reverse (the gear), width (m, null: not known), bend (-1 left .. 1 right), junction (metres ahead or null),
-   * curve (curveAhead), speed (m/s), reduced }. */
-  update(now, dt) {
+   * curve (curveAhead), speed (m/s), reduced }; tops: topPoses of the screen. */
+  update(now, dt, tops = null) {
     dt = clamp(dt, 0, MAX_DT_S);
     const known = Number.isFinite(now.kph), kph = Math.abs(now.kph), first = !this.state;
     if (known) this.choose(kph, !!now.reverse, dt);
-    this.widen(now.width, dt); this.meet(now.junction ?? null, dt); this.round(now, first ? Infinity : dt);
+    this.widen(now.width, dt); this.round(now, first ? Infinity : dt);
     // from speed and width, slowly
     const to = known || !this.slow ? this.aims(known ? kph : 55, known ? now.bend : 0) : null;
     if (to && (!this.slow || this.fresh)) { this.slow = to; for (const k of Object.keys(to)) this.pull[k] = new Spring(to[k]); if (known) this.fresh = false; else this.fresh = true; }
@@ -190,6 +196,7 @@ export class AutoView {
     const rate = now.reduced ? SETTLED / REDUCED_S : this.rate, top = this.state === 'stop' || this.state === 'reverse' ? 1 : 0;
     this.top.to(top, rate, dt);
     this.reverse.to(this.state === 'reverse' ? 1 : 0, rate, dt);
+    this.meet(now.junction ?? null, dt, tops);
   }
   /** Round the curve that we drive into (at first without a move). */
   round({ curve = 0, speed = NaN, reduced }, dt) {
@@ -198,13 +205,15 @@ export class AutoView {
     const to = reduced || this.stillFor > STILL_S ? 0 : Number.isFinite(v) ? lerp(this.curve, curve, along(CURVE_MPS, v)) : this.curve;
     this.curve += (to - this.curve) * (1 - Math.exp(-dt / CURVE_LAG_S));
   }
-  /** A junction ahead counts once it has been there for a moment. */
-  meet(at, dt) {
-    this.crossFor = (at !== null) === this.crossOn ? 0 : this.crossFor + dt;
-    if (this.crossFor > 0.5) { this.crossOn = at !== null; this.crossFor = 0; }
-    if (this.top.value <= 0) { this.cross = this.crossOn ? 1 : 0; this.crossAt = at ?? this.crossAt; this.over.jump(this.cross); this.overAt.jump(this.crossAt); return; }       // nothing of it is seen yet
-    if (at !== null) { if (this.cross < 0.01) this.overAt.jump(at); this.crossAt = this.overAt.to(at, JUNCTION, dt); }
-    this.cross = this.over.to(this.crossOn ? 1 : 0, JUNCTION, dt);
+  /** The junction ahead: one that is told, that is gone or that ends elsewhere counts once that has held for a moment. */
+  meet(at, dt, tops) {
+    const same = at === null || this.crossAt === null ? at === this.crossAt : Math.abs(at - this.crossAt) <= SAME_M;
+    this.crossFor = same ? 0 : this.crossFor + dt;
+    if (same || this.crossFor > ANOTHER_S) { this.crossAt = at; this.crossFor = 0; }
+    if (!tops) return;
+    const to = this.crossAt === null ? 0 : tops.reach(this.crossAt, this.slow.wide);
+    if (this.top.value <= 0 || tops !== this.tops) this.cross.jump(to); else this.cross.to(to, JUNCTION, dt);       // (nothing of it is seen yet, or on another screen)
+    this.tops = tops;
   }
   aims(kph, bend) {
     const turn = clamp(Number(bend) || 0, -1, 1);
@@ -247,10 +256,8 @@ export class AutoView {
     // with the curve it goes around the back of our car, which stays where it is on the screen: the eye to the outside
     const long = drive.ahead + EGO_MIDDLE_M - REAR_M, across = drive.side, c = Math.cos(this.curve), n = Math.sin(this.curve);
     drive.yaw += this.curve; drive.side = across * c + long * n; drive.ahead = long * c - across * n - EGO_MIDDLE_M + REAR_M;
-    const top = {}, out = {}, over = this.cross > 0.001 && m > 0 ? tops.junction(this.crossAt) : tops.stop;
-    for (const k of Object.keys(tops.stop)) top[k] = lerp(lerp(tops.stop[k], over[k], this.cross), tops.reverse[k], r);
-    top.ln += s.wide > 0 ? s.wide : s.wide * (1 - this.cross);      // (a narrow road is no reason to lose sight of a junction)
-    for (const k of Object.keys(top)) out[k] = lerp(drive[k], top[k], m);
+    const out = {}, over = tops.along(this.cross.value, s.wide), back = { ...tops.reverse, ln: tops.reverse.ln + s.wide };
+    for (const k of Object.keys(back)) out[k] = lerp(drive[k], lerp(over[k], back[k], r), m);
     out.aim -= Math.max(0, (new Sight(base, out).at(0, REAR_M).y - base.low) / base.H);
     return out;
   }
@@ -271,7 +278,7 @@ export class Camera {
     const dt = this.t === null ? 0 : clamp(t - this.t, 0, MAX_DT_S);
     this.t = t; this.reduced = !!now.reduced;
     if (this.vp !== vp) { this.vp = vp; this.base = viewBase(vp); this.tops = topPoses(this.base); }
-    this.auto.update(now, dt);
+    this.auto.update(now, dt, this.tops);
     const own = this.auto.pose(this.base, this.tops);
     if (this.hand) {
       this.zoom(1);      // (another screen has other limits)
@@ -333,14 +340,6 @@ export class Camera {
   }
 }
 
-// ---------- where the road gives way to the words ----------
-/** How much of what is at a place on the screen (design pixels) is drawn: it melts away at the sides, at the top, and in the corner with the words. */
-export function melt(vp, x, y, hush = 1) {
-  const q = vp.quiet, s = sideFade(vp, x);
-  return q ? s * smooth(y, q.top, q.from) * (1 - hush * smooth(q.x + q.soft - x, 0, q.soft) * smooth(q.y + q.soft - y, 0, q.soft)) : s;
-}
+// ---------- where the road gives way to the words (ffsd_road3d.js: sides) ----------
 /** What reaches the words goes nearly all of it from behind, too: as large as the road is drawn that is cars beside us and the other way's lines. */
 export const hushed = (sight) => 0.92 + 0.08 * sight.above;
-const CAR_SIDE_M = 1.8;
-/** A whole car, by its side that is nearer to the words. at: where Sight puts it. */
-export const carMelt = (vp, sight, at) => (at.seen ? melt(vp, at.x - CAR_SIDE_M * at.k, at.y, hushed(sight)) : 0);

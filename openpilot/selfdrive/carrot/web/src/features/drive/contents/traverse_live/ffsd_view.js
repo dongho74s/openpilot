@@ -18,7 +18,7 @@ const WAY_SPAN_M = 700;              // how much of the way ahead the line shows
 const TRAFFIC = { slow: [255, 181, 71, 1], jam: [240, 68, 56, 1] };
 const TRIP_SHOWN_M = 100;
 const plainWords = ffsdWords(null);
-const BESIDE_S = 0.3, CORNER_S = 0.2;  // the distance over to another side of the car ahead; the clock out of the buttons' way and back
+const BESIDE_S = 0.3, CORNER_S = 0.2, CARD_S = 0.3;  // the distance over to another side of the car ahead; the clock out of the buttons' way and back; the road away from under the next turn's card
 
 export class FfsdRenderer extends PrettyRenderer {
   constructor(canvas, options) { super(canvas, options); this.road3d = null; this.camera = new Camera(); this.sight = null; }
@@ -116,9 +116,10 @@ export class FfsdRenderer extends PrettyRenderer {
     if (!this.road3d) return false;
     const vp = this.layout.scene;
     this.camera.update(vp, { kph: data.speedKph, reverse: data.gear === 'R', width: roadWidth(view), bend: bendAhead(view), junction: junctionAhead(view), curve: curveAhead(view.way, view.speed, view.changing), speed: view.speed, reduced: this.reduced }, view.now);
-    const sight = this.camera.sight();
+    const sight = this.camera.sight(), turn = this.before?.turn, card = this.card ||= { show: 0, at: view.now };      // (the card as it was drawn last)
+    Object.assign(card, turn, { show: M.approach(card.show, turn ? 1 : 0, Math.max(0, view.now - card.at), CARD_S), at: view.now });
     try {
-      if (!this.road3d.draw({ view, pal, ego: data.ego, sight, vp, scale: this.layout.scale * this.dpr })) return false;
+      if (!this.road3d.draw({ view, pal, ego: data.ego, sight, vp, scale: this.layout.scale * this.dpr, card })) return false;
     } catch (error) { this.no3d?.(error); return false; }
     this.sight = sight;
     return true;

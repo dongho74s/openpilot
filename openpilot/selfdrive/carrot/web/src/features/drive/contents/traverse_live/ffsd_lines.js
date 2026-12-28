@@ -150,7 +150,7 @@ export class ModelRoad {
     }
     [-1, 1].forEach((side, i) => {
       const line = pts(md.re?.[i]), far = line.length > 3 ? Array.from({ length: 11 }, (_, k) => side * (at(line, k * 4) - middle(k * 4))) : null, std = md.rs?.[i];
-      this.edges[i] = !!far && far.every((v) => v > 1 && v < 30) && std <= (this.edges[i] ? EDGE_OFF : EDGE_ON);
+      this.edges[i] = !!far && far.every((v) => v > 1 && v < 30) && std >= 0 && std <= (this.edges[i] ? EDGE_OFF : EDGE_ON);
       if (!this.edges[i]) return;
       const [a, b, c] = curveThrough(far), dist = to.map((x) => { const u = Math.min(1, x / FIT_M); return Math.max(0.5, a + b * u + c * u * u); });
       road[i ? 'right' : 'left'] = [dist, dist.map(() => 1)];
@@ -328,8 +328,11 @@ export class SteadyLines extends RoadLines {
       const l = road?.sure ? road.lines.find((k) => k.place === place) : null, seen = l && Math.abs(lateral(ll[place + 1], BESIDE_M) - own - (place - 0.5) * this.wide) < NEW_AT * this.wide;
       if (!seen && !change.crossed) continue;
       let o = this.tracks.find((k) => k.place === place);
-      if (!o) { o = { place, alpha: 0, past: null, beyond: false, target: 1, edge: 0, ends: false, on: true, looks: [], told: false }; this.look(o, seen ? l.style : 'dashed', 'white'); this.tracks.push(o); }
-      else if (seen && l.known && !(o.on && o.target > 0)) this.look(o, l.style, o.looks.at(-1)?.color || 'white');      // it was gone: what it looks like now
+      if (!o) { o = { place, alpha: 0, past: null, beyond: false, target: 1, edge: 0, ends: false, on: true, looks: [], told: false }; this.look(o, seen ? l.style : 'dashed', 'white'); o.asks = !(seen && l.known); this.tracks.push(o); }
+      else {
+        if (!(o.on && o.target > 0)) o.asks = true;      // it was gone: what it looks like now, once somebody says so
+        if (o.asks && seen && l.known) { this.look(o, l.style, o.looks.at(-1)?.color || 'white'); o.asks = false; }
+      }
       o.on = true; if (!(o.target > 0)) o.target = 1;
     }
     this.tracks.sort((a, b) => a.place - b.place);

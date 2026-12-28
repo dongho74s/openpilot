@@ -16,7 +16,7 @@ export const RADAR_STALE_S = 0.5;
 // A message is looked at once, where it comes in. One with numbers that cannot be is dropped whole: the last good one goes on for as long
 // as it is fresh, and nothing of the bad one is kept anywhere.
 export const ANOTHER_FOR = 3;         // so many in a row from another time: the comma has begun anew
-const SPEED_MOST = 100, TURN_MOST = 3, WHEEL_MOST = 1500, PLACE_MOST = 1000, STEP_LEAST_M = 0.1, STEEP_MOST = 5;
+const SPEED_MOST = 100, TURN_MOST = 3, WHEEL_MOST = 1500, PLACE_MOST = 1000, STEP_LEAST_M = 0.1, STEEP_MOST = 5, LIVE_S = 1.5;
 const every = (list, good) => { for (let i = 0; i < (list?.length || 0); i++) if (!good(list[i])) return false; return true; };
 const unlikely = (v, most) => Math.abs(v) >= most;      // (one that is no number is left out where it is read)
 const below = (v, most) => v === undefined || Math.abs(v) < most;
@@ -160,9 +160,10 @@ export class LiveState {
   onModel(m, t, made = 0) {
     if (!m || !Array.isArray(m.laneLines) || m.laneLines.length !== 4) return;
     if (![...m.laneLines, ...(m.roadEdges || []), m.position].every((l) => every(l?.x, (v) => !unlikely(v, PLACE_MOST)) && every(l?.y, (v) => !unlikely(v, PLACE_MOST)))) return;
-    // the same picture sent again, or one from just before it, keeps the screen on, but nothing in it is seen once more
-    const eof = Number(m.timestampEof) * 1e-9 || 0, back = this.mdEof - eof;
-    if (this.md && eof > 0 && back >= 0 && back < 1) { this.rx.model = t; return; }
+    // the same picture sent again keeps the screen on, but nothing in it is seen once more; one from before it is nothing at all (but one from
+    // long before it, when nothing newer comes any more: the comma has started again)
+    const eof = Number(m.timestampEof) * 1e-9 || 0, back = this.mdEof - eof, on = t - this.rx.model < LIVE_S;
+    if (this.md && eof > 0 && back >= 0 && (back < 1 || on)) { if (back === 0 && on) this.rx.model = t; return; }
     this.mdEof = eof; this.tell('md', t, made);
     const xy = (l) => [Array.from(l?.x || []), Array.from(l?.y || [])];
     this.md = {

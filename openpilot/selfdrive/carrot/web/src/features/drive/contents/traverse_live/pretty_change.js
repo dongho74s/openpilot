@@ -11,7 +11,7 @@ const tenAhead = ([xs, ys]) => lateralAt(xs.map((x, i) => [x, ys[i]]), 10);
 
 export class LaneKeeper {
   constructor() { this.reset(); }
-  reset() { this.time = new CommaTime(); this.clock = new EgoClock(); this.road = new SteadyLines(); this.model = new ModelRoad(); this.change = new LaneChange(); this.heard = { cs: 0, md: 0 }; this.t = null; this.sureAt = -99; this.kept = false; }
+  reset() { this.time = new CommaTime(); this.clock = new EgoClock(); this.road = new SteadyLines(); this.model = new ModelRoad(); this.change = new LaneChange(); this.heard = { cs: 0, md: 0 }; this.t = null; this.sureAt = -99; this.kept = false; this.seen = []; }
   /** Once per drawn frame, before the smoother. input: prettyInput's; its lanes become the ones on the ground, and held says so. */
   update(input, st, t, types = null) {
     if (this.t !== null && (t < this.t || t - this.t > 1)) this.reset();
@@ -25,6 +25,7 @@ export class LaneKeeper {
     clock.advance(t);
     if (!live) { road.reset(); this.change.reset(); this.kept = false; return input; }
     if (pictured) {
+      this.seen = md.ll.map(tenAhead);
       const pose = { ...clock.at(this.at), t: this.at }, seen = this.model.read(md, types, road.width || 3.4);
       if (seen) seen.lines = seen.lines.filter((l) => !offRoad(input.leftEdge, input.rightEdge, tenAhead(md.ll[l.place + 1])));
       this.kept = road.keep(this.change, md, pose, { signal: +!!st.cs.rb - +!!st.cs.lb, speed: clock.v }, seen);
@@ -33,6 +34,13 @@ export class LaneKeeper {
     }
     if (this.kept) { input.held = true; input.lanes = this.lanes(input.leftEdge, input.rightEdge); }
     return input;
+  }
+  /** Where the model has the line that lies at `side` metres to the right, 10 m ahead: where it has one near there, or as far aside as our own ones. */
+  theirs(side) {
+    const by = side + this.change.aside;
+    let best = NaN;
+    for (const l of this.seen) if (!(Math.abs(l - by) >= Math.abs(best - by)) && Math.abs(l - by) < this.road.width / 2) best = l;
+    return Number.isFinite(best) ? best : by;
   }
   /** The lines as our car sees them now: [{ points: [[ahead, to the right], ...], style }]. None beyond the road's edges, where the lines lie and as
    * the model has them just then. */
@@ -48,7 +56,7 @@ export class LaneKeeper {
         if (on > TO_M) break;
       }
       const side = lateralAt(points, 10);
-      if (points.length > 1 && !(offRoad(left, right, side) && offRoad(left, right, side + this.change.aside))) out.push({ points, style: (o.next || o.looks.at(-1))?.style === 'solid' ? 'solid' : 'dashed' });
+      if (points.length > 1 && !(offRoad(left, right, side) && offRoad(left, right, this.theirs(side)))) out.push({ points, style: (o.next || o.looks.at(-1))?.style === 'solid' ? 'solid' : 'dashed' });
     }
     return out;
   }

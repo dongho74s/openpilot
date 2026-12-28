@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import * as M from "../src/features/drive/contents/traverse_live/pretty_model.js";
-import { AutoView, Camera, EGO_LENGTH_M, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, curveAhead, driveZoom, junctionAhead, carMelt, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
+import { AutoView, Camera, EGO_LENGTH_M, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, curveAhead, driveZoom, hushed, junctionAhead, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
 import { ffsdLayout } from "../src/features/drive/contents/traverse_live/ffsd_layout.js";
 import { CAR_SCALE } from "../src/features/drive/contents/traverse_live/ffsd_look.js";
 import { LAMPS, readMesh } from "../src/features/drive/contents/traverse_live/ffsd_mesh.js";
@@ -61,16 +61,17 @@ test("at a stop we look down on our car, a little below the middle, and the road
 // ---------- by itself ----------
 test("with a junction ahead we look less far down, our car as large but lower, until its far kerb is on the screen; only where that is not enough it goes further away", () => {
   for (const [w, h] of SCREENS) {
-    const base = viewBase(scene(w, h)), tops = topPoses(base), y = (pose, x) => new Sight(base, pose).at(0, x).y / base.H;
+    const base = viewBase(scene(w, h)), tops = topPoses(base), y = (pose, x) => new Sight(base, pose).at(0, x).y / base.H, junction = (to) => tops.along(tops.reach(to));
     for (const to of [25, 45, 60]) {
-      const one = tops.junction(to), top = y(one, EGO_MIDDLE_M + to);
+      const one = junction(to), top = y(one, EGO_MIDDLE_M + to);
       assert.ok(one.ln >= tops.stop.ln - 1e-9 && one.ln <= tops.stop.ln + Math.log(1.15) && one.pitch >= 37.9 * RAD && one.pitch <= tops.stop.pitch, `${w}x${h}, ${to} m: ${one.ln - tops.stop.ln}, ${one.pitch / RAD}`);
       assert.ok(top > 0.06 && top < 0.5, `${w}x${h}, ${to} m: the far kerb is there, ${top}`);
       assert.ok(y(one, EGO_MIDDLE_M) > y(one, EGO_MIDDLE_M + 5), "ahead is up");
     }
-    assert.ok(tops.junction(60).ln >= tops.junction(25).ln && tops.junction(60).pitch <= tops.junction(25).pitch);
-    for (let to = 1, was = tops.junction(0); to < 70; was = tops.junction(to), to++) for (const k of ["ln", "pitch", "aim"]) assert.ok(Math.abs(tops.junction(to)[k] - was[k]) < 0.06, `${w}x${h}: ${k} at ${to} m`);
-    const car = y(tops.junction(45), EGO_MIDDLE_M), far = y(tops.junction(25), EGO_MIDDLE_M + 25);
+    assert.ok(junction(60).ln >= junction(25).ln && junction(60).pitch <= junction(25).pitch);
+    for (let to = 1, was = junction(0); to < 70; was = junction(to), to++) for (const k of ["ln", "pitch", "aim"]) assert.ok(Math.abs(junction(to)[k] - was[k]) < 0.06, `${w}x${h}: ${k} at ${to} m`);
+    const car = y(junction(45), EGO_MIDDLE_M), far = y(junction(25), EGO_MIDDLE_M + 25);
+    for (const [k, v] of Object.entries(junction(2))) assert.ok(near(v, tops.stop[k]), `what is on the screen anyway changes nothing: ${k}`);
     assert.ok(car > y(tops.stop, EGO_MIDDLE_M) && car > 0.53 && car < 0.8, `our car stands lower: ${car}`);
     assert.ok(far > 0.02 && far < 0.5, `${w}x${h}: the far kerb is there, ${far}`);
   }
@@ -81,14 +82,28 @@ test("with a junction ahead we look less far down, our car as large but lower, u
   const walk = (x0, over) => ({ kind: "crosswalk", alpha: 1, x0, x1: x0 + 4, y0: -5, y1: 5, ...over });
   assert.ok(near(junctionAhead({ road: { marks: [walk(20)] } }), 24 - EGO_MIDDLE_M), "a crosswalk alone");
   assert.ok(near(junctionAhead({ road: { marks: [walk(24), walk(44)], sides: [side(30)] } }), 48 - EGO_MIDDLE_M), "and the one behind the junction");
+  assert.ok(near(junctionAhead({ road: { marks: [walk(4), walk(24)] } }), 28 - EGO_MIDDLE_M), "the farther one of two");
+  for (const to of [[14, 28], [28, 14]]) assert.ok(near(junctionAhead({ road: { sides: to.map((v) => ({ alpha: 1, from: 6, at: (6 + v) / 2, to: v })) } }), 28 - EGO_MIDDLE_M), "the wider one of two side roads");
   assert.equal(junctionAhead({ road: { marks: [walk(-3), walk(50), walk(20, { alpha: 0.1 }), walk(20, { kind: "arrow" }), walk(20, { y0: 6, y1: 12 })] } }), null, "under us, too far, hardly there, something else, not on our way");
 });
 test("at a stop a crosswalk and the far kerb of a wide junction stay on the screen, on a road of any width", () => {
   for (const [w, h] of SCREENS) for (const width of [3.4, 10.2, 17]) for (const far of [24, 55]) {
     const vp = scene(w, h), base = viewBase(vp), tops = topPoses(base), auto = new AutoView();
-    for (let i = 0; i < 900; i++) auto.update({ kph: 0, reverse: false, width, bend: 0, junction: far - EGO_MIDDLE_M, speed: 0 }, 1 / 60);
+    for (let i = 0; i < 900; i++) auto.update({ kph: 0, reverse: false, width, bend: 0, junction: far - EGO_MIDDLE_M, speed: 0 }, 1 / 60, tops);
     const sight = new Sight(base, auto.pose(base, tops)), y = sight.at(0, far).y;
     assert.ok(y > 0.05 * base.H && y > (vp.quiet?.top ?? 0) && sight.at(0, M.REAR_M).y <= base.low + 0.5, `${w}x${h}, ${width} m wide: ${far} m ahead at ${y}`);
+  }
+});
+test("standing, the view does not move for what is on the screen anyway, or is gone for a moment, and never with a jerk", () => {
+  for (const [w, h] of SCREENS) for (const reverse of [false, true]) {
+    const base = viewBase(scene(w, h)), tops = topPoses(base), auto = new AutoView(), y = (x) => new Sight(base, auto.pose(base, tops)).at(0, x).y, run = (junction, seconds, each = () => {}) => { for (let i = 0; i < seconds * 30; i++) { auto.update({ kph: 0, reverse, width: 3.4, bend: 0, speed: 0, junction }, 1 / 30, tops); each(); } };
+    run(null, 25); const alone = auto.pose(base, tops);
+    run(8 - EGO_MIDDLE_M, 4);
+    if (reverse || base.wide) for (const [k, v] of Object.entries(auto.pose(base, tops))) assert.ok(near(v, alone[k], k === "ln" ? 1e-3 : 0.02), `${w}x${h}: ${k} for a crosswalk near ahead`);
+    if (reverse) continue;
+    let was = y(8), step = 0, most = 0; const watch = () => { const now = y(8), by = now - was; most = Math.max(most, Math.abs(by - step)); step = by; was = now; };
+    run(55 - EGO_MIDDLE_M, 8, watch); assert.ok(most < 0.004 * h, `${w}x${h}: from one frame to the next it goes ${most} px faster`);
+    const far = y(55); for (const other of [8 - EGO_MIDDLE_M, null]) { run(other, 0.4); run(55 - EGO_MIDDLE_M, 0.1); } assert.ok(near(y(55), far, 0.05), `${w}x${h}: gone for a moment`);
   }
 });
 test("our car stays above what is written at the bottom on a road of any width, standing or not", () => {
@@ -308,18 +323,25 @@ test("on the way it goes back by itself after 10 s; at a stop it stays, and coun
 });
 
 // ---------- vehicles ----------
-test("a car that comes to the words at the top left is gone before it is under them; one well beside them is drawn whole", () => {
-  for (const [w, h] of SCREENS) {
-    const vp = scene(w, h), base = viewBase(vp), sight = new Sight(base, basePose(base)), q = vp.quiet, y = q.y - 1;
-    for (const k of [4, 10, 25]) {
-      assert.ok(carMelt(vp, sight, { seen: true, x: q.x + 1.8 * k, y, k }) <= 0.1, `${w}x${h}: its side is at the words`);
-      assert.equal(carMelt(vp, sight, { seen: false, x: q.x + 1.8 * k, y, k }), 0);
-    }
-    const x = (Math.max(q.x + q.soft, vp.left + vp.fade) + vp.right - vp.fade) / 2 + 1;
-    assert.ok(carMelt(vp, sight, { seen: true, x: x + 18, y: Math.max(y, q.from + 1), k: 10 }) > 0.99, `${w}x${h}: beside the words`);
+/** How much of the road and the cars a place on the screen shows, by the shader's own words. */
+function shown(code, vp, sight, card = null) {
+  const body = (name) => code.match(new RegExp(`float ${name}\\([^)]*\\) \\{([^}]*)\\}`))[1], q = vp.quiet, vec = (x, y, z, w) => ({ x, y, z, w });
+  const run = new Function("p", "u", `const { uSide, uQuiet, uTop, uCard, uHush, uCardShow } = u, { min, max } = Math, clamp = (v, a, b) => min(max(v, a), b), soft = (t) => { ${body("soft")} }; ${body("sides").replace(/vec2 p = [^;]*;/, "")}`);
+  const u = { uSide: vec(vp.left, vp.right, vp.fade), uQuiet: vec(q.x, -q.y, q.soft), uTop: vec(-q.top, -q.from), uHush: hushed(sight), uCard: card ? vec(card.x, card.x + card.w, -card.y - card.h, q.soft / 2) : vec(0, 0, 0, 1), uCardShow: card ? 1 : 0 };
+  return (x, y) => run({ x, y: -y }, u);
+}
+test("the road and the cars go only where the words are: what is under them and under the next turn's card, but nothing beside or below them", () => {
+  const code = readFileSync(new URL("../src/features/drive/contents/traverse_live/ffsd_road3d.js", import.meta.url), "utf8"), clay = code.slice(code.indexOf("const CLAY = "), code.indexOf("const EGO_VERTEX"));
+  assert.match(clay, /uOpacity \* sides\(\)/, "each pixel of a car, as those of the road");
+  for (const [w, h] of SCREENS) for (const kph of [0, 40]) {
+    const vp = scene(w, h), q = vp.quiet, base = viewBase(vp), auto = drive(new AutoView(), kph, 5), sight = new Sight(base, auto.pose(base, topPoses(base)));
+    const card = { x: q.x - 20, y: q.top + 10, w: 130, h: Math.max(50, q.from - q.top) }, right = vp.right - vp.fade - 1, plain = shown(code, vp, sight), at = shown(code, vp, sight, card), name = `${w}x${h}, ${kph} km/h`;
+    assert.ok(plain(q.x - 1, (q.top + q.y) / 2 + 1) <= 0.1, `${name}: under the words`);
+    assert.ok(plain(Math.max(q.x, vp.left + vp.fade + 1), Math.max(q.y + q.soft, q.from) + 1) > 0.99, `${name}: below them`);
+    for (const [x, y] of [[card.x + card.w - 1, card.y + card.h - 1], [card.x + card.w / 2, card.y + card.h - 1]]) assert.ok(at(x, y) <= 0.1, `${name}: under the card, ${at(x, y)}`);
+    for (const [x, y] of [[right, card.y + card.h - 1], [card.x + card.w - 1, Math.max(q.y, card.y + card.h) + q.soft + 1]]) assert.ok(near(at(x, y), plain(x, y)), `${name}: beside or below the card`);
   }
 });
-
 test("the vehicles' files: our Traverse with its lamps, four kinds of clay ones, all inside their size", () => {
   const open = (name) => { const b = readFileSync(new URL(`../assets/pretty/${name}_mesh.bin`, import.meta.url)); return readMesh(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
   for (const [name, own] of [["ego_traverse", true], ["clay_car"], ["clay_truck"], ["clay_moto"], ["clay_ped"]]) {
@@ -356,4 +378,8 @@ test("where the 3D road cannot be had FFSD mode draws it flat", async () => {
   r.road3d = { draw: () => { throw new Error("shaders do not work here"); } };
   assert.equal(r.drawRoad3d(view, { speedKph: 50 }, {}), false); assert.deepEqual([failed, r.road3d], [["shaders do not work here"], null]);
   r.road3d = { draw: () => true }; assert.equal(r.drawRoad3d(view, { speedKph: 50 }, {}), true); assert.ok(r.sight instanceof Sight);
+  // where the next turn's card was drawn last goes along with it, and comes and goes in 0.3 s
+  const cards = [], turn = { x: 140, y: 40, w: 90, h: 50 }; r.road3d = { draw: ({ card }) => cards.push({ ...card }) };
+  for (const [now, before] of [[1.1, {}], [1.2, { turn }], [1.5, { turn }], [1.65, {}], [2, {}]]) { r.before = before; r.drawRoad3d({ ...view, now }, { speedKph: 50 }, {}); }
+  cards.forEach(({ show, x, w }, i) => { assert.ok(near(show, [0, 1 / 3, 1, 0.5, 0][i], 1e-9), `${i}: ${show}`); if (i) assert.deepEqual([x, w], [140, 90]); });
 });
