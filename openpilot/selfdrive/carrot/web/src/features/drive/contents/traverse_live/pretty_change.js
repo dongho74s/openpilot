@@ -25,8 +25,8 @@ export class LaneKeeper {
     clock.advance(t);
     if (!live) { road.reset(); this.change.reset(); this.kept = false; return input; }
     if (pictured) {
-      this.seen = md.ll.map(tenAhead);
       const pose = { ...clock.at(this.at), t: this.at }, seen = this.model.read(md, types, road.width || 3.4);
+      this.seen = md.ll.map(tenAhead).filter((_, i) => this.model.lines[i]);      // (what it is not sure of is none)
       if (seen) seen.lines = seen.lines.filter((l) => !offRoad(input.leftEdge, input.rightEdge, tenAhead(md.ll[l.place + 1])));
       this.kept = road.keep(this.change, md, pose, { signal: +!!st.cs.rb - +!!st.cs.lb, speed: clock.v }, seen);
       if (this.kept) { if (!this.change.unseen) this.sureAt = t; road.width = road.wide; }
@@ -38,9 +38,9 @@ export class LaneKeeper {
   /** Where the model has the line that lies at `side` metres to the right, 10 m ahead: where it has one near there, or as far aside as our own ones. */
   theirs(side) {
     const by = side + this.change.aside;
-    let best = NaN;
-    for (const l of this.seen) if (!(Math.abs(l - by) >= Math.abs(best - by)) && Math.abs(l - by) < this.road.width / 2) best = l;
-    return Number.isFinite(best) ? best : by;
+    let best = by, least = this.road.width / 2;
+    for (const l of this.seen) { const off = Math.min(Math.abs(l - by), Math.abs(l - side)); if (off < least) { best = l; least = off; } }
+    return best;
   }
   /** The lines as our car sees them now: [{ points: [[ahead, to the right], ...], style }]. None beyond the road's edges, where the lines lie and as
    * the model has them just then. */

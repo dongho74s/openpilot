@@ -103,8 +103,20 @@ test("standing, the view does not move for what is on the screen anyway, or is g
     if (reverse) continue;
     let was = y(8), step = 0, most = 0; const watch = () => { const now = y(8), by = now - was; most = Math.max(most, Math.abs(by - step)); step = by; was = now; };
     run(55 - EGO_MIDDLE_M, 8, watch); assert.ok(most < 0.004 * h, `${w}x${h}: from one frame to the next it goes ${most} px faster`);
-    const far = y(55); for (const other of [8 - EGO_MIDDLE_M, null]) { run(other, 0.4); run(55 - EGO_MIDDLE_M, 0.1); } assert.ok(near(y(55), far, 0.05), `${w}x${h}: gone for a moment`);
+    const far = y(55); for (const other of [8 - EGO_MIDDLE_M, null]) { run(other, 0.4); run(55 - EGO_MIDDLE_M, 0.1); }
+    run(null, 0.4); run(8 - EGO_MIDDLE_M, 0.4);      // (neither of them for long enough)
+    run(55 - EGO_MIDDLE_M, 0.1); assert.ok(near(y(55), far, 0.05), `${w}x${h}: gone for a moment`);
   }
+});
+test("a card that comes or goes while the view moves does not make it jump; what is on the screen of a plain stop does not move it", () => {
+  for (const [w, h] of [[1170, 540], [768, 1024]]) {
+    const view = (cards) => { const base = viewBase(ffsdLayout(w, h, { cards }).scene); return [base, topPoses(base)]; }, auto = new AutoView(); let [base, tops] = view(1), was = 0, most = 0;
+    const run = (junction, seconds) => { for (let i = 0; i < seconds * 60; i++) { auto.update({ kph: 0, reverse: false, width: 10.2, bend: 0, speed: 0, junction }, 1 / 60, tops); const now = new Sight(base, auto.pose(base, tops)).at(0, 8).y; if (was) most = Math.max(most, Math.abs(now - was)); was = now; } };
+    run(8 - EGO_MIDDLE_M, 5); run(55 - EGO_MIDDLE_M, 1); [base, tops] = view(2); run(55 - EGO_MIDDLE_M, 4);
+    assert.ok(most < 0.012 * h, `${w}x${h}: ${most} px in one frame`);
+  }
+  const base = viewBase(scene(390, 844)), tops = topPoses(base); let far = 5; while (new Sight(base, tops.stop).at(0, EGO_MIDDLE_M + far).y / base.H >= 0.2) far += 0.1;
+  assert.equal(tops.reach(far - 0.2), 0); assert.ok(tops.reach(far + 0.1) > 0 && tops.reach(far + 0.1) < 0.1, "and from there on little by little");
 });
 test("our car stays above what is written at the bottom on a road of any width, standing or not", () => {
   for (const [w, h] of [...SCREENS, [640, 640], [1024, 600]]) for (const width of [3.4, 7, 17]) for (const kph of [0, 20, 110]) {
@@ -323,16 +335,16 @@ test("on the way it goes back by itself after 10 s; at a stop it stays, and coun
 });
 
 // ---------- vehicles ----------
-/** How much of the road and the cars a place on the screen shows, by the shader's own words. */
-function shown(code, vp, sight, card = null) {
+/** How much of the road (all) or of a car a place on the screen shows, by the shader's own words. low: down to where there are words. */
+function shown(code, vp, sight, card = null, all = true, low = vp.quiet.y) {
   const body = (name) => code.match(new RegExp(`float ${name}\\([^)]*\\) \\{([^}]*)\\}`))[1], q = vp.quiet, vec = (x, y, z, w) => ({ x, y, z, w });
-  const run = new Function("p", "u", `const { uSide, uQuiet, uTop, uCard, uHush, uCardShow } = u, { min, max } = Math, clamp = (v, a, b) => min(max(v, a), b), soft = (t) => { ${body("soft")} }; ${body("sides").replace(/vec2 p = [^;]*;/, "")}`);
-  const u = { uSide: vec(vp.left, vp.right, vp.fade), uQuiet: vec(q.x, -q.y, q.soft), uTop: vec(-q.top, -q.from), uHush: hushed(sight), uCard: card ? vec(card.x, card.x + card.w, -card.y - card.h, q.soft / 2) : vec(0, 0, 0, 1), uCardShow: card ? 1 : 0 };
+  const run = new Function("p", "u", `const { uSide, uQuiet, uTop, uCard, uHush, uCardShow } = u, { min, max } = Math, clamp = (v, a, b) => min(max(v, a), b), soft = (t) => { ${body("soft")} }; const words = () => { ${body("words").replace(/vec2 p = [^;]*; float s/, "const s")} }; ${all ? body("sides").replace(/vec2 p = [^;]*;/, "") : "return words();"}`);
+  const u = { uSide: vec(vp.left, vp.right, vp.fade), uQuiet: vec(q.x, -low, q.soft), uTop: vec(-q.top, -q.from), uHush: hushed(sight), uCard: card ? vec(card.x, card.x + card.w, -card.y - card.h, -card.y) : vec(0, 0, 0, 0), uCardShow: card ? 1 : 0 };
   return (x, y) => run({ x, y: -y }, u);
 }
 test("the road and the cars go only where the words are: what is under them and under the next turn's card, but nothing beside or below them", () => {
   const code = readFileSync(new URL("../src/features/drive/contents/traverse_live/ffsd_road3d.js", import.meta.url), "utf8"), clay = code.slice(code.indexOf("const CLAY = "), code.indexOf("const EGO_VERTEX"));
-  assert.match(clay, /uOpacity \* sides\(\)/, "each pixel of a car, as those of the road");
+  assert.match(clay, /uOpacity \* words\(\)/, "each pixel of a car");
   for (const [w, h] of SCREENS) for (const kph of [0, 40]) {
     const vp = scene(w, h), q = vp.quiet, base = viewBase(vp), auto = drive(new AutoView(), kph, 5), sight = new Sight(base, auto.pose(base, topPoses(base)));
     const card = { x: q.x - 20, y: q.top + 10, w: 130, h: Math.max(50, q.from - q.top) }, right = vp.right - vp.fade - 1, plain = shown(code, vp, sight), at = shown(code, vp, sight, card), name = `${w}x${h}, ${kph} km/h`;
@@ -340,6 +352,9 @@ test("the road and the cars go only where the words are: what is under them and 
     assert.ok(plain(Math.max(q.x, vp.left + vp.fade + 1), Math.max(q.y + q.soft, q.from) + 1) > 0.99, `${name}: below them`);
     for (const [x, y] of [[card.x + card.w - 1, card.y + card.h - 1], [card.x + card.w / 2, card.y + card.h - 1]]) assert.ok(at(x, y) <= 0.1, `${name}: under the card, ${at(x, y)}`);
     for (const [x, y] of [[right, card.y + card.h - 1], [card.x + card.w - 1, Math.max(q.y, card.y + card.h) + q.soft + 1]]) assert.ok(near(at(x, y), plain(x, y)), `${name}: beside or below the card`);
+    // a car: whole at the screen's sides, over the card, and where nothing is written any more
+    const car = shown(code, vp, sight, { ...card, y: q.y + 100 }, false, q.top + 60); assert.ok(car(q.x - 1, q.top + 50) <= 0.1 && car(card.x + 60, q.y + 100 + card.h / 2) <= 0.1, `${name}: a car under them`);
+    for (const [x, y] of [[vp.right - 1, q.y + 20], [q.x - 1, q.top + 60 + q.soft + 1], [card.x + 60, q.y + 100 - q.soft / 2 - 1]]) assert.ok(car(x, y) > 0.99, `${name}: a car at ${x}, ${y}: ${car(x, y)}`);
   }
 });
 test("the vehicles' files: our Traverse with its lamps, four kinds of clay ones, all inside their size", () => {
@@ -379,7 +394,7 @@ test("where the 3D road cannot be had FFSD mode draws it flat", async () => {
   assert.equal(r.drawRoad3d(view, { speedKph: 50 }, {}), false); assert.deepEqual([failed, r.road3d], [["shaders do not work here"], null]);
   r.road3d = { draw: () => true }; assert.equal(r.drawRoad3d(view, { speedKph: 50 }, {}), true); assert.ok(r.sight instanceof Sight);
   // where the next turn's card was drawn last goes along with it, and comes and goes in 0.3 s
-  const cards = [], turn = { x: 140, y: 40, w: 90, h: 50 }; r.road3d = { draw: ({ card }) => cards.push({ ...card }) };
+  const cards = [], turn = { x: 140, y: 40, w: 90, h: 50 }; r.road3d = { draw: ({ card }) => cards.push({ ...card }) }; r.card = null;
   for (const [now, before] of [[1.1, {}], [1.2, { turn }], [1.5, { turn }], [1.65, {}], [2, {}]]) { r.before = before; r.drawRoad3d({ ...view, now }, { speedKph: 50 }, {}); }
   cards.forEach(({ show, x, w }, i) => { assert.ok(near(show, [0, 1 / 3, 1, 0.5, 0][i], 1e-9), `${i}: ${show}`); if (i) assert.deepEqual([x, w], [140, 90]); });
 });

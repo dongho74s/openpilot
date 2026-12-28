@@ -17,7 +17,7 @@ const EDGE_JUMP_M = 0.9, EDGE_FOR = 3;           // an end of the road that is s
 const WAVER_S = 0.3, CALM_S = 0.8, SWING = [1, 2.4], SURE_M = 25, TAIL_M = 12, ASKEW = [0.45, 0.68];      // m/s across the road; the cosine of how far it has turned from us
 const ALONE = 1e4;                                // metres to the next dash, where each is drawn by itself
 const GLIDE = 4, WIDTH_RATE = 3, JOIN = 0.16;
-const BESIDE_M = 8, NEW_AT = 0.3;                 // while we may change lanes: a line that was not seen before is one of ours that near to its place (lanes)
+const BESIDE_M = 8, NEW_AT = 0.3, ASKS_S = 1;                 // while we may change lanes: a line that was not seen before is one of ours that near to its place (lanes), and what it looks like is asked for so long
 const LOOK_M = 60;                                // so far on we are past what a message saw of a line
 export const PASSED_M = [-2, 4];                  // metres to the end of our road: over them our own way goes on beyond it
 const MESSAGE_S = 0.1, OPENS_MPS = 30, CLOSED_M = 6, ENDLESS_M = 1000, CORNER_M = 1.5, OVER = 10;
@@ -328,10 +328,10 @@ export class SteadyLines extends RoadLines {
       const l = road?.sure ? road.lines.find((k) => k.place === place) : null, seen = l && Math.abs(lateral(ll[place + 1], BESIDE_M) - own - (place - 0.5) * this.wide) < NEW_AT * this.wide;
       if (!seen && !change.crossed) continue;
       let o = this.tracks.find((k) => k.place === place);
-      if (!o) { o = { place, alpha: 0, past: null, beyond: false, target: 1, edge: 0, ends: false, on: true, looks: [], told: false }; this.look(o, seen ? l.style : 'dashed', 'white'); o.asks = !(seen && l.known); this.tracks.push(o); }
+      if (!o) { o = { place, alpha: 0, past: null, beyond: false, target: 1, edge: 0, ends: false, on: true, looks: [], told: false }; this.look(o, seen ? l.style : 'dashed', 'white'); o.asks = pose.t; this.tracks.push(o); }
       else {
-        if (!(o.on && o.target > 0)) o.asks = true;      // it was gone: what it looks like now, once somebody says so
-        if (o.asks && seen && l.known) { this.look(o, l.style, o.looks.at(-1)?.color || 'white'); o.asks = false; }
+        if (!(o.on && o.target > 0)) o.asks = pose.t;      // it was gone: what it looks like now, once somebody says so, who may need a moment to be sure
+        if (Number.isFinite(o.asks) && seen && l.known) { this.look(o, l.style, o.looks.at(-1)?.color || 'white'); if (pose.t - o.asks > ASKS_S) o.asks = NaN; }
       }
       o.on = true; if (!(o.target > 0)) o.target = 1;
     }

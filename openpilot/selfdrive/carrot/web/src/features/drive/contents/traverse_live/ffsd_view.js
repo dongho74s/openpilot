@@ -116,8 +116,11 @@ export class FfsdRenderer extends PrettyRenderer {
     if (!this.road3d) return false;
     const vp = this.layout.scene;
     this.camera.update(vp, { kph: data.speedKph, reverse: data.gear === 'R', width: roadWidth(view), bend: bendAhead(view), junction: junctionAhead(view), curve: curveAhead(view.way, view.speed, view.changing), speed: view.speed, reduced: this.reduced }, view.now);
-    const sight = this.camera.sight(), turn = this.before?.turn, card = this.card ||= { show: 0, at: view.now };      // (the card as it was drawn last)
-    Object.assign(card, turn, { show: M.approach(card.show, turn ? 1 : 0, Math.max(0, view.now - card.at), CARD_S), at: view.now });
+    // the words and the next turn's card as they were drawn last
+    const sight = this.camera.sight(), { turn, ...boxes } = this.before || {}, card = this.card ||= { show: 0, at: view.now }, dt = Math.max(0, view.now - card.at);
+    const low = Math.max(...['gears', 'speed', 'state', 'signs'].map((k) => (boxes[k] ? boxes[k].y + boxes[k].h : -Infinity)));
+    Object.assign(card, turn, { show: M.approach(card.show, turn ? 1 : 0, dt, CARD_S), at: view.now });
+    if (low > 0) card.low = low + (card.low === undefined ? 0 : (card.low - low) * Math.exp(-dt / CARD_S));
     try {
       if (!this.road3d.draw({ view, pal, ego: data.ego, sight, vp, scale: this.layout.scale * this.dpr, card })) return false;
     } catch (error) { this.no3d?.(error); return false; }

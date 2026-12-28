@@ -149,15 +149,16 @@ export function topPoses(base) {
     return one;
   };
   const shows = (one, forward) => new Sight(base, one).at(0, EGO_MIDDLE_M + forward).y / base.H >= high;
-  /** How far along that way it has to go for `to` metres from our car's middle to be on the screen. */
+  /** Between two values of which only the second will do: the first that does. */
+  const least = (no, yes, does) => { for (let i = 0; i < 16; i++) { const v = (no + yes) / 2; if (does(v)) yes = v; else no = v; } return yes; };
+  /** How far along that way it has to go for `to` metres from our car's middle to be on the screen, and a little beyond it: not at all where it is there anyway. */
   const reach = (to, wide = 0) => {
-    const does = (u) => shows(along_(u, wide), to + JUNCTION_PAST_M);
-    if (does(0) || !does(2)) return does(0) ? 0 : 2;
-    let no = 0, yes = 2;
-    for (let i = 0; i < 16; i++) { const u = (no + yes) / 2; if (does(u)) yes = u; else no = u; }
-    return yes;
+    const plain = along_(0, wide);
+    if (shows(plain, to)) return 0;
+    const goal = to + Math.min(JUNCTION_PAST_M, to - least(to, 0, (v) => shows(plain, v))), does = (u) => shows(along_(u, wide), goal);
+    return does(2) ? least(0, 2, does) : 2;
   };
-  return { stop, along: along_, reach, reverse: fit(pose(base.wide ? 0.4 : 0.42, REVERSE_PITCH), -half - REVERSE_BEHIND_M[kind], low) };
+  return { W: base.W, H: base.H, stop, along: along_, reach, reverse: fit(pose(base.wide ? 0.4 : 0.42, REVERSE_PITCH), -half - REVERSE_BEHIND_M[kind], low) };
 }
 
 /** A critically damped spring: it never goes past its target, whatever the time between two frames. */
@@ -180,7 +181,7 @@ export class AutoView {
     this.state = null; this.since = STAY_S; this.slowFor = this.goFor = this.gearFor = 0;
     this.top = new Spring(); this.reverse = new Spring(); this.rate = SETTLED / GO_WITHIN_S;
     this.width = ROAD_WIDTH_M; this.newWidth = null; this.newFor = 0; this.curve = 0; this.stillFor = 0;
-    this.slow = null; this.pull = {}; this.crossAt = null; this.crossFor = 0; this.cross = new Spring(); this.tops = null;
+    this.slow = null; this.pull = {}; this.crossAt = this.crossNew = null; this.crossFor = 0; this.cross = new Spring(); this.tops = null;
   }
   /** now: { kph (null: not known), reverse (the gear), width (m, null: not known), bend (-1 left .. 1 right), junction (metres ahead or null),
    * curve (curveAhead), speed (m/s), reduced }; tops: topPoses of the screen. */
@@ -207,12 +208,13 @@ export class AutoView {
   }
   /** The junction ahead: one that is told, that is gone or that ends elsewhere counts once that has held for a moment. */
   meet(at, dt, tops) {
-    const same = at === null || this.crossAt === null ? at === this.crossAt : Math.abs(at - this.crossAt) <= SAME_M;
-    this.crossFor = same ? 0 : this.crossFor + dt;
-    if (same || this.crossFor > ANOTHER_S) { this.crossAt = at; this.crossFor = 0; }
+    const like = (one) => (at === null || one === null ? at === one : Math.abs(at - one) <= SAME_M);
+    this.crossFor = !like(this.crossAt) && like(this.crossNew) ? this.crossFor + dt : 0;
+    this.crossNew = at;
+    if (like(this.crossAt) || this.crossFor > ANOTHER_S) { this.crossAt = at; this.crossFor = 0; }
     if (!tops) return;
     const to = this.crossAt === null ? 0 : tops.reach(this.crossAt, this.slow.wide);
-    if (this.top.value <= 0 || tops !== this.tops) this.cross.jump(to); else this.cross.to(to, JUNCTION, dt);       // (nothing of it is seen yet, or on another screen)
+    if (this.top.value <= 0 || tops.W !== this.tops?.W || tops.H !== this.tops.H) this.cross.jump(to); else this.cross.to(to, JUNCTION, dt);       // (nothing of it is seen yet, or on another screen)
     this.tops = tops;
   }
   aims(kph, bend) {

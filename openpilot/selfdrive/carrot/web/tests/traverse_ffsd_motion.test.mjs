@@ -749,16 +749,16 @@ test("a line beyond a road's edge that is seen only later, or one that ends near
   }
 });
 
-test("the lines beside us go to the side without the outer one: that one is still left out where it lies beyond the road's edge", () => {
+test("the lines beside us go to the side without the outer one: that one is still left out where it lies beyond the road's edge", () => { for (const [lines, sure, edge] of [[[-5.6, -2.8, 0.6, 4.6], [0.05, 0.18, 0.18, 0.6], 3.9], [[-5.6, -2.2, 1.2, 3.6], [0.05, 0.95, 0.95, 0], 3.9], [[-5.6, -3.05, 0.35, 5.5], [0.05, 0.18, 0.18, 0.6], 3.75]]) {
   let line_ = -9, road = -9, held = 0;
-  both(8, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: (t < 2 ? [-5.6, -2.2, 1.2, 4.6] : [-5.6, -2.8, 0.6, 4.6]).map(line), laneLineProbs: t < 2 ? [0.05, 0.95, 0.95, 0.6] : [0.05, 0.18, 0.18, 0.6], roadEdges: t < 2 ? [] : [line(-5), line(3.9)], roadEdgeStds: [0.1, 0.1] }),
+  both(8, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: (t < 2 ? [-5.6, -2.2, 1.2, 4.6] : lines).map(line), laneLineProbs: t < 2 ? [0.05, 0.95, 0.95, 0.6] : sure, roadEdges: t < 2 ? [] : [line(-5), line(edge)], roadEdgeStds: [0.1, 0.1] }),
     each: (pretty, _view, t) => { if (t < 5) return; held++; line_ = Math.max(line_, ...pretty.lanes.filter((l) => l.opacity > 0.05).map((l) => lateralAt(l.points, 10))); road = Math.max(road, lateralAt(pretty.rightEdge, 10)); } });
-  assert.ok(held > 100 && line_ < 3.9 && road < 4.4, `a line at ${line_} m, the road to ${road} m`);
-});
+  assert.ok(held > 100 && line_ < 3.9 && road < 4.4, `${lines}: a line at ${line_} m, the road to ${road} m`);
+} });
 
 test("a line that comes back while the signal is on looks as it does now, not as it did when it went", () => {
-  for (const [gone, from] of [[0.2, 1.6], [1.1, 1.6], [0.2, 2.2], [0.2, 2.6]]) {      // (told of as solid before it comes back, just then, or later)
-    const kinds = (t) => [2, 2, from > 2 && t > 1.5 && t < from ? 0 : t < from ? 2 : 1, 2]; let there = 0;
+  for (const [gone, from, before = 0] of [[0.2, 1.6], [1.1, 1.6], [0.2, 2.2], [0.2, 2.6], [0.2, 2.2, 2], [0.2, 2.45, 2]]) {      // (told of as solid before it comes back, just then, or later: unknown or still as before until then)
+    const kinds = (t) => [2, 2, from > 2 && t > 1.5 && t < from ? before : t < from ? 2 : 1, 2]; let there = 0;
     both(7, { v: 15, told: () => null, types: kinds, car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, t > 1.5 && t < 1.9 + gone ? 0.05 : 0.95, 0.05] }),
       each: (pretty, view, t) => { if (t < 5) return; there++;
         assert.equal(view.road.lines.tracks.find((o) => o.on && o.place === 1).looks.at(-1).style, "solid", `gone for ${gone} s`);
