@@ -222,7 +222,7 @@ export class AutoView {
   meet(at, dt, tops) {
     const told = this.crossTold, value = at ?? 0, was = this.crossAt ?? 0;
     this.time += dt;
-    if (value !== told[told.length - 1][1]) told.push([this.time, value]);
+    if (value !== told[told.length - 1][1]) { if (told[told.length - 1][0] === this.time) told.pop(); told.push([this.time, value]); }
     while (told.length > 1 && told[1][0] <= this.time - GONE_S) told.shift();
     let all = value, once = value;
     for (let i = told.length - 1; i >= 0; i--) { once = Math.max(once, told[i][1]); if (i === told.length - 1 || told[i + 1][0] > this.time - ANOTHER_S) all = Math.min(all, told[i][1]); }

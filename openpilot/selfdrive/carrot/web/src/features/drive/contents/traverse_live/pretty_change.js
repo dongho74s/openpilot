@@ -42,8 +42,9 @@ export class LaneKeeper {
     const by = side + this.change.aside;
     let best = NaN, least = this.road.width / 2;
     for (const l of this.seen) { const off = Math.min(Math.abs(l - by), Math.abs(l - side)); if (off < least) { best = l; least = off; } }
-    if (Number.isFinite(best)) o.astray = best - side;
-    return Number.isFinite(o.astray) ? side + o.astray : by;
+    if (!Number.isFinite(best)) return Number.isFinite(o.astray) ? side + o.astray : by;
+    o.astray = Number.isFinite(o.astray) ? o.astray + (best - side - o.astray) * 0.1 : best - side;      // (not what it was for a moment only)
+    return best;
   }
   /** The lines as our car sees them now: [{ points: [[ahead, to the right], ...], style }]. None beyond the road's edges, where the lines lie and as
    * the model has them just then. */

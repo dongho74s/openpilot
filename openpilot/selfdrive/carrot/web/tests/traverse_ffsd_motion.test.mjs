@@ -774,6 +774,22 @@ test("what a message told of a line that came back stays for as far as it saw it
   assert.ok(there > 50);
 });
 
+test("a line that came back becomes solid when the car says so late: after the road was let go for a moment, and past what a message saw", () => {
+  let there = 0; const asked = (t) => (t < 2.45 ? 2 : 1);
+  both(7, { v: 15, told: () => null, types: (t) => [2, 2, asked(t), 2], car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: ASIDE.map((y) => line(y + (t > 2.12 && t < 2.28 ? 0.1 : 0))), laneLineProbs: [0.05, 0.95, t > 1.5 && t < 2.1 ? 0.05 : 0.95, 0.05] }),
+    each: (_pretty, view, t) => { if (t < 5) return; there++; assert.equal(view.road.lines.tracks.find((o) => o.on && o.place === 1).looks.at(-1).style, "solid", `${t} s`); } });
+  drive(10, { v: 25, types: (t) => [2, 2, t < 7.5 ? 0 : 1, 2], told: (t) => (t > 2.6 && t < 4.9 ? { lines: LINES } : null), car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, t > 1.5 && t < 2.1 ? 0.05 : 0.95, 0.05] }),
+    each: (view, t) => { if (t < 8.5) return; there++; assert.equal(view.road.lines.tracks.find((o) => o.on && o.place === 1).looks.at(-1).style, "solid", `past the message, ${t} s`); } });
+  assert.ok(there > 100);
+});
+
+test("an outer line that was seen elsewhere for a moment only is left out as soon as it lies beyond the road's edge", () => {
+  let most = 0;
+  both(12, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: [-5.6, -2.2, 1.2, t > 3 && t < 3.2 ? 4.0 : 4.6].map(line), laneLineProbs: [0.05, 0.95, 0.95, t < 3.2 ? 0.6 : 0], roadEdges: t < 6 ? [] : [line(-5), line(3.9)], roadEdgeStds: [0.1, 0.1] }),
+    each: (pretty, _view, t) => { if (t > 9) most = Math.max(most, ...pretty.lanes.filter((l) => l.opacity > 0.05).map((l) => lateralAt(l.points, 10))); } });
+  assert.ok(most > 0 && most < 3.9, `a line at ${most} m`);
+});
+
 test("a kerb of which nothing says how sure the model is of it is none", () => {
   for (const odd of [[NaN, NaN], [], [-Infinity, -Infinity], [-1, -1]]) {
     let most = 0;

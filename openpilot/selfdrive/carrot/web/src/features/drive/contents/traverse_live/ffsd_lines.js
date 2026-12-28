@@ -331,7 +331,8 @@ export class SteadyLines extends RoadLines {
       if (!o) { o = { place, alpha: 0, past: null, beyond: false, target: 1, edge: 0, ends: false, on: true, looks: [], told: false }; this.look(o, seen ? l.style : 'dashed', 'white'); o.asks = Infinity; this.tracks.push(o); }
       else {
         // it was gone: what it looks like now, once somebody says so, who may need a moment to be sure (but not where a message told it)
-        if (!(o.on && o.target > 0) && !(o.told && Math.abs(pose.s - this.toldS) <= LOOK_M)) o.asks = Infinity;
+        const past = !o.told || Math.abs(pose.s - this.toldS) > LOOK_M;
+        if (past && (o.told || !(o.on && o.target > 0))) { o.asks = Infinity; o.told = false; }
         if (pose.t <= o.asks && seen && l.known) { this.look(o, l.style, o.looks.at(-1)?.color || 'white'); o.asks = Math.min(o.asks, pose.t + ASKS_S); }
       }
       o.on = true; if (!(o.target > 0)) o.target = 1;
@@ -411,7 +412,7 @@ export class SteadyLines extends RoadLines {
       if (!o) { o = { place: l.place, alpha: 0, past: null, beyond: false, target: 0, edge: l.edge ? 1 : 0, ends: false, on: true, looks: [] }; this.tracks.push(o); }
       o.on = true; o.target = clamp(finite(l.alpha, 1), 0, 1); o.ends = l.edge === true;
       // the model does not see what a line looks like: it keeps the look a message told for as far as that saw it, then the stock camera's
-      if (road.told || !o.looks.length || (seen && (l.known || o.told))) { this.look(o, l.style, l.color); o.told = road.told; o.asks = 0; }
+      if (road.told || !o.looks.length || (seen && (l.known || o.told))) { this.look(o, l.style, l.color); o.told = road.told; if (road.told) o.asks = 0; }
     }
     this.tracks.sort((a, b) => a.place - b.place);
     const zero = this.along_(0), pairs = (list) => (list || []).map((x) => (Number.isFinite(x) ? this.along_(x) - zero : x));
