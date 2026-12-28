@@ -500,6 +500,17 @@ def test_who_is_beside_us_when_the_picture_begins_stands_there_soon(kph):
   assert [car for car in shown[-1][2] if car[2] > 0.5 and -9.0 < car[0] < 1.0]
 
 
+def test_who_falls_back_into_our_blind_spot_stays_there():
+  """The radar has lost him beside our bumper, and our left lamp comes on: he does not go on to the end of the picture."""
+  drive, x = Drive(speed=15.0), iter(np.arange(8.0, 0.0, -1.4 / 30))
+  drive.run(3.0, fps=30, liveTracks=lambda t: NS(),
+            state=lambda t: dict(radar_points=(RadarPoint("T1", float(next(x)), -3.4, "liveTracks", relative_speed_mps=-1.4),)))
+  drive.run(1.5, fps=30)
+  out = drive.run(3.0, fps=30, state=lambda t: zone(t))
+  places = [car[0] for frame in out for car in frame[2]]
+  assert max(len(frame[2]) for frame in out) == 1 and min(places) > -3.8 and places[-1] < -1.5
+
+
 def test_a_car_does_not_collect_names():
   drive, names = Drive(speed=15.0), []
   for k in range(40):                                                 # his lamp goes out now and then, for a moment or for longer

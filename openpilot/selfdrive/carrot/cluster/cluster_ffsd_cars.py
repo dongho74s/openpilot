@@ -489,7 +489,8 @@ class Traffic:
     px, vx = track.along.place(heard.spread[0])
     py, vy = track.across.place(spread_y)
     dx, dy, ax, ay = px * ex, py * ey, vx * ex, vy * ey
-    if heard.speed is not None and heard.x > abs(heard.y):
+    # (who falls back into our blind spot stays there as long as the lamp does not say that he goes on doing so)
+    if heard.speed is not None and (heard.x > abs(heard.y) or heard.key[0] == "z" and heard.speed <= self.motion.speed):
       reach = math.hypot(heard.x, heard.y)
       ahead, right = self._along(track, pose)
       off = (heard.speed - (right + ay) * heard.y / reach) * reach / heard.x - (ahead + ax) if heard.key[0] == "r" else heard.speed - (ahead + ax)
