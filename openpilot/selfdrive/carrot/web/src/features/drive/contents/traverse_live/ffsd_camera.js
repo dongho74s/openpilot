@@ -4,7 +4,7 @@
 // Metres: `lateral` to the right, `forward` from the comma camera, height up. A pose is what the camera looks at (`ahead`, `side`
 // from the middle of our car, on the road), how far away it is (`ln`: the logarithm of its share of the design's distance), how
 // far down it looks (`pitch`), which way (`yaw`, to the right), and where that point is on the screen (`aim`, a share of its height).
-import { REAR_M } from './pretty_model.js';
+import { REAR_M, sideFade, smooth } from './pretty_model.js';
 import { CAR_SCALE, EGO_LENGTH_M } from './ffsd_look.js';
 
 const RAD = Math.PI / 180, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), lerp = (a, b, t) => a + (b - a) * t;
@@ -315,3 +315,15 @@ export class Camera {
     if (most < 4) this.glide = null;
   }
 }
+
+// ---------- where the road gives way to the words ----------
+/** How much of what is at a place on the screen (design pixels) is drawn: it melts away at the sides, at the top, and in the corner with the words. */
+export function melt(vp, x, y, hush = 1) {
+  const q = vp.quiet, s = sideFade(vp, x);
+  return q ? s * smooth(y, q.top, q.from) * (1 - hush * smooth(q.x + q.soft - x, 0, q.soft) * smooth(q.y + q.soft - y, 0, q.soft)) : s;
+}
+/** What reaches the words goes nearly all of it from behind, too: as large as the road is drawn that is cars beside us and the other way's lines. */
+export const hushed = (sight) => 0.92 + 0.08 * sight.above;
+const CAR_SIDE_M = 1.8;
+/** A whole car, by its side that is nearer to the words. at: where Sight puts it. */
+export const carMelt = (vp, sight, at) => (at.seen ? melt(vp, at.x - CAR_SIDE_M * at.k, at.y, hushed(sight)) : 0);

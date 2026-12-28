@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import * as M from "../src/features/drive/contents/traverse_live/pretty_model.js";
-import { AutoView, Camera, EGO_LENGTH_M, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, curveAhead, driveZoom, junctionAhead, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
+import { AutoView, Camera, EGO_LENGTH_M, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, curveAhead, driveZoom, junctionAhead, carMelt, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
 import { ffsdLayout } from "../src/features/drive/contents/traverse_live/ffsd_layout.js";
 import { CAR_SCALE } from "../src/features/drive/contents/traverse_live/ffsd_look.js";
 import { LAMPS, readMesh } from "../src/features/drive/contents/traverse_live/ffsd_mesh.js";
@@ -280,6 +280,18 @@ test("on the way it goes back by itself after 10 s; at a stop it stays, and coun
 });
 
 // ---------- vehicles ----------
+test("a car that comes to the words at the top left is gone before it is under them; one well beside them is drawn whole", () => {
+  for (const [w, h] of SCREENS) {
+    const vp = scene(w, h), base = viewBase(vp), sight = new Sight(base, basePose(base)), q = vp.quiet, y = q.y - 1;
+    for (const k of [4, 10, 25]) {
+      assert.ok(carMelt(vp, sight, { seen: true, x: q.x + 1.8 * k, y, k }) <= 0.1, `${w}x${h}: its side is at the words`);
+      assert.equal(carMelt(vp, sight, { seen: false, x: q.x + 1.8 * k, y, k }), 0);
+    }
+    const x = (Math.max(q.x + q.soft, vp.left + vp.fade) + vp.right - vp.fade) / 2 + 1;
+    assert.ok(carMelt(vp, sight, { seen: true, x: x + 18, y: Math.max(y, q.from + 1), k: 10 }) > 0.99, `${w}x${h}: beside the words`);
+  }
+});
+
 test("the vehicles' files: our Traverse with its lamps, four kinds of clay ones, all inside their size", () => {
   const open = (name) => { const b = readFileSync(new URL(`../assets/pretty/${name}_mesh.bin`, import.meta.url)); return readMesh(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
   for (const [name, own] of [["ego_traverse", true], ["clay_car"], ["clay_truck"], ["clay_moto"], ["clay_ped"]]) {

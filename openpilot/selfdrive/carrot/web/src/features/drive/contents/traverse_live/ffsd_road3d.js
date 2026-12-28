@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import * as M from './pretty_model.js';
 import { lampLevels } from './pretty_ego.js';
 import { CHEVRON_STEP_M } from './ffsd_layout.js';
-import { EGO_MIDDLE_M } from './ffsd_camera.js';
+import { EGO_MIDDLE_M, carMelt, hushed } from './ffsd_camera.js';
 import { warnAt, warnLines } from './ffsd_bsm.js';
 import { CAR_SCALE, CLEAR_M, EDGE_RISE, EDGE_WIDE_M, EGO_LENGTH_M, FFSD_SHAPE, KIND_SCALE, LAMP, NOSE_M, TURN_M } from './ffsd_look.js';
 import { DASH_GLSL, SHUTTER_S, dashSoft, edgeSoft, sweep, tailOf } from './ffsd_blur.js';
@@ -294,13 +294,6 @@ class Sheet {
   }
 }
 
-/** The same melting away at a place on the screen (design pixels), for a whole car. */
-export function melt(vp, x, y, hush = 1) {
-  const q = vp.quiet, s = M.sideFade(vp, x);
-  return q ? s * M.smooth(y, q.top, q.from) * (1 - hush * M.smooth(q.x + q.soft - x, 0, q.soft) * M.smooth(q.y + q.soft - y, 0, q.soft)) : s;
-}
-/** From behind only faint lines of the other way reach the words; from above the whole road would. */
-const hushed = (sight) => 0.6 + 0.4 * sight.above;
 const set3 = (u, c) => u.value.set(c[0] / 255, c[1] / 255, c[2] / 255);
 const set4 = (u, c, a = c[3]) => u.value.set(c[0] / 255, c[1] / 255, c[2] / 255, a);
 /** Asked for anew each time ('no-cache': the comma says when it is still the same): a car and its pictures belong together. */
@@ -404,7 +397,7 @@ export class Road3d {
     const seen = [];
     for (const car of view.cars) {
       const forward = car.depth - M.Z_NEAR, at = sight.at(car.lateral, forward + 2 * Math.cos(car.heading || 0));
-      const opacity = car.opacity * Math.sqrt(M.farFade(forward)) * (at.seen ? melt(vp, at.x, at.y, hushed(sight)) : 0);
+      const opacity = car.opacity * Math.sqrt(M.farFade(forward)) * carMelt(vp, sight, at);
       if (opacity > 0.01) seen.push([at.depth, car, forward, opacity]);
     }
     seen.sort((a, b) => b[0] - a[0]);
